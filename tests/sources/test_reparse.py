@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -286,3 +287,49 @@ def test_a_real_loss_is_held_while_a_page_added_person_stays() -> None:
     detail = {"actors": {"stored": ["架空花子", "架空月子", "架空星子"], "candidate": ["架空花子", "架空月子"]}}
 
     assert fewer_actors(detail, ["actors"], ["架空月子"]) is True
+
+
+_WIKI = "https://seesaawiki.jp/w/sougouwiki/d/"
+_SERIES_URL, _LISTED_URL = _WIKI + "series", _WIKI + "listed"
+
+
+def _wiki_page(url: str, title: str, column: str, row: str, date: str) -> CapturedPage:
+    body = (
+        f"<html><head><title>{title} - 素人系総合 wiki</title></head><body><table><tr><th>NO</th><th>PHOTO</th>"
+        f"<th>{column}</th><th>ACTRESS</th><th>RELEASE</th></tr><tr><td><a>TSTA-123</a></td><td></td><td>{row}</td>"
+        f"<td><a>試験花子</a></td><td>{date}</td></tr></table></body></html>"
+    )
+    page = _page(url, "")
+    return replace(page, body=body.encode("euc-jp"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("order", "release"),
+    [
+        (("series", "listed"), "2021-02-19"),
+        (("listed", "series"), "2021-02-19"),
+        (("series",), "2020-11-20"),  # 只有一页: 照这一页
+    ],
+)
+async def test_series_and_works_pages_are_merged_like_the_fetch(
+    sources: SourcesStore, lineage: LineageStore, order: tuple[str, ...], release: str
+) -> None:
+    pages = {
+        "series": _wiki_page(_SERIES_URL, "試験クラブ", "SUBTITLE", "II", "2020-11-20"),
+        "listed": _wiki_page(_LISTED_URL, "テストレーベル", "TITLE", "試験クラブII", "2021-02-19"),
+    }
+    old = {"number": "TSTA-123", "title": "旧", "actors": [{"name": "試験花子"}], "source_url": _SERIES_URL}
+    await _record(sources, "sougouwiki_film", old, _SERIES_URL, [pages[name] for name in order])
+    reparsed: set[str] = set()
+    await sources.current_movie_raw(1, "TSTA-123", reparsed=reparsed)
+    assert reparsed == set()
+
+    await _reparse(sources, lineage)
+
+    [(_, payload, _)] = await _current(sources)
+    assert (payload["release"], [a["name"] for a in payload["actors"]]) == (release, ["試験花子"])
+    await sources.current_movie_raw(1, "TSTA-123", reparsed=reparsed)
+    assert reparsed == {"sougouwiki_film"}
+    multi = await sources.multi_page_movie_snapshots("sougouwiki_film")
+    assert multi == ([(1, "TSTA-123")] if len(order) > 1 else [])

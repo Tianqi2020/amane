@@ -88,6 +88,8 @@ PAGE_FETCHES = "page_fetches"
 FETCH_ATTEMPTS = "fetch_attempts"
 PURGE_LOG = "purge_log"
 PURGED_SNAPSHOTS = "purged_snapshots"
+REPARSE_SOURCE = "reparse"
+"""(fork) 快照行的 ``source``: 解析代码改过后用存着的原页重新解析出来的."""
 RESOURCE_FETCHES = "resource_fetches"
 _KNOWN_TABLES = frozenset(
     {SNAPSHOTS, SNAPSHOT_SEEN, PAGE_FETCHES, FETCH_ATTEMPTS, PURGE_LOG, PURGED_SNAPSHOTS, RESOURCE_FETCHES}
@@ -782,22 +784,22 @@ class SourcesStore:
 
     async def _movie_rows(
         self, column: str, values: Sequence[Any]
-    ) -> list[tuple[Any, Any, str, tuple[str, int], bytes, str]]:
-        """``column`` (``metadata_id`` / ``subject_key``) 在 ``values`` 里的影片当前快照: ``(值, metadata_id, 站点键, (抓取时间, id), 正文, 详情页网址)``."""
-        out: list[tuple[Any, Any, str, tuple[str, int], bytes, str]] = []
+    ) -> list[tuple[Any, Any, str, tuple[str, int], bytes, str, str]]:
+        """``column`` (``metadata_id`` / ``subject_key``) 在 ``values`` 里的影片当前快照: ``(值, metadata_id, 站点键, (抓取时间, id), 正文, 详情页网址, 写入来源)``."""
+        out: list[tuple[Any, Any, str, tuple[str, int], bytes, str, str]] = []
         conn = await self.connection()
         for start in range(0, len(values), 500):
             chunk = list(values[start : start + 500])
             marks = ",".join("?" * len(chunk))
             async with conn.execute(
-                f"SELECT id, {column}, metadata_id, site_key, fetched_at, payload, detail_url FROM {SNAPSHOTS} "
+                f"SELECT id, {column}, metadata_id, site_key, fetched_at, payload, detail_url, source FROM {SNAPSHOTS} "
                 f"WHERE subject_kind = 'movie' AND superseded_by IS NULL AND {column} IN ({marks})",
                 chunk,
             ) as cur:
                 rows = await cur.fetchall()
             out.extend(
-                (v, mid, str(site), (str(at), int(rid)), blob, str(url or ""))
-                for rid, v, mid, site, at, blob, url in rows
+                (v, mid, str(site), (str(at), int(rid)), blob, str(url or ""), str(source or ""))
+                for rid, v, mid, site, at, blob, url, source in rows
             )
         return out
 
@@ -831,6 +833,17 @@ class SourcesStore:
         async with conn.execute(f"SELECT payload_sha256 FROM {SNAPSHOTS} WHERE subject_kind = 'movie'") as cur:
             return {str(row[0]) for row in await cur.fetchall()}
 
+    async def multi_page_movie_snapshots(self, site: str) -> list[tuple[int | None, str]]:
+        """(fork) 现行快照存了两页以上原页的影片 (某一来源站): ``(metadata_id, 番号)``."""
+        conn = await self.connection()
+        async with conn.execute(
+            f"SELECT s.metadata_id, s.subject_key FROM {SNAPSHOTS} s WHERE s.subject_kind = 'movie' AND s.site_key = ? "
+            f"AND s.superseded_by IS NULL AND (SELECT COUNT(DISTINCT p.url) FROM {PAGE_FETCHES} p "
+            "WHERE p.snapshot_id = s.id AND +p.superseded_by IS NULL) > 1",
+            [site],
+        ) as cur:
+            return [(None if mid is None else int(mid), str(number)) for mid, number in await cur.fetchall()]
+
     async def current_movie_raw(
         self,
         metadata_id: int | None,
@@ -838,6 +851,7 @@ class SourcesStore:
         *,
         by_number: bool = True,
         prefer_urls: Mapping[str, str] | None = None,
+        reparsed: set[str] | None = None,
     ) -> dict[str, dict[str, Any]]:
         """这部片各站的当前快照原文 (只读, 不写): ``{站点键: 快照内容}``, 供离线重算 (``RECOMPUTE``) 当沙盒里的快照.
 
@@ -846,26 +860,29 @@ class SourcesStore:
         ``by_number=False`` (同号有多个条目时) 只取明确记着这部片 ``metadata_id`` 的行, 忽略没有归属的按番号行 (可能是兄弟条目的).
         (fork) ``prefer_urls`` (站点键 -> 详情页网址, 取自库里 ``raw`` 里这部片现用的那一页): 同一个站键有多行时, 详情页与它一致的那一行先于「抓取时间最晚」
         的行. 一致性核对把选错片的站改取了另一页后, 错的那页内容变了重新抓到也不会让下次离线重算又拿到错片 (原始观测照留, 只是不当这部片的快照).
+        (fork) 给了 ``reparsed`` 时填入「取到的那一行是用存着的原页重新解析出来的」(``source = reparse``) 站点键.
         内容是第一层记下的快照 (已去掉 ``_`` 开头的内部标记); 标记由调用方从库里的 ``raw`` 叠加. 库不可用时抛 ``DatabaseUnavailable``.
         """
-        latest: dict[str, tuple[tuple[int, str, int], bytes]] = {}
+        latest: dict[str, tuple[tuple[int, str, int], bytes, str]] = {}
         wanted = {site: normalize_detail_url(url) for site, url in (prefer_urls or {}).items() if url}
 
-        def offer(site: str, order: tuple[str, int], blob: bytes, url: str) -> None:
+        def offer(site: str, order: tuple[str, int], blob: bytes, url: str, source: str) -> None:
             rank = (1 if wanted.get(site) and url == wanted[site] else 0, *order)
             if site not in latest or rank > latest[site][0]:
-                latest[site] = (rank, blob)
+                latest[site] = (rank, blob, source)
 
         if metadata_id is not None:
-            for _, _, site, order, blob, url in await self._movie_rows("metadata_id", [metadata_id]):
-                offer(site, order, blob, url)
+            for _, _, site, order, blob, url, source in await self._movie_rows("metadata_id", [metadata_id]):
+                offer(site, order, blob, url, source)
         if by_number:
-            for _, mid, site, order, blob, url in await self._movie_rows(
+            for _, mid, site, order, blob, url, source in await self._movie_rows(
                 "subject_key", list(dict.fromkeys([number, number.upper()]))
             ):
                 if mid is None or metadata_id is None or int(mid) == metadata_id:
-                    offer(site, order, blob, url)
-        return {site: decode_payload(blob) for site, (_, blob) in sorted(latest.items())}
+                    offer(site, order, blob, url, source)
+        if reparsed is not None:
+            reparsed.update(site for site, (_, _, source) in latest.items() if source == REPARSE_SOURCE)
+        return {site: decode_payload(blob) for site, (_, blob, _) in sorted(latest.items())}
 
     async def movie_actor_credits(
         self, films: Mapping[int, str]
@@ -882,12 +899,12 @@ class SourcesStore:
             if (film, site) not in latest or order > latest[film, site][0]:
                 latest[film, site] = (order, blob)
 
-        for film, _, site, order, blob, _url in await self._movie_rows("metadata_id", sorted(films)):
+        for film, _, site, order, blob, _url, _source in await self._movie_rows("metadata_id", sorted(films)):
             offer(int(film), site, order, blob)
         by_number: dict[str, list[int]] = {}
         for film, number in films.items():
             by_number.setdefault(number, []).append(film)
-        for number, mid, site, order, blob, _url in await self._movie_rows("subject_key", sorted(by_number)):
+        for number, mid, site, order, blob, _url, _source in await self._movie_rows("subject_key", sorted(by_number)):
             for film in by_number[number]:
                 if mid is None or int(mid) == film:
                     offer(film, site, order, blob)

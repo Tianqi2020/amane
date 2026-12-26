@@ -146,6 +146,7 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("weak-cast", "2026-12-26T03:00:00Z", "", "出演名单两人以上、有人只有一个独立来源支持、又没有官方名单的, 请有完整演员表的站核一次 (没问过的片各补问一次)"),
     ("duga-compare", "2026-12-26T03:00:00Z", "", "DUGA 大封面比对: 条形码处不比 (印得不一样不再算两张图), 换掉或抹掉小字的算不是同一张; 比过的片按新规则重比, 换错的换回原封面"),
     ("legacy-identity-marks", "2026-12-26T03:00:00Z", "", "没记理由的旧身份标记 (排除 / 搁置) 一律按现行规则重判: 同一部的去掉标记, 否则换成带理由的新标记"),
+    ("rerun-gaps", "2026-12-26T04:50:00Z", "", "重算没对上的几类: 素人百科存了系列页与作品表两页的重新解析时照抓取时合并; 来源重新解析后不再给的值变空照常采用; 两个独立完整演员表一致时撤下单一来源补进的人; 打码还原要问模型的随译文一起自动补算"),
 )
 # fmt: on
 
@@ -170,6 +171,7 @@ MOVIE_RULES_REPARSE: dict[str, tuple[str, ...]] = {
     ),
     "PR425-r18rec": ("r18dev_mirror",),
     "official-legacy": ("wayback_official",),
+    "rerun-gaps": ("sougouwiki_film",),
 }
 """影片登记 -> 解析代码改了的来源: 自动重跑时先用存着的原文把这些来源的快照重新解析 (``sources/reparse.py``), 再重算."""
 
@@ -195,7 +197,7 @@ MOVIE_RULES_AFTER: dict[str, tuple[str, ...]] = {
 """影片登记 -> 要先重跑完的登记: 规则读演员重算的结果 (身份判定、别名), 自动重跑排在它们之后 (``handlers/facet_rule_rerun.py``)."""
 
 MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
-    {"PR425-cast2", "lineage-sources", "weak-cast", "duga-compare", "legacy-identity-marks"}
+    {"PR425-cast2", "lineage-sources", "weak-cast", "duga-compare", "legacy-identity-marks", "rerun-gaps"}
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.
 ``PR425-cast2`` 排在演员之后, 前面已经整库算过一遍, 不再整库算第二遍."""

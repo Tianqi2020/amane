@@ -46,16 +46,46 @@ def _with(repo: Repository, hot: HotSettings, clock: _Clock | None = None) -> Au
     return AutoModelRerun(repo, lambda: hot, lambda: object(), clock or _Clock())  # type: ignore[arg-type, return-value]
 
 
+@pytest.fixture
+def pending_unmask() -> list[int]:
+    return []
+
+
 @pytest.fixture(autouse=True)
-def pending_translate(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+def pending_translate(monkeypatch: pytest.MonkeyPatch, pending_unmask: list[int]) -> list[int]:
     ids = [1, 2]
 
     async def fake(_store: Any, prefix: str) -> set[int]:
-        assert prefix == "translate"
-        return set(ids)
+        assert prefix in ("translate", "adjudicate:unmask")
+        return set(ids if prefix == "translate" else pending_unmask)
 
     monkeypatch.setattr(store_api, "needs_model_movie_ids", fake)
     return ids
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("llm_enabled", "api_key", "unmask", "queued"),
+    [(True, "k", True, True), (False, "k", True, False), (True, "", True, False), (True, "k", False, False)],
+)
+async def test_unmask_pending_films_wait_for_the_adjudication_model_only(
+    repo: Repository,
+    pending_translate: list[int],
+    pending_unmask: list[int],
+    llm_enabled: bool,
+    api_key: str,
+    unmask: bool,
+    queued: bool,
+) -> None:
+    pending_translate.clear()
+    pending_unmask.append(3)
+    hot = _hot(configured=False)  # 翻译模型没配: 打码还原不看它
+    hot.nfo_import.llm_enabled = llm_enabled
+    hot.nfo_import.api_key = api_key
+    hot.unmask.enabled = unmask
+
+    assert (await _with(repo, hot).tick() is not None) is queued
+    assert [t.payload["fields"] for t in await _recomputes(repo)] == ([["translation"]] if queued else [])
 
 
 async def _recomputes(repo: Repository) -> list:

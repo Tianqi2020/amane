@@ -1366,6 +1366,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 rescue_report=[dict(i) for i in result.rescue_report],
                 rescue_accepted=list(result.rescue_accepted),
                 rescue_fields={k: list(v) for k, v in result.rescue_fields.items()},
+                agreed_cast=[list(names) for names in result.agreed_cast],  # (fork)
                 same_number=same_number_states(
                     sb.raw, current_undecided(), current_refetch_deferred(), current_refetch_hints()
                 ),

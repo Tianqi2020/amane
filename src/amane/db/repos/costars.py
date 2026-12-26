@@ -8,7 +8,7 @@ from sqlmodel import col, func, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.actor_merge import costar_pieces
-from ...aggregate.rescue import ESTABLISHED_MIN_FILMS
+from ...aggregate.rescue import ESTABLISHED_MIN_FILMS, CostarReason
 from ...crawlers.actor.film_numbers import expand_listed_numbers  # (fork)
 from ...crawlers.parsing import NumberMatch, fold_number, number_match
 from ...enums import ActorGender, SiteName
@@ -610,6 +610,16 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 col(CostarRecord.reason) == PAGE_ADDED,
             )
             return list((await session.exec(stmt)).all())
+
+    async def single_source_costar_names(self, metadata_id: int) -> list[str]:
+        """(fork) 这部片里只有一个站点组列了、凭演员库资料补进名单的人 (两个独立完整演员表一致时重算撤下他们属于预期, 见 ``handlers/rule_rerun.py``)."""
+        async with self._session() as session:
+            stmt = select(CostarRecord).where(
+                col(CostarRecord.metadata_id) == metadata_id,
+                col(CostarRecord.status) == CostarStatus.ADOPTED,
+                col(CostarRecord.reason) == CostarReason.PROFILE_BACKED,
+            )
+            return [row.name for row in (await session.exec(stmt)).all() if len(set(row.groups or [])) == 1]
 
     async def get_film_page_people(
         self, number: str, official_has: Callable[[str], Awaitable[bool]] | None = None

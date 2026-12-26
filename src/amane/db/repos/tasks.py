@@ -2510,7 +2510,7 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         """未弃置的条目里: 主库里至少有一个所选字段组的值 (``fields``) 且 ``raw`` 里至少有一个所选来源站的快照 (``sites``) 的 id (两类条件都给时取交集).
 
         字段组: ``actors`` / ``tags`` (列表非空)、``studio`` (片商或发行商非空)、``dates`` (任一发行日期非空)、``rating`` (有综合评分);
-        ``translation`` 不在这里 (依据是上次重算记下的「要模型」标签, 见 ``lineage.recompute.needs_model_movie_ids``).
+        ``translation`` 不在这里 (依据是上次重算记下的「要模型」标签, 见 ``lineage.recompute.translation_pending_movie_ids``).
         """
         clauses: list[Any] = [metadata_not_discarded()]
         by_field: dict[str, ColumnElement[bool]] = {

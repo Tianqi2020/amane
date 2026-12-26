@@ -5,7 +5,7 @@
 ``rule_change_ids``, 不调模型); 重算跑完时 (``handlers/recompute.py``) 用 ``adopt_followups`` 对这次运行「有差异」的片排离线采用
 (后继任务, 与 ``POST /api/recompute/adopt`` 同一份载荷 ``adopt_payload``); 重算与采用都做完才记这些登记已重跑 (``handlers/facet_rule_rerun.py``).
 
-- **不自动采用的**: 有字段从有值变成空 (``lost_fields``, 登记过的规则闸门明确拒绝造成、且标题 / 片商 / 发行日 / 片长都不变的除外: 差异明细带 ``gate_rejected`` 理由, 如系列闸) 的片留在结果里等人在「离线重算」里审, 只列进任务结果的 ``auto_held``;
+- **不自动采用的**: 有字段从有值变成空 (``lost_fields``; 登记过的规则闸门明确拒绝造成 (差异明细带 ``gate_rejected``, 如系列闸) 或重新解析后来源不再给 (``reparsed_out``), 且标题 / 片商 / 发行日 / 片长都不变的除外) 的片留在结果里等人在「离线重算」里审, 只列进任务结果的 ``auto_held``;
   规则缺陷最常见的样子就是把一批片的某个字段清空, 这类改动要人看过.
 - **不排的**: 库里没有影片时直接记成已重跑 (第二层还没建时不记, 也不建库); 已有离线重算在排队 / 运行时这次不排, 它结束的分组通知里再排;
   重算被取消 / 失败 / 重启打断不记已重跑, 下次启动接着那次运行记下的位置做 (代码没变时; ``resumable_run_id``).
@@ -85,7 +85,8 @@ def lost_refs(detail: Mapping[str, Any], changed: Collection[str], sites: Mappin
 def lost_fields(detail: Mapping[str, Any], changed: Collection[str]) -> list[str]:
     """会改的字段 (``changed``) 里库里有值、算出来是空的; 差异明细 (``{字段: {stored, candidate}}``) 还含锁定字段, 采用不改, 不算.
 
-    (fork) 规则闸门明确拒绝造成的变空 (明细带 ``gate_rejected``) 不算, 但只在标题 / 片商 / 发行日 / 片长都不变时: 它们也要变的留给人审 (27ID-009)."""
+    (fork) 规则闸门明确拒绝造成的变空 (明细带 ``gate_rejected``)、和库里值来自旧快照而重新解析后来源不再给的 (``reparsed_out``) 不算,
+    但只在标题 / 片商 / 发行日 / 片长都不变时: 它们也要变的留给人审 (27ID-009)."""
     same_film = FILM_FIELDS.isdisjoint(changed)
     return sorted(
         name
@@ -94,7 +95,7 @@ def lost_fields(detail: Mapping[str, Any], changed: Collection[str]) -> list[str
         and isinstance(diff, Mapping)
         and not _empty(diff.get("stored"))
         and _empty(diff.get("candidate"))
-        and not (same_film and diff.get("gate_rejected"))
+        and not (same_film and (diff.get("gate_rejected") or diff.get("reparsed_out")))
     )
 
 
@@ -163,19 +164,35 @@ async def queue_rule_rerun(
     return task.id
 
 
+def _people(value: object) -> set[str]:
+    """(fork) 名单里的人 (同一名字的不同写法合并、占位值去掉)."""
+    items = value if isinstance(value, list) else []
+    names = (str(item.get("name", "")) if isinstance(item, Mapping) else str(item) for item in items)
+    return {match_key(cleaned) for name in names for cleaned in clean_cast_names(name)}
+
+
+def superseded_costars(
+    detail: Mapping[str, Any], agreed: Sequence[Sequence[str]], single_source: Collection[str]
+) -> list[str]:
+    """(fork) 两个独立站点组的完整演员表一致 (``agreed``), 且其中一份的人都在算出的名单里时, 只靠单一来源补进、两份名单都没有的人撤下属于预期."""
+    diff = detail.get("actors")
+    if not isinstance(diff, Mapping) or not agreed:
+        return []
+    candidate = _people(diff.get("candidate"))
+    lists = [_people(list(names)) for names in agreed]
+    if not any(people and people <= candidate for people in lists):
+        return []
+    listed = set().union(*lists)
+    return [name for name in single_source if not _people([name]) & listed]
+
+
 def fewer_actors(detail: Mapping[str, Any], changed: Collection[str], expected: Collection[str] = ()) -> bool:
     """(fork) 演员会变少 (同一名字的不同写法合并、占位值去掉不算). ``expected`` 是撤下属于预期的人 (只凭演员资料页补进来的): 不算变少."""
     diff = detail.get("actors")
     if "actors" not in changed or not isinstance(diff, Mapping):
         return False
-
-    def people(value: object) -> set[str]:
-        items = value if isinstance(value, list) else []
-        names = (str(item.get("name", "")) if isinstance(item, Mapping) else str(item) for item in items)
-        return {match_key(cleaned) for name in names for cleaned in clean_cast_names(name)}
-
-    ignored = people(list(expected))
-    return len(people(diff.get("candidate")) - ignored) < len(people(diff.get("stored")) - ignored)
+    ignored = _people(list(expected))
+    return len(_people(diff.get("candidate")) - ignored) < len(_people(diff.get("stored")) - ignored)
 
 
 async def adopt_followups(
@@ -194,10 +211,16 @@ async def adopt_followups(
         unpacked = store_api.unpack_detail(row.get("detail"))
         detail = unpacked.get("fields", {})
         changed = json.loads(row.get("changed_fields") or "[]")
+        expected: list[str] = []
+        if hold_fewer_actors:
+            expected = await repo.page_added_costar_names(metadata_id)
+            if agreed := unpacked.get("agreed_cast"):
+                single = await repo.single_source_costar_names(metadata_id)
+                expected += superseded_costars(detail, agreed, single)
         if (
             lost_refs(detail, changed, unpacked.get("sites") or {})
             or lost_fields(detail, changed)
-            or (hold_fewer_actors and fewer_actors(detail, changed, await repo.page_added_costar_names(metadata_id)))
+            or (hold_fewer_actors and fewer_actors(detail, changed, expected))
         ):
             held.append(metadata_id)
             continue

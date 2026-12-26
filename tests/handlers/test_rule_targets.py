@@ -14,6 +14,7 @@ from amane.handlers.facet_rule_rerun import ACTOR_RERUN_SOURCE, REFETCH_SOURCE, 
 from amane.handlers.rule_rerun import queue_rule_rerun
 from amane.handlers.rule_targets import ACTOR_TARGETS, MOVIE_TARGETS, OLD_FILM_LIST_CAP, movie_targets
 from amane.lineage import append_only as ao
+from amane.lineage import recompute as store_api
 from amane.lineage.rows import value_row
 from amane.lineage.rule_changes import RULE_CHANGES, RuleChange, processed_before_latest_rule, rule_change_statuses
 from amane.lineage.rule_reruns import mark_rerun, rerun_rule_ids
@@ -318,3 +319,37 @@ async def test_forced_refetch_does_not_force_the_sites_asked_for_a_weak_cast(
     [task] = await repo.rerun_tasks(REFETCH_SOURCE)
     assert task.payload["fresh_sites"] == ["sougouwiki_film"]
     assert set(task.payload["only_sites"]) > {"sougouwiki_film"}
+
+
+@pytest.mark.asyncio
+async def test_rerun_gaps_takes_merged_wiki_pages_and_unadopted_differences(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """两页原页的素人百科快照与还是「有差异」的片; 只差打码裁决的不在内 (由模型补算处理)."""
+    lineage, sources = layers
+    rows_ = [await repo.upsert_metadata(number=f"ZZT-10{i}") for i in range(5)]
+    two, one, differs, needs_model, same = [m.id for m in rows_ if m.id is not None]
+    conn = await sources.connection()
+    for film, urls in ((two, ("a", "b")), (one, ("a",))):
+        cursor = await conn.execute(
+            "INSERT INTO snapshots (subject_kind, subject_key, metadata_id, site_key, payload_sha256, payload, "
+            "fetched_at, created_at) VALUES ('movie', ?, ?, 'sougouwiki_film', 'h', x'00', 't', 't')",
+            (f"K{film}", film),
+        )
+        for url in urls:
+            await conn.execute(
+                "INSERT INTO page_fetches (snapshot_id, url, fetched_at, created_at) VALUES (?, ?, 't', 't')",
+                (cursor.lastrowid, url),
+            )
+    await conn.commit()
+    rows = [
+        store_api.result_row(run_id="r", metadata_id=film, number="X", variant="", status=status)
+        for film, status in ((differs, "differs"), (needs_model, "needs_model"), (same, "same"))
+    ]
+    rows[1]["needs_model"] = '["adjudicate:unmask"]'
+    await store_api.save_results(lineage, rows)
+
+    assert await movie_targets(["rerun-gaps"], repo, lineage, sources) == {two, differs}
+    with pytest.raises(RuntimeError, match="来源库未就绪"):
+        await movie_targets(["rerun-gaps"], repo, lineage, None)
+    assert await store_api.translation_pending_movie_ids(lineage) == {needs_model}

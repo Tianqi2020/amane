@@ -1,10 +1,11 @@
 """(fork, 12-21 审计) 自动重跑里「要模型」的片没有任何任务重试: 模型可用时自动补一次带模型的重算并采用.
 
-自动重跑 (``handlers/rule_rerun.py``) 不调模型, 需要模型才算得出的字段 (主要是简介翻译) 只记「要模型」, 之前没人再回头做 (12-20 用户定: 模型不存在等条件满足后自动重试,
+自动重跑 (``handlers/rule_rerun.py``) 不调模型, 需要模型才算得出的字段 (简介翻译、打码还原裁决) 只记「要模型」, 之前没人再回头做 (12-20 用户定: 模型不存在等条件满足后自动重试,
 与 ``scheduler/auto_retranslate.py`` / ``auto_dedup_retry.py`` 同一思路).
 
-- 对象: 当前重算结果里「要模型」标签以 ``translate`` 开头的片 (``lineage.recompute.needs_model_movie_ids``), 只重算这些片 (``fields=["translation"]``), 关掉沿用上次结果 (``reuse_cache=False``, 否则「输入没变且上次要模型」会原样沿用), 带模型, 跑完离线采用差异;
-- 条件: 翻译模型已启用、配好、简介在翻译字段里 (与 ``AutoRetranslate`` 同一口径, 看 ``hot.llm``, 不看旧 NFO 裁决用的 ``nfo_import``), 翻译后端的闸合着 (连不上 / 模型不在列表) 时等, 没有排队 / 运行中的重算; 不可用就不排, 下一轮 (启动后也会查一次) 再看;
+- 对象: 当前重算结果里「要模型」标签以 ``translate`` 开头或是 ``adjudicate:unmask`` 的片 (``lineage.recompute.needs_model_movie_ids``), 只重算这些片 (``fields=["translation"]``), 关掉沿用上次结果 (``reuse_cache=False``, 否则「输入没变且上次要模型」会原样沿用), 带模型, 跑完离线采用差异;
+- 条件 (两类各看各的模型): 缺译文的要翻译模型已启用、配好、简介在翻译字段里 (与 ``AutoRetranslate`` 同一口径, 看 ``hot.llm``), 翻译后端的闸合着
+  (连不上 / 模型不在列表) 时等; 打码还原的要打码还原开着、裁决模型 (``nfo_import``) 配好. 没有排队 / 运行中的重算; 不可用就不排, 下一轮 (启动后也会查一次) 再看;
 - 退避: 第 n 次后至少等 ``BACKOFF_BASE_SECONDS * 2**(n-1)`` 秒, 最多 ``MAX_ATTEMPTS`` 次 (次数存盘, 重启不清零; 出现上次没有的片才重新计数);
 - ``llm.english_model`` 为空而这批片里有原文是罗马字的, 日志提示一次 (同一次运行里不重复, 不改设置).
 """
@@ -19,7 +20,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from .. import failures  # (fork)
-from ..config import HotSettings
+from ..config import HotSettings, NfoLlmProvider
 from ..db.models import TaskGroupKind, TaskStatus, TaskType
 from ..handlers.models import RecomputePayload
 from ..lineage import recompute as store_api
@@ -60,8 +61,15 @@ class AutoModelRerun:
         self._english_hinted = False
         self._told_exhausted = False  # (fork)
 
-    def enabled(self) -> bool:
-        return plot_translation_configured(self._get_hot())
+    def translation_ready(self) -> bool:
+        return plot_translation_configured(self._get_hot()) and translation_gate().reason is None
+
+    def unmask_ready(self) -> bool:
+        """打码还原开着, 裁决模型配好 (与 ``llm.adjudicator.build_adjudicator`` 同一口径)."""
+        hot = self._get_hot()
+        model = hot.nfo_import
+        keyed = model.provider is NfoLlmProvider.CLAUDE_CLI or bool(model.api_key)
+        return hot.unmask.enabled and model.llm_enabled and keyed
 
     async def _hint_english_model(self, pending: set[int]) -> None:
         """没设英译模型、而待译的片里有原文是罗马字的: 提示一次 (这类简介会交给日译模型, 译不好)."""
@@ -81,16 +89,21 @@ class AutoModelRerun:
         store = self._get_store()
         if store is None:
             return None
-        pending = await store_api.needs_model_movie_ids(store, "translate")
-        if not pending:
+        translating = await store_api.needs_model_movie_ids(store, "translate")
+        unmasking = await store_api.needs_model_movie_ids(store, store_api.UNMASK_LABEL)
+        if not (translating or unmasking):
             self._counts.clear(SOURCE)
             self._clear_exhausted()  # (fork)
             return None
-        if not self.enabled():
-            return None  # 翻译没开 / 没配好: 下一轮再看
-        await self._hint_english_model(pending)
-        if translation_gate().reason is not None:
-            return None  # 翻译后端连不上 / 模型不在列表: 下一轮再看
+        pending: set[int] = set()
+        if translating and plot_translation_configured(self._get_hot()):
+            await self._hint_english_model(translating)
+            if self.translation_ready():
+                pending |= translating
+        if self.unmask_ready():
+            pending |= unmasking
+        if not pending:
+            return None  # 对应的模型没开 / 没配好 / 后端连不上: 下一轮再看
         state = self._counts.get(SOURCE)
         if state.count and set(pending) - set(state.seen):
             state = RetryState()  # 有上次没见过的片: 重新计数
@@ -133,8 +146,8 @@ class AutoModelRerun:
         self._told_exhausted = True
         failures.note(
             "auto_model_rerun_exhausted",
-            f"有 {pending} 部片的译文补算试了 {MAX_ATTEMPTS} 次还没补上, 不再自动重试",
-            "补算完仍缺译文",
+            f"有 {pending} 部片的译文或打码还原补算试了 {MAX_ATTEMPTS} 次还没补上, 不再自动重试",
+            "补算完仍缺译文或打码还原",
             threshold=1,
             hint="请到「任务」页看这几次重算为什么没成; 出现新的片会重新开始",
         )

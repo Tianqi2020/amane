@@ -131,6 +131,8 @@ class SandboxOutcome:
     written_raw: dict[str, dict[str, Any]] = field(default_factory=dict)
     """(fork) 真写库时 ``raw`` 会变成的样子 (沙盒快照上盖本次的快照与重判后的身份标记, 与 ``upsert_metadata`` 的按站合并同一口径);
     重算预演写库时的名字规整用它 (演员名靠同片别的网上来源当见证归到哪位, 要看重判之后的标记, 不是沙盒里的旧标记)."""
+    agreed_cast: list[list[str]] = field(default_factory=list)
+    """(fork) 两个独立站点组一致的完整演员表 (``AggregateResult.agreed_cast``)."""
     plot_outcome: PlotOutcome | None = None
     """(fork) 简介译文合不合格 (同 ``ScrapeResult.plot_outcome``); 只读缓存的重算没问过模型, 为 ``None``."""
 
@@ -249,7 +251,9 @@ class SandboxRaw:
     """两处都有、但内容不同的站 (沙盒用来源库的)."""
 
 
-async def current_snapshots(store: Any, repo: Any, metadata_id: int, number: str) -> dict[str, dict[str, Any]]:
+async def current_snapshots(
+    store: Any, repo: Any, metadata_id: int, number: str, *, reparsed: set[str] | None = None
+) -> dict[str, dict[str, Any]]:
     """来源库里这部片的当前快照 (离线重算与离线采用共用): 同号有多个条目时只认明确归属这部片的快照行 (没有 metadata_id 的按番号行可能是兄弟条目的)."""
     by_number = len(await repo.list_metadata_by_number(number)) < 2
     # (fork) 库里 raw 记着这部片各站现用的详情页: 同站有几页 (一致性核对改取过另一部片) 时先取现用的那页, 不让错的那页因重新抓到而变成「最新」
@@ -259,7 +263,9 @@ async def current_snapshots(store: Any, repo: Any, metadata_id: int, number: str
         for key, snap in ((meta.raw if meta is not None else None) or {}).items()
         if isinstance(snap, Mapping) and snap.get("source_url")
     }
-    return await store.current_movie_raw(metadata_id, number, by_number=by_number, prefer_urls=prefer)
+    return await store.current_movie_raw(
+        metadata_id, number, by_number=by_number, prefer_urls=prefer, reparsed=reparsed
+    )
 
 
 def build_sandbox_raw(db_raw: Mapping[str, Any] | None, sources: Mapping[str, Mapping[str, Any]]) -> SandboxRaw:

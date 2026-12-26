@@ -15,6 +15,7 @@ from ..aggregate.identity import is_legacy_mark
 from ..aggregate.stale import IDENTITY_MARK, retry_decision
 from ..crawlers.models import FilmActor, MediaMetadata
 from ..enums import ActorGender
+from ..lineage.recompute import differs_movie_ids
 from ..lineage.store import VALUES
 from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
 from .conflict_rules import load_actor_identity
@@ -125,6 +126,16 @@ async def _legacy_marked_films(repo: Repository, lineage: LineageStore, sources:
     }
 
 
+async def _rerun_gap_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """素人百科现行快照存了两页以上原页的片 (重新解析要合并), 与现行重算结果还是「有差异」的片 (自动采用条件改了)."""
+    if sources is None:
+        raise RuntimeError("来源库未就绪, 规则重跑留到下次")
+    pages = await sources.multi_page_movie_snapshots("sougouwiki_film")
+    merged = {metadata_id for metadata_id, _ in pages if metadata_id is not None}
+    merged |= await _films_numbered(repo, {number for metadata_id, number in pages if metadata_id is None})
+    return merged | await differs_movie_ids(lineage)
+
+
 async def _truncated_films(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     return set(await repo.actors_with_truncated_films(actor_ids, ["sougouwiki", "avwiki_perfect"], OLD_FILM_LIST_CAP))
 
@@ -139,6 +150,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "weak-cast": _weak_casts_asked,
     "duga-compare": _duga_compared,
     "legacy-identity-marks": _legacy_marked_films,
+    "rerun-gaps": _rerun_gap_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap": _truncated_films,
