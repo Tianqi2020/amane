@@ -72,13 +72,30 @@ class _FakeWeb:
         return False
 
 
+class _FakeBrowser:
+    """(fork) 只走过盾服务的来源 (``solver_only``, 如 xslist) 经浏览器通道发请求: 一并记进 ``web.calls``. 不报可用后端, 其余来源照旧直连."""
+
+    def __init__(self, web: _FakeWeb) -> None:
+        self._web = web
+
+    solver_configured = True
+
+    def has_usable_backend(self, site_backends: Any = None) -> bool:
+        return False
+
+    async def get_page(self, url: str, *, cookies: dict[str, str] | None = None, **_: Any) -> tuple[str, None]:
+        self._web._record("get_page", url, cookies)
+        return _HTML, None
+
+
 def _factory(web: _FakeWeb, names: list[str], tmp_path: Path, **overrides: Any) -> CrawlerFactory:
     configs = {
         # (fork) stash-box 来源缺用户名、tmdb 令牌不是三段式时不发请求.
         name: SiteConfig(cookie=dict(_SENTINEL), api_token="test.api.token", api_user="test-user", **overrides)
         for name in names
     }
-    return CrawlerFactory(HttpClient(web=web), configs, data_dir=tmp_path)  # type: ignore[arg-type]
+    http = HttpClient(web=web, browser=_FakeBrowser(web))  # type: ignore[arg-type]
+    return CrawlerFactory(http, configs, data_dir=tmp_path)
 
 
 # 不发出任何出站请求的来源 (本地读取 / 本地数据库): 没有 cookie 可带.

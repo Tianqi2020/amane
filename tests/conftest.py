@@ -49,6 +49,18 @@ def _no_real_corner_window(monkeypatch: pytest.MonkeyPatch) -> None:  # (fork, B
 
 
 @pytest.fixture(autouse=True)
+def _no_real_browser_engine(monkeypatch: pytest.MonkeyPatch) -> None:  # (fork)
+    """测试里本地浏览器引擎一律启动失败: 默认资料来源里有声明 ``needs_browser`` 的站 (xslist), 跑真实应用的用例会真的去起浏览器
+    联网 (camoufox 还会先下载二进制), 事件循环收尾时卡住不退. 测浏览器逻辑的用例用自己的替身后端."""
+
+    async def refuse(self: object, stack: object) -> None:
+        raise RuntimeError("real browser engines are disabled in tests")
+
+    for engine in ("PatchrightBackend", "CamoufoxBackend"):
+        monkeypatch.setattr(f"amane.net.browser.{engine}._launch", refuse)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_recycle_bin(monkeypatch: pytest.MonkeyPatch) -> None:  # (fork)
     """测试里删掉的文件夹挪进测试的数据目录, 不进这台机器的回收站."""
     monkeypatch.setattr("amane.undo.recycle._system_trash", lambda path: False)

@@ -9,6 +9,8 @@ from structlog.testing import capture_logs
 
 from amane.app.alerts import AlertBoard, refresh_dependency_alerts
 from amane.config import HotSettings
+from amane.crawlers.actor.registry import actor_registry
+from amane.crawlers.base import CrawlerProfile
 from amane.enums import BrowserBackendName, BrowserMode
 from amane.net.backends import BROWSER_EXTRA_FIX, configured_engine_backends, missing_browser_packages
 
@@ -71,7 +73,7 @@ def test_alert_cleared_once_package_is_back_and_not_repeated(monkeypatch: pytest
 
 
 def test_default_settings_only_need_engines_for_sites_that_must_render() -> None:
-    """默认设置里只有声明了 ``needs_browser`` 的 javlibrary 一定要过盾, 走默认顺序; 其余 auto 的站不算「用到」."""
+    """默认设置里只有声明了 ``needs_browser`` 的 javlibrary 要用本机引擎, 走默认顺序; xslist 只走过盾服务, 其余 auto 的站不算「用到」."""
     assert configured_engine_backends(HotSettings()) == {BrowserBackendName.PATCHRIGHT, BrowserBackendName.CAMOUFOX}
     all_off = {str(s): {"use_browser": BrowserMode.OFF} for s in HotSettings().scraping.site_config}
     assert configured_engine_backends(HotSettings.model_validate({"scraping": {"site_config": all_off}})) == frozenset()
@@ -81,7 +83,9 @@ def test_global_backend_list_and_always_mode_count(monkeypatch: pytest.MonkeyPat
     solver_only = HotSettings.model_validate({"network": {"browser": {"backend": ["solver"]}}})
     assert configured_engine_backends(solver_only) == frozenset()  # 全局列表压过各站
     off = _hot(
-        monkeypatch, javlibrary={"use_browser": BrowserMode.OFF, "browser_backend": [BrowserBackendName.CAMOUFOX]}
+        monkeypatch,
+        javlibrary={"use_browser": BrowserMode.OFF, "browser_backend": [BrowserBackendName.CAMOUFOX]},
+        xslist={"use_browser": BrowserMode.OFF},
     )
     assert BrowserBackendName.CAMOUFOX not in configured_engine_backends(off)
     explicit = _hot(monkeypatch, javbus={"browser_backend": [BrowserBackendName.CAMOUFOX]})
@@ -94,3 +98,33 @@ async def test_startup_does_not_block_when_packages_missing(monkeypatch: pytest.
     hot = _hot(monkeypatch, javlibrary={"use_browser": BrowserMode.ALWAYS})
     _patch_find_spec(monkeypatch, {"camoufox", "patchright"})
     assert missing_browser_packages(hot) == ["camoufox", "patchright"]
+
+
+def _only(site: str, **config: object) -> HotSettings:
+    """除 ``site`` 外全部站点关掉浏览器."""
+    sites: dict[str, dict] = {str(s): {"use_browser": BrowserMode.OFF} for s in HotSettings().scraping.site_config}
+    sites[site] = {"use_browser": BrowserMode.AUTO, **config}
+    return HotSettings.model_validate({"scraping": {"site_config": sites}})
+
+
+def test_solver_only_source_needs_no_local_engine() -> None:
+    """xslist 只走过盾服务: 默认设置、后端列表留空或全局列表含本机引擎, 都不算要用引擎."""
+    assert configured_engine_backends(_only("xslist", browser_backend=[BrowserBackendName.SOLVER])) == frozenset()
+    assert configured_engine_backends(_only("xslist", browser_backend=[])) == frozenset()
+    hot = HotSettings.model_validate({"network": {"browser": {"backend": ["solver", "patchright"]}}})
+    only = _only("xslist")
+    only.network = hot.network
+    assert configured_engine_backends(only) == frozenset()
+
+
+def test_actor_only_source_with_needs_browser_counts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """只注册在演员来源里的站声明了 ``needs_browser`` (且不限 solver), 同样算要用引擎."""
+
+    class _ActorOnly:
+        @classmethod
+        def profile(cls) -> CrawlerProfile:
+            return CrawlerProfile(name="xslist", base_url="https://actor.test", needs_browser=True)
+
+    monkeypatch.setitem(actor_registry._classes, "xslist", _ActorOnly)
+    hot = _only("xslist", browser_backend=[])
+    assert configured_engine_backends(hot) == {BrowserBackendName.PATCHRIGHT, BrowserBackendName.CAMOUFOX}

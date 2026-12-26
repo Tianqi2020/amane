@@ -158,8 +158,10 @@ def configured_engine_backends(hot: HotSettings) -> frozenset[BrowserBackendName
     各站 ``use_browser`` 不是 ``off`` 时: 全局 ``network.browser.backend`` 非空用它 (压过各站), 否则用该站 ``browser_backend``;
     两者都空时, 只有「一定要用浏览器过盾」的站 (``use_browser=always``, 或来源声明了 ``needs_browser``, 如 javlibrary)
     才走默认顺序 (含两个引擎); 其余站 ``auto`` 且没指定后端的, 只在遇到挑战时才可能用到, 不算.
+    (fork) 声明 ``solver_only`` 的来源不计任何本机引擎.
     """
     from ..crawlers import registry
+    from ..crawlers.actor.registry import actor_registry
     from ..enums import BrowserMode
     from .browser import DEFAULT_BACKEND_ORDER
 
@@ -168,9 +170,11 @@ def configured_engine_backends(hot: HotSettings) -> frozenset[BrowserBackendName
     for site, cfg in hot.scraping.site_config.items():
         if cfg.use_browser is BrowserMode.OFF:
             continue
+        crawler_cls = registry.get(str(site)) or actor_registry.get(str(site))  # (fork) 只作演员来源的站
+        if crawler_cls is not None and crawler_cls.profile().solver_only:
+            continue  # (fork) 只走过盾服务, 全局列表也压不过: 用不到本机引擎
         chain = global_chain or [b for b in cfg.browser_backend if b is not BrowserBackendName.OFF]
         if not chain:
-            crawler_cls = registry.get(str(site))
             must_render = cfg.use_browser is BrowserMode.ALWAYS or (
                 crawler_cls is not None and crawler_cls.profile().needs_browser
             )

@@ -154,8 +154,8 @@ INDEPENDENCE_GROUPS: Mapping[str, str] = {
 }
 """站点 -> 来源组; 不在表里的站各自一组. 同组的站一起只算一票."""
 
-PASSIVE_SITES: frozenset[str] = frozenset({"tmdb"})
-"""(fork) 只接受核对的站 (志愿者编辑、多半抄自别处): 不替别的页面作证, 不算「另有来源」, 生日只在库里与别的站都没有时参与计票."""
+PASSIVE_SITES: frozenset[str] = frozenset({"tmdb", "xslist"})
+"""(fork) 只接受核对的站 (tmdb 是志愿者编辑、多半抄自别处; xslist 是聚合站, 数据来源不明): 不替别的页面作证, 不算「另有来源」, 生日只在库里与别的站都没有时参与计票."""
 
 from ..config.manager import DEFAULT_BIRTHDAY_TIERS  # noqa: E402
 
