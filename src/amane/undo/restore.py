@@ -418,10 +418,11 @@ class _Restorer:
                 self.ids[(table, before["id"])] = value[0] if isinstance(value, list) else value
             return
         if table == "media_files" and self.unmoved is not None:
-            why = why_absent(before["path"], self.unmoved)
+            # 探测文件放线程里: 盘断线时一次要等很久, 不能卡住事件循环
+            why = await asyncio.to_thread(why_absent, before["path"], self.unmoved)
             # 同一路径的行已经在 (原位换过一份又扫进了库): 照常认领, 不比大小
             if why is None and not await find_row(self.session, table, {"path": before["path"]}):
-                why = self.replaced(before)
+                why = await asyncio.to_thread(self.replaced, before)
             if why:
                 self.miss(table, before, why)
                 return
@@ -914,6 +915,18 @@ def _target(table: str, column: str) -> str:
     return dict(references(table)).get(column, "")
 
 
+def _probe_moves(moved: list[list[str]]) -> tuple[set[str], list[str]]:
+    """搬之前看一遍: ``(这次会从回收目录搬回的原路径, 回收目录里已经没有的原路径)``."""
+    going: set[str] = set()
+    absent: list[str] = []
+    for original, stored in moved:
+        if not os.path.lexists(stored):
+            absent.append(original)
+        elif not os.path.lexists(original):
+            going.add(original)
+    return going, absent
+
+
 async def restore(session: AsyncSession, record_id: int, *, chunked: bool = False) -> RestoreResult | None:
     """在调用方的写事务里放回并提交; 记录不存在返回 None, 不能恢复抛 ``RestoreBlocked``. 放回过的不重复做.
 
@@ -996,7 +1009,7 @@ async def restore(session: AsyncSession, record_id: int, *, chunked: bool = Fals
 
         if moved := payload.get("moved"):  # 先把文件搬回来, 文件真的在了才放回库行
             returned = set(earlier.get("returned", []))
-            going = {o for o, stored in moved if os.path.lexists(stored) and not os.path.lexists(o)}
+            going, absent = await asyncio.to_thread(_probe_moves, moved)
             if going - returned:  # 先记下要搬哪些再搬: 中途断电后再点, 认得原位的是自己搬回去的
                 record.restored_note = json.dumps({**earlier, "returned": sorted(returned | going)}, ensure_ascii=False)
                 session.add(record)
@@ -1005,7 +1018,7 @@ async def restore(session: AsyncSession, record_id: int, *, chunked: bool = Fals
 
                 await acquire_write_lock(session)
                 await session.refresh(record)
-            restorer.gone = [Path(o) for o, stored in moved if not os.path.lexists(stored) and o not in returned]
+            restorer.gone = [Path(o) for o in absent if o not in returned]
             restorer.unmoved = await asyncio.to_thread(move_back, moved)
             restorer.returned = (returned | going) - set(restorer.unmoved)
             result.missing += [{"table": "files", "id": p, "reason": r} for p, r in restorer.unmoved.items()]

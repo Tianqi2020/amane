@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from amane.db import backup_judge, backup_sealed, backup_state
+from amane.db import backup_check, backup_judge, backup_sealed, backup_state
 from amane.db import backup_retention as br
 from amane.db.backup_check import check_backup
 from amane.db.backup_entries import Removals, lost_pins, read_entries
@@ -930,3 +930,72 @@ def test_a_full_disk_is_named_and_the_backup_stays(
     assert refused.value.code == "disk_full"
     assert (folder.data / item.name).is_file()
     assert item.name in _sealed_names(folder)
+
+
+# ==================== 第 1 轮修补复看 ====================
+
+
+def test_a_print_missed_while_the_file_was_busy_is_filled_later(
+    folder: Folder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """复看新 1: 钉住时文件被占没算出指纹, 之后要补上, 否则改名又改时间后「不用再找」就认不出它."""
+    real = br.digest_of
+
+    def busy(path: Path) -> str | None:
+        return None if "20260605" in path.name else real(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(br, "digest_of", busy)
+        patch.setattr(backup_check, "digest_of", busy)
+        folder.run(0, 10)
+    folder.run(10, 20)
+    full = folder.made[4]
+    rel = full.relative_to(folder.data).as_posix()
+    place = full.with_name(full.name.replace("pre-x", "pre-cloud"))
+    full.rename(place)
+    os.utime(place, (place.stat().st_atime, place.stat().st_mtime + 3600))
+    folder.run(20, 21)
+    backup_sealed.dismiss(folder.data, rel, now=FIRST + timedelta(days=20, hours=2))
+
+    folder.run(21, 60)
+
+    assert place.is_file()
+
+
+@pytest.mark.parametrize("how", ["deleted", "given-up"])
+def test_unchanged_contents_do_not_get_every_new_backup_sealed(folder: Folder, how: str) -> None:
+    """复看新 2: 内容没变过的库, 封存的一份没了之后, 已有同内容的保着就不再加."""
+    same = {"wob": 7}
+    folder.run(0, 6, same)
+    for name in BOTH:
+        (folder.root / name).unlink()
+    folder.run(6, 7, same)
+    before = _sealed_names(folder)
+    name = min(before)
+    (folder.data / name).unlink()
+    folder.run(7, 8, same)
+    if how == "given-up":
+        backup_sealed.dismiss(folder.data, name, now=FIRST + timedelta(days=7, hours=2))
+
+    folder.run(8, 30, same)
+
+    assert _sealed_names(folder) <= before
+
+
+def test_opening_the_page_again_does_not_reread_the_backups(folder: Folder, monkeypatch: pytest.MonkeyPatch) -> None:
+    """复看新 3: 算过的指纹记着, 第二次打开不重读."""
+    names = _sealed_at_day_6(folder)
+    (folder.data / names[1]).unlink()
+    folder.run(7, 8, {"wob": 7})
+    backup_sealed.dismiss(folder.data, names[1], now=FIRST + timedelta(days=7, hours=2))
+    for day in range(8, 12):
+        folder.add(day, {"wob": 101})  # 和移走的那份内容一样, 还没检查过
+    real = br.digest_of
+    read: list[Path] = []
+    monkeypatch.setattr(br, "digest_of", lambda path: read.append(path) or real(path))
+
+    folder.plan(11)
+    first = len(read)
+    folder.plan(11)
+
+    assert first and len(read) == first == len(set(read))

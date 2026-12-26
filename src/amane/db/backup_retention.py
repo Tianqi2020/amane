@@ -708,14 +708,33 @@ class _Followed:
     """重新封存的: 「不用再找」或移走过原处又有了文件, 或和那一份内容一样."""
 
 
+_DIGESTS: dict[tuple[str, int, int], str] = {}
+"""``(路径, 大小, 修改时间)`` -> 内容指纹: 备份写完就不再改, 打开页面、清理各算一遍没有必要. 只在本进程里记."""
+
+
+def _remembered_digest(path: Path) -> str | None:
+    st = _regular(path)
+    if st is None:
+        return None
+    key = (str(path), st.st_size, st.st_mtime_ns)
+    if (known := _DIGESTS.get(key)) is None and (known := digest_of(path)) is not None:
+        _DIGESTS[key] = known
+    return known
+
+
 def _follow(data_dir: Path, found: list[_Found], checks: dict[Path, CheckResult | None], state: State) -> _Followed:
     """钉住和封存的备份改名、挪了位置时按大小、修改时间和指纹找到它, 把钉子与封存转过去 (改 ``state``); 找不到的列出来."""
     by_rel = {f.rel: f for f in found}
     databases, _ = _files(data_dir)
 
+    # 标记和状态里记过的指纹直接用 (大小、修改时间没变时)
+    for rel, mark in [*state.prints.items(), *((r, s.mark) for r, s in state.sealed.items() if s.mark)]:
+        if mark.sha256:
+            _DIGESTS.setdefault((str(data_dir / rel), mark.size, mark.mtime_ns), mark.sha256)
+
     def digest(path: Path) -> str | None:
         check = checks.get(path)
-        return check.sha256 if check is not None and check.sha256 else digest_of(path)
+        return check.sha256 if check is not None and check.sha256 else _remembered_digest(path)
 
     result = _Followed()
 
@@ -727,23 +746,42 @@ def _follow(data_dir: Path, found: list[_Found], checks: dict[Path, CheckResult 
         db = _database_of(Path(rel).name, databases)
         return [f for f in found if f.rel != rel and f.item.db == db and copy_here(f.item.path, mark, digest)]
 
-    def also_keep(other: _Found, mark: Print, pin: Pin | None, seal: Seal | None) -> None:
-        """内容一样的那份也钉住、封存; 原来那份的记录不动."""
+    def is_sealed(rel: str) -> bool:
+        return (held := state.sealed.get(rel)) is not None and not held.released
+
+    def also_keep(rel: str, mark: Print, pin: Pin | None, seal: Seal | None) -> None:
+        """内容和 ``rel`` 那份一样的备份里至少钉住、封存一份; 已经有一份保着就不再加 (内容没变过的库每份都一样).
+        ``rel`` 的记录不动."""
+        twins = copies(rel, mark)
+        if not twins:
+            return
+        held = elsewhere(rel, mark) + twins
+        other = min(twins, key=lambda f: f.rel)
         own = print_of(other.item.path, mark.sha256)
-        if pin is not None and (merged := merge_pin(state.pins.get(other.rel), pin)) != state.pins.get(other.rel):
-            state.pins[other.rel] = merged
+        if pin is not None and not any(f.rel in state.pins for f in held):
+            state.pins[other.rel] = pin
             if own is not None:
                 state.prints.setdefault(other.rel, own)
             result.revived.append(other.rel)
-        if seal is not None and ((held := state.sealed.get(other.rel)) is None or held.released):
+        if seal is not None and not any(is_sealed(f.rel) for f in held):
             state.sealed[other.rel] = replace(seal, released=False, mark=own)
             result.resealed.append(other.rel)
 
     # 「不用再找」过的又出现了 (原处, 或改了名、挪了位置): 重新钉上
     for rel, gone in list(state.dismissed.items()):
         back = [rel] if rel not in state.pins and _regular(data_dir / rel) is not None else []
-        if gone.mark is not None:  # 只认这一次 (记录随即去掉), 内容一样的也钉上
-            back += [f.rel for f in elsewhere(rel, gone.mark) + copies(rel, gone.mark)]
+        kept: list[str] = []  # 已经钉着的同内容备份
+        if gone.mark is not None:  # 只认这一次 (记录随即去掉), 内容一样的也钉一份
+            exact = [f.rel for f in elsewhere(rel, gone.mark)]
+            twins = sorted(f.rel for f in copies(rel, gone.mark))
+            back += exact
+            kept = [other for other in exact + twins if other in state.pins]
+            if twins and not kept:
+                back.append(twins[0])
+        if not back and kept:  # 有一份保着了: 原处「不用再找」的标记照改名处理掉, 以后不再往别的备份上钉
+            result.moved.append((rel, kept[0]))
+            del state.dismissed[rel]
+            continue
         if not back:
             continue
         for other in back:
@@ -772,8 +810,7 @@ def _follow(data_dir: Path, found: list[_Found], checks: dict[Path, CheckResult 
             if back_as.rel not in state.sealed:
                 state.sealed[back_as.rel] = replace(seal, released=False)
                 result.moved.append((rel, back_as.rel))
-        for twin in copies(rel, seal.mark):
-            also_keep(twin, seal.mark, None, seal)
+        also_keep(rel, seal.mark, None, seal)
     expected = set(state.pins) | {rel for rel, seal in state.sealed.items() if not seal.released}
     for rel in sorted(expected):
         seal = state.sealed.get(rel)
@@ -787,8 +824,7 @@ def _follow(data_dir: Path, found: list[_Found], checks: dict[Path, CheckResult 
             (result.missing_pins if rel in state.pins else result.missing_sealed).append(rel)
             # 照样报找不到; 内容一样的先保住, 用户点了「不用再找」它也还在
             if mark is not None:  # 没记过指纹的认不出内容, 只能照样报找不到
-                for twin in copies(rel, mark):
-                    also_keep(twin, mark, state.pins.get(rel), seal)
+                also_keep(rel, mark, state.pins.get(rel), seal)
             continue
         pin = state.pins.get(rel)
         for other in same:  # 认不准是哪一份时都钉住: 只会多留
@@ -1334,15 +1370,19 @@ def _unlistable(directory: Path) -> bool:
 
 
 def _fill_prints(data_dir: Path, state: State, checks: dict[Path, CheckResult | None]) -> None:
-    """钉住和封存的记下指纹: 改名、挪位置后靠它认. 已经记过的不改 (原处换了内容要看得出来)."""
+    """钉住和封存的记下指纹: 改名、挪位置后靠它认. 已经记过的不改 (原处换了内容要看得出来);
+    当时文件被占、只记下大小和时间的, 这两样没变就补上内容指纹."""
     state.prints = {rel: mark for rel, mark in state.prints.items() if rel in state.pins}
     for rel in state.pins:
         path = data_dir / rel
-        if rel not in state.prints and _regular(path) is not None:
-            check = checks.get(path)
-            sha256 = check.sha256 if check is not None and check.sha256 else digest_of(path)
-            if mark := print_of(path, sha256):
-                state.prints[rel] = mark
+        old = state.prints.get(rel)
+        if (old is not None and old.sha256) or _regular(path) is None:
+            continue
+        check = checks.get(path)
+        sha256 = check.sha256 if check is not None and check.sha256 else digest_of(path)
+        mark = print_of(path, sha256)
+        if mark is not None and (old is None or (mark.size, mark.mtime_ns) == (old.size, old.mtime_ns)):
+            state.prints[rel] = mark
     for rel, seal in list(state.sealed.items()):
         path = data_dir / rel
         if seal.released or (seal.mark is not None and seal.mark.sha256) or path not in checks:

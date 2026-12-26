@@ -3,7 +3,10 @@
 import contextlib
 import importlib
 import json
+import os
 import shutil
+import threading
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -475,3 +478,37 @@ async def test_a_better_copy_already_scanned_at_the_old_place_gets_its_film_back
 
     assert not result.missing
     assert await _sql(repo, "select metadata_id, size from media_files") == [(film.id, 8)]
+
+
+async def test_restore_looks_at_files_off_the_event_loop(
+    repo: Repository, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """复看新 4: 盘断线时探测文件要等很久, 不能在事件循环里做."""
+    *_, video, record = await _deleted_file(repo, tmp_path, recorded=4)
+    stored = tmp_path / "recycle" / "a.mp4"
+    stored.unlink()  # 原件已清掉, 原位另有一份: 三处探测都走到
+    video.write_bytes(b"x" * 4)
+    watched = {str(video), str(stored)}
+    loop_thread = threading.get_ident()
+    on_loop: list[str] = []
+    real_lexists, real_stat = os.path.lexists, Path.stat
+
+    def note(path: object) -> None:
+        if str(path) in watched and threading.get_ident() == loop_thread:
+            on_loop.append(str(path))
+
+    def lexists(path: Any) -> bool:
+        note(path)
+        return real_lexists(path)
+
+    def stat(path: Path, **kwargs: Any) -> os.stat_result:
+        note(path)
+        return real_stat(path, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os.path, "lexists", lexists)
+        patch.setattr(Path, "stat", stat)
+        result = await _restore(repo, record)
+
+    assert not result.missing
+    assert not on_loop
