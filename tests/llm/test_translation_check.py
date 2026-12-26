@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from structlog.testing import capture_logs
 
 from amane.enums import Language, MetadataField
 from amane.llm.segments import split_segments
@@ -134,8 +135,11 @@ async def test_queued_retry_starts_with_a_later_method() -> None:
 @pytest.mark.asyncio
 async def test_invented_age_is_never_adopted() -> None:
     model, users = _model(lambda user, count: GOOD.replace("25岁", "65岁"))
-    assert await LLMTranslator(model, rate_limit=1000).translate(SOURCE, ZH, MetadataField.PLOT) is None
+    with capture_logs() as logs:
+        assert await LLMTranslator(model, rate_limit=1000).translate(SOURCE, ZH, MetadataField.PLOT) is None
     assert len(users) == 9  # 现提示词、极简提示词、逐句 (不合格的句子再换日期占位重问), 哪一种都不采用
+    (dropped,) = [entry for entry in logs if entry["event"] == "translation still invalid, dropped"]
+    assert "65" in dropped["detail"], "日志要写出多出来的是哪个数字"
 
 
 _BIO = "春陽 モカ（はるひ モカ、2002年5月27日 - ）は、日本のAV女優。"
@@ -202,3 +206,23 @@ def test_mistyped_month_in_day_position_is_not_an_invented_date() -> None:
         for i in check_translation("2022年8月3日举行了活动。", "2022年8月3月にイベントが行われた。", Language.ZH_CN)
     ]
     assert "date_invented" not in codes
+
+
+@pytest.mark.asyncio
+async def test_a_sentence_still_unfit_after_every_retry_drops_the_whole_text() -> None:
+    """(fork) 别的句子里写着同一个年份时全文检查看不出来, 但单句已判不合格, 不能拼进去采用."""
+    source = "2018年3月にデビューした日本の女優。東京都出身である。8月1日に別の事務所へ移籍した。"
+
+    def answer(user: str, count: int) -> str:
+        if "8月1日" in user and "2018" not in user:
+            return "2018年8月1日转到其他事务所。"
+        if "東京都" in user and "2018" not in user:
+            return "出身于东京都。"
+        if "⟦T" in user:
+            return "转到其他事务所。"  # 占位符丢了
+        return "2018年3月出道的日本女演员。" if "東京都" not in user else "2018年8月出道于2019年。"
+
+    model, _ = _model(answer)
+    with capture_logs() as logs:
+        assert await LLMTranslator(model, rate_limit=1000).translate(source, ZH, MetadataField.PLOT) is None
+    assert [e["event"] for e in logs].count("translation still invalid, dropped") == 1

@@ -387,3 +387,8 @@ def test_single_source_list_outvoted_by_two_independent_sites_waits_for_review()
 )
 def test_a_name_is_mentioned_only_as_a_whole_name(written: str, found: bool) -> None:
     assert (writing_key("青空一花") in named_in([written])) is found
+
+
+@pytest.mark.parametrize("mark", ["＋", "+", "■", "*"])
+def test_symbols_between_names_break_them_apart(mark: str) -> None:
+    assert writing_key("青空一花") in named_in([f"青空一花{mark}総集編"])

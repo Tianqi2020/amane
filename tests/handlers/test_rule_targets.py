@@ -470,7 +470,7 @@ async def test_actors_with_namesake_pages_or_lookalike_credits_are_picked(repo: 
 
 @pytest.mark.asyncio
 async def test_only_actors_whose_birthday_evidence_changes_are_rerun(repo: Repository) -> None:
-    """(fork) 占位只被 wikipedia 认出: 两个别的站写同一天的要重算; 只有一页、或 wikipedia 自己认出的不用; 正被判对不上的要."""
+    """(fork) 占位只被 wikipedia 认出: 别的站写着这一天的都要重算 (单独一页、同月日不同年份的也受影响)."""
     day = "1990-01-01"
     ids = [
         await _actor_with_pages(repo, name, pages)
@@ -482,35 +482,26 @@ async def test_only_actors_whose_birthday_evidence_changes_are_rerun(repo: Repos
         )
     ]
     await repo.replace_birthday_placeholders([PlaceholderEntry("wikipedia", "month_day", "01-01", 28, 1900, 5.2)])
-    detail: dict[str, object] = {"body_contradiction": {"birthday": [day, ["1988-02-02"]]}}
-    await repo.replace_actor_identity_records(
-        ids[3], [ActorIdentityDraft("javstash", "foreign", "foreign", 0, 0, "", detail, None)]
-    )
-    assert await ACTOR_TARGETS["actor-shared-placeholder-birthday"](repo, ids) == {ids[0], ids[3]}
+    pick = ACTOR_TARGETS["actor-shared-placeholder-birthday"]
+    # 只要有一页写着只被别站认出的占位日期就算; wikidata 那类本站认出的不算
+    assert await pick(repo, ids) == set(ids)
 
 
 @pytest.mark.asyncio
 async def test_only_films_whose_mention_verdict_changes_are_rerun(
-    repo: Repository, layers: tuple[LineageStore, SourcesStore], monkeypatch: pytest.MonkeyPatch
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
 ) -> None:
     lineage, sources = layers
     films = [
         await repo.upsert_metadata(number="ZZT-050", actors=["白石花"]),
         await repo.upsert_metadata(number="ZZT-051", actors=["白石花"]),
     ]
-    ids = [film.id for film in films if film.id is not None]
-    costars = {"ZZT-050": ("大白石花子",), "ZZT-051": ("白石花",)}
+    page = {"film_numbers": [], "film_costars": {"ZZT-050": ["大白石花子"], "ZZT-051": ["白石花"]}}
+    async with repo._write_session() as session:
+        session.add(Actor(name="页主", raw={"sougouwiki": page}))
+        await session.commit()
 
-    async def affected() -> list[int]:
-        return ids
-
-    async def people(number: str) -> list[tuple[Any, ...]]:
-        return [("青山葵", ("sougouwiki",), (), False, "", (), costars[number])]
-
-    monkeypatch.setattr(repo, "costar_affected_ids", affected)
-    monkeypatch.setattr(repo, "get_film_page_people", people)
-
-    assert await movie_targets(["cast-mention-whole-name"], repo, lineage, sources) == {ids[0]}
+    assert await movie_targets(["cast-mention-whole-name"], repo, lineage, sources) == {films[0].id}
 
 
 @pytest.mark.asyncio

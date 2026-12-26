@@ -43,8 +43,10 @@ def release_dates(answer: str, piece: str, held: Mapping[int, str]) -> str | Non
         if f"⟦T{number}⟧" not in piece:
             continue
         value = original.replace("週", "周")
-        # 模型常在占位符后再接一个「年」(「⟦T1⟧年」), 换回后成了「5月1日年」
-        extra = r"(?:\s*年(?![底初末中内间代龄度纪限前后]))?" if value.endswith(("年", "月", "日", "号", "周")) else ""
+        # 模型常在占位符后再接一个「年」(「⟦T1⟧年」「⟦T1⟧年度」), 换回后成了「5月1日年」; 「⟦T1⟧日」成了「8月1日日」
+        extra = r"(?:\s*年(?![底初末中内间代龄纪限前后]))?" if value.endswith(("年", "月", "日", "号", "周")) else ""
+        if value.endswith(("日", "号")):
+            extra += r"(?:\s*[日号](?![本期常子后前语元系]))?"
         written = re.compile(rf"[⟦\[［【]\s*[TＴ]\s*{number}\s*[⟧\]］】]{extra}")
         answer, count = written.subn(lambda _, value=value: value, answer)
         if count != 1:

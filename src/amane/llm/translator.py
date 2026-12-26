@@ -272,6 +272,14 @@ def rejection_reason(
     return reason
 
 
+def _rejected_detail(result: str, source: str, target: Language, field: MetadataField) -> str | None:
+    """(fork) 译后检查里「必须重译」的各条具体是什么 (多出来的年份、日期等), 写进日志供查是真写错还是误拦."""
+    if field is not MetadataField.PLOT:
+        return None
+    found = [f"{i.code}: {i.detail}"[:80] for i in check_translation(result, source, target) if i.blocking]
+    return "; ".join(found[:5]) or None
+
+
 SEGMENTED_STRATEGY = "segmented"
 """(fork) 第三种问法的标识: 原文按句子分段, 各段用极简提示词分别译再拼起来."""
 
@@ -741,7 +749,7 @@ class LLMTranslator:
                 return None  # 离线重算: 缓存里没有, 不调模型 (已记「需要模型」)
             if answered is None:
                 return None
-            result, echoes = answered
+            result, echoes, unfit = answered
             invalid = next(
                 (r for source in echoes if (r := rejection_reason(result, text, source, target, field))), None
             )
@@ -750,12 +758,22 @@ class LLMTranslator:
             if invalid is None and is_garbled(result):
                 # (fork) 译文混进解码失败的字符 (U+FFFD): 同样换提示词再问一次
                 invalid = "replacement_character"
+            invalid = invalid or (unfit[0] if unfit else None)  # (fork) 有一句重问后仍不合格: 整篇不采用
             if invalid is None:
                 if retry_tag:
                     logger.info("translation recovered by retry", field=str(field), strategy=retry_tag)
                 break
         if invalid is not None:
-            logger.warning("translation still invalid, dropped", field=str(field), reason=invalid, strategy=retry_tag)
+            detail = _rejected_detail(result, text, target, field) or (
+                _rejected_detail(unfit[1], unfit[2], target, field) if unfit else None
+            )
+            logger.warning(
+                "translation still invalid, dropped",
+                field=str(field),
+                reason=invalid,
+                strategy=retry_tag,
+                detail=detail,
+            )
             record_failure(field, TranslationFailureKind.INVALID_OUTPUT, retry=retry_tag)
             return None
         if is_garbled(result):
@@ -786,11 +804,12 @@ class LLMTranslator:
         target: Language,
         field: MetadataField,
         notes: Sequence[str],
-    ) -> tuple[str, tuple[str, ...]] | None:
-        """(fork) 按第 ``method`` 种问法问一次: 返回 (换回占位符的译文, 查提示词回显要对照的文字); 没拿到为 ``None``."""
+    ) -> tuple[str, tuple[str, ...], tuple[str, str, str] | None] | None:
+        """(fork) 按第 ``method`` 种问法问一次: 返回 (换回占位符的译文, 查提示词回显要对照的文字, 重问后仍不合格的那一句的
+        ``(原因, 译文, 原句)``); 没拿到为 ``None``."""
         if method == 0:
             answer = await self._ask(model, system_prompt=request.system, user_prompt=request.user, field=field)
-            return (self._settled(answer, request, text), (request.echo_source,)) if answer else None
+            return (self._settled(answer, request, text), (request.echo_source,), None) if answer else None
         # 重问必须换请求: 同样的提示词与参数会得到同样的输出 (本机模型对长提示词陷入回显时尤其如此),
         # 所以换极简提示词并调高温度. 回显的是哪份提示词就按哪份判, 也覆盖首次的提示词.
         sakura = is_sakura(str(model.model_name))
@@ -805,6 +824,7 @@ class LLMTranslator:
             pieces = [(request.source, "")]
         answers: list[str] = []
         echoes: list[str] = []
+        unfit: tuple[str, str, str] | None = None
 
         async def ask(piece: str, extra: Sequence[str]) -> str | None:
             system, user = build_retry_prompts(target, piece, extra, sakura=sakura)
@@ -817,7 +837,7 @@ class LLMTranslator:
             answer = await ask(piece, piece_notes)
             if not answer:
                 return None
-            if method == 3 and blocking_reason(check_translation(answer, piece, target)) is not None:
+            if method == 3 and (reason := blocking_reason(check_translation(answer, piece, target))) is not None:
                 # 合格的句子留下, 只重问不合格的这一句: 日期换成占位符, 模型看不到数字就编不出来
                 masked, held = hold_dates(piece)
                 extra = piece_notes if PLACEHOLDER_NOTE in piece_notes else [PLACEHOLDER_NOTE, *piece_notes]
@@ -829,8 +849,10 @@ class LLMTranslator:
                     if released is not None and blocking_reason(check_translation(released, piece, target)) is None:
                         answer = released
                         break
+                else:  # 没得占位, 或重问几次仍不合格
+                    unfit = unfit or (reason, answer, piece)
             answers.append(answer + gap)
-        return self._settled("".join(answers), request, text), (*dict.fromkeys(echoes), request.echo_source)
+        return self._settled("".join(answers), request, text), (*dict.fromkeys(echoes), request.echo_source), unfit
 
     @staticmethod
     def _settled(answer: str, request: AskRequest, text: str) -> str:

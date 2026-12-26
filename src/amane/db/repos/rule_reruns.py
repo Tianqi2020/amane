@@ -23,7 +23,7 @@ from ...enums import ActorGender, MetadataField, SiteName
 from ...parsing import ContentType
 from ...utils.film_page_date import other_film
 from ...utils.text import has_missing_target_notice
-from ..actor_film_index import actor_film_index
+from ..actor_film_index import actor_film_index, film_key
 from ..models import (
     Actor,
     ActorAlias,
@@ -317,6 +317,48 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                             continue
                     out.setdefault(actor_id, set()).add(metadata_id)
             return out
+
+    async def costar_mention_inputs(self) -> list[tuple[int, list[set[str]], list[tuple[str, ...]]]]:
+        """(fork) 有素人百科页写了共演者的片: ``(影片 id, 各位相关演员的名字与别名, 各页条目写的人)``. 名单里的、资料页列了本片的算相关.
+
+        全库一次读完在内存里比 (启动时挑范围用, 不逐部查库)."""
+        async with self._session() as session:
+            written: dict[str, list[tuple[str, tuple[str, ...]]]] = {}
+            stmt = select(func.json_extract(col(Actor.raw), "$.sougouwiki.film_costars")).where(
+                func.json_type(col(Actor.raw), "$.sougouwiki.film_costars") == "object"
+            )
+            for found in (await session.exec(stmt)).all():
+                for number, people in json.loads(found).items():
+                    written.setdefault(film_key(number), []).append((number, tuple(people)))
+            spellings: dict[int, set[str]] = {}
+            for actor_id, name in [
+                *(await session.exec(select(col(Actor.id), col(Actor.name)))).all(),
+                *(await session.exec(select(col(ActorAlias.actor_id), col(ActorAlias.name)))).all(),
+            ]:
+                if actor_id is not None:
+                    spellings.setdefault(actor_id, set()).add(name)
+            cast: dict[int, list[int]] = {}
+            stmt = select(col(MetadataActor.metadata_id), col(MetadataActor.actor_id))
+            for metadata_id, actor_id in (await session.exec(stmt)).all():
+                cast.setdefault(metadata_id, []).append(actor_id)
+            films = (
+                await session.exec(select(col(Metadata.id), col(Metadata.number)).where(metadata_not_discarded()))
+            ).all()
+            index = actor_film_index(session)
+            out: list[tuple[int, list[set[str]], list[tuple[str, ...]]]] = []
+            for done, (metadata_id, number) in enumerate(films):
+                if done % 200 == 0:
+                    await asyncio.sleep(0)
+                texts = [
+                    people
+                    for listed, people in written.get(film_key(number), ())
+                    if number_match(listed, number) is not NumberMatch.NONE
+                ]
+                if metadata_id is None or not texts:
+                    continue
+                related = {*cast.get(metadata_id, ()), *(row[0] for row in await index.listings(session, number))}
+                out.append((metadata_id, [spellings[i] for i in related if i in spellings], texts))
+        return out
 
     async def films_with_other_film_entries(self, actor_id: int | None = None) -> set[int]:
         """(fork) 有演员的素人百科作品表里同番号那一条其实是另一部片 (``other_film``) 的片; 给 ``actor_id`` 时只看这位,

@@ -11,7 +11,7 @@
 演员简介的译文不合格、试过的问法用完的, 程序里加了新问法时 (``llm/translator.py::LATEST_STRATEGY``) 同样在空闲时再排一次,
 每种问法只要真试过一次就不再排 (翻译任务记在译文记录的 ``error_retry``); 任务没跑成的按同样的退避与次数上限再排 (次数只记在内存).
 
-次数和上次时间存在库里 (``Repository.auto_retranslate_history``: 自动重译组下的任务), 重启 (开发版每次合入都会重启) 不清零.
+影片的次数和上次时间存在库里 (``Repository.auto_retranslate_history``: 自动重译组下的任务), 重启 (开发版每次合入都会重启) 不清零.
 """
 
 import asyncio

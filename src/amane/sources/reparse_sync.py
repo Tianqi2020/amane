@@ -1,103 +1,131 @@
 """(fork) 重新解析出的新快照同步进主库 ``raw`` 并记女优编号.
 
 离线重算只比字段值: 快照里只多了编号的片判 ``same``、不会写库, 而按编号认人、拆人读的是主库 ``raw`` 与 ``actor_site_ids``.
-按 ``reparse_checks`` 做 (中断后续做不漏), 重复执行结果不变.
+直接拿现行的重新解析快照与 ``raw`` 比, 不看核对表的代码版本与状态 (下一版解析同一页会判「没变化」), 重复执行结果不变.
 """
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from itertools import batched
 from typing import TYPE_CHECKING, Any
 
 from ..aggregate.actor_site_ids import actor_site_id_entries
-from ..build_info import code_version
 from ..db.raw_archive import strip_marks
 from ..lineage import append_only as ao
-from .reparse import CHECK_COLUMNS, CHECK_INDEXES, CHECKS
-from .store import SNAPSHOTS, decode_payload
+from .store import REPARSE_SOURCE, SNAPSHOTS, decode_payload
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Collection, Sequence
 
     from ..db.repository import Repository
     from ..lineage.store import LineageStore
     from .store import SourcesStore
 
 _BATCH = 200
+_CURRENT = (
+    f"SELECT id, metadata_id, subject_key FROM {SNAPSHOTS} WHERE +superseded_by IS NULL AND source = '{REPARSE_SOURCE}'"
+)
+_PROGRESS = "reparse_sync_runs"
+_BACKFILL = "current-reparsed-raw"
 
 
 def _marks(snapshot: Mapping[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in snapshot.items() if key.startswith("_")}
 
 
-async def sync_reparsed(
-    repo: Repository, sources: SourcesStore, lineage: LineageStore, metadata_ids: Collection[int]
-) -> int:
-    """这个代码版本下重新解析有变化的快照换进主库 ``raw`` (内部标记保留; ``raw`` 里没有这个站、或指向另一页的不动), 返回改了几部."""
-    checks = await lineage.connection()
-    await ao.ensure_table(checks, CHECKS, CHECK_COLUMNS, indexes=CHECK_INDEXES)
-    async with checks.execute(
-        f"SELECT metadata_id, snapshot_id FROM {CHECKS} WHERE superseded_by IS NULL AND code_version = ? "
-        "AND status IN ('updated', 'rejected')",
-        [code_version()],
-    ) as cursor:
-        rows = [(row[0], int(row[1])) for row in await cursor.fetchall()]
-    wanted = set(metadata_ids)
+async def sync_reparsed(repo: Repository, sources: SourcesStore, metadata_ids: Collection[int]) -> int:
+    """这几部片现行的重新解析快照换进主库 ``raw`` (内部标记保留; ``raw`` 里没有这个站、或指向另一页的不动), 返回改了几部."""
     conn = await sources.connection()
+    wanted = set(metadata_ids)
+    found: list[tuple[int, int]] = []
+    for chunk in batched(sorted(wanted), _BATCH, strict=False):
+        marks = ",".join("?" * len(chunk))
+        async with conn.execute(f"{_CURRENT} AND metadata_id IN ({marks})", list(chunk)) as cursor:
+            found += [(int(row[0]), int(row[1])) for row in await cursor.fetchall()]
+    by_key: dict[str, str] = {}
+    for number in (await repo.get_metadata_numbers(wanted)).values():
+        by_key[number] = by_key[number.upper()] = number
+    early: list[tuple[int, str]] = []
+    for chunk in batched(sorted(by_key), _BATCH, strict=False):
+        marks = ",".join("?" * len(chunk))
+        query = f"{_CURRENT} AND subject_kind = 'movie' AND subject_key IN ({marks}) AND metadata_id IS NULL"
+        async with conn.execute(query, list(chunk)) as cursor:
+            early += [(int(row[0]), by_key[str(row[2])]) for row in await cursor.fetchall()]
+    found += [(snapshot, film) for snapshot, film in await _films_of(repo, early) if film in wanted]
+    return await _apply(repo, conn, found)
+
+
+async def sync_all_reparsed(repo: Repository, sources: SourcesStore, lineage: LineageStore) -> int:
+    """全库现行的重新解析快照补进主库一次 (以前只同步当前代码版本判「有变化」的, 早期快照漏了). 不重算.
+
+    按快照 id 分批, 每批记进度: 中断后接着做, 做完的不再扫."""
+    progress = await lineage.connection()
+    await ao.ensure_table(progress, _PROGRESS, "name TEXT NOT NULL, last_id INTEGER NOT NULL, done INTEGER NOT NULL")
+    rows = await ao.current_rows(progress, _PROGRESS, {"name": _BACKFILL})
+    if any(row["done"] for row in rows):
+        return 0
+    after = max((int(row["last_id"]) for row in rows), default=0)
+    conn = await sources.connection()
+    changed = 0
+    while True:
+        async with conn.execute(
+            f"{_CURRENT} AND subject_kind = 'movie' AND id > ? ORDER BY id LIMIT {_BATCH}", [after]
+        ) as cursor:
+            batch = [(int(row[0]), row[1], str(row[2])) for row in await cursor.fetchall()]
+        if batch:
+            after = batch[-1][0]
+            numbered = [(snapshot, int(film)) for snapshot, film, _ in batch if film is not None]
+            early = await _films_of(repo, [(snapshot, key) for snapshot, film, key in batch if film is None])
+            changed += await _apply(repo, conn, [*numbered, *early])
+        await ao.append_row(
+            progress,
+            _PROGRESS,
+            {"name": _BACKFILL, "last_id": after, "done": int(not batch)},
+            key={"name": _BACKFILL},
+            source="reparse",
+        )
+        if not batch:
+            return changed
+        await asyncio.sleep(0.05)  # 后台补数据, 让开写库的其它任务
+
+
+async def _films_of(repo: Repository, early: Sequence[tuple[int, str]]) -> list[tuple[int, int]]:
+    """早期快照没记影片编号: 按番号认, 只在这个番号只有一部片时认 (同离线重算读快照的口径). ``(快照 id, 番号)`` -> ``(快照 id, 影片 id)``."""
+    films: dict[str, int | None] = {}
+    out: list[tuple[int, int]] = []
+    for snapshot, number in early:
+        if number not in films:
+            found = await repo.list_metadata_by_number(number)
+            films[number] = found[0].id if len(found) == 1 else None
+        if (film := films[number]) is not None:
+            out.append((snapshot, film))
+    return out
+
+
+async def _apply(repo: Repository, conn: Any, found: Sequence[tuple[int, int]]) -> int:
+    """``(快照 id, 影片 id)``: 换进 ``raw`` 并记女优编号, 返回改了几部. 相同的不写, 重复做结果不变."""
     todo: dict[int, list[int]] = {}
-    early: set[int] = set()
-    for metadata_id, snapshot_id in rows:
-        if metadata_id is None:
-            early.add(snapshot_id)
-        elif metadata_id in wanted:
-            todo.setdefault(int(metadata_id), []).append(snapshot_id)
-    if early:
-        for snapshot_id, film in (await _early_snapshots(repo, conn, wanted, early)).items():
-            todo.setdefault(film, []).append(snapshot_id)
+    for snapshot, film in found:
+        todo.setdefault(film, []).append(snapshot)
     changed = 0
     for chunk in batched(sorted(todo), _BATCH, strict=False):
         updates: dict[int, dict[str, dict[str, Any]]] = {}
         for metadata_id in chunk:
-            for snapshot_id in todo[metadata_id]:
+            for snapshot_id in sorted(todo[metadata_id]):
                 async with conn.execute(
-                    f"SELECT site_key, payload FROM {SNAPSHOTS} WHERE id = ? AND superseded_by IS NULL", [snapshot_id]
+                    f"SELECT site_key, payload FROM {SNAPSHOTS} WHERE id = ?", [snapshot_id]
                 ) as cursor:
-                    found = await cursor.fetchone()
-                if found is not None:
-                    updates.setdefault(metadata_id, {})[str(found[0])] = decode_payload(found[1])
+                    row = await cursor.fetchone()
+                if row is not None:
+                    updates.setdefault(metadata_id, {})[str(row[0])] = decode_payload(row[1])
         for metadata_id, raw in (await repo.replace_raw_snapshots(updates, _merge)).items():
             changed += 1
             entries = actor_site_id_entries(raw, await repo.get_film_cast_names(metadata_id))
             if entries:
                 await repo.record_actor_site_ids(entries)
     return changed
-
-
-async def _early_snapshots(repo: Repository, conn: Any, wanted: set[int], snapshot_ids: set[int]) -> dict[int, int]:
-    """早期快照没记影片编号: 按番号认, 只在这个番号只有一部片时认 (同离线重算读快照的口径). 返回 {快照 id: 影片 id}.
-
-    本函数按批被反复调用, 早期行很多: 从 ``wanted`` 这几部的番号去找它们的早期行, 不相干的行不查."""
-    by_key: dict[str, str] = {}
-    for number in (await repo.get_metadata_numbers(wanted)).values():
-        by_key[number] = by_key[number.upper()] = number
-    matched: dict[str, list[int]] = {}
-    for chunk in batched(sorted(by_key), _BATCH, strict=False):
-        marks = ",".join("?" * len(chunk))
-        async with conn.execute(
-            f"SELECT id, subject_key FROM {SNAPSHOTS} WHERE subject_kind = 'movie' AND subject_key IN ({marks}) "
-            "AND metadata_id IS NULL AND superseded_by IS NULL",
-            list(chunk),
-        ) as cursor:
-            for snapshot_id, key in await cursor.fetchall():
-                if int(snapshot_id) in snapshot_ids:
-                    matched.setdefault(by_key[str(key)], []).append(int(snapshot_id))
-    out: dict[int, int] = {}
-    for number, ids in matched.items():
-        films = await repo.list_metadata_by_number(number)
-        if len(films) == 1 and films[0].id in wanted:
-            out.update(dict.fromkeys(ids, films[0].id))
-    return out
 
 
 def _merge(current: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, Any] | None:

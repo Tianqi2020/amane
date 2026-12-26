@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from datetime import date, timedelta
 from typing import TYPE_CHECKING
@@ -16,13 +17,12 @@ from ..aggregate.actor_identity import (
     backed_birthdays,
     is_other_birthday,
     is_unnamed_page,
-    source_group,
 )
 from ..aggregate.actor_merge import ACTOR_MIN_INDEPENDENT_SOURCES, NON_INDEPENDENT_SITES, site_group
 from ..aggregate.birthday_precision import table_from_entries
 from ..aggregate.birthday_slip import EARLY_DAY_SITES, days_apart
 from ..aggregate.cast_counter import MIN_NAME_PART
-from ..aggregate.cast_ruling import PagePerson, named_in, writing_key
+from ..aggregate.cast_ruling import named_in, writing_key
 from ..aggregate.costar_gate import COMPLETE_CAST_SITES, weakly_supported
 from ..aggregate.engine import ARCHIVE_RESCUE_SITES
 from ..aggregate.identity import is_legacy_mark
@@ -105,24 +105,22 @@ async def _other_film_entries(repo: Repository, lineage: LineageStore, sources: 
 
 async def _mention_changed(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """(fork) 资料页条目点没点到某人, 新旧判法结论不同的片. 旧判法 (整串子串) 只留在这里挑范围."""
+    read: dict[tuple[str, ...], tuple[str, set[str]]] = {}
+    key_of: dict[str, str] = {}
     found: set[int] = set()
-    for meta in await repo.get_metadata_by_ids(await repo.costar_affected_ids()):
-        assert meta.id is not None
-        pages = [PagePerson(*row) for row in await repo.get_film_page_people(meta.number)]
-        texts = [page.costars for page in pages if page.costars]
-        if not texts:
-            continue
-        names = list(dict.fromkeys([*meta.actors, *(page.name for page in pages)]))
-        identity = await load_actor_identity(repo, names, exclude_metadata_id=meta.id, number=meta.number)
-        for name in names:
-            entity = identity.get(name)
-            spellings = [name, *(entity.known_names if entity else ())]
-            keys = {key for n in spellings if len(key := writing_key(n)) >= MIN_NAME_PART}
-            if any(
-                any(key in writing_key(" ".join(text)) for key in keys) is not bool(keys & named_in(text))
-                for text in texts
-            ):
-                found.add(meta.id)
+    for done, (metadata_id, people, texts) in enumerate(await repo.costar_mention_inputs()):
+        if done % 100 == 0:
+            await asyncio.sleep(0)
+        for text in texts:
+            if text not in read:
+                read[text] = (writing_key(" ".join(text)), named_in(text))
+        for names in people:
+            for name in names:
+                if name not in key_of:
+                    key_of[name] = writing_key(name)
+            keys = {key for name in names if len(key := key_of[name]) >= MIN_NAME_PART}
+            if any(any(key in read[t][0] for key in keys) is not bool(keys & read[t][1]) for t in texts):
+                found.add(metadata_id)
                 break
     return found
 
@@ -283,8 +281,7 @@ async def _alias_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
 
 
 async def _shared_placeholder_birthdays(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
-    """(fork) 只挑取值可能变的. 变的只是「本站没认出、别的站认出」是占位的日期原来起过的作用: 两个以上独立来源组的这种页面写着
-    同一个完整日期 (原来互相作证); 或者这种日期的页面现在正被判「生日与身材对不上」(现在当占位, 不再判)."""
+    """(fork) 有资料页写着「本站没认出、别站认出」是占位的完整日期的: 只有这种日期原来起过的作用变了."""
     entries, _ = await repo.list_birthday_placeholders()
     table = table_from_entries([e for e in entries if e.kind != "none"])
     if not table:
@@ -294,25 +291,12 @@ async def _shared_placeholder_birthdays(repo: Repository, actor_ids: Sequence[in
         real = days_apart(day, day) is not None
         return real and table.demote(site, day) == day and table.unwitnessed(site, day)
 
-    mismatched = {
-        (row.actor_id, row.site)
-        for row in await repo.list_actor_identity_records()
-        if "body_contradiction" in (row.detail or {})
+    given = await repo.collect_actor_site_birthdays()
+    return {
+        actor_id
+        for actor_id in actor_ids
+        if any(site not in PASSIVE_SITES and newly(site, day) for site, day in given.get(actor_id, {}).items())
     }
-    found: set[int] = set()
-    for actor in await repo.get_actors(actor_ids):
-        assert actor.id is not None
-        witnesses: dict[str, set[str]] = {}
-        for site, page in (actor.raw or {}).items():
-            day = str(page.get("birthday") or "") if isinstance(page, dict) else ""
-            if site in PASSIVE_SITES or not newly(site, day):
-                continue
-            witnesses.setdefault(day[:10], set()).add(source_group(site))
-            if (actor.id, site) in mismatched:
-                found.add(actor.id)
-        if any(len(groups) >= 2 for groups in witnesses.values()):
-            found.add(actor.id)
-    return found
 
 
 async def _used_pages(repo: Repository, actor_ids: Sequence[int]) -> AsyncIterator[tuple[Actor, dict[str, dict]]]:

@@ -2052,7 +2052,7 @@ def _apply_misfiled_pages(
             meta,
             hers=named or spelled or _page_name_is_hers(site, res, present, display_name),
             birthdays=checked,
-            is_placeholder=lambda s, day: placeholders is not None and placeholders.demote(s, day) != day,
+            is_placeholder=lambda s, day: placeholders is not None and placeholders.unwitnessed(s, day),  # (fork)
             group_of=source_group,
             own_film=res.assessments[site].common > 0 and not films.excluded_ids,
         )

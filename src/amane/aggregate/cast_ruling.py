@@ -59,7 +59,7 @@ _HIRAGANA_SHIFT = str.maketrans({chr(c): chr(c - 0x60) for c in range(0x30A1, 0x
 _TOTAL_IN = re.compile(r"(?:ほか|他)\s*計\s*([0-9０-９]+)\s*[名人]")
 _MORE_IN = re.compile(r"(?:ほか|他)\s*([0-9０-９]+)\s*[名人]")
 _PARTIAL_IN = re.compile(r"ほか\s*$|他多数\s*$")
-_MENTION_BREAK = re.compile(r"[:,/()\[\]【】「」『』&×;。、→⇒~〜|]+")  # NFKC 之后: 全角标点已是半角
+_MENTION_BREAK = re.compile(r"[:,/()\[\]【】「」『』&×;。、→⇒~〜|+■*]+")  # NFKC 之后: 全角标点已是半角
 _WORD_BREAK = re.compile(r"[\s・·]+")
 _HONORIFIC = re.compile(r"(?:ほか|他|さん|ちゃん)+$")
 
