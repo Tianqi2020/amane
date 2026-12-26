@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
@@ -72,7 +72,7 @@ def is_minnano_page(text: str) -> bool:
     return any(marker in text for marker in _REAL_PAGE_MARKERS)
 
 
-async def get_minnano_page(client: HttpClient, url: str, cookies: Mapping[str, str]) -> str:
+async def get_minnano_page(client: HttpClient, url: str, cookies: dict[str, str] | None) -> str:
     """(fork) 按主机门取一页. Surfshark 节点取到认不出的页面时停用该节点, 回原线路重取; 仍认不出按被拦处理 (抛错)."""
 
     async def once() -> str:
