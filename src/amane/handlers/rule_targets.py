@@ -19,6 +19,7 @@ from ..aggregate.actor_merge import ACTOR_MIN_INDEPENDENT_SOURCES, NON_INDEPENDE
 from ..aggregate.costar_gate import COMPLETE_CAST_SITES, weakly_supported
 from ..aggregate.engine import ARCHIVE_RESCUE_SITES
 from ..aggregate.identity import is_legacy_mark
+from ..aggregate.media_urls import is_bare_host
 from ..aggregate.stale import IDENTITY_MARK, retry_decision
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.models import FilmActor, MediaMetadata
@@ -125,6 +126,11 @@ async def _duga_compared(repo: Repository, lineage: LineageStore, sources: Sourc
     ) as cursor:
         found = {str(number) for (number,) in await cursor.fetchall()}
     return await _films_numbered(repo, found)
+
+
+async def _bare_host_images(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """图片字段里有只有图床根地址的网址的片."""
+    return {metadata_id async for metadata_id, urls in repo.iter_image_urls() if any(map(is_bare_host, urls))}
 
 
 async def _legacy_marked_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
@@ -294,6 +300,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "lineage-sources": _unmatched_records,
     "weak-cast": _weak_casts_asked,
     "duga-compare": _duga_compared,
+    "bare-host-images": _bare_host_images,
     "legacy-identity-marks": _legacy_marked_films,
     "rerun-gaps": _rerun_gap_films,
     "identity-marks-cleared": _stuck_identity_marks,

@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 from sqlmodel import col, select
 
+from amane.aggregate.models import FetchAttempt
 from amane.config import HotSettings
 from amane.config.manager import ACTOR_PROFILE_SITES
 from amane.crawlers.actor.base import ActorCrawler
@@ -23,8 +24,13 @@ from amane.handlers.actor_site_backfill import (
     sync_new_profile_sites,
 )
 from amane.handlers.online_check import PRIORITY as PRIORITY_BACKFILL
+from amane.sources import SOURCES_DB_NAME, SourcesStore
+from amane.sources import runtime as sources_runtime
+from amane.sources.actor_answers import encode_asked
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from amane.db.repository import Repository
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
@@ -70,6 +76,31 @@ async def test_queue_only_actors_without_the_site_snapshot(repo: Repository) -> 
     [task] = await _queued(repo)
     assert task.payload["actor_id"] == missing and task.payload["only_sites"] == ["av_league"]
     assert task.payload["no_organize"] is True and task.priority == BACKFILL_PRIORITY < PRIORITY
+
+
+async def test_site_backfill_skips_known_misses(repo: Repository, tmp_path: Path) -> None:
+    missed = await _actor(repo, "甲", {})
+    renamed = await _actor(repo, "乙", {})
+    await _actor(repo, "丙", {})  # 没问过
+    store = SourcesStore(tmp_path / SOURCES_DB_NAME)
+    previous = sources_runtime.get_store()
+    sources_runtime.set_store(store)
+    try:
+        for actor_id, name in ((missed, "甲"), (renamed, "乙")):
+            note = encode_asked({f"name:{name}"})
+            attempt = FetchAttempt("av_league", "miss", datetime.now(UTC), reason="not_found", note=note)
+            await store.record_observations(
+                subject_kind="actor", subject_key=str(actor_id), actor_id=actor_id, observations=[], attempts=[attempt]
+            )
+        actor = await repo.get_actor(renamed)
+        assert actor is not None
+        await repo.save_actor(actor, aliases=["新别名"])
+
+        assert await queue_site_backfill(repo, ["av_league"]) == {"av_league": 2}
+    finally:
+        sources_runtime.set_store(previous)
+        await store.close()
+    assert missed not in {t.payload["actor_id"] for t in await _queued(repo)}
 
 
 async def test_actors_without_works_are_skipped_by_default(repo: Repository) -> None:

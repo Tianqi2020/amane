@@ -1114,7 +1114,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
     async def fill_series_titles(self, fills: Sequence[SeriesTitleFill]) -> tuple[int, list[int]]:
         """(fork) 补日文标题与空着的演员, 返回改了的作品数与它们所在的清单.
 
-        改了的作品规则版本归零 (人工分类的除外): 以前按英文标题问到的大模型答复作废, 下次分类重判."""
+        改了的作品规则版本归零 (人工分类的除外): 下次分类重判, 以前按英文标题问到的大模型答复在有疑例时重问 (规则没有结论的合集判定保留)."""
         changed = 0
         catalogs: set[int] = set()
         async with self._write_session() as session:

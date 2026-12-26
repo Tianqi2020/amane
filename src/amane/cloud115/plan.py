@@ -457,7 +457,9 @@ def build_plan(
         kind = _organize_kind(facts) if file.verified else Cloud115PlanKind.ORGANIZE_UNVERIFIED
         seller = versions.seller(file.origin)
         film_folder = None
-        if not scope.reviewing(there.path):
+        if scope.reviewing(there.path):
+            kind = Cloud115PlanKind.REVIEW  # 副本还等看过: 后跟的字幕等算在「放到待审核」里
+        else:
             film_folder = (
                 layout.folders(number, facts, seller)
                 if file.verified

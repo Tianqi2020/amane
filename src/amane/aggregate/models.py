@@ -40,6 +40,8 @@ class FetchAttempt:
     duration_ms: int | None = None
     http_status: int | None = None
     """来源抛 ``SourceError`` 时它自带的状态码; 没有时来源库取截到的最后一个页面的状态码."""
+    note: str | None = None
+    """(fork) 这条尝试自己的备注, 有时顶替整批的 ``note`` (演员的「没有」记当时拿什么去问, ``sources/actor_answers.py``)."""
 
 
 @dataclass

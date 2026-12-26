@@ -44,6 +44,17 @@ async def test_startup_does_not_requeue_organize(repo: Repository, board: AlertB
     assert "1 个整理任务" in alert.params["title"]
 
 
+@pytest.mark.asyncio
+async def test_startup_does_not_requeue_an_old_cloud115_apply(repo: Repository, board: AlertBoard) -> None:
+    task = await repo.create_task(TaskType.CLOUD115_APPLY, {"undo_batch": 3})
+    assert task.id is not None
+    await repo.fail_task(task.id, "database is locked")
+
+    assert await revive_transient_failed(repo, (TaskType.CLOUD115_APPLY,)) == 0
+
+    assert [t.status for t in await repo.list_tasks()] == [TaskStatus.FAILED]
+
+
 def test_dismiss_clears_one_alert_and_its_count(board: AlertBoard) -> None:
     failures.note("a", "甲", "x", threshold=1)
     failures.note("b", "乙", "x", threshold=1)

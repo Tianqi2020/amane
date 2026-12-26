@@ -1,8 +1,8 @@
-"""(fork) XsList (https://xslist.org) 演员资料来源: 生日 / 身高 / 三围 / 罩杯 / 简介 / 头像 / 作品番号.
+"""(fork) XsList (https://xslist.org) 演员资料来源: 生日 / 身高 / 三围 / 罩杯 / 简介 / 作品番号.
 
 站点在质询页后面, ``profile()`` 声明 ``needs_browser`` 与 ``solver_only``: 取页一律走 ``client.get_html``, 只用盾服务 (solver) 后端,
 不用本机浏览器引擎, 不进角落小窗, 不退回普通直连. solver 过盾拿到 clearance 后按该后端原有机制经同一出口直连复用 (失效回 solver,
-与 JavLibrary 相同). 头像图片和其他来源一样直接下载.
+与 JavLibrary 相同). 头像不收: 图片同在质询后面, solver 只能取网页, 直连下载会被质询挡下 (403) 并让出口冷却.
 
 搜索 ``/search?query=<名字>&lg=en`` 是子串匹配, 结果 ``ul.r`` 里每条标题是「罗马字 - 日文名」; 只认整名相同的条目, 同名多条不猜.
 无结果页的正文是 ``No results found.``.
@@ -31,8 +31,6 @@ from ..models import ActorMetadata
 
 _NO_RESULT = "No results found."
 _NO_BIOGRAPHY = "No biography"
-_PLACEHOLDER_IMAGE = "/assets/images/anonymous"
-"""没有照片时的占位图."""
 _MODEL_ID = re.compile(r"/model/(\d+)\.html")
 _AGE = re.compile(r"(?:^|/)\s*Age\s*\d+\s*$")
 _BORN = re.compile(r"Born:\s*([A-Za-z]+)\s+(\d{1,2}),\s*(\d{4})")
@@ -138,7 +136,6 @@ def parse_model(text: str, url: str) -> ActorMetadata | None:
         sizes = [int(value) if _SIZE.fullmatch(value) else None for value in found.groups()]
     cup = _CUP.search(profile)
     height = _HEIGHT.match(html.xpath('//span[@itemprop="height"]/text()').get() or "")
-    image = html.xpath('//img[@itemprop="image"]/@src').get()
     model_id = _MODEL_ID.search(url)
     numbers, oldest = _works(html)
     return ActorMetadata(
@@ -151,7 +148,7 @@ def parse_model(text: str, url: str) -> ActorMetadata | None:
         hip=sizes[2],
         cup=cup[1].upper() if cup else None,
         overview=_biography(html),
-        image_urls=[urljoin(url, image)] if image and _PLACEHOLDER_IMAGE not in image else [],
+        image_urls=[],  # 头像在质询后面, 直连下载会被挡下; 头像由其他来源提供
         provider_ids={"xslist": model_id[1]} if model_id else {},
         source_url=url,
         film_numbers=numbers,
