@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
@@ -10,13 +11,13 @@ import pytest
 
 from amane.config import HotSettings
 from amane.db.models import Actor
+from amane.db.repo_types import WriteMode
 from amane.enums import ActorField
+from amane.handlers import actor_image_retry, actor_retry
 from amane.handlers.actor_image_retry import BATCH, retry_missing_avatars
 from amane.handlers.actor_retry import ActorRetryScheduler
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from amane.db.repository import Repository
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
@@ -140,14 +141,61 @@ async def test_one_round_is_capped_and_alternates_between_hosts(repo: Repository
     assert store.asked[1][0] == "https://b.example.test/x.jpg"
 
 
-async def test_the_scheduler_does_nothing_while_the_queue_is_paused(repo: Repository, tmp_path: Path) -> None:
+@pytest.mark.parametrize("paused", [True, False])
+async def test_the_scheduler_does_nothing_while_the_queue_is_paused(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch, paused: bool
+) -> None:
     await _actor(repo, "架空甲子", [URL])
     store = FakeStore()
+    sources = SimpleNamespace(resource_fetch_history=store.fetch_history)
+    monkeypatch.setattr(actor_retry.sources_runtime, "get_store", lambda: sources)
     scheduler = ActorRetryScheduler(
         repo,
         HotSettings,
-        lambda: True,
+        lambda: paused,
         get_images=lambda: (store, AsyncMock()),  # type: ignore[arg-type, return-value]
     )
     await scheduler.tick()
-    assert not store.asked
+    assert bool(store.asked) is not paused
+
+
+async def test_a_list_changed_during_the_round_is_not_overwritten(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    actor_id = await _actor(repo, "架空甲子", [URL, "https://img.example.test/old.jpg"])
+    newer = [URL, "https://img.example.test/new.jpg"]
+
+    class Rescraped(FakeStore):
+        async def acquire(self, url, client, *, kind, size_policy, recheck_hours=None):
+            await repo.update_actor(actor_id, mode=WriteMode.AUTO, image_urls=newer)
+            return await super().acquire(url, client, kind=kind, size_policy=size_policy, recheck_hours=recheck_hours)
+
+    async def reversed_order(urls, _store):
+        return list(reversed(urls))
+
+    monkeypatch.setattr(actor_image_retry, "order_avatars", reversed_order)
+
+    assert await _run(repo, Rescraped()) == 1
+
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.image_urls == newer
+
+
+async def test_a_failure_that_leaves_no_record_backs_off(repo: Repository) -> None:
+    await _actor(repo, "架空甲子", [URL])
+    store = FakeStore(ok=False)
+    unrecorded: dict[str, tuple[int, datetime]] = {}
+    asked: list[int] = []
+    for hours in (0, 0.5, 1, 6, 7, 31, 100):
+        await retry_missing_avatars(
+            repo,
+            store,  # type: ignore[arg-type]
+            AsyncMock(),
+            HotSettings(),
+            history=store.fetch_history,
+            now=NOW + timedelta(hours=hours),
+            sleep=AsyncMock(),
+            unrecorded=unrecorded,
+        )
+        asked.append(len(store.asked))
+    assert asked == [1, 1, 2, 2, 3, 4, 4]

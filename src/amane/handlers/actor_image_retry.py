@@ -5,6 +5,7 @@
 - 对象: 首选头像 (``image_urls`` 第一个网址) 没有可用资源行的演员; 头像字段锁定的、片子全在暂停处理中的不动;
 - 上次的结果取自来源库的下载记录: 429、超时 / 连不上、5xx 按 1 / 6 / 24 小时退避重试, 这三次用完为止;
   404、下到的不是图等不重试; 当作带水印拒收过、而现行规则下这个网址不带水印的 (javdb 头像), 再给一次; 来源库没启用时看不出上次结果, 整个不做;
+  没留下记录的失败 (本机写盘 / 写库出错) 在本次程序运行里按同样的间隔与次数退避;
 - 每轮最多 ``BATCH`` 张, 各图床轮着来, 同一图床两次之间隔 ``HOST_GAP`` 秒 (一口气连着下会被限流);
 - 下到后按现行规则重排头像 (``aggregate/actor_avatar.py``). 不排推送任务: 下次推送时服务器上没有主图的会带上.
 """
@@ -12,7 +13,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, MutableMapping, Sequence
 from datetime import UTC, datetime
 from itertools import chain, zip_longest
 from typing import TYPE_CHECKING, Any
@@ -86,11 +87,15 @@ async def retry_missing_avatars(
     history: History,
     now: datetime | None = None,
     sleep: Callable[[float], Awaitable[object]] = asyncio.sleep,
+    unrecorded: MutableMapping[str, tuple[int, datetime]] | None = None,
 ) -> int:
-    """补下一轮; 返回下到几张."""
+    """补下一轮; 返回下到几张.
+
+    ``unrecorded``: 失败了但没留下下载记录的网址 -> (次数, 上次时刻), 调用方跨轮持有, 就地更新."""
     if not hot.actor_scraping.download_images:
         return 0
     stamp = now or datetime.now(UTC)
+    unrecorded = {} if unrecorded is None else unrecorded
     actors = [
         (actor_id, urls)
         for actor_id, urls in await repo.list_unlocked_actor_images()
@@ -102,6 +107,9 @@ async def retry_missing_avatars(
         if urls[0] in held_rows:
             continue
         due, recheck = _plan(urls[0], await history(urls[0]), stamp)
+        if failed := unrecorded.get(urls[0]):
+            count, at = failed
+            due = due and count <= len(BACKOFF) and stamp >= at + BACKOFF[count - 1]
         if not due:
             continue
         numbers = await repo.get_actor_film_numbers(actor_id)
@@ -118,16 +126,24 @@ async def retry_missing_avatars(
         if host in asked:
             await sleep(HOST_GAP)
         asked.add(host)
+        before = list(await history(url))[-1:]
         with resource_context(
             subject_kind="actor", subject_key=str(actor_id), actor_id=actor_id, sites=ResourceSites()
         ):
             got = await store.acquire(url, client, kind="actor", size_policy=policy, recheck_hours=recheck)
         if got is None:
+            if list(await history(url))[-1:] == before:  # 这次没留下记录
+                unrecorded[url] = (unrecorded.get(url, (0, stamp))[0] + 1, stamp)
+            else:
+                unrecorded.pop(url, None)
             continue
+        unrecorded.pop(url, None)
         landed += 1
         ordered = await order_avatars(urls, store)
         if ordered != urls:
-            await repo.update_actor(actor_id, mode=WriteMode.AUTO, image_urls=ordered)
+            actor = await repo.get_actor(actor_id)  # 一轮要几分钟, 期间刮削换过列表就不拿旧的盖掉
+            if actor is not None and actor.image_urls == urls:
+                await repo.update_actor(actor_id, mode=WriteMode.AUTO, image_urls=ordered)
     if turns:
         logger.info("missing actor images retried", asked=len(turns), downloaded=landed)
     return landed

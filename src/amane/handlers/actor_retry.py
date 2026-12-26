@@ -196,6 +196,7 @@ class ActorRetryScheduler:
         """本次运行里为补存原页排过的演员, 按站."""
         self._last_round: dict[str, set[int]] = {}
         """每站上一轮排过的演员, 判断整站是否恢复; 只在内存里, 重启后第一轮照常成批排."""
+        self._unrecorded_images: dict[str, tuple[int, datetime]] = {}  # (fork) 补头像失败但没留下记录的网址
 
     def start(self) -> None:
         if self._task is None:
@@ -228,7 +229,11 @@ class ActorRetryScheduler:
         try:  # 补图出错不挡后面的站点重试
             with failures.watch("actor_image_retry", "演员头像补下一直失败"):
                 await retry_missing_avatars(
-                    self._repo, *images, self._get_hot(), history=sources.resource_fetch_history
+                    self._repo,
+                    *images,
+                    self._get_hot(),
+                    history=sources.resource_fetch_history,
+                    unrecorded=self._unrecorded_images,
                 )
         except Exception:
             logger.warning("actor image retry failed", exc_info=True)
