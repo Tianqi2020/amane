@@ -158,6 +158,12 @@ class Rig:
                 await asyncio.sleep(0.001)
         return client
 
+    async def revive(self) -> None:
+        """等第一次连接失败完再让节点能用: 还没失败完时, 之后的请求不会再开始一次连接."""
+        await _until(lambda: self.line.status().state == "failed")
+        self.mihomo.dead = set()
+        self.clock.now += 3600  # 连接失败后隔一段时间才再试
+
     def prove(self, *codes: str) -> None:
         for code in codes * TRIAL_PASSES:
             self.line.answered("av_league", code)
@@ -281,8 +287,7 @@ class TestRouting:
         client = rig.unconnected(ByProxy())
         rig.mihomo.dead = set(CODES)
         assert await batch(client) == (1, [6.0, 6.0, 6.0])
-        rig.mihomo.dead = set()
-        rig.clock.now += 3600  # 连接失败后隔一段时间才再试
+        await rig.revive()
         client = await rig.client(ByProxy())
         assert await batch(client) == (3, [2.0, 4.0, 6.0])
         other = await asyncio.gather(
@@ -518,8 +523,7 @@ class TestBlocked:
             await _until(lambda: inside >= 1)
             await asyncio.sleep(0.02)
             assert inside == 1
-            rig.mihomo.dead = set()
-            rig.clock.now += 3600
+            await rig.revive()
             rig.line.exits("av_league")
             async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
                 while rig.line.status().state != "running":

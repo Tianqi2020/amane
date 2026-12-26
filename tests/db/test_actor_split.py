@@ -167,3 +167,28 @@ async def test_user_can_force_a_split_that_was_undone(repo: Repository) -> None:
     await repo.revert_actor_corrections(batch)
     assert (await repo.plan_actor_split(actor_id)).action == "none"
     assert (await repo.plan_actor_split(actor_id, forced=True)).action == "split"
+
+
+@pytest.mark.asyncio
+async def test_films_listed_by_many_follow_page_changes(repo: Repository) -> None:
+    """合集按列着它的演员人数算, 同一位的几个站只算一次; 资料页改了马上按新的算."""
+
+    async def add(name: str, *pages: list[str]) -> int:
+        async with repo._write_session() as session:
+            raw = {f"site{i}": {"name": name, "film_numbers": films} for i, films in enumerate(pages)}
+            actor = Actor(name=name, raw=raw)
+            session.add(actor)
+            await session.flush()
+            assert actor.id is not None
+            return actor.id
+
+    await add("甲", ["ABC-001", "ABC-002"], ["abc001"])
+    second = await add("乙", ["ABC-001", "1ABC-002"])
+    assert await repo.films_listed_by_many(["abc001", "abc002", "zzz009"], actors=2) == {"abc001"}
+    async with repo._write_session() as session:
+        actor = await session.get(Actor, second)
+        assert actor is not None
+        actor.raw = {"site0": {"name": "乙", "film_numbers": ["ABC-002"]}}
+        session.add(actor)
+    assert await repo.films_listed_by_many(["abc001", "abc002"], actors=2) == {"abc002"}
+    assert await repo.films_listed_by_many([], actors=2) == set()
