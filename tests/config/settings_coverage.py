@@ -850,6 +850,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/scheduler/test_start_interval_exempt.py::test_type_concurrency_caps_one_type_but_not_others",
         "tests/scheduler/test_start_interval_exempt.py::test_type_concurrency_hot_change_applies_on_next_claim",
     ),
+    "worker.offline_scrape_concurrency": (
+        "tests/scheduler/test_offline_lane.py::test_offline_cap_skips_offline_and_claims_others",
+        "tests/scheduler/test_offline_lane.py::test_offline_cap_hot_change_applies",
+    ),
     "worker.interactive_priority": (
         "tests/scheduler/test_interactive_priority.py::test_interactive_priority",
         "tests/scheduler/test_interactive_priority.py::test_align_queued_priorities_resets_legacy_when_disabled",

@@ -679,6 +679,7 @@ class AppRuntime:
             "held_types": True,
             "start_interval_exempt_types": True,
             "type_concurrency": True,
+            "offline_scrape_concurrency": True,  # (fork)
         }  # worker 每次认领时现读, 不必重建
         return self.config.hot.model_dump_json(exclude=exclude)
 
