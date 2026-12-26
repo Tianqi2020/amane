@@ -3,20 +3,30 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cloud115BatchesOptions, cloud115BatchOptions } from "@/client/@tanstack/react-query.gen";
-import type { Cloud115BatchItem, Cloud115OpStatus } from "@/client/types.gen";
+import type {
+  Cloud115BatchItem,
+  Cloud115BatchSortField,
+  Cloud115OpStatus,
+} from "@/client/types.gen";
 import { EmptyState } from "@/components/common/empty-state";
 import { FormModal } from "@/components/common/form-modal";
 import { ListPagination } from "@/components/common/list-pagination";
+import { SortableTh } from "@/components/common/sortable-th";
 import { confirm } from "@/lib/confirm";
 import { CLOUD115_OP_REASONS } from "@/lib/exhaustive-maps";
 import { toneColor, type StatusTone } from "@/lib/ui-colors";
-import { useUrlPage } from "@/lib/url-state";
+import { useUrlPage, useUrlSort } from "@/lib/url-state";
 import { formatTime } from "./format";
 import { QueryError } from "@/components/common/query-error";
 import { useCloud115Status, useCloud115Tasks } from "./use-cloud115";
 
 const BATCHES_PER_PAGE = 50;
 const OPS_PER_PAGE = 50;
+const SORT_FIELDS = [
+  "time",
+  "content",
+  "status",
+] as const satisfies readonly Cloud115BatchSortField[];
 
 const OP_TONE: Record<Cloud115OpStatus, StatusTone> = {
   pending: "warning",
@@ -29,9 +39,15 @@ export function Cloud115BatchesTab() {
   const { t } = useTranslation("cloud115");
   const status = useCloud115Status();
   const [listPage, setListPage] = useUrlPage();
+  const sort = useUrlSort(SORT_FIELDS);
   const query = useQuery({
     ...cloud115BatchesOptions({
-      query: { limit: BATCHES_PER_PAGE, offset: (listPage - 1) * BATCHES_PER_PAGE },
+      query: {
+        sort: sort.sortBy,
+        order: sort.order,
+        limit: BATCHES_PER_PAGE,
+        offset: (listPage - 1) * BATCHES_PER_PAGE,
+      },
     }),
     placeholderData: keepPreviousData,
   });
@@ -71,9 +87,9 @@ export function Cloud115BatchesTab() {
         <Table verticalSpacing="xs">
           <Table.Thead>
             <Table.Tr>
-              <Table.Th>{t("batches.time")}</Table.Th>
-              <Table.Th>{t("batches.content")}</Table.Th>
-              <Table.Th>{t("batches.state")}</Table.Th>
+              <SortableTh field="time" label={t("batches.time")} {...sort} />
+              <SortableTh field="content" label={t("batches.content")} {...sort} />
+              <SortableTh field="status" label={t("batches.state")} {...sort} />
               <Table.Th />
             </Table.Tr>
           </Table.Thead>

@@ -15,22 +15,24 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cloud115PlanOptions } from "@/client/@tanstack/react-query.gen";
-import type { Cloud115PlanItem, Cloud115PlanKind } from "@/client/types.gen";
+import type { Cloud115PlanItem, Cloud115PlanKind, Cloud115PlanSortField } from "@/client/types.gen";
 import { EmptyState } from "@/components/common/empty-state";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { ListToolbar } from "@/components/common/list-toolbar";
+import { SortableTh } from "@/components/common/sortable-th";
 import { TabToolbar } from "@/components/common/tab-toolbar";
 import { useConfig } from "@/hooks/use-config";
 import { confirm } from "@/lib/confirm";
 import { CLOUD115_PLAN_KINDS, CLOUD115_PLAN_VIEWS } from "@/lib/exhaustive-maps";
 import { toneColor } from "@/lib/ui-colors";
-import { useSearchUpdater, useUrlEnum, useUrlPage } from "@/lib/url-state";
+import { useSearchUpdater, useUrlEnum, useUrlPage, useUrlSort } from "@/lib/url-state";
 import { formatFileSize } from "@/lib/utils";
 import { useStoppedLabel } from "./format";
 import { QueryError } from "@/components/common/query-error";
 import { useCloud115Status, useCloud115Tasks } from "./use-cloud115";
 
 const PAGE_SIZE = 50;
+const SORT_FIELDS = ["file", "result", "size"] as const satisfies readonly Cloud115PlanSortField[];
 
 export function Cloud115PlanTab() {
   const { t } = useTranslation("cloud115");
@@ -38,10 +40,17 @@ export function Cloud115PlanTab() {
   const patchSearch = useSearchUpdater();
   const [view, setView] = useUrlEnum("view", CLOUD115_PLAN_VIEWS, "junk");
   const [page, setPage] = useUrlPage();
+  const sort = useUrlSort(SORT_FIELDS);
   const status = useCloud115Status();
   const query = useQuery({
     ...cloud115PlanOptions({
-      query: { view, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE },
+      query: {
+        view,
+        sort: sort.sortBy,
+        order: sort.order,
+        limit: PAGE_SIZE,
+        offset: (page - 1) * PAGE_SIZE,
+      },
     }),
     placeholderData: keepPreviousData,
   });
@@ -62,7 +71,15 @@ export function Cloud115PlanTab() {
           <Button
             size="xs"
             variant="default"
-            onClick={() => patchSearch({ tab: undefined, view: undefined, page: undefined })}
+            onClick={() =>
+              patchSearch({
+                tab: undefined,
+                view: undefined,
+                page: undefined,
+                sort: undefined,
+                order: undefined,
+              })
+            }
           >
             {t("plan.goScan")}
           </Button>
@@ -140,6 +157,8 @@ export function Cloud115PlanTab() {
                     show: "undecided",
                     view: undefined,
                     page: undefined,
+                    sort: undefined,
+                    order: undefined,
                   })
                 }
               >
@@ -169,9 +188,9 @@ export function Cloud115PlanTab() {
             <Table verticalSpacing="xs">
               <Table.Thead>
                 <Table.Tr>
-                  <Table.Th>{t("plan.file")}</Table.Th>
-                  <Table.Th>{t("plan.result")}</Table.Th>
-                  <Table.Th ta="right">{t("plan.size")}</Table.Th>
+                  <SortableTh field="file" label={t("plan.file")} {...sort} />
+                  <SortableTh field="result" label={t("plan.result")} {...sort} />
+                  <SortableTh field="size" label={t("plan.size")} {...sort} ta="right" />
                 </Table.Tr>
               </Table.Thead>
               <Table.Tbody>

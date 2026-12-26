@@ -13,7 +13,6 @@ from sqlalchemy import select as sa_select
 from sqlalchemy.orm import aliased
 from sqlmodel import col, select
 
-from ...cloud115.parts import BARE_SPECIAL
 from ..cloud115_models import (
     Cloud115File,
     Cloud115Mark,
@@ -24,7 +23,8 @@ from ..cloud115_models import (
     Cloud115RepackState,
     DiscardKeyExport,
 )
-from ..models import DiscardPack, Metadata
+from ..cloud115_sort import Cloud115OriginalSortField, original_order
+from ..models import DiscardPack, Metadata, SortOrder
 from .base import RepositoryMixinBase, chunks
 
 if TYPE_CHECKING:
@@ -386,7 +386,13 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
         return changed
 
     async def cloud115_query_originals(
-        self, query: OriginalQuery, *, offset: int, limit: int
+        self,
+        query: OriginalQuery,
+        *,
+        offset: int,
+        limit: int,
+        sort: Cloud115OriginalSortField | None = None,
+        order: SortOrder | None = None,
     ) -> tuple[list[Cloud115Original], int]:
         conditions: list[ColumnElement[bool]] = []
         if query.status is not None:
@@ -405,15 +411,7 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
             stmt = (
                 select(Cloud115Original)
                 .where(*conditions)
-                .order_by(
-                    col(Cloud115Original.match_key),
-                    case(  # 正片各段在前, 特典按 SP、SP1、SP2
-                        (col(Cloud115Original.cd) == BARE_SPECIAL, 1000),
-                        (col(Cloud115Original.cd) < 0, 1000 - col(Cloud115Original.cd)),
-                        else_=col(Cloud115Original.cd),
-                    ),
-                    col(Cloud115Original.id),
-                )
+                .order_by(*original_order(sort, order))
                 .offset(offset)
                 .limit(limit)
             )

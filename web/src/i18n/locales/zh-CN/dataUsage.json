@@ -18,6 +18,10 @@
   "librariesHint": "媒体库在 NAS 上时统计可能较慢, 所以按需统计. 这里只统计库里的回收目录, 不统计影片本身.",
   "loadError": "读取数据占用失败",
   "empty": "没有统计到数据",
+  "scanning": "正在统计占用, 文件多时可能要一两分钟",
+  "rescanning": "正在重新统计, 下面是上次的结果",
+  "scannedAt": "统计于 {{time}}",
+  "librariesScannedAt": "媒体库统计于 {{time}}",
   "locations": {
     "data_dir": "数据目录",
     "log_dir": "日志目录",

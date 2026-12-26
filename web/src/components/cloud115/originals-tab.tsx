@@ -45,6 +45,7 @@ import { EnumToggle } from "@/components/common/enum-toggle";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { ListToolbar } from "@/components/common/list-toolbar";
 import { SelectionBar } from "@/components/common/selection-bar";
+import { SortableTh } from "@/components/common/sortable-th";
 import { TabToolbar } from "@/components/common/tab-toolbar";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
 import { extractErrorMessage } from "@/lib/api-error";
@@ -58,6 +59,7 @@ import { notCompared, OriginalDetails, OriginalNumberModal, videoFacts } from ".
 import { QueryError } from "@/components/common/query-error";
 import { RepackCard } from "./repack-card";
 import { REPACK_POLL_MS, useRepackActions, useRepackStatus } from "./use-repack";
+import { useOriginalsSort } from "./originals-sort";
 
 const PAGE_SIZE = 50;
 const NOTHING: ReadonlySet<number> = new Set();
@@ -90,8 +92,9 @@ export function Cloud115OriginalsTab() {
   const rawText = useRawSearchValue("q");
   const text = typeof rawText === "string" ? rawText : "";
   const [search] = useDebouncedValue(text.trim(), 300);
-  // 勾选只对当时看着的那一页有效: 换页、换筛选后重新选
-  const shown = [page, view, problem, search].join("\n");
+  const sort = useOriginalsSort();
+  // 勾选只对当时看着的那一页有效: 换页、换筛选、换排序后重新选
+  const shown = [page, view, problem, search, sort.sortBy, sort.order].join("\n");
   const [selection, setSelection] = useState({ shown, ids: NOTHING });
   const chosen = selection.shown === shown ? selection.ids : NOTHING;
   const [opened, setOpened] = useState<Cloud115OriginalItem | null>(null);
@@ -101,7 +104,13 @@ export function Cloud115OriginalsTab() {
   const filter = { status: view, problem, text: search || undefined };
   const query = useQuery({
     ...cloud115RepackOriginalsOptions({
-      query: { ...filter, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE },
+      query: {
+        ...filter,
+        sort: sort.sortBy,
+        order: sort.order,
+        limit: PAGE_SIZE,
+        offset: (page - 1) * PAGE_SIZE,
+      },
     }),
     placeholderData: keepPreviousData,
     refetchInterval: status.data?.running ? REPACK_POLL_MS : false,
@@ -288,14 +297,14 @@ export function Cloud115OriginalsTab() {
                       }
                     />
                   </Table.Th>
-                  <Table.Th>{t("files.number")}</Table.Th>
-                  <Table.Th>{t("repack.statusLabel")}</Table.Th>
-                  <Table.Th>{t("repack.folder")}</Table.Th>
-                  <Table.Th ta="right">{t("files.size")}</Table.Th>
-                  <Table.Th>{t("repack.video")}</Table.Th>
+                  <SortableTh field="number" label={t("files.number")} {...sort} />
+                  <SortableTh field="status" label={t("repack.statusLabel")} {...sort} />
+                  <SortableTh field="folder" label={t("repack.folder")} {...sort} />
+                  <SortableTh field="size" label={t("files.size")} {...sort} ta="right" />
+                  <SortableTh field="video" label={t("repack.video")} {...sort} />
                   <Table.Th>SHA-1</Table.Th>
                   <Table.Th style={{ whiteSpace: "nowrap" }}>{t("repack.key")}</Table.Th>
-                  <Table.Th>{t("repack.updated")}</Table.Th>
+                  <SortableTh field="updated_at" label={t("repack.updated")} {...sort} />
                   <Table.Th />
                 </Table.Tr>
               </Table.Thead>
@@ -385,7 +394,7 @@ function OriginalRow({
         </Text>
       </Table.Td>
       <Table.Td>
-        <Badge size="sm" variant="light" color={toneColor(TONE[item.status])}>
+        <Badge size="sm" variant="light" color={toneColor(TONE[item.status])} miw="max-content">
           {item.status === "working"
             ? t(`repack.step.${item.step}`)
             : t(`repack.status.${item.status}`)}

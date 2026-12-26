@@ -13,7 +13,7 @@
   - 主动作至多一个: `filled` `size="sm"` + 16px 左图标; 次动作 `variant="default"` sm; 纯图标 `HintedActionIcon`.
   - 详情页: 面包屑在标题上方, 动作在标题行右侧 (影片、演员、分类、查询预设、系列补全的系列详情都是这一形).
 - **浏览 / 列表页**: `BrowsePageShell` (search / extras / pageSize / filterPanel / primaryAction / tabs 槽) + `ListToolbar` + `ListPagination`; `fill` 只给 list 视图, grid / cloud 不用.
-- **Tabs**: 标签超宽时横向滚动 (`ScrollTabsList`), 不折行、不被相邻控件盖住; tab 上的计数用 `CountBadge`.
+- **Tabs**: 标签超宽时横向滚动 (`ScrollTabsList`), 不折行、不被相邻控件盖住, 选中项自动滚到可见处; tab 上的计数用 `CountBadge`.
 
 ### 带分页的页面 (第 12 批)
 

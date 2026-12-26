@@ -29,6 +29,7 @@ from ..cloud115_models import (
     Cloud115OpStatus,
     Cloud115Scan,
 )
+from ..cloud115_sort import Cloud115BatchSortField, Cloud115FileSortField, batch_order, file_order
 from ..models import (
     DiscardPack,
     Metadata,
@@ -50,6 +51,7 @@ if TYPE_CHECKING:
     from sqlmodel.ext.asyncio.session import AsyncSession
 
     from ...parsing import ContentType
+    from ..models import SortOrder
 
 ROOT_ID = "0"
 ROOT_PATH = "/"
@@ -645,7 +647,15 @@ class Cloud115RepoMixin(RepositoryMixinBase):
             row = await session.get(Cloud115File, file_id)
             return _row(row) if row is not None else None
 
-    async def cloud115_query(self, query: FileQuery, *, offset: int, limit: int) -> tuple[list[FileRow], int]:
+    async def cloud115_query(
+        self,
+        query: FileQuery,
+        *,
+        offset: int,
+        limit: int,
+        sort: Cloud115FileSortField | None = None,
+        order: SortOrder | None = None,
+    ) -> tuple[list[FileRow], int]:
         conditions: list[ColumnElement[bool]] = [col(Cloud115File.id) != ROOT_ID]
         if query.category is not None:
             conditions.append(col(Cloud115File.category) == query.category)
@@ -667,7 +677,7 @@ class Cloud115RepoMixin(RepositoryMixinBase):
                 await session.exec(
                     select(Cloud115File)
                     .where(*conditions)  # type: ignore[arg-type]
-                    .order_by(col(Cloud115File.path))
+                    .order_by(*file_order(sort, order))
                     .offset(offset)
                     .limit(limit)
                 )
@@ -1023,9 +1033,14 @@ class Cloud115RepoMixin(RepositoryMixinBase):
                 await session.commit()
 
     async def cloud115_batches(
-        self, limit: int = 50, offset: int = 0, batch: int | None = None
+        self,
+        limit: int = 50,
+        offset: int = 0,
+        batch: int | None = None,
+        sort: Cloud115BatchSortField | None = None,
+        order: SortOrder | None = None,
     ) -> tuple[list[BatchSummary], int]:
-        """整理批次 (新的在前) 的一页与各批的操作统计, 附总批数. 重新打包的换包 (负的批次号, 一份一批) 不列."""
+        """整理批次 (默认新的在前) 的一页与各批的操作统计, 附总批数. 重新打包的换包 (负的批次号, 一份一批) 不列."""
         query = select(col(Cloud115Op.batch)).where(col(Cloud115Op.batch) > 0)
         if batch is not None:
             query = query.where(col(Cloud115Op.batch) == batch)
@@ -1033,7 +1048,7 @@ class Cloud115RepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             total = (await session.exec(select(func.count()).select_from(grouped_query.subquery()))).one()
             batch_ids = (
-                await session.exec(grouped_query.order_by(col(Cloud115Op.batch).desc()).offset(offset).limit(limit))
+                await session.exec(grouped_query.order_by(*batch_order(sort, order)).offset(offset).limit(limit))
             ).all()
             ops = (
                 (await session.exec(select(Cloud115Op).where(col(Cloud115Op.batch).in_(list(batch_ids))))).all()

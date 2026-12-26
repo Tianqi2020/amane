@@ -18,7 +18,8 @@ from ...cloud115.repack.records import contents_of, sources_of
 from ...cloud115.repack.service import RepackService
 from ...cloud115.stops import Cloud115PauseReason, NotReady
 from ...db.cloud115_models import Cloud115OriginalProblem, Cloud115OriginalStatus, Cloud115OriginalStep
-from ...db.models import TaskType
+from ...db.cloud115_sort import Cloud115OriginalSortField
+from ...db.models import SortOrder, TaskType
 from ...db.repos.cloud115_originals import OriginalQuery
 from ...handlers import Cloud115ApplyPayload
 from ..deps import ConfigDep, RepoDep, RuntimeDep
@@ -190,9 +191,11 @@ async def cloud115_repack_originals(
     text: TextQuery = "",
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
+    sort: Annotated[Cloud115OriginalSortField | None, Query()] = None,
+    order: Annotated[SortOrder | None, Query()] = None,
 ) -> Cloud115OriginalPage:
     query = OriginalQuery(status=status, problem=problem, text=text)
-    rows, total = await repo.cloud115_query_originals(query, offset=offset, limit=limit)
+    rows, total = await repo.cloud115_query_originals(query, offset=offset, limit=limit, sort=sort, order=order)
     return Cloud115OriginalPage(items=[_item(row) for row in rows], total=total)
 
 

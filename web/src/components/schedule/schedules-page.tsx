@@ -193,14 +193,22 @@ export function SchedulesPage() {
                   <Group gap="xs">
                     <CronSummary expression={schedule.cron} cronLocal={schedule.cron_local} />
                     <Text size="xs" c="dimmed" ff="monospace">
-                      {schedule.cron}
+                      {schedule.cron_local
+                        ? schedule.cron
+                        : t("labels.utcCron", { cron: schedule.cron })}
                     </Text>
-                    <Text size="xs" c="dimmed">
-                      {t("labels.nextRun")}:{" "}
-                      {schedule.next_run
-                        ? new Date(schedule.next_run).toLocaleString()
-                        : t("labels.never")}
-                    </Text>
+                    {schedule.enabled ? (
+                      <Text size="xs" c="dimmed">
+                        {t("labels.nextRun")}:{" "}
+                        {schedule.next_run
+                          ? new Date(schedule.next_run).toLocaleString()
+                          : t("labels.never")}
+                      </Text>
+                    ) : (
+                      <Text size="xs" c="dimmed">
+                        {t("labels.disabled")}
+                      </Text>
+                    )}
                   </Group>
                 </div>
               </Group>

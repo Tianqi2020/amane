@@ -22,18 +22,19 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cloud115JobsOptions } from "@/client/@tanstack/react-query.gen";
-import type { Cloud115JobItem, Cloud115JobStatus } from "@/client/types.gen";
+import type { Cloud115JobItem, Cloud115JobSortField, Cloud115JobStatus } from "@/client/types.gen";
 import { EmptyState } from "@/components/common/empty-state";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { ListToolbar } from "@/components/common/list-toolbar";
 import { OriginLink } from "@/components/common/origin-link";
 import { SelectionBar } from "@/components/common/selection-bar";
+import { SortableTh } from "@/components/common/sortable-th";
 import { TabToolbar } from "@/components/common/tab-toolbar";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
 import { CLOUD115_JOB_STATUSES } from "@/lib/exhaustive-maps";
 import { toneColor, type StatusTone } from "@/lib/ui-colors";
-import { useRawSearchValue, useSearchUpdater, useUrlPage } from "@/lib/url-state";
+import { useRawSearchValue, useSearchUpdater, useUrlPage, useUrlSort } from "@/lib/url-state";
 import { formatFileSize } from "@/lib/utils";
 import { formatTime } from "./format";
 import { QueryError } from "@/components/common/query-error";
@@ -42,6 +43,13 @@ import { transferPoll, useTransferActions, useTransferStatus } from "./use-trans
 
 const PAGE_SIZE = 50;
 const NOTHING: ReadonlySet<number> = new Set();
+const SORT_FIELDS = [
+  "number",
+  "kind",
+  "status",
+  "size",
+  "updated_at",
+] as const satisfies readonly Cloud115JobSortField[];
 const VIEWS = ["all", ...CLOUD115_JOB_STATUSES] as const;
 
 const TONE: Record<Cloud115JobStatus, StatusTone> = {
@@ -64,8 +72,9 @@ export function Cloud115TransfersTab() {
   const [page, setPage] = useUrlPage();
   const rawView = useRawSearchValue("job");
   const view = CLOUD115_JOB_STATUSES.find((item) => item === rawView);
+  const sort = useUrlSort(SORT_FIELDS);
   // 勾选只对当时看着的那一页有效
-  const shown = [page, view].join("\n");
+  const shown = [page, view, sort.sortBy, sort.order].join("\n");
   const [selection, setSelection] = useState({ shown, ids: NOTHING });
   const chosen = selection.shown === shown ? selection.ids : NOTHING;
   const counts = status.data?.counts ?? {};
@@ -73,6 +82,8 @@ export function Cloud115TransfersTab() {
     ...cloud115JobsOptions({
       query: {
         status: view === undefined ? undefined : [view],
+        sort: sort.sortBy,
+        order: sort.order,
         limit: PAGE_SIZE,
         offset: (page - 1) * PAGE_SIZE,
       },
@@ -176,12 +187,12 @@ export function Cloud115TransfersTab() {
                       }
                     />
                   </Table.Th>
-                  <Table.Th>{t("files.number")}</Table.Th>
-                  <Table.Th>{t("transfers.what")}</Table.Th>
-                  <Table.Th>{t("repack.statusLabel")}</Table.Th>
-                  <Table.Th ta="right">{t("files.size")}</Table.Th>
+                  <SortableTh field="number" label={t("files.number")} {...sort} />
+                  <SortableTh field="kind" label={t("transfers.what")} {...sort} />
+                  <SortableTh field="status" label={t("repack.statusLabel")} {...sort} />
+                  <SortableTh field="size" label={t("files.size")} {...sort} ta="right" />
                   <Table.Th>{t("transfers.place")}</Table.Th>
-                  <Table.Th>{t("repack.updated")}</Table.Th>
+                  <SortableTh field="updated_at" label={t("repack.updated")} {...sort} />
                   <Table.Th />
                 </Table.Tr>
               </Table.Thead>

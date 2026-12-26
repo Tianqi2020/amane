@@ -185,6 +185,15 @@ class CompilationsRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return (await session.exec(select(func.count()).where(*_containing(metadata_id)))).one()
 
+    async def compilation_source_count(self, metadata_id: int) -> int:
+        """这部片收录名单的条数: 不含「可能的」, 含用户去掉的 (要能在页签里恢复)."""
+        listed = (
+            col(CompilationLink.compilation_id) == metadata_id,
+            (col(CompilationLink.level) != LinkLevel.CANDIDATE.value) | col(CompilationLink.removed).is_(True),
+        )
+        async with self._session() as session:
+            return (await session.exec(select(func.count()).select_from(CompilationLink).where(*listed))).one()
+
     async def movie_compilations(self, metadata_ids: Sequence[int]) -> dict[int, CompilationFilm]:
         out: dict[int, CompilationFilm] = {}
         async with self._session() as session:
@@ -326,9 +335,22 @@ async def _refresh_summary(session: AsyncSession, film: Metadata) -> None:
     if row is not None:
         await session.delete(row)
         await session.flush()
+    from ...crawlers.series_kinds import is_bonus_disc_pack  # (fork) 顶层导入会成环 (同 ``is_compilation``)
+
     refused = all(link.removed for link in links)
-    if not refused or is_compilation(film.title, film.runtime):
+    # (fork) 附赠总集编碟的两碟装只有用户确认过收录时才算合集 (同 ``judge``)
+    bonus = is_bonus_disc_pack(_original_title(film)) and not any(
+        LinkBasis.USER in link.bases and not link.removed for link in links
+    )
+    if not bonus and (not refused or is_compilation(film.title, film.runtime)):
         session.add(_film_row(summarize(film.id, kind, links), datetime.now(UTC)))
+
+
+def _original_title(film: Metadata) -> str | None:
+    """(fork) 标题来源站快照里的原文: 库里的标题可能译过."""
+    snapshot = (film.raw or {}).get((film.field_sources or {}).get(str(MetadataField.TITLE), ""))
+    title = snapshot.get("title") if isinstance(snapshot, dict) else None
+    return title if isinstance(title, str) and title else film.title
 
 
 async def _links_of(session: AsyncSession, metadata_id: int) -> list[Link]:

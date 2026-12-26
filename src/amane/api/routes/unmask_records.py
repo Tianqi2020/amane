@@ -1,6 +1,7 @@
 """打码 (和谐) 还原的依据与人工审定: 列出当前还原记录, 逐处填字 / 保留打码 / 某类不补, 判定写进第二层后重刮生效."""
 
-from collections.abc import Sequence
+import asyncio
+from collections.abc import Mapping, Sequence
 from typing import Annotated
 
 import structlog
@@ -9,10 +10,10 @@ from fastapi import APIRouter, HTTPException, Query
 from ...aggregate.reconcile import base_site
 from ...aggregate.unmask import SourceGrade, UnmaskMethod, UnmaskSpan, UnmaskStatus, is_plain_fill, original_sha256
 from ...aggregate.unmask_tags import TagRestoreItem
-from ...aggregate.unmask_word import fill_for, word_key
+from ...aggregate.unmask_word import WordDecision, fill_for, word_key
 from ...db.models import Metadata, SortOrder, UnmaskDecision, UnmaskRecord
 from ...db.repos import UnmaskDecisionInput, UnmaskRecordRow
-from ...db.repos.unmask import source_payload_sha256
+from ...db.repos.unmask import UnmaskSpanRow, source_payload_sha256
 from ...db.review_sort import UnmaskSortField
 from ...enums import MetadataField, UnmaskDecisionAction
 from ...handlers.models import CacheKind, ScrapePart, ScrapePayload
@@ -104,7 +105,6 @@ async def list_unmask_records(
     return UnmaskRecordListResponse(items=await _items(repo, rows), total=total)
 
 
-GROUP_SCAN_PAGE = 200
 WORD_GROUP_PREFIX = "word:"
 """(fork) 按候选整词归的组 (全库同一打码) 的组标识前缀."""
 
@@ -127,26 +127,24 @@ def _state(span: UnmaskSpan) -> UnmaskGroupFilmState:
     return UnmaskGroupFilmState.LLM
 
 
-type _Members = list[tuple[UnmaskRecordRow, UnmaskSpan]]
+type _Members = list[tuple[UnmaskSpanRow, UnmaskSpan]]
+
+
+def _collect_groups(rows: Sequence[UnmaskSpanRow]) -> dict[str, _Members]:
+    groups: dict[str, _Members] = {}
+    for row in rows:
+        for raw in row.spans:
+            span = UnmaskSpan.model_validate(raw)
+            key = _group_key(span)
+            if key is not None:
+                groups.setdefault(key, []).append((row, span))
+    return groups
 
 
 async def _group_spans(repo: RepoDep) -> dict[str, _Members]:
     """标题 / 系列 / 简介的当前记录里各组的处 (见 ``_group_key``)."""
-    groups: dict[str, _Members] = {}
-    offset = 0
-    while True:
-        rows, total = await repo.page_unmask_records(offset=offset, limit=GROUP_SCAN_PAGE)
-        for row in rows:
-            if row.record.field is MetadataField.TAGS:
-                continue
-            for raw in row.record.spans:
-                span = UnmaskSpan.model_validate(raw)
-                key = _group_key(span)
-                if key is not None:
-                    groups.setdefault(key, []).append((row, span))
-        offset += GROUP_SCAN_PAGE
-        if offset >= total:
-            return groups
+    # (fork) 一次读全 (翻页每页都重排、重数一遍), 归组和校验放到线程里
+    return await asyncio.to_thread(_collect_groups, await repo.list_unmask_span_rows(tags=False))
 
 
 @router.get("/groups")
@@ -155,6 +153,13 @@ async def list_unmask_groups(repo: RepoDep, include_decided: bool = False) -> Un
     ``include_decided`` 时也列已全部定下的整词组 (改判用)."""
     groups = await _group_spans(repo)
     word_decisions = await repo.list_unmask_word_decisions()
+    items = await asyncio.to_thread(_group_items, groups, word_decisions, include_decided)  # (fork)
+    return UnmaskGroupListResponse(items=items, total=len(items))
+
+
+def _group_items(
+    groups: dict[str, _Members], word_decisions: Mapping[str, WordDecision], include_decided: bool
+) -> list[UnmaskGroup]:
     items: list[UnmaskGroup] = []
     for key, members in groups.items():
         pending = sum(1 for _r, s in members if s.status is UnmaskStatus.REVIEW)
@@ -165,11 +170,11 @@ async def list_unmask_groups(repo: RepoDep, include_decided: bool = False) -> Un
         films: dict[int, UnmaskGroupFilm] = {}
         for row, span in members:
             films.setdefault(
-                row.record.metadata_id,
+                row.metadata_id,
                 UnmaskGroupFilm(
-                    metadata_id=row.record.metadata_id,
+                    metadata_id=row.metadata_id,
                     number=row.number,
-                    record_id=row.record.id or 0,
+                    record_id=row.record_id,
                     state=_state(span),
                     fill=span.fill if span.status is UnmaskStatus.APPLIED else None,
                 ),
@@ -195,7 +200,7 @@ async def list_unmask_groups(repo: RepoDep, include_decided: bool = False) -> Un
             )
         )
     items.sort(key=lambda g: (-g.pending, -g.count, g.key))
-    return UnmaskGroupListResponse(items=items, total=len(items))
+    return items
 
 
 @router.post("/groups/resolve")
@@ -219,7 +224,7 @@ async def resolve_unmask_group(req: UnmaskGroupResolveRequest, repo: RepoDep) ->
         return await _resolve_word(req, repo, members)
     if req.scope == "films":
         chosen = set(req.metadata_ids)
-        members = [(row, span) for row, span in members if row.record.metadata_id in chosen]
+        members = [(row, span) for row, span in members if row.metadata_id in chosen]
         if not members:
             raise HTTPException(status_code=422, detail="勾选的影片不在这一组里")
     else:
@@ -228,8 +233,7 @@ async def resolve_unmask_group(req: UnmaskGroupResolveRequest, repo: RepoDep) ->
             raise HTTPException(status_code=422, detail="这一组没有待审的处可以整组定")
     by_record: dict[int, list[UnmaskSpan]] = {}
     for row, span in members:
-        assert row.record.id is not None
-        by_record.setdefault(row.record.id, []).append(span)
+        by_record.setdefault(row.record_id, []).append(span)
     spans_done = 0
     failed: dict[int, str] = {}
     done_records = 0
@@ -276,7 +280,7 @@ async def _resolve_word(req: UnmaskGroupResolveRequest, repo: RepoDep, members: 
     word = first.words[first.options.index(req.fill)] if req.action is UnmaskDecisionAction.FILL and req.fill else None
     changed = await repo.record_unmask_word_decision(key, req.action, word, req.note)
     affected = [(row, span) for row, span in members if _state(span) is not UnmaskGroupFilmState.FILM_MANUAL]
-    films = list(dict.fromkeys(row.record.metadata_id for row, _span in affected))
+    films = list(dict.fromkeys(row.metadata_id for row, _span in affected))
     queued = await _rescrape_many(repo, films) if changed and req.rescrape else 0
     logger.info(
         "unmask word decision recorded",
@@ -292,25 +296,26 @@ async def _resolve_word(req: UnmaskGroupResolveRequest, repo: RepoDep, members: 
     )
 
 
+def _tag_source_counts(rows: Sequence[UnmaskSpanRow]) -> tuple[dict[str, set[int]], dict[str, int]]:
+    """单站类别按来源: (来源 → 影片, 来源 → 类别数)."""
+    titles: dict[str, set[int]] = {}
+    categories: dict[str, int] = {}
+    for row in rows:
+        for span in row.spans:
+            item = TagRestoreItem.model_validate(span)
+            if item.grade is not SourceGrade.ARCHIVE_SINGLE or item.manual:
+                continue
+            for source in {base_site(key) for key in item.sources}:
+                titles.setdefault(source, set()).add(row.metadata_id)
+                categories[source] = categories.get(source, 0) + 1
+    return titles, categories
+
+
 @router.get("/tag-sources")
 async def unmask_tag_sources(repo: RepoDep, config: ConfigDep) -> UnmaskTagSourcesResponse:
     """补回的类别里只有一个收录站给的 (``archive_single``), 按那个来源统计部数与类别数; 用来决定要不要按来源撤回."""
-    titles: dict[str, set[int]] = {}
-    categories: dict[str, int] = {}
-    offset = 0
-    while True:
-        rows, total = await repo.page_unmask_records(field=MetadataField.TAGS, offset=offset, limit=200)
-        for row in rows:
-            for span in row.record.spans:
-                item = TagRestoreItem.model_validate(span)
-                if item.grade is not SourceGrade.ARCHIVE_SINGLE or item.manual:
-                    continue
-                for source in {base_site(key) for key in item.sources}:
-                    titles.setdefault(source, set()).add(row.record.metadata_id)
-                    categories[source] = categories.get(source, 0) + 1
-        offset += len(rows)
-        if not rows or offset >= total:
-            break
+    rows = await repo.list_unmask_span_rows(tags=True)  # (fork) 一次读全, 校验放到线程里
+    titles, categories = await asyncio.to_thread(_tag_source_counts, rows)
     excluded = {str(site) for site in config.hot.unmask.tag_exclude_sources}
     return UnmaskTagSourcesResponse(
         items=[
