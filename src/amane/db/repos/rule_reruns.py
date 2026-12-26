@@ -64,8 +64,8 @@ def _fills_a_gap(actor: Actor, aliases: Sequence[str], site: str, accepted: Sequ
     page = raw.get(site)
     if not isinstance(page, Mapping):
         return False
-    name, listed = page.get("name"), page.get("aliases") or ()
-    if not (name and is_among(str(name), aliases) and any(is_among(actor.name, [str(n)]) for n in listed)):
+    name = page.get("name")
+    if not (name and is_among(str(name), aliases)):
         return False
     day = str(page.get("birthday") or "")
     backed = any(
@@ -284,7 +284,7 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             return out
 
     async def actors_with_fillable_alias_pages(self, actor_ids: Sequence[int]) -> set[int]:
-        """(fork) ``actor_ids`` 里有这种没采用的页面的: 主名是她的别名, 页面名字里有展示名, 生日与别的独立来源组已采用的页面同一天,
+        """(fork) ``actor_ids`` 里有这种没采用的页面的: 主名是她的别名, 生日与别的独立来源组作品核对通过的页面同一天,
         并且给得出她现在空着的字段、或主名是 avbase 署的名字 (``resolve_site_results`` 会把它认回来只填空)."""
         out: set[int] = set()
         async with self._session() as session:
@@ -294,12 +294,14 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                 for row in (await session.exec(stmt)).all():
                     records.setdefault(row.actor_id, []).append(row)
                 for actor_id, rows in records.items():
-                    unused = [r.site for r in rows if "展示名只出现在页面别名里" in r.reason]
+                    unused = [
+                        r.site for r in rows if r.status in ("unused", "held")
+                    ]  # 不按理由文字挑: 各种措辞都要进来
                     if not unused or (actor := await session.get(Actor, actor_id)) is None:
                         continue
                     stmt = select(ActorAlias.name).where(col(ActorAlias.actor_id) == actor_id)
                     aliases = (await session.exec(stmt)).all()
-                    accepted = [r.site for r in rows if r.status == "accepted"]
+                    accepted = [r.site for r in rows if r.status == "accepted" and r.evidence == "confirmed"]
                     if any(_fills_a_gap(actor, aliases, site, accepted) for site in unused):
                         out.add(actor_id)
         return out

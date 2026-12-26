@@ -485,8 +485,17 @@ async def test_scrape_naming_one_site_still_passes_the_known_ids(repo: Repositor
     assert seen == [{"fanza": "1034355"}]
 
 
-@pytest.mark.parametrize("stored_overview", [None, "原有的简介"])
-async def test_old_name_page_fills_the_empty_overview_only(repo: Repository, stored_overview: str | None) -> None:
+@pytest.mark.parametrize(
+    ("stored_overview", "listed", "why"),
+    [
+        (None, "天月叶菜", "展示名只出现在页面别名里"),
+        ("原有的简介", "天月叶菜", "展示名只出现在页面别名里"),
+        (None, "和美", "页面名字里没有展示名"),
+    ],
+)
+async def test_old_name_page_fills_the_empty_overview_only(
+    repo: Repository, stored_overview: str | None, listed: str, why: str
+) -> None:
     """离线重算认回旧名页面: 空着的简介补上, 已有的不换; 范围函数只挑给得出空字段的人."""
     day = "1994-06-19"
     await repo.upsert_metadata(number="RS-001", actors=["天月叶菜"])
@@ -497,7 +506,7 @@ async def test_old_name_page_fills_the_empty_overview_only(repo: Repository, sto
     actor.raw = {
         "avbase": {"name": "天月叶菜", "birthday": day, "film_numbers": ["RS-001"]},
         "minnano": {"name": "天月叶菜", "birthday": day, "film_numbers": ["RS-001"]},
-        "wikipedia": {"name": "なごみ", "aliases": ["天月叶菜"], "birthday": day, "overview": "维基简介"},
+        "wikipedia": {"name": "なごみ", "aliases": [listed], "birthday": day, "overview": "维基简介"},
     }
     await repo.save_actor(actor)
     async with repo._write_session() as session:
@@ -508,7 +517,7 @@ async def test_old_name_page_fills_the_empty_overview_only(repo: Repository, sto
                 site="wikipedia",
                 evidence="none",
                 status="unused",
-                reason="页面主名不是这个演员, 展示名只出现在页面别名里",
+                reason=f"页面主名不是这个演员, {why}",
             )
         )
         session.add(ActorIdentityRecord(actor_id=actor.id, site="minnano", evidence="confirmed", status="accepted"))

@@ -21,6 +21,7 @@
    或别的独立来源里「锚定」页面 (作品核对通过, 或主名本身是展示名 / 可信别名) 上列着的名字. 没锚定的页面互相报同一个主名不算佐证
    (常是按同一个搜索词搜到的同一个错人), 展示名只出现在页面别名里也不算. 不满足就整条不用 (资料、出身地、罩杯、头像、别名都不取),
    只在 ``raw`` 留快照, 由调用方记待审 (``Resolution.unvouched_sites``).
+   例外: 主名是已知别名、完整生日与另一来源组核对通过的页面一致的, 采用但只填空 (``_birthday_backed_by``).
    只给标题的站点 (没有番号可比) 在窗口内库里至少 ``MIN_COUNTER_FILMS`` 部却一部都对不上时记为反证 (``Assessment.counter``):
    反证不够判 ``FOREIGN``, 只用于下面的孤立判定.
 5. **名字孤立的无证据来源** (``SUSPECT``): 无证据、与别的独立来源在生日或身材上冲突, 而且页面上没有一个名字是库里展示名、
@@ -1075,7 +1076,7 @@ class Resolution:
     far_birthday_sites: frozenset[str] = frozenset()
     """(fork, 用户 12-22) 生日与更强来源差很多、但有作品或全名互证而照用的页面: 生日不参与计票."""
     fill_only_sites: frozenset[str] = frozenset()
-    """(fork) 页面主名是已知别名、别名里有展示名、生日与核对通过的页面一致的站 (``_birthday_backed_by``): 采用, 只填空, 不计票."""
+    """(fork) 页面主名是已知别名、生日与核对通过的页面一致的站 (``_birthday_backed_by``): 采用, 只填空, 不计票."""
     far_birthday_names: frozenset[str] = frozenset()
     """(fork, 用户 12-21) 生日年份与 ``strong_birth_year`` 相差 >= ``BIRTHDAY_CONTRADICTION_YEARS`` 年的已采用页面的主名: 那是另一个人的名字, 不写进别名."""
     verified_names: tuple[str, ...] = ()
@@ -1580,11 +1581,10 @@ def resolve_site_results(
             continue
         if (
             verdict is not SourceVerdict.NOT_SAME
-            and key in stored_known  # 通用名别名也算: 还要展示名在页面上、生日一致
-            and _identity_keys(meta) & display_keys
+            and key in stored_known  # 通用名别名也算: 还要生日一致; 页面不必列新艺名
             and (backer := _birthday_backed_by(site, res, usable, anchored, placeholders))
         ):
-            res.reasons[site] = f"页面主名不是这个演员, 展示名在页面别名里, 生日与 {backer} 一致, 只填空"
+            res.reasons[site] = f"页面主名不是这个演员, 主名是已知别名, 生日与 {backer} 一致, 只填空"
             res.assessments[site] = dataclasses.replace(a, detail={**a.detail, FILL_ONLY: True})
             fill_only.add(site)
             continue
