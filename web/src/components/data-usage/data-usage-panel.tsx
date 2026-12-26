@@ -49,6 +49,7 @@ import {
   sumBytes,
   type UsageGroup,
   type UsageView,
+  withLibraryResults,
 } from "@/lib/data-usage";
 import { toneColor } from "@/lib/ui-colors";
 import { formatFileSize } from "@/lib/utils";
@@ -66,11 +67,15 @@ const RESULT_COLOR = {
 
 /** 数据管理: 总览 + 按位置 / 按类型的分组表 + 勾选清除. 媒体库在 NAS 上, 默认不扫, 点按钮才统计. */
 export function DataUsagePanel() {
-  const { t } = useTranslation("dataUsage");
+  const { t, i18n } = useTranslation("dataUsage");
   const labels = useUsageLabels();
   const queryClient = useQueryClient();
   const [view, setView] = useLocalEnumPref("data.usage.view", VIEWS, "location");
-  const [withLibraries, setWithLibraries] = useState(false);
+  // 本次打开软件期间统计过媒体库的, 回到页面直接显示上次结果.
+  const [withLibraries, setWithLibraries] = useState(() => {
+    const key = getDataUsageQueryKey({ query: { include_libraries: true } });
+    return queryClient.getQueryData(key) != null;
+  });
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [confirming, setConfirming] = useState(false);
   const [results, setResults] = useState<DataClearResult[] | null>(null);
@@ -79,7 +84,20 @@ export function DataUsagePanel() {
   const local = useDataUsage(false, true);
   const full = useDataUsage(true, withLibraries);
   // 带媒体库的结果是本地结果的超集, 取到后以它为准; 等待期间继续显示本地结果.
-  const data = full.data ?? local.data;
+  // 回到页面时只重统计本地目录, 这时目录部分用新的, 媒体库部分沿用上次的.
+  const librariesOlder =
+    full.data != null && local.data != null && local.dataUpdatedAt > full.dataUpdatedAt;
+  const data = useMemo(
+    () =>
+      librariesOlder && local.data != null && full.data != null
+        ? withLibraryResults(local.data, full.data)
+        : (full.data ?? local.data),
+    [librariesOlder, local.data, full.data],
+  );
+  const scannedAt = librariesOlder || full.data == null ? local.dataUpdatedAt : full.dataUpdatedAt;
+  const rescanning =
+    (local.isFetching && local.data != null) || (full.isFetching && full.data != null);
+  const formatTime = (at: number) => new Date(at).toLocaleString(i18n.language);
   const error = local.error ?? full.error;
   const refreshing = local.isFetching || full.isFetching;
 
@@ -317,11 +335,31 @@ export function DataUsagePanel() {
       {data == null ? (
         error ? null : (
           <Center py="xl">
-            <Loader size="sm" />
+            <Stack align="center" gap="xs">
+              <Loader size="sm" />
+              <Text size="sm" c="dimmed" ta="center">
+                {t("scanning")}
+              </Text>
+            </Stack>
           </Center>
         )
       ) : (
         <>
+          <Group gap="xs" data-testid="usage-scanned-at">
+            {rescanning ? <Loader size="xs" /> : null}
+            <Text size="xs" c="dimmed">
+              {[
+                t("scannedAt", { time: formatTime(scannedAt) }),
+                librariesOlder
+                  ? t("librariesScannedAt", { time: formatTime(full.dataUpdatedAt) })
+                  : null,
+                rescanning ? t("rescanning") : null,
+              ]
+                .filter((part) => part != null)
+                .join(" · ")}
+            </Text>
+          </Group>
+
           <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="sm">
             {data.locations.map((where) => (
               <Paper key={where.location} withBorder p="md" data-location={where.location}>

@@ -76,6 +76,8 @@ class JobFile(BaseModel, frozen=True):
     cloud_path: str | None = None
     """115 上的完整路径."""
     local_path: str | None = None
+    generation: int | None = None
+    """取回来的: 它所在那份包名里的版本号."""
 
 
 class CloudFile(BaseModel, frozen=True):
@@ -126,6 +128,8 @@ class JobPlan(BaseModel):
     version: str | None = None
     """取回的这一份的来源 (``cloud115.versions.Version.name``)."""
     transcoded: bool = False
+    generation: int = 0
+    """取回的这一份包名里的版本号 (``versions.generation_of``)."""
     transcode: bool = False
     """取回以后自动排队转码 (``transcode.sources``)."""
     verified: bool = True

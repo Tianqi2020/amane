@@ -134,18 +134,27 @@ async def _bare_host_images(repo: Repository, lineage: LineageStore, sources: So
     return {metadata_id async for metadata_id, urls in repo.iter_image_urls() if any(map(is_bare_host, urls))}
 
 
-async def _image_waiting(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
-    """现行重算结果还记着「等重做图片」的片."""
+async def _noted_results(lineage: LineageStore, note: str) -> set[int]:
+    """现行重算结果是「有差异」且备注里有 ``note`` 的片."""
     conn = await lineage.connection()
     async with conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (RESULTS,)) as cursor:
         if await cursor.fetchone() is None:
             return set()
     async with conn.execute(
-        f"SELECT metadata_id FROM {RESULTS} WHERE superseded_at IS NULL AND status = 'differs' "
-        "AND instr(note, '等重做图片') > 0"
+        f"SELECT metadata_id FROM {RESULTS} WHERE superseded_at IS NULL AND status = 'differs' AND instr(note, ?) > 0",
+        (note,),
     ) as cursor:
-        found = {int(metadata_id) for (metadata_id,) in await cursor.fetchall()}
-    return found & set(await repo.live_metadata_ids())
+        return {int(metadata_id) for (metadata_id,) in await cursor.fetchall()}
+
+
+async def _stuck_identity_marks(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """现行重算结果因「快照身份标记仍没改」挂着「有差异」的片 (``recompute_settle.unresolved_reasons`` 写的备注)."""
+    return await _noted_results(lineage, "快照身份标记仍没改") & set(await repo.live_metadata_ids())
+
+
+async def _image_waiting(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """现行重算结果还记着「等重做图片」的片."""
+    return await _noted_results(lineage, "等重做图片") & set(await repo.live_metadata_ids())
 
 
 async def _voided_plot_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
@@ -200,6 +209,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "weak-cast": _weak_casts_asked,
     "duga-compare": _duga_compared,
     "legacy-identity-marks": _legacy_marked_films,
+    "identity-marks-cleared": _stuck_identity_marks,
     "image-redo-wait": _image_waiting,
     "plot-voided-restore": _voided_plot_films,
     "bare-host-images": _bare_host_images,

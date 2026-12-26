@@ -57,7 +57,9 @@ class Desk:
         self.checks: list[Path] = []
         self.check_error: Exception | None = None
 
-        async def check(_s: object, _c: object, _d: object, workdir: Path, _line: object, on_step: Any) -> None:
+        async def check(
+            _s: object, _c: object, _d: object, workdir: Path, _line: object, on_step: Any, _repo: object
+        ) -> None:
             self.checks.append(workdir)
             on_step(CheckStep("速度", True, "上传 9 MB/s"))
             if self.check_error is not None:

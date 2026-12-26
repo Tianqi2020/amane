@@ -39,6 +39,7 @@ export function Cloud115ApplyCounts({ result }: { result: Cloud115ApplyResult })
     { key: "restored", value: result.restored },
     { key: "deleted", value: result.deleted },
     { key: "moved", value: result.moved },
+    { key: "copied", value: result.copied },
     { key: "renamed", value: result.renamed },
     { key: "dirsCreated", value: result.dirs_created },
     { key: "dirsRemoved", value: result.dirs_removed },

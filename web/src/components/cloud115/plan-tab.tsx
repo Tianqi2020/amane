@@ -15,32 +15,42 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cloud115PlanOptions } from "@/client/@tanstack/react-query.gen";
-import type { Cloud115PlanItem, Cloud115PlanKind } from "@/client/types.gen";
+import type { Cloud115PlanItem, Cloud115PlanKind, Cloud115PlanSortField } from "@/client/types.gen";
 import { EmptyState } from "@/components/common/empty-state";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { ListToolbar } from "@/components/common/list-toolbar";
+import { SortableTh } from "@/components/common/sortable-th";
 import { TabToolbar } from "@/components/common/tab-toolbar";
 import { useConfig } from "@/hooks/use-config";
 import { confirm } from "@/lib/confirm";
 import { CLOUD115_PLAN_KINDS, CLOUD115_PLAN_VIEWS } from "@/lib/exhaustive-maps";
 import { toneColor } from "@/lib/ui-colors";
-import { useSearchUpdater, useUrlEnum, useUrlPage } from "@/lib/url-state";
+import { useSearchUpdater, useUrlEnum, useUrlPage, useUrlSort } from "@/lib/url-state";
 import { formatFileSize } from "@/lib/utils";
 import { useStoppedLabel } from "./format";
 import { QueryError } from "@/components/common/query-error";
 import { useCloud115Status, useCloud115Tasks } from "./use-cloud115";
 
 const PAGE_SIZE = 50;
+const SORT_FIELDS = ["file", "result", "size"] as const satisfies readonly Cloud115PlanSortField[];
 
 export function Cloud115PlanTab() {
   const { t } = useTranslation("cloud115");
+  const { data: config } = useConfig();
   const patchSearch = useSearchUpdater();
   const [view, setView] = useUrlEnum("view", CLOUD115_PLAN_VIEWS, "junk");
   const [page, setPage] = useUrlPage();
+  const sort = useUrlSort(SORT_FIELDS);
   const status = useCloud115Status();
   const query = useQuery({
     ...cloud115PlanOptions({
-      query: { view, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE },
+      query: {
+        view,
+        sort: sort.sortBy,
+        order: sort.order,
+        limit: PAGE_SIZE,
+        offset: (page - 1) * PAGE_SIZE,
+      },
     }),
     placeholderData: keepPreviousData,
   });
@@ -61,7 +71,15 @@ export function Cloud115PlanTab() {
           <Button
             size="xs"
             variant="default"
-            onClick={() => patchSearch({ tab: undefined, view: undefined, page: undefined })}
+            onClick={() =>
+              patchSearch({
+                tab: undefined,
+                view: undefined,
+                page: undefined,
+                sort: undefined,
+                order: undefined,
+              })
+            }
           >
             {t("plan.goScan")}
           </Button>
@@ -100,6 +118,26 @@ export function Cloud115PlanTab() {
             <Text size="sm" c="dimmed">
               {t("plan.inPlace", { count: data.counts.in_place ?? 0 })}
             </Text>
+            {(data.counts.copied ?? 0) > 0 && (
+              <Text size="sm" c="dimmed">
+                {t("plan.copied", { count: data.counts.copied ?? 0 })}
+              </Text>
+            )}
+            {(data.counts.unreturned ?? 0) > 0 && (
+              <Text size="sm" c="dimmed">
+                {t("plan.unreturned", { count: data.counts.unreturned ?? 0 })}
+              </Text>
+            )}
+            {(data.counts.restore_paused ?? 0) > 0 && (
+              <Text size="sm" c="dimmed">
+                {t("plan.restorePaused", { count: data.counts.restore_paused ?? 0 })}
+              </Text>
+            )}
+            {(data.counts.restore_held ?? 0) > 0 && (
+              <Text size="sm" c="dimmed">
+                {t("plan.restoreHeld", { count: data.counts.restore_held ?? 0 })}
+              </Text>
+            )}
             {(data.counts.paused ?? 0) > 0 && (
               <Text size="sm" c="dimmed">
                 {t("plan.paused", { count: data.counts.paused ?? 0 })}
@@ -119,6 +157,8 @@ export function Cloud115PlanTab() {
                     show: "undecided",
                     view: undefined,
                     page: undefined,
+                    sort: undefined,
+                    order: undefined,
                   })
                 }
               >
@@ -129,7 +169,12 @@ export function Cloud115PlanTab() {
         }
       />
       <Text size="sm" c="dimmed" style={{ flexShrink: 0 }}>
-        {t(`plan.viewHint.${shown}`, { root: archiveRoot })}
+        {t(
+          config?.cloud115?.archive_mode !== "move" && hasCopyHint(shown)
+            ? `plan.viewHint.${shown}_copy`
+            : `plan.viewHint.${shown}`,
+          { root: archiveRoot },
+        )}
       </Text>
       {data.items.length === 0 ? (
         <EmptyState message={t("plan.empty")} />
@@ -143,9 +188,9 @@ export function Cloud115PlanTab() {
             <Table verticalSpacing="xs">
               <Table.Thead>
                 <Table.Tr>
-                  <Table.Th>{t("plan.file")}</Table.Th>
-                  <Table.Th>{t("plan.result")}</Table.Th>
-                  <Table.Th ta="right">{t("plan.size")}</Table.Th>
+                  <SortableTh field="file" label={t("plan.file")} {...sort} />
+                  <SortableTh field="result" label={t("plan.result")} {...sort} />
+                  <SortableTh field="size" label={t("plan.size")} {...sort} ta="right" />
                 </Table.Tr>
               </Table.Thead>
               <Table.Tbody>
@@ -161,6 +206,19 @@ export function Cloud115PlanTab() {
   );
 }
 
+/** 复制方式下说法不同的几类. */
+const COPY_HINTS = [
+  "organize_library",
+  "organize_other",
+  "organize_unverified",
+  "review",
+  "approved",
+] as const;
+
+function hasCopyHint(view: string): view is (typeof COPY_HINTS)[number] {
+  return (COPY_HINTS as readonly string[]).includes(view);
+}
+
 function PlanRow({ item }: { item: Cloud115PlanItem }) {
   const { t } = useTranslation("cloud115");
   return (
@@ -172,11 +230,18 @@ function PlanRow({ item }: { item: Cloud115PlanItem }) {
       </Table.Td>
       <Table.Td>
         <Text size="sm" style={{ overflowWrap: "anywhere" }}>
-          {t(`plan.reason.${item.reason}`, {
-            value: item.rule_value ?? "",
-            path: item.keeper_path ?? item.target_path ?? "",
-          })}
+          {item.kept === true
+            ? t("plan.reason.kept")
+            : t(item.copy_only === true ? "plan.reason.copy" : `plan.reason.${item.reason}`, {
+                value: item.rule_value ?? "",
+                path: item.keeper_path ?? item.target_path ?? "",
+              })}
         </Text>
+        {item.kept === true && (
+          <Text size="xs" c="dimmed">
+            {t("plan.keptNote")}
+          </Text>
+        )}
       </Table.Td>
       <Table.Td ta="right" style={{ whiteSpace: "nowrap" }}>
         {formatFileSize(item.file.size)}
@@ -223,6 +288,10 @@ function ExecutePanel({
               })}
             </Text>
           ))}
+          {config?.cloud115?.archive_mode !== "move" && (
+            <Text size="sm">{t("plan.copyNote", { root: status.data?.archive_root ?? "" })}</Text>
+          )}
+          {kinds.includes("restore_originals") && <Text size="sm">{t("plan.restoreNote")}</Text>}
           <Text size="sm">
             {t(untilDone ? "plan.executeNoteUntilDone" : "plan.executeNote", {
               limit: config?.cloud115?.ops_per_run ?? "",

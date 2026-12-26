@@ -30,6 +30,7 @@ from ..connection import NotLoggedIn, connection_settings
 from ..holds import HoldsUnavailable
 from ..rar_headers import read_rar
 from ..repack.table import FilmFolders
+from ..rules import ensure_current_rules
 from ..scope import Scope
 from ..session_store import clear_session
 from ..stops import TRANSFER_FOLDER, Cloud115PauseReason, NotReady, check_rar, local_limit, work_folder
@@ -356,6 +357,10 @@ class JobService:
         state = await self._repo.cloud115_job_state()
         if state.stopped is not None:  # 重启前自己停下的, 告警栏还要接着提醒
             self._raise_alert(Cloud115PauseReason(state.stopped), state.error)
+        try:  # 程序升级改了分集规则时, 启动后在后台把索引按新规则写回
+            await ensure_current_rules(self._repo, self._hot().cloud115)
+        except Exception:
+            logger.exception("cloud115 index rules not applied at startup")
         while True:
             try:
                 await self._step()

@@ -540,6 +540,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "cloud115.trusted_paths": ("tests/cloud115/test_flow.py::test_unverified_films_are_kept_apart",),
     "cloud115.unverified_folder": ("tests/cloud115/test_flow.py::test_scan_and_plan_follow_settings",),
     "cloud115.unsorted_folder": ("tests/cloud115/test_layout.py::test_folders_follow_the_groups_in_settings",),
+    "cloud115.archive_mode": ("tests/cloud115/test_copy_mode.py::test_organize_by_mode",),
     "cloud115.archive_root": ("tests/cloud115/test_flow.py::test_scan_and_plan_follow_settings",),
     "cloud115.page_size": ("tests/cloud115/test_flow.py::test_scan_and_plan_follow_settings",),
     "cloud115.request_gap_min_s": ("tests/cloud115/test_rules.py::test_build_web_api_follows_settings",),

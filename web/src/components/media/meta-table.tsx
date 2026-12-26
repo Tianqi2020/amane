@@ -55,6 +55,7 @@ import { useLatestRef } from "@/hooks/use-latest-ref";
 import { useIdSelection } from "@/hooks/use-id-selection";
 import { useSeenItems } from "@/hooks/use-seen-items";
 import { useResizableColumns } from "@/hooks/use-resizable-columns";
+import { localDate } from "@/lib/local-date";
 import { useUndoToast, withUndoBatch } from "@/lib/undo-toast";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm, confirmWithCheckbox } from "@/lib/confirm";
@@ -342,7 +343,7 @@ function cellValue(item: MetadataListItem, field: SortableColumn): string {
     case "release":
       return item.release ?? "";
     case "updated_at":
-      return item.updated_at ? item.updated_at.slice(0, 10) : "";
+      return item.updated_at ? localDate(item.updated_at) : "";
     case "file_count":
       return String(item.file_count ?? 0);
   }

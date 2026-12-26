@@ -27,10 +27,12 @@ class Cloud115OpKind(StrEnum):
     RENAME = "rename"
     DELETE = "delete"
     """删到 115 回收站."""
+    COPY = "copy"
+    """复制一份; ``file_id`` 做成后记新文件的 id, ``path_before`` 是原件."""
 
 
 class Cloud115OpReason(StrEnum):
-    """一步操作出自哪类整理; 前七个与 ``cloud115.plan.Cloud115PlanKind`` 同值."""
+    """一步操作出自哪类整理; 前九个与 ``cloud115.plan.Cloud115PlanKind`` 同值."""
 
     JUNK = "junk"
     IDENTICAL = "identical"
@@ -39,6 +41,8 @@ class Cloud115OpReason(StrEnum):
     ORGANIZE_UNVERIFIED = "organize_unverified"
     REVIEW = "review"
     APPROVED = "approved"
+    NUMBER_PACKS = "number_packs"
+    RESTORE_ORIGINALS = "restore_originals"
     ORGANIZE = "organize"
     """为归档新建的文件夹."""
     EMPTY_DIR = "empty_dir"

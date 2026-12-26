@@ -4624,6 +4624,14 @@ class Cloud115Config(SettingsModel):
             "Amane 在 115 上的顶层文件夹 (建在根目录下), 整理好的片都放在里面: 先按下面的分组, 再一部片一个文件夹"
         ),
     )
+    archive_mode: Literal["copy", "move"] = Field(
+        default="copy",
+        description=(
+            "归档时怎么处理归档文件夹以外的原文件. copy = 复制到归档位置 (默认): 原文件夹里的东西一个都不移动、改名、删除、新建, "
+            "两份都占 115 的空间. move = 移过去, 原位置不留. 从 copy 改回 move 以后, 复制过的原文件会列进「完全相同的副本」, "
+            "删不删由你决定"
+        ),
+    )
     trusted_paths: list[str] = Field(
         default_factory=list,
         description=(

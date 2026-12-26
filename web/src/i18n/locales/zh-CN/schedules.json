@@ -101,7 +101,9 @@
   },
   "labels": {
     "nextRun": "下次执行",
-    "never": "从未执行"
+    "never": "从未执行",
+    "disabled": "已停用",
+    "utcCron": "{{cron}} (UTC)"
   },
   "actions": {
     "trigger": "立即触发"

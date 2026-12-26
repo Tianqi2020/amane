@@ -39,7 +39,7 @@ from .models import (
     DataUsageRefusal,
     DataUsageType,
 )
-from .scan import active_task_ids
+from .scan import active_task_ids, forget_scans
 from .scope import classify_resource, data_dir_groups, log_files, task_log_dirs
 
 if TYPE_CHECKING:
@@ -372,12 +372,15 @@ async def clear_data_usage(runtime: AppRuntime, keys: list[str], *, confirm_loss
         raise DataUsageBusy(f"有 {running} 个任务正在执行, 请先到任务页暂停队列并等进行中的任务结束")
 
     results: list[DataClearResult] = []
+    forget_scans(runtime)  # (fork)
     for item in parsed:
         try:
             result = (await _clear_one(runtime, item)).result(item.key)
         except Exception as exc:
             logger.exception("data usage clear failed", key=item.key)
             result = DataClearResult(key=item.key, status=DataClearStatus.FAILED, error=f"{type(exc).__name__}: {exc}")
+        finally:
+            forget_scans(runtime)  # (fork) 清除期间开始的扫描看到的也是半途的数据; 清除被打断也一样
         logger.info(
             "data usage cleared",
             key=item.key,

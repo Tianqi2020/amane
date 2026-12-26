@@ -9,7 +9,7 @@ from sqlalchemy import case, func, or_
 from sqlalchemy import select as sa_select
 from sqlmodel import col, select
 
-from ..models import MediaFile, Metadata, metadata_number_predicate
+from ..models import MediaFile, Metadata, SortOrder, metadata_number_predicate
 from ..transcode_models import (
     REPLACEABLE,
     TranscodeJob,
@@ -20,6 +20,7 @@ from ..transcode_models import (
     TranscodeStep,
     TranscodeVerdict,
 )
+from ..transcode_sort import TranscodeSortField, job_order
 from .base import RepositoryMixinBase, chunks
 
 if TYPE_CHECKING:
@@ -87,6 +88,11 @@ def _unsent() -> ColumnElement[bool]:
     )
 
 
+def _generations(job: TranscodeJob) -> dict[str, int]:
+    given = job.plan.get("generations")
+    return {str(k): v for k, v in given.items() if isinstance(v, int)} if isinstance(given, dict) else {}
+
+
 class TranscodeRepoMixin(RepositoryMixinBase):
     async def add_transcode_jobs(self, jobs: Sequence[TranscodeJob]) -> list[TranscodeJob]:
         """排队. 同一个文件还没结束的不重复排, 返回新排上的."""
@@ -127,7 +133,12 @@ class TranscodeRepoMixin(RepositoryMixinBase):
             row = await session.get(TranscodeJob, job_id)
             if row is None:
                 raise LookupError(f"没有这件转码 {job_id}")
-            row.sqlmodel_update({**changes, "updated_at": datetime.now(UTC)})
+            merged = {**changes}
+            if "plan" in changes and (given := _generations(row)):  # 读出计划以后才给的号不能被整份覆盖掉
+                plan = dict(changes["plan"])
+                new = plan.get("generations")
+                merged["plan"] = {**plan, "generations": {**given, **(new if isinstance(new, dict) else {})}}
+            row.sqlmodel_update({**merged, "updated_at": datetime.now(UTC)})
             session.add(row)
             await session.commit()
             await session.refresh(row)
@@ -175,10 +186,12 @@ class TranscodeRepoMixin(RepositoryMixinBase):
         match_key: str | None = None,
         offset: int = 0,
         limit: int = 50,
+        sort: TranscodeSortField | None = None,
+        order: SortOrder | None = None,
     ) -> tuple[list[TranscodeJob], int]:
         """``replaceable``: 只要可以替换的; ``unsent``: 只要换进了片库还没传的; ``restorable``: 只要可以换回旧文件的.
 
-        等着做的按次序, 其余新的在前.
+        默认等着做的按次序, 其余新的在前.
         """
         if replaceable:
             chosen = _replaceable()
@@ -190,20 +203,9 @@ class TranscodeRepoMixin(RepositoryMixinBase):
             chosen = col(TranscodeJob.status).in_(list(statuses))
         if match_key is not None:
             chosen &= col(TranscodeJob.match_key) == match_key
-        waiting = col(TranscodeJob.status).in_((TranscodeStatus.PENDING, TranscodeStatus.WORKING))
         async with self._session() as session:
             total = (await session.exec(select(func.count()).select_from(TranscodeJob).where(chosen))).one()
-            stmt = (
-                select(TranscodeJob)
-                .where(chosen)
-                .order_by(
-                    case((col(TranscodeJob.status) == TranscodeStatus.WORKING, 0), (waiting, 1), else_=2),
-                    col(TranscodeJob.urgent).desc(),
-                    case((waiting, col(TranscodeJob.id)), else_=-col(TranscodeJob.id)),
-                )
-                .offset(offset)
-                .limit(limit)
-            )
+            stmt = select(TranscodeJob).where(chosen).order_by(*job_order(sort, order)).offset(offset).limit(limit)
             return list((await session.exec(stmt)).all()), int(total)
 
     async def transcode_counts(self) -> dict[TranscodeStatus, int]:
@@ -260,6 +262,35 @@ class TranscodeRepoMixin(RepositoryMixinBase):
                 col(TranscodeJob.match_key) == match_key, col(TranscodeJob.output_sha1).is_not(None)
             )
             return list((await session.exec(stmt.order_by(col(TranscodeJob.id).desc()))).all())
+
+    async def transcode_generation(self, job_id: int) -> int:
+        """这件的成品传到 115 是第几版 (从 1 起). 给过的记在 ``plan.generations``, 同一份成品以后照用.
+
+        同番号、区分值、光盘里, 排在前面、换进过片库或传过 115 的各算一版. 换回旧文件会清掉 ``replaced_at``,
+        重做会换掉成品, 因此新号还要大于给过的全部号.
+        """
+        async with self._write_session() as session:
+            row = await session.get(TranscodeJob, job_id)
+            if row is None or row.output_sha1 is None:
+                raise LookupError(f"没有这件转好的转码 {job_id}")
+            if (given := _generations(row).get(row.output_sha1)) is not None:
+                return given
+            stmt = select(TranscodeJob).where(
+                col(TranscodeJob.match_key) == row.match_key,
+                col(TranscodeJob.variant) == row.variant,
+                col(TranscodeJob.cd) == row.cd,
+            )
+            films = (await session.exec(stmt)).all()
+            earlier = sum(
+                (other.id or 0) < job_id and (other.replaced_at is not None or other.uploaded_at is not None)
+                for other in films
+            )
+            highest = max((number for other in films for number in _generations(other).values()), default=0)
+            given = max(earlier, highest) + 1
+            row.plan = {**row.plan, "generations": {**_generations(row), row.output_sha1: given}}
+            session.add(row)
+            await session.commit()
+            return given
 
     async def transcodes_unsent(self, match_key: str | None = None) -> list[TranscodeJob]:
         """换进了片库、还没传到 115、转好的文件还在的. ``match_key``: 只要这个番号的."""

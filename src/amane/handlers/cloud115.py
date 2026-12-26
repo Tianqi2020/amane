@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import nullcontext
 from dataclasses import replace
+from functools import partial
 from typing import TYPE_CHECKING
 
 import structlog
@@ -17,17 +18,20 @@ from ..cloud115 import retry_notice  # (fork)
 from ..cloud115.api import StopReason
 from ..cloud115.apply import Applier, ApplyReport
 from ..cloud115.classify import Classifier, derive
+from ..cloud115.guard import GuardedApi, read_only
 from ..cloud115.holds import HoldsUnavailable, film_holds
 from ..cloud115.layout import ArchiveLayout, film_facts
 from ..cloud115.password_login import has_credentials, relogin
-from ..cloud115.plan import FILM_CATEGORIES, LocatedFile, Plan, build_plan, locate
+from ..cloud115.plan import FILM_CATEGORIES, LocatedFile, MovedAway, Plan, build_plan, locate
+from ..cloud115.restore import moved_away
+from ..cloud115.rules import ensure_rules
 from ..cloud115.scan import Scanner, ScanReport
 from ..cloud115.scope import Scope
 from ..cloud115.session_store import clear_session, load_session
 from ..cloud115.versions import Versions
 from ..cloud115.web_api import RETRY_WAITS, WebApi
 from ..compilation.kinds import CompilationKind
-from ..db.repos.cloud115 import library_key  # (fork)
+from ..db.repos.cloud115 import library_key, with_folder_parts  # (fork)
 from ..observability import get_task_id
 from .models import Cloud115ApplyPayload, Cloud115ApplyResult, Cloud115ScanPayload, Cloud115ScanResult
 from .protocol import TaskHandler, TaskResult
@@ -40,7 +44,7 @@ if TYPE_CHECKING:
     from ..cloud115.api import Cloud115Api, Session
     from ..config import HotSettings
     from ..config.manager import Cloud115Config
-    from ..db.repos.cloud115 import Derived, FileRow, LibraryFilm
+    from ..db.repos.cloud115 import FileRow, LibraryFilm
     from ..db.repository import Repository
     from .hot_source import HotSource
 
@@ -64,6 +68,7 @@ STOP_TEXT: dict[StopReason, str] = {
     StopReason.LOGIN_LOST: "115 登录已失效 (被挤下线或过期): 请到「115 网盘」页重新登录, 之后接着做",
     StopReason.THROTTLED: "115 拒绝了请求 (风控或操作太频繁), 已停下: 过一段时间再来, 会接着做",
     StopReason.UNREACHABLE: "连不上 115, 已停下: 网络恢复后再来, 会接着做",
+    StopReason.OUTSIDE_ARCHIVE: "想动归档外的东西, 已停 (请求没有发出)",
     StopReason.TOO_MANY_REJECTED: "连续多项被 115 拒绝, 已停下: 多半是接口或登录出了问题, 详见结果里的说明",
 }
 """停下的原因给用户看的说明; 步数用完 (``LIMIT``) 不算失败, 不在这里."""
@@ -108,6 +113,7 @@ def _apply_result(report: ApplyReport, undo_batch: int | None) -> Cloud115ApplyR
         steps=report.steps,
         deleted=report.deleted,
         moved=report.moved,
+        copied=report.copied,
         renamed=report.renamed,
         dirs_created=report.dirs_created,
         dirs_removed=report.dirs_removed,
@@ -249,9 +255,12 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
         if payload.undo_batch is None and not latest.completed:
             return TaskResult(False, error="盘点还没做完: 先把盘点做完再整理 (清单按盘点结果算)")
         cfg = self._ctx.cfg()
+        if payload.undo_batch is None and payload.archive_mode != cfg.archive_mode:
+            return TaskResult(False, error="提交这个任务以后归档方式改过 (或任务里没记), 没有执行: 请看过清单重新提交")
         classifier = Classifier.from_config(cfg)
         scope = Scope.from_config(cfg)
-        api = self._ctx.api_factory(session, cfg, self._ctx.data_dir)
+        inner = self._ctx.api_factory(session, cfg, self._ctx.data_dir)
+        api = GuardedApi(inner, self._ctx.repo, self._ctx.cfg)
         try:
             applier = Applier(
                 api,
@@ -263,6 +272,7 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
                 step_limit=None if payload.until_done else cfg.ops_per_run,
                 page_size=cfg.page_size,
                 progress=self.report_progress,
+                read_only=partial(read_only, cfg),
             )
             self._report = applier.report
             if payload.undo_batch is not None:
@@ -284,7 +294,7 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
         finally:
             await api.close()
         self._ctx.forget_login(report.stopped)
-        error = _failure_text(report.stopped, report.error)
+        error = report.refused or _failure_text(report.stopped, report.error)
         if error is None and report.unreturned:
             first = next((text for text in report.problems if "没搬回" in text), "")
             error = f"撤销没做完: {report.unreturned} 步没搬回. {first}".strip()
@@ -307,11 +317,17 @@ async def current_plan(
     latest = await repo.cloud115_latest_scan()
     if latest is not None and latest.rules_fp != classifier.fingerprint:
         rows = await asyncio.to_thread(_reclassified, rows, classifier)  # (fork) 索引还没按新规则写回: 只在内存里算
+    scope = Scope.from_config(cfg)
+    away = await moved_away(repo, scope) if cfg.archive_mode == "copy" else MovedAway({}, {})
     return await asyncio.to_thread(
         build_plan,
         rows,
         classifier,
-        scope=Scope.from_config(cfg),
+        scope=scope,
+        copying=cfg.archive_mode == "copy",
+        only_copy=away.only_copy,
+        restoring=away.restoring,
+        replaced=await repo.cloud115_replaced_contents(),
         layout=ArchiveLayout.from_config(cfg),
         versions=Versions.from_config(cfg),
         marks=await repo.cloud115_marks(),
@@ -343,7 +359,7 @@ def _reclassified(rows: Sequence[FileRow], classifier: Classifier) -> list[FileR
                 match_key=library_key(number) if number else None,
             )
         )
-    return out
+    return with_folder_parts(out)
 
 
 async def located_films(repo: Repository, cfg: Cloud115Config) -> list[LocatedFile]:
@@ -359,14 +375,3 @@ async def located_films(repo: Repository, cfg: Cloud115Config) -> list[LocatedFi
         ]
 
     return await asyncio.to_thread(located)
-
-
-async def ensure_rules(repo: Repository, classifier: Classifier, stored_fp: str | None) -> int:
-    """设置里的分类规则改过 (指纹不同) 时按新规则重算索引里的分类与番号; 返回改动的行数."""
-    if stored_fp == classifier.fingerprint:
-        return 0
-
-    def _derive(row: FileRow, folders: list[str]) -> Derived:
-        return derive(classifier, row.name, row.size, is_dir=row.is_dir, folders=folders)
-
-    return await repo.cloud115_reclassify(_derive, classifier.fingerprint)

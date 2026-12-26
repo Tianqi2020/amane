@@ -12,6 +12,10 @@
 - 文件名不改 (分卷不能单独改名, 名字里常带清晰度、分段与修正标记); 只有名字里认不出番号的在前面补上番号, 离开原文件夹后才认得出 (定不了来源的与放「待审核」的不补).
 - 跟着走的文件: 与影片同一文件夹、番号相同的字幕、图片、说明等, 影片全部去同一处时一起移. 弃置时打的 data / internal 包跟着番号文件夹走, 不当成原档.
   单独存放的字幕移到番号文件夹的「字幕」里; 几份同名时, 内容相同的留一份, 不同的都留, 后面的加序号.
+- 补版本号: 归档里转码版文件夹中还没带版本号的我们的包, 原地改名补 v00 (``versions.unnumbered_pack``). 这次要移动或删除的不列.
+- 复制归档 (``copying``): 归档文件夹以外的东西只读. 要归档的复制过去 (``MoveStep.copy``); 内容已经在归档里或装进了新包的不再列, 只计数;
+  归档外的垃圾与副本只列出来标「不复制」(``DeleteStep.kept``). 本软件以前移进归档、归档外没有同内容的 (``only_in_archive``),
+  列「复制回原文件夹」; 在复制回去之前它们不删、不列「审核通过」、不重新打包.
 
 标了「不整理」的文件、用户确认不是影片的文件都不进清单; 「暂停处理」的影片 (``holds.paused_files``) 的全部文件, 连同与它们内容相同的, 一概不动. 清单每次执行前按当时的索引重算, 预览只是参考.
 """
@@ -24,13 +28,14 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from itertools import count
-from typing import TYPE_CHECKING
+from types import MappingProxyType
+from typing import TYPE_CHECKING, NamedTuple
 
 from .classify import Cloud115Category, archived_name, has_copy_suffix, is_side_pack, looks_truncated, match_key
 from .holds import paused_files
 from .layout import UNKNOWN_FILM
 from .scope import REVIEW
-from .versions import SUBTITLE, UNKNOWN_LEVEL
+from .versions import SUBTITLE, UNKNOWN_LEVEL, unnumbered_pack
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Mapping
@@ -63,6 +68,10 @@ class Cloud115PlanKind(StrEnum):
     """定不了来源的、要审核的来源的, 先移到「待审核」."""
     APPROVED = "approved"
     """用户看过以后, 从「待审核」移到归档位置."""
+    NUMBER_PACKS = "number_packs"
+    """给归档里没带版本号的转码包补上 v00, 只改名."""
+    RESTORE_ORIGINALS = "restore_originals"
+    """以前移进归档的原文件复制回原文件夹, 归档里那份留着."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +84,8 @@ class DeleteStep:
     """完全相同的副本: 留下的那一份."""
     in_pack: bool = False
     """留下的是装着这个文件的新包."""
+    kept: bool = False
+    """复制归档方式下归档外的文件: 不删, 只是不复制它. 不能执行."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +97,8 @@ class MoveStep:
     """归档位置, 从归档文件夹到番号逐级列出."""
     name: str
     """归档后的文件名."""
+    copy: bool = False
+    """复制过去, 原件不动."""
 
     @property
     def target_path(self) -> str:
@@ -109,14 +122,23 @@ class Plan:
     """已经在归档位置的视频与压缩包数."""
     paused: int = 0
     """「暂停处理」的影片的视频与压缩包数."""
+    copied: int = 0
+    """归档外、内容已经在归档里的文件数 (复制归档方式)."""
+    unreturned: int = 0
+    """原件现在只在归档里、要先复制回原文件夹的文件数."""
+    restore_paused: int = 0
+    """其中因为影片暂停处理而不列复制回去的."""
+    restore_held: int = 0
+    """其中因为标了不整理而不列复制回去的."""
 
     def counts(self) -> dict[str, int]:
-        result = Counter(step.kind.value for step in self.deletes)
+        result = Counter(step.kind.value for step in self.deletes if not step.kept)
         result.update(step.kind.value for step in self.moves)
         return {kind.value: result.get(kind.value, 0) for kind in Cloud115PlanKind}
 
     def selected(self, kinds: Collection[Cloud115PlanKind]) -> tuple[list[DeleteStep], list[MoveStep]]:
-        return [s for s in self.deletes if s.kind in kinds], [s for s in self.moves if s.kind in kinds]
+        deletes = [s for s in self.deletes if s.kind in kinds and not s.kept]
+        return deletes, [s for s in self.moves if s.kind in kinds]
 
 
 @dataclass(frozen=True, slots=True)
@@ -288,9 +310,17 @@ def build_plan(
     marks: Mapping[str, FileMark],
     holds: ProcessingHoldSnapshot,
     packed: Mapping[str, str],
+    copying: bool = False,
+    only_copy: Mapping[str, str] = MappingProxyType({}),
+    restoring: Mapping[str, str] = MappingProxyType({}),
+    replaced: Mapping[tuple[str, int], str] = MappingProxyType({}),
 ) -> Plan:
-    """``packed``: 哪些文件原样装在重新打包的新包里 (文件 id → 新包的文件 id)."""
-    rows = [row for row in files if not row.is_dir and scope.covers(row.path)]
+    """``packed``: 哪些文件原样装在重新打包的新包里 (文件 id → 新包的文件 id).
+
+    ``copying``: 复制归档方式. ``only_copy`` 与 ``restoring``: ``only_in_archive`` 的结果.
+    """
+    every = list(files)
+    rows = [row for row in every if not row.is_dir and scope.covers(row.path)]
     by_path = {row.path: row for row in rows}
     paused = paused_files(rows, holds)
     untouchable = {_content_key(row) for row in rows if row.id in paused}
@@ -298,30 +328,43 @@ def build_plan(
     rows = [row for row in rows if row.id not in paused]
     in_film_folder = _in_film_folder(rows, classifier, scope)
 
+    def outside(row: FileRow) -> bool:
+        return copying and not scope.archived(row.path)
+
+    copied = already_copied(rows, marks, scope, packed, replaced) if copying else {}
+    plan.copied = len(copied)
+    plan.unreturned = len(restoring)
+
     for row in rows:
-        if scope.reviewing(row.path):
+        if scope.reviewing(row.path) or row.id in copied or row.id in only_copy:
             continue
         if row.category == Cloud115Category.JUNK.value and not row.hold and in_film_folder(row):
-            plan.deletes.append(DeleteStep(Cloud115PlanKind.JUNK, row, junk=classifier.junk_hit(row.name, row.size)))
+            hit = classifier.junk_hit(row.name, row.size)
+            plan.deletes.append(DeleteStep(Cloud115PlanKind.JUNK, row, junk=hit, kept=outside(row)))
 
     originals = [locate(row, marks.get(row.id), scope, versions) for row in rows if row.category in FILM_CATEGORIES]
     copy_ids: set[str] = set()
     by_id = {row.id: row for row in rows}
-    free = [file for file in originals if not file.reviewing and _content_key(file.row) not in untouchable]
+    free = [
+        file
+        for file in originals
+        if not file.reviewing and file.row.id not in copied and _content_key(file.row) not in untouchable
+    ]
     for file in free:
         pack = by_id.get(packed.get(file.row.id, ""))
-        if pack is not None and not file.row.hold:
+        if pack is not None and not file.row.hold and file.row.id not in only_copy:
             copy_ids.add(file.row.id)
-            plan.deletes.append(DeleteStep(Cloud115PlanKind.IDENTICAL, file.row, keeper=pack, in_pack=True))
+            kept = outside(file.row)  # 新包不在归档里时原件也在归档外
+            plan.deletes.append(DeleteStep(Cloud115PlanKind.IDENTICAL, file.row, keeper=pack, in_pack=True, kept=kept))
     for copy, keeper in _copies((f for f in free if f.row.id not in copy_ids), scope):
         copy_ids.add(copy.id)
-        if not copy.hold:
-            plan.deletes.append(DeleteStep(Cloud115PlanKind.IDENTICAL, copy, keeper=keeper))
+        if not copy.hold and copy.id not in only_copy:
+            plan.deletes.append(DeleteStep(Cloud115PlanKind.IDENTICAL, copy, keeper=keeper, kept=outside(copy)))
 
     groups: dict[str, list[LocatedFile]] = {}
     for file in originals:
         number = file.row.effective_number
-        if number is not None and file.row.id not in copy_ids:
+        if number is not None and file.row.id not in copy_ids and file.row.id not in copied:
             groups.setdefault(match_key(number), []).append(file)
 
     targets: dict[str, FileRow] = {}
@@ -335,6 +378,8 @@ def build_plan(
         """列进清单; 位置被别的文件占着时不动, 返回 ``False``."""
         if step.file.path == step.target_path:
             return True
+        if outside(step.file):
+            step = replace(step, copy=True)
         if occupant(step) is not None:
             plan.blocked.append(Blocked(step.file, step.target_path))
             return False
@@ -349,8 +394,14 @@ def build_plan(
             if other is None:
                 place(step)
                 return
-            if content is not None and content not in untouchable and content == _content_key(other):
-                plan.deletes.append(DeleteStep(Cloud115PlanKind.IDENTICAL, step.file, keeper=other))
+            if (
+                content is not None
+                and content not in untouchable
+                and content == _content_key(other)
+                and step.file.id not in only_copy
+            ):
+                kept = outside(step.file)
+                plan.deletes.append(DeleteStep(Cloud115PlanKind.IDENTICAL, step.file, keeper=other, kept=kept))
                 return
             step = replace(step, name=_numbered(archived_name(step.file, step.number), order))
 
@@ -376,7 +427,8 @@ def build_plan(
             elif review:
                 kind, film_folder = Cloud115PlanKind.REVIEW, None
             target = None
-            if row.hold or (known is None and not file.verified and row.category == Cloud115Category.ARCHIVE.value):
+            unknown = known is None and not file.verified and row.category == Cloud115Category.ARCHIVE.value
+            if row.hold or unknown or (file.reviewing and (row.id in only_copy or row.id in restoring)):
                 pass
             elif file.undecided and not file.reviewing and scope.archived(row.path):
                 plan.in_place += 1  # 审核过的, 或用户直接放进归档的: 不知道来源也不再动
@@ -387,18 +439,42 @@ def build_plan(
                     folders = (*film_folder, file.version.folder)
                 else:
                     folders = (*film_folder, *_kept_folder(file, key, scope))
-                name = row.name if review or file.undecided else archived_name(row, number)
+                named = _cased(row, marks.get(row.id))
+                name = named.name if review or file.undecided else archived_name(named, number)
                 step = MoveStep(kind, row, number, folders, name)
                 if place(step):
                     target = _Target(kind, number, folders)
                     plan.in_place += row.path == step.target_path
             followers.film(row, key, target, film_folder)
 
+    # 影片已经复制过的, 后来才有的字幕等仍跟到副本所在的文件夹去.
+    for file in originals:
+        row, number = file.row, file.row.effective_number
+        there = copied.get(row.id)
+        if number is None or there is None:
+            continue
+        key, facts = match_key(number), films.get(match_key(number), UNKNOWN_FILM)
+        kind = _organize_kind(facts) if file.verified else Cloud115PlanKind.ORGANIZE_UNVERIFIED
+        seller = versions.seller(file.origin)
+        film_folder = None
+        if not scope.reviewing(there.path):
+            film_folder = (
+                layout.folders(number, facts, seller)
+                if file.verified
+                else layout.unverified_folders(number, facts, seller)
+            )
+        folders = tuple(_parent(there.path).strip("/").split("/"))
+        followers.film(row, key, _Target(kind, number.upper(), folders), film_folder)
+        if file.verified and film_folder is not None:
+            film_targets.setdefault(key, _Target(kind, number.upper(), film_folder))
+
     subtitles = versions.named(SUBTITLE)
     handled = {step.file.id for step in (*plan.moves, *plan.deletes)} | {file.row.id for file in originals}
     for row in rows:
         number = row.effective_number
-        if number is None or row.id in handled or row.hold or row.category == Cloud115Category.JUNK.value:
+        if number is None or row.id in handled or row.id in copied or row.hold:
+            continue
+        if row.category == Cloud115Category.JUNK.value:
             continue
         key = match_key(number)
         beside, target = followers.of(row, key)
@@ -416,4 +492,121 @@ def build_plan(
             film = film or _Target(_organize_kind(facts), number.upper(), layout.folders(number, facts))
             folders = (*film.folders, subtitles.folder)
             place_subtitle(MoveStep(film.kind, row, film.number, folders, archived_name(row, film.number)))
+
+    listed = {step.file.id for step in (*plan.moves, *plan.deletes)} | {item.file.id for item in plan.blocked}
+    for file in originals:
+        row, number = file.row, file.row.effective_number
+        if number is None or row.id in listed or row.hold or file.reviewing or not scope.archived(row.path):
+            continue
+        folders = tuple(_parent(row.path).strip("/").split("/"))
+        if (name := unnumbered_pack(row.name, folders[-1], number)) is not None:
+            place(MoveStep(Cloud115PlanKind.NUMBER_PACKS, row, number, folders, name))
+
+    anywhere = {row.path: row for row in every}
+    by_file = {row.id: row for row in every}
+    # 原位置被别的文件占着的唯一一份也要报出来 (位置被占).
+    occupied = {file_id: origin for file_id, origin in only_copy.items() if origin in anywhere}
+    for file_id, origin in sorted({**occupied, **restoring}.items(), key=lambda item: item[1]):
+        row = by_file[file_id]
+        if file_id in paused:
+            plan.restore_paused += 1
+            continue
+        if row.hold:
+            plan.restore_held += 1
+            continue
+        if origin in anywhere or origin in targets:
+            plan.blocked.append(Blocked(row, origin))
+            continue
+        folders = tuple(_parent(origin).strip("/").split("/"))
+        name = origin.rsplit("/", 1)[-1]
+        number = row.effective_number or ""
+        targets[origin] = row
+        plan.moves.append(MoveStep(Cloud115PlanKind.RESTORE_ORIGINALS, row, number, folders, name, copy=True))
     return plan
+
+
+class MovedAway(NamedTuple):
+    """本软件从归档外移进归档、没撤销的文件里还没回去的两类: 文件 id → 原来的路径."""
+
+    only_copy: dict[str, str]
+    """归档外没有同内容文件的: 不删、不审核通过、不打包."""
+    restoring: dict[str, str]
+    """要复制回去的: 原路径现在空着、没复制回去过. 和别处有没有同内容无关."""
+
+
+def only_in_archive(
+    rows: Iterable[FileRow],
+    marks: Mapping[str, FileMark],
+    scope: Scope,
+    moved_in: Collection[str],
+    restored: Collection[str],
+    unrenamed: Collection[str] = (),
+) -> MovedAway:
+    """``restored``: 「复制回原文件夹」做过的目标路径; ``unrenamed``: 其中 115 改了写法、还没改回名字的.
+
+    原位置不在整理范围里时索引看不到那里: 复制回去过就算回去了, 停在改名前的除外.
+    """
+    files = [row for row in rows if not row.is_dir]
+    outside = [row for row in files if not scope.archived(row.path)]
+    contents = {key for row in outside if (key := _content_key(row)) is not None}
+    paths = {row.path for row in outside}
+    folded = {row.path.casefold() for row in outside}
+    found = MovedAway({}, {})
+    for row in files:
+        mark = marks.get(row.id)
+        origin = mark.origin if mark is not None else None
+        if row.id not in moved_in or origin is None or not scope.archived(row.path) or scope.archived(origin):
+            continue
+        key = _content_key(row)
+        there = key in contents if key is not None else origin in paths
+        # 复制回去了但停在改名前 (115 把扩展名变了小写): 还要接着改.
+        halfway = origin in restored and origin not in paths and (origin in unrenamed or origin.casefold() in folded)
+        done = origin in restored and not halfway and (there or not scope.covers(origin))
+        if not there and not done:
+            found.only_copy[row.id] = origin
+        if origin not in paths and not done:
+            found.restoring[row.id] = origin
+    return found
+
+
+def _cased(row: FileRow, mark: FileMark | None) -> FileRow:
+    """115 复制出来的文件扩展名会变小写: 和原件名只差大小写时用原来的写法."""
+    if mark is None or mark.origin is None:
+        return row
+    name = mark.origin.rsplit("/", 1)[-1]
+    return replace(row, name=name) if name != row.name and name.casefold() == row.name.casefold() else row
+
+
+def already_copied(
+    rows: Collection[FileRow],
+    marks: Mapping[str, FileMark],
+    scope: Scope,
+    packed: Mapping[str, str],
+    replaced: Mapping[tuple[str, int], str],
+) -> dict[str, FileRow]:
+    """归档外、内容已经在归档里的文件 → 归档里的那一份 (同内容的文件, 或装着它的新包).
+
+    ``replaced``: 重新打包时用过的原文件内容 (SHA-1, 大小) → 新包的文件 id. 没有 SHA-1 的按归档里某一份记的
+    「归档前位置」等于它的路径认.
+    """
+    inside = sorted((row for row in rows if scope.archived(row.path)), key=lambda row: row.path)
+    by_id = {row.id: row for row in inside}
+    by_content: dict[tuple[str, int], FileRow] = {}
+    by_origin: dict[str, FileRow] = {}
+    for row in inside:
+        if (key := _content_key(row)) is not None:
+            by_content.setdefault(key, row)
+        if (mark := marks.get(row.id)) is not None and mark.origin is not None:
+            by_origin.setdefault(mark.origin, row)
+    found: dict[str, FileRow] = {}
+    for row in rows:
+        if scope.archived(row.path):
+            continue
+        key = _content_key(row)
+        there = by_content.get(key) if key is not None else by_origin.get(row.path)
+        there = there or by_id.get(packed.get(row.id, ""))
+        if there is None and key is not None:
+            there = by_id.get(replaced.get(key, ""))
+        if there is not None:
+            found[row.id] = there
+    return found

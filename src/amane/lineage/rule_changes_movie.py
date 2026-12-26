@@ -148,7 +148,8 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("legacy-identity-marks", "2026-12-26T03:00:00Z", "", "没记理由的旧身份标记 (排除 / 搁置) 一律按现行规则重判: 同一部的去掉标记, 否则换成带理由的新标记"),
     ("image-redo-wait", "2026-12-26T05:44:00Z", "", "只重做图片做过、比完决定保留原图的不再记「等重做图片」: 还挂着这条的片重算结清"),
     ("plot-voided-restore", "2026-12-26T05:44:00Z", "", "打码还原改正后送翻译的文本算原文变了: 库里简介能证明是按作废的还原文本译的, 换成按现在文本译的"),
-    ("bare-host-images", "2026-12-26T07:45:00Z", "", "图片: 库里备用的剧照 / 封面 / 海报 / 预告片里只有图床根地址、没有路径的网址撤掉, 含这种网址的片重做一次图片"),
+    ("identity-marks-cleared", "2026-12-26T08:00:00Z", "", "离线重算采用后的结算: 旧身份标记重判放行 (去掉标记) 的不再当成「标记没改」; 仍挂着「有差异」的片重算一次"),
+    ("bare-host-images", "2026-12-26T10:00:00Z", "", "图片: 库里备用的剧照 / 封面 / 海报 / 预告片里只有图床根地址、没有路径的网址撤掉, 含这种网址的片重做一次图片"),
 )
 # fmt: on
 
@@ -204,6 +205,7 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "weak-cast",
         "duga-compare",
         "legacy-identity-marks",
+        "identity-marks-cleared",
         "image-redo-wait",
         "plot-voided-restore",
         "bare-host-images",

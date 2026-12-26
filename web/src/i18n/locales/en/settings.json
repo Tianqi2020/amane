@@ -4163,6 +4163,14 @@
         "label": "Subtitle extensions",
         "description": "Listed in the inventory only, not organized yet"
       },
+      "archive_mode": {
+        "label": "Archive mode",
+        "description": "What happens to originals outside the archive folder. Copy = copy to the archive location; nothing in the original folders changes, and both use 115 space. Move = move them. After switching from copy back to move, originals that were copied show up under identical duplicates and you decide whether to delete them",
+        "options": {
+          "copy": "Copy",
+          "move": "Move"
+        }
+      },
       "list_api": {
         "label": "Listing API",
         "description": "The web API returns all fields. Switch to the app API when the web one is restricted",

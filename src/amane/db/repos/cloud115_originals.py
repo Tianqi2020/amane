@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, TypedDict, Unpack
 
@@ -23,7 +23,8 @@ from ..cloud115_models import (
     Cloud115RepackState,
     DiscardKeyExport,
 )
-from ..models import DiscardPack, Metadata
+from ..cloud115_sort import Cloud115OriginalSortField, original_order
+from ..models import DiscardPack, Metadata, SortOrder
 from .base import RepositoryMixinBase, chunks
 
 if TYPE_CHECKING:
@@ -190,6 +191,14 @@ def _changing(rows: Sequence[Row], by_id: dict[str, OriginalSeed]) -> list[tuple
     changing: list[tuple[int, OriginalSeed | None]] = []
     for row in rows:
         seed = by_id.pop(row.source_id, None)
+        # 同一批内容原来认出了分集, 只是别的段做完挪走、现在认不出了: 号不清掉.
+        if (
+            seed is not None
+            and seed.cd is None
+            and row.cd is not None
+            and _contents(row.sources) == _contents(seed.sources)
+        ):
+            seed = replace(seed, cd=row.cd)
         if _would_change(row, seed):
             changing.append((row.id, seed))
     return changing
@@ -204,6 +213,20 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
             )
             discarded = await session.exec(select(DiscardPack.remote_id).where(col(DiscardPack.remote_id).is_not(None)))
             return {file_id for file_id in (*repacked.all(), *discarded.all()) if file_id}
+
+    async def cloud115_replaced_contents(self) -> dict[tuple[str, int], str]:
+        """重新打包换掉 (或留在归档外) 的原文件内容 (SHA-1, 大小) → 装着它的新包的文件 id."""
+        stmt = select(col(Cloud115Original.sources), col(Cloud115Original.remote_id)).where(
+            col(Cloud115Original.status).in_(_FINISHED), col(Cloud115Original.remote_id).is_not(None)
+        )
+        async with self._session() as session:
+            rows = (await session.exec(stmt)).all()
+        return {
+            (str(item["sha1"]), int(str(item["size"]))): remote_id
+            for sources, remote_id in rows
+            for item in sources
+            if remote_id is not None and item.get("sha1")
+        }
 
     async def cloud115_sync_originals(self, seeds: Sequence[OriginalSeed]) -> None:
         """按索引更新: 新挑出的加进来, 没动过的跟着索引改 (番号改了就重新来), 不再挑中的删掉. 做了一半与做完的不动."""
@@ -363,7 +386,13 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
         return changed
 
     async def cloud115_query_originals(
-        self, query: OriginalQuery, *, offset: int, limit: int
+        self,
+        query: OriginalQuery,
+        *,
+        offset: int,
+        limit: int,
+        sort: Cloud115OriginalSortField | None = None,
+        order: SortOrder | None = None,
     ) -> tuple[list[Cloud115Original], int]:
         conditions: list[ColumnElement[bool]] = []
         if query.status is not None:
@@ -382,7 +411,7 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
             stmt = (
                 select(Cloud115Original)
                 .where(*conditions)
-                .order_by(col(Cloud115Original.match_key), col(Cloud115Original.cd), col(Cloud115Original.id))
+                .order_by(*original_order(sort, order))
                 .offset(offset)
                 .limit(limit)
             )
@@ -545,14 +574,21 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
             await session.commit()
 
     async def cloud115_swap_original(
-        self, original_id: int, entry: Cloud115File, *, status: Cloud115OriginalStatus
+        self,
+        original_id: int,
+        entry: Cloud115File,
+        *,
+        status: Cloud115OriginalStatus,
+        stays: Collection[str] = (),
     ) -> Cloud115Original:
-        """换完以后一次写好: 索引里旧文件的行换成新包的行, 新包沿用这一份的来源与归档前的位置."""
+        """换完以后一次写好: 索引里旧文件的行换成新包的行, 新包沿用这一份的来源与归档前的位置.
+
+        ``stays``: 没有删、还在 115 上的旧文件 id."""
         async with self._write_session() as session:
             row = await session.get(Cloud115Original, original_id)
             if row is None:
                 raise LookupError(f"原版核实表里没有 {original_id}")
-            old = [str(item["id"]) for item in row.sources]
+            old = [str(item["id"]) for item in row.sources if str(item["id"]) not in stays]
             await session.exec(delete(Cloud115File).where(col(Cloud115File.id).in_(old)))  # type: ignore[call-overload]
             await session.merge(entry)
             mark = await session.get(Cloud115Mark, entry.id) or Cloud115Mark(file_id=entry.id)

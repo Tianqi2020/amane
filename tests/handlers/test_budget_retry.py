@@ -38,10 +38,14 @@ class _Repo:
         self.queued = queued
         self.created: list[Any] = []
         self.in_queue = in_queue or []
+        self.rescue_rows: list[Any] = []
         self.state: dict[tuple[str, str], tuple[int, datetime, datetime]] = {}
 
     async def find_tasks(self, **_: Any) -> list[Any]:
         return [SimpleNamespace(payload={"number": n}) for n in self.in_queue]
+
+    async def unresolved_rescue_failures(self, site: str) -> list[Any]:
+        return self.rescue_rows
 
     async def get_budget_retry_state(self, site: str, numbers: Any) -> dict[str, tuple[int, datetime, datetime]]:
         return {n: self.state[(site, n)] for n in numbers if (site, n) in self.state}
@@ -66,6 +70,18 @@ def _failed(n: int, reason: str) -> list[SiteGap]:
     return [SiteGap(i, f"FKF-{i:03d}", "", "censored", "failed", reason, None, "raw") for i in range(1, n + 1)]
 
 
+def _row(metadata_id: int, *, status: str = "failed", reason: str = "cloudflare_challenge", retries: int = 0) -> Any:
+    return SimpleNamespace(
+        metadata_id=metadata_id,
+        site="javlibrary",
+        status=status,
+        reason=reason,
+        retries=retries,
+        last_failed_at=datetime.now(UTC),
+        last_retry_at=None,
+    )
+
+
 def _gaps(n: int) -> list[SiteGap]:
     return [
         SiteGap(i, f"FKF-{i:03d}", "", "censored", "circuit_skipped", None, None, "lineage") for i in range(1, n + 1)
@@ -88,7 +104,12 @@ def _scheduler(
 
     monkeypatch.setattr(budget_retry, "list_site_gaps", fake_gaps)
     hot = SimpleNamespace(
-        scraping=SimpleNamespace(content_routes={"censored": ["javlibrary"]}, budget_retry_max_attempts=max_attempts)
+        scraping=SimpleNamespace(
+            content_routes={"censored": ["javlibrary"]},
+            budget_retry_max_attempts=max_attempts,
+            rescue_auto_retry=True,
+            rescue_retry_max=2,
+        )
     )
     sessions = SimpleNamespace(
         sessions=lambda: {"javlibrary": session},
@@ -185,3 +206,46 @@ async def test_numbers_already_in_the_scrape_queue_are_not_queued_again(monkeypa
     scheduler = _scheduler(repo, _Session(None, None, (0, 0)), monkeypatch, gaps=_gaps(4))
     assert await scheduler.tick() == 2
     assert {p.number for p in repo.created[0][1]} == {"FKF-003", "FKF-004"}
+
+
+@pytest.mark.asyncio
+async def test_fallback_rows_are_left_to_the_backoff_retry_but_counted_as_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    """兜底行 (``source == "rescue"``) 不由预算补抓排; 浏览器暂停时的提示照样把它们算进 held."""
+    gaps = [
+        SiteGap(1, "FKF-001", "", "censored", "failed", "cloudflare_challenge", None, "raw"),
+        SiteGap(2, "FKF-002", "", "censored", "failed", "cloudflare_challenge", None, "rescue"),
+    ]
+    held: list[int] = []
+    monkeypatch.setattr(budget_retry.logger, "warning", lambda _event, **kw: held.append(kw["held"]))
+    unlimited = _Session(None, None, (0, 0))
+    assert await _scheduler(_Repo(), unlimited, monkeypatch, gaps=gaps, ready=False).tick() == 0
+    assert held == [2]
+    repo = _Repo()
+    assert await _scheduler(repo, unlimited, monkeypatch, gaps=gaps).tick() == 1
+    assert [p.number for p in repo.created[0][1]] == ["FKF-001"]
+
+
+@pytest.mark.asyncio
+async def test_challenge_gaps_with_a_fallback_row_are_left_to_the_backoff_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """按需站过盾失败同时有缺口和失败行: 失败行 (非固定失败) 归退避重试; 预算缺口照旧."""
+    gaps = [
+        *_failed(3, "cloudflare_challenge"),
+        SiteGap(1, "FKF-101", "", "censored", "circuit_skipped", None, None, "lineage"),
+    ]
+    repo = _Repo()
+    repo.rescue_rows = [_row(1), _row(2, status="permanent")]
+    assert await _scheduler(repo, _Session(None, None, (0, 0)), monkeypatch, gaps=gaps).tick() == 3
+    assert {p.number for p in repo.created[0][1]} == {"FKF-002", "FKF-003", "FKF-101"}
+
+
+@pytest.mark.asyncio
+async def test_challenge_gap_is_queued_when_the_backoff_retry_has_given_up_on_the_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """失败行最新原因不是过盾类且次数已用完: 退避重试不会再排, 带过盾标记的缺口仍由这里排."""
+    repo = _Repo()
+    repo.rescue_rows = [_row(1, reason="parse_error", retries=2)]
+    gaps = _failed(1, "cloudflare_challenge")
+    assert await _scheduler(repo, _Session(None, None, (0, 0)), monkeypatch, gaps=gaps).tick() == 1

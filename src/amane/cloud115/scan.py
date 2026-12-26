@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..db.repos.cloud115 import ROOT_ID, ListedEntry, child_path
-from .api import Cloud115Error, Entry, Rejected, StopReason, stop_reason
+from .api import Cloud115Error, Entry, Rejected, StopReason, Unreachable, stop_reason
 from .classify import derive
 
 if TYPE_CHECKING:
@@ -49,6 +49,8 @@ async def list_all(api: Cloud115Api, dir_id: str, page_size: int) -> list[Entry]
     offset = 0
     while True:
         page = await api.list_page(dir_id, offset, page_size)
+        if not page.entries and offset == 0 and page.total > 0:  # 不能当空文件夹: 空的会被删掉
+            raise Unreachable("115 目录列表不完整: 说有东西却没给出来")
         for entry in page.entries:
             seen.setdefault(entry.id, entry)
         offset += len(page.entries)
@@ -119,6 +121,7 @@ class Scanner:
         report.entries_seen = scan.entries_seen
         # 接着上次的盘点时范围可能改过: 先按现在的范围清掉范围外的, 标好还要列的.
         await self._repo.cloud115_apply_scope(enters=self._scope.enters, covers=self._scope.covers)
+        partial = await self._repo.cloud115_any_listed(scan.id)
         try:
             while True:
                 pending = await self._repo.cloud115_dirs_to_list(scan.id, _DIRS_PER_ROUND)
@@ -138,7 +141,12 @@ class Scanner:
             await self._repo.cloud115_mark_scan_stopped(scan.id, report.stopped.value)
             logger.warning("cloud115 scan stopped", reason=report.stopped.value, error=str(exc))
             return report
-        report.removed = await self._repo.cloud115_finish_scan(scan.id, self._classifier.fingerprint)
+        # 只有从头一次列完整棵树, 全部行才都是按现在的规则认的; 部分盘点、续做的在指纹对不上时不写新值,
+        # 之后整表重算.
+        fresh = scan.dirs_listed == 0 and not partial
+        stale = not fresh and scan.rules_fp != self._classifier.fingerprint
+        fingerprint = scan.rules_fp if stale else self._classifier.fingerprint
+        report.removed = await self._repo.cloud115_finish_scan(scan.id, fingerprint)
         report.finished = True
         return report
 

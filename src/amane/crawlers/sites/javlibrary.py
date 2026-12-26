@@ -5,7 +5,7 @@ from parsel import Selector
 
 from ...enums import MetadataField, SiteName
 from ...net.errors import FailureReason, SourceError, classify_block
-from ..base import Crawler, CrawlerProfile
+from ..base import Crawler, CrawlerProfile, broken_detail_error
 from ..http import capture_response
 from ..login_form import LoginForm
 from ..login_probe import SUSPENDED_MARKERS, SUSPENDED_UNTIL_PATTERN, LoginProbe
@@ -139,7 +139,12 @@ class JavLibraryCrawler(Crawler):
             return list(dict.fromkeys(matched))
         return [fallback] if fallback is not None else []
 
-    async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
+    async def _scrape_hit(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
+        return await self._scrape(url, options, from_search=True)
+
+    async def _scrape(
+        self, url: str, options: FetchOptions | None = None, *, from_search: bool = False
+    ) -> MediaMetadata | None:
         # 站内唯一命中时检索直接给了详情页 (``_search_all``): 用它, 省一次请求 (站点预算按小时算, 每部片原来要 4~6 次)
         text = self._detail_pages.pop(url, None)
         if text is None:
@@ -152,6 +157,9 @@ class JavLibraryCrawler(Crawler):
 
         number = extract_text(html, '//div[@id="video_id"]//td[@class="text"]/text()')
         if not number:
+            # (fork) 搜索命中了但详情页没有番号 (半截页 / 出错页) 是暂时失败, 会再试; 已知地址与指定网址照旧返回 None.
+            if from_search:
+                raise broken_detail_error(text, url)
             return None
 
         title = extract_text(html, '//h3[contains(@class, "post-title")]/a/text()')

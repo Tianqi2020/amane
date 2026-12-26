@@ -18,6 +18,10 @@
   "librariesHint": "Libraries may be on a NAS and slow to scan, so they are scanned on demand. Only the recycle folders inside each library are counted, not the videos.",
   "loadError": "Failed to load data usage",
   "empty": "No data found",
+  "scanning": "Measuring disk usage. With many files this can take a minute or two",
+  "rescanning": "Measuring again; the previous results are shown below",
+  "scannedAt": "Measured at {{time}}",
+  "librariesScannedAt": "Libraries measured at {{time}}",
   "locations": {
     "data_dir": "Data directory",
     "log_dir": "Log directory",
