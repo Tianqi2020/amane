@@ -194,3 +194,16 @@ def test_provenance_redo_cover_check(stage: ProvenanceStage, payload: dict[str, 
     from amane.api.support.provenance_redo import _scrape_covers
 
     assert _scrape_covers(stage)(payload) is covered
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"), [({"parts": ["images"]}, True), ({}, False), ({"parts": ["translation"]}, False)]
+)
+def test_refetching_images_by_hand_ignores_the_retry_interval(body: dict, expected: bool) -> None:
+    payload = ScrapeRequest(number="ABC-123", **body).build_payload(None)
+    assert payload is not None and payload.refetch_images is expected
+
+
+def test_whole_scrape_replacing_a_queued_refetch_keeps_it() -> None:
+    old = {"number": "A", "parts": ["images"], "refetch_images": True}
+    assert _merge_queued_scrape(old, {"number": "A"}) == {"number": "A", "refetch_images": True}

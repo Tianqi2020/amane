@@ -88,10 +88,12 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
         *,
         library_locks: LibraryTaskLocks | None = None,
         discard_restore: DiscardRestoreHandler | None = None,  # (fork)
+        data_dir: Path | None = None,  # (fork) 整理记录写不进时的排队文件在这里
     ) -> None:
         super().__init__(payload_t=TestModeUndoPayload, result_t=TestModeUndoResult)
         self._repo = repo
         self._discards = discard_restore  # (fork)
+        self._data_dir = data_dir  # (fork)
         self._locks = library_locks if library_locks is not None else LibraryTaskLocks()
 
     async def handle(self, payload: TestModeUndoPayload) -> TaskResult[TestModeUndoResult]:
@@ -224,8 +226,7 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
         )
         return TaskResult(True, result=result, followups=followups)
 
-    @staticmethod
-    async def _note_worklogs(restored: list[JournalEntry], libraries: list[Library]) -> None:
+    async def _note_worklogs(self, restored: list[JournalEntry], libraries: list[Library]) -> None:
         """撤回了视频挪动后同步整理工作文件 (Q95): 写在整理时写记录的地方 (来源库的「整理到」库根, 未设则来源库根),
         那里已有工作文件才追加「已还原」行, 不新建."""
         by_id = {lib.id: lib for lib in libraries}
@@ -239,7 +240,7 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
             root = (target or source).path
             by_root.setdefault(root, []).append(RestoredMove(moved_to=entry.dest, restored_to=entry.path))
         for root, moves in by_root.items():
-            await record_restored(Path(root), moves)
+            await record_restored(Path(root), moves, self._data_dir)
 
     async def _undo_one(self, entry: JournalEntry, blocked: str | None) -> UndoOutcome:
         try:

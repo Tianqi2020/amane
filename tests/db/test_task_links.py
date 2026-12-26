@@ -458,3 +458,25 @@ async def test_delete_tasks_binds_ids_in_chunks(repo: Repository) -> None:
     assert await repo.delete_tasks([parent.id, *child_ids]) == _CHILD_COUNT + 1
     assert await repo.list_task_links(parent_task_id=parent.id) == []
     assert await repo.find_tasks(task_ids=[parent.id, *child_ids]) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_filtered_roots_match_any_task_of_the_chain(repo: Repository):
+    """(fork) 按类型 / 状态筛链根: 根自己匹配、只有后代匹配的都算, 每条链一次; 计数与列表同口径."""
+    parent = await repo.create_task(TaskType.REFRESH, payload={"library_id": 1})
+    claimed = await repo.claim_next_task()
+    assert claimed is not None and parent.id is not None
+    await repo.complete_task_with_followups(
+        parent.id,
+        result={},
+        followups=[(f"s{n}", TaskType.SCRAPE, {"number": f"MIDV-{n}"}, 0) for n in (1, 2)],
+    )
+    alone = await repo.create_task(TaskType.SCRAPE, payload={"number": "MIDV-3"})
+    await repo.create_task(TaskType.CLEANUP, payload={})
+
+    for types in ([TaskType.SCRAPE], [TaskType.SCRAPE, TaskType.REFRESH]):
+        listed = await repo.list_tasks(task_types=types, roots_only=True)
+        assert sorted(t.id or 0 for t in listed) == [parent.id, alone.id]
+        assert await repo.count_tasks(task_types=types, roots_only=True) == 2
+    queued = await repo.list_tasks(statuses=[TaskStatus.QUEUED], task_types=[TaskType.REFRESH], roots_only=True)
+    assert queued == []

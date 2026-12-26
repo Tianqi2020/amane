@@ -16,6 +16,7 @@ from amane.db.facet_rules import RuleEntry, RuleRow, empty_rules_by_kind, rules_
 from amane.db.models import SCRAPE_FACET_KINDS, FacetKind, FacetRule, FacetRuleAction, FacetRuleOrigin
 from amane.db.repos.base import acquire_write_lock
 from amane.db.repos.facet_helpers import load_all_rules
+from amane.db.repos.manual_rules import manual_rules_by_key
 from amane.db.repository import Repository
 from tests.conftest import _file_engine
 from tests.schema_template import copy_schema
@@ -321,3 +322,38 @@ async def test_rule_delete_and_undo_apply_to_next_film(repo: Repository) -> None
     [record] = [r for r in (await repo.list_undo_records())[0] if r.kind == "rule_delete"]
     await repo.restore_undo(record.id or 0)
     assert await _studio(repo, "BBB-004", "Old") == "New"
+
+
+async def test_manual_rules_are_cached_and_dropped_on_change(repo: Repository) -> None:
+    """按比对键的手动规则走同一套缓存: 规则没变不重读, 改了就重读."""
+    reads: list[str] = []
+
+    def on(conn: Any, cursor: Any, statement: str, *_: Any) -> None:
+        if statement.lower().startswith("select") and "facet_rules.origin =" in statement.lower():
+            reads.append(statement)
+
+    event.listen(repo._engine.sync_engine, "before_cursor_execute", on)
+
+    async def load() -> dict[str, RuleEntry]:
+        async with _writing(repo) as session:
+            return dict((await manual_rules_by_key(session, [_KIND])).get(_KIND, {}))
+
+    async def add(source: str) -> None:
+        async with _writing(repo) as session:
+            session.add(
+                FacetRule(
+                    kind=_KIND,
+                    source_name=source,
+                    action=FacetRuleAction.ALIAS,
+                    target_name="目标",
+                    origin=FacetRuleOrigin.MANUAL,
+                )
+            )
+            await session.commit()
+
+    await add("Alpha")
+    assert set(await load()) == set(await load()) == {"alpha"}
+    assert len(reads) == 1
+    await add("Beta")
+    assert set(await load()) == {"alpha", "beta"}
+    assert len(reads) == 2

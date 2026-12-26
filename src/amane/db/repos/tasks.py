@@ -7,7 +7,21 @@ from typing import Any, NamedTuple, cast
 
 import structlog
 from pydantic import BaseModel
-from sqlalchemy import Integer, String, and_, asc, bindparam, case, func, insert, or_, text, update
+from sqlalchemy import (
+    Integer,
+    String,
+    and_,
+    asc,
+    bindparam,
+    case,
+    func,
+    insert,
+    literal_column,
+    or_,
+    text,
+    union,
+    update,
+)
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
@@ -155,16 +169,18 @@ def _scrape_by_offline(*, offline: bool) -> ColumnElement[bool]:
     return and_(col(Task.type) == TaskType.SCRAPE, flag != 0 if offline else flag == 0)
 
 
-def _latest_scrape_ids() -> SelectOfScalar[int | None]:
+def _latest_scrape_ids(since: int | None = None) -> SelectOfScalar[int | None]:
     """每部影片 (``result.metadata_id``) 最近一次完成且跑过翻译的刮削任务 id (不相关子查询, 整条语句只算一次).
 
     必须用别名: 同一张 ``tasks`` 表若不别名, SQLAlchemy 会把内层自动关联到外层, 变成逐行执行的相关子查询.
     先后按任务 id 判断 (id 单调递增, 与创建顺序一致; 重新翻译 / 重刮总是新建任务, 不会倒序完成后再改旧行).
     没跑翻译 (``translation_ran`` 为假: 翻译器未启用) 的刮削不算补译, 不参与覆盖.
+
+    (fork) ``since``: 只扫任务号不小于它的. 要核对的任务号都不小于它时结果不变 (更早的任务盖不过更晚的), 不必解析全部刮削结果.
     """
     later = aliased(Task)
     metadata_id = func.json_extract(col(later.result), "$.metadata_id")
-    return (
+    stmt = (
         select(func.max(col(later.id)))
         .where(
             col(later.type) == TaskType.SCRAPE,
@@ -174,6 +190,7 @@ def _latest_scrape_ids() -> SelectOfScalar[int | None]:
         )
         .group_by(metadata_id)
     )
+    return stmt if since is None else stmt.where(col(later.id) >= since)
 
 
 def _records_translation_failure() -> ColumnElement[bool]:
@@ -185,17 +202,18 @@ def _records_translation_failure() -> ColumnElement[bool]:
     )
 
 
-def translation_failed_clause() -> ColumnElement[bool]:
+def translation_failed_clause(since: int | None = None) -> ColumnElement[bool]:
     """刮削任务的结果里记了翻译失败字段, 且这是该影片最近一次完成的刮削.
 
     ``translation_failed`` 为空时载荷里没有这个键. 同一影片之后若又有完成且跑过翻译的刮削 (重新翻译 / 重刮),
     以后一次为准: 补译成功则不再计; 仍失败则由后一次计, 多次失败只算一次. 结果里没有 ``metadata_id`` 的照旧计.
+    (fork) 只核对给定的一批任务时传它们的最小任务号作 ``since``.
     """
     return and_(
         _records_translation_failure(),
         or_(
             func.json_extract(col(Task.result), "$.metadata_id").is_(None),
-            col(Task.id).in_(_latest_scrape_ids()),
+            col(Task.id).in_(_latest_scrape_ids(since)),
         ),
     )
 
@@ -254,7 +272,8 @@ def _merge_queued_scrape(old: dict[str, object], new: dict[str, object]) -> dict
     ``reimport_reset`` 取「或」, 重置字段: 只有一方要重置用那一方的, 两方都要取并集, 有一方为空 (全部字段) 就是全部字段.
     """
     if not _is_partial_scrape(new):
-        return new
+        # 用户要过重取图片的, 被整部任务取代后仍要做到
+        return {**new, "refetch_images": True} if old.get("refetch_images") else new
     if not _is_partial_scrape(old):
         merged = dict(old)
         fresh = list(
@@ -280,7 +299,7 @@ def _merge_queued_scrape(old: dict[str, object], new: dict[str, object]) -> dict
     old_cache, new_cache = old.get("use_cache"), new.get("use_cache")
     if isinstance(old_cache, list) and isinstance(new_cache, list):
         merged["use_cache"] = sorted(set(map(str, old_cache)) & set(map(str, new_cache)))
-    for flag in ("legacy_nfo", "readjudicate", "no_organize"):
+    for flag in ("legacy_nfo", "readjudicate", "no_organize", "refetch_images"):
         if old.get(flag) or new.get(flag):
             merged[flag] = True
     if old.get("reimport_reset") or new.get("reimport_reset"):
@@ -771,20 +790,46 @@ _IS_CHAIN_ROOT = (col(Task.root_task_id).is_(None)) | (col(Task.root_task_id) ==
 def _matching_root_ids(
     statuses: Iterable[TaskStatus] | None,
     task_types: Iterable[TaskType] | None,
+    rescue_failed: bool = False,  # (fork)
+) -> SelectOfScalar[int | None]:
+    """含匹配任务的链的根任务 id (裸任务即自身).
+
+    (fork) 任务行带着很长的载荷与结果, ``root_task_id`` 排在它们后面, 按主键逐行读它要翻完整行 (台账 Q251):
+    这里只从索引取它. ``+id`` 让 SQLite 走 ``root_task_id`` 索引而不是主键.
+    """
+    matched = _scope_tasks(
+        select(col(Task.id)),
+        statuses=statuses,
+        task_types=task_types,
+        rescue_failed=rescue_failed,  # (fork)
+    )
+    has_root = col(Task.root_task_id).is_not(None)
+    parents = select(col(Task.root_task_id)).where(has_root, literal_column("+tasks.id", Integer).in_(matched))
+    candidates = union(matched.correlate(None), parents.correlate(None)).subquery()
+    non_roots = select(col(Task.id)).where(has_root, col(Task.root_task_id) != col(Task.id))
+    return select(candidates.c.id).where(candidates.c.id.not_in(non_roots.correlate(None)))
+
+
+def _chain_roots_clause(
+    statuses: Iterable[TaskStatus] | None,
+    task_types: Iterable[TaskType] | None,
     translation_failed: bool = False,
     rescue_failed: bool = False,  # (fork)
     has_warnings: bool = False,  # (fork)
-) -> SelectOfScalar[int]:
-    """有 root 用 root, 裸任务用自身 id."""
-    stmt = select(coalesce(col(Task.root_task_id), col(Task.id)))
-    return _scope_tasks(
-        stmt,
-        statuses=statuses,
-        task_types=task_types,
-        translation_failed=translation_failed,
-        rescue_failed=rescue_failed,  # (fork)
-        has_warnings=has_warnings,  # (fork)
-    ).distinct()
+) -> ColumnElement[bool]:
+    """(fork) 这条任务是含匹配任务的链的根. 按翻译失败 / 有问题筛时条件本身要解析结果, 只从索引取根号的写法反而慢一倍, 用原写法."""
+    if translation_failed or has_warnings:
+        stmt = select(coalesce(col(Task.root_task_id), col(Task.id)))
+        matched = _scope_tasks(
+            stmt,
+            statuses=statuses,
+            task_types=task_types,
+            translation_failed=translation_failed,
+            rescue_failed=rescue_failed,
+            has_warnings=has_warnings,
+        ).distinct()
+        return and_(col(Task.id).in_(matched), _IS_CHAIN_ROOT)
+    return col(Task.id).in_(_matching_root_ids(statuses, task_types, rescue_failed=rescue_failed))
 
 
 class ChainCounts(NamedTuple):  # (fork)
@@ -843,7 +888,7 @@ async def _states_among(
                 (failed if status == TaskStatus.FAILED else pending).add(tid)
     untranslated: set[int] = set()
     for chunk in chunks(candidates):
-        rows = await session.exec(select(Task.id).where(col(Task.id).in_(chunk), translation_failed_clause()))
+        rows = await session.exec(select(Task.id).where(col(Task.id).in_(chunk), translation_failed_clause(min(chunk))))
         untranslated.update(tid for tid in rows.all() if tid is not None)
     return pending, failed, untranslated
 
@@ -2001,10 +2046,7 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
             if roots_only and (statuses or task_types or translation_failed or rescue_failed or has_warnings):
                 # roots_only 只约束列表显示哪一层: 筛选仍匹配全部任务, 再还原链根.
                 stmt = select(Task).where(
-                    col(Task.id).in_(
-                        _matching_root_ids(statuses, task_types, translation_failed, rescue_failed, has_warnings)
-                    ),
-                    _IS_CHAIN_ROOT,
+                    _chain_roots_clause(statuses, task_types, translation_failed, rescue_failed, has_warnings)
                 )
             else:
                 stmt = _scope_tasks(
@@ -2076,10 +2118,7 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         async with self._session() as session:
             if roots_only and (statuses or task_types or translation_failed or rescue_failed or has_warnings):
                 stmt = select(count()).where(
-                    col(Task.id).in_(
-                        _matching_root_ids(statuses, task_types, translation_failed, rescue_failed, has_warnings)
-                    ),
-                    _IS_CHAIN_ROOT,
+                    _chain_roots_clause(statuses, task_types, translation_failed, rescue_failed, has_warnings)
                 )
             else:
                 base = _scope_tasks(
@@ -2180,7 +2219,9 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         out: set[int] = set()
         async with self._session() as session:
             for chunk in chunks(list(dict.fromkeys(task_ids))):
-                rows = await session.exec(select(Task.id).where(col(Task.id).in_(chunk), translation_failed_clause()))
+                rows = await session.exec(
+                    select(Task.id).where(col(Task.id).in_(chunk), translation_failed_clause(min(chunk)))
+                )
                 out.update(tid for tid in rows.all() if tid is not None)
         return out
 
