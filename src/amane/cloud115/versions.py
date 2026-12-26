@@ -164,6 +164,8 @@ class Versions:
         self._rules = rules
         self._word_hits: dict[tuple[str, tuple[str, ...]], tuple[_Entry | None, bool]] = {}
         """``_by_words`` 的结果, 按 (文字, 登记项名字): 上万个文件只有上千个不同的文件夹名. 随实例一起丢弃."""
+        self._folder_hits: dict[tuple[tuple[str, ...], bool], _Entry | None] = {}
+        """``_by_folders`` 的结果: 同一个文件夹里的文件只算一次. 随实例一起丢弃."""
 
     @classmethod
     def from_config(cls, cfg: Cloud115Config) -> Versions:
@@ -253,6 +255,12 @@ class Versions:
         return self._version(entry, transcoded) if entry is not None else None
 
     def _by_folders(self, folders: tuple[str, ...], transcoded: bool) -> _Entry | None:
+        key = (folders, transcoded)
+        if key not in self._folder_hits:
+            self._folder_hits[key] = self._match_folders(folders, transcoded)
+        return self._folder_hits[key]
+
+    def _match_folders(self, folders: tuple[str, ...], transcoded: bool) -> _Entry | None:
         for depth in range(len(folders), 0, -1):
             rule = self._entries.get(self._rules.get("/" + "/".join(folders[:depth]), ("", False))[0])
             if rule is not None:

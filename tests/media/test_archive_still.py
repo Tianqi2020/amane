@@ -172,6 +172,8 @@ class TestCandidates:
         [
             "https://pics.dmm.co.jp/digital/video/abc00123/abc00123-1.jpg",  # 小样图
             "https://c0.jdbstatic.com/samples/ab/abcd_l_1.jpg",  # 非 DMM
+            "https://pics.dmm.co.jp.example.com/digital/video/abc00123/abc00123jp-1.jpg",  # 只是开头像 DMM
+            "https://pics.dmm.com/digital/video/abc00123/abc00123jp-1.jpg",  # 存档里没有这个主机的副本
         ],
     )
     def test_not_a_dmm_still(self, url: str) -> None:
