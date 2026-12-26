@@ -730,3 +730,250 @@ async def test_solo_credit_row_without_any_page_is_withdrawn_once_the_votes_are_
         session.add(film)
         await session.commit()
     assert outcome_of(await preview(repo, RejudgeKind.FACET_DEDUP, hot), row.id) is RejudgeOutcome.WITHDRAW
+
+
+_GONE, _KEPT = "虚原那りく", "虚原奈りく"
+
+
+async def _solo_pair(
+    repo: Repository,
+    *,
+    page_site: str | None = "sougouwiki",
+    status: str = "accepted",
+    detail: dict[str, object] | None = None,
+) -> tuple[int, int]:
+    """甲 (``_GONE``) 的单人片里两个来源写成乙 (``_KEPT``); 乙采信着的 ``page_site`` 页面作品表列着这部片. 返回 (甲, 乙)."""
+    credit: dict[str, object] = {"actors": [{"name": _KEPT, "gender": "female"}]}
+    await repo.upsert_metadata("ZZK-071", actors=[_GONE], raw={"avbase": credit, "avwiki": credit})
+    await repo.upsert_metadata("ZZK-072", actors=[_KEPT])
+    gone, kept = await _female(repo, _GONE), await _female(repo, _KEPT)
+    if page_site is not None:
+        page = ActorMetadata(name=_KEPT, film_numbers=["ZZK-071"]).model_dump(mode="json")
+        await repo.update_actor(kept, raw={page_site: page})
+        await repo.replace_actor_identity_records(
+            kept, [ActorIdentityDraft(page_site, "confirmed", status, 0, 1, "测试", detail or {}, None)]
+        )
+    return gone, kept
+
+
+async def _propose_namesakes(repo: Repository, actor_id: int) -> int:
+    handler = ActorScrapeHandler(repo, _Factory({}), AsyncMock(), _hot(), web_client=None)
+    return await handler._propose_cast_namesakes(actor_id)
+
+
+async def _namesake_row(repo: Repository) -> int:
+    row = await repo.add_pending_facet_dedup(
+        FacetGroupDraft(
+            kind=FacetKind.ACTOR, names=[_GONE, _KEPT], reason="x", source=FacetDedupSource.CAST_NAME, namesake=True
+        )
+    )
+    assert row is not None and row.id is not None
+    return row.id
+
+
+@pytest.mark.parametrize("scraped", [0, 1])
+async def test_three_groups_merge_the_solo_credit_pair(repo: Repository, scraped: int) -> None:
+    ids = await _solo_pair(repo)
+    pending = await _namesake_row(repo)
+
+    survivor = await _propose_namesakes(repo, ids[scraped])
+
+    assert survivor == ids[1]
+    assert await repo.get_actor(ids[0]) is None
+    assert _GONE in await repo.get_actor_aliases(survivor)
+    rows = {row.id: row for row in (await repo.list_facet_dedup_reviews())[0]}
+    assert rows.pop(pending).status is FacetDedupStatus.WITHDRAWN
+    [merged] = rows.values()
+    assert merged.status is FacetDedupStatus.AUTO_MERGED and merged.decided_canonical == _KEPT
+    assert merged.id is not None
+    assert await repo.undo_facet_group(merged.id) is not None
+    [restored] = await repo.get_actors_by_names([_GONE])
+    assert restored.id is not None
+    await _propose_namesakes(repo, restored.id)  # 撤销过: 不再合, 也不再提
+    after = (await repo.list_facet_dedup_reviews())[0]
+    assert len(after) == 2 and not [r for r in after if r.status is FacetDedupStatus.PENDING]
+
+
+async def _split_pages(repo: Repository, ids: tuple[int, int], sites: tuple[str, ...]) -> None:
+    """各站给两人各立一页 (站点编号不同), 保留已有的页面与身份记录."""
+    for index, actor_id in enumerate(ids):
+        actor = await repo.get_actor(actor_id)
+        assert actor is not None
+        for site in sites:
+            meta = ActorMetadata(name=actor.name, provider_ids={site: f"id{index}"})
+            await _give_snapshot(repo, actor_id, site, meta, common=0)
+
+
+@pytest.mark.parametrize(
+    "blocker",
+    [
+        "two_groups",
+        "same_group",
+        "copying_sites",
+        "fill_only",
+        "not_accepted",
+        "birthday",
+        "dmm",
+        "r18dev",
+        "listed_apart",
+        "body",
+        "bust_without_pages",
+        "bust_pages_differ",
+        "split_three_groups",
+        "as_often_written_as_own",
+        "two_people",
+        "third_person_unlike",
+    ],
+)
+async def test_solo_credit_pair_is_only_queued(repo: Repository, blocker: str) -> None:
+    page_site = {"two_groups": None, "same_group": "avbase"}.get(blocker, "sougouwiki")
+    gone, kept = await _solo_pair(
+        repo,
+        page_site=page_site,
+        status="held" if blocker == "not_accepted" else "accepted",
+        detail={"fill_only": True} if blocker == "fill_only" else None,
+    )
+    if blocker == "birthday":
+        await repo.update_actor(gone, birthday="1990-01-01")
+        await repo.update_actor(kept, birthday="1992-02-02")
+    elif blocker == "dmm":
+        await repo.record_actor_site_ids([(_GONE, "dmm", "11"), (_KEPT, "dmm", "22")])
+    elif blocker == "r18dev":
+        await repo.record_actor_site_ids([(_GONE, "r18dev", "11"), (_KEPT, "r18dev", "22")])
+    elif blocker == "copying_sites":  # minnano 与 sougouwiki 互相照抄: sougouwiki 的作品表不另算一组
+        credit: dict[str, object] = {"actors": [{"name": _KEPT, "gender": "female"}]}
+        await _set_film_raw(repo, "ZZK-071", {"avwiki": credit, "minnano": credit})
+    elif blocker in ("bust_without_pages", "bust_pages_differ"):
+        for actor_id, bust, waist in ((gone, 83, 59), (kept, 93, 61)):
+            await repo.update_actor(actor_id, height=157, bust=bust, waist=59, hip=87)
+            if blocker == "bust_pages_differ":
+                actor = await repo.get_actor(actor_id)
+                assert actor is not None
+                page = ActorMetadata(name=actor.name, height=157, bust=bust, waist=waist, hip=87, cup="I")
+                await _give_snapshot(repo, actor_id, "av_league", page, common=0)
+    elif blocker == "split_three_groups":
+        await _split_pages(repo, (gone, kept), ("javdb", "javstash", "stashdb"))
+    elif blocker == "as_often_written_as_own":
+        theirs: dict[str, object] = {"actors": [{"name": _KEPT, "gender": "female"}]}
+        own: dict[str, object] = {"actors": [{"name": _GONE, "gender": "female"}]}
+        raw = {"avbase": theirs, "avwiki": theirs, "dmm": own, "javdb": own, "javbus": own}
+        await _set_film_raw(repo, "ZZK-071", raw)
+    elif blocker == "third_person_unlike":
+        third: dict[str, object] = {"actors": [{"name": "架空花子", "gender": "female"}]}
+        await repo.upsert_metadata("ZZK-075", actors=[_GONE], raw={"javdb": third})
+        await repo.upsert_metadata("ZZK-076", actors=["架空花子"])
+    elif blocker == "listed_apart":
+        both = [{"name": name, "gender": "female"} for name in (_GONE, _KEPT)]
+        await _set_film_raw(repo, "ZZK-072", {"javdb": {"actors": both}})
+    elif blocker == "body":
+        await repo.update_actor(gone, height=150, bust=80, waist=55, hip=80)
+        await repo.update_actor(kept, height=170, bust=95, waist=65, hip=95)
+    elif blocker == "two_people":
+        other: dict[str, object] = {"actors": [{"name": "虚原那りこ", "gender": "female"}]}
+        await repo.upsert_metadata("ZZK-073", actors=[_GONE], raw={"avbase": other, "avwiki": other})
+        await repo.upsert_metadata("ZZK-074", actors=["虚原那りこ"])
+
+    assert await _propose_namesakes(repo, gone) == gone
+
+    assert await repo.get_actor(gone) is not None and await repo.get_actor(kept) is not None
+    rows = (await repo.list_facet_dedup_reviews())[0]
+    assert {_GONE, _KEPT} in [set(row.names) for row in rows]
+    assert [row.status for row in rows] == [FacetDedupStatus.PENDING] * (2 if blocker == "two_people" else 1)
+
+
+async def test_rejected_solo_credit_pair_is_neither_merged_nor_proposed_again(repo: Repository) -> None:
+    gone, kept = await _solo_pair(repo)
+    await repo.reject_facet_dedup(await _namesake_row(repo))
+    await _propose_namesakes(repo, gone)
+    assert await repo.get_actor(gone) is not None and await repo.get_actor(kept) is not None
+    [row] = (await repo.list_facet_dedup_reviews())[0]
+    assert row.status is FacetDedupStatus.REJECTED
+
+
+async def test_one_wrong_bust_on_the_same_site_does_not_block_the_merge(repo: Repository) -> None:
+    gone, kept = await _solo_pair(repo)
+    sites = {gone: ["av_league"], kept: ["av_league", "sougouwiki"]}
+    for actor_id, bust in ((gone, 83), (kept, 93)):
+        actor = await repo.get_actor(actor_id)
+        assert actor is not None
+        page = ActorMetadata(name=actor.name, height=157, bust=bust, waist=59, hip=87, cup="I")
+        raw = {**(actor.raw or {}), "av_league": page.model_dump(mode="json")}
+        await repo.update_actor(actor_id, raw=raw, height=157, bust=bust, waist=59, hip=87)
+        await repo.replace_actor_identity_records(
+            actor_id,
+            [ActorIdentityDraft(site, "confirmed", "accepted", 0, 1, "测试", {}, None) for site in sites[actor_id]],
+        )
+
+    assert await _propose_namesakes(repo, gone) == kept
+
+
+async def test_two_split_page_groups_do_not_block_the_merge(repo: Repository) -> None:
+    gone, kept = await _solo_pair(repo)
+    await _split_pages(repo, (gone, kept), ("javdb", "javstash"))
+    assert await _propose_namesakes(repo, gone) == kept
+
+
+async def test_merge_undone_from_the_rejudge_log_is_not_redone(repo: Repository) -> None:
+    """从重审日志撤销后行退回待审 (不算用户判过): 之后刮削与重审都不再自动合."""
+    gone, _kept = await _solo_pair(repo)
+    row = await _namesake_row(repo)
+    hot = _hot()
+    await run(repo, RejudgeKind.FACET_DEDUP, hot)
+    assert await repo.get_actor(gone) is None
+    [entry] = (await repo.list_rejudge_log(row_id=row))[0]
+    assert entry.id is not None
+    assert await repo.undo_facet_group(row, rejudge_log_id=entry.id) is not None
+    [restored] = await repo.get_actors_by_names([_GONE])
+    assert restored.id is not None
+
+    assert await _propose_namesakes(repo, restored.id) == restored.id
+    assert outcome_of(await preview(repo, RejudgeKind.FACET_DEDUP, hot), row) is RejudgeOutcome.KEEP
+    await run(repo, RejudgeKind.FACET_DEDUP, hot)
+
+    assert await repo.get_actors_by_names([_GONE])
+    [review] = (await repo.list_facet_dedup_reviews())[0]
+    assert review.id == row and review.status is FacetDedupStatus.PENDING
+
+
+async def test_two_merges_sharing_an_actor_with_conflicting_sides_are_held(repo: Repository) -> None:
+    """两行各自够自动合并、都并进同一位, 而被并的两位生日不同: 整块转待审."""
+    other = "虚原乃りく"
+    _gone, kept = await _solo_pair(repo)
+    credit: dict[str, object] = {"actors": [{"name": _KEPT, "gender": "female"}]}
+    await repo.upsert_metadata("ZZK-077", actors=[other], raw={"avbase": credit, "avwiki": credit})
+    page = ActorMetadata(name=_KEPT, film_numbers=["ZZK-071", "ZZK-077"])
+    await _give_snapshot(repo, kept, "sougouwiki", page)
+    for name, birthday in ((_GONE, "1990-01-01"), (other, "1992-02-02")):
+        actor_id = await _female(repo, name)
+        await repo.update_actor(actor_id, birthday=birthday)
+    rows: list[int] = []
+    for name in (_GONE, other):
+        draft = FacetGroupDraft(
+            kind=FacetKind.ACTOR, names=[name, _KEPT], reason="x", source=FacetDedupSource.CAST_NAME, namesake=True
+        )
+        row = await repo.add_pending_facet_dedup(draft)
+        assert row is not None and row.id is not None
+        rows.append(row.id)
+
+    result = await preview(repo, RejudgeKind.FACET_DEDUP, _hot())
+
+    assert [outcome_of(result, row) for row in rows] == [RejudgeOutcome.KEEP, RejudgeOutcome.KEEP]
+    assert all("整块转待审" in sample.reason for sample in result.samples["keep"])
+
+
+@pytest.mark.parametrize("enough", [True, False])
+async def test_solo_credit_row_is_merged_by_rejudge_only_with_three_groups(repo: Repository, enough: bool) -> None:
+    gone, _kept = await _solo_pair(repo, page_site="sougouwiki" if enough else None)
+    row = await _namesake_row(repo)
+    hot = _hot()
+
+    wanted = RejudgeOutcome.AUTO if enough else RejudgeOutcome.KEEP
+    assert outcome_of(await preview(repo, RejudgeKind.FACET_DEDUP, hot), row) is wanted
+    await run(repo, RejudgeKind.FACET_DEDUP, hot)
+
+    [review] = (await repo.list_facet_dedup_reviews())[0]
+    assert review.status is (FacetDedupStatus.AUTO_MERGED if enough else FacetDedupStatus.PENDING)
+    assert (await repo.get_actor(gone) is None) is enough
+    if enough:
+        assert await repo.undo_facet_group(row) is not None
+        assert await repo.get_actors_by_names([_GONE])
