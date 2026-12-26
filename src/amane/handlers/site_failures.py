@@ -136,7 +136,11 @@ def actor_retry(payload: ActorScrapePayload, outcomes: Sequence[SiteOutcomeRecor
     found = classify(outcomes)
     if not found.network or payload.offline or payload.backfill:
         return None
-    sites = sorted(found.network)
+    wanted = set(found.network)
+    # (fork) 规则任务: 首次可能因为没拿到编号根本没请求 xslist, 补做时带上它, 不然补完就算做完了
+    if "xslist" in payload.rule_fetch and "xslist" not in found.ok:
+        wanted.add("xslist")
+    sites = sorted(wanted)
     update: dict[str, object] = {"only_sites": sites, "refresh_sites": sites}
     if found.ok:  # 资料已经有了一部分: 补的这次不链整理
         update["no_organize"] = True

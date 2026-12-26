@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 import pytest
 from structlog.testing import capture_logs
 
+from amane.aggregate.actor_dup import normalize_id
 from amane.config import SiteConfig
 from amane.crawlers.actor.models import ActorMetadata
 from amane.crawlers.actor.sites.stashbox import (
@@ -341,6 +342,15 @@ def test_to_metadata(label: str, raw: dict[str, Any], expected: dict[str, Any]) 
     assert meta.current_name == meta.name == "Alice"
     for field, value in expected.items():
         assert getattr(meta, field) == value, field
+
+
+def test_xslist_link_becomes_its_page_number() -> None:
+    meta = to_metadata(
+        Performer.model_validate(_perf(urls=[{"url": "https://xslist.org/en/model/999.html"}])),
+        own_key="stashdb",
+        host="stashdb.org",
+    )
+    assert meta is not None and normalize_id("xslist", meta.provider_ids["xslist"]) == "999"
 
 
 def test_to_metadata_without_name_is_none() -> None:
