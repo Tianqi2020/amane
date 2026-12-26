@@ -445,6 +445,32 @@ async def test_actors_with_namesake_pages_or_lookalike_credits_are_picked(repo: 
 
 
 @pytest.mark.asyncio
+async def test_actors_using_someone_elses_page_through_its_id_are_picked(repo: Repository) -> None:
+    hers = {"name": "虚構0", "birthday": "1986-12-11"}
+    page = {"name": "虚偽叶", "birthday": "1995-06-15"}
+    same = {"name": "虚構1", "birthday": "1986-12-11"}
+    ids = await _actors(
+        repo,
+        {"minnano": hers, "javstash": hers, "tmdb": page},
+        {"minnano": same, "javstash": same, "tmdb": {**page, "birthday": "1986-12-11"}},
+        {"tmdb": page},
+    )
+    for actor_id, claims in ((ids[0], [ids[2]]), (ids[1], [])):
+        await repo.replace_actor_identity_records(
+            actor_id,
+            [
+                ActorIdentityDraft(site, "confirmed", "accepted", 0, 0, "", detail, None)
+                for site, detail in (
+                    ("minnano", {}),
+                    ("javstash", {}),
+                    ("tmdb", {"chain": "page_id", "page_claims": claims}),
+                )
+            ],
+        )
+    assert await ACTOR_TARGETS["actor-page-id-owner"](repo, ids) == {ids[0], ids[2]}
+
+
+@pytest.mark.asyncio
 async def test_films_still_waiting_for_an_image_redo(
     repo: Repository, layers: tuple[LineageStore, SourcesStore]
 ) -> None:

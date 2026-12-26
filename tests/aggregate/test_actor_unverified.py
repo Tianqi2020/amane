@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import pytest
+
 from amane.aggregate.actor_identity import (
+    PAGE_ID_OWNER,
     Evidence,
     FilmRefs,
     SiteStatus,
     build_film_refs,
+    merge_actor_checked,
     resolve_site_results,
 )
 from amane.aggregate.actor_unverified import NO_EVIDENCE
+from amane.aggregate.birthday_precision import PlaceholderTable
 from amane.crawlers.actor import ActorMetadata
 
 ORDER = ["minnano", "avbase", "wikipedia", "javdb"]
@@ -98,3 +103,56 @@ def test_digest_changes_with_new_evidence() -> None:
     first = _resolve(_other(film_numbers=["ZZZ-001"])).closures["javdb"][2]
     second = _resolve(_other(film_numbers=["ZZZ-001", "ZZZ-002"])).closures["javdb"][2]
     assert first != second
+
+
+def _chained(page: ActorMetadata, placeholders: PlaceholderTable | None = None):
+    """``page`` (tmdb) 的编号写在核对通过的 wikipedia 页上; 另两个来源组把她的生日写成同一天."""
+    results = {
+        "minnano": _verified(birthday="1986-12-11"),
+        "javstash": _verified(birthday="1986-12-11"),
+        "wikipedia": _verified(provider_ids={"tmdb": "99"}),
+        "tmdb": page,
+    }
+    res = resolve_site_results(
+        results, _refs("LIB-001", "LIB-002"), display_name=NAME, order=list(results), placeholders=placeholders
+    )
+    merged = merge_actor_checked(results, res, profile_sites=list(results), image_sites=[])
+    return res, merged
+
+
+def _linked(**more: object) -> ActorMetadata:
+    return ActorMetadata(**{"name": "架空葉子", "provider_ids": {"tmdb": "99"}, **more})  # type: ignore[arg-type]
+
+
+def test_page_id_page_with_other_name_and_birthday_is_someone_else() -> None:
+    res, merged = _chained(_linked(birthday="1995-06-15"))
+    assert res.status["tmdb"] is SiteStatus.FOREIGN and res.assessments["tmdb"].detail[PAGE_ID_OWNER]
+    reason = res.reasons["tmdb"]
+    assert "架空葉子" in reason and "1995-06-15" in reason and "wikipedia" in reason
+    assert "架空葉子" not in merged.aliases
+
+
+@pytest.mark.parametrize(
+    ("birthday", "placeholders"),
+    [
+        (None, None),
+        ("1986-12-11", None),
+        ("1995-06-15", PlaceholderTable(month_days={"tmdb": frozenset({"06-15"})})),
+    ],
+)
+def test_page_id_page_with_only_another_name_is_used(
+    birthday: str | None, placeholders: PlaceholderTable | None
+) -> None:
+    res, _ = _chained(_linked(birthday=birthday), placeholders)
+    assert res.status["tmdb"] is SiteStatus.ACCEPTED and res.assessments["tmdb"].detail["chain"] == "page_id"
+
+
+def test_page_id_page_that_names_her_is_used_despite_birthday() -> None:
+    res, _ = _chained(_linked(aliases=[NAME], birthday="1995-06-15"))
+    assert res.status["tmdb"] is SiteStatus.ACCEPTED and res.assessments["tmdb"].detail["chain"] == "page_id"
+
+
+def test_film_chain_ignores_name_and_birthday() -> None:
+    page = _linked(provider_ids={}, birthday="1995-06-15", film_numbers=["LIB-001", "LIB-002", "OUT-100"])
+    res, _ = _chained(page)
+    assert res.status["tmdb"] is SiteStatus.ACCEPTED and PAGE_ID_OWNER not in res.assessments["tmdb"].detail

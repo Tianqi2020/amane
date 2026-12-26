@@ -9,8 +9,9 @@ from typing import TYPE_CHECKING
 from ..aggregate.actor_basis import basis_key
 from ..aggregate.actor_conflict_settle import user_decided
 from ..aggregate.actor_dup import normalize_id
-from ..aggregate.actor_identity import Evidence, Resolution, SiteStatus
+from ..aggregate.actor_identity import PAGE_ID_OWNER, Evidence, Resolution, SiteStatus
 from ..aggregate.actor_profile_fix import PROFILE_KEYS, unfit_value
+from ..aggregate.page_claims import own_page_ids
 from ..crawlers.actor import ActorMetadata
 from ..db.actor_person import locked_fields_of
 from ..db.models import Actor, FacetDedupSource, FacetKind
@@ -113,9 +114,15 @@ async def fix_profile(
         if site in rejected and site not in urls:
             removed("source_url", site, url, "这一页判为别人的")
     ids = dict(merged.provider_ids)
+    disowned = await _disowned_ids(repo, actor, resolution, results)  # (fork)
     for key, value in list(ids.items()):
         norm = normalize_id(key, value)
         if norm is None or (key, norm) in restored.provider_ids:
+            continue
+        if (key, norm) in disowned:  # (fork) 采用的页面写着它也不写
+            del ids[key]
+            if (actor.provider_ids or {}).get(key) == value:
+                removed("provider_id", key, value, "编号是另一个人的页面")
             continue
         if any(_page_id(results.get(s), key) == norm for s in rejected) and not any(
             _page_id(meta, key) == norm for meta in accepted
@@ -130,6 +137,23 @@ async def fix_profile(
             f"profile-fix-{actor.id}-{uuid.uuid4().hex[:8]}", drafts, applied_by="actor_scrape.profile_fix"
         )
     return merged.model_copy(update={**update, "field_sources": sources, "source_urls": urls, "provider_ids": ids})
+
+
+async def _disowned_ids(
+    repo: Repository, actor: Actor, resolution: Resolution, results: Mapping[str, ActorMetadata | None]
+) -> set[tuple[str, str]]:
+    """(fork) 认出不是她的页面 (``PAGE_ID_OWNER``) 的人物编号; 这次没核对的站按上次的判定记录."""
+    found = {
+        item
+        for site, a in resolution.assessments.items()
+        if a.detail.get(PAGE_ID_OWNER) and (page := results.get(site)) is not None
+        for item in own_page_ids(site, page).items()
+    }
+    if actor.id is not None:
+        for row in await repo.list_actor_identity_records(actor.id):
+            if row.site not in resolution.assessments and (row.detail or {}).get(PAGE_ID_OWNER):
+                found.update((row.detail or {}).get("page_ids", {}).items())
+    return found
 
 
 async def _one_owner(

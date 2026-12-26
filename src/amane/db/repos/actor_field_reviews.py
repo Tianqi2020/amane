@@ -10,6 +10,7 @@ from sqlalchemy import or_
 from sqlmodel import col, select
 
 from ...aggregate.actor_dup import normalize_id
+from ...aggregate.actor_identity import PAGE_ID_OWNER
 from ...aggregate.actor_unverified import AUTO_UNVERIFIED
 from ...enums import LIBRARY_SITE, ActorField, ActorGender
 from ...reviews.rejudge.rows import capture  # (fork)
@@ -337,6 +338,16 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                 await session.exec(select(ActorIdentityRecord).where(col(ActorIdentityRecord.actor_id) == actor_id))
             ).all()
             by_site = {row.site: row for row in rows}
+            # (fork) 刚认出某一页不是她的: 上次记着也采用这一页的另一位要重核, 才能写上这一页的编号
+            freed = [
+                other
+                for draft in drafts
+                if draft.detail.get(PAGE_ID_OWNER)
+                and (row := by_site.get(draft.site)) is not None
+                and not (row.detail or {}).get(PAGE_ID_OWNER)
+                for other in (row.detail or {}).get("page_claims", ())
+            ]
+            note_partner_recheck(session, freed)
             wanted = {draft.site for draft in drafts} | set(keep_sites)
             for row in rows:
                 if row.site not in wanted:
