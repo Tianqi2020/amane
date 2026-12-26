@@ -48,7 +48,8 @@ _WRITE_VERBS = frozenset({"insert", "update", "delete", "replace"})
 @dataclass
 class _State:
     version: int = 0
-    entry: tuple[int, tuple[Any, ...], RulesByKind] | None = None
+    #: 读法的名字 -> (版本号, 指纹, 读到的值); 各种读法 (全表、手动规则……) 一起失效.
+    entries: dict[str, tuple[int, tuple[Any, ...], Any]] = field(default_factory=dict)
     #: 带着规则改动的驱动连接 -> 改动语句是否还在执行.
     changing: dict[Any, bool] = field(default_factory=dict)
     #: 当前事务持着写锁的驱动连接.
@@ -131,9 +132,18 @@ def _freeze(rules: RulesByKind) -> RulesByKind:
 
 async def cached_rules(session: AsyncSession, read: Callable[[AsyncSession], Awaitable[RulesByKind]]) -> RulesByKind:
     """``read`` 读全表; 能证明缓存还对时直接给缓存. 返回值一律只读."""
+
+    async def frozen(current: AsyncSession) -> RulesByKind:
+        return _freeze(await read(current))
+
+    return await cached_read(session, "all", frozen)
+
+
+async def cached_read[T](session: AsyncSession, key: str, read: Callable[[AsyncSession], Awaitable[T]]) -> T:
+    """从规则表读出来的任意结果按 ``key`` 缓存, 条件与失效同模块说明; ``read`` 的返回值多处共用, 须只读."""
     state = _STATES.get(session.get_bind().engine) if session.info.get(WRITE_SESSION_KEY) else None
     if state is None:
-        return _freeze(await read(session))
+        return await read(session)
     # 指纹查询经会话执行, 先触发自动 flush: 本会话未落库的规则改动在下面的判定之前就被监听记下.
     stmt = select(func.count(), func.max(col(FacetRule.id)), func.max(col(FacetRule.updated_at)))
     fingerprint = tuple((await session.exec(stmt.select_from(FacetRule))).one())
@@ -141,11 +151,11 @@ async def cached_rules(session: AsyncSession, read: Callable[[AsyncSession], Awa
     assert connection.sync_connection is not None
     raw = connection.sync_connection.connection.driver_connection
     if not state.usable(raw):
-        return _freeze(await read(session))
+        return await read(session)
     version = state.version
-    if (entry := state.entry) is not None and entry[0] == version and entry[1] == fingerprint:
+    if (entry := state.entries.get(key)) is not None and entry[0] == version and entry[1] == fingerprint:
         return entry[2]
-    rules = _freeze(await read(session))
+    value = await read(session)
     if state.usable(raw) and state.version == version:
-        state.entry = (version, fingerprint, rules)
-    return rules
+        state.entries[key] = (version, fingerprint, value)
+    return value
