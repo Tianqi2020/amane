@@ -33,6 +33,7 @@ from .rule_changes_movie import (
     MOVIE_RULES_AFTER,
     MOVIE_RULES_REFETCH,
     MOVIE_RULES_REFETCH_DATED,
+    MOVIE_RULES_REFETCH_WEAK,
     MOVIE_RULES_REPARSE,
 )  # (fork) 影片规则登记数据
 from .rule_reruns import first_seen_times, rerun_rule_ids
@@ -75,6 +76,10 @@ class RuleChange:
     开的时候 ``note`` 写明理由和估计请求数."""
     refetch_dated: bool = False
     """(fork) 影片登记: ``refetch`` 的对象是实体发售日取自该站快照的片; 默认是因没取到该站名单进了共演待审的片."""
+    refetch_weak: bool = False
+    """(fork) 影片登记: ``refetch`` 的对象是名单支持不足、没问过完整演员表来源的片 (按现行缺口条件挑)."""
+    refresh_truncated: tuple[str, ...] = ()
+    """(fork) 演员登记: 这几个站的作品表被旧上限截断的演员, 重跑时联网只重新请求该站 (其余照常离线)."""
 
 
 RULE_CHANGES: tuple[RuleChange, ...] = (
@@ -298,6 +303,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,
     ),
+    RuleChange(
+        id="actor-films-cap",
+        title="演员页作品表放宽到 1000 条: 以前被截断的页面只重新请求那一个站",
+        effective_at=datetime(2026, 12, 25, 23, 5, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        refresh_truncated=("sougouwiki", "avbase"),
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,
@@ -310,6 +324,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
             reparse=MOVIE_RULES_REPARSE.get(rule_id, ()),
             refetch=MOVIE_RULES_REFETCH.get(rule_id, ()),
             refetch_dated=rule_id in MOVIE_RULES_REFETCH_DATED,
+            refetch_weak=rule_id in MOVIE_RULES_REFETCH_WEAK,
         )
         for rule_id, at, commit, title in MOVIE_RULES
     ),

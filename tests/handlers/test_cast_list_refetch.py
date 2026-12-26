@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from amane.aggregate.costar_gate import COMPLETE_CAST_SITES
 from amane.aggregate.models import FetchAttempt
 from amane.config.manager import HotSettings
 from amane.crawlers.http import CapturedPage
@@ -17,7 +18,7 @@ from amane.db.models import TaskStatus, TaskType
 from amane.db.repos.rescue_failures import NAMED_ASK, RescueOutcome
 from amane.db.repos.rule_reruns import RERUN_ALREADY_QUEUED, RuleRecompute
 from amane.handlers import ScrapePayload
-from amane.handlers.facet_rule_rerun import REFETCH_SOURCE, FacetRuleRerun, _ActorStep
+from amane.handlers.facet_rule_rerun import ACTOR_RERUN_SOURCE, REFETCH_SOURCE, FacetRuleRerun, _ActorStep
 from amane.handlers.rescue_backoff import schedule_backoff_retries
 from amane.handlers.rescue_failures import schedule_recovered_retries
 from amane.handlers.rule_rerun import pending_movie_rules
@@ -462,3 +463,58 @@ async def test_rerun_is_not_over_while_the_refetch_is_running(
     await repo.fail_task(task.id, "x")
     assert await hook.settled()
     assert not await hook.underway()
+
+
+def _cast(*names: str) -> dict[str, object]:
+    return {"number": "ZZW", "actors": [{"name": n, "gender": "female"} for n in names]}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_weakly_backed_casts_are_asked_once_without_forcing(repo: Repository) -> None:
+    """补问的片按「名单两人以上、有人只有一个独立站点组支持、没有官方名单、还没问过完整演员表的站」挑; 不强制重取, 两站一致就停."""
+    films = {
+        "ZZW-001": (["甲", "乙"], {"javdb": _cast("甲"), "javbus": _cast("甲", "乙")}),  # 要问
+        "ZZW-002": (["甲", "乙"], {"dmm": _cast("甲", "乙"), "javdb": _cast("甲")}),  # 有官方名单
+        "ZZW-003": (["甲", "乙"], {"javdb": _cast("甲"), "javbus": _cast("甲", "乙"), "avbase": _cast("甲")}),  # 问过了
+        "ZZW-004": (["甲", "乙"], {"javdb": _cast("甲", "乙")}),  # 只有一组来源: 原来的规则就会问
+        "ZZW-005": (["甲", "乙"], {"javdb": _cast("甲", "乙"), "javbus": _cast("甲", "乙")}),  # 每人两组
+        "ZZW-006": (["甲"], {"javdb": _cast("甲"), "javbus": _cast("丙")}),  # 只有一人
+    }
+    for number, (actors, raw) in films.items():
+        await repo.upsert_metadata(number=number, actors=actors, raw=raw)
+    change = _change("weak-cast")
+    assert change.subject == "movie" and "avbase" in change.refetch
+
+    rerun = FacetRuleRerun(repo, lambda: None)
+    assert await rerun._queue_refetch({"weak-cast"})
+    assert await rerun._queue_refetch({"weak-cast"})  # 排过的不重排
+
+    tasks = await repo.rerun_tasks(REFETCH_SOURCE)
+    assert [t.payload["number"] for t in tasks] == ["ZZW-001"]
+    payload = tasks[0].payload
+    assert set(payload["only_sites"]) == set(change.refetch) == COMPLETE_CAST_SITES
+    assert payload["no_organize"] is True
+    assert not payload.get("fresh_sites") and not payload.get("ask_named")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_actor_rerun_refreshes_only_truncated_film_lists(repo: Repository) -> None:
+    """作品表被旧上限截断的演员页只重新请求那一个站; 其余演员照常离线重算."""
+    capped = {"film_numbers": [f"AAA-{i:03d}" for i in range(200)], "films_complete": False}
+    await repo.upsert_metadata(number="ZZW-101", actors=["甲", "乙", "丙"])
+    found = {a.name: a.id for a in await repo.get_actors_by_names(["甲", "乙", "丙"])}
+    ids = [i for name in ("甲", "乙", "丙") if (i := found[name]) is not None]
+    await repo.update_actor(ids[0], raw={"sougouwiki": capped, "avbase": {"film_numbers": ["B-1"]}})
+    await repo.update_actor(ids[1], raw={"sougouwiki": {**capped, "films_complete": True}})
+    await repo.update_actor(ids[2], raw={"avbase": capped})
+    change = _change("actor-films-cap")
+    assert change.refresh_truncated == ("sougouwiki", "avbase")
+
+    rerun = FacetRuleRerun(repo, lambda: None)
+    await rerun._queue_actors([change.id], ids)
+
+    payloads = {t.payload["actor_id"]: t.payload for t in await repo.rerun_tasks(ACTOR_RERUN_SOURCE)}
+    for actor_id, site in ((ids[0], "sougouwiki"), (ids[2], "avbase")):
+        assert payloads[actor_id]["offline"] is False
+        assert payloads[actor_id]["only_sites"] == payloads[actor_id]["refresh_sites"] == [site]
+    assert payloads[ids[1]]["offline"] is True and not payloads[ids[1]].get("refresh_sites")
