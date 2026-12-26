@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
@@ -13,8 +14,12 @@ from amane.handlers import RecomputePayload
 from amane.handlers.facet_rule_rerun import ACTOR_RERUN_SOURCE, REFETCH_SOURCE, FacetRuleRerun
 from amane.handlers.rule_rerun import queue_rule_rerun
 from amane.handlers.rule_targets import ACTOR_TARGETS, MOVIE_TARGETS, OLD_FILM_LIST_CAP, movie_targets
+from amane.lineage import append_only as ao
+from amane.lineage.rows import value_row
 from amane.lineage.rule_changes import RULE_CHANGES, RuleChange, processed_before_latest_rule, rule_change_statuses
 from amane.lineage.rule_reruns import mark_rerun, rerun_rule_ids
+from amane.lineage.store import VALUES
+from amane.media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
 
 from .test_recompute import _first_scrape, _recompute, layers
 
@@ -136,6 +141,62 @@ async def test_weakly_backed_casts_with_a_full_list_are_recomputed_offline(
     assert await movie_targets(["weak-cast"], repo, lineage, sources) == {asked.id}
     with pytest.raises(ValueError, match="NOPE"):
         await movie_targets(["NOPE"], repo, lineage, sources)
+
+
+@pytest.mark.asyncio
+async def test_only_films_whose_duga_comparison_could_change_are_recomputed(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """换上过 DUGA 图或判过不是同一张的现行记录才算; 没比过的、别的结论、已被取代的旧记录不算."""
+    lineage, sources = layers
+    conn = await lineage.connection()
+
+    async def film(number: str, *steps: str, superseded: bool = False) -> int:
+        meta = await repo.upsert_metadata(number=number)
+        assert meta.id is not None
+        row = value_row("thumb_urls", 0, "", "http://x/t.jpg", origin="site", steps=json.dumps(list(steps)))
+        await ao.append_rows(
+            conn,
+            VALUES,
+            [{**row, "judgment_id": 1, "metadata_id": meta.id, "number": number, "variant": ""}],
+            key_columns=("number", "variant"),
+            source="test",
+            decided_by="system",
+        )
+        if superseded:
+            await conn.execute(f"UPDATE {VALUES} SET superseded_by = id WHERE number = ?", (number,))
+            await conn.commit()
+        return meta.id
+
+    used = await film("ZZT-021", f"{USED_NOTE}:800x538")
+    different = await film("ZZT-022", f"{DIFFERENT_PICTURE_NOTE}:800x538")
+    await film("ZZT-023")
+    await film("ZZT-024", "duga_cover:rejected:not_larger:100x100")
+    await film("ZZT-025", USED_NOTE, superseded=True)
+    assert await movie_targets(["duga-compare"], repo, lineage, sources) == {used, different}
+
+
+@pytest.mark.asyncio
+async def test_only_films_with_marks_lacking_a_reason_are_recomputed(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    lineage, sources = layers
+
+    async def film(number: str, **mark: object) -> int:
+        snapshot: dict[str, object] = {"number": number}
+        if mark:
+            snapshot["_identity"] = mark
+        meta = await repo.upsert_metadata(number=number, raw={"avbase": snapshot})
+        assert meta.id is not None
+        return meta.id
+
+    excluded = await film("ZZT-031", state="excluded", dimensions=["date"])
+    held = await film("ZZT-032", state="held")
+    await film("ZZT-033", state="excluded", reason="rescue_conflict")
+    await film("ZZT-034", state="excluded", basis="user_witness")
+    await film("ZZT-035", state="disputed")
+    await film("ZZT-036")
+    assert await movie_targets(["legacy-identity-marks"], repo, lineage, sources) == {excluded, held}
 
 
 @pytest.mark.asyncio

@@ -35,6 +35,7 @@ DUGA_SOURCE = "duga"
 """DUGA 封面在 ``item_sources`` 里的来源标签 (地址虽取自 avbase 的快照, 图是 DUGA 的)."""
 
 USED_NOTE = "duga_cover:used"
+DIFFERENT_PICTURE_NOTE = "duga_cover:rejected:different_picture"
 """留痕前缀: 与原封面比对过, 换上了."""
 
 RETRY_NOTE = "duga_cover:retry"
@@ -372,7 +373,7 @@ async def larger_duga_cover(
             continue
         result = await asyncio.to_thread(compare_covers, current_local, local)
         if result is None or not result.same:
-            notes.append(f"duga_cover:rejected:different_picture:{text}")
+            notes.append(f"{DIFFERENT_PICTURE_NOTE}:{text}")
             logger.info(
                 "duga cover differs from the current one",
                 url=url,

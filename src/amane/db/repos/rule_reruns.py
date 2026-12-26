@@ -126,6 +126,30 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                 if meta.id not in held:
                     yield meta
 
+    async def iter_identity_marked_raws(self) -> AsyncIterator[tuple[int, dict]]:
+        """来源快照里带 ``_identity`` 标记、没弃置的影片 (id, raw), 按 id 分批读; 只按文本粗筛, 标记的内容由调用方细看."""
+        last = 0
+        while True:
+            async with self._session() as session:
+                rows = (
+                    await session.exec(
+                        select(col(Metadata.id), col(Metadata.raw))
+                        .where(
+                            col(Metadata.id) > last,
+                            func.instr(col(Metadata.raw), '"_identity"') > 0,
+                            col(Metadata.discarded_at).is_(None),
+                        )
+                        .order_by(col(Metadata.id))
+                        .limit(500)
+                    )
+                ).all()
+            if not rows:
+                return
+            last = rows[-1][0] or last
+            for metadata_id, raw in rows:
+                if metadata_id is not None and raw:
+                    yield metadata_id, raw
+
     async def actors_with_truncated_films(
         self, actor_ids: Sequence[int], sites: Sequence[str], cap: int
     ) -> dict[int, list[str]]:
