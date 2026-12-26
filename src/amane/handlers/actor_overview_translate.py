@@ -66,6 +66,8 @@ ROMANIZED_TRANSLATE_PRIORITY = OVERVIEW_TRANSLATE_PRIORITY - 1
 RETRY_PRIORITY = OVERVIEW_TRANSLATE_PRIORITY - 2
 """(fork) 译文有毛病的排到队尾再试."""
 MAX_QUALITY_RETRIES = 3
+_QUALITY_FAILURES = frozenset({str(TranslationFailureKind.NAMES_ALTERED), str(TranslationFailureKind.INVALID_OUTPUT)})
+"""(fork) 模型答了但不合格的失败 (连不上 / 超时 / 模型不存在不算): 没有可用译文时同样排队尾再试."""
 
 _FAILURES_LIMIT = 50
 _ZHCONV_DIGEST = "zhconv"
@@ -160,7 +162,7 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         )
         result = ActorOverviewTranslateResult(requested=len(ids))
         changed: list[int] = []
-        flawed: list[int] = []  # (fork) 先用着、但译后检查还有毛病的
+        flawed: list[int] = []  # (fork) 排队尾再试的: 先用着但译后检查还有毛病的, 和答得不合格、没有可用译文的
         # (fork) 名字表建一次整轮共用; 几万个名字, 放到线程里建
         names = await self._repo.list_protected_names() if ids else ([], [], [])
         known = await asyncio.to_thread(KnownNames.of, names)
@@ -446,6 +448,8 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                 result.translated += 1
             case OverviewTranslationStatus.FAILED:
                 result.failed += 1
+                if record.error_kind in _QUALITY_FAILURES:  # (fork)
+                    flawed.append(actor_id)
             case _:
                 result.skipped += 1
         after = display_overview(actor, record)

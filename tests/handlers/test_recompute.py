@@ -296,7 +296,7 @@ async def test_movie_with_only_a_local_nfo_snapshot_is_no_online_source_not_fail
     metadata_id = await _first_scrape(repo, resource_store)
     nfo = {"title": "旧 NFO 标题"}
 
-    async def only_nfo(*_args: object) -> dict:
+    async def only_nfo(*_args: object, **_kwargs: object) -> dict:
         return {"local_nfo": nfo}
 
     monkeypatch.setattr(handler_module, "current_snapshots", only_nfo)
@@ -683,7 +683,7 @@ async def test_failure_text_starting_with_not_found_is_not_taken_for_no_online_s
 
     lineage, _ = layers
     metadata_id = await _first_scrape(repo, resource_store)
-    monkeypatch.setattr(handler_module, "current_snapshots", lambda *_a: _async({"local_nfo": {"title": "x"}}))
+    monkeypatch.setattr(handler_module, "current_snapshots", lambda *_a, **_k: _async({"local_nfo": {"title": "x"}}))
     monkeypatch.setattr(handler_module, "build_sandbox_raw", lambda *_a: SandboxRaw(raw={"local_nfo": {"title": "x"}}))
     handler, _ = _recompute(repo, resource_store)
 
@@ -1184,3 +1184,49 @@ def test_compare_counts_stale_bracket_costar_rows_as_differs() -> None:
     assert same.status == "same" and cmp.status == "differs"
     assert cmp.changed == [] and cmp.stale_costars == ["丙子）", "甲子（乙子"]
     assert store_api.candidate_digest(cmp) != store_api.candidate_digest(same)
+
+
+@pytest.mark.asyncio
+async def test_value_dropped_by_reparsing_is_adopted_after_the_library_raw_is_synced(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """(fork) 重新解析后来源不再给的值: 库里 raw 已换成新解析内容, 旧值要从来源库被取代的那一行认出, 自动重跑照常采用."""
+    from amane.aggregate.models import SiteObservation
+
+    _, sources = layers
+    # 用配信日 (与发行日同一天, 去掉后发行日不变): 标题 / 导演等来源都不给时本来就保持库里现值 (``UNSUPPLIED_KEEP_FIELDS``), 轮不到这条规则
+    factory = Factory({DMM: yonaka(release_digital="2021-12-10"), BUS: yonaka()})
+    scrape = ScrapeHandler(repo=repo, factory=factory, resource_store=resource_store, pipeline_config=hot([DMM, BUS]))
+    first = await scrape.handle(ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED))
+    assert first.result is not None and first.result.metadata_id is not None
+    metadata_id = first.result.metadata_id
+    meta = await repo.get_metadata(metadata_id)
+    assert meta is not None and meta.release_digital == "2021-12-10"
+    conn = await sources.connection()
+    async with conn.execute(
+        "SELECT detail_url FROM snapshots WHERE site_key = ? AND superseded_by IS NULL", [DMM]
+    ) as cursor:
+        [(detail_url,)] = await cursor.fetchall()
+    current = await sources.current_movie_raw(metadata_id, NUMBER)
+    payload = {key: value for key, value in current[DMM].items() if key != "release_digital"}
+    await sources.record_observations(
+        subject_kind="movie",
+        subject_key=NUMBER,
+        observations=[
+            SiteObservation(key=DMM, payload=payload, detail_url=str(detail_url or ""), fetched_at=datetime.now(UTC))
+        ],
+        metadata_id=metadata_id,
+        source="reparse",
+    )
+    await repo.upsert_metadata(number=NUMBER, raw={**meta.raw, DMM: payload})  # 同 ``sync_reparsed``
+    handler, _ = _recompute(repo, resource_store)
+
+    outcome = await handler.handle(
+        RecomputePayload(scope="all", max_per_second=200, adopt_differs=True, rule_change_ids=["PR142"])
+    )
+
+    assert outcome.result is not None
+    row = await store_api.get_result(layers[0], metadata_id)
+    assert row is not None
+    why = f"{row['status']} {row.get('error')} {row.get('changed_fields')} {row.get('needs_model')} {row['detail']}"
+    assert (outcome.result.auto_adopted, outcome.result.auto_held) == (1, []), why

@@ -20,7 +20,12 @@ from amane.scheduler.removals import RemovalQueue, _Pending
 from amane.scheduler.worker import AsyncWorker
 from tests.api.conftest import make_app
 from tests.helpers import LOAD_TOLERANT_TIMEOUT, await_for
-from tests.scheduler.test_auto_model_rerun import _Clock, _rerun, pending_translate  # noqa: F401
+from tests.scheduler.test_auto_model_rerun import (  # noqa: F401
+    _Clock,
+    _rerun,
+    pending_translate,
+    pending_unmask,
+)
 from tests.semantic.test_service import _service
 
 
