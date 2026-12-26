@@ -14,11 +14,12 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..aggregate.identity import Dimension, PairComparison, build_views, compare_views
-from ..compilation.lookup import JAVBUS_MARK
+from ..compilation.lookup import JAVBUS_MARK, JAVBUS_RETRY_MARK
 from ..compilation.numbers import number_key
 from ..crawlers.base import BrokenDetailError
 from ..crawlers.models import MediaMetadata, SearchQuery, SeriesWork, film_actors
 from ..crawlers.series_numbers import has_japanese, named_in_title, shares_cast
+from ..crawlers.sites.javbus import strict_miss
 from ..db.repos.series_catalogs import SeriesTitleFill
 from ..enums import SiteName
 from ..net.errors import FailureReason, SourceError
@@ -40,6 +41,8 @@ logger = structlog.get_logger()
 
 _REQUESTS_PER_NUMBER = 2
 """javbus 一个番号按直达页加详情页算两个请求 (要回退检索时会多一两个)."""
+_MAX_SERVER_FAILURES = 3
+"""连续这么多个番号服务器错误或超时就停."""
 
 
 def _compare(work: SeriesWork, data: MediaMetadata) -> PairComparison:
@@ -167,28 +170,42 @@ async def fetch_javbus_titles(
     limit: int,
     on_request: Callable[[int], Awaitable[None]] | None = None,
 ) -> JavbusReport:
-    """逐个番号问 javbus, 查到即写进清单. 站点没有 (或核对不上) 的记下, 隔一阵再问; 被挡住或连不上时停下, 不记."""
+    """逐个番号问 javbus, 查到即写进清单. 站点明确没有或核对不上的记下, 隔一阵再问; 补到标题的不记 (以后别的清单里还能问).
+
+    残缺页、单个番号服务器错误或超时记短间隔; 限速、拦截、验证页、连不上、连续服务器错误时停下, 不记.
+    同号有几部片时只看爬虫给的第一条 (不传文件时长), 核对不上就算没补成."""
     gaps: dict[str, list[SeriesTitleGap]] = {}
     for gap in await repo.list_series_title_gaps():
         gaps.setdefault(number_key(gap.work.number), []).append(gap)
     report = JavbusReport(pending=len(numbers))
+    failures = 0
     for done, number in enumerate(numbers, 1):
         if report.requests + _REQUESTS_PER_NUMBER > limit:
             break
         report.requests += _REQUESTS_PER_NUMBER
+        data, mark = None, JAVBUS_MARK
         try:
-            data = await crawler.fetch(SearchQuery(number=number))
-        except BrokenDetailError:  # 只是这一页残缺: 不记, 不挡后面的
-            continue
+            with strict_miss():
+                data = await crawler.fetch(SearchQuery(number=number))
+            failures = 0
+        except BrokenDetailError:
+            mark = JAVBUS_RETRY_MARK
         except SourceError as exc:
-            if exc.reason is not FailureReason.NOT_FOUND:
+            if exc.reason in (FailureReason.SERVER_ERROR, FailureReason.TIMEOUT):
+                failures += 1
+                mark = JAVBUS_RETRY_MARK
+            if exc.reason is not FailureReason.NOT_FOUND and (
+                mark != JAVBUS_RETRY_MARK or failures >= _MAX_SERVER_FAILURES
+            ):
                 report.stopped = f"javbus {exc.reason}: {number}"
                 break
-            data = None
+        titled = False
         if data is not None:
-            found = (_javbus_fill(gap, data) for gap in gaps.get(number_key(number), ()))
+            found = [_javbus_fill(gap, data) for gap in gaps.get(number_key(number), ())]
             await _apply(repo, [fill for fill in found if fill is not None], classifier)
-        await store.mark_looked_up([f"{JAVBUS_MARK}{number}"])
+            titled = bool(found) and all(fill is not None and fill.title for fill in found)
+        if not titled:
+            await store.mark_looked_up([f"{mark}{number}"])
         report.pending -= 1
         if on_request is not None:
             await on_request(done)

@@ -3,6 +3,7 @@
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 from zlib import crc32
 
 import pytest
@@ -15,6 +16,7 @@ from amane.crawlers.models import MediaMetadata, SearchQuery, SeriesWork, film_a
 from amane.crawlers.series_facts import WorkFact
 from amane.crawlers.series_kinds import RULE_VERSION, KindEntry, classify_kinds
 from amane.crawlers.sites.avbase import AvbaseCrawler
+from amane.crawlers.sites.javbus import JavBusCrawler
 from amane.db.discard import DiscardRecord
 from amane.db.models import SeriesCatalogWork, SeriesKindSource, SeriesWorkKind
 from amane.db.repos.series_catalogs import WorkKindUpdate
@@ -22,9 +24,10 @@ from amane.db.repository import Repository
 from amane.handlers.compilation_sync import CompilationSyncHandler, CompilationSyncPayload
 from amane.handlers.series_classify import SeriesKindClassifier
 from amane.handlers.series_titles import JavbusReport, fetch_javbus_titles, fill_series_titles
-from amane.net.errors import FailureReason, SourceError
+from amane.net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError
 
 from ..compilation.fakes import FakeClient
+from ..crawlers.driven import http_client
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -273,7 +276,7 @@ async def test_javbus_title_needs_the_same_date_and_runtime(repo: Repository, tm
         "English AAA-004",
     ]
     assert (report.pending, report.stopped) == (0, None)
-    assert {f"javbus:AAA-00{n}" for n in range(1, 5)} <= set(looked)
+    assert sorted(term for term in looked if term.startswith("javbus")) == [f"javbus:AAA-00{n}" for n in range(2, 5)]
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -351,3 +354,114 @@ def test_all_new_footage_is_not_a_compilation_by_volume_count(title: str, compil
 
     verdict = outcome.verdicts.get("AAA-001")
     assert (verdict is not None and verdict.kind is SeriesWorkKind.COMPILATION) is compilation
+
+
+def _real_javbus(pages: dict[str, str | int]) -> JavBusCrawler:
+    """真爬虫, 假出站: 按网址结尾给网页或 HTTP 状态码, 没写的一律 404."""
+
+    async def get_text(url: str, **kwargs: object) -> str:
+        answer = next((page for end, page in pages.items() if url.split("&", 1)[0].endswith(end)), 404)
+        if isinstance(answer, str):
+            return answer
+        failure = RequestFailure(kind=FailureKind.HTTP_STATUS, status=answer, message=f"HTTP {answer}")
+        raise RequestError(url, failure)
+
+    web = AsyncMock()
+    web.get_text.side_effect = get_text
+    return JavBusCrawler(client=http_client(web))
+
+
+def _detail(number: str) -> str:
+    return f"""<html><body><h3>{number} 日本語の題名</h3>
+<p><span class="header">識別碼:</span> <span>{number}</span></p>
+<p><span class="header">發行日期:</span> 2020-05-01</p>
+<a class="movie-box" href="/x"></a></body></html>"""
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_unreadable_javbus_pages_are_retried_soon_not_recorded_as_missing(
+    repo: Repository, tmp_path: Path
+) -> None:
+    numbers = [f"AAA-00{n}" for n in range(1, 6)]
+    catalog_id = await _catalog(repo, *(_work(n) for n in numbers))
+    crawler = _real_javbus(
+        {
+            "/AAA-001": _detail("AAA-001"),
+            "/search/AAA-002": "<html><body>改版后的检索页</body></html>",
+            "/AAA-003": '<h3>AAA-003 半截页</h3><a class="movie-box" href="/x"></a>',  # 没有識別碼
+            "/AAA-004": 500,
+            "/search/AAA-004": 500,
+        }
+    )
+
+    report, looked = await _javbus(repo, tmp_path, crawler, *numbers)  # type: ignore[arg-type]
+
+    assert report.stopped is None
+    assert sorted(looked) == ["javbus-retry:AAA-002", "javbus-retry:AAA-003", "javbus-retry:AAA-004", "javbus:AAA-005"]
+    assert (await _rows(repo, catalog_id))["AAA-001"].title == "日本語の題名"
+    found = [_found(n) for n in numbers[1:]]
+    now = datetime.now(UTC)
+    assert plan_javbus_lookups(numbers[1:], found, looked, now=now) == []
+    assert plan_javbus_lookups(numbers[1:], found, looked, now=now + timedelta(days=2)) == numbers[1:4]
+
+
+@pytest.mark.parametrize(
+    ("page", "asked"),
+    [
+        ('<form action="/doc/driver-verify"></form>', 1),  # 验证页: 立即停
+        (429, 1),
+        (503, 3),  # 连续三个番号服务器错误才停
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_javbus_stops_when_the_site_is_unwell(
+    repo: Repository, tmp_path: Path, page: str | int, asked: int
+) -> None:
+    numbers = [f"AAA-00{n}" for n in range(1, 5)]
+    await _catalog(repo, *(_work(n) for n in numbers))
+    crawler = _real_javbus({f"/search/{n}": page for n in numbers})
+
+    report, looked = await _javbus(repo, tmp_path, crawler, *numbers)  # type: ignore[arg-type]
+
+    assert report.stopped is not None
+    assert report.pending == 4 - (asked - 1)
+    assert len(looked) == asked - 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_sync_still_asks_javbus_when_avbase_is_blocked(repo: Repository, tmp_path: Path) -> None:
+    catalog_id = await _catalog(repo, _work("AAA-001"), _work("BBB-001"))
+    store = CompilationStore(tmp_path / COMPILATION_DB_NAME)
+    await store.mark_looked_up(["titles:AAA-001"])
+    await store.close()
+    avbase = AvbaseCrawler(FakeClient({"BBB-001": "<html></html>"}))  # type: ignore[arg-type]
+    javbus = _real_javbus({"/AAA-001": _detail("AAA-001")})
+
+    class Factory:
+        async def get(self, name: str) -> AvbaseCrawler | JavBusCrawler:
+            return javbus if name == "javbus" else avbase
+
+    handler = CompilationSyncHandler(repo, HotSettings(), Factory(), data_dir=tmp_path)  # type: ignore[arg-type]
+
+    outcome = await handler.handle(CompilationSyncPayload())
+
+    assert outcome.success and outcome.result is not None
+    assert outcome.result.stopped is not None
+    assert (await _rows(repo, catalog_id))["AAA-001"].title == "日本語の題名"
+
+
+@pytest.mark.parametrize(
+    "incoming",
+    [
+        ["あいださくら", "新しい人"],  # 有重合
+        ["有賀あり", "ありさ"],  # 标题作证
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_refresh_still_updates_a_named_cast(repo: Repository, incoming: list[str]) -> None:
+    title = "監禁 あいださくら 桜ちずる ありさ 有賀あり"
+    catalog_id = await _catalog(repo, _work("AAA-001", title=title, actors=["あいださくら", "桜ちずる"]))
+
+    await repo.apply_series_works(catalog_id, [_work("AAA-001", actors=incoming)])
+
+    assert (await _rows(repo, catalog_id))["AAA-001"].actors == incoming
