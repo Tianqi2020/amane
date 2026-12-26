@@ -119,6 +119,7 @@ async def restart_unfinished(repo: Repository, scope: Collection[int]) -> Resume
             scrape = ScrapePayload.model_validate(payload)
             scrape.use_cache = set(RESTART_CACHE)
             scrape.reimport_reset = True
+            scrape.refetch_images = False
             key: int | str = (
                 scrape.media_file_id if scrape.media_file_id is not None else f"{scrape.number}:{scrape.content_type}"
             )
@@ -164,6 +165,7 @@ async def restart_unfinished(repo: Repository, scope: Collection[int]) -> Resume
             scrape = ScrapePayload.model_validate(parent.payload or {})
             scrape.use_cache = set(RESTART_CACHE)
             scrape.reimport_reset = True
+            scrape.refetch_images = False
             scrape.media_file_id = todo[0]
             scrapes.setdefault(todo[0], (scrape, parent.priority))
         else:

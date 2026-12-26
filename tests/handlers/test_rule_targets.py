@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from amane.aggregate.unmask import FieldUnmask
-from amane.db.models import TaskType
+from amane.db.models import Actor, TaskType
 from amane.db.repos import ActorIdentityDraft
 from amane.enums import MetadataField
 from amane.handlers.facet_rule_rerun import ACTOR_RERUN_SOURCE, REFETCH_SOURCE, FacetRuleRerun
@@ -427,3 +427,37 @@ async def test_films_translated_from_a_voided_restore(
     stale = await film("ZZT-041", old)
     await film("ZZT-042", now)
     assert await movie_targets(["plot-voided-restore"], repo, lineage, sources) == {stale}
+
+
+@pytest.mark.asyncio
+async def test_narrowed_actor_rules_ignore_when_she_was_last_processed(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """受影响的演员刚被别的任务碰过 (只补一个站) 仍要排; 排过并做完的不重排, 记完成."""
+    lineage, _ = layers
+    await lineage.connection()
+    films = [f"AAA-{i:03d}" for i in range(OLD_FILM_LIST_CAP)]
+    capped = {"name": "甲", "film_numbers": films, "films_complete": False}
+    ids = await _actors(
+        repo,
+        {"minnano": {"name": "甲"}, "sougouwiki": capped},
+        {"minnano": {"name": "乙"}, "avwiki_perfect": capped},
+        # 现行上限 (1000) 截断的长表不归这条登记
+        {"minnano": {"name": "丙"}, "sougouwiki": {**capped, "film_numbers": [f"BBB-{i:04d}" for i in range(1000)]}},
+    )
+    async with repo._write_session() as session:  # 装上新版以后刚被别的任务处理过
+        for actor_id in ids:
+            actor = await session.get(Actor, actor_id)
+            assert actor is not None
+            actor.last_scraped_at = datetime(2030, 1, 1, tzinfo=UTC)
+            session.add(actor)
+        await session.commit()
+    changes = (_actor_rule("actor-films-cap-rest"),)
+
+    group = await FacetRuleRerun(repo, lambda: lineage, changes).queue()
+
+    assert group is not None
+    assert [int(t.payload["actor_id"]) for t in await repo.find_tasks(group_id=group)] == ids[:1]  # 只管素人百科
+    await _run_actors(repo, group, set())
+    assert await FacetRuleRerun(repo, lambda: lineage, changes).queue() is None  # 条数还是 200, 不再排
+    assert await rerun_rule_ids(lineage) == {"actor-films-cap-rest"}

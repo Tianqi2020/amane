@@ -23,15 +23,19 @@ class BrowserEngine(Dependency):
         super().__init__(context)
         self.name = str(backend)
         self._backend = backend
+        self._version: str | None = None  # (fork) 读到后本进程内不再读
 
     def wanted(self) -> bool:
         return self._backend in configured_engine_backends(self.hot)
 
     async def probe(self) -> Probe:
-        try:
-            return Probe(state=DependencyState.READY, version=version(self.name))
-        except PackageNotFoundError:
-            return Probe(state=DependencyState.MISSING, detail=f"没有安装, 补装: {BROWSER_EXTRA_FIX}")
+        if self._version is None:
+            try:
+                # (fork) 读安装目录放到线程里: 磁盘忙时能耗几十秒, 不能占住事件循环
+                self._version = await asyncio.to_thread(version, self.name)
+            except PackageNotFoundError:
+                return Probe(state=DependencyState.MISSING, detail=f"没有安装, 补装: {BROWSER_EXTRA_FIX}")
+        return Probe(state=DependencyState.READY, version=self._version)
 
 
 class SemanticModel(Dependency):

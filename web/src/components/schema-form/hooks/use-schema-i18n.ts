@@ -49,9 +49,16 @@ export function useSchemaI18n(
   const { ns, keyPath } = parsePrefix(prefix);
   const { t, i18n } = useTranslation(ns as never);
 
+  // (fork) 以 `.$` 结尾的是字典值 / 数组项本身, 没有单独的译文: 标签用父级的, 说明用 schema 的, 不告警.
+  const isItem = fieldPath.endsWith(".$");
+
   const label = (() => {
     const key = buildKey(keyPath, fieldPath, "label");
     if (i18n.exists(key, { ns: ns as never })) return t(key as never);
+    if (isItem) {
+      const parent = buildKey(keyPath, fieldPath.replace(/(\.\$)+$/, ""), "label");
+      if (i18n.exists(parent, { ns: ns as never })) return t(parent as never);
+    }
     devLog.warn(TAG, `Missing i18n key: ${key}`);
     return schema.title ?? fieldPath;
   })();
@@ -59,7 +66,7 @@ export function useSchemaI18n(
   const description = (() => {
     const key = buildKey(keyPath, fieldPath, "description");
     if (i18n.exists(key, { ns: ns as never })) return t(key as never);
-    if (schema.description) {
+    if (schema.description && !isItem) {
       devLog.warn(TAG, `Missing i18n key: ${key}`);
     }
     return schema.description;

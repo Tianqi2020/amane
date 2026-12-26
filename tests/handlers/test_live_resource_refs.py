@@ -106,3 +106,26 @@ async def test_list_refs_matches_list_all(env) -> None:
 
     rows = sorted(await store.list_all(), key=lambda r: r.id or 0)
     assert [(r.url, r.file_path, r.mime_type) for r in refs] == [(r.url, r.file_path, r.mime_type) for r in rows]
+
+
+@pytest.mark.asyncio
+async def test_list_all_pages_and_legacy_filter(env) -> None:
+    """(Q248) ``list_all`` 分批读不漏行; ``list_legacy`` 与 ``has_legacy_marker`` 判定一致."""
+    _repo, store = env
+
+    async def producer(dest: Path) -> bool:
+        Image.new("RGB", (8, 8), "blue").save(dest)
+        return True
+
+    marks: list[object] = [{"scale": 2}, {"file": "x.jpg"}, None, "1", {"file": None}, {}]
+    for i, sr in enumerate(marks):
+        url = f"https://cdn.example/{i}.jpg"
+        res = await store.acquire_derived(url, "crop", "seed", producer)
+        assert res is not None
+        await store.patch_meta(res.url, set_={"sr": sr})
+
+    rows = await store.list_all(page=2)
+    assert len(rows) == len(marks) and len({r.url for r in rows}) == len(marks)
+    legacy = {r.url for r in await store.list_legacy()}
+    assert legacy == {r.url for r in rows if store.has_legacy_marker(r)}
+    assert len(legacy) == 2  # {"scale": 2} 与 {}
