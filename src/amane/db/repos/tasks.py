@@ -149,6 +149,12 @@ def _is_translation_only() -> ColumnElement[bool]:
     return and_(col(Task.type) == TaskType.SCRAPE, parts == '["translation"]')
 
 
+def _scrape_by_offline(*, offline: bool) -> ColumnElement[bool]:
+    """(fork) 离线 (``payload.offline`` 为真) 或联网的刮削任务, 见 ``scheduler/offline_lane.py``."""
+    flag = func.coalesce(func.json_extract(col(Task.payload), "$.offline", type_=Integer), 0)
+    return and_(col(Task.type) == TaskType.SCRAPE, flag != 0 if offline else flag == 0)
+
+
 def _latest_scrape_ids() -> SelectOfScalar[int | None]:
     """每部影片 (``result.metadata_id``) 最近一次完成且跑过翻译的刮削任务 id (不相关子查询, 整条语句只算一次).
 
@@ -1649,6 +1655,8 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         skip_only_sites: Collection[str] = (),
         skip_translation_retries: bool = False,
         skip_translation_only: bool = False,
+        skip_offline_scrapes: bool = False,
+        skip_online_scrapes: bool = False,
     ) -> Task | None:
         """认领优先级最高的 QUEUED 行, 标为 RUNNING; ``exclude_types`` 里的类型不参与认领 (留在队列里).
 
@@ -1658,6 +1666,8 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         (fork) ``skip_translation_retries`` 为真时, 简介译文不合格的重译任务 (载荷带 ``translation_retry``) 不参与认领 (见 ``scheduler/translation_hold.py``).
 
         (fork) ``skip_translation_only`` 为真 (翻译后端在等条件) 时, 只重做翻译的刮削任务留在队列里, 恢复后接着做.
+
+        (fork) ``skip_offline_scrapes`` / ``skip_online_scrapes`` 为真时, 离线 (``payload.offline``) / 联网的刮削任务留在队列里 (见 ``scheduler/offline_lane.py``).
 
         (fork) ``only_types`` 给出时只从这些类型里取; ``min_priority`` 给出时只取优先级不低于它的行 (公平分配工作位用, 见 ``scheduler/worker.py``).
 
@@ -1681,6 +1691,10 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                 query = query.where(~_is_translation_retry())
             if skip_translation_only:
                 query = query.where(~_is_translation_only())
+            if skip_offline_scrapes:  # (fork)
+                query = query.where(~_scrape_by_offline(offline=True))
+            if skip_online_scrapes:  # (fork)
+                query = query.where(~_scrape_by_offline(offline=False))
             for serial_type, field in _SERIAL_FIELDS.items():
                 if serial_type not in exclude_types:
                     query = query.where(~_serial_conflict(serial_type, field))
