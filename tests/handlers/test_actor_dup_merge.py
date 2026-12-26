@@ -25,6 +25,7 @@ from amane.db.models import (
     FacetDedupSource,
     FacetDedupStatus,
     FacetKind,
+    Metadata,
     TaskType,
 )
 from amane.db.performer_flag_models import ActorPerformerFlag
@@ -33,6 +34,7 @@ from amane.db.repos import ActorIdentityDraft
 from amane.db.repos.actor_merge_archive import restore_target_fields
 from amane.enums import ActorField
 from amane.handlers import ActorDupMergeHandler, ActorDupMergePayload
+from amane.handlers.actor_cast_namesake import votes_between
 from amane.reviews.rejudge.protocol import RejudgeKind, RejudgeOutcome
 from amane.sources import SOURCES_DB_NAME, SourcesStore
 from amane.sources import runtime as sources_runtime
@@ -835,9 +837,14 @@ _NAMESAKES = ("虚原那りく", "虚原奈りく")
 
 
 async def _solo_votes(repo: Repository) -> None:
-    """甲的单人片里两个来源把她署成乙."""
+    """甲的单人片 ``ZZK-061`` 里两个来源把她署成乙. 直接写来源快照: 走名单写入会按快照把片改挂到别名主人上."""
     credit: dict[str, object] = {"actors": [{"name": _NAMESAKES[1], "gender": "female"}]}
-    await repo.upsert_metadata("ZZK-060", actors=[_NAMESAKES[0]], raw={"avbase": credit, "avwiki": credit})
+    async with repo._write_session() as session:
+        film = (await session.exec(select(Metadata).where(Metadata.number == "ZZK-061"))).one()
+        film.raw = {"avbase": credit, "avwiki": credit}
+        session.add(film)
+        await session.commit()
+    assert await votes_between(repo, _NAMESAKES)
 
 
 async def _waiting(repo: Repository, source: FacetDedupSource) -> int:
@@ -861,8 +868,6 @@ async def test_solo_credit_votes_keep_a_pending_row_from_being_withdrawn(
 ) -> None:
     """(fork) 两人在 avbase、javstash 各有一页、胸围差很大 (资料上不构成同一人的证据): 有单人片署名票的待审不撤, 没票的照旧撤."""
     for index, (name, number, bust) in enumerate(zip(_NAMESAKES, ("ZZK-061", "ZZK-062"), (80, 90), strict=True)):
-        if index and voted:
-            await _solo_votes(repo)
         pages: dict[str, dict[str, object]] = {
             site: {"name": name, "provider_ids": {site: str(index + 1)}, "bust": bust}
             for site in ("avbase", "javstash")
@@ -872,6 +877,8 @@ async def test_solo_credit_votes_keep_a_pending_row_from_being_withdrawn(
         await repo.replace_actor_identity_records(
             actor_id, [ActorIdentityDraft(site, "none", "accepted", 0, 0, "", {}, None) for site in pages]
         )
+    if voted:
+        await _solo_votes(repo)
     await _waiting(repo, FacetDedupSource.CAST_NAME)
     result = await _run(repo, sources, dry_run=False, cross=False)
     assert result.groups[0].outcome == ("nothing" if voted else "withdrawn")
@@ -885,14 +892,13 @@ async def test_solo_credit_votes_outweigh_different_site_ids_but_not_different_d
 ) -> None:
     img = "https://github.com/gfriends/gfriends/blob/master/Content/2-X/%E6%9C%89%E6%9C%AC.jpg"
     for index, (name, number) in enumerate(zip(_NAMESAKES, ("ZZK-061", "ZZK-062"), strict=True)):
-        if index:
-            await _solo_votes(repo)
         ids = {"minnano": f"https://www.minnano-av.com/actress{index + 1}.html", "javdb": f"ID{index}"}
         raw: dict[str, dict[str, object]] = (
             {"dmm": {"name": name, "provider_ids": {"dmm": str(index + 1)}}} if dmm_apart else {}
         )
         actor_id = await _actor(repo, name, [number], provider_ids=ids, raw=raw)
         await repo.update_actor(actor_id, source_urls={"gfriends": img})
+    await _solo_votes(repo)
     row_id = await _waiting(repo, FacetDedupSource.SITE_ID)
     judged = outcome_of(await preview(repo, RejudgeKind.FACET_DEDUP, HotSettings()), row_id)
     assert judged is (RejudgeOutcome.AUTO if dmm_apart else RejudgeOutcome.KEEP)
