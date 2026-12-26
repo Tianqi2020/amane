@@ -101,9 +101,7 @@ const REPLIES: Record<string, unknown> = {
   "/api/cloud115/sources": {
     ready: true,
     choices: [],
-    folders: [
-      { path: "/片", name: "片", files: 1, versions: {}, undecided: 0, expandable: false },
-    ],
+    folders: [{ path: "/片", name: "片", files: 1, versions: {}, undecided: 0, expandable: false }],
     total: 120,
     undecided: 0,
     rules: [],
@@ -294,8 +292,7 @@ describe("服务端分页的表", () => {
 });
 
 describe("挑原档 (一次取全, 在前端排)", () => {
-  const names = () =>
-    screen.getAllByText(/^ABC-00\d\.mp4$/).map((element) => element.textContent);
+  const names = () => screen.getAllByText(/^ABC-00\d\.mp4$/).map((element) => element.textContent);
 
   it("整张表按所选列排, 勾选像翻页一样留着", async () => {
     const { history } = await open(<TranscodeOriginalsTab />, "/page?page=2");

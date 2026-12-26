@@ -22,11 +22,7 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cloud115JobsOptions } from "@/client/@tanstack/react-query.gen";
-import type {
-  Cloud115JobItem,
-  Cloud115JobSortField,
-  Cloud115JobStatus,
-} from "@/client/types.gen";
+import type { Cloud115JobItem, Cloud115JobSortField, Cloud115JobStatus } from "@/client/types.gen";
 import { EmptyState } from "@/components/common/empty-state";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";

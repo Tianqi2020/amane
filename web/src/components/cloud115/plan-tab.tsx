@@ -15,11 +15,7 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cloud115PlanOptions } from "@/client/@tanstack/react-query.gen";
-import type {
-  Cloud115PlanItem,
-  Cloud115PlanKind,
-  Cloud115PlanSortField,
-} from "@/client/types.gen";
+import type { Cloud115PlanItem, Cloud115PlanKind, Cloud115PlanSortField } from "@/client/types.gen";
 import { EmptyState } from "@/components/common/empty-state";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { ListToolbar } from "@/components/common/list-toolbar";
@@ -74,13 +70,15 @@ export function Cloud115PlanTab() {
           <Button
             size="xs"
             variant="default"
-            onClick={() => patchSearch({
+            onClick={() =>
+              patchSearch({
                 tab: undefined,
                 view: undefined,
                 page: undefined,
                 sort: undefined,
                 order: undefined,
-              })}
+              })
+            }
           >
             {t("plan.goScan")}
           </Button>

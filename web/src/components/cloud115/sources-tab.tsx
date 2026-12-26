@@ -99,13 +99,15 @@ export function Cloud115SourcesTab() {
           <Button
             size="xs"
             variant="default"
-            onClick={() => patch({
+            onClick={() =>
+              patch({
                 tab: undefined,
                 show: undefined,
                 folder: undefined,
                 sort: undefined,
                 order: undefined,
-              })}
+              })
+            }
           >
             {t("plan.goScan")}
           </Button>
