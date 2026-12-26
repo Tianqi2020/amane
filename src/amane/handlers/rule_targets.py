@@ -27,12 +27,12 @@ from ..lineage.recompute import RESULTS
 from ..lineage.store import TRANSLATIONS, VALUES
 from ..lineage.translation_link import made_from_voided_text
 from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
-from .actor_cast_namesake import namesake_votes
+from .actor_cast_namesake import NamesakeVote, lookalike_ids, namesake_votes
 from .conflict_rules import load_actor_identity
 from .translate_terms import film_terms
 
 if TYPE_CHECKING:
-    from ..db.models import Metadata
+    from ..db.models import Actor, Metadata
     from ..db.repository import Repository
     from ..lineage.store import LineageStore
     from ..sources.store import SourcesStore
@@ -199,12 +199,28 @@ async def _contested_ids(repo: Repository, actor_ids: Sequence[int]) -> set[int]
 
 async def _namesake_pages_and_credits(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     """两类: 采用着可能是同艺名另一个人的页面的 (无作品证据, 名字与生日对不上; 身材不看, 占位生日不扣: 宁可多选几位);
-    单人片里有名字极像的另一位的署名票的."""
+    和名字极像的另一位之间有单人片署名票的 (先按展示名挑, 只读这些人的影片)."""
     wanted = set(actor_ids)
     adopted: dict[int, dict[str, str]] = {}
     for row in await repo.list_actor_identity_records():
         if row.actor_id in wanted and row.status == SiteStatus.ACCEPTED:
             adopted.setdefault(row.actor_id, {})[row.site] = row.evidence
+    lookalikes = lookalike_ids(await repo.list_actor_display_names())
+    votes: dict[int, dict[str, list[NamesakeVote]]] = {}
+
+    async def credited(person: Actor) -> dict[str, list[NamesakeVote]]:
+        assert person.id is not None
+        if person.id not in votes:
+            votes[person.id] = await namesake_votes(repo, person)
+        return votes[person.id]
+
+    async def has_votes(person: Actor) -> bool:
+        for other_id in sorted(lookalikes.get(person.id or 0, ())):
+            other = await repo.get_actor(other_id)
+            if other is not None and (other.name in await credited(person) or person.name in await credited(other)):
+                return True
+        return False
+
     found: set[int] = set()
     for actor_id in actor_ids:
         actor = await repo.get_actor(actor_id)
@@ -225,7 +241,7 @@ async def _namesake_pages_and_credits(repo: Repository, actor_ids: Sequence[int]
             and any(is_other_birthday(meta.birthday, day) for day in days)
             and is_unnamed_page(meta, actor.name, verified.values())
             for site, meta in pages.items()
-        ) or await namesake_votes(repo, actor):
+        ) or await has_votes(actor):
             found.add(actor_id)
     return found
 

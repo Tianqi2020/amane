@@ -11,8 +11,9 @@ from sqlmodel import select
 
 from amane.config import ActorScrapingConfig, FacetDedupConfig, HotSettings
 from amane.crawlers.actor import ActorFetcher, ActorMetadata
-from amane.db.models import Actor, FacetDedupSource, FacetDedupStatus, FacetKind
+from amane.db.models import Actor, FacetDedupSource, FacetDedupStatus, FacetKind, Metadata
 from amane.db.repo_types import FacetGroupDraft
+from amane.db.repos import ActorIdentityDraft
 from amane.enums import ActorGender, SiteName
 from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.handlers.actor_stage_name import StageNameUpdater
@@ -647,4 +648,44 @@ async def test_cast_name_pending_is_rejudged_with_the_stage_name_rules(
             await session.commit()
     p = await preview(repo, RejudgeKind.FACET_DEDUP, hot)
     assert outcome_of(p, row.id) is outcome
+    await assert_no_forbidden_tasks(repo)
+
+
+async def test_solo_credit_votes_outweigh_separate_pages_until_they_are_gone(repo: Repository) -> None:
+    """(fork) 两人在 avbase、javstash 各有一页、胸围差很大, 但单人片里别的来源把一位署成另一位: 照样提, 重审不撤; 票没了才撤."""
+    names = ("虚原那りく", "虚原奈りく")
+    credit = {"actors": [{"name": names[1], "gender": "female"}]}
+    await repo.upsert_metadata("ZZK-050", actors=[names[0]], raw={"avbase": credit, "avwiki": credit})
+    await repo.upsert_metadata("ZZK-051", actors=[names[1]])
+    a, b = await _female(repo, names[0]), await _female(repo, names[1])
+
+    def pages(name: str, number: str, bust: int) -> dict[str, ActorMetadata]:
+        return {
+            site: ActorMetadata(name=name, provider_ids={site: number}, bust=bust) for site in ("avbase", "javstash")
+        }
+
+    other = pages(names[1], "2", 90)
+    await repo.update_actor(b, raw={site: meta.model_dump() for site, meta in other.items()}, bust=90)
+    await repo.replace_actor_identity_records(
+        b, [ActorIdentityDraft(site, "none", "accepted", 0, 0, "", {}, None) for site in other]
+    )
+    hot = HotSettings(
+        actor_scraping=ActorScrapingConfig(
+            profile_sites=[SiteName.AVBASE, SiteName.JAVSTASH], image_sites=[], download_images=False, auto_push=False
+        )
+    )
+    factory = _Factory({site: _Crawler(meta) for site, meta in pages(names[0], "1", 80).items()})
+    handler = ActorScrapeHandler(repo, factory, AsyncMock(), hot, web_client=None)
+    assert (await handler.handle(ActorScrapePayload(actor_id=a, use_cache=set()))).success
+    assert await StageNameUpdater(repo, hot).settled_names(names) is not None  # 只看资料页会判「不构成证据」
+    [row] = (await repo.list_facet_dedup_reviews())[0]
+    assert row.id is not None and row.status is FacetDedupStatus.PENDING and row.source is FacetDedupSource.CAST_NAME
+    assert outcome_of(await preview(repo, RejudgeKind.FACET_DEDUP, hot), row.id) is RejudgeOutcome.KEEP
+    await repo.upsert_metadata("ZZK-052", actors=[names[0]])
+    async with repo._write_session() as session:
+        film = (await session.exec(select(Metadata).where(Metadata.number == "ZZK-050"))).one()
+        film.raw = {}
+        session.add(film)
+        await session.commit()
+    assert outcome_of(await preview(repo, RejudgeKind.FACET_DEDUP, hot), row.id) is RejudgeOutcome.WITHDRAW
     await assert_no_forbidden_tasks(repo)

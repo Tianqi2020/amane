@@ -1175,6 +1175,12 @@ class FacetsRepoMixin(RepositoryMixinBase):
             )
             return [(str(number), dict(raw or {})) for number, raw in (await session.exec(stmt)).all()]
 
+    async def list_actor_display_names(self) -> list[tuple[int, str]]:
+        """(fork) 全部演员的 ``(id, 展示名)``."""
+        async with self._session() as session:
+            rows = (await session.exec(select(Actor.id, Actor.name).order_by(col(Actor.id)))).all()
+            return [(int(actor_id), str(name)) for actor_id, name in rows if actor_id is not None]
+
     async def get_actor_solo_film_numbers(self, actor_id: int, others: Sequence[int]) -> list[str]:
         """该演员出演、且 ``others`` 里的演员都没出演的影片番号 (按番号升序); ``others`` 里的 ``actor_id`` 自身被忽略."""
         excluded = [other for other in dict.fromkeys(others) if other != actor_id]

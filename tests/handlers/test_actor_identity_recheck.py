@@ -362,7 +362,7 @@ def _credit(name: str) -> dict[str, object]:
         ),
         pytest.param(
             "虚奈りく",
-            {"avbase": "虚奈りく", "wikipedia": "虚奈りく", "official": "虚那りく"},
+            {"dmm": "虚奈りく", "r18dev": "虚奈りく"},
             False,
             False,
             False,
@@ -413,3 +413,18 @@ async def test_solo_credits_under_a_lookalike_name_propose_a_merge(
     [row] = pending
     assert set(row.names) == {"虚那りく", other}
     assert "ZZK-040" in row.reason and "仮名うみ" in row.reason
+
+
+async def test_solo_credits_do_not_add_to_a_pair_already_waiting(repo: Repository) -> None:
+    raw = {"avbase": _credit("虚奈りく"), "avwiki": _credit("虚奈りく")}
+    actor_id = await _actor(repo, "虚那りく", "ZZK-042", gender=ActorGender.FEMALE, raw=raw)
+    await _actor(repo, "虚奈りく", "ZZK-043", gender=ActorGender.FEMALE)
+    draft = FacetGroupDraft(
+        kind=FacetKind.ACTOR, names=["虚那りく", "虚奈りく"], reason="旧", source=FacetDedupSource.SITE_ID
+    )
+    assert await repo.add_pending_facet_dedup(draft) is not None
+    factory = _Factory({"minnano": _Crawler(None)})
+    await _run(repo, factory, _hot(SiteName.MINNANO), ActorScrapePayload(actor_id=actor_id, use_cache=set()))
+    async with repo._session() as session:
+        [row] = (await session.exec(select(FacetDedupReview))).all()
+    assert row.source is FacetDedupSource.SITE_ID and row.reason == "旧"

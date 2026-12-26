@@ -335,6 +335,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,
         affected_only=True,
+        note="没有资料快照的演员离线重算轮不到, 单人片署名的待审下次联网刮削时才提.",
     ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(

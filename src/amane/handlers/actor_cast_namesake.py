@@ -1,17 +1,18 @@
 """(fork) 她的单人片里, 别的来源写成库里另一位、两人名字又极像: 可能是同一个人 (同一个名字的两种写法建成了两条).
 
 只读库里已存的影片来源快照 (``Metadata.raw[站].actors``, 旧 NFO、过期与身份未放行的不算). 一部片里某站只列一个人、这个名字只属于库里另一位演员
-(展示名, 或不是通用名的别名) 且不是她的任何名字, 记一票; 同一部片有两个以上独立来源组投给同一位、两人展示名极像, 才提 (提法见
-``ActorScrapeHandler._propose_cast_namesakes``). 刮削与规则重跑的选人 (``handlers/rule_targets.py``) 共用这一份.
+(展示名, 或不是通用名的别名) 且不是她的任何名字, 记一票; 同一部片有两个以上独立来源组 (``actor_merge.site_group``) 投给同一位、两人展示名极像, 才提. 两个方向都算 (``pair_votes``), 提待审
+(``ActorScrapeHandler._propose_cast_namesakes``)、重审 (``reviews/rejudge/facet_dedup.py``) 与规则重跑的选人 (``handlers/rule_targets.py``) 共用这一份.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from ..aggregate.actor_identity import identity_key, source_group
+from ..aggregate.actor_identity import identity_key
+from ..aggregate.actor_merge import site_group
 from ..aggregate.name_strength import is_generic_name
 from ..aggregate.stale import current_sources
 from ..enums import SiteName
@@ -22,7 +23,7 @@ if TYPE_CHECKING:
     from ..db.models import Actor
     from ..db.repository import Repository
 
-__all__ = ["NamesakeVote", "alike_names", "namesake_votes"]
+__all__ = ["NamesakeVote", "alike_names", "describe_votes", "lookalike_ids", "namesake_votes", "pair_votes"]
 
 _MIN_ALIKE_LEN = 3
 _MIN_GROUPS = 2
@@ -41,6 +42,26 @@ def alike_names(a: str, b: str) -> bool:
     if len(ka) == len(kb) >= _MIN_ALIKE_LEN and sum(x != y for x, y in zip(ka, kb, strict=True)) == 1:
         return True
     return has_kana(a) and has_kana(b) and kana_key(a) == kana_key(b)
+
+
+def lookalike_ids(names: Iterable[tuple[int, str]]) -> dict[int, set[int]]:
+    """``(演员 id, 展示名)`` 里名字极像 (``alike_names``) 的: id -> 像它的那些 id. 按「去掉一个字的比对键」与假名读音分桶, 不两两比."""
+    known = dict(names)
+    buckets: dict[tuple[object, str], list[int]] = {}
+    for actor_id, name in known.items():
+        key = match_key(name)
+        if len(key) >= _MIN_ALIKE_LEN:
+            for i in range(len(key)):
+                buckets.setdefault((i, key[:i] + key[i + 1 :]), []).append(actor_id)
+        if has_kana(name):
+            buckets.setdefault(("kana", kana_key(name)), []).append(actor_id)
+    out: dict[int, set[int]] = {}
+    for found in buckets.values():
+        for a in found:
+            for b in found:
+                if a != b and alike_names(known[a], known[b]):
+                    out.setdefault(a, set()).add(b)
+    return out
 
 
 def _lone_names(raw: Mapping[str, object] | None) -> dict[str, str]:
@@ -94,8 +115,26 @@ async def namesake_votes(repo: Repository, actor: Actor) -> dict[str, list[Names
                 continue
             ballots.setdefault(other.id, {})[site] = name
         for written in ballots.values():
-            if len({source_group(site) for site in written}) >= _MIN_GROUPS:
+            if len({site_group(site) for site in written}) >= _MIN_GROUPS:
                 other = owners[next(iter(written.values()))]
                 assert other is not None
                 out.setdefault(other.name, []).append(NamesakeVote(number, written))
     return out
+
+
+async def pair_votes(repo: Repository, first: Actor, second: Actor) -> list[NamesakeVote]:
+    """两个人之间的票, 两个方向都算 (甲的单人片署成乙, 或乙的署成甲); 展示名不像的不看影片."""
+    if first.id == second.id or not alike_names(first.name, second.name):
+        return []
+    return [
+        *(await namesake_votes(repo, first)).get(second.name, []),
+        *(await namesake_votes(repo, second)).get(first.name, []),
+    ]
+
+
+def describe_votes(films: Sequence[NamesakeVote]) -> str:
+    """番号与各站写的名字 (最多三部)."""
+    return "; ".join(
+        f"{film.number}: " + "、".join(f"{site} 写「{name}」" for site, name in sorted(film.written.items()))
+        for film in films[:3]
+    )

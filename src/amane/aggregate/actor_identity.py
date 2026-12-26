@@ -1880,6 +1880,8 @@ def _apply_namesake_body(
             or site in adopted
             or tier_rank(None, site) <= OFFICIAL_RANK_MAX
             or res.assessments[site].evidence is not Evidence.NONE
+            or res.assessments[site].detail.get("cross_site_with")  # 经别站作品表放行 / 经作品表认人的留给原有口径
+            or res.assessments[site].detail.get("chain_weak")
             or not value
             or is_placeholder_day(site, value)
             or not is_other_birthday(value, day)

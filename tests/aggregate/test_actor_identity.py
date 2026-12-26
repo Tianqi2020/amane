@@ -8,11 +8,13 @@ from typing import ClassVar, cast
 
 import pytest
 
+from amane.aggregate import actor_identity
 from amane.aggregate.actor_identity import (
     CLAIM_HELD,
     DEFAULT_BIRTHDAY_TIERS,
     THIN_ZERO_OVERLAP,
     TIEBREAK_FIELDS,
+    Assessment,
     Evidence,
     FilmRefs,
     LibraryValue,
@@ -31,6 +33,8 @@ from amane.aggregate.actor_identity import (
     resolve_site_results,
     vote_fields,
 )
+from amane.aggregate.actor_identity_rules import IdentityRules
+from amane.aggregate.birthday_precision import PlaceholderTable
 from amane.crawlers.actor import ActorMetadata
 
 ORDER = ["minnano", "avbase", "wikipedia", "javdb", "sougouwiki"]
@@ -1646,4 +1650,42 @@ def test_namesake_rule_spares_a_page_sharing_works() -> None:
         assert page is not None
         results[site] = page.model_copy(update={"film_numbers": ["AAA-001", *shared]})
     resolution = _resolve_namesake(results)
+    assert "body_contradiction" not in resolution.assessments["javstash"].detail
+
+
+def test_namesake_rule_skips_a_placeholder_birthday() -> None:
+    resolution = resolve_site_results(
+        _namesake_pages(),
+        LIBRARY,
+        display_name="虚構ゆりな",
+        order=_NAMESAKE_ORDER,
+        placeholders=PlaceholderTable(month_days={"javstash": frozenset({"12-24"})}),
+    )
+    assert "body_contradiction" not in resolution.assessments["javstash"].detail
+
+
+@pytest.mark.parametrize(
+    ("body", "judged"),
+    [
+        pytest.param({"bust": 37, "waist": 25, "hip": 34}, False, id="换算后和她一样"),
+        pytest.param({"bust": 33, "waist": 21, "hip": 32}, True, id="换算后仍对不上"),
+    ],
+)
+def test_namesake_rule_compares_inches_as_centimetres(body: dict[str, int], judged: bool) -> None:
+    resolution = _resolve_namesake(_namesake_pages(**body))
+    assert ("body_contradiction" in resolution.assessments["javstash"].detail) is judged
+
+
+@pytest.mark.parametrize("mark", ["cross_site_with", "chain_weak"])
+def test_namesake_rule_leaves_pages_vouched_through_works(monkeypatch: pytest.MonkeyPatch, mark: str) -> None:
+    assess = actor_identity.assess_film_overlap
+
+    def marked(meta: ActorMetadata, refs: FilmRefs, rules: IdentityRules | None = None) -> Assessment:
+        found = assess(meta, refs, rules)
+        if meta.name != "虚叶":
+            return found
+        return dataclasses.replace(found, detail={**found.detail, mark: True})
+
+    monkeypatch.setattr(actor_identity, "assess_film_overlap", marked)
+    resolution = _resolve_namesake(_namesake_pages())
     assert "body_contradiction" not in resolution.assessments["javstash"].detail
