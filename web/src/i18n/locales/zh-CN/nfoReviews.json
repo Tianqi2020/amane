@@ -96,7 +96,9 @@
       "keepFolder": "以文件夹为准",
       "acceptNew": "以新系列为准"
     },
-    "emptyResolved": "还没有处理过的系列文件夹"
+    "emptyResolved": "还没有处理过的系列文件夹",
+    "onlyBlocked": "这里只列整理时真被拦下的文件. 「落盘前确认」里预先算出的系列文件夹不一致, 要到整理时被拦下才会出现在这里",
+    "toUnresolved": "去「落盘前确认」"
   },
   "duplicates": {
     "empty": "没有待审的重复影片",

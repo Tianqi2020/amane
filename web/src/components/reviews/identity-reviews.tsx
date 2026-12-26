@@ -73,6 +73,14 @@ const SORT_FIELDS = [
   "verdict",
 ] as const satisfies readonly IdentityReviewSortField[];
 
+/** 待审标签上的待审数量. */
+export function useIdentityPendingCount(): number {
+  const { data } = useQuery(
+    listIdentityReviewsOptions({ query: { status: "pending", offset: 0, limit: 1 } }),
+  );
+  return data?.total ?? 0;
+}
+
 /** 身份审核: 旧 NFO 与网上差别很大、没能确认视频是不是刮到的这部片而被搁置整理的文件. */
 export function IdentityReviews() {
   const { t } = useTranslation(["nfoReviews", "common"]);

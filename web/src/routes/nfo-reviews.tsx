@@ -44,8 +44,8 @@ import {
   useFacetDedupPendingCount,
 } from "@/components/reviews/facet-dedup-reviews";
 import { CostarReviews, useCostarPendingCount } from "@/components/reviews/costar-reviews";
-import { DuplicateReviews } from "@/components/reviews/duplicate-reviews";
-import { IdentityReviews } from "@/components/reviews/identity-reviews";
+import { DuplicateReviews, useDuplicatePendingCount } from "@/components/reviews/duplicate-reviews";
+import { IdentityReviews, useIdentityPendingCount } from "@/components/reviews/identity-reviews";
 import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { RejudgeNote } from "@/components/reviews/rejudge-note";
 import { RetryAllButton, RetryToolbar } from "@/components/reviews/retry-toolbar";
@@ -53,13 +53,17 @@ import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { useReviewRetry } from "@/components/reviews/use-review-retry";
 import { OutputsCard } from "@/components/data-usage/outputs-card"; // (fork)
 import { PlaceholderReviewCard } from "@/components/data-usage/placeholder-review-card"; // (fork)
-import { SeriesFolderReviews } from "@/components/reviews/series-folder-reviews";
+import {
+  SeriesFolderReviews,
+  useSeriesFolderPendingCount,
+} from "@/components/reviews/series-folder-reviews";
 import { UnmaskReviews, useUnmaskPendingCount } from "@/components/reviews/unmask-reviews";
 import { ImageReviews, useImageReviewPendingCount } from "@/components/reviews/image-reviews";
 import {
   UnresolvedReviews,
   useUnresolvedBlockedCount,
 } from "@/components/reviews/unresolved-reviews";
+import { useNfoPendingCount } from "@/components/reviews/use-nfo-pending-count";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
@@ -360,6 +364,10 @@ function NfoReviewsPage() {
       unsubscribe();
     };
   }, [queryClient]);
+  const identityPending = useIdentityPendingCount();
+  const duplicatePending = useDuplicatePendingCount();
+  const seriesPending = useSeriesFolderPendingCount();
+  const nfoPending = useNfoPendingCount();
   const dedupPending = useFacetDedupPendingCount();
   const costarPending = useCostarPendingCount();
   const unmaskPending = useUnmaskPendingCount();
@@ -368,6 +376,10 @@ function NfoReviewsPage() {
   const placeholderPending = useQuery(getPlaceholderReviewOptions()).data?.suspects.length ?? 0;
   /** 分页上的待办数; 没列的分页自己在内容里报数. */
   const counts: Partial<Record<ReviewTab, number>> = {
+    identity: identityPending,
+    duplicates: duplicatePending,
+    series: seriesPending,
+    nfo: nfoPending,
     facetDedup: dedupPending,
     costars: costarPending,
     unmask: unmaskPending,

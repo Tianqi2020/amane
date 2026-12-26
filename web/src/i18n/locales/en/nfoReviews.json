@@ -96,7 +96,9 @@
       "keepFolder": "Keep folder",
       "acceptNew": "Accept new series"
     },
-    "emptyResolved": "No processed series folders yet"
+    "emptyResolved": "No processed series folders yet",
+    "onlyBlocked": "Only files actually held back during organizing are listed here. Series folder mismatches predicted under \"Pre-organize check\" appear here once organizing holds them back",
+    "toUnresolved": "Open Pre-organize check"
   },
   "duplicates": {
     "empty": "No duplicates to confirm",
