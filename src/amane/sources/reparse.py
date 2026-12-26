@@ -50,7 +50,7 @@ from ..lineage import append_only as ao
 from ..net.errors import FailureKind, RequestError, RequestFailure
 from ..net.http import RateLimiters, WebClient
 from ..net.urls import normalize_detail_url, redact_stored_url
-from .store import FETCH_ATTEMPTS, PAGE_FETCHES, SNAPSHOTS, decode_payload, encode_payload
+from .store import FETCH_ATTEMPTS, PAGE_FETCHES, REPARSE_SOURCE, SNAPSHOTS, decode_payload, encode_payload
 
 if TYPE_CHECKING:
     from curl_cffi.requests.session import HttpMethod
@@ -68,7 +68,7 @@ CHECK_COLUMNS = (
 )
 CHECK_INDEXES = (f"CREATE INDEX IF NOT EXISTS ix_{CHECKS}_snapshot ON {CHECKS}(snapshot_id)",)
 
-SOURCE = "reparse"
+SOURCE = REPARSE_SOURCE
 NOTE = "重新解析"
 
 _GUARDED_FIELDS = (
@@ -240,19 +240,26 @@ async def _fetch_entry(crawler: Crawler, snapshot: _Snapshot) -> MediaMetadata |
 
 
 async def _sougouwiki_entry(crawler: Crawler, snapshot: _Snapshot) -> MediaMetadata | None:
-    """只留了命中的那一页 (号段表或演员页): 直接解析它."""
+    """解析存着的命中页 (号段表或演员页). 存了系列页与厂牌作品表两页的, 照抓取时的规则合并 (``_with_listed_row``), 与页面顺序无关."""
     old = snapshot.old
+    hits: list[tuple[MediaMetadata, str]] = []  # (这一页给的值, 这一行的系列名)
     for url in snapshot.page_urls():
         text = await crawler.client.get_html(url, encoding=sougouwiki_film._ENCODING)
         table = sougouwiki_film.parse_table_page(text)
         if (row := sougouwiki_film._find_row(table.rows, old.number)) is not None:
-            return sougouwiki_film._metadata(old.number, url, title=row.title, release=row.release, cast=row.cast)
+            found = sougouwiki_film._metadata(old.number, url, title=row.title, release=row.release, cast=row.cast)
+            hits.append((found, row.series))
+            continue
         page = sougouwiki_film.parse_page(text)
         wanted = sougouwiki_film.canonical_number(old.number)
         work = next((w for w in page.works if sougouwiki_film.canonical_number(w.number) == wanted), None)
         if work is not None and page.names:
-            return sougouwiki_film._actor_page_metadata(old.number, url, work)
-    return None
+            hits.append((sougouwiki_film._actor_page_metadata(old.number, url, work), ""))
+    for found, series in hits:
+        for listed, _ in hits:
+            if (merged := sougouwiki_film._with_listed_row(found, series, listed)) is not None:
+                return merged
+    return hits[0][0] if hits else None
 
 
 async def _stashbox_entry(crawler: Crawler, snapshot: _Snapshot) -> MediaMetadata | None:

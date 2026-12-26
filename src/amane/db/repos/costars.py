@@ -7,8 +7,9 @@ from sqlalchemy.sql.selectable import ScalarSelect
 from sqlmodel import col, func, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ...aggregate.actor_identity import FILL_ONLY
 from ...aggregate.actor_merge import costar_pieces
-from ...aggregate.rescue import ESTABLISHED_MIN_FILMS
+from ...aggregate.rescue import ESTABLISHED_MIN_FILMS, CostarReason
 from ...crawlers.actor.film_numbers import expand_listed_numbers  # (fork)
 from ...crawlers.parsing import NumberMatch, fold_number, number_match
 from ...enums import ActorGender, SiteName
@@ -31,6 +32,7 @@ from ..models import (
 )
 from ..repo_types import _utcnow
 from ..review_sort import CostarSortField, order_clauses
+from .actor_page_claims import not_fill_only
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .orphans import _delete_scanned, scan_orphans
 
@@ -518,7 +520,9 @@ class CostarsRepoMixin(RepositoryMixinBase):
             for batch in chunks(ids):
                 rows = await session.exec(
                     select(col(ActorIdentityRecord.actor_id), col(ActorIdentityRecord.site)).where(
-                        col(ActorIdentityRecord.actor_id).in_(batch), col(ActorIdentityRecord.status) == "accepted"
+                        col(ActorIdentityRecord.actor_id).in_(batch),
+                        col(ActorIdentityRecord.status) == "accepted",
+                        not_fill_only(),
                     )
                 )
                 for actor_id, site in rows.all():
@@ -611,6 +615,16 @@ class CostarsRepoMixin(RepositoryMixinBase):
             )
             return list((await session.exec(stmt)).all())
 
+    async def single_source_costar_names(self, metadata_id: int) -> list[str]:
+        """(fork) 这部片里只有一个站点组列了、凭演员库资料补进名单的人 (两个独立完整演员表一致时重算撤下他们属于预期, 见 ``handlers/rule_rerun.py``)."""
+        async with self._session() as session:
+            stmt = select(CostarRecord).where(
+                col(CostarRecord.metadata_id) == metadata_id,
+                col(CostarRecord.status) == CostarStatus.ADOPTED,
+                col(CostarRecord.reason) == CostarReason.PROFILE_BACKED,
+            )
+            return [row.name for row in (await session.exec(stmt)).all() if len(set(row.groups or [])) == 1]
+
     async def get_film_page_people(
         self, number: str, official_has: Callable[[str], Awaitable[bool]] | None = None
     ) -> list[FilmPageRow]:
@@ -651,7 +665,9 @@ class CostarsRepoMixin(RepositoryMixinBase):
             accepted: dict[int, dict[str, ActorIdentityRecord]] = {}
             for batch in chunks(sorted(found)):
                 stmt = select(ActorIdentityRecord).where(
-                    col(ActorIdentityRecord.actor_id).in_(batch), col(ActorIdentityRecord.status) == "accepted"
+                    col(ActorIdentityRecord.actor_id).in_(batch),
+                    col(ActorIdentityRecord.status) == "accepted",
+                    not_fill_only(),
                 )
                 for record in (await session.exec(stmt)).all():
                     accepted.setdefault(record.actor_id, {})[record.site] = record
@@ -763,6 +779,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
             # (fork) 放行未核对的站也看作品列表; 这个人有被判不是他的站点结果时不看
             denied = any(r.status in _DENIED for r in recs)
             usable = accepted if denied else [r for r in recs if r.status in ("accepted", "unchecked")]
+            usable = [r for r in usable if not (r.detail or {}).get(FILL_ONLY)]  # 只填空页的作品表不作证
             sites = frozenset(
                 r.site
                 for r in usable
@@ -771,7 +788,9 @@ class CostarsRepoMixin(RepositoryMixinBase):
             contradicted = (
                 bool(accepted)
                 and not sites
-                and self._film_missing_in_covered_period(accepted, raws, release, library_dates)
+                and self._film_missing_in_covered_period(  # 只填空页不作证, 也不当反证
+                    [r for r in accepted if not (r.detail or {}).get(FILL_ONLY)], raws, release, library_dates
+                )
             )
             if sites:
                 verdict = "confirmed"

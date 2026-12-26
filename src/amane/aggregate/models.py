@@ -222,5 +222,7 @@ class AggregateResult:
     """第三段补上的字段 → 给出被采用值 (含佐证) 的兜底来源键."""
     costars: list[dict[str, Any]] = field(default_factory=list)
     """名单之外的非男共演的处置 (``rescue.costar_entry``): ``name`` / ``status`` (已补入 / 待审) / ``reason`` / ``sources`` / ``groups`` / ``written``."""
+    agreed_cast: list[list[str]] = field(default_factory=list)
+    """(fork) 两个独立站点组一致的完整演员表 (非男, 各一份; ``costar_gate``)."""
     stills_context: StillsContext | None = None  # (fork) 下架片剧照兜底
     """聚合结束时第三段的身份核对参照, 供刮削下载完图片后的「只补剧照」回合沿用 (``stills_rescue``); 不入库."""

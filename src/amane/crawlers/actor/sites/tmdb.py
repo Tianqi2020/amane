@@ -1,4 +1,4 @@
-"""(fork) TMDB 官方接口的演员来源 (``tmdb``): 主要补简介. 只访问 ``api.themoviedb.org``, 不取网站页面 (站点 robots 不允许抓取).
+"""(fork) TMDB 官方接口的演员来源 (``tmdb``): 主要补简介. 只访问 ``api.themoviedb.org``, 没有做网站页面的抓取.
 
 凭据是 TMDB 账号设置里的「API 读访问令牌」(很长, 含两个点), 填在站点配置的 ``api_token``, 经 ``Authorization`` 头发送. 同一页上较短的
 「API 密钥」只能写进网址, 会随网址进入日志, 不支持.

@@ -4,17 +4,22 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from sqlalchemy import func, or_
+from sqlalchemy import ColumnElement, func, or_
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.actor_dup import normalize_id
-from ...aggregate.actor_identity import PageClaim
+from ...aggregate.actor_identity import FILL_ONLY, PageClaim
 from ..actor_page_index import MERGED, actor_page_index
 from ..models import Actor, ActorIdentityRecord, MetadataActor
 from .base import RepositoryMixinBase
 
-__all__ = ["ActorPageClaimsRepoMixin"]
+__all__ = ["ActorPageClaimsRepoMixin", "not_fill_only"]
+
+
+def not_fill_only() -> ColumnElement[bool]:
+    """(fork) 身份记录不是只填空采用的 (``FILL_ONLY``): 那种页只补空字段, 不当独立来源."""
+    return func.coalesce(func.json_extract(col(ActorIdentityRecord.detail), f"$.{FILL_ONLY}"), 0) == 0
 
 
 async def _adopting(session: AsyncSession, actor_ids: set[int], key: str, norm: str) -> set[int]:

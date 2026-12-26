@@ -22,6 +22,7 @@
    或别的独立来源里「锚定」页面 (作品核对通过, 或主名本身是展示名 / 可信别名) 上列着的名字. 没锚定的页面互相报同一个主名不算佐证
    (常是按同一个搜索词搜到的同一个错人), 展示名只出现在页面别名里也不算. 不满足就整条不用 (资料、出身地、罩杯、头像、别名都不取),
    只在 ``raw`` 留快照, 由调用方记待审 (``Resolution.unvouched_sites``).
+   例外: 主名是已知别名、完整生日与另一来源组核对通过的页面一致的, 采用但只填空 (``_birthday_backed_by``).
    只给标题的站点 (没有番号可比) 在窗口内库里至少 ``MIN_COUNTER_FILMS`` 部却一部都对不上时记为反证 (``Assessment.counter``):
    反证不够判 ``FOREIGN``, 只用于下面的孤立判定.
 5. **名字孤立的无证据来源** (``SUSPECT``): 无证据、与别的独立来源在生日或身材上冲突, 而且页面上没有一个名字是库里展示名、
@@ -89,6 +90,7 @@ __all__ = [
     "CLAIM_HELD",
     "DEFAULT_BIRTHDAY_TIERS",
     "DEFAULT_HEIGHT_GAP_CM",
+    "FILL_ONLY",
     "INDEPENDENCE_GROUPS",
     "LIBRARY_SITE",
     "MIN_ALIAS_KEY_LEN",
@@ -1077,6 +1079,8 @@ class Resolution:
     """(fork, 用户 12-22) 混了别人早年作品的页面 (``_mark_predebut_pages``) 独家列的名字: 库里的照撤."""
     far_birthday_sites: frozenset[str] = frozenset()
     """(fork, 用户 12-22) 生日与更强来源差很多、但有作品或全名互证而照用的页面: 生日不参与计票."""
+    fill_only_sites: frozenset[str] = frozenset()
+    """(fork) 页面主名是已知别名、生日与核对通过的页面一致的站 (``_birthday_backed_by``): 采用, 只填空, 不计票."""
     far_birthday_names: frozenset[str] = frozenset()
     """(fork, 用户 12-21) 生日年份与 ``strong_birth_year`` 相差 >= ``BIRTHDAY_CONTRADICTION_YEARS`` 年的已采用页面的主名: 那是另一个人的名字, 不写进别名."""
     verified_names: tuple[str, ...] = ()
@@ -1127,6 +1131,8 @@ THIN_ZERO_OVERLAP = "thin_zero_overlap"
 """(fork) 身份记录 detail 的键 (旧记录里才有, 用户 12-21 改口径后不再产生): 作品表零重合、窗口内影片不到 3 部时转 ``HELD`` 待核对."""
 ZERO_OVERLAP = "zero_overlap"
 """(fork) 身份记录 detail 的键: 页面作品表与库里该演员的影片零重合 (没判 ``FOREIGN``): 跨站作品号放行时与 ``FOREIGN`` 同一口径 (``_release_by_cross_site_numbers``)."""
+FILL_ONLY = "fill_only"
+"""(fork) 身份记录 detail 的键: 生日作证认回来的页面 (``_birthday_backed_by``): 只填空; 定艺名时能作「也记着这个名字」的依据, 不算主名的一票."""
 PAGE_MIXED = "page_mixed"
 """(fork) 身份记录 detail 的键: 作品有重合, 但官方出演者名单冲突超过比例 (``IdentityRules.foreign_conflict_ratio``) 且不少于 ``foreign_min_conflicts`` 部:
 页面的作品表混了别人的作品. 页面主名不是展示名 / 可信别名时转 ``HELD`` (``_apply_page_mixed``), 是的话照常采用."""
@@ -1555,6 +1561,7 @@ def resolve_site_results(
     }
     unvouched: set[str] = set()
     removed_sites: set[str] = set()
+    fill_only: set[str] = set()
     for site, meta in usable.items():
         # 没有主名的页面 (现有爬虫都给主名, 只在替身数据里见到) 无从按名字判断, 照旧不拦.
         if site in anchored or not meta.name:
@@ -1577,6 +1584,15 @@ def resolve_site_results(
         ):  # (fork) 单一来源、不是占位、没有冲突: 留在计票里, 依据记在身份记录 (用户 12-18 #9)
             res.reasons[site] = f"页面主名不是这个演员, {named}; {why}"
             continue
+        if (
+            verdict is not SourceVerdict.NOT_SAME
+            and key in stored_known  # 通用名别名也算: 还要生日一致; 页面不必列新艺名
+            and (backer := _birthday_backed_by(site, res, usable, anchored, placeholders))
+        ):
+            res.reasons[site] = f"页面主名不是这个演员, 主名是已知别名, 生日与 {backer} 一致, 只填空"
+            res.assessments[site] = dataclasses.replace(a, detail={**a.detail, FILL_ONLY: True})
+            fill_only.add(site)
+            continue
         if verdict is SourceVerdict.NOT_SAME:
             res.status[site] = SiteStatus.FOREIGN
             res.reasons[site] = why
@@ -1589,8 +1605,9 @@ def resolve_site_results(
             unvouched.add(site)
         removed_sites.add(site)
     res.unvouched_sites = frozenset(unvouched | claim_held | mixed_held)
+    res.fill_only_sites = frozenset(fill_only)
     usable = {site: meta for site, meta in usable.items() if site not in removed_sites}
-    voting = {site: meta for site, meta in voting.items() if site not in removed_sites}
+    voting = {site: meta for site, meta in voting.items() if site not in removed_sites | fill_only}
     voting = {
         site: meta.model_copy(update={"birthday": None}) if site in res.far_birthday_sites else meta
         for site, meta in voting.items()
@@ -1624,6 +1641,41 @@ def resolve_site_results(
     res.kept = usable
     settle_unadopted(res, present, refs)  # (fork) 没采用的页面按规则结案
     return res
+
+
+def _birthday_backed_by(
+    site: str,
+    res: Resolution,
+    usable: Mapping[str, ActorMetadata],
+    anchored: Mapping[str, ActorMetadata],
+    placeholders: PlaceholderTable | None,
+) -> str:
+    """(fork) 给 ``site`` 的生日作证的站 (没有是空串): 作品核对通过、已采用、别的独立来源组的页面写着同一个完整日期 (占位写法不算),
+    且没有反证: ``site`` 有作品反证或生日不参与计票, 或核对通过的页面里与它差一年以上的来源组多过同一天的."""
+
+    def full_day(name: str, meta: ActorMetadata) -> str:
+        day = meta.birthday or ""
+        if days_apart(day, day) is None or (placeholders is not None and placeholders.demote(name, day) != day):
+            return ""
+        return day[:10]
+
+    day = full_day(site, usable[site])
+    if not day or site in res.far_birthday_sites or res.assessments[site].counter:
+        return ""
+    same: dict[str, str] = {}
+    far: set[str] = set()
+    for other, meta in anchored.items():
+        a = res.assessments[other]
+        if other == site or a.evidence is not Evidence.CONFIRMED or a.detail.get(PAGE_MIXED):
+            continue
+        if other in res.far_birthday_sites or not (theirs := full_day(other, meta)):
+            continue
+        if theirs == day:
+            same.setdefault(source_group(other), other)
+        elif (days_apart(theirs, day) or 0) >= 365:
+            far.add(source_group(other))
+    same.pop(source_group(site), None)
+    return "" if not same or len(far) > len(same) else min(same.values())
 
 
 def _unsettled_verdict(
@@ -2408,14 +2460,15 @@ def merge_actor_checked(
         kept[site] = kept[site].model_copy(update={"birthday": None, "provider_ids": {}})
     for site, meta in kept.items():  # (fork)
         kept[site] = sane_profile(meta)
-    sites_profile = [s for s in profile_sites if s in kept]
-    sites_image = [s for s in image_sites if s in kept]
+    fill = resolution.fill_only_sites  # (fork) 只填空的页排最后: 正常来源的值 (和新图) 先到
+    sites_profile = sorted((s for s in profile_sites if s in kept), key=lambda s: s in fill)
+    sites_image = [s for s in image_sites if s in kept and not (s in fill and s in sites_profile)]
     out = merge_actor_metadata(
         cast("Mapping[SiteName, ActorMetadata | None]", kept),
         profile_sites=cast("list[SiteName]", sites_profile),
         image_sites=cast("list[SiteName]", sites_image),
     )
-    prefer_wiki_overview(out, {site: kept[site] for site in sites_profile})  # (fork)
+    prefer_wiki_overview(out, {site: kept[site] for site in sites_profile if site not in fill})  # (fork)
 
     for site, meta in profiles.items():  # (fork) 原始数据不因判定 / 换算而删改: 快照照旧记页面原值
         if site in out.raw and kept[site] != meta:

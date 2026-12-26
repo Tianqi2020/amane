@@ -1569,6 +1569,49 @@ class TestAliasOnlyContradiction:
         assert res.status["minnano"] is SiteStatus.ACCEPTED
 
 
+_DAY = "1994-06-19"
+
+
+@pytest.mark.parametrize(
+    ("day", "backer", "placeholder", "listed", "known", "filled"),
+    [
+        pytest.param(_DAY, "av_league", False, "天月叶菜", "なごみ", True, id="other-group-same-day"),
+        pytest.param(_DAY, "av_league", False, "和美", "なごみ", True, id="new-name-not-listed"),
+        pytest.param("1994-06-20", "av_league", False, "和美", "なごみ", False, id="one-day-off"),
+        pytest.param(_DAY, "av_league", False, "和美", "别的名字", False, id="main-name-not-an-alias"),
+        pytest.param("1994", "av_league", False, "天月叶菜", "なごみ", False, id="year-only"),
+        pytest.param(None, "av_league", False, "天月叶菜", "なごみ", False, id="no-birthday"),
+        pytest.param(_DAY, "avbase", False, "天月叶菜", "なごみ", False, id="same-group"),
+        pytest.param(_DAY, "av_league", True, "天月叶菜", "なごみ", False, id="placeholder"),
+    ],
+)
+def test_old_name_page_is_taken_to_fill_gaps_when_the_birthday_is_backed(
+    day: str | None, backer: str, placeholder: bool, listed: str, known: str, filled: bool
+) -> None:
+    """页面主名是已知别名 (通用名也算): 生日与别的独立来源组核对通过的页面同一天才认, 页面不必列展示名; 只填空, 不计票."""
+    results = {
+        backer: ActorMetadata(name="天月叶菜", birthday=_DAY, overview="别站简介", film_numbers=["AAA-001", "AAA-002"]),
+        "wikipedia": ActorMetadata(name="なごみ", aliases=[listed], birthday=day, overview="简介", height=170),
+    }
+    res = resolve_site_results(
+        results,
+        LIBRARY,
+        display_name="天月叶菜",
+        order=["wikipedia", backer],
+        known_names={known: frozenset({"wikipedia"})},
+        placeholders=PlaceholderTable(month_days={"wikipedia": frozenset({"06-19"})}) if placeholder else None,
+    )
+
+    assert res.fill_only_sites == (frozenset({"wikipedia"}) if filled else frozenset())
+    assert (res.status["wikipedia"] is SiteStatus.ACCEPTED) is filled
+    if filled:
+        assert "只填空" in res.reasons["wikipedia"] and backer in res.reasons["wikipedia"]
+        assert "height" not in res.votes or res.votes["height"].winner_site != "wikipedia"
+        assert _merge(results, res).overview == "简介"
+        both = merge_actor_checked(results, res, profile_sites=["wikipedia", backer], image_sites=[])
+        assert both.overview == "别站简介"  # 只填空的页排在前面也不挤掉别站的值
+
+
 _NAMESAKE_ORDER = ["minnano", "wikipedia", "javstash"]
 
 

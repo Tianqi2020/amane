@@ -46,16 +46,46 @@ def _with(repo: Repository, hot: HotSettings, clock: _Clock | None = None) -> Au
     return AutoModelRerun(repo, lambda: hot, lambda: object(), clock or _Clock())  # type: ignore[arg-type, return-value]
 
 
+@pytest.fixture
+def pending_unmask() -> list[int]:
+    return []
+
+
 @pytest.fixture(autouse=True)
-def pending_translate(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+def pending_translate(monkeypatch: pytest.MonkeyPatch, pending_unmask: list[int]) -> list[int]:
     ids = [1, 2]
 
     async def fake(_store: Any, prefix: str) -> set[int]:
-        assert prefix == "translate"
-        return set(ids)
+        assert prefix in ("translate", "adjudicate:unmask")
+        return set(ids if prefix == "translate" else pending_unmask)
 
     monkeypatch.setattr(store_api, "needs_model_movie_ids", fake)
     return ids
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("llm_enabled", "api_key", "unmask", "queued"),
+    [(True, "k", True, True), (False, "k", True, False), (True, "", True, False), (True, "k", False, False)],
+)
+async def test_unmask_pending_films_wait_for_the_adjudication_model_only(
+    repo: Repository,
+    pending_translate: list[int],
+    pending_unmask: list[int],
+    llm_enabled: bool,
+    api_key: str,
+    unmask: bool,
+    queued: bool,
+) -> None:
+    pending_translate.clear()
+    pending_unmask.append(3)
+    hot = _hot(configured=False)  # 翻译模型没配: 打码还原不看它
+    hot.nfo_import.llm_enabled = llm_enabled
+    hot.nfo_import.api_key = api_key
+    hot.unmask.enabled = unmask
+
+    assert (await _with(repo, hot).tick() is not None) is queued
+    assert [t.payload["fields"] for t in await _recomputes(repo)] == ([["translation"]] if queued else [])
 
 
 async def _recomputes(repo: Repository) -> list:
@@ -69,6 +99,7 @@ async def test_queues_a_model_recompute_for_the_translation_pending_films(repo: 
     payload = task.payload
     assert payload["allow_model_calls"] is True and payload["adopt_differs"] is True
     assert payload["fields"] == ["translation"] and payload["reuse_cache"] is False
+    assert (payload["scope"], payload["metadata_ids"]) == ("metadata_ids", [1, 2])
 
 
 @pytest.mark.asyncio
@@ -152,3 +183,49 @@ async def test_attempt_limit_survives_restart(repo: Repository, pending_translat
     pending_translate.append(3)
     assert await restarted().tick() is not None
     assert RetryCounts(path).get("model_rerun").count == 1
+
+
+def _both_models() -> HotSettings:
+    hot = _hot()
+    hot.unmask.enabled = True
+    hot.nfo_import.llm_enabled = True
+    hot.nfo_import.api_key = "k"
+    return hot
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("down", "expected"), [("unmask", [1, 2]), ("translate", [3])])
+async def test_films_needing_the_unavailable_model_are_left_alone(
+    repo: Repository, pending_unmask: list[int], down: str, expected: list[int]
+) -> None:
+    """翻译暂时用不了: 要译文的片整部不带; 裁决模型没配置则不挡译文."""
+    pending_unmask.extend([2, 3])
+    hot = _both_models()
+    gate = translation_gate()
+    if down == "unmask":
+        hot.nfo_import.llm_enabled = False
+    else:
+        gate.supervised = True
+        gate.set(Pause.MODEL_MISSING)
+    try:
+        assert await _with(repo, hot).tick() is not None
+    finally:
+        gate.clear()
+        gate.supervised = False
+    [task] = await _recomputes(repo)
+    assert task.payload["metadata_ids"] == expected
+
+
+@pytest.mark.asyncio
+async def test_each_model_counts_its_own_attempts(repo: Repository, pending_unmask: list[int], tmp_path: Path) -> None:
+    pending_unmask.append(3)
+    path = tmp_path / "retry_counts.json"
+    RetryCounts(path).set("model_rerun", RetryState(MAX_ATTEMPTS, 0.0, (1, 2)))
+    rerun = AutoModelRerun(repo, _both_models, lambda: object(), _Clock(), counts=RetryCounts(path))  # type: ignore[arg-type, return-value]
+
+    assert await rerun.tick() is not None
+
+    [task] = await _recomputes(repo)
+    assert task.payload["metadata_ids"] == [3]
+    assert RetryCounts(path).get("model_rerun").count == MAX_ATTEMPTS
+    assert RetryCounts(path).get("model_rerun_unmask").count == 1

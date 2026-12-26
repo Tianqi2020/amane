@@ -126,7 +126,7 @@ class ActorSiteBackfillRepoMixin(RepositoryMixinBase):
             return out
 
     async def list_actor_ids_avbase_without_credit_basis(self, *, only_with_works: bool = True) -> list[int]:
-        """``list_actor_ids_avbase_renamable`` 里快照没有 ``current_name_basis`` (旧代码没看过作品署名) 的."""
+        """``list_actor_ids_avbase_renamable`` 里快照缺 ``current_name_basis`` 或 ``credited_names`` (旧代码抓的, 没看过作品署名) 的."""
         return await self.list_actor_ids_avbase_renamable(only_with_works=only_with_works, without_credit_basis=True)
 
     async def list_actor_ids_avbase_renamable(
@@ -151,7 +151,12 @@ class ActorSiteBackfillRepoMixin(RepositoryMixinBase):
                 .order_by(col(Actor.id))
             )
             if without_credit_basis:
-                stmt = stmt.where(func.json_extract(col(Actor.raw), '$."avbase"."current_name_basis"').is_(None))
+                stmt = stmt.where(
+                    or_(
+                        func.json_extract(col(Actor.raw), '$."avbase"."current_name_basis"').is_(None),
+                        func.json_extract(col(Actor.raw), '$."avbase"."credited_names"').is_(None),
+                    )
+                )
             if only_with_works:
                 stmt = stmt.where(col(Actor.id).in_(select(col(MetadataActor.actor_id))))
             return [int(i) for i in (await session.exec(stmt)).all() if i is not None]

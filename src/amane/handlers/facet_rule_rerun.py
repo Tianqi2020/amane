@@ -148,6 +148,10 @@ class FacetRuleRerun:
         """程序这次启动的时刻 (重建 worker 时沿用). 失败 / 被打断在它之前的可以再排一次, 之后的等下一次启动: 同一次运行里不反复重排."""
         self._finished = False
         """全部登记都记完了: 只是省掉之后每次分组通知的查询, 换了实例会重新查出同样的结论."""
+        self._targets: dict[str, set[int]] = {}
+        """(fork) 只算受影响的演员登记 -> 范围: 本次运行里定一次 (挑人要扫全库), 之后沿用."""
+        self._waiting_fetch: frozenset[int] = frozenset()
+        """(fork) 正在等谁的联网补取 (``underway`` 算没走完); 只在这批人变了时记一条日志."""
 
     async def queue(self) -> int | None:
         """启动时调用: 按「影片 → 演员 → 分类」的先后排还没重跑过的登记, 返回新排的演员 / 分类分组 id; 没排返回 ``None``."""
@@ -189,7 +193,7 @@ class FacetRuleRerun:
         if await self._busy():
             return True
         # 只等连带重核时上面几类都没有在跑, 但还没走完
-        return not self._finished and await self._repo.actor_rechecks_active()
+        return not self._finished and (bool(self._waiting_fetch) or await self._repo.actor_rechecks_active())
 
     async def _advance(self) -> int | None:
         store = self._get_store()
@@ -325,6 +329,7 @@ class FacetRuleRerun:
         return marked
 
     async def _advance_actors(self, store: LineageStore, pending: Sequence[RuleChange]) -> _ActorStep:
+        previous, self._waiting_fetch = self._waiting_fetch, frozenset()
         if await self._repo.rerun_active([ACTOR_RERUN_SOURCE]):
             return _ActorStep(blocks=True)
         ids = [c.id for c in pending]
@@ -335,39 +340,96 @@ class FacetRuleRerun:
         outcomes = await self._repo.actor_rerun_outcomes([group_id for group_id, _ in groups])
         # 旧版在生效时刻之后、换上新版之前处理过的也算没按新规则算过
         seen = await note_first_seen(store, ids, self.started_at)
+        # (fork) 要补取的人按快照缺什么挑, 别处刚刮过 (没问到那个站) 也算: 补完快照自然不在范围里
+        refetching: set[int] = set()
+        for change in pending:
+            if change.affected_only and change.refetch:
+                refetching |= await self._targets_of(change.id)
         if all(c.affected_only for c in pending):
             # 范围只由登记自己的条件定: 装上新版后刚被别的任务碰过 (比如只补一个站) 不等于按这条规则算过; 做完的由下面的 DONE 排除
             everyone = sorted(await self._repo.all_actor_ids())
-            picked = set(await actor_targets(ids, self._repo, everyone))
+            picked: set[int] = set()
+            for rule_id in ids:
+                picked |= await self._targets_of(rule_id)
             stale = [i for i in everyone if i in picked or i in outcomes]  # 排过的留着: 失败前已重新解析的也要重试
         else:
             stale = await self._repo.stale_actor_ids(max(max(c.effective_at, seen[c.id]) for c in pending))
+            stale = sorted({*stale, *refetching})
         left = [i for i in stale if outcomes.get(i) is not TaskStatus.DONE]
         failed = [i for i in left if i in outcomes]
         untried = [i for i in left if i not in outcomes]
         if untried:
             elsewhere = await self._repo.active_actor_ids()
-            if ready := await self._repo.actors_with_snapshots([i for i in untried if i not in elsewhere]):
-                return await self._queue_actors(ids, ready)
-            if await self._repo.actors_with_snapshots([i for i in untried if i in elsewhere], limit=1):
+            # (fork) 要补取的即使别处排着也提交 (那条未必问这个站): 全被复用时这次不建组, 那条做完后的通知再提交
+            free = [i for i in untried if i not in elsewhere or i in refetching]
+            if ready := await self._repo.actors_with_snapshots(free):
+                return await self._queue_or_wait(ids, ready, previous)
+            if busy := await self._repo.actors_with_snapshots([i for i in untried if i in elsewhere]):
+                self._wait_for(ids, busy, previous)
                 return _ActorStep(blocks=True)  # 在别处排着: 入队层会复用那条, 等它做完再看
         few = len(failed) <= _tolerance(len(outcomes)) or len(groups) >= MAX_ACTOR_ATTEMPTS
         if failed and not few and retry:
-            return await self._queue_actors(ids, failed)
+            return await self._queue_or_wait(ids, failed, previous)
         if await self._repo.actor_rechecks_active():
             # 她们的重算牵连到的人 (``db/actor_recheck.py``) 还没重核完, 可能在别的分组里: 做完 / 失败 / 取消都会有分组通知, 那时再来
+            return _ActorStep(blocks=True)
+        # (fork) 没存原文的补取是另排的联网刮削: 等它做完 / 失败, 之后的影片重算要读取回来的页
+        if (sites := {site for c in pending for site in c.refetch}) and (
+            waiting := (set(outcomes) | refetching) & await self._repo.actor_ids_fetching(sites)
+        ):
+            self._wait_for(ids, waiting, previous)
             return _ActorStep(blocks=True)
         if groups:
             await self._note_failures(groups[0][0], outcomes, unfinished=bool(failed) and not few)
         if failed and not few:
             return _ActorStep(blocks=False)
         await self._mark(store, ids, run_id=f"group:{groups[0][0]}" if groups else "")
-        logger.info("rule rerun finished", source=ACTOR_RERUN_SOURCE, rule_changes=ids, actors=len(outcomes))
+        logger.info(
+            "rule rerun finished",
+            source=ACTOR_RERUN_SOURCE,
+            rule_changes=ids,
+            actors=len(outcomes),
+            refetch_missing=await self._refetch_missing(pending, outcomes),
+        )
         return _ActorStep(blocks=False)
+
+    def _wait_for(self, rule_ids: Sequence[str], actor_ids: Collection[int], previous: frozenset[int]) -> None:
+        """(fork) 记下正在等谁的别处刮削 (``underway`` 算没走完); 人变了记一条日志."""
+        self._waiting_fetch = frozenset(actor_ids)
+        if self._waiting_fetch != previous:
+            logger.info("actor rule rerun waiting", rule_changes=rule_ids, actors=len(self._waiting_fetch))
+
+    async def _queue_or_wait(
+        self, rule_ids: Sequence[str], actor_ids: Sequence[int], previous: frozenset[int]
+    ) -> _ActorStep:
+        step = await self._queue_actors(rule_ids, actor_ids)
+        if step.group_id is None:  # 全部复用了别处已排的
+            self._wait_for(rule_ids, actor_ids, previous)
+        return step
+
+    async def _refetch_missing(self, pending: Sequence[RuleChange], actor_ids: Collection[int]) -> int:
+        """(fork) 登记要补取、做完时仍在范围里 (没取回来) 的人数."""
+        missing: set[int] = set()
+        for change in pending:
+            if change.affected_only and change.refetch:
+                candidates = sorted({*actor_ids, *await self._targets_of(change.id)})
+                missing |= set(await actor_targets([change.id], self._repo, candidates))  # 现查, 不用缓存
+        return len(missing)
+
+    async def _targets_of(self, rule_id: str) -> set[int]:
+        if rule_id not in self._targets:
+            everyone = sorted(await self._repo.all_actor_ids())
+            self._targets[rule_id] = set(await actor_targets([rule_id], self._repo, everyone))
+        return self._targets[rule_id]
 
     async def _queue_actors(self, rule_ids: Sequence[str], actor_ids: Sequence[int]) -> _ActorStep:
         sites = reparse_sites(rule_ids, self._actor_changes)  # (fork) 解析改了的站
-        refetch = [site for c in self._actor_changes if c.id in rule_ids for site in c.refetch]  # (fork) 默认空
+        applied = [c for c in self._actor_changes if c.id in rule_ids]
+        refetch = [site for c in applied if not c.affected_only for site in c.refetch]  # (fork) 默认空
+        targeted: dict[int, list[str]] = {}  # (fork) 只算受影响的登记, 只给它挑中的人补取
+        for change in (c for c in applied if c.affected_only and c.refetch):
+            for actor_id in sorted(await self._targets_of(change.id) & set(actor_ids)):
+                targeted.setdefault(actor_id, []).extend(change.refetch)
         capped = [site for c in self._actor_changes if c.id in rule_ids for site in c.refetch_truncated]  # (fork)
         truncated = await self._repo.actors_with_truncated_films(actor_ids, capped, OLD_FILM_LIST_CAP)
         tasks = [
@@ -378,7 +440,9 @@ class FacetRuleRerun:
                     offline=True,
                     no_organize=True,
                     reparse_sites=sites,
-                    refetch_sites=[*refetch, *truncated.get(i, [])],  # (fork) 作品表被截断的, 没存原文才联网补抓
+                    refetch_sites=[
+                        *dict.fromkeys([*refetch, *targeted.get(i, []), *truncated.get(i, [])])
+                    ],  # (fork) 没存原文才联网补抓
                 ).model_dump(mode="json"),
             )
             for i in actor_ids
