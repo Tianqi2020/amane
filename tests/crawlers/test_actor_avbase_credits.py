@@ -404,3 +404,15 @@ def test_parallel_names_reads_back_the_written_basis() -> None:
 )
 def test_parallel_names_is_empty_for_other_reasons(basis: str | None) -> None:
     assert parallel_names(basis) == ()
+
+
+def test_original_works_are_listed_under_each_credit_with_their_maker() -> None:
+    maker = {"products": [{"maker": {"name": "架空厂牌/架空母厂"}}]}
+    works = [
+        {**_work("NEW-001", "2025 Dec 27", "最上ゆら"), **maker},
+        _work("NEW-002", "2025 Nov 01", "最上ゆら"),
+        _work("BEST-001", "2026 Jan 01", "皆川ゆうな", title="総集編"),
+    ]
+    credit = latest_original_credit(works, ME)
+    assert credit is not None
+    assert credit.originals == {"最上ゆら": [["2025-12-27", "架空母厂", "NEW-001"], ["2025-11-01", "", "NEW-002"]]}

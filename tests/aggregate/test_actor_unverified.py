@@ -167,3 +167,28 @@ def test_film_chain_ignores_name_and_birthday() -> None:
 def test_page_id_page_that_names_her_in_brackets_is_used() -> None:
     res, _ = _chained(_linked(aliases=[f"架空葉子({NAME})"], birthday="1995-06-15"))
     assert res.status["tmdb"] is SiteStatus.ACCEPTED and res.assessments["tmdb"].detail["chain"] == "page_id"
+
+
+@pytest.mark.parametrize(
+    ("library_film", "birthday", "adopted"),
+    [
+        pytest.param(False, None, False, id="零共同影片、没有生日: 不收"),
+        pytest.param(False, "1990-05-05", True, id="生日对得上"),
+        pytest.param(True, None, True, id="有共同影片"),
+    ],
+)
+def test_generic_name_does_not_take_another_persons_page_by_film_chain(
+    library_film: bool, birthday: str | None, adopted: bool
+) -> None:
+    films = ["OUT-100", "OUT-101", "OUT-102"]
+    hers = ActorMetadata(name="かな", film_numbers=["LIB-001", "LIB-002", *films], birthday="1990-05-05")
+    page = ActorMetadata(
+        name="架空別人",
+        aliases=["かな"],
+        film_numbers=[*films, *(["LIB-001"] if library_film else [])],
+        birthday=birthday,
+    )
+    res = resolve_site_results(
+        {"minnano": hers, "javdb": page}, _refs("LIB-001", "LIB-002"), display_name="かな", order=ORDER
+    )
+    assert (res.status["javdb"] is SiteStatus.ACCEPTED) is adopted

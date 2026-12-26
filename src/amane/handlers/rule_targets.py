@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapp
 from typing import TYPE_CHECKING
 
 from ..aggregate.actor_identity import (
+    ZERO_OVERLAP,
     Evidence,
     SiteStatus,
     backed_birthdays,
@@ -17,12 +18,12 @@ from ..aggregate.actor_identity import (
     is_unnamed_page,
 )
 from ..aggregate.actor_merge import ACTOR_MIN_INDEPENDENT_SOURCES, NON_INDEPENDENT_SITES, site_group
-from ..aggregate.actor_unverified import ChainKind, other_owner_birthday
+from ..aggregate.actor_unverified import ChainKind, other_owner_birthday, unbacked_generic_chain
 from ..aggregate.costar_gate import COMPLETE_CAST_SITES, weakly_supported
 from ..aggregate.edition_decision import evidence_snapshots, snapshot_kinds
 from ..aggregate.engine import ARCHIVE_RESCUE_SITES, EDITION_COVER_SITES
 from ..aggregate.identity import is_legacy_mark
-from ..aggregate.latest_stage_name import NEWER_CREDIT_BASIS
+from ..aggregate.latest_stage_name import may_have_newer_name
 from ..aggregate.media_urls import is_bare_host
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..aggregate.stale import IDENTITY_MARK, retry_decision
@@ -38,7 +39,6 @@ from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
 from ..sources.reparse_actor import OLD_FILM_LIST_CAP
 from ..utils.name_key import match_key
 from .actor_cast_namesake import NamesakeVote, lookalike_ids, namesake_votes
-from .actor_stage_name import latest_name_of
 from .conflict_rules import load_actor_identity
 from .translate_terms import film_terms
 
@@ -397,24 +397,49 @@ async def _namesake_merge_and_label_alias(repo: Repository, actor_ids: Sequence[
     return found
 
 
-async def _newer_credit_names(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
-    """(fork) 现行定名规则按 avbase 最近的署名改展示名的."""
+async def _later_credit_names(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) avbase 页还有别的名字的: 按原页重解析出原创作品后定名规则可能改名."""
     found: set[int] = set()
     for actor_id in actor_ids:
         actor = await repo.get_actor(actor_id)
         if actor is None:
             continue
         try:
-            wiki = ActorMetadata.model_validate((actor.raw or {}).get(SiteName.SOUGOUWIKI.value))
+            avbase = ActorMetadata.model_validate((actor.raw or {}).get(SiteName.AVBASE.value))
         except ValueError:
-            wiki = None
-        decided = await latest_name_of(repo, actor, wiki)
-        if (
-            decided is not None
-            and decided.basis.startswith(NEWER_CREDIT_BASIS)
-            and match_key(decided.name) != match_key(actor.name)
-        ):
+            continue
+        if may_have_newer_name(avbase, actor.name):
             found.add(actor_id)
+    return found
+
+
+async def _generic_name_chains(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(Q277) 通用展示名的演员靠作品表链认下、与库里影片零重合、名字与生日都对不上的页面."""
+    wanted = set(actor_ids)
+    records: dict[int, dict[str, tuple[str, Mapping[str, object]]]] = {}
+    for row in await repo.list_actor_identity_records():
+        if row.actor_id in wanted and row.status == SiteStatus.ACCEPTED:
+            records.setdefault(row.actor_id, {})[row.site] = (row.evidence, row.detail or {})
+    found: set[int] = set()
+    for actor_id, sites in records.items():
+        chained = [s for s, (_, d) in sites.items() if d.get("chain") == ChainKind.FILMS and d.get(ZERO_OVERLAP)]
+        if not chained or (actor := await repo.get_actor(actor_id)) is None:
+            continue
+        pages: dict[str, ActorMetadata] = {}
+        for site in sites:
+            try:
+                pages[site] = ActorMetadata.model_validate((actor.raw or {}).get(site))
+            except ValueError:
+                continue
+        own = identity_key(actor.name)
+        for site in chained:
+            others = [
+                m
+                for s, m in pages.items()
+                if s != site and ((sites[s][0] == Evidence.CONFIRMED) or (m.name and identity_key(m.name) == own))
+            ]
+            if site in pages and unbacked_generic_chain(pages[site], actor.name, (), others):
+                found.add(actor_id)
     return found
 
 
@@ -440,7 +465,8 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-namesake-body": _namesake_pages_and_credits,
     "actor-page-id-owner": _page_id_owners,
     "actor-namesake-merge": _namesake_merge_and_label_alias,
-    "actor-latest-credit": _newer_credit_names,
+    "actor-original-credit": _later_credit_names,
+    "actor-generic-chain": _generic_name_chains,
 }
 
 

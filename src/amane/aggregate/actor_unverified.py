@@ -113,6 +113,22 @@ def other_owner_birthday(
     return next((day for day in days if is_other_birthday(meta.birthday, day)), None)
 
 
+def unbacked_generic_chain(
+    meta: ActorMetadata,
+    display_name: str,
+    numbers: Collection[str],
+    others: Iterable[ActorMetadata],
+) -> bool:
+    """(Q277) 只凭作品表链认不得的页面: 她的展示名是通用名, 页面主名不是别的已认页面 (``others``) 写过的任何名字, 页面与库里她的影片
+    (``numbers``) 零重合, 生日也没有对上的 —— 页面列着展示名多半只是另一个同样叫过这个名字的人."""
+    if not is_generic_name(display_name) or _films(meta) & set(numbers):
+        return False
+    others = list(others)
+    hers = {identity_key(display_name)}.union(*(_written_names(page) for page in others))
+    mains = {identity_key(n) for n in (meta.name, meta.current_name) if n}
+    return not mains & hers and not (meta.birthday and any(m.birthday == meta.birthday for m in others))
+
+
 def chain_evidence(
     site: str,
     meta: ActorMetadata,
@@ -125,6 +141,24 @@ def chain_evidence(
 ) -> Proof | None:
     """经她别的核对通过的页面 (``verified``: 站 -> 快照) 证明 ``meta`` 这一页就是她 (规则 2、3).
     ``adopted`` 是她已采用的页面 (含核对通过的), ``shared`` 是合集番号."""
+    proof = _chain_proof(site, meta, verified, refs, display_name, adopted=adopted, shared=shared)
+    if proof is not None and proof.kind is ChainKind.FILMS and not proof.weak:  # (Q277)
+        others = [m for s, m in {**(adopted or {}), **verified}.items() if s != site]
+        if unbacked_generic_chain(meta, display_name, refs.numbers, others):
+            return dataclasses.replace(proof, weak=True)
+    return proof
+
+
+def _chain_proof(
+    site: str,
+    meta: ActorMetadata,
+    verified: Mapping[str, ActorMetadata],
+    refs: FilmRefs,
+    display_name: str,
+    *,
+    adopted: Mapping[str, ActorMetadata] | None,
+    shared: Collection[str],
+) -> Proof | None:
     accepted = {s: m for s, m in {**(adopted or {}), **verified}.items() if s != site and s not in NAME_KEYED_SITES}
     listed = _films(meta) - refs.unproven
     numbers = listed - set(shared)

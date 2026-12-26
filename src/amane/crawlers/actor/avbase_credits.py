@@ -73,6 +73,8 @@ class LatestCredit:
     basis: str
     credited: Mapping[str, str] = field(default_factory=dict)
     """作品表里的每个署名 -> 没被认作合集 / 再版的作品里最近一部的日期 (``YYYY-MM-DD``); 只在合集 / 再版上署过的为空串."""
+    originals: Mapping[str, list[list[str]]] = field(default_factory=dict)
+    """每个署名 -> 它的原创作品 ``[日期, 片商, 作品号]``; 只收认得准是原创的 (``_originality`` 为 ``True``)."""
 
 
 def is_original_work(work: Mapping[str, object], released: Mapping[str, date] | None = None) -> bool:
@@ -142,6 +144,17 @@ def _related(work: Mapping[str, object], side: str) -> list[Mapping[str, object]
     return [w for w in listed if isinstance(w, Mapping)] if isinstance(listed, list) else []
 
 
+def _maker(work: Mapping[str, object]) -> str:
+    """作品的片商 (``products[].maker.name``); ``厂牌/母厂`` 取母厂, 没写的为空串."""
+    products = work.get("products")
+    for product in products if isinstance(products, list) else []:
+        maker = product.get("maker") if isinstance(product, Mapping) else None
+        name = maker.get("name") if isinstance(maker, Mapping) else None
+        if isinstance(name, str) and name.strip():
+            return re.split(r"[/／]", name.strip())[-1].strip()
+    return ""
+
+
 def _number(work: Mapping[str, object]) -> str:
     return str(work.get("work_id") or "").upper()
 
@@ -172,6 +185,7 @@ def latest_original_credit(works: object, talent_id: object) -> LatestCredit | N
     released = release_dates(works)
     whole: dict[str, str] = {}
     credited: dict[str, str] = {}
+    originals: defaultdict[str, list[list[str]]] = defaultdict(list)
     labels: defaultdict[str, set[str]] = defaultdict(set)
     saw_cast = False
     for work in works:
@@ -192,12 +206,13 @@ def latest_original_credit(works: object, talent_id: object) -> LatestCredit | N
         if original is None:
             unsettled.append((when, name, number))
             continue
+        originals[name].append([when.isoformat(), _maker(work), number])
         credits.append((when, name, number))
         whole[number] = _whole_number(work)
     if not saw_cast:
         return None
     name, basis = _newest_name(credits, unsettled, whole, labels)
-    return LatestCredit(name, basis, credited)
+    return LatestCredit(name, basis, credited, dict(originals))
 
 
 def _newest_name(

@@ -438,75 +438,92 @@ def test_label_alias_gives_way_to_the_main_name_other_sites_agree_on(alias_is_a_
         assert again is None or again.name == first.name
 
 
-_NEWER = {"架空旧": "2024-01-10", "架空新": "2026-03-01"}
-_CLOSE = {"架空旧": "2025-09-10", "架空新": "2026-03-01"}
+def _works(*makers: str, start: int = 2024, number: str = "ZZL") -> list[list[str]]:
+    """每家片商一部原创: ``[日期, 片商, 番号]``."""
+    return [[f"{start}-0{i + 1}-01", maker, f"{number}-00{i + 1}"] for i, maker in enumerate(makers)]
 
 
-def _credited(days: dict[str, str], basis: str = UNDECIDED, **mains: str) -> dict[str, ActorMetadata]:
-    """avbase 主名是旧名、带作品表; ``mains``: 别的站 -> 主名."""
-    avbase = _avbase("架空旧", None, basis).model_copy(update={"credited_names": days})
+_OLD_WORKS = [["2023-05-01", "架空甲", "ZZL-100"]]
+
+
+def _original(
+    originals: dict[str, list[list[str]]] | None, *, current: str | None = None, basis: str = UNDECIDED, **mains: str
+) -> dict[str, ActorMetadata]:
+    """avbase 主名是旧名、带原创作品; ``mains``: 别的站 -> 主名 (别名里有旧名)."""
+    avbase = _avbase("架空旧", current, basis).model_copy(
+        update={"aliases": ["架空新"], "original_credits": originals or {}}
+    )
     return {"avbase": avbase, **{site: ActorMetadata(name=name, aliases=["架空旧"]) for site, name in mains.items()}}
 
 
-def _wiki(name: str) -> ActorMetadata:
-    return ActorMetadata(name="架空旧", current_name=name)
+def _moved(*makers: str, **extra: list[list[str]]) -> dict[str, list[list[str]]]:
+    return {"架空旧": _OLD_WORKS, "架空新": _works(*makers), **extra}
 
 
 @pytest.mark.parametrize(
-    ("snapshots", "sougouwiki"),
+    "snapshots",
     [
-        pytest.param(_credited(_NEWER, javstash="架空新", minnano="架空旧"), None, id="晚一年以上, 一个别的来源组佐证"),
+        pytest.param(_original(_moved("架空甲", "架空乙", "架空丙"), javstash="架空新"), id="甲: 三家片商改署新名"),
+        pytest.param(_original(_moved("架空甲"), javstash="架空新", javdb="架空新"), id="乙: 多数主名加一部原创"),
         pytest.param(
-            _credited(_CLOSE, javstash="架空新", javdb="架空新", minnano="架空旧"),
-            _wiki("架空新"),
-            id="不满一年, sougouwiki 现名与多数主名都是它",
+            _original(
+                _moved("架空甲"),
+                current="架空旧",
+                basis=_parallel("架空旧", "架空新"),
+                javstash="架空新",
+                javdb="架空新",
+            )
+            | {"avbase": _original(_moved("架空甲"), basis=_parallel("架空新", "架空旧"))["avbase"]},
+            id="两个名字并用: 让位给乙",
         ),
     ],
 )
-def test_newer_credit_is_taken_and_stays(snapshots: dict[str, ActorMetadata], sougouwiki: ActorMetadata | None) -> None:
-    first = settle_current_name(snapshots, sougouwiki, "架空旧")
+def test_original_works_move_the_name_and_it_stays(snapshots: dict[str, ActorMetadata]) -> None:
+    first = settle_current_name(snapshots, None, "架空旧")
     assert first is not None and first.name == "架空新"
-    assert first.basis.startswith("avbase 最近的署名是「架空新」(2026-03-01)")
 
-    again = settle_current_name(snapshots, sougouwiki, "架空新")
-    assert again is not None and again.name == "架空新"
+    again = settle_current_name(snapshots, None, "架空新")
+    assert again is None or again.name == "架空新"
+
+
+_THREE = ("架空甲", "架空乙", "架空丙")
 
 
 @pytest.mark.parametrize(
-    ("snapshots", "sougouwiki", "fill_only"),
+    "snapshots",
     [
-        pytest.param(_credited(_CLOSE, javstash="架空新"), None, (), id="不满一年"),
-        pytest.param(_credited(_NEWER), None, (), id="没有佐证"),
-        pytest.param(_credited(_NEWER, av_league="架空新", gfriends="架空新"), None, (), id="只有不作证的站"),
-        pytest.param(_credited(_NEWER, javstash="架空新"), None, ("javstash",), id="只有只填空的站"),
+        pytest.param(_original(_moved("架空甲", "架空乙"), javstash="架空新"), id="只有两家片商"),
+        pytest.param(_original(_moved("架空甲", "架空乙", "架空ナンパ"), javstash="架空新"), id="素人片商不计"),
         pytest.param(
-            _credited(_CLOSE, javstash="架空新", minnano="架空旧"), _wiki("架空新"), (), id="不满一年, 来源组数不够"
+            _original(_moved(*_THREE, 架空別=_works("架空丁", start=2025)), javstash="架空新"), id="有第三个名字"
         ),
-        pytest.param(_credited({**_NEWER, "架空別": "2026-03-01"}, javstash="架空新"), None, (), id="同一天两个名字"),
+        pytest.param(_original(_moved(*_THREE)), id="没有佐证"),
+        pytest.param(_original(_moved("架空甲"), javstash="架空新"), id="来源组数不够"),
+        pytest.param(_original({"架空旧": _OLD_WORKS}, javstash="架空新", javdb="架空新"), id="新名只在合集上署过"),
+        pytest.param(_original(None, javstash="架空新", javdb="架空新"), id="旧快照没有原创字段"),
         pytest.param(
-            _credited(
-                _NEWER, "avbase 署名「架空新」只出现在 ZZL 一个厂牌的番号上, 可能是厂牌给的化名", javstash="架空新"
-            ),
-            None,
-            (),
-            id="厂牌化名",
+            _original(_moved(*_THREE), javstash="架空新", javdb="架空新", minnano="架空旧"),
+            id="minnano 与 avbase 主名都还是展示名",
         ),
     ],
 )
-def test_newer_credit_is_not_taken(
-    snapshots: dict[str, ActorMetadata], sougouwiki: ActorMetadata | None, fill_only: tuple[str, ...]
-) -> None:
-    decided = settle_current_name(snapshots, sougouwiki, "架空旧", fill_only=fill_only)
+def test_original_works_do_not_move_the_name(snapshots: dict[str, ActorMetadata]) -> None:
+    decided = settle_current_name(snapshots, None, "架空旧")
     assert decided is None or decided.name == "架空旧"
 
 
-@pytest.mark.parametrize(("old", "new"), [("架空ミク", "架空みく"), ("架空旧", "Alice")])
-def test_newer_credit_ignores_kana_spelling_and_generic_names(old: str, new: str) -> None:
-    avbase = _avbase(old, None, UNDECIDED).model_copy(update={"credited_names": {old: "2024-01-10", new: "2026-03-01"}})
-    decided = settle_current_name({"avbase": avbase, "javstash": ActorMetadata(name=new)}, None, old)
-    assert decided is None or decided.name == old
+def test_a_name_never_listed_beside_the_shown_one_is_not_taken() -> None:
+    avbase = _avbase("架空他", None, UNDECIDED).model_copy(update={"original_credits": {"架空新": _works(*_THREE)}})
+    snapshots = {"avbase": avbase, "javstash": ActorMetadata(name="架空新")}
+    decided = settle_current_name(snapshots, None, "架空旧")
+    assert decided is None or decided.name == "架空旧"
 
 
-def test_main_name_agreement_still_applies_when_the_newer_credit_has_no_backer() -> None:
-    decided = settle_current_name(_credited(_NEWER, minnano="架空旧"), None, "架空旧")
-    assert decided == CurrentName("架空旧", f"minnano 与 avbase 的主名一致 ({UNDECIDED})")
+def test_taken_name_stays_when_the_old_one_has_no_original_work() -> None:
+    """旧名只在合集上署过: 改到新名后, 库里影片或别的条不能再改回去."""
+    snapshots = _original({"架空新": _works(*_THREE)}, javstash="架空新")
+    first = settle_current_name(snapshots, None, "架空旧")
+    assert first is not None and first.name == "架空新"
+
+    again = settle_current_name(snapshots, None, "架空新")
+    assert again is not None and again.name == "架空新"

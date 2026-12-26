@@ -131,28 +131,6 @@ class StageNameOutcome:
     """处理之后这个人对应的演员 id: 被并进别的演员时是那个演员的 id, 演员不存在时为 ``None``."""
 
 
-async def latest_name_of(repo: Repository, actor: Actor, meta: ActorMetadata | None) -> CurrentName | None:
-    """(fork) 这位演员的最新艺名与依据: 库里身份可信的站点快照 (与第二条独立证据同一口径, ``trusted_snapshots``) 加这次的 sougouwiki 结果,
-    按 ``aggregate/latest_stage_name.py`` 的顺序定, 算到不动为止 (含官方出演者栏署名的护栏与库里影片的署名)."""
-    assert actor.id is not None
-    records = await repo.list_actor_identity_records(actor.id)
-    _, _, views = await repo.get_actor_official_views(actor.id)
-    credited = [
-        name
-        for view in views
-        for official, _ in view.official
-        for name in (official, *split_actor_aliases(official)[1])
-    ]
-    return settle_current_name(
-        trusted_snapshots(actor.raw, {r.site: r.status for r in records}),
-        meta,
-        actor.name,
-        credited,
-        await repo.get_actor_name_credits(actor.id),
-        {r.site for r in records if r.detail.get(FILL_ONLY)},
-    )
-
-
 class StageNameUpdater:
     def __init__(self, repo: Repository, hot: HotSettings) -> None:
         self._repo = repo
@@ -364,8 +342,25 @@ class StageNameUpdater:
         return outcome
 
     async def latest_name(self, actor: Actor, meta: ActorMetadata | None) -> CurrentName | None:
-        """(fork) 见 ``latest_name_of``."""
-        return await latest_name_of(self._repo, actor, meta)
+        """(fork) 这位演员的最新艺名与依据: 库里身份可信的站点快照 (与第二条独立证据同一口径, ``trusted_snapshots``) 加这次的 sougouwiki 结果,
+        按 ``aggregate/latest_stage_name.py`` 的顺序定, 算到不动为止 (含官方出演者栏署名的护栏与库里影片的署名)."""
+        assert actor.id is not None
+        records = await self._repo.list_actor_identity_records(actor.id)
+        _, _, views = await self._repo.get_actor_official_views(actor.id)
+        credited = [
+            name
+            for view in views
+            for official, _ in view.official
+            for name in (official, *split_actor_aliases(official)[1])
+        ]
+        return settle_current_name(
+            trusted_snapshots(actor.raw, {r.site: r.status for r in records}),
+            meta,
+            actor.name,
+            credited,
+            await self._repo.get_actor_name_credits(actor.id),
+            {r.site for r in records if r.detail.get(FILL_ONLY)},
+        )
 
     async def page_backs(self, actor: Actor, meta: ActorMetadata) -> bool:
         """(fork) 本演员自己对这一页有身份证据: 页面作品与她的影片至少重合一部; 页面没列作品时, 主名就是她的展示名且不是通用名 (``is_generic_name``) 也算.
