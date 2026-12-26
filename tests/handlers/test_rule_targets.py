@@ -469,7 +469,7 @@ async def test_only_actors_whose_birthday_evidence_changes_are_rerun(repo: Repos
         )
     ]
     await repo.replace_birthday_placeholders([PlaceholderEntry("wikipedia", "month_day", "01-01", 28, 1900, 5.2)])
-    detail = {"body_contradiction": {"birthday": [day, ["1988-02-02"]]}}
+    detail: dict[str, object] = {"body_contradiction": {"birthday": [day, ["1988-02-02"]]}}
     await repo.replace_actor_identity_records(
         ids[3], [ActorIdentityDraft("javstash", "foreign", "foreign", 0, 0, "", detail, None)]
     )
