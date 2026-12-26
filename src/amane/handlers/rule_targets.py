@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 __all__ = ["ACTOR_TARGETS", "MOVIE_TARGETS", "OLD_FILM_LIST_CAP", "actor_targets", "movie_targets", "weak_casts"]
 
 OLD_FILM_LIST_CAP = 200
-"""演员页作品表旧的条数上限: 到了这么多又没列全的是被它截断的."""
+"""演员页作品表旧的条数上限: 正好这么多又没列全的是被它截断的."""
 _NOT_FRONT_SITES = COMPLETE_CAST_SITES | ARCHIVE_RESCUE_SITES | NON_INDEPENDENT_SITES | {"javtrailers", "surugaya"}
 """不算前两段名单来源的站 (兜底站与旧 NFO)."""
 
@@ -92,7 +92,7 @@ async def _unmatched_records(repo: Repository, lineage: LineageStore, sources: S
 
 
 async def _truncated_films(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
-    return set(await repo.actors_with_truncated_films(actor_ids, ["sougouwiki"], OLD_FILM_LIST_CAP))
+    return set(await repo.actors_with_truncated_films(actor_ids, ["sougouwiki", "avwiki_perfect"], OLD_FILM_LIST_CAP))
 
 
 async def _contested_ids(repo: Repository, actor_ids: Sequence[int]) -> set[int]:

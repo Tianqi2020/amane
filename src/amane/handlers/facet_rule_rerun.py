@@ -228,8 +228,10 @@ class FacetRuleRerun:
             for change in self._all
             if change.id in ids and change.refetch and not await self._repo.rerun_groups(REFETCH_SOURCE, [change.id])
         ]
+        if pending and await self._repo.rerun_active([REFETCH_SOURCE]):  # 反正排不上, 不必先挑片 (要扫全库)
+            return False
         wanted: dict[tuple[str, ContentType, str], list[str]] = {}
-        forced: set[tuple[str, ContentType, str]] = set()  # 要强制重取的片 (点名站一定要问)
+        forced: dict[tuple[str, ContentType, str], list[str]] = {}  # 要强制重取的片与站 (点名站一定要问)
         for change in pending:
             if change.refetch_weak:  # 只算一次: 片按缺口条件挑, 站全部点名
                 for film in await self._films_weakly_cast():
@@ -240,8 +242,9 @@ class FacetRuleRerun:
                 films = await (
                     self._repo.films_dated_by(site) if change.refetch_dated else self._films_to_refetch(site)
                 )
-                forced.update(films)
                 for film in films:
+                    if site not in forced.setdefault(film, []):
+                        forced[film].append(site)
                     sites = wanted.setdefault(film, [])
                     if site not in sites:
                         sites.append(site)
@@ -256,7 +259,7 @@ class FacetRuleRerun:
                     variant=variant,
                     only_sites=sites,
                     # 以前答过「没有」的、库里有没写出演者的旧快照的, 都要真的再问; 按缺口挑的片照现行缺口规则请求, 两站一致就停
-                    fresh_sites=sites if (number, content_type, variant) in forced else [],
+                    fresh_sites=forced.get((number, content_type, variant), []),
                     ask_named=(number, content_type, variant) in forced,
                     no_organize=True,
                 ).model_dump(mode="json"),

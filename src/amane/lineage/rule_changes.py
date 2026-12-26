@@ -313,8 +313,8 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         commit="",
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,
-        reparse=("sougouwiki",),
-        refetch_truncated=("sougouwiki",),
+        reparse=("sougouwiki", "avwiki_perfect"),
+        refetch_truncated=("sougouwiki", "avwiki_perfect"),
         targeted=True,
     ),
     RuleChange(
