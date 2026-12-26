@@ -333,18 +333,20 @@ async def test_rerun_gaps_takes_merged_wiki_pages_and_unadopted_differences(
     for film, urls in ((two, ("a", "b")), (one, ("a",))):
         cursor = await conn.execute(
             "INSERT INTO snapshots (subject_kind, subject_key, metadata_id, site_key, payload_sha256, payload, "
-            "fetched_at, created_at) VALUES ('movie', ?, ?, 'sougouwiki_film', 'h', x'00', 't', 't')",
+            "fetched_at, created_at, code_version) VALUES ('movie', ?, ?, 'sougouwiki_film', 'h', x'00', 't', 't', 'v')",
             (f"K{film}", film),
         )
         for url in urls:
             await conn.execute(
-                "INSERT INTO page_fetches (snapshot_id, url, fetched_at, created_at) VALUES (?, ?, 't', 't')",
+                "INSERT INTO page_fetches (snapshot_id, url, fetched_at, created_at, code_version) "
+                "VALUES (?, ?, 't', 't', 'v')",
                 (cursor.lastrowid, url),
             )
     await conn.commit()
+    cases: list[tuple[int, store_api.Status]] = [(differs, "differs"), (needs_model, "needs_model"), (same, "same")]
     rows = [
         store_api.result_row(run_id="r", metadata_id=film, number="X", variant="", status=status)
-        for film, status in ((differs, "differs"), (needs_model, "needs_model"), (same, "same"))
+        for film, status in cases
     ]
     rows[1]["needs_model"] = '["adjudicate:unmask"]'
     await store_api.save_results(lineage, rows)

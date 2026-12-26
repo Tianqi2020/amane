@@ -296,7 +296,7 @@ async def test_movie_with_only_a_local_nfo_snapshot_is_no_online_source_not_fail
     metadata_id = await _first_scrape(repo, resource_store)
     nfo = {"title": "旧 NFO 标题"}
 
-    async def only_nfo(*_args: object) -> dict:
+    async def only_nfo(*_args: object, **_kwargs: object) -> dict:
         return {"local_nfo": nfo}
 
     monkeypatch.setattr(handler_module, "current_snapshots", only_nfo)
@@ -683,7 +683,7 @@ async def test_failure_text_starting_with_not_found_is_not_taken_for_no_online_s
 
     lineage, _ = layers
     metadata_id = await _first_scrape(repo, resource_store)
-    monkeypatch.setattr(handler_module, "current_snapshots", lambda *_a: _async({"local_nfo": {"title": "x"}}))
+    monkeypatch.setattr(handler_module, "current_snapshots", lambda *_a, **_k: _async({"local_nfo": {"title": "x"}}))
     monkeypatch.setattr(handler_module, "build_sandbox_raw", lambda *_a: SandboxRaw(raw={"local_nfo": {"title": "x"}}))
     handler, _ = _recompute(repo, resource_store)
 
