@@ -2,6 +2,7 @@
 
 先读已留存的网页, 再按设置联网补查, 被站点挡住时照常用已有的数据重算. 只写 ``compilations.db``、主库的结果表与影片标签, 不动文件;
 找到 DUGA 大封面的影片另排「只重做图片」.
+系列清单里缺日文标题的作品也在这里补 (``series_titles.py``), 不随合集判定.
 """
 
 from __future__ import annotations
@@ -17,7 +18,14 @@ import structlog
 from ..compilation.archive import read_archived_pages
 from ..compilation.covers import new_covers, small_covers
 from ..compilation.judge import signature_with_rules
-from ..compilation.lookup import LookupReport, plan_cover_lookups, plan_lookups, run_lookups, unchecked_members
+from ..compilation.lookup import (
+    LookupReport,
+    plan_cover_lookups,
+    plan_lookups,
+    plan_title_lookups,
+    run_lookups,
+    unchecked_members,
+)
 from ..compilation.service import Library, RecomputeStats, load_library, recompute
 from ..compilation.sound.store import SOUND_DB_NAME, SoundStore
 from ..compilation.store import COMPILATION_DB_NAME, CompilationStore, now_iso
@@ -27,6 +35,8 @@ from ..parsing import ContentType
 from .hot_source import HotSource
 from .models import CompilationSyncPayload, CompilationSyncResult, ScrapePart, ScrapePayload
 from .protocol import FollowupTask, TaskHandler, TaskResult
+from .series_classify import SeriesKindClassifier
+from .series_titles import fill_series_titles
 
 if TYPE_CHECKING:
     from ..compilation.avbase import AvbaseWork
@@ -79,6 +89,7 @@ class CompilationSyncHandler(TaskHandler[CompilationSyncPayload, CompilationSync
         raw_page_store: RawPageStore | None = None,
         hot_source: HotSource | None = None,
         resource_store: ResourceStore | None = None,
+        classifier: SeriesKindClassifier | None = None,
     ) -> None:
         super().__init__(payload_t=CompilationSyncPayload, result_t=CompilationSyncResult)
         self._repo = repo
@@ -89,6 +100,7 @@ class CompilationSyncHandler(TaskHandler[CompilationSyncPayload, CompilationSync
         self._raw_page_store = raw_page_store
         self._hot_source = hot_source
         self._resource_store = resource_store
+        self._classifier = classifier or SeriesKindClassifier(repo)
 
     async def handle(self, payload: CompilationSyncPayload) -> TaskResult[CompilationSyncResult]:
         cfg = (self._hot_source.hot() if self._hot_source is not None else self._hot).compilation
@@ -104,9 +116,12 @@ class CompilationSyncHandler(TaskHandler[CompilationSyncPayload, CompilationSync
             films: list[CoverRow] = []
             if payload.online and self._resource_store is not None:
                 films = await small_covers(self._repo, self._resource_store)
+            untitled = await self._fill_titles(store)  # (fork) 手头有的先补上, 剩下的才去问
             report = LookupReport()
             if payload.online and cfg.lookup:
-                report = await self._look_up(store, library, cfg.lookup_requests, films)
+                report = await self._look_up(store, library, cfg.lookup_requests, films, untitled)
+                if report.works:
+                    await self._fill_titles(store)
             await self.report_progress(0, 1, "重算合集")
             stats = await self._recompute(store, library, lookup=cfg.lookup)
             await store.set_state(LAST_RUN, now_iso())
@@ -134,6 +149,12 @@ class CompilationSyncHandler(TaskHandler[CompilationSyncPayload, CompilationSync
             ),
             followups=[_image_redo(film) for film, _ in offers],
         )
+
+    async def _fill_titles(self, store: CompilationStore) -> list[str]:
+        works = await store.load_works()
+        gaps = [g.work.number for g in await self._repo.list_series_title_gaps()]
+        held = await self._repo.marked_numbers(gaps)
+        return await fill_series_titles(self._repo, works, self._classifier, held)
 
     async def _read_archive(self, store: CompilationStore) -> int:
         if self._sources_store is None or self._raw_page_store is None:
@@ -178,7 +199,12 @@ class CompilationSyncHandler(TaskHandler[CompilationSyncPayload, CompilationSync
             await sounds.close()
 
     async def _look_up(
-        self, store: CompilationStore, library: Library, limit: int, films: Sequence[CoverRow]
+        self,
+        store: CompilationStore,
+        library: Library,
+        limit: int,
+        films: Sequence[CoverRow],
+        untitled: Sequence[str],
     ) -> LookupReport:
         crawler = await self._factory.get(str(SiteName.AVBASE))
         if not isinstance(crawler, Crawler):
@@ -200,6 +226,10 @@ class CompilationSyncHandler(TaskHandler[CompilationSyncPayload, CompilationSync
             queries += await asyncio.to_thread(
                 plan_cover_lookups, [film.number for film in films], works, looked_up, now=now, held=held
             )
+            # (fork) 系列清单缺的标题排在最后, 不挤掉前面的
+            planned = {query.term for query in queries}
+            titles = await asyncio.to_thread(plan_title_lookups, untitled, works, looked_up, now=now, held=held)
+            queries += [query for query in titles if query.term not in planned]
             report.pending = len(queries)
             if not queries or report.stopped is not None or report.requests >= limit:
                 break

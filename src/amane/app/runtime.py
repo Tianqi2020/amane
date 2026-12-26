@@ -1282,6 +1282,9 @@ def build_handlers(
     # 裁决与分类查重共用一个 CLI 客户端: 信号量 (cli_max_concurrency) 与限额冷却都按整个应用算.
     nfo = hot.nfo_import
     cli_client = build_cli_client(nfo) if nfo.llm_enabled and nfo.provider is NfoLlmProvider.CLAUDE_CLI else None
+    series_kinds = SeriesKindClassifier(
+        repo, build_series_kind_judge(hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client)
+    )  # (fork) 系列刷新与补日文标题共用
     handlers: dict[TaskType, TaskHandler[Any, Any]] = {
         TaskType.REFRESH: RefreshHandler(
             repo,
@@ -1397,10 +1400,7 @@ def build_handlers(
                     factory, hot_source.hot if hot_source is not None else lambda: hot, web_client
                 ),
             ),
-            SeriesKindClassifier(
-                repo,
-                build_series_kind_judge(hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client),
-            ),
+            series_kinds,
             pacing=lambda: (hot_source.hot() if hot_source is not None else hot).series_catalog,  # (fork)
         ),
         TaskType.FACET_DEDUP: FacetDedupHandler(
@@ -1429,6 +1429,7 @@ def build_handlers(
             raw_page_store=raw_page_store,
             hot_source=hot_source,
             resource_store=resource_store,
+            classifier=series_kinds,
         ),
         TaskType.REVIEW_REJUDGE: ReviewRejudgeHandler(  # (fork)
             repo, hot, hot_source=hot_source, resource_store=resource_store

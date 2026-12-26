@@ -24,7 +24,15 @@ if TYPE_CHECKING:
     from ..crawlers.http import HttpClient
     from .store import CompilationStore
 
-__all__ = ["LookupReport", "Query", "plan_cover_lookups", "plan_lookups", "run_lookups", "unchecked_members"]
+__all__ = [
+    "LookupReport",
+    "Query",
+    "plan_cover_lookups",
+    "plan_lookups",
+    "plan_title_lookups",
+    "run_lookups",
+    "unchecked_members",
+]
 
 HOST = "www.avbase.net"
 INTERVAL = 6.0
@@ -164,6 +172,32 @@ def plan_cover_lookups(
     missing = [(key, number) for number in wanted if number not in recent and (key := number_key(number)) in unrecorded]
     pages = _page_counts([*(number for _, number in missing), *(work.number for work in works)])
     return [replace(query, mark=f"{_COVER_MARK}{query.term}") for query in _by_label(missing, recent, pages)]
+
+
+_TITLE_MARK = "titles:"
+"""(fork) 为系列清单缺的日文标题查过的词."""
+
+
+def plan_title_lookups(
+    wanted: Iterable[str],
+    works: Sequence[AvbaseWork],
+    looked_up: Mapping[str, str],
+    *,
+    now: datetime,
+    held: Collection[str] = (),
+) -> list[Query]:
+    """(fork) ``wanted`` (系列清单里缺日文标题的番号) 里缓存没有的. 别处按同一番号查过而缓存没有的, 站点上就是没有, 也不再查."""
+    cutoff = now - RETRY_AFTER
+    recent = {
+        term.removeprefix(_TITLE_MARK) for term, stamp in looked_up.items() if datetime.fromisoformat(stamp) > cutoff
+    } | set(held)
+    known = {work.key for work in works}
+    missing = {
+        key: number for number in wanted if number not in recent and (key := number_key(number)) and key not in known
+    }
+    pages = _page_counts([*missing.values(), *(work.number for work in works)])
+    queries = _by_label(missing.items(), recent, pages)
+    return [replace(query, mark=f"{_TITLE_MARK}{query.term}") for query in queries]
 
 
 async def run_lookups(
