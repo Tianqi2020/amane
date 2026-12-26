@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from ..cloud115.classify import match_key
 from ..cloud115.jobs.records import plan_of as fetched_plan
+from ..cloud115.parts import special_of
 from ..concurrency.detached import Stalled, progressing, within
 from ..db.cloud115_models import Cloud115JobKind
 from ..db.transcode_models import TranscodeJob, TranscodeOrigin
@@ -94,13 +95,14 @@ def _read(path: Path, fetched: dict[tuple[str, int], Fetched]) -> Original | Non
         return None
     record = fetched.get((path_key(path), stat.st_size))
     info = parse_file_info(path)
+    special = special_of(path.stem)
     return Original(
         path=path,
         size=stat.st_size,
         mtime_ns=stat.st_mtime_ns,
         number=record.number if record is not None else parse_file_info(text=path.stem).number,
         variant=record.variant if record is not None else "",
-        cd=info.cd,
+        cd=info.cd if special is None else special,
         fetched=record,
     )
 

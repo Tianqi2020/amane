@@ -26,6 +26,7 @@ from ..api import Cloud115Error, StopReason, stop_reason
 from ..backoff import Backoff, pause
 from ..classify import Classifier
 from ..connection import ConnectionHub, NotLoggedIn, connection_settings, open_clients
+from ..guard import GuardedApi
 from ..holds import HoldsUnavailable, film_holds
 from ..scope import Scope
 from ..session_store import clear_session, load_session
@@ -136,12 +137,13 @@ async def check_web(
     workdir: Path,
     line: str | None,
     on_step: Callable[[CheckStep], None],
+    repo: Repository,
 ) -> None:
     """用自己生成的小文件试传、测速 (``transfer.check``), 走重新打包用的线路 ``line``."""
     clients = open_clients(session, cfg, data_dir, line)
     try:
         await TransferCheck(
-            clients.web,
+            GuardedApi(clients.web, repo, lambda: cfg),
             TransferApi(clients.web),
             clients.downloads,
             oss=OssClient(clients.uploads),
@@ -172,7 +174,7 @@ class RepackService:
         self._hot = hot
         self._data_dir = data_dir
         self._alerts = alerts
-        self.hub = hub or ConnectionHub(hot, data_dir)
+        self.hub = hub or ConnectionHub(hot, data_dir, repo=repo)
         self.hub.join(self._halt, self.touch)
         self._intake = intake
         self._make_repacker = make_repacker
@@ -310,7 +312,9 @@ class RepackService:
                 hot = self._hot()
                 async with self.hub.line() as line:
                     url = line.url if line is not None else None
-                    await self._check(session, hot.cloud115, self._data_dir, workdir, url, progress.steps.append)
+                    await self._check(
+                        session, hot.cloud115, self._data_dir, workdir, url, progress.steps.append, self._repo
+                    )
         except (Cloud115Error, LineError) as exc:
             progress.error = str(exc)
         except Exception as exc:
@@ -476,6 +480,7 @@ class RepackService:
                 page_size=cfg.page_size,
                 scan_id=scan_id,
                 work=work,
+                copying=cfg.archive_mode == "copy",
             ),
             budget=connection.space,
             remote=connection.remote,

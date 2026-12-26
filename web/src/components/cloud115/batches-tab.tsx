@@ -69,10 +69,11 @@ export function Cloud115BatchesTab() {
   if (total === 0) return failure || <EmptyState message={t("batches.empty")} />;
   const blocked =
     status.data?.login == null || status.data.scanning || status.data.applying || undo.isPending;
-  const askUndo = (batch: number) => {
+  const askUndo = ({ batch, kinds }: Cloud115BatchItem) => {
     void confirm({
       title: t("batches.undoTitle"),
-      message: t("batches.undoConfirm"),
+      // 按这一批做过什么写: 现在设置的归档方式可能已经改过.
+      message: t(kinds.copy && !kinds.move ? "batches.undoConfirmCopy" : "batches.undoConfirm"),
       confirmLabel: t("batches.undo"),
       danger: false,
     }).then((ok) => {
@@ -147,7 +148,7 @@ export function Cloud115BatchesTab() {
                         color={toneColor("warning")}
                         style={{ flexShrink: 0 }}
                         disabled={blocked}
-                        onClick={() => askUndo(batch.batch)}
+                        onClick={() => askUndo(batch)}
                       >
                         {t("batches.undo")}
                       </Button>

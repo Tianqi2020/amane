@@ -41,6 +41,7 @@ CONFIG = Cloud115Config.model_validate(
         "trusted_paths": ["/片"],
         "folder_rules": [{"path": "/片", "version": "DMM"}],
         "archive_root": "原档",
+        "archive_mode": "move",
     }
 )
 TARGET = "/原档/未分类/ABC/ABC-001/DMM-原版/ABC-001-DMM-原版-1080P-30fps.rar"
@@ -132,12 +133,13 @@ class Bench:
         self.waited: list[float] = []
         self.mirror: R18Database | None = None
         self.intake: Intake | None = None
+        self.config = CONFIG
 
     async def scan(self) -> None:
         scope, classifier = Scope.from_config(CONFIG), Classifier.from_config(CONFIG)
         report = await Scanner(self.cloud, self.repo, classifier, scope=scope, page_size=100).run()
         assert report.finished
-        await refresh_originals(self.repo, CONFIG)
+        await refresh_originals(self.repo, self.config)
 
     async def rows(self) -> list[Cloud115Original]:
         return await self.repo.cloud115_next_originals(100)
@@ -158,6 +160,7 @@ class Bench:
             page_size=100,
             scan_id=1,
             work=self.work,
+            copying=self.config.archive_mode == "copy",
         )
         return Repacker(
             self.repo,

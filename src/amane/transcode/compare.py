@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ..cloud115.parts import special_of
 from ..db.transcode_models import TranscodeVerdict
 from ..parsing import parse_file_info
 from .encoder import Scene
@@ -39,9 +40,15 @@ class Outcome:
     compared: Compared | None = None
 
 
+def _part(path: str) -> int | None:
+    """片库里一个视频的分集号; 特典和正片分开."""
+    special = special_of(Path(path).stem)
+    return parse_file_info(path).cd if special is None else special
+
+
 def copy_of(job: TranscodeJob, copies: list[MediaFile]) -> MediaFile | None:
     """片库里与这份原档对应的视频: 分集号相同的里面最大的."""
-    same = [item for item in copies if parse_file_info(item.path).cd == job.cd]
+    same = [item for item in copies if _part(item.path) == job.cd]
     return max(same, key=lambda item: item.size or 0, default=None)
 
 

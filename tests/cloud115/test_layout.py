@@ -245,7 +245,7 @@ async def test_loose_subtitles_with_the_same_name(repo: Repository) -> None:
     fake.add("/好/字幕四/ABP-009.srt", size=5, sha1="B" * 40)
     fake.add("/好/字幕五/ABP-009.srt", size=0)
     fake.add("/好/字幕六/ABP-009.srt", size=0)
-    cfg = Cloud115Config(include_paths=["/好"], trusted_paths=["/好"])
+    cfg = Cloud115Config(include_paths=["/好"], trusted_paths=["/好"], archive_mode="move")
     await Scanner(fake, repo, Classifier.from_config(cfg), scope=Scope.from_config(cfg), page_size=100).run()
     plan = await current_plan(repo, cfg, await repo.cloud115_library_films())
     moved = {step.target_path.removeprefix(f"{archived}/"): step.file.sha1 for step in plan.moves}

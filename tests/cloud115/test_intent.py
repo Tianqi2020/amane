@@ -57,6 +57,7 @@ def _applier(fake: FakeCloud115, repo: Repository, *, batch: int = 8) -> Applier
         scope=Scope.from_config(cfg),
         step_limit=None,
         page_size=100,
+        read_only=lambda _: False,
     )
 
 
