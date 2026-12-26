@@ -154,13 +154,7 @@ class Cloud115JobsRepoMixin(RepositoryMixinBase):
             chosen = and_(chosen, col(Cloud115Job.metadata_id) == metadata_id)
         async with self._session() as session:
             total = (await session.exec(select(func.count()).select_from(Cloud115Job).where(chosen))).one()
-            stmt = (
-                select(Cloud115Job)
-                .where(chosen)
-                .order_by(*job_order(sort, order))
-                .offset(offset)
-                .limit(limit)
-            )
+            stmt = select(Cloud115Job).where(chosen).order_by(*job_order(sort, order)).offset(offset).limit(limit)
             return list((await session.exec(stmt)).all()), int(total)
 
     async def cloud115_job_counts(self) -> dict[Cloud115JobStatus, int]:

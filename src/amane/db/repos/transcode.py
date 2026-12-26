@@ -195,13 +195,7 @@ class TranscodeRepoMixin(RepositoryMixinBase):
             chosen &= col(TranscodeJob.match_key) == match_key
         async with self._session() as session:
             total = (await session.exec(select(func.count()).select_from(TranscodeJob).where(chosen))).one()
-            stmt = (
-                select(TranscodeJob)
-                .where(chosen)
-                .order_by(*job_order(sort, order))
-                .offset(offset)
-                .limit(limit)
-            )
+            stmt = select(TranscodeJob).where(chosen).order_by(*job_order(sort, order)).offset(offset).limit(limit)
             return list((await session.exec(stmt)).all()), int(total)
 
     async def transcode_counts(self) -> dict[TranscodeStatus, int]:
