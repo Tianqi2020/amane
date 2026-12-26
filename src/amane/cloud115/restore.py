@@ -10,12 +10,15 @@ from typing import TYPE_CHECKING
 from .plan import MovedAway, only_in_archive
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from ..db.repos.cloud115 import FileRow
     from ..db.repository import Repository
     from .scope import Scope
 
 
-async def moved_away(repo: Repository, scope: Scope) -> MovedAway:
-    """移进归档还没回去的 (见 ``MovedAway``). 只在复制归档方式下用."""
+async def moved_away(repo: Repository, scope: Scope, files: Sequence[FileRow] | None = None) -> MovedAway:
+    """移进归档还没回去的 (见 ``MovedAway``). 只在复制归档方式下用. ``files``: 已经读出来的索引 (全部文件), 不传时自己读."""
     moved = {
         file_id
         for file_id, before, after in await repo.cloud115_move_records()
@@ -24,7 +27,8 @@ async def moved_away(repo: Repository, scope: Scope) -> MovedAway:
     if not moved:
         return MovedAway({}, {})
     restored, unrenamed = await repo.cloud115_restores()
-    return only_in_archive(await repo.cloud115_files(), await repo.cloud115_marks(), scope, moved, restored, unrenamed)
+    rows = files if files is not None else await repo.cloud115_files()
+    return only_in_archive(rows, await repo.cloud115_marks(), scope, moved, restored, unrenamed)
 
 
 async def originals_only_in_archive(repo: Repository, scope: Scope) -> dict[str, str]:

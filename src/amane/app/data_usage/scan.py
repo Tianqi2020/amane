@@ -240,14 +240,17 @@ async def scan_data_usage(
     cold = runtime.config.cold
     data_dir = cold.data_dir
     log_dir = cold.log_dir
-    active = await active_task_ids(runtime)
-    live_urls, live_hashes = await collect_live_resource_refs(runtime.repo)
-    resources = await runtime.resource_store.list_refs()
 
-    data_items, log_items = await asyncio.gather(
-        _scan_data_dir_sync(data_dir, resources, live_urls, live_hashes),
-        _scan_log_dir_sync(log_dir, active),
-    )
+    async def scan_data() -> list[DataUsageItem]:
+        (live_urls, live_hashes), resources = await asyncio.gather(
+            collect_live_resource_refs(runtime.repo), runtime.resource_store.list_refs()
+        )
+        return await _scan_data_dir_sync(data_dir, resources, live_urls, live_hashes)
+
+    async def scan_logs() -> list[DataUsageItem]:
+        return await _scan_log_dir_sync(log_dir, await active_task_ids(runtime))
+
+    data_items, log_items = await asyncio.gather(scan_data(), scan_logs())
     items = [*data_items, *log_items]
     if not runtime.config.hot.backup.auto_cleanup:  # (fork) 暂不清理备份: 不给点
         for item in items:
