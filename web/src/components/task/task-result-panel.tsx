@@ -1550,9 +1550,7 @@ function RecomputeCounts({ result }: { result: Extract<TaskResult, { type: "reco
   return (
     <Stack gap={4}>
       {result.affected_only && (
-        <Text size="xs">
-          {t("result.recompute.affectedOnly", { value: result.total ?? 0 })}
-        </Text>
+        <Text size="xs">{t("result.recompute.affectedOnly", { value: result.total ?? 0 })}</Text>
       )}
       <Group gap="xs">
         <Badge variant="light" color="teal">
