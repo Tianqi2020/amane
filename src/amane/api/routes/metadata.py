@@ -658,6 +658,7 @@ async def get_metadata(
         publisher_id=publisher_id,
         series_id=series_id,
         contained_in=await repo.compilation_container_count(metadata_id),  # (fork)
+        contains=await repo.compilation_source_count(metadata_id),  # (fork)
     )
 
 
