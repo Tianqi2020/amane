@@ -1,3 +1,4 @@
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -14,7 +15,7 @@ from ..models import (
 )
 from ..repo_types import _utcnow
 from ..task_group_context import stamp_group
-from .base import RepositoryMixinBase, acquire_write_lock
+from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,22 @@ class DuplicateReviewsRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             stmt = select(DuplicateReview).where(col(DuplicateReview.media_file_id) == media_file_id)
             return (await session.exec(stmt)).first()
+
+    async def preflight_duplicates(
+        self, metadata_ids: Collection[int]
+    ) -> tuple[list[MediaFile], list[DuplicateReview]]:
+        """(fork) 整库推演查重一次读齐: 这些条目绑定的全部文件 (按 id 升序) 和这些文件的重复审核."""
+        files: list[MediaFile] = []
+        reviews: list[DuplicateReview] = []
+        async with self._session() as session:
+            for part in chunks(sorted(metadata_ids)):
+                stmt = select(MediaFile).where(col(MediaFile.metadata_id).in_(part)).order_by(col(MediaFile.id))
+                files.extend((await session.exec(stmt)).all())
+            for part in chunks([f.id for f in files if f.id is not None]):
+                review_stmt = select(DuplicateReview).where(col(DuplicateReview.media_file_id).in_(part))
+                reviews.extend((await session.exec(review_stmt)).all())
+        files.sort(key=lambda f: f.id or 0)
+        return files, reviews
 
     async def list_duplicate_candidates(self, metadata_id: int, exclude_media_file_id: int) -> list[MediaFile]:
         """绑定同一条目、自己不处于待确认重复审核的文件 (不限媒体库), 按 id 升序.

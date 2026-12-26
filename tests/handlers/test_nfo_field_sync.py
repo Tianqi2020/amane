@@ -115,11 +115,11 @@ async def test_reorganize_followups_only_for_relevant_templates(
 @pytest.mark.parametrize(
     ("renames", "ids", "reorganize", "expected"),
     [
-        pytest.param([_rename(FacetKind.DIRECTOR, "a", "b")], [1], False, None, id="导演不同步"),
+        pytest.param([_rename(FacetKind.USER_TAG, "a", "b")], [1], False, None, id="用户标签不进NFO"),
         pytest.param([_rename(FacetKind.STUDIO, "a", "a")], [1], False, None, id="名字没变"),
         pytest.param([_rename(FacetKind.STUDIO, "a", "b")], [], False, None, id="没有影片"),
         pytest.param(
-            [_rename(FacetKind.DIRECTOR, "a", "b"), _rename(FacetKind.ACTOR, "x", "y")],
+            [_rename(FacetKind.USER_TAG, "a", "b"), _rename(FacetKind.ACTOR, "x", "y")],
             [2, 1, 2],
             True,
             ([_rename(FacetKind.ACTOR, "x", "y")], [2, 1], True),
@@ -148,7 +148,7 @@ def _change(metadata_id: int, before: list[str], after: list[str]) -> MetadataFa
 @pytest.mark.parametrize(
     ("kind", "changes", "expected"),
     [
-        pytest.param(FacetKind.DIRECTOR, [_change(1, ["a"], ["b"])], [], id="导演不同步"),
+        pytest.param(FacetKind.DIRECTOR, [_change(1, ["a"], ["b"])], [("b", "a", [1])], id="导演同步"),
         pytest.param(FacetKind.TAG, [_change(1, ["a"], ["b"])], [("b", "a", [1])], id="标签同步"),
         pytest.param(
             FacetKind.STUDIO,
@@ -165,7 +165,9 @@ def _change(metadata_id: int, before: list[str], after: list[str]) -> MetadataFa
         pytest.param(
             FacetKind.ACTOR, [_change(1, ["X", "旧"], ["X", "新"])], [("新", "旧", [1])], id="演员列表换掉一个名字"
         ),
-        pytest.param(FacetKind.ACTOR, [_change(1, ["新", "旧"], ["新"])], [], id="原本就同时含新旧名的无从还原"),
+        pytest.param(
+            FacetKind.ACTOR, [_change(1, ["新", "旧"], ["新"])], [("", "旧", [1])], id="原本就同时含新旧名的加回旧名"
+        ),
     ],
 )
 def test_reverse_sync_payloads(

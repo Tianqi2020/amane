@@ -48,6 +48,7 @@ from ..crawlers.site_roles import (
     site_list_value_schema,
 )
 from ..crawlers.sites.official import Manufacturer
+from ..enum_text import enum_text  # (fork)
 from ..enums import (
     ApiType,
     BrowserBackendName,
@@ -1082,13 +1083,13 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     # (fork) fc2ppvdb 来源改指 fc2cmadb.com (``crawlers/sites/fc2cmadb.py``): 按正常浏览节奏, 约每 5 秒一次.
     SiteName.FC2PPVDB: {"rate_limit": 0.2},
     # javdb 会把「浏览速度远超正常用户」的账号临时停用 24 小时 (2026-12-12 实例: 约 7 分钟 190 次请求): 拟人节奏 (基础间隔 10 秒 + 0 到 20 秒随机, 即 10 到 30 秒),
-    # 同时只发 1 个请求, 再加按小时 / 按天的请求预算; 并且不是每部片都要抓, 默认按需 (第三段).
+    # 同时只发 1 个请求, 再加按小时的请求预算 (每天不设上限); 并且不是每部片都要抓, 默认按需 (第三段).
     SiteName.JAVDB: {
         "rate_limit": 0.1,
         "jitter_seconds": 20,
         "max_concurrency": 1,
         "hourly_limit": 240,
-        "daily_limit": 2400,
+        "daily_limit": 0,  # 用户 2026-12-17 要求不设每天上限
         "on_demand": True,
         "on_demand_late": True,  # (fork) 第二轮才请求, 先看别的来源补没补上
     },
@@ -1100,8 +1101,8 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
         "rate_limit": 0.1,
         "jitter_seconds": 10,
         "max_concurrency": 1,
-        "hourly_limit": 200,
-        "daily_limit": 2000,
+        "hourly_limit": 0,  # 用户 2026-12-18 要求取消每小时与每天上限
+        "daily_limit": 0,
         "on_demand": True,
     },
 }
@@ -1381,6 +1382,14 @@ class ScrapingConfig(SettingsModel):
             "每部片每站最多 rescue_retry_max 次. 因浏览器失败暂停 (没发请求) 记下的失败行, 在该站首次有答复 (暂停解除) 时也自动补抓. 缺必需项而还有来源没答复过的片也按它自动联网补查. 关闭后只能手动补抓或重刮"
         ),
     )
+    online_backfill: bool = Field(  # (fork)
+        default=False,
+        description=(
+            "开了会用登录账号 (JavDB、JavLibrary 等) 自动访问这些站. "
+            "缺项 (含导演、系列、评分、预告片、厂牌、演员、剧照、简介) 而还有来源没问过的影片与演员, 低优先级自动补问: 只问没答复过的来源, "
+            "不整理; 有请求预算的来源最多用掉一半, 正常任务排队时让位. 关闭后立即停止 (排着的也跳过), 缺项只按必需项补查"
+        ),
+    )
     avwiki_alt_slug: bool = Field(  # (fork)
         default=True,
         description=(
@@ -1548,7 +1557,7 @@ class ScrapingConfig(SettingsModel):
         out: list[MetadataField] = []
         for item in v:
             if item not in PREFERABLE_FIELDS:
-                allowed = ", ".join(str(f) for f in PREFERABLE_FIELDS)
+                allowed = ", ".join(enum_text(f) for f in PREFERABLE_FIELDS)
                 reason = (
                     "演员由多个来源合并"
                     if item is MetadataField.ACTORS
@@ -1556,7 +1565,7 @@ class ScrapingConfig(SettingsModel):
                     if item is MetadataField.RELEASE
                     else "不是单源标量字段"
                 )
-                raise ValueError(f"字段 {item} 不能设首选来源 ({reason}); 允许的字段: {allowed}")
+                raise ValueError(f"「{enum_text(item)}」不能设首选来源 ({reason}); 允许的字段: {allowed}")
             if item not in out:
                 out.append(item)
         return out
@@ -2390,6 +2399,41 @@ class TrashConfig(SettingsModel):
     )
 
 
+class UndoConfig(SettingsModel):
+    """(fork) 修改记录 (删除与改动之前的留档) 保留多久."""
+
+    retention_days: int = Field(
+        default=180, ge=0, le=3650, description="修改记录保留的天数, 过期连留档一起清掉, 之后恢复不了. 0 表示一直保留"
+    )
+    max_gb: float = Field(
+        default=2, ge=0, le=1_000_000, description="留档总量超过这么多 GB 时, 从最旧的已恢复记录开始清. 0 表示不限"
+    )
+
+
+class BackupConfig(SettingsModel):
+    """(fork) 数据库备份: 每天做一次; 分层保留与自动清理 (``db/backup_retention``) 暂停用."""
+
+    enabled: bool = Field(default=True, description="每天自动备份主库. 暂不自动清理过期备份, 以后补好再开")
+    auto_cleanup: bool = Field(
+        default=False,
+        description="按保留规则移走、删除过期备份 (含手动清理与封存备份的操作). 补好之前不开, 界面上不显示",
+        json_schema_extra={"x-hidden": True},
+    )
+    keep_last: int = Field(default=3, ge=1, le=100, description="每个库最近这么多份备份始终保留, 总量超限也不删")
+    keep_days: int = Field(default=4, ge=0, le=366, description="每个库最近这么多个有备份的日子, 每天保留最后一份")
+    keep_weeks: int = Field(
+        default=3, ge=0, le=520, description="每个库最近这么多个有备份的星期 (周一起算), 每周保留最后一份"
+    )
+    max_total_gb: float = Field(
+        default=20,
+        ge=0,
+        le=1_000_000,
+        allow_inf_nan=False,
+        description="全部库的备份合计上限 (GB, 不含回收文件夹), 超过时先清其它库的旧备份, 还超才清主库的, 各库最近几份不动. "
+        "0 表示不限",
+    )
+
+
 class SourcesPurgeScope(StrEnum):
     SUPERSEDED_ONLY = "superseded_only"
     """只清已被新版本取代、且取代时间早于保留期的旧快照; 每个对象每个站的当前快照不清."""
@@ -2834,13 +2878,15 @@ class NfoConfig(SettingsModel):
             if category in _VALUELESS_CATEGORIES:
                 others = [p for p in _PLACEHOLDER_RE.findall(rule.template) if p != _VALUE_PLACEHOLDER]
                 if others:
-                    raise ValueError(f"{category} 的写法不能含 {{value}} 以外的占位符: {others[0]}")
+                    raise ValueError(f"{enum_text(category)}的写法不能含 {{value}} 以外的占位符: {others[0]}")
                 if _VALUE_PLACEHOLDER in rule.template:
-                    raise ValueError(f"{category} 没有值, 写法不能含 {_VALUE_PLACEHOLDER} 占位符")
+                    raise ValueError(f"{enum_text(category)}没有值, 写法不能含 {_VALUE_PLACEHOLDER} 占位符")
             elif rule.template.count(_VALUE_PLACEHOLDER) != 1:
-                raise ValueError(f"{category} 的写法必须恰好包含一次 {_VALUE_PLACEHOLDER} 占位符")
+                raise ValueError(f"{enum_text(category)}的写法必须恰好包含一次 {_VALUE_PLACEHOLDER} 占位符")
             elif category in _FILE_VALUE_CATEGORIES and rule.template.replace(_VALUE_PLACEHOLDER, "").strip() == "":
-                raise ValueError(f"{category} 的写法需要在 {_VALUE_PLACEHOLDER} 前后加上文字, 以便与影片类型标签区分")
+                raise ValueError(
+                    f"{enum_text(category)}的写法需要在 {_VALUE_PLACEHOLDER} 前后加上文字, 以便与影片类型标签区分"
+                )
         return tags
 
     @field_validator("mpaa")
@@ -3070,7 +3116,7 @@ class FacetDedupConfig(SettingsModel):
     sync_nfo: bool = Field(
         default=True,
         description=(
-            "用户自己发起的合并或改名后, 同步改写受影响影片的 NFO (片商、发行商、系列、演员的名字); "
+            "用户自己发起的合并、改名、删除分类 (含撤销) 后, 同步改写受影响影片的 NFO (片商、发行商、系列、演员、导演、标签的名字); "
             "自动排的查重与演员重算不写媒体库, 只把这些 NFO 标成「需要重写」"
         ),
     )
@@ -3080,6 +3126,7 @@ class FacetDedupConfig(SettingsModel):
     )
     llm_auto_merge_kinds: list[FacetDedupAutoKind] = Field(
         default_factory=_default_llm_auto_merge_kinds,
+        json_schema_extra={"x-hidden": True},  # (fork) 停用了就不摆在界面上
         description="(已停用: 大模型分出的重名组一律进审核页, 把握高的列进「建议批量确认」; 规则判定的 (比对键相同、只差装饰符号、读音注释) 照旧直接合并)",
     )
     llm_auto_merge_kinds_seen: list[FacetDedupAutoKind] = Field(
@@ -3520,6 +3567,7 @@ class ActorScrapingConfig(SettingsModel):
         default=3,
         ge=1,
         le=50,
+        json_schema_extra={"x-hidden": True},  # (fork) 停用了就不摆在界面上
         description="(已停用, 只为兼容旧设置保留) 旧口径按零重合的影片部数判「不是同一人」; 现在改按「官方出演者名单冲突的比例」判, 见 identity_foreign_conflict_ratio",
     )
     identity_foreign_conflict_ratio: float = Field(
@@ -4986,7 +5034,9 @@ class HotSettings(SettingsModel):
     legacy_cleanup: LegacyCleanupConfig = Field(default_factory=LegacyCleanupConfig)
     dependencies: DependenciesConfig = Field(default_factory=DependenciesConfig)  # (fork)
     trash: TrashConfig = Field(default_factory=TrashConfig)
+    undo: UndoConfig = Field(default_factory=UndoConfig)  # (fork)
     sources: SourcesConfig = Field(default_factory=SourcesConfig)
+    backup: BackupConfig = Field(default_factory=BackupConfig)  # (fork) 数据库备份保留
     performer_flag: PerformerFlagConfig = Field(default_factory=PerformerFlagConfig)  # (fork)
     compilation: CompilationConfig = Field(default_factory=CompilationConfig)  # (fork)
     community_cast: CommunityCastConfig = Field(default_factory=CommunityCastConfig)  # (fork)
@@ -5031,6 +5081,15 @@ class HotSettings(SettingsModel):
             return None
         target = self.scraping.field_language.get(MetadataField.TAGS)
         return target if target in (Language.ZH_CN, Language.ZH_TW) else None
+
+
+def _stale_tier_keys(data: dict[str, Any]) -> bool:
+    """(fork) 设置文件的生日来源档次表里有已经不认识的站."""
+    section = data.get("actor_scraping")
+    tiers = section.get("birthday_source_tiers") if isinstance(section, dict) else None
+    known = {str(site) for site in ACTOR_PROFILE_SITES} | set(BIRTHDAY_CATEGORY_KEYS)
+    known |= {str(site) for site in STUDIO_OFFICIAL_SITES | OFFICIAL_ARCHIVE_SITES}
+    return isinstance(tiers, dict) and any(str(key) not in known for key in tiers)
 
 
 def _merge_new_defaults_on_load(data: dict[str, Any]) -> dict[str, Any]:
@@ -5290,7 +5349,10 @@ class ConfigManager:
 
         hot = HotSettings.load_lenient(toml_data)
 
-        return cls(cold=cold, hot=hot)
+        manager = cls(cold=cold, hot=hot)
+        if _stale_tier_keys(toml_data):  # (fork) 旧版留下的档次键: 启动时从文件里清掉, 之后各子任务不再各报一次
+            manager._persist(hot)
+        return manager
 
     def update(self, patch: HotSettings | dict, *, confirm_clear: Collection[str] = ()) -> None:
         """校验通过后持久化并交换引用. 校验失败不改动当前配置. ``confirm_clear`` 见 ``preview``."""

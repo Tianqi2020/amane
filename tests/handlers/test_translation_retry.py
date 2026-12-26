@@ -219,7 +219,7 @@ async def test_not_queued_offline_or_when_the_plot_is_locked(rig: Rig) -> None:
     assert await rig.run(offline) == (None, RESIDUE_STORED)
     assert rig.retries == []
     await rig.repo.update_metadata(rig.metadata_id, mode=WriteMode.MANUAL, plot="手写的简介")
-    outcome, plot = await rig.run(FIRST, RESIDUE)
+    outcome, plot = await rig.run(FIRST)  # 锁定的简介不发给模型
     assert (outcome, plot, rig.retries) == (None, "手写的简介", [])
 
 

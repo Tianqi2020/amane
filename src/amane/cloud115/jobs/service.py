@@ -23,6 +23,7 @@ import structlog
 from ...db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobProblem, Cloud115JobStatus
 from ...net.mihomo_line import LineError
 from ..api import Cloud115Error, LoginLost, Rejected, Unreachable, stop_reason
+from ..backoff import Backoff, pause
 from ..classify import Classifier, match_key
 from ..cloud_download.board import CloudTaskBoard
 from ..connection import NotLoggedIn, connection_settings
@@ -154,6 +155,7 @@ class JobService:
         self._running: dict[int, _Running] = {}
         self._board = CloudTaskBoard()
         self._wake = asyncio.Event()
+        self._backoff = Backoff()  # (fork)
         self._offline_until = 0.0
 
     # --- 生命周期 ---
@@ -352,9 +354,15 @@ class JobService:
         while True:
             try:
                 await self._step()
+                self._backoff.reset()  # (fork)
             except NotReady as exc:
                 await self._stop(exc.reason, str(exc))
             except Exception as exc:
+                if (wait := self._backoff.next_wait(exc)) is not None:  # (fork) 暂时错误先退避几次再停
+                    logger.warning("cloud115 transfers failed, retrying", wait_s=wait, error=str(exc))
+                    await pause(self._wake, wait)
+                    continue
+                self._backoff.reset()
                 logger.exception("cloud115 transfers failed")
                 full = isinstance(exc, OSError) and exc.errno == errno.ENOSPC
                 await self._stop(

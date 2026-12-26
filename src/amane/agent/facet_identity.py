@@ -6,6 +6,8 @@ from pydantic_ai import RunContext
 from pydantic_ai.capabilities import Capability
 
 from ..db.models import SCRAPE_FACET_KINDS, FacetKind
+from ..enum_text import enum_text  # (fork)
+from ..handlers.nfo_follow import follow_nfo
 from .tools import TOOL_OK, AgentDeps, require_approval
 
 
@@ -32,11 +34,12 @@ def build_facet_identity_capability() -> Capability[AgentDeps]:
         if not cleaned:
             return {"error": "名称不能为空"}
         try:
-            item = await ctx.deps.repo.rename_facet(kind, facet_id, cleaned)
+            change = await ctx.deps.repo.rename_facet_change(kind, facet_id, cleaned)
         except ValueError as exc:
             return {"error": str(exc)}
-        if item is None:
-            return {"error": f"{kind} {facet_id} 不存在"}
+        if change.item is None:
+            return {"error": f"{enum_text(kind)} {facet_id} 不存在"}
+        await follow_nfo(ctx.deps.repo, change, sync_nfo=False, enabled=False)
         return TOOL_OK
 
     @cap.tool
@@ -45,7 +48,7 @@ def build_facet_identity_capability() -> Capability[AgentDeps]:
     ) -> str | dict[str, Any]:
         """Merge source facet ids into target; sources are deleted.
 
-        Links move to the target and the source entries disappear, so this is not undoable.
+        Links move to the target and the source entries disappear. The user can undo it from the change history.
         Scrape kinds also record the merged names as aliases.
         """
         if not source_ids:
@@ -57,8 +60,10 @@ def build_facet_identity_capability() -> Capability[AgentDeps]:
             tool="merge_facets",
             extra={"kind": kind, "target_id": target_id, "source_ids": list(source_ids)},
         )
-        if await ctx.deps.repo.merge_facets(kind, target_id, source_ids) is None:
+        change = await ctx.deps.repo.merge_facets_change(kind, target_id, source_ids)
+        if change.item is None:
             return {"error": "目标分类不存在"}
+        await follow_nfo(ctx.deps.repo, change, sync_nfo=False, enabled=False)
         return TOOL_OK
 
     @cap.tool
@@ -93,7 +98,7 @@ def build_facet_identity_capability() -> Capability[AgentDeps]:
         """
         if not facet_ids:
             return {"error": "facet_ids 为空"}
-        detail = f"删除分类 {kind} ids={facet_ids} add_rule={add_rule}"
+        detail = f"删除分类 {enum_text(kind)} ids={facet_ids} add_rule={add_rule}"
         require_approval(
             ctx,
             sql=detail,

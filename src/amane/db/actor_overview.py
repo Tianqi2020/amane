@@ -14,14 +14,16 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from ..enums import ActorField
+from ..parsing.bio_text import drop_conflicting_date
 from ..utils.language import has_han, has_kana, has_letter, is_cp932_encodable
+from ..utils.refusal import is_translation_refusal
 from ..utils.text import normalize_long_text, overview_source_hash
 from .models import OverviewTranslationStatus
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-    from .models import Actor, ActorOverviewTranslation
+    from .models import Actor, ActorOverviewTranslation, ActorTaglineTranslation
 
 _WIKI_HOST = re.compile(r"^https?://([a-z][a-z-]*)\.wikipedia\.org/", re.IGNORECASE)
 
@@ -63,14 +65,25 @@ def wiki_language(url: str | None) -> str | None:
     return None
 
 
+_KANA_SHARE_JA = 0.3
+_MIXED_MIN_KANA = 5  # 只有一两个假名人名的短句不算混杂
+_ANNOTATION = re.compile(
+    r"[（(][^（）()]{0,120}[）)]|「[^「」]{0,200}」|『[^『』]{0,200}』|《[^《》]{0,200}》|“[^“”]{0,200}”"
+)
 _ZH_ONLY_MIN = 2
 """日文字符集 (cp932) 编不出的汉字至少这么多个才算中文证据: 日文里偶有异体字 (﨑 / 髙), 单个不足为凭."""
 
 
 def text_language(text: str) -> str | None:
     """字符证据 (来源语言未知时用): 先看日文字符集外的汉字 (简体专有字形, 至少 2 个) → zh, 夹在中文里的假名人名不会判成日文;
-    再看假名 → ja; 无汉字假名而有字母 → en; 其余 (含纯汉字) 判不出."""
-    if sum(1 for ch in text if has_han(ch) and not is_cp932_encodable(ch)) >= _ZH_ONLY_MIN:
+    再看假名 → ja; 无汉字假名而有字母 → en; 其余 (含纯汉字) 判不出.
+
+    (fork) 中日混杂的文字不能只凭有简体字就判中文: 去掉括号注音与引号里的作品名后, 假名占「假名 + 汉字」达到
+    ``_KANA_SHARE_JA`` 的按日文 (要译)."""
+    body = _ANNOTATION.sub("", text)
+    kana = sum(1 for ch in body if has_kana(ch))
+    mixed = kana >= max(_MIXED_MIN_KANA, _KANA_SHARE_JA * (kana + sum(1 for ch in body if has_han(ch))))
+    if not mixed and sum(1 for ch in text if has_han(ch) and not is_cp932_encodable(ch)) >= _ZH_ONLY_MIN:
         return "zh"
     if has_kana(text):
         return "ja"
@@ -110,13 +123,45 @@ def live_translation(actor: Actor, rows: Iterable[ActorOverviewTranslation]) -> 
     return next((row for row in rows if row.source_hash == current), None)
 
 
+def _overview_snapshot_birthday(actor: Actor) -> str | None:
+    """(fork) 简介所在来源快照自己写的生日."""
+    site = (actor.field_sources or {}).get(str(ActorField.OVERVIEW))
+    snapshot = (actor.raw or {}).get(site) if isinstance(site, str) else None
+    value = snapshot.get("birthday") if isinstance(snapshot, dict) else None
+    return value if isinstance(value, str) else None
+
+
+def display_tagline(actor: Actor, row: ActorTaglineTranslation | None) -> str | None:
+    """(fork) 一句话介绍的显示值: 有 ok 的译文取译文; 同样去掉和档案矛盾的出生年."""
+    shown = actor.tagline
+    if (
+        row is not None
+        and row.status is OverviewTranslationStatus.OK
+        and row.translated_text
+        and not is_translation_refusal(row.translated_text)  # (fork) 拒答句不当译文显示
+    ):
+        shown = row.translated_text
+    site = (actor.field_sources or {}).get(str(ActorField.TAGLINE))
+    snapshot = (actor.raw or {}).get(site) if isinstance(site, str) else None
+    written = snapshot.get("birthday") if isinstance(snapshot, dict) else None
+    return drop_conflicting_date(shown, written if isinstance(written, str) else None, actor.birthday)
+
+
 def display_overview(actor: Actor, row: ActorOverviewTranslation | None) -> str | None:
-    """显示值: 译文对应当前原文且状态为 ok 时取译文, 否则取原文."""
+    """显示值: 译文对应当前原文且状态为 ok 时取译文, 否则取原文.
+
+    (fork) 文字里写着来源自己的生日、而本人档案采用了另一个时, 显示时去掉那个日期 (原文与译文都不改)."""
+    shown = _stored_overview(actor, row)
+    return drop_conflicting_date(shown, _overview_snapshot_birthday(actor), actor.birthday)
+
+
+def _stored_overview(actor: Actor, row: ActorOverviewTranslation | None) -> str | None:
     text = actor.overview
     if (
         row is not None
         and row.status is OverviewTranslationStatus.OK
         and row.translated_text
+        and not is_translation_refusal(row.translated_text)  # (fork)
         and normalize_source(text)
         and row.source_hash == source_hash(text)
     ):
@@ -128,6 +173,7 @@ def overview_status(
     overview: str | None, rows: Iterable[ActorOverviewTranslation]
 ) -> OverviewTranslationStatus | Literal["pending"] | None:
     """列表、筛选与详情共用的口径: 没有简介 → ``None``; 有对应当前原文 (哈希一致) 的记录取其状态; 否则 ``pending``.
+    (fork) 记录里的译文是拒答句的当作没有记录.
 
     与 SQL 筛选 (``actor_browse``) 同一口径. 锁定不影响: 锁只防重刮覆盖原文, 手写的简介由任务记为 ``skipped``.
     """
@@ -135,6 +181,6 @@ def overview_status(
         return None
     current = source_hash(overview)
     for row in rows:
-        if row.source_hash == current:
+        if row.source_hash == current and not is_translation_refusal(row.translated_text):
             return row.status
     return "pending"

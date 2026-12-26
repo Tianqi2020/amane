@@ -3,6 +3,9 @@
 
 影片规则文件与登记表都在 ``src/amane/lineage/rule_changes_movie.py`` (``MOVIE_RULE_PATHS`` / ``MOVIE_RULE_EXCLUDES`` / ``MOVIE_RULES``).
 改了规则文件时, 登记表文件也在改动里才算登记 (演员: ``rule_changes.py`` 里新增了 ``subject="actor"`` 的登记).
+另外提醒 (只警告, 不让 CI 失败): 改了某个站的解析, 而它的旧快照既不能用存着的原文重新解析 (``sources/reparse.py``), 这次又没登记
+补取 (``MOVIE_RULES_REFETCH``), 库里按旧解析取到的值会一直留着. 确实不影响已有值的写 ``rule-change(site): none <理由>``.
+
 不改变已有取值的 PR 在正文按类别各写一行: ``rule-change(movie): none <理由>``, ``rule-change(facet): ...``, ``rule-change(actor): ...``;
 不带类别的 ``rule-change: none <理由>`` 仍然有效, 对三类都算.
 
@@ -12,6 +15,7 @@
 
 from __future__ import annotations
 
+import ast
 import os
 import re
 import runpy
@@ -19,6 +23,7 @@ import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 REGISTRY = "src/amane/lineage/rule_changes_movie.py"
 FACET_REGISTRY = "src/amane/lineage/rule_changes_facet.py"
@@ -28,8 +33,12 @@ ACTOR_REGISTRY = "src/amane/lineage/rule_changes.py"
 """演员规则登记写在这里; 这个文件也放别的代码, 所以只认新增了 ``subject="actor"`` 行的改动."""
 KINDS = {REGISTRY: ("影片", "movie", "MOVIE_RULES"), FACET_REGISTRY: ("分类", "facet", "FACET_RULES")}
 KINDS[ACTOR_REGISTRY] = ("演员", "actor", "RULE_CHANGES")
+REPARSE = "src/amane/sources/reparse.py"
+SITE_DIR = "src/amane/crawlers/sites/"
+SITE_FILES = {"stashbox": "javstash"}
+"""文件名与站键不同的来源."""
 WAIVER = re.compile(
-    r"^[ \t]*rule-change(?:\((?P<kind>movie|facet|actor)\))?:[ \t]*none\b[ \t:：,，—-]*(?P<why>\S.*)$",
+    r"^[ \t]*rule-change(?:\((?P<kind>movie|facet|actor|site)\))?:[ \t]*none\b[ \t:：,，—-]*(?P<why>\S.*)$",
     re.IGNORECASE | re.MULTILINE,
 )
 """豁免行: ``rule-change: none`` / ``rule-change(类别): none`` 后面必须跟理由."""
@@ -83,6 +92,44 @@ def check(
     )
 
 
+def load_reparsable(root: Path) -> set[str]:
+    """``sources/reparse.py`` 的 ``_ENTRIES`` 里能重新解析的站 (按语法树取, 不导入包)."""
+    for node in ast.parse((root / REPARSE).read_text(encoding="utf-8")).body:
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == "_ENTRIES":
+            return {
+                key.value
+                for table in ast.walk(node)
+                if isinstance(table, ast.Dict)
+                for key in table.keys
+                if isinstance(key, ast.Constant) and isinstance(key.value, str)
+            }
+    raise ValueError(f"{REPARSE} 里找不到 _ENTRIES")
+
+
+def added_refetch(base: str, head: str) -> set[str]:
+    """登记表这次新增了补取登记的站 (``base`` / ``head``: 改动前后登记表的源码; 原来没有这个文件时给空串)."""
+
+    def table(source: str) -> dict[str, tuple[str, ...]]:
+        namespace: dict[str, Any] = {}
+        exec(compile(source, REGISTRY, "exec"), namespace)  # 登记表只放纯数据
+        found: dict[str, tuple[str, ...]] = namespace.get("MOVIE_RULES_REFETCH", {})
+        return found
+
+    old = table(base)
+    return {site for rule, sites in table(head).items() if rule not in old for site in sites}
+
+
+def unreachable_sites(changed: Sequence[str], body: str, *, reparsable: set[str], refetched: set[str]) -> list[str]:
+    """解析改了、旧快照却改不到的站."""
+    if any((w.group("kind") or "site").lower() in ("site", "movie") for w in WAIVER.finditer(body)):
+        return []
+    stems = (
+        f.removeprefix(SITE_DIR).removesuffix(".py") for f in changed if f.startswith(SITE_DIR) and f.endswith(".py")
+    )
+    sites = {SITE_FILES.get(s, s) for s in stems if "/" not in s and not s.startswith("_")}
+    return sorted(sites - reparsable - refetched)
+
+
 def main(argv: Sequence[str]) -> int:
     if len(argv) != 2:
         print("用法: check_rule_registration.py <base>", file=sys.stderr)  # noqa: T201
@@ -108,6 +155,17 @@ def main(argv: Sequence[str]) -> int:
     ]
     for ok, message in results:
         print(message if ok else f"::error::{message}")  # noqa: T201
+    base = subprocess.run(
+        ["git", "show", f"{argv[1]}:{REGISTRY}"], capture_output=True, encoding="utf-8", check=False, cwd=root
+    )
+    refetched = added_refetch(
+        base.stdout if base.returncode == 0 else "", (root / REGISTRY).read_text(encoding="utf-8")
+    )
+    if stale := unreachable_sites(changed, body, reparsable=load_reparsable(root), refetched=refetched):
+        print(  # noqa: T201
+            f"::warning::这些站的解析文件改了, 旧快照既不能重新解析、这次也没登记补取: {', '.join(stale)}. "
+            "改到了取值的在 MOVIE_RULES_REFETCH 登记补取; 不影响已有值的在 PR 正文写 `rule-change(site): none <理由>`."
+        )
     return 0 if all(ok for ok, _ in results) else 1
 
 

@@ -14,6 +14,7 @@ from collections import Counter
 from contextlib import asynccontextmanager, suppress
 from typing import TYPE_CHECKING
 
+from ...enum_text import enum_text  # (fork)
 from ..api import ROOT_ID, Cloud115Error, LoginLost, Throttled, Unreachable
 from ..scan import ensure_folder, list_all
 from ..scope import STAGING
@@ -155,7 +156,7 @@ class CloudDownloadCheck:
         files: list[Entry] = []
         async with self._step("等它下完") as detail:
             task = await self._finished(info_hash, detail)
-            assert task.status is CloudTaskStatus.DONE, f"没有下完: {task.status}, {task.percent:.0f}%"
+            assert task.status is CloudTaskStatus.DONE, f"没有下完: {enum_text(task.status)}, {task.percent:.0f}%"
             assert task.folder_id in (None, folder), "存到了别的文件夹"
             files = await self._listed(folder)
             detail.append("文件夹里有: " + "、".join(f"{e.name}{'/' if e.is_dir else ''} ({e.size})" for e in files))

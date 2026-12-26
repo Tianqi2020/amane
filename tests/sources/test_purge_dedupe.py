@@ -177,7 +177,9 @@ async def test_remove_logs_packages_and_restores_identical_rows(env: Env) -> Non
     assert (listed.action, listed.status, listed.page_fetches) == ("dedupe", "available", len(dups))
     restored = await env.purger.restore(report.purge_id)
     assert (restored.page_fetches, restored.skipped) == (len(dups), 0)
-    assert await env.rows() == before
+    after = await env.rows()
+    assert {r["id"] for r in after if r["restored_at"]} == set(dups)  # 还原的行记下还原时间, 免得下次又按旧时间清掉
+    assert [{**r, "restored_at": None} for r in after] == before
 
 
 @pytest.mark.asyncio

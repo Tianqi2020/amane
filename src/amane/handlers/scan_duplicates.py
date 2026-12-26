@@ -19,9 +19,21 @@ from typing import TYPE_CHECKING, Literal, Protocol
 
 import structlog
 
+from .. import (
+    failures,  # (fork)
+    task_issues,  # (fork)
+)
 from ..db.models import Library, MediaFile
+from ..enum_text import enum_text  # (fork)
 from ..library.rules import is_in_reserved_dir
-from ..organize.duplicates import FileVersion, are_duplicates, file_version, web_runtimes_of
+from ..organize.duplicates import (
+    DuplicateVersion,
+    FileVersion,
+    VersionSource,
+    are_duplicates,
+    file_version,
+    web_runtimes_of,
+)
 from ..parsing import ContentType, parse_file_info
 from ..utils.threads import existing_disk_path
 
@@ -32,7 +44,7 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 SCAN_ONLY_DUPLICATES_ALERT = "scan_only_duplicates"
-"""系统告警 code: 只扫描的库里有同番号的重复文件, ``params = {"library", "count", "detail"}``; 告警 key 按库区分."""
+"""系统告警 code: 只扫描的库里有同番号的重复文件, ``params = {"library", "count", "detail", "detail_en"}``; 告警 key 按库区分."""
 _DETAIL_GROUPS = 3
 """告警正文里最多列出的组数, 完整清单写日志."""
 
@@ -170,10 +182,24 @@ async def find_scan_only_duplicates(
     return result
 
 
-def _describe(group: DuplicateGroup) -> str:
-    items = " | ".join(
-        f"[{m.library_name}] {m.path} ({m.version.version.value}/{m.version.source.value})" for m in group.members
-    )
+_EN_VERSION = {"uncensored": "uncensored", "cracked": "cracked", "leaked": "leaked"}
+_EN_SOURCE = {"nfo": "from NFO", "filename": "from file name", "content_type": "from content type"}
+
+
+def _version_note(version: FileVersion, *, english: bool) -> str:
+    """(fork) 版本与判定依据; 默认值 (普通版) 不写."""
+    parts: list[str] = []
+    if version.version is not DuplicateVersion.NORMAL:
+        parts.append(_EN_VERSION[version.version.value] if english else enum_text(version.version))
+        if version.source is not VersionSource.NONE:
+            parts.append(_EN_SOURCE[version.source.value] if english else enum_text(version.source))
+    if version.special_edition:
+        parts.append("special edition" if english else "特典版")
+    return f" ({', '.join(parts)})" if parts else ""
+
+
+def _describe(group: DuplicateGroup, *, english: bool = False) -> str:
+    items = " | ".join(f"[{m.library_name}] {m.path}{_version_note(m.version, english=english)}" for m in group.members)
     return f"{group.number}: {items}"
 
 
@@ -206,6 +232,8 @@ class _Coordinator:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     task: asyncio.Task[None] | None = None
     pending: tuple[Repository, _AlertSink] | None = None
+    timer: asyncio.Task[None] | None = None
+    """(fork) 攒一批再重算的定时器, 见 ``request_scan_alert_rebuild_soon``."""
 
 
 _coordinators: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _Coordinator] = weakref.WeakKeyDictionary()
@@ -246,7 +274,8 @@ async def _refresh_unlocked(repo: Repository, alerts: _AlertSink | None, library
                 scope |= peers
                 found = await find_scan_only_duplicates(repo, scope)
         names = {lib.id: lib.name for lib in await repo.list_libraries()}
-    except Exception:
+    except Exception as exc:
+        task_issues.warn("扫描库的同番号检查 (原有提醒保持不变)", "", exc)  # (fork)
         logger.warning("scan-only duplicate check failed", exc_info=True)
         return 0
     asked = found.keys() if library_ids is None else library_ids & found.keys()
@@ -257,9 +286,10 @@ async def _refresh_unlocked(repo: Repository, alerts: _AlertSink | None, library
         if not groups:
             alerts.clear(_alert_key(lid))
             continue
-        detail = "; ".join(_describe(g) for g in groups[:_DETAIL_GROUPS])
-        if len(groups) > _DETAIL_GROUPS:
-            detail += f"; ... (+{len(groups) - _DETAIL_GROUPS})"
+        shown = groups[:_DETAIL_GROUPS]
+        more = f"; ... (+{len(groups) - _DETAIL_GROUPS})" if len(groups) > _DETAIL_GROUPS else ""
+        detail = "; ".join(_describe(g) for g in shown) + more
+        detail_en = "; ".join(_describe(g, english=True) for g in shown) + more  # (fork) 界面为英文时用
         if alerts.raise_alert(
             _alert_key(lid),
             SCAN_ONLY_DUPLICATES_ALERT,
@@ -267,6 +297,7 @@ async def _refresh_unlocked(repo: Repository, alerts: _AlertSink | None, library
             library=names.get(lid, ""),
             count=str(len(groups)),
             detail=detail,
+            detail_en=detail_en,
         ):
             logger.warning(
                 "scan-only library has duplicate numbers",
@@ -296,7 +327,8 @@ async def rebuild_scan_alerts(repo: Repository, alerts: _AlertSink | None) -> No
     一次重算同时最多占一个线程; 后台重算单飞 (``request_scan_alert_rebuild``), 同一时刻只有一次在跑,
     运行中来的请求合并成一次补跑, 只有新的触发 (启动、删库、改了相关字段) 才会再起一次."""
     try:
-        await asyncio.wait_for(refresh_scan_only_alerts(repo, alerts), SCAN_ALERT_REBUILD_TIMEOUT)
+        with failures.startup("scan_alerts", "启动时重算重复告警超时放弃"):
+            await asyncio.wait_for(refresh_scan_only_alerts(repo, alerts), SCAN_ALERT_REBUILD_TIMEOUT)
     except TimeoutError:
         logger.warning("scan-only duplicate alerts rebuild timed out", timeout=SCAN_ALERT_REBUILD_TIMEOUT)
 
@@ -319,6 +351,29 @@ def request_scan_alert_rebuild(repo: Repository, alerts: _AlertSink) -> asyncio.
         _background.add(task)
         task.add_done_callback(_background.discard)
     return coordinator.task
+
+
+SCAN_ALERT_BATCH_SECONDS = 5.0
+"""(fork) 库监控新发现文件后等这么久再重算: 期间到达的合并成一次."""
+
+
+def request_scan_alert_rebuild_soon(repo: Repository, alerts: _AlertSink | None) -> None:
+    """(fork) 过一会儿做一次后台全量重算 (库监控新登记了带番号的文件时). 已有定时在等时什么都不做, 所以一批文件只算一次;
+    定时到点之后到达的另起一次. 须在事件循环里调用."""
+    if alerts is None:
+        return
+    coordinator = _coordinator()
+    if coordinator.timer is not None and not coordinator.timer.done():
+        return
+
+    async def later() -> None:
+        await asyncio.sleep(SCAN_ALERT_BATCH_SECONDS)
+        coordinator.timer = None
+        request_scan_alert_rebuild(repo, alerts)
+
+    coordinator.timer = task = asyncio.create_task(later())
+    _background.add(task)
+    task.add_done_callback(_background.discard)
 
 
 def _alert_view(library: Library) -> tuple[object, ...]:

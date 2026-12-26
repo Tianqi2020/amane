@@ -18,6 +18,9 @@ class CostarItem(BaseModel):
     reason: (
         Literal[
             "single_source",
+            "no_longer_conflict",
+            "superseded",
+            "unrevoked",
             "identity_ambiguous",
             "identity_suspect",
             "identity_confirmed",
@@ -31,6 +34,17 @@ class CostarItem(BaseModel):
             "count_mismatch",
             "official_count_matched",
             "possible_rename",
+            "official_complete",
+            "mirror_only",
+            "same_person",
+            "replaced_by_full_name",
+            "unverified_credit",
+            "actor_pages",
+            "page_unverified",
+            "page_counter",
+            "list_backed",
+            "mirror_unchecked",
+            "before_debut",
             "approved",
         ]
         | None

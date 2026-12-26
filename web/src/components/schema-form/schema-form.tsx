@@ -1,13 +1,33 @@
-import { Box, Button, Collapse, Group, SimpleGrid, Stack, UnstyledButton } from "@mantine/core";
+import {
+  Alert,
+  Box,
+  Button,
+  Collapse,
+  Group,
+  SimpleGrid,
+  Stack,
+  UnstyledButton,
+} from "@mantine/core";
 import { IconChevronDown, IconChevronRight } from "@tabler/icons-react";
 import { useForm } from "@tanstack/react-form";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { UnsavedChangesBar } from "@/components/common/unsaved-changes-bar";
 import { isRecord } from "@/lib/utils";
 import { encodeFormBody, markRemovedEntries } from "./encode";
+import { deepEqual, minimalPatch, rebase, valueAt } from "./rebase"; // (fork)
 import { FieldRouter } from "./fields";
 import { ServerErrorsContext } from "./fields/server-errors";
+import { useFieldPathLabel } from "./hooks/use-field-path-label"; // (fork)
 import { focusWithin, useSettingsFocus } from "@/components/settings-layout/settings-focus"; // (fork)
 import type { JSONSchemaObject } from "./schema";
 import {
@@ -23,24 +43,6 @@ import {
   isPath,
   isText,
 } from "./schema";
-
-/** Deep equality check for config values (handles primitives, arrays, objects). */
-function deepEqual(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (a == null || b == null) return a === b;
-  if (typeof a !== typeof b) return false;
-  if (Array.isArray(a)) {
-    if (!Array.isArray(b) || a.length !== b.length) return false;
-    return a.every((v, i) => deepEqual(v, b[i]));
-  }
-  if (isRecord(a) && isRecord(b)) {
-    const keysA = Object.keys(a);
-    const keysB = Object.keys(b);
-    if (keysA.length !== keysB.length) return false;
-    return keysA.every((k) => deepEqual(a[k], b[k]));
-  }
-  return false;
-}
 
 /** Keys that stay full-width even when `fieldLayout="grid"`. */
 const WIDE_TEXT_KEYS = new Set([
@@ -130,7 +132,8 @@ interface SchemaFormProps {
   values: Record<string, unknown>;
   /** i18n lookup prefix: "namespace:pathPrefix" (e.g., "settings:fields"). */
   i18nPrefix: string;
-  onSave: (patch: Record<string, unknown>) => void;
+  /** (fork) `patch` 模式带 `onSaved`: 这次提交存成功后调用它, 表单才算自己存成了; 失败、取消不调. */
+  onSave: (patch: Record<string, unknown>, onSaved?: () => void) => void;
   saving: boolean;
   /**
    * Where dirty save/reset actions appear.
@@ -148,6 +151,8 @@ interface SchemaFormProps {
   submitLabel?: string;
   /** Extra disable gate for the primary action (e.g. parent envelope fields incomplete). */
   submitDisabled?: boolean;
+  /** (fork) 新建表单里「这几项至少填一项」; schema 的 `required` 新建时一律拦. */
+  requireOneOf?: { keys: readonly string[]; message: string };
   /**
    * Field arrangement.
    * - `stack` (default): one field per row.
@@ -160,10 +165,9 @@ interface SchemaFormProps {
    */
   serverErrors?: Record<string, string>;
   /**
-   * (fork) 本表单这个 section 最近一次保存成功的时间 (mutation 的 submittedAt).
-   * 变化后, 服务端新值到达时若表单自提交后没再改过, 就以新值重置表单 (凭据回来是遮蔽占位, 不重置会一直显示未保存).
+   * (fork) 保存接口对补丁做深度合并 (`PATCH /config`): 只提交改了的条目与子字段. 别的接口整字段替换, 不给.
    */
-  savedAt?: number;
+  deepPatch?: boolean;
   /**
    * (fork) 放进底部「高级」折叠区 (默认收起) 的字段名; 不给或为空时不显示折叠区.
    * 只影响显示位置, 表单值与提交不变.
@@ -195,6 +199,9 @@ function DirtyReporter({
 
 const NO_ERRORS: Record<string, string> = {};
 
+/** (fork) 一次提交: 交出去的内容与提交时的服务端值. */
+type Submission = { submitted: Record<string, unknown>; baseline: Record<string, unknown> };
+
 export function SchemaForm({
   schema,
   prefix,
@@ -206,9 +213,10 @@ export function SchemaForm({
   mode = "patch",
   submitLabel,
   submitDisabled = false,
+  requireOneOf,
   fieldLayout = "stack",
   serverErrors,
-  savedAt,
+  deepPatch = false,
   advancedKeys,
   formId: formIdProp,
   hideCreateActions = false,
@@ -267,6 +275,11 @@ export function SchemaForm({
     return { [prefix]: fields };
   }, [prefix, properties, values]);
 
+  const defaultsRef = useRef(defaultValues);
+  useLayoutEffect(() => {
+    defaultsRef.current = defaultValues;
+  }, [defaultValues]);
+
   // patch 模式的 diff 基准必须与表单初值同源: 缺失字段在表单里按 schema 默认值展开,
   // 若基准取原始 `values`, 空值字段会被判成改动, 未编辑也弹出保存条.
   const baseline = useMemo(
@@ -279,20 +292,30 @@ export function SchemaForm({
   // (与 use-schema-i18n.ts 的既有约定一致).
   const validate = useMemo(
     () =>
-      createSchemaValidator(prefix, properties, (key, opts) =>
-        String(t(key as never, opts as never)),
+      createSchemaValidator(
+        prefix,
+        properties,
+        (key, opts) => String(t(key as never, opts as never)),
+        isCreate ? { required: schema.required, oneOf: requireOneOf } : undefined,
       ),
-    [prefix, properties, t],
+    [prefix, properties, t, isCreate, schema.required, requireOneOf],
   );
 
-  // (fork) 最近一次提交时的表单内容与当前的比较基准, 见下方「保存成功后的基准」.
-  const submittedRef = useRef<Record<string, unknown> | null>(null);
-
-  const [savedBaseline, setSavedBaseline] = useState<Record<string, unknown> | null>(null);
-  const effectiveBaseline = savedBaseline ?? baseline;
-  // (fork) 表单现在的内容取自哪一份服务端值. 改过没保存时, 之后到达的服务端值不进表单; 判断「哪些条目是用户删的」只能对照这一份,
-  // 否则别处刚加的条目会被当成删掉的.
+  // (fork) 表单现在的内容取自哪一份服务端值 (`adopted`). 提交与「有没有改动」都对照它, 不对照最新的服务端值:
+  // 之后到达的服务端值经三方合并进表单 (见下方), 判断「哪些条目是用户删的」同样只能对照这一份.
+  const [adopted, setAdoptedState] = useState(baseline);
   const adoptedRef = useRef(baseline);
+  const setAdopted = useCallback((next: Record<string, unknown>) => {
+    adoptedRef.current = next;
+    setAdoptedState(next);
+  }, []);
+  // (fork) 提交了、还没确认成功的内容, 以及提交时的服务端值.
+  const pendingRef = useRef<Submission | null>(null);
+  // (fork) 保存成功的那一次提交. 只认自己交的: 同一 section 别的块存成功、本次被拒或取消, 都不算.
+  const [confirmed, setConfirmed] = useState<Submission | null>(null);
+  const seenBaselineRef = useRef(baseline);
+  // (fork) 两边都改了的项: 按页面上的值提交, 但要告诉用户别处刚改过.
+  const [conflicts, setConflicts] = useState<string[][]>([]);
 
   const form = useForm({
     defaultValues,
@@ -307,49 +330,71 @@ export function SchemaForm({
       const encoded = encodeFormBody(schema, { ...sectionVal });
       const patch: Record<string, unknown> = {};
       for (const [field, val] of Object.entries(encoded)) {
-        if (!deepEqual(val, effectiveBaseline[field])) {
-          patch[field] = markRemovedEntries(properties[field], adoptedRef.current[field], val); // (fork)
-        }
+        const before = adoptedRef.current[field];
+        if (deepEqual(val, before)) continue;
+        patch[field] = deepPatch
+          ? minimalPatch(properties[field], before, val)
+          : markRemovedEntries(properties[field], before, val); // (fork)
       }
       if (Object.keys(patch).length > 0) {
-        submittedRef.current = encoded;
-        onSave(patch);
+        const submission = { submitted: encoded, baseline: seenBaselineRef.current };
+        pendingRef.current = submission;
+        onSave(patch, () => {
+          setConfirmed(submission);
+          // (fork) 藏起来的分段里副作用停着, 「未保存」的标记要在这里直接撤; 提交后又改过的不撤.
+          const latest: unknown = form.state.values;
+          const now = isRecord(latest) && isRecord(latest[prefix]) ? latest[prefix] : {};
+          if (deepEqual(encodeFormBody(schema, { ...now }), encoded)) onDirtyChange?.(false);
+        });
       }
     },
   });
 
-  // (fork) 保存成功后, 服务端重新给的值可能和提交的不同 (凭据回来是遮蔽占位、服务端规范化写法), 也可能和保存前
-  // 完全一样 (凭据保存前后都是占位, 查询结果被结构共享, 表单初值根本不变). 两种情况下表单都还是提交时的内容,
-  // 对服务端基准就一直显示「有未保存的更改」. 所以保存成功时, 若表单自提交后没再改过, 就把提交的内容当作基准;
-  // 之后服务端新值到达 (初值变了) 再以新值重置表单. 只在保存成功 (savedAt 变了) 后这样做, 保存失败不受影响.
-  const savedBaselineRef = useRef<Record<string, unknown> | null>(null);
-  const applySavedBaseline = useCallback((next: Record<string, unknown> | null) => {
-    savedBaselineRef.current = next;
-    setSavedBaseline(next);
-  }, []);
-  const currentEncoded = useCallback(() => {
+  const currentValues = useCallback((): Record<string, unknown> => {
     const current =
       isRecord(form.state.values) && isRecord(form.state.values[prefix])
         ? form.state.values[prefix]
         : {};
-    return encodeFormBody(schema, { ...current });
-  }, [form, prefix, schema]);
+    return { ...current };
+  }, [form, prefix]);
+  // (fork) 把服务端新值合进表单: 没动过的项跟新值走, 改过的保留页面上的值.
+  const adopt = useCallback(
+    (from: Record<string, unknown>) => {
+      const incoming = defaultsRef.current[prefix] as Record<string, unknown>;
+      const current = currentValues();
+      const merged = rebase(schema, from, incoming, current);
+      const next = merged.value as Record<string, unknown>;
+      if (!deepEqual(next, current)) form.setFieldValue(prefix as never, next as never);
+      setAdopted(seenBaselineRef.current);
+      const pending = pendingRef.current;
+      // 正在保存的项回来的是服务端写法 (如密钥占位), 不算别处改的.
+      const fresh = merged.conflicts.filter(
+        (path) =>
+          pending === null || !deepEqual(valueAt(current, path), valueAt(pending.submitted, path)),
+      );
+      setConflicts((old) =>
+        [...new Map([...old, ...fresh].map((path) => [path.join("\n"), path])).values()].filter(
+          (path) => !deepEqual(valueAt(current, path), valueAt(incoming, path)),
+        ),
+      );
+    },
+    [schema, prefix, form, currentValues, setAdopted],
+  );
+  // (fork) 保存成功: 提交的内容就是服务端现在的内容. 服务端给回的写法可能不同 (凭据回来是遮蔽占位、规范化),
+  // 新值到达时按「没动过」跟上; 和保存前完全一样时表单初值根本不变, 也不能一直显示「有未保存的更改」.
   useEffect(() => {
-    const submitted = submittedRef.current;
-    if (savedAt == null || submitted == null) return;
-    submittedRef.current = null;
-    adoptedRef.current = submitted;
-    if (deepEqual(currentEncoded(), submitted)) applySavedBaseline(submitted);
-  }, [savedAt, currentEncoded, applySavedBaseline]);
+    const pending = pendingRef.current;
+    if (pending === null || pending !== confirmed) return;
+    pendingRef.current = null;
+    setConflicts([]);
+    if (deepEqual(seenBaselineRef.current, pending.baseline)) setAdopted(pending.submitted);
+    else adopt(pending.submitted); // 新值先到了
+  }, [confirmed, adopt, setAdopted]);
   useEffect(() => {
-    const prev = savedBaselineRef.current;
-    if (prev == null) return;
-    if (deepEqual(currentEncoded(), prev)) form.reset(defaultValues);
-    applySavedBaseline(null);
-  }, [defaultValues, currentEncoded, form, applySavedBaseline]);
-  useEffect(() => {
-    if (deepEqual(currentEncoded(), baseline)) adoptedRef.current = baseline;
-  }, [baseline, currentEncoded]);
+    if (deepEqual(baseline, seenBaselineRef.current)) return;
+    seenBaselineRef.current = baseline;
+    adopt(adoptedRef.current);
+  }, [baseline, adopt]);
 
   // 服务端逐字段错误: 只用来显示 (经 context 交给字段), 不写进表单校验, 不会锁住保存按钮;
   // 表单里任何一个值变了就整体清掉 (错误是针对上一次提交的内容).
@@ -365,10 +410,15 @@ export function SchemaForm({
   }, [form, serverErrors]);
 
   const handleReset = useCallback(() => {
-    applySavedBaseline(null); // (fork) 放弃更改回到服务端的值, 不再用保存时的基准
     form.reset(defaultValues);
-    adoptedRef.current = baseline;
-  }, [form, defaultValues, baseline, applySavedBaseline]);
+    seenBaselineRef.current = baseline;
+    setAdopted(baseline); // (fork)
+    pendingRef.current = null; // (fork)
+    setConflicts([]);
+  }, [form, defaultValues, baseline, setAdopted]);
+
+  // (fork) 提示里的项名: 各级用字段的显示名, 字典的键原样.
+  const pathLabel = useFieldPathLabel(schema, prefix, i18nPrefix);
 
   const primaryLabel =
     submitLabel ??
@@ -379,7 +429,7 @@ export function SchemaForm({
       selector={(s) => {
         const current = isRecord(s.values) && isRecord(s.values[prefix]) ? s.values[prefix] : {};
         return {
-          dirty: !deepEqual(encodeFormBody(schema, { ...current }), effectiveBaseline),
+          dirty: !deepEqual(encodeFormBody(schema, { ...current }), adopted),
           isValid: s.isValid,
         };
       }}
@@ -496,6 +546,13 @@ export function SchemaForm({
           </Box>
         )}
       </ServerErrorsContext.Provider>
+      {!isCreate && conflicts.length > 0 && (
+        <Alert color="yellow" role="status">
+          {t("settingsForm.changedElsewhere", {
+            names: conflicts.map((path) => pathLabel(path)).join(t("settingsForm.nameSeparator")),
+          })}
+        </Alert>
+      )}
       {actions}
     </Stack>
   );

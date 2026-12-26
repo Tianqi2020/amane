@@ -18,6 +18,8 @@ Windows observer 依赖 watchdog 私有字段与 `stop()` 时序, 因此 `watchd
 
 native 通道只在**库内**路径上认定索引失效: 监控根自身被删不触发清理 (watchdog 在读取目录失败时合成这类事件), 整库记录失效由 REFRESH 的 `remove` 模式处理.
 
+(fork) 监控新登记了带番号的文件后, 过 5 秒重算一次只扫描库的同番号提醒 (期间到达的合并成一次, `handlers/scan_duplicates.py::request_scan_alert_rebuild_soon`), 不必等下次扫描或重启.
+
 ## 网络盘断开 (fork)
 
 「看不到」不等于「已删除」. 两层各自独立, 改动其中一层时不得依赖另一层:

@@ -666,7 +666,13 @@ function ActorHero({
         )}
         {(actor.tagline || lockedFields.has("tagline")) && (
           <FieldBlock label={t("browse.person.tagline")} lock={lockProps("tagline")}>
-            {actor.tagline ? <Text size="sm">{actor.tagline}</Text> : <EmptyValue />}
+            {actor.tagline ? (
+              <Text size="sm" title={actor.tagline_original ?? undefined}>
+                {actor.tagline}
+              </Text>
+            ) : (
+              <EmptyValue />
+            )}
           </FieldBlock>
         )}
         {sourceUrls.length > 0 && (

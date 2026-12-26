@@ -1,0 +1,198 @@
+"""(fork) 出演名单收尾裁定用到的仓库查询与结案行的保留. 名字、番号全是编的."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+import pytest
+from sqlmodel import select
+
+from amane.aggregate.cast_ruling import PagePerson
+from amane.crawlers.parsing import fold_number
+from amane.db.models import Actor, ActorIdentityRecord, ActorSiteId, CostarStatus
+from amane.handlers.conflict_rules import load_actor_identity
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+
+
+def _record(actor_id: int, site: str, evidence: str, matched: tuple[str, ...] = ()) -> ActorIdentityRecord:
+    detail = {"matched_numbers": [fold_number(n) for n in matched]}
+    return ActorIdentityRecord(
+        actor_id=actor_id, site=site, evidence=evidence, status="accepted", common_films=len(matched), detail=detail
+    )
+
+
+async def _actor(repo: Repository, name: str, films: dict[str, list[str]], **snap: object) -> int:
+    async with repo._write_session() as session:
+        raw = {site: {"name": name, "film_numbers": numbers, **snap} for site, numbers in films.items()}
+        actor = Actor(name=name, raw=raw)
+        session.add(actor)
+        await session.flush()
+        assert actor.id is not None
+        session.add_all(
+            ActorIdentityRecord(actor_id=actor.id, site=site, evidence="confirmed", status="accepted") for site in films
+        )
+        await session.commit()
+        return actor.id
+
+
+@pytest.mark.asyncio
+async def test_film_page_people_need_the_exact_number(repo: Repository) -> None:
+    """``XQ-061`` 不能对上 ``24XQ-061``: 页面没给发行日和片名."""
+    await _actor(repo, "山川三奈", {"javdb": ["XQ-061"]})
+    await _actor(repo, "海野二葉", {"javdb": ["24XQ-061"]})
+    assert [n for n, *_ in await repo.get_film_page_people("24XQ-061")] == ["海野二葉"]
+    # 索引建好之后新增的演员也查得到
+    await _actor(repo, "青空一花", {"javdb": ["24XQ-061"]})
+    assert len(await repo.get_film_page_people("24XQ-061")) == 2
+
+
+@pytest.mark.asyncio
+async def test_dropped_digits_count_with_same_day_and_title_and_early_films_are_flagged(repo: Repository) -> None:
+    await repo.upsert_metadata(number="24XQ-019", release="2016-11-25", title="青い空の下で二人きり")
+    await _actor(repo, "山川三奈", {"javdb": ["XQ-019"]}, film_dates={"青い空の下で二人きり": "2016-11-25"})
+    await _actor(repo, "海野二葉", {"javdb": ["24XQ-019"]}, films_oldest="2025-05-22")
+    found = {row[0]: row[3] for row in await repo.get_film_page_people("24XQ-019")}
+    assert found == {"山川三奈": False, "海野二葉": True}
+
+
+@pytest.mark.asyncio
+async def test_official_person_id_picks_one_of_the_namesakes(repo: Repository) -> None:
+    first = await _actor(repo, "青空一花", {})
+    await _actor(repo, "海野二葉", {})
+    async with repo._write_session() as session:
+        session.add(ActorSiteId(actor_id=first, site="dmm", site_person_id="900001", name="はな"))
+        await session.commit()
+    await repo.upsert_metadata(
+        number="XQ-200", raw={"r18dev:jp": {"actors": [{"name": "はな", "source_person_id": "900001"}]}}
+    )
+    assert await repo.get_film_official_actor_ids("XQ-200", ["はな", "そら"]) == {"はな": first}
+
+
+@pytest.mark.asyncio
+async def test_closed_row_stays_closed_until_its_sources_change(repo: Repository) -> None:
+    meta = await repo.upsert_metadata(number="XQ-300")
+    assert meta.id is not None
+    entry = {"name": "山川三奈", "reason": "single_source", "sources": ["javdb"], "groups": ["javdb"], "written": {}}
+    await repo.replace_costar_records(meta.id, [{**entry, "status": "withdrawn"}])
+    await repo.replace_costar_records(meta.id, [{**entry, "status": "pending"}])
+    assert [r.status for r in await repo.list_costar_records(meta.id)] == [CostarStatus.WITHDRAWN]
+    await repo.replace_costar_records(meta.id, [{**entry, "status": "pending", "sources": ["javdb", "avbase"]}])
+    assert [r.status for r in await repo.list_costar_records(meta.id)] == [CostarStatus.PENDING]
+
+
+@pytest.mark.asyncio
+async def test_films_waiting_for_a_cast_list(repo: Repository) -> None:
+    """只挑因为没拿到名单而定不下、快照里也没有该站名单的片."""
+    cases: list[tuple[str, str, dict[str, dict[str, object]]]] = [
+        ("XQ-101", "mirror_unchecked", {}),
+        ("XQ-102", "identity_ambiguous", {"sougouwiki_film": {"actors": [{"name": "山川三奈"}]}}),
+        ("XQ-103", "identity_ambiguous", {"sougouwiki_film": {"actors": []}}),
+        ("XQ-104", "single_source", {}),
+    ]
+    for number, reason, raw in cases:
+        meta = await repo.upsert_metadata(number=number, raw=raw)
+        assert meta.id is not None
+        entry = {"name": "海野二葉", "status": "pending", "reason": reason, "sources": [], "groups": [], "written": {}}
+        await repo.replace_costar_records(meta.id, [entry])
+    found = await repo.films_waiting_for_cast_list("sougouwiki_film")
+    assert [number for number, *_ in found] == ["XQ-101", "XQ-103"]
+
+
+@pytest.mark.asyncio
+async def test_costar_mentions_on_a_page_that_lists_the_film(repo: Repository) -> None:
+    await _actor(repo, "青空一花", {"sougouwiki": ["XQ-201"]}, film_costars={"XQ-201": ["山川三奈"]})
+    found = await repo.get_film_page_people("XQ-201")
+    assert [row[0] for row in found] == ["青空一花", "山川三奈"]
+    mention = found[1]
+    assert mention[1] == () and mention[4] == "青空一花"
+
+
+async def _page_added(repo: Repository, number: str, name: str, **film: Any) -> None:
+    meta = await repo.upsert_metadata(number=number, actors=[name], **film)
+    assert meta.id is not None
+    entry = {
+        "name": name,
+        "status": "adopted",
+        "reason": "actor_pages",
+        "sources": ["javdb"],
+        "groups": [],
+        "written": {},
+    }
+    await repo.replace_costar_records(meta.id, [entry])
+
+
+@pytest.mark.asyncio
+async def test_page_confirmation_does_not_count_films_she_got_through_pages(repo: Repository) -> None:
+    """只凭资料页补进来的片不能反过来证实那一页: 本片与另一部都是这样补的就不算核过; 有别的作品佐证才算."""
+    actor_id = await _actor(repo, "山川三奈", {})
+    numbers = ["XQ-401", "XQ-402"]
+    async with repo._write_session() as session:
+        actor = await session.get(Actor, actor_id)
+        assert actor is not None
+        sites = ("javdb", "avbase", "avwiki", "sougouwiki")
+        actor.raw = {site: {"name": "山川三奈", "film_numbers": numbers} for site in sites}
+        session.add(actor)
+        session.add_all(
+            [
+                _record(actor_id, "javdb", "confirmed", ("XQ-401", "XQ-402")),
+                _record(actor_id, "avbase", "confirmed", ("XQ-401", "XQ-900")),
+                _record(actor_id, "avwiki", "confirmed"),
+                _record(actor_id, "sougouwiki", "none"),
+            ]
+        )
+        await session.commit()
+    for number in numbers:
+        await _page_added(repo, number, "山川三奈")
+    [row] = await repo.get_film_page_people("XQ-401")
+    assert row[1] == ("avbase", "avwiki", "javdb", "sougouwiki")
+    assert row[5] == ("avbase", "avwiki")
+    # 身份判定的作品重合也不数这些片
+    await repo.upsert_metadata(number="XQ-900", actors=["山川三奈"])
+    refs = await repo.get_actor_film_refs(actor_id)
+    assert refs.numbers == {fold_number("XQ-900")}
+
+
+@pytest.mark.asyncio
+async def test_actor_known_only_through_pages_has_no_films_but_is_not_a_stranger(repo: Repository) -> None:
+    actor_id = await _actor(repo, "海野二葉", {})
+    await _page_added(repo, "XQ-500", "海野二葉")
+    refs = await repo.get_actor_film_refs(actor_id)
+    assert not refs.numbers and not refs.shared_only
+
+
+@pytest.mark.asyncio
+async def test_page_entry_costars_and_era_gap(repo: Repository) -> None:
+    await repo.upsert_metadata(number="XQ-600", release="2024-04-25")
+    actor_id = await _actor(repo, "青空一花", {"sougouwiki": ["XQ-600"]}, film_costars={"XQ-600": ["山川三奈"]})
+    await repo.upsert_metadata(number="XQ-601", release="2008-01-07", actors=["青空一花"])
+    row = (await repo.get_film_page_people("XQ-600"))[0]
+    assert row[6] == ("山川三奈",) and row[7] == 16
+    await repo.upsert_metadata(number="XQ-602", release="2020-05-01", actors=["青空一花"])
+    assert (await repo.get_film_page_people("XQ-600"))[0][7] == 0
+    assert actor_id
+
+
+@pytest.mark.asyncio
+async def test_birthdays_reach_the_ruling(repo: Repository) -> None:
+    await repo.upsert_metadata(number="XQ-700", release="2024-04-25", actors=["水谷あおい"])
+    await _actor(repo, "枢木あおい", {"sougouwiki": ["XQ-700"]})
+    async with repo._write_session() as session:
+        for actor in (await session.exec(select(Actor))).all():
+            actor.birthday = "1995-01-02" if actor.name == "枢木あおい" else "1998-03-04"
+            session.add(actor)
+        await session.commit()
+    [row] = await repo.get_film_page_people("XQ-700")
+    assert PagePerson(*row).birthday == "1995-01-02"
+    identity = await load_actor_identity(repo, ["水谷あおい"], number="XQ-700")
+    assert identity["水谷あおい"].birthday == "1998-03-04"
+
+
+@pytest.mark.asyncio
+async def test_page_entry_with_the_same_day_and_title_is_this_work(repo: Repository) -> None:
+    await repo.upsert_metadata(number="XQ-800", title="架空の物語 その一", release="2024-04-25")
+    await _actor(repo, "山川三奈", {"javdb": ["XQ-800"]}, film_dates={"架空の物語 その一": "2024-04-25"})
+    await _actor(repo, "森野四葉", {"javdb": ["XQ-800"]}, film_dates={"架空の物語 その一": "2019-01-01"})
+    rows = {row[0]: PagePerson(*row).same_work for row in await repo.get_film_page_people("XQ-800")}
+    assert rows == {"山川三奈": True, "森野四葉": False}

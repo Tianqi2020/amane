@@ -26,7 +26,7 @@ class Pause(StrEnum):
     """服务在跑, 但配置的模型不在它的模型列表 (``/api/tags``) 里."""
 
 
-HELD_TASK_TYPES = frozenset({TaskType.ACTOR_OVERVIEW_TRANSLATE})
+HELD_TASK_TYPES = frozenset({TaskType.ACTOR_OVERVIEW_TRANSLATE, TaskType.TAG_TRANSLATE_LEFTOVER})
 """闸合着时不认领的任务类型: 只做翻译的任务, 留在队列里等条件满足 (别的任务里的翻译失败照旧保留原文、由自动重译补)."""
 
 

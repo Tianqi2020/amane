@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 import pytest_asyncio
+import structlog
 from httpx2 import ASGITransport, AsyncClient
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -20,9 +21,10 @@ from amane.config import HotSettings
 from amane.config.manager import DEFAULT_MAX_PARKED, WorkerConfig
 from amane.db.models import Task, TaskStatus, TaskType
 from amane.db.repository import Repository
+from amane.db.task_group_context import as_user_request, is_user_request
 from amane.handlers.models import RefreshPayload, RefreshResult
 from amane.handlers.protocol import TaskHandler, TaskResult
-from amane.scheduler.worker import CANCEL_ERROR
+from amane.scheduler.worker import CANCEL_ERROR, AsyncWorker
 from tests.api.conftest import make_app
 from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
@@ -526,3 +528,26 @@ async def test_token_saved_at_runtime_starts_the_actor_backfill(
     assert resp.status_code == 200, resp.text
     await runtime.actor_retry.tick()
     assert "tmdb" in await runtime.repo.site_backfill_origins()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rebuild_during_a_request_starts_clean(
+    swap_client: tuple[AsyncClient, BlockingRefresh, AppRuntime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """改设置时换上的执行器不带那次请求的任何上下文 (用户发起标记、请求号)."""
+    _, _, runtime = swap_client
+    seen: list[tuple[bool, dict[str, Any]]] = []
+    ran = asyncio.Event()
+    original = AsyncWorker._run_loop
+
+    async def run_loop(worker: AsyncWorker) -> None:
+        seen.append((is_user_request(), structlog.contextvars.get_contextvars()))
+        ran.set()
+        await original(worker)
+
+    monkeypatch.setattr(AsyncWorker, "_run_loop", run_loop)
+    with as_user_request(), structlog.contextvars.bound_contextvars(request_id="abc"):
+        await runtime.reload_plugins()
+        await asyncio.wait_for(ran.wait(), LOAD_TOLERANT_TIMEOUT)
+        assert is_user_request() is True
+    assert seen == [(False, {})]

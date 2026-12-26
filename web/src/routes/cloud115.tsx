@@ -1,4 +1,4 @@
-// (fork) 「115 网盘」: 概况 (登录、盘点、报告) / 整理 (来源、整理清单、操作记录) / 传输与打包 (传输、原版核实) / 文件.
+// (fork) 「115 网盘」: 概况 (登录状态、盘点、报告) / 整理 (来源、整理清单、操作记录) / 传输与打包 (传输、原版核实) / 文件.
 // 地址里的 `tab` 是最里面那一层, 顶上的分页由它推出来; 筛选也进地址.
 import { Box, Stack, Tabs } from "@mantine/core";
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";

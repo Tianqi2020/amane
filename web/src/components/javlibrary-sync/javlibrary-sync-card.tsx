@@ -16,6 +16,7 @@ import { extractErrorMessage } from "@/lib/api-error";
 
 /** 最近一次运行的停止原因里要醒目显示的几种 (告警态). */
 const ALERT_STOPS = new Set([
+  "unreachable",
   "site_blocked",
   "too_many_failures",
   "write_unverified",
@@ -59,7 +60,8 @@ export function JavlibrarySyncCard() {
     },
     onError,
   });
-  const undecided = data !== undefined && data.include_deleted === null;
+  // (fork) 一部都没删时没有要决定的事
+  const undecided = data !== undefined && data.include_deleted === null && data.deleted_pending > 0;
   const last = data?.last_run;
   const stopped = last?.result?.stopped ?? undefined;
   return (

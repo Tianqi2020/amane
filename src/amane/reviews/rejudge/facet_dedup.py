@@ -42,6 +42,7 @@ from ...db.actor_person import locked_fields_of
 from ...db.models import Actor, FacetDedupReview, FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
 from ...db.repo_types import _utcnow
 from ...db.repos.facet_dedup_reviews import pending_evidence
+from ...enum_text import enum_text  # (fork)
 from ...enums import ActorField, SiteName
 from ...handlers.actor_dup_refine import RefinedAction, conflicting_merges, demote, refine_group
 from ...handlers.actor_official_name import official_name_of  # (fork)
@@ -53,7 +54,9 @@ from ...handlers.facet_dedup import (
     mask_auto_verdict,
     mask_candidates,
 )
+from ...handlers.facet_official_ids import OFFICIAL_ID_KINDS, judge_official  # (fork)
 from ...handlers.nfo_field_sync import nfo_sync_payload
+from ...handlers.nfo_follow import follow_nfo
 from ...utils.jp_variants import to_standard
 from ...utils.name_key import match_key
 from .base import RowRejudger
@@ -129,10 +132,12 @@ class FacetDedupRejudger(RowRejudger):
                 if series_ctx is None:
                     series_ctx = await self._series_context()
                 outcome, reason, detail = await self._judge_unmask_group(row, series_ctx)
+            elif row.kind in OFFICIAL_ID_KINDS:  # (fork)
+                outcome, reason, detail = await judge_official(row, self._hot)
             else:
                 outcome, reason, detail = (
                     RejudgeOutcome.KEEP,
-                    f"来源 {row.source.value} 的待审由分类查重任务整体重算, 重审不处理",
+                    f"来源为「{enum_text(row.source)}」的待审由分类查重任务整体重算, 重审不处理",
                     {},
                 )
             if detail.pop("link_lost", False) and len(sources := [s.value for s, _ in pending_evidence(row)]) > 1:
@@ -534,4 +539,6 @@ class FacetDedupRejudger(RowRejudger):
             if payload is not None:
                 task = await ctx.repo.create_task(TaskType.NFO_FIELD_SYNC, payload, priority=-1)
                 follow_ups.append({"nfo_sync_task": task.id})
+        else:
+            await follow_nfo(ctx.repo, merged.change, sync_nfo=False, enabled=False)
         return ApplyResult(applied=True, follow_ups=follow_ups)

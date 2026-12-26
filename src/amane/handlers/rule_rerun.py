@@ -20,11 +20,13 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from ..crawlers.cast_names import clean_cast_names
 from ..db.models import TaskGroupKind, TaskType
 from ..lineage import append_only as ao
 from ..lineage import recompute as store_api
 from ..lineage.rule_changes import RULE_CHANGES, RuleChange
 from ..lineage.rule_reruns import mark_rerun, rerun_rule_ids, resumable_run_id
+from ..utils.name_key import match_key
 from .models import RecomputePayload, ScrapePayload
 from .protocol import FollowupTask
 
@@ -58,6 +60,26 @@ FILM_FIELDS = frozenset({"title", "studio", "release", "runtime"})
 """(fork) 认「是哪一部片」的字段: 它们会改时, 别的字段变空可能是换成了另一部片的后果, 不能只凭闸门的理由放行."""
 
 
+def lost_refs(detail: Mapping[str, Any], changed: Collection[str], sites: Mapping[str, Any]) -> list[str]:
+    """(fork) 链接 / 站内编号少了键、而那个站没有被身份排除或降级的字段: 同样不自动采用.
+
+    被排除的旧快照这次没重取也没重判时, 只记在 ``not_aggregated`` (``identity:excluded``) 里, 一样认."""
+    gone = {
+        key.split(":", 1)[0]
+        for key, info in sites.items()
+        if info.get("identity") or info.get("demoted") or info.get("not_aggregated") == "identity:excluded"
+    }
+    out = []
+    for name in ("external_ids", "source_urls"):
+        diff = detail.get(name)
+        if name not in changed or not isinstance(diff, Mapping):
+            continue
+        missing = set(diff.get("stored") or {}) - set(diff.get("candidate") or {})
+        if any(key.split(":", 1)[0] not in gone for key in missing):
+            out.append(name)
+    return out
+
+
 def lost_fields(detail: Mapping[str, Any], changed: Collection[str]) -> list[str]:
     """会改的字段 (``changed``) 里库里有值、算出来是空的; 差异明细 (``{字段: {stored, candidate}}``) 还含锁定字段, 采用不改, 不算.
 
@@ -84,6 +106,11 @@ def pending_movie_rules(done: set[str], changes: Sequence[RuleChange] = RULE_CHA
     ]
 
 
+def reparse_sites(pending: Collection[str], changes: Sequence[RuleChange] = RULE_CHANGES) -> list[str]:
+    """这批登记里解析代码改过的来源, 合并去重."""
+    return list(dict.fromkeys(site for c in changes if c.id in pending for site in c.reparse))
+
+
 async def queue_rule_rerun(
     repo: Repository, store: LineageStore | None, changes: Sequence[RuleChange] = RULE_CHANGES
 ) -> int | None:
@@ -107,6 +134,7 @@ async def queue_rule_rerun(
             scope="all",
             adopt_differs=True,
             rule_change_ids=pending,
+            reparse_sites=reparse_sites(pending, changes),
             run_id=await resumable_run_id(store, pending),
         ),
         group_id=group.id,
@@ -120,7 +148,24 @@ async def queue_rule_rerun(
     return task.id
 
 
-async def adopt_followups(repo: Repository, store: LineageStore, run_id: str) -> tuple[list[FollowupTask], list[int]]:
+def fewer_actors(detail: Mapping[str, Any], changed: Collection[str], expected: Collection[str] = ()) -> bool:
+    """(fork) 演员会变少 (同一名字的不同写法合并、占位值去掉不算). ``expected`` 是撤下属于预期的人 (只凭演员资料页补进来的): 不算变少."""
+    diff = detail.get("actors")
+    if "actors" not in changed or not isinstance(diff, Mapping):
+        return False
+
+    def people(value: object) -> set[str]:
+        items = value if isinstance(value, list) else []
+        names = (str(item.get("name", "")) if isinstance(item, Mapping) else str(item) for item in items)
+        return {match_key(cleaned) for name in names for cleaned in clean_cast_names(name)}
+
+    ignored = people(list(expected))
+    return len(people(diff.get("candidate")) - ignored) < len(people(diff.get("stored")) - ignored)
+
+
+async def adopt_followups(
+    repo: Repository, store: LineageStore, run_id: str, *, hold_fewer_actors: bool = False
+) -> tuple[list[FollowupTask], list[int]]:
     """这次运行里当前结果为「有差异」的片: 可自动采用的排离线采用, 有字段变空的不采用. 返回 (后继任务, 不采用的影片 id)."""
     conn = await store.connection()
     rows = await ao.current_rows(conn, store_api.RESULTS, {"run_id": run_id, "status": "differs"})
@@ -131,8 +176,14 @@ async def adopt_followups(repo: Repository, store: LineageStore, run_id: str) ->
         metadata_id = int(row["metadata_id"])
         if metadata_id in on_hold:
             continue
-        detail = store_api.unpack_detail(row.get("detail")).get("fields", {})
-        if lost_fields(detail, json.loads(row.get("changed_fields") or "[]")):
+        unpacked = store_api.unpack_detail(row.get("detail"))
+        detail = unpacked.get("fields", {})
+        changed = json.loads(row.get("changed_fields") or "[]")
+        if (
+            lost_refs(detail, changed, unpacked.get("sites") or {})
+            or lost_fields(detail, changed)
+            or (hold_fewer_actors and fewer_actors(detail, changed, await repo.page_added_costar_names(metadata_id)))
+        ):
             held.append(metadata_id)
             continue
         meta = await repo.get_metadata(metadata_id)

@@ -18,10 +18,12 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ... import failures  # (fork)
 from ...config.manager import DiscardPackKind
 from ...db.cloud115_models import Cloud115OriginalStatus
 from ...net.mihomo_line import LineError
 from ..api import Cloud115Error, StopReason, stop_reason
+from ..backoff import Backoff, pause
 from ..classify import Classifier
 from ..connection import ConnectionHub, NotLoggedIn, connection_settings, open_clients
 from ..holds import HoldsUnavailable, film_holds
@@ -185,6 +187,7 @@ class RepackService:
         self._loop_task: asyncio.Task[None] | None = None
         self._run: asyncio.Task[RepackReport] | None = None
         self._wake = asyncio.Event()
+        self._backoff = Backoff()  # (fork)
         self._refresh_at = 0.0
         """什么时候重新挑一遍 (``time.monotonic``)."""
         self._chosen_by: tuple[object, ...] = ()
@@ -214,9 +217,10 @@ class RepackService:
         """每次启动补核一遍片长: 片库在这期间可能收录了这些片."""
         hot = self._hot()
         try:
-            done = await recheck_durations(
-                self._repo, FilmRuntimes(self._repo, self.mirror), _duration_rule(hot), _video_extensions(hot)
-            )
+            with failures.startup("repack_recheck", "启动时打包前的片长补核没做成"):
+                done = await recheck_durations(
+                    self._repo, FilmRuntimes(self._repo, self.mirror), _duration_rule(hot), _video_extensions(hot)
+                )
         except Exception:
             logger.exception("cloud115 duration recheck failed")
         else:
@@ -229,9 +233,15 @@ class RepackService:
         while True:
             try:
                 await self._step()
+                self._backoff.reset()  # (fork)
             except NotReady as exc:
                 await self._stop(exc.reason, str(exc))
             except Exception as exc:
+                if (wait := self._backoff.next_wait(exc)) is not None:  # (fork) 暂时错误先退避几次再停
+                    logger.warning("cloud115 repack failed, retrying", wait_s=wait, error=str(exc))
+                    await pause(self._wake, wait)
+                    continue
+                self._backoff.reset()
                 logger.exception("cloud115 repack failed")
                 full = isinstance(exc, OSError) and exc.errno == errno.ENOSPC
                 await self._stop(

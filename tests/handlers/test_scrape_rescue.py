@@ -519,7 +519,8 @@ async def test_locked_actors_field_is_neither_supplemented_nor_recorded(
     result = await handler.handle(_payload())
 
     assert result.result is not None and result.result.costars == []
-    assert await repo.list_costar_records(meta.id) == []
+    # 上一次记下的行留作历史 (撤下), 不再有待审或已补入的.
+    assert {r.status for r in await repo.list_costar_records(meta.id)} <= {CostarStatus.WITHDRAWN}
 
 
 class _FailingCrawler(_Crawler):

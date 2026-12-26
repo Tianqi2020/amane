@@ -12,6 +12,7 @@ from amane.db.models import Task, TaskStatus, TaskType
 from amane.enums import ActorGender, SiteName
 from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.handlers.models import ActorScrapePayload
+from amane.handlers.protocol import FollowupTask, TaskResult
 from tests.handlers.test_actor_identity_recheck import _actor, _Crawler, _Factory, _hot, _run
 
 if TYPE_CHECKING:
@@ -266,8 +267,6 @@ async def test_merge_during_a_recheck_is_rechecked_again(repo: Repository) -> No
     """改名后的当场重核里又并入了另一位: 按合并后的影片再核一次, 不留到下一遍."""
     from unittest.mock import AsyncMock
 
-    from amane.handlers.protocol import TaskResult
-
     me = await _actor(repo, "甲野花子", "PQ-1", gender=ActorGender.FEMALE)
     handler = ActorScrapeHandler(repo, _Factory({}), AsyncMock(), _hot(SiteName.MINNANO), web_client=None)
     films = {"PQ-1"}
@@ -309,8 +308,6 @@ async def test_generic_alias_is_compared_with_snapshot_birthdays(repo: Repositor
 async def test_recheck_keeps_the_nfo_sync_of_the_original_task(repo: Repository) -> None:
     """用户发起的刮削要同步 NFO: 当场重核时照样传下去."""
     from unittest.mock import AsyncMock
-
-    from amane.handlers.protocol import TaskResult
 
     me = await _actor(repo, "甲野花子", "PQ-1", gender=ActorGender.FEMALE)
     handler = ActorScrapeHandler(repo, _Factory({}), AsyncMock(), _hot(SiteName.MINNANO), web_client=None)
@@ -384,3 +381,51 @@ async def test_page_holding_two_people_is_not_used(
     for actor_id in (me, other):
         await _run(repo, _Factory({}), hot, ActorScrapePayload(actor_id=actor_id, offline=True))
     assert await _state(repo, [me, other]) == once
+
+
+def _follow(kind: TaskType, key: str) -> FollowupTask:
+    return FollowupTask(key=key, task_type=kind, payload={})
+
+
+async def test_followups_of_the_recheck_after_a_rename_are_returned(repo: Repository) -> None:
+    """改名后页面才被采信、当场重核排出翻译: 并进返回值, 同键只一条; 有翻译就不另排直接推送."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    me = await _actor(repo, "甲野花子", "PQ-1", gender=ActorGender.FEMALE)
+    handler = ActorScrapeHandler(repo, _Factory({}), AsyncMock(), _hot(SiteName.MINNANO), web_client=None)
+    push = _follow(TaskType.ACTOR_PUSH, f"actor-push:{me}")
+    translate = _follow(TaskType.ACTOR_OVERVIEW_TRANSLATE, f"actor-overview-translate:{me}")
+
+    async def scrape(payload: ActorScrapePayload) -> TaskResult:
+        if payload.offline:
+            return TaskResult(success=True, followups=[translate, push])
+        return TaskResult(success=True, followups=[push])
+
+    handler._scrape = scrape  # type: ignore[method-assign]
+    names = [SimpleNamespace(name="甲野花子"), SimpleNamespace(name="乙野花子")]  # 刮削前 / 后的展示名
+    repo.get_actor = AsyncMock(side_effect=[*names, names[1]])  # type: ignore[method-assign]
+    result = await handler._scrape_settled(ActorScrapePayload(actor_id=me))
+    assert [f.key for f in result.followups] == [translate.key]
+
+
+@pytest.mark.parametrize("success", [True, False])
+async def test_followups_of_the_split_off_actor_are_returned(repo: Repository, success: bool) -> None:
+    """拆出的新条目当场重核排出的后续任务一样带回; 本人这次刮削失败时也照建."""
+    from unittest.mock import AsyncMock
+
+    me = await _actor(repo, "甲野花子", "PQ-1", gender=ActorGender.FEMALE)
+    other = await _actor(repo, "丙野一子", "PQ-2", gender=ActorGender.FEMALE)
+    handler = ActorScrapeHandler(repo, _Factory({}), AsyncMock(), _hot(SiteName.MINNANO), web_client=None)
+    translate = _follow(TaskType.ACTOR_OVERVIEW_TRANSLATE, f"actor-overview-translate:{other}")
+
+    async def scrape(payload: ActorScrapePayload) -> TaskResult:
+        if payload.actor_id == other:
+            return TaskResult(success=True, followups=[translate])
+        return TaskResult(success=success)
+
+    handler._scrape = scrape  # type: ignore[method-assign]
+    handler._split_mixed = AsyncMock(return_value=(other, None))  # type: ignore[method-assign]
+    result = await handler._scrape_settled(ActorScrapePayload(actor_id=me))
+    assert [f.key for f in result.followups] == [translate.key]
+    assert result.keep_followups is not success

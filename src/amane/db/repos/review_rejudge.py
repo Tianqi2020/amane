@@ -65,6 +65,13 @@ class ReviewRejudgeRepoMixin(RepositoryMixinBase):
             return None
         return row
 
+    async def rejudge_done_rows(self, task_id: int) -> dict[tuple[str, int], tuple[int, str]]:
+        """(fork) 这个任务已经写过的行: ``(类别, 行 id) -> (日志 id, 判定结果)``. 被中断后续做时不当成「期间被改过」."""
+        async with self._session() as session:
+            stmt = select(ReviewRejudgeLog).where(col(ReviewRejudgeLog.task_id) == task_id)
+            logs = (await session.exec(stmt.order_by(col(ReviewRejudgeLog.id)))).all()
+        return {(log.kind, log.row_id): (log.id, log.outcome) for log in logs if log.id is not None}
+
     async def rejudge_rows(
         self,
         table: str,

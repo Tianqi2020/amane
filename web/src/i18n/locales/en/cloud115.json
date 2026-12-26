@@ -20,6 +20,8 @@
     "alipaymini": "Alipay mini program"
   },
   "login": {
+    "notLoggedIn": "Not logged in to 115",
+    "toSettings": "Log in in Settings",
     "title": "Sign-in",
     "hint": "Sign in with your 115 account and password. They are saved in the settings on this machine and used to sign in again when the session expires. The sign-in uses the \"{{app}}\" slot on 115, so 115 Browser and your phone stay signed in",
     "scanHint": "Scan with the 115 app on your phone. The sign-in uses the \"{{app}}\" slot on 115. It is stored on this machine only, and you sign in again when it expires",
@@ -380,6 +382,8 @@
     "time": "Time",
     "content": "Content (steps)",
     "state": "Status",
+    "pending_one": "{{count}} step unconfirmed",
+    "pending_other": "{{count}} steps unconfirmed",
     "done_one": "{{count}} step done",
     "done_other": "{{count}} steps done",
     "undone_one": "{{count}} step undone",
@@ -414,6 +418,7 @@
       "delete": "Delete"
     },
     "status": {
+      "pending": "Unconfirmed",
       "done": "Done",
       "undone": "Undone",
       "undo_failed": "Undo failed"

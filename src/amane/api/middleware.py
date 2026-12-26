@@ -10,6 +10,7 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse
 
+from ..db.task_group_context import as_user_request  # (fork)
 from ..secret_scrub import is_secret_key
 from .client_access import remote_client_host  # (fork)
 
@@ -114,6 +115,20 @@ def presents_api_token(request: Request) -> bool:
     return _token_matches(request.headers.get("authorization"), f"Bearer {token}") or _token_matches(
         request.cookies.get(API_TOKEN_COOKIE), token
     )
+
+
+class UserRequestMiddleware:
+    """(fork) 写请求标成「用户发起」(``task_group_context.is_user_request``), 入队层据此区分用户与后台循环."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["method"] in ("GET", "HEAD", "OPTIONS"):
+            await self.app(scope, receive, send)
+            return
+        with as_user_request():
+            await self.app(scope, receive, send)
 
 
 class CORSPolicyMiddleware:

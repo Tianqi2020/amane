@@ -25,7 +25,9 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from ..aggregate.actor_merge import OFFICIAL_ACTOR_SITES
 from ..aggregate.barred import withdrawal_detail, withdrawn_images
+from ..aggregate.content_retype import retyped
 from ..aggregate.rating import compute_rating, score_counts_from_raw
+from ..aggregate.stale import IDENTITY_MARK, STALE_MARK
 from ..aggregate.unmask import wildcard_equal
 from ..enums import MetadataField
 from ..utils.name_key import match_key
@@ -286,6 +288,20 @@ def _same_value(stored: Any, refused: Any) -> bool:
     return a == b or wildcard_equal(b, a)
 
 
+def _newly_excluded_stale(stored: Metadata, outcome: SandboxOutcome) -> list[str]:
+    """(fork) 库里没标记、这次判成另一部片的旧快照键: 字段没变也要采用, 标记才写得进库."""
+    before: Mapping[str, Any] = stored.raw or {}
+    return [
+        key
+        for key, snap in (getattr(outcome, "written_raw", None) or {}).items()
+        if (old := before.get(key)) is not None
+        and STALE_MARK in old
+        and IDENTITY_MARK not in old
+        and isinstance(mark := snap.get(IDENTITY_MARK), Mapping)
+        and mark.get("state") == "excluded"
+    ]
+
+
 def _compare_withdrawn(result: Comparison, stored: Metadata, outcome: SandboxOutcome, locked: Collection[str]) -> None:
     """(fork) 库里还在用被排除站的图片 / 预告片 (正在用的那张之外的也算): 记进差异, 采用时撤下."""
     raw = {**(stored.raw or {}), **(getattr(outcome, "written_raw", None) or {})}
@@ -342,6 +358,10 @@ def compare(
     for name, diff in image_drift(stored, outcome.metadata, locked_now, materialized=materialized).items():  # (fork)
         result.detail[name] = diff
         result.changed.append(name)
+    typed = retyped(stored.content_type, stored.number, getattr(outcome, "written_raw", None))  # (fork)
+    if typed is not stored.content_type:
+        result.detail["content_type"] = {"stored": str(stored.content_type), "candidate": str(typed)}
+        result.changed.append("content_type")
     _compare_withdrawn(result, stored, outcome, locked_now)  # (fork) 被排除站供的图片
     stored_sources = dict(getattr(stored, "field_sources", None) or {})
     new_sources = dict(getattr(outcome, "field_sources", None) or {})
@@ -358,7 +378,9 @@ def compare(
                 continue
             result.source_changes[name] = {"stored": was, "candidate": now}
     result.legacy_reviews = sorted({f for f in legacy_review_fields if lock_name(f) not in locked_now})
-    result.identity_marks = sorted(getattr(outcome, "voided_witness_marks", None) or ())
+    result.identity_marks = sorted(
+        {*(getattr(outcome, "voided_witness_marks", None) or ()), *_newly_excluded_stale(stored, outcome)}
+    )
     if stored_unmask is not None:  # (fork) None = 调用方没给库里的记录, 不比
         result.unmask_records = sorted(
             name
@@ -491,12 +513,14 @@ async def save_run(
     )
 
 
-async def save_results(store: LineageStore, rows: Sequence[Mapping[str, Any]]) -> None:
+async def save_results(store: LineageStore, rows: Sequence[Mapping[str, Any]], *, note: str | None = None) -> None:
     """一批结果一起写: 每部片原先当前的结果行被这次的取代 (按 ``metadata_id``)."""
     if not rows:
         return
     conn = await store.connection()
-    await ao.append_rows(conn, RESULTS, rows, key_columns=("metadata_id",), source="recompute", decided_by="system")
+    await ao.append_rows(
+        conn, RESULTS, rows, key_columns=("metadata_id",), source="recompute", decided_by="system", note=note
+    )
 
 
 def candidate_digest(cmp: Comparison) -> str:
@@ -652,6 +676,20 @@ _RESULT_SORT_COLUMNS = {
     "status": "CASE status WHEN 'differs' THEN 0 WHEN 'needs_model' THEN 1 WHEN 'failed' THEN 2 WHEN 'no_online_source' THEN 3 ELSE 4 END {d}",
     "changed_fields": "json_array_length(changed_fields) {d}, changed_fields",  # 先按个数, 再按字段键文本
 }
+
+
+async def unfinished_run_of(store: LineageStore, task_id: int, params: Mapping[str, Any]) -> str | None:
+    """(fork) 这个任务按同样的参数开过、没跑完的运行: 停机后放回队列的同一个任务接着它跑.
+
+    任务编号可能被重用, 参数对不上的不认; 同样参数的只看最新那次, 它已经跑完就从头开新的."""
+    conn = await store.connection()
+    rows = await ao.current_rows(conn, RUNS, {"task_id": task_id}, order_by="id")
+    for row in reversed(rows):
+        stored = json.loads(row.get("params") or "{}")
+        stored.pop("processes_used", None)  # 开跑后才记的实际进程数, 不是任务参数
+        if stored == dict(params):
+            return None if row["state"] == "done" else str(row["run_id"])
+    return None
 
 
 async def list_runs(store: LineageStore, limit: int = 50) -> list[dict[str, Any]]:

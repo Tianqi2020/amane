@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 
+from ..undo.recycle import discard_tree  # (fork)
 from .api import FilmSourcePlugin, InstalledPlugin, PlaybackPlugin
 from .models import PLUGIN_API_VERSION, SourceCapability, SourceDescriptor, validate_external_source_id
 
@@ -165,12 +166,12 @@ def _commit_plugin_dir(root: Path, plugin_dir: Path, plugin_id: str) -> None:
     shutil.copytree(plugin_dir, incoming)
     old = root / f".{plugin_id}.old"
     if old.exists():
-        shutil.rmtree(old)
+        discard_tree(old, root.parent.parent)  # (fork) 旧版源码进回收站, 不直接删
     if dest.exists():
         dest.rename(old)
     incoming.rename(dest)
     if old.exists():
-        shutil.rmtree(old)
+        discard_tree(old, root.parent.parent)
 
 
 def uninstall_plugin_tree(data_dir: Path, plugin_id: str) -> None:
@@ -179,7 +180,7 @@ def uninstall_plugin_tree(data_dir: Path, plugin_id: str) -> None:
     dest = sources_root(data_dir) / plugin_id
     if not dest.is_dir():
         raise FileNotFoundError(plugin_id)
-    shutil.rmtree(dest)
+    discard_tree(dest, data_dir)  # (fork) 进回收站
 
 
 def _instantiate_plugin(candidate: object) -> InstalledPlugin:

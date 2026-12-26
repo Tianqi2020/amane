@@ -1,0 +1,178 @@
+"""(fork) 演员刮削写库前的改正: 现值不合现行规则的清掉, 判成别人的页面的链接与编号拿掉, 一个外部编号只归一位."""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Mapping
+from typing import TYPE_CHECKING
+
+from ..aggregate.actor_basis import basis_key
+from ..aggregate.actor_conflict_settle import user_decided
+from ..aggregate.actor_dup import normalize_id
+from ..aggregate.actor_identity import Evidence, Resolution, SiteStatus
+from ..aggregate.actor_profile_fix import PROFILE_KEYS, unfit_value
+from ..crawlers.actor import ActorMetadata
+from ..db.actor_person import locked_fields_of
+from ..db.models import Actor, FacetDedupSource, FacetKind
+from ..db.repo_types import FacetGroupDraft
+from ..db.repos.actor_field_reviews import ActorCorrectionDraft
+from ..enums import ActorField
+from ..observability import current
+
+if TYPE_CHECKING:
+    from ..aggregate.actor import AggregatedActor
+    from ..db.repos.actor_field_reviews import RestoredValues
+    from ..db.repository import Repository
+
+__all__ = ["fix_profile"]
+
+_REJECTED = (SiteStatus.FOREIGN, SiteStatus.SUSPECT)
+
+
+def _page_id(meta: ActorMetadata | None, key: str) -> str | None:
+    return normalize_id(key, meta.provider_ids.get(key)) if meta is not None else None
+
+
+async def fix_profile(
+    repo: Repository,
+    actor: Actor,
+    merged: AggregatedActor,
+    resolution: Resolution,
+    results: Mapping[str, ActorMetadata | None],
+    restored: RestoredValues,
+) -> AggregatedActor:
+    """返回改过的合并结果; 用户锁定、手填、还原过的值不动. 从她身上撤掉的库内值记纠正行 (可按批次还原)."""
+    locked = locked_fields_of(actor)
+    values = merged.model_dump()
+    sources = dict(merged.field_sources)
+    update: dict[str, object] = {}
+    drafts: list[ActorCorrectionDraft] = []
+
+    def removed(kind: str, target: str, value: object, reason: str) -> None:
+        if actor.id is not None and value not in (None, ""):
+            drafts.append(
+                ActorCorrectionDraft(
+                    kind=kind,
+                    actor_id=actor.id,
+                    target=target,
+                    new_value=None,
+                    reason=reason,
+                    evidence={"value": value} if kind != "field" else {},
+                    sync_source=kind == "field",
+                )
+            )
+
+    # 用户定过的现值 (确认保留 / 撤销后还原 / 手填) 一律照旧, 包括不经计票、按来源顺序填的罩杯与出身地
+    current_values = {f: getattr(actor, f) for f in (*PROFILE_KEYS, "birthplace")}
+    decided = user_decided(current_values, actor.field_sources or {}, restored.fields)
+    for field, value in decided.items():
+        update[field] = value
+        for key in (field, basis_key(field)):
+            if (origin := (actor.field_sources or {}).get(key)) is not None:
+                sources[key] = origin
+            else:
+                sources.pop(key, None)
+    for field in (*PROFILE_KEYS, "birthplace"):
+        if field in decided:
+            continue
+        value = values.get(field)
+        origin = sources.get(field) or ""
+        if value in (None, "") or ActorField(field) in locked or origin.split(":", 1)[0] == "manual":
+            continue
+        if unfit_value(field, value) and value not in restored.fields.get(field, []):
+            update[field] = None
+            sources.pop(field, None)
+            sources.pop(f"{field}#basis", None)
+            removed("field", field, getattr(actor, field), "不像三围 / 地名")
+
+    rejected = {site for site, status in resolution.status.items() if status in _REJECTED}
+    accepted = [results.get(site) for site, status in resolution.status.items() if status is SiteStatus.ACCEPTED]
+    urls = dict(merged.source_urls)
+    for site, url in merged.source_urls.items():
+        if site in rejected and (site, url) not in restored.source_urls:
+            del urls[site]
+    for site, url in (actor.source_urls or {}).items():
+        if site in rejected and site not in urls:
+            removed("source_url", site, url, "这一页判为别人的")
+    ids = dict(merged.provider_ids)
+    for key, value in list(ids.items()):
+        norm = normalize_id(key, value)
+        if norm is None or (key, norm) in restored.provider_ids:
+            continue
+        if any(_page_id(results.get(s), key) == norm for s in rejected) and not any(
+            _page_id(meta, key) == norm for meta in accepted
+        ):
+            del ids[key]
+            if (actor.provider_ids or {}).get(key) == value:
+                removed("provider_id", key, value, "编号来自判为别人的页面")
+    for key in await _one_owner(repo, actor, ids, resolution, results, restored):
+        removed("provider_id", key, (actor.provider_ids or {}).get(key), "同一个外部编号只能属于一位")
+    if drafts:
+        await repo.apply_actor_corrections(
+            f"profile-fix-{actor.id}-{uuid.uuid4().hex[:8]}", drafts, applied_by="actor_scrape.profile_fix"
+        )
+    return merged.model_copy(update={**update, "field_sources": sources, "source_urls": urls, "provider_ids": ids})
+
+
+async def _one_owner(
+    repo: Repository,
+    actor: Actor,
+    ids: dict[str, str],
+    resolution: Resolution,
+    results: Mapping[str, ActorMetadata | None],
+    restored: RestoredValues,
+) -> list[str]:
+    """同一个站的人物编号只能属于一位: 比作品证据, 有证据的留下; 两边都有证据进「可能是同一人」待审; 都没有的不写.
+    任一边是手填或用户还原过的, 谁的都不撤, 进待审. 返回她身上原有、这次撤掉的键."""
+    dropped: list[str] = []
+    if actor.id is None or not ids:
+        return dropped
+    owners = await repo.taken_provider_ids(actor.id, ids)
+    for key, others in owners.items():
+        value = ids.get(key)
+        norm = normalize_id(key, value)
+        if value is None or norm is None:
+            continue
+        held = normalize_id(key, (actor.provider_ids or {}).get(key)) == norm
+        giving = [
+            a
+            for site, a in resolution.assessments.items()
+            if resolution.status.get(site) is SiteStatus.ACCEPTED and _page_id(results.get(site), key) == norm
+        ]
+        mine = sum(a.common or int(a.evidence is Evidence.CONFIRMED) for a in giving)
+        thin = bool(giving) and all(a.detail.get("chain_thin") for a in giving)  # 只对上一两部的页面不撤别人的
+        keep = True
+        for other_id in others:
+            other = await repo.get_actor(other_id)
+            if other is None:
+                continue
+            theirs = await repo.provider_id_evidence(other_id, key, norm)
+            by_hand = (key, norm) in restored.provider_ids
+            their_hand = (key, norm) in (await repo.restored_actor_values(other_id)).provider_ids
+            if by_hand or their_hand or (mine and theirs):
+                why = (
+                    "其中一边是手填或还原过的" if by_hand or their_hand else f"两边都有作品证据 ({mine} / {theirs} 部)"
+                )
+                await repo.add_pending_facet_dedup(
+                    FacetGroupDraft(
+                        kind=FacetKind.ACTOR,
+                        names=[actor.name, other.name],
+                        suggested_canonical=actor.name,
+                        reason=f"两人给着同一个 {key} 编号 ({norm}), {why}: 可能是同一人",
+                        source=FacetDedupSource.SITE_ID,
+                    )
+                )
+                keep = keep and (by_hand or held)  # 本来就带着的两边都不动
+            elif mine and not thin:
+                await repo.drop_provider_id(other_id, key, norm, taken_by=actor.id)
+            else:
+                # 都没有证据: 不写给新来的; 两人早就都带着的 (存量) 两边都撤
+                if not theirs and held and not thin:
+                    await repo.drop_provider_id(other_id, key, norm, taken_by=actor.id)
+                keep = False
+        if not keep:
+            ids.pop(key)
+            if held:
+                dropped.append(key)
+        current().info("shared provider id settled", actor_id=actor.id, key=key, kept=keep)
+    return dropped

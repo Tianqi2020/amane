@@ -98,6 +98,8 @@ class LegacySkipReason(StrEnum):
     """源目录或其上级是目录链接 (junction / 符号链接): 路径可能指向库外, 不碰."""
     OTHER_VERSION_PRESENT = "other_version_present"
     """同一部片的其他版本或分段还在源目录里: 它们还在用这些旧文件."""
+    OTHER_VERSION_UNKNOWN = "other_version_unknown"
+    """(fork) 源目录或其中的视频读不出, 没法确认有没有别的版本: 这部片整个不清除."""
     LIBRARY_MISSING = "library_missing"
     # 文件级
     SUBTITLE_LEFT = "subtitle_left"
@@ -131,6 +133,7 @@ FILM_LEVEL_REASONS = frozenset(
         LegacySkipReason.LINK_IN_PATH,
         LegacySkipReason.NEIGHBOUR_UNRESOLVED,
         LegacySkipReason.OTHER_VERSION_PRESENT,
+        LegacySkipReason.OTHER_VERSION_UNKNOWN,
         LegacySkipReason.LIBRARY_MISSING,
     }
 )
@@ -291,6 +294,7 @@ def other_version_present(inputs: FilmInputs) -> Path | None:
     """源目录里还在的、属于同一部片的视频 (别的版本 / 分段): 视频名按番号归并后相同, 或文件名以本片视频名 / 番号开头.
 
     去向视频 (原地整理时就在这个目录) 与预告片不算.
+    (fork) 目录列不出、同名视频读不出时抛 ``OSError``: 「读不到」不是「没有」. 目录或文件已经不在才算没有.
     """
     stem = inputs.source_video.stem
     prefixes = {stem.lower()}
@@ -302,7 +306,7 @@ def other_version_present(inputs: FilmInputs) -> Path | None:
     dest = path_key(inputs.dest_video)
     try:
         entries = _scan(inputs.source_video.parent)
-    except OSError:
+    except FileNotFoundError:
         return None
     for entry in entries:
         path = Path(entry.path)
@@ -311,14 +315,14 @@ def other_version_present(inputs: FilmInputs) -> Path | None:
         classified = classify_name(entry.name, prefixes)
         if classified is not None and classified[0] is LegacyKind.TRAILER:
             continue
+        lower = entry.name.lower()
+        if title_key(path.stem) not in own_keys and not any(prefix and lower.startswith(prefix) for prefix in prefixes):
+            continue
         try:
             st = path.lstat()
-        except OSError:
+        except FileNotFoundError:
             continue
-        if stat.S_ISDIR(st.st_mode):
-            continue
-        lower = entry.name.lower()
-        if title_key(path.stem) in own_keys or any(prefix and lower.startswith(prefix) for prefix in prefixes):
+        if not stat.S_ISDIR(st.st_mode):
             return path
     return None
 
@@ -339,7 +343,12 @@ def plan_film(inputs: FilmInputs) -> FilmPlan:
         plan.film_skip = chain
         plan.film_skip_detail = str(directory)
         return plan
-    other = other_version_present(inputs)
+    try:
+        other = other_version_present(inputs)
+    except OSError as exc:
+        plan.film_skip = LegacySkipReason.OTHER_VERSION_UNKNOWN
+        plan.film_skip_detail = str(exc)
+        return plan
     if other is not None:
         plan.film_skip = LegacySkipReason.OTHER_VERSION_PRESENT
         plan.film_skip_detail = other.name
@@ -581,7 +590,11 @@ def execute_film(
     if os.path.lexists(inputs.source_video):
         outcome.skipped = [SkippedItem(LegacySkipReason.SOURCE_VIDEO_PRESENT, item.path) for item in chosen]
         return outcome
-    other = other_version_present(inputs)
+    try:
+        other = other_version_present(inputs)
+    except OSError as exc:
+        outcome.skipped = [SkippedItem(LegacySkipReason.OTHER_VERSION_UNKNOWN, item.path, str(exc)) for item in chosen]
+        return outcome
     if other is not None:
         outcome.skipped = [
             SkippedItem(LegacySkipReason.OTHER_VERSION_PRESENT, item.path, other.name) for item in chosen

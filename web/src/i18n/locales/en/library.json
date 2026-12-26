@@ -3,7 +3,7 @@
   "searchPlaceholder": "Search by path or number...",
   "deleteLibrary": {
     "confirmTitle": "Delete Library",
-    "confirmDescEmpty": "This permanently deletes the library \"{{name}}\". This action cannot be undone",
+    "confirmDescEmpty": "This deletes the library \"{{name}}\". You can restore it under Data › Change history",
     "tooltip": "Delete this library",
     "autoOrganizeDisabled": "Auto-organize turned off for libraries whose organize target was deleted: {{names}}",
     "seriesCheckDisabled": "Series check set to \"none\" for libraries whose misfit target was deleted: {{names}}"
@@ -49,7 +49,10 @@
     "pendingNone": "No pending files"
   },
   "organize": {
-    "tooltip": "Organize"
+    "tooltip": "Organize",
+    "confirm": "Organize",
+    "confirmLibrary": "Files in library \"{{name}}\" will be moved and renamed by the organize template, up to {{num}} of them (unidentified or held files stay). This changes real files on disk.",
+    "confirmSelected": "The selected files in library \"{{name}}\" will be moved and renamed by the organize template, up to {{num}} of them (unidentified or held files stay). This changes real files on disk."
   },
   "imageTrash": {
     "tooltip": "Replaced images trash",
@@ -126,6 +129,7 @@
       "move_failed": "Move failed",
       "link_in_path": "The source folder or a parent is a directory link; left alone",
       "other_version_present": "Another version or part of the same film is still in the source folder",
+      "other_version_unknown": "Could not read the source folder to rule out other versions; nothing was removed",
       "neighbour_unresolved": "A film in the same folder has unresolvable product paths, so products cannot be excluded",
       "not_image": "Not an image, inside a stills or actors folder; not claimed"
     },
@@ -159,7 +163,12 @@
     "legacyImportStarted": "Submitted {{num}} legacy NFO import tasks",
     "restoreNfo": "Restore legacy NFO",
     "restoreNfoTitle": "Restore legacy NFO",
-    "restoreNfoDesc": "This replaces the current NFO next to each of the {{num}} selected videos with its .nfo.bak backup. The database is unchanged. Continue?",
+    "restoreNfoDesc": "This replaces the current NFO next to each of the {{num}} selected videos with a backup. The database is unchanged.",
+    "restoreNfoPrevious": "Previous version",
+    "restoreNfoOriginal": "Earliest copy",
+    "restoreNfoNone": "No backup to restore",
+    "restoreNfoDay": "{{num}} with a backup, written on {{day}}",
+    "restoreNfoDays": "{{num}} with a backup, written between {{first}} and {{last}}",
     "restoreResult": {
       "restored": "{{num}} restored",
       "noBackup": "{{num}} without backup",
@@ -194,9 +203,9 @@
   },
   "batch": {
     "confirmDeleteTitle": "Delete Media Files",
-    "confirmDeleteDesc": "Are you sure you want to delete {{count}} selected media files? This action cannot be undone",
-    "confirmDeleteDesc_one": "Are you sure you want to delete {{count}} selected media file? This action cannot be undone",
-    "confirmDeleteDesc_other": "Are you sure you want to delete {{count}} selected media files? This action cannot be undone",
+    "confirmDeleteDesc": "Are you sure you want to delete {{count}} selected media files? Removed records can be restored from change history.",
+    "confirmDeleteDesc_one": "Are you sure you want to delete {{count}} selected media file? Removed records can be restored from change history.",
+    "confirmDeleteDesc_other": "Are you sure you want to delete {{count}} selected media files? Removed records can be restored from change history.",
     "more": "More",
     "selectedPage": "{{num}} on this page selected",
     "selectAllMatching": "Select all {{total}} (current filter)",
@@ -210,7 +219,7 @@
   },
   "detail": {
     "confirmDeleteTitle": "Delete Media File",
-    "confirmDeleteDesc": "Are you sure you want to delete this media file? This action cannot be undone"
+    "confirmDeleteDesc": "Are you sure you want to delete this media file? Removed records can be restored from change history."
   },
   "filters": {
     "title": "Filters",
@@ -442,7 +451,7 @@
     "set": "Set 3D format",
     "batch": "Set 3D format",
     "manualHint": "Set manually",
-    "autoHint": "Guessed from the frame aspect ratio",
+    "autoHint": "Guessed from the frame aspect ratio; not written to NFO (pick a format to write it)",
     "batchResult": "Updated {{num}}",
     "batchResultMissing": "Updated {{num}}, {{missing}} not found",
     "options": {

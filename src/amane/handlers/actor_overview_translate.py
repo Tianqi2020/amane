@@ -24,17 +24,20 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from ..db.actor_overview import OverviewSource, display_overview, overview_source, source_hash
-from ..db.models import ActorOverviewTranslation, OverviewTranslationStatus, TaskType
+from ..db.models import ActorOverviewTranslation, ActorTaglineTranslation, OverviewTranslationStatus, TaskType
 from ..enums import Language, MetadataField
 from ..llm.failures import TranslationFailureKind, classify_exception, collect_failures
 from ..llm.protocol import OverviewTranslator
 from ..llm.stand_in import assign_roles, playing
 from ..llm.term_guard import protect, unromanized_glossary
+from ..llm.translation_check import CHECK_PREFIX, check_translation, issue_summary, japanese_sentences, severity
+from ..llm.translator import asking_from
 from ..utils import zhconv
-from ..utils.language import has_han, has_kana, is_romanized
+from ..utils.language import has_han, has_kana, is_romanized, needs_llm_translation
+from ..utils.refusal import is_translation_refusal
 from .models import ActorOverviewTranslatePayload, ActorOverviewTranslateResult, ActorPushPayload
 from .protocol import FollowupTask, TaskHandler, TaskResult
-from .translate_terms import actor_terms
+from .translate_terms import KnownNames, actor_terms
 
 if TYPE_CHECKING:
     from ..config import HotSettings
@@ -51,6 +54,10 @@ OVERVIEW_TRANSLATE_PRIORITY = -2
 
 ROMANIZED_TRANSLATE_PRIORITY = OVERVIEW_TRANSLATE_PRIORITY - 1
 """(fork) 罗马字原文另用一个模型 (``llm.english_model``) 时再低一档: 日文的全部译完才轮到, 不然两种按入队先后交替, 本机服务来回换载模型."""
+
+RETRY_PRIORITY = OVERVIEW_TRANSLATE_PRIORITY - 2
+"""(fork) 译文有毛病的排到队尾再试."""
+MAX_QUALITY_RETRIES = 3
 
 _FAILURES_LIMIT = 50
 _ZHCONV_DIGEST = "zhconv"
@@ -145,7 +152,10 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         )
         result = ActorOverviewTranslateResult(requested=len(ids))
         changed: list[int] = []
-        known = await self._repo.list_protected_names() if ids else ([], [], [])
+        flawed: list[int] = []  # (fork) 先用着、但译后检查还有毛病的
+        # (fork) 名字表建一次整轮共用; 几万个名字, 放到线程里建
+        names = await self._repo.list_protected_names() if ids else ([], [], [])
+        known = await asyncio.to_thread(KnownNames.of, names)
         # (fork) 同时处理几个演员: 一个一个来时翻译器的并发名额只用到 1 个; 上限取任务开始时的 llm.max_concurrency.
         slots = asyncio.Semaphore(max(1, hot.llm.max_concurrency))
         done = 0
@@ -153,12 +163,21 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         async def one(actor_id: int) -> None:
             nonlocal done
             async with slots:
-                if await self._step(actor_id, result, force=force, force_lang=payload.force_lang, known=known):
+                if await self._step(
+                    actor_id,
+                    result,
+                    force=force,
+                    force_lang=payload.force_lang,
+                    known=known,
+                    retried=payload.retried,
+                    flawed=flawed,
+                ):
                     changed.append(actor_id)
                 done += 1
                 await self.report_progress(done, len(ids), f"actor {actor_id}")
 
         await _all_or_cancel([one(actor_id) for actor_id in ids])
+        tagline_failed = await self._taglines(payload, force=force)
         changed.sort()
         logger.info(
             "actor overview translate done",
@@ -169,7 +188,93 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
             unchanged=result.unchanged,
         )
         push_ids = sorted(set(payload.actor_ids) if payload.push_after else set(changed))
-        return TaskResult(success=True, result=result, followups=self._push_followups(hot, push_ids))
+        followups = self._push_followups(hot, push_ids)
+        if flawed and payload.retried < MAX_QUALITY_RETRIES:
+            retry = ActorOverviewTranslatePayload(actor_ids=sorted(flawed), force=True, retried=payload.retried + 1)
+            followups.append(
+                FollowupTask(
+                    key=f"actor-overview-retry:{payload.retried + 1}:{min(flawed)}",
+                    task_type=TaskType.ACTOR_OVERVIEW_TRANSLATE,
+                    payload=retry.model_dump(mode="json"),
+                    priority=RETRY_PRIORITY,
+                )
+            )
+        if tagline_failed and payload.retried < MAX_QUALITY_RETRIES:  # 不 force: 只补没译成的
+            again = ActorOverviewTranslatePayload(actor_ids=payload.actor_ids, retried=payload.retried + 1)
+            followups.append(
+                FollowupTask(
+                    key=f"actor-tagline-retry:{payload.retried + 1}",
+                    task_type=TaskType.ACTOR_OVERVIEW_TRANSLATE,
+                    payload=again.model_dump(mode="json"),
+                    priority=RETRY_PRIORITY,
+                )
+            )
+        return TaskResult(success=True, result=result, followups=followups)
+
+    async def _taglines(self, payload: ActorOverviewTranslatePayload, *, force: bool) -> bool:
+        """(fork) 一句话介绍: 按写法去重后翻译, 译文另存 (原文不动)."""
+        hot, translator = self._settings()
+        target = hot.scraping.field_language.get(MetadataField.PLOT)
+        if target is None or not isinstance(translator, OverviewTranslator):
+            return False
+        failed: list[str] = []
+        texts = await self._repo.list_actor_taglines(payload.actor_ids or None)
+        records = await self._repo.tagline_translations(texts)
+        slots = asyncio.Semaphore(max(1, hot.llm.max_concurrency))
+
+        async def one(text: str) -> None:
+            old = records.get(text)
+            if old is not None and is_translation_refusal(old.translated_text):
+                old = None  # (fork) 写进去的拒答句: 当作没译过
+            if old is not None and not force:
+                exhausted = (
+                    old.status is not OverviewTranslationStatus.FAILED or old.attempts >= MAX_QUALITY_RETRIES + 1
+                )
+                if exhausted:
+                    return
+            async with slots:
+                record = await self._tagline(text, translator, target, use_cache=not force)
+            if record is None:
+                return
+            if record.status is OverviewTranslationStatus.FAILED:
+                failed.append(text)
+            if record.status is OverviewTranslationStatus.FAILED and old is not None and old.translated_text:
+                record.status, record.translated_text = OverviewTranslationStatus.OK, old.translated_text
+            await self._repo.save_tagline_translation(record)
+
+        await _all_or_cancel([one(text) for text in texts])
+        return bool(failed)
+
+    async def _tagline(
+        self, text: str, translator: OverviewTranslator, target: Language, *, use_cache: bool
+    ) -> ActorTaglineTranslation | None:
+        record = ActorTaglineTranslation(
+            source_hash=source_hash(text), source_text=text, status=OverviewTranslationStatus.OK, target_lang=target
+        )
+        if not needs_llm_translation(text, target):
+            converted = chinese_variant(text, target)
+            if converted == text:
+                return None
+            record.translated_text = converted
+            return record
+        record.attempts, record.model = 1, translator.model_name
+        kind: TranslationFailureKind | None = None  # (fork) 超时等记实际原因
+        with collect_failures() as recorder:
+            try:
+                raw = await translator.translate_overview(text, target, use_cache=use_cache)
+            except Exception as exc:
+                logger.warning("actor tagline translation raised", error=str(exc))
+                raw, kind = None, classify_exception(exc)[0]
+        cleaned = chinese_variant(raw.strip(), target) if raw else ""
+        if not cleaned or still_source_language(cleaned, "ja" if has_kana(text) else "en"):
+            record.status = OverviewTranslationStatus.FAILED
+            if not cleaned:
+                kind = kind or (recorder.failures[-1].kind if recorder.failures else None)
+            record.error_kind = str(kind or TranslationFailureKind.INVALID_OUTPUT)
+            return record
+        record.translated_text = cleaned
+        record.error_kind = issue_summary(check_translation(cleaned, text, target))
+        return record
 
     async def _step(
         self,
@@ -178,7 +283,9 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         *,
         force: bool,
         force_lang: str | None,
-        known: tuple[Sequence[str], Sequence[str], Sequence[str]],
+        known: KnownNames,
+        retried: int,
+        flawed: list[int],
     ) -> bool:
         """处理一个演员 (重取设置与翻译器: 任务跑得久, 期间可能改了模型或提示词), 返回显示值是否变了."""
         hot, translator = self._settings()
@@ -190,7 +297,17 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         if target is None:
             result.unchanged += 1
             return False
-        return await self._one(actor_id, translator, target, result, force=force, force_lang=force_lang, known=known)
+        return await self._one(
+            actor_id,
+            translator,
+            target,
+            result,
+            force=force,
+            force_lang=force_lang,
+            known=known,
+            retried=retried,
+            flawed=flawed,
+        )
 
     @staticmethod
     def _push_followups(hot: HotSettings, actor_ids: list[int]) -> list[FollowupTask]:
@@ -215,7 +332,9 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         *,
         force: bool,
         force_lang: str | None,
-        known: tuple[Sequence[str], Sequence[str], Sequence[str]],
+        known: KnownNames,
+        retried: int,
+        flawed: list[int],
     ) -> bool:
         """处理一个演员, 返回显示值是否变了."""
         actor = await self._repo.get_actor(actor_id)
@@ -225,6 +344,8 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
             return False
         current_row = (await self._repo.live_overview_translations([actor])).get(actor_id)
         before = display_overview(actor, current_row)
+        if current_row is not None and is_translation_refusal(current_row.translated_text):
+            current_row = None  # (fork) 拒答句不当「保留原有的 OK 译文」
         lang = force_lang or source.lang
         record = ActorOverviewTranslation(
             actor_id=actor_id,
@@ -240,11 +361,43 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
             record.source_lang = source.lang
         elif lang is None or lang == "zh" or _TARGET_LANG_CODE.get(target) == lang:
             self._finish_without_llm(record, source.text, lang, target)
+            if lang == "zh" and target in _ZH_LOCALE:
+                await self._mend_japanese(record, source.text, translator, target)
         else:
             terms = await self._terms(actor_id, actor.name, source.text, known)
-            await self._translate(
-                record, source, translator, target, lang, force=force, actor_name=actor.name, result=result, terms=terms
-            )
+            with asking_from(retried):  # (fork) 排队再试的换问法
+                await self._translate(
+                    record,
+                    source,
+                    translator,
+                    target,
+                    lang,
+                    force=force,
+                    actor_name=actor.name,
+                    result=result,
+                    terms=terms,
+                )
+            if record.status is OverviewTranslationStatus.OK and record.translated_text:
+                issues = check_translation(record.translated_text, source.text, target, terms[0])
+                record.error_kind = issue_summary(issues)
+                if issues:
+                    flawed.append(actor_id)
+                if (
+                    retried
+                    and current_row is not None
+                    and current_row.status is OverviewTranslationStatus.OK
+                    and current_row.translated_text
+                ):
+                    old = check_translation(current_row.translated_text, source.text, target, terms[0])
+                    if severity(old) <= severity(issues):  # 取毛病最少的一次
+                        if old:
+                            await self._repo.note_overview_translation_failure(
+                                actor_id, source_hash=record.source_hash, error_kind=str(issue_summary(old))
+                            )
+                            if actor_id not in flawed:
+                                flawed.append(actor_id)
+                        result.unchanged += 1
+                        return False
         if (
             record.status is OverviewTranslationStatus.FAILED
             and current_row is not None
@@ -252,6 +405,8 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         ):
             # 重译改了人名、答的不是译文或服务没给出译文: 保留原有的 OK 译文 (旧译文可能是好的), 只在原记录上记一次失败尝试.
             # 旧的坏译文要强制重译成功才会更新.
+            if retried or (current_row.error_kind or "").startswith(CHECK_PREFIX):
+                flawed.append(actor_id)  # (fork) 旧译文本来就有毛病: 排队再试
             noted = await self._repo.note_overview_translation_failure(
                 actor_id, source_hash=record.source_hash, error_kind=str(record.error_kind)
             )
@@ -272,6 +427,22 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                 result.skipped += 1
         after = display_overview(actor, record)
         return after != before
+
+    async def _mend_japanese(
+        self, record: ActorOverviewTranslation, text: str, translator: OverviewTranslator, target: Language
+    ) -> None:
+        """(fork) 中文简介里整句没译的日文单独翻译后换回去 (原文不动, 换好的整篇存第二层)."""
+        mended = record.translated_text or text
+        for sentence in japanese_sentences(text):
+            translated = await translator.translate_overview(sentence, target)
+            if translated and not still_source_language(translated, "ja"):
+                mended = mended.replace(chinese_variant(sentence, target), translated.strip()).replace(
+                    sentence, translated.strip()
+                )
+        if mended != (record.translated_text or text):
+            record.status = OverviewTranslationStatus.OK
+            record.translated_text = mended
+            record.model = translator.model_name
 
     @staticmethod
     def _finish_without_llm(record: ActorOverviewTranslation, text: str, lang: str | None, target: Language) -> None:
@@ -351,7 +522,7 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         self._note(result, actor_name, error_kind)
 
     async def _terms(
-        self, actor_id: int, name: str, text: str, known: tuple[Sequence[str], Sequence[str], Sequence[str]]
+        self, actor_id: int, name: str, text: str, known: KnownNames
     ) -> tuple[list[str], list[str], list[str]]:
         """原样保留的名字 ``(必需, 可省略, 片商系列参考表)``, 口径见 ``translate_terms.actor_terms``."""
         return actor_terms(name, await self._repo.get_actor_aliases(actor_id), text, known)

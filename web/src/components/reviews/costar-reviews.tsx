@@ -182,7 +182,19 @@ export function CostarReviews({ film }: { film?: number }) {
   function actions(item: CostarItem) {
     const path = { record_id: item.id };
     if (item.status === "withdrawn") {
-      return <RejudgeNote kind="costar" rowId={item.id} />;
+      return (
+        <Group gap={4} wrap="nowrap" style={{ flexShrink: 0 }}>
+          <RejudgeNote kind="costar" rowId={item.id} />
+          <Button
+            size="compact-xs"
+            variant="light"
+            disabled={busy}
+            onClick={() => adopt.mutate({ path })}
+          >
+            {t("costars.actions.adopt")}
+          </Button>
+        </Group>
+      );
     }
     if (item.status === "revoked") {
       return (

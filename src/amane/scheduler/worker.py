@@ -8,16 +8,24 @@ from typing import TYPE_CHECKING, Any
 import structlog
 from pydantic import BaseModel
 
+from .. import failures, task_issues, task_outcome  # (fork)
 from ..concurrency.net_activity import NetActivity, bind_activity  # (fork) 请求全在排队就让位
 from ..concurrency.priority import bind_task_priority  # (fork) 限速门前按任务优先级排队
 from ..concurrency.slot_lease import SlotLease  # (fork) 工作位软让位
 from ..config import HotSettings
-from ..db.models import RESULT_ERROR_KIND_KEY, TASK_CANCEL_ERROR, TaskType
+from ..db import raw_archive  # (fork)
+from ..db.models import RESULT_ERROR_KIND_KEY, RESULT_REDO_KEY, TASK_CANCEL_ERROR, TaskType
 from ..db.task_group_context import current_group_id
+from ..error_text import DETAIL_KEY as ERROR_DETAIL_KEY  # (fork)
+from ..error_text import describe  # (fork)
 from ..events import EventType, TaskGroupUpdateThrottle
-from ..handlers.protocol import TaskResult
+from ..handlers.protocol import RetryPlan, TaskResult
+from ..llm.availability import translation_gate  # (fork)
 from ..observability import Recorder
 from ..secret_scrub import scrub_text
+from ..task_warnings import TaskWarning  # (fork)
+from ..transient import NETWORK_RETRY_TYPES, RETRY_DELAYS_S, network_reason, transient_reason  # (fork)
+from ..transient import RESULT_KEY as TRANSIENT_KEY
 from .post_batch_dedup import chain_after  # (fork)
 from .site_hold import SiteHolds, holds_from_result, merge_blocked
 from .slot_park import ParkRegistry
@@ -113,12 +121,11 @@ CANCEL_ERROR = TASK_CANCEL_ERROR
 SHUTDOWN_ERROR = "应用关闭, 任务被中断"
 # 被中断 (优雅关停或强杀重启) 后放回队列自动重跑的类型白名单: 只收「重跑无害」的, 每个类型写明理由 (逐个核对过处理器的副作用).
 # 被关停取消时保持 RUNNING, 由 ``recover_interrupted_tasks`` 放回; 不在表里的类型标 FAILED, 交人工处理.
-# 不收: 会动文件 / 整理落盘以外的写入、或半途改过数据重跑会重复写的 (POSTER_UPSCALE 就地覆盖原图, FACET_DEDUP / GENRE_CANONICALIZE / 各类改名合并
-# 与 NFO 补救边改库边排 NFO 同步, JAVLIBRARY_SYNC 写用户账号, FORUM_SEARCH 下载附件, ACTOR_PUSH 写媒体服务器, DELETE / DISCARD 类).
+# (fork) 整理不收: 落盘只由用户本人发起, 被中断的整理记失败并进告警栏, 不自动重排.
+# 不收的类型逐个写在下面的 ``NO_REQUEUE_REASONS`` (两张表合起来须覆盖全部任务类型, ``tests/scheduler/test_requeue_coverage.py`` 核对).
 REQUEUE_REASONS: dict[TaskType, str] = {
     TaskType.SCRAPE: "只读网络, 结果写库幂等",
     TaskType.ACTOR_SCRAPE: "只读网络, 结果写库幂等",
-    TaskType.ORGANIZE: "按库内记录逐个文件收尾, 重跑只处理没整理完的 (整理意图启动时另有对账)",
     TaskType.REFRESH: "只扫描并登记库内记录 (不整理、不改文件), 按磁盘现状重算增删; 后继 SCRAPE 与 FILE_MARKS 在完成事务里一次性创建且对已有排队 / 运行中的去重 (已知缺口: 中途被打断时, 已写库的中字变化不再派生 FILE_MARKS, 见 docs/dev/task-system.md)",
     TaskType.SERIES_REFRESH: "只写系列清单表与数据目录里的图片缓存, 不动媒体库文件, 清单按系列 ID 合并, 重跑结果相同",
     TaskType.PERFORMER_FLAG_SYNC: "把名单来源整份同步进 performer-lists.db 再排重算, 不动文件, 重跑覆盖同一份",
@@ -133,6 +140,44 @@ REQUEUE_REASONS: dict[TaskType, str] = {
     TaskType.SEMANTIC_BENCHMARK: "本机抽样测速, 不写向量库, 重跑只是再测一次",
     TaskType.TRANSCODE_REPLACE: "(fork) 每个文件动手前先把几个位置写库, 重跑按磁盘上还有哪些文件接着做 (transcode/replace.py)",
     TaskType.CLOUD115_SCAN: "(fork) 只读 115, 每列完一个目录写一次索引, 重跑接着列没列完的目录",
+    TaskType.RESCRAPE: "(fork) 只挑条目排后继, 后继与完成同一事务, 被打断时一个后继也没建",
+    TaskType.RECOMPUTE: "(fork) 按当前规则和已存快照重算, 不动媒体库文件, 重跑结果相同",
+    TaskType.LINEAGE_BACKFILL: "(fork) 只补第二层记录, 已记过的跳过",
+    TaskType.SOURCES_PAGES_CHECK: "(fork) 只读核对页面原文, 不写任何数据",
+    TaskType.ACTOR_OVERVIEW_TRANSLATE: "(fork) 只补简介译文, 已译好的跳过",
+    TaskType.NFO_FIELD_SYNC: "(fork) 按改名记录给 NFO 打补丁, 改过的文件里已没有旧名, 重跑只补没改到的; 单个文件先写临时文件再改名顶替",
+    TaskType.NFO_TAG_REPAIR: "(fork) 先排 NFO 同步再改库, 已改好的片不再有要改的标签; 多排的同步重复做结果相同",
+    TaskType.GENRE_CANONICALIZE: "(fork) 只改库 (不写 NFO), 类别名再收敛还是它自己, 已判过的映射在库里不再问模型",
+    TaskType.NAME_LOCALIZE: "(fork) 只写中文版表, 分批写库, 已生成的跳过",
+    TaskType.FACET_NAMES_SYNC: "(fork) 规则整批重算, 只改库, 重跑结果不变",
+    TaskType.R18_IMPORT: "(fork) 导进临时库、校验后原子换名, 中断时正式库不动, 重跑结果相同",
+    TaskType.DISCARD_MOVIE_NFO: "(fork) 只补写缺的 movie.nfo 副本, 内容相同的不动, 别人的文件不覆盖",
+    TaskType.DISCARD_DATA_PACK: "(fork) 只补缺的 .data 包, 已有的不动, 上次中断写下的认领回来",
+    # (fork) 下面几种改库后才排 NFO 同步 / 过期标记: 放回时另排全量过期检查 (``db/repos/task_transient.py`` 的 ``NFO_LAG_TYPES``)
+    TaskType.FACET_DEDUP: "(fork) 每组合并连同审核行、译名表一个事务, 并掉的名字不再出现; 大模型分的组只进待审 (整批替换或按名字去重)",
+    TaskType.ACTOR_DUP_MERGE: "(fork) 不调模型; 合并与审核行一个事务, 并掉的实体不再是候选, 待审按名字去重",
+    TaskType.TAG_TRANSLATION_REPAIR: "(fork) 不调模型; 改名与译名表跟随一个事务, 已改好的不再改, 要删的译名行最后才删",
+    TaskType.TAG_TRANSLATE_LEFTOVER: "(fork) 改库与写译名表一个事务, 已译的不再是候选, 译过的走翻译缓存",
+    TaskType.REVIEW_REJUDGE: "(fork) 按冻结的预估逐行做, 本任务写过的行照已做计; 设置关掉冻结范围时重跑只报预估过期, 不写任何东西",
+}
+NO_REQUEUE_REASONS: dict[
+    TaskType, str
+] = {  # (fork) 被中断后记失败并进告警栏 (``scheduler/interrupted.py``), 由用户决定重试
+    TaskType.ORGANIZE: "落盘只由用户本人发起, 绝不自动重排",
+    TaskType.DELETE: "删除类",
+    TaskType.DISCARD: "删除类: 挪走视频并清文件",
+    TaskType.DISCARD_RESTORE: "动库里的视频文件, 中途状态要人看",
+    TaskType.LEGACY_CLEANUP: "删除类: 把旧文件挪进回收站",
+    TaskType.CLEANUP: "删除类: 删记录与资源文件",
+    TaskType.TEST_MODE_UNDO: "按账本挪回文件, 半途状态要人看",
+    TaskType.CLOUD115_APPLY: "删改用户 115 账号里的文件",
+    TaskType.JAVLIBRARY_SYNC: "写用户的站点账号",
+    TaskType.JAVLIBRARY_WANT: "写用户的站点账号",
+    TaskType.FORUM_SEARCH: "用用户的论坛账号下载附件, 可能扣额度",
+    TaskType.ACTOR_PUSH: "写媒体服务器上的人物条目和图片",
+    TaskType.UPSCALE: "就地覆盖原图",
+    TaskType.POSTER_UPSCALE: "就地覆盖原图",
+    TaskType.FILE_MARKS: "就地覆盖片库里的 poster / thumb",
 }
 REQUEUE_ON_SHUTDOWN: tuple[TaskType, ...] = tuple(REQUEUE_REASONS)
 # (fork, Q229 复审) 启动清扫放回时计「被中断次数」(``retries``)、满 ``MAX_INTERRUPTS`` 次改标失败的类型 = 白名单里除逐片刮削外的类型.
@@ -150,6 +195,8 @@ INTERRUPT_GRACE_SECONDS = 120.0
 _DEFAULT_SHUTDOWN_TIMEOUT = 3  # 与热配置 worker.shutdown_timeout 的默认值一致; 桌面壳 5 秒后强杀, 取更大的值没有意义
 # 关闭时等待主循环 (含尚未结算的认领) 退出的兜底阈值; 正常路径只等它自己退出.
 MAIN_LOOP_STOP_TIMEOUT = 5.0
+SETTLE_RETRY_DELAYS_S: tuple[float, ...] = (1.0, 5.0, 15.0, 30.0)
+"""(fork) 写任务终态时数据库也忙: 依次等这么久再写, 免得任务一直停在 RUNNING."""
 # 主循环崩溃后的退避重启: 首次等待与单次上限, 每次崩溃翻倍直到上限.
 LOOP_RESTART_DELAY = 1.0
 LOOP_RESTART_MAX_DELAY = 60.0
@@ -206,6 +253,7 @@ class AsyncWorker:
         self._main_task: asyncio.Task[None] | None = None
         self._active_tasks: dict[int, asyncio.Task[None]] = {}
         self._cancel_errors: dict[int, str] = {}  # (fork) 系统取消登记的错误文案, 取消落库时取走
+        self._reached: dict[int, str] = {}  # (fork) 任务做到哪一步, 停机打断时写进错误
         self._active_types: dict[int, TaskType] = {}  # 按类型计数, 供 worker.type_concurrency 判断
         self._done_queue: asyncio.Queue[int] = asyncio.Queue()  # 完成时 put task_id, 供外部精确同步
         self._event_bus = event_bus
@@ -307,6 +355,7 @@ class AsyncWorker:
                 raise
             except Exception as e:
                 logger.error("worker main loop crashed, restarting", delay=delay, exc_info=e)
+                failures.note("worker_loop", "任务队列一直出错, 排队的任务可能没在跑", e)  # (fork)
                 with suppress(TimeoutError):
                     await asyncio.wait_for(self._stop_signal.wait(), delay)
                 delay = min(delay * 2, LOOP_RESTART_MAX_DELAY)
@@ -423,10 +472,14 @@ class AsyncWorker:
         return blocked
 
     async def _claim(self, exclude: Collection[TaskType], *, fair_slots: int) -> Task | None:
+        if raw_archive.archive_blocked():  # (fork) 写不进归档时刮到了也存不下, 先不认领
+            exclude = {*exclude, TaskType.SCRAPE, TaskType.ACTOR_SCRAPE}
         blocked = self._blocked_sites()
         extra: dict[str, Any] = {"skip_only_sites": blocked} if blocked else {}
         if self._translation_hold.active():
             extra["skip_translation_retries"] = True
+        if translation_gate().reason is not None:  # (fork) 后端在等条件: 手动重译也留队, 与横幅一致
+            extra["skip_translation_only"] = True
         return await self._claim_filtered(exclude, fair_slots=fair_slots, extra=extra)
 
     async def _claim_filtered(
@@ -516,6 +569,7 @@ class AsyncWorker:
             # 未暂停且有空闲容量时认领
             if not self._paused and self._has_capacity():
                 task = await self._claim(exclude, fair_slots=fair_slots)
+                failures.ok("worker_loop")  # (fork) 认领恢复了
                 if task is not None:
                     if self._start_interval > 0 and task.type not in exempt:
                         self._next_claim_at = time.monotonic() + self._start_interval
@@ -546,8 +600,15 @@ class AsyncWorker:
                 waiter.cancel()
 
     def _cancel_error(self, task_id: int) -> str:
-        """(fork) 取消落库的文案: 系统取消 (API ``by=system``) 登记过就用它, 否则「已由用户取消」."""
-        return self._cancel_errors.pop(task_id, CANCEL_ERROR)
+        """(fork) 取消落库的文案: 系统取消 (API ``by=system``) 登记过就用它; 程序关闭打断的写「应用关闭」并带上做到哪一步;
+        否则「已由用户取消」."""
+        registered = self._cancel_errors.pop(task_id, None)
+        reached = self._reached.pop(task_id, None)
+        if registered is not None:
+            return registered
+        if not self._shutting_down:
+            return CANCEL_ERROR
+        return f"{SHUTDOWN_ERROR} ({reached})" if reached else SHUTDOWN_ERROR
 
     async def cancel_task(self, task_id: int, error: str | None = None) -> bool:
         asyncio_task = self._active_tasks.get(task_id)
@@ -594,6 +655,103 @@ class AsyncWorker:
             if self._group_updates is not None:
                 self._group_updates.mark(task.group_id)
 
+    async def _settle[T](self, write: Callable[[], Awaitable[T]]) -> T:
+        """(fork) 写任务状态; 一时资源不够时隔一会再写."""
+        for delay in SETTLE_RETRY_DELAYS_S:
+            try:
+                return await write()
+            except Exception as e:
+                if transient_reason(e) is None:
+                    raise
+                logger.warning("database busy while saving task state, retrying", delay=delay, error=type(e).__name__)
+                await asyncio.sleep(delay)
+        return await write()
+
+    async def _retry_count(self, task_id: int) -> int:
+        """(fork) 这个任务 (链) 已经自动再试过几次."""
+        current = await self._settle(lambda: self._repo.get_task(task_id))
+        state = ((current.result if current is not None else None) or {}).get(TRANSIENT_KEY) or {}
+        return int(state.get("count") or 0)
+
+    async def _fail_or_defer(
+        self,
+        task: Task,
+        error: str,
+        cause: BaseException | str,
+        result: dict[str, object] | None,
+        plan: RetryPlan | None = None,
+        no_retry: bool = False,
+        followups: Sequence[tuple[str, TaskType, dict[str, object], int]] = (),
+    ) -> str | None:
+        """(fork) 一时资源不够且重跑无害, 或网络类暂时失败的任务退回队列 (返回 ``None``); 否则记失败, 返回落库的错误文案.
+        ``plan`` 是处理器给的重试办法 (只重做没做成的部分)."""
+        assert task.id is not None
+        task_id = task.id
+        reason = transient_reason(cause)
+        allowed: Collection[TaskType] = REQUEUE_ON_SHUTDOWN
+        payload: dict | None = None
+        # 调度器自己管退避的, 和不联网的离线任务
+        own = bool((task.payload or {}).get("own_retry") or (task.payload or {}).get("offline"))
+        if reason is None and not (no_retry or own):
+            allowed = NETWORK_RETRY_TYPES
+            if plan is not None and plan.network:
+                reason, payload = plan.reason, plan.payload
+            else:
+                reason = network_reason(cause)
+        if reason is not None and task.type in allowed:
+            done = await self._retry_count(task_id)
+            if done < len(RETRY_DELAYS_S):
+                delay = RETRY_DELAYS_S[done]
+                note = f"{reason}, 约 {delay / 60:g} 分钟后自动再试 (第 {done + 1}/{len(RETRY_DELAYS_S)} 次)"
+                await self._settle(
+                    lambda: self._repo.defer_task(
+                        task_id, count=done + 1, not_before=time.time() + delay, note=note, payload=payload
+                    )
+                )
+                logger.warning("task deferred, temporary failure", reason=reason, attempt=done + 1)
+                return None
+            error = f"自动再试 {done} 次后仍因{reason}没做成: {error}"
+            result = {**(result or {}), TRANSIENT_KEY: {"count": done}}
+        elif reason is not None and transient_reason(cause) is not None:
+            error = f"{reason} (这类任务不自动重跑, 请稍后手动重试): {error}"
+        if followups:
+            await self._settle(lambda: self._repo.complete_task_with_followups(task_id, result, followups, error=error))
+        else:
+            await self._settle(lambda: self._repo.fail_task(task_id, error=error, result=result))
+        return error
+
+    async def _queue_partial_retry(self, task: Task, plan: RetryPlan, done: int) -> None:
+        """(fork) 任务做完了但有一部分没做成: 排一个只重做那部分的后继."""
+        assert task.id is not None and plan.payload is not None
+        delay = RETRY_DELAYS_S[done]
+        note = f"{plan.reason}, 约 {delay / 60:g} 分钟后自动再试 (第 {done + 1}/{len(RETRY_DELAYS_S)} 次)"
+        try:
+            await self._repo.create_retry_task(
+                task.id, plan.payload, count=done + 1, not_before=time.time() + delay, note=note
+            )
+        except Exception:
+            logger.warning("queueing partial retry failed", task_id=task.id, exc_info=True)
+
+    def _partial_retry(self, task: Task, result: TaskResult[Any]) -> tuple[RetryPlan | None, int]:
+        """(fork) 成功结果里要重做的部分: ``(要排的办法, 已试次数)``; 同时在结果里记「完成但有问题」."""
+        plan = result.retry
+        if (
+            plan is None
+            or plan.payload is None
+            or not plan.network
+            or task.type not in NETWORK_RETRY_TYPES
+            or (task.payload or {}).get("own_retry")
+            or (task.payload or {}).get("offline")
+        ):
+            return None, 0
+        done = int(((task.result or {}).get(TRANSIENT_KEY) or {}).get("count") or 0)
+        exhausted = done >= len(RETRY_DELAYS_S)
+        then = f"自动再试 {done} 次后仍没做成" if exhausted else "稍后自动只重做这几项"
+        result.warnings.append(
+            TaskWarning(step="网络请求", subject=f"{plan.items} 项", reason=f"{plan.reason}; {then}", count=1)
+        )
+        return (None if exhausted else plan), done
+
     async def _execute_claimed(self, task: Task) -> None:
         assert task.id is not None
         task_id = task.id
@@ -621,7 +779,7 @@ class AsyncWorker:
                 logger.warning("task preflight failed, running normally", task_id=task_id, exc_info=True)
                 early = None
             if early is not None and early.success:
-                await self._repo.complete_task(task_id, early.as_dict())
+                await self._settle(lambda: self._repo.complete_task(task_id, early.as_dict()))
                 logger.info("task skipped before running", task_type=task_type_str)
                 if self._event_bus:
                     await self._event_bus.emit(EventType.TASK_COMPLETED, {"task_id": task_id, "type": task_type_str})
@@ -649,6 +807,10 @@ class AsyncWorker:
 
             async def _report_progress(current_val: int, total: int, message: str = "") -> None:
                 nonlocal progress_seen
+                if total > 0:  # (fork)
+                    self._reached[task_id] = f"停在第 {current_val}/{total} 项" + (
+                        f", {message}" if any("\u4e00" <= c <= "\u9fff" for c in message) else ""
+                    )
                 if current_val > progress_seen:
                     progress_seen = current_val
                     await _mark_alive()
@@ -723,7 +885,13 @@ class AsyncWorker:
             grace_timer = asyncio.create_task(_alive_after_grace(), name=f"interrupt-grace-{task_id}")
             try:
                 try:
-                    result = await handler.handle(typed_payload)
+                    result = await task_issues.run_collecting(handler, typed_payload)  # (fork)
+                    result = task_outcome.apply(  # (fork) 全部没做成记失败, 部分没做成记「完成但有问题」
+                        task.type,
+                        task.payload or {},
+                        result,
+                        network=result.llm_unreachable,
+                    )
                 except asyncio.CancelledError:
                     duration_s = round(time.monotonic() - start_time, 2)
                     if self._shutting_down and task.type in REQUEUE_ON_SHUTDOWN:
@@ -744,14 +912,18 @@ class AsyncWorker:
                     return
                 except Exception as e:
                     duration_s = round(time.monotonic() - start_time, 2)
-                    crash_error = scrub_text(str(e))  # 异常文本可能带配置原文 (Q116), 入库 / 事件 / 记录前遮蔽
-                    logger.exception("task crashed", error=crash_error, duration_s=duration_s)
-                    await self._repo.fail_task(task_id, error=crash_error, result=_failure_payload())
-                    await _finalize_recorder(success=False, error=crash_error)
-                    if self._event_bus:
+                    line, raw = describe(e)  # (fork) 一句中文说明加下一步, 原文放详情
+                    crash_error = scrub_text(line)  # 异常文本可能带配置原文 (Q116), 入库 / 事件 / 记录前遮蔽
+                    logger.exception("task crashed", error=scrub_text(raw or line), duration_s=duration_s)
+                    payload_on_fail = _failure_payload()
+                    if raw is not None:
+                        payload_on_fail = {**(payload_on_fail or {}), ERROR_DETAIL_KEY: scrub_text(raw)}
+                    saved = await self._fail_or_defer(task, crash_error, e, payload_on_fail)  # (fork)
+                    await _finalize_recorder(success=False, error=saved or crash_error)
+                    if self._event_bus and saved is not None:
                         await self._event_bus.emit(
                             EventType.TASK_FAILED,
-                            {"task_id": task_id, "type": task_type_str, "error": crash_error},
+                            {"task_id": task_id, "type": task_type_str, "error": saved},
                         )
                     self._done_queue.put_nowait(task_id)
                     return
@@ -762,23 +934,31 @@ class AsyncWorker:
                 if result.success:
                     duration_s = round(time.monotonic() - start_time, 2)
                     followups = [(f.key, f.task_type, f.payload, f.priority) for f in (result.followups or [])]
+                    again, tried = self._partial_retry(task, result)  # (fork) 须在 as_dict 之前
+                    done_result = result.as_dict()
+                    if result.retry is not None and result.retry.payload is not None:  # (fork) 「重做失败项」用
+                        done_result = {**(done_result or {}), RESULT_REDO_KEY: result.retry.payload}
                     try:
-                        await self._repo.complete_task_with_followups(task_id, result.as_dict(), followups)
+                        await self._settle(  # (fork) 结果已经算出来了: 数据库忙就隔一会再写, 不重跑
+                            lambda: self._repo.complete_task_with_followups(task_id, done_result, followups)
+                        )
                     except Exception as e:
                         followup_error = scrub_text(str(e))
                         logger.exception(
                             "task complete with followups failed", error=followup_error, duration_s=duration_s
                         )
-                        await self._repo.fail_task(task_id, error=followup_error)
-                        await _finalize_recorder(success=False, error=followup_error)
-                        if self._event_bus:
+                        saved = await self._fail_or_defer(task, followup_error, e, None)  # (fork)
+                        await _finalize_recorder(success=False, error=saved or followup_error)
+                        if self._event_bus and saved is not None:
                             await self._event_bus.emit(
                                 EventType.TASK_FAILED,
-                                {"task_id": task_id, "type": task_type_str, "error": followup_error},
+                                {"task_id": task_id, "type": task_type_str, "error": saved},
                             )
                         self._done_queue.put_nowait(task_id)
                         return
                     logger.info("task completed", duration_s=duration_s, followups=[key for key, _, _, _ in followups])
+                    if again is not None:  # (fork)
+                        await self._queue_partial_retry(task, again, tried)
                     await _finalize_recorder(success=True, error=None)
                     if self._event_bus:
                         await self._event_bus.emit(
@@ -787,24 +967,27 @@ class AsyncWorker:
                         )
                 else:
                     duration_s = round(time.monotonic() - start_time, 2)
-                    err = scrub_text(result.error or "Unknown error")
+                    err = scrub_text(result.error or "任务没做成, 处理器没有给出原因: 看任务日志")
                     result_dict = result.as_dict()
                     if result_dict and isinstance(result_dict.get("error"), str):
                         result_dict = {**result_dict, "error": scrub_text(result_dict["error"])}  # 入库前遮蔽 (Q116)
                     if result.error_kind is not None:  # (fork) 永久性失败的类别记进结果, 任务页据此不给重试
                         result_dict = {**(result_dict or {}), RESULT_ERROR_KIND_KEY: result.error_kind.value}
-                    await self._repo.fail_task(task_id, error=err, result=result_dict)
-                    logger.warning("task failed", error=err, duration_s=duration_s)
-                    await _finalize_recorder(success=False, error=err)
-                    if self._event_bus:
+                    kept = (result.followups or []) if result.keep_followups else []  # (fork)
+                    after = [(f.key, f.task_type, f.payload, f.priority) for f in kept]
+                    saved = await self._fail_or_defer(task, err, err, result_dict, result.retry, result.no_retry, after)
+                    logger.warning("task failed", error=saved or err, duration_s=duration_s, deferred=saved is None)
+                    await _finalize_recorder(success=False, error=saved or err)
+                    if self._event_bus and saved is not None:
                         await self._event_bus.emit(
                             EventType.TASK_FAILED,
-                            {"task_id": task_id, "type": task_type_str, "error": err},
+                            {"task_id": task_id, "type": task_type_str, "error": saved},
                         )
 
                 self._done_queue.put_nowait(task_id)
             finally:
                 grace_timer.cancel()
+                self._reached.pop(task_id, None)  # (fork)
                 if rec is not None:
                     self._active_recorders.pop(task_id, None)
                     rec.close()

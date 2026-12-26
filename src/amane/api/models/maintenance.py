@@ -1,9 +1,11 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ...db.models import FacetKind
 
 
 class OrphanCleanupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
+
     dry_run: bool = Field(default=True, description="为真只统计不删除 (默认); 为假才删除")
     kinds: list[FacetKind] | None = Field(
         default=None,
@@ -35,6 +37,3 @@ class OrphanCleanupResponse(BaseModel):
     kinds: list[OrphanKindReport]
     deleted_total: int = 0
     backup: str | None = Field(default=None, description="删除前生成的数据库备份路径; dry_run 时为空")
-    archive: str | None = Field(
-        default=None, description="被删实体的整行留档 (jsonl, 每行一个实体, 可据此追溯或重建); dry_run 时为空"
-    )

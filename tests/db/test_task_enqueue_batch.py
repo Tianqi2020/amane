@@ -476,6 +476,38 @@ async def test_online_scrape_is_not_absorbed_by_a_running_offline_task(repo: Rep
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_reparse_request_survives_merging_with_online_scrapes(repo: Repository) -> None:
+    """(fork) 离线重算要先重解析的站: 不论和要联网的刮削谁先排、并到哪一条上都不丢."""
+    offline = {"offline": True, "reparse_sites": ["sougouwiki"], "refetch_sites": ["sougouwiki"]}
+    wanted = {"reparse_sites": ["sougouwiki"], "refetch_sites": ["sougouwiki"]}
+    first = await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": 61, **offline}, priority=-2)
+    [full] = await repo.create_tasks(TaskType.ACTOR_SCRAPE, [{"actor_id": 61, "use_cache": []}], priority=0)
+    assert full.id == first.id
+    stored = await repo.get_task(first.id or 0)
+    assert stored is not None
+    assert stored.payload == {"actor_id": 61, "use_cache": [], **wanted}
+
+    queued = await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": 62, "use_cache": []}, priority=0)
+    [again] = await repo.create_tasks(TaskType.ACTOR_SCRAPE, [{"actor_id": 62, **offline}], priority=-2)
+    assert again.id == queued.id
+    stored = await repo.get_task(queued.id or 0)
+    assert stored is not None
+    assert stored.payload == {"actor_id": 62, "use_cache": [], **wanted}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_reparse_request_is_not_absorbed_by_a_running_task(repo: Repository) -> None:
+    """(fork) 在跑的那条没带这个重解析要求 (载荷已读走): 另排一条."""
+    running = await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": 63, "use_cache": []}, priority=0)
+    claimed = await repo.claim_next_task()
+    assert claimed is not None and claimed.id == running.id
+    payload = {"actor_id": 63, "offline": True, "reparse_sites": ["sougouwiki"]}
+    [rerun] = await repo.create_tasks(TaskType.ACTOR_SCRAPE, [payload], priority=-2)
+    assert rerun.id != running.id
+    assert rerun.payload == payload
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_running_and_queued_rows_pick_queued_deterministically(repo: Repository) -> None:
     """问题 13: 同一演员既有在跑 (RUNNING) 又有排队 (QUEUED) 的行时, 新请求确定地复用排队的那条."""
     running = await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": 55, "only_sites": ["javdb"]}, priority=-2)

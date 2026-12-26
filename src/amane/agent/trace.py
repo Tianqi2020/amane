@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import io
 import json
-import shutil
 import threading
 from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
@@ -15,7 +14,8 @@ import structlog
 from pydantic import ValidationError
 from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter
 
-from .rows import TRACE_ROW, AguiEventRow, TraceRow, UiRow
+from ..undo.recycle import discard_tree  # (fork)
+from .rows import TRACE_ROW, AguiEventRow, InterruptedRow, TraceRow, UiRow, no_approvals
 
 logger = structlog.get_logger()
 
@@ -27,7 +27,7 @@ def session_dir(data_dir: Path, session_id: int) -> Path:
 def delete_session_dir(data_dir: Path, session_id: int) -> None:
     path = session_dir(data_dir, session_id)
     if path.is_dir():
-        shutil.rmtree(path, ignore_errors=True)
+        discard_tree(path, Path(data_dir))  # (fork) 进回收站, 不直接删
 
 
 class SessionStore:
@@ -47,14 +47,15 @@ class SessionStore:
         self._rows_need_newline = self._events_need_newline()
         self._last_seq = self._scan_last_seq()
         # 进程重启后无后台任务; 纠正陈旧 turn_running
+        self._turn_running = False
+        self._wake = asyncio.Event()
         if bool(self.read_meta().get("turn_running", False)):
-            self._turn_running = False
+            # (fork) 回合进行中进程没了: 落一条「中断」, 否则对话里只剩提问; 同时清掉上一轮遗留的待批态
+            self._write_row(InterruptedRow(type="interrupted"))
+            self._write_row(no_approvals())
             meta = self.read_meta()
             meta["turn_running"] = False
             self.write_meta(meta)
-        else:
-            self._turn_running = False
-        self._wake = asyncio.Event()
 
     def _scan_last_seq(self) -> int:
         last = 0

@@ -1,0 +1,421 @@
+"""(fork) 撤销记录: 列表、详情、放回、清理."""
+
+import asyncio
+import shutil
+import time
+from collections.abc import AsyncGenerator, Iterable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, cast
+
+from sqlalchemy import func, or_
+from sqlmodel import col, select
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from ... import failures
+from ...undo import (
+    FILES_KIND,
+    RestoreBlocked,
+    RestoreResult,
+    files_dir,
+    move_files,
+    read_archive,
+    recording,
+    restore,
+    undo_dir,
+)
+from ...undo.legacy import import_orphan_archives
+from ...undo.restore import YIELD_SECONDS
+from ...undo.rows import select_rows
+from ...undo.store import ArchiveBroken
+from ...undo.translations import KIND, backup_translations
+from ..models import Metadata
+from ..undo_models import UndoRecord
+from .base import RepositoryMixinBase, acquire_write_lock
+from .merge_record import MERGE_KIND, restore_merge
+from .review_record import reviewing
+
+if TYPE_CHECKING:
+    from ..repository import Repository
+
+
+@dataclass(frozen=True, slots=True)
+class UndoCleanup:
+    records: int
+    bytes: int
+
+
+def _unlink(directory: Path, rows: Iterable[UndoRecord]) -> None:
+    for row in rows:
+        if row.file:
+            (directory / row.file).unlink(missing_ok=True)
+            (directory / f"{row.file}.db").unlink(missing_ok=True)
+            shutil.rmtree(files_dir(directory, row.file), ignore_errors=True)  # 过期的弃置片缓存, 到这里才真删
+
+
+_ORPHAN_AGE = 7 * 86400
+"""发现留档没有记录指向后再放这么久才删: 主库刚从备份换回来时还有机会找回."""
+ORPHAN_SUFFIX = ".orphan"
+BROKEN_REASON = "留档文件坏了或不在了, 这条恢复不了"
+
+
+def _drop_orphans(directory: Path, known: set[str], cutoff: float) -> int:
+    """提交没做成 (断电、取消) 或记录已没了而留下的文件. 7 天从第一次发现它没有记录起算 (旁边记一个 ``.orphan``),
+    不按文件自己的时间: 换回旧备份时, 很早以前写的留档也会暂时没有记录指向."""
+    found: dict[str, list[Path]] = {}
+    for path in {*directory.glob("*/*.json.zst*"), *directory.glob("*/*.files")}:
+        name = path.relative_to(directory).as_posix()
+        for suffix in (ORPHAN_SUFFIX, ".part", ".db", ".files"):
+            name = name.removesuffix(suffix)
+        found.setdefault(name, []).append(path)
+    dropped = 0
+    for name, paths in found.items():
+        marker = directory / f"{name}{ORPHAN_SUFFIX}"
+        files = [p for p in paths if p != marker]
+        if name in known or not files:
+            marker.unlink(missing_ok=True)
+            continue
+        if not marker.exists():
+            marker.touch()
+        if marker.stat().st_mtime > cutoff:
+            continue
+        for path in files:
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
+            dropped += 1
+        marker.unlink(missing_ok=True)
+    return dropped
+
+
+async def _flush_to_disk(session: AsyncSession) -> None:
+    """主库是 WAL + ``synchronous=NORMAL``, 提交不强制落盘; 做一次检查点把刚提交的记录写实."""
+    await (await session.connection()).exec_driver_sql("PRAGMA wal_checkpoint(FULL)")
+    await session.commit()
+
+
+def _damaged(directory: Path, row: UndoRecord, decode: bool) -> bool:
+    """留档 (及另带的备份库) 确实不在或解不开. 暂时读不了 (被别的程序占着) 不算坏."""
+    if not (directory / row.file).is_file() or (row.kind == KIND and not (directory / f"{row.file}.db").is_file()):
+        return True
+    if not decode:
+        return False
+    try:
+        read_archive(directory, row.file)
+    except FileNotFoundError, ArchiveBroken:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+class UndoRepoMixin(RepositoryMixinBase):
+    async def list_undo_records(
+        self,
+        *,
+        kind: str | None = None,
+        query: str | None = None,
+        entity: str | None = None,
+        entity_id: int | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        restored: bool | None = None,
+        batch: str | None = None,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> tuple[list[UndoRecord], int]:
+        """新的在前; 返回 ``(本页, 总数)``."""
+        where: list[Any] = []
+        if kind:
+            where.append(col(UndoRecord.kind) == kind)
+        if query:
+            where.append(col(UndoRecord.title).contains(query, autoescape=True))
+        if batch:
+            where.append(col(UndoRecord.batch) == batch)
+        if entity:
+            where.append(col(UndoRecord.entity) == entity)
+        if entity_id is not None:
+            where.append(col(UndoRecord.entity_id) == entity_id)
+        if since is not None:
+            where.append(col(UndoRecord.created_at) >= since)
+        if until is not None:
+            where.append(col(UndoRecord.created_at) <= until)
+        if restored is not None:
+            column = col(UndoRecord.restored_at)
+            where.append(column.is_not(None) if restored else column.is_(None))
+        async with self._session() as session:
+            total = (await session.exec(select(func.count()).select_from(UndoRecord).where(*where))).one()
+            stmt = select(UndoRecord).where(*where).order_by(col(UndoRecord.id).desc()).offset(offset).limit(limit)
+            return list((await session.exec(stmt)).all()), total
+
+    async def get_undo_record(self, record_id: int) -> tuple[UndoRecord, dict[str, Any] | None] | None:
+        """记录与留档内容 (留档不在时第二项 None)."""
+        async with self._session() as session:
+            record = await session.get(UndoRecord, record_id)
+            if record is None:
+                return None
+            if not record.file:
+                return record, None
+            try:
+                return record, await asyncio.to_thread(read_archive, undo_dir(session), record.file)
+            except OSError:
+                return record, None
+
+    async def restore_undo(self, record_id: int) -> RestoreResult | None:
+        async with self._session() as session:
+            record = await session.get(UndoRecord, record_id)
+        if record is None:
+            return None
+        if record.kind == MERGE_KIND:
+            return await self._restore_merge(record)
+        # 程序内的写锁全程持着 (别的写入排队等); 大批量时分批提交, 别的进程也写得进库
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            result = await restore(session, record_id, chunked=True)
+        if result is not None:
+            for table, row, _ in result.inserted:
+                if table == "metadata":
+                    await self.notify_media_changed(row["id"])
+        return result
+
+    async def restore_undo_batch(self, batch: str) -> RestoreResult | None:
+        """整批放回 (后做的先放, 每条一个事务); 没有这个批次返回 None."""
+        async with self._session() as session:
+            stmt = select(UndoRecord.id).where(col(UndoRecord.batch) == batch).order_by(col(UndoRecord.id).desc())
+            ids = [i for i in (await session.exec(stmt)).all() if i is not None]
+        if not ids:
+            return None
+        total = RestoreResult(already=True)
+        for record_id in ids:
+            try:
+                one = await self.restore_undo(record_id)
+            except Exception as exc:  # 一条出错记下来, 别的照放
+                total.already = False
+                total.notes.append(f"第 {record_id} 条没能放回: {exc}")
+                continue
+            if one is None:
+                continue
+            total.already = total.already and one.already
+            total.restored += one.restored
+            total.missing += one.missing
+            total.skipped += one.skipped
+            total.notes += one.notes
+            total.renames += one.renames
+            total.films += one.films
+            total.libraries_restored += one.libraries_restored
+            total.merges_undone += one.merges_undone
+            await asyncio.sleep(YIELD_SECONDS)  # 给别的进程留写库的空当
+        return total
+
+    @asynccontextmanager
+    async def cover_review_record(self, review_id: int, metadata_id: int) -> AsyncGenerator[None]:
+        """封面待审的处理分几个事务: 前后各取一次像, 处理成功才记."""
+        async with self._session() as session, reviewing(session, "review_cover") as keep:
+            await keep.watch("metadata", metadata_id)
+            await keep.watch("image_reviews", review_id)
+            await session.commit()  # 结束读事务: 中间的处理在别的事务里写
+            yield
+            async with self._write_session() as after:
+                await acquire_write_lock(after)
+                keep.bind(after)
+                film = await after.get(Metadata, metadata_id)
+                title = f"封面待审: {film.number if film else metadata_id}"
+                await keep.commit(title, "metadata", metadata_id)
+
+    async def _restore_merge(self, record: UndoRecord) -> RestoreResult:
+        """合并记录的放回走查重合并的撤销 (它自己开写事务)."""
+        if record.restored_at is not None:
+            return RestoreResult(already=True)
+        if record.blocked_reason:
+            raise RestoreBlocked(record.blocked_reason)
+        async with self._session() as session:
+            directory = undo_dir(session)
+        result = await restore_merge(cast("Repository", self), directory, record)
+        await self.mark_undo_restored(record.id or 0)
+        return result
+
+    async def clear_undo(self) -> UndoCleanup:
+        """全部记录与留档删掉 (数据占用页, 用户确认过)."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            directory = undo_dir(session)
+            rows = list((await session.exec(select(UndoRecord))).all())
+            for row in rows:
+                await session.delete(row)
+            await session.commit()
+        _unlink(directory, rows)
+        return UndoCleanup(len(rows), sum(row.bytes for row in rows))
+
+    async def record_translation_clear(self, translations_db: Path) -> None:
+        """清空译文缓存之前: 整库备一份并记一条. 备不成抛 ``UndoWriteError``, 调用方不清."""
+        if not translations_db.is_file():
+            return
+        async with (
+            self._write_session() as session,
+            recording(
+                session, kind=KIND, title="清空译文缓存", action="clear_translation_cache", entity="translations"
+            ) as rec,
+        ):
+            await asyncio.to_thread(backup_translations, translations_db, rec.side_path)
+            directory = undo_dir(session)
+            rec.payload["backup"] = rec.side_path.relative_to(directory).as_posix()
+            await rec.commit()
+            await _flush_to_disk(session)  # 之后就清缓存了: 记录要先落盘
+
+    async def import_legacy_orphan_archives(self) -> int:
+        """启动时把上一版空条目清理的 jsonl 留档转成撤销记录 (见 ``undo.legacy``)."""
+        async with self._write_session() as session:
+            return await import_orphan_archives(session, undo_dir(session).parent)
+
+    async def mark_undo_restored(self, record_id: int) -> None:
+        """在库外放回过的记录 (设置) 标成已恢复."""
+        async with self._write_session() as session:
+            if record := await session.get(UndoRecord, record_id):
+                record.restored_at = datetime.now(UTC)
+                session.add(record)
+                await session.commit()
+
+    async def record_unrestorable(self, *, kind: str, title: str, action: str, entity: str, reason: str) -> None:
+        """只记「改过了」、旧内容按规定不留的一条 (没有留档)."""
+        async with self._write_session() as session:
+            session.add(
+                UndoRecord(kind=kind, title=title, action=action, entity=entity, blocked_reason=reason, file="")
+            )
+            await session.commit()
+
+    async def record_kept(
+        self, *, kind: str, title: str, action: str, batch: str | None, payload: dict[str, Any]
+    ) -> None:
+        """主库之外的东西删之前记一条 (``payload`` 交给 ``HANDLERS[kind]`` 放回); 写不进抛 ``UndoWriteError``."""
+        async with (
+            self._write_session() as session,
+            recording(session, kind=kind, title=title, action=action, payload=payload, batch=batch) as rec,
+        ):
+            await rec.commit()
+
+    async def keep_resource_files(
+        self, *, data_dir: Path, urls: list[str], files: list[Path], title: str, batch: str | None
+    ) -> list[Path]:
+        """要删的缓存: 资源行记进修改记录, 文件挪到记录旁边. 记录写成了才动文件. 返回挪不动 (被占着) 的文件."""
+        moves = [
+            {"from": path.relative_to(data_dir).as_posix(), "kept": f"{index}{path.suffix}"}
+            for index, path in enumerate(dict.fromkeys(files))
+            if path.is_file() and path.is_relative_to(data_dir)
+        ]
+        if not urls and not moves:
+            return []
+        async with (
+            self._write_session() as session,
+            recording(
+                session,
+                kind=FILES_KIND,
+                title=title,
+                action="delete_discarded",
+                payload={"files": moves},
+                batch=batch,
+            ) as rec,
+        ):
+            for row in await select_rows(session, "resources", "url", urls):
+                rec.add({"t": "resources", "before": row, "after": None, "root": True})
+            record = await rec.stage()
+            if record is not None:
+                record.bytes += sum((data_dir / m["from"]).stat().st_size for m in moves)
+            rec.committed = True
+            await session.commit()
+            directory = undo_dir(session)
+            await _flush_to_disk(session)  # 之后就挪文件了: 记录要先落盘
+        if record is None:
+            return []
+        return await asyncio.to_thread(move_files, data_dir, files_dir(directory, record.file), moves)
+
+    async def check_undo_records(self, limit: int = 200) -> int:
+        """启动时核没恢复过的记录: 留档 (及另带的备份库) 不在、最近 ``limit`` 条里解不开的标上原因 (返回标了几条);
+        以前标过、现在读得了的去掉标记; 顺带清掉没有记录指向的旧留档."""
+        async with self._session() as session:
+            known = set((await session.exec(select(UndoRecord.file))).all())
+            await asyncio.to_thread(_drop_orphans, undo_dir(session), known, time.time() - _ORPHAN_AGE)
+        async with self._session() as session:
+            stmt = (
+                select(UndoRecord)
+                .where(
+                    col(UndoRecord.restored_at).is_(None),
+                    or_(col(UndoRecord.blocked_reason).is_(None), col(UndoRecord.blocked_reason) == BROKEN_REASON),
+                )
+                .order_by(col(UndoRecord.id).desc())
+            )
+            rows = [r for r in (await session.exec(stmt)).all() if r.file]
+            directory = undo_dir(session)
+
+        def check() -> tuple[list[int | None], list[int | None]]:
+            bad: list[int | None] = []
+            healed: list[int | None] = []
+            for index, row in enumerate(rows):
+                marked = row.blocked_reason is not None
+                damaged = _damaged(directory, row, marked or index < limit)
+                if damaged != marked:
+                    (bad if damaged else healed).append(row.id)
+            return bad, healed
+
+        bad, healed = await asyncio.to_thread(check)
+        if not (bad or healed):
+            return 0
+        async with self._write_session() as session:
+            for record_id in (*bad, *healed):
+                if record := await session.get(UndoRecord, record_id):
+                    record.blocked_reason = BROKEN_REASON if record_id in bad else None
+                    session.add(record)
+            await session.commit()
+        if not bad:
+            return 0
+        failures.note(
+            "undo_archive_check",
+            f"{len(bad)} 条修改记录的留档坏了或不在了, 这些恢复不了",
+            "undo archive unreadable",
+            threshold=1,
+            hint="在「修改记录」里可以看到是哪几条",
+        )
+        return len(bad)
+
+    async def undo_usage(self) -> tuple[int, int]:
+        """``(记录数, 留档总字节)``."""
+        async with self._session() as session:
+            stmt = select(func.count(), func.coalesce(func.sum(col(UndoRecord.bytes)), 0))
+            count, size = (await session.exec(stmt.select_from(UndoRecord))).one()
+            return count, size
+
+    async def cleanup_undo(self, retention_days: int, max_bytes: int) -> UndoCleanup:
+        """过了保留天数的删掉 (0 = 一直留); 总量超过 ``max_bytes`` 时从最旧的已恢复的开始删."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            directory = undo_dir(session)
+            doomed: dict[int | None, UndoRecord] = {}
+            if retention_days > 0:
+                cutoff = datetime.now(UTC) - timedelta(days=retention_days)
+                for row in (await session.exec(select(UndoRecord).where(col(UndoRecord.created_at) < cutoff))).all():
+                    doomed[row.id] = row
+            total = (await session.exec(select(func.coalesce(func.sum(col(UndoRecord.bytes)), 0)))).one()
+            total -= sum(row.bytes for row in doomed.values())
+            if max_bytes > 0 and total > max_bytes:
+                stmt = select(UndoRecord).where(col(UndoRecord.restored_at).is_not(None)).order_by(col(UndoRecord.id))
+                for row in (await session.exec(stmt)).all():
+                    if total <= max_bytes:
+                        break
+                    if row.id not in doomed:
+                        doomed[row.id] = row
+                        total -= row.bytes
+            if max_bytes > 0 and total > max_bytes:
+                failures.note(
+                    "undo_over_capacity",
+                    f"修改记录的留档超过上限 {max_bytes >> 20} MB, 剩下的都是没恢复过的, 不会自动删",
+                    "undo archives over capacity",
+                    threshold=1,
+                    hint="在「数据占用」里清空, 或在设置里调大上限",
+                )
+            for row in doomed.values():
+                await session.delete(row)
+            await session.commit()
+        _unlink(directory, doomed.values())  # 提交之后删文件: 反过来会留下没有留档的记录
+        return UndoCleanup(len(doomed), sum(row.bytes for row in doomed.values()))

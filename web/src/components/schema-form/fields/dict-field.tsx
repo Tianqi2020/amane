@@ -149,7 +149,7 @@ export function DictField({
               </Text>
               {canModifyKeys && (
                 <HintedActionIcon
-                  label={`Remove ${key}`}
+                  label={tc("form.removeNamed", { name: key })}
                   variant="subtle"
                   color="gray"
                   size="sm"
@@ -248,7 +248,7 @@ export function DictField({
                     />
                   )}
                   <HintedActionIcon
-                    label="Add entry"
+                    label={tc("form.addEntry")}
                     variant="default"
                     size="lg"
                     onClick={handleAdd}
@@ -313,7 +313,7 @@ export function DictField({
                         </div>
                         {canModifyKeys ? (
                           <HintedActionIcon
-                            label={`Remove ${key}`}
+                            label={tc("form.removeNamed", { name: key })}
                             variant="subtle"
                             color="gray"
                             size="sm"

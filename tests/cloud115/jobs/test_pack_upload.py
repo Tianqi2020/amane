@@ -209,3 +209,30 @@ async def test_offline_keeps_the_place(film: Film) -> None:
     await film.bench.service.resume()
 
     assert (await film.bench.settled(job)).status == Cloud115JobStatus.DONE
+
+
+async def test_a_pack_moved_but_not_indexed_is_not_sent_again(film: Film, monkeypatch: pytest.MonkeyPatch) -> None:
+    await film.discard()
+    real = film.bench.repo.cloud115_index_file
+    broke: list[bool] = []
+
+    async def die(*args: object, **kwargs: object) -> None:
+        if not broke:
+            broke.append(True)
+            raise Unreachable("Timeout")  # 移到位了, 索引还没记
+        await real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(film.bench.repo, "cloud115_index_file", die)
+    job = await film.bench.queue_upload(film.id)
+    film.bench.service.start()
+    await until(lambda: film.bench.service.offline)
+    assert broke
+    sent = film.bench.courier.uploads
+    there = film.bench.on_cloud()
+
+    await film.bench.service.resume()
+    again = await film.bench.settled(job)
+
+    assert again.status == Cloud115JobStatus.DONE, again.detail
+    assert film.bench.courier.uploads == sent + 2  # 只再传数据包与缓存包, 视频包不再传
+    assert there <= film.bench.on_cloud() and len(film.bench.on_cloud()) == len(there) + 2

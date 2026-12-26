@@ -144,7 +144,10 @@ async def recompute_rescrape(
 ) -> RecomputeRescrapeResponse:
     """(fork) 批量提交「需要定向重刮」的站: 离线重算只读缓存, 跨站一致性判出选错片的站不能当场联网重取, 结果里记成
     ``sites[站].same_number.status = needs_rescrape``; 这里把那些影片按「只重刮那些站」排成普通刮削 (点名的站强制重新请求并带
-    胜出那部片的线索, 其余站只读缓存; 不整理). 联网只发生在这些排出来的任务里, 不在离线重算里."""
+    胜出那部片的线索, 其余站只读缓存; 不整理). 联网只发生在这些排出来的任务里, 不在离线重算里.
+
+    (fork) 只给程序 / 脚本用, 界面没有入口.
+    """
     store = _store(runtime)
     if await store_api.get_run(store, body.run_id) is None:
         raise HTTPException(status_code=404, detail="没有这次运行")

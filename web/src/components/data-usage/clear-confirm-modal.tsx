@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { DataUsageItem } from "@/client/types.gen";
 import { FormModal } from "@/components/common/form-modal";
+import { BackupClearNote } from "@/components/data-usage/backup-details"; // (fork)
 import { useUsageLabels } from "@/hooks/use-usage-labels";
 import { sumBytes } from "@/lib/data-usage";
 import { formatFileSize } from "@/lib/utils";
@@ -57,6 +58,7 @@ export function ClearConfirmModal({ items, pending, onCancel, onConfirm }: Clear
             ))}
           </List>
         ) : null}
+        {items.some((item) => item.type === "database_backup") ? <BackupClearNote /> : null}
         {hasRedownload ? (
           <Text size="xs" c="dimmed">
             {t("confirm.redownloadNote")}

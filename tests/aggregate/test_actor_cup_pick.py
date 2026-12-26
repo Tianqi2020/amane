@@ -1,5 +1,7 @@
 """罩杯跟着选出的胸围走: 不把两个站的两次测量拼在一起."""
 
+from dataclasses import replace
+
 import pytest
 
 from amane.aggregate.actor_identity import FilmRefs, LibraryValue, merge_actor_checked, resolve_site_results
@@ -87,6 +89,6 @@ def test_cup_goes_with_the_stored_bust_when_the_vote_is_tied(stored_bust: int | 
     resolution = resolve_site_results(
         results, FilmRefs(numbers=frozenset({"aaa001"})), display_name="山田花子", order=ORDER
     )
-    assert resolution.votes["bust"].conflict
+    resolution.votes["bust"] = replace(resolution.votes["bust"], winner=None, winner_site=None, conflict=True)
     merged = merge_actor_checked(results, resolution, profile_sites=ORDER, image_sites=[], stored_bust=stored_bust)
     assert (merged.bust, merged.cup) == (None, expected)

@@ -24,10 +24,13 @@ from amane.handlers import (
     DiscardRestorePayload,
     ScanInvalidHandler,
     ScanInvalidPayload,
+    TestModeUndoHandler,
+    TestModeUndoPayload,
 )
 from amane.library import InventoryStore
 from amane.library.journal import ChangeJournal
 from amane.library.rar import password_matches_fingerprint
+from amane.library.rules import TRASH_DIRNAME
 from amane.library.undo import plan_undo, undo_fs_entry
 
 if TYPE_CHECKING:
@@ -382,6 +385,78 @@ async def test_discard_test_mode_keeps_originals_recoverable(
     stored = list((tmp_path / "lib").rglob(".amane_undo/**/*.amane-discard-*"))
     assert len(stored) == 2  # 测试模式: 原件进存放处而不是真删
     assert test_mode_journal.effective_entries()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_undoing_test_mode_also_clears_the_discard(
+    repo: Repository, tmp_path: Path, fake_rar: str, test_mode_journal: ChangeJournal
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    assert (await case.discard().handle(case.payload())).success is True
+
+    undo = TestModeUndoHandler(repo, discard_restore=case.restore())
+    assert (await undo.handle(TestModeUndoPayload())).success is True
+
+    case.untouched()
+    fresh = await case.refreshed()
+    assert fresh.discarded_at is None and fresh.discard is None
+    media = await repo.get_media_file_by_path(str(case.videos[0]))
+    assert media is not None and media.metadata_id == case.metadata.id
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_test_mode_undo_goes_on_when_clearing_one_film_fails(
+    repo: Repository,
+    tmp_path: Path,
+    fake_rar: str,
+    test_mode_journal: ChangeJournal,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    assert (await case.discard().handle(case.payload())).success is True
+
+    async def busy(metadata_id: int) -> None:
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(repo, "clear_metadata_discard", busy)
+    undo = TestModeUndoHandler(repo, discard_restore=case.restore())
+
+    assert (await undo.handle(TestModeUndoPayload())).success is True
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_test_mode_undo_leaves_a_row_bound_to_another_film(
+    repo: Repository, tmp_path: Path, fake_rar: str, test_mode_journal: ChangeJournal
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    assert (await case.discard().handle(case.payload())).success is True
+    other = await repo.upsert_metadata(number="ABC-999", title="O")
+    assert case.library.id is not None
+    await repo.create_media_file(case.library.id, path=str(case.videos[0]), size=len(VIDEO), metadata_id=other.id)
+
+    undo = TestModeUndoHandler(repo, discard_restore=case.restore())
+    assert (await undo.handle(TestModeUndoPayload())).success is True
+
+    media = await repo.get_media_file_by_path(str(case.videos[0]))
+    assert media is not None and media.metadata_id == other.id
+    assert (await case.refreshed()).discarded_at is not None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_restore_adopts_an_unbound_row_for_the_same_file(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    assert (await case.discard().handle(case.payload())).success is True
+    assert case.metadata.id is not None and case.library.id is not None
+    case.videos[0].write_bytes(VIDEO)
+    case.subs[0].write_bytes(SUB)
+    row = await repo.create_media_file(case.library.id, path=str(case.videos[0]), size=len(VIDEO))
+
+    result = await case.restore().handle(DiscardRestorePayload(metadata_id=case.metadata.id))
+
+    assert result.success is True, result.error
+    media = await repo.get_media_file_by_path(str(case.videos[0]))
+    assert media is not None and media.id == row.id and media.metadata_id == case.metadata.id
+    assert (await case.refreshed()).discarded_at is None
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -880,3 +955,49 @@ async def test_discard_in_flat_library_root_writes_no_movie_nfo(
     assert result.success is True, result.error
     assert result.result is not None and result.result.movie_nfo == "skipped_multi"
     assert not (lib / "movie.nfo").exists()
+
+
+async def _discard_and_undo(case: _Case) -> Path:
+    assert case.metadata.id is not None
+    assert (await case.discard().handle(case.payload())).success is True
+    restored = await case.restore().handle(DiscardRestorePayload(metadata_id=case.metadata.id))
+    assert restored.success is True, restored.error
+    [archive] = case.archives()
+    return archive
+
+
+def _trashed(case: _Case, name: str) -> list[Path]:
+    return [p for p in case.root.parent.rglob(name) if TRASH_DIRNAME in p.parts]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_again_after_undo_reuses_the_same_pack(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
+    """撤销弃置后视频没变: 直接沿用留下的视频包, 不用用户自己去删; 旁边的数据包重写, 旧的进回收目录."""
+    case = await _make(repo, tmp_path, fake_rar)
+    archive = await _discard_and_undo(case)
+    before = archive.read_bytes()
+
+    result = await case.discard().handle(case.payload())
+
+    assert result.success is True, result.error
+    assert archive.read_bytes() == before
+    assert not _trashed(case, archive.name)
+    assert not case.videos[0].exists()
+    fresh = await case.refreshed()
+    assert DiscardRecord.model_validate(fresh.discard).archives[0].archive_path == str(archive)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_again_after_the_video_changed_repacks(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
+    """视频换过了: 旧包移进回收目录 (不删), 打新包."""
+    case = await _make(repo, tmp_path, fake_rar)
+    archive = await _discard_and_undo(case)
+    before = archive.read_bytes()
+    case.videos[0].write_bytes(VIDEO[::-1])
+
+    result = await case.discard().handle(case.payload())
+
+    assert result.success is True, result.error
+    [old] = _trashed(case, archive.name)
+    assert old.read_bytes() == before
+    assert archive.read_bytes() != before

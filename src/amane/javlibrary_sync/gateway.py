@@ -22,12 +22,14 @@ from ..crawlers.base import guard_site_access
 from ..net.errors import FailureReason, SourceError
 from ..net.host_exclusive import HostExclusive
 from ..net.site_session import BUDGET_EXHAUSTED_DETAIL
+from ..transient import NETWORK_SITE_REASONS
 from .errors import ItemFailed, StopReason, SyncStopped
 from .parse import (
     DetailState,
     ListKind,
     ListPage,
     NotAListPage,
+    NotASearchPage,
     SearchHit,
     parse_detail_state,
     parse_list_page,
@@ -194,7 +196,12 @@ class HttpGateway:
 
     async def fetch_list(self, kind: ListKind, page: int) -> ListPage:
         url = f"{self._base}/cn/mv_{kind.value}.php?page={page}"
-        html = await self._guarded(url, lambda: self._client.get_html(url))
+        try:
+            html = await self._guarded(url, lambda: self._client.get_html(url))
+        except ItemFailed as exc:  # (fork) 清单页都取不到是整体连不上, 不是某一部片的事
+            if exc.category in NETWORK_SITE_REASONS:
+                raise SyncStopped(StopReason.UNREACHABLE) from exc
+            raise
         try:
             return parse_list_page(html)
         except NotAListPage as exc:
@@ -215,7 +222,10 @@ class HttpGateway:
     async def search(self, number: str) -> SearchHit:
         url = f"{self._base}/cn/vl_searchbyid.php?keyword={quote(number)}"
         html = await self._guarded(url, lambda: self._client.get_html(url))
-        hit = parse_search_result(html, number)
+        try:
+            hit = parse_search_result(html, number)
+        except NotASearchPage as exc:
+            raise ItemFailed("page_unrecognized") from exc
         if hit.detail is not None and (page := _SEGMENT.get()) is not None:
             page.remember(hit.detail)  # 唯一命中时检索结果就是详情页, 也是最近打开的一页
         return hit

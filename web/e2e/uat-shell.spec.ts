@@ -97,7 +97,7 @@ test("媒体库的「清理」里能直接去这个库的回收站", async ({ pa
 
 test("切到英文再切回中文, 刷新后仍记得", async ({ page }) => {
   await page.goto("/meta");
-  const languages = page.getByRole("button", { name: "language" });
+  const languages = page.getByRole("button", { name: /^(语言|Language)$/ });
   await languages.click();
   await page.getByRole("menuitem", { name: "English" }).click();
   await expect(page.getByRole("heading", { name: "Films", level: 2 })).toBeVisible();

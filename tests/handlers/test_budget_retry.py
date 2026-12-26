@@ -122,7 +122,10 @@ async def test_recovered_budget_queues_only_that_site_with_a_cap(monkeypatch: py
     assert queued == expected == 15
     [(_, payloads, priority)] = repo.created
     assert priority == -2
-    assert all(p.only_sites == ["javlibrary"] and p.fresh_sites == ["javlibrary"] and p.no_organize for p in payloads)
+    assert all(
+        p.only_sites == ["javlibrary"] and p.fresh_sites == ["javlibrary"] and p.no_organize and p.own_retry
+        for p in payloads
+    )
     # 同一批不重复排
     assert await scheduler.tick() == 15
     assert {p.number for p in repo.created[1][1]}.isdisjoint({p.number for p in repo.created[0][1]})

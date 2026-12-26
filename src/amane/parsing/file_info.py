@@ -14,7 +14,7 @@ import math
 import re
 import unicodedata
 from collections.abc import Collection, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from functools import lru_cache  # (fork)
 from pathlib import Path
@@ -598,6 +598,13 @@ def is_subtitle_of(video: str | Path, subtitle_name: str) -> bool:
     return _matched(info, subtitle_stem(Path(video).name), _video_cd(video), _subtitle_key(subtitle_name))
 
 
+SUBTITLE_MATCH_VERSION = 2
+"""(fork) 字幕关联规则版本: 规则放宽后手动加一, 原来记「没有外挂字幕」的文件由「重判字幕」任务再找一遍."""
+
+#: 字幕名开头的厂商数字前缀 (``36ABC-123`` 的 ``36``).
+_MAKER_DIGITS = re.compile(r"^\d{1,4}(?=[a-z])")
+
+
 class SubtitleIndex:
     """同层子项的索引: 一次解析后可供同层多个视频判定.
 
@@ -610,8 +617,12 @@ class SubtitleIndex:
         candidates = {f".{ext.lower().lstrip('.')}" for ext in subtitle_extensions}
         self._by_number: dict[str, list[_SubtitleKey]] = {}
         self._unnumbered: list[_SubtitleKey] = []
+        self._prefixed: dict[str, list[_SubtitleKey]] = {}  # (fork) 去掉厂商数字前缀后的番号
+        self._names: list[str] = []
+        self._films: set[str | None] | None = None
         if not candidates:
             return
+        sibling_names = self._names = list(sibling_names)
         for name in sibling_names:
             if f".{name.rsplit('.', 1)[-1].casefold()}" not in candidates:
                 continue
@@ -620,6 +631,28 @@ class SubtitleIndex:
                 self._unnumbered.append(key)
             else:
                 self._by_number.setdefault(key.number, []).append(key)
+                if (bare := _MAKER_DIGITS.sub("", key.number)) != key.number:
+                    self._prefixed.setdefault(bare, []).append(replace(key, number=bare))
+
+    def _other_films(self, number: str) -> bool:
+        """(fork) 这一层除了番号 ``number`` 的正片外还有没有别的正片 (分段、两个版本算同一部; 预告片不算)."""
+        if self._films is None:
+            from ..library.rules import MEDIA_EXTENSIONS  # library 反过来依赖本模块
+
+            self._films = set()
+            for name in self._names:
+                path = Path(name)
+                if path.suffix.lower() in MEDIA_EXTENSIONS and not path.stem.casefold().endswith("-trailer"):
+                    found = parse_file_info(text=name).number
+                    self._films.add(found.casefold() if found else None)
+        return bool(self._films - {number})
+
+    def unclaimed_prefixed(self, video: str | Path) -> list[str]:
+        """(fork) 去掉厂商数字前缀后对得上 ``video``、但同一层还有别的正片而没认的字幕名."""
+        number = parse_file_info(text=Path(video).name).number
+        if number is None or not self._other_films(number.casefold()):
+            return []
+        return [key.name for key in self._prefixed.get(number.casefold(), [])]
 
     def find(self, video: str | Path) -> list[str]:
         """与 ``video`` 关联的字幕名, 保持建索引时的顺序. 与视频同名的子项不算.
@@ -631,6 +664,10 @@ class SubtitleIndex:
         pool = self._by_number.get(info.number.casefold(), []) if info.number is not None else self._unnumbered
         stem = subtitle_stem(name)
         cd = _video_cd(video)
+        number = info.number.casefold() if info.number is not None else None
+        # (fork) 只有一部正片时, 带厂商数字前缀的同番号字幕也算它的.
+        if number is not None and number in self._prefixed and not self._other_films(number):
+            pool = [*pool, *self._prefixed[number]]
         return [key.name for key in pool if key.name.casefold() != name.casefold() and _matched(info, stem, cd, key)]
 
 

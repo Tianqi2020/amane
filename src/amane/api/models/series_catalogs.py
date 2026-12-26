@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ...crawlers.series_facets import WorkFormat, WorkSource
 from ...db.models import SeriesKindSource, SeriesWorkKind, SeriesWorkStatus
@@ -131,6 +131,9 @@ class SeriesWorkItem(BaseModel):
     content_id: str | None
     title: str | None
     release: str | None
+    """DMM 一览给的日期 (配信开始日)."""
+    official_release: str | None = None
+    """(fork) 官方资料库的实体发售日."""
     cover_url: str | None
     """来源给的封面网址 (下架片可能已换成占位图); 页面优先用 ``cover_local``."""
     held: bool = False
@@ -139,6 +142,10 @@ class SeriesWorkItem(BaseModel):
     """片库里已有同号影片时它的 id (系列补全页点封面可进影片详情)."""
     library_cover_url: str | None
     """片库里那部影片的封面地址 (资源 / 外链地址, 前端按影片封面的方式显示); 有它时页面不用下面的缓存图."""
+    library_release: str | None = None
+    """(fork) 片库里那部影片自己的发行日."""
+    sort_date: str | None = None
+    """(fork) 按发售日排序用的日期: 清单日期与官方发售日差得远时是官方的."""
     library_still_urls: list[str] = []
     """(fork) 片库里那部影片的剧照地址 (同 ``library_cover_url`` 的取法); 封面不是横版时卡片拿第一张顶替."""
     image_status: SeriesImageStatus
@@ -201,6 +208,8 @@ class SeriesActorHintsResponse(BaseModel):
 
 
 class SeriesWorkKindRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
+
     kind: SeriesWorkKind | None
     """人工指定的种类; 空表示撤销人工分类, 下次分类时重判."""
     original: str | None = Field(default=None, description="原片番号 (分割版 / 重发 / 版本时可填)")
@@ -243,6 +252,8 @@ class SeriesSourcesRequest(BaseModel):
 
 
 class SeriesSeenRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
+
     catalog_ids: list[int] | None = Field(
         default=None, min_length=1, description="要标为已看的清单; 与 work_ids 都不给表示全部"
     )
@@ -280,6 +291,9 @@ class SeriesAlertItem(BaseModel):
     number: str
     title: str | None
     release: str | None
+    """DMM 一览给的日期 (配信开始日)."""
+    official_release: str | None = None
+    """(fork) 官方资料库的实体发售日."""
     cover_url: str | None
     image_status: SeriesImageStatus
     cover_local: str | None

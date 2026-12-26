@@ -7,6 +7,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from ..db.models import TaskErrorKind, TaskType
+from ..task_warnings import TaskWarning, merge_into  # (fork)
 
 type ProgressCallback = Callable[[int, int, str], Coroutine[Any, Any, None]]
 
@@ -22,6 +23,18 @@ class FollowupTask(BaseModel):
     priority: int = 0
 
 
+@dataclass(frozen=True)
+class RetryPlan:
+    """(fork) 这次有一部分 (或全部) 是网络类暂时失败: 过一会只重做这部分. ``payload`` 为 ``None`` 时原样重做."""
+
+    reason: str
+    payload: dict | None = None
+    items: int = 0
+    """没做成的项数 (站数、条数)."""
+    network: bool = True
+    """原因是网络类暂时失败, 可以自动重做; 否则只给用户手动的「重做失败项」."""
+
+
 @dataclass
 class TaskResult[R: BaseModel | dict]:
     success: bool
@@ -30,16 +43,23 @@ class TaskResult[R: BaseModel | dict]:
     followups: list[FollowupTask] = field(default_factory=list)
     error_kind: TaskErrorKind | None = None  # (fork) 失败原因类别; 对象已不存在等永久性失败填它, 任务页据此不给重试
 
+    warnings: list[TaskWarning] = field(default_factory=list)  # (fork) 「完成但有问题」, 见 ``amane/task_warnings.py``
+    llm_unreachable: str | None = None  # (fork) 途中翻译 / 模型服务连不上 (``task_issues.run_collecting`` 填)
+    retry: RetryPlan | None = None  # (fork) 要不要过一会重做没做成的部分 (类型须在 ``transient.NETWORK_RETRY_TYPES``)
+    no_retry: bool = False  # (fork) 处理器判过了: 这次不自动重试, 执行器不再按报错文字猜
+    keep_followups: bool = False  # (fork) 处理器报的是成功、改判成失败的: 后继任务照建
+
     def as_dict(self) -> dict | None:
         """结果载荷的唯一落库形状: 以 JSON 模式 dump, 由 `tasks.result` 列的 `json.dumps` 直接写出.
 
         传 dict 时不做校验, 载荷须自带 JSON 原生值 (与 payload 侧的 `_payload_dict` 对称).
         """
+        dumped = None
         if isinstance(self.result, dict):
-            return self.result
-        if isinstance(self.result, BaseModel):
-            return self.result.model_dump(mode="json")
-        return None
+            dumped = self.result
+        elif isinstance(self.result, BaseModel):
+            dumped = self.result.model_dump(mode="json")
+        return merge_into(dumped, self.warnings)  # (fork)
 
 
 class TaskHandler[P: BaseModel | dict = dict, R: BaseModel | dict = dict](ABC):

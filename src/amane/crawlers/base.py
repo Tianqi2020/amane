@@ -13,6 +13,7 @@ from ..net.errors import FailureReason, SourceError
 from ..net.site_accounts import AccountPicker, run_with_account  # (fork) 多账号
 from ..net.site_session import (
     ACCOUNT_SUSPENDED_DETAIL,
+    BACKFILL_SHARE_DETAIL,
     BUDGET_EXHAUSTED_DETAIL,
     CIRCUIT_OPEN_DETAIL,
     last_send_seq,
@@ -86,8 +87,8 @@ def guard_site_access(client: HttpClient | None, url: str) -> bool:
         return probe
     if detail == ACCOUNT_SUSPENDED_DETAIL:
         raise SourceError(FailureReason.ACCOUNT_SUSPENDED, url=url, detail=ACCOUNT_SUSPENDED_DETAIL)
-    if detail == BUDGET_EXHAUSTED_DETAIL:
-        raise SourceError(FailureReason.RATE_LIMITED, url=url, detail=BUDGET_EXHAUSTED_DETAIL)
+    if detail in (BUDGET_EXHAUSTED_DETAIL, BACKFILL_SHARE_DETAIL):
+        raise SourceError(FailureReason.RATE_LIMITED, url=url, detail=detail)
     raise SourceError(FailureReason.LOGIN_REQUIRED, url=url, detail=CIRCUIT_OPEN_DETAIL)
 
 
@@ -303,7 +304,7 @@ class Crawler(ABC):
         else:
             url = await self._search(query, options)
         if not url:
-            self.logger.warning("search miss", number=number, language=lang)
+            self.logger.info("search miss", number=number, language=lang)
             return None
         self.logger.info("search hit", number=number, url=url, language=lang)
 

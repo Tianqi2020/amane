@@ -5,8 +5,9 @@
 1. avbase 演员页原创单体作品最新一部的署名 (``crawlers/actor/avbase_credits.py``, 结果在 avbase 快照的
    ``current_name`` / ``current_name_basis``), 且这个名字另有一个与 avbase 不同来源组 (``source_group``) 的资料站页面
    (主名 / 现名 / 别名) 或这次的 sougouwiki 结果也记着: 「这个署名是这位演员」只有 avbase 一站说时不采用
-   (素人企划给职业演员起的化名, avbase 也归到本人名下).
-2. avbase 看过作品却定不下 (没有原创作品 / 两个名字并用)、或署名没有别站记载时: minnano 与 avbase 的主名是同一写法就用它.
+   (素人企划给职业演员起的化名, avbase 也归到本人名下). 别站都只把它记作别名, 而至少 ``MIN_MAIN_NAME_GROUPS`` 个来源组的主名
+   一致写着另一个名字时也不采用 (``_settled_elsewhere``): 那是她的一个化名, 不是改名.
+2. avbase 看过作品却定不下 (没有原创作品 / 两个名字并用)、或署名没通过第 1 条的核对时: minnano 与 avbase 的主名是同一写法就用它.
    avbase 快照没看过作品 (旧格式, 没有 ``current_name_basis``) 时不走这条: 主名可能早已改过, 不能用旧快照把已经按作品定下的名字改回去
    (这样的存量由 ``handlers/actor_site_backfill.py::queue_avbase_credit_backfill`` 排 avbase 重刮补齐, 补齐后再按本规则定名).
    这条有两道护栏 (调用方传入当前展示名 ``display`` 时生效): 展示名要出现在两站任一页面的别名里 (证明是同一个人改的名, 不是两个人);
@@ -20,29 +21,52 @@
    不把全名展示名换成通用名 (``is_generic_name``): 多人共用, 认不出是谁.
 5. minnano 与另一个来源组的资料站主名是同一写法 (第 2 条的护栏照查): avbase 按展示名找到了另一位 / 没有结果时靠它.
    两站的主名也会停在旧名, 所以排在能看出先后的依据之后; avbase 快照没看过作品时同第 2 条, 不走.
-6. sougouwiki 页面跳转到的页面名 (``ActorMetadata.current_name``).
+6. avbase 的署名因别站主名一致而没采用 (第 1 条), 展示名却正是这个署名 (或已经是那个主名) 时, 用那个主名.
+7. sougouwiki 页面跳转到的页面名 (``ActorMetadata.current_name``).
 
-第 3、4 条以当前展示名为输入, 但不会来回翻: 改成的名字再算一遍仍是它.
+第 2、5、6、7 条的名字还要过作品表这一关 (``_is_outdated``): avbase 演员页第 1 页一次都没署过它、却署过展示名的不采用;
+它最近一部非合集作品比展示名的早的, 要拿它当主名的来源组更多才采用 (展示名已判为化名时不比日期).
 
-纯函数, 不读库. 调用方: ``handlers/actor_stage_name.py::StageNameUpdater.apply``.
+第 3、4、6 条与作品表这一关以当前展示名为输入, 不会来回翻, 但换了展示名后护栏的结论会变, 一遍不一定到头: ``settle_current_name`` 拿定出的名字
+当展示名接着算, 到不动为止 (至多 ``MAX_SETTLE_ROUNDS`` 遍, 还在变就记警告、保留原名).
+
+纯函数, 不读库. 调用方: ``handlers/actor_stage_name.py::StageNameUpdater.latest_name``.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections import defaultdict
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 
+import structlog
+
 from ..crawlers.actor import ActorMetadata
-from ..crawlers.actor.avbase_credits import parallel_names
+from ..crawlers.actor.avbase_credits import label_alias, parallel_names
 from ..enums import SiteName
+from ..parsing.actor_name import year_marked_base
+from ..utils.jp_variants import to_standard
 from ..utils.name_key import match_key
 from .actor_identity import source_group
 from .film_name_credits import NameCredit, newest_credit
 from .name_strength import is_generic_name
 
-__all__ = ["SOUGOUWIKI_BASIS", "CurrentName", "decide_current_name"]
+__all__ = [
+    "MAX_SETTLE_ROUNDS",
+    "SOUGOUWIKI_BASIS",
+    "CurrentName",
+    "decide_current_name",
+    "settle_current_name",
+]
+
+logger = structlog.get_logger(__name__)
+
+MAX_SETTLE_ROUNDS = 5
 
 SOUGOUWIKI_BASIS = "sougouwiki 记载的最新艺名"
+
+MIN_MAIN_NAME_GROUPS = 2
+"""这么多个来源组 (不含 avbase 一组) 的主名一致, 才足以否定 avbase 的署名."""
 
 
 @dataclass(frozen=True)
@@ -50,6 +74,33 @@ class CurrentName:
     name: str
     basis: str
     """依据, 写进改名 / 合并的审核记录."""
+
+
+def settle_current_name(
+    snapshots: Mapping[str, ActorMetadata],
+    sougouwiki: ActorMetadata | None,
+    display: str = "",
+    official_names: Sequence[str] = (),
+    credits: Sequence[NameCredit] = (),
+) -> CurrentName | None:
+    """``decide_current_name`` 算到名字不动为止, 返回停下来的名字与改到它时的依据; 到上限还在变返回 ``None`` (不改名). 参数同它."""
+    name, result = display, None
+    for _ in range(MAX_SETTLE_ROUNDS):
+        step = decide_current_name(snapshots, sougouwiki, name, official_names, credits)
+        if step is None or (result is not None and _same_name(step.name, name)):
+            return result
+        if _same_name(step.name, name):
+            return step
+        name, result = step.name, step
+    logger.warning("actor stage name did not settle, keeping the current name", display=display, last=name)
+    return None
+
+
+def _same_name(new: str, shown: str) -> bool:
+    """改名那一步当作没改的几种写法 (与 ``StageNameUpdater.apply`` 同一口径): 比对键 / 新旧字体相同, 或只多了年份括号."""
+    return (
+        match_key(new) == match_key(shown) or to_standard(new) == to_standard(shown) or year_marked_base(new) == shown
+    )
 
 
 def decide_current_name(
@@ -64,13 +115,20 @@ def decide_current_name(
     ``display`` / ``official_names``: 当前展示名与官方出演者栏给这位演员署过的名字 (含括号里的写法), 用于第 2、5 条的两道护栏; ``display`` 为空不查.
     ``credits``: 库里影片对她的署名 (第 3、4 条)."""
     avbase = snapshots.get(str(SiteName.AVBASE))
+    denied = label_alias(avbase.current_name_basis) if avbase is not None else ""
+    mains = _main_names(snapshots, sougouwiki)
+    settled: str | None = None
     if avbase is not None and avbase.current_name_basis:
         reason = avbase.current_name_basis
         if avbase.current_name:
             site = _vouching_site(avbase.current_name, snapshots, sougouwiki)
-            if site is not None:
+            settled = _settled_elsewhere(avbase, snapshots, sougouwiki)
+            if site is not None and settled is None:
                 return CurrentName(avbase.current_name, f"{reason}, {site} 也记着这个名字")
-            reason = f"avbase 署名「{avbase.current_name}」别的资料站都没记载"
+            reason = f"avbase 署名「{avbase.current_name}」" + (
+                "别的资料站都没记载" if site is None else f"别的资料站只记作别名, 主名多是「{settled}」"
+            )
+            denied = avbase.current_name
         minnano = snapshots.get(str(SiteName.MINNANO))
         if (
             minnano is not None
@@ -78,6 +136,7 @@ def decide_current_name(
             and avbase.name
             and match_key(minnano.name) == match_key(avbase.name)
             and _main_name_is_safe(display, official_names, minnano, avbase)
+            and not _is_outdated(avbase.name, display, avbase, denied, mains)
         ):
             return CurrentName(avbase.name, f"minnano 与 avbase 的主名一致 ({reason})")
         if (among := _among_parallel(avbase, snapshots, display, official_names, credits)) is not None:
@@ -86,11 +145,43 @@ def decide_current_name(
     newest = newest_credit(credits, [display, current], [m.name or "" for m in snapshots.values()])
     if newest is not None and (is_generic_name(display) or not is_generic_name(newest.name)):
         return CurrentName(newest.name, newest.basis)
-    if (avbase is None or avbase.current_name_basis) and (
-        agreed := _agreed_name(snapshots, display, official_names)
-    ) is not None:
+    if (
+        (avbase is None or avbase.current_name_basis)
+        and (agreed := _agreed_name(snapshots, display, official_names)) is not None
+        and not _is_outdated(agreed.name, display, avbase, denied, mains)
+    ):
         return agreed
-    return CurrentName(current, SOUGOUWIKI_BASIS) if current else None
+    if (
+        settled is not None
+        and match_key(display) in {match_key(denied), match_key(settled)}
+        and not _is_outdated(settled, display, avbase, denied, mains)
+    ):
+        return CurrentName(
+            settled, f"avbase 署名「{denied}」只是别名, {len(mains[match_key(settled)])} 个来源组的主名一致"
+        )
+    if current and not _is_outdated(current, display, avbase, denied, mains):
+        return CurrentName(current, SOUGOUWIKI_BASIS)
+    return None
+
+
+def _is_outdated(
+    name: str, display: str, avbase: ActorMetadata | None, denied: str, mains: Mapping[str, Collection[str]]
+) -> bool:
+    """资料站给的 ``name`` 按 avbase 作品表看不是展示名之后的新名字: 表里一次都没署过它、却署过展示名; 或它最近一部非合集作品比展示名的早,
+    而拿它当主名的来源组又不比拿展示名当主名的多. 没有作品表时不查.
+
+    ``denied``: avbase 上已经判为化名的署名, 展示名就是它时不比日期 (化名的作品往往最新); ``mains``: 见 ``_main_names``."""
+    new_key, old_key = match_key(name), match_key(display)
+    if avbase is None or not avbase.credited_names or new_key == old_key:
+        return False
+    last: dict[str, str] = {}
+    for credited, day in avbase.credited_names.items():
+        last[match_key(credited)] = max(last.get(match_key(credited), ""), day)
+    if new_key not in last or old_key not in last:
+        return new_key not in last and old_key in last
+    if old_key == match_key(denied) or last[new_key] >= last[old_key]:
+        return False
+    return len(mains.get(new_key, ())) <= len(mains.get(old_key, ()))
 
 
 def _among_parallel(
@@ -166,11 +257,51 @@ def _main_name_is_safe(display: str, official_names: Sequence[str], *pages: Acto
 def _vouching_site(name: str, snapshots: Mapping[str, ActorMetadata], sougouwiki: ActorMetadata | None) -> str | None:
     """与 avbase 不同来源组、页面上也记着 ``name`` 的站 (先看库里的可信快照, 再看这次的 sougouwiki 结果); 没有时 ``None``."""
     key = match_key(name)
-    avbase_group = source_group(str(SiteName.AVBASE))
-    pages = [(site, meta) for site, meta in snapshots.items() if source_group(site) != avbase_group]
-    if sougouwiki is not None:
-        pages.append((str(SiteName.SOUGOUWIKI), sougouwiki))
-    for site, meta in pages:
+    for site, meta in _other_pages(snapshots, sougouwiki):
         if key in {match_key(n) for n in (meta.name, meta.current_name, *meta.aliases) if n}:
             return site
     return None
+
+
+def _settled_elsewhere(
+    avbase: ActorMetadata, snapshots: Mapping[str, ActorMetadata], sougouwiki: ActorMetadata | None
+) -> str | None:
+    """avbase 的署名在别站都不是主名 / 现名, 而 ``MIN_MAIN_NAME_GROUPS`` 个以上来源组的主名一致时, 那个主名; 否则 ``None``.
+
+    avbase 自己的主名就是这个署名时不查: 那是站点编辑认定的名字, 不是一个厂牌的署名."""
+    key = match_key(avbase.current_name or "")
+    if key == match_key(avbase.name or ""):
+        return None
+    if any(
+        key in {match_key(n) for n in (meta.name, meta.current_name) if n}
+        for _, meta in _other_pages(snapshots, sougouwiki)
+    ):
+        return None
+    mains = _main_names(snapshots, sougouwiki)
+    top = max(mains, key=lambda k: len(mains[k]), default=None)
+    if top is None or len(mains[top]) < MIN_MAIN_NAME_GROUPS:
+        return None
+    return next(main for _, meta in _other_pages(snapshots, sougouwiki) if match_key(main := _main_name(meta)) == top)
+
+
+def _main_name(meta: ActorMetadata) -> str:
+    return meta.current_name or meta.name or ""
+
+
+def _main_names(snapshots: Mapping[str, ActorMetadata], sougouwiki: ActorMetadata | None) -> dict[str, set[str]]:
+    """资料站的主名 (有现名的取现名; 比对键) -> 这样写的来源组, 不含 avbase 一组."""
+    groups: defaultdict[str, set[str]] = defaultdict(set)
+    for site, meta in _other_pages(snapshots, sougouwiki):
+        if main := _main_name(meta):
+            groups[match_key(main)].add(source_group(site))
+    return dict(groups)
+
+
+def _other_pages(
+    snapshots: Mapping[str, ActorMetadata], sougouwiki: ActorMetadata | None
+) -> Iterator[tuple[str, ActorMetadata]]:
+    """与 avbase 不同来源组的页面: 库里的可信快照, 再加这次的 sougouwiki 结果."""
+    avbase_group = source_group(str(SiteName.AVBASE))
+    yield from ((site, meta) for site, meta in snapshots.items() if source_group(site) != avbase_group)
+    if sougouwiki is not None:
+        yield str(SiteName.SOUGOUWIKI), sougouwiki

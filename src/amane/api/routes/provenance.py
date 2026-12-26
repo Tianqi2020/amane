@@ -1,5 +1,6 @@
 """刮削来历: 影片各步骤是按哪份设置、哪个代码版本刮出来的. 口径见 ``observability/provenance.py``."""
 
+import asyncio
 from datetime import datetime
 from typing import Annotated
 
@@ -8,10 +9,13 @@ from starlette.status import HTTP_202_ACCEPTED
 
 from ...build_info import code_version
 from ...db.models import SortOrder
+from ...db.raw_archive import read_field_changes
 from ...db.review_sort import StaleProvenanceSortField
 from ...observability.provenance import ProvenanceStage, StageJudge
 from ..deps import ConfigDep, RepoDep
 from ..models.provenance import (
+    FieldChangeItem,
+    FieldChangesResponse,
     ProvenanceRedoRequest,
     ProvenanceRedoResponse,
     ProvenanceStageSummary,
@@ -103,3 +107,12 @@ async def redo_provenance_stage(
         missing=out.missing,
         task_ids=out.task_ids,
     )
+
+
+@router.get("/field-changes/{metadata_id}")
+async def film_field_changes(
+    metadata_id: int, limit: Annotated[int, Query(ge=1, le=500)] = 200
+) -> FieldChangesResponse:
+    """(fork) 这部影片字段的改前改后 (程序与手改), 新的在前."""
+    rows = await asyncio.to_thread(read_field_changes, "metadata", metadata_id, limit)
+    return FieldChangesResponse(items=[FieldChangeItem.model_validate(row) for row in rows])

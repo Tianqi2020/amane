@@ -15,6 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ...utils.trailer_quality import best_first  # (fork)
 from ..editions import EditionRef, tight_runtime
 from ..same_number import (
     Candidate,
@@ -27,7 +28,8 @@ from ..same_number import (
     year_clue,
 )
 from ..work_number import split_cid_number
-from .models import R18Named, R18Person, R18SeriesWork, R18Video, R18VideoDetail, R18WorkTraits
+from .models import R18Named, R18Person, R18Product, R18SeriesWork, R18Video, R18VideoDetail, R18WorkTraits
+from .sibling_fill import fill_from_siblings
 
 if TYPE_CHECKING:
     from ..models import FileDuration, SearchHint
@@ -39,6 +41,14 @@ _TITLE_SIMILARITY = 0.5
 
 def _normalize(number: str) -> tuple[str, str] | None:
     return split_cid_number(number)
+
+
+def padded_dvd_id(number: str) -> str:
+    """(fork) 镜像里有些品番的编号补到 6 位 (``XYZ-000054``); 拆不出番号时给原样大写 (不多匹配任何行)."""
+    parsed = _normalize(number)
+    if not parsed:
+        return number.upper()
+    return f"{parsed[0].upper()}-{int(parsed[1]):06d}"
 
 
 def content_id_candidates(number: str) -> list[str]:
@@ -280,7 +290,12 @@ class R18Repository:
             "ORDER BY release_date ASC NULLS LAST, content_id LIMIT 50"
         )
         result = await self.session.execute(stmt, {"number": number, "cids": candidates})
-        return [dict(row) for row in result.mappings().all()]
+        rows = [dict(row) for row in result.mappings().all()]
+        if not rows and (padded := padded_dvd_id(number)) != number.upper():
+            # (fork) 原样一行都没有才按补零写法查: 有原写法的片不因此多带进别的行
+            result = await self.session.execute(stmt, {"number": padded, "cids": []})
+            rows = [dict(row) for row in result.mappings().all()]
+        return rows
 
     async def find_mono_content_ids(self, number: str, limit: int = 3) -> list[str]:
         """番号的通販 (mono) 行 cid, 最早发行的在前. 通販 cid 带厂牌前缀 (``1moon003``、``h_1234abc123`` 一类),
@@ -293,7 +308,11 @@ class R18Repository:
         result = await self.session.execute(
             stmt, {"number": number, "cids": content_id_candidates(number), "limit": limit}
         )
-        return [str(row[0]) for row in result.all() if row[0]]
+        found = [str(row[0]) for row in result.all() if row[0]]
+        if not found and (padded := padded_dvd_id(number)) != number.upper():  # (fork) 同上
+            result = await self.session.execute(stmt, {"number": padded, "cids": [], "limit": limit})
+            found = [str(row[0]) for row in result.all() if row[0]]
+        return found
 
     async def find_edition_rows(
         self, number: str, *, anchor: dict | None = None, anchor_cid: str | None = None
@@ -393,7 +412,9 @@ class R18Repository:
             )
             for content_id, runtime in rows.all():
                 known = out.get(content_id)
-                out[content_id] = R18WorkTraits(runtime_mins=runtime or (known.runtime_mins if known else None))
+                # (fork) 同一商品编号几行 (配信 / 通販): 取最长的, 分割配信的单段不当整片片长
+                longest = max((runtime or 0), (known.runtime_mins or 0) if known else 0)
+                out[content_id] = R18WorkTraits(runtime_mins=longest or None)
             cats = await self.session.execute(
                 text(
                     "SELECT content_id, category_id FROM derived_video_category "
@@ -407,6 +428,28 @@ class R18Repository:
                     update={"category_ids": sorted({*traits.category_ids, category_id})}
                 )
         return out
+
+    async def work_products(self, content_ids: Sequence[str], numbers: Sequence[str]) -> list[R18Product]:
+        """(fork) 商品编号或番号对得上的全部商品行 (不限系列编号), 带女优; 归到哪部作品由 ``crawlers/series_facts.py`` 定."""
+        cids = list(dict.fromkeys(content_ids))
+        wanted = list(dict.fromkeys(n.upper() for n in numbers))
+        found: dict[tuple[str, str | None], R18Product] = {}
+        for start in range(0, max(len(cids), len(wanted)), 500):
+            rows = await self.session.execute(
+                text(
+                    "SELECT content_id, dvd_id, service_code, release_date, runtime_mins FROM derived_video "
+                    "WHERE content_id = ANY(:cids) OR upper(dvd_id) = ANY(:numbers)"
+                ),
+                {"cids": cids[start : start + 500], "numbers": wanted[start : start + 500]},
+            )
+            for row in rows.mappings().all():
+                product = R18Product.model_validate(dict(row))
+                found[(product.content_id, product.service_code)] = product
+        ids = list(dict.fromkeys(p.content_id for p in found.values()))
+        cast: dict[str, list[str]] = {}
+        for start in range(0, len(ids), 500):
+            cast.update(await self._series_actresses(ids[start : start + 500]))
+        return [p.model_copy(update={"actresses": cast.get(p.content_id, [])}) for p in found.values()]
 
     async def get_detail_by_content_id(
         self, content_id: str, number: str, file_duration: FileDuration | None = None
@@ -517,7 +560,8 @@ class R18Repository:
             except SQLAlchemyError, OSError, TimeoutError:
                 logger.warning("edition reselect failed, keeping the first row", number=number, exc_info=True)
 
-        return await self._build_detail(row, mono_row, edition, candidates)
+        detail = await self._build_detail(row, mono_row, edition, candidates)
+        return await fill_from_siblings(self, number, row, detail)  # (fork) 主记录空的导演 / 系列 / 厂牌
 
     async def _build_detail(
         self, row: dict, mono_row: dict | None, edition: EditionRef | None, candidates: list[EditionRef]
@@ -622,9 +666,10 @@ class R18Repository:
         return [R18Named.model_validate(dict(r)) for r in rows]
 
     async def _trailer(self, content_id: str) -> str | None:
-        stmt = text("SELECT url FROM source_dmm_trailer WHERE content_id = :cid LIMIT 1")
-        row = (await self.session.execute(stmt, {"cid": content_id})).first()
-        return row[0] if row else None
+        stmt = text("SELECT url FROM source_dmm_trailer WHERE content_id = :cid ORDER BY url")
+        rows = (await self.session.execute(stmt, {"cid": content_id})).all()
+        # (fork) 一部片可能有几档: 取最高的 (看不出档位的排在后面)
+        return next(iter(best_first(row[0] for row in rows if row[0])), None)
 
     @staticmethod
     def index_signature(definition: str) -> str:

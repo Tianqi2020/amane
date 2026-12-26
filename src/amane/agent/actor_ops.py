@@ -9,6 +9,7 @@ from ..db.models import FacetKind, TaskType
 from ..db.repo_types import ActorPersonFields, WriteMode
 from ..enums import ActorField
 from ..handlers.models import ActorScrapePayload, CacheKind
+from ..handlers.nfo_follow import follow_nfo
 from ..utils.dates import normalize_partial_date
 from .tools import TOOL_OK, AgentDeps, unknown_field_error
 
@@ -113,11 +114,12 @@ def build_actor_ops_capability() -> Capability[AgentDeps]:
         if not cleaned:
             return {"error": "名字不能为空"}
         try:
-            item = await ctx.deps.repo.rename_facet(FacetKind.ACTOR, actor_id, cleaned)
+            change = await ctx.deps.repo.rename_facet_change(FacetKind.ACTOR, actor_id, cleaned)
         except ValueError as exc:
             return {"error": str(exc)}
-        if item is None:
+        if change.item is None:
             return {"error": f"actor {actor_id} 不存在"}
+        await follow_nfo(ctx.deps.repo, change, sync_nfo=False, enabled=False)
         return TOOL_OK
 
     @cap.tool

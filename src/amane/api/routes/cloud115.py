@@ -22,7 +22,7 @@ from ...cloud115.api import (
     Session,
     TwoStepNeeded,
 )
-from ...cloud115.classify import Classifier, Cloud115Category, JunkRule, match_key
+from ...cloud115.classify import Cloud115Category, JunkRule, match_key
 from ...cloud115.holds import HoldsUnavailable
 from ...cloud115.password_login import has_credentials, password_login, send_sms, sms_login
 from ...cloud115.plan import FILM_CATEGORIES, Cloud115PlanKind, DeleteStep, Plan, locate
@@ -37,7 +37,7 @@ from ...db.cloud115_models import SCAN_PAUSED, Cloud115OpKind, Cloud115OpReason,
 from ...db.models import TaskType
 from ...db.repos.cloud115 import ROOT_ID, BatchSummary, FileMark, FileQuery, FileRow, LibraryFilm, child_path
 from ...handlers import Cloud115ApplyPayload, Cloud115ApplyResult, Cloud115ScanPayload, Cloud115ScanResult
-from ...handlers.cloud115 import NO_SCOPE_TEXT, build_web_api, current_plan, ensure_rules, located_films
+from ...handlers.cloud115 import NO_SCOPE_TEXT, build_web_api, current_plan, located_films
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.cloud115 import (
@@ -507,6 +507,7 @@ def _batch_item(summary: BatchSummary) -> Cloud115BatchItem:
         done=summary.done,
         undone=summary.undone,
         undo_failed=summary.undo_failed,
+        pending=summary.pending,
     )
 
 
@@ -652,9 +653,6 @@ async def cloud115_plan(
     finished = await repo.cloud115_latest_scan(finished=True)
     if finished is None:
         return Cloud115PlanPreview(ready=False, counts={}, sizes={}, view=view, items=[], total=0)
-    classifier = Classifier.from_config(cfg)
-    latest = await repo.cloud115_latest_scan()
-    await ensure_rules(repo, classifier, latest.rules_fp if latest is not None else None)
     lookup = await _lookup(repo, config)
     try:
         plan = await current_plan(repo, cfg, lookup.films, config.hot.compilation.folder_kinds)

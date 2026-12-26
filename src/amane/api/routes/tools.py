@@ -22,6 +22,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import ValidationError
 
 from ...agent.external import ToolCallContext, catalog, dispatch
+from ...agent.external_guard import CONFIRM_ARG, needs_confirm, targets
 from ...agent.schema_docs import build_schema_docs
 from ...agent.tools import AgentDeps
 from ...version import get_version
@@ -90,6 +91,9 @@ async def call_tool(name: str, body: ToolCallRequest, agent: AgentDep) -> Any:
 
     上下文固定为「已批准」且无会话: 外部通道没有可等用户点击的界面, 审批只对内置助理生效;
     无会话使交付的查询预设直接保留并进入预设列表.
+    (fork) 会删除、改动文件的调用要在 ``args`` 里带 ``confirm: true``, 否则 409.
+
+    (fork) 只给程序 / 脚本用 (助理与外部程序调用工具), 界面没有入口.
     """
     registry = agent.tool_registry
     if name not in registry:
@@ -103,8 +107,17 @@ async def call_tool(name: str, body: ToolCallRequest, agent: AgentDep) -> Any:
         sql_timeout_ms=agent.config.sql_timeout_ms,
         bridge=agent.bridge,
     )
+    args = dict(body.args)
+    confirmed = args.pop(CONFIRM_ARG, False) is True
+    ids = targets(args)
+    if not confirmed and await needs_confirm(name, args, deps):
+        logger.info("external tool rejected", tool=name, outcome="needs_confirm", targets=ids)
+        raise HTTPException(
+            409,
+            detail=f"工具 {name} 会删除记录或改动文件: 向用户确认后, 在入参里加 {CONFIRM_ARG}: true 再调用",
+        )
     try:
-        result = await dispatch(registry, name, body.args, ToolCallContext(deps=deps, tool_call_approved=True))
+        result = await dispatch(registry, name, args, ToolCallContext(deps=deps, tool_call_approved=True))
     except ValidationError as exc:
         logger.info("external tool rejected", tool=name, outcome="invalid_args", fields=list(body.args))
         raise HTTPException(422, detail=_format_validation_error(exc)) from exc
@@ -112,7 +125,12 @@ async def call_tool(name: str, body: ToolCallRequest, agent: AgentDep) -> Any:
         # 工具抛出未被处理的异常时也要留痕: 否则这次调用只剩请求日志里的路径,
         # 事后无法回答「被拒的是哪个工具」.
         logger.info(
-            "external tool called", tool=name, group=registry[name].group, outcome="exception", fields=sorted(body.args)
+            "external tool called",
+            tool=name,
+            group=registry[name].group,
+            outcome="exception",
+            fields=sorted(body.args),
+            targets=ids,
         )
         raise
 
@@ -123,6 +141,7 @@ async def call_tool(name: str, body: ToolCallRequest, agent: AgentDep) -> Any:
         group=registry[name].group,
         outcome="error" if isinstance(result, dict) and "error" in result else "ok",
         fields=sorted(body.args),
+        targets=ids,
     )
     return result
 

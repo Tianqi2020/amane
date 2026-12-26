@@ -10,7 +10,9 @@ from ...db.models import TaskType
 from ...db.repo_types import UndoConflictError
 from ...db.repos import RejudgeLogNotFound, RejudgeUndoConflict
 from ...db.review_rejudge_models import ReviewRejudgeLog
+from ...enum_text import enum_text  # (fork)
 from ...handlers.models import RejudgePreviewSnapshot, ReviewRejudgePayload, ReviewRejudgeResult
+from ...handlers.nfo_field_sync import reverse_sync_payloads
 from ...handlers.review_rejudge import estimate_preview
 from ...reviews.rejudge import service
 from ...reviews.rejudge.protocol import RejudgeKind, RejudgeScope
@@ -26,6 +28,7 @@ from ..models.review_rejudge import (
     RejudgeResponse,
     RejudgeUndoFailure,
 )
+from ..support.facet_sync import submit_nfo_sync
 from ..support.inline_task import run_inline  # (fork)
 from ..support.task_resolve import MANAGEMENT_TASK_PRIORITY
 
@@ -73,7 +76,7 @@ async def list_rejudge_log(
     return RejudgeLogListResponse(items=[_log_item(r) for r in rows], total=total)
 
 
-async def _undo_entry(repo: RepoDep, entry: ReviewRejudgeLog) -> ReviewRejudgeLog:
+async def _undo_entry(repo: RepoDep, config: ConfigDep, entry: ReviewRejudgeLog) -> ReviewRejudgeLog:
     """撤销一条日志; 失败抛 ``HTTPException`` (404 / 409), 什么都不写."""
     assert entry.id is not None
     try:
@@ -85,6 +88,8 @@ async def _undo_entry(repo: RepoDep, entry: ReviewRejudgeLog) -> ReviewRejudgeLo
                 raise HTTPException(409, detail=str(exc)) from exc
             if undone is None:
                 raise HTTPException(404, detail="审核行已不存在")
+            # (fork) 合并过的名字可能已写进 NFO (当时同步过, 或之后整理写的), 撤销一并改回.
+            await submit_nfo_sync(repo, config, reverse_sync_payloads(undone.review.kind, undone.restored))
             refreshed = await repo.get_rejudge_log(entry.id)
             assert refreshed is not None
             return refreshed
@@ -106,7 +111,9 @@ async def _undo_entry(repo: RepoDep, entry: ReviewRejudgeLog) -> ReviewRejudgeLo
 
 
 @router.post("/rejudge-log/undo")
-async def undo_rejudge_task(task_id: Annotated[int, Query(ge=1)], repo: RepoDep) -> RejudgeBatchUndoResponse:
+async def undo_rejudge_task(
+    task_id: Annotated[int, Query(ge=1)], repo: RepoDep, config: ConfigDep
+) -> RejudgeBatchUndoResponse:
     """按任务整批撤销: 这次重审任务留下的、还没撤销的日志从新到旧逐条撤销; 单条撤不了 (行之后又被改过) 的跳过并列出原因."""
     logs: list[ReviewRejudgeLog] = []
     offset = 0
@@ -124,7 +131,7 @@ async def undo_rejudge_task(task_id: Annotated[int, Query(ge=1)], repo: RepoDep)
         if current is None or current.undone_at is not None:
             continue  # 前面的撤销已连带处理 (合并连带的撤回日志)
         try:
-            await _undo_entry(repo, current)
+            await _undo_entry(repo, config, current)
             undone += 1
         except HTTPException as exc:
             failed.append(RejudgeUndoFailure(log_id=entry.id, reason=str(exc.detail)))
@@ -132,7 +139,9 @@ async def undo_rejudge_task(task_id: Annotated[int, Query(ge=1)], repo: RepoDep)
 
 
 @router.post("/rejudge-log/undo-image-film")
-async def undo_image_rejudge_film(metadata_id: Annotated[int, Query(ge=1)], repo: RepoDep) -> RejudgeFilmUndoResponse:
+async def undo_image_rejudge_film(
+    metadata_id: Annotated[int, Query(ge=1)], repo: RepoDep, config: ConfigDep
+) -> RejudgeFilmUndoResponse:
     """按影片整组撤销封面重审: 这部片各封面审核行还没撤销的重审日志从新到旧逐条撤销 (封面顺序与各行一起还原, 一组一次);
     单条撤不了 (行或顺序之后又被改过) 的跳过并列出原因."""
     rows, _ = await repo.page_image_reviews(metadata_id=metadata_id, status=None, offset=0, limit=200)
@@ -146,7 +155,7 @@ async def undo_image_rejudge_film(metadata_id: Annotated[int, Query(ge=1)], repo
     for entry in sorted(logs, key=lambda e: e.id or 0, reverse=True):
         assert entry.id is not None
         try:
-            await _undo_entry(repo, entry)
+            await _undo_entry(repo, config, entry)
             undone += 1
         except HTTPException as exc:
             failed.append(RejudgeUndoFailure(log_id=entry.id, reason=str(exc.detail)))
@@ -154,14 +163,14 @@ async def undo_image_rejudge_film(metadata_id: Annotated[int, Query(ge=1)], repo
 
 
 @router.post("/rejudge-log/{log_id}/undo")
-async def undo_rejudge_log(log_id: int, repo: RepoDep) -> RejudgeLogItem:
+async def undo_rejudge_log(log_id: int, repo: RepoDep, config: ConfigDep) -> RejudgeLogItem:
     """撤销一条重审改动: 撤回 / 改写按改动前的列值还原 (审核行在重审之后又被改过则 409); 自动合并走分类重名的撤销合并, 行回到待审."""
     entry = await repo.get_rejudge_log(log_id)
     if entry is None:
         raise HTTPException(404, detail="重审日志不存在")
     if entry.undone_at is not None:
         raise HTTPException(409, detail="这条重审改动已经撤销")
-    return _log_item(await _undo_entry(repo, entry))
+    return _log_item(await _undo_entry(repo, config, entry))
 
 
 @router.post("/{kind}/rejudge")
@@ -175,7 +184,7 @@ async def rejudge_reviews(
     离线判不了的行不动, 计入「需重刮」「需大模型」.
     """
     if kind not in implemented_kinds():
-        raise HTTPException(501, detail=f"类别 {kind.value} 的重审尚未实现")
+        raise HTTPException(501, detail=f"「{enum_text(kind)}」这一类还不能重审")
     rejudger = build_rejudger(kind, repo, config.hot, runtime.resource_store)
     assert rejudger is not None
     scope = RejudgeScope(ids=req.ids, metadata_ids=req.metadata_ids)

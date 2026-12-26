@@ -355,12 +355,14 @@ def compare_content(
     return ContentComparison(tuple(found))
 
 
-def file_version(media: MediaFile, content_type: ContentType | None, trailer_pattern: str | None = None) -> FileVersion:
+def file_version(
+    media: MediaFile, content_type: ContentType | None, trailer_pattern: str | None = None, *, disk: bool = True
+) -> FileVersion:
     """文件的版本, 取第一个命中的: Amane 写的 NFO、文件自己的标记 (文件名 / 目录名, 与水印同源)、条目类型 (无码); 都没有为普通版.
 
-    读 NFO 是磁盘 I/O, 调用方应在线程里跑.
+    读 NFO 是磁盘 I/O, 调用方应在线程里跑. (fork) ``disk=False`` 时不读盘, 只看库里记的标记与条目类型.
     """
-    version, special = nfo_marks(Path(media.path), trailer_pattern)
+    version, special = nfo_marks(Path(media.path), trailer_pattern) if disk else (None, False)
     if version is not None:
         return FileVersion(version, VersionSource.NFO, special)
     if media.mosaic is not None:
@@ -408,6 +410,7 @@ def are_duplicates(
     *,
     unbound_by_number: bool = False,
     web_runtimes: Sequence[int] = (),
+    disk: bool = True,
 ) -> bool:
     """两个文件是否互为重复. ``content_type`` 取自它们共同绑定的条目.
 
@@ -434,18 +437,18 @@ def are_duplicates(
     right_cd = parse_file_info(path=Path(right.path)).cd
     if left_cd is not None and right_cd is not None and left_cd != right_cd:
         return False
-    if _same_physical_file(Path(left.path), Path(right.path)):
+    if disk and _same_physical_file(Path(left.path), Path(right.path)):
         return False
     patterns = trailer_patterns or {}
     if left_version is None:
-        left_version = file_version(left, content_type, patterns.get(left.library_id))
-    right_version = file_version(right, content_type, patterns.get(right.library_id))
+        left_version = file_version(left, content_type, patterns.get(left.library_id), disk=disk)
+    right_version = file_version(right, content_type, patterns.get(right.library_id), disk=disk)
     if _different_editions(left, right, left_version, right_version, both_whole_or_same_part=left_cd == right_cd):
         return False
     if left_version.version is right_version.version:
         return True
-    left_nfo = own_nfo_summary(left, patterns.get(left.library_id))
-    right_nfo = own_nfo_summary(right, patterns.get(right.library_id))
+    left_nfo = own_nfo_summary(left, patterns.get(left.library_id)) if disk else None
+    right_nfo = own_nfo_summary(right, patterns.get(right.library_id)) if disk else None
     return compare_content(
         left.duration, right.duration, web_runtimes=web_runtimes, left_nfo=left_nfo, right_nfo=right_nfo
     ).looks_different

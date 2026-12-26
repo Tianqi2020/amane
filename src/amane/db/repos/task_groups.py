@@ -16,11 +16,10 @@ from sqlalchemy.sql.functions import count
 from sqlalchemy.sql.selectable import Exists
 from sqlmodel import col, select
 
+from ...undo import new_batch, staged  # (fork)
 from ..models import (
     RESULT_RETRIED_BY_KEY,
     RETAINED_TASK_TYPES,
-    TASK_CANCEL_ERROR,
-    TASK_CANCEL_SYSTEM_ERROR,  # (fork)
     DuplicateReview,
     DuplicateReviewStatus,
     IdentityReview,
@@ -38,6 +37,7 @@ from ..models import (
 from ..repo_types import _utcnow
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .rescue_failures import rescue_failed_clause  # (fork)
+from .task_cancelled import cancel_error_clause, not_cancelled_clause  # (fork)
 from .tasks import (
     _ids_with_external_descendants,
     last_backfill_started_at,
@@ -86,11 +86,6 @@ def phase_types(phase: TaskPhase) -> list[TaskType]:
     if phase is TaskPhase.OTHER:
         return [t for t in TaskType if t not in PHASE_OF_TYPE]
     return [t for t, p in PHASE_OF_TYPE.items() if p is phase]
-
-
-def _cancel_error_clause() -> ColumnElement[bool]:
-    """(fork) 错误文案是用户取消或系统取消 (前缀匹配, 后者可带原因); 与 ``is_cancel_error`` 同语义."""
-    return or_(col(Task.error) == TASK_CANCEL_ERROR, col(Task.error).startswith(TASK_CANCEL_SYSTEM_ERROR))
 
 
 @dataclass
@@ -297,7 +292,7 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
                     select(col(Task.group_id), col(Task.type), count())
                     .where(
                         col(Task.group_id).in_(ids),
-                        _cancel_error_clause(),  # (fork)
+                        cancel_error_clause(),  # (fork)
                         or_(retried_marker.is_(None), col(Task.status) != TaskStatus.FAILED),
                     )
                     .group_by(col(Task.group_id), col(Task.type))
@@ -450,6 +445,7 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
         conditions = [col(Task.group_id) == group_id]
         if statuses:
             conditions.append(col(Task.status).in_(list(statuses)))
+            conditions.append(not_cancelled_clause())  # (fork) 按「失败」筛时不含已取消
         if phase is not None:
             conditions.append(col(Task.type).in_(phase_types(phase)))
         if translation_failed:
@@ -548,7 +544,7 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
                 col(clone.id) == func.json_extract(col(Task.result), f"$.{RESULT_RETRIED_BY_KEY}"),
                 col(clone.status) == TaskStatus.DONE,
             )
-            status_where = or_(clearable, and_(failed_clause, or_(_cancel_error_clause(), retried_done)))
+            status_where = or_(clearable, and_(failed_clause, or_(cancel_error_clause(), retried_done)))
         async with self._write_session() as session:
             await acquire_write_lock(session)
             # 来源库启用前、还没补进来源库的刮削类任务记录保留 (补全要用各站 outcomes 补抓取时间); 判定在本事务里做.
@@ -601,14 +597,23 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
             deletable = [i for i in cand_ids if i not in protected]
             await session.rollback()  # 只读: 释放写锁, 删除交给下面逐批的事务
         outcome.protected_ids = sorted(protected)
+        undo_batch = new_batch() if len(deletable) > CLEAR_BATCH else None  # (fork)
         for start in range(0, len(deletable), CLEAR_BATCH):
             batch = deletable[start : start + CLEAR_BATCH]
-            async with self._write_session() as session:
+            async with self._write_session() as session, staged(session) as records:
                 await acquire_write_lock(session)
                 still: list[int] = []
                 for chunk in chunks(batch):
                     rows = await session.exec(select(col(Task.id)).where(col(Task.id).in_(chunk), candidates_where))
                     still.extend(int(i) for i in rows.all() if i is not None)
+                entry = records.new(
+                    kind="task_delete",
+                    title=f"清除任务组 #{group_id} 的任务 {len(still)} 条",
+                    action="delete",
+                    entity="tasks",
+                    batch=undo_batch,
+                )
+                await entry.capture("tasks", still)
                 for chunk in chunks(still):
                     await session.exec(
                         sqla_delete(TaskLink).where(
@@ -618,7 +623,8 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
                 for chunk in chunks(still):
                     result = await session.exec(sqla_delete(Task).where(col(Task.id).in_(chunk), candidates_where))
                     outcome.deleted += result.rowcount or 0
-                await session.commit()
+                await entry.stage()
+                await records.commit()
             outcome.deleted_ids.extend(still)
         outcome.remaining = int(total or 0) - outcome.deleted
         return outcome

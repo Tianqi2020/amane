@@ -5,7 +5,7 @@
 
 - 对象: 当前重算结果里「要模型」标签以 ``translate`` 开头的片 (``lineage.recompute.needs_model_movie_ids``), 只重算这些片 (``fields=["translation"]``), 关掉沿用上次结果 (``reuse_cache=False``, 否则「输入没变且上次要模型」会原样沿用), 带模型, 跑完离线采用差异;
 - 条件: 翻译模型已启用、配好、简介在翻译字段里 (与 ``AutoRetranslate`` 同一口径, 看 ``hot.llm``, 不看旧 NFO 裁决用的 ``nfo_import``), 翻译后端的闸合着 (连不上 / 模型不在列表) 时等, 没有排队 / 运行中的重算; 不可用就不排, 下一轮 (启动后也会查一次) 再看;
-- 退避: 第 n 次后至少等 ``BACKOFF_BASE_SECONDS * 2**(n-1)`` 秒, 最多 ``MAX_ATTEMPTS`` 次 (进程内计数, 重启清零);
+- 退避: 第 n 次后至少等 ``BACKOFF_BASE_SECONDS * 2**(n-1)`` 秒, 最多 ``MAX_ATTEMPTS`` 次 (次数存盘, 重启不清零; 出现上次没有的片才重新计数);
 - ``llm.english_model`` 为空而这批片里有原文是罗马字的, 日志提示一次 (同一次运行里不重复, 不改设置).
 """
 
@@ -18,12 +18,14 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures  # (fork)
 from ..config import HotSettings
 from ..db.models import TaskGroupKind, TaskStatus, TaskType
 from ..handlers.models import RecomputePayload
 from ..lineage import recompute as store_api
 from ..llm.availability import translation_gate
 from .auto_retranslate import plot_translation_configured
+from .retry_counts import RetryCounts, RetryState
 
 if TYPE_CHECKING:
     from ..db.repository import Repository
@@ -46,15 +48,17 @@ class AutoModelRerun:
         repo: Repository,
         get_hot: Callable[[], HotSettings],
         get_store: Callable[[], LineageStore | None],
-        clock: Callable[[], float] = time.monotonic,
+        clock: Callable[[], float] = time.time,
+        *,
+        counts: RetryCounts | None = None,
     ) -> None:
         self._repo = repo
         self._get_hot = get_hot
         self._get_store = get_store
         self._clock = clock
-        self._attempts = 0
-        self._last = 0.0
+        self._counts = counts or RetryCounts()
         self._english_hinted = False
+        self._told_exhausted = False  # (fork)
 
     def enabled(self) -> bool:
         return plot_translation_configured(self._get_hot())
@@ -79,15 +83,22 @@ class AutoModelRerun:
             return None
         pending = await store_api.needs_model_movie_ids(store, "translate")
         if not pending:
+            self._counts.clear(SOURCE)
+            self._clear_exhausted()  # (fork)
             return None
         if not self.enabled():
             return None  # 翻译没开 / 没配好: 下一轮再看
         await self._hint_english_model(pending)
         if translation_gate().reason is not None:
             return None  # 翻译后端连不上 / 模型不在列表: 下一轮再看
-        if self._attempts >= MAX_ATTEMPTS or (
-            self._attempts and self._last + BACKOFF_BASE_SECONDS * 2 ** (self._attempts - 1) > self._clock()
-        ):
+        state = self._counts.get(SOURCE)
+        if state.count and set(pending) - set(state.seen):
+            state = RetryState()  # 有上次没见过的片: 重新计数
+        if state.count >= MAX_ATTEMPTS:
+            await self._report_exhausted(len(pending))  # (fork)
+            return None
+        self._clear_exhausted()  # (fork)
+        if state.count and state.last + BACKOFF_BASE_SECONDS * 2 ** (state.count - 1) > self._clock():
             return None
         if await self._repo.find_tasks(
             task_types=[TaskType.RECOMPUTE], statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING]
@@ -108,18 +119,39 @@ class AutoModelRerun:
             if group.id is not None:
                 await self._repo.delete_task_group_if_empty(group.id)
             return None
-        self._attempts += 1
-        self._last = self._clock()
-        logger.info("auto model rerun queued", pending=len(pending), attempt=self._attempts, task_id=task.id)
+        attempt = state.count + 1
+        self._counts.set(SOURCE, RetryState(attempt, self._clock(), tuple(sorted(pending))))
+        logger.info("auto model rerun queued", pending=len(pending), attempt=attempt, task_id=task.id)
         return task.id
+
+    async def _report_exhausted(self, pending: int) -> None:  # (fork)
+        """次数用完就不会再排了, 要说一声; 最后一次还在跑时先不说. 只报一次, 点过「知道了」不再冒出来."""
+        if self._told_exhausted or await self._repo.find_tasks(
+            task_types=[TaskType.RECOMPUTE], statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING]
+        ):
+            return
+        self._told_exhausted = True
+        failures.note(
+            "auto_model_rerun_exhausted",
+            f"有 {pending} 部片的译文补算试了 {MAX_ATTEMPTS} 次还没补上, 不再自动重试",
+            "补算完仍缺译文",
+            threshold=1,
+            hint="请到「任务」页看这几次重算为什么没成; 出现新的片会重新开始",
+        )
+
+    def _clear_exhausted(self) -> None:  # (fork)
+        self._told_exhausted = False
+        failures.ok("auto_model_rerun_exhausted")
 
     async def run(self) -> None:
         await asyncio.sleep(FIRST_DELAY_SECONDS)
         while True:
             try:
                 await self.tick()
+                failures.ok("auto_model_rerun")
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
+                failures.note("auto_model_rerun", "模型自动重跑一直失败", exc)
                 logger.warning("auto model rerun failed", exc_info=True)
             await asyncio.sleep(CHECK_INTERVAL_SECONDS)

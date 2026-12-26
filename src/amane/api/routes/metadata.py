@@ -5,10 +5,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, Self, cast
 
 import structlog
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
 from pydantic import TypeAdapter
 
 from ...aggregate import compute_merge_updates
+from ...aggregate.edition_decision import EditionFacts, unmatched_minutes  # (fork)
 from ...db.completeness import CompletenessState, actors_unknown, downloaded_items, resource_keys
 from ...db.completeness import evaluate as completeness_states
 from ...db.discard import DiscardedCountMismatch, DiscardRecord, PackFile
@@ -38,6 +39,7 @@ from ...javlibrary_sync.codes import number_key
 from ...library.discard import ArchiveCheck, ArchiveState, DiscardError, RootProbe, check_archive, check_archive_root
 from ...library.rar import RarError, locate_rar
 from ...media import manual_crop_image
+from ...media.content_check import ImageRejected
 from ...media.cover_orient import crop_source
 from ...media.discard_data import (
     DeleteStores,
@@ -52,8 +54,11 @@ from ...media.resource_store import ResourceStore
 from ...media.user_import import import_upload
 from ...parsing import FilePhaseSummary as ParsedFilePhase
 from ...parsing import summarize_file_phases
+from ...release_version.detect import usable_snapshots  # (fork)
+from ...release_version.service import load_file_facts  # (fork)
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ...semantic import SemanticUnavailable
+from ...undo import new_batch
 from ...utils.collections import unique_ids
 from ...utils.dates import normalize_calendar_date
 from ...utils.model import to_resp
@@ -107,12 +112,14 @@ from ..models import (
 )
 from ..models.performer_flag import PerformerFlagInfo  # (fork)
 from ..support.compilations import compilation_badges  # (fork)
+from ..support.config_history import config_lock
 from ..support.costars import costar_item
 from ..support.feature_tags import favorite_id_subquery, favorited_ids, intersect_id_subqueries
 from ..support.holds import require_not_held
 from ..support.metadata_filters import MetadataFilters, parse_metadata_filters, require_known_definition
 from ..support.performer_flag import flag_info  # (fork)
 from ..support.site_dedupe import recent_ok_indexes
+from ..support.undo_header import offer_undo
 from .saved_queries import resolve_saved_query_id_subquery
 
 if TYPE_CHECKING:
@@ -415,7 +422,9 @@ async def _semantic_list(
 
 
 @router.post("/batch")
-async def batch_metadata(req: MetadataBatchRequest, repo: RepoDep, config: ConfigDep) -> MetadataBatchResponse:
+async def batch_metadata(
+    req: MetadataBatchRequest, repo: RepoDep, config: ConfigDep, response: Response
+) -> MetadataBatchResponse:
     """对一批影片执行同一动作; 单个事务; 不存在的 id 计入 missing 而不报 404.
 
     收藏写入配置 ``feature_tags.favorite`` 名的用户标签, 由服务端现解析名称, 调用方不读配置.
@@ -423,12 +432,14 @@ async def batch_metadata(req: MetadataBatchRequest, repo: RepoDep, config: Confi
     """
     ids = unique_ids(req.ids)
     skipped = len(req.ids) - len(ids)
+    batch = new_batch()  # (fork)
     match req.action:
         case MetadataBatchAction.FAVORITE | MetadataBatchAction.UNFAVORITE:
             result = await repo.apply_feature_user_tag(
                 ids,
                 name=config.hot.feature_tags.favorite,
                 action="attach" if req.action == MetadataBatchAction.FAVORITE else "detach",
+                batch=batch,
             )
             logger.info(
                 "metadata batch favorite",
@@ -438,6 +449,7 @@ async def batch_metadata(req: MetadataBatchRequest, repo: RepoDep, config: Confi
                 missing=result.missing,
                 skipped=skipped,
             )
+            offer_undo(response, batch, result.changed)
             return MetadataBatchResponse(
                 changed=result.changed,
                 unchanged=result.unchanged,
@@ -488,6 +500,7 @@ async def batch_scrape_metadata(req: MetadataBatchScrapeRequest, repo: RepoDep) 
                 parts=set(req.parts),  # (fork)
                 only_sites=list(req.only_sites),
                 fresh_sites=list(req.fresh_sites),
+                recheck_misses=True,  # (fork) 用户手动重刮: 不沿用「查无」记忆
             )
         )
     # (fork) 只补某一站: 该站该号最近已成功取到的不再重复提交.
@@ -509,11 +522,14 @@ async def batch_scrape_metadata(req: MetadataBatchScrapeRequest, repo: RepoDep) 
 
 
 @router.post("/batch/user-tags")
-async def batch_metadata_user_tags(req: MetadataUserTagsRequest, repo: RepoDep) -> MetadataUserTagsResponse:
+async def batch_metadata_user_tags(
+    req: MetadataUserTagsRequest, repo: RepoDep, response: Response
+) -> MetadataUserTagsResponse:
     """把一组用户标签应用到一组影片; 未知标签 id 返回 404, 不存在的影片 id 计入 missing."""
     ids = unique_ids(req.ids)
+    batch = new_batch()  # (fork)
     try:
-        result = await repo.apply_metadata_user_tags(ids, req.user_tag_ids, action=req.action)
+        result = await repo.apply_metadata_user_tags(ids, req.user_tag_ids, action=req.action, batch=batch)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
     skipped = len(req.ids) - len(ids)
@@ -525,8 +541,12 @@ async def batch_metadata_user_tags(req: MetadataUserTagsRequest, repo: RepoDep) 
         missing=result.missing,
         skipped=skipped,
     )
+    offer_undo(response, batch, result.changed)
     return MetadataUserTagsResponse(
-        changed=result.changed, unchanged=result.unchanged, missing=result.missing, skipped=skipped
+        changed=result.changed,
+        unchanged=result.unchanged,
+        missing=result.missing,
+        skipped=skipped,
     )
 
 
@@ -593,7 +613,12 @@ async def get_metadata(
     states = obtained.states(metadata)
     missing, missing_source_none = _completeness_marks(metadata, required, obtained)
     unknown = actors_unknown(metadata)  # (fork)
+    facts = await load_file_facts(repo, metadata_id)  # (fork)
     return MetadataDetailResponse(
+        edition_gap_minutes=unmatched_minutes(
+            usable_snapshots(metadata.raw or {}),
+            EditionFacts(seconds=facts.seconds, height=facts.height, name=facts.name),
+        ),
         internal_restore_pending=metadata.discarded_at is None and bool(await pending_internal_packs(repo, metadata)),
         completeness=[
             CompletenessEntry(
@@ -794,6 +819,8 @@ async def import_metadata_image(
     await require_not_held(repo, metadata_id)  # (fork) 暂停处理
     try:
         url = await import_upload(runtime.resource_store, file, kind=kind)
+    except ImageRejected as e:
+        raise HTTPException(status_code=400, detail={"code": e.code, "message": str(e)}) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
@@ -1176,7 +1203,10 @@ async def list_costars(metadata_id: int, repo: RepoDep) -> MetadataCostarsRespon
 
 @router.post("/{metadata_id}/costars/revoke")
 async def revoke_costar(metadata_id: int, req: MetadataCostarRevokeRequest, repo: RepoDep) -> MetadataCostarsResponse:
-    """撤回一条共演记录 (已补入或待审): 之后的重刮不再补这个人, 也不再列为待审. 已写进名单的人要重刮一次才会去掉."""
+    """撤回一条共演记录 (已补入或待审): 之后的重刮不再补这个人, 也不再列为待审. 已写进名单的人要重刮一次才会去掉.
+
+    (fork) 只给程序 / 脚本用 (界面在影片页按记录撤回, 走 records 接口), 界面没有入口.
+    """
     if await repo.get_metadata(metadata_id) is None:
         raise HTTPException(status_code=404, detail="影片不存在")
     if not await repo.revoke_costar(metadata_id, req.name):
@@ -1307,9 +1337,10 @@ async def backfill_discard_data_pack(repo: RepoDep, config: ConfigDep) -> Metada
         statuses=(TaskStatus.QUEUED, TaskStatus.RUNNING), task_types=(TaskType.DISCARD_DATA_PACK,), limit=1
     ):
         raise HTTPException(status_code=409, detail="已有补写 .data 的任务在排队或运行")
-    held = list(config.hot.worker.held_types)
-    if TaskType.DISCARD_DATA_PACK not in held:
-        config.update({"worker": {"held_types": [str(t) for t in [*held, TaskType.DISCARD_DATA_PACK]]}})
+    async with config_lock(config):
+        held = list(config.hot.worker.held_types)
+        if TaskType.DISCARD_DATA_PACK not in held:
+            config.update({"worker": {"held_types": [str(t) for t in [*held, TaskType.DISCARD_DATA_PACK]]}})
     task = await repo.create_task(
         task_type=TaskType.DISCARD_DATA_PACK,
         payload=DiscardDataPackPayload(),

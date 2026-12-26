@@ -8,9 +8,11 @@ import sys
 import threading
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from amane.db.repository import Repository
 from amane.enums import LinkMode, MoveMode
 from amane.library import fsops
 from amane.library import outputs as outputs_module
@@ -27,6 +29,7 @@ from amane.library.outputs import (
     output_key,
     output_owner,
     owned_by,
+    owner_of_media,
     record_write,
     set_outputs,
 )
@@ -954,3 +957,57 @@ def test_undo_still_fingerprints_when_history_has_a_candidate(
     undo_all(test_mode_journal)
     assert str(nfo) in seen
     assert present_by_path(store, root)["a.nfo"]["note"] == UNDO_RESTORE_NOTE
+
+
+# --- (fork) 扫描登记的文件没有番号: 清单行取影片的番号 ---
+
+
+def test_row_takes_the_film_number_when_the_file_has_none(store: OutputsStore, root: Path) -> None:
+    store.number_source = {5: "ZZN-001"}.get
+    nfo = root / "x.nfo"
+    nfo.write_text("<movie/>", encoding="utf-8")
+    scanned = SimpleNamespace(id=3, metadata_id=5, library_id=1, number=None)
+
+    async def rewrite() -> None:
+        record_write(nfo, existed=True)
+
+    asyncio.run(owned_by(lambda: owner_of_media(scanned))(rewrite)())
+
+    assert [r["number"] for r in current(store)] == ["ZZN-001"]
+
+
+@pytest.mark.asyncio
+async def test_existing_rows_without_a_number_are_filled_from_the_film(
+    store: OutputsStore, root: Path, tmp_path: Path, repo: Repository
+) -> None:
+    film = await repo.upsert_metadata(number="ZZN-002")
+    for name, metadata_id in (("a.nfo", film.id), ("b.nfo", 999999), ("c.nfo", None)):
+        (root / name).write_text("<movie/>", encoding="utf-8")
+        with output_owner(metadata_id=metadata_id):
+            record_write(root / name)
+    assert [r["number"] for r in current(store)] == [None, None, None]  # 以前写下的样子
+
+    assert store.fill_missing_numbers(tmp_path / "amane.db") == 1
+    assert [r["number"] for r in current(store)] == ["ZZN-002", None, None]
+    assert store.fill_missing_numbers(tmp_path / "amane.db") == 0
+
+
+@pytest.mark.asyncio
+async def test_number_backfill_reads_the_main_db_once_however_many_films(
+    store: OutputsStore, root: Path, tmp_path: Path, repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    films = [await repo.upsert_metadata(number=f"ZZN-{n:03}") for n in (11, 12, 13)]
+    for i, metadata_id in enumerate([f.id for f in films] + [999998, 999999]):
+        (root / f"{i}.nfo").write_text("<movie/>", encoding="utf-8")
+        with output_owner(metadata_id=metadata_id):
+            record_write(root / f"{i}.nfo")
+    opened: list[str] = []
+    real = sqlite3.connect
+    monkeypatch.setattr(
+        outputs_module.sqlite3, "connect", lambda db, *a, **k: (opened.append(str(db)), real(db, *a, **k))[1]
+    )
+    monkeypatch.setattr(outputs_module, "NUMBER_FILL_BATCH", 2)  # 分批写也要补全
+
+    assert store.fill_missing_numbers(tmp_path / "amane.db") == 3
+    assert [r["number"] for r in current(store)] == ["ZZN-011", "ZZN-012", "ZZN-013", None, None]
+    assert len([db for db in opened if "amane.db" in db]) == 1

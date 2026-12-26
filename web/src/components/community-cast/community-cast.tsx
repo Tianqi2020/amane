@@ -30,8 +30,8 @@ import { useConfig } from "@/hooks/use-config";
 
 /** 与后端 `fc2_article_id` 同一口径的粗判: 只为不给非 FC2 片发请求, 准不准以接口的 `applicable` 为准. */
 const FC2_NUMBER = /^fc2[\s_-]*(ppv[\s_-]*)?\d{5,}$/i;
-/** 站点设置分页 (settings-layout/layout.ts 的 `sites`): 登录窗口在 fc2ppvdb 卡片里. */
-const SITES_SECTION = "sites";
+/** 登录在「设置 › 账号与密钥」的 fc2ppvdb 那一行. */
+const LOGIN_FIELD = "scraping.site_config.fc2ppvdb";
 const FC2_ID = /(\d{5,})$/;
 
 /** 库内写法 `FC2-<商品号>` → FC2 官方商品页. */
@@ -192,7 +192,12 @@ function LoginHint({ text }: { text: string }) {
       <Text size="sm" c="dimmed">
         {text}
       </Text>
-      <SettingsLink section={SITES_SECTION} variant="text" label={t("communityCast.goLogin")} />
+      <SettingsLink
+        section="accounts"
+        field={LOGIN_FIELD}
+        variant="text"
+        label={t("communityCast.goLogin")}
+      />
     </Group>
   );
 }

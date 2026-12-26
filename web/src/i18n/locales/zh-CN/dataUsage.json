@@ -85,7 +85,8 @@
       "cleared": "已清除",
       "partial": "部分清除",
       "failed": "失败",
-      "nothing": "没有可清除的内容"
+      "nothing": "没有可清除的内容",
+      "started": "正在核对"
     }
   },
   "types": {
@@ -94,8 +95,8 @@
       "note": "元数据、任务与各项设置所在的主数据库. 不可清除."
     },
     "database_backup": {
-      "name": "数据库迁移前备份",
-      "note": "升级时自动留下的数据库副本, 只在升级出问题要回退时才用. 放心清."
+      "name": "数据库备份",
+      "note": "升级和批量改库前、以及每天留下的数据库副本. 清理只移走按保留规则过期的, 最近几份始终保留; 移走的在回收文件夹放 7 天."
     },
     "config": {
       "name": "配置与访问令牌",
@@ -196,6 +197,10 @@
     "library_undo": {
       "name": "测试模式撤销区",
       "note": "测试模式暂存的原文件, 撤回要用它. 不可在此清除, 请到设置的测试模式一节处理."
+    },
+    "undo_records": {
+      "name": "修改记录的留档",
+      "note": "删除与改动之前留下的内容. 清掉后这些记录恢复不了."
     }
   },
   "sourcesPurge": {
@@ -354,7 +359,7 @@
       "status": {
         "current": "最新",
         "stale_values": "值变了",
-        "unknown": "",
+        "unknown": "原因不明",
         "stale_settings": "设置变了",
         "sources_changed_only": "只有来源变了",
         "no_basis": "没有依据",
@@ -410,9 +415,8 @@
     "failed": "清除空条目失败",
     "none": "没有可清除的空条目",
     "confirmTitle": "删除空条目",
-    "confirmBody": "将删除 {{total}} 个没有任何影片关联的条目 ({{lines}}). 删除前会备份数据库并留档被删条目, 但界面上不能撤销. 确定?",
+    "confirmBody": "将删除 {{total}} 个没有任何影片关联的条目 ({{lines}}). 删除前会备份数据库, 删掉的条目可在「修改记录」里放回. 确定?",
     "done": "已删除 {{total}} 个空条目.",
-    "archive": "留档: {{path}}.",
     "backup": "备份: {{path}}.",
     "truncated": "共 {{total}} 个",
     "columns": {
@@ -434,7 +438,185 @@
       "series_catalog": "关联系列清单",
       "performer_flag": "变性 / 伪娘标记",
       "trusted_site": "认定过可信站",
-      "pending_costar": "在待审共演里"
+      "pending_costar": "在待审共演里",
+      "manual_id": "手填过编号",
+      "restored": "放回过"
+    },
+    "history": "清掉的条目在「修改记录」里放回"
+  },
+  "backups": {
+    "show": "查看每份备份",
+    "hide": "收起备份明细",
+    "columns": {
+      "database": "库",
+      "time": "时间",
+      "size": "大小",
+      "why": "去留",
+      "checked": "检查"
+    },
+    "reasons": {
+      "latest": "最近几份",
+      "daily": "当天最后一份",
+      "weekly": "当周最后一份",
+      "recent": "刚做不到 10 分钟",
+      "failed_check": "没通过检查, 不自动删",
+      "no_verified": "这个库没有检查通过的备份",
+      "before_drop": "内容变少之前的好备份, 钉住不清",
+      "live_dropped": "在用的库行数突然变少, 暂不删",
+      "live_unreadable": "在用的库读不到, 暂不删",
+      "uncheckable": "这次检查不了, 先留着",
+      "future": "时间在未来, 先留着, 没算进保留数",
+      "time_unknown": "时间看不出来, 先留着, 没算进保留数",
+      "too_few_good": "这个库完整的备份不足 3 份, 这次不清",
+      "records_damaged": "清理记录对不上, 这一轮先不清",
+      "sealed": "已封存: 记录丢过, 不移走不删除",
+      "pin_missing": "这个库有钉住或封存的备份找不到了, 先不清"
+    },
+    "drop": {
+      "expired": "已过期, 下次清理时移走",
+      "duplicate": "10 分钟内有更新的一份, 下次清理时移走",
+      "over_limit": "超出总量上限, 下次清理时移走",
+      "stale_part": "崩溃残留的半成品",
+      "orphan_sidecar": "备份已不在, 剩下的旁文件"
+    },
+    "dropped": {
+      "expired": "过期",
+      "duplicate": "10 分钟内有更新的一份",
+      "over_limit": "超出总量上限",
+      "stale_part": "崩溃残留的半成品",
+      "orphan_sidecar": "备份已不在, 剩下的旁文件"
+    },
+    "checked": {
+      "ok": "已核对",
+      "empty": "空库",
+      "bad": "损坏",
+      "unknown": "没能检查",
+      "none": "没核对"
+    },
+    "warnings": {
+      "no_verified": "{{target}}: 没有一份备份通过核对, 这个库一份都不删",
+      "failed_check": "{{target}}: 没通过检查, 不会自动删. 确认另有检查通过的备份后, 可以把这个文件 (连同同名的 -wal、-shm) 移到别处",
+      "over_limit": "只剩各库最近几份和钉住的, 仍超过总量上限 {{target}}",
+      "delete_failed": "{{target}}: 没移走或没删掉. 关掉占用它的程序后点清理重试",
+      "live_unreadable": "{{target}}: 在用的库读不到, 没法比, 这个库这次一份都不删",
+      "dropped": "内容变少: {{day}} 的备份里 {{table}} 表从 {{before}} 行变成 {{after}} 行. {{target}} 已钉住不清; 如果是正常清理, 在备份明细里点「确认是正常变化」",
+      "live_dropped": "行数突然变少: 在用的 {{target}} 里 {{table}} 表现在 {{after}} 行, {{day}} 的备份有 {{before}} 行; 这个库这次一份都不删",
+      "uncheckable": "{{target}}: 这次打不开或读不了, 先留着, 下次清理再查. 一直这样就看看是不是被别的程序占着, 或硬盘有问题",
+      "future_time": "{{target}}: 时间在未来, 先留着, 没算进保留数. 请核对电脑时间; 时间没错就按需移走这个文件",
+      "time_unknown": "{{target}}: 文件时间看不出来, 先留着, 没算进保留数. 不需要的话手动移走",
+      "backups_is_link": "backups 文件夹是一个指向别处的链接 (目录联接), 清理整个停下. 把它换成普通文件夹后才会继续",
+      "reduced": "内容变少: {{target}} 里 {{table}} 表是 {{after}} 行, 参照是 {{before}} 行, 没有更早的好备份可钉",
+      "too_few_good": "{{target}}: 完整的备份不足 3 份, 这个库这次一份都不清",
+      "pin_missing": "钉住的备份找不到了: {{target}}. 放回原处即可; 找到之前这个库一份都不清",
+      "main_over": "超过总量上限 {{target}}. 其它库的已先减; {{day}} 起再清主库每天、每周的备份. 不想清就调高上限",
+      "records_damaged": "清理记录 {{target}} 缺了、坏了或写不进, 这一轮一份都不清. 备份照做; 能补的已照完好的那份补上, 下一轮恢复",
+      "trash_unique": "{{target}}: 在回收文件夹里到期了, 但有别处没有的条目或核对不了, 先不真删",
+      "low_disk": "磁盘只剩 {{target}}, 不到 20 GB. 回收文件夹里的不会提前真删",
+      "sealed": "清理记录丢过, 当时在场的备份已封存 (现有 {{target}} 份): 程序不会移走或删除它们, 也不算进总量上限. 在下面的「封存的备份」里可以逐份移走",
+      "sealed_missing": "封存的备份找不到了: {{target}}. 放回原处即可; 找到之前这个库一份都不清"
+    },
+    "disabled": "自动备份和清理已关闭.",
+    "empty": "还没有数据库备份",
+    "recent": "最近的清理记录",
+    "noRecent": "还没有清理过",
+    "loadError": "读取备份明细失败",
+    "running": "正在核对并清理数据库备份, 大备份要读很久, 可以离开这一页.",
+    "done": "手动清理完成: {{value}} 个文件移进回收文件夹, 共 {{size}}",
+    "failed": "数据库备份清理没做完",
+    "notDeleted": "还在原处: ",
+    "tables": {
+      "metadata": "影片 metadata",
+      "media_files": "视频文件 media_files",
+      "actors": "演员 actors",
+      "snapshots": "来源快照 snapshots",
+      "page_fetches": "网页抓取 page_fetches",
+      "pages": "网页原文 pages",
+      "field_values": "字段记录 field_values",
+      "identity_judgments": "身份判定 identity_judgments",
+      "translations": "翻译 translations",
+      "rulings": "裁决 rulings",
+      "outputs": "输出 outputs",
+      "list_actors": "名单演员 list_actors",
+      "list_works": "名单作品 list_works"
+    },
+    "skipped": {
+      "not_writable": "backups 文件夹写不进去, 没法留下清理记录, 所以没删任何东西. 请检查磁盘空间和文件夹权限",
+      "backups_is_link": "backups 文件夹是一个指向别处的链接 (目录联接), 清理整个停下. 把它换成普通文件夹后才会继续",
+      "failed": "清理出错: {{detail}}",
+      "stopped": "程序关闭时中断了"
+    },
+    "clearPlan": "将把 {{value}} 份、共 {{size}} 移进回收文件夹, 7 天后真删; 留下 {{keep}} 份.",
+    "clearUnchecked": "还没核对过的备份会先核对, 实际结果以清理后为准.",
+    "confirm": "确认是正常变化",
+    "confirmFailed": "确认没有成功, 请看过最新内容再试",
+    "verdict": {
+      "reduced": "内容变少",
+      "good": "完整"
+    },
+    "confirmTitle": "确认这次变少是正常的",
+    "confirmTable": "{{table}}: {{before}} 行变成 {{after}} 行",
+    "confirmWouldDelete": "确认后, 这 {{value}} 份以后会移进回收文件夹:",
+    "confirmLater": "现在不动, 到下次自动清理时处理.",
+    "confirmAutoOff": "自动清理关着, 只记下确认, 不会自动清.",
+    "lostItems": "不见了的: {{value}}",
+    "lostTable": "{{value}} (按条目比, 无故不见)",
+    "filledTable": "{{table}} 里 {{column}} 有值的",
+    "lossOnly": "备份只能发现丢失, 发现不了改错.",
+    "cause": {
+      "nfo_field_reviews": "常见原因: 旧版本重导或重算时, 不再冲突字段的机器裁决行会直接删掉; 人工选过的行不删.",
+      "actor_field_reviews": "常见原因: 重算后冲突消失的待审行被删掉; 已处理过的行不减少.",
+      "actors~lost": "常见原因: 没有任何影片的空条目按孤儿规则清掉 (不因为是男演员而删); 或者它参演的片还在待审, 采纳后会重新建. 具体是谁见上面, 原来那几行另存在备份目录的小文件里."
+    },
+    "recorded": "其中 {{value}} 条有删除记录.",
+    "trash": "回收文件夹: {{value}} 份, {{size}}",
+    "trashNote": "不算进总量上限. 到期才真删, 超过 30 GB 时最旧的提前. 7 天内要用, 把文件移回原来的位置即可.",
+    "trashItem": "{{path}} (原在 {{file}}) · {{size}} · {{time}} 真删",
+    "sealed": {
+      "title": "封存的备份: {{value}} 份, {{size}}",
+      "note": "钉住记录或检查结果丢了、又没有完好的一份可以照着补时, 当时在场的备份全部封存: 程序从不移走、不删除它们, 也不算进总量上限; 之后新做的照常清理. 要腾地方就逐份移走.",
+      "item": "{{name}} · {{size}} · {{time}} 封存 · 对不上的记录: {{cause}}",
+      "seen": "知道了",
+      "forget": "不用再找",
+      "remove": "移走",
+      "removeTitle": "移走这份封存的备份",
+      "removeNote": "移进回收文件夹, 7 天后真删. 在那之前把文件移回原来的位置即可.",
+      "removeFailed": "没有移走, 请看过最新内容再试",
+      "onlyEntries": "只有这一份有的{{table}}: {{value}} 条, 例如 {{samples}}",
+      "moreRows": "{{table}}: 这份 {{rows}} 行, 别的备份最多 {{others}} 行",
+      "noOnlyEntries": "影片、视频文件、演员的条目别的备份里都有.",
+      "partlyChecked": "只核对了影片、视频文件、演员的条目和各表行数; 别的内容 (例如改过的字段) 核不出来.",
+      "notChecked": "核不出来这份里有什么是别的备份没有的."
+    },
+    "paused": "暂不自动清理备份, 备份只增不删; 以后补好再开.",
+    "refused": {
+      "busy": "清理或别的备份操作还在进行, 等它做完再试.",
+      "changed": "刚才看到的内容已经过时, 请看过最新内容再确认."
+    }
+  },
+  "backfill": {
+    "title": "缺项补问",
+    "hint": "缺项的影片只问还没答复过的来源. 发起一次或开启自动补问都会用登录账号访问站点.",
+    "loadError": "读取补问状态失败",
+    "summary": "还有 {{remaining}} 部没问完, 今天问了 {{asked}} 部",
+    "running": "补问进行中 (未设每天份额)",
+    "runningShare": "补问进行中 (没设每天上限的登录站每天最多 {{share}} 次)",
+    "auto": "设置里的自动补问开着",
+    "idle": "没有进行中的补问",
+    "share": "每天份额 (可不填)",
+    "start": "发起补问",
+    "stop": "停止",
+    "stopped": "次数用完停下的片",
+    "retry": "重试",
+    "columns": {
+      "site": "站点",
+      "remaining": "剩余",
+      "asked": "今天已问",
+      "state": "卡在"
+    },
+    "blocked": {
+      "paused": "暂停或故障",
+      "unavailable": "账号不可用",
+      "budget": "份额用完"
     }
   }
 }

@@ -152,6 +152,10 @@ class ScrapePayload(BaseModel):
     only_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """只补抓这些站 (站名): 只有它们发请求 (不复用冷却期内的失败快照, 同 ``fresh_sites``), 其余站只用库里的快照, 没有快照的不请求、不记失败,
     没点名的兜底来源也不请求 (点名的兜底站照常按第三段触发条件请求). 「补抓某个站没拿到的影片」(``POST /api/lineage/site-gaps/rescrape``) 用; 默认空 = 照常刮削所有站."""
+    own_retry: bool = Field(default=False, exclude_if=lambda v: not v)
+    """(fork) 排任务的调度器自己管退避: 执行器不再叠一层网络重试."""
+    ask_named: bool = Field(default=False, exclude_if=lambda v: not v)
+    """(fork) ``only_sites`` 点名的兜底站不看第三段触发条件也请求 (规则登记后的一次性补取用)."""
     no_organize: bool = Field(default=False, exclude_if=lambda v: not v)
     """只刮削, 不链自动整理 (库开了自动整理也不排): 点选后自动排的重刮与来源追溯的一键重刮用; 整理只由用户本人发起. 默认关.
     开启后既不链自动整理, 也不补排: 片长待审被这次刮削撤掉、或多段副本凑齐时都不为其余文件 / 分段排整理, 这些文件停在「已刮削未整理」, 等用户手动整理."""
@@ -170,6 +174,12 @@ class ScrapePayload(BaseModel):
     (免得没译的原文盖掉库里的译文). 默认关, 不序列化."""
     readjudicate: bool = Field(default=False, exclude_if=lambda v: not v)
     """强制重新裁决: 旧 NFO 冲突照常问大模型, 不复用留存的答复; 新答复追加留存并取代同输入的旧答复 (旧的保留). 默认关."""
+    recheck_misses: bool = Field(default=False, exclude_if=lambda v: not v)
+    """(fork) 用户手动提交的重刮: 不沿用「查无」记忆 (``sources.answered``), 上次说没有的站重新问. 默认关, 不序列化."""
+    backfill: bool = Field(default=False, exclude_if=lambda v: not v)
+    """(fork) 低优先补问缺项的任务 (``handlers/online_check.py``): 开关 ``scraping.online_backfill`` 关掉后排着的直接跳过."""
+    daily_share: dict[str, int] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    """(fork) 补问给没设每天上限的登录站定的每天请求份额 (站 -> 真正发出的请求数, 用完当预算用完); 只属于补问, 不改站点设置."""
     translation_retry: int = Field(default=0, ge=0, exclude_if=lambda v: not v)
     """(fork) 这是简介译文不合格后的第几次重译 (``handlers/translation_retry.py`` 排的); 0 = 不是, 不序列化."""
 
@@ -250,8 +260,9 @@ class RescueSiteReport(BaseModel):
 class RescueNote(BaseModel):
     """第三段交叉验证的提示."""
 
-    kind: Literal["single_source", "actors_contradict", "field_disagreement"]
+    kind: Literal["single_source", "actors_contradict", "actors_replaced", "field_disagreement"]
     """``single_source`` 只有一个兜底来源给出 / ``actors_contradict`` 多个来源的演员名单没有共同的名字, 都没采用 /
+    ``actors_replaced`` 点名重刷退回的旧名单被兜底取回的新名单换掉 (``values``: 旧来源键 → 新名单没有的名字) /
     ``field_disagreement`` 多个来源互相不一致, 取了靠前的或多数一致的那一组."""
     field: str
     sites: list[str] = Field(default_factory=list)
@@ -265,11 +276,14 @@ class CostarEntry(BaseModel):
     """名单不空时, 主名单之外的一位非男共演的处置 (``aggregate/rescue.py::judge_costar``)."""
 
     name: str
-    status: Literal["adopted", "source_gone", "pending"]
-    """``adopted`` 至少两个独立来源列了, 已补进名单 / ``pending`` 没补, 等人看."""
+    status: Literal["adopted", "source_gone", "withdrawn", "pending"]
+    """``adopted`` 至少两个独立来源列了, 已补进名单 / ``withdrawn`` 不收并结案 / ``pending`` 没补, 等人看."""
     reason: (
         Literal[
             "single_source",
+            "no_longer_conflict",
+            "superseded",
+            "unrevoked",
             "identity_ambiguous",
             "identity_suspect",
             "identity_confirmed",
@@ -283,11 +297,22 @@ class CostarEntry(BaseModel):
             "count_mismatch",
             "official_count_matched",
             "possible_rename",
+            "official_complete",
+            "mirror_only",
+            "same_person",
+            "replaced_by_full_name",
+            "unverified_credit",
+            "actor_pages",
+            "page_unverified",
+            "page_counter",
+            "list_backed",
+            "mirror_unchecked",
+            "before_debut",
             "approved",
         ]
         | None
     ) = None
-    """``pending`` 的原因: 只有一个独立来源列了 / 名字在演员库里对应多个实体."""
+    """处置的依据; 取值就是 ``aggregate/rescue.CostarReason`` (对不齐时整个任务结果校验不过, 由测试守着)."""
     sources: list[str] = Field(default_factory=list)
     """给出他的来源键."""
     groups: list[str] = Field(default_factory=list)
@@ -336,6 +361,8 @@ class PlotOutcome(StrEnum):  # (fork)
     """模型答的不是译文."""
     RESIDUE = "residue"
     """译文采用了, 但还夹着漏译的日文."""
+    FLAWED = "flawed"
+    """译文采用了, 但译后检查还有毛病 (名字、年份年龄丢失等); 换问法再试."""
     UNAVAILABLE = "unavailable"
     """翻译服务没给出译文 (连不上 / 超时 / 出错), 库里已有的中文简介留着没动."""
 
@@ -551,6 +578,8 @@ class DeleteResult(BaseModel):
     deleted: int
     changed: int
     failed: int
+    held_failed: int = 0
+    """(fork) ``failed`` 里因影片暂停处理而留下的项数."""
     freed_bytes: int = 0
     """按 inode 归并后的释放空间; 硬链接名字不齐时不计入. 删除挪进回收目录, 不释放空间, 因此恒为 0, 只有清理回收目录时非 0."""
     trashed_bytes: int = 0
@@ -895,6 +924,8 @@ class SourcesBackfillResult(BaseModel):
     archive_files: int = 0
     archive_rows: int = 0
     """读到的归档行数."""
+    failed_writes: int = 0
+    """(fork) 没写进来源库的观测次数; 大于 0 时任务记失败, 重跑即可补."""
     archive_skipped: int = 0
     """缺对象 / 站键 / 载荷 / 归档时间而跳过的归档行数."""
     scrape_tasks: int = 0
@@ -909,6 +940,8 @@ class SourcesBackfillResult(BaseModel):
     """其中与 raw 不一致的 (NAS 上的文件变过, 追加了新快照)."""
     nfo_missing: int = 0
     """库根可达但视频旁找不到 / 解析不了旧 NFO 的片数."""
+    nfo_unreadable: int = 0
+    """(fork) 目录或 NFO 读不出的视频数; 重跑会再读."""
     unreachable_roots: int = 0
     """库根不可达而跳过的库数."""
     r18dev_rechecked: int = 0
@@ -971,6 +1004,10 @@ class RecomputePayload(BaseModel):
     sites: list[str] = Field(
         default_factory=list,
         description="只重算 raw 里有这些来源站快照的影片 (站键, 多选取并集; 站的快照变了 / 站的规则改了时用); 空 = 不按来源站缩小. 与 scope 取交集",
+    )
+    reparse_sites: list[str] = Field(
+        default_factory=list,
+        description="(fork) 重算之前先用存着的原文把范围内影片在这些来源上的快照重新解析一遍 (不联网; 站键不带语言后缀, 见 sources/reparse.py); 解析代码改了时用",
     )
     reuse_cache: bool = Field(
         default=True,
@@ -1734,6 +1771,16 @@ class ActorScrapePayload(BaseModel):
         default=False,
         description="(fork) 补抓被推迟的站 (``handlers/actor_defer.py``): 不设排队上限, 一直等限速许可",
     )
+    reparse_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """(fork) 这几个站的解析代码改了: 重算前先用存着的原文重新解析 (``sources/reparse_actor.py``)."""
+    own_retry: bool = Field(default=False, exclude_if=lambda v: not v)
+    """(fork) 排任务的调度器自己管退避: 执行器不再叠一层网络重试."""
+    refetch_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """(fork) ``reparse_sites`` 里没存原文时允许联网补抓的站 (``RuleChange.refetch``); 默认空 = 不联网, 等缓存到期."""
+    backfill: bool = Field(default=False, exclude_if=lambda v: not v)
+    """(fork) 缺项补问 (``handlers/actor_site_backfill.py``): 开关 ``scraping.online_backfill`` 关掉后排着的直接跳过."""
+    daily_share: dict[str, int] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    """(fork) 补问给没设每天上限的登录站定的每天请求份额."""
     only_sites: list[str] = Field(
         default_factory=list,
         description="(fork, Q232) 补抓任务只请求这些站 (被推迟的站); 其余站只用库里的快照, 没有快照也不请求、不记失败. 空 = 全部站 (旧任务)",
@@ -1887,6 +1934,7 @@ class SeriesRefreshPayload(BaseModel):
         default=None, description="本地 Series 实体 ID; 尚无清单时先解析 DMM 系列 ID, 再刷新其清单"
     )
     catalog_id: int | None = Field(default=None, description="只刷新这个清单")
+    catalog_ids: list[int] = Field(default_factory=list, description="(fork) 只刷新这几个清单 (重做没刷新成的)")
     subscribed_only: bool = Field(
         default=False, description="只刷新已订阅的清单, 不解析尚无清单的系列; 不能与 series_id / catalog_id 同用"
     )
@@ -1949,6 +1997,8 @@ class SeriesRefreshResult(BaseModel):
     """(fork) 并入了 MGStage 系列一览的清单数."""
     mgstage_failed: int = 0
     """(fork) 请求 MGStage 失败的清单数 (不影响 DMM 部分)."""
+    warnings: list[str] = Field(default_factory=list)
+    """(fork) 没查成 / 没做成、稍后要再试的步骤."""
     images_cached: int = 0
     """本次下到封面 (连同剧照) 并缓存到本地的作品数."""
     images_not_found: int = 0
@@ -2386,6 +2436,7 @@ class ActorOverviewTranslatePayload(BaseModel):
     confirm_all: bool = Field(
         default=False, description="演员 ID 为空且 force 时必须为 true: 确认对全部演员重新翻译 (耗时长)"
     )
+    retried: int = Field(default=0, ge=0, description="(fork) 译后检查有毛病而排队再试的第几次")
     push_after: bool = Field(
         default=False,
         description="处理完无论显示值有没有变化都推送到媒体服务器 (演员刮削后继用, 推送因此等翻译完成后再入队)",
@@ -2437,7 +2488,9 @@ class PerformerFlagSyncResult(BaseModel):
     nhpedia_missing: int = 0
     requests: int = 0
     stopped: str | None = None
-    """被来源挡住 (403 / 429 / 挑战 / 请求错误) 而提前结束的原因; 没被挡住为空."""
+    """提前结束时的「来源: 原因」 (被挡 / 超时 / 页面认不出 / 连不上等); 没被挡住为空."""
+    stopped_url: str | None = None
+    """停下时请求的网址."""
     recompute_queued: bool = False
     """同步完之后会有一条标记重算读到这次的名单: 新排的, 或已在排队中的那条 (还没开跑, 开跑时读最新名单).
     本任务不算标记, 重算在 ``PERFORMER_FLAG_RECOMPUTE`` 里做; 排队失败时为 ``False``."""

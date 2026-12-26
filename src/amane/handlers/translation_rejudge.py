@@ -1,0 +1,270 @@
+"""(fork) 存量译文按现行的译后检查重判一遍, 只有不合格的排队重译; 顺带补上断掉的译文记录.
+
+启动后跑一次 (``lineage/rule_reruns.py`` 里记 ``REJUDGE_ID``, 检查规则再改时换一个编号). 合格的一个字不动; 重译排在队尾,
+新译文不比库里的好就留库里的 (``handlers/scrape.py`` / ``actor_overview_translate.py``). 翻译没启用时不跑、不记.
+
+- 影片: 现行简介对照来源快照的原文; 没有原文可对的 (旧 NFO 来的) 只查译文本身. 暂停处理的片不看.
+- 演员: 现行简介的译文; 中文简介里整句没译的日文也算.
+- 译文记录: 现行简介是某条已作废记录清理过的样子时, 补一条接替记录 (只补记录, 不改文字).
+- 实体残留: 现行简介里没解码的字符实体 (含全角写错的 ``＆#39;``) 直接按写库口径解码, 不重译; 不依赖模型,
+  单独记 ``ENTITY_REPAIR_ID``, 翻译没启用也做. 锁定的简介与暂停处理的片不动.
+
+规则登记的重跑做完才开始 (不和它抢). 比对放在线程里分批做; 每批排完任务记一次进度 (同一张表里的 ``REJUDGE_ID/阶段/最后一个 id``),
+重启后接着做, 不重复排.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import TYPE_CHECKING, Any
+
+import structlog
+
+from .. import failures
+from ..db.actor_overview import overview_source, source_hash
+from ..db.models import OverviewTranslationStatus, TaskType
+from ..enums import Language, MetadataField
+from ..lineage.guard import lineage_write
+from ..lineage.rule_reruns import mark_rerun, rerun_rule_ids
+from ..lineage.store import TRANSLATIONS
+from ..lineage.translation_link import carried_by, successor_row
+from ..llm.translation_check import check_translation
+from ..utils.text import has_entity, normalize_long_text, strip_promo_boilerplate
+from .legacy_nfo import NFO_SOURCE
+from .models import ActorOverviewTranslatePayload, CacheKind, ScrapePart, ScrapePayload
+from .translate_terms import KnownNames, actor_terms, film_terms
+from .translation_retry import RETRY_PRIORITY
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Sequence
+
+    from ..config import HotSettings
+    from ..db.models import Metadata
+    from ..db.repository import Repository
+    from ..lineage.store import LineageStore
+
+logger = structlog.get_logger()
+
+__all__ = [
+    "ENTITY_REPAIR_ID",
+    "REJUDGE_ID",
+    "film_has_problems",
+    "rejudge_translations",
+    "relink_translation_records",
+    "repair_plot_entities",
+]
+
+REJUDGE_ID = "translation-check-1"
+ENTITY_REPAIR_ID = "translation-entities-1"
+_BATCH = 200
+_WAIT_SECONDS = 60.0
+
+
+def _source_plot(meta: Metadata, unmasked: Sequence[tuple[str, str]]) -> str:
+    """现行简介的原文 (取值时的样子: 去宣传套话、还原打码); 没有原文可对时为空串."""
+    key = str((meta.field_sources or {}).get(str(MetadataField.PLOT)) or "").split(",")[0]
+    if not key or key.split(":")[0] == NFO_SOURCE:
+        return ""
+    raw = meta.raw or {}
+    snapshot = raw.get(key) or raw.get(key.split(":")[0])
+    plot = snapshot.get("plot") if isinstance(snapshot, dict) else None
+    text = (strip_promo_boilerplate(plot) or "") if isinstance(plot, str) else ""
+    for original, restored in unmasked:
+        text = text.replace(original, restored)
+    return text
+
+
+def film_has_problems(meta: Metadata, unmasked: Sequence[tuple[str, str]], target: Language) -> bool:
+    plot = (meta.plot or "").strip()
+    if not plot:
+        return False
+    source = _source_plot(meta, unmasked).strip() or plot
+    required = film_terms([*meta.actors], [*meta.directors], [], [], source)[0]
+    return bool(check_translation(plot, source, target, required))
+
+
+async def repair_plot_entities(repo: Repository) -> int:
+    """现行简介里没解码的字符实体直接解码写回. 返回改了几部.
+
+    不等规则重跑: 库里先筛出候选, 写的时候在同一事务里核对简介没变 (被别处改过的不覆盖)."""
+    rows = await repo.plot_entity_candidates()
+    held = await repo.held_metadata_ids([meta_id for meta_id, _ in rows])
+    fixed = 0
+    for meta_id, old in rows:
+        if meta_id in held or not has_entity(old):
+            continue
+        plot = normalize_long_text(old)
+        if plot == old:
+            continue
+        async with lineage_write("entity_repair", note="简介里的字符实体解码"):
+            fixed += await repo.replace_plot_if_unchanged(meta_id, old, plot)
+    return fixed
+
+
+async def relink_translation_records(repo: Repository, store: LineageStore) -> int:
+    """现行简介对得上、但已标作废且没有接替的译文记录: 补一条接替记录. 返回补的条数."""
+    history: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for row in await store.rows(TRANSLATIONS, {"field": str(MetadataField.PLOT)}, current=False):
+        history.setdefault((str(row["number"]), str(row["variant"] or "")), []).append(row)
+    linked = 0
+    for batch in _batches(sorted(await repo.live_metadata_ids())):
+        candidates: list[tuple[Metadata, list[dict[str, Any]]]] = []
+        for meta_id in batch:
+            meta = await repo.get_metadata(meta_id)
+            if meta is None or not meta.plot:
+                continue
+            rows = history.get((meta.number, meta.variant or ""), [])
+            if rows and all(r["superseded_by"] is not None for r in rows):
+                candidates.append((meta, rows))
+        items = await asyncio.to_thread(_successors, candidates)
+        if items:
+            linked += sum(await store.record_translation_batch(items, source="relink"))
+    return linked
+
+
+def _successors(
+    candidates: Sequence[tuple[Metadata, list[dict[str, Any]]]],
+) -> list[tuple[str, str, str, list[dict[str, Any]], str | None]]:
+    items: list[tuple[str, str, str, list[dict[str, Any]], str | None]] = []
+    for meta, rows in candidates:
+        plot = meta.plot or ""
+        match = next((r for r in reversed(rows) if carried_by(str(r["output"] or ""), plot)), None)
+        if match is not None:
+            row = {**successor_row(match, plot), "metadata_id": meta.id}
+            items.append((meta.number, meta.variant or "", str(MetadataField.PLOT), [row], "接替清理文字前的记录"))
+    return items
+
+
+def _batches(ids: Sequence[int]) -> list[Sequence[int]]:
+    return [ids[start : start + _BATCH] for start in range(0, len(ids), _BATCH)]
+
+
+def _cursor(done: set[str], stage: str) -> int:
+    """这一阶段已经做到哪个 id; 没做过为 0."""
+    prefix = f"{REJUDGE_ID}/{stage}/"
+    return max((int(i.removeprefix(prefix)) for i in done if i.startswith(prefix)), default=0)
+
+
+async def _mark(store: LineageStore, step: str) -> None:
+    await mark_rerun(store, [step], run_id="", task_id=None)
+
+
+def _bad_films(films: Sequence[tuple[Metadata, list[tuple[str, str]]]], target: Language) -> list[ScrapePayload]:
+    return [
+        ScrapePayload(
+            number=meta.number,
+            content_type=meta.content_type,
+            variant=meta.variant or "",
+            use_cache={CacheKind.metadata},
+            parts={ScrapePart.translation},
+            no_organize=True,
+            translation_retry=1,
+        )
+        for meta, unmasked in films
+        if film_has_problems(meta, unmasked, target)
+    ]
+
+
+async def _queue_films(repo: Repository, store: LineageStore, target: Language, done: set[str]) -> int:
+    after = _cursor(done, "films")
+    ids = sorted(i for i in await repo.live_metadata_ids() if i > after)
+    held = await repo.held_metadata_ids(ids)
+    queued = 0
+    for batch in _batches(ids):
+        films: list[tuple[Metadata, list[tuple[str, str]]]] = []
+        for meta_id in batch:
+            meta = None if meta_id in held else await repo.get_metadata(meta_id)
+            if meta is None or not meta.plot:
+                continue
+            records = await repo.list_unmask_records(meta_id)
+            films.append((meta, [(r.original, r.restored) for r in records if r.field == MetadataField.PLOT]))
+        payloads = await asyncio.to_thread(_bad_films, films, target)
+        if payloads:
+            await repo.create_tasks(TaskType.SCRAPE, payloads, priority=RETRY_PRIORITY)
+            queued += len(payloads)
+        await _mark(store, f"{REJUDGE_ID}/films/{batch[-1]}")
+    return queued
+
+
+_ActorText = tuple[int, str, list[str], str, str]
+"""``(id, 展示名, 别名, 原文, 现行译文)``."""
+
+
+def _bad_actors(texts: Sequence[_ActorText], known: KnownNames, target: Language) -> list[int]:
+    return [
+        actor_id
+        for actor_id, name, aliases, source, shown in texts
+        if check_translation(shown, source, target, actor_terms(name, aliases, source, known)[0])
+    ]
+
+
+async def _queue_actors(repo: Repository, store: LineageStore, target: Language, done: set[str]) -> int:
+    after = _cursor(done, "actors")
+    ids = sorted(i for i in await repo.list_overview_translate_candidates(include_done=True) if i > after)
+    # 重判只看必需名字, 只来自演员展示名那一组; 片商与别名两组不建
+    people = (await repo.list_protected_names())[0] if ids else []
+    known = await asyncio.to_thread(KnownNames.of, (people, [], []))
+    queued = 0
+    for batch in _batches(ids):
+        bad: list[int] = []
+        texts: list[_ActorText] = []
+        for actor_id in batch:
+            actor = await repo.get_actor(actor_id)
+            source = overview_source(actor) if actor is not None else None
+            if actor is None or source is None:
+                continue
+            row = (await repo.live_overview_translations([actor])).get(actor_id)
+            if row is None or row.source_hash != source_hash(actor.overview):
+                continue  # 还没译过的由下面的补译处理
+            if row.status is OverviewTranslationStatus.OK:
+                shown = row.translated_text or ""
+            elif row.status is OverviewTranslationStatus.SKIPPED and row.source_lang == "zh":
+                shown = source.text
+            else:
+                bad.append(actor_id)  # 以前没译成的: 换了做法, 再试
+                continue
+            texts.append((actor_id, actor.name, await repo.get_actor_aliases(actor_id), source.text, shown))
+        bad += await asyncio.to_thread(_bad_actors, texts, known, target)
+        if bad:
+            payload = ActorOverviewTranslatePayload(actor_ids=sorted(bad), force=True, retried=1)
+            await repo.create_task(TaskType.ACTOR_OVERVIEW_TRANSLATE, payload, priority=RETRY_PRIORITY)
+            queued += len(bad)
+        await _mark(store, f"{REJUDGE_ID}/actors/{batch[-1]}")
+    # 没译过的 (含改判为日文的) 与一句话介绍
+    await repo.create_task(TaskType.ACTOR_OVERVIEW_TRANSLATE, ActorOverviewTranslatePayload(), priority=RETRY_PRIORITY)
+    return queued
+
+
+async def rejudge_translations(
+    repo: Repository,
+    store: LineageStore,
+    hot: HotSettings,
+    ready: Callable[[], Awaitable[bool]] | None = None,
+) -> None:
+    """跑过一次就不再跑; ``ready`` 为假 (规则重跑还没做完) 时等着. 失败只记日志, 下次启动从记下的进度接着做."""
+    try:
+        if ENTITY_REPAIR_ID not in await rerun_rule_ids(store) and await repo.has_live_metadata():
+            repaired = await repair_plot_entities(repo)
+            await _mark(store, ENTITY_REPAIR_ID)
+            logger.info("plot entities repaired", films=repaired)
+    except Exception as exc:
+        logger.warning("plot entity repair failed", exc_info=True)
+        failures.note("translation_rejudge", "简介实体修复没做成", exc, threshold=1, hint=failures.NEXT_START)
+    target = hot.scraping.field_language.get(MetadataField.PLOT)
+    if target is None or not hot.llm.enabled or not hot.llm.api_key:
+        return
+    try:
+        if REJUDGE_ID in await rerun_rule_ids(store) or not await repo.has_live_metadata():
+            return
+        while ready is not None and not await ready():
+            await asyncio.sleep(_WAIT_SECONDS)
+        done = await rerun_rule_ids(store)
+        linked = await relink_translation_records(repo, store)
+        translating = MetadataField.PLOT in hot.llm.translate_fields
+        films = await _queue_films(repo, store, target, done) if translating else 0
+        actors = await _queue_actors(repo, store, target, done) if translating else 0
+        await _mark(store, REJUDGE_ID)
+        logger.info("translations rejudged", films_queued=films, actors_queued=actors, records_linked=linked)
+    except Exception as exc:
+        logger.warning("translation rejudge failed", exc_info=True)
+        failures.note("translation_rejudge", "译文重判没做成", exc, threshold=1, hint=failures.NEXT_START)

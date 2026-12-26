@@ -5,7 +5,8 @@
     "targetMissing": "Target deleted",
     "cancelTask": "Cancel Task",
     "record": "Task record",
-    "submit": "Submit Task"
+    "submit": "Submit Task",
+    "previewExpired": "Scan or build the preview again"
   },
   "batch": {
     "retrySkippedPermanent_one": "Retried {{count}}, skipped {{skipped}} (target deleted, a retry would fail again)",
@@ -68,7 +69,29 @@
     "result": "Result",
     "liveLogs": "Live Logs",
     "progress": "Progress",
-    "logs": "Task Logs"
+    "logs": "Task Logs",
+    "errorDetail": "Original error"
+  },
+  "warnings": {
+    "filter": "With problems",
+    "badge": "Done, {{times}} problems",
+    "title": "Finished with problems",
+    "item": "{{step}} ({{subject}}): {{reason}} × {{times}}",
+    "redoFailed": "Redo failed items",
+    "imageStep": {
+      "cover": "Cover not downloaded",
+      "poster": "Poster not downloaded",
+      "stills": "Stills incomplete"
+    },
+    "imageCause": {
+      "network": "{{site}}: could not connect",
+      "http": "{{site}}: server returned {{status}}",
+      "gone": "{{site}}: the image is no longer available",
+      "broken": "{{site}}: the download is not an intact image",
+      "rejected": "{{site}}: the downloaded image was not adopted",
+      "unknown": "{{site}}: see the task log",
+      "stillsCount": "{{reason}} ({{number}} images)"
+    }
   },
   "empty": "No tasks",
   "listLoadFailed": "Failed to load tasks",
@@ -262,6 +285,7 @@
     "rescueNote": {
       "single_source": "The {{field}} came from a single rescue source ({{site}}) with no second source to confirm it; used",
       "actors_contradict": "The actor lists from the rescue sources contradict each other (no name in common); none used: {{values}}",
+      "actors_replaced": "The old cast kept after a failed refresh was replaced by the one fetched from rescue sources; names no longer listed: {{values}}",
       "field_disagreement": "Rescue sources disagree on '{{field}}'; used {{site}}'s ({{values}})"
     },
     "actorAdded": "Actor added from multiple sources: {{name}} (from {{sources}})",
@@ -628,6 +652,13 @@
       "times_one": ", {{count}} time",
       "times_other": ", {{count}} times"
     },
+    "translationFailureReason": {
+      "empty": "No translation",
+      "unchanged": "Same as the original",
+      "kana_left": "Kana left in the translation",
+      "too_long": "Translation too long to be a name",
+      "refusal": "The model refused to translate"
+    },
     "actorOverview": {
       "requested": "Selected {{value}}",
       "translated": "Translated {{value}}",
@@ -707,7 +738,8 @@
         "write_unverified": "Stopped: the detail page showed no change after the first write",
         "delete_spike": "Stopped: an unusually large batch of deleted films is waiting for your confirmation",
         "disabled": "Stopped: the master switch was turned off",
-        "cancelled": "Cancelled"
+        "cancelled": "Cancelled",
+        "unreachable": "Stopped: cannot reach the site, try again later"
       },
       "listed": "Account: {{owned}} owned, {{watched}} watched, {{wanted}} wanted",
       "planned": "Planned: {{add}} to add, {{remove}} to remove",
@@ -756,6 +788,14 @@
       "backup": "Backup before backfill: {{path}}"
     },
     "sourcesPagesCheck": {
+      "rescrape": {
+        "button": "Re-fetch {{site}}",
+        "title": "Re-fetch pages",
+        "message": "Re-fetch the films behind these {{num}} missing pages from {{site}} (goes online; nothing is filed or organized). Films already queued are skipped.",
+        "capped": "At most {{limit}} films at a time; click again after this run.",
+        "confirm": "Start",
+        "submitted": "Submitted. The task result shows how many films were queued."
+      },
       "rescrapeSubmitted": "Queued {{num}} film(s) for re-scrape",
       "totals": "{{category}} {{value}}",
       "category": {
@@ -837,13 +877,32 @@
         "write_unverified": "Stopped: the detail page showed no change after the first write",
         "delete_spike": "Stopped: an unusually large batch of deleted films is waiting for your confirmation",
         "disabled": "Stopped: the master switch was turned off",
-        "cancelled": "Cancelled"
+        "cancelled": "Cancelled",
+        "unreachable": "Stopped: cannot reach the site, try again later"
       },
       "due_one": "{{count}} due",
       "due_other": "{{count}} due",
       "done": "Wanted added {{added}}, already wanted {{preexisting}}, removed {{removed}}, not on site {{notOnSite}}, failed {{failed}}",
       "failures": "Failures: {{value}}",
       "testMode": "Ran in test mode: JavLibrary account writes are not journaled, so one-click undo will not revert them"
+    },
+    "javlibraryFailure": {
+      "site_error": "site error code {{code}}",
+      "http": "HTTP {{code}} from the site",
+      "page_unrecognized": "search page not recognized (blocked or changed)",
+      "parse_error": "detail page not recognized (blocked or changed)",
+      "no_ajax_id": "no write id on the detail page",
+      "number_mismatch": "number on the page does not match",
+      "not_found": "not on the site",
+      "interrupted": "interrupted while writing, will retry",
+      "http_error": "the site returned an error status",
+      "api_error": "the site reported a failure",
+      "server_error": "site server error",
+      "timeout": "request timed out",
+      "network": "network connection failed",
+      "empty_response": "empty response from the site",
+      "no_usable_metadata": "nothing could be parsed from the page",
+      "unexpected": "unexpected error, see the logs"
     },
     "discardDataPack": {
       "written": "Data packs {{value}}",
@@ -861,6 +920,7 @@
     "running": "Running",
     "done": "Done",
     "failed": "Failed",
+    "cancelled": "Cancelled",
     "doneFailed": "Done, {{count}} follow-up failed",
     "doneFailed_one": "Done, {{count}} follow-up failed",
     "doneFailed_other": "Done, {{count}} follow-ups failed",
@@ -1271,6 +1331,10 @@
         "label": "Catalog",
         "description": "Series catalog ID; use either this or the series ID, leave both empty for all series"
       },
+      "catalog_ids": {
+        "label": "Catalogs",
+        "description": "Refresh only these catalogs; used to redo the ones that failed"
+      },
       "subscribed_only": {
         "label": "Subscribed series only",
         "description": "Refresh only subscribed series catalogs and skip resolving new series; cannot be combined with series / catalog"
@@ -1409,6 +1473,10 @@
           "en": "English"
         }
       },
+      "retried": {
+        "label": "Retry number",
+        "description": "Which queued retry this is after the translation check found problems; set by the app"
+      },
       "confirm_all": {
         "label": "Confirm all",
         "description": "Required when actor IDs are empty and re-translate is on: confirms redoing every actor with an overview (slow)"
@@ -1435,7 +1503,8 @@
         "label": "Confirm whole-library run",
         "description": "This task has no preview and always covers the whole library: required to run"
       }
-    }
+    },
+    "needNumberOrMediaId": "Fill in either the number or the media file ID"
   },
   "title": "Tasks",
   "toolbar": {
@@ -1476,7 +1545,9 @@
   },
   "worker": {
     "pause": "Pause",
-    "resume": "Resume"
+    "resume": "Resume",
+    "pausedByUser": "You paused the task engine at {{time}} (it stays paused after a restart)",
+    "pausedBySystem": "A script paused the task engine at {{time}} (it stays paused after a restart)"
   },
   "groups": {
     "kind": {
@@ -1628,5 +1699,6 @@
     "selectedMessage_one": "Cancel the unfinished work of {{count}} selected item? It is cancelled together with its queued or running follow-ups (organize, actor info, ...); running tasks are interrupted right away. Finished tasks are kept.",
     "selectedMessage_other": "Cancel the unfinished work of {{count}} selected items? Each one is cancelled together with its queued or running follow-ups (organize, actor info, ...); running tasks are interrupted right away. Finished tasks are kept.",
     "selectedConfirm": "Cancel these tasks"
-  }
+  },
+  "retryWaiting": "Automatic retry {{attempt}} of 5, starts at {{time}}"
 }

@@ -8,8 +8,10 @@ from typing import TYPE_CHECKING
 
 import structlog
 from croniter import croniter
+from pydantic import BaseModel
 from structlog.contextvars import bound_contextvars
 
+from .. import failures  # (fork)
 from ..db import RoutineType, Schedule, TaskType
 from ..db.models import TaskGroupKind
 from ..db.repo_types import ScheduleUpdates
@@ -34,6 +36,7 @@ logger = structlog.get_logger()
 
 _CHECK_INTERVAL = 60.0
 _MAX_LOCAL_STEPS = 200
+DISABLED_GROUP = "schedule_disabled"
 
 
 def next_run_after(cron: str, cron_local: bool, now: datetime, tz: tzinfo | None = None) -> datetime:
@@ -94,7 +97,8 @@ class CronScheduler:
 
         while self._running:
             try:
-                await self._tick()
+                with failures.watch("cron", "定时任务调度一直出错, 计划任务可能没跑"):
+                    await self._tick()
             except Exception:
                 logger.exception("cron scheduler tick error")
             # 可被 stop() 立刻唤醒, 不必等满检查间隔.
@@ -111,64 +115,97 @@ class CronScheduler:
         schedules = await self._repo.list_schedules()
 
         for schedule in schedules:
-            if not schedule.enabled:
+            if not schedule.enabled or schedule.id is None:
                 continue
-            if schedule.id is None:
-                continue
-
-            if schedule.next_run is None:
-                # 尚无 next_run: 只写入下次触发时间
-                next_run = next_run_after(schedule.cron, schedule.cron_local, now, self._tz)
-                await self._repo.update_schedule(schedule.id, next_run=next_run)
+            # (fork) 逐条跑: 一条坏了不挡后面的
+            try:
+                await self._run_schedule(schedule, now)
+            except (ValueError, TypeError, KeyError) as exc:  # 时间表达式或参数本身不对, 再跑也一样
+                await self._disable(schedule, exc)
+            except Exception as exc:
+                logger.exception("schedule failed", schedule_id=schedule.id)
+                failures.note(f"schedule:{schedule.id}", f"定时任务「{schedule.name or schedule.id}」一直没跑成", exc)
             else:
-                # 无时区则按 UTC
-                next_run = schedule.next_run if schedule.next_run.tzinfo else schedule.next_run.replace(tzinfo=UTC)
+                failures.ok(f"schedule:{schedule.id}")
+                failures.item_ok(DISABLED_GROUP, schedule.id)
 
-            if next_run > now:
-                continue
+    async def _disable(self, schedule: Schedule, exc: Exception) -> None:
+        """(fork) 停用坏掉的定时任务并说明怎么改."""
+        assert schedule.id is not None
+        logger.error("schedule disabled", schedule_id=schedule.id, error=str(exc))
+        await self._repo.update_schedule(schedule.id, enabled=False)
+        failures.item(
+            DISABLED_GROUP,
+            schedule.id,
+            "有 {n} 个定时任务设置有误, 已停用",
+            f"「{schedule.name or schedule.id}」(时间 {schedule.cron}): {exc}",
+            hint="到定时任务页改好时间表达式或参数后重新启用",
+        )
 
-            with bound_contextvars(schedule_id=schedule.id, schedule_name=schedule.name, task_type=schedule.task_type):
-                logger.info("schedule triggered", payload=schedule.payload)
-                await self._execute_task(schedule.id, schedule.task_type, schedule.payload, schedule.name or "")
+    async def _run_schedule(self, schedule: Schedule, now: datetime) -> None:
+        assert schedule.id is not None
+        if schedule.next_run is None:
+            # 尚无 next_run: 只写入下次触发时间
+            next_run = next_run_after(schedule.cron, schedule.cron_local, now, self._tz)
+            await self._repo.update_schedule(schedule.id, next_run=next_run)
+        else:
+            # 无时区则按 UTC
+            next_run = schedule.next_run if schedule.next_run.tzinfo else schedule.next_run.replace(tzinfo=UTC)
 
-            new_next_run = next_run_after(schedule.cron, schedule.cron_local, now, self._tz)
-            await self._repo.update_schedule(schedule.id, last_run=now, next_run=new_next_run)
+        if next_run > now:
+            return
+
+        new_next_run = next_run_after(schedule.cron, schedule.cron_local, now, self._tz)
+        with bound_contextvars(schedule_id=schedule.id, schedule_name=schedule.name, task_type=schedule.task_type):
+            logger.info("schedule triggered", payload=schedule.payload)
+            await self._execute_task(schedule.id, schedule.task_type, schedule.payload, schedule.name or "")
+
+        await self._repo.update_schedule(schedule.id, last_run=now, next_run=new_next_run)
 
     async def _execute_task(self, schedule_id: int, task_type: RoutineType, payload: dict, title: str = "") -> None:
         # 每次运行一组: 例行任务派生的后继都归这组.
-        group = await self._repo.create_task_group(
-            TaskGroupKind.SCHEDULE, title, {"schedule_id": schedule_id, "task_type": str(task_type)}
-        )
-        create = partial(self._repo.create_task, group_id=group.id)
-        match task_type:
-            case RoutineType.CLEANUP:
-                await create(
-                    TaskType.CLEANUP,
-                    CleanupPayload(
-                        remove_missing_files=payload.get("remove_missing_files", True),
-                        remove_unreferenced_resources=payload.get("remove_unreferenced_resources", True),
-                    ),
-                )
-            case RoutineType.UPSCALE:
-                await create(
-                    TaskType.UPSCALE,
-                    UpscalePayload(
-                        max_dim_threshold=payload.get("max_dim_threshold"),
-                        max_bytes_threshold=payload.get("max_bytes_threshold"),
-                        limit=payload.get("limit", 200),
-                    ),
-                )
-            case RoutineType.R18_IMPORT:
-                await create(TaskType.R18_IMPORT, R18ImportPayload(force=payload.get("force", False)))
-            case RoutineType.RESCRAPE:
-                await create(TaskType.RESCRAPE, RescrapePayload.model_validate(payload))
-            case RoutineType.SEMANTIC_INDEX:
-                await create(TaskType.SEMANTIC_INDEX, SemanticIndexPayload.model_validate(payload))
-            case RoutineType.SERIES_REFRESH:
-                await create(TaskType.SERIES_REFRESH, SeriesRefreshPayload.model_validate(payload))
-            case RoutineType.POSTER_UPSCALE:
-                await create(TaskType.POSTER_UPSCALE, PosterUpscalePayload.model_validate(payload))
-            case RoutineType.ACTOR_REFRESH:  # (fork)
-                await queue_actor_refresh(self._repo, ActorRefreshPayload.model_validate(payload), group_id=group.id)
-            case _:
-                logger.warning("unknown task type", task_type=task_type)
+        meta: dict[str, object] = {"schedule_id": schedule_id, "task_type": str(task_type)}
+        if task_type == RoutineType.ACTOR_REFRESH:  # (fork) 一批多个任务: 建不出来就连组一起删
+            refresh = ActorRefreshPayload.model_validate(payload)
+            group = await self._repo.create_task_group(TaskGroupKind.SCHEDULE, title, meta)
+            assert group.id is not None
+            try:
+                await queue_actor_refresh(self._repo, refresh, group_id=group.id)
+            except BaseException:
+                await self._repo.delete_task_group_if_empty(group.id)
+                raise
+            return
+        queued, typed = routine_task(task_type, payload)  # (fork) 先校验参数, 组和任务同一个事务里建
+        await self._repo.create_task_in_new_group(TaskGroupKind.SCHEDULE, title, meta, queued, typed)
+
+
+def routine_task(task_type: RoutineType, payload: dict) -> tuple[TaskType, BaseModel]:
+    """(fork) 定时任务要建的任务; 参数不对抛 ``ValueError``."""
+    match task_type:
+        case RoutineType.CLEANUP:
+            return TaskType.CLEANUP, CleanupPayload.model_validate(
+                {
+                    "remove_missing_files": payload.get("remove_missing_files", True),
+                    "remove_unreferenced_resources": payload.get("remove_unreferenced_resources", True),
+                }
+            )
+        case RoutineType.UPSCALE:
+            return TaskType.UPSCALE, UpscalePayload.model_validate(
+                {
+                    "max_dim_threshold": payload.get("max_dim_threshold"),
+                    "max_bytes_threshold": payload.get("max_bytes_threshold"),
+                    "limit": payload.get("limit", 200),
+                }
+            )
+        case RoutineType.R18_IMPORT:
+            return TaskType.R18_IMPORT, R18ImportPayload.model_validate({"force": payload.get("force", False)})
+        case RoutineType.RESCRAPE:
+            return TaskType.RESCRAPE, RescrapePayload.model_validate(payload)
+        case RoutineType.SEMANTIC_INDEX:
+            return TaskType.SEMANTIC_INDEX, SemanticIndexPayload.model_validate(payload)
+        case RoutineType.SERIES_REFRESH:
+            return TaskType.SERIES_REFRESH, SeriesRefreshPayload.model_validate(payload)
+        case RoutineType.POSTER_UPSCALE:
+            return TaskType.POSTER_UPSCALE, PosterUpscalePayload.model_validate(payload)
+        case _:
+            raise ValueError(f"不认识的定时任务类型: {task_type}")

@@ -26,7 +26,13 @@ export function DependencyPage({ settings }: { settings: ReactNode }) {
     void navigate({ search: { section: "dependencies", tab: next, item: name }, replace: true });
 
   return (
-    <Tabs value={current} onChange={(value) => isTab(value) && open(value)} keepMounted={false}>
+    <Tabs
+      value={current}
+      onChange={(value) => isTab(value) && open(value)}
+      keepMounted={false}
+      // (fork) 藏起来的设置页签里副作用要继续跑, 否则没保存时的离开提醒不在.
+      keepMountedMode="display-none"
+    >
       <ScrollTabsList mb="md">
         {TABS.map((value) => (
           <Tabs.Tab

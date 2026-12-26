@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ... import task_issues  # (fork)
 from ...config.manager import DiscardPackKind
 from ...db.cloud115_models import Cloud115JobProblem
 from ...db.discard import DiscardRecord
@@ -345,6 +346,7 @@ def _move_aside(path: Path, root: Path, folder: str) -> Path | None:
         target.parent.mkdir(parents=True, exist_ok=True)
         path.rename(target)
     except OSError as exc:
+        task_issues.warn("挪开旧的弃置包", path.name, exc)  # (fork)
         logger.warning("discard pack not moved aside", error=str(exc))
         return None
     with suppress(OSError):  # 删到第一个不空的为止

@@ -117,7 +117,7 @@ export function DraggableChips<T>({
         rightSection={
           onDelete ? (
             <HintedActionIcon
-              label={`Remove ${label}`}
+              label={t("form.removeNamed", { name: label })}
               size={16}
               radius="xl"
               variant="subtle"

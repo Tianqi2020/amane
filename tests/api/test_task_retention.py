@@ -355,3 +355,17 @@ async def test_deleting_backfill_record_keeps_pre_live_scrapes_again(
     assert res["affected"] == 0
     assert res["skipped_retained"] == 1
     assert await repo.get_task(old) is not None
+
+
+async def test_batch_delete_note_mentions_queued_followups(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    """(fork) 记录因还有排队中的跟进任务而留下时, 说明里要写出来."""
+    parent = await repo.create_task(TaskType.REFRESH, {"library_id": 1})
+    await repo.claim_next_task()
+    await repo.complete_task_with_followups(parent.id or 0, None, [("k", TaskType.CLEANUP, {}, 0)])
+
+    res = (await client.post("tasks/batch", json={"action": "delete", "status": ["done"]})).json()
+
+    assert res["skipped_pending_descendants"] == 1
+    assert "排队中" in res["note"] and "跟进任务" in res["note"]

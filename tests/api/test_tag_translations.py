@@ -38,7 +38,7 @@ async def test_list_search_and_paging(client: AsyncClient, repo: Repository) -> 
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_patch_changes_translation_and_library_tags(client: AsyncClient, repo: Repository) -> None:
-    row = await repo.add_tag_translation("ハーレム", "后宫", Language.ZH_CN)
+    row = await repo.add_tag_translation("まぼろし", "后宫", Language.ZH_CN)
     first = await repo.upsert_metadata("TTA-1", tags=["后宫", "剧情"])
     second = await repo.upsert_metadata("TTA-2", tags=["后宫"])
     await repo.upsert_metadata("TTA-3", tags=["剧情"])
@@ -61,7 +61,7 @@ async def test_patch_changes_translation_and_library_tags(client: AsyncClient, r
         assert film is not None and film.tags == expected
 
     listed = (await client.get("tag-translations")).json()["items"]
-    assert [(i["source"], i["translated"], i["manual"]) for i in listed] == [("ハーレム", "后宫物", True)]
+    assert [(i["source"], i["translated"], i["manual"]) for i in listed] == [("まぼろし", "后宫物", True)]
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -77,7 +77,7 @@ async def test_patch_changes_translation_and_library_tags(client: AsyncClient, r
 async def test_patch_rejects_bad_input(
     client: AsyncClient, repo: Repository, translation_id: int | None, body: dict[str, str], status: int
 ) -> None:
-    row = await repo.add_tag_translation("ハーレム", "后宫", Language.ZH_CN)
+    row = await repo.add_tag_translation("まぼろし", "后宫", Language.ZH_CN)
     target = row.id if translation_id is None else translation_id
     assert (await client.patch(f"tag-translations/{target}", json=body)).status_code == status
     listed = (await client.get("tag-translations")).json()["items"]
@@ -106,7 +106,7 @@ async def test_renaming_tag_on_facet_page_updates_translation_row(client: AsyncC
 @pytest.mark.asyncio(loop_scope="function")
 async def test_patch_follows_library_tag_with_different_glyphs(client: AsyncClient, repo: Repository) -> None:
     """库里早有繁体写法的标签, 译名表里是简体写法 (比对键相同): 改译名仍要改到库里的标签并提交 NFO 同步."""
-    row = await repo.add_tag_translation("痴漢", "痴汉", Language.ZH_CN)
+    row = await repo.add_tag_translation("まぼろし", "痴汉", Language.ZH_CN)
     await repo.upsert_metadata("TTA-K1", tags=["痴漢"])
     await repo.upsert_metadata("TTA-K2", tags=["痴汉", "剧情"])  # 写库归一回库里已有的「痴漢」
 
@@ -140,3 +140,10 @@ async def test_translation_follow_failure_does_not_block_nfo_sync(
 
     items = (await client.get("tasks")).json()["items"]
     assert len(items) == before + 1 and any(i["type"] == "nfo_field_sync" for i in items)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_patch_of_a_table_genre_is_refused(client: AsyncClient, repo: Repository) -> None:
+    """(fork) 类别表 / 种子有结论的原文以它为准."""
+    row = await repo.add_tag_translation("ハーレム", "后宫", Language.ZH_CN)
+    assert (await client.patch(f"tag-translations/{row.id}", json={"translated": "后宫物"})).status_code == 409

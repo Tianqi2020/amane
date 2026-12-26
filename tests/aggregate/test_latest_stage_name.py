@@ -91,6 +91,40 @@ def _avbase(name: str, current: str | None = None, basis: str | None = None) -> 
             id="只有 minnano、sougouwiki 没跳转: 不改",
         ),
         pytest.param({}, None, None, id="什么都没有"),
+        pytest.param(
+            {
+                "avbase": _avbase("四宮繭", "浜波里帆", CREDIT),
+                "minnano": ActorMetadata(name="四宮繭", aliases=["浜波里帆"]),
+                "javstash": ActorMetadata(name="四宮繭", aliases=["浜波里帆"]),
+            },
+            None,
+            CurrentName(
+                "四宮繭",
+                "minnano 与 avbase 的主名一致 (avbase 署名「浜波里帆」别的资料站只记作别名, 主名多是「四宮繭」)",
+            ),
+            id="别站只记作别名, 两个来源组的主名都是另一个: 不采用署名",
+        ),
+        pytest.param(
+            {
+                "avbase": _avbase("四宮繭", "浜波里帆", CREDIT),
+                "minnano": ActorMetadata(name="四宮繭", aliases=["浜波里帆"]),
+                "javstash": ActorMetadata(name="四宮繭"),
+                "javdb": ActorMetadata(name="浜波里帆"),
+            },
+            None,
+            CurrentName("浜波里帆", f"{CREDIT}, minnano 也记着这个名字"),
+            id="有一站的主名就是署名: 采用",
+        ),
+        pytest.param(
+            {
+                "avbase": _avbase("小島ゆな", "小島ゆな", CREDIT),
+                "minnano": ActorMetadata(name="星乃せり", aliases=["小島ゆな"]),
+                "javstash": ActorMetadata(name="星乃せり"),
+            },
+            None,
+            CurrentName("小島ゆな", f"{CREDIT}, minnano 也记着这个名字"),
+            id="avbase 自己的主名就是署名: 采用",
+        ),
     ],
 )
 def test_decide_current_name(
@@ -114,6 +148,75 @@ def test_main_name_agreement_guards() -> None:
     # 护栏没过时退到 sougouwiki 跳转 (第 3 条), 不是死路
     jump = ActorMetadata(name="x", current_name="跳转名")
     assert decide_current_name(snapshots, jump, "不在别名里的名字") == CurrentName("跳转名", SOUGOUWIKI_BASIS)
+
+
+LABEL = "avbase 署名「旧名」只出现在 BUFE 一个厂牌的番号上, 可能是厂牌给的化名"
+
+
+@pytest.mark.parametrize(
+    ("credited", "basis", "others", "expected"),
+    [
+        pytest.param({}, UNDECIDED, {}, "新名", id="快照没记作品表: 不查"),
+        pytest.param({"旧名": "2026-01-01"}, UNDECIDED, {}, None, id="近期一次都没署过主名: 不改"),
+        pytest.param({"別名": "2026-01-01"}, UNDECIDED, {}, "新名", id="两个名字都没署过: 不查"),
+        pytest.param({"新名": "2026-01-02", "旧名": "2026-01-01"}, UNDECIDED, {}, "新名", id="主名更新"),
+        pytest.param(
+            {"新名": "2024-01-01", "旧名": "2026-01-01"},
+            UNDECIDED,
+            {"javdb": ActorMetadata(name="旧名")},
+            None,
+            id="主名更旧, 两边来源组一样多: 不改",
+        ),
+        pytest.param(
+            {"新名": "2024-01-01", "旧名": "2026-01-01"}, UNDECIDED, {}, "新名", id="主名更旧, 但当主名的来源组更多"
+        ),
+        pytest.param(
+            {"旧名": "2026-01-01", "新名": ""}, LABEL, {"javdb": ActorMetadata(name="旧名")}, "新名", id="化名"
+        ),
+        pytest.param({"旧名": "2026-01-01"}, LABEL, {}, None, id="展示名是化名, 但主名近期一次都没署过: 不改"),
+    ],
+)
+def test_main_name_older_than_the_display_name_is_not_taken(
+    credited: dict[str, str], basis: str, others: dict[str, ActorMetadata], expected: str | None
+) -> None:
+    """资料站主名按 avbase 作品表看不比展示名新时不改; 第 2、5、7 条同一口径."""
+    page = _avbase("新名", None, basis).model_copy(update={"aliases": ["旧名"], "credited_names": credited})
+    snapshots = {"avbase": page, "minnano": ActorMetadata(name="新名", aliases=["旧名"]), **others}
+    decided = decide_current_name(snapshots, None, "旧名")
+    assert (decided and decided.name) == expected
+    jump = ActorMetadata(name="旧名", current_name="新名")
+    alone = {"avbase": page.model_copy(update={"name": "旧名"}), **others}
+    decided = decide_current_name(alone, jump, "旧名")
+    assert (decided and decided.name) == expected
+
+
+@pytest.mark.parametrize(
+    ("display", "credited", "expected"),
+    [
+        pytest.param(
+            "化名", {"化名": "2026-06-29", "本名": "2026-05-16"}, "本名", id="展示名就是没采用的署名: 改成主名"
+        ),
+        pytest.param("本名", {"化名": "2026-06-29", "本名": "2026-05-16"}, "本名", id="已经是主名: 再算一遍不变"),
+        pytest.param("化名", {"化名": "2026-06-29"}, None, id="近期一次都没署过主名, 也没署过跳转名: 都不用, 不改"),
+        pytest.param(
+            "别的名字", {"化名": "2026-06-29", "本名": "2026-05-16"}, "跳转名", id="展示名与这两个都不同: 不用它"
+        ),
+    ],
+)
+def test_display_name_that_is_only_an_alias_goes_back_to_the_settled_main_name(
+    display: str, credited: dict[str, str], expected: str | None
+) -> None:
+    """第 6 条: minnano 写着第三个名字, 第 2、5 条都用不上."""
+    page = _avbase("本名", "化名", CREDIT).model_copy(update={"aliases": ["化名"], "credited_names": credited})
+    snapshots = {
+        "avbase": page,
+        "minnano": ActorMetadata(name="另名", aliases=["化名", "本名"]),
+        "javdb": ActorMetadata(name="本名"),
+        "av_league": ActorMetadata(name="本名"),
+    }
+    jump = ActorMetadata(name="x", current_name="跳转名")
+    decided = decide_current_name(snapshots, jump, display)
+    assert (decided.name if decided is not None else None) == expected
 
 
 def test_current_name_is_stable_when_recomputed_from_its_own_result() -> None:

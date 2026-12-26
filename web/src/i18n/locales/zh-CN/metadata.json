@@ -192,7 +192,7 @@
     "plotSection": "简介",
     "plotTranslation": "简介翻译",
     "plotTranslations": {
-      "untranslated": "仍是日文",
+      "untranslated": "未翻译",
       "ok": "正常",
       "empty": "没有简介"
     },
@@ -288,12 +288,14 @@
     "batchScrape": "批量重新刮削",
     "batchDelete": "批量删除",
     "confirmBatchDeleteTitle": "删除选中的影片？",
-    "confirmBatchDeleteDesc": "将永久删除选中的影片, 此操作不可撤销"
+    "confirmBatchDeleteDesc": "将删除选中的影片, 可在「数据 › 修改记录」里恢复"
   },
   "edit": {
     "title": "编辑影片"
   },
   "detail": {
+    "editionLonger": "文件比标称长 {{minutes}} 分钟, 没有别的版次能对上",
+    "editionShorter": "文件比标称短 {{minutes}} 分钟, 没有别的版次能对上",
     "variantHint": "同号的另一部片, 以年份或序号区分",
     "fields": {
       "title": "标题",
@@ -348,7 +350,7 @@
     "commentSortNewest": "新 → 旧",
     "commentSortOldest": "旧 → 新",
     "deleteCommentTitle": "删除评论",
-    "deleteCommentMessage": "删除后无法恢复",
+    "deleteCommentMessage": "删除后可在「数据 › 修改记录」里恢复",
     "playTrailer": "播放预告片",
     "closeTrailer": "关闭预告片",
     "trailerFailed": "无法播放此预告片",
@@ -476,6 +478,23 @@
       "batchAllDesc": "忽略已有译文, 跳过缓存重新请求模型, 耗时较长",
       "retranslateRejectedTitle": "最近一次重新翻译没有成功",
       "retranslateRejectedBody": "最近一次重新翻译没有拿到可用的译文, 仍显示旧译文 (原因: {{reason}}).",
+      "flawedTitle": "译文可能有问题",
+      "flaw": {
+        "placeholder": "残留占位符",
+        "html_entity": "残留 HTML 实体",
+        "markup": "混入页面样式代码",
+        "bad_date": "日期格式损坏",
+        "year_invented": "出现原文没有的年份",
+        "date_invented": "出现原文没有的日期",
+        "age_invented": "出现原文没有的年龄",
+        "sentences_missing": "漏译句子",
+        "sentence_untranslated": "有整句没译",
+        "age_lost": "年龄丢失",
+        "year_lost": "年份丢失",
+        "name_lost": "人名丢失",
+        "name_rewritten": "人名被改写",
+        "kana_left": "残留假名词"
+      },
       "failedTitle": "简介翻译失败",
       "failedBody": "没有拿到译文, 当前显示的是原文 (原因: {{reason}}).",
       "failedShort": "翻译失败",
@@ -591,6 +610,8 @@
       "suspect": "疑似错人",
       "unverified": "页面主名无佐证,未采用,待核实",
       "conflict": "取值冲突待审",
+      "isHer": "是她",
+      "adopted": "已确认, 按缓存重算演员资料",
       "trustFailed": "操作失败",
       "trust": "采信该站",
       "untrusted": "已取消采信",
@@ -627,7 +648,7 @@
   },
   "notFound": "未找到影片",
   "invalidId": "无效的影片 ID",
-  "confirmDelete": "确定删除影片 #{{id}}？此操作不可撤销",
+  "confirmDelete": "确定删除影片 #{{id}}？可在「数据 › 修改记录」里恢复",
   "empty": "暂无影片记录",
   "editor": {
     "title": {
@@ -693,7 +714,7 @@
     "mergeNeedSources": "请先勾选要合并的来源项, 再点目标项的合并",
     "merge": "合并到此项",
     "mergeConfirm": "确认合并",
-    "mergeConfirmBody": "将把 {{count}} 个来源合并到目标项",
+    "mergeConfirmBody": "将把 {{count}} 个来源合并到目标项。合并后可在修改记录里撤销",
     "mergeEntriesLead": "将 {{count}} 部影片合并到「{{number}}」",
     "mergeEntriesKeep": "目标影片保留, 现有字段保持不变",
     "mergeEntriesRaw": "其余影片的刮削来源快照并入目标",
@@ -704,12 +725,12 @@
     "mergeActorAlias": "来源演员的名字成为目标的别名",
     "mergeActorFill": "人物信息填补目标的空缺",
     "mergeActorTags": "来源演员的用户标签转移到目标",
-    "mergeActorDelete": "来源演员会被删除",
+    "mergeActorDelete": "来源演员会被删除；合并后可在修改记录里撤销",
     "deleteFacetBody": "将从所有影片中移除「{{name}}」",
     "deleteFacetAddRule": "同时加入剔除名单, 后续刮削时自动剔除",
     "deleteFacetsBody": "将从所有影片中移除 {{count}} 个分类",
     "batchDeleteMissing": "{{count}} 项已不存在",
-    "deleteUserTagBody": "确定永久删除用户标签 「{{name}}」？将从所有影片上移除该标签",
+    "deleteUserTagBody": "确定删除用户标签 「{{name}}」？将从所有影片上移除该标签, 可在「数据 › 修改记录」里恢复",
     "rulesTitle": "分类规则",
     "rulesHint": "刮削时自动按别名重命名并剔除. 移除规则不会影响现有影片",
     "rulesDictionaryHint": "从 r18dev 导入的罗马字与日文对照词典, 刮削时查它换成日文名. 一条条都是译名, 不是规律, 不需要逐条看; 在这里可搜索, 一般无需删除",
@@ -745,7 +766,9 @@
     "useAll": "整列采用 {{source}}",
     "manualCurrent": "当前值为手改",
     "fileMeasuredCurrent": "当前值取自文件实测片长",
-    "staleSource": "旧数据"
+    "staleSource": "旧数据",
+    "resultPanel": "合并结果",
+    "comparePanel": "对照"
   },
   "lock": {
     "manage": "字段锁定",
@@ -791,12 +814,12 @@
     "deleteData": {
       "action": "删除数据",
       "title": "删除弃置片的数据",
-      "confirmOne": "将删除 {{number}} 在软件里的全部数据 (影片信息、关联、缓存和手动导入的图片与预告片、处理记录、这部片专属的抓取页面). 删除前在本机留一份备份, 但界面里不能恢复. 不会动 NAS 和 115 上的任何文件 (视频压缩包、数据包、缓存包、图片、NFO 都保留). 钥匙记录会保留, 115 上的包以后仍能解开. 继续?",
+      "confirmOne": "将删除 {{number}} 在软件里的全部数据 (影片信息、关联、缓存和手动导入的图片与预告片、处理记录、这部片专属的抓取页面). 删掉的内容进「修改记录」, 保留期限内可整批恢复 (期间磁盘空间还不释放). 不会动 NAS 和 115 上的任何文件 (视频压缩包、数据包、缓存包、图片、NFO 都保留). 钥匙记录会保留, 115 上的包以后仍能解开. 继续?",
       "confirm": "删除数据",
       "done": "已删除这部片的数据",
       "failed": "删除失败",
       "doneAll": "已删除 {{count}} 部弃置片的数据",
-      "confirmAll": "将删除全部 {{count}} 部弃置片在软件里的数据 (影片信息、关联、缓存和手动导入的图片与预告片、处理记录、专属的抓取页面). 删除前在本机留一份备份, 但界面里不能恢复. 不会动 NAS 和 115 上的任何文件. 钥匙记录会保留, 115 上的包以后仍能解开. 继续?",
+      "confirmAll": "将删除全部 {{count}} 部弃置片在软件里的数据 (影片信息、关联、缓存和手动导入的图片与预告片、处理记录、专属的抓取页面). 删掉的内容进「修改记录」, 保留期限内可整批恢复 (期间磁盘空间还不释放). 不会动 NAS 和 115 上的任何文件. 钥匙记录会保留, 115 上的包以后仍能解开. 继续?",
       "confirmAllLabel": "删除 {{count}} 部的数据",
       "actionAll": "删除全部弃置片的数据 ({{count}} 部)",
       "incomplete": "有一部分没清干净, 下次启动时会补清; 详情见日志"
@@ -821,9 +844,9 @@
   "retranslate": {
     "selected": "补译简介",
     "filtered": "补译当前筛选 ({{count}})",
-    "none": "没有简介仍是日文的影片, 不需要补译",
+    "none": "没有简介未翻译的影片, 不需要补译",
     "confirmTitle": "补译简介",
-    "confirmDesc": "所选 {{selected}} 部影片中有 {{count}} 部简介仍是日文, 将重新刮削并只重译没缓存的部分 (复用各站快照, 不重新联网抓取). 继续吗?",
+    "confirmDesc": "所选 {{selected}} 部影片中有 {{count}} 部简介未翻译, 将重新刮削并只重译没缓存的部分 (复用各站快照, 不重新联网抓取). 继续吗?",
     "confirm": "补译",
     "started": "已提交 {{count}} 部影片的补译任务",
     "tooMany": "筛选范围超过 {{limit}} 部, 请缩小筛选后再补译",
@@ -1009,7 +1032,8 @@
     "tabs": {
       "converge": "收敛",
       "review": "待审",
-      "catalog": "类别表"
+      "catalog": "类别表",
+      "changes": "修改记录"
     },
     "converge": {
       "intro": "先预览, 看过数字再执行. 表里没有的标签会交给大模型判定 (需启用 NFO 导入的大模型); 判不准的进「待审」, 判定前按原名保留.",
@@ -1050,6 +1074,13 @@
       "saved": "已保存, 库里 {{count}} 部影片的标签随之改名.",
       "savedNoRename": "已保存.",
       "note": "显示名优先级: 译名表里手动定的译名 > 这里改的 > 内置改写 > JavLibrary 原名. 改名后库里已有的对应标签随之改名 (只改库, 不写 NFO)."
+    },
+    "changes": {
+      "empty": "还没有改动",
+      "tag": "标签",
+      "before": "改动前",
+      "after": "改动后",
+      "revert": "撤销"
     }
   },
   "completeness": {
@@ -1282,5 +1313,11 @@
     "files": "文件与 115",
     "records": "来源与记录",
     "more": "更多"
+  },
+  "importImageRejected": {
+    "image_truncated": "图片不完整（文件只有一部分）, 没有导入",
+    "image_gray_tail": "图片下半部分是一整片灰色, 多半没传完整, 没有导入",
+    "image_web_page": "这是一个网页, 不是图片, 没有导入",
+    "image_unrecognized": "不是可识别的图片文件, 没有导入"
   }
 }

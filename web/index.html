@@ -5,6 +5,17 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Amane</title>
+    <!-- 页面画出来之前按上次的选择定配色 (默认深色), 避免闪一下; 同 Mantine 的 ColorSchemeScript -->
+    <script>
+      try {
+        var saved = window.localStorage.getItem("mantine-color-scheme-value");
+        var scheme = saved === "light" || saved === "dark" || saved === "auto" ? saved : "dark";
+        if (scheme === "auto") {
+          scheme = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        }
+        document.documentElement.setAttribute("data-mantine-color-scheme", scheme);
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

@@ -127,3 +127,41 @@ class TestQueue:
         while (task := await repo.claim_next_task()) is not None:
             await repo.complete_task(task.id or 0, {"metadata_id": meta.id} if task.id == unbound.id else {})
         assert (await repo.auto_retranslate_history())[file.id][0] == 2
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_manual_retranslate_waits_while_the_model_service_is_down(repo: Repository) -> None:
+    """(fork) 横幅说任务停在队列里: 手动重译 (只重做翻译) 在服务没起时不认领, 恢复后接着做."""
+
+    class _Ok(TaskHandler):
+        payload_type = dict
+
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        async def handle(self, payload: dict) -> TaskResult:
+            self.calls.append(str(payload["number"]))
+            return TaskResult(success=True, result=dict(OK))
+
+    manual = ScrapePayload(number="AAA-001", parts={ScrapePart.translation}, no_organize=True)
+    row = await repo.create_task(TaskType.SCRAPE, manual.model_dump(mode="json"), priority=5)
+    await repo.create_task(TaskType.SCRAPE, {"number": "AAA-002"})
+    handler = _Ok()
+    worker = AsyncWorker(repo=repo, handlers={TaskType.SCRAPE: handler}, poll_interval=0.05, concurrency=1)
+    gate = translation_gate()
+    gate.supervised = True
+    gate.set(Pause.SERVICE_DOWN)
+    try:
+        worker.start()
+        await recv(worker, 1)
+        await asyncio.sleep(0.2)
+        assert handler.calls == ["AAA-002"]
+        held = await repo.get_task(row.id or 0)
+        assert held is not None and held.status is TaskStatus.QUEUED
+        gate.clear()
+        await recv(worker, 1)
+        assert handler.calls == ["AAA-002", "AAA-001"]
+    finally:
+        gate.supervised = False
+        gate.clear()
+        await stop_worker(worker)

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures  # (fork)
 from ..db.models import TaskType
 from ..db.task_group_context import as_system_origin
 from ..handlers.models import ForumSearchPayload
@@ -128,7 +129,8 @@ class ForumAuto:
         await asyncio.sleep(FIRST_DELAY)
         while True:
             try:
-                task_id = await self.tick()
+                with failures.watch("forum_auto", "论坛自动检查一直失败"):
+                    task_id = await self.tick()
             except Exception:
                 logger.warning("forum auto check failed", exc_info=True)
             else:

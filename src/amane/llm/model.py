@@ -12,6 +12,7 @@ from pydantic_ai.providers.openai import OpenAIProvider
 from ..enums import ApiType
 from ..utils.claude_models import latest_line  # (fork)
 from .latest_model import LatestClaudeModel  # (fork)
+from .timeout_retry import NoTimeoutRetryAnthropic, NoTimeoutRetryOpenAI  # (fork)
 from .tolerant import TolerantChatModel, TolerantResponsesModel
 
 _RESPONSES_PROFILE = OpenAIModelProfile(tool_addition_mode=None)
@@ -32,26 +33,39 @@ def build_model(
     api_key: str | None,
     model: str,
     http_client: httpx2.AsyncClient | None = None,
+    sdk_retries_timeouts: bool = True,
 ) -> Model:
     """按 ``api_type`` 构造 ``Model``. ``base_url`` / ``api_key`` / ``model`` 原样交给 provider, 不做改写.
 
     ``http_client`` 决定传输客户端归属: 传入时 provider 用它构造 SDK 客户端 (翻译路径由此携带
     proxy 与超时, 生命周期归调用方); 不传时由 pydantic-ai 构造并托管默认客户端 (助理路径).
     不检查 ``api_key``: 为空时由 provider 回退环境变量.
+
+    (fork) ``sdk_retries_timeouts`` 为假 (翻译路径, 需同时给 ``http_client`` 与 ``api_key``) 时超时不由 SDK 重试, 见 ``timeout_retry``.
     """
+
+    def openai_provider() -> OpenAIProvider:  # (fork)
+        if sdk_retries_timeouts:
+            return OpenAIProvider(base_url=base_url, api_key=api_key, http_client=http_client)
+        return OpenAIProvider(
+            openai_client=NoTimeoutRetryOpenAI(base_url=base_url, api_key=api_key, http_client=http_client)
+        )
+
     match api_type:
         case ApiType.CHAT:
-            return TolerantChatModel(
-                model, provider=OpenAIProvider(base_url=base_url, api_key=api_key, http_client=http_client)
-            )
+            return TolerantChatModel(model, provider=openai_provider())
         case ApiType.RESPONSE:
             return TolerantResponsesModel(
                 model,
-                provider=OpenAIProvider(base_url=base_url, api_key=api_key, http_client=http_client),
+                provider=openai_provider(),
                 profile=_responses_profile(base_url),
             )
         case ApiType.ANTHROPIC:
-            provider = AnthropicProvider(api_key=api_key, base_url=base_url, http_client=http_client)
+            if sdk_retries_timeouts:
+                provider = AnthropicProvider(api_key=api_key, base_url=base_url, http_client=http_client)
+            else:  # (fork)
+                client = NoTimeoutRetryAnthropic(api_key=api_key, base_url=base_url, http_client=http_client)
+                provider = AnthropicProvider(anthropic_client=client)
             if (line := latest_line(model)) is not None:  # (fork) claude-opus-latest 这类写法
                 return LatestClaudeModel(line, provider)
             return AnthropicModel(model, provider=provider)

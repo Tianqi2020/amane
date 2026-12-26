@@ -4,15 +4,16 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal, cast
 
 import structlog
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel, Field
 
 from ...crawlers.actor import actor_registry
-from ...db.actor_overview import OverviewSource, display_overview, overview_source, overview_status
+from ...db.actor_overview import OverviewSource, display_overview, display_tagline, overview_source, overview_status
 from ...db.models import (
     Actor,
     ActorOverviewFilter,
     ActorOverviewTranslation,
+    ActorTaglineTranslation,
     FacetKind,
     OverviewTranslationStatus,
     SavedQueryEntity,
@@ -25,8 +26,10 @@ from ...handlers import ActorOverviewTranslatePayload, ActorScrapePayload
 from ...handlers.actor_refresh import ActorRefreshPayload, queue_actor_refresh  # (fork)
 from ...handlers.actor_site_backfill import queue_site_backfill
 from ...media import manual_crop_image
+from ...media.content_check import ImageRejected
 from ...media.user_import import import_upload
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
+from ...undo import new_batch
 from ...utils.collections import unique_ids
 from ...utils.dates import normalize_partial_date
 from ...utils.model import to_resp
@@ -61,6 +64,7 @@ from ..models.actors import normalize_actor_locks
 from ..support.actor_pages import snapshot_page_url, used_page_urls  # (fork)
 from ..support.feature_tags import favorite_id_subquery, favorited_ids, intersect_id_subqueries
 from ..support.performer_flag import flag_info  # (fork)
+from ..support.undo_header import offer_undo
 from .saved_queries import resolve_saved_query_id_subquery
 
 logger = structlog.get_logger()
@@ -99,6 +103,7 @@ def _from_actor(
     user_tags: list[UserTagResponse] | None = None,
     include_raw: bool = False,
     translation: ActorOverviewTranslation | None = None,
+    tagline_row: ActorTaglineTranslation | None = None,
 ) -> ActorResponse:
     """``overview`` 是显示值 (``display_overview``); 原文与来源在 ``overview_source``, 译文记录在 ``overview_translation``.
 
@@ -125,7 +130,8 @@ def _from_actor(
         overview_translation_status=_status_filter(overview_status(actor.overview, [live] if live else [])),
         overview_source=_source_response(source),
         overview_translation=to_resp(ActorOverviewTranslationResponse, live) if live is not None else None,
-        tagline=actor.tagline,
+        tagline=display_tagline(actor, tagline_row),
+        tagline_original=actor.tagline,  # (fork) 鼠标提示里给原文
         image_urls=list(actor.image_urls or []),
         provider_ids=dict(actor.provider_ids or {}),
         source_urls=dict(actor.source_urls or {}),
@@ -177,7 +183,13 @@ async def _detail_response(repo: RepoDep, actor: Actor) -> ActorResponse:
     translation = (await repo.live_overview_translations([actor])).get(actor.id)
     records = await repo.list_actor_identity_records(actor.id)  # (fork)
     return _from_actor(
-        actor, count=count, aliases=aliases, user_tags=user_tags, include_raw=True, translation=translation
+        actor,
+        count=count,
+        aliases=aliases,
+        user_tags=user_tags,
+        include_raw=True,
+        translation=translation,
+        tagline_row=(await repo.tagline_translations([actor.tagline])).get(actor.tagline or ""),
     ).model_copy(update={"source_urls": used_page_urls(actor, {r.site: r.status for r in records})})  # (fork)
 
 
@@ -223,7 +235,10 @@ async def overview_translate_count(repo: RepoDep) -> OverviewTranslateCountRespo
 
 @router.post("/site-backfill", status_code=202)
 async def backfill_actor_sites(req: ActorSiteBackfillRequest, repo: RepoDep) -> ActorSiteBackfillResponse:
-    """(fork) 对存量演员补抓指定的资料站 (新增 / 新启用的站会自动补一次, 这里用于手动再补; 站点限速与失败重试沿用各站设定)."""
+    """(fork) 对存量演员补抓指定的资料站 (新增 / 新启用的站会自动补一次, 这里用于手动再补; 站点限速与失败重试沿用各站设定).
+
+    (fork) 只给程序 / 脚本用, 界面没有入口.
+    """
     known = set(actor_registry.sites())
     unknown = [site for site in req.sites if site not in known]
     if unknown:
@@ -234,7 +249,10 @@ async def backfill_actor_sites(req: ActorSiteBackfillRequest, repo: RepoDep) -> 
 
 @router.post("/recompute", status_code=202)
 async def recompute_actors(req: ActorRecomputeRequest, repo: RepoDep) -> ActorRecomputeResponse:
-    """(fork) 演员按当前规则离线重算: 每位排一条离线演员刮削 (只用库里各站快照, 不联网、不下图), 规则改了之后让存量跟上."""
+    """(fork) 演员按当前规则离线重算: 每位排一条离线演员刮削 (只用库里各站快照, 不联网、不下图), 规则改了之后让存量跟上.
+
+    (fork) 只给程序 / 脚本用, 界面没有入口.
+    """
     queued = await queue_actor_refresh(
         repo, ActorRefreshPayload(only_with_works=req.only_with_works), group_id=None, offline=True, sync_nfo=True
     )
@@ -242,10 +260,11 @@ async def recompute_actors(req: ActorRecomputeRequest, repo: RepoDep) -> ActorRe
 
 
 @router.post("/batch/user-tags")
-async def batch_actor_user_tags(req: ActorUserTagsRequest, repo: RepoDep) -> UserTagLinksResponse:
+async def batch_actor_user_tags(req: ActorUserTagsRequest, repo: RepoDep, response: Response) -> UserTagLinksResponse:
     """把一组用户标签应用到一组演员; 未知标签 id 返回 404, 不存在的演员 id 计入 missing."""
+    batch = new_batch()  # (fork)
     try:
-        result = await repo.apply_actor_user_tags(req.ids, req.user_tag_ids, action=req.action)
+        result = await repo.apply_actor_user_tags(req.ids, req.user_tag_ids, action=req.action, batch=batch)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
     logger.info(
@@ -255,19 +274,26 @@ async def batch_actor_user_tags(req: ActorUserTagsRequest, repo: RepoDep) -> Use
         unchanged=result.unchanged,
         missing=result.missing,
     )
+    offer_undo(response, batch, result.changed)
     return UserTagLinksResponse(changed=result.changed, unchanged=result.unchanged, missing=result.missing)
 
 
 @router.post("/batch/gender")
-async def batch_actor_gender(req: ActorGenderBatchRequest, repo: RepoDep) -> ActorGenderBatchResponse:
+async def batch_actor_gender(
+    req: ActorGenderBatchRequest, repo: RepoDep, response: Response
+) -> ActorGenderBatchResponse:
     """批量写入性别; 写入字段与单条 PATCH 一样自动加锁, 不存在的演员 id 计入 missing."""
-    updated, missing = await repo.batch_set_actor_gender(req.ids, req.gender)
+    batch = new_batch()  # (fork)
+    updated, missing = await repo.batch_set_actor_gender(req.ids, req.gender, batch=batch)
     logger.info("actor gender batch updated", updated=updated, missing=missing)
+    offer_undo(response, batch, updated)
     return ActorGenderBatchResponse(updated=updated, missing=missing)
 
 
 @router.post("/batch")
-async def batch_actors(req: ActorBatchRequest, repo: RepoDep, config: ConfigDep) -> ActorBatchResponse:
+async def batch_actors(
+    req: ActorBatchRequest, repo: RepoDep, config: ConfigDep, response: Response
+) -> ActorBatchResponse:
     """对一批演员执行同一动作; 单个事务; 不存在的 id 计入 missing 而不报 404.
 
     收藏写入配置 ``feature_tags.favorite`` 名的用户标签, 由服务端现解析名称, 调用方不读配置.
@@ -275,6 +301,7 @@ async def batch_actors(req: ActorBatchRequest, repo: RepoDep, config: ConfigDep)
     """
     ids = unique_ids(req.ids)
     skipped = len(req.ids) - len(ids)
+    batch = new_batch()  # (fork)
     match req.action:
         case ActorBatchAction.FAVORITE | ActorBatchAction.UNFAVORITE:
             result = await repo.apply_feature_user_tag(
@@ -282,6 +309,7 @@ async def batch_actors(req: ActorBatchRequest, repo: RepoDep, config: ConfigDep)
                 name=config.hot.feature_tags.favorite,
                 action="attach" if req.action == ActorBatchAction.FAVORITE else "detach",
                 scope="actor",
+                batch=batch,
             )
             logger.info(
                 "actor batch favorite",
@@ -290,6 +318,7 @@ async def batch_actors(req: ActorBatchRequest, repo: RepoDep, config: ConfigDep)
                 unchanged=result.unchanged,
                 missing=result.missing,
             )
+            offer_undo(response, batch, result.changed)
             return ActorBatchResponse(
                 changed=result.changed,
                 unchanged=result.unchanged,
@@ -372,7 +401,10 @@ async def set_actor_locks(actor_id: int, req: ActorLocksRequest, repo: RepoDep) 
 
 @router.post("/{actor_id}/clear-person", deprecated=True)
 async def clear_actor_person(actor_id: int, repo: RepoDep) -> ActorResponse:
-    """已弃用: 改用 `POST /actors/batch` 的 `clear_person` 动作用单元素列表 (只回计数)."""
+    """已弃用: 改用 `POST /actors/batch` 的 `clear_person` 动作用单元素列表 (只回计数).
+
+    (fork) 只给程序 / 脚本用, 界面没有入口.
+    """
     actor = await repo.clear_actor_person(actor_id)
     if actor is None:
         raise HTTPException(status_code=404, detail="演员不存在")
@@ -435,6 +467,8 @@ async def import_actor_image(
         raise HTTPException(status_code=404, detail="演员不存在")
     try:
         url = await import_upload(runtime.resource_store, file, kind="actor")
+    except ImageRejected as e:
+        raise HTTPException(status_code=400, detail={"code": e.code, "message": str(e)}) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     updated = await repo.update_actor(

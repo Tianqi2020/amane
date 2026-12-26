@@ -28,8 +28,10 @@ import type { TaskListItem } from "@/client/types.gen";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { TaskLogView } from "@/components/log/task-log-view";
 import { TaskResultPanel } from "@/components/task/task-result-panel";
+import { RevertWithdrawButton } from "@/components/undo/auto-reverts";
+import { TaskWarnings } from "@/components/task/task-warnings"; // (fork)
 import { formatDuration } from "@/lib/format-duration";
-import { statusColor } from "@/lib/task/display";
+import { shownStatus, shownStatusColor } from "@/lib/task/display";
 import { useProgressStore } from "@/stores/progress";
 
 export interface TaskNodeActions {
@@ -114,8 +116,8 @@ export function TaskDetailPanel({ task, linkKey, actions }: TaskDetailPanelProps
           <Text size="xs" c="dimmed">
             {t("detail.status")}
           </Text>
-          <Badge size="sm" variant="light" color={statusColor(task.status)} mt={2}>
-            {t(`status.${task.status}`)}
+          <Badge size="sm" variant="light" color={shownStatusColor(task)} mt={2}>
+            {t(`status.${shownStatus(task)}`)}
           </Badge>
         </div>
       </Group>
@@ -154,6 +156,28 @@ export function TaskDetailPanel({ task, linkKey, actions }: TaskDetailPanelProps
           taskId={task.id}
           rescueFailures={detail.rescue_failures ?? []}
         />
+      ) : null}
+
+      {task.status === "queued" && (task.retry_attempt ?? 0) > 0 ? (
+        <Text size="xs" c="dimmed">
+          {t("retryWaiting", {
+            attempt: task.retry_attempt,
+            time: task.retry_at ? new Date(task.retry_at).toLocaleTimeString() : "",
+          })}
+          {task.error ? ` · ${task.error}` : ""}
+        </Text>
+      ) : null}
+
+      {task.status === "failed" && detail?.error_detail ? (
+        <CollapsibleJson title={t("detail.errorDetail")} value={detail.error_detail} />
+      ) : null}
+
+      {isTerminal && detail != null ? <TaskWarnings detail={detail} /> : null}
+
+      {detail?.result &&
+      "withdraw_batch_id" in detail.result &&
+      typeof detail.result.withdraw_batch_id === "string" ? (
+        <RevertWithdrawButton batchId={detail.result.withdraw_batch_id} />
       ) : null}
 
       {hasPayload && detail != null && (
@@ -240,7 +264,11 @@ function isRetryable(task: TaskListItem): boolean {
 
 /** (fork) 失败任务还能不能重试: 已被新任务重试过、或对象已不存在 (重试必然再失败) 的不能. */
 function canRetry(task: TaskListItem): boolean {
-  return task.retried_by == null && task.error_kind !== "target_missing";
+  return (
+    task.retried_by == null &&
+    task.error_kind !== "target_missing" &&
+    task.error_kind !== "preview_expired"
+  );
 }
 
 /** (fork) 不能重试时的说明: 「已重试 → #新编号」或「对象已删除」. */
@@ -250,6 +278,13 @@ function RetryState({ task }: { task: TaskListItem }) {
     return (
       <Text size="xs" c="dimmed" style={{ whiteSpace: "nowrap" }}>
         {t("actions.retriedBy", { id: task.retried_by })}
+      </Text>
+    );
+  }
+  if (task.error_kind === "preview_expired") {
+    return (
+      <Text size="xs" c="dimmed" style={{ whiteSpace: "nowrap" }}>
+        {t("actions.previewExpired")}
       </Text>
     );
   }

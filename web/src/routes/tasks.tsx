@@ -19,17 +19,18 @@ import {
 import { notifications } from "@mantine/notifications";
 import {
   IconActivity,
+  IconAlertTriangle,
   IconCategory,
   IconChevronDown,
   IconChevronUp,
   IconDots,
   IconFilter,
   IconLanguageOff,
-  IconPlugConnectedX,
   IconListDetails,
   IconPlayerPause,
   IconPlayerPlay,
   IconPlayerStop,
+  IconPlugConnectedX,
   IconPlus,
   IconRefresh,
   IconTrash,
@@ -61,6 +62,7 @@ import { FilterToggleButton } from "@/components/task/filter-toggle-button";
 import { Cloud115TasksSummary } from "@/components/cloud115/tasks-summary"; // (fork)
 import { ConnectionTasksHint } from "@/components/connections/connection-alert"; // (fork)
 import { HeldBanner } from "@/components/task/held-banner";
+import { PausedBanner } from "@/components/task/paused-banner"; // (fork)
 import { ResumeBanner } from "@/components/task/resume-banner";
 import { TaskGroupPanel } from "@/components/task/task-group-panel";
 import { SchedulesPage } from "@/components/schedule/schedules-page"; // (fork)
@@ -94,6 +96,8 @@ const tasksSearchSchema = z.object({
   translationFailed: z.boolean().optional(),
   /** (fork) 只看记过未解决的兜底站失败的链. */
   rescueFailed: z.boolean().optional(),
+  /** (fork) 只看含「完成但有问题」任务的链. */
+  hasWarnings: z.boolean().optional(),
   page: z.coerce.number().int().min(1).catch(1).default(1),
   /** groups: 一次请求一行 (默认); tasks: 旧的全部任务树. */
   view: z.enum(["groups", "tasks"]).catch("groups").default("groups"),
@@ -227,6 +231,7 @@ function TasksRoute() {
     >
       <ResumeBanner />
       <HeldBanner />
+      <PausedBanner /> {/* (fork) */}
       <ConnectionTasksHint />
       <Cloud115TasksSummary /> {/* (fork) */}
       {narrow ? (
@@ -360,11 +365,16 @@ function filterBatchBody(
     type?: TaskType[];
     translationFailed?: boolean;
     rescueFailed?: boolean;
+    hasWarnings?: boolean;
   },
   allowed: TaskStatus[],
 ): { status: TaskStatus[]; type?: TaskType[] } | null {
   // 批量接口不认「翻译失败」「兜底站失败」条件: 带着它们按状态 / 类型批量操作会波及列表里没显示的任务.
-  if (search.translationFailed === true || search.rescueFailed === true) {
+  if (
+    search.translationFailed === true ||
+    search.rescueFailed === true ||
+    search.hasWarnings === true
+  ) {
     return null;
   }
   const status = intersectStatuses(search.status, allowed);
@@ -527,7 +537,7 @@ function TasksPage() {
 
   const statusKey = (search.status ?? []).join(",");
   const typeKey = (search.type ?? []).join(",");
-  const listKey = `${search.page}:${statusKey}:${typeKey}:${search.translationFailed === true}:${search.rescueFailed === true}`;
+  const listKey = `${search.page}:${statusKey}:${typeKey}:${search.translationFailed === true}:${search.rescueFailed === true}:${search.hasWarnings === true}`;
   const [opened, setOpened] = useResettingState(() => new Set<number>(), listKey);
   const [focusId, setFocusId] = useResettingState<number | null>(() => null, listKey);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -542,6 +552,7 @@ function TasksPage() {
         type: search.type,
         translation_failed: search.translationFailed === true ? true : undefined,
         rescue_failed: search.rescueFailed === true ? true : undefined,
+        has_warnings: search.hasWarnings === true ? true : undefined,
         offset,
         limit,
         sort_by: "created_at",
@@ -660,6 +671,16 @@ function TasksPage() {
     });
   }
 
+  function toggleHasWarnings() {
+    void navigate({
+      search: (prev) => ({
+        ...prev,
+        hasWarnings: prev.hasWarnings === true ? undefined : true,
+        page: 1,
+      }),
+    });
+  }
+
   function handleExpandAll(ids: readonly number[]) {
     setFocusId(null);
     setOpened(new Set(ids));
@@ -728,7 +749,8 @@ function TasksPage() {
     (search.status?.length ?? 0) > 0 ||
     (search.type?.length ?? 0) > 0 ||
     search.translationFailed === true ||
-    search.rescueFailed === true;
+    search.rescueFailed === true ||
+    search.hasWarnings === true;
   // (fork) 筛选面板开合持久化 (同片库 / 演员页); 没记录过时有生效条件就展开.
   const storedFilterOpen = useUIStore((st) => st.browseFilterOpen.tasks);
   const setBrowseFilterOpen = useUIStore((st) => st.setBrowseFilterOpen);
@@ -755,6 +777,13 @@ function TasksPage() {
         onToggle={toggleRescueFailed}
       >
         {t("rescueFailed.filter")}
+      </FilterToggleButton>
+      <FilterToggleButton
+        active={search.hasWarnings === true}
+        icon={<IconAlertTriangle size={14} />}
+        onToggle={toggleHasWarnings}
+      >
+        {t("warnings.filter")}
       </FilterToggleButton>
       {search.rescueFailed === true ? (
         <Text size="xs" c="dimmed" w="100%">

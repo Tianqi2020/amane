@@ -3,6 +3,7 @@
 import re
 from collections.abc import Sequence
 
+from sqlalchemy import delete as sqla_delete
 from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
@@ -11,8 +12,11 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ...aggregate.stale import current_sources
 from ...enums import Language
 from ...parsing import is_protected_vr_spelling
+from ...undo import recording  # (fork)
 from ...utils.glyphs import is_target_glyph
+from ...utils.language import has_kana  # (fork)
 from ...utils.name_key import match_key
+from ...utils.refusal import is_translation_refusal
 from ..models import (
     FacetKind,
     FacetRule,
@@ -38,6 +42,14 @@ from ..repo_types import (
 from ..review_sort import TagTranslationSortField, order_clauses
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .facet_helpers import LINK_FACETS, merge_link_facets, rename_link_facet, restore_facet_values, revert_rule_changes
+from .facet_rename_record import (  # (fork)
+    RENAME_KIND,
+    RenameScope,
+    add_changes,
+    films_of,
+    roll_back,
+)
+from .facet_rename_record import snapshot as rename_snapshot  # (fork)
 
 _KANA_OR_LATIN = re.compile(r"[぀-ヿ･-ﾟA-Za-z]")
 """平假名、片假名 (含半角片假名) 与拉丁字母, 比台账 C24 的判据多了半角片假名 (它们是合法的假名原文); 汉字也算 Unicode 字母, 不能用 ``has_letter`` 判断."""
@@ -64,22 +76,33 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
             rows = await session.exec(select(TagTranslation.translated).where(TagTranslation.target_lang == target))
             return set(rows)
 
-    async def add_tag_translation(self, source: str, translated: str, target: Language) -> TagTranslation:
-        """写入一行自动译名; 同键同语言已有行时不改, 读回已有的那一行 (并发刮削同一个新标签只落一行)."""
-        key = match_key(source)
+    async def restore_tag_translation(
+        self, translation_id: int, translated: str, manual: bool
+    ) -> TagTranslationChange | None:
+        """(fork) 撤销改译名: 库里标签与同名行一起改回, 手改标记恢复原值."""
+        change = await self.set_tag_translation(translation_id, translated)
+        if change is None:
+            return None
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            existing = (
-                await session.exec(
-                    select(TagTranslation)
-                    .where(TagTranslation.source_key == key)
-                    .where(TagTranslation.target_lang == target)
-                )
-            ).first()
-            if existing is not None:
-                return existing
-            row = TagTranslation(source=source, source_key=key, translated=translated, target_lang=target)
-            session.add(row)
+            row = await session.get(TagTranslation, translation_id)
+            if row is not None:
+                row.manual = manual
+                session.add(row)
+                await session.commit()
+        return change
+
+    async def list_manual_tag_translations(self, target: Language) -> list[TagTranslation]:
+        """(fork) 该语言下用户改过的译名行."""
+        async with self._session() as session:
+            stmt = select(TagTranslation).where(TagTranslation.target_lang == target, col(TagTranslation.manual))
+            return list((await session.exec(stmt)).all())
+
+    async def add_tag_translation(self, source: str, translated: str, target: Language) -> TagTranslation:
+        """写入一行自动译名; 同键同语言已有行时不改, 读回已有的那一行 (并发刮削同一个新标签只落一行)."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            row = await _add_translation(session, source, translated, target)
             try:
                 await session.commit()
             except IntegrityError:
@@ -87,10 +110,11 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                 return (
                     await session.exec(
                         select(TagTranslation)
-                        .where(TagTranslation.source_key == key)
+                        .where(TagTranslation.source_key == match_key(source))
                         .where(TagTranslation.target_lang == target)
                     )
                 ).one()
+            await session.refresh(row)
             return row
 
     async def list_tag_translations(
@@ -295,12 +319,25 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
             return deleted
 
     async def move_library_tag(
-        self, old_name: str, new_name: str, *, keep_vr: bool = False, keep_rules: bool = True, source: str = "unknown"
+        self,
+        old_name: str,
+        new_name: str,
+        *,
+        keep_vr: bool = False,
+        keep_rules: bool = True,
+        source: str = "unknown",
+        follow_translations: bool = False,
+        skip_manual: bool = False,
+        add_translation: tuple[str, str, Language] | None = None,
     ) -> FacetChange | None:
         """库里同比对键的标签改名或并入 ``new_name`` (写别名规则、真值与投影一并处理); 没有这样的标签返回 ``None``.
 
         ``keep_rules`` 为假时, 这次改名写下的别名规则随即还原, 库里只留下真值与投影的改动.
         ``source`` 是做这次改动的任务类型 (或 ``manual``), 影片标签的改前改后写进改动记录 (``db/raw_archive.py``).
+
+        (fork) 维护任务的改名要和译名表一起提交 (分两步写, 中间被杀重跑时看不到已改的名字, 补不回): ``add_translation``
+        (原文, 译名, 语言) 写一行自动译名, 表里现有的译名记在返回值的 ``table_translation``; ``follow_translations`` 让译名为旧名的行
+        跟着改成新名 (不置 ``manual``; ``skip_manual`` 时手改过的行不动).
         """
         async with self._write_session() as session:
             await acquire_write_lock(session)
@@ -311,6 +348,13 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                 change.aliased = []
             if change is not None:
                 await _record_tag_changes(session, change.changes, source=source)
+                if add_translation is not None:
+                    change.table_translation = (await _add_translation(session, *add_translation)).translated
+                if follow_translations:
+                    for rename in change.renames:
+                        await follow_translation_rows(
+                            session, rename.old, rename.new, mark_manual=False, skip_manual=skip_manual
+                        )
             await session.commit()
             return change
 
@@ -334,6 +378,10 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                 session.add(row)
                 await session.commit()
                 return TagTranslationChange(item=row, old=old_name)
+            scope = await _translation_scope(session, translation_id, old_name, new_name)  # (fork)
+            moved = await _film_tags(session, scope.films)
+            if await roll_back(session, scope):  # (fork) 改回上次的译名: 整个放回
+                return await self._rolled_back(translation_id, old_name, new_name, moved)
             siblings = (
                 await session.exec(
                     select(TagTranslation)
@@ -341,20 +389,57 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                     .where(TagTranslation.target_lang == row.target_lang)
                 )
             ).all()
-            now = _utcnow()
-            for sibling in siblings:
-                sibling.translated = new_name
-                sibling.updated_at = now
-                if sibling.id == row.id:
-                    sibling.manual = True
-                session.add(sibling)
-            # 译名表与库里的标签在同一个事务里改: 要么都改, 要么都不改.
-            facet = await _move_library_tag(session, old_name, new_name)
-            if facet is not None:
-                await _record_tag_changes(session, facet.changes, source="manual")
-            await session.commit()
+            async with recording(  # (fork) 译名表与标签动过的行都记下, 可在修改记录里改回
+                session,
+                kind=RENAME_KIND,
+                title=f"改译名: {old_name} → {new_name}",
+                action="set_translation",
+                entity=scope.key,
+                entity_id=translation_id,
+                payload={"old": old_name, "new": new_name, "films": list(scope.films)},
+            ) as rec:
+                before = await rename_snapshot(session, scope)
+                now = _utcnow()
+                for sibling in siblings:
+                    sibling.translated = new_name
+                    sibling.updated_at = now
+                    if sibling.id == row.id:
+                        sibling.manual = True
+                    session.add(sibling)
+                # (fork) 改回上次的译名: 上次写下的「新译名 → 现译名」规则要先撤掉, 不然标签改不回去.
+                await session.exec(
+                    sqla_delete(FacetRule).where(
+                        col(FacetRule.kind) == FacetKind.TAG,
+                        col(FacetRule.source_name) == new_name,
+                        col(FacetRule.target_name) == old_name,
+                    )
+                )
+                # 译名表与库里的标签在同一个事务里改: 要么都改, 要么都不改.
+                facet = await _move_library_tag(session, old_name, new_name)
+                if facet is not None:
+                    await _record_tag_changes(session, facet.changes, source="manual")
+                add_changes(rec, before, await rename_snapshot(session, scope))
+                rec.payload["stamp"] = _utcnow().isoformat()
+                await rec.commit()
             await session.refresh(row)
             return TagTranslationChange(item=row, old=old_name, facet=facet)
+
+    async def _rolled_back(
+        self, translation_id: int, old_name: str, new_name: str, moved: dict[int, list[str]]
+    ) -> TagTranslationChange | None:
+        """(fork) 放回之后按实际结果拼出这次改动 (同步 NFO 用)."""
+        async with self._session() as session:
+            row = await session.get(TagTranslation, translation_id)
+            if row is None:
+                return None
+            now = await _film_tags(session, list(moved))
+        changes = [
+            MetadataFacetChange(metadata_id=film, before=tags, after=now[film])
+            for film, tags in moved.items()
+            if film in now and now[film] != tags
+        ]
+        renames = [FacetRename(kind=FacetKind.TAG, old=old_name, new=new_name)]
+        return TagTranslationChange(item=row, old=old_name, facet=FacetChange(renames=renames, changes=changes))
 
     async def sync_tag_translation_rename(self, old_name: str, new_name: str) -> int:
         """分类页把标签 ``old_name`` 改名 / 合并成 ``new_name`` 之后, 译名表里译名为旧名的行跟着改并置 ``manual``.
@@ -374,28 +459,61 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
             return []
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            # 按比对键匹配: 库里的标签可能是另一种字形的写法, 译名表里仍是原来的写法.
-            old_key = match_key(old_name)
-            rows = [
-                row
-                for row in (await session.exec(select(TagTranslation))).all()
-                if match_key(row.translated) == old_key
-                and row.translated != new_name
-                and not (skip_manual and row.manual)
-            ]
-            snapshots = [
-                TagTranslationSnapshot(id=row.id, translated=row.translated, manual=row.manual)
-                for row in rows
-                if row.id is not None
-            ]
-            now = _utcnow()
-            for row in rows:
-                row.translated = new_name
-                row.manual = row.manual or mark_manual
-                row.updated_at = now
-                session.add(row)
+            snapshots = await follow_translation_rows(
+                session, old_name, new_name, mark_manual=mark_manual, skip_manual=skip_manual
+            )
             await session.commit()
             return snapshots
+
+
+async def _add_translation(session: AsyncSession, source: str, translated: str, target: Language) -> TagTranslation:
+    """``add_tag_translation`` 的事务内部分 (不提交)."""
+    key = match_key(source)
+    existing = (
+        await session.exec(
+            select(TagTranslation).where(TagTranslation.source_key == key).where(TagTranslation.target_lang == target)
+        )
+    ).first()
+    if existing is None:
+        row = TagTranslation(source=source, source_key=key, translated=translated, target_lang=target)
+        session.add(row)
+        return row
+    # (fork) 旧的自动译名还带假名 (没译好): 换成这次的
+    chinese = target in (Language.ZH_CN, Language.ZH_TW)
+    stale = (chinese and has_kana(existing.translated) and not has_kana(translated)) or is_translation_refusal(
+        existing.translated, existing.source
+    )  # (fork) 或是模型的拒答句
+    if stale and not existing.manual:
+        existing.translated, existing.updated_at = translated, _utcnow()
+        session.add(existing)
+    return existing
+
+
+async def follow_translation_rows(
+    session: AsyncSession, old_name: str, new_name: str, *, mark_manual: bool, skip_manual: bool = False
+) -> list[TagTranslationSnapshot]:
+    """(fork) ``follow_tag_translation_rename`` 的事务内部分 (不提交): 返回被改的行改动前的值."""
+    if old_name == new_name:
+        return []
+    # 按比对键匹配: 库里的标签可能是另一种字形的写法, 译名表里仍是原来的写法.
+    old_key = match_key(old_name)
+    rows = [
+        row
+        for row in (await session.exec(select(TagTranslation))).all()
+        if match_key(row.translated) == old_key and row.translated != new_name and not (skip_manual and row.manual)
+    ]
+    snapshots = [
+        TagTranslationSnapshot(id=row.id, translated=row.translated, manual=row.manual)
+        for row in rows
+        if row.id is not None
+    ]
+    now = _utcnow()
+    for row in rows:
+        row.translated = new_name
+        row.manual = row.manual or mark_manual
+        row.updated_at = now
+        session.add(row)
+    return snapshots
 
 
 _NUMBER_LOOKUP_BATCH = 500
@@ -433,6 +551,29 @@ async def _record_tag_changes(
                 for c in chunk
             ],
         )
+
+
+async def _translation_scope(session: AsyncSession, translation_id: int, old: str, new: str) -> RenameScope:
+    """(fork) 改一行译名会动到的标签与影片."""
+    stmt = select(Tag).where(or_(col(Tag.match_key) == match_key(old), col(Tag.name) == new))
+    tags = sorted((await session.exec(stmt)).all(), key=lambda t: t.id or 0)
+    films: set[int] = set()
+    for tag in tags:
+        assert tag.id is not None
+        films.update(await films_of(session, FacetKind.TAG, tag.id, tag.name))
+    ids = tuple(tag.id for tag in tags if tag.id is not None)
+    return RenameScope(FacetKind.TAG, translation_id, old, new, tuple(sorted(films)), "tag_translations", ids)
+
+
+async def _film_tags(session: AsyncSession, films: Sequence[int]) -> dict[int, list[str]]:
+    out: dict[int, list[str]] = {}
+    for chunk in chunks(list(films)):
+        for film, tags in (
+            await session.exec(select(Metadata.id, Metadata.tags).where(col(Metadata.id).in_(chunk)))
+        ).all():
+            if film is not None:
+                out[film] = list(tags or [])
+    return out
 
 
 async def _move_library_tag(

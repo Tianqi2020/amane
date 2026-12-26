@@ -6,7 +6,7 @@ from typing import Any, NamedTuple, cast
 
 import structlog
 from pydantic import BaseModel
-from sqlalchemy import Integer, and_, asc, bindparam, case, func, insert, or_, text, update
+from sqlalchemy import Integer, String, and_, asc, bindparam, case, func, insert, or_, text, update
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
@@ -15,7 +15,11 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
+from ... import task_issues  # (fork)
 from ...parsing.placeholder import is_placeholder
+from ...task_warnings import RESULT_KEY as WARNINGS_KEY  # (fork)
+from ...transient import RESULT_KEY as TRANSIENT_KEY  # (fork)
+from ...undo import BATCH_SIZE, new_batch, staged  # (fork)
 from ...utils.language import is_romanized  # (fork)
 from ..actor_lookup import CREATED_ACTORS_KEY, IDENTITY_RECHECK_KEY, RELINK_NAMES_KEY
 from ..actor_recheck import PARTNER_RECHECK_KEY, PartnerRecheck
@@ -49,6 +53,16 @@ from .base import (
 )
 from .processing_holds import ProcessingHoldsRepoMixin
 from .rescue_failures import rescue_failed_clause  # (fork)
+from .task_cancelled import cancel_error_clause, not_cancelled_clause  # (fork)
+from .task_transient import (  # (fork)
+    NFO_LAG_TYPES,
+    ORGANIZE_DROPPED_KEY,
+    ORGANIZE_TRIGGERS,
+    announce_organize_dropped,
+    transient_due_clause,
+    wake,
+    without_organize,
+)
 
 logger = structlog.get_logger()
 
@@ -118,6 +132,12 @@ def _is_translation_retry() -> ColumnElement[bool]:
     return and_(col(Task.type) == TaskType.SCRAPE, retry > 0)
 
 
+def _is_translation_only() -> ColumnElement[bool]:
+    """(fork) 只重做翻译的刮削任务 (``parts == ["translation"]``: 手动重译、自动重译、「仅翻译」重刮)."""
+    parts = func.coalesce(func.json_extract(col(Task.payload), "$.parts", type_=String), "")
+    return and_(col(Task.type) == TaskType.SCRAPE, parts == '["translation"]')
+
+
 def _latest_scrape_ids() -> SelectOfScalar[int | None]:
     """每部影片 (``result.metadata_id``) 最近一次完成且跑过翻译的刮削任务 id (不相关子查询, 整条语句只算一次).
 
@@ -164,6 +184,7 @@ def _scope_tasks[T](
     task_types: Iterable[TaskType] | None = None,
     translation_failed: bool = False,
     rescue_failed: bool = False,  # (fork)
+    has_warnings: bool = False,  # (fork)
     group_id: int | None = None,  # (fork) 限定到一个请求分组 (任务页按请求取消)
 ) -> SelectOfScalar[T]:
     if task_ids is not None:
@@ -172,12 +193,15 @@ def _scope_tasks[T](
         stmt = stmt.where(col(Task.group_id) == group_id)
     if statuses:
         stmt = stmt.where(col(Task.status).in_(list(statuses)))
+        stmt = stmt.where(not_cancelled_clause())  # (fork) 按「失败」取时不含已取消
     if task_types:
         stmt = stmt.where(col(Task.type).in_(list(task_types)))
     if translation_failed:
         stmt = stmt.where(translation_failed_clause())
     if rescue_failed:  # (fork) 兜底站失败 (未解决的失败行记在该任务上)
         stmt = stmt.where(rescue_failed_clause())
+    if has_warnings:  # (fork) 结果里记了「完成但有问题」
+        stmt = stmt.where(func.json_extract(col(Task.result), f"$.{WARNINGS_KEY}").is_not(None))
     return stmt
 
 
@@ -547,6 +571,9 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                     or (existing.payload.get("offline") is True and not row.payload.get("offline"))
                     # (审查第 3 轮) 在跑的那条可能已读过旧的数据: 另一位的判定 / 影片变了引出的重核要在它之后再跑一次
                     or row.payload.get("recheck")
+                    # (fork) 解析改了要先重解析的站: 在跑的那条没带就另排
+                    or not set(_str_list(row.payload.get("reparse_sites")))
+                    <= set(_str_list(existing.payload.get("reparse_sites")))
                 )
             ):
                 # (fork, Q229 复审) 在跑的是只补抓部分站的跟进任务 / 只用快照的离线重算: 用户要的完整重刮 (要联网) 不能被它顶替
@@ -586,6 +613,11 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                         ]
                     )
                 )
+                # (fork) 要先重解析 / 补抓的站同样两边取并集: 并进联网刮削也不能丢 (它做完盖了时间, 不会再排重解析)
+                reparse_union = {
+                    key: list(dict.fromkeys([*_str_list(existing.payload.get(key)), *_str_list(row.payload.get(key))]))
+                    for key in ("reparse_sites", "refetch_sites")
+                }
                 if incoming_offline:
                     # (审查第 3 轮) 连带重核并进了排着的普通任务: 记上层数, 规则重跑据此等它做完 (``actor_rechecks_active``)
                     if row.payload.get("recheck") and not existing.payload.get("recheck"):
@@ -641,6 +673,11 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                 ):
                     existing.payload = {**existing.payload, "refresh_sites": refresh_union}
                     session.add(existing)
+                if existing.type == TaskType.ACTOR_SCRAPE and existing.status == TaskStatus.QUEUED:
+                    lost = {k: v for k, v in reparse_union.items() if v != _str_list(existing.payload.get(k))}
+                    if lost:
+                        existing.payload = {**existing.payload, **lost}
+                        session.add(existing)
                 if (
                     existing.type == TaskType.ACTOR_SCRAPE
                     and existing.status == TaskStatus.QUEUED
@@ -649,6 +686,8 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                 ):
                     existing.payload = {**existing.payload, "sync_nfo": sync_nfo}
                     session.add(existing)
+                wake(existing)  # (fork)
+                session.add(existing)
                 slots[index] = existing
                 continue
             first = first_index.get(key)
@@ -705,6 +744,7 @@ def _matching_root_ids(
     task_types: Iterable[TaskType] | None,
     translation_failed: bool = False,
     rescue_failed: bool = False,  # (fork)
+    has_warnings: bool = False,  # (fork)
 ) -> SelectOfScalar[int]:
     """有 root 用 root, 裸任务用自身 id."""
     stmt = select(coalesce(col(Task.root_task_id), col(Task.id)))
@@ -714,6 +754,7 @@ def _matching_root_ids(
         task_types=task_types,
         translation_failed=translation_failed,
         rescue_failed=rescue_failed,  # (fork)
+        has_warnings=has_warnings,  # (fork)
     ).distinct()
 
 
@@ -821,7 +862,8 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                 logger.info("unlinked actor names relinked", names=wanted, films=len(relinked))
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as exc:
+            task_issues.warn("按名字补挂影片", "、".join(wanted[:5]), exc)
             logger.warning("unlinked actor names relink failed", names=wanted, exc_info=True)
 
     async def _enqueue_created_actors(self, session: AsyncSession) -> None:
@@ -980,6 +1022,27 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         # (fork) 单个提交不在这里过滤: 照常建任务, 执行时按「暂停处理」跳过并在结果里写明
         tasks = await self.create_tasks(task_type, [payload], priority=priority, group_id=group_id, skip_held=False)
         return tasks[0]
+
+    async def create_task_in_new_group(
+        self,
+        kind: TaskGroupKind,
+        title: str,
+        params: dict[str, object],
+        task_type: TaskType,
+        payload: dict[str, object] | BaseModel,
+    ) -> Task:
+        """(fork) 建请求组和它的任务在同一事务里: 任务建不出来时不留空组."""
+        async with self._write_session() as session:
+            connection = await session.connection()
+            await connection.exec_driver_sql("BEGIN IMMEDIATE")
+            group = TaskGroup(kind=kind, title=title, params=params)
+            session.add(group)
+            await session.flush()
+            pending = _PendingTask(task_type, _payload_dict(payload), 0, None, group.id)
+            task = (await _insert_tasks(session, [pending]))[0]
+            await session.commit()
+        self._notify_groups([group.id])
+        return task
 
     async def queue_performer_flag_recompute(self) -> int | None:  # (fork)
         """排一条标记重算 (已有排队中的就不再排); 返回新建任务所在分组, 没新建返回 ``None``. 刮削 / 改别名不走这里, 只记「待重算」."""
@@ -1257,6 +1320,7 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                     fresh.append(index)
                     continue
                 task.payload = _merge_queued_scrape(task.payload or {}, data)  # (fork)
+                wake(task)  # (fork)
                 if group_id is not None or task.group_id is None:
                     task.group_id = group
                 session.add(task)
@@ -1449,6 +1513,7 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         min_priority: int | None = None,
         skip_only_sites: Collection[str] = (),
         skip_translation_retries: bool = False,
+        skip_translation_only: bool = False,
     ) -> Task | None:
         """认领优先级最高的 QUEUED 行, 标为 RUNNING; ``exclude_types`` 里的类型不参与认领 (留在队列里).
 
@@ -1456,6 +1521,8 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         (暂停 / 预算用完 / 登录熔断), 任务留在队列里等它恢复, 不白跑整条管线 (见 ``scheduler/site_hold.py``).
 
         (fork) ``skip_translation_retries`` 为真时, 简介译文不合格的重译任务 (载荷带 ``translation_retry``) 不参与认领 (见 ``scheduler/translation_hold.py``).
+
+        (fork) ``skip_translation_only`` 为真 (翻译后端在等条件) 时, 只重做翻译的刮削任务留在队列里, 恢复后接着做.
 
         (fork) ``only_types`` 给出时只从这些类型里取; ``min_priority`` 给出时只取优先级不低于它的行 (公平分配工作位用, 见 ``scheduler/worker.py``).
 
@@ -1466,6 +1533,7 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         """
         async with self._write_session() as session:
             query = select(col(Task.id)).where(col(Task.status) == TaskStatus.QUEUED)
+            query = query.where(transient_due_clause())  # (fork) 一时资源不够退回来的任务到点才认领
             if exclude_types:
                 query = query.where(col(Task.type).not_in(list(exclude_types)))
             if only_types is not None:
@@ -1476,6 +1544,8 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                 query = query.where(_not_only_sites(skip_only_sites))
             if skip_translation_retries:
                 query = query.where(~_is_translation_retry())
+            if skip_translation_only:
+                query = query.where(~_is_translation_only())
             for serial_type, field in _SERIAL_FIELDS.items():
                 if serial_type not in exclude_types:
                     query = query.where(~_serial_conflict(serial_type, field))
@@ -1489,7 +1559,7 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
             updated = await session.exec(
                 update(Task)
                 .where(col(Task.id) == candidate, col(Task.status) == TaskStatus.QUEUED)
-                .values(status=TaskStatus.RUNNING, started_at=_utcnow())
+                .values(status=TaskStatus.RUNNING, started_at=_utcnow(), error=None)  # (fork) 清掉「稍后再试」的说明
             )
             if not updated.rowcount:
                 await session.rollback()
@@ -1514,8 +1584,10 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         task_id: int,
         result: dict[str, object] | None,
         followups: Sequence[tuple[str, TaskType, dict[str, object], int]],
+        *,
+        error: str | None = None,
     ) -> list[Task]:
-        """父完成与子创建须在同一事务. 同父同 key 只留第一条, UNIQUE(parent, key) 拒绝重复.
+        """(fork) ``error`` 给出时父任务记失败、后继照建 (结果改判为全失败的). 父完成与子创建须在同一事务. 同父同 key 只留第一条, UNIQUE(parent, key) 拒绝重复.
 
         先以条件 UPDATE 取得 ``RUNNING → DONE``; 命中 0 行说明父任务不在运行中 (已终态或已删除), 不创建后继.
         """
@@ -1524,7 +1596,9 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                 update(Task)
                 .where(col(Task.id) == task_id, col(Task.status) == TaskStatus.RUNNING)
                 .values(
-                    status=TaskStatus.DONE,
+                    status=TaskStatus.DONE if error is None else TaskStatus.FAILED,
+                    error=error,
+                    retries=col(Task.retries) + (0 if error is None else 1),
                     result=result,
                     finished_at=_utcnow(),
                     # 裸任务成为链根: 指向自己.
@@ -1662,6 +1736,19 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         """
         types = list(requeue_types)
         counted = [t for t in count_types if t in types]
+        # (fork) 重审的预估 (``dry_run``) 只读, 多半在请求里算着: 请求没了就记失败, 再点一次即可, 不放回队列
+        not_preview = or_(
+            col(Task.type) != TaskType.REVIEW_REJUDGE,
+            func.coalesce(func.json_extract(col(Task.payload), "$.dry_run"), 0) == 0,
+        )
+        if lagging := [t for t in types if t in NFO_LAG_TYPES]:
+            async with self._session() as session:
+                stmt = select(Task.id).where(
+                    col(Task.status) == TaskStatus.RUNNING, col(Task.type).in_(lagging), not_preview
+                )
+                found = (await session.exec(stmt.limit(1))).first()
+            if found is not None:  # (fork) 先排检查再放回: 两步之间被杀, 下次启动还会看到它们在 RUNNING
+                await self.queue_outputs_stale_check()
         async with self._write_session() as session:
             requeued = 0
             looped = 0
@@ -1685,10 +1772,23 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                     )
                 )
                 looped = result.rowcount
+            told: list[tuple[int, dict]] = []  # (fork) 放回的不带整理 (记失败的不动, 用户按重试时照旧)
+            if triggering := [t for t in types if t in ORGANIZE_TRIGGERS]:
+                deferred = func.json_extract(col(Task.result), f"$.{TRANSIENT_KEY}").is_not(None)  # 早先退回、还在等的
+                stmt = select(Task).where(
+                    col(Task.type).in_(triggering),
+                    or_(col(Task.status) == TaskStatus.RUNNING, and_(col(Task.status) == TaskStatus.QUEUED, deferred)),
+                )
+                for task in (await session.exec(stmt)).all():
+                    if (dropped := without_organize(task.type, task.payload)) is not None:
+                        task.payload = dropped
+                        session.add(task)
+                        told.append((task.id or 0, dropped))
+                await session.flush()
             if types:
                 result = await session.exec(
                     update(Task)
-                    .where(col(Task.status) == TaskStatus.RUNNING, col(Task.type).in_(types))
+                    .where(col(Task.status) == TaskStatus.RUNNING, col(Task.type).in_(types), not_preview)
                     .values(
                         {
                             col(Task.status): TaskStatus.QUEUED,
@@ -1710,7 +1810,9 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                 )
             )
             await session.commit()
-            return requeued, result.rowcount + looped
+        for task_id, payload in told:
+            announce_organize_dropped(task_id, payload)
+        return requeued, result.rowcount + looped
 
     async def active_exclusive_ids(self, task_types: Iterable[TaskType], key: str, ids: Sequence[int]) -> set[int]:
         """载荷整数键 ``key`` 落在 ``ids`` 里、且仍在排队或运行的任务的键值; 只查本批 id, 不受条数上限影响."""
@@ -1741,15 +1843,18 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         roots_only: bool = False,
         translation_failed: bool = False,
         rescue_failed: bool = False,  # (fork)
+        has_warnings: bool = False,  # (fork)
     ) -> list[Task]:
         """``translation_failed``: 只要结果里记了翻译失败的刮削任务 (``roots_only`` 时返回含它们的链根).
 
         ``rescue_failed`` (fork): 只要记过未解决的兜底站失败的任务 (同样返回链根)."""
         async with self._session() as session:
-            if roots_only and (statuses or task_types or translation_failed or rescue_failed):
+            if roots_only and (statuses or task_types or translation_failed or rescue_failed or has_warnings):
                 # roots_only 只约束列表显示哪一层: 筛选仍匹配全部任务, 再还原链根.
                 stmt = select(Task).where(
-                    col(Task.id).in_(_matching_root_ids(statuses, task_types, translation_failed, rescue_failed)),
+                    col(Task.id).in_(
+                        _matching_root_ids(statuses, task_types, translation_failed, rescue_failed, has_warnings)
+                    ),
                     _IS_CHAIN_ROOT,
                 )
             else:
@@ -1759,6 +1864,7 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                     task_types=task_types,
                     translation_failed=translation_failed,
                     rescue_failed=rescue_failed,  # (fork)
+                    has_warnings=has_warnings,  # (fork)
                 )
                 if roots_only:
                     stmt = stmt.where(_IS_CHAIN_ROOT)
@@ -1815,12 +1921,15 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         roots_only: bool = False,
         translation_failed: bool = False,
         rescue_failed: bool = False,  # (fork)
+        has_warnings: bool = False,  # (fork)
         min_priority: int | None = None,  # (fork) 只计算优先级不低于它的; 不与 roots_only 同用
     ) -> int:
         async with self._session() as session:
-            if roots_only and (statuses or task_types or translation_failed or rescue_failed):
+            if roots_only and (statuses or task_types or translation_failed or rescue_failed or has_warnings):
                 stmt = select(count()).where(
-                    col(Task.id).in_(_matching_root_ids(statuses, task_types, translation_failed, rescue_failed)),
+                    col(Task.id).in_(
+                        _matching_root_ids(statuses, task_types, translation_failed, rescue_failed, has_warnings)
+                    ),
                     _IS_CHAIN_ROOT,
                 )
             else:
@@ -1830,6 +1939,7 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                     task_types=task_types,
                     translation_failed=translation_failed,
                     rescue_failed=rescue_failed,  # (fork)
+                    has_warnings=has_warnings,  # (fork)
                 )
                 if roots_only:
                     base = base.where(_IS_CHAIN_ROOT)
@@ -1897,6 +2007,24 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                 st = status if isinstance(status, TaskStatus) else TaskStatus(status)
                 bucket[st] = int(n)
             return out
+
+    async def cancelled_child_counts(self, parent_task_ids: Iterable[int]) -> dict[int, int]:
+        """(fork) 返回 {parent_id: 直接后继里已取消的个数} (``child_status_counts`` 里它们记在 ``FAILED`` 名下)."""
+        out: dict[int, int] = {}
+        async with self._session() as session:
+            for chunk in chunks(list(parent_task_ids)):
+                stmt = (
+                    select(col(TaskLink.parent_task_id), count())
+                    .join(Task, col(Task.id) == col(TaskLink.child_task_id))
+                    .where(
+                        col(TaskLink.parent_task_id).in_(chunk),
+                        col(Task.status) == TaskStatus.FAILED,
+                        cancel_error_clause(),
+                    )
+                    .group_by(col(TaskLink.parent_task_id))
+                )
+                out.update((int(parent), int(n)) for parent, n in (await session.exec(stmt)).all())
+        return out
 
     async def translation_failed_task_ids(self, task_ids: Iterable[int]) -> set[int]:
         """``task_ids`` 里仍算翻译失败的刮削任务 id (与组徽标、筛选同一口径)."""
@@ -1991,6 +2119,7 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                     select(Task.id, Task.status).where(
                         col(Task.id).in_(chunk),
                         col(Task.status).in_((TaskStatus.QUEUED, TaskStatus.RUNNING, TaskStatus.FAILED)),
+                        not_cancelled_clause(),  # (fork) 下级被取消不算「后续失败」
                     )
                 )
                 for tid, status in rows.all():
@@ -2052,6 +2181,14 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         """见模块级 ``last_backfill_started_at``: 批量清除按它判断哪些刮削类记录要保留."""
         async with self._session() as session:
             return await last_backfill_started_at(session)
+
+    async def task_payloads_since(self, task_type: TaskType, priority: int, since: datetime) -> list[dict[str, Any]]:
+        """(fork) 某时刻之后建的、这一类型和优先级的任务载荷. 只取一列: 任务表很大."""
+        async with self._session() as session:
+            stmt = select(col(Task.payload)).where(
+                col(Task.type) == task_type, col(Task.priority) == priority, col(Task.created_at) >= since
+            )
+            return [payload or {} for payload in (await session.exec(stmt)).all()]
 
     async def find_tasks(
         self,
@@ -2211,7 +2348,9 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         """克隆为无根裸任务, 一批提交. 不保留原链归属, 否则会与原有后继冲突; 请求分组按 ``group_id`` (缺省同 ``create_tasks``).
 
         (fork) 每个原任务的 ``result`` 记下新任务 id (``RESULT_RETRIED_BY_KEY``). ``payloads`` 按原任务 id 换掉克隆的载荷
-        (重新翻译时只改缓存选项), 没给的沿用原载荷."""
+        (重新翻译时只改缓存选项), 没给的沿用原载荷.
+
+        (fork) 「重试」没写整理: 载荷里会引出整理的字段一律去掉并告警 (第一次可能还没排过整理就失败了)."""
         if not tasks:
             return []
         async with self._write_session() as session:
@@ -2219,10 +2358,14 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
             await connection.exec_driver_sql("BEGIN IMMEDIATE")
             group = await _resolve_group_id(session, group_id)
             overrides = payloads or {}
-            pending = [
-                _PendingTask(task.type, overrides.get(task.id, task.payload or {}), task.priority, None, group)
-                for task in tasks
-            ]
+            pending: list[_PendingTask] = []
+            dropped_at: dict[int, dict] = {}
+            for index, task in enumerate(tasks):
+                source = overrides.get(task.id, task.payload or {})
+                payload = {k: v for k, v in source.items() if k != ORGANIZE_DROPPED_KEY}
+                if (dropped := without_organize(task.type, payload)) is not None:
+                    payload = dropped_at[index] = dropped
+                pending.append(_PendingTask(task.type, payload, task.priority, None, group))
             clones = await _insert_tasks(session, pending)
             # (fork) 原失败任务记下「已由哪个任务重试」: 任务页显示「已重试 → #新编号」, 不再计入请求组的失败数.
             marks = {
@@ -2243,6 +2386,8 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                     await session.exec(update(Task), params=updates)
             await session.commit()
         self._notify_groups([group])
+        for index, payload in dropped_at.items():
+            announce_organize_dropped(clones[index].id or 0, payload)
         created: list[Task] = []
         seen: set[int] = set()
         for clone in clones:
@@ -2255,43 +2400,60 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
 
     async def delete_task(self, task_id: int) -> bool:
         """有未纳入本次删除的后裔时拒绝, 否则剩余子任务失去链根后无法在列表中显示."""
-        async with self._write_session() as session:
+        async with self._write_session() as session, staged(session) as records:
             task = await session.get(Task, task_id)
             if task is None:
                 return False
             if await _ids_with_external_descendants(session, [task_id]):
                 return False
+            entry = records.new(
+                kind="task_delete", title=f"删除任务 #{task_id}", action="delete", entity="tasks", entity_id=task_id
+            )
+            await entry.capture("tasks", [task_id])
             await session.exec(
                 sqla_delete(TaskLink).where(
                     (col(TaskLink.parent_task_id) == task_id) | (col(TaskLink.child_task_id) == task_id)
                 )
             )
             await session.delete(task)
-            await session.commit()
+            await entry.stage()
+            await records.commit()
             return True
 
-    async def delete_tasks(self, task_ids: Iterable[int | None]) -> int:
+    async def delete_tasks(self, task_ids: Iterable[int | None], *, record: bool = True) -> int:
         """含相关后继边. 存在集合外后裔的行跳过. 边与行都分批删除, 一次提交."""
         ids = [i for i in task_ids if i is not None]
         if not ids:
             return 0
-        async with self._write_session() as session:
+        async with self._write_session() as session, staged(session) as records:
             protected = await _ids_with_external_descendants(session, ids)
             deletable = [i for i in ids if i not in protected]
             if not deletable:
                 return 0
-            # 整批任务组可达上万行, 单条语句绑定全部 id 会超过 SQLite 变量上限.
-            for chunk in chunks(deletable):
+            batch = new_batch() if len(deletable) > BATCH_SIZE else None
+            deleted = 0
+            # 整批任务组可达上万行, 单条语句绑定全部 id 会超过 SQLite 变量上限: 分批删, 一次提交.
+            for at in range(0, len(deletable), BATCH_SIZE):
+                part = deletable[at : at + BATCH_SIZE]
+                if record:  # (fork)
+                    entry = records.new(
+                        kind="task_delete",
+                        title=f"删除任务 #{part[0]}" if len(part) == 1 else f"删除任务 {len(part)} 条",
+                        action="delete",
+                        entity="tasks",
+                        batch=batch,
+                    )
+                    await entry.capture("tasks", part)
                 await session.exec(
                     sqla_delete(TaskLink).where(
-                        (col(TaskLink.parent_task_id).in_(chunk)) | (col(TaskLink.child_task_id).in_(chunk))
+                        (col(TaskLink.parent_task_id).in_(part)) | (col(TaskLink.child_task_id).in_(part))
                     )
                 )
-            deleted = 0
-            for chunk in chunks(deletable):
-                result = await session.exec(sqla_delete(Task).where(col(Task.id).in_(chunk)))
+                result = await session.exec(sqla_delete(Task).where(col(Task.id).in_(part)))
                 deleted += result.rowcount or 0
-            await session.commit()
+                if record:
+                    await entry.stage()
+            await records.commit()
             return deleted
 
     # 规则变更登记表 (``lineage/rule_changes.py``) 用: 只读.

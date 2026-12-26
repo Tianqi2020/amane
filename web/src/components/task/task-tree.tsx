@@ -23,9 +23,16 @@ import {
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
 import { formatDuration } from "@/lib/format-duration";
 import { nextOffsetPageParam } from "@/lib/infinite-list";
-import { childCountOf, childStatusOf, statusColor, TASK_ICONS } from "@/lib/task/display";
+import {
+  childCountOf,
+  childStatusOf,
+  shownStatus,
+  shownStatusColor,
+  TASK_ICONS,
+} from "@/lib/task/display";
 import { bindExpandedPane } from "@/lib/task/focus-pane";
 import type { TaskProgress } from "@/stores/progress";
+import { toneColor } from "@/lib/ui-colors";
 import classes from "./task-tree.module.css";
 
 const CHILD_PAGE_SIZE = 200;
@@ -228,7 +235,7 @@ function TaskTreeNode({
       <div
         ref={rowRef}
         className={classes.row}
-        data-status={task.status}
+        data-status={shownStatus(task)}
         data-open={open || undefined}
         tabIndex={0}
         aria-label={`${t(`filters.${task.type}`)}${task.title ? ` ${task.title}` : ""} #${task.id}`}
@@ -247,7 +254,7 @@ function TaskTreeNode({
               ))}
               <span
                 className={classes.connector}
-                data-status={task.status}
+                data-status={shownStatus(task)}
                 data-last={isLast && (!open || childCount === 0) ? true : undefined}
               />
             </span>
@@ -256,7 +263,7 @@ function TaskTreeNode({
           <span className={classes.chevron} data-open={open || undefined} aria-hidden>
             <IconChevronRight size={16} />
           </span>
-          <span className={classes.dot} data-status={task.status} />
+          <span className={classes.dot} data-status={shownStatus(task)} />
           <TypeIcon size={15} style={{ flexShrink: 0 }} />
           <div className={classes.title}>
             <Text size="sm" fw={500} truncate>
@@ -329,12 +336,22 @@ function TaskTreeNode({
           {task.error ?? ""}
         </Text>
         <div className={classes.cell}>
-          <Badge size="sm" variant="light" color={statusColor(task.status)}>
+          <Badge
+            size="sm"
+            variant="light"
+            color={
+              task.status === "done" && (task.warning_count ?? 0) > 0
+                ? toneColor("warning")
+                : shownStatusColor(task)
+            }
+          >
             {task.status === "done" && pendingDescendants > 0
               ? t("status.donePending", { count: pendingDescendants })
               : task.status === "done" && failedDescendants > 0
                 ? t("status.doneFailed", { count: failedDescendants })
-                : t(`status.${task.status}`)}
+                : task.status === "done" && (task.warning_count ?? 0) > 0
+                  ? t("warnings.badge", { times: task.warning_count })
+                  : t(`status.${shownStatus(task)}`)}
           </Badge>
         </div>
         <Text

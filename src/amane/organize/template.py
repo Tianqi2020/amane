@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, TypedDict, cast
@@ -346,25 +346,47 @@ METADATA_FALLBACK_KEYS: tuple[str, ...] = (
 )
 
 
+def _metadata_value(metadata: Metadata, key: str, actor_genders: Mapping[str, ActorGender] | None) -> str | None:
+    """``METADATA_FALLBACK_KEYS`` 之一清理后的原值; 空为 None (渲染时才换成 Unknown)."""
+    match key:
+        case "year":
+            return metadata.release[:4] if metadata.release and len(metadata.release) >= 4 else None
+        case "actor":
+            return _safe(metadata.actors[0] if metadata.actors else None) or None
+        case "actors":
+            return _safe_join(metadata.actors) or None
+        case "actress" | "actresses":
+            actresses = actress_names(metadata.actors, actor_genders)
+            if key == "actresses":
+                return _safe_join(actresses) or None
+            return _safe(actresses[0] if actresses else None) or None
+        case "studio":
+            return _safe(metadata.studio) or None
+        case "publisher":
+            return _safe(metadata.publisher) or None
+        case "series":
+            return _safe(metadata.series) or None
+        case "release":
+            return _safe(metadata.release) or None
+        case _:
+            raise ValueError(f"unknown placeholder: {key}")
+
+
 def _metadata_values(
     metadata: Metadata, actor_genders: Mapping[str, ActorGender] | None = None
 ) -> dict[str, str | None]:
-    """``METADATA_FALLBACK_KEYS`` 各项清理后的原值; 空为 None (渲染时才换成 Unknown)."""
-    year = metadata.release[:4] if metadata.release and len(metadata.release) >= 4 else None
-    actor = metadata.actors[0] if metadata.actors else None
-    actresses = actress_names(metadata.actors, actor_genders)
-    actress = actresses[0] if actresses else None
-    return {
-        "actor": _safe(actor) or None,
-        "actors": _safe_join(metadata.actors) or None,
-        "actress": _safe(actress) or None,
-        "actresses": _safe_join(actresses) or None,
-        "studio": _safe(metadata.studio) or None,
-        "publisher": _safe(metadata.publisher) or None,
-        "series": _safe(metadata.series) or None,
-        "year": year,
-        "release": _safe(metadata.release) or None,
-    }
+    return {key: _metadata_value(metadata, key, actor_genders) for key in METADATA_FALLBACK_KEYS}
+
+
+def metadata_missing(
+    metadata: Metadata,
+    actor_genders: Mapping[str, ActorGender] | None = None,
+    *,
+    only: Collection[str] | None = None,
+) -> frozenset[str]:
+    """(fork) 会写成 Unknown 的元数据占位符名; ``only`` 给了就只算这几个 (整库推演时省时间)."""
+    keys = METADATA_FALLBACK_KEYS if only is None else only
+    return frozenset(k for k in keys if not _metadata_value(metadata, k, actor_genders))
 
 
 def _build_variables(
@@ -451,7 +473,7 @@ class TemplateContext:
         variables = cast(dict[str, str], {**built})
         # {dir} 是 {raw_dir} 的别名, 不下发 schema.
         variables["dir"] = built["raw_dir"]
-        missing = frozenset(k for k, v in _metadata_values(metadata, actor_genders).items() if not v)
+        missing = metadata_missing(metadata, actor_genders)
         return cls(variables=variables, library_root=library_root, missing=missing)
 
     def apply_video(self, dest: Path, library_root: Path) -> None:

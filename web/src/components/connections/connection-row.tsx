@@ -1,6 +1,6 @@
 import { Badge, Box, Button, Collapse, Group, Progress, Stack, Table, Text } from "@mantine/core";
 import { IconChevronDown, IconChevronRight } from "@tabler/icons-react";
-import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
+import { Fragment, type ReactNode, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ConnectionItem } from "@/client/types.gen";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
@@ -9,6 +9,7 @@ import { formatRelativeTime } from "@/lib/format-relative-time";
 import { toneColor } from "@/lib/ui-colors";
 import { CopyUpdateButton } from "./upstream-update";
 import { daysLeft, formatDate, formatIsoDate, formatStamp, levelColor } from "./connection-format";
+import { useScrollToTarget } from "@/hooks/use-scroll-to-target"; // (fork)
 
 export type ConnectionColumns = "login" | "key" | "local";
 
@@ -110,8 +111,11 @@ function CookieExpiryCell({ item }: { item: ConnectionItem }) {
 }
 
 function RequestsCell({ item }: { item: ConnectionItem }) {
+  const { t } = useTranslation("connections");
   if (item.requests_day == null) return <Text size="sm">—</Text>;
   const limit = item.requests_day_limit ?? null;
+  // (fork) 账号站本该有每天上限, 没有时写明「不限」
+  const unlimited = limit == null && (item.name === "javdb" || item.name === "javlibrary");
   const ratio = limit ? Math.min(100, (item.requests_day / limit) * 100) : 0;
   return (
     <Group gap={8} wrap="nowrap">
@@ -124,7 +128,11 @@ function RequestsCell({ item }: { item: ConnectionItem }) {
         />
       )}
       <Text size="sm" style={{ whiteSpace: "nowrap" }}>
-        {limit != null ? `${item.requests_day} / ${limit}` : item.requests_day}
+        {limit != null
+          ? `${item.requests_day} / ${limit}`
+          : unlimited
+            ? `${item.requests_day} / ${t("unlimited")}`
+            : item.requests_day}
       </Text>
     </Group>
   );
@@ -302,9 +310,7 @@ export function ConnectionRow({
       setEditorMounted(true);
     }
   }
-  useEffect(() => {
-    if (target !== null) root.current?.scrollIntoView({ block: "center" });
-  }, [target]);
+  useScrollToTarget(root, target); // (fork)
   const span = columns === "login" ? 8 : columns === "key" ? 6 : 5;
   const hasCookiePanel = columns === "login" && item.id.startsWith("site:");
   return (

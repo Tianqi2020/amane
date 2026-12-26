@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Mapping
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -10,7 +11,7 @@ from pydantic import ValidationError
 from amane.config.manager import SeriesCatalogConfig, SeriesImageDownload, SeriesImageInterval
 from amane.crawlers.factory import CrawlerFactory
 from amane.crawlers.models import SeriesRef, SeriesWork
-from amane.crawlers.series import SeriesCatalogSource
+from amane.crawlers.series import SeriesCatalogSource, SeriesLookupError
 from amane.db.models import SeriesWorkStatus
 from amane.db.repository import Repository
 from amane.handlers import SeriesRefreshHandler, SeriesRefreshPayload
@@ -347,7 +348,7 @@ async def test_failed_refresh_is_recorded_and_others_continue(repo: Repository) 
         assert catalog is not None
         if catalog.refresh_error:
             errors.append(catalog.refresh_error)
-    assert errors == ["DMM 请求失败: 超时"]
+    assert errors == ["DMM 请求失败: 请求超时"]  # (fork) 原因用中文说法
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -813,7 +814,8 @@ async def test_prune_links_task_previews_then_cleans(repo: Repository) -> None:
 
 def test_payload_prune_links_validation() -> None:
     assert SeriesRefreshPayload(prune_links=True, dry_run=True).prune_links
-    for kwargs in ({"prune_links": True, "reclassify": True}, {"prune_links": True, "catalog_id": 1}):
+    cases: list[dict[str, Any]] = [{"prune_links": True, "reclassify": True}, {"prune_links": True, "catalog_id": 1}]
+    for kwargs in cases:
         with pytest.raises(ValidationError):
             SeriesRefreshPayload(**kwargs)
 
@@ -980,3 +982,51 @@ async def test_image_pause_waits_fixed_or_random(pace: SeriesImageDownload, low:
 def test_image_pause_none_when_no_wait(pace: SeriesImageDownload) -> None:
     """固定 0 秒、随机上下限都是 0: 不等."""
     assert image_pause(pace) is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_failed_mirror_query_keeps_listed_marks_and_says_so(repo: Repository) -> None:
+    """(fork) 只在官方资料库有的作品, 查询失败的那次刷新不标成来源已无; 结果与清单写明哪步没查成."""
+    await repo.upsert_metadata("A-1", series="系列甲", raw={"dmm": {"series_id": "111", "series": "系列甲"}})
+    source = _source()
+    handler = _handler(repo, source)
+    series_id = await _series_id(repo, "系列甲")
+    await handler.handle(SeriesRefreshPayload(series_id=series_id))
+    source.list_works.side_effect = SeriesLookupError("作品查询", [SeriesWork(number="A-1")])
+
+    done = await handler.handle(SeriesRefreshPayload(series_id=series_id))
+
+    catalog_id = await repo.get_series_catalog_id(series_id)
+    assert catalog_id is not None
+    rows = {r.number: r for r in await repo.list_series_catalog_works(catalog_id)}
+    assert rows["A-2"].in_source
+    catalog = await repo.get_series_catalog(catalog_id)
+    assert catalog is not None and catalog.refresh_error is not None and "作品查询" in catalog.refresh_error
+    assert done.result is not None and any("作品查询" in line for line in done.result.warnings)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_failed_maker_series_lookup_is_reported_not_unfound(repo: Repository) -> None:
+    await repo.upsert_metadata("AAA-001", series="系列甲")
+    source = _source()
+    source.r18_maker_series.side_effect = SeriesLookupError("片商系列列表")
+
+    done = await _handler(repo, source).handle(SeriesRefreshPayload(series_id=await _series_id(repo, "系列甲")))
+
+    assert done.result is not None and done.result.unresolved == 1
+    assert any("片商系列列表" in line for line in done.result.warnings)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_foreign_verdict_is_reopened_only_when_its_basis_changes(repo: Repository) -> None:
+    """(fork) 「疑为联动作品」记下依据; 来源快照变了撤掉重判."""
+    await repo.upsert_metadata("A-1", series="联动甲", raw={"dmm": {"series_id": "111", "series": "联动甲"}})
+    ref = (await repo.list_series_without_catalog())[0]
+    await repo.mark_series_unresolved(ref.id, "疑为联动作品: 对不上")
+
+    assert await repo.reopen_foreign_series_links() == []
+    assert await repo.list_series_without_catalog() == []
+
+    await repo.upsert_metadata("A-1", raw={"dmm": {"series_id": "222", "series": "联动甲"}})
+    assert await repo.reopen_foreign_series_links() == ["联动甲"]
+    assert [r.name for r in await repo.list_series_without_catalog()] == ["联动甲"]

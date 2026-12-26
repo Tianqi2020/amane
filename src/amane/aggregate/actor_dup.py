@@ -376,6 +376,8 @@ class _Pair:
     """没有可比作品 (一方在库里 0 部): 交叉署名无从佐证, 免这一条 (``NO_COMPARABLE_FILMS_NOTE``)."""
     cross: list[tuple[str, str, str]] = field(default_factory=list)
     """交叉署名: (番号, 站, 署名里的对方名字)."""
+    one_char: bool = False
+    """展示名只差一个字且有旁证 (``one_char_candidates``): 证据不够合并的进待审, 不按站点 id 不同直接判「不是同一人」."""
     cross_required: bool = False
     """是否核交叉署名 (``judge_actor_duplicates`` 给了 ``credits``)."""
     dmm_same: bool = False
@@ -460,6 +462,57 @@ class DupGroup:
     @property
     def sources(self) -> list[int]:
         return [m for m in self.members if m != self.primary]
+
+
+ONE_CHAR_MIN_KEY = 4
+"""只差一个字的两个名字, 比对键至少这么长才当候选: 太短的名字差一个字就是另一个名字."""
+ONE_CHAR_MIN_BODY = 3
+"""「三围相同」至少要有这么多项 (身高、胸、腰、臀里) 两边都有且相等."""
+
+
+def _one_char_apart(a: str, b: str) -> bool:
+    """编辑距离恰为 1 (换、增、删一个字)."""
+    if a == b or abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) > len(b):
+        a, b = b, a
+    head = 0
+    while head < len(a) and a[head] == b[head]:
+        head += 1
+    return a[head:] == b[head + 1 :] if len(a) < len(b) else a[head + 1 :] == b[head + 1 :]
+
+
+def one_char_candidates(actors: Sequence[ActorDupInput]) -> dict[tuple[int, int], str]:
+    """展示名只差一个字、且有旁证的对 -> 旁证. 旁证: 生日相同且身材相同, 或 DMM 女优编号相同, 或有作品重合 (站内编号相同的本来就是候选).
+    没有旁证的不收: 差一个字的不同人太多."""
+    named = [
+        (a, k) for a in actors if (k := match_key(a.name)) and len(k) >= ONE_CHAR_MIN_KEY and has_han_or_kana(a.name)
+    ]
+    by_length: dict[int, list[tuple[ActorDupInput, str]]] = defaultdict(list)
+    for item in named:
+        by_length[len(item[1])].append(item)
+    out: dict[tuple[int, int], str] = {}
+    for length, group in by_length.items():
+        for x, kx in group:
+            for y, ky in [*group, *by_length.get(length + 1, ())]:
+                if x.id == y.id or (len(kx) == len(ky) and x.id > y.id) or not _one_char_apart(kx, ky):
+                    continue
+                why: list[str] = []
+                same_body = [k for k in x.body.keys() & y.body.keys() if x.body[k] == y.body[k]]
+                if (
+                    x.birthday
+                    and x.birthday == y.birthday
+                    and len(same_body) >= ONE_CHAR_MIN_BODY
+                    and len(same_body) == len(x.body.keys() & y.body.keys())
+                ):
+                    why.append(f"生日与身材相同 ({x.birthday})")
+                if _dmm_ids(x) & _dmm_ids(y):
+                    why.append("DMM 女优编号相同")
+                if x.films & y.films:
+                    why.append("有作品重合")
+                if why:
+                    out[(min(x.id, y.id), max(x.id, y.id))] = "、".join(why)
+    return out
 
 
 def _pick_primary(members: Iterable[int], films: Mapping[int, int]) -> int:
@@ -771,6 +824,8 @@ def judge_actor_duplicates(
     for sharers in by_dmm.values():
         ordered = sorted(sharers)
         candidates.update((p, q) for n, p in enumerate(ordered) for q in ordered[n + 1 :])
+    close = one_char_candidates(actors)
+    candidates.update(close)
     alias_holders: dict[str, set[int]] = defaultdict(set)
     for a in actors:
         for k in _name_keys(a):
@@ -783,6 +838,9 @@ def judge_actor_duplicates(
         if not pair.agree and not pair.image_only and _alias_link(by_id[p], by_id[q]):
             pair.alias_only = True
             pair.notes.append("一边的展示名写在另一边的别名里, 没有站点 id 一致")
+        pair.one_char = (p, q) in close
+        if pair.one_char:
+            pair.notes.append("展示名只差一个字: " + close[(p, q)])
         pairs[(p, q)] = pair
 
     # 强证据对 -> 传递闭包; 组内任意两个成员有矛盾就整组降级 (逐对重新比).
@@ -898,14 +956,14 @@ def judge_actor_duplicates(
         evidence.extend(pair.notes)
         lead = _pick_primary((p, q), films)
         kind = WeakKind.OTHER
-        if pair.different_people:
+        if pair.different_people and not (pair.one_char and DMM_GROUP not in pair.conflict_groups):
             kind = WeakKind.DIFFERENT
             reasons.append(
                 "DMM 署名里的女优编号不同、没有任何一个站点 id 一致: 不是同一个人"
                 if DMM_GROUP in pair.conflict_groups
                 else f"至少 {len({source_group(g) for g in pair.conflict_groups})} 个独立站点组的站点 id 不同、没有任何一个一致: 不是同一个人"
             )
-        elif pair.image_only and not pair.conflicts:
+        elif pair.image_only and not pair.conflicts and not pair.one_char:
             kind = WeakKind.IMAGE_ONLY
         elif pair.alias_only and not pair.conflicts:
             kind = WeakKind.ALIAS_ONLY

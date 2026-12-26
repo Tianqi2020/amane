@@ -513,3 +513,33 @@ async def test_moving_never_overwrites_and_forgets_what_the_user_deleted(bench: 
     again = await _move(bench, "/别处")
     assert (again.status, again.size) == (Cloud115JobStatus.DONE, 0)
     assert await cloud_left_behind(bench.repo, "/哪里都不是") == []
+
+
+async def test_a_move_killed_before_it_was_noted_is_settled(bench: JobBench, monkeypatch: pytest.MonkeyPatch) -> None:
+    await bench.post("ABC-123", "ABC-123", (M, bench.links.seed(magnet("a"), FILM)))
+    await bench.scan()
+    await bench.download("ABC-123")
+    await _fetched(bench)
+    real = bench.cloud.move
+    calls: list[str] = []
+
+    async def lost(file_id: str, to_dir_id: str) -> None:
+        await real(file_id, to_dir_id)
+        calls.append(file_id)
+        if len(calls) == 1:
+            raise Unreachable("Timeout")  # 做成了, 应答没回来: 记账停在「将做」
+
+    monkeypatch.setattr(bench.cloud, "move", lost)
+    bench.change(cloud_folder="/别处")
+    job = await bench.service.add(
+        Cloud115Job(kind=Cloud115JobKind.CLOUD_MOVE, number="ABC-123", match_key=match_key("ABC-123"))
+    )
+    bench.service.start()
+    await until(lambda: bench.service.offline)
+    assert len(await bench.repo.cloud115_pending_ops()) == 1
+
+    await bench.service.resume()
+    again = await bench.settled(job)
+
+    assert again.status == Cloud115JobStatus.DONE
+    assert await bench.repo.cloud115_pending_ops() == []

@@ -93,6 +93,7 @@ import { LOCKABLE_FIELDS } from "@/lib/media/metadata-fields";
 import { formatFileSize, proxyImageUrl } from "@/lib/utils";
 import { mediaFileStatusColor } from "@/lib/ui-colors";
 import { PageHeader } from "@/components/common/page-header";
+import { UndoRecordsButton } from "@/components/undo/undo-records-panel";
 import { LocalizedHeadingTitle } from "@/components/localized-names/localized-name-editor"; // (fork)
 import { ProxyImage } from "@/components/media/proxy-image";
 import { CommentSection } from "@/components/media/comment-section";
@@ -675,6 +676,7 @@ function TitleDetailPage() {
               {t("common:actions.edit")}
             </Button>
             {data.files.length === 0 && <MetaDownloadControl number={item.number} />}
+            <UndoRecordsButton scope={{ entity: "metadata", entityId: item.id }} />
             {/* (fork) 字段锁定、对比来源、弃置、删除收进「更多」 */}
             <FilmMoreMenu
               busy={lockMutation.isPending || deleteMutation.isPending || discard.busy}
@@ -997,6 +999,13 @@ function TitleDetailPage() {
               />
             </Group>
           </FieldBlock>
+          {data.edition_gap_minutes != null && ( // (fork)
+            <Text size="sm" c="dimmed">
+              {t(data.edition_gap_minutes > 0 ? "detail.editionLonger" : "detail.editionShorter", {
+                minutes: Math.abs(data.edition_gap_minutes),
+              })}
+            </Text>
+          )}
           {data.completeness != null && data.completeness.length > 0 && (
             <FieldBlock label={t("completeness.detailTitle")}>
               <CompletenessDetail entries={data.completeness} />

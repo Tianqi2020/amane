@@ -35,6 +35,7 @@ import itertools
 import json
 import math
 import time
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
@@ -44,7 +45,8 @@ from urllib.parse import urlparse
 
 import structlog
 
-from ..account_keys import ACCOUNT_SEP, SITES_WITH_ACCOUNTS, account_key  # (fork) 多账号
+from .. import failures  # (fork)
+from ..account_keys import ACCOUNT_SEP, SITES_WITH_ACCOUNTS, account_key, split_account_key  # (fork) 多账号
 from .cookie_import import registered_domain
 
 if TYPE_CHECKING:
@@ -74,9 +76,13 @@ ACCOUNT_SUSPENDED_DETAIL = "account_suspended"
 """账号停用期间被跳过的刮削 (outcome ``account_suspended``); 到期后探测请求又撞到停用页时 detail 是 ``suspended`` (真的请求了, 算失败)."""
 
 BUDGET_EXHAUSTED_DETAIL = "budget_exhausted"
+BACKFILL_SHARE_DETAIL = "backfill_share"
+"""缺项补问自己的份额用完: 同样没发请求, 但不是站点预算用完, 「预算恢复后补抓」不认它."""
 """请求预算 (每小时 / 每天上限) 用完而被跳过的刮削 (outcome ``rate_limited``)."""
 
-SKIP_DETAILS = frozenset({CIRCUIT_OPEN_DETAIL, ACCOUNT_SUSPENDED_DETAIL, BUDGET_EXHAUSTED_DETAIL})
+SKIP_DETAILS = frozenset(
+    {CIRCUIT_OPEN_DETAIL, ACCOUNT_SUSPENDED_DETAIL, BUDGET_EXHAUSTED_DETAIL, BACKFILL_SHARE_DETAIL}
+)
 """outcome 的 detail 是这些之一 = 这次没发请求: 不算失败, 库里的快照原样保留, 聚合按「冻结」处理 (见 ``aggregate.engine``)."""
 
 DEFAULT_SUSPEND_SECONDS = 24 * 3600
@@ -100,6 +106,19 @@ bound_session: ContextVar[str | None] = ContextVar("site_bound_session", default
 
 STATE_FILE = "site_state.json"
 """数据目录下保存各站停用时间与请求时间的文件; 不放进 config.toml (不是用户设置, 也不该被设置接口读写)."""
+
+
+_BACKFILL_SHARE: ContextVar[dict[str, int] | None] = ContextVar("backfill_share", default=None)
+"""(fork) 当前任务是缺项补问时它自己的每天份额 (站 -> 请求数): 期间发出的请求另记一笔, 用完这个站就当预算用完."""
+
+
+@contextmanager
+def backfill_share_scope(shares: dict[str, int]):
+    token = _BACKFILL_SHARE.set(dict(shares) or None)
+    try:
+        yield
+    finally:
+        _BACKFILL_SHARE.reset(token)
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,6 +234,16 @@ class SiteSession:
         """最近 24 小时内真正发出的请求的时间 (unix 秒, 升序), 用来数请求预算."""
         self.hourly_limit: int | None = None
         self.daily_limit: int | None = None
+        self.backfill_hits: list[float] = []
+        """(fork) 最近 24 小时内缺项补问真正发出的请求时间. 份额按站给, 同一个站的各账号共用这一份 (``SessionStore``)."""
+
+    def backfill_sent(self, now: float) -> int:
+        self.backfill_hits[:] = [t for t in self.backfill_hits if t > now - DAY]
+        return len(self.backfill_hits)
+
+    def share_used_up(self, now: float) -> bool:
+        share = (_BACKFILL_SHARE.get() or {}).get(split_account_key(self.site)[0])
+        return share is not None and self.backfill_sent(now) >= share
 
     def covers(self, host: str) -> bool:
         host = host.lower()
@@ -362,6 +391,8 @@ class SiteSession:
             return CIRCUIT_OPEN_DETAIL, False
         if self.budget_exhausted(now):
             return BUDGET_EXHAUSTED_DETAIL, False
+        if self.share_used_up(now):
+            return BACKFILL_SHARE_DETAIL, False
         if probe:
             self.probing_since = now
         return None, probe
@@ -390,6 +421,8 @@ class SiteSession:
             return ACCOUNT_SUSPENDED_DETAIL
         if self.budget_exhausted(now):
             return BUDGET_EXHAUSTED_DETAIL
+        if self.share_used_up(now):
+            return BACKFILL_SHARE_DETAIL
         return None
 
     def confirm_probe(self, now: float, *, probe: bool) -> bool:
@@ -457,6 +490,8 @@ class SessionStore:
         self._state: dict[str, dict[str, Any]] = self._load_state()
         """文件里读到的各站状态 (停用时间 / 请求时间): 站点会话建好时套上去, 文件里有而设置里没有的站原样带着写回."""
         self._sessions: dict[str, SiteSession] = {}
+        self._backfill_hits: dict[str, list[float]] = {}
+        """(fork) 各站缺项补问发出的请求时间, 由该站全部账号的会话共用."""
         self._removed: dict[str, SiteSession] = {}
         """(fork) 设置里删掉 / 停用的账号: 已经绑定它的刮削还用它做完 (不能换成主账号的登录态从它的出口发出), 之后的刮削选不到它."""
         self._disabled: set[str] = set()
@@ -589,6 +624,7 @@ class SessionStore:
         self._disabled.discard(key)
         if session is None:
             session = self._sessions[key] = SiteSession(key, values, expires, domains=site_domains)
+            session.backfill_hits = self._backfill_hits.setdefault(split_account_key(key)[0], session.backfill_hits)
             if old is not None:  # 删掉后同名重建: 原来那个账号还没回来的应答不认
                 session.floor = session.login_floor = self.last_seq
             if names is not None:
@@ -720,9 +756,13 @@ class SessionStore:
         """``WebClient`` 每真正发出一个请求 (含重试、换指纹重发、浏览器渲染) 就记一笔, 数请求预算."""
         now = self.wall_clock()
         hit = False
+        shares = _BACKFILL_SHARE.get() or {}  # (fork)
         for session in self._host_sessions(host):
             if session.hourly_limit or session.daily_limit:
                 session.record_hit(now)
+                hit = True
+            if split_account_key(session.site)[0] in shares:
+                session.backfill_hits.append(now)
                 hit = True
         if hit:
             self._save_state()
@@ -731,10 +771,16 @@ class SessionStore:
         session = self._sessions.get(site)
         return session.budget_used(self.wall_clock()) if session is not None else None
 
+    def backfill_sent(self, site: str) -> int:
+        """(fork) 缺项补问最近 24 小时对这个站真正发出的请求数."""
+        session = self._sessions.get(site)
+        return session.backfill_sent(self.wall_clock()) if session is not None else 0
+
     def _notify_suspension(self, site: str, until: float | None) -> None:
         if self.on_suspension is not None:
             try:
-                self.on_suspension(site, until)
+                with failures.watch("suspension_notify", "账号停用的提示没发出来"):
+                    self.on_suspension(site, until)
             except Exception:
                 logger.warning("suspension listener failed", site=site, exc_info=True)
 
@@ -762,12 +808,15 @@ class SessionStore:
         if path is None:
             return
         target = path.with_name(f"{path.name}.bad-{int(self.wall_clock())}")
+        title = "站点状态文件坏了, 账号停用与额度记录已从空开始"  # (fork)
         try:
             path.replace(target)
-        except OSError:
+        except OSError as exc:
             logger.warning("site state file unreadable and could not be set aside, starting empty", path=str(path))
+            failures.note("site_state_broken", title, exc, threshold=1, hint="如有账号被停用过, 请先别大量刮削")
             return
         logger.warning("site state file unreadable, set aside and starting empty", path=str(path), kept=str(target))
+        failures.note("site_state_broken", title, f"原文件已改名为 {target.name}", threshold=1, hint="请人工核对")
 
     def _apply_state(self, session: SiteSession) -> None:
         entry = self._state.get(session.site)
@@ -782,6 +831,9 @@ class SessionStore:
         if isinstance(hits, list):
             session.hits = sorted(float(t) for t in hits if isinstance(t, int | float))
             session._prune(self.wall_clock())
+        sent = entry.get("backfill_hits")
+        if isinstance(sent, list):
+            session.backfill_hits[:] = sorted(float(t) for t in sent if isinstance(t, int | float))
 
     def _save_state(self) -> None:
         """整份原子写 (临时文件 + 替换). 失败只记警告: 状态丢了最坏是重启后少记一段预算, 不能挡住刮削."""
@@ -798,6 +850,8 @@ class SessionStore:
                     entry["suspended_at"] = session.suspended_at
             if session.hits:
                 entry["hits"] = [round(t, 1) for t in session.hits]
+            if ACCOUNT_SEP not in site and session.backfill_sent(now):
+                entry["backfill_hits"] = [round(t, 1) for t in session.backfill_hits]
             if entry:
                 merged[site] = entry
             else:
@@ -805,16 +859,18 @@ class SessionStore:
         self._state = merged
         tmp = self._state_path.with_name(self._state_path.name + ".tmp")
         try:
-            self._state_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp.write_text(json.dumps({"sites": merged}, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(self._state_path)
+            with failures.watch("site_state_save", "站点状态存不下, 重启后额度与停用记录会丢"):
+                self._state_path.parent.mkdir(parents=True, exist_ok=True)
+                tmp.write_text(json.dumps({"sites": merged}, ensure_ascii=False), encoding="utf-8")
+                tmp.replace(self._state_path)
         except OSError as exc:
             logger.warning("persisting site state failed", error=type(exc).__name__)
 
     def _notify(self, site: str, *, lost: bool) -> None:
         if self.on_login_state is not None:
             try:
-                self.on_login_state(site, lost)
+                with failures.watch("login_notify", "掉登录的提示没发出来"):
+                    self.on_login_state(site, lost)
             except Exception:
                 logger.warning("login state listener failed", site=site, exc_info=True)
 

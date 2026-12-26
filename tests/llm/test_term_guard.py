@@ -195,7 +195,7 @@ def test_known_names_in_prefilter_matches_regex_and_is_fast() -> None:
     t0 = time.perf_counter()
     for _ in range(20):
         known_names_in(text, names)
-    assert (time.perf_counter() - t0) / 20 < 0.1  # 改前每次约 1 秒
+    assert (time.perf_counter() - t0) / 20 < 0.5  # 改前每次约 1 秒; 机器忙时改后的也到过 0.15 秒
 
 
 def test_unromanized_glossary_warns_only_when_name_vanished_without_latin() -> None:

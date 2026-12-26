@@ -97,3 +97,7 @@ CI 的 Windows job 仍执行全套 Python 测试 — 盘符、原生分隔符、
 | `AMANE_PYTEST_SLOT_HELD` | 自动 | 内部标记, 不要手设: 持有名额进程的 pid, 子进程据此不排队 |
 
 限制: 只约束本仓库的 pytest (其它仓库、非 pytest 的重负载不受管); 插件测试见 `tests/test_pytest_slot_queue.py`, 一律用临时锁目录.
+
+## 测试的临时文件夹
+
+整套测试的临时文件有好几 GB. 插件 `tests/pytest_tmp_cleanup.py` (同样由根目录 `conftest.py` 加载) 在每个测试收尾后删掉它的 `tmp_path`; 失败的留着备查, 按 pytest 默认只留最近三次. 不要改用 `tmp_path_retention_policy`: 它在 `monkeypatch` 撤掉之前就删, 换掉 `os` 函数的测试会在收尾报错.

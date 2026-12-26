@@ -46,6 +46,7 @@ def _utcnow() -> datetime:
 
 # 用户取消的任务以 FAILED + 此错误文案落库; 统计时据此与真正的失败区分 (worker 同用此常量).
 TASK_CANCEL_ERROR = "已由用户取消"
+RESULT_REDO_KEY = "_redo"  # (fork) 部分没做成的任务: 「重做失败项」用的载荷
 # (fork) 系统 / 线程 / 脚本取消 (API ``by=system``、resume、去重等) 写「已由系统取消」或「已由系统取消(原因)」; 与用户取消同样记 FAILED, 统计里都算「已取消」.
 TASK_CANCEL_SYSTEM_ERROR = "已由系统取消"
 
@@ -124,6 +125,8 @@ class TaskErrorKind(StrEnum):  # (fork)
 
     TARGET_MISSING = "target_missing"
     """任务要处理的对象 (演员 / 影片 / 媒体库 / 系列清单等) 已不存在: 重试必然再失败."""
+    PREVIEW_EXPIRED = "preview_expired"
+    """(fork) 任务依赖的清单 / 预览只在内存里, 已过期、重启丢失或执行过: 原样重试必然再失败, 要重新扫描或生成预览."""
 
 
 RESULT_ERROR_KIND_KEY = "_error_kind"  # (fork)
@@ -828,6 +831,24 @@ class ActorOverviewTranslation(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=_utcnow)
 
 
+class ActorTaglineTranslation(SQLModel, table=True):
+    """(fork) 演员一句话介绍的译文 (第二层数据), 主键是原文哈希: 全库只有几百种写法, 同一写法只译一次. 原文 (``Actor.tagline``) 不改."""
+
+    __tablename__ = "actor_tagline_translations"  # type: ignore[assignment]
+
+    source_hash: str = Field(primary_key=True)
+    """``db/actor_overview.py::source_hash(原文)``."""
+    source_text: str = Field(sa_column=Column(Text, nullable=False))
+    status: OverviewTranslationStatus = Field(nullable=False)
+    translated_text: str | None = Field(default=None, sa_column=Column(Text))
+    target_lang: Language | None = None
+    model: str | None = None
+    error_kind: str | None = None
+    """``failed`` 时的原因; ``ok`` 时可为 ``quality:…`` (译后检查的毛病, 见 ``llm/translation_check.py``)."""
+    attempts: int = Field(default=0, nullable=False, sa_column_kwargs={"server_default": "0"})
+    updated_at: datetime = Field(default_factory=_utcnow)
+
+
 class ActorPushMark(SQLModel, table=True):
     """上次推送到媒体服务器的简介文本摘要; 摘要变了 (如译文生效) 推送才覆盖服务器上的简介, 不必 force."""
 
@@ -835,6 +856,9 @@ class ActorPushMark(SQLModel, table=True):
 
     actor_id: int = Field(foreign_key="actors.id", ondelete="CASCADE", primary_key=True)
     overview_digest: str = Field(nullable=False)
+    """确认在服务器上的文本; 还没确认过任何一次为空串."""
+    pending_digest: str | None = None
+    """准备推、还没收到成功应答的文本 (写请求发出前记下)."""
     pushed_at: datetime = Field(default_factory=_utcnow)
 
 
@@ -1342,6 +1366,8 @@ class NfoReviewStatus(StrEnum):
     """大模型未启用、把握不足或调用失败, 等待人工; 期间条目暂用旧 NFO 的值."""
     LLM = "llm"
     MANUAL = "manual"
+    SUPERSEDED = "superseded"
+    """(fork) 历史行: 重算后不再有冲突, 或被新一条替代 (原因与时间见 ``reason``). 不删, 不算待处理, 不参与任何判定."""
 
 
 class NfoReviewChoice(StrEnum):
@@ -1374,7 +1400,16 @@ class NfoFieldReview(SQLModel, table=True):
     """
 
     __tablename__ = "nfo_field_reviews"  # type: ignore[assignment]
-    __table_args__ = (UniqueConstraint("metadata_id", "field", name="uq_nfo_field_reviews_metadata_field"),)
+    # (fork) 每部每字段至多一条当前行; 历史行 (``SUPERSEDED``) 不受限.
+    __table_args__ = (
+        Index(
+            "uq_nfo_field_reviews_current",
+            "metadata_id",
+            "field",
+            unique=True,
+            sqlite_where=text("status != 'SUPERSEDED'"),
+        ),
+    )
 
     id: int | None = Field(default=None, primary_key=True)
     metadata_id: int = Field(foreign_key="metadata.id", index=True, ondelete="CASCADE")
@@ -2104,6 +2139,8 @@ class SeriesCatalogLink(SQLModel, table=True):
     catalog_id: int | None = Field(default=None, foreign_key="series_catalogs.id", index=True, ondelete="CASCADE")
     error: str | None = None
     checked_at: datetime = Field(default_factory=_utcnow)
+    foreign_basis: str | None = None
+    """(fork) 「疑为联动作品」结论依据的规则版本与来源快照指纹; 依据变了就重判."""
 
 
 class SeriesCatalogWork(SQLModel, table=True):
@@ -2118,6 +2155,9 @@ class SeriesCatalogWork(SQLModel, table=True):
     content_id: str | None = None
     title: str | None = None
     release: str | None = None
+    """DMM 一览给的日期 (配信柜台是配信开始日)."""
+    official_release: str | None = None
+    """(fork) 官方资料库的实体发售日 (``crawlers/series_facts.py``)."""
     cover_url: str | None = None
     actors: list[str] = Field(default_factory=list, sa_column=Column(JSON))
     first_seen_at: datetime = Field(default_factory=_utcnow)
@@ -2191,4 +2231,5 @@ from . import release_version_models as _release_version_models  # noqa: E402, F
 from . import rescue_failure_models as _rescue_failure_models  # noqa: E402, F401
 from . import review_rejudge_models as _review_rejudge_models  # noqa: E402, F401
 from . import transcode_models as _transcode_models  # noqa: E402, F401  (fork) 视频转码
+from . import undo_models as _undo_models  # noqa: E402, F401  (fork) 撤销记录
 from . import unmask_word_models as _unmask_word_models  # noqa: E402, F401  (fork)

@@ -425,7 +425,7 @@ export function MergeDialog({ metadata, opened, onClose, onMerged }: MergeDialog
         <Stack gap="md" style={{ flex: 1, minHeight: 0 }}>
           <SimpleGrid cols={{ base: 1, md: 2 }} spacing="md" style={{ flex: 1, minHeight: 0 }}>
             <Panel
-              title="Result"
+              title={t("merge.resultPanel")}
               trailing={
                 changedCount > 0 ? (
                   <Button variant="subtle" size="compact-xs" onClick={() => setSelections({})}>
@@ -501,7 +501,7 @@ export function MergeDialog({ metadata, opened, onClose, onMerged }: MergeDialog
             </Panel>
 
             <Panel
-              title="Compare"
+              title={t("merge.comparePanel")}
               trailing={
                 !loadAll && mediaFields.length > 0 ? (
                   <Button

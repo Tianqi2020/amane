@@ -5,7 +5,7 @@
 算恢复. 恢复时 (``scraping.rescue_auto_retry`` 开) 为该站未解决的失败排只补抓这个站的刮削 (``only_sites``, 不整理):
 
 - 只补当时失败时影片仍空着、且该站能补的字段 (``wanted``) 现在仍空的片 (駿河屋没给出演者就不为演员补抓);
-- 只因共演缺口请求的 (``costar_only``) 不自动补抓 (留在站点缺口里手动补);
+- 只因共演缺口请求的 (``costar_only``) 恢复时不补抓, 由 ``rescue_backoff`` 按退避与次数上限补抓;
 - 每部片每站最多 ``rescue_retry_max`` 次, 一次最多 ``rescue_retry_batch`` 部.
 """
 
@@ -16,12 +16,13 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from .. import failures  # (fork)
 from ..db.repos import RescueOutcome, RescueRecordResult
 from ..db.repos.rescue_failures import FAILED_STATUSES
 from ..db.task_group_context import as_system_origin
 from ..enums import MetadataField, TaskType
-from ..net.errors import BROWSER_PAUSED_DETAIL
-from ..observability import current
+from ..net.errors import BROWSER_PAUSED_DETAIL, FailureReason
+from ..observability import SiteOutcomeKind, current
 from ..parsing import ContentType
 from ..rescue_permanent import is_permanent_row
 from .models import ScrapePayload
@@ -29,11 +30,12 @@ from .models import ScrapePayload
 logger = structlog.get_logger()
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Collection, Iterable
 
     from ..config.manager import HotSettings
     from ..db.models import Metadata
     from ..db.repository import Repository
+    from ..observability import SiteOutcomeRecord
 
 COSTAR_TRIGGER = "costar_gap"
 
@@ -107,6 +109,24 @@ def outcomes_from_report(
                 costar_only=triggers == [COSTAR_TRIGGER],
             )
         )
+    return out
+
+
+def named_site_answers(
+    only_sites: Collection[str], outcomes: Iterable[SiteOutcomeRecord], report: Sequence[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """点名补抓的按需站走主路由, 第三段报告里没有它: 它答复了 (取到 / 查无此片) 就补一条, 失败行据此结案.
+    不补的话失败行永远未解决, 每到退避时间就把同一页再抓一次."""
+    reported = {str(entry["site"]).split(":", 1)[0] for entry in report}
+    out: list[dict[str, Any]] = []
+    for outcome in outcomes:
+        site = outcome.site.split(":", 1)[0]
+        if site not in only_sites or site in reported:
+            continue
+        if outcome.outcome is SiteOutcomeKind.OK:
+            out.append({"site": outcome.site, "status": "unused"})
+        elif outcome.reason is FailureReason.NOT_FOUND:
+            out.append({"site": outcome.site, "status": "not_found"})
     return out
 
 
@@ -201,19 +221,22 @@ async def resolve_filled_elsewhere(
     if not hot.scraping.rescue_resolve_filled:
         return 0
     try:
-        rows = [row for row in await repo.unresolved_rescue_failures(metadata_ids=metadata_ids) if not row.costar_only]
-        done: list[int] = []
-        by_meta: dict[int, list[int]] = {}
-        for row in rows:
-            if row.wanted and row.id is not None:
-                by_meta.setdefault(row.metadata_id, []).append(row.id)
-        wanted_of = {row.id: row.wanted for row in rows}
-        for metadata_id, ids in by_meta.items():
-            meta = await repo.get_metadata(metadata_id)
-            if meta is None:
-                continue
-            done.extend(i for i in ids if not empty_wanted_fields(meta, list(wanted_of[i])))
-        return await repo.resolve_rescue_failures(done, FILLED_ELSEWHERE)
+        with failures.watch("rescue_resolve", "兜底失败行自动结案没做成"):
+            rows = [
+                row for row in await repo.unresolved_rescue_failures(metadata_ids=metadata_ids) if not row.costar_only
+            ]
+            done: list[int] = []
+            by_meta: dict[int, list[int]] = {}
+            for row in rows:
+                if row.wanted and row.id is not None:
+                    by_meta.setdefault(row.metadata_id, []).append(row.id)
+            wanted_of = {row.id: row.wanted for row in rows}
+            for metadata_id, ids in by_meta.items():
+                meta = await repo.get_metadata(metadata_id)
+                if meta is None:
+                    continue
+                done.extend(i for i in ids if not empty_wanted_fields(meta, list(wanted_of[i])))
+            return await repo.resolve_rescue_failures(done, FILLED_ELSEWHERE)
     except Exception:
         logger.warning("resolve filled rescue failures failed", exc_info=True)
         return 0

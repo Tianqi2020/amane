@@ -56,7 +56,10 @@ async def add_processing_holds(req: ProcessingHoldAddRequest, repo: RepoDep) -> 
 
 @router.post("/initialize", status_code=204)
 async def initialize_processing_holds(repo: RepoDep) -> None:
-    """确认目前的清单就是全部要暂停的 (可以是空的); 之后状态一直是就绪, 并清掉清单文件的导入错误."""
+    """确认目前的清单就是全部要暂停的 (可以是空的); 之后状态一直是就绪, 并清掉清单文件的导入错误.
+
+    (fork) 只给程序 / 脚本用 (迁移暂停清单时用一次), 界面没有入口.
+    """
     await repo.initialize_processing_holds()
 
 

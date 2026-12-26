@@ -11,9 +11,11 @@ import pytest
 
 from amane.app.trash_janitor import TrashJanitor
 from amane.config import ColdSettings, ConfigManager, HotSettings
+from amane.db.repos.processing_holds import HoldEntry
 from amane.handlers import LibraryTaskLocks
-from amane.library import TRASH_DIRNAME
-from amane.library.recycle import BATCH_MANIFEST_NAME
+from amane.library import TRASH_DIRNAME, fsops
+from amane.library import recycle as recycle_module
+from amane.library.recycle import BATCH_LEDGER_NAME, BATCH_MANIFEST_NAME
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -97,3 +99,70 @@ async def test_janitor_skips_library_whose_lock_is_held(repo: Repository, tmp_pa
     async with lock:
         assert await TrashJanitor(repo, _config(retention_days=5), locks).run_once() == {}
     assert _left(root) == ["old"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("broken", ["unreadable", "garbled"])
+async def test_batch_with_unreadable_ledger_is_kept(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: str
+) -> None:
+    """(fork) 台账读不出 ≠ 没有台账: 这一批按时间、按容量都不清; 没有台账的照常清."""
+    root = tmp_path / "lib"
+    root.mkdir()
+    lib = await repo.create_library(name="t", path=str(root), write_nfo=False)
+    assert lib.id is not None
+    _batch(root, "no-ledger", age_days=10)
+    _batch(root, "bad", age_days=10)
+    ledger = root / TRASH_DIRNAME / "bad" / BATCH_LEDGER_NAME
+    ledger.write_text("not json\n", encoding="utf-8")
+    if broken == "unreadable":
+        real = Path.open
+
+        def open_(self: Path, *args: object, **kwargs: object) -> object:
+            if self == ledger:
+                raise PermissionError("locked")
+            return real(self, *args, **kwargs)  # type: ignore[call-overload]
+
+        monkeypatch.setattr(Path, "open", open_)
+
+    results = await TrashJanitor(repo, _config(retention_days=5, max_gb=0.0000001), LibraryTaskLocks()).run_once()
+
+    assert _left(root) == ["bad"]
+    assert results[lib.id].batches == 1
+    assert len(results[lib.id].failed) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_janitor_cleans_trash_dirs_outside_library_roots(repo: Repository, tmp_path: Path) -> None:
+    """链接树在库根外时它旁边的回收目录: 同样按保留天数清, 只清有台账的批次, 暂停处理的片不动."""
+    recycle_module.configure_side_trash(tmp_path / "side_trash.txt")
+    try:
+        links = {name: tmp_path / "links" / name for name in ("ZZT-901", "ZZT-902")}
+        for name, folder in links.items():
+            folder.mkdir(parents=True)
+            (folder / f"{name}.strm").write_text("x", encoding="utf-8")
+            fsops.remove(folder / f"{name}.strm")
+        unlisted = links["ZZT-902"] / TRASH_DIRNAME / "by-hand"
+        unlisted.mkdir()
+        (unlisted / "keep.txt").write_text("mine", encoding="utf-8")
+        for folder in links.values():
+            for manifest in (folder / TRASH_DIRNAME).glob(f"*/{BATCH_MANIFEST_NAME}"):
+                _age(manifest.parent, days=10)
+        await repo.add_processing_holds([HoldEntry("ZZT-901")], initialize=True)
+
+        await TrashJanitor(repo, _config(retention_days=5), LibraryTaskLocks()).run_once()
+
+        assert [p.name for p in links["ZZT-901"].rglob("*.strm")] == ["ZZT-901.strm"]
+        assert not list(links["ZZT-902"].rglob("*.strm"))
+        assert (unlisted / "keep.txt").exists()
+    finally:
+        recycle_module.configure_side_trash(None)
+
+
+def _age(batch_dir: Path, *, days: int) -> None:
+    then = (datetime.now(UTC) - timedelta(days=days)).isoformat()
+    manifest = batch_dir / BATCH_MANIFEST_NAME
+    manifest.write_text(json.dumps({"kind": "delete", "started_at": then}), encoding="utf-8")
+    ledger = batch_dir / BATCH_LEDGER_NAME
+    items = [{**json.loads(line), "time": then} for line in ledger.read_text(encoding="utf-8").splitlines()]
+    ledger.write_text("".join(json.dumps(item) + "\n" for item in items), encoding="utf-8")

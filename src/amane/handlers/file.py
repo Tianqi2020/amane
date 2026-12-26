@@ -15,12 +15,17 @@ from typing import TYPE_CHECKING, Any, TypedDict
 import structlog
 from PIL import Image
 
+from .. import (
+    failures,  # (fork)
+    task_issues,  # (fork)
+)
 from ..aggregate.stills_rescue import round_added_keys  # (fork) 下架片剧照兜底
 from ..compilation.placement import ApartLibraries, apart_libraries  # (fork) 总集编单独放
 from ..config import HotSettings, NfoConfig, VideoInfoConfig
 from ..db.models import INTENT_SIDECARS_PENDING, Library, MediaFile, OrganizeIntent, TaskErrorKind
 from ..db.repo_types import RemovedMediaFiles
 from ..db.siblings import folder_label
+from ..enum_text import enum_text  # (fork)
 from ..enums import ActorGender, DownloadableResource, LinkMode, WatermarkTarget
 from ..library import (
     MEDIA_EXTENSIONS,
@@ -51,10 +56,13 @@ from ..media import (
 )
 from ..media import write_nfo as write_nfo_file
 from ..media.archive_still import archive_refs  # (fork) 下架片剧照存档兜底
-from ..media.nfo_backup import NfoBackupOutcome, backup_existing_nfo
+from ..media.nfo_backup import NfoBackup, NfoBackupOutcome, backup_nfo
+from ..media.nfo_failure import nfo_backup_failed, undo_failed_nfo
 from ..media.pipeline import TRAILER_MAX_BYTES
 from ..media.placeholders import size_policy_from_config
+from ..media.rejections import release_scope  # (fork)
 from ..media.resource_store import VIDEO_KIND, internal_url_hash
+from ..media.still_choice import with_whole_sets  # (fork)
 from ..media.trailer_retention import schedule_trailer_sweep, sweep_test_mode_state
 from ..net.http import WebClient
 from ..observability.models import OrganizeConflict, OrganizeConflictReason
@@ -113,6 +121,7 @@ from .models import (
     OrganizePayload,
     OrganizeResult,
 )
+from .multi_version import second_copy_paths
 from .protocol import TaskHandler, TaskResult
 from .series_folder import series_folder_gate
 from .unresolved import describe as describe_unresolved
@@ -408,6 +417,7 @@ async def _ensure_sidecar_organize(repo: Repository, media: MediaFile) -> bool:
             return True
         await repo.enqueue_organize(OrganizePayload(library_id=media.library_id, media_file_ids=[media.id]))
     except Exception as exc:
+        task_issues.warn("排附属文件的整理 (下次启动对账再排)", f"文件 {media.id}", exc)  # (fork)
         logger.error("organize follow-up enqueue failed, intent kept", media_file_id=media.id, error=str(exc))
         return False
     return True
@@ -628,6 +638,13 @@ async def reconcile_organize_intent(
             try:
                 await asyncio.to_thread(source.unlink)
             except OSError as exc:
+                failures.item(
+                    "organize_intent",
+                    media_id,
+                    "有 {n} 个文件整理中断后没收好",
+                    f"文件 {media_id} 删原文件没删掉, 源和目标各有一份: {exc}",
+                    hint=failures.NEXT_START,
+                )  # (fork)
                 logger.error(
                     "organize intent: removing the copied source failed", media_file_id=media_id, error=str(exc)
                 )
@@ -654,6 +671,13 @@ async def reconcile_organize_intent(
     try:
         found = await commit_organized_media_file(repo, media, dest, Path(intent.library_root), dest_library)
     except Exception as exc:
+        failures.item(
+            "organize_intent",
+            media_id,
+            "有 {n} 个文件整理中断后没收好",
+            f"文件 {media_id} 库记录没能补提交: {exc}",
+            hint=failures.NEXT_START,
+        )  # (fork)
         logger.error(
             "organize intent reconcile commit failed, kept", media_file_id=media_id, error=str(exc), exc_info=exc
         )
@@ -802,13 +826,16 @@ async def execute_file_operations(
         logger.debug("downloading images via store", number=metadata.number)
         kinds = set(copy_resources) if copy_resources is not None else set(DownloadableResource)
         # 第一层: 整理时补下载的图包同样要记下载记录, 带上这部片与各网址出自的站 (从库里的各站快照得出)
-        with resource_context(
-            subject_kind="movie",
-            subject_key=metadata.number,
-            metadata_id=metadata.id,
-            task_id=get_task_id(),
-            sites=sites_from_raw(metadata.raw),
-        ):
+        with (
+            resource_context(
+                subject_kind="movie",
+                subject_key=metadata.number,
+                metadata_id=metadata.id,
+                task_id=get_task_id(),
+                sites=sites_from_raw(metadata.raw),
+            ),
+            release_scope(metadata.release),
+        ):  # (fork)
             legacy_used = await _download_images_via_store(
                 metadata,
                 resource_store,
@@ -853,6 +880,7 @@ async def execute_file_operations(
 
     subtitle_conflicts: list[SubtitleConflict] = []
     nfo_extra_backup = False
+    nfo_error: str | None = None  # (fork) NFO 没写成: 这个文件记失败, 视频 / 字幕照常处理
     try:
         # 写链接; 失败仍带 dest, 以便回写 MediaFile.path.
         if org_result.outcome is PlaceOutcome.PLACED and org_result.dest and paths.link is not None:
@@ -872,36 +900,51 @@ async def execute_file_operations(
                     )
                 except ValueError as e:
                     return FileOperationsResult(outcome=PlaceOutcome.FAILED, dest=org_result.dest, error=str(e))
-            link_result = await create_video_link(org_result.dest, paths.link, mode, content=strm_content)
+            link_result = await create_video_link(
+                org_result.dest,
+                paths.link,
+                mode,
+                content=strm_content,
+                library_root=library_root,
+                other_roots=[Path(p) for p in library.extra_paths] if library is not None else (),
+                strm_template=library.strm_content_template if library is not None else None,
+            )
             if link_result.outcome is not PlaceOutcome.PLACED:
                 return FileOperationsResult(outcome=PlaceOutcome.FAILED, dest=org_result.dest, error=link_result.error)
 
         # 写入 NFO.
         if org_result.outcome is PlaceOutcome.PLACED and org_result.dest and write_nfo:
             nfo_options = config.nfo if config is not None else NfoConfig()
+            nfo_backup = NfoBackup(NfoBackupOutcome.NONE)
             if nfo_options.backup_existing:
-                nfo_extra_backup = (
-                    await backup_existing_nfo(
+                try:
+                    nfo_backup = await backup_nfo(
                         paths.nfo, library_root=library_root, is_amane_output=outputs.is_recorded_file
                     )
-                    is NfoBackupOutcome.EXTRA_BACKUP
-                )
+                except OSError as exc:  # (fork) 旧 NFO 备份不了就不覆盖
+                    nfo_error = nfo_backup_failed(paths.nfo, exc)
+                nfo_extra_backup = nfo_backup.outcome is NfoBackupOutcome.EXTRA_BACKUP
             # 第三层依据: 这份 NFO 依据的值 / 来源 / 设置 (读不到第二层时为空, 不挡写盘).
             view = await nfo_names() if nfo_names is not None else NfoView(metadata, actor_genders)  # (fork)
             basis = await basis_for(view.metadata, nfo_options, view.actor_genders)
-            with output_owner(basis=basis):
-                await write_nfo_file(
-                    view.metadata,
-                    paths.nfo,
-                    nfo_options,
-                    has_subtitle=file_info.has_subtitle,
-                    definition_label=nfo_definition_label(file_info.definition, is_vr=metadata.vr),
-                    frame_rate_label=frame_rate_label(media_file.video_frame_rate),
-                    format3d=effective_format3d(media_file, is_vr=metadata.vr),
-                    library_root=library_root,
-                    actor_genders=view.actor_genders,
-                    original_title=view.original_title,
-                )
+            if nfo_error is None:
+                nfo_failures: list[Exception] = []
+                with output_owner(basis=basis):
+                    written = await write_nfo_file(
+                        view.metadata,
+                        paths.nfo,
+                        nfo_options,
+                        has_subtitle=file_info.has_subtitle,
+                        definition_label=nfo_definition_label(file_info.definition, is_vr=metadata.vr),
+                        frame_rate_label=frame_rate_label(media_file.video_frame_rate),
+                        format3d=effective_format3d(media_file),
+                        library_root=library_root,
+                        actor_genders=view.actor_genders,
+                        original_title=view.original_title,
+                        on_error=nfo_failures.append,
+                    )
+                if not written:
+                    nfo_error = await undo_failed_nfo(paths.nfo, nfo_backup, nfo_failures, library_root=library_root)
 
         # 字幕按模板落到 video_dest 侧.
         if org_result.outcome is PlaceOutcome.PLACED and org_result.dest and library is not None and subtitles:
@@ -937,6 +980,8 @@ async def execute_file_operations(
             outcome=PlaceOutcome.FAILED, dest=org_result.dest, error=f"{type(exc).__name__}: {exc}"
         )
 
+    if org_result.outcome is PlaceOutcome.PLACED and nfo_error is not None:
+        return FileOperationsResult(outcome=PlaceOutcome.FAILED, dest=org_result.dest, error=nfo_error)
     if org_result.outcome is PlaceOutcome.PLACED:
         logger.debug("file operations done", number=metadata.number, dest=str(org_result.dest), mode=str(move_mode))
         return FileOperationsResult(
@@ -1054,6 +1099,22 @@ async def apply_file_operations(
     paths = await _paths_avoiding_sibling(
         repo, media_file, metadata, target_library, paths, ext, file_info, safe_dirs, actor_genders
     )
+    # (fork) 「两个都留」的第二份: 改用 Emby 的多版本写法, 已在的图片不动, 共用的 NFO 不改写.
+    if second := await second_copy_paths(
+        repo,
+        media_file,
+        metadata,
+        target_library,
+        paths,
+        file_info=file_info,
+        safe_dirs=safe_dirs,
+        actor_genders=actor_genders,
+    ):
+        paths = second.paths
+        write_nfo = write_nfo and not second.shares_nfo
+        config = config.model_copy(
+            update={"scraping": config.scraping.model_copy(update={"keep_existing_images": True})}
+        )
 
     async def _record_intent(source: Path, dest: Path) -> None:
         try:
@@ -1135,15 +1196,16 @@ async def _record_organize_history(
     if media.id is None:
         return
     try:
-        await repo.add_organize_history(
-            media_file_id=media.id,
-            metadata_id=media.metadata_id,
-            number=media.number,
-            source_library_id=media.library_id,
-            source_path=media.path,
-            dest_path=str(placed),
-            dest_library_id=dest_library.id if dest_library is not None else media.library_id,
-        )
+        with failures.watch("organize_history", "整理来历写不进, 清理旧文件时会找不到"):
+            await repo.add_organize_history(
+                media_file_id=media.id,
+                metadata_id=media.metadata_id,
+                number=media.number,
+                source_library_id=media.library_id,
+                source_path=media.path,
+                dest_path=str(placed),
+                dest_library_id=dest_library.id if dest_library is not None else media.library_id,
+            )
     except Exception as exc:
         logger.error("organize history write failed", media_file_id=media.id, error=str(exc), exc_info=exc)
 
@@ -1174,7 +1236,7 @@ async def commit_organized_media_file(
         source_root = source_library.root_for(media.path) if source_library is not None else str(library_root)
         # (fork) 读不到不等于不在: 网络盘此刻断开时保留这一行.
         if (await confirm_missing({media.id: media.path}, source_root)).absent:
-            await repo.delete_media_file(media.id)
+            await repo.delete_media_file(media.id, record=False)
         return True
 
     # 先记后做: 数据库路径只回退这一处, 撤回时把路径 (与所属库) 改回; 其余元数据不退回.
@@ -1203,7 +1265,7 @@ async def commit_organized_media_file(
     if occupant is None or occupant.id is None:
         return False
     await inherit_scrape(repo, occupant, media)
-    await repo.delete_media_file(media.id)
+    await repo.delete_media_file(media.id, record=False)
     if library is not None:
         await refresh_external_subtitle(repo, occupant, library)
     return True
@@ -1376,10 +1438,10 @@ class LibraryImagePlacer:
         try:
             fsops.mkdir(target.parent, library_root=self._library_root)
             _write_into_library(final, target, self._library_root, kind)
-        except OSError:
+        except OSError as exc:
             # 写入失败: 旧文件放回原位, 异常继续向上抛, 任务按失败上报.
-            if trashed is not None:
-                undo_trash(trashed, target, library_root=self._library_root)
+            if trashed is not None and (left := undo_trash(trashed, target, library_root=self._library_root)):
+                raise OSError(f"{exc}; {left}") from exc  # (fork)
             raise
         return PlaceResult.WRITTEN
 
@@ -1396,6 +1458,7 @@ class LibraryImagePlacer:
                 img.convert("RGB").save(out, "JPEG", quality=quality)
                 return out
         except Exception as exc:  # 各图片插件对损坏文件抛的异常类型不一 (OSError / ValueError / SyntaxError / DecompressionBombError ...)
+            task_issues.warn("转换旧图", source.name, exc)
             logger.warning("legacy image unreadable, skipped", source=str(source), error=str(exc))
             return None
 
@@ -1405,6 +1468,7 @@ class LibraryImagePlacer:
             with source.open("rb") as f:
                 f.read(1)
         except OSError as exc:
+            task_issues.warn("读旧文件", source.name, exc)
             logger.warning("legacy file unreadable, skipped", source=str(source), error=str(exc))
             return False
         return True
@@ -1644,6 +1708,7 @@ def _place_trailer(placer: LibraryImagePlacer, source: Path, target: Path, *, le
             )
             return False
     except OSError as exc:
+        task_issues.warn("核对库内预告片", source.name, exc)
         logger.warning(
             "cannot verify library trailer, cache kept", source=str(source), target=str(target), error=str(exc)
         )
@@ -1751,6 +1816,7 @@ async def _download_images_via_store(
             if source_video is not None:  # (fork) 有源目录: 先只用非兜底站, 兜底站与存档兜底留到确认没有旧剧照之后
                 deferred_keys = round_added_keys(extrafanart_by_site, metadata.raw)
                 priority = [k for k in priority if k not in deferred_keys]
+                priority = with_whole_sets(extrafanart_by_site, priority)  # (fork) 只有一两张时让整套的组参与
             extrafanart = await store.acquire_extrafanart(
                 extrafanart_by_site,
                 priority,
@@ -2096,7 +2162,11 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         worklog: OrganizeWorklog | None = None
         if library.organize_target_id is not None or library.misfit_target_id is not None or apart.others:
             worklog = OrganizeWorklog(
-                Path((organize_target or library).path), self._safe_dirs, library.name, library.path
+                Path((organize_target or library).path),
+                self._safe_dirs,
+                library.name,
+                library.path,
+                self._data_dir,  # (fork) 写不进去的行先排队
             )
         live: list[MediaFile] = []
         removed: list[RemovedMediaFiles] = []  # 删掉的行: 删完重判片长 (副本少了一份)
@@ -2242,7 +2312,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                                 WorkResult.IDENTITY,
                                 number=metadata.number,
                                 source=path_str,
-                                note=f"视频是否为这部片待确认 ({held.verdict.value if held.verdict else '-'})"
+                                note=f"视频是否为这部片待确认 ({enum_text(held.verdict) if held.verdict else '-'})"
                                 + (f": {held.reason}" if held.reason else ""),
                             )
                         await self.report_progress(i, total, file_path.name)
@@ -2871,6 +2941,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                 move_mode=intent.move_mode,
             )
         except Exception as exc:
+            task_issues.warn("恢复整理记录", intent.dest_path.rsplit("/", 1)[-1], exc)  # (fork)
             logger.error(
                 "organize intent restore failed", media_file_id=intent.media_file_id, error=str(exc), exc_info=exc
             )
@@ -2885,6 +2956,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
             try:
                 await self._drop_one_unfinished_pending(media_file_id)
             except Exception as exc:
+                task_issues.warn("收尾未整理成的文件 (下次启动再处理)", f"文件 {media_file_id}", exc)  # (fork)
                 # 一条出错不影响其它条, 也不让任务失败; 标记留着, 下次启动对账再处理.
                 logger.error(
                     "dropping unfinished pending intent failed",
@@ -2922,6 +2994,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         try:
             await self._repo.clear_organize_intent(media_file_id)
         except Exception as exc:
+            task_issues.warn("清整理记录 (监控和刷新会暂时绕过这个文件)", f"文件 {media_file_id}", exc)  # (fork)
             # 记录残留不会丢数据 (对账按磁盘实况处置), 但会让监控 / 刷新绕过这一行, 必须留下痕迹.
             logger.error("organize intent clear failed", media_file_id=media_file_id, error=str(exc), exc_info=exc)
 
@@ -2949,6 +3022,9 @@ def _add_resource_ref(url: str, live_urls: set[str], live_hashes: set[str]) -> N
         live_hashes.add(url_hash)
     else:
         live_urls.add(url)
+
+
+add_resource_ref = _add_resource_ref  # (fork) 数据管理页清缓存时认暂停片引用的资源
 
 
 async def collect_live_resource_refs(repo: Repository) -> tuple[set[str], set[str]]:

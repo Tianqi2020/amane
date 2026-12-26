@@ -3,6 +3,9 @@
 同捆特典 SKU 在番号前加前缀 (``TKTABW-125``), 裸番号未必有 SKU, 只按裸番号直连会漏刮. 检索按 SKU 索引
 (``/api/sku/sitemap``) → 直连候选 → ``/api/search`` 兜底的顺序进行, 每一档都用剥离前缀后的番号核对, 不取首条.
 
+日期字段是 UTC 时刻 (``…T15:00:00.000Z`` 是日本次日零点), 一律换成日本时间的日期. ``sku[].salesStartAt`` 是实体发售日 (写 3000 年之类是占位);
+``mgsStartAt`` 不是对外写的配信开始日 (2018 年起比配信站页面早三周左右, 更早的又是同一天), ``createdAt`` 是入库时刻, 都不取: 片商取 ``maker`` (集团里还有别的牌子), 没给才记プレステージ.
+
 站点限定日本 IP: 非日本 IP 下 curl_cffi 得 CloudFront 403, 系统 curl 得地域限制文案.
 """
 
@@ -25,6 +28,7 @@ from ..http import RequestError
 from ..models import FetchOptions, MediaMetadata, ResponseModel, SearchQuery, film_actors
 from ..number_prefix_data import PRESTIGE_PREFIXES
 from ..parsing import fold_number, select_number_index
+from .javtrailers import to_jst_date
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -77,6 +81,10 @@ _SITEMAP: TypeAdapter[list[SitemapEntry]] = TypeAdapter(list[SitemapEntry])
 
 class SitemapUnusable(Exception):
     """索引正文不合读模型. 只降级到下一档检索, 不当作来源失败."""
+
+
+#: (fork) 晚于这一天的发售日是占位值 (页面数据里见过 3000 年).
+_PLACEHOLDER_DATE = "2100-01-01"
 
 
 @dataclass(frozen=True, slots=True)
@@ -397,9 +405,16 @@ class PrestigeCrawler(Crawler):
         number = strip_sku_prefix(sku_id)
 
         title = data.get("title")
-        release = data.get("mgsStartAt") or data.get("createdAt")
-        if release and "T" in release:
-            release = release.split("T")[0]
+        release_physical = next(  # (fork) 占位年份当没有; 页面数据里没有可靠的配信开始日, 不给
+            (
+                day
+                for sku in sku_list
+                if str(sku.get("deliveryItemId", "")) == sku_id
+                and (day := to_jst_date(sku.get("salesStartAt"))) is not None
+                and day < _PLACEHOLDER_DATE
+            ),
+            None,
+        )
 
         runtime = data.get("playTime")
 
@@ -432,7 +447,6 @@ class PrestigeCrawler(Crawler):
                 return value
             return None
 
-        studio = "プレステージ"
         maker_name = _extract_name(data.get("maker"))
         label_name = _extract_name(data.get("label"))
         series_name = _extract_name(data.get("series"))
@@ -467,10 +481,10 @@ class PrestigeCrawler(Crawler):
             number=number,
             title=title or None,
             actors=film_actors(actors),
-            studio=studio,
+            studio=maker_name or "プレステージ",
             publisher=label_name or maker_name or None,
-            release=release or None,
-            release_digital=release or None,
+            release=release_physical,
+            release_physical=release_physical,
             runtime=runtime,
             tags=tags,
             series=series_name or None,

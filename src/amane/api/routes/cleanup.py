@@ -5,12 +5,14 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Sequence
 from datetime import timedelta
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 
 import structlog
 from fastapi import APIRouter, HTTPException, Query
 
+from ...db.holds import keeps_trash_batch
 from ...db.models import TaskStatus, TaskType
 from ...library import (
     TRASH_DIRNAME,
@@ -323,19 +325,27 @@ async def restore_image_trash(
 async def purge_image_trash(
     library_id: int, req: TrashPurgeRequest, repo: RepoDep, runtime: RuntimeDep, config: ConfigDep
 ) -> TrashPurgeResponse:
-    """永久清理回收站里的批次 (不可撤销, 写清理记录). 与同库的整理 / 删除任务互斥: 任务持锁时返回 409."""
+    """永久清理回收站里的批次 (不可撤销, 写清理记录). 与同库的整理 / 删除任务互斥: 任务持锁时返回 409.
+
+    (fork) 只给程序 / 脚本用 (界面的回收站面板只做恢复), 界面没有入口.
+    """
     if not req.batches and not req.expired:
         raise HTTPException(status_code=422, detail="没有指定要清理的批次")
     root = await _library_root(repo, library_id)
     lock = await runtime.library_locks.get(library_id)
     if lock.locked():
         raise HTTPException(status_code=409, detail="该库有整理或删除任务正在执行, 请稍后重试")
+    # (fork) 暂停处理的片: 手动清理与定时清理用同一套判断; 读不出标记时抛异常, 什么都不删.
+    keys = await repo.processing_hold_keys()
     async with lock:
-        summary = await purge_batches(root, req.batches, reason="手动清理") if req.batches else None
+        summary = await purge_batches(root, req.batches, reason="手动清理", keys=keys) if req.batches else None
         if req.expired:
             settings = config.hot.trash
             expired = await purge_expired(
-                root, retention_days=settings.retention_days, max_bytes=int(settings.max_gb * 1024**3)
+                root,
+                retention_days=settings.retention_days,
+                max_bytes=int(settings.max_gb * 1024**3),
+                keep=partial(keeps_trash_batch, keys=keys) if keys else None,
             )
             if summary is None:
                 summary = expired
@@ -343,6 +353,9 @@ async def purge_image_trash(
                 summary.batches += expired.batches
                 summary.bytes += expired.bytes
                 summary.failed += expired.failed
+                summary.kept += expired.kept
     assert summary is not None
     logger.info("trash purged by request", library_id=library_id, batches=summary.batches, bytes=summary.bytes)
-    return TrashPurgeResponse(batches=summary.batches, bytes=summary.bytes, failed=summary.failed)
+    return TrashPurgeResponse(
+        batches=summary.batches, bytes=summary.bytes, failed=summary.failed, kept=list(dict.fromkeys(summary.kept))
+    )

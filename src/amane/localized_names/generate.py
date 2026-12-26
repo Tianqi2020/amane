@@ -16,6 +16,7 @@ from ..db.localized_name_models import LocalizedName, LocalizedNameStatus, NameO
 from ..enums import Language, NameKind
 from ..utils import zhconv
 from ..utils.language import has_kana
+from ..utils.refusal import is_translation_refusal
 from .rules import Agreement, agree, rule_value
 from .sources import SOURCE_MDCX, SOURCE_WIKI
 
@@ -85,7 +86,12 @@ def decide(
         if recognized is not None and recognized.value != rule:
             evidence["recognized_other"] = recognized.sources
         return Decision(_draft(kind, text, target, rule, NameOrigin.RULE, evidence))
-    if existing is not None and existing.origin is NameOrigin.MACHINE and existing.status is LocalizedNameStatus.OK:
+    if (
+        existing is not None
+        and existing.origin is NameOrigin.MACHINE
+        and existing.status is LocalizedNameStatus.OK
+        and not is_translation_refusal(existing.value, text)  # (fork) 写进去的拒答句重做
+    ):
         return Decision(None)
     # 公认的行不因这一轮缺来源 (对照表没下到) 而删; 字形行只由规则决定, 规则不再给值就删.
     return Decision(
@@ -103,6 +109,8 @@ def check_machine_output(
     value = zhconv.convert(output.strip(), locale) if locale is not None else output.strip()
     if value == text.strip():
         return None, "unchanged"
+    if is_translation_refusal(value, text):
+        return None, "refusal"
     if kind is NameKind.TITLE:
         kana = sum(1 for ch in value if has_kana(ch))
         if kana > len(value) * 0.3:

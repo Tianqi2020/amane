@@ -23,10 +23,12 @@ from amane.enums import ActorGender, SiteName
 from amane.net.errors import FailureReason, RequestError
 from amane.plugins.models import SourceCapability
 
+from ....parsing.actor_name import split_outside_brackets  # (fork)
 from ....parsing.alias_clean import SECTION_LABELS, clean_actor_alias, has_section_label
 from ...base import CrawlerProfile
 from ...cast_names import clean_cast_names  # (fork)
 from ...host_gate import SEESAAWIKI_HOST, SEESAAWIKI_INTERVAL, paced
+from ...http import capture_detail  # (fork)
 from ...parsing import fc2_number, is_same_name
 from ...seesaawiki import ENCODING, encode_page_name  # (fork) 与 avwiki_perfect 共用页名编码
 from ..base import ActorCrawler
@@ -41,6 +43,10 @@ _ENTRY_HEAD_RE = re.compile(r"^(\d{4}/\d{2}/\d{2})\s+(\S+)$")
 # FC2 作品行把番号写成「FC2 PPV <商品 ID>」(中间有空格), 按库里的写法 ``FC2-<id>`` 记, 作品比对才对得上.
 _FC2_ENTRY_HEAD_RE = re.compile(r"^(\d{4}/\d{2}/\d{2})\s+FC2[\s_-]*(?:PPV[\s_-]*)?(\d{5,})$", re.IGNORECASE)
 _CAST_HEAD_RE = re.compile(r"^出演者\s*[：:]")
+# (fork) 「共演：」「共演女優：」: 单独成行时是条目主人之外的出演线索; 接在出演者行后面时是同一行名单的一部分.
+_COSTAR_HEAD_RE = re.compile(r"^共演(?:女優)?\s*[：:]")
+_HEADCOUNT_NOTE_RE = re.compile(r"[\s　]*(?:ほか|他)?\s*(?:計|全)\s*[0-9０-９]+\s*[名人]")
+_COSTAR_INLINE_RE = re.compile(r"[\s　／/]*共演(?:女優)?\s*[：:]\s*")
 # 标题行末尾的站内导航链接: (レーベル一覧) (シリーズ一覧) 等.
 _NAV_LINKS_RE = re.compile(r"(?:\s*\([^()]*一覧\))+\s*$")
 # 链接文字取 string(): 有的跳转页把目标名包在 <span class="fsize"> 里, 直接取 a/text() 会是空.
@@ -60,6 +66,8 @@ class SougouWork:
     number: str
     title: str = ""
     cast: list[str] = field(default_factory=list)
+    costars: list[str] = field(default_factory=list)
+    """(fork) 单独的「共演：」行写的人."""
 
 
 @dataclass(frozen=True)
@@ -179,8 +187,17 @@ def _cast_of(lines: list[str]) -> list[str]:
     line = next((line for line in lines if _CAST_HEAD_RE.match(line)), None)
     if line is None:
         return []
-    names = _NAME_SPLIT_RE.split(_CAST_HEAD_RE.sub("", line))
+    return _names_in(_COSTAR_INLINE_RE.sub("／", _CAST_HEAD_RE.sub("", line)))
+
+
+def _names_in(text: str) -> list[str]:
+    text = _HEADCOUNT_NOTE_RE.sub("", text)  # (fork)
+    names = [n for n in split_outside_brackets(text, _NAME_SPLIT_RE) if n.strip()]
     return [clean for name in names for clean in clean_cast_names(name, known=names)]
+
+
+def _costars_of(lines: list[str]) -> list[str]:
+    return [n for line in lines if _COSTAR_HEAD_RE.match(line) for n in _names_in(_COSTAR_HEAD_RE.sub("", line))]
 
 
 def _parse_works(html: Selector) -> list[SougouWork]:
@@ -196,11 +213,18 @@ def _parse_works(html: Selector) -> list[SougouWork]:
                 groups[-1][1].append(line)
         for (date, number), rest in groups:
             cast = _cast_of(rest)
-            title = next((_NAV_LINKS_RE.sub("", line).strip() for line in rest if not _CAST_HEAD_RE.match(line)), "")
-            works.append(SougouWork(date=date, number=number, title=title, cast=cast))
+            plain = (line for line in rest if not (_CAST_HEAD_RE.match(line) or _COSTAR_HEAD_RE.match(line)))
+            title = next((_NAV_LINKS_RE.sub("", line).strip() for line in plain), "")
+            works.append(SougouWork(date=date, number=number, title=title, cast=cast, costars=_costars_of(rest)))
     # (fork) 没有「日期 番号」行的版式: 番号从商品链接里取
     return works or [
-        SougouWork(date="", number=item.number, title=item.title, cast=_cast_of(item.lines))
+        SougouWork(
+            date="",
+            number=item.number,
+            title=item.title,
+            cast=_cast_of(item.lines),
+            costars=_costars_of(item.lines),
+        )
         for item in linked_items(html)
     ]
 
@@ -219,6 +243,21 @@ def parse_page(text: str) -> SougouPage:
 def film_numbers_of(works: list[SougouWork]) -> list[str]:
     """作品番号去重保序 (页面上新的在前), 最多 200 个."""
     return list(dict.fromkeys(work.number for work in sorted(works, key=lambda w: w.date, reverse=True)))[:_MAX_NUMBERS]
+
+
+def film_costars_of(works: list[SougouWork], owners: list[str]) -> dict[str, list[str]]:
+    """(fork) 番号 -> 条目里写的页面主人以外的人 (「出演者：」与「共演：」行都算; 番号与 ``film_numbers_of`` 同一写法)."""
+    out: dict[str, list[str]] = {}
+    for work in works:
+        others = [
+            name
+            for name in dict.fromkeys([*work.cast, *work.costars])
+            if not any(is_same_name(name, owner) for owner in owners)
+        ]
+        if others:
+            for number in film_numbers_of([work]):
+                out[number] = others
+    return out
 
 
 def film_window_of(works: list[SougouWork]) -> tuple[bool, str | None]:
@@ -268,6 +307,7 @@ class SougouWikiActorCrawler(ActorCrawler):
             source_url=url,
             current_name=page_name if redirected else None,
             film_numbers=film_numbers_of(page.works),
+            film_costars=film_costars_of(page.works, page.names),  # (fork)
             films_complete=complete,
             films_oldest=oldest,
             fetched_at=datetime.now(UTC).isoformat(timespec="seconds"),
@@ -279,12 +319,13 @@ class SougouWikiActorCrawler(ActorCrawler):
             return None
         try:
             # 与按作品查的 sougouwiki_film 来源同一主机: 经主机门合计限速.
-            text = await paced(
-                self.client,
-                SEESAAWIKI_HOST,
-                SEESAAWIKI_INTERVAL,
-                lambda: self.client.get_html(url, cookies=self.cookies, encoding=_ENCODING),
-            )
+            with capture_detail():  # (fork) 原文存下来: 解析改了能不联网重新解析
+                text = await paced(
+                    self.client,
+                    SEESAAWIKI_HOST,
+                    SEESAAWIKI_INTERVAL,
+                    lambda: self.client.get_html(url, cookies=self.cookies, encoding=_ENCODING),
+                )
         except RequestError as exc:
             if exc.reason is FailureReason.NOT_FOUND:
                 return None

@@ -18,12 +18,14 @@ import { useState } from "react";
 import { useUrlEnum, useUrlPage } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
+  countUnresolvedOptions,
   listUnresolvedOptions,
   listUnresolvedQueryKey,
   releaseUnresolvedMutation,
   requeueOrganizeMutation,
   adoptActorFieldReviewMutation,
   resolveActorFieldReviewMutation,
+  splitActorFieldReviewMutation,
   unreleaseUnresolvedMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type {
@@ -34,6 +36,7 @@ import type {
 } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { FormModal } from "@/components/common/form-modal";
+import { OrganizeGates } from "@/components/reviews/organize-gates";
 import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { ReviewSuggestButtons } from "@/components/reviews/review-suggest-buttons";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
@@ -67,18 +70,16 @@ function jumpTab(tab: string): JumpTab | null {
 
 /** 待处理的影片数 (标签页徽标用). */
 export function useUnresolvedBlockedCount(): number {
-  const { data } = useQuery(listUnresolvedOptions({ query: { offset: 0, limit: 1 } }));
-  return data?.summary.blocked_films ?? 0;
+  const { data } = useQuery(countUnresolvedOptions());
+  return data?.blocked_films ?? 0;
 }
 
 function ItemRow({ item, film }: { item: UnresolvedItemResponse; film: number }) {
   const { t } = useTranslation(["nfoReviews", "common"]);
-  const queryClient = useQueryClient();
   const navigate = useNavigate();
   const options = {
     onSuccess: () => {
       notifications.show({ message: t("unresolved.actorResolved"), color: "teal" });
-      void queryClient.invalidateQueries({ queryKey: listUnresolvedQueryKey() });
     },
     onError: (err: unknown) =>
       notifications.show({
@@ -88,6 +89,7 @@ function ItemRow({ item, film }: { item: UnresolvedItemResponse; film: number })
   };
   const resolveActor = useMutation({ ...resolveActorFieldReviewMutation(), ...options });
   const adoptActor = useMutation({ ...adoptActorFieldReviewMutation(), ...options });
+  const splitActor = useMutation({ ...splitActorFieldReviewMutation(), ...options }); // (fork)
   const target = jumpTab(item.tab);
   return (
     <Group gap="sm" wrap="nowrap" align="flex-start">
@@ -120,7 +122,17 @@ function ItemRow({ item, film }: { item: UnresolvedItemResponse; film: number })
         </Button>
       ) : item.ref_id != null && item.kind !== "actor_unscraped" ? (
         <Group gap={6} wrap="nowrap" style={{ flexShrink: 0 }}>
-          {item.kind === "actor_unverified" && (
+          {item.split && ( // (fork) 可能混了两个人
+            <Button
+              size="compact-xs"
+              variant="light"
+              loading={splitActor.isPending}
+              onClick={() => splitActor.mutate({ path: { review_id: item.ref_id as number } })}
+            >
+              {t("unresolved.splitActor")}
+            </Button>
+          )}
+          {item.kind === "actor_unverified" && !item.split && (
             <Button
               size="compact-xs"
               variant="light"
@@ -136,7 +148,7 @@ function ItemRow({ item, film }: { item: UnresolvedItemResponse; film: number })
             loading={resolveActor.isPending}
             onClick={() => resolveActor.mutate({ path: { review_id: item.ref_id as number } })}
           >
-            {t("unresolved.confirmKeep")}
+            {t(item.split ? "unresolved.samePerson" : "unresolved.confirmKeep")}
           </Button>
         </Group>
       ) : null}
@@ -339,22 +351,25 @@ export function UnresolvedReviews() {
         description={t("unresolved.hint")}
         summary={
           summary != null && (
-            <Group gap="md">
-              <Badge size="lg" color={toneColor("success")} variant="light">
-                {t("unresolved.ready", { count: summary.ready_films })}
-              </Badge>
-              <Badge size="lg" color={toneColor("warning")} variant="light">
-                {t("unresolved.blocked", { count: summary.blocked_films })}
-              </Badge>
-              <Badge size="lg" color={toneColor("neutral")} variant="light">
-                {t("unresolved.released", { count: summary.released_films })}
-              </Badge>
-              {summary.gate_kinds.map((kind) => (
-                <Badge key={kind} variant="outline">
-                  {t(KIND_I18N_KEY[kind])}: {summary.by_kind[kind] ?? 0}
+            <Stack gap="xs">
+              <Group gap="md">
+                <Badge size="lg" color={toneColor("success")} variant="light">
+                  {t("unresolved.ready", { count: summary.ready_films })}
                 </Badge>
-              ))}
-            </Group>
+                <Badge size="lg" color={toneColor("warning")} variant="light">
+                  {t("unresolved.blocked", { count: summary.blocked_films })}
+                </Badge>
+                <Badge size="lg" color={toneColor("neutral")} variant="light">
+                  {t("unresolved.released", { count: summary.released_films })}
+                </Badge>
+                {summary.gate_kinds.map((kind) => (
+                  <Badge key={kind} variant="outline">
+                    {t(KIND_I18N_KEY[kind])}: {summary.by_kind[kind] ?? 0}
+                  </Badge>
+                ))}
+              </Group>
+              <OrganizeGates summary={summary} />
+            </Stack>
           )
         }
         toggle={

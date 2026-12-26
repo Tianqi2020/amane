@@ -13,6 +13,7 @@ import asyncio
 import itertools
 import time
 from collections.abc import Mapping
+from typing import Any
 from unittest.mock import AsyncMock
 from urllib.parse import quote
 
@@ -23,7 +24,7 @@ from amane.config import SiteConfig
 from amane.crawlers import host_gate
 from amane.crawlers.actor.sites.sougouwiki import SougouWikiActorCrawler, page_url
 from amane.crawlers.factory import CrawlerFactory
-from amane.crawlers.http import HttpClient
+from amane.crawlers.http import HttpClient, collect_details, record_source_page
 from amane.crawlers.models import FilmActor, SearchQuery
 from amane.crawlers.sites import avwiki, sougouwiki_film
 from amane.crawlers.sites.avwiki import AvWikiCrawler, parse_work_page
@@ -73,9 +74,10 @@ def _query(
     actors: list[FilmActor] | None = None,
     publisher: str | None = None,
     studio: str | None = None,
+    series: str | None = None,
     content_type: ContentType | None = ContentType.CENSORED,
 ) -> SearchQuery:
-    partial = AggregatedMetadata(number=number, actors=actors or [], publisher=publisher, studio=studio)
+    partial = AggregatedMetadata(number=number, actors=actors or [], publisher=publisher, studio=studio, series=series)
     return SearchQuery(number, content_type=content_type, partial_result=partial)
 
 
@@ -501,6 +503,44 @@ class TestSougouWikiFilmByActor:
         assert len(requested) == 1
 
     @pytest.mark.asyncio
+    async def test_entry_without_a_cast_line_is_not_a_cast_list(self) -> None:
+        """条目没写「出演者」: 只说明她的页面列了这部片, 页面主人不能当整份名单."""
+        url = _label_url("試験花子")
+        crawler, _ = _sougou({url: _actor_page(entries="2021/02/19 TSTA-123<br />テスト作品の標題<br />")})
+        meta = await crawler.fetch(_query(actors=[_female("試験花子")]))
+        assert meta is not None and meta.title == "テスト作品の標題"
+        assert meta.actors == []
+
+    @pytest.mark.asyncio
+    async def test_actor_page_without_a_cast_line_goes_on_to_the_label_page(self) -> None:
+        url = _label_url("試験花子")
+        page = _actor_page(entries="2021/02/19 TSTA-123<br />テスト作品の標題<br />")
+        crawler, requested = _sougou({url: page, _label_url(): _label_page(), SUB_URL: _sub_page()})
+        meta = await crawler.fetch(_query(actors=[_female("試験花子")], publisher=LABEL))
+        assert meta is not None and meta.source_url == SUB_URL
+        assert [a.name for a in meta.actors] == ["試験花子", "試験二郎子"]
+        assert [u for u, _ in requested] == [url, _label_url(), SUB_URL]
+
+    @pytest.mark.asyncio
+    async def test_series_page_is_tried_after_the_label_pages(self) -> None:
+        url, series = _label_url("試験花子"), "テストシリーズ"
+        page = _actor_page(entries="2019/05/05 TSTA-050<br />別<br />")
+        pages = {url: page, _label_url(): _not_found(_label_url()), _label_url(series): _sub_page()}
+        crawler, requested = _sougou(pages)
+        meta = await crawler.fetch(_query(actors=[_female("試験花子")], publisher=LABEL, series=series))
+        assert meta is not None and meta.source_url == _label_url(series)
+        assert [a.name for a in meta.actors] == ["試験花子", "試験二郎子"]
+        assert [u for u, _ in requested] == [url, _label_url(), _label_url(series)]
+
+    @pytest.mark.asyncio
+    async def test_actor_page_hit_is_kept_when_no_table_lists_the_film(self) -> None:
+        url = _label_url("試験花子")
+        page = _actor_page(entries="2021/02/19 TSTA-123<br />テスト作品の標題<br />")
+        crawler, _ = _sougou({url: page, _label_url(): _not_found(_label_url())})
+        meta = await crawler.fetch(_query(actors=[_female("試験花子")], publisher=LABEL))
+        assert meta is not None and meta.source_url == url and meta.actors == []
+
+    @pytest.mark.asyncio
     async def test_redirect_page_is_followed_once(self) -> None:
         old, new = _label_url("旧名"), _label_url("試験花子")
         crawler, requested = _sougou({old: _redirect_page("試験花子"), new: _actor_page(names="試験花子／旧名")})
@@ -671,6 +711,33 @@ class TestSougouWikiFilmBySearch:
             "2021-02-19",
             "2021-02-19",
         )
+
+    @pytest.mark.asyncio
+    async def test_series_from_the_reference_takes_title_and_date_from_the_label_table(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 参照里有系列名时直接查系列页 (不走站内搜索), 同样要套作品表那一行, 两页原文都留 (SDMS-723).
+        series = "試験(秘)クラブ"
+        listed = _sub_page(cast_cell="&lt;別ページ&gt;").replace(
+            "テスト作品の標題 試験花子 試験二郎子", "試験(秘)クラブⅡ セカンド"
+        )
+        url = _label_url(series)
+        crawler, _ = _sougou({_label_url(): _label_page(), SUB_URL: listed, url: _series_page()})
+        fetch_html = crawler.client.get_html
+
+        async def recording(target: str, **kwargs: Any) -> str:  # 假网络不记原文, 这里代记
+            text = await fetch_html(target, **kwargs)
+            record_source_page(
+                method="GET", url=target, body=text.encode(), content_type="text/html", origin_kind="reuse"
+            )
+            return text
+
+        monkeypatch.setattr(crawler.client, "get_html", recording)
+        with collect_details() as collector:
+            meta = await crawler.fetch(_query(publisher=LABEL, series=series))
+        assert meta is not None and meta.source_url == url and len(meta.actors) == 2
+        assert (meta.title, meta.release) == ("試験(秘)クラブⅡ セカンド", "2021-02-19")
+        assert sorted(p.url for p in collector.pages) == sorted([SUB_URL, url])
 
     @pytest.mark.asyncio
     async def test_series_page_keeps_its_own_values_when_the_listed_title_differs(self) -> None:

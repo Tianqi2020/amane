@@ -6,13 +6,17 @@
 - ``archive/raw-snapshots-YYYYMM.jsonl``: 一行一份被覆盖 / 被移除的站点快照 (``archive_snapshot``).
 - ``archive/field-changes-YYYYMM.jsonl``: 一行一次字段改动的改前改后 (``record_field_change``).
 
-内容没变不写. 追加用进程内锁串行, utf-8, 一行一个对象; 写失败只记 error 日志, 不阻断调用方 (刮削照常).
+内容没变不写. 追加用进程内锁串行, utf-8, 一行一个对象.
+(fork) 归档是覆盖 / 删除之前的最后一份旧值: **文件写不进时抛 ``ArchiveWriteError``**, 调用方 (都在写库事务里) 随之中止这次覆盖,
+宁可没更新也不丢旧值. 内容本身序列化不出 (不是磁盘问题, 重试也一样) 只记 error 并计入告警, 不挡写入.
 目录由启动时 ``set_archive_dir`` 指定 (数据目录下的 ``archive``); 没指定 (例如单元测试) 时什么也不写.
 """
 
+import contextlib
 import hashlib
 import json
 import threading
+import time
 from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,6 +24,7 @@ from typing import Any
 
 import structlog
 
+from .. import failures
 from ..net.urls import normalize_detail_url
 
 logger = structlog.get_logger()
@@ -39,14 +44,57 @@ REASON_ACTOR_CLEARED = "actor_cleared"
 REASON_FILM_DELETED = "film_deleted"
 """删除影片: 级联删掉整份 raw 之前."""
 
+ARCHIVE_ERROR_MARKER = "旧值归档写不进"
+"""(fork) ``ArchiveWriteError`` 文字里的固定标记 (任务系统据此当作一时的问题重试)."""
+
+
+class ArchiveWriteError(RuntimeError):
+    """(fork) 旧值归档写不进: 这次覆盖 / 删除不能做."""
+
+    def __init__(self, cause: OSError) -> None:
+        super().__init__(f"{ARCHIVE_ERROR_MARKER}, 这次没有覆盖 ({failures.reason_of(cause)})")
+
+
+def _unarchivable(error: Exception) -> None:
+    failures.lost("archive_content", "有旧值归档不了 (内容无法写成文本)", error)
+
+
 _lock = threading.Lock()
 _archive_dir: Path | None = None
+_blocked = False  # (fork) 上次写归档遇到磁盘错误, 还没证实能写了
+_probed = 0.0
+PROBE_INTERVAL_S = 60.0
+_PROBE_BYTES = 4 * 1024 * 1024
+
+
+def archive_blocked() -> bool:
+    """(fork) 归档现在写不进 (任务系统据此暂停认领联网刮削). 每分钟试写一次, 写得进就放行并撤掉告警."""
+    global _blocked, _probed
+    if not _blocked or _archive_dir is None:
+        return False
+    if time.monotonic() - _probed < PROBE_INTERVAL_S:
+        return True
+    _probed = time.monotonic()
+    probe = _archive_dir / ".write-probe"
+    try:
+        _archive_dir.mkdir(parents=True, exist_ok=True)
+        with probe.open("wb") as handle:
+            handle.write(bytes(_PROBE_BYTES))
+    except OSError:
+        return True
+    finally:
+        with contextlib.suppress(OSError):
+            probe.unlink(missing_ok=True)
+    _blocked = False
+    failures.ok("raw_archive")
+    return False
 
 
 def set_archive_dir(path: Path | None) -> None:
     """指定归档目录 (启动时设为数据目录下的 ``archive``); ``None`` 关闭归档."""
-    global _archive_dir
+    global _archive_dir, _blocked
     _archive_dir = path
+    _blocked = False
 
 
 def get_archive_dir() -> Path | None:
@@ -108,7 +156,7 @@ def _current_task_id() -> int | None:
 
 
 def _append_many(prefix: str, rows: Sequence[dict[str, Any]], *, now: datetime) -> bool:
-    """一次打开、一次写入全部 ``rows``. 归档是旁路, 任何异常 (含编码错误) 只记 error 并返回假, 绝不外抛."""
+    """一次打开、一次写入全部 ``rows``. 文件写不进抛 ``ArchiveWriteError``; 序列化出错只记 error 并返回假."""
     directory = _archive_dir
     if directory is None or not rows:
         return False
@@ -132,7 +180,21 @@ def _append_many(prefix: str, rows: Sequence[dict[str, Any]], *, now: datetime) 
             rows=len(rows),
             error=str(exc),
         )
+        if isinstance(exc, OSError):
+            global _blocked, _probed
+            _blocked, _probed = True, time.monotonic()
+            failures.note(
+                "raw_archive",
+                "旧值归档写不进: 相关资料暂不覆盖, 新的刮削暂停, 能写了自动继续",
+                exc,
+                threshold=1,
+                hint=failures.AUTO_RETRY,
+            )
+            raise ArchiveWriteError(exc) from exc
+        _unarchivable(exc)
         return False
+    _blocked = False
+    failures.ok("raw_archive")
     return True
 
 
@@ -195,7 +257,10 @@ def archive_snapshot(
             now=now,
         )
         return _append("raw-snapshots", row, now=now)
-    except Exception as exc:  # 归档是旁路: 哈希 / 序列化出错也不能让刮削写入失败
+    except ArchiveWriteError:
+        raise
+    except Exception as exc:  # 哈希 / 序列化出错不能让刮削写入失败 (重试也一样)
+        _unarchivable(exc)
         logger.error(
             "archive snapshot failed", kind=kind, subject_id=subject_id, site=site, reason=reason, error=str(exc)
         )
@@ -204,7 +269,10 @@ def archive_snapshot(
 
 def archive_rows(rows: Sequence[dict[str, Any]]) -> bool:
     """(fork) 删除前的整批备份追加进 ``raw-snapshots-YYYYMM.jsonl``; 写不成返回假 (调用方据此不删)."""
-    return _append_many("raw-snapshots", rows, now=datetime.now(UTC)) if rows else True
+    try:
+        return _append_many("raw-snapshots", rows, now=datetime.now(UTC)) if rows else True
+    except ArchiveWriteError:
+        return False
 
 
 _STALE_MARK = "_stale"
@@ -236,8 +304,8 @@ def archive_raw_changes(
 
     旧内容和新内容相同不写. 原因: 指定 ``reason`` 时全用它; 否则站在 ``drop_sites`` 里是 ``dropped_mismatch``,
     新内容里没有这个键是 ``replaced_whole``, 内容不同是 ``overwritten``.
-    所有站的快照一次打开、一次写入 (调用方常在数据库写锁里). 归档是旁路: 任何异常 (``raw`` 不是 dict 等) 只记 error,
-    返回 0, 不外抛, 不能让删除影片 / upsert 失败.
+    所有站的快照一次打开、一次写入 (调用方常在数据库写锁里). 文件写不进抛 ``ArchiveWriteError``; ``raw`` 不是 dict 之类的
+    内容问题只记 error, 返回 0, 不能让删除影片 / upsert 永远失败.
     """
     try:
         if not old or _archive_dir is None:
@@ -271,7 +339,10 @@ def archive_raw_changes(
                 )
             )
         return len(rows) if rows and _append_many("raw-snapshots", rows, now=now) else 0
+    except ArchiveWriteError:
+        raise
     except Exception as exc:
+        _unarchivable(exc)
         logger.error("archive raw changes failed", kind=kind, subject_id=subject_id, error=str(exc))
         return 0
 
@@ -337,7 +408,7 @@ def record_field_changes(
 ) -> int:
     """同一字段的一批改前改后, 一次打开文件写完 (调用方常在写锁里, 不为每条单独开关文件).
 
-    ``items`` 是 ``(subject_id, subject, before, after)``; 值没变的不写. 返回写入条数 (写失败为 0, 只记日志).
+    ``items`` 是 ``(subject_id, subject, before, after)``; 值没变的不写. 返回写入条数; 文件写不进抛 ``ArchiveWriteError``.
     """
     if _archive_dir is None or not items:
         return 0
@@ -362,6 +433,32 @@ def record_field_changes(
             is not None
         ]
     except Exception as exc:
+        _unarchivable(exc)
         logger.error("archive field change failed", kind=kind, field=field, source=source, error=str(exc))
         return 0
     return len(rows) if _append_many("field-changes", rows, now=now) else 0
+
+
+def read_field_changes(kind: str, subject_id: int, limit: int) -> list[dict[str, Any]]:
+    """(fork) 某个对象的改前改后记录, 新的在前, 最多 ``limit`` 条. 读按月的文件, 从最新的月份往回; 读不了的行跳过."""
+    directory = _archive_dir
+    if directory is None:
+        return []
+    needle = f'"subject_id":{subject_id},'.encode()
+    found: list[dict[str, Any]] = []
+    for path in sorted(directory.glob("field-changes-*.jsonl"), reverse=True):
+        rows: list[dict[str, Any]] = []
+        with path.open("rb") as handle:
+            for line in handle:
+                if needle not in line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if row.get("kind") == kind and row.get("subject_id") == subject_id:
+                    rows.append(row)
+        found.extend(reversed(rows))
+        if len(found) >= limit:
+            break
+    return found[:limit]

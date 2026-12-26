@@ -1,0 +1,100 @@
+"""(fork) 页面主名不是她、又没有作品证据的来源页面按规则定 (``aggregate/actor_unverified.py``); 全部用合成数据."""
+
+from __future__ import annotations
+
+from amane.aggregate.actor_identity import (
+    Evidence,
+    FilmRefs,
+    SiteStatus,
+    build_film_refs,
+    resolve_site_results,
+)
+from amane.aggregate.actor_unverified import NO_EVIDENCE
+from amane.crawlers.actor import ActorMetadata
+
+ORDER = ["minnano", "avbase", "wikipedia", "javdb"]
+NAME = "星野かなで"
+
+
+def _refs(*numbers: str) -> FilmRefs:
+    return build_film_refs((n, [], "2020-01-01") for n in numbers)
+
+
+def _verified(**more: object) -> ActorMetadata:
+    return ActorMetadata(name=NAME, film_numbers=["LIB-001", "LIB-002", "OUT-100"], **more)  # type: ignore[arg-type]
+
+
+def _other(**more: object) -> ActorMetadata:
+    return ActorMetadata(name="星野奏", aliases=[NAME], birthday="1990-05-05", **more)  # type: ignore[arg-type]
+
+
+def _resolve(page: ActorMetadata, verified: ActorMetadata | None = None, refs: FilmRefs | None = None):
+    results = {"minnano": verified or _verified(), "javdb": page}
+    return resolve_site_results(results, refs or _refs("LIB-001", "LIB-002"), display_name=NAME, order=ORDER)
+
+
+def test_page_id_given_by_verified_page_adopts() -> None:
+    res = _resolve(
+        _other(provider_ids={"javdb": "Ab1"}, film_numbers=["ZZZ-001"]),
+        _verified(provider_ids={"javdb": "https://example.invalid/actors/Ab1"}),
+    )
+    assert res.status["javdb"] is SiteStatus.ACCEPTED
+    assert res.assessments["javdb"].evidence is Evidence.CONFIRMED and "javdb" not in res.closures
+
+
+def test_films_shared_with_verified_page_adopt() -> None:
+    res = _resolve(_other(film_numbers=["OUT-100", "ZZZ-001"]), _verified(birthday="1990-05-05"))
+    assert res.status["javdb"] is SiteStatus.ACCEPTED
+
+
+def test_one_shared_film_without_corroboration_stays_pending() -> None:
+    res = _resolve(_other(film_numbers=["OUT-100", "ZZZ-001"]))
+    assert res.status["javdb"] is not SiteStatus.ACCEPTED and "javdb" not in res.closures
+
+
+def test_generic_name_needs_two_shared_films() -> None:
+    page = ActorMetadata(name="Kanade", aliases=[NAME], film_numbers=["OUT-100"])
+    assert _resolve(page).status["javdb"] is not SiteStatus.ACCEPTED
+
+
+def test_page_that_never_names_her_needs_three_shared_films() -> None:
+    page = ActorMetadata(name="別の名前", film_numbers=["OUT-100"])
+    assert _resolve(page).status["javdb"] is not SiteStatus.ACCEPTED
+
+
+def test_complete_film_list_without_overlap_says_how_many_were_compared() -> None:
+    page = _other(film_numbers=["ZZZ-001", "ZZZ-002", "ZZZ-003"], films_complete=True)
+    res = _resolve(page)
+    code, reason, _ = res.closures["javdb"]
+    assert res.status["javdb"] is SiteStatus.HELD and code == NO_EVIDENCE and "3 部" in reason
+
+
+def test_one_or_two_comparable_films_only_means_no_evidence() -> None:
+    # 库里 1 部 + 核对通过页面没有别的作品: 能比的片不到 3 部
+    page = _other(film_numbers=["ZZZ-001"], films_complete=True)
+    verified = ActorMetadata(name=NAME, film_numbers=["LIB-001"])
+    res = _resolve(page, verified, _refs("LIB-001"))
+    assert res.closures["javdb"][0] == NO_EVIDENCE
+
+
+def test_nothing_verified_stays_unadopted_with_reason() -> None:
+    res = resolve_site_results(
+        {"javdb": _other(film_numbers=["ZZZ-001"]), "minnano": ActorMetadata(name=NAME, height=160)},
+        _refs("LIB-001"),
+        display_name=NAME,
+        order=ORDER,
+    )
+    assert res.status["javdb"] is SiteStatus.HELD
+    code, reason, digest = res.closures["javdb"]
+    assert code == NO_EVIDENCE and "没有证据" in reason and digest
+
+
+def test_same_name_page_is_used_as_before() -> None:
+    res = _resolve(ActorMetadata(name=NAME, birthday="1990-05-05"))
+    assert res.status["javdb"] is SiteStatus.ACCEPTED and not res.closures
+
+
+def test_digest_changes_with_new_evidence() -> None:
+    first = _resolve(_other(film_numbers=["ZZZ-001"])).closures["javdb"][2]
+    second = _resolve(_other(film_numbers=["ZZZ-001", "ZZZ-002"])).closures["javdb"][2]
+    assert first != second

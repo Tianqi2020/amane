@@ -11,6 +11,7 @@ from ...aggregate.disagreement import edition_group, stored_row_in_scope  # (for
 from ...aggregate.edition_decision import EditionFacts, decide
 from ...db.models import TaskType
 from ...db.repository import Repository
+from ...enum_text import site_state_text  # (fork)
 from ...enums import MetadataField
 from ...handlers import LineageBackfillPayload, ScrapePayload
 from ...lineage import append_only as ao
@@ -203,6 +204,8 @@ async def lineage_site_gaps_rescrape(
     """只补抓这个站: 对清单里的片排刮削, 只有 ``site`` 发请求 (绕过失败冷却), 其余站只用库里的快照; 不落盘、不整理.
 
     站点登录失效熔断期间补抓会被直接跳过; 先更新该站 Cookie 或手动重试 (``POST /config/sites/{site}/login-circuit/retry``). 账号被临时停用期间直接拒绝 (409).
+
+    (fork) 只给程序 / 脚本用, 界面没有入口.
     """
     session = runtime.sessions.get(req.site) if runtime.sessions is not None else None
     if runtime.sessions is not None and runtime.sessions.open_accounts(req.site):
@@ -420,7 +423,7 @@ async def lineage_choose_source(
     snapshot = (meta.raw or {}).get(req.site)
     state = site_state(snapshot)
     if state in (*BARRED_STATES, "stale", "missing"):
-        raise HTTPException(status_code=409, detail=f"该站的数据不能当来源 ({state})")
+        raise HTTPException(status_code=409, detail=f"该站的数据不能当来源 ({site_state_text(state)})")
     assert isinstance(snapshot, dict)
     value = snapshot_value(req.field, snapshot)
     if value is None:

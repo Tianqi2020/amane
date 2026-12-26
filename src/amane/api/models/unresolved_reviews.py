@@ -3,7 +3,8 @@ from enum import StrEnum
 
 from pydantic import BaseModel, Field
 
-from ...db.models import ImageReviewKind, ImageReviewResolution, ImageReviewStatus, UnresolvedKind
+from ...db.models import FacetKind, ImageReviewKind, ImageReviewResolution, ImageReviewStatus, UnresolvedKind
+from ...handlers.organize_preflight import OrganizeGate
 
 
 class UnresolvedItemResponse(BaseModel):
@@ -14,6 +15,8 @@ class UnresolvedItemResponse(BaseModel):
     ref_id: int | None = None
     """对应审核行的 id, 跳转后定位到这一条."""
     subject: str | None = None
+    split: bool = False
+    """(fork) 演员「可能混了两个人」的待审: 操作是拆开 / 就是一个人."""
     after_release: bool = False
     """放行之后才出现的未决项 (不在放行快照里), 有它整理就照样被搁置."""
 
@@ -42,13 +45,48 @@ class UnresolvedFilm(BaseModel):
     released_at: datetime | None = None
 
 
+class UnresolvedGateHit(BaseModel):
+    """待审项以外的门拦下的一个文件."""
+
+    gate: OrganizeGate
+    metadata_id: int
+    media_file_id: int
+    number: str
+    path: str
+    folder: str | None = None
+    series: str | None = None
+    detail: str = ""
+
+
+class UnresolvedNonBlocking(BaseModel):
+    """不挡整理的「写法或同一人」待审, 以及落盘后再合并会标成过期要重写 NFO 的影片."""
+
+    reviews: int
+    by_kind: dict[FacetKind, int]
+    films: int
+    film_numbers: list[str]
+    """按番号排序, 最多前 200 个."""
+
+
+class UnresolvedCountResponse(BaseModel):
+    blocked_films: int = Field(description="有未决项且没被放行的影片数 (标签徽标用, 不跑落盘前推演)")
+
+
 class UnresolvedSummaryResponse(BaseModel):
     blocked_films: int
     """有未决项、整理时会被搁置的影片数 (已人工放行的不算)."""
     released_films: int = 0
     """有未决项、但已人工放行的影片数."""
     ready_films: int
-    """有媒体文件、没有未决项的影片数 (可以落盘)."""
+    """有还没整理过的文件、整理时哪一道门都不会拦的影片数 (可以落盘)."""
+    pending_films: int = 0
+    """有还没整理过的文件的影片数, 等于 ``ready_films + held_back_films``."""
+    held_back_films: int = 0
+    """其中整理时会被拦的 (待审项或别的门, 一部只算一次)."""
+    gate_films: dict[OrganizeGate, int] = Field(default_factory=dict)
+    """待审项以外的各道门影响的影片数; 一部片可能同时属于几类."""
+    gate_hits: list[UnresolvedGateHit] = Field(default_factory=list)
+    nonblocking: UnresolvedNonBlocking | None = None
     by_kind: dict[UnresolvedKind, int]
     """各类未决项影响的影片数."""
     gate_kinds: list[UnresolvedKind]

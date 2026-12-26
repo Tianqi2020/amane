@@ -29,7 +29,8 @@ from ..utils.text import decode_entities, normalize_long_text, strip_promo_boile
 from . import fields as lineage_fields
 from .product import product_key_of_snapshot
 from .rows import expand, value_row
-from .store import VALUES, VERDICTS, LineageStore, dumps, payload_sha256, value_hash
+from .store import TRANSLATIONS, VALUES, VERDICTS, LineageStore, dumps, payload_sha256, value_hash
+from .translation_link import carried_by, successor_row
 
 logger = structlog.get_logger()
 
@@ -484,6 +485,7 @@ async def record_scrape(
     keep_links: bool = False,
     translations: Sequence[Any] = (),
     keep_translations: bool = False,
+    keep_translation_fields: Collection[str] = (),
     hash_aliases: Mapping[str, str] | None = None,
 ) -> int:
     """写一次刮削的第二层记录, 返回判定 id (调用方据此更新 ``metadata.lineage_judgment_id``).
@@ -492,6 +494,7 @@ async def record_scrape(
     ``keep_links`` 为真时外部 ID 与来源网址也算. 它们的取值行沿用上一条判定 (值没变的行原样带上来源与原始网址),
     对不上的行至少按库里合并后的 ``meta.field_sources`` 认来源, 不用这次聚合结果的 ``field_sources`` (那是没写库的值).
     ``keep_translations``: 这次没有翻译器 (没有译文可记): 所有字段的现行译文记录原样保留, 不标为被取代.
+    ``keep_translation_fields`` (fork): 这次没送翻译的字段 (锁定等), 现行译文记录原样保留.
     ``hash_aliases`` (``lineage/first_layer.py``): 按 ``snapshots`` 现算的哈希 -> 第一层原来那一份的哈希, 记后者.
     """
     witness = result.witness or {}
@@ -555,7 +558,20 @@ async def record_scrape(
         inherit=inherit,
         translated=translation_marks(translations),
     )
+    # (fork) 这次没有新译文、但落库简介就是现行译文记录 (清理过的) 时: 记录保留或写接替记录, 不因没有译文事件而断掉.
     translation_rows = build_translation_rows(translations, meta, field_sources, snapshots, task_id=task_id)
+    carried: list[str] = []
+    plot = str(MetadataField.PLOT)
+    if meta.plot and plot not in keep_fields and not any(row["field"] == plot for row in translation_rows):
+        key = {"number": meta.number, "variant": meta.variant or "", "field": plot}
+        for row in reversed(await store.rows(TRANSLATIONS, key)):
+            kind = carried_by(str(row.get("output") or ""), meta.plot)
+            if kind == "same":
+                carried.append(plot)
+            elif kind == "cleaned":
+                translation_rows.append({**successor_row(row, meta.plot), "field": plot, "task_id": task_id})
+            if kind is not None:
+                break
     _use_first_layer_hashes(aliases, verdicts, values, translation_rows)  # (fork)
     judgment_id = await store.record_judgment(
         judgment,
@@ -565,6 +581,8 @@ async def record_scrape(
         decided_by=decided_by,
         translations=translation_rows,
         keep_translation_fields=[
+            *carried,
+            *keep_translation_fields,
             *map(str, keep_fields),
             *(str(f) for f in TRANSLATED_FIELDS if keep_translations),
         ],

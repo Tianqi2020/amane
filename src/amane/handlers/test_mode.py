@@ -12,6 +12,7 @@ from pathlib import Path
 
 import structlog
 
+from .. import failures  # (fork)
 from ..db.models import Library, TaskType
 from ..db.repository import Repository
 from ..library.journal import JournalEntry, JournalOp, get_journal
@@ -20,6 +21,7 @@ from ..library.watch_suspension import get_watch_suspension
 from ..organize.worklog import RestoredMove, record_restored
 from ..utils.path import nfc_path, path_key
 from ._common import LibraryTaskLocks
+from .discard import DiscardRestoreHandler
 from .file import wait_detached_organize
 from .models import (
     TEST_MODE_UNDO_REPORT_LIMIT,
@@ -79,9 +81,16 @@ def pair_media_paths(entries: list[JournalEntry]) -> list[JournalEntry]:
 class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
     __test__ = False
 
-    def __init__(self, repo: Repository, *, library_locks: LibraryTaskLocks | None = None) -> None:
+    def __init__(
+        self,
+        repo: Repository,
+        *,
+        library_locks: LibraryTaskLocks | None = None,
+        discard_restore: DiscardRestoreHandler | None = None,  # (fork)
+    ) -> None:
         super().__init__(payload_t=TestModeUndoPayload, result_t=TestModeUndoResult)
         self._repo = repo
+        self._discards = discard_restore  # (fork)
         self._locks = library_locks if library_locks is not None else LibraryTaskLocks()
 
     async def handle(self, payload: TestModeUndoPayload) -> TaskResult[TestModeUndoResult]:
@@ -184,6 +193,10 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
                         ]
                     )
                     sweep_undo_roots(processed)
+                # (fork) 监控暂停期间做: 先把放回的弃置片登记回去, 免得被当成新文件
+                if self._discards is not None:
+                    undone = [e for e in processed if e.seq in resolved]
+                    await self._discards.after_test_undo({path_key(p) for e in undone for p in (e.path, e.dest) if p})
         await self._note_worklogs(restored, libraries)
         followups = []
         # 暂停期间监控丢掉的事件靠 REFRESH 补上: 给所有被暂停的库排一次 (不只撤回过东西的库).
@@ -261,6 +274,13 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
             except Exception as exc:
                 logger.warning(
                     "test mode undo: clearing organize intent failed", media_file_id=entry.media_file_id, error=str(exc)
+                )
+                failures.item(  # (fork)
+                    "undo_intent",
+                    entry.media_file_id,
+                    "有 {n} 个文件撤回后整理记录没清掉, 下次启动可能又被整理回去",
+                    f"文件 {entry.media_file_id}: {exc}",
+                    hint="重启前请确认这些文件所在库的自动整理是关的",
                 )
             return UndoOutcome(UndoStatus.UNDONE)
         return UndoOutcome(UndoStatus.SKIPPED, f"原路径已被另一条记录占用, 未改回: {entry.path}")

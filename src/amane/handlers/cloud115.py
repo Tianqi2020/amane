@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import nullcontext
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import structlog
 
+from ..cloud115 import retry_notice  # (fork)
 from ..cloud115.api import StopReason
 from ..cloud115.apply import Applier, ApplyReport
 from ..cloud115.classify import Classifier, derive
@@ -25,6 +27,7 @@ from ..cloud115.session_store import clear_session, load_session
 from ..cloud115.versions import Versions
 from ..cloud115.web_api import RETRY_WAITS, WebApi
 from ..compilation.kinds import CompilationKind
+from ..db.repos.cloud115 import library_key  # (fork)
 from ..observability import get_task_id
 from .models import Cloud115ApplyPayload, Cloud115ApplyResult, Cloud115ScanPayload, Cloud115ScanResult
 from .protocol import TaskHandler, TaskResult
@@ -188,7 +191,8 @@ class Cloud115ScanHandler(TaskHandler[Cloud115ScanPayload, Cloud115ScanResult]):
                 progress=self.report_progress,
             )
             self._report = scanner.report
-            report = await scanner.run()
+            with retry_notice.reporting(self.report_progress):  # (fork)
+                report = await scanner.run()
         finally:
             await api.close()
         self._ctx.forget_login(report.stopped)
@@ -221,7 +225,8 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
 
     async def handle(self, payload: Cloud115ApplyPayload) -> TaskResult[Cloud115ApplyResult]:
         async with self._quiet():
-            return await self._apply(payload)
+            with retry_notice.reporting(self.report_progress):  # (fork)
+                return await self._apply(payload)
 
     async def _apply(self, payload: Cloud115ApplyPayload) -> TaskResult[Cloud115ApplyResult]:
         self._report = None
@@ -262,6 +267,8 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
             self._report = applier.report
             if payload.undo_batch is not None:
                 report = await applier.undo(payload.undo_batch)
+            elif not await applier.recover():
+                report = applier.report
             else:
                 await ensure_rules(self._ctx.repo, classifier, latest.rules_fp)
                 plan = await current_plan(
@@ -278,6 +285,9 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
             await api.close()
         self._ctx.forget_login(report.stopped)
         error = _failure_text(report.stopped, report.error)
+        if error is None and report.unreturned:
+            first = next((text for text in report.problems if "没搬回" in text), "")
+            error = f"撤销没做完: {report.unreturned} 步没搬回. {first}".strip()
         return TaskResult(error is None, result=_apply_result(report, payload.undo_batch), error=error)
 
     def failure_result(self, payload: Cloud115ApplyPayload) -> Cloud115ApplyResult | None:
@@ -292,10 +302,15 @@ async def current_plan(
     compilation_kinds: Collection[CompilationKind] = tuple(CompilationKind),
 ) -> Plan:
     """按当时的索引、设置与片库算整理清单 (预览与执行共用; 文件多时要算几秒, 放到线程里). 不知道哪些影片暂停处理时抛 ``HoldsUnavailable``."""
+    classifier = Classifier.from_config(cfg)
+    rows = await repo.cloud115_files()
+    latest = await repo.cloud115_latest_scan()
+    if latest is not None and latest.rules_fp != classifier.fingerprint:
+        rows = await asyncio.to_thread(_reclassified, rows, classifier)  # (fork) 索引还没按新规则写回: 只在内存里算
     return await asyncio.to_thread(
         build_plan,
-        await repo.cloud115_files(),
-        Classifier.from_config(cfg),
+        rows,
+        classifier,
         scope=Scope.from_config(cfg),
         layout=ArchiveLayout.from_config(cfg),
         versions=Versions.from_config(cfg),
@@ -309,6 +324,26 @@ async def current_plan(
             await repo.compilations_apart(compilation_kinds),
         ),
     )
+
+
+def _reclassified(rows: Sequence[FileRow], classifier: Classifier) -> list[FileRow]:
+    """(fork) 按新规则重算分类与番号, 返回副本 (口径同 ``cloud115_reclassify``)."""
+    out: list[FileRow] = []
+    for row in rows:
+        folders = [part for part in row.path.split("/")[1:-1] if part]
+        found = derive(classifier, row.name, row.size, is_dir=row.is_dir, folders=folders)
+        number = row.manual_number if row.manual_number is not None else found.number
+        out.append(
+            replace(
+                row,
+                category=found.category,
+                number=found.number,
+                number_from=found.number_from,
+                cd=found.cd,
+                match_key=library_key(number) if number else None,
+            )
+        )
+    return out
 
 
 async def located_films(repo: Repository, cfg: Cloud115Config) -> list[LocatedFile]:

@@ -300,6 +300,9 @@ def decide(snapshots: Mapping[str, MediaMetadata], facts: EditionFacts | None = 
     if len(present) <= 1:
         return decision
     kind, basis = file_kind(facts or EditionFacts(), decision.kinds, snapshots)
+    hits = _kinds_matching_file(facts, decision.kinds, snapshots) if kind is None else set()
+    if kind is None and (matched := _matched_kind(hits)) is not None:
+        kind, basis = matched, "file_duration_match"  # (fork) 文件片长与某个来源对得上: 版次就是它, 不是待定
     if kind is None:
         decision.target = EditionKind.STANDARD
         if EditionKind.REMASTER in present:
@@ -314,6 +317,43 @@ def decide(snapshots: Mapping[str, MediaMetadata], facts: EditionFacts | None = 
         return decision  # 没有同版次的快照: 不降级 (总得有值), 标题由调用方去掉版次标记
     decision.demoted = {k for k in decision.kinds if k not in same}
     return decision
+
+
+MATCH_MINUTES = 2
+MATCH_RATIO = 0.02
+
+
+def _kinds_matching_file(
+    facts: EditionFacts | None, kinds: Mapping[str, EditionKind], snapshots: Mapping[str, MediaMetadata]
+) -> set[EditionKind]:
+    """(fork) 片长与文件对得上 (相差 ≤ 2 分钟或 2%) 的快照都是什么版次."""
+    if facts is None or not facts.seconds:
+        return set()
+    minutes = facts.seconds / 60
+    return {
+        kinds[k]
+        for k, d in _evidence(snapshots).items()
+        if k in kinds and d.runtime and abs(minutes - d.runtime) <= max(MATCH_MINUTES, d.runtime * MATCH_RATIO)
+    }
+
+
+def _matched_kind(hits: set[EditionKind]) -> EditionKind | None:
+    """(fork) 对得上的版次里有普通版就是普通版, 否则只有一种时是那一种; 重制版与普通版片长相同分不出, 留给原来的判法."""
+    if not hits or EditionKind.REMASTER in hits:
+        return None
+    if any(_same_product(k, EditionKind.STANDARD) for k in hits):
+        return EditionKind.STANDARD
+    return next(iter(hits)) if len(hits) == 1 else None
+
+
+def unmatched_minutes(snapshots: Mapping[str, MediaMetadata], facts: EditionFacts) -> int | None:
+    """(fork) 文件与各版本片长都对不上时, 比最接近的那个长 (正) / 短 (负) 多少分钟; 对得上返回 ``None``. 影片页的说明用."""
+    decision = decide(snapshots, facts)
+    if not (decision.undecided and decision.undecided_reason == UNDECIDED_NO_MATCH and facts.seconds):
+        return None
+    minutes = facts.seconds / 60
+    gaps = [minutes - d.runtime for d in _evidence(snapshots).values() if d.runtime]
+    return round(min(gaps, key=abs)) or None if gaps else None
 
 
 def _file_matches_no_product(

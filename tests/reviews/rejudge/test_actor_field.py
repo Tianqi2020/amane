@@ -10,10 +10,11 @@ import pytest
 from amane.aggregate.actor_basis import KIND_MULTI, encode_basis
 from amane.aggregate.actor_identity import TIEBREAK_FIELDS
 from amane.aggregate.birthday_precision import PlaceholderTable
-from amane.db.models import ActorFieldReviewKind, ActorFieldReviewStatus
+from amane.config import HotSettings
+from amane.db.models import ActorFieldReviewKind, ActorFieldReviewStatus, TaskType
 from amane.db.repos.actor_field_reviews import ActorFieldReviewDraft
 from amane.enums import ActorField
-from amane.reviews.rejudge.actor_field import vote_for_candidates
+from amane.reviews.rejudge.actor_field import ActorFieldRejudger, vote_for_candidates
 from amane.reviews.rejudge.protocol import RejudgeKind, RejudgeOutcome
 
 from .helpers import assert_no_forbidden_tasks, outcome_of, preview, run
@@ -244,12 +245,14 @@ async def test_unverified_site_with_new_overlap_needs_rescrape(repo: Repository)
     p = await preview(repo, RejudgeKind.ACTOR_FIELD)
     rows = {r.field: r for r in await repo.list_actor_field_reviews(actor_id=actor_id)}
     assert outcome_of(p, rows["source:javdb"].id or 0) is RejudgeOutcome.NEEDS_RESCRAPE
-    assert outcome_of(p, rows["source:minnano"].id or 0) is RejudgeOutcome.KEEP
+    assert outcome_of(p, rows["source:minnano"].id or 0) is RejudgeOutcome.AUTO
     result = await run(repo, RejudgeKind.ACTOR_FIELD, token=p.token)
-    assert result.applied == {}  # 离线不替它合并资料, 也不改行
-    assert all(
-        r.status is ActorFieldReviewStatus.PENDING for r in await repo.list_actor_field_reviews(actor_id=actor_id)
-    )
+    assert result.applied == {"auto": 1}  # 没证据的结案; 有重合的行留给重算改
+    after = {r.field: r for r in await repo.list_actor_field_reviews(actor_id=actor_id)}
+    assert after["source:minnano"].resolution == "auto_no_evidence" and "没有证据" in after["source:minnano"].reason
+    assert after["source:javdb"].status is ActorFieldReviewStatus.PENDING
+    (task,) = await repo.list_tasks(task_types=[TaskType.ACTOR_SCRAPE], limit=10)
+    assert task.payload["offline"] is True and task.payload["actor_id"] == actor_id
 
 
 async def _birthday_row(
@@ -461,3 +464,17 @@ async def test_height_gap_of_10cm_or_more_is_resolved_by_source_tier(repo: Repos
     await run(repo, RejudgeKind.ACTOR_FIELD, token=p.token)
     (row,) = await repo.list_actor_field_reviews(actor_id=actor_id)
     assert row.status is ActorFieldReviewStatus.RESOLVED
+
+
+@pytest.mark.asyncio
+async def test_split_row_is_left_for_a_person(repo: Repository) -> None:
+    """(fork) 「可能混了两个人」不是来源页面待审: 重审不撤它."""
+    actor_id = await _actor(repo, "架空混同", raw=_raw("minnano"))
+    await repo.replace_actor_field_reviews(
+        actor_id,
+        [ActorFieldReviewDraft("identity:split", ActorFieldReviewKind.UNVERIFIED, {}, None, "合成")],
+    )
+    rows = await repo.list_actor_field_reviews(actor_id=actor_id)
+    rejudger = ActorFieldRejudger(repo, HotSettings())
+    (verdict,) = await rejudger.judge_all([r.id for r in rows if r.id is not None])
+    assert verdict.outcome is RejudgeOutcome.KEEP

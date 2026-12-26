@@ -16,6 +16,7 @@ import os
 import sqlite3
 import tarfile
 from compression import zstd
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,6 +29,7 @@ from amane.aggregate.models import FetchAttempt, SiteObservation
 from amane.app.trash_janitor import TrashJanitor
 from amane.config.manager import SourcesConfig, SourcesPurgeScope
 from amane.crawlers.http import CapturedPage
+from amane.db.holds import match_keys
 from amane.lineage import append_only as ao
 from amane.lineage.store import VALUES, VERDICTS, LineageStore
 from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore, decode_payload
@@ -198,6 +200,21 @@ async def test_purges_only_expired_superseded_and_never_current_rows(env: Env) -
 
 
 @pytest.mark.asyncio
+async def test_films_on_processing_hold_keep_their_history(env: Env) -> None:
+    for title in ("one", "two"):
+        await env.record(_obs("dmm", title, title.encode()), number="ZZT-901")
+    await env.age_superseded()
+
+    async def held() -> frozenset[str]:
+        return match_keys("ZZT-901")
+
+    env.purger._hold_keys = held
+    report = await env.purger.preview(retention_days=30, scope=SourcesPurgeScope.SUPERSEDED_ONLY)
+
+    assert report.snapshots == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_recently_superseded_rows_are_kept(env: Env) -> None:
     await seed(env)
     recent = (NOW - timedelta(days=20)).isoformat(timespec="seconds")
@@ -1643,3 +1660,28 @@ async def test_expire_row_copies_retention_days_from_a_new_row(env: Env) -> None
     conn = await env.store.connection()
     expire_row = next(r for r in await ao.history_rows(conn, "purge_log") if r["action"] == "expire")
     assert (expire_row["retention_days"], expire_row["retention_months"]) == (77, None)
+
+
+@pytest.mark.asyncio
+async def test_old_search_page_is_released_once_a_newer_miss_exists(env: Env) -> None:
+    """(fork) 搜不到的旧搜索页: 同片同站有了更新的「搜不到」且旧的过了保留期才清; 详情页和最新那次的页面不动."""
+    search = replace(_page(b"old-search"), url="https://x.test/search?q=AAA-001")
+    detail = replace(_page(b"old-detail"), url="https://x.test/works/detail/AAA001")
+    newest = replace(_page(b"new-search"), url="https://x.test/search?q=AAA-001")
+    for moment, pages in ((datetime.fromisoformat(OLD), [search, detail]), (NOW, [newest])):
+        await env.store.record_observations(
+            subject_kind="movie",
+            subject_key="AAA-001",
+            observations=[],
+            attempts=[FetchAttempt("heyzo", "miss", moment, pages=pages)],
+        )
+    before = await count(env, "page_fetches")
+    report = await purge(env)
+    assert report.pages == 1 and report.page_fetches == 1
+    assert await count(env, "page_fetches") == before - 1
+    assert await count(env, "fetch_attempts") == 2
+    # 回收包能还原; 还原回来的搜索页在保留期内不再被清
+    restored = await env.purger.restore(report.purge_id or 0)
+    assert restored.page_fetches == 1 and await count(env, "page_fetches") == before
+    again = await purge(env)
+    assert (again.page_fetches, again.pages) == (0, 0) and await count(env, "page_fetches") == before

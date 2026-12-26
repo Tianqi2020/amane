@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures  # (fork)
 from ..db.models import TaskType
 from ..db.task_group_context import as_system_origin
 from ..handlers.models import PerformerFlagSyncPayload
@@ -30,7 +31,7 @@ RECOMPUTE_CHECK_INTERVAL = 60.0
 """「待重算」检查的间隔 (只看一个标记文件, 很便宜)."""
 FIRST_DELAY = 120.0
 CATCH_UP_DAYS = 1
-"""NHpedia 还有没取过的演员页时, 隔这么多天再同步一批 (每批受 ``nhpedia_pages_per_run`` 限制)."""
+"""NHpedia 还有没取过的演员页、或上次同步没做完时, 隔这么多天再同步一次 (NHpedia 每批受 ``nhpedia_pages_per_run`` 限制)."""
 
 
 def _parse(stamp: str | None) -> datetime | None:
@@ -41,6 +42,10 @@ def _parse(stamp: str | None) -> datetime | None:
 
 
 async def is_due(store: ListStore, *, interval_days: int, refresh_days: int, now: datetime) -> bool:
+    latest = [run for source in ListSource for run in await store.last_runs(source, 1)]
+    unfinished = [t for r in latest if r.status in ("partial", "failed") and (t := _parse(r.finished_at)) is not None]
+    if unfinished:  # 被挡或出错: 隔一天接着补; 从没成功过也不每小时去撞
+        return now - max(unfinished) >= timedelta(days=CATCH_UP_DAYS)
     last = max((t for t in [_parse(await store.last_success_at(s)) for s in ListSource] if t is not None), default=None)
     if last is None:
         return True
@@ -112,15 +117,17 @@ class PerformerFlagAutoSync:
             if time.monotonic() >= next_sync:
                 next_sync = time.monotonic() + CHECK_INTERVAL
                 try:
-                    task_id = await self.tick()
+                    with failures.watch("performer_flag_sync", "演员类别自动同步一直失败"):
+                        task_id = await self.tick()
                 except Exception:
                     logger.warning("performer flag auto sync check failed", exc_info=True)
                 else:
                     if task_id is not None:
                         logger.info("performer flag auto sync queued", task_id=task_id)
             try:
-                if await self.tick_recompute():
-                    logger.info("performer flag recompute queued")
+                with failures.watch("performer_flag_recompute", "演员类别重算排队一直失败"):
+                    if await self.tick_recompute():
+                        logger.info("performer flag recompute queued")
             except Exception:
                 logger.warning("performer flag recompute check failed", exc_info=True)
             await asyncio.sleep(RECOMPUTE_CHECK_INTERVAL)

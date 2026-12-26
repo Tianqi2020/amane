@@ -8,7 +8,9 @@ import structlog
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ValidationError
 
+from ... import failures  # (fork)
 from ...app.runtime import AppRuntime
+from ...cloud115.classify import Classifier  # (fork)
 from ...config import ConfigManager, HotSettings
 from ...config.clear_guard import CLEAR_CONFIRM_KEY, ClearConfirmRequired  # (fork)
 from ...config.restart_pending import pending_restart
@@ -25,12 +27,21 @@ from ...config.secrets import (
 )
 from ...db import Repository
 from ...events import Event, EventType
+from ...handlers.cloud115 import ensure_rules  # (fork)
 from ...library.discard import DiscardError, ensure_outside_libraries
 from ...llm.local_service import local_endpoint
 from ...llm.service_detect import detect_local_service
 from ...secret_scrub import collect_secret_values
 from ..config_errors import validation_error_items
 from ..deps import ConfigDep, PluginManagerDep, RepoDep, RuntimeDep
+from ..support.config_history import (  # (fork)
+    config_lock,
+    keep_holds,
+    plan_revert,
+    record_config_change,
+    recorded_changes,
+    unapplied,
+)
 
 logger = structlog.get_logger()
 
@@ -138,6 +149,33 @@ def request_origin(request: Request) -> dict[str, str]:  # (fork)
     return {"client": client, "user_agent": request.headers.get("user-agent", "")[:_USER_AGENT_LOG_MAX]}
 
 
+def _lost_cookie_sites(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[str]:
+    """(fork) 原来存着的 cookie 有值被换掉或清掉的站."""
+    old = before.get("scraping", {}).get("site_config", {})
+    new = after.get("scraping", {}).get("site_config", {})
+    return sorted(
+        site
+        for site, cfg in old.items()
+        if any(
+            new.get(site, {}).get("cookie", {}).get(name) != value for name, value in (cfg.get("cookie") or {}).items()
+        )
+    )
+
+
+async def _record_replaced_cookies(before: Mapping[str, Any] | None, config: ConfigManager, repo: Repository) -> None:
+    """(fork) 登录 cookie 被换掉: 旧值不留档, 修改记录里只写是哪些站."""
+    if before is None:
+        return
+    if sites := _lost_cookie_sites(before, config.hot.model_dump(mode="json")):
+        await repo.record_unrestorable(
+            kind="cookie_replace",
+            title=f"替换登录 Cookie: {'、'.join(sites)}",
+            action="update",
+            entity="site_cookies",
+            reason="旧的 Cookie 值不保留, 恢复不了; 需要的话重新导入或重新登录",
+        )
+
+
 async def save_config_patch(
     req: dict[str, Any],
     config: ConfigManager,
@@ -145,6 +183,23 @@ async def save_config_patch(
     repo: Repository,
     *,
     origin: Mapping[str, str] | None = None,  # (fork) request_origin
+    locked: bool = False,  # (fork) 调用方已持 ``config_lock``
+) -> None:
+    """(fork) 同一份设置的读改写排队, 见 ``_save_config_patch``."""
+    if locked:
+        await _save_config_patch(req, config, runtime, repo, origin=origin)
+        return
+    async with config_lock(config):
+        await _save_config_patch(req, config, runtime, repo, origin=origin)
+
+
+async def _save_config_patch(
+    req: dict[str, Any],
+    config: ConfigManager,
+    runtime: AppRuntime,
+    repo: Repository,
+    *,
+    origin: Mapping[str, str] | None = None,
 ) -> None:
     """先用当前会话的插件目录校验新路由和插件配置, 再持久化并重建运行时; 失败时回退并抛 ``HTTPException``.
 
@@ -207,6 +262,7 @@ async def save_config_patch(
         raise HTTPException(status_code=422, detail=scrub(str(e))) from e
 
     snapshot = config.snapshot()
+    keep_holds(req, current["worker"]["held_types"], list(config.hot.worker.held_types))  # (fork)
     config.update(req, confirm_clear=clears)
     try:
         rebuilt = await runtime.apply_rebuild(skip_if_unchanged=True)
@@ -216,18 +272,32 @@ async def save_config_patch(
             "runtime rebuild failed, config rolled back", error=scrub(str(e)), sections=changed_sections, exc_info=True
         )
         config.restore(snapshot)
+        restored = "已恢复为原有设置"
         try:
             await runtime.apply_rebuild()
-        except Exception:
+        except Exception as rebuild_error:
             logger.error("runtime rebuild after rollback failed", exc_info=True)
-        raise HTTPException(status_code=422, detail=scrub(f"新设置无法应用, 已恢复为原有设置: {e}")) from e
+            restored = "原有设置已写回, 但也没能重新应用, 请重启软件"  # (fork)
+            failures.note("config_rollback", "改设置失败后原设置也没能重新应用, 请重启软件", rebuild_error, threshold=1)
+        raise HTTPException(status_code=422, detail=scrub(f"新设置无法应用, {restored}: {e}")) from e
     logger.info(
         "runtime rebuilt after config update" if rebuilt else "runtime rebuild skipped", sections=changed_sections
     )
+    try:  # (fork) 设置已经生效: 记录写不进只告警, 后面的重判、规则重写、通知照跑
+        await _record_replaced_cookies(before, config, repo)
+    except Exception as e:
+        logger.warning("cookie replacement not recorded", error=scrub(str(e)))
+    if before is not None:  # (fork) 前后值记进修改记录, 可改回
+        await record_config_change(repo, dict(before), config.hot.model_dump(mode="json"))
 
     # 片长核对容差变了: 后台按新值重判已有数据 (只用已存的时长与标称片长; 与评分重算同一做法, 保存时自动触发).
     if runtime.schedule_duration_recheck():
         logger.info("duration recheck scheduled after config update")
+
+    # (fork) 115 分类规则改了: 保存时把索引按新规则写回 (预览接口只读)
+    scan = await repo.cloud115_latest_scan()
+    if scan is not None:
+        await ensure_rules(repo, Classifier.from_config(config.hot.cloud115), scan.rules_fp)
 
     await runtime.event_bus.broadcast(Event(type=EventType.LOG, data={"type": "config.updated"}))
 
@@ -240,6 +310,13 @@ async def update_config(
     return public_config(config)
 
 
+class ConfigRevertResponse(BaseModel):
+    """(fork) 改回设置的结果."""
+
+    reverted: int
+    skipped: list[str]
+
+
 class RestartPendingResponse(BaseModel):
     """(fork) 改了但要重启才生效的设置."""
 
@@ -247,6 +324,24 @@ class RestartPendingResponse(BaseModel):
     """字段路径 (如 ``watcher.poll_interval_seconds``), 只给路径不给值."""
     can_restart: bool
     """有监督者在场, 可以从界面直接重启 (``POST /system/restart``)."""
+
+
+@router.post("/history/{record_id}/revert")
+async def revert_config_change(
+    record_id: int, request: Request, config: ConfigDep, runtime: RuntimeDep, repo: RepoDep
+) -> ConfigRevertResponse:
+    """(fork) 只把这次变了的那几项改回改之前的值; 走与保存设置一样的校验, 改回本身也记一条."""
+    async with config_lock(config):  # 读现值到写回之间不让别的保存 / 暂停插进来
+        items = await recorded_changes(repo, record_id)
+        if items is None:
+            raise HTTPException(status_code=409, detail="这条记录改不回: 不是设置改动、已经改回过, 或留档不在了")
+        plan = plan_revert(items, public_config(config))
+        if plan.reverted:
+            await save_config_patch(plan.patch, config, runtime, repo, origin=request_origin(request), locked=True)
+            unapplied(plan, public_config(config))
+    if not plan.skipped:
+        await repo.mark_undo_restored(record_id)
+    return ConfigRevertResponse(reverted=plan.reverted, skipped=plan.skipped)
 
 
 @router.get("/restart-pending", response_model=RestartPendingResponse)

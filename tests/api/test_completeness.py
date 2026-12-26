@@ -23,6 +23,20 @@ async def _seed_library(repo: Repository) -> None:
 
 class TestHttp:
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_online_backfill_status_and_retry(self, client: AsyncClient, repo: Repository):
+        await _seed(repo)
+        status = (await client.get("online-backfill")).json()
+        assert status["enabled"] is False and status["running"] is False and status["daily_share"] is None
+        assert (await client.post("online-backfill/retry")).json() == {"reset": 0}
+
+        started = (await client.post("online-backfill/start", json={"daily_share": 1200})).json()
+        assert started == {"running": True, "daily_share": 1200}
+        assert (await client.get("online-backfill")).json()["remaining"] > 0
+        assert (await client.post("online-backfill/start", json={"daily_share": 0})).status_code == 422
+        stopped = (await client.post("online-backfill/stop")).json()
+        assert stopped == {"running": False, "daily_share": None}
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_required_setting_drives_filter_and_marks(self, client: AsyncClient, repo: Repository):
         ids = await _seed(repo)
         assert (await client.patch("config", json={"completeness": {"required": ["plot"]}})).status_code == 200

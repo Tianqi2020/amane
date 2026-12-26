@@ -393,12 +393,14 @@ class OfficialCrawler(Crawler):
         title = cls._extract_title(html)
 
         # 仅取作品信息表「女優」栏; 推荐作品区也有 /actress/detail/ 链接, 不允许用整页 XPath.
-        actors = extract_all_texts(
-            html,
-            '//div[@class="th"][contains(text(),"女優")]'
-            '/following-sibling::div[@class="td"]'
-            '//a[contains(@href,"/actress/detail/")]/text()',
-        )
+        actors: list[str] = []
+        for column in html.xpath('//div[@class="th"][contains(text(),"女優")]/following-sibling::div[@class="td"]'):
+            for cell in column.xpath('./div[@class="item"]') or [column]:  # 有的页面链接直接放在栏里
+                # (fork) 站内没有演员页的人只写纯文字 (``<p>``), 没有链接.
+                actors.extend(
+                    extract_all_texts(cell, './/a[contains(@href,"/actress/detail/")]/text()')
+                    or extract_all_texts(cell, "./p/text()")
+                )
         actors = list(dict.fromkeys(actors))
 
         release = extract_text(
@@ -440,13 +442,15 @@ class OfficialCrawler(Crawler):
             html, '//div[@class="th"][contains(text(),"シリーズ")]/following-sibling::div[@class="item"]//a/text()'
         )
 
-        studio = cls._extract_studio(html)
+        studio = cls._row_value(html, "メーカー") or cls._extract_studio(html)
+        publisher = cls._row_value(html, "レーベル")
 
         return MediaMetadata(
             number=number,
             title=title or None,
             actors=film_actors(actors),
             studio=studio or None,
+            publisher=publisher or None,
             release=release or None,
             release_physical=release or None,
             runtime=runtime,
@@ -545,7 +549,18 @@ class OfficialCrawler(Crawler):
         return match.group(1) if match else raw
 
     @staticmethod
+    def _row_value(html: Selector, label: str) -> str:
+        """(fork) 作品信息表「メーカー」「レーベル」栏的值: 在标题栏的兄弟节点里 (链接或文字), 后面常跟一个空的 ``div.td``."""
+        cells = f'//div[@class="th"][normalize-space()="{label}"]/following-sibling::div'
+        values = extract_all_texts(html, f"{cells}//a/text()") or extract_all_texts(html, f"{cells}//p/text()")
+        return values[0] if values else ""
+
+    @staticmethod
     def _extract_title(html: Selector) -> str:
+        # (fork) 正文标题是全名; ``<title>`` 是站点缩短过的 (掐掉副标题与演员名), 只在没有正文标题时用.
+        heading = "".join(html.xpath('//h2[contains(@class,"p-workPage__title")]//text()').getall())
+        if heading := re.sub(r"\s*[\r\n]\s*", " ", heading).strip():
+            return heading
         raw = (html.xpath("//title/text()").get() or "").strip()
         if " | " in raw:
             raw = raw.rsplit(" | ", 1)[0]

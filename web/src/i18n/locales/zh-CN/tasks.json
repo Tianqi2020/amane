@@ -5,7 +5,8 @@
     "targetMissing": "对象已删除",
     "cancelTask": "取消任务",
     "record": "任务记录",
-    "submit": "提交任务"
+    "submit": "提交任务",
+    "previewExpired": "请重新扫描或生成预览"
   },
   "batch": {
     "retrySkippedPermanent": "已重试 {{count}} 个, 跳过 {{skipped}} 个（对象已删除, 重试必然再失败）",
@@ -51,7 +52,29 @@
     "result": "结果",
     "liveLogs": "实时日志",
     "progress": "进度",
-    "logs": "任务日志"
+    "logs": "任务日志",
+    "errorDetail": "报错原文"
+  },
+  "warnings": {
+    "filter": "有问题",
+    "badge": "完成, 有 {{times}} 处问题",
+    "title": "做完了, 但有问题",
+    "item": "{{step}} ({{subject}}): {{reason}} × {{times}}",
+    "redoFailed": "重做失败项",
+    "imageStep": {
+      "cover": "封面没下到",
+      "poster": "海报没下到",
+      "stills": "剧照没下全"
+    },
+    "imageCause": {
+      "network": "{{site}}: 连不上",
+      "http": "{{site}}: 服务器返回 {{status}}",
+      "gone": "{{site}}: 来源上已经没有这张图",
+      "broken": "{{site}}: 下到的不是完好的图",
+      "rejected": "{{site}}: 下到的图不采用",
+      "unknown": "{{site}}: 原因见任务日志",
+      "stillsCount": "{{reason}} ({{number}} 张)"
+    }
   },
   "empty": "暂无任务",
   "listLoadFailed": "任务列表加载失败",
@@ -240,6 +263,7 @@
     "rescueNote": {
       "single_source": "{{field}}只有一个兜底来源 ({{site}}) 给出, 没有第二个来源印证, 已采用",
       "actors_contradict": "兜底来源给出的演员名单互相矛盾 (没有共同的名字), 都没采用: {{values}}",
+      "actors_replaced": "重刷失败后留着的旧演员名单, 被兜底来源取回的新名单换掉; 旧名单里新名单没有的: {{values}}",
       "field_disagreement": "兜底来源在「{{field}}」上互相不一致, 采用了 {{site}} 的 ({{values}})"
     },
     "actorAdded": "演员由多个来源合并补入: {{name}} (来自 {{sources}})",
@@ -558,6 +582,13 @@
         "other": "翻译出错"
       }
     },
+    "translationFailureReason": {
+      "empty": "没有译文",
+      "unchanged": "和原文一样",
+      "kana_left": "译文里还有假名",
+      "too_long": "译文过长 (不像名称)",
+      "refusal": "模型拒绝翻译"
+    },
     "actorOverview": {
       "requested": "选中 {{value}}",
       "translated": "已译 {{value}}",
@@ -637,7 +668,8 @@
         "write_unverified": "已停止: 写入后重开详情页核对, 按钮没变",
         "delete_spike": "已停止: 要撤的「删掉的片」数量异常, 等你确认",
         "disabled": "已停止: 总开关被关掉",
-        "cancelled": "已取消"
+        "cancelled": "已取消",
+        "unreachable": "已停止: 连不上站点, 稍后重试"
       },
       "listed": "账号现状: 已拥有 {{owned}}, 看过了 {{watched}}, 想要 {{wanted}}",
       "planned": "计划: 要加 {{add}}, 要撤 {{remove}}",
@@ -682,6 +714,14 @@
       "backup": "回填前备份: {{path}}"
     },
     "sourcesPagesCheck": {
+      "rescrape": {
+        "button": "补抓 {{site}}",
+        "title": "补抓页面",
+        "message": "会从 {{site}} 补抓这 {{num}} 处缺页对应的影片 (联网, 不落盘、不整理), 已在排队的跳过.",
+        "capped": "一次最多 {{limit}} 部, 剩下的跑完后再点.",
+        "confirm": "开始补抓",
+        "submitted": "已提交, 排了几部看任务结果"
+      },
       "rescrapeSubmitted": "已排补抓 {{num}} 部",
       "totals": "{{category}} {{value}}",
       "category": {
@@ -763,12 +803,31 @@
         "write_unverified": "已停止: 写入后重开详情页核对, 按钮没变",
         "delete_spike": "已停止: 要撤的「删掉的片」数量异常, 等你确认",
         "disabled": "已停止: 总开关被关掉",
-        "cancelled": "已取消"
+        "cancelled": "已取消",
+        "unreachable": "已停止: 连不上站点, 稍后重试"
       },
       "due": "到期 {{count}} 部",
       "done": "写入想要 {{added}}, 页面本来就想要 {{preexisting}}, 撤想要 {{removed}}, JavLibrary 上没有 {{notOnSite}}, 失败 {{failed}}",
       "failures": "失败: {{value}}",
       "testMode": "测试模式期间写入: 写 JavLibrary 账号不进测试模式记账, 一键还原不会撤"
+    },
+    "javlibraryFailure": {
+      "site_error": "站点返回错误码 {{code}}",
+      "http": "站点返回 HTTP {{code}}",
+      "page_unrecognized": "检索页认不出 (被拦截或改版)",
+      "parse_error": "详情页认不出 (被拦截或改版)",
+      "no_ajax_id": "详情页里找不到写入用的编号",
+      "number_mismatch": "页面上的番号对不上",
+      "not_found": "站点上没有这部片",
+      "interrupted": "写到一半被中断, 稍后重试",
+      "http_error": "站点返回错误状态",
+      "api_error": "站点应答表示失败",
+      "server_error": "站点服务器出错",
+      "timeout": "请求超时",
+      "network": "网络连接失败",
+      "empty_response": "站点返回了空内容",
+      "no_usable_metadata": "页面里没有解析出内容",
+      "unexpected": "意外错误, 详见日志"
     },
     "discardDataPack": {
       "written": "数据包 {{value}}",
@@ -786,6 +845,7 @@
     "running": "运行中",
     "done": "已完成",
     "failed": "失败",
+    "cancelled": "已取消",
     "doneFailed": "已完成, 后续失败 {{count}}",
     "donePending": "已完成, 后续排队 {{count}}"
   },
@@ -1192,6 +1252,10 @@
         "label": "清单",
         "description": "系列清单的编号; 与系列二选一, 都留空表示全部系列"
       },
+      "catalog_ids": {
+        "label": "清单 (几个)",
+        "description": "只刷新这几个清单, 用于重做没刷新成的"
+      },
       "subscribed_only": {
         "label": "只刷新订阅的系列",
         "description": "只刷新已订阅的系列清单, 不查找未解析的系列; 不能与系列 / 清单同用"
@@ -1330,6 +1394,10 @@
           "en": "英文"
         }
       },
+      "retried": {
+        "label": "排队再试次数",
+        "description": "译后检查有毛病而排队再试的第几次, 由程序填写"
+      },
       "confirm_all": {
         "label": "确认全部重新翻译",
         "description": "演员 ID 为空且重新翻译时必须开启, 确认对全部有简介的演员重做 (耗时长)"
@@ -1356,7 +1424,8 @@
         "label": "确认全库真跑",
         "description": "这个任务没有预览, 范围恒为全库: 真跑须开启"
       }
-    }
+    },
+    "needNumberOrMediaId": "「番号」和「媒体文件 ID」至少填一个"
   },
   "title": "任务",
   "toolbar": {
@@ -1395,7 +1464,9 @@
   },
   "worker": {
     "pause": "暂停",
-    "resume": "恢复"
+    "resume": "恢复",
+    "pausedByUser": "你在 {{time}} 暂停了任务引擎（重启后仍是暂停）",
+    "pausedBySystem": "脚本或线程在 {{time}} 暂停了任务引擎（重启后仍是暂停）"
   },
   "groups": {
     "kind": {
@@ -1510,5 +1581,6 @@
     "selectedTitle": "取消所选任务",
     "selectedMessage": "取消所选 {{count}} 项还没做完的任务？每项连同它排队中或运行中的后续任务（整理、演员资料等）一起取消, 运行中的会立即中断；已完成的不受影响。",
     "selectedConfirm": "取消这些任务"
-  }
+  },
+  "retryWaiting": "第 {{attempt}}/5 次自动再试, {{time}} 开始"
 }

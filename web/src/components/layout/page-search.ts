@@ -34,6 +34,13 @@ const TABS: readonly PageEntry[] = [
     search: { tab: "trash" },
   },
   {
+    id: "history",
+    labelKey: "nav.history",
+    ofKey: "nav.logsAndData",
+    to: "/data",
+    search: { tab: "history" },
+  },
+  {
     id: "lineage",
     labelKey: "nav.lineage",
     ofKey: "nav.logsAndData",

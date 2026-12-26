@@ -7,6 +7,7 @@ from ...parsing.actor_name import normalize_actor_name
 from ...parsing.alias_clean import clean_actor_aliases, split_joined_alias, tidy_page_name
 from ...parsing.bio_age import strip_current_age  # (fork)
 from ...parsing.bio_template import drop_empty_bio  # (fork)
+from ...parsing.bio_text import intro_tagline, strip_page_markup  # (fork)
 from ...utils.dates import normalize_partial_date
 from .film_numbers import expand_listed_numbers  # (fork)
 
@@ -37,8 +38,13 @@ class ActorMetadata(BaseModel):
     current_name_basis: str | None = Field(default=None, exclude_if=lambda v: v is None)
     """(fork) ``current_name`` 的依据 (avbase 按作品署名定, 见 ``aggregate/latest_stage_name.py``); 看过作品却定不下时 ``current_name`` 为空、这里写原因.
     为空时不写进快照 (其它来源与旧快照的哈希不变)."""
+    credited_names: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    """(fork) 页面作品表里的每个署名 -> 最近一部非合集作品的日期, 只在合集上署过的为空串 (avbase, 见 ``avbase_credits.LatestCredit``); 只进 raw.
+    为空时不写进快照 (其它来源与旧快照的哈希不变)."""
     film_numbers: list[str] = Field(default_factory=list)
     """来源页面列出的作品番号 (大写), 用于确认页面与库里的演员是同一人."""
+    film_costars: dict[str, list[str]] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    """(fork) 页面条目写的页面主人以外的出演者 / 共演者 (番号 -> 名字), 只进 raw, 当出演线索 (``cast_ruling``); 为空不写进快照."""
     note: str | None = None
     """来源页面给的备注原文 (如 avbase 的「男優」「男の娘」「ニューハーフ」); 只进 raw, 不参与聚合标量."""
     identity_unchecked: bool = False
@@ -84,6 +90,16 @@ class ActorMetadata(BaseModel):
             self.name = names[0]
             self.aliases = list(dict.fromkeys([*names[1:], *self.aliases]))
         return self
+
+    @field_validator("overview")
+    @classmethod
+    def _drop_page_markup(cls, value: str | None) -> str | None:
+        return strip_page_markup(value)  # (fork) 页面样式代码与编辑标记; 库里存着的旧快照重新校验时同样经过这里
+
+    @field_validator("tagline")
+    @classmethod
+    def _only_intro(cls, value: str | None) -> str | None:
+        return intro_tagline(value)  # (fork) 只有年份、罗马字名或另一个名字的不是介绍
 
     @field_validator("overview")
     @classmethod

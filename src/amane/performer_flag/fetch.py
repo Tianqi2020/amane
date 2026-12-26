@@ -20,16 +20,48 @@ if TYPE_CHECKING:
 MIN_INTERVAL = 10.0
 """同一主机相邻两次请求的最小间隔 (秒)."""
 _CHALLENGE_MARKERS = ("Just a moment", "cf-browser-verification", "Attention Required")
+_BLOCKED_STATUS = frozenset({401, 403, 406, 451})
+_REASON_TEXT: dict[str, str] = {
+    FailureReason.CLOUDFLARE_CHALLENGE: "被站点挡住 (Cloudflare 验证页)",
+    FailureReason.CLOUDFLARE_BLOCKED: "被站点挡住 (Cloudflare 拦截页)",
+    FailureReason.IP_BANNED: "被站点挡住 (出口 IP 被封)",
+    FailureReason.GEO_RESTRICTED: "被站点挡住 (地区限制)",
+    FailureReason.AGE_VERIFICATION: "被站点挡住 (要求年龄验证)",
+    FailureReason.LOGIN_REQUIRED: "被站点挡住 (要求登录)",
+    FailureReason.RATE_LIMITED: "被站点限流 (请求太频繁)",
+    FailureReason.TIMEOUT: "请求超时",
+    FailureReason.NETWORK: "连不上站点",
+    FailureReason.SERVER_ERROR: "站点服务器出错",
+    FailureReason.PARSE_ERROR: "页面认不出 (不是预期的格式, 可能被拦截或改版)",
+}
 
 
 class SyncStopped(Exception):
     """同步被来源挡住 (403 / 429 / 挑战 / 请求错误), 本次不再继续."""
 
-    def __init__(self, url: str, reason: str, status: int | None = None) -> None:
+    def __init__(self, url: str, reason: str, status: int | None = None, *, detail: str | None = None) -> None:
         self.url = url
         self.reason = reason
         self.status = status
+        self.detail = detail
         super().__init__(f"{reason}: {url}" + (f" ({status})" if status else ""))
+
+    def describe(self) -> str:
+        """给用户看的原因 (不含网址)."""
+        text = _REASON_TEXT.get(self.reason)
+        if self.status in _BLOCKED_STATUS and self.reason in (FailureReason.HTTP_ERROR, None):
+            text = "被站点挡住"
+        if text is None:
+            text = "请求失败" if self.status else f"请求失败 ({self.detail or self.reason})"
+        return text + (f" (HTTP {self.status})" if self.status else "")
+
+
+def _unexpected_kind(exc: SourceError) -> str | None:
+    """网络栈兜底的「unexpected: 异常类名: 文字」只取异常类名, 给原因里指个方向 (完整文字在请求日志里)."""
+    message = getattr(exc, "message", "")
+    if exc.reason is not FailureReason.UNEXPECTED or not message.startswith("unexpected: "):
+        return None
+    return f"意外错误 {message.removeprefix('unexpected: ').split(':', 1)[0]}"
 
 
 class PageMissing(Exception):
@@ -64,7 +96,7 @@ class HostFetcher:
         except SourceError as exc:
             if exc.http_status in missing or (exc.reason is FailureReason.NOT_FOUND and 404 in missing):
                 raise PageMissing(url) from exc
-            raise SyncStopped(url, str(exc.reason), exc.http_status) from exc
+            raise SyncStopped(url, str(exc.reason), exc.http_status, detail=_unexpected_kind(exc)) from exc
 
     async def _get(self, url: str) -> Response:
         return await self._client.request("GET", url, max_attempts=1, rotate_on_block=False)
@@ -75,7 +107,7 @@ class HostFetcher:
         try:
             return resp.json()
         except ValueError as exc:
-            raise SyncStopped(url, f"JSON 解析失败: {exc}") from exc
+            raise SyncStopped(url, str(FailureReason.PARSE_ERROR)) from exc
 
     async def text(self, url: str, *, encoding: str) -> str:
         resp: Response = await self._call(url, lambda: self._get(url))

@@ -7,7 +7,15 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator,
 
 from ...db import MediaFile, Repository, TaskStatus, TaskType
 from ...db.embeddings import EmbeddingKind
-from ...db.models import RESULT_ERROR_KIND_KEY, RESULT_RETRIED_BY_KEY, Task, TaskErrorKind  # (fork)
+from ...db.models import (  # (fork)
+    RESULT_ERROR_KIND_KEY,
+    RESULT_REDO_KEY,
+    RESULT_RETRIED_BY_KEY,
+    Task,
+    TaskErrorKind,
+    is_cancel_error,
+)
+from ...error_text import DETAIL_KEY as ERROR_DETAIL_KEY  # (fork)
 from ...handlers import (
     ActorDupMergePayload,
     ActorDupMergeResult,
@@ -86,6 +94,9 @@ from ...handlers import (
 )
 from ...handlers.scrape_parts import clean_site_names
 from ...parsing import ContentType, infer_content_type, parse_file_info
+from ...task_warnings import RESULT_KEY as RESULT_WARNINGS_KEY
+from ...task_warnings import TaskWarning  # (fork)
+from ...transient import RESULT_KEY as RESULT_TRANSIENT_KEY
 
 
 def task_retried_by(task: Task) -> int | None:  # (fork)
@@ -104,12 +115,14 @@ def task_error_kind(task: Task) -> TaskErrorKind | None:  # (fork)
 
 
 class TaskChildStatusCounts(BaseModel):
-    """直接后继按状态计数. 四字段之和等于 child_count."""
+    """直接后继按状态计数. 各字段之和等于 child_count."""
 
     queued: int = 0
     running: int = 0
     done: int = 0
     failed: int = 0
+    cancelled: int = 0  # (fork)
+    """已取消的 (库里是 failed + 取消文案), 不计入 failed."""
 
 
 TaskResultPayload = Annotated[
@@ -175,6 +188,8 @@ class TaskListItem(BaseModel):
     id: int
     type: TaskType
     status: TaskStatus
+    cancelled: bool = False  # (fork)
+    """取消的任务 (用户或系统, 库里是 failed + 取消文案): 界面显示「已取消」, 不当失败."""
     title: str | None = None
     """scrape / discard→番号, actor_scrape→演员名, refresh/organize/trash→库名."""
     error: str | None = None
@@ -197,6 +212,14 @@ class TaskListItem(BaseModel):
     """刮削任务: 兜底来源请求失败的 (``rescue_failures`` 里还有这个任务记的、未解决的行); 详情的结果里列出站与原因."""
     translation_failed_descendants: int = 0
     """翻译失败的后裔刮削任务数 (含多层); 计算范围同 pending_descendants."""
+    retry_attempt: int = 0  # (fork)
+    """排队中的自动再试是第几次 (0 = 不是自动再试); 原因在 ``error`` 里."""
+    retry_at: datetime | None = None  # (fork)
+    """自动再试最早什么时候开始."""
+    warning_count: int = 0  # (fork)
+    """「完成但有问题」的条数合计 (详情的 ``warnings`` 列出步骤、对象、原因)."""
+    redo_available: bool = False  # (fork)
+    """做完但有几项没做成, 可以「重做失败项」."""
     retried_by: int | None = None  # (fork)
     """失败任务已被哪个新任务重试 (新任务 id); 带它的失败任务不计入请求组的失败数."""
     error_kind: TaskErrorKind | None = None  # (fork)
@@ -204,6 +227,11 @@ class TaskListItem(BaseModel):
     created_at: datetime | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None
+
+    @model_validator(mode="after")
+    def _mark_cancelled(self) -> Self:  # (fork)
+        self.cancelled = self.status is TaskStatus.FAILED and is_cancel_error(self.error)
+        return self
 
 
 class TaskChildItem(TaskListItem):
@@ -230,6 +258,10 @@ class TaskResponse(TaskListItem):
     result: TaskResultPayload | None = None
     rescue_failures: list[TaskRescueFailure] = Field(default_factory=list)  # (fork)
     """这个任务记下的未解决兜底来源失败行 (只在详情里给); 固定失败与暂时失败分开标, 暂时失败带下次自动重试时间."""
+    error_detail: str | None = None  # (fork)
+    """报错的程序原文 (``error`` 是给人看的一句话时才有)."""
+    warnings: list[TaskWarning] = Field(default_factory=list)  # (fork)
+    """任务做完了但有问题的步骤 (只在详情里给)."""
 
     @field_validator("result", mode="before")
     @classmethod
@@ -238,7 +270,15 @@ class TaskResponse(TaskListItem):
         if value is None or isinstance(value, BaseModel):
             return value
         if isinstance(value, dict):  # (fork) 任务页的内部标记键不属于结果载荷
-            value = {k: v for k, v in value.items() if k not in (RESULT_ERROR_KIND_KEY, RESULT_RETRIED_BY_KEY)}
+            internal = (
+                RESULT_ERROR_KIND_KEY,
+                RESULT_RETRIED_BY_KEY,
+                RESULT_WARNINGS_KEY,
+                RESULT_TRANSIENT_KEY,
+                RESULT_REDO_KEY,
+                ERROR_DETAIL_KEY,
+            )
+            value = {k: v for k, v in value.items() if k not in internal}
             if not value:
                 return None
         try:
@@ -289,11 +329,11 @@ class TaskBatchRequest(BaseModel):
     @model_validator(mode="after")
     def _exclusive_scope(self) -> Self:
         if self.task_ids is not None and (self.status is not None or self.type is not None):
-            raise ValueError("task_ids 与 status/type 不能同时指定")
+            raise ValueError("指定了任务就不能再按状态或类型筛选")
         if self.task_ids is not None and self.group_id is not None:  # (fork)
-            raise ValueError("task_ids 与 group_id 不能同时指定")
+            raise ValueError("指定了任务就不能再指定任务组")
         if self.include_descendants and (self.action != TaskBatchAction.CANCEL or self.task_ids is None):  # (fork)
-            raise ValueError("include_descendants 只能用于按 task_ids 取消")
+            raise ValueError("连子任务一起取消, 只能用于逐个指定任务时")
         return self
 
 
@@ -314,7 +354,7 @@ class TaskBatchResponse(BaseModel):
     skipped_translation_failed: int = 0  # (fork)
     """仅 delete (按筛选批量): 翻译失败 (影片仍是原文) 的刮削任务留下, 已含在 skipped 里; 补译成功后它不再算失败, 才可清."""
     note: str | None = None
-    """有刮削类任务被保留时的一句说明."""
+    """有刮削类任务被保留, 或 (fork) 记录还有没做完的跟进任务时的说明."""
     skipped_permanent: int = 0  # (fork)
     """仅 retry: 对象已不存在 (``error_kind=target_missing``) 的失败任务, 重试必然再失败, 已跳过; 已含在 skipped 里."""
     missing: int = 0
@@ -326,6 +366,8 @@ class TaskBatchResponse(BaseModel):
 class TaskWorkerResponse(BaseModel):
     paused: bool
     held_types: list[TaskType] = Field(default_factory=list, description="被挡住 (不认领) 的任务类型")
+    paused_by: str | None = Field(default=None, description="(fork) 按下暂停的是谁: user / system; 重启后保留")
+    paused_at: datetime | None = Field(default=None, description="(fork) 什么时候暂停的")
 
 
 class TaskWorkerHoldRequest(BaseModel):
@@ -406,9 +448,9 @@ class ScrapeRequest(BaseModel):
     @model_validator(mode="after")
     def _check_source(self) -> Self:
         if self.number is None and self.media_id is None:
-            raise ValueError("Either 'number' or 'media_id' must be provided")
+            raise ValueError("「番号」和「媒体文件 ID」至少填一个")
         if self.legacy_nfo and self.media_id is None:
-            raise ValueError("'legacy_nfo' requires 'media_id'")
+            raise ValueError("要读旧 NFO, 需要填「媒体文件 ID」")
         if self.parts and "no_organize" not in self.model_fields_set:
             self.no_organize = True  # (fork) 按部分重刮是修补, 不顺带排整理 (整理只由用户本人发起)
         return self
@@ -438,6 +480,7 @@ class ScrapeRequest(BaseModel):
                     parts=set(self.parts),  # (fork)
                     only_sites=list(self.only_sites),
                     fresh_sites=list(self.fresh_sites),
+                    recheck_misses=True,  # (fork) 用户手动提交: 不沿用「查无」记忆
                 )
             parsed = parse_file_info(media.path)
             assert parsed.number is not None
@@ -452,6 +495,7 @@ class ScrapeRequest(BaseModel):
                 parts=set(self.parts),
                 only_sites=list(self.only_sites),
                 fresh_sites=list(self.fresh_sites),
+                recheck_misses=True,  # (fork)
             )
         assert self.number is not None
         return ScrapePayload(
@@ -463,6 +507,7 @@ class ScrapeRequest(BaseModel):
             parts=set(self.parts),
             only_sites=list(self.only_sites),
             fresh_sites=list(self.fresh_sites),
+            recheck_misses=True,  # (fork)
         )
 
 
@@ -491,7 +536,7 @@ class ConfirmAllSubmission(StrictSubmission):
     def _require_confirm(self) -> Self:
         if self.confirm_all or getattr(self, "dry_run", False) or not self._whole_library():
             return self
-        hint = "请带 confirm_all 或先 dry_run" if hasattr(self, "dry_run") else "请带 confirm_all"
+        hint = "请开启「确认全库真跑」(confirm_all)" + (" 或先预演 (dry_run)" if hasattr(self, "dry_run") else "")
         raise ValueError(f"范围为空会改全库, {hint}")
 
 
@@ -697,7 +742,7 @@ class RetranslateRequest(BaseModel):
     @model_validator(mode="after")
     def _require_confirm(self) -> Self:
         if self.library_id is None and self.metadata_ids is None and not self.dry_run and not self.confirm_all:
-            raise ValueError("范围为空会改全库, 请带 confirm_all 或先 dry_run")
+            raise ValueError("范围为空会改全库, 请开启「确认全库真跑」(confirm_all) 或先预演 (dry_run)")
         return self
 
 

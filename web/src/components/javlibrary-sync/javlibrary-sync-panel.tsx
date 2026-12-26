@@ -72,6 +72,7 @@ export function JavlibrarySyncPanel() {
             onSave={(patch) => save.mutate({ body: { [block.section]: patch } })}
             saving={save.isPending}
             serverErrors={serverErrors}
+            deepPatch
             advancedKeys={block.advanced}
             advancedLabel={t("layout.advanced")}
           />

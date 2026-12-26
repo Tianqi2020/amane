@@ -7,6 +7,18 @@
   "send": "Send",
   "stop": "Stop",
   "empty": "Start a new conversation",
+  "error": {
+    "auth": "The model service refused access: invalid key or no permission. Check the assistant's model settings.",
+    "not_found": "The model or endpoint does not exist. Check the model name and service address.",
+    "rate_limit": "The model service is rate limiting or out of quota. Try again later.",
+    "server": "The model service hit an internal error. Try again later.",
+    "bad_request": "The model service rejected the request (for example too long, or an unsupported parameter).",
+    "unreachable": "Cannot reach the model service. Make sure it is running and the address and proxy are right.",
+    "timeout": "The model service timed out.",
+    "other": "This turn failed.",
+    "detail": "Details: {{message}}",
+    "interrupted": "Interrupted: the program exited during this turn, so it did not finish."
+  },
   "approve": "Approve",
   "reject": "Reject",
   "batchApprove": "Approve all",
@@ -60,5 +72,7 @@
   "tabs": {
     "label": "Assistant",
     "chat": "Chat"
-  }
+  },
+  "notConfigured": "The assistant has no model configured, so it can't answer.",
+  "toSettings": "Open Settings"
 }

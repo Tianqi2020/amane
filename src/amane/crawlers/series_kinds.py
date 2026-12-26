@@ -11,13 +11,15 @@ DMM 系列作品列表把分割版 (一部原片拆成几部另发)、合集、�
   号码相同、标题去掉【】与括号后相同, 如 ``STARSBD-228`` / ``SDJSBD-304-V``); 都要基础作品在清单里.
   租赁 cid 的作品与另一个番号的同标题非租赁作品有同一部片的佐证 (见「重发」) 时也是版本 (租赁版), 不论先后, 配发售日最近的那部.
 - **合集**: r18dev 的「ベスト・総集編」分类, 加上标题关键词或 4 小时以上 (分类或片长) 至少一样; 标题关键词加 4 小时以上也算 (两条互相独立的证据);
-  标题带 リマスター / ノーカット 的不算.
+  标题带 リマスター / ノーカット 的不算 (ノーカット 的合集分类、合集词、4 小时以上、三位以上出演者都齐时仍算).
+  另一批合集写法 (``BEST8時間``、``フルコンプリート``) 单独用时, 没有分类且出演者只有一两位的交大模型.
 - **分割版**: 同一清单里 >= 2 部番号前缀相同且连号的作品, 规范化标题开头一大段相同 (拆开后每部只在末尾加出演者名), 并且清单里有一部更早发售的作品,
   标题与它们开头同样一大段相同、片长不比它们短 (那部是原片).
   (fork) 配信柜台把老片按出演者切开另卖时常改写标题: 开头对不上时, 原片也可以是这批共同标题的大段 (按逐段相同的字数合计) 出现在它标题里的那部,
   得唯一一部最像. 同一字母段在本清单里已有一半以上按原片判为分割版时 (专门出分割版的配信番号), 它其余连号成批的作品找不到原片也判分割版.
 - **重发**: 标题带 リマスター, 且清单里有更早的同标题作品; 或规范化标题与更早的作品完全相同 (不是连号分割), 并且出演者有交集或片长相差不超过
-  ``_SAME_RUNTIME_MINS`` 分钟 / ``_SAME_RUNTIME_RATIO`` (厂商换个番号或厂牌再发同一部片; 两边都列了出演者却没交集的不算); 号码相同的 (特典版等) 与只有标题相同、没有佐证的交大模型. AI / 4K 重制 (cid 以 ``ai`` 结尾, 或标题带 AIリマスター / 4Kリマスター) 与标题【】里带
+  ``_SAME_RUNTIME_MINS`` 分钟 / ``_SAME_RUNTIME_RATIO`` (厂商换个番号或厂牌再发同一部片; 两边都列了出演者却没交集的不算;
+  系列名占了标题大半、去掉后太短的, 整条标题相同、出演者完全相同、片长一致且番号字母段不同的也算: 租赁 / 蓝光记版本, 认不出的记换番号再发); 号码相同的 (特典版等) 与只有标题相同、没有佐证的交大模型. AI / 4K 重制 (cid 以 ``ai`` 结尾, 或标题带 AIリマスター / 4Kリマスター) 与标题【】里带
   アウトレット / プレイバック / 再販 的再版商品不要求原片在清单里, 原片番号取 cid 去掉 ``ai`` 的番号、或番号多出前缀的同号同标题作品.
 
 规范化标题去掉系列名前缀、全部标点符号与空白、【】标记和リマスター / ノーカット 字样, 统一 NFKC 与大小写.
@@ -32,8 +34,8 @@ from datetime import date
 from difflib import SequenceMatcher
 
 from ..db.models import SeriesWorkKind
-from .editions import EditionKind, cid_format_kind, special_title
-from .work_editions import FORM_LABELS, FORM_RENTAL, CatalogEntry, classify_editions, title_key
+from .editions import EditionKind, cid_format_kind, marker_kind, special_title, strip_edition_markers
+from .work_editions import FORM_BLURAY, FORM_LABELS, FORM_RENTAL, CatalogEntry, classify_editions, title_key
 from .work_number import canonical_number, limited_edition_numbers
 
 __all__ = [
@@ -49,7 +51,7 @@ __all__ = [
     "normalize_title",
 ]
 
-RULE_VERSION = 4
+RULE_VERSION = 5
 """规则版本: 改了判定规则就加 1, 低于它的作品在下次分类时重判 (人工分类除外)."""
 
 BEST_CATEGORY_IDS = frozenset({6003, 6013, 6608})
@@ -85,6 +87,15 @@ _KEYWORDS = re.compile(
     r"|(?<![ァ-ヶー])ベスト(?:セレクション|オブ|・オブ)|(?<![ァ-ヶー])ベスト(?![ァ-ヶー\d])|(?<![A-Za-z])(?i:best)(?![A-Za-z\d])"
 )
 """合集关键词. (fork) 英文 Best 不分大小写: 标题有写成 ``Complete Memorial Best`` 的, r18 只有英文标题时也是 ``Best Of``."""
+_PACK_KEYWORDS = re.compile(
+    r"(?i:best)(?=\s*\d)|ベスト(?=\s*\d+)|コンプリートベスト"
+    r"|(?:フル|丸ごと|全タイトル|全作品|全コーナー)コンプリート|\d+作品(?=[^、。]{0,10}コンプリート)"
+    r"|(?i:\ball\s+\d+\s+titles\b|\b\d+\s+popular\s+films\b|\bcompilation\b)"
+    r"|(?i:\bcomplete\s+(?:sp\d*\b|collectors?\s+edition|and\s+uncut\s+edition))"
+)
+"""(fork) 另一批合集写法 (``BEST8時間``、``フルコンプリート``、``All 45 Titles``). 与 ``_KEYWORDS`` 分开: 单独用时把握低,
+没有合集分类且出演者只有一两位的不由规则定, 交大模型. 单独的「コンプリート」不算 (``コンプリートミッション`` 是单部企划的内容)."""
+_PACK_MIN_ACTORS = 3
 _REMASTER = re.compile(r"リマスター")
 _AI_REMASTER = re.compile(r"(?:AI|4K)\s*リマスター")
 _RESALE = re.compile(r"【[^】]*(?:アウトレット|プレイバック|再販)[^】]*】")
@@ -238,6 +249,69 @@ def _origin_of(
     return best[1] if best else None
 
 
+def _is_bluray(entry: KindEntry) -> bool:
+    """(fork) 蓝光商品: cid 或标题标明."""
+    return (entry.content_id is not None and cid_format_kind(entry.content_id) is EditionKind.BLURAY) or marker_kind(
+        entry.title
+    ) is EditionKind.BLURAY
+
+
+def _is_rental(entry: KindEntry) -> bool:
+    return entry.content_id is not None and cid_format_kind(entry.content_id) is EditionKind.RENTAL
+
+
+def _full_title_key(title: str | None) -> str:
+    """(fork) 换番号比对用的整条标题: 只去版次标记与标点空白, 系列名、集数、【前編】一类括号内容都保留, 打码字算字."""
+    text = _MARKER_PARENS.sub("", unicodedata.normalize("NFKC", strip_edition_markers(title) or ""))
+    text = _MASK_CHARS.sub("●", text)
+    return "".join(ch for ch in text if ch == "●" or unicodedata.category(ch)[0] in "LN").casefold()
+
+
+def _same_runtime(first: int | None, second: int | None) -> bool:
+    if not first or not second:
+        return False
+    return abs(first - second) <= max(_SAME_RUNTIME_MINS, max(first, second) * _SAME_RUNTIME_RATIO)
+
+
+def _renumbered(rows: Sequence[KindEntry], taken: set[str]) -> dict[str, KindVerdict]:
+    """(fork) 同一部片换个番号字母段再发 (租赁版、蓝光版等): 整条标题相同、出演者完全相同、片长一致的只留一条正片.
+
+    系列名占了标题大半的系列, 去系列名后的标题只剩集数与人名, 短于 ``_MIN_TITLE``, 按规范化标题的几条路都比不到.
+    保留普通商品 (不是租赁、不是蓝光), 同样普通时保留先发售的. 只比不同字母段: 同一字母段的同名两部可能是续集或前后编.
+    """
+    groups: dict[tuple[str, frozenset[str]], list[KindEntry]] = {}
+    for entry in rows:
+        actors = frozenset(_actor_key(a) for a in entry.actors if a.strip())
+        key = _full_title_key(entry.title)
+        if entry.number not in taken and actors and len(key) >= _MIN_TITLE:
+            groups.setdefault((key, actors), []).append(entry)
+    out: dict[str, KindVerdict] = {}
+    for members in groups.values():
+        members.sort(key=lambda e: (_is_rental(e), _is_bluray(e), _release_key(e) or "9999", e.number))
+        keep = members[0]
+        kept_core = _number_core(keep.number)
+        for entry in members[1:]:
+            core = _number_core(entry.number)
+            if core is None or kept_core is None or core[0] == kept_core[0]:
+                continue
+            if not _same_runtime(entry.runtime_mins, keep.runtime_mins):
+                continue
+            if _is_rental(entry) or _is_bluray(entry):
+                form = FORM_LABELS[FORM_RENTAL if _is_rental(entry) else FORM_BLURAY]
+                out[entry.number] = KindVerdict(
+                    SeriesWorkKind.EDITION,
+                    f"其它发行形态 ({form}), 与 {keep.number} 标题、出演者相同、片长一致",
+                    keep.number,
+                )
+            else:
+                out[entry.number] = KindVerdict(
+                    SeriesWorkKind.REISSUE,
+                    f"同一部片换番号再发: 与 {keep.number} 标题、出演者相同、片长一致",
+                    keep.number,
+                )
+    return out
+
+
 def _variant_editions(entries: Sequence[KindEntry], norm: dict[str, str]) -> dict[str, KindVerdict]:
     """番号写法里的 R 前缀 / RE 后缀版本 (``work_editions`` 不管这两种): 基础番号在清单里且标题相同才算."""
     by_canon = {canonical_number(e.number): e for e in entries}
@@ -282,6 +356,9 @@ def _d_label_editions(entries: Sequence[KindEntry], norm: dict[str, str]) -> dic
                 if not same_title(entry, other):
                     continue
                 later, base = (entry, other) if (entry.release or "") >= (other.release or "") else (other, entry)
+                if _is_bluray(base) and not _is_bluray(later) and _same_runtime(base.runtime_mins, later.runtime_mins):
+                    # (fork) 蓝光商品不当基础作品; 片长对不上的不换 (另一边可能是剪短的廉价版)
+                    later, base = base, later
                 out[later.number] = KindVerdict(
                     SeriesWorkKind.EDITION, f"与 {base.number} 号码、标题都相同, 番号只差结尾的 D", base.number
                 )
@@ -535,14 +612,23 @@ def classify_kinds(entries: Sequence[KindEntry], series_name: str = "") -> RuleO
     for entry in rows:
         if entry.number in editions or not entry.title:
             continue
-        excluded = _EXCLUDED.search(unicodedata.normalize("NFKC", entry.title)) is not None
+        text = unicodedata.normalize("NFKC", entry.title)
         best, keyword, long = _is_best(entry), _has_keyword(entry.title), _is_long(entry)
-        if excluded:
+        pack = not keyword and _PACK_KEYWORDS.search(text) is not None
+        # (fork) 「ノーカット版」是单部片不剪的意思, 但合集也这么写 (``総集編ノーカット版11時間``):
+        # 合集分类、合集词、4 小时以上、三位以上出演者都齐的照样是合集
+        many = len(entry.actors) >= _PACK_MIN_ACTORS
+        uncut_pack = best and (keyword or pack) and long and many and not _REMASTER.search(text)
+        if _EXCLUDED.search(text) is not None and not uncut_pack:
             continue
-        if best and (keyword or long):
-            how = "标题有合集关键词" if keyword else "4 小时以上"
+        if best and (keyword or pack or long):
+            how = "标题有合集关键词" if keyword or pack else "4 小时以上"
             out.verdicts[entry.number] = KindVerdict(SeriesWorkKind.COMPILATION, f"ベスト・総集編分类, {how}")
-        elif keyword and long:
+        elif pack and long and 0 < len(entry.actors) < _PACK_MIN_ACTORS:
+            out.cases[entry.number] = SeriesKindCase(
+                entry.number, "标题像合集且 4 小时以上, 但没有 ベスト・総集編 分类, 出演者只有一两位"
+            )
+        elif (pack or keyword) and long:
             out.verdicts[entry.number] = KindVerdict(SeriesWorkKind.COMPILATION, "标题有合集关键词, 且 4 小时以上")
         elif best:
             out.cases[entry.number] = SeriesKindCase(
@@ -674,6 +760,10 @@ def classify_kinds(entries: Sequence[KindEntry], series_name: str = "") -> RuleO
                 f"其它发行形态 ({FORM_LABELS[FORM_RENTAL]}), 与 {partner.number} 标题相同、{evidence}",
                 partner.number,
             )
+
+    # (fork) 换番号字母段再发: 上面几条比不到的 (去系列名后标题太短).
+    for number, verdict in _renumbered(rows, set(out.verdicts) | set(out.cases)).items():
+        out.verdicts[number] = verdict
 
     # 重发 / 同标题但不合分割版规则的: 前者规则定, 后者交大模型.
     for entry in rows:

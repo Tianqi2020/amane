@@ -14,10 +14,14 @@ from pathlib import Path
 
 import structlog
 
+from .. import failures
 from ..utils.threads import in_thread
 from . import fsops
 from .journal import get_journal
 from .recycle import (
+    BATCH_MANIFEST_NAME,
+    BATCH_META_NAMES,
+    LedgerUnreadable,
     TrashBatchKind,
     batch_originals,
     is_reparse,
@@ -54,7 +58,10 @@ def _expired(batch_dir: Path, started_at: datetime, *, now: datetime, retention_
     keep = timedelta(days=retention_days)
     if started_at > now or now - started_at < keep:
         return False
-    last = last_ledger_time(batch_dir)
+    try:
+        last = last_ledger_time(batch_dir)
+    except LedgerUnreadable:  # (fork) 读不出不算到期
+        return False
     return last is None or (last <= now and now - last >= keep)
 
 
@@ -66,11 +73,14 @@ def purge_expired(
     max_bytes: int,
     now: datetime | None = None,
     keep: Callable[[list[str]], bool] | None = None,
+    ledger_only: bool = False,
 ) -> PurgeSummary:
     """清理 ``library_root`` 回收目录里到期或超出容量的删除批次.
 
     ``retention_days`` 为 0 不按时间清理, ``max_bytes`` 为 0 不按容量清理. 先清到期的, 再在剩下的里从最旧的
     开始清到总量不超过 ``max_bytes`` (容量按批次整批清理, 因此可能清得比上限略多).
+
+    ``ledger_only``: 没有台账的批次一律不碰 (库根之外的回收目录).
     """
     summary = PurgeSummary()
     if get_journal().active or (retention_days <= 0 and max_bytes <= 0):
@@ -84,17 +94,42 @@ def purge_expired(
         return summary
     try:
         children = [child for child in trash_dir.iterdir() if child.is_dir() and not is_reparse(child)]
-    except OSError:
+    except FileNotFoundError:
         return summary
+    except OSError as exc:  # (fork) 列不出不是「没有批次」
+        summary.failed.append(f"{TRASH_DIRNAME}: 回收目录读不出, {failures.reason_of(exc)}")
+        failures.note(f"trash_list:{library_root}", "回收目录读不出, 到期清理没做", exc)
+        return summary
+    failures.ok(f"trash_list:{library_root}")
     batches: list[tuple[datetime, Path]] = []
+    unreadable: LedgerUnreadable | None = None  # (fork)
     for child in children:
         manifest = read_manifest(child)
+        if manifest is None and (child / BATCH_MANIFEST_NAME).exists():  # (fork) 清单在但读不出
+            summary.failed.append(f"{child.name}: 批次清单读不出, 这一批不会自动清理")
+            logger.warning("trash batch manifest unreadable", batch=str(child))
         if manifest is not None and manifest.kind is TrashBatchKind.DELETE:
+            if ledger_only and not batch_originals(child):  # (fork)
+                continue
             if keep is not None and keep(batch_originals(child)):  # (fork) 里面有暂停处理的片: 不自动永久删除
                 summary.kept.append(child.name)
                 continue
+            try:  # (fork) 台账读不出就不知道里面的文件是什么时候放进来的: 按时间、按容量都不清
+                last_ledger_time(child)
+            except LedgerUnreadable as exc:
+                summary.failed.append(f"{child.name}: {exc}, 这一批没有清")
+                logger.warning("trash batch kept, ledger unreadable", batch=str(child), error=str(exc))
+                unreadable = exc
+                continue
             batches.append((manifest.started_at, child))
     batches.sort(key=lambda item: (item[0], item[1].name))
+    key = f"trash_ledger:{library_root}"  # (fork)
+    if unreadable is None:
+        failures.ok(key)
+    else:
+        failures.note(
+            key, "回收台账读不出, 有批次暂不清理", unreadable, threshold=1, hint="确认后可在回收站里手动清理这一批"
+        )
 
     def purge(batch_dir: Path, reason: str) -> bool:
         size = tree_size(batch_dir)
@@ -126,8 +161,43 @@ def purge_expired(
     return summary
 
 
+def batch_kept(batch_dir: Path, keys: frozenset[str]) -> bool:
+    """(fork) 这一批里有没有暂停处理的片. 删除批次与定时清理同一套判断 (``keeps_trash_batch``); 其它批次
+    (换图、还原等) 没有台账, 按批次里的相对路径认."""
+    if not keys:
+        return False
+    from ..db.holds import keeps_trash_batch, paths_touch_holds  # 顶层导入会与 crawlers -> library -> db 成环
+
+    manifest = read_manifest(batch_dir)
+    originals = batch_originals(batch_dir)
+    if manifest is not None and manifest.kind is TrashBatchKind.DELETE:
+        return keeps_trash_batch(originals, keys)
+    if not originals:
+        originals = [
+            p.relative_to(batch_dir).as_posix()
+            for p in batch_dir.rglob("*")
+            if p.name not in BATCH_META_NAMES and not p.is_dir()
+        ]
+    return paths_touch_holds(originals, keys)
+
+
+def held_in_trash(target: Path, library_root: Path, keys: frozenset[str]) -> bool:
+    """(fork) ``target`` 在回收目录里, 且它 (或它所在的批次) 有暂停处理的片."""
+    trash_dir = library_root / TRASH_DIRNAME
+    if not keys or not target.is_relative_to(trash_dir) or target == trash_dir:
+        return False
+    top = trash_dir / target.relative_to(trash_dir).parts[0]
+    if top.is_dir() and not is_reparse(top) and read_manifest(top) is not None:
+        return batch_kept(top, keys)
+    from ..db.holds import paths_touch_holds
+
+    return paths_touch_holds([target.relative_to(trash_dir).as_posix()], keys)
+
+
 @in_thread
-def purge_batches(library_root: Path, names: list[str], *, reason: str) -> PurgeSummary:
+def purge_batches(
+    library_root: Path, names: list[str], *, reason: str, keys: frozenset[str] = frozenset()
+) -> PurgeSummary:
     """手动永久清理指定的批次 (任意类型, 但必须带清单); 名字不合法或没有清单的记入失败, 不动磁盘."""
     summary = PurgeSummary()
     trash_dir = library_root / TRASH_DIRNAME
@@ -142,6 +212,9 @@ def purge_batches(library_root: Path, names: list[str], *, reason: str) -> Purge
             continue
         if is_reparse(batch_dir):
             summary.failed.append(f"{name}: 批次目录是链接")
+            continue
+        if batch_kept(batch_dir, keys):  # (fork) 暂停处理的片, 手动清理也不动
+            summary.kept.append(name)
             continue
         size = tree_size(batch_dir)
         try:

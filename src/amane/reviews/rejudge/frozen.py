@@ -59,12 +59,20 @@ async def run_frozen(
     skipped_ids: list[int] = []
     total = len(frozen)
     done = 0
+    # (fork) 中断后续做: 本任务上次已经写过的行照已做计, 不再判 (行已变, 否则会算成「期间被改过」)
+    written = await ctx.repo.rejudge_done_rows(ctx.task_id) if ctx.task_id is not None else {}
+    log_key = getattr(rejudger, "log_key", lambda row_id: (rejudger.kind.value, row_id))
     for group_ids in ids_by_group.values():
-        verdicts = {v.row_id: v for v in await rejudger.judge_all(group_ids)}
+        verdicts = {v.row_id: v for v in await rejudger.judge_all([i for i in group_ids if log_key(i) not in written])}
         for row_id in group_ids:
             done += 1
             verdict = verdicts.get(row_id)
-            if verdict is None or not _same(frozen[row_id], verdict):
+            if before := written.get(log_key(row_id)):
+                log_id, outcome_value = before
+                counter[outcome_value] += 1
+                applied[outcome_value] += 1
+                result.log_ids.append(log_id)
+            elif verdict is None or not _same(frozen[row_id], verdict):
                 result.skipped_changed += 1  # 预估之后这一行变了 (或已不在待审): 只跳过它
                 skipped_ids.append(row_id)
             elif await ctx.repo.held_metadata_ids([verdict.metadata_id]):  # (fork) 暂停处理

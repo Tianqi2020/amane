@@ -460,7 +460,7 @@ async def _replaced(
     output = bench.output / "ABC-1" / "ABC-1.mp4"
     output.parent.mkdir()
     output.write_bytes(b"new")
-    await bench.service.aclose()  # 改成转好之前别让它领走去转
+    await bench.service.aclose()  # 不停的话, 这一件改成已完成之前可能先被它拿去转, 就一直等着放行
     [row] = await bench.add("ABC-1")
     row = await bench.repo.change_transcode_job(
         row.id or 0,

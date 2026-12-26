@@ -1,12 +1,15 @@
 """素人系総合 wiki (seesaawiki.jp 上的 sougouwiki) 按作品查: 兜底来源 (第三段), 补出演者 / 标题 / 发售日.
 
 和演员资料来源 (``crawlers/actor/sites/sougouwiki``, ``SiteName.SOUGOUWIKI``) 是两个来源, 只复用它的 EUC-JP 页名编码与演员页 / 跳转页解析.
-取 ``/d/`` 页, 不知道演员时再加一次站内搜索 (见路径 C); 路径 A / B 每部最多 ``MAX_REQUESTS`` 次请求, 路径 C 另有 ``SEARCH_REQUESTS``, 同主机的请求
+取 ``/d/`` 页, 不知道演员时再加一次站内搜索 (见路径 C); 演员页 / 厂牌页 / 系列页 / 站内搜索每段有自己的请求上限, 同主机的请求
 (含演员资料来源) 经主机门合计不快于每 ``MIN_INTERVAL`` 秒一次.
 
+演员页没有本片、或条目没写出演者时, 接着走路径 B, 再查系列页 (页名 = 参照的系列名).
+
 - 路径 A (参照里有非男优的演员名时优先): 取演员页 ``/d/<演员名>`` (改名的跳转页跟一次). **演员页的作品条目里列出了本次番号才算命中**
-  (同名不同人的页面不会列出它), 页面标题里的艺名之一也必须与演员名相同. 作品条目是「日期 番号」一行、下一行标题, 可能有「出演者：A ／ B」.
-- 路径 B (没有演员名时): 厂牌页 ``/d/<厂牌名>`` (取参照的 レーベル, 其次片商) 列出号段子页 (「S1 NO.1 STYLE 21」= SSIS 001〜200);
+  (同名不同人的页面不会列出它), 页面标题里的艺名之一也必须与演员名相同. 作品条目是「日期 番号」一行、下一行标题, 可能有「出演者：A ／ B」; 没有这一行时
+  出演者留空 (页面主人不算整份名单).
+- 路径 B: 厂牌页 ``/d/<厂牌名>`` (取参照的 レーベル, 其次片商) 列出号段子页 (「S1 NO.1 STYLE 21」= SSIS 001〜200);
   选覆盖本番号的子页取一次, 表格行是「品番 / 标题 / 出演者 / 发售日」. 厂牌页本身若就是作品表则直接找; 解析不出号段子页时放弃, 不猜页名.
   出演栏写「?」= 没有演员信息 (不当作名字); 品番格里带「出演順」时演员顺序即出演顺序.
   wiki 上还没有页面的演员: 名字是普通文字 (常是灰字黄底), 后面跟一个「?」新建链接 (``/e/add?pagename=<名字>``);
@@ -51,7 +54,9 @@ if TYPE_CHECKING:
 HOST = SEESAAWIKI_HOST
 MIN_INTERVAL = SEESAAWIKI_INTERVAL
 MAX_REQUESTS = 3
-"""每部最多请求次数."""
+"""演员页一段、厂牌页一段各自最多请求次数."""
+SERIES_REQUESTS = 2
+"""系列页一段最多请求次数."""
 SEARCH_REQUESTS = 6
 """(fork) 路径 C 每部最多请求次数: 搜索一次, 结果页最多 5 页."""
 CACHE_TTL = 3600.0
@@ -350,6 +355,11 @@ def _metadata(number: str, url: str, *, title: str, release: str | None, cast: t
     )
 
 
+def _actor_page_metadata(number: str, url: str, work: SougouWork) -> MediaMetadata:
+    """(fork) 演员页条目: 出演者只认条目里明写的「出演者」. 没写的只说明这位演员的页面列了本片, 名单留空 (当没取到), 不拿页面主人顶上."""
+    return _metadata(number, url, title=work.title, release=_normalize_date(work.date), cast=tuple(work.cast))
+
+
 def _with_listed_row(found: MediaMetadata, series: str, listed: MediaMetadata | None) -> MediaMetadata | None:
     """(fork) 系列页上的一部 ``found`` 与厂牌作品表里同番号的那一行 ``listed`` 是同一部 (系列名包含在它的标题里) 时, 标题与发售日取作品表的;
     不是或没有作品表的行时返回 ``None``."""
@@ -360,16 +370,6 @@ def _with_listed_row(found: MediaMetadata, series: str, listed: MediaMetadata | 
         return None
     release = listed.release or found.release
     return found.model_copy(update={"title": listed.title, "release": release, "release_physical": release})
-
-
-def _actor_page_metadata(number: str, url: str, work: SougouWork, actor: str) -> MediaMetadata:
-    return _metadata(
-        number,
-        url,
-        title=work.title,
-        release=_normalize_date(work.date),
-        cast=tuple(work.cast) or (actor,),
-    )
 
 
 @dataclass
@@ -387,6 +387,10 @@ class _Budget:
 
     def spend(self) -> None:
         self.used += 1
+
+    def fresh(self, total: int) -> _Budget:
+        """下一段的额度 (演员页 / 厂牌页 / 系列页各算各的), 截到的页面仍记在一起."""
+        return _Budget(total, pages_by_url=self.pages_by_url)
 
 
 class SougouWikiFilmCrawler(Crawler):
@@ -418,15 +422,28 @@ class SougouWikiFilmCrawler(Crawler):
         basis: list[str] = []
         reference = query.partial_result
         names = [a.name for a in (reference.actors if reference else ()) if a.name and a.gender != ActorGender.MALE]
-        if names:
-            found = await self._by_actor(query.number, names, budget)
-        else:
+        found = await self._by_actor(query.number, names, budget) if names else None
+        # (fork) 演员页没有这部片、或条目没写出演者: 接着查厂牌页 (号段子页), 再查系列页; 都没有时保留演员页的命中
+        if found is None or not found.actors:
             labels = [x for x in ((reference.publisher, reference.studio) if reference else ()) if x]
-            found = await self._by_label(query.number, list(dict.fromkeys(labels)), budget)
+            hit = await self._by_label(query.number, list(dict.fromkeys(labels)), budget.fresh(MAX_REQUESTS))
+            table, listed_url = (hit[0] if hit else None), None
+            if (table is None or not table.actors) and reference and reference.series:
+                series = await self._by_label(query.number, [reference.series], budget.fresh(SERIES_REQUESTS))
+                if series is not None:
+                    # (fork) 系列页的片同样套作品表那一行 (标题与发售日取作品表的)
+                    merged = _with_listed_row(series[0], series[1], table)
+                    if merged is not None and table is not None:
+                        listed_url = table.source_url
+                    table = merged or series[0]
+            if table is not None and (table.actors or found is None):
+                found = table
+                basis = [listed_url] if listed_url else []
         if not names and (found is None or not found.actors):  # (fork) 不知道演员: 站内搜索
-            search = _Budget(SEARCH_REQUESTS, pages_by_url=budget.pages_by_url)
-            found = await self._by_search(query.number, search, found) or found
-            basis = search.basis
+            search = budget.fresh(SEARCH_REQUESTS)
+            searched = await self._by_search(query.number, search, found)
+            if searched is not None:
+                found, basis = searched, search.basis
         # 只留最后命中的那一页 (演员页 / 号段子页): 走过的跳转页、对不上的演员页、厂牌总览页不算这部片的原文, 没命中则一页都不留
         used = [found.source_url or "", *basis] if found is not None else []
         kept = {id(page) for url in used for page in budget.pages_by_url.get(url, [])}
@@ -482,11 +499,11 @@ class SougouWikiFilmCrawler(Crawler):
                 continue
             work = next((w for w in page.works if canonical_number(w.number) == wanted), None)
             if work is not None:
-                return _actor_page_metadata(number, url, work, name)
+                return _actor_page_metadata(number, url, work)
         return None
 
-    async def _by_label(self, number: str, labels: list[str], budget: _Budget) -> MediaMetadata | None:
-        """路径 B: 厂牌页 → 号段子页 (或总览页再找号段); 页面解析不出号段子页就放弃."""
+    async def _by_label(self, number: str, labels: list[str], budget: _Budget) -> tuple[MediaMetadata, str] | None:
+        """路径 B: 厂牌页 → 号段子页 (或总览页再找号段); 页面解析不出号段子页就放弃. 返回命中的那一行与它的系列名 (不是系列页时为空)."""
         for label in labels:
             first = page_url(self.base_url, label)
             if first is None or not budget.left:
@@ -502,7 +519,7 @@ class SougouWikiFilmCrawler(Crawler):
                 if page is None:
                     break
                 if (row := _find_row(page.rows, number)) is not None:
-                    return _metadata(number, url, title=row.title, release=row.release, cast=row.cast)
+                    return _metadata(number, url, title=row.title, release=row.release, cast=row.cast), row.series
                 if (sub := pick_range(page.ranges, number)) is not None:
                     todo.append(sub.url)
                 elif page.index_url is not None:

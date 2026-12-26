@@ -10,8 +10,12 @@ from sqlmodel import col, select
 from amane.config import HotSettings
 from amane.db.models import ImageReviewKind, ImageReviewResolution, ImageReviewStatus, TaskType
 from amane.db.repos import ImageFinding
-from amane.handlers import ReviewRejudgeHandler, ReviewRejudgePayload
+from amane.handlers import NfoFieldSyncPayload, ReviewRejudgeHandler, ReviewRejudgePayload
 from amane.reviews.rejudge.protocol import RejudgeKind
+from tests.reviews.rejudge.test_facet_dedup import _hot as dedup_hot
+from tests.reviews.rejudge.test_facet_dedup import _pending_pair as pending_pair
+from tests.reviews.rejudge.test_facet_dedup import preview as dedup_preview
+from tests.reviews.rejudge.test_facet_dedup import run as dedup_run
 
 if TYPE_CHECKING:
     from httpx import AsyncClient
@@ -275,3 +279,21 @@ async def test_undo_actor_field_auto_restores_actor_value_too(
     restored = await repo.get_actor(actor.id)
     assert restored is not None and restored.birthday == "1980-01-01"
     assert (await repo.list_actor_field_reviews(actor_id=actor.id))[0].status.value == "pending"
+
+
+async def test_undoing_an_auto_merge_follows_into_nfo(client: AsyncClient, repo: Repository) -> None:
+    """(fork) 撤销重审做的自动合并后, 排 NFO 同步把名字改回去."""
+    hot = dedup_hot()
+    _a, _b, row = await pending_pair(repo)
+    await repo.upsert_metadata("B-1", actors=["乙"])
+    await repo.upsert_metadata("B-2", actors=["乙"])
+    token = (await dedup_preview(repo, RejudgeKind.FACET_DEDUP, hot)).token
+    await dedup_run(repo, RejudgeKind.FACET_DEDUP, hot, token=token)
+    [entry] = (await repo.list_rejudge_log(kind="facet_dedup", row_id=row))[0]
+
+    response = await client.post(f"reviews/rejudge-log/{entry.id}/undo")
+
+    assert response.status_code == 200, response.text
+    tasks = await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC])
+    renames = [r for t in tasks for r in NfoFieldSyncPayload.model_validate(t.payload).renames]
+    assert [(r.old, r.new) for r in renames] == [("甲", "乙")]

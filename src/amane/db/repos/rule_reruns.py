@@ -6,14 +6,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from sqlalchemy import exists, func, or_, text, update
 from sqlmodel import col, select
 
-from ...enums import SiteName
+from ...enums import MetadataField, SiteName
+from ...parsing import ContentType
 from ..models import Actor, Metadata, Task, TaskGroup, TaskGroupKind, TaskStatus, TaskType, metadata_not_discarded
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .tasks import _ACTIVE_STATUSES, _insert_tasks, _payload_dict, _PendingTask
@@ -67,7 +68,38 @@ async def _source_active(session: AsyncSession, sources: Collection[str]) -> boo
     return row.first() is not None
 
 
+RERUN_ALREADY_QUEUED = 0
+"""``create_rerun_group`` 的返回值: 要排的任务全部复用了别处已排着的, 没建新组 (分组 id 从 1 起). 与「上一组没做完」(``None``) 不同: 活已经排上了."""
+
+
 class RuleRerunsRepoMixin(RepositoryMixinBase):
+    if TYPE_CHECKING:  # 实现在 ``ProcessingHoldsRepoMixin``
+
+        async def held_metadata_ids(self, metadata_ids: Iterable[int | None]) -> set[int]: ...
+
+    async def films_dated_by(self, site: str) -> list[tuple[str, ContentType, str]]:
+        """实体发售日取自 ``site`` 快照 (两者相同) 的影片 ``(番号, 类型, 版本)``: 这个站的日期口径改了、旧快照没存原文时补取用.
+        弃置、发售日锁定、暂停处理的不算."""
+        path = f'$."{site}".release_physical'
+        async with self._session() as session:
+            rows = (
+                await session.exec(
+                    select(Metadata)
+                    .where(
+                        col(Metadata.release_physical).is_not(None),
+                        func.json_extract(col(Metadata.raw), path) == col(Metadata.release_physical),
+                        col(Metadata.discarded_at).is_(None),
+                    )
+                    .order_by(col(Metadata.number))
+                )
+            ).all()
+        held = await self.held_metadata_ids([m.id for m in rows])
+        return [
+            (m.number, m.content_type, m.variant or "")
+            for m in rows
+            if m.id not in held and MetadataField.RELEASE not in (m.locked_fields or [])
+        ]
+
     async def has_live_metadata(self) -> bool:
         """库里有没有未弃置的影片."""
         async with self._session() as session:
@@ -200,6 +232,19 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             )
             return [i for i in rows.all() if i is not None]
 
+    async def replace_actor_snapshot(
+        self, actor_id: int, site: str, old: Mapping[str, Any], new: Mapping[str, Any]
+    ) -> bool:
+        """(fork) 重新解析出的站点快照换进 ``Actor.raw``; 库里这份已经不是 ``old`` (刚重抓过) 时不动, 返回 ``False``."""
+        async with self._write_session() as session:
+            actor = await session.get(Actor, actor_id)
+            if actor is None or (actor.raw or {}).get(site) != old:
+                return False
+            actor.raw = {**(actor.raw or {}), site: dict(new)}
+            session.add(actor)
+            await session.commit()
+            return True
+
     async def actors_with_snapshots(self, actor_ids: Sequence[int], *, limit: int | None = None) -> list[int]:
         """``actor_ids`` 里有资料站快照、离线重算处理得了的; ``limit``: 找到这么多位就停 (快照列很大, 只问「有没有」时不逐人读)."""
         out: list[int] = []
@@ -254,7 +299,7 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
         *,
         priority: int = 0,
     ) -> int | None:
-        """建一个重跑分组并排上它的全部任务; 同一 ``source`` 还有没做完的返回 ``None``, 什么都不建.
+        """建一个重跑分组并排上它的全部任务; 同一 ``source`` 还有没做完的返回 ``None``; 任务全部复用了别处已排的返回 ``RERUN_ALREADY_QUEUED``. 两种都什么都不建.
 
         判断、建组、入队在同一个写事务里: 新旧两个 worker 的钩子同时到只建出一组; 建到一半崩溃不会留下缺任务的组 (缺的会被当成做完了)."""
         async with self._write_session() as session:
@@ -273,7 +318,7 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             )
             if all(task.group_id != group_id for task in created):
                 await session.rollback()  # 全部复用了别处已排的: 不留空组
-                return None
+                return RERUN_ALREADY_QUEUED
             await session.commit()
         self._notify_groups([group_id])
         return group_id

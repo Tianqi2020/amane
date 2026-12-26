@@ -20,6 +20,8 @@
     "alipaymini": "支付宝小程序"
   },
   "login": {
+    "notLoggedIn": "还没有登录 115",
+    "toSettings": "去设置登录",
     "title": "登录",
     "hint": "填 115 的账号和密码登录. 账号密码保存在本机设置里, 登录过期时自动重新登录. 登录占用 115 的「{{app}}」登录位, 不影响 115浏览器和手机",
     "scanHint": "用手机上的「115生活」扫码. 登录占用 115 的「{{app}}」登录位; 登录信息只存在本机, 过期后要重新登录",
@@ -366,6 +368,7 @@
     "time": "时间",
     "content": "内容 (步数)",
     "state": "状态",
+    "pending": "未确认 {{count}} 步",
     "done": "已做 {{count}} 步",
     "undone": "已撤销 {{count}} 步",
     "undoFailed": "撤销失败 {{count}} 步",
@@ -396,6 +399,7 @@
       "delete": "删除"
     },
     "status": {
+      "pending": "未确认",
       "done": "已做",
       "undone": "已撤销",
       "undo_failed": "撤销失败"

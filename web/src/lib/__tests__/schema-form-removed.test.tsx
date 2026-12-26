@@ -2,6 +2,7 @@ import { fireEvent, screen } from "@testing-library/react";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { JSONSchemaObject } from "@/components/schema-form/schema";
+import i18n from "@/i18n";
 import { SchemaForm } from "@/components/schema-form/schema-form";
 import { renderAt } from "./route-harness";
 
@@ -46,6 +47,7 @@ function Harness({ onSave }: { onSave: (patch: Record<string, unknown>) => void 
         i18nPrefix="settings:fields"
         onSave={onSave}
         saving={false}
+        deepPatch
       />
     </>
   );
@@ -55,11 +57,11 @@ describe("设置表单: 删掉字典里的一条", () => {
   it("只把用户在这张表单里删的条目标成删除, 期间别处加的留着", async () => {
     const onSave = vi.fn();
     await renderAt("/page", <Harness onSave={onSave} />);
-    fireEvent.click(await screen.findByLabelText("Remove a"));
+    fireEvent.click(await screen.findByLabelText(i18n.t("common:form.removeNamed", { name: "a" })));
     fireEvent.click(screen.getByText("别处加了一个"));
     fireEvent.submit(document.querySelector("form") as HTMLFormElement);
     await vi.waitFor(() => expect(onSave).toHaveBeenCalled());
-    expect(onSave).toHaveBeenCalledWith({ exits: { a: null, b: entry("2") } });
+    expect(onSave.mock.calls[0][0]).toEqual({ exits: { a: null } });
   });
 
   it("表单跟上了服务端的新值之后再删, 照常标成删除", async () => {
@@ -67,11 +69,11 @@ describe("设置表单: 删掉字典里的一条", () => {
     await renderAt("/page", <Harness onSave={onSave} />);
     fireEvent.click(await screen.findByText("别处加了一个"));
     fireEvent.click((await screen.findAllByText("elsewhere"))[0]);
-    fireEvent.click(await screen.findByLabelText("Remove elsewhere"));
+    fireEvent.click(
+      await screen.findByLabelText(i18n.t("common:form.removeNamed", { name: "elsewhere" })),
+    );
     fireEvent.submit(document.querySelector("form") as HTMLFormElement);
     await vi.waitFor(() => expect(onSave).toHaveBeenCalled());
-    expect(onSave).toHaveBeenCalledWith({
-      exits: { a: entry("1"), b: entry("2"), elsewhere: null },
-    });
+    expect(onSave.mock.calls[0][0]).toEqual({ exits: { elsewhere: null } });
   });
 });

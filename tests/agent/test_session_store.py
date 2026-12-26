@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from pydantic_ai.messages import ModelMessage, ModelRequest, UserPromptPart
 
-from amane.agent.rows import TextDeltaRow, ToolCallRow
+from amane.agent.rows import TextDeltaRow, ToolCallRow, UserMessageRow
 from amane.agent.trace import SessionStore
 
 
@@ -120,3 +120,20 @@ async def test_session_store_row_roundtrip(tmp_path: Path) -> None:
     assert (rows[0].block_id, rows[0].text) == ("m1", "a")
     assert isinstance(rows[1], ToolCallRow)
     assert (rows[1].tool_call_id, rows[1].name, rows[1].args) == ("c1", "sql_explore", {"sql": "SELECT 1"})
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_turn_killed_midway_is_marked_interrupted_on_reopen(tmp_path: Path, running: bool) -> None:
+    """(fork) 回合中途进程被杀: 重开后落一条「中断」, 只落一次; 正常结束的不落."""
+    store = SessionStore(tmp_path / "s")
+    store.set_turn_running(True)
+    asyncio.run(store.append_row(UserMessageRow(type="user_message", text="在吗", message_id="u1")))
+    if not running:
+        store.set_turn_running(False)
+
+    SessionStore(tmp_path / "s")
+    reopened = SessionStore(tmp_path / "s")
+
+    kinds = [row.type for row in reopened.ui_events()]
+    assert kinds == (["user_message", "interrupted", "approvals"] if running else ["user_message"])
+    assert not reopened.turn_running

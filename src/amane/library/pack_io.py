@@ -21,6 +21,7 @@ from unicodedata import category
 
 import structlog
 
+from .. import task_issues  # (fork)
 from ..db.discard import PackFile
 from ..utils.path import path_is_under, resolved_path
 from . import fsops, outputs
@@ -315,12 +316,13 @@ def _remove_partial(draft: PackDraft) -> None:
     try:
         draft.partial.unlink(missing_ok=True)
     except OSError as exc:
+        task_issues.warn("清掉没写完的包", draft.partial.name, exc)  # (fork)
         logger.warning("partial pack cleanup failed", path=str(draft.partial), error=str(exc))
 
 
 def remove_pack(path: Path) -> None:
     """撤掉本次写的包 (后续步骤失败时回退); 经 ``fsops`` (记账时挪进存放处), 不存在算成功."""
-    fsops.remove(path, missing_ok=True, kind=outputs.OutputKind.OTHER)
+    fsops.remove(path, missing_ok=True, kind=outputs.OutputKind.OTHER, own_new_file=True)
 
 
 def sha1_of(path: Path, cancel: threading.Event, on_chunk: Callable[[], None] | None = None) -> str:

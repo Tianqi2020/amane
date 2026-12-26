@@ -9,13 +9,18 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from ...handlers.file import collect_live_resource_refs
+from ...db.backup_retention import get_cleanup_runner  # (fork)
+from ...db.holds import HELD_LABEL
+from ...handlers.file import add_resource_ref, collect_live_resource_refs
 from ...library.delete import DeleteTally, delete_target
 from ...library.journal import get_journal
 from ...library.recycle import IGNORE_FILE_NAME
 from ...library.rules import TRASH_DIRNAME
-from ...media.resource_store import META_PLACED
+from ...library.trash_janitor import held_in_trash
+from ...media.archive_still import archive_refs
+from ...media.resource_store import META_PLACED, ResourceStore
 from ...media.trailer_retention import sweep_test_mode_state
+from ...undo import UndoWriteError  # (fork)
 from ...utils.threads import in_thread
 from .fs import files_usage, remove_entry
 from .models import (
@@ -38,6 +43,7 @@ from .scan import active_task_ids
 from .scope import classify_resource, data_dir_groups, log_files, task_log_dirs
 
 if TYPE_CHECKING:
+    from ...db.repository import Repository
     from ..runtime import AppRuntime
 
 logger = structlog.get_logger()
@@ -82,12 +88,16 @@ class _Outcome:
     removed: int = 0
     errors: list[str] = field(default_factory=list)
     moved_to_undo: bool = False
+    started: bool = False
+    """(fork) 交给后台做了, 结果另查."""
 
     def result(self, key: str) -> DataClearResult:
         error = "; ".join(self.errors[:_ERROR_SAMPLE]) or None
         if error is not None and len(self.errors) > _ERROR_SAMPLE:
             error += f" (另有 {len(self.errors) - _ERROR_SAMPLE} 项失败)"
-        if self.errors:
+        if self.started:
+            status = DataClearStatus.STARTED
+        elif self.errors:
             status = DataClearStatus.PARTIAL if self.removed or self.freed else DataClearStatus.FAILED
         elif self.removed or self.freed or self.moved_to_undo:
             status = DataClearStatus.CLEARED
@@ -158,12 +168,27 @@ async def _clear_file_group(runtime: AppRuntime, kind: DataUsageType) -> _Outcom
     return await _remove_paths_sync(paths, data_dir)
 
 
+async def _clear_backups(runtime: AppRuntime) -> _Outcome:
+    """(fork) 手动清理与自动清理同一套保留规则, 交给后台执行器: 核对大备份很慢, 请求不等它. 关了每日备份也可以手动清."""
+    if not runtime.config.hot.backup.auto_cleanup:
+        return _Outcome(errors=["暂不自动清理备份, 备份只增不删; 以后补好再开"])
+    runner = get_cleanup_runner()
+    if runner is None:
+        return _Outcome(errors=["备份清理执行器未启动"])
+    runner.request(manual=True)
+    return _Outcome(started=True)
+
+
 async def _clear_translation_cache(runtime: AppRuntime) -> _Outcome:
     cache = runtime.translation_cache
     if cache is None:
         return _Outcome(errors=["译文缓存未启用"])
     paths = data_dir_groups(runtime.config.cold.data_dir).get(DataUsageType.TRANSLATION_CACHE, [])
     before = await _usage_bytes(paths)
+    try:  # (fork) 先整库备一份进修改记录, 备不成就不清
+        await runtime.repo.record_translation_clear(runtime.config.cold.data_dir / "translations.db")
+    except UndoWriteError as exc:
+        return _Outcome(errors=[str(exc)])
     removed = await cache.clear()
     after = await _usage_bytes(paths)
     return _Outcome(freed=max(0, before - after), removed=removed)
@@ -205,6 +230,7 @@ async def _clear_resources(runtime: AppRuntime, kind: DataUsageType) -> _Outcome
     """资源记录与文件一起经 ``ResourceStore`` 删; 范围按此刻的引用情况重新判定, 不信任之前的扫描."""
     live_urls, live_hashes = await collect_live_resource_refs(runtime.repo)
     rows = await runtime.resource_store.list_all()
+    held_urls, held_hashes = await _held_resource_refs(runtime.repo)  # (fork)
     # 测试模式开着或账本里还有可撤回记录时, 带落盘记录的行不动 (撤回后库里那份会消失, 本机文件是唯一的一份)
     skip, ledger_open = await sweep_test_mode_state(runtime.config.hot)
     protect = skip or ledger_open
@@ -212,6 +238,8 @@ async def _clear_resources(runtime: AppRuntime, kind: DataUsageType) -> _Outcome
         row.url
         for row in rows
         if classify_resource(row, live_urls, live_hashes) is kind
+        and row.url not in held_urls
+        and ResourceStore.url_hash(row.url) not in held_hashes
         and not (protect and (row.meta or {}).get(META_PLACED))
     ]
     # 带落盘记录 / 重下历史的行只删本机文件、记录保留 (和整理清理同一套判断); 其余整行删.
@@ -223,6 +251,23 @@ async def _clear_resources(runtime: AppRuntime, kind: DataUsageType) -> _Outcome
         removed=purged.removed,
         errors=[f"{url}: {reason}" for url, reason in purged.failed],
     )
+
+
+async def _held_resource_refs(repo: Repository) -> tuple[set[str], set[str]]:
+    """(fork) 暂停处理的片引用的资源 (URL 与内部 hash): 清缓存不动它们."""
+    urls: set[str] = set()
+    hashes: set[str] = set()
+    hidden = await repo.hidden_films()
+    for metadata_id in hidden.metadata_ids if hidden is not None else ():
+        meta = await repo.get_metadata(metadata_id)
+        if meta is None:
+            continue
+        sites = meta.extrafanart_urls.values()
+        for url in (*meta.poster_urls, *meta.thumb_urls, *meta.trailer_urls, *(u for s in sites for u in s)):
+            add_resource_ref(url, urls, hashes)
+        for site_urls in meta.extrafanart_urls.values():
+            urls.update(archive_refs(site_urls))
+    return urls, hashes
 
 
 async def _clear_task_logs(runtime: AppRuntime) -> _Outcome:
@@ -257,9 +302,13 @@ async def _clear_library_trash(runtime: AppRuntime, library_id: int) -> _Outcome
             return _Outcome(errors=[f"{type(exc).__name__}: {exc}"])
         tally = DeleteTally()
         outcome = _Outcome()
+        hold_keys = await runtime.repo.processing_hold_keys()  # (fork) 读不出时抛异常, 什么都不清
         for child in children:
             if child.name == IGNORE_FILE_NAME:
                 continue  # 让媒体服务器跳过回收目录的标记, 清空后仍要保留
+            if held_in_trash(child, root, hold_keys):
+                outcome.errors.append(f"{child.name}: {HELD_LABEL}, 这一批留下没删")
+                continue
             # 经库内删除执行单元: 边界复核、测试模式记账 (挪进 .amane_undo) 都由它负责.
             result = await delete_target(child, library_root=root)
             tally.record(result)
@@ -276,9 +325,10 @@ async def _clear_one(runtime: AppRuntime, parsed: ParsedKey) -> _Outcome:
     if POLICIES[kind].needs_idle_worker and runtime.running_task_count > 0:
         return _Outcome(errors=["有任务开始执行, 已跳过"])
     match kind:
+        case DataUsageType.DATABASE_BACKUP:  # (fork)
+            return await _clear_backups(runtime)
         case (
-            DataUsageType.DATABASE_BACKUP
-            | DataUsageType.GFRIENDS_INDEX
+            DataUsageType.GFRIENDS_INDEX
             | DataUsageType.SR_TOOLS
             | DataUsageType.SR_POSTERS
             | DataUsageType.SERIES_CATALOG_CACHE
@@ -291,6 +341,9 @@ async def _clear_one(runtime: AppRuntime, parsed: ParsedKey) -> _Outcome:
             return await _clear_semantic_index(runtime)
         case DataUsageType.AGENT_SESSIONS:
             return await _clear_agent_sessions(runtime)
+        case DataUsageType.UNDO_RECORDS:  # (fork)
+            done = await runtime.repo.clear_undo()
+            return _Outcome(freed=done.bytes, removed=done.records)
         case DataUsageType.IMAGE_CACHE | DataUsageType.TRAILER_CACHE | DataUsageType.UNREFERENCED_RESOURCES:
             return await _clear_resources(runtime, kind)
         case DataUsageType.APP_LOGS:

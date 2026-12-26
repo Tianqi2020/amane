@@ -106,7 +106,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.python == 'true' && github.event_name != 'push'
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 60  # (fork) 整套约 37 分钟, 机器慢时 40 分钟跑不完会被取消
     steps:
       - uses: actions/checkout@v7
 

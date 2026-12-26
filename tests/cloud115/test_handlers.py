@@ -154,3 +154,18 @@ async def test_until_done_ignores_the_step_limit(repo: Repository, tmp_path: Pat
 async def test_apply_payload_validation(raw: dict[str, Any], message: str) -> None:
     with pytest.raises(ValidationError, match=message):
         Cloud115ApplyPayload.model_validate(raw)
+
+
+async def test_an_undo_that_leaves_a_file_behind_is_not_reported_done(repo: Repository, tmp_path: Path) -> None:
+    fake = _drive()
+    save_session(tmp_path, SESSION)
+    scan, apply = _handlers(repo, tmp_path, fake)
+    assert (await scan.handle(Cloud115ScanPayload())).success
+    assert (await apply.handle(Cloud115ApplyPayload(kinds=[Cloud115PlanKind.ORGANIZE_OTHER]))).success
+    fake.add("/下载/SSIS-001/SSIS-001.mp4", size=3)  # 原处被别的同名文件占了
+
+    _, undo = _handlers(repo, tmp_path, fake, batch=6)
+    undone = await undo.handle(Cloud115ApplyPayload(undo_batch=5))
+
+    assert not undone.success and "没搬回" in (undone.error or "")
+    assert "现在在 /Amane/" in (undone.error or "")

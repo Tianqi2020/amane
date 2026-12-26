@@ -357,6 +357,7 @@ async def test_build_translator_builds_proxy_client(monkeypatch):
         api_key: str | None,
         model: str,
         http_client: httpx2.AsyncClient | None = None,
+        sdk_retries_timeouts: bool = True,
     ) -> FunctionModel:
         captured.update(api_type=api_type, http_client=http_client)
         return _recording_model()[0]
@@ -376,7 +377,7 @@ async def test_build_translator_builds_proxy_client(monkeypatch):
     client = captured["client"]
     assert isinstance(client, httpx2.AsyncClient)
     assert captured["proxy"] == "http://proxy.example:8080"
-    assert client.timeout == httpx2.Timeout(60.0)
+    assert client.timeout.read == client.timeout.connect == 60.0  # (fork) pool 故意错开一点, 见 transport
     assert captured["api_type"] is ApiType.ANTHROPIC
     assert captured["http_client"] is client
     await client.aclose()
@@ -734,6 +735,10 @@ class TestRefusedOutput:
             ("I cannot translate this content.", False),
             ("Sorry, I won't translate this.", False),
             ("我无法协助翻译这类内容。", False),
+            ("抱歉，我无法翻译这段内容。", False),
+            ("很抱歉，我无法为您翻译。", False),
+            ("對不起，我不能翻譯這類內容。", False),
+            ("对不起，我不能和你在一起。", True),
             ("抱歉，我不能协助处理该请求。", False),
             ("<think>审核</think>我不能帮助翻译这段文字。", False),
             ("她在温泉旅馆与丈夫的上司重逢。", True),
@@ -770,6 +775,20 @@ class TestRefusedOutput:
         assert (
             _tr(await cache.get("こんにちは世界", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH, MODEL)) == "你好世界"
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["overview", "name"])
+async def test_refusal_is_dropped_at_every_entry_point(tmp_path, entry: str) -> None:
+    model, _ = _recording_model("抱歉，我无法翻译这段内容。")
+    translator = _translator(model, TranslationCache(tmp_path / "t.db"))
+    with collect_failures() as rec:
+        if entry == "overview":
+            result = await translator.translate_overview("彼女は女優です。", Language.ZH_CN)
+        else:
+            result = await translator.translate_name("素人シリーズ", Language.ZH_CN, MetadataField.SERIES)
+    assert result is None
+    assert [f.kind for f in rec.failures] == [TranslationFailureKind.INVALID_OUTPUT]
 
 
 class TestCachePurgeAndOutputs:
@@ -1290,6 +1309,13 @@ class TestGarbledRetryAndEntities:
         model, _ = _recording_model("人妻在温泉旅馆与丈夫的上司重逢, 度过难忘的一夜。" * 3 + " &amp;")
         result = await _translator(model).translate(src, Language.ZH_CN, MetadataField.PLOT)
         assert result is not None and result.endswith("&amp;")
+
+    @pytest.mark.asyncio
+    async def test_miswritten_fullwidth_entity_is_decoded_even_when_the_source_has_it(self) -> None:
+        model, _ = _recording_model("今天天气很好, 适合出门散步。＆#9825;")
+        source = "今日はとてもいい天気なので、散歩に行きます。＆#9825;"
+        result = await _translator(model).translate(source, Language.ZH_CN, MetadataField.PLOT)
+        assert result is not None and result.endswith("♡")
 
 
 @pytest.mark.asyncio

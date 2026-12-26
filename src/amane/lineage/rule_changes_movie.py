@@ -46,7 +46,7 @@ _HANDLERS_OTHER = (
     r"discard\w*|delete|duplicates|scan_duplicates|scan_invalid|duration_review|file|file_marks\w*|forum_search|javlibrary_\w+|legacy_cleanup|"
     r"name_localize|nfo_field_sync|nfo_follow|series_classify|series_mask_naming|series_official_names|series_overlap|nfo_rating|nfo_tag_repair|outputs_\w+|performer_flag_sync|compilation_sync|poster_upscale|upscale|semantic|test_mode|"
     r"unresolved|untouched_context|video_info_backfill|sources_backfill|sources_pages_check|rule_rerun|recompute_pool|review_\w+|"
-    r"cooldown_retry|budget_retry|rescue_\w+|lineage_backfill|archive_gap|birthday_placeholders"
+    r"cooldown_retry|budget_retry|rescue_\w+|lineage_backfill|archive_gap|birthday_placeholders|organize_\w+|multi_version|op_recovery"
 )
 MOVIE_RULE_EXCLUDES: tuple[str, ...] = (
     r"_series\.py$",
@@ -126,8 +126,57 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("plot-notices", "2026-12-25T01:40:00Z", "", "简介去掉商品说明 (购买通知、画质宣传语、特典 / 重制版标注、与别的商品内容相同或删减的说明、前作链接、账号与耳机提示、虚构声明与观看提醒), 整段只有购买通知的不算有简介; 「豪華版」「完全版」不加特典版标签"),
     ("PR-recheck-backend", "2026-12-25T07:00:00Z", "", "被判为另一部片的站以前供的图片撤下; 第二层改记第一层原快照的哈希; 片长重挑与通販行不再钉住库里那一版, 单一网上来源不算身份核对; 「----」「<別ページ>」不当演员名 (sougouwiki 站内搜索要重新请求, 不在离线重算里)"),
     ("duga-cover", "2026-12-25T07:40:00Z", "", "同一张封面有更大的 DUGA 图时换成它, 来源标 duga"),
+    ("PR425-unmask", "2026-12-25T20:27:39Z", "", "打码还原: 项目符号、地名、型号、叠字不再填; 只露一个假名的交大模型; 单个字母打码接数字记为保留; 兜底来源整条对齐可作对照; 半角浊点合字; 词表补词并按全库重数"),
+    ("PR425-images", "2026-12-25T20:27:39Z", "", "图片与预告片取值: 只有图床根地址、没有路径的网址丢掉; DMM 样式预告片网址里的编号与本片任何已知编号都对不上的不用"),
+    ("PR425-aggregate", "2026-12-25T20:27:39Z", "", "影片字段取值: 截短的片名换完整写法; 抄片商名的厂牌在别处另有厂牌时不采用; 只有片长一致的同号另一部判为不同片, 库里的旧快照也核对; 旧 NFO 的放行记录作废; DMM 有普通商品的数字前缀番号不算素人; ながえ出租日不当发行日; DMM 重出盘换新的实体日在镜像留有原日期时记为再版日"),
+    ("PR425-text", "2026-12-25T20:27:39Z", "", "简介声明再去三种文末写法 (特典附赠、星号框起的购买入口、特辑优惠入口)"),
+    ("PR425-edition-match", "2026-12-25T20:27:39Z", "", "版次: 文件片长与某个来源对得上的就是那个版次; 与各版本都对不上的不进待审, 影片页给说明"),
+    ("PR425-parsers", "2026-12-25T20:27:39Z", "", "来源解析: 补上漏掉的字段, 修正抄错的值 (配信日与占位年份、标题截短、唱片当影片等); 存量用存着的原文重新解析"),
+    ("PR425-identity-file", "2026-12-25T20:27:39Z", "", "身份: 文件片长与标题相同的来源已经证明是哪部片的不进待审; 片长不符的写清文件与各来源分钟数"),
+    ("PR425-cast", "2026-12-25T20:27:39Z", "", "出演名单与共演待审收尾裁定: 官方名单完整与仅镜像站列出的结案、改名与只写名结案、官方署名查无其人换真人、演员页补人、同名按官方女优编号"),
+    ("PR425-r18rec", "2026-12-25T20:27:39Z", "", "r18 镜像: 主记录空的导演 / 系列 / 厂牌从同一部片的其它商品记录补; 品番编号补到 6 位的也认得"),
+    ("PR425-cast2", "2026-12-25T20:27:39Z", "", "素人百科: 演员页条目没写「出演者」的不再当整份名单; 演员页取不到时接着查片商页与系列页"),
+    ("PR425-translate", "2026-12-25T20:27:39Z", "", "模型用中文拒答的句子不再当译文: 库里已写进的标题、简介、标签按没翻译重做 (缓存里的拒答不再命中); 锁定的字段不发给模型"),
+    ("PR425-nagae-rental", "2026-12-25T20:27:39Z", "", "ながえ出租开始日不当实体发售日: 旧快照没存网页原文, 实体发售日取自它的片各向该站补取一次 (发售日锁定、暂停处理、弃置的不动)"),
+    ("PR425-triage-misc", "2026-12-25T20:27:39Z", "", "身份判定排除的旧快照撤掉链接与外部编号; 兜底站取到或读到缓存但没采用的照记链接与编号 (重制版除外); 全角写坏的字符实体写库前解码"),
 )
 # fmt: on
 
-MOVIE_RULES_AFTER: dict[str, tuple[str, ...]] = {"PR367-weak-alias": ("PR367-actor",)}
+MOVIE_RULES_REPARSE: dict[str, tuple[str, ...]] = {
+    "PR425-cast2": ("sougouwiki_film",),
+    "PR425-parsers": (
+        "r18dev",
+        "official",
+        "wayback_official",
+        "prestige",
+        "mgstage",
+        "wayback_mgstage",
+        "javtrailers",
+        "avwiki",
+        "surugaya",
+        "faleno",
+        "dahlia",
+        "hmv",
+        "mousouzoku",
+        "sougouwiki_film",
+        "javstash",
+    ),
+    "PR425-r18rec": ("r18dev_mirror",),
+}
+"""影片登记 -> 解析代码改了的来源: 自动重跑时先用存着的原文把这些来源的快照重新解析 (``sources/reparse.py``), 再重算."""
+
+MOVIE_RULES_REFETCH: dict[str, tuple[str, ...]] = {
+    "PR425-cast2": ("sougouwiki_film",),
+    "PR425-nagae-rental": ("nagae",),
+}
+"""影片登记 -> 重算与采用做完后联网补取一次的来源 (``handlers/facet_rule_rerun.py``): 默认只给因「没取到它的名单」进了共演待审的片各排一次;
+列在 ``MOVIE_RULES_REFETCH_DATED`` 里的按日期挑."""
+
+MOVIE_RULES_REFETCH_DATED: frozenset[str] = frozenset({"PR425-nagae-rental"})
+"""补取对象是实体发售日取自该站快照的片 (解析改了发售日口径、旧快照没存原文时用)."""
+
+MOVIE_RULES_AFTER: dict[str, tuple[str, ...]] = {
+    "PR367-weak-alias": ("PR367-actor",),
+    "PR425-cast2": ("PR425-actor-costars",),  # 出演名单与补取读演员页重解析出的共演、别名
+}
 """影片登记 -> 要先重跑完的登记: 规则读演员重算的结果 (身份判定、别名), 自动重跑排在它们之后 (``handlers/facet_rule_rerun.py``)."""

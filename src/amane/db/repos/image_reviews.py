@@ -7,6 +7,7 @@ from typing import Any
 
 from sqlmodel import col, func, select
 
+from ...enum_text import enum_text  # (fork)
 from ..models import (
     ImageReview,
     ImageReviewKind,
@@ -290,7 +291,7 @@ class ImageReviewsRepoMixin(RepositoryMixinBase):
                 other.status = ImageReviewStatus.RESOLVED
                 other.resolution = ImageReviewResolution.SUPERSEDED
                 other.superseded_by = review_id
-                other.note = f"同一部片已在「{row.kind.value}」上选定封面, 这条随之结案"
+                other.note = f"同一部片已在「{enum_text(row.kind)}」上选定封面, 这条随之结案"
                 other.resolved_at = now
                 other.updated_at = now
                 session.add(other)

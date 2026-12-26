@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Self
+from typing import Any, Self
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -61,3 +61,19 @@ class ProvenanceRedoResponse(BaseModel):
     )
     missing: int = Field(description="影片已不存在的数")
     task_ids: list[int] = Field(description="新派发的任务 id")
+
+
+class FieldChangeItem(BaseModel):
+    """(fork) 影片一个字段的一次改动."""
+
+    changed_at: datetime
+    field: str
+    before: Any = None
+    after: Any = None
+    source: str
+    """任务类型或 ``manual``."""
+    task_id: int | None = None
+
+
+class FieldChangesResponse(BaseModel):
+    items: list[FieldChangeItem]

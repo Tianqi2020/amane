@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures  # (fork)
 from ..utils.name_key import match_key
 from .judge import FlagRules, Judgment, LibraryActor, LibraryFilm, R18Works, candidate_names, judge
 from .library import film_from_row
@@ -53,15 +54,16 @@ class RecomputeStats:
 
 
 async def _r18_for(r18: R18Database | None, names: Sequence[str]) -> dict[str, list[R18Works]]:
-    """名字比对键 -> r18dev 里叫这个名字的各位演员的署名作品 (同一个比对键的各写法放在一起, 不合并成一个人)."""
+    """名字比对键 -> r18dev 里叫这个名字的各位演员的署名作品 (同一个比对键的各写法放在一起, 不合并成一个人).
+
+    (fork) 配置了 r18dev 却查不到时抛错: 这次不重算, 原判定保持不变."""
     if r18 is None or not names:
         return {}
     try:
         found = await lookup_by_names(r18, names)
-    except Exception:
-        # r18dev 没配置 / 连不上时只少一路证据 (只剩名单来源与库内作品的交集), 不挡判定.
+    except Exception as exc:  # (fork) 少一路证据的结果会整份替换原判定, 宁可这次不算
         logger.warning("performer flag r18dev lookup failed", exc_info=True)
-        return {}
+        raise RuntimeError(f"r18dev 读不出, 演员类别这次没有重算, 原判定不变 ({failures.reason_of(exc)})") from exc
     out: dict[str, list[R18Works]] = {}
     for name, works in found.items():
         out.setdefault(match_key(name), []).extend(works)

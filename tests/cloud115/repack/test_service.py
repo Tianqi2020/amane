@@ -237,6 +237,7 @@ async def test_login_lost_stops_and_forgets_login(stage: Stage) -> None:
     await stage.service.begin()
     state = await _settled(stage)
     assert (state.stopped, state.error) == (Cloud115PauseReason.LOGIN_LOST, "登录失效")
+    await _until(stage.reason)  # 告警在记完状态之后才挂
     assert load_session(stage.data_dir) is None and stage.reason() == Cloud115PauseReason.LOGIN_LOST
     with pytest.raises(NotReady) as refused:
         await stage.service.begin()

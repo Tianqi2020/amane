@@ -3,6 +3,7 @@ from sqlalchemy import func
 from sqlmodel import col, select
 
 from ..models import INTENT_SIDECARS_PENDING, MediaFile, OrganizeIntent
+from ..removal_log import record_media
 from ..repo_types import RemovedMediaFiles
 from ..transcode_models import TranscodeJob
 from .base import RepositoryMixinBase, acquire_write_lock
@@ -96,8 +97,10 @@ class OrganizeIntentsRepoMixin(RepositoryMixinBase):
                     col(MediaFile.id).not_in(intents),
                     col(MediaFile.id).not_in(swapping),
                 )
-                .returning(col(MediaFile.metadata_id))
+                .returning(col(MediaFile.metadata_id), col(MediaFile.id), col(MediaFile.created_at))
             )
             rows = result.all()
+            for _, row_id, created in rows:  # (fork)
+                record_media(row_id, created)
             await session.commit()
             return RemovedMediaFiles(len(rows), frozenset(row[0] for row in rows if row[0] is not None))

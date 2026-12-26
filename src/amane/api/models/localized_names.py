@@ -1,6 +1,6 @@
 """名称中文版的接口模型 (fork; 业务见 ``amane.localized_names``)."""
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ...db.localized_name_models import LocalizedNameStatus, NameOrigin
 from ...enums import NameKind
@@ -35,6 +35,8 @@ class LocalizedNameLookupRequest(BaseModel):
 
 
 class LocalizedNameManualRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
+
     kind: NameKind
     name: str = Field(min_length=1, description="原名")
     value: str | None = Field(default=None, description="手动中文版; 为空表示撤销手动, 按规则重新生成")

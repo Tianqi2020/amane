@@ -112,6 +112,7 @@ function SettingsPage() {
     key: string;
     patch: Record<string, unknown>;
     targets: string[];
+    onSaved?: () => void;
   } | null>(null);
   // (fork) 后端回 409: 这次保存会清空已保存的凭据 / 出口, 等用户确认.
   const [clearing, setClearing] = useState<{
@@ -119,6 +120,7 @@ function SettingsPage() {
     patch: Record<string, unknown>;
     rebind: string[];
     paths: string[];
+    onSaved?: () => void;
   } | null>(null);
 
   const restartServer = useRestartServer();
@@ -203,6 +205,7 @@ function SettingsPage() {
     patch: Record<string, unknown>,
     confirmed: string[],
     clears: string[] = [],
+    onSaved?: () => void,
   ) => {
     const [before, restartBefore] = await Promise.all([
       fetchSummary().catch(() => null),
@@ -217,12 +220,13 @@ function SettingsPage() {
       { body },
       {
         onSuccess: () => {
+          onSaved?.(); // (fork)
           void notifyAfterSave(before).catch(() => undefined);
           void promptRestart(restartBefore).catch(() => undefined);
         },
         onError: (error) => {
           const paths = extractClearConfirm(error);
-          if (paths.length > 0) setClearing({ key, patch, rebind: confirmed, paths });
+          if (paths.length > 0) setClearing({ key, patch, rebind: confirmed, paths, onSaved });
         },
       },
     );
@@ -237,21 +241,10 @@ function SettingsPage() {
     return out;
   }, [saveMutation.error]);
 
-  // (fork) 最近一次保存成功的 section (请求体里除确认键外的那个键) 与时间.
-  const savedBody = saveMutation.isSuccess ? saveMutation.variables?.body : undefined;
-  const savedSection = savedBody
-    ? Object.keys(savedBody).find((k) => k !== CONFIRM_REBIND_KEY && k !== CONFIRM_CLEAR_KEY)
-    : undefined;
-  const lastSaved = useMemo(
-    () =>
-      savedSection != null ? { section: savedSection, at: saveMutation.submittedAt } : undefined,
-    [savedSection, saveMutation.submittedAt],
-  );
-
   const resolvedSchema = useMemo(() => (schema ? resolveSchema(schema, schema) : null), [schema]);
 
   // 改了 solver 这类地址: 先弹窗确认, 确认后带 `_confirm_rebind` 提交.
-  const save = (key: string, patch: Record<string, unknown>) => {
+  const save = (key: string, patch: Record<string, unknown>, onSaved?: () => void) => {
     const sectionSchema = resolvedSchema?.properties?.[key];
     const current = (values as Record<string, unknown> | undefined)?.[key];
     const targets =
@@ -259,10 +252,10 @@ function SettingsPage() {
         ? rebindTargets(sectionSchema, patch, current, key)
         : [];
     if (targets.length > 0) {
-      setRebind({ key, patch, targets });
+      setRebind({ key, patch, targets, onSaved });
       return;
     }
-    void submit(key, patch, []);
+    void submit(key, patch, [], [], onSaved);
   };
 
   // 分组与页由 settings-layout 登记表决定 (fork); `?section=` 可以是页 id, 也可以是旧的 section 名.
@@ -317,7 +310,7 @@ function SettingsPage() {
         submitLabel={t("rebindConfirm.confirm")}
         cancelLabel={t("rebindConfirm.cancel")}
         onSubmit={() => {
-          if (rebind) void submit(rebind.key, rebind.patch, rebind.targets);
+          if (rebind) void submit(rebind.key, rebind.patch, rebind.targets, [], rebind.onSaved);
           setRebind(null);
         }}
       >
@@ -340,7 +333,10 @@ function SettingsPage() {
         submitLabel={t("clearConfirm.confirm")}
         cancelLabel={t("clearConfirm.cancel")}
         onSubmit={() => {
-          if (clearing) void submit(clearing.key, clearing.patch, clearing.rebind, clearing.paths);
+          if (clearing) {
+            const { key, patch, rebind, paths, onSaved } = clearing;
+            void submit(key, patch, rebind, paths, onSaved);
+          }
           setClearing(null);
         }}
       >
@@ -399,7 +395,6 @@ function SettingsPage() {
                 onSave={save}
                 saving={saveMutation.isPending}
                 serverErrors={serverErrors}
-                saved={lastSaved}
               />
             </Box>
           </Box>

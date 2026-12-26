@@ -113,20 +113,18 @@ def test_traditional_and_japanese_targets_use_their_own_names() -> None:
     assert tw == "美容沙龍"
 
 
-def test_display_name_priority_manual_over_ui_override_over_builtin() -> None:
+def test_display_name_priority_ui_override_over_builtin() -> None:
     code = _code("尻フェチ")
     builtin = GenreCanonicalizer(Language.ZH_CN).display_name(code)
     ui = GenreCanonicalizer(Language.ZH_CN, overrides={code: ("界面改的", None)}).display_name(code)
-    manual = GenreCanonicalizer(
-        Language.ZH_CN, overrides={code: ("界面改的", None)}, manual_names={code: "臀控"}
-    ).display_name(code)
-    assert (builtin, ui, manual) == ("美臀", "界面改的", "臀控")
+    assert (builtin, ui) == ("美臀", "界面改的")
 
 
-def test_manual_translation_applies_to_every_alias_and_is_recognised_again() -> None:
-    code = _code("尻フェチ")
-    canon = GenreCanonicalizer(Language.ZH_CN, manual_names={code: "臀控"})
-    assert {canon.decide(t).name for t in ("尻フェチ", "美臀", "爱美臀", "臀控")} == {"臀控"}
+def test_manual_spelling_is_only_an_alias_of_the_table_genre() -> None:
+    """(fork) 类别表有结论的标签以类别表为准: 手改过的写法只当别名认, 不盖过类别名."""
+    canon = GenreCanonicalizer(Language.ZH_CN)
+    canon.add_synonym("臀控", canon.decide("尻フェチ"))
+    assert {canon.decide(t).name for t in ("尻フェチ", "美臀", "爱美臀", "臀控")} == {"美臀"}
 
 
 def test_db_mapping_beats_seed_and_catalog() -> None:

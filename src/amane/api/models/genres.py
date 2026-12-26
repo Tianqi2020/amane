@@ -1,6 +1,7 @@
 from datetime import datetime
+from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ...enums import GenreMappingAction, GenreMappingOrigin
 from ...parsing.genre_canon import GenreKind
@@ -33,6 +34,8 @@ MAX_NAME_LENGTH = 40
 
 
 class GenreNameRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
+
     zh_cn: str | None = Field(default=None, description="简中显示名; 空表示不覆盖")
     zh_tw: str | None = Field(default=None, description="繁中显示名; 空表示不覆盖")
 
@@ -108,9 +111,24 @@ class GenreMappingDeleteResponse(BaseModel):
 
 
 class GenreMappingRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
+
     source_name: str = Field(min_length=1)
     action: GenreMappingAction = Field(description="map 映射到某类别 / keep 保留为独立分类 / attr 属性丢弃")
     code: str | None = Field(default=None, description="action 为 map 时的类别代码")
     keep_as: str | None = Field(
         default=None, description="action 为 keep 时并入哪个已有的保留组 (组的规范名); 空表示自成一组"
     )
+
+
+class GenreChangeItem(BaseModel):
+    """(fork) 分类映射 / 标签译名 / 类别显示名的一条修改记录."""
+
+    id: int
+    log: str
+    actor: str
+    source_name: str
+    change: str
+    before: dict[str, Any] | None
+    after: dict[str, Any] | None
+    created_at: datetime

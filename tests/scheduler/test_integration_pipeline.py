@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
 import pytest
+import pytest_asyncio
 from helpers import AsyncTaskRunner
 from pydantic import ValidationError
 
@@ -213,6 +214,11 @@ class TestFileDetection:
 
 class TestRefreshHandler:
     """RefreshHandler 扫描目录并注册文件"""
+
+    @pytest_asyncio.fixture(autouse=True)
+    async def _scan_library(self, repo: Repository, tmp_path) -> None:
+        """扫描的媒体库要存在 (库刚被删时扫描直接判失败)."""
+        await repo.create_library(name="scan", path=str(tmp_path))
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_refresh_and_submits_scrape(self, repo: Repository, tmp_path: Path):
@@ -484,6 +490,11 @@ class TestScrapeHandler:
 
 class TestEndToEndPipeline:
     """完整流水线: 目录扫描 → SCAN → SCRAPE → 元数据入库"""
+
+    @pytest_asyncio.fixture(autouse=True)
+    async def _scan_library(self, repo: Repository, tmp_path) -> None:
+        """扫描的媒体库要存在 (库刚被删时扫描直接判失败)."""
+        await repo.create_library(name="scan", path=str(tmp_path))
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_full_pipeline(self, repo: Repository, runner: AsyncTaskRunner, handler, tmp_path: Path):

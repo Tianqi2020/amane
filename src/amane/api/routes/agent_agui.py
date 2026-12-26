@@ -54,7 +54,6 @@ from ...agent.rows import (
     AguiEventRow,
     ApprovalsRow,
     CancelledRow,
-    ErrorRow,
     ReasoningDeltaRow,
     RequestUsageRow,
     RetriedRow,
@@ -65,6 +64,7 @@ from ...agent.rows import (
     TurnUsageRow,
     UiRow,
     UserMessageRow,
+    error_row,
     no_approvals,
 )
 from ...agent.runtime import UNLIMITED_USAGE, resolve_model_settings
@@ -260,7 +260,7 @@ class _ReplayRows:
                 yield ApprovalsRow(type="approvals", interrupts=_interrupts_of(event.outcome))
             case RunErrorEvent():
                 # 出错时适配器不补 RUN_FINISHED (after_stream 见到 _error 即返回): 失败原因与终态快照都在这里补
-                yield ErrorRow(type="error", message=event.message)
+                yield error_row(event.message)
                 yield no_approvals()
             case _:
                 return
@@ -390,7 +390,7 @@ async def run_agent_agui(
                     if captured:
                         store.save_messages(list(captured))
                     await store.append_row(AguiEventRow(type="agui", event={"type": "RUN_ERROR", "message": str(exc)}))
-                    await store.append_row(ErrorRow(type="error", message=str(exc)))
+                    await store.append_row(error_row(str(exc)))
                     await store.append_row(no_approvals())
                     await runtime.repo.update_agent_session(session_id, status=AgentSessionStatus.ACTIVE)
                 finally:

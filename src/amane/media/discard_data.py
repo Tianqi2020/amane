@@ -28,6 +28,7 @@ from ..db.discard import DiscardedCountMismatch
 from ..library import fsops, outputs
 from ..sources.film_delete import delete_film_sources
 from ..sources.purge import _read_lineage_shas
+from ..undo import ROWS_KIND, encode_row, new_batch
 from .archive_still import archive_refs
 from .resource_store import (
     DISCARDED_DIRNAME,
@@ -404,6 +405,7 @@ async def _delete_discarded_data(
     ]
     if not await asyncio.to_thread(raw_archive.archive_rows, backup):
         raise DiscardedDeleteUnavailable("删除前的备份写入失败, 没有删任何数据")
+    batch = new_batch()  # (fork) 主库、缓存文件、各层记录同一个批次, 可整批放回
     entries = [
         {
             "id": m.id,
@@ -412,13 +414,14 @@ async def _delete_discarded_data(
             "refs": film_resource_refs(m),
             "created_at": m.created_at.isoformat(),
             "deleted_at": now,
+            "batch": batch,
         }
         for m in films
     ]
     data_dir = store.data_dir
     await asyncio.to_thread(_save_pending, data_dir, _load_pending(data_dir) + entries)
     deleted = await repo.delete_discarded_metadata(
-        metadata_id, expect_count=expect_count, only_ids={m.id for m in films if m.id is not None}
+        metadata_id, expect_count=expect_count, only_ids={m.id for m in films if m.id is not None}, batch=batch
     )
     report = DeleteReport(
         deleted=len(deleted), numbers=[f"{f.number}|{f.variant}" if f.variant else f.number for f in deleted]
@@ -441,6 +444,19 @@ async def _delete_discarded_data(
     return report
 
 
+async def _keep_rows(
+    repo: Repository, title: str, batch: str | None, found: list[tuple[str, dict[str, list[dict[str, Any]]]]]
+) -> None:
+    """(fork) 第一、二层要删的行记进修改记录."""
+    payload = {
+        "stores": [
+            {"db": str(db), "tables": {table: [encode_row(r) for r in rows] for table, rows in tables.items()}}
+            for db, tables in found
+        ]
+    }
+    await repo.record_kept(kind=ROWS_KIND, title=title, action="delete_discarded", batch=batch, payload=payload)
+
+
 async def _cleanup(
     repo: Repository,
     store: ResourceStore,
@@ -454,11 +470,21 @@ async def _cleanup(
     if not entries:
         return
     films = [(int(e["id"]), str(e["number"]), str(e["variant"])) for e in entries]
+    batch = entries[0].get("batch")  # (fork)
+    label = f"删除弃置片数据: {films[0][1]}" if len(films) == 1 else f"删除弃置片数据 ({len(films)} 部)"
+
+    async def keep_lineage(tables: dict[str, list[dict[str, Any]]]) -> None:
+        assert stores.lineage is not None
+        await _keep_rows(repo, f"{label}: 第二层记录", batch, [(stores.lineage.path, tables)])
+
+    async def keep_sources(found: list[tuple[str, dict[str, list[dict[str, Any]]]]]) -> None:
+        await _keep_rows(repo, f"{label}: 第一层记录", batch, found)
+
     if stores.lineage is None:
         report.lineage_error = "第二层不可用, 下次启动时补清"
     else:
         try:
-            report.lineage_rows = await stores.lineage.delete_film_records(films, before=before)
+            report.lineage_rows = await stores.lineage.delete_film_records(films, before=before, keep=keep_lineage)
         except Exception as exc:
             report.lineage_error = str(exc)
             logger.warning("discarded films lineage cleanup failed", error=str(exc), exc_info=True)
@@ -475,6 +501,7 @@ async def _cleanup(
                 urls_still_used=remaining,
                 lineage_shas=lineage_shas,
                 before=before,
+                keep=keep_sources,
             )
         except Exception as exc:
             report.sources_error = str(exc)
@@ -484,14 +511,32 @@ async def _cleanup(
         for row in await _rows(store, entry["refs"]):
             if not (_aliases(row) & remaining):
                 victims.setdefault(row.url, row)
+    # (fork) 先挪进修改记录旁边 (放得回), 下面的删除只剩记录要清
+    kept: list[Path] = []
+    sizes: dict[str, int] = {}
     for url, row in victims.items():
+        paths = [
+            p for p in [store.full_path(row), *store.registered_products(row)] if store.contains(p) and p.is_file()
+        ]
+        kept += paths
+        sizes[url] = sum(p.stat().st_size for p in paths)
+    stuck = set(
+        await repo.keep_resource_files(
+            data_dir=store.data_dir, urls=list(victims), files=kept, title=f"{label}: 缓存文件", batch=batch
+        )
+    )
+    for url, row in victims.items():
+        if stuck.intersection([store.full_path(row), *store.registered_products(row)]):  # (fork) 没留成就不删
+            report.resource_failures += 1
+            logger.warning("discarded resource kept: file busy", url=url)
+            continue
         try:
             path = store.full_path(row)
-            if store.contains(path):
-                size = path.stat().st_size if path.is_file() else 0
-                await asyncio.to_thread(fsops.remove, path, missing_ok=True, kind=outputs.OutputKind.OTHER)
-                report.bytes_freed += size
-            report.bytes_freed += await store.invalidate(url)
+            if store.contains(path) and path.is_file():  # 挪不走的 (不在数据目录里) 照旧删
+                await asyncio.to_thread(
+                    fsops.remove, path, missing_ok=True, kind=outputs.OutputKind.OTHER, own_new_file=True
+                )
+            report.bytes_freed += sizes[url] + await store.invalidate(url)
             report.resources_removed += 1
         except OSError as exc:
             report.resource_failures += 1

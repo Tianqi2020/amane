@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.db.plot_translation import PlotTranslationFilter, plot_is_untranslated
+from amane.enums import MetadataField
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -66,3 +67,48 @@ async def test_the_three_states_partition_the_library(repo: Repository) -> None:
 async def test_list_ids_takes_plot_translation(repo: Repository) -> None:
     await _seed(repo)
     assert len(await repo.list_metadata_ids(plot_translation=PlotTranslationFilter.EMPTY)) == 2
+
+
+# (fork) 判断的是「该译而没译成」, 不只看假名
+_EN = "Mau is a newcomer who is nervous about her very first shoot in the studio today."
+_MORE: dict[str, str] = {
+    "PT-EN": _EN,
+    "PT-EN-NAME": _EN + " Starring 三上悠亜.",
+    "PT-EN-SHORT": "Hot girl.",
+    "PT-REFUSAL": "抱歉，我无法翻译这段内容。",
+    "PT-ZH-EN": "本片由 S1 NO.1 STYLE 发行, 讲述新人女优第一次在摄影棚里拍摄时的紧张心情与之后的变化, 片长 120 分钟, 画质为 4K Ultra HD.",
+    "PT-LOCKED-EN": _EN,
+    "PT-LOCKED-JA": "これは翻訳されなかった日本語のあらすじです。",
+}
+_MORE_UNTRANSLATED = {"PT-EN", "PT-EN-NAME", "PT-EN-SHORT", "PT-REFUSAL"}
+
+
+async def test_untranslated_means_should_have_been_translated_and_was_not(repo: Repository) -> None:
+    library = await repo.create_library(name="l", path="/l")
+    assert library.id is not None
+    for number, plot in _MORE.items():
+        meta = await repo.upsert_metadata(number=number, plot=plot)
+        assert meta.id is not None
+        if number.startswith("PT-LOCKED"):
+            await repo.set_metadata_locks(meta.id, {MetadataField.PLOT})
+        await repo.create_media_file(library.id, path=f"/l/{number}.mp4", metadata_id=meta.id)
+
+    listed, _ = await repo.list_metadata(plot_translation=PlotTranslationFilter.UNTRANSLATED, limit=100)
+    assert {m.number for m in listed} == _MORE_UNTRANSLATED
+    assert {f.number for f in await repo.list_untranslated_plot_files()} == _MORE_UNTRANSLATED
+
+
+@pytest.mark.parametrize(
+    ("plot", "untranslated"),
+    [
+        ("A story about a girl who moves to the city.", True),
+        ("Sho", True),  # 没有汉字假名的拉丁文字, 再短也算英文原文
+        ("VR 作品的中文简介", False),
+        ("story " * 10 + "三上悠亚", True),  # 拉丁字母远多于汉字与假名
+        ("story " * 10 + "这是已经翻译好的中文简介, 只夹了一段英文宣传语.", False),
+        ("抱歉，我无法翻译这段内容。", True),
+        ("12345 !!", False),
+    ],
+)
+def test_python_rule_latin_and_refusal_branches(plot: str, untranslated: bool) -> None:
+    assert plot_is_untranslated(plot) is untranslated

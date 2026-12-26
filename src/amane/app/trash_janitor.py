@@ -8,16 +8,20 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures  # (fork)
 from ..db.holds import keeps_trash_batch
 from ..db.models import TaskStatus
+from ..library.recycle import side_trash_dirs
 from ..library.trash_janitor import PurgeSummary, purge_expired
 from ..observability import log_retention
+from ..utils.path import path_key
 from .alerts import CODE_PROCESSING_HOLD_TRASH_KEPT
 
 if TYPE_CHECKING:
@@ -58,18 +62,33 @@ class TrashJanitor:
         await asyncio.sleep(FIRST_RUN_DELAY_SECONDS)
         while True:
             try:
-                await self.run_once()
+                with failures.watch("trash_janitor", "回收站到期清理没做成"):
+                    await self.run_once()
             except Exception:
                 logger.warning("trash janitor round failed", exc_info=True)
             try:
-                await self.run_sources_once()
+                with failures.watch("sources_janitor", "来源库维护没做成"):
+                    await self.run_sources_once()
             except Exception:
                 logger.warning("sources janitor round failed", exc_info=True)
             try:
-                await self.run_logs_once()
+                with failures.watch("log_retention", "日志保留清理没做成"):
+                    await self.run_logs_once()
             except Exception:
                 logger.warning("log retention round failed", exc_info=True)
+            try:  # (fork)
+                with failures.watch("undo_retention", "修改记录到期清理没做成"):
+                    await self.run_undo_once()
+            except Exception:
+                logger.warning("undo retention round failed", exc_info=True)
             await asyncio.sleep(RUN_INTERVAL_SECONDS)
+
+    async def run_undo_once(self) -> None:  # (fork)
+        """过期的修改记录与超容量的已恢复记录连留档一起清."""
+        settings = self._config.hot.undo
+        done = await self._repo.cleanup_undo(settings.retention_days, int(settings.max_gb * _BYTES_PER_GB))
+        if done.records:
+            logger.info("undo records purged", records=done.records, bytes=done.bytes)
 
     async def run_logs_once(self) -> log_retention.RetentionOutcome:
         """按日志保留设置清理一轮; 排队中与执行中任务的日志目录不动."""
@@ -84,11 +103,13 @@ class TrashJanitor:
             return
         hot = self._config.hot
         try:
-            await purger.expire(trash_retention_days=hot.trash.retention_days)
+            with failures.watch("purge_expiry", "清除包到期删除没做成"):
+                await purger.expire(trash_retention_days=hot.trash.retention_days)
         except Exception:
             logger.warning("sources purge package expiry failed", exc_info=True)
         try:
-            await purger.cleanup_stale_parts()
+            with failures.watch("purge_parts", "半成品临时文件清理没做成"):
+                await purger.cleanup_stale_parts()
         except Exception:
             logger.warning("sources purge stale part cleanup failed", exc_info=True)
         await purger.run_auto(
@@ -153,4 +174,27 @@ class TrashJanitor:
                     bytes=summary.bytes,
                     failed=len(summary.failed),
                 )
+        await self._purge_side_trash(settings.retention_days, keep)
         return results
+
+    async def _purge_side_trash(self, retention_days: int, keep: Callable[[list[str]], bool] | None) -> None:
+        """(fork) 库根之外的回收目录 (链接树旁的): 只按保留天数清有台账的批次; 暂停处理的片照样不动."""
+        if retention_days <= 0:
+            return
+        roots = {path_key(root) for library in await self._repo.list_libraries() for root in library.roots}
+        total = PurgeSummary()
+        for trash_dir in await asyncio.to_thread(side_trash_dirs):
+            if path_key(trash_dir.parent) in roots:
+                continue
+            part = await purge_expired(
+                trash_dir.parent, retention_days=retention_days, max_bytes=0, keep=keep, ledger_only=True
+            )
+            total.batches += part.batches
+            total.bytes += part.bytes
+            total.failed.extend(part.failed)
+            total.kept.extend(f"{trash_dir.parent.name}/{name}" for name in part.kept)
+        self._report_kept(0, "库外的链接目录", total.kept)
+        if total.batches or total.failed:
+            logger.info(
+                "side trash purged by retention", batches=total.batches, bytes=total.bytes, failed=len(total.failed)
+            )

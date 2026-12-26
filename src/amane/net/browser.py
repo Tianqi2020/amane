@@ -106,6 +106,8 @@ _CLEARANCE_TIMEOUT_CAP_S = 15.0
 _CLEARANCE_BREAKER_LIMIT = 3
 # 熔断后的冷却时间 (秒): 到期重新允许复用 (出口 / 指纹问题可能已恢复), 再连续失败则立即重新熔断.
 _CLEARANCE_BREAKER_COOLDOWN_S = 600.0
+# (fork) 凭证拿到超过这么久才被拒 = 过期 (重新拿, 不计熔断); cf_clearance 约 30 分钟失效.
+_CLEARANCE_MAX_AGE_S = 25 * 60.0
 # 这些状态码说明 clearance 失效 (被拦); 其余非 200 (404 等) 与挑战无关, 只是这个 URL 不能直连取到, 不作废.
 _CLEARANCE_INVALID_STATUSES = frozenset({403, 503})
 # (fork) 带 cookie 的直连 POST (JavLibrary 状态同步): 只有 503 算 clearance 失效, 403 / 401 交回调用方.
@@ -275,10 +277,24 @@ async def _curl_clearance_post(
         return resp.status_code, resp.text
 
 
-class _Clearance:
-    __slots__ = ("cookies", "reused", "user_agent")
+def _clearance_expiry(cookies: object) -> float | None:
+    """(fork) solver 给的 cf_clearance 到期时刻 (unix 秒); 没给返回 ``None``."""
+    for item in cookies if isinstance(cookies, list) else []:
+        if isinstance(item, dict) and item.get("name") == "cf_clearance":
+            value = item.get("expires", item.get("expiry"))
+            if isinstance(value, int | float) and value > 0:
+                return float(value)
+    return None
 
-    def __init__(self, cookies: list[dict[str, str]], user_agent: str) -> None:
+
+class _Clearance:
+    __slots__ = ("cookies", "expires_at", "obtained_at", "reused", "user_agent")
+
+    def __init__(
+        self, cookies: list[dict[str, str]], user_agent: str, obtained_at: float, expires_at: float | None = None
+    ) -> None:
+        self.obtained_at = obtained_at  # (fork) monotonic
+        self.expires_at = expires_at  # (fork) unix 秒
         self.cookies = cookies
         self.user_agent = user_agent
         self.reused = False  # 是否至少成功复用过一次
@@ -1485,7 +1501,9 @@ class SolverBackend:
         cookies = filter_clearance_cookies(solution.get("cookies"), host)
         # 没有 cf_clearance 说明该页没过 Cloudflare 盾 (如 use_browser=always 的 JS 渲染站): 直连拿到的是原始 HTML, 不能替代渲染.
         if any(c["name"] == "cf_clearance" for c in cookies):
-            self._clearances[scope] = _Clearance(cookies, user_agent)
+            self._clearances[scope] = _Clearance(
+                cookies, user_agent, self._monotonic(), _clearance_expiry(solution.get("cookies"))
+            )
 
     async def _try_reuse_clearance(
         self,
@@ -1574,6 +1592,10 @@ class SolverBackend:
         if not current or clearance.reused:
             # 同一条 clearance 被并发请求同时判失效时, 只有第一个 (实际作废它的) 计入熔断.
             return
+        if self._monotonic() - clearance.obtained_at >= _CLEARANCE_MAX_AGE_S or (
+            clearance.expires_at is not None and time.time() >= clearance.expires_at
+        ):
+            return  # (fork) 放久了自然过期: 只是重新拿一个, 不说明出口或指纹对不上
         failures = self._clearance_quick_failures.get(scope, 0) + 1
         self._clearance_quick_failures[scope] = failures
         if failures >= _CLEARANCE_BREAKER_LIMIT and scope not in self._clearance_disabled:

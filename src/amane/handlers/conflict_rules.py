@@ -155,7 +155,17 @@ async def load_actor_identity(
     if number and holders:
         every = sorted({i for ids in holders.values() for i in ids})
         persons = await repo.get_actor_person_groups(every) if pages else []
+        # (fork) 同名几位里官方女优编号指得出是哪一位的, 先按编号; 再看各位的资料页谁列了本片
+        by_official = await repo.get_film_official_actor_ids(number, list(holders))
         for name, by_id in holders.items():
+            official = by_official.get(name)
+            if official in by_id:
+                settled[name] = (
+                    frozenset({official}),
+                    ("official_person_id",),
+                    _current_name({official: by_id[official]}),
+                )
+                continue
             winner = settle_by_film_pages(by_id.keys(), pages, persons)
             if winner is not None:
                 basis = tuple(sorted({site for i in winner for site in pages.get(i, ())}))
@@ -180,6 +190,13 @@ async def load_actor_identity(
     established = await repo.established_actor_ids(single_ids, exclude_metadata_id)
     placeholders = await repo.placeholder_actor_ids(single_ids, exclude_metadata_id)
     lone = await repo.lone_actor_ids(single_ids, exclude_metadata_id)
+    known_names: Mapping[int, tuple[str, ...]] = {}
+    verified: set[int] = set()
+    birthdays: Mapping[int, str] = {}
+    if number and single_ids:  # (fork) 出演名单收尾裁定用 (``aggregate/cast_ruling.py``)
+        known_names = await repo.get_actor_known_names(single_ids)
+        verified = await repo.get_identity_verified_actor_ids(single_ids)
+        birthdays = await repo.get_actor_birthdays(single_ids)
     out: dict[str, ActorEntity] = {}
     for name, (ids, gender, ambiguous) in found.items():
         _, basis, display = settled.get(name, (frozenset(), (), ""))
@@ -196,6 +213,9 @@ async def load_actor_identity(
             settled_by=basis,
             display=display,
             film_pages=tuple(sorted({site for i in ids for site in pages.get(i, ())})),
+            known_names=tuple(dict.fromkeys(n for i in sorted(ids) for n in known_names.get(i, ()))),  # (fork)
+            identity_verified=not ambiguous and bool(ids) and ids <= verified,  # (fork)
+            birthday=next((birthdays[i] for i in ids if i in birthdays), "") if len(ids) == 1 else "",  # (fork)
         )
     for name, (winner, _, display) in settled.items():
         # 名单会改写成定出的实体的展示名: 它也要认得出是这个实体 (没在这批名字里查过时补一条; 查过的不动)

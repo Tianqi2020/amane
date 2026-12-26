@@ -92,6 +92,8 @@ async def scan_placeholders(
     """按占位图表扫已存的资源, 出清单 (网址 / 用到它的影片番号与字段 / 演员).
 
     ``mark=true`` 时命中占位表的行打 ``meta["placeholder"]`` (不删行、不删文件), 大小疑似的记进待审清单; 默认只出清单.
+
+    (fork) 只给程序 / 脚本用, 界面没有入口.
     """
     req = req or PlaceholderScanRequest()
     policy = size_policy_from_config(config.hot.scraping)

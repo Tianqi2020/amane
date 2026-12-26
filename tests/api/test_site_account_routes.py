@@ -73,7 +73,7 @@ async def test_editing_one_account_keeps_the_rest_and_removing_needs_confirmatio
     refused = await _patch(client, accounts={"b": None})
     assert refused.status_code == 409
     paths = refused.json()["detail"]["paths"]
-    assert paths == ["scraping.site_config.javdb.accounts.b.cookie"]
+    assert paths == [f"scraping.site_config.javdb.accounts.b.{item}" for item in ("cookie", "exits")]
     confirmed = await client.patch(
         "config", json={"scraping": {"site_config": {"javdb": {"accounts": {"b": None}}}}, "_confirm_clear": paths}
     )

@@ -206,6 +206,7 @@ export const SETTINGS_LAYOUT = [
               "costar_supplement",
               "costar_gap_narrow",
               "rescue_auto_retry",
+              "online_backfill",
               "rescue_resolve_filled",
               "avwiki_alt_slug",
               "rescue_fault_threshold",
@@ -320,7 +321,6 @@ export const SETTINGS_LAYOUT = [
             section: "actor_scraping",
             title: "actorIdentity",
             fields: [
-              "identity_min_foreign_films",
               "identity_foreign_conflict_ratio",
               "identity_female_only_sites",
               "identity_ts_genres",
@@ -419,6 +419,7 @@ export const SETTINGS_LAYOUT = [
           },
           { section: "legacy_cleanup" },
           { section: "trash" },
+          { section: "undo" },
         ],
       },
       {
@@ -680,6 +681,7 @@ export const SETTINGS_LAYOUT = [
         id: "data",
         blocks: [
           { section: "sources" },
+          { section: "backup" },
           {
             section: "logging",
             advanced: ["debug_modules", "debug_capture_images", "debug_capture_videos"],

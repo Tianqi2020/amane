@@ -21,6 +21,7 @@ import { DependencyPage } from "@/components/dependencies/dependency-page"; // (
 import { DependencyUpdatesBadge } from "@/components/dependencies/dependency-updates-badge"; // (fork)
 import { NetworkCheckPage } from "@/components/network-check/network-check-page"; // (fork)
 import { PluginsPanel } from "@/components/plugins/plugins-panel"; // (fork)
+import { useUnsavedGuard } from "@/hooks/use-unsaved-guard"; // (fork)
 import type { JSONSchemaObject } from "@/components/schema-form/schema"; // (fork)
 import { SchemaForm } from "@/components/schema-form/schema-form";
 import { TestModeCard } from "@/components/test-mode/test-mode-card";
@@ -58,11 +59,10 @@ const BLOCK_CARDS: Partial<Record<string, () => ReactNode>> = {
 /** (fork) 各表单共用的取值与保存. */
 interface FormSource {
   values: Record<string, Record<string, unknown>>;
-  onSave: (section: string, patch: Record<string, unknown>) => void;
+  /** `onSaved` 只在这次提交存成功后调用, 交出它的表单才算自己存成了. */
+  onSave: (section: string, patch: Record<string, unknown>, onSaved?: () => void) => void;
   saving: boolean;
   serverErrors: Record<string, string>;
-  /** 最近一次保存成功的 section 与时间, 交给对应表单在新值到达后重置. */
-  saved?: { section: string; at: number };
 }
 
 /** (fork) 交给 PAGE_SHELLS 的内容. */
@@ -92,7 +92,6 @@ const PAGE_SHELLS: Partial<Record<string, (context: ShellContext) => ReactNode>>
           onSave: context.onSave,
           saving: context.saving,
           serverErrors: context.serverErrors,
-          savedAt: context.saved?.section === "scraping" ? context.saved.at : undefined,
         };
         if (account !== null) return <SiteAccountForm {...form} account={account} />;
         if (siteCredentialSchema(context.root, site) === null) return null;
@@ -234,7 +233,7 @@ function BlockForm({
   onDirtyChange?: (dirty: boolean) => void;
 }) {
   const label = useLabels();
-  const { values, onSave, saving, serverErrors, saved } = source;
+  const { values, onSave, saving, serverErrors } = source;
   const note = block.title
     ? label.blockNote(block.title)
     : block.primary
@@ -262,10 +261,10 @@ function BlockForm({
           values={values[block.section] ?? {}}
           i18nPrefix="settings:fields"
           actionsPlacement={affix ? "affix" : "inline"}
-          onSave={(patch) => onSave(block.section, patch)}
+          onSave={(patch, onSaved) => onSave(block.section, patch, onSaved)}
           saving={saving}
           serverErrors={serverErrors}
-          savedAt={saved?.section === block.section ? saved.at : undefined}
+          deepPatch
           advancedKeys={block.advanced}
           advancedLabel={label.advanced}
           onDirtyChange={onDirtyChange}
@@ -306,6 +305,8 @@ function SectionedBlocks({
       ),
     [page.blocks],
   );
+  // (fork) 藏起来的段里副作用是停掉的, 它自己的离开提醒不在: 由这里按各段的标记拦.
+  useUnsavedGuard(dirty.size > 0 && !source.saving);
   return (
     <Tabs
       value={anchor ?? page.blocks[0]?.anchor ?? null}

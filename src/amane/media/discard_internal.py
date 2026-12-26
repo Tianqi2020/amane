@@ -300,7 +300,9 @@ async def pack_internal(
             continue
         try:
             for cached in item.files:
-                await asyncio.to_thread(fsops.remove, cached.path, missing_ok=True, kind=outputs.OutputKind.OTHER)
+                await asyncio.to_thread(
+                    fsops.remove, cached.path, missing_ok=True, kind=outputs.OutputKind.OTHER, own_new_file=True
+                )
                 outcome.files_removed += 1
             await store.invalidate(url)
         except OSError as exc:

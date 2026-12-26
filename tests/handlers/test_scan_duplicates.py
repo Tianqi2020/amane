@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import asyncio
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from amane.app.alerts import AlertBoard
 from amane.db.models import LibrarySeriesKind
-from amane.handlers import RefreshHandler, RefreshPayload, ScanMode
+from amane.events import EventBus
+from amane.handlers import RefreshHandler, RefreshPayload, ScanMode, scan_duplicates
 from amane.handlers.scan_duplicates import SCAN_ONLY_DUPLICATES_ALERT, refresh_scan_only_alerts
 from amane.handlers.scrape import set_alert_sink
 from amane.organize import duplicates as duplicates_module
 from amane.parsing import ContentType
 from amane.parsing.nfo_files import is_nfo_backup
+from amane.scheduler.service import WatcherService
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -101,7 +104,7 @@ async def test_same_number_in_scan_only_library_raises_alert(
     assert NUMBER in alert.params["detail"]
     assert str(a) in alert.params["detail"]
     assert str(b) in alert.params["detail"]
-    assert "normal" in alert.params["detail"]
+    assert "normal" not in alert.params["detail"]  # (fork) 默认的版本不写
     # 只提醒: 文件与库记录都不动, 没有搁置的审核.
     assert a.exists() and b.exists()
     assert len(await repo.list_media_files(library_id=lib.id, limit=None)) == 2
@@ -246,7 +249,7 @@ async def test_alert_version_uses_entry_content_type(repo: Repository, tmp_path:
         await repo.create_media_file(lib.id, path=str(path), metadata_id=meta.id, number=NUMBER, size=5)
 
     assert await refresh_scan_only_alerts(repo, board) == 1
-    assert "uncensored/content_type" in _alerts(board)[0].params["detail"]
+    assert "(无码, 按条目类型判)" in _alerts(board)[0].params["detail"]  # (fork)
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -627,3 +630,34 @@ async def test_startup_rebuild_shares_single_flight_with_library_changes(
     await _drain_background()
 
     assert (calls, peak) == (2, 1)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_watched_new_files_recheck_once_per_batch(
+    repo: Repository, tmp_path: Path, board: AlertBoard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork) 库监控新登记的文件也要提醒同番号 (用户 12-12); 一批到达只重算一次."""
+    lib = await _library(repo, tmp_path / "scan", "只扫描")
+    assert lib.id is not None
+    monkeypatch.setattr(scan_duplicates, "SCAN_ALERT_BATCH_SECONDS", 0.2)
+    real = scan_duplicates.refresh_scan_only_alerts
+    rebuilds: list[int] = []
+
+    async def counted(*args: Any, **kwargs: Any) -> int:
+        rebuilds.append(1)
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(scan_duplicates, "refresh_scan_only_alerts", counted)
+    service = WatcherService(repo, EventBus(), use_polling=True)
+    for rel in (f"a/{NUMBER}.mp4", f"b/{NUMBER} 2.mp4", "c/AIAV-002.mp4"):
+        await service._on_file_found(_video(tmp_path / "scan", rel), lib.id)
+    assert _alerts(board) == []
+
+    for _ in range(200):
+        if _alerts(board):
+            break
+        await asyncio.sleep(0.05)
+    [alert] = _alerts(board)
+    assert NUMBER in alert.params["detail"]
+    await asyncio.sleep(0.4)
+    assert rebuilds == [1]

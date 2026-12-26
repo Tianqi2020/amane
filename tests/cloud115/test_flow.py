@@ -750,3 +750,15 @@ async def test_junk_outside_film_folders_and_files_out_of_scope_stay(repo: Repos
 async def test_scope_boundaries(path: str, covers: bool, enters: bool) -> None:
     scope = Scope(include=("/a/b",), exclude=("/a/b/skip",), archive="/Amane")
     assert (scope.covers(path), scope.enters(path)) == (covers, enters)
+
+
+async def test_plan_preview_follows_new_rules_without_writing(repo: Repository) -> None:
+    """(fork) 预览按新规则算, 但不改索引; 执行清单 / 改设置时才写回."""
+    fake = FakeCloud115()
+    fake.add("/a/加群看更多.mp4", size=10)
+    await _scan(fake, repo, _cfg(junk_keyword_max_mb=300))
+
+    plan = await current_plan(repo, _cfg(junk_keywords=[]), {})
+
+    assert not plan.deletes
+    assert [row.category for row in await repo.cloud115_files()] == ["junk"]

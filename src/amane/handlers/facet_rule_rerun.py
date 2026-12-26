@@ -25,7 +25,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
@@ -41,13 +41,15 @@ from .models import (
     FacetDedupPayload,
     FacetNamesSyncPayload,
     GenreCanonicalizePayload,
+    ScrapePayload,
     SeriesRefreshPayload,
 )
-from .rule_rerun import pending_movie_rules, queue_rule_rerun
+from .rule_rerun import pending_movie_rules, queue_rule_rerun, reparse_sites
 
 if TYPE_CHECKING:
     from ..db.repository import Repository
     from ..lineage.store import LineageStore
+    from ..parsing import ContentType
 
 logger = structlog.get_logger()
 
@@ -56,6 +58,7 @@ __all__ = ["ACTOR_RERUN_SOURCE", "FACET_RERUN_SOURCE", "FacetRuleRerun", "Planne
 FACET_RERUN_SOURCE = "facet_rule_rerun"
 """分组参数 ``source`` 的取值: 认出分类重跑分组."""
 ACTOR_RERUN_SOURCE = "actor_rule_rerun"
+REFETCH_SOURCE = "rule_refetch"
 """演员登记的自动重跑分组."""
 FAILED_ACTORS_PARAM = "failed_actors"
 """演员重跑分组的参数: 没重算成的演员 ``[{"id", "name"}]``."""
@@ -152,16 +155,28 @@ class FacetRuleRerun:
         return finished_at is None or finished_at < self.started_at
 
     async def _busy(self) -> bool:
+        """``settled`` / ``underway`` 问的「还有没做完的」; 含影片登记的联网补取 (登记排上补取就记完成, 活还在做). 往下排 (``_advance``) 不看它,
+        补取不挡演员、分类登记."""
         return await self._repo.recompute_busy() or await self._repo.rerun_active(
-            (ACTOR_RERUN_SOURCE, FACET_RERUN_SOURCE)
+            (ACTOR_RERUN_SOURCE, FACET_RERUN_SOURCE, REFETCH_SOURCE)
         )
+
+    async def settled(self) -> bool:
+        """(fork) 登记过的重跑全部记下且没有在跑的. 只读, 不往下排 (给只需等它做完的启动任务问)."""
+        store = self._get_store()
+        if store is None:
+            return True
+        done = await rerun_rule_ids(store)
+        return all(c.id in done for c in self._all) and not await self._busy()
 
     async def underway(self) -> bool:
         """整串重跑 (影片 → 演员 → 分类) 还没走完: 给要等它走完的钩子 (批量刮削后的查重、NFO 过期检查) 问.
 
         没有在跑的就先往下排一步再看: 光看「有没有在跑」, 会在两步之间的空当误以为走完了."""
-        if self._get_store() is None or self._finished:
+        if self._get_store() is None:
             return False
+        if self._finished:  # 登记全记下了, 最后排的补取可能还没做完
+            return await self._repo.rerun_active((REFETCH_SOURCE,))
         if await self._busy():
             return True
         await self._advance()
@@ -197,6 +212,47 @@ class FacetRuleRerun:
         if ids and Path(store.path).exists():
             await mark_rerun(store, ids, run_id=run_id, task_id=task_id)
 
+    async def _queue_refetch(self, ids: Collection[str]) -> bool:
+        """(fork) 刚记完的影片登记里要联网补取的来源: 给相关的片 (等它名单的, 或实体发售日取自它的) 排只补这些站的刮削.
+        所有登记、所有站合成一组一次建 (一部片一个任务): 同一来源的分组要做完才能建下一组, 分开建后面的会被挡掉; 一次建成中断了也不会漏站.
+        只排一次: 排过的 (中断后再走到) 不重排. 返回假 = 上一组还没做完, 这次没排上: 调用方不能记登记完成."""
+        pending = [
+            change
+            for change in self._all
+            if change.id in ids and change.refetch and not await self._repo.rerun_groups(REFETCH_SOURCE, [change.id])
+        ]
+        wanted: dict[tuple[str, ContentType, str], list[str]] = {}
+        for change in pending:
+            for site in change.refetch:
+                pick = self._repo.films_dated_by if change.refetch_dated else self._repo.films_waiting_for_cast_list
+                for film in await pick(site):
+                    sites = wanted.setdefault(film, [])
+                    if site not in sites:
+                        sites.append(site)
+        if not wanted:
+            return True
+        tasks = [
+            (
+                TaskType.SCRAPE,
+                ScrapePayload(
+                    number=number,
+                    content_type=content_type,
+                    variant=variant,
+                    only_sites=sites,
+                    fresh_sites=sites,  # 以前答过「没有」的、库里有没写出演者的旧快照的, 都要真的再问
+                    ask_named=True,
+                    no_organize=True,
+                ).model_dump(mode="json"),
+            )
+            for (number, content_type, variant), sites in wanted.items()
+        ]
+        rule_ids = [change.id for change in pending]
+        if await self._repo.create_rerun_group(REFETCH_SOURCE, rule_ids, tasks, priority=BACKFILL_PRIORITY) is None:
+            logger.info("rule refetch deferred, previous refetch still running", rule_changes=rule_ids)
+            return False
+        logger.info("rule refetch queued", rule_changes=rule_ids, films=len(tasks))
+        return True
+
     async def _advance_movies(self, store: LineageStore, done: set[str]) -> set[str]:
         """记下已经重算并采用完的影片登记; 还有剩的就排重算. 返回这次记下的. 调用时没有离线重算与采用在跑."""
         recomputes = await self._repo.rule_recomputes()
@@ -206,6 +262,8 @@ class FacetRuleRerun:
                 continue
             ids = [i for i in pending_movie_rules(done | marked, self._all) if i in recompute.rule_ids]
             if ids:
+                if not await self._queue_refetch(ids):  # 先排补取再记完成: 两步之间中断, 下次还走得到这里
+                    return marked  # 没排上: 这些登记留着, 上一组做完的分组通知会再走到这里
                 await self._mark(store, ids, run_id=recompute.run_id, task_id=recompute.task_id)
                 marked |= set(ids)
                 logger.info("rule rerun finished", source="rule_rerun", rule_changes=ids, task_id=recompute.task_id)
@@ -255,17 +313,21 @@ class FacetRuleRerun:
         return _ActorStep(blocks=False)
 
     async def _queue_actors(self, rule_ids: Sequence[str], actor_ids: Sequence[int]) -> _ActorStep:
+        sites = reparse_sites(rule_ids, self._actor_changes)  # (fork) 解析改了的站
+        refetch = [site for c in self._actor_changes if c.id in rule_ids for site in c.refetch]  # (fork) 默认空
         tasks = [
             (
                 TaskType.ACTOR_SCRAPE,
-                ActorScrapePayload(actor_id=i, offline=True, no_organize=True).model_dump(mode="json"),
+                ActorScrapePayload(
+                    actor_id=i, offline=True, no_organize=True, reparse_sites=sites, refetch_sites=refetch
+                ).model_dump(mode="json"),
             )
             for i in actor_ids
         ]
         group_id = await self._repo.create_rerun_group(ACTOR_RERUN_SOURCE, rule_ids, tasks, priority=BACKFILL_PRIORITY)
-        if group_id is not None:
+        if group_id:  # 全部复用了别处已排的 (``RERUN_ALREADY_QUEUED``): 没有新组, 同样等它们做完
             logger.info("actor rule rerun queued", group_id=group_id, rule_changes=rule_ids, actors=len(tasks))
-        return _ActorStep(blocks=True, group_id=group_id)
+        return _ActorStep(blocks=True, group_id=group_id or None)
 
     async def _note_failures(self, group_id: int, outcomes: dict[int, TaskStatus], *, unfinished: bool) -> None:
         """没重算成的演员写进分组参数并记一条警告: 记不记已重跑都让人看得见是谁."""
@@ -307,6 +369,6 @@ class FacetRuleRerun:
         if not missing:
             return None
         group_id = await self._repo.create_rerun_group(FACET_RERUN_SOURCE, waiting, list(missing.values()))
-        if group_id is not None:
+        if group_id:
             logger.info("facet rule rerun queued", group_id=group_id, rule_changes=waiting, tasks=len(missing))
-        return group_id
+        return group_id or None

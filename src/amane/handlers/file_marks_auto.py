@@ -115,9 +115,12 @@ class FileMarksHandler(TaskHandler[FileMarksPayload, FileMarksTaskResult]):
                 return self._skipped(payload, f"不满足自动更新条件: {reason}", path=media.path)
             # 以执行时的字幕为准: 库关了字幕发现, 或有→无时上次判成中文的那份偶发读不出, 生效值为假只是没读到,
             # 不能据此去掉 NAS 上的标记 (口径同扫描: 空文件 / 二进制等确定结论照常采用).
-            state = await judge_external_subtitle(
-                Path(media.path), library.subtitle_extensions or [], previous=media.subtitle_judgement
-            )
+            try:
+                state = await judge_external_subtitle(
+                    Path(media.path), library.subtitle_extensions or [], previous=media.subtitle_judgement
+                )
+            except OSError:  # (fork)
+                return self._skipped(payload, "字幕目录读不出, 不改 NFO 与图片", path=media.path)
             disabled = subtitle_detection_disabled(state.judgement)
             if disabled or (
                 not state.has_subtitle

@@ -44,13 +44,16 @@ import {
   DiscardMovieNfoResultView,
 } from "@/components/task/discard-movie-nfo-result";
 import { DiscardDataPackResultView } from "@/components/task/discard-data-pack-result";
+import { PagesCheckRescrape } from "@/components/task/pages-check-rescrape"; // (fork)
 import { useUndoRejudgeTask } from "@/components/reviews/use-rejudge";
 import { assertNever } from "@/lib/exhaustive";
 import { toneColor } from "@/lib/ui-colors";
+import { javlibraryFailureLabel } from "@/lib/javlibrary-failure";
 import { SITE_OUTCOME_KINDS } from "@/lib/exhaustive-maps";
 import type { TaskResult } from "@/lib/task/display";
 import { OriginLink } from "@/components/common/origin-link";
 import { NameLocalizeCounts } from "@/components/localized-names/name-localize-result"; // (fork)
+import { translationFailureLine } from "@/lib/translation-failure-line"; // (fork)
 
 interface TaskResultPanelProps {
   result: TaskResult | null;
@@ -1079,6 +1082,11 @@ function PerformerFlagSyncCounts({
           {t("result.performerFlagSync.stopped", { value: result.stopped })}
         </Text>
       )}
+      {result.stopped_url && (
+        <Text size="xs" c="dimmed" style={{ wordBreak: "break-all" }}>
+          {result.stopped_url}
+        </Text>
+      )}
       {!result.skipped && (
         <Text size="xs" c="dimmed">
           {t("result.performerFlagSync.lists", {
@@ -1112,7 +1120,7 @@ function JavlibrarySyncCounts({
     );
   }
   const failures = Object.entries(result.failures ?? {})
-    .map(([category, count]) => `${category} ${count}`)
+    .map(([category, count]) => `${javlibraryFailureLabel(t as never, category)} ${count}`)
     .join(", ");
   return (
     <Stack gap={4}>
@@ -1179,7 +1187,7 @@ function JavlibraryWantCounts({
     );
   }
   const failures = Object.entries(result.failures ?? {})
-    .map(([category, count]) => `${category} ${count}`)
+    .map(([category, count]) => `${javlibraryFailureLabel(t as never, category)} ${count}`)
     .join(", ");
   return (
     <Stack gap={4}>
@@ -1479,6 +1487,7 @@ function SourcesPagesCheckCounts({
                 .map(([site, count]) => `${site} ${count}`)
                 .join(" · ")}
             </Text>
+            <PagesCheckRescrape category={category} sites={bySite[category] ?? {}} />
           </Stack>
         ))
       )}
@@ -2135,7 +2144,7 @@ function ActorOverviewTranslateCounts({
 }: {
   result: Extract<TaskResult, { type: "actor_overview_translate" }>;
 }) {
-  const { t } = useTranslation("tasks");
+  const { t } = useTranslation(["tasks", "metadata"]);
   const badges = [
     ["requested", result.requested ?? 0, "gray"],
     ["translated", result.translated ?? 0, "teal"],
@@ -2155,7 +2164,7 @@ function ActorOverviewTranslateCounts({
       </Group>
       {failures.map((line) => (
         <Text key={line} size="xs" c="yellow">
-          {line}
+          {translationFailureLine(t as unknown as (key: string) => string, line)}
         </Text>
       ))}
     </Stack>
@@ -3045,6 +3054,8 @@ function rescueNoteText(t: TFunction<"tasks">, note: RescueNote): string {
       return t("result.rescueNote.single_source", { field, site: chosen });
     case "actors_contradict":
       return t("result.rescueNote.actors_contradict", { values });
+    case "actors_replaced":
+      return t("result.rescueNote.actors_replaced", { values });
     case "field_disagreement":
       return t("result.rescueNote.field_disagreement", {
         field,

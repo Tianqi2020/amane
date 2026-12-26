@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import stat
 from collections.abc import Sequence
@@ -11,6 +12,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ..db.holds import HELD_LABEL
 from ..db.models import TaskErrorKind
 from ..db.repo_types import RemovedMediaFiles
 from ..library import (
@@ -24,6 +26,7 @@ from ..library import (
     OrphanScan,
     ancestor_dirs,
     delete_target,
+    op_intents,
     prune_empty_dirs,
     same_path,
 )
@@ -31,8 +34,11 @@ from ..library.cleanup.footprint import LIKELY_VIDEO_EXTENSIONS
 from ..library.cleanup.inventory import InventoryEntryKind
 from ..library.cleanup.orphan import JunkKind, classify_junk
 from ..library.cleanup.tree_check import file_refusal, tree_refusal
+from ..library.presence import confirm_missing
 from ..library.recycle import RecycleBatch, TrashBatchKind
+from ..library.trash_janitor import held_in_trash
 from ..utils.path import is_name_surrogate, path_key
+from ..utils.settle import settle_before_cancel
 from ..utils.threads import in_thread, path_is_dir
 from ._common import LibraryTaskLocks
 from .duration_review import recheck_after_removal
@@ -82,7 +88,9 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
     async def handle(self, payload: DeletePayload) -> TaskResult[DeleteResult]:
         inventory = self._inventory_store.get(payload.inventory_id)
         if inventory is None:
-            return TaskResult(success=False, error="清单不存在或已过期, 请重新扫描后再确认")
+            return TaskResult(
+                success=False, error="清单不存在或已过期, 请重新扫描后再确认", error_kind=TaskErrorKind.PREVIEW_EXPIRED
+            )
         if inventory.library_id != payload.library_id:
             return TaskResult(success=False, error="清单与目标库不一致")
 
@@ -102,7 +110,11 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
         async with lock:
             # 复验在锁内: 同一份清单被两次提交时, 只有先拿到锁的那次能执行.
             if inventory.executed:
-                return TaskResult(success=False, error="该清单已经执行过, 请重新扫描后再确认")
+                return TaskResult(
+                    success=False,
+                    error="该清单已经执行过, 请重新扫描后再确认",
+                    error_kind=TaskErrorKind.PREVIEW_EXPIRED,
+                )
             # 预检已全部通过, 从这里开始动盘: 清单随即作废, 取消 / 崩溃 / 中途失败都算.
             # 半执行的快照留在面板上只会显示一批磁盘上已经没有的条目, 而重跑它没有意义 —
             # 重跑既不会恢复已删的文件, 也不会补上没删的. 预检失败不置位: 一次都没动盘, 重试是合理的.
@@ -137,14 +149,31 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
         # 复验的探测按目录记忆: 同一目录下的条目走的是同一趟路, 网络盘上这是删除的主要开销.
         probe = _MediaProbe(orphan_scan=orphan_scan) if orphan_scan is not None else None
         tally = DeleteTally()
+        held_failed = 0  # (fork) 因影片暂停处理留下的
         removed_paths: list[Path] = []
+        moved: list[tuple[Path, Path]] = []  # (fork) 挪进回收目录的 (原路径, 现路径): 记进删文件行的修改记录
         reverify_rejected = 0
         total = len(targets)
         film_extensions = _film_extensions(self._config)
         task_id = structlog.contextvars.get_contextvars().get("task_id")
         batch = RecycleBatch.start(TrashBatchKind.DELETE, task_id=task_id if isinstance(task_id, int) else None)
+        # (fork) 暂停处理的片什么清理都不动; 读不出标记时抛异常, 一个都不删.
+        hold_keys = await self._repo.processing_hold_keys()
+        held = await self._repo.held_paths([str(entry.path) for entry in targets]) if hold_keys else set()
         await self.report_progress(0, total, "delete")
+        # (fork) 动手前记下: 中途被杀时启动后把已挪走的补删索引行
+        token = op_intents.begin(
+            "delete",
+            library_id=inventory.library_id,
+            root=str(library_root),
+            targets=[str(entry.path) for entry in targets],
+        )
         for i, entry in enumerate(targets, start=1):
+            if str(entry.path) in held or held_in_trash(entry.path, library_root, hold_keys):
+                tally.record(DeleteOutcome(status="failed", error=f"{HELD_LABEL}, 留下没删: {entry.path}"))
+                held_failed += 1
+                await self.report_progress(i, total, entry.path.name)
+                continue
             refusal = await _reverify(
                 entry,
                 probe=probe,
@@ -158,7 +187,16 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
                 logger.warning("delete reverify rejected", path=str(entry.path), reason=refusal)
                 await self.report_progress(i, total, entry.path.name)
                 continue
-            outcome = await delete_target(entry.path, library_root=library_root, batch=batch)
+            try:
+                outcome = await settle_before_cancel(_delete_noting(entry.path, library_root, batch, moved))
+            except asyncio.CancelledError:
+                # (fork) 取消时已经挪走的当场补删库记录 (连在挪的这一项), 不用等下次启动
+                await settle_before_cancel(
+                    self._drop_moved_rows(
+                        inventory.library_id, library_root, [*removed_paths, entry.path], token, moved
+                    )
+                )
+                raise
             tally.record(outcome)
             if outcome.status != "failed":
                 removed_paths.append(entry.path)
@@ -166,7 +204,8 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
                 logger.warning("delete item failed", path=str(entry.path), error=outcome.error)
             await self.report_progress(i, total, entry.path.name)
 
-        indexed = await self._delete_index_rows(inventory.library_id, removed_paths)
+        indexed = await self._delete_index_rows(inventory.library_id, removed_paths, moved)
+        op_intents.done(token)
         pruned = 0
         if payload.prune_empty_dirs and removed_paths:
             candidates: set[Path] = set()
@@ -183,6 +222,7 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
             deleted=tally.deleted,
             changed=tally.changed,
             failed=tally.failed,
+            held_failed=held_failed,
             freed_bytes=tally.freed_bytes,
             trashed_bytes=tally.trashed_bytes,
             trash_batches=batch.names,
@@ -198,6 +238,7 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
                 deleted=tally.deleted,
                 changed=tally.changed,
                 failed=tally.failed,
+                held_failed=held_failed,
                 freed_bytes=tally.freed_bytes,
                 trashed_bytes=tally.trashed_bytes,
                 trash_batches=batch.names,
@@ -237,7 +278,22 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
             protected_dirs=protected_dirs,
         )
 
-    async def _delete_index_rows(self, library_id: int, targets: Sequence[Path]) -> int:
+    async def _drop_moved_rows(
+        self,
+        library_id: int,
+        library_root: Path,
+        paths: Sequence[Path],
+        token: str | None,
+        moved: Sequence[tuple[Path, Path]] = (),
+    ) -> None:
+        found = await confirm_missing({path: str(path) for path in paths}, str(library_root))
+        await self._delete_index_rows(library_id, found.absent, moved)
+        if not found.unknown:
+            op_intents.done(token)
+
+    async def _delete_index_rows(
+        self, library_id: int, targets: Sequence[Path], moved: Sequence[tuple[Path, Path]] = ()
+    ) -> int:
         """按路径删除已删目标的索引行; 目录目标按前缀. 不触碰 Metadata."""
         if not targets:
             return 0
@@ -247,10 +303,33 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
             if media.id is None:
                 continue
             if _matches(media.path, exact=keys, subtrees=keys):
-                removed.append(await self._repo.delete_media_file(media.id))
+                removed.append(await self._repo.delete_media_file(media.id, moved=_moved_with(media.path, moved)))
         # 删掉的行连带删了挂在上面的片长审核: 同一份副本剩下的分段 (没被删的) 重判, 否则门卡会放行.
         await recheck_after_removal(self._repo, self._config.video_info if self._config is not None else None, removed)
         return sum(gone.count for gone in removed)
+
+
+async def _delete_noting(
+    path: Path, library_root: Path, batch: RecycleBatch, moved: list[tuple[Path, Path]]
+) -> DeleteOutcome:
+    """(fork) 删一个目标并记下去向; 取消时在挪的这一项也记得到."""
+    outcome = await delete_target(path, library_root=library_root, batch=batch)
+    if outcome.moved is not None:
+        moved.append(outcome.moved)
+    return outcome
+
+
+def _moved_with(media_path: str, moved: Sequence[tuple[Path, Path]]) -> list[tuple[Path, Path]]:
+    """(fork) 恢复这个文件行时要一起搬回的: 它自己、装着它的目录、同目录里跟着它起名的字幕图片等."""
+    video = Path(os.path.normcase(media_path))
+    stem = video.stem
+    out: list[tuple[Path, Path]] = []
+    for original, stored in moved:
+        item = Path(os.path.normcase(str(original)))
+        sidecar = item.parent == video.parent and item.name.startswith((f"{stem}.", f"{stem}-"))
+        if item == video or item in video.parents or sidecar:
+            out.append((original, stored))
+    return sorted(out, key=lambda pair: os.path.normcase(str(pair[0])) != str(video))
 
 
 def _path_keys(paths: Sequence[str | Path], *, root: Path | None) -> set[str]:

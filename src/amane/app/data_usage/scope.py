@@ -18,12 +18,15 @@ from ...media.series_catalog_cache import SERIES_CATALOG_DIRNAME
 from ...media.watermarks import USER_DIRNAME
 from ...sources.pages import RAW_PAGES_DB_NAME, is_raw_pages_file
 from ...sources.store import SOURCES_DB_NAME, is_sources_file
+from ...undo.store import UNDO_DIRNAME  # (fork)
 from .models import DataUsageType
 
 RESOURCES_DIRNAME = "resources"
 
 _DB_NAMES = frozenset({"amane.db", "amane.db-wal", "amane.db-shm", "amane.db-journal"})
-_BACKUP_PREFIX = "amane.db.pre-migrate-"
+_BACKUP_NAME = re.compile(
+    r".+\.db\..+\.bak(\.part)?(-wal|-shm|\.json|\.ids\.gz|\.sealed)?|backups\.started"
+)  # (fork) 全部库的备份; 能不能删由保留规则决定
 _CONFIG_NAMES = frozenset({"config.toml", API_TOKEN_FILE, IMAGE_TOKEN_FILE})
 _TRANSLATION_NAMES = frozenset(
     {"translations.db", "translations.db-wal", "translations.db-shm", "translations.db-journal"}
@@ -46,7 +49,7 @@ _DIR_TYPES: dict[str, DataUsageType] = {
 
 DISPLAY_NAMES: dict[DataUsageType, str] = {
     DataUsageType.DATABASE: "amane.db",
-    DataUsageType.DATABASE_BACKUP: f"amane.db.pre-migrate-*.bak, {BACKUP_DIRNAME}",
+    DataUsageType.DATABASE_BACKUP: f"*.db.*.bak, {BACKUP_DIRNAME}",
     DataUsageType.CONFIG: "config.toml, token, image_token",
     DataUsageType.IMAGE_CACHE: RESOURCES_DIRNAME,
     DataUsageType.TRAILER_CACHE: RESOURCES_DIRNAME,
@@ -64,6 +67,7 @@ DISPLAY_NAMES: dict[DataUsageType, str] = {
     DataUsageType.TEST_MODE: TEST_MODE_DIRNAME,
     DataUsageType.WATERMARKS: USER_DIRNAME,
     DataUsageType.ARCHIVE: ARCHIVE_DIRNAME,
+    DataUsageType.UNDO_RECORDS: f"{ARCHIVE_DIRNAME}/{UNDO_DIRNAME}",
     DataUsageType.DISCARDED_DATA: DISCARDED_DIRNAME,
     DataUsageType.RAW_PAGES: RAW_PAGES_DB_NAME,
     DataUsageType.SOURCES: SOURCES_DB_NAME,
@@ -81,7 +85,7 @@ def classify_data_name(name: str) -> DataUsageType | None:
         return None
     if name in _DB_NAMES:
         return DataUsageType.DATABASE
-    if name.startswith(_BACKUP_PREFIX) and name.endswith(".bak"):
+    if _BACKUP_NAME.fullmatch(name):
         return DataUsageType.DATABASE_BACKUP
     if name in _CONFIG_NAMES:
         return DataUsageType.CONFIG
@@ -108,7 +112,11 @@ def data_dir_groups(data_dir: Path) -> dict[DataUsageType, list[Path]]:
         return groups
     for name in names:
         kind = classify_data_name(name)
-        if kind is not None:
+        if kind is DataUsageType.ARCHIVE:  # (fork) 撤销留档单独一项, 可清; 其余归档不可清
+            for child in sorted((data_dir / name).iterdir()) if (data_dir / name).is_dir() else []:
+                part = DataUsageType.UNDO_RECORDS if child.name == UNDO_DIRNAME else kind
+                groups.setdefault(part, []).append(child)
+        elif kind is not None:
             groups.setdefault(kind, []).append(data_dir / name)
     return groups
 

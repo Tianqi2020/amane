@@ -5,6 +5,7 @@ from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from ..aggregate.identity import FALLBACK_DIMENSION, RESCUE_UNVERIFIED_DIMENSION
+from ..aggregate.identity_corroboration import corroborating_sites  # (fork)
 from ..aggregate.reconcile import DifferenceReason
 from ..crawlers.same_number import UNDECIDED_DIMENSION
 from ..db.models import IdentityResolution, IdentityReview, IdentityReviewStatus, IdentityVerdict
@@ -117,7 +118,8 @@ def source_identity_finding(
         if UNDECIDED_DIMENSION in dimensions and not main:
             undecided_sites.append(item["site"])
             continue
-        labels = "、".join(_DIMENSION_LABEL.get(d, d) for d in dimensions)
+        labels = "、".join(_DIMENSION_LABEL.get(d, d) for d in dimensions) or "可比的信息不够, 核对不上"  # (fork)
+        main = main or "其余来源"
         parts.append(f"{item['site']} 与 {main} 不是同一部 ({labels})")
     lines = []
     if parts:
@@ -214,6 +216,28 @@ def merge_site_findings(old: IdentityFinding | None, new: IdentityFinding | None
     )
 
 
+_PROVABLE_REASONS = frozenset({str(DifferenceReason.SOURCE_CONFLICT), str(DifferenceReason.WITNESS_CONFLICT)})
+_UNPROVABLE_ROWS = frozenset({FALLBACK_DIMENSION, RESCUE_UNVERIFIED_DIMENSION, UNDECIDED_DIMENSION})
+
+
+async def _file_proves(repo: Repository, media_file_id: int, metadata_id: int, finding: IdentityFinding) -> bool:
+    """(fork) 站与站认成不同片, 但文件片长与标题已经证明了哪一边 (``identity_corroboration``): 不请人看."""
+    if not set(finding.difference_reasons) <= _PROVABLE_REASONS:
+        return False
+    if any(row.get("field") in _UNPROVABLE_ROWS for row in finding.differences) or "同一个番号有多部" in finding.reason:
+        return False
+    if any(mark in finding.reason for mark in (FALLBACK_REASON_PREFIX, UNVERIFIED_REASON_PREFIX)):
+        return False
+    meta = await repo.get_metadata(metadata_id)
+    if meta is None:
+        return False
+    doubted = {str(row["site"]) for row in finding.differences if row.get("site")}
+    proof = corroborating_sites(meta.raw or {}, doubted, await repo.copy_duration(media_file_id))
+    if proof:
+        current().info("identity doubt settled by file runtime", media_file_id=media_file_id, sites=proof)
+    return bool(proof)
+
+
 async def update_identity(
     repo: Repository,
     media_file_id: int,
@@ -238,6 +262,8 @@ async def update_identity(
         unfetched = {row["site"] for row in old_rows} & set(unverified_sites)
         if unfetched:
             site_part = site_part_of(pending, unfetched)
+    if site_part is not None and await _file_proves(repo, media_file_id, metadata_id, site_part):  # (fork)
+        site_part = None
     if site_part is None:
         if pending is not None:
             if not old_rows:

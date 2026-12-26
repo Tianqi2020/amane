@@ -53,6 +53,7 @@ async def test_cooled_down_failure_queues_a_single_site_scrape_and_counts(repo: 
     assert await schedule_actor_retries(repo, HotSettings(), now=NOW) == 1
     [task] = await _queued(repo)
     assert task.payload["actor_id"] == actor_id and task.payload["only_sites"] == ["javdb"] and task.priority == -2
+    assert task.payload["own_retry"] is True  # (fork)
     assert (await repo.actor_site_retry_counts())[(actor_id, "javdb")] == 1
 
 

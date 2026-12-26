@@ -1,3 +1,4 @@
+import contextlib
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -5,7 +6,9 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from .. import task_issues  # (fork)
 from ..db import TaskType
+from ..db.models import TaskErrorKind  # (fork)
 from ..library import (
     MEDIA_EXTENSIONS,
     InventoryStore,
@@ -22,7 +25,7 @@ from ..media.video_probe import probe_video_size
 from ..parsing import effective_definition, parse_file_info
 from ..utils.path import nfc_path, path_is_under, path_key
 from ..utils.threads import in_thread, path_is_dir
-from ._common import ExternalSubtitleState, judge_external_subtitle, register_media_file
+from ._common import ExternalSubtitleState, judge_external_subtitle, path_number, register_media_file
 from .duration_review import check_durations
 from .file_marks import auto_marks_ineligible_reason
 from .missing_files import RemovalBasis, judge_missing
@@ -130,6 +133,13 @@ def _is_ruled_out(path: Path, scope: Path, scan: LibraryScan) -> bool:
     )
 
 
+def path_number_fill(media: MediaFile, path: Path) -> MediaFileUpdates:
+    """(fork) 登记时还没写番号的行, 扫描时按文件名补上."""
+    if media.number is None and (number := path_number(path)) is not None:
+        return {"number": number}
+    return {}
+
+
 class _ScanMarks:
     """一次扫描里自动更新文件标记的收集: 要排的任务与推迟 (字幕还在写入或暂时读不出) 的个数."""
 
@@ -165,6 +175,12 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
             return TaskResult(success=False, error=f"不是目录: {payload.path}")
 
         library = await self._repo.get_library(payload.library_id)
+        if library is None:  # (fork) 库刚被删: 别往下写到外键出错
+            return TaskResult(
+                success=False,
+                error=f"媒体库 {payload.library_id} 不存在",
+                error_kind=TaskErrorKind.TARGET_MISSING,
+            )
         scan = LibraryScan(
             patterns=payload.patterns,
             trailer_pattern=library.trailer_pattern if library is not None else None,
@@ -311,7 +327,8 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
             # 时长变了 (补读到 / 内容换了作废) 的影片重新核对片长.
             try:
                 await check_durations(self._repo, self._video_info, sorted(duration_changed))
-            except Exception:
+            except Exception as exc:
+                task_issues.warn("扫描后的片长核对", f"{len(duration_changed)} 部影片", exc)
                 logger.warning("duration check after scan failed", exc_info=True)
 
         media_files = await self._repo.list_media_files(
@@ -479,14 +496,17 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
         library: Library | None,
         marks: _ScanMarks,
     ) -> int:
-        updates: MediaFileUpdates = {}
+        updates: MediaFileUpdates = path_number_fill(media, hit.path)  # (fork)
         mark: FileMarksPayload | None = None
         # 字幕随遍历已建好索引 (hit.subtitles); 没有 (None) 时 judge_external_subtitle 自行列同目录.
         # 字幕文件与规则都没变时沿用库里的判定记录, 不重读.
+        state = None
         if library is not None:
-            state = await judge_external_subtitle(
-                hit.path, library.subtitle_extensions, previous=media.subtitle_judgement, files=hit.subtitles
-            )
+            with contextlib.suppress(OSError):  # (fork) 字幕目录读不出: 这次不动中字结论
+                state = await judge_external_subtitle(
+                    hit.path, library.subtitle_extensions, previous=media.subtitle_judgement, files=hit.subtitles
+                )
+        if library is not None and state is not None:
             changes = state.changes_for(media)
             mark, defer = await self._auto_file_marks(media, state, library) if changes else (None, False)
             if defer:

@@ -7,6 +7,7 @@ from ...agent.sql import SqlSandboxError, as_id_subquery_sql
 from ...db.models import SavedQueryEntity, SortOrder
 from ...db.repo_types import SavedQueryUpdates
 from ...db.repository import Repository
+from ...enum_text import enum_text  # (fork)
 from ...utils.model import to_resp
 from ..deps import AgentDep, RepoDep, RuntimeDep
 from ..models.saved_queries import (
@@ -46,7 +47,7 @@ async def _validate_saved_query(service: AgentService, sql: str, entity: SavedQu
     try:
         await service.executor.validate_saved_query(sql, entity=entity, timeout_ms=service.config.sql_timeout_ms)
     except ValueError as exc:
-        raise HTTPException(400, detail=f"{entity.value} 预设的 SQL 必须返回 id 列") from exc
+        raise HTTPException(400, detail=f"{enum_text(entity)}预设的 SQL 必须返回 id 列") from exc
     except SqlSandboxError as exc:
         raise HTTPException(400, detail=f"SQL 校验失败: {exc}") from exc
 

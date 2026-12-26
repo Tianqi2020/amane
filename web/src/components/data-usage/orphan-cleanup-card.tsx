@@ -44,6 +44,8 @@ const PROTECT_REASONS = [
   "performer_flag",
   "trusted_site",
   "pending_costar",
+  "manual_id",
+  "restored",
 ] as const;
 
 export function OrphanCleanupCard({ busy }: { busy: boolean }) {
@@ -137,7 +139,6 @@ export function OrphanCleanupCard({ busy }: { busy: boolean }) {
             {!report.dry_run ? (
               <Alert color={toneColor("progress")} variant="light">
                 {t("orphans.done", { total: report.deleted_total ?? 0 })}
-                {report.archive != null ? ` ${t("orphans.archive", { path: report.archive })}` : ""}
                 {report.backup != null ? ` ${t("orphans.backup", { path: report.backup })}` : ""}
               </Alert>
             ) : null}
@@ -183,6 +184,9 @@ export function OrphanCleanupCard({ busy }: { busy: boolean }) {
             ) : null}
           </Stack>
         ) : null}
+        <Text size="xs" c="dimmed">
+          {t("orphans.history")}
+        </Text>
       </Stack>
     </Paper>
   );

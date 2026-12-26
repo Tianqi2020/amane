@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 
     from ..config import HotSettings
     from ..events import EventBus
+    from ..handlers.op_recovery import RecoveryReport
 
 logger = structlog.get_logger()
 
@@ -40,6 +41,15 @@ CODE_MISSING_DEPENDENCY = "missing_dependency"
 
 CODE_PROCESSING_HOLD_TRASH_KEPT = "processing_hold_trash_kept"
 """(fork) 暂停处理中, 回收目录有批次没自动清: ``params = {"library": 库名, "count": 批次数, "detail": 批次名}``."""
+
+
+CODE_MANUAL_OPS_RECOVERED = "manual_ops_recovered"
+"""(fork) 启动时处理了上次中断的手动写盘操作: ``params = {"finished", "reverted", "kept": 条数, "detail": 说明}``."""
+
+
+CODE_BACKUP_CLEANUP = "database_backup_cleanup"
+CODE_BACKUP_DISK = "database_backup_disk"  # (fork)
+"""(fork) 数据库备份清理没做成或有提醒: ``params = {"reason": 整轮没做的原因 (可为空), "count": 涉及个数, "detail": 文件名或报错}``."""
 
 
 CODE_SURFSHARK_UNAVAILABLE = "surfshark_unavailable"
@@ -180,3 +190,19 @@ def suspension_listener(board: AlertBoard) -> Callable[[str, float | None], None
             board.clear(key)
 
     return listen
+
+
+def raise_recovery_alert(board: AlertBoard, report: RecoveryReport, *, offline: int = 0) -> None:
+    """(fork) 启动时处理了上次中断的写盘操作 (``handlers/op_recovery.py``): 把结果挂到界面."""
+    lines = [*report.reverted, *report.finished, *report.kept]
+    if lines:
+        board.raise_alert(
+            CODE_MANUAL_OPS_RECOVERED,
+            CODE_MANUAL_OPS_RECOVERED,
+            "warning",
+            finished=str(len(report.finished)),
+            reverted=str(len(report.reverted)),
+            kept=str(len(report.kept)),
+            offline=str(offline),
+            detail="; ".join(lines[:10]),
+        )

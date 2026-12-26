@@ -52,7 +52,7 @@
 
 ## 规则登记与自动重跑
 
-改了影片取值规则的 PR 在 `lineage/rule_changes_movie.py::MOVIE_RULES` 末尾登记一行 (规则文件范围见同文件 `MOVIE_RULE_PATHS`); CI (`scripts/check_rule_registration.py`) 检查漏登记, 不改已有取值的在 PR 正文写一行 `rule-change(movie): none <理由>`. 分类登记在 `rule_changes_facet.py`, 演员登记是 `rule_changes.py` 里 `subject="actor"` 的条目 (规则文件范围见 `rule_changes_actor.py`); 同一个脚本一起检查, 豁免行按类别各写 (`movie` / `facet` / `actor`), 不带类别的 `rule-change: none <理由>` 三类都算. 还没重跑过的影片登记 (`lineage/rule_reruns.py` 没有记录的) 由 `handlers/rule_rerun.py::queue_rule_rerun` 排一次全库离线重算 (`adopt_differs` + `rule_change_ids`, 不调模型), 对这次运行「有差异」的片排离线采用 (后继任务, 优先级 -1, 载荷与 `POST /api/recompute/adopt` 同一份). 会改的字段里有从有值变成空的片不自动采用, 列进任务结果 `auto_held`, 留在结果表里等人审. 登记表的「待重跑」与 `scope=rule_change_id` / `stale_since` 把当前结果为 `same` 的重算行也算作按规则处理过 (`lineage/rule_changes.py::_last_processed_times`).
+改了影片取值规则的 PR 在 `lineage/rule_changes_movie.py::MOVIE_RULES` 末尾登记一行 (解析代码改了的来源另记在 `MOVIE_RULES_REPARSE`, 见下「重新解析」) (规则文件范围见同文件 `MOVIE_RULE_PATHS`); CI (`scripts/check_rule_registration.py`) 检查漏登记, 不改已有取值的在 PR 正文写一行 `rule-change(movie): none <理由>`. 分类登记在 `rule_changes_facet.py`, 演员登记是 `rule_changes.py` 里 `subject="actor"` 的条目 (规则文件范围见 `rule_changes_actor.py`); 同一个脚本一起检查, 豁免行按类别各写 (`movie` / `facet` / `actor`), 不带类别的 `rule-change: none <理由>` 三类都算. 脚本另对「站点解析改了, 但该站不能重新解析、这次也没登记补取」给出警告 (不让 CI 失败; 不影响已有值的写 `rule-change(site): none <理由>`). 还没重跑过的影片登记 (`lineage/rule_reruns.py` 没有记录的) 由 `handlers/rule_rerun.py::queue_rule_rerun` 排一次全库离线重算 (`adopt_differs` + `rule_change_ids`, 不调模型), 对这次运行「有差异」的片排离线采用 (后继任务, 优先级 -1, 载荷与 `POST /api/recompute/adopt` 同一份). 会改的字段里有从有值变成空的片不自动采用, 列进任务结果 `auto_held`, 留在结果表里等人审. 链接 / 站内编号少了键的同样不自动采用; 少掉的键全部属于被身份排除或降级的站时放行 (含库里早已带排除标记、这次没重判的旧快照). 旧快照在这次才判成另一部片时, 引擎同时撤掉它的链接与编号. 库里有快照而结果里还没有它链接与编号的来源 (兜底站走缓存没取数, 或读了缓存没被采用), 只要身份判定没把它挡在外面就照记 (`aggregate/engine.py::_keep_stored_refs`). 登记表的「待重跑」与 `scope=rule_change_id` / `stale_since` 把当前结果为 `same` 的重算行也算作按规则处理过 (`lineage/rule_changes.py::_last_processed_times`).
 
 演员登记 (`subject=actor`) 与分类登记 (`lineage/rule_changes_facet.py`) 同样自动重跑, 三类依次排: **影片 → 演员 → 分类 → NFO 过期检查**, 用到演员重算结果的影片登记 (`RuleChange.after`, 写在 `rule_changes_movie.MOVIE_RULES_AFTER`) 不进第一遍影片重算, 等演员记完 (连带重核 `recheck` 任务也都做完或失败, 不论在哪个分组) 再单独重算一遍, 然后才是分类; 由 `handlers/facet_rule_rerun.py::FacetRuleRerun` 调度. 启动时 (worker 启动前) 与每次分组通知走同一段代码, 只看库里的状态 (任务、分组、已重跑记录), 重启与改设置 (重建 worker) 都接着做:
 
@@ -62,6 +62,16 @@
 - 失败 / 被打断的看失败时刻: 早于程序这次启动的补排一次, 之后的等下次启动, 同一次运行里不反复重排.
 - 演员任务带出来的补译简介与推送沿用同一分组, 但各步都不等它们 (`db/repos/rule_reruns.py::_TRAILING_TYPES`).
 - 整串没走完时批量刮削后的查重与过期检查都先等 (`FacetRuleRerun.underway`); 分类步骤查过的几类不再另查. 过期检查整串只做一次. 程序关闭过程中不排新任务.
+
+## 用存着的原文重新解析 (`sources/reparse.py`)
+
+解析代码改了时, 离线重算只用快照, 新补的字段不会出现. 这一步先把第一层存着的原文 (网页; r18dev 是镜像库的原始行) 交给现行解析代码再解析一遍, **不联网、不连镜像库**: 网页客户端换成只回放的 `ReplayWebClient`, 存档里没有的网址直接报「没存」, 主机限速门见到它不排队.
+
+- 入口按来源登记在 `_ENTRIES` (影片); 没登记的来源不动. 演员资料来源暂不支持.
+- 结果与旧快照一样不写; 不一样追加新快照、旧的按取代链保留, 抓取时间沿用, 来源记 `reparse`, 网页记录照抄到新行.
+- 缺页、解析出错、番号对不上、有值的字段变空: 保留旧快照并记原因. 例外: 现行解析明确不再产出的字段 (`_INTENDED_REMOVALS`); 那一页根本不是影片 (`_REJECTS`) 时新快照只剩番号, 不再供任何值.
+- 每份快照做完记一行 (`lineage.db` 的 `reparse_checks`, 带代码版本), 中断后续做不重复.
+- 任务参数 `RecomputePayload.reparse_sites`: 重算前对范围内影片执行; 暂停处理的影片不做. 规则登记在 `MOVIE_RULES_REPARSE` 里写了来源的, 自动重跑时带上.
 
 ## 存量与验收
 

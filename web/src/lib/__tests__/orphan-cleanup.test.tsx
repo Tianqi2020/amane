@@ -25,7 +25,6 @@ const report = (dryRun: boolean) => ({
   ],
   deleted_total: dryRun ? 0 : 2,
   backup: dryRun ? null : "x.bak",
-  archive: dryRun ? null : "orphan.jsonl",
 });
 
 describe("OrphanCleanupCard: 先预演, 确认后才真删", () => {
@@ -71,7 +70,7 @@ describe("OrphanCleanupCard: 先预演, 确认后才真删", () => {
     await click("orphans.delete");
     expect(bodies).toHaveLength(2);
     expect((bodies[1] as { dry_run: boolean }).dry_run).toBe(false);
-    expect(screen.getByTestId("orphan-report").textContent).toContain("orphans.archive");
+    expect(screen.getByTestId("orphan-report").textContent).toContain("orphans.done");
   });
 
   it("有任务在跑时不能删", async () => {

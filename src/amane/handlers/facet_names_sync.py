@@ -6,7 +6,7 @@
 
 只改数据库: 规则整批重算 (只动 ``origin=r18dev`` 的行, 手动行一律不动, 重跑结果不变), 库里已有的影片与实体用现有的
 ``rename_facet_change`` / ``merge_facets_change`` 改名或合并. **不提交 NFO 同步任务、不触发整理** (未整理片在存储上的旧 NFO
-不许改写, 新 NFO 由整理按库内数据写出); 路由里的 ``submit_change_sync`` 不在这里调.
+不许改写, 新 NFO 由整理按库内数据写出), 只把已写出的 NFO 标成「需要重写」; 路由里的 ``submit_change_sync`` 不在这里调.
 
 测试模式: 测试模式账本只记媒体库文件系统条目与 ``MediaFile.path``, 数据库里的改名与合并从来不进账本 (用户定: 还原不退回数据库),
 本任务只改数据库, 照旧不记; 每部影片的改动由第二层记录 (``lineage_write("facet_names")``) 留前后值.
@@ -20,6 +20,7 @@
 """
 
 import asyncio
+import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -76,6 +77,7 @@ from ..db.maker_lexicon import composite_roundtrip  # (fork)
 from ..db.models import FacetKind, TaskType
 from ..db.repository import Repository
 from ..db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
+from ..enum_text import enum_text  # (fork)
 from ..enums import MetadataField
 from ..lineage.guard import lineage_write
 from ..observability import get_task_id
@@ -105,6 +107,7 @@ from .models import (
     FacetNamesSyncResult,
     FacetNamesTwin,
 )
+from .nfo_follow import follow_nfo
 from .protocol import FollowupTask, TaskHandler, TaskResult
 
 logger = structlog.get_logger()
@@ -114,7 +117,7 @@ __all__ = ["FacetNamesSyncHandler", "UnmappedItem", "facet_names_followup", "unm
 NAME_KINDS = (FacetKind.STUDIO, FacetKind.PUBLISHER)
 _BACKUP_KEEP = 5
 _BACKUP_SUBDIR = "facet-names"
-"""同步的备份放 ``backups/facet-names/``, 与孤儿清理等放在 ``backups/`` 里的备份分开轮换 (保留最近 5 份各自算)."""
+"""同步的备份放 ``backups/facet-names/``, (fork) 保留规则见 ``db/backup_retention``, 按库计算, 与子目录无关."""
 REFUSE_REMOVED_RATIO = 0.2
 REFUSE_REMOVED_MIN = 50
 """要删的自动规则超过现有的 20% 且超过 50 条时拒绝执行 (r18dev 数据包被换成不完整的表时不会整批清掉规则)."""
@@ -597,10 +600,10 @@ def refusal(kind: FacetKind, rows_read: int, existing: int, removed: int) -> str
     if removed == 0:
         return None
     if rows_read == 0:
-        return f"{kind}: r18dev 读到 0 行, 却要删 {removed} 条自动规则, 拒绝执行 (数据包为空或表被清空?)"
+        return f"{enum_text(kind)}: r18dev 读到 0 行, 却要删 {removed} 条自动规则, 拒绝执行 (数据包为空或表被清空?)"
     if removed > REFUSE_REMOVED_MIN and removed > existing * REFUSE_REMOVED_RATIO:
         return (
-            f"{kind}: 要删 {removed} 条自动规则 (现有 {existing} 条), 超过 {int(REFUSE_REMOVED_RATIO * 100)}% 且超过"
+            f"{enum_text(kind)}: 要删 {removed} 条自动规则 (现有 {existing} 条), 超过 {int(REFUSE_REMOVED_RATIO * 100)}% 且超过"
             f" {REFUSE_REMOVED_MIN} 条, 拒绝执行 (r18dev 数据包不完整?); 确认无误后请先在 r18dev 里补全数据"
         )
     return None
@@ -722,6 +725,10 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
                 kept = existing.get(name)
                 if kept is not None and kept[0] is not None and name not in wanted:
                     wanted[name] = (kept[0], dict(kept[1] or {}))
+            # (fork) 这个拉丁写法在别的站快照里还写给了别的牌子的片 = 写法对应不止一个牌子, 规则只按牌子编号套用.
+            for item in analysis.side:
+                if item.name in wanted and unicodedata.normalize("NFKC", item.name).isascii():
+                    wanted[item.name][1]["ids_only"] = True
             desired[kind] = wanted
             diffs[kind] = diff_rules(existing, wanted)
             entities0[kind] = await self._repo.scalar_entity_counts(kind)
@@ -1159,15 +1166,17 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
 
     async def _rename(self, kind: FacetKind, entity_id: int, target: str) -> None:
         async with lineage_write("facet_names", decided_by="system", note=f"{kind} → {target}"):
-            change = await self._repo.rename_facet_change(kind, entity_id, target)
+            change = await self._repo.rename_facet_change(kind, entity_id, target, origin="auto")
         if change.item is None:
             raise ValueError("实体已不存在")
+        await follow_nfo(self._repo, change, sync_nfo=False, enabled=False)
 
     async def _merge(self, kind: FacetKind, target_id: int, entity_id: int, target: str) -> None:
         async with lineage_write("facet_names", decided_by="system", note=f"{kind} → {target}"):
-            change = await self._repo.merge_facets_change(kind, target_id, [entity_id])
+            change = await self._repo.merge_facets_change(kind, target_id, [entity_id], origin="auto")
         if change.item is None:
             raise ValueError("合并目标已不存在")
+        await follow_nfo(self._repo, change, sync_nfo=False, enabled=False)
 
     async def _still_multiple(self, kind: FacetKind, rules: Mapping[str, str]) -> list[FacetNamesMultiple]:
         """自检: 同一个显示名 (连同它的自动规则来源名) 在库里是否仍有多个实体."""

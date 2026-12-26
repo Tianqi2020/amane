@@ -18,11 +18,14 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ...aggregate.actor_dup import is_short_kana  # (fork)
 from ...enums import ActorField, ActorGender  # (fork)
 from ...performer_flag.kinds import FlagLevel  # (fork)
+from ...undo import BATCH_SIZE, Staged, new_batch, staged  # (fork)
+from ...undo.finish import ORPHAN_KIND, RESTORED_MARK  # (fork)
 from ...utils.name_key import match_key  # (fork)
 from ..actor_trust_models import ActorTrustedSite  # (fork)
 from ..models import (
     Actor,
     ActorAlias,
+    ActorCorrection,
     ActorUserTag,
     CostarRecord,
     CostarStatus,
@@ -31,6 +34,7 @@ from ..models import (
     FacetDedupStatus,
     FacetKind,
     FacetRule,
+    FacetRuleChange,
     FacetRuleOrigin,
     Metadata,
     MetadataActor,
@@ -46,7 +50,9 @@ from ..models import (
     TaskType,
 )
 from ..performer_flag_models import ActorPerformerFlag  # (fork)
+from ..removal_log import record_actor
 from ..repo_types import _utcnow  # (fork)
+from .actor_protections import MANUAL_ID_KIND  # (fork)
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 ORPHAN_KINDS: Final[tuple[FacetKind, ...]] = (
@@ -99,6 +105,8 @@ PROTECT_CATALOG: Final = "series_catalog"
 PROTECT_PERFORMER_FLAG: Final = "performer_flag"  # (fork) 变性 / 伪娘类标记的演员: 影片标记用, 不当空条目清掉
 PROTECT_TRUSTED_SITE: Final = "trusted_site"  # (fork) 用户在演员页认定过某站可信 (``ActorTrustedSite``)
 PROTECT_PENDING_COSTAR: Final = "pending_costar"  # (fork) 名字 (或别名) 在待审共演里: 采纳了就会回到影片上
+PROTECT_MANUAL_ID: Final = "manual_id"  # (fork) 用户手填过外部编号
+PROTECT_RESTORED: Final = "restored"  # (fork) 用户从清理留档里放回的条目, 不再当空条目清
 UNJUDGED_REVIEW_STATUSES: Final = (FacetDedupStatus.PENDING, FacetDedupStatus.WITHDRAWN)
 """(fork) 查重自动生成、还没人判过的待审与撤回的记录: 不算用户动过, 不挡空条目清理 (清理时把指向它的待审一起撤回, ``_withdraw_pending_reviews``)."""
 
@@ -121,8 +129,6 @@ class OrphanKindScan:
     items: list[OrphanEntity] = field(default_factory=list)
     unreferenced: int = 0
     protected: dict[str, int] = field(default_factory=dict)
-    archived: list[dict[str, Any]] = field(default_factory=list)
-    """真删时被删实体的整行 (JSON 友好, 含演员的别名 / 标记 / 用户标签行), 供调用方留档; 只读扫描时为空."""
 
 
 def _json_nonempty(column: Any) -> ColumnElement[bool]:
@@ -261,6 +267,61 @@ async def _pending_costar_keys(session: AsyncSession) -> set[str]:
     return keys
 
 
+_PER_ENTRY_LIMIT: Final = 50
+"""(fork) 一次清掉不超过这么多条时一条一记 (可单独放回), 再多按每 200 条一记 (同一批次号, 整批放回)."""
+
+_KIND_LABEL: Final[dict[FacetKind, str]] = {
+    FacetKind.TAG: "标签",
+    FacetKind.ACTOR: "演员",
+    FacetKind.DIRECTOR: "导演",
+    FacetKind.STUDIO: "片商",
+    FacetKind.PUBLISHER: "发行商",
+    FacetKind.SERIES: "系列",
+}
+
+
+async def _delete_recorded(session: AsyncSession, scans: list[OrphanKindScan], records: Staged, origin: str) -> None:
+    """(fork) 删之前记进撤销记录 (留档写不进抛 ``UndoWriteError``, 整个事务回滚); 不提交."""
+    total = sum(len(scan.items) for scan in scans)
+    size = 1 if total <= _PER_ENTRY_LIMIT else BATCH_SIZE
+    batch = new_batch() if total > 1 else None
+    for scan in scans:
+        model = _ENTITY[scan.kind]
+        table = str(model.__tablename__)
+        for start in range(0, len(scan.items), size):
+            part = scan.items[start : start + size]
+            names = [item.name for item in part]
+            label = _KIND_LABEL[scan.kind]
+            title = (
+                f"清掉空条目: {label} {names[0]}"
+                if len(part) == 1
+                else f"清掉空{label} {len(part)} 条 ({'、'.join(names[:3])} 等)"
+            )
+            rec = records.new(
+                kind=ORPHAN_KIND,
+                title=title,
+                action="delete_orphans",
+                origin=origin,
+                entity=table,
+                entity_id=part[0].id if len(part) == 1 else None,
+                batch=batch,
+            )
+            await rec.capture(table, [item.id for item in part])
+            if reviews := await _pending_review_ids(session, scan.kind, names):
+                await rec.capture("facet_dedup_reviews", reviews)
+            await _delete_scanned(session, [OrphanKindScan(kind=scan.kind, items=part)])
+            await rec.stage()
+
+
+async def _pending_review_ids(session: AsyncSession, kind: FacetKind, names: Collection[str]) -> list[int]:
+    """(fork) 删掉这些名字会一起撤回的待审记录."""
+    stmt = sm_select(FacetDedupReview).where(
+        col(FacetDedupReview.kind) == kind, col(FacetDedupReview.status) == FacetDedupStatus.PENDING
+    )
+    gone = set(names)
+    return [row.id for row in (await session.exec(stmt)).all() if row.id and gone.intersection(row.names or [])]
+
+
 def _bump(scan: OrphanKindScan, reason: str) -> None:
     scan.protected[reason] = scan.protected.get(reason, 0) + 1
 
@@ -284,6 +345,11 @@ def _candidate_query(kind: FacetKind) -> Any:
             ).label("person"),
             exists(select(literal(1)).where(col(ActorUserTag.actor_id) == col(Actor.id))).label("user_tagged"),
             exists(select(literal(1)).where(col(ActorAlias.actor_id) == col(Actor.id))).label("has_alias"),
+            exists(  # (fork)
+                select(literal(1)).where(
+                    col(ActorCorrection.actor_id) == col(Actor.id), col(ActorCorrection.kind) == MANUAL_ID_KIND
+                )
+            ).label("manual_id"),
             exists(select(literal(1)).where(col(ActorPerformerFlag.actor_id) == col(Actor.id))).label("flagged"),
             exists(  # (fork) 不只是撞名 (``name_only``) 的标记
                 select(literal(1)).where(
@@ -341,6 +407,7 @@ async def scan_orphans(
     pushed = await _pushed_actor_ids(session) if FacetKind.ACTOR in wanted_set else set()
     costar_keys = await _pending_costar_keys(session) if FacetKind.ACTOR in wanted_set else set()  # (fork)
     conn = await session.connection()
+    restored = await _restored_names(session)  # (fork)
     results: list[OrphanKindScan] = []
     for kind in wanted:
         scan = OrphanKindScan(kind=kind)
@@ -409,6 +476,8 @@ async def scan_orphans(
                     reasons.append(PROTECT_PENDING_COSTAR)
                 if row.has_alias and not scraped_only:
                     reasons.append(PROTECT_ALIASES)
+                if row.manual_id:  # (fork)
+                    reasons.append(PROTECT_MANUAL_ID)
                 if row.id in pushed:
                     reasons.append(PROTECT_PUSHED)
                 if row.person and not scraped_only:
@@ -417,6 +486,8 @@ async def scan_orphans(
                     reasons.append(PROTECT_PERFORMER_FLAG)
                 if row.trusted:  # (fork)
                     reasons.append(PROTECT_TRUSTED_SITE)
+            if row.name in restored.get(kind, ()):  # (fork)
+                reasons.append(PROTECT_RESTORED)
             if kind is FacetKind.SERIES and row.cataloged:
                 reasons.append(PROTECT_CATALOG)
             if reasons:
@@ -427,29 +498,23 @@ async def scan_orphans(
     return results
 
 
-async def _archive_rows(session: AsyncSession, scan: OrphanKindScan) -> list[dict[str, Any]]:
-    """被删实体的整行 (连同演员的别名 / 用户标签行), 删之前取, 供留档."""
-    model = _ENTITY[scan.kind]
-    rows: list[dict[str, Any]] = []
-    for chunk in chunks([item.id for item in scan.items]):
-        for entity in await session.exec(sm_select(model).where(col(model.id).in_(chunk))):
-            row: dict[str, Any] = entity.model_dump(mode="json")
-            if scan.kind is FacetKind.ACTOR:
-                aliases = await session.exec(sm_select(ActorAlias).where(col(ActorAlias.actor_id) == entity.id))
-                row["aliases"] = [a.model_dump(mode="json") for a in aliases]
-                tags = await session.exec(sm_select(ActorUserTag).where(col(ActorUserTag.actor_id) == entity.id))
-                row["user_tags"] = [t.model_dump(mode="json") for t in tags]
-            rows.append(row)
-    return rows
+async def _restored_names(session: AsyncSession) -> dict[FacetKind, set[str]]:
+    """(fork) 用户放回过的名字, 按种类."""
+    names: dict[FacetKind, set[str]] = {}
+    conn = await session.connection()
+    stmt = select(col(FacetRuleChange.kind), col(FacetRuleChange.source_name)).where(
+        col(FacetRuleChange.change) == RESTORED_MARK
+    )
+    for kind, name in (await conn.execute(stmt)).all():
+        names.setdefault(kind, set()).add(name)
+    return names
 
 
-async def _delete_scanned(session: AsyncSession, scans: Iterable[OrphanKindScan], *, archive: bool = False) -> None:
-    """删掉扫描结果里的孤儿, 连同附属行 (演员的别名 / 标记 / 用户标签, 系列的清单关联); ``archive`` 时先把整行存进 ``scan.archived``."""
+async def _delete_scanned(session: AsyncSession, scans: Iterable[OrphanKindScan]) -> None:
+    """删掉扫描结果里的孤儿, 连同附属行 (演员的别名 / 标记 / 用户标签, 系列的清单关联)."""
     for scan in scans:
         ids = [item.id for item in scan.items]
         model = _ENTITY[scan.kind]
-        if archive:
-            scan.archived = await _archive_rows(session, scan)
         for chunk in chunks(ids):
             if scan.kind is FacetKind.ACTOR:
                 await session.exec(sqla_delete(ActorAlias).where(col(ActorAlias.actor_id).in_(chunk)))
@@ -459,6 +524,11 @@ async def _delete_scanned(session: AsyncSession, scans: Iterable[OrphanKindScan]
                 await session.exec(sqla_delete(ActorUserTag).where(col(ActorUserTag.actor_id).in_(chunk)))
             elif scan.kind is FacetKind.SERIES:
                 await session.exec(sqla_delete(SeriesCatalogLink).where(col(SeriesCatalogLink.series_id).in_(chunk)))
+            if scan.kind is FacetKind.ACTOR:  # (fork) 备份按条目比时, 按规矩清掉的不算无故不见
+                for row_id, created in (
+                    await session.exec(sm_select(col(Actor.id), col(Actor.created_at)).where(col(Actor.id).in_(chunk)))
+                ).all():
+                    record_actor(row_id, created)
             await session.exec(sqla_delete(model).where(col(model.id).in_(chunk)))
         await _withdraw_pending_reviews(session, scan.kind, [item.name for item in scan.items])  # (fork)
 
@@ -542,9 +612,15 @@ class OrphansRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return await _active_task_exists(session)
 
-    async def delete_orphan_facets(self, kinds: Iterable[FacetKind] = ORPHAN_KINDS) -> list[OrphanKindScan]:
+    async def delete_orphan_facets(
+        self,
+        kinds: Iterable[FacetKind] = ORPHAN_KINDS,
+        *,
+        origin: str = "user",
+    ) -> list[OrphanKindScan]:
         """单个写事务内: 先确认没有任何排队 / 运行中的任务 (有则 ``OrphanCleanupBusy``), 再重新扫描并删除孤儿
         (含别名行 / 系列清单关联等附属行); 返回这次事务内扫描到并已删除的结果 (``items`` 即被删的).
+        (fork) 删之前记进撤销记录, 放回见修改记录.
 
         图片: 演员头像只存 URL (``image_urls``), 本地缓存在 ``Resource`` 按 URL 共享, 现有的删除分类路径也不回收它, 这里同样不动.
         """
@@ -553,6 +629,7 @@ class OrphansRepoMixin(RepositoryMixinBase):
             if await _active_task_exists(session):
                 raise OrphanCleanupBusy
             scans = await scan_orphans(session, kinds)
-            await _delete_scanned(session, scans, archive=True)
-            await session.commit()
+            async with staged(session) as records:
+                await _delete_recorded(session, scans, records, origin)
+                await records.commit()
         return scans

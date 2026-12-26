@@ -2,7 +2,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
-from pydantic import BaseModel, Field, computed_field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
 
 from ...db.models import Actor, ActorOverviewFilter, OverviewTranslationStatus
 from ...enums import ActorField, ActorGender, Language
@@ -94,6 +94,9 @@ class ActorResponse(BaseModel):
         default=None, description="简介译文记录 (第二层), 仅详情"
     )
     tagline: str | None = None
+    """(fork) 显示值: 有译文时是译文."""
+    tagline_original: str | None = None
+    """(fork) 来源给的原文."""
     image_urls: list[str] = Field(default_factory=list)
     provider_ids: dict[str, str] = Field(default_factory=dict)
     source_urls: dict[str, str] = Field(default_factory=dict)
@@ -151,6 +154,9 @@ class ActorIdentityRecordResponse(BaseModel):
 class ActorFieldReviewResponse(BaseModel):
     """多来源取值无法定论 / 站点结果疑似错人的待审行 (只读; 审核操作后续再做)."""
 
+    id: int
+    resolution: str | None = None
+    """(fork) 结案方式; ``auto_`` 开头是程序按规则结的, 可撤销、可改为「是她」."""
     field: str
     kind: str
     status: str
@@ -195,6 +201,8 @@ class ActorRecomputeResponse(BaseModel):
 
 class ActorLocksRequest(BaseModel):
     """整体替换锁定字段集合."""
+
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
 
     fields: list[ActorField] = Field(default_factory=list, description="锁定的字段集合; 空集解除全部锁定")
 

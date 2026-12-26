@@ -4,7 +4,8 @@
   "status": {
     "pending": "Pending",
     "llm": "Decided by LLM",
-    "manual": "Decided manually"
+    "manual": "Decided manually",
+    "superseded": "History"
   },
   "columns": {
     "number": "Number",
@@ -166,7 +167,9 @@
     },
     "looksDifferent": "The two files are clearly different in content (measured durations far apart, only one matches a web runtime, or the two Amane NFOs name different products / source URLs); they may be two different films with the same number",
     "basisWebRuntimes": "Basis (web data): web runtimes {{value}} min",
-    "basisProducts": "Basis (Amane NFOs): differing product ids / source URL: {{value}}"
+    "basisProducts": "Basis (Amane NFOs): differing product ids / source URL: {{value}}",
+    "looksSame": "Both files have exactly the same size and duration and look like the same file.",
+    "keepBothNames": "With “Keep both”: one is named {{original}}, the second {{second}} (same folder; Emby shows them as two versions of one film)"
   },
   "identity": {
     "empty": "No videos awaiting identity confirmation",
@@ -371,7 +374,7 @@
     "nothingHandled": "Nothing to retry: already handled or no longer pending"
   },
   "costars": {
-    "hint": "When the cast list is not empty but other sources list co-stars missing from it: those listed by at least two independent sources are added automatically; this tab holds the ones listed by a single source or whose name matches several people. Adopted ones are added on the next re-scrape; rejected ones are not added again.",
+    "hint": "When the cast list is not empty but other sources list co-stars missing from it: those listed by at least two independent sources are added automatically; this tab holds the ones listed by a single source or whose name matches several people. Adopting recomputes the movie and adds them to the cast; rejected ones are not added again.",
     "empty": "No co-star records",
     "done": "Done",
     "status": {
@@ -395,13 +398,27 @@
       "profile_backed": "Listed by one source; the actor has a profile, photo or credits in the library",
       "duplicate_suspect": "Possibly the same person as an online name",
       "previously_listed": "In the library before, missing from this list",
+      "no_longer_conflict": "No longer conflicting after recompute",
+      "superseded": "Replaced by a newer record",
+      "unrevoked": "Revocation undone",
       "male_protected": "Marked male elsewhere, but flagged trans or in a trans-themed film: please confirm",
       "reference_only": "Listed only by JavLibrary, whose cast column is reference only; another site must list her too",
       "ts_signal": "Trans (TS) signal: not added automatically, please confirm",
       "possible_rename": "Listed by a fallback site, but the head count matches the list: possibly another name of someone already listed, please confirm",
       "count_mismatch": "Listed by one source only, and adding her would not match the headcount in the title; please confirm",
       "official_count_matched": "Not in the official cast, whose size equals the headcount in the title, so she was not added; please confirm",
-      "short_name": "Very short name (common among amateurs), one source only: please confirm"
+      "short_name": "Very short name (common among amateurs), one source only: please confirm",
+      "official_complete": "The official cast is complete (headcount in the title) and does not list her: not added; adopt to override",
+      "mirror_only": "Besides the official cast only javbus lists her, while the wiki and avwiki / avbase have this film without her: not added; adopt to override",
+      "mirror_unchecked": "Only javbus lists her besides the official cast, and the wiki entry was not fetched or this is a compilation: please confirm",
+      "page_unverified": "An actor page lists this film, but that page was never verified as hers: please confirm",
+      "page_counter": "An actor page lists this film, but there is evidence against adding her (another film under the same number, too many additions, co-stars that do not match, the release year does not fit her other films, or possibly someone already listed): please confirm",
+      "before_debut": "An actor page lists this film, but it was released before her earliest work: please confirm",
+      "same_person": "Another spelling or former name of someone already listed",
+      "replaced_by_full_name": "The official source gives a first name only; the list already has the full name",
+      "unverified_credit": "The official credit matches nobody (alias or character name); the real cast agreed by other sites is used",
+      "actor_pages": "No film source lists her, but two or more actor profile pages list this film",
+      "list_backed": "More than half of the same list is confirmed by their own profile pages"
     },
     "actions": {
       "adopt": "Adopt",
@@ -513,6 +530,8 @@
     "collapse": "Collapse",
     "go": "Handle",
     "confirmKeep": "Keep current value",
+    "splitActor": "Split",
+    "samePerson": "One person",
     "confirmSame": "Same person",
     "actorResolved": "Confirmed",
     "kind": {
@@ -558,7 +577,19 @@
     "requeueConfirm": "Organize will be queued for {{files}} file(s) of {{films}} film(s) that were held earlier and are now released.",
     "requeueConfirmHeld": "Organizing is paused or held: tasks only enter the queue and start after you release them on the Tasks page.",
     "requeueConfirmNow": "Organizing is not held: confirming starts writing to the library right away (moving videos, writing NFO, handling images).",
-    "requeueDo": "Queue organize"
+    "requeueDo": "Queue organize",
+    "totals": "{{pending}} films not organized = {{ready}} ready + {{held}} held back (a film can be in several groups, so group counts may add up to more)",
+    "gate": {
+      "processing_hold": "Processing paused",
+      "identity": "Video identity unconfirmed",
+      "duplicate": "Duplicate number",
+      "series_folder": "Series folder mismatch",
+      "missing_fields": "Missing data for path template"
+    },
+    "folderVsSeries": "Folder “{{folder}}”, series “{{series}}”",
+    "nonblockingHint": "Merging after organizing marks the NFO of {{films}} films as outdated: {{numbers}}",
+    "nonblockingCount_one": "{{count}} spelling / same-person review that does not block organizing",
+    "nonblockingCount_other": "{{count}} spelling / same-person reviews that do not block organizing"
   },
   "images": {
     "hint": "The scrape found a possible cover problem: covers from different sites differ a lot (probably another film's image; only covers of the same orientation are compared), only a low-resolution cover exists, or the existing local image differs. One film's problems are merged into one card listing all issues and all candidates: pick one as the cover (every issue of the film is closed, the cover field is locked, rescrapes keep it) or keep things as they are; with an \"Differs from existing image\" issue pick \"Use new image\" or \"Keep local image\". Existing films need a rescrape (without organizing) to get reviews here.",

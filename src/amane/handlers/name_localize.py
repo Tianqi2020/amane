@@ -19,6 +19,7 @@ import structlog
 
 from ..db.localized_name_models import LocalizedName, LocalizedNameStatus, NameOrigin
 from ..enums import Language, MetadataField, NameKind
+from ..llm.failures import classify_exception, collect_failures
 from ..localized_names.generate import check_machine_output, decide, recognized_for_actor
 from ..localized_names.records import record_changes, record_removed
 from ..localized_names.rules import to_variant
@@ -212,7 +213,7 @@ class NameLocalizeHandler(TaskHandler[NameLocalizePayload, NameLocalizeResult]):
                     need.append((name, None if decision.drop else row))
         counts.changed += await self._save(drafts, source="rules")
         for name in stale:
-            removed = await self._repo.delete_localized_name(kind, name, str(target))
+            removed = await self._repo.delete_localized_name(kind, name, str(target), record=False)
             if removed is not None:
                 await record_removed(removed, source="rules", decided_by="system")
                 counts.changed += 1
@@ -277,18 +278,24 @@ class NameLocalizeHandler(TaskHandler[NameLocalizePayload, NameLocalizeResult]):
         field = MetadataField.TITLE if kind is NameKind.TITLE else _NAME_FIELD[kind]
         output: str | None = None
         error: str | None = None
+        kind_seen: str | None = None  # (fork) 翻译器记下的失败类别: 没拿到译文时用它当原因, 不记成「empty」
         for attempt in (1, 2):
             # 第二次跳过缓存: 第一次的坏译文已按相同键写进缓存.
             try:
-                if kind is NameKind.TITLE:
-                    output = await translator.translate(text, target, field, use_cache=attempt == 1)
-                else:
-                    output = await translator.translate_name(text, target, field, use_cache=attempt == 1)
+                with collect_failures() as recorder:
+                    if kind is NameKind.TITLE:
+                        output = await translator.translate(text, target, field, use_cache=attempt == 1)
+                    else:
+                        output = await translator.translate_name(text, target, field, use_cache=attempt == 1)
             except Exception as exc:
                 logger.warning("name translation raised", kind=kind, text=text, error=str(exc))
-                output, error = None, "service_error"
+                output, error = None, str(classify_exception(exc)[0])
                 break
             value, error = check_machine_output(kind, text, output, target)
+            if recorder.failures:
+                kind_seen = str(recorder.failures[-1].kind)
+            if error == "empty" and kind_seen:
+                error = kind_seen
             if value is not None:
                 return LocalizedName(
                     kind=kind,

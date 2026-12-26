@@ -12,6 +12,8 @@
 
 一并清的: 这些快照自己的 ``snapshot_seen`` 与 ``page_fetches``; 之后不再被任何 ``page_fetches`` / ``snapshots.page_shas`` /
 ``snapshot_seen.page_shas`` / ``fetch_attempts.page_shas`` 引用的原文 (``raw-pages.db``). ``fetch_attempts`` 本身不清.
+(fork) 「搜不到」留下的搜索页: 同一对象同一站之后又有更新的「搜不到」、且那次尝试早于保留期分界时, 它的**搜索页** (``is_search_url``) 页面记录
+一并清, 不再算引用; 同一次尝试里的详情页记录照旧保留.
 ``resource_fetches`` 同理按 (网址, 方法): 每个网址最新的一条 GET、最新的一条 HEAD 和最新的一条 PEEK (读尺寸, 当前行) 永不清 (``purge_scope = all`` 也不例外), 其余被取代、且取代时间早于保留期的旧行
 进回收包一并清 (``purge_log.resource_fetches`` 记条数; 它不引用原文, 第二层也不引用它, 所以没有「在用」判断).
 ``purged_snapshots`` 每份被清的快照一行, ``purge_log`` 每次动作一行 (``purge`` / ``dedupe`` / ``restore`` / ``expire``), 都只追加.
@@ -57,11 +59,17 @@ from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import urlsplit
 
 import structlog
 from pydantic import BaseModel, Field
 
+from .. import (
+    failures,  # (fork)
+    task_issues,  # (fork)
+)
 from ..config.manager import SourcesPurgeScope
+from ..db.holds import touches
 from ..lineage import append_only as ao
 from . import purge_dedupe
 from .purge_dedupe import PageDedupeExpectation, PageDedupeReport
@@ -248,6 +256,13 @@ def _iso(moment: datetime) -> str:
     return moment.astimezone(UTC).isoformat(timespec="seconds")
 
 
+def is_search_url(url: str) -> bool:
+    """(fork) 搜索 / 查询接口的网址 (详情页一律不算)."""
+    parts = urlsplit(url)
+    path = parts.path.rstrip("/").lower()
+    return "search" in path or path.endswith("/wayback/available") or (path.endswith("/works") and "q=" in parts.query)
+
+
 def cutoff_for(now: datetime, retention_days: int) -> datetime:
     """保留期的分界时刻: ``now`` 往前 ``retention_days`` 天."""
     return now - timedelta(days=retention_days)
@@ -365,7 +380,9 @@ class SourcesPurger:
         archive_dir: Path | Callable[[], Path],
         test_mode_active: Callable[[], Awaitable[bool]],
         clock: Callable[[], datetime] | None = None,
+        hold_keys: Callable[[], Awaitable[frozenset[str]]] | None = None,
     ) -> None:
+        self._hold_keys = hold_keys  # (fork) 暂停处理的片, 它们的历史不清
         self._store = store
         self._pages = pages
         self._lineage_path = lineage_path
@@ -394,6 +411,7 @@ class SourcesPurger:
         doomed_snapshots: str,
         doomed_seen: str,
         doomed_page_fetches: str,
+        doomed_attempts: str = "[]",  # (fork) 搜索页已放掉的旧「搜不到」尝试
     ) -> set[str]:
         """``shas`` 里仍被「不在清单里的」行引用的那些 (``page_fetches`` / 快照 / ``snapshot_seen`` / 失败尝试). 全部用 SQL (``json_each``) 在库里算,
         不把整张表读进内存; ``doomed_*`` 是清单里各表行 id 的 JSON 数组."""
@@ -402,6 +420,7 @@ class SourcesPurger:
             "pf": doomed_page_fetches,
             "sn": doomed_snapshots,
             "se": doomed_seen,
+            "at": doomed_attempts,
         }
         queries = (
             (
@@ -421,8 +440,9 @@ class SourcesPurger:
             ),
             (
                 f"SELECT DISTINCT j.value FROM {FETCH_ATTEMPTS} a, json_each(a.page_shas) j WHERE a.page_shas IS NOT NULL "
+                "AND a.id NOT IN (SELECT value FROM json_each(:at)) "
                 "AND j.value IN (SELECT value FROM json_each(:c))",
-                ("c",),
+                ("c", "at"),
             ),
         )
         found: set[str] = set()
@@ -451,10 +471,13 @@ class SourcesPurger:
         sql += ") AND (restored_at IS NULL OR restored_at < ?) ORDER BY id"
         params.append(cut)
         plan = _Plan()
+        held = await self._hold_keys() if self._hold_keys is not None else frozenset()  # (fork)
         kept_hashes: set[str] = set()
         async with conn.execute(sql, params) as cur:
             candidates = await cur.fetchall()
         for sid, sha, site_key, kind, subject, superseded_at, size in candidates:
+            if touches(subject, held):  # (fork)
+                continue
             if sha in referenced:
                 plan.kept_in_use += 1
                 kept_hashes.add(sha)
@@ -474,9 +497,27 @@ class SourcesPurger:
             [cut, cut],
         ) as cur:
             plan.resource_fetch_ids = [int(r[0]) for r in await cur.fetchall()]
-        if not plan.snapshot_ids:
+        # (fork) 被更新的「搜不到」顶掉的旧搜索页
+        stale_attempts: set[int] = set()
+        search_fetches: list[tuple[int, str]] = []
+        async with conn.execute(
+            f"SELECT p.id, p.attempt_id, p.url, p.page_sha256, a.subject_key FROM {PAGE_FETCHES} p "
+            f"JOIN {FETCH_ATTEMPTS} a ON a.id = p.attempt_id "
+            "WHERE p.snapshot_id IS NULL AND a.outcome = 'miss' AND a.fetched_at < ? "
+            "AND (p.restored_at IS NULL OR p.restored_at < ?) AND EXISTS ("  # (fork) 还原回来的同样豁免
+            f"SELECT 1 FROM {FETCH_ATTEMPTS} b WHERE b.subject_kind = a.subject_kind AND b.subject_key = a.subject_key "
+            "AND b.site_key = a.site_key AND b.outcome = 'miss' AND (b.fetched_at, b.id) > (a.fetched_at, a.id)) "
+            "ORDER BY p.id",
+            [cut, cut],
+        ) as cur:
+            for pf_id, attempt_id, url, sha, subject in await cur.fetchall():
+                if is_search_url(url or "") and not touches(subject, held):
+                    stale_attempts.add(int(attempt_id))
+                    search_fetches.append((int(pf_id), sha or ""))
+        if not plan.snapshot_ids and not search_fetches:
             return plan
-        candidate_shas: set[str] = set()
+        plan.page_fetch_ids.extend(pf_id for pf_id, _ in search_fetches)
+        candidate_shas: set[str] = {sha for _, sha in search_fetches if sha}
         for chunk in _chunks(plan.snapshot_ids):
             async with conn.execute(
                 f"SELECT id, page_shas FROM {SNAPSHOT_SEEN} WHERE snapshot_id IN ({_marks(len(chunk))})", list(chunk)
@@ -502,6 +543,7 @@ class SourcesPurger:
             "doomed_snapshots": json.dumps(plan.snapshot_ids),
             "doomed_seen": json.dumps(plan.seen_ids),
             "doomed_page_fetches": json.dumps(plan.page_fetch_ids),
+            "doomed_attempts": json.dumps(sorted(stale_attempts)),
         }
         # 清单里的行引用的原文: 不再被清单外的任何行引用才一并清
         orphans: set[str] = set()
@@ -631,7 +673,7 @@ class SourcesPurger:
             # 清理记录里的保留期记预览时的值 (分界时刻就是按它算的), 不记确认时设置里的当前值
             days = expect.retention_days if expect is not None else retention_days
             report = self._report(plan, dry_run=False, cutoff=cutoff, days=days, scope=scope, blocked=None)
-            if not plan.snapshot_ids and not plan.resource_fetch_ids:
+            if not (plan.snapshot_ids or plan.resource_fetch_ids or plan.page_fetch_ids):  # (fork) 可能只清旧搜索页
                 return report
             archive_dir = self._archive()
             try:
@@ -1102,7 +1144,8 @@ class SourcesPurger:
                     if now - path.stat().st_mtime < older_than.total_seconds():
                         continue
                     path.unlink(missing_ok=True)
-                except OSError:
+                except OSError as exc:
+                    task_issues.warn("清过期的半截下载", path.name, exc)  # (fork)
                     logger.warning("sources purge: stale part not removed", part=path.name, exc_info=True)
                     continue
                 removed.append(path.name)
@@ -1225,7 +1268,7 @@ class SourcesPurger:
                 item.rows = kept
             assert item.table is not None
             inserted_rows, skipped_ids = await self._insert_rows(conn, item.table, item.rows)
-            if item.table in (SNAPSHOTS, RESOURCE_FETCHES):
+            if item.table in (SNAPSHOTS, RESOURCE_FETCHES, PAGE_FETCHES):
                 # 还原出来的行记 ``restored_at``: 保留期内不再被清 (见 ``_plan``), 否则刚还原就又被同一规则清走
                 for chunk in _chunks([int(r["id"]) for r in inserted_rows]):
                     await conn.execute(
@@ -1361,7 +1404,8 @@ class SourcesPurger:
             return None
         self._last_auto = now
         try:
-            return await self.purge(retention_days=retention_days, scope=scope, decided_by=DECIDED_AUTO)
+            with failures.watch("sources_auto_purge", "来源库自动清理一直没做成"):
+                return await self.purge(retention_days=retention_days, scope=scope, decided_by=DECIDED_AUTO)
         except PurgeError as exc:
             logger.warning("sources auto purge skipped", reason=str(exc))
         except Exception:

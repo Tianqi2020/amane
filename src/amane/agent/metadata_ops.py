@@ -159,7 +159,7 @@ def build_metadata_ops_capability() -> Capability[AgentDeps]:
         """Delete one metadata row.
 
         Media files stay but lose their binding and return to pending; actor / director / tag
-        entries survive. Comments and tag links of this row are removed. Not undoable.
+        entries survive. Comments and tag links of this row are removed. Undoable under Data > Change history.
         """
         detail = f"删除元数据 id={metadata_id}"
         require_approval(
@@ -176,7 +176,7 @@ def build_metadata_ops_capability() -> Capability[AgentDeps]:
     async def batch_delete_metadata(ctx: RunContext[AgentDeps], metadata_ids: list[int]) -> dict[str, Any]:
         """Delete many metadata rows.
 
-        Same cascade as delete_metadata, one transaction. Not undoable.
+        Same cascade as delete_metadata, recorded per 200 rows. Undoable under Data > Change history.
         """
         if not metadata_ids:
             return {"error": "metadata_ids 为空"}

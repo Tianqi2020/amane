@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures  # (fork)
 from ..crawlers.http import HttpClient
 from ..performer_flag.fetch import MIN_INTERVAL, HostFetcher, SyncStopped
 from ..performer_flag.judge import FlagRules
@@ -106,6 +107,7 @@ class PerformerFlagSyncHandler(TaskHandler[PerformerFlagSyncPayload, PerformerFl
             nhpedia_missing=report.nhpedia_missing,
             requests=report.requests,
             stopped=report.stopped,
+            stopped_url=report.stopped_url,
             recompute_queued=queued,
         )
         return TaskResult(True, result=result)
@@ -148,7 +150,6 @@ class PerformerFlagSyncHandler(TaskHandler[PerformerFlagSyncPayload, PerformerFl
         except SyncStopped as exc:
             # 被挡住就整体停下: 不重试, 已写入的保留, 下次同步再来.
             logger.warning("performer flag sync stopped", url=exc.url, reason=exc.reason, status=exc.status)
-            report.stopped = str(exc)
 
 
 class PerformerFlagRecomputeHandler(TaskHandler[PerformerFlagRecomputePayload, PerformerFlagRecomputeResult]):
@@ -237,6 +238,7 @@ async def queue_performer_flag_recompute(
     if not hot.performer_flag.enabled or (metadata_id is None and actor_id is None):
         return
     try:
-        repo.mark_performer_flags_pending()
+        with failures.watch("performer_flag_queue", "演员类别的待重算标记没记"):
+            repo.mark_performer_flags_pending()
     except Exception:
         logger.warning("performer flag pending mark failed", exc_info=True)

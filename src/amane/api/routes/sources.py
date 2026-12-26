@@ -6,6 +6,7 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query
 
 from ...db.models import TaskType
+from ...enum_text import category_text  # (fork)
 from ...handlers import SourcesBackfillPayload, SourcesPagesCheckPayload
 from ...handlers.models import PagesCheckItemRow, PagesCheckRescrapeSpec
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
@@ -182,6 +183,8 @@ async def backfill_sources(
     可取消、可重跑 (幂等). 已有同类任务在排队或运行时 409 (查与建在同一个事务里, 并发提交只会成功一个).
     只经此端点入队, 只能由用户触发. 请求体可选: ``site_keys`` 限定站点 (补存量旧 NFO 用 ``["local_nfo"]``; 不限站点的全量重跑会把 raw 里处理过的值写进第一层),
     ``include_archive`` / ``include_resources`` 关掉对应步骤, ``read_nfo_files`` (读磁盘旧 NFO) 与 ``r18dev_recheck`` (重查本机镜像库) 默认关.
+
+    (fork) 只给程序 / 脚本用 (一次性回填), 界面没有入口.
     """
     payload = body or SourcesBackfillPayload()
     if not payload.site_keys and not payload.all_sites:
@@ -279,7 +282,7 @@ async def rescrape_pages_check_items(
     只补影片 (演员快照不在此列); 同一部片只排一次, 已有排队中或运行中的刮削的番号跳过. 每次最多 ``limit`` 部 (默认 50, 上限 500).
     账号被站点临时停用或登录熔断时直接拒绝 (409), 同补抓站点缺口."""
     if req.category not in RESCRAPABLE:
-        raise HTTPException(status_code=422, detail=f"这一类不用补抓: {req.category}")
+        raise HTTPException(status_code=422, detail=f"这一类不用补抓: {category_text(req.category)}")
     base = req.site.split(":", 1)[0]
     usable = runtime.sessions is not None and bool(runtime.sessions.open_accounts(base))  # (fork) 多账号站
     if not usable and runtime.sessions is not None and runtime.sessions.suspension(base) is not None:

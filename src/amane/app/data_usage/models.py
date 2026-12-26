@@ -28,6 +28,7 @@ class DataUsageType(StrEnum):
     UNREFERENCED_RESOURCES = "unreferenced_resources"
     UNTRACKED_RESOURCES = "untracked_resources"
     ARCHIVE = "archive"
+    UNDO_RECORDS = "undo_records"  # (fork)
     DISCARDED_DATA = "discarded_data"
     RAW_PAGES = "raw_pages"
     SOURCES = "sources"
@@ -86,6 +87,7 @@ POLICIES: dict[DataUsageType, TypePolicy] = {
     DataUsageType.SERIES_CATALOG_CACHE: TypePolicy(DataUsageLevel.LOSSY, needs_idle_worker=True),
     DataUsageType.TRANSLATION_CACHE: TypePolicy(DataUsageLevel.LOSSY),
     DataUsageType.AGENT_SESSIONS: TypePolicy(DataUsageLevel.LOSSY),
+    DataUsageType.UNDO_RECORDS: TypePolicy(DataUsageLevel.LOSSY),  # (fork) 清了就恢复不了
     DataUsageType.LIBRARY_TRASH: TypePolicy(DataUsageLevel.LOSSY),
 }
 
@@ -103,6 +105,7 @@ DATA_TYPES = frozenset(
         DataUsageType.UNREFERENCED_RESOURCES,
         DataUsageType.UNTRACKED_RESOURCES,
         DataUsageType.ARCHIVE,
+        DataUsageType.UNDO_RECORDS,
         DataUsageType.DISCARDED_DATA,
         DataUsageType.RAW_PAGES,
         DataUsageType.SOURCES,
@@ -182,6 +185,8 @@ class DataClearStatus(StrEnum):
     FAILED = "failed"
     NOTHING = "nothing"
     """范围内已经没有东西可清."""
+    STARTED = "started"
+    """(fork) 已交给后台执行 (数据库备份), 结果见备份清理状态接口."""
 
 
 class DataClearResult(BaseModel):

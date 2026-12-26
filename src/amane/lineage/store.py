@@ -17,13 +17,14 @@ import asyncio
 import hashlib
 import json
 import sqlite3
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import aiosqlite
 import structlog
 
+from .. import task_issues  # (fork)
 from ..build_info import code_version
 from ..db import raw_archive
 from . import append_only as ao
@@ -106,6 +107,14 @@ def _drop_none(row: Mapping[str, Any]) -> dict[str, Any]:
     out.pop("number", None)
     out.pop("variant", None)
     return out
+
+
+def _child_of(current: Sequence[Mapping[str, Any]], number: str, variant: str) -> dict[str, Any]:
+    """(fork) 挂在当前判定下的子行要带的列: 番号、版本, 判定记着条目 id 的一并带上 (不靠下次启动回填)."""
+    child: dict[str, Any] = {"number": number, "variant": variant}
+    if current and current[0]["metadata_id"] is not None:
+        child["metadata_id"] = current[0]["metadata_id"]
+    return child
 
 
 async def _ensure_appended_columns(conn: aiosqlite.Connection) -> None:
@@ -330,8 +339,9 @@ class LineageStore:
         for item in items:
             try:
                 written.extend(await self._write_translation_items([item], source=source))
-            except Exception:
+            except Exception as exc:
                 logger.exception("translation backfill item failed", number=item[0], field=item[2])
+                task_issues.warn("补记译文来历", item[0], exc)  # (fork)
                 written.append(0)
         return written
 
@@ -353,13 +363,11 @@ class LineageStore:
                         continue
                     current = await ao.current_rows(conn, JUDGMENTS, {"number": number, "variant": variant})
                     judgment_id = int(current[0]["id"]) if current else 0
+                    child = _child_of(current, number, variant)
                     ids = await ao.append_rows(
                         conn,
                         TRANSLATIONS,
-                        [
-                            {**row, "judgment_id": judgment_id, "number": number, "variant": variant, "field": field}
-                            for row in rows
-                        ],
+                        [{**child, **_drop_none(row), "judgment_id": judgment_id, "field": field} for row in rows],
                         key_columns=("number", "variant", "field"),
                         source=source,
                         note=note,
@@ -438,7 +446,7 @@ class LineageStore:
         decided_by: str = "system",
         note: str | None = None,
     ) -> None:
-        """非刮削入口 (手改、批量改名...) 的字段取值记录: 只取代这几个字段原先当前的行, 沿用当前判定 id (没有则 0).
+        """非刮削入口 (手改、批量改名...) 的字段取值记录: 只取代这几个字段原先当前的行, 沿用当前判定 id (没有则 0) 与它的条目 id.
 
         ``fields`` 里这次值变空的字段也要取代旧行, 所以不能只看 ``rows``.
         """
@@ -446,11 +454,10 @@ class LineageStore:
         async with self._lock:
             current = await ao.current_rows(conn, JUDGMENTS, {"number": number, "variant": variant})
             judgment_id = int(current[0]["id"]) if current else 0
+            child = _child_of(current, number, variant)
             for name in fields:
                 batch = [
-                    {**row, "judgment_id": judgment_id, "number": number, "variant": variant}
-                    for row in rows
-                    if row["field"] == name
+                    {**child, **_drop_none(row), "judgment_id": judgment_id} for row in rows if row["field"] == name
                 ]
                 if batch:
                     await ao.append_rows(
@@ -621,7 +628,11 @@ class LineageStore:
             await conn.rollback()
 
     async def delete_film_records(
-        self, films: Iterable[tuple[int, str, str]], *, before: Mapping[int, str] | None = None
+        self,
+        films: Iterable[tuple[int, str, str]],
+        *,
+        before: Mapping[int, str] | None = None,
+        keep: Callable[[dict[str, list[dict[str, Any]]]], Awaitable[None]] | None = None,
     ) -> int:
         """(fork) 删掉这些影片名下的第二层记录, 返回删掉的行数. ``films`` 是 ``(影片 id, 番号, 版本)``.
 
@@ -634,6 +645,7 @@ class LineageStore:
             return 0
         conn = await self.connection()
         removed = 0
+        doomed: list[tuple[str, str, list[Any]]] = []
         async with self._lock:
             try:
                 async with conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'") as cur:
@@ -654,10 +666,20 @@ class LineageStore:
                         if before is not None and film_id in before:  # 同号又有片了: 只删删除之前写的行
                             cutoff = " AND julianday(created_at) < julianday(?)"
                             args.append(before[film_id])
-                        result = await conn.execute(
-                            f"DELETE FROM {table} WHERE number IN (?, ?) AND variant = ?{guard}{cutoff}", args
-                        )
-                        removed += max(result.rowcount, 0)
+                        doomed.append((table, f"number IN (?, ?) AND variant = ?{guard}{cutoff}", args))
+                if keep is not None:  # (fork) 修改记录: 删之前把要删的行交出去
+                    rows: dict[str, list[dict[str, Any]]] = {}
+                    for table, where, args in doomed:
+                        async with conn.execute(f"SELECT * FROM {table} WHERE {where}", args) as cur:
+                            names = [d[0] for d in cur.description]
+                            found = [dict(zip(names, row, strict=True)) async for row in cur]
+                        if found:
+                            rows.setdefault(table, []).extend(found)
+                    if rows:
+                        await keep(rows)
+                for table, where, args in doomed:
+                    result = await conn.execute(f"DELETE FROM {table} WHERE {where}", args)
+                    removed += max(result.rowcount, 0)
                 await conn.commit()
             except Exception:
                 await conn.rollback()

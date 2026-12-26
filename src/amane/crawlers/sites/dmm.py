@@ -15,11 +15,14 @@ from urllib.parse import urljoin
 from parsel import Selector
 from pydantic import ValidationError
 
+from ... import task_issues  # (fork)
 from ...enums import ActorGender, SiteName
 from ...net.errors import FailureReason, SourceError, parse_detail
 from ...observability import current
 from ...parsing.actor_name import drop_ui_labels
 from ...utils.dates import normalize_calendar_date
+from ...utils.trailer_quality import DMM_WIDE_TIERS  # (fork)
+from .. import partial
 from ..base import Crawler, CrawlerProfile
 from ..editions import (
     SPECIAL_SUFFIXES,
@@ -257,6 +260,16 @@ def _same_film(digital: MediaMetadata, mono: MediaMetadata) -> bool:
     return ratio >= 0.3 and bool(studio) and studio == _norm_text(mono.studio)
 
 
+def _same_work(digital: MediaMetadata, mono: MediaMetadata) -> bool:
+    """(fork) 比 ``_same_film`` 严: 标题相同, 再加发售日同一天或片长差 2 分钟以内. 给店铺前缀不同、没按片长判过的通販页用."""
+    title = _norm_text(digital.title)
+    if not title or title != _norm_text(mono.title):
+        return False
+    if mono.release and mono.release == digital.release:
+        return True
+    return mono.runtime is not None and digital.runtime is not None and abs(mono.runtime - digital.runtime) <= 2
+
+
 def _is_reissue_page(url: str, page: MediaMetadata) -> bool:
     """这一页是廉价再发版: 标题带再发标记 (「【アウトレット】」「廉価版」…), 或编号本身不带后缀而封面图在带再版后缀的目录下 (``7gvg450`` 的图在 ``7gvg450so``)."""
     if marker_kind(page.title) is EditionKind.REISSUE:
@@ -440,6 +453,16 @@ class DmmCrawler(Crawler):
         ]
 
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
+        with partial.collecting() as gaps:  # (fork) 没取到的页面记在结果上, 不当定论
+            result = await self._fetch_pages(query, options)
+        if result is not None:
+            # 别的页已经给了演员时, 某一页的名单不全不影响结果
+            marks = sorted(gaps - ({partial.CAST} if result.actors else set()))
+            if marks:
+                result = result.model_copy(update={"partial": marks})
+        return result
+
+    async def _fetch_pages(self, query: SearchQuery, options: FetchOptions | None) -> MediaMetadata | None:
         """配信页优先作主来源; 同号通販页存在时一并抓取合并, 实体发售日与实体封面优先.
 
         通販页只补充, 抓取失败不影响配信页结果. 邻号不合并: 通販页的 cid 去掉厂商前缀后必须与检索番号精确相等.
@@ -451,15 +474,17 @@ class DmmCrawler(Crawler):
         if not urls:
             urls = await self._mirror_mono_fallback(query.number, options, cache)  # (fork)
         if not urls:
-            self.logger.warning("search miss", number=query.number)
+            self.logger.info("search miss", number=query.number)
             return None
         exact_ids = self._exact_ids(query.number)
         urls = await self._regular_before_reissue(urls, exact_ids, options, cache)
         # (fork) 库里已核实的商品编号在候选里: 它就是主来源, 先于 hint / 片长挑页 (版次重选 ``resolve_edition`` 照旧)
         pinned = self._pinned_url(urls, query)
+        dropped: list[str] = []  # (fork) 钉选时去掉的别的家族商品
         if pinned is not None:
             urls = [pinned, *(u for u in urls if u != pinned)]
-            urls = self._only_pinned_family(pinned, urls, query.number, exact_ids)
+            kept = self._only_pinned_family(pinned, urls, query.number, exact_ids)
+            dropped, urls = [u for u in urls if u not in kept], kept
         strong_hint = query.hint if query.hint is not None and pinned is None else None
         picked = await self._pick_by_hint(urls, strong_hint, options, cache) if strong_hint is not None else None
         if picked is not None:
@@ -551,6 +576,8 @@ class DmmCrawler(Crawler):
                 )
                 if result is None:
                     result = self._combine(primary_url, partner, primary_result, partner_result)
+        if result is not None and dropped and result.release_physical is None:  # (fork)
+            result = await self._other_family_mono(result, primary, dropped, exact_ids, options, cache)
         if result is not None and query.file_duration is not None:
             # 选中的商品片长与文件对不上: 同一部片的特典版 / 分割版另有 cid, 改用片长吻合的那个 (Q157; 流程见 ``dmm_editions``).
             primary, result = await resolve_edition(query, primary, urls, result, self._edition_hooks(options, cache))
@@ -584,6 +611,30 @@ class DmmCrawler(Crawler):
         if dropped:
             self.logger.info("pinned page keeps only its own product family", number=number, dropped=len(dropped))
         return [u for u in urls if u not in dropped]
+
+    async def _other_family_mono(
+        self,
+        result: MediaMetadata,
+        primary: str,
+        dropped: Sequence[str],
+        exact_ids: frozenset[str],
+        options: FetchOptions | None,
+        cache: dict[str, MediaMetadata | None],
+    ) -> MediaMetadata:
+        """(fork) 同一部作品的通販页店铺前缀可能与配信页不同 (``61mdtm00012`` / ``84mdtm012``): 钉选去掉了别的家族后自己家族没有
+        实体版时, 只有标题一字不差、且发售日同一天 (或片长几乎相同) 的同号通販页才合并回来; 其余仍不碰."""
+        if _parse_category(primary) not in _MERGEABLE_PRIMARY:
+            return result
+        for url in self._mono_partners(primary, dropped, exact_ids):
+            try:
+                mono = await self._scrape_cached(url, options, cache)
+            except Exception as error:
+                self._note_partial("mono page failed, digital only", url, error)
+                continue
+            if mono is not None and _same_work(result, mono):
+                self.logger.info("physical page of another store prefix merged", url=url)
+                return merge_digital_mono(result, mono)
+        return result
 
     def _pinned_url(self, urls: Sequence[str], query: SearchQuery) -> str | None:
         """(fork) ``query.preferred_ids`` 里库里已核实的商品 (cid 相同、配信 / 通販相同) 对应的候选地址; 候选里没有 (回落到原选法, 记 debug) 或没有偏好为 ``None``.
@@ -688,7 +739,9 @@ class DmmCrawler(Crawler):
             try:
                 page = await self._scrape_cached(url, options, cache)
             except Exception as exc:
+                task_issues.warn("取 DMM 通販页", url, exc)
                 self.logger.warning("mono page failed", url=url, derived=derived, error=str(exc))
+                partial.missed(partial.EDITION, exc)
                 continue
             if isinstance(page, MediaMetadata) and file_duration.matches(page.runtime) is True:
                 return url, page, derived
@@ -721,7 +774,9 @@ class DmmCrawler(Crawler):
             async with self._r18_db.session() as session:
                 return await R18Repository(session).find_mono_content_ids(number)
         except Exception as exc:
+            task_issues.warn("从 r18 查 DMM 通販编号", number, exc)  # (fork)
             self.logger.warning("r18 mono lookup failed", number=number, error=str(exc))
+            partial.missed(partial.EDITION)
             return []
 
     @staticmethod
@@ -795,6 +850,7 @@ class DmmCrawler(Crawler):
                 page = await self._scrape_cached(url, options, cache)
             except Exception as exc:
                 self.logger.warning("duration probe page failed, skipped", url=url, error=str(exc))
+                partial.missed(partial.EDITION, exc)
                 continue
             if page is None:
                 continue
@@ -908,6 +964,7 @@ class DmmCrawler(Crawler):
                 page = await self._scrape_cached(url, options, cache)
             except Exception as exc:
                 self.logger.warning("hint probe page failed, skipped", url=url, error=str(exc))
+                partial.missed(partial.EDITION, exc)
                 continue
             if page is None:
                 continue
@@ -949,6 +1006,8 @@ class DmmCrawler(Crawler):
         return merge_digital_mono(primary, partner_usable)
 
     def _note_partial(self, message: str, url: str, error: BaseException | None) -> None:
+        if error is not None:
+            partial.missed(partial.EDITION, error)
         detail = str(error) if error is not None else ""
         self.logger.warning(message, url=url, error=detail)
         current().warning(f"dmm: {message}", url=url, error=detail)
@@ -980,7 +1039,9 @@ class DmmCrawler(Crawler):
             try:
                 page = await self._scrape_cached(url, options, cache)
             except Exception as exc:
+                task_issues.warn("核对再发版 (顺序保持原样)", url, exc)
                 self.logger.warning("reissue probe page failed, order kept", url=url, error=str(exc))
+                partial.missed(partial.EDITION, exc)
                 return urls
             if page is not None:
                 pages[url] = page
@@ -1315,12 +1376,17 @@ class DmmCrawler(Crawler):
             "//td[contains(text(),'出演者')]/following-sibling::td/a/text()",
         )
         actors = drop_ui_labels(actors)
+        cast_missing = False  # (fork)
         performer_url = _performer_fragment_url(html, url, number_raw)
         if performer_url is not None:
             try:
                 full = _performer_fragment_names(await self.client.get_html(performer_url, cookies=cookies))
-            except (RequestError, SourceError) as error:  # 补抓失败不影响详情页其余字段, 退回页面直接列出的演员
+            except (RequestError, SourceError) as error:
+                # (fork) 页面直接列出的只是一部分, 不当完整名单写: 本次不给演员, 库里已有的完整名单由引擎保留, 之后补抓.
                 self.logger.warning("performer list fetch failed", url=performer_url, error=str(error))
+                if not partial.is_absent(error):
+                    partial.missed(partial.CAST, error)
+                    actors, cast_missing = [], True
             else:
                 if len(full) > len(actors):
                     actors = full
@@ -1385,6 +1451,7 @@ class DmmCrawler(Crawler):
             number=number,
             title=title or None,
             actors=film_actors(actors),
+            partial=[partial.CAST] if cast_missing else [],
             studio=studio or None,
             publisher=publisher or None,
             release=release,
@@ -1491,7 +1558,7 @@ class DmmCrawler(Crawler):
 
         release = _dmm_release_date(data.startDeliveryAt)
         sample_movie = data.sampleMovie
-        trailer_url = self._derive_fanza_trailer(sample_movie.url) if sample_movie else None
+        trailer_urls = self._derive_fanza_trailers(sample_movie.url) if sample_movie else []
 
         play_info = data.playInfo
         runtime = int(play_info.duration / 60) if play_info and play_info.duration else None
@@ -1512,7 +1579,7 @@ class DmmCrawler(Crawler):
             plot=data.description or None,
             poster_urls=[data.packageImage] if data.packageImage else [],
             thumb_urls=[data.packageLargeImage] if data.packageLargeImage else [],
-            trailer_urls=[trailer_url] if trailer_url else [],
+            trailer_urls=trailer_urls,
             score=data.reviewSummary.averagePoint if data.reviewSummary else None,
             score_max=_SCORE_MAX,
             score_count=data.reviewSummary.reviewerCount if data.reviewSummary else None,
@@ -1755,13 +1822,14 @@ class DmmCrawler(Crawler):
             return None
 
     @staticmethod
-    def _derive_fanza_trailer(hls_url: str) -> str | None:
-        # HLS playlist → litevideo 直链 MP4: 换路径并把 playlist.m3u8 换成 {cid}_sm_w.mp4.
+    def _derive_fanza_trailers(hls_url: str) -> list[str]:
+        # HLS playlist → litevideo 直链 MP4: 换路径并把 playlist.m3u8 换成 {cid}_{档}_w.mp4.
+        # (fork) 接口不说有哪几档: 从高到低全列出, 下载时按序尝试, 命中即停.
         if not hls_url:
-            return None
+            return []
         mp4_url = hls_url.replace("hlsvideo", "litevideo")
         cid_match = re.search(r"/([^/]+)/playlist\.m3u8", mp4_url)
         if not cid_match:
-            return None
+            return []
         cid = cid_match.group(1)
-        return mp4_url.replace("playlist.m3u8", f"{cid}_sm_w.mp4")
+        return [mp4_url.replace("playlist.m3u8", f"{cid}_{tier}_w.mp4") for tier in DMM_WIDE_TIERS]

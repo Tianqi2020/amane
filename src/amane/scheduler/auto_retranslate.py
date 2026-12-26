@@ -3,7 +3,7 @@
 简介 (和标题 / 标签) 翻译失败时影片留着原文, 程序记下「翻译失败」, 但原先没有任何任务去重做它, 只能手动 ``POST /api/tasks/retranslate``
 (界面上的「翻译失败 N」). 现在队列空闲时自动排:
 
-- 候选与手动重译同一口径 (``list_untranslated_plot_files``: 简介仍含假名且有关联文件), 只排 ``parts=[translation]``
+- 候选与手动重译同一口径 (``list_untranslated_plot_files``: 简介该译而没译成且有关联文件), 只排 ``parts=[translation]``
   的刮削 (复用各站快照, 不请求来源站, 不整理, ``no_organize``), 只重译失败的字段;
 - 每部片有退避: 第 n 次失败后至少等 ``BACKOFF_BASE_SECONDS * 2**(n-1)`` 秒再试, 最多 ``MAX_ATTEMPTS`` 次, 之后留给人工;
 - 只在没有排队中 / 进行中的任务时排 (不挤占用户的任务); 大模型翻译没开 (或简介不在翻译字段里) 时不排.
@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 
 import structlog
 
+from .. import failures  # (fork)
 from ..config import HotSettings
 from ..db.models import TaskGroupKind, TaskStatus
 from ..db.repository import Repository
@@ -114,7 +115,9 @@ class AutoRetranslate:
             await asyncio.sleep(CHECK_INTERVAL_SECONDS)
             try:
                 await self.tick()
+                failures.ok("auto_retranslate")
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
+                failures.note("auto_retranslate", "自动补翻一直失败", exc)
                 logger.warning("auto retranslate failed", exc_info=True)

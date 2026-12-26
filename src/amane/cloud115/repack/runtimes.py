@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ... import task_issues  # (fork)
 from ...crawlers.parsing import without_leading_digits
 from ...crawlers.r18dev import R18Repository
 from ...db.cloud115_models import Cloud115OriginalProblem
@@ -49,7 +50,8 @@ class FilmRuntimes:
         try:
             async with database.session() as session:
                 rows = await R18Repository(session).find_video_rows(number)
-        except Exception:  # 核对片长是附加的一项: 数据库没开不耽误打包
+        except Exception as exc:  # 核对片长是附加的一项: 数据库没开不耽误打包
+            task_issues.warn("打包前从 r18 查片长", number, exc)  # (fork)
             logger.warning("r18 runtime lookup failed", number=number, exc_info=True)
             return ()
         return tuple(sorted({int(minutes) for row in rows if (minutes := row.get("runtime_mins"))}))

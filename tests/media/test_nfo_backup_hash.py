@@ -9,7 +9,13 @@ from pathlib import Path
 import pytest
 
 from amane.library.outputs import OutputQuery, OutputsStore, is_recorded_file, set_outputs
-from amane.media.nfo_backup import NfoBackupOutcome, backup_existing_nfo, restore_nfo_backup
+from amane.media.nfo_backup import (
+    NfoBackupOutcome,
+    NfoVersion,
+    RestoreOutcome,
+    backup_existing_nfo,
+    restore_nfo_backup,
+)
 from amane.parsing.nfo_files import is_nfo_backup
 from amane.sources.safeopen import DatabaseUnavailable
 
@@ -104,15 +110,18 @@ async def test_extra_backup_is_idempotent_and_escalates_on_name_clash(tmp_path: 
 
 
 @pytest.mark.asyncio
-async def test_restore_ignores_the_extra_backup(tmp_path: Path) -> None:
+async def test_restore_goes_back_one_version_or_to_the_first(tmp_path: Path) -> None:
     nfo = tmp_path / "ABC-123.nfo"
     (tmp_path / "ABC-123.nfo.bak").write_text("older", encoding="utf-8")
     nfo.write_text("current", encoding="utf-8")
     await backup_existing_nfo(nfo, is_amane_output=_not_own)
     nfo.write_text("amane output", encoding="utf-8")
-    assert await restore_nfo_backup(tmp_path / "ABC-123.mp4") is not None
-    assert nfo.read_text(encoding="utf-8") == "older"  # 还原用的是「那一份」备份, 不是带哈希的副本
-    assert len(list(tmp_path.glob("ABC-123.nfo.*.bak"))) == 1
+    video = tmp_path / "ABC-123.mp4"
+    assert await restore_nfo_backup(video) is RestoreOutcome.RESTORED
+    assert nfo.read_text(encoding="utf-8") == "current"  # 默认回到上一版 (带哈希的那份)
+    assert (tmp_path / "ABC-123.nfo.bak").read_text(encoding="utf-8") == "older"
+    assert await restore_nfo_backup(video, version=NfoVersion.ORIGINAL) is RestoreOutcome.RESTORED
+    assert nfo.read_text(encoding="utf-8") == "older"
 
 
 @pytest.mark.asyncio(loop_scope="function")

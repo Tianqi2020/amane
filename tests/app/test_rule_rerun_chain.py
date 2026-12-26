@@ -229,15 +229,26 @@ async def _tasks(runtime: AppRuntime) -> list[Task]:
 async def _settled(runtime: AppRuntime, timeout: float = 120) -> list[Task]:
     """等登记全部记完、队列里没有任务, 再多等两次分组通知的间隔看有没有又冒出来的."""
     wanted = {c.id for c in RULE_CHANGES}
-    async with asyncio.timeout(timeout):
-        quiet = 0
-        while quiet < 8:
-            await asyncio.sleep(0.5)
-            tasks = await _tasks(runtime)
-            active = any(t.status in (TaskStatus.QUEUED, TaskStatus.RUNNING) for t in tasks)
-            store = lineage_runtime.get_store()
-            assert store is not None
-            quiet = 0 if active or await rerun_rule_ids(store) != wanted else quiet + 1
+    tasks: list[Task] = []
+    done: set[str] = set()
+    try:
+        async with asyncio.timeout(timeout):
+            quiet = 0
+            while quiet < 8:
+                await asyncio.sleep(0.5)
+                tasks = await _tasks(runtime)
+                active = any(t.status in (TaskStatus.QUEUED, TaskStatus.RUNNING) for t in tasks)
+                store = lineage_runtime.get_store()
+                assert store is not None
+                done = await rerun_rule_ids(store)
+                quiet = 0 if active or not wanted <= done else quiet + 1  # 表里还有译文重判、实体修复自己记的标记
+    except TimeoutError as exc:
+        left = [
+            (t.id, t.type.value, t.status.value, t.error, t.payload) for t in tasks if t.status is not TaskStatus.DONE
+        ]
+        raise TimeoutError(
+            f"没记完的登记: {sorted(wanted - done)}; 没做完的任务 (共 {len(tasks)} 个): {left[:8]}"
+        ) from exc
     return tasks
 
 
@@ -247,7 +258,9 @@ async def _groups(runtime: AppRuntime, source: str) -> list[TaskGroup]:
     return [g for g in rows if (g.params or {}).get("source") == source]
 
 
-async def _check(runtime: AppRuntime, tasks: list[Task], probe: Probe, ids: dict[str, int]) -> None:
+async def _check(
+    runtime: AppRuntime, tasks: list[Task], probe: Probe, ids: dict[str, int], *, dedup_interrupted: int = 0
+) -> None:
     """跑完之后都该成立的: 每位演员一次、分类每个方案一次、采用真的改了标签、片商并成一个、没有写媒体库的任务."""
     ours = {ids[n] for n in ACTORS}
     assert {i: n for i, n in probe.runs.items() if i in ours} == dict.fromkeys(ours, 1)
@@ -258,7 +271,7 @@ async def _check(runtime: AppRuntime, tasks: list[Task], probe: Probe, ids: dict
         for t in tasks
         if t.group_id in {g.id for g in facet_groups} and t.status is TaskStatus.DONE
     ]
-    assert len(planned) == len(set(planned)) == 6
+    assert len(planned) == len(set(planned)) == 9  # 查重 6 类 + 名字级规则同步、类别归一、系列清单重判
     dedups = [t for t in tasks if t.type in (TaskType.FACET_DEDUP, TaskType.ACTOR_DUP_MERGE)]
     assert Counter(t.type for t in dedups if t.status is TaskStatus.DONE) == {
         TaskType.FACET_DEDUP: 6,  # 采用出来的一批刮削不再另查一遍同样几类
@@ -279,7 +292,8 @@ async def _check(runtime: AppRuntime, tasks: list[Task], probe: Probe, ids: dict
     # 全量检查排在整串最后. 批后自动查重 (演员站点核对) 与这一串没有先后约定, 可能更晚; 它真合并了会自己排受影响影片的检查
     trailing = {TaskType.VIDEO_INFO_BACKFILL, TaskType.ACTOR_DUP_MERGE}
     assert checks[-1].id == max(t.id or 0 for t in tasks if t.type not in trailing)
-    assert len([t for t in checks if not t.payload.get("metadata_ids")]) == 1
+    # (fork) 分类查重做到一半被打断再放回时, 另排一次全量检查 (``NFO_LAG_TYPES``)
+    assert len([t for t in checks if not t.payload.get("metadata_ids")]) == 1 + dedup_interrupted
 
 
 async def _restart_changes_nothing(tmp_path: Path, before: list[Task]) -> None:
@@ -287,6 +301,10 @@ async def _restart_changes_nothing(tmp_path: Path, before: list[Task]) -> None:
         after = await _settled(runtime)
     known = {t.id for t in before}
     assert [(t.type, t.payload) for t in after if t.id not in known] == []
+
+
+WAITING = ["PR367-weak-alias", "PR425-cast2"]
+"""等演员做完才重算的影片登记 (``RuleChange.after``), 按登记顺序."""
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -301,7 +319,7 @@ async def test_chain_runs_each_step_once(tmp_path: Path, monkeypatch: pytest.Mon
     facets = min(t.id or 0 for t in tasks if t.payload.get("deterministic_only"))
     first, second = [t for t in tasks if t.type is TaskType.RECOMPUTE]
     waiting = [c.id for c in RULE_CHANGES if c.after]
-    assert waiting == ["PR367-weak-alias"]
+    assert waiting == WAITING
     assert not set(waiting) & set(first.payload["rule_change_ids"])
     assert second.payload["rule_change_ids"] == waiting
     # (审查第 3 轮) 用到演员结果的影片登记在每位演员都做完之后才重算, 分类又在它之后
@@ -330,9 +348,9 @@ async def test_restart_in_the_middle_of_every_step(tmp_path: Path, monkeypatch: 
     probe.hold = None
     async with _running(tmp_path) as (_client, runtime):
         tasks = await _settled(runtime)
-        await _check(runtime, tasks, probe, ids)
+        await _check(runtime, tasks, probe, ids, dedup_interrupted=1)
     recomputes = [t for t in tasks if t.type is TaskType.RECOMPUTE]
-    assert [t.status for t in recomputes] == [TaskStatus.FAILED, TaskStatus.DONE, TaskStatus.DONE]
+    assert [t.status for t in recomputes] == [TaskStatus.DONE, TaskStatus.DONE]  # 被打断的那条放回队列接着做
     await _restart_changes_nothing(tmp_path, tasks)
 
 
@@ -351,8 +369,8 @@ async def test_restart_during_the_recompute_that_waits_for_actors(
         tasks = await _settled(runtime)
         await _check(runtime, tasks, probe, ids)
     recomputes = [t for t in tasks if t.type is TaskType.RECOMPUTE]
-    assert [t.status for t in recomputes] == [TaskStatus.DONE, TaskStatus.FAILED, TaskStatus.DONE]
-    assert recomputes[2].payload["rule_change_ids"] == ["PR367-weak-alias"]
+    assert [t.status for t in recomputes] == [TaskStatus.DONE, TaskStatus.DONE]
+    assert recomputes[1].payload["rule_change_ids"] == WAITING
     assert len(probe.recomputed) == 16  # 两遍各 8 部, 重启前做过的不再算
     await _restart_changes_nothing(tmp_path, tasks)
 
@@ -410,7 +428,7 @@ async def test_movies_after_actors_wait_for_partner_rechecks(
         rechecks = [t for t in actors if t.payload.get("recheck")]
         assert rechecks and all(t.status in (TaskStatus.DONE, TaskStatus.FAILED) for t in rechecks)
         _first, second = [t for t in tasks if t.type is TaskType.RECOMPUTE]
-        assert second.payload["rule_change_ids"] == ["PR367-weak-alias"]
+        assert second.payload["rule_change_ids"] == WAITING
         assert all(t.finished_at and second.started_at and t.finished_at <= second.started_at for t in actors)
         ours = {ids[n] for n in ACTORS}
         assert {i: n for i, n in probe.runs.items() if i in ours} == dict.fromkeys(ours, 1)

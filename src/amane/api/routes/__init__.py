@@ -4,6 +4,7 @@ from .actor_trust import router as actor_trust_router  # (fork)
 from .actors import router as actors_router
 from .agent import router as agent_router
 from .agent_agui import router as agent_agui_router
+from .backups import router as backups_router  # (fork) 数据库备份明细
 from .bootstrap import router as bootstrap_router
 from .cleanup import router as cleanup_router
 from .cloud115 import router as cloud115_router  # (fork) 115 网盘整理
@@ -40,6 +41,7 @@ from .media import router as media_router
 from .metadata import router as metadata_router
 from .network import router as network_router
 from .nfo_reviews import router as nfo_reviews_router
+from .online_backfill import router as online_backfill_router
 from .outputs import router as outputs_router
 from .performer_flag import router as performer_flag_router  # (fork)
 from .pinned_urls import router as pinned_urls_router  # (fork)
@@ -64,6 +66,7 @@ from .site_cookies import router as site_cookies_router
 from .site_pauses import router as site_pauses_router
 from .sources import router as sources_router
 from .sr import router as sr_router
+from .startup import router as startup_router  # (fork)
 from .surfshark import router as surfshark_router  # (fork)
 from .system import router as system_router
 from .tag_translations import router as tag_translations_router
@@ -72,6 +75,7 @@ from .tasks import router as tasks_router
 from .test_mode import router as test_mode_router
 from .tools import router as tools_router
 from .transcode import router as transcode_router  # (fork) 视频转码
+from .undo import router as undo_router  # (fork)
 from .unmask_records import router as unmask_records_router
 from .unresolved_reviews import router as unresolved_reviews_router
 from .webhooks import router as webhooks_router
@@ -85,10 +89,12 @@ router.include_router(bootstrap_router)
 router.include_router(config_router)
 router.include_router(site_cookies_router)
 router.include_router(site_pauses_router)
+router.include_router(online_backfill_router)  # (fork)
 router.include_router(connections_router)
 router.include_router(cleanup_router)
 router.include_router(legacy_cleanup_router)
 router.include_router(data_usage_router)
+router.include_router(backups_router)  # (fork)
 router.include_router(discard_keys_router)
 router.include_router(files_router)
 router.include_router(holds_router)  # (fork) 暂停处理
@@ -137,11 +143,13 @@ router.include_router(facets_router)
 router.include_router(feeds_router)
 router.include_router(genres_router)
 router.include_router(comments_router)
+router.include_router(undo_router)  # (fork) 撤销记录
 router.include_router(resources_router)
 router.include_router(schedules_router)
 router.include_router(llm_service_router)
 router.include_router(sr_router)
 router.include_router(system_router)
+router.include_router(startup_router)  # (fork)
 router.include_router(tag_translations_router)
 router.include_router(task_groups_router)
 router.include_router(tasks_router)

@@ -1,0 +1,249 @@
+"""用存着的原文重新解析: 只读存档网页, 不联网; 有变化写新快照取代旧的, 缺页或字段变空保留旧的. 番号与名字都是编的."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+import pytest_asyncio
+from curl_cffi.requests import AsyncSession
+
+from amane.aggregate.models import SiteObservation
+from amane.crawlers.http import CapturedPage
+from amane.crawlers.r18dev.models import R18Person, R18Video, R18VideoDetail
+from amane.db.repository import Repository
+from amane.handlers.rule_rerun import fewer_actors, reparse_sites
+from amane.lineage.rule_changes import RULE_CHANGES
+from amane.lineage.store import LineageStore
+from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore
+from amane.sources.reparse import SUPPORTED_SITES, reparse_movies
+from amane.sources.reparse_sync import sync_reparsed
+from amane.sources.store import decode_payload
+
+STAMP = datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
+HMV_URL = "https://www.hmv.co.jp/item_1"
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def refuse(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("重新解析发出了网络请求")
+
+    monkeypatch.setattr(AsyncSession, "request", refuse)
+
+
+@pytest_asyncio.fixture
+async def sources(tmp_path: Path) -> AsyncIterator[SourcesStore]:
+    store = SourcesStore(tmp_path / SOURCES_DB_NAME, RawPageStore(tmp_path / RAW_PAGES_DB_NAME))
+    yield store
+    await store.close()
+
+
+@pytest_asyncio.fixture
+async def lineage(tmp_path: Path) -> AsyncIterator[LineageStore]:
+    store = LineageStore(tmp_path / "lineage.db")
+    yield store
+    await store.close()
+
+
+def _page(url: str, body: str, **extra: Any) -> CapturedPage:
+    return CapturedPage(
+        method="GET",
+        url=url,
+        final_url=None,
+        http_status=200,
+        content_type="text/html",
+        fetched_at=STAMP,
+        rendered=False,
+        truncated=False,
+        body=body.encode("cp932" if "hmv.co.jp" in url else "utf-8"),
+        **extra,
+    )
+
+
+async def _record(
+    sources: SourcesStore, key: str, payload: dict[str, Any], url: str, pages: list[CapturedPage]
+) -> None:
+    await sources.record_observations(
+        subject_kind="movie",
+        subject_key=str(payload["number"]),
+        observations=[SiteObservation(key=key, payload=payload, detail_url=url, fetched_at=STAMP, pages=pages)],
+        metadata_id=1,
+    )
+
+
+async def _current(sources: SourcesStore) -> list[tuple[int, dict[str, Any], int]]:
+    conn = await sources.connection()
+    async with conn.execute(
+        "SELECT id, payload, (SELECT COUNT(*) FROM page_fetches p WHERE p.snapshot_id = s.id) FROM snapshots s "
+        "WHERE superseded_by IS NULL ORDER BY id"
+    ) as cursor:
+        return [(row[0], decode_payload(row[1]), row[2]) for row in await cursor.fetchall()]
+
+
+async def _reparse(sources: SourcesStore, lineage: LineageStore):
+    return await reparse_movies(sources, lineage, sites=SUPPORTED_SITES, metadata_ids={1}, numbers=set())
+
+
+def _hmv_page(fmt: str, plot: str) -> str:
+    product = {"@type": "Product", "productID": "ZZZ001", "name": "テスト作品", "releaseDate": "2030-04-02"}
+    return (
+        f'<html><head><title>テスト作品</title><script type="application/ld+json">{json.dumps(product)}</script>'
+        '</head><body><div><div><h2 class="heading">内容詳細</h2></div><div>'
+        f'<p class="normalText">{plot}</p></div></div><div class="singleBasicInfo"><div class="listShort">'
+        f'<div class="left">フォーマット</div><div class="right">{fmt}</div></div></div></body></html>'
+    )
+
+
+_HMV_OLD = {
+    "number": "ZZZ-001",
+    "title": "テスト作品",
+    "plot": "紹介。収録時間: 110分",
+    "release": "2030-04-02",
+    "release_physical": "2030-04-02",
+    "source_url": HMV_URL,
+}
+
+
+@pytest.mark.asyncio
+async def test_changed_result_supersedes_the_old_snapshot_and_resumes(
+    sources: SourcesStore, lineage: LineageStore
+) -> None:
+    await _record(sources, "hmv", _HMV_OLD, HMV_URL, [_page(HMV_URL, _hmv_page("DVD", "紹介。収録時間: 110分"))])
+    [(old_id, _, _)] = await _current(sources)
+
+    summary = await _reparse(sources, lineage)
+
+    [(new_id, payload, pages)] = await _current(sources)
+    assert (summary.updated, summary.fields["hmv:runtime"]) == (1, 1)
+    assert new_id != old_id
+    assert (payload["runtime"], pages) == (110, 1)
+    again = await _reparse(sources, lineage)
+    assert (again.skipped, again.checked) == (1, 0)
+
+
+@pytest.mark.asyncio
+async def test_missing_page_keeps_the_old_snapshot(sources: SourcesStore, lineage: LineageStore) -> None:
+    other = "https://www.hmv.co.jp/item_2"
+    await _record(sources, "hmv", _HMV_OLD, HMV_URL, [_page(other + "x", "<html></html>")])
+    before = await _current(sources)
+
+    summary = await _reparse(sources, lineage)
+
+    assert (summary.kept, summary.updated) == (1, 0)
+    assert await _current(sources) == before
+
+
+@pytest.mark.asyncio
+async def test_emptied_field_keeps_the_old_snapshot(sources: SourcesStore, lineage: LineageStore) -> None:
+    await _record(
+        sources, "hmv", {**_HMV_OLD, "series": "架空系列"}, HMV_URL, [_page(HMV_URL, _hmv_page("DVD", "紹介。"))]
+    )
+    before = await _current(sources)
+
+    summary = await _reparse(sources, lineage)
+
+    assert dict(summary.reasons) == {"hmv:字段变空": 1}
+    assert await _current(sources) == before
+
+
+@pytest.mark.asyncio
+async def test_a_music_product_is_withdrawn(sources: SourcesStore, lineage: LineageStore) -> None:
+    await _record(sources, "hmv", _HMV_OLD, HMV_URL, [_page(HMV_URL, _hmv_page("CD", "紹介。"))])
+
+    summary = await _reparse(sources, lineage)
+
+    [(_, payload, _)] = await _current(sources)
+    assert summary.rejected == 1
+    assert payload == {"number": "ZZZ-001", "source_url": HMV_URL}
+
+
+@pytest.mark.asyncio
+async def test_mirror_row_adds_person_ids_without_a_database(sources: SourcesStore, lineage: LineageStore) -> None:
+    detail = R18VideoDetail(
+        video=R18Video(content_id="zzz00001", dvd_id="ZZZ-001", title_ja="テスト作品"),
+        actresses=[R18Person(id=4242, name_kanji="架空花子")],
+    )
+    old = {"number": "ZZZ-001", "title": "テスト作品", "actors": [{"name": "架空花子", "gender": "female"}]}
+    row = _page(
+        "r18dev://zzz00001?lang=jp",
+        json.dumps(detail.model_dump(mode="json"), ensure_ascii=False),
+        origin_kind="db",
+    )
+    await _record(sources, "r18dev:jp", old, "", [row])
+
+    summary = await _reparse(sources, lineage)
+
+    [(_, payload, _)] = await _current(sources)
+    assert summary.updated == 1
+    assert payload["actors"][0]["source_person_id"] == "4242"
+
+
+def test_rule_rerun_reparses_the_sites_of_pending_rules() -> None:
+    sites = reparse_sites(["PR425-parsers"], RULE_CHANGES)
+
+    assert sites[0] == "r18dev"
+    assert set(sites) <= set(SUPPORTED_SITES)
+    assert reparse_sites([], RULE_CHANGES) == []
+
+
+@pytest.mark.asyncio
+async def test_reparsed_person_ids_reach_the_library(
+    sources: SourcesStore, lineage: LineageStore, repo: Repository
+) -> None:
+    """从重新解析一直到 ``actor_site_ids``: 只多了编号的片重算判相同, 要靠这一步写进主库."""
+    old = {"number": "ZZZ-001", "title": "テスト作品", "actors": [{"name": "架空花子", "gender": "female"}]}
+    film = await repo.upsert_metadata("ZZZ-001", actors=["架空花子"], raw={"r18dev:jp": old})
+    assert film.id is not None
+    detail = R18VideoDetail(
+        video=R18Video(content_id="zzz00001", dvd_id="ZZZ-001", title_ja="テスト作品"),
+        actresses=[R18Person(id=4242, name_kanji="架空花子")],
+    )
+    row = _page(
+        "r18dev://zzz00001?lang=jp",
+        json.dumps(detail.model_dump(mode="json"), ensure_ascii=False),
+        origin_kind="db",
+    )
+    await sources.record_observations(
+        subject_kind="movie",
+        subject_key="ZZZ-001",
+        observations=[SiteObservation(key="r18dev:jp", payload=old, detail_url="", fetched_at=STAMP, pages=[row])],
+        metadata_id=film.id,
+    )
+    await reparse_movies(sources, lineage, sites=["r18dev"], metadata_ids={film.id}, numbers=set())
+
+    changed = await sync_reparsed(repo, sources, lineage, [film.id])
+
+    assert changed == 1
+    [ids] = (await repo.list_actor_site_ids()).values()
+    assert ids == {"r18dev": {"4242"}}
+    assert await sync_reparsed(repo, sources, lineage, [film.id]) == 0
+
+
+@pytest.mark.parametrize(
+    ("candidate", "held"),
+    [(["架空花子"], True), (["架空花子", "架空月子"], False), (["架空花子", "架空 月子"], False)],
+)
+def test_fewer_actors_are_left_for_a_person(candidate: list[str], held: bool) -> None:
+    detail = {"actors": {"stored": ["架空花子", "架空月子", "架空　花子"], "candidate": candidate}}
+
+    assert fewer_actors(detail, ["actors"]) is held
+
+
+def test_withdrawing_people_added_from_actor_pages_is_not_held() -> None:
+    """(fork) 规则收紧后撤下只凭资料页补进来的人属于预期, 自动采用; 别人也少了的照旧留给人."""
+    detail = {"actors": {"stored": ["架空花子", "架空月子", "架空星子"], "candidate": ["架空花子"]}}
+
+    assert fewer_actors(detail, ["actors"], ["架空月子", "架空星子"]) is False
+    assert fewer_actors(detail, ["actors"], ["架空月子"]) is True
+
+
+def test_a_real_loss_is_held_while_a_page_added_person_stays() -> None:
+    """(fork) 补进来的人重算后还在, 别人丢了: 补进来的人两边都不算, 照样扣下."""
+    detail = {"actors": {"stored": ["架空花子", "架空月子", "架空星子"], "candidate": ["架空花子", "架空月子"]}}
+
+    assert fewer_actors(detail, ["actors"], ["架空月子"]) is True

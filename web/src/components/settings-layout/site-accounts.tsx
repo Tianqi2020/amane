@@ -114,7 +114,6 @@ export function SiteAccountForm({
   onSave,
   saving,
   serverErrors,
-  savedAt,
 }: SiteFormProps & { account: string }) {
   const { t } = useTranslation("settings");
   const schema = useMemo(() => siteAccountSchema(root, site), [root, site]);
@@ -123,8 +122,8 @@ export function SiteAccountForm({
   const path = `${SITE_CONFIG_PATH}.${site}.accounts.${account}`;
   const errors = useMemo(() => scopedErrors(serverErrors, path), [serverErrors, path]);
   if (schema === null || !isRecord(entry)) return null;
-  const save = (patch: Record<string, unknown> | null) =>
-    onSave("scraping", { site_config: { [site]: { accounts: { [account]: patch } } } });
+  const save = (patch: Record<string, unknown> | null, onSaved?: () => void) =>
+    onSave("scraping", { site_config: { [site]: { accounts: { [account]: patch } } } }, onSaved);
   return (
     <Stack gap="xs" align="stretch">
       <SchemaForm
@@ -136,7 +135,7 @@ export function SiteAccountForm({
         onSave={save}
         saving={saving}
         serverErrors={errors}
-        savedAt={savedAt}
+        deepPatch
       />
       <Group>
         <Button

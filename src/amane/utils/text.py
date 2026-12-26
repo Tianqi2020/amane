@@ -46,12 +46,17 @@ _FULLWIDTH_ENTITY = re.compile(r"[&＆][#＃][0-9０-９xXｘＸa-fA-Fａ-ｆＡ
 _ENTITY_MAX_PASSES = 3
 
 
+def _halfwidth_entities(value: str) -> str:
+    """全角写错的数字实体 (``＆#12345;``) 归成半角写法, 别的字符不动."""
+    return _FULLWIDTH_ENTITY.sub(lambda m: unicodedata.normalize("NFKC", m.group(0)), value)
+
+
 def decode_entities(value: str) -> str:
     """短字段 (标题 / 片商 / 系列 / 导演 / 演员名 / 标签 ...) 的 HTML 实体解码, 幂等: 反复解到不再变化 (双重编码也收掉),
     全角写错的数字实体 (``＆#12345;``) 也认. 不动标签与空白 (那是长文本 ``normalize_long_text`` 的事)."""
     text = value
     for _ in range(_ENTITY_MAX_PASSES):
-        fixed = _FULLWIDTH_ENTITY.sub(lambda m: unicodedata.normalize("NFKC", m.group(0)), text)
+        fixed = _halfwidth_entities(text)
         decoded = html.unescape(fixed)
         if decoded == text:
             break
@@ -75,7 +80,7 @@ def normalize_long_text(value: str | None) -> str | None:
     """长文本字段 (简介等) → 纯文本; 无有效内容返回 None."""
     if value is None:
         return None
-    text = html.unescape(value)
+    text = html.unescape(_halfwidth_entities(value))  # (fork) 全角写错的数字实体归成半角再解码
     text = _LINE_BREAK.sub("\n", text)
     text = _BLOCK_END.sub("\n\n", text)
     text = _TAG.sub("", text)
@@ -210,6 +215,16 @@ _ZH_ORIGINAL_LINK = re.compile(
 _ZH_START_NOTE = re.compile(r"[ \t]*[（(]\s*从[^）)\n]{0,20}月[^）)\n]{0,10}开始(?:分发|配信)\s*[）)]")
 
 
+# (fork) 文末另外三种写法: 「【特典】附赠…」、用星号框起的「…的商品购买请点击这里」、「「…」特辑 点击这里查看…优惠」.
+_ZH_TAIL_PROMOS = (
+    re.compile(r"[ \t]*【[ \t]*特典[ \t]*】[^。！!\n]{0,10}(?:附赠|赠送|附带)[^。！!\n]{0,30}[。！!]?\s*\Z"),
+    re.compile(r"[ \t]*[★☆][^★☆\n]{0,60}购买[^★☆\n]{0,10}点击(?:这里|此处)[^★☆\n]{0,10}[★☆]?\s*\Z"),
+    re.compile(
+        r"[ \t]*(?:「[^「」\n]{0,60}」)?特[辑集][ \t]*点击(?:这里|此处)查看[^\n]{0,60}(?:促销|优惠|特价)[^\n]{0,80}\Z"
+    ),
+)
+
+
 def _drop_promo_box(match: re.Match[str]) -> str:
     return "" if any(word in match.group(1) for word in _PROMO_BOXED_KEYWORDS) else match.group(0)
 
@@ -285,6 +300,8 @@ def strip_promo_boilerplate(value: str | None) -> str | None:
     text = _ZH_ORIGINAL_ENTRY.sub("", text)
     text = _ZH_ORIGINAL_LINK.sub("", text)
     text = _ZH_START_NOTE.sub("", text)
+    for pattern in _ZH_TAIL_PROMOS:  # (fork)
+        text = pattern.sub("", text)
     text = "\n".join(line.rstrip() for line in text.split("\n"))
     return _BLANK_RUN.sub("\n\n", text).strip() or None
 

@@ -61,9 +61,44 @@ class TestPick:
         assert picked.physical == ("2017-03-24", "javlibrary"), number
         assert picked.dropped == [("dmm", "2019-05-10")]
 
+    def test_relisted_dmm_date_dropped_when_the_mirror_keeps_the_original(self) -> None:
+        """DMM 重出了盘、把页面上的实体日换新: 同一商品的镜像快照 (同一站点组) 还留着配信日附近的原实体日, 取它, 不转人工."""
+        dmm = _src("dmm", physical="2019-05-10", digital="2017-03-03")
+        mirror = _src("r18dev:ja", physical="2017-03-06", digital="2017-03-03")
+        picked = pick_dates([dmm, mirror, _src("javbus", undeclared="2017-03-03")])
+        assert picked.physical == ("2017-03-06", "r18dev:ja")
+        assert picked.digital == ("2017-03-03", "dmm")
+        assert picked.dropped == [("dmm", "2019-05-10")] and picked.reissue == ("2019-05-10", "dmm")
+        assert picked.review is None
+
+    def test_late_disc_after_streaming_is_kept_when_only_streaming_dates_are_near(self) -> None:
+        """先配信、几年后才出盘: 别处只有配信口径的日期, 没有更早的实体日, 照旧."""
+        picked = pick_dates(
+            [_src("dmm", physical="2019-05-10", digital="2017-03-03"), _src("javbus", undeclared="2017-03-03")]
+        )
+        assert picked.physical == ("2019-05-10", "dmm") and picked.dropped == []
+
     def test_relisted_date_kept_when_nobody_else_has_an_entity_date(self) -> None:
         picked = pick_dates([_src("dmm", physical="2019-05-10", digital="2017-03-03")])
         assert picked.physical == ("2019-05-10", "dmm")
+
+    def test_two_groups_outvote_a_lone_maker_page(self) -> None:
+        maker = _src("nagae", physical="2017-01-25")
+        others = [_src("dmm", physical="2017-02-13"), _src("javlibrary", physical="2017-02-13")]
+        assert pick_dates([maker, *others]).physical == ("2017-02-13", "dmm")
+        # 只有一个独立组写别的日期: 保持官网
+        assert pick_dates([maker, others[0], _src("r18dev:ja", physical="2017-02-13")]).physical == (
+            "2017-01-25",
+            "nagae",
+        )
+
+    def test_dmm_archive_page_beats_aggregator_sites(self) -> None:
+        sources = [
+            _src("javlibrary", physical="2017-06-13"),
+            _src("javdb", physical="2017-06-13"),
+            _src("wayback_dmm", physical="2017-06-19"),
+        ]
+        assert pick_dates(sources).physical == ("2017-06-19", "wayback_dmm")
 
     def test_javbus_undeclared_date_is_not_an_entity_date(self) -> None:
         picked = pick_dates([_src("javbus", undeclared="2019-01-01"), _src("dmm", digital="2019-01-01")])
@@ -203,9 +238,16 @@ async def test_sync_rule_reviews_creates_replaces_and_clears(repo) -> None:  # t
 async def _reviews(repo, metadata_id: int):  # type: ignore[no-untyped-def]
     from sqlmodel import col, select
 
-    from amane.db.models import NfoFieldReview
+    from amane.db.models import NfoFieldReview, NfoReviewStatus
 
     async with repo._session() as session:
         return list(
-            (await session.exec(select(NfoFieldReview).where(col(NfoFieldReview.metadata_id) == metadata_id))).all()
+            (
+                await session.exec(
+                    select(NfoFieldReview).where(
+                        col(NfoFieldReview.metadata_id) == metadata_id,
+                        col(NfoFieldReview.status) != NfoReviewStatus.SUPERSEDED,  # 历史行另算
+                    )
+                )
+            ).all()
         )

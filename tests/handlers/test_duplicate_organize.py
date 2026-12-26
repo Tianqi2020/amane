@@ -175,9 +175,11 @@ async def test_keep_both_passes_until_third_copy(
     result = await _run(repo, resource_store, lib_id, new_id)
     assert (result.organized, result.conflicted) == (1, 0)
 
-    # 已批准并存的一对, 之后整理旧文件时不反向拦下 (同库同模板会撞名, 那是已有的「目标被占用」).
+    # 已批准并存的一对, 之后整理旧文件时不反向拦下; 撞名的按多版本名落盘 (「两个都留」).
     result = await _run(repo, resource_store, lib_id, old_id)
-    assert [c.reason for c in result.conflicts] == [OrganizeConflictReason.target_exists]
+    assert (result.organized, result.conflicted) == (1, 0)
+    kept = [await repo.get_media_file(i) for i in (new_id, old_id)]
+    assert len({m.path for m in kept if m is not None}) == 2
     assert await repo.get_duplicate_review_by_media(old_id) is None
 
     # 出现第三份, 候选超出批准范围, 再次拦下并回到待确认.

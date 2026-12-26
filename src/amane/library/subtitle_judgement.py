@@ -16,8 +16,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .. import failures
 from ..build_info import code_version
-from ..parsing.file_info import SubtitleIndex
+from ..parsing.file_info import SUBTITLE_MATCH_VERSION, SubtitleIndex
 from ..parsing.subtitle_language import (
     SUBTITLE_READ_LIMIT_BYTES,
     SUBTITLE_RULE_VERSION,
@@ -67,9 +68,10 @@ def _extension_set(subtitle_extensions: Collection[str]) -> set[str]:
 
 
 def stat_subtitle(path: Path) -> SubtitleFile | None:
+    """文件已不在返回 ``None``; (fork) 别的读取错误抛 ``OSError``: 读不到不等于没有字幕."""
     try:
         info = path.stat()
-    except OSError:
+    except FileNotFoundError:
         return None
     return SubtitleFile(path, info.st_size, info.st_mtime_ns)
 
@@ -78,17 +80,24 @@ def stat_subtitle(path: Path) -> SubtitleFile | None:
 def list_companion_subtitles(video_path: Path, subtitle_extensions: Sequence[str]) -> list[SubtitleFile]:
     """视频同目录 (不递归) 的关联字幕, 按文件名排序; 口径见 `parsing/file_info.py::SubtitleIndex`.
 
-    空扩展名列表关闭发现; 目录读不到 (不存在 / 无权限) 按没有字幕处理. 库扫描已经建好索引,
-    走扫描的调用方直接用命中里的字幕, 不调本函数.
+    空扩展名列表关闭发现. (fork) 目录读不到 (掉线 / 无权限 / 不在了) 抛 ``OSError``, 调用方保留库里原来的结论,
+    不能当成没有字幕. 库扫描已经建好索引, 走扫描的调用方直接用命中里的字幕, 不调本函数.
     """
     extensions = _extension_set(subtitle_extensions)
     if not extensions:
         return []
-    try:
-        names = [entry.name for entry in os.scandir(video_path.parent) if entry.is_file()]
-    except OSError:
-        return []
-    matched = sorted(SubtitleIndex(names, extensions).find(video_path), key=str.casefold)
+    with os.scandir(video_path.parent) as entries:
+        names = [entry.name for entry in entries if entry.is_file()]
+    index = SubtitleIndex(names, extensions)
+    matched = sorted(index.find(video_path), key=str.casefold)
+    if skipped := index.unclaimed_prefixed(video_path):  # (fork)
+        failures.note(
+            f"prefixed_subtitle:{video_path}",
+            "字幕名带厂商数字前缀, 同一文件夹里有几部片, 没有认给哪一部",
+            f"{video_path.parent}: {', '.join(skipped)}",
+            threshold=1,
+            hint="确认是哪部的, 把字幕改成和视频同名",
+        )
     found = (stat_subtitle(video_path.parent / name) for name in matched)
     return [item for item in found if item is not None]
 
@@ -132,6 +141,9 @@ def can_reuse(
     旧记录没有这个键时重读一次补上.
     """
     if previous is None or previous.get("rule_version") != SUBTITLE_RULE_VERSION:
+        return False
+    # (fork) 旧关联规则下记成没有字幕的: 重写一次记录, 记上现在的关联规则版本.
+    if not previous.get("files") and previous.get("match_version", 1) != SUBTITLE_MATCH_VERSION:
         return False
     if (previous.get("outcome") == SubtitleOutcome.DISABLED) is enabled:
         return False
@@ -180,6 +192,7 @@ def _record(outcome: str, files: list[dict[str, Any]], extensions: Collection[st
         "judged_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "code_version": code_version(),
         "rule_version": SUBTITLE_RULE_VERSION,
+        "match_version": SUBTITLE_MATCH_VERSION,
         "outcome": outcome,
         "chinese": outcome == SubtitleOutcome.CHINESE,
         "extensions": sorted(_extension_set(extensions)),

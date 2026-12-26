@@ -417,7 +417,7 @@ class TestGroupApi:
     @pytest.mark.parametrize(
         ("body", "detail"),
         [
-            ({"action": "cancel", "task_ids": [1], "group_id": 1}, "task_ids 与 group_id 不能同时指定"),
+            ({"action": "cancel", "task_ids": [1], "group_id": 1}, "指定了任务就不能再指定任务组"),
             ({"action": "delete", "task_ids": [1], "include_descendants": True}, "include_descendants"),
             ({"action": "cancel", "status": ["queued"], "include_descendants": True}, "include_descendants"),
             ({"action": "cancel", "include_descendants": True}, "include_descendants"),

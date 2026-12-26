@@ -15,6 +15,7 @@ from sqlmodel import col, select
 
 from ...enums import NameKind
 from ...localized_names.rules import source_key
+from ...undo import recording  # (fork)
 from ..localized_name_models import LocalizedName, LocalizedNameStatus, NameOrigin
 from ..models import Actor, ActorAlias, FacetKind, Metadata, MetadataActor, Publisher, Series, Studio
 from ..search_pattern import LIKE_ESCAPE  # (fork)
@@ -119,9 +120,20 @@ class LocalizedNamesRepoMixin(RepositoryMixinBase):
                 await session.refresh(row)
         return changed
 
-    async def delete_localized_name(self, kind: NameKind, text: str, target: str) -> LocalizedName | None:
+    async def delete_localized_name(
+        self, kind: NameKind, text: str, target: str, *, record: bool = True
+    ) -> LocalizedName | None:
         """删掉一行 (撤销手动中文版时用), 返回删掉的行; 没有这一行返回 ``None``."""
-        async with self._write_session() as session:
+        async with (
+            self._write_session() as session,
+            recording(
+                session,
+                kind="localized_name_delete",
+                title=f"删除中文名: {text}",
+                action="delete",
+                entity="localized_names",
+            ) as entry,
+        ):
             await acquire_write_lock(session)
             key = source_key(text)
             row = (
@@ -135,8 +147,13 @@ class LocalizedNamesRepoMixin(RepositoryMixinBase):
             ).first()
             if row is None:
                 return None
+            if record:
+                await entry.capture(str(LocalizedName.__tablename__), [row.id])
             await session.exec(delete(LocalizedName).where(col(LocalizedName.id) == row.id))
-            await session.commit()
+            if record:
+                await entry.commit()
+            else:
+                await session.commit()
             return row
 
     async def names_to_localize(self, kind: NameKind) -> list[str]:

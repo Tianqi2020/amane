@@ -1,11 +1,14 @@
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import NamedTuple
 
 from sqlalchemy import and_, or_
-from sqlmodel import col, delete, func, select, update
+from sqlmodel import col, func, select, update
+from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ...enums import FAILURE_REASON_PREFIX, QUOTA_FAILURE_REASONS, MetadataField
+from ...enum_text import enum_text  # (fork)
+from ...enums import BLOCKED_FAILURE_REASON, FAILURE_REASON_PREFIX, QUOTA_FAILURE_REASONS, MetadataField
 from ...parsing import ContentType
 from ..models import (
     LOCKED_FIELD_NOTE,
@@ -36,6 +39,41 @@ class NfoReviewRow:
     review: NfoFieldReview
     number: str
     title: str | None
+
+
+NO_LONGER_CONFLICT = "重算后不再有冲突"
+REPLACED_BY_NEW = "被新一条替代"
+CLEARED_ON_REIMPORT = "重新导入旧 NFO, 上一轮审核结案"
+_CONTENT = ("status", "choice", "nfo_value", "online_value")
+
+
+_CURRENT_MACHINE = (NfoReviewStatus.PENDING, NfoReviewStatus.LLM)
+
+
+def _supersede(row: NfoFieldReview, why: str) -> None:
+    """(fork) 不删行: 转历史, 理由里写明原因、时间、原状态与原理由."""
+    now = datetime.now(UTC)
+    was = f"原状态 {enum_text(row.status)}" + (f", 原理由: {row.reason}" if row.reason else "")
+    row.reason = f"{why} ({now:%Y-%m-%d %H:%M} UTC); {was}"
+    row.status = NfoReviewStatus.SUPERSEDED
+    row.updated_at = now
+
+
+async def _replace_rows(session: AsyncSession, old: Sequence[NfoFieldReview], new: Sequence[NfoFieldReview]) -> None:
+    """(fork) ``old`` (本次重算的当前行) 换成 ``new``: 内容没变的原行更新, 其余旧行转历史."""
+    pending = {row.field: row for row in new}
+    for row in old:
+        draft = pending.get(row.field)
+        if draft is not None and all(getattr(row, c) == getattr(draft, c) for c in _CONTENT):
+            del pending[row.field]
+            if (row.reason, row.evidence, row.confidence) != (draft.reason, draft.evidence, draft.confidence):
+                row.reason, row.evidence, row.confidence = draft.reason, draft.evidence, draft.confidence
+                row.updated_at = datetime.now(UTC)
+        else:
+            _supersede(row, NO_LONGER_CONFLICT if draft is None else REPLACED_BY_NEW)
+        session.add(row)
+    await session.flush()  # 旧行先转历史, 部分唯一索引才放得下新行
+    session.add_all(pending.values())
 
 
 class TagReviewCandidates(NamedTuple):
@@ -73,6 +111,7 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                             col(NfoFieldReview.reason) == "",
                             col(NfoFieldReview.reason).startswith(FAILURE_REASON_PREFIX),
                         ),
+                        col(NfoFieldReview.reason) != BLOCKED_FAILURE_REASON,  # (fork)
                     )
                 )
             )
@@ -84,6 +123,7 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                 col(MediaFile.id).in_(
                     select(col(IdentityReview.media_file_id)).where(
                         col(IdentityReview.status) == IdentityReviewStatus.PENDING,
+                        col(IdentityReview.reason) != BLOCKED_FAILURE_REASON,  # (fork)
                         or_(
                             col(IdentityReview.verdict) == IdentityVerdict.UNAVAILABLE,
                             and_(
@@ -228,9 +268,9 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
             )
             kept = set(keep)
             preserved = set(preserve) - kept
-            stmt = delete(NfoFieldReview).where(
+            stmt = select(NfoFieldReview).where(
                 col(NfoFieldReview.metadata_id) == metadata_id,
-                col(NfoFieldReview.status) != NfoReviewStatus.MANUAL,
+                col(NfoFieldReview.status).in_(_CURRENT_MACHINE),
             )
             if preserved:
                 stmt = stmt.where(col(NfoFieldReview.field).not_in(preserved))
@@ -250,12 +290,11 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                     )
                     .values(reason=LOCKED_FIELD_NOTE)
                 )
-            await session.exec(stmt)
-            for review in reviews:
-                if review.field in manual or review.field in kept or review.field in preserved:
-                    continue
+            old = (await session.exec(stmt)).all()
+            drafts = [r for r in reviews if r.field not in manual and r.field not in kept and r.field not in preserved]
+            for review in drafts:
                 review.metadata_id = metadata_id
-                session.add(review)
+            await _replace_rows(session, old, drafts)
             await session.commit()
 
     async def sync_rule_reviews(
@@ -286,28 +325,33 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
             rows = (
                 await session.exec(
                     select(NfoFieldReview).where(
-                        col(NfoFieldReview.metadata_id) == metadata_id, col(NfoFieldReview.field).in_(fields)
+                        col(NfoFieldReview.metadata_id) == metadata_id,
+                        col(NfoFieldReview.field).in_(fields),
+                        col(NfoFieldReview.status) != NfoReviewStatus.SUPERSEDED,
                     )
                 )
             ).all()
             occupied: dict[MetadataField, NfoFieldReview] = {}
+            stale: list[NfoFieldReview] = []
             for row in rows:
                 ours = row.status is NfoReviewStatus.PENDING and any(
                     row.reason.startswith(f"{RULE_REASON_PREFIX} {tag}") for tag in tags
                 )
                 if ours:
-                    await session.delete(row)
+                    stale.append(row)
                 else:
                     occupied[row.field] = row
-            await session.flush()  # 先删后插: 唯一键 (影片, 字段) 不能同刷新里先插
+            fresh = [r for r in reviews if r.field in fields and r.field not in occupied]
+            for review in fresh:
+                review.metadata_id = metadata_id
+            await _replace_rows(session, stale, fresh)
             for review in reviews:
                 if review.field not in fields:
                     continue
                 other = occupied.get(review.field)
                 if other is None:
-                    review.metadata_id = metadata_id
-                    session.add(review)
-                elif review.field is MetadataField.ACTORS and other.status is not NfoReviewStatus.MANUAL:
+                    continue
+                if review.field is MetadataField.ACTORS and other.status is not NfoReviewStatus.MANUAL:
                     # 男演员 / 变性题材的说明不能因为演员字段已有别的判定行就丢掉 (用户要能在界面上看到): 并进那一行的理由与证据并转待审.
                     # 选值照原行 (名单取值已定); 人工处理过的行不动.
                     other.status = NfoReviewStatus.PENDING
@@ -326,9 +370,9 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
         fields: Collection[MetadataField] | None = None,
         skip_fields: Collection[MetadataField] = (),
     ) -> int:
-        """旧 NFO 导入成功、写库之前清掉上一轮的字段审核, 返回清掉的条数; 同一事务提交 (``ScrapeHandler`` 在 ``reimport_reset`` 时调用).
+        """旧 NFO 导入成功、写库之前清掉上一轮的字段审核, 返回结案的条数; 同一事务提交 (``ScrapeHandler`` 在 ``reimport_reset`` 时调用).
 
-        - 只删 ``PENDING`` / ``LLM`` (大模型的判定也可能是错的); ``MANUAL`` 行保留.
+        - 只把 ``PENDING`` / ``LLM`` 转历史 (不删) (大模型的判定也可能是错的); ``MANUAL`` 行保留.
         - 不动锁: 旧 NFO 导入不加锁, 导入留下的旧锁由刮削在写库时按用户证据解开 (``untouched_context.plan_lock_release``).
         - ``fields`` 给了 (非空) 时只处理这些字段的行, 其余字段的审核行原样保留; ``None`` 或空 = 全部字段.
         - ``skip_fields`` 里的字段不处理 (规划时判为用户锁着的字段: 删了行锁还在, 会出现「锁着但没有审核行」).
@@ -353,7 +397,8 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                 if not rows:
                     continue
                 for row in rows:
-                    await session.delete(row)
+                    _supersede(row, CLEARED_ON_REIMPORT)
+                    session.add(row)
                     cleared += 1
             await session.commit()
         return cleared
@@ -377,6 +422,9 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
             if status is not None:
                 base = base.where(col(NfoFieldReview.status) == status)
                 count_stmt = count_stmt.where(col(NfoFieldReview.status) == status)
+            else:  # (fork) 历史行只在按状态点名查时返回
+                base = base.where(col(NfoFieldReview.status) != NfoReviewStatus.SUPERSEDED)
+                count_stmt = count_stmt.where(col(NfoFieldReview.status) != NfoReviewStatus.SUPERSEDED)
             if metadata_id is not None:
                 base = base.where(col(NfoFieldReview.metadata_id) == metadata_id)
                 count_stmt = count_stmt.where(col(NfoFieldReview.metadata_id) == metadata_id)
@@ -398,11 +446,12 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
             return [NfoReviewRow(review=r, number=number, title=title) for r, number, title in rows], total
 
     async def list_tag_review_candidates(self) -> list[TagReviewCandidates]:
-        """全部标签字段判定记录 (任何状态) 存下的两边候选值, 连同条目番号; 值不是列表的不返回."""
+        """全部标签字段判定记录 (历史行除外) 存下的两边候选值, 连同条目番号; 值不是列表的不返回."""
         stmt = (
             select(NfoFieldReview, col(Metadata.number))
             .join(Metadata, col(Metadata.id) == col(NfoFieldReview.metadata_id))
             .where(col(NfoFieldReview.field) == MetadataField.TAGS)
+            .where(col(NfoFieldReview.status) != NfoReviewStatus.SUPERSEDED)
             .order_by(col(NfoFieldReview.id))
         )
         async with self._session() as session:

@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from .. import task_issues  # (fork)
 from ..aggregate.stale import current_sources, needs_refetch_mark
 from ..config.manager import VideoInfoConfig
 from ..crawlers.editions import tight_runtime
@@ -247,7 +248,8 @@ async def library_preferred_ids(
             judgment = found[0] if found else None
             verdicts = await store.rows(VERDICTS, {"judgment_id": meta.lineage_judgment_id})
         values = await store.rows(VALUES, {"number": meta.number, "variant": variant, "field": "external_ids"})
-    except Exception:  # 第二层是旁路, 读不到就不给偏好
+    except Exception as exc:  # 第二层是旁路, 读不到就不给偏好
+        task_issues.warn("读已核实的编号 (这次没有版本偏好)", meta.number, exc)  # (fork)
         logger.warning("preferred content_id: lineage unreadable, skipped", metadata_id=meta.id, exc_info=True)
         return {}
     try:

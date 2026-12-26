@@ -79,6 +79,7 @@ import { APP_SHELL_MAIN_HEIGHT } from "@/components/layout/app-shell-metrics";
 import { AssistantTabs } from "./assistant-tabs"; // (fork)
 import i18n from "@/i18n";
 import { extractErrorMessage } from "@/lib/api-error";
+import { agentErrorMessage } from "@/components/agent/agent-error"; // (fork)
 import { apiFetch } from "@/lib/api-token";
 import { copyText } from "@/lib/clipboard";
 import { useFold } from "@/lib/agent/fold";
@@ -842,7 +843,7 @@ function AgUiThread({
   const runtime = useAgUiRuntime({
     agent,
     onError: (error) => {
-      notifications.show({ color: "red", message: error.message });
+      notifications.show({ color: "red", message: agentErrorMessage(error.message) }); // (fork)
       // 回合没起来 (输入还在等回执) 时把内容还给输入框, 不让它悄悄消失
       const failed = pendingRef.current;
       if (failed !== null) {
@@ -1229,7 +1230,11 @@ function SessionsPanel({
       void queryClient.invalidateQueries({ queryKey: listAgentSessionsQueryKey() });
       notifications.show({ message: t("sessionDeleted"), color: "teal" });
     },
-    onError: (error) => notifications.show({ color: "red", message: String(error) }),
+    onError: (error) =>
+      notifications.show({
+        color: "red",
+        message: extractErrorMessage(error, t("common:toast.operationFailed")), // (fork)
+      }),
   });
   const renameSession = useMutation({
     ...updateAgentSessionMutation(),
@@ -1291,7 +1296,7 @@ function SessionsPanel({
 }
 
 export function AgentHome() {
-  const { t } = useTranslation("agent");
+  const { t } = useTranslation(["agent", "common"]);
   const queryClient = useQueryClient();
   const [sessionId, setSessionId] = useState<number | null>(null);
   const [firstMessage, setFirstMessage] = useState<string | null>(null);
@@ -1309,12 +1314,20 @@ export function AgentHome() {
       setDraft(false);
       setSessionId(created.id);
     },
-    onError: (error) => notifications.show({ color: "red", message: String(error) }),
+    onError: (error) =>
+      notifications.show({
+        color: "red",
+        message: extractErrorMessage(error, t("common:toast.operationFailed")), // (fork)
+      }),
   });
   const updateThinking = useMutation({
     ...updateAgentSessionMutation(),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: listAgentSessionsQueryKey() }),
-    onError: (error) => notifications.show({ color: "red", message: String(error) }),
+    onError: (error) =>
+      notifications.show({
+        color: "red",
+        message: extractErrorMessage(error, t("common:toast.operationFailed")), // (fork)
+      }),
   });
   // 标题与回合并行生成, 先到先显; 失败保留建会话时的标题, 不打扰用户.
   const nameSession = useMutation({

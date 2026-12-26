@@ -40,12 +40,14 @@ import {
   deleteMedia,
   submitTask,
   updateMedia,
+  getLibrary,
 } from "@/client/sdk.gen";
 import type {
   ContentType,
   MediaFileResponse,
   MediaFileStatus,
   MediaSortField,
+  NfoVersion,
   SortOrder,
 } from "@/client/types.gen";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
@@ -62,11 +64,13 @@ import {
   type ScrapeChoice,
 } from "@/components/media/scrape-parts";
 import { MediaDeleteDialog } from "./media-delete-dialog";
+import { RestoreNfoDialog } from "./restore-nfo-dialog";
 import { useIdSelection } from "@/hooks/use-id-selection";
 import { useResettingState } from "@/hooks/use-resetting-state";
 import { extractErrorMessage } from "@/lib/api-error";
 import { notificationColor } from "@/lib/ui-colors";
 import { confirm } from "@/lib/confirm";
+import { confirmOrganize } from "./confirm-organize"; // (fork)
 import { assertNever } from "@/lib/exhaustive";
 import { MEDIA_FILE_STATUSES } from "@/lib/exhaustive-maps";
 import { formatFileSize } from "@/lib/utils";
@@ -239,6 +243,7 @@ export function LibraryMediaTable({
   const [batchDeleting, setBatchDeleting] = useState(false);
   const [batchImporting, setBatchImporting] = useState(false);
   const [batchRestoring, setBatchRestoring] = useState(false);
+  const [restoreIds, setRestoreIds] = useState<number[] | null>(null); // (fork)
   const [batchMarks, setBatchMarks] = useState(false);
   const [batchRating, setBatchRating] = useState(false);
   const [batchStereo, setBatchStereo] = useState(false);
@@ -364,6 +369,10 @@ export function LibraryMediaTable({
 
   async function handleBatchOrganize() {
     const ids = selectedIds;
+    // (fork) 整理挪的是真实文件: 先问. 库名取不到时用库目录.
+    const found = await getLibrary({ path: { library_id: libraryId } }).catch(() => null);
+    const name = found?.data?.name ?? libraryPath;
+    if (!(await confirmOrganize(t, name, ids.length, "selected"))) return;
     setBatchOrganizing(true);
     try {
       await submitTask({
@@ -419,18 +428,11 @@ export function LibraryMediaTable({
     clear();
   }
 
-  async function handleBatchRestoreNfo() {
-    const ok = await confirm({
-      title: t("actions.restoreNfoTitle"),
-      message: t("actions.restoreNfoDesc", { num: selected.size }),
-      confirmLabel: t("actions.restoreNfo"),
-      danger: false,
-    });
-    if (!ok) return;
-    const ids = selectedIds;
+  async function handleBatchRestoreNfo(ids: number[], version: NfoVersion) {
+    setRestoreIds(null);
     setBatchRestoring(true);
     try {
-      const { data } = await batchRestoreNfo({ body: { ids }, throwOnError: true });
+      const { data } = await batchRestoreNfo({ body: { ids, version }, throwOnError: true });
       const parts: string[] = [];
       if (data.restored.length > 0) {
         parts.push(t("actions.restoreResult.restored", { num: data.restored.length }));
@@ -695,7 +697,7 @@ export function LibraryMediaTable({
         <Menu.Item
           leftSection={<IconArrowBackUp size={14} />}
           disabled={disabled}
-          onClick={() => void handleBatchRestoreNfo()}
+          onClick={() => setRestoreIds(selectedIds)}
         >
           {t("actions.restoreNfo")}
         </Menu.Item>
@@ -1052,6 +1054,12 @@ export function LibraryMediaTable({
           if (!overrideSaving) setOverrideTarget(null);
         }}
         onSubmit={(number, contentType) => void handleOverrideScrape(number, contentType)}
+      />
+      <RestoreNfoDialog
+        mediaFileIds={restoreIds ?? []}
+        opened={restoreIds != null}
+        onClose={() => setRestoreIds(null)}
+        onConfirm={(version) => void handleBatchRestoreNfo(restoreIds ?? [], version)}
       />
       <MediaDeleteDialog
         libraryId={libraryId}

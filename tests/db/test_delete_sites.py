@@ -1,0 +1,161 @@
+"""(fork) 程序里能删到影片、媒体文件、演员这三张表的地方都要归类: 备份按条目比, 没登记的删除会被当成数据无故不见.
+
+新加了删除语句这里就会红: 删的是这三张表就先调 ``db/removal_log`` 里的 ``record_*``, 标 ``RECORDS``; 删别的表标 ``OTHER``.
+"""
+
+from __future__ import annotations
+
+import ast
+import re
+from collections import Counter
+from pathlib import Path
+
+import amane
+
+ROOT = Path(amane.__file__).parent
+TRACKED = frozenset({"Metadata", "MediaFile", "Actor"})
+RECORDS = "records"
+"""删这三张表的行, 函数里登记了."""
+OTHER = "other"
+"""删的是别的表 (或别的库)."""
+
+SITES: dict[tuple[str, str], tuple[int, str]] = {
+    ("compilation/sound/store.py", "answered"): (1, OTHER),
+    ("compilation/sound/store.py", "ask"): (2, OTHER),
+    ("compilation/sound/store.py", "judged"): (1, OTHER),
+    ("compilation/sound/store.py", "put_print"): (2, OTHER),
+    ("compilation/store.py", "_db"): (1, OTHER),
+    ("db/embeddings.py", "clear"): (1, OTHER),
+    ("db/embeddings.py", "delete_keys"): (1, OTHER),
+    ("db/embeddings.py", "delete_metadata"): (1, OTHER),
+    ("db/repos/actor_field_reviews.py", "apply_corrections_in_session"): (2, OTHER),
+    ("db/repos/actor_field_reviews.py", "replace_actor_identity_records"): (1, OTHER),
+    ("db/repos/actor_merge_archive.py", "restore_actor_source"): (1, OTHER),
+    ("db/repos/actor_protections.py", "move_actor_protections"): (1, OTHER),
+    ("db/repos/actor_protections.py", "return_actor_protections"): (1, OTHER),
+    ("db/repos/actor_split.py", "revert_split_in_session"): (2, RECORDS),
+    ("db/repos/actor_split.py", "split_actor"): (3, OTHER),
+    ("db/repos/actor_trust.py", "untrust_actor_site"): (1, OTHER),
+    ("db/repos/agent.py", "delete_agent_session"): (2, OTHER),
+    ("db/repos/agent.py", "delete_saved_queries"): (1, OTHER),
+    ("db/repos/cloud115.py", "cloud115_drop_dir"): (1, OTHER),
+    ("db/repos/cloud115.py", "cloud115_drop_op"): (1, OTHER),
+    ("db/repos/cloud115.py", "cloud115_index_remove"): (1, OTHER),
+    ("db/repos/cloud115_originals.py", "cloud115_sync_originals"): (1, OTHER),
+    ("db/repos/compilations.py", "_refresh_summary"): (1, OTHER),
+    ("db/repos/compilations.py", "edit_compilation"): (1, OTHER),
+    ("db/repos/facet_dedup_reviews.py", "_restore_named_entities"): (1, RECORDS),
+    ("db/repos/facet_dedup_reviews.py", "replace_pending_facet_dedup"): (1, OTHER),
+    ("db/repos/facet_helpers.py", "_align_link_positions"): (1, OTHER),
+    ("db/repos/facet_helpers.py", "_apply_user_tags"): (1, OTHER),
+    ("db/repos/facet_helpers.py", "_merge_user_tag_facets"): (1, OTHER),
+    ("db/repos/facet_helpers.py", "_move_links_for_target_tag"): (1, OTHER),
+    ("db/repos/facet_helpers.py", "_move_links_to_target"): (1, OTHER),
+    ("db/repos/facet_helpers.py", "_rebuild_link_projections"): (1, OTHER),
+    ("db/repos/facet_helpers.py", "_strip_names_from_link_metadata"): (1, OTHER),
+    ("db/repos/facet_helpers.py", "_upsert_alias"): (2, OTHER),
+    ("db/repos/facet_helpers.py", "cascade_delete_metadata"): (1, RECORDS),
+    ("db/repos/facet_helpers.py", "delete_link_facets"): (2, RECORDS),
+    ("db/repos/facet_helpers.py", "delete_scalar_facets"): (1, OTHER),
+    ("db/repos/facet_helpers.py", "merge_link_facets"): (1, RECORDS),
+    ("db/repos/facet_helpers.py", "merge_scalar_facets"): (1, OTHER),
+    ("db/repos/facet_helpers.py", "move_actor_user_tag_links"): (1, OTHER),
+    ("db/repos/facet_helpers.py", "revert_rule_changes"): (1, OTHER),
+    ("db/repos/facet_merge_rows.py", "_restore_links"): (1, OTHER),
+    ("db/repos/facet_names.py", "clear_revert"): (1, OTHER),
+    ("db/repos/facet_names.py", "delete_unused_scalar_entities"): (1, OTHER),
+    ("db/repos/facet_names.py", "replace_auto_rules"): (1, OTHER),
+    ("db/repos/facet_names.py", "revert_film_rules"): (2, OTHER),
+    ("db/repos/facet_names.py", "revert_rules"): (1, OTHER),
+    ("db/repos/facet_names.py", "upsert_film_rules"): (1, OTHER),
+    ("db/repos/facets.py", "batch_delete_facet_rules"): (1, OTHER),
+    ("db/repos/facets.py", "batch_delete_facets"): (1, OTHER),
+    ("db/repos/facets.py", "delete_comment"): (1, OTHER),
+    ("db/repos/feeds.py", "delete_feed"): (2, OTHER),
+    ("db/repos/genre_changes.py", "restore_genre_mapping"): (1, OTHER),
+    ("db/repos/genres.py", "delete_manual_genre_mappings"): (1, OTHER),
+    ("db/repos/genres.py", "delete_review_placeholders"): (1, OTHER),
+    ("db/repos/genres.py", "seed_genre_mappings"): (1, OTHER),
+    ("db/repos/genres.py", "set_genre_name_override"): (1, OTHER),
+    ("db/repos/libraries.py", "_delete_library_rows"): (2, RECORDS),
+    ("db/repos/media.py", "batch_delete_media_files"): (1, RECORDS),
+    ("db/repos/media.py", "delete_media_file"): (1, RECORDS),
+    ("db/repos/metadata.py", "_delete_cascading_children"): (1, OTHER),
+    ("db/repos/metadata.py", "_register_pack"): (1, OTHER),
+    ("db/repos/metadata.py", "_write_metadata_fields"): (1, OTHER),
+    ("db/repos/metadata.py", "apply_metadata_discard"): (1, RECORDS),
+    ("db/repos/metadata.py", "sync_discard_packs"): (1, OTHER),
+    ("db/repos/organize_intents.py", "delete_missing_media_file"): (1, RECORDS),
+    ("db/repos/orphans.py", "_delete_scanned"): (1, RECORDS),
+    ("db/repos/pinned_urls.py", "delete_pinned_url"): (1, OTHER),
+    ("db/repos/schedules.py", "delete_schedule"): (1, OTHER),
+    ("db/repos/series_catalog_links.py", "reopen_foreign"): (1, OTHER),
+    ("db/repos/series_catalogs.py", "_consolidate_works"): (1, OTHER),
+    ("db/repos/tag_translations.py", "delete_non_target_tag_alias_rules"): (1, OTHER),
+    ("db/repos/tag_translations.py", "delete_tag_translations"): (1, OTHER),
+    ("db/repos/tag_translations.py", "delete_unlinked_tags"): (1, OTHER),
+    ("db/repos/tag_translations.py", "set_film_tags"): (1, OTHER),
+    ("db/repos/tasks.py", "delete_task"): (1, OTHER),
+    ("db/repos/tasks.py", "undo_scrape_submission"): (1, OTHER),
+    ("db/repos/undo.py", "cleanup_undo"): (1, OTHER),
+    ("db/repos/undo.py", "clear_undo"): (1, OTHER),
+    ("db/repos/unresolved.py", "unrelease_organize_gate"): (1, OTHER),
+    ("lineage/store.py", "delete_film_records"): (1, OTHER),
+    ("llm/cache.py", "clear"): (1, OTHER),
+    ("media/resource_store.py", "_invalidate_locked"): (1, OTHER),
+    ("sources/film_delete.py", "delete_film_sources"): (1, OTHER),
+    ("sources/pages.py", "delete"): (1, OTHER),
+    ("sources/purge.py", "_package_and_delete"): (1, OTHER),
+    ("sources/purge.py", "delete_by_ids"): (1, OTHER),
+    ("sources/purge.py", "purge"): (1, OTHER),
+    ("undo/rows.py", "delete_row"): (1, RECORDS),
+    ("undo/rows.py", "delete_rows"): (1, RECORDS),
+}
+
+
+def _sites() -> tuple[Counter[tuple[str, str]], set[tuple[str, str]]]:
+    """``({(文件, 函数): 删除语句条数}, 其中函数里调了 record_* 的)``; 删写明了别的模型的不算."""
+    found: Counter[tuple[str, str]] = Counter()
+    recording: set[tuple[str, str]] = set()
+    for path in ROOT.rglob("*.py"):
+        rel = path.relative_to(ROOT).as_posix()
+        if "migrations" in rel:
+            continue
+        for function in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            key = (rel, function.name)
+            for node in ast.walk(function):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    found[key] += bool(re.match(r"\s*DELETE FROM", node.value))
+                if not isinstance(node, ast.Call):
+                    continue
+                func = node.func
+                name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+                if name.startswith("record_") and name.removeprefix("record_") in (
+                    "film",
+                    "media",
+                    "actor",
+                    "entity",
+                    "row",
+                ):
+                    recording.add(key)
+                if name not in ("delete", "sqla_delete", "sa_delete") or len(node.args) != 1:
+                    continue
+                on = ast.unparse(func.value) if isinstance(func, ast.Attribute) else ""
+                if on in ("router", "self._api", "ctx.connection.api"):  # 接口路由与网盘接口, 不是数据库
+                    continue
+                target = ast.unparse(node.args[0])
+                if target[:1].isupper() and target.isidentifier() and target not in TRACKED:
+                    continue
+                found[key] += 1
+    return +found, recording
+
+
+def test_every_delete_that_can_reach_tracked_tables_is_classified() -> None:
+    found, recording = _sites()
+
+    assert dict(found) == {key: count for key, (count, _) in SITES.items()}, (
+        "新加、挪走或删掉了删除语句: 归类后更新这张表"
+    )
+    assert {key for key, (_, kind) in SITES.items() if kind == RECORDS} <= recording

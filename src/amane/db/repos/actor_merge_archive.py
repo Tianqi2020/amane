@@ -21,6 +21,11 @@ from ..models import (
     ActorFieldReview,
     ActorIdentityRecord,
     ActorOverviewTranslation,
+    ActorPushMark,
+    ActorSiteId,
+    ActorSiteRetry,
+    ActorUserTag,
+    UserTag,
 )
 from ..performer_flag_models import ActorPerformerFlag
 from ..repo_types import ActorFieldChange, ActorMergeArchive, ActorSourceArchive, _utcnow
@@ -32,6 +37,7 @@ __all__ = [
     "record_target_changes",
     "restore_actor_source",
     "restore_target_fields",
+    "take_back_tags",
 ]
 
 _NOT_PERSON_FIELDS = frozenset({"id", "name", "match_key", "overview_hash", "created_at", "updated_at"})
@@ -43,6 +49,10 @@ _RELATED: tuple[tuple[str, type[Any]], ...] = (
     ("corrections", ActorCorrection),
     ("performer_flags", ActorPerformerFlag),
     ("overview_translations", ActorOverviewTranslation),  # (fork)
+    ("user_tags", ActorUserTag),  # (fork)
+    ("site_ids", ActorSiteId),  # (fork)
+    ("push_marks", ActorPushMark),  # (fork)
+    ("site_retries", ActorSiteRetry),  # (fork)
 )
 
 
@@ -70,7 +80,26 @@ async def capture_actor_archive(session: AsyncSession, target_id: int, source_id
             rows = (await session.exec(select(model).where(col(model.actor_id) == source_id))).all()
             getattr(entry, attr).extend(row.model_dump(mode="json") for row in rows)
         archive.sources.append(entry)
+    have = await _tag_ids(session, target_id)  # (fork)
+    brought = {int(row["user_tag_id"]) for entry in archive.sources for row in entry.user_tags}
+    archive.target_added_tags = sorted(brought - have)
     return archive
+
+
+async def _tag_ids(session: AsyncSession, actor_id: int) -> set[int]:
+    query = select(col(ActorUserTag.user_tag_id)).where(col(ActorUserTag.actor_id) == actor_id)
+    return set((await session.exec(query)).all())
+
+
+async def take_back_tags(session: AsyncSession, archive: ActorMergeArchive, target_id: int) -> None:
+    """(fork) 撤销: 合并带给主实体的用户标签收回."""
+    if archive.target_added_tags:
+        await session.exec(
+            sqla_delete(ActorUserTag).where(
+                col(ActorUserTag.actor_id) == target_id,
+                col(ActorUserTag.user_tag_id).in_(archive.target_added_tags),
+            )
+        )
 
 
 async def record_target_changes(session: AsyncSession, archive: ActorMergeArchive, target_id: int) -> None:
@@ -176,6 +205,8 @@ async def restore_actor_source(session: AsyncSession, entry: ActorSourceArchive)
         # 只在外键关闭 (测试) 时才会有残留行: 外键打开时被并掉的演员的关联行已级联删除. 有残留就先清掉, 免得与存档的行撞唯一约束.
         await session.exec(sqla_delete(model).where(col(model.actor_id) == actor.id))
         for data in getattr(entry, attr):
+            if model is ActorUserTag and await session.get(UserTag, data["user_tag_id"]) is None:
+                continue  # (fork) 标签后来删了
             values = {k: v for k, v in data.items() if k != "id"}
             values["actor_id"] = actor.id
             session.add(model.model_validate(values))

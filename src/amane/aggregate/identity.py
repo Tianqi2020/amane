@@ -24,6 +24,7 @@ from ..crawlers.models import FileDuration, MediaMetadata
 from ..crawlers.same_number import CLOSEST_MAX_MINUTES, RUNNER_UP_MIN_MINUTES, RUNNER_UP_RATIO, clearly_closer
 from ..enums import ActorGender, SiteName
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
+from ..utils.name_key import match_key
 from .actor_merge import ActorEntity, site_group
 from .given_name import given_fits, given_only  # (fork)
 from .reconcile import norm_text
@@ -616,6 +617,44 @@ _COMPARERS = (
 )
 
 
+def only_runtime_agrees(a: SiteView, b: SiteView, pair: PairComparison) -> bool:
+    """(fork) 同号的另一部片: 只有片长碰巧一致, 片商明显不同, 发行日期差出 ``DATE_AGREE_DAYS`` 以上, 两边都是日文标题而对不上.
+
+    标题这一项的常规比对要求假名够多 (``KANA_MIN_RATIO``), 汉字为主的片名比不出, 这样的两部片一直被留着; 这里只要两边都带假名就比."""
+    if pair.agree != (Dimension.RUNTIME,) or not pair.maker_conflict or not (a.dates and b.dates):
+        return False
+    if min(abs((x - y).days) for x in a.dates for y in b.dates) <= DATE_AGREE_DAYS:
+        return False
+    if not (_kana_count(a.title_text or "") and _kana_count(b.title_text or "")) or titles_identical(a, b):
+        return False
+    x, y = _bigrams(_title_key(a)), _bigrams(_title_key(b))
+    return bool(x and y) and 2 * len(x & y) / (len(x) + len(y)) < TITLE_CONFLICT_DICE
+
+
+_PREFIX_MAKERS: ContextVar[frozenset[str]] = ContextVar("identity_prefix_makers", default=frozenset())
+
+
+@contextmanager
+def prefix_maker_scope(keys: frozenset[str]) -> Generator[None]:
+    """(fork) 块内的身份裁决知道「库里同一番号前缀的别的片」一致属于哪个片商 / 厂牌 (``match_key``); 空 = 不知道."""
+    token = _PREFIX_MAKERS.set(keys)
+    try:
+        yield
+    finally:
+        _PREFIX_MAKERS.reset(token)
+
+
+def _prefix_maker_winner(a: SiteView, b: SiteView) -> tuple[SiteView, SiteView] | None:
+    """(fork) 两个站组数打平的同号两部片: 正好一边的片商 / 厂牌是同前缀别的片一致的那家时, 返回 (胜, 负)."""
+    keys = _PREFIX_MAKERS.get()
+    if not keys or not only_runtime_agrees(a, b, compare_views(a, b)):
+        return None
+    hit_a, hit_b = (bool(keys & {match_key(n) for n in (v.studio_text, v.publisher_text) if n}) for v in (a, b))
+    if hit_a == hit_b:
+        return None
+    return (a, b) if hit_a else (b, a)
+
+
 def compare_views(a: SiteView, b: SiteView) -> PairComparison:
     agree: list[Dimension] = []
     conflict: list[Dimension] = []
@@ -632,7 +671,11 @@ def compare_views(a: SiteView, b: SiteView) -> PairComparison:
         # 一致 (或片商是唯一的冲突) 时不计入冲突数, 两项都没有一致且另有冲突 (TEN-046: 日期差 164 天; BUG-016: 没有日期的总集编) 时片商冲突照计.
         # (以前只在它是唯一冲突时去掉, 演员 + 片商两项冲突就判成不同片: 演员多半是旧艺名, 片商多半写成了上级集团名).
         conflict.remove(Dimension.MAKER)
-    return PairComparison(a.site, b.site, tuple(agree), tuple(conflict), maker_conflict)
+    pair = PairComparison(a.site, b.site, tuple(agree), tuple(conflict), maker_conflict)
+    if only_runtime_agrees(a, b, pair):  # (fork)
+        extra = [d for d in (Dimension.TITLE, Dimension.MAKER) if d not in conflict]
+        pair = dataclasses.replace(pair, conflict=(*conflict, *extra))
+    return pair
 
 
 #: 兜底放行取得的结果记成存疑时用的维度名 (``SiteExclusion.dimensions``): 该站按番号前缀本应跳过, 没有别的来源印证.
@@ -883,6 +926,9 @@ def _support_groups(views: Sequence[SiteView], anchor: SiteView, rival: SiteView
     )
 
 
+PREFIX_MAKER_BASIS = "prefix_maker"
+"""(fork) 独立站点组打平时按同番号前缀别的片的片商定 (``_prefix_maker_winner``)."""
+
 REISSUE_BASIS = "reissue"
 """再贩页 (同片、不同发行, ``reissue_of``) 的处置依据."""
 
@@ -903,11 +949,16 @@ def _group_majority_losers(
     for sa, sb in conflicts:
         a, b = by_site[sa], by_site[sb]
         ca, cb = _support_groups(views, a, b), _support_groups(views, b, a)
-        if ca == cb or max(ca, cb) < MIN_MAJORITY_GROUPS:
+        if ca == cb and (by_prefix := _prefix_maker_winner(a, b)) is not None:  # (fork)
+            winner, loser = by_prefix
+            basis = PREFIX_MAKER_BASIS
+        elif ca == cb or max(ca, cb) < MIN_MAJORITY_GROUPS:
             return {}
-        winner, loser = (a, b) if ca > cb else (b, a)
+        else:
+            winner, loser = (a, b) if ca > cb else (b, a)
+            basis = "group_majority"
         winners.add(winner.site)
-        lost.setdefault(loser.site, (winner, "group_majority"))
+        lost.setdefault(loser.site, (winner, basis))
     if winners & set(lost):
         return {}
     return lost

@@ -1,7 +1,7 @@
 """分类重名查重: 比对键相同的自动合并 (``facet_dedup.auto_merge`` 关闭时进审核页), 其余按规则候选与大模型分组, 把握高的自动合并, 其余进审核.
 
 大模型只做「哪些名字是同一个」的判断, 不改名字; 没有配置大模型时只做确定性合并, 规则候选全部进审核.
-大模型分出的组只有 ``facet_dedup.llm_auto_merge_kinds`` 里的分类才自动合并 (默认不含系列与标签), 其余进审核页.
+大模型分出的组一律进审核页 (旧设置 ``facet_dedup.llm_auto_merge_kinds`` 已停用).
 开了标签翻译且目标是中文时, 标签组的标准名取已是目标字形的写法, 都不是就取转换后的写法; VR 固定写法优先于它.
 每合并一组就提交 NFO 同步任务, 不在这里直接动文件; 导演的名字不在 NFO 同步范围内 (``NFO_SYNC_KINDS``), 合并导演只改库, NFO 里的旧名等下次重写 NFO 时更新.
 写法变体 (平假名 / 片假名 / 罗马字 / 外部读音对得上, 见 ``utils/name_variants.py``) 成组的候选一律进审核, 不自动合并, 演员也一样.
@@ -83,6 +83,7 @@ from ..utils.name_variants import (
 from ..utils.series_name_check import SeriesFilm, series_name_problem
 from .actor_scrape import ActorCrawlerFactoryLike
 from .actor_stage_name import StageNameUpdater, body_of
+from .facet_official_ids import settle_pending  # (fork)
 from .genre_canon import GenreCanonService, tag_target
 from .models import FacetDedupPayload, FacetDedupResult
 from .nfo_follow import follow_nfo
@@ -90,7 +91,6 @@ from .protocol import TaskHandler, TaskResult
 from .series_mask_naming import decide_name
 from .series_official_names import official_name_matches  # (fork)
 from .series_overlap import overlapping_series  # (fork)
-from .tag_translation import follow_tag_translations
 
 logger = structlog.get_logger()
 
@@ -908,14 +908,15 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         ]
         if run.kind is not FacetKind.ACTOR:
             run.pending = [(draft, counts) for draft, counts in run.pending if not _names_empty(draft.names, counts)]
-        if not run.unattended:
+        if run.unattended:
+            for draft, _counts in run.pending:
+                await self._repo.add_pending_facet_dedup(draft)
+            await self._repo.withdraw_stale_pending_facet_dedup(
+                run.kind
+            )  # (fork) 只追加不替换: 名字已不存在的旧待审在这里清掉
+        else:
             await self._repo.replace_pending_facet_dedup(run.kind, run.pending)
-            return
-        for draft, _counts in run.pending:
-            await self._repo.add_pending_facet_dedup(draft)
-        await self._repo.withdraw_stale_pending_facet_dedup(
-            run.kind
-        )  # (fork) 只追加不替换: 名字已不存在的旧待审在这里清掉
+        await settle_pending(self._repo, self._hot, run.kind)  # (fork) 导演 / 厂牌按官方编号定
 
     async def _readings(self, kind: FacetKind, entities: Sequence[FacetDedupEntity]) -> Mapping[str, Sequence[Reading]]:
         """含汉字的名字的外部读音 (只有人名分类有); 来源缺失或查不到返回空表. 导演先查导演表, 演员先查演员表."""
@@ -1811,16 +1812,17 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         if await self._hold_distinct_kanji(run, draft):
             return False
         merged = await self._repo.merge_facet_group(
-            run.kind, draft.names, canonical, review=(draft, FacetDedupStatus.AUTO_MERGED)
+            run.kind,
+            draft.names,
+            canonical,
+            review=(draft, FacetDedupStatus.AUTO_MERGED),
+            follow_translations=True,
         )
         if merged is None:
             run.result.skipped += 1
             return False
         run.result.auto_merged += 1
         run.merged.update(name for name in draft.names if name != canonical)
-        await follow_tag_translations(
-            self._repo, run.kind, merged.change, review_id=merged.review.id, mark_manual=False
-        )
         await self._follow_nfo(run, merged.change)
         return True
 

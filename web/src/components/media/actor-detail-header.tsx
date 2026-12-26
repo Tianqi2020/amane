@@ -14,6 +14,7 @@ import { OriginCrumb } from "@/components/common/origin-crumb";
 import { useTranslation } from "react-i18next";
 import type { ActorField, ActorResponse, CacheKind } from "@/client/types.gen";
 import { PageHeader } from "@/components/common/page-header";
+import { UndoRecordsButton } from "@/components/undo/undo-records-panel";
 import { LocalizedHeadingName } from "@/components/localized-names/localized-name-editor"; // (fork)
 import { SplitButton } from "@/components/common/split-button";
 import { FavoriteStarButton } from "@/components/media/favorite-star";
@@ -162,6 +163,7 @@ export function ActorDetailHeader({
           >
             {t("actors.clearPerson")}
           </Button>
+          <UndoRecordsButton scope={{ entity: "actors", entityId: actor.id }} />
           <Button
             variant="light"
             color="red"

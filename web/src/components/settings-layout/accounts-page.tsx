@@ -16,7 +16,7 @@ import {
 } from "@mantine/core";
 import { IconChevronDown, IconChevronRight } from "@tabler/icons-react";
 import { useNavigate } from "@tanstack/react-router";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ConnectionItem } from "@/client/types.gen";
 import { LoginCard } from "@/components/cloud115/login-card";
@@ -25,6 +25,7 @@ import { ConnectionsPage } from "@/components/connections/connections-page";
 import { DiscardKeysCard } from "@/components/metadata/discard-keys-card";
 import { focusWithin } from "./settings-focus";
 import { SITE_CONFIG_PATH } from "./site-credential-keys";
+import { useScrollToTarget } from "@/hooks/use-scroll-to-target"; // (fork)
 
 /** 状态表里的行 (按后端给的名字) → 表单所在的块. 不在这里的是各站自己的账号 / 密钥. */
 const ROW_BLOCKS: Readonly<Record<string, string>> = {
@@ -162,7 +163,7 @@ function ExtraCard({ row }: { row: ExtraRow }) {
   return null;
 }
 
-/** 115 的登录状态与扫码、密码登录、退出, 和「115 网盘 › 概况」同一张卡片. */
+/** 115 的登录状态与扫码、密码登录、退出: 全应用只有这里能登录. */
 function Cloud115Login() {
   const { data } = useCloud115Status();
   if (!data) return null;
@@ -209,9 +210,7 @@ function ExtraAccountRow({
       setOpen(true);
     }
   }
-  useEffect(() => {
-    if (target !== null) root.current?.scrollIntoView({ block: "center" });
-  }, [target]);
+  useScrollToTarget(root, target); // (fork)
   return (
     <Box ref={root} data-testid={testId}>
       <Divider />

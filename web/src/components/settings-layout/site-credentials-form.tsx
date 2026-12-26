@@ -34,7 +34,6 @@ export function SiteCredentialsForm({
   onSave,
   saving,
   serverErrors,
-  savedAt,
 }: SiteFormProps) {
   const schema = useMemo(() => siteCredentialSchema(root, site), [root, site]);
   const configs = values.site_config;
@@ -50,10 +49,10 @@ export function SiteCredentialsForm({
       settingPath={path}
       values={current}
       i18nPrefix={`settings:fields.${SITE_CONFIG_PATH}`}
-      onSave={(patch) => onSave("scraping", { site_config: { [site]: patch } })}
+      onSave={(patch, onSaved) => onSave("scraping", { site_config: { [site]: patch } }, onSaved)}
       saving={saving}
       serverErrors={errors}
-      savedAt={savedAt}
+      deepPatch
     />
   );
 }

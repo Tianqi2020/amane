@@ -8,8 +8,11 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
 
+from ... import failures  # (fork)
 from ...app.runtime import AppRuntime
 from ...db.models import (
+    ActorFieldReviewStatus,
+    FacetKind,
     ImageReview,
     ImageReviewKind,
     ImageReviewResolution,
@@ -18,12 +21,16 @@ from ...db.models import (
     TaskType,
     UnresolvedKind,
 )
-from ...db.repo_types import WriteMode
+from ...db.repo_types import FacetChange, FacetRename, MetadataFacetChange, WriteMode
 from ...db.repos import ActorFieldAlreadyResolved, ImageAlreadyResolved, ImageReviewGroupRows, ImageReviewRow
+from ...db.repos.actor_field_reviews import SPLIT_REVIEW_FIELD  # (fork)
 from ...db.repos.unresolved import ReleaseFilter, UnresolvedItem
 from ...db.repository import Repository
 from ...handlers.actor_organize_followup import count_organize_released, requeue_organize_released
+from ...handlers.actor_scrape import unheld_split  # (fork)
 from ...handlers.models import ActorScrapePayload, CacheKind
+from ...handlers.nfo_follow import follow_nfo  # (fork)
+from ...handlers.organize_preflight import OrganizeGate, organize_preflight
 from ...handlers.unresolved import enabled_kinds
 from ...media.file_type import detect_media_type, is_image_mime
 from ...media.pipeline import crop_poster_from_cover
@@ -42,9 +49,12 @@ from ..models.unresolved_reviews import (
     ImageReviewListResponse,
     ImageReviewResolveRequest,
     ImageReviewResolveResponse,
+    UnresolvedCountResponse,
     UnresolvedFilm,
+    UnresolvedGateHit,
     UnresolvedItemResponse,
     UnresolvedListResponse,
+    UnresolvedNonBlocking,
     UnresolvedReleaseFilter,
     UnresolvedReleaseRequest,
     UnresolvedReleaseResponse,
@@ -66,6 +76,13 @@ def item_key_of(item: UnresolvedItem) -> tuple[str, str]:
 router = APIRouter(prefix="/reviews", tags=["reviews"])
 
 
+@router.get("/unresolved/count")
+async def count_unresolved(repo: RepoDep, config: ConfigDep) -> UnresolvedCountResponse:
+    """只数被挡的影片: 不跑 ``organize_preflight``."""
+    summary = await repo.unresolved_summary(enabled_kinds(config.hot))
+    return UnresolvedCountResponse(blocked_films=summary.blocked_films)
+
+
 @router.get("/unresolved")
 async def list_unresolved(
     repo: RepoDep,
@@ -76,9 +93,15 @@ async def list_unresolved(
 ) -> UnresolvedListResponse:
     """有未决项的影片 (按番号排序, 分页) 与顶部汇总; 只算 ``nfo.gate_disabled_kinds`` 以外会挡落盘的类别."""
     kinds = enabled_kinds(config.hot)
+    hits = await organize_preflight(repo, config.hot)
     summary, page, total = await repo.unresolved_overview(
-        kinds, offset=offset, limit=limit, release=ReleaseFilter(release.value) if release else None
+        kinds,
+        offset=offset,
+        limit=limit,
+        release=ReleaseFilter(release.value) if release else None,
+        also_held={h.metadata_id for h in hits},
     )
+    loose = await repo.nonblocking_facet_reviews(kinds)
     states = await repo.organize_gate_states([row[0] for row in page], kinds)
     films = []
     for metadata_id, number, title in page:
@@ -98,6 +121,7 @@ async def list_unresolved(
                         tab=item.tab,
                         ref_id=item.ref_id,
                         subject=item.subject,
+                        split=item.split,  # (fork)
                         after_release=item_key_of(item) in new,
                     )
                     for item in items
@@ -118,6 +142,23 @@ async def list_unresolved(
             blocked_films=summary.blocked_films,
             released_films=summary.released_films,
             ready_films=summary.ready_films,
+            pending_films=summary.pending_films,
+            held_back_films=summary.held_back_films,
+            gate_films={
+                gate: len(ids) for gate in OrganizeGate if (ids := {h.metadata_id for h in hits if h.gate is gate})
+            },
+            gate_hits=[
+                UnresolvedGateHit.model_validate(h, from_attributes=True)
+                for h in sorted(
+                    hits, key=lambda h: (list(OrganizeGate).index(h.gate), h.number.lower(), h.media_file_id)
+                )
+            ],
+            nonblocking=UnresolvedNonBlocking(
+                reviews=loose.reviews,
+                by_kind=loose.by_kind,
+                films=len(loose.film_numbers),
+                film_numbers=loose.film_numbers[:200],
+            ),
             by_kind=summary.by_kind,
             gate_kinds=sorted(kinds, key=lambda k: list(UnresolvedKind).index(k)),
         ),
@@ -196,6 +237,36 @@ async def adopt_actor_field_review(review_id: int, repo: RepoDep) -> ActorFieldR
         ),
     )
     return ActorFieldResolveResponse(id=review_id, status=row.status.value)
+
+
+@router.post("/actor-field/{review_id}/split")
+async def split_actor_field_review(review_id: int, repo: RepoDep, config: ConfigDep) -> ActorFieldResolveResponse:
+    """(fork) 「可能混了两个人」的待审选「拆开」: 走现成的拆分 (可在演员的修改记录里撤销), 两个条目各按缓存重算一次."""
+    rows = await repo.list_actor_field_reviews(status=ActorFieldReviewStatus.PENDING)
+    review = next((r for r in rows if r.id == review_id and r.field == SPLIT_REVIEW_FIELD), None)
+    if review is None:
+        raise HTTPException(status_code=404, detail="没有这条待定的拆分")
+    plan = await unheld_split(repo, await repo.plan_actor_split(review.actor_id, forced=True))
+    if plan.action != "split":
+        raise HTTPException(status_code=409, detail=f"不能自动拆开: {plan.reason}")
+    old = await repo.get_actor(review.actor_id)
+    new_id = await repo.split_actor(review.actor_id, plan, applied_by="user")
+    if new_id is None:
+        raise HTTPException(status_code=409, detail="拆分计划已过时, 请刷新后再试")
+    if old is not None:  # (fork) 挪走的影片 NFO 里的名字跟着改
+        change = FacetChange(
+            renames=[FacetRename(kind=FacetKind.ACTOR, old=old.name, new=plan.new_name)],
+            changes=[
+                MetadataFacetChange(metadata_id=i, before=[old.name], after=[plan.new_name]) for i in plan.move_films
+            ],
+        )
+        await follow_nfo(repo, change, sync_nfo=True, enabled=config.hot.facet_dedup.sync_nfo)
+    row = await repo.resolve_actor_field_review(review_id, "split")
+    for actor_id in (review.actor_id, new_id):
+        await repo.create_task(
+            task_type=TaskType.ACTOR_SCRAPE, payload=ActorScrapePayload(actor_id=actor_id, offline=True)
+        )
+    return ActorFieldResolveResponse(id=review_id, status=row.status.value if row else "resolved")
 
 
 def _image_item(row: ImageReviewRow) -> ImageReviewItem:
@@ -431,8 +502,15 @@ async def _apply_chosen_cover(repo: Repository, runtime: AppRuntime, review: Ima
         poster = await crop_poster_from_cover(
             url, runtime.resource_store, runtime.web_client, runtime.config.hot, metadata.content_type
         )
-    except Exception:
+    except Exception as exc:
         logger.warning("crop poster from chosen cover failed", metadata_id=review.metadata_id, exc_info=True)
+        failures.item(  # (fork)
+            "chosen_cover",
+            review.metadata_id,
+            "有 {n} 部影片按所选封面裁海报没做成, 海报还是旧图",
+            f"影片 {review.metadata_id}: {exc}",
+            hint="请到影片页手动换海报",
+        )
     if poster is not None:
         await repo.update_metadata(review.metadata_id, mode=WriteMode.MANUAL, poster_urls=[poster])
         return
@@ -442,13 +520,37 @@ async def _apply_chosen_cover(repo: Repository, runtime: AppRuntime, review: Ima
         await repo.update_metadata(review.metadata_id, mode=WriteMode.AUTO, poster_urls=posters)
 
 
+async def _settle_cover(
+    repo: Repository,
+    runtime: AppRuntime,
+    review: ImageReview,
+    url: str | None,
+    resolution: ImageReviewResolution,
+) -> ImageReview | None:
+    review_id = review.id or 0
+    if url is None:
+        return await repo.settle_image_review(review_id, resolution)
+    # 选定封面: 先认领 (记成仍挡落盘的「处理中」), 写完影片数据再结案; 写失败退回待审.
+    if await repo.claim_image_review(review_id, url) is None:
+        return None
+    try:
+        await _apply_chosen_cover(repo, runtime, review, url)
+        return await repo.finish_image_review(review_id)
+    except BaseException:
+        await repo.reopen_image_review(review_id)
+        raise
+
+
 @router.post("/images/{review_id}/resolve")
 async def resolve_image_review(
     review_id: int, req: ImageReviewResolveRequest, repo: RepoDep, runtime: RuntimeDep
 ) -> ImageReviewResolveResponse:
     """选定一张封面 (写进影片并锁定封面字段, 海报按新封面重裁), 或保持现状 / 保留本地图; 都结案.
 
-    先在事务里认领这条待审 (还是待审才行, 并发的第二次得 409; 认领后是仍挡落盘的「处理中」), 再写影片数据, 最后结案; 写影片失败就把这条重开."""
+    先在事务里认领这条待审 (还是待审才行, 并发的第二次得 409; 认领后是仍挡落盘的「处理中」), 再写影片数据, 最后结案; 写影片失败就把这条重开.
+
+    (fork) 只给程序 / 脚本用 (界面按组处理), 界面没有入口.
+    """
     review = await repo.get_image_review(review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="没有这条封面待审")
@@ -468,20 +570,8 @@ async def resolve_image_review(
         ImageReviewAction.KEEP: ImageReviewResolution.KEPT,
     }[req.action]
     try:
-        if url is None:
-            row = await repo.settle_image_review(review_id, resolution)
-        else:
-            # 选定封面: 先认领 (记成仍挡落盘的「处理中」), 写完影片数据再结案; 写失败退回待审.
-            claimed = await repo.claim_image_review(review_id, url)
-            if claimed is not None:
-                try:
-                    await _apply_chosen_cover(repo, runtime, review, url)
-                    row = await repo.finish_image_review(review_id)
-                except BaseException:
-                    await repo.reopen_image_review(review_id)
-                    raise
-            else:
-                row = None
+        async with repo.cover_review_record(review_id, review.metadata_id):  # (fork) 可退回待审
+            row = await _settle_cover(repo, runtime, review, url, resolution)
     except ImageAlreadyResolved as e:
         raise HTTPException(status_code=409, detail="这条封面待审已处理") from e
     if row is None:  # 认领 / 结案时这条已不在 (影片被删、级联删除)

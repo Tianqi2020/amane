@@ -23,6 +23,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import os
 import shutil
@@ -34,6 +35,10 @@ from pathlib import Path
 
 import structlog
 
+from .. import (
+    failures,
+    task_issues,  # (fork)
+)
 from ..utils.path import link_target
 from . import outputs
 from .journal import JournalOp, fingerprint_of, get_journal
@@ -185,6 +190,18 @@ def staged_copy(
         part.replace(dest)
     except BaseException:
         part.unlink(missing_ok=True)
+        raise
+
+
+def write_text_atomic(path: Path, text: str) -> None:
+    """(fork) 文本先写到同目录临时名 (``part_path``) 再换名: 写到一半失败 (盘满 / 掉线) 不留半份, 原文件原样."""
+    part = part_path(path)
+    try:
+        part.write_text(text, encoding="UTF-8")
+        part.replace(path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            part.unlink(missing_ok=True)
         raise
 
 
@@ -373,11 +390,11 @@ def create(
     except FileExistsError:
         journal.done(seq, ok=False)
         raise
-    except Exception:
+    except Exception as exc:
         _discard_partial(path)
         journal.done(seq, ok=False)
-        if stored is not None:
-            _put_back(stored, path)
+        if stored is not None and not _put_back(stored, path):
+            raise OriginalNotRestoredError(exc, stored) from exc  # (fork)
         raise
     outputs.record_write(path, kind=kind, library_root=library_root, existed=stored is not None, journal_seq=seq)
     journal.done(seq, fingerprint=fingerprint_of(path))
@@ -398,7 +415,21 @@ def prune_undo_dirs(start: Path, undo_root: Path | None) -> None:
         current = current.parent
 
 
-def _put_back(stored: Path, path: Path) -> None:
+class OriginalNotRestoredError(OSError):
+    """(fork) 写入失败后原件没能放回原位: 文字里带上原件现在的位置."""
+
+    def __init__(self, cause: BaseException, stored: Path) -> None:
+        super().__init__(f"写入失败 ({cause}), 原件没能放回原位, 现在在 {stored}")
+        failures.item(
+            "original_not_restored",
+            stored,
+            "有 {n} 个文件写入失败后原件没能放回原位",
+            str(self),
+            hint="请手动把原件移回, 或用测试模式撤回",
+        )
+
+
+def _put_back(stored: Path, path: Path) -> bool:
     """``create`` 失败后把保全的原件放回 (用存放处记下的真实名字, 不用调用方给的大小写); 放不回 (原位又被占了等)
     也不掩盖原始错误, 原件仍在存放处."""
     try:
@@ -406,8 +437,10 @@ def _put_back(stored: Path, path: Path) -> None:
         if not os.path.lexists(path):
             raw_move(stored, path)
             prune_undo_dirs(stored.parent, next((p for p in stored.parents if p.name == UNDO_DIRNAME), None))
+            return True
     except OSError:
         logger.warning("original left in undo store", stored=str(stored), path=str(path), exc_info=True)
+    return False
 
 
 def _discard_partial(path: Path) -> None:
@@ -415,8 +448,8 @@ def _discard_partial(path: Path) -> None:
         if path.is_dir() and not path.is_symlink():
             return
         path.unlink(missing_ok=True)
-    except OSError:
-        pass
+    except OSError as exc:
+        task_issues.warn("清掉写了一半的文件", path.name, exc)  # (fork)
 
 
 def remove(
@@ -426,14 +459,25 @@ def remove(
     missing_ok: bool = False,
     batch: RecycleBatch | None = None,
     kind: outputs.OutputKind | str | None = None,
-) -> None:
-    """删除文件或符号链接. 开启记账时挪进存放处, 关闭时挪进库内回收目录 (``batch`` 缺省取零散删除共用的批次)."""
-    _remove(path, library_root=library_root, missing_ok=missing_ok, tree=False, batch=batch, kind=kind)
+    own_new_file: bool = False,
+    name_as: Path | None = None,
+) -> Path | None:
+    """删除文件或符号链接. 开启记账时挪进存放处, 关闭时挪进回收目录 (``batch`` 缺省取零散删除共用的批次)."""
+    return _remove(  # (fork) 返回去向
+        path,
+        library_root=library_root,
+        missing_ok=missing_ok,
+        tree=False,
+        batch=batch,
+        kind=kind,
+        own_new_file=own_new_file,
+        name_as=name_as,
+    )
 
 
-def remove_tree(path: Path, *, library_root: Path, batch: RecycleBatch | None = None) -> None:
+def remove_tree(path: Path, *, library_root: Path, batch: RecycleBatch | None = None) -> Path | None:
     """删除整个目录 (调用方已完成边界检查). 开启记账时整个目录一次改名进存放处, 关闭时一次改名进库内回收目录."""
-    _remove(path, library_root=library_root, missing_ok=False, tree=True, batch=batch)
+    return _remove(path, library_root=library_root, missing_ok=False, tree=True, batch=batch)
 
 
 def _remove(
@@ -445,6 +489,8 @@ def _remove(
     batch: RecycleBatch | None = None,
     record: bool = True,
     kind: outputs.OutputKind | str | None = None,
+    own_new_file: bool = False,
+    name_as: Path | None = None,
 ) -> Path | None:
     """返回开启记账时原件被挪到的存放位置 (其余情形 None). ``record`` 为假时不记成果清单 (``create`` 内部保全原件, 由它自己记 ``replace``)."""
     if library_root is not None:
@@ -453,10 +499,17 @@ def _remove(
             raise PermissionError(f"拒绝删除 {path}: {refusal}")
     journal = get_journal()
     if not journal.active:
-        _remove_untracked(
-            path, library_root=library_root, missing_ok=missing_ok, tree=tree, batch=batch, record=record, kind=kind
+        return _remove_untracked(
+            path,
+            library_root=library_root,
+            missing_ok=missing_ok,
+            tree=tree,
+            batch=batch,
+            record=record,
+            kind=kind,
+            own_new_file=own_new_file,
+            name_as=name_as,
         )
-        return None
     if not os.path.lexists(path):
         if missing_ok:
             return None
@@ -502,8 +555,11 @@ def _remove_untracked(
     batch: RecycleBatch | None,
     record: bool = True,
     kind: outputs.OutputKind | str | None = None,
+    own_new_file: bool = False,
+    name_as: Path | None = None,
 ) -> Path | None:
-    """测试模式关闭时的删除: 回收目录与存放处之内的是清理 (永久, 记录); 库内其余一律挪进回收目录; 无库根直接删.
+    """测试模式关闭时的删除: 回收目录与存放处之内的是清理 (永久, 记录); 其余一律挪进回收目录 (无库根时用它所在
+    目录旁的回收目录). ``own_new_file`` 只给程序自己的文件 (本次任务刚写出、要撤掉的; 数据目录里的缓存): 无库根时直接删.
 
     返回去向 (挪进回收目录的位置), 其余为 None. 成果清单在磁盘动作成功之后记.
     """
@@ -515,15 +571,19 @@ def _remove_untracked(
     if library_root is None:
         if tree:
             raise ValueError("整目录删除必须给出库根")
-        path.unlink()
-        if record:
-            outputs.record_remove(path, kind=kind, library_root=None, note="无库根: 直接删除")
-        return None
-    if in_store(path, library_root):
+        if own_new_file or was_dir or in_store(path, None):
+            path.unlink()
+            if record:
+                outputs.record_remove(path, kind=kind, library_root=None, note="无库根: 直接删除")
+            return None
+    elif in_store(path, library_root):
         _purge_untracked(path, reason="direct", remover=None, record=False)
         return None
     gone_to = recycle(
-        path, library_root=library_root, batch=batch if batch is not None else default_batch(library_root)
+        path,
+        library_root=library_root,
+        batch=batch if batch is not None else default_batch(library_root),
+        name_as=name_as,
     )
     if record:
         outputs.record_remove(path, kind=kind, library_root=library_root, to_path=gone_to, was_dir=was_dir)

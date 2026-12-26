@@ -47,6 +47,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ... import task_issues  # (fork)
 from ...enums import ActorGender
 from ...organize.path_templates import resolve_companion_paths
 from ...parsing import parse_file_info
@@ -547,7 +548,8 @@ def _add_subtitles(library: Library, video: Path, *, add: _Add, rivals: Sequence
     own = video.stem.casefold()
     try:
         children = list(video.parent.iterdir())
-    except OSError:
+    except OSError as exc:
+        task_issues.warn("列字幕 (字幕没进删除清单, 会留在原处)", video.name, exc)  # (fork)
         return
     for child in children:
         if child.suffix.lower() not in extensions:

@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures  # (fork)
 from ..db.models import TaskStatus
 from ..db.task_group_context import as_system_origin
 from ..enums import TaskType
@@ -112,9 +113,11 @@ class BudgetRetryScheduler:
         while True:
             try:
                 await self.tick()
+                failures.ok("budget_retry")
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
+                failures.note("budget_retry", "请求额度重试调度一直失败", exc)
                 logger.warning("budget retry tick failed", exc_info=True)
             await asyncio.sleep(self._poll)
 
@@ -191,6 +194,7 @@ class BudgetRetryScheduler:
                         fresh_sites=[site],
                         only_sites=[site],
                         no_organize=True,
+                        own_retry=True,  # (fork)
                     )
                 )
                 numbers.append(gap.number)

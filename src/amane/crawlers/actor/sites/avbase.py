@@ -16,8 +16,9 @@ from amane.plugins.models import SourceCapability
 from amane.utils.dates import normalize_calendar_date
 
 from ...base import CrawlerProfile
+from ...http import capture_detail  # (fork)
 from ...parsing import next_data_props
-from ..avbase_credits import latest_original_credit  # (fork)
+from ..avbase_credits import LatestCredit, latest_original_credit  # (fork)
 from ..base import ActorCrawler
 from ..models import ActorMetadata
 
@@ -51,7 +52,8 @@ class AvbaseActorCrawler(ActorCrawler):
 
     async def _scrape(self, url: str) -> ActorMetadata | None:
         try:
-            text = await self.client.get_html(url, cookies=self.cookies)
+            with capture_detail():  # (fork) 原文存进第一层: 署名规则改了按原文重算 (``credit_from_page``)
+                text = await self.client.get_html(url, cookies=self.cookies)
         except RequestError as exc:
             if exc.reason is FailureReason.NOT_FOUND:
                 return None
@@ -61,6 +63,13 @@ class AvbaseActorCrawler(ActorCrawler):
         if not props or not isinstance(talent, dict):
             return None
         return build_metadata(talent, url=url, works=props.get("works"), total=props.get("total"))
+
+
+def credit_from_page(text: str) -> LatestCredit | None:
+    """(fork) 留存的演员页原文按现行规则看出的最新署名; 不是演员页或没有作品表时 ``None``."""
+    props = next_data_props(text)
+    talent = props.get("talent") if props else None
+    return latest_original_credit(props.get("works"), talent.get("id")) if props and isinstance(talent, dict) else None
 
 
 def build_metadata(
@@ -97,6 +106,7 @@ def build_metadata(
         films_oldest=oldest,
         current_name=credit.name if credit is not None else None,
         current_name_basis=credit.basis if credit is not None else None,
+        credited_names=dict(credit.credited) if credit is not None else {},
     )
 
 
