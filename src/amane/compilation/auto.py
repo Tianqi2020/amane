@@ -1,4 +1,4 @@
-"""后台循环: 片库影片有增减、上次补查没查完或隔了一天, 就排一次 ``COMPILATION_SYNC``."""
+"""后台循环: 片库影片有增减、判定规则有改动、上次补查没查完或隔了一天, 就排一次 ``COMPILATION_SYNC``."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from ..db.models import TaskType
 from ..db.task_group_context import as_system_origin
 from ..handlers.compilation_sync import LAST_FULL, PENDING, SIGNATURE
 from ..handlers.models import CompilationSyncPayload
+from .judge import signature_with_rules
 from .store import COMPILATION_DB_NAME, CompilationStore
 
 if TYPE_CHECKING:
@@ -46,7 +47,7 @@ class CompilationAuto:
         cfg = self._config.hot.compilation
         if not cfg.enabled:
             return None
-        signature = await self._repo.compilation_signature()
+        signature = signature_with_rules(await self._repo.compilation_signature())
         store = CompilationStore(self._path)
         try:
             due = is_due(

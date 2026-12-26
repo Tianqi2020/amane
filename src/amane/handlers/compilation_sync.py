@@ -16,6 +16,7 @@ import structlog
 
 from ..compilation.archive import read_archived_pages
 from ..compilation.covers import new_covers, small_covers
+from ..compilation.judge import signature_with_rules
 from ..compilation.lookup import LookupReport, plan_cover_lookups, plan_lookups, run_lookups, unchecked_members
 from ..compilation.service import Library, RecomputeStats, load_library, recompute
 from ..compilation.sound.store import SOUND_DB_NAME, SoundStore
@@ -97,7 +98,7 @@ class CompilationSyncHandler(TaskHandler[CompilationSyncPayload, CompilationSync
             return TaskResult(False, error="没有数据目录, 无法保存收录关系")
         store = CompilationStore(self._data_dir / COMPILATION_DB_NAME)
         try:
-            signature = await self._repo.compilation_signature()
+            signature = signature_with_rules(await self._repo.compilation_signature())
             archived = await self._read_archive(store)
             library = await load_library(self._repo)
             films: list[CoverRow] = []
