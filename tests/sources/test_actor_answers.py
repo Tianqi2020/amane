@@ -1,4 +1,4 @@
-"""(fork) 演员版「查无」记忆 (``sources/actor_answers.py``): 什么样的「没有」可以沿用."""
+"""(fork) 演员版「查无」记忆 (``sources/actor_answers.py``): 什么样的「没有」可以沿用, 同一任务沿用自己已写的结果."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from amane.aggregate.models import FetchAttempt, SiteObservation
 from amane.sources import SOURCES_DB_NAME, SourcesStore, actor_answers
 from amane.sources.actor_answers import (
     ActorAnswer,
+    answers_of_task,
     asked_keys,
     decode_asked,
     encode_asked,
@@ -111,3 +112,19 @@ async def test_latest_result_wins(store: SourcesStore) -> None:
     assert found["avbase"].outcome == "hit"
     assert await load_actor_answers(store, [8]) == {}
     assert set(await load_actor_answers(store)) == {7}
+
+
+@pytest.mark.asyncio
+async def test_answers_of_task_ignores_older_task_with_same_number(store: SourcesStore) -> None:
+    created = _NOW - timedelta(hours=1)
+    await _write(store, 5, created - timedelta(days=9), hit="gfriends", miss="wikipedia")  # 同号旧任务
+    await _write(store, 5, _NOW, hit="minnano", miss="avbase")
+    await _write(store, 6, _NOW, hit="javdb")
+    found = await answers_of_task(store, 7, 5, created.replace(tzinfo=None))
+    assert set(found.snapshots) == {"minnano"}
+    assert found.misses == {"avbase"}
+
+    # 内容没变时本任务只写了 snapshot_seen, 也算取到过
+    await _write(store, 8, _NOW, hit="gfriends")
+    seen = await answers_of_task(store, 7, 8, created.replace(tzinfo=None))
+    assert seen.snapshots == {"gfriends": {"name": "虚构花子"}}

@@ -5,20 +5,22 @@
 - ``still_missing``: 期限 ``miss_ttl``; 按这次拿去问的名字 / 编号 / 详情页网址 (``asked_keys``) 判断, 比上次问过的多出任何一项就再问.
   问过什么记在 ``fetch_attempts.note`` (``encode_asked``), 没记的旧「没有」只有名字时算数, 有编号或网址时照问.
 - 改了某站的演员解析 / 检索代码, 在 ``ACTOR_ANSWERS_INVALID_BEFORE`` 登记, 此前的「没有」一律作废.
+- ``answers_of_task``: 同一个任务号 (重启后接着跑的任务) 已经写进第一层的快照与「没有」, 供重跑沿用.
 """
 
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from itertools import batched
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
 from ..net.errors import FailureReason
+from .store import decode_payload
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping, Sequence
@@ -45,6 +47,15 @@ class ActorAnswer:
     at: datetime
     asked: frozenset[str] | None = None
     """那次拿去问的名字 / 编号 / 网址; ``None`` = 旧记录没记."""
+
+
+@dataclass(frozen=True, slots=True)
+class TaskAnswers:
+    """同一个任务已经写进第一层的结果."""
+
+    snapshots: dict[str, dict[str, Any]] = field(default_factory=dict)
+    """站键 → 快照原文."""
+    misses: frozenset[str] = frozenset()
 
 
 def miss_ttl(cache_max_age_days: int) -> timedelta:
@@ -141,3 +152,37 @@ async def load_actor_answers(
         logger.warning("actor answers lookup failed", exc_info=True)
         return {}
     return out
+
+
+async def answers_of_task(store: SourcesStore, actor_id: int, task_id: int, since: datetime) -> TaskAnswers:
+    """这个任务为这位演员已经写进第一层的结果. ``since`` 是任务创建时间 (不带时区按 UTC): 任务号重置过, 早于它的是同号旧任务的.
+    读失败返回空."""
+    moment = since if since.tzinfo else since.replace(tzinfo=UTC)
+    floor = moment.astimezone(UTC).isoformat(timespec="seconds")
+    args = (str(actor_id), task_id, floor)
+    snapshots: dict[str, dict[str, Any]] = {}
+    latest: dict[str, str] = {}
+    try:
+        conn = await store.connection()
+        for sql in (
+            "SELECT site_key, payload, fetched_at FROM snapshots "
+            "WHERE subject_kind = 'actor' AND subject_key = ? AND task_id = ? AND fetched_at >= ?",
+            "SELECT s.site_key, s.payload, seen.seen_at FROM snapshot_seen AS seen "
+            "JOIN snapshots AS s ON s.id = seen.snapshot_id "
+            "WHERE s.subject_kind = 'actor' AND s.subject_key = ? AND seen.task_id = ? AND seen.seen_at >= ?",
+        ):
+            async with conn.execute(sql, args) as cur:
+                for site, blob, at in await cur.fetchall():
+                    if str(at) >= latest.get(str(site), ""):
+                        latest[str(site)] = str(at)
+                        snapshots[str(site)] = decode_payload(blob)
+        async with conn.execute(
+            "SELECT site_key, outcome FROM fetch_attempts WHERE id IN (SELECT MAX(id) FROM fetch_attempts "
+            "WHERE subject_kind = 'actor' AND subject_key = ? AND task_id = ? AND fetched_at >= ? GROUP BY site_key)",
+            args,
+        ) as cur:
+            misses = frozenset(str(site) for site, outcome in await cur.fetchall() if outcome == "miss")
+    except Exception:
+        logger.warning("actor task answers lookup failed", actor_id=actor_id, exc_info=True)
+        return TaskAnswers()
+    return TaskAnswers(snapshots, misses)

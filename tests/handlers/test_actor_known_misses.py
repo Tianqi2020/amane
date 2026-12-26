@@ -1,7 +1,8 @@
-"""(fork) 演员刮削沿用期限内的「没有」."""
+"""(fork) 演员刮削沿用期限内的「没有」; 每站取到就写第一层, 被打断的任务按任务号接着做."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterable
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
@@ -11,7 +12,7 @@ import pytest_asyncio
 
 from amane.config import ActorScrapingConfig, HotSettings
 from amane.crawlers.actor import ActorFetcher, ActorMetadata
-from amane.db.models import FacetKind
+from amane.db.models import FacetKind, TaskType
 from amane.enums import ActorGender, SiteName
 from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.handlers.models import ActorScrapePayload, CacheKind
@@ -28,12 +29,15 @@ _NAME = "虚构花子"
 
 
 class _Crawler:
-    def __init__(self, hit: ActorMetadata | None = None) -> None:
+    def __init__(self, hit: ActorMetadata | None = None, *, gate: asyncio.Event | None = None) -> None:
         self.hit = hit
+        self.gate = gate
         self.calls = 0
 
     async def fetch(self, name: str) -> ActorMetadata | None:
         self.calls += 1
+        if self.gate is not None:
+            await self.gate.wait()
         return self.hit.model_copy(deep=True) if self.hit is not None else None
 
 
@@ -125,3 +129,54 @@ async def test_asked_again_when(repo: Repository, store: SourcesStore, case: str
     assert (await handler.handle(payload)).success
 
     assert minnano.calls > 1
+
+
+async def _interrupt(handler: ActorScrapeHandler, store: SourcesStore, actor_id: int) -> None:
+    """跑到 minnano 已写进第一层、gfriends 还卡着时取消 (等于重启打断)."""
+    running = asyncio.create_task(handler.handle(ActorScrapePayload(actor_id=actor_id)))
+    async with asyncio.timeout(10):
+        # 同一连接看得到未提交的行: 写锁放开了才算落盘
+        while not (await _rows(store, "snapshots")) or store.write_lock.locked():
+            await asyncio.sleep(0.01)
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+
+
+@pytest.mark.asyncio
+async def test_answers_are_saved_as_each_site_finishes(repo: Repository, store: SourcesStore) -> None:
+    actor_id = await _actor(repo)
+    minnano = _Crawler(ActorMetadata(name=_NAME, birthday="1990-01-02"))
+    await _interrupt(_handler(repo, minnano, _Crawler(gate=asyncio.Event())), store, actor_id)
+
+    assert await _rows(store, "snapshots") == ["minnano"]
+
+
+@pytest.mark.parametrize("same_task", [True, False])
+@pytest.mark.asyncio
+async def test_interrupted_task_reuses_its_own_answers(
+    repo: Repository, store: SourcesStore, monkeypatch: pytest.MonkeyPatch, same_task: bool
+) -> None:
+    actor_id = await _actor(repo)
+    first = await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": actor_id})
+    monkeypatch.setattr("amane.handlers.actor_scrape.get_task_id", lambda: first.id)
+    minnano = _Crawler(ActorMetadata(name=_NAME, birthday="1990-01-02"))
+    gfriends = _Crawler(_avatar(), gate=asyncio.Event())
+    handler = _handler(repo, minnano, gfriends)
+    await _interrupt(handler, store, actor_id)
+    gfriends.gate = None
+    if not same_task:  # 换了任务号: 照常按缓存规则 (库里还没有快照, 重新请求)
+        second = await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": actor_id + 1})
+        monkeypatch.setattr("amane.handlers.actor_scrape.get_task_id", lambda: second.id)
+
+    result = await handler.handle(ActorScrapePayload(actor_id=actor_id))
+
+    assert result.success
+    assert minnano.calls == (1 if same_task else 2)
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and set(actor.raw) == {"minnano", "gfriends"}
+    if same_task:
+        assert await _rows(store, "snapshots") == ["minnano", "gfriends"]
+        conn = await store.connection()
+        async with conn.execute("SELECT count(*) FROM snapshot_seen") as cur:
+            assert await cur.fetchall() == [(0,)]  # 沿用的不重复写第一层
