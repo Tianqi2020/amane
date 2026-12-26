@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import pytest
@@ -236,8 +237,6 @@ async def test_startup_sweep_enqueues_actors_without_snapshots_or_tasks(repo: Re
 @pytest.mark.asyncio
 async def test_sweep_requeues_old_failures_only(repo: Repository) -> None:
     """只有 FAILED 任务的演员: 最后一次失败超过 7 天才重排; 有 DONE / QUEUED 的不排."""
-    from datetime import timedelta
-
     from amane.db.repo_types import _utcnow
     from amane.handlers.actor_enqueue import FAILED_RETRY_AFTER
 
@@ -378,3 +377,30 @@ async def test_startup_sweep_skips_placeholder_named_actors(repo: Repository) ->
         await session.commit()
     assert await sweep_unscraped_actors(repo, hot) == 1
     assert await _queued_actor_ids(repo) == {await _actor_id(repo, "另一个真人")}
+
+
+@pytest.mark.parametrize(
+    ("days", "failed", "queued"),
+    [
+        pytest.param(3, False, False, id="任务记录清掉了但刚刮过"),
+        pytest.param(31, False, True, id="超过期限"),
+        pytest.param(8, True, True, id="失败满7天照排"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_startup_sweep_skips_recently_scraped(repo: Repository, days: int, failed: bool, queued: bool) -> None:
+    at = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=days)
+    async with repo._write_session() as session:
+        session.add(Actor(name="刮过的人", last_scraped_at=at))
+        await session.commit()
+    actor_id = await _actor_id(repo, "刮过的人")
+    if failed:
+        task = await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": actor_id})
+        async with repo._write_session() as session:
+            row = await session.get(type(task), task.id)
+            assert row is not None
+            row.status, row.finished_at = TaskStatus.FAILED, at
+            session.add(row)
+            await session.commit()
+
+    assert await sweep_unscraped_actors(repo, HotSettings()) == int(queued)

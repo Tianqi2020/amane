@@ -17,6 +17,7 @@ from ..db.repos.tasks import ACTOR_FOLLOWUP_PRIORITY
 from ..db.task_group_context import as_system_origin
 from ..enums import TaskType
 from ..parsing.placeholder import is_placeholder
+from ..sources.actor_answers import miss_ttl  # (fork)
 from .actor_stage_name import is_actor_scraped
 from .models import ActorScrapePayload
 
@@ -55,11 +56,15 @@ def actors_needing_scrape(hot: HotSettings, actors: Iterable[Actor], *, now: dat
 
 
 async def sweep_unscraped_actors(repo: Repository, hot: HotSettings) -> int:
-    """启动兜底: 没有任何站点快照、也没有已安排过的演员任务 (失败满 7 天的可重排) 的演员补排 ACTOR_SCRAPE, 返回补排条数; 开关关着不排."""
+    """启动兜底: 没有任何站点快照、也没有已安排过的演员任务 (失败满 7 天的可重排) 的演员补排 ACTOR_SCRAPE, 返回补排条数; 开关关着不排.
+
+    (fork) 任务记录清掉后按 ``last_scraped_at`` 拦 (期限同演员「没有」, ``sources/actor_answers.py::miss_ttl``)."""
     if not hot.actor_scraping.auto_scrape:
         return 0
     actor_ids = await repo.list_actor_ids_needing_scrape(
-        failed_retry_after=FAILED_RETRY_AFTER, now=datetime.now(UTC).replace(tzinfo=None)
+        failed_retry_after=FAILED_RETRY_AFTER,
+        now=datetime.now(UTC).replace(tzinfo=None),
+        scraped_within=miss_ttl(hot.actor_scraping.cache_max_age_days),  # (fork)
     )
     if not actor_ids:
         return 0

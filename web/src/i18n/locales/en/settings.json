@@ -3045,7 +3045,7 @@
       },
       "cache_max_age_days": {
         "label": "Actor snapshot cache max age (days)",
-        "description": "When actor scraping reuses stored site snapshots (cache includes metadata): a snapshot older than this many days is re-requested for that site; younger ones are reused. 0 = ignore age. A snapshot without a fetched time counts as expired"
+        "description": "When actor scraping reuses stored site snapshots (cache includes metadata): a snapshot older than this many days is re-requested for that site; younger ones are reused. 0 = ignore age. A snapshot without a fetched time counts as expired. A site that had nothing for an actor is not asked again within this period, and recently scraped actors are not re-queued at startup (30 days when 0)"
       },
       "withdraw_untrusted": {
         "label": "Withdraw data from untrusted sites",
