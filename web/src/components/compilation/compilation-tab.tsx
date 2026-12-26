@@ -87,9 +87,11 @@ export function CompilationSources({
               <Title order={5}>
                 {badge != null && sources.length > 0
                   ? t(`compilation.headline.${badge.kind}`, { count: sources.length })
-                  : t("compilation.unknownSources")}
+                  : badge == null && sources.length + candidates.length + removed.length > 0
+                    ? t("compilation.listedSources")
+                    : t("compilation.unknownSources")}
               </Title>
-              <Summary badge={badge} sources={sources} />
+              {(badge != null || sources.length > 0) && <Summary badge={badge} sources={sources} />}
             </Stack>
             <Group gap="xs">
               <Button

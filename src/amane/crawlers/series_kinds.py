@@ -188,8 +188,33 @@ def _parts(number: str) -> tuple[str, int] | None:
     return (letters, int(digits)) if sep and digits.isdigit() else None
 
 
-def _has_keyword(title: str) -> bool:
+_BONUS_DISC = re.compile(
+    r"総集(?:編|篇)\s*(?:(?i:disc|dvd|bd|blu-?ray)|ディスク|ブルーレイ|盤)?\s*"
+    r"(?:付き(?![あ合])|付(?![録属き])|つき(?![あ合])|同梱)(?:\s*(?:豪華\s*)?\d+枚組)?"
+)
+"""(fork) 「新片 + 附赠一张总集编碟」的写法 (``総集編付き2枚組``): 说的是赠品, 这部片本身不是总集编. 「付き」在前的
+(``特典映像付き総集編``) 本身就是总集编, 不匹配."""
+
+
+def _without_bonus(title: str) -> str:
+    return _BONUS_DISC.sub(" ", unicodedata.normalize("NFKC", title))
+
+
+def is_bonus_disc_pack(title: str | None) -> bool:
+    """(fork) 附赠总集编碟的两碟装: 片名有赠品写法, 去掉它之后没有别的合集字样."""
+    if not title or _BONUS_DISC.search(unicodedata.normalize("NFKC", title)) is None:
+        return False
+    rest = _without_bonus(title)
+    return _KEYWORDS.search(rest) is None and _PACK_KEYWORDS.search(rest) is None
+
+
+def mentions_compilation(title: str) -> bool:
+    """(fork) 片名出现过合集字样, 附赠总集编碟的也算: 出演者名单里可能有赠品碟的人, 名单核对用这个."""
     return _KEYWORDS.search(unicodedata.normalize("NFKC", title)) is not None
+
+
+def _has_keyword(title: str) -> bool:
+    return _KEYWORDS.search(_without_bonus(title)) is not None
 
 
 def has_compilation_keyword(title: str) -> bool:
@@ -611,6 +636,8 @@ def classify_kinds(entries: Sequence[KindEntry], series_name: str = "") -> RuleO
     # 合集.
     for entry in rows:
         if entry.number in editions or not entry.title:
+            continue
+        if is_bonus_disc_pack(entry.title):  # (fork) 两张碟的合集分类与片长说的是赠品
             continue
         text = unicodedata.normalize("NFKC", entry.title)
         best, keyword, long = _is_best(entry), _has_keyword(entry.title), _is_long(entry)
