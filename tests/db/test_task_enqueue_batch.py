@@ -407,7 +407,6 @@ async def test_full_rescrape_is_not_absorbed_by_a_running_site_followup(repo: Re
     [
         {"actor_id": 51, "only_changed": True},
         {"actor_id": 51, "no_defer": True},
-        {"actor_id": 51, "only_sites": ["javdb"]},
         {"actor_id": 51, "use_cache": []},
     ],
 )
@@ -422,6 +421,19 @@ async def test_offline_recompute_does_not_downgrade_queued_online_task(
     assert stored is not None
     assert stored.payload == existing_payload
     assert stored.priority == -1  # 优先级取两者较大的
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_offline_recompute_does_not_wait_for_a_queued_site_backfill(repo: Repository) -> None:
+    """(fork) 点名站的补抓排着时, 离线重算另排一条; 再来的重算复用排着的重算, 不越排越多."""
+    backfill = {"actor_id": 51, "only_sites": ["javdb"]}
+    queued = await repo.create_task(TaskType.ACTOR_SCRAPE, dict(backfill), priority=-4)
+    [offline] = await repo.create_tasks(TaskType.ACTOR_SCRAPE, [{"actor_id": 51, "offline": True}], priority=-3)
+    assert offline.id != queued.id
+    [again] = await repo.create_tasks(TaskType.ACTOR_SCRAPE, [{"actor_id": 51, "offline": True}], priority=-3)
+    assert again.id == offline.id
+    stored = await repo.get_task(queued.id or 0)
+    assert stored is not None and stored.payload == backfill and stored.priority == -4
 
 
 @pytest.mark.asyncio(loop_scope="function")
