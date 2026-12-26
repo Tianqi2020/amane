@@ -18,6 +18,7 @@ from ...library.discard_pack import safe_name
 from ...library.pack_io import MEDIA_NAME, SUMS_NAME, sha1_of
 from ...parsing import parse_file_info
 from ..classify import Cloud115Category, match_key
+from ..parts import part_label
 from ..repack.inspect import MANIFEST_NAME, MD5_NAME
 from ..stops import KEEP_FREE
 from .records import JobTrouble
@@ -105,9 +106,12 @@ def _renames(videos: Sequence[PurePosixPath], number: str, cd: int | None) -> di
     """要改名的视频 (去掉扩展名的路径) → 新名字."""
     key = match_key(number)
     unknown = [name for name in videos if match_key(parse_file_info(text=name.stem).number or "") != key]
-    base = number.upper() + (f"-CD{cd}" if cd else "")
+    label = part_label(cd)
+    base = number.upper() + (f"-{label}" if label else "")
     if len(videos) == 1:
-        return {name.with_suffix(""): base for name in unknown}
+        # ``_1``、``A`` 这类片库认不出是第几段: 取回以后改成认得出的名字, 几段才不会混在一起.
+        plain = [name for name in videos if cd and parse_file_info(text=name.stem).cd != cd]
+        return {name.with_suffix(""): base for name in [*unknown, *plain]}
     return {name.with_suffix(""): f"{base} {name.stem}" for name in unknown}
 
 

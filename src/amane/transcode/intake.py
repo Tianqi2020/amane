@@ -15,13 +15,13 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ..cloud115.parts import own_part
 from ..cloud115.repack.inspect import is_image, is_video
 from ..cloud115.repack.records import contents_of
 from ..cloud115.stops import KEEP_FREE
 from ..cloud115.versions import SUBTITLE, UNKNOWN_LEVEL, Versions
 from ..db.cloud115_models import Cloud115OriginalStatus
 from ..db.transcode_models import TranscodeJob, TranscodeOrigin, TranscodeProblem, TranscodeStatus, TranscodeStep
-from ..parsing import parse_file_info
 from .compare import copy_of
 
 if TYPE_CHECKING:
@@ -175,7 +175,7 @@ def _videos(
     for item in contents_of(row):
         if not is_video(item.name, extensions) or is_image(item.name):
             continue
-        cd = parse_file_info(text=item.name).cd or row.cd
+        cd = own_part(item.name) or row.cd
         probe = TranscodeJob(
             origin=TranscodeOrigin.REPACK, cd=cd, source=item.path, source_size=item.size, source_mtime_ns=0
         )

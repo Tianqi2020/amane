@@ -64,7 +64,7 @@ def unnumbered_pack(name: str, folder: str, number: str) -> str | None:
     """``folder`` 是转码版文件夹、``name`` 是我们的包名而没有版本号时, 返回补上 v00 的名字; 否则为空."""
     if folder != TRANSCODED_LABEL and not folder.endswith(f"{SEPARATOR}{TRANSCODED_LABEL}"):
         return None
-    film = rf"{re.escape(number)}(?: \[[^\]]*\])?(?:{SEPARATOR}CD\d+)?"
+    film = rf"{re.escape(number)}(?: \[[^\]]*\])?(?:{SEPARATOR}(?:CD\d+|SP\d*))?"
     pattern = rf"({film}{SEPARATOR}{re.escape(folder)})((?:{SEPARATOR}.*)?\.rar)"
     found = re.fullmatch(pattern, name, re.IGNORECASE)
     if found is None or _GENERATION.search(name):

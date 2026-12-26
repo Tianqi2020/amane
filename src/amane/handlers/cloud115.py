@@ -28,7 +28,7 @@ from ..cloud115.session_store import clear_session, load_session
 from ..cloud115.versions import Versions
 from ..cloud115.web_api import RETRY_WAITS, WebApi
 from ..compilation.kinds import CompilationKind
-from ..db.repos.cloud115 import library_key  # (fork)
+from ..db.repos.cloud115 import library_key, with_folder_parts  # (fork)
 from ..observability import get_task_id
 from .models import Cloud115ApplyPayload, Cloud115ApplyResult, Cloud115ScanPayload, Cloud115ScanResult
 from .protocol import TaskHandler, TaskResult
@@ -355,7 +355,7 @@ def _reclassified(rows: Sequence[FileRow], classifier: Classifier) -> list[FileR
                 match_key=library_key(number) if number else None,
             )
         )
-    return out
+    return with_folder_parts(out)
 
 
 async def located_films(repo: Repository, cfg: Cloud115Config) -> list[LocatedFile]:

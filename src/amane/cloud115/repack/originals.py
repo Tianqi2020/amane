@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 from ...library.discard_pack import safe_name
 from ..classify import MAX_NAME_BYTES, Cloud115Category
 from ..holds import paused_files
+from ..parts import part_label
 from ..plan import FILM_CATEGORIES
 from ..versions import SEPARATOR, SUBTITLE
 
@@ -210,7 +211,7 @@ def pack_name(number: str, cd: int | None, version: str, picture: Sequence[str |
     ``variant``: 同番号几部片的区分值, 写在番号后面的方括号里 (同 ``library.discard_pack.pack_stems``).
     """
     film = f"{number.upper()} [{safe_name(variant)}]" if variant else number.upper()
-    parts = [film, f"CD{cd}" if cd else None, version, *picture]
+    parts = [film, part_label(cd), version, *picture]
     name = f"{SEPARATOR.join(part for part in parts if part)}.rar"
     if len(name.encode()) > MAX_NAME_BYTES:
         raise ValueError(f"文件名超过 115 的上限 ({MAX_NAME_BYTES} 字节): {name}")

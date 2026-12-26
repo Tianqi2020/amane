@@ -10,7 +10,7 @@ import {
 import type { Cloud115OriginalItem } from "@/client/types.gen";
 import { FormModal } from "@/components/common/form-modal";
 import { useAppMutation } from "@/hooks/use-app-mutation";
-import { formatFileSize } from "@/lib/utils";
+import { formatFileSize, partLabel } from "@/lib/utils";
 import { formatLength, formatTime } from "./format";
 import { QueryError } from "./query-error";
 import { useRefreshCloud115 } from "./use-cloud115";
@@ -59,7 +59,9 @@ export function OriginalDetails({
     <FormModal
       opened
       onClose={onClose}
-      title={[item.number ?? t("repack.noNumber"), item.version].join(" · ")}
+      title={[item.number ?? t("repack.noNumber"), partLabel(item.cd), item.version]
+        .filter(Boolean)
+        .join(" · ")}
       cancelLabel={t("batches.close")}
     >
       {query.error && <QueryError error={query.error} onRetry={() => void query.refetch()} />}
@@ -130,7 +132,7 @@ export function OriginalDetails({
 /** 时长没有核对的原因. */
 export function notCompared(item: Pick<Cloud115OriginalItem, "duration_s" | "cd">) {
   if (item.duration_s == null) return "unreadable";
-  return item.cd == null ? "noLength" : "parts";
+  return item.cd == null || item.cd < 0 ? "noLength" : "parts";
 }
 
 /** 「2:01:33 · 1920x1080 · 60fps · h264」; 没有的部分略去. */

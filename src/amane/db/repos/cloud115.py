@@ -1,12 +1,13 @@
 """(fork) 115 网盘整理的数据访问: 文件索引、文件标注、盘点进度、操作记录. 业务见 ``amane.cloud115``.
 
 本模块不认番号、不分类: 写入的分类与番号由调用方算好传进来 (``cloud115.classify``), 这里只按比对键与片库对上.
+唯一例外是要看全文件夹才能定的分集号 (``cloud115.parts``): 文件夹里有进出或改名时重新认.
 """
 
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -14,6 +15,7 @@ from sqlalchemy import delete, func, or_, update
 from sqlalchemy import select as sa_select
 from sqlmodel import col, select
 
+from ...cloud115.parts import Named, folder_parts
 from ...compilation.kinds import CompilationKind
 from ...crawlers.series_facets import WorkFormat, work_format
 from ..cloud115_models import (
@@ -38,7 +40,7 @@ from ..models import (
 from .base import RepositoryMixinBase, chunks
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable
+    from collections.abc import Callable, Collection, Iterable, Sequence
 
     from sqlalchemy import ColumnElement
     from sqlalchemy.ext.asyncio import AsyncConnection
@@ -50,6 +52,29 @@ if TYPE_CHECKING:
 ROOT_ID = "0"
 ROOT_PATH = "/"
 _PAGE = 5000
+
+
+_FILM_CATEGORIES = ("video", "archive")
+"""装着影片的分类 (同 ``cloud115.plan.FILM_CATEGORIES``)."""
+
+
+def _films(rows: Iterable[Cloud115File | FileRow]) -> list[Named]:
+    return [
+        Named(row.id, row.name, row.number if row.number_from == "name" else None)
+        for row in rows
+        if not row.is_dir and (row.category in _FILM_CATEGORIES or row.name.lower().endswith(".iso"))
+    ]
+
+
+def with_folder_parts(rows: Sequence[FileRow]) -> list[FileRow]:
+    """按整个文件夹补上分集号 (``_1``、``_2`` 这类), 返回副本."""
+    folders: dict[str, list[FileRow]] = {}
+    for row in rows:
+        folders.setdefault(row.parent_id, []).append(row)
+    parts: dict[str, int | None] = {}
+    for members in folders.values():
+        parts.update(folder_parts(_films(members)))
+    return [replace(row, cd=parts[row.id]) if row.id in parts and row.cd != parts[row.id] else row for row in rows]
 
 
 def library_key(number: str) -> str:
@@ -421,6 +446,7 @@ class Cloud115RepoMixin(RepositoryMixinBase):
                 row.excluded = entry.excluded
                 row.seen_scan = scan_id
                 session.add(row)
+            await self._resequence(session, dir_id)
             parent = await session.get(Cloud115File, dir_id)
             if parent is not None:
                 parent.listed_scan = scan_id
@@ -531,6 +557,10 @@ class Cloud115RepoMixin(RepositoryMixinBase):
                     session.add(row)
                     changed += 1
                 await session.commit()
+        async with self._write_session() as session:
+            dirs = (await session.exec(select(col(Cloud115File.id)).where(col(Cloud115File.is_dir)))).all()
+            await self._resequence(session, ROOT_ID, *dirs)
+            await session.commit()
         async with self._write_session() as session:
             scan = (await session.exec(select(Cloud115Scan).order_by(col(Cloud115Scan.id).desc()).limit(1))).first()
             if scan is not None:
@@ -745,6 +775,7 @@ class Cloud115RepoMixin(RepositoryMixinBase):
             mark.manual_number, mark.hold = entry.manual_number, entry.hold
             mark.updated_at = datetime.now(UTC)
             session.add(mark)
+            await self._resequence(session, entry.parent_id)
             await session.commit()
 
     async def cloud115_move_records(self) -> list[tuple[str, str, str]]:
@@ -755,6 +786,16 @@ class Cloud115RepoMixin(RepositoryMixinBase):
         )
         async with self._session() as session:
             return [(row[0], row[1] or "", row[2] or "") for row in (await session.exec(query)).all()]
+
+    async def _resequence(self, session: AsyncSession, *dir_ids: str) -> None:
+        """这些文件夹里的文件有进出或改名: 按现在的全部文件重新认分集."""
+        for dir_id in set(dir_ids):
+            rows = (await session.exec(select(Cloud115File).where(col(Cloud115File.parent_id) == dir_id))).all()
+            parts = folder_parts(_films(rows))
+            for row in rows:
+                if row.id in parts and row.cd != parts[row.id]:
+                    row.cd = parts[row.id]
+                    session.add(row)
 
     async def cloud115_annotate(
         self,
@@ -795,12 +836,14 @@ class Cloud115RepoMixin(RepositoryMixinBase):
         async with self._write_session() as session:
             row = await session.get(Cloud115File, file_id)
             if row is not None:
+                before = row.parent_id
                 if row.is_dir and row.path != path:
                     await session.exec(delete(Cloud115File).where(_under(row.path)))  # type: ignore[call-overload]
                 row.parent_id = parent_id
                 row.name = name
                 row.path = path
                 session.add(row)
+                await self._resequence(session, before, parent_id)
             # 弃置记录上的 115 位置跟着走 (找包用的是文件 id, 路径给界面与导出看)
             moved = update(DiscardPack).where(col(DiscardPack.remote_id) == file_id).values(remote_path=path)
             await session.exec(moved)  # type: ignore[call-overload]
@@ -823,13 +866,17 @@ class Cloud115RepoMixin(RepositoryMixinBase):
     async def cloud115_index_remove(self, file_ids: Iterable[str]) -> None:
         ids = [file_id for file_id in file_ids if file_id != ROOT_ID]
         async with self._write_session() as session:
+            left: list[str] = []
             for file_id in ids:
                 row = await session.get(Cloud115File, file_id)
                 if row is None:
                     continue
                 if row.is_dir:
                     await session.exec(delete(Cloud115File).where(_under(row.path)))  # type: ignore[call-overload]
+                else:
+                    left.append(row.parent_id)
                 await session.delete(row)
+            await self._resequence(session, *left)
             await session.commit()
 
     # --- 操作记录 ---

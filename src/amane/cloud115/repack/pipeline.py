@@ -360,8 +360,11 @@ class Repacker:
 
     async def _check_duration(self, row: Cloud115Original, found: Findings) -> bool:
         assert row.number is not None
+        if row.cd is not None and row.cd < 0:  # 特典本来就比正片短
+            return False
         nominal = await self._runtimes(row.number)
         siblings = await self._repo.cloud115_original_siblings(row) if row.cd else []
+        siblings = [item for item in siblings if (item.cd or 0) > 0]
         compared = False
         with _tolerating(row):
             compared = check_duration(found, nominal, [item.duration_s for item in siblings], self._setup.duration)

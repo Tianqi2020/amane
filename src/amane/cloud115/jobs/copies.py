@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
-from ...db.repos.cloud115 import FileRow
+from ...db.repos.cloud115 import FileRow, with_folder_parts
 from ..classify import derive, match_key
 from ..plan import FILM_CATEGORIES
 from ..repack.originals import Cloud115Packing, grouped
@@ -145,7 +145,7 @@ def cloud_row(classifier: Classifier, file: CloudFile) -> FileRow:
 
 def cloud_copies(classifier: Classifier, files: Iterable[CloudFile]) -> list[CloudCopy]:
     """云下载好的一部片: 没打包的文件合成一份 (字幕要跟着视频), 每组分卷一份."""
-    parts = grouped(cloud_row(classifier, file) for file in files)
+    parts = grouped(with_folder_parts([cloud_row(classifier, file) for file in files]))
     bare = tuple(row for packing, rows, _ in parts if packing is Cloud115Packing.BARE for row in rows)
     packed = [
         (packing, tuple(rows), missing) for packing, rows, missing in parts if packing is not Cloud115Packing.BARE
@@ -172,7 +172,7 @@ def together(copies: Sequence[CloudCopy]) -> list[list[CloudCopy]]:
     for copy in copies:
         place = (copy.files[0].parent_id, copy.version.name if copy.version is not None else None)
         current = sets.get(place)
-        if copy.cd is None:
+        if copy.cd is None or copy.cd < 0:  # 特典不和分集合在一起
             options.append([copy])
         elif current is not None and copy.cd not in {item.cd for item in current}:
             current.append(copy)

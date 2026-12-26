@@ -2,7 +2,7 @@
 import { Anchor, Text } from "@mantine/core";
 import { Link } from "@tanstack/react-router";
 import type { TranscodeItem } from "@/client/types.gen";
-import { formatFileSize } from "@/lib/utils";
+import { formatFileSize, partLabel } from "@/lib/utils";
 
 /** 路径可能来自 Windows 或 Linux, 两种分隔符都认. */
 export function splitPath(path: string): { folder: string; name: string } {
@@ -53,9 +53,7 @@ export function formatScore(score: number): string {
 
 export function FilmName({ job }: { job: TranscodeItem }) {
   const { name, folder } = splitPath(job.source);
-  const label = [job.number ?? name, job.cd != null ? `CD${job.cd}` : ""]
-    .filter((part) => part !== "")
-    .join(" ");
+  const label = [job.number ?? name, partLabel(job.cd)].filter((part) => part !== "").join(" ");
   return (
     <>
       {job.metadata_id != null ? (
