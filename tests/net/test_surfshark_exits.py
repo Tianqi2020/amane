@@ -461,6 +461,7 @@ class TestBlocked:
             network={"proxy_exits": {f"jp{i}": {"url": url} for i, url in enumerate(jp, 1)}},
             site={"proxy_exits": ["@pool"], "sticky_exit": False, "rate_limit_scope": "exit"},
         )
+        del hot.scraping.site_config["wayback_official"]  # 同一主机, 默认固定出口, 合并后不核对
         wayback = hot.scraping.site_config["wayback_dmm"]
         wayback.proxy_exits, wayback.sticky_exit, wayback.rate_limit_scope = ["@pool"], False, "exit"
         rig.mihomo.dead = set(CODES)
