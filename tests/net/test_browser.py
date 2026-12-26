@@ -1292,10 +1292,10 @@ async def test_solver_clearance_unexpected_exception_logged_as_warning():
     with capture_logs() as logs:
         await solver.get_page("https://www.javlibrary.com/a", scope="jl")
         await solver.get_page("https://www.javlibrary.com/b", scope="jl")  # ValueError: warning
-        await solver.get_page("https://www.javlibrary.com/c", scope="jl")  # OSError: debug
+        await solver.get_page("https://www.javlibrary.com/c", scope="jl")  # OSError: info
 
     levels = [log["log_level"] for log in logs if "clearance reuse" in log["event"]]
-    assert levels == ["warning", "debug"]
+    assert levels == ["warning", "info"]
 
 
 @pytest.mark.asyncio

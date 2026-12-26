@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 
-from sqlalchemy import func, or_, update
+from pydantic import BaseModel
+from sqlalchemy import delete, func, or_, true, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import col, select
 
-from ..models import Actor, ActorSiteBackfill, ActorSiteId, MetadataActor, Task, TaskStatus, TaskType
+from ..models import Actor, ActorSiteBackfill, ActorSiteId, ActorSiteRetry, MetadataActor, Task, TaskStatus, TaskType
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
+from .tasks import _insert_tasks, _payload_dict, _PendingTask, _resolve_group_id
 
 
 class ActorSiteBackfillRepoMixin(RepositoryMixinBase):
@@ -81,6 +83,64 @@ class ActorSiteBackfillRepoMixin(RepositoryMixinBase):
             session.add(ActorSiteBackfill(site=mark, origin="align", actors=len(ids), queued_at=now))
             await session.commit()
         return len(ids)
+
+    async def latest_actor_site_outcomes(self) -> dict[tuple[int, str], tuple[str, str | None]]:
+        """任务记录里 (演员, 站) 最近一次的结果: ``(outcome, detail)``, 取自演员刮削 ``result.outcomes``, 按完成时刻取最后一条."""
+        rows = func.json_each(col(Task.result), "$.outcomes").table_valued("value")
+        stmt = (
+            select(  # type: ignore[call-overload]
+                func.json_extract(col(Task.payload), "$.actor_id"),
+                func.json_extract(rows.c.value, "$.site"),
+                func.json_extract(rows.c.value, "$.outcome"),
+                func.json_extract(rows.c.value, "$.detail"),
+            )
+            .select_from(Task)
+            .join(rows, true())
+            .where(col(Task.type) == TaskType.ACTOR_SCRAPE, col(Task.finished_at).is_not(None))
+            .order_by(col(Task.finished_at), col(Task.id))
+        )
+        async with self._session() as session:
+            return {
+                (actor_id, str(site).split(":", 1)[0]): (str(outcome), detail)
+                for actor_id, site, outcome, detail in (await session.exec(stmt)).all()
+                if isinstance(actor_id, int) and site is not None
+            }
+
+    async def requeue_actor_site_retries(
+        self,
+        pairs: Sequence[tuple[int, str]],
+        payloads: Mapping[int, BaseModel],
+        priority: int,
+        *,
+        mark: str,
+        now: datetime,
+    ) -> bool:
+        """同一事务: 删掉 ``pairs`` 的 ``actor_site_retries`` 行, 按 ``payloads`` 排演员刮削 (已在队里的由入队层并入), 记下 ``mark``.
+        ``mark`` 已经记过的什么都不做, 返回 ``False``."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            if await session.get(ActorSiteBackfill, mark) is not None:
+                return False
+            for actor_id, site in pairs:
+                await session.exec(  # type: ignore[call-overload]
+                    delete(ActorSiteRetry).where(
+                        col(ActorSiteRetry.actor_id) == actor_id, col(ActorSiteRetry.site) == site
+                    )
+                )
+            group: int | None = None
+            if payloads:
+                group = await _resolve_group_id(session, None, system=True)
+                await _insert_tasks(
+                    session,
+                    [
+                        _PendingTask(TaskType.ACTOR_SCRAPE, _payload_dict(p), priority, None, group)
+                        for p in payloads.values()
+                    ],
+                )
+            session.add(ActorSiteBackfill(site=mark, origin="requeue", actors=len(payloads), queued_at=now))
+            await session.commit()
+        self._notify_groups([group])
+        return True
 
     async def list_actor_ids_missing_site(
         self, site: str, *, only_with_works: bool = True, only_with_site_id: str | None = None

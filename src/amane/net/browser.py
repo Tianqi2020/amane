@@ -48,6 +48,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
     from contextlib import AbstractAsyncContextManager, AbstractContextManager
 
+    from .clearance_store import ClearanceStore  # (fork)
     from .corner_window import CornerWindowBackend
     from .http import WebClient
 
@@ -403,7 +404,9 @@ class BrowserPool:
         failure_pause_threshold: int = 0,
         failure_pause_s: float = 0.0,
         corner: CornerWindowBackend | None = None,
+        clearance_store: ClearanceStore | None = None,  # (fork) 见 ``net.clearance_store``
     ) -> None:
+        self._clearance_store = clearance_store
         self._corner = corner  # (fork) 角落小窗过盾 (见 ``net.corner_window``); 没有 = 不启用
         if corner is not None:
             # 直连复用与 WebClient 共用同一套按 host 限速; 取当前实例, 热重建后随 rebind_web_client 更新
@@ -858,6 +861,7 @@ class BrowserPool:
                     reuse_proxy=self._solver_reuse_proxy,
                     # 直连复用与 WebClient 共用同一套按 host 限速; 取当前实例, 热重建后随 rebind_web_client 更新.
                     acquire=lambda url: self._web.acquire(url),
+                    clearance_store=self._clearance_store,  # (fork)
                 )
             case _:
                 raise ValueError(f"unsupported browser backend: {name}")
@@ -1258,6 +1262,7 @@ class SolverBackend:
         acquire: Callable[[str], Awaitable[None]] | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         monotonic: Callable[[], float] = time.monotonic,
+        clearance_store: ClearanceStore | None = None,  # (fork) 打开了跨重启保留的来源见它; 其余来源只在内存
     ) -> None:
         self._monotonic = monotonic
         self._clearance_poster = clearance_poster or _curl_clearance_post  # (fork) JavLibrary 状态同步
@@ -1267,6 +1272,12 @@ class SolverBackend:
         self._reuse_proxy = reuse_proxy or None
         self._clearance_fetcher = clearance_fetcher or _curl_clearance_fetch
         self._clearances: dict[str, _Clearance] = {}
+        self._store = clearance_store if reuse_clearance else None  # (fork)
+        if self._store is not None:
+            for scope, (stored, age) in self._store.load(_CLEARANCE_MAX_AGE_S).items():
+                self._clearances[scope] = _Clearance(
+                    stored.cookies, stored.user_agent, monotonic() - age, stored.expires_at
+                )
         self._clearance_quick_failures: dict[str, int] = {}
         self._clearance_disabled: dict[str, float] = {}  # 来源 -> 冷却到期时刻 (monotonic)
         self._web_provider = web_provider
@@ -1303,7 +1314,7 @@ class SolverBackend:
         tried = self._clearances.get(scope)  # 本请求已试过的 clearance (没有则为 None)
         reused, _ = await self._try_reuse_clearance(url, scope, effective, cookies, proxy, prepaid=True)
         if reused is not None:
-            logger.debug("solver clearance reused", scope=scope)
+            logger.info("solver clearance reused", scope=scope)  # (fork) 正常日志: 看得出每页是直连复用还是过盾
             return reused, None
         # 加锁顺序固定: scope 锁 -> 全局信号量 -> _lock (会话创建). 先拿 scope 锁, 同来源排队的请求
         # 就不会各自占着信号量干等, 饿死别的来源.
@@ -1322,6 +1333,7 @@ class SolverBackend:
                     # 这是额外的站点请求 (调用方的许可已用于第一次直连), 须自己取许可; 持有信号量时不睡 429 等待.
                     reused, _ = await self._try_reuse_clearance(url, scope, effective, cookies, proxy, retry_429=False)
                     if reused is not None:
+                        logger.info("solver clearance reused", scope=scope, after_queue=True)  # (fork)
                         return reused, None
                 try:
                     session = await self._ensure_session(scope, proxy)
@@ -1514,20 +1526,41 @@ class SolverBackend:
         return FormPostResult(status=status, body=body)
 
     def _record_clearance(self, url: str, scope: str, solution: dict[str, Any]) -> None:
+        # (fork) 每次过盾都在正常日志里记下记没记成 clearance、没记成的原因 (只记 cookie 名, 不记值), 好查「为什么每页都要过盾」.
         if not self._reuse_clearance:
+            logger.info("solver clearance not recorded", scope=scope, why="reuse_off")
             return
         user_agent = solution.get("userAgent")
         host = urlsplit(url).hostname
-        if not (isinstance(user_agent, str) and user_agent and host) or clearance_impersonate(user_agent) is None:
+        if not (isinstance(user_agent, str) and user_agent and host):
+            logger.info("solver clearance not recorded", scope=scope, why="no_user_agent")
+            return
+        if clearance_impersonate(user_agent) is None:
+            logger.info(
+                "solver clearance not recorded",
+                scope=scope,
+                why="user_agent_not_recognized",
+                user_agent=user_agent[:120],
+            )
             return
         if self._reuse_disabled(scope):
+            logger.info("solver clearance not recorded", scope=scope, why="reuse_breaker_open")
             return
-        cookies = filter_clearance_cookies(solution.get("cookies"), host)
+        raw = solution.get("cookies")
+        cookies = filter_clearance_cookies(raw, host)
         # 没有 cf_clearance 说明该页没过 Cloudflare 盾 (如 use_browser=always 的 JS 渲染站): 直连拿到的是原始 HTML, 不能替代渲染.
         if any(c["name"] == "cf_clearance" for c in cookies):
-            self._clearances[scope] = _Clearance(
-                cookies, user_agent, self._monotonic(), _clearance_expiry(solution.get("cookies"))
-            )
+            self._clearances[scope] = _Clearance(cookies, user_agent, self._monotonic(), _clearance_expiry(raw))
+            if self._store is not None:  # (fork)
+                self._store.save(scope, cookies, user_agent, _clearance_expiry(raw))
+            logger.info("solver clearance recorded", scope=scope)
+            return
+        names = sorted(
+            {str(c.get("name")) for c in raw if isinstance(c, dict) and c.get("name")}
+            if isinstance(raw, list)
+            else set()
+        )
+        logger.info("solver clearance not recorded", scope=scope, why="no_cf_clearance_cookie", cookie_names=names[:20])
 
     async def _try_reuse_clearance(
         self,
@@ -1577,7 +1610,10 @@ class SolverBackend:
                 self._drop_clearance(
                     scope,
                     clearance,
-                    f"{type(exc).__name__}: {exc}",
+                    # (fork) 预期内的连接错误进正常日志, 只记类型名 (报错文字可能带 URL / 代理串)
+                    type(exc).__name__
+                    if isinstance(exc, CurlError | OSError | TimeoutError)
+                    else f"{type(exc).__name__}: {exc}",
                     expected=isinstance(exc, CurlError | OSError | TimeoutError),
                 )
                 return None, clearance
@@ -1607,8 +1643,12 @@ class SolverBackend:
         current = self._clearances.get(scope) is clearance
         if current:
             del self._clearances[scope]
+            if self._store is not None:  # (fork)
+                self._store.discard(scope)
         if expected:
-            logger.debug("solver clearance reuse failed; falling back to solver", scope=scope, reason=reason)
+            logger.info(
+                "solver clearance reuse failed; falling back to solver", scope=scope, reason=reason
+            )  # (fork) 正常日志
         else:
             logger.warning(
                 "solver clearance reuse raised unexpectedly; falling back to solver", scope=scope, reason=reason

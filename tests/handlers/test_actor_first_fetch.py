@@ -12,14 +12,22 @@ from amane.aggregate.models import FetchAttempt
 from amane.aggregate.stale import DEFAULT_COOLDOWN
 from amane.config import HotSettings
 from amane.crawlers.actor import ActorMetadata
-from amane.db.models import Task, TaskType
+from amane.db.models import Task, TaskStatus, TaskType
 from amane.enums import ActorGender, SiteName
-from amane.handlers.actor_first_fetch import note_first_fetches, note_past_first_fetch_failures, refund_unsent
+from amane.handlers.actor_first_fetch import (
+    note_first_fetches,
+    note_past_first_fetch_failures,
+    refund_unsent,
+    requeue_unsent_failures,
+)
 from amane.handlers.actor_retry import MAX_RETRIES, limit_probes, probe_only_sites, schedule_actor_retries
+from amane.handlers.actor_site_backfill import SITE_BACKFILL_PRIORITY
 from amane.handlers.models import ActorScrapePayload
 from amane.net.errors import FailureKind, FailureReason, RequestError, RequestFailure
 from amane.observability.models import SiteOutcomeKind, SiteOutcomeRecord
 from amane.observability.recorder import Recorder, _recorder_ctx
+from amane.sources import runtime as sources_runtime
+from amane.sources.actor_answers import encode_asked
 from amane.sources.store import SourcesStore
 from tests.handlers.test_actor_identity_recheck import _Crawler, _Factory, _hot, _run
 
@@ -259,3 +267,97 @@ async def test_probe_waits_while_last_round_is_still_running() -> None:
     assert probe_only_sites({}, failing, busy=set()) == set()
     due = {1: ["minnano", SITE], 2: [SITE]}
     assert limit_probes(due, {SITE, "wikidata"}, lambda i, _s: 2 - i) == {1: ["minnano"], 2: [SITE]}
+
+
+async def _finished(repo: Repository, actor_id: int, detail: str | None, *, at: datetime = NOW) -> None:
+    """一条做完的演员刮削记录: ``SITE`` 失败."""
+    record = SiteOutcomeRecord(
+        site=SITE, outcome=SiteOutcomeKind.FAILED, reason=FailureReason.CLOUDFLARE_CHALLENGE, detail=detail
+    )
+    async with repo._write_session() as session:
+        session.add(
+            Task(
+                type=TaskType.ACTOR_SCRAPE,
+                status=TaskStatus.DONE,
+                payload={"actor_id": actor_id},
+                result={"outcomes": [record.model_dump(mode="json")]},
+                finished_at=at,
+            )
+        )
+        await session.commit()
+
+
+async def _waiting(repo: Repository) -> list[Task]:
+    async with repo._session() as session:
+        return list((await session.exec(select(Task).where(col(Task.status) == TaskStatus.QUEUED))).all())
+
+
+async def test_unsent_failures_recorded_by_older_versions_are_requeued_once(repo: Repository) -> None:
+    paused, sent, later_sent, fetched = [await _actor(repo, name) for name in "甲乙丙丁"]
+    await _take_tasks(repo)  # 建演员时自动排的刮削
+    await _finished(repo, paused, None, at=NOW - timedelta(days=1))
+    await _finished(repo, paused, "browser_paused")
+    await _finished(repo, sent, "challenge_page")
+    await _finished(repo, later_sent, "browser_paused", at=NOW - timedelta(days=1))
+    await _finished(repo, later_sent, None)  # 之后真的请求过: 照常按次数重试
+    await _finished(repo, fetched, "browser_paused")
+    actor = await repo.get_actor(fetched)
+    assert actor is not None
+    actor.raw = {SITE: {"name": "丁"}}
+    await repo.save_actor(actor)
+    ids = (paused, sent, later_sent, fetched)
+    await repo.mark_actor_sites_retried([(i, SITE) for i in ids], now=NOW)
+
+    assert await requeue_unsent_failures(repo, HotSettings()) == 1
+    [task] = await _waiting(repo)
+    assert task.payload["actor_id"] == paused and task.payload["only_sites"] == [SITE]
+    assert task.payload["no_organize"] is True and task.priority == SITE_BACKFILL_PRIORITY
+    assert set(await repo.actor_site_retry_counts()) == {(i, SITE) for i in (sent, later_sent, fetched)}
+
+    await repo.mark_actor_sites_retried([(paused, SITE)], now=NOW)
+    assert await requeue_unsent_failures(repo, HotSettings()) == 0  # 只做一次
+    assert (paused, SITE) in await repo.actor_site_retry_counts()
+
+
+async def test_unsent_attempts_in_the_source_library_are_not_noted(repo: Repository, tmp_path: Path) -> None:
+    actor_id = await _actor(repo, "甲")
+    await _take_tasks(repo)  # 建演员时自动排的刮削
+    await _finished(repo, actor_id, "browser_paused")
+    store = SourcesStore(tmp_path / "sources.db")
+    await store.record_observations(
+        subject_kind="actor",
+        subject_key=str(actor_id),
+        observations=[],
+        attempts=[FetchAttempt(SITE, "error", NOW, reason="cloudflare_challenge")],
+        actor_id=actor_id,
+    )
+    try:
+        assert await note_past_first_fetch_failures(repo, store, [SITE]) == 0
+        assert await repo.actor_site_retry_counts() == {}
+    finally:
+        await store.close()
+
+
+async def test_requeue_skips_a_site_that_already_answered_no(repo: Repository, tmp_path: Path) -> None:
+    actor_id = await _actor(repo, "甲")
+    await _take_tasks(repo)
+    await _finished(repo, actor_id, "browser_paused")
+    await repo.note_actor_sites_never_fetched({(actor_id, SITE): NOW})
+    store = SourcesStore(tmp_path / "sources.db")
+    previous = sources_runtime.get_store()
+    sources_runtime.set_store(store)
+    try:
+        note = encode_asked({"name:甲"})
+        await store.record_observations(
+            subject_kind="actor",
+            subject_key=str(actor_id),
+            observations=[],
+            attempts=[FetchAttempt(SITE, "miss", datetime.now(UTC), reason="not_found", note=note)],
+            actor_id=actor_id,
+        )
+        assert await requeue_unsent_failures(repo, HotSettings()) == 0
+    finally:
+        sources_runtime.set_store(previous)
+        await store.close()
+    assert await _waiting(repo) == []
+    assert await repo.actor_site_retry_counts() == {}
