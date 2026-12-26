@@ -987,7 +987,8 @@
     },
     "cleanup": {
       "remove_missing_files": {
-        "label": "Remove Missing Files"
+        "label": "Remove Missing Files",
+        "description": "Delete records of files that no longer exist on disk (film metadata is kept)"
       },
       "remove_unreferenced_resources": {
         "label": "Remove unreferenced resources",

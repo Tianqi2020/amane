@@ -2169,7 +2169,8 @@
         "idle_minutes": {
           "label": "空闲多久断开 (分钟)",
           "description": "这么久没有访问上面的网站就断开全部节点"
-        }
+        },
+        "description": "用到 Surfshark 的功能共用的账号密钥与节点设置"
       },
       "default_exits": {
         "label": "无账号站默认出口",
@@ -2379,7 +2380,10 @@
           "forum_search": "论坛搜索与下载",
           "cloud115_scan": "盘点 115 网盘",
           "cloud115_apply": "整理 115 网盘",
-          "transcode_replace": "把转好的换进片库"
+          "transcode_replace": "把转好的换进片库",
+          "actor_overview_translate": "翻译演员简介",
+          "name_localize": "生成名称中文版",
+          "review_rejudge": "重审待审行"
         }
       },
       "start_interval_exempt_types": {

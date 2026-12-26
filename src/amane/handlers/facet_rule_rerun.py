@@ -14,7 +14,7 @@
 失败 / 被打断的看失败的时刻: 在程序这次启动 (``started_at``) 之前的补排一次, 之后的等下一次启动 (持续失败时不会反复排).
 
 - **影片**: 重算任务完成、且它采用出来的刮削也都做完才记. 有别的离线重算在排队 / 运行时先等, 它结束的通知里再排.
-- **演员**: 只排上次处理早于规则生效、有资料站快照的 (没有快照的离线重算处理不了, 不算「还没跑完」), 做完过的不再排. 已有别处排的刮削的等它做完再看.
+- **演员**: 只排上次处理早于规则生效 (待跑的全是 ``affected_only`` 时不看处理时间, 只看各登记自己的条件)、有资料站快照的 (没有快照的离线重算处理不了, 不算「还没跑完」), 做完过的不再排. 已有别处排的刮削的等它做完再看.
   失败的不超过 ``_tolerance`` 位、或已经试过 ``MAX_ACTOR_ATTEMPTS`` 组的照样记已重跑, 失败的人写进分组参数 ``failed_actors``; 失败更多的不记, 下次启动只补排失败的.
   两种情况都不挡住分类.
   记之前还要等连带重核 (载荷带 ``recheck`` 的演员任务, 不论在哪个分组) 做完或失败: 后面的影片重算与查重都读她们的结果.
@@ -35,6 +35,7 @@ import structlog
 from ..db.models import FacetKind, TaskStatus, TaskType
 from ..lineage.rule_changes import RULE_CHANGES, RuleChange
 from ..lineage.rule_reruns import mark_rerun, note_first_seen, rerun_rule_ids
+from ..sources.reparse_actor import OLD_FILM_LIST_CAP
 from .actor_site_backfill import BACKFILL_PRIORITY
 from .models import (
     ActorScrapePayload,
@@ -45,7 +46,7 @@ from .models import (
     SeriesRefreshPayload,
 )
 from .rule_rerun import pending_movie_rules, queue_rule_rerun, reparse_sites
-from .rule_targets import OLD_FILM_LIST_CAP, actor_targets, weak_casts
+from .rule_targets import actor_targets, weak_casts
 
 if TYPE_CHECKING:
     from ..db.repository import Repository
@@ -334,12 +335,13 @@ class FacetRuleRerun:
         outcomes = await self._repo.actor_rerun_outcomes([group_id for group_id, _ in groups])
         # 旧版在生效时刻之后、换上新版之前处理过的也算没按新规则算过
         seen = await note_first_seen(store, ids, self.started_at)
-        stale = await self._repo.stale_actor_ids(max(max(c.effective_at, seen[c.id]) for c in pending))
         if all(c.affected_only for c in pending):
-            picked = set(await actor_targets(ids, self._repo, stale))
-            stale = [
-                i for i in stale if i in picked or i in outcomes
-            ]  # 排过的留着: 失败前已重新解析的不再入选, 也要重试
+            # 范围只由登记自己的条件定: 装上新版后刚被别的任务碰过 (比如只补一个站) 不等于按这条规则算过; 做完的由下面的 DONE 排除
+            everyone = sorted(await self._repo.all_actor_ids())
+            picked = set(await actor_targets(ids, self._repo, everyone))
+            stale = [i for i in everyone if i in picked or i in outcomes]  # 排过的留着: 失败前已重新解析的也要重试
+        else:
+            stale = await self._repo.stale_actor_ids(max(max(c.effective_at, seen[c.id]) for c in pending))
         left = [i for i in stale if outcomes.get(i) is not TaskStatus.DONE]
         failed = [i for i in left if i in outcomes]
         untried = [i for i in left if i not in outcomes]

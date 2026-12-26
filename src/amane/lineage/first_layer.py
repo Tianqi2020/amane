@@ -125,6 +125,8 @@ def _holds(payload: Mapping[str, Any], name: str, wanted: Sequence[Any]) -> bool
         have = [] if score is None else [normalize_score(score, payload.get("score_max"))]
     elif name == "extrafanart_urls":
         have = snapshot_stills(payload)
+    elif name == "poster_urls":  # 海报可以从大封面裁, 那时网址在 thumb_urls 里
+        have = [url for key in ("poster_urls", "thumb_urls") for url in payload.get(key) or ()]
     elif name == "actors":
         have = [a.get("name") if isinstance(a, Mapping) else a for a in payload.get(name) or ()]
     else:

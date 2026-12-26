@@ -54,6 +54,9 @@ async def _fetch_by_name(crawler: ActorCrawler, name: str, old: Mapping[str, Any
 ENTRIES: dict[str, Entry] = {}
 """站点 -> 自己的重新解析入口; 没列的站用 ``fetch(快照里的名字)``."""
 
+OLD_FILM_LIST_CAP = 200
+"""演员页作品表旧的条数上限: 到了这么多又没列全的是被它截断的."""
+
 _KEPT_FROM_OLD = ("fetched_at", "current_name", "current_name_basis")
 """抓取时间沿用原来那次; 改名线索只有当时的联网过程知道."""
 
@@ -77,6 +80,11 @@ def _lost(old: Mapping[str, Any], new: Mapping[str, Any]) -> str:
         if gone := set(old.get(field) or ()) - set(new.get(field) or ()):
             return f"作品变少: {field} 少了 {len(gone)} 个 ({'、'.join(sorted(gone)[:5])})"
     return ""
+
+
+def _cut_short(old: Mapping[str, Any]) -> bool:
+    """作品表是被旧上限截断的."""
+    return not old.get("films_complete") and len(old.get("film_numbers") or ()) >= OLD_FILM_LIST_CAP
 
 
 async def reparse_payload(site: str, old: Mapping[str, Any], pages: Sequence[StoredPage]) -> Outcome:
@@ -159,7 +167,8 @@ async def reparse_actor(
     sites: Sequence[str],
     refetch: Sequence[str] = (),
 ) -> list[str]:
-    """这位演员在 ``sites`` 上的快照重新解析并写回. 返回没存原文、且 ``refetch`` 里开了联网补抓的站 (同一代码版本下只返回一次)."""
+    """这位演员在 ``sites`` 上的快照重新解析并写回. 返回 ``refetch`` 里开了联网补抓的站中要补抓的 (同一代码版本下只返回一次):
+    没存原文的; 作品表被旧上限截断、按存页又对不齐而保留旧快照的 (存页比快照早, 缺了这期间新添的作品)."""
     actor = await repo.get_actor(actor_id)
     if actor is None:
         return []
@@ -189,6 +198,9 @@ async def reparse_actor(
             reason = "没存原文, 已排补抓" if site in refetch else "没存原文, 等缓存到期"
             if site in refetch:
                 missing.append(site)
+        elif outcome.status == "held" and site in refetch and _cut_short(old):
+            reason = f"{reason}; 作品表是截断的, 已排补抓"
+            missing.append(site)
         if outcome.status in ("held", "failed"):
             logger.warning("actor reparse kept the old snapshot", actor_id=actor_id, site=site, reason=outcome.reason)
         await ao.append_row(

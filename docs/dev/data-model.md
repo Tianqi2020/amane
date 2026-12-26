@@ -302,6 +302,6 @@ r18dev 重查以前每查一次就追加一行 `page_fetches`, 内容没变也�
 
 ## 分类页的空条目与改动记录 (fork)
 
-- 影片删除、分类合并与批量删除、任务分组做完后置清理请求, `scheduler/orphan_sweep.py` 在队列空闲时按整类清理的同一判定 (`delete_orphan_facets`) 删掉, 另有每天一次补漏; 删前备份数据库并把整行写进 `archive/orphan-cleanup-*.jsonl`.
+- 影片删除、分类合并与批量删除、任务分组做完后置清理请求, `scheduler/orphan_sweep.py` 在没有会改分类引用的任务时 (`BLOCKING_TYPES`, 扣住的排队任务不算; 删除事务内复查) 按整类清理的同一判定 (`delete_orphan_facets`) 删掉, 另有每天一次补漏; 删前备份数据库并把整行写进 `archive/orphan-cleanup-*.jsonl`.
 - 类别表 / 种子有结论的标签以它为准: 手改译名只对表外标签生效, 手改过的写法当别名认. 经接口改映射、译名、类别显示名记进 `facet_rule_changes` (`GET /genres/changes`, `POST /genres/changes/{id}/revert`).
 - 拉丁写法的名字级牌子规则, 若别的站快照把它写给了别的牌子的片, 依据记 `ids_only`: 只给 r18dev 认出是该牌子的片套用.

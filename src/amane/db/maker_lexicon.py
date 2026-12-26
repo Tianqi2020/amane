@@ -17,6 +17,7 @@ from ..enums import MetadataField
 from ..utils.name_key import match_key
 from .facet_rules import RulesByKind
 from .models import FacetKind, FacetRule, FacetRuleAction, Metadata, Publisher, Studio
+from .rules_cache import cached_read
 
 logger = structlog.get_logger()
 
@@ -42,15 +43,8 @@ async def load_maker_lexicon(session: AsyncSession, *, fresh: bool = False) -> M
             names.extend((await session.exec(select(col(column)).distinct())).all())
         names.extend((await session.exec(select(col(Studio.name)))).all())
         names.extend((await session.exec(select(col(Publisher.name)))).all())
-        kinds = [FacetKind.STUDIO, FacetKind.PUBLISHER]
         pairs: list[tuple[str, str | None]] = []
-        for kind, source, target in (
-            await session.exec(
-                select(col(FacetRule.kind), col(FacetRule.source_name), col(FacetRule.target_name)).where(
-                    col(FacetRule.kind).in_(kinds)
-                )
-            )
-        ).all():
+        for kind, source, target in await cached_read(session, "maker_rule_names", _read_maker_rule_names):
             names.extend((source, target))
             if kind == FacetKind.STUDIO:
                 pairs.append((source, target))
@@ -62,6 +56,13 @@ async def load_maker_lexicon(session: AsyncSession, *, fresh: bool = False) -> M
                 groups.setdefault(unified, []).append(key)
             logger.info("maker parent spellings unified", groups=groups)
         return lexicon
+
+
+async def _read_maker_rule_names(session: AsyncSession) -> tuple[tuple[FacetKind, str, str | None], ...]:
+    stmt = select(col(FacetRule.kind), col(FacetRule.source_name), col(FacetRule.target_name)).where(
+        col(FacetRule.kind).in_([FacetKind.STUDIO, FacetKind.PUBLISHER])
+    )
+    return tuple((kind, source, target) for kind, source, target in (await session.exec(stmt)).all())
 
 
 def _raw_value(meta: Metadata, name: str) -> str | None:
