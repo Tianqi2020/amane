@@ -897,3 +897,46 @@ async def test_duga_cover_does_not_change_the_poster_choice(
         duga_covers=[DUGA_T],
     )
     assert out.thumb_urls[0] == DUGA_T and out.poster_urls[0] == DMM_P
+
+
+MAKER_T = "https://maker.example.com/pb_abc-001.jpg"
+MAKER_P = "https://maker.example.com/pf_abc-001.jpg"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cover_size", "poster_size", "cover_used", "poster_used"),
+    [
+        ((1600, 1076), (700, 994), True, True),
+        ((1600, 1076), (390, 554), True, False),  # 官网海报大不出 1.1 倍
+        ((800, 538), (700, 994), False, False),
+    ],
+)
+async def test_larger_edition_cover_and_its_poster(
+    resource_store: ResourceStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cover_size,
+    poster_size,
+    cover_used,
+    poster_used,
+):
+    """(fork) 版次官网的同一张大封面换上, 来源海报比官网海报小就一起换; 之后的 DUGA 图不更大不再换."""
+    monkeypatch.setattr("amane.media.duga_cover.compare_covers", lambda *_: CoverComparison(0.0))
+    sizes = {DMM_T: (800, 538), DMM_P: (379, 538), MAKER_T: cover_size, MAKER_P: poster_size, DUGA_T: (1000, 672)}
+    out = await materialize_images(
+        [DMM_P],
+        [DMM_T],
+        [],
+        resource_store,
+        cast("WebClient", FakeClient(sizes)),
+        HotSettings(),
+        tmp_path,
+        content_type=ContentType.CENSORED,
+        ratio_gate=_gate(StubReader({DMM_T: (800, 538)}), thumb={DMM_T: "dmm"}, poster={DMM_P: "dmm"}),
+        duga_covers=[DUGA_T],
+        edition_covers=[MAKER_T],
+        edition_posters={MAKER_T: MAKER_P},
+    )
+    assert out.thumb_urls == ([MAKER_T, DMM_T] if cover_used else [DUGA_T, DMM_T])
+    assert out.poster_urls[0] == (MAKER_P if poster_used else DMM_P)

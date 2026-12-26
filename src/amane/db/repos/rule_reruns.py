@@ -184,6 +184,26 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                 if meta.id not in held:
                     yield meta
 
+    async def iter_live_raws(self) -> AsyncIterator[tuple[int, list[str], dict]]:
+        """没弃置的影片 (id, 标签, raw), 按 id 分批读."""
+        last = 0
+        while True:
+            async with self._session() as session:
+                rows = (
+                    await session.exec(
+                        select(col(Metadata.id), col(Metadata.tags), col(Metadata.raw))
+                        .where(col(Metadata.id) > last, col(Metadata.discarded_at).is_(None))
+                        .order_by(col(Metadata.id))
+                        .limit(500)
+                    )
+                ).all()
+            if not rows:
+                return
+            last = rows[-1][0] or last
+            for metadata_id, tags, raw in rows:
+                if metadata_id is not None and raw:
+                    yield metadata_id, tags or [], raw
+
     async def iter_image_urls(self) -> AsyncIterator[tuple[int, list[str]]]:
         """(fork) 没弃置影片的全部图片网址 (封面 / 海报 / 预告片 / 各组剧照): (id, 网址), 按 id 分批读."""
         last = 0

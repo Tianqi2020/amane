@@ -179,6 +179,28 @@ async def test_only_films_whose_duga_comparison_could_change_are_recomputed(
 
 
 @pytest.mark.asyncio
+async def test_only_films_with_an_official_cover_of_another_edition_are_recomputed(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    lineage, sources = layers
+    special = {"title": "【MGSだけのおまけ映像付き】作品", "thumb_urls": ["http://x/mgs.jpg"]}
+    plain = {"title": "作品", "thumb_urls": ["http://x/maker.jpg"]}
+
+    async def film(number: str, tags: list[str], **raw: dict[str, object]) -> int:
+        snapshots = {key: {"number": number, **data} for key, data in raw.items()}
+        meta = await repo.upsert_metadata(number=number, tags=tags, raw=snapshots)
+        assert meta.id is not None
+        return meta.id
+
+    found = await film("ZZT-041", ["特典版"], mgstage=special, prestige=plain)
+    await film("ZZT-042", ["特典版"], mgstage=special)
+    await film("ZZT-043", ["特典版"], mgstage=special, prestige={**plain, "_identity": {"state": "excluded"}})
+    await film("ZZT-044", [], prestige=plain, dmm=plain)  # 只有一种版次
+    await film("ZZT-045", [], mgstage=special, prestige=plain)  # 文件是普通版: 官网封面本来就在候选里
+    assert await movie_targets(["edition-cover"], repo, lineage, sources) == {found}
+
+
+@pytest.mark.asyncio
 async def test_only_films_with_bare_host_images_are_recomputed(
     repo: Repository, layers: tuple[LineageStore, SourcesStore]
 ) -> None:

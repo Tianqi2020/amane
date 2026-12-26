@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import random
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 from PIL import Image, ImageDraw
 
+from amane.aggregate.edition_decision import EditionDecision
+from amane.aggregate.engine import ExecutionState, SiteExclusion, _collect_edition_covers
 from amane.aggregate.models import AggregatedMetadata
+from amane.crawlers.editions import EditionKind
+from amane.crawlers.models import MediaMetadata
 from amane.db.models import Metadata
+from amane.enums import MetadataField
 from amane.handlers.cover_review import check_covers
 from amane.lineage.image_drift import (
     Materialized,
@@ -23,13 +32,14 @@ from amane.lineage.image_drift import (
 from amane.lineage.recorder import build_values
 from amane.lineage.store import LineageStore
 from amane.media.duga_cover import (
+    COMPARE_VERSION,
     MAX_BLOCK_DIFF,
     RETRY_NOTE,
     CoverComparison,
     compare_covers,
     cover_identity,
     duga_covers,
-    larger_duga_cover,
+    larger_cover,
 )
 from amane.media.stills_round import VERDICT_TRANSIENT
 
@@ -154,7 +164,7 @@ def test_small_print_changed_is_a_different_picture(tmp_path: Path, words: int |
 async def test_larger_duga_cover(tmp_path: Path, size, dot, missing, note):
     small = _cover(tmp_path / "small.jpg", (800, 538))
     store = _Store({DUGA: None if missing else _cover(tmp_path / "duga.jpg", size, dot=dot)})
-    pick, notes = await larger_duga_cover([DUGA], (DMM, small, (800, 538)), store, object())  # type: ignore[arg-type]
+    pick, notes = await larger_cover([DUGA], (DMM, small, (800, 538)), store, object())  # type: ignore[arg-type]
     assert (pick is not None) is (":used:" in note)
     assert len(notes) == 1 and notes[0].startswith(note)
 
@@ -177,7 +187,7 @@ async def test_a_transient_failure_is_marked_for_retry(tmp_path: Path):
     store = _Store({DUGA: None})
     store.verdicts = [VERDICT_TRANSIENT]
     small = _cover(tmp_path / "small.jpg", (800, 538))
-    pick, notes = await larger_duga_cover([DUGA], (DMM, small, (800, 538)), store, object())  # type: ignore[arg-type]
+    pick, notes = await larger_cover([DUGA], (DMM, small, (800, 538)), store, object())  # type: ignore[arg-type]
     assert pick is None and notes[0].startswith(RETRY_NOTE)
 
 
@@ -203,7 +213,7 @@ async def test_cover_review_identifies_a_duga_cover_by_the_one_it_replaced(tmp_p
 @pytest.mark.asyncio
 async def test_current_duga_cover_is_not_compared_again(tmp_path: Path):
     store = _Store({})
-    assert await larger_duga_cover([DUGA], (DUGA, tmp_path / "x.jpg", (800, 538)), store, object()) == (None, [])  # type: ignore[arg-type]
+    assert await larger_cover([DUGA], (DUGA, tmp_path / "x.jpg", (800, 538)), store, object()) == (None, [])  # type: ignore[arg-type]
     assert store.asked == []
 
 
@@ -261,3 +271,109 @@ def test_duga_cover_is_recorded_as_its_own_source():
     rows = build_values(meta, fields, snapshots, task_id=None, item_sources=items)
     found = {row["value"]: row["source_key"] for row in rows if row["field"] in fields}
     assert sorted(found.values()) == ["dmm", "duga", "duga"]
+
+
+MAKER = "https://maker.example.com/pb_abc-001.jpg"
+
+
+def _fine_print(path: Path, size: tuple[int, int]) -> Path:
+    """3200 宽、带成片细笔画的假封面."""
+    with Image.open(_cover(path, (3200, 2152))) as opened:
+        picture = opened.convert("RGB")
+    draw = ImageDraw.Draw(picture)
+    rng = random.Random(0)
+    for top in (300, 900, 1500, 1900):
+        for left in range(200, 3000, 36):
+            corners = [(left + x, top + y) for x in (0, 12, 24) for y in (0, 30, 60)]
+            for _ in range(5):
+                draw.line(rng.sample(corners, 2), fill=(20, 20, 20), width=3)
+    picture.resize(size, Image.Resampling.LANCZOS).save(path, quality=92)
+    return path
+
+
+def test_a_much_larger_scan_of_the_same_picture_is_not_taken_for_a_different_one(tmp_path: Path):
+    small = _fine_print(tmp_path / "small.jpg", (800, 538))
+    assert _compared(small, _fine_print(tmp_path / "large.jpg", (3200, 2152))).same
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("size", "dot", "note"),
+    [
+        ((1600, 1076), False, "edition_cover:used:1600x1076:vs:800x538:"),
+        ((1600, 1076), True, "edition_cover:rejected:different_picture:"),
+        ((840, 565), False, "edition_cover:rejected:not_larger:"),
+    ],
+)
+async def test_larger_edition_cover(tmp_path: Path, size, dot, note):
+    small = _cover(tmp_path / "small.jpg", (800, 538))
+    store = _Store({MAKER: _cover(tmp_path / "maker.jpg", size, dot=dot)})
+    pick, notes = await larger_cover([MAKER], (DMM, small, (800, 538)), store, object(), note="edition_cover")  # type: ignore[arg-type]
+    assert (pick is not None) is (":used:" in note)
+    assert len(notes) == 1 and notes[0].startswith(note)
+
+
+def _edition_candidate() -> AggregatedMetadata:
+    poster = MAKER.replace("pb_", "pf_")
+    return AggregatedMetadata(
+        number="ABC-001", thumb_urls=[DMM], edition_covers=[MAKER], edition_posters={MAKER: poster}
+    )
+
+
+def test_digest_without_edition_covers_is_unchanged():
+    candidate = AggregatedMetadata(number="ABC-001", thumb_urls=[DMM], duga_covers=[DUGA])
+    payload = json.dumps([COMPARE_VERSION, [DMM], [DUGA]], ensure_ascii=False).encode()
+    assert covers_digest(candidate) == hashlib.sha256(payload).hexdigest()
+
+
+def test_untried_edition_cover_is_drift_and_the_used_one_stays():
+    candidate = _edition_candidate()
+    stored = Metadata(number="ABC-001", thumb_urls=[DMM])
+    assert image_drift(stored, candidate) == {"thumb_urls": {"stored": DMM, "candidate": MAKER}}
+    used = Metadata(number="ABC-001", thumb_urls=[MAKER, DMM], poster_urls=[candidate.edition_posters[MAKER]])
+    candidate.poster_urls = ["https://example.com/small.jpg"]
+    done = Materialized(inputs="old", outputs=outputs_digest(used), covers=covers_digest(candidate))
+    assert image_drift(used, candidate, materialized=done) == {}
+    # 原来只比过 DUGA 图 (记录是没有版次封面时的摘要): 重做一次
+    before = Materialized(inputs="old", outputs=outputs_digest(stored), covers="old")
+    assert set(image_drift(stored, candidate, materialized=before)) >= {"thumb_urls"}
+
+
+def test_edition_cover_is_recorded_under_its_site():
+    meta = Metadata(number="ABC-001", thumb_urls=[MAKER, DMM])
+    snapshots = {"dmm": {"thumb_urls": [DMM]}, "prestige": {"thumb_urls": [MAKER]}}
+    rows = build_values(
+        meta,
+        {"thumb_urls": "dmm"},
+        snapshots,
+        task_id=None,
+        item_sources={"thumb_urls": {MAKER: "prestige", DMM: "dmm"}},
+    )
+    found = {json.loads(row["value"]): row["source_key"] for row in rows if row["field"] == "thumb_urls"}
+    assert found == {MAKER: "prestige", DMM: "dmm"}
+
+
+def test_only_official_snapshots_demoted_by_edition_give_covers():
+    keys = ["prestige", "sod_select", "nagae", "waap", "mgstage", "dmm", "official"]
+    fetched = {
+        key: MediaMetadata(
+            number="ABC-001",
+            thumb_urls=[f"https://{key}.example.com/t.jpg"],
+            poster_urls=[f"https://{key}.example.com/p.jpg"],
+        )
+        for key in keys
+    }
+    state = ExecutionState(number="ABC-001", fetched=dict(fetched))
+    demoted = set(keys) - {"official"}  # official 与文件同版次
+    state.edition = EditionDecision(kinds={}, target=EditionKind.SPECIAL, demoted=demoted)
+    mark = cast("SiteExclusion", object())
+    state.excluded = {"sod_select": mark}
+    state.demoted = {"nagae": mark}
+    state.image_barred = {"waap": mark}
+    state.result = AggregatedMetadata(number="ABC-001", thumb_urls=["https://dmm.example.com/t.jpg"])
+    graph = SimpleNamespace(field_chains={MetadataField.THUMB_URLS: [SimpleNamespace(cache_key=key) for key in keys]})
+    _collect_edition_covers(graph, state)  # type: ignore[arg-type]
+    cover = "https://prestige.example.com/t.jpg"
+    assert state.result.edition_covers == [cover]
+    assert state.result.edition_posters == {cover: "https://prestige.example.com/p.jpg"}
+    assert state.result.item_sources["thumb_urls"] == {cover: "prestige"}

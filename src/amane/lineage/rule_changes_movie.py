@@ -153,6 +153,7 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("cast-mention-whole-name", "2026-12-26T13:00:00Z", "", "资料页条目点没点到某人按名字边界认, 短别名是别人名字的一部分时不算"),
     ("bare-host-images", "2026-12-26T14:45:00Z", "", "图片: 库里备用的剧照 / 封面 / 海报 / 预告片里只有图床根地址、没有路径的网址撤掉, 含这种网址的片重做一次图片"),
     ("film-page-date", "2026-12-26T16:00:00Z", "", "资料页同番号的条目日期与片名都对不上的按另一部片处理"),
+    ("edition-cover", "2026-12-26T16:00:00Z", "", "版次与文件不同的片商官网封面 (如特典版影片的普通版大封面): 与现用封面是同一张且明显更大的换上, 来源海报比官网海报小的一并换; 有这样封面的片重做图片"),
 )
 # fmt: on
 
@@ -216,6 +217,7 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "bare-host-images",
         "film-page-date",
         "plot-voided-restore",
+        "edition-cover",
         "rerun-gaps",
         "cast-mention-whole-name",
     }
