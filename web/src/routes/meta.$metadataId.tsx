@@ -93,7 +93,7 @@ import { LOCKABLE_FIELDS } from "@/lib/media/metadata-fields";
 import { formatFileSize, proxyImageUrl } from "@/lib/utils";
 import { mediaFileStatusColor } from "@/lib/ui-colors";
 import { PageHeader } from "@/components/common/page-header";
-import { UndoRecordsButton } from "@/components/undo/undo-records-panel";
+import { UndoRecordsModal } from "@/components/undo/undo-records-panel";
 import { LocalizedHeadingTitle } from "@/components/localized-names/localized-name-editor"; // (fork)
 import { ProxyImage } from "@/components/media/proxy-image";
 import { CommentSection } from "@/components/media/comment-section";
@@ -185,6 +185,7 @@ function TitleDetailPage() {
   const [editOpen, setEditOpen] = useState(false);
   const [mergeOpen, setMergeOpen] = useState(false);
   const [addSourceOpen, setAddSourceOpen] = useState(false); // (fork)
+  const [historyOpen, setHistoryOpen] = useState(false); // (fork)
   const [cropOpen, setCropOpen] = useState(false);
   const [coverLightboxOpen, coverLightbox] = useDisclosure(false);
   const [shownStills, setShownStills] = useState(0); // (fork) 剧照里能加载的张数
@@ -676,7 +677,6 @@ function TitleDetailPage() {
               {t("common:actions.edit")}
             </Button>
             {data.files.length === 0 && <MetaDownloadControl number={item.number} />}
-            <UndoRecordsButton scope={{ entity: "metadata", entityId: item.id }} />
             {/* (fork) 字段锁定、对比来源、弃置、删除收进「更多」 */}
             <FilmMoreMenu
               busy={lockMutation.isPending || deleteMutation.isPending || discard.busy}
@@ -687,6 +687,7 @@ function TitleDetailPage() {
               }
               onMerge={() => setMergeOpen(true)}
               onAddSource={() => setAddSourceOpen(true)}
+              onHistory={() => setHistoryOpen(true)}
               onDiscard={item.discarded_at ? null : discard.open}
               canDiscard={data.files.length > 0}
               onDelete={() => void handleDelete()}
@@ -1205,6 +1206,11 @@ function TitleDetailPage() {
         onMerged={invalidateDetail}
       />
       {/* (fork) 合集识别 */}
+      <UndoRecordsModal
+        scope={{ entity: "metadata", entityId: item.id }}
+        opened={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+      />
       <AddSourceModal
         metadataId={id}
         opened={addSourceOpen}

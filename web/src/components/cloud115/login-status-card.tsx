@@ -35,7 +35,7 @@ export function LoginStatusCard({ login }: { login: Cloud115Login | null }) {
           section="accounts"
           block="cloud115Account"
           variant="text"
-          label={t("login.toSettings")}
+          label={t(login !== null ? "login.manage" : "login.toSettings")}
         />
       </Group>
     </Paper>

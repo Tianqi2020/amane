@@ -764,14 +764,15 @@ class TestTurns:
     async def test_queueing_at_the_gate_does_not_use_up_the_budget(
         self, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(ast, "ARCHIVE_STILL_BUDGET", 0.1)
+        budget = 2.0  # 自己取两张图要落在这里面: 0.1 秒在慢的 CI 机器上不够, 会只取到一张
+        monkeypatch.setattr(ast, "ARCHIVE_STILL_BUDGET", budget)
         fake = FakeWeb()
         gate = archive._gate_for(HttpClient(web=web_of(fake)))
         held = asyncio.Event()
 
-        async def other_source() -> None:  # 别的存档请求占着门 0.3 秒, 比总时限长
+        async def other_source() -> None:  # 别的存档请求占着门, 比总时限长
             held.set()
-            await asyncio.sleep(0.3)
+            await asyncio.sleep(budget + 0.2)
 
         blocker = asyncio.create_task(gate.run(0.0, other_source))
         await held.wait()

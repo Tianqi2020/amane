@@ -6,7 +6,8 @@
 
 from fastapi import APIRouter, HTTPException
 
-from ..deps import RepoDep
+from ...handlers.nfo_follow import follow_nfo
+from ..deps import ConfigDep, RepoDep
 from ..models.actor_trust import (
     TrustedSiteRequest,
     TrustedSitesResponse,
@@ -43,7 +44,12 @@ async def untrust_site(actor_id: int, site: str, repo: RepoDep) -> TrustedSitesR
 
 
 @router.post("/withdraw-batches/{batch_id}/revert")
-async def revert_withdraw_batch(batch_id: str, repo: RepoDep) -> WithdrawRevertResponse:
-    """整批还原一次刮削撤回的别名与字段 (字段当前值已不是当时写入的值、别名已被占用的项跳过并报告)."""
+async def revert_withdraw_batch(batch_id: str, repo: RepoDep, config: ConfigDep) -> WithdrawRevertResponse:
+    """整批还原一次刮削撤回的别名与字段 (字段当前值已不是当时写入的值、别名已被占用的项跳过并报告).
+
+    (fork) 拆分批次也走这里: 撤销成功后按设置 ``facet_dedup.sync_nfo`` 把 NFO 里的名字改回."""
+    split = await repo.split_revert_names(batch_id)  # (fork) 撤完新条目就没了, 先取
     result = await repo.revert_actor_corrections(batch_id)
+    if split is not None and result.done:
+        await follow_nfo(repo, split, sync_nfo=True, enabled=config.hot.facet_dedup.sync_nfo)
     return WithdrawRevertResponse(reverted=result.done, skipped=result.skipped)

@@ -1,6 +1,5 @@
-import { Alert, Box, Center, Group, Loader, Paper, Stack, Table, Text } from "@mantine/core";
+import { Box, Center, Group, Loader, Paper, Stack, Table, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { IconAlertCircle } from "@tabler/icons-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -12,6 +11,7 @@ import {
 } from "@/client/@tanstack/react-query.gen";
 import type { ConnectionItem, ConnectionsResponse } from "@/client/types.gen";
 import { useConnections } from "@/hooks/use-connections";
+import { QueryError } from "@/components/common/query-error";
 import { extractErrorMessage } from "@/lib/api-error";
 import { notificationColor } from "@/lib/ui-colors";
 import { levelColor, type ConnectionLevel } from "./connection-format";
@@ -146,7 +146,7 @@ export function ConnectionsPage({
 }: Pick<ConnectionActions, "renderEditor" | "isTarget" | "nonce">) {
   const { t } = useTranslation("connections");
   const queryClient = useQueryClient();
-  const { data, isLoading, error } = useConnections();
+  const { data, isLoading, error, refetch } = useConnections();
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const refresh = () => void queryClient.invalidateQueries({ queryKey: getConnectionsQueryKey() });
@@ -219,16 +219,15 @@ export function ConnectionsPage({
       </Center>
     );
   }
-  if (error || !data) {
-    return (
-      <Alert icon={<IconAlertCircle size={18} />} color="red" variant="light">
-        {extractErrorMessage(error, t("loadError"))}
-      </Alert>
-    );
-  }
+  // 刷新失败时手头的旧数据照常列出, 错误摆在上面.
+  const failure = (
+    <QueryError title={t("loadError")} error={error} onRetry={() => void refetch()} />
+  );
+  if (!data) return failure;
   const group = (name: ConnectionItem["group"]) => data.items.filter((item) => item.group === name);
   return (
     <Stack gap="md" data-testid="connections-page">
+      {error && failure}
       <Text size="sm" c="dimmed">
         {t("description")}
       </Text>

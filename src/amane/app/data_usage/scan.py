@@ -215,6 +215,7 @@ async def scan_data_usage(
         for item in items:
             if item.type is DataUsageType.DATABASE_BACKUP:
                 item.clearable = False
+                item.level = DataUsageLevel.PROTECTED
     locations = [
         DataUsageLocation(
             location=DATA_LOCATION,

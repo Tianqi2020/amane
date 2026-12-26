@@ -43,8 +43,8 @@ import { CLOUD115_CATEGORIES } from "@/lib/exhaustive-maps";
 import { toneColor } from "@/lib/ui-colors";
 import { useRawSearchValue, useSearchUpdater, useUrlEnum, useUrlPage } from "@/lib/url-state";
 import { formatFileSize } from "@/lib/utils";
-import { useVideoInfo } from "./format";
-import { QueryError } from "./query-error";
+import { TRUST_TONE, useVideoInfo } from "./format";
+import { QueryError } from "@/components/common/query-error";
 import { useRefreshCloud115 } from "./use-cloud115";
 
 const PAGE_SIZE = 50;
@@ -242,12 +242,12 @@ function FileRow({ file, onClaim }: { file: Cloud115FileItem; onClaim: () => voi
             </Badge>
           )}
           {file.checked === true && (
-            <Badge size="sm" variant="light" color={toneColor("success")}>
+            <Badge size="sm" variant="light" color={toneColor(TRUST_TONE.checked)}>
               {t("movie.checked")}
             </Badge>
           )}
           {!file.verified && film && file.checked !== true && (
-            <Badge size="sm" variant="light" color={toneColor("warning")}>
+            <Badge size="sm" variant="light" color={toneColor(TRUST_TONE.untrusted)}>
               {t("scope.untrusted")}
             </Badge>
           )}

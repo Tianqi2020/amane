@@ -5,6 +5,7 @@ import {
   IconCheck,
   IconChevronDown,
   IconGitMerge,
+  IconHistory,
   IconLock,
   IconLockOpen,
   IconStack2,
@@ -22,6 +23,7 @@ export function FilmMoreMenu({
   onLockAll,
   onMerge,
   onAddSource,
+  onHistory,
   onDiscard,
   canDiscard,
   onDelete,
@@ -33,12 +35,13 @@ export function FilmMoreMenu({
   onMerge: () => void;
   /** 手动记下这部片收录了哪一部 (合集识别). */
   onAddSource: () => void;
+  onHistory: () => void;
   /** 已弃置的不出这一项. */
   onDiscard: (() => void) | null;
   canDiscard: boolean;
   onDelete: () => void;
 }) {
-  const { t } = useTranslation(["metadata", "common"]);
+  const { t } = useTranslation(["metadata", "common", "undo"]);
   const allLocked = LOCKABLE_FIELDS.every((field) => lockedFields.has(field));
   return (
     <Menu shadow="md" position="bottom-end" width={220}>
@@ -82,6 +85,9 @@ export function FilmMoreMenu({
         </Menu.Item>
         <Menu.Item leftSection={<IconStack2 size={14} />} onClick={onAddSource}>
           {t("compilation.add.menu")}
+        </Menu.Item>
+        <Menu.Item leftSection={<IconHistory size={14} />} onClick={onHistory}>
+          {t("undo:title")}
         </Menu.Item>
         <Menu.Divider />
         {onDiscard !== null && (

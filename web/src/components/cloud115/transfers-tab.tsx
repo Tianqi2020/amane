@@ -1,6 +1,5 @@
 // (fork) 「115 网盘 › 传输」: 弃置包上传、取回本机等每一件做到哪, 有问题的在这里重试或取消.
 import {
-  Anchor,
   Badge,
   Button,
   Center,
@@ -10,6 +9,7 @@ import {
   Stack,
   Table,
   Text,
+  Tooltip,
 } from "@mantine/core";
 import {
   IconArrowsExchange,
@@ -19,7 +19,6 @@ import {
   IconRefresh,
 } from "@tabler/icons-react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cloud115JobsOptions } from "@/client/@tanstack/react-query.gen";
@@ -28,6 +27,7 @@ import { EmptyState } from "@/components/common/empty-state";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { ListToolbar } from "@/components/common/list-toolbar";
+import { OriginLink } from "@/components/common/origin-link";
 import { SelectionBar } from "@/components/common/selection-bar";
 import { TabToolbar } from "@/components/common/tab-toolbar";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
@@ -36,7 +36,7 @@ import { toneColor, type StatusTone } from "@/lib/ui-colors";
 import { useRawSearchValue, useSearchUpdater, useUrlPage } from "@/lib/url-state";
 import { formatFileSize } from "@/lib/utils";
 import { formatTime } from "./format";
-import { QueryError } from "./query-error";
+import { QueryError } from "@/components/common/query-error";
 import { TransfersCard } from "./transfers-card";
 import { transferPoll, useTransferActions, useTransferStatus } from "./use-transfers";
 
@@ -238,18 +238,9 @@ function JobRow({
       </Table.Td>
       <Table.Td style={{ whiteSpace: "nowrap" }}>
         {job.metadata_id != null ? (
-          <Anchor
-            size="sm"
-            renderRoot={(props) => (
-              <Link
-                to="/meta/$metadataId"
-                params={{ metadataId: String(job.metadata_id) }}
-                {...props}
-              />
-            )}
-          >
-            {job.number}
-          </Anchor>
+          <OriginLink kind="meta" id={job.metadata_id}>
+            <Text size="sm">{job.number}</Text>
+          </OriginLink>
         ) : (
           <Text size="sm">{job.number}</Text>
         )}
@@ -260,9 +251,16 @@ function JobRow({
           {job.version}
         </Text>
         {job.post != null && (
-          <Text size="xs" c="dimmed" lineClamp={2} maw={320} title={job.post}>
-            {job.post}
-          </Text>
+          <Tooltip
+            label={job.post}
+            multiline
+            maw={360}
+            events={{ hover: true, focus: true, touch: true }}
+          >
+            <Text size="xs" c="dimmed" lineClamp={2} maw={320}>
+              {job.post}
+            </Text>
+          </Tooltip>
         )}
       </Table.Td>
       <Table.Td>

@@ -24,6 +24,10 @@ export function OrganizeGates({ summary }: { summary: UnresolvedSummaryResponse 
   const counts = summary.gate_films ?? {};
   const hits = (summary.gate_hits ?? []).filter((h) => h.gate === open);
   const loose = summary.nonblocking;
+  const numberList = (numbers: string[]) => {
+    const list = numbers.slice(0, 20).join(t("common:settingsForm.nameSeparator"));
+    return numbers.length > 20 ? t("unresolved.andMore", { list }) : list;
+  };
   return (
     <Stack gap="xs">
       <Text size="sm">
@@ -38,8 +42,8 @@ export function OrganizeGates({ summary }: { summary: UnresolvedSummaryResponse 
           <Button
             key={gate}
             size="compact-xs"
-            variant={open === gate ? "filled" : "light"}
-            color={toneColor("warning")}
+            variant={open === gate ? "filled" : "default"}
+            color={open === gate ? toneColor("warning") : undefined}
             onClick={() => setOpen(open === gate ? null : gate)}
           >
             {t(GATE_I18N_KEY[gate])}: {counts[gate]}
@@ -71,13 +75,13 @@ export function OrganizeGates({ summary }: { summary: UnresolvedSummaryResponse 
       </Collapse>
       {loose != null && loose.reviews > 0 && (
         <Group gap="xs" wrap="wrap">
-          <Badge variant="outline">
+          <Badge variant="light" size="sm">
             {t("unresolved.nonblockingCount", { count: loose.reviews })}
           </Badge>
           <Text size="xs" c="dimmed">
             {t("unresolved.nonblockingHint", {
               films: loose.films,
-              numbers: loose.film_numbers.slice(0, 20).join("、"),
+              numbers: numberList(loose.film_numbers),
             })}
           </Text>
         </Group>

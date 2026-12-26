@@ -1,4 +1,5 @@
-import { Badge, createTheme, Drawer, type MantineColorsTuple } from "@mantine/core";
+import { Badge, Combobox, createTheme, Drawer, type MantineColorsTuple } from "@mantine/core";
+import { submitOptionOnPressBlur } from "@/lib/combobox-press"; // (fork)
 
 const brand: MantineColorsTuple = [
   "#e8f3ff",
@@ -26,6 +27,10 @@ export const theme = createTheme({
   components: {
     // (fork) 徽标不转大写: 大写会改写真实名称 (状态、番号、来源名); 见 docs/dev/frontend.md「界面规范」.
     Badge: Badge.extend({ styles: { root: { textTransform: "none" } } }),
+    // (fork) 所有下拉的选项: 按下鼠标时输入框被弄失焦也选得上.
+    ComboboxOption: Combobox.Option.extend({
+      defaultProps: { onPointerDown: submitOptionOnPressBlur },
+    }),
     Drawer: Drawer.extend({
       styles: {
         // 抽屉的定位容器贴住视觉视口: 上沿取 --amane-vv-top, 高度取 --amane-vvh (理由见 docs/dev/frontend.md).

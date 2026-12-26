@@ -28,6 +28,7 @@ import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { formatFileSize } from "@/lib/utils";
+import { videoFactParts } from "@/lib/video-facts";
 import { invalidateTaskGroupQueries } from "@/lib/connection";
 import { toneColor } from "@/lib/ui-colors";
 import { OriginLink } from "@/components/common/origin-link";
@@ -107,10 +108,7 @@ function formatRuntime(seconds: number | null): string {
 }
 
 function formatResolution(info: DuplicateFileInfo): string {
-  const size =
-    info.video_width != null && info.video_height != null
-      ? `${info.video_width}×${info.video_height}`
-      : null;
+  const [size] = videoFactParts({ width: info.video_width, height: info.video_height });
   if (info.definition != null && size != null) return `${info.definition} (${size})`;
   return info.definition ?? size ?? DASH;
 }
@@ -124,7 +122,7 @@ export function DuplicateReviews() {
   const [status, setStatus] = useUrlEnum("status", STATUSES, "pending");
   const [page, setPage] = useUrlPage();
 
-  const { data, isLoading } = useQuery(
+  const { data, isPending, error, refetch } = useQuery(
     listDuplicateReviewsOptions({
       query: { status, offset: (page - 1) * PAGE_SIZE, limit: PAGE_SIZE },
     }),
@@ -183,6 +181,7 @@ export function DuplicateReviews() {
             <YearField initial={typed.value} onChange={(value) => (typed.value = value)} />
           </Stack>
         ),
+        danger: false,
       });
       if (!ok) return;
       // 只接受留空或 4 位年份 (后端范围 1900-2100).
@@ -213,9 +212,13 @@ export function DuplicateReviews() {
           }}
         />
       }
+      count={data?.total}
       toolbar={status === "pending" ? <RejudgeButton kind="duplicate" /> : undefined}
-      empty={items.length === 0 && !isLoading}
-      emptyMessage={t("duplicates.empty")}
+      loading={isPending}
+      error={error}
+      onRetry={() => void refetch()}
+      empty={items.length === 0}
+      emptyMessage={t(status === "pending" ? "duplicates.empty" : "duplicates.emptyResolved")}
       page={page}
       totalPages={totalPages}
       onPageChange={setPage}

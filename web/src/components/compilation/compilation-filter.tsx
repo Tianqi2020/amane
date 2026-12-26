@@ -56,7 +56,7 @@ export function CompilationFilterSection({
           onChange={(presence) => onChange({ ...withoutNone(value), presence })}
         />
         <EnumFilter
-          label={t("compilation.columns.basis")}
+          label={t("compilation.filter.level")}
           options={LEVEL_OPTIONS}
           getLabel={(level) => t(`compilation.levels.${level}`)}
           value={value.level}

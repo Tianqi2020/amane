@@ -1,5 +1,16 @@
-// (fork) 缺项补问: 还剩多少、各站卡在哪、停下的片和原因; 发起 (可填每天份额)、停止、重试.
-import { Alert, Button, Group, NumberInput, Paper, Stack, Table, Text, Title } from "@mantine/core";
+// (fork) 补抓缺的资料: 还剩多少、各站卡在哪、停下的片和原因; 发起 (可限每天次数)、停止、重试.
+import {
+  Button,
+  Center,
+  Group,
+  Loader,
+  NumberInput,
+  Paper,
+  Stack,
+  Table,
+  Text,
+  Title,
+} from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
@@ -11,32 +22,62 @@ import {
   startBackfillMutation,
   stopBackfillMutation,
 } from "@/client/@tanstack/react-query.gen";
+import { QueryError } from "@/components/common/query-error";
+import { SettingsLink } from "@/components/common/settings-link";
 import { useAppMutation } from "@/hooks/use-app-mutation";
-import { extractErrorMessage } from "@/lib/api-error";
-import { toneColor } from "@/lib/ui-colors";
+import { confirm } from "@/lib/confirm";
 
 type Blocked = "paused" | "unavailable" | "budget";
 
 export function OnlineBackfillCard() {
-  const { t } = useTranslation("dataUsage");
+  const { t } = useTranslation(["dataUsage", "tasks"]);
   const [share, setShare] = useState<number | string>("");
-  const { data, error } = useQuery(getBackfillStatusOptions());
+  const { data, error, refetch } = useQuery({
+    ...getBackfillStatusOptions(),
+    // 后端的全库盘点缓存 60 秒, 轮询更密只会让盘点不停重做.
+    refetchInterval: (query) => (query.state.data?.running ? 60_000 : false),
+  });
   const invalidates = [getBackfillStatusQueryKey()];
   const start = useAppMutation({ mutationOptions: startBackfillMutation(), invalidates });
   const stop = useAppMutation({ mutationOptions: stopBackfillMutation(), invalidates });
   const retry = useAppMutation({ mutationOptions: retryBackfillMutation(), invalidates });
 
+  async function onStart() {
+    const ok = await confirm({
+      title: t("backfill.start"),
+      message: t("backfill.confirmBody"),
+      confirmLabel: t("backfill.start"),
+      danger: false,
+    });
+    if (ok) start.mutate({ body: { daily_share: typeof share === "number" ? share : null } });
+  }
+
   return (
     <Paper withBorder p="md">
       <Stack gap="xs">
-        <Title order={5}>{t("backfill.title")}</Title>
-        <Text size="xs" c="dimmed">
+        <Group justify="space-between" wrap="nowrap">
+          <Title order={4}>{t("backfill.title")}</Title>
+          <SettingsLink
+            variant="text"
+            section="sources"
+            block="sourceOrder"
+            label={t("backfill.settings")}
+          />
+        </Group>
+        <Text size="sm" c="dimmed">
           {t("backfill.hint")}
         </Text>
         {error ? (
-          <Alert color={toneColor("danger")} variant="light">
-            {extractErrorMessage(error, t("backfill.loadError"))}
-          </Alert>
+          <QueryError
+            error={error}
+            title={t("backfill.loadError")}
+            onRetry={() => void refetch()}
+          />
+        ) : null}
+        {!data && !error ? (
+          <Center>
+            <Loader size="sm" />
+          </Center>
         ) : null}
         {data ? (
           <>
@@ -61,12 +102,9 @@ export function OnlineBackfillCard() {
               />
               <Button
                 size="xs"
+                variant="default"
                 loading={start.isPending}
-                onClick={() =>
-                  start.mutate({
-                    body: { daily_share: typeof share === "number" ? share : null },
-                  })
-                }
+                onClick={() => void onStart()}
               >
                 {t("backfill.start")}
               </Button>
@@ -134,7 +172,11 @@ export function OnlineBackfillCard() {
                     </Text>
                     <Text size="xs" c="dimmed">
                       {Object.entries(film.reasons)
-                        .map(([site, reason]) => (reason ? `${site}: ${reason}` : site))
+                        .map(([site, reason]) =>
+                          reason
+                            ? `${site}: ${t(`tasks:reason.${reason}` as never, { defaultValue: reason })}`
+                            : site,
+                        )
                         .join(" · ")}
                     </Text>
                   </Group>

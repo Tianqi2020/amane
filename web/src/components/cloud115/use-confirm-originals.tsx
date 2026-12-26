@@ -8,6 +8,7 @@ import { confirm } from "@/lib/confirm";
 import { toneColor } from "@/lib/ui-colors";
 import { formatFileSize } from "@/lib/utils";
 import { FetchButton } from "./fetch-modal";
+import { TRUST_TONE } from "./format";
 
 /** 确认框的层级是 popover + 1, 从它里面打开的要更高. */
 const ABOVE_CONFIRM = getDefaultZIndex("popover") + 2;
@@ -67,7 +68,7 @@ function OriginalsList({ found }: { found: Cloud115NumberOriginals[] }) {
                     <Badge
                       size="sm"
                       variant="light"
-                      color={toneColor(file.verified ? "success" : "warning")}
+                      color={toneColor(TRUST_TONE[file.verified ? "trusted" : "untrusted"])}
                     >
                       {t(file.verified ? "scope.trusted" : "scope.untrusted")}
                     </Badge>

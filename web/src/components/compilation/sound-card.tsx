@@ -3,12 +3,18 @@ import { Text } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { compilationSoundStatusOptions } from "@/client/@tanstack/react-query.gen";
+import { QueryError } from "@/components/common/query-error";
 import { formatFileSize } from "@/lib/utils";
 
 export function SoundCard() {
   const { t } = useTranslation("metadata");
-  const { data } = useQuery({ ...compilationSoundStatusOptions(), refetchInterval: 10_000 });
-  if (data == null) return null;
+  const { data, error, refetch } = useQuery({
+    ...compilationSoundStatusOptions(),
+    refetchInterval: 10_000,
+  });
+  if (data == null) {
+    return error ? <QueryError error={error} onRetry={() => void refetch()} /> : null;
+  }
   const parts = [t(`compilation.sound.phase.${data.phase}`, { number: data.number ?? "" })];
   if (data.waiting > 0) parts.push(t("compilation.sound.waiting", { count: data.waiting }));
   if (data.films > 0) {

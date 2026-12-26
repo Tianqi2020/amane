@@ -43,6 +43,7 @@ from ..models import (
 )
 from ..raw_archive import archive_raw_changes
 from ..removal_log import record_entity
+from ..repo_types import FacetChange, FacetRename, MetadataFacetChange
 from .actor_field_reviews import SPLIT_REVIEW_FIELD, ActorCorrectionDraft, ActorFieldReviewsRepoMixin
 from .base import acquire_write_lock
 
@@ -105,6 +106,11 @@ async def _split_films(session: AsyncSession, actor: Actor) -> list[SplitFilm]:
             )
         )
     return out
+
+
+def new_split_batch(actor_id: int) -> str:
+    """一次拆分的纠正批次号 (按批次还原用)."""
+    return f"split-{actor_id}-{uuid.uuid4().hex[:8]}"
 
 
 class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
@@ -225,8 +231,12 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
             return plan_split(actor.name, films, pages, taken_names=taken, forced=forced)
 
     @lineage_entry("actor_split")
-    async def split_actor(self, actor_id: int, plan: SplitPlan, *, applied_by: str = "actor_split") -> int | None:
-        """照计划拆; 返回新条目 id (计划过时、展示名已被占用时返回 ``None``, 什么都不写)."""
+    async def split_actor(
+        self, actor_id: int, plan: SplitPlan, *, applied_by: str = "actor_split", batch_id: str | None = None
+    ) -> int | None:
+        """照计划拆; 返回新条目 id (计划过时、展示名已被占用时返回 ``None``, 什么都不写).
+
+        ``batch_id``: 调用方要拿着批次号撤销时用 ``new_split_batch`` 先取好传进来."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
             actor = await session.get(Actor, actor_id)
@@ -357,7 +367,7 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
             await session.flush()
             session.add(
                 ActorCorrection(
-                    batch_id=f"split-{actor_id}-{uuid.uuid4().hex[:8]}",
+                    batch_id=batch_id or new_split_batch(actor_id),
                     actor_id=actor_id,
                     kind=SPLIT_KIND,
                     target=new.name,
@@ -376,6 +386,32 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
             )
             await session.commit()
             return new.id
+
+    async def split_revert_names(self, batch_id: str) -> FacetChange | None:
+        """撤销这一批拆分时 NFO 里的名字要怎么改回; 须在撤销之前取 (撤完新条目就没了). 不是拆分批次返回 ``None``."""
+        async with self._session() as session:
+            row = (
+                await session.exec(
+                    select(ActorCorrection).where(
+                        col(ActorCorrection.batch_id) == batch_id,
+                        col(ActorCorrection.kind) == SPLIT_KIND,
+                        col(ActorCorrection.reverted_at).is_(None),
+                    )
+                )
+            ).first()
+            if row is None or not isinstance(row.new_value, dict):
+                return None
+            actor = await session.get(Actor, row.actor_id)
+            new = await session.get(Actor, row.new_value.get("actor_id"))
+            if actor is None or new is None:
+                return None
+            films = await session.exec(select(MetadataActor.metadata_id).where(col(MetadataActor.actor_id) == new.id))
+            return FacetChange(
+                renames=[FacetRename(kind=FacetKind.ACTOR, old=new.name, new=actor.name)],
+                changes=[
+                    MetadataFacetChange(metadata_id=i, before=[new.name], after=[actor.name]) for i in films.all()
+                ],
+            )
 
     async def save_actor_split_review(self, actor_id: int, plan: SplitPlan) -> None:
         """拆不了但像两个人: 记一行演员待审 (不开的话重刮会清掉, 每次刮削后重记)."""

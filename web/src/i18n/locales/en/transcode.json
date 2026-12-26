@@ -23,7 +23,9 @@
     "stopped": "Stopped: {{reason}}",
     "speed": "{{value}} frames/s",
     "left_one": "about {{count}} minute",
-    "left_other": "about {{count}} minutes"
+    "left_other": "about {{count}} minutes",
+    "title": "Progress",
+    "hint": "What is running now, how much space was saved, and where files go"
   },
   "phase": {
     "paused": "Paused",
@@ -188,7 +190,7 @@
     "alreadyTranscoded": "A transcode, cannot be used",
     "noFolder": "No folder is set for fetched movies. Use Look elsewhere to choose a folder or file",
     "empty": "No videos here",
-    "noFresh": "Everything here has been transcoded"
+    "noFresh": "No originals here that have never been queued"
   },
   "replace": {
     "viewLabel": "Which items",
@@ -215,5 +217,6 @@
     "restored_other": "{{count}} of {{total}} put back",
     "moreProblems_one": "{{count}} more not replaced",
     "moreProblems_other": "{{count}} more not replaced"
-  }
+  },
+  "soundSettingsLink": "Sound fingerprint settings (on the Transcode page)"
 }

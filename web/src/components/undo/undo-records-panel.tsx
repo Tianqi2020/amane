@@ -1,9 +1,23 @@
 // (fork) 修改记录: 删除与改动之前留下的内容, 在这里查、看改了什么、恢复.
-import { Alert, Badge, Button, Group, Paper, Stack, Table, Text, TextInput } from "@mantine/core";
+import {
+  Alert,
+  Badge,
+  Button,
+  Center,
+  Flex,
+  Group,
+  Loader,
+  Paper,
+  Stack,
+  Table,
+  Text,
+  TextInput,
+} from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
+import { IconHistory } from "@tabler/icons-react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   getUndoRecordOptions,
@@ -17,16 +31,20 @@ import { EmptyState } from "@/components/common/empty-state";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { FormModal } from "@/components/common/form-modal";
 import { ListPagination } from "@/components/common/list-pagination";
+import { QueryError } from "@/components/common/query-error";
+import { SettingsLink } from "@/components/common/settings-link";
 import { TabToolbar } from "@/components/common/tab-toolbar";
 import { FieldChanges } from "@/components/provenance/field-changes";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { toneColor } from "@/lib/ui-colors";
+import { useRawSearchValue, useSearchUpdater, useUrlEnum, useUrlPage } from "@/lib/url-state";
+import { formatFileSize } from "@/lib/utils";
 import { useRecordNames } from "./record-names";
 
 const PAGE_SIZE = 50;
-const STATES = ["all", "open", "restored"] as const;
-type State = (typeof STATES)[number];
+export const UNDO_STATES = ["all", "open", "restored"] as const;
+type State = (typeof UNDO_STATES)[number];
 
 /** 只看某一部影片 / 某一位演员的记录. */
 export type UndoScope = { entity: "metadata" | "actors"; entityId: number };
@@ -36,7 +54,7 @@ function Outcome({ result }: { result: UndoRestoreResponse }) {
   const names = useRecordNames();
   const incomplete = result.missing.length > 0 || result.skipped.length > 0;
   return (
-    <Alert color={toneColor(incomplete ? "warning" : "progress")} variant="light">
+    <Alert color={toneColor(incomplete ? "warning" : "success")} variant="light">
       <Stack gap={2}>
         <Text size="sm">
           {result.already ? t("result.already") : t("result.restored", { value: result.restored })}
@@ -103,14 +121,50 @@ function Changes({ recordId }: { recordId: number }) {
   );
 }
 
-export function UndoRecordsPanel({ scope }: { scope?: UndoScope }) {
-  const { t, i18n } = useTranslation("undo");
+/** 搜索词、状态、页码: 整页写进地址; 弹窗里 (看某一条的) 只记在本地. */
+function useFilters(local: boolean) {
+  const [urlState, setUrlState] = useUrlEnum("state", UNDO_STATES, "all");
+  const [urlPage, setUrlPage] = useUrlPage();
+  const urlSearch = useRawSearchValue("q");
+  const update = useSearchUpdater();
+  const [localState, setLocalState] = useState<State>("all");
+  const [localPage, setLocalPage] = useState(1);
+  const [search, setText] = useState(!local && typeof urlSearch === "string" ? urlSearch : "");
+
+  const setSearch = (value: string) => {
+    setText(value);
+    if (local) setLocalPage(1);
+    else update({ q: value || undefined, page: undefined });
+  };
+  const setState = (value: State) => {
+    if (!local) return setUrlState(value);
+    setLocalState(value);
+    setLocalPage(1);
+  };
+  const clear = () => {
+    setText("");
+    if (local) {
+      setLocalState("all");
+      setLocalPage(1);
+    } else update({ q: undefined, state: undefined, page: undefined });
+  };
+  return {
+    search,
+    setSearch,
+    state: local ? localState : urlState,
+    setState,
+    page: local ? localPage : urlPage,
+    setPage: local ? setLocalPage : setUrlPage,
+    clear,
+  };
+}
+
+export function UndoRecordsPanel({ scope, end }: { scope?: UndoScope; end?: ReactNode }) {
+  const { t } = useTranslation("undo");
   const queryClient = useQueryClient();
   const names = useRecordNames();
-  const [state, setState] = useState<State>("all");
-  const [search, setSearch] = useState("");
+  const { search, setSearch, state, setState, page, setPage, clear } = useFilters(scope != null);
   const [query] = useDebouncedValue(search.trim(), 300);
-  const [page, setPage] = useState(1);
   const [open, setOpen] = useState<number | null>(null);
   const [result, setResult] = useState<UndoRestoreResponse | null>(null);
 
@@ -168,46 +222,56 @@ export function UndoRecordsPanel({ scope }: { scope?: UndoScope }) {
   }
 
   const total = list.data?.total ?? 0;
-  const error = list.error ?? restore.error ?? restoreBatch.error ?? revertConfig.error;
+  const error = restore.error ?? restoreBatch.error ?? revertConfig.error;
+  const filtered = query !== "" || state !== "all";
   return (
     <Stack gap="md">
       <TabToolbar
         start={
           <Group gap="sm" wrap="wrap">
-            <Text size="sm" c="dimmed">
-              {t("summary", {
-                total,
-                size: ((list.data?.total_bytes ?? 0) / 1024 / 1024).toFixed(1),
-              })}
-            </Text>
+            {list.data != null ? (
+              <Text size="sm" c="dimmed">
+                {t("summary", { total, size: formatFileSize(list.data.total_bytes) })}
+              </Text>
+            ) : null}
             <EnumToggle
-              options={STATES}
+              options={UNDO_STATES}
               value={state}
               getLabel={(v) => t(`states.${v}`)}
-              onChange={(next) => {
-                setState(next);
-                setPage(1);
-              }}
+              onChange={setState}
             />
             <TextInput
               aria-label={t("search")}
               placeholder={t("search")}
               value={search}
-              onChange={(e) => {
-                setSearch(e.currentTarget.value);
-                setPage(1);
-              }}
+              onChange={(e) => setSearch(e.currentTarget.value)}
             />
+            <SettingsLink variant="text" section="cleanup" block="undo" label={t("settings")} />
           </Group>
         }
+        end={end}
       />
       {error != null ? (
         <Alert color={toneColor("danger")} variant="light">
           {extractErrorMessage(error, t("failed"))}
         </Alert>
       ) : null}
+      {list.error != null ? (
+        <QueryError error={list.error} onRetry={() => void list.refetch()} />
+      ) : null}
       {result != null ? <Outcome result={result} /> : null}
-      {list.data?.items.length === 0 ? <EmptyState message={t("empty")} /> : null}
+      {list.isPending ? (
+        <Center py="xl">
+          <Loader size="sm" />
+        </Center>
+      ) : null}
+      {list.data?.items.length === 0 ? (
+        filtered ? (
+          <EmptyState variant="filtered" onClearFilters={clear} />
+        ) : (
+          <EmptyState message={t("empty")} />
+        )
+      ) : null}
       {(list.data?.items.length ?? 0) > 0 ? (
         <Paper withBorder radius="md" p="md">
           <Table fz="sm">
@@ -216,62 +280,79 @@ export function UndoRecordsPanel({ scope }: { scope?: UndoScope }) {
                 <Table.Tr key={item.id}>
                   <Table.Td>
                     <Stack gap={4}>
-                      <Text size="sm">{names.title(item)}</Text>
-                      <Text size="xs" c="dimmed">
-                        {new Date(item.created_at).toLocaleString(i18n.language)}
-                        {item.origin === "user" ? "" : ` · ${t("bySystem")}`}
-                      </Text>
-                      {item.blocked_reason ? (
-                        <Text size="xs" c={toneColor("danger")}>
-                          {item.blocked_reason}
-                        </Text>
-                      ) : null}
+                      {/* 窄屏按钮排到标题下面一行, 「改了什么」另占整行. */}
+                      <Flex
+                        direction={{ base: "column", md: "row" }}
+                        justify="space-between"
+                        align="flex-start"
+                        gap="xs"
+                      >
+                        <Stack gap={4} style={{ minWidth: 0, wordBreak: "break-word" }}>
+                          <Text size="sm">{names.title(item)}</Text>
+                          <Text size="xs" c="dimmed">
+                            {new Date(item.created_at).toLocaleString()}
+                            {item.origin === "user" ? "" : ` · ${t("bySystem")}`}
+                          </Text>
+                          {item.blocked_reason ? (
+                            <Text size="xs" c={toneColor("danger")}>
+                              {item.blocked_reason}
+                            </Text>
+                          ) : null}
+                        </Stack>
+                        <Group gap="xs" wrap="nowrap" style={{ flexShrink: 0 }}>
+                          <Button
+                            size="compact-xs"
+                            variant="subtle"
+                            style={{ flexShrink: 0 }}
+                            aria-expanded={open === item.id}
+                            onClick={() => setOpen(open === item.id ? null : item.id)}
+                          >
+                            {open === item.id ? t("detailHide") : t("detail")}
+                          </Button>
+                          {!item.restored_at && item.restored_note ? (
+                            <Badge size="sm" variant="light" color="gray" style={{ flexShrink: 0 }}>
+                              {t("states.partial")}
+                            </Badge>
+                          ) : null}
+                          {item.restored_at ? (
+                            <Badge size="sm" variant="light" color="gray" style={{ flexShrink: 0 }}>
+                              {t("states.restored")}
+                            </Badge>
+                          ) : (
+                            <Button
+                              size="compact-xs"
+                              variant="light"
+                              style={{ flexShrink: 0 }}
+                              disabled={item.blocked_reason != null}
+                              loading={
+                                (restore.isPending &&
+                                  restore.variables?.path.record_id === item.id) ||
+                                (revertConfig.isPending &&
+                                  revertConfig.variables?.path.record_id === item.id)
+                              }
+                              onClick={() => void onRestore(item, false)}
+                            >
+                              {t("restore")}
+                            </Button>
+                          )}
+                          {item.batch && !item.restored_at ? (
+                            <Button
+                              size="compact-xs"
+                              variant="default"
+                              style={{ flexShrink: 0 }}
+                              loading={
+                                restoreBatch.isPending &&
+                                restoreBatch.variables?.path.batch === item.batch
+                              }
+                              onClick={() => void onRestore(item, true)}
+                            >
+                              {t("restoreBatch")}
+                            </Button>
+                          ) : null}
+                        </Group>
+                      </Flex>
                       {open === item.id ? <Changes recordId={item.id} /> : null}
                     </Stack>
-                  </Table.Td>
-                  <Table.Td w={1}>
-                    <Group gap="xs" wrap="nowrap" style={{ flexShrink: 0 }}>
-                      <Button
-                        size="compact-xs"
-                        variant="subtle"
-                        style={{ flexShrink: 0 }}
-                        onClick={() => setOpen(open === item.id ? null : item.id)}
-                      >
-                        {t("detail")}
-                      </Button>
-                      {!item.restored_at && item.restored_note ? (
-                        <Badge variant="light" color="gray" style={{ flexShrink: 0 }}>
-                          {t("states.partial")}
-                        </Badge>
-                      ) : null}
-                      {item.restored_at ? (
-                        <Badge variant="light" color="gray" style={{ flexShrink: 0 }}>
-                          {t("states.restored")}
-                        </Badge>
-                      ) : (
-                        <Button
-                          size="compact-xs"
-                          variant="light"
-                          disabled={item.blocked_reason != null}
-                          loading={
-                            restore.isPending && restore.variables?.path.record_id === item.id
-                          }
-                          onClick={() => void onRestore(item, false)}
-                        >
-                          {t("restore")}
-                        </Button>
-                      )}
-                      {item.batch && !item.restored_at ? (
-                        <Button
-                          size="compact-xs"
-                          variant="default"
-                          loading={restoreBatch.isPending}
-                          onClick={() => void onRestore(item, true)}
-                        >
-                          {t("restoreBatch")}
-                        </Button>
-                      ) : null}
-                    </Group>
                   </Table.Td>
                 </Table.Tr>
               ))}
@@ -284,26 +365,40 @@ export function UndoRecordsPanel({ scope }: { scope?: UndoScope }) {
   );
 }
 
-/** 影片页、演员页上的「这一条的修改记录」入口. */
+/** 某一部影片 / 某一位演员的修改记录弹窗; 影片页从「更多」菜单打开. */
+export function UndoRecordsModal({
+  scope,
+  opened,
+  onClose,
+}: {
+  scope: UndoScope;
+  opened: boolean;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation("undo");
+  return (
+    <FormModal opened={opened} onClose={onClose} title={t("title")} cancelLabel={t("close")}>
+      {opened ? <UndoRecordsPanel scope={scope} /> : null}
+      {opened && scope.entity === "metadata" ? <FieldChanges metadataId={scope.entityId} /> : null}
+    </FormModal>
+  );
+}
+
+/** 演员页上的「这一条的修改记录」入口. */
 export function UndoRecordsButton({ scope }: { scope: UndoScope }) {
   const { t } = useTranslation("undo");
   const [opened, setOpened] = useState(false);
   return (
     <>
-      <Button size="sm" variant="default" onClick={() => setOpened(true)}>
+      <Button
+        size="sm"
+        variant="default"
+        leftSection={<IconHistory size={16} />}
+        onClick={() => setOpened(true)}
+      >
         {t("title")}
       </Button>
-      <FormModal
-        opened={opened}
-        onClose={() => setOpened(false)}
-        title={t("title")}
-        cancelLabel={t("close")}
-      >
-        {opened ? <UndoRecordsPanel scope={scope} /> : null}
-        {opened && scope.entity === "metadata" && scope.entityId !== undefined ? (
-          <FieldChanges metadataId={scope.entityId} />
-        ) : null}
-      </FormModal>
+      <UndoRecordsModal scope={scope} opened={opened} onClose={() => setOpened(false)} />
     </>
   );
 }

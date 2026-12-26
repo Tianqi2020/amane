@@ -10,7 +10,12 @@ function NotConfigured() {
   return (
     <Stack gap={4} align="flex-start">
       <Text size="sm">{t("notConfigured")}</Text>
-      <SettingsLink section="llm" block="agent" variant="text" label={t("toSettings")} />
+      <SettingsLink
+        section="accounts"
+        block="agentAccount"
+        variant="text"
+        label={t("toSettings")}
+      />
     </Stack>
   );
 }

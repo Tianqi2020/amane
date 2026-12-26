@@ -26,6 +26,7 @@ from amane.cloud115.classify import Classifier
 from amane.cloud115.scan import Scanner
 from amane.cloud115.scope import Scope
 from amane.config.manager import Cloud115Config
+from amane.db.cloud115_models import Cloud115Op, Cloud115OpKind, Cloud115OpReason
 from amane.db.models import TaskStatus, TaskType
 from amane.db.repos import HoldEntry
 
@@ -312,7 +313,7 @@ async def test_files_annotations_plan_and_movie_originals(client: AsyncClient, r
         1,
     )
     assert status["categories"]["junk"]["count"] == 1
-    assert (await client.get("cloud115/batches")).json() == []
+    assert (await client.get("cloud115/batches")).json() == {"items": [], "total": 0}
 
 
 @pytest.mark.usefixtures("holds_ready")
@@ -436,3 +437,29 @@ async def test_status_requests_are_computed_one_at_a_time(client: AsyncClient, m
     answers = await asyncio.gather(*(client.get("cloud115/status") for _ in range(8)))
     assert [r.status_code for r in answers] == [200] * 8
     assert max(runs) == 1 and len(runs) <= 2
+
+
+async def test_batches_are_paged(client: AsyncClient, repo: Repository) -> None:
+    for batch in (1, 2, 3):
+        for _ in range(batch):
+            await repo.cloud115_add_op(
+                Cloud115Op(
+                    batch=batch,
+                    kind=Cloud115OpKind.MOVE,
+                    reason=Cloud115OpReason.JUNK,
+                    file_id="f",
+                    path_before="/a",
+                )
+            )
+
+    async def page(**params: int) -> tuple[list[int], int]:
+        response = await client.get("cloud115/batches", params=params)
+        assert response.status_code == 200, response.text
+        return [item["batch"] for item in response.json()["items"]], response.json()["total"]
+
+    assert await page() == ([3, 2, 1], 3)
+    assert await page(limit=2) == ([3, 2], 3)
+    assert await page(limit=2, offset=2) == ([1], 3)
+    detail = (await client.get("cloud115/batches/1")).json()
+    assert (detail["batch"], len(detail["ops"])) == (1, 1)
+    assert (await client.get("cloud115/batches/9")).status_code == 404

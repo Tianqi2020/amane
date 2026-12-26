@@ -592,7 +592,7 @@ class ActorRefreshSubmission(StrictSubmission, ActorRefreshPayload):  # (fork) �
     type: Literal["actor_refresh"]
 
 
-_SYNC_NFO_FIELD = "合并 / 改名后同步媒体库里受影响影片的 NFO (还要看设置里的「合并后同步改写 NFO」); 关掉只改库, 相关 NFO 标成「需要重写」"
+_SYNC_NFO_FIELD = "合并 / 改名后同步媒体库里受影响影片的 NFO (还要看设置里的「合并、改名、删除分类后同步改写 NFO」); 关掉只改库, 相关 NFO 标成「需要重写」"
 
 
 class FacetDedupSubmission(StrictSubmission, FacetDedupPayload):

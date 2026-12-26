@@ -108,6 +108,9 @@ export function DataUsagePanel() {
       listDatabaseBackupsQueryKey(),
       databaseBackupCleanupStatusQueryKey(),
     ],
+    // (fork) 只是交给后台: 用蓝色.
+    toastKind: (response) =>
+      response.results.every((r) => r.status === "started") ? "submitted" : "success",
     successToast: (response) =>
       response.results.every((r) => r.status === "started")
         ? t("result.status.started")
@@ -123,10 +126,12 @@ export function DataUsagePanel() {
   const pagesCheckMutation = useAppMutation({
     mutationOptions: checkSourcePagesMutation(),
     successToast: t("maintenance.submitted"),
+    toastKind: "submitted",
   });
   const lineageBackfillTask = useAppMutation({
     mutationOptions: lineageBackfillMutation(),
     successToast: t("maintenance.submitted"),
+    toastKind: "submitted",
   });
 
   const discardNfo = useDiscardMovieNfo(); // (fork)
@@ -270,11 +275,14 @@ export function DataUsagePanel() {
           title={t("result.title")}
         >
           <Stack gap={4}>
-            <Text size="sm" fw={600}>
-              {t("result.freed", {
-                size: formatFileSize(results.reduce((sum, r) => sum + (r.freed_bytes ?? 0), 0)),
-              })}
-            </Text>
+            {/* (fork) 全部还在后台核对时没有释放量可报 */}
+            {results.every((r) => r.status === "started") ? null : (
+              <Text size="sm" fw={600}>
+                {t("result.freed", {
+                  size: formatFileSize(results.reduce((sum, r) => sum + (r.freed_bytes ?? 0), 0)),
+                })}
+              </Text>
+            )}
             {results.map((result) => (
               <Group key={result.key} gap="xs" align="flex-start" wrap="nowrap">
                 <Badge color={RESULT_COLOR[result.status]} variant="light">

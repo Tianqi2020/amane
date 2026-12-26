@@ -16,7 +16,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { transcodeOriginals } from "@/client/sdk.gen";
 import type { TranscodeOriginal } from "@/client/types.gen";
-import { QueryError } from "@/components/cloud115/query-error";
+import { QueryError } from "@/components/common/query-error";
 import { EmptyState } from "@/components/common/empty-state";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { FormModal } from "@/components/common/form-modal";
@@ -32,6 +32,7 @@ import { splitPath } from "./format";
 import { useTranscodeActions, useTranscodeStatus } from "./use-transcode";
 
 const PAGE_SIZE = 50;
+const NOTHING: ReadonlySet<string> = new Set();
 export const TRANSCODE_ORIGINAL_SHOWS = ["fresh", "all"] as const;
 
 const LIVE: ReadonlySet<string> = new Set(["pending", "working", "waiting", "problem"]);
@@ -63,7 +64,12 @@ export function TranscodeOriginalsTab() {
   const place = typeof rawPlace === "string" ? rawPlace : "";
   const originals = useOriginals(place);
   const [looking, setLooking] = useState(false);
-  const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
+  // 换筛选或换文件夹后勾选作废, 免得看不见的文件也一起排上; 翻页不清
+  const shown = JSON.stringify([show, place]);
+  const [selection, setSelection] = useState({ shown, paths: NOTHING });
+  const chosen = selection.shown === shown ? selection.paths : NOTHING;
+  const setChosen = (paths: ReadonlySet<string>) => setSelection({ shown, paths });
+  if (selection.shown !== shown) setSelection({ shown, paths: NOTHING });
   const [numbers, setNumbers] = useState<Readonly<Record<string, string>>>({});
 
   const all = originals.data?.items ?? [];
@@ -111,18 +117,18 @@ export function TranscodeOriginalsTab() {
           <>
             {place !== "" && (
               <Button
-                size="xs"
+                size="sm"
                 variant="default"
-                leftSection={<IconArrowBackUp size={14} />}
+                leftSection={<IconArrowBackUp size={16} />}
                 onClick={() => patch({ folder: undefined, page: undefined })}
               >
                 {t("originals.back")}
               </Button>
             )}
             <Button
-              size="xs"
+              size="sm"
               variant="default"
-              leftSection={<IconFolderSearch size={14} />}
+              leftSection={<IconFolderSearch size={16} />}
               onClick={() => setLooking(true)}
             >
               {t("originals.elsewhere")}
@@ -165,6 +171,7 @@ export function TranscodeOriginalsTab() {
             <SelectionBar count={picked.length}>
               <Button
                 size="xs"
+                variant="light"
                 leftSection={<IconPlaylistAdd size={14} />}
                 loading={add.isPending}
                 disabled={picked.length === 0 || noOutput}

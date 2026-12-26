@@ -21,6 +21,7 @@ import { EnumToggle } from "@/components/common/enum-toggle";
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { proxyImageUrl } from "@/lib/utils";
+import { videoFactParts } from "@/lib/video-facts";
 import { toneColor } from "@/lib/ui-colors";
 import { OriginLink } from "@/components/common/origin-link";
 
@@ -88,15 +89,13 @@ function Candidate({
           {t(`images.role.${candidate.role}`, { defaultValue: candidate.role })}
         </Badge>
         {candidate.site !== "" && (
-          <Badge size="sm" variant="outline">
+          <Badge size="sm" variant="light">
             {candidate.site}
           </Badge>
         )}
       </Group>
       <Text size="xs" c="dimmed">
-        {candidate.width != null && candidate.height != null
-          ? `${candidate.width}x${candidate.height}`
-          : "—"}
+        {videoFactParts({ width: candidate.width, height: candidate.height })[0] ?? "—"}
         {candidate.distance != null && candidate.role !== "primary"
           ? ` · ${t("images.distance", { value: candidate.distance })}`
           : ""}
@@ -186,7 +185,7 @@ function ReviewCard({
           )
         ) : (
           <Group gap="xs" wrap="nowrap" style={{ flexShrink: 0 }}>
-            <Badge color={toneColor("success")} variant="light">
+            <Badge size="sm" color={toneColor("success")} variant="light">
               {t("resolved")}
             </Badge>
             {group.rejudge_undoable && (
@@ -223,7 +222,7 @@ export function ImageReviews({ film }: { film?: number }) {
   const queryClient = useQueryClient();
   const [view, setView] = useUrlEnum("view", VIEWS, "pending");
   const [page, setPage] = useUrlPage();
-  const { data, isLoading } = useQuery(
+  const { data, isPending, error, refetch } = useQuery(
     listImageReviewGroupsOptions({
       query: {
         pending: view === "pending",
@@ -286,8 +285,11 @@ export function ImageReviews({ film }: { film?: number }) {
           />
         ) : undefined
       }
-      empty={items.length === 0 && !isLoading}
-      emptyMessage={t("images.empty")}
+      loading={isPending}
+      error={error}
+      onRetry={() => void refetch()}
+      empty={items.length === 0}
+      emptyMessage={t(view === "pending" ? "images.empty" : "images.emptyResolved")}
       page={page}
       totalPages={totalPages}
       onPageChange={setPage}

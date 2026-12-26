@@ -86,7 +86,7 @@
 | 实体识别色 (演员、系列等, 不表达状态) | grape / violet |
 
 - green / lime / cyan / indigo / pink 不作状态色 [off-palette-color]; 图表系列色 (如对话页 token 用量条) 不是状态色, 经审核记入基线.
-- 通知: 已完成 (保存、删除、创建、标记…) teal; 只是提交到后台排队 (「已提交」「开始扫描」「已排队」) blue; 警告 yellow; 失败 red (用户 2026-12-15 定: 一眼分清「做完了」与「只是排上队」). 上游文件同样照此改颜色名.
+- 通知: 已完成 (保存、删除、创建、标记…) teal; 只是提交到后台排队 (「已提交」「开始扫描」「已排队」) blue; 警告 yellow; 失败 red (用户 2026-12-15 定: 一眼分清「做完了」与「只是排上队」). 上游文件同样照此改颜色名. `useAppMutation` 的成功提示用 `toastKind` 选类别 (`submitted` / `warning`, 缺省完成).
 
 ## 7. 弹窗与抽屉
 
@@ -101,7 +101,7 @@
 
 - 空状态用 `EmptyState`, 区分 `variant="empty"`「没有数据」与 `variant="filtered"`「筛选后无结果」(后者带「清空筛选」).
 - 加载: 栅格 / 表格用 Skeleton; 面板内 `Center` + `Loader size="sm"`.
-- 错误: `Alert color="red" variant="light"` + 重试; 原始英文错误放折叠详情.
+- 错误: `Alert color="red" variant="light"` + 重试 (查询失败直接用 `components/common/query-error.tsx` 的 `QueryError`); 原始英文错误放折叠详情.
 - 图片未加载不得露出 alt 文本: 用 `ProxyImage` 的占位.
 
 ## 9. 窄屏

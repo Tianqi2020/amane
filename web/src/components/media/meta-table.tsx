@@ -434,7 +434,7 @@ export function MetaTable({
     onSuccess: () => {
       notifications.show({
         message: t("common:toast.metadataDeleted"),
-        color: "blue",
+        color: "teal",
       });
       clear();
       invalidate();
@@ -466,7 +466,7 @@ export function MetaTable({
     mutationFn: (options: Parameters<typeof batchMetadata>[0]) =>
       withUndoBatch(batchMetadata({ ...options, throwOnError: true })),
     onSuccess: (res) => {
-      showUndo(t("favorite.batchUpdated", { count: res.changed }), "blue", res.undoBatch);
+      showUndo(t("favorite.batchUpdated", { count: res.changed }), "teal", res.undoBatch);
       invalidate();
     },
     onError: favoriteFail,
@@ -515,7 +515,7 @@ export function MetaTable({
     onSuccess: (res) => {
       showUndo(
         t("common:toast.userTagBatchUpdated", { count: res.changed }),
-        "blue",
+        "teal",
         res.undoBatch,
       );
       setTagModalOpen(false);
