@@ -2891,6 +2891,7 @@ class Cloud115ApplyResult(BaseModel):
     steps: int = 0
     deleted: int = 0
     moved: int = 0
+    copied: int = 0
     renamed: int = 0
     dirs_created: int = 0
     dirs_removed: int = 0

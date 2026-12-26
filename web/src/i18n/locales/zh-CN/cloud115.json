@@ -159,6 +159,9 @@
     "goScan": "去盘点",
     "stale": "清单按最近一次盘点计算. 执行时逐个核对 115 上的现状, 变了的跳过",
     "inPlace": "{{count}} 个视频和压缩包已在归档位置",
+    "copied": "{{count}} 个文件已经复制过",
+    "keptNote": "归档方式是「复制」: 归档文件夹以外的东西不删除, 也不复制它",
+    "copyNote": "复制到「{{root}}」, 归档文件夹以外的原文件不动",
     "paused": "{{count}} 个文件属于暂停处理的影片, 不动",
     "setSources": "去定来源",
     "empty": "这一类没有要处理的",
@@ -171,6 +174,7 @@
       "review": "放到「待审核」",
       "approved": "审核通过",
       "number_packs": "补版本号",
+      "restore_originals": "复制回原文件夹",
       "blocked": "位置被占"
     },
     "viewHint": {
@@ -182,6 +186,7 @@
       "review": "来源可信、但看不出来源的片, 和登记表里标明要审核的来源: 先移到「{{root}}」下的「待审核」文件夹, 里面与原来的文件夹结构、文件名一样. 不删除任何文件",
       "approved": "在 115 上看过「待审核」里的片以后执行: 把里面的全部移到归档位置. 不想归档的先在「文件」页标「不整理」",
       "number_packs": "归档里还没带版本号的转码包: 原地改名, 文件名补上 v00, 文件夹不变. 不移动、不删除任何文件",
+      "restore_originals": "以前整理时移进「{{root}}」、原位置现在空着的文件: 复制回原来的文件夹 (文件夹没了就补建), 归档里那份留着",
       "blocked": "归档位置已有同名的别的文件, 不动"
     },
     "reason": {
@@ -191,6 +196,8 @@
       "in_pack": "已经在包 {{path}} 里",
       "organize": "移到 {{path}}",
       "rename": "改名为 {{path}}",
+      "copy": "复制到 {{path}}",
+      "kept": "不复制",
       "occupied": "已有 {{path}}"
     },
     "file": "文件",
@@ -390,6 +397,7 @@
       "review": "放到「待审核」",
       "approved": "审核通过后归档",
       "number_packs": "补版本号",
+      "restore_originals": "复制回原文件夹",
       "organize": "新建归档文件夹",
       "empty_dir": "变空的文件夹",
       "repack": "重新打包后换包",
@@ -400,7 +408,8 @@
       "mkdir": "新建文件夹",
       "move": "移动",
       "rename": "改名",
-      "delete": "删除"
+      "delete": "删除",
+      "copy": "复制"
     },
     "status": {
       "pending": "未确认",
@@ -440,6 +449,7 @@
     "restored": "还原 {{count}} 个",
     "deleted": "删到回收站 {{count}} 个",
     "moved": "移动 {{count}} 个",
+    "copied": "复制 {{count}} 个",
     "renamed": "改名 {{count}} 个",
     "dirsCreated": "新建文件夹 {{count}} 个",
     "dirsRemoved": "清掉空文件夹 {{count}} 个",

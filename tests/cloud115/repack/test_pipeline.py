@@ -94,6 +94,23 @@ async def test_bare_video_and_known_password(bench: Bench) -> None:
     assert bench.files() == {TARGET, TARGET.replace("001", "002")}
 
 
+@pytest.mark.asyncio
+async def test_copy_mode_keeps_the_original(bench: Bench) -> None:
+    """复制归档方式: 新包放进归档, 原文件留着, 之后不再挑它, 清单里也不复制它."""
+    bench.config = CONFIG.model_copy(update={"archive_mode": "copy"})
+    old = bench.courier.put("/片/ABC-001/ABC-001.rar", archive({"ABC-001.mp4": VIDEO}))
+    await bench.scan()
+    row = await bench.process(await bench.only())
+
+    assert (row.status, row.step) == (Cloud115OriginalStatus.VERIFIED, Cloud115OriginalStep.SWAPPED)
+    assert bench.files() == {TARGET, "/片/ABC-001/ABC-001.rar"}
+    assert bench.cloud.recycle == [] and await bench.repo.cloud115_file(old) is not None
+    await bench.scan()
+    assert await bench.rows() == []
+    plan = await current_plan(bench.repo, bench.config, {})
+    assert plan.moves == [] and plan.selected(set(Cloud115PlanKind)) == ([], [])
+
+
 async def _tidy(bench: Bench) -> ApplyReport:
     """只执行清单里的「完全相同的副本」."""
     plan = await current_plan(bench.repo, CONFIG, {})

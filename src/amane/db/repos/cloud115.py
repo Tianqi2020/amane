@@ -21,6 +21,7 @@ from ..cloud115_models import (
     Cloud115File,
     Cloud115Mark,
     Cloud115Op,
+    Cloud115OpKind,
     Cloud115OpStatus,
     Cloud115Scan,
 )
@@ -734,6 +735,26 @@ class Cloud115RepoMixin(RepositoryMixinBase):
             mark.updated_at = datetime.now(UTC)
             session.add(mark)
             await session.commit()
+
+    async def cloud115_index_copied(self, entry: Cloud115File, *, origin: str | None, version: str | None) -> None:
+        """复制出来的新文件写进索引, 带上记录: 原件的位置、来源、手动番号与「不整理」."""
+        async with self._write_session() as session:
+            await session.merge(entry)
+            mark = await session.get(Cloud115Mark, entry.id) or Cloud115Mark(file_id=entry.id)
+            mark.origin, mark.version = origin, version
+            mark.manual_number, mark.hold = entry.manual_number, entry.hold
+            mark.updated_at = datetime.now(UTC)
+            session.add(mark)
+            await session.commit()
+
+    async def cloud115_move_records(self) -> list[tuple[str, str, str]]:
+        """本软件移动过、没撤销的: (文件 id, 移动前路径, 移动后路径)."""
+        query = select(col(Cloud115Op.file_id), col(Cloud115Op.path_before), col(Cloud115Op.path_after)).where(
+            col(Cloud115Op.kind) == Cloud115OpKind.MOVE.value,
+            col(Cloud115Op.status).in_((Cloud115OpStatus.DONE.value, Cloud115OpStatus.UNDO_FAILED.value)),
+        )
+        async with self._session() as session:
+            return [(row[0], row[1] or "", row[2] or "") for row in (await session.exec(query)).all()]
 
     async def cloud115_annotate(
         self,

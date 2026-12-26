@@ -89,7 +89,7 @@ class Stage:
             lambda: self.hot,
             self.data_dir,
             alerts=self.alerts,
-            hub=ConnectionHub(lambda: self.hot, self.data_dir, connect=connect),
+            hub=ConnectionHub(lambda: self.hot, self.data_dir, repo=self.bench.repo, connect=connect),
             make_repacker=make_repacker,
             poll=0.01,
         )

@@ -165,6 +165,10 @@
     "paused_one": "{{count}} file of paused movies is left alone",
     "paused_other": "{{count}} files of paused movies are left alone",
     "setSources": "Set sources",
+    "copied_one": "{{count}} file already copied",
+    "copied_other": "{{count}} files already copied",
+    "keptNote": "Archive mode is \"copy\": nothing outside the archive folder is deleted, and this file is not copied",
+    "copyNote": "Copies go to \"{{root}}\"; originals outside the archive folder are not touched",
     "empty": "Nothing to do in this group",
     "view": {
       "junk": "Junk",
@@ -175,6 +179,7 @@
       "review": "Move to review",
       "approved": "Approve",
       "number_packs": "Add version number",
+      "restore_originals": "Copy back to original folders",
       "blocked": "Name taken"
     },
     "viewHint": {
@@ -186,6 +191,7 @@
       "review": "Trusted films whose source is unknown, and sources marked for review: moves to the \"待审核\" (review) folder in \"{{root}}\", keeping the original folder structure and file names. Nothing is deleted",
       "approved": "Run after checking the review folder on 115: files everything in it into the archive. Mark films as excluded in Files first if you do not want them filed",
       "number_packs": "Transcoded packs in the archive whose names have no version number: renamed in place to add v00, folders unchanged. Nothing is moved or deleted",
+      "restore_originals": "Files an earlier run moved into \"{{root}}\" whose original location is now empty: copied back to the original folder (recreated if gone); the copy in the archive stays",
       "blocked": "Another file already has this name at the target, left alone"
     },
     "reason": {
@@ -195,6 +201,8 @@
       "in_pack": "Already inside {{path}}",
       "organize": "Move to {{path}}",
       "rename": "Rename to {{path}}",
+      "copy": "Copy to {{path}}",
+      "kept": "Not copied",
       "occupied": "{{path}} exists"
     },
     "file": "File",
@@ -409,6 +417,7 @@
       "review": "Moved to review",
       "approved": "Filed after review",
       "number_packs": "Version number added",
+      "restore_originals": "Copied back to original folder",
       "organize": "New target folders",
       "empty_dir": "Emptied folders",
       "repack": "Replaced by repacked archive",
@@ -419,7 +428,8 @@
       "mkdir": "New folder",
       "move": "Move",
       "rename": "Rename",
-      "delete": "Delete"
+      "delete": "Delete",
+      "copy": "Copy"
     },
     "status": {
       "pending": "Unconfirmed",
@@ -464,6 +474,8 @@
     "renamed": "{{count}} renamed",
     "dirsCreated_one": "{{count}} folder created",
     "dirsCreated_other": "{{count}} folders created",
+    "copied_one": "Copied {{count}}",
+    "copied_other": "Copied {{count}}",
     "dirsRemoved_one": "{{count}} empty folder removed",
     "dirsRemoved_other": "{{count}} empty folders removed",
     "skipped": "{{count}} skipped",

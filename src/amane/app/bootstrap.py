@@ -539,7 +539,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     )
     forum_hub = ForumHub(cold.data_dir, alerts=alerts)  # (fork)
     surfshark_nodes = node_catalog(exit_health, cold.data_dir)  # (fork)
-    cloud115_hub = ConnectionHub(lambda: config.hot, cold.data_dir, catalog=surfshark_nodes)  # (fork)
+    cloud115_hub = ConnectionHub(lambda: config.hot, cold.data_dir, repo=repo, catalog=surfshark_nodes)  # (fork)
     cloud115_jobs = JobService(repo, lambda: config.hot, cold.data_dir, cloud115_hub, alerts=alerts)  # (fork)
     transcode = TranscodeService(repo, lambda: config.hot, cold.data_dir, alerts=alerts)  # (fork)
     sound = SoundService(repo, lambda: config.hot, cold.data_dir)  # (fork) 合集识别的声纹

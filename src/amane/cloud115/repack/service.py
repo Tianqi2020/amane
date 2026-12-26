@@ -172,7 +172,7 @@ class RepackService:
         self._hot = hot
         self._data_dir = data_dir
         self._alerts = alerts
-        self.hub = hub or ConnectionHub(hot, data_dir)
+        self.hub = hub or ConnectionHub(hot, data_dir, repo=repo)
         self.hub.join(self._halt, self.touch)
         self._intake = intake
         self._make_repacker = make_repacker
@@ -475,6 +475,7 @@ class RepackService:
                 page_size=cfg.page_size,
                 scan_id=scan_id,
                 work=work,
+                copying=cfg.archive_mode == "copy",
             ),
             budget=connection.space,
             remote=connection.remote,

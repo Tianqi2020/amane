@@ -57,6 +57,7 @@ def _cfg(**changes: object) -> Cloud115Config:
         "folder_rules": [{"path": folder, "version": "DMM"} for folder in folders],
         "archive_root": "原档",
         "junk_keyword_max_mb": 0,
+        "archive_mode": "move",  # 复制方式在 test_copy_mode
     }
     return Cloud115Config.model_validate({**defaults, **changes})
 

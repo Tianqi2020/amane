@@ -18,6 +18,7 @@ from ...db.cloud115_models import (
 )
 from ..api import ROOT_ID, Entry
 from ..apply import Applier
+from ..guard import Allowance, allow
 from ..scan import child_path, list_all
 from .cloud import cloud_folder, film_path
 from .records import JobTrouble, JobWaits, batch_of, ensure_free, plan_of
@@ -71,7 +72,8 @@ async def cloud_move(job: Cloud115Job, ctx: JobContext) -> None:
         new = film_path(root, job)
         async with ctx.connection.remote:
             await _journal(ctx, batch_of(job.id)).reconcile(batch_of(job.id))  # 上次停在半路的先落定
-            there = await _move_folder(ctx, batch_of(job.id), old, new)
+            with allow(Allowance(trees=(old,))):  # 旧的云下载文件夹是本软件自己下的
+                there = await _move_folder(ctx, batch_of(job.id), old, new)
         plan.cloud_files = [
             item.model_copy(update={"path": f"{new}{item.path.removeprefix(old)}"})
             for item in plan.cloud_files

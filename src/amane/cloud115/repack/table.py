@@ -10,6 +10,7 @@ from ...db.cloud115_models import Cloud115OriginalProblem
 from ...db.repos.cloud115_originals import OriginalSeed
 from ..holds import film_holds
 from ..layout import UNKNOWN_FILM, ArchiveLayout, film_facts
+from ..plan import already_copied
 from ..scope import Scope
 from ..versions import Versions
 from .originals import Cloud115Packing, select_originals
@@ -62,15 +63,20 @@ async def refresh_originals(repo: Repository, cfg: Cloud115Config) -> Selection:
     """按现在的文件索引与设置更新表, 返回挑选的结果. 不知道哪些影片暂停处理时抛 ``HoldsUnavailable``."""
     rows, marks, packed = await repo.cloud115_files(), await repo.cloud115_marks(), await repo.cloud115_packed_ids()
     holds = await film_holds(repo)
+    copies, replaced = await repo.cloud115_packed_copies(), await repo.cloud115_replaced_contents()
 
     def pick() -> tuple[Selection, list[OriginalSeed]]:
+        scope = Scope.from_config(cfg)
+        taken = set(packed)
+        if cfg.archive_mode == "copy":  # 原件和归档里的副本只取一份: 取副本
+            taken.update(already_copied(rows, marks, scope, copies, replaced))
         selection = select_originals(
             rows,
-            scope=Scope.from_config(cfg),
+            scope=scope,
             versions=Versions.from_config(cfg),
             marks=marks,
             holds=holds,
-            packed=packed,
+            packed=taken,
         )
         return selection, [_seed(original) for original in selection.originals]
 

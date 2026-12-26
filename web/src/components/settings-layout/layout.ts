@@ -436,6 +436,7 @@ export const SETTINGS_LAYOUT = [
             title: "cloud115Archive",
             fields: [
               "archive_root",
+              "archive_mode",
               "archive_groups",
               "sources",
               "crack_models",

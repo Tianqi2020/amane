@@ -118,6 +118,11 @@ export function Cloud115PlanTab() {
             <Text size="sm" c="dimmed">
               {t("plan.inPlace", { count: data.counts.in_place ?? 0 })}
             </Text>
+            {(data.counts.copied ?? 0) > 0 && (
+              <Text size="sm" c="dimmed">
+                {t("plan.copied", { count: data.counts.copied ?? 0 })}
+              </Text>
+            )}
             {(data.counts.paused ?? 0) > 0 && (
               <Text size="sm" c="dimmed">
                 {t("plan.paused", { count: data.counts.paused ?? 0 })}
@@ -170,11 +175,18 @@ function PlanRow({ item }: { item: Cloud115PlanItem }) {
       </Table.Td>
       <Table.Td>
         <Text size="sm" style={{ overflowWrap: "anywhere" }}>
-          {t(`plan.reason.${item.reason}`, {
-            value: item.rule_value ?? "",
-            path: item.keeper_path ?? item.target_path ?? "",
-          })}
+          {item.kept === true
+            ? t("plan.reason.kept")
+            : t(item.copy_only === true ? "plan.reason.copy" : `plan.reason.${item.reason}`, {
+                value: item.rule_value ?? "",
+                path: item.keeper_path ?? item.target_path ?? "",
+              })}
         </Text>
+        {item.kept === true && (
+          <Text size="xs" c="dimmed">
+            {t("plan.keptNote")}
+          </Text>
+        )}
       </Table.Td>
       <Table.Td ta="right" style={{ whiteSpace: "nowrap" }}>
         {formatFileSize(item.file.size)}
@@ -221,6 +233,9 @@ function ExecutePanel({
               })}
             </Text>
           ))}
+          {config?.cloud115?.archive_mode !== "move" && (
+            <Text size="sm">{t("plan.copyNote", { root: status.data?.archive_root ?? "" })}</Text>
+          )}
           <Text size="sm">
             {t(untilDone ? "plan.executeNoteUntilDone" : "plan.executeNote", {
               limit: config?.cloud115?.ops_per_run ?? "",

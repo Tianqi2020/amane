@@ -208,6 +208,11 @@ class Cloud115Api(Protocol):
 
     async def move(self, file_id: str, to_dir_id: str) -> None: ...
 
+    async def copy(self, file_id: str, to_dir_id: str) -> None:
+        """复制一份到 ``to_dir_id``. 115 不给新文件的 id; 目标里已有同名的不覆盖, 新的一份叫 ``名字(1).扩展名``;
+        扩展名会变成小写."""
+        ...
+
     async def rename(self, file_id: str, name: str) -> None: ...
 
     async def delete(self, file_id: str) -> None:

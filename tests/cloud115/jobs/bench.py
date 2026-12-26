@@ -48,7 +48,7 @@ class JobBench:
         self.links = FakeLinks(self.courier)
         self.alerts = AlertBoard()
         self.login()
-        self.hub = ConnectionHub(lambda: self.hot, data_dir, connect=self._connect)
+        self.hub = ConnectionHub(lambda: self.hot, data_dir, repo=repo, connect=self._connect)
         self.service = self.make()
 
     def make(self, workers: Mapping[Cloud115JobKind, JobWorker] = WORKERS) -> JobService:

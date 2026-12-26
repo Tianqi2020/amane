@@ -21,10 +21,18 @@ from typing import TYPE_CHECKING
 import structlog
 
 from .. import task_issues  # (fork)
-from ..db.cloud115_models import Cloud115Op, Cloud115OpKind, Cloud115OpReason, Cloud115OpStatus
+from ..db.cloud115_models import (
+    Cloud115File,
+    Cloud115Op,
+    Cloud115OpKind,
+    Cloud115OpReason,
+    Cloud115OpStatus,
+)
 from ..db.repos.cloud115 import ROOT_ID, child_path
 from ..parsing import parse_file_info
 from .api import Cloud115Error, Entry, LoginLost, Rejected, StopReason, Throttled, Unreachable, stop_reason
+from .classify import derive, match_key
+from .guard import Allowance, allow
 from .plan import Cloud115PlanKind, DeleteStep
 from .scan import list_all, listed_entries
 from .settle import Drive, settle
@@ -45,7 +53,9 @@ MAX_CONSECUTIVE_REJECTED = 5
 WRITE_WAITS = (10.0, 60.0, 180.0)
 """改动没等到应答时, 每次去看做成了没有之前等待的秒数; 用完仍没有应答就停."""
 _MAX_PROBLEMS = 30
-_FILE_OPS = (Cloud115OpKind.DELETE, Cloud115OpKind.MOVE, Cloud115OpKind.RENAME)
+_FILE_OPS = (Cloud115OpKind.DELETE, Cloud115OpKind.MOVE, Cloud115OpKind.RENAME, Cloud115OpKind.COPY)
+_COPY_SHOWS_WAITS = (0.0, 2.0, 5.0, 15.0)
+"""复制应答以后, 每次去目标文件夹里找新文件之前等的秒数."""
 
 
 @dataclass
@@ -58,6 +68,7 @@ class ApplyReport:
     """对 115 做的改动次数 (删除、移动、改名、新建文件夹、还原各算一次)."""
     deleted: int = 0
     moved: int = 0
+    copied: int = 0
     renamed: int = 0
     dirs_created: int = 0
     dirs_removed: int = 0
@@ -97,6 +108,18 @@ class _Stop(Exception):
     def __init__(self, reason: StopReason) -> None:
         self.reason = reason
         super().__init__(reason.value)
+
+
+def _same_content(entry: Entry, size: int, sha1: str | None) -> bool:
+    return not entry.is_dir and entry.size == size and (not sha1 or entry.sha1 == sha1)
+
+
+def _adopted(listing: _Listing, row: FileRow, name: str) -> Entry | None:
+    """目标里已经有的、就是这一份的复制品的那个文件 (内容相同, 叫原名或该叫的名字)."""
+    names = {row.name.casefold(), name.casefold()}
+    return next(
+        (e for e in listing.by_id.values() if _same_content(e, row.size, row.sha1) and e.name.casefold() in names), None
+    )
 
 
 def _parent_path(path: str) -> str:
@@ -259,6 +282,10 @@ class Applier:
                     await self._repo.cloud115_index_moved(
                         file_id, parent_id=parent_id, name=op.name_after, path=op.path_after
                     )
+            case Cloud115OpKind.COPY:
+                entries = await self._drive.entries(op.parent_after)
+                if entries is not None and (entry := entries.get(file_id)) is not None:
+                    await self._index_copy(op, entry)
             case Cloud115OpKind.MKDIR:
                 if op.parent_after is not None and op.name_after is not None and op.path_after is not None:
                     await self._repo.cloud115_index_add_dir(
@@ -268,6 +295,46 @@ class Applier:
                         path=op.path_after,
                         scan_id=self._scan_id,
                     )
+
+    async def _index_copy(self, op: Cloud115Op, entry: Entry) -> None:
+        """复制出来的那一份写进索引."""
+        assert op.parent_after is not None and op.path_after is not None and op.path_before is not None
+        source_id = op.file_id if op.file_id != entry.id else None
+        source = await self._repo.cloud115_file(source_id) if source_id is not None else None
+        marks = await self._repo.cloud115_marks([source.id]) if source is not None else {}
+        mark = marks.get(source.id) if source is not None else None
+        path = child_path(_parent_path(op.path_after), entry.name)
+        folders = [part for part in path.split("/")[1:-1] if part]
+        found = derive(self._classifier, entry.name, entry.size, is_dir=False, folders=folders)
+        manual = source.manual_number if source is not None else None
+        number = found.number if manual is None else manual
+        # 复制回原文件夹的那一份就在原位置, 不记「归档前在哪」.
+        origin = None
+        if op.reason != Cloud115OpReason.RESTORE_ORIGINALS:
+            archived = self._scope.archived(op.path_before)
+            origin = (mark.origin if mark is not None else None) if archived else op.path_before
+        row = Cloud115File(
+            id=entry.id,
+            parent_id=op.parent_after,
+            is_dir=False,
+            name=entry.name,
+            path=path,
+            size=entry.size,
+            sha1=entry.sha1,
+            pick_code=entry.pick_code,
+            duration_s=entry.duration_s or (source.duration_s if source is not None else None),
+            definition=entry.definition or (source.definition if source is not None else None),
+            uploaded_at=entry.created_at,
+            category=found.category,
+            number=found.number,
+            number_from=found.number_from,
+            cd=found.cd,
+            manual_number=manual,
+            match_key=match_key(number) if number else None,
+            hold=source.hold if source is not None else False,
+            seen_scan=self._scan_id,
+        )
+        await self._repo.cloud115_index_copied(row, origin=origin, version=mark.version if mark is not None else None)
 
     async def reconcile(self, batch: int | None = None, *, noted: bool = True) -> None:
         """核实停在「将做」的步骤: 做成了的补成「已做」, 没做成的去掉记录, 说不准的原样留着并记下原因.
@@ -435,10 +502,10 @@ class Applier:
         await self.reconcile(self.report.batch)
         return await self._folder(folders)
 
-    async def _folder(self, folders: Sequence[str]) -> str:
+    async def _folder(self, folders: Sequence[str], reason: Cloud115OpReason = Cloud115OpReason.ORGANIZE) -> str:
         folder_id, path = ROOT_ID, "/"
         for name in folders:
-            folder_id = await self._ensure_dir(folder_id, path, name)
+            folder_id = await self._ensure_dir(folder_id, path, name, reason)
             path = child_path(path, name)
         return folder_id
 
@@ -489,7 +556,7 @@ class Applier:
         await self.journaled(op, lambda: self._send_delete(row.id, row.parent_id), apply)
         self._emptied[row.parent_id] = _parent_path(row.path)
 
-    async def _ensure_dir(self, parent_id: str, parent_path: str, name: str) -> str:
+    async def _ensure_dir(self, parent_id: str, parent_path: str, name: str, reason: Cloud115OpReason) -> str:
         path = child_path(parent_path, name)
         known = self._dir_ids.get(path)
         if known is not None:
@@ -503,7 +570,7 @@ class Applier:
         else:
             op = self._op(
                 Cloud115OpKind.MKDIR,
-                Cloud115OpReason.ORGANIZE,
+                reason,
                 "",
                 name_after=name,
                 parent_after=parent_id,
@@ -521,7 +588,99 @@ class Applier:
         self._dir_ids[path] = dir_id
         return dir_id
 
+    async def _send_copy(self, row: FileRow, target_id: str, before: set[str]) -> Entry:
+        async def find() -> Entry | None:
+            entries = (await self._now(target_id)).by_id.values()
+            return next((e for e in entries if e.id not in before and _same_content(e, row.size, row.sha1)), None)
+
+        async def write() -> Entry:
+            await self._api.copy(row.id, target_id)
+            for wait in _COPY_SHOWS_WAITS:  # 115 的应答里没有新文件的 id
+                await self._sleep(wait)
+                if (entry := await find()) is not None:
+                    return entry
+            raise _Skip("复制以后目标文件夹里看不到新文件, 下次再核实")
+
+        return await self._sent(write, find)
+
+    async def _copy(self, step: MoveStep) -> None:
+        """复制到 ``step`` 的位置并改成该叫的名字; 原件不动."""
+        if step.kind != Cloud115PlanKind.RESTORE_ORIGINALS:
+            await self._copy_to(step, Allowance(), Cloud115OpReason.ORGANIZE)
+            return
+        # 复制回原文件夹是归档外唯一可以新建东西的地方: 只放行通向原位置的这几级, 与自己复制出来的这一个.
+        folders = {"/" + "/".join(step.folders[:depth]) for depth in range(1, len(step.folders) + 1)}
+        with allow(Allowance(folders=folders)) as allowance:
+            await self._copy_to(step, allowance, Cloud115OpReason.RESTORE_ORIGINALS)
+
+    async def _copy_to(self, step: MoveStep, allowance: Allowance, dir_reason: Cloud115OpReason) -> None:
+        row = step.file
+        reason = Cloud115OpReason(step.kind.value)
+        source = await self._listing(row.parent_id)
+        self._live(source, row.id, name=row.name, size=row.size, sha1=row.sha1)
+        target_id = await self._folder(step.folders, dir_reason)
+        target = await self._listing(target_id, fresh=True)
+        op = self._op(
+            Cloud115OpKind.COPY,
+            reason,
+            row.id,
+            name_before=row.name,
+            name_after=step.name,
+            parent_before=row.parent_id,
+            parent_after=target_id,
+            path_before=row.path,
+            path_after=step.target_path,
+            size=row.size,
+            sha1=row.sha1,
+        )
+        if (there := _adopted(target, row, step.name)) is not None:  # 上次做到一半, 或用户自己放过的
+            await self._index_copy(op, there)
+            self.report.skipped += 1
+            return
+        if target.taken(step.name, by_other_than=""):
+            raise _Skip(f"{step.target_path} 已有同名文件")
+        before = set(target.by_id)
+        made: list[Entry] = []
+
+        async def copied(entry: Entry) -> str:
+            target.add(entry)
+            made.append(entry)
+            self.report.copied += 1
+            await self._index_copy(op, entry)
+            return entry.id
+
+        await self.journaled(op, lambda: self._send_copy(row, target_id, before), copied)
+        entry = made[0]
+        if entry.name == step.name:
+            return
+        allowance.ids.add(entry.id)
+        if target.taken(step.name, by_other_than=entry.id):
+            raise _Skip(f"{step.target_path} 已有同名文件, 副本没改名")
+        folder = _parent_path(step.target_path)
+        rename = self._op(
+            Cloud115OpKind.RENAME,
+            reason,
+            entry.id,
+            name_before=entry.name,
+            name_after=step.name,
+            parent_before=target_id,
+            path_before=child_path(folder, entry.name),
+            path_after=step.target_path,
+            size=row.size,
+            sha1=row.sha1,
+        )
+
+        async def renamed(_: None) -> None:
+            target.add(replace(entry, name=step.name))
+            self.report.renamed += 1
+            await self._index_done(rename, entry.id)
+
+        await self.journaled(rename, lambda: self._send_rename(entry.id, target_id, step.name), renamed)
+
     async def _move(self, step: MoveStep) -> None:
+        if step.copy:
+            await self._copy(step)
+            return
         row = step.file
         target_id = await self._folder(step.folders)
         source = await self._listing(row.parent_id)
@@ -700,7 +859,17 @@ class Applier:
         return f"现在在 {child_path(_parent_path(op.path_after), entry.name)}"
 
     async def _undo_op(self, op: Cloud115Op, refresh: dict[str, str]) -> None:
-        if op.kind == Cloud115OpKind.DELETE:
+        ours = op.kind == Cloud115OpKind.MKDIR or op.reason == Cloud115OpReason.RESTORE_ORIGINALS
+        if ours:  # 撤销自己建的文件夹、复制回去的文件: 只放行这一个
+            with allow(Allowance(ids={op.file_id})):
+                await self._undo_one(op, refresh)
+        else:
+            await self._undo_one(op, refresh)
+
+    async def _undo_one(self, op: Cloud115Op, refresh: dict[str, str]) -> None:
+        if op.kind == Cloud115OpKind.COPY:
+            await self._undo_copy(op)
+        elif op.kind == Cloud115OpKind.DELETE:
             await self._restore(op)
             if op.parent_before is not None and op.path_before is not None:
                 refresh[op.parent_before] = _parent_path(op.path_before)
@@ -721,12 +890,38 @@ class Applier:
                 return  # 已经在原处 (上次撤到一半停下, 或自己还原过)
         if item is None:
             raise _Skip("回收站里找不到它 (可能已被清空或过期)")
-        await self._api.restore(item.recycle_id)
+        archived = op.path_before is not None and self._scope.archived(op.path_before)
+        with allow(Allowance(restore=archived)):
+            await self._api.restore(item.recycle_id)
         self._drive.forget_recycled(item)
         if op.parent_before is not None:
             self._listings.pop(op.parent_before, None)
         self.report.restored += 1
         self.report.steps += 1
+
+    async def _undo_copy(self, op: Cloud115Op) -> None:
+        """副本删进回收站. 变过的、或原件已经不在的 (删了就一份也没有了) 不删."""
+        if op.parent_after is None or op.parent_before is None:
+            raise _Skip("记录不完整")
+        try:
+            here = await self._listing(op.parent_after)
+        except Rejected:
+            here = _Listing([])
+        live = here.by_id.get(op.file_id)
+        if live is None:
+            raise _Skip("副本已不在整理后的位置")
+        if not _same_content(live, op.size, op.sha1):
+            raise _Skip("副本的内容变了, 没删")
+        originals = await self._drive.entries(op.parent_before)
+        if originals is None or not any(
+            e.id != op.file_id and _same_content(e, op.size, op.sha1) for e in originals.values()
+        ):
+            raise _Skip("原件已经不在原来的文件夹里, 副本留着")
+        await self._send_delete(op.file_id, op.parent_after)
+        here.pop(op.file_id)
+        self.report.deleted += 1
+        self.report.steps += 1
+        await self._repo.cloud115_index_remove([op.file_id])
 
     async def _undo_move(self, op: Cloud115Op) -> None:
         if op.parent_after is None or op.parent_before is None or op.path_before is None:

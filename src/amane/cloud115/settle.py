@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -21,6 +22,8 @@ if TYPE_CHECKING:
 _RECYCLE_PAGE = 100
 _RECYCLE_PAGES = 20
 """最多翻回收站的前这么多页找被删的文件 (最近删的在前)."""
+_COPY_NUMBER = re.compile(r"\(\d{1,3}\)(?=\.[^.]*$|$)")
+"""115 给同名的新副本加的编号."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,6 +110,23 @@ async def settle(drive: Drive, op: Cloud115Op) -> Verdict:
         if entry.name in (op.name_before, op.name_after):
             return Verdict(entry.name == op.name_after)
         return Verdict(None, f"现在叫 {entry.name}")
+    if op.kind == Cloud115OpKind.COPY:
+        target = await drive.entries(op.parent_after)
+        if target is None:
+            return Verdict(None, "目标文件夹列不出")
+        wanted = {name.casefold() for name in (op.name_before, op.name_after) if name}
+        made = next(
+            (
+                e
+                for e in target.values()
+                if not e.is_dir
+                and e.size == op.size
+                and (not op.sha1 or e.sha1 == op.sha1)
+                and _COPY_NUMBER.sub("", e.name).casefold() in wanted
+            ),
+            None,
+        )
+        return Verdict(False) if made is None else Verdict(True, new_id=made.id)
     if op.kind == Cloud115OpKind.MKDIR:
         parent = await drive.entries(op.parent_after or ROOT_ID)
         if parent is None:

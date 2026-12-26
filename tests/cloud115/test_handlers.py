@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import pytest
 from pydantic import ValidationError
@@ -49,6 +49,7 @@ def _handlers(
     batch: int | None = 5,
     include: tuple[str, ...] = ("/下载",),
     ops_per_run: int = 300,
+    mode: Literal["copy", "move"] = "move",
 ) -> tuple[Any, Any]:
     hot = HotSettings(
         cloud115=Cloud115Config(
@@ -57,6 +58,7 @@ def _handlers(
             folder_rules=[Cloud115FolderRule(path=path, version="DMM") for path in include],
             junk_keyword_max_mb=0,
             ops_per_run=ops_per_run,
+            archive_mode=mode,
         )
     )
 

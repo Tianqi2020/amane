@@ -460,6 +460,9 @@ class WebApi:
     async def move(self, file_id: str, to_dir_id: str) -> None:
         await self._call("POST", f"{_WEBAPI}/files/move", data={"fid[0]": file_id, "pid": to_dir_id})
 
+    async def copy(self, file_id: str, to_dir_id: str) -> None:
+        await self._call("POST", f"{_WEBAPI}/files/copy", data={"fid[0]": file_id, "pid": to_dir_id})
+
     async def rename(self, file_id: str, name: str) -> None:
         await self._call("POST", f"{_WEBAPI}/files/batch_rename", data={f"files_new_name[{file_id}]": name})
 

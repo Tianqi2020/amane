@@ -108,6 +108,8 @@ class RepackSetup:
     scan_id: int
     work: Path
     """本机临时文件夹."""
+    copying: bool = False
+    """复制归档方式: 换包时归档外的旧文件留着."""
 
 
 class Intake(Protocol):
@@ -517,6 +519,8 @@ class Repacker:
         async with self._remote:
             await self._ensure_free(row)
             old = await self._old_files(row)
+            stays = {item.id for item in old if self._setup.copying and not self._setup.scope.archived(item.path)}
+            old = [item for item in old if item.id not in stays]
             applier = Applier(
                 self._api,
                 self._repo,
@@ -551,6 +555,7 @@ class Repacker:
             original_id,
             index_row(self._setup.classifier, self._on_cloud(row), row.path, parent_id, self._setup.scan_id),
             status=Cloud115OriginalStatus.VERIFIED if self._playable(row) else Cloud115OriginalStatus.PACKED,
+            stays=stays,
         )
 
     def _playable(self, row: Cloud115Original) -> bool:

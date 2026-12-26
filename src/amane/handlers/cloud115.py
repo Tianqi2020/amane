@@ -17,6 +17,7 @@ from ..cloud115 import retry_notice  # (fork)
 from ..cloud115.api import StopReason
 from ..cloud115.apply import Applier, ApplyReport
 from ..cloud115.classify import Classifier, derive
+from ..cloud115.guard import GuardedApi
 from ..cloud115.holds import HoldsUnavailable, film_holds
 from ..cloud115.layout import ArchiveLayout, film_facts
 from ..cloud115.password_login import has_credentials, relogin
@@ -108,6 +109,7 @@ def _apply_result(report: ApplyReport, undo_batch: int | None) -> Cloud115ApplyR
         steps=report.steps,
         deleted=report.deleted,
         moved=report.moved,
+        copied=report.copied,
         renamed=report.renamed,
         dirs_created=report.dirs_created,
         dirs_removed=report.dirs_removed,
@@ -251,7 +253,8 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
         cfg = self._ctx.cfg()
         classifier = Classifier.from_config(cfg)
         scope = Scope.from_config(cfg)
-        api = self._ctx.api_factory(session, cfg, self._ctx.data_dir)
+        inner = self._ctx.api_factory(session, cfg, self._ctx.data_dir)
+        api = GuardedApi(inner, self._ctx.repo, self._ctx.cfg)
         try:
             applier = Applier(
                 api,
@@ -307,11 +310,20 @@ async def current_plan(
     latest = await repo.cloud115_latest_scan()
     if latest is not None and latest.rules_fp != classifier.fingerprint:
         rows = await asyncio.to_thread(_reclassified, rows, classifier)  # (fork) 索引还没按新规则写回: 只在内存里算
+    scope = Scope.from_config(cfg)
+    moved_in = {
+        file_id
+        for file_id, before, after in await repo.cloud115_move_records()
+        if not scope.archived(before) and scope.archived(after)
+    }
     return await asyncio.to_thread(
         build_plan,
         rows,
         classifier,
-        scope=Scope.from_config(cfg),
+        scope=scope,
+        copying=cfg.archive_mode == "copy",
+        moved_in=moved_in,
+        replaced=await repo.cloud115_replaced_contents(),
         layout=ArchiveLayout.from_config(cfg),
         versions=Versions.from_config(cfg),
         marks=await repo.cloud115_marks(),

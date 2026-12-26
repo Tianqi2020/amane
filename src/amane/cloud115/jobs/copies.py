@@ -62,7 +62,13 @@ class CloudCopy:
         return sum(row.size for row in self.files)
 
 
-async def copies_of(repo: Repository, cfg: Cloud115Config, match_key: str) -> list[CloudCopy]:
+def one_of_each(rows: Sequence[FileRow], scope: Scope) -> list[FileRow]:
+    """归档里已经有同样内容的归档外文件不单列: 原件和复制出来的副本只算一份, 用副本."""
+    inside = {(row.sha1, row.size) for row in rows if row.sha1 and scope.archived(row.path)}
+    return [row for row in rows if scope.archived(row.path) or (row.sha1, row.size) not in inside]
+
+
+async def copies_of(repo: Repository, cfg: Cloud115Config, match_key: str, *, every: bool = False) -> list[CloudCopy]:
     """番号对得上的全部影片文件, 核实过的在前, 级别高的在前, 同级的转码版本号大的在前, 再按路径."""
     scope, versions = Scope.from_config(cfg), Versions.from_config(cfg)
     rows = [
@@ -70,6 +76,8 @@ async def copies_of(repo: Repository, cfg: Cloud115Config, match_key: str) -> li
         for row in await repo.cloud115_for_keys([match_key])
         if row.category in FILM_CATEGORIES and scope.covers(row.path)
     ]
+    if not every:
+        rows = one_of_each(rows, scope)
     ids = [row.id for row in rows]
     marks, keys = await repo.cloud115_marks(ids), await repo.cloud115_pack_keys(ids)
     originals = {
@@ -104,7 +112,7 @@ async def copies_of(repo: Repository, cfg: Cloud115Config, match_key: str) -> li
 async def chosen_copies(repo: Repository, cfg: Cloud115Config, match_key: str, ids: Collection[str]) -> list[CloudCopy]:
     """``ids`` 对应的几份, 按分集次序. 排队期间重新打包过的换成新包; 115 上已经没有的不在结果里."""
     moved = {item.source_id: item.remote_id for item in await repo.cloud115_originals_of(ids) if item.remote_id}
-    copies = {copy.id: copy for copy in await copies_of(repo, cfg, match_key)}
+    copies = {copy.id: copy for copy in await copies_of(repo, cfg, match_key, every=True)}
     found = [copies.get(file_id) or copies.get(moved.get(file_id, "")) for file_id in ids]
     return sorted((copy for copy in found if copy is not None), key=lambda copy: (copy.cd or 0, copy.files[0].path))
 

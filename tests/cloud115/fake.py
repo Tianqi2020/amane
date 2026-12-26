@@ -150,6 +150,24 @@ class FakeCloud115:
         node.parent_id = to_dir_id
         self._answer("move")
 
+    async def copy(self, file_id: str, to_dir_id: str) -> None:
+        self._check("copy")
+        node = self.nodes.get(file_id)
+        if node is None or node.is_dir or (to_dir_id != ROOT_ID and to_dir_id not in self.nodes):
+            raise Rejected("文件或目标目录不存在")
+        stem, dot, suffix = node.name.rpartition(".")
+        stem, suffix = (stem, suffix.lower()) if stem else (node.name, "")
+        dot = dot if suffix else ""
+        taken = {other.name for other in self._children(to_dir_id)}
+        name = f"{stem}{dot}{suffix}"
+        order = 0
+        while name in taken:
+            order += 1
+            name = f"{stem}({order}){dot}{suffix}"
+        new_id = str(next(self._ids))
+        self.nodes[new_id] = Node(new_id, to_dir_id, name, False, node.size, node.sha1)
+        self._answer("copy")
+
     async def rename(self, file_id: str, name: str) -> None:
         self._check("rename")
         node = self.nodes.get(file_id)
