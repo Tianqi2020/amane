@@ -240,7 +240,9 @@ async def test_plain_403_is_the_sites_business_not_the_exits(monkeypatch: pytest
     client, health, _ = _client(monkeypatch, _hot(["jp1", "jp2"]), session)
     with structlog.testing.capture_logs() as logs, pytest.raises(RequestError):
         await client.request("GET", "https://dmm.test/x")
-    assert not [e for e in logs if e["event"] in {"proxy exit failover", "proxy exit challenged"}]
+    # 会换一个出口核对一次, 两个都被拒: 谁都不暂停
+    assert [e["event"] for e in logs if e["event"].startswith("proxy exit ")].count("proxy exit failover") == 1
+    assert not [e for e in logs if e["event"] in {"proxy exit challenged", "proxy exit rejected"}]
     assert all(not r["cooling"] for r in health.snapshot())
 
 

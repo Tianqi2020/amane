@@ -19,7 +19,7 @@ import time
 from collections.abc import AsyncGenerator, Callable, Generator, Iterable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -73,6 +73,8 @@ DOWN_LADDER: tuple[float, ...] = (60.0, 300.0)
 MAX_FAILOVERS = 3
 """单次请求最多换几次出口 (再受 ``len(exits) - 1`` 限制)."""
 
+RECHECK_QUIET_S = 1800.0
+"""(fork) 换出口核对发现两个出口都被拒 (不是出口的事) 之后, 这么多秒内该 host 不再核对 (期间有过成功则立即解除)."""
 _CURL_CONNECT_CODES = frozenset({5, 7, 97})
 """libcurl: 解析不了代理 (5) / 连不上 (7) / 代理握手失败 (97)."""
 _CURL_TIMEOUT_CODE = 28
@@ -150,6 +152,8 @@ class ExitHealth:
             tuple[str, str], int
         ] = {}  # 被拒暂停的升档计数, 与 429 / 质询的 ``_Streak.count`` 分开
         self._ok_at: dict[tuple[str, str], float] = {}
+        self._blocked_rungs: dict[tuple[str, str], int] = {}  # (fork) 经换出口核对证实被拒的升档计数
+        self._refused_all: dict[str, float] = {}  # (fork) host → 核对发现两个出口都被拒的时刻
         self._pauses: dict[str, _Streak] = {}  # host → 整站暂停, 与出口无关
         self._paused_sites: dict[str, tuple[str, ...]] = {}  # host → 因此不能请求的来源
         self._specs: dict[str, ExitSpec] = {}
@@ -175,6 +179,7 @@ class ExitHealth:
         self._rejects = {k: v for k, v in self._rejects.items() if k[0] in groups}
         self._reject_rungs = {k: v for k, v in self._reject_rungs.items() if k[0] in groups}
         self._ok_at = {k: v for k, v in self._ok_at.items() if k[0] in groups}
+        self._blocked_rungs = {k: v for k, v in self._blocked_rungs.items() if k[0] in groups}
         self._notes = {k: v for k, v in self._notes.items() if k in keep}
 
     def ready_in(self, group: str, host: str) -> float:
@@ -266,6 +271,8 @@ class ExitHealth:
             entry.count = 0
         self._rejects.pop((spec.group, host), None)
         self._reject_rungs.pop((spec.group, host), None)
+        self._blocked_rungs.pop((spec.group, host), None)
+        self._refused_all.pop(host, None)
         self._ok_at[(spec.group, host)] = self.clock()
         if (spec.key, host) in self._down:
             del self._down[(spec.key, host)]
@@ -301,6 +308,30 @@ class ExitHealth:
         entry.until = max(entry.until, now + seconds)
         self._notes[spec.key] = f"rejected @ {host}"
         return seconds
+
+    def block_rejected(self, spec: ExitSpec, host: str) -> float | None:
+        """(fork) 换出口核对证实只有这个出口被拒: 按 ``BLOCK_LADDER`` 暂停该出口组 × host, 返回暂停秒数.
+        已在暂停中 (同时发出的请求陆续核对完) 时不升档, 返回 ``None``."""
+        key = (spec.group, host)
+        if self.ready_in(spec.group, host) > 0:
+            return None
+        self.remember(spec)
+        rung = self._blocked_rungs.get(key, 0)
+        seconds = BLOCK_LADDER[min(rung, len(BLOCK_LADDER) - 1)]
+        self._blocked_rungs[key] = rung + 1
+        entry = self._cool.setdefault(key, _Streak())
+        entry.until = max(entry.until, self.clock() + seconds)
+        self._notes[spec.key] = f"rejected @ {host}"
+        return seconds
+
+    def note_refused_everywhere(self, host: str) -> None:
+        """(fork) 核对用的另一个出口也被拒: 记下时间."""
+        self._refused_all[host] = self.clock()
+
+    def refused_everywhere(self, host: str) -> bool:
+        """(fork) 最近 ``RECHECK_QUIET_S`` 秒内有过「两个出口都被拒」且之后没有成功过."""
+        at = self._refused_all.get(host)
+        return at is not None and self.clock() - at < RECHECK_QUIET_S
 
     def rejects(self, spec: ExitSpec, host: str) -> int:
         """该出口组在 host 上当前连续被拒次数."""
@@ -376,9 +407,16 @@ def _cooling_error(host: str, wait: float, *, down: bool) -> ExitsUnavailable:
     return ExitsUnavailable(url, failure)
 
 
-EXIT_PACED_HOSTS: Mapping[str, float] = {"www.minnano-av.com": 6.0}
+EXIT_PACED_HOSTS: Mapping[str, float] = {"www.minnano-av.com": 6.0, "seesaawiki.jp": 5.0}
 """(fork) 主机门 (``crawlers/host_gate.py``) 按出口各算间隔的主机 → 同一个 IP 相邻两次发出请求的最小间隔 (秒). 站点按出口限速且有几个出口能用时,
 各个出口的请求可以同时进行, 每个 IP 仍不快过这个间隔; 其余主机整站一个一个来."""
+EXIT_SINGLE_FLIGHT_HOSTS = frozenset({"seesaawiki.jp"})
+"""(fork) 按出口各算时, 每个 IP 同时在途最多一个请求的主机."""
+DIRECT_AND_DEFAULT_SITES: Mapping[str, tuple[str, ...]] = {
+    "seesaawiki.jp": ("sougouwiki", "sougouwiki_film", "avwiki_perfect")
+}
+"""(fork) 主机 → 共用它的来源. 这些站没有账号, 按 IP 限速 (用户 12-17: 几个 IP 就能并行), 直连也能用; 可其中有的默认关着「使用代理」,
+按通常规则整个主机不加默认出口, 只剩直连一个 IP. 所以只要它们都没自己配出口 / 专用代理 / cookie, 这个主机就走直连加 ``network.default_exits``."""
 ACCOUNT_EXITS_KEY = "account_exits"
 """(fork) ``ExitHealth.extra`` 里多账号站各账号现在的出口 (会话键 → 出口 key) 的名字."""
 
@@ -394,6 +432,12 @@ class ExitLease:
         self.pinned = pinned
         self.url = ""
         """这次请求的网址 (多账号站按不同网址数连续被拒)."""
+        self.checked = False
+        """(fork) 本次请求已经做过换出口核对 (随 ``begin(after=)`` 传给下一次尝试)."""
+        self.recheck = False
+        """(fork) 这个出口回了 403 / 406, 下一次尝试要换别的出口组核对."""
+        self.accused: ExitSpec | None = None
+        """(fork) 本次尝试在核对的出口 (它刚拒绝过同一个请求)."""
         self._released = False
 
     @property
@@ -429,6 +473,8 @@ class ExitLease:
 
     def ok(self) -> None:
         self.router.health.succeed(self.spec, self.host)
+        if self.accused is not None:  # (fork) 别的出口成功了: 原出口确实被拒
+            self._confirm_rejected()
         if self.plan.accounts:
             self.router.rejected_urls.pop((self.spec.group, self.host), None)
         self.router.note_active(self)
@@ -452,7 +498,10 @@ class ExitLease:
         - Cloudflare 质询 (``challenged``): 计划里有多个出口且非粘性时, 该出口组在这个 host 上按 ``BLOCK_LADDER`` 暂停 (1 小时起) 并换出口;
           粘性 (账号站、登录态) 与单出口不暂停, 照原路径交给浏览器 / solver.
         - 没有质询特征的 403 / 406 (``fingerprint_trial``: 正在换指纹试探的质询不算): 非粘性、非钉住、计划里有多个出口时按出口计连续次数,
-          达到 ``REJECT_THRESHOLD`` 且别的出口近 30 分钟内在该 host 上成功过并现在可用 (只对页面 host, 资源下载不计), 暂停该出口组 (``REJECT_LADDER``) 并换; 条件不满足照常记失败.
+          达到 ``REJECT_THRESHOLD`` 且别的出口近 30 分钟内在该 host 上成功过并现在可用 (只对页面 host, 资源下载不计), 暂停该出口组 (``REJECT_LADDER``) 并换.
+        - (fork) 上一条没到暂停条件时换别的出口组核对一次 (``_ask_other_exit``, ``ExitRouter.rechecks`` 为假的 host 不做): 核对的请求成功,
+          或回了 403 / 406 / 429 / 质询之外的 4xx, 原出口按 ``BLOCK_LADDER`` 暂停; 也回 403 / 406 则与出口无关, ``RECHECK_QUIET_S`` 内
+          不再核对; 其他结果不下结论.
         - 其余 (5xx / 404 / 解析错误) 是站点的事, 不归咎出口.
         """
         router = self.router
@@ -485,6 +534,9 @@ class ExitLease:
             and len(self.plan.exits) > 1
             and router.is_page_host(self.host)  # 图床 / 资源下载的 403 (缺图等) 与出口无关
         ):
+            if self.accused is not None:  # (fork) 核对的出口也被拒: 不是出口的事, 谁都不暂停
+                router.health.note_refused_everywhere(self.host)
+                return False
             seconds = router.health.reject(self.spec, self.host, self.plan.exits)
             if seconds is not None:
                 logger.info(
@@ -497,7 +549,48 @@ class ExitLease:
                     resume_at=(datetime.now(UTC) + timedelta(seconds=seconds)).isoformat(timespec="seconds"),
                 )
                 return True
+            return self._ask_other_exit()  # (fork)
+        if (
+            self.accused is not None
+            and status is not None
+            and 400 <= status < 500
+            and status not in _REJECT_STATUSES
+            and status != 429
+            and not challenged
+            and not fingerprint_trial
+        ):  # (fork) 比如 404: 站点对这个 IP 正常应答
+            self._confirm_rejected()
         return False
+
+    def _ask_other_exit(self) -> bool:
+        """(fork) 返回是否换出口重发同一个请求. 出口已经在暂停中 (同时发出的请求陆续回 403) 时只换, 不核对.
+
+        熔断要连续几次、且别的出口成功过才暂停, 记录又只在内存: 某个出口一直被站点拒绝时, 不核对的话轮到它的请求要失败好几次."""
+        health = self.router.health
+        if not self.router.rechecks(self.host) or not any(
+            o.group != self.spec.group and health.available_in(o, self.host) <= 0 for o in self.plan.exits
+        ):
+            return False
+        if health.ready_in(self.spec.group, self.host) > 0:
+            return True
+        if self.checked or health.refused_everywhere(self.host):
+            return False
+        self.checked = self.recheck = True
+        return True
+
+    def _confirm_rejected(self) -> None:
+        """(fork) 核对证实 ``accused`` 被站点拒绝: 暂停它."""
+        assert self.accused is not None
+        seconds = self.router.health.block_rejected(self.accused, self.host)
+        if seconds is not None:
+            logger.info(
+                "proxy exit rejected",
+                sites=list(self.plan.sites),
+                exit=self.accused.name,
+                host=self.host,
+                confirmed_by=self.name,
+                pause_s=seconds,
+            )
 
     def _account_failed(
         self,
@@ -575,6 +668,7 @@ class ExitRouter:
         self.limiters = limiters
         self._network_rates = dict(network_rates or {})
         self._use: dict[str, _ExitUse] = {}
+        self._host_busy: dict[tuple[str, str], int] = {}  # (fork) (host, 出口组) 在途数, 只记单在途主机
         self._active: dict[int, str] = {}
         self._book = health.extra(LIMITER_BOOK_KEY, LimiterBook)  # 各出口的限速桶跨设置重建共用
         self._generation = self._book.next_generation()
@@ -616,6 +710,17 @@ class ExitRouter:
             return 1
         return max(1, len({spec.group for spec in plan.exits if self.health.available_in(spec, host) <= 0}))
 
+    def rest_left(self, host: str) -> float | None:
+        """(fork) ``host`` 由几个 IP 分担时, 还要多久才有一个能用 (0 = 现在就有); 只有一个 IP 时为 ``None``."""
+        plan = self.plan_for(host)
+        if plan is None or plan.scope != "exit" or plan.sticky or len({spec.group for spec in plan.exits}) < 2:
+            return None
+        return min(self.health.available_in(spec, host) for spec in plan.exits)
+
+    def rechecks(self, host: str) -> bool:
+        """(fork) ``host`` 上出口被拒时是否换出口核对."""
+        return True
+
     def rests_each_ip(self, host: str) -> bool:
         """``host`` 被限速后, 各个 IP 的休息与整站暂停是否都由路由安排 (使用 Surfshark 节点的网站). 是则主机门不再另外冷却."""
         return False
@@ -652,7 +757,7 @@ class ExitRouter:
     # -- 分配 --
 
     async def begin(self, host: str | None, *, after: ExitLease | None = None) -> ExitLease | None:
-        """给 host 的一次尝试取出口; ``after`` 是同一请求上一次尝试用的出口 (这里不用, 见 ``surfshark_exits.py``). host 不在池里返回 ``None`` (走原路径). 全部出口冷却 / 不可达时: 最早恢复在
+        """给 host 的一次尝试取出口; ``after`` 是同一请求上一次尝试用的出口: 它要求核对时 (``recheck``) 改选别的出口组. host 不在池里返回 ``None`` (走原路径). 全部出口冷却 / 不可达时: 最早恢复在
         ``ALL_COOLING_WAIT_MAX`` 秒内就等 (计入排队时间), 否则抛 ``ExitsUnavailable`` (429, ``exits_cooling``; 全不可达是 ``exits_down``)."""
         plan = self.plan_for(host)
         if plan is None or host is None:
@@ -662,11 +767,19 @@ class ExitRouter:
         pinned = _PIN.get()
         if pinned is not None:
             return self._lease(plan, pinned, host, pinned=True)
+        if after is not None and after.recheck:  # (fork) 换出口核对: 只在别的出口组里选
+            others = tuple(s for s in plan.exits if s.group != after.spec.group)
+            if (other := self._choose(replace(plan, exits=others), host)[0]) is not None:
+                lease = self._lease(plan, other, host, pinned=False)
+                lease.checked, lease.accused = True, after.spec
+                return lease
         down = False
         for _ in range(3):  # 等过一次仍没有 (被别的请求抢先重新冷却) 就再等一轮, 最多三轮
             spec, wait, down = self._choose(plan, host)
             if spec is not None:
-                return self._lease(plan, spec, host, pinned=False)
+                lease = self._lease(plan, spec, host, pinned=False)
+                lease.checked = after is not None and after.checked  # (fork)
+                return lease
             if wait > ALL_COOLING_WAIT_MAX:
                 logger.warning(
                     "proxy exits all cooling", host=host, exits=[s.name for s in plan.exits], wait_s=round(wait, 1)
@@ -719,8 +832,19 @@ class ExitRouter:
         ready = [spec for spec in candidates if self.health.ready_in(spec.group, host) <= 0]
         if (
             ready and host in EXIT_PACED_HOSTS and plan.scope == "exit"
-        ):  # 先选这个主机上最早轮到的 IP, 别的站占着哪个出口不影响
-            return min(ready, key=lambda s: (self._exit_limiter(plan, host, s).ready_in(), self._load(s))), 0.0, False
+        ):  # 先选这个主机上最早轮到的 IP, 别的站占着哪个出口不影响; (fork) 单在途主机先避开正有请求的 IP
+            return (
+                min(
+                    ready,
+                    key=lambda s: (
+                        self._host_busy.get((host, s.group), 0),
+                        self._exit_limiter(plan, host, s).ready_in(),
+                        self._load(s),
+                    ),
+                ),
+                0.0,
+                False,
+            )
         if ready:
             return min(ready, key=self._load), 0.0, False
         considered = candidates or list(plan.exits)
@@ -748,6 +872,8 @@ class ExitRouter:
 
     def _lease(self, plan: SitePlan, spec: ExitSpec, host: str, *, pinned: bool) -> ExitLease:
         self._occupy(spec)
+        if host in EXIT_SINGLE_FLIGHT_HOSTS:  # (fork)
+            self._host_busy[(host, spec.group)] = self._host_busy.get((host, spec.group), 0) + 1
         return ExitLease(self, plan, spec, host, pinned=pinned)
 
     def _occupy(self, spec: ExitSpec) -> None:
@@ -759,6 +885,9 @@ class ExitRouter:
         use = self._use.get(lease.spec.key)
         if use is not None and use.inflight > 0:
             use.inflight -= 1
+        busy = (lease.host, lease.spec.group)  # (fork)
+        if self._host_busy.get(busy, 0) > 0:
+            self._host_busy[busy] -= 1
 
     def note_active(self, lease: ExitLease) -> None:
         if lease.plan.sticky and not lease.pinned:
@@ -797,13 +926,11 @@ class ExitRouter:
         async with AsyncExitStack() as stack:
             if plan.scope == "site" or (plan.accounts and plan.is_primary(spec)):
                 await stack.enter_async_context(self.limiters.slot(host))
-            elif plan.host_concurrency:
+            elif limit := (1 if host in EXIT_SINGLE_FLIGHT_HOSTS else plan.host_concurrency):  # (fork)
                 key = (host, spec.group)
                 sem = self._host_sems.get(key)
                 if sem is None:
-                    sem = self._host_sems[key] = self._book.seats(
-                        key, plan.host_concurrency, generation=self._generation
-                    )
+                    sem = self._host_sems[key] = self._book.seats(key, limit, generation=self._generation)
                 await stack.enter_async_context(queued_semaphore(sem))
             if spec.max_concurrency:
                 exit_sem = self._exit_sems.get(spec.key)
@@ -879,13 +1006,16 @@ class ExitRouter:
                 builders.setdefault(key, _PlanBuilder()).merge(
                     site, specs, scope, sticky, rate, cfg.jitter_seconds, cfg.max_concurrency or None
                 )
+        shared = _merge_direct_and_default(  # (fork) 这些主机走直连加默认出口
+            builders, hot, site_urls, asset_domains, defaulted, named, direct, global_spec
+        )
         for site, keys in defaulted.items():  # (fork) 无账号站的默认出口: 每个出口各一份限速, 请求交给最先空出来的出口
             cfg = hot.scraping.site_config[site]
             specs = _expand(site, network.default_exits, named, direct, global_spec)
             if specs and not any(_region_ok(s, cfg.exit_region) for s in specs):
                 _warn_region_unmet(site, cfg.exit_region)
             specs = [s for s in specs if _region_ok(s, cfg.exit_region)]
-            free = [key for key in keys if key not in reserved]
+            free = [key for key in keys if key not in reserved and key not in shared]
             if not specs or not free:
                 continue
             rate = cfg.rate_limit if cfg.rate_limit is not None else network.default_rate_limit
@@ -939,6 +1069,54 @@ def _takes_default_exits(site: str, use_proxy: bool, proxy: str | None, cookie: 
     """(fork) 站点没配自己的出口时, 是否改走 ``network.default_exits``: 只限原本走全局代理 (``use_proxy`` 开、没填专用代理)、
     没配 cookie (登录态可能绑 IP) 的无账号站. 账号站 (javdb / javlibrary) 永远不用默认出口."""
     return site not in _ACCOUNT_SITES and use_proxy and not proxy and not cookie
+
+
+def _merge_direct_and_default(
+    builders: dict[str, _PlanBuilder],
+    hot: HotSettings,
+    site_urls: Mapping[str, list[str]],
+    asset_domains: Mapping[str, Iterable[str]],
+    defaulted: Mapping[str, list[str]],
+    named: Mapping[str, ExitSpec],
+    direct: ExitSpec,
+    global_spec: ExitSpec,
+) -> set[str]:
+    """(fork) 按 ``DIRECT_AND_DEFAULT_SITES`` 给主机建「直连 + 默认出口」的计划 (直连排第一), 返回建了的主机.
+
+    不建的情况 (保持通常规则): 没设默认出口或池里没有启用的出口; 其中任一站自己配了出口 / 专用代理 / cookie; 别的不适用默认出口的站也用
+    这个主机; 过滤后除直连外没有出口. 几个站限定了出口地区的话, 出口要同时符合."""
+    network = hot.network
+    done: set[str] = set()
+    if not named or not network.default_exits:
+        return done
+    keys = {
+        str(site): _site_keys(site, cfg.base_url, site_urls, asset_domains)
+        for site, cfg in hot.scraping.site_config.items()
+    }
+    for host, sites in DIRECT_AND_DEFAULT_SITES.items():
+        configs = {str(site): cfg for site, cfg in hot.scraping.site_config.items() if site in sites}
+        users = [site for site in configs if host in keys[site]]
+        if not users or any(cfg.proxy_exits or cfg.proxy or cfg.cookie for cfg in configs.values()):
+            continue
+        if any(host in found for site, found in keys.items() if site not in sites and site not in defaulted):
+            continue
+        specs = _expand(users[0], [EXIT_DIRECT, *network.default_exits], named, direct, global_spec)
+        specs = [  # 没设全局代理时的 ``global`` 就是直连, 不能算两个 IP
+            s
+            for s in specs
+            if (s.name != EXIT_GLOBAL or s.proxy is not None)
+            and all(_region_ok(s, cfg.exit_region) for cfg in configs.values())
+        ]
+        if all(s.proxy is None for s in specs):
+            continue
+        for site in users:
+            cfg = configs[site]
+            rate = cfg.rate_limit if cfg.rate_limit is not None else network.default_rate_limit
+            builders.setdefault(host, _PlanBuilder()).merge(
+                site, specs, "exit", False, rate, cfg.jitter_seconds, cfg.max_concurrency or None
+            )
+        done.add(host)
+    return done
 
 
 def _known_exits(network: NetworkConfig) -> tuple[dict[str, ExitSpec], ExitSpec, ExitSpec]:

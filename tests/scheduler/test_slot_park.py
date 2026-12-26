@@ -6,6 +6,7 @@ import asyncio
 from typing import TYPE_CHECKING, Any
 
 import pytest
+import structlog.testing
 
 from amane.aggregate import aggregate
 from amane.concurrency import net_activity
@@ -62,6 +63,22 @@ def test_lease_is_idempotent_and_respects_the_cap() -> None:
     a.unpark()
     a.unpark()
     assert reg.count == 0 and b.park()
+
+
+def test_lease_adds_up_the_time_it_was_parked() -> None:
+    now = 100.0
+    lease = SlotLease(1, ParkRegistry(1), clock=lambda: now)
+    assert lease.queued_s == 0
+    lease.park()
+    now += 2.5
+    lease.park()  # 重复让位不重新计时
+    now += 0.5
+    lease.unpark()
+    now += 10.0
+    assert lease.queued_s == 3.0
+    lease.park()
+    now += 1.0
+    assert lease.queued_s == 4.0  # 还没收回的这一段也算
 
 
 # ---------------------------------------------------------------- NetActivity
@@ -300,6 +317,29 @@ async def test_parked_task_frees_a_slot_and_resume_blocks_further_claims(repo: R
     assert worker.parked_count == 0
     worker.retire()
     await worker.drain()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("max_parked", [1, 0], ids=["让过位", "没让位"])
+async def test_completed_log_carries_queued_s(repo: Repository, max_parked: int) -> None:
+    h = _ParkingHandler()
+    worker = AsyncWorker(
+        repo=repo, handlers={TaskType.SCRAPE: h}, concurrency=1, poll_interval=0.02, max_parked=max_parked
+    )
+    await repo.create_task(TaskType.SCRAPE, payload={"i": 0})
+    with structlog.testing.capture_logs() as logs:
+        worker.start()
+        await asyncio.wait_for(h._ev(h.started, 0).wait(), 5)
+        if max_parked:
+            await _until(lambda: worker.parked_count == 1)
+            await asyncio.sleep(0.1)
+        h._ev(h.queue_end, 0).set()
+        h._ev(h.finish, 0).set()
+        await _until(lambda: any(e["event"] == "task completed" for e in logs))
+    worker.retire()
+    await worker.drain()
+    queued = next(e["queued_s"] for e in logs if e["event"] == "task completed")
+    assert queued >= 0.05 if max_parked else queued == 0
 
 
 @pytest.mark.asyncio(loop_scope="function")

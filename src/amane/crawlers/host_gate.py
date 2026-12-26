@@ -28,13 +28,14 @@ MINNANO_HOST = "www.minnano-av.com"
 MINNANO_INTERVAL = EXIT_PACED_HOSTS[MINNANO_HOST]
 """みんなのAV (演员页与作品页两个来源合计) 同一个 IP 相邻两次发出请求的最小间隔 (秒)."""
 
-SLOT_PACED_HOSTS: Mapping[str, float] = {SEESAAWIKI_HOST: 5.0}
+SLOT_PACED_HOSTS: Mapping[str, float] = {SEESAAWIKI_HOST: EXIT_PACED_HOSTS[SEESAAWIKI_HOST]}
 """(fork) 按「发出时刻间隔」限速的主机 -> 相邻两次请求发出的最小间隔 (秒): 不等上一个响应回来就可以发下一个, 但同时在途最多
 ``SLOT_MAX_IN_FLIGHT`` 个. seesaawiki.jp 单次响应约 3~4 秒, 旧做法 (串行、响应结束后再隔 3 秒) 每次合计约 6~7 秒, 几个演员任务并发时在
 门前排成长队. 新做法发出间隔 5 秒、在途最多 1 个 (即发出间隔取「5 秒」与「上一个响应结束」中晚的那个: 请求不会叠在一起, 频率上限每 5 秒一次,
 低于旧做法的名义上限 (响应很快时每 3 秒多一次); 响应约 3.4 秒的常态下与旧做法的实际速率 (约每 6.4 秒一次) 相比, 差别只在省掉响应后
 再等 3 秒的那段). 遇到 429 给这个门记冷却 (同存档门): 冷却期内排队中的和新来的请求直接以 ``rate_limited`` 失败. 其余主机仍是串行且
-从上一次结束算起."""
+从上一次结束算起. 代理池给主机配了几个 IP 时 (``ExitRouter.lanes``), 发出间隔除以 IP 数、在途上限乘 IP 数 (每个 IP 的间隔与单在途由路由保证);
+某个 IP 的 429 由路由换出口, 全部 IP 都在休息时才冷却门."""
 SLOT_MAX_IN_FLIGHT = 1
 """发出时刻间隔模式下同一主机同时在途的请求数上限."""
 
@@ -57,7 +58,7 @@ def gate_for(client: HttpClient, host: str) -> ArchiveGate:
 
 def _lanes(client: HttpClient, host: str) -> int:
     """(fork) ``host`` 正在用几个 IP 请求 (见 ``ExitRouter.lanes``)."""
-    router = client.web_client.exit_router
+    router = getattr(client.web_client, "exit_router", None)
     return router.lanes(host) if isinstance(router, ExitRouter) else 1
 
 
@@ -120,8 +121,16 @@ async def paced[T](client: HttpClient, host: str, interval: float, call: Callabl
             return await call()
         except RequestError as exc:
             if exc.http_status == 429:  # 限速: 门冷却 (取 Retry-After, 没有就 COOLDOWN_DEFAULT, 封顶 COOLDOWN_MAX)
-                retry_after = exc.failure.retry_after if exc.failure else None
-                gate.cool_down(min(retry_after if retry_after is not None else COOLDOWN_DEFAULT, COOLDOWN_MAX))
+                router = getattr(client.web_client, "exit_router", None)
+                left = router.rest_left(host) if isinstance(router, ExitRouter) else None  # (fork)
+                if left is None:
+                    retry_after = exc.failure.retry_after if exc.failure else None
+                    gate.cool_down(min(retry_after if retry_after is not None else COOLDOWN_DEFAULT, COOLDOWN_MAX))
+                elif left > 0:  # (fork) 全部 IP 都不能用: 门停到最早恢复的一个, 不另外计时
+                    gate.cool_down(min(left, COOLDOWN_MAX))
             raise
 
-    return await gate.run(slot_interval * INTERVAL_SCALE, guarded, slot_paced=True, max_in_flight=SLOT_MAX_IN_FLIGHT)
+    lanes = _lanes(client, host)  # (fork)
+    return await gate.run(
+        slot_interval * INTERVAL_SCALE / lanes, guarded, slot_paced=True, max_in_flight=SLOT_MAX_IN_FLIGHT * lanes
+    )
