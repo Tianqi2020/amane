@@ -18,7 +18,7 @@ from dataclasses import dataclass
 import structlog
 
 from ..aggregate.actor_dup import is_short_kana, is_weak_name, profile_evidence
-from ..aggregate.actor_identity import SiteStatus  # (fork)
+from ..aggregate.actor_identity import FILL_ONLY, SiteStatus  # (fork)
 from ..aggregate.actor_identity_rules import has_real_profile
 from ..aggregate.actor_pair_settle import PageList, PairSide, common_names, settle_pair  # (fork)
 from ..aggregate.actor_second_evidence import (
@@ -359,6 +359,7 @@ class StageNameUpdater:
             actor.name,
             credited,
             await self._repo.get_actor_name_credits(actor.id),
+            {r.site for r in records if r.detail.get(FILL_ONLY)},
         )
 
     async def page_backs(self, actor: Actor, meta: ActorMetadata) -> bool:

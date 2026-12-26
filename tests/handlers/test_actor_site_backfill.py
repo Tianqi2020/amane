@@ -202,7 +202,7 @@ async def test_avbase_credit_backfill_queues_only_old_snapshots_that_could_renam
     await _actor(repo, "丙", {"minnano": {"name": "丙"}})
     await _actor(repo, "丁", {"avbase": {"name": "丁"}})  # 只有一个名義, 展示名就是主名
     renamed = await _actor(repo, "戊", {"avbase": {"name": "戊戊"}})  # 展示名不是主名
-    basis = {"name": "己己", "current_name_basis": "依据"}
+    basis: dict[str, object] = {"name": "己己", "current_name_basis": "依据"}
     uncredited = await _actor(repo, "己", {"avbase": basis})  # 有依据, 没有作品署名
     await _actor(repo, "庚", {"avbase": {**basis, "name": "庚庚", "credited_names": {"庚": "2025-01-01"}}})
     checked = await _actor(repo, "辛", {"avbase": {**basis, "name": "辛辛"}})  # 页面确实没有署名, 取过了

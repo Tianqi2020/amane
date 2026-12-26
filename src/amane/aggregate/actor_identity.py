@@ -88,6 +88,7 @@ __all__ = [
     "CLAIM_HELD",
     "DEFAULT_BIRTHDAY_TIERS",
     "DEFAULT_HEIGHT_GAP_CM",
+    "FILL_ONLY",
     "INDEPENDENCE_GROUPS",
     "LIBRARY_SITE",
     "MIN_ALIAS_KEY_LEN",
@@ -1125,6 +1126,8 @@ THIN_ZERO_OVERLAP = "thin_zero_overlap"
 """(fork) 身份记录 detail 的键 (旧记录里才有, 用户 12-21 改口径后不再产生): 作品表零重合、窗口内影片不到 3 部时转 ``HELD`` 待核对."""
 ZERO_OVERLAP = "zero_overlap"
 """(fork) 身份记录 detail 的键: 页面作品表与库里该演员的影片零重合 (没判 ``FOREIGN``): 跨站作品号放行时与 ``FOREIGN`` 同一口径 (``_release_by_cross_site_numbers``)."""
+FILL_ONLY = "fill_only"
+"""(fork) 身份记录 detail 的键: 生日作证认回来的页面 (``_birthday_backed_by``): 只填空; 定艺名时能作「也记着这个名字」的依据, 不算主名的一票."""
 PAGE_MIXED = "page_mixed"
 """(fork) 身份记录 detail 的键: 作品有重合, 但官方出演者名单冲突超过比例 (``IdentityRules.foreign_conflict_ratio``) 且不少于 ``foreign_min_conflicts`` 部:
 页面的作品表混了别人的作品. 页面主名不是展示名 / 可信别名时转 ``HELD`` (``_apply_page_mixed``), 是的话照常采用."""
@@ -1582,6 +1585,7 @@ def resolve_site_results(
             and (backer := _birthday_backed_by(site, res, usable, anchored, placeholders))
         ):
             res.reasons[site] = f"页面主名不是这个演员, 展示名在页面别名里, 生日与 {backer} 一致, 只填空"
+            res.assessments[site] = dataclasses.replace(a, detail={**a.detail, FILL_ONLY: True})
             fill_only.add(site)
             continue
         if verdict is SourceVerdict.NOT_SAME:

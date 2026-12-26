@@ -1133,9 +1133,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         if unlinked := await self._repo.withdraw_unlinked_actor_pending(payload.actor_id, gone):
             rec.info("actor pending pairs lost their link", actor_id=payload.actor_id, withdrawn=unlinked)
         await self._propose_same_person(saved, resolution)
-        wiki = None if SiteName.SOUGOUWIKI in resolution.fill_only_sites else resolution.kept.get(SiteName.SOUGOUWIKI)
         pushed_actor_id, shared_alias_skipped = await self._apply_stage_name(
-            payload.actor_id, wiki, sync_nfo=payload.sync_nfo
+            payload.actor_id, resolution.kept.get(SiteName.SOUGOUWIKI), sync_nfo=payload.sync_nfo
         )
         await self._propose_cast_name_merges(
             actor, resolution, by_site

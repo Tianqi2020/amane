@@ -7,7 +7,12 @@ from datetime import date
 import pytest
 
 from amane.aggregate.film_name_credits import NameCredit
-from amane.aggregate.latest_stage_name import SOUGOUWIKI_BASIS, CurrentName, decide_current_name
+from amane.aggregate.latest_stage_name import (
+    SOUGOUWIKI_BASIS,
+    CurrentName,
+    decide_current_name,
+    settle_current_name,
+)
 from amane.crawlers.actor import ActorMetadata
 
 CREDIT = "avbase 最新原创作品 NEW-001 (2025-12-27) 的署名"
@@ -378,3 +383,35 @@ def test_newest_parallel_name_is_taken_when_two_pages_agree(official: list[str],
     }
     decided = decide_current_name(snapshots, None, "甲", official)
     assert decided is not None and decided.name == expected
+
+
+@pytest.mark.parametrize("minnano_used", [True, False])
+def test_an_old_name_page_backs_the_credited_name_and_the_result_is_stable(minnano_used: bool) -> None:
+    """生日认回来的页面主名与 avbase 署名一致: 作第二个依据, 改回这个名字; 从结果再算一遍不翻."""
+    snapshots = {"avbase": _avbase("架空ルミ", "架空ルミ", "依据")}
+    if minnano_used:
+        snapshots["minnano"] = ActorMetadata(name="架空ルミ", aliases=["架空麻耶"])
+    fill = {"minnano"}
+
+    first = settle_current_name(snapshots, None, "架空麻耶", fill_only=fill)
+
+    assert (first.name if first is not None else None) == ("架空ルミ" if minnano_used else None)
+    again = settle_current_name(snapshots, None, "架空ルミ", fill_only=fill)
+    assert again is None or again.name == "架空ルミ"
+
+
+def test_old_name_pages_do_not_count_as_main_names_against_the_credit() -> None:
+    snapshots = {
+        "avbase": _avbase("架空旧", "架空新", "依据"),
+        "avwiki_perfect": ActorMetadata(name="架空旧", aliases=["架空新"]),
+        "javstash": ActorMetadata(name="架空旧", aliases=["架空新"]),
+        "wikipedia": ActorMetadata(name="架空旧", aliases=["架空新"]),
+        "av_league": ActorMetadata(name="架空旧"),
+    }
+    old_pages = {"avwiki_perfect", "javstash", "av_league"}
+
+    counted = settle_current_name(snapshots, None, "架空新")
+    ignored = settle_current_name(snapshots, None, "架空新", fill_only=old_pages)
+
+    assert counted is not None and counted.name == "架空旧"  # 正常页面两个来源组的主名一致: 署名只是别名
+    assert ignored is None or ignored.name == "架空新"

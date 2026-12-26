@@ -72,7 +72,13 @@ def _fills_a_gap(actor: Actor, aliases: Sequence[str], site: str, accepted: Sequ
         source_group(other) != source_group(site) and str((raw.get(other) or {}).get("birthday") or "") == day
         for other in accepted
     )
-    return bool(day and backed) and any(page.get(f) and not getattr(actor, f, None) for f in REFRESHABLE_FIELDS)
+    if not (day and backed):
+        return False
+    avbase = raw.get("avbase") or {}
+    names = [str(n) for n in (avbase.get("name"), avbase.get("current_name")) if n]
+    if names and is_among(str(name), names):  # 能给艺名规则当依据 (avbase 署着页面上的主名)
+        return True
+    return any(page.get(f) and not getattr(actor, f, None) for f in REFRESHABLE_FIELDS)
 
 
 class RuleRecompute(NamedTuple):
@@ -279,7 +285,7 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
 
     async def actors_with_fillable_alias_pages(self, actor_ids: Sequence[int]) -> set[int]:
         """(fork) ``actor_ids`` 里有这种没采用的页面的: 主名是她的别名, 页面名字里有展示名, 生日与别的独立来源组已采用的页面同一天,
-        并且给得出她现在空着的字段 (``resolve_site_results`` 会把它认回来只填空)."""
+        并且给得出她现在空着的字段、或主名是 avbase 署的名字 (``resolve_site_results`` 会把它认回来只填空)."""
         out: set[int] = set()
         async with self._session() as session:
             for chunk in chunks(list(actor_ids)):
