@@ -15,10 +15,12 @@ from ..aggregate.actor_identity import (
     Evidence,
     SiteStatus,
     backed_birthdays,
+    identity_key,
     is_other_birthday,
     is_unnamed_page,
 )
 from ..aggregate.actor_merge import ACTOR_MIN_INDEPENDENT_SOURCES, NON_INDEPENDENT_SITES, site_group
+from ..aggregate.actor_unverified import ChainKind, other_owner_birthday
 from ..aggregate.birthday_precision import table_from_entries
 from ..aggregate.birthday_slip import EARLY_DAY_SITES, days_apart
 from ..aggregate.cast_counter import MIN_NAME_PART
@@ -400,6 +402,37 @@ async def _namesake_pages_and_credits(repo: Repository, actor_ids: Sequence[int]
     return found
 
 
+async def _page_id_owners(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 靠编号链采用的页面名字与生日都对不上的演员 (占位生日不扣: 宁可多选几位)."""
+    wanted = set(actor_ids)
+    records: dict[int, dict[str, tuple[str, Mapping[str, object]]]] = {}
+    for row in await repo.list_actor_identity_records():
+        if row.actor_id in wanted and row.status == SiteStatus.ACCEPTED:
+            records.setdefault(row.actor_id, {})[row.site] = (row.evidence, row.detail or {})
+    found: set[int] = set()
+    for actor_id, sites in records.items():
+        chained = [site for site, (_, detail) in sites.items() if detail.get("chain") == ChainKind.PAGE_ID]
+        if not chained or (actor := await repo.get_actor(actor_id)) is None:
+            continue
+        pages: dict[str, ActorMetadata] = {}
+        for site in sites:
+            try:
+                pages[site] = ActorMetadata.model_validate((actor.raw or {}).get(site))
+            except ValueError:
+                continue
+        verified = {
+            site: meta
+            for site, meta in pages.items()
+            if sites[site][0] == Evidence.CONFIRMED and "chain" not in sites[site][1]
+        }
+        own = identity_key(actor.name)
+        adopted = [m for s, m in pages.items() if s in verified or (m.name and identity_key(m.name) == own)]
+        days = backed_birthdays(verified, lambda site, day: False)
+        if any(site in pages and other_owner_birthday(pages[site], actor.name, adopted, days) for site in chained):
+            found.add(actor_id)
+    return found
+
+
 MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]] = {
     "PR425-cast2": _costar_pages,
     "lineage-sources": _unmatched_records,
@@ -425,6 +458,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-shared-placeholder-birthday": _shared_placeholder_birthdays,
     "actor-early-day-birthday": _early_day_birthdays,
     "actor-whole-measurement-set": _pieced_measurements,
+    "actor-page-id-owner": _page_id_owners,
 }
 
 

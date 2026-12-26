@@ -1132,6 +1132,9 @@ SHARED_PAGE = "shared_page"
 """(fork, 用户 12-21) 身份记录 detail 的键: 同一外部页库里另一位按同一条规则也照用着 (``_apply_page_claims``): 这一页自己的人物编号两边都不写."""
 THIN_ZERO_OVERLAP = "thin_zero_overlap"
 """(fork) 身份记录 detail 的键 (旧记录里才有, 用户 12-21 改口径后不再产生): 作品表零重合、窗口内影片不到 3 部时转 ``HELD`` 待核对."""
+PAGE_ID_OWNER = "page_id_owner"
+"""(fork) 身份记录 detail 的键: 别的页面写着这一页的编号, 但页面名字与生日都对不上她, 不是她 (``actor_unverified.apply_chain``):
+这一页的身份编号 (``page_claims.identity_ids``) 不归她."""
 ZERO_OVERLAP = "zero_overlap"
 """(fork) 身份记录 detail 的键: 页面作品表与库里该演员的影片零重合 (没判 ``FOREIGN``): 跨站作品号放行时与 ``FOREIGN`` 同一口径 (``_release_by_cross_site_numbers``)."""
 FILL_ONLY = "fill_only"
@@ -1411,7 +1414,7 @@ def resolve_site_results(
     _release_by_cross_site_numbers(present, res.assessments, display_keys)
     from .actor_unverified import apply_chain, settle_unadopted  # (fork) 该模块反过来用本模块
 
-    apply_chain(res, present, refs, display_name, compilations)  # (fork) 经她核对通过的页面能证明是她的
+    apply_chain(res, present, refs, display_name, compilations, placeholders)  # (fork) 经她核对通过的页面能证明是她的
     from .actor_conflict_settle import settle_votes  # (fork) 同上
 
     for site, ids in (page_ids or {}).items():  # (fork) 站点自己的人物编号记进身份记录, 供别的演员核对「同一外部页」
