@@ -193,10 +193,10 @@ def test_mount_appearing_over_empty_root_only_sets_baseline(tmp_path, watch, roo
             ),
             {"files_moved": [("d1/ABC-001.mp4", "d1/N.mp4"), ("d0/ABC-000.mp4", "d1/ABC-001.mp4")]},
         ),
-        # 同名换成别的内容.
+        # 同名换成别的内容. 原文件移到监视范围外, 不删: 删掉的文件编号可能马上给新文件用, 就成了同一个文件改了内容.
         (
-            lambda r: ((r / "d0" / "ABC-000.mp4").unlink(), _touch(r / "keep.tmp"), _touch(r / "d0/ABC-000.mp4")),
-            {"files_deleted": ["d0/ABC-000.mp4"], "files_created": ["d0/ABC-000.mp4", "keep.tmp"]},
+            lambda r: ((r / "d0" / "ABC-000.mp4").rename(r.parent / "old.tmp"), _touch(r / "d0/ABC-000.mp4")),
+            {"files_deleted": ["d0/ABC-000.mp4"], "files_created": ["d0/ABC-000.mp4"]},
         ),
         # 文件变成同名目录: 原文件移了进去, 或没了.
         (

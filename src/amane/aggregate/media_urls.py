@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from ..crawlers.models import MediaMetadata
     from .models import AggregatedMetadata
 
-__all__ = ["cid_parts", "drop_unusable_media", "known_ids", "trailer_matches"]
+__all__ = ["cid_parts", "drop_unusable_media", "is_bare_host", "known_ids", "trailer_matches"]
 
 _PREVIEW_DIRS = frozenset({"freepv", "pv"})
 _MAKER_PREFIX = re.compile(r"^(?:[a-z]_\d+|\d+)")
@@ -26,7 +26,7 @@ _CID = re.compile(r"([a-z]+)0*(\d+)[a-z]*$")
 _IMAGE_CID = re.compile(r"/(?:video|movie(?:/adult)?)/([a-z0-9_]+)/")
 
 
-def _pathless(url: str) -> bool:
+def is_bare_host(url: str) -> bool:
     """只有图床根地址: ``https://host/`` (以 ``/`` 结尾、没有文件名也没有查询串)."""
     parts = urlsplit(url)
     return parts.scheme in ("http", "https") and parts.path == "/" and not parts.query
@@ -86,8 +86,8 @@ def _result_ids(result: AggregatedMetadata, fetched: Mapping[str, MediaMetadata 
 def drop_unusable_media(result: AggregatedMetadata, fetched: Mapping[str, MediaMetadata | None], number: str) -> None:
     """见模块说明; 就地改 ``result`` 的图片与预告片字段 (连同 ``item_sources`` 里的对应项)."""
     for name in ("thumb_urls", "poster_urls", "trailer_urls"):
-        setattr(result, name, [url for url in getattr(result, name) if not _pathless(url)])
-    stills = {key: [u for u in urls if not _pathless(u)] for key, urls in result.extrafanart_urls.items()}
+        setattr(result, name, [url for url in getattr(result, name) if not is_bare_host(url)])
+    stills = {key: [u for u in urls if not is_bare_host(u)] for key, urls in result.extrafanart_urls.items()}
     result.extrafanart_urls = {key: urls for key, urls in stills.items() if urls}
     if not result.trailer_urls:
         return

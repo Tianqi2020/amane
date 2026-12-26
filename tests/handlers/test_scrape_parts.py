@@ -60,8 +60,8 @@ def _new_task() -> None:
 class _Site:
     """假爬虫: 数请求次数; ``thumb`` 为空时快照里没有封面候选."""
 
-    def __init__(self, title: str, *, thumb: str | None = None, plot: str = "") -> None:
-        self.title, self.thumb, self.plot = title, thumb, plot
+    def __init__(self, title: str, *, thumb: str | None = None, plot: str = "", still: str | None = None) -> None:
+        self.title, self.thumb, self.plot, self.still = title, thumb, plot, still
         self.calls = 0
 
     async def fetch(self, query: Any, options: Any = None) -> MediaMetadata | None:
@@ -71,6 +71,8 @@ class _Site:
             data["thumb_urls"] = [self.thumb]
         if self.plot:
             data["plot"] = self.plot
+        if self.still:
+            data["extrafanart"] = [self.still]
         return MediaMetadata.model_validate(data)
 
 
@@ -549,3 +551,32 @@ async def test_a_first_choice_duga_cover_is_recorded_as_compared(
 
     assert (await _meta(repo)).thumb_urls[0] == _DUGA
     await _assert_compared(repo, lineage, _DUGA)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_bare_host_group_is_gone_after_the_image_redo(
+    repo: Repository, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """离线采用见库里备用组只有图床根地址, 排一次只重做图片; 做完不再排."""
+    still, bare = "http://a/s1.jpg", "https://bare.invalid/"
+    env = _env(repo, resource_store, monkeypatch, javdb=_Site("javdb title", thumb="http://a/1.jpg", still=still))
+    await env.run()
+    await repo.upsert_metadata(number="MIDV-123", extrafanart_urls={"javdb": [still], "old": [bare]})
+
+    async def redo_followups() -> list[Any]:
+        _new_task()
+        result = await env.handler.handle(
+            ScrapePayload(number="MIDV-123", content_type=ContentType.CENSORED, offline=True, no_organize=True)
+        )
+        assert result.success is True, result.error
+        return [f for f in result.followups if f.key.startswith("image-redo:")]
+
+    [followup] = await redo_followups()
+    redo = ScrapePayload.model_validate(followup.payload)
+    assert redo.parts == {P.images}
+    _new_task()
+    assert (await env.handler.handle(redo)).success
+
+    urls = [url for group in (await _meta(repo)).extrafanart_urls.values() for url in group]
+    assert bare not in urls
+    assert await redo_followups() == []

@@ -20,6 +20,7 @@ from ..enums import MetadataField
 from ..media.pipeline import winner_site_first
 from ..media.placeholders import size_policy_from_config
 from ..media.stills_round import acquire_probe_first, drop_stamped
+from ..sources.answered import known_misses_scope, misses_in  # (fork)
 from ..sources.resource_context import ResourceSites, resource_context
 
 if TYPE_CHECKING:
@@ -57,10 +58,12 @@ async def run_stills_round(
     record_sources: Callable[[ObservationCollector], Awaitable[dict[str, str]]],
     revalidate_remote: bool = True,
     stored_only: Collection[str] = (),
+    known_missing: set[str] | None = None,
 ) -> dict[str, str]:
     """跑一次「只补剧照」回合 (不满足触发条件时什么都不做); 返回本回合写进第一层的 ``{站键: 快照哈希}``. 不抛异常.
 
-    ``stored_only``: ``rescue_sites`` 里这次不许请求的站 (限定范围的刮削), 只读 ``snapshots`` 里它们的快照."""
+    ``stored_only``: ``rescue_sites`` 里这次不许请求的站 (限定范围的刮削), 只读 ``snapshots`` 里它们的快照.
+    ``known_missing``: 已答过「没有」、这次不再请求的站键; 本回合新答「没有」的会并进这个集合."""
     if report is None or not report.all_gone:
         return {}
     if str(MetadataField.EXTRAFANART) in locked:
@@ -86,6 +89,7 @@ async def run_stills_round(
             record_sources=record_sources,
             revalidate_remote=revalidate_remote,
             stored_only=stored_only,
+            known_missing=known_missing,
         )
     except Exception as exc:
         task_issues.warn("补剧照回合", query.number, exc)
@@ -113,6 +117,7 @@ async def _run(
     record_sources: Callable[[ObservationCollector], Awaitable[dict[str, str]]],
     revalidate_remote: bool = True,
     stored_only: Collection[str] = (),
+    known_missing: set[str] | None = None,
 ) -> dict[str, str]:
     attempted = report.attempted
     blacklist = start_hot.scraping.field_blacklist
@@ -153,18 +158,21 @@ async def _run(
                 store, urls, client, recheck_hours=recheck, size_policy=policy, stamped_out=stamped
             )
 
-    outcome = await rescue_stills(
-        query,
-        crawlers,
-        result,
-        sites=sites,
-        scenes=scenes,
-        skipped=skipped,
-        snapshots=snapshots,
-        attempted=attempted,
-        download=download,
-        stored_only=stored_only,
-    )
+    with known_misses_scope(known_missing or ()):  # (fork)
+        outcome = await rescue_stills(
+            query,
+            crawlers,
+            result,
+            sites=sites,
+            scenes=scenes,
+            skipped=skipped,
+            snapshots=snapshots,
+            attempted=attempted,
+            download=download,
+            stored_only=stored_only,
+        )
+    if known_missing is not None:
+        known_missing |= misses_in(outcome.attempts)
     # 兜底补到的站排在分组最前: 显示与 NFO 取首组, 不能让失效的原分组继续排在前面 (与物化阶段的 winner_site_first 同一规则).
     if (reordered := winner_site_first(result.metadata.extrafanart_urls, outcome.winner)) is not None:
         result.metadata.extrafanart_urls = reordered
