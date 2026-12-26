@@ -1,5 +1,7 @@
 """(fork) 一个外部编号只归一位; 别名只差大小写 / 全半角只留一个."""
 
+import dataclasses
+
 import pytest
 from sqlmodel import select
 
@@ -167,6 +169,54 @@ async def test_an_id_without_film_evidence_does_not_depend_on_who_is_computed_fi
         assert actor is not None
         found.append((actor.provider_ids or {}).get("tmdb"))
     assert tuple(found) == expected
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["new_id", "already_hers"])
+@pytest.mark.parametrize("first", [0, 1])
+async def test_thin_evidence_wins_over_an_unwritten_page_without_evidence(
+    repo: Repository, first: int, held: bool
+) -> None:
+    """甲只对上一两部片; 乙采用的页面给着同一编号, 但没有作品证据、编号也没写在乙身上: 归甲."""
+    pages = [
+        ("avbase", ActorMetadata(name="架空甲子", film_numbers=["AAA-001"], provider_ids={"tmdb": "5"}), 1),
+        ("wikidata", ActorMetadata(name="架空乙美", provider_ids={"wikidata": "Q2", "tmdb": "5"}), 0),
+    ]
+    people: list[int] = []
+    async with repo._write_session() as session:
+        for site, page, common in pages:
+            ids = {"tmdb": "5"} if held and common else {}
+            actor = Actor(name=str(page.name), raw={site: page.model_dump(mode="json")}, provider_ids=ids)
+            session.add(actor)
+            await session.commit()
+            assert actor.id is not None
+            people.append(actor.id)
+            session.add(
+                ActorIdentityRecord(
+                    actor_id=actor.id, site=site, evidence="none", status="accepted", common_films=common
+                )
+            )
+            await session.commit()
+
+    async def recompute(actor_id: int) -> None:
+        if actor_id != people[0]:
+            await _recompute(repo, actor_id)
+            return
+        actor = await repo.get_actor(actor_id)
+        assert actor is not None
+        results = {"avbase": pages[0][1]}
+        library = build_film_refs([("AAA-001", [], "2020-01-01")])
+        resolution = resolve_site_results(results, library, display_name=actor.name, order=["avbase"])
+        found = resolution.assessments["avbase"]
+        resolution.assessments["avbase"] = dataclasses.replace(found, detail={**found.detail, "chain_thin": True})
+        merged = merge_actor_checked(results, resolution, profile_sites=["avbase"], image_sites=[])
+        fixed = await fix_profile(repo, actor, merged, resolution, results, RestoredValues())
+        await repo.update_actor(actor_id, mode=WriteMode.AUTO, provider_ids=fixed.provider_ids)
+
+    for actor_id in (people[first], people[1 - first]):
+        await recompute(actor_id)
+
+    owners = [await repo.get_actor(actor_id) for actor_id in people]
+    assert [(a.provider_ids or {}).get("tmdb") if a else None for a in owners] == ["5", None]
 
 
 async def test_a_broken_link_value_is_not_an_id(repo: Repository) -> None:

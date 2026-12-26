@@ -184,6 +184,8 @@ async def _one_owner(
                 keep = keep and (by_hand or held)  # 本来就带着的两边都不动
             elif mine and not thin:
                 await repo.drop_provider_id(other_id, key, norm, taken_by=actor.id)
+            elif mine and not theirs and normalize_id(key, (other.provider_ids or {}).get(key)) != norm:
+                pass  # (fork) 自己只对上一两部, 但对方没有证据、身上也没写着: 归自己 (先算对方时也不会写给对方)
             elif theirs or mine:  # 只有对方有证据, 或自己只对上一两部: 不写给自己, 也不撤别人的
                 keep = False
             else:
