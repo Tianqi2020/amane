@@ -838,7 +838,7 @@ async def test_minnano_plain_403_is_not_a_site_limit(rig: Rig, monkeypatch: pyte
 
 def _quick_minnano(rig: Rig) -> HotSettings:
     """站点频率也放开, 同时发的几个请求不用排很久."""
-    return rig.hot(surfshark={"sites": ["minnano"]}, network={"rate_limits": {MINNANO: 1000}})
+    return rig.hot(surfshark={"sites": ["minnano"]}, network={"rate_limits": {MINNANO: 100}})
 
 
 def _prove_minnano(rig: Rig, *codes: str) -> None:
@@ -915,17 +915,19 @@ async def test_first_request_refused_counts_toward_the_minnano_limit(rig: Rig, m
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("sites", "barred_by", "excluded"),
+    ("sites", "barred_by", "count", "excluded"),
     [
-        pytest.param(("av_league",), ("av_league",), True, id="只用一个网站"),
-        pytest.param(("av_league", "minnano"), ("minnano",), False, id="只有一个网站拦"),
-        pytest.param(("av_league", "minnano"), ("av_league", "minnano"), True, id="每个网站都拦"),
+        pytest.param(("av_league",), ("av_league",), 3, True, id="只用一个网站"),
+        pytest.param(("av_league", "minnano"), ("minnano",), 3, False, id="干净的不够时用只有一个网站拦的补足"),
+        pytest.param(("av_league", "minnano"), ("minnano",), 2, True, id="干净的够用时不选部分网站停用的"),
+        pytest.param(("av_league", "minnano"), ("av_league", "minnano"), 3, True, id="每个网站都拦"),
     ],
 )
-async def test_node_is_skipped_only_when_every_wanting_site_barred_it(
-    rig: Rig, sites: tuple[str, ...], barred_by: tuple[str, ...], excluded: bool
+async def test_barred_node_is_only_used_to_fill_up(
+    rig: Rig, sites: tuple[str, ...], barred_by: tuple[str, ...], count: int, excluded: bool
 ) -> None:
-    hot = rig.hot(surfshark={"sites": list(sites)})
+    # 只留 aa / bb / cc 三个节点可选
+    hot = rig.hot(surfshark={"sites": list(sites), "node_count": count, "skip_nodes": list(CODES[3:])})
     await rig.client(ByProxy(), hot, site=sites[0])
     for site in sites:
         rig.line.exits(site)
