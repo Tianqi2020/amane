@@ -204,17 +204,19 @@ async def test_only_rows_stuck_on_identity_marks_are_recomputed(
     repo: Repository, layers: tuple[LineageStore, SourcesStore]
 ) -> None:
     lineage, sources = layers
-    cases: tuple[tuple[int, recompute_store.Status, str], ...] = (
-        (1, "differs", "采用后快照身份标记仍没改: avbase"),
-        (2, "differs", "采用后仍是原值: title"),
-        (3, "same", "采用后快照身份标记仍没改: avbase"),
+    cases: tuple[tuple[str, recompute_store.Status, str], ...] = (
+        ("ZZT-041", "differs", "采用后快照身份标记仍没改: avbase"),
+        ("ZZT-042", "differs", "采用后仍是原值: title"),
+        ("ZZT-043", "same", "采用后快照身份标记仍没改: avbase"),
     )
-    for metadata_id, status, note in cases:
-        row = recompute_store.result_row(
-            run_id="r", metadata_id=metadata_id, number=f"ZZT-04{metadata_id}", variant="", status=status
-        )
+    ids: list[int] = []
+    for number, status, note in cases:
+        meta = await repo.upsert_metadata(number=number)
+        assert meta.id is not None
+        ids.append(meta.id)
+        row = recompute_store.result_row(run_id="r", metadata_id=meta.id, number=number, variant="", status=status)
         await recompute_store.save_results(lineage, [row], note=note)
-    assert await movie_targets(["identity-marks-cleared"], repo, lineage, sources) == {1}
+    assert await movie_targets(["identity-marks-cleared"], repo, lineage, sources) == {ids[0]}
 
 
 @pytest.mark.asyncio
