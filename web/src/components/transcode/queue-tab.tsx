@@ -10,7 +10,7 @@ import {
 } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 import type { TranscodeItem, TranscodeStatusResponse } from "@/client/types.gen";
-import { QueryError } from "@/components/cloud115/query-error";
+import { QueryError } from "@/components/common/query-error";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { TabToolbar } from "@/components/common/tab-toolbar";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";

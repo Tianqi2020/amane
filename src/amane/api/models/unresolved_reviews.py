@@ -222,3 +222,4 @@ class ImageGroupResolveResponse(BaseModel):
 class ActorFieldResolveResponse(BaseModel):
     id: int
     status: str
+    batch_id: str | None = None  # (fork) 拆分的纠正批次号, 撤销用

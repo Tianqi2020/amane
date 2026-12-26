@@ -261,7 +261,7 @@ async def test_undo_is_submitted_as_a_task(desk: Desk) -> None:
     assert submitted.status_code == 202
     task = await desk.repo.get_task(submitted.json()["task_id"])
     assert task is not None and task.payload["undo_batch"] == -row.id
-    assert (await desk.client.get("cloud115/batches")).json() == []  # 换包不混进整理批次
+    assert (await desk.client.get("cloud115/batches")).json() == {"items": [], "total": 0}  # 换包不混进整理批次
 
 
 async def test_transfer_check(desk: Desk) -> None:

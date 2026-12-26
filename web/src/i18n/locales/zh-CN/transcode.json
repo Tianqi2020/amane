@@ -17,7 +17,9 @@
     "trials": "已试 {{count}} 种参数",
     "stopped": "停下了: {{reason}}",
     "speed": "每秒 {{value}} 帧",
-    "left": "约 {{count}} 分钟"
+    "left": "约 {{count}} 分钟",
+    "title": "转码进度",
+    "hint": "现在在做什么、一共省了多少、文件放在哪"
   },
   "phase": {
     "paused": "已暂停",
@@ -173,7 +175,7 @@
     "alreadyTranscoded": "转码过的, 不能再转",
     "noFolder": "还没设置取回的影片放在哪. 点「看别的位置」选一个文件夹或文件",
     "empty": "这里没有视频",
-    "noFresh": "这里的都转过了"
+    "noFresh": "这里没有还没排过队的原档"
   },
   "replace": {
     "viewLabel": "看哪些",
@@ -197,5 +199,6 @@
     "replaced": "共 {{total}} 件, 换好 {{count}} 件",
     "restored": "共 {{total}} 件, 换回 {{count}} 件",
     "moreProblems": "还有 {{count}} 件没换成"
-  }
+  },
+  "soundSettingsLink": "声纹设置 (在「转码」页)"
 }

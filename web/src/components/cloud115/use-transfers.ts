@@ -78,21 +78,25 @@ export function useTransferActions() {
     retry: useAppMutation({
       mutationOptions: cloud115JobsRetryMutation(),
       successToast: queued,
+      toastKind: "submitted",
       onSuccess,
     }),
     upload: useAppMutation({
       mutationOptions: cloud115JobsUploadMutation(),
       successToast: queued,
+      toastKind: "submitted",
       onSuccess,
     }),
     undiscard: useAppMutation({
       mutationOptions: cloud115JobsUndiscardMutation(),
       successToast: queued,
+      toastKind: "submitted",
       onSuccess,
     }),
     relocate: useAppMutation({
       mutationOptions: cloud115JobsRelocateMutation(),
       successToast: queued,
+      toastKind: "submitted",
       onSuccess,
     }),
     download: useAppMutation({
@@ -106,32 +110,38 @@ export function useTransferActions() {
               held: skipped.filter((item) => item.reason === "held").length,
               noLinks: skipped.filter((item) => item.reason === "no_links").length,
             }),
+      toastKind: ({ queued: count }) => (count > 0 ? "submitted" : "warning"),
       onSuccess,
     }),
     anotherPost: useAppMutation({
       mutationOptions: cloud115JobsAnotherPostMutation(),
       successToast: queued,
+      toastKind: "submitted",
       onSuccess,
     }),
     accept: useAppMutation({
       mutationOptions: cloud115JobsAcceptMutation(),
       successToast: queued,
+      toastKind: "submitted",
       onSuccess,
     }),
     fetchCloud: useAppMutation({
       mutationOptions: cloud115JobsFetchCloudMutation(),
       invalidates: downloads,
       successToast: queued,
+      toastKind: "submitted",
       onSuccess,
     }),
     moveCloud: useAppMutation({
       mutationOptions: cloud115JobsCloudMoveMutation(),
       successToast: queued,
+      toastKind: "submitted",
       onSuccess,
     }),
     fetch: useAppMutation({
       mutationOptions: cloud115JobsFetchMutation(),
       successToast: () => t("transfers.queued", { count: 1 }),
+      toastKind: "submitted",
       onSuccess,
     }),
   };

@@ -15,7 +15,7 @@ interface ReviewCase {
 }
 
 const CASES: ReviewCase[] = [
-  { tab: "nfo", action: "用网上", doneView: "已人工选定" },
+  { tab: "nfo", action: "用网上", doneView: "已处理" },
   { tab: "series", action: "以文件夹为准", doneView: "已处理" },
   { tab: "duplicates", action: "两个都留", doneView: "已处理" },
   { tab: "identity", action: "是同一部片", doneView: "已处理" },

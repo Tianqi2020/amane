@@ -1,6 +1,5 @@
 // (fork) 设置 › 封面标记: 每种封面上的标记显示与否、放在哪、什么样子. 登记表见 lib/cover-marks/registry.ts.
 import {
-  Alert,
   Button,
   Center,
   Group,
@@ -18,6 +17,7 @@ import { useTranslation } from "react-i18next";
 import type { CoverMarkPosition } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
+import { QueryError } from "@/components/common/query-error";
 import { ScrollTabsList } from "@/components/common/scroll-tabs-list";
 import { useCoverMarkSettings } from "@/hooks/use-cover-mark-settings";
 import { confirm } from "@/lib/confirm";
@@ -45,19 +45,17 @@ export function CoverMarksPage() {
   const editor = useRef<HTMLDivElement>(null);
   const images = useSampleImages(surface);
 
-  if (error)
-    return (
-      <Alert color="red" title={t("preview.loadError")}>
-        <Button size="xs" variant="default" onClick={retry}>
-          {t("common:actions.retry")}
-        </Button>
-      </Alert>
-    );
+  // 刷新失败时设置还在手头, 照常能编辑, 错误摆在上面.
+  const failure = error != null && (
+    <QueryError title={t("preview.loadError")} error={error} onRetry={retry} />
+  );
   if (!ready)
     return (
-      <Center py="xl">
-        <Loader size="sm" />
-      </Center>
+      failure || (
+        <Center py="xl">
+          <Loader size="sm" />
+        </Center>
+      )
     );
 
   const marks = resolveMarks(surface, overrides, scheme);
@@ -97,6 +95,7 @@ export function CoverMarksPage() {
 
   return (
     <Stack gap="md" className={classes.page} data-testid="cover-marks-page">
+      {failure}
       <Group justify="space-between" align="flex-start" gap="sm">
         <Text size="sm" c="dimmed" flex="1 1 18rem">
           {t("intro")}

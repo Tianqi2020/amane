@@ -1,6 +1,7 @@
 import {
   Badge,
   Button,
+  Center,
   Group,
   Loader,
   Select,
@@ -34,7 +35,9 @@ import type { GenreItem, GenreReviewItem } from "@/client/types.gen";
 import { GenreCanonicalizeCounts } from "@/components/task/task-result-panel";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
+import { EmptyState } from "@/components/common/empty-state";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
+import { QueryError } from "@/components/common/query-error";
 import { ListPagination } from "@/components/common/list-pagination";
 import { SortableTh } from "@/components/common/sortable-th";
 import { useLocalSort, useSortedRows, type SortAccessors } from "@/lib/table-sort";
@@ -532,67 +535,113 @@ function CatalogTab() {
   );
 }
 
-/** 标签类别表 (标签管理的「类别」页签): 按 JavLibrary 类别表收敛标签 (先预览再执行), 待审映射的判定, 类别显示名的编辑. */
-/** 分类映射、译名、显示名的修改记录 (含启动时改判的手工映射), 可撤销; 影片标签由下一次收敛跟上. */
+/** 分类映射、译名、显示名的改动记录 (含启动时改判的手工映射), 可撤销; 影片标签由下一次收敛跟上. */
 function ChangesTab() {
-  const { t } = useTranslation("metadata");
+  const { t } = useTranslation(["metadata", "common"]);
   const queryClient = useQueryClient();
   const onError = useErrorToast();
   const changes = useQuery(listGenreChangesOptions());
+  const genres = useQuery(listGenresOptions());
   const revert = useMutation({
     ...revertGenreChangeMutation(),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: listGenreChangesQueryKey() }),
+    onSuccess: () => {
+      notifications.show({ color: "teal", message: t("genreCanon.changes.reverted") });
+      // 「类别」「待审」两个页签读的也是这些映射与名称.
+      void queryClient.invalidateQueries({ queryKey: listGenreChangesQueryKey() });
+      void queryClient.invalidateQueries({ queryKey: listGenresOptions().queryKey });
+      void queryClient.invalidateQueries({ queryKey: listGenreReviewsOptions().queryKey });
+      void queryClient.invalidateQueries({ queryKey: [{ _id: "listFacets" }] });
+    },
     onError,
   });
-  if (changes.data == null) return <Loader size="sm" />;
-  if (changes.data.length === 0)
+  // (fork) 刷新失败时手头的旧数据照常列出, 错误摆在上面.
+  const failure = changes.error != null && (
+    <QueryError
+      error={changes.error}
+      title={t("genreCanon.changes.loadError")}
+      onRetry={() => void changes.refetch()}
+    />
+  );
+  if (changes.data == null) {
     return (
-      <Text size="sm" c="dimmed">
-        {t("genreCanon.changes.empty")}
-      </Text>
+      failure || (
+        <Center py="xl">
+          <Loader size="sm" />
+        </Center>
+      )
     );
-  const shown = (row: Record<string, unknown> | null) =>
-    row == null
-      ? "—"
-      : String(
-          row.translated ??
-            row.zh_cn ??
-            [row.action, row.code ?? row.keep_name].filter(Boolean).join(" "),
-        );
+  }
+  if (changes.data.length === 0) {
+    return failure || <EmptyState message={t("genreCanon.changes.empty")} />;
+  }
+
+  const category = (code: unknown) => {
+    const found = genres.data?.items.find((g) => g.code === code);
+    return found ? `${found.zh_cn} (${found.ja})` : String(code);
+  };
+  /** 改动前后: 用「待审」页签的叫法. */
+  const shown = (log: string, row: Record<string, unknown> | null) => {
+    if (row == null) {
+      return log === "genre_name" ? t("genreCanon.changes.builtin") : t("genreCanon.changes.none");
+    }
+    if (log === "tag_translation") return String(row.translated);
+    if (log === "genre_name") return [row.zh_cn, row.zh_tw].filter(Boolean).join(" / ");
+    if (row.action === "map") return t("genreCanon.review.mapTo", { name: category(row.code) });
+    if (row.action === "attr") return t("genreCanon.review.attr");
+    if (row.action === "review") return t("genreCanon.changes.review");
+    const keep = t("genreCanon.review.keep");
+    return row.keep_name ? `${keep}: ${String(row.keep_name)}` : keep;
+  };
+
   return (
-    <Table fz="xs">
-      <Table.Thead>
-        <Table.Tr>
-          <Table.Th>{t("genreCanon.changes.tag")}</Table.Th>
-          <Table.Th>{t("genreCanon.changes.before")}</Table.Th>
-          <Table.Th>{t("genreCanon.changes.after")}</Table.Th>
-          <Table.Th />
-        </Table.Tr>
-      </Table.Thead>
-      <Table.Tbody>
-        {changes.data.map((c) => (
-          <Table.Tr key={c.id}>
-            <Table.Td>{c.source_name}</Table.Td>
-            <Table.Td>{shown(c.before)}</Table.Td>
-            <Table.Td>{shown(c.after)}</Table.Td>
-            <Table.Td>
-              <Button
-                size="compact-xs"
-                variant="default"
-                leftSection={<IconRestore size={12} />}
-                loading={revert.isPending && revert.variables?.path.change_id === c.id}
-                onClick={() => revert.mutate({ path: { change_id: c.id } })}
-              >
-                {t("genreCanon.changes.revert")}
-              </Button>
-            </Table.Td>
-          </Table.Tr>
-        ))}
-      </Table.Tbody>
-    </Table>
+    <Stack gap="sm">
+      {failure}
+      <Text size="xs" c="dimmed">
+        {t("genreCanon.changes.limit")}
+      </Text>
+      <Table.ScrollContainer minWidth={560} type="native">
+        <Table fz="xs">
+          <Table.Thead>
+            <Table.Tr>
+              <Table.Th>{t("genreCanon.changes.time")}</Table.Th>
+              <Table.Th>{t("genreCanon.changes.tag")}</Table.Th>
+              <Table.Th>{t("genreCanon.changes.before")}</Table.Th>
+              <Table.Th>{t("genreCanon.changes.after")}</Table.Th>
+              <Table.Th />
+            </Table.Tr>
+          </Table.Thead>
+          <Table.Tbody>
+            {changes.data.map((c) => (
+              <Table.Tr key={c.id}>
+                <Table.Td>{new Date(c.created_at).toLocaleString()}</Table.Td>
+                {/* 改显示名的记录, 名称一栏存的是类别代码 */}
+                <Table.Td>
+                  {c.log === "genre_name" ? category(c.source_name) : c.source_name}
+                </Table.Td>
+                <Table.Td>{shown(c.log, c.before)}</Table.Td>
+                <Table.Td>{shown(c.log, c.after)}</Table.Td>
+                <Table.Td>
+                  <Button
+                    size="compact-xs"
+                    variant="default"
+                    leftSection={<IconRestore size={12} />}
+                    style={{ flexShrink: 0 }}
+                    loading={revert.isPending && revert.variables?.path.change_id === c.id}
+                    onClick={() => revert.mutate({ path: { change_id: c.id } })}
+                  >
+                    {t("genreCanon.changes.revert")}
+                  </Button>
+                </Table.Td>
+              </Table.Tr>
+            ))}
+          </Table.Tbody>
+        </Table>
+      </Table.ScrollContainer>
+    </Stack>
   );
 }
 
+/** 标签类别表 (标签管理的「类别」页签): 按 JavLibrary 类别表收敛标签 (先预览再执行), 待审映射的判定, 类别显示名的编辑. */
 export function GenreCanonBody() {
   const { t } = useTranslation("metadata");
   return (

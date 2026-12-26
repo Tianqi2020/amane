@@ -77,7 +77,9 @@
     "badge": "Done, {{times}} problems",
     "title": "Finished with problems",
     "item": "{{step}} ({{subject}}): {{reason}} × {{times}}",
-    "redoFailed": "Redo failed items",
+    "itemNoSubject": "{{step}}: {{reason}} × {{times}}",
+    "redoFailed": "Retry failed items",
+    "redoSubmitted": "Retry submitted",
     "imageStep": {
       "cover": "Cover not downloaded",
       "poster": "Poster not downloaded",
@@ -243,8 +245,8 @@
         "queue_timeout": "queue timeout",
         "fetch_timeout": "fetch timeout"
       },
-      "hint": "Temporarily failed sources returned no data this time (this is not \"not found\"). They are retried automatically with backoff (can be turned off in settings), retried when a site recovers, and listed in the site gaps of source lineage for one-click retry.",
-      "permanentHint": "Permanent failures will not get better on retry, so they are not retried automatically. Retry them manually (choose \"permanent\" in the site gaps of source lineage) or retry this task."
+      "hint": "Temporarily failed sources returned no data this time (this is not \"not found\"). They are retried automatically with backoff (can be turned off in settings), and retried when a site recovers. To fetch them now, open \"More scrape options\" on the film page, pick \"Specific sites only...\" and select these sources.",
+      "permanentHint": "Permanent failures will not get better on retry, so they are not retried automatically. To retry, open \"More scrape options\" on the film page, pick \"Specific sites only...\" and select these sources."
     },
     "rescueReport": {
       "accepted": "Rescue source {{site}}: used ({{fields}})",
@@ -348,7 +350,7 @@
         "subtitle_target_exists": "Subtitle target path already holds another file",
         "series_mismatch": "Series folder does not match the series, awaiting review",
         "duplicate": "The library already has the same number and version, awaiting review",
-        "identity_unconfirmed": "Video identity awaiting review (legacy NFO differs a lot from the online data, or the duration does not match the listed runtime)",
+        "identity_unconfirmed": "Video identity awaiting review (the online sources disagree, or the duration does not match the listed runtime)",
         "unresolved_reviews": "This film still has unresolved reviews (field conflicts, actor / studio spellings, unmasking, co-stars, cover images); it stays in place until they are handled in Reviews > Pre-organize check",
         "segments_pending": "Other parts of this multi-part copy are not scraped yet; auto organize waits and resumes once they are (manual organize is not held)"
       },
@@ -1417,7 +1419,7 @@
       },
       "sync_nfo": {
         "label": "Sync NFO after merging",
-        "description": "Rewrite the affected films' NFO files after a merge or rename (also needs the \"Rewrite NFO after merging\" setting). When off, only the database changes and those NFO files are marked as needing a rewrite"
+        "description": "Rewrite the affected films' NFO files after a merge or rename (also needs the \"Rewrite NFO after merging, renaming or deleting\" setting). When off, only the database changes and those NFO files are marked as needing a rewrite"
       }
     },
     "actor_dup_merge": {
@@ -1431,7 +1433,7 @@
       },
       "sync_nfo": {
         "label": "Sync NFO after merging",
-        "description": "Rewrite the affected films' NFO files after a merge or rename (also needs the \"Rewrite NFO after merging\" setting). When off, only the database changes and those NFO files are marked as needing a rewrite"
+        "description": "Rewrite the affected films' NFO files after a merge or rename (also needs the \"Rewrite NFO after merging, renaming or deleting\" setting). When off, only the database changes and those NFO files are marked as needing a rewrite"
       }
     },
     "facet_names_sync": {
@@ -1548,8 +1550,8 @@
   "worker": {
     "pause": "Pause",
     "resume": "Resume",
-    "pausedByUser": "You paused the task engine at {{time}} (it stays paused after a restart)",
-    "pausedBySystem": "A script paused the task engine at {{time}} (it stays paused after a restart)"
+    "pausedByUser": "You paused the task queue at {{time}} (it stays paused after a restart)",
+    "pausedBySystem": "The app paused the task queue at {{time}} (it stays paused after a restart)"
   },
   "groups": {
     "kind": {
@@ -1660,7 +1662,7 @@
   },
   "rescueFailed": {
     "badge": "Fallback site failed",
-    "badgeTooltip": "A fallback source request failed during this scrape (not a plain miss) and is not yet filled; retry it from Source tracing, site gaps",
+    "badgeTooltip": "A fallback source request failed during this scrape (not a plain miss) and is not yet filled. Expand the row to see which sources and whether they will be retried automatically",
     "filter": "Fallback site failed",
     "filterHint": "Combined with the status / type filters (all must match). Lists only tasks with an unresolved fallback-source failure; they drop off once the site answers for that film."
   },
@@ -1702,5 +1704,5 @@
     "selectedMessage_other": "Cancel the unfinished work of {{count}} selected items? Each one is cancelled together with its queued or running follow-ups (organize, actor info, ...); running tasks are interrupted right away. Finished tasks are kept.",
     "selectedConfirm": "Cancel these tasks"
   },
-  "retryWaiting": "Automatic retry {{attempt}} of 5, starts at {{time}}"
+  "retryWaiting": "Automatic retry {{attempt}}, starts at {{time}}"
 }

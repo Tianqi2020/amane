@@ -18,11 +18,14 @@ import { confirm } from "@/lib/confirm";
  */
 export function ReviewSuggestButtons({
   kind,
-  size = "xs",
+  size = "sm",
+  part,
   onChanged,
 }: {
   kind: ReviewSuggestionKind;
   size?: "xs" | "sm";
+  /** 只要其中一个按钮时给 (落盘前确认把「先判」收进「更多」); 缺省两个都显示. */
+  part?: "ask" | "confirm";
   /** 批量确认后待审列表要重取. */
   onChanged: () => void;
 }) {
@@ -78,20 +81,26 @@ export function ReviewSuggestButtons({
         threshold: Math.round((data?.threshold ?? 0.8) * 100),
       }),
       confirmLabel: t("reviewSuggest.confirm"),
+      danger: false,
     });
     if (ok) run.mutate({ ...query, body: {} });
   }
+  const showAsk = part !== "confirm";
+  const showConfirm = part !== "ask" && total > 0;
+  if (!showAsk && !showConfirm) return null;
   return (
     <Group gap="xs">
-      <Button
-        size={size}
-        variant="default"
-        loading={ask.isPending}
-        onClick={() => ask.mutate(query)}
-      >
-        {t("reviewSuggest.ask")}
-      </Button>
-      {total > 0 && (
+      {showAsk && (
+        <Button
+          size={size}
+          variant="default"
+          loading={ask.isPending}
+          onClick={() => ask.mutate(query)}
+        >
+          {t("reviewSuggest.ask")}
+        </Button>
+      )}
+      {showConfirm && (
         <Button
           size={size}
           variant="light"

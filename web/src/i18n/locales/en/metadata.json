@@ -170,6 +170,7 @@
     },
     "filter": {
       "title": "Compilations",
+      "level": "Reliability",
       "presence": "Source films",
       "kinds": {
         "clips": "Clip collection",
@@ -373,7 +374,7 @@
     "commentSortNewest": "Newest first",
     "commentSortOldest": "Oldest first",
     "deleteCommentTitle": "Delete comment",
-    "deleteCommentMessage": "You can restore it under Data › Change history",
+    "deleteCommentMessage": "You can restore it under Logs & data › Change history",
     "playTrailer": "Play trailer",
     "closeTrailer": "Close trailer",
     "trailerFailed": "This trailer could not be played",
@@ -652,7 +653,6 @@
       "suspect": "Possible wrong person",
       "unverified": "Page name not corroborated, not used, needs review",
       "conflict": "Conflicting values (pending review)",
-      "isHer": "This is her",
       "adopted": "Confirmed; recomputing the profile from cache",
       "trustFailed": "Request failed",
       "trust": "Trust this site",
@@ -691,7 +691,7 @@
   },
   "notFound": "Film not found",
   "invalidId": "Invalid film ID",
-  "confirmDelete": "Delete film #{{id}}? You can restore it under Data › Change history",
+  "confirmDelete": "Delete film #{{id}}? You can restore it under Logs & data › Change history",
   "empty": "No films",
   "editor": {
     "title": {
@@ -870,7 +870,7 @@
     "deleteData": {
       "action": "Delete data",
       "title": "Delete discarded film data",
-      "confirmOne": "Deletes all data of {{number}} in the app (movie record, links, cached and manually imported images and trailers, processing records, scraped pages that belong only to it). What is removed goes to change history and can be restored as a batch until it expires (disk space is not freed before then). Nothing on the NAS or 115 is touched. Key records are kept, so the packs on 115 can still be opened later. Continue?",
+      "confirmOne": "Deletes all data of {{number}} in the app (movie record, links, cached and manually imported images and trailers, processing records, scraped pages that belong only to it). What is removed goes to Logs & data › Change history and can be restored as a batch until it expires (disk space is not freed before then). Nothing on the NAS or 115 is touched. Key records are kept, so the packs on 115 can still be opened later. Continue?",
       "confirm": "Delete data",
       "done": "Film data deleted",
       "failed": "Delete failed",
@@ -883,7 +883,7 @@
       "doneAll_one": "Data of 1 discarded film deleted",
       "doneAll_other": "Data of {{count}} discarded films deleted",
       "incomplete": "Some data could not be removed yet; it will be retried at next start (see logs)",
-      "confirmAll": "Deletes the data of all {{count}} discarded movies in the app (records, links, cached and imported images and trailers, processing records, their own scraped pages). What is removed goes to change history and can be restored as a batch until it expires (disk space is not freed before then). Nothing on the NAS or 115 is touched. Key records are kept, so the packs on 115 can still be opened later. Continue?"
+      "confirmAll": "Deletes the data of all {{count}} discarded movies in the app (records, links, cached and imported images and trailers, processing records, their own scraped pages). What is removed goes to Logs & data › Change history and can be restored as a batch until it expires (disk space is not freed before then). Nothing on the NAS or 115 is touched. Key records are kept, so the packs on 115 can still be opened later. Continue?"
     },
     "pack": {
       "video": "Video pack",
@@ -1096,17 +1096,17 @@
     "openMetadata": "Open film list",
     "repair": "Repair translations and tags",
     "repairTitle": "Repair tag translations and tag glyphs",
-    "repairBody": "This will: 1. delete automatic translations whose original has no kana and no letters (such tags are only glyph-converted and never stored), together with the Chinese-to-Japanese alias rules they produced; 2. rename library tags to the target glyphs (kanji-only tags are converted, tags with kana follow the table, same-key tags are merged); 3. rename library tags named after a deleted translation back to the target glyphs of their original; 4. rewrite NFO files of affected films (controlled by the NFO rewrite setting; staging libraries are not touched). Requires tag translation on with a Chinese target; safe to run again.",
+    "repairBody": "This will: 1. delete automatic translations whose original has no kana and no letters (such tags are only glyph-converted and never stored), together with the Chinese-to-Japanese alias rules they produced; 2. rename library tags to the target glyphs (kanji-only tags are converted, tags with kana follow the table, same-key tags are merged); 3. rename library tags named after a deleted translation back to the target glyphs of their original; 4. rewrite NFO files of affected films (controlled by the \"Rewrite NFO after merging, renaming or deleting\" setting; staging libraries are not touched). Requires tag translation on with a Chinese target; safe to run again.",
     "repairSubmitted": "Repair task submitted; see the task page for the result.",
     "leftover": "Translate leftover tags",
     "leftoverDryRun": "Dry run (list only)",
     "leftoverTitle": "Translate library tags that still contain kana",
-    "leftoverBody": "Finds library tags that still contain kana and have no row in the table, and translates them with the same translator the scraper uses (no re-scrape). Usable translations are stored in the table (automatic) and the library tags are renamed, merging when the new name already exists; affected NFO files are then rewritten (controlled by the NFO rewrite setting). Translations that still contain kana, and failures, are left alone and listed in the task result. The database is backed up first. Promotion names, glued tags and file-attribute tags are not translated. Run the dry run first and clean up junk tags before translating for real. Requires LLM translation enabled and tag translation on.",
+    "leftoverBody": "Finds library tags that still contain kana and have no row in the table, and translates them with the same translator the scraper uses (no re-scrape). Usable translations are stored in the table (automatic) and the library tags are renamed, merging when the new name already exists; affected NFO files are then rewritten (controlled by the \"Rewrite NFO after merging, renaming or deleting\" setting). Translations that still contain kana, and failures, are left alone and listed in the task result. The database is backed up first. Promotion names, glued tags and file-attribute tags are not translated. Run the dry run first and clean up junk tags before translating for real. Requires LLM translation enabled and tag translation on.",
     "leftoverDryRunSubmitted": "Dry run submitted; see the task page for the result.",
     "leftoverSubmitted": "Translate task submitted; see the task page for the result.",
     "nfoRepair": "Clean legacy NFO tags",
     "nfoRepairTitle": "Clean generated tags imported from legacy NFO files",
-    "nfoRepairBody": "This will: 1. remove generated entries from film tags: file marks (Chinese subtitles, resolution, frame rate), label-style tags such as \"Studio: X\", tags equal to the number prefix, and promotion names (containing \"%OFF\" or \"セール\"); these are written from the actual files and are not genres; 2. split \"X·4P\" tags broken by older tools back into X and \"3P・4P\" (X must be an existing tag); 3. delete tags left without films that are not favorites; 4. rewrite NFO files of affected films (controlled by the NFO rewrite setting; staging libraries are not touched; file marks stay under the file-mark updater and are not touched here). Does not need tag translation; safe to run again.",
+    "nfoRepairBody": "This will: 1. remove generated entries from film tags: file marks (Chinese subtitles, resolution, frame rate), label-style tags such as \"Studio: X\", tags equal to the number prefix, and promotion names (containing \"%OFF\" or \"セール\"); these are written from the actual files and are not genres; 2. split \"X·4P\" tags broken by older tools back into X and \"3P・4P\" (X must be an existing tag); 3. delete tags left without films that are not favorites; 4. rewrite NFO files of affected films (controlled by the \"Rewrite NFO after merging, renaming or deleting\" setting; staging libraries are not touched; file marks stay under the file-mark updater and are not touched here). Does not need tag translation; safe to run again.",
     "nfoRepairSubmitted": "Cleanup task submitted; see the task page for the result."
   },
   "genreCanon": {
@@ -1117,7 +1117,7 @@
       "converge": "Converge",
       "review": "Review",
       "catalog": "Genres",
-      "changes": "Changes"
+      "changes": "Category changes"
     },
     "converge": {
       "intro": "Preview first, then run. Tags missing from the table are judged by the LLM (needs the NFO import LLM enabled); uncertain ones go to Review and are kept as they are until decided.",
@@ -1165,7 +1165,14 @@
       "tag": "Tag",
       "before": "Before",
       "after": "After",
-      "revert": "Undo"
+      "revert": "Undo",
+      "time": "Time",
+      "review": "Needs review",
+      "none": "None",
+      "builtin": "Default name",
+      "reverted": "Undone",
+      "loadError": "Failed to load category changes",
+      "limit": "Only the latest 200 are listed."
     }
   },
   "completeness": {

@@ -4,7 +4,7 @@
   "restoreBatch": "整批恢复",
   "detail": "改了什么",
   "search": "按名称查找",
-  "summary": "共 {{total}} 条, 留档占 {{size}} MB",
+  "summary": "共 {{total}} 条, 留档占 {{size}}",
   "empty": "没有记录",
   "failed": "操作失败",
   "bySystem": "程序自动",
@@ -29,15 +29,15 @@
   },
   "result": {
     "already": "这条已经恢复过了",
-    "restored": "已放回 {{value}} 项",
-    "missing": "{{value}} 行没能放回:",
-    "skipped": "{{value}} 处没有改回:"
+    "restored": "已恢复 {{value}} 项",
+    "missing": "{{value}} 行没能恢复:",
+    "skipped": "{{value}} 处没有恢复:"
   },
   "close": "关闭",
   "toast": {
     "undo": "撤销",
     "done": "已撤销 {{value}} 项",
-    "partial": "已撤销 {{value}} 项, 有内容没能改回, 见修改记录"
+    "partial": "已撤销 {{value}} 项, 有内容没能改回, 见「日志与数据 › 修改记录」"
   },
   "tables": {
     "metadata": "影片",
@@ -55,7 +55,7 @@
     "actor_user_tags": "演员的用户标签",
     "actor_aliases": "演员别名",
     "comments": "评论",
-    "media_files": "文件记录",
+    "media_files": "媒体文件",
     "libraries": "媒体库",
     "tasks": "任务",
     "task_links": "任务关系",
@@ -63,7 +63,7 @@
     "resources": "缓存记录",
     "feeds": "订阅源",
     "feed_items": "订阅条目",
-    "schedules": "计划任务",
+    "schedules": "定时任务",
     "localized_names": "中文名",
     "nfo_field_reviews": "NFO 判定",
     "actor_field_reviews": "演员资料待审",
@@ -77,7 +77,7 @@
     "actor_site_ids": "演员站点编号",
     "actor_site_retries": "演员资料补抓",
     "actor_trusted_sites": "演员信任站点",
-    "agent_sessions": "助手会话",
+    "agent_sessions": "助理会话",
     "cloud115_jobs": "115 任务",
     "compilation_links": "总集编收录",
     "costar_records": "共演记录",
@@ -96,7 +96,7 @@
     "organize_intents": "整理计划",
     "pinned_source_urls": "指定来源网址",
     "rescue_failures": "兜底失败记录",
-    "saved_queries": "保存的查询",
+    "saved_queries": "查询预设",
     "scrape_provenance": "刮削来历",
     "series_catalog_links": "系列目录对应",
     "series_catalog_works": "系列目录作品",
@@ -115,10 +115,13 @@
     "field": "字段",
     "before": "改前",
     "after": "改后",
-    "source": "来源"
+    "source": "来源",
+    "manual": "手动",
+    "program": "程序",
+    "loadError": "读取字段改动失败"
   },
   "auto": {
-    "title": "撤销程序自动处理",
+    "title": "撤销自动处理",
     "placeholders": "占位图自动裁决",
     "placeholdersConfirm": "把这条规则的自动裁决移回待审清单, 去掉它打的占位标记 (不动文件)?",
     "placeholdersDone": "移回 {{verdicts}} 条裁决, 去掉 {{rows}} 处标记",
@@ -127,16 +130,18 @@
       "same_as_other_site": "和别站封面比出来的",
       "shared_url": "多个番号共用网址的"
     },
-    "rescue": "恢复自动结案的失败行",
-    "rescueConfirm": "把因别处补上而自动结案的失败行恢复成未解决?",
-    "rescueDone": "恢复 {{value}} 行",
-    "withdraw": "还原本次撤回的别名与字段",
-    "withdrawConfirm": "把这次刮削撤回的别名与字段还原? 之后又改过的保留现在的值.",
-    "withdrawDone": "还原 {{value}} 项, 跳过 {{skipped}} 项"
+    "rescue": "恢复已自动关闭的失败记录",
+    "rescueConfirm": "把因为别处已经补上而自动关闭的失败记录重新标成未解决?",
+    "rescueDone": "恢复了 {{value}} 条记录",
+    "withdraw": "恢复本次撤回的别名与字段",
+    "withdrawConfirm": "把这次刮削撤回的别名与字段恢复回来? 之后又改过的保留现在的值.",
+    "withdrawDone": "恢复了 {{value}} 项, 跳过 {{skipped}} 项",
+    "placeholdersTitle": "把「{{rule}}」移回待审",
+    "placeholdersAction": "移回待审"
   },
   "config": {
-    "confirm": "恢复「{{title}}」? 只把这次改过的几项改回去; 之后又改过的、密钥保持现在的值; 已暂停的整理不会因此放开.",
-    "reverted": "改回了 {{value}} 项"
+    "confirm": "恢复「{{title}}」? 只恢复这次改过的几项; 之后又改过的、密钥保持现在的值; 已暂停的整理不会因此放开.",
+    "reverted": "恢复了 {{value}} 项"
   },
   "columns": {
     "action": "动作",
@@ -316,7 +321,7 @@
     "min_file_size": "最小文件大小",
     "misfit_target_id": "不符项去向编号",
     "model": "模型",
-    "mosaic": "码别",
+    "mosaic": "马赛克标记",
     "move_mode": "转移方式",
     "name": "名称",
     "names": "名称列表",
@@ -443,7 +448,7 @@
     "stereo_format": "立体格式",
     "stop_after": "停止条件",
     "strm_content_template": "STRM 内容模板",
-    "studio": "片商",
+    "studio": "制作商",
     "subscribed_at": "订阅时间",
     "subtitle_extensions": "字幕扩展名",
     "subtitle_judgement": "字幕判断",
@@ -452,7 +457,7 @@
     "superseded_at": "被替代时间",
     "superseded_by": "被谁替代",
     "tag_id": "标签编号",
-    "tagline": "宣传语",
+    "tagline": "标语",
     "tags": "标签",
     "target": "目标",
     "target_lang": "目标语言",
@@ -696,5 +701,8 @@
   "bool": {
     "true": "开",
     "false": "关"
-  }
+  },
+  "detailHide": "收起",
+  "settings": "保留多久",
+  "configPrefix": "改设置: "
 }

@@ -69,7 +69,7 @@ export function DownloadCloud({ item }: { item: DownloadItem }) {
     return (
       <>
         <Group gap={6} wrap="wrap">
-          <Badge variant="light" color={toneColor(TONE[stage])}>
+          <Badge size="sm" variant="light" color={toneColor(TONE[stage])}>
             {`${t(`cloudDownload.stage.${stage}`)}${percent}`}
           </Badge>
           {job.can_fetch && (
@@ -100,7 +100,7 @@ export function DownloadCloud({ item }: { item: DownloadItem }) {
   if (item.on_cloud115 === true)
     return (
       <Group gap={6} wrap="nowrap">
-        <Badge variant="light" color={toneColor("success")}>
+        <Badge size="sm" variant="light" color={toneColor("success")}>
           {t("fetch.onCloud")}
         </Badge>
         <FetchButton number={item.number} compact />

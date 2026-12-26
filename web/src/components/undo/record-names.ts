@@ -87,7 +87,8 @@ export function useRecordNames() {
 
   const title = (item: { kind: string; title: string }) =>
     item.kind === "config_change" && item.title.startsWith(CONFIG_PREFIX)
-      ? CONFIG_PREFIX +
+      ? // 前缀是后端写入的中文, 只用来认; 显示的换成界面语言的.
+        t("undo:configPrefix") +
         item.title.slice(CONFIG_PREFIX.length).split("; ").map(settingLine).join("; ")
       : item.title;
 

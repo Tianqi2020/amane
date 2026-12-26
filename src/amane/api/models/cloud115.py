@@ -281,6 +281,11 @@ class Cloud115BatchItem(BaseModel):
     """做到一半停下、还没核实做没做成的步数."""
 
 
+class Cloud115BatchPage(BaseModel):
+    items: list[Cloud115BatchItem]
+    total: int
+
+
 class Cloud115BatchDetail(Cloud115BatchItem):
     ops: list[Cloud115OpItem]
 

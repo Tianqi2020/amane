@@ -71,6 +71,7 @@ export function RepackCard({ status }: { status: Cloud115RepackStatus }) {
             {status.running ? (
               <Button
                 size="sm"
+                variant="default"
                 leftSection={<IconPlayerPause size={16} />}
                 loading={pause.isPending}
                 disabled={pending}

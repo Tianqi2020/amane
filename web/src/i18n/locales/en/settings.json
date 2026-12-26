@@ -168,7 +168,7 @@
       "names": "unmask | studio names | label names | duplicate names",
       "images": "art | watermark | super resolution",
       "actor_scraping": "actor scraping | performer",
-      "compilation": "compilation | best of | omnibus | recut",
+      "compilation": "compilation | best of | omnibus | recut | audio fingerprint",
       "nfo": "pre-organize checks | default templates | output",
       "cleanup": "discard | legacy cleanup | trash",
       "series": "series gaps | series rows",
@@ -185,7 +185,8 @@
       "discardPasswords": "key | encryption | discard password",
       "trailerPlayback": "mute | sound | volume | speaker | video",
       "cover_marks": "Badges | Marks | Overlay | Poster | Cover | Age | Censored | Score | Font | Color | Size | Position | Reset",
-      "transcode": "audio fingerprint | compilation"
+      "transcode": "audio fingerprint | compilation | H265 | HEVC | compress | bitrate | quality | video | originals | replace | NVENC | GPU",
+      "cloud115": "115 | QR code | sources | plan | transfers | originals | scan | archive | repack"
     },
     "unsaved": "Unsaved changes"
   },
@@ -198,8 +199,8 @@
     "library_defaults": "Path templates prefilled when creating a library. \"Save as template\" in the library form writes here too. Empty means the built-in default; existing libraries are unchanged",
     "feature_tags": "Some features (such as favoriting movies and actors) are built on user tags; pick the tag they use here. Renaming only affects future marks — the existing tag and already marked entries stay unchanged",
     "completeness": "The library \"missing required\" and \"not in source\" filters and the marks on cards use the items selected here. Entries missing any of them while some source has not answered are checked online automatically (not when \"Retry fallback sites after recovery\" is off)",
-    "sources": "Retention cleanup for the first-layer source store (site snapshot observations and detail-page originals). By default cleanup only runs by hand under Data › Usage & cleanup (at most once a day automatically when auto cleanup is on); removed content is first packed into a recovery package that can be restored in one click for the number of days set under Trash. With the default scope (superseded old versions only) current snapshots are not removed; snapshots the second layer (field provenance) still references are kept; nothing is removed while test mode is on",
-    "backup": "Database backups: the main database is backed up daily, and before upgrades and bulk changes. Automatic cleanup is paused until it is fixed, so backups are only added",
+    "sources": "Retention cleanup for the first-layer source store (site snapshot observations and detail-page originals). By default cleanup only runs by hand under Logs & data › Usage & cleanup (at most once a day automatically when auto cleanup is on); removed content is first packed into a recovery package that can be restored in one click for the number of days set under Trash. With the default scope (superseded old versions only) current snapshots are not removed; snapshots the second layer (field provenance) still references are kept; nothing is removed while test mode is on",
+    "backup": "Database backups: the main database is backed up daily, and before upgrades and bulk changes. Backups are only added for now; move old ones away yourself (backups subfolder of the data folder)",
     "facet_names": "One brand (by r18dev maker_id / label_id, regardless of spelling) gets exactly one name in the library. Policy: studios use the r18dev English name, labels (publishers) use the Japanese name (names DMM already writes in English stay as they are), and a Chinese name added manually wins. Series, directors and actors always stay Japanese and are not handled here. Names that cannot be matched, or match more than one brand, keep their original spelling and are listed under Unmapped in the Studio / Publisher pages. Requires the local r18dev database; does nothing without it. Database only: no NFO writes and no organizing",
     "performer_flag": "Flags films and actors that may involve newhalf / otokonoko / crossdresser performers, shows the evidence in the library and lets you filter by it. Flags only: nothing is deleted or discarded. Evidence comes from the av-somurie and NHpedia actor lists and DMM's original categories; requests are paced at 10 s or more per host and stop at once on 403 / 429 / a challenge page. A single-name actor (kana of 3 characters or fewer, or romaji only) who only shares a name is not shown",
     "compilation": "Finds clip collections, best-of compilations and re-edits in the library, and lists which films each one contains. Lists come from avbase and product descriptions; when neither says, sources are inferred from series, cast and release dates and marked as inferred. Films whose sources are stated or confirmed get a tag for their kind",
@@ -211,7 +212,7 @@
     "name_zh": "Chinese versions of actor, series, studio and label names (titles optional), for display and NFO only",
     "access": "Which devices can open this service. This computer always can; phones, tablets and other computers on the local network must be in one of the networks below, otherwise opening a page or calling the API is refused. From another device, open this computer's LAN IP and port (for example http://192.168.1.20:5173). With the API token off (the default in development mode), any device in these networks can open the app and change settings",
     "series_shelf": "In the poster view of the library's Series tab, a row that does not fit flips left and right. Hovering the arrow zones on either side flips right away; the options below are for hovering the leftmost or rightmost movie",
-    "undo": "A copy is kept before films, libraries, actor profiles, comments, feeds and the like are removed; restore them under Data › Change history. This sets how long copies are kept"
+    "undo": "A copy is kept before films, libraries, actor profiles, comments, feeds and the like are removed; restore them under Logs & data › Change history. This sets how long copies are kept"
   },
   "config": {
     "loadError": "Failed to load configuration"
@@ -1905,7 +1906,7 @@
       },
       "llm_enabled": {
         "label": "Resolve conflicts with an LLM",
-        "description": "Ask an LLM when a legacy NFO disagrees with scraped data (except fields decided by source order, and the release date); when off or without a key, every conflict goes to manual review"
+        "description": "Ask an LLM about duplicate catalog names, tag categories and other cases the rules cannot decide; when off or without a key, all of them go to manual review"
       },
       "api_key": {
         "label": "API key",
@@ -3391,7 +3392,7 @@
       },
       "auto_after_batch": {
         "label": "Check duplicates after a scrape batch",
-        "description": "After a whole scrape batch finishes, run duplicate checks for directors and actors and the actor site-ID check once; only strong evidence merges automatically (same match key, several matching site IDs), no LLM is called, masked-name restores and similar spellings always go to review; actor stage names are not checked (submit an actor duplicate check by hand for that). Series, studios, publishers and tags are checked too: merges that need no LLM still happen (match key, DMM series ID, issue number, composite makers, spelling variants, masked-name restores), while similar spellings are left to a manual check. It needs at least 5 finished scrape/refresh tasks in the batch and no other scrape running. After an automatic merge an NFO sync is queued as usual (governed by the sync-NFO setting; it rewrites names inside NFO files)"
+        "description": "After a whole scrape batch finishes, run duplicate checks for directors and actors and the actor site-ID check once; only strong evidence merges automatically (same match key, several matching site IDs), no LLM is called, masked-name restores and similar spellings always go to review; actor stage names are not checked (submit an actor duplicate check by hand for that). Series, studios, publishers and tags are checked too: merges that need no LLM still happen (match key, DMM series ID, issue number, composite makers, spelling variants, masked-name restores), while similar spellings are left to a manual check. It needs at least 5 finished scrape/refresh tasks in the batch and no other scrape running. After an automatic merge an NFO sync is queued as usual (governed by the \"Rewrite NFO after merging, renaming or deleting\" setting; it rewrites names inside NFO files)"
       },
       "serial_tag_exclude": {
         "label": "Serial-tag prefixes never merged",
@@ -3785,17 +3786,17 @@
       },
       "auto_purge": {
         "label": "Automatic cleanup",
-        "description": "When on, cleanup runs automatically at most once a day (a recovery package is written first); when off (default), it only runs by hand under Data › Usage & cleanup. Uses the scope and retention days above. Note: with the scope set to All, automatic cleanup removes current versions past the retention period every day, without a preview or confirmation"
+        "description": "When on, cleanup runs automatically at most once a day (a recovery package is written first); when off (default), it only runs by hand under Logs & data › Usage & cleanup. Uses the scope and retention days above. Note: with the scope set to All, automatic cleanup removes current versions past the retention period every day, without a preview or confirmation"
       }
     },
     "backup": {
       "auto_cleanup": {
         "label": "Automatic cleanup of old backups",
-        "description": "Paused until it is fixed"
+        "description": "Backups are only added for now"
       },
       "enabled": {
         "label": "Daily automatic backup",
-        "description": "Back up the main database once a day. Automatic cleanup of old backups is paused until it is fixed"
+        "description": "Back up the main database once a day. Backups are only added for now; move old ones away yourself (backups subfolder of the data folder)"
       },
       "keep_last": {
         "label": "Latest backups to keep",
@@ -4216,7 +4217,7 @@
       },
       "cloud_folder": {
         "label": "Cloud download folder",
-        "description": "Which 115 folder forum links are downloaded to (full path from the root), one folder per number. Never scanned or organized. To move finished downloads along, change it in \"115 drive → Transfers\""
+        "description": "Which 115 folder forum links are downloaded to (full path from the root), one folder per number. Never scanned or organized. To move finished downloads along, change it in \"115 › Transfers\""
       },
       "fetch_folder": {
         "label": "Folder for fetched movies",
@@ -4770,7 +4771,7 @@
       "replace": "Replace existing cookies",
       "merge": "Merge into existing cookies"
     },
-    "replaceNote": "Replaced cookie values are not kept and cannot be restored; change history only notes which site was replaced.",
+    "replaceNote": "Replaced cookie values are not kept and cannot be restored; Logs & data › Change history only notes which site was replaced.",
     "imported": "Imported {{total}}",
     "skipped": "Skipped (domain mismatch, malformed, or overridden by a same-name cookie): {{items}}",
     "suspendedNote": "Account suspended until {{until}}; it resumes automatically then. Re-importing cookies does not lift the suspension.",

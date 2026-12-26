@@ -262,7 +262,7 @@ describe("115 概况: 登录只在「设置 › 账号与密钥」", () => {
       expect(screen.queryByText(text)).toBeNull();
     }
     expect(screen.queryByLabelText("login.password")).toBeNull();
-    await press("login.toSettings");
+    await press(login === null ? "login.toSettings" : "login.manage");
     expect(history.location.pathname).toBe("/settings");
     expect(history.location.search).toContain("section=accounts");
     expect(history.location.search).toContain("block=cloud115Account");

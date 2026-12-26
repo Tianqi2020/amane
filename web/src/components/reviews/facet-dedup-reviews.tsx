@@ -151,11 +151,12 @@ function BatchConfirmButton() {
         threshold: Math.round((data?.threshold ?? 0.9) * 100),
       }),
       confirmLabel: t("facetDedup.batch.confirm"),
+      danger: false,
     });
     if (ok) run.mutate({ body: {} });
   }
   return (
-    <Button size="xs" variant="light" loading={run.isPending} onClick={() => void onClick()}>
+    <Button size="sm" variant="light" loading={run.isPending} onClick={() => void onClick()}>
       {t("facetDedup.batch.button", { total })}
     </Button>
   );
@@ -175,7 +176,7 @@ export function FacetDedupReviews() {
   const [page, setPage] = useUrlPage();
   const { sortBy, order, onSort } = useUrlSort(SORT_FIELDS);
 
-  const { data, isLoading } = useQuery(
+  const { data, isPending, error, refetch } = useQuery(
     listFacetDedupReviewsOptions({
       // 一个请求带齐整页每个写法的语言判断和各站计数, 不逐行再请求.
       query: {
@@ -227,7 +228,9 @@ export function FacetDedupReviews() {
       }
       if (res.name_conflicts?.length) {
         actorNotes.push(
-          t("facetDedup.undoneNameConflict", { names: res.name_conflicts.join("、") }),
+          t("facetDedup.undoneNameConflict", {
+            names: res.name_conflicts.join(t("common:settingsForm.nameSeparator")),
+          }),
         );
       }
       for (const message of actorNotes) {
@@ -295,7 +298,7 @@ export function FacetDedupReviews() {
       ),
       confirmLabel: t("facetDedup.actions.merge"),
       danger: false,
-      confirmColor: "orange",
+      confirmColor: toneColor("warning"),
     };
     // 整理是同步 NFO 之后的步骤, 关了同步就没有勾选项.
     const { ok, checked } =
@@ -328,7 +331,7 @@ export function FacetDedupReviews() {
       }),
       confirmLabel: t("facetDedup.actions.undo"),
       danger: false,
-      confirmColor: "orange",
+      confirmColor: toneColor("warning"),
     });
     if (ok) undo.mutate({ path: { review_id: item.id } });
   }
@@ -353,7 +356,10 @@ export function FacetDedupReviews() {
           </Group>
         ) : undefined
       }
-      empty={items.length === 0 && !isLoading}
+      loading={isPending}
+      error={error}
+      onRetry={() => void refetch()}
+      empty={items.length === 0}
       emptyMessage={t(view === "pending" ? "facetDedup.emptyPending" : "facetDedup.emptyHistory")}
       page={page}
       totalPages={totalPages}
@@ -469,15 +475,20 @@ function ScriptBadge({ info }: { info: FacetNameBrief | undefined }) {
   const { t } = useTranslation("nfoReviews");
   if (info == null) return null;
   return (
-    <Text
-      span
-      size="xs"
-      c={info.script === "han" || info.script === "mixed" ? "orange" : "blue"}
-      title={info.script_basis}
-      style={{ cursor: "help" }}
-    >
-      [{t(`facetDedup.script.${info.script}`)}]
-    </Text>
+    <Tooltip label={info.script_basis} multiline maw={320}>
+      <Text
+        span
+        size="xs"
+        c={
+          info.script === "han" || info.script === "mixed"
+            ? toneColor("warning")
+            : toneColor("progress")
+        }
+        style={{ cursor: "help" }}
+      >
+        [{t(`facetDedup.script.${info.script}`)}]
+      </Text>
+    </Tooltip>
   );
 }
 
@@ -613,7 +624,7 @@ function PendingRow({
           </Text>
         )}
         {names.length < 2 && (
-          <Text size="xs" c="orange" mt={4}>
+          <Text size="xs" c={toneColor("warning")} mt={4}>
             {t("facetDedup.needTwo")}
           </Text>
         )}
