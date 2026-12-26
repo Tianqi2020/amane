@@ -11,10 +11,12 @@ from typing import TYPE_CHECKING
 from ..aggregate.actor_merge import ACTOR_MIN_INDEPENDENT_SOURCES, NON_INDEPENDENT_SITES, site_group
 from ..aggregate.costar_gate import COMPLETE_CAST_SITES, weakly_supported
 from ..aggregate.engine import ARCHIVE_RESCUE_SITES
-from ..aggregate.stale import retry_decision
+from ..aggregate.identity import is_legacy_mark
+from ..aggregate.stale import IDENTITY_MARK, retry_decision
 from ..crawlers.models import FilmActor, MediaMetadata
 from ..enums import ActorGender
 from ..lineage.store import VALUES
+from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
 from .conflict_rules import load_actor_identity
 
 if TYPE_CHECKING:
@@ -93,8 +95,34 @@ async def _unmatched_records(repo: Repository, lineage: LineageStore, sources: S
             for number, sha, poster in await cursor.fetchall()
             if poster or (sha is not None and sha not in known)
         }
+    return await _films_numbered(repo, found)
+
+
+async def _films_numbered(repo: Repository, found: Collection[str]) -> set[int]:
+    """第二层按番号记, 换成没弃置的影片 id."""
     numbers = await repo.get_metadata_numbers(sorted(await repo.live_metadata_ids()))
     return {metadata_id for metadata_id, number in numbers.items() if number in found}
+
+
+async def _duga_compared(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """现行封面记录里比过 DUGA 图、且结论可能因比对规则改变的片: 换上了, 或被判成不是同一张."""
+    conn = await lineage.connection()
+    async with conn.execute(
+        f"SELECT DISTINCT number FROM {VALUES} WHERE superseded_by IS NULL AND field = 'thumb_urls' "
+        "AND (instr(steps, ?) > 0 OR instr(steps, ?) > 0)",
+        (USED_NOTE, DIFFERENT_PICTURE_NOTE),
+    ) as cursor:
+        found = {str(number) for (number,) in await cursor.fetchall()}
+    return await _films_numbered(repo, found)
+
+
+async def _legacy_marked_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """有快照带没记理由的旧身份标记 (``identity.is_legacy_mark``) 的片."""
+    return {
+        metadata_id
+        async for metadata_id, raw in repo.iter_identity_marked_raws()
+        if any(isinstance(snap, Mapping) and is_legacy_mark(snap.get(IDENTITY_MARK)) for snap in raw.values())
+    }
 
 
 async def _truncated_films(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
@@ -109,6 +137,8 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "PR425-cast2": _costar_pages,
     "lineage-sources": _unmatched_records,
     "weak-cast": _weak_casts_asked,
+    "duga-compare": _duga_compared,
+    "legacy-identity-marks": _legacy_marked_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap": _truncated_films,

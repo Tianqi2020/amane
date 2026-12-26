@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from ..aggregate.actor_merge import OFFICIAL_ACTOR_SITES
 from ..aggregate.barred import withdrawal_detail, withdrawn_images
 from ..aggregate.content_retype import retyped
+from ..aggregate.identity import is_legacy_mark
 from ..aggregate.rating import compute_rating, score_counts_from_raw
 from ..aggregate.stale import IDENTITY_MARK, STALE_MARK
 from ..aggregate.unmask import wildcard_equal
@@ -304,6 +305,18 @@ def _newly_excluded_stale(stored: Metadata, outcome: SandboxOutcome) -> list[str
     ]
 
 
+def _rejudged_legacy_marks(stored: Metadata, outcome: SandboxOutcome) -> list[str]:
+    """(fork) 旧格式身份标记 (``is_legacy_mark``) 这次去掉或换成新标记的快照键: 字段没变也要采用, 库里的标记才改得掉."""
+    before: Mapping[str, Any] = stored.raw or {}
+    return [
+        key
+        for key, snap in (getattr(outcome, "written_raw", None) or {}).items()
+        if isinstance(old := before.get(key), Mapping)
+        and is_legacy_mark(mark := old.get(IDENTITY_MARK))
+        and snap.get(IDENTITY_MARK) != mark
+    ]
+
+
 def _compare_withdrawn(result: Comparison, stored: Metadata, outcome: SandboxOutcome, locked: Collection[str]) -> None:
     """(fork) 库里还在用被排除站的图片 / 预告片 (正在用的那张之外的也算): 记进差异, 采用时撤下."""
     raw = {**(stored.raw or {}), **(getattr(outcome, "written_raw", None) or {})}
@@ -381,7 +394,11 @@ def compare(
             result.source_changes[name] = {"stored": was, "candidate": now}
     result.legacy_reviews = sorted({f for f in legacy_review_fields if lock_name(f) not in locked_now})
     result.identity_marks = sorted(
-        {*(getattr(outcome, "voided_witness_marks", None) or ()), *_newly_excluded_stale(stored, outcome)}
+        {
+            *(getattr(outcome, "voided_witness_marks", None) or ()),
+            *_newly_excluded_stale(stored, outcome),
+            *_rejudged_legacy_marks(stored, outcome),  # (fork)
+        }
     )
     if stored_unmask is not None:  # (fork) None = 调用方没给库里的记录, 不比
         for name, spans in (getattr(outcome, "unmask_spans", None) or {}).items():

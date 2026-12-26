@@ -28,6 +28,7 @@ from amane.media.cover_ratio import (
     SizeStatus,
     is_dmm,
 )
+from amane.media.duga_cover import CoverComparison
 from amane.media.resource_store import IMAGE_FETCH_EGRESS
 from amane.net.http import PeekResult
 from amane.observability import provenance
@@ -856,7 +857,7 @@ async def test_larger_duga_cover_replaces_the_picked_cover(
     resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, duga_size, used
 ):
     """(fork) 挑出 DMM 封面后, 同一张更大的 DUGA 图换上来, 没有来源海报时海报从它裁; 不更大 / 下不到就照旧."""
-    monkeypatch.setattr("amane.media.duga_cover.worst_block_diff", lambda *_: 0.0)  # 假图是纯色的
+    monkeypatch.setattr("amane.media.duga_cover.compare_covers", lambda *_: CoverComparison(0.0))  # 假图是纯色的
     sizes = {DMM_T: (800, 538), **({DUGA_T: duga_size} if duga_size else {})}
     out = await materialize_images(
         [],
@@ -881,7 +882,7 @@ async def test_duga_cover_does_not_change_the_poster_choice(
     resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     """(fork) 来源海报和原封面一样高时照用来源海报: 换上更高的 DUGA 封面不让它变成「偏矮」而改走裁切."""
-    monkeypatch.setattr("amane.media.duga_cover.worst_block_diff", lambda *_: 0.0)
+    monkeypatch.setattr("amane.media.duga_cover.compare_covers", lambda *_: CoverComparison(0.0))
     sizes = {DMM_T: (800, 538), DMM_P: (379, 538), DUGA_T: (1000, 672)}
     out = await materialize_images(
         [DMM_P],
