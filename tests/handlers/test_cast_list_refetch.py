@@ -506,13 +506,15 @@ async def test_only_truncated_film_lists_may_be_refetched(repo: Repository) -> N
     ids = [i for name in ("甲", "乙", "丙") if (i := found[name]) is not None]
     await repo.update_actor(ids[0], raw={"sougouwiki": capped, "avbase": {"film_numbers": ["B-1"]}})
     await repo.update_actor(ids[1], raw={"sougouwiki": {**capped, "films_complete": True}})
-    await repo.update_actor(ids[2], raw={"avbase": capped})
+    await repo.update_actor(ids[2], raw={"avbase": capped, "avwiki_perfect": {**capped, "film_numbers": ["C-1"]}})
     change = _change("actor-films-cap")
-    assert change.reparse == change.refetch_truncated == ("sougouwiki",) and not change.refetch
+    assert change.reparse == change.refetch_truncated == ("sougouwiki", "avwiki_perfect") and not change.refetch
 
     rerun = FacetRuleRerun(repo, lambda: None)
     await rerun._queue_actors([change.id], ids)
 
     payloads = {t.payload["actor_id"]: t.payload for t in await repo.rerun_tasks(ACTOR_RERUN_SOURCE)}
-    assert all(p["offline"] is True and p["reparse_sites"] == ["sougouwiki"] for p in payloads.values())
+    assert all(
+        p["offline"] is True and p["reparse_sites"] == ["sougouwiki", "avwiki_perfect"] for p in payloads.values()
+    )
     assert [payloads[i].get("refetch_sites") for i in ids] == [["sougouwiki"], None, None]

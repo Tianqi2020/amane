@@ -186,6 +186,9 @@ MOVIE_RULES_REFETCH_DATED: frozenset[str] = frozenset({"PR425-nagae-rental"})
 MOVIE_RULES_REFETCH_WEAK: frozenset[str] = frozenset({"weak-cast"})
 """补取对象是名单支持不足、还没问过完整演员表来源的片 (``aggregate/costar_gate.weakly_supported``); 不强制重取, 两站一致就停."""
 
+MOVIE_RULES_TARGETED: frozenset[str] = frozenset({"lineage-sources", "weak-cast"})
+"""只影响一部分影片的登记: 自动重跑只算 ``handlers/rule_targets.py`` 挑出的那些, 不整库重算."""
+
 MOVIE_RULES_AFTER: dict[str, tuple[str, ...]] = {
     "PR367-weak-alias": ("PR367-actor",),
     "PR425-cast2": ("PR425-actor-costars",),  # 出演名单与补取读演员页重解析出的共演、别名

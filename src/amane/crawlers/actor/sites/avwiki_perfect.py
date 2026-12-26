@@ -33,7 +33,8 @@ from ..base import ActorCrawler
 from ..models import ActorMetadata
 
 WIKI_PATH = "/av_video/d/"
-_MAX_NUMBERS = 200
+_MAX_NUMBERS = 1000
+"""(fork) 作品表最多记几部: 整页本来就全取回来了, 这里只防异常大的页."""
 _DATE = re.compile(r"配信日：\s*(\d{4})/(\d{2})/(\d{2})")
 _CAST_FRAGMENT = re.compile(r"AV女優名：(.*?)<br\s*/?>", re.DOTALL)
 _ONLY_QUESTION = re.compile(r"^[?？\s]+$")
@@ -153,7 +154,7 @@ def film_number(raw: str) -> str:
 
 
 def film_numbers_of(works: list[WikiWork]) -> tuple[list[str], str | None]:
-    """作品番号 (新的在前, 按规范番号去重, 最多 200 个) 与留下的作品里最早的配信日."""
+    """作品番号 (新的在前, 按规范番号去重, 最多 ``_MAX_NUMBERS`` 个) 与留下的作品里最早的配信日."""
     seen: set[str] = set()
     kept: list[tuple[str, str | None]] = []
     for work in sorted(works, key=lambda w: w.date or "", reverse=True):
