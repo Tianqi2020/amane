@@ -62,6 +62,7 @@ _LOOK_EVERY_S = 5.0
 _OFFLINE_WAIT_S = 600.0
 _FILE_AGAIN_MIN = 10  # (fork) 本机文件被占用时多久再试
 _FILE_GIVE_UP = timedelta(hours=24)  # (fork) 一直动不了 (多半真没有权限) 就停下这一件, 同云下载没进展的时限
+_FILE_TRIES = 3  # (fork) 放弃前这次运行里至少真试过几次: 程序停了一天多再开, 不能头一次就放弃
 _GB = 1024**3
 _QUICK = (Cloud115JobKind.CLOUD, Cloud115JobKind.CLOUD_MOVE)
 _HEAVY = (
@@ -159,6 +160,7 @@ class JobService:
         self._wake = asyncio.Event()
         self._backoff = Backoff()  # (fork)
         self._offline_until = 0.0
+        self._file_tries: dict[int, int] = {}  # (fork) 这次运行里各件被本机文件挡住过几次
 
     # --- 生命周期 ---
 
@@ -292,6 +294,7 @@ class JobService:
             Cloud115JobStatus.CANCELED,
         ):
             return False
+        await self._unblock(row)  # (fork) 用户点的重试, 时限从头算
         await self._repo.cloud115_change_job(
             job_id, status=Cloud115JobStatus.PENDING, problem=None, detail=None, wait_until=None, finished_at=None
         )
@@ -523,8 +526,7 @@ class JobService:
         except PermissionError as exc:  # (fork) 一个文件动不了只耽误这一件, 不停整个传输
             await self._file_busy(job.id, ctx, exc)
         except JobWaits as exc:
-            if job.plan.get("blocked_since"):  # (fork) 走到了别处: 占用的时限从头算
-                await self._set_blocked(job.id, None)
+            await self._unblock(job)
             await self._repo.cloud115_change_job(
                 job.id,
                 status=Cloud115JobStatus.WAITING,
@@ -534,6 +536,7 @@ class JobService:
             )
         except (JobTrouble, Rejected) as caught:
             exc = JobTrouble(Cloud115JobProblem.REJECTED, str(caught)) if isinstance(caught, Rejected) else caught
+            await self._unblock(job)
             await self._repo.cloud115_change_job(
                 job.id, status=Cloud115JobStatus.PROBLEM, problem=exc.problem, detail=exc.detail
             )
@@ -549,6 +552,13 @@ class JobService:
         else:
             await self._repo.cloud115_change_job(job.id, status=Cloud115JobStatus.DONE, finished_at=datetime.now(UTC))
             logger.info("cloud115 transfer done", job=job.id, kind=job.kind)
+
+    async def _unblock(self, job: Cloud115Job) -> None:
+        """(fork) 走到了别处或用户要重试: 占用的时限与次数从头算."""
+        assert job.id is not None
+        self._file_tries.pop(job.id, None)
+        if job.plan.get("blocked_since"):
+            await self._set_blocked(job.id, None)
 
     async def _set_blocked(self, job_id: int, since: datetime | None) -> None:
         """(fork) 记下从什么时候起被本机文件挡住. 做事途中 ``plan`` 改过, 要读现在的."""
@@ -566,7 +576,10 @@ class JobService:
         since = plan_of(row).blocked_since or now
         names = " → ".join(f"「{name}」" for name in (exc.filename, exc.filename2) if name) or "本机文件"
         detail = f"{names}被别的程序占用, 或没有权限 ({exc.strerror or exc})"
-        give_up = now - since >= _FILE_GIVE_UP
+        tries = self._file_tries[job_id] = self._file_tries.get(job_id, 0) + 1
+        give_up = now - since >= _FILE_GIVE_UP and tries >= _FILE_TRIES
+        if give_up:
+            del self._file_tries[job_id]
         await self._set_blocked(job_id, None if give_up else since)
         logger.warning("cloud115 transfer blocked by a file", job=job_id, gave_up=give_up, error=str(exc))
         if give_up:
