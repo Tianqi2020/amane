@@ -8,7 +8,7 @@ import pytest
 
 from amane.aggregate.unmask import FieldUnmask, UnmaskMethod, UnmaskOptions, UnmaskSpan, UnmaskStatus, unmask_text
 from amane.aggregate.unmask_llm import UnmaskQuestion, UnmaskRuling, resolve_with_llm
-from amane.aggregate.unmask_word import WordDecision, apply_word_decisions, word_key
+from amane.aggregate.unmask_word import WordDecision, apply_word_decisions, keep_filled, word_key
 from amane.enums import MetadataField, UnmaskDecisionAction
 
 A = UnmaskDecisionAction
@@ -104,3 +104,33 @@ async def test_keyed_spans_are_still_asked_per_film_with_their_context() -> None
     [questions] = asker.per_film
     assert [q.window for q in questions] == ["女子●生と女子●生"] * 2
     assert stats.asked == 2 and all(s.method is UnmaskMethod.LLM and not s.by_word for s in out.spans)
+
+
+def _one(status: UnmaskStatus, fill: str | None, method: UnmaskMethod | None, original: str = "甲乙●丁") -> FieldUnmask:
+    span = UnmaskSpan(start=2, end=3, masked="●", context="", status=status, fill=fill, method=method)
+    restored = original.replace("●", fill) if fill else original
+    return FieldUnmask(field=MetadataField.PLOT, original=original, restored=restored, spans=[span])
+
+
+@pytest.mark.parametrize("status", [UnmaskStatus.KEPT, UnmaskStatus.REVIEW])
+@pytest.mark.parametrize("method", [UnmaskMethod.LEXICON, UnmaskMethod.SOURCE, UnmaskMethod.LLM])
+def test_filled_span_is_not_masked_again(status: UnmaskStatus, method: UnmaskMethod) -> None:
+    old = _one(UnmaskStatus.APPLIED, "丙", method)
+    [kept] = keep_filled([_one(status, None, None)], [old])
+    assert kept.restored == "甲乙丙丁"
+    assert kept.spans == old.spans
+
+
+@pytest.mark.parametrize(
+    ("new", "old"),
+    [
+        (_one(UnmaskStatus.APPLIED, "戊", UnmaskMethod.SOURCE), _one(UnmaskStatus.APPLIED, "丙", UnmaskMethod.LEXICON)),
+        (_one(UnmaskStatus.KEPT, None, UnmaskMethod.MANUAL), _one(UnmaskStatus.APPLIED, "丙", UnmaskMethod.LEXICON)),
+        (_one(UnmaskStatus.REVIEW, None, None), _one(UnmaskStatus.APPLIED, "丙", UnmaskMethod.MANUAL)),
+        (_one(UnmaskStatus.REVIEW, None, None), _one(UnmaskStatus.KEPT, None, None)),
+        (_one(UnmaskStatus.REVIEW, None, None), _one(UnmaskStatus.APPLIED, "丙", UnmaskMethod.LEXICON, "甲乙●戊")),
+    ],
+    ids=["new-fill-wins", "kept-by-hand", "manual-fill-withdrawn", "was-not-filled", "original-changed"],
+)
+def test_filled_span_is_not_carried_over(new: FieldUnmask, old: FieldUnmask) -> None:
+    assert keep_filled([new], [old]) == [new]

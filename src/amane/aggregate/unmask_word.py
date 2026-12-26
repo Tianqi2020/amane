@@ -21,6 +21,7 @@ __all__ = [
     "WordDecision",
     "WordDecisions",
     "apply_word_decisions",
+    "keep_filled",
     "key_words",
     "word_key",
 ]
@@ -118,5 +119,32 @@ def apply_word_decisions(records: Sequence[FieldUnmask], decisions: WordDecision
                     "reason": MANUAL_WORD_REASON,
                 }
             )
+        out.append(_decide(record, choose))
+    return out
+
+
+def keep_filled(records: Sequence[FieldUnmask], prior: Sequence[FieldUnmask]) -> list[FieldUnmask]:
+    """(fork) 库里已经自动填好的处, 规则改了也不退回打码或待审: 沿用 ``prior`` (这部当前有效的记录) 里的判定.
+
+    只看同一字段、同一份原文、同一处. 这次判出了字的 (依据更好、换了写法) 按这次的; 这次由人定的按人的;
+    原来是人工填的不沿用 (人撤回了判定就该回到自动判定). 返回新记录, 不改入参.
+    """
+    filled = {
+        (record.field, record.original, span.start, span.masked): span
+        for record in prior
+        for span in record.spans
+        if span.status is UnmaskStatus.APPLIED and span.fill is not None and span.method is not UnmaskMethod.MANUAL
+    }
+    if not filled:
+        return list(records)
+    out: list[FieldUnmask] = []
+    for record in records:
+        choose: dict[int, UnmaskSpan] = {}
+        for i, span in enumerate(record.spans):
+            if span.status is UnmaskStatus.APPLIED or span.method is UnmaskMethod.MANUAL:
+                continue
+            old = filled.get((record.field, record.original, span.start, span.masked))
+            if old is not None and old.end == span.end:
+                choose[i] = old
         out.append(_decide(record, choose))
     return out
