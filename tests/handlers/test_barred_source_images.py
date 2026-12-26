@@ -79,6 +79,20 @@ def test_withdrawn_images_refills_from_the_candidate_and_respects_locks() -> Non
     assert withdrawn_images(stored, raw, empty)["extrafanart_urls"] == {}
 
 
+@pytest.mark.parametrize("base_excluded", [False, True])
+def test_duga_cover_stays_while_the_cover_it_replaced_is_kept(base_excluded: bool) -> None:
+    """换上的 DUGA 大图网址只有被排除站的快照给过: 换下的原封面另有来源时大图和裁出的海报都留; 原封面也出自被排除站时一起撤."""
+    big, base = "https://pic.duga.jp/unsecure/x/noauth/jacket.jpg", "http://dmm/t"
+    excluded = [big, base] if base_excluded else [big]
+    raw = {"javbus": _excluded(thumb_urls=excluded), "dmm": {"thumb_urls": [] if base_excluded else [base]}}
+    stored = Metadata(number="X-1", thumb_urls=[big, base], poster_urls=["/api/resources/abc"])
+    candidate = Metadata(number="X-1", thumb_urls=["http://other/t"])
+
+    out = withdrawn_images(stored, raw, candidate)
+
+    assert out == ({"thumb_urls": ["http://other/t"], "poster_urls": []} if base_excluded else {})
+
+
 def _handler(repo: Repository, store: ResourceStore) -> ScrapeHandler:
     return ScrapeHandler(
         repo=repo,
