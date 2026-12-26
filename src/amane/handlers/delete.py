@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import stat
+from bisect import bisect_left
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
@@ -299,11 +300,12 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
             return 0
         keys = _path_keys(targets, root=None)
         removed: list[RemovedMediaFiles] = []
+        index = _MovedIndex(moved)  # (fork) 一次建好, 不让每个文件都从头扫一遍挪动清单
         for media in await self._repo.list_media_files(library_id=library_id, limit=None):
             if media.id is None:
                 continue
             if _matches(media.path, exact=keys, subtrees=keys):
-                removed.append(await self._repo.delete_media_file(media.id, moved=_moved_with(media.path, moved)))
+                removed.append(await self._repo.delete_media_file(media.id, moved=index.of(media.path)))
         # 删掉的行连带删了挂在上面的片长审核: 同一份副本剩下的分段 (没被删的) 重判, 否则门卡会放行.
         await recheck_after_removal(self._repo, self._config.video_info if self._config is not None else None, removed)
         return sum(gone.count for gone in removed)
@@ -319,17 +321,33 @@ async def _delete_noting(
     return outcome
 
 
-def _moved_with(media_path: str, moved: Sequence[tuple[Path, Path]]) -> list[tuple[Path, Path]]:
-    """(fork) 恢复这个文件行时要一起搬回的: 它自己、装着它的目录、同目录里跟着它起名的字幕图片等."""
-    video = Path(os.path.normcase(media_path))
-    stem = video.stem
-    out: list[tuple[Path, Path]] = []
-    for original, stored in moved:
-        item = Path(os.path.normcase(str(original)))
-        sidecar = item.parent == video.parent and item.name.startswith((f"{stem}.", f"{stem}-"))
-        if item == video or item in video.parents or sidecar:
-            out.append((original, stored))
-    return sorted(out, key=lambda pair: os.path.normcase(str(pair[0])) != str(video))
+class _MovedIndex:
+    """(fork) 挪动清单按原路径和所在目录建索引."""
+
+    def __init__(self, moved: Sequence[tuple[Path, Path]]) -> None:
+        self._moved = moved
+        self._by_path: dict[Path, list[int]] = {}
+        names: dict[Path, list[tuple[str, int]]] = {}
+        for position, (original, _) in enumerate(moved):
+            item = Path(os.path.normcase(str(original)))
+            self._by_path.setdefault(item, []).append(position)
+            names.setdefault(item.parent, []).append((item.name, position))
+        self._by_dir = {parent: sorted(listed) for parent, listed in names.items()}
+
+    def of(self, media_path: str) -> list[tuple[Path, Path]]:
+        """恢复这个文件行时要一起搬回的: 它自己、装着它的目录、同目录里跟着它起名的字幕图片等. 它自己排最前."""
+        video = Path(os.path.normcase(media_path))
+        found: set[int] = set()
+        for candidate in (video, *video.parents):
+            found.update(self._by_path.get(candidate, ()))
+        listed = self._by_dir.get(video.parent, [])
+        for prefix in (f"{video.stem}.", f"{video.stem}-"):
+            at = bisect_left(listed, (prefix,))
+            while at < len(listed) and listed[at][0].startswith(prefix):
+                found.add(listed[at][1])
+                at += 1
+        out = [self._moved[position] for position in sorted(found)]
+        return sorted(out, key=lambda pair: os.path.normcase(str(pair[0])) != str(video))
 
 
 def _path_keys(paths: Sequence[str | Path], *, root: Path | None) -> set[str]:

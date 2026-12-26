@@ -219,9 +219,9 @@ class OutputOwner:
     library_id: int | None = None
     basis: OutputBasis | None = None
     """接下来写出的 NFO 的依据 (整理写 NFO 时由调用点算好放进来); 其它种类的行不用."""
-    basis_patch: Mapping[str, tuple[str | None, str]] | None = None
+    basis_patch: Mapping[str, tuple[str | tuple[str, ...] | None, str]] | None = None
     """就地补丁写的 NFO: 补丁写到的字段 -> (改前哈希, 改后哈希). 没有 ``basis`` 时, 写入的 NFO 行继承同路径上一条当前行的依据, 标 partial;
-    只有上一行该字段的哈希等于改前哈希时才更新为改后哈希, 否则保留旧哈希 (补丁前就过期的字段补丁后仍报过期); 改前哈希为 ``None`` 表示整段重写, 无条件更新."""
+    只有上一行该字段的哈希等于改前哈希时才更新为改后哈希, 否则保留旧哈希 (补丁前就过期的字段补丁后仍报过期); 改前哈希为 ``None`` 表示整段重写, 无条件更新; 几种改前取值认不出是哪一种时给一组, 对上任一个即可."""
 
 
 _owner: ContextVar[OutputOwner | None] = ContextVar("output_owner", default=None)
@@ -235,7 +235,7 @@ def output_owner(
     number: str | None = None,
     library_id: int | None = None,
     basis: OutputBasis | None = None,
-    basis_patch: Mapping[str, tuple[str | None, str]] | None = None,
+    basis_patch: Mapping[str, tuple[str | tuple[str, ...] | None, str]] | None = None,
 ) -> Generator[None]:
     """进入时声明「接下来的写盘属于哪部片」; 没给的字段沿用外层的值. 异步代码里在 ``with`` 内 ``await`` / ``to_thread`` 照常带过去."""
     outer = _owner.get()
@@ -1301,7 +1301,7 @@ def _basis_columns(
         return {}
     fields = json.loads(previous.get("basis_fields") or "{}")
     for name, (before, after) in (owner.basis_patch or {}).items():
-        if before is None or fields.get(name) == before:
+        if before is None or fields.get(name) in (before if isinstance(before, tuple) else (before,)):
             fields[name] = after
     return {
         "basis_judgment_id": previous.get("basis_judgment_id"),

@@ -1,10 +1,11 @@
 """(fork) 数据库备份明细: 每份备份为什么留、有没有检查过, 以及最近的清理记录. 规则见 ``db/backup_retention``."""
 
 import asyncio
+from collections.abc import Sequence
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ...app.backup_janitor import backup_policy
 from ...db import backup_sealed, backup_trash
@@ -128,6 +129,21 @@ class BackupSealedSeen(BaseModel):
     size_bytes: int
 
 
+class BackupSealedSelection(BaseModel):
+    items: list[BackupSealedSeen] = Field(min_length=1)
+    """页面上选中的几份."""
+
+
+class BackupSealedRemove(BackupSealedSeen):
+    basis: str
+    """``/sealed/contents`` 给这一份的值; 独有内容或作证的备份变了就对不上."""
+
+
+class BackupSealedRemoval(BaseModel):
+    items: list[BackupSealedRemove] = Field(min_length=1)
+    """看过独有内容的那几份, 和看的时候是同一批."""
+
+
 class BackupUniqueEntries(BaseModel):
     table: str
     count: int
@@ -141,17 +157,25 @@ class BackupMoreRows(BaseModel):
 
 
 class BackupUnique(BaseModel):
-    """这一份里有、同一个库别的备份没有的."""
+    """这一份里有、同一个库别的备份 (一起选中的不算) 没有的."""
 
+    name: str
     checked: bool
     """影片、媒体文件、演员的条目比过了; 否则核不出来."""
     entries: list[BackupUniqueEntries]
     more_rows: list[BackupMoreRows]
+    basis: str
+    """移走时原样带回."""
 
 
 class BackupDismiss(BaseModel):
     name: str | None = None
     """不用再找的那份; 空为「封存提示知道了」."""
+
+
+class BackupDismissMissing(BaseModel):
+    names: list[str] = Field(min_length=1)
+    """页面上列出的找不到的封存备份."""
 
 
 class BackupListResponse(BaseModel):
@@ -320,38 +344,63 @@ def _require_cleanup(runtime: RuntimeDep) -> None:
         raise HTTPException(status_code=409, detail="暂不自动清理备份, 备份只增不删; 以后补好再开")
 
 
+def _refused(exc: ConfirmError) -> HTTPException:
+    """磁盘满单独用 507, 别的拒绝都是 409; ``detail`` 是代号, 批量做到一半的后面带 ``:已经做了几份``."""
+    detail = f"{exc.code}:{exc.moved}" if exc.moved else exc.code
+    return HTTPException(status_code=507 if exc.code == "disk_full" else 409, detail=detail)
+
+
+def _selected(items: Sequence[BackupSealedSeen]) -> list[tuple[str, int]]:
+    return [(item.name, item.size_bytes) for item in items]
+
+
 @router.post("/sealed/contents", dependencies=[Depends(_require_cleanup)])
-async def preview_database_backup_sealed(body: BackupSealedSeen, runtime: RuntimeDep) -> BackupUnique:
-    """移走前看这一份里独有什么 (只算). 409: ``changed`` 页面上看到的已经过时."""
+async def preview_database_backup_sealed(body: BackupSealedSelection, runtime: RuntimeDep) -> list[BackupUnique]:
+    """移走前看选中的每一份里独有什么 (只算). 409: ``changed`` 页面上看到的已经过时."""
     try:
         found = await asyncio.to_thread(
-            backup_sealed.unique_contents, runtime.config.cold.data_dir, body.name, body.size_bytes
+            backup_sealed.unique_contents, runtime.config.cold.data_dir, _selected(body.items)
         )
     except ConfirmError as exc:
-        raise HTTPException(status_code=409, detail=exc.code) from exc
-    return BackupUnique(
-        checked=found.checked,
-        entries=[BackupUniqueEntries(table=e.table, count=e.count, samples=e.samples) for e in found.entries],
-        more_rows=[BackupMoreRows(table=m.table, rows=m.rows, others=m.others) for m in found.more_rows],
-    )
+        raise _refused(exc) from exc
+    return [
+        BackupUnique(
+            name=one.name,
+            checked=one.checked,
+            entries=[BackupUniqueEntries(table=e.table, count=e.count, samples=e.samples) for e in one.entries],
+            more_rows=[BackupMoreRows(table=m.table, rows=m.rows, others=m.others) for m in one.more_rows],
+            basis=one.basis,
+        )
+        for one in found
+    ]
 
 
 @router.post("/sealed/remove", status_code=204, dependencies=[Depends(_require_cleanup)])
-async def remove_database_backup_sealed(body: BackupSealedSeen, runtime: RuntimeDep) -> None:
-    """移走一份封存的备份 (进回收文件夹, 7 天后真删). 409: ``changed`` / ``busy``."""
+async def remove_database_backup_sealed(body: BackupSealedRemoval, runtime: RuntimeDep) -> None:
+    """移走选中的封存备份 (进回收文件夹, 7 天后真删). 409: ``changed`` / ``busy`` / ``write_failed``; 507: ``disk_full``."""
     try:
-        await asyncio.to_thread(backup_sealed.remove_sealed, runtime.config.cold.data_dir, body.name, body.size_bytes)
+        basis = {item.name: item.basis for item in body.items}
+        await asyncio.to_thread(backup_sealed.remove_sealed, runtime.config.cold.data_dir, _selected(body.items), basis)
     except ConfirmError as exc:
-        raise HTTPException(status_code=409, detail=exc.code) from exc
+        raise _refused(exc) from exc
 
 
 @router.post("/dismiss", status_code=204, dependencies=[Depends(_require_cleanup)])
 async def dismiss_database_backup_notice(body: BackupDismiss, runtime: RuntimeDep) -> None:
-    """「知道了」或「不用再找」. 409: ``changed`` 没有这回事, ``busy`` 正在清理."""
+    """「知道了」或「不用再找」. 409: ``changed`` 没有这回事, ``busy`` 正在清理; 507: ``disk_full``."""
     try:
         await asyncio.to_thread(backup_sealed.dismiss, runtime.config.cold.data_dir, body.name)
     except ConfirmError as exc:
-        raise HTTPException(status_code=409, detail=exc.code) from exc
+        raise _refused(exc) from exc
+
+
+@router.post("/dismiss-missing", status_code=204, dependencies=[Depends(_require_cleanup)])
+async def dismiss_missing_database_backups(body: BackupDismissMissing, runtime: RuntimeDep) -> None:
+    """列出的找不到的封存备份「全部不用再找」; 有一份对不上就整批不做. 错误同 ``/dismiss``."""
+    try:
+        await asyncio.to_thread(backup_sealed.dismiss_missing, runtime.config.cold.data_dir, body.names)
+    except ConfirmError as exc:
+        raise _refused(exc) from exc
 
 
 @router.post("/confirm-preview", dependencies=[Depends(_require_cleanup)])
@@ -375,6 +424,7 @@ async def confirm_database_backup_change(body: BackupPinSeen, runtime: RuntimeDe
     data_dir = runtime.config.cold.data_dir
     policy = backup_policy(runtime.config.hot.backup)
     try:
-        await asyncio.to_thread(confirm_pin, data_dir, _seen(body), policy)
+        with backup_sealed.writing():
+            await asyncio.to_thread(confirm_pin, data_dir, _seen(body), policy)
     except ConfirmError as exc:
-        raise HTTPException(status_code=409, detail=exc.code) from exc
+        raise _refused(exc) from exc

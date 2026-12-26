@@ -2,8 +2,13 @@
 
 状态存两份一样的 (``STATE_FILES``), 各带校验与递增的序号; 状态里还记着清理记录 (只追加) 写到了哪, 也带校验.
 判断只有一条: 这三样本该有而有任何一样对不上, 这一轮一份都不删 (``State.damaged``), 不分是缺了、空了还是坏了一行.
-还有一份状态完好就照它补齐, 下一轮恢复. 两份都没了, 或检查结果 (``verified.json``) 本该有而读不出来, 就是没有可以照着补的:
+还有一份状态完好就照它补齐, 下一轮恢复. 两份都没了, 就是没有可以照着补的:
 把在场的备份全部封存 (``seal_needed``, 见 ``backup_seal``); 钉子和封存名单能从清理记录里读得懂的行找回多少算多少.
+只是 ``verified.json`` 不见了或读不出来不算记录丢了: 它只是检查结果的缓存, 重查一遍就有.
+
+钉住的备份旁另放标记 ``<备份>.pinned``, 读状态时并进来, 用户确认后才去掉: 用以前拷的整个数据目录 (或只有
+``backups/``) 覆盖回来时, 状态、记录彼此对得上, 看不出倒退, 只有这个拷贝里没有的标记还留着.
+用户说了「不用再找」的钉子记在 ``dismissed`` (标记里 ``released``), 文件再出现时重新钉上.
 """
 
 from __future__ import annotations
@@ -21,7 +26,16 @@ from typing import Any
 
 from .backup_files import append_line, write_json
 from .backup_judge import High, Pin, merge_pin
-from .backup_seal import Print, Seal, parse_print, parse_seal, print_data, seal_data
+from .backup_seal import (
+    PIN_SUFFIX,
+    Print,
+    Seal,
+    find_sidecars,
+    parse_print,
+    parse_seal,
+    print_data,
+    seal_data,
+)
 
 PINS_FILE = "pins.json"
 STATE_FILES = (PINS_FILE, "pins-copy.json")
@@ -29,10 +43,22 @@ LOG_FILE = "cleanup-log.jsonl"
 VERIFIED_FILE = "verified.json"
 _BROKEN = (ValueError, KeyError, IndexError, TypeError, AttributeError, OverflowError, RecursionError)
 """读到的内容不对."""
+UNREADABLE_PIN = "marker~unreadable"
+"""钉子标记读不懂时顶上的表名: 照样钉住, 页面上可以确认放开. 带 ``~``: 不当行数比."""
 
 _SQL_REMOVAL = re.compile(
     r"(?:DROP TABLE(?: IF EXISTS)?|ALTER TABLE)\s+[\"'`]?(\w+)[\"'`]?(\s+RENAME TO)?", re.IGNORECASE
 )
+
+
+@dataclass(frozen=True)
+class PinMark:
+    """一个钉子和认那份文件用的指纹: 备份旁标记的内容, 也用来记「不用再找」过的."""
+
+    pin: Pin
+    mark: Print | None = None
+    released: bool = False
+    """用户说了不用再找: 不再提醒找不到, 文件再出现时重新钉上."""
 
 
 @dataclass
@@ -48,8 +74,8 @@ class State:
     """封存的备份 (相对数据目录的路径): 从不移走、不真删."""
     prints: dict[str, Print] = field(default_factory=dict)
     """钉住的备份的指纹, 改名、挪位置后靠它认."""
-    checked: bool = False
-    """``verified.json`` 写成过: 之后读不出来就是记录丢了."""
+    dismissed: dict[str, PinMark] = field(default_factory=dict)
+    """「不用再找」过的钉子 (原来的相对路径): 文件再出现时重新钉上."""
     notice: bool = False
     """刚封存过, 用户还没点「知道了」."""
     seal_needed: bool = False
@@ -90,7 +116,7 @@ def _state_data(state: State) -> dict[str, Any]:
         "over_since": None if state.over_since is None else state.over_since.isoformat(),
         "sealed": {rel: seal_data(seal) for rel, seal in state.sealed.items()},
         "prints": {rel: print_data(mark) for rel, mark in state.prints.items()},
-        "checked": state.checked,
+        "dismissed": {rel: _mark_data(mark) for rel, mark in state.dismissed.items()},
         "notice": state.notice,
     }
 
@@ -99,6 +125,75 @@ def _parse_pin(raw: Any) -> Pin:
     tables = {str(k): (int(v[0]), int(v[1])) for k, v in raw["tables"].items()}
     items = tuple(map(str, raw.get("items", ())))
     return Pin(_time(raw["at"]), tables, items, bool(raw.get("quiet", False)), int(raw.get("recorded", 0)))
+
+
+def _mark_data(mark: PinMark) -> dict[str, Any]:
+    data = pin_data(mark.pin)
+    if mark.mark is not None:
+        data["print"] = print_data(mark.mark)
+    if mark.released:
+        data["released"] = True
+    return data
+
+
+def _parse_mark(raw: Any) -> PinMark:
+    return PinMark(_parse_pin(raw), parse_print(raw.get("print")), bool(raw.get("released", False)))
+
+
+def pin_marker_path(backup: Path) -> Path:
+    return backup.with_name(backup.name + PIN_SUFFIX)
+
+
+def write_pin_marker(backup: Path, mark: PinMark) -> None:
+    """内容没变就不写; 备份所在的文件夹整个没了就不写 (状态文件里还有). 写不进抛 ``OSError``."""
+    if not backup.parent.is_dir():
+        return
+    path = pin_marker_path(backup)
+    data = _mark_data(mark)
+    try:
+        if json.loads(path.read_bytes()) == data:
+            return
+    except OSError, ValueError, RecursionError:
+        pass
+    write_json(path, data)
+
+
+def _read_pin_marker(path: Path) -> PinMark:
+    """标记在就算钉住, 读不懂只是不知道钉的是什么. 读不了 (被别的程序占着) 抛 ``OSError``."""
+    try:
+        return _parse_mark(json.loads(path.read_bytes()))
+    except _BROKEN:
+        return PinMark(Pin(datetime(1970, 1, 1, tzinfo=UTC), {UNREADABLE_PIN: (1, 0)}))
+
+
+def sync_pin_markers(data_dir: Path, state: State) -> None:
+    """每个钉子、每个「不用再找」在备份旁放上标记. 写不进抛 ``OSError``."""
+    for rel, pin in state.pins.items():
+        write_pin_marker(data_dir / rel, PinMark(pin, state.prints.get(rel)))
+    for rel, gone in state.dismissed.items():
+        if rel not in state.pins:
+            write_pin_marker(data_dir / rel, replace(gone, released=True))
+
+
+def merge_pin_markers(state: State, data_dir: Path, folder: str) -> list[str]:
+    """标记并进状态: 只会多钉. 状态里还钉着的, 标记说不用再找也不放开. 返回这一刻读不了的标记."""
+    unread: list[str] = []
+    for rel, path in find_sidecars(data_dir, folder, PIN_SUFFIX).items():
+        try:
+            found = _read_pin_marker(path)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            unread.append(path.relative_to(data_dir).as_posix())
+            continue
+        if found.released:
+            if rel not in state.pins:
+                state.dismissed.setdefault(rel, found)
+            continue
+        state.pins[rel] = merge_pin(state.pins.get(rel), found.pin)
+        if found.mark is not None:
+            state.prints.setdefault(rel, found.mark)
+    return unread
 
 
 def _parse(data: Any, serial: int) -> State:
@@ -116,7 +211,7 @@ def _parse(data: Any, serial: int) -> State:
         over_since=None if data["over_since"] is None else _time(data["over_since"]),
         sealed={str(rel): parse_seal(raw) for rel, raw in data.get("sealed", {}).items()},
         prints={str(rel): mark for rel, raw in data.get("prints", {}).items() if (mark := parse_print(raw))},
-        checked=bool(data.get("checked", False)),
+        dismissed={str(rel): _parse_mark(raw) for rel, raw in data.get("dismissed", {}).items()},
         notice=bool(data.get("notice", False)),
         serial=serial,
     )
@@ -162,8 +257,9 @@ def _log_holds(data: bytes | None, mark: Any) -> bool:
     return _log_mark(data[:size]) == mark and _log_events(data[size:])[1]
 
 
-def _replay(data: bytes | None) -> tuple[dict[str, Pin], dict[str, Seal], dict[str, Print]]:
-    """按清理记录里还读得懂的事件重放: ``(钉子, 封存, 指纹)``."""
+def _replay(data: bytes | None) -> tuple[dict[str, Pin], dict[str, Seal], dict[str, Print], dict[str, PinMark]]:
+    """按清理记录里还读得懂的事件重放: ``(钉子, 封存, 指纹, 不用再找的钉子)``."""
+    dismissed: dict[str, PinMark] = {}
     pins: dict[str, Pin] = {}
     sealed: dict[str, Seal] = {}
     prints: dict[str, Print] = {}
@@ -173,6 +269,7 @@ def _replay(data: bytes | None) -> tuple[dict[str, Pin], dict[str, Seal], dict[s
             event = raw.get("event")
             if event == "pinned":
                 pins[name] = merge_pin(pins.get(name), _parse_pin(raw))
+                dismissed.pop(name, None)
                 if mark := parse_print(raw.get("print")):
                     prints[name] = mark
             elif event == "confirmed" and name in pins:
@@ -182,6 +279,8 @@ def _replay(data: bytes | None) -> tuple[dict[str, Pin], dict[str, Seal], dict[s
                 sealed[name] = parse_seal(raw)
             elif event in ("released", "dismissed"):
                 pins.pop(name, None)
+                if event == "dismissed" and "tables" in raw:
+                    dismissed[name] = replace(_parse_mark(raw), released=True)
                 if name in sealed:
                     sealed[name] = replace(sealed[name], released=True)
             elif event == "moved":
@@ -194,15 +293,7 @@ def _replay(data: bytes | None) -> tuple[dict[str, Pin], dict[str, Seal], dict[s
                     prints[name] = prints.pop(old)
         except _BROKEN:
             continue
-    return {name: pin for name, pin in pins.items() if pin.tables}, sealed, prints
-
-
-def cache_readable(path: Path) -> bool:
-    """检查结果读得出来; 一时打不开 (被占用) 抛 ``OSError``."""
-    try:
-        return isinstance(json.loads(path.read_bytes()), dict)
-    except FileNotFoundError, ValueError, RecursionError:
-        return False
+    return {name: pin for name, pin in pins.items() if pin.tables}, sealed, prints, dismissed
 
 
 def load_state(root: Path, *, started: bool) -> State:
@@ -237,26 +328,20 @@ def load_state(root: Path, *, started: bool) -> State:
         state = states[newest]
         if not _log_holds(log, bodies[newest]["log"]):
             damaged.append(LOG_FILE)
-        if state.checked:
-            try:
-                if not cache_readable(root / VERIFIED_FILE):
-                    damaged.append(VERIFIED_FILE)
-                    state.seal_needed = True
-            except OSError:
-                damaged.append(VERIFIED_FILE)
-                busy = True
     else:
         state = State(seal_needed=True)
         if not log or not _log_events(log)[1]:
             damaged.append(LOG_FILE)
     if damaged:  # 照着补的那份可能比清理记录旧: 记录里读得懂的钉子、封存并进来, 只会多留
-        pins, sealed, prints = _replay(log)
+        pins, sealed, prints, dismissed = _replay(log)
         for rel, pin in pins.items():
             state.pins[rel] = merge_pin(state.pins.get(rel), pin)
         for rel, seal in sealed.items():
             state.sealed.setdefault(rel, seal)
         for rel, mark in prints.items():
             state.prints.setdefault(rel, mark)
+        for rel, gone in dismissed.items():
+            state.dismissed.setdefault(rel, gone)
     state.damaged = tuple(damaged)
     state.busy = busy
     return state

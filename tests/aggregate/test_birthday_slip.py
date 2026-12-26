@@ -102,6 +102,15 @@ def test_slipped_placeholders(birthdays: dict[str, str | None], expected: dict[s
             "1990-01-18",
             id="同组以原站写的为准: 抄录站多也不算票",
         ),
+        pytest.param(
+            {"1990-01-18": ["javdatabase"], "1990-01-19": ["avwiki_perfect"]}, "1990-01-19", id="早的只有常早一天的站"
+        ),
+        pytest.param(
+            {"1990-01-18": ["javstash", "stashdb"], "1990-01-19": ["minnano", "javdatabase"]},
+            "1990-01-19",
+            id="两边都有常早一天的站",
+        ),
+        pytest.param({"1990-01-18": ["xslist"], "1990-01-19": ["wikipedia"]}, "1990-01-19", id="xslist整站早一天"),
         pytest.param({}, "1990-01-18", id="没有站给出"),
         pytest.param({"1990-00-00": ["minnano", "avbase"]}, "1990-01-18", id="不完整的日期不算"),
     ],

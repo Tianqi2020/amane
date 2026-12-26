@@ -30,21 +30,18 @@ async def recheck_costars_for_actor(repo: Repository, hot: HotSettings, actor_id
     from ..reviews.rejudge.service import rescrape_payload_for
 
     rows, _ = await repo.list_costar_rows(status=CostarStatus.PENDING, offset=0, limit=_PAGE)
-    if not rows:
-        return []
-    by_name = await repo.actor_ids_by_name({r.record.name for r in rows})
+    by_name = await repo.actor_ids_by_name({r.record.name for r in rows}) if rows else {}
     mine = [r.record for r in rows if by_name.get(r.record.name) == actor_id]
-    if not mine:
-        return []
-    verdicts = await CostarRejudger(repo, hot).judge_rows(mine)
+    verdicts = await CostarRejudger(repo, hot).judge_rows(mine) if mine else []
+    # 凭资料页补进去、而页面这条其实是另一部片的 (页面的日期与片名刚补上): 重刮撤下
+    stale = sorted(await repo.films_with_other_film_entries(actor_id))
     # 只排「现行规则会补进名单」的; 名字带备注 / 连写等要重刮的不在这里排 (仍由用户在审核页重审处理)
-    film_ids = list(
-        dict.fromkeys(
-            v.metadata_id
-            for v in verdicts
-            if v.outcome is RejudgeOutcome.NEEDS_RESCRAPE and v.detail.get("adopts") and v.metadata_id is not None
-        )
-    )
+    adopted = [
+        v.metadata_id
+        for v in verdicts
+        if v.outcome is RejudgeOutcome.NEEDS_RESCRAPE and v.detail.get("adopts") and v.metadata_id is not None
+    ]
+    film_ids = list(dict.fromkeys([*adopted, *stale]))
     payloads = [p for p in [await rescrape_payload_for(repo, i) for i in film_ids] if p is not None]
     # 没有文件的影片不排 (重刮无处去重, 每次演员刮完都会重复建任务)
     payloads = [p for p in payloads if p.media_file_id is not None]

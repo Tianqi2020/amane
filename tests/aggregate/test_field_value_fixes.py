@@ -286,3 +286,13 @@ def test_refetched_snapshot_is_judged_by_this_run_not_by_the_old_mark() -> None:
         )
         engine._keep_stored_refs(state, {WB: marked})  # type: ignore[arg-type]
         assert state.result.source_urls == expected
+
+
+def test_adoption_judges_lost_links_by_key_not_by_site() -> None:
+    """(fork) 一个站两个语言键, 只有一个被排除: 另一个真丢了仍要留给人."""
+    sites = {"r18dev:jp": {"not_aggregated": "identity:excluded"}}
+    detail = {"source_urls": {"stored": {"r18dev:jp": "x", "dmm": "y"}, "candidate": {"dmm": "y"}}}
+    assert lost_refs(detail, ["source_urls"], sites) == []
+    detail["source_urls"]["stored"]["r18dev:zh_cn"] = "z"
+    assert lost_refs(detail, ["source_urls"], sites) == ["source_urls"]
+    assert lost_refs(detail, ["source_urls"], {"r18dev": {"identity": {"status": "excluded"}}}) == []

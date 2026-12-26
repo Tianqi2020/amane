@@ -3,7 +3,10 @@
 import contextlib
 import importlib
 import json
+import os
 import shutil
+import threading
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -349,3 +352,163 @@ async def test_discard_keeps_files_it_cannot_move(tmp_path, repo: Repository, mo
         raw_archive.set_archive_dir(None)
         await lineage.close()
         await sources.close()
+
+
+async def test_rows_that_were_never_deleted_count_as_already_there(repo: Repository) -> None:
+    """断电正好落在「留档已写、事务没提交」之间: 编号和入库时间都相同的行还在, 不算冲突, 评论也不写第二份."""
+    film = await repo.upsert_metadata("TST-001", actors=["甲"])
+    await repo.create_comment(film.id or 0, "一直在的")
+    await repo.create_comment(film.id or 0, "真删了的")
+    await repo.delete_comment(2)
+    record = (await _records(repo))[0]
+    async with repo._session() as session:
+        directory = undo_dir(session)
+    body = read_archive(directory, record.file)
+    for table in ("metadata", "actors", "comments"):
+        columns = [c.name for c in SQLModel.metadata.tables[table].columns]
+        pairs = ", ".join(f"'{c}', \"{c}\"" for c in columns)
+        [(row,)] = await _sql(repo, f'select json_object({pairs}) from "{table}" order by id limit 1')
+        body["entries"].append({"t": table, "before": json.loads(row), "after": None, "root": False})
+    write_archive(directory, record.file, body)
+
+    result = await _restore(repo, record)
+
+    assert not result.missing
+    assert sorted(await _sql(repo, "select body from comments")) == [("一直在的",), ("真删了的",)]
+    assert await _sql(repo, "select count(*) from metadata") == [(1,)]
+    assert await _sql(repo, "select count(*) from metadata_actors") == [(1,)]
+
+
+@pytest.mark.parametrize("new_size", [3, 4], ids=["另一个文件", "同一个大小"])
+async def test_a_different_file_at_the_old_place_is_not_reported_restored(
+    repo: Repository, tmp_path, new_size: int
+) -> None:
+    library = await repo.create_library(name="库", path=str(tmp_path))
+    video = tmp_path / "a.mp4"
+    async with repo._session() as session:
+        media = MediaFile(path=str(video), path_key=str(video), library_id=library.id or 0, size=4)
+        session.add(media)
+        await session.commit()
+        await session.refresh(media)
+    stored = tmp_path / "recycle" / "a.mp4"  # 回收目录里的已经被清掉
+    await repo.delete_media_file(media.id or 0, moved=[(video, stored)])
+    video.write_bytes(b"x" * new_size)
+    record = (await _records(repo))[0]
+
+    result = await _restore(repo, record)
+
+    restored = await _sql(repo, "select count(*) from media_files")
+    again = await _records(repo)
+    if new_size == 4:
+        assert not result.missing and restored == [(1,)]
+    else:
+        assert restored == [(0,)] and "另一个文件" in result.missing[0]["reason"]
+        assert next(r for r in again if r.id == record.id).restored_at is None
+
+
+@pytest.mark.parametrize("taken", [1, 2, 3])
+async def test_rows_written_together_all_come_back_when_their_ids_are_partly_taken(
+    repo: Repository, taken: int
+) -> None:
+    """同一时刻写入的几行: 换了新编号的前一行落在后一行的旧编号上, 不能当成后一行「已经在」."""
+    film = await repo.upsert_metadata("TST-001")
+    add = (
+        "insert into costar_records (metadata_id, name, status, sources, groups, written, reason, created_at, updated_at)"
+        " values (:m, :n, 'PENDING', '[]', '[]', '{}', '', '2026-01-01 00:00:00.000000', '2026-01-01 00:00:00.000000')"
+    )
+    for n in range(4):
+        await _sql(repo, add, m=film.id, n=f"共演{n}")
+    await repo.delete_metadata(film.id or 0)
+    record = (await _records(repo))[0]
+    other = await repo.upsert_metadata("TST-002")
+    for n in range(taken):
+        await _sql(repo, add, m=other.id, n=f"别人{n}")
+
+    result = await _restore(repo, record)
+
+    assert not result.missing
+    sql = "select c.name from costar_records c join metadata m on m.id = c.metadata_id where m.number = 'TST-001'"
+    assert sorted(await _sql(repo, sql)) == [(f"共演{n}",) for n in range(4)]
+
+
+async def _deleted_file(repo: Repository, tmp_path, *, recorded: int):
+    library = await repo.create_library(name="库", path=str(tmp_path))
+    film = await repo.upsert_metadata("TST-001")
+    video = tmp_path / "a.mp4"
+    async with repo._session() as session:
+        media = MediaFile(
+            path=str(video), path_key=str(video), library_id=library.id or 0, metadata_id=film.id, size=recorded
+        )
+        session.add(media)
+        await session.commit()
+        await session.refresh(media)
+    stored = tmp_path / "recycle" / "a.mp4"
+    stored.parent.mkdir()
+    stored.write_bytes(b"x" * 4)
+    await repo.delete_media_file(media.id or 0, moved=[(video, stored)])
+    return library, film, video, (await _records(repo))[0]
+
+
+async def test_clicking_again_after_the_file_was_moved_back_and_the_power_failed(
+    repo: Repository, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """库里记的大小本来就旧了: 上次自己搬回原位的文件, 再点时不比大小."""
+    *_, record = await _deleted_file(repo, tmp_path, recorded=9)
+    with monkeypatch.context() as patch:
+        _arm(patch, 1)
+        with pytest.raises(_Boom):
+            await _restore(repo, record)
+    assert (tmp_path / "a.mp4").is_file()
+
+    result = await _restore(repo, record)
+
+    assert not result.missing
+    assert await _sql(repo, "select count(*) from media_files") == [(1,)]
+
+
+async def test_a_better_copy_already_scanned_at_the_old_place_gets_its_film_back(repo: Repository, tmp_path) -> None:
+    library, film, video, record = await _deleted_file(repo, tmp_path, recorded=4)
+    (tmp_path / "recycle" / "a.mp4").unlink()
+    video.write_bytes(b"x" * 8)
+    async with repo._session() as session:
+        session.add(MediaFile(path=str(video), path_key=str(video), library_id=library.id or 0, size=8))
+        await session.commit()
+
+    result = await _restore(repo, record)
+
+    assert not result.missing
+    assert await _sql(repo, "select metadata_id, size from media_files") == [(film.id, 8)]
+
+
+async def test_restore_looks_at_files_off_the_event_loop(
+    repo: Repository, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """复看新 4: 盘断线时探测文件要等很久, 不能在事件循环里做."""
+    *_, video, record = await _deleted_file(repo, tmp_path, recorded=4)
+    stored = tmp_path / "recycle" / "a.mp4"
+    stored.unlink()  # 原件已清掉, 原位另有一份: 三处探测都走到
+    video.write_bytes(b"x" * 4)
+    watched = {str(video), str(stored)}
+    loop_thread = threading.get_ident()
+    on_loop: list[str] = []
+    real_lexists, real_stat = os.path.lexists, Path.stat
+
+    def note(path: object) -> None:
+        if str(path) in watched and threading.get_ident() == loop_thread:
+            on_loop.append(str(path))
+
+    def lexists(path: Any) -> bool:
+        note(path)
+        return real_lexists(path)
+
+    def stat(path: Path, **kwargs: Any) -> os.stat_result:
+        note(path)
+        return real_stat(path, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os.path, "lexists", lexists)
+        patch.setattr(Path, "stat", stat)
+        result = await _restore(repo, record)
+
+    assert not result.missing
+    assert not on_loop

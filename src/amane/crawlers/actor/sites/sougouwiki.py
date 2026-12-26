@@ -25,6 +25,7 @@ from amane.plugins.models import SourceCapability
 
 from ....parsing.actor_name import split_outside_brackets  # (fork)
 from ....parsing.alias_clean import SECTION_LABELS, clean_actor_alias, has_section_label
+from ....utils.film_page_date import TITLE_HEAD
 from ...base import CrawlerProfile
 from ...cast_names import clean_cast_names  # (fork)
 from ...host_gate import SEESAAWIKI_HOST, SEESAAWIKI_INTERVAL, paced
@@ -261,6 +262,15 @@ def film_costars_of(works: list[SougouWork], owners: list[str]) -> dict[str, lis
     return out
 
 
+def film_entries_of(works: list[SougouWork]) -> dict[str, str]:
+    """(fork) 番号 -> 「日期 (``YYYY-MM-DD``, 页面没写时为空) 片名开头」; 番号与 ``film_numbers_of`` 同一写法."""
+    out: dict[str, str] = {}
+    for work in works:
+        for number in film_numbers_of([work]):
+            out.setdefault(number, f"{work.date.replace('/', '-')} {work.title[:TITLE_HEAD]}")
+    return out
+
+
 def film_window_of(works: list[SougouWork]) -> tuple[bool, str | None]:
     """``film_numbers_of`` 截断后的覆盖范围: (是否列全, 留下的作品里最早的日期 ``YYYY-MM-DD``).
 
@@ -310,6 +320,7 @@ class SougouWikiActorCrawler(ActorCrawler):
             film_numbers=film_numbers_of(page.works),
             film_costars=film_costars_of(page.works, page.names),  # (fork)
             film_costars_read=True,  # (fork)
+            film_entries=film_entries_of(page.works),  # (fork)
             films_complete=complete,
             films_oldest=oldest,
             fetched_at=datetime.now(UTC).isoformat(timespec="seconds"),

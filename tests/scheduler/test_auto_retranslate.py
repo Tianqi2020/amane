@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from amane.db.models import ContentType
+from amane.db.models import ContentType, TaskType
 from amane.db.repos.metadata import UntranslatedPlotFile
 from amane.enums import MetadataField
 from amane.handlers.models import ScrapePart
@@ -22,12 +22,20 @@ class FakeRepo:
         self.submitted: list[list] = []
         self.history: dict[int, tuple[int, datetime]] = {}
         self.now = T0
+        self.actors: list[int] = []
+        self.created: list[tuple[object, object, int]] = []
 
     async def count_tasks(self, statuses=None, task_types=None, **_: object) -> int:
         return self.active
 
     async def list_untranslated_plot_files(self) -> list[UntranslatedPlotFile]:
         return list(self.files)
+
+    async def overview_retry_candidates(self, error_kinds, strategy) -> list[int]:
+        return list(self.actors)
+
+    async def create_task(self, task_type, payload, priority=0):
+        self.created.append((task_type, payload, priority))
 
     async def create_task_group(self, kind, title="", params=None):
         self.groups.append({"kind": kind, "params": params})
@@ -114,6 +122,27 @@ async def test_backoff_and_attempt_cap_survive_a_restart() -> None:
     assert await fresh(t2).tick() == 1
     assert await fresh(t2 + timedelta(days=365)).tick() == 0  # 次数上限
     assert len(repo.submitted) == MAX_ATTEMPTS
+
+
+@pytest.mark.asyncio
+async def test_actor_overviews_with_an_untried_method_are_queued_with_backoff() -> None:
+    """任务没跑成 (记录没变) 时按退避再排, 有次数上限; 试过了 (不再是候选) 就不排."""
+    repo = FakeRepo([])
+    repo.actors = [3, 5]
+    now = [T0]
+    auto = AutoRetranslate(repo, lambda: _hot(), clock=lambda: now[0])  # type: ignore[arg-type]
+    assert await auto.tick() == 1
+    [(task_type, payload, priority)] = repo.created
+    assert task_type is TaskType.ACTOR_OVERVIEW_TRANSLATE
+    assert (payload.actor_ids, payload.force, payload.retried) == ([3, 5], True, 1)
+    assert priority < 0
+    assert await auto.tick() == 0  # 退避未到
+    now[0] = T0 + timedelta(seconds=BACKOFF_BASE_SECONDS)
+    assert await auto.tick() == 1
+    now[0] += timedelta(seconds=BACKOFF_BASE_SECONDS * 2)
+    assert await auto.tick() == 1
+    now[0] += timedelta(days=365)
+    assert await auto.tick() == 0
 
 
 @pytest.mark.asyncio
