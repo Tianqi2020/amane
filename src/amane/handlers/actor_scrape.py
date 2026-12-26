@@ -982,6 +982,10 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             actor.field_sources or {},
             (await self._repo.restored_actor_values(payload.actor_id)).fields,
         )
+        decided = {  # (fork) 锁定的字段也是用户定的值
+            **decided,
+            **{str(f): getattr(actor, str(f)) for f in locked_fields_of(actor) if str(f) in VOTE_FIELDS},
+        }
         verdicts = {row.site: PriorVerdict(row.status, row.evidence, row.snapshot_fetched_at) for row in records}
         adopted_sites = {
             row.site

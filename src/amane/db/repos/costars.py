@@ -15,6 +15,7 @@ from ...crawlers.parsing import NumberMatch, fold_number, number_match
 from ...enums import ActorGender, SiteName
 from ...parsing.actor_name import split_actor_aliases
 from ...parsing.file_info import ContentType
+from ...utils.film_page_date import other_film
 from ...utils.name_key import match_key
 from ...version import get_version
 from ..actor_film_index import actor_film_index
@@ -652,6 +653,10 @@ class CostarsRepoMixin(RepositoryMixinBase):
             for actor_id, site, written in listings:
                 if (actor := actors.get(actor_id)) is None:
                     continue
+                if site == "sougouwiki":  # (fork) 番号相同的另一部片: 不当证据也不当反证
+                    entries_of = ((actor.raw or {}).get(site) or {}).get("film_entries") or {}
+                    if other_film(entries_of.get(written), release, title):
+                        continue
                 match = number_match(written, number)
                 if match is NumberMatch.EXACT or (
                     match is NumberMatch.WITHOUT_LEADING_DIGITS

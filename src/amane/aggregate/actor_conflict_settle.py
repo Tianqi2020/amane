@@ -33,12 +33,10 @@ from .actor_identity import (
 )
 from .actor_profile_fix import sane_profile
 from .birthday_precision import date_precision
+from .birthday_slip import EARLY_DAY_SITES
 
 MEASUREMENTS = ("bust", "waist", "hip")
 SETTLED_FIELDS = ("birthday", *MEASUREMENTS)
-
-_EARLY_DAY_SITES = frozenset({"javdatabase", "javstash", "stashdb"})
-"""生日常早一天的站 (只往后取一天)."""
 
 _PLACEHOLDER_MONTH_DAYS = frozenset({"11-30", "01-01"})
 """只知道年份时各站常填的月日."""
@@ -80,7 +78,7 @@ def _same_birthday(value: str, site: str, stored: str) -> bool:
     )
     if year_only:
         return value[:4] == stored[:4]
-    if site not in _EARLY_DAY_SITES:
+    if site not in EARLY_DAY_SITES:
         return False
     try:
         return date.fromisoformat(value) + timedelta(days=1) == date.fromisoformat(stored)

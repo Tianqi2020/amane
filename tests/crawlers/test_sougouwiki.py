@@ -229,6 +229,8 @@ class TestFetch:
         assert meta.source_url == _url("河北彩花")
         assert meta.current_name is None  # 直接命中不说明改过名
         assert meta.model_dump(mode="json")["film_costars_read"] is True  # 读过共演者, 页面没写也分得清
+        assert set(meta.film_entries) == set(meta.film_numbers)  # 每部片记日期与片名开头
+        assert all(len(entry.partition(" ")[2]) <= 20 for entry in meta.film_entries.values())
         assert meta.film_numbers[:2] == ["SNOS-535", "SNOS-422"]
         assert len(meta.film_numbers) == len(set(meta.film_numbers)) == 115
         assert meta.fetched_at is not None

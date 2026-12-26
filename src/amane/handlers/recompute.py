@@ -142,7 +142,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             task_id=get_task_id(),
             progress=progress,
         )
-        await sync_reparsed(self._repo, sources, lineage, ids)
+        await sync_reparsed(self._repo, sources, ids)
         if "r18dev_mirror" in sites and self._r18_db is not None:  # (fork) 查询规则改了: 重新解析补不出, 重查本机镜像
             await fill_from_mirror(self._repo, sources, self._r18_db, ids, task_id=get_task_id(), progress=progress)
 

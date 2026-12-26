@@ -22,7 +22,7 @@ from amane.lineage.rule_changes import RULE_CHANGES
 from amane.lineage.store import LineageStore
 from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore
 from amane.sources.reparse import SUPPORTED_SITES, reparse_movies
-from amane.sources.reparse_sync import sync_reparsed
+from amane.sources.reparse_sync import sync_all_reparsed, sync_reparsed
 from amane.sources.store import decode_payload
 
 STAMP = datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
@@ -217,12 +217,12 @@ async def test_reparsed_person_ids_reach_the_library(
     )
     await reparse_movies(sources, lineage, sites=["r18dev"], metadata_ids={film.id}, numbers=set())
 
-    changed = await sync_reparsed(repo, sources, lineage, [film.id])
+    changed = await sync_reparsed(repo, sources, [film.id])
 
     assert changed == 1
     [ids] = (await repo.list_actor_site_ids()).values()
     assert ids == {"r18dev": {"4242"}}
-    assert await sync_reparsed(repo, sources, lineage, [film.id]) == 0
+    assert await sync_reparsed(repo, sources, [film.id]) == 0
 
 
 @pytest.mark.parametrize(
@@ -333,3 +333,112 @@ async def test_series_and_works_pages_are_merged_like_the_fetch(
     assert [page["title"] for page in reparsed["sougouwiki_film"]] == ["旧"]  # 被取代掉的旧内容
     multi = await sources.multi_page_movie_snapshots("sougouwiki_film")
     assert multi == ([(1, "TSTA-123")] if len(order) > 1 else [])
+
+
+@pytest.mark.asyncio
+async def test_reparsed_early_snapshot_without_film_id_is_matched_by_number(
+    sources: SourcesStore, lineage: LineageStore, repo: Repository
+) -> None:
+    """早期快照没记影片编号: 番号只对应一部片时照样同步进主库."""
+    old = {"number": "ZZZ-001", "title": "テスト作品", "actors": [{"name": "架空花子", "gender": "female"}]}
+    film = await repo.upsert_metadata("ZZZ-001", actors=["架空花子"], raw={"r18dev:jp": old})
+    assert film.id is not None
+    detail = R18VideoDetail(
+        video=R18Video(content_id="zzz00001", dvd_id="ZZZ-001", title_ja="テスト作品"),
+        actresses=[R18Person(id=4242, name_kanji="架空花子")],
+    )
+    row = _page(
+        "r18dev://zzz00001?lang=jp",
+        json.dumps(detail.model_dump(mode="json"), ensure_ascii=False),
+        origin_kind="db",
+    )
+    await sources.record_observations(
+        subject_kind="movie",
+        subject_key="ZZZ-001",
+        observations=[SiteObservation(key="r18dev:jp", payload=old, detail_url="", fetched_at=STAMP, pages=[row])],
+        metadata_id=None,
+    )
+    await reparse_movies(sources, lineage, sites=["r18dev"], metadata_ids=set(), numbers={"ZZZ-001"})
+
+    changed = await sync_reparsed(repo, sources, [film.id])
+
+    assert changed == 1
+    [ids] = (await repo.list_actor_site_ids()).values()
+    assert ids == {"r18dev": {"4242"}}
+    assert await sync_reparsed(repo, sources, [film.id]) == 0
+
+
+@pytest.mark.asyncio
+async def test_syncing_one_film_does_not_look_up_unrelated_early_snapshots(
+    sources: SourcesStore, lineage: LineageStore, repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    films = []
+    for i in range(5):
+        number = f"ZZZ-00{i}"
+        old = {"number": number, "title": "テスト作品", "actors": [{"name": "架空花子", "gender": "female"}]}
+        film = await repo.upsert_metadata(number, actors=["架空花子"], raw={"r18dev:jp": old})
+        assert film.id is not None
+        films.append(film.id)
+        detail = R18VideoDetail(
+            video=R18Video(content_id=f"zzz0000{i}", dvd_id=number, title_ja="テスト作品"),
+            actresses=[R18Person(id=4242 + i, name_kanji="架空花子")],
+        )
+        row = _page(
+            f"r18dev://zzz0000{i}?lang=jp",
+            json.dumps(detail.model_dump(mode="json"), ensure_ascii=False),
+            origin_kind="db",
+        )
+        await sources.record_observations(
+            subject_kind="movie",
+            subject_key=number,
+            observations=[SiteObservation(key="r18dev:jp", payload=old, detail_url="", fetched_at=STAMP, pages=[row])],
+            metadata_id=None,
+        )
+    await reparse_movies(
+        sources, lineage, sites=["r18dev"], metadata_ids=set(), numbers={f"ZZZ-00{i}" for i in range(5)}
+    )
+    looked_up: list[str] = []
+    original = repo.list_metadata_by_number
+
+    async def counted(number: str):
+        looked_up.append(number)
+        return await original(number)
+
+    monkeypatch.setattr(repo, "list_metadata_by_number", counted)
+
+    assert await sync_reparsed(repo, sources, [films[0]]) == 1
+    assert looked_up == ["ZZZ-000"]
+
+
+@pytest.mark.asyncio
+async def test_earlier_reparses_are_backfilled_after_the_code_moved_on(
+    sources: SourcesStore, lineage: LineageStore, repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """上一版解析出来没同步的早期快照, 换了代码版本 (同一页再解析判「没变化」) 照样补进主库, 只做一次."""
+    old = {"number": "ZZZ-011", "title": "テスト作品", "actors": [{"name": "架空花子", "gender": "female"}]}
+    film = await repo.upsert_metadata("ZZZ-011", actors=["架空花子"], raw={"r18dev:jp": old})
+    assert film.id is not None
+    detail = R18VideoDetail(
+        video=R18Video(content_id="zzz00011", dvd_id="ZZZ-011", title_ja="テスト作品"),
+        actresses=[R18Person(id=5151, name_kanji="架空花子")],
+    )
+    row = _page(
+        "r18dev://zzz00011?lang=jp",
+        json.dumps(detail.model_dump(mode="json"), ensure_ascii=False),
+        origin_kind="db",
+    )
+    await sources.record_observations(
+        subject_kind="movie",
+        subject_key="ZZZ-011",
+        observations=[SiteObservation(key="r18dev:jp", payload=old, detail_url="", fetched_at=STAMP, pages=[row])],
+        metadata_id=None,
+    )
+    await reparse_movies(sources, lineage, sites=["r18dev"], metadata_ids=set(), numbers={"ZZZ-011"})
+    monkeypatch.setattr("amane.sources.reparse.code_version", lambda: "next")
+    await reparse_movies(sources, lineage, sites=["r18dev"], metadata_ids=set(), numbers={"ZZZ-011"})
+
+    assert await sync_all_reparsed(repo, sources, lineage) == 1
+    [ids] = (await repo.list_actor_site_ids()).values()
+    assert ids == {"r18dev": {"5151"}}
+    await repo.upsert_metadata("ZZZ-011", actors=["架空花子"], raw={"r18dev:jp": old})
+    assert await sync_all_reparsed(repo, sources, lineage) == 0  # 做过就不再扫

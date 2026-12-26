@@ -47,6 +47,8 @@ class ActorMetadata(BaseModel):
     """(fork) 页面条目写的页面主人以外的出演者 / 共演者 (番号 -> 名字), 只进 raw, 当出演线索 (``cast_ruling``); 为空不写进快照."""
     film_costars_read: bool = Field(default=False, exclude_if=lambda v: not v)
     """(fork) 解析时读过共演者 (sougouwiki): 区分「页面没写」(``film_costars`` 为空) 和早先的代码没解析; 只进 raw."""
+    film_entries: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    """(fork) 番号 -> 条目写的「日期 片名开头」, 用来认出番号相同的另一部片 (``utils/film_page_date.py``); 只进 raw, 为空不写进快照."""
     note: str | None = None
     """来源页面给的备注原文 (如 avbase 的「男優」「男の娘」「ニューハーフ」); 只进 raw, 不参与聚合标量."""
     identity_unchecked: bool = False

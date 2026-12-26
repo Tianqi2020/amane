@@ -23,7 +23,7 @@ from ..media.nfo import basis_field_values, hash_value, render_nfo_text
 from ..media.nfo_marks import FileMarksNfoOutcome, FileMarksNfoResult, patch_nfo_facet_renames
 from ..organize import normalize_link_template, resolve_companion_paths
 from ..organize.template import PathEngine
-from ..parsing import parse_file_info
+from ..parsing import is_protected_vr_spelling, parse_file_info
 from ..utils.settle import settle_before_cancel
 from ._common import LibraryTaskLocks
 from .models import NfoFieldSyncPayload, NfoFieldSyncResult, OrganizePayload
@@ -37,13 +37,17 @@ logger = structlog.get_logger()
 
 def _basis_patch(
     metadata: Metadata, renames: Sequence[FacetRename], genders: Mapping[str, ActorGender], options: NfoConfig
-) -> dict[str, tuple[str | None, str]]:
+) -> dict[str, tuple[str | tuple[str, ...], str]]:
     """分类改名补丁的依据更新: 字段 -> (改前哈希, 改后哈希). 改前取值 = 现在的取值把改名倒回去 (新名换回旧名, 去掉随新名带出的其余名字);
-    上一行记的哈希不等于改前哈希 (补丁前就已过期, 或多个旧名合并成一个新名无法倒推) 时不更新, 该字段仍按过期算."""
+    上一行记的哈希不等于改前哈希 (补丁前就已过期, 或多个旧名合并成一个新名无法倒推) 时不更新, 该字段仍按过期算.
+    删掉的名字 (新名为空) 原来排在哪认不出, 改前哈希给出它插在每个位置的几种, 对上任一种都算.
+    补丁不动的 VR 标签不倒推: NFO 里它还在, 带着它的依据对不上, 照过期算."""
+    renames = [r for r in renames if not _vr_kept(r)]
     after = basis_field_values(metadata, actor_genders=genders, options=options)
-    out: dict[str, tuple[str | None, str]] = {}
+    out: dict[str, tuple[str | tuple[str, ...], str]] = {}
     for name in {_BASIS_FIELD[r.kind] for r in renames if r.kind in _BASIS_FIELD}:
         current = after[name]
+        deleted = [r.old for r in renames if _BASIS_FIELD.get(r.kind) == name and r.old and not r.new]
         if isinstance(current, list):
             undone = list(current)
             for r in renames:
@@ -56,8 +60,40 @@ def _basis_patch(
             for r in renames:
                 if _BASIS_FIELD.get(r.kind) == name and undone == r.new:
                     undone = r.old or None
-        out[name] = (hash_value(undone), hash_value(current))
+        if not deleted:
+            before: str | tuple[str, ...] = hash_value(undone)
+        elif isinstance(undone, list):
+            before = tuple(hash_value(value) for value in _with_deleted(undone, deleted))
+        else:
+            earlier = [undone, *deleted] if undone is None else [undone]
+            before = tuple(hash_value(value) for value in earlier)
+        out[name] = (before, hash_value(current))
     return out
+
+
+def _vr_kept(rename: FacetRename) -> bool:
+    """这条改名、删除对 NFO 里的标签不起作用: VR 的固定写法补丁不动 (见 ``media.nfo_marks``)."""
+    return (
+        rename.kind == FacetKind.TAG
+        and is_protected_vr_spelling(rename.old)
+        and not is_protected_vr_spelling(rename.new)
+    )
+
+
+_MAX_CANDIDATES = 2000
+
+
+def _with_deleted(names: list, deleted: Sequence[str]) -> list[list]:
+    """``names`` 里插回删掉的名字的各种可能 (这部片本来没有某个名字也算一种). 删掉的在新旧名单里相对次序不变,
+    所以任一种对得上, 补丁删掉它之后都正好是现在的名单. 种类过多时不再展开 (只会多标过期)."""
+    found = {tuple(names): None}
+    for name in dict.fromkeys(deleted):
+        for base in list(found):
+            if name in base or len(found) >= _MAX_CANDIDATES:
+                continue
+            for at in range(len(base) + 1):
+                found[(*base[:at], name, *base[at:])] = None
+    return [list(value) for value in found]
 
 
 _BASIS_FIELD: dict[FacetKind, str] = {
@@ -195,7 +231,7 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
             return FileMarksNfoOutcome.SKIPPED_LINK
         nfo_path = await self._nfo_path(media, metadata, library) if metadata is not None else None
         # 就地补丁只改分类改名涉及的元素: 这份 NFO 的依据继承原来的, 涉及的字段更新为当前值 (标 partial).
-        patch: dict[str, tuple[str | None, str]] | None = None
+        patch: Mapping[str, tuple[str | tuple[str, ...] | None, str]] | None = None
         renames = await nfo_renames(
             self._repo, self._hot.name_zh, list(renames)
         )  # (fork) NFO 里写的是中文版时按中文版补丁

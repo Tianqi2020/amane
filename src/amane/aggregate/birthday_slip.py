@@ -161,18 +161,26 @@ def pooled_days(days: Sequence[str], votes: Sequence[tuple[Fraction, ...]]) -> l
     return [i for i, votes_of in enumerate(ranked) if votes_of == best]
 
 
+EARLY_DAY_SITES = frozenset({"javdatabase", "javstash", "stashdb", "xslist"})
+"""(fork) 生日常比原站早一天、从不晚一天的站."""
+
+
 def better_day(
     winner: str,
     given: Mapping[str, Collection[str]],
     group_of: Callable[[str], str],
     confirmed: Collection[str] = (),
 ) -> str:
-    """``winner`` 的后一天写的来源组更多时返回后一天, 否则返回 ``winner``. 组数相同依次看站数、作品核对通过的站 (``confirmed``) 数."""
+    """``winner`` 的后一天写的来源组更多时返回后一天, 否则返回 ``winner``. 组数相同依次看站数、作品核对通过的站 (``confirmed``) 数.
+    (fork) 写 ``winner`` 的全是常早一天的站、写后一天的有别的站时, 直接取后一天."""
     if days_apart(winner, winner) is None:
         return winner
     later = (date.fromisoformat(winner) + timedelta(days=SLIP_DAYS)).isoformat()
     if not given.get(later):
         return winner
+    earlier = set(given.get(winner, ()))
+    if earlier and earlier <= EARLY_DAY_SITES and set(given[later]) - EARLY_DAY_SITES:
+        return later
     ballots = _ballots({day: given.get(day, ()) for day in (winner, later)}, group_of).values()
 
     def support(day: str) -> tuple[Fraction, int, int]:

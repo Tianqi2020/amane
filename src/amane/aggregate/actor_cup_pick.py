@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     from ..crawlers.actor import ActorMetadata
     from .actor import AggregatedActor
 
-__all__ = ["pair_cup_with_bust"]
+__all__ = ["pair_cup_with_bust", "pick_set_cup"]
 
 
 def pair_cup_with_bust(
@@ -44,5 +44,28 @@ def pair_cup_with_bust(
     best = max(groups, key=lambda cup: len(groups[cup]))  # 同票时取先出现的, 即资料来源顺序在前的
     if len(groups.get(out.cup or "", ())) == len(groups[best]):
         return
+    out.cup = best
+    out.field_sources["cup"] = first[best]
+
+
+def pick_set_cup(
+    out: AggregatedActor,
+    kept: Mapping[str, ActorMetadata],
+    sites: Sequence[str],
+    *,
+    group_of: Callable[[str], str],
+) -> None:
+    """三围用了某一整套时, 罩杯在写这一整套的站 (``sites``) 里取最多来源组写的 (同票时留现值, 再按 ``sites`` 顺序); 那些站都没写罩杯时不动."""
+    groups: dict[str, set[str]] = defaultdict(set)
+    first: dict[str, str] = {}
+    for site in sites:
+        if (meta := kept.get(site)) is not None and meta.cup:
+            groups[meta.cup].add(group_of(site))
+            first.setdefault(meta.cup, site)
+    if not groups:
+        return
+    best = max(groups, key=lambda cup: len(groups[cup]))
+    if len(groups.get(out.cup or "", ())) == len(groups[best]):
+        best = out.cup or best
     out.cup = best
     out.field_sources["cup"] = first[best]
