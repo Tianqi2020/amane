@@ -72,6 +72,9 @@ class ActorCrawler(ABC):
     accepts_known_url: ClassVar[bool] = False  # (fork) minnano
     """True: 库里已记有这位演员在本站的详情页网址时, 演员刮削用 ``fetch_known(url)`` 直接取页, 跳过搜索 (取到的名字与查找名对不上再退回搜索)."""
 
+    keeps_miss_pages: ClassVar[bool] = False  # (fork) xslist
+    """True: 没找到 / 出错时, ``capture_detail()`` 里截到的页面随第一层尝试记录一起存. 取到资料时的页面不受它影响."""
+
     @classmethod
     @abstractmethod
     def profile(cls) -> CrawlerProfile: ...

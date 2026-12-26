@@ -11,7 +11,7 @@
 - ``unmask`` (非演员, 打码 / 通配写法并入完整写法): 按 ``mask_candidates`` + ``mask_auto_verdict`` 现行规则对组内名字重算; 现行规则下能自动合并的 (和谐打码只对上一个完整写法、占位符 / 数字有同 DMM 系列编号或共同片商, 且无编号 / 片商冲突) -> 自动合并 (可撤销);
   通配对上多个不同完整写法且词表定不了 (多种意思) -> 旧的整组待审撤回, 改成逐个完整写法各提一条、不给建议名 (重跑分类查重生成).
 - ``site_id`` (资料站 id 核对): 用 ``judge_actor_duplicates`` 对全库重判 (不核交叉署名, 所以不会自动合并); 这两个演员已不在任何候选组里 -> 撤回.
-- (fork) ``cast_name`` (演员刮削: 靠影片侧证据采信的页面名字是另一位演员的名字): 只撤回不合并. 名字已不存在 / 用户判过 / 一方没有作品 -> 撤回;
+- (fork) ``cast_name`` (演员刮削: 靠影片侧证据采信的页面名字是另一位演员的名字): 只有单人片署名证据够的自动合并 (``actor_cast_namesake.namesake_merge``, 可撤销), 其余只撤回不合并. 名字已不存在 / 用户判过 / 一方没有作品 -> 撤回;
   任一方靠影片侧证据采信的站点快照仍命中对方时, 连接按 ``StageNameUpdater.link_weakness`` 判: 有一条可靠就保持待审, 命中的全是多人共用别名 /
   短假名 -> 撤回; 找不到命中对方的快照时不离线判, 保持.
 - (fork) 单人片署名投票 (``actor_cast_namesake.pair_votes``): 现在仍有票的保持待审, 下一条的推断也不撤它; 凭票提的行 (``affected[NAMESAKE_KEY]``) 票没了、页面也连不上 -> 撤回.
@@ -45,7 +45,7 @@ from ...db.repo_types import NAMESAKE_KEY, _utcnow
 from ...db.repos.facet_dedup_reviews import pending_evidence
 from ...enum_text import enum_text  # (fork)
 from ...enums import ActorField, SiteName
-from ...handlers.actor_cast_namesake import describe_votes, votes_between  # (fork)
+from ...handlers.actor_cast_namesake import describe_votes, namesake_merge, votes_between  # (fork)
 from ...handlers.actor_dup_refine import RefinedAction, conflicting_merges, demote, kept_by_votes, refine_group
 from ...handlers.actor_official_name import official_name_of  # (fork)
 from ...handlers.actor_stage_name import MIN_MERGE_FILMS, UNBACKED_PAGE, StageNameUpdater
@@ -166,6 +166,8 @@ class FacetDedupRejudger(RowRejudger):
                     snapshot=self.row_snapshot(row),
                 )
             )
+        if dup_index is None and any(v.outcome is RejudgeOutcome.AUTO and "ids" in v.detail for v in out):  # (fork)
+            dup_index = await self._dup_index(updater)
         if dup_index is not None:
             out = await self._cross_check_merges(out, dup_index)
         return out
@@ -268,7 +270,8 @@ class FacetDedupRejudger(RowRejudger):
     async def _judge_cast_name(
         self, row: FacetDedupReview, updater: StageNameUpdater, declined: Sequence[frozenset[str]]
     ) -> tuple[RejudgeOutcome, str, dict[str, Any]]:
-        """(fork) ``cast_name`` 待审: 与生成时同一口径 (``ActorScrapeHandler._propose_cast_name_merges``), 只撤回不合并."""
+        """(fork) ``cast_name`` 待审: 与生成时同一口径 (``ActorScrapeHandler._propose_cast_name_merges`` / ``_propose_cast_namesakes``);
+        只有单人片署名证据够的 (``namesake_merge``) 自动合并, 其余只撤回不合并."""
         names = list(dict.fromkeys(row.names))
         if len(names) != 2:
             return RejudgeOutcome.KEEP, "名字组不是两个名字, 离线不重判", {}
@@ -285,6 +288,14 @@ class FacetDedupRejudger(RowRejudger):
                 {},
             )
         first, second = actors[names[0]], actors[names[1]]
+        if merge := await namesake_merge(self._repo, updater, first, second):
+            gone, kept, basis = merge
+            assert gone.id is not None and kept.id is not None
+            return (
+                RejudgeOutcome.AUTO,
+                f"单人片别的来源把「{gone.name}」署成「{kept.name}」, 是同一人: {basis}, 合并成 {kept.name}",
+                {"names": [gone.name, kept.name], "canonical": kept.name, "basis": basis, "ids": [kept.id, gone.id]},
+            )
         if found := await self._namesake_link(row):
             return RejudgeOutcome.KEEP, f"{found}, 仍交人工", {}
         weak: list[str] = []

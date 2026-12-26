@@ -21,7 +21,8 @@
    不把全名展示名换成通用名 (``is_generic_name``): 多人共用, 认不出是谁.
 5. minnano 与另一个来源组的资料站主名是同一写法 (第 2 条的护栏照查): avbase 按展示名找到了另一位 / 没有结果时靠它.
    两站的主名也会停在旧名, 所以排在能看出先后的依据之后; avbase 快照没看过作品时同第 2 条, 不走.
-6. avbase 的署名因别站主名一致而没采用 (第 1 条), 展示名却正是这个署名 (或已经是那个主名) 时, 用那个主名.
+6. avbase 的署名因别站主名一致而没采用 (第 1 条), 或 avbase 自己判为厂牌化名 (只出现在一个厂牌的番号上, ``label_alias``) 而按同一口径
+   别站主名一致写着另一个名字, 展示名却正是这个署名 (或已经是那个主名) 时, 用那个主名.
 7. sougouwiki 页面跳转到的页面名 (``ActorMetadata.current_name``).
 
 第 2、5、6、7 条的名字还要过作品表这一关 (``_is_outdated``): avbase 演员页第 1 页一次都没署过它、却署过展示名的不采用;
@@ -126,13 +127,15 @@ def decide_current_name(
         reason = avbase.current_name_basis
         if avbase.current_name:
             site = _vouching_site(avbase.current_name, snapshots, sougouwiki)
-            settled = _settled_elsewhere(avbase, snapshots, sougouwiki, fill_only)
+            settled = _settled_elsewhere(avbase, avbase.current_name, snapshots, sougouwiki, fill_only)
             if site is not None and settled is None:
                 return CurrentName(avbase.current_name, f"{reason}, {site} 也记着这个名字")
             reason = f"avbase 署名「{avbase.current_name}」" + (
                 "别的资料站都没记载" if site is None else f"别的资料站只记作别名, 主名多是「{settled}」"
             )
             denied = avbase.current_name
+        elif denied:  # 厂牌化名: avbase 没给现名, 照样看别站是否一致写着另一个主名 (第 6 条)
+            settled = _settled_elsewhere(avbase, denied, snapshots, sougouwiki, fill_only)
         minnano = snapshots.get(str(SiteName.MINNANO))
         if (
             minnano is not None
@@ -269,14 +272,15 @@ def _vouching_site(name: str, snapshots: Mapping[str, ActorMetadata], sougouwiki
 
 def _settled_elsewhere(
     avbase: ActorMetadata,
+    credit: str,
     snapshots: Mapping[str, ActorMetadata],
     sougouwiki: ActorMetadata | None,
     fill_only: Collection[str],
 ) -> str | None:
-    """avbase 的署名在别站都不是主名 / 现名, 而 ``MIN_MAIN_NAME_GROUPS`` 个以上来源组的主名一致时, 那个主名; 否则 ``None``.
+    """avbase 的署名 ``credit`` 在别站都不是主名 / 现名, 而 ``MIN_MAIN_NAME_GROUPS`` 个以上来源组的主名一致时, 那个主名; 否则 ``None``.
 
     avbase 自己的主名就是这个署名时不查: 那是站点编辑认定的名字, 不是一个厂牌的署名."""
-    key = match_key(avbase.current_name or "")
+    key = match_key(credit)
     if key == match_key(avbase.name or ""):
         return None
     if any(

@@ -43,7 +43,7 @@ from ..handlers import (
     release_retry,  # (fork)
 )
 from ..handlers.actor_enqueue import sweep_unscraped_actors
-from ..handlers.actor_first_fetch import note_past_first_fetch_failures  # (fork)
+from ..handlers.actor_first_fetch import note_past_first_fetch_failures, requeue_unsent_failures  # (fork)
 from ..handlers.actor_javdb_gate import cancel_unneeded_followups  # (fork)
 from ..handlers.actor_site_backfill import (
     align_site_backfill_priority,  # (fork)
@@ -792,6 +792,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     # (fork) 交互任务提档: 排队中的存量按设置校正
     await steps.run("priorities", "启动时任务优先级没对齐", partial(align_queued_priorities, repo, hot), None)
     await align_site_backfill_priority(repo)  # (fork) 旧版本排的新站补抓降到更低档; 自己兜错, 不挡启动
+    await requeue_unsent_failures(repo, hot)  # (fork) 旧版本把没发请求的站记成了失败: 重排一次; 自己兜错
     # (fork) 兜底失败行: 想补的字段已被别的站补齐的启动时标成已解决 (在交互任务校正之后、worker 启动之前)
     await steps.run(
         "filled_elsewhere", "启动时已补到的失败记录没清掉", partial(resolve_filled_elsewhere, repo, hot), None
