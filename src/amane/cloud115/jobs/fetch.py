@@ -21,6 +21,7 @@ from ..cloud_download.links import post_passwords
 from ..repack.fetching import download_parts, open_parts
 from ..repack.inspect import OriginalTrouble, check_numbers
 from ..repack.originals import Cloud115Packing
+from ..rules import ensure_current_rules
 from .copies import chosen_copies, cloud_copies
 from .local import Placed, all_there, check_room, film_files, film_folder, place, targets_of
 from .records import JobFile, JobTrouble, JobWaits, ensure_free, plan_of
@@ -92,10 +93,14 @@ async def _fetch(job: Cloud115Job, ctx: JobContext) -> None:
     await asyncio.to_thread(check_room, root, ctx.work, size)
     async with ctx.space.reserve(need, first=True):
         files: list[Placed] = []
+        generations: list[int] = []
+        """与 ``files`` 同序: 各自那一份包名里的版本号."""
         for index, copy in enumerate(copies, start=1):
-            files += await _get(job, ctx, copy, ctx.work / str(index))
+            found = await _get(job, ctx, copy, ctx.work / str(index))
+            files += found
+            generations += [copy.generation] * len(found)
         targets = targets_of(files, film_folder(root, job.number, job.variant))
-        await _note(job, ctx, copies, files, targets)  # 放完再记的话, 中间断了就不知道放过哪些
+        await _note(job, ctx, copies, files, targets, generations)  # 放完再记的话, 中间断了就不知道放过哪些
         await ensure_free(ctx.repo, job.number)
         await _place(ctx, files, targets)
 
@@ -128,15 +133,20 @@ def _left(plan: JobPlan, root: Path, work: Path, classifier: Classifier) -> tupl
 
 
 async def _note(
-    job: Cloud115Job, ctx: JobContext, copies: Sequence[CloudCopy], files: Sequence[Placed], targets: Sequence[Path]
+    job: Cloud115Job,
+    ctx: JobContext,
+    copies: Sequence[CloudCopy],
+    files: Sequence[Placed],
+    targets: Sequence[Path],
+    generations: Sequence[int],
 ) -> None:
     assert job.id is not None
     first = copies[0]
     plan = plan_of(job).model_copy(
         update={
             "files": [
-                JobFile(name=target.name, size=item.size, sha1=item.sha1, local_path=str(target))
-                for item, target in zip(files, targets, strict=True)
+                JobFile(name=target.name, size=item.size, sha1=item.sha1, local_path=str(target), generation=generation)
+                for item, target, generation in zip(files, targets, generations, strict=True)
             ],
             "staged": [str(item.source) for item in files],  # (fork)
             "version": first.version.name if first.version is not None else None,
@@ -152,6 +162,7 @@ async def _choose(job: Cloud115Job, ctx: JobContext) -> list[CloudCopy]:
     if cloud_files := plan_of(job).cloud_files:
         return _complete(cloud_copies(ctx.classifier, _apart(cloud_files)))
     wanted = plan_of(job).copies
+    await ensure_current_rules(ctx.repo, ctx.hot.cloud115)
     copies = await chosen_copies(ctx.repo, ctx.hot.cloud115, job.match_key, wanted)
     if len(copies) < len(wanted) or not copies:
         raise JobTrouble(Cloud115JobProblem.GONE, "115 的索引里找不到这一份了: 重新盘点后再挑")

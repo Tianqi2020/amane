@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 from ..config.manager import Cloud115Grade
 from ..parsing import Mosaic
 from ..parsing.file_info import parse_file_info
+from .classify import MAX_NAME_BYTES
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -64,12 +65,13 @@ def unnumbered_pack(name: str, folder: str, number: str) -> str | None:
     """``folder`` 是转码版文件夹、``name`` 是我们的包名而没有版本号时, 返回补上 v00 的名字; 否则为空."""
     if folder != TRANSCODED_LABEL and not folder.endswith(f"{SEPARATOR}{TRANSCODED_LABEL}"):
         return None
-    film = rf"{re.escape(number)}(?: \[[^\]]*\])?(?:{SEPARATOR}(?:CD\d+|SP\d*))?"
+    film = rf"{re.escape(number)}(?: \[[^\]]*\])?(?:{SEPARATOR}(?:CD\d+|SP\d*))?(?:{SEPARATOR}FIX)?"
     pattern = rf"({film}{SEPARATOR}{re.escape(folder)})((?:{SEPARATOR}.*)?\.rar)"
     found = re.fullmatch(pattern, name, re.IGNORECASE)
     if found is None or _GENERATION.search(name):
         return None
-    return f"{generation_label(found[1], 0)}{found[2]}"
+    renamed = f"{generation_label(found[1], 0)}{found[2]}"
+    return renamed if len(renamed.encode()) <= MAX_NAME_BYTES else None  # 太长的改不了名
 
 
 @lru_cache(maxsize=65536)

@@ -24,6 +24,7 @@ from ..cloud115.layout import ArchiveLayout, film_facts
 from ..cloud115.password_login import has_credentials, relogin
 from ..cloud115.plan import FILM_CATEGORIES, LocatedFile, Plan, build_plan, locate
 from ..cloud115.restore import originals_only_in_archive
+from ..cloud115.rules import ensure_rules
 from ..cloud115.scan import Scanner, ScanReport
 from ..cloud115.scope import Scope
 from ..cloud115.session_store import clear_session, load_session
@@ -43,7 +44,7 @@ if TYPE_CHECKING:
     from ..cloud115.api import Cloud115Api, Session
     from ..config import HotSettings
     from ..config.manager import Cloud115Config
-    from ..db.repos.cloud115 import Derived, FileRow, LibraryFilm
+    from ..db.repos.cloud115 import FileRow, LibraryFilm
     from ..db.repository import Repository
     from .hot_source import HotSource
 
@@ -373,14 +374,3 @@ async def located_films(repo: Repository, cfg: Cloud115Config) -> list[LocatedFi
         ]
 
     return await asyncio.to_thread(located)
-
-
-async def ensure_rules(repo: Repository, classifier: Classifier, stored_fp: str | None) -> int:
-    """设置里的分类规则改过 (指纹不同) 时按新规则重算索引里的分类与番号; 返回改动的行数."""
-    if stored_fp == classifier.fingerprint:
-        return 0
-
-    def _derive(row: FileRow, folders: list[str]) -> Derived:
-        return derive(classifier, row.name, row.size, is_dir=row.is_dir, folders=folders)
-
-    return await repo.cloud115_reclassify(_derive, classifier.fingerprint)

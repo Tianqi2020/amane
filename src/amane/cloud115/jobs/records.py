@@ -76,6 +76,8 @@ class JobFile(BaseModel, frozen=True):
     cloud_path: str | None = None
     """115 上的完整路径."""
     local_path: str | None = None
+    generation: int | None = None
+    """取回来的: 它所在那份包名里的版本号."""
 
 
 class CloudFile(BaseModel, frozen=True):

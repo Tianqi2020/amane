@@ -69,7 +69,9 @@ class Sender:
             self._api, ctx.courier, ctx.scope, ctx.hot.cloud115.page_size, remote=self._remote, sleep=ctx.sleep
         )
 
-    def video_names(self, source: Provenance, cd: int | None, picture: VideoSize | None) -> list[str]:
+    def video_names(
+        self, source: Provenance, cd: int | None, picture: VideoSize | None, *, fix: bool = False
+    ) -> list[str]:
         """视频包可以用的文件名, 前一个被别的文件占着就用下一个."""
         labels = (
             resolution_label(picture.width, picture.height) if picture is not None else None,
@@ -81,7 +83,7 @@ class Sender:
         versions = [base, *(f"{base}-{order}".strip("-") for order in range(2, _MAX_SAME_NAME))]
         job = self._job
         try:
-            return [pack_name(job.number, cd, version, labels, variant=job.variant) for version in versions]
+            return [pack_name(job.number, cd, version, labels, variant=job.variant, fix=fix) for version in versions]
         except ValueError as exc:
             raise JobTrouble(Cloud115JobProblem.REJECTED, str(exc)) from None
 

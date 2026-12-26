@@ -132,7 +132,12 @@ class TranscodeRepoMixin(RepositoryMixinBase):
             row = await session.get(TranscodeJob, job_id)
             if row is None:
                 raise LookupError(f"没有这件转码 {job_id}")
-            row.sqlmodel_update({**changes, "updated_at": datetime.now(UTC)})
+            merged = {**changes}
+            if "plan" in changes and (given := _generations(row)):  # 读出计划以后才给的号不能被整份覆盖掉
+                plan = dict(changes["plan"])
+                new = plan.get("generations")
+                merged["plan"] = {**plan, "generations": {**given, **(new if isinstance(new, dict) else {})}}
+            row.sqlmodel_update({**merged, "updated_at": datetime.now(UTC)})
             session.add(row)
             await session.commit()
             await session.refresh(row)

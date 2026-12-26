@@ -37,6 +37,7 @@ from ..api import Rejected
 from ..apply import Applier, StepRefused
 from ..budget import space_needed
 from ..holds import film_holds
+from ..parts import is_fix
 from ..placing import PackOnCloud, index_row, staged_row
 from ..plan import MoveStep
 from ..rar_headers import RarHeaderError, read_rar
@@ -431,7 +432,7 @@ class Repacker:
         for order in range(1, 100):
             folder = row.version_folder if order == 1 else f"{row.version_folder}-{order}"
             try:
-                name = pack_name(row.number, row.cd, folder, picture)
+                name = pack_name(row.number, row.cd, folder, picture, fix=is_fix(str(row.sources[0]["name"])))
             except ValueError as exc:
                 raise OriginalTrouble(Cloud115OriginalProblem.PACK_FAILED, str(exc)) from None
             taken = await self._repo.cloud115_claim_pack_name(row.id, name)

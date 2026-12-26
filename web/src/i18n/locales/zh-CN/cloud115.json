@@ -358,7 +358,8 @@
     "durationUnknown": {
       "unreadable": "读不出时长, 没有核对",
       "parts": "分集没齐或查不到标称片长, 时长没有核对",
-      "noLength": "片库和本机 r18.dev 数据里没有这部片的片长, 时长没有核对"
+      "noLength": "片库和本机 r18.dev 数据里没有这部片的片长, 时长没有核对",
+      "special": "特典不核对片长"
     },
     "selectPage": "选中这一页",
     "select": "选中 {{name}}",

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -41,7 +42,7 @@ from ..models import (
 from .base import RepositoryMixinBase, chunks
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Sequence
+    from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 
     from sqlalchemy import ColumnElement
     from sqlalchemy.ext.asyncio import AsyncConnection
@@ -65,6 +66,36 @@ def _films(rows: Iterable[Cloud115File | FileRow]) -> list[Named]:
         for row in rows
         if not row.is_dir and (row.category in _FILM_CATEGORIES or row.name.lower().endswith(".iso"))
     ]
+
+
+def _rederived(rows: Sequence[FileRow], derive: Callable[[FileRow, list[str]], Derived]) -> dict[str, FileRow]:
+    """(同步) 按新规则算出来和现在不一样的行: id → 新值."""
+    changed: dict[str, FileRow] = {}
+    for row in rows:
+        folders = [part for part in row.path.split("/")[1:-1] if part]
+        found = derive(row, folders)
+        if (found.category, found.number, found.number_from, found.cd) != (
+            row.category,
+            row.number,
+            row.number_from,
+            row.cd,
+        ):
+            changed[row.id] = replace(
+                row,
+                category=found.category,
+                number=found.number,
+                number_from=found.number_from,
+                cd=found.cd,
+                match_key=_key_of(found.number, row.manual_number),
+            )
+    return changed
+
+
+def _all_parts(films: Mapping[str, Sequence[Named]]) -> dict[str, int | None]:
+    parts: dict[str, int | None] = {}
+    for members in films.values():
+        parts.update(folder_parts(members))
+    return parts
 
 
 def with_folder_parts(rows: Sequence[FileRow]) -> list[FileRow]:
@@ -296,6 +327,12 @@ class Cloud115RepoMixin(RepositoryMixinBase):
             await session.refresh(latest)
             return latest
 
+    async def cloud115_any_listed(self, scan_id: int) -> bool:
+        """这次盘点一开始就有按「已列过」算的目录 (只列一部分, 或续做)."""
+        query = select(col(Cloud115File.id)).where(col(Cloud115File.listed_scan) == scan_id).limit(1)
+        async with self._session() as session:
+            return (await session.exec(query)).first() is not None
+
     async def cloud115_partial_scan(self, path: str | None = None) -> bool:
         """在做完的盘点上新开一次只列一部分的: ``path`` 与它下面的, 不传时只列从没列过的 (新加进范围的). 其余按已列过算.
 
@@ -496,7 +533,7 @@ class Cloud115RepoMixin(RepositoryMixinBase):
                 await session.delete(row)
             await session.commit()
 
-    async def cloud115_finish_scan(self, scan_id: int, rules_fp: str) -> int:
+    async def cloud115_finish_scan(self, scan_id: int, rules_fp: str | None) -> int:
         """盘点做完: 本次没列到的行删除, 记完成时间. 返回删除的行数."""
         async with self._write_session() as session:
             result = await session.exec(
@@ -538,41 +575,43 @@ class Cloud115RepoMixin(RepositoryMixinBase):
         """分类规则变了: 按新规则整表重算分类与番号 (不联网), 记到最近一次盘点上. 返回改动的行数."""
         changed = 0
         after = ""
-        while True:
+        films: dict[str, list[Named]] = {}
+        """上级 id → 影片文件: 分集号要看全文件夹."""
+        cds: dict[str, int | None] = {}
+        while True:  # 分批读; 计算放线程, 只有写回占写锁
+            async with self._session() as session:
+                stmt = select(Cloud115File).where(col(Cloud115File.id) > after, col(Cloud115File.id) != ROOT_ID)
+                rows = [
+                    _row(row) for row in (await session.exec(stmt.order_by(col(Cloud115File.id)).limit(_PAGE))).all()
+                ]
+            if not rows:
+                break
+            after = rows[-1].id
+            updates = await asyncio.to_thread(_rederived, rows, derive)
+            for row in rows:
+                new = updates.get(row.id, row)
+                if not new.is_dir:
+                    films.setdefault(new.parent_id, []).extend(_films([new]))
+                    cds[new.id] = new.cd
+            if updates:
+                async with self._write_session() as session:
+                    ids = list(updates)
+                    stored = await session.exec(select(Cloud115File).where(col(Cloud115File.id).in_(ids)))
+                    for item in stored.all():
+                        new = updates[item.id]
+                        item.category, item.number, item.number_from = new.category, new.number, new.number_from
+                        item.cd, item.match_key = new.cd, new.match_key
+                        session.add(item)
+                    await session.commit()
+                changed += len(updates)
+        parts = await asyncio.to_thread(_all_parts, films)
+        moved = {file_id: part for file_id, part in parts.items() if cds.get(file_id) != part}
+        for chunk in chunks(list(moved)):
             async with self._write_session() as session:
-                rows = (
-                    await session.exec(
-                        select(Cloud115File)
-                        .where(col(Cloud115File.id) > after, col(Cloud115File.id) != ROOT_ID)
-                        .order_by(col(Cloud115File.id))
-                        .limit(_PAGE)
-                    )
-                ).all()
-                if not rows:
-                    break
-                after = rows[-1].id
-                for row in rows:
-                    folders = [part for part in row.path.split("/")[1:-1] if part]
-                    derived = derive(_row(row), folders)
-                    if (derived.category, derived.number, derived.number_from, derived.cd) == (
-                        row.category,
-                        row.number,
-                        row.number_from,
-                        row.cd,
-                    ):
-                        continue
-                    row.category = derived.category
-                    row.number = derived.number
-                    row.number_from = derived.number_from
-                    row.cd = derived.cd
-                    row.match_key = _key_of(derived.number, row.manual_number)
-                    session.add(row)
-                    changed += 1
+                for item in (await session.exec(select(Cloud115File).where(col(Cloud115File.id).in_(chunk)))).all():
+                    item.cd = moved[item.id]
+                    session.add(item)
                 await session.commit()
-        async with self._write_session() as session:
-            dirs = (await session.exec(select(col(Cloud115File.id)).where(col(Cloud115File.is_dir)))).all()
-            await self._resequence(session, ROOT_ID, *dirs)
-            await session.commit()
         async with self._write_session() as session:
             scan = (await session.exec(select(Cloud115Scan).order_by(col(Cloud115Scan.id).desc()).limit(1))).first()
             if scan is not None:

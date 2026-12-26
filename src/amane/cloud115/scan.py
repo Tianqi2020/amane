@@ -121,6 +121,7 @@ class Scanner:
         report.entries_seen = scan.entries_seen
         # 接着上次的盘点时范围可能改过: 先按现在的范围清掉范围外的, 标好还要列的.
         await self._repo.cloud115_apply_scope(enters=self._scope.enters, covers=self._scope.covers)
+        partial = await self._repo.cloud115_any_listed(scan.id)
         try:
             while True:
                 pending = await self._repo.cloud115_dirs_to_list(scan.id, _DIRS_PER_ROUND)
@@ -140,7 +141,12 @@ class Scanner:
             await self._repo.cloud115_mark_scan_stopped(scan.id, report.stopped.value)
             logger.warning("cloud115 scan stopped", reason=report.stopped.value, error=str(exc))
             return report
-        report.removed = await self._repo.cloud115_finish_scan(scan.id, self._classifier.fingerprint)
+        # 只有从头一次列完整棵树, 全部行才都是按现在的规则认的; 部分盘点、续做的在指纹对不上时不写新值,
+        # 之后整表重算.
+        fresh = scan.dirs_listed == 0 and not partial
+        stale = not fresh and scan.rules_fp != self._classifier.fingerprint
+        fingerprint = scan.rules_fp if stale else self._classifier.fingerprint
+        report.removed = await self._repo.cloud115_finish_scan(scan.id, fingerprint)
         report.finished = True
         return report
 

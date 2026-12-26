@@ -21,6 +21,7 @@ from ...library.rar import RarError
 from ...media.packs import PackJob, pack_files
 from ...media.video_probe import media_report, probe_video_size
 from ..budget import space_needed
+from ..parts import is_fix
 from ..repack.inspect import DurationRule
 from ..versions import Versions
 from .records import JobFile, JobTrouble, ensure_free, plan_of
@@ -64,7 +65,7 @@ async def _send(row: TranscodeJob, job: Cloud115Job, ctx: JobContext, sender: Se
         raise JobTrouble(Cloud115JobProblem.PACK_MISSING, f"转好的文件不在了或变过: {output}")
     picture = await probe_video_size(output)
     source = await _source(row, job, ctx, picture)
-    names = sender.video_names(source, row.cd, picture)
+    names = sender.video_names(source, row.cd, picture, fix=is_fix(Path(row.source).name))
     need = space_needed(size, unpacked=True) - size  # 原文件在输出文件夹里, 临时文件夹只放包
     if need > ctx.space.limit:
         raise JobTrouble(

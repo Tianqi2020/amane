@@ -133,7 +133,8 @@ export function OriginalDetails({
 /** 时长没有核对的原因. */
 export function notCompared(item: Pick<Cloud115OriginalItem, "duration_s" | "cd">) {
   if (item.duration_s == null) return "unreadable";
-  return item.cd == null || item.cd < 0 ? "noLength" : "parts";
+  if (item.cd != null && item.cd < 0) return "special";
+  return item.cd == null ? "noLength" : "parts";
 }
 
 /** 「2:01:33 · H264 · 1920x1080 · 60 fps」; 没有的部分略去. */

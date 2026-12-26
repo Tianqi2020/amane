@@ -9,11 +9,15 @@ import pytest
 
 from amane.cloud115.classify import Classifier, derive
 from amane.cloud115.jobs.local import film_files
-from amane.cloud115.parts import Named, folder_parts, part_label
+from amane.cloud115.jobs.pack_upload import _Parcel
+from amane.cloud115.parts import Named, folder_parts, part_label, part_order
 from amane.cloud115.repack.originals import pack_name
+from amane.cloud115.rules import ensure_current_rules
 from amane.cloud115.scan import Scanner
 from amane.cloud115.scope import Scope
 from amane.config.manager import Cloud115Config
+from amane.db.discard import DiscardedArchive, DiscardedMember
+from amane.library.discard_pack import pack_stems
 from amane.parsing.file_info import parse_file_info
 
 from .fake import FakeCloud115
@@ -51,6 +55,31 @@ def _parts(*names: str) -> list[int | None]:
         (("IBW-123Z.mp4", "IBW-124Z.mp4"), [None, None]),
         (("FC2-1261799-SP-DMM-原版-1080P.rar", "FC2-1261799-SP1-NAS版-v00.rar"), [_SP, -1]),
         (("ABC-123-cd1.mp4", "ABC-123-CD2.mp4"), [1, 2]),
+        # 做完的分集换成了 CD 包名, 剩下的接着认; 重号不猜.
+        (("ABC-123-CD1-DMM-原版.rar", "ABC-123_2.mp4", "ABC-123_3.mp4"), [1, 2, 3]),
+        (("ABC-123-CD1.mp4", "ABC-123_1.mp4"), [1, None]),
+        (("ABC-123_1.mp4", "ABC-123_2.mp4", "ABC-123A.mp4", "ABC-123B.mp4"), [None, None, None, None]),
+        # 分卷算一个.
+        (("ABC-123_1.part1.rar", "ABC-123_1.part2.rar", "ABC-123_2.rar"), [1, 1, 2]),
+        (("ABC-123.SP.mp4",), [_SP]),
+        (("ABC-123 SP (1).mp4",), [_SP]),
+        (("ABC-123_SP_4K.mp4",), [_SP]),
+        (("ABC-123 [乙]-SP-DMM-原版.rar",), [_SP]),
+        # FIX 不参与连续性与重号.
+        (
+            ("FC2-1234567_1.mp4", "FC2-1234567_2.mp4", "FC2-1234567_SP.mp4", "FC2-1234567_FIX.mp4"),
+            [1, 2, _SP, None],
+        ),
+        (
+            (
+                "FC2-1234567_1.mp4",
+                "FC2-1234567_2.mp4",
+                "FC2-1234567_SP1.mp4",
+                "FC2-1234567_SP2.mp4",
+                "FC2-1234567_1_FIX.mp4",
+            ),
+            [1, 2, -1, -2, 1],
+        ),
     ],
 )
 def test_folder_parts(names: tuple[str, ...], expected: list[int | None]) -> None:
@@ -129,3 +158,75 @@ async def test_copies_are_counted_once(repo: Repository) -> None:
     assert (await repo.cloud115_category_totals())["video"] == (3, 26)
     assert (await repo.cloud115_category_totals(once_under=scope.archive))["video"] == (2, 17)
     assert await repo.cloud115_keys("video", once_under=scope.archive) == {"ssis001": 1, "ssis002": 1}
+
+
+def test_fix_is_kept_in_the_pack_name() -> None:
+    name = pack_name("ABC-001", 1, "NAS版-v00", (), fix=True)
+    assert name == "ABC-001-CD1-FIX-NAS版-v00.rar"
+    assert _parts(name) == [1]
+
+
+def test_specials_sort_after_the_parts() -> None:
+    assert sorted([-2, _SP, 2, -1, 1, None], key=part_order) == [None, 1, 2, _SP, -1, -2]
+
+
+@pytest.mark.parametrize(
+    ("cds", "taken", "stems"),
+    [
+        ([1, 2, -1], (), ["ABC-001-CD1", "ABC-001-CD2", "ABC-001-SP1"]),
+        ([_SP], (), ["ABC-001-SP"]),
+        ([None, _SP], (), ["ABC-001", "ABC-001-SP"]),
+        ([_SP], ("ABC-001-SP",), ["ABC-001-SP-2"]),
+    ],
+)
+def test_discarded_specials_are_not_named_as_discs(
+    cds: list[int | None], taken: tuple[str, ...], stems: list[str]
+) -> None:
+    assert pack_stems("ABC-001", "", cds, taken) == stems
+
+
+@pytest.mark.parametrize(
+    ("video", "rar", "cd", "fix"),
+    [
+        ("/lib/ABC-001_SP.mp4", "ABC-001-CD1.rar", _SP, False),  # 老包名顶着分集号, 原文件名写着是特典
+        ("/lib/ABC-001-CD2.mp4", "ABC-001-CD2.rar", 2, False),
+        ("/lib/ABC-001_1_FIX.mp4", "ABC-001-CD1.rar", 1, True),
+    ],
+)
+def test_uploaded_packs_read_the_original_name(tmp_path: Path, video: str, rar: str, cd: int, fix: bool) -> None:
+    archive = DiscardedArchive(library_id=1, archive_path=rar, video=DiscardedMember(path=video, size=1))
+    parcel = _Parcel(None, tmp_path / rar, archive)  # pyright: ignore[reportArgumentType]
+    assert (parcel.cd, parcel.fix) == (cd, fix)
+
+
+def test_fetched_pack_with_several_videos_gets_disc_names(tmp_path: Path) -> None:
+    for name in ("ABC-123_1.mp4", "ABC-123_2.mp4", "花絮.mp4"):
+        (tmp_path / name).write_bytes(b"x")
+    classifier = Classifier.from_config(Cloud115Config())
+    placed = film_files(tmp_path, "ABC-123", None, classifier, threading.Event())
+    assert sorted(str(item.name) for item in placed) == ["ABC-123 花絮.mp4", "ABC-123-CD1.mp4", "ABC-123-CD2.mp4"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.usefixtures("holds_ready")
+async def test_partial_scan_does_not_hide_outdated_rules(repo: Repository) -> None:
+    fake = FakeCloud115()
+    fake.add("/片/NSPS-666/NSPS-666_1.mp4", size=10, sha1="A" * 40)
+    cfg = Cloud115Config(include_paths=["/片"])
+    scope, classifier = Scope.from_config(cfg), Classifier.from_config(cfg)
+
+    async def scan() -> str | None:
+        await Scanner(fake, repo, classifier, scope=scope, page_size=100).run()
+        latest = await repo.cloud115_latest_scan()
+        assert latest is not None
+        return latest.rules_fp
+
+    assert await scan() == classifier.fingerprint
+    await repo.cloud115_reclassify(
+        lambda row, folders: derive(classifier, row.name, row.size, is_dir=row.is_dir, folders=folders), "旧规则"
+    )
+    assert await repo.cloud115_partial_scan("/片/NSPS-666")
+    assert await scan() == "旧规则"
+    await ensure_current_rules(repo, cfg)
+    latest = await repo.cloud115_latest_scan()
+    assert latest is not None and latest.rules_fp == classifier.fingerprint

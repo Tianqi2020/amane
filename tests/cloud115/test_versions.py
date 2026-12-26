@@ -220,6 +220,14 @@ def test_only_our_packs_without_a_number_get_one(name: str, folder: str, number:
     assert unnumbered_pack(name, folder, number) == renamed
 
 
+def test_a_name_that_would_be_too_long_is_not_renumbered() -> None:
+    folder = "长" * 76
+    name = f"ABC-123-{folder}-NAS版.rar"
+    assert len(name.encode()) <= 255 < len(name.encode()) + len("-v00")
+    assert unnumbered_pack(name, f"{folder}-NAS版", "ABC-123") is None
+    assert unnumbered_pack("ABC-123-SP1-FIX-NAS版.rar", "NAS版", "ABC-123") == "ABC-123-SP1-FIX-NAS版-v00.rar"
+
+
 def test_the_version_number_is_read_from_the_name() -> None:
     assert generation_label("DMM-NAS版", 3) == "DMM-NAS版-v03"
     names = ["A-1-NAS版-v00.rar", "A-1-DMM-NAS版-v07-4K.rar", "A-1-NAS版-v100-2.rar", "A-1-v05-NAS版.rar", "A-1.rar"]

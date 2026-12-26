@@ -30,7 +30,7 @@ from ...library.pack_locate import PackNotFound, locate_pack, recorded_name
 from ...library.rar import RarError
 from ...media.packs import PackJob, pack_files, pack_sums, unpack
 from ...media.video_probe import media_report, probe_video_size
-from ..parts import special_of
+from ..parts import base_stem, is_fix, special_of
 from ..repack.inspect import DurationRule
 from ..versions import Versions
 from .records import JobDropped, JobFile, JobTrouble, JobWaits, ensure_free, plan_of
@@ -72,12 +72,17 @@ class _Parcel:
 
     @property
     def cd(self) -> int | None:
-        stem = Path(recorded_name(self.archive.archive_path)).stem
-        special = special_of(stem)
+        special = special_of(base_stem(recorded_name(self.archive.video.path)))  # 原文件名写着是不是特典
+        if special is None:
+            special = special_of(Path(recorded_name(self.archive.archive_path)).stem)
         if special is not None:
             return special
-        found = _DISC.search(stem)
+        found = _DISC.search(Path(recorded_name(self.archive.archive_path)).stem)
         return int(found[1]) if found else None
+
+    @property
+    def fix(self) -> bool:
+        return is_fix(recorded_name(self.archive.video.path))
 
 
 async def ensure_discarded(repo: Repository, job: Cloud115Job) -> DiscardRecord:
@@ -245,7 +250,7 @@ class _Upload:
         sent = await self._sender.send(
             Outgoing(parcel.path, pack.size, pack.sha1, parcel.cd),
             folders=(*film, source.folder) if parcel.is_video and source.folder else film,
-            names=self._sender.video_names(source, parcel.cd, parcel.archive.picture)
+            names=self._sender.video_names(source, parcel.cd, parcel.archive.picture, fix=parcel.fix)
             if parcel.is_video
             else [recorded_name(pack.path)],
             version=source.version if parcel.is_video else None,

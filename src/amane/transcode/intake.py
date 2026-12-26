@@ -158,7 +158,7 @@ class Intake:
             if job.original_id == row.id:
                 return False
             source = others.get(job.original_id) if job.original_id is not None else None
-            if source is not None and source.cd != row.cd:
+            if (source.cd if source is not None else job.cd) != row.cd:  # 别的段或特典不算
                 continue
             used = rank(source.version, source.height) if source is not None else rank(job.version, None)
             better = used <= mine if source is not None else used[0] <= mine[0]

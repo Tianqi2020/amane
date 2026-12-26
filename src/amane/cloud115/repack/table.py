@@ -12,6 +12,7 @@ from ..holds import film_holds
 from ..layout import UNKNOWN_FILM, ArchiveLayout, film_facts
 from ..plan import already_copied
 from ..restore import originals_only_in_archive
+from ..rules import ensure_current_rules
 from ..scope import Scope
 from ..versions import Versions
 from .originals import Cloud115Packing, select_originals
@@ -62,6 +63,7 @@ def _seed(original: Original) -> OriginalSeed:
 
 async def refresh_originals(repo: Repository, cfg: Cloud115Config) -> Selection:
     """按现在的文件索引与设置更新表, 返回挑选的结果. 不知道哪些影片暂停处理时抛 ``HoldsUnavailable``."""
+    await ensure_current_rules(repo, cfg)
     rows, marks, packed = await repo.cloud115_files(), await repo.cloud115_marks(), await repo.cloud115_packed_ids()
     holds = await film_holds(repo)
     copies, replaced = await repo.cloud115_packed_copies(), await repo.cloud115_replaced_contents()

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, TypedDict, Unpack
 
@@ -13,6 +13,7 @@ from sqlalchemy import select as sa_select
 from sqlalchemy.orm import aliased
 from sqlmodel import col, select
 
+from ...cloud115.parts import BARE_SPECIAL
 from ..cloud115_models import (
     Cloud115File,
     Cloud115Mark,
@@ -190,6 +191,14 @@ def _changing(rows: Sequence[Row], by_id: dict[str, OriginalSeed]) -> list[tuple
     changing: list[tuple[int, OriginalSeed | None]] = []
     for row in rows:
         seed = by_id.pop(row.source_id, None)
+        # 同一批内容原来认出了分集, 只是别的段做完挪走、现在认不出了: 号不清掉.
+        if (
+            seed is not None
+            and seed.cd is None
+            and row.cd is not None
+            and _contents(row.sources) == _contents(seed.sources)
+        ):
+            seed = replace(seed, cd=row.cd)
         if _would_change(row, seed):
             changing.append((row.id, seed))
     return changing
@@ -396,7 +405,15 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
             stmt = (
                 select(Cloud115Original)
                 .where(*conditions)
-                .order_by(col(Cloud115Original.match_key), col(Cloud115Original.cd), col(Cloud115Original.id))
+                .order_by(
+                    col(Cloud115Original.match_key),
+                    case(  # 正片各段在前, 特典按 SP、SP1、SP2
+                        (col(Cloud115Original.cd) == BARE_SPECIAL, 1000),
+                        (col(Cloud115Original.cd) < 0, 1000 - col(Cloud115Original.cd)),
+                        else_=col(Cloud115Original.cd),
+                    ),
+                    col(Cloud115Original.id),
+                )
                 .offset(offset)
                 .limit(limit)
             )

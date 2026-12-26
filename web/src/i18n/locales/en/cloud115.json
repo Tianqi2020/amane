@@ -374,7 +374,8 @@
     "durationUnknown": {
       "unreadable": "Duration unreadable, not checked",
       "parts": "Parts missing or no known runtime, duration not checked",
-      "noLength": "No runtime in the library or the local r18.dev data, duration not checked"
+      "noLength": "No runtime in the library or the local r18.dev data, duration not checked",
+      "special": "Extras are not checked against the running time"
     },
     "selectPage": "Select this page",
     "select": "Select {{name}}",

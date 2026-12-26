@@ -75,7 +75,10 @@ async def provenance(
         same = next((plan for plan in fetched if present & {item.sha1 for item in plan.files if item.sha1}), None)
         plan = same or fetched[0]
         if mine is None and same is not None:
-            generation = same.generation
+            generation = next(  # 各段的版本号可能不同
+                (f.generation for f in same.files if f.sha1 in present and f.generation is not None),
+                same.generation,
+            )
         return settled(plan.version, transcoded=same is None or plan.transcoded, verified=plan.verified)
     originals = [row for row in await repo.cloud115_film_originals(match_key) if row.version != SUBTITLE]
     names = {row.version for row in originals}

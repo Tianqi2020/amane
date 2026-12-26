@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from ...db.repos.cloud115 import FileRow, with_folder_parts
 from ..classify import derive, match_key
+from ..parts import part_order
 from ..plan import FILM_CATEGORIES
 from ..repack.originals import Cloud115Packing, grouped
 from ..scope import Scope
@@ -114,7 +115,9 @@ async def chosen_copies(repo: Repository, cfg: Cloud115Config, match_key: str, i
     moved = {item.source_id: item.remote_id for item in await repo.cloud115_originals_of(ids) if item.remote_id}
     copies = {copy.id: copy for copy in await copies_of(repo, cfg, match_key, every=True)}
     found = [copies.get(file_id) or copies.get(moved.get(file_id, "")) for file_id in ids]
-    return sorted((copy for copy in found if copy is not None), key=lambda copy: (copy.cd or 0, copy.files[0].path))
+    return sorted(
+        (copy for copy in found if copy is not None), key=lambda copy: (part_order(copy.cd), copy.files[0].path)
+    )
 
 
 def cloud_row(classifier: Classifier, file: CloudFile) -> FileRow:
@@ -180,5 +183,5 @@ def together(copies: Sequence[CloudCopy]) -> list[list[CloudCopy]]:
             sets[place] = [copy]
             options.append(sets[place])
     for option in options:
-        option.sort(key=lambda copy: copy.cd or 0)
+        option.sort(key=lambda copy: part_order(copy.cd))
     return options
