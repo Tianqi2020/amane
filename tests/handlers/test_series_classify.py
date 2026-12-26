@@ -15,6 +15,7 @@ from amane.crawlers.series_kinds import RULE_VERSION
 from amane.db.holds import HoldReason
 from amane.db.models import SeriesKindSource, SeriesWorkKind
 from amane.db.repos import HoldEntry
+from amane.db.repos.series_catalogs import SeriesTitleFill
 from amane.db.repository import Repository
 from amane.handlers import SeriesKindClassifier, SeriesRefreshHandler, SeriesRefreshPayload
 from amane.llm.series_kind import KindQuestion, KindRuling
@@ -259,15 +260,19 @@ async def test_llm_answer_is_dropped_once_its_case_is_gone(repo: Repository) -> 
 @pytest.mark.parametrize(
     ("title", "kept"),
     [
-        pytest.param("Retitled In Another Language", True, id="no-conclusion-keeps-llm-compilation"),
-        pytest.param("完全ノーカット版", False, id="rule-excludes-compilation"),
+        pytest.param("題名を付け直した作品です", True, id="no-conclusion-keeps-llm-compilation"),
+        pytest.param("完全ノーカット版の作品です", False, id="rule-excludes-compilation"),
     ],
 )
 async def test_llm_compilation_survives_a_title_change(repo: Repository, title: str, kept: bool) -> None:
-    catalog_id = await _catalog(repo, _mixed())
+    works = [w for w in _mixed() if w.number != "KW-001"]
+    catalog_id = await _catalog(repo, [*works, _w("KW-001", "Best Selection Special", content_id="kw001")])
     judge = _Judge({"KW-001": _ruling("KW-001", SeriesWorkKind.COMPILATION, 0.9)})
     await SeriesKindClassifier(repo, judge).classify([catalog_id], _source())
-    await repo.apply_series_works(catalog_id, [_w("KW-001", title, content_id="kw001")])
+    row = await _work(repo, catalog_id, "KW-001")
+    assert row.id is not None
+    await repo.fill_series_titles([SeriesTitleFill(row.id, title, [])])
+    assert (await _work(repo, catalog_id, "KW-001")).kind_version == 0
     await SeriesKindClassifier(repo).classify([catalog_id], _source(), use_llm=False)
     expected = SeriesWorkKind.COMPILATION if kept else SeriesWorkKind.ORIGINAL
     assert (await _work(repo, catalog_id, "KW-001")).kind is expected

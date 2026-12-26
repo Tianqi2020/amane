@@ -5,7 +5,8 @@
 - 每次分类整个清单重新跑一遍规则 (原片、基础番号在不在清单里是判定依据, 新作品会改变旧作品的结果), 规则定下的直接写入, 规则不再成立的退回正片;
 - 大模型只问「规则拿不准、且还没有当前规则版本的大模型答复」的作品; 把握度达到 0.8 (本模块固定, 不随调查重的门槛变) 才采用非正片的答复,
   不够的按正片显示, 理由留着; 没配大模型或请求失败时拿不准的一律按正片, 下次分类再问;
-- (fork) 规则没有结论 (没判定也没疑例) 时保留当前版本的大模型合集判定 (说的是作品自身, 标题换了语言仍成立), 规则明确排除合集的除外;
+- (fork) 规则没有结论 (没判定也没疑例) 时保留大模型的合集判定, 不看版本 (说的是作品自身, 补日文标题把版本归零后仍成立; 没有疑例就没有可重问的),
+  规则明确排除合集的除外; 有疑例时仍按版本: 版本旧的重问;
 - (fork) ``use_llm=False`` 时规则撤回了原来的非正片判定、改成疑例的, 先退回正片, 下次分类再问大模型;
 - 人工改过的 (``manual``) 不覆盖. ``dry_run`` 只算不写 (也不问大模型, 只数出要问的部数).
 """
@@ -261,7 +262,6 @@ class SeriesKindClassifier:
                 case is None
                 and row.kind_source is SeriesKindSource.LLM
                 and row.kind is SeriesWorkKind.COMPILATION
-                and row.kind_version == RULE_VERSION
                 and row.number not in outcome.not_compilation
             ):  # (fork)
                 report.kinds[row.kind.value] += 1

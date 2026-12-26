@@ -16,7 +16,7 @@ DMM 系列作品列表把分割版 (一部原片拆成几部另发)、合集、�
   另一批合集写法 (``BEST8時間``、``フルコンプリート``) 单独用时, 没有分类且出演者只有一两位的交大模型.
   (fork) 「完全保存版001 / ノーカット版003」这样带三位卷号的也按这一批算, 4 小时以上时不因 ノーカット 排除;
   标题写的「N時間」与片长相差 10 分钟以内的也算长片; 片长 15 小时以上的, 或写明 8 小时以上 (与片长相符) 且出演者 10 位以上的, 不靠
-  合集词也算合集 (出演者只有一两位的交大模型).
+  合集词也算合集 (写明全部新拍的除外; 出演者只有一两位的交大模型).
 - **分割版**: 同一清单里 >= 2 部番号前缀相同且连号的作品, 规范化标题开头一大段相同 (拆开后每部只在末尾加出演者名), 并且清单里有一部更早发售的作品,
   标题与它们开头同样一大段相同、片长不比它们短 (那部是原片).
   (fork) 配信柜台把老片按出演者切开另卖时常改写标题: 开头对不上时, 原片也可以是这批共同标题的大段 (按逐段相同的字数合计) 出现在它标题里的那部,
@@ -101,8 +101,8 @@ _PACK_KEYWORDS = re.compile(
 """(fork) 另一批合集写法 (``BEST8時間``、``フルコンプリート``、``All 45 Titles``). 与 ``_KEYWORDS`` 分开: 单独用时把握低,
 没有合集分类且出演者只有一两位的不由规则定, 交大模型. 单独的「コンプリート」不算 (``コンプリートミッション`` 是单部企划的内容)."""
 _PACK_MIN_ACTORS = 3
-_SERIAL_PACK = re.compile(r"(?:完全保存版|ノーカット版)\s*\d{3}(?!\d)")
-"""(fork) 按卷号出的精选集 (``完全保存版001``、``完全ノーカット版003``). 不带卷号的「完全保存版スペシャル」是单部新片."""
+_SERIAL_PACK = re.compile(r"(?:完全保存版|ノーカット版)\s*\d{3}(?!\d|\s*分)")
+"""(fork) 按卷号出的精选集 (``完全保存版001``、``完全ノーカット版003``). 不带卷号的「完全保存版スペシャル」是单部新片, 「完全保存版 300分」是片长."""
 _HOURS = re.compile(r"(?<!\d)(\d{1,2})\s*時間")
 _HOURS_TOLERANCE_MINS = 10
 _MANY_HOURS = 8
@@ -692,8 +692,11 @@ def classify_kinds(entries: Sequence[KindEntry], series_name: str = "") -> RuleO
         serial = _SERIAL_PACK.search(text) is not None
         pack = not keyword and (serial or _PACK_KEYWORDS.search(text) is not None)
         hours = _claimed_hours(entry)
-        boxset = (entry.runtime_mins or 0) >= _BOXSET_RUNTIME_MINS and _ALL_NEW.search(text) is None
-        boxset = boxset or (hours >= _MANY_HOURS and len(entry.actors) >= _MANY_ACTORS)
+        all_new = _ALL_NEW.search(text) is not None and "過去作" not in text
+        boxset = not all_new and (
+            (entry.runtime_mins or 0) >= _BOXSET_RUNTIME_MINS
+            or (hours >= _MANY_HOURS and len(entry.actors) >= _MANY_ACTORS)
+        )
         # (fork) 「ノーカット版」是单部片不剪的意思, 但合集也这么写 (``総集編ノーカット版11時間``):
         # 合集分类、合集词、4 小时以上、三位以上出演者都齐的照样是合集
         many = len(entry.actors) >= _PACK_MIN_ACTORS
@@ -724,7 +727,7 @@ def classify_kinds(entries: Sequence[KindEntry], series_name: str = "") -> RuleO
             )
         elif keyword:
             out.cases[entry.number] = SeriesKindCase(entry.number, "标题有合集关键词, 但没有 ベスト・総集編 分类")
-        elif _KEYWORDS.search(_without_bonus(entry.title)) is not None:  # (fork) 只有全部新拍的碟数
+        elif all_new or _KEYWORDS.search(_without_bonus(entry.title)) is not None:  # (fork) 全部新拍 (或只有它的碟数)
             out.not_compilation.add(entry.number)
 
     # 重制 / 再版: 再发行的新商品, 清单里往往只有它没有原片 (原片在别的系列), 所以不要求同标题的原片在清单里.
