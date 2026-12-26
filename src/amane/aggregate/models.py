@@ -135,6 +135,10 @@ class AggregatedMetadata:
     物化的最后候选 (裁切没成功或关了 ``crop_poster`` 才用, 见 ``materialize_images``). 不在 ``item_sources`` 里, 真用上了才由刮削记入."""
     duga_covers: list[str] = field(default_factory=list)
     """(fork) 快照里的 DUGA 封面地址 (``media/duga_cover``, 刮削处理器填): 不进 ``thumb_urls`` 候选, 物化时与挑出的封面是同一张且更大才换上."""
+    edition_covers: list[str] = field(default_factory=list)
+    """(fork) 只因版次与文件不同而降级的片商官网快照的封面 (字段链顺序): 不进 ``thumb_urls`` 候选, 物化时与挑出的封面是同一张且更大才换上."""
+    edition_posters: dict[str, str] = field(default_factory=dict)
+    """(fork) ``edition_covers`` 里的封面 -> 同一快照的海报 (首张): 换上了那张封面、来源海报比它小时改用它."""
 
 
 @dataclass

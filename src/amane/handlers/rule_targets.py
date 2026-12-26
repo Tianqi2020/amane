@@ -19,12 +19,15 @@ from ..aggregate.actor_identity import (
 from ..aggregate.actor_merge import ACTOR_MIN_INDEPENDENT_SOURCES, NON_INDEPENDENT_SITES, site_group
 from ..aggregate.actor_unverified import ChainKind, other_owner_birthday
 from ..aggregate.costar_gate import COMPLETE_CAST_SITES, weakly_supported
-from ..aggregate.engine import ARCHIVE_RESCUE_SITES
+from ..aggregate.edition_decision import evidence_snapshots, snapshot_kinds
+from ..aggregate.engine import ARCHIVE_RESCUE_SITES, EDITION_COVER_SITES
 from ..aggregate.identity import is_legacy_mark
 from ..aggregate.media_urls import is_bare_host
+from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..aggregate.stale import IDENTITY_MARK, retry_decision
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.actor.avbase_credits import label_alias
+from ..crawlers.editions import EditionKind
 from ..crawlers.models import FilmActor, MediaMetadata
 from ..enums import ActorGender, MetadataField, SiteName
 from ..lineage.recompute import RESULTS, differs_movie_ids
@@ -130,6 +133,46 @@ async def _duga_compared(repo: Repository, lineage: LineageStore, sources: Sourc
     ) as cursor:
         found = {str(number) for (number,) in await cursor.fetchall()}
     return await _films_numbered(repo, found)
+
+
+_UNUSABLE_MARKS = frozenset({"excluded", "held", "disputed", "demoted"})
+
+
+def _has_edition_cover(special: bool, raw: Mapping[str, object]) -> bool:
+    """快照里有没有版次与文件不同、身份没问题、带封面的片商官网快照 (会进 ``edition_covers``).
+
+    文件的版次按 ``special`` (带特典版标签) 当特典版或普通版: 库里没存判定结果, 宁可多挑."""
+    if not any(key.split(":", 1)[0] in EDITION_COVER_SITES for key in raw):
+        return False
+    snapshots: dict[str, MediaMetadata] = {}
+    for key, snapshot in raw.items():
+        if not isinstance(snapshot, Mapping):
+            continue
+        mark = snapshot.get(IDENTITY_MARK)
+        if isinstance(mark, Mapping) and mark.get("state") in _UNUSABLE_MARKS:
+            continue
+        try:
+            snapshots[key] = MediaMetadata.model_validate(dict(snapshot))
+        except ValueError:
+            continue
+    snapshots = evidence_snapshots(snapshots)  # 只看网上来源
+    kinds = snapshot_kinds(snapshots)
+    if len(set(kinds.values())) < 2:
+        return False  # 只有一种版次时没有快照被降级
+    own = {EditionKind.SPECIAL} if special else {EditionKind.STANDARD, EditionKind.PACKAGING, EditionKind.REMASTER}
+    return any(
+        key.split(":", 1)[0] in EDITION_COVER_SITES and data.thumb_urls and kinds[key] not in own
+        for key, data in snapshots.items()
+    )
+
+
+async def _edition_cover_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """片商官网有版次与文件不同的封面的片: 那张封面现在可以拿来比对换图."""
+    return {
+        metadata_id
+        async for metadata_id, tags, raw in repo.iter_live_raws()
+        if _has_edition_cover(SPECIAL_EDITION_TAG in tags, raw)
+    }
 
 
 async def _bare_host_images(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
@@ -357,6 +400,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "lineage-sources": _unmatched_records,
     "weak-cast": _weak_casts_asked,
     "duga-compare": _duga_compared,
+    "edition-cover": _edition_cover_films,
     "bare-host-images": _bare_host_images,
     "legacy-identity-marks": _legacy_marked_films,
     "rerun-gaps": _rerun_gap_films,
