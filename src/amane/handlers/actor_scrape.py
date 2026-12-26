@@ -2135,8 +2135,8 @@ async def _fetch_site(
     请求到的内容与库里快照相同 (``handlers/actor_refresh.py::snapshot_unchanged``) 时返回库里快照并按缓存命中处理 (库里原样不动).
 
     ``observations`` / ``attempts`` 给出时收第一层观测 (与影片同口径): 真请求拿到快照记进前者 (缓存复用的不收), 没找到 / 出错记进后者.
-    **原文页只存声明了详情阶段截取的来源** (D1 = a 放宽到 minnano): 其它演员爬虫没有「搜索 / 详情」两段, 分不出哪一次是详情页, 不截;
-    minnano、avbase 的演员页 (``capture_detail``) 随快照存进第一层, 前者给作品兜底来源 ``minnano_film`` 复用; 失败尝试 (``attempts``) 仍不带页面.
+    **原文页只存声明了截取 (``capture_detail``) 的来源** (D1 = a 放宽到 minnano 等): 其它演员爬虫不截;
+    这些页面随快照存进第一层, minnano 的给作品兜底来源 ``minnano_film`` 复用; 失败尝试 (``attempts``) 只有 ``keeps_miss_pages`` 的来源带页面.
     ``known_url`` 给出时先直接取该页 (跳过搜索), 名字对不上或取不到就退回按名字搜索.
     """
     rec = current()
@@ -2216,7 +2216,9 @@ async def _fetch_site(
                     outcome=outcome,
                     fetched_at=datetime.now(UTC),
                     reason=reason,
-                    pages=[],
+                    pages=list(collector.pages)  # (fork)
+                    if isinstance(crawler, ActorCrawler) and crawler.keeps_miss_pages
+                    else [],
                     duration_ms=round((time.monotonic() - started_at) * 1000),
                     http_status=http_status,
                     note=encode_asked(  # (fork)
@@ -2312,7 +2314,7 @@ async def _fetch_site(
             raise last_error
         return None
 
-    with collect_details() as collector:  # (fork) 演员页原文 (minnano、avbase) 随快照存进第一层
+    with collect_details() as collector:  # (fork) 声明了截取的来源的页面随快照存进第一层
         fetched = await invoke_source(site, _by_lookup_name)
     if fetched is None:
         if not attempted and not skipped:
@@ -2330,7 +2332,7 @@ async def _fetch_site(
                 payload=fetched.model_dump(exclude_none=False),
                 detail_url=fetched.source_url,
                 fetched_at=datetime.now(UTC),
-                pages=list(collector.pages),  # (fork) 只有声明了详情阶段截取的来源 (minnano、avbase) 才有页面
+                pages=list(collector.pages),  # (fork) 只有声明了截取的来源才有页面
                 duration_ms=round((time.monotonic() - started_at) * 1000),
             )
         )

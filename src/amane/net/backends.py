@@ -190,3 +190,12 @@ def missing_browser_packages(hot: HotSettings) -> list[str]:
         for backend, module in MODULE_BACKENDS.items()
         if backend in configured_engine_backends(hot) and not module_available(module)
     )
+
+
+def persisted_clearance_scopes() -> frozenset[str]:
+    """(fork) 声明 ``persist_clearance`` 的来源: 它们过盾拿到的 clearance 跨重启保留 (``net.clearance_store``)."""
+    from ..crawlers import registry
+    from ..crawlers.actor.registry import actor_registry
+
+    classes = [*(registry.get(site) for site in registry.sites()), *actor_registry.classes()]
+    return frozenset(str(cls.profile().name) for cls in classes if cls is not None and cls.profile().persist_clearance)
