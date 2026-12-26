@@ -120,6 +120,22 @@ async def test_site_wide_pause_puts_the_task_back(repo: Repository, tmp_path: Pa
     crawler.client = SimpleNamespace(web_client=SimpleNamespace(exit_router=router))  # type: ignore[attr-defined]
     actor_id, task = await _run_one(repo, tmp_path, {"minnano": crawler}, ["minnano"])
     assert task.status is TaskStatus.QUEUED
+    assert (task.result or {})["_transient"]["not_before"] > time.time() + 500  # 按剩下的暂停时间
     assert not await repo.actor_site_retry_state()
     actor = await repo.get_actor(actor_id)
     assert actor is not None and "minnano" not in (actor.raw or {})
+
+
+async def test_a_real_miss_during_a_site_wide_pause_is_still_recorded(repo: Repository, tmp_path: Path) -> None:
+    health = ExitHealth()
+    health.pause_host("www.minnano-av.com", 600, ("minnano", "minnano_film"))
+    router = ExitRouter({}, health, RateLimiters(default_rate=100))
+
+    class _Missing:
+        client = SimpleNamespace(web_client=SimpleNamespace(exit_router=router))
+
+        async def fetch(self, name: str) -> ActorMetadata | None:
+            raise SourceError(FailureReason.NOT_FOUND, detail=name)
+
+    _, task = await _run_one(repo, tmp_path, {"minnano": _Missing()}, ["minnano"])
+    assert task.status is not TaskStatus.QUEUED

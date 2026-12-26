@@ -26,9 +26,8 @@ from ...enums import ActorGender, MetadataField, SiteName
 from ...net.errors import FailureReason, RequestError, SourceError
 from ...parsing.file_info import ContentType
 from ...plugins.models import SourceTrait
-from ..actor.sites.minnano import MinnanoActorCrawler
+from ..actor.sites.minnano import MinnanoActorCrawler, get_minnano_page
 from ..base import Crawler, CrawlerProfile
-from ..host_gate import MINNANO_HOST, MINNANO_INTERVAL, paced
 from ..http import capture_detail, discard_captured, record_source_page
 from ..minnano_reuse import REUSED_MISS_DETAIL, KnownActress, MinnanoReuse, is_profile_page, too_new_for_page
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
@@ -285,12 +284,7 @@ class MinnanoFilmCrawler(Crawler):
         """取一页; 404 返回 ``None``. 每次扣一次请求额度; 遇盾等其它失败照客户端的机制处理后向上抛."""
         budget.spend()
         try:
-            return await paced(
-                self.client,
-                MINNANO_HOST,
-                MINNANO_INTERVAL,
-                lambda: self.client.get_html(url, cookies=self.cookies),
-            )
+            return await get_minnano_page(self.client, url, self.cookies)  # (fork)
         except RequestError as exc:
             if exc.reason is FailureReason.NOT_FOUND:
                 return None

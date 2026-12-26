@@ -797,6 +797,7 @@ async def test_minnano_pauses_when_two_ips_are_limited(
     _fast_minnano(monkeypatch)
     session = ByProxy({url: [reply] * 30 for url in (GLOBAL, AA, BB)})
     client = await rig.client(session, _minnano(rig), site="minnano")
+    _prove_minnano(rig)  # 没成功过的节点被质询不计入整站暂停
     with capture_logs() as logs:
         for _ in range(4):
             with contextlib.suppress(RequestError):
@@ -833,3 +834,148 @@ async def test_minnano_plain_403_is_not_a_site_limit(rig: Rig, monkeypatch: pyte
         with contextlib.suppress(RequestError):
             await client.request("GET", MINNANO_URL, rotate_on_block=False)
     assert rig.health.paused_hosts() == {}
+
+
+def _quick_minnano(rig: Rig) -> HotSettings:
+    """站点频率也放开, 同时发的几个请求不用排很久."""
+    return rig.hot(surfshark={"sites": ["minnano"]}, network={"rate_limits": {MINNANO: 1000}})
+
+
+def _prove_minnano(rig: Rig, *codes: str) -> None:
+    for code in (codes or ("aa-one", "bb-two")) * TRIAL_PASSES:
+        rig.line.answered("minnano", code)
+
+
+async def _burst(client: WebClient, url: str, **kwargs: Any) -> None:
+    """同时发几个请求, 各个 IP 都分到."""
+    await asyncio.gather(*(client.request("GET", url, **kwargs) for _ in range(9)), return_exceptions=True)
+
+
+def _barred_for(rig: Rig, site: str) -> set[str]:
+    return {node.code for node in rig.line.status().nodes if site in node.barred_sites}
+
+
+@pytest.mark.asyncio
+async def test_minnano_new_nodes_challenged_do_not_pause_the_site(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fast_minnano(monkeypatch)
+    session = ByProxy({url: [_StubResponse(status=403, headers=CHALLENGE)] * 30 for url in (AA, BB)})
+    client = await rig.client(session, _quick_minnano(rig), site="minnano")
+    await _burst(client, MINNANO_URL)
+    assert _barred_for(rig, "minnano") == {"aa-one", "bb-two"}
+    assert rig.health.paused_hosts() == {}
+
+
+@pytest.mark.asyncio
+async def test_minnano_stops_taking_new_nodes_after_the_limit(rig: Rig) -> None:
+    await rig.client(ByProxy(), _minnano(rig), site="minnano")
+
+    def usable() -> set[str | None]:
+        return {spec.node for spec in rig.line.exits("minnano")}
+
+    with capture_logs() as logs:
+        for index in range(5):
+            rig.line.bar("minnano", f"new-{index}", "http_403", max_new_blocked=6)
+        rig.line.answered("minnano", "aa-one")  # 有新节点成功: 从头数
+        for index in range(5, 10):
+            rig.line.bar("minnano", f"new-{index}", "challenge", max_new_blocked=6)
+        rig.line.bar("minnano", "new-9", "challenge", max_new_blocked=6)  # 同一个节点只算一次
+        assert usable() == {"aa-one", "bb-two"}
+        rig.line.bar("minnano", "new-10", "challenge", max_new_blocked=6)
+    assert usable() == {"aa-one"}  # 只剩成功过的
+    assert [row["site"] for row in logs if row["event"] == "surfshark new nodes stopped"] == ["minnano"]
+
+
+@pytest.mark.asyncio
+async def test_challenge_page_is_not_a_success_of_a_new_node(rig: Rig) -> None:
+    await rig.client(ByProxy(), _minnano(rig), site="minnano")
+    rig.line.answered("minnano", "aa-one")  # 200 的质询页先记成了成功
+    rig.line.bar("minnano", "aa-one", "challenge_page", max_new_blocked=1)
+    assert rig.line.exits("minnano") == ()
+
+
+@pytest.mark.asyncio
+async def test_sites_without_a_limit_keep_taking_new_nodes(rig: Rig) -> None:
+    await rig.client(ByProxy())
+    for index in range(10):
+        rig.line.bar("av_league", f"new-{index}", "http_403")
+    assert {spec.node for spec in rig.line.exits("av_league")} == {"aa-one", "bb-two"}
+
+
+@pytest.mark.asyncio
+async def test_first_request_refused_counts_toward_the_minnano_limit(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fast_minnano(monkeypatch)
+    limits = proxy_pool.HOST_LIMITS[MINNANO]
+    monkeypatch.setitem(proxy_pool.HOST_LIMITS, MINNANO, replace(limits, max_new_blocked=1))
+    session = ByProxy({url: [_StubResponse(status=403)] * 9 for url in (AA, BB)})
+    client = await rig.client(session, _quick_minnano(rig), site="minnano")
+    with capture_logs() as logs:
+        await _burst(client, MINNANO_URL, rotate_on_block=False)
+    assert any(row["event"] == "surfshark new nodes stopped" for row in logs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sites", "barred_by", "excluded"),
+    [
+        pytest.param(("av_league",), ("av_league",), True, id="只用一个网站"),
+        pytest.param(("av_league", "minnano"), ("minnano",), False, id="只有一个网站拦"),
+        pytest.param(("av_league", "minnano"), ("av_league", "minnano"), True, id="每个网站都拦"),
+    ],
+)
+async def test_node_is_skipped_only_when_every_wanting_site_barred_it(
+    rig: Rig, sites: tuple[str, ...], barred_by: tuple[str, ...], excluded: bool
+) -> None:
+    hot = rig.hot(surfshark={"sites": list(sites)})
+    await rig.client(ByProxy(), hot, site=sites[0])
+    for site in sites:
+        rig.line.exits(site)
+    for site in barred_by:
+        rig.line.bar(site, "aa-one", "http_403")
+    settings, _ = line_settings(hot)
+    assert settings is not None
+    chosen = await rig.line._choose(settings)  # pyright: ignore[reportPrivateUsage]
+    assert ("aa-one" not in {node.code for node in chosen}) is excluded
+
+
+@pytest.mark.asyncio
+async def test_missing_image_on_minnano_blames_nobody(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fast_minnano(monkeypatch)
+    session = ByProxy({url: [_StubResponse(status=403)] * 9 for url in (GLOBAL, AA, BB)})
+    client = await rig.client(session, _quick_minnano(rig), site="minnano")
+    await _burst(client, f"https://{MINNANO}/p_actress_125_125/009/1.jpg", rotate_on_block=False)
+    assert {AA, BB} <= set(session.proxies)
+    assert _barred_for(rig, "minnano") == set()
+    assert rig.health.paused_hosts() == {}
+
+
+@pytest.mark.asyncio
+async def test_request_waiting_for_a_permit_is_not_sent_after_the_site_pauses(rig: Rig) -> None:
+    client = await rig.client(ByProxy(), _minnano(rig), site="minnano")
+    router = client.exit_router
+    assert router is not None
+    lease = await router.begin(MINNANO)
+    assert lease is not None
+    rig.health.pause_host(MINNANO, 600, ("minnano", "minnano_film"))
+    with pytest.raises(ExitsUnavailable):
+        lease.confirm()
+    lease.release()
+
+
+def test_minnano_total_rate_with_default_exits_and_nodes(rig: Rig) -> None:
+    hot = rig.hot(
+        surfshark={"sites": ["minnano"], "total_multiple": 10},
+        network={
+            "proxy_exits": {
+                "jp1": {"url": "http://jp1.exit.test:1", "region": "jp"},
+                "jp2": {"url": "http://jp2.exit.test:2", "region": "jp"},
+            },
+            "default_exits": ["jp1", "jp2"],
+        },
+    )
+    router = rig.router(hot)
+    assert isinstance(router, NodeExitRouter)
+    found = router.node_hosts[MINNANO]
+    originals = len(found.base.exits)
+    assert originals >= 2 and isinstance(found.total, SpacedLimiter)
+    assert found.total.base_interval == pytest.approx(6 / max(4, originals))
+    assert found.max_lanes == max(4, originals)

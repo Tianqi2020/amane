@@ -309,6 +309,16 @@ def _captured_count() -> int:
     return len(capture.pages) if capture is not None else 0
 
 
+def captured_mark() -> int:
+    """(fork) 当前截取器里已有几页; 配合 ``drop_captured_since``."""
+    return _captured_count()
+
+
+def drop_captured_since(mark: int) -> None:
+    """(fork) 来源从正文认出拦截页时, 撤掉 ``mark`` 之后记下的页面."""
+    _drop_captured_since(mark)
+
+
 def _drop_captured_since(mark: int) -> None:
     """丢掉 ``mark`` 之后记下的页面 (被判为拦截页、随后改走浏览器或报错的那份)."""
     capture = _detail_sink()

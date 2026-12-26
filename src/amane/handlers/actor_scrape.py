@@ -193,6 +193,8 @@ _LOOKUP_MISS_REASONS = frozenset({FailureReason.NOT_FOUND, FailureReason.NO_USAB
 
 _PAUSED_SITES: ContextVar[set[str] | None] = ContextVar("actor_paused_sites", default=None)
 """(fork) 本任务里因来源被失败暂停而没请求成的站 (``_fetch_site`` 记)."""
+_PAUSE_LEFT: ContextVar[dict[str, float] | None] = ContextVar("actor_pause_left", default=None)
+"""(fork) 其中整站暂停的站还要暂停多少秒."""
 
 
 class ActorCrawlerFactoryLike(Protocol):
@@ -255,6 +257,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             return TaskResult(success=True, result=off)
         paused: set[str] = set()
         token = _PAUSED_SITES.set(paused)  # (fork)
+        pause_left: dict[str, float] = {}
+        left_token = _PAUSE_LEFT.set(pause_left)  # (fork)
         try:
             if payload.reparse_sites:  # (fork) 解析改了: 先用存着的原文重新解析
                 await reparse_before_recompute(
@@ -271,7 +275,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             raise
         finally:
             _PAUSED_SITES.reset(token)
+            _PAUSE_LEFT.reset(left_token)
         result.paused_sites = tuple(sorted(paused & {str(s) for s in payload.only_sites}))
+        result.pause_left = {site: left for site, left in pause_left.items() if site in result.paused_sites}
         if result.postpone is not None:
             if not result.followups:
                 return result  # (fork) 原样放回队列: 不记刮削时间、不重判
@@ -2115,9 +2121,14 @@ class QueueLimit:
 
 def _site_halted(crawler: object, site: SiteName) -> bool:
     """(fork) 这个来源的主机正在整站暂停 (``proxy_pool.HOST_LIMITS`` 的 ``pause_all``)."""
+    return _halted_left(crawler, site) > 0
+
+
+def _halted_left(crawler: object, site: SiteName) -> float:
+    """(fork) 这个来源的主机还要整站暂停多少秒."""
     web = getattr(getattr(crawler, "client", None), "web_client", None)
     router = getattr(web, "exit_router", None)
-    return isinstance(router, ExitRouter) and router.halted(str(site))
+    return router.halted_left(str(site)) if isinstance(router, ExitRouter) else 0.0
 
 
 async def _fetch_site(
@@ -2265,6 +2276,8 @@ async def _fetch_site(
                 skipped.append(True)
                 if (paused := _PAUSED_SITES.get()) is not None:
                     paused.add(str(site))
+                if (lefts := _PAUSE_LEFT.get()) is not None and (left := _halted_left(crawler, site)) > 0:
+                    lefts[str(site)] = left
             elif exc.detail == QUEUE_CAP_DETAIL and queue is not None:  # (fork) 排队太久先放一边 = 没发完请求, 不记尝试
                 queue.deferred.add(str(site))
                 if searched:  # (fork, Q230) 搜索已完成才放弃的: 把搜到的详情页带进补抓

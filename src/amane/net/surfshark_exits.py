@@ -118,7 +118,13 @@ class NodeLease(ExitLease):
     def bar(self, reason: str) -> None:
         """停用这个节点."""
         if self.spec.node is not None:
-            self._line.bar(self._node_host.site, self.spec.node, reason)
+            limits = HOST_LIMITS.get(self.host)
+            self._line.bar(
+                self._node_host.site,
+                self.spec.node,
+                reason,
+                max_new_blocked=limits.max_new_blocked if limits is not None else None,
+            )
 
     def _refused(self) -> None:
         """原线路收到 403 且没有别的原线路可换: 连续 ``REJECT_THRESHOLD`` 次说明站点在拦这个出口, 只冷却它.
@@ -154,6 +160,8 @@ class NodeLease(ExitLease):
         fingerprint_trial: bool = False,
     ) -> bool:
         node = self.spec.node
+        if self._missing_image(status, challenged):  # 不停用节点, 也不算原线路被拒
+            return False
         if status == 429 and node is not None:
             self._limited(node, retry_after)
             return not self._site_limited(status, retry_after, challenged) and not self.pinned
@@ -183,8 +191,10 @@ class NodeLease(ExitLease):
         if self.pinned:  # 存档来源自己选出口, 403 多为该网页不允许查看, 与 IP 无关
             return False
         if challenged:
+            # 没成功过的节点第一次就被质询多半是这个 IP 信誉差, 不是整站限速: 只停用它, 不计入整站暂停
+            worked = self._line.succeeded(self._node_host.site, node)
             self.bar("challenge")
-            return not self._site_limited(status, retry_after, challenged)
+            return not (worked and self._site_limited(status, retry_after, challenged))
         if status in _BLOCKED_STATUSES:
             self.bar(f"http_{status}")
             return True

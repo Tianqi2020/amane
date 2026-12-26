@@ -139,18 +139,21 @@ class ArchiveGate:
         queue_limit: float | None = None,
         slot_paced: bool = False,
         max_in_flight: int = 2,
+        check: Callable[[], None] | None = None,  # (fork)
     ) -> T:
         """在门里执行 ``call``. 等锁的时间记进当前上下文的 ``QueueClock`` (若有); ``queue_limit`` (秒, ``None`` = 不限) 内
         没等到就放弃, 抛 ``SourceError(TIMEOUT, detail="queue_timeout")``; 冷却中抛 ``SourceError(RATE_LIMITED, detail="cooldown")``.
-        两种放弃 ``call`` 都一次也没执行."""
+        两种放弃 ``call`` 都一次也没执行. (fork) ``check`` 在轮到自己、还没开始等间隔时调用, 抛异常就不再等."""
         self._check_cooldown()
         if (
             slot_paced
         ):  # (fork) 只规定相邻两次的发出时刻至少隔 interval, 请求可以重叠, 同时在途最多 ``max_in_flight`` 个
-            return await self._run_slotted(interval, call, queue_limit, max_in_flight)
+            return await self._run_slotted(interval, call, queue_limit, max_in_flight, check)
         await self._acquire(queue_limit)
         try:
             self._check_cooldown()  # 排队期间别人撞上了限速
+            if check is not None:  # (fork)
+                check()
             wait = self._last + interval - time.monotonic()
             if wait > 0:
                 with queue_wait():  # (fork) 等间隔也算排队
@@ -167,7 +170,12 @@ class ArchiveGate:
             self._lock.release()
 
     async def _run_slotted[T](
-        self, interval: float, call: Callable[[], Awaitable[T]], queue_limit: float | None, max_in_flight: int
+        self,
+        interval: float,
+        call: Callable[[], Awaitable[T]],
+        queue_limit: float | None,
+        max_in_flight: int,
+        check: Callable[[], None] | None = None,
     ) -> T:
         """(fork) 发出时刻间隔模式: 先占一个在途名额 (最多 ``max_in_flight`` 个同时在途), 再在锁里领下一个发出时刻
         (与上一个发出时刻至少隔 ``interval`` 秒), 锁外等到那个时刻才发; 响应回来不影响后面的发出时刻. 等名额、等发出时刻都记进排队."""
@@ -193,6 +201,8 @@ class ArchiveGate:
             await self._acquire(queue_limit)
             try:
                 self._check_cooldown()
+                if check is not None:  # 不占发出时刻
+                    check()
                 now = time.monotonic()
                 slot = max(now, self._next_slot)
                 self._next_slot = slot + interval

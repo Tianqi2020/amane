@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import math
+import re
 import time
 from collections.abc import AsyncGenerator, Callable, Generator, Iterable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager, contextmanager
@@ -22,6 +23,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import urlsplit
 
 import httpx2 as httpx
 import structlog
@@ -447,10 +449,15 @@ class HostLimits:
     """使用 Surfshark 节点时, 整站合计最多是单个 IP 的几倍 (与设置的 ``total_multiple`` 取小); ``None`` = 只看设置."""
     pause_all: bool = False
     """``SEVERAL_IPS_WINDOW`` 内有 ``SEVERAL_IPS`` 个出口组收到 429 或人机验证时整站暂停."""
+    max_new_blocked: int | None = None
+    """接连这么多个没成功过的 Surfshark 节点第一次请求就被拦 (人机验证或 403), 一段时间内不再为这个站换新节点
+    (``surfshark_line.NO_NEW_S``); ``None`` = 不限."""
 
 
 HOST_LIMITS: Mapping[str, HostLimits] = {
-    "www.minnano-av.com": HostLimits(6.0, ("minnano", "minnano_film"), total_multiple=4.0, pause_all=True),
+    "www.minnano-av.com": HostLimits(
+        6.0, ("minnano", "minnano_film"), total_multiple=4.0, pause_all=True, max_new_blocked=6
+    ),
     "seesaawiki.jp": HostLimits(
         5.0, ("sougouwiki", "sougouwiki_film", "avwiki_perfect"), single_flight=True, pause_all=True
     ),
@@ -458,6 +465,7 @@ HOST_LIMITS: Mapping[str, HostLimits] = {
 """(fork) 主机 → 限速层次. 没有登记的主机只按站点设置限速."""
 SEVERAL_IPS = 2
 SEVERAL_IPS_WINDOW = 600.0
+_IMAGE_PATH = re.compile(r"\.(?:jpe?g|png|gif|webp)$", re.IGNORECASE)
 
 EXIT_PACED_HOSTS: Mapping[str, float] = {host: limits.interval for host, limits in HOST_LIMITS.items()}
 """(fork) 主机门 (``crawlers/host_gate.py``) 按出口各算间隔的主机 → 同一个 IP 相邻两次发出请求的最小间隔 (秒). 站点按出口限速且有几个出口能用时,
@@ -532,7 +540,9 @@ class ExitLease:
         await self.router.limiter(self).acquire()
 
     def confirm(self) -> None:
-        """马上要发出时再核对一次: 排队期间设置里给账号换了出口就不发 (见 ``ExitRouter._bound_exit``)."""
+        """马上要发出时再核对一次: 排队期间设置里给账号换了出口就不发 (见 ``ExitRouter._bound_exit``);
+        (fork) 排队期间整站暂停了也不发."""
+        self.router.ensure_not_halted(self.host)
         if self.plan.accounts:
             self.router.bound_exit(self.host)
 
@@ -570,6 +580,8 @@ class ExitLease:
         - 其余 (5xx / 404 / 解析错误) 是站点的事, 不归咎出口.
         - (fork) ``HOST_LIMITS`` 里标了 ``pause_all`` 的主机: 几个出口组接连收到 429 或人机验证时整站暂停, 不换出口.
         """
+        if self._missing_image(status, challenged):
+            return False
         switch = self._judge(
             status=status,
             error=error,
@@ -579,6 +591,12 @@ class ExitLease:
             fingerprint_trial=fingerprint_trial,
         )
         return not self._site_limited(status, retry_after, challenged) and switch
+
+    def _missing_image(self, status: int | None, challenged: bool) -> bool:
+        """(fork) 登记了限速层次的主机上图片回 403: 图片与页面同主机, 缺图也回 403, 与出口无关."""
+        if status != 403 or challenged or self.host not in HOST_LIMITS or not self.url:
+            return False
+        return _IMAGE_PATH.search(urlsplit(self.url).path) is not None
 
     def _site_limited(self, status: int | None, retry_after: float | None, challenged: bool) -> bool:
         """(fork) 记一次 429 / 人机验证, 返回整站是否因此 (或已经) 暂停. 账号站、粘性计划与钉住出口的请求不算."""
@@ -844,7 +862,16 @@ class ExitRouter:
 
     def halted(self, source: str) -> bool:
         """(fork) ``source`` 请求的主机 (``pause_all`` 的) 正在整站暂停."""
-        return any(source in limits.sources and self.halted_for(host) > 0 for host, limits in HOST_LIMITS.items())
+        return self.halted_left(source) > 0
+
+    def halted_left(self, source: str) -> float:
+        """(fork) ``source`` 请求的主机还要整站暂停多少秒; 0 = 没有暂停."""
+        return max((self.halted_for(h) for h, limits in HOST_LIMITS.items() if source in limits.sources), default=0.0)
+
+    def ensure_not_halted(self, host: str) -> None:
+        """(fork) 整站暂停中就抛 ``ExitsUnavailable`` (请求不发出)."""
+        if (left := self.halted_for(host)) > 0:
+            raise _cooling_error(host, left, down=False)
 
     def rests_each_ip(self, host: str) -> bool:
         """``host`` 被限速后, 各个 IP 的休息与整站暂停是否都由路由安排 (使用 Surfshark 节点的网站). 是则主机门不再另外冷却."""
