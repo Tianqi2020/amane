@@ -180,6 +180,12 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 ids = [i for i in ids if i not in finished]
             english = await self._repo.romanized_plot_ids()
             ids = [i for i in ids if i not in english] + [i for i in ids if i in english]
+        elif payload.scope == "metadata_ids" and payload.rule_change_ids and payload.after_id is None:
+            # (fork) 规则重跑缩小过的范围是排任务时现查的, 接着上次做时可能多出 id 更小的片: 按做过的跳过, 不看游标
+            after = None
+            if previous is not None:
+                finished = await store_api.run_metadata_ids(lineage, run_id)
+                ids = [i for i in ids if i not in finished]
         else:
             after = payload.after_id if payload.after_id is not None else (previous or {}).get("last_id")
             if after is not None:
@@ -289,6 +295,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             complete=True,
             duration_s=round(time.monotonic() - started, 2),
             processes=int(params["processes_used"]),
+            affected_only=payload.scope == "metadata_ids" and bool(payload.rule_change_ids),
         )
         followups: list[FollowupTask] = []
         if payload.adopt_differs:  # (fork) 规则登记的自动重跑: 有差异的排离线采用
@@ -303,6 +310,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             "recompute finished",
             run_id=run_id,
             scope=str(payload.scope),
+            affected_only=result.affected_only,
             total=result.total,
             done=result.done,
             same=result.same,

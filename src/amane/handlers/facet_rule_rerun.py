@@ -3,7 +3,7 @@
 与影片的自动重跑 (``handlers/rule_rerun.py``) 同一套记录 (``lineage/rule_reruns.py``) 与互斥, 区别在任务: 登记 (``lineage/rule_changes_facet.py``)
 指明要重跑哪些「方案」, 每个方案是几条不调模型的任务 (``plan_tasks``).
 
-**三类登记的先后**: 影片 (``rule_rerun.queue_rule_rerun``, 全库离线重算 + 采用) → 演员 (``subject=actor``: 每位各排一条离线演员刮削, 不联网) → 分类
+**三类登记的先后**: 影片 (``rule_rerun.queue_rule_rerun``, 离线重算 + 采用, 全库; 只剩 ``affected_only`` 的登记时只算受影响的片) → 演员 (``subject=actor``: 每位各排一条离线演员刮削, 不联网) → 分类
 (上面的方案). 前一类还在跑不排后一类: 重算采用会改系列 / 片商写法、演员重算会改名合并, 都要等它们做完再查重.
 
 (审查第 3 轮) 用到演员重算结果的影片登记 (``RuleChange.after``) 不进第一遍影片重算, 等演员那一类记完再单独排一遍, 之后才是分类. 演员失败太多没记的,

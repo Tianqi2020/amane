@@ -1048,6 +1048,7 @@ class RecomputePayload(BaseModel):
 class RecomputeResult(BaseModel):
     type: Literal[TaskType.RECOMPUTE] = TaskType.RECOMPUTE
     held: HeldCount = 0
+    affected_only: bool = Field(default=False, description="(fork) 规则重跑只算了受影响的片 (``total`` 部), 不是整库")
     run_id: str = ""
     scope: str = "all"
     total: int = 0

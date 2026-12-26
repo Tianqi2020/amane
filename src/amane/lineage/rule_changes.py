@@ -30,6 +30,7 @@ from .recompute import RESULTS as RECOMPUTE_RESULTS
 from .rule_changes_facet import FACET_RULES  # (fork) 分类规则登记数据
 from .rule_changes_movie import (
     MOVIE_RULES,
+    MOVIE_RULES_AFFECTED_ONLY,
     MOVIE_RULES_AFTER,
     MOVIE_RULES_REFETCH,
     MOVIE_RULES_REFETCH_DATED,
@@ -64,6 +65,8 @@ class RuleChange:
     after: tuple[str, ...] = ()
     """(fork, 审查第 3 轮) 要等这些登记重跑完才能排的影片登记 (登记在 ``rule_changes_movie.MOVIE_RULES_AFTER``): 自动重跑先影片后演员,
     用到演员重算结果的影片规则要在演员做完之后再重算一遍. 为空 = 不等."""
+    affected_only: bool = False
+    """(fork) 影片登记: 重算只做受演员侧改动影响的片, 不整库 (``rule_changes_movie.MOVIE_RULES_AFFECTED_ONLY``, 范围见那里)."""
     reparse: tuple[str, ...] = ()
     """(fork) 解析代码改了的来源: 重算前先用存着的原文重新解析. 影片登记写在 ``rule_changes_movie.MOVIE_RULES_REPARSE``,
     演员登记直接写在本条目上 (``sources/reparse_actor.py``)."""
@@ -307,6 +310,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
             subject="movie",
             rerun_task=TaskType.SCRAPE,
             after=MOVIE_RULES_AFTER.get(rule_id, ()),
+            affected_only=rule_id in MOVIE_RULES_AFFECTED_ONLY,
             reparse=MOVIE_RULES_REPARSE.get(rule_id, ()),
             refetch=MOVIE_RULES_REFETCH.get(rule_id, ()),
             refetch_dated=rule_id in MOVIE_RULES_REFETCH_DATED,

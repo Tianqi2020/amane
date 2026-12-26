@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -10,7 +11,8 @@ from typing import TYPE_CHECKING, Any
 import pytest
 import pytest_asyncio
 
-from amane.db.models import Metadata, TaskStatus, TaskType
+from amane.db.models import Actor, CostarRecord, CostarStatus, Metadata, TaskStatus, TaskType
+from amane.handlers.facet_rule_rerun import FacetRuleRerun
 from amane.handlers.rule_rerun import ADOPT_PRIORITY, adopt_followups, lost_fields, queue_rule_rerun
 from amane.lineage import recompute as store_api
 from amane.lineage.rule_changes import RULE_CHANGES, RuleChange
@@ -235,3 +237,76 @@ def test_gate_rejection_only_covers_the_stored_value_refused_from_an_unofficial_
     )
     assert _gate_rejection(outcome, "series", stored, None) == ({"gate_rejected": expected} if expected else {})
     assert _gate_rejection(outcome, "series", stored, "别的值") == {}  # 没有变空
+
+
+async def _film(repo: Repository, number: str, **fields: Any) -> int:
+    async with repo._write_session() as session:
+        row = Metadata(number=number, **fields)
+        session.add(row)
+        await session.commit()
+        await session.refresh(row)
+        assert row.id is not None
+        return row.id
+
+
+def _narrow(rule_id: str) -> RuleChange:
+    return replace(_change(rule_id), affected_only=True)
+
+
+@pytest.mark.asyncio
+async def test_affected_only_registrations_recompute_just_the_films_the_actor_pages_touch(
+    repo: Repository, lineage: LineageStore
+) -> None:
+    await lineage.connection()
+    snapshot = await _film(repo, "AAA-001", raw={"sougouwiki_film": {}})
+    costar = await _film(repo, "AAA-002")
+    mentioned = await _film(repo, "300MIUM-1000")
+    await _film(repo, "AAA-003")  # 三类都不沾
+    await _film(repo, "BBB-002", raw={"r18dev": {}})
+    await _film(repo, "AAA-004", raw={"sougouwiki_film": {}}, discarded_at=_AT)
+    async with repo._write_session() as session:
+        session.add(CostarRecord(metadata_id=costar, name="虚构甲", status=CostarStatus.PENDING))
+        session.add(Actor(name="虚构乙", raw={"sougouwiki": {"film_costars": {"MIUM-1000": ["虚构甲"]}}}))
+        session.add(Actor(name="虚构丙", raw={"sougouwiki": {"name": "虚构丙"}}))
+        await session.commit()
+    assert await repo.costar_affected_ids() == sorted([snapshot, costar, mentioned])
+
+    task_id = await queue_rule_rerun(repo, lineage, (_narrow("N1"), _narrow("N2")))
+    assert task_id is not None
+    task = await repo.get_task(task_id)
+    assert task is not None and task.payload["scope"] == "metadata_ids"
+    assert task.payload["metadata_ids"] == sorted([snapshot, costar, mentioned])
+
+
+@pytest.mark.asyncio
+async def test_one_unmarked_registration_keeps_the_whole_library(repo: Repository, lineage: LineageStore) -> None:
+    await lineage.connection()
+    await _film(repo, "AAA-001")
+    task_id = await queue_rule_rerun(repo, lineage, (_narrow("N1"), _change("T1")))
+    assert task_id is not None
+    task = await repo.get_task(task_id)
+    assert task is not None and task.payload["scope"] == "all" and task.payload["metadata_ids"] == []
+
+
+@pytest.mark.asyncio
+async def test_an_empty_affected_range_still_refetches_and_gets_marked(repo: Repository, lineage: LineageStore) -> None:
+    await lineage.connection()
+    # 不在受影响范围里, 但补取要问它 (发售日取自 nagae)
+    await _film(repo, "AAA-001", release_physical="2020-01-01", raw={"nagae": {"release_physical": "2020-01-01"}})
+    changes = (replace(_narrow("N1"), refetch=("nagae",), refetch_dated=True),)
+    rerun = FacetRuleRerun(repo, lambda: lineage, changes)
+    await rerun.queue()
+    (task,) = await repo.find_tasks(task_types=[TaskType.RECOMPUTE])
+    assert task.payload["scope"] == "metadata_ids" and task.payload["metadata_ids"] == []
+    claimed = await repo.claim_next_task()
+    assert claimed is not None and claimed.id is not None and claimed.group_id is not None
+    await repo.complete_task(claimed.id, {"run_id": "run1"})
+    await rerun.on_groups([claimed.group_id])
+    assert await rerun_rule_ids(lineage) == {"N1"}
+    (refetch,) = await repo.find_tasks(task_types=[TaskType.SCRAPE])
+    assert refetch.payload["number"] == "AAA-001"
+
+
+def test_the_second_cast_registration_is_affected_only() -> None:
+    by_id = {c.id: c for c in RULE_CHANGES}
+    assert by_id["PR425-cast2"].affected_only and by_id["PR425-cast2"].after == ("PR425-actor-costars",)

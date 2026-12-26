@@ -185,3 +185,8 @@ MOVIE_RULES_AFTER: dict[str, tuple[str, ...]] = {
     "PR425-cast2": ("PR425-actor-costars",),  # 出演名单与补取读演员页重解析出的共演、别名
 }
 """影片登记 -> 要先重跑完的登记: 规则读演员重算的结果 (身份判定、别名), 自动重跑排在它们之后 (``handlers/facet_rule_rerun.py``)."""
+
+MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset({"PR425-cast2"})
+"""只算受影响的片的影片登记: 排在演员之后时前面已经整库算过一遍, 不再整库算第二遍 (用户 12-25 定). 范围
+(``db/repos/rule_reruns.py::costar_affected_ids``): 有素人百科片条目快照的、有共演记录的、番号写在某位演员的素人百科页共演线索里的.
+这一轮待跑的登记全带它才缩小, 有一条不带照旧整库."""

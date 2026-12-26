@@ -820,6 +820,7 @@
       "scanned": "Scanned {{value}} movies"
     },
     "recompute": {
+      "affectedOnly": "Affected movies only: {{value}}",
       "total": "{{value}} in scope",
       "done": "{{value}} computed",
       "same": "Same {{value}}",

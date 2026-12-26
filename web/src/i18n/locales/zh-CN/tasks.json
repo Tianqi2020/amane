@@ -746,6 +746,7 @@
       "scanned": "读过影片 {{value}} 部"
     },
     "recompute": {
+      "affectedOnly": "只算受影响的 {{value}} 部",
       "total": "范围 {{value}} 部",
       "done": "已算 {{value}} 部",
       "same": "一致 {{value}}",

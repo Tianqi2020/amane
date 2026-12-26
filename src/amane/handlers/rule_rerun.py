@@ -125,13 +125,19 @@ async def queue_rule_rerun(
     pending = pending_movie_rules(await rerun_rule_ids(store), changes)
     if not pending:
         return None
-    group = await repo.create_task_group(
-        TaskGroupKind.RECOMPUTE, "", {"source": "rule_rerun", "rule_changes": len(pending)}
-    )
+    # (fork) 全是「只算受影响的片」的登记时缩小范围 (现查; 空范围也照样排, 跑完才走得到补取与记完成)
+    marked = {c.id for c in changes if c.affected_only}
+    narrowed = all(rule_id in marked for rule_id in pending)
+    ids = await repo.costar_affected_ids() if narrowed else []
+    params: dict[str, object] = {"source": "rule_rerun", "rule_changes": len(pending)}
+    if narrowed:
+        params["affected_films"] = len(ids)
+    group = await repo.create_task_group(TaskGroupKind.RECOMPUTE, "", params)
     task = await repo.create_task_if_none_active(
         TaskType.RECOMPUTE,
         RecomputePayload(
-            scope="all",
+            scope="metadata_ids" if narrowed else "all",
+            metadata_ids=ids,
             adopt_differs=True,
             rule_change_ids=pending,
             reparse_sites=reparse_sites(pending, changes),
@@ -145,6 +151,8 @@ async def queue_rule_rerun(
         logger.info("rule rerun deferred, recompute already active", rule_changes=len(pending))
         return None
     logger.info("rule rerun queued", task_id=task.id, rule_changes=pending)
+    if narrowed:
+        logger.info("rule rerun limited to affected films", rule_changes=pending, films=len(ids), task_id=task.id)
     return task.id
 
 

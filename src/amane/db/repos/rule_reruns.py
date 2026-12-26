@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
@@ -13,9 +15,20 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from sqlalchemy import exists, func, or_, text, update
 from sqlmodel import col, select
 
+from ...crawlers.parsing import NumberMatch, fc2_article_id, fold_number, number_match
 from ...enums import MetadataField, SiteName
 from ...parsing import ContentType
-from ..models import Actor, Metadata, Task, TaskGroup, TaskGroupKind, TaskStatus, TaskType, metadata_not_discarded
+from ..models import (
+    Actor,
+    CostarRecord,
+    Metadata,
+    Task,
+    TaskGroup,
+    TaskGroupKind,
+    TaskStatus,
+    TaskType,
+    metadata_not_discarded,
+)
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .tasks import _ACTIVE_STATUSES, _insert_tasks, _payload_dict, _PendingTask
 
@@ -24,6 +37,17 @@ if TYPE_CHECKING:
     from sqlmodel.ext.asyncio.session import AsyncSession
 
 __all__ = ["RuleRecompute", "RuleRerunsRepoMixin"]
+
+
+_DIGITS = re.compile(r"\d+")
+
+
+def _number_bucket(number: str) -> str:
+    """``number_match`` 判为同一部的两种写法必然相同的键 (FC2 的商品号, 否则最后一段数字), 免得两两比对."""
+    if (article := fc2_article_id(number)) is not None:
+        return f"fc2:{article}"
+    runs = _DIGITS.findall(fold_number(number))
+    return runs[-1] if runs else ""
 
 
 class RuleRecompute(NamedTuple):
@@ -100,6 +124,42 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             for m in rows
             if m.id not in held and MetadataField.RELEASE not in (m.locked_fields or [])
         ]
+
+    async def costar_affected_ids(self) -> list[int]:
+        """(fork) 「只算受影响的片」(``RuleChange.affected_only``) 的范围, 未弃置的影片 id, 升序. 三类取并集: 有素人百科片条目快照的;
+        有共演记录的; 番号写在某位演员的素人百科页共演线索 (``film_costars``) 里的 (比对同 ``costars.py``: ``number_match``)."""
+        async with self._session() as session:
+            live = metadata_not_discarded()
+            stmt = select(col(Metadata.id)).where(
+                live, func.json_type(col(Metadata.raw), '$."sougouwiki_film"').is_not(None)
+            )
+            ids = {i for i in (await session.exec(stmt)).all() if i is not None}
+            stmt = (
+                select(col(Metadata.id))
+                .join(CostarRecord, col(CostarRecord.metadata_id) == col(Metadata.id))
+                .where(live)
+                .distinct()
+            )
+            ids |= {i for i in (await session.exec(stmt)).all() if i is not None}
+            written: dict[str, set[str]] = {}
+            stmt = select(func.json_extract(col(Actor.raw), "$.sougouwiki.film_costars")).where(
+                func.json_type(col(Actor.raw), "$.sougouwiki.film_costars") == "object"
+            )
+            for found in (await session.exec(stmt)).all():
+                for number in json.loads(found):
+                    written.setdefault(_number_bucket(number), set()).add(number)
+            if written:
+                rows = await session.exec(select(col(Metadata.id), col(Metadata.number)).where(live))
+                ids |= {
+                    metadata_id
+                    for metadata_id, number in rows.all()
+                    if metadata_id is not None
+                    and any(
+                        number_match(name, number) is not NumberMatch.NONE
+                        for name in written.get(_number_bucket(number), ())
+                    )
+                }
+        return sorted(ids)
 
     async def has_live_metadata(self) -> bool:
         """库里有没有未弃置的影片."""
