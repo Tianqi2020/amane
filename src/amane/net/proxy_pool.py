@@ -467,6 +467,14 @@ SEVERAL_IPS = 2
 SEVERAL_IPS_WINDOW = 600.0
 _IMAGE_PATH = re.compile(r"\.(?:jpe?g|png|gif|webp)$", re.IGNORECASE)
 
+
+def missing_image(host: str | None, url: str, status: int | None, challenged: bool) -> bool:
+    """(fork) 登记了限速层次的主机上图片回 403: 图片与页面同主机, 缺图也回 403, 与出口和指纹无关."""
+    if status != 403 or challenged or host not in HOST_LIMITS:
+        return False
+    return _IMAGE_PATH.search(urlsplit(url).path) is not None
+
+
 EXIT_PACED_HOSTS: Mapping[str, float] = {host: limits.interval for host, limits in HOST_LIMITS.items()}
 """(fork) 主机门 (``crawlers/host_gate.py``) 按出口各算间隔的主机 → 同一个 IP 相邻两次发出请求的最小间隔 (秒). 站点按出口限速且有几个出口能用时,
 各个出口的请求可以同时进行, 每个 IP 仍不快过这个间隔; 其余主机整站一个一个来."""
@@ -580,7 +588,7 @@ class ExitLease:
         - 其余 (5xx / 404 / 解析错误) 是站点的事, 不归咎出口.
         - (fork) ``HOST_LIMITS`` 里标了 ``pause_all`` 的主机: 几个出口组接连收到 429 或人机验证时整站暂停, 不换出口.
         """
-        if self._missing_image(status, challenged):
+        if missing_image(self.host, self.url, status, challenged):
             return False
         switch = self._judge(
             status=status,
@@ -591,12 +599,6 @@ class ExitLease:
             fingerprint_trial=fingerprint_trial,
         )
         return not self._site_limited(status, retry_after, challenged) and switch
-
-    def _missing_image(self, status: int | None, challenged: bool) -> bool:
-        """(fork) 登记了限速层次的主机上图片回 403: 图片与页面同主机, 缺图也回 403, 与出口无关."""
-        if status != 403 or challenged or self.host not in HOST_LIMITS or not self.url:
-            return False
-        return _IMAGE_PATH.search(urlsplit(self.url).path) is not None
 
     def _site_limited(self, status: int | None, retry_after: float | None, challenged: bool) -> bool:
         """(fork) 记一次 429 / 人机验证, 返回整站是否因此 (或已经) 暂停. 账号站、粘性计划与钉住出口的请求不算."""

@@ -112,6 +112,7 @@ class ArchiveGate:
         self._next_slot = 0.0  # (fork) 发出时刻间隔模式下下一次最早的发出时刻
         self._in_flight: tuple[int, PrioritySemaphore] | None = None  # (fork) 发出时刻间隔模式的同时在途 (上限, 名额)
         self._cooldown_until = 0.0
+        self.odd_url: str | None = None  # (fork) 上一个认不出页面的网址, 见 ``get_minnano_page``
 
     def cool_down(self, seconds: float) -> None:
         """冷却 ``seconds`` 秒 (已在冷却时取更晚的截止)."""

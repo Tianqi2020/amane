@@ -393,19 +393,22 @@ class NodeLine:
         self._dead = {code: until for code, until in self._dead.items() if until > now}
         self._barred = {key: until for key, until in self._barred.items() if until > now}
         elsewhere = await self._in_use(settings.in_use_urls, lingering=True)
-        # 只排除对现在需要节点的每个网站都停用了的: 一个网站拦下的节点别的网站照样能用
         active = self._active_sites(settings)
         needing = [site for site in active if not self._capped(site)] or active
-        barred = {code for _, code in self._barred if all((site, code) in self._barred for site in needing)}
-        skip = settings.skip | elsewhere | self._dead.keys() | barred
+        # 先只挑需要节点的网站都没停用的; 不够时再用只被一部分网站停用的补足 (别的网站照样能用).
+        # 反过来会每次挑回同一批, 被拦的那个网站永远换不到节点
+        barred_by_any = {code for site, code in self._barred if not needing or site in needing}
+        barred_by_all = {code for _, code in self._barred if all((site, code) in self._barred for site in needing)}
+        skip = settings.skip | elsewhere | self._dead.keys()
         faults = self._fault_counts()
-        nodes = choose_nodes(
-            await self._catalog.nodes(),
-            settings.count,
-            skip=skip,
-            prefer=(*sorted(settings.prefer, key=lambda code: faults.get(code, 0)), *self._last_used),
-            faults=faults,
-        )
+        prefer = (*sorted(settings.prefer, key=lambda code: faults.get(code, 0)), *self._last_used)
+        catalog = await self._catalog.nodes()
+        nodes = choose_nodes(catalog, settings.count, skip=skip | barred_by_any, prefer=prefer, faults=faults)
+        if len(nodes) < settings.count:
+            taken = {node.code for node in nodes}
+            nodes += choose_nodes(
+                catalog, settings.count - len(nodes), skip=skip | barred_by_all | taken, prefer=prefer, faults=faults
+            )
         if not nodes:
             raise LineError("没有可用的节点: 列表里的节点都被排除了")
         return nodes

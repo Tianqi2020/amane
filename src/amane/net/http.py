@@ -230,6 +230,15 @@ def _expected_size(resp: Response, offset: int) -> int | None:
 
 
 _IMPERSONATE_REJECTED_STATUSES = frozenset({403, 406})
+
+
+def _is_missing_image(host: str | None, url: str, status: int, challenged: bool) -> bool:
+    """(fork) 见 ``proxy_pool.missing_image``."""
+    from .proxy_pool import missing_image  # proxy_pool 引用本模块
+
+    return missing_image(host, url, status, challenged)
+
+
 """判定「站点拦下此指纹」的状态码: 站点按 TLS 指纹放行时给出的典型响应;
 404 表示资源不存在, 换指纹无意义."""
 
@@ -1113,7 +1122,12 @@ class WebClient:
             if lease is not None:  # (fork) 没换成出口 (次数用完): 撤掉换出口核对, 之后的重发可能换了指纹, 不能拿来比
                 lease.recheck = False
 
-            if rotate_on_block and resp is not None and resp.status_code in _IMPERSONATE_REJECTED_STATUSES:  # (fork)
+            if (
+                rotate_on_block
+                and resp is not None
+                and resp.status_code in _IMPERSONATE_REJECTED_STATUSES
+                and not _is_missing_image(host, url, resp.status_code, challenged)  # 缺图不换整个主机的指纹
+            ):  # (fork)
                 # 先记录拒绝项并选出下一个: 预算用尽时它留给该 host 的下一次请求, 不重复试探同一个指纹.
                 rotated = self._fingerprints.rotate(key)
                 if rotated is None:

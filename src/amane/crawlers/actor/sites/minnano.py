@@ -67,13 +67,20 @@ _THUMBNAIL_PATH = "/p_actress_125_125/"
 _REAL_PAGE_MARKERS = ("みんなのAV", "act-profile", "tbllist", "prof-table")
 
 
+UNRECOGNIZED_PAGE = "challenge_page"
+"""(fork) 认不出页面时 ``SourceError.detail``."""
+
+
 def is_minnano_page(text: str) -> bool:
     """(fork) 是站点的正常页面; 认不出的 200 页 (质询页等) 不能当「站内没有」."""
     return any(marker in text for marker in _REAL_PAGE_MARKERS)
 
 
 async def get_minnano_page(client: HttpClient, url: str, cookies: dict[str, str] | None) -> str:
-    """(fork) 按主机门取一页. Surfshark 节点取到认不出的页面时停用该节点, 回原线路重取; 仍认不出按被拦处理 (抛错)."""
+    """(fork) 按主机门取一页. Surfshark 节点取到认不出的页面时停用该节点, 回原线路重取; 仍认不出就抛错, 不当「站内没有」.
+
+    接连两个不同网址在原线路上都认不出 (中间没有正常页面) 才按被拦冷却主机门. 抛 ``EMPTY_RESPONSE``: 重试受次数上限约束,
+    个别固定认不出的页面不会被一直重试 (``rate_limited`` 不受上限)."""
 
     async def once() -> str:
         return await paced(client, MINNANO_HOST, MINNANO_INTERVAL, lambda: client.get_html(url, cookies=cookies))
@@ -84,11 +91,17 @@ async def get_minnano_page(client: HttpClient, url: str, cookies: dict[str, str]
         drop_captured_since(mark)
         with original_route():
             text = await once()
-    if not is_minnano_page(text):
-        drop_captured_since(mark)
-        gate_for(client, MINNANO_HOST).cool_down(min(COOLDOWN_DEFAULT, COOLDOWN_MAX))
-        raise SourceError(FailureReason.RATE_LIMITED, url=url, detail="challenge_page")
-    return text
+    gate = gate_for(client, MINNANO_HOST)
+    if is_minnano_page(text):
+        gate.odd_url = None
+        return text
+    drop_captured_since(mark)
+    if gate.odd_url is not None and gate.odd_url != url:
+        gate.odd_url = None
+        gate.cool_down(min(COOLDOWN_DEFAULT, COOLDOWN_MAX))
+    else:
+        gate.odd_url = url
+    raise SourceError(FailureReason.EMPTY_RESPONSE, url=url, detail=UNRECOGNIZED_PAGE)
 
 
 def is_minnano_thumbnail(url: str) -> bool:

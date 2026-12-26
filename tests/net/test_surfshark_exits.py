@@ -942,7 +942,7 @@ async def test_missing_image_on_minnano_blames_nobody(rig: Rig, monkeypatch: pyt
     _fast_minnano(monkeypatch)
     session = ByProxy({url: [_StubResponse(status=403)] * 9 for url in (GLOBAL, AA, BB)})
     client = await rig.client(session, _quick_minnano(rig), site="minnano")
-    await _burst(client, f"https://{MINNANO}/p_actress_125_125/009/1.jpg", rotate_on_block=False)
+    await _burst(client, f"https://{MINNANO}/p_actress_125_125/009/1.jpg")
     assert {AA, BB} <= set(session.proxies)
     assert _barred_for(rig, "minnano") == set()
     assert rig.health.paused_hosts() == {}
@@ -979,3 +979,73 @@ def test_minnano_total_rate_with_default_exits_and_nodes(rig: Rig) -> None:
     assert originals >= 2 and isinstance(found.total, SpacedLimiter)
     assert found.total.base_interval == pytest.approx(6 / max(4, originals))
     assert found.max_lanes == max(4, originals)
+
+
+@pytest.mark.asyncio
+async def test_image_403_from_a_node_is_retried_once_on_the_original_route(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fast_minnano(monkeypatch)
+    image = f"https://{MINNANO}/p_actress_125_125/009/1.jpg"
+    refused = [_StubResponse(status=403)] * 9
+    session = ByProxy({url: list(refused) for url in (GLOBAL, AA, BB)})
+    client = await rig.client(session, _quick_minnano(rig), site="minnano")
+    router = client.exit_router
+    assert router is not None
+    for _ in range(4):
+        sent = len(session.calls)
+        with pytest.raises(RequestError):
+            await client.request("GET", image)
+        used = session.proxies[sent:]
+        assert used in ([GLOBAL], [AA, GLOBAL], [BB, GLOBAL])
+    assert _barred_for(rig, "minnano") == set()
+    assert {AA, BB} & set(session.proxies)
+
+
+@pytest.mark.asyncio
+async def test_missing_image_keeps_the_fingerprint(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fast_minnano(monkeypatch)
+    session = ByProxy({url: [_StubResponse(status=403)] * 9 for url in (GLOBAL, AA, BB)})
+    client = await rig.client(session, _quick_minnano(rig), site="minnano")
+    with pytest.raises(RequestError):
+        await client.request("GET", f"https://{MINNANO}/p_actress_125_125/009/1.jpg")
+    session.replies.clear()
+    await client.request("GET", MINNANO_URL)
+    assert len({call["impersonate"] for call in session.calls}) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("barred", "prefer"),
+    [
+        pytest.param(CODES[:5], (), id="一半以上被拦"),
+        pytest.param(("cc-tri", "dd-for"), ("cc-tri", "dd-for"), id="指定的节点恰好被拦"),
+    ],
+)
+async def test_nodes_barred_for_one_site_are_still_replaced(
+    rig: Rig, barred: tuple[str, ...], prefer: tuple[str, ...]
+) -> None:
+    hot = rig.hot(surfshark={"sites": ["av_league", "minnano"], "nodes": list(prefer)})
+    await rig.client(ByProxy(), hot)
+    rig.line.exits("minnano")
+    for code in barred:
+        rig.line.bar("av_league", code, "http_403")
+    rig.line.answered("minnano", barred[0])
+    settings, _ = line_settings(hot)
+    assert settings is not None
+    chosen = await rig.line._choose(settings)  # pyright: ignore[reportPrivateUsage]
+    codes = {node.code for node in chosen}
+    assert len(codes) == settings.count and not codes & set(barred)
+
+
+@pytest.mark.asyncio
+async def test_nodes_barred_by_one_site_still_serve_the_other(rig: Rig) -> None:
+    hot = rig.hot(surfshark={"sites": ["av_league", "minnano"]})
+    await rig.client(ByProxy(), hot)
+    rig.line.exits("minnano")
+    for code in CODES:
+        rig.line.bar("minnano", code, "http_403")
+    settings, _ = line_settings(hot)
+    assert settings is not None
+    chosen = await rig.line._choose(settings)  # pyright: ignore[reportPrivateUsage]
+    assert len(chosen) == settings.count

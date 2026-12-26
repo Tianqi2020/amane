@@ -26,7 +26,7 @@ from ...enums import ActorGender, MetadataField, SiteName
 from ...net.errors import FailureReason, RequestError, SourceError
 from ...parsing.file_info import ContentType
 from ...plugins.models import SourceTrait
-from ..actor.sites.minnano import MinnanoActorCrawler, get_minnano_page
+from ..actor.sites.minnano import UNRECOGNIZED_PAGE, MinnanoActorCrawler, get_minnano_page
 from ..base import Crawler, CrawlerProfile
 from ..http import capture_detail, discard_captured, record_source_page
 from ..minnano_reuse import REUSED_MISS_DETAIL, KnownActress, MinnanoReuse, is_profile_page, too_new_for_page
@@ -391,7 +391,12 @@ class MinnanoFilmCrawler(Crawler):
         work_url = urljoin(url, listed.href)
         if budget.left:
             with capture_detail() as capture:
-                work_text = await self._get(work_url, budget)
+                try:
+                    work_text = await self._get(work_url, budget)
+                except SourceError as exc:  # (fork) 作品页认不出: 照取不到处理, 用女优页上的列表信息
+                    if exc.detail != UNRECOGNIZED_PAGE:
+                        raise
+                    work_text = None
             parsed = parse_work_page(work_text, work_url) if work_text is not None else None
             if parsed is not None:
                 if canonical_number(parsed.number) != canonical_number(number):

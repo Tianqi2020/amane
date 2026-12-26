@@ -13,6 +13,7 @@ import pytest
 from amane.crawlers import host_gate
 from amane.crawlers.actor.sites import minnano
 from amane.crawlers.http import HttpClient
+from amane.crawlers.sites.minnano_film import ListedWork, MinnanoFilmCrawler, _Budget  # pyright: ignore[reportPrivateUsage]
 from amane.net.errors import FailureReason, SourceError
 from amane.net.exit_errors import ExitsUnavailable
 from amane.net.http import RateLimiters
@@ -69,7 +70,7 @@ async def test_page_still_unrecognized_is_an_error_not_a_miss(on_node: list[str]
     crawler = minnano.MinnanoActorCrawler(_Pages(JUNK, JUNK))
     with pytest.raises(SourceError) as info:
         await crawler.fetch("名前")
-    assert info.value.reason is FailureReason.RATE_LIMITED
+    assert info.value.reason is FailureReason.EMPTY_RESPONSE
 
 
 @pytest.mark.asyncio
@@ -116,3 +117,32 @@ async def test_browser_is_not_used_while_the_site_is_paused() -> None:
     client = HttpClient(web=web, browser=browser)
     with pytest.raises(ExitsUnavailable):
         await client._render(URL)  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.asyncio
+async def test_only_two_different_unrecognized_urls_in_a_row_cool_the_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(host_gate, "INTERVAL_SCALE", 0.0)
+    client = _Pages(JUNK, JUNK, NO_RESULT, JUNK, JUNK)
+    gate = host_gate.gate_for(client, HOST)
+
+    async def fetch(url: str) -> None:
+        with pytest.raises(SourceError):
+            await minnano.get_minnano_page(client, url, None)
+
+    await fetch(URL)
+    await fetch(URL)  # 同一网址不算第二个
+    assert gate.cooldown_remaining() == 0
+    await minnano.get_minnano_page(client, URL, None)  # 正常页面: 从头数
+    await fetch(f"{URL}?a")
+    assert gate.cooldown_remaining() == 0
+    await fetch(f"{URL}?b")
+    assert gate.cooldown_remaining() > 0
+
+
+@pytest.mark.asyncio
+async def test_unrecognized_work_page_falls_back_to_the_listing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(host_gate, "INTERVAL_SCALE", 0.0)
+    crawler = MinnanoFilmCrawler(_Pages(JUNK))
+    listed = ListedWork(href="av1.html", title="作品名")
+    found = await crawler._from_listed("TSTA-123", URL, listed, _Budget(3))  # pyright: ignore[reportPrivateUsage]
+    assert found is not None and found.title == "作品名"

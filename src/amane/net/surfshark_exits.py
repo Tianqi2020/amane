@@ -39,6 +39,7 @@ from .proxy_pool import (
     HostLimits,
     SitePlan,
     exit_key,
+    missing_image,
     pinned_exit,
 )
 from .surfshark_line import LineSettings, NodeLine, node_line
@@ -160,8 +161,9 @@ class NodeLease(ExitLease):
         fingerprint_trial: bool = False,
     ) -> bool:
         node = self.spec.node
-        if self._missing_image(status, challenged):  # 不停用节点, 也不算原线路被拒
-            return False
+        if missing_image(self.host, self.url, status, challenged):
+            # 不停用节点, 也不算原线路被拒. 节点回的回原线路再取一次: 节点真被拦时不把存在的图当成缺图
+            return node is not None and not self.pinned
         if status == 429 and node is not None:
             self._limited(node, retry_after)
             return not self._site_limited(status, retry_after, challenged) and not self.pinned
