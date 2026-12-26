@@ -3469,9 +3469,9 @@ class MediaServerConfig(SettingsModel):
 LEGACY_SEEN_PROFILE_SITES: list[str] = [
     str(s)
     for s in default_profile_sites(ACTOR_PROFILE_SITES)
-    if s not in (SiteName.AV_LEAGUE, SiteName.WIKIDATA, SiteName.DMM, SiteName.TMDB)
+    if s not in (SiteName.AV_LEAGUE, SiteName.WIKIDATA, SiteName.DMM, SiteName.TMDB, SiteName.XSLIST)
 ]
-"""本机制加入前的默认资料来源 (不含 ``av_league`` / ``wikidata`` / ``dmm`` / ``tmdb``); 之后新增默认站只改 ``ACTOR_PROFILE_SITES`` 注册, 不要动这份."""
+"""本机制加入前的默认资料来源 (不含 ``av_league`` / ``wikidata`` / ``dmm`` / ``tmdb`` / ``xslist``); 之后新增默认站只改 ``ACTOR_PROFILE_SITES`` 注册, 不要动这份."""
 
 BirthdayTier = Literal["official", "personal", "agency", "dmm_profile", "high", "low", "wiki"]
 """生日来源档次名, 由高到低 (顺序与说明见 ``aggregate.actor_identity.BIRTHDAY_TIER_NAMES``)."""

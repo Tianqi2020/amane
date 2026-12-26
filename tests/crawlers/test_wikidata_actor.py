@@ -65,7 +65,7 @@ def _reset_ids():
 class TestProfile:
     def test_registered_last_and_low_trust(self) -> None:
         assert [cls.profile().name for cls in actor_registry.classes()][-1] == SiteName.WIKIDATA
-        assert PROFILE_ORDER[-1] is SiteName.WIKIDATA
+        assert PROFILE_ORDER[-2:] == [SiteName.WIKIDATA, SiteName.XSLIST]
         profile = WikidataActorCrawler.profile()
         assert profile.capabilities == {SourceCapability.ACTOR_PROFILE}
         assert profile.genders == {ActorGender.FEMALE, ActorGender.MALE}

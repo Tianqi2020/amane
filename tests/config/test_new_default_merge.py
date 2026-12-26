@@ -16,7 +16,7 @@ from amane.parsing import ContentType
 def test_old_saved_profile_sites_get_new_default_sites_once() -> None:
     hot = HotSettings.load_lenient({"actor_scraping": {"profile_sites": ["minnano", "javdb"]}})
     sites = [str(s) for s in hot.actor_scraping.profile_sites]
-    assert "av_league" in sites and "wikidata" in sites and sites[:1] == ["minnano"]
+    assert {"av_league", "wikidata", "xslist"} <= set(sites) and sites[:1] == ["minnano"]
     # 已见过的默认站用户删掉后不再加回
     seen = [str(s) for s in hot.actor_scraping.profile_sites_seen]
     again = HotSettings.load_lenient(
