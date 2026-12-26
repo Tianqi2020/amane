@@ -1,34 +1,45 @@
 """(fork) 给系列清单里没有日文标题的作品补标题 (r18.dev 没有日文标题时清单里是它的英文标题, 内容也不一定对得上).
 
-次序: 片库里同番号影片的标题 (发售日有冲突的是别的片, 不用); avbase 缓存 (``compilations.db``) 里同一部作品的标题; 都没有才留着英文. 缓存里没有的番号由
-``COMPILATION_SYNC`` 到 avbase 补问 (``compilation/lookup.py::plan_title_lookups``). avbase 的番号可能撞到别的片, 核对是同一部才用,
-演员空着的顺带补上. 改了标题的清单重新判种类; 画面形态与各类计数读取时按标题现算.
+次序: 片库里同番号影片的标题 (发售日有冲突的是别的片, 不用); avbase 缓存 (``compilations.db``) 里同一部作品的标题; javbus; 都没有才留着英文. 缓存里没有的番号由
+``COMPILATION_SYNC`` 到 avbase 补问 (``compilation/lookup.py::plan_title_lookups``), avbase 问过还缺的问 javbus (``plan_javbus_lookups``). 番号可能撞到别的片, 核对是同一部才用,
+演员空着的顺带补上. javbus 的名单有标题作证而已有名单与它一个人都不重合时换掉已有的. 改了标题的清单重新判种类; 画面形态与各类计数读取时按标题现算.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import structlog
 
 from ..aggregate.identity import Dimension, PairComparison, build_views, compare_views
+from ..compilation.lookup import JAVBUS_MARK
 from ..compilation.numbers import number_key
-from ..crawlers.models import MediaMetadata, SeriesWork, film_actors
-from ..crawlers.series_numbers import has_japanese
+from ..crawlers.base import BrokenDetailError
+from ..crawlers.models import MediaMetadata, SearchQuery, SeriesWork, film_actors
+from ..crawlers.series_numbers import has_japanese, named_in_title, shares_cast
 from ..db.repos.series_catalogs import SeriesTitleFill
 from ..enums import SiteName
+from ..net.errors import FailureReason, SourceError
+from ..parsing.actor_name import split_actor_aliases
+from ..utils.text import strip_number_prefix
 from .series_cover_rescue import same_film
 
 if TYPE_CHECKING:
     from ..compilation.avbase import AvbaseWork
+    from ..compilation.store import CompilationStore
+    from ..crawlers.base import Crawler
     from ..db.repos.series_catalogs import LibraryTitle, SeriesTitleGap
     from ..db.repository import Repository
     from .series_classify import SeriesKindClassifier
 
-__all__ = ["fill_series_titles", "title_fills"]
+__all__ = ["JavbusReport", "fetch_javbus_titles", "fill_series_titles", "title_fills"]
 
 logger = structlog.get_logger()
+
+_REQUESTS_PER_NUMBER = 2
+"""javbus 一个番号按直达页加详情页算两个请求 (要回退检索时会多一两个)."""
 
 
 def _compare(work: SeriesWork, data: MediaMetadata) -> PairComparison:
@@ -94,6 +105,12 @@ async def fill_series_titles(
     """按手头的资料补一遍, 返回仍没有日文标题的番号 (暂停处理的不动也不返回)."""
     gaps = [g for g in await repo.list_series_title_gaps() if g.work.number not in held]
     fills = title_fills(gaps, works)
+    await _apply(repo, fills, classifier)
+    titled = {fill.work_id for fill in fills if fill.title}
+    return list(dict.fromkeys(g.work.number for g in gaps if g.work.id not in titled))
+
+
+async def _apply(repo: Repository, fills: Sequence[SeriesTitleFill], classifier: SeriesKindClassifier) -> None:
     changed, catalogs = await repo.fill_series_titles(fills)
     if changed:
         logger.info("series work titles filled", works=changed, catalogs=len(catalogs))
@@ -105,5 +122,74 @@ async def fill_series_titles(
         except Exception:
             # 种类维持原判, 这些作品规则版本已归零, 下次刷新清单时重判
             logger.warning("series kind classify after title fill failed", exc_info=True)
-    titled = {fill.work_id for fill in fills if fill.title}
-    return list(dict.fromkeys(g.work.number for g in gaps if g.work.id not in titled))
+
+
+def _javbus_fill(gap: SeriesTitleGap, data: MediaMetadata) -> SeriesTitleFill | None:
+    """javbus 的这一页是清单里的这部: 番号一致, 发售日与片长不冲突. 两边都有发售日时要一致; 发售日比不了时要演员或片长对得上."""
+    row = gap.work
+    if row.id is None or number_key(data.number) != number_key(row.number):
+        return None
+    listed = MediaMetadata(
+        number=row.number, release=row.release, runtime=row.runtime_mins, actors=film_actors(row.actors or ())
+    )
+    ours, theirs = build_views([("series", listed), (SiteName.JAVBUS, data)])
+    pair = compare_views(ours, theirs)
+    if Dimension.DATE in pair.conflict or Dimension.RUNTIME in pair.conflict:
+        return None
+    if Dimension.DATE not in pair.agree:
+        if row.release and data.release:  # 差两个月以上、不到半年: 不算一致
+            return None
+        if Dimension.ACTORS in pair.conflict or not {Dimension.ACTORS, Dimension.RUNTIME} & set(pair.agree):
+            return None
+    title = strip_number_prefix(data.title, data.number)
+    title = title if title and has_japanese(title) else None
+    names = list(dict.fromkeys(split_actor_aliases(actor.name)[0] for actor in data.actors))
+    replace = bool(row.actors) and named_in_title(title, names) and not shares_cast(row.actors or (), names)
+    actors = names if replace or not row.actors else []
+    return SeriesTitleFill(row.id, title, actors, replace) if title or actors else None
+
+
+@dataclass(slots=True)
+class JavbusReport:
+    requests: int = 0
+    pending: int = 0
+    """还没问的番号数."""
+    stopped: str | None = None
+
+
+async def fetch_javbus_titles(
+    repo: Repository,
+    crawler: Crawler,
+    store: CompilationStore,
+    numbers: Sequence[str],
+    classifier: SeriesKindClassifier,
+    *,
+    limit: int,
+    on_request: Callable[[int], Awaitable[None]] | None = None,
+) -> JavbusReport:
+    """逐个番号问 javbus, 查到即写进清单. 站点没有 (或核对不上) 的记下, 隔一阵再问; 被挡住或连不上时停下, 不记."""
+    gaps: dict[str, list[SeriesTitleGap]] = {}
+    for gap in await repo.list_series_title_gaps():
+        gaps.setdefault(number_key(gap.work.number), []).append(gap)
+    report = JavbusReport(pending=len(numbers))
+    for done, number in enumerate(numbers, 1):
+        if report.requests + _REQUESTS_PER_NUMBER > limit:
+            break
+        report.requests += _REQUESTS_PER_NUMBER
+        try:
+            data = await crawler.fetch(SearchQuery(number=number))
+        except BrokenDetailError:  # 只是这一页残缺: 不记, 不挡后面的
+            continue
+        except SourceError as exc:
+            if exc.reason is not FailureReason.NOT_FOUND:
+                report.stopped = f"javbus {exc.reason}: {number}"
+                break
+            data = None
+        if data is not None:
+            found = (_javbus_fill(gap, data) for gap in gaps.get(number_key(number), ()))
+            await _apply(repo, [fill for fill in found if fill is not None], classifier)
+        await store.mark_looked_up([f"{JAVBUS_MARK}{number}"])
+        report.pending -= 1
+        if on_request is not None:
+            await on_request(done)
+    return report

@@ -200,6 +200,30 @@ def plan_title_lookups(
     return [replace(query, mark=f"{_TITLE_MARK}{query.term}") for query in queries]
 
 
+JAVBUS_MARK = "javbus:"
+"""(fork) 为系列清单缺的日文标题问过 javbus 的番号."""
+
+
+def plan_javbus_lookups(
+    wanted: Iterable[str], works: Sequence[AvbaseWork], looked_up: Mapping[str, str], *, now: datetime
+) -> list[str]:
+    """(fork) ``wanted`` (补过一遍仍缺日文标题的番号) 里 avbase 已问过、javbus 近期没问过的.
+
+    avbase 问过 = 缓存里有这个番号 (只是用不上), 或按番号查过. 按品番翻页没翻到的下次会逐部查, 那时才算.
+    """
+    cutoff = now - RETRY_AFTER
+    recent = {term for term, stamp in looked_up.items() if datetime.fromisoformat(stamp) > cutoff}
+    known = {work.key for work in works}
+    asked = {
+        key: number
+        for number in wanted
+        if (key := number_key(number))
+        and f"{JAVBUS_MARK}{number}" not in recent
+        and (key in known or number in recent or f"{_TITLE_MARK}{number}" in recent)
+    }
+    return list(asked.values())
+
+
 async def run_lookups(
     client: HttpClient,
     store: CompilationStore,

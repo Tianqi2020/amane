@@ -31,6 +31,7 @@ from ...crawlers.series_facts import WorkFact, sort_release  # (fork)
 from ...crawlers.series_numbers import (
     group_same_work,
     has_japanese,
+    keeps_named_cast,
     merge_columns,
     normalize_works,
     number_key,
@@ -103,6 +104,8 @@ class SeriesTitleFill:
     work_id: int
     title: str | None = None
     actors: list[str] = field(default_factory=list)
+    replace_actors: bool = False
+    """已有的名单也换掉 (缺省只补空的)."""
 
 
 @dataclass(frozen=True)
@@ -568,7 +571,8 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                     row.title = preferred_title(work.title, row.title)  # (fork) 英文兜底不盖掉日文标题
                     row.release = work.release or row.release
                     row.cover_url = work.cover_url or row.cover_url
-                    row.actors = work.actors or row.actors
+                    if not keeps_named_cast(row.title, row.actors, work.actors):  # (fork) javbus 更正过的不写回错的
+                        row.actors = work.actors or row.actors
                 else:  # 只补 DMM 行缺的字段
                     row.title = preferred_title(row.title, work.title)
                     row.release = row.release or work.release
@@ -1120,7 +1124,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 if row is None:
                     continue
                 title = fill.title if fill.title and not has_japanese(row.title or "") else None
-                actors = fill.actors if not row.actors else []
+                actors = fill.actors if fill.replace_actors or not row.actors else []
                 if not title and not actors:
                     continue
                 row.title = title or row.title
