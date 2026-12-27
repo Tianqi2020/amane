@@ -1,10 +1,12 @@
 from .actor_name import normalize_actor_name, split_actor_aliases, split_outside_brackets, strip_uncensored_marker
 from .duration import (
+    MGS_RUNTIME_SITES,
     CopyFile,
     CopyGroup,
     DurationGap,
     DurationGapKind,
     DurationMismatch,
+    bonus_runtime_hits,
     copy_group_key,
     copy_groups,
     duration_judgeable,
@@ -12,6 +14,7 @@ from .duration import (
     is_far_duration,
     judge_duration_group,
     matching_site_runtimes,
+    mgs_bonus_minutes,
     mgs_runtime_sites,
 )
 from .file_info import (
@@ -63,6 +66,7 @@ __all__ = [
     "CONTENT_TYPE_VALUES",
     "DEFINITION_VALUES",
     "LEGACY_DEFINITIONS",
+    "MGS_RUNTIME_SITES",
     "MOSAIC_NATURE_VALUES",
     "MOSAIC_VALUES",
     "NFO_DEFINITION_LABELS",
@@ -81,6 +85,7 @@ __all__ = [
     "StereoFormat",
     "SubtitleIndex",
     "VideoSize",
+    "bonus_runtime_hits",
     "canonical_definition",
     "copy_group_key",
     "copy_groups",
@@ -107,6 +112,7 @@ __all__ = [
     "judge_duration_group",
     "matching_site_runtimes",
     "max_definition",
+    "mgs_bonus_minutes",
     "mgs_runtime_sites",
     "mosaic_nature",
     "nfo_definition_label",

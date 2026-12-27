@@ -29,6 +29,7 @@ from collections.abc import Generator, Iterable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from itertools import batched
 from types import MappingProxyType
 
 import structlog
@@ -44,6 +45,7 @@ __all__ = [
     "has_cast_note",
     "looks_like_person_name",
     "parse_cast_name",
+    "split_role_labels",
 ]
 
 _ROSTER: ContextVar[Mapping[str, frozenset[int]]] = ContextVar("amane_cast_roster", default=MappingProxyType({}))
@@ -138,6 +140,45 @@ def _is_note(body: str, head: str = "") -> bool:
     if any(word in text for word in _ROLE_WORDS):
         return True
     return bool(head) and _surname_note(head, text)
+
+
+_ROLE_LABEL = re.compile(
+    r"(?:^|(?<=[:：\s])|[\s、,，＋+＆&・]+)(?P<label>[^\s:：／/（）()\[\]［］【】、,，＋+＆&・]{1,10})(?:[（(][^（）()]*[）)])?[:：]\s*"
+)
+_ALIAS_LABEL = re.compile(r"(?:^|[\s、,，]+)(?:旧名|旧芸名|別名義|別名)[:：]\s*(?P<alias>[^\s:：／/（）()、,，＋+]+)")
+_SLASH = re.compile(r"[／/]")
+_NOT_CAST_LABELS = frozenset({"監督", "男優"})
+"""这些标签后面写的不是出演者, 整段连人丢掉."""
+_ROLE_TAIL = re.compile(r"(?:\s+(?:監督|男優|順不同|DISC(?:\s*[A-Z0-9])?))+$")
+_NOT_PERSON = re.compile(
+    r"全員|不明|順不同|監督|男優|おまけ|総集編|エキストラ|レズ|DISC\s*[A-Z0-9]?|.{0,8}?[0-9０-９]+\s*[名人]"
+    r"|[0-9０-９]+(?:\s*[〜～~\-]\s*[0-9０-９]+)?\s*[^0-9０-９\s]{0,3}目"
+)
+"""角色标签拆开后不是人名的段."""
+
+
+def split_role_labels(text: str) -> str:
+    """(fork) 「名字　妻：名字」「甲、妻：名字」「甲＋総集編：名字」这类角色标签去掉, 标签处换成「／」(两边都是名字).
+    「旧名：」「別名：」后面的是同一个人: 写成括号别名, 不拆成第二个人. 没有冒号的原样."""
+    if ":" not in text and "：" not in text:
+        return text
+    out: list[str] = []
+    for segment in split_outside_brackets(text, _SLASH):
+        alias = _ALIAS_LABEL.search(segment)
+        if alias is not None:
+            head, tail = segment[: alias.start()].rstrip(), segment[alias.end() :]
+            if head:
+                segment = f"{head}（{alias['alias']}）{tail}"
+            elif out:
+                out[-1] = f"{out[-1]}（{alias['alias']}）"
+                segment = tail
+        first, *labelled = _ROLE_LABEL.split(segment)  # [标签前, 标签, 标签后, ...]
+        kept = [first, *(after for label, after in batched(labelled, 2, strict=True) if label not in _NOT_CAST_LABELS)]
+        for piece in _SLASH.split("／".join(kept)):
+            piece = _ROLE_TAIL.sub("", piece.strip(" \t\u3000:："))
+            if piece and not _NOT_PERSON.fullmatch(piece):
+                out.append(piece)
+    return "／".join(out)
 
 
 def looks_like_person_name(part: str) -> bool:

@@ -299,10 +299,16 @@ function DurationDifference({ item }: { item: IdentityReviewItem }) {
           )}
           <Text size="sm">
             {t(
-              item.mgs_edition.matched
-                ? "identity.mgsEdition.matched"
-                : "identity.mgsEdition.unmatched",
-              { runtime: item.mgs_edition.runtime },
+              item.mgs_edition.bonus != null
+                ? "identity.mgsEdition.bonus"
+                : item.mgs_edition.matched
+                  ? "identity.mgsEdition.matched"
+                  : "identity.mgsEdition.unmatched",
+              {
+                runtime: item.mgs_edition.runtime,
+                base: item.mgs_edition.base_runtime,
+                bonus: item.mgs_edition.bonus,
+              },
             )}
           </Text>
         </Group>

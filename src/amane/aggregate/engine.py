@@ -130,6 +130,7 @@ from .actor_merge import (
     settle_display_names,
     site_group,
 )
+from .barred import NOT_CONFLICT  # (fork)
 from .cast_count import (  # (fork) 片名人数核对
     Seat,
     SeatKind,
@@ -157,6 +158,8 @@ from .edition_decision import decide as decide_edition
 from .identity import (
     AUTHORITATIVE_SITES,
     FALLBACK_DIMENSION,
+    NO_POSITIVE_CONFLICT_BASIS,  # (fork)
+    NO_POSITIVE_DIMENSION,
     OVERRIDE_DECISIONS,
     RESCUE_UNVERIFIED_DIMENSION,
     USER_WITNESS_BASIS,
@@ -680,6 +683,35 @@ def _replaced_costar_entry(replaced: ReplacedName) -> dict[str, Any]:
     return costar_entry(extra, CostarStatus.PENDING, CostarReason.SINGLE_SOURCE)
 
 
+def _excluded_cast(
+    state: ExecutionState, snapshots: Mapping[SourceKey, dict], other_film: Collection[str]
+) -> list[tuple[list[str], str]]:
+    """(fork) 同番号另一部片的来源 (``_other_film_sites``) 写的非男演员, 一个来源一项 ``(名单, 哪里写的)``.
+    不是因冲突丢掉的 (``NOT_CONFLICT``: 兜底没核实等, 多半就是本片) 不算."""
+    out: list[tuple[list[str], str]] = []
+    for key in dict.fromkeys([*state.fetched, *snapshots]):
+        site = key.split(":", 1)[0]
+        if site not in other_film:
+            continue
+        if (exclusion := state.excluded.get(key)) is not None:
+            reason = getattr(exclusion, "reason", None) or exclusion.basis
+        else:
+            mark = (snapshots.get(key) or {}).get(IDENTITY_MARK)
+            reason = mark.get("reason") if isinstance(mark, Mapping) else None
+        if str(reason or "") in NOT_CONFLICT:
+            continue
+        data = state.fetched.get(key)
+        source = data.source_dump() if data is not None else snapshots.get(key) or {}
+        names = [
+            str(a["name"])
+            for a in source.get("actors") or []
+            if isinstance(a, Mapping) and a.get("name") and a.get("gender") != str(ActorGender.MALE)
+        ]
+        if names:
+            out.append((names, f"{site} 那一份 (身份判定为另一部片)"))
+    return out
+
+
 def _other_film_sites(graph: FetchGraph, state: ExecutionState, snapshots: Mapping[SourceKey, dict]) -> set[str]:
     """(fork) 同番号、被身份判定排除的来源站: 这次排除的、只在库里的旧快照里判出或早先标过的 (旧 NFO 不算)."""
     keys: set[str] = set(state.excluded) | set(_judge_unfetched_stale(graph, state, snapshots, "", quiet=True))
@@ -698,6 +730,7 @@ async def _rule_cast(
     load_actor_identity: LoadActorIdentity | None,
     load_cast_pages: LoadCastPages | None,
     other_film: Collection[str] = (),
+    excluded_cast: Sequence[tuple[Sequence[str], str]] = (),
 ) -> None:
     """(fork) 主合并与共演补充之后, 拿全部网上来源裁定一次名单与共演记录 (``aggregate/cast_ruling.py``)."""
     if not state.costar_record or not state.result.actors or MetadataField.ACTORS not in state.result.field_sources:
@@ -725,12 +758,20 @@ async def _rule_cast(
             pages = [PagePerson(*row) for row in await load_cast_pages()]
         except Exception as error:
             current().warning("cast pages unavailable", error=str(error))
+    elsewhere = [(n, p.elsewhere) for p in pages if p.elsewhere for n in (p.name, *p.names)]
+    pages = [p for p in pages if not p.elsewhere]
     males = [a for a in state.result.actors if a.gender is ActorGender.MALE]
     listed = [a for a in state.result.actors if a.gender is not ActorGender.MALE]
     await _load_names_identity(
         load_actor_identity,
         state,
-        [listed, *(actors for _, actors in sources), [FilmActor(name=p.name) for p in pages]],
+        [
+            listed,
+            *(actors for _, actors in sources),
+            [FilmActor(name=p.name) for p in pages],
+            [FilmActor(name=n) for n, _ in elsewhere],
+            [FilmActor(name=n) for names, _ in excluded_cast for n in names],
+        ],
     )
     ruling = rule_cast(
         listed,
@@ -747,6 +788,8 @@ async def _rule_cast(
         suppressed=state.suppressed_costars,
         pages=pages,
         other_film=other_film,
+        elsewhere=elsewhere,
+        excluded_lists=excluded_cast,
         protected=lambda name: _costar_protected(state, ExtraCostar(FilmActor(name=name), {}, ()), film=False),
     )
     state.ruled_costars = ruling.entries
@@ -1266,7 +1309,9 @@ async def execute_graph(
         except Exception:
             current().exception("legacy identity mark rejudge failed", number=query.number)
     other_film = _other_film_sites(graph, state, snapshots)  # (fork)
-    await _rule_cast(state, load_actor_identity, load_cast_pages, other_film)  # (fork) 出演名单与共演待审的收尾裁定
+    await _rule_cast(  # (fork) 出演名单与共演待审的收尾裁定
+        state, load_actor_identity, load_cast_pages, other_film, _excluded_cast(state, snapshots, other_film)
+    )
     _fill_foreign_only_plot(graph, state)  # (fork)
     title_chain = graph.field_chains.get(MetadataField.TITLE, [])
     _complete_truncated_title(title_chain, state, snapshots)  # (fork) 各段都取完了才比
@@ -1676,7 +1721,12 @@ def _judge_unfetched_stale(
             (node.site, state.usable.get(node.cache_key)) for node in graph.nodes if node.site in state.main_sites
         )
         new_views = build_views((key.split(":", 1)[0], data) for key, data in old.items())
-        judged = judge_new_sites(new_views, main_views, state.first_site)
+        judged = judge_new_sites(
+            new_views,
+            main_views,
+            state.first_site,
+            file_duration=state.witness.file_duration if state.witness else None,
+        )  # (fork)
         found = dict(judged.excluded)
         # 只记了存疑 / 搁置 (几份旧快照互相印证时会这样), 但和这部片已经排除掉的那部是同一部的, 一样排除
         doubtful = {**judged.held, **judged.disputed}
@@ -1762,7 +1812,8 @@ async def _rejudge_legacy_marks(
                     # 没有可比的主群: 照旧排除, 只补上理由
                     judged[key] = {**snapshot, IDENTITY_MARK: {**snapshot[IDENTITY_MARK], "reason": "unspecified"}}
                     continue
-                found = judge_new_sites(build_views([(site, data)]), main_views, state.first_site)
+                fd = state.witness.file_duration if state.witness else None  # (fork)
+                found = judge_new_sites(build_views([(site, data)]), main_views, state.first_site, file_duration=fd)
             if site in found.excluded:
                 exclusion = found.excluded[site]
             elif site in found.held:
@@ -1948,6 +1999,9 @@ def _judge_phase(
         # 非权威站与主群没有任何正面一致的 held (不供值); 权威站与锚只差日期 / 片商的是再贩页 (同片不同发行, 版次按再版).
         keys = [(n.site, n.cache_key) for n in phase_nodes]
         demoted_sites = {n.site for n in graph.nodes if n.cache_key in state.demoted}
+        found = {  # (fork) 「没有正面一致 + 硬冲突」的排除与 held 同一口径: 降级的站已有处置
+            s: e for s, e in found.items() if not (_no_positive_exclusion(e) and s in demoted_sites)
+        }
         held = {s: e for s, e in new_sites.held.items() if s not in demoted_sites}  # 降级的站已有处置 (同第一段)
         state.held.update(exclusions_by_key(held, keys))
         state.reissue.update(exclusions_by_key(new_sites.reissue, keys))
@@ -2004,16 +2058,33 @@ def _judge_phase(
     # 权威站与第一段锚定的主群冲突: 锚本身可能就是错的, 之前确定的排除不再可信, 一并转为存疑.
     # 用户文件的证据已经胜出时例外: 排除是证据定的, 不是锚定的, 第二段的权威站不撤销它.
     overridden = state.witness_report is not None and state.witness_report.decision in OVERRIDE_DECISIONS
-    reopened = bool(state.excluded) and any(site in AUTHORITATIVE_SITES for site in disputed) and not overridden
+    anchored = any(not _no_positive_exclusion(e) for e in state.excluded.values())  # (fork)
+    reopened = anchored and any(site in AUTHORITATIVE_SITES for site in disputed) and not overridden
     if reopened:
         _reopen_exclusions(state)
+        unmatched = {s: _as_held(e) for s, e in found.items() if _no_positive_exclusion(e)}  # (fork)
+        state.held.update(exclusions_by_key(unmatched, [(n.site, n.cache_key) for n in phase_nodes]))
         found = {}
     return reopened, found, disputed
 
 
+def _no_positive_exclusion(exclusion: SiteExclusion) -> bool:
+    """(fork) 按「与主群没有正面一致 + 硬冲突」排除的: 依据不是锚, 锚被质疑时退回 held."""
+    return exclusion.basis == NO_POSITIVE_CONFLICT_BASIS
+
+
+def _as_held(exclusion: SiteExclusion) -> SiteExclusion:
+    exclusion.basis = NO_POSITIVE_DIMENSION
+    exclusion.needs_review = True
+    return exclusion
+
+
 def _reopen_exclusions(state: ExecutionState) -> None:
     """撤销已确定的排除: 全部转为存疑 (取值与 raw 照旧, 记身份待审), 推迟的也不再裁定, 冻结后续核对."""
-    for exclusion in state.excluded.values():
+    for key, exclusion in state.excluded.items():
+        if _no_positive_exclusion(exclusion):  # (fork) 不供值的退回 held, 不转成供值的存疑
+            state.held[key] = _as_held(exclusion)
+            continue
         exclusion.needs_review = True
         state.disputed[exclusion.site] = exclusion
     state.excluded.clear()
@@ -2056,7 +2127,7 @@ def _resolve_deferred(
                 conflicts_with=exclusion.conflicts_with,
             )
         # 锚与第二段权威站冲突: 锚本身不可信, 第一段已确定的排除 (扎堆之外的站) 同样转为存疑, 调用方重取标量.
-        reopened = bool(state.excluded)
+        reopened = any(not _no_positive_exclusion(e) for e in state.excluded.values())  # (fork)
         _reopen_exclusions(state)
         return reopened
     if Relation.SAME not in independent:

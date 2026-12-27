@@ -287,3 +287,45 @@ async def test_stale_site_snapshot_needs_rescrape(repo: Repository) -> None:
     row = await _site_doubt_film(repo, "SDB-226", raw, file_minutes=147.5)
     p = await preview(repo, RejudgeKind.IDENTITY)
     assert outcome_of(p, row) is RejudgeOutcome.NEEDS_RESCRAPE
+
+
+@pytest.mark.parametrize(("state", "expected"), [("held", RejudgeOutcome.AUTO), ("disputed", RejudgeOutcome.KEEP)])
+async def test_held_site_now_excluded_has_no_values_to_withdraw(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch, state: str, expected: RejudgeOutcome
+) -> None:
+    """(fork) 库里本来是 held (没供值) 的站现在按硬冲突改排除: 照常结案; 供过值的存疑照旧要先重算."""
+    monkeypatch.setattr("amane.reviews.rejudge.identity.corroborating_sites", lambda *_: [])
+    title = "制服美少女と性交 古館びわ"
+    base = {"title": title, "release": "2007-10-05", "studio": "ドリームチケット", "actors": [{"name": "古館びわ"}]}
+    raw: dict[str, Any] = {
+        site: {"number": "QBD-002", "runtime": runtime, **base}
+        for site, runtime in (("dmm", 120), ("r18dev", 114), ("javlibrary", 120), ("javdb", 120))
+    }
+    raw["javbus"] = {
+        "number": "QBD-002",
+        "title": "GangナンパBus 2",
+        "runtime": 131,
+        "studio": "グローリークエスト",
+        "publisher": "QUEENBUS",
+        "_identity": {"state": state},
+    }
+    meta = await repo.upsert_metadata("QBD-002", title=title, raw=raw)
+    assert meta.id is not None
+    library = await repo.create_library(name="lib-qbd", path="/lib-qbd")
+    assert library.id is not None
+    media = await repo.create_media_file(
+        library_id=library.id, path="/lib-qbd/QBD-002.mp4", metadata_id=meta.id, duration=114.3 * 60
+    )
+    assert media.id is not None
+    row = await repo.hold_identity(
+        media.id,
+        meta.id,
+        verdict=IdentityVerdict.UNDECIDED,
+        confidence=None,
+        reason="网上来源之间认成了不同的片",
+        file_duration=114.3 * 60,
+        difference_reasons=["source_conflict"],
+        differences=[{"field": "runtime", "nfo": 120, "online": 131, "site": "javbus"}],
+    )
+    assert row.id is not None
+    assert outcome_of(await preview(repo, RejudgeKind.IDENTITY), row.id) is expected

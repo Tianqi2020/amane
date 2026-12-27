@@ -1257,3 +1257,31 @@ async def test_value_dropped_by_reparsing_is_adopted_after_the_library_raw_is_sy
     assert row is not None
     why = f"{row['status']} {row.get('error')} {row.get('changed_fields')} {row.get('needs_model')} {row['detail']}"
     assert (outcome.result.auto_adopted, outcome.result.auto_held) == (1, []), why
+
+
+def test_compare_counts_a_held_mark_that_is_gone_and_pending_costar_changes() -> None:
+    """(fork) 库里「没有正面一致」的 held 这次改判: 字段没变也算 differs, 采用后只有标记仍是它才算没改; 待审共演变化同样算."""
+    from amane.db.models import Metadata
+    from amane.lineage.recompute_settle import unresolved_reasons
+
+    held = {"_identity": {"state": "held", "basis": "no_positive_match", "reason": "title"}}
+    excluded = {"_identity": {"state": "excluded", "basis": "no_positive_conflict", "reason": "release"}}
+    stored = Metadata(number="X-1", title="T", field_sources={"title": "dmm"}, raw={"javbus": held})
+    _, outcome = _outcome(title="T")
+    outcome.field_sources = {"title": "dmm"}
+    outcome.written_raw = {"javbus": held}
+    assert store_api.compare(stored, outcome, HotSettings().rating).status == "same"
+    outcome.written_raw = {"javbus": excluded}
+    cmp = store_api.compare(stored, outcome, HotSettings().rating)
+    assert cmp.status == "differs" and cmp.identity_marks == cmp.identity_marks_unheld == ["javbus"]
+    detail = {"identity_marks": ["javbus"], "identity_marks_unheld": ["javbus"]}
+    assert unresolved_reasons(detail, stored)
+    assert not unresolved_reasons(detail, Metadata(number="X-1", raw={"javbus": excluded}))
+    assert not unresolved_reasons(detail, Metadata(number="X-1", raw={"javbus": {"_stale": "x"}}))
+
+    outcome.written_raw = {"javbus": held}
+    costars = store_api.compare(stored, outcome, HotSettings().rating, costar_changes=["-甲野花子|page_counter"])
+    assert costars.status == "differs" and costars.costar_changes == ["-甲野花子|page_counter"]
+    change = {"costar_changes": costars.costar_changes}
+    assert unresolved_reasons(change, stored, pending_costars=["甲野花子|page_counter"])
+    assert not unresolved_reasons(change, stored, pending_costars=[])

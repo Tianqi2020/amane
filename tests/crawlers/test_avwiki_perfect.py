@@ -595,3 +595,18 @@ class TestSharedEncoding:
         assert encode_page_name("河北彩花") == "%B2%CF%CB%CC%BA%CC%B2%D6"
         assert encode_page_name("髙橋ひとみ") == "%B9%E2%B6%B6%A4%D2%A4%C8%A4%DF"
         assert encode_page_name("") is None and encode_page_name("Aika😀") is None
+
+
+def test_actor_page_only_counts_rows_naming_the_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork) 短别名页多数行写的是别人: 作品、条目与共演者只取写着页面主人的行."""
+    rows = [
+        actor_module.WikiWork("XQ-001", "自分の作品", "2024-01-01", ("山田ゆり", "甲野花子"), False),
+        actor_module.WikiWork("XQ-002", "別の人の作品", "2023-01-01", ("成美山田",), False),
+        actor_module.WikiWork("XQ-003", "出演者なし", "2022-01-01", (), False),
+    ]
+    monkeypatch.setattr(actor_module, "parse_works", lambda _html: rows)
+    meta = parse_actor_page(_page("actor_yamada-yuri"), _url("山田ゆり"))
+    assert meta is not None
+    assert meta.film_numbers == ["XQ-001"] and meta.films_oldest == "2024-01-01"
+    assert meta.film_entries == {"XQ-001": "2024-01-01 自分の作品"}
+    assert meta.film_costars == {"XQ-001": ["甲野花子"]} and meta.film_costars_read

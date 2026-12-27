@@ -40,7 +40,7 @@ from ...parsing.file_info import ContentType
 from ...plugins.models import SourceTrait
 from ..actor.sites.sougouwiki import _ENCODING, SougouWork, page_url, parse_page
 from ..base import Crawler, CrawlerProfile
-from ..cast_names import clean_cast_names  # (fork)
+from ..cast_names import clean_cast_names, split_role_labels  # (fork)
 from ..host_gate import SEESAAWIKI_HOST, SEESAAWIKI_INTERVAL, paced
 from ..http import capture_detail, discard_captured, replay_captured
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
@@ -186,7 +186,11 @@ def _cast_of(cell: Selector) -> tuple[str, ...]:
         return ()
     names = [name for anchor in cell.xpath(".//a") if (name := _anchor_name(anchor))]
     if not names:
-        names = [n.strip() for n in split_outside_brackets(plain, _CAST_SEP) if n.strip()]
+        names = [plain]
+    # (fork) 角色标签去掉, 标签两边的人拆开
+    names = [
+        n.strip() for name in names for n in split_outside_brackets(split_role_labels(name), _CAST_SEP) if n.strip()
+    ]
     names = [re.sub(r"^[^：:]{1,6}[：:]", "", n) for n in names]
     names = [clean for n in names for clean in clean_cast_names(n, known=names)]  # (fork) 备注与连写的清洗 (台账 Q213)
     # 「?(杏さん)」「? 計3名」: 以「?」开头 = 真名不明 (括号里是片中化名或人数), 不是名字.

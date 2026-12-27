@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Mapping
-from typing import ClassVar, cast
+from typing import Any, ClassVar, cast
 
 import pytest
 
@@ -45,8 +45,8 @@ def _refs(numbers: list[str], *, titles: dict[str, str] | None = None, release: 
     return build_film_refs((n, [titles.get(n)] if n in titles else [], release) for n in numbers)
 
 
-def _resolve(results: Mapping[str, ActorMetadata | None], refs: FilmRefs, name: str = "つぼみ"):
-    return resolve_site_results(results, refs, display_name=name, order=ORDER)
+def _resolve(results: Mapping[str, ActorMetadata | None], refs: FilmRefs, name: str = "つぼみ", **kwargs: Any):
+    return resolve_site_results(results, refs, display_name=name, order=ORDER, **kwargs)
 
 
 def _merge(results: Mapping[str, ActorMetadata | None], resolution):
@@ -318,6 +318,23 @@ class TestIndependentVotes:
         evidence = dict.fromkeys(results, Evidence.NONE)
         vote = vote_fields(results, evidence, order=ORDER, tiebreak_fields=TIEBREAK_FIELDS)["waist"]  # type: ignore[arg-type]
         assert vote.winner == 58 and vote.tiebreak == "priority"
+
+    def test_body_data_tie_keeps_the_value_already_filled(self):
+        """(fork) 打平又分不出哪个错: 库里现值是其中一方就不换; 现值哪方都不是时照站点顺序."""
+        results = {"minnano": ActorMetadata(name="X", waist=58), "avbase": ActorMetadata(name="X", waist=54)}
+        for filled, winner in ((54, 54), (58, 58), (70, 58), (None, 58)):
+            vote = _resolve(results, LIBRARY, name="X", filled={"waist": filled}).votes["waist"]
+            assert vote.winner == winner and vote.kept_filled is (filled == 54)
+
+    def test_far_apart_body_data_tie_keeps_the_set_already_filled(self):
+        """(fork) 差得多的平票照样留现值, 不拼出两边各取一项的三围."""
+        results = {
+            "minnano": ActorMetadata(name="X", bust=80, waist=63, hip=89),
+            "avbase": ActorMetadata(name="X", bust=87, waist=59, hip=89),
+        }
+        for filled, winner in (((87, 59), (87, 59)), ((80, 63), (80, 63)), ((None, None), (80, 63))):
+            votes = _resolve(results, LIBRARY, name="X", filled=dict(zip(("bust", "waist"), filled, strict=True))).votes
+            assert (votes["bust"].winner, votes["waist"].winner) == winner and not votes["bust"].conflict
 
     def test_tolerance_merges_close_numbers(self):
         results = {"minnano": ActorMetadata(name="X", height=160), "javdb": ActorMetadata(name="X", height=161)}

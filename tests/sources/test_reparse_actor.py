@@ -186,3 +186,42 @@ async def test_actor_page_is_captured_for_later_reparsing() -> None:
     finally:
         await web.close()
     assert [page.url for page in collector.pages] == [URL]
+
+
+def test_avwiki_perfect_own_rows_shrinking_is_not_a_loss() -> None:
+    """(fork) 改为只认写着页面主人的行后作品变少: 旧快照没解析过共演者的照常换上."""
+    from amane.sources.reparse_actor import _lost, _own_rows_only
+
+    old = {"name": "甲野花子", "film_numbers": ["XQ-001", "XQ-002"], "films_oldest": "2020-01-01"}
+    new = {"name": "甲野花子", "film_numbers": ["XQ-001"], "films_oldest": None, "film_costars_read": True}
+    assert _lost(old, new, _own_rows_only("avwiki_perfect", old, new)) == ""
+    assert _lost(old, new, _own_rows_only("sougouwiki", old, new))
+
+
+def test_avwiki_perfect_page_with_rows_but_none_of_hers_is_held() -> None:
+    """(fork) 页面还有作品行、新作品表却空了: 多半是主人名字对不上, 不当「本来就该变少」."""
+    from amane.sources.reparse_actor import _lost, _own_rows_only
+
+    old = {"name": "甲野花子", "film_numbers": ["XQ-001"]}
+    new = {"name": "甲野花子", "film_numbers": [], "film_costars_read": True}
+    assert _lost(old, new, _own_rows_only("avwiki_perfect", old, new, page_has_rows=True))
+    assert _lost(old, new, _own_rows_only("avwiki_perfect", old, new)) == ""
+
+
+def test_fewer_costars_on_a_kept_film_is_a_loss_unless_only_labels_were_split() -> None:
+    from amane.sources.reparse_actor import _lost
+
+    old = {"film_numbers": ["XQ-001"], "film_costars": {"XQ-001": ["乙川桜\u3000妻：丙山梅", "丁田椿\u3000#4：全員"]}}
+    split = {"film_numbers": ["XQ-001"], "film_costars": {"XQ-001": ["乙川桜", "丙山梅", "丁田椿"]}}
+    assert _lost(old, split) == ""
+    fewer = {"film_numbers": ["XQ-001"], "film_costars": {"XQ-001": ["乙川桜", "丁田椿"]}}
+    assert "丙山梅" in _lost(old, fewer)
+
+
+@pytest.mark.asyncio
+async def test_old_costars_that_still_name_the_owner_with_a_label_are_not_a_loss() -> None:
+    """(fork) 旧值是「主人　妻：乙」整串、「・」连写的: 重解析后没有主人、各人分开, 不算共演者变少."""
+    old = _old(film_costars={"TSTA-123": [f"{NAME}\u3000妻：山川三奈", "海野二葉・青空一花"]})
+    entry = "2021/02/19 TSTA-123<br />テスト作品の標題<br />出演者：試験花子／山川三奈／海野二葉／青空一花<br />"
+    outcome = await reparse_payload("sougouwiki", old, [_page(entry)])
+    assert outcome.status == "updated", outcome.reason

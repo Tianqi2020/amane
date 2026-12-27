@@ -34,6 +34,10 @@ class IdentityMgsEdition(BaseModel):
     runtime: int
     """MGS 配信页上的片长 (分钟)."""
     matched: bool
+    base_runtime: int | None = None
+    """(fork) 按片名写明的特典算出来对上的: 普通版片长; 这时 ``runtime`` 是普通版加特典."""
+    bonus: int | None = None
+    """(fork) MGS 片名写明的特典分钟数."""
 
 
 class IdentityReviewItem(BaseModel):

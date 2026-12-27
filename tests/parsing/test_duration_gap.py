@@ -57,3 +57,13 @@ def test_far_threshold_is_shared_with_file_duration() -> None:
     fd = FileDuration(seconds=160 * 60.0, tolerance_percent=P, tolerance_minutes=M)
     for runtime in (100, 125, 130, 131):
         assert fd.far_from(runtime) is is_far_duration(runtime, fd.seconds, percent=P, minutes=M)
+
+
+def test_mgs_title_bonus_minutes_explain_a_longer_file() -> None:
+    """(fork) MGS 片名写明 +30 分: 普通版 204 分加特典与 236 分的文件对上."""
+    from amane.parsing import bonus_runtime_hits, mgs_bonus_minutes
+
+    bonus = mgs_bonus_minutes("作品名【MGSだけのおまけ映像付き+30分】")
+    assert bonus == 30 and mgs_bonus_minutes("作品名") is None
+    hits = bonus_runtime_hits({"dmm": 204, "mgstage": 270}, [236 * 60.0], bonus, percent=5.0, minutes=5.0)
+    assert hits == {"dmm": 204}

@@ -316,6 +316,7 @@ class ActorFieldRejudger(RowRejudger):
             tiers=self._hot.actor_scraping.birthday_source_tiers,
             verified=verified,
             decided=decided,
+            filled=getattr(actor, row.field, None),  # (fork)
         )
 
     async def _judge_source(
