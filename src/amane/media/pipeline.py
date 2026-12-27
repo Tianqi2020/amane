@@ -16,7 +16,14 @@ from ..crawlers.sites.dmm_cdn import same_image_key
 from ..parsing import ContentType
 from ..sr import get_preset_meta
 from .cover_check import JACKET_RATIO_MAX, CoverKind, assess_cover, is_front_shape
-from .cover_orient import cached_sizes, lift_landscape, lift_note  # (fork) 封面横竖
+from .cover_orient import (  # (fork) 封面横竖
+    Orientation,
+    arrange_cover,
+    cached_sizes,
+    lift_note,
+    orientation_of,
+    placeholder_urls,
+)
 from .cover_ratio import (  # (fork) 来源取舍
     BASIS_USED_REJECTED_FALLBACK,
     RatioGate,
@@ -921,6 +928,56 @@ async def _materialize_images(
     if fanart_task is not None:
         await fanart_task
 
+    ordered_thumbs = (
+        list(pinned_thumbs)
+        if pinned_thumbs is not None
+        else _winner_first(thumb_urls, thumb_winner, thumb_trace.rejected_urls)
+    )
+    orient_notes: list[str] = []  # (fork)
+    no_cover = False  # (fork) 只有竖图, 封套留空
+    if want_thumb and ordered_thumbs and pinned_thumbs is None:
+        # (fork) 竖图不当封套 (``cover_orient.arrange_cover``): 有横图提到最前; 一张都没有时封套留空, 最大的竖图当海报.
+        sizes = await cached_sizes(store, ordered_thumbs[:1])
+        if orientation_of(sizes[ordered_thumbs[0]]) is Orientation.PORTRAIT:
+            # 类型不验封面时只下过首张: 其余的补下了才知道横竖 (下过的直接用缓存)
+            for url in ordered_thumbs[1:]:
+                await store.acquire(url, client, recheck_hours=None, kind="cover", size_policy=policy)
+            sizes = await cached_sizes(store, ordered_thumbs)
+            posters_open = DownloadableResource.poster in kinds and pinned_posters is None
+            if posters_open and not any(orientation_of(s) is Orientation.LANDSCAPE for s in sizes.values()):
+                for url in result_poster_urls:
+                    await store.acquire(url, client, recheck_hours=None, kind="poster", size_policy=policy)
+                sizes = {**await cached_sizes(store, result_poster_urls), **sizes}
+            sources = ratio_gate.thumb_sources if ratio_gate is not None else {}
+            poster_sources = ratio_gate.poster_sources if ratio_gate is not None else {}
+            demoted = ratio_gate.demoted_sites if ratio_gate is not None else frozenset()
+            barred = thumb_trace.rejected_urls | {
+                u for u in ordered_thumbs if sources.get(u, "").split(":", 1)[0] in demoted
+            }
+            # (fork) 带水印的来源 (javdb): 有干净的图可用时提前也不提它 (见 ``cover_watermark``)
+            have = {u for u, size in sizes.items() if size is not None}
+            if any(u in have and not is_watermarked_url(u) for u in ordered_thumbs):
+                barred |= {u for u in ordered_thumbs if is_watermarked_url(u)}
+            arranged = arrange_cover(
+                ordered_thumbs,
+                result_poster_urls,
+                sizes,
+                thumb_barred=barred,
+                poster_barred=barred
+                | poster_trace.rejected_urls
+                | set(fallback_poster_urls)
+                | {u for u in result_poster_urls if poster_sources.get(u, "").split(":", 1)[0] in demoted}
+                | {u for u in result_poster_urls if is_watermarked_url(u)},
+                placeholders=await placeholder_urls(store, ordered_thumbs),
+            )
+            ordered_thumbs, no_cover = arranged.thumbs, arranged.no_cover
+            if arranged.posters is not None and posters_open:
+                result_poster_urls = arranged.posters
+            if (lift := arranged.lift) is not None:
+                orient_notes.append(lift_note(lift, source=sources.get(lift.url), url_hash=short_hash(lift.url)))
+                logger.info("cover lifted to landscape", url=lift.url, over=lift.front, size=lift.size)
+            elif arranged.posters is not None:
+                logger.info("no landscape cover, portraits not used as cover", poster=result_poster_urls[:1])
     # (fork) 取舍留痕: 只写最终用上的那张
     ratio_notes: dict[str, list[str]] = {}
     if thumb_judge is not None and (notes := thumb_trace.notes(ratio_thumb)):
@@ -946,31 +1003,8 @@ async def _materialize_images(
             *ratio_notes.get("poster_urls", []),
             *pick_notes.items,
         ]  # (fork) 海报小图下限 / 高清优先
-    ordered_thumbs = (
-        list(pinned_thumbs)
-        if pinned_thumbs is not None
-        else _winner_first(thumb_urls, thumb_winner, thumb_trace.rejected_urls)
-    )
-    if want_thumb and len(ordered_thumbs) > 1 and pinned_thumbs is None:
-        # (fork) fanart 主选要是横图: 首张是竖图 (没有封套扫描图时只有正面的图排在前) 而后面有横图, 把第一张横图提前.
-        # 只在这批已进候选表的图之间重排, 尺寸取资源缓存 (上面的挑选已下过), 比例被换掉的不提; 海报的取舍不受影响.
-        sizes = await cached_sizes(store, ordered_thumbs)
-        sources = ratio_gate.thumb_sources if ratio_gate is not None else {}
-        demoted = ratio_gate.demoted_sites if ratio_gate is not None else frozenset()
-        barred = thumb_trace.rejected_urls | {
-            u for u in ordered_thumbs if sources.get(u, "").split(":", 1)[0] in demoted
-        }
-        # (fork) 带水印的来源 (javdb): 有干净的图可用时提前也不提它 (见 ``cover_watermark``)
-        have = {u for u, size in sizes.items() if size is not None}
-        if any(u in have and not is_watermarked_url(u) for u in ordered_thumbs):
-            barred |= {u for u in ordered_thumbs if is_watermarked_url(u)}
-        ordered_thumbs, lift = lift_landscape(ordered_thumbs, sizes, barred)
-        if lift is not None:
-            ratio_notes["thumb_urls"] = [
-                *ratio_notes.get("thumb_urls", []),
-                lift_note(lift, source=sources.get(lift.url), url_hash=short_hash(lift.url)),
-            ]
-            logger.info("cover lifted to landscape", url=lift.url, over=lift.front, size=lift.size)
+    if orient_notes:  # (fork)
+        ratio_notes["thumb_urls"] = [*ratio_notes.get("thumb_urls", []), *orient_notes]
     if watermark_deferred is not None and want_thumb and ordered_thumbs and ordered_thumbs[0] != watermark_deferred:
         sources = ratio_gate.thumb_sources if ratio_gate is not None else {}
         ratio_notes["thumb_urls"] = [
@@ -985,7 +1019,7 @@ async def _materialize_images(
         origins=origins,
         ratio_notes=ratio_notes,
         extrafanart_report=extrafanart_report,  # (fork) 下架片剧照兜底
-        cover_missing=want_thumb and pinned_thumbs is None and thumb_winner is None,  # (fork) 封面兜底
+        cover_missing=want_thumb and pinned_thumbs is None and (thumb_winner is None or no_cover),  # (fork) 封面兜底
     )
     logger.debug(
         "images materialized",

@@ -1,5 +1,6 @@
 """封面横竖类别与主选提前."""
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import cast
 
@@ -10,12 +11,15 @@ from amane.config import HotSettings
 from amane.media import RatioGate, ResourceStore, materialize_images
 from amane.media.cover_orient import (
     Orientation,
+    arrange_cover,
     cached_sizes,
     comparable,
     crop_source,
     find_lift,
     lift_landscape,
     orientation_of,
+    pick_portrait,
+    placeholder_urls,
     poster_crop_origin,
 )
 from amane.net.http import WebClient
@@ -130,8 +134,9 @@ async def test_pipeline_lift_leaves_order_without_landscape(resource_store: Reso
         tmp_path,
         content_type=ContentType.CENSORED,
     )
-    assert out.thumb_urls == ["https://s/b.jpg", "https://s/a.jpg"]  # 没有横图: 只有 _acquire_cover 的原排序, 不再动
+    assert out.thumb_urls == ["https://s/a.jpg"]  # 没有横图: 竖图退出封套候选, 方图照旧
     assert "thumb_urls" not in out.ratio_notes
+    assert not out.cover_missing
 
 
 @pytest.mark.asyncio
@@ -164,8 +169,8 @@ async def test_cached_sizes_offline_and_unknown(resource_store: ResourceStore, t
 
 
 @pytest.mark.asyncio
-async def test_pipeline_does_not_lift_demoted_site_landscape(resource_store: ResourceStore, tmp_path: Path) -> None:
-    """降级站 (另一个商品) 的横图只作兜底, 前面没有横图时也不能被提成主选."""
+async def test_pipeline_uses_demoted_landscape_over_portrait(resource_store: ResourceStore, tmp_path: Path) -> None:
+    """降级站 (另一个商品) 的横图只作兜底: 别的只有竖图时它是唯一的横图, 用它 (竖图不当封套)."""
     client = FakeClient({"https://s/dmm.jpg": WIDE, "https://s/bus.jpg": PORTRAIT})
     gate = RatioGate(
         thumb_sources={"https://s/dmm.jpg": "dmm", "https://s/bus.jpg": "javbus"},
@@ -185,8 +190,7 @@ async def test_pipeline_does_not_lift_demoted_site_landscape(resource_store: Res
         content_type=ContentType.CENSORED,
         ratio_gate=gate,
     )
-    assert out.thumb_urls[0] == "https://s/bus.jpg"
-    assert not any(n.startswith("cover_orient:lifted:") for n in out.ratio_notes.get("thumb_urls", []))
+    assert out.thumb_urls[0] == "https://s/dmm.jpg"
 
 
 @pytest.mark.asyncio
@@ -254,3 +258,99 @@ async def test_crop_origin_ignores_source_the_browser_cannot_load(
     assert await poster_crop_origin(resource_store, [internal]) is None  # src 是 derived:…, 前端加载不了
     thumbs = ["https://s/w.jpg", "https://s/p.jpg"]
     assert await crop_source(resource_store, [internal], thumbs) == "https://s/p.jpg"  # 退到第一张竖图
+
+
+BIG = (1524, 2161)
+BIG_2 = (1537, 2184)
+SMALL = (423, 600)
+FULL_800 = (800, 499)
+
+
+def test_pick_portrait_takes_largest_usable() -> None:
+    sizes = {"s": SMALL, "a": BIG, "b": BIG_2, "edge": (564, 800), "w": WIDE, "x": None}
+    assert pick_portrait(["s", "a", "b", "w", "x"], sizes) == "b"
+    assert pick_portrait(["s", "edge"], sizes) == "edge"  # 长边恰好 800 可用
+    assert pick_portrait(["s", "w", "x"], sizes) is None
+    assert pick_portrait(["a", "b"], sizes, barred={"b"}) == "a"
+    assert pick_portrait(["b"], sizes, barred={"b"}) == "b"  # 没有别的可选
+
+
+def test_arrange_cover_square_stays_and_leading_landscape_untouched() -> None:
+    sizes = {"p": BIG, "sq": SQUARE, "w": WIDE}
+    got = arrange_cover(["p", "sq"], [], sizes)
+    assert (got.thumbs, got.posters, got.no_cover) == (["sq"], ["p"], False)
+    got = arrange_cover(["w", "p"], ["x"], sizes)
+    assert (got.thumbs, got.lift, got.posters, got.no_cover) == (["w", "p"], None, None, False)
+
+
+async def _materialize(
+    store: ResourceStore,
+    tmp_path: Path,
+    posters: list[str],
+    thumbs: list[str],
+    sizes: Mapping[str, tuple[int, int]],
+    content_type: ContentType = ContentType.CENSORED,
+):
+    return await materialize_images(
+        posters, thumbs, [], store, cast("WebClient", FakeClient(dict(sizes))), HotSettings(), tmp_path,
+        content_type=content_type,
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize("content_type", [ContentType.CENSORED, ContentType.UNCENSORED])
+@pytest.mark.asyncio
+async def test_pipeline_all_portraits_leaves_cover_empty(
+    resource_store: ResourceStore, tmp_path: Path, content_type: ContentType
+) -> None:
+    sizes = {"https://s/small.jpg": SMALL, "https://s/big.jpg": BIG, "https://s/bigger.jpg": BIG_2}
+    out = await _materialize(
+        resource_store, tmp_path, ["https://s/small.jpg"], list(sizes), sizes, content_type=content_type
+    )
+    assert out.thumb_urls == []
+    assert out.cover_missing
+    assert out.poster_urls == ["https://s/bigger.jpg"]  # 最大的竖图; 小竖图不要
+
+
+@pytest.mark.asyncio
+async def test_pipeline_only_small_portraits_gives_neither(resource_store: ResourceStore, tmp_path: Path) -> None:
+    sizes = {"https://s/small.jpg": SMALL, "https://s/ps.jpg": (300, 420)}
+    out = await _materialize(resource_store, tmp_path, ["https://s/ps.jpg"], ["https://s/small.jpg"], sizes)
+    assert (out.thumb_urls, out.poster_urls, out.cover_missing) == ([], [], True)
+
+
+@pytest.mark.asyncio
+async def test_known_placeholder_leaves_cover_with_portraits(resource_store: ResourceStore, tmp_path: Path) -> None:
+    client = FakeClient({"https://s/none.jpg": WIDE})
+    await resource_store.acquire("https://s/none.jpg", cast("WebClient", client))
+    assert await resource_store.patch_meta("https://s/none.jpg", set_={"placeholder": {"stamp": 0.7}})
+    urls = ["https://s/big.jpg", "https://s/none.jpg", "https://s/failed.jpg"]
+    placeholders = await placeholder_urls(resource_store, urls)
+    assert placeholders == {"https://s/none.jpg"}
+    got = arrange_cover(urls, [], {"https://s/big.jpg": BIG}, placeholders=placeholders)
+    # 占位图退出; 一时没下到的照旧留着, 但不算有封套
+    assert (got.thumbs, got.posters, got.no_cover) == (["https://s/failed.jpg"], ["https://s/big.jpg"], True)
+
+
+@pytest.mark.asyncio
+async def test_pipeline_uses_landscape_behind_portrait(resource_store: ResourceStore, tmp_path: Path) -> None:
+    sizes = {"https://s/p.jpg": BIG, "https://s/w.jpg": (840, 472)}
+    out = await _materialize(resource_store, tmp_path, ["https://s/p.jpg"], list(sizes), sizes)
+    assert out.thumb_urls == ["https://s/w.jpg", "https://s/p.jpg"]
+    assert not out.cover_missing
+    assert out.poster_urls[0] == "https://s/p.jpg"
+
+
+@pytest.mark.asyncio
+async def test_pipeline_800x499_is_a_normal_jacket(resource_store: ResourceStore, tmp_path: Path) -> None:
+    sizes = {"https://s/j.jpg": FULL_800}
+    out = await _materialize(resource_store, tmp_path, [], list(sizes), sizes)
+    assert out.thumb_urls == ["https://s/j.jpg"]
+    assert not out.cover_missing
+    assert out.poster_urls and out.poster_urls[0].startswith("/api/resources/")  # 从封套裁海报
+
+
+@pytest.mark.asyncio
+async def test_cached_sizes_reports_size_before_in_place_upscale(resource_store: ResourceStore, tmp_path: Path) -> None:
+    await resource_store.acquire("https://s/u.jpg", cast("WebClient", FakeClient({"https://s/u.jpg": BIG})))
+    assert await resource_store.patch_meta("https://s/u.jpg", set_={"sr": {"scale": 4}})
+    assert await cached_sizes(resource_store, ["https://s/u.jpg"]) == {"https://s/u.jpg": (381, 540)}
