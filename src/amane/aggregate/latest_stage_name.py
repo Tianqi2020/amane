@@ -4,7 +4,7 @@
 
 0. (用户 12-27, 清单 B-07) 各个名字在单人作品 (含素人; 合集、多人作品、再版 (``reissue_works``)、还没发行的预售不算) 上的使用时间
    (``name_usage``): 不重叠就取最新的那个名字; 有重叠就不改名, 交人审核 (可能把几个人并成了一个). 不看 avbase 有没有给出 ``current_name``, 不看生日.
-   要改的名字像旧名重现时保持现名 (``_held_back``).
+   要改的名字像旧名重现时保持现名 (``_held_back``). 现名以外的名字只有一部单人作品、片名里它紧跟在职务或部门词后面时不算 (``_is_role_name``).
    只算展示名与别的来源组页面也记着的全名 (只有 avbase 署过的一次性化名、通用名不算). 单人作品取 avbase 演员页 (``solo_credits``) 与库里影片.
    同一名字相邻两部相隔 ``PERIOD_GAP_DAYS`` 天以内算同一段; 隔得更久是又用回来, 另算一段. 两个名字的段有交集即重叠.
    没有单人作品可看, 或展示名一部单人作品都没有 (比不出先后) 时, 按下面各条.
@@ -127,6 +127,10 @@ PERIOD_GAP_DAYS = 365
 """第 0 条: 同一名字相邻两部单人作品相隔这么多天以内算连续在用; 更久之后又署上的另算一段."""
 
 
+_ROLE_WORDS = r"(?:(?:制作|製作|宣伝|営業|総務|人事|経理)部|社員|課|係)[\s・:：]*"
+"""第 0 条: 片名里后面直接接人名的职务 / 部门词."""
+
+
 @dataclass(frozen=True)
 class CurrentName:
     name: str
@@ -192,6 +196,10 @@ def name_usage(
         written[key] = max(written.get(key, ("", "")), (day, year_marked_base(name) or name))
     periods: list[NamePeriod] = []
     for key, listed in works.items():
+        if key != shown and works_index is not None and len(listed) == 1:
+            ((_, number),) = listed
+            if _is_role_name(written[key][1], works_index.title(number)):
+                continue  # 唯一一部单人作品的片名把它写成职务名, 不作新名依据
         run: list[tuple[str, str]] = []
         for day, number in sorted(listed):
             if run and (date.fromisoformat(day) - date.fromisoformat(run[-1][0])).days > PERIOD_GAP_DAYS:
@@ -200,6 +208,11 @@ def name_usage(
             run.append((day, number))
         periods.append(_period(written[key][1], run))
     return sorted(periods, key=lambda p: (p.first, p.last, p.name))
+
+
+def _is_role_name(name: str, title: str) -> bool:
+    """片名里 ``name`` 紧跟在职务或部门词后面 (「制作部 ○○」): 是给出演者安的员工名, 不是艺名."""
+    return re.search(_ROLE_WORDS + re.escape(name), title) is not None
 
 
 def _period(name: str, run: Sequence[tuple[str, str]]) -> NamePeriod:

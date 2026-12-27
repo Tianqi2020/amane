@@ -182,3 +182,18 @@ def test_overview_saying_the_current_name_came_later_keeps_it() -> None:
     )
     decided = decide_current_name(pages, None, old, works_index=WorkIndex())
     assert decided is not None and decided.name == old
+
+
+@pytest.mark.parametrize(
+    ("title", "dropped"),
+    [
+        ("女子社員 野球拳 制作部 {}", True),
+        ("宣伝部{}", True),
+        ("プロモーション部 新卒1年目 {}", False),
+        ("{} デビュー", False),
+    ],
+)
+def test_a_staff_name_in_the_title_is_not_a_stage_name(title: str, dropped: bool) -> None:
+    pages = _pages({OLD: [["2022-04-01", "ZZA-001"]], NEW: [["2024-05-01", "ZZA-002"]]})
+    index = WorkIndex([WorkRecord("ZZA-002", date(2024, 5, 1), title.format(NEW))])
+    assert [p.name for p in name_usage(pages, None, OLD, (), index)] == ([OLD] if dropped else [OLD, NEW])
