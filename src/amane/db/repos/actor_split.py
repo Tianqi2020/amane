@@ -18,10 +18,11 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ...aggregate.actor_basis import basis_key
 from ...aggregate.actor_dup import normalize_id
 from ...aggregate.actor_identity import fold_number, identity_key, source_group
+from ...aggregate.actor_merge import NON_INDEPENDENT_SITES
 from ...aggregate.actor_site_ids import credit_parts, person_credits
 from ...aggregate.actor_split import SplitFilm, SplitPage, SplitPlan, plan_split
 from ...aggregate.stale import current_sources
-from ...enums import ActorField, SiteName
+from ...enums import ActorField
 from ...lineage.guard import lineage_entry, note_changes
 from ..actor_film_index import actor_film_index
 from ..actor_lookup import CREATED_ACTORS_KEY
@@ -78,12 +79,12 @@ def _page(site: str, payload: object, *, adopted: bool = True) -> SplitPage | No
 
 
 def _written(raw: dict[str, Any] | None) -> tuple[tuple[str, str], ...]:
-    """网上各来源 (不含旧 NFO) 写着的 ``(来源组, 名字比对键)``."""
+    """网上各来源 (``NON_INDEPENDENT_SITES`` 不算) 写着的 ``(来源组, 名字比对键)``."""
     found: set[tuple[str, str]] = set()
     for site, snapshot in current_sources(raw).items():
         base = site.split(":", 1)[0]
         actors = snapshot.get("actors") if isinstance(snapshot, dict) else None
-        if base == SiteName.LOCAL_NFO.value or not isinstance(actors, list):
+        if base in NON_INDEPENDENT_SITES or not isinstance(actors, list):
             continue
         group = source_group(base.removesuffix("_film"))
         for item in actors:
@@ -345,10 +346,10 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
 
             new_aliases: list[str] = []
             for row in aliases:
-                if identity_key(row.name) in plan.drop_names:  # 只有混页给过的: 两边都不记
-                    await session.delete(row)
-                elif identity_key(row.name) in plan.move_names:
-                    if identity_key(row.name) != identity_key(new.name):
+                key = identity_key(row.name)
+                if key in plan.move_names or key in plan.drop_names:
+                    # 只有混页给过的 (drop_names) 两边都不记; 其余跟着分出去那一位
+                    if key in plan.move_names and key != identity_key(new.name):
                         new_aliases.append(row.name)
                     await session.delete(row)
             # 分出去那一位署名用过原名才记进别名, 以后按编号和括号写法认她
