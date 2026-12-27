@@ -15,7 +15,7 @@ from ...crawlers.parsing import NumberMatch, fold_number, number_match
 from ...enums import ActorGender, SiteName
 from ...parsing.actor_name import split_actor_aliases
 from ...parsing.file_info import ContentType
-from ...utils.film_page_date import other_film
+from ...utils.film_page_date import FILM_ENTRY_SITES, other_film, same_entry
 from ...utils.name_key import match_key
 from ...version import get_version
 from ..actor_film_index import actor_film_index
@@ -83,6 +83,55 @@ def actor_has_profile(actor: Actor) -> bool:
     )
 
 
+def _kept_rows(
+    rows: Sequence[CostarRecord], entries: Sequence[Mapping[str, Any]], entity_ids: Mapping[str, int] | None
+) -> tuple[list[CostarRecord], list[CostarRecord]]:
+    """(fork) 整组替换时不动的行: ``(用户决定过的, 结过案而来源与写法没变的待审)``."""
+    kept = [r for r in rows if _protected(r)]
+    closed = [
+        r
+        for r in rows
+        if r.status is CostarStatus.WITHDRAWN
+        and r.reason not in _HISTORY_REASONS
+        and any(
+            e["status"] == CostarStatus.PENDING.value
+            and _same_person(r.name, e["name"], entity_ids)
+            and sorted(r.sources) == sorted(e.get("sources", ()))
+            and dict(r.written) == dict(e.get("written", {}))
+            for e in entries
+        )
+    ]
+    return kept, closed
+
+
+def pending_costar_changes(
+    rows: Sequence[CostarRecord],
+    entries: Sequence[Mapping[str, Any]],
+    entity_ids: Mapping[str, int] | None = None,
+    unavailable: Collection[str] = (),
+) -> list[str]:
+    """(fork) 按 ``entries`` 整组替换后待审的共演与库里现在的差别 (``+名字|原因`` 多出的, ``-名字|原因`` 没了的; 名字按 ``match_key`` 比).
+
+    这次完全没判到的人 (``entries`` 里没有他), 来源有 ``unavailable`` (这次没取到) 的、或出自旧 NFO 比对的 (``duplicate_suspect``) 不算没了."""
+    kept, closed = _kept_rows(rows, entries, entity_ids)
+    have = {(match_key(r.name), r.reason): r for r in rows if r.status is CostarStatus.PENDING and not _protected(r)}
+    want = {
+        (match_key(str(e["name"])), e.get("reason")): str(e["name"])
+        for e in entries
+        if e["status"] == CostarStatus.PENDING.value
+        and not any(_same_person(r.name, e["name"], entity_ids) for r in (*kept, *closed))
+    }
+    out = [f"+{name}|{key[1] or ''}" for key, name in want.items() if key not in have]
+    for key, row in have.items():
+        if key in want:
+            continue
+        judged = any(_same_person(row.name, e["name"], entity_ids) for e in entries)
+        if not judged and (row.reason == str(CostarReason.DUPLICATE_SUSPECT) or set(row.sources) & set(unavailable)):
+            continue
+        out.append(f"-{row.name}|{row.reason or ''}")
+    return sorted(out)
+
+
 def _keys(name: str) -> set[str]:
     return {key for piece in costar_pieces(name) if (key := match_key(piece))}
 
@@ -142,6 +191,14 @@ def _same_day_and_title(snap: object, release: str, title: str | None) -> bool:
         ):
             return True
     return False
+
+
+_REREAD_SITES = (str(SiteName.AVWIKI_PERFECT),)
+"""(fork) 旧版解析会把别的作品的人认到本片上、要按现行解析重读过才单独作数的资料页 (快照记 ``film_costars_read``)."""
+
+
+def _unread(actor: Actor, site: str) -> bool:
+    return not ((actor.raw or {}).get(site) or {}).get("film_costars_read")
 
 
 _WAITING_FOR_LIST = ("mirror_unchecked", "identity_ambiguous")
@@ -207,11 +264,24 @@ class CostarRow:
 
 
 type FilmPageRow = tuple[
-    str, tuple[str, ...], tuple[str, ...], bool, str, tuple[str, ...], tuple[str, ...], int, str, bool
+    str,
+    tuple[str, ...],
+    tuple[str, ...],
+    bool,
+    str,
+    tuple[str, ...],
+    tuple[str, ...],
+    int,
+    str,
+    bool,
+    str,
+    tuple[str, ...],
+    bool,
 ]
 """(fork) 依次是 ``cast_ruling.PagePerson`` 的各项: 展示名, 站, 展示名与别名, 早于出道, 谁的页面写她共演 (只有线索行非空), 身份核对过的站,
 她页面上本片条目写的共演者, 本片比她库里别的片晚了多少年 (不到
-``ERA_GAP_YEARS`` 记 0), 生日, 她页面上有没有发行日与片名都和本片一致的作品."""
+``ERA_GAP_YEARS`` 记 0), 生日, 她页面上有没有发行日与片名都和本片一致的作品; 第 11 项非空 = 另一部同番号片里的人 (哪一条), 页面还没按现行解析重读过的站,
+本片名单上是不是已有她 (只凭资料页补进的)."""
 
 
 class CostarsRepoMixin(RepositoryMixinBase):
@@ -229,21 +299,8 @@ class CostarsRepoMixin(RepositoryMixinBase):
         async with self._write_session() as session:
             await acquire_write_lock(session)
             rows = (await session.exec(select(CostarRecord).where(col(CostarRecord.metadata_id) == metadata_id))).all()
-            kept = [r for r in rows if _protected(r)]
             # (fork) 结过案 (``withdrawn``) 而来源与写法没变的待审不重新挂: 原行留着; 来源变了按新判定写
-            closed = [
-                r
-                for r in rows
-                if r.status is CostarStatus.WITHDRAWN
-                and r.reason not in _HISTORY_REASONS
-                and any(
-                    e["status"] == CostarStatus.PENDING.value
-                    and _same_person(r.name, e["name"], entity_ids)
-                    and sorted(r.sources) == sorted(e.get("sources", ()))
-                    and dict(r.written) == dict(e.get("written", {}))
-                    for e in entries
-                )
-            ]
+            kept, closed = _kept_rows(rows, entries, entity_ids)
             kept += closed
             stale = {r.name: r for r in rows if not _protected(r) and r not in closed}
             dropped_names = set(stale)
@@ -649,13 +706,20 @@ class CostarsRepoMixin(RepositoryMixinBase):
                     if actor.id is not None and actor.gender != ActorGender.MALE:
                         actors[actor.id] = actor
             found: dict[int, set[str]] = {}
+            proven: set[int] = set()  # (fork) 资料页条目能确认就是本片的演员
+            owners_same: dict[int, bool] = {}
             entries: dict[int, set[tuple[str, str]]] = {}
+            elsewhere: list[tuple[int, str, str, str]] = []  # (fork) 条目其实是另一部片的
             for actor_id, site, written in listings:
                 if (actor := actors.get(actor_id)) is None:
                     continue
-                if site == "sougouwiki":  # (fork) 番号相同的另一部片: 不当证据也不当反证
-                    entries_of = ((actor.raw or {}).get(site) or {}).get("film_entries") or {}
-                    if other_film(entries_of.get(written), release, title):
+                if site in FILM_ENTRY_SITES:  # (fork) 番号相同的另一部片: 不当证据也不当反证
+                    entry = (((actor.raw or {}).get(site) or {}).get("film_entries") or {}).get(written)
+                    if same_entry(entry, release, title) and number_match(written, number) is not NumberMatch.NONE:
+                        proven.add(actor_id)
+                    if other_film(entry, release, title):
+                        if number_match(written, number) is not NumberMatch.NONE:
+                            elsewhere.append((actor_id, site, written, str(entry)))
                         continue
                 match = number_match(written, number)
                 if match is NumberMatch.EXACT or (
@@ -668,7 +732,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
                     found.setdefault(actor_id, set()).add(site)
                     entries.setdefault(actor_id, set()).add((site, written))
             accepted: dict[int, dict[str, ActorIdentityRecord]] = {}
-            for batch in chunks(sorted(found)):
+            for batch in chunks(sorted({*found, *(item[0] for item in elsewhere)})):
                 stmt = select(ActorIdentityRecord).where(
                     col(ActorIdentityRecord.actor_id).in_(batch),
                     col(ActorIdentityRecord.status) == "accepted",
@@ -708,8 +772,28 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 gap = _era_gap(release, others)
                 shared = tuple(dict.fromkeys(costars))
                 born = actor.birthday or ""
-                same = any(_same_day_and_title((actor.raw or {}).get(s), release, title) for s in sites)
-                out.append((actor.name, tuple(sorted(sites)), names, early, "", confirmed, shared, gap, born, same))
+                same = actor_id in proven or any(
+                    _same_day_and_title((actor.raw or {}).get(s), release, title) for s in sites
+                )
+                owners_same[actor_id] = same
+                unread = tuple(s for s in sorted(sites) if s in _REREAD_SITES and _unread(actor, s))
+                out.append(
+                    (
+                        actor.name,
+                        tuple(sorted(sites)),
+                        names,
+                        early,
+                        "",
+                        confirmed,
+                        shared,
+                        gap,
+                        born,
+                        same,
+                        "",
+                        unread,
+                        number in added.values(),
+                    )
+                )
             # (fork) 素人百科页条目写的共演者: 只是线索, 多一个「谁的页面写的」
             for actor_id, site, written in sorted(listings):
                 if (
@@ -723,7 +807,35 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 if number_match(written, number) is NumberMatch.NONE:
                     continue
                 out.extend(
-                    (name, (), (name,), False, owner.name, (), (), 0, "", False) for name in mentioned.get(written, [])
+                    (
+                        name,
+                        (),
+                        (name,),
+                        False,
+                        owner.name,
+                        (),
+                        (),
+                        0,
+                        "",
+                        owners_same.get(actor_id, False),
+                        "",
+                        (),
+                        False,
+                    )
+                    for name in mentioned.get(written, [])
+                )
+            # (fork) 另一部片条目里的人 (页面主人与同条目的出演者): 末项写明哪一条, 只给收尾裁定认「另一部片的人」, 不当候选
+            for actor_id, site, written, entry in sorted(elsewhere):
+                if site not in accepted.get(actor_id, {}):
+                    continue
+                owner = actors[actor_id]
+                aliases = await session.exec(select(ActorAlias.name).where(col(ActorAlias.actor_id) == actor_id))
+                where = f"{owner.name} 的 {site} 页 {written} 那一条是另一部片 ({entry.strip()})"
+                people = [(owner.name, (owner.name, *aliases.all()))]
+                listed = (((owner.raw or {}).get(site) or {}).get("film_costars") or {}).get(written, [])
+                people += [(str(name), (str(name),)) for name in listed]
+                out.extend(
+                    (name, (), names, False, "", (), (), 0, "", False, where, (), False) for name, names in people
                 )
             return out
 

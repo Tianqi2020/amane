@@ -9,6 +9,7 @@
 第二格是标题、「AV女優名：…」「メーカー：…」「配信日：YYYY/MM/DD」等行.
 
 影片兜底来源 (``crawlers/sites/avwiki_perfect``) 也用这里的作品行解析 (``parse_works``), 演员名的「确定 / 不确定」规则见 ``parse_works``.
+(fork) 演员页按名字字面聚合 (别名短的页多数行写的是别人, 如「このは」页大多是「成美このは」), 所以只认写着页面主人的行 (确定的名字).
 作品列表是否列全无法从页面判断 (站点没有分页标记, 条目由编辑者录入), 一律记 ``films_complete = False``.
 """
 
@@ -25,6 +26,8 @@ from amane.net.errors import FailureReason, RequestError
 from amane.plugins.models import SourceCapability
 from amane.utils.dates import normalize_calendar_date
 
+from ....parsing.actor_name import split_actor_aliases  # (fork)
+from ....utils.film_page_date import entry_head  # (fork)
 from ...base import CrawlerProfile
 from ...parsing import is_same_name
 from ...seesaawiki import encode_page_name, get_wiki_html
@@ -153,21 +156,37 @@ def film_number(raw: str) -> str:
     return text.upper()
 
 
-def film_numbers_of(works: list[WikiWork]) -> tuple[list[str], str | None]:
-    """作品番号 (新的在前, 按规范番号去重, 最多 ``_MAX_NUMBERS`` 个) 与留下的作品里最早的配信日."""
+def _kept_works(works: list[WikiWork]) -> list[tuple[str, WikiWork]]:
+    """(fork) ``(番号, 那一行)``: 新的在前, 按规范番号去重 (同番号多行留最新的一行), 最多 ``_MAX_NUMBERS`` 个."""
     seen: set[str] = set()
-    kept: list[tuple[str, str | None]] = []
+    kept: list[tuple[str, WikiWork]] = []
     for work in sorted(works, key=lambda w: w.date or "", reverse=True):
         number = film_number(work.number)
         key = canonical_number(number)
         if key in seen:
             continue
         seen.add(key)
-        kept.append((number, work.date))
+        kept.append((number, work))
         if len(kept) >= _MAX_NUMBERS:
             break
-    dates = [d for _, d in kept if d]
+    return kept
+
+
+def film_numbers_of(works: list[WikiWork]) -> tuple[list[str], str | None]:
+    """作品番号 (见 ``_kept_works``) 与留下的作品里最早的配信日."""
+    kept = _kept_works(works)
+    dates = [w.date for _, w in kept if w.date]
     return [n for n, _ in kept], (min(dates) if dates else None)
+
+
+def _spellings(name: str) -> list[str]:
+    """(fork) 名字与它括号里的别名."""
+    head, aliases = split_actor_aliases(name)
+    return [name, head, *aliases]
+
+
+def _same_as(name: str, owners: list[str]) -> bool:
+    return any(is_same_name(piece, owner) for piece in _spellings(name) for owner in owners)
 
 
 def parse_actor_page(text: str, url: str) -> ActorMetadata | None:
@@ -181,7 +200,16 @@ def parse_actor_page(text: str, url: str) -> ActorMetadata | None:
     height = re.search(r"(\d{2,3})\s*cm", _known(profile.get("身長")) or "")
     cup = re.match(r"([A-Za-z]{1,2})\s*カップ", _known(profile.get("おっぱい")) or "")
     birthday = _known(profile.get("生年月日"))
-    numbers, oldest = film_numbers_of(parse_works(html))
+    # (fork) 只认写着页面主人的行: 没写演员、或她的名字被标不确定的行不算.
+    owners = [n for n in _spellings(name) if n]
+    own = [w for w in parse_works(html) if any(_same_as(n, owners) for n in w.cast)]
+    numbers, oldest = film_numbers_of(own)
+    entries: dict[str, str] = {}
+    costars: dict[str, list[str]] = {}
+    for number, work in _kept_works(own):
+        entries[number] = f"{work.date or ''} {entry_head(work.title)}"
+        if others := [n for n in work.cast if not _same_as(n, owners)]:
+            costars[number] = others
     return ActorMetadata(
         name=name,
         gender=ActorGender.FEMALE,
@@ -193,6 +221,9 @@ def parse_actor_page(text: str, url: str) -> ActorMetadata | None:
         cup=cup.group(1).upper() if cup else None,
         source_url=url,
         film_numbers=numbers,
+        film_costars=costars,  # (fork)
+        film_costars_read=True,  # (fork)
+        film_entries=entries,  # (fork)
         films_complete=False,
         films_oldest=oldest,
         fetched_at=datetime.now(UTC).isoformat(timespec="seconds"),

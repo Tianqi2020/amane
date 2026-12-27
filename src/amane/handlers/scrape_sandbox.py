@@ -58,6 +58,7 @@ READ_METHODS: frozenset[str] = frozenset(
         "held_media_ids",
         "actor_ids_by_name",
         "actors_with_undated_film_pages",
+        "actors_with_unread_film_pages",
         "lookup_actors_by_name",
         "actor_ids_by_match_key",
         "actor_male_names",
@@ -134,6 +135,10 @@ class SandboxOutcome:
     重算预演写库时的名字规整用它 (演员名靠同片别的网上来源当见证归到哪位, 要看重判之后的标记, 不是沙盒里的旧标记)."""
     agreed_cast: list[list[str]] = field(default_factory=list)
     """(fork) 两个独立站点组一致的完整演员表 (``AggregateResult.agreed_cast``)."""
+    costars: list[dict[str, Any]] = field(default_factory=list)
+    """(fork) 这次判出的共演记录 (``AggregateResult.costars``, 含收尾裁定的结论): 重算据此核对库里的待审共演还在不在待审."""
+    costar_record: bool = False
+    """(fork) 这次记了共演 (``costars`` 为空才说明真的没有)."""
     plot_outcome: PlotOutcome | None = None
     """(fork) 简介译文合不合格 (同 ``ScrapeResult.plot_outcome``); 只读缓存的重算没问过模型, 为 ``None``."""
 

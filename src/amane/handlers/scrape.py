@@ -41,10 +41,12 @@ from ..aggregate.actor_merge import (
 from ..aggregate.actor_site_ids import actor_site_id_entries
 from ..aggregate.barred import barred_fields, conflict_barred, withdrawn_images, withdrawn_links  # (fork)
 from ..aggregate.content_retype import retyped  # (fork)
+from ..aggregate.costar_gate import unasked_cast_sites  # (fork)
 from ..aggregate.engine import (
     ACTORS_UNKNOWN_NOTE,
     FEMALE_UNKNOWN_NOTE,
     ON_DEMAND_NOT_TRIGGERED,
+    RoutedCrawler,  # (fork)
 )
 from ..aggregate.identity import (
     WitnessDecision,
@@ -232,6 +234,7 @@ from . import (
 from ._common import ensure_oshash, finalize_media_file, record_provenance_by_stage
 from .actor_enqueue import ACTOR_FOLLOWUP_PRIORITY, actors_needing_scrape
 from .actor_online import online_only_decision
+from .actor_site_backfill import BACKFILL_PRIORITY  # (fork)
 from .actor_stage_name import StageNameUpdater  # (fork)
 from .archive_gap import ARCHIVE_SITE, INCOMPLETE, archive_gap_entry  # (fork)
 from .cast_roster import CastRosterCache  # (fork)
@@ -279,7 +282,7 @@ from .models import (
     TranslationFailure,
     WitnessOutcome,
 )
-from .online_check import note_online_scrape, remembered_misses  # (fork)
+from .online_check import askable_sites, note_online_scrape, remembered_misses  # (fork)
 from .performer_flag_sync import queue_performer_flag_recompute  # (fork)
 from .pinned_urls import pinned_for_scrape  # (fork)
 from .preferred_content_id import library_preferred_ids  # (fork)
@@ -1379,6 +1382,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 rescue_accepted=list(result.rescue_accepted),
                 rescue_fields={k: list(v) for k, v in result.rescue_fields.items()},
                 agreed_cast=[list(names) for names in result.agreed_cast],  # (fork)
+                costars=[dict(e) for e in result.costars],  # (fork)
+                costar_record=costar_on,  # (fork)
                 same_number=same_number_states(
                     sb.raw, current_undecided(), current_refetch_deferred(), current_refetch_hints()
                 ),
@@ -1843,6 +1848,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             current().site_outcomes(),
             {*result.frozen_sites, *result.skip_reasons},
         )
+        if payload.offline and prior is not None:  # (fork) 原来不供值的 held 这次按快照定了排除: 算核对过, 旧待审能结案
+            held_before = {
+                key.split(":", 1)[0]
+                for key, snap in (prior.raw or {}).items()
+                if isinstance(mark := (snap or {}).get(IDENTITY_MARK), Mapping) and mark.get("state") == "held"
+            }
+            unverified_sites -= held_before & {str(item["site"]) for item in result.excluded_sources}
         # (fork) 按部分重刮: 范围外字段的值没动, 它们的旧判定行也原样留着 (只重译时不改别的字段的旧 NFO 判定).
         out_of_scope_reviews: set[MetadataField] = (
             set(scope.keep_fields) & set(RECONCILE_FIELDS) if scope.active else set()
@@ -1970,7 +1982,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             else []
         )
         if scope.actor_followups:  # (fork)
-            actor_followups += await self._film_page_followups(result.costars)
+            actor_followups += await self._film_page_followups(result.costars, None if payload.offline else meta.number)
+        cast_followups = await self._unasked_cast_followups(payload, variant, meta, partial=scope.active)  # (fork)
         image_followups = _image_redo_followups(payload, variant, meta.id, sorted(image_drifted))  # (fork)
         retry_translation = retry_followups(  # (fork)
             plot_result,
@@ -2106,7 +2119,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 else None,
                 field_disagreements=[FieldDisagreement.model_validate(item) for item in result.field_disagreements],
             ),
-            followups=[*actor_followups, *image_followups, *retry_translation, *organize_followups],
+            followups=[
+                *actor_followups,
+                *cast_followups,
+                *image_followups,
+                *retry_translation,
+                *organize_followups,
+            ],
         )
 
     def _swap_masked_sources(
@@ -2977,7 +2996,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             store = lineage_runtime.get_store()
             if stored is None or store is None:
                 return
-            from .recompute import _legacy_review_fields_of, _stale_costar_names_of, _stale_hashes  # 该模块引用本模块
+            from .recompute import (  # 该模块引用本模块
+                _legacy_review_fields_of,
+                _pending_costars_of,
+                _stale_costar_names_of,
+                _stale_hashes,
+            )
 
             sources = sources_runtime.get_store()
             await settle_adopted(
@@ -2985,6 +3009,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 stored,
                 legacy_reviews=await _legacy_review_fields_of(self._repo, metadata_id),
                 stale_costars=await _stale_costar_names_of(self._repo, metadata_id),
+                pending_costars=await _pending_costars_of(self._repo, metadata_id),  # (fork)
                 stale_hashes=None if sources is None else await _stale_hashes(self._repo, stored, sources),
                 unmask_records={str(r.field): list(r.spans) for r in await self._repo.list_unmask_records(metadata_id)},
                 images_redone=images_redone,
@@ -3623,13 +3648,66 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             current().warning("failed to build actor scrape followups", actors=actor_names)
             return []
 
-    async def _film_page_followups(self, costars: Sequence[Mapping[str, object]]) -> list[FollowupTask]:
-        """(fork) 凭资料页补进名单的人, 素人百科页还没解析过条目日期与片名的: 重新解析 (没存原页的请求一次). 失败不阻断主流程."""
+    async def _unasked_cast_followups(
+        self, payload: ScrapePayload, variant: str, meta: Metadata, *, partial: bool
+    ) -> list[FollowupTask]:
+        """(fork) 刮完还有待审共演、而有完整演员表来源没快照的: 排一个只问缺的站的后续任务 (点名问, 它自己不再排下一个). 失败不阻断主流程."""
+        if partial or payload.offline or payload.ask_named or payload.only_sites or payload.backfill:
+            return []
+        if payload.translation_retry or meta.id is None or not (sites := unasked_cast_sites(meta.raw)):
+            return []
+        try:
+            records = await self._repo.list_costar_records(meta.id)
+            if not any(r.status == CostarStatus.PENDING.value for r in records):
+                return []
+            content_type = ContentType(meta.content_type)
+            sites = await askable_sites(
+                self._hot(), sources_runtime.get_store(), meta.number, content_type, meta.release, sites
+            )
+            crawlers = await self._factory.get_crawlers(sites)
+            query = SearchQuery(number=meta.number, content_type=content_type)
+            sites = [
+                site
+                for site in sites
+                if (crawler := crawlers.get(site)) is not None
+                and (not isinstance(crawler, RoutedCrawler) or crawler.accepts(query))
+            ]
+            if not sites:
+                return []
+        except Exception:
+            current().warning("failed to build cast refetch followup", number=payload.number)
+            return []
+        return [
+            FollowupTask(
+                key=f"costar-cast:{meta.id}",
+                task_type=TaskType.SCRAPE,
+                payload=ScrapePayload(
+                    number=payload.number,
+                    content_type=payload.content_type,
+                    variant=variant,
+                    media_file_id=payload.media_file_id,
+                    only_sites=sites,
+                    ask_named=True,
+                    no_organize=True,
+                ).model_dump(mode="json"),
+                priority=BACKFILL_PRIORITY,
+            )
+        ]
+
+    async def _film_page_followups(
+        self, costars: Sequence[Mapping[str, object]], number: str | None = None
+    ) -> list[FollowupTask]:
+        """(fork) 凭资料页补进名单的人, 资料页还没解析过条目日期与片名的: 按缺的站重新解析 (没存原页的请求一次).
+        给 ``number`` 时, 列了本片、因页面没重读过而没被采用的资料页也排一次. 失败不阻断主流程."""
         names = {str(entry["name"]) for entry in costars if entry.get("reason") == PAGE_ADDED}
-        if not names:
+        if not names and not number:
             return []
         try:
             ids = await self._repo.actor_ids_by_name(names)
+            pages = await self._repo.actors_with_undated_film_pages(list(ids.values())) if names else {}
+            unread = await self._repo.actors_with_unread_film_pages(number) if number else {}
+            for actor_id, sites in unread.items():
+                pages[actor_id] = sorted({*pages.get(actor_id, ()), *sites})
             return [
                 FollowupTask(
                     key=f"actor-film-page:{actor_id}",
@@ -3638,12 +3716,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         actor_id=actor_id,
                         offline=True,
                         no_organize=True,
-                        reparse_sites=["sougouwiki"],
-                        refetch_sites=["sougouwiki"],
+                        reparse_sites=sites,
+                        refetch_sites=sites,
                     ).model_dump(mode="json"),
                     priority=ACTOR_FOLLOWUP_PRIORITY,
                 )
-                for actor_id in sorted(await self._repo.actors_with_undated_film_pages(list(ids.values())))
+                for actor_id, sites in sorted(pages.items())
             ]
         except Exception:
             current().warning("failed to build film page followups", actors=sorted(names))

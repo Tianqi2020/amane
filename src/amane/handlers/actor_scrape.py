@@ -1036,6 +1036,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             external_female=external_female,
             adopted_sites=adopted_sites,
             decided=decided,
+            filled={name: getattr(actor, name, None) for name in VOTE_FIELDS},
         )
         await self._honor_manual_reviews(payload.actor_id, resolution)
         # (fork) 库内值对平票的保护 (Q207) 在 ``vote_fields(library=)`` 里按「库内一票」算 (只有多源核对或人工审定采用的值才算);
@@ -1473,6 +1474,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         external_female: tuple[str, str] | None = None,
         adopted_sites: Collection[str] = (),
         decided: Collection[str] = (),
+        filled: Mapping[str, object] | None = None,
     ) -> Resolution:
         """每个带作品列表的站点结果与库里该演员的影片比对 (页面上别的人的共演作品不算); 规则见 ``aggregate/actor_identity.py``."""
         rec = current()
@@ -1554,6 +1556,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             page_ids=page_ids,
             two_people=two_people,
             borrowed=borrowed,
+            filled=filled,
         )
         resolution = resolve()
         chained = [site for site, a in resolution.assessments.items() if a.detail.get("chain") == "films"]

@@ -10,16 +10,19 @@ from sqlmodel import col, func, select
 from ...aggregate.stale import IDENTITY_DEMOTED, IDENTITY_DISPUTED, IDENTITY_MARK, current_sources
 from ...enums import SiteName
 from ...parsing import (
+    MGS_RUNTIME_SITES,
     CopyFile,
     CopyGroup,
     DurationGap,
     DurationMismatch,
+    bonus_runtime_hits,
     copy_group_key,
     copy_groups,
     duration_judgeable,
     explain_duration_gap,
     judge_duration_group,
     matching_site_runtimes,
+    mgs_bonus_minutes,
     mgs_runtime_sites,
 )
 from ..models import (
@@ -625,12 +628,13 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
                     runtime, durations, percent=tolerance_percent, minutes=tolerance_minutes
                 )
                 # 任一已通过身份核对的来源片长对得上就不算不符 (DMM 只有 DVD 片长, 文件常是 MGS 配信版, 带特典、更长).
-                hits = (
-                    matching_site_runtimes(site_map, durations, percent=tolerance_percent, minutes=tolerance_minutes)
-                    if mismatch is not None
-                    else {}
+                hits, mgs_context = self._mgs_edition_hits(  # (fork)
+                    site_map,
+                    metadata.raw if metadata is not None else {},
+                    durations if mismatch is not None else (),
+                    percent=tolerance_percent,
+                    minutes=tolerance_minutes,
                 )
-                mgs_context = self._mgs_context(site_map, hits)
                 if mismatch is None or hits:
                     if review is not None and review.status is IdentityReviewStatus.PENDING:
                         withdraw(review, context=mgs_context if hits else None)
@@ -733,6 +737,32 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
         hit = next((site for site in hits if site in mgs), None)
         site = hit or next(iter(mgs))
         return [{"context": "mgs_edition", "site": site, "runtime": mgs[site], "matched": hit is not None}]
+
+    @classmethod
+    def _mgs_edition_hits(
+        cls,
+        site_map: dict[str, int | None],
+        raw: dict[str, dict[str, Any]],
+        durations: Sequence[float | None],
+        *,
+        percent: float,
+        minutes: float,
+    ) -> tuple[dict[str, int], list[dict[str, Any]]]:
+        """(fork) ``(对得上的来源 -> 片长, 上下文说明)``: MGS 配信页片长与文件对得上的; 或 MGS 片名写明「+N分」特典、某个非 MGS 来源片长
+        加上 N 与文件对得上的 (说明里另有 ``base_runtime`` 普通版片长与 ``bonus``). ``durations`` 为空只给说明, 不比."""
+        hits = matching_site_runtimes(site_map, durations, percent=percent, minutes=minutes) if durations else {}
+        if hits:
+            return hits, cls._mgs_context(site_map, hits)
+        for key, snap in current_sources(raw).items():
+            site = key.split(":", 1)[0]
+            if not durations or site not in MGS_RUNTIME_SITES:
+                continue
+            bonus = mgs_bonus_minutes(snap.get("title") if isinstance(snap, dict) else None)
+            if bonus and (extra := bonus_runtime_hits(site_map, durations, bonus, percent=percent, minutes=minutes)):
+                base = next(iter(extra.values()))
+                context = {"context": "mgs_edition", "site": site, "runtime": base + bonus, "matched": True}
+                return extra, [{**context, "base_runtime": base, "bonus": bonus}]
+        return {}, cls._mgs_context(site_map, {})
 
     @staticmethod
     def _kept_probe(review: IdentityReview | None) -> list[dict[str, Any]]:

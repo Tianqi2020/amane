@@ -865,6 +865,7 @@ class AppRuntime:
             lambda: self.lineage_store,
             started_at=self.started_at,
             get_sources=lambda: self.sources_store,
+            get_hot=lambda: self.config.hot,
         )
         post_batch_dedup = PostBatchDedup(self.repo, lambda: self.config.hot, facet_rule_rerun.underway)  # (fork)
         self.worker = AsyncWorker(

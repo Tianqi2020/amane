@@ -519,6 +519,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 materialized=materialized,
                 stored_unmask=stored_unmask,
                 stale_costar_names=await _stale_costar_names_of(self._repo, metadata_id),
+                costar_changes=await _costar_changes_of(self._repo, metadata_id, sb.outcome),  # (fork)
                 stale_hashes=await _stale_hashes(self._repo, meta, sources),  # (fork)
                 reparsed_sites=reparsed,  # (fork)
             )
@@ -578,6 +579,27 @@ async def _stale_costar_names_of(repo: Any, metadata_id: int) -> list[str]:
 
     rows = await repo.list_costar_records(metadata_id)
     return [r.name for r in rows if r.status is CostarStatus.PENDING and has_unbalanced_brackets(r.name)]
+
+
+async def _costar_changes_of(repo: Any, metadata_id: int, outcome: Any) -> list[str]:
+    """(fork) 库里待审的共演与这次判出的差别, 见 ``pending_costar_changes``."""
+    from ..db.repos.costars import pending_costar_changes
+
+    if not outcome.costar_record:
+        return []
+    rows = await repo.list_costar_records(metadata_id)
+    entity_ids = await repo.actor_ids_by_name([r.name for r in rows] + [str(e["name"]) for e in outcome.costars])
+    stale = [key for key, reason in (outcome.not_aggregated or {}).items() if str(reason).startswith("stale:")]
+    unavailable = {str(site).split(":", 1)[0] for site in [*outcome.failed_sites, *stale]}
+    return pending_costar_changes(rows, outcome.costars, entity_ids, unavailable)
+
+
+async def _pending_costars_of(repo: Any, metadata_id: int) -> list[str]:
+    """(fork) 库里现在待审的共演, ``名字|原因``."""
+    from ..db.models import CostarStatus
+
+    rows = await repo.list_costar_records(metadata_id)
+    return [f"{r.name}|{r.reason or ''}" for r in rows if r.status is CostarStatus.PENDING]
 
 
 async def _stale_hashes(repo: Any, meta: Any, sources: SourcesStore) -> list[str]:

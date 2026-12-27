@@ -141,6 +141,7 @@ def _measurement(
     stored: LibraryValue | None,
     order: Sequence[str],
     verified: bool = False,
+    filled: object = None,
 ) -> Settled | None:
     rank = {site: i for i, site in enumerate(order)}
     given = sorted(
@@ -174,6 +175,10 @@ def _measurement(
         LIBRARY_SITE in members and score[i] == score[best] for i, (_, members) in enumerate(clusters)
     ):
         return None  # 和核对过的库里值打平: 保留原值, 留给人看
+    if score.count(score[best]) > 1 and isinstance(filled, int):  # (fork) 分不出哪个错: 现值是打平的一方就不换
+        for i, (rep, members) in enumerate(clusters):
+            if score[i] == score[best] and abs(rep - filled) <= NUMERIC_TOLERANCE[field]:
+                return Settled(filled, members[0], f"票数相同, 分不出哪个错, 留库里现值 {filled} ({members[0]})")
     how = "独立来源组多数" if score.count(score[best]) == 1 else "票数相同按来源顺序"
     if isinstance(kept, int) and abs(kept - value) <= NUMERIC_TOLERANCE[field]:
         return Settled(kept, LIBRARY_SITE, f"{how}取 {value}, 与库里的 {kept} 一致: 保留")
@@ -190,8 +195,9 @@ def settle_conflict(
     tiers: Mapping[str, str] | None = None,
     verified: bool = False,
     decided: bool = False,
+    filled: object = None,
 ) -> Settled | None:
-    """``decided``: 库里现值是用户定的, 不换.
+    """``decided``: 库里现值是用户定的, 不换. ``filled`` (fork): 库里现值, 三围票数打平时它是其中一方就留着.
     ``metas`` 是本人的各站页面 (没采用的不给), ``stored`` 是库里现值, ``verified`` 表示它经过多源核对或人工审定;
     定不了返回 ``None`` (留给人看)."""
     metric = {site: sane_profile(meta) for site, meta in metas.items()}
@@ -199,7 +205,7 @@ def settle_conflict(
     if field == "birthday":
         found = _birthday(metric, evidence, stored, order, tiers, verified)
     elif field in MEASUREMENTS:
-        found = _measurement(field, metric, stored, order, verified)
+        found = _measurement(field, metric, stored, order, verified, filled)
     if found is None or stored is None or found.winner_site == LIBRARY_SITE:
         return found
     # 人工写入 / 确认 / 还原过的值不由程序改
@@ -216,6 +222,7 @@ def settle_votes(
     decided: Collection[str] = (),
     order: Sequence[str],
     tiers: Mapping[str, str] | None = None,
+    filled: Mapping[str, object] | None = None,
 ) -> None:
     """把计票里还是冲突的生日 / 三围按 ``settle_conflict`` 定下 (原地改). 用户定过的字段 (``decided``, 传 ``user_decided``
     的结果时带现值) 胜者与现值不同的, 一律改回冲突: 保留现值、转待审, ``settled`` 写明新证据."""
@@ -231,6 +238,7 @@ def settle_votes(
             tiers=tiers,
             verified=name in verified,
             decided=name in decided,
+            filled=(filled or {}).get(name),
         )
         if found is not None:
             votes[name] = dataclasses.replace(

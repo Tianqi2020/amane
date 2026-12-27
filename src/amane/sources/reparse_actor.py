@@ -12,18 +12,25 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import structlog
+from parsel import Selector
 
 from ..build_info import code_version
 from ..crawlers.actor import ActorCrawler, ActorMetadata, actor_registry
+from ..crawlers.actor.sites.avwiki_perfect import parse_works
+from ..crawlers.cast_names import clean_cast_names, split_role_labels
 from ..crawlers.http import HttpClient
+from ..crawlers.parsing import is_same_name
 from ..db.models import TaskType
 from ..lineage import append_only as ao
 from ..lineage import runtime as lineage_runtime
+from ..parsing.actor_name import split_actor_aliases
+from ..utils.name_key import match_key
 from . import runtime as sources_runtime
 from .reparse import ReplayWebClient, StoredPage, _stored_pages, _write
 from .store import PAGE_FETCHES, SNAPSHOTS
@@ -57,6 +64,8 @@ ENTRIES: dict[str, Entry] = {}
 OLD_FILM_LIST_CAP = 200
 """演员页作品表旧的条数上限: 到了这么多又没列全的是被它截断的."""
 
+_DOT = re.compile("[・･]")
+
 _KEPT_FROM_OLD = ("fetched_at", "current_name", "current_name_basis")
 """抓取时间沿用原来那次; 改名线索只有当时的联网过程知道."""
 
@@ -72,13 +81,71 @@ class Outcome:
     payload: Mapping[str, Any] | None = None
 
 
-def _lost(old: Mapping[str, Any], new: Mapping[str, Any]) -> str:
-    emptied = [k for k, v in old.items() if v not in (None, "", [], {}) and new.get(k) in (None, "", [], {})]
+def _has_work_rows(site: str, pages: Sequence[StoredPage]) -> bool:
+    """(fork) 存着的页面上还有作品行."""
+    return site == "avwiki_perfect" and any(
+        parse_works(Selector(text=page.body.decode("utf-8", "replace"))) for page in pages
+    )
+
+
+def _own_rows_only(
+    site: str, old: Mapping[str, Any], new: Mapping[str, Any], *, page_has_rows: bool = False
+) -> frozenset[str]:
+    """(fork) avwiki_perfect 改为只认写着页面主人的行后, 作品表本来就会变少: 旧快照没解析过共演者的, 这几项变少不算丢.
+    页面有作品行、却一行都没认成主人的 (多半是主人名字对不上) 不豁免."""
+    if page_has_rows and not new.get("film_numbers"):
+        return frozenset()
+    if site == "avwiki_perfect" and not old.get("film_costars_read") and new.get("film_costars_read"):
+        return frozenset({"film_numbers", "films_oldest", "films_complete"})
+    return frozenset()
+
+
+def _lost(old: Mapping[str, Any], new: Mapping[str, Any], expected: frozenset[str] = frozenset()) -> str:
+    emptied = [
+        k
+        for k, v in old.items()
+        if k not in expected and v not in (None, "", [], {}) and new.get(k) in (None, "", [], {})
+    ]
     if emptied:
         return "字段变空: " + "、".join(sorted(emptied))
     for field in ("film_numbers", "film_titles"):
-        if gone := set(old.get(field) or ()) - set(new.get(field) or ()):
+        if field not in expected and (gone := set(old.get(field) or ()) - set(new.get(field) or ())):
             return f"作品变少: {field} 少了 {len(gone)} 个 ({'、'.join(sorted(gone)[:5])})"
+    return _costars_lost(old, new)
+
+
+def _spellings(name: str) -> list[str]:
+    """(fork) 一个写法拆成可比对的各个名字: 本身、括号里的别名、「・」连写的各段 (只在比对时拆)."""
+    head, aliases = split_actor_aliases(name)
+    out = [name, head, *aliases]
+    return [p for p in (*out, *(part for n in out for part in _DOT.split(n))) if p]
+
+
+def _people(names: Sequence[str], owners: Sequence[str]) -> dict[str, str]:
+    """(fork) 共演名单按现行清洗规则归一: 比对键 -> 写法 (拆标签、去非人名造成的减少不算); 页面主人不算."""
+    parts = [part for name in names for part in split_role_labels(name).split("／") if part.strip()]
+    cleaned = [clean for part in parts for clean in clean_cast_names(part, known=parts)]
+    mine = [spelling for owner in owners for spelling in _spellings(owner)]
+    others = [name for name in cleaned if not any(is_same_name(a, b) for a in _spellings(name) for b in mine)]
+    return {match_key(part): part for name in others for part in _DOT.split(name) if part.strip()}
+
+
+def _costars_lost(old: Mapping[str, Any], new: Mapping[str, Any]) -> str:
+    """(fork) 两边都还列着的作品里, 共演者少了人."""
+    before, after = old.get("film_costars") or {}, new.get("film_costars") or {}
+    listed = set(new.get("film_numbers") or ())
+    owners = [
+        str(name)
+        for snap in (old, new)
+        for name in (snap.get("name"), snap.get("current_name"), *(snap.get("aliases") or ()))
+        if name
+    ]
+    for number, names in before.items():
+        if number not in listed:
+            continue
+        kept = _people(after.get(number) or (), owners)
+        if gone := [name for key, name in _people(names, owners).items() if key not in kept]:
+            return f"共演者变少: {number} 少了 {'、'.join(gone[:5])}"
     return ""
 
 
@@ -123,7 +190,8 @@ async def reparse_payload(site: str, old: Mapping[str, Any], pages: Sequence[Sto
     for key in _KEPT_FROM_OLD:
         if key in before:
             after[key] = before[key]
-    if reason := _lost(before, after):
+    rows = not after.get("film_numbers") and _has_work_rows(site, pages)  # (fork)
+    if reason := _lost(before, after, _own_rows_only(site, before, after, page_has_rows=rows)):
         return Outcome("held", reason)
     changed = tuple(sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k)))
     if not changed:

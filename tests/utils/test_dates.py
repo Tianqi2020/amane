@@ -30,3 +30,13 @@ CASES: list[tuple[str | None, str | None]] = [
 @pytest.mark.parametrize(("raw", "expected"), CASES)
 def test_normalize_calendar_date(raw: str | None, expected: str | None) -> None:
     assert normalize_calendar_date(raw) == expected
+
+
+def test_other_film_entry_with_close_dates_and_unrelated_titles() -> None:
+    """(fork) 日期只差一个多月、两边片名都不短而完全无关的, 也是另一部片."""
+    from amane.utils.film_page_date import other_film
+
+    ours = "最終電車の中で起きた出来事"
+    assert other_film("2023-07-14 【福袋】寄せ集め詰め合わせ品", "2023-05-25", ours)
+    assert not other_film("2023-07-14 最終電車の中で起きた出来事", "2023-05-25", ours)
+    assert not other_film("2023-05-30 【福袋】寄せ集め詰め合わせ品", "2023-05-25", ours)

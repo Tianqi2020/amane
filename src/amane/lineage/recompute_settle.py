@@ -6,8 +6,9 @@ import json
 from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-from ..aggregate.identity import is_legacy_mark, is_nfo_tainted_mark
+from ..aggregate.identity import NO_POSITIVE_DIMENSION, is_legacy_mark, is_nfo_tainted_mark
 from ..aggregate.stale import IDENTITY_MARK, STALE_MARK
+from ..utils.name_key import match_key
 from . import append_only as ao
 from .recompute import NOT_COMPARED_FIELDS, RESULTS, save_results, stored_values, unpack_detail
 
@@ -22,9 +23,11 @@ _CHECKABLE_REASONS = (  # ``unresolved_reasons`` 核对得了的明细键
     "legacy_reviews",
     "stale_costars",
     "stale_hashes",
+    "costar_changes",
     "unmask_missing",
     "identity_marks",
     "identity_marks_cleared",
+    "identity_marks_unheld",
     "voided_witness_marks",
 )
 
@@ -79,6 +82,7 @@ def unresolved_reasons(
     stale_costars: Collection[str] = (),
     stale_hashes: Collection[str] | None = (),
     unmask_records: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
+    pending_costars: Collection[str] = (),
 ) -> list[str]:
     """字段值之外让这部片算「有差异」的原因里, 采用后仍然成立的. 其余参数是库里现在的实情 (``stale_hashes`` 为 ``None``: 来源库读不到, 没法核对)."""
     left: list[str] = []
@@ -93,6 +97,15 @@ def unresolved_reasons(
         left.append(f"旧 NFO 判定行还在: {'、'.join(rows)}")
     if names := sorted(set(detail.get("stale_costars") or ()) & set(stale_costars)):
         left.append(f"共演待审里括号残段还在: {'、'.join(names)}")
+    current = {(match_key(name), reason) for name, _, reason in (item.rpartition("|") for item in pending_costars)}
+    if (
+        undone := [  # (fork)
+            item
+            for item in detail.get("costar_changes") or ()
+            if (item[0] == "+") != ((match_key((parts := item[1:].rpartition("|"))[0]), parts[2]) in current)
+        ]
+    ):
+        left.append(f"共演待审仍没更新: {'、'.join(undone)}")
     if hashes := detail.get("stale_hashes"):
         if stale_hashes is None:
             left.append("来源库读不到, 快照哈希没法核对")
@@ -108,12 +121,17 @@ def unresolved_reasons(
     raw = metadata.raw or {}
     voided = set(detail.get("voided_witness_marks") or ())
     cleared = set(detail.get("identity_marks_cleared") or ())  # (fork)
+    unheld = set(detail.get("identity_marks_unheld") or ())  # (fork)
     marks: list[str] = []
     for key in sorted(voided | set(detail.get("identity_marks") or ())):
         snap = raw.get(key)
         if not isinstance(snap, Mapping):
             continue
         mark = snap.get(IDENTITY_MARK)
+        if key in unheld:  # (fork) 要做的是离开「没有正面一致」的 held, 变成什么都行
+            if isinstance(mark, Mapping) and mark.get("state") == "held" and mark.get("basis") == NO_POSITIVE_DIMENSION:
+                marks.append(key)
+            continue
         if key in cleared:  # (fork) 要做的是去掉旧标记
             if is_legacy_mark(mark):
                 marks.append(key)
@@ -139,6 +157,7 @@ async def settle_adopted(
     stale_costars: Collection[str] = (),
     stale_hashes: Collection[str] | None = (),
     unmask_records: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
+    pending_costars: Collection[str] = (),
     images_redone: bool = False,
     images_queued: Collection[str] | None = None,
 ) -> None:
@@ -169,6 +188,7 @@ async def settle_adopted(
         stale_costars=stale_costars,
         stale_hashes=stale_hashes,
         unmask_records=unmask_records,
+        pending_costars=pending_costars,
     )
     if left:
         reasons.insert(0, f"仍是原值: {'、'.join(left)}")

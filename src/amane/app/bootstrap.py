@@ -736,7 +736,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
                 logger.info("files passed review, organize left to user", files=waiting)
 
     facet_rule_rerun = FacetRuleRerun(
-        repo, lambda: lineage_store, get_sources=lambda: sources_store
+        repo, lambda: lineage_store, get_sources=lambda: sources_store, get_hot=lambda: config.hot
     )  # (fork) 规则登记的自动重跑
     post_batch_dedup = PostBatchDedup(repo, lambda: config.hot, facet_rule_rerun.underway)  # (fork)
     outputs_stale_auto = OutputsStaleAuto(repo, facet_rule_rerun.underway)  # (fork) 自动重跑做完后的 NFO 过期检查

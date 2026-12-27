@@ -284,6 +284,28 @@ async def remembered_misses(payload: ScrapePayload, release: str | None) -> froz
     return known_miss_keys(answers.get(payload.number.upper(), {}), release, datetime.now(UTC))
 
 
+async def askable_sites(
+    hot: HotSettings | None,
+    store: SourcesStore | None,
+    number: str,
+    content_type: ContentType,
+    release: str | None,
+    sites: Sequence[str],
+) -> list[str]:
+    """(fork) ``sites`` 里点名问这个番号还有意义的: 去掉答过「没有」且仍有效的; 给了 ``hot`` 时再去掉路由里没有的、按番号前缀不收的."""
+    if hot is not None:
+        scraping = hot.scraping
+        routed = (*scraping.content_routes.get(content_type, ()), *scraping.rescue_routes.get(content_type, ()))
+        enabled = {str(site) for site in routed}
+        sites = [site for site in sites if site in enabled and _covers_number(hot, site, number)]
+    if not sites:
+        return []
+    answers = await load_movie_answers(store, [number])
+    found = answers.get(number.upper(), {})
+    missed = {base_site(key) for key in known_miss_keys(found, release, datetime.now(UTC))}
+    return [site for site in sites if site not in missed]
+
+
 def _answered(meta: Metadata, answers: Answers) -> set[str]:
     found = answers.get(meta.number.upper(), {})
     stored = {base_site(key) for key in (meta.raw or {})}

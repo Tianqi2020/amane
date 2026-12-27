@@ -1215,6 +1215,8 @@ class CostarReason(StrEnum):
     """``PENDING``: 只有 javbus 在官方之外写了她, 素人百科没取到这部片或是总集编, 定不了."""
     BEFORE_DEBUT = "before_debut"
     """``PENDING``: 演员页列了本片, 但本片早于她最早的作品."""
+    OTHER_FILM = "other_film"
+    """``WITHDRAWN``: 资料页来的候选, 列的是同番号的另一部片 (另一部片的资料页条目或被排除来源的名单), 依据写明哪一条."""
     NO_LONGER_CONFLICT = "no_longer_conflict"
     """``WITHDRAWN``: 重算后不再有这条."""
     SUPERSEDED = "superseded"

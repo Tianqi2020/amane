@@ -22,6 +22,7 @@ import structlog
 
 from ...aggregate.identity import (  # (fork)
     FALLBACK_DIMENSION,
+    NO_POSITIVE_CONFLICT_BASIS,
     RESCUE_UNVERIFIED_DIMENSION,
     FileWitness,
     SiteView,
@@ -52,7 +53,6 @@ from ...parsing import (
     duration_judgeable,
     explain_duration_gap,
     judge_duration_group,
-    matching_site_runtimes,
 )
 from ...parsing.actor_name import normalize_actor_name, split_actor_aliases
 from .base import RowRejudger
@@ -154,15 +154,25 @@ class IdentityRejudger(RowRejudger):
         if mismatch is None:
             return RejudgeOutcome.WITHDRAW, f"按现行容差, 文件总时长与标称片长 {facts.runtime} 分钟相符", {}
         site_map = await self._site_runtime_map(row.metadata_id)
-        hits = matching_site_runtimes(
-            site_map, durations, percent=cfg.duration_tolerance_percent, minutes=cfg.duration_tolerance_minutes
+        source = await self._repo.get_metadata(row.metadata_id)  # (fork)
+        hits, context = IdentityReviewsRepoMixin._mgs_edition_hits(
+            site_map,
+            source.raw if source is not None else {},
+            durations,
+            percent=cfg.duration_tolerance_percent,
+            minutes=cfg.duration_tolerance_minutes,
         )
         if hits:
             site, runtime = next(iter(hits.items()))
-            context = IdentityReviewsRepoMixin._mgs_context(site_map, hits)
+            bonus = next((c.get("bonus") for c in context if c.get("bonus")), None)
+            matched = (
+                f"来源 {site} 的普通版 {runtime} 分＋特典 {bonus} 分相符"
+                if bonus
+                else f"来源 {site} 的片长 {runtime} 分钟相符"
+            )
             return (
                 RejudgeOutcome.WITHDRAW,
-                f"文件总时长与来源 {site} 的片长 {runtime} 分钟相符: MGS 配信版 (可能含特典), 不算片长不符",
+                f"文件总时长与{matched}: MGS 配信版 (可能含特典), 不算片长不符",
                 {"context": context, "matched_site": site},
             )
         meta = await self._repo.get_metadata(row.metadata_id)
@@ -298,6 +308,11 @@ class IdentityRejudger(RowRejudger):
                 and isinstance(snap, dict)
                 and isinstance(snap.get(IDENTITY_MARK), dict)
                 and snap[IDENTITY_MARK].get("state") in ("disputed", "held")
+                # (fork) 库里本来就是 held (没供值), 现在按硬冲突改排除: 没有值要收回
+                and not (
+                    snap[IDENTITY_MARK].get("state") == "held"
+                    and judgement.excluded[site].basis == NO_POSITIVE_CONFLICT_BASIS
+                )
                 # (fork) 以前用旧 NFO 当证人判出来的标记 (``is_nfo_witness_mark``) 已作废, 与离线重算 (``_rejudge_conflict``) 一致: 不拿它挡重判
                 and not is_nfo_witness_mark(snap[IDENTITY_MARK])
                 for key, snap in raw.items()

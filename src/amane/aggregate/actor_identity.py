@@ -552,6 +552,8 @@ class FieldVote:
     调用方要记一条已结案的记录供改判."""
 
     whole_set: tuple[str, ...] = ()
+    kept_filled: bool = False
+    """(fork) 打平时留了库里现值 (见 ``_keep_filled_ties``)."""
     """(fork) 三围逐项投票拼出了哪个来源都没有的一套, 改用了某些来源写的整套 (``_settle_measurement_set``): 写这一整套的站; 罩杯在其中取."""
 
     @property
@@ -559,6 +561,8 @@ class FieldVote:
         """(fork) 打平后怎样定的, 写进结案记录."""
         if self.tiebreak == "backing":
             return f"同档的独立来源票数相同, 取作品核对通过的来源支持更多的 {self.winner_site} 的值"
+        if self.kept_filled:
+            return f"独立来源票数相同, 分不出哪个错, 留库里现值 ({self.winner_site} 也这样写)"
         return f"独立来源票数相同, 按资料来源顺序取 {self.winner_site} 的值"
 
 
@@ -1372,6 +1376,7 @@ def resolve_site_results(
     page_ids: Mapping[str, Mapping[str, str]] | None = None,
     two_people: Mapping[str, str] | None = None,
     borrowed: Mapping[str, str] | None = None,
+    filled: Mapping[str, object] | None = None,
 ) -> Resolution:
     """核对每个站点结果并计票. ``results`` 里取不到的站 (``None``) 忽略; ``order`` 是资料来源顺序 (取值先到者优先).
 
@@ -1657,6 +1662,7 @@ def resolve_site_results(
         tiers=tiers,
         height_gap=height_gap,
     )
+    _keep_filled_ties(res.votes, filled or {})  # (fork)
     apply_year_only_rule(res.votes)
     current = {**(library or {}), **(stored or {})}
     settle_votes(
@@ -1668,6 +1674,7 @@ def resolve_site_results(
         decided=decided,
         order=order,
         tiers=tiers,
+        filled=filled,
     )  # (fork)
     _settle_measurement_set(res.votes, voting, evidence, current, decided, order)  # (fork)
     for site in usable:
@@ -1675,6 +1682,17 @@ def resolve_site_results(
     res.kept = usable
     settle_unadopted(res, present, refs)  # (fork) 没采用的页面按规则结案
     return res
+
+
+def _keep_filled_ties(votes: dict[str, FieldVote], filled: Mapping[str, object]) -> None:
+    """(fork) 身高三围打平、只按站点顺序取值时, 库里现值 (``filled``) 就是打平的一方则留着: 分不出哪个错, 不换."""
+    for name in ("height", *_MEASUREMENT_SET):
+        vote, value = votes.get(name), filled.get(name)
+        if vote is None or value is None or vote.tiebreak != "priority" or str(value) not in vote.tied:
+            continue
+        if str(value) != str(vote.winner):
+            site = vote.candidates[str(value)][0]
+            votes[name] = dataclasses.replace(vote, winner=value, winner_site=site, kept_filled=True)
 
 
 _MEASUREMENT_SET = ("bust", "waist", "hip")

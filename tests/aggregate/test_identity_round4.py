@@ -15,17 +15,29 @@ from amane.aggregate.edition_decision import (
     decide,
     unmatched_minutes,
 )
-from amane.aggregate.engine import build_graph, execute_graph
+from amane.aggregate.engine import (
+    ExecutionState,
+    FetchGraph,
+    FetchNode,
+    _excluded_cast,
+    _judge_phase,
+    _reopen_exclusions,
+    build_graph,
+    execute_graph,
+)
 from amane.aggregate.identity import (
+    NO_POSITIVE_CONFLICT_BASIS,
     NO_POSITIVE_DIMENSION,
     REISSUE_BASIS,
     FileWitness,
     Judgement,
+    SiteExclusion,
     build_views,
     judge_new_sites,
     judge_sites,
     titles_identical,
 )
+from amane.aggregate.rescue import RescueExclusion, RescueReason
 from amane.crawlers.models import FileDuration, MediaMetadata, SearchQuery
 from tests.aggregate.test_engine import MockCrawler
 
@@ -255,9 +267,18 @@ def _qbd002_javbus() -> MediaMetadata:
     return _m("QBD-002", title="GangナンパBus 2", runtime=131, studio="グローリークエスト", publisher="QUEENBUS")
 
 
-def test_second_phase_site_without_positive_match_is_held() -> None:
+def test_second_phase_site_without_positive_match_but_hard_conflict_is_excluded() -> None:
     main_views = build_views(list(_qbd002_main().items()))
     out = judge_new_sites(build_views([("javbus", _qbd002_javbus())]), main_views, "dmm", (), _fd(114.3))
+    assert "javbus" in out.excluded and out.excluded["javbus"].basis == NO_POSITIVE_CONFLICT_BASIS
+    assert not out.excluded["javbus"].needs_review
+    assert not out.held and not out.disputed
+
+
+def test_second_phase_site_without_positive_match_and_no_conflict_is_held() -> None:
+    main_views = build_views(list(_qbd002_main().items()))
+    other = _m("QBD-002", title="GangナンパBus 2")
+    out = judge_new_sites(build_views([("javbus", other)]), main_views, "dmm", (), _fd(114.3))
     assert "javbus" in out.held and out.held["javbus"].basis == NO_POSITIVE_DIMENSION
     assert not out.excluded and not out.disputed
 
@@ -296,9 +317,12 @@ def _priority(sites: list[str]) -> defaultdict:
     return defaultdict(lambda: list(sites))
 
 
+@pytest.mark.parametrize("conflicting", [False, True])
 @pytest.mark.asyncio
-async def test_engine_second_phase_held_site_gives_no_links() -> None:
-    data = _with_refs({**_qbd002_main(), "javbus": _qbd002_javbus()})
+async def test_engine_second_phase_unmatched_site_gives_no_links(conflicting: bool) -> None:
+    """没有正面一致的第二段站: 只有标题的 held, 另有硬冲突 (片商、片长) 的排除; 两种都不给链接."""
+    other = _qbd002_javbus() if conflicting else _m("QBD-002", title="GangナンパBus 2")
+    data = _with_refs({**_qbd002_main(), "javbus": other})
     order = ["dmm", "waap", "r18dev", "javlibrary", "javdb", "javbus"]
     graph = build_graph(_priority(order), {})
     crawlers = {site: MockCrawler(meta) for site, meta in data.items()}
@@ -309,7 +333,8 @@ async def test_engine_second_phase_held_site_gives_no_links() -> None:
         deferred_sites=frozenset({"javbus"}),
         witness=FileWitness(file_duration=_fd(114.3)),
     )
-    assert any(key.split(":")[0] == "javbus" for key in state.held)
+    marked = state.excluded if conflicting else state.held
+    assert any(key.split(":")[0] == "javbus" for key in marked)
     assert "javbus" not in state.result.source_urls
     assert "javbus" not in state.result.external_ids
 
@@ -567,3 +592,66 @@ async def test_bonus_disc_product_date_does_not_mix_with_standard_runtime() -> N
     assert state.edition is not None and state.edition.undecided
     assert state.result.release_digital == "2016-11-25"
     assert state.result.runtime in (200, 204)
+
+
+def _no_positive(key: str) -> SiteExclusion:
+    return SiteExclusion(
+        site=key,
+        main_sites=["dmm"],
+        conflicts_with=["dmm"],
+        dimensions=[NO_POSITIVE_DIMENSION],
+        comparisons={},
+        differences=[],
+        basis=NO_POSITIVE_CONFLICT_BASIS,
+    )
+
+
+def test_reopening_turns_no_positive_exclusions_back_into_held() -> None:
+    """(fork) 锚被质疑时「没有正面一致 + 硬冲突」的排除退回 held, 不变成供值的存疑."""
+    state = ExecutionState(number="QBD-002")
+    state.excluded = {"javbus": _no_positive("javbus")}
+    _reopen_exclusions(state)
+    assert set(state.held) == {"javbus"} and not state.disputed and not state.excluded
+    assert state.held["javbus"].basis == NO_POSITIVE_DIMENSION
+
+
+@pytest.mark.parametrize("demoted", [False, True])
+def test_second_phase_no_positive_exclusion_skips_demoted_sites(demoted: bool) -> None:
+    main = _qbd002_main()
+    node = FetchNode("javbus", None)
+    state = ExecutionState(number="QBD-002")
+    state.main_sites = tuple(main)
+    state.first_site = "dmm"
+    state.fetched = {**{FetchNode(site, None).cache_key: data for site, data in main.items()}}
+    state.witness = FileWitness(file_duration=_fd(114.3))
+    if demoted:
+        state.demoted = {node.cache_key: _no_positive("javbus")}
+    graph = FetchGraph(nodes=[*(FetchNode(site, None) for site in main), node], field_chains={})
+    _, found, _ = _judge_phase(graph, state, build_views([("javbus", _qbd002_javbus())]), [node], {})
+    assert ("javbus" in found) is not demoted
+
+
+def test_excluded_cast_skips_sources_dropped_without_a_conflict() -> None:
+    """(fork) 没核实被丢的兜底结果多半就是本片: 不拿它的名单当另一部片的人; 这次的排除与库里的旧标记同一口径."""
+    unsure = RescueExclusion(
+        site="avbase",
+        main_sites=["dmm"],
+        conflicts_with=[],
+        dimensions=[],
+        comparisons={},
+        differences=[],
+        reason=str(RescueReason.UNSURE),
+    )
+    state = ExecutionState(number="QBD-002")
+    state.fetched = {
+        "avbase": _m("QBD-002", actors=["山川三奈"]),
+        "javbus": _m("QBD-002", actors=["海野二葉"]),
+    }
+    state.excluded = {"avbase": unsure, "javbus": _no_positive("javbus")}
+    stored = {
+        "number": "QBD-002",
+        "actors": [{"name": "青空一花"}],
+        "_identity": {"state": "excluded", "reason": str(RescueReason.NO_REFERENCE)},
+    }
+    out = _excluded_cast(state, {"javdb": stored}, {"avbase", "javbus", "javdb"})
+    assert [names for names, _ in out] == [["海野二葉"]]

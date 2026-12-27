@@ -8,11 +8,12 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
 import pytest
+from parsel import Selector
 
 from amane.config import ActorScrapingConfig, HotSettings
 from amane.crawlers.actor import ActorFetcher, ActorMetadata
 from amane.crawlers.actor.sites.sougouwiki import parse_page
-from amane.crawlers.cast_names import cast_roster_scope, clean_cast_names, has_cast_note
+from amane.crawlers.cast_names import cast_roster_scope, clean_cast_names, has_cast_note, split_role_labels
 from amane.db.models import FacetKind
 from amane.enums import ActorGender, SiteName
 from amane.handlers.actor_scrape import ActorScrapeHandler
@@ -21,7 +22,7 @@ from amane.utils.name_key import match_key
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
-from amane.crawlers.sites.sougouwiki_film import parse_table_page
+from amane.crawlers.sites.sougouwiki_film import _cast_of, parse_table_page
 
 
 @pytest.mark.parametrize(
@@ -270,3 +271,46 @@ def test_costar_display_name_keeps_the_current_name_of_a_dmm_style_old_name_brac
 )
 def test_editor_note_after_a_mark_is_not_a_name(raw: str, expected: list[str]) -> None:
     assert clean_cast_names(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("甲野花子　妻：乙川桜", "甲野花子／乙川桜"),
+        ("甲野花子\tエキストラ：乙川桜", "甲野花子／乙川桜"),
+        ("彼女役：乙川桜", "乙川桜"),
+        ("甲野花子　エキストラ(彼女役)：乙川桜", "甲野花子／乙川桜"),
+        ("甲野花子", "甲野花子"),
+    ],
+)
+def test_role_labels_split_into_names(raw: str, expected: str) -> None:
+    from amane.crawlers.cast_names import split_role_labels
+
+    assert split_role_labels(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("甲野花子、妻：乙川桜", "甲野花子／乙川桜"),
+        ("甲野花子／妻：乙川桜", "甲野花子／乙川桜"),
+        ("甲野花子＋総集編：", "甲野花子"),
+        ("甲野花子＋おまけ：乙川桜", "甲野花子／乙川桜"),
+        ("甲野花子\u3000#4：全員", "甲野花子"),
+        ("甲野花子\u3000DISC B：乙川桜", "甲野花子／乙川桜"),
+        ("甲野花子\u3000順不同\u3000エキストラ：", "甲野花子"),
+        ("甲野花子\u3000旧名：乙川桜", "甲野花子（乙川桜）"),
+        ("甲野花子／別名：乙川桜", "甲野花子（乙川桜）"),
+        ("甲野花子／乙川桜", "甲野花子／乙川桜"),
+        ("甲野花子\u3000監督：乙川桜", "甲野花子"),
+        ("甲野花子／男優：丙山一郎\u3000妻：乙川桜", "甲野花子／乙川桜"),
+        ("甲野花子／：39〜49パイ目", "甲野花子"),
+    ],
+)
+def test_split_role_labels(raw: str, expected: str) -> None:
+    assert split_role_labels(raw) == expected
+
+
+def test_film_page_cast_cell_keeps_both_people_around_a_label() -> None:
+    cell = Selector(text="<table><tr><td>甲野花子、妻：乙川桜</td></tr></table>").xpath("//td")[0]
+    assert _cast_of(cell) == ("甲野花子", "乙川桜")
