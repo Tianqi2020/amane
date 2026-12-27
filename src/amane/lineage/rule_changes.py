@@ -480,7 +480,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
     ),
     RuleChange(
         id="actor-sole-source-profile",
-        title="单一来源演员资料页不是占位、没有冲突就采用, 不要求作品对得上、信息较全",
+        title="单一来源演员资料页不是占位、没有冲突就采用; 只靠短名对上的不算, 标题零重合只进待审",
         effective_at=datetime(2026, 12, 27, 18, 10, tzinfo=UTC),
         commit="",
         subject="actor",

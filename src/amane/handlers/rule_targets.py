@@ -406,11 +406,16 @@ async def _outdated_own_rows(repo: Repository, actor_ids: Sequence[int]) -> set[
 
 
 async def _held_pages_with_works(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
-    """(fork) 有作品表的资料页还在待审的演员: 单一来源口径改了的只会改到这些."""
+    """(fork) 单一来源口径改了的只会改到这些演员: 有作品表的资料页还在待审; 或以前凭单一来源采用过 / 凭标题零重合判过不是同一人."""
     found: set[int] = set()
     for actor_id in actor_ids:
         records = await repo.list_actor_identity_records(actor_id)
-        if any(r.status == SiteStatus.HELD and r.listed_films > 0 for r in records):
+        if any(
+            (r.status == SiteStatus.HELD and r.listed_films > 0)
+            or "唯一的信息来源" in r.reason
+            or "部影片一部都对不上: 不是同一人" in r.reason
+            for r in records
+        ):
             found.add(actor_id)
     return found
 

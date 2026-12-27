@@ -61,6 +61,7 @@ from .actor_basis import KIND_MULTI, LEGACY_NFO_SOURCE, VOTE_FIELDS, basis_key, 
 from .actor_cup_pick import pair_cup_with_bust, pick_set_cup  # (fork)
 from .actor_identity_rules import (
     DEFAULT_FEMALE_ONLY_SITES,
+    MIN_TITLE_ONLY_REVIEW_FILMS,
     IdentityRules,
     SourceVerdict,
     has_real_profile,
@@ -1613,9 +1614,12 @@ def resolve_site_results(
         a = res.assessments[site]
         named_linked = _alias_supported(site, meta, display_keys, known)
         named = "展示名只出现在页面别名里" if named_linked else "页面名字里没有展示名"
+        full_linked = _full_name_linked(site, meta, display_keys, known)  # (fork, 用户 12-27) 短名 / 罗马字对上不算
+        if named_linked and not full_linked:
+            named = f"{named} (对得上的只有短名或罗马字)"
         # (fork) 「唯一的信息来源」看所有还在的页面 (几个没锚定的页面互相报同一个错人时, 谁也不是唯一来源)
         verdict, why = _unsettled_verdict(
-            site, meta, a, anchored, rules, others_with_profile=usable, name_linked=named_linked, shown=display_name
+            site, meta, a, anchored, rules, others_with_profile=usable, name_linked=full_linked, shown=display_name
         )
         if (
             verdict is SourceVerdict.USE
@@ -1623,7 +1627,7 @@ def resolve_site_results(
             res.reasons[site] = f"页面主名不是这个演员, {named}; {why}"
             continue
         if (
-            verdict is not SourceVerdict.NOT_SAME
+            a.window < MIN_TITLE_ONLY_REVIEW_FILMS  # 标题窗口内零重合的只进审核, 不靠生日放行
             and key in stored_known  # 通用名别名也算: 还要生日一致; 页面不必列新艺名
             and (backer := _birthday_backed_by(site, res, usable, anchored, placeholders))
         ):
@@ -1631,10 +1635,7 @@ def resolve_site_results(
             res.assessments[site] = dataclasses.replace(a, detail={**a.detail, FILL_ONLY: True})
             fill_only.add(site)
             continue
-        if verdict is SourceVerdict.NOT_SAME:
-            res.status[site] = SiteStatus.FOREIGN
-            res.reasons[site] = why
-        elif verdict is SourceVerdict.NO_USE:
+        if verdict is SourceVerdict.NO_USE:
             res.status[site] = SiteStatus.UNUSED
             res.reasons[site] = f"页面主名不是这个演员, {named}; {why}"
         else:
@@ -2477,6 +2478,17 @@ def _main_name_known(
 def _trusted(key: str, origin: frozenset[str], group: str) -> bool:
     """库里的别名可信: 没有站点记录过它, 或记录过它的站里有别的独立来源的站."""
     return not origin or any(source_group(o) != group for o in origin)
+
+
+def _full_name_linked(
+    site: str, meta: ActorMetadata, display_keys: set[str], known: Mapping[str, frozenset[str]]
+) -> bool:
+    """(fork) 页面的主名或别名与展示名 / 可信别名完全相等, 且这个名字不是通用名 (``is_generic_name``)."""
+    group = source_group(site)
+    return any(
+        not is_generic_name(key) and (key in display_keys or (key in known and _trusted(key, known[key], group)))
+        for key in _identity_keys(meta)
+    )
 
 
 def _alias_supported(

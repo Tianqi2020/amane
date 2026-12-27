@@ -8,7 +8,7 @@
    只是同名、没有作品证据的不算. JavLibrary 的演员栏只列女演员, 但 TS / 伪娘也会列进去, 所以它只算
    参考 (``javlibrary_cast``), (fork) 不再单凭它判女性; 有变性 / 伪娘标记 (confirmed / suspected) 或影片带官方类型标签 (``ts_genres``) 时说明里点明.
 2. **单一来源的处置** (``judge_unsettled_source``): 作用于没有作品证据、本来要进审核的来源.
-   只给标题的页面与库里窗口内的影片一部都对不上 -> 不是同一人 (不进审核); 它是这个人唯一的信息来源、不是占位 (占位 = 名字是占位名, 或没有资料项、
+   只给标题的页面与库里窗口内的影片一部都对不上 -> 不采用, 进审核 (不判不是同一人); 它是这个人唯一的信息来源、不是占位 (占位 = 名字是占位名, 或没有资料项、
    没有头像、也没有作品表)、没有别的来源冲突时采用 (``USE``, 依据记进身份记录, 与别的来源冲突由逐字段计票处理; 用户 12-27), 不要求作品对得上、
    资料多少; 别的没有作品表的页面不用也不进审核. 单一来源有作品对得上 (哪怕 1 部) 就已是作品证据 ``CONFIRMED``, 在 ``resolve_site_results`` 里直接采用
    (依据记进身份记录; 与别的来源冲突由逐字段计票转人工审), 不经过这里.
@@ -76,8 +76,8 @@ DEFAULT_ANONYMOUS_PATTERNS: tuple[str, ...] = (
 )
 
 
-MIN_TITLE_ONLY_FOREIGN_FILMS = 3
-"""只靠标题比对的站点 (``judge_unsettled_source``): 窗口内库里至少这么多部一部都对不上才判不是同一人 (用户 12-21 改口径前的老规则, 只留给这一条)."""
+MIN_TITLE_ONLY_REVIEW_FILMS = 3
+"""只靠标题比对的站点 (``judge_unsettled_source``): 窗口内库里至少这么多部一部都对不上就不采用, 进审核 (零重合不判不是同一人, 用户 12-27)."""
 
 
 @dataclass(frozen=True)
@@ -189,7 +189,6 @@ def infer_gender(signals: GenderSignals) -> tuple[GenderVerdict, str, str]:
 class SourceVerdict(StrEnum):
     USE = "use"
     """(fork) 采用: 唯一的信息来源、不是占位 (有资料 / 头像 / 作品)、没有冲突 (用户 12-18 #9, 12-27); 与别的来源冲突由逐字段计票处理."""
-    NOT_SAME = "not_same"
     NO_USE = "no_use"
     REVIEW = "review"
 
@@ -233,9 +232,9 @@ def judge_unsettled_source(
     (fork) 单一来源的口径 (用户 12-18 #9, 12-27 选「不是占位、不冲突都可以用」, 不再要求有作品对得上、信息较全):
     占位 = 名字是占位名 / 匿名写法, 或页面没有资料项、没有头像 (别名不算) 也没有作品表. 它是这个人唯一的信息来源 (``sole_info_source``:
     没有锚定的别的来源; ``exclusive``: 也没有别的没锚定的页面; 几个没锚定的页面互相报同一个人不算佐证)、不是占位、展示名 / 可信别名在页面
-    别名里有名字联系 (``name_linked``) -> 采用 (``USE``, 之后与别的来源冲突由逐字段计票处理); 唯一来源但不满足这些 -> 进审核.
+    别名里有完整名字联系 (``name_linked``: 通用名, 即短假名 / 罗马字等, 对上的不算) -> 采用 (``USE``, 之后与别的来源冲突由逐字段计票处理); 唯一来源但不满足这些 -> 进审核.
     页面列了作品而库里有她的影片时, 另有已采用的页面 (``other_pages``, 哪怕它只有作品表) 就不算单一来源, 照多来源规则: 作品对不上不采用.
-    算冲突不采用的: 只给标题的页面窗口内库里影片一部都对不上 (``window``, 判不是同一人); 展示名是通用名 (``common_name``)、页面列了作品而库里
+    不采用的: 只给标题的页面窗口内库里影片一部都对不上 (``window``, 进审核; 零重合不判不是同一人); 展示名是通用名 (``common_name``)、页面列了作品而库里
     她的影片一部都不在里面 (页面列着这个名字多半只是同名的另一个人, 进审核). 有别的来源在则不用."""
     if common >= 1:  # 防御: 上游已判 CONFIRMED, 正常走不到
         return SourceVerdict.REVIEW, f"作品对上 {common} 部但没有被采用, 请人核对"
@@ -243,10 +242,10 @@ def judge_unsettled_source(
     can_use = sole_info_source and exclusive and name_linked and not placeholder
     basis = "有资料或头像" if has_profile else "有作品表"
     if listed > 0:
-        if window >= MIN_TITLE_ONLY_FOREIGN_FILMS:
+        if window >= MIN_TITLE_ONLY_REVIEW_FILMS:
             return (
-                SourceVerdict.NOT_SAME,
-                f"页面列出 {listed} 部作品, 库里窗口内 {window} 部影片一部都对不上: 不是同一人",
+                SourceVerdict.REVIEW,
+                f"页面列出 {listed} 部作品, 库里窗口内 {window} 部影片一部都对不上: 没有采用, 请人核对",
             )
         if other_pages and not library_empty:  # 多来源: 作品对不上的页面不采用
             can_use = False

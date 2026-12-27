@@ -202,7 +202,7 @@ def test_official_conflict_ratio_decides_foreign_and_is_configurable() -> None:
 @pytest.mark.parametrize(
     ("kwargs", "verdict"),
     [
-        ({"listed": 10, "common": 0, "window": 4}, SourceVerdict.NOT_SAME),
+        ({"listed": 10, "common": 0, "window": 4}, SourceVerdict.REVIEW),
         ({"listed": 0}, SourceVerdict.NO_USE),
         # (fork, 用户 12-18 #9) 占位只看资料: 只有名字没有资料 / 头像 / 作品 -> 不用; 唯一来源有资料或头像、有名字联系、没有别的没锚定页面 -> 采用
         ({"listed": 0, "sole_info_source": True}, SourceVerdict.NO_USE),
@@ -223,7 +223,7 @@ def test_official_conflict_ratio_decides_foreign_and_is_configurable() -> None:
         ({"listed": 5, "sole_info_source": True, "has_profile": True, "exclusive": False}, SourceVerdict.REVIEW),
         ({"listed": 5, "sole_info_source": True, "has_profile": True, "name_linked": False}, SourceVerdict.REVIEW),
         ({"listed": 5, "sole_info_source": True, "placeholder_entry": True}, SourceVerdict.REVIEW),
-        ({"listed": 5, "window": 4, "sole_info_source": True, "has_profile": True}, SourceVerdict.NOT_SAME),
+        ({"listed": 5, "window": 4, "sole_info_source": True, "has_profile": True}, SourceVerdict.REVIEW),
         ({"listed": 5, "window": 0}, SourceVerdict.REVIEW),
         ({"listed": 5, "common": 2}, SourceVerdict.REVIEW),  # 防御分支: 上游已判 CONFIRMED, 不会走到这里
     ],
@@ -305,11 +305,44 @@ def test_unmatched_works_page_is_not_sole_when_an_adopted_page_has_only_works() 
 
 def test_sole_page_with_unmatched_works_under_a_common_name_stays_in_review() -> None:
     """展示名多人共用 (短假名) 时, 列着这个名字而没有她任何影片的页面可能是另一个人: 仍进审核."""
-    page = ActorMetadata(name="别名写法", aliases=["ゆら"], film_numbers=["ZZZ-009"], birthday="1995-03-04")
+    page = ActorMetadata(name="别名写法", aliases=["由良かな"], film_numbers=["ZZZ-009"], birthday="1995-03-04")
     res = resolve_site_results(
-        {"minnano": page}, build_film_refs(_LIBRARY_FILM), display_name="ゆら", order=["minnano"]
+        {"minnano": page},
+        build_film_refs(_LIBRARY_FILM),
+        display_name="ゆら",
+        order=["minnano"],
+        known_names={"由良かな": frozenset()},
     )
     assert res.status["minnano"] is SiteStatus.HELD and "多人共用" in res.reasons["minnano"]
+
+
+@pytest.mark.parametrize(
+    ("alias", "known"),
+    [("なつみ", "なつみ"), ("Natsumi", "Natsumi")],
+    ids=["short-kana", "romaji"],
+)
+@pytest.mark.parametrize("works", [[], ["ZZZ-009"]], ids=["no-works", "works"])
+def test_sole_page_linked_only_by_a_short_or_romaji_name_is_not_adopted(
+    alias: str, known: str, works: list[str]
+) -> None:
+    """(用户 12-27) 只靠短别名 / 罗马字对上的页面不算对上: 页面主名是别人, 不采用."""
+    page = ActorMetadata(name="架空別人", aliases=[alias], film_numbers=works, birthday="1995-03-04")
+    res = resolve_site_results(
+        {"minnano": page},
+        build_film_refs(_LIBRARY_FILM),
+        display_name="架空夏海",
+        order=["minnano"],
+        known_names={known: frozenset()},
+    )
+    assert res.status["minnano"] is SiteStatus.HELD and "短名或罗马字" in res.reasons["minnano"]
+
+
+def test_title_only_page_with_no_match_in_window_goes_to_review_not_foreign() -> None:
+    """(用户 12-27) 零重合只是不采用: 只给标题的页面对不上也不判不是同一人."""
+    library = build_film_refs((f"AAA-{i:03}", [f"題名{i}"], "2020-01-01") for i in range(1, 5))
+    page = ActorMetadata(name="架空別人", aliases=["演员子"], film_titles=["別の作品"], films_complete=True)
+    res = resolve_site_results({"minnano": page}, library, display_name="演员子", order=["minnano"])
+    assert res.status["minnano"] is SiteStatus.HELD and "一部都对不上" in res.reasons["minnano"]
 
 
 def test_sole_page_that_conflicts_with_official_casts_is_not_adopted() -> None:
