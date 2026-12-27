@@ -829,8 +829,9 @@ class SourcesPurger:
                 conn = await self._store.connection()
                 rows = await ao.history_rows(conn, PURGE_LOG, {"action": ACTION_PURGE, "decided_by": DECIDED_AUTO})
                 done = [r for r in rows if r["scope"] == SCOPE_MISS_PAGES]
-                if done and now - datetime.fromisoformat(done[-1]["created_at"]) < _AUTO_INTERVAL:
-                    self._last_miss_auto = datetime.fromisoformat(done[-1]["created_at"])
+                last: datetime | None = datetime.fromisoformat(done[-1]["created_at"]) if done else None
+                if last is not None and now - last < _AUTO_INTERVAL:
+                    self._last_miss_auto = last
                     return None
                 self._last_miss_auto = now
                 return await self.purge_miss_pages(retention_days=retention_days, decided_by=DECIDED_AUTO)
