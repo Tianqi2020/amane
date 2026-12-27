@@ -2420,7 +2420,7 @@ async def test_solver_warmup_failure_does_not_send_the_page() -> None:
 
 @pytest.mark.asyncio
 async def test_solver_javlibrary_has_no_warmup() -> None:
-    assert set(solver_warmup_urls()) == {"xslist"}
+    assert set(solver_warmup_urls()) == {"surugaya", "xslist"}
     direct: list[str] = []
     solver, web = _warmup_solver([_SOLVER_OK], direct)
 
