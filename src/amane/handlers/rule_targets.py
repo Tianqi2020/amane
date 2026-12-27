@@ -237,6 +237,16 @@ async def _edition_cover_films(repo: Repository, lineage: LineageStore, sources:
     }
 
 
+async def _nfo_sourced_tags(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """库里的标签取自旧 NFO 的片 (旧 NFO 的标签现在一概不用, 这些值要撤下)."""
+    return await repo.metadata_ids_sourced_from(str(SiteName.LOCAL_NFO), str(MetadataField.TAGS))
+
+
+async def _nfo_sourced_values(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """库里有字段取自旧 NFO 的片 (网上找得到的要撤下; 找不到的重算照旧保持)."""
+    return await repo.metadata_ids_sourced_from(str(SiteName.LOCAL_NFO))
+
+
 async def _bare_host_images(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """图片字段里有只有图床根地址的网址的片."""
     return {metadata_id async for metadata_id, urls in repo.iter_image_urls() if any(map(is_bare_host, urls))}
@@ -693,6 +703,8 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "unmask-review": _unmask_review_films,
     "costar-own-rows": _open_costar_films,
     "unmask-school-restore": _unmask_school_films,
+    "nfo-tags-unused": _nfo_sourced_tags,
+    "nfo-values-web-found": _nfo_sourced_values,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,
