@@ -7,7 +7,6 @@ import structlog
 from sqlalchemy.sql import operators
 from sqlalchemy.sql.elements import UnaryExpression
 
-from ..rules_cache import WRITE_SESSION_KEY  # (fork)
 from ..shielded import PRE_COMMIT_KEY
 
 #: 写会话 ``info`` 里本事务入队任务所属分组 (``set[int]``) 的键, 提交后据此通知分组计数.
@@ -85,7 +84,6 @@ class RepositoryMixinBase:
         async with self._write_lock, self._session() as session:
             # 本事务新建的演员在 commit 前、同一事务里排上 ACTOR_SCRAPE: 回滚时入队一起撤销, 取消也不丢任务.
             session.info[PRE_COMMIT_KEY] = self._enqueue_created_actors
-            session.info[WRITE_SESSION_KEY] = True  # (fork) 只有写会话用规则缓存
             yield session
             groups = session.info.pop(ENQUEUED_GROUPS_KEY, None)
             relink = session.info.pop(RELINK_AFTER_COMMIT_KEY, None)
