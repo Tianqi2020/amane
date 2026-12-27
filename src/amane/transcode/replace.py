@@ -26,6 +26,7 @@ from ..concurrency.detached import Stalled, progressing, within
 from ..db.cloud115_models import Cloud115OriginalStatus
 from ..db.transcode_models import TranscodeStatus, TranscodeVerdict
 from ..library import fsops
+from ..library.journal import get_journal
 from ..library.outputs import OutputKind, media_arg, owned_by
 from ..library.pack_io import sha1_of
 from ..library.presence import Presence, RootState, probe_path, probe_root
@@ -63,6 +64,15 @@ _LEFT: dict[asyncio.Lock, asyncio.Future[Any]] = {}
 
 class CannotReplace(Exception):
     """换不了, 旧文件没有动 (或已经退回). 说明给用户看."""
+
+
+class NotYet(CannotReplace):
+    """要先换回同一部片的别的碟: 只是先后不对. 任务里先做别的, 回头再试; 一轮下来还被挡才记成这一件的问题."""
+
+    def __init__(self, message: str, *, blocker: str = "") -> None:
+        super().__init__(message)
+        self.blocker = blocker
+        """挡着的那一碟 (碟号与文件名), 给 ``Turner.hold`` 写问题用."""
 
 
 def _busy(film: int) -> bool:
@@ -219,7 +229,11 @@ class Replacer:
                 raise CannotReplace(f"这部片的第 {other} 件转码换到一半, 要先接着做完那一件")
             check = restorable if back else partial(replaceable, rule=self._rule)
             source, sha1 = await check(self._repo, job, media)
-            kept = await within(partial(self._free_kept, job.number or path.stem, path), path=self._keep)
+            turn = plan_of(job).turn
+            saved = None
+            if not back and turn is not None and turn.stage is not None:  # 旧的已经存好在那里
+                saved = next((Path(item.path) for item in turn.files if item.video), None)
+            kept = saved or await within(partial(self._free_kept, job.number or path.stem, path), path=self._keep)
             swap = await within(partial(self._places, path, source, kept, root, back=back), path=path)
             job = await self._save(job, swap)
             try:
@@ -355,8 +369,8 @@ class Replacer:
             def leave(_stop: threading.Event, step: Callable[[], None]) -> None:
                 _leave(aside, None if spare else kept, root, step)
 
-            def drop(*_: object) -> None:
-                _drop_kept(plan.kept, now, _size_of(job, swap))
+            def drop(stop: threading.Event, step: Callable[[], None]) -> None:
+                _drop_kept(plan.kept, now, _size_of(job, swap), stop, step)
 
             await _write(film, leave, patience=_COPY_PATIENCE_S, leave=0)
             if swap.back:
@@ -467,13 +481,21 @@ def _leave(aside: Path, kept: Path | None, root: Path, step: Callable[[], None])
         fsops.remove(aside, library_root=root, kind=OutputKind.VIDEO)
 
 
-def _drop_kept(kept: str | None, final: Path, size: int | None) -> None:
+def _drop_kept(
+    kept: str | None, final: Path, size: int | None, stop: threading.Event, step: Callable[[], None]
+) -> None:
     """(同步) 旧文件换回片库以后, 删掉外面留着的那一份."""
     if kept is None:
         return
     if _size(final) != size:
         raise OSError(f"{final} 不在或变过")
-    fsops.remove(Path(kept), missing_ok=True, kind=OutputKind.VIDEO)
+    copy = Path(kept)
+    if get_journal().active:  # 测试模式里可能要撤回
+        fsops.remove(copy, missing_ok=True, kind=OutputKind.VIDEO)
+    elif copy.exists():
+        if sha1_of(final, stop, step) != sha1_of(copy, stop, step):
+            raise OSError(f"{final} 和存着的旧文件内容不一样, 存着的留着")
+        copy.unlink()
     with suppress(OSError):
         Path(kept).parent.rmdir()
 

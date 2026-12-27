@@ -18,6 +18,16 @@ export function TranscodeReplaceCounts({ result }: { result: TranscodeReplaceRes
           total: result.total ?? 0,
         })}
       </Text>
+      {(result.saved ?? 0) > 0 && (
+        <Text size="xs" c="dimmed">
+          {t("result.saved", { count: result.saved ?? 0 })}
+        </Text>
+      )}
+      {(result.notes ?? []).map((note) => (
+        <Text key={note} size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
+          {note}
+        </Text>
+      ))}
       {problems.slice(0, MAX_PROBLEMS).map((problem) => (
         <Text key={problem} size="xs" c={toneColor("warning")} style={{ overflowWrap: "anywhere" }}>
           {problem}

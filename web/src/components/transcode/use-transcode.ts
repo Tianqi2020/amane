@@ -8,6 +8,7 @@ import {
   transcodeAddMutation,
   transcodeCancelMutation,
   transcodeDropOutputMutation,
+  transcodeOriginalsMoveMutation,
   transcodePauseMutation,
   transcodeRecompareMutation,
   transcodeReplaceMutation,
@@ -29,7 +30,7 @@ export function transcodePoll(status: TranscodeStatusResponse | undefined): numb
   if (status === undefined) return false;
   if (status.phase === "working") return WORKING_POLL_MS;
   const left = (status.counts.pending ?? 0) + (status.counts.working ?? 0);
-  return left + (status.counts.waiting ?? 0) > 0 ? WAITING_POLL_MS : false;
+  return left + (status.counts.waiting ?? 0) + status.turning > 0 ? WAITING_POLL_MS : false;
 }
 
 export function useTranscodeStatus() {
@@ -101,6 +102,12 @@ export function useTranscodeActions() {
     upload: useAppMutation({
       mutationOptions: transcodeUploadMutation(),
       successToast: ({ changed: count }) => t("done.uploading", { count }),
+      toastKind: "submitted",
+      onSuccess,
+    }),
+    move: useAppMutation({
+      mutationOptions: transcodeOriginalsMoveMutation(),
+      successToast: ({ changed: count }) => t("done.moving", { count }),
       toastKind: "submitted",
       onSuccess,
     }),

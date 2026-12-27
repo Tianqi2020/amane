@@ -42,6 +42,8 @@ class Fetched:
     sha1: str | None
     version: str | None
     transcoded: bool
+    folder: str = ""
+    """取回时所在的来源文件夹名."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +70,7 @@ class Original:
             source_mtime_ns=self.mtime_ns,
             source_sha1=self.fetched.sha1 if self.fetched is not None else None,
             version=self.fetched.version if self.fetched is not None else None,
+            plan={"folder": self.fetched.folder} if self.fetched is not None and self.fetched.folder else {},
         )
 
 
@@ -82,7 +85,7 @@ def _by_path(jobs: Iterable[Cloud115Job]) -> dict[tuple[str, int], Fetched]:
         plan = fetched_plan(job)
         for item in plan.files:
             if item.local_path is not None:
-                record = Fetched(job.number, job.variant, item.sha1, plan.version, plan.transcoded)
+                record = Fetched(job.number, job.variant, item.sha1, plan.version, plan.transcoded, plan.folder)
                 found[path_key(item.local_path), item.size] = record
     return found
 

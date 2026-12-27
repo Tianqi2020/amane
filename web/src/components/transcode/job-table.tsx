@@ -81,9 +81,9 @@ export function useAskFirst(status: TranscodeStatusResponse) {
         t("actions.replace"),
         [
           t("confirm.replace", { count: jobs.length, folder: status.replaced_folder }),
+          status.upload_replaced ? t("confirm.replaceUpload") : t("confirm.replaceKeep"),
           worse > 0 ? t("confirm.replaceWorse", { count: worse }) : "",
           near > 0 ? t("confirm.replaceNear", { count: near }) : "",
-          status.upload_replaced ? t("confirm.thenUpload") : "",
         ]
           .filter((part) => part !== "")
           .join(" "),

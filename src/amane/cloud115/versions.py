@@ -22,10 +22,10 @@ from typing import TYPE_CHECKING
 from ..config.manager import Cloud115Grade
 from ..parsing import Mosaic
 from ..parsing.file_info import parse_file_info
-from .classify import MAX_NAME_BYTES
+from .classify import MAX_NAME_BYTES, match_key
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Sequence
 
     from ..config.manager import Cloud115Config
 
@@ -275,6 +275,27 @@ class Versions:
                 contents = (self._by_words(folder, self._contents)[0] for folder in reversed(folders[:depth]))
                 return next((content for content in contents if content is not None), entry)
         return None
+
+    def source_folder(self, path: str, number: str) -> str:
+        """``path`` (归档前的完整路径) 上定出来源的那一层文件夹的原名, 番号文件夹不算; 都定不出时取最近的一层."""
+        folders = path.split("/")[1:-1]
+        key = match_key(number)
+        layers = [
+            depth
+            for depth in range(len(folders), 0, -1)
+            if match_key(parse_file_info(text=folders[depth - 1]).number or "") != key
+        ]
+        transcoded = self.is_transcoded(path)
+        found = next((d for d in layers if self._names_source(folders[:d], transcoded)), None)
+        depth = found or next(iter(layers), None)
+        return folders[depth - 1] if depth is not None else ""
+
+    def _names_source(self, folders: Sequence[str], transcoded: bool) -> bool:
+        """最后一层文件夹本身定得出来源."""
+        rule = self._rules.get("/" + "/".join(folders), ("", False))[0]
+        if rule in self._entries or folders[-1].casefold() in self._folders:
+            return True
+        return not transcoded and self._by_words(folders[-1], self._entries.values())[0] is not None
 
     def seller(self, path: str) -> str | None:
         """FC2 卖家: 名字带 FC2 的文件夹 (不是一部片的) 的下一级, 且它不是来源文件夹、不是番号文件夹."""

@@ -186,6 +186,7 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
   }
   if (alert.code === "cloud115_transfer_stopped") return t("systemAlerts.transferStopped.title");
   if (alert.code === "transcode_stopped") return t("systemAlerts.transcodeStopped.title"); // (fork)
+  if (alert.code === "transcode_turn") return t("systemAlerts.transcodeTurn.title"); // (fork)
   return t("systemAlerts.missingDependency.title", {
     package: alert.params.package ?? "",
     fix: alert.params.fix ?? "",
@@ -280,6 +281,13 @@ function alertBody(t: CommonT, alert: SystemAlertResponse, language?: string): s
     });
     return t("systemAlerts.transcodeStopped.body", { reason });
   }
+  if (alert.code === "transcode_turn") {
+    // (fork)
+    return t("systemAlerts.transcodeTurn.body", {
+      count: Number(alert.params.count ?? 0),
+      error: alert.params.error ?? "",
+    });
+  }
   return t("systemAlerts.missingDependency.body", {
     package: alert.params.package ?? "",
     fix: alert.params.fix ?? "",
@@ -355,6 +363,19 @@ function AlertActions({
         variant="outline"
         color="white"
         renderRoot={(props) => <Link to="/transcode" {...props} />}
+      >
+        {t("systemAlerts.transcodeStopped.open")}
+      </Button>
+    );
+  }
+  if (alert.code === "transcode_turn") {
+    // (fork)
+    return (
+      <Button
+        size="xs"
+        variant="outline"
+        color="white"
+        renderRoot={(props) => <Link to="/transcode" search={{ tab: "replace" }} {...props} />}
       >
         {t("systemAlerts.transcodeStopped.open")}
       </Button>

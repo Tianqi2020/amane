@@ -290,7 +290,7 @@ async def cloud115_jobs_left_behind(
 ) -> Cloud115LeftBehind:
     """不在这个文件夹里的取回影片: 换文件夹时问用户要不要搬过去."""
     folder = config.hot.cloud115.fetch_folder if folder is None else folder.strip()
-    found = await left_behind(repo, folder)
+    found = await left_behind(repo, folder, config.hot.transcode.source_folder)
     places = [str(Path(item.local_path).parent.parent) for left in found for item in left.files if item.local_path]
     return Cloud115LeftBehind(
         folder=folder,
@@ -303,7 +303,7 @@ async def cloud115_jobs_left_behind(
 @router.post("/relocate", status_code=202)
 async def cloud115_jobs_relocate(repo: RepoDep, config: ConfigDep, service: ServiceDep) -> Cloud115JobsChanged:
     """留在原处的取回影片全部搬到现在的文件夹, 一部片一件."""
-    found = await left_behind(repo, config.hot.cloud115.fetch_folder)
+    found = await left_behind(repo, config.hot.cloud115.fetch_folder, config.hot.transcode.source_folder)
     films = {(left.job.match_key, left.job.variant): left.job for left in found}
     for fetched in films.values():
         await service.add(

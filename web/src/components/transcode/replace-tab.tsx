@@ -11,6 +11,7 @@ import { useUrlEnum } from "@/lib/url-state";
 import { FolderNeeded } from "./folder-modal";
 import { JobList } from "./job-list";
 import { idsOf, useAskFirst } from "./job-table";
+import { TranscodeTurningList } from "./turning-list";
 import { useTranscodeActions, useTranscodeStatus } from "./use-transcode";
 
 export const TRANSCODE_REPLACE_VIEWS = ["ready", "unsent", "replaced"] as const;
@@ -36,6 +37,7 @@ export function TranscodeReplaceTab() {
   }[view];
   return (
     <Stack gap="md" style={{ flex: 1, minHeight: 0 }}>
+      {data.turning > 0 && <TranscodeTurningList status={data} />}
       <TabToolbar
         start={
           <EnumToggle

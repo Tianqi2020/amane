@@ -69,7 +69,7 @@ test("换进片库: 确认框写明旧文件去哪, 取消就什么都不做", a
   const replace = page.getByRole("button", { name: "换进片库", exact: true }).first();
   await replace.click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog).toContainText("replaced, 不删除");
+  await expect(dialog).toContainText("旧的只存在本机, 不传、不删");
   await dialog.getByRole("button", { name: "取消" }).click();
   await expect(dialog).toBeHidden();
   await expect(row(page, ready)).toHaveCount(1);
