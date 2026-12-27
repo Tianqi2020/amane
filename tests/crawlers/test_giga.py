@@ -328,7 +328,8 @@ def _card(href: str, text: str) -> str:
 
 
 def _search_page(*cards: str) -> str:
-    return f"<html><body>{''.join(cards)}</body></html>"
+    heading = '<div id="main_info"><div>【\u3000THPA-17\u3000】検索結果</div></div>'
+    return f"<html><body>{heading}{''.join(cards)}</body></html>"
 
 
 @pytest.mark.asyncio
@@ -367,3 +368,41 @@ async def test_search_without_readable_numbers_keeps_first_card(monkeypatch: pyt
     page = _search_page(_card("/product/index.php?product_id=9", "no number here"))
     monkeypatch.setattr(crawler, "_get_html", AsyncMock(return_value=page))
     assert await crawler._search(SearchQuery("THPA-17")) == "https://www.giga-web.jp/product/index.php?product_id=9"
+
+
+def _home_page(*cards: str) -> str:
+    """(fork) 缺 Referer 时回的首页: 有作品卡片, 没有检索结果标题."""
+    return f'<html><body><div id="main_info">新着作品</div>{"".join(cards)}</body></html>'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "page",
+    [
+        pytest.param(_home_page(), id="没有卡片"),
+        pytest.param(_home_page(_card("/product/index.php?product_id=1", "THPA-170 other")), id="别的作品卡片"),
+        pytest.param(_home_page(_card("/product/index.php?product_id=9", "no number here")), id="读不出品番的卡片"),
+    ],
+)
+async def test_unexpected_search_page_is_retryable_not_a_miss(page: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    crawler = GigaCrawler(client=HttpClient(web=AsyncMock()))
+    monkeypatch.setattr(crawler, "_get_html", AsyncMock(return_value=page))
+    with pytest.raises(SourceError) as caught:
+        await crawler._search(SearchQuery("THPA-17"))
+    assert caught.value.reason is FailureReason.PARSE_ERROR
+
+
+@pytest.mark.asyncio
+async def test_empty_search_result_page_is_a_miss(monkeypatch: pytest.MonkeyPatch) -> None:
+    crawler = GigaCrawler(client=HttpClient(web=AsyncMock()))
+    monkeypatch.setattr(crawler, "_get_html", AsyncMock(return_value=_search_page()))
+    assert await crawler._search(SearchQuery("THPA-17")) is None
+
+
+@pytest.mark.asyncio
+async def test_unexpected_product_page_is_retryable_not_a_miss(monkeypatch: pytest.MonkeyPatch) -> None:
+    crawler = GigaCrawler(client=HttpClient(web=AsyncMock()))
+    monkeypatch.setattr(crawler, "_get_html", AsyncMock(return_value=_home_page()))
+    with pytest.raises(SourceError) as caught:
+        await crawler._scrape(PRODUCT)
+    assert caught.value.reason is FailureReason.PARSE_ERROR
