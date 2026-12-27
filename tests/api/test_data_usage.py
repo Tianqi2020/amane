@@ -7,13 +7,17 @@ import errno
 import io
 import logging
 import os
+import shutil
 import sqlite3
 import sys
+import time
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import timedelta
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import TYPE_CHECKING
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
 import numpy as np
@@ -836,3 +840,127 @@ async def test_a_full_disk_is_reported_as_such_not_as_a_server_error(
     resp = await client.post("data-usage/backups/dismiss", json={"name": None})
 
     assert (resp.status_code, resp.json()["detail"]) == (507, "disk_full")
+
+
+def _database_bytes(items: list[dict], where: dict) -> int:
+    return sum(i["size_bytes"] for i in items if i["type"] == "database" and i["location"] == where["location"])
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_parts_add_up_to_the_full_scan(client: AsyncClient, world: World) -> None:
+    full = (await client.get("data-usage")).json()
+    assert "item_order" not in full
+    parts = {
+        name: (await client.get("data-usage", params={"part": name})).json()
+        for name in ("small", "series_catalog", "resources", "task_logs")
+    }
+    assert [i["key"] for i in parts["series_catalog"]["items"]] == ["data_dir/series_catalog_cache"]
+    assert [i["key"] for i in parts["task_logs"]["items"]] == ["log_dir/task_logs"]
+    order = parts["small"]["item_order"]
+    top = [*parts["small"]["items"], *parts["series_catalog"]["items"]]
+    data = sorted((i for i in top if i["location"] == "data_dir"), key=lambda i: order.index(i["key"]))
+    logs = [i for i in parts["small"]["items"] if i["location"] == "log_dir"]
+    merged = [*data, *parts["resources"]["items"], *logs, *parts["task_logs"]["items"]]
+    for index, where in enumerate(full["locations"]):
+        total = sum(body["locations"][index]["total_bytes"] for body in parts.values())
+        assert total - _database_bytes(merged, where) == where["total_bytes"] - _database_bytes(full["items"], where)
+    # 主库在两次请求之间大小可能变 (WAL), 只比它在不在原位.
+    for item in (*merged, *full["items"]):
+        if item["type"] == "database":
+            item["size_bytes"] = item["file_count"] = 0
+    assert merged == full["items"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_part_cannot_be_combined_with_libraries(client: AsyncClient, world: World) -> None:
+    resp = await client.get("data-usage", params={"part": "small", "include_libraries": True})
+    assert resp.status_code == 422
+
+
+def _count_task_walks(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    walked: list[Path] = []
+
+    def counting(path: Path, **kwargs: Any) -> tuple[int, int]:
+        walked.append(path)
+        return walk_usage(path, **kwargs)
+
+    monkeypatch.setattr("amane.app.data_usage.scan.walk_usage", counting)
+    return walked
+
+
+async def _task_logs(client: AsyncClient) -> tuple[int, int]:
+    (item,) = (await client.get("data-usage", params={"part": "task_logs"})).json()["items"]
+    return item["size_bytes"], item["file_count"]
+
+
+def _later(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    """扫描看到的现在时间往后拨."""
+    now = time.time
+    monkeypatch.setattr("amane.app.data_usage.scan.time", SimpleNamespace(time=lambda: now() + seconds))
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_task_log_size_is_not_remembered_right_after_finishing(
+    client: AsyncClient, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    walked = _count_task_walks(monkeypatch)
+    assert await _task_logs(client) == (800, 1)
+    assert await _task_logs(client) == (800, 1)
+    assert len(walked) == 2
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_settled_task_log_is_counted_once_until_rerun_or_removed(
+    app: FastAPI, client: AsyncClient, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime: AppRuntime = app.state.runtime
+    task_dir = world.log_dir / "tasks" / f"task-{world.done_task_id}"
+    _later(monkeypatch, 3600)
+    walked = _count_task_walks(monkeypatch)
+    assert await _task_logs(client) == (800, 1)
+    # 覆盖写不改目录修改时间: 仍是记住的大小, 也没有再遍历.
+    (task_dir / "task.log").write_bytes(b"x" * 900)
+    assert await _task_logs(client) == (800, 1)
+    assert walked == [task_dir]
+
+    # 重跑过 (finished_at 变了) 就重数.
+    finished = await runtime.repo.list_task_finish_times()
+    old = finished[world.done_task_id]
+    assert old is not None
+    finished[world.done_task_id] = old + timedelta(seconds=1)
+    monkeypatch.setattr(runtime.repo, "list_task_finish_times", AsyncMock(return_value=finished))
+    assert await _task_logs(client) == (900, 1)
+    assert len(walked) == 2
+
+    assert world.done_task_id in runtime.task_log_usage
+    shutil.rmtree(task_dir)
+    assert (await client.get("data-usage", params={"part": "task_logs"})).json()["items"] == []
+    assert world.done_task_id not in runtime.task_log_usage
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_failing_part_cancels_the_others_and_keeps_its_error(
+    app: FastAPI, client: AsyncClient, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime: AppRuntime = app.state.runtime
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def hang() -> list[object]:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return []
+
+    async def fail() -> dict[int, object]:
+        await started.wait()
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(runtime.resource_store, "list_refs", hang)
+    monkeypatch.setattr(runtime.repo, "list_task_finish_times", fail)
+    with pytest.raises(RuntimeError, match="boom"):
+        await scan_data_usage(runtime, include_libraries=False)
+    assert cancelled.is_set()

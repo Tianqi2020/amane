@@ -27,7 +27,7 @@ class Scans:
         self.gate = asyncio.Event()
         monkeypatch.setattr("amane.app.data_usage.scan.scan_data_usage", self.scan)
 
-    async def scan(self, _runtime: Any, *, include_libraries: bool) -> int:
+    async def scan(self, _runtime: Any, *, include_libraries: bool, part: object = None) -> int:
         self.calls.append(include_libraries)
         number = len(self.calls)
         try:
@@ -123,7 +123,7 @@ async def test_failed_shared_scan_reaches_every_waiter_and_the_next_request_resc
     gate = asyncio.Event()
     calls = 0
 
-    async def scan(_runtime: Any, *, include_libraries: bool) -> int:
+    async def scan(_runtime: Any, *, include_libraries: bool, part: object = None) -> int:
         nonlocal calls
         calls += 1
         if calls == 1:

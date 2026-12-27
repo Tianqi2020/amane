@@ -20,6 +20,8 @@
   "empty": "No data found",
   "scanning": "Measuring disk usage. With many files this can take a minute or two",
   "rescanning": "Measuring again; the previous results are shown below",
+  "pending": "Still measuring: {{names}}",
+  "pendingSeparator": ", ",
   "scannedAt": "Measured at {{time}}",
   "librariesScannedAt": "Libraries measured at {{time}}",
   "locations": {
@@ -31,6 +33,7 @@
     "total": "Total {{size}}",
     "free": "{{size}} free on disk",
     "freeUnknown": "Free space unknown",
+    "counting": "Still measuring",
     "scanError": "Scan failed"
   },
   "view": {

@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import os
 import stat
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -14,6 +16,7 @@ import structlog
 from ...db.models import Library, TaskStatus
 from ...handlers.file import collect_live_resource_refs
 from ...library.rules import TRASH_DIRNAME, UNDO_DIRNAME
+from ...observability.log_retention import RECENT_GUARD_SECONDS
 from ...utils.threads import in_thread
 from .fs import disk_free, files_usage, walk_usage
 from .models import (
@@ -23,6 +26,7 @@ from .models import (
     DataUsageItem,
     DataUsageLevel,
     DataUsageLocation,
+    DataUsagePart,
     DataUsageResponse,
     DataUsageType,
     item_key,
@@ -31,8 +35,11 @@ from .models import (
 from .scope import DISPLAY_NAMES, RESOURCES_DIRNAME, data_dir_groups, log_files, scan_resources, task_log_dirs
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from ...media.resource_store import ResourceRef
     from ..runtime import AppRuntime
+    from ..task_log_usage import TaskLogUsageCache
 
 logger = structlog.get_logger()
 
@@ -76,19 +83,21 @@ async def active_task_ids(runtime: AppRuntime) -> set[int]:
 
 
 @in_thread
-def _scan_data_dir_sync(
-    data_dir: Path,
-    rows: list[ResourceRef],
-    live_urls: set[str],
-    live_hashes: set[str],
-) -> list[DataUsageItem]:
+def _scan_data_dir_sync(data_dir: Path, *, series_catalog: bool) -> tuple[list[DataUsageItem], list[str]]:
+    """数据目录顶层条目 (``resources`` 除外); ``series_catalog`` 为真只数系列目录缓存, 否则数它以外的.
+
+    另返回全部顶层类型的条目 key, 按它们在完整结果里的先后.
+    """
     items: list[DataUsageItem] = []
     label = str(data_dir)
 
     def display(kind: DataUsageType) -> str:
         return f"{data_dir}{os.sep}{DISPLAY_NAMES[kind]}"
 
-    for kind, paths in data_dir_groups(data_dir).items():
+    groups = data_dir_groups(data_dir)
+    for kind, paths in groups.items():
+        if (kind is DataUsageType.SERIES_CATALOG_CACHE) is not series_catalog:
+            continue
         size, files = files_usage(paths)
         if files == 0 and kind is not DataUsageType.DATABASE:
             continue
@@ -98,47 +107,102 @@ def _scan_data_dir_sync(
         else:
             path_text = display(kind)
         items.append(make_item(location=DATA_LOCATION, label=label, kind=kind, path=path_text, size=size, files=files))
-
-    resources_dir = data_dir / RESOURCES_DIRNAME
-    scanned = scan_resources(resources_dir, rows, live_urls, live_hashes)
-    for kind, (size, files) in scanned.usage.items():
-        items.append(
-            make_item(location=DATA_LOCATION, label=label, kind=kind, path=display(kind), size=size, files=files)
-        )
-    return items
+    return items, [item_key(DATA_LOCATION, kind) for kind in groups]
 
 
 @in_thread
-def _scan_log_dir_sync(log_dir: Path, active: set[int]) -> list[DataUsageItem]:
-    label = str(log_dir)
-    items: list[DataUsageItem] = []
+def _scan_resources_sync(
+    data_dir: Path,
+    rows: list[ResourceRef],
+    live_urls: set[str],
+    live_hashes: set[str],
+) -> list[DataUsageItem]:
+    scanned = scan_resources(data_dir / RESOURCES_DIRNAME, rows, live_urls, live_hashes)
+    return [
+        make_item(
+            location=DATA_LOCATION,
+            label=str(data_dir),
+            kind=kind,
+            path=f"{data_dir}{os.sep}{DISPLAY_NAMES[kind]}",
+            size=size,
+            files=files,
+        )
+        for kind, (size, files) in scanned.usage.items()
+    ]
+
+
+@in_thread
+def _scan_app_logs_sync(log_dir: Path) -> list[DataUsageItem]:
     size, files = files_usage(log_files(log_dir))
-    if files:
-        items.append(
-            make_item(
-                location=LOG_LOCATION,
-                label=label,
-                kind=DataUsageType.APP_LOGS,
-                path=f"{log_dir}{os.sep}app.log*, request.log*",
-                size=size,
-                files=files,
-            )
+    if not files:
+        return []
+    return [
+        make_item(
+            location=LOG_LOCATION,
+            label=str(log_dir),
+            kind=DataUsageType.APP_LOGS,
+            path=f"{log_dir}{os.sep}app.log*, request.log*",
+            size=size,
+            files=files,
         )
-    task_size, task_files = files_usage(
-        [path for task_id, path in task_log_dirs(log_dir).items() if task_id not in active]
-    )
-    if task_files:
-        items.append(
-            make_item(
-                location=LOG_LOCATION,
-                label=label,
-                kind=DataUsageType.TASK_LOGS,
-                path=f"{log_dir}{os.sep}tasks",
-                size=task_size,
-                files=task_files,
-            )
+    ]
+
+
+def _task_dir_usage(
+    path: Path, task_id: int, finished: dict[int, datetime | None], cache: TaskLogUsageCache
+) -> tuple[int, int]:
+    """(fork) 一个任务日志目录的占用; 结束够久的数一次就记住 (见 ``app/task_log_usage.py``)."""
+    generation = cache.generation
+    finished_at = finished.get(task_id)
+    key = (finished_at, path.stat().st_mtime_ns)  # 数之前取: 数的途中有变化, 下次键对不上
+    known = cache.get(task_id, key)
+    if known is not None:
+        return known
+    newest: list[float] = []
+    errors: list[OSError] = []
+    size, files = walk_usage(path, on_file=lambda st: newest.append(st.st_mtime), on_error=errors.append)
+    settled_before = time.time() - RECENT_GUARD_SECONDS
+    if task_id not in finished:  # 没有数据库记录: 看目录里最新的文件
+        settled = max(newest, default=key[1] / 1e9) < settled_before
+    elif finished_at is None:
+        settled = False
+    else:  # 库里读出来的时间不带时区, 存的是 UTC
+        aware = finished_at if finished_at.tzinfo else finished_at.replace(tzinfo=UTC)
+        settled = aware.timestamp() < settled_before
+    if settled and not errors:  # 有读不到的就不记, 下次再数
+        cache.put(task_id, key, size, files, generation=generation)
+    return size, files
+
+
+@in_thread
+def _scan_task_logs_sync(
+    log_dir: Path, active: set[int], finished: dict[int, datetime | None], cache: TaskLogUsageCache
+) -> list[DataUsageItem]:
+    listed = task_log_dirs(log_dir)
+    cache.retain(listed)
+    task_size = 0
+    task_files = 0
+    for task_id, path in listed.items():
+        if task_id in active:
+            continue
+        try:
+            size, files = _task_dir_usage(path, task_id, finished, cache)
+        except OSError:
+            continue
+        task_size += size
+        task_files += files
+    if not task_files:
+        return []
+    return [
+        make_item(
+            location=LOG_LOCATION,
+            label=str(log_dir),
+            kind=DataUsageType.TASK_LOGS,
+            path=f"{log_dir}{os.sep}tasks",
+            size=task_size,
+            files=task_files,
         )
-    return items
+    ]
 
 
 @in_thread
@@ -206,16 +270,19 @@ class SharedScan:
     waiters: int = 0
 
 
-async def shared_data_usage(runtime: AppRuntime, *, include_libraries: bool) -> DataUsageResponse:
-    """(fork) 同一时刻、``include_libraries`` 相同的请求共用一次扫描; 结束即丢, 不缓存结果.
+async def shared_data_usage(
+    runtime: AppRuntime, *, include_libraries: bool, part: DataUsagePart | None = None
+) -> DataUsageResponse:
+    """(fork) 同一时刻、``include_libraries`` 与 ``part`` 相同的请求共用一次扫描; 结束即丢, 不缓存结果.
 
     某个请求被取消不影响别的请求; 等它的请求全部取消了才取消扫描本身. 清除之后由 ``forget_scans`` 让新请求重扫.
     """
     scans = runtime.data_usage_scans
-    shared = scans.get(include_libraries)
+    wanted = (include_libraries, part)
+    shared = scans.get(wanted)
     if shared is None or shared.task.done():
-        task = asyncio.create_task(scan_data_usage(runtime, include_libraries=include_libraries))
-        shared = scans[include_libraries] = SharedScan(task)
+        task = asyncio.create_task(scan_data_usage(runtime, include_libraries=include_libraries, part=part))
+        shared = scans[wanted] = SharedScan(task)
     shared.waiters += 1
     try:
         return await asyncio.shield(shared.task)
@@ -223,34 +290,94 @@ async def shared_data_usage(runtime: AppRuntime, *, include_libraries: bool) -> 
         shared.waiters -= 1
         if shared.task.done() or not shared.waiters:
             shared.task.cancel()  # 已结束的不受影响
-            if scans.get(include_libraries) is shared:
-                del scans[include_libraries]
+            if scans.get(wanted) is shared:
+                del scans[wanted]
 
 
 def forget_scans(runtime: AppRuntime) -> None:
     """(fork) 清除动过数据: 之后来的请求不再接清除之前开始的扫描 (在等的请求照常拿到结果)."""
-    scans: dict[bool, SharedScan] | None = getattr(runtime, "data_usage_scans", None)
+    scans: dict[tuple[bool, DataUsagePart | None], SharedScan] | None = getattr(runtime, "data_usage_scans", None)
     if scans:
         scans.clear()
 
 
+@dataclass
+class _PartScan:
+    """(fork) 一块的扫描结果."""
+
+    data: list[DataUsageItem] = field(default_factory=list)
+    logs: list[DataUsageItem] = field(default_factory=list)
+    order: list[str] = field(default_factory=list)
+
+
+async def _scan_parts(
+    scanners: dict[DataUsagePart, Callable[[], Awaitable[_PartScan]]], part: DataUsagePart | None
+) -> dict[DataUsagePart, _PartScan]:
+    """(fork) 要的几块同时算; 一块出错时其余取消并等它们收尾, 抛原来的异常 (已在线程里跑的那一段停不下来)."""
+    wanted = list(DataUsagePart) if part is None else [part]
+
+    async def run(name: DataUsagePart) -> _PartScan:
+        return await scanners[name]()
+
+    failed: Exception | None = None
+    tasks: dict[DataUsagePart, asyncio.Task[_PartScan]] = {}
+    try:
+        async with asyncio.TaskGroup() as group:
+            tasks = {name: group.create_task(run(name)) for name in wanted}
+    except ExceptionGroup as errors:
+        failed = errors.exceptions[0]
+    if failed is not None:
+        raise failed
+    return {name: task.result() for name, task in tasks.items()}
+
+
 async def scan_data_usage(
-    runtime: AppRuntime, *, include_libraries: bool, library_timeout: float = LIBRARY_SCAN_TIMEOUT
+    runtime: AppRuntime,
+    *,
+    include_libraries: bool,
+    part: DataUsagePart | None = None,
+    library_timeout: float = LIBRARY_SCAN_TIMEOUT,
 ) -> DataUsageResponse:
     cold = runtime.config.cold
     data_dir = cold.data_dir
     log_dir = cold.log_dir
 
-    async def scan_data() -> list[DataUsageItem]:
-        (live_urls, live_hashes), resources = await asyncio.gather(
+    async def scan_small() -> _PartScan:
+        (items, order), logs = await asyncio.gather(
+            _scan_data_dir_sync(data_dir, series_catalog=False), _scan_app_logs_sync(log_dir)
+        )
+        return _PartScan(data=items, logs=logs, order=order)
+
+    async def scan_series_catalog() -> _PartScan:
+        items, _ = await _scan_data_dir_sync(data_dir, series_catalog=True)
+        return _PartScan(data=items)
+
+    async def scan_resource_dir() -> _PartScan:
+        (live_urls, live_hashes), rows = await asyncio.gather(
             collect_live_resource_refs(runtime.repo), runtime.resource_store.list_refs()
         )
-        return await _scan_data_dir_sync(data_dir, resources, live_urls, live_hashes)
+        return _PartScan(data=await _scan_resources_sync(data_dir, rows, live_urls, live_hashes))
 
-    async def scan_logs() -> list[DataUsageItem]:
-        return await _scan_log_dir_sync(log_dir, await active_task_ids(runtime))
+    async def scan_task_logs() -> _PartScan:
+        active = await active_task_ids(runtime)
+        finished = await runtime.repo.list_task_finish_times()
+        return _PartScan(logs=await _scan_task_logs_sync(log_dir, active, finished, runtime.task_log_usage))
 
-    data_items, log_items = await asyncio.gather(scan_data(), scan_logs())
+    scanned_parts = await _scan_parts(
+        {
+            DataUsagePart.SMALL: scan_small,
+            DataUsagePart.SERIES_CATALOG: scan_series_catalog,
+            DataUsagePart.RESOURCES: scan_resource_dir,
+            DataUsagePart.TASK_LOGS: scan_task_logs,
+        },
+        part,
+    )
+    empty = _PartScan()
+    small, series, resources, task_logs = (scanned_parts.get(name, empty) for name in DataUsagePart)
+    rank = {key: index for index, key in enumerate(small.order)}
+    top_level = sorted([*small.data, *series.data], key=lambda item: rank.get(item.key, len(rank)))
+    data_items = [*top_level, *resources.data]
+    log_items = [*small.logs, *task_logs.logs]
     items = [*data_items, *log_items]
     if not runtime.config.hot.backup.auto_cleanup:  # (fork) 暂不清理备份: 不给点
         for item in items:
@@ -284,4 +411,5 @@ async def scan_data_usage(
         locations=locations,
         libraries_included=include_libraries,
         running_tasks=runtime.running_task_count,
+        item_order=small.order if part is DataUsagePart.SMALL else None,
     )

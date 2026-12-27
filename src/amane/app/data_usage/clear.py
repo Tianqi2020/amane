@@ -275,8 +275,11 @@ async def _clear_task_logs(runtime: AppRuntime) -> _Outcome:
     # 先列目录再取活动任务: 任务先置为执行中才建日志目录, 列到的目录属于活动任务的必在这个集合里.
     listed = await _list_task_dirs(log_dir)
     active = await active_task_ids(runtime)
-    targets = [path for task_id, path in listed.items() if task_id not in active]
-    return await _remove_paths_sync(targets, log_dir)
+    targets = {task_id: path for task_id, path in listed.items() if task_id not in active}
+    try:
+        return await _remove_paths_sync(list(targets.values()), log_dir)
+    finally:  # (fork) 删一半失败时目录修改时间可能不变, 记住的大小一并丢掉
+        runtime.task_log_usage.forget(targets)
 
 
 @in_thread

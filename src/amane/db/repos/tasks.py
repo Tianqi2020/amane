@@ -1327,6 +1327,12 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
             return group
         return None
 
+    async def list_task_finish_times(self) -> dict[int, datetime | None]:  # (fork) 数据管理页
+        """全部任务的 ``id -> finished_at``, 只取这两列."""
+        async with self._session() as session:
+            rows = await session.exec(select(Task.id, Task.finished_at))
+            return {task_id: finished for task_id, finished in rows.all() if task_id is not None}
+
     async def list_queued_deferred_actor_scrapes(self) -> list[tuple[int, int]]:  # (fork) javdb 按需
         """排队中的 javdb 补抓任务 (``ActorScrapePayload.no_defer`` 为真的演员刮削): ``(task_id, actor_id)``."""
         async with self._session() as session:

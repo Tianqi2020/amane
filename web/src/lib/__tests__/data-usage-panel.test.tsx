@@ -6,7 +6,7 @@ import { client as apiClient } from "@/client/client.gen";
 import type { DataUsageResponse } from "@/client/types.gen";
 import { DataUsagePanel } from "@/components/data-usage/data-usage-panel";
 import i18n from "@/i18n";
-import { withLibraryResults } from "@/lib/data-usage";
+import { mergeDataUsageParts, withLibraryResults } from "@/lib/data-usage";
 import { renderAt } from "./route-harness";
 
 const usage = (locations: [string, number][]): DataUsageResponse => ({
@@ -23,13 +23,52 @@ const usage = (locations: [string, number][]): DataUsageResponse => ({
   running_tasks: 0,
 });
 
-/** 只答数据占用; 页面上别的卡片的请求一直挂着. ``body`` 为 null 时占用也不答. */
-function serve(body: DataUsageResponse | null) {
+const item = (
+  location: string,
+  type: DataUsageResponse["items"][number]["type"],
+): DataUsageResponse["items"][number] => ({
+  key: `${location}/${type}`,
+  location,
+  location_label: location,
+  type,
+  path: `/${type}`,
+  size_bytes: 1,
+  file_count: 1,
+  level: "protected",
+  clearable: false,
+  needs_idle_worker: false,
+  error: null,
+});
+
+type Answer = DataUsageResponse | null | ((part: string | null) => DataUsageResponse | null);
+
+const partResult = (
+  at: number,
+  totals: [number, number],
+  items: DataUsageResponse["items"],
+  running: number,
+) => ({
+  updatedAt: at,
+  data: {
+    ...usage([
+      ["data_dir", totals[0]],
+      ["log_dir", totals[1]],
+    ]),
+    items,
+    running_tasks: running,
+  },
+});
+
+/** 只答数据占用; 页面上别的卡片的请求一直挂着. 答案为 null 的那次占用请求也不答. */
+function serve(answer: Answer) {
   apiClient.setConfig({
     baseUrl: "http://localhost",
     fetch: (async (input: Request | string) => {
-      const path = new URL(input instanceof Request ? input.url : input).pathname;
-      if (body == null || path !== "/api/data-usage") return new Promise<Response>(() => {});
+      const url = new URL(input instanceof Request ? input.url : input);
+      const part = url.searchParams.get("part");
+      const body = typeof answer === "function" ? answer(part) : answer;
+      if (body == null || url.pathname !== "/api/data-usage")
+        return new Promise<Response>(() => {});
       return new Response(JSON.stringify(body), {
         headers: { "content-type": "application/json" },
       });
@@ -70,6 +109,51 @@ describe("数据占用的加载", () => {
 
     await show(new QueryClient());
     expect(screen.getByText(i18n.t("dataUsage:scanning"))).toBeTruthy();
+  });
+
+  it("先到的先显示, 没到的有说明", async () => {
+    serve((part) =>
+      part === "small"
+        ? { ...usage([["data_dir", 1]]), items: [item("data_dir", "config")] }
+        : null,
+    );
+    await show(new QueryClient());
+    const note = await screen.findByTestId("usage-pending");
+    expect(note.textContent).toContain(i18n.t("dataUsage:types.series_catalog_cache.name"));
+    expect(note.textContent).toContain(i18n.t("dataUsage:types.task_logs.name"));
+    expect(note.textContent).not.toContain(i18n.t("dataUsage:types.other_data.name"));
+    expect(screen.getByText(i18n.t("dataUsage:types.config.name"))).toBeTruthy();
+    expect(screen.getByText(i18n.t("dataUsage:overview.counting"))).toBeTruthy();
+  });
+
+  it("各块合并后总计与条目顺序正确", () => {
+    const small = partResult(
+      1,
+      [1, 2],
+      [item("data_dir", "config"), item("data_dir", "sr_tools"), item("log_dir", "app_logs")],
+      0,
+    );
+    small.data.item_order = [
+      "data_dir/config",
+      "data_dir/series_catalog_cache",
+      "data_dir/sr_tools",
+    ];
+    const merged = mergeDataUsageParts({
+      small,
+      series_catalog: partResult(2, [10, 0], [item("data_dir", "series_catalog_cache")], 0),
+      resources: partResult(4, [100, 0], [item("data_dir", "image_cache")], 3),
+      task_logs: partResult(3, [0, 20], [item("log_dir", "task_logs")], 0),
+    });
+    expect(merged?.items.map((i) => i.type)).toEqual([
+      "config",
+      "series_catalog_cache",
+      "sr_tools",
+      "image_cache",
+      "app_logs",
+      "task_logs",
+    ]);
+    expect(merged?.locations.map((w) => w.total_bytes)).toEqual([111, 22]);
+    expect(merged?.running_tasks).toBe(3);
   });
 
   it("目录部分用新结果, 媒体库部分沿用上次的", () => {
