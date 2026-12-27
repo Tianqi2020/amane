@@ -16,8 +16,18 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from ...aggregate.actor_merge import NON_INDEPENDENT_SITES, ExtraCostar, costar_is_protected, is_trans_film, name_keys
+from ...aggregate.actor_merge import (
+    NON_INDEPENDENT_SITES,
+    OFFICIAL_ACTOR_SITES,
+    ExtraCostar,
+    costar_is_protected,
+    has_official_list,
+    is_trans_film,
+    live_official_lists,
+    name_keys,
+)
 from ...aggregate.rescue import MIN_COSTAR_GROUPS, CostarIdentity, CostarReason, judge_costar
+from ...aggregate.single_source import official_names_by_source, single_source_doubt  # (fork)
 from ...aggregate.stale import current_sources
 from ...crawlers.cast_names import cast_roster_scope, clean_cast_names, costar_display_name  # (fork)
 from ...crawlers.models import FilmActor
@@ -154,12 +164,15 @@ class CostarRejudger(RowRejudger):
             groups=tuple(row.groups),
             ambiguous=row.reason == CostarReason.IDENTITY_AMBIGUOUS,
         )
+        official_listed, doubt = await self._single_source_context(row, meta, listed)  # (fork)
         status, why = judge_costar(
             extra,
             CostarIdentity(verdict),
             confirmed_by=sites,
             ts_signal=await self._ts_signal(row, meta),
             ts_film=self._ts_film(meta),
+            official_listed=official_listed,
+            doubt=None if official_listed else doubt,
         )
         if str(status) == CostarStatus.ADOPTED.value:  # 聚合模块自带一个同值枚举
             return RejudgeOutcome.NEEDS_RESCRAPE, ADOPT_REASON, None
@@ -184,6 +197,28 @@ class CostarRejudger(RowRejudger):
         if entity is None or not entity.ambiguous:
             return RejudgeOutcome.WITHDRAW, "演员库里这个名字现在只对应一个实体, 不用再指认", None
         return RejudgeOutcome.KEEP, "已在名单里, 名字在演员库对应多个实体, 挂哪个实体待人指认", None
+
+    async def _single_source_context(
+        self, row: CostarRecord, meta: Any, listed: Sequence[str]
+    ) -> tuple[bool, CostarReason | None]:
+        """(fork) 与刮削同一口径: 本片有没有官方名单, 这个单一来源的署名有没有认错人 / 曾用名的疑点 (清单 B-23)."""
+        lists = [
+            [str(a.get("name") if isinstance(a, Mapping) else a) for a in snap.get("actors") or []]
+            for snap in self._web_snapshots(meta)
+        ]
+
+        def same(a: str, b: str) -> bool:
+            return a == b or bool(name_keys(a) & name_keys(b))
+
+        live = live_official_lists(current_sources(getattr(meta, "raw", None)))
+        official = official_names_by_source(list(live.items()), OFFICIAL_ACTOR_SITES)
+        identity = await load_actor_identity(
+            self._repo, [row.name, *listed], exclude_metadata_id=row.metadata_id, number=meta.number
+        )
+        return (
+            has_official_list(official, listed, same),
+            single_source_doubt(row.name, listed, lists, identity, same),
+        )
 
     @staticmethod
     def _web_snapshots(meta: Any) -> list[Mapping[str, Any]]:

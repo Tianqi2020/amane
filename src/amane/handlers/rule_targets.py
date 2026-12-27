@@ -314,6 +314,11 @@ async def _unmask_school_films(repo: Repository, lineage: LineageStore, sources:
     return await asyncio.to_thread(_school_kept, rows)
 
 
+async def _single_source_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork) 有单一来源待审的共演、或有人只凭单一来源加资料 / 作品表补进名单的片."""
+    return await repo.single_source_judged_film_ids()
+
+
 async def _noted_results(lineage: LineageStore, note: str) -> set[int]:
     """现行重算结果是「有差异」且备注里有 ``note`` 的片."""
     conn = await lineage.connection()
@@ -684,6 +689,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "unmask-review": _unmask_review_films,
     "costar-own-rows": _open_costar_films,
     "unmask-school-restore": _unmask_school_films,
+    "cast-b23": _single_source_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,

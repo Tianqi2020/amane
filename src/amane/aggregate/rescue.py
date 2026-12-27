@@ -1314,6 +1314,8 @@ def judge_costar(
     ts_signal: bool = False,
     ts_film: bool = False,
     empty_cast: bool = False,
+    official_listed: bool = True,
+    doubt: CostarReason | None = None,
 ) -> tuple[CostarStatus, CostarReason | None]:
     """一个主名单之外的非男共演: 用户采纳过的直接补; 否则身份对得上且至少两个站点组都列了才补; 只有一个站点组列了的, 演员库里这个人不是占位
     (``PROFILED``) 就补并记依据 (``profile_backed``), 是占位 / 演员库里没有就进待审. 官方名单没列这个人不算反证.
@@ -1327,6 +1329,10 @@ def judge_costar(
 
     (fork) ``empty_cast``: 影片名单为空、没有别的来源 (用户 12-27): 没有冲突就补. 演员库里没确认 (``UNKNOWN``) 不算冲突, 记
     ``SINGLE_SOURCE_NO_CONFLICT`` (资料站作品表缺本片也给 ``UNKNOWN``, 同样不算); 短名只要演员库里不是几个人重名也补. 冲突 (重名 / 反证 / 变性信号 / 只有参考站) 照旧待审.
+
+    (fork) ``official_listed``: 本片有官方名单 (``single_source.has_official_list``). 没有官方名单时, 名单不空也按「单一来源没有冲突就采用」
+    (用户 12-27): ``UNKNOWN`` 同样补, 但短名照旧待审. 有官方名单而它没列这个人时要另有证据 (清单 B-26), ``UNKNOWN`` 仍待审.
+    ``doubt``: 可能是曾用名 / 认错了人 (``single_source.single_source_doubt``), 身份核对没有确认本片时按它待审.
     """
     if approved:
         return CostarStatus.ADOPTED, CostarReason.APPROVED
@@ -1349,13 +1355,17 @@ def judge_costar(
     # (fork) 身份核对确认 (``CONFIRMED``) 但证实本片的演员页与列了她的来源同属一个站点组 (sougouwiki 的演员页与作品表): 不多算独立来源,
     # 按单一来源补入的口径判 (确认比 ``PROFILED`` 更强: 演员页作品表里就有本片, 短名不再当同名的另一个人).
     known = identity in (CostarIdentity.CONFIRMED, CostarIdentity.PROFILED, CostarIdentity.ESTABLISHED)
-    if (known or (empty_cast and identity is CostarIdentity.UNKNOWN)) and extra.groups:
+    unbacked = identity is CostarIdentity.UNKNOWN and (empty_cast or not official_listed)
+    if (known or unbacked) and extra.groups:
         if ts_film:
             return CostarStatus.PENDING, CostarReason.TS_SIGNAL
         if set(extra.groups) <= REFERENCE_ONLY_GROUPS:
             return CostarStatus.PENDING, CostarReason.REFERENCE_ONLY
-        if not empty_cast and identity is CostarIdentity.PROFILED and is_short_costar_name(extra.actor.name):
+        short = identity in (CostarIdentity.PROFILED, CostarIdentity.UNKNOWN) and is_short_costar_name(extra.actor.name)
+        if not empty_cast and short:
             return CostarStatus.PENDING, CostarReason.SHORT_NAME
+        if doubt is not None and identity is not CostarIdentity.CONFIRMED:
+            return CostarStatus.PENDING, doubt
         return CostarStatus.ADOPTED, CostarReason.PROFILE_BACKED if known else CostarReason.SINGLE_SOURCE_NO_CONFLICT
     return CostarStatus.PENDING, CostarReason.SINGLE_SOURCE
 

@@ -19,6 +19,7 @@ from sqlmodel import col, select
 from ...aggregate.actor_fill_only import REFRESHABLE_FIELDS
 from ...aggregate.actor_identity import source_group
 from ...aggregate.costar_gate import unasked_cast_sites
+from ...aggregate.rescue import SINGLE_SOURCE_ADOPTIONS, CostarReason
 from ...crawlers.cast_names import split_role_labels
 from ...crawlers.parsing import NumberMatch, fc2_article_id, fold_number, number_match
 from ...enums import ActorGender, MetadataField, SiteName
@@ -301,6 +302,19 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                 or_(
                     col(CostarRecord.status) == CostarStatus.PENDING,
                     (col(CostarRecord.status) == CostarStatus.ADOPTED) & (col(CostarRecord.reason) == PAGE_ADDED),
+                )
+            )
+            return set((await session.exec(stmt)).all())
+
+    async def single_source_judged_film_ids(self) -> set[int]:
+        """(fork) 单一来源判定 (清单 B-23) 改了会动到的片: 有单一来源待审的共演, 或有人以单一来源加演员库资料 / 作品表证实补进名单的."""
+        async with self._session() as session:
+            stmt = select(col(CostarRecord.metadata_id)).where(
+                or_(
+                    (col(CostarRecord.status) == CostarStatus.PENDING)
+                    & (col(CostarRecord.reason) == CostarReason.SINGLE_SOURCE),
+                    (col(CostarRecord.status) == CostarStatus.ADOPTED)
+                    & col(CostarRecord.reason).in_(sorted(SINGLE_SOURCE_ADOPTIONS)),
                 )
             )
             return set((await session.exec(stmt)).all())

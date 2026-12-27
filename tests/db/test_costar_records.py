@@ -203,6 +203,21 @@ async def test_film_released_after_the_snapshot_is_not_counter_evidence(repo: Re
     assert after != "unknown"
 
 
+async def test_identity_check_ignores_a_number_listed_only_after_the_film(repo: Repository) -> None:
+    """(fork) 作品表只记番号: 表里最早的作品都比本片晚, 那个番号是同号的另一部片, 不算本片证据."""
+    cur = await repo.upsert_metadata(number="NOW-002", release="2012-05-01", actors=["老演员"])
+    async with repo._write_session() as session:
+        actor = (await session.exec(select(Actor).where(Actor.name == "老演员"))).one()
+        assert actor.id
+        actor.raw = {"javdb": {"film_numbers": ["NOW-002"], "films_oldest": "2020-01-01"}}
+        session.add(actor)
+        session.add(ActorIdentityRecord(actor_id=actor.id, site="javdb", evidence="confirmed", status="accepted"))
+        await session.commit()
+        actor_id = actor.id
+    verdicts = await repo.costar_identity_check({"老演员": {actor_id}}, "NOW-002", exclude_metadata_id=cur.id)
+    assert verdicts["老演员"][1] == frozenset()
+
+
 @pytest.mark.parametrize(
     ("records", "expected"),
     [

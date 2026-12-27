@@ -119,6 +119,7 @@ from .actor_merge import (
     costar_matcher,
     find_extra_costars,
     gender_key,
+    has_official_list,
     is_capped_javlibrary,
     is_trans_film,
     library_linked,
@@ -260,6 +261,7 @@ from .series_gate import (
     parse_day,
     series_candidates,
 )
+from .single_source import official_names_by_source, single_source_doubt  # (fork) 单一来源的人怎么判
 from .special_edition import apply_special_edition_tag
 from .stale import (
     CONSENSUS_MARK,
@@ -5607,6 +5609,11 @@ async def _screen_single_source_cast(
         current().warning("cast identity check failed, single-source names held", error=str(error))
         verdicts = {}
     matcher = _Matcher(state.actor_identity)
+    names = [item.name for item, _ in adopted]
+    by_source: dict[SourceKey, list[str]] = {}
+    for item, keys in adopted:
+        for key in keys:
+            by_source.setdefault(key, []).append(item.name)
     judged: list[tuple[FilmActor, tuple[SourceKey, ...], ExtraCostar, CostarStatus, CostarReason | None]] = []
     for item, keys in adopted:
         entity = state.actor_identity.get(item.name)
@@ -5635,6 +5642,7 @@ async def _screen_single_source_cast(
             ts_signal=_costar_protected(state, extra, film=False),
             ts_film=is_trans_film(_costar_texts(state)),
             empty_cast=checked,
+            doubt=single_source_doubt(item.name, names, list(by_source.values()), state.actor_identity, matcher.same),
         )
         judged.append((item, keys, extra, status, reason))
     counts = headcount_verdicts(
@@ -5726,6 +5734,13 @@ async def _supplement_costars(
     judged: list[tuple[ExtraCostar, CostarStatus, CostarReason | None, Seat | None]] = []
     stated = _stated_headcount(state)  # (fork) 片名里的出演人数
     official = _complete_official_lists(stated, sources)  # (fork) 非男人数与片名一致的官方名单 (完整的出演名单)
+    # (fork) 单一来源的人怎么判 (清单 B-23): 有没有官方名单, 各来源名单 (认两个人并列写出), 同番号另一部片写的人
+    lists = [(key, [a.name for a in non_male_actors(actors)]) for key, actors in sources]
+    lists = [(key, names) for key, names in lists if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES]
+    listed = [a.name for a in non_male_actors(state.result.actors)]
+    official_listed = has_official_list(official_names_by_source(lists, OFFICIAL_ACTOR_SITES), listed, matcher.same)
+    excluded_sites = {key.split(":", 1)[0] for key in state.excluded}
+    other_cast = [n for names, _ in _excluded_cast(state, state.snapshots, excluded_sites) for n in names]
     for extra in extras:
         approved = any(matcher.same(extra.actor.name, name) for name in approved_names)
         via_rescue = any(key in by_key for key in extra.sources)
@@ -5747,6 +5762,12 @@ async def _supplement_costars(
             continue
         identity = _strongest_identity(found)
         confirmed_by = {site for verdict, sites in results if verdict == CostarIdentity.CONFIRMED for site in sites}
+        if identity is CostarIdentity.CONFIRMED and any(matcher.same(extra.actor.name, n) for n in other_cast):
+            # (fork) 她也在同番号另一部片的名单里: 作品表只记番号, 证明不了列的是本片
+            identity, confirmed_by = CostarIdentity.UNKNOWN, set()
+        doubt = single_source_doubt(
+            extra.actor.name, listed, [names for _, names in lists], state.actor_identity, matcher.same
+        )
         status, reason = judge_costar(
             extra,
             identity,
@@ -5754,6 +5775,8 @@ async def _supplement_costars(
             confirmed_by=confirmed_by,
             ts_signal=_costar_protected(state, extra, film=False),
             ts_film=is_trans_film(_costar_texts(state)),
+            official_listed=official_listed,
+            doubt=None if official_listed else doubt,
         )
         seat = Seat(
             _seat_kind(status, reason),
