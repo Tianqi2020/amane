@@ -16,7 +16,7 @@ import structlog
 
 from ...config.manager import DiscardPackKind
 from ...db.cloud115_models import Cloud115JobKind, Cloud115JobProblem
-from ...db.transcode_models import Archived, SavedFile, SentPack, TurnStage
+from ...db.transcode_models import Archived, SavedFile, SentPack, Turn, TurnStage
 from ...library.pack_io import MEDIA_NAME
 from ...library.pack_locate import recorded_name
 from ...library.rar import RarError
@@ -31,7 +31,7 @@ from .records import JobFile, JobTrouble, plan_of
 from .sending import Outgoing
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Awaitable, Callable, Sequence
 
     from ...db.cloud115_models import Cloud115Job
     from ...db.models import DiscardPack
@@ -45,6 +45,7 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 _MAX_SAME_NAME = 20
+type Record = Callable[[SentPack], Awaitable[None]]
 _GOING = (TurnStage.SAVING, TurnStage.SAVED, TurnStage.SWAPPED, TurnStage.WRITTEN, TurnStage.CONFIRMED)
 
 
@@ -71,6 +72,16 @@ class TurnUpload:
         owed = stage == TurnStage.SWAPPED and turn.owed
         if turn.back or not (stage in (TurnStage.SAVED, TurnStage.WRITTEN) or owed):
             return
+        try:
+            await self._send(turn, owed=owed)
+        except JobTrouble:
+            now = turn_of(await self._current())
+            if now.back or now.stage != stage:  # 这一件换回去了或已经不在这一步: 不算问题, 不连累别的件
+                return
+            raise
+
+    async def _send(self, turn: Turn, *, owed: bool) -> None:
+        stage = turn.stage
         await self._send_old()
         if stage == TurnStage.SAVED:
             await self._repo.change_transcode_turn(
@@ -107,23 +118,29 @@ class TurnUpload:
         old, digest = turn.old, files_digest(turn.files)
         origin = replace(self._source, generation=0)
         if old is None or old.content != video.sha1 or not await self._on_cloud(old.video):
+            # 只有影片包缺了时, 内容包的记录留着, 在就不重传
+            extras, known = (old.extras, old.digest) if old is not None else (None, "")
+
+            async def keep_old(sent: SentPack) -> None:
+                await self._record(old=Archived(content=video.sha1, video=sent, extras=extras, digest=known))
+
             sent = await self._sent_before(video.sha1)
             if sent is None:
-                sent = await self._send_video(Path(video.path), video.size, "old", origin)
-            old = Archived(content=video.sha1, video=sent)
-            await self._record(old=old)
+                sent = await self._send_video(Path(video.path), video.size, "old", origin, keep_old, video.sha1)
+            else:
+                await keep_old(sent)
+            old = Archived(content=video.sha1, video=sent, extras=extras, digest=known)
         if others and (old.digest != digest or old.extras is None or not await self._on_cloud(old.extras)):
             tree = Path(turn.folder)
             members = [(Path(item.path).relative_to(tree).as_posix(), Path(item.path)) for item in others]
             for item in others:
                 await _intact(item)
-            extras = await self._send_content(old.video, members, tree, "old", origin)
-            await self._record(old=old.model_copy(update={"extras": extras, "digest": digest}))
-        await self._drop_packs()
+            kept = old
 
-    async def _drop_packs(self) -> None:
-        """传完记下了才删本机的包."""
-        await asyncio.to_thread(shutil.rmtree, self._ctx.work / str(self._id), ignore_errors=True)
+            async def keep_data(sent: SentPack) -> None:
+                await self._record(old=kept.model_copy(update={"extras": sent, "digest": digest}))
+
+            await self._send_content(old.video, members, tree, "old", origin, keep_data, digest)
 
     async def _sent_before(self, sha1: str) -> SentPack | None:
         """旧文件就是本程序以前转好又传过的那一个: 用当时传的视频包."""
@@ -142,9 +159,13 @@ class TurnUpload:
         new, content = turn_of(row).new, row.output_sha1
         if new is None or new.content != content or not await self._on_cloud(new.video):
             path = Path(row.output) if row.output is not None else Path(media.path)
-            sent = await self._send_video(path, row.output_size, "new", self._source)
-            new = Archived(content=content, video=sent)
-            await self._record(new=new)
+            extras, known = (new.extras, new.digest) if new is not None else (None, "")
+
+            async def keep_new(sent: SentPack) -> None:
+                await self._record(new=Archived(content=content, video=sent, extras=extras, digest=known))
+
+            sent = await self._send_video(path, row.output_size, "new", self._source, keep_new, content)
+            new = Archived(content=content, video=sent, extras=extras, digest=known)
         files: list[SavedFile] = []
         listed = await library_files(self._repo, media, library, None)
         for name, path, size, mtime_ns in listed:
@@ -158,32 +179,48 @@ class TurnUpload:
                 while not Path(item.path).is_relative_to(tree):
                     tree = tree.parent
             members = [(Path(item.path).relative_to(tree).as_posix(), Path(item.path)) for item in files]
-            extras = await self._send_content(new.video, members, tree, "new", self._source)
-            await self._record(new=new.model_copy(update={"extras": extras, "digest": digest}))
-        await self._drop_packs()
+            made = new
+
+            async def keep_new_data(sent: SentPack) -> None:
+                await self._record(new=made.model_copy(update={"extras": sent, "digest": digest}))
+
+            await self._send_content(new.video, members, tree, "new", self._source, keep_new_data, digest)
         if turn_of(await self._current()).stage == TurnStage.WRITTEN:
             await self._repo.change_transcode_job(self._id, uploaded_at=datetime.now(UTC))
 
-    async def _send_video(self, path: Path, size: int, label: str, source: Provenance) -> SentPack:
+    async def _send_video(
+        self, path: Path, size: int, label: str, source: Provenance, record: Record, tag: str
+    ) -> SentPack:
         if await asyncio.to_thread(_size, path) != size:
             raise JobTrouble(Cloud115JobProblem.PACK_MISSING, f"要传的文件不在了或变过: {path}")
         picture: VideoSize | None = await probe_video_size(path)
         names = self._sender.video_names(source, self._row.cd, picture, fix=is_fix(Path(self._row.source).name))
         report = await asyncio.to_thread(media_report, path, path.name)
         media = [(MEDIA_NAME, f"{report}\n".encode())] if report is not None else []
-        return await self._send(DiscardPackKind.ARCHIVE, ((path.name, path), *media), None, size, label, names, source)
+        return await self._send_pack(
+            DiscardPackKind.ARCHIVE, ((path.name, path), *media), None, size, label, names, source, record, tag
+        )
 
     async def _send_content(
-        self, video: SentPack, members: list[tuple[str, Path]], tree: Path, label: str, source: Provenance
+        self,
+        video: SentPack,
+        members: list[tuple[str, Path]],
+        tree: Path,
+        label: str,
+        source: Provenance,
+        record: Record,
+        tag: str,
     ) -> SentPack | None:
         if not members:
             return None
         base = PurePosixPath(video.path).stem
         names = [f"{base}.data", *(f"{base}-{order}.data" for order in range(2, _MAX_SAME_NAME))]
         size = sum(path.stat().st_size for _, path in members)
-        return await self._send(DiscardPackKind.DATA, tuple(members), tree, size, label, names, source)
+        return await self._send_pack(
+            DiscardPackKind.DATA, tuple(members), tree, size, label, names, source, record, tag
+        )
 
-    async def _send(
+    async def _send_pack(
         self,
         kind: DiscardPackKind,
         members: tuple[tuple[str, Path | bytes], ...],
@@ -192,12 +229,14 @@ class TurnUpload:
         label: str,
         names: Sequence[str],
         source: Provenance,
+        record: Record,
+        tag: str,
     ) -> SentPack:
         ctx = self._ctx
         if size > ctx.space.limit:
             raise JobTrouble(Cloud115JobProblem.NO_SPACE, "临时空间不够: 可以在设置里换临时文件夹或调大上限")
         async with ctx.space.reserve(size):
-            path = ctx.work / str(self._id) / f"{label}-{kind.value}" / names[0]
+            path = ctx.work / str(self._id) / f"{label}-{kind.value}-{tag[:8]}" / names[0]
             pack = await pack_once(path, kind, members, tree, self._job, ctx)
             assert pack.id is not None and pack.size is not None and pack.sha1 is not None
             film = await self._sender.film_folders(source)
@@ -217,7 +256,10 @@ class TurnUpload:
                 uploaded_at=datetime.now(UTC),
             )
         self.sent.append(JobFile(name=recorded_name(sent.path), size=pack.size, sha1=pack.sha1, cloud_path=sent.path))
-        return SentPack(id=sent.id, path=sent.path, size=pack.size, sha1=pack.sha1.upper())
+        done = SentPack(id=sent.id, path=sent.path, size=pack.size, sha1=pack.sha1.upper())
+        await record(done)
+        await asyncio.to_thread(shutil.rmtree, path.parent, ignore_errors=True)
+        return done
 
     async def _on_cloud(self, pack: SentPack) -> bool:
         return await self._listed(pack.id, pack.size, pack.sha1)

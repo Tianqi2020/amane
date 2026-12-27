@@ -47,30 +47,20 @@ async def upload_transcoded(job: Cloud115Job, ctx: JobContext) -> None:
     assert job.id is not None
     sender = Sender(job, ctx)
     files = plan_of(job).files
-    seen: set[tuple[int, str]] = set()
-    total = sum(item.size for item in files)
-    while True:  # 做着的工夫又有到了该传的一步的, 接着做
-        rows = [
-            row
-            for row in await ctx.repo.transcodes_to_send(job.match_key)
-            if row.variant == job.variant and (row.id or 0, turn_of(row).stage or "") not in seen
-        ]
-        if not rows:
-            return
-        total += sum(row.output_size or 0 for row in rows)
-        await ctx.repo.cloud115_change_job(job.id, size=total)
-        for row in rows:
-            seen.add((row.id or 0, turn_of(row).stage or ""))
-            await ensure_free(ctx.repo, job.number, [row.output or ""])
-            if turn_of(row).stage is None:
-                files.append(await _send(row, job, ctx, sender))
-            else:
-                picture = await probe_video_size(Path(row.output)) if row.output is not None else None
-                turn = TurnUpload(row, job, ctx, sender, await _source(row, job, ctx, picture))
-                await turn.run()
-                files += turn.sent
-            plan = plan_of(job).model_copy(update={"files": files})
-            await ctx.repo.cloud115_change_job(job.id, plan=plan.model_dump(mode="json"))
+    rows = [row for row in await ctx.repo.transcodes_to_send(job.match_key) if row.variant == job.variant]
+    total = sum(row.output_size or 0 for row in rows) + sum(item.size for item in files)
+    await ctx.repo.cloud115_change_job(job.id, size=total)
+    for row in rows:  # 做着的工夫到了该传的一步的, 由自动排队再排一件
+        await ensure_free(ctx.repo, job.number, [row.output or ""])
+        if turn_of(row).stage is None:
+            files.append(await _send(row, job, ctx, sender))
+        else:
+            picture = await probe_video_size(Path(row.output)) if row.output is not None else None
+            turn = TurnUpload(row, job, ctx, sender, await _source(row, job, ctx, picture))
+            await turn.run()
+            files += turn.sent
+        plan = plan_of(job).model_copy(update={"files": files})
+        await ctx.repo.cloud115_change_job(job.id, plan=plan.model_dump(mode="json"))
 
 
 async def _send(row: TranscodeJob, job: Cloud115Job, ctx: JobContext, sender: Sender) -> JobFile:

@@ -422,9 +422,9 @@ async def _queue(payload: TranscodeReplacePayload, repo: Repository, config: Con
     for job_id in payload.job_ids:
         job = await repo.transcode_job(job_id)
         if job is not None and turn_of(job).stage is not None:  # 接着做: 问题清掉, 要传的重新排
-            await repo.change_transcode_turn(
-                job_id, frm=None, task_id=task.id, tries=0, problem="", moved_at=datetime.now(UTC)
-            )
+            await repo.change_transcode_turn(job_id, frm=None, task_id=task.id, tries=0, problem="")
+            if not payload.restore:  # 换回不重新排传输
+                await repo.change_transcode_turn(job_id, frm=None, moved_at=datetime.now(UTC))
     return TranscodeReplaceQueued(task_id=task.id)
 
 
