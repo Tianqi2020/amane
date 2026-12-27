@@ -202,20 +202,6 @@ def persisted_clearance_scopes() -> frozenset[str]:
     return frozenset(str(cls.profile().name) for cls in classes if cls is not None and cls.profile().persist_clearance)
 
 
-def solver_cookie_pages() -> dict[str, frozenset[int]]:
-    """(fork) 声明 ``solver_cookie_statuses`` 的来源 -> 直连时也取回正文的状态码."""
-    from ..crawlers import registry
-    from ..crawlers.actor.registry import actor_registry
-
-    classes = [*(registry.get(site) for site in registry.sites()), *actor_registry.classes()]
-    profiles = (cls.profile() for cls in classes if cls is not None)
-    return {
-        str(profile.name): profile.solver_cookie_statuses
-        for profile in profiles
-        if profile.solver_cookie_statuses is not None and profile.solver_warmup_url
-    }
-
-
 def clearance_download_sites() -> dict[str, tuple[str, str]]:
     """(fork) 声明 ``clearance_downloads`` 的来源: 主机 -> (来源, 过盾页)."""
     from ..crawlers import registry

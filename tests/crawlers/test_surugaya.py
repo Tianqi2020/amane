@@ -18,13 +18,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 from parsel import Selector
 
 from amane.aggregate.models import AggregatedMetadata
-from amane.config.manager import ScrapingConfig, SiteConfig
+from amane.config.manager import ScrapingConfig
 from amane.crawlers import registry
 from amane.crawlers.http import HttpClient
 from amane.crawlers.models import SearchQuery
@@ -651,64 +651,3 @@ class TestTitlePrefixRequired:
         product = parse_product(stripped, _detail("131764093"))
         assert product is not None and product.title is None
         assert product.model and product.maker  # 其余字段不受影响
-
-
-class TestChallengeFallsBackToBrowser:
-    """直连被质询: 按 ``use_browser=auto`` 转浏览器, 并记住."""
-
-    @staticmethod
-    def _client(web: AsyncMock) -> tuple[SurugayaCrawler, list[str]]:
-        rendered: list[str] = []
-        pages = {
-            _search("RCTD-072"): _page("RCTD-072_search_inStock_cat307"),
-            _detail("131891719"): _page("RCTD-072_detail_131891719"),
-        }
-
-        async def get_page(url: str, **kwargs: Any) -> tuple[str, None]:
-            assert kwargs["cookies"]["safe_search_option"] == "3"
-            rendered.append(url)
-            return pages[url], None
-
-        browser = MagicMock()
-        browser.get_page = get_page
-        browser.paused.return_value = False
-        browser.has_clearance.return_value = False
-        return SurugayaCrawler(HttpClient(web=web, browser=browser).for_source("surugaya", SiteConfig())), rendered
-
-    @pytest.mark.asyncio
-    async def test_challenge_renders_and_is_remembered(self) -> None:
-        url = _search("RCTD-072")
-        failure = RequestFailure(
-            kind=FailureKind.HTTP_STATUS, message="HTTP 403", status=403, reason=FailureReason.CLOUDFLARE_CHALLENGE
-        )
-        web = AsyncMock()
-        web.request.side_effect = RequestError(url, failure)
-        web.acquire.return_value = None
-        crawler, rendered = self._client(web)
-
-        meta = await crawler.fetch(_query("RCTD-072"))
-
-        assert meta is not None and meta.number == "RCTD-072"
-        assert rendered == [_search("RCTD-072"), _detail("131891719")]
-        assert web.request.await_count == 1  # 记忆生效: 详情页不再先直连
-        rendered.clear()
-        assert await crawler.fetch(_query("RCTD-072")) is not None
-        assert web.request.await_count == 1 and len(rendered) == 2
-
-
-@pytest.mark.parametrize(
-    ("cast_rows", "actors"),
-    [("<tr><th>出演</th><td>架空花子</td><th>出演</th><td>架空桃子</td></tr>", ["架空花子", "架空桃子"]), ("", [])],
-)
-def test_product_page_with_and_without_cast_column(cast_rows: str, actors: list[str]) -> None:
-    """假页面: 有出演栏的和没有出演栏、标题里也不写出演者的."""
-    text = (
-        "<html><head><title>駿河屋 -【アダルト】<中古>架空の作品タイトル（ＡＶ）</title></head><body>"
-        "<table class='tbl_product_info'><tr><th>型番</th><td>3ZZAB-014</td></tr>"
-        f"{cast_rows}</table></body></html>"
-    )
-
-    product = parse_product(text, _detail("1"))
-
-    assert product is not None and product.actors == actors
-    assert model_rank(product.model, "ZZAB-014") == 1

@@ -205,10 +205,6 @@ class CrawlerProfile:
     # (fork) 没有可复用的 clearance、要送 solver 时, 先让 solver 打开这一页过盾拿 clearance, 再直连取原本的页. 给有些页面 solver
     # 取不了的站 (xslist 搜不到人的搜索页是一行纯文本, solver 认作空页). ``None`` = 直接送原本的页. 要浏览器不转发的内容不能靠它.
     solver_warmup_url: str | None = None
-    # (fork) 非 ``None``: 本站页面不带 cookie 就是错的 (surugaya 的检索会少掉成人商品), 而盾服务不转发 cookie. solver 后端只用它打开
-    # ``solver_warmup_url`` 拿 clearance, 页面一律带 cookie 直连取 (取不成按失败, 换下一个后端), 不把它取的页面当结果; 值里的状态码
-    # (如 404) 直连时同样取回正文.
-    solver_cookie_statuses: frozenset[int] | None = None
     # (fork) 演员来源: 同时最多几个「只点本站、没有别的事要做」的演员刮削在跑, 其余留在队列里不认领 (见 ``claim_next_task``);
     # ``None`` = 不限. 给请求严格串行、又慢的站: 一大批任务同时在跑会把页面请求摊到所有人身上, 谁都取不完.
     max_running_actor_tasks: int | None = None

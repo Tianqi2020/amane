@@ -8,9 +8,7 @@
 - **检索**: ``/search?category=307&search_word=<无短横线番号>&adult_s=1&ck=true&inStock=On``. 番号必须去掉短横线 (带横线会被拆词模糊匹配);
   ``ck=true&inStock=On`` 必须带 (否则隐藏品切れ商品, RCTD-072 只有品切れ商品); ``category=307`` 是成人. 结果列表 (``div.item``) 没有品番,
   只有标题 / 商品 ID / 片商 / 品种, 要进详情页核对. 空结果页面写「検索結果は０件です」.
-- **状态码怪癖**: 检索页与详情页有时回 HTTP 404 但页面完整, 所以请求时 404 按成功取回 (``ok_statuses``), 靠内容判断有没有; 拦截页 (封禁页等) 仍冒泡 ``SourceError``.
-- **质询**: 直连被 Cloudflare 质询时按 ``use_browser`` 转浏览器 / 过盾服务 (``HttpClient.get_html``). 盾服务不转发请求里的 cookie, 不带年龄 cookie 的
-  检索页是「0 件」的假结果, 所以经它只为拿 clearance (打开首页), 页面带 cookie 直连取 (``solver_cookie_statuses``); 这样取不成就换本机浏览器引擎.
+- **状态码怪癖**: 检索页与详情页有时回 HTTP 404 但页面完整, 所以请求时 404 按成功取回 (``ok_statuses``), 靠内容判断有没有; 拦截页 (质询 403 / 封禁页) 仍冒泡 ``SourceError``.
 - **详情页** ``/product/detail/<商品ID>`` (UTF-8): ``table.tbl_product_info`` 里 th / td 成对平铺 (管理番号 / メーカー / 発売日 / 定価 / 型番 / 出演 (一人一对) / カテゴリ);
   ``<h3>備考</h3>`` 之后的 ``p.note`` 是備考 (在表格之外); ``<title>`` 是「駿河屋 -【アダルト】<中古>标题 / 出演者（ＡＶ）」. 没有出演栏的商品
   (旧片常见) 按标题末尾取出演者 (``cast_from_title``).
@@ -36,12 +34,12 @@ from parsel import Selector
 
 from ...enums import MetadataField, SiteName
 from ...net.connectivity import ConnectivityOutcome
-from ...net.errors import FailureReason, SourceError
+from ...net.errors import FailureReason, SourceError, classify_block
 from ...parsing.file_info import ContentType
 from ...plugins.models import SourceTrait
 from ..base import Crawler, CrawlerProfile
 from ..host_gate import paced
-from ..http import capture_detail
+from ..http import capture_detail, capture_response
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
 from ..parsing import fold_studio, is_same_number
 from .javdatabase import date_conflicts, reference_dates
@@ -464,8 +462,6 @@ class SurugayaCrawler(Crawler):
             name=SiteName.SURUGAYA,
             base_url="https://www.suruga-ya.jp",
             cookies=dict(AGE_COOKIE),
-            solver_warmup_url="https://www.suruga-ya.jp/",
-            solver_cookie_statuses=frozenset({404}),
             traits=frozenset({SourceTrait.RESCUE}),
             rescue_fields=frozenset(
                 {
@@ -554,15 +550,21 @@ class SurugayaCrawler(Crawler):
         return parse_product(text, url) if text else None
 
     async def _get(self, url: str) -> str | None:
-        """取页 (经主机门限速). 404 也取回内容 (站点常在页面正常时回 404); 直连遇质询按 ``use_browser`` 转浏览器 / 过盾服务;
-        其余拦截页冒泡, 内容不是站点页面且状态是 404 视为「没有」."""
-        status: list[int] = []
-        text = await paced(
+        """取页 (经主机门限速). 404 也取回内容 (站点常在页面正常时回 404); 拦截页冒泡, 内容不是站点页面且状态是 404 视为「没有」."""
+        resp = await paced(
             self.client,
             HOST,
             MIN_INTERVAL,
-            lambda: self.client.get_html(url, cookies=self.cookies, ok_statuses=frozenset({404}), status_out=status),
+            lambda: self.client.request("GET", url, cookies=self.cookies, ok_statuses=frozenset({404})),
         )
-        if 404 in status and "suruga-ya" not in text:
+        # 原始请求不经 get_html, 详情阶段的页面要显式交给截取器 (第一层留痕)
+        capture_response(
+            method="GET", url=url, http_status=resp.status_code, content_type="text/html", body=resp.content
+        )
+        text = resp.content.decode("utf-8", errors="replace")
+        reason = classify_block(text) if resp.status_code != 404 or text else None
+        if reason is not None:
+            raise SourceError(reason, detail=url, http_status=resp.status_code)
+        if resp.status_code == 404 and "suruga-ya" not in text:
             return None
         return text

@@ -2420,31 +2420,10 @@ async def test_solver_warmup_failure_does_not_send_the_page() -> None:
 
 @pytest.mark.asyncio
 async def test_solver_javlibrary_has_no_warmup() -> None:
-    assert set(solver_warmup_urls()) == {"surugaya", "xslist"}
+    assert set(solver_warmup_urls()) == {"xslist"}
     direct: list[str] = []
     solver, web = _warmup_solver([_SOLVER_OK], direct)
 
     await solver.get_page("https://www.javlibrary.com/1", scope="javlibrary")
 
     assert _page_urls(web) == ["https://www.javlibrary.com/1"]
-
-
-# (fork) 页面要带 cookie 的来源 (surugaya): solver 只过盾, 页面带 cookie 直连取
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("status", "ok"), [(200, True), (404, True), (403, False)])
-async def test_cookie_pages_are_fetched_directly_never_taken_from_solver(status: int, ok: bool):
-    web = _SolverWeb(_sessionless_clearance_handler)
-    fetcher = _FakeFetcher([(status, "<html>with cookies</html>")])
-    home, page = "https://www.javlibrary.com/", "https://www.javlibrary.com/s"
-    solver = _clearance_solver(
-        web, fetcher, reuse_proxy="", warmup_urls={"jl": home}, cookie_pages={"jl": frozenset({404})}
-    )
-
-    html, failure = await solver.get_page(page, scope="jl", cookies={"safe": "3"})
-
-    assert web.requested_urls == [home]  # 页面本身从不交给 solver 取
-    assert fetcher.calls[0][2]["safe"] == "3"
-    assert (html == "<html>with cookies</html>") is ok
-    assert (failure is None) is ok
