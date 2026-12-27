@@ -104,6 +104,7 @@ class TranscodeItem(BaseModel):
     turn_stage: TurnStage | None = Field(description="替换走到哪一步; 没点过替换为空")
     turn_back: bool = Field(description="正在换回")
     turn_problem: str = Field(description="停下的原因; 空 = 没有问题")
+    can_abandon: bool = Field(description="片库还没动过, 可以「不换了」(调 ``/restore``)")
     can_continue: bool = Field(description="停着: 再提交一次 (``turn_back`` 时换回, 否则替换) 接着做")
 
 
@@ -143,6 +144,7 @@ class TranscodeOriginal(BaseModel):
     cd: int | None
     version: str | None = Field(description="取回时记下的来源")
     transcoded: bool = Field(description="取回时标明是转码过的, 不能再转")
+    fetched: bool = Field(description="是从 115 取回的")
     library_size: int | None = Field(description="片库里现有的那一份多大; 没有为空")
     status: TranscodeStatus | None = Field(description="最近一次转码的状态; 没转过为空")
 

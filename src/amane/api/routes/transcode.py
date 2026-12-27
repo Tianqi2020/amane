@@ -34,7 +34,7 @@ from ...transcode.compare import copy_of
 from ...transcode.records import plan_of, turn_of
 from ...transcode.service import TranscodeService, TranscodeStop
 from ...transcode.sources import find_originals
-from ...transcode.turn import RESTORABLE
+from ...transcode.turn import ABANDONABLE, RESTORABLE
 from ...utils.path import is_any_descendant, path_is_under, path_key
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.transcode import (
@@ -153,6 +153,7 @@ def _item(job: TranscodeJob, metadata_id: int | None, rule: ReplaceRule, remind_
         turn_stage=stage,
         turn_back=turn.back,
         turn_problem=turn.problem,
+        can_abandon=stage in ABANDONABLE and not turn.back and job.replaced_at is None and half is None,
         can_continue=turning and bool(turn.problem),
     )
 
@@ -297,6 +298,7 @@ async def transcode_originals(
                 cd=item.cd,
                 version=item.fetched.version if item.fetched is not None else None,
                 transcoded=item.fetched is not None and item.fetched.transcoded,
+                fetched=item.fetched is not None,
                 library_size=copy.size if copy is not None else None,
                 status=job.status if job is not None else None,
             )

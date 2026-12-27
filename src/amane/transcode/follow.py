@@ -79,7 +79,8 @@ class Follower:
             await clear_local(self._repo, job, self._hot())
         elif (
             turn.back
-            or turn.stage in (TurnStage.SAVING, TurnStage.ARCHIVED, TurnStage.SWAPPED)
+            or turn.stage in (TurnStage.SAVING, TurnStage.ARCHIVED)
+            or (turn.stage == TurnStage.SWAPPED and not (turn.owed and upload))
             or (turn.stage == TurnStage.SAVED and not upload)
         ):
             await self._submit(job)

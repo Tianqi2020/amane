@@ -12,13 +12,14 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
-from ...db.cloud115_models import Cloud115JobKind
+from ...db.cloud115_models import Cloud115JobKind, Cloud115JobProblem
+from ...db.transcode_models import TranscodeStatus
 from ...media.packs import in_thread
 from ..versions import Versions
 from .copies import chosen_copies
 from .fetch import fetch_root, source_root
 from .local import Placed, check_room, film_folder, place
-from .records import ensure_free, plan_of
+from .records import JobWaits, ensure_free, plan_of
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -27,6 +28,8 @@ if TYPE_CHECKING:
     from ...db.repository import Repository
     from ..classify import Classifier
     from .records import JobContext, JobFile
+
+_TRANSCODING_AGAIN_MIN = 5
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,6 +110,10 @@ async def _move_originals(job: Cloud115Job, ctx: JobContext) -> None:
         if fetched.id not in wanted:
             continue
         plan = plan_of(fetched)
+        for item in plan.files:
+            using = await ctx.repo.transcodes_using(item.local_path or "", besides=0)
+            if any(row.status == TranscodeStatus.WORKING for row in using):
+                raise JobWaits(Cloud115JobProblem.BUSY, "这部片正在转码, 转完再搬", minutes=_TRANSCODING_AGAIN_MIN)
         place_name = await _source_of(fetched, ctx)
         folder = film_folder(root, fetched.number, fetched.variant, place_name)
         files = await _still_there(ctx.repo, fetched, folder)

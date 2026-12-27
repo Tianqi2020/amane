@@ -550,9 +550,10 @@ class Transcoder:
         extras: list[Path] = []
         for path in await within(partial(_subtitles, source), path=source):
             copy = target.with_name(path.name)
-            if not copy.exists():
-                part = copy.with_name(f".{copy.name}.{self._token}{PART_SUFFIX}")
-                await progressing(partial(_copy, path, copy, part), patience=_READ_PATIENCE_S, path=path)
+            if copy.exists():  # 原来就有的不覆盖, 也不算本件的
+                continue
+            part = copy.with_name(f".{copy.name}.{self._token}{PART_SUFFIX}")
+            await progressing(partial(_copy, path, copy, part), patience=_READ_PATIENCE_S, path=path)
             extras.append(copy)
         return extras
 

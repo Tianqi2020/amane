@@ -46,21 +46,31 @@ _GB = 1024**3
 async def upload_transcoded(job: Cloud115Job, ctx: JobContext) -> None:
     assert job.id is not None
     sender = Sender(job, ctx)
-    rows = [row for row in await ctx.repo.transcodes_to_send(job.match_key) if row.variant == job.variant]
     files = plan_of(job).files
-    total = sum(row.output_size or 0 for row in rows) + sum(item.size for item in files)
-    await ctx.repo.cloud115_change_job(job.id, size=total)
-    for row in rows:
-        await ensure_free(ctx.repo, job.number, [row.output or ""])
-        if turn_of(row).stage is None:
-            files.append(await _send(row, job, ctx, sender))
-        else:
-            picture = await probe_video_size(Path(row.output)) if row.output is not None else None
-            turn = TurnUpload(row, job, ctx, sender, await _source(row, job, ctx, picture))
-            await turn.run()
-            files += turn.sent
-        plan = plan_of(job).model_copy(update={"files": files})
-        await ctx.repo.cloud115_change_job(job.id, plan=plan.model_dump(mode="json"))
+    seen: set[tuple[int, str]] = set()
+    total = sum(item.size for item in files)
+    while True:  # 做着的工夫又有到了该传的一步的, 接着做
+        rows = [
+            row
+            for row in await ctx.repo.transcodes_to_send(job.match_key)
+            if row.variant == job.variant and (row.id or 0, turn_of(row).stage or "") not in seen
+        ]
+        if not rows:
+            return
+        total += sum(row.output_size or 0 for row in rows)
+        await ctx.repo.cloud115_change_job(job.id, size=total)
+        for row in rows:
+            seen.add((row.id or 0, turn_of(row).stage or ""))
+            await ensure_free(ctx.repo, job.number, [row.output or ""])
+            if turn_of(row).stage is None:
+                files.append(await _send(row, job, ctx, sender))
+            else:
+                picture = await probe_video_size(Path(row.output)) if row.output is not None else None
+                turn = TurnUpload(row, job, ctx, sender, await _source(row, job, ctx, picture))
+                await turn.run()
+                files += turn.sent
+            plan = plan_of(job).model_copy(update={"files": files})
+            await ctx.repo.cloud115_change_job(job.id, plan=plan.model_dump(mode="json"))
 
 
 async def _send(row: TranscodeJob, job: Cloud115Job, ctx: JobContext, sender: Sender) -> JobFile:
@@ -124,7 +134,7 @@ async def _source(row: TranscodeJob, job: Cloud115Job, ctx: JobContext, picture:
 
 async def drop_unsent_packs(repo: Repository, folder: Path) -> None:
     """``folder`` 里打好没传的包不再要了: 登记标成已退役, 不再占着钥匙. 文件由调用方删."""
-    for path in await asyncio.to_thread(lambda: list(folder.rglob("*.rar"))):
+    for path in await asyncio.to_thread(lambda: [*folder.rglob("*.rar"), *folder.rglob("*.data")]):
         pack = await repo.cloud115_registered_pack(str(path))
         if pack is not None and pack.id is not None and pack.remote_id is None:
             await repo.retire_discard_packs([pack.id])

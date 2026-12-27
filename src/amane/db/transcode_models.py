@@ -133,6 +133,8 @@ class SavedFile(BaseModel, frozen=True):
     mtime_ns: int
     """NAS 上那一份的, 用来认出存了以后又变过."""
     video: bool = False
+    gone: bool = False
+    """存过以后片库里没有了: 本机这份照样留着、照样传, 只是不算「变过」, 换回时不放回去."""
 
 
 class SentPack(BaseModel, frozen=True):
@@ -172,6 +174,16 @@ class Turn(BaseModel):
     tries: int = 0
     """这一步排过几次任务."""
     moved_at: datetime | None = None
+    asked_at: datetime | None = None
+    """上次自动排传输的时间."""
+    writing: bool = False
+    """开始写新刮削内容了: 重做时片库里的是自己写了一半的, 不再比对."""
+    owed: bool = False
+    """换进去以后片库里的附属文件又变过, 存下了还没传."""
+    written: list[tuple[str, int, int]] = PydanticField(default_factory=list)
+    """写完以后片库里的附属文件 (名字, 大小, 修改时间)."""
+    verified: list[int] = PydanticField(default_factory=list)
+    """原视频在 115 上核对过的几条取回记录."""
 
 
 class TranscodeJob(SQLModel, table=True):

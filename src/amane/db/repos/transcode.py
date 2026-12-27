@@ -70,6 +70,11 @@ class TurnChanges(TypedDict, total=False):
     task_id: int | None
     tries: int
     moved_at: datetime | None
+    asked_at: datetime | None
+    writing: bool
+    owed: bool
+    written: list[tuple[str, int, int]]
+    verified: list[int]
 
 
 def _stage() -> ColumnElement[str]:
@@ -127,7 +132,8 @@ def _unsent() -> ColumnElement[bool]:
 def _to_send() -> ColumnElement[bool]:
     """有东西要传到 115 或还没在 115 上核对过的: 旧做法换进片库还没传的, 旧的存好了的, 新刮削内容写好了的."""
     legacy = _unsent() & _stage().is_(None)
-    turning = _stage().in_((TurnStage.SAVED, TurnStage.WRITTEN)) & (col(TranscodeJob.match_key) != "")
+    owed = (_stage() == TurnStage.SWAPPED) & (func.json_extract(col(TranscodeJob.plan), "$.turn.owed") == 1)
+    turning = (_stage().in_((TurnStage.SAVED, TurnStage.WRITTEN)) | owed) & (col(TranscodeJob.match_key) != "")
     return legacy | turning
 
 
@@ -242,10 +248,17 @@ class TranscodeRepoMixin(RepositoryMixinBase):
             stmt = select(TranscodeJob).where(col(TranscodeJob.source) == source, col(TranscodeJob.id) != besides)
             return list((await session.exec(stmt)).all())
 
+    async def transcodes_written(self, *, besides: int) -> list[TranscodeJob]:
+        """写过新刮削内容的别的件."""
+        written = func.json_array_length(col(TranscodeJob.plan), "$.turn.written")
+        async with self._session() as session:
+            stmt = select(TranscodeJob).where(written > 0, col(TranscodeJob.id) != besides)
+            return list((await session.exec(stmt)).all())
+
     async def move_transcode_source(self, old: str, new: str) -> None:
-        """原档搬了位置: 还没换进片库的跟着改."""
+        """原档搬了位置: 指着旧位置的都跟着改."""
         async with self._write_session() as session:
-            stmt = select(TranscodeJob).where(col(TranscodeJob.source) == old, col(TranscodeJob.replaced_at).is_(None))
+            stmt = select(TranscodeJob).where(col(TranscodeJob.source) == old)
             for row in (await session.exec(stmt)).all():
                 row.source, row.updated_at = new, datetime.now(UTC)
                 session.add(row)

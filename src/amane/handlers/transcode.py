@@ -9,6 +9,7 @@ import structlog
 from ..cloud115.holds import HoldsUnavailable
 from ..concurrency.detached import Stalled
 from ..db.transcode_models import ReplaceRule
+from ..observability.recorder import get_task_id
 from ..transcode.folders import BadFolder, outside_libraries
 from ..transcode.records import TranscodeWaits, plan_of, turn_of
 from ..transcode.replace import CannotReplace, Replacer
@@ -76,6 +77,7 @@ class TranscodeReplaceHandler(TaskHandler[TranscodeReplacePayload, TranscodeRepl
                 safe_dirs=self._safe_dirs,
                 watermark_dir=self._watermarks,
             )
+            await self._claim(job_ids)
             for index, job_id in enumerate(job_ids):
                 await self._one(replacer, turner, job_id, index)
         except (BadFolder, HoldsUnavailable, Stalled) as exc:
@@ -84,6 +86,13 @@ class TranscodeReplaceHandler(TaskHandler[TranscodeReplacePayload, TranscodeRepl
         done = result.replaced or result.saved
         error = "都没换成, 原因见结果" if result.problems and not done else None
         return TaskResult(error is None, result=result, error=error)
+
+    async def _claim(self, job_ids: list[int]) -> None:
+        """点过替换的都记上这件任务 (还没轮到的也算): 免得常驻服务另排一件."""
+        for job_id in job_ids:
+            job = await self._repo.transcode_job(job_id)
+            if job is not None and turn_of(job).stage is not None:
+                await self._repo.change_transcode_turn(job_id, frm=None, task_id=get_task_id())
 
     async def _change(self, replacer: Replacer, turner: Turner, job: TranscodeJob) -> str:
         """返回停在哪: ``saved`` 旧的存好了等传, 否则 ``replaced``. 附带的说明记进结果."""

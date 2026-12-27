@@ -125,7 +125,7 @@ from .models import (
     OrganizePayload,
     OrganizeResult,
 )
-from .multi_version import second_copy_paths
+from .multi_version import planned_video, second_copy_paths
 from .protocol import TaskHandler, TaskResult
 from .series_folder import series_folder_gate
 from .unresolved import describe as describe_unresolved
@@ -888,6 +888,51 @@ async def _place_nfo(
     return nfo_extra_backup, nfo_error
 
 
+@dataclass(frozen=True, slots=True)
+class CompanionTargets:
+    paths: ResolvedPaths
+    file_info: FileInfo
+    second: bool
+    """同一部片的另一份 (版本名那种)."""
+    shares_nfo: bool
+
+
+async def companion_targets(
+    repo: Repository,
+    media: MediaFile,
+    metadata: Metadata,
+    library: Library,
+    safe_dirs: Sequence[Path] | None,
+) -> CompanionTargets:
+    """影片现在的位置上附属文件各写到哪."""
+    definition = await sync_effective_definition(repo, media, is_vr=metadata.vr)
+    file_info = replace(parse_file_info(media.path, has_subtitle=media.has_subtitle), definition=definition)
+    actor_genders = await repo.get_film_actor_genders(metadata)
+
+    def resolve(video: Path) -> ResolvedPaths:
+        return resolve_companion_paths(
+            library, metadata, video, file_info=file_info, safe_dirs=safe_dirs, actor_genders=actor_genders
+        )
+
+    paths = resolve(Path(media.path))
+    planned = await planned_video(repo, media, metadata)
+    target = resolve(planned) if planned is not None else paths
+    if planned is not None:
+        target = replace(target, video=planned)
+    second = await second_copy_paths(
+        repo,
+        media,
+        metadata,
+        library,
+        target,
+        file_info=file_info,
+        safe_dirs=safe_dirs,
+        actor_genders=actor_genders,
+    )
+    shares = second is not None and paths.nfo == target.nfo
+    return CompanionTargets(paths, file_info, second is not None, shares)
+
+
 async def write_companions(
     repo: Repository,
     media_file_id: int,
@@ -897,8 +942,9 @@ async def write_companions(
     web_client: WebClient | None = None,
     safe_dirs: Sequence[Path] | None = (),
     watermark_dir: Path | None = None,
+    mediainfo: bool = False,
 ) -> str | None:
-    """在视频现在的位置写图片、NFO 与 MediaInfo XML, 不移动、不改名视频. 与整理写的同一套.
+    """在视频现在的位置写图片、NFO 与 MediaInfo XML (``mediainfo``: 原来有), 不移动、不改名视频. 与整理写的同一套.
 
     不用写时返回原因; 没写成抛异常.
     """
@@ -911,32 +957,17 @@ async def write_companions(
         return "没有绑定影片资料, 没写刮削内容"
     if normalize_link_template(library.link_template) is not None:
         return "这个库配了链接模板, 没写刮削内容"
-    definition = await sync_effective_definition(repo, media, is_vr=metadata.vr)
-    file_info = replace(parse_file_info(media.path, has_subtitle=media.has_subtitle), definition=definition)
     actor_genders = await repo.get_film_actor_genders(metadata)
+    if missing := missing_template_fields(library, metadata, actor_genders):
+        return f"影片资料缺 {', '.join(missing)}, 没写刮削内容"
+    targets = await companion_targets(repo, media, metadata, library, safe_dirs)
+    paths, file_info = targets.paths, targets.file_info
     video = Path(media.path)
-    paths = resolve_companion_paths(
-        library, metadata, video, file_info=file_info, safe_dirs=safe_dirs, actor_genders=actor_genders
-    )
-    write_nfo = library.write_nfo
+    write_nfo = library.write_nfo and not targets.shares_nfo
     keep_local = metadata.id is not None and await repo.keeps_local_image(metadata.id)
-    second = await second_copy_paths(
-        repo,
-        media,
-        metadata,
-        library,
-        paths,
-        file_info=file_info,
-        safe_dirs=safe_dirs,
-        actor_genders=actor_genders,
-    )
-    if second is not None:
-        paths = second.paths
-        write_nfo = write_nfo and not second.shares_nfo
-    if keep_local or second is not None:
-        config = config.model_copy(
-            update={"scraping": config.scraping.model_copy(update={"keep_existing_images": True})}
-        )
+    # 图片换成现在的; 只有保留本地图的片与第二份影片不动原有的
+    keep = keep_local or targets.second
+    config = config.model_copy(update={"scraping": config.scraping.model_copy(update={"keep_existing_images": keep})})
     copy_resources = library.copy_resources
     library_root = Path(library.root_for(media.path))
     owner = output_owner(metadata_id=metadata.id, media_file_id=media.id, number=metadata.number, library_id=library.id)
@@ -980,7 +1011,8 @@ async def write_companions(
                 )
                 if error is not None:
                     raise RuntimeError(error)
-            await _renew_mediainfo(video, library_root)
+            if mediainfo:
+                await _renew_mediainfo(video, library_root)
     finally:
         PREFER_LOCAL_IMAGES.reset(prefer_token)
     if write_nfo and metadata.id is not None:
@@ -989,16 +1021,15 @@ async def write_companions(
 
 
 async def _renew_mediainfo(video: Path, library_root: Path) -> None:
-    """``<视频名>-mediainfo.xml`` 原来有才换成现在这个视频的, 旧的进回收目录."""
+    """``<视频名>-mediainfo.xml`` 换成现在这个视频的, 旧的进回收目录."""
     target = video.with_name(f"{video.stem}-mediainfo.xml")
-    if not await asyncio.to_thread(target.is_file):
-        return
     text = await asyncio.to_thread(mediainfo_xml, video)
     if text is None:
         raise RuntimeError(f"读不出视频信息, 没更新 {target.name}")
 
     def renew() -> None:
-        fsops.remove(target, library_root=library_root)
+        if target.is_file():
+            fsops.remove(target, library_root=library_root)
         fsops.create(target, lambda: fsops.write_text_atomic(target, text), library_root=library_root)
 
     await asyncio.to_thread(renew)

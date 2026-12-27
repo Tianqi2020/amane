@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 from ...db.cloud115_models import Cloud115JobProblem, Cloud115OriginalProblem, Cloud115OriginalStatus
 from ...library.rar import RarError
 from ...media.packs import in_thread, unpack
+from ...transcode.folders import BadFolder, outside_libraries
 from ..budget import space_needed
 from ..cloud_download.links import post_passwords
 from ..repack.fetching import download_parts, open_parts
@@ -71,12 +72,11 @@ async def fetch_root(ctx: JobContext) -> Path:
 
 
 async def source_root(ctx: JobContext) -> Path:
-    """设置里放为转码取回的原视频的文件夹."""
-    chosen = ctx.hot.transcode.source_folder
-    root = Path(chosen)
-    if not root.is_absolute() or not await asyncio.to_thread(root.is_dir):
-        raise JobTrouble(Cloud115JobProblem.NO_FOLDER, f"放为转码取回的原视频的文件夹不存在: {chosen}")
-    return root
+    """设置里放为转码取回的原视频的文件夹, 必须在媒体库外面."""
+    try:
+        return await outside_libraries(ctx.repo, ctx.hot.transcode.source_folder, "放为转码取回的原视频")
+    except BadFolder as exc:
+        raise JobTrouble(Cloud115JobProblem.NO_FOLDER, str(exc)) from None
 
 
 async def _fetch(job: Cloud115Job, ctx: JobContext) -> None:

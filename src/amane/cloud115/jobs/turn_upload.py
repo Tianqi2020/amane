@@ -10,7 +10,7 @@ import shutil
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Unpack
 
 import structlog
 
@@ -35,6 +35,7 @@ if TYPE_CHECKING:
 
     from ...db.cloud115_models import Cloud115Job
     from ...db.models import DiscardPack
+    from ...db.repos.transcode import TurnChanges
     from ...db.transcode_models import TranscodeJob
     from ...parsing import VideoSize
     from .records import JobContext
@@ -44,7 +45,7 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 _MAX_SAME_NAME = 20
-_SENDING = (TurnStage.SAVED, TurnStage.WRITTEN)
+_GOING = (TurnStage.SAVING, TurnStage.SAVED, TurnStage.SWAPPED, TurnStage.WRITTEN, TurnStage.CONFIRMED)
 
 
 class TurnUpload:
@@ -65,14 +66,19 @@ class TurnUpload:
         self.sent: list[JobFile] = []
 
     async def run(self) -> None:
-        turn = turn_of(self._row)
-        if turn.back or turn.stage not in _SENDING:
+        turn = turn_of(await self._current())  # 排队以后可能变过
+        stage = turn.stage
+        owed = stage == TurnStage.SWAPPED and turn.owed
+        if turn.back or not (stage in (TurnStage.SAVED, TurnStage.WRITTEN) or owed):
             return
         await self._send_old()
-        if turn.stage == TurnStage.SAVED:
+        if stage == TurnStage.SAVED:
             await self._repo.change_transcode_turn(
                 self._id, frm=(TurnStage.SAVED,), only_back=False, stage=TurnStage.ARCHIVED
             )
+            return
+        if owed:
+            await self._repo.change_transcode_turn(self._id, frm=(TurnStage.SWAPPED,), only_back=False, owed=False)
             return
         await self._send_new()
         if missing := await self._missing():
@@ -88,27 +94,36 @@ class TurnUpload:
         assert row is not None
         return row
 
+    async def _record(self, **changes: Unpack[TurnChanges]) -> None:
+        """记下传完的包. 这一件已经不换了或在换回时不记."""
+        await self._repo.change_transcode_turn(self._id, frm=_GOING, only_back=False, **changes)
+
     async def _send_old(self) -> None:
         turn = turn_of(await self._current())
-        video = next((item for item in turn.files if item.video), None)
+        video = next((item for item in turn.files if item.video and not item.gone), None)
         if video is None:
             return
         others = [item for item in turn.files if not item.video]
         old, digest = turn.old, files_digest(turn.files)
-        if old is None or old.content != video.sha1:
-            sent = await self._sent_before(video.sha1) or await self._send_video(
-                Path(video.path), video.size, "old", replace(self._source, generation=0)
-            )
+        origin = replace(self._source, generation=0)
+        if old is None or old.content != video.sha1 or not await self._on_cloud(old.video):
+            sent = await self._sent_before(video.sha1)
+            if sent is None:
+                sent = await self._send_video(Path(video.path), video.size, "old", origin)
             old = Archived(content=video.sha1, video=sent)
-            await self._repo.change_transcode_turn(self._id, frm=_SENDING, old=old)
-        if old.digest != digest:
+            await self._record(old=old)
+        if others and (old.digest != digest or old.extras is None or not await self._on_cloud(old.extras)):
             tree = Path(turn.folder)
             members = [(Path(item.path).relative_to(tree).as_posix(), Path(item.path)) for item in others]
             for item in others:
                 await _intact(item)
-            extras = await self._send_content(old.video, members, tree, "old", replace(self._source, generation=0))
-            old = old.model_copy(update={"extras": extras, "digest": digest})
-            await self._repo.change_transcode_turn(self._id, frm=_SENDING, old=old)
+            extras = await self._send_content(old.video, members, tree, "old", origin)
+            await self._record(old=old.model_copy(update={"extras": extras, "digest": digest}))
+        await self._drop_packs()
+
+    async def _drop_packs(self) -> None:
+        """传完记下了才删本机的包."""
+        await asyncio.to_thread(shutil.rmtree, self._ctx.work / str(self._id), ignore_errors=True)
 
     async def _sent_before(self, sha1: str) -> SentPack | None:
         """旧文件就是本程序以前转好又传过的那一个: 用当时传的视频包."""
@@ -125,27 +140,29 @@ class TurnUpload:
         if media is None or library is None or row.output_sha1 is None or row.output_size is None:
             raise JobTrouble(Cloud115JobProblem.PACK_MISSING, "片库里已经没有这个文件")
         new, content = turn_of(row).new, row.output_sha1
-        if new is None or new.content != content:
+        if new is None or new.content != content or not await self._on_cloud(new.video):
             path = Path(row.output) if row.output is not None else Path(media.path)
             sent = await self._send_video(path, row.output_size, "new", self._source)
             new = Archived(content=content, video=sent)
-            await self._repo.change_transcode_turn(self._id, frm=(TurnStage.WRITTEN,), new=new)
+            await self._record(new=new)
         files: list[SavedFile] = []
         listed = await library_files(self._repo, media, library, None)
         for name, path, size, mtime_ns in listed:
             if path != Path(media.path):
                 sha1 = await asyncio.to_thread(sha1_now, path)
                 files.append(SavedFile(name=name, path=str(path), size=size, sha1=sha1, mtime_ns=mtime_ns))
-        if new.digest != (digest := files_digest(files)):
+        digest = files_digest(files)
+        if files and (new.digest != digest or new.extras is None or not await self._on_cloud(new.extras)):
             tree = Path(media.path).parent
             for item in files:
                 while not Path(item.path).is_relative_to(tree):
                     tree = tree.parent
             members = [(Path(item.path).relative_to(tree).as_posix(), Path(item.path)) for item in files]
             extras = await self._send_content(new.video, members, tree, "new", self._source)
-            new = new.model_copy(update={"extras": extras, "digest": digest})
-            await self._repo.change_transcode_turn(self._id, frm=(TurnStage.WRITTEN,), new=new)
-        await self._repo.change_transcode_job(self._id, uploaded_at=datetime.now(UTC))
+            await self._record(new=new.model_copy(update={"extras": extras, "digest": digest}))
+        await self._drop_packs()
+        if turn_of(await self._current()).stage == TurnStage.WRITTEN:
+            await self._repo.change_transcode_job(self._id, uploaded_at=datetime.now(UTC))
 
     async def _send_video(self, path: Path, size: int, label: str, source: Provenance) -> SentPack:
         if await asyncio.to_thread(_size, path) != size:
@@ -199,7 +216,6 @@ class TurnUpload:
                 remote_path=sent.path,
                 uploaded_at=datetime.now(UTC),
             )
-            await asyncio.to_thread(shutil.rmtree, path.parent, ignore_errors=True)
         self.sent.append(JobFile(name=recorded_name(sent.path), size=pack.size, sha1=pack.sha1, cloud_path=sent.path))
         return SentPack(id=sent.id, path=sent.path, size=pack.size, sha1=pack.sha1.upper())
 
@@ -209,13 +225,16 @@ class TurnUpload:
     async def _listed(self, file_id: str, size: int, sha1: str | None) -> bool:
         """现列一次它所在的文件夹."""
         row = await self._repo.cloud115_file(file_id)
-        if row is None:
-            return False
+        return row is not None and await self._in_folder(row.parent_id, file_id, size, sha1)
+
+    async def _in_folder(self, folder_id: str, file_id: str, size: int, sha1: str | None) -> bool:
         ctx = self._ctx
         async with ctx.connection.remote:
-            entries = await list_all(ctx.connection.api, row.parent_id, ctx.hot.cloud115.page_size)
-        wanted = (file_id, size, (sha1 or "").upper())
-        return any((entry.id, entry.size, (entry.sha1 or "").upper()) == wanted for entry in entries)
+            entries = await list_all(ctx.connection.api, folder_id, ctx.hot.cloud115.page_size)
+        return any(
+            (entry.id, entry.size) == (file_id, size) and (sha1 is None or (entry.sha1 or "").upper() == sha1.upper())
+            for entry in entries
+        )
 
     async def _missing(self) -> list[str]:
         row = await self._current()
@@ -235,23 +254,33 @@ class TurnUpload:
         return [*missing, *await self._originals_missing(row)]
 
     async def _originals_missing(self, row: TranscodeJob) -> list[str]:
-        """取回的那几个原视频还在不在 115 上."""
-        fetched = [plan_of(job) for job in await self._repo.cloud115_done_jobs(row.match_key, Cloud115JobKind.FETCH)]
-        record = next(
-            (plan for plan in fetched if any(item.sha1 and item.sha1 == row.source_sha1 for item in plan.files)),
-            next((plan for plan in fetched if any(item.local_path == row.source for item in plan.files)), None),
-        )
-        if record is None:  # 只有为转码取回的文件夹里的原视频之后会删, 它必须核对得了
+        """取回的原视频还在不在 115 上; 核对过的取回记录记进 ``turn.verified``."""
+        fetched = await self._repo.cloud115_done_jobs(row.match_key, Cloud115JobKind.FETCH)
+        records = [job for job in fetched if any(f.local_path == row.source for f in plan_of(job).files)]
+        if not records and row.source_sha1:
+            records = [job for job in fetched if any(f.sha1 == row.source_sha1 for f in plan_of(job).files)][:1]
+        if not records:  # 只有为转码取回的文件夹里的原视频之后会删, 它必须核对得了
             apart = self._ctx.hot.transcode.source_folder
             unknown = bool(apart) and Path(row.source).is_relative_to(apart)
             return ["找不到取回记录, 核对不了 115 上的原视频"] if unknown else []
-        copies = await chosen_copies(self._repo, self._ctx.hot.cloud115, row.match_key, record.copies)
-        if len(copies) < len(record.copies):
-            return ["115 上的原视频不在了"]
-        for copy in copies:
-            for file in copy.files:
-                if not await self._listed(file.id, file.size, file.sha1):
-                    return ["115 上的原视频不在了"]
+        for job in records:
+            plan = plan_of(job)
+            if plan.cloud_files:  # 云下载的: 不在索引里, 按取回时记下的现列
+                for item in plan.cloud_files:
+                    if not await self._in_folder(item.parent_id, item.id, item.size, item.sha1):
+                        return ["115 上的原视频不在了"]
+                continue
+            if not plan.copies:
+                return ["取回记录里没有 115 上的位置, 核对不了原视频"]
+            copies = await chosen_copies(self._repo, self._ctx.hot.cloud115, row.match_key, plan.copies)
+            if len(copies) < len(plan.copies):
+                return ["115 上的原视频不在了"]
+            for copy in copies:
+                for file in copy.files:
+                    if not await self._listed(file.id, file.size, file.sha1):
+                        return ["115 上的原视频不在了"]
+        verified = [job.id for job in records if job.id is not None]
+        await self._record(verified=verified)
         return []
 
 

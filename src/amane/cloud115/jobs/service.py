@@ -272,6 +272,7 @@ class JobService:
             finished_at=datetime.now(UTC),
         )
         await self._drop_files(job_id)
+        await self._tell_turns(row, "115 传输已取消, 点「接着做」重新传")
         if on_cloud:
             self.wake()
         return True
@@ -400,14 +401,30 @@ class JobService:
             return
         asked = await self._repo.cloud115_jobs_asked(Cloud115JobKind.TRANSCODED)
         for row in await self._repo.transcodes_to_send():
-            last = asked.get((row.match_key, row.variant))
             turn = turn_of(row)
-            since = turn.moved_at if turn.stage is not None else row.replaced_at
-            if turn.back or turn.problem:
+            if row.number is None or turn.back or turn.problem:
                 continue
-            if row.number is not None and since is not None and (last is None or _utc(last) < _utc(since)):
-                kind = Cloud115JobKind.TRANSCODED
-                await self.add(Cloud115Job(kind=kind, number=row.number, variant=row.variant, match_key=row.match_key))
+            if turn.stage is None:  # 点「替换」以前换进片库的
+                last = asked.get((row.match_key, row.variant))
+                if row.replaced_at is None or (last is not None and _utc(last) >= _utc(row.replaced_at)):
+                    continue
+            elif turn.asked_at is not None and turn.moved_at is not None and turn.asked_at >= turn.moved_at:
+                continue
+            kind = Cloud115JobKind.TRANSCODED
+            job = await self.add(
+                Cloud115Job(kind=kind, number=row.number, variant=row.variant, match_key=row.match_key)
+            )
+            # 并到正在做的那一件时不记: 它可能已经看过这一行了, 下一轮再排
+            if turn.stage is not None and row.id is not None and job.status != Cloud115JobStatus.WORKING:
+                await self._repo.change_transcode_turn(row.id, frm=(turn.stage,), asked_at=datetime.now(UTC))
+
+    async def _tell_turns(self, job: Cloud115Job, reason: str) -> None:
+        """传输做不下去或被取消: 记到这部片等着传的件上, 不再自动排, 用户点「接着做」重来."""
+        if job.kind != Cloud115JobKind.TRANSCODED:
+            return
+        for row in await self._repo.transcodes_to_send(job.match_key):
+            if row.variant == job.variant and row.id is not None and (stage := turn_of(row).stage) is not None:
+                await self._repo.change_transcode_turn(row.id, frm=(stage,), problem=reason)
 
     async def _next(self, kinds: Sequence[Cloud115JobKind] = (*_QUICK, *_HEAVY)) -> Cloud115Job | None:
         order = [kind for kind in kinds if kind in self._workers]
@@ -485,6 +502,7 @@ class JobService:
                     return
                 await self._hub.adjust_slots(lease.connection, self._repo)
                 await drop_canceled(self._repo, lease.connection, self._board)
+                await self._queue_transcoded()  # 换进片库的不用等整队做完
                 while (job := await self._next_in_turn()) is not None:
                     assert job.id is not None
                     if changed():  # 挑的时候变的: 这一件要按新设置做
@@ -550,8 +568,10 @@ class JobService:
             await self._repo.cloud115_change_job(
                 job.id, status=Cloud115JobStatus.PROBLEM, problem=exc.problem, detail=exc.detail
             )
+            await self._tell_turns(job, f"传到 115 没成: {exc.detail or exc.problem.value}")
             logger.info("cloud115 transfer has a problem", job=job.id, problem=exc.problem.value)
         except JobDropped as exc:
+            await self._tell_turns(job, f"传到 115 没成: {exc.detail or '这件传输取消了'}")
             await self._repo.cloud115_change_job(
                 job.id,
                 status=Cloud115JobStatus.CANCELED,
@@ -594,6 +614,8 @@ class JobService:
         logger.warning("cloud115 transfer blocked by a file", job=job_id, gave_up=give_up, error=str(exc))
         if give_up:
             await self._remove_work(ctx.work)
+            if (row := await self._repo.cloud115_job(job_id)) is not None:
+                await self._tell_turns(row, f"传到 115 没成: {detail}")
             await self._repo.cloud115_change_job(
                 job_id, status=Cloud115JobStatus.PROBLEM, problem=Cloud115JobProblem.NO_FOLDER, detail=detail
             )
