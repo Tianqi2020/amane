@@ -5,6 +5,13 @@ import { client as apiClient } from "@/client/client.gen";
 import { SourcesPurgeModal } from "@/components/data-usage/sources-purge-modal";
 import { renderAt } from "./route-harness";
 
+// jsdom 没有 ResizeObserver, 回收包表格的横向滚动容器要用.
+globalThis.ResizeObserver ??= class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+};
+
 const preview = {
   dry_run: true,
   page_fetches: 2,
