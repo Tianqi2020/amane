@@ -5586,8 +5586,10 @@ async def _screen_single_source_cast(
     adopted: Sequence[tuple[FilmActor, tuple[SourceKey, ...]]],
     check_costar_identity: CheckCostarIdentity | None,
 ) -> list[tuple[FilmActor, tuple[SourceKey, ...]]]:
-    """(fork) 整份靠兜底补的名单里只有一个站点组给出的人 (清单 R-01 / B-25): 能确认真实存在、没有反证才写入, 片名写了人数时人数要对上;
-    否则记待审 (判定与共演补充同一套: ``judge_costar`` / ``cast_count.headcount_verdicts``). 两个以上站点组给出的人照旧.
+    """(fork) 整份靠兜底补的名单里只有一个站点组给出的人 (清单 R-01 / B-25, 用户 12-27): 走到这里时现有兜底链已查过、没有别的来源,
+    没有冲突就写入并记依据; 有冲突 (片名人数超了 / 名字是几个人重名 / 演员库身份核对不通过或拆分过 / 变性信号 / 只有参考站) 记待审,
+    原因码写明是哪一种 (判定与共演补充同一套: ``judge_costar`` / ``cast_count.headcount_verdicts``). 别的来源给了不同的名单由
+    ``rescue.consensus_actors`` 处理. 身份核对跑不了时查不了冲突, 全部待审. 两个以上站点组给出的人照旧.
     不记共演 (``costar_record`` 为假) 或调用方没给身份核对时不判."""
     single = {item.name for item, keys in adopted if len({site_group(key) for key in keys}) < MIN_COSTAR_GROUPS}
     if not single or not state.costar_record or check_costar_identity is None:
@@ -5597,9 +5599,11 @@ async def _screen_single_source_cast(
         for item, _ in adopted
         if item.name in single
     }
+    checked = True
     try:
         verdicts = await check_costar_identity(wanted)
     except Exception as error:
+        checked = False
         current().warning("cast identity check failed, single-source names held", error=str(error))
         verdicts = {}
     matcher = _Matcher(state.actor_identity)
@@ -5630,6 +5634,7 @@ async def _screen_single_source_cast(
             confirmed_by=sites,
             ts_signal=_costar_protected(state, extra, film=False),
             ts_film=is_trans_film(_costar_texts(state)),
+            empty_cast=checked,
         )
         judged.append((item, keys, extra, status, reason))
     counts = headcount_verdicts(

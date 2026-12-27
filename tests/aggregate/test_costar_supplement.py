@@ -56,6 +56,25 @@ class TestPureFunctions:
         amb_one = ExtraCostar(FilmActor(name=C), {"javdb": C}, ("javdb",), ambiguous=True)
         assert judge_costar(amb_one) == (CostarStatus.PENDING, CostarReason.IDENTITY_AMBIGUOUS)
 
+    def test_empty_cast_adopts_an_unconfirmed_name_without_a_conflict(self) -> None:
+        one = ExtraCostar(FilmActor(name="RICA"), {"javdb": "RICA"}, ("javdb",))
+        adopted = (CostarStatus.ADOPTED, CostarReason.SINGLE_SOURCE_NO_CONFLICT)
+        assert judge_costar(one, empty_cast=True) == adopted
+        assert judge_costar(one) == (CostarStatus.PENDING, CostarReason.SINGLE_SOURCE)  # 名单不空时照旧
+        assert judge_costar(one, CostarIdentity.PROFILED, empty_cast=True) == (
+            CostarStatus.ADOPTED,
+            CostarReason.PROFILE_BACKED,
+        )
+        assert judge_costar(one, CostarIdentity.SUSPECT, empty_cast=True) == (
+            CostarStatus.PENDING,
+            CostarReason.IDENTITY_SUSPECT,
+        )
+        held = (CostarStatus.PENDING, CostarReason.TS_SIGNAL)
+        assert judge_costar(one, empty_cast=True, ts_signal=True) == held
+        assert judge_costar(one, empty_cast=True, ts_film=True) == held
+        mirror = ExtraCostar(FilmActor(name=C), {"javlibrary": C}, ("javlibrary",))
+        assert judge_costar(mirror, empty_cast=True) == (CostarStatus.PENDING, CostarReason.REFERENCE_ONLY)
+
     def test_single_source_is_adopted_when_the_actor_library_has_a_real_profile(self) -> None:
         """用户 12-19: 共演只有一个站列出, 演员库里不是占位、别的来源没把她写成另一个人 -> 补进名单并记依据; 占位 / 有冲突才进待审; 官方没列不算反证."""
         one = ExtraCostar(FilmActor(name=C), {"javdb": C}, ("javdb",))
@@ -804,13 +823,14 @@ class TestRescueFilledList:
         ("verdict", "names", "status"),
         [
             pytest.param("profiled", [A, C, B], ("adopted", "profile_backed"), id="能确认存在: 整份写入并记依据"),
-            pytest.param("unknown", [], ("pending", "single_source"), id="确认不了: 待审"),
+            pytest.param("unknown", [A, C, B], ("adopted", "single_source_no_conflict"), id="没确认但没冲突: 写入"),
+            pytest.param("suspect", [], ("pending", "identity_suspect"), id="有反证: 待审"),
         ],
     )
-    async def test_a_single_rescue_list_needs_people_known_to_exist(
+    async def test_a_single_rescue_list_is_adopted_unless_something_contradicts(
         self, verdict: str, names: list[str], status: tuple[str, str]
     ) -> None:
-        """清单 R-01: 名单为空时单个兜底站的名单, 能确认人存在才写入."""
+        """清单 R-01: 名单为空时单个兜底站的名单, 没有冲突就写入并记依据."""
         crawlers = {**self._crawlers(), SGW: MockCrawler(None)}
         result = await _run(crawlers, check_costar_identity=self._identity(verdict, ""))
         assert _names(result) == names

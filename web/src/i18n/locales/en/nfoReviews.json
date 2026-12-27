@@ -400,6 +400,7 @@
       "approved": "Adopted",
       "identity_confirmed": "Listed on an actor page",
       "profile_backed": "Listed by one source; the actor has a profile, photo or credits in the library",
+      "single_source_no_conflict": "Listed by one source; no other source and nothing contradicts it",
       "duplicate_suspect": "Possibly the same person as an online name",
       "previously_listed": "In the library before, missing from this list",
       "no_longer_conflict": "No longer conflicting after recompute",

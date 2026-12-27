@@ -285,6 +285,7 @@ class CostarEntry(BaseModel):
             "identity_suspect",
             "identity_confirmed",
             "profile_backed",
+            "single_source_no_conflict",
             "duplicate_suspect",
             "previously_listed",
             "male_protected",

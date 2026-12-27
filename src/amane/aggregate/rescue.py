@@ -1248,6 +1248,9 @@ class CostarReason(StrEnum):
     POSSIBLE_RENAME = "possible_rename"
     """(fork) 兜底来源列了他, 但给出他的每一组里他都与名单上没对上的人人数相等, 被当成那人的改名 / 别名差异 (``ExtraCostar.renamed_from``):
     是另一个人还是同一人的另一种写法定不下, 不补, 待审 (原来不留记录; HJMO-333 这类演员因此没挂上作品)."""
+    SINGLE_SOURCE_NO_CONFLICT = "single_source_no_conflict"
+    """(fork) 名单为空、现有兜底链都查过、只有一个来源给了他 (演员库里也没确认), 没有任何冲突: 采用 (用户 12-27「如果没有更多的信息源,
+    也没有冲突的, 那就应该判定」). 只由 ``engine._screen_single_source_cast`` 给出."""
     SHORT_NAME = "short_name"
     """(fork) 只有一个站点组列了、名字很短 (只有假名且不超过 3 字, 或只有一个单名): 演员库按名字只命中一个实体也可能是素人同名, 不直接补."""
 
@@ -1273,8 +1276,11 @@ ESTABLISHED_MIN_FILMS = 5
 MIN_COSTAR_GROUPS = 2
 """补进名单所需的独立来源 (站点组) 数."""
 
-SINGLE_SOURCE_ADOPTIONS = frozenset({CostarReason.IDENTITY_CONFIRMED, CostarReason.PROFILE_BACKED})
-"""``ADOPTED`` 的原因里「只有一个站点组列了」的两种 (演员页作品列表有本片 / 演员库资料撑着): 片名写了人数时补入后名单人数必须对上 (``aggregate/cast_count.py``)."""
+SINGLE_SOURCE_ADOPTIONS = frozenset(
+    {CostarReason.IDENTITY_CONFIRMED, CostarReason.PROFILE_BACKED, CostarReason.SINGLE_SOURCE_NO_CONFLICT}
+)
+"""``ADOPTED`` 的原因里「只有一个站点组列了」的几种 (演员页作品列表有本片 / 演员库资料撑着 / 名单为空时没有冲突): 片名写了人数时补入后
+名单人数必须对上 (``aggregate/cast_count.py``)."""
 
 REFERENCE_ONLY_GROUPS = frozenset({"javlibrary"})
 """(fork) 只作参考的站点组: 单独列出一个人不构成补进名单的来源 (``CostarReason.REFERENCE_ONLY``); 别的站点组也列了才算数."""
@@ -1307,6 +1313,7 @@ def judge_costar(
     confirmed_by: Collection[str] = (),
     ts_signal: bool = False,
     ts_film: bool = False,
+    empty_cast: bool = False,
 ) -> tuple[CostarStatus, CostarReason | None]:
     """一个主名单之外的非男共演: 用户采纳过的直接补; 否则身份对得上且至少两个站点组都列了才补; 只有一个站点组列了的, 演员库里这个人不是占位
     (``PROFILED``) 就补并记依据 (``profile_backed``), 是占位 / 演员库里没有就进待审. 官方名单没列这个人不算反证.
@@ -1317,6 +1324,9 @@ def judge_costar(
     (fork) 单一来源补入 (``PROFILE_BACKED``) 三条限制: 只有 JavLibrary 列了不算 (``REFERENCE_ONLY``, 它的演员栏只作参考); 名字很短的
     (``SHORT_NAME``, 素人常见短名会挂到同名职业演员上) 进待审; 个人级信号 ``ts_signal`` (名字标记 / 来源演员标记 / 演员库变性者标记) 为真时一律不自动补
     (``TS_SIGNAL``, 用户采纳的除外); 片级信号 ``ts_film`` (本片是变性题材) 只挡单一来源补入, 两个站点组都列了、或身份核对确认的不受它影响.
+
+    (fork) ``empty_cast``: 影片名单为空、没有别的来源 (用户 12-27): 没有冲突就补. 演员库里没确认 (``UNKNOWN``) 不算冲突, 记
+    ``SINGLE_SOURCE_NO_CONFLICT`` (资料站作品表缺本片也给 ``UNKNOWN``, 同样不算); 短名只要演员库里不是几个人重名也补. 冲突 (重名 / 反证 / 变性信号 / 只有参考站) 照旧待审.
     """
     if approved:
         return CostarStatus.ADOPTED, CostarReason.APPROVED
@@ -1338,14 +1348,15 @@ def judge_costar(
         return CostarStatus.ADOPTED, CostarReason.IDENTITY_CONFIRMED
     # (fork) 身份核对确认 (``CONFIRMED``) 但证实本片的演员页与列了她的来源同属一个站点组 (sougouwiki 的演员页与作品表): 不多算独立来源,
     # 按单一来源补入的口径判 (确认比 ``PROFILED`` 更强: 演员页作品表里就有本片, 短名不再当同名的另一个人).
-    if identity in (CostarIdentity.CONFIRMED, CostarIdentity.PROFILED, CostarIdentity.ESTABLISHED) and extra.groups:
+    known = identity in (CostarIdentity.CONFIRMED, CostarIdentity.PROFILED, CostarIdentity.ESTABLISHED)
+    if (known or (empty_cast and identity is CostarIdentity.UNKNOWN)) and extra.groups:
         if ts_film:
             return CostarStatus.PENDING, CostarReason.TS_SIGNAL
         if set(extra.groups) <= REFERENCE_ONLY_GROUPS:
             return CostarStatus.PENDING, CostarReason.REFERENCE_ONLY
-        if identity is CostarIdentity.PROFILED and is_short_costar_name(extra.actor.name):
+        if not empty_cast and identity is CostarIdentity.PROFILED and is_short_costar_name(extra.actor.name):
             return CostarStatus.PENDING, CostarReason.SHORT_NAME
-        return CostarStatus.ADOPTED, CostarReason.PROFILE_BACKED
+        return CostarStatus.ADOPTED, CostarReason.PROFILE_BACKED if known else CostarReason.SINGLE_SOURCE_NO_CONFLICT
     return CostarStatus.PENDING, CostarReason.SINGLE_SOURCE
 
 
