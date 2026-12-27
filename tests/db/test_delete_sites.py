@@ -106,9 +106,9 @@ SITES: dict[tuple[str, str], tuple[int, str]] = {
     ("media/resource_store.py", "_invalidate_locked"): (1, OTHER),
     ("sources/film_delete.py", "delete_film_sources"): (1, OTHER),
     ("sources/pages.py", "delete"): (1, OTHER),
+    ("sources/purge.py", "_execute"): (1, OTHER),
     ("sources/purge.py", "_package_and_delete"): (1, OTHER),
     ("sources/purge.py", "delete_by_ids"): (1, OTHER),
-    ("sources/purge.py", "purge"): (1, OTHER),
     ("undo/rows.py", "delete_row"): (1, RECORDS),
     ("undo/rows.py", "delete_rows"): (1, RECORDS),
 }
