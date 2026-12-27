@@ -25,6 +25,7 @@ from ..models.provenance import (
     StaleProvenanceResponse,
 )
 from ..support.provenance_redo import redo_stage, stale_fingerprints
+from ..support.task_origin import task_origins
 
 router = APIRouter(prefix="/provenance", tags=["provenance"])
 
@@ -114,8 +115,13 @@ async def redo_provenance_stage(
 
 @router.get("/field-changes/{metadata_id}")
 async def film_field_changes(
-    metadata_id: int, limit: Annotated[int, Query(ge=1, le=500)] = 200
+    metadata_id: int, repo: RepoDep, limit: Annotated[int, Query(ge=1, le=500)] = 200
 ) -> FieldChangesResponse:
     """(fork) 这部影片字段的改前改后 (程序与手改), 新的在前."""
     rows = await asyncio.to_thread(read_field_changes, "metadata", metadata_id, limit)
-    return FieldChangesResponse(items=[FieldChangeItem.model_validate(row) for row in rows])
+    items = [FieldChangeItem.model_validate(row) for row in rows]
+    origins = await task_origins(repo, [item.operator for item in items])
+    for item in items:
+        if item.operator in origins:
+            item.operator = origins[item.operator]
+    return FieldChangesResponse(items=items)

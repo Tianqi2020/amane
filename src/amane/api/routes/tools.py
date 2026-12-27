@@ -21,14 +21,13 @@ import structlog
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import ValidationError
 
-from ...agent.external import ToolCallContext, catalog, dispatch
+from ...agent.external import ToolCallContext, catalog, dispatch, validated_args
 from ...agent.external_guard import CONFIRM_ARG, needs_confirm, targets
 from ...agent.schema_docs import build_schema_docs
 from ...agent.tools import AgentDeps
-from ...db.models import TaskType
 from ...version import get_version
 from ..deps import AgentDep, ConfigDep
-from ..human_only import require_approval  # (fork)
+from ..human_only import GUARDED_TASK_TYPES, require_approval, touches_library_guard  # (fork)
 from ..models.tools import (
     RuntimePaths,
     ToolCallRequest,
@@ -110,16 +109,11 @@ async def call_tool(name: str, body: ToolCallRequest, agent: AgentDep, request: 
         bridge=agent.bridge,
     )
     args = dict(body.args)
-    submission = args.get("submission")  # (fork) 提交整理任务与 ``POST /tasks`` 同口径
-    if name == "submit_task" and isinstance(submission, dict) and submission.get("type") == TaskType.ORGANIZE:
-        require_approval(request)
-    if name == "retry_task" and isinstance(task_id := args.get("task_id"), int):  # (fork) 重试整理任务同上
-        task = await agent.repo.get_task(task_id)
-        if task is not None and task.type is TaskType.ORGANIZE:
-            require_approval(request)
     confirmed = args.pop(CONFIRM_ARG, False) is True
     ids = targets(args)
-    if not confirmed and await needs_confirm(name, args, deps):
+    checked = validated_args(registry, name, args)
+    await _check_approval(name, checked, deps, request)
+    if not confirmed and await needs_confirm(name, checked, deps):
         logger.info("external tool rejected", tool=name, outcome="needs_confirm", targets=ids)
         raise HTTPException(
             409,
@@ -153,6 +147,24 @@ async def call_tool(name: str, body: ToolCallRequest, agent: AgentDep, request: 
         targets=ids,
     )
     return result
+
+
+async def _check_approval(name: str, args: dict[str, Any], deps: AgentDeps, request: Request) -> None:
+    """(fork) 按请求内容只认本人的工具调用, 口径同对应的 REST 接口. ``args`` 是按工具 schema 校验后的值."""
+    match name:
+        case "submit_task":
+            submission = args.get("submission")
+            if isinstance(submission, dict) and str(submission.get("type")) in GUARDED_TASK_TYPES:
+                require_approval(request)
+        case "retry_task":
+            task_id = args.get("task_id")
+            task = await deps.repo.get_task(task_id) if isinstance(task_id, int) else None
+            if task is not None and task.type in GUARDED_TASK_TYPES:
+                require_approval(request)
+        case "update_library":
+            patch = args.get("patch")
+            if isinstance(patch, dict) and touches_library_guard(patch):
+                require_approval(request)
 
 
 def _format_validation_error(exc: ValidationError) -> str:

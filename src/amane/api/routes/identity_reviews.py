@@ -114,10 +114,9 @@ async def list_identity_reviews(
     return IdentityReviewListResponse(items=[_row_item(row) for row in rows], total=total)
 
 
-def _decided_by(claimed: str | None) -> str:
-    """(fork) 第二层记谁点的: 以服务端判定为准; 判定是没带名字的 ``api`` 时, 请求体里的 ``thread:<名字>`` 仍然记下."""
-    operator = current_operator() or API
-    return claimed if operator == API and claimed and claimed.startswith("thread:") else operator
+def _decided_by() -> str:
+    """(fork) 第二层记谁点的: 服务端按请求头判定."""
+    return current_operator() or API
 
 
 async def _after_click(
@@ -191,7 +190,7 @@ async def resolve_identity_review(
     「不是这部片」没有对应操作: 文件保持搁置, 请手动改番号后重新刮削 (重新刮削判定为同一部时待审随之清掉).
     已处理的项返回 409 (``undo`` 反过来: 没处理过返回 409).
     """
-    decided_by = _decided_by(req.decided_by)
+    decided_by = _decided_by()
     review = await repo.get_identity_review(review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="待确认项不存在")

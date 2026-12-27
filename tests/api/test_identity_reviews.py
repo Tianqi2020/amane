@@ -449,7 +449,7 @@ async def test_rejudge_reopens_confirmed_review_and_records_it(
     assert task.payload["media_file_id"] == media_id
     current = await store.rows(JUDGMENTS, {"number": NUMBER})
     assert (current[0]["decided_by"], current[0]["witness_decision"], current[0]["review_id"]) == (
-        "thread:修复刮削",
+        "ui",  # 自报的 thread:<名字> 不采用
         "user_rejudge",
         review_id,
     )
@@ -624,4 +624,4 @@ async def test_every_action_records_who_clicked(
 
     assert resp.status_code == 200, resp.text
     [current] = await store.rows(JUDGMENTS, {"number": meta.number})
-    assert (current["decided_by"], current["witness_decision"]) == ("thread:修复刮削", f"user_{action}")
+    assert (current["decided_by"], current["witness_decision"]) == ("ui", f"user_{action}")  # 自报的不采用

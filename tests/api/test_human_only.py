@@ -18,6 +18,8 @@ _APPROVED = {"X-Amane-Operator": "sync-script", "X-Amane-Approval": quote(_APPRO
 _HOLD = {"numbers": ["AAA-001"], "reason": "other"}
 _ORGANIZE = {"type": "organize", "library_id": 1}
 _AUTOMATION = {"Origin": "http://test", "User-Agent": "Playwright/1.50"}
+_DELETE = {"type": "delete", "library_id": 1, "inventory_id": "x"}
+_LEGACY = {"type": "legacy_cleanup", "library_id": 1, "preview_id": "x", "include": [1]}
 
 
 def test_every_write_route_is_classified(app: FastAPI) -> None:
@@ -97,6 +99,22 @@ async def test_e2e_mode_only_admits_automated_browsers(script: AsyncClient, monk
         ("POST", "provenance/redo", {"stage": "nfo_write", "metadata_ids": [1]}),
         ("POST", "reviews/unresolved/requeue-organize?dry_run=false&confirm=true", {}),
         ("POST", "tools/delete_metadata", {"args": {"metadata_id": 1, "confirm": True}}),
+        ("POST", "tasks", _DELETE),
+        ("POST", "tasks", _LEGACY),
+        ("POST", "tasks/batch/submit", {"submissions": [_DELETE]}),
+        ("POST", "tools/submit_task", {"args": {"submission": _DELETE, "confirm": True}}),
+        ("POST", "libraries", {"path": "x"}),
+        ("POST", "tools/create_library", {"args": {"path": "x"}}),
+        ("DELETE", "libraries/1", {}),
+        ("POST", "tools/delete_library", {"args": {"library_id": 1, "confirm": True}}),
+        ("POST", "media/batch/delete", {"ids": [1]}),
+        ("DELETE", "media/1", {}),
+        ("POST", "test-mode/commit", {}),
+        ("POST", "transcode/replace", {"ids": [1]}),
+        ("POST", "transcode/restore", {"ids": [1]}),
+        ("POST", "cloud115/apply", {}),
+        ("POST", "cloud115/batches/x/undo", {}),
+        ("POST", "cloud115/repack/originals/1/undo", {}),
     ],
 )
 async def test_settings_task_types_organize_and_tools_are_refused(
@@ -131,3 +149,56 @@ async def test_other_writes_stay_open_to_scripts(script: AsyncClient, repo: Repo
     assert preview.status_code == 200 and preview.json()["dry_run"] is True
     assert (await script.post("tasks", json={"type": "cleanup"})).status_code == 202
     assert (await script.post("tools/sql_explore", json={"args": {"sql": "SELECT 1"}})).status_code == 200
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("task_type", [TaskType.ORGANIZE, TaskType.DELETE, TaskType.LEGACY_CLEANUP])
+@pytest.mark.parametrize("as_sent", [int, str, float])  # ``"12"`` / ``12.0`` 过得了工具 schema, 一样要挡
+async def test_retrying_guarded_tasks_through_the_tool(
+    script: AsyncClient, repo: Repository, stop_worker: None, task_type: TaskType, as_sent: type
+) -> None:
+    task = await repo.create_task(task_type, {"library_id": 1})
+    assert task.id is not None
+    await repo.fail_queued_tasks(error="boom", task_ids=[task.id])
+    resp = await script.post("tools/retry_task", json={"args": {"task_id": as_sent(task.id), "confirm": True}})
+    assert resp.status_code == 403, resp.text
+    resp = await script.post("tasks/batch", json={"action": "retry", "type": [task_type], "status": ["failed"]})
+    assert resp.status_code == 403, resp.text
+    assert len(await repo.list_tasks()) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"auto_organize": True},
+        {"move_mode": "copy"},
+        {"path": "x"},
+        {"video_template": "{number}"},
+        {"organize_target_id": 1},
+        {"organize_target_path": "x"},
+        {"misfit_target_path": "x"},
+    ],
+)
+async def test_organize_settings_of_a_library_need_the_user(
+    script: AsyncClient, repo: Repository, patch: dict[str, object]
+) -> None:
+    library = await repo.create_library(name="库", path="/lib")
+    for method, path, body in (
+        ("PATCH", f"libraries/{library.id}", patch),
+        ("POST", "tools/update_library", {"args": {"library_id": str(library.id), "patch": patch}}),
+    ):
+        resp = await script.request(method, path, json=body)
+        assert resp.status_code == 403 and resp.json()["detail"] == REFUSAL, (path, resp.text)
+    [after] = await repo.list_libraries()
+    assert after.model_dump() == library.model_dump()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_other_library_settings_stay_open_to_scripts(script: AsyncClient, repo: Repository) -> None:
+    library = await repo.create_library(name="库", path="/lib")
+    assert (await script.patch(f"libraries/{library.id}", json={"name": "改名"})).status_code == 200
+    body = {"args": {"library_id": library.id, "patch": {"name": "再改名"}}}
+    assert (await script.post("tools/update_library", json=body)).status_code == 200
+    [after] = await repo.list_libraries()
+    assert after.name == "再改名"

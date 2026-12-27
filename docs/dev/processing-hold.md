@@ -17,7 +17,7 @@
 - 要比对很多文件时取一次快照, 在内存里比.
 - 不要自己拿番号字符串或 `hold_key` 比: 用 `holds()` / `held_numbers` / `touches()`, 写法差异由它们处理.
 - 番号解析不出来的文件不归这里管, 由调用方决定.
-- `marked_numbers` / `marked_metadata_ids` 只给界面显示用 , 不能拿来放行.
+- `marked_numbers` / `marked_metadata_ids` 只给界面显示用, 不能拿来放行.
 
 ## 番号写法
 

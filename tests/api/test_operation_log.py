@@ -1,11 +1,14 @@
 """写请求总记录与经接口写入时记下的操作者."""
 
+import asyncio
 from pathlib import Path
 from urllib.parse import quote
 
 import pytest
+from fastapi import FastAPI
 from httpx2 import ASGITransport, AsyncClient
 
+from amane.api import middleware
 from amane.api.routes import API_PREFIX
 from amane.db.repository import Repository
 from tests.api.test_auth import TOKEN, make_token_app
@@ -83,3 +86,32 @@ async def test_requests_rejected_before_authentication_are_not_logged(tmp_path: 
             assert (await near.post("holds/999999/release", json={"basis": "x"}, headers=auth)).status_code == 404
             logged = (await near.get("operation-log", headers=auth)).json()
     assert [item["status"] for item in logged["items"]] == [404, 422]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_callbacks_and_read_only_tools_are_not_logged(client: AsyncClient) -> None:
+    await client.post("webhooks/clouddrive", json={})
+    assert (await client.post("tools/sql_explore", json={"args": {"sql": "SELECT 1"}})).status_code == 200
+    assert (await client.get("operation-log")).json()["total"] == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_raising_request_does_not_wait_for_a_stuck_log_write(
+    app: FastAPI, client: AsyncClient, repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = asyncio.Event()
+
+    async def stuck(_row: object) -> None:
+        await release.wait()
+
+    def boom(_paused: bool) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(repo, "add_operation", stuck)
+    monkeypatch.setattr(app.state.runtime.worker, "set_paused", boom)
+    monkeypatch.setattr(middleware, "_FAILED_LOG_WAIT", 0.05)
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url=f"http://test{API_PREFIX}/", headers=_UI) as quiet:
+        resp = await asyncio.wait_for(quiet.post("tasks/worker/pause"), timeout=5)
+    release.set()
+    assert resp.status_code == 500

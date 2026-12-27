@@ -1780,6 +1780,25 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         async with self._session() as session:
             return await session.get(Task, task_id)
 
+    async def task_initiators(self, task_ids: Collection[int]) -> dict[int, str]:
+        """(fork) 任务号 → 发起它的操作者; 派生任务自己没记, 取链根的. 程序自己发起的与已删掉的任务不在结果里."""
+        columns = select(col(Task.id), col(Task.operator), col(Task.root_task_id))
+        found: dict[int, str] = {}
+        roots: dict[int, int] = {}
+        async with self._session() as session:
+            for chunk in chunks(list(task_ids)):
+                for task_id, operator, root in (await session.exec(columns.where(col(Task.id).in_(chunk)))).all():
+                    assert task_id is not None
+                    if operator is not None:
+                        found[task_id] = operator
+                    elif root is not None and root != task_id:
+                        roots[task_id] = root
+            for chunk in chunks(sorted(set(roots.values()))):
+                for root, operator, _ in (await session.exec(columns.where(col(Task.id).in_(chunk)))).all():
+                    if operator is not None:
+                        found.update({child: operator for child, parent in roots.items() if parent == root})
+        return found
+
     async def queued_types(self, exclude_types: Collection[TaskType] = ()) -> set[TaskType]:
         """(fork) 有排队任务的类型 (``exclude_types`` 不算); 供 worker 公平分配工作位."""
         query = select(col(Task.type)).where(col(Task.status) == TaskStatus.QUEUED).distinct()

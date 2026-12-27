@@ -1,18 +1,23 @@
 """(fork) 「标记 / 人工判定」类写接口只认本人: 界面里点的放行; 脚本要同时报名字 (``X-Amane-Operator``)
 并带上用户同意的原话 (``X-Amane-Approval``), 否则 403. 应用内智能体不经 HTTP 调工具, 不受影响.
+会改动、删除片库内容的接口 (换片、115 整理、删文件与媒体库) 同样只认本人.
+
+整条接口受限的列在 ``HUMAN_ONLY`` / ``HUMAN_ONLY_TOOLS``. 按请求内容判断的 (``GUARDED_TASK_TYPES``、
+``touches_library_guard``、``provenance/redo`` 的 ``nfo_write``、``requeue-organize`` 的实际执行) 在路由里调 ``require_approval``.
 
 每个 ``/api`` 写接口须在 ``HUMAN_ONLY`` 或 ``SCRIPT_ALLOWED`` 里, 工具派发的每个工具须在 ``HUMAN_ONLY_TOOLS`` 或
 ``SCRIPT_TOOLS`` 里 (``tests/api/test_human_only.py``). 路径是带 ``/api`` 的路由模板.
 """
 
 import os
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Final
 
 from fastapi import HTTPException
 from fastapi.routing import iter_route_contexts
 from starlette.requests import HTTPConnection
 
+from ..enums import TaskType
 from ..operator_context import AUTOMATION, UI, approval_text, classify, declared_name
 
 if TYPE_CHECKING:
@@ -25,6 +30,27 @@ REFUSAL: Final = (
 )
 TOOL_ROUTE: Final = ("POST", "/api/tools/{name}")
 """工具派发: 按工具名判定 (``HUMAN_ONLY_TOOLS``)."""
+GUARDED_TASK_TYPES: Final[frozenset[TaskType]] = frozenset(
+    {TaskType.ORGANIZE, TaskType.DELETE, TaskType.LEGACY_CLEANUP}
+)
+"""会挪动或删除片库文件的任务类型: 提交、重试、重做都只认本人."""
+_LIBRARY_GUARDED_FIELDS: Final = frozenset(
+    {
+        "path",
+        "extra_paths",
+        "auto_organize",
+        "move_mode",
+        "organize_target_id",
+        "organize_target_path",
+        "misfit_target_id",
+        "misfit_target_path",
+    }
+)
+
+
+def touches_library_guard(fields: Iterable[str]) -> bool:
+    """修改媒体库的字段里有没有决定整理行为的 (扫描路径、自动整理、去向、移动方式、各命名模板)."""
+    return any(f in _LIBRARY_GUARDED_FIELDS or f.endswith("_template") for f in fields)
 
 
 def _routes(method: str, *paths: str) -> list[tuple[str, str]]:
@@ -94,6 +120,19 @@ HUMAN_ONLY: Final[frozenset[tuple[str, str]]] = frozenset(
             "/actors/withdraw-batches/{batch_id}/revert",
         ),
         *_routes("DELETE", "/actors/{actor_id}/trusted-sites/{site}"),
+        # 改动或删除片库、115 上的文件, 删除媒体库; 新建媒体库 (路径与整理设置必在请求里)
+        *_routes(
+            "POST",
+            "/libraries",
+            "/media/batch/delete",
+            "/test-mode/commit",
+            "/transcode/replace",
+            "/transcode/restore",
+            "/cloud115/apply",
+            "/cloud115/batches/{batch}/undo",
+            "/cloud115/repack/originals/{original_id}/undo",
+        ),
+        *_routes("DELETE", "/media/{media_id}", "/libraries/{library_id}"),
         # 影片与文件
         *_routes("PATCH", "/metadata/{metadata_id}", "/media/{media_id}", "/cloud115/files/{file_id}"),
         *_routes(
@@ -156,14 +195,14 @@ HUMAN_ONLY_TOOLS: Final[frozenset[str]] = frozenset(
         "merge_metadata",
         "delete_metadata",
         "batch_delete_metadata",
+        "create_library",
+        "delete_library",
     }
 )
 
-SCRIPT_TOOLS: Final[frozenset[str]] = frozenset(
+READ_ONLY_TOOLS: Final[frozenset[str]] = frozenset(
     {
-        # 只读
         "sql_explore",
-        "sql_deliver",
         "semantic_search",
         "inspect_result",
         "get_actor_aliases",
@@ -176,6 +215,14 @@ SCRIPT_TOOLS: Final[frozenset[str]] = frozenset(
         "get_schedule",
         "get_routine_submission_schema",
         "get_task_submission_schema",
+    }
+)
+"""不写库的工具: 调用不记总记录."""
+
+SCRIPT_TOOLS: Final[frozenset[str]] = READ_ONLY_TOOLS | frozenset(
+    {
+        # 写查询预设
+        "sql_deliver",
         # 任务与例行任务
         "submit_task",
         "cancel_task",
@@ -193,9 +240,7 @@ SCRIPT_TOOLS: Final[frozenset[str]] = frozenset(
         "poll_feed",
         "delete_feed",
         "batch_feed_items",
-        "create_library",
-        "update_library",
-        "delete_library",
+        "update_library",  # 改整理相关字段时按请求内容另查
         "create_comment",
         "update_comment",
         "delete_comment",
@@ -206,7 +251,7 @@ SCRIPT_TOOLS: Final[frozenset[str]] = frozenset(
 )
 
 SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
-    ("工具派发: 本身按工具名判定, 提交整理任务另查", (TOOL_ROUTE,)),
+    ("工具派发: 本身按工具名判定, 受限任务类型与媒体库字段另查", (TOOL_ROUTE,)),
     (
         "设置与登录: 程序运行参数, 不是对影片、演员、分类的判定",
         (
@@ -226,7 +271,7 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
         ),
     ),
     (
-        "排任务、控制任务与队列: 结果由程序按规则算出 (类型是整理的提交另查)",
+        "排任务、控制任务与队列: 结果由程序按规则算出 (整理、删除、清理旧版产物任务另查)",
         (
             *_routes(
                 "POST",
@@ -313,8 +358,6 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
                 "POST",
                 "/cloud115/scan",
                 "/cloud115/scan/stop",
-                "/cloud115/apply",
-                "/cloud115/batches/{batch}/undo",
                 "/cloud115/originals",
                 "/cloud115/jobs/pause",
                 "/cloud115/jobs/resume",
@@ -332,7 +375,6 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
                 "/cloud115/repack/pause",
                 "/cloud115/repack/abort",
                 "/cloud115/repack/check",
-                "/cloud115/repack/originals/{original_id}/undo",
                 "/transcode/pause",
                 "/transcode/resume",
                 "/transcode/originals",
@@ -341,35 +383,29 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
                 "/transcode/cancel",
                 "/transcode/recompare",
                 "/transcode/{job_id}/top",
-                "/transcode/replace",
-                "/transcode/restore",
                 "/transcode/upload",
                 "/transcode/drop-output",
             ),
         ),
     ),
     (
-        "媒体库与本地文件维护",
+        "媒体库与本地文件维护 (改媒体库的整理相关字段另查)",
         (
             *_routes(
                 "POST",
-                "/libraries",
                 "/libraries/{library_id}/cleanup/selection",
                 "/libraries/{library_id}/image-trash/restore",
                 "/libraries/{library_id}/image-trash/purge",
                 "/libraries/{library_id}/legacy-cleanup/preview",
-                "/media/batch/delete",
                 "/media/batch/nfo-backups",
                 "/media/batch/restore-nfo",
                 "/media/batch/update-file-marks",
                 "/media/batch/update-nfo-rating",
                 "/test-mode/undo",
-                "/test-mode/commit",
                 "/test-mode/clear-residues",
                 "/webhooks/clouddrive",
             ),
             *_routes("PATCH", "/libraries/{library_id}"),
-            *_routes("DELETE", "/libraries/{library_id}", "/media/{media_id}"),
         ),
     ),
     (

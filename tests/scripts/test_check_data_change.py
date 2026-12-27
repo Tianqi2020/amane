@@ -58,10 +58,75 @@ def _migration(body: str) -> str:
         ("op.execute(table.update().values(c=1))", True),
         ("op.execute(sa.delete(table))", True),
         ("seen = {}; seen.update(other); items.insert(0, 1)", False),
+        ('op.drop_table("t")', True),
+        ('op.drop_column("t", "c")', True),
+        ('with op.batch_alter_table("t") as batch:\n        batch.drop_column("c")', True),
+        ('op.execute("DROP TABLE t")', True),
+        ('op.execute("ALTER TABLE t DROP COLUMN c")', True),
+        ('op.execute("WITH x AS (SELECT 1) UPDATE t SET c = 1")', True),
+        ('op.execute("WITH x AS (SELECT 1) SELECT replace(c, 1, 2) FROM x")', False),
+        ('op.execute("-- 旧行\\n/* 说明 */\\nUPDATE t SET c = 1")', True),
+        ('op.create_table("n"); op.execute("INSERT INTO n (c) VALUES (1)")', False),
+        ('op.create_table("n"); op.execute("INSERT INTO n SELECT c FROM t")', False),
+        ('n = op.create_table("n"); op.bulk_insert(n, rows)', False),
+        ('op.create_table("n"); op.bulk_insert(sa.table("n"), rows)', False),
+        ('op.create_table("n"); op.bulk_insert(sa.table("t"), rows)', True),
+        ('op.create_table("n"); op.execute("UPDATE t SET c = 1")', True),
+        ('op.drop_table("t"); op.create_table("t")', True),
+        ('op.add_column("a", sa.Column("c", sa.String())); op.execute("UPDATE b SET c = 1")', True),
+        (
+            'with op.batch_alter_table("t") as batch:\n        batch.add_column(sa.Column("c", sa.String()))\n'
+            '    op.execute("UPDATE t SET c = 1")',
+            False,
+        ),
     ],
 )
 def test_migration_data_statements(body: str, changes: bool) -> None:
     assert check.changes_data(_migration(body)) is changes
+
+
+@pytest.mark.parametrize(
+    ("source", "changes"),
+    [
+        ('def upgrade():\n    pass\n\ndef downgrade():\n    op.execute("DELETE FROM t")\n', False),
+        ('SQL = "DELETE FROM t"\ndef upgrade():\n    pass\ndef downgrade():\n    op.execute(SQL)\n', False),
+        (
+            'def _fix():\n    op.execute("DELETE FROM t")\ndef upgrade():\n    _fix()\ndef downgrade():\n    _fix()\n',
+            True,
+        ),
+    ],
+)
+def test_only_upgrade_counts(source: str, changes: bool) -> None:
+    assert check.changes_data(source) is changes
+
+
+def test_modified_registrations() -> None:
+    movie = 'MOVIE_RULES = (("A", "t", "c", "标题"),)\n'
+    facet = 'FACET_RULES = (("F", "", "", "", ()),)\n'
+    old = {registration.REGISTRY: movie, registration.FACET_REGISTRY: facet}
+    new = {
+        registration.REGISTRY: movie.replace("标题", "改过"),
+        registration.FACET_REGISTRY: facet.replace("()", '("dedup",)'),
+    }
+    actor = 'RULE_CHANGES = (RuleChange(id="PR1", subject="actor", commit="a"),)\n'
+    why = check.new_registrations(registration, old, new, "", (actor, actor.replace('commit="a"', 'commit="b"')))
+    assert why == ["MOVIE_RULES 修改登记 A", "FACET_RULES 修改登记 F", f"{registration.ACTOR_REGISTRY} 修改登记 PR1"]
+    assert check.new_registrations(registration, old, old, "", (actor, actor)) == []
+
+
+def test_rule_paths_are_read_from_the_head_commit(tmp_path: Path) -> None:
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=tmp_path, check=True)
+
+    target = tmp_path / registration.REGISTRY
+    target.parent.mkdir(parents=True)
+    target.write_text('MOVIE_RULE_PATHS = ("a",)\n', encoding="utf-8")
+    git("init", "-q")
+    git("add", ".")
+    git("commit", "-qm", "c")
+    target.write_text('MOVIE_RULE_PATHS = ("b",)\n', encoding="utf-8")
+
+    assert check.rule_paths(tmp_path, "HEAD", registration.REGISTRY, "MOVIE") == (("a",), ())
 
 
 def test_new_registrations() -> None:

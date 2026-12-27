@@ -28,6 +28,7 @@ from ...handlers import DISABLED_MESSAGE, ActorScrapePayload, RefreshPayload, Sc
 from ...handlers.models import CacheKind, ScrapePart
 from ...handlers.rescue_backoff import next_auto_retry_at  # (fork)
 from ...observability import TaskLogPage, build_record_zip, read_task_log
+from ...operator_context import UI, classify  # (fork)
 from ...rescue_permanent import is_permanent_row  # (fork)
 from ...scheduler import pause_state  # (fork)
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
@@ -35,7 +36,7 @@ from ...task_warnings import from_result as warnings_from_result  # (fork)
 from ...transient import RESULT_KEY as TRANSIENT_RESULT_KEY  # (fork)
 from ...utils.model import to_resp
 from ..deps import ConfigDep, RepoDep, RuntimeDep
-from ..human_only import require_approval  # (fork)
+from ..human_only import GUARDED_TASK_TYPES, require_approval  # (fork)
 from ..models import (
     ActorScrapeSubmission,
     LegacyCleanupSubmission,
@@ -53,7 +54,6 @@ from ..models import (
     TaskSubmission,
 )
 from ..models.tasks import (
-    OrganizeSubmission,  # (fork)
     TaskBatchAction,  # (fork)
     TaskBatchRequest,
     TaskBatchResponse,
@@ -338,7 +338,7 @@ async def get_task_children(
 async def submit_task(
     request: Request, req: Annotated[TaskSubmission, Body(...)], repo: RepoDep, config: ConfigDep
 ) -> TaskResponse:
-    if isinstance(req, OrganizeSubmission):  # (fork) 整理改动片库文件, 只认本人
+    if req.type in GUARDED_TASK_TYPES:  # (fork) 挪动或删除片库文件的任务只认本人
         require_approval(request)
     if isinstance(req, LegacyCleanupSubmission) and not config.hot.legacy_cleanup.enabled:
         raise HTTPException(status_code=409, detail=DISABLED_MESSAGE)
@@ -457,7 +457,7 @@ async def hold_task_types(
 ) -> TaskWorkerResponse:
     """挡住这些类型 (不再认领, 已在跑的不受影响); 落盘到配置, 与 PATCH /config 一致.
 
-    (fork) 只给程序 / 脚本用 (界面用设置与任务页的放行), 界面没有入口.
+    (fork) 只给程序 / 脚本用 (界面用设置与任务页的放行), 界面没有入口; 脚本调用要带名字和用户同意的原话.
     """
     await _set_held_types(config, req.types, hold=True)
     return _worker_state(runtime, config)
@@ -540,14 +540,16 @@ async def batch_tasks(
     config: ConfigDep,
 ) -> TaskBatchResponse:
     """``task_ids`` 与 status/type 互斥."""
-    if req.action == TaskBatchAction.RETRY:  # (fork) 重试整理任务就是再排一次整理
-        matched = await repo.find_tasks(
+    # (fork) 重试受限类型的任务就是再排一次; 界面请求本来放行, 不必查
+    if req.action == TaskBatchAction.RETRY and classify(request.headers) != UI:
+        by_ids = req.task_ids is not None
+        types = [t for t in GUARDED_TASK_TYPES if by_ids or not req.type or t in req.type]
+        if types and await repo.find_tasks(
             task_ids=req.task_ids,
-            statuses=None if req.task_ids is not None else [TaskStatus.FAILED],
-            task_types=None if req.task_ids is not None else req.type,
-            group_id=None if req.task_ids is not None else req.group_id,
-        )
-        if any(t.type == TaskType.ORGANIZE and t.status == TaskStatus.FAILED for t in matched):
+            statuses=[TaskStatus.FAILED],
+            task_types=types,
+            group_id=None if by_ids else req.group_id,
+        ):
             require_approval(request)
     result = await execute_task_batch(
         action=req.action,
@@ -648,7 +650,7 @@ async def batch_submit_tasks(
     同一文件已有排队中的刮削任务时不再新建: 新提交的参数覆盖旧任务的载荷, 该任务 id 照常出现在 ``task_ids``, 并计入 ``overwritten``.
     """
     submissions = req.submissions
-    if any(isinstance(s, OrganizeSubmission) for s in submissions):  # (fork) 整理改动片库文件, 只认本人
+    if any(s.type in GUARDED_TASK_TYPES for s in submissions):  # (fork) 同单条提交
         require_approval(request)
     media_ids = {s.media_id for s in submissions if isinstance(s, ScrapeSubmission) and s.media_id is not None}
     files_by_id = (
@@ -769,7 +771,7 @@ async def redo_failed_items(request: Request, task_id: int, repo: RepoDep, confi
     payload = (task.result or {}).get(RESULT_REDO_KEY)
     if task.status is not TaskStatus.DONE or not isinstance(payload, dict) or task_retried_by(task) is not None:
         raise HTTPException(status_code=409, detail="这个任务没有可重做的失败项, 或已经重做过")
-    if task.type is TaskType.ORGANIZE:  # (fork)
+    if task.type in GUARDED_TASK_TYPES:  # (fork)
         require_approval(request)
     # 重做不带整理 (第一次跑时该整理的已经排过); 是用户按的, 不留记号、不告警.
     payload = without_organize(task.type, payload, mark=False) or payload

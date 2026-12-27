@@ -1,4 +1,4 @@
-"""(fork) 落库时记操作者 (``amane.operator_context``), 全部在这里做, 写入点不各自处理.
+"""(fork) 落库时记操作者 (``amane.operator_context``). 除批量 ``insert`` 外都在这里做, 写入点不各自处理.
 
 - ``operator`` 列: 经接口写入或改动时是操作者; 程序自己改了结论列 (``_DECIDING``) 时清空, 免得算到上一个人头上.
 - 原来写 ``user`` / ``manual`` 的列 (``_NAMED``): 新增行换成操作者, 没有请求上下文时保持原值.
