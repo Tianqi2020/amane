@@ -1,3 +1,4 @@
+import asyncio
 import hmac
 import re
 import time
@@ -5,21 +6,25 @@ import uuid
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
+import anyio
 import structlog
+from starlette.datastructures import Headers
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse
 
+from ..db.operation_log_models import OperationLog  # (fork)
 from ..db.task_group_context import as_user_request  # (fork)
+from ..operator_context import as_operator, classify  # (fork)
 from ..secret_scrub import is_secret_key
 from .client_access import remote_client_host  # (fork)
+from .human_only import READ_ONLY_TOOLS  # (fork)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from starlette.datastructures import Headers
     from starlette.requests import Request
-    from starlette.types import ASGIApp, Receive, Scope, Send
+    from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 logger = structlog.get_logger("amane.request")
 
@@ -118,7 +123,8 @@ def presents_api_token(request: Request) -> bool:
 
 
 class UserRequestMiddleware:
-    """(fork) 写请求标成「用户发起」(``task_group_context.is_user_request``), 入队层据此区分用户与后台循环."""
+    """(fork) 写请求标成「用户发起」(``task_group_context.is_user_request``), 入队层据此区分用户与后台循环;
+    同时记下操作者 (``operator_context.current_operator``), 落库处据此写是谁改的."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -127,8 +133,76 @@ class UserRequestMiddleware:
         if scope["type"] != "http" or scope["method"] in ("GET", "HEAD", "OPTIONS"):
             await self.app(scope, receive, send)
             return
-        with as_user_request():
+        with as_user_request(), as_operator(classify(Headers(raw=list(scope.get("headers", ()))))):
             await self.app(scope, receive, send)
+
+
+_LOGGED_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_LOGGED_PATH_MAX = 500
+_FAILED_LOG_WAIT = 2.0
+_UNLOGGED_PATHS = frozenset(
+    {"/api/webhooks/clouddrive", *(f"/api/tools/{name}" for name in READ_ONLY_TOOLS)}
+)  # 外部程序高频回调与只读查询
+
+
+def _logged_path(path: str) -> bool:
+    return path.startswith("/api/") and path not in _UNLOGGED_PATHS
+
+
+class OperationLogMiddleware:
+    """(fork) 通过网段与鉴权的每个 ``/api/*`` 写请求记一行 ``operation_log``, 含业务返回 4xx / 5xx 的; 新接口自动覆盖.
+
+    不记: CloudDrive 的文件变动回调、只读工具调用 (``api/human_only.py::READ_ONLY_TOOLS``).
+    放在鉴权之内: 401 与网段 / cookie 来源的 403 不记. 响应发完才写库, 写失败只记 error; 请求抛异常时写库最多等
+    ``_FAILED_LOG_WAIT`` 秒, 没写完的留在后台继续. 不记请求体与查询串;
+    请求头只记操作者, 以及 ``api/human_only.py`` 放行时认下的用户同意原话.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+        self._pending: set[asyncio.Task[None]] = set()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["method"] not in _LOGGED_METHODS or not _logged_path(scope["path"]):
+            await self.app(scope, receive, send)
+            return
+        status = 500  # 没发出响应头就结束 = 出错
+        began = time.monotonic()
+
+        async def capture(message: Message) -> None:
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = message["status"]
+            await send(message)
+
+        failed = True
+        try:
+            await self.app(scope, receive, capture)
+            failed = False
+        finally:
+            writing = asyncio.ensure_future(self._record(scope, status, (time.monotonic() - began) * 1000))
+            self._pending.add(writing)
+            writing.add_done_callback(self._pending.discard)
+            with anyio.CancelScope(shield=True):
+                # 出错的请求还没收到应答: 库被占着时不让它等满写锁超时. 超时不取消写入.
+                await asyncio.wait({writing}, timeout=_FAILED_LOG_WAIT if failed else None)
+
+    async def _record(self, scope: Scope, status: int, duration_ms: float) -> None:
+        try:
+            row = OperationLog(
+                operator=classify(Headers(raw=list(scope.get("headers", ())))),
+                method=scope["method"],
+                path=scope["path"][:_LOGGED_PATH_MAX],
+                route=getattr(scope.get("route"), "path", None),
+                status=status,
+                request_id=structlog.contextvars.get_contextvars().get("request_id"),
+                duration_ms=round(duration_ms, 1),
+                client=remote_client_host(scope),
+                approval=scope.get("state", {}).get("amane_approval"),
+            )
+            await scope["app"].state.runtime.repo.add_operation(row)
+        except Exception:
+            logger.error("operation log write failed", method=scope["method"], path=scope["path"], exc_info=True)
 
 
 class CORSPolicyMiddleware:

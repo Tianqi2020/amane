@@ -309,3 +309,11 @@ r18dev 重查以前每查一次就追加一行 `page_fetches`, 内容没变也�
 - 影片删除、分类合并与批量删除、任务分组做完后置清理请求, `scheduler/orphan_sweep.py` 在没有会改分类引用的任务时 (`BLOCKING_TYPES`, 扣住的排队任务不算; 删除事务内复查) 按整类清理的同一判定 (`delete_orphan_facets`) 删掉, 另有每天一次补漏; 删前备份数据库并把整行写进 `archive/orphan-cleanup-*.jsonl`.
 - 类别表 / 种子有结论的标签以它为准: 手改译名只对表外标签生效, 手改过的写法当别名认. 经接口改映射、译名、类别显示名记进 `facet_rule_changes` (`GET /genres/changes`, `POST /genres/changes/{id}/revert`).
 - 拉丁写法的名字级牌子规则, 若别的站快照把它写给了别的牌子的片, 依据记 `ids_only`: 只给 r18dev 认出是该牌子的片套用.
+
+## 记录是谁改的 (fork)
+
+判定只在 `operator_context.py::classify`, 由 `UserRequestMiddleware` 绑给写请求, 请求结束即作废; 落库处理集中在 `db/operator_stamp.py` (主库) 与 `or_current` (第二层、第一层清理记录).
+
+- 新记录不写 `user` / `manual`: 依次取请求里的操作者、任务里的 `task:<任务号>`、`unknown`. 应用内智能体回合是 `api:agent` (脚本自报名字 `agent` 记为 `api:agent(自报)`); 字段改动记录里的手改另带 `operator`. 旧记录不改、不回填. 修改记录与字段改动的接口读出时, `task:<任务号>` 换成发起该任务的操作者 (派生任务取链根; 程序发起或任务已删的保留原值).
+- `operator` 列: 经接口写入或改动时是操作者; 程序改了结论列就清空. 批量 `insert` 不经监听, 写入点自己带.
+- `operation_log`: 每个通过网段与鉴权的 `/api/*` 写请求一行, 只记方法、路径、路由、返回码、操作者与来源地址, 以及脚本放行时的用户同意原话 (`approval`); 不记请求体、查询串、凭据, 不记 CloudDrive 回调与只读工具调用. 只读接口 `GET /api/operation-log`, 界面在「日志与数据 › 修改记录」.

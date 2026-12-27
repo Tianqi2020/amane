@@ -266,7 +266,7 @@ export function IdentityReviews() {
                 onAction={(action) =>
                   resolve.mutate({
                     path: { review_id: item.id },
-                    body: { action, decided_by: "ui" },
+                    body: { action },
                   })
                 }
               />

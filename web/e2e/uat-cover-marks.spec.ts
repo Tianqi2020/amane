@@ -14,6 +14,8 @@ async function start(page: Page, marks: Record<string, unknown>[] = []): Promise
   await page.goto("/");
   const response = await page.request.patch("/api/config", {
     data: { ui: { cover_marks: marks } },
+    // (fork) 不是点界面发的请求: 标明是自动化浏览器, 测试模式下才放行改设置.
+    headers: { "X-Amane-Automated": "1" },
   });
   expect(response.status()).toBe(200);
 }

@@ -40,7 +40,7 @@ from amane.agent.service import AgentService
 from amane.agent.tools import AgentDeps, build_explore_toolset, require_approval
 from amane.agent.trace import SessionStore
 from amane.api.routes import agent_agui
-from amane.db.models import AgentSessionStatus
+from amane.db.models import AgentSessionStatus, GenreMappingAction, GenreMappingOrigin
 from amane.db.repository import Repository
 
 if TYPE_CHECKING:
@@ -1007,3 +1007,34 @@ async def test_text_tail_after_thinking_is_flushed(app: FastAPI, client: AsyncCl
     trace = await client.get(f"/agent/sessions/{session.id}/trace")
     texts = "".join(row["text"] for row in trace.json()["events"] if row["type"] == "text_delta")
     assert texts == "结论<"
+
+
+@pytest.mark.asyncio
+async def test_writes_made_in_a_turn_are_recorded_as_the_agent(
+    app: FastAPI, client: AsyncClient, repo: Repository
+) -> None:
+    """(fork) 回合里改的东西记成应用内智能体, 不记成发起对话的界面."""
+    toolset: FunctionToolset[AgentDeps] = FunctionToolset()
+
+    @toolset.tool
+    async def keep_tag(ctx: RunContext[AgentDeps], name: str) -> str:
+        """把一个标签写法保留为独立分类."""
+        await ctx.deps.repo.set_genre_mapping(name, GenreMappingAction.KEEP, GenreMappingOrigin.MANUAL)
+        return "OK"
+
+    service = await service_of(app, client)
+    session = await service.create_session(title="operator")
+    assert session.id is not None
+    _install_agent(
+        service,
+        _call_then_text(name="keep_tag", args={"name": "写法甲"}, call_id="call-1", text="好了"),
+        toolset,
+    )
+    body = _body(session.id, [_user("保留 写法甲")])
+    resp = await client.post(
+        f"/agent/sessions/{session.id}/agui",
+        json=body,
+        headers={"Accept": "text/event-stream", "Origin": "http://test"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert [r.operator for r in await repo.list_genre_mappings() if r.source_name == "写法甲"] == ["api:agent"]

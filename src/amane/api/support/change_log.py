@@ -1,8 +1,10 @@
-"""(fork) 分类改动记录里写明是界面还是直接调接口."""
+"""(fork) 分类改动记录里写明是谁改的."""
 
 from fastapi import Request
 
+from ...operator_context import classify
+
 
 def request_actor(request: Request) -> str:
-    """浏览器发出的请求带 ``Origin`` / ``Sec-Fetch-*`` 头, 脚本直接调接口不带."""
-    return "ui" if "origin" in request.headers or "sec-fetch-site" in request.headers else "api"
+    """取值见 ``amane.operator_context``."""
+    return classify(request.headers)

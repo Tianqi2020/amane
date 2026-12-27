@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from amane.db.repository import Repository
 
 NUMBER = "AIAV-001"
+_SCRIPT = {"X-Amane-Operator": "script", "X-Amane-Approval": "yes go ahead"}
 
 
 async def _seed(repo: Repository, *, auto_organize: bool) -> tuple[int, int]:
@@ -287,9 +288,23 @@ async def test_choice_queues_one_cache_rescrape_that_does_not_organize(
 
 
 @pytest.mark.asyncio(loop_scope="function")
-@pytest.mark.parametrize(("sent", "recorded"), [(None, "api"), ("ui", "ui"), ("thread:修复刮削", "thread:修复刮削")])
+@pytest.mark.parametrize(
+    ("sent", "headers", "recorded"),
+    [
+        (None, _SCRIPT, "api:script"),
+        ("ui", _SCRIPT, "api:script"),  # 自报界面不算数
+        ("api", {}, "ui"),
+        ("thread:修复刮削", _SCRIPT, "api:script"),
+    ],
+)
 async def test_choice_is_recorded_in_lineage_with_who_clicked(
-    client: AsyncClient, repo: Repository, app, stop_worker: None, sent: str | None, recorded: str
+    client: AsyncClient,
+    repo: Repository,
+    app,
+    stop_worker: None,
+    sent: str | None,
+    headers: dict[str, str],
+    recorded: str,
 ) -> None:
     from amane.lineage.store import JUDGMENTS
 
@@ -298,7 +313,7 @@ async def test_choice_is_recorded_in_lineage_with_who_clicked(
     await store.record_user_decision(meta.number, "", metadata_id=meta.id, decision="seed")  # 当前判定的起点
 
     body = {"action": "online"} | ({"decided_by": sent} if sent is not None else {})
-    assert (await client.post(f"identity-reviews/{review.id}/resolve", json=body)).status_code == 200
+    assert (await client.post(f"identity-reviews/{review.id}/resolve", json=body, headers=headers)).status_code == 200
 
     current = await store.rows(JUDGMENTS, {"number": meta.number})
     assert len(current) == 1
@@ -434,7 +449,7 @@ async def test_rejudge_reopens_confirmed_review_and_records_it(
     assert task.payload["media_file_id"] == media_id
     current = await store.rows(JUDGMENTS, {"number": NUMBER})
     assert (current[0]["decided_by"], current[0]["witness_decision"], current[0]["review_id"]) == (
-        "thread:修复刮削",
+        "ui",  # 自报的 thread:<名字> 不采用
         "user_rejudge",
         review_id,
     )
@@ -609,4 +624,4 @@ async def test_every_action_records_who_clicked(
 
     assert resp.status_code == 200, resp.text
     [current] = await store.rows(JUDGMENTS, {"number": meta.number})
-    assert (current["decided_by"], current["witness_decision"]) == ("thread:修复刮削", f"user_{action}")
+    assert (current["decided_by"], current["witness_decision"]) == ("ui", f"user_{action}")  # 自报的不采用

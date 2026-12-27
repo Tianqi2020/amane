@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy import text
 from sqlmodel import SQLModel, select
 
+from amane import operator_context
 from amane.compilation.models import Judgment, Link
 from amane.db.models import (
     Actor,
@@ -491,3 +492,24 @@ async def test_batch_delete_leaves_a_gap_between_batches(repo: Repository, monke
     await repo.batch_delete_metadata(ids)
 
     assert len([g for g in gaps if g > 0]) == 2  # 批与批之间让别的进程写库
+
+
+async def test_who_touched_the_row_last_does_not_count_as_a_change(repo: Repository) -> None:
+    """操作者列是记账: 审核之后别人碰过同一行 (结论没变), 恢复照常."""
+    _, review_id = await _nfo_review(repo)
+    with operator_context.as_operator("ui"):
+        await repo.resolve_nfo_review(review_id, NfoReviewChoice.NFO, {"title": "旧标题"})
+    record = (await _records(repo))[0]
+    with operator_context.as_operator("api:other"):
+        async with repo._session() as session:
+            review = await session.get(NfoFieldReview, review_id)
+            assert review is not None
+            review.online_value = "另一个网上标题"
+            session.add(review)
+            await session.commit()
+
+    result = await _restore(repo, record)
+
+    assert result.skipped == [] and result.notes == []
+    [review] = await _all(repo, NfoFieldReview)
+    assert (review.status, review.choice) == (NfoReviewStatus.PENDING, None)

@@ -286,6 +286,8 @@ func (r *runner) client() (*api.Client, error) {
 		Token:     token,
 		UserAgent: "amane-cli/" + r.env.Version,
 		HTTP:      r.httpClient(),
+		Operator:  r.p.operator,
+		Approval:  r.p.approval,
 	}, nil
 }
 

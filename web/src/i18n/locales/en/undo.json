@@ -338,6 +338,7 @@
     "old_position": "old position",
     "old_value": "old value",
     "online_value": "online value",
+    "operator": "Changed by",
     "organize_target_id": "organize target ID",
     "organized_at": "organized at",
     "origin": "origin",
@@ -704,5 +705,36 @@
   },
   "detailHide": "Hide",
   "settings": "Retention",
-  "configPrefix": "Settings changed: "
+  "configPrefix": "Settings changed: ",
+  "operator": {
+    "ui": "Changed by you in the app",
+    "api": "Changed by a script or Claude via the API",
+    "apiNamed": "Changed by a script or Claude via the API ({{name}})",
+    "automation": "Changed by a script or Claude via the API (headless / automated browser)",
+    "legacy": "Old record, author unknown",
+    "agent": "Changed by the in-app agent",
+    "unknown": "Not recorded"
+  },
+  "views": {
+    "records": "Changes",
+    "operations": "Write requests"
+  },
+  "operations": {
+    "total": "{{total}} in total",
+    "time": "Time",
+    "operator": "By",
+    "request": "Request",
+    "status": "Status",
+    "client": "Client address",
+    "approval": "User's approval",
+    "local": "This computer",
+    "from": "From date",
+    "to": "To date",
+    "by": {
+      "all": "All",
+      "ui": "App",
+      "api": "API",
+      "automation": "Automated browser"
+    }
+  }
 }

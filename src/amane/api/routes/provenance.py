@@ -4,7 +4,7 @@ import asyncio
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 from starlette.status import HTTP_202_ACCEPTED
 
 from ...build_info import code_version
@@ -13,6 +13,7 @@ from ...db.raw_archive import read_field_changes
 from ...db.review_sort import StaleProvenanceSortField
 from ...observability.provenance import ProvenanceStage, StageJudge
 from ..deps import ConfigDep, RepoDep
+from ..human_only import require_approval  # (fork)
 from ..models.provenance import (
     FieldChangeItem,
     FieldChangesResponse,
@@ -24,6 +25,7 @@ from ..models.provenance import (
     StaleProvenanceResponse,
 )
 from ..support.provenance_redo import redo_stage, stale_fingerprints
+from ..support.task_origin import task_origins
 
 router = APIRouter(prefix="/provenance", tags=["provenance"])
 
@@ -89,9 +91,11 @@ async def stale_provenance(
 
 @router.post("/redo", status_code=HTTP_202_ACCEPTED)
 async def redo_provenance_stage(
-    body: ProvenanceRedoRequest, repo: RepoDep, config: ConfigDep
+    request: Request, body: ProvenanceRedoRequest, repo: RepoDep, config: ConfigDep
 ) -> ProvenanceRedoResponse:
     """只重做一个步骤: 为选中的影片 (或该步骤设置已过期的全部影片) 派发任务; 步骤与任务的对应见 ``api/support/provenance_redo.py``."""
+    if body.stage is ProvenanceStage.NFO_WRITE:  # (fork) 这一步按整理任务做, 会挪动文件
+        require_approval(request)
     if body.all_stale:
         stale = await stale_fingerprints(repo, StageJudge(config.hot), body.stage)
         ids = await repo.list_stale_provenance_ids(body.stage.value, stale)
@@ -111,8 +115,13 @@ async def redo_provenance_stage(
 
 @router.get("/field-changes/{metadata_id}")
 async def film_field_changes(
-    metadata_id: int, limit: Annotated[int, Query(ge=1, le=500)] = 200
+    metadata_id: int, repo: RepoDep, limit: Annotated[int, Query(ge=1, le=500)] = 200
 ) -> FieldChangesResponse:
     """(fork) 这部影片字段的改前改后 (程序与手改), 新的在前."""
     rows = await asyncio.to_thread(read_field_changes, "metadata", metadata_id, limit)
-    return FieldChangesResponse(items=[FieldChangeItem.model_validate(row) for row in rows])
+    items = [FieldChangeItem.model_validate(row) for row in rows]
+    origins = await task_origins(repo, [item.operator for item in items])
+    for item in items:
+        if item.operator in origins:
+            item.operator = origins[item.operator]
+    return FieldChangesResponse(items=items)

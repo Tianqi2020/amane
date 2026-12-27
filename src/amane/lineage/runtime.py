@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import structlog
 
-from .. import failures
+from .. import failures, operator_context
 from ..observability import get_task_id
 from .guard import Scope
 from .rows import expand, value_row
@@ -29,6 +29,7 @@ async def flush_scope(sc: Scope) -> None:
     store = _store
     if store is None:
         return
+    decided_by = operator_context.or_current(sc.decided_by)  # (fork)
     try:
         for (number, variant), changed in sc.changes.items():
             before = sc.before.get((number, variant), {})
@@ -48,7 +49,7 @@ async def flush_scope(sc: Scope) -> None:
                         )
                     )
             await store.record_changes(
-                number, variant, rows, fields=list(changed), source=sc.origin, decided_by=sc.decided_by, note=sc.note
+                number, variant, rows, fields=list(changed), source=sc.origin, decided_by=decided_by, note=sc.note
             )
         if sc.bulk:
             rows = [
@@ -57,7 +58,7 @@ async def flush_scope(sc: Scope) -> None:
                 for index, group, item in expand(name, value)
             ]
             await store.record_changes(
-                "*", "", rows, fields=list(sc.bulk), source=sc.origin, decided_by=sc.decided_by, note=sc.note
+                "*", "", rows, fields=list(sc.bulk), source=sc.origin, decided_by=decided_by, note=sc.note
             )
     except Exception as exc:
         logger.error("lineage record failed", origin=sc.origin, exc_info=True)

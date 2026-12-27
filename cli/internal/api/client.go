@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"syscall"
 
@@ -94,6 +95,9 @@ type Client struct {
 	Token     string
 	UserAgent string
 	HTTP      *http.Client
+	// Operator 与 Approval 是调用方名字与用户同意的原话, 非空时随每个请求发出.
+	Operator string
+	Approval string
 }
 
 func (c *Client) httpClient() *http.Client {
@@ -122,12 +126,12 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte) (*Res
 	if !strings.HasPrefix(path, "/") {
 		return nil, fmt.Errorf("内部错误: 路径须以 / 开头, 收到 %q", path)
 	}
-	url := strings.TrimRight(c.BaseURL, "/") + path
+	target := strings.TrimRight(c.BaseURL, "/") + path
 	var reader io.Reader
 	if body != nil {
 		reader = bytes.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, url, reader)
+	req, err := http.NewRequestWithContext(ctx, method, target, reader)
 	if err != nil {
 		return nil, &TransportError{Err: err}
 	}
@@ -140,6 +144,12 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte) (*Res
 	}
 	if c.UserAgent != "" {
 		req.Header.Set("User-Agent", c.UserAgent)
+	}
+	if c.Operator != "" {
+		req.Header.Set("X-Amane-Operator", url.PathEscape(c.Operator))
+	}
+	if c.Approval != "" {
+		req.Header.Set("X-Amane-Approval", url.PathEscape(c.Approval))
 	}
 	resp, err := c.httpClient().Do(req)
 	if err != nil {

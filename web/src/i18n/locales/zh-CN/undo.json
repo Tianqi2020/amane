@@ -338,6 +338,7 @@
     "old_position": "原顺序",
     "old_value": "原值",
     "online_value": "网上的值",
+    "operator": "操作者",
     "organize_target_id": "整理去向编号",
     "organized_at": "整理时间",
     "origin": "由来",
@@ -704,5 +705,36 @@
   },
   "detailHide": "收起",
   "settings": "保留多久",
-  "configPrefix": "改设置: "
+  "configPrefix": "改设置: ",
+  "operator": {
+    "ui": "你在界面改的",
+    "api": "脚本或 Claude 调接口改的",
+    "apiNamed": "脚本或 Claude 调接口改的 ({{name}})",
+    "automation": "脚本或 Claude 调接口改的 (无头 / 自动化浏览器)",
+    "legacy": "旧记录, 分不清是谁",
+    "agent": "应用内智能体改的",
+    "unknown": "没记到是谁"
+  },
+  "views": {
+    "records": "改动记录",
+    "operations": "接口写请求"
+  },
+  "operations": {
+    "total": "共 {{total}} 条",
+    "time": "时间",
+    "operator": "操作者",
+    "request": "请求",
+    "status": "返回码",
+    "client": "来源地址",
+    "approval": "同意原话",
+    "local": "本机",
+    "from": "开始日期",
+    "to": "结束日期",
+    "by": {
+      "all": "全部",
+      "ui": "界面",
+      "api": "调接口",
+      "automation": "自动化浏览器"
+    }
+  }
 }

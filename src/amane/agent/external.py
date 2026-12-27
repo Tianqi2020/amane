@@ -14,9 +14,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, cast
 
+from pydantic import ValidationError
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import Capability
 from pydantic_ai.toolsets import FunctionToolset
+from pydantic_core import to_jsonable_python
 
 from .capabilities import build_capabilities
 from .signature import signature, summary
@@ -97,6 +99,18 @@ def build_registry() -> dict[str, ToolSpec]:
 
 def catalog(registry: dict[str, ToolSpec]) -> list[ToolSpec]:
     return [registry[name] for name in sorted(registry)]
+
+
+def validated_args(registry: dict[str, ToolSpec], name: str, args: dict[str, Any]) -> dict[str, Any]:
+    """(fork) 按工具 schema 校验并换成校验后的值 (``"12"`` 变成 ``12``, 模型换回字典), 供派发前的检查判断.
+
+    校验不过时原样返回: 派发时同样校验失败, 工具不执行.
+    """
+    try:
+        checked = registry[name].toolset.tools[name].function_schema.validator.validate_python(args)
+    except ValidationError:
+        return args
+    return {**args, **to_jsonable_python(checked)} if isinstance(checked, dict) else args
 
 
 async def dispatch(registry: dict[str, ToolSpec], name: str, args: dict[str, Any], ctx: ToolCallContext) -> Any:

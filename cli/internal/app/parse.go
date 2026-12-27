@@ -34,6 +34,9 @@ type parsed struct {
 	dryRun    bool
 	file      string
 	fileSet   bool
+
+	operator string
+	approval string
 }
 
 // parseArgs 解析全部参数. 选项可出现在命令前后, 位置参数保持顺序.
@@ -123,6 +126,18 @@ func parseArgs(args []string) (*parsed, error) {
 			}
 			p.dir = v
 			p.dirSet = true
+		case "--operator":
+			v, err := takeValue()
+			if err != nil {
+				return nil, err
+			}
+			p.operator = v
+		case "--approval":
+			v, err := takeValue()
+			if err != nil {
+				return nil, err
+			}
+			p.approval = v
 		case "--pretty":
 			if hasVal {
 				return nil, usagef("选项 %s 不接受值", name)
@@ -261,6 +276,9 @@ func (p *parsed) validate() error {
 	if p.intervalSet && p.cmd != "wait" {
 		return usagef("--interval 只用于 wait")
 	}
+	if (p.operator != "" || p.approval != "") && p.cmd != "call" && p.cmd != "api" {
+		return usagef("--operator 与 --approval 只用于 call 与 api")
+	}
 	if p.methodSet && p.cmd != "api" {
 		return usagef("--method 只用于 api")
 	}
@@ -355,6 +373,10 @@ wait 选项:
 
 call 选项:
   --file, -f <路径>   从文件读入参, 与位置参数二选一
+
+call 与 api 选项 (只在用户同意过这一步时使用):
+  --operator <名字>   调用方名字, 记进实例的操作记录
+  --approval <原话>   用户同意这一步的原话 (4 到 500 字); 只认本人的接口要与 --operator 一起带
 
 api 选项:
   --method, -X <方法>  GET / POST / PUT / PATCH / DELETE, 缺省 GET

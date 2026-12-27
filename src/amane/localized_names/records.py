@@ -6,7 +6,7 @@ from collections.abc import Sequence
 
 import structlog
 
-from .. import failures  # (fork)
+from .. import failures, operator_context  # (fork)
 from ..db.localized_name_models import LocalizedName
 from ..lineage import runtime as lineage_runtime
 
@@ -30,6 +30,7 @@ def _row(row: LocalizedName, *, removed: bool = False) -> dict[str, object]:
 
 
 async def _write(rows: list[dict[str, object]], *, source: str, decided_by: str | None) -> None:
+    decided_by = operator_context.or_current(decided_by) if decided_by is not None else None
     store = lineage_runtime.get_store()
     if store is None or not rows:
         return

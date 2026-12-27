@@ -25,7 +25,7 @@ async def test_api_mapping_change_is_logged_and_revertible(client: AsyncClient, 
     assert ok.status_code == 204
 
     [entry] = (await client.get("genres/changes")).json()
-    assert (entry["log"], entry["actor"], entry["change"], entry["before"]) == ("genre_mapping", "api", "added", None)
+    assert (entry["log"], entry["actor"], entry["change"], entry["before"]) == ("genre_mapping", "ui", "added", None)
 
     assert (await client.post(f"genres/changes/{entry['id']}/revert")).status_code == 204
     assert key not in await repo.get_genre_mappings([key])

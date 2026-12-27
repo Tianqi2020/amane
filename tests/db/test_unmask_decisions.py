@@ -49,7 +49,7 @@ async def test_decision_written_once_and_kept_when_same(repo: Repository) -> Non
     assert (row.action, row.fill, row.decided_by, row.source, row.code_version) == (
         A.FILL,
         "K",
-        "user",
+        "unknown",
         "dmm",
         record_code_version(),
     )

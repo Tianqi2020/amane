@@ -43,7 +43,7 @@ class GenreChangesRepoMixin(RepositoryMixinBase):
         before: dict[str, Any] | None,
         after: dict[str, Any] | None,
     ) -> None:
-        """记一条 (前后相同不记). ``actor``: ``ui`` 界面, ``api`` 直接调接口, ``program`` 程序."""
+        """记一条 (前后相同不记). ``actor``: 见 ``amane.operator_context``; ``program`` 是程序."""
         if before == after:
             return
         change = "added" if before is None else "removed" if after is None else "changed"

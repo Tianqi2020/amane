@@ -2,7 +2,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 import structlog
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
 from ...app.runtime import AppRuntime
 from ...db.models import Library, TaskGroupKind, TaskStatus, TaskType
@@ -12,6 +12,7 @@ from ...handlers.scan_duplicates import library_changed
 from ...library.outputs import refresh_library_registry
 from ...utils.model import to_resp
 from ..deps import RepoDep, RuntimeDep
+from ..human_only import require_approval, touches_library_guard  # (fork)
 from ..models import (
     LibraryCreateRequest,
     LibraryDeleteResponse,
@@ -166,10 +167,13 @@ async def update_library(
     req: LibraryUpdateRequest,
     repo: RepoDep,
     runtime: RuntimeDep,
+    request: Request,
 ) -> LibraryResponse:
     updates = cast("LibraryUpdates", req.model_dump(exclude_unset=True))
     if not updates:
         raise HTTPException(status_code=422, detail="没有需要修改的字段")
+    if touches_library_guard(updates):  # (fork) 决定整理行为的字段只认本人
+        require_approval(request)
 
     # 仅 path 被显式更新时才校验
     if "path" in updates and updates["path"] is not None:
