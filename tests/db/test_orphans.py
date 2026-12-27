@@ -1,6 +1,7 @@
 """孤儿分类实体: 判定 (被引用 / 用户动过) 与删除."""
 
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from sqlalchemy import delete, update
@@ -427,7 +428,7 @@ async def test_only_judged_dedup_reviews_protect(repo: Repository, status: Facet
 
 
 # (fork) 用户 12-27: 整类清理时, 资料齐全且刮完的非男演员保留; 缺头像或缺资料的照旧清; 还在刮的不判.
-_COMPLETE: dict[str, object] = {
+_COMPLETE: dict[str, Any] = {
     "image_urls": ["http://x/a.jpg"],
     "birthday": "1990-05-06",
     "last_scraped_at": datetime(2026, 12, 20, tzinfo=UTC),
@@ -448,7 +449,7 @@ _COMPLETE: dict[str, object] = {
 )
 @pytest.mark.asyncio(loop_scope="function")
 async def test_bulk_cleanup_keeps_actors_with_complete_profile(
-    repo: Repository, changes: dict[str, object], reason: str | None
+    repo: Repository, changes: dict[str, Any], reason: str | None
 ) -> None:
     await _add(repo, Actor(name="逢見リカ", gender=ActorGender.FEMALE, **{**_COMPLETE, **changes}))
     scan = await _actor_scan(repo, keep_scraped=False)
