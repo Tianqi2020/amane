@@ -10,7 +10,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from amane.app.backup_janitor import watch_backup_cleanup
-from amane.app.data_usage import clear_data_usage, shared_data_usage
+from amane.app.data_usage import DataUsagePart, clear_data_usage, shared_data_usage
 from amane.enums import Language, MetadataField
 from amane.llm.cache import TranslationCache
 
@@ -23,12 +23,14 @@ class Scans:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.calls: list[bool] = []
+        self.parts: list[object] = []
         self.cancelled = 0
         self.gate = asyncio.Event()
         monkeypatch.setattr("amane.app.data_usage.scan.scan_data_usage", self.scan)
 
     async def scan(self, _runtime: Any, *, include_libraries: bool, part: object = None) -> int:
         self.calls.append(include_libraries)
+        self.parts.append(part)
         number = len(self.calls)
         try:
             await self.gate.wait()
@@ -159,3 +161,19 @@ async def test_backup_cleanup_finishing_drops_the_earlier_scan(monkeypatch: pyte
     assert len(scans.calls) == 2
     scans.gate.set()
     assert await asyncio.gather(before, after) == [1, 2]
+
+
+@pytest.mark.asyncio
+async def test_each_part_is_shared_on_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    scans = Scans(monkeypatch)
+    runtime = _runtime()
+
+    def ask(part: DataUsagePart) -> asyncio.Task[Any]:
+        return asyncio.create_task(shared_data_usage(runtime, include_libraries=False, part=part))
+
+    requests = [ask(DataUsagePart.SMALL), ask(DataUsagePart.RESOURCES), ask(DataUsagePart.SMALL)]
+    await _settle()
+    assert scans.parts == [DataUsagePart.SMALL, DataUsagePart.RESOURCES]
+    scans.gate.set()
+    assert await asyncio.gather(*requests) == [1, 2, 1]
+    assert runtime.data_usage_scans == {}

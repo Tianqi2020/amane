@@ -1,12 +1,13 @@
 // (fork) 数据占用: 首次统计写明在做什么, 再回来先显示上次结果和统计时间.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, screen } from "@testing-library/react";
+import { cleanup, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
+import { getDataUsageQueryKey } from "@/client/@tanstack/react-query.gen";
 import { client as apiClient } from "@/client/client.gen";
-import type { DataUsageResponse } from "@/client/types.gen";
+import type { DataUsagePart, DataUsageResponse } from "@/client/types.gen";
 import { DataUsagePanel } from "@/components/data-usage/data-usage-panel";
 import i18n from "@/i18n";
-import { mergeDataUsageParts, withLibraryResults } from "@/lib/data-usage";
+import { DATA_USAGE_PARTS, mergeDataUsageParts, withLibraryResults } from "@/lib/data-usage";
 import { renderAt } from "./route-harness";
 
 const usage = (locations: [string, number][]): DataUsageResponse => ({
@@ -40,7 +41,8 @@ const item = (
   error: null,
 });
 
-type Answer = DataUsageResponse | null | ((part: string | null) => DataUsageResponse | null);
+type Body = DataUsageResponse | null | "fail";
+type Answer = Body | ((part: string | null) => Body);
 
 const partResult = (
   at: number,
@@ -59,7 +61,7 @@ const partResult = (
   },
 });
 
-/** 只答数据占用; 页面上别的卡片的请求一直挂着. 答案为 null 的那次占用请求也不答. */
+/** 只答数据占用; 页面上别的卡片的请求一直挂着. 答案为 null 的那次占用请求也不答, "fail" 回 500. */
 function serve(answer: Answer) {
   apiClient.setConfig({
     baseUrl: "http://localhost",
@@ -69,12 +71,20 @@ function serve(answer: Answer) {
       const body = typeof answer === "function" ? answer(part) : answer;
       if (body == null || url.pathname !== "/api/data-usage")
         return new Promise<Response>(() => {});
+      if (body === "fail")
+        return new Response(JSON.stringify({ detail: "boom" }), {
+          status: 500,
+          headers: { "content-type": "application/json" },
+        });
       return new Response(JSON.stringify(body), {
         headers: { "content-type": "application/json" },
       });
     }) as typeof fetch,
   });
 }
+
+const partKey = (part: DataUsagePart) =>
+  getDataUsageQueryKey({ query: { include_libraries: false, part } });
 
 const show = (client: QueryClient) =>
   renderAt(
@@ -121,9 +131,58 @@ describe("数据占用的加载", () => {
     const note = await screen.findByTestId("usage-pending");
     expect(note.textContent).toContain(i18n.t("dataUsage:types.series_catalog_cache.name"));
     expect(note.textContent).toContain(i18n.t("dataUsage:types.task_logs.name"));
-    expect(note.textContent).not.toContain(i18n.t("dataUsage:types.other_data.name"));
+    expect(note.textContent).toContain(i18n.t("dataUsage:parts.resources"));
+    expect(note.textContent).not.toContain(i18n.t("dataUsage:parts.small"));
     expect(screen.getByText(i18n.t("dataUsage:types.config.name"))).toBeTruthy();
     expect(screen.getByText(i18n.t("dataUsage:overview.counting"))).toBeTruthy();
+  });
+
+  it("某一块出错时标出来, 其余照常显示", async () => {
+    serve((part) =>
+      part === "task_logs"
+        ? "fail"
+        : {
+            ...usage([["log_dir", 0]]),
+            items: part === "small" ? [item("log_dir", "app_logs")] : [],
+          },
+    );
+    await show(new QueryClient({ defaultOptions: { queries: { retry: false } } }));
+    const note = await screen.findByTestId("usage-failed");
+    expect(note.textContent).toContain(i18n.t("dataUsage:types.task_logs.name"));
+    expect(screen.getByText(i18n.t("dataUsage:overview.scanError"))).toBeTruthy();
+    expect(screen.getByText(i18n.t("dataUsage:types.app_logs.name"))).toBeTruthy();
+    expect(screen.queryByTestId("usage-pending")).toBeNull();
+  });
+
+  it("重新统计时先显示旧结果", async () => {
+    const client = new QueryClient();
+    serve(usage([["data_dir", 100]]));
+    await show(client);
+    await screen.findByText("400 B");
+
+    serve(null);
+    void client.invalidateQueries();
+    await screen.findByText(i18n.t("dataUsage:rescanning"), { exact: false });
+    expect(screen.getByText("400 B")).toBeTruthy();
+    expect(screen.queryByTestId("usage-pending")).toBeNull();
+  });
+
+  it("本地各块没全更新时不盖掉带媒体库的结果", async () => {
+    const client = new QueryClient();
+    serve((part) => (part === "small" ? usage([["data_dir", 900]]) : null));
+    for (const part of DATA_USAGE_PARTS)
+      client.setQueryData(partKey(part), usage([["data_dir", 1]]), { updatedAt: 1000 });
+    client.setQueryData(
+      getDataUsageQueryKey({ query: { include_libraries: true } }),
+      usage([["data_dir", 500]]),
+      { updatedAt: 2000 },
+    );
+    await show(client);
+    await waitFor(() =>
+      expect(client.getQueryState(partKey("small"))?.dataUpdatedAt).toBeGreaterThan(2000),
+    );
+    expect(screen.getByText("500 B")).toBeTruthy();
+    expect(screen.queryByText("903 B")).toBeNull();
   });
 
   it("各块合并后总计与条目顺序正确", () => {

@@ -22,6 +22,11 @@
   "rescanning": "Measuring again; the previous results are shown below",
   "pending": "Still measuring: {{names}}",
   "pendingSeparator": ", ",
+  "failedParts": "Not measured: {{names}}",
+  "parts": {
+    "small": "Database, backups, etc.",
+    "resources": "Image and trailer caches"
+  },
   "scannedAt": "Measured at {{time}}",
   "librariesScannedAt": "Libraries measured at {{time}}",
   "locations": {

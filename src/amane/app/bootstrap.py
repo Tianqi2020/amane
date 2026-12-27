@@ -164,6 +164,7 @@ from .runtime import (
 )
 from .series_backfill import backfill_series_state  # (fork)
 from .startup_steps import StartupSteps  # (fork)
+from .task_log_usage import TaskLogUsageCache  # (fork)
 from .trash_janitor import TrashJanitor
 
 if TYPE_CHECKING:
@@ -455,6 +456,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         tuple[bool, DataUsagePart | None], SharedScan
     ] = {}  # (fork) 进行中的占用扫描; 备份清理删完后丢掉
     watch_backup_cleanup(backup_cleanup, alerts, data_usage_scans.clear)  # (fork)
+    task_log_usage = TaskLogUsageCache()  # (fork) 数据管理页记住的任务日志大小; 日志保留清理删后丢掉
     sessions = SessionStore(
         persist=make_cookie_persister(config),
         on_login_state=login_state_listener(alerts),
@@ -876,7 +878,14 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         emitter_task = asyncio.create_task(run_random_logging())
 
     janitor_task = asyncio.create_task(
-        TrashJanitor(repo, config, library_locks, sources_purger=sources_purger, alerts=alerts).run_forever()
+        TrashJanitor(
+            repo,
+            config,
+            library_locks,
+            sources_purger=sources_purger,
+            alerts=alerts,
+            forget_task_logs=task_log_usage.forget,  # (fork)
+        ).run_forever()
     )
 
     performer_flag_task = asyncio.create_task(  # (fork)
@@ -921,6 +930,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     playback_state = PlaybackState()
     runtime = AppRuntime(
         data_usage_scans=data_usage_scans,  # (fork)
+        task_log_usage=task_log_usage,  # (fork)
         repo=repo,
         config=config,
         worker=worker,

@@ -31,16 +31,23 @@ function combineParts(results: UseQueryResult<DataUsageResponse, unknown>[]) {
     ]),
   ) as Record<DataUsagePart, { data: DataUsageResponse | undefined; updatedAt: number }>;
   const updated = results.map((r) => r.dataUpdatedAt);
+  const shown = results.filter((r) => r.data != null).map((r) => r.dataUpdatedAt);
+  // 有旧结果的块重新统计失败了: 显示的数里有旧的, 时间按最早的那块说.
+  const stale = results.some((r) => r.data != null && r.isError);
   return {
     data: mergeDataUsageParts(parts),
     /** 还没有结果、也没出错的块. */
     pending: DATA_USAGE_PARTS.filter(
       (_, at) => results[at]?.data == null && results[at]?.isError !== true,
     ),
+    /** 出错且没有旧结果可显示的块. */
+    failed: DATA_USAGE_PARTS.filter(
+      (_, at) => results[at]?.data == null && results[at]?.isError === true,
+    ),
     /** 每一块都有结果. */
     complete: results.every((r) => r.data != null),
-    /** 最近一块的统计时间. */
-    dataUpdatedAt: Math.max(...updated),
+    /** 显示用的统计时间: 最近一块的; 有块重新统计失败时取最早的. */
+    dataUpdatedAt: stale ? Math.min(...shown) : Math.max(...updated),
     /** 最早一块的统计时间. */
     oldestUpdatedAt: Math.min(...updated),
     isFetching: results.some((r) => r.isFetching),

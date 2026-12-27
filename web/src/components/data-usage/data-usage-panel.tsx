@@ -25,7 +25,7 @@ import {
   listDatabaseBackupsQueryKey,
   lineageBackfillMutation,
 } from "@/client/@tanstack/react-query.gen";
-import type { DataClearResult, DataUsageItem, DataUsagePart } from "@/client/types.gen";
+import type { DataClearResult, DataUsagePart } from "@/client/types.gen";
 import { EmptyState } from "@/components/common/empty-state";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
@@ -57,14 +57,6 @@ import { formatFileSize } from "@/lib/utils";
 import { useLocalEnumPref } from "@/lib/ui-prefs";
 
 const VIEWS = ["location", "type"] as const satisfies readonly UsageView[];
-
-/** (fork) 「正在统计」里各块用哪个类型名称指代. */
-const PART_TYPE = {
-  small: "other_data",
-  series_catalog: "series_catalog_cache",
-  resources: "image_cache",
-  task_logs: "task_logs",
-} as const satisfies Record<DataUsagePart, DataUsageItem["type"]>;
 
 const RESULT_COLOR = {
   cleared: toneColor("success"),
@@ -99,6 +91,7 @@ export function DataUsagePanel() {
     full.data != null && local.complete && local.oldestUpdatedAt > full.dataUpdatedAt;
   // (fork) 带媒体库的结果本身是完整的, 有了它就不用再等本地各块.
   const pending = full.data == null ? local.pending : [];
+  const failed = full.data == null ? local.failed : [];
   const data = useMemo(
     () =>
       librariesOlder && local.data != null && full.data != null
@@ -132,11 +125,7 @@ export function DataUsagePanel() {
   const clearMutation = useAppMutation({
     mutationOptions: clearDataUsageItemsMutation(),
     // (fork) 备份明细与后台清理状态
-    invalidates: [
-      getDataUsageQueryKey(),
-      listDatabaseBackupsQueryKey(),
-      databaseBackupCleanupStatusQueryKey(),
-    ],
+    invalidates: [listDatabaseBackupsQueryKey(), databaseBackupCleanupStatusQueryKey()],
     // (fork) 只是交给后台: 用蓝色.
     toastKind: (response) =>
       response.results.every((r) => r.status === "started") ? "submitted" : "success",
@@ -145,6 +134,11 @@ export function DataUsagePanel() {
         ? t("result.status.started")
         : t("result.freedToast", { size: formatFileSize(response.freed_bytes) }),
     onSuccess: (response) => {
+      // (fork) 先取消再失效: 还没出过结果的统计 (如首次统计媒体库) 只失效不会重发, 清除前的数会晚到.
+      const queryKey = getDataUsageQueryKey();
+      void queryClient
+        .cancelQueries({ queryKey })
+        .then(() => queryClient.invalidateQueries({ queryKey }));
       setResults(response.results);
       setSelected(new Set());
       setConfirming(false);
@@ -190,6 +184,17 @@ export function DataUsagePanel() {
   function refresh() {
     void queryClient.invalidateQueries({ queryKey: getDataUsageQueryKey() });
     void queryClient.invalidateQueries({ queryKey: listDatabaseBackupsQueryKey() }); // (fork)
+  }
+
+  /** (fork) 分块的名称, 用在「正在统计」「未统计到」里. */
+  function partNames(parts: readonly DataUsagePart[]): string {
+    const names: Record<DataUsagePart, string> = {
+      small: t("parts.small"),
+      series_catalog: labels.typeName("series_catalog_cache"),
+      resources: t("parts.resources"),
+      task_logs: labels.typeName("task_logs"),
+    };
+    return parts.map((part) => names[part]).join(t("pendingSeparator"));
   }
 
   function resultName(result: DataClearResult): string {
@@ -387,6 +392,11 @@ export function DataUsagePanel() {
                         {t("overview.counting")}
                       </Text>
                     ) : null}
+                    {partsOfLocation(where.location).some((part) => failed.includes(part)) ? (
+                      <Text size="xs" c={toneColor("danger")}>
+                        {t("overview.scanError")}
+                      </Text>
+                    ) : null}
                   </Group>
                   <Text size="xs" c="dimmed" ff="monospace" truncate="end">
                     {where.path}
@@ -437,7 +447,7 @@ export function DataUsagePanel() {
           />
 
           {items.length === 0 ? (
-            pending.length === 0 ? (
+            pending.length === 0 && failed.length === 0 ? (
               <EmptyState message={t("empty")} />
             ) : null
           ) : (
@@ -456,13 +466,14 @@ export function DataUsagePanel() {
             <Group gap="xs" data-testid="usage-pending">
               <Loader size="xs" />
               <Text size="sm" c="dimmed">
-                {t("pending", {
-                  names: pending
-                    .map((part) => labels.typeName(PART_TYPE[part]))
-                    .join(t("pendingSeparator")),
-                })}
+                {t("pending", { names: partNames(pending) })}
               </Text>
             </Group>
+          ) : null}
+          {failed.length > 0 ? (
+            <Text size="sm" c={toneColor("danger")} data-testid="usage-failed">
+              {t("failedParts", { names: partNames(failed) })}
+            </Text>
           ) : null}
 
           <Paper

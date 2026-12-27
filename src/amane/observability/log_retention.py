@@ -60,6 +60,13 @@ class RetentionOutcome:
     total_after: int = 0
     removed: list[Path] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    failed: list[Path] = field(default_factory=list)
+    """(fork) 删失败的条目: 可能已经删掉一部分."""
+
+
+def task_ids_of(paths: Collection[Path]) -> list[int]:
+    """(fork) 其中任务日志目录 (``task-{id}``) 的任务号."""
+    return [int(match.group(1)) for path in paths if (match := _TASK_DIR.fullmatch(path.name))]
 
 
 def _usage(path: Path) -> tuple[int, float]:
@@ -186,6 +193,7 @@ def apply(
             _remove(entry.path, log_dir)
         except OSError as exc:
             outcome.errors.append(f"{entry.path.name}: {exc}")
+            outcome.failed.append(entry.path)
             continue
         outcome.removed.append(entry.path)
         outcome.total_after -= entry.size

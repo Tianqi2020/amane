@@ -51,12 +51,14 @@ class TrashJanitor:
         *,
         sources_purger: SourcesPurger | None = None,
         alerts: AlertBoard | None = None,
+        forget_task_logs: Callable[[list[int]], None] | None = None,  # (fork) 数据管理页记住的日志大小
     ) -> None:
         self._repo = repo
         self._config = config
         self._library_locks = library_locks
         self._sources_purger = sources_purger
         self._alerts = alerts
+        self._forget_task_logs = forget_task_logs
 
     async def run_forever(self) -> None:
         await asyncio.sleep(FIRST_RUN_DELAY_SECONDS)
@@ -94,7 +96,12 @@ class TrashJanitor:
         """按日志保留设置清理一轮; 排队中与执行中任务的日志目录不动."""
         tasks = await self._repo.list_tasks(statuses=_ACTIVE_STATUSES, limit=_ACTIVE_LIMIT)
         active = {task.id for task in tasks if task.id is not None}
-        return await asyncio.to_thread(log_retention.apply, self._config.cold.log_dir, self._config.hot.logging, active)
+        outcome = await asyncio.to_thread(
+            log_retention.apply, self._config.cold.log_dir, self._config.hot.logging, active
+        )
+        if self._forget_task_logs is not None:  # (fork) 删到一半失败时目录修改时间可能不变
+            self._forget_task_logs(log_retention.task_ids_of([*outcome.removed, *outcome.failed]))
+        return outcome
 
     async def run_sources_once(self) -> None:
         """来源库维护: 回收包到期删除; 自动清理开着时再跑一次保留期清理 (内部限每天一次). 各自失败只记日志."""
