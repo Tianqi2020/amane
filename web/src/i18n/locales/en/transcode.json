@@ -124,7 +124,8 @@
     "restore": "Put old file back",
     "upload": "Upload to 115",
     "drop": "Delete the local copy",
-    "continue": "Continue"
+    "continue": "Continue",
+    "abandon": "Don't replace"
   },
   "confirm": {
     "cancel_one": "Cancel {{count}} item; half-finished work is deleted. The original is not touched",
@@ -142,7 +143,8 @@
     "drop_one": "Do not upload; delete {{count}} copy left in the output folder. The library file is not touched, and a copy missing from the library is kept",
     "drop_other": "Do not upload; delete {{count}} copies left in the output folder. Library files are not touched, and copies missing from the library are kept",
     "replaceUpload": "The old ones are uploaded to 115 and checked before the library is changed and new images, NFO and XML are written; the new ones are then uploaded too. Once both match, the files in the three local folders are deleted. You can interrupt at any time and continue later.",
-    "replaceKeep": "They are checked before the library is changed and new images, NFO and XML are written. The old files stay on this computer only, neither uploaded nor deleted. You can interrupt at any time and continue later."
+    "replaceKeep": "They are checked before the library is changed and new images, NFO and XML are written. The old files stay on this computer only, neither uploaded nor deleted. You can interrupt at any time and continue later.",
+    "abandon": "The library is not touched; only the copy saved on this computer is deleted. What is already on 115 stays"
   },
   "done": {
     "added_one": "{{count}} item queued",
@@ -243,7 +245,7 @@
     "saved": "Old files saved, waiting for the 115 upload (v00)",
     "savedLocal": "Old files saved",
     "archived": "Old files uploaded, waiting to be swapped into the library",
-    "swapped": "Swapped into the library, writing the new metadata files",
+    "swapped": "Swapped into the library, new metadata files not written yet",
     "written": "Metadata files written, waiting for the 115 upload (v01)",
     "writtenLocal": "Metadata files written, not yet on 115",
     "confirmed": "Both copies checked on 115, about to delete the local files",

@@ -125,8 +125,9 @@ export function TranscodeOriginalsTab() {
   const pickedHere = usable.filter((item) => chosen.has(item.path)).length;
   const noOutput = status.data?.output_folder === "";
   const sourceFolder = status.data?.source_folder ?? "";
-  // 是不是从 115 取回的由后端核对
-  const movable = picked.filter((item) => sourceFolder === "" || !isUnder(item.path, sourceFolder));
+  const movable = picked.filter(
+    (item) => item.fetched && (sourceFolder === "" || !isUnder(item.path, sourceFolder)),
+  );
   const counts = { fresh: all.filter(isFresh).length, all: all.length };
 
   function toggle(paths: string[], on: boolean) {

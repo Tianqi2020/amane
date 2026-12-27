@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import { transcodeJobsOptions } from "@/client/@tanstack/react-query.gen";
 import type { TranscodeItem, TranscodeStatusResponse } from "@/client/types.gen";
 import { QueryError } from "@/components/common/query-error";
+import { confirm } from "@/lib/confirm";
 import { toneColor } from "@/lib/ui-colors";
 import { FilmName } from "./format";
 import { transcodePoll, useTranscodeActions } from "./use-transcode";
@@ -49,19 +50,33 @@ function Turning({ job, upload }: { job: TranscodeItem; upload: boolean }) {
           </Text>
         )}
       </Stack>
-      {job.can_continue && (
-        <Button
-          size="xs"
-          variant="light"
-          leftSection={<IconPlayerPlay size={14} />}
-          loading={action.isPending}
-          onClick={() => action.mutate({ body: { ids: [job.id] } })}
-        >
-          {t("actions.continue")}
-        </Button>
-      )}
+      <Group gap="xs">
+        {job.can_continue && (
+          <Button
+            size="xs"
+            variant="light"
+            leftSection={<IconPlayerPlay size={14} />}
+            loading={action.isPending}
+            onClick={() => action.mutate({ body: { ids: [job.id] } })}
+          >
+            {t("actions.continue")}
+          </Button>
+        )}
+        {job.can_abandon && (
+          <Button size="xs" variant="default" loading={restore.isPending} onClick={abandon}>
+            {t("actions.abandon")}
+          </Button>
+        )}
+      </Group>
     </Group>
   );
+
+  function abandon() {
+    const title = t("actions.abandon");
+    void confirm({ title, message: t("confirm.abandon"), confirmLabel: title }).then((ok) => {
+      if (ok) restore.mutate({ body: { ids: [job.id] } });
+    });
+  }
 
   function phrase(): string {
     if (job.turn_back) return t("turn.back");
