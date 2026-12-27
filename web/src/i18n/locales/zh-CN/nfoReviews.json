@@ -594,11 +594,14 @@
     "totals": "还没整理 {{pending}} 部 = 可以落盘 {{ready}} 部 + 整理时会被拦 {{held}} 部 (一部可能同时属于几类, 各类数相加会大于总数)",
     "gate": {
       "identity": "视频身份待审",
+      "version_mismatch": "版本不一致",
       "duplicate": "同番号重复",
       "series_folder": "系列文件夹不一致",
       "missing_fields": "缺路径模板要用的资料"
     },
     "folderVsSeries": "文件夹「{{folder}}」, 系列「{{series}}」",
+    "folderVsName": "{{path}} — 片源文件夹定的是「{{folder}}」, 文件名写的是「{{name}}」",
+    "versionMismatchHint": "这些文件整理时会暂缓. 改文件名或改片源文件夹的版本设置后, 重新整理.",
     "nonblockingCount": "不挡整理的写法或同一人待审: {{count}} 条",
     "nonblockingHint": "落盘后再合并, {{films}} 部片的 NFO 会标成过期要重写: {{numbers}}",
     "more": "更多",

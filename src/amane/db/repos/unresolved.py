@@ -609,6 +609,7 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
                 col(Metadata.publisher),
                 col(Metadata.release),
                 col(Metadata.actors),
+                col(Metadata.content_type),
             ).where(col(Metadata.id).in_(select(col(MediaFile.metadata_id)).where(*waiting)))
             films = {row.id: cast("Metadata", row) for row in (await session.exec(film_stmt)).all()}
             count_stmt = (

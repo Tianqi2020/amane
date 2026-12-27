@@ -87,7 +87,7 @@ from ..organize import (
     video_dest,
 )
 from ..organize.bif import discover_bif, place_bif  # (fork) 整理时带走 Emby 缩略图轨
-from ..organize.duplicates import file_version, nfo_mosaic
+from ..organize.duplicates import DuplicateVersion, file_version, nfo_mosaic
 from ..organize.legacy_assets import LegacyAssets, LegacyContext, find_legacy_assets, snapshot_titles
 from ..organize.link import create_video_link
 from ..organize.misfit import is_misfit, is_series_entry
@@ -1337,6 +1337,7 @@ async def apply_file_operations(
     # 分辨率取有效值 (实测优先, 回退文件名标记), {def?}、分辨率水印与 NFO 同口径.
     definition = await sync_effective_definition(repo, media_file, is_vr=metadata.vr)
     file_info = replace(parse_file_info(media_file.path, has_subtitle=media_file.has_subtitle), definition=definition)
+    file_info = await _with_folder_version(media_file, metadata.content_type, library.trailer_pattern, file_info)
     actor_genders = await repo.get_film_actor_genders(metadata)
     paths = resolve_paths(
         target_library,
@@ -1422,6 +1423,24 @@ async def apply_file_operations(
     if fop.outcome is PlaceOutcome.PLACED and write_nfo and metadata.id is not None:
         await record_provenance(repo, metadata.id, config, [ProvenanceStage.NFO_WRITE])
     return fop
+
+
+_VERSION_MOSAIC = {
+    DuplicateVersion.NORMAL: None,
+    DuplicateVersion.UNCENSORED: Mosaic.UNCENSORED,
+    DuplicateVersion.CRACKED: Mosaic.CRACKED,
+    DuplicateVersion.LEAKED: Mosaic.LEAKED,
+}
+
+
+async def _with_folder_version(
+    media: MediaFile, content_type: ContentType | None, trailer_pattern: str | None, file_info: FileInfo
+) -> FileInfo:
+    """(fork) 在标过版本的片源文件夹下的文件: 水印与路径模板按定下的版本 (NFO 优先于文件夹), 不按文件名."""
+    if folder_version(media.path) is None:
+        return file_info
+    version = await asyncio.to_thread(file_version, media, content_type, trailer_pattern)
+    return replace(file_info, mosaic=_VERSION_MOSAIC[version.version])
 
 
 async def record_nfo_version_as_mosaic(repo: Repository, media: MediaFile, trailer_pattern: str | None) -> None:
