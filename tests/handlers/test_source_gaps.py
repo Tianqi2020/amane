@@ -289,7 +289,9 @@ def test_found_item_failing_again_gets_a_new_row() -> None:
     from amane.db.models import Metadata
     from amane.db.source_gap_models import SourceGap
 
-    old = SourceGap(metadata_id=1, item=str(_ACTORS), state="found", classified_at=_NOW, resolved_at=_NOW, failed_retries=3)
+    old = SourceGap(
+        metadata_id=1, item=str(_ACTORS), state="found", classified_at=_NOW, resolved_at=_NOW, failed_retries=3
+    )
     meta = Metadata(id=1, number="ABC-123", raw={})
 
     row = _merge_row(old, 1, ItemGap(_ACTORS, FAILED), meta, _NOW + _DAY)
