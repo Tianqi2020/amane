@@ -690,3 +690,15 @@ class TestChallengedDetailPage:
         with pytest.raises(SourceError) as caught:
             await crawler._product(_detail("131964186"))
         assert caught.value.reason is FailureReason.PARSE_ERROR
+
+    @pytest.mark.asyncio
+    async def test_search_stays_direct_with_the_age_cookie(self) -> None:
+        """盾服务不转发请求 cookie, 检索不带年龄 cookie 会返回 0 件 (被当成「站内没有」): 检索页只走直连, 带着 cookie."""
+        crawler, client = self._crawler([])
+        client.get_html.side_effect = lambda url, **kwargs: _page("SSIS-001_detail_131964186")
+        await crawler.fetch(_query("SSIS-001"))
+        searched = client.request.await_args_list
+        assert [call.args[1] for call in searched] == [_search("SSIS-001")]
+        assert searched[0].kwargs["cookies"] == {"safe_search_option": "3"}
+        rendered = [call.args[0] for call in client.get_html.await_args_list]
+        assert rendered and all("/product/detail/" in url for url in rendered)
