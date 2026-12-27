@@ -651,6 +651,8 @@ async def revert_corrections_in_session(
                 continue
             if kept:
                 result.skipped.append(f"{label} 拆分后改过或锁定的没有放回: {', '.join(kept)}")
+        elif row.kind == "unmerge":  # (fork) 撤回合并时撤下的资料页: 还原即解除「不再采用」
+            pass
         elif row.kind == "alias":
             name = str(row.old_value)
             taken = (

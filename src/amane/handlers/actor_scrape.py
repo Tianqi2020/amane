@@ -379,8 +379,13 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         with actor_recheck_scope(payload.actor_id, depth=payload.recheck, sync_nfo=payload.sync_nfo):
             before = await self._repo.get_actor(payload.actor_id)
             films = set(await self._repo.get_actor_film_numbers(payload.actor_id))
+            restored = await self._undo_misfiled_merges(payload)  # (fork) 要在拆分之前
             split_id, split_review = await self._split_mixed(payload)  # (fork)
             result = await self._scrape(payload)
+            for other in restored:
+                _add_followups(
+                    result, await self._recheck_offline(other, "restored from a wrong merge", sync_nfo=payload.sync_nfo)
+                )
             if split_review is not None:
                 await self._repo.save_actor_split_review(payload.actor_id, split_review)
             if split_id is not None:
@@ -399,6 +404,23 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 reason = "renamed" if after.name != before.name else "fields withdrawn" if withdrawn else "films merged"
                 _add_followups(result, await self._recheck_offline(payload.actor_id, reason, sync_nfo=payload.sync_nfo))
             return result
+
+    async def _undo_misfiled_merges(self, payload: ActorScrapePayload) -> list[int]:
+        """(fork) 靠错挂的片并进这位的两条官方记录由程序撤回 (``repos/actor_unmerge.py``); 返回建回的条目. 失败不挡刮削."""
+        restored: list[int] = []
+        try:
+            for review_id, name, why in await self._repo.misfiled_merges(payload.actor_id):
+                done = await self._repo.reverse_misfiled_merge(review_id, why)
+                if done is None:
+                    continue
+                restored.append(done.restored_id)
+                current().warning("actor merge reversed", restored=name, review_id=review_id, why=why)
+                await follow_nfo(
+                    self._repo, done.change, sync_nfo=payload.sync_nfo, enabled=self._config.facet_dedup.sync_nfo
+                )
+        except Exception:
+            current().warning("actor merge reversal failed", actor_id=payload.actor_id, exc_info=True)
+        return restored
 
     async def _split_mixed(self, payload: ActorScrapePayload) -> tuple[int | None, SplitPlan | None]:
         """(fork) 名下混了两个人 (两个官方女优编号) 的先拆开再刮; 返回 ``(新条目 id, 要记待审的计划)``. 失败不挡刮削."""

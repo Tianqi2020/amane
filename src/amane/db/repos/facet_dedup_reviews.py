@@ -3,7 +3,7 @@
 import json
 import re
 from collections import Counter
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from typing import Any
 
 from pydantic_core import to_jsonable_python
@@ -1605,7 +1605,12 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             await session.commit()
 
     async def undo_facet_group(
-        self, review_id: int, *, rejudge_log_id: int | None = None, reopen: bool = False
+        self,
+        review_id: int,
+        *,
+        rejudge_log_id: int | None = None,
+        reopen: bool = False,
+        then: Callable[[AsyncSession, MergeRecord, FacetDedupReview], Awaitable[None]] | None = None,
     ) -> FacetUndo | None:
         """撤销一次合并: 还原合并写下的别名规则, 把名字仍是标准名的影片改回旧值. 不存在返回 None.
 
@@ -1613,6 +1618,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
         影片分类按合并前的整行放回 (编号、收藏); 演员: 并掉的实体按名字重新建出来 (连同原来的别名), 有存档的合并 (``archive_actors``) 另按存档还原主实体被改的字段、
         并掉的演员的整行与级联删除的关联行.
         自填新名时, 爬取侧分类不把标准名实体改回旧名 (它可能已被别的影片用上), 旧名实体新建, 标准名实体在没人用时才删.
+        (fork) ``then``: 还原完、提交前在同一事务里接着改 (程序撤回合并用, ``repos/actor_unmerge.py``).
         """
         async with self._write_session() as session:
             await acquire_write_lock(session)
@@ -1691,6 +1697,9 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 review.decided_canonical = None
                 review.affected = {}
                 await _undo_rejudge_merge_logs(session, review_id, rejudge_log_id)
+            if then is not None:  # (fork)
+                await session.flush()
+                await then(session, record, review)
             session.add(review)
             await session.commit()
             await session.refresh(review)

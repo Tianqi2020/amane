@@ -52,6 +52,7 @@ from .actor_field_reviews import (
     ActorCorrectionDraft,
     ActorFieldReviewsRepoMixin,
 )
+from .actor_unmerge import UNMERGE_KIND
 from .base import acquire_write_lock
 
 __all__ = ["SPLIT_KIND", "SPLIT_REVIEW_FIELD", "ActorSplitRepoMixin", "revert_split_in_session"]
@@ -136,14 +137,15 @@ async def _mixed_marks(session: AsyncSession, actor_id: int) -> list[dict[str, A
     rows = (
         await session.exec(
             select(ActorCorrection).where(
-                col(ActorCorrection.kind) == SPLIT_KIND, col(ActorCorrection.reverted_at).is_(None)
+                col(ActorCorrection.kind).in_([SPLIT_KIND, UNMERGE_KIND]), col(ActorCorrection.reverted_at).is_(None)
             )
         )
     ).all()
     return [
         mark
         for r in rows
-        if r.actor_id == actor_id or (isinstance(r.new_value, dict) and r.new_value.get("actor_id") == actor_id)
+        if r.actor_id == actor_id
+        or (r.kind == SPLIT_KIND and isinstance(r.new_value, dict) and r.new_value.get("actor_id") == actor_id)
         for mark in (r.evidence or {}).get("mixed_pages", [])
     ]
 
@@ -252,7 +254,8 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
             return {int(i) for i in (await session.exec(stmt)).all()}
 
     async def mixed_actor_pages(self, actor_id: int) -> list[dict[str, Any]]:
-        """拆分时认定混了两个人的资料页 (``page_mark``): 拆开的两位都不再采用; 撤销拆分后失效."""
+        """拆分时认定混了两个人的资料页 (``page_mark``): 拆开的两位都不再采用; 撤销拆分后失效.
+        撤回合并时撤下的对方资料页 (``actor_unmerge``) 同样不再采用."""
         async with self._session() as session:
             return await _mixed_marks(session, actor_id)
 

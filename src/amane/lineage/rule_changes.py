@@ -487,6 +487,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
         affected_only=True,
     ),
+    RuleChange(
+        id="actor-merge-misfiled",
+        title="靠错挂的片并起来的两条官方记录由程序拆回; DMM 编号不同且各有独立条目的只进待审",
+        effective_at=datetime(2026, 12, 27, 22, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,

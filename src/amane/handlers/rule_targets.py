@@ -672,6 +672,11 @@ async def _two_official_ids(repo: Repository, actor_ids: Sequence[int]) -> set[i
     return await repo.actors_with_two_official_ids(actor_ids)
 
 
+async def _misfiled_merge_targets(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 并进过依据不成立的两条官方记录的演员."""
+    return await repo.actors_with_misfiled_merges(actor_ids)
+
+
 async def _split_actor_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """(fork) 拆分过的两位名下的片 (含没有官方编号、没跟着搬的): 按拆开后的条目重算署名."""
     return await repo.films_of_split_actors()
@@ -715,6 +720,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-borrowed-name": _borrowed_name_pages,
     "actor-page-own-rows": _outdated_own_rows,
     "actor-split-rules": _two_official_ids,
+    "actor-merge-misfiled": _misfiled_merge_targets,
 }
 
 
