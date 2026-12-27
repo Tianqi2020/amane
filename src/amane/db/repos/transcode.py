@@ -12,6 +12,7 @@ from sqlmodel import col, select
 from ..models import MediaFile, Metadata, SortOrder, metadata_number_predicate
 from ..transcode_models import (
     REPLACEABLE,
+    ReplaceRule,
     TranscodeJob,
     TranscodeOrigin,
     TranscodeProblem,
@@ -59,11 +60,16 @@ def _unfinished(*, back: bool) -> ColumnElement[bool]:
     return func.json_extract(col(TranscodeJob.plan), "$.swap.back") == int(back)
 
 
-def _replaceable() -> ColumnElement[bool]:
-    """转好了、比片库里现有的好、还没换的, 与换到一半的."""
+def _replaceable(rule: ReplaceRule) -> ColumnElement[bool]:
+    """转好了、可以换进片库、还没换的, 与换到一半的. 结论的判断同 ``ReplaceRule.allows``."""
+    profile = func.coalesce(func.json_extract(col(TranscodeJob.plan), "$.profile"), "")
+    loose = profile.in_(rule.loose)
+    if rule.otherwise:
+        loose |= profile.not_in(rule.known)
+    verdict = col(TranscodeJob.verdict)
     ready = (
         (col(TranscodeJob.status) == TranscodeStatus.DONE)
-        & col(TranscodeJob.verdict).in_(REPLACEABLE)
+        & (verdict.in_(REPLACEABLE) | ((verdict == TranscodeVerdict.WORSE) & loose))
         & col(TranscodeJob.replaced_at).is_(None)
         & func.json_extract(col(TranscodeJob.plan), "$.swap").is_(None)
     )
@@ -180,7 +186,7 @@ class TranscodeRepoMixin(RepositoryMixinBase):
         self,
         statuses: Collection[TranscodeStatus],
         *,
-        replaceable: bool = False,
+        replaceable: ReplaceRule | None = None,
         unsent: bool = False,
         restorable: bool = False,
         match_key: str | None = None,
@@ -189,12 +195,12 @@ class TranscodeRepoMixin(RepositoryMixinBase):
         sort: TranscodeSortField | None = None,
         order: SortOrder | None = None,
     ) -> tuple[list[TranscodeJob], int]:
-        """``replaceable``: 只要可以替换的; ``unsent``: 只要换进了片库还没传的; ``restorable``: 只要可以换回旧文件的.
+        """``replaceable``: 只要按它可以替换的; ``unsent``: 只要换进了片库还没传的; ``restorable``: 只要可以换回旧文件的.
 
         默认等着做的按次序, 其余新的在前.
         """
-        if replaceable:
-            chosen = _replaceable()
+        if replaceable is not None:
+            chosen = _replaceable(replaceable)
         elif unsent:
             chosen = _unsent()
         elif restorable:
@@ -214,9 +220,9 @@ class TranscodeRepoMixin(RepositoryMixinBase):
             rows = (await (await session.connection()).execute(stmt)).all()
         return {TranscodeStatus(status): int(count) for status, count in rows}
 
-    async def transcode_replaceable_count(self) -> int:
+    async def transcode_replaceable_count(self, rule: ReplaceRule) -> int:
         async with self._session() as session:
-            stmt = select(func.count()).select_from(TranscodeJob).where(_replaceable())
+            stmt = select(func.count()).select_from(TranscodeJob).where(_replaceable(rule))
             return int((await session.exec(stmt)).one())
 
     async def transcode_restorable_count(self) -> int:

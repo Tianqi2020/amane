@@ -15,7 +15,7 @@ from ...concurrency.detached import Stalled, within
 from ...db.cloud115_models import Cloud115Job, Cloud115JobKind
 from ...db.models import SortOrder, TaskType
 from ...db.transcode_models import (
-    REPLACEABLE,
+    ReplaceRule,
     TranscodeJob,
     TranscodeOrigin,
     TranscodeStatus,
@@ -94,7 +94,7 @@ def _picture(facts: MediaFacts | None) -> TranscodePicture | None:
     )
 
 
-def _item(job: TranscodeJob, metadata_id: int | None) -> TranscodeItem:
+def _item(job: TranscodeJob, metadata_id: int | None, rule: ReplaceRule) -> TranscodeItem:
     assert job.id is not None
     plan = plan_of(job)
     done = job.status == TranscodeStatus.DONE
@@ -131,7 +131,7 @@ def _item(job: TranscodeJob, metadata_id: int | None) -> TranscodeItem:
         can_cancel=job.status not in _OVER,
         can_top=job.status == TranscodeStatus.PENDING,
         can_recompare=waits and job.output is not None and job.verdict != TranscodeVerdict.ORIGINAL,
-        can_replace=(waits and job.verdict in REPLACEABLE) or (half is not None and not half.back),
+        can_replace=(waits and rule.allows(job)) or (half is not None and not half.back),
         can_restore=(job.replaced_at is not None and plan.kept is not None) or (half is not None and half.back),
         half_done=half is not None,
         can_upload=job.replaced_at is not None and job.uploaded_at is None and job.output is not None,
@@ -168,7 +168,7 @@ async def transcode_status(repo: RepoDep, config: ConfigDep, service: ServiceDep
         stopped=TranscodeStop(state.stopped) if state.stopped is not None else None,
         error=state.error,
         counts=await repo.transcode_counts(),
-        replaceable=await repo.transcode_replaceable_count(),
+        replaceable=await repo.transcode_replaceable_count(ReplaceRule.of(settings)),
         unsent=len(await repo.transcodes_unsent()),
         restorable=await repo.transcode_restorable_count(),
         source_size=before,
@@ -183,6 +183,7 @@ async def transcode_status(repo: RepoDep, config: ConfigDep, service: ServiceDep
 @router.get("")
 async def transcode_jobs(
     repo: RepoDep,
+    config: ConfigDep,
     status: Annotated[list[TranscodeStatus] | None, Query(description="只要这些状态; 不传 = 全部")] = None,
     replaceable: Annotated[bool, Query(description="只要可以替换的, 这时不看 ``status``")] = False,
     unsent: Annotated[bool, Query(description="只要换进了片库、还没传到 115 的, 这时不看 ``status``")] = False,
@@ -193,9 +194,10 @@ async def transcode_jobs(
     sort: Annotated[TranscodeSortField | None, Query()] = None,
     order: Annotated[SortOrder | None, Query()] = None,
 ) -> TranscodePage:
+    rule = ReplaceRule.of(config.hot.transcode)
     rows, total = await repo.query_transcode_jobs(
         status or list(TranscodeStatus),
-        replaceable=replaceable,
+        replaceable=rule if replaceable else None,
         unsent=unsent,
         restorable=restorable,
         match_key=match_key(number) if number else None,
@@ -205,7 +207,9 @@ async def transcode_jobs(
         order=order,
     )
     films = await _films(repo, rows)
-    return TranscodePage(items=[_item(row, films.get((row.number or "", row.variant))) for row in rows], total=total)
+    return TranscodePage(
+        items=[_item(row, films.get((row.number or "", row.variant)), rule) for row in rows], total=total
+    )
 
 
 @router.post("/pause", status_code=204)

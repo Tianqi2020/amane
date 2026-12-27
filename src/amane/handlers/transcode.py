@@ -8,6 +8,7 @@ import structlog
 
 from ..cloud115.holds import HoldsUnavailable
 from ..concurrency.detached import Stalled
+from ..db.transcode_models import ReplaceRule
 from ..transcode.folders import BadFolder, outside_libraries
 from ..transcode.records import TranscodeWaits
 from ..transcode.replace import CannotReplace, Replacer
@@ -50,7 +51,7 @@ class TranscodeReplaceHandler(TaskHandler[TranscodeReplacePayload, TranscodeRepl
         hot = self._hot_source.hot() if self._hot_source is not None else self._hot
         try:
             keep = await outside_libraries(self._repo, hot.transcode.replaced_folder, "放换下来的旧文件")
-            replacer = Replacer(self._repo, self._locks, keep)
+            replacer = Replacer(self._repo, self._locks, keep, ReplaceRule.of(hot.transcode))
             for index, job_id in enumerate(job_ids):
                 await self._one(replacer.restore if payload.restore else replacer.replace, job_id, index)
         except (BadFolder, HoldsUnavailable, Stalled) as exc:

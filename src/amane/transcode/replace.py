@@ -24,7 +24,7 @@ import structlog
 
 from ..concurrency.detached import Stalled, progressing, within
 from ..db.cloud115_models import Cloud115OriginalStatus
-from ..db.transcode_models import REPLACEABLE, TranscodeStatus
+from ..db.transcode_models import TranscodeStatus, TranscodeVerdict
 from ..library import fsops
 from ..library.outputs import OutputKind, media_arg, owned_by
 from ..library.pack_io import sha1_of
@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 
     from ..db.models import MediaFile
     from ..db.repository import Repository
-    from ..db.transcode_models import TranscodeJob
+    from ..db.transcode_models import ReplaceRule, TranscodeJob
     from ..handlers._common import LibraryTaskLocks
 
 logger = structlog.get_logger()
@@ -132,8 +132,9 @@ class _Held:
 
 
 class Replacer:
-    def __init__(self, repo: Repository, locks: LibraryTaskLocks, keep: Path) -> None:
-        """``keep``: 换下来的旧文件放在哪个文件夹下."""
+    def __init__(self, repo: Repository, locks: LibraryTaskLocks, keep: Path, rule: ReplaceRule) -> None:
+        """``keep``: 换下来的旧文件放在哪个文件夹下; ``rule``: 哪些结论能换进片库."""
+        self._rule = rule
         self._repo = repo
         self._locks = locks
         self._keep = keep
@@ -216,7 +217,8 @@ class Replacer:
                 await self._forget(job, film, root, swap)
             if (other := await self._repo.transcode_swapping(film, besides=_id(job))) is not None:
                 raise CannotReplace(f"这部片的第 {other} 件转码换到一半, 要先接着做完那一件")
-            source, sha1 = await (restorable if back else replaceable)(self._repo, job, media)
+            check = restorable if back else partial(replaceable, rule=self._rule)
+            source, sha1 = await check(self._repo, job, media)
             await ensure_free(self._repo, job.number, [media.path])
             kept = await within(partial(self._free_kept, job.number or path.stem, path), path=self._keep)
             swap = await within(partial(self._places, path, source, kept, root, back=back), path=path)
@@ -413,12 +415,16 @@ class Replacer:
         await self._save(job, None)
 
 
-async def replaceable(repo: Repository, job: TranscodeJob, media: MediaFile) -> tuple[Path, str | None]:
+async def replaceable(
+    repo: Repository, job: TranscodeJob, media: MediaFile, *, rule: ReplaceRule
+) -> tuple[Path, str | None]:
     """能换时返回要换进片库的文件与它的 SHA-1. 不该换的抛 ``CannotReplace``."""
     if job.status != TranscodeStatus.DONE:
         raise CannotReplace("还没有转好")
-    if job.verdict not in REPLACEABLE:
-        raise CannotReplace("新的不比片库里现有的好, 或没能比较")
+    if not rule.allows(job):
+        if job.verdict == TranscodeVerdict.WORSE:
+            raise CannotReplace("新的不比片库里现有的好; 要换就在画质档位里关掉「比片库现有的好一点」")
+        raise CannotReplace("没能和片库现有的比较")
     before = plan_of(job).compare
     path = Path(media.path)
     size = await within(partial(_size, path), path=path)

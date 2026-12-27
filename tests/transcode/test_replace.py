@@ -20,7 +20,14 @@ from amane.concurrency import detached
 from amane.config import HotSettings
 from amane.db.cloud115_models import Cloud115Original, Cloud115OriginalStatus
 from amane.db.repos import HoldEntry
-from amane.db.transcode_models import TranscodeJob, TranscodeOrigin, TranscodeStatus, TranscodeStep, TranscodeVerdict
+from amane.db.transcode_models import (
+    ReplaceRule,
+    TranscodeJob,
+    TranscodeOrigin,
+    TranscodeStatus,
+    TranscodeStep,
+    TranscodeVerdict,
+)
 from amane.handlers import TranscodeReplaceHandler, TranscodeReplacePayload
 from amane.handlers._common import LibraryTaskLocks
 from amane.library import fsops
@@ -156,7 +163,8 @@ async def test_never_overwrites_what_was_kept_before(shelf: Shelf) -> None:
     [
         ({"status": TranscodeStatus.PROBLEM}, "还没有转好"),
         ({"verdict": TranscodeVerdict.WORSE}, "不比片库里现有的好"),
-        ({"verdict": TranscodeVerdict.UNKNOWN}, "不比片库里现有的好"),
+        ({"verdict": TranscodeVerdict.UNKNOWN}, "没能和片库现有的比较"),
+        ({"verdict": TranscodeVerdict.ABSENT}, "没能和片库现有的比较"),
         ({"plan": {}}, "片库里的文件变过"),
         ({"plan": {"compare": {"path": "/elsewhere.mp4", "size": 9}}}, "片库里的文件变过"),
         ({"output": None}, "转好的文件不在了"),
@@ -174,6 +182,24 @@ async def test_refuses(shelf: Shelf, changes: dict[str, object], says: str) -> N
     assert len(result.result.problems) == 1 and says in result.result.problems[0]
     assert shelf.files() == UNTOUCHED
     assert plan_of(await shelf.now(job)).swap is None
+
+
+@pytest.mark.parametrize("beat", [True, False])
+@pytest.mark.parametrize("verdict", [TranscodeVerdict.WORSE, TranscodeVerdict.UNKNOWN, TranscodeVerdict.ABSENT])
+async def test_a_worse_one_goes_in_only_when_beating_the_library_is_off(
+    shelf: Shelf, beat: bool, verdict: TranscodeVerdict
+) -> None:
+    job = await shelf.job(verdict=verdict)
+    shelf.hot.transcode.chosen.beat_library = beat  # 转好以后才改开关
+    result = await shelf.replace(job)
+
+    assert result.success is (verdict is TranscodeVerdict.WORSE and not beat)
+    if not result.success:
+        assert shelf.files() == UNTOUCHED
+        return
+    assert shelf.files()["lib/ABC-123/ABC-123.mp4"] == NEW
+    assert (await shelf.replace(job, restore=True)).success
+    assert {name: data for name, data in shelf.files().items() if TRASH_DIRNAME not in name} == UNTOUCHED
 
 
 @pytest.mark.parametrize("status", [Cloud115OriginalStatus.VERIFIED, Cloud115OriginalStatus.PACKED])
@@ -637,7 +663,8 @@ class _Run:
 
     def __init__(self, shelf: Shelf) -> None:
         self.locks = LibraryTaskLocks()
-        self.replacer = replace_module.Replacer(shelf.repo, self.locks, shelf.keep)
+        rule = ReplaceRule.of(shelf.hot.transcode)
+        self.replacer = replace_module.Replacer(shelf.repo, self.locks, shelf.keep, rule)
 
     async def lock(self, shelf: Shelf) -> asyncio.Lock:
         return await self.locks.get(shelf.media.library_id)
