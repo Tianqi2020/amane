@@ -83,7 +83,7 @@ def test_one_hard_clip_may_fall_below_good_enough(scores: tuple[float, ...], pas
 
 
 _FILMS: dict[str, tuple[float, dict[float, tuple[float, ...]]]] = {
-    # 片库现有那一份的平均分, 与实测的 {cq: 各片段分} (VMAF v1, 8 段). cq 20 的参照没测过, 按最近两点的斜率外推.
+    # 片库现有那一份的平均分, 与实测的 {cq: 各片段分} (VMAF v1, 8 段). 没测过 cq 20 的按最近两点的斜率外推.
     "SSNI-842": (
         93.41,
         {
@@ -101,12 +101,12 @@ _FILMS: dict[str, tuple[float, dict[float, tuple[float, ...]]]] = {
         },
     ),
     "SSIS-371": (
-        88.19,
+        86.98,
         {
-            24: (99.3, 96.9, 96.2, 99.1, 97.8, 96.2, 97.0, 98.6),
-            28: (97.9, 94.1, 93.8, 96.7, 95.2, 94.5, 94.1, 96.4),
-            32: (96.0, 90.2, 90.3, 92.9, 91.2, 92.3, 89.6, 93.2),
-            36: (93.1, 85.1, 85.4, 88.1, 86.8, 89.1, 84.2, 89.1),
+            20: (97.2, 99.2, 99.6, 99.5, 99.3, 96.7, 99.5, 99.9),
+            28: (94.0, 93.8, 96.4, 96.0, 94.9, 92.4, 96.5, 95.9),
+            30: (92.9, 91.8, 95.0, 94.4, 93.1, 90.6, 95.3, 93.8),
+            32.5: (90.9, 89.1, 92.2, 91.7, 89.9, 87.6, 92.9, 90.9),
         },
     ),
 }
@@ -129,13 +129,13 @@ def _measured(film: str, profile: str) -> float:
 
 
 @pytest.mark.parametrize(
-    ("film", "low", "high"), [("SSNI-842", 28.5, 29.5), ("DDHH-009", 25.0, 26.0), ("SSIS-371", 31.0, 32.0)]
+    ("film", "low", "high"), [("SSNI-842", 28.5, 29.5), ("DDHH-009", 25.5, 26.5), ("SSIS-371", 31.5, 32.5)]
 )
 def test_the_default_profiles_on_measured_films(film: str, low: float, high: float) -> None:
     assert low <= _measured(film, "小") <= high
     assert _measured(film, "大") < _measured(film, "小")
     if film == "SSIS-371":
-        assert 27.5 <= _measured(film, "大") <= 29.0
+        assert 26.0 <= _measured(film, "大") <= 27.0
 
 
 @pytest.mark.parametrize(

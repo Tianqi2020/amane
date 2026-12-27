@@ -615,7 +615,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "transcode.profiles.*.beat_library": (
         "tests/transcode/test_runner.py::test_the_chosen_profile_and_the_library_copy_decide",
     ),
-    "transcode.min_saving_percent": ("tests/transcode/test_runner.py::test_the_saving_wanted_is_adjustable",),
+    "transcode.remind_size_percent": ("tests/api/test_transcode.py::test_near_source_follows_the_setting",),
     "transcode.hours_start": ("tests/transcode/test_service.py::test_hours",),
     "transcode.hours_end": ("tests/transcode/test_service.py::test_hours",),
     "transcode.hardware_decode": ("tests/transcode/test_encoder.py::test_hardware_decoding_is_optional",),

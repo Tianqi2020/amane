@@ -225,6 +225,20 @@ class TranscodeRepoMixin(RepositoryMixinBase):
             stmt = select(func.count()).select_from(TranscodeJob).where(_replaceable(rule))
             return int((await session.exec(stmt)).one())
 
+    async def transcode_near_source_count(self, percent: int) -> int:
+        """转好了、还没换进片库、大于原档 ``percent``% 的件数. 判断同 ``near_source``."""
+        async with self._session() as session:
+            stmt = (
+                select(func.count())
+                .select_from(TranscodeJob)
+                .where(
+                    col(TranscodeJob.status) == TranscodeStatus.DONE,
+                    col(TranscodeJob.replaced_at).is_(None),
+                    col(TranscodeJob.output_size) * 100 > col(TranscodeJob.source_size) * percent,
+                )
+            )
+            return int((await session.exec(stmt)).one())
+
     async def transcode_restorable_count(self) -> int:
         async with self._session() as session:
             stmt = select(func.count()).select_from(TranscodeJob).where(_restorable())

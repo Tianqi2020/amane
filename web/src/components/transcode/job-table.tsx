@@ -6,7 +6,6 @@ import {
   IconBan,
   IconCloudUpload,
   IconGitCompare,
-  IconPlayerTrackNext,
   IconRefresh,
   IconReplace,
   IconRestore,
@@ -28,7 +27,7 @@ import { confirm } from "@/lib/confirm";
 import type { TableSort } from "@/lib/table-sort";
 import { toneColor, type StatusTone } from "@/lib/ui-colors";
 import { formatFileSize } from "@/lib/utils";
-import { FilmName, formatScore, pictureFacts, sizeOf } from "./format";
+import { FilmName, formatScore, percentOf, pictureFacts, sizeOf } from "./format";
 import { useProgressText } from "./status-card";
 import { useTranscodeActions } from "./use-transcode";
 
@@ -37,7 +36,6 @@ const STATUS_TONE: Record<TranscodeStatus, StatusTone> = {
   working: "progress",
   waiting: "warning",
   problem: "danger",
-  skipped: "neutral",
   done: "success",
   canceled: "neutral",
 };
@@ -78,11 +76,13 @@ export function useAskFirst(status: TranscodeStatusResponse) {
     },
     replace: (jobs: readonly TranscodeItem[]) => {
       const worse = jobs.filter((job) => job.verdict === "worse").length;
+      const near = jobs.filter((job) => job.near_source).length;
       askFirst(
         t("actions.replace"),
         [
           t("confirm.replace", { count: jobs.length, folder: status.replaced_folder }),
           worse > 0 ? t("confirm.replaceWorse", { count: worse }) : "",
+          near > 0 ? t("confirm.replaceNear", { count: near }) : "",
           status.upload_replaced ? t("confirm.thenUpload") : "",
         ]
           .filter((part) => part !== "")
@@ -177,7 +177,7 @@ export function JobTable({
                 )}
               </Table.Td>
               <Table.Td>
-                <Result job={job} />
+                <Result job={job} limit={status.remind_size_percent} />
               </Table.Td>
               <Table.Td maw={260}>
                 <Versus job={job} />
@@ -232,12 +232,27 @@ function JobState({ job, progress }: { job: TranscodeItem; progress: TranscodePr
 }
 
 /** 转好以后是实际大小与画质分, 之前是估计的大小. */
-function Result({ job }: { job: TranscodeItem }) {
+function Result({ job, limit }: { job: TranscodeItem; limit: number }) {
   const { t } = useTranslation("transcode");
   if (job.output_size != null)
     return (
       <>
         <Text size="sm">{sizeOf(job.output_size, job.source_size)}</Text>
+        {job.near_source && (
+          <Tooltip
+            label={t("table.nearSourceHint", {
+              percent: percentOf(job.output_size, job.source_size),
+              limit,
+            })}
+            multiline
+            maw={360}
+            events={{ hover: true, focus: true, touch: true }}
+          >
+            <Badge size="sm" variant="light" color={toneColor("warning")} tabIndex={0}>
+              {t("table.nearSource")}
+            </Badge>
+          </Tooltip>
+        )}
         {job.score != null && (
           <Text size="xs" c="dimmed">
             {t("table.score", { score: formatScore(job.score) })}
@@ -309,7 +324,6 @@ function RowActions({ job, status }: { job: TranscodeItem; status: TranscodeStat
   const { top, retry, recompare, upload } = useTranscodeActions();
   const ask = useAskFirst(status);
   const body = { ids: [job.id] };
-  const skipped = job.status === "skipped";
   const actions = [
     {
       key: "replace",
@@ -337,14 +351,8 @@ function RowActions({ job, status }: { job: TranscodeItem; status: TranscodeStat
       go: () => top.mutate({ path: { job_id: job.id } }),
     },
     {
-      key: "anyway",
-      show: skipped,
-      Icon: IconPlayerTrackNext,
-      go: () => retry.mutate({ body: { ...body, anyway: true } }),
-    },
-    {
       key: "retry",
-      show: job.can_retry && !skipped,
+      show: job.can_retry,
       Icon: IconRefresh,
       go: () => retry.mutate({ body }),
     },

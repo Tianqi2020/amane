@@ -27,13 +27,14 @@ def test_defaults() -> None:
     config = HotSettings().transcode
     assert (config.profile, list(config.profiles)) == ("小", ["小", "大"])
     chosen = config.chosen
-    assert (chosen.max_loss, chosen.max_loss_worst, chosen.good_enough, chosen.beat_library) == (2, 4, 92, True)
+    assert (chosen.max_loss, chosen.max_loss_worst, chosen.good_enough, chosen.beat_library) == (2, 5, 91, True)
 
 
 @pytest.mark.parametrize("load", [HotSettings.model_validate, HotSettings.load_lenient])
 def test_saved_settings_with_the_removed_keys_still_load(load: Any) -> None:
     config = load({"transcode": {"max_loss": 2, "max_loss_worst": 4, "good_enough": 95, "min_saving_percent": 30}})
-    assert config.transcode.min_saving_percent == 30 and config.transcode.chosen.good_enough == 92
+    assert config.transcode.remind_size_percent == 80 and config.transcode.chosen.good_enough == 91
+    assert not hasattr(config.transcode, "min_saving_percent")
 
 
 @pytest.mark.parametrize(

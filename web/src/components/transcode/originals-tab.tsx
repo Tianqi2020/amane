@@ -58,9 +58,8 @@ const STATUS_ORDER: Record<TranscodeStatus, number> = {
   working: 1,
   waiting: 2,
   problem: 3,
-  skipped: 4,
-  done: 5,
-  canceled: 6,
+  done: 4,
+  canceled: 5,
 };
 const SORT_BY: SortAccessors<TranscodeOriginal, SortField> = {
   name: (item) => splitPath(item.path).name,

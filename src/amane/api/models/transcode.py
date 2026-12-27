@@ -30,6 +30,8 @@ class TranscodeStatusResponse(BaseModel):
     replaceable: int = Field(description="转好了、可以换进片库、还没换的件数")
     unsent: int = Field(description="换进了片库、还没传到 115 的件数")
     restorable: int = Field(description="换进了片库、可以把旧文件换回去的件数")
+    near_source: int = Field(description="转好了、还没换进片库、和原档差不多大的件数")
+    remind_size_percent: int = Field(description="大于原档的百分之几算差不多大")
     source_size: int = Field(description="转好的那些, 原档一共多大")
     output_size: int = Field(description="转好的那些, 转后一共多大")
     progress: TranscodeProgress | None
@@ -78,6 +80,7 @@ class TranscodeItem(BaseModel):
     wait_until: datetime | None
     output: str | None
     output_size: int | None
+    near_source: bool = Field(description="转好的文件大于原档的设定百分比, 只提醒")
     score: float | None = Field(description="转好的文件的画质分 (VMAF)")
     verdict: TranscodeVerdict | None
     compare: TranscodeCompare | None
@@ -107,7 +110,6 @@ class TranscodeIds(BaseModel):
 
 
 class TranscodeRetryRequest(TranscodeIds):
-    anyway: bool = Field(default=False, description="省得少也照样转")
     restart: bool = Field(default=False, description="扔掉已经做的, 从选参数开始")
 
 

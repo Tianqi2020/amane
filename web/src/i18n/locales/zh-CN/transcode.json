@@ -13,6 +13,7 @@
     "todo": "还有 {{count}} 件",
     "problems": "{{count}} 件有问题",
     "replaceable": "{{count}} 件可以换进片库",
+    "nearSource": "{{count}} 件和原档差不多大",
     "saved": "已转 {{count}} 件, {{before}} 变成 {{after}} ({{percent}}%)",
     "trials": "已试 {{count}} 种参数",
     "stopped": "停下了: {{reason}}",
@@ -54,7 +55,6 @@
     "working": "正在转",
     "waiting": "等待中",
     "problem": "有问题",
-    "skipped": "不值得转",
     "done": "转好了",
     "canceled": "已取消"
   },
@@ -68,7 +68,6 @@
     "encode_failed": "编码失败",
     "mismatch": "转好的和原档对不上",
     "low_quality": "画质没有达到目标",
-    "small_saving": "省得太少",
     "target_taken": "输出文件夹里已经有同名文件",
     "no_folder": "输出文件夹不能用",
     "no_response": "磁盘没有响应"
@@ -103,12 +102,13 @@
     "score": "画质 {{score}}",
     "newScore": "新的在相同片段上 {{score}}",
     "estimate": "预计 {{size}}",
+    "nearSource": "和原档差不多大",
+    "nearSourceHint": "转好的是原档的 {{percent}}%, 超过设定的 {{limit}}%",
     "existing": "现有 {{facts}}",
     "before": "原来 {{facts}}"
   },
   "actions": {
     "retry": "重试",
-    "anyway": "照样转",
     "restart": "从头转",
     "cancel": "取消",
     "top": "排到最前",
@@ -123,6 +123,7 @@
     "restart": "{{count}} 件从选参数开始重新转, 已经转好的那份会先删掉. 原档不受影响",
     "replace": "把 {{count}} 件转好的放到片库里原来的位置. 旧文件移到 {{folder}}, 不删除. 替换之前会再核对一遍, 对不上的不换.",
     "replaceWorse": "其中 {{count}} 件画质不如片库现有的那份.",
+    "replaceNear": "其中 {{count}} 件和原档差不多大.",
     "thenUpload": "换好以后打包加密, 传到 115.",
     "restore": "把 {{count}} 件换下来的旧文件放回片库里原来的位置. 转好的不会丢, 以后还能再换. 换回之前会核对一遍, 片库里的文件后来又变过的不动",
     "drop": "不传 115, 删掉输出文件夹里留着的 {{count}} 份. 片库里的那份不受影响, 不在片库里的不删"

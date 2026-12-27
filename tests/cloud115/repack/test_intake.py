@@ -323,7 +323,6 @@ def _kept(original_id: int, size: int = 1, name: str = "a.mp4", root: Path = Pat
     ("status", "problem", "gone"),
     [
         (TranscodeStatus.DONE, None, True),
-        (TranscodeStatus.SKIPPED, TranscodeProblem.SMALL_SAVING, True),
         (TranscodeStatus.CANCELED, None, True),
         (TranscodeStatus.PROBLEM, TranscodeProblem.UNSUPPORTED, True),
         (TranscodeStatus.PROBLEM, TranscodeProblem.TARGET_TAKEN, False),

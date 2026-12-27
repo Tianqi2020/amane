@@ -37,7 +37,7 @@ from amane.transcode.encoder import Tools
 from amane.transcode.gpu import GpuTurn
 from amane.transcode.intake import TAKEN_FOLDER
 from amane.transcode.process import ToolFailed
-from amane.transcode.records import Compared, NotWorthIt, TranscodePlan, TranscodeTrouble, TranscodeWaits, plan_of
+from amane.transcode.records import Compared, TranscodePlan, TranscodeTrouble, TranscodeWaits, plan_of
 from amane.transcode.runner import Hung, Progress, Source, Transcoder
 from amane.transcode.service import WORK_FOLDER, TranscodePhase, TranscodeService, TranscodeStop, in_hours
 from amane.transcode.sources import fetched_jobs
@@ -232,7 +232,7 @@ async def test_yields_to_a_model_request_and_continues(bench: Bench) -> None:
     bench.model_clock[0] += 181
     await bench.settled(job, TranscodeStatus.DONE)
     assert bench.ollama.unloaded == ["big"], "轮到转码时先卸载翻译模型"
-    assert not local_model_turn().taken
+    await bench.until(lambda: not local_model_turn().taken, "做完以后归还显卡")  # 先记下做完, 再归还
 
 
 @pytest.mark.parametrize("running", [False, True], ids=["排队", "在跑"])
@@ -403,21 +403,15 @@ async def test_pause_survives_a_restart_and_cancel_removes_the_files(bench: Benc
 async def test_records_why_one_did_not_work_and_goes_on(bench: Bench) -> None:
     later = TranscodeWaits()
     bench.work.fails = {
-        "AAA-001": NotWorthIt("只能省下约 5%"),
         "BBB-002": TranscodeTrouble(TranscodeProblem.MISMATCH, "少了 3 帧"),
         "CCC-003": later,
     }
-    small, broken, held, fine = await bench.add("AAA-001", "BBB-002", "CCC-003", "DDD-004")
+    broken, held, fine = await bench.add("BBB-002", "CCC-003", "DDD-004")
     bench.work.release.set()
     await bench.settled(fine, TranscodeStatus.DONE)
-    small, broken, held = [await bench.status(job) for job in (small, broken, held)]
-    assert (small.status, small.problem) == (TranscodeStatus.SKIPPED, TranscodeProblem.SMALL_SAVING)
+    broken, held = [await bench.status(job) for job in (broken, held)]
     assert (broken.status, broken.detail) == (TranscodeStatus.PROBLEM, "少了 3 帧")
     assert (held.status, held.problem) == (TranscodeStatus.WAITING, TranscodeProblem.HELD)
-
-    assert await bench.service.retry(small.id or 0, anyway=True)
-    small = await bench.settled(small, TranscodeStatus.DONE)
-    assert plan_of(small).anyway
 
 
 @pytest.mark.parametrize("case", ["fine", "no_restart", "source_changed", "output_changed", "replaced"])
