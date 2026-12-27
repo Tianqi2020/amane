@@ -10,6 +10,8 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
+from pydantic import BaseModel
+from pydantic import Field as PydanticField
 from sqlmodel import Field, SQLModel
 
 if TYPE_CHECKING:
@@ -95,6 +97,96 @@ class TranscodeVerdict(StrEnum):
 
 
 REPLACEABLE = (TranscodeVerdict.BETTER, TranscodeVerdict.SMALLER, TranscodeVerdict.ORIGINAL)
+
+
+class TurnStage(StrEnum):
+    """用户点了替换的一件走到哪一步 (``transcode.turn``)."""
+
+    SAVING = "saving"
+    """正在把旧的复制到本机."""
+    SAVED = "saved"
+    """旧的影片和刮削内容都在本机, SHA-1 核对过."""
+    ARCHIVED = "archived"
+    """旧的已传到 115 并核对 (v00)."""
+    SWAPPED = "swapped"
+    """片库里已经是新影片, 刮削内容还没写."""
+    WRITTEN = "written"
+    """新刮削内容也写好了."""
+    CONFIRMED = "confirmed"
+    """新的也传到 115, 新旧两份在 115 上都核对过."""
+    CLEARING = "clearing"
+    """正在删本机的."""
+    CLEARED = "cleared"
+
+
+class SavedFile(BaseModel, frozen=True):
+    """存到本机的一个旧文件."""
+
+    name: str
+    """相对片子文件夹, 正斜杠; 模板放在别处的带 ``..``."""
+    path: str
+    """本机."""
+    size: int
+    sha1: str
+    mtime_ns: int
+    """NAS 上那一份的, 用来认出存了以后又变过."""
+    video: bool = False
+    gone: bool = False
+    """存过以后片库里没有了: 本机这份照样留着、照样传, 只是不算「变过」, 换回时不放回去."""
+
+
+class SentPack(BaseModel, frozen=True):
+    """传到 115 上的一个包."""
+
+    id: str
+    path: str
+    size: int
+    sha1: str
+
+
+class Archived(BaseModel, frozen=True):
+    """一部片在 115 上的一份: 视频包与刮削内容包."""
+
+    content: str
+    """视频包里那个视频的 SHA-1."""
+    video: SentPack
+    extras: SentPack | None = None
+    digest: str = ""
+    """``extras`` 里各文件的摘要."""
+
+
+class Turn(BaseModel):
+    """替换的进度 (``TranscodeJob.plan["turn"]``). 只经 ``change_transcode_turn`` 改."""
+
+    stage: TurnStage | None = None
+    """空 = 没有在换 (换回完了的, 只留 ``old``、``new`` 供以后不重传)."""
+    folder: str = ""
+    """本机存放旧文件的文件夹."""
+    files: list[SavedFile] = PydanticField(default_factory=list)
+    old: Archived | None = None
+    new: Archived | None = None
+    back: bool = False
+    """正在换回."""
+    problem: str = ""
+    task_id: int | None = None
+    tries: int = 0
+    """这一步排过几次任务."""
+    moved_at: datetime | None = None
+    asked_at: datetime | None = None
+    """上次自动排传输的时间."""
+    writing: bool = False
+    """开始写新刮削内容了: 重做时片库里的是自己写了一半的, 不再比对."""
+    owed: bool = False
+    """换进去以后片库里的附属文件又变过, 存下了还没传."""
+    written: list[tuple[str, int, int]] = PydanticField(default_factory=list)
+    """写完以后片库里的附属文件 (名字, 大小, 修改时间)."""
+    verified: list[int] = PydanticField(default_factory=list)
+    """原视频在 115 上核对过的几条取回记录."""
+    copied_at: datetime | None = None
+    """最后一次从片库存下文件的时间, 写库时调成单调递增. 同片几碟换回的先后看它
+    (``transcode/turn.py::Turner._restore_blocker``)."""
+    stale: list[tuple[str, int]] = PydanticField(default_factory=list)
+    """换新以后不再有记录指着的本机旧件 (位置, 大小): 改记录时一起记下, 随后删; 删不掉的在换回、清本机时再删."""
 
 
 class TranscodeJob(SQLModel, table=True):

@@ -100,6 +100,8 @@
 - 名额的先后 (`slots.py::Lane`): 用户点的取回、弃置包上传、后台重新打包.
 - 每一步先把结果写进 `plan` (`jobs/records.py::JobPlan`) 再往下做, 重启后按它接着做. 同一部片、同一种事只能有一件没做完的 (`cloud115_add_job`).
 - 弃置包与转码成品的上传共用 `jobs/sending.py`; 目标位置有同名的别的文件时换名字, 不覆盖.
+- [转码替换](transcode.md)换下来的旧影片与新旧刮削内容也由 `TRANSCODED` 传输传: 刮削内容包与影片包同名、扩展名 `.data` (`DiscardPackKind.DATA` 的密码), 放同一版本文件夹.
+- 搬取回的影片 (`RELOCATE`) 计划里 `transcode` 为真时, 只搬点名的几次取回到 `transcode.source_folder`, 并改指着旧位置、还没换进片库的转码记录; 普通搬动不动该文件夹下的.
 - 弃置包上传的顺序: 全部传到「打包暂存」并核对 → 经 `apply.py::Applier` 移到番号文件夹 → `record_discard_pack_upload` → 本机的包移到等待上传文件夹的「已上传」, 不删除. 批次号见 `jobs/records.py::batch_of`, 不与任务 id、重新打包的批次重叠.
 - 115 上已有大小与 SHA-1 都相同的包时不重传, 只登记.
 - 弃置的视频多由原档转码, 它的版本由 `jobs/source.py` 推出, 本程序转码的以转码记录为最先, 推不出时留给用户在「来源」页选. 视频包放版本文件夹, 数据包与缓存包放番号文件夹.

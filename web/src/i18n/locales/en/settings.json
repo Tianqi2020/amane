@@ -4684,13 +4684,17 @@
         "label": "Folder for results",
         "description": "A local folder with one folder per number; temporary files go there too (in amane-transcode). It cannot be inside a library. Nothing is transcoded while this is empty"
       },
+      "source_folder": {
+        "label": "Folder for originals to transcode",
+        "description": "Originals fetched from 115 to be transcoded again go here, in folders by source and number. Empty: with the other fetched movies"
+      },
       "replaced_folder": {
         "label": "Folder for replaced files",
-        "description": "After Put in library, the old library file moves here and is not deleted. It cannot be inside a library. Nothing can be replaced while this is empty"
+        "description": "Before a replacement the old library file and its metadata files are saved here, in folders by source and number. It cannot be inside a library. Nothing can be replaced while this is empty"
       },
       "upload_replaced": {
         "label": "Upload to 115 after replacing",
-        "description": "The new file is packed, encrypted and uploaded to the NAS folder of its source, then the local copy is deleted. When off, choose under Transcode › Replace in library"
+        "description": "On: the old files are uploaded as v00 and checked before the swap, the new ones as v01, into the NAS folder of their source; once both match, the files in the three local folders are deleted. Off: the old files stay on this computer only, neither uploaded nor deleted; upload them under Transcode › Replace in library"
       },
       "profiles": {
         "label": "Quality profiles",

@@ -619,6 +619,7 @@ async def test_only_the_user_facing_route_asks_for_a_replacement() -> None:
         "api/routes/transcode.py",
         "handlers/models.py",  # 定义
         "handlers/transcode.py",
+        "transcode/follow.py",  # 只接着做点过替换的
     }
 
 

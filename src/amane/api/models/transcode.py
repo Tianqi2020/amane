@@ -4,7 +4,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
-from ...db.transcode_models import TranscodeOrigin, TranscodeProblem, TranscodeStatus, TranscodeVerdict
+from ...db.transcode_models import TranscodeOrigin, TranscodeProblem, TranscodeStatus, TranscodeVerdict, TurnStage
 from ...transcode.runner import Stage
 from ...transcode.service import TranscodePhase, TranscodeStop
 
@@ -35,8 +35,11 @@ class TranscodeStatusResponse(BaseModel):
     source_size: int = Field(description="转好的那些, 原档一共多大")
     output_size: int = Field(description="转好的那些, 转后一共多大")
     progress: TranscodeProgress | None
+    turning: int = Field(description="点过替换、还没做完的件数")
+    turn_problems: int = Field(description="其中停着、要处理的件数")
     output_folder: str
     replaced_folder: str
+    source_folder: str
     upload_replaced: bool
 
 
@@ -98,6 +101,11 @@ class TranscodeItem(BaseModel):
     can_restore: bool = Field(description="可以把换下来的旧文件换回片库")
     half_done: bool = Field(description="替换或换回时中断了, 再点一次接着做")
     can_upload: bool = Field(description="换进了片库、本机还留着一份, 可以传到 115 或删掉")
+    turn_stage: TurnStage | None = Field(description="替换走到哪一步; 没点过替换为空")
+    turn_back: bool = Field(description="正在换回")
+    turn_problem: str = Field(description="停下的原因; 空 = 没有问题")
+    can_abandon: bool = Field(description="片库还没动过, 可以「不换了」(调 ``/restore``)")
+    can_continue: bool = Field(description="停着: 再提交一次 (``turn_back`` 时换回, 否则替换) 接着做")
 
 
 class TranscodePage(BaseModel):
@@ -117,6 +125,10 @@ class TranscodeChanged(BaseModel):
     changed: int
 
 
+class TranscodeMoveRequest(BaseModel):
+    paths: list[str] = Field(min_length=1, max_length=500, description="取回的文件或文件夹的完整路径")
+
+
 class TranscodeFindRequest(BaseModel):
     paths: list[str] | None = Field(
         default=None, max_length=500, description="文件或文件夹的完整路径; 不传 = 从 115 取回影片的文件夹"
@@ -132,6 +144,7 @@ class TranscodeOriginal(BaseModel):
     cd: int | None
     version: str | None = Field(description="取回时记下的来源")
     transcoded: bool = Field(description="取回时标明是转码过的, 不能再转")
+    fetched: bool = Field(description="是从 115 取回的")
     library_size: int | None = Field(description="片库里现有的那一份多大; 没有为空")
     status: TranscodeStatus | None = Field(description="最近一次转码的状态; 没转过为空")
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, TypedDict, Unpack
 
 from sqlalchemy import case, func, or_
@@ -20,6 +20,8 @@ from ..transcode_models import (
     TranscodeStatus,
     TranscodeStep,
     TranscodeVerdict,
+    Turn,
+    TurnStage,
 )
 from ..transcode_sort import TranscodeSortField, job_order
 from .base import RepositoryMixinBase, chunks
@@ -28,6 +30,8 @@ if TYPE_CHECKING:
     from collections.abc import Collection, Sequence
 
     from sqlalchemy import ColumnElement
+
+    from ..transcode_models import Archived, SavedFile
 
 LIVE = (TranscodeStatus.PENDING, TranscodeStatus.WORKING, TranscodeStatus.WAITING, TranscodeStatus.PROBLEM)
 """还没结束的."""
@@ -55,6 +59,36 @@ class TranscodeChanges(TypedDict, total=False):
     finished_at: datetime | None
 
 
+class TurnChanges(TypedDict, total=False):
+    stage: TurnStage | None
+    folder: str
+    files: list[SavedFile]
+    old: Archived | None
+    new: Archived | None
+    back: bool
+    problem: str
+    task_id: int | None
+    tries: int
+    moved_at: datetime | None
+    asked_at: datetime | None
+    writing: bool
+    owed: bool
+    written: list[tuple[str, int, int]]
+    verified: list[int]
+    copied_at: datetime | None
+    stale: list[tuple[str, int]]
+
+
+def _stage() -> ColumnElement[str]:
+    """替换走到哪一步 (``plan.turn.stage``), 没有在换的为 NULL."""
+    return func.json_extract(col(TranscodeJob.plan), "$.turn.stage")
+
+
+def _turning() -> ColumnElement[bool]:
+    """点过替换、还没做完的."""
+    return _stage().is_not(None) & (_stage() != TurnStage.CLEARED)
+
+
 def _unfinished(*, back: bool) -> ColumnElement[bool]:
     """换到一半的 (``plan.swap``). ``back``: 在换回旧文件."""
     return func.json_extract(col(TranscodeJob.plan), "$.swap.back") == int(back)
@@ -72,8 +106,9 @@ def _replaceable(rule: ReplaceRule) -> ColumnElement[bool]:
         & (verdict.in_(REPLACEABLE) | ((verdict == TranscodeVerdict.WORSE) & loose))
         & col(TranscodeJob.replaced_at).is_(None)
         & func.json_extract(col(TranscodeJob.plan), "$.swap").is_(None)
+        & _stage().is_(None)
     )
-    return ready | _unfinished(back=False)
+    return ready | (_unfinished(back=False) & _stage().is_(None))
 
 
 def _restorable() -> ColumnElement[bool]:
@@ -81,7 +116,9 @@ def _restorable() -> ColumnElement[bool]:
     ready = col(TranscodeJob.replaced_at).is_not(None) & func.json_extract(col(TranscodeJob.plan), "$.kept").is_not(
         None
     )
-    return ready | _unfinished(back=True)
+    return (ready & func.coalesce(_stage(), "").not_in((TurnStage.CLEARING, TurnStage.CLEARED))) | _unfinished(
+        back=True
+    )
 
 
 def _unsent() -> ColumnElement[bool]:
@@ -92,6 +129,18 @@ def _unsent() -> ColumnElement[bool]:
         & col(TranscodeJob.output).is_not(None)
         & (col(TranscodeJob.match_key) != "")
     )
+
+
+def _to_send() -> ColumnElement[bool]:
+    """有东西要传到 115 或还没在 115 上核对过的: 旧做法换进片库还没传的, 旧的存好了的, 新刮削内容写好了的."""
+    legacy = _unsent() & _stage().is_(None)
+    owed = (_stage() == TurnStage.SWAPPED) & (func.json_extract(col(TranscodeJob.plan), "$.turn.owed") == 1)
+    turning = (_stage().in_((TurnStage.SAVED, TurnStage.WRITTEN)) | owed) & (col(TranscodeJob.match_key) != "")
+    return legacy | turning
+
+
+def _turn(job: TranscodeJob) -> Turn:
+    return Turn.model_validate(job.plan.get("turn") or {})
 
 
 def _generations(job: TranscodeJob) -> dict[str, int]:
@@ -140,15 +189,92 @@ class TranscodeRepoMixin(RepositoryMixinBase):
             if row is None:
                 raise LookupError(f"没有这件转码 {job_id}")
             merged = {**changes}
-            if "plan" in changes and (given := _generations(row)):  # 读出计划以后才给的号不能被整份覆盖掉
+            if "plan" in changes:
                 plan = dict(changes["plan"])
-                new = plan.get("generations")
-                merged["plan"] = {**plan, "generations": {**given, **(new if isinstance(new, dict) else {})}}
+                if given := _generations(row):  # 读出计划以后才给的号不能被整份覆盖掉
+                    new = plan.get("generations")
+                    plan["generations"] = {**given, **(new if isinstance(new, dict) else {})}
+                plan["turn"] = row.plan.get("turn")  # 替换的进度只经 change_transcode_turn 改
+                merged["plan"] = plan
             row.sqlmodel_update({**merged, "updated_at": datetime.now(UTC)})
             session.add(row)
             await session.commit()
             await session.refresh(row)
             return row
+
+    async def change_transcode_turn(
+        self,
+        job_id: int,
+        *,
+        frm: Collection[TurnStage | None] | None,
+        only_back: bool | None = None,
+        only_task: Collection[int | None] | None = None,
+        **changes: Unpack[TurnChanges],
+    ) -> TranscodeJob | None:
+        """一次写事务里读、改、写 ``plan.turn``. 现在的阶段不在 ``frm`` 里 (``None`` = 不看),
+        ``back`` 不是 ``only_back``、或 ``task_id`` 不在 ``only_task`` 里时不改, 返回空. 阶段变了同时记下时间, 清掉问题与次数.
+        给 ``copied_at`` 时会调成单调递增.
+        """
+        async with self._write_session() as session:
+            row = await session.get(TranscodeJob, job_id)
+            if row is None:
+                return None
+            turn = _turn(row)
+            if (frm is not None and turn.stage not in frm) or (only_back is not None and turn.back != only_back):
+                return None
+            if only_task is not None and turn.task_id not in only_task:
+                return None
+            given: dict[str, object] = dict(changes)
+            if "stage" in changes and changes["stage"] != turn.stage:
+                given = {"moved_at": datetime.now(UTC), "problem": "", "tries": 0} | given
+            if isinstance(stamp := given.get("copied_at"), datetime):
+                # 同片几碟换回的先后看它: 取「现在」与正在换的各件里最大的加 1 微秒中较大的, 系统时间往回调也不排反
+                rows = (await session.exec(select(TranscodeJob).where(_turning()))).all()
+                latest = max((t for r in rows if (t := _turn(r).copied_at) is not None), default=None)
+                if latest is not None and latest >= stamp:
+                    given["copied_at"] = latest + timedelta(microseconds=1)
+            changed = Turn.model_validate(dict(turn) | given)
+            row.plan = {**row.plan, "turn": changed.model_dump(mode="json")}
+            row.updated_at = datetime.now(UTC)
+            session.add(row)
+            await session.commit()
+            await session.refresh(row)
+            return row
+
+    async def transcodes_turning(self) -> list[TranscodeJob]:
+        """点过替换、还没做完的."""
+        async with self._session() as session:
+            stmt = select(TranscodeJob).where(_turning()).order_by(col(TranscodeJob.id))
+            return list((await session.exec(stmt)).all())
+
+    async def transcode_turn_folders(self, *, besides: int) -> set[str]:
+        """别的件占着的本机存放文件夹."""
+        folder = func.json_extract(col(TranscodeJob.plan), "$.turn.folder")
+        async with self._session() as session:
+            stmt = select(folder).where(folder != "", col(TranscodeJob.id) != besides)
+            return {str(item) for item in (await session.exec(stmt)).all() if item}
+
+    async def transcodes_using(self, source: str, *, besides: int) -> list[TranscodeJob]:
+        """用同一个原档的别的件."""
+        async with self._session() as session:
+            stmt = select(TranscodeJob).where(col(TranscodeJob.source) == source, col(TranscodeJob.id) != besides)
+            return list((await session.exec(stmt)).all())
+
+    async def transcodes_written(self, *, besides: int) -> list[TranscodeJob]:
+        """写过新刮削内容的别的件."""
+        written = func.json_array_length(col(TranscodeJob.plan), "$.turn.written")
+        async with self._session() as session:
+            stmt = select(TranscodeJob).where(written > 0, col(TranscodeJob.id) != besides)
+            return list((await session.exec(stmt)).all())
+
+    async def move_transcode_source(self, old: str, new: str) -> None:
+        """原档搬了位置: 指着旧位置的都跟着改."""
+        async with self._write_session() as session:
+            stmt = select(TranscodeJob).where(col(TranscodeJob.source) == old)
+            for row in (await session.exec(stmt)).all():
+                row.source, row.updated_at = new, datetime.now(UTC)
+                session.add(row)
+            await session.commit()
 
     async def next_transcode_job(self, now: datetime) -> TranscodeJob | None:
         """接下来做哪一件: 用户要求先做的在前, 再是做了一半的, 重新打包留下的 (占着地方), 最后按先来后到."""
@@ -189,13 +315,15 @@ class TranscodeRepoMixin(RepositoryMixinBase):
         replaceable: ReplaceRule | None = None,
         unsent: bool = False,
         restorable: bool = False,
+        turning: bool = False,
         match_key: str | None = None,
         offset: int = 0,
         limit: int = 50,
         sort: TranscodeSortField | None = None,
         order: SortOrder | None = None,
     ) -> tuple[list[TranscodeJob], int]:
-        """``replaceable``: 只要按它可以替换的; ``unsent``: 只要换进了片库还没传的; ``restorable``: 只要可以换回旧文件的.
+        """``replaceable``: 只要按它可以替换的; ``unsent``: 只要换进了片库还没传的; ``restorable``: 只要可以换回旧文件的;
+        ``turning``: 只要点过替换还没做完的.
 
         默认等着做的按次序, 其余新的在前.
         """
@@ -205,6 +333,8 @@ class TranscodeRepoMixin(RepositoryMixinBase):
             chosen = _unsent()
         elif restorable:
             chosen = _restorable()
+        elif turning:
+            chosen = _turning()
         else:
             chosen = col(TranscodeJob.status).in_(list(statuses))
         if match_key is not None:
@@ -320,10 +450,19 @@ class TranscodeRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return list((await session.exec(stmt.order_by(col(TranscodeJob.id)))).all())
 
+    async def transcodes_to_send(self, match_key: str | None = None) -> list[TranscodeJob]:
+        """有东西要传到 115 的 (``_to_send``)."""
+        stmt = select(TranscodeJob).where(_to_send())
+        if match_key is not None:
+            stmt = stmt.where(col(TranscodeJob.match_key) == match_key)
+        async with self._session() as session:
+            return list((await session.exec(stmt.order_by(col(TranscodeJob.id)))).all())
+
     async def transcodes_sent(self) -> list[TranscodeJob]:
-        """换进了片库也传到了 115、输出文件夹里还留着一份的."""
+        """旧做法换进了片库也传到了 115、输出文件夹里还留着一份的."""
         async with self._session() as session:
             stmt = select(TranscodeJob).where(
+                _stage().is_(None),
                 col(TranscodeJob.replaced_at).is_not(None),
                 col(TranscodeJob.uploaded_at).is_not(None),
                 col(TranscodeJob.output).is_not(None),

@@ -41,6 +41,8 @@ class CloudCopy:
     """我们自己打的包用的钥匙; 不是我们打的为空."""
     original: Cloud115Original | None
     """「原版核实」表里的那一行, 画面信息在里面."""
+    origin: str = ""
+    """归档前的完整路径."""
 
     @property
     def id(self) -> str:
@@ -105,6 +107,7 @@ async def copies_of(repo: Repository, cfg: Cloud115Config, match_key: str, *, ev
                 verified=scope.verified(first.path, first.manual_number, origin),
                 key=keys.get(first.id),
                 original=originals.get(first.id),
+                origin=origin,
             )
         )
     return sorted(copies, key=lambda copy: (not copy.verified, copy.level, -copy.generation, copy.files[0].path))

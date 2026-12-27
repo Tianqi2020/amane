@@ -379,6 +379,7 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
                 "/transcode/pause",
                 "/transcode/resume",
                 "/transcode/originals",
+                "/transcode/originals/move",
                 "/transcode",
                 "/transcode/retry",
                 "/transcode/cancel",

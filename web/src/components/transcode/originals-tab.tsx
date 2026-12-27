@@ -10,7 +10,12 @@ import {
   Text,
   TextInput,
 } from "@mantine/core";
-import { IconArrowBackUp, IconFolderSearch, IconPlaylistAdd } from "@tabler/icons-react";
+import {
+  IconArrowBackUp,
+  IconFolderSearch,
+  IconFolderShare,
+  IconPlaylistAdd,
+} from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -35,8 +40,8 @@ import {
   useUrlSort,
 } from "@/lib/url-state";
 import { formatFileSize } from "@/lib/utils";
-import { FolderNeeded } from "./folder-modal";
-import { splitPath } from "./format";
+import { FolderNeeded, TranscodeFolderModal } from "./folder-modal";
+import { isUnder, splitPath } from "./format";
 import { useTranscodeActions, useTranscodeStatus } from "./use-transcode";
 
 const PAGE_SIZE = 50;
@@ -87,7 +92,8 @@ export function TranscodeOriginalsTab() {
   const { t } = useTranslation("transcode");
   const patch = useSearchUpdater();
   const status = useTranscodeStatus();
-  const { add } = useTranscodeActions();
+  const { add, move } = useTranscodeActions();
+  const [choosingSource, setChoosingSource] = useState(false);
   const [page, setPage] = useUrlPage();
   const [show, setShow] = useUrlEnum("show", TRANSCODE_ORIGINAL_SHOWS, "fresh");
   const rawPlace = useRawSearchValue("folder");
@@ -118,6 +124,10 @@ export function TranscodeOriginalsTab() {
   const picked = all.filter((item) => chosen.has(item.path) && canAdd(item));
   const pickedHere = usable.filter((item) => chosen.has(item.path)).length;
   const noOutput = status.data?.output_folder === "";
+  const sourceFolder = status.data?.source_folder ?? "";
+  const movable = picked.filter(
+    (item) => item.fetched && (sourceFolder === "" || !isUnder(item.path, sourceFolder)),
+  );
   const counts = { fresh: all.filter(isFresh).length, all: all.length };
 
   function toggle(paths: string[], on: boolean) {
@@ -135,6 +145,15 @@ export function TranscodeOriginalsTab() {
       number: numbers[item.path]?.trim() || undefined,
     }));
     add.mutate({ body: { files } }, { onSuccess: () => setChosen(new Set()) });
+  }
+
+  function relocate() {
+    if (sourceFolder === "") {
+      setChoosingSource(true);
+      return;
+    }
+    const paths = movable.map((item) => item.path);
+    move.mutate({ body: { paths } }, { onSuccess: () => setChosen(new Set()) });
   }
 
   return (
@@ -216,6 +235,16 @@ export function TranscodeOriginalsTab() {
               >
                 {t("originals.add")}
               </Button>
+              <Button
+                size="xs"
+                variant="light"
+                leftSection={<IconFolderShare size={14} />}
+                loading={move.isPending}
+                disabled={movable.length === 0}
+                onClick={relocate}
+              >
+                {t("originals.move")}
+              </Button>
             </SelectionBar>
           }
         >
@@ -265,6 +294,13 @@ export function TranscodeOriginalsTab() {
             </Table>
           </Table.ScrollContainer>
         </ListToolbar>
+      )}
+      {choosingSource && (
+        <TranscodeFolderModal
+          which="source_folder"
+          folder=""
+          onClose={() => setChoosingSource(false)}
+        />
       )}
       {looking && (
         <LookElsewhere

@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import json
+import os
 import shutil
 import time
 import uuid
@@ -243,7 +244,12 @@ class Transcoder:
 
     def _target(self, job: TranscodeJob, facts: MediaFacts) -> Path:
         path = Path(job.source)
-        folder = film_folder(self.output, job.number, job.variant) if job.number else self.output / safe_name(path.stem)
+        place = plan_of(job).folder
+        folder = (
+            film_folder(self.output, job.number, job.variant, place)
+            if job.number
+            else self.output / safe_name(path.stem)
+        )
         target = folder / (path.stem + encoder.container_for(facts))
         if target.exists():
             raise TranscodeTrouble(TranscodeProblem.TARGET_TAKEN, f"{target} 已经有了, 没有覆盖")
@@ -452,6 +458,7 @@ class Transcoder:
                 plan = plan.model_copy(update={"whole": True, "chunks": []})
                 return await self._encode(await self._save(job, plan), source)
             name = ""
+            await asyncio.to_thread(_flush, part)  # 断电也不丢编好的段
             try:
                 await asyncio.to_thread(part.replace, path)
             except PermissionError:  # 放下的进程还开着原来那一段
@@ -540,9 +547,10 @@ class Transcoder:
         extras: list[Path] = []
         for path in await within(partial(_subtitles, source), path=source):
             copy = target.with_name(path.name)
-            if not copy.exists():
-                part = copy.with_name(f".{copy.name}.{self._token}{PART_SUFFIX}")
-                await progressing(partial(_copy, path, copy, part), patience=_READ_PATIENCE_S, path=path)
+            if copy.exists():  # 原来就有的不覆盖, 也不算本件的
+                continue
+            part = copy.with_name(f".{copy.name}.{self._token}{PART_SUFFIX}")
+            await progressing(partial(_copy, path, copy, part), patience=_READ_PATIENCE_S, path=path)
             extras.append(copy)
         return extras
 
@@ -560,9 +568,11 @@ class Transcoder:
         sha1 = await progressing(partial(sha1_of, joined), patience=_READ_PATIENCE_S, path=joined)
         size = (await asyncio.to_thread(joined.stat)).st_size
         extras = await self._place_subtitles(source.path, target)
+        sizes = {str(path): (await asyncio.to_thread(path.stat)).st_size for path in extras}
+        await asyncio.to_thread(_flush, joined)
         await asyncio.to_thread(fsops.staged_move, joined, target)
         assert job.id is not None
-        plan = plan_of(job).model_copy(update={"extras": [str(path) for path in extras]})
+        plan = plan_of(job).model_copy(update={"extras": [str(path) for path in extras], "extra_sizes": sizes})
         return await self.repo.change_transcode_job(
             job.id,
             plan=plan.model_dump(mode="json"),
@@ -615,6 +625,12 @@ def _sweep(work: Path, kept: set[str]) -> None:
         if path.name not in kept and path.is_file():
             with suppress(OSError):
                 path.unlink()
+
+
+def _flush(path: Path) -> None:
+    """(同步) 把文件内容真正写到硬盘."""
+    with path.open("rb+") as handle:
+        os.fsync(handle.fileno())
 
 
 def _size(path: Path) -> int | None:

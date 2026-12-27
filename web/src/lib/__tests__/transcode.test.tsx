@@ -34,6 +34,9 @@ const IDLE: TranscodeStatusResponse = {
   progress: null,
   output_folder: "/转好的",
   replaced_folder: "/换下来的",
+  source_folder: "",
+  turning: 0,
+  turn_problems: 0,
   upload_replaced: false,
 };
 
@@ -73,6 +76,11 @@ const job = (id: number, changes: Partial<TranscodeItem>): TranscodeItem => ({
   can_restore: false,
   half_done: false,
   can_upload: false,
+  turn_stage: null,
+  turn_back: false,
+  turn_problem: "",
+  can_continue: false,
+  can_abandon: false,
   ...changes,
 });
 
@@ -83,6 +91,7 @@ const original = (name: string, changes: Partial<TranscodeOriginal>): TranscodeO
   cd: null,
   version: null,
   transcoded: false,
+  fetched: true,
   library_size: null,
   status: null,
   ...changes,
@@ -298,15 +307,16 @@ describe("替换片库", () => {
   const ready = job(1, { verdict: "better", can_replace: true, output: "/转好的/a.mp4" });
 
   it.each([
-    ["传到 115 开着时说明一声", true],
-    ["关着时不提", false],
+    ["传到 115 开着时说传上去再删", true],
+    ["关着时说旧的只存本机", false],
   ])("确认以后才换; %s", async (_name, upload) => {
     status = { ...IDLE, replaceable: 1, upload_replaced: upload };
     jobs = [ready];
     open(<TranscodeReplaceTab />);
     await click((await rowOf("ABC-001")).getByRole("button", { name: /actions\.replace/ }));
     const dialog = within(await screen.findByRole("dialog"));
-    expect(dialog.queryByText(/confirm\.thenUpload/) !== null).toBe(upload);
+    expect(dialog.queryByText(/confirm\.replaceUpload/) !== null).toBe(upload);
+    expect(dialog.queryByText(/confirm\.replaceKeep/) !== null).toBe(!upload);
     expect(posts()).toEqual([]);
     await click(dialog.getByRole("button", { name: /actions\.replace/ }));
     expect(posts()).toEqual([{ method: "POST", path: "/replace", body: { ids: [1] } }]);
@@ -364,6 +374,37 @@ describe("替换片库", () => {
     expect(posts().map((call) => call.path)).toEqual(["/upload", "/drop-output"]);
   });
 
+  it.each([
+    ["替换", false, "/replace"],
+    ["换回", true, "/restore"],
+  ])("停下的可以接着做: %s", async (_name, back, path) => {
+    status = { ...IDLE, turning: 1, turn_problems: 1 };
+    jobs = [
+      job(1, {
+        turn_stage: "saved",
+        turn_back: back,
+        turn_problem: "盘满了",
+        can_continue: true,
+      }),
+    ];
+    open(<TranscodeReplaceTab />);
+    expect(await screen.findByText("盘满了")).toBeTruthy();
+    expect(sent.some((call) => call.path.includes("turning=true"))).toBe(true);
+    await click(screen.getByRole("button", { name: /actions\.continue/ }));
+    expect(posts()).toEqual([{ method: "POST", path, body: { ids: [1] } }]);
+  });
+
+  it("不换了: 确认以后才调换回", async () => {
+    status = { ...IDLE, turning: 1 };
+    jobs = [job(1, { turn_stage: "saved", can_abandon: true })];
+    open(<TranscodeReplaceTab />);
+    await click(await screen.findByRole("button", { name: /actions\.abandon/ }));
+    expect(posts()).toEqual([]);
+    const dialog = within(await screen.findByRole("dialog"));
+    await click(dialog.getByRole("button", { name: /actions\.abandon/ }));
+    expect(posts()).toEqual([{ method: "POST", path: "/restore", body: { ids: [1] } }]);
+  });
+
   it("换过的可以换回旧文件: 单件与成批都先确认", async () => {
     status = { ...IDLE, restorable: 2 };
     const replaced = {
@@ -386,6 +427,22 @@ describe("替换片库", () => {
 });
 
 describe("挑原档", () => {
+  it("移到未转码文件夹: 已经在里面的与不是取回的不算", async () => {
+    status = { ...IDLE, source_folder: "/未转码" };
+    originals.items = [
+      original("ABC-001", {}),
+      original("ABC-002", { path: "/未转码/来源/ABC-002/ABC-002.mp4" }),
+      original("ABC-003", { fetched: false }),
+    ];
+    open(<TranscodeOriginalsTab />);
+    await rowOf("ABC-001.mp4");
+    await click(screen.getByRole("checkbox", { name: /table\.selectPage/ }));
+    await click(screen.getByRole("button", { name: /originals\.move/ }));
+    expect(posts()).toEqual([
+      { method: "POST", path: "/originals/move", body: { paths: ["/取回/ABC-001.mp4"] } },
+    ]);
+  });
+
   it("转码过的与排着的不能选; 改过的番号一起提交", async () => {
     originals.items = [
       original("ABC-001", { number: null }),

@@ -1481,7 +1481,13 @@ def build_handlers(
             quiet=cloud115_repack.hub.quiet if cloud115_repack is not None else nullcontext,
         ),
         TaskType.TRANSCODE_REPLACE: TranscodeReplaceHandler(  # (fork) 视频转码
-            repo, hot, library_locks=library_locks, hot_source=hot_source
+            repo,
+            hot,
+            library_locks=library_locks,
+            hot_source=hot_source,
+            resource_store=resource_store,
+            safe_dirs=list(safe_dirs) if safe_dirs is not None else None,
+            watermark_dir=user_watermark_dir(state_dir) if state_dir is not None else None,
         ),
         TaskType.FORUM_SEARCH: ForumSearchHandler(  # (fork)
             repo,

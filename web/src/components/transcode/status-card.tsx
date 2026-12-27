@@ -58,6 +58,7 @@ export function TranscodeStatusCard({ status }: { status: TranscodeStatusRespons
         )}
         <Folder which="output_folder" folder={status.output_folder} onChoose={setChoosing} />
         <Folder which="replaced_folder" folder={status.replaced_folder} onChoose={setChoosing} />
+        <Folder which="source_folder" folder={status.source_folder} onChoose={setChoosing} />
       </Stack>
       {choosing !== null && (
         <TranscodeFolderModal

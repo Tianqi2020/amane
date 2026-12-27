@@ -496,7 +496,7 @@ export const SETTINGS_LAYOUT = [
           {
             section: "transcode",
             title: "transcodeFiles",
-            fields: ["output_folder", "replaced_folder", "upload_replaced"],
+            fields: ["output_folder", "source_folder", "replaced_folder", "upload_replaced"],
           },
           {
             section: "transcode",

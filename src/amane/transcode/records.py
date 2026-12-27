@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field
 
-from ..db.transcode_models import TranscodeProblem
+from ..db.transcode_models import TranscodeProblem, Turn
 from .probe import MediaFacts
 from .quality import Trial
 
@@ -78,6 +78,10 @@ class LibraryScore(BaseModel):
 
 
 class TranscodePlan(BaseModel):
+    folder: str = ""
+    """原档取回时所在的来源文件夹名; 空 = 不知道."""
+    turn: Turn | None = None
+    """替换的进度; 只经 ``change_transcode_turn`` 改."""
     facts: MediaFacts | None = None
     """原档的概况."""
     frames: int = 0
@@ -106,6 +110,8 @@ class TranscodePlan(BaseModel):
     """转好的文件在核对用的几个片段上得的分."""
     extras: list[str] = Field(default_factory=list)
     """跟着放过去的外挂字幕的位置."""
+    extra_sizes: dict[str, int] = Field(default_factory=dict)
+    """``extras`` 各自的大小."""
     compare: Compared | None = None
     swap: Swap | None = None
     """换到一半."""
@@ -121,6 +127,10 @@ class TranscodePlan(BaseModel):
 
 def plan_of(job: TranscodeJob) -> TranscodePlan:
     return TranscodePlan.model_validate(job.plan)
+
+
+def turn_of(job: TranscodeJob) -> Turn:
+    return plan_of(job).turn or Turn()
 
 
 def comment_for(sha1: str, cq: float, score: float | None, old: str) -> str:

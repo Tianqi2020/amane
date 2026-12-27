@@ -624,6 +624,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "transcode.auto_fetched": ("tests/transcode/test_service.py::test_fetched_originals_queue_themselves_once",),
     "transcode.take_repacked": ("tests/cloud115/repack/test_intake.py::test_switched_off",),
     "transcode.take_max_gb": ("tests/cloud115/repack/test_intake.py::test_waits_when_full",),
+    "transcode.source_folder": ("tests/transcode/test_turn.py::test_originals_go_under_their_source",),
     "transcode.replaced_folder": ("tests/transcode/test_replace.py::test_needs_a_folder_outside_the_library",),
     "transcode.upload_replaced": (
         "tests/cloud115/jobs/test_transcoded_upload.py::test_queues_itself_once_for_each_replacement",

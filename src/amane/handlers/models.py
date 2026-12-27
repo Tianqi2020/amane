@@ -2910,5 +2910,9 @@ class TranscodeReplaceResult(BaseModel):
     restore: bool = False
     total: int = 0
     replaced: int = 0
+    saved: int = 0
+    """旧的已存好, 等传到 115 以后自动换的."""
     problems: list[str] = Field(default_factory=list)
     """没换成的与为什么."""
+    notes: list[str] = Field(default_factory=list)
+    """换了但要知道的事."""
