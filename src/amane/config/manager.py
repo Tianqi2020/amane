@@ -212,6 +212,7 @@ _DEFAULT_RESCUE_ROUTES: dict[ContentType, list[SiteName]] = {
         SiteName.SURUGAYA,  # (fork) surugaya: 标题 / 片商 / 发售日 / 演员 / 简介 / 竖版封面兜底 (要日本出口), 追加在 javtrailers 之后
         SiteName.JAV321,  # (fork) jav321: 只补简介, 追加在 surugaya 之后
         SiteName.JPTT,  # (fork) jptt: 只补封面 (各站封面都没下到时), 追加在 jav321 之后
+        SiteName.JAVTEN,  # (fork) javten: 只补演员, 追加在末尾
     ],
     # (fork) 素人 (``ContentType.AMATEUR``) 之前没有兜底链: 只放 avwiki_perfect (按厂牌页查 MGS 素人品番的女优).
     ContentType.AMATEUR: [SiteName.AVWIKI_PERFECT],
@@ -220,7 +221,9 @@ _DEFAULT_RESCUE_ROUTES: dict[ContentType, list[SiteName]] = {
 #: 本机制上线前的默认兜底来源 (= 当时的 ``_DEFAULT_RESCUE_ROUTES``). 配置文件里有 ``rescue_routes`` 而没有 ``rescue_routes_seen``
 #: 的旧文件按它认定「用户已见过的默认站」; 之后新增的默认站不要再改这份, 只改 ``_DEFAULT_RESCUE_ROUTES``.
 _LEGACY_SEEN_RESCUE_ROUTES: dict[ContentType, list[SiteName]] = {
-    ContentType.CENSORED: [s for s in _DEFAULT_RESCUE_ROUTES[ContentType.CENSORED] if s != SiteName.WAYBACK_MGSTAGE],
+    ContentType.CENSORED: [
+        s for s in _DEFAULT_RESCUE_ROUTES[ContentType.CENSORED] if s not in (SiteName.WAYBACK_MGSTAGE, SiteName.JAVTEN)
+    ],
     ContentType.AMATEUR: list(_DEFAULT_RESCUE_ROUTES[ContentType.AMATEUR]),
 }
 
@@ -1107,12 +1110,14 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
         "daily_limit": 0,
         "on_demand": True,
     },
+    # (fork) javten 整站过盾取页, 节奏照 javlibrary; 不设站点代理 (过盾服务不在本机).
+    SiteName.JAVTEN: {"rate_limit": 0.1, "jitter_seconds": 10, "max_concurrency": 1},
 }
 """个别站点的默认站点配置, 其余站点用 ``SiteConfig`` 的默认值."""
 
 _SITE_DEFAULTS_FILL_MISSING: frozenset[SiteName] = frozenset(
-    {SiteName.JAVDB, SiteName.JAVLIBRARY, SiteName.HMV, SiteName.XSLIST}
-)  # (fork) HMV 来源; xslist 只走过盾服务
+    {SiteName.JAVDB, SiteName.JAVLIBRARY, SiteName.HMV, SiteName.XSLIST, SiteName.JAVTEN}
+)  # (fork) HMV 来源; xslist 只走过盾服务; javten 节奏同 javlibrary
 """已有设置条目缺某键时, 这些站点用 ``_SITE_CONFIG_DEFAULTS`` 补上, 而不是退回 ``SiteConfig`` 的类默认值.
 
 保存时与类默认值相同的字段会被省略 (``exclude_defaults``), 所以「缺键」既可能是从没改过, 也可能是用户设成了旧默认值 (2.0);
