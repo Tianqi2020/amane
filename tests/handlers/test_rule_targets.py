@@ -229,6 +229,17 @@ async def test_only_films_with_bare_host_images_are_recomputed(
 
 
 @pytest.mark.asyncio
+async def test_only_films_with_mgstage_pages_are_recomputed_for_the_mgstage_version(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    lineage, sources = layers
+    live = await repo.upsert_metadata(number="ZZT-851", raw={"mgstage": {"number": "ZZT-851"}})
+    archived = await repo.upsert_metadata(number="ZZT-852", raw={"wayback_mgstage": {"number": "ZZT-852"}})
+    await repo.upsert_metadata(number="ZZT-853", raw={"dmm": {"number": "ZZT-853"}})
+    assert await movie_targets(["mgstage-version-a08"], repo, lineage, sources) == {live.id, archived.id}
+
+
+@pytest.mark.asyncio
 async def test_only_films_with_marks_lacking_a_reason_are_recomputed(
     repo: Repository, layers: tuple[LineageStore, SourcesStore]
 ) -> None:

@@ -53,6 +53,7 @@ from ..lineage.recompute import RESULTS, differs_movie_ids
 from ..lineage.store import TRANSLATIONS, VALUES
 from ..lineage.translation_link import made_from_voided_text
 from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
+from ..parsing.duration import MGS_RUNTIME_SITES
 from ..sources.reparse_actor import OLD_FILM_LIST_CAP
 from ..utils.name_key import match_key
 from .actor_borrowed_name import stored_borrowed
@@ -322,6 +323,15 @@ async def _unmask_school_films(repo: Repository, lineage: LineageStore, sources:
     (其中涉及这类字的以前不问模型, 现在问) 的片."""
     rows = await repo.list_unmask_originals()
     return await asyncio.to_thread(_school_kept, rows)
+
+
+async def _mgstage_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """有 MGSTAGE 页快照 (含网页存档) 的片: 只有它们可能是 MGSTAGE 版本."""
+    return {
+        metadata_id
+        async for metadata_id, _tags, raw in repo.iter_live_raws()
+        if any(key.split(":", 1)[0] in MGS_RUNTIME_SITES for key in raw)
+    }
 
 
 async def _noted_results(lineage: LineageStore, note: str) -> set[int]:
@@ -705,6 +715,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "unmask-school-restore": _unmask_school_films,
     "nfo-tags-unused": _nfo_sourced_tags,
     "nfo-values-web-found": _nfo_sourced_values,
+    "mgstage-version-a08": _mgstage_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,

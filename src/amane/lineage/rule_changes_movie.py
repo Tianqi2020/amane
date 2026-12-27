@@ -159,6 +159,7 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("unmask-school-restore", "2026-12-27T05:00:00Z", "", "打码还原: 涉及学段、年龄或长相的字与别的词一样按依据还原 (来源明文 → 词表唯一 → 同片证据 → 大模型 → 审核, 清单 A-33), 「幼」也按词表填; 撤回 unmask-review 里一律保留打码的那部分"),
     ("nfo-tags-unused", "2026-12-27T22:00:00Z", "", "旧 NFO 的标签一概不用 (清单 A-41), 含生成型标签和拼坏的 X·4P 拆出来的: 网上没有标签就留空, 库里取自旧 NFO 的标签撤下"),
     ("nfo-values-web-found", "2026-12-27T22:00:00Z", "", "网上找得到的片任何字段都不取旧 NFO (清单 A-17): 网上没给值时, 库里以前从旧 NFO 导入的值 (简介等) 不再保持, 留空; 网上一个来源都找不到的片照旧"),
+    ("mgstage-version-a08", "2026-12-27T22:00:00Z", "", "MGSTAGE 版本 (文件时长只贴合 MGSTAGE 商品): 片名与导演先看 MGSTAGE、再片商官网, 发售日看 DMM / MGSTAGE (清单 A-08)"),
 )
 # fmt: on
 
@@ -235,6 +236,7 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "unmask-school-restore",
         "nfo-tags-unused",
         "nfo-values-web-found",
+        "mgstage-version-a08",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.
