@@ -522,7 +522,8 @@ def _stuck_copy(monkeypatch: pytest.MonkeyPatch, hang: threading.Event, stuck: t
             hang.wait()
             on_chunk()
 
-        real(source, dest, **options | {"on_chunk": block})
+        options["on_chunk"] = block
+        real(source, dest, **options)
 
     monkeypatch.setattr(fsops, "staged_copy", copy)
 
