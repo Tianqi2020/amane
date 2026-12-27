@@ -3,7 +3,7 @@
 演员刮过一次就不再自动入队 (``actor_enqueue.actors_needing_scrape``: 已有站点快照的不排), 所以后来新增的资料站只对之后才建的演员跑过,
 存量演员永远没有它的数据. 这里补这个洞, 复用 ``ACTOR_SCRAPE`` 的 ``only_sites`` (只请求点名的站, 其余站只读库里快照) 与各站已有的限速:
 
-- ``queue_site_backfill``: 给库里 ``Actor.raw`` 还没有该站快照的演员 (默认只取有作品的) 各排一条 ``only_sites=[站]`` 的演员刮削, 手动与自动共用;
+- ``queue_site_backfill``: 给库里 ``Actor.raw`` 还没有该站快照的演员 (默认只取有作品的; 自动补抓时 ``WORKLESS_SITES`` 里的站含没有作品的) 各排一条 ``only_sites=[站]`` 的演员刮削, 手动与自动共用;
 - ``sync_new_profile_sites``: 对「已启用 (``actor_scraping.profile_sites``)、已配置好、又没记录过」的站自动触发一次并记录 (``actor_site_backfills``),
   之后不再自动重排. 本机制之前就有的老站 (``BASELINE_SITES``) 只记基线、不补 (存量早刮过); 以后新增的资料站什么都不用做, 第一次启用就会补一遍.
 
@@ -37,7 +37,7 @@ from .models import ActorScrapePayload
 from .online_check import PRIORITY, SiteAllowance, daily_shares
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Collection, Iterable, Mapping
     from datetime import timedelta
 
     from ..config import HotSettings
@@ -84,6 +84,10 @@ SITE_BACKFILL_ALIGN_MARK = "priority_align:site_backfill"
 
 SITE_ID_ONLY: dict[str, str] = {"dmm": "dmm"}
 """只按已知编号查的站 -> 影片署名里记该编号的来源站 (``actor_site_ids``): 补抓只排记过编号的演员."""
+
+
+WORKLESS_SITES: frozenset[str] = frozenset({SiteName.XSLIST})
+"""自动存量补抓时没有作品的演员也排的站."""
 
 
 class CrawlerSource(Protocol):
@@ -133,17 +137,20 @@ async def queue_site_backfill(
     *,
     group_id: int | None = None,
     only_with_works: bool = True,
+    workless_sites: Collection[str] = (),
     miss_days: int = DEFAULT_MISS_DAYS,
 ) -> dict[str, int]:
     """给每个站排存量补抓: 库里还没有这个站快照的演员各一条 ``only_sites=[站]`` 的演员刮削; 返回站 → 排了几位演员.
-    (fork) 这个站 ``miss_days`` 天内答过「没有」的不排.
+    (fork) 这个站 ``miss_days`` 天内答过「没有」的不排; ``workless_sites`` 里的站不受 ``only_with_works`` 限制.
 
     同一演员已有排队 / 运行中的演员刮削时由入队层并入 (``db/repos/tasks.py``: 点名站的并进已有任务的 ``only_sites``), 不重复建."""
     queued: dict[str, int] = {}
     wanted: dict[int, list[str]] = {}
     for site in dict.fromkeys(sites):
         ids = await repo.list_actor_ids_missing_site(
-            site, only_with_works=only_with_works, only_with_site_id=SITE_ID_ONLY.get(site)
+            site,
+            only_with_works=only_with_works and site not in workless_sites,
+            only_with_site_id=SITE_ID_ONLY.get(site),
         )
         ids = await without_known_misses(repo, site, ids, miss_ttl(miss_days))  # (fork)
         for actor_id in ids:
@@ -336,7 +343,7 @@ async def sync_new_profile_sites(
         todo = ready
     if not todo:
         return {}
-    queued = await queue_site_backfill(repo, todo)
+    queued = await queue_site_backfill(repo, todo, workless_sites=WORKLESS_SITES)
     for site, count in queued.items():
         await repo.record_site_backfill(site, origin="backfill", actors=count, now=now)
     return queued

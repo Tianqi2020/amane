@@ -536,7 +536,7 @@ Agent 工具的改名与合并 (`facet_identity.py`) 不触发 NFO 同步.
 
 **(fork) 慢站同时只取少数几位演员**: 演员来源可声明 `CrawlerProfile.max_running_actor_tasks` (只有 xslist: 2; 它经 solver 严格串行取页, 大批任务同时在跑时页面请求摊到所有人身上, 谁都取不完). 「只点该站、没有别的事要做」的演员刮削在跑 (含让位等待中) 的达到上限时, 其余留在队列里不认领, 取完一位再放下一位; 点了多个站或带离线重算等的任务不受限, 也不计数.
 
-**演员站点失败定期重排 (`handlers/actor_retry.py::ActorRetryScheduler`, fork)**: 演员某个站最近一次请求失败且冷却 (`aggregate/stale.py::RETRY_COOLDOWN`) 已过时, 排一条只请求这些站的 `ACTOR_SCRAPE` (`only_sites`, 其余站只用库里快照); 查无此人不排 (走每月更新); 受 `actor_scraping.auto_scrape` 开关管. 轮询间隔、忙闲门槛、每站次数上限见模块开头. 失败的依据有两处: 有旧快照的看快照上的失败类 `_stale`; 从没取到过的站没有快照可标, 由 `handlers/actor_first_fetch.py` 记进 `actor_site_retries` (存量在启动时按来源库的尝试记录补记), 「没有快照」不能当作失败, 查无此人同样没有快照. 整站不通 (排过的演员里, 跑完的没有一位取到) 时每轮只探一位演员; 次数在排任务时加 1, 出口全在冷却、本机代理没开着等没发出请求的一次由 `actor_first_fetch.py::refund_unsent` 退回. 旧版本把来源暂停等没发请求的一次记成了失败的, 启动时一次性删掉对应行、按新站补抓成批重排 (`actor_first_fetch.py::requeue_unsent_failures`, 依据任务记录里每对最近一次结果), 来源库补记同样排除这些. 另有一次性补排 (`actor_retry.py::requeue_lost_requests`): 最近一次结果是来源暂停、没有快照也没有记录的, 以及 xslist 在搜索空页问题修复前用完次数的. 同一轮询还负责新资料站的存量补抓 (`handlers/actor_site_backfill.py`): 要密钥的站不算老站, 填好密钥后照新站补一次; 它与成批离线重算的优先级都低于失败重试 (`BACKFILL_PRIORITY`), 新资料站的存量补抓再低一档 (`SITE_BACKFILL_PRIORITY`, 排在其它低优先任务之后; 旧版本按 `BACKFILL_PRIORITY` 排着的启动时降档一次). 新请求并进排队中的任务时优先级取两者较大的, 也不计入忙闲门槛, 两者同时进行. (fork) 同一定时检查另补下没下到的首选头像 (`handlers/actor_image_retry.py`, 只取图; 队列忙也做, 队列暂停时不做).
+**演员站点失败定期重排 (`handlers/actor_retry.py::ActorRetryScheduler`, fork)**: 演员某个站最近一次请求失败且冷却 (`aggregate/stale.py::RETRY_COOLDOWN`) 已过时, 排一条只请求这些站的 `ACTOR_SCRAPE` (`only_sites`, 其余站只用库里快照); 查无此人不排 (走每月更新); 受 `actor_scraping.auto_scrape` 开关管. 轮询间隔、忙闲门槛、退避档位见模块开头. 一时的失败不放弃: 密排 `MAX_RETRIES` 次之后每 7 天再排一次 (`EXHAUSTED_RETRY`, 清单 E-15). 失败的依据有两处: 有旧快照的看快照上的失败类 `_stale`; 从没取到过的站没有快照可标, 由 `handlers/actor_first_fetch.py` 记进 `actor_site_retries` (存量在启动时按来源库的尝试记录补记), 「没有快照」不能当作失败, 查无此人同样没有快照. 整站不通 (排过的演员里, 跑完的没有一位取到) 时每轮只探一位演员; 次数在排任务时加 1, 出口全在冷却、本机代理没开着等没发出请求的一次由 `actor_first_fetch.py::refund_unsent` 退回. 旧版本把来源暂停等没发请求的一次记成了失败的, 启动时一次性删掉对应行、按新站补抓成批重排 (`actor_first_fetch.py::requeue_unsent_failures`, 依据任务记录里每对最近一次结果), 来源库补记同样排除这些. 另有一次性补排 (`actor_retry.py::requeue_lost_requests`): 最近一次结果是来源暂停、没有快照也没有记录的, 以及 xslist 在搜索空页问题修复前用完次数的. 没有作品的演员也抓 xslist: 自动存量补抓不按有无作品挑 (`WORKLESS_SITES`), 早先漏掉的启动时补排一次 (`actor_retry.py::requeue_workless_xslist`); 别的站仍只补有作品的. 同一轮询还负责新资料站的存量补抓 (`handlers/actor_site_backfill.py`): 要密钥的站不算老站, 填好密钥后照新站补一次; 它与成批离线重算的优先级都低于失败重试 (`BACKFILL_PRIORITY`), 新资料站的存量补抓再低一档 (`SITE_BACKFILL_PRIORITY`, 排在其它低优先任务之后; 旧版本按 `BACKFILL_PRIORITY` 排着的启动时降档一次). 新请求并进排队中的任务时优先级取两者较大的, 也不计入忙闲门槛, 两者同时进行. (fork) 同一定时检查另补下没下到的首选头像 (`handlers/actor_image_retry.py`, 只取图; 队列忙也做, 队列暂停时不做).
 
 ## 后台动作失败后怎么办 (fork)
 
@@ -558,7 +558,7 @@ Agent 工具的改名与合并 (`facet_identity.py`) 不触发 NFO 同步.
 | 预算恢复补抓 | 站点恢复后补抓 | `scraping.budget_retry_max_attempts` | 存库 | 站点缺口清单 |
 | 兜底失败重试 | 退避补抓; 一时的原因之后每天一次 | `rescue_retry_max` 次 + 5 天 | 存库 | 任务页「兜底站失败」、站点缺口清单 (可手动、成批补抓) |
 | 缺项补查 | 到期再查 | 1 / 3 / 7 天 | 存库 | 影片缺项筛选 |
-| 演员站点重试 | 冷却后重排 | 每人每站 3 次, 1 / 6 / 24 小时 | 存库 | 演员页 |
+| 演员站点重试 | 冷却后重排 | 不限; 前 3 次隔 1 / 6 小时, 之后每 7 天 | 存库 | 演员页 |
 | 翻译服务看护 | 一直等条件满足 | 不限, 30 秒 / 10 分钟 | 不计 | 顶部提示、连接状态页 |
 | 登录检查 | 下一轮再查 | 不限, 30 分钟 | 不计 | 连接状态页、告警栏 |
 | 额度冷却后重裁 | 冷却结束后重提 | 同一轮不重复 | 启动查一次 | 审核页 |

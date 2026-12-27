@@ -94,7 +94,7 @@ async def test_only_request_failures_without_a_snapshot_are_noted(
     assert ((actor_id, SITE) in await repo.actor_site_retry_counts()) is noted
 
 
-async def test_first_fetch_failure_is_retried_until_the_limit(repo: Repository) -> None:
+async def test_first_fetch_failure_is_retried_weekly_after_the_quick_ones(repo: Repository) -> None:
     actor_id = await _actor(repo, "甲")
     await repo.note_actor_sites_never_fetched({(actor_id, SITE): NOW})
     assert await schedule_actor_retries(repo, HotSettings(), now=NOW + DEFAULT_COOLDOWN / 2) == 0  # 刚失败过, 先等
@@ -105,7 +105,9 @@ async def test_first_fetch_failure_is_retried_until_the_limit(repo: Repository) 
         assert payload["only_sites"] == [SITE]
         await note_first_fetches(repo, actor_id, {}, [_outcome(FailureReason.RATE_LIMITED)])  # 又失败: 不把次数清回 0
         stamp += timedelta(hours=30)
-    assert await schedule_actor_retries(repo, HotSettings(), now=stamp) == 0
+    due = stamp - timedelta(hours=30) + timedelta(days=7)
+    assert await schedule_actor_retries(repo, HotSettings(), now=due - timedelta(minutes=1)) == 0
+    assert await schedule_actor_retries(repo, HotSettings(), now=due) == 1
 
 
 @pytest.mark.parametrize(

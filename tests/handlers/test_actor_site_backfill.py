@@ -14,7 +14,7 @@ from amane.config.manager import ACTOR_PROFILE_SITES
 from amane.crawlers.actor.base import ActorCrawler
 from amane.crawlers.actor.registry import actor_registry
 from amane.db.models import Actor, Task, TaskType
-from amane.handlers.actor_retry import PRIORITY
+from amane.handlers.actor_retry import PRIORITY, requeue_workless_xslist
 from amane.handlers.actor_site_backfill import (
     BACKFILL_PRIORITY,
     BASELINE_SITES,
@@ -173,6 +173,34 @@ async def test_actors_without_works_are_skipped_by_default(repo: Repository) -> 
     await _actor(repo, "丙", {}, works=False)
     assert await queue_site_backfill(repo, ["av_league"]) == {"av_league": 0}
     assert await queue_site_backfill(repo, ["av_league"], only_with_works=False) == {"av_league": 1}
+
+
+async def test_automatic_backfill_asks_xslist_for_actors_without_works(repo: Repository) -> None:
+    workless = await _actor(repo, "丙", {}, works=False)
+    queued = await sync_new_profile_sites(repo, HotSettings())
+    assert queued["xslist"] == 1 and queued["av_league"] == 0
+    [task] = await _queued(repo)
+    assert task.payload["actor_id"] == workless and task.payload["only_sites"] == ["xslist"]
+
+
+async def test_workless_actors_missed_earlier_are_queued_for_xslist_once(repo: Repository) -> None:
+    missing = await _actor(repo, "丙", {}, works=False)
+    await _actor(repo, "丁", {"xslist": {"name": "丁"}}, works=False)
+    noted = await _actor(repo, "戊", {}, works=False)
+    await _actor(repo, "甲", {})  # 有作品的归原来的存量补抓
+    await repo.note_actor_sites_never_fetched({(noted, "xslist"): datetime.now(UTC)})
+    async with repo._write_session() as session:  # 建演员时自动排的刮削
+        for task in (await session.exec(select(Task))).all():
+            await session.delete(task)
+        await session.commit()
+    hot = HotSettings()
+
+    assert await requeue_workless_xslist(repo, hot) == 1
+    [task] = await _queued(repo)
+    assert task.payload["actor_id"] == missing and task.payload["only_sites"] == ["xslist"]
+    assert task.priority == SITE_BACKFILL_PRIORITY
+    assert (await repo.actor_site_retry_counts()) == {(noted, "xslist"): 0}
+    assert await requeue_workless_xslist(repo, hot) == 0
 
 
 async def test_new_site_is_backfilled_once_and_baseline_sites_are_not(repo: Repository) -> None:

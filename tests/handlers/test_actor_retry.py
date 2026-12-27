@@ -72,14 +72,30 @@ async def _drop_tasks(repo: Repository) -> None:
         await session.commit()
 
 
-async def test_at_most_three_retries_per_actor_site(repo: Repository) -> None:
-    await _actor(repo, "甲", {"javdb": _stale("timeout", 5)})
+async def test_retries_become_weekly_once_the_quick_ones_are_used_up(repo: Repository) -> None:
+    actor_id = await _actor(repo, "甲", {"javdb": _stale("timeout", 5)})
     stamp = NOW
     for _ in range(MAX_RETRIES):
         assert await schedule_actor_retries(repo, HotSettings(), now=stamp) == 1
         await _drop_tasks(repo)  # 上一条已跑完
         stamp += timedelta(hours=30)  # 退避与失败冷却都已过
-    assert await schedule_actor_retries(repo, HotSettings(), now=stamp) == 0
+    last = stamp - timedelta(hours=30)
+    for week in (1, 2):
+        due = last + timedelta(days=7)
+        assert await schedule_actor_retries(repo, HotSettings(), now=due - timedelta(minutes=1)) == 0
+        assert await schedule_actor_retries(repo, HotSettings(), now=due) == 1
+        await _drop_tasks(repo)
+        assert (await repo.actor_site_retry_counts())[(actor_id, "javdb")] == MAX_RETRIES + week
+        last = due
+
+
+@pytest.mark.parametrize("reason", ["not_found", "no_usable_metadata"])
+async def test_an_answered_nothing_is_not_retried_weekly(repo: Repository, reason: str) -> None:
+    actor_id = await _actor(repo, "甲", {"javdb": _stale(reason, 24 * 30)})
+    for _ in range(MAX_RETRIES):
+        await repo.mark_actor_sites_retried([(actor_id, "javdb")], now=NOW - timedelta(days=30))
+    assert await schedule_actor_retries(repo, HotSettings(), now=NOW) == 0
+    assert await _queued(repo) == []
 
 
 async def test_polling_does_not_bump_count_while_task_waits_in_queue(repo: Repository) -> None:
