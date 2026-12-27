@@ -5,15 +5,23 @@ from __future__ import annotations
 import os
 import shutil
 import stat
+from collections.abc import Callable
 from pathlib import Path
 
 from ...utils.path import is_name_surrogate_dir, path_is_under
 
 
-def walk_usage(path: Path, *, strict: bool = False) -> tuple[int, int]:
+def walk_usage(
+    path: Path,
+    *,
+    strict: bool = False,
+    on_file: Callable[[os.stat_result], None] | None = None,
+    on_error: Callable[[OSError], None] | None = None,
+) -> tuple[int, int]:
     """目录 (或单个文件) 的 (字节数, 文件数). 不跟随符号链接与目录链接.
 
     ``strict`` 时根目录读不开直接抛 ``OSError`` (调用方据此报该条出错); 子目录读不开一律跳过.
+    (fork) ``on_file`` 拿到目录里每个计入的文件的 ``stat``; ``on_error`` 拿到每个被跳过的读取错误.
     """
     if not path.is_dir() or path.is_symlink():
         st = path.lstat()
@@ -39,11 +47,17 @@ def walk_usage(path: Path, *, strict: bool = False) -> tuple[int, int]:
                             if stat.S_ISREG(st.st_mode):
                                 size += st.st_size
                                 files += 1
-                    except OSError:
+                                if on_file is not None:
+                                    on_file(st)
+                    except OSError as exc:
+                        if on_error is not None:
+                            on_error(exc)
                         continue
-        except OSError:
+        except OSError as exc:
             if strict and first:
                 raise
+            if on_error is not None:
+                on_error(exc)
         first = False
     return size, files
 

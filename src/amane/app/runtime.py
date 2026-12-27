@@ -132,6 +132,7 @@ from ..sources import RawPageStore, SourcesStore
 from ..sources.purge import SourcesPurger
 from .alerts import AlertBoard, corner_pending_listener, refresh_dependency_alerts
 from .holds_import import skip_while_holds_broken  # (fork)
+from .task_log_usage import TaskLogUsageCache  # (fork)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -162,6 +163,7 @@ if TYPE_CHECKING:
     from ..scheduler.feeds import FeedService
     from ..scheduler.service import WatcherService
     from ..transcode.service import TranscodeService
+    from .data_usage.models import DataUsagePart
     from .data_usage.scan import SharedScan
     from .proxy_failure_cache import ProxyFailureCache
 
@@ -559,8 +561,10 @@ class AppRuntime:
     playback_state: PlaybackState = field(default_factory=PlaybackState)
     library_locks: LibraryTaskLocks = field(default_factory=LibraryTaskLocks)
     inventory_store: InventoryStore = field(default_factory=InventoryStore)
-    data_usage_scans: dict[bool, SharedScan] = field(default_factory=dict, repr=False)
-    """(fork) 数据管理页进行中的扫描, 键是 ``include_libraries`` (``app/data_usage/scan.py::shared_data_usage``)."""
+    data_usage_scans: dict[tuple[bool, DataUsagePart | None], SharedScan] = field(default_factory=dict, repr=False)
+    """(fork) 数据管理页进行中的扫描, 键是 ``(include_libraries, part)`` (``app/data_usage/scan.py::shared_data_usage``)."""
+    task_log_usage: TaskLogUsageCache = field(default_factory=TaskLogUsageCache, repr=False)
+    """(fork) 数据管理页记住的已结束任务日志大小."""
     legacy_cleanup_store: LegacyCleanupStore = field(default_factory=LegacyCleanupStore)
     """清除旧文件的预览存放 (进程内存): 接口产出预览, 任务按标识取用."""
     semantic: SemanticService | None = None
