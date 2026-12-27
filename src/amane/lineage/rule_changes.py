@@ -478,6 +478,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
         affected_only=True,
     ),
+    RuleChange(
+        id="actor-xslist-works",
+        title="xslist 演员页的作品表在身份判断里与别的站同等算数 (生日、身材的处理不变)",
+        effective_at=datetime(2026, 12, 27, 8, 30, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,

@@ -60,7 +60,8 @@ async def _crop_info(store: ResourceStore, out) -> tuple[str, tuple[int, int]]:
 @pytest.mark.parametrize(
     ("size", "relaxed", "expect"),
     [
-        ((800, 499), False, CoverKind.NOT_JACKET),  # 1.603
+        ((800, 499), False, CoverKind.JACKET),  # 1.603 是完整封套
+        ((800, 494), False, CoverKind.NOT_JACKET),  # 1.62 超过严格上限
         ((800, 499), True, CoverKind.JACKET),
         ((800, 600), False, CoverKind.NOT_JACKET),  # 1.33
         ((800, 600), True, CoverKind.JACKET_PADDED),
@@ -167,10 +168,19 @@ async def test_amateur_jacket_crops_when_all_posters_small(resource_store: Resou
 
 @pytest.mark.asyncio
 async def test_amateur_without_jacket_cover_keeps_small(resource_store: ResourceStore, tmp_path: Path):
-    sizes = {COVER: (379, 538), JB: (147, 200)}
+    """封面不是封套 (非竖图) 又不能裁: 小图照旧兜底."""
+    sizes = {COVER: (1000, 563), JB: (147, 200)}
     out, _ = await _run(resource_store, tmp_path, sizes, [JB], [COVER], _cfg(), content_type=ContentType.AMATEUR)
     assert out.poster_urls == [JB]
     assert not out.origins
+
+
+@pytest.mark.asyncio
+async def test_only_small_portraits_leave_poster_empty(resource_store: ResourceStore, tmp_path: Path):
+    """整部片只有长边不到 800 的竖图: 封套与海报都不用."""
+    sizes = {COVER: (379, 538), JB: (147, 200)}
+    out, _ = await _run(resource_store, tmp_path, sizes, [JB], [COVER], _cfg(), content_type=ContentType.AMATEUR)
+    assert (out.poster_urls, out.thumb_urls, out.cover_missing) == ([], [], True)
 
 
 @pytest.mark.asyncio
@@ -204,7 +214,7 @@ async def test_hires_upgrade(resource_store: ResourceStore, tmp_path: Path, aws_
 @pytest.mark.asyncio
 async def test_settings_off_restores_old_behaviour(resource_store: ResourceStore, tmp_path: Path):
     """两个设置关掉: 小图照旧按顺序取第一张, 不换高清, 不丢 pics ps."""
-    sizes = {COVER: (800, 499), AWS: (147, 200), TIMELY: (360, 504), BIG: (1032, 1468)}
+    sizes = {COVER: (800, 494), AWS: (147, 200), TIMELY: (360, 504), BIG: (1032, 1468)}
     out, client = await _run(
         resource_store,
         tmp_path,
@@ -213,7 +223,7 @@ async def test_settings_off_restores_old_behaviour(resource_store: ResourceStore
         [COVER],
         _cfg(poster_min_height=0, poster_prefer_hires=False),
     )
-    assert out.poster_urls[0] == AWS  # 800x499 判不成封套 → 取第一张竖版图, 旧行为
+    assert out.poster_urls[0] == AWS  # 1.62 超过严格上限, 判不成封套 → 取第一张竖版图, 旧行为
     assert "poster_urls" not in out.ratio_notes
     assert BIG not in client.downloaded
     assert pipeline_mod.RESOURCE_URL_PREFIX  # 引用保持一致

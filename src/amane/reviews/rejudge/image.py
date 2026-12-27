@@ -34,7 +34,7 @@ from ...lineage import runtime as lineage_runtime
 from ...lineage.guard import lineage_write, note_source
 from ...lineage.store import VALUES
 from ...media.cover_hash import LOW_RESOLUTION_SHORT_SIDE, MISMATCH_DISTANCE, CoverFacts, distance, read_cover
-from ...media.cover_orient import Lift, Size, cached_sizes, comparable, find_lift
+from ...media.cover_orient import Lift, Size, cached_sizes, comparable, find_lift, is_promo_banner
 from ...media.cover_ratio import short_hash
 from ...media.cover_watermark import is_watermarked_url
 from ...media.dmm_dvd_cover import film_edition_suffix, names_edition_product
@@ -339,7 +339,7 @@ async def plan_majority_cover(
     if winner is None:
         return None
     excluded = await lift_exclusions(meta)
-    if excluded is None or winner in excluded:
+    if excluded is None or winner in excluded or is_promo_banner(winner, voters[winner]):
         return None
     locked = {*meta.locked_fields, *meta.user_locked_fields}
     head = f"主选封面 ({front_size[0]}x{front_size[1]}) 与别的 {len(voters)} 张封面 (含本地图) 都对不上"

@@ -88,8 +88,8 @@
         "sample": "Missing 2 items"
       },
       "source_none": {
-        "name": "Not in source",
-        "sample": "not in source",
+        "name": "Not found",
+        "sample": "not found",
         "note": "No site has the missing items"
       },
       "discarded": {

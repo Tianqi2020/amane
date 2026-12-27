@@ -12,7 +12,7 @@ from .images import probe_oriented_size
 # DVD 封套 = 2 × 正面 (≈0.70) + 书脊 (≈0.07), 常见扫描图 800x538 ≈ 1.49. 上下限放宽到能容下
 # 扫描白边与加厚书脊, 同时排除 16:9 (1.78) 与 4:3 (1.33) 的剧照.
 JACKET_RATIO_MIN = 1.40
-JACKET_RATIO_MAX = 1.60
+JACKET_RATIO_MAX = 1.61  # (fork) 800x499 (1.603) 是完整封套
 # (fork) 放宽后的上限与 4:3 封套: 全库 1.60~1.65 的 15 部都是 800x499 的完整封套 (两碟装 / 厚书脊), 16:9 (1.78) 仍排除;
 # 1.25~1.40 是 800x600 一类 4:3 的老片封套扫描图 (上下留白), 正面只占右半幅里的一块, 不能按 0.7 × 高去裁. 由 ``scraping.poster_min_height`` 开关.
 JACKET_RATIO_MAX_RELAXED = 1.65

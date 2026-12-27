@@ -4,6 +4,7 @@
 """
 
 import asyncio
+import itertools
 import json
 import random
 import re
@@ -35,7 +36,7 @@ from .host_exclusive import HostExclusive  # (fork) 独占段
 from .proxied_egress import ensure_allowed as ensure_site_egress  # (fork) 经代理的站点域名不按本机解析判内网
 from .proxied_egress import resolves_remotely  # (fork)
 from .rate_headers import RateHeaderTracker, parse_retry_after
-from .recording import emit_response, get_bound_http_recorder, skip_body_recording
+from .recording import emit_response, get_bound_http_recorder, note_exit, skip_body_recording  # (fork) note_exit
 from .site_session import ACCOUNT_SUSPENDED_DETAIL, last_send_seq, response_set_cookies
 
 if TYPE_CHECKING:
@@ -46,6 +47,7 @@ if TYPE_CHECKING:
 
     from ..config import SiteConfig
     from .bucket_stats import BucketStats
+    from .clearance_gate import ClearanceGate, DirectAccess  # (fork)
     from .limiter_book import LimiterBook
     from .proxy_pool import ExitLease, ExitRouter
     from .site_session import SessionStore
@@ -635,6 +637,8 @@ class WebClient:
         site_domains: frozenset[str] = frozenset(),  # (fork) 已登记站点的域名: 见 ``net/proxied_egress.py``
     ):
         self._site_domains = site_domains  # (fork)
+        # (fork) 质询后面的站要带过盾 cookie, 见 ``net/clearance_gate.py``
+        self.clearance_gate: ClearanceGate | None = None
         self._challenge_rotations = challenge_rotations
         self.host_gate_actor_first = host_gate_actor_first
         self.exit_router = exit_router  # (fork)
@@ -882,8 +886,34 @@ class WebClient:
 
     async def _send(self, method: HttpMethod, url: str, **kwargs: Any) -> Response:
         """单次请求 (含重试): 先过该主机的独占段 (别的任务在独占段里时等它结束), 再交给 ``_send_attempts``."""
+        gate = self.clearance_gate  # (fork)
+        if gate is not None and "access" not in kwargs and gate.handles(httpx.URL(url).host):
+            return await self._send_with_clearance(gate, method, url, kwargs)
         async with self.host_exclusive.shared(httpx.URL(url).host):
             return await self._send_attempts(method, url, **kwargs)
+
+    async def _send_with_clearance(
+        self, gate: ClearanceGate, method: HttpMethod, url: str, kwargs: dict[str, Any]
+    ) -> Response:
+        """(fork) 带过盾记录直连: 不经代理池 (不会暂停出口), 不换指纹; 被质询就作废记录、重新验证后再发一次."""
+        kwargs = {**kwargs, "use_proxy": False, "rotate_on_block": False, "challenge_fails_fast": True}
+        for attempt in itertools.count():
+            access = await gate.access(url)
+            try:
+                resp = await self._send(method, url, access=access, **kwargs)
+            except RequestError as exc:
+                failure = exc.failure
+                if failure is None or (
+                    failure.reason is not FailureReason.CLOUDFLARE_CHALLENGE and failure.status not in (403, 503)
+                ):
+                    raise
+                gate.rejected(url, access, f"status {failure.status}")
+                if attempt:
+                    raise
+                continue
+            gate.succeeded(url, access)
+            return resp
+        raise AssertionError  # 不会走到
 
     async def _send_attempts(
         self,
@@ -904,10 +934,13 @@ class WebClient:
         for_download: bool = False,
         fail_fast_statuses: frozenset[int] | None = None,
         rotate_on_block: bool = True,  # (fork) False: 403 / 406 不换指纹重发 (限速严格的来源用)
+        access: DirectAccess | None = None,  # (fork) 过盾记录: 指纹、UA、cookie、出口都按它
     ) -> Response:
         """单次请求的尝试循环; 重定向策略由 ``request`` 决定."""
         host = httpx.URL(url).host
         headers = _with_same_origin_referer(host, headers, self._same_origin_referer_hosts)
+        if access is not None:  # (fork)
+            headers = {**(headers or {}), "User-Agent": access.user_agent}
         need_permit = (
             True  # 限速许可在占到并发名额之后再取: 先取许可再排队, 排队期间许可作废, 名额一放开两个请求会同时发出
         )
@@ -934,7 +967,9 @@ class WebClient:
             lease: ExitLease | None = None  # (fork)
             failover = False  # (fork)
             proxy: str | None = None  # (fork)
-            impersonate = self._fingerprints.select(key)
+            impersonate = (  # (fork)
+                self._fingerprints.select(key) if access is None else cast("BrowserTypeLiteral", access.impersonate)
+            )
             # 按本次尝试的指纹定: 轮换到 Firefox 后才改走 HTTP/1.1, 换回 Chrome 即恢复协商.
             http_version = _DOWNLOAD_HTTP_VERSION if for_download and impersonate.startswith("firefox") else None
             session = self._h1_session if http_version is not None else self._session
@@ -989,6 +1024,11 @@ class WebClient:
                     proxy = (
                         (lease.proxy if lease is not None else self._proxy_for(host)) if use_proxy else None
                     )  # (fork)
+                    if access is not None:  # (fork)
+                        proxy = access.proxy
+                        sent_cookies = {**(sent_cookies or {}), **access.cookies}
+                    # (fork) 第一层记出口名; 过盾记录走代理时出口名不明, 记空 (同时清掉上一次请求留下的)
+                    note_exit(url, (exit_name or "direct") if access is None or access.proxy is None else None)
                     resp = await session.request(
                         method,
                         url,
@@ -1004,7 +1044,8 @@ class WebClient:
                         http_version=http_version,  # None: 不设该选项, 按指纹协商
                         verify=self.verifies_tls(host),
                         # (fork) 多账号站: 下发的 cookie 不进连接共用的 cookie 罐, 否则会随下一个账号的请求一起发出; 各账号的会话自己从响应头记
-                        discard_cookies=lease is not None and lease.plan.accounts,
+                        # (fork) 带过盾记录的请求同样不进: 下次带什么以过盾记录为准
+                        discard_cookies=access is not None or (lease is not None and lease.plan.accounts),
                     )
                 self._observe_cookies(url, issued, resp)
                 if (
@@ -1019,7 +1060,8 @@ class WebClient:
                 ):
                     if lease is not None:  # (fork)
                         lease.ok()
-                    self._fingerprints.succeeded(key, impersonate)  # (fork) 记住该 host 能用的指纹
+                    if access is None:
+                        self._fingerprints.succeeded(key, impersonate)  # (fork) 记住该 host 能用的指纹
                     self._record_exchange(
                         method, url, resp=resp, error=None, t0=t0, queue_s=queue_s, exit_name=exit_name
                     )

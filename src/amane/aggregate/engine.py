@@ -74,12 +74,14 @@ from ..db.models import (
     FacetKind,
 )
 from ..enums import ActorGender, Language, MetadataField, SiteName
+from ..media.cover_watermark import clean_first  # (fork)
 from ..net.anon_wall import SKIP_DETAILS_ALL as SKIP_DETAILS
 from ..net.errors import (
     BROWSER_PAUSED_DETAIL,  # (fork, Q229)
     FailureReason,
     SourceError,
 )
+from ..net.recording import clear_exit, last_exit  # (fork)
 from ..net.urls import normalize_detail_url, redact_stored_url
 from ..observability import SiteOutcomeKind, current, get_recorder, invoke_source
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
@@ -3446,7 +3448,7 @@ def _assemble_url_fields(
                     urls.append(item)
                     sources[item] = node.cache_key
         if dst == "trailer_urls":  # (fork) 跨站先按清晰度从高到低, 看不出的保持字段链顺序
-            urls = best_first(urls)
+            urls = clean_first(best_first(urls))  # (fork) javdb 的排最后 (R-29)
             late = sorted(late, key=lambda entry: -(trailer_quality(entry[0]) or 0))
         collected[dst] = (urls, sources, late)
     for dst, (urls, sources, late) in collected.items():
@@ -4333,6 +4335,7 @@ async def _fetch_one(
     captured: list[CapturedPage] = []
     searched: list[CapturedPage] = []
     started_at = time.monotonic()
+    clear_exit()  # (fork) 之后 ``last_exit`` 只认这次取回发出的请求
 
     def _attempt(outcome: str, reason: str | None = None, http_status: int | None = None) -> None:
         if attempts is not None:
@@ -4346,6 +4349,7 @@ async def _fetch_one(
                     pages=[*searched, *captured] if outcome == "miss" else list(captured),
                     duration_ms=round((time.monotonic() - started_at) * 1000),
                     http_status=http_status,
+                    exit=last_exit(),  # (fork)
                 )
             )
 

@@ -10,7 +10,16 @@ const STATE_STYLE = {
 } as const satisfies Record<CompletenessEntry["state"], unknown>;
 
 /** 详情页的完整度清单: 逐项显示有 / 没刮到 / 来源没有, 必需项加粗. */
-export function CompletenessDetail({ entries }: { entries: CompletenessEntry[] }) {
+export function CompletenessDetail({
+  entries,
+  notes,
+  onOpenRecords,
+}: {
+  entries: CompletenessEntry[];
+  /** (fork) 项 → 缺在哪的一句话 (悬停看); 有记录的项点开看逐站记录. */
+  notes?: Partial<Record<CompletenessEntry["item"], string>>;
+  onOpenRecords?: () => void;
+}) {
   const { t } = useTranslation("metadata");
   const countRequired = (state: CompletenessEntry["state"]) =>
     entries.filter((entry) => entry.required && entry.state === state).length;
@@ -30,7 +39,14 @@ export function CompletenessDetail({ entries }: { entries: CompletenessEntry[] }
           return (
             <Tooltip
               key={entry.item}
-              label={`${t(`completeness.state.${entry.state}`)}${entry.required ? ` / ${t("completeness.required")}` : ""}`}
+              label={[
+                `${t(`completeness.state.${entry.state}`)}${entry.required ? ` / ${t("completeness.required")}` : ""}`,
+                notes?.[entry.item],
+              ]
+                .filter(Boolean)
+                .join(": ")}
+              multiline
+              maw={360}
             >
               <Badge
                 size="sm"
@@ -38,7 +54,11 @@ export function CompletenessDetail({ entries }: { entries: CompletenessEntry[] }
                 variant={entry.state === "present" ? "light" : "filled"}
                 fw={entry.required ? 700 : 400}
                 leftSection={<Icon size={11} />}
-                style={{ textTransform: "none" }}
+                style={{
+                  textTransform: "none",
+                  cursor: notes?.[entry.item] && onOpenRecords ? "pointer" : undefined,
+                }}
+                onClick={notes?.[entry.item] ? onOpenRecords : undefined}
               >
                 {t(`completeness.items.${entry.item}`)}
                 {entry.state === "source_none" ? ` (${t("completeness.sourceNone")})` : ""}

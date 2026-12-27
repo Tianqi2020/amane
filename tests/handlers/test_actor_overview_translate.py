@@ -731,6 +731,7 @@ def test_default_type_concurrency_limits_overview_translation() -> None:
         TaskType.FORUM_SEARCH: 1,
         TaskType.CLOUD115_SCAN: 1,
         TaskType.CLOUD115_APPLY: 1,
+        TaskType.SOURCE_GAP_SCAN: 1,  # (fork)
         TaskType.TRANSCODE_REPLACE: 1,
         TaskType.REVIEW_REJUDGE: 1,
         TaskType.RECOMPUTE: 1,

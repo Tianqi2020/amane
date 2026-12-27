@@ -40,6 +40,7 @@
     "partial": "Undid {{value}} items; some could not be changed back, see Logs & data › Change history"
   },
   "tables": {
+    "source_gaps": "Not-found records",
     "metadata": "movie",
     "actors": "performer",
     "directors": "director",
@@ -144,6 +145,13 @@
     "reverted": "Restored {{value}} items"
   },
   "columns": {
+    "item": "Item",
+    "state": "State",
+    "considered": "Sources already handled",
+    "classified_at": "Not found since",
+    "auto_retries": "Timed retries",
+    "failed_retries": "Retries after temporary failures",
+    "last_retry_cause": "Last retry reason",
     "action": "action",
     "activated_at": "activated at",
     "actor_id": "performer ID",
@@ -526,6 +534,7 @@
     "SOURCES_BACKFILL": "Backfill source store",
     "SOURCES_PAGES_CHECK": "Verify page originals",
     "LINEAGE_BACKFILL": "Backfill lineage layer",
+    "SOURCE_GAP_SCAN": "Take stock of items not found",
     "OUTPUTS_CHECK": "Verify output manifest",
     "OUTPUTS_STALE_CHECK": "Check NFO staleness",
     "RECOMPUTE": "recompute",

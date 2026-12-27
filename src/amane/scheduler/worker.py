@@ -58,6 +58,7 @@ DEFAULT_TYPE_CONCURRENCY: dict[TaskType, int] = {
     TaskType.TRANSCODE_REPLACE: 1,  # (fork) 大文件读写, 不并发压 NAS
     TaskType.REVIEW_REJUDGE: 1,  # (fork) 冲突审核重审一次一个 (会合并演员、改审核行)
     TaskType.LINEAGE_BACKFILL: 1,  # (fork) 第二层补记一次一个
+    TaskType.SOURCE_GAP_SCAN: 1,  # (fork) 离线盘点一次一个
     TaskType.SOURCES_PAGES_CHECK: 1,  # (fork) 页面原文核对一次一个 (只读)
     TaskType.OUTPUTS_STALE_CHECK: 1,  # (fork) NFO 过期检查一次一个 (只读, 不与整理互斥)
     TaskType.RECOMPUTE: 1,  # (fork) 离线重算一次一个 (只读主库与来源库, 全库跑时占一个位很久)
@@ -149,6 +150,7 @@ REQUEUE_REASONS: dict[TaskType, str] = {
     TaskType.RESCRAPE: "(fork) 只挑条目排后继, 后继与完成同一事务, 被打断时一个后继也没建",
     TaskType.RECOMPUTE: "(fork) 按当前规则和已存快照重算, 不动媒体库文件, 重跑结果相同",
     TaskType.LINEAGE_BACKFILL: "(fork) 只补第二层记录, 已记过的跳过",
+    TaskType.SOURCE_GAP_SCAN: "(fork) 离线归类, 整表可重算, 重跑结果相同",
     TaskType.SOURCES_PAGES_CHECK: "(fork) 只读核对页面原文, 不写任何数据",
     TaskType.ACTOR_OVERVIEW_TRANSLATE: "(fork) 只补简介译文, 已译好的跳过",
     TaskType.NFO_FIELD_SYNC: "(fork) 按改名记录给 NFO 打补丁, 改过的文件里已没有旧名, 重跑只补没改到的; 单个文件先写临时文件再改名顶替",
@@ -275,6 +277,7 @@ class AsyncWorker:
                     closing=lambda: self._shutting_down,
                     on_closing=on_groups_closing,
                 ),
+                pending=self._pending_group_types,  # (fork)
             )
             if event_bus
             else None
@@ -423,6 +426,11 @@ class AsyncWorker:
                 await self._group_updates.aclose(flush=True)
             except Exception:
                 logger.warning("flushing task group updates failed", exc_info=True)
+
+    async def _pending_group_types(self, group_ids: list[int]) -> dict[int, list[str]]:
+        """(fork) 各组还没做完的任务类型: ``held_types`` 里的排队任务要等用户放行, 不算."""
+        held = self._get_hot().worker.held_types if self._get_hot is not None else ()
+        return await self._repo.pending_task_types(group_ids, held)
 
     def notify_groups(self, group_ids: Iterable[int]) -> None:
         """入队 / 取消等不经 worker 的变化也走同一个合并节流; 未接事件总线时无操作."""
@@ -812,7 +820,8 @@ class AsyncWorker:
                 await self._settle(lambda: self._repo.complete_task(task_id, early.as_dict()))
                 logger.info("task skipped before running", task_type=task_type_str)
                 if self._event_bus:
-                    await self._event_bus.emit(EventType.TASK_COMPLETED, {"task_id": task_id, "type": task_type_str})
+                    done = {"task_id": task_id, "type": task_type_str, "group_id": task.group_id}  # (fork)
+                    await self._event_bus.emit(EventType.TASK_COMPLETED, done)
                 self._done_queue.put_nowait(task_id)
                 return
 
@@ -1024,7 +1033,7 @@ class AsyncWorker:
                     if self._event_bus:
                         await self._event_bus.emit(
                             EventType.TASK_COMPLETED,
-                            {"task_id": task_id, "type": task_type_str},
+                            {"task_id": task_id, "type": task_type_str, "group_id": task.group_id},
                         )
                 else:
                     duration_s = round(time.monotonic() - start_time, 2)

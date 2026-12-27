@@ -11,6 +11,8 @@
 「来源没有」: 条目有至少一份网上来源的原始快照 (``Metadata.raw``, 旧 NFO 的 ``local_nfo`` 不算来源), 且所有这些快照里该项都没有取值;
 演员只算非男演员的真名 (与条目「缺」同口径: 只有男演员 / 占位名的名单等于没有).
 (fork) 还有站没答复过这部片 (``online_checks`` 未核完, 见 ``handlers/online_check.py``) 的缺项不算「来源没有」.
+(fork) 开着下载的图片 / 预告片: 来源给了地址但没有一个能用 (404、占位图等) 时, ``source_gaps`` 里记为 ``dead_urls`` 的也算「来源没有」
+(界面写「暂时找不到」, 见 ``handlers/source_gaps.py``).
 没有任何网上快照 (手工建的条目、只读过旧 NFO 的条目) 无从判断, 不算「来源没有」.
 """
 
@@ -28,6 +30,7 @@ from ..enums import ActorGender, CompletenessItem, DownloadableResource
 from ..parsing.placeholder import PLACEHOLDER_WORDS, is_placeholder
 from .models import Metadata, Resource
 from .online_check_models import OnlineCheck
+from .source_gap_models import SourceGap
 
 
 class CompletenessState(StrEnum):
@@ -126,6 +129,16 @@ def _image_values(meta: Metadata, item: CompletenessItem) -> list[str]:
     if isinstance(value, dict):
         return [u for urls in value.values() if isinstance(urls, list) for u in urls if isinstance(u, str)]
     return [u for u in value or () if isinstance(u, str)]
+
+
+def image_urls(meta: Metadata, item: CompletenessItem) -> list[str]:
+    """(fork) 条目里这个图片项的全部地址 (剧照按站分组的摊平)."""
+    return _image_values(meta, item)
+
+
+def raw_keys(item: CompletenessItem) -> tuple[str, ...]:
+    """(fork) 站点快照里这一项对应的键."""
+    return _SPECS[item].raw_keys
 
 
 def resource_keys(meta: Metadata, items: Collection[CompletenessItem]) -> set[str]:
@@ -301,8 +314,23 @@ def _unchecked_sql(item: CompletenessItem) -> ColumnElement[bool]:
     )
 
 
+def _dead_urls_sql(item: CompletenessItem) -> ColumnElement[bool]:
+    """(fork) 这一项记着「来源给的地址都不能用」(``db.repos.source_gaps.dead_url_items`` 的 SQL 版)."""
+    return exists(
+        select(1)
+        .select_from(SourceGap)
+        .where(
+            col(SourceGap.metadata_id) == col(Metadata.id),
+            col(SourceGap.item) == str(item),
+            col(SourceGap.kind) == "dead_urls",
+            col(SourceGap.state).in_(("nosource", "partial")),
+        )
+    )
+
+
 def source_none_predicate(item: CompletenessItem) -> ColumnElement[bool]:
-    """有网上快照, 每份网上快照里这一项都没有取值, 且没有等着联网补查 (不含「条目本身是否缺」)."""
+    """有网上快照, 每份网上快照里这一项都没有取值, 且没有等着联网补查 (不含「条目本身是否缺」).
+    (fork) 图片项另认「地址都不能用」的记录."""
     spec = _SPECS[item]
     snapshots = func.json_each(col(Metadata.raw)).table_valued("key", "value")
     if item is CompletenessItem.ACTORS:
@@ -319,11 +347,10 @@ def source_none_predicate(item: CompletenessItem) -> ColumnElement[bool]:
         ),
     )
     has_snapshot = exists(select(1).select_from(snapshots).where(live))
-    return and_(
-        has_snapshot,
-        not_(exists(select(1).select_from(snapshots).where(live, any_key))),
-        not_(_unchecked_sql(item)),  # (fork)
-    )
+    no_value = and_(has_snapshot, not_(exists(select(1).select_from(snapshots).where(live, any_key))))
+    if item in IMAGE_ITEMS:  # (fork)
+        no_value = or_(no_value, _dead_urls_sql(item))
+    return and_(no_value, not_(_unchecked_sql(item)))  # (fork)
 
 
 def missing_condition(
@@ -445,6 +472,11 @@ def _source_none(raw: Mapping[str, Any], item: CompletenessItem) -> bool:
     return not any(_value_present(spec.kind, snapshot.get(key)) for snapshot in snapshots for key in spec.raw_keys)
 
 
+def snapshots_lack(raw: Mapping[str, Any] | None, item: CompletenessItem) -> bool:
+    """(fork) 有网上快照, 且每份当前快照里这一项都没有取值 (同 ``source_none_predicate`` 的快照部分)."""
+    return _source_none(raw or {}, item)
+
+
 def snapshot_items(snapshot: Mapping[str, Any]) -> frozenset[CompletenessItem]:
     """(fork) 一份站点快照给了哪些检查项 (补问按它算各站命中率)."""
     return frozenset(
@@ -484,6 +516,7 @@ def evaluate(
     downloaded: Collection[CompletenessItem] = (),
     usable: Collection[str] = (),
     unchecked: Collection[CompletenessItem] = (),
+    dead: Collection[CompletenessItem] = (),
 ) -> dict[CompletenessItem, CompletenessState]:
     """逐项给出这条影片的状态; 全部检查项都在返回里.
 
@@ -494,7 +527,7 @@ def evaluate(
     for item in CompletenessItem:
         if not _entry_missing(meta, item, downloaded, usable):
             states[item] = CompletenessState.PRESENT
-        elif item not in unchecked and _source_none(raw, item):
+        elif item not in unchecked and (item in dead or _source_none(raw, item)):  # (fork) dead
             states[item] = CompletenessState.SOURCE_NONE
         else:
             states[item] = CompletenessState.MISSING

@@ -79,6 +79,7 @@ from ...handlers import (
     SemanticIndexResult,
     SeriesRefreshPayload,
     SeriesRefreshResult,
+    SourceGapScanResult,
     SourcesBackfillResult,
     SourcesPagesCheckResult,
     TagTranslateLeftoverPayload,
@@ -150,6 +151,7 @@ TaskResultPayload = Annotated[
     | DiscardDataPackResult
     | SourcesBackfillResult
     | LineageBackfillResult
+    | SourceGapScanResult  # (fork)
     | SourcesPagesCheckResult
     | OutputsCheckResult
     | RecomputeResult  # (fork)

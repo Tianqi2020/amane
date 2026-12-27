@@ -161,7 +161,12 @@ INDEPENDENCE_GROUPS: Mapping[str, str] = {
 """站点 -> 来源组; 不在表里的站各自一组. 同组的站一起只算一票."""
 
 PASSIVE_SITES: frozenset[str] = frozenset({"tmdb", "xslist"})
-"""(fork) 只接受核对的站 (tmdb 是志愿者编辑、多半抄自别处; xslist 是聚合站, 数据来源不明): 不替别的页面作证, 不算「另有来源」, 生日只在库里与别的站都没有时参与计票."""
+"""(fork) 资料被动的站 (tmdb 是志愿者编辑、多半抄自别处; xslist 是聚合站, 数据来源不明): 生日只在库里与别的站都没有时参与计票; 只凭名字对上的页面
+不替别的页面作证, 不算「另有来源」. 作品表例外见 ``WORKS_WITNESS_SITES``."""
+
+WORKS_WITNESS_SITES: frozenset[str] = frozenset({"xslist"})
+"""(fork, 用户 12-27) ``PASSIVE_SITES`` 里作品表在身份判断中与别的站同等算数的站: 页面经作品表核对通过时 (``_works_confirmed``),
+照常替别的页面作证、算「另有来源」. 生日、身材等资料字段仍按 ``PASSIVE_SITES``."""
 
 from ..config.manager import DEFAULT_BIRTHDAY_TIERS  # noqa: E402
 
@@ -1325,6 +1330,21 @@ def _release_by_cross_site_numbers(
             )
 
 
+def _works_confirmed(a: Assessment) -> bool:
+    """(fork) 作品表核对通过: 页面作品和库里影片有相同番号, 或和别的已核对页面的作品表重合 (跨站放行、编号链里按作品表认的).
+    只靠名字、影片出演名单 (``cast_name``)、人工确认通过的不算."""
+    detail = a.detail
+    return a.evidence is Evidence.CONFIRMED and bool(
+        detail.get("matched_numbers") or detail.get("cross_site_with") or detail.get("chain") == "films"
+    )
+
+
+def _silent_sites(assessments: Mapping[str, Assessment]) -> frozenset[str]:
+    """(fork) 这一次不能替别的页面作证、不算「另有来源」的站."""
+    witnesses = {s for s, a in assessments.items() if s in WORKS_WITNESS_SITES and _works_confirmed(a)}
+    return PASSIVE_SITES - witnesses
+
+
 _FINGERPRINT_FIELDS = (
     "name",
     "current_name",
@@ -1505,11 +1525,12 @@ def resolve_site_results(
     # 不在场的站看 prior_anchors) 才作数:
     # 几个错配的站一起把别人的名字并进别名后, 不能再拿这个别名互相作证 (Q181). 没有站点记录过的 (手工、旧 NFO) 照旧.
     # (fork) 只凭通用名 (短假名、太短或不含汉字假名, ``is_generic_name``) 对上展示名的页面不当锚: 同名的人多, 不能替页面上的别名作证.
+    silent = _silent_sites(res.assessments)  # (fork)
     anchors = {
         site
         for site, meta in present.items()
         if site not in res.status
-        and site not in PASSIVE_SITES
+        and site not in silent
         and (
             evidence[site] is Evidence.CONFIRMED
             or (meta.name and identity_key(meta.name) in display_keys and not is_generic_name(meta.name))
@@ -1594,7 +1615,7 @@ def resolve_site_results(
     vouchers = {
         site: meta
         for site, meta in anchored.items()
-        if site not in PASSIVE_SITES
+        if site not in silent
         and (evidence[site] is Evidence.CONFIRMED or not (meta.name and is_generic_name(meta.name)))
     }
     unvouched: set[str] = set()
@@ -1615,7 +1636,7 @@ def resolve_site_results(
         named = "展示名只出现在页面别名里" if named_linked else "页面名字里没有展示名"
         # (fork) 「唯一的信息来源」看所有还在的页面 (几个没锚定的页面互相报同一个错人时, 谁也不是唯一来源)
         verdict, why = _unsettled_verdict(
-            site, meta, a, anchored, rules, others_with_profile=usable, name_linked=named_linked
+            site, meta, a, anchored, rules, others_with_profile=usable, name_linked=named_linked, silent=silent
         )
         if (
             verdict is SourceVerdict.USE
@@ -1821,11 +1842,10 @@ def _unsettled_verdict(
     *,
     others_with_profile: Mapping[str, ActorMetadata] | None = None,
     name_linked: bool = True,
+    silent: Collection[str] = PASSIVE_SITES,
 ) -> tuple[SourceVerdict, str]:
     """没被采用的来源按新规则处置 (``actor_identity_rules.judge_unsettled_source``): 不是同一人 / 不用不审 / 仍审."""
-    others = [
-        s for s, other in anchored.items() if s != site and s not in PASSIVE_SITES and profile_field_count(other) > 0
-    ]
+    others = [s for s, other in anchored.items() if s != site and s not in silent and profile_field_count(other) > 0]
     rivals = [
         s for s in (others_with_profile or {}) if s != site and s not in anchored and s not in PASSIVE_SITES
     ]  # 别的没锚定的页面: 互相报同一个人不算佐证

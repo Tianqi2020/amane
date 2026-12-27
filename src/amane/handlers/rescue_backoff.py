@@ -49,6 +49,8 @@ from .budget_retry import CHALLENGE_REASONS  # (fork)
 from .models import ScrapePayload
 from .online_check import queue_online_checks
 from .rescue_failures import empty_wanted_fields, resolve_never_asked, scrape_numbers_in_queue, site_queued
+from .retry_steps import BACKOFF  # (fork) 距上次补抓, 没补抓过则距上次失败; 超过档数沿用最后一档
+from .source_gaps import ensure_scan_for_version, queue_source_gap_retries  # (fork)
 
 if TYPE_CHECKING:
     from ..config.manager import HotSettings
@@ -58,8 +60,6 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger(__name__)
 
-BACKOFF: tuple[timedelta, ...] = (timedelta(hours=1), timedelta(hours=6), timedelta(hours=24))
-"""第 n 次自动补抓 (n 从 0 起) 要等多久: 距上次补抓, 没补抓过则距上次失败. 超过档数的次数沿用最后一档."""
 POLL_SECONDS = 600.0
 CHECK_SECONDS = 3600.0
 BATCH = 20
@@ -271,6 +271,8 @@ class RescueBackoffScheduler:
             self._next_check = self._clock() + CHECK_SECONDS
             hot, sessions = self._get_hot(), self._get_sessions()
             queued += await queue_online_checks(self._repo, hot, sessions=sessions)
+            await ensure_scan_for_version(self._repo)  # (fork) 装上新版本后盘点一次「暂时找不到」
+            queued += await queue_source_gap_retries(self._repo, hot, sessions=sessions)  # (fork)
             store = sources_runtime.get_store()
             queued += await queue_actor_gap_backfill(self._repo, hot, store=store, sessions=sessions)
         return queued

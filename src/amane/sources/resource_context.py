@@ -21,6 +21,7 @@ from typing import Any
 import structlog
 
 from .. import failures  # (fork)
+from ..net.recording import take_exit
 from ..observability.recorder import get_task_id
 from . import runtime
 
@@ -166,6 +167,8 @@ async def note_resource_fetch(url: str, outcome: str, **fields: Any) -> None:
         with failures.watch("resource_note", "下载观测没记进来源库"):
             ctx = _ctx.get()
             values: dict[str, Any] = dict(fields)
+            if (exit_name := take_exit(url)) is not None:  # (fork) 出口名记在 detail 里, 不改表
+                values["detail"] = {**(values.get("detail") or {}), "exit": exit_name}
             if ctx is not None:
                 values.setdefault("subject_kind", ctx.subject_kind)
                 values.setdefault("subject_key", ctx.subject_key)

@@ -229,6 +229,8 @@ function resultBranch(
       return <SourcesBackfillCounts result={result} />;
     case "sources_pages_check":
       return <SourcesPagesCheckCounts result={result} />;
+    case "source_gap_scan":
+      return <SourceGapScanCounts result={result} />;
     case "lineage_backfill":
       return <LineageBackfillCounts result={result} />;
     case "outputs_check":
@@ -1483,6 +1485,31 @@ function SourcesPagesCheckCounts({
           </Stack>
         ))
       )}
+    </Stack>
+  );
+}
+
+// (fork) 「暂时找不到」盘点结果
+function SourceGapScanCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "source_gap_scan" }>;
+}) {
+  const { t } = useTranslation(["tasks", "metadata"]);
+  const rows = (["nosource", "partial"] as const).flatMap((state) =>
+    Object.entries(result[state] ?? {}).map(([item, count]) => ({ state, item, count })),
+  );
+  return (
+    <Stack gap={4}>
+      <Text size="sm">{t("result.sourceGapScan.films", { count: result.films ?? 0 })}</Text>
+      {rows.map((row) => (
+        <Text key={`${row.state}-${row.item}`} size="sm">
+          {t(`result.sourceGapScan.${row.state}`, {
+            item: t(`metadata:completeness.items.${row.item}` as never),
+            count: row.count,
+          })}
+        </Text>
+      ))}
     </Stack>
   );
 }

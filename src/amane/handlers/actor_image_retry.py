@@ -2,7 +2,8 @@
 
 图片体检与影片补图都只管已有资源行或影片的图, 从没下到过的头像没有资源行, 没人会再去取.
 
-- 对象: 首选头像 (``image_urls`` 第一个网址) 没有可用资源行的演员; 头像字段锁定的不动;
+- 对象: 首选头像 (``image_urls`` 第一个网址) 没有可用资源行的演员; 头像字段锁定的不动. (fork) xslist 的网址不当首选,
+  只在她别的站没有够大的头像时才另外取 (``aggregate/actor_avatar.py``); 它带过盾记录下载, 403 按暂时失败退避;
 - 上次的结果取自来源库的下载记录: 429、超时 / 连不上、5xx 按 1 / 6 / 24 小时退避重试, 这三次用完为止;
   404、下到的不是图等不重试; 当作带水印拒收过、而现行规则下这个网址不带水印的 (javdb 头像), 再给一次; 来源库没启用时看不出上次结果, 整个不做;
   没留下记录的失败 (本机写盘 / 写库出错) 在本次程序运行里按同样的间隔与次数退避;
@@ -13,7 +14,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, MutableMapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, MutableMapping, Sequence
 from datetime import UTC, datetime
 from itertools import chain, zip_longest
 from typing import TYPE_CHECKING, Any
@@ -21,7 +22,7 @@ from urllib.parse import urlsplit
 
 import structlog
 
-from ..aggregate.actor_avatar import order_avatars
+from ..aggregate.actor_avatar import is_xslist_image, order_avatars, xslist_wanted
 from ..db.repo_types import WriteMode
 from ..media.cover_watermark import is_watermarked_url
 from ..media.placeholders import size_policy_from_config
@@ -45,13 +46,13 @@ type History = Callable[[str], Awaitable[Sequence[dict[str, Any]]]]
 """一个网址历次的下载记录, 旧的在前 (``SourcesStore.resource_fetch_history``)."""
 
 
-def _temporary(record: dict[str, Any]) -> bool:
-    """过一会再试可能就好: 限流、超时 / 连不上、服务器错误."""
+def _temporary(record: dict[str, Any], gated: bool = False) -> bool:
+    """过一会再试可能就好: 限流、超时 / 连不上、服务器错误. ``gated``: 要过盾的图, 403 是过盾记录没被认, 同样算."""
     detail = record.get("detail") or {}
     if record.get("outcome") != OUTCOME_HTTP_ERROR or detail.get("download") != "failed":
         return False
     status = record.get("http_status")
-    return status is None or status < 400 or status == 429 or status >= 500
+    return status is None or status < 400 or status == 429 or status >= 500 or (gated and status == 403)
 
 
 def _stamped(record: dict[str, Any]) -> bool:
@@ -68,7 +69,7 @@ def _plan(url: str, records: Sequence[dict[str, Any]], now: datetime) -> tuple[b
         return not is_watermarked_url(url), 0
     failures = 0
     for record in reversed(records):
-        if not _temporary(record):
+        if not _temporary(record, is_xslist_image(url)):
             break
         failures += 1
     if not 0 < failures <= len(BACKOFF):
@@ -76,6 +77,18 @@ def _plan(url: str, records: Sequence[dict[str, Any]], now: datetime) -> tuple[b
     at = datetime.fromisoformat(str(last["fetched_at"]))
     at = at if at.tzinfo is not None else at.replace(tzinfo=UTC)
     return now >= at + BACKOFF[failures - 1], None
+
+
+def _missing(urls: list[str], held: Mapping[str, object]) -> list[str]:
+    """(fork) 这位演员可能要补下的网址: 没下到的首选头像 (不算 xslist 的), 加没下到的 xslist 头像 (用不用得着由调用方另判)."""
+    found: list[str] = []
+    primary = next((url for url in urls if not is_xslist_image(url)), None)
+    if primary is not None and primary.startswith(("http://", "https://")) and primary not in held:
+        found.append(primary)
+    extra = next((url for url in urls if is_xslist_image(url) and url not in held), None)
+    if extra is not None:
+        found.append(extra)
+    return found
 
 
 async def retry_missing_avatars(
@@ -101,24 +114,22 @@ async def retry_missing_avatars(
         for actor_id, urls in await repo.list_unlocked_actor_images()
         if urls[0].startswith(("http://", "https://"))
     ]
-    held_rows = await store.rows_for([urls[0] for _, urls in actors])
-    by_host: dict[str, list[tuple[int, list[str], float | None]]] = {}
+    held_rows = await store.rows_for([url for _, urls in actors for url in urls if url.startswith("http")])
+    by_host: dict[str, list[tuple[int, list[str], str, float | None]]] = {}
     for actor_id, urls in actors:
-        if urls[0] in held_rows:
-            continue
-        due, recheck = _plan(urls[0], await history(urls[0]), stamp)
-        if failed := unrecorded.get(urls[0]):
-            count, at = failed
-            due = due and count <= len(BACKOFF) and stamp >= at + BACKOFF[count - 1]
-        if not due:
-            continue
-        by_host.setdefault(urlsplit(urls[0]).netloc, []).append((actor_id, urls, recheck))
+        for url in _missing(urls, held_rows):
+            due, recheck = _plan(url, await history(url), stamp)
+            if failed := unrecorded.get(url):
+                count, at = failed
+                due = due and count <= len(BACKOFF) and stamp >= at + BACKOFF[count - 1]
+            # (fork) 到期了才量本地头像尺寸 (要读文件)
+            if due and (not is_xslist_image(url) or await xslist_wanted(urls, store)):
+                by_host.setdefault(urlsplit(url).netloc, []).append((actor_id, urls, url, recheck))
     turns = [item for item in chain.from_iterable(zip_longest(*by_host.values())) if item is not None][:BATCH]
     policy = size_policy_from_config(hot.scraping)
     asked: set[str] = set()
     landed = 0
-    for actor_id, urls, recheck in turns:
-        url = urls[0]
+    for actor_id, urls, url, recheck in turns:
         host = urlsplit(url).netloc
         if host in asked:
             await sleep(HOST_GAP)

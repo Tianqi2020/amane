@@ -46,6 +46,7 @@ READ_ONLY_CALLEES = {
 }
 """把 ``self._repo`` 交进去、但只读库 (查证据、回退取值只改内存里的结果) 的函数."""
 WRITERS = {
+    "note_source_gaps",  # (fork)
     # 仓库方法以外的写操作 (写库 / 写来源库 / 写第二层 / 排任务 / 下载落盘)
     "self._record_sources",
     "self._record_lineage",

@@ -15,7 +15,13 @@ from pydantic import ValidationError
 from structlog.contextvars import bind_contextvars
 
 from ..aggregate import first_known_gender, merge_actor_scrape_result
-from ..aggregate.actor_avatar import bad_avatar, order_avatars  # (fork)
+from ..aggregate.actor_avatar import (  # (fork)
+    bad_avatar,
+    is_xslist_image,
+    order_avatars,
+    prune_xslist,
+    xslist_wanted,
+)
 from ..aggregate.actor_conflict_settle import user_decided  # (fork)
 from ..aggregate.actor_dup import normalize_id  # (fork) wikidata 按编号查人
 from ..aggregate.actor_fill_only import apply_fill_only  # (fork)
@@ -1131,7 +1137,11 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 sites=ResourceSites.build(extra=image_origin),
             ):
                 landed = False
-                for url in merged.image_urls:
+                # (fork) xslist 排在最后下: 先看别的站下到多大, 用得着才取 (要过盾)
+                for url in sorted(merged.image_urls, key=is_xslist_image):
+                    if is_xslist_image(url) and not await xslist_wanted(merged.image_urls, self._resource_store):
+                        rec.info("actor image skipped: large enough avatar on hand", url=url)
+                        continue
                     if landed and (is_minnano_thumbnail(url) or is_stashbox_image(url)):
                         # (fork) 前面已有图落盘: 125px 缩略图 (minnano 主机门每 6 秒一次) 与 stash-box 的图 (占查询额度) 留在候选里,
                         # 界面要用时经图片代理按需下载
@@ -1147,6 +1157,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 merged = merged.model_copy(
                     update={"image_urls": await order_avatars(merged.image_urls, self._resource_store)}
                 )
+        if choose:  # (fork) 用不着的 xslist 网址不留在候选里
+            pruned = await prune_xslist(merged.image_urls, self._resource_store)
+            merged = merged.model_copy(update={"image_urls": pruned})
         await self.report_progress(progress_total - 1, progress_total, "images")
 
         # 本次没真正取到的站, 库里的旧快照保留 (数据三层: 外部原始数据): 缓存命中的原样不动 (含 _ 开头的内部键,

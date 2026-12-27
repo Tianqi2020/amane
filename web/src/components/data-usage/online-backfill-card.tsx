@@ -23,6 +23,7 @@ import {
   stopBackfillMutation,
 } from "@/client/@tanstack/react-query.gen";
 import { QueryError } from "@/components/common/query-error";
+import { NosourceSection } from "@/components/data-usage/nosource-section";
 import { SettingsLink } from "@/components/common/settings-link";
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { confirm } from "@/lib/confirm";
@@ -183,6 +184,7 @@ export function OnlineBackfillCard() {
                 ))}
               </Stack>
             ) : null}
+            {data.nosource ? <NosourceSection summary={data.nosource} /> : null}
           </>
         ) : null}
       </Stack>

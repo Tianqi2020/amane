@@ -2,6 +2,8 @@
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .source_gaps import NosourceSummary
+
 
 class BackfillSite(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -37,6 +39,8 @@ class BackfillStatusResponse(BaseModel):
     asked_today: int
     sites: list[BackfillSite]
     stopped: list[BackfillStopped]
+    nosource: NosourceSummary | None = None
+    """「暂时找不到」的数字."""
 
 
 class BackfillRetryResponse(BaseModel):
