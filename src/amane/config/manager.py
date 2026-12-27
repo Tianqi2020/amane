@@ -1840,7 +1840,7 @@ class BrowserConfig(SettingsModel):
     """同一来源经浏览器 / solver 连续这么多次全部后端都没拿到可用页面后暂停该来源; 0 关闭."""
     corner_window: CornerWindowConfig = Field(default_factory=CornerWindowConfig)  # (fork)
     failure_pause_minutes: int = Field(default=30, ge=0, le=1440)  # (fork, Q229)
-    """暂停多久 (分钟); 到期放一个请求试探, 通了解除, 又失败则时间翻倍 (最多 8 倍). 暂停期间该来源的取页直接失败、不发请求, 影片记进兜底站失败表, 恢复后自动补抓; 0 关闭."""
+    """暂停多久 (分钟); 到期放一个请求试探, 通了解除, 又失败则时间翻倍 (最长 60 分钟; 本项设得更长时按本项). 暂停期间该来源的取页直接失败、不发请求, 影片记进兜底站失败表, 恢复后自动补抓; 0 关闭."""
 
     @field_validator("backend", mode="before")
     @classmethod

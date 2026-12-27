@@ -30,9 +30,11 @@ from .. import failures  # (fork)
 from ..aggregate.stale import DEFAULT_COOLDOWN, is_failure_reason, retry_decision, stale_reason
 from ..db.models import TaskStatus
 from ..db.task_group_context import as_system_origin
-from ..enums import TaskType
+from ..enums import SiteName, TaskType
+from ..net.errors import BROWSER_PAUSED_DETAIL
+from ..observability.models import SiteOutcomeKind
 from ..sources import runtime as sources_runtime
-from .actor_first_fetch import NOT_REQUEST_PROBLEMS
+from .actor_first_fetch import NOT_REQUEST_PROBLEMS, requeue_pairs
 from .actor_image_retry import retry_missing_avatars
 from .actor_site_backfill import PAGE_SITES, CrawlerSource, queue_page_backfill, sync_new_profile_sites
 from .models import ActorScrapePayload
@@ -89,6 +91,46 @@ def retry_due(retries: int, last_retry_at: datetime | None, now: datetime) -> bo
     if retries <= 0 or last_retry_at is None:
         return True
     return now >= _aware(last_retry_at) + BACKOFF[min(retries - 1, len(BACKOFF) - 1)]
+
+
+LOST_REQUEUE_MARK = "requeue:paused_or_empty_search"
+"""``actor_site_backfills`` 里记「漏掉的请求已补排过」的标记 (不是站名)."""
+XSLIST_EMPTY_SEARCH_FIXED_AT = datetime(2026, 12, 27, 2, 58, 19, tzinfo=UTC)
+"""xslist 搜不到人的整页纯文本被当成过盾失败的问题修复的时刻; 在此之前用完的重试次数是这个问题耗掉的."""
+
+
+async def requeue_lost_requests(repo: Repository, hot: HotSettings) -> int:
+    """启动时补排一次旧版本漏掉、之后不会再请求的 (演员, 站), 返回排了几对 (出错只记日志, 不挡启动):
+
+    - 最近一次结果是来源暂停 (没发请求)、没有快照、也没有重试记录的 (完整刮削当时既不记失败也不排后继);
+    - xslist 在 ``XSLIST_EMPTY_SEARCH_FIXED_AT`` 之前用完重试次数、至今没有快照的."""
+    cfg = hot.actor_scraping
+    if not cfg.auto_scrape:
+        return 0
+    try:
+        with failures.startup("lost_actor_requeue", "启动时漏掉的演员站点请求没能补排"):
+            if LOST_REQUEUE_MARK in await repo.list_backfilled_sites():
+                return 0
+            enabled = {str(site) for site in cfg.profile_sites}
+            noted = await repo.actor_site_retry_state()
+            lost = {
+                pair
+                for pair, (outcome, detail) in (await repo.latest_actor_site_outcomes()).items()
+                if outcome == SiteOutcomeKind.FAILED and detail == BROWSER_PAUSED_DETAIL and pair not in noted
+            }
+            lost |= {
+                pair
+                for pair, (retries, last) in noted.items()
+                if pair[1] == SiteName.XSLIST and retries >= MAX_RETRIES and _aware(last) < XSLIST_EMPTY_SEARCH_FIXED_AT
+            }
+            pairs = await repo.never_fetched_pairs(pair for pair in lost if pair[1] in enabled)
+            asked = await requeue_pairs(repo, hot, pairs=pairs, mark=LOST_REQUEUE_MARK)
+    except Exception:
+        logger.warning("lost actor site requeue failed", exc_info=True)
+        return 0
+    if asked:
+        logger.info("lost actor site requests requeued", sites=dict(asked))
+    return asked.total()
 
 
 def round_scale(hot: HotSettings) -> float:

@@ -503,7 +503,7 @@ class BrowserPool:
     # --- (fork, Q229) 按来源暂停: 全部后端连续失败几次后一段时间不再去试 ---
     # 过盾失败每次要等 solver + 两个本地引擎各自超时 (实测 1~3 分钟); 站点 / 出口被判死时整批影片都白等这一趟.
     # 连续失败 ``threshold`` 次 (全部后端都没拿到可用正文) 就暂停 ``pause_s`` 秒, 期间直接返回失败 (不发任何请求, 失败的影片照常记进
-    # 兜底站失败表, 站点恢复后自动补抓); 到期放一个请求试探, 通了解除, 又失败则暂停时间翻倍 (最多 8 倍).
+    # 兜底站失败表, 站点恢复后自动补抓); 到期放一个请求试探, 通了解除, 又失败则暂停时间翻倍 (最长 60 分钟).
 
     def pause_remaining(self, scope: str) -> float:
         """该来源还要暂停多少秒; 没在暂停为 0."""
@@ -557,7 +557,7 @@ class BrowserPool:
         state.failures += 1
         if probe or state.failures >= self._pause_threshold:
             state.trips += 1
-            seconds = min(self._pause_s * 2 ** (state.trips - 1), self._pause_s * 8)
+            seconds = min(self._pause_s * 2 ** min(state.trips - 1, 16), max(self._pause_s, 3600.0))
             state.until = time.monotonic() + seconds
             state.failures = 0
             logger.warning(

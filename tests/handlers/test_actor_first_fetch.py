@@ -20,7 +20,14 @@ from amane.handlers.actor_first_fetch import (
     refund_unsent,
     requeue_unsent_failures,
 )
-from amane.handlers.actor_retry import MAX_RETRIES, limit_probes, probe_only_sites, schedule_actor_retries
+from amane.handlers.actor_retry import (
+    MAX_RETRIES,
+    XSLIST_EMPTY_SEARCH_FIXED_AT,
+    limit_probes,
+    probe_only_sites,
+    requeue_lost_requests,
+    schedule_actor_retries,
+)
 from amane.handlers.actor_site_backfill import SITE_BACKFILL_PRIORITY
 from amane.handlers.models import ActorScrapePayload
 from amane.net.errors import FailureKind, FailureReason, RequestError, RequestFailure
@@ -361,3 +368,49 @@ async def test_requeue_skips_a_site_that_already_answered_no(repo: Repository, t
         await store.close()
     assert await _waiting(repo) == []
     assert await repo.actor_site_retry_counts() == {}
+
+
+async def test_a_paused_source_is_noted_without_using_a_retry(repo: Repository) -> None:
+    actor_id = await _actor(repo, "甲")
+    record = SiteOutcomeRecord(
+        site=SITE, outcome=SiteOutcomeKind.FAILED, reason=FailureReason.CLOUDFLARE_CHALLENGE, detail="browser_paused"
+    )
+    await note_first_fetches(repo, actor_id, {}, [record])
+    assert await repo.actor_site_retry_counts() == {(actor_id, SITE): 0}
+
+
+async def test_full_scrape_of_a_new_actor_is_retried_after_the_source_pause(repo: Repository, tmp_path: Path) -> None:
+    actor_id = await _actor(repo, "甲")
+    await repo.update_actor(actor_id, gender=ActorGender.FEMALE)
+    failure = RequestFailure(
+        kind=FailureKind.UNEXPECTED, message="browser_paused", reason=FailureReason.CLOUDFLARE_CHALLENGE
+    )
+    token = _recorder_ctx.set(Recorder(tmp_path, 1))
+    try:
+        payload = ActorScrapePayload(actor_id=actor_id, no_organize=True)
+        await _run(repo, _Factory({SITE: _Blocked(failure)}), _hot(SiteName.AV_LEAGUE), payload)
+    finally:
+        _recorder_ctx.reset(token)
+    assert await repo.actor_site_retry_counts() == {(actor_id, SITE): 0}
+    assert (
+        await schedule_actor_retries(repo, HotSettings(), now=datetime.now(UTC) + DEFAULT_COOLDOWN) == 1
+    )  # 暂停过后排上
+
+
+async def test_lost_requests_are_requeued_once(repo: Repository) -> None:
+    xslist = str(SiteName.XSLIST)
+    paused, spent, recent = [await _actor(repo, name) for name in "甲乙丙"]
+    await _take_tasks(repo)  # 建演员时自动排的刮削
+    await _finished(repo, paused, "browser_paused")
+    before = XSLIST_EMPTY_SEARCH_FIXED_AT - timedelta(hours=1)
+    after = XSLIST_EMPTY_SEARCH_FIXED_AT + timedelta(hours=1)
+    for actor_id, at in ((spent, before), (recent, after)):
+        for _ in range(MAX_RETRIES):
+            await repo.mark_actor_sites_retried([(actor_id, xslist)], now=at)
+    hot = HotSettings.model_validate({"actor_scraping": {"profile_sites": [SITE, xslist]}})
+
+    assert await requeue_lost_requests(repo, hot) == 2
+    queued = {task.payload["actor_id"]: task.payload["only_sites"] for task in await _waiting(repo)}
+    assert queued == {paused: [SITE], spent: [xslist]}
+    assert await repo.actor_site_retry_counts() == {(recent, xslist): MAX_RETRIES}
+    assert await requeue_lost_requests(repo, hot) == 0

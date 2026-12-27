@@ -2041,7 +2041,7 @@
         },
         "failure_pause_minutes": {
           "label": "Failure Pause (minutes)",
-          "description": "While paused, fetches for the site fail immediately without sending requests; the film is recorded as a failed rescue site and retried automatically after recovery. After expiry one probe is let through; another failure doubles the pause (up to 8x); 0 disables"
+          "description": "While paused, fetches for the site fail immediately without sending requests; the film is recorded as a failed rescue site and retried automatically after recovery. After expiry one probe is let through; another failure doubles the pause (up to 60 minutes); 0 disables"
         },
         "solver_reuse_proxy": {
           "label": "Reuse Proxy",
