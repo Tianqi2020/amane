@@ -74,6 +74,7 @@ from ..db.models import (
     FacetKind,
 )
 from ..enums import ActorGender, Language, MetadataField, SiteName
+from ..media.cover_watermark import clean_first  # (fork)
 from ..net.anon_wall import SKIP_DETAILS_ALL as SKIP_DETAILS
 from ..net.errors import (
     BROWSER_PAUSED_DETAIL,  # (fork, Q229)
@@ -3447,7 +3448,7 @@ def _assemble_url_fields(
                     urls.append(item)
                     sources[item] = node.cache_key
         if dst == "trailer_urls":  # (fork) 跨站先按清晰度从高到低, 看不出的保持字段链顺序
-            urls = best_first(urls)
+            urls = clean_first(best_first(urls))  # (fork) javdb 的排最后 (R-29)
             late = sorted(late, key=lambda entry: -(trailer_quality(entry[0]) or 0))
         collected[dst] = (urls, sources, late)
     for dst, (urls, sources, late) in collected.items():

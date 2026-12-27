@@ -435,7 +435,10 @@
         "poster": "Import poster",
         "extrafanart": "Add still"
       }
-    }
+    },
+    "trailerFromJavdb": "Trailer from javdb, may be watermarked",
+    "trailerFromArchive": "Trailer from web archive",
+    "trailerFromArchiveLines": "Trailer from web archive ({{lines}}p)"
   },
   "browse": {
     "title": "Browse",

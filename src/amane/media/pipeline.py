@@ -54,6 +54,7 @@ from .poster_pick import (  # (fork) 海报小图下限 / 高清优先 / 4:3 封
 from .rejections import retry_requested, retry_scope  # (fork)
 from .resource_store import RESOURCE_URL_PREFIX, VIDEO_KIND, internal_url_hash, is_user_import, unscaled_size
 from .stills_round import ExtrafanartReport, drop_stamped  # (fork) 下架片剧照兜底 + javdb 水印
+from .trailer_fallback import find_trailer, trailer_base  # (fork) 预告片备用来源
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -454,8 +455,13 @@ async def materialize_images(
     policy = size_policy_from_config(config.scraping)
 
     async def acquire_trailer() -> str | None:
-        winner, _ = await _acquire_first(trailer_urls, store, client, max_bytes=TRAILER_MAX_BYTES, kind=VIDEO_KIND)
-        return winner
+
+        async def first_hit(urls: list[str]) -> str | None:
+            winner, _ = await _acquire_first(urls, store, client, max_bytes=TRAILER_MAX_BYTES, kind=VIDEO_KIND)
+            return winner
+
+        # (fork) 备用来源: 其它清晰度 → 网页存档 → javdb
+        return await find_trailer(trailer_urls, store, client, first_hit, max_bytes=TRAILER_MAX_BYTES)
 
     want_fanart = DownloadableResource.extrafanart in kinds and bool(extrafanart_urls)
     extrafanart_report = ExtrafanartReport() if want_fanart else None  # (fork) 下架片剧照兜底
@@ -918,6 +924,13 @@ async def _materialize_images(
 
     # 预告片与剧照在 ``materialize_images`` 开头已并行启动, 这里只等结果 (剧照: 按站点优先级, 有结果即停).
     trailer_winner = await trailer_task if trailer_task is not None else None
+    # (fork) 备用来源用上的地址不在表里: 记下出自哪个原址
+    if (
+        trailer_winner is not None
+        and trailer_winner not in trailer_urls
+        and (base := trailer_base(trailer_winner, trailer_urls))
+    ):
+        origins[trailer_winner] = base
     if fanart_task is not None:
         await fanart_task
 

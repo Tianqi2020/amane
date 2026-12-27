@@ -3418,6 +3418,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     def _note_materialized_origins(metadata: AggregatedMetadata, origins: Mapping[str, str]) -> None:
         """物化出的本地地址 (裁切海报) 记下原始网址与它出自的站: 本地地址跟快照里的网址永远对不上, 第二层靠这张对应表认来源."""
         for local, original in origins.items():
+            trailers = metadata.item_sources.get("trailer_urls", {})
+            if original in trailers:  # (fork) 预告片备用来源: 其它清晰度 / 存档副本记在原址的站名下
+                metadata.item_origins[local] = original
+                trailers[local] = trailers[original]
+                continue
             source = next(
                 (
                     sources[original]

@@ -412,7 +412,10 @@
         "poster": "导入海报",
         "extrafanart": "添加剧照"
       }
-    }
+    },
+    "trailerFromJavdb": "预告来自 javdb, 可能有水印",
+    "trailerFromArchive": "预告来自网页存档",
+    "trailerFromArchiveLines": "预告来自网页存档 ({{lines}}p)"
   },
   "browse": {
     "title": "分类浏览",

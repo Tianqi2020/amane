@@ -27,6 +27,8 @@ from ..db.completeness import (
 )
 from ..db.repos.rescue_failures import NO_REQUEST_REASONS
 from ..enums import CompletenessItem
+from ..media.archive_still import archive_key
+from ..media.trailer_fallback import ARCHIVE_FALLBACK, archive_originals
 from ..parsing import ContentType
 from ..rescue_permanent import is_permanent_row
 from ..sources.answered import SiteAnswer, invalid_before
@@ -50,7 +52,7 @@ ALWAYS_MANAGED: tuple[CompletenessItem, ...] = (
 
 RESOURCE_FALLBACKS: dict[CompletenessItem, tuple[tuple[str, str], ...]] = {
     CompletenessItem.EXTRAFANART: (("wayback_stills", "1"),),
-    CompletenessItem.TRAILER: (),
+    CompletenessItem.TRAILER: ((ARCHIVE_FALLBACK, "1"),),
 }
 """按「取文件步骤」接的资源兜底 ``(名字, 版本)``: 现在只有剧照的网页存档副本; 以后接预告兜底在这里加一条 (或版本加一),
 只有那一项「暂时找不到」的片会再试一次."""
@@ -270,14 +272,19 @@ def wanted_urls(meta: Metadata, items: Collection[CompletenessItem]) -> set[str]
                     out.update(_urls_in(snap.get(key)))
     if CompletenessItem.EXTRAFANART in items:
         out.update(k for u in list(out) if (k := archive_key_of(u)) is not None)
+    if CompletenessItem.TRAILER in items:
+        out.update(archive_key(u) for u in archive_originals(image_urls(meta, CompletenessItem.TRAILER)))
     return {u for u in out if not u.startswith(INTERNAL_URL_PREFIX)}
 
 
 def _resource_status(facts: FilmFacts, name: str, urls: list[str]) -> str | None:
     """资源兜底对这部片现在的结果; 用不上 (没有它认得的地址) 返回 ``None``. 不认识的兜底名当没问过."""
-    if name != "wayback_stills":
+    if name == ARCHIVE_FALLBACK:
+        keys = [archive_key(u) for u in archive_originals(urls)]
+    elif name == "wayback_stills":
+        keys = [k for u in urls if (k := archive_key_of(u)) is not None]
+    else:
         return "unasked"
-    keys = [k for u in urls if (k := archive_key_of(u)) is not None]
     if not keys:
         return None
     results = [url_result(k, facts.fetches.get(k, ()), placeholder=k in facts.placeholders) for k in keys]
