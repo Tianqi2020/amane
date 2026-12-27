@@ -484,7 +484,7 @@ async def test_hd_pass_does_not_fetch_an_excluded_first_cover(resource_store: Re
     urls = [first, f"{_PICS}/abc00001pl.jpg", f"{_AWS}/abc00001pl.jpg"]
     client = FakeClient({first: JACKET, urls[1]: JACKET, urls[2]: HD_J})
 
-    out = await _hd_candidates_first(
+    await _hd_candidates_first(
         urls,
         resource_store,
         cast("WebClient", client),
@@ -493,8 +493,7 @@ async def test_hd_pass_does_not_fetch_an_excluded_first_cover(resource_store: Re
         excluded={first} if excluded else set(),
     )
 
-    assert out[0] == urls[2]
-    assert (await resource_store.resolve(first) is None) is excluded
+    assert set(client.downloaded) == set(urls[1:] if excluded else urls)
 
 
 @pytest.mark.asyncio
