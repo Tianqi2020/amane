@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 from abc import ABC, abstractmethod
-from contextlib import AbstractAsyncContextManager, nullcontext
+from contextlib import AbstractAsyncContextManager, AbstractContextManager, nullcontext
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, ClassVar, Protocol
 from urllib.parse import urljoin
@@ -189,7 +189,12 @@ class ActorCrawler(ABC):
         sink = searched_urls.get()
         if sink is not None:
             sink.append(url)
-        return await self._scrape(url)
+        with self.after_search():
+            return await self._scrape(url)
+
+    def after_search(self) -> AbstractContextManager[None]:
+        """(fork, Q230) 包住「搜索命中后取详情页」这一段 (只有刚搜到时, 已知网址直接取页不算); 按账号限速的来源覆盖它."""
+        return nullcontext()
 
     async def check_connectivity(self) -> ConnectivityOutcome:
         """连通性自检: 缺省 GET ``base_url``, 用与刮削相同的视图 (渲染来源经浏览器)."""

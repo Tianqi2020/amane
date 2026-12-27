@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from urllib.parse import quote, urljoin, urlsplit
 
 from parsel import Selector
 
+from amane.concurrency.priority import bind_task_priority, task_priority
 from amane.enums import ActorGender, SiteName
 from amane.parsing.actor_name import strip_uncensored_marker
 from amane.plugins.models import SourceCapability
 
 from ...base import CrawlerProfile, note_search_page_ok
 from ...parsing import extract_text, is_same_name, normalize_name
+from ...queue_clock import current_queue_clock
 from ...sites.javdb import JAVDB_LOGIN_PROBE, reject_login_page
 from ..base import ActorCrawler
 from ..models import ActorMetadata
@@ -33,6 +38,10 @@ _GENDER_TOKENS: dict[str, ActorGender] = {
     "女优": ActorGender.FEMALE,
     "Female": ActorGender.FEMALE,
 }
+
+_AFTER_SEARCH: ContextVar[bool] = ContextVar("javdb_actor_after_search", default=False)
+_FALLBACK_INTERVAL = 30.0
+"""(fork, Q230) 没配限速时按这个间隔算 (站点默认值是 10 秒加 0 到 20 秒随机)."""
 
 
 class JavDBActorCrawler(ActorCrawler):
@@ -62,13 +71,36 @@ class JavDBActorCrawler(ActorCrawler):
             return detail or None
         return pick_javdb_actor_search_hit(html, name, base_url=self.base_url)
 
+    @contextmanager
+    def after_search(self) -> Generator[None]:
+        """(fork, Q230) 搜索刚命中: 详情页 (及作品表翻页) 在限速门前排到同级任务前面 (仍在用户手动任务之后), 每个请求允许
+        再排两个间隔 (一个给正占着并发名额的请求, 一个给自己), 不按演员刮削的排队上限放弃. 请求间隔与每小时预算照旧."""
+        token = _AFTER_SEARCH.set(True)
+        try:
+            with bind_task_priority(task_priority.get() + 1):
+                yield
+        finally:
+            _AFTER_SEARCH.reset(token)
+
+    async def _page(self, url: str) -> str:
+        clock = current_queue_clock()
+        if clock is not None and _AFTER_SEARCH.get():
+            config = self.config
+            interval = (
+                1 / config.rate_limit + config.jitter_seconds
+                if config is not None and config.rate_limit
+                else _FALLBACK_INTERVAL
+            )
+            clock.allow(2 * interval + 5)
+        return await self.client.get_html(url, cookies=self.cookies)
+
     async def _scrape(self, url: str) -> ActorMetadata | None:
-        text = await self.client.get_html(url, cookies=self.cookies)
+        text = await self._page(url)
         reject_login_page(Selector(text=text), url=url)
         first = parse_javdb_actor_detail(text, page_url=url, base_url=self.base_url)
 
         async def load(page: str) -> str:
-            more = await self.client.get_html(page, cookies=self.cookies)
+            more = await self._page(page)
             reject_login_page(Selector(text=more), url=page)
             return more
 
