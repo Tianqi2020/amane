@@ -22,7 +22,7 @@ URL = "https://example.com/item"
 CHALLENGE_PAGE = (
     "<html><head><title>Just a moment...</title></head><body>window._cf_chl_opt={}; cloudflare</body></html>"
 )
-RENDERED = "<html><body>rendered 年齢認証</body></html>"
+RENDERED = '<html><body><section class="sect-main sect-404">rendered 年齢認証</section></body></html>'  # mousouzoku 认作 404 页
 
 
 def _challenged() -> RequestError:
@@ -157,3 +157,24 @@ def test_surugaya_hidden_results_are_not_zero_hits() -> None:
     with pytest.raises(SourceError) as caught:
         parse_search(page)
     assert caught.value.reason is FailureReason.AGE_VERIFICATION
+
+
+@pytest.mark.asyncio
+async def test_mousouzoku_rendered_404_page_is_a_miss() -> None:
+    crawler = MousouzokuCrawler(HttpClient(web=_web(), browser=_browser()))
+    assert await crawler._scrape(URL) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "page",
+    [
+        pytest.param("<html><head><title>AVメガサイト</title></head><body></body></html>", id="残页"),
+        pytest.param("<html><head><title>18歳以上ですか?</title></head><body>年齢認証</body></html>", id="年龄页"),
+    ],
+)
+async def test_mousouzoku_rendered_page_without_title_is_retryable(page: str) -> None:
+    crawler = MousouzokuCrawler(HttpClient(web=_web(), browser=_browser(page)))
+    with pytest.raises(SourceError) as caught:
+        await crawler._scrape(URL)
+    assert caught.value.reason is FailureReason.PARSE_ERROR
