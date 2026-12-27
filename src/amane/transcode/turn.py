@@ -393,7 +393,12 @@ class Turner:
         except TranscodeWaits, HoldsUnavailable:
             raise
         except Exception as exc:
-            raise await self._trouble(job, exc) from exc
+            error = await self._trouble(job, exc)
+            current = await self._repo.transcode_job(_id(job))
+            if current is not None and current.replaced_at is not None and plan_of(current).swap is None:
+                # 一样都还没动: 不算换回到一半, 用户可以另作打算
+                await self._repo.change_transcode_turn(_id(job), frm=RESTORABLE, back=False)
+            raise error from exc
 
     async def _abandon(self, job: TranscodeJob) -> None:
         """不换了: 片库里一样都不碰, 只删本机存的那一份."""

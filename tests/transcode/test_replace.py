@@ -131,6 +131,11 @@ async def shelf(repo: Repository, tmp_path: Path, resource_store: ResourceStore)
 UNTOUCHED = {"lib/ABC-123/ABC-123.mp4": OLD, "lib/ABC-123/ABC-123.nfo": b"nfo", "out/ABC-123.mp4": NEW}
 
 
+def _but_saved(shelf: Shelf) -> dict[str, bytes]:
+    """除开替换前存到本机的那一份: 换不成时它留着, 下次接着用."""
+    return {name: data for name, data in shelf.files().items() if not name.startswith("keep/")}
+
+
 @pytest.mark.parametrize("suffix", [".mp4", ".mkv"])
 async def test_swaps_and_keeps_the_old_one(shelf: Shelf, suffix: str) -> None:
     shelf.output = shelf.output.rename(shelf.output.with_suffix(suffix))
@@ -162,7 +167,7 @@ async def test_never_overwrites_what_was_kept_before(shelf: Shelf) -> None:
     kept.write_bytes(b"earlier")
     await shelf.replace(await shelf.job())
     assert kept.read_bytes() == b"earlier"
-    assert kept.with_name("ABC-123 (2).mp4").read_bytes() == OLD
+    assert (shelf.keep / "ABC-123 (2)" / "ABC-123.mp4").read_bytes() == OLD
 
 
 @pytest.mark.parametrize(
@@ -187,7 +192,7 @@ async def test_refuses(shelf: Shelf, changes: dict[str, object], says: str) -> N
     result = await shelf.replace(job)
     assert not result.success and result.result is not None
     assert len(result.result.problems) == 1 and says in result.result.problems[0]
-    assert shelf.files() == UNTOUCHED
+    assert _but_saved(shelf) == UNTOUCHED
     assert plan_of(await shelf.now(job)).swap is None
 
 
@@ -251,7 +256,7 @@ async def test_a_file_in_use_changes_nothing(shelf: Shelf, monkeypatch: pytest.M
     monkeypatch.setattr(fsops, "raw_move", busy)
     result = await shelf.replace(await shelf.job())
     assert not result.success and "正被占用" in (result.result.problems[0] if result.result is not None else "")
-    assert shelf.files() == UNTOUCHED
+    assert _but_saved(shelf) == UNTOUCHED
 
 
 async def test_puts_the_old_one_back_when_the_database_fails(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -262,7 +267,7 @@ async def test_puts_the_old_one_back_when_the_database_fails(shelf: Shelf, monke
     job = await shelf.job()
     result = await shelf.replace(job)
     assert not result.success
-    assert {name: data for name, data in shelf.files().items() if ".amane" not in name} == UNTOUCHED
+    assert {name: data for name, data in _but_saved(shelf).items() if ".amane" not in name} == UNTOUCHED
     row = await shelf.now(job)
     assert row.replaced_at is None and plan_of(row).swap is None
 
@@ -311,14 +316,14 @@ async def test_continues_after_an_interruption(shelf: Shelf, interrupted: Callab
 
 
 async def test_tries_again_to_move_the_old_file_away(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
-    real, full = fsops.staged_move, [True]
+    real, full = fsops.remove, [True]
 
-    def move(source: Path, dest: Path, **options: Any) -> None:
-        if full[0]:
+    def remove(path: Path, **options: Any) -> Path | None:
+        if full[0] and path.name.endswith(".amane-old"):
             raise OSError(28, "硬盘满了")
-        real(source, dest, **options)
+        return real(path, **options)
 
-    monkeypatch.setattr(fsops, "staged_move", move)
+    monkeypatch.setattr(fsops, "remove", remove)
     job = await shelf.job()
     result = await shelf.replace(job)
     assert not result.success and result.result is not None and "已经换好" in result.result.problems[0]
@@ -453,7 +458,11 @@ async def test_survives_an_outage_at_any_step(
 async def test_a_failed_copy_leaves_nothing_behind(
     shelf: Shelf, monkeypatch: pytest.MonkeyPatch, error: OSError
 ) -> None:
-    def half(source: Path, dest: Path, **_: object) -> None:
+    real = fsops.staged_copy
+
+    def half(source: Path, dest: Path, **options: Any) -> None:
+        if not dest.name.endswith(".amane-new"):
+            return real(source, dest, **options)
         dest.write_bytes(source.read_bytes()[:4])
         raise error
 
@@ -461,7 +470,7 @@ async def test_a_failed_copy_leaves_nothing_behind(
     job, before = await shelf.job(), await shelf.registered()
     result = await shelf.replace(job)
     assert not result.success and "复制到片库时出错" in (result.result.problems[0] if result.result is not None else "")
-    assert shelf.files() == UNTOUCHED and await shelf.registered() == before
+    assert _but_saved(shelf) == UNTOUCHED and await shelf.registered() == before
 
 
 @pytest.mark.parametrize("copied", [None, b"old", OLD])
@@ -487,7 +496,7 @@ async def test_continues_moving_the_old_file_away(shelf: Shelf, copied: bytes | 
 
 async def test_reports_each_one(shelf: Shelf) -> None:
     good, bad = await shelf.job(), await shelf.job(source="/in/2.mkv", verdict=TranscodeVerdict.WORSE)
-    handler = TranscodeReplaceHandler(shelf.repo, shelf.hot)
+    handler = TranscodeReplaceHandler(shelf.repo, shelf.hot, resource_store=shelf.store)
     result = await handler.handle(TranscodeReplacePayload(job_ids=[bad.id or 0, good.id or 0, 999, good.id or 0]))
     assert result.success and result.result is not None
     assert (result.result.total, result.result.replaced, len(result.result.problems)) == (3, 1, 2)
@@ -500,13 +509,17 @@ def _stuck_copy(monkeypatch: pytest.MonkeyPatch, hang: threading.Event, stuck: t
     """复制写下第一块以后不返回."""
     real = fsops.staged_copy
 
-    def copy(source: Path, dest: Path, *, on_chunk: Callable[[], None]) -> None:
+    def copy(source: Path, dest: Path, **options: Any) -> None:
+        if not dest.name.endswith(".amane-new"):
+            return real(source, dest, **options)
+        on_chunk = options["on_chunk"]
+
         def block() -> None:
             stuck.set()
             hang.wait()
             on_chunk()
 
-        real(source, dest, on_chunk=block)
+        real(source, dest, **options | {"on_chunk": block})
 
     monkeypatch.setattr(fsops, "staged_copy", copy)
 
@@ -619,12 +632,12 @@ async def test_the_next_replacement_waits_for_the_unfinished_one(shelf: Shelf, l
         swap = Swap(old=old, aside=f"{old}.amane-old", fresh=f"{old}.amane-new", final=old, kept=kept)
         compared = Compared(path=old, size=len(OLD))
         await shelf.job(source="/in/a.mkv", plan=TranscodePlan(compare=compared, swap=swap).model_dump(mode="json"))
-    job, before = await shelf.job(), shelf.files()
+    job, before = await shelf.job(), _but_saved(shelf)
 
     result = await shelf.replace(job)
 
     assert result.result is not None and result.result.replaced == 0 and result.result.problems
-    assert shelf.files() == before and plan_of(await shelf.now(job)).swap is None
+    assert _but_saved(shelf) == before and plan_of(await shelf.now(job)).swap is None
 
 
 async def test_a_half_copy_that_cannot_be_removed_stays_on_record(
@@ -637,7 +650,11 @@ async def test_a_half_copy_that_cannot_be_removed_stays_on_record(
             raise OSError(59, "网络错误")
         real(self, missing_ok=missing_ok)
 
-    def half(source: Path, dest: Path, **_: object) -> None:
+    copy = fsops.staged_copy
+
+    def half(source: Path, dest: Path, **options: Any) -> None:
+        if not dest.name.endswith(".amane-new"):
+            return copy(source, dest, **options)
         dest.write_bytes(source.read_bytes()[:4])
         raise OSError(59, "网络错误")
 
@@ -756,6 +773,18 @@ async def test_a_stuck_rename_is_left_to_finish_on_its_own(
     assert shelf.old.read_bytes() == (OLD if restore else NEW)
 
 
+async def _only_move_left(shelf: Shelf) -> TranscodeJob:
+    old = str(shelf.old)
+    kept = str(shelf.keep / "ABC-123" / "ABC-123.mp4")
+    aside = shelf.old.rename(f"{old}.amane-old")
+    shelf.old.write_bytes(NEW)
+    swap = Swap(old=old, aside=str(aside), fresh=f"{old}.amane-new", final=old, kept=kept)
+    job = await shelf.job(
+        plan=TranscodePlan(compare=Compared(path=old, size=len(OLD)), swap=swap).model_dump(mode="json")
+    )
+    return await shelf.repo.change_transcode_job(job.id or 0, replaced_at=datetime(2026, 1, 1, tzinfo=UTC))
+
+
 @pytest.mark.parametrize("step", ["copy", "move_away"])
 async def test_gives_up_on_a_copy_without_progress(
     shelf: Shelf, monkeypatch: pytest.MonkeyPatch, hang: threading.Event, step: str
@@ -763,12 +792,23 @@ async def test_gives_up_on_a_copy_without_progress(
     monkeypatch.setattr(replace_module, "_COPY_PATIENCE_S", 0.5)
     monkeypatch.setattr(replace_module, "_LEAVE_S", 0.2)
 
+    real = fsops.staged_copy
+
     def block(*_: object, **__: object) -> None:
         hang.wait()
         raise OSError(59, "网络错误")
 
-    monkeypatch.setattr(fsops, "staged_copy" if step == "copy" else "staged_move", block)
-    job = await shelf.job()
+    def copy(source: Path, dest: Path, **options: Any) -> None:
+        if not dest.name.endswith(".amane-new"):
+            return real(source, dest, **options)
+        block()
+
+    if step == "copy":
+        monkeypatch.setattr(fsops, "staged_copy", copy)
+        job = await shelf.job()
+    else:  # 只差移走旧文件的一件 (本机没有存过, 要跨盘移过去)
+        monkeypatch.setattr(fsops, "staged_move", block)
+        job = await _only_move_left(shelf)
 
     result = await asyncio.wait_for(shelf.replace(job), 8)
 
@@ -792,7 +832,7 @@ async def test_a_slow_copy_that_progresses_is_not_given_up(
             raise OSError(errno.EXDEV, "跨盘")
         return real_rename(self, target)
 
-    def copy(source: Path, dest: Path, *, on_chunk: Callable[[], None] | None = None) -> None:
+    def copy(source: Path, dest: Path, *, on_chunk: Callable[[], None] | None = None, **options: Any) -> None:
         watched = source.name.endswith(".amane-old") is (step == "move_away")
 
         def slow() -> None:
@@ -802,11 +842,12 @@ async def test_a_slow_copy_that_progresses_is_not_given_up(
 
         if watched and on_chunk is None:
             time.sleep(1.8)  # 没有传进度回调的样子: 慢而不报
-        real_copy(source, dest, on_chunk=slow if watched and on_chunk is not None else on_chunk)
+        real_copy(source, dest, on_chunk=slow if watched and on_chunk is not None else on_chunk, **options)
 
+    job = await (_only_move_left(shelf) if step == "move_away" else shelf.job())
     monkeypatch.setattr(Path, "rename", rename)
     monkeypatch.setattr(fsops, "staged_copy", copy)
-    result = await shelf.replace(await shelf.job())
+    result = await shelf.replace(job)
     assert result.success, result.result
     assert shelf.files() == UNTOUCHED | {"lib/ABC-123/ABC-123.mp4": NEW, "keep/ABC-123/ABC-123.mp4": OLD}
 
@@ -822,8 +863,9 @@ async def test_a_silent_keep_drive_is_blamed_by_name(
         return shelf.keep
 
     monkeypatch.setattr(replace_module.Replacer, "_free_kept", stuck)
-    result = await shelf.replace(await shelf.job())
-    assert result.result is not None and result.result.problems[0].endswith(str(shelf.keep))
+    with pytest.raises(replace_module.CannotReplace) as refused:
+        await _Run(shelf).replacer.replace(await shelf.job())
+    assert str(refused.value).endswith(str(shelf.keep))
     assert shelf.files() == UNTOUCHED
 
 
@@ -869,7 +911,7 @@ async def test_a_new_kept_folder_finishes_the_move(
     shelf: Shelf, monkeypatch: pytest.MonkeyPatch, hang: threading.Event, old_spot: str
 ) -> None:
     """存放旧文件的位置不能用了, 用户换了设置. 原位置只是没有响应时照旧: 那边可能有一份."""
-    job = await shelf.job()
+    job = await _only_move_left(shelf)
     _fail_moving(monkeypatch)
     assert not (await shelf.replace(job)).success
     monkeypatch.undo()
