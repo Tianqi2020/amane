@@ -139,6 +139,11 @@ def _adopted(listing: _Listing, row: FileRow, name: str) -> Entry | None:
     )
 
 
+def _undone_since(op: Cloud115Op, since: datetime | None) -> bool:
+    """这一步是不是 ``since`` 之后撤销 (或试过没成) 的."""
+    return since is not None and op.undone_at is not None and as_utc(op.undone_at) >= as_utc(since)
+
+
 def _parent_path(path: str) -> str:
     parent = str(PurePosixPath(path).parent)
     return parent if parent != "." else "/"
@@ -919,7 +924,7 @@ class Applier:
         """把批次 ``batch`` 做过的步骤倒序做回去; 已撤销的跳过, 上次撤销失败的再试一次.
 
         不受每次步数上限约束: 一批本来就是按上限做出来的, 撤到一半停下会留下半批.
-        ``since``: 这个撤销任务建立的时刻; 之后撤销掉的是它打断之前做的, 计进结果.
+        ``since``: 这个撤销任务建立的时刻; 之后撤销掉的是它打断之前做的, 计进结果; 之后试过没成的不再试 (重启不从头再过一遍).
         """
         report = self.report
         report.undo = True
@@ -946,6 +951,13 @@ class Applier:
                     report.failed += 1
                     report.note(f"{label}: 没搬回; {op.error}")
                     report.unreturned += self._is_file_op(op)
+                    done += 1
+                    continue
+                tried = op.status == Cloud115OpStatus.UNDO_FAILED and _undone_since(op, since)
+                if tried and op.kind != Cloud115OpKind.MKDIR:  # 文件夹再看一眼: 里面的可能刚搬走
+                    report.skipped += 1
+                    report.unreturned += self._is_file_op(op)
+                    report.note(op.error or f"{label}: 没搬回")
                     done += 1
                     continue
                 if await self._held(paths=(op.path_before, op.path_after, op.name_before, op.name_after)):  # (fork)
@@ -985,7 +997,7 @@ class Applier:
         for op in ops:
             if op.status != Cloud115OpStatus.UNDONE:
                 continue
-            if since is not None and (op.undone_at is None or as_utc(op.undone_at) < as_utc(since)):
+            if since is not None and not _undone_since(op, since):
                 continue  # 更早的另一个撤销任务做的
             report.steps += 1
             match op.kind:

@@ -1038,7 +1038,7 @@ class Cloud115RepoMixin(RepositoryMixinBase):
             if op is not None:
                 op.status = status
                 op.error = error
-                if status is Cloud115OpStatus.UNDONE:
+                if status in (Cloud115OpStatus.UNDONE, Cloud115OpStatus.UNDO_FAILED):
                     op.undone_at = datetime.now(UTC)
                 session.add(op)
                 await session.commit()

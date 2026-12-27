@@ -217,6 +217,7 @@ class Cloud115Op(SQLModel, table=True):
     """撤销失败的原因 (115 的错误码与提示)."""
     created_at: datetime = Field(default_factory=_utcnow)
     undone_at: datetime | None = None
+    """撤销做成或没做成 (``undo_failed``) 的时刻."""
 
 
 class Cloud115Original(SQLModel, table=True):
