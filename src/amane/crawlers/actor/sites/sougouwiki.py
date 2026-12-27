@@ -25,9 +25,9 @@ from amane.plugins.models import SourceCapability
 
 from ....parsing.actor_name import split_outside_brackets  # (fork)
 from ....parsing.alias_clean import SECTION_LABELS, clean_actor_alias, has_section_label
-from ....utils.film_page_date import TITLE_HEAD
+from ....utils.film_page_date import entry_head
 from ...base import CrawlerProfile
-from ...cast_names import clean_cast_names  # (fork)
+from ...cast_names import clean_cast_names, split_role_labels  # (fork)
 from ...host_gate import SEESAAWIKI_HOST, SEESAAWIKI_INTERVAL, paced
 from ...http import capture_detail  # (fork)
 from ...parsing import fc2_number, is_same_name
@@ -193,7 +193,7 @@ def _cast_of(lines: list[str]) -> list[str]:
 
 
 def _names_in(text: str) -> list[str]:
-    text = _HEADCOUNT_NOTE_RE.sub("", text)  # (fork)
+    text = split_role_labels(_HEADCOUNT_NOTE_RE.sub("", text))  # (fork)
     names = [n for n in split_outside_brackets(text, _NAME_SPLIT_RE) if n.strip()]
     return [clean for name in names for clean in clean_cast_names(name, known=names)]
 
@@ -267,7 +267,7 @@ def film_entries_of(works: list[SougouWork]) -> dict[str, str]:
     out: dict[str, str] = {}
     for work in works:
         for number in film_numbers_of([work]):
-            out.setdefault(number, f"{work.date.replace('/', '-')} {work.title[:TITLE_HEAD]}")
+            out.setdefault(number, f"{work.date.replace('/', '-')} {entry_head(work.title)}")
     return out
 
 

@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from ..aggregate.actor_merge import OFFICIAL_ACTOR_SITES
 from ..aggregate.barred import withdrawal_detail, withdrawn_images
 from ..aggregate.content_retype import retyped
-from ..aggregate.identity import is_legacy_mark
+from ..aggregate.identity import NO_POSITIVE_DIMENSION, is_legacy_mark
 from ..aggregate.rating import compute_rating, score_counts_from_raw
 from ..aggregate.stale import IDENTITY_MARK, STALE_MARK
 from ..aggregate.unmask import UnmaskMethod, UnmaskStatus, wildcard_equal
@@ -237,6 +237,8 @@ class Comparison:
     算 ``differs``, 采用 (离线刮削重判) 时旧标记让位给这次的判定, 或 (旧 NFO 与别的站一起判的、这次照旧沿用的) 去掉旧 NFO 这个依据."""
     identity_marks_cleared: list[str] = field(default_factory=list)
     """(fork) ``identity_marks`` 里这次该去掉标记 (不换新标记) 的旧格式键: 采用后标记不再是旧格式就算处理完, 快照带 ``_stale`` 也不算漏打."""
+    identity_marks_unheld: list[str] = field(default_factory=list)
+    """(fork) ``identity_marks`` 里库里是「没有正面一致」held、这次不再是的键: 采用后库里标记仍是它才算没改."""
     unmask_records: list[str] = field(default_factory=list)
     """(fork) 打码字没有被库里的还原记录完整覆盖的字段 (标题 / 系列 / 简介): 这次的判定里有记录里没有的打码处 (词表与来源都定不了的保留 / 待审也要有一条判定);
     采用 (离线刮削) 时补记."""
@@ -248,6 +250,8 @@ class Comparison:
     """(fork) 现行第二层记录里第一层找不到的快照哈希 (按 ``raw`` 现算、而第一层有原来那一份): 字段没变也要采用, 写库刮削才会改记."""
     stale_costars: list[str] = field(default_factory=list)
     """库里还留着的待审共演行里括号不配对的名字 (旧规则拆开的括号残段): 影片字段没变也要采用, 写库刮削整组替换共演记录才会换掉它们 (并清掉只靠它们保护的空演员)."""
+    costar_changes: list[str] = field(default_factory=list)
+    """(fork) 待审的共演与库里不同 (``+名字|原因`` / ``-名字|原因``): 影片字段没变也要采用, 写库刮削整组替换共演记录才会更新. 演员字段锁着或要模型时不比."""
 
 
 def barred_sites(outcome: SandboxOutcome) -> frozenset[str]:
@@ -334,6 +338,22 @@ def _newly_excluded_stale(stored: Metadata, outcome: SandboxOutcome) -> list[str
     ]
 
 
+def _held_unmatched(snapshot: object) -> bool:
+    """(fork) 库里这份快照标着「没有正面一致」的 held."""
+    mark = snapshot.get(IDENTITY_MARK) if isinstance(snapshot, Mapping) else None
+    return isinstance(mark, Mapping) and mark.get("state") == "held" and mark.get("basis") == NO_POSITIVE_DIMENSION
+
+
+def _unheld_marks(stored: Metadata, outcome: SandboxOutcome) -> list[str]:
+    """(fork) 库里是 held (``no_positive_match``)、这次变成别的状态或没有标记的快照键: 字段没变也要采用, 标记和身份待审才改得掉."""
+    written = getattr(outcome, "written_raw", None) or {}
+    return [
+        key
+        for key, old in (stored.raw or {}).items()
+        if _held_unmatched(old) and (new := written.get(key)) is not None and not _held_unmatched(new)
+    ]
+
+
 def _rejudged_legacy_marks(stored: Metadata, outcome: SandboxOutcome) -> list[str]:
     """(fork) 旧格式身份标记 (``is_legacy_mark``) 这次去掉或换成新标记的快照键: 字段没变也要采用, 库里的标记才改得掉."""
     before: Mapping[str, Any] = stored.raw or {}
@@ -386,6 +406,7 @@ def compare(
     materialized: Materialized | None = None,
     stored_unmask: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
     stale_costar_names: Sequence[str] = (),
+    costar_changes: Sequence[str] = (),
     stale_hashes: Collection[str] = (),
     reparsed_sites: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
 ) -> Comparison:
@@ -446,8 +467,14 @@ def compare(
     rejudged = _rejudged_legacy_marks(stored, outcome)  # (fork)
     written = getattr(outcome, "written_raw", None) or {}
     result.identity_marks_cleared = sorted(key for key in rejudged if written[key].get(IDENTITY_MARK) is None)
+    result.identity_marks_unheld = sorted(set(_unheld_marks(stored, outcome)) - set(rejudged))  # (fork)
     result.identity_marks = sorted(
-        {*(getattr(outcome, "voided_witness_marks", None) or ()), *_newly_excluded_stale(stored, outcome), *rejudged}
+        {
+            *(getattr(outcome, "voided_witness_marks", None) or ()),
+            *_newly_excluded_stale(stored, outcome),
+            *rejudged,
+            *result.identity_marks_unheld,
+        }
     )
     if stored_unmask is not None:  # (fork) None = 调用方没给库里的记录, 不比
         for name, spans in (getattr(outcome, "unmask_spans", None) or {}).items():
@@ -459,6 +486,8 @@ def compare(
         result.unmask_records = sorted(result.unmask_missing)
     result.stale_costars = sorted(set(stale_costar_names))
     result.stale_hashes = sorted(set(stale_hashes))  # (fork)
+    if "actors" not in blocked and lock_name("actors") not in locked_now:  # (fork)
+        result.costar_changes = sorted(set(costar_changes))
     if (
         result.changed
         or result.source_changes
@@ -467,6 +496,7 @@ def compare(
         or result.unmask_records
         or result.stale_costars
         or result.stale_hashes
+        or result.costar_changes
     ):
         result.status = "differs"
     elif labels:
@@ -601,10 +631,14 @@ def candidate_digest(cmp: Comparison) -> str:
         body["_identity_marks"] = cmp.identity_marks
     if cmp.identity_marks_cleared:  # (fork)
         body["_identity_marks_cleared"] = cmp.identity_marks_cleared
+    if cmp.identity_marks_unheld:  # (fork)
+        body["_identity_marks_unheld"] = cmp.identity_marks_unheld
     if cmp.unmask_records:
         body["_unmask_records"] = cmp.unmask_records
     if cmp.stale_costars:
         body["_stale_costars"] = cmp.stale_costars
+    if cmp.costar_changes:  # (fork)
+        body["_costar_changes"] = cmp.costar_changes
     text = json.dumps(body, ensure_ascii=False, default=str, sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
@@ -637,8 +671,10 @@ def result_row(
             "unmask_missing": cmp.unmask_missing,
             "identity_marks": cmp.identity_marks,
             "identity_marks_cleared": cmp.identity_marks_cleared,  # (fork)
+            "identity_marks_unheld": cmp.identity_marks_unheld,  # (fork)
             "stale_costars": cmp.stale_costars,
             "stale_hashes": cmp.stale_hashes,
+            "costar_changes": cmp.costar_changes,
         }
         if cmp is not None
         and cmp.status == "differs"
@@ -649,6 +685,7 @@ def result_row(
             or cmp.identity_marks
             or cmp.stale_costars
             or cmp.stale_hashes
+            or cmp.costar_changes
         )
         else {}
     )
@@ -767,6 +804,7 @@ def _decode(row: dict[str, Any], *, with_detail: bool) -> dict[str, Any]:
         out["unmask_records"] = unpacked.get("unmask_records", [])
         out["stale_costars"] = unpacked.get("stale_costars", [])
         out["stale_hashes"] = unpacked.get("stale_hashes", [])  # (fork)
+        out["costar_changes"] = unpacked.get("costar_changes", [])  # (fork)
     return out
 
 

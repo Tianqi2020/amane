@@ -184,6 +184,7 @@
     "mgsEdition": {
       "badge": "MGS 配信版",
       "matched": "文件时长对上了 MGS 配信页的片长 ({{runtime}} 分钟): 配信版带特典, 比 DVD 长, 不是片长不符",
+      "bonus": "文件时长对上了普通版 {{base}} 分＋特典 {{bonus}} 分 (MGS 片名写明), 不是片长不符",
       "unmatched": "MGS 配信页片长 {{runtime}} 分钟, 与文件对不上"
     },
     "durationGap": {
@@ -412,6 +413,7 @@
       "mirror_unchecked": "只有 javbus 在官方之外写了她, 素人百科没取到这部片或这是总集编, 定不了, 请确认",
       "page_unverified": "演员页列了本片, 但那一页没核对过是不是她本人, 请确认",
       "page_counter": "演员页列了本片, 但有反证 (同番号另有一部片、一次要加好几人、页面写的共演者对不上、年代和她别的作品对不上, 或可能就是名单里的某人), 请确认",
+      "other_film": "演员页列的是同番号的另一部片",
       "before_debut": "演员页列了本片, 但本片发行早于她最早的作品, 请确认",
       "same_person": "是名单里某人的另一种写法或旧名",
       "replaced_by_full_name": "官方只写名, 名单里已换成全名",

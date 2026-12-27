@@ -155,6 +155,7 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("film-page-date", "2026-12-26T16:00:00Z", "", "资料页同番号的条目日期与片名都对不上的按另一部片处理"),
     ("edition-cover", "2026-12-26T16:00:00Z", "", "版次与文件不同的片商官网封面 (如特典版影片的普通版大封面): 与现用封面是同一张且明显更大的换上, 来源海报比官网海报小的一并换; 有这样封面的片重做图片"),
     ("unmask-review", "2026-12-26T18:30:00Z", "", "打码还原: 与 × * 紧挨的 ● 单独判; 词表补词、长汉字词可跨两段; 单一候选但全库没见过的也问模型; 没有能填的词的 ● 按类别保留, 认不出的进审核 (涉及学段、年龄的一律保留, 「幼」不再按词表填)"),
+    ("costar-own-rows", "2026-12-26T21:00:00Z", "", "共演: 资料页只认写着页面主人的行、角色标签拆开、同番号另一部片的人结案; 与主群硬冲突且标题无关的来源排除; MGS 特典版片长按普通版加特典对; 待审共演缺完整演员表来源的片补问一次"),
 )
 # fmt: on
 
@@ -188,6 +189,7 @@ MOVIE_RULES_REFETCH: dict[str, tuple[str, ...]] = {
     "PR425-nagae-rental": ("nagae",),
     "wayback-snapshots": ("wayback_official", "wayback_dmm"),
     "weak-cast": ("sougouwiki_film", "avbase", "avwiki", "minnano_film", "avwiki_perfect"),
+    "costar-own-rows": ("sougouwiki_film", "avbase", "avwiki", "minnano_film", "avwiki_perfect"),
 }
 """影片登记 -> 重算与采用做完后联网补取一次的来源 (``handlers/facet_rule_rerun.py``): 默认只给因「没取到它的名单」进了共演待审的片各排一次,
 存档站只给取到过网页却记成「没有」的片排; 列在 ``MOVIE_RULES_REFETCH_DATED`` 里的按日期挑."""
@@ -198,11 +200,15 @@ MOVIE_RULES_REFETCH_DATED: frozenset[str] = frozenset({"PR425-nagae-rental"})
 MOVIE_RULES_REFETCH_WEAK: frozenset[str] = frozenset({"weak-cast"})
 """补取对象是名单支持不足、还没问过完整演员表来源的片 (``aggregate/costar_gate.weakly_supported``); 不强制重取, 两站一致就停."""
 
+MOVIE_RULES_REFETCH_PENDING: frozenset[str] = frozenset({"costar-own-rows"})
+"""(fork) ``MOVIE_RULES_REFETCH`` 里对象按「有待审共演、完整演员表来源没问全」挑的 (``RuleChange.refetch_pending``)."""
+
 MOVIE_RULES_AFTER: dict[str, tuple[str, ...]] = {
     "PR367-weak-alias": ("PR367-actor",),
     "PR425-cast2": ("PR425-actor-costars",),  # 出演名单与补取读演员页重解析出的共演、别名
     "rerun-gaps": ("actor-page-costars",),  # 要读补取回来的演员页共演者
     "film-page-date": ("actor-film-page-date",),  # 要读演员页补上的条目日期与片名
+    "costar-own-rows": ("actor-page-own-rows",),
 }
 """影片登记 -> 要先重跑完的登记: 规则读演员重算的结果 (身份判定、别名), 自动重跑排在它们之后 (``handlers/facet_rule_rerun.py``)."""
 
@@ -222,6 +228,7 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "rerun-gaps",
         "unmask-review",
         "cast-mention-whole-name",
+        "costar-own-rows",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.

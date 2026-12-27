@@ -30,7 +30,7 @@ from ..aggregate.cast_ruling import named_in, writing_key
 from ..aggregate.costar_gate import COMPLETE_CAST_SITES, weakly_supported
 from ..aggregate.edition_decision import evidence_snapshots, snapshot_kinds
 from ..aggregate.engine import ARCHIVE_RESCUE_SITES, EDITION_COVER_SITES
-from ..aggregate.identity import is_legacy_mark
+from ..aggregate.identity import NO_POSITIVE_DIMENSION, is_legacy_mark
 from ..aggregate.latest_stage_name import may_have_newer_name
 from ..aggregate.media_urls import is_bare_host
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
@@ -115,6 +115,21 @@ async def _costar_pages(repo: Repository, lineage: LineageStore, sources: Source
 
 async def _other_film_entries(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     return await repo.films_with_other_film_entries()
+
+
+async def _open_costar_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork) 有待审或只凭资料页补进的共演、没有正面一致而被搁置的来源、片长待审的片."""
+    found = await repo.open_costar_film_ids() | await repo.pending_duration_metadata_ids()
+    async for metadata_id, raw in repo.iter_identity_marked_raws():
+        if any(
+            isinstance(snap, Mapping)
+            and isinstance(mark := snap.get(IDENTITY_MARK), Mapping)
+            and mark.get("state") == "held"
+            and mark.get("basis") == NO_POSITIVE_DIMENSION
+            for snap in raw.values()
+        ):
+            found.add(metadata_id)
+    return found
 
 
 async def _mention_changed(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
@@ -352,7 +367,11 @@ async def _unread_costar_pages(repo: Repository, actor_ids: Sequence[int]) -> se
 
 
 async def _undated_film_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
-    return await repo.actors_with_undated_film_pages(actor_ids)
+    return set(await repo.actors_with_undated_film_pages(actor_ids, sites=("sougouwiki",)))
+
+
+async def _outdated_own_rows(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    return await repo.actors_with_outdated_own_rows(actor_ids)
 
 
 async def _alias_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
@@ -632,6 +651,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "image-redo-wait": _image_waiting,
     "plot-voided-restore": _voided_plot_films,
     "unmask-review": _unmask_review_films,
+    "costar-own-rows": _open_costar_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,
@@ -650,6 +670,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-generic-chain": _generic_name_chains,
     "actor-cast-miscredit": _miscredited_names,
     "actor-borrowed-name": _borrowed_name_pages,
+    "actor-page-own-rows": _outdated_own_rows,
 }
 
 

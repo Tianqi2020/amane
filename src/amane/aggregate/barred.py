@@ -18,7 +18,7 @@ from .identity import is_nfo_tainted_mark, is_nfo_witness_mark
 from .rescue import RescueReason
 from .stale import IDENTITY_MARK, NARROWED_REASON
 
-_NOT_CONFLICT = frozenset({str(RescueReason.UNSURE), str(RescueReason.NO_REFERENCE), NARROWED_REASON})
+NOT_CONFLICT = frozenset({str(RescueReason.UNSURE), str(RescueReason.NO_REFERENCE), NARROWED_REASON})
 
 _IMAGE_KEYS = ("thumb_urls", "poster_urls", "trailer_urls", "extrafanart", "extrafanart_urls", "scene_images")
 """快照里放图片 / 预告片地址的键."""
@@ -37,7 +37,7 @@ def conflict_barred(snapshot: object) -> bool:
     mark = snapshot.get(IDENTITY_MARK)
     if not isinstance(mark, Mapping) or mark.get("state") not in ("excluded", "held"):
         return False
-    if str(mark.get("reason") or "") in _NOT_CONFLICT:
+    if str(mark.get("reason") or "") in NOT_CONFLICT:
         return False
     return not (is_nfo_witness_mark(mark) or is_nfo_tainted_mark(mark))
 

@@ -21,7 +21,8 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
 
 from ..enums import ActorGender
 from .actor_merge import (
@@ -35,7 +36,7 @@ from .given_name import given_fits, given_only
 from .identity import person_name_keys
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Sequence
 
     from ..crawlers.models import FilmActor
     from .actor_merge import ActorEntity
@@ -49,6 +50,7 @@ __all__ = [
     "batches",
     "official_cast_settled",
     "two_lists_agree",
+    "unasked_cast_sites",
     "upgrade_given_cast",
     "weakly_supported",
 ]
@@ -108,6 +110,12 @@ def official_cast_settled(
         for key, actors in others
         if site_group(key) != site_group(off_key)
     )
+
+
+def unasked_cast_sites(raw: Mapping[str, Any] | None) -> list[str]:
+    """(fork) 完整演员表来源里库里还没有快照的站 (按名字排序)."""
+    have = {key.split(":", 1)[0] for key in (raw or {})}
+    return sorted(site for site in COMPLETE_CAST_SITES if site not in have)
 
 
 def weakly_supported(

@@ -308,6 +308,7 @@ class CostarEntry(BaseModel):
             "actor_pages",
             "page_unverified",
             "page_counter",
+            "other_film",
             "list_backed",
             "mirror_unchecked",
             "before_debut",

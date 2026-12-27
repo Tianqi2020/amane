@@ -392,3 +392,69 @@ def test_a_name_is_mentioned_only_as_a_whole_name(written: str, found: bool) -> 
 @pytest.mark.parametrize("mark", ["＋", "+", "■", "*"])
 def test_symbols_between_names_break_them_apart(mark: str) -> None:
     assert writing_key("青空一花") in named_in([f"青空一花{mark}総集編"])
+
+
+def test_page_candidate_listed_for_another_film_with_the_same_number_is_closed():
+    """(fork) 另一部同番号片里的人: 资料页来的候选直接结案; 页面有同日同名本片的不受影响."""
+    elsewhere = [("山川三奈", "XQ-1 那一条是另一部片")]
+    sources = {"dmm": ["青空一花"], "javbus": ["青空一花"]}
+    closed = _rule(["青空一花"], sources, pages=[_page("山川三奈", ("sougouwiki",))], elsewhere=elsewhere)
+    assert not closed.added and _by_name(closed)["山川三奈"] == ("withdrawn", "other_film")
+    own = _rule(["青空一花"], sources, pages=[_page("山川三奈", ("sougouwiki",), same_work=True)], elsewhere=elsewhere)
+    assert _by_name(own)["山川三奈"][1] != "other_film"
+
+
+def test_excluded_source_sharing_a_name_with_the_list_is_not_another_film():
+    sources = {"dmm": ["青空一花"], "javbus": ["青空一花"]}
+    pages = [_page("山川三奈", ("sougouwiki",))]
+    other = _rule(["青空一花"], sources, pages=pages, excluded_lists=[(["山川三奈"], "javdb 那一份")])
+    assert _by_name(other)["山川三奈"] == ("withdrawn", "other_film")
+    shared = _rule(["青空一花"], sources, pages=pages, excluded_lists=[(["山川三奈", "青空一花"], "javdb 那一份")])
+    assert _by_name(shared)["山川三奈"][1] != "other_film"
+
+
+def test_given_name_only_does_not_identify_a_person_from_another_film():
+    sources = {"dmm": ["青空一花"], "javbus": ["青空一花"]}
+    result = _rule(["青空一花"], sources, pages=[_page("はるか", ("sougouwiki",))], elsewhere=[("はるか", "另一条")])
+    assert _by_name(result)["はるか"][1] != "other_film"
+
+
+def test_page_not_reread_yet_neither_adds_nor_waits():
+    """(fork) 没按现行解析重读过的页面单凭它不补人、不进待审; 另有别的页面时只去掉它这一处."""
+    sources = {"dmm": ["青空一花"], "javbus": ["青空一花"]}
+    alone = _page("山川三奈", ("avwiki_perfect",), unread=("avwiki_perfect",))
+    result = _rule(["青空一花"], sources, pages=[alone])
+    assert not result.added and "山川三奈" not in _by_name(result)
+    both = _page("山川三奈", ("avwiki_perfect", "javdb"), unread=("avwiki_perfect",))
+    added = _rule(["青空一花"], sources, pages=[both])
+    assert [keys for _, keys in added.added] == [("javdb",)]
+
+
+def test_number_known_to_be_shared_holds_an_undated_page():
+    """(fork) 这个番号还有另一部片、或没重读过的页面也给它挂了人: 没写日期片名的页面 (如 avbase) 不直接补人."""
+    sources = {"dmm": ["青空一花"], "javbus": ["青空一花"]}
+    undated = _page("山川三奈", ("avbase",))
+    shared = _rule(["青空一花"], sources, pages=[undated], elsewhere=[("白石二葉", "XQ-1 那一条是另一部片")])
+    assert not shared.added and _by_name(shared)["山川三奈"] == ("pending", "page_counter")
+    names = ("白石二葉", "黒木四季")
+    waiting = [_page(n, ("avwiki_perfect",), unread=("avwiki_perfect",)) for n in names]
+    crowded = _rule(["青空一花"], sources, pages=[undated, *waiting])
+    assert not crowded.added and _by_name(crowded) == {"山川三奈": ("pending", "page_counter")}
+
+
+def test_page_added_person_stays_until_shown_wrong():
+    """(fork) 名单上已有、当初只凭资料页补进的人: 只是依据有疑点的留着并写明疑点; 查明是另一部片的照样去掉."""
+    sources = {"dmm": ["青空一花"], "javbus": ["青空一花"]}
+    where = [("白石二葉", "XQ-1 那一条是另一部片")]
+    for person in (
+        _page("山川三奈", ("avbase",), listed=True),  # 新来的会因同番号另有一部片转待审
+        _page("山川三奈", ("avwiki_perfect",), unread=("avwiki_perfect",), listed=True),
+    ):
+        result = _rule(["青空一花"], sources, pages=[person], elsewhere=where)
+        assert _by_name(result)["山川三奈"] == ("adopted", "actor_pages")
+        assert "没查明是错的" in next(e["basis"] for e in result.entries if e["name"] == "山川三奈")
+    wrong = [("山川三奈", "XQ-1 那一条是另一部片")]
+    unverified = _rule(["青空一花"], sources, pages=[PagePerson("山川三奈", ("avbase",), listed=True)])
+    assert not unverified.added and _by_name(unverified)["山川三奈"] == ("pending", "page_unverified")
+    gone = _rule(["青空一花"], sources, pages=[_page("山川三奈", ("avbase",), listed=True)], elsewhere=wrong)
+    assert not gone.added and _by_name(gone)["山川三奈"] == ("withdrawn", "other_film")

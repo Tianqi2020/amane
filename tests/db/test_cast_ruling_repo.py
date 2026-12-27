@@ -213,7 +213,8 @@ async def test_a_page_entry_for_another_film_with_the_same_number_is_neither_evi
     for name, entry in cases.items():
         await _actor(repo, name, {"sougouwiki": ["XQ-700"]}, film_entries={"XQ-700": entry})
 
-    assert [row[0] for row in await repo.get_film_page_people("XQ-700")] == ["海野二葉", "青空一花"]
+    rows = await repo.get_film_page_people("XQ-700")
+    assert [row[0] for row in rows if not row[10]] == ["海野二葉", "青空一花"]
     assert await repo.films_with_other_film_entries() == {meta.id}
     [other] = await repo.get_actors_by_names(["山川三奈"])
     assert other.id is not None
@@ -230,5 +231,82 @@ async def test_only_page_added_actors_with_undated_pages_are_reread(repo: Reposi
     await _page_added(repo, "XQ-710", "山川三奈")
     await _page_added(repo, "XQ-711", "海野二葉")
 
-    assert await repo.actors_with_undated_film_pages() == {undated}
-    assert await repo.actors_with_undated_film_pages([unused]) == set()
+    assert await repo.actors_with_undated_film_pages() == {undated: ["sougouwiki"]}
+    assert await repo.actors_with_undated_film_pages([unused]) == {}
+
+
+@pytest.mark.asyncio
+async def test_another_film_entry_people_and_open_costar_queries(repo: Repository) -> None:
+    """(fork) 另一部片条目里的人 (含同条目出演者) 单独带出; 规则重跑挑片挑人的查询."""
+    meta = await repo.upsert_metadata(
+        number="XQ-900", title="架空の物語 その二", release="2024-03-29", actors=["青空一花"]
+    )
+    assert meta.id is not None
+    costars = {"XQ-900": ["森野四葉", "甲野花子　妻：乙川桜"]}
+    owner = await _actor(
+        repo,
+        "山川三奈",
+        {"sougouwiki": ["XQ-900"]},
+        film_entries={"XQ-900": "2015-07-17 ぜんぜん別の作品の題名"},
+        film_costars=costars,
+    )
+    rows = await repo.get_film_page_people("XQ-900")
+    assert {row[0] for row in rows if row[10]} == {"山川三奈", *costars["XQ-900"]}
+    assert await repo.actors_with_outdated_own_rows([owner]) == {owner}
+    assert await repo.open_costar_film_ids() == set()
+    assert await repo.films_with_unasked_pending_costars() == []
+    entry = {
+        "name": "森野四葉",
+        "status": "pending",
+        "reason": "single_source",
+        "sources": ["javbus"],
+        "groups": [],
+        "written": {},
+    }
+    await repo.replace_costar_records(meta.id, [entry])
+    assert await repo.open_costar_film_ids() == {meta.id}
+    [(number, _, _, sites)] = await repo.films_with_unasked_pending_costars()
+    assert number == "XQ-900" and "avbase" in sites
+
+
+@pytest.mark.asyncio
+async def test_dated_wiki_entry_proves_this_film_for_the_owner_and_her_costars(repo: Repository) -> None:
+    """(fork) 素人百科页本番号条目与本片日期相近、片名对得上: 就是本片, 她写的共演者同样算."""
+    await repo.upsert_metadata(number="XQ-901", title="【限定】架空の物語 その三の長い題名", release="2024-03-29")
+    await _actor(
+        repo,
+        "山川三奈",
+        {"sougouwiki": ["XQ-901"]},
+        film_entries={"XQ-901": "2024-03-29 架空の物語 その三の長い題名"},
+        film_costars={"XQ-901": ["森野四葉"]},
+    )
+    rows = {row[0]: PagePerson(*row) for row in await repo.get_film_page_people("XQ-901")}
+    assert rows["山川三奈"].same_work and rows["森野四葉"].same_work
+
+
+@pytest.mark.asyncio
+async def test_unread_avwiki_page_is_flagged_and_queued_for_rereading(repo: Repository) -> None:
+    await repo.upsert_metadata(number="XQ-902", title="架空の物語 その四", release="2024-03-29")
+    actor = await _actor(repo, "山川三奈", {"avwiki_perfect": ["XQ-902"]})
+    await _actor(repo, "海野二葉", {"avwiki_perfect": ["XQ-902"]}, film_costars_read=True)
+    rows = {row[0]: PagePerson(*row) for row in await repo.get_film_page_people("XQ-902")}
+    assert rows["山川三奈"].unread == ("avwiki_perfect",) and rows["海野二葉"].unread == ()
+    assert await repo.actors_with_unread_film_pages("XQ-902") == {actor: ["avwiki_perfect"]}
+
+
+@pytest.mark.asyncio
+async def test_unread_page_used_by_an_open_costar_row_is_outdated(repo: Repository) -> None:
+    meta = await repo.upsert_metadata(number="XQ-903", actors=["青空一花"])
+    assert meta.id is not None
+    actor = await _actor(repo, "山川三奈", {"avwiki_perfect": ["XQ-903"]})
+    assert await repo.actors_with_outdated_own_rows([actor]) == set()
+    entry = {
+        "name": "山川三奈",
+        "status": "pending",
+        "reason": "single_source",
+        "sources": ["avwiki_perfect"],
+        "groups": [],
+        "written": {},
+    }
+    await repo.replace_costar_records(meta.id, [entry])
+    assert await repo.actors_with_outdated_own_rows([actor]) == {actor}

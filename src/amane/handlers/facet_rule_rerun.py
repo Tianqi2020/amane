@@ -45,10 +45,12 @@ from .models import (
     ScrapePayload,
     SeriesRefreshPayload,
 )
+from .online_check import askable_sites
 from .rule_rerun import pending_movie_rules, queue_rule_rerun, reparse_sites
 from .rule_targets import actor_targets, weak_casts
 
 if TYPE_CHECKING:
+    from ..config import HotSettings
     from ..db.repository import Repository
     from ..lineage.store import LineageStore
     from ..parsing import ContentType
@@ -136,11 +138,13 @@ class FacetRuleRerun:
         changes: Sequence[RuleChange] = RULE_CHANGES,
         *,
         get_sources: Callable[[], SourcesStore | None] = lambda: None,
+        get_hot: Callable[[], HotSettings] | None = None,
         started_at: datetime | None = None,
     ) -> None:
         self._repo = repo
         self._get_store = get_store
         self._get_sources = get_sources
+        self._get_hot = get_hot  # (fork) 排定向刮削前按路由与番号挑站
         self._all = tuple(changes)
         self._changes = tuple(c for c in changes if c.subject == "facet")
         self._actor_changes = tuple(c for c in changes if c.subject == "actor")
@@ -237,7 +241,18 @@ class FacetRuleRerun:
             return False
         wanted: dict[tuple[str, ContentType, str], list[str]] = {}
         forced: dict[tuple[str, ContentType, str], list[str]] = {}  # 要强制重取的片与站 (点名站一定要问)
+        named: set[tuple[str, ContentType, str]] = set()  # 只点名问、不强制重取的片
         for change in pending:
+            if change.refetch_pending:
+                for number, content_type, variant, missing in await self._repo.films_with_unasked_pending_costars():
+                    film = (number, content_type, variant)
+                    listed = [site for site in change.refetch if site in missing]
+                    hot = self._get_hot() if self._get_hot is not None else None
+                    if asked := await askable_sites(hot, self._get_sources(), number, content_type, None, listed):
+                        named.add(film)
+                        sites = wanted.setdefault(film, [])
+                        sites.extend(site for site in asked if site not in sites)
+                continue
             if change.refetch_weak:  # 只算一次: 片按缺口条件挑, 站全部点名
                 for film in await self._films_weakly_cast():
                     sites = wanted.setdefault(film, [])
@@ -265,7 +280,7 @@ class FacetRuleRerun:
                     only_sites=sites,
                     # 以前答过「没有」的、库里有没写出演者的旧快照的, 都要真的再问; 按缺口挑的片照现行缺口规则请求, 两站一致就停
                     fresh_sites=forced.get((number, content_type, variant), []),
-                    ask_named=(number, content_type, variant) in forced,
+                    ask_named=(number, content_type, variant) in forced or (number, content_type, variant) in named,
                     no_organize=True,
                 ).model_dump(mode="json"),
             )

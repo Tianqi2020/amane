@@ -4,6 +4,7 @@
 """
 
 import re
+import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -17,6 +18,7 @@ __all__ = [
     "DurationGap",
     "DurationGapKind",
     "DurationMismatch",
+    "bonus_runtime_hits",
     "copy_group_key",
     "copy_groups",
     "duration_judgeable",
@@ -24,6 +26,7 @@ __all__ = [
     "is_far_duration",
     "judge_duration_group",
     "matching_site_runtimes",
+    "mgs_bonus_minutes",
     "mgs_runtime_sites",
 ]
 
@@ -185,6 +188,37 @@ def matching_site_runtimes(
         and rt is not None
         and judge_duration_group(rt, durations, percent=percent, minutes=minutes) is None
         and duration_judgeable(rt, durations)
+    }
+
+
+_BONUS_MINUTES = re.compile(r"\+\s*(\d{1,3})\s*分")
+
+
+def mgs_bonus_minutes(title: str | None) -> int | None:
+    """(fork) MGS 配信页片名写明的特典分钟数 (「【MGSだけのおまけ映像付き+30分】」); 没写为 ``None``."""
+    match = _BONUS_MINUTES.search(unicodedata.normalize("NFKC", title or ""))
+    return int(match.group(1)) or None if match else None
+
+
+def bonus_runtime_hits(
+    site_runtimes: Mapping[str, int | None],
+    durations: Sequence[float | None],
+    bonus: int,
+    *,
+    percent: float,
+    minutes: float,
+) -> dict[str, int]:
+    """(fork) MGS 配信版比普通版多 ``bonus`` 分钟的特典: 哪些非 MGS 来源的片长加上它和文件总时长对得上 (站名 -> 普通版片长)."""
+    plus = {
+        site: rt + bonus
+        for site, rt in site_runtimes.items()
+        if site not in MGS_RUNTIME_SITES and rt is not None and rt > 0
+    }
+    return {
+        site: total - bonus
+        for site, total in plus.items()
+        if judge_duration_group(total, durations, percent=percent, minutes=minutes) is None
+        and duration_judgeable(total, durations)
     }
 
 

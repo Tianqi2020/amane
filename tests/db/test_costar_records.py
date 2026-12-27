@@ -443,3 +443,24 @@ async def test_fill_only_film_table_is_not_counter_evidence(repo: Repository) ->
         actor_id = actor.id
     verdicts = await repo.costar_identity_check({"老演员": {actor_id}}, "NOW-001", exclude_metadata_id=cur.id)
     assert verdicts["老演员"][0] != "unknown"
+
+
+def test_pending_costar_changes_compares_what_a_rewrite_would_leave() -> None:
+    """(fork) 重算比待审: 用户撤回过的不算新增, 这次没取到的来源给出的不算没了."""
+    from amane.db.models import CostarRecord, CostarStatus
+    from amane.db.repos.costars import pending_costar_changes
+
+    def row(name: str, status: CostarStatus, reason: str, sources: list[str]) -> CostarRecord:
+        return CostarRecord(metadata_id=1, name=name, status=status, reason=reason, sources=sources, written={})
+
+    rows = [
+        row("甲野花子", CostarStatus.PENDING, "page_counter", ["sougouwiki"]),
+        row("乙川桜", CostarStatus.REVOKED, "single_source", ["javbus"]),
+        row("丙田泉", CostarStatus.PENDING, "single_source", ["javbus"]),
+    ]
+    entries = [
+        {"name": "甲野花子", "status": "withdrawn", "reason": "other_film"},
+        {"name": "乙川桜", "status": "pending", "reason": "single_source"},
+    ]
+    assert pending_costar_changes(rows, entries, None, {"javbus"}) == ["-甲野花子|page_counter"]
+    assert pending_costar_changes(rows, entries) == ["-丙田泉|single_source", "-甲野花子|page_counter"]

@@ -24,6 +24,7 @@ from ..crawlers.models import FileDuration, MediaMetadata
 from ..crawlers.same_number import CLOSEST_MAX_MINUTES, RUNNER_UP_MIN_MINUTES, RUNNER_UP_RATIO, clearly_closer
 from ..enums import ActorGender, SiteName
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
+from ..utils.film_page_date import unrelated_titles  # (fork)
 from ..utils.name_key import match_key
 from .actor_merge import ActorEntity, site_group
 from .given_name import given_fits, given_only  # (fork)
@@ -1729,7 +1730,9 @@ def judge_sites(
                 sorted(screen.excluded),
                 f"文件时长与 {'、'.join(sorted(screen.matched))} 吻合, 与 {'、'.join(sorted(screen.excluded))} 差很远且判为不同片",
             )
-    judgement.held.update(_unconfirmed_holds(views, judgement, witness.file_duration if witness is not None else None))
+    unconfirmed = _unconfirmed_holds(views, judgement, witness.file_duration if witness is not None else None)
+    for site, ex in unconfirmed.items():  # (fork) 与主群另有硬冲突的直接排除, 不挂待审
+        (judgement.held if ex.needs_review else judgement.excluded)[site] = ex
     return judgement
 
 
@@ -1737,6 +1740,37 @@ NO_POSITIVE_DIMENSION = "no_positive_match"
 """没有任何一个维度正面印证 (``SiteExclusion.dimensions``): 不冲突不等于同一片."""
 POSITIVE_RUNTIME_MINUTES = 3
 """片长只在差不超过这么多分钟时才算正面一致 (``RUNTIME_TOLERANCE_*`` 的容差只用来判不冲突)."""
+NO_POSITIVE_CONFLICT_BASIS = "no_positive_conflict"
+"""(fork) 没有正面一致之外还与主群硬冲突 (见 ``_hard_conflict``): 直接排除 (``SiteExclusion.basis``), 不挂待审."""
+
+
+def _unrelated_to_all(view: SiteView, mains: Sequence[SiteView]) -> bool:
+    """(fork) ``view`` 与主群里每个含假名的标题都完全无关 (至少有一个可比)."""
+    ours = _plain_title_key(view)
+    if not _kana_count(ours):
+        return False
+    others = [key for m in mains if _kana_count(key := _plain_title_key(m))]
+    if not others or len(ours) < 8 or any(len(key) < 8 for key in others):
+        return False
+    return all(unrelated_titles(ours, key) for key in others)
+
+
+def _hard_conflict(
+    view: SiteView,
+    pairs: Sequence[tuple[SiteView, PairComparison]],
+    file_duration: FileDuration | None,
+) -> bool:
+    """(fork) 主群有两个以上独立站点组、标题完全无关, 且片商不同, 或片长与文件对不上而主群有站对得上."""
+    mains = [m for m, _ in pairs]
+    if len({site_group(m.site) for m in mains}) < 2 or not _unrelated_to_all(view, mains):
+        return False
+    if any(p.maker_conflict for _, p in pairs) and not any(_maker_agrees(m, view) for m in mains):
+        return True
+    return (
+        file_duration is not None
+        and file_duration.matches(view.runtime) is False
+        and any(file_duration.matches(m.runtime) for m in mains)
+    )
 
 
 def _positive_agreement(pair: PairComparison, a: SiteView, b: SiteView) -> bool:
@@ -1771,7 +1805,8 @@ def no_positive_holds(
     file_duration: FileDuration | None,
 ) -> dict[str, SiteExclusion]:
     """``views`` 里不在 ``taken`` (主群与已有处置的站) 中的非权威站, 与主群 (``main_views``) 每一站都没有正面一致的维度 -> held
-    (``basis = no_positive_match``). 第一段 (``judge_sites``) 与第二段新站 (``judge_new_sites``) 同一口径.
+    (``basis = no_positive_match``); (fork) 另有硬冲突的 (``_hard_conflict``) 改为排除 (``needs_review`` 为假, ``basis =
+    no_positive_conflict``), 调用方按 ``needs_review`` 分开. 第一段 (``judge_sites``) 与第二段新站 (``judge_new_sites``) 同一口径.
 
     片长与文件时长只差 3 分钟内的站 (文件本身就是正面印证) 不 held; 主群为空时不处理. 权威站另有降级 / 存疑的口径, 不在这里."""
     if not main_views:
@@ -1790,9 +1825,11 @@ def no_positive_holds(
         pairs = [(m, compare_views(m, v)) for m in main_views]
         if any(_positive_agreement(p, m, v) for m, p in pairs):
             continue
-        ex = _build(v, main_views, pairs, [], needs_review=True)
+        hard = _hard_conflict(v, pairs, file_duration)  # (fork)
+        differ = [(m, p) for m, p in pairs if p.conflict or p.maker_conflict] if hard else []
+        ex = _build(v, main_views, pairs, differ, needs_review=not hard)
         ex.dimensions = [NO_POSITIVE_DIMENSION]
-        ex.basis = NO_POSITIVE_DIMENSION
+        ex.basis = NO_POSITIVE_CONFLICT_BASIS if hard else NO_POSITIVE_DIMENSION
         out[v.site] = ex
     return out
 
@@ -1902,7 +1939,9 @@ def judge_new_sites(
             (v for v in new_views if v.site not in cands and v.site not in disputed), main_views, wrong
         )
     )
-    held = no_positive_holds(new_views, main_views, {*cands, *excluded, *disputed}, file_duration)
+    unconfirmed = no_positive_holds(new_views, main_views, {*cands, *excluded, *disputed}, file_duration)
+    excluded.update({site: ex for site, ex in unconfirmed.items() if not ex.needs_review})  # (fork)
+    held = {site: ex for site, ex in unconfirmed.items() if ex.needs_review}
     return NewSites(excluded, disputed, held, reissue)
 
 

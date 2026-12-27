@@ -14,7 +14,8 @@ from amane.aggregate.models import FetchAttempt
 from amane.config.manager import HotSettings
 from amane.crawlers.http import CapturedPage
 from amane.crawlers.models import MediaMetadata
-from amane.db.models import TaskStatus, TaskType
+from amane.db.models import Metadata, TaskStatus, TaskType
+from amane.db.repos import HoldEntry
 from amane.db.repos.rescue_failures import NAMED_ASK, RescueOutcome
 from amane.db.repos.rule_reruns import RERUN_ALREADY_QUEUED, RuleRecompute
 from amane.handlers import ScrapePayload
@@ -25,7 +26,7 @@ from amane.handlers.rule_rerun import pending_movie_rules
 from amane.lineage.rule_changes import RULE_CHANGES, RuleChange
 from amane.net.errors import FailureReason, SourceError
 from amane.parsing import ContentType
-from amane.sources.answered import invalid_before
+from amane.sources.answered import SiteAnswer, invalid_before
 from amane.sources.pages import RawPageStore
 from amane.sources.store import SourcesStore
 
@@ -520,3 +521,57 @@ async def test_only_truncated_film_lists_may_be_refetched(repo: Repository) -> N
         p["offline"] is True and p["reparse_sites"] == ["sougouwiki", "avwiki_perfect"] for p in payloads.values()
     )
     assert [payloads[i].get("refetch_sites") for i in ids] == [["sougouwiki"], None, None]
+
+
+async def _pending_film(repo: Repository, number: str) -> Any:
+    meta = await repo.upsert_metadata(number=number, title="t", content_type=ContentType.CENSORED)
+    assert meta.id is not None
+    entry = {"name": "山川三奈", "status": "pending", "reason": "single_source"}
+    await repo.replace_costar_records(meta.id, [entry | {"sources": [], "groups": [], "written": {}}])
+    return meta
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_unasked_cast_followup_names_only_sites_that_can_answer(
+    repo: Repository, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = _env(repo, resource_store, monkeypatch, sougouwiki_film=_Site("w"), avbase=_Site("a"))
+    meta = await _pending_film(repo, "MIDV-123")
+    payload = ScrapePayload(number="MIDV-123", content_type=ContentType.CENSORED)
+
+    async def remembered(*_: Any) -> Any:
+        return {"MIDV-123": {"avbase": SiteAnswer(miss_at=datetime.now(UTC))}}
+
+    monkeypatch.setattr("amane.handlers.online_check.load_movie_answers", remembered)
+
+    [task] = await env.handler._unasked_cast_followups(payload, "", meta, partial=False)
+
+    assert task.payload["only_sites"] == ["sougouwiki_film"]  # avbase 答过没有; 其余没有爬虫
+    env.factory.sites.clear()
+    assert await env.handler._unasked_cast_followups(payload, "", meta, partial=False) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_pending_refetch_skips_paused_and_discarded_films(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _pending_film(repo, "XQ-001")
+    await _pending_film(repo, "XQ-002")
+    gone = await _pending_film(repo, "XQ-003")
+    await repo.add_processing_holds([HoldEntry("XQ-002")], initialize=True)
+    async with repo._write_session() as session:
+        row = await session.get(Metadata, gone.id)
+        assert row is not None
+        row.discarded_at = datetime.now(UTC)
+        session.add(row)
+        await session.commit()
+    create = AsyncMock(return_value=1)
+    monkeypatch.setattr(repo, "create_rerun_group", create)
+    monkeypatch.setattr(repo, "rerun_groups", AsyncMock(return_value=[]))
+
+    await FacetRuleRerun(repo, lambda: None, get_hot=HotSettings)._queue_refetch({"costar-own-rows"})
+
+    assert create.await_args is not None
+    [(task_type, data)] = create.await_args.args[2]
+    assert task_type is TaskType.SCRAPE and data["number"] == "XQ-001"
+    assert data["only_sites"] and set(data["only_sites"]) <= COMPLETE_CAST_SITES

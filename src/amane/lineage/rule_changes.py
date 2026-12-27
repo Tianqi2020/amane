@@ -34,6 +34,7 @@ from .rule_changes_movie import (
     MOVIE_RULES_AFTER,
     MOVIE_RULES_REFETCH,
     MOVIE_RULES_REFETCH_DATED,
+    MOVIE_RULES_REFETCH_PENDING,
     MOVIE_RULES_REFETCH_WEAK,
     MOVIE_RULES_REPARSE,
 )  # (fork) 影片规则登记数据
@@ -82,6 +83,8 @@ class RuleChange:
     """(fork) 影片登记: ``refetch`` 的对象是实体发售日取自该站快照的片; 默认是因没取到该站名单进了共演待审的片."""
     refetch_weak: bool = False
     """(fork) 影片登记: ``refetch`` 的对象是名单支持不足、没问过完整演员表来源的片 (按现行缺口条件挑)."""
+    refetch_pending: bool = False
+    """(fork) 影片登记: ``refetch`` 的对象是有待审共演、还有完整演员表来源没快照的片, 每部只问缺的站."""
     refetch_truncated: tuple[str, ...] = ()
     """(fork) 演员登记: ``reparse`` 里的站没存原文时, 只给作品表被旧上限截断的演员联网补抓 (``refetch`` 是给所有人)."""
 
@@ -351,6 +354,18 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         note="旧快照没解析过作品表的共演者、也多半没存原页; 只补取用得上的演员, 约 60 次请求",
     ),
     RuleChange(
+        id="actor-page-own-rows",
+        title="资料页只认写着页面主人的行 (avwiki_perfect)、条目里的角色标签拆开 (素人百科)",
+        effective_at=datetime(2026, 12, 26, 21, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        reparse=("avwiki_perfect", "sougouwiki"),
+        refetch=("avwiki_perfect", "sougouwiki"),
+        affected_only=True,
+        note="按页面原文重新解析; 只有没存原文的才请求, 只补取用得上的演员 (几十位)",
+    ),
+    RuleChange(
         id="actor-alias-page-fill",
         title="页面主名是已知别名、完整生日与核对通过的页面一致: 照用, 只填空; 维基简介开头的消歧义模板报错去掉",
         effective_at=datetime(2026, 12, 26, 6, 0, tzinfo=UTC),
@@ -477,6 +492,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
             refetch=MOVIE_RULES_REFETCH.get(rule_id, ()),
             refetch_dated=rule_id in MOVIE_RULES_REFETCH_DATED,
             refetch_weak=rule_id in MOVIE_RULES_REFETCH_WEAK,
+            refetch_pending=rule_id in MOVIE_RULES_REFETCH_PENDING,
         )
         for rule_id, at, commit, title in MOVIE_RULES
     ),
