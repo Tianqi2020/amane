@@ -375,7 +375,7 @@ def test_arrange_cover_prefers_dvd_jacket(urls: list[str], barred: tuple[str, ..
     assert sorted(got.thumbs) == sorted(urls)
 
 
-@pytest.mark.parametrize("content_type", [ContentType.CENSORED, ContentType.AMATEUR])
+@pytest.mark.parametrize("content_type", [ContentType.CENSORED, ContentType.UNCENSORED])
 @pytest.mark.asyncio
 async def test_pipeline_dvd_jacket_over_16_9(
     resource_store: ResourceStore, tmp_path: Path, content_type: ContentType

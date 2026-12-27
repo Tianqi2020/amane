@@ -989,10 +989,12 @@ async def _materialize_images(
     no_cover = False  # (fork) 只有竖图, 封套留空
     if want_thumb and ordered_thumbs and pinned_thumbs is None:
         # (fork) 竖图不当封套 (``cover_orient.arrange_cover``): 有横图提到最前; 一张都没有时封套留空, 最大的竖图当海报.
-        # 16:9 这类比 DVD 封套宽的排在 DVD 封套后面.
+        # 16:9 这类比 DVD 封套宽的排在 DVD 封套后面, 这条只在验封面时做 (没有封套的类型、关了封面校验的照旧首张即用).
         sizes = await cached_sizes(store, ordered_thumbs[:1])
         front = sizes[ordered_thumbs[0]]
-        if orientation_of(front) is Orientation.PORTRAIT or is_wider_than_jacket(front) or HD_BEATS_DVD_TIER:
+        if orientation_of(front) is Orientation.PORTRAIT or (
+            verify_cover and (is_wider_than_jacket(front) or HD_BEATS_DVD_TIER)
+        ):
             # 类型不验封面时只下过首张: 其余的补下了才知道横竖 (下过的直接用缓存)
             for url in ordered_thumbs[1:]:
                 await store.acquire(url, client, recheck_hours=None, kind="cover", size_policy=policy)
