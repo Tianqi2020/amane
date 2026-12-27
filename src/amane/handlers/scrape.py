@@ -147,7 +147,7 @@ from ..db.repos.unmask import decisions_by_field
 from ..db.siblings import match_sibling, year_of
 from ..enums import ActorGender, DownloadableResource, Language, MetadataField, SiteName
 from ..lineage import runtime as lineage_runtime
-from ..lineage.first_layer import FirstLayer, match_first_layer  # (fork)
+from ..lineage.first_layer import FirstLayer, held_in_current, match_first_layer  # (fork)
 from ..lineage.guard import lineage_write
 from ..lineage.image_drift import (
     covers_digest,
@@ -1707,6 +1707,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         adopt_kept -= keep_back.fields
         image_kept -= keep_back.fields
         model_kept_links = model_kept_links and not keep_back.links
+        await self._keep_unread_links(result, prior, incoming_raw, payload.number)  # (fork)
         async with lineage_write("scrape", manual_record=True):
             meta = await self._repo.upsert_metadata(
                 number=payload.number,
@@ -3430,6 +3431,44 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             metadata.item_origins[local] = original
             if source is not None:
                 metadata.item_sources.setdefault("poster_urls", {})[local] = source
+
+    async def _keep_unread_links(
+        self, result: AggregateResult, prior: Any, raw: Mapping[str, Any], number: str
+    ) -> None:
+        """只在来源库有快照、``raw`` 里没有的站, 联网刮削读不到它 (离线刮削与重算才读), 结果里没有它的链接与站内编号:
+        照库里现值保留, 不因为这次没读就删掉. 这次取到了它 (在 ``raw`` 里) 或身份判定挡下的不在其内."""
+        store = sources_runtime.get_store()
+        if store is None or prior is None or prior.id is None:
+            return
+        blocked = {
+            key
+            for entry in (*result.excluded_sources, *result.held_sources)
+            for key in (entry.get("site"), *(entry.get("cache_keys") or ()))
+        }
+        blocked |= {item.get("key") for item in result.rescue_report if item.get("status") == "discarded"}
+        missing = [
+            (name, key, value, target)
+            for name, stored, target in (
+                ("source_urls", prior.source_urls, result.metadata.source_urls),
+                ("external_ids", prior.external_ids, result.metadata.external_ids),
+            )
+            for key, value in (stored or {}).items()
+            if key not in target
+            and key not in raw
+            and key not in (prior.raw or {})
+            and not blocked & {key, key.split(":", 1)[0]}
+        ]
+        if not missing:
+            return
+        try:
+            by_number = len(await self._repo.list_metadata_by_number(number)) < 2
+            versions = await store.movie_snapshot_versions(prior.id, number, by_number=by_number)
+        except Exception:
+            current().warning("stored links unchecked, sources unreadable", number=number, exc_info=True)
+            return
+        for name, key, value, target in missing:
+            if held_in_current(versions, name, key, value):
+                target[key] = value
 
     @staticmethod
     def _carry_released(raw: dict[str, dict[str, Any]], prior: Any) -> dict[str, dict[str, Any]]:

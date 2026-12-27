@@ -146,6 +146,12 @@ def _holds(payload: Mapping[str, Any], name: str, wanted: Sequence[Any]) -> bool
     return any(item is not None and item in have for item in wanted)
 
 
+def held_in_current(versions: Sequence[SnapshotVersion], field_name: str, key: str, value: Any) -> bool:
+    """第一层里这个站现行的快照有没有给过这个链接 / 站内编号."""
+    current = match_snapshots(None, [v for v in versions if v.current])
+    return current.link_holder({"field": field_name, "item_group": key, "value": json.dumps(value)}) is not None
+
+
 def match_snapshots(raw: Mapping[str, Any] | None, versions: Sequence[SnapshotVersion]) -> FirstLayer:
     """``raw`` 逐站认第一层的行; ``versions`` 是这部片在来源库的全部快照行 (含已被取代的)."""
     out = FirstLayer()

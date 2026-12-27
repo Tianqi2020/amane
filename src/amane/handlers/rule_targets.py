@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from datetime import date, timedelta
 from typing import TYPE_CHECKING
@@ -49,6 +50,7 @@ from ..crawlers.actor.avbase_credits import label_alias
 from ..crawlers.editions import EditionKind
 from ..crawlers.models import FilmActor, MediaMetadata
 from ..enums import ActorGender, MetadataField, SiteName
+from ..lineage.first_layer import held_in_current
 from ..lineage.recompute import RESULTS, differs_movie_ids
 from ..lineage.store import TRANSLATIONS, VALUES
 from ..lineage.translation_link import made_from_voided_text
@@ -195,6 +197,38 @@ async def _unrecorded_origins(repo: Repository, lineage: LineageStore, sources: 
             if link or (sha is not None and sha not in known)
         }
     return await _films_numbered(repo, found)
+
+
+async def _lost_links(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """第二层记过、影片现值里没了的链接 / 站内编号, 而那个站只在来源库有快照 (``raw`` 里没有) 且现行快照仍给着它的片."""
+    if sources is None:
+        raise RuntimeError("来源库未就绪, 规则重跑留到下次")  # 抛出 = 登记不记完成
+    conn = await lineage.connection()
+    async with conn.execute(
+        f"SELECT DISTINCT number, variant, field, item_group, value FROM {VALUES} "
+        "WHERE superseded_by IS NOT NULL AND field IN ('source_urls', 'external_ids') AND item_group IS NOT NULL"
+    ) as cursor:
+        history: dict[str, list[tuple[str, str, str, object]]] = {}
+        for number, variant, name, key, value in await cursor.fetchall():
+            history.setdefault(str(number), []).append((str(variant or ""), str(name), str(key), json.loads(value)))
+    live = await repo.live_metadata_ids()
+    found: set[int] = set()
+    for metadata_id, number in (await repo.get_metadata_numbers(sorted(live))).items():
+        if number not in history or (meta := await repo.get_metadata(metadata_id)) is None:
+            continue
+        stored = {"source_urls": meta.source_urls or {}, "external_ids": meta.external_ids or {}}
+        lost = [
+            (name, key, value)
+            for variant, name, key, value in history[number]
+            if variant == (meta.variant or "") and key not in stored[name] and key not in (meta.raw or {})
+        ]
+        if not lost:
+            continue
+        by_number = len(await repo.list_metadata_by_number(number)) < 2
+        versions = await sources.movie_snapshot_versions(metadata_id, number, by_number=by_number)
+        if any(held_in_current(versions, *item) for item in lost):
+            found.add(metadata_id)
+    return found
 
 
 async def _films_numbered(repo: Repository, found: Collection[str]) -> set[int]:
@@ -703,6 +737,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "costar-own-rows": _open_costar_films,
     "unmask-school-restore": _unmask_school_films,
     "lineage-resync": _unrecorded_origins,
+    "links-restore": _lost_links,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,
