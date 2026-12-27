@@ -325,11 +325,6 @@ async def test_avbase_only_fills_actors_through_the_handler(repo: Repository, re
     from amane.crawlers.models import FilmActor
     from amane.enums import ActorGender
 
-    # 单一来源给的人要能确认存在 (清单 R-01): 演员库里有她的资料
-    await repo.upsert_metadata("OTHER-001", actors=["試験花子"])
-    [actor] = await repo.get_actors_by_names(["試験花子"])
-    assert actor.id is not None
-    await repo.update_actor(actor.id, height=160)
     male = FilmActor(name="男優甲", gender=ActorGender.MALE)
     dmm = _film(plot="あらすじ", poster_urls=["p"], thumb_urls=["t"], extrafanart=["e"], actors=[])
     dmm.actors = [male]
