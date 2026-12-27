@@ -318,8 +318,11 @@ async def _delete_recorded(session: AsyncSession, scans: list[OrphanKindScan], r
             await rec.stage()
 
 
-async def prune_recorded(session: AsyncSession, scans: list[OrphanKindScan], records: Staged, number: str) -> None:
-    """(fork) 写片 / 共演处置顺手清空条目: 记进撤销记录并逐条打日志; 不提交, 由调用方 ``records.commit()``.
+async def prune_recorded(
+    session: AsyncSession, scans: list[OrphanKindScan], records: Staged, number: str | None
+) -> None:
+    """(fork) 程序顺手清空条目 (写片、共演处置、名字同步、标签改回): 记进撤销记录并逐条打日志; 不提交, 由调用方
+    ``records.commit()``. ``number`` 是引起清理的番号, 整批改动没有单一番号时为 None.
 
     ``origin`` 传默认值, 落库时换成当前操作者或 ``task:<任务号>`` (``db/operator_stamp``)."""
     from ...observability import get_task_id  # 延迟导入: 同 ``db/raw_archive``, 避免导入环

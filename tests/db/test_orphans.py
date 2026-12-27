@@ -32,7 +32,7 @@ from amane.db.models import (
     TaskType,
 )
 from amane.db.performer_flag_models import ActorPerformerFlag
-from amane.db.repo_types import WriteMode
+from amane.db.repo_types import MetadataFacetChange, WriteMode
 from amane.db.repos import OrphanCleanupBusy
 from amane.db.repos.orphans import OrphanKindScan, scan_orphans
 from amane.db.repository import Repository
@@ -721,3 +721,40 @@ async def test_replacing_costar_records_records_removed_actor_and_it_can_be_rest
     result = await repo.restore_undo(_must(record.id))
     assert result is not None and not result.missing
     assert [a.name for a in await repo.get_actors_by_names(["待审旧名"])] == ["待审旧名"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_name_sync_cleanup_records_removed_scalar_entities(repo: Repository) -> None:
+    """台账 Q290 同类: 名字同步 / 撤回清掉的片商条目也进修改记录."""
+    await _add(repo, Studio(name="旧牌子"))
+
+    with as_task(8), capture_logs() as logs:
+        assert await repo.delete_unused_scalar_entities(FacetKind.STUDIO, {"旧牌子"}) == ["旧牌子"]
+
+    [record] = await _orphan_records(repo)
+    assert (record.title, record.origin) == ("清掉空条目: 片商 旧牌子", "task:8")
+    assert [line["name"] for line in logs if line["event"] == "empty entry removed"] == ["旧牌子"]
+    result = await repo.restore_undo(_must(record.id))
+    assert result is not None and not result.missing
+    async with repo._session() as session:
+        assert [s.name for s in (await session.exec(select(Studio))).all()] == ["旧牌子"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_tag_rewrites_record_removed_tags(repo: Repository) -> None:
+    meta = await repo.upsert_metadata("AAA-030", tags=["改前标签"])
+    await _add(repo, Tag(name="无片标签"))
+
+    await repo.set_film_tags(
+        [MetadataFacetChange(metadata_id=_must(meta.id), before=["改后标签"], after=["改前标签"])], source="x"
+    )
+    assert await repo.delete_unlinked_tags(["无片标签", "改后标签"]) == 1
+
+    records = await _orphan_records(repo)
+    assert sorted(r.title for r in records) == ["清掉空条目: 标签 改前标签", "清掉空条目: 标签 无片标签"]
+    for record in records:
+        result = await repo.restore_undo(_must(record.id))
+        assert result is not None and not result.missing
+    async with repo._session() as session:
+        names = sorted(t.name for t in (await session.exec(select(Tag))).all())
+    assert names == sorted(["改前标签", "改后标签", "无片标签"])

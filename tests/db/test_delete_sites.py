@@ -64,7 +64,6 @@ SITES: dict[tuple[str, str], tuple[int, str]] = {
     ("db/repos/facet_helpers.py", "revert_rule_changes"): (1, OTHER),
     ("db/repos/facet_merge_rows.py", "_restore_links"): (1, OTHER),
     ("db/repos/facet_names.py", "clear_revert"): (1, OTHER),
-    ("db/repos/facet_names.py", "delete_unused_scalar_entities"): (1, OTHER),
     ("db/repos/facet_names.py", "replace_auto_rules"): (1, OTHER),
     ("db/repos/facet_names.py", "revert_film_rules"): (2, OTHER),
     ("db/repos/facet_names.py", "revert_rules"): (1, OTHER),
@@ -94,8 +93,6 @@ SITES: dict[tuple[str, str], tuple[int, str]] = {
     ("db/repos/series_catalogs.py", "_consolidate_works"): (1, OTHER),
     ("db/repos/tag_translations.py", "delete_non_target_tag_alias_rules"): (1, OTHER),
     ("db/repos/tag_translations.py", "delete_tag_translations"): (1, OTHER),
-    ("db/repos/tag_translations.py", "delete_unlinked_tags"): (1, OTHER),
-    ("db/repos/tag_translations.py", "set_film_tags"): (1, OTHER),
     ("db/repos/tasks.py", "delete_task"): (1, OTHER),
     ("db/repos/tasks.py", "undo_scrape_submission"): (1, OTHER),
     ("db/repos/undo.py", "cleanup_undo"): (1, OTHER),
@@ -193,3 +190,45 @@ def test_scanned_orphan_delete_is_only_reached_through_undo_record() -> None:
     )
     for captured, deleted in callers.values():
         assert captured and min(captured) < min(deleted), "删之前先取前像记进撤销记录"
+
+
+_FACET_ARGS = frozenset(
+    {"Actor", "Director", "Tag", "Studio", "Publisher", "Series", "UserTag"}
+    | {"model", "entity", "spec.entity", "source", "src", "tag", "new"}
+)
+"""删分类条目 (演员 / 导演 / 标签 / 片商 / 发行商 / 系列 / 用户标签) 时 ``delete(...)`` 里写的东西."""
+
+FACET_DELETE_SITES: dict[tuple[str, str], str] = {
+    ("db/repos/orphans.py", "_delete_scanned"): "清空条目: 只经 _delete_recorded (有撤销记录)",
+    ("db/repos/facets.py", "batch_delete_facets"): "用户批量删除: facet_delete 记录",
+    ("db/repos/facet_helpers.py", "delete_link_facets"): "同上",
+    ("db/repos/facet_helpers.py", "delete_scalar_facets"): "同上",
+    ("db/repos/facet_helpers.py", "merge_link_facets"): "合并, 不是清空条目",
+    ("db/repos/facet_helpers.py", "merge_scalar_facets"): "合并, 不是清空条目",
+    ("db/repos/facet_helpers.py", "_merge_user_tag_facets"): "合并, 不是清空条目",
+    ("db/repos/facet_dedup_reviews.py", "_restore_named_entities"): "撤销合并时去掉合并建出来的标准名",
+    ("db/repos/actor_split.py", "revert_split_in_session"): "撤销拆分时去掉拆出来的演员",
+    ("db/repos/actor_merge_archive.py", "restore_actor_source"): "删的是子表行",
+    ("db/repos/actor_protections.py", "move_actor_protections"): "删的是子表行",
+}
+
+
+def test_every_facet_entry_delete_is_classified() -> None:
+    """台账 Q290: 程序删分类条目要留撤销记录; 新的删除点在这里写明归类."""
+    found: set[tuple[str, str]] = set()
+    for path in ROOT.rglob("*.py"):
+        rel = path.relative_to(ROOT).as_posix()
+        if "migrations" in rel:
+            continue
+        for function in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for node in ast.walk(function):
+                if not isinstance(node, ast.Call) or len(node.args) != 1:
+                    continue
+                func = node.func
+                name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+                if name in ("delete", "sqla_delete", "sa_delete") and ast.unparse(node.args[0]) in _FACET_ARGS:
+                    found.add((rel, function.name))
+
+    assert found == set(FACET_DELETE_SITES), "清空条目一律经 ``prune_recorded``; 别的删除在表里写明原因"
