@@ -165,6 +165,9 @@ class GigaCrawler(Crawler):
 
         入口调用失败不得忽略: 302 不带 ``Location`` 时出站通道判失败并抛 ``RequestError``, 该响应下发的
         会话读不到, 再请求一次入口只会把它删掉. 该形态线上未观察到.
+
+        (fork) 这一步不转浏览器 / 过盾: 要读应答头里的 Set-Cookie 放进直连通道, 渲染结果给不出; solver 也不转发 Referer
+        (缺了它检索与商品页回首页, 会被当成「没有」). 被质询时按取页失败抛出 (可重试).
         """
         resp = await self.client.request(
             "GET", f"{self.base_url}{_AGE_GATE_PATH}", headers=self._referer(), allow_redirects=False

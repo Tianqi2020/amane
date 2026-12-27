@@ -215,7 +215,8 @@ class SodSelectCrawler(Crawler):
         return None if found is None else self._take(found)
 
     async def _listing(self, keyword: str) -> str:
-        return await self.client.get_text(f"{self.base_url}/show/{quote(keyword, safe='')}")
+        # (fork) 本站取页都经 get_html: 被 Cloudflare 质询时转浏览器 / 过盾.
+        return await self.client.get_html(f"{self.base_url}/show/{quote(keyword, safe='')}", age_check=False)
 
     async def _match(
         self, video_ids: list[str], wanted: tuple[str, int] | None
@@ -224,7 +225,7 @@ class SodSelectCrawler(Crawler):
         bonus: tuple[str, str] | None = None
         for video_id in video_ids:
             url = self._detail_url(video_id)
-            text = await self.client.get_text(url)
+            text = await self.client.get_html(url, age_check=False)
             found = _page_number(Selector(text=text))
             if found is None or prefix_digits(_base_number(found)) != wanted:
                 continue
@@ -243,7 +244,7 @@ class SodSelectCrawler(Crawler):
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
         text = self._pages.pop(url, None)
         if text is None:
-            text = await self.client.get_text(url)
+            text = await self.client.get_html(url, age_check=False)
         html = Selector(text=text)
 
         title = extract_text(html, "//h1//span[@class='ttl_inner_videotitle']/text()")

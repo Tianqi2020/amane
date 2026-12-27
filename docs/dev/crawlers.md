@@ -203,6 +203,18 @@ mgstage 的 `459TEN-019` (DIEGO) 与 DMM 配信 `h_859ten00019` 不是同一部�
 
 模式表在 `net/errors.py::classify_block` (正文启发式优先, 失败响应正文次之, HTTP 状态兜底). `get_html` 是 HTML 站的入口, 表单 POST 用 `post_html`: 该路径只直连 (浏览器渲染只提供 GET), 拦截判定与 `get_html` 相同; 爬虫不得自行判定拦截、不得 import Recorder — 来源 outcome 只在 `invoke_source` 写入, 见 [observability.md](observability.md).
 
+(fork) **取网页一律经能转浏览器 / 过盾的入口**, 站点给 Cloudflare 质询时按 `use_browser=auto` 转过去; 不要为了取 HTML 直接用 `get_text` / `request`.
+
+- 正文里本来就可能写年龄确认字样、由爬虫自己认确认页的站 (aurora / heyzo / sod_select / wikipedia 词条): `get_html(..., age_check=False)`, 只关掉年龄确认这一项判定.
+- 要看状态码与重定向的页 (mousouzoku 详情页, 302 = 没有这部): `request_or_escalate`; 返回 `None` 时改走 `get_html`.
+- 转不了、被质询时按取页失败 (可重试, 不当成「没有」) 的请求:
+
+| 请求 | 原因 |
+| --- | --- |
+| 駿河屋检索页 | solver 不转发请求 cookie, 不带年龄 cookie 的检索隐藏成人商品、返回 0 件. 页面写着有商品被排除时同样按失败 |
+| jav321 检索 (POST 表单) | 浏览器渲染只支持 GET |
+| giga 年龄确认入口 | 要读应答头里的 Set-Cookie 放进直连通道; solver 也不转发 Referer, 缺了它检索与商品页回首页 |
+
 ## 限速
 
 `RateLimiters` (`net/http.py`) 为每个 host 维护独立的平滑漏桶, 优先级 (高 → 低): `network.rate_limits[host]` → `scraping.site_config[site].rate_limit` → `network.default_rate_limit`. host 是更精确的颗粒度 (多个站点可能共享同一 host), 因此 host 优先级高于 site. 实现是容量 1 的严格平滑桶, 不允许突发 — 突发会触发反爬检测.

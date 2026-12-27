@@ -337,8 +337,8 @@ class WikipediaActorCrawler(ActorCrawler):
             if url is None:
                 continue
             try:
-                # 维基正文用 get_text: 引用里「年齢認証」等词会让 get_html 误判拦截.
-                html = await self.client.get_text(url, cookies=self.cookies)
+                # 引用里「年齢認証」等词会误判拦截, 所以关掉年龄确认判定; (fork) 经 get_html: 被 Cloudflare 质询时转浏览器 / 过盾.
+                html = await self.client.get_html(url, cookies=self.cookies, age_check=False)
             except SourceError as exc:
                 last_error = exc
                 continue

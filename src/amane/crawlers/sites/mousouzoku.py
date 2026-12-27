@@ -64,12 +64,16 @@ class MousouzokuCrawler(Crawler):
 
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
         try:
-            resp = await self.client.request("GET", url, allow_redirects=False)
+            # (fork) 直连看状态码认「没有这部」; 被 Cloudflare 质询时改经 get_html (浏览器 / 过盾).
+            resp = await self.client.request_or_escalate(url, allow_redirects=False)
         except RequestError as exc:
             # 真实通道对 4xx / 5xx 抛错而不是返回响应: 404 是站点明确答复「没有这部」(照原样上报 NOT_FOUND), 其余失败照旧上报.
             if exc.reason is FailureReason.NOT_FOUND:
                 self.logger.info("not found", url=url, status=exc.http_status)
             raise
+        if resp is None:
+            # (fork) 浏览器跟随重定向到 /404.html 时页面没有作品标题, 按未命中返回.
+            return self._parse(url, await self.client.get_html(url, age_check=False))
         capture_response(
             method="GET",
             url=url,
@@ -82,7 +86,10 @@ class MousouzokuCrawler(Crawler):
         if resp.status_code >= 300:
             self.logger.info("not a work page", url=url, status=resp.status_code, location=resp.headers.get("Location"))
             raise SourceError(FailureReason.NOT_FOUND, http_status=resp.status_code, detail=url)
-        html = Selector(text=resp.text)
+        return self._parse(url, resp.text)
+
+    def _parse(self, url: str, text: str) -> MediaMetadata | None:
+        html = Selector(text=text)
 
         title = extract_text(html, '//h1[@class="ttl-works"]/text()')
         slug = _SLUG.search(url)
