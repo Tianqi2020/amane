@@ -480,7 +480,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
     ),
     RuleChange(
         id="actor-cast-evidence",
-        title="影片侧佐证不算旧 NFO 与全网只写别名的片; 联系只有一处又被名单并列的名字不采信; 罗马字主名按读音认",
+        title="影片侧佐证不算旧 NFO 与全网只写别名的片; 联系只有一处又被名单并列的名字不采信",
         effective_at=datetime(2026, 12, 27, 7, 25, tzinfo=UTC),
         commit="",
         subject="actor",

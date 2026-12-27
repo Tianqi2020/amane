@@ -270,12 +270,7 @@ async def test_borrowed_page_holder_is_picked_for_the_rerun(repo: Repository) ->
 
 @pytest.mark.asyncio
 async def test_scrape_drops_the_borrowed_page_and_declines_the_pair(repo: Repository) -> None:
-    casts = {
-        "javlibrary": [_HERS],
-        "avwiki": [_THEIRS],
-        "javbus": [_THEIRS],
-    }  # 两个来源写那页的主名, 写本人展示名的仍更多
-    hers, _ = await _borrowed_setup(repo, casts, apart=False)
+    hers, _ = await _borrowed_setup(repo, {"javlibrary": [_HERS], "avwiki": [_THEIRS]}, apart=False)
     assert hers.id is not None
     other = await _actor(repo, _OTHER)
     theirs = _own_pages(_OTHER, "b", ("ZZT-002",))  # avbase 页主名是展示名, 别名列着另一位的名字

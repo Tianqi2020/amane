@@ -26,7 +26,6 @@
    (常是按同一个搜索词搜到的同一个错人), 展示名只出现在页面别名里也不算. 不满足就整条不用 (资料、出身地、罩杯、头像、别名都不取),
    只在 ``raw`` 留快照, 由调用方记待审 (``Resolution.unvouched_sites``).
    例外: 主名是已知别名、完整生日与另一来源组核对通过的页面一致的, 采用但只填空 (``_birthday_backed_by``).
-   (fork) 罗马字主名是展示名的全名读音、页面别名又写着展示名的, 主名算她 (``reads_as_display``).
    只给标题的站点 (没有番号可比) 在窗口内库里至少 ``MIN_COUNTER_FILMS`` 部却一部都对不上时记为反证 (``Assessment.counter``):
    反证不够判 ``FOREIGN``, 只用于下面的孤立判定.
 5. **名字孤立的无证据来源** (``SUSPECT``): 无证据、与别的独立来源在生日或身材上冲突, 而且页面上没有一个名字是库里展示名、
@@ -59,7 +58,7 @@ from ..parsing.alias_clean import clean_actor_aliases  # (fork)
 from ..parsing.placeholder import is_placeholder
 from ..utils.dates import date_precision
 from ..utils.name_key import has_han_or_kana, match_key
-from ..utils.name_variants import has_han, has_kana, latin_name_fits, variant_matches
+from ..utils.name_variants import variant_matches
 from .actor import AggregatedActor, merge_actor_metadata
 from .actor_basis import KIND_MULTI, LEGACY_NFO_SOURCE, VOTE_FIELDS, basis_key, encode_basis, is_verified
 from .actor_cup_pick import pair_cup_with_bust, pick_set_cup  # (fork)
@@ -1698,9 +1697,7 @@ def resolve_site_results(
     anchored = {
         site: meta
         for site, meta in usable.items()
-        if evidence[site] is Evidence.CONFIRMED
-        or _main_name_known(site, meta, display_keys, known)
-        or reads_as_display(site, usable, display_name)  # (fork)
+        if evidence[site] is Evidence.CONFIRMED or _main_name_known(site, meta, display_keys, known)
     }
     # (fork) 只凭通用名主名锚定的页面自己照常采用, 但不替别的页面的主名作证 (通用名页面上的别名常是同名的另一个人).
     vouchers = {
@@ -2580,30 +2577,6 @@ def _main_name_known(
     key = identity_key(meta.name)
     return key in display_keys or (
         key in known and _trusted(key, known[key], source_group(site)) and not is_generic_name(meta.name)
-    )
-
-
-def reads_as_display(site: str, pages: Mapping[str, ActorMetadata], display_name: str | None) -> bool:
-    """(fork) 页面主名是罗马字写的展示名全名读音, 且页面别名里写着展示名: 主名就是她. 只凭读音不算 (同音的别人很多);
-    按罗马字归页的站不适用. 汉字的读音查不出来, 姓和名都要对上: 展示名本身按假名读得出, 或名对得上 (``latin_name_fits``)
-    而另一个独立来源、同样写着展示名的页给出的假名名字正读作这个主名."""
-    meta = pages[site]
-    if site in NAME_KEYED_SITES or not display_name or not meta.name or has_han_or_kana(meta.name):
-        return False
-    key = identity_key(display_name)
-    if key not in {identity_key(n) for n in meta.aliases if n}:
-        return False
-    if variant_matches(display_name, meta.name):
-        return True
-    if not latin_name_fits(display_name, meta.name):
-        return False
-    apart = PASSIVE_SITES | NAME_KEYED_SITES
-    return any(
-        has_kana(n) and not has_han(n) and variant_matches(n, meta.name)
-        for other, page in pages.items()
-        if other not in apart and source_group(other) != source_group(site) and key in _identity_keys(page)
-        for n in (page.name, page.current_name, *page.aliases)
-        if n
     )
 
 
