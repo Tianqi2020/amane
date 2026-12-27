@@ -29,6 +29,7 @@ READ_METHODS = {
     "revoked_costar_names",
     "costar_identity_check",
     "costar_male_names",
+    "costar_split_names",  # (fork) 只读拆分记录
     "copy_duration",
     "unresolved_rescue_failures",
     "maker_lexicon",  # 只读: 读库里已有的片商写法词表 (短时间共用缓存), 不写库
