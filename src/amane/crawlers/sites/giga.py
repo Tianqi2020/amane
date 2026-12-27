@@ -34,6 +34,13 @@ _AGE_GATE_PATH = "/cookie_set.php"
 _SESSION_COOKIE = "PHPSESSID"
 # 入口带着旧会话访问时只删掉它, 那一次不下发会话; 因此领到会话最多要两次请求.
 _AGE_GATE_ATTEMPTS = 2
+# (fork) 检索结果页正文区的标题是「【 关键字 】検索結果」. 缺 Referer 时站点回首页 (solver 不转发请求头), 首页没有它.
+_SEARCH_HEADING = re.compile(r"】\s*検索結果")
+
+
+def _is_search_page(html: Selector) -> bool:
+    """(fork) 是不是检索结果页."""
+    return bool(_SEARCH_HEADING.search("".join(html.xpath('//div[@id="main_info"]//text()').getall())))
 
 
 def _is_age_gate(text: str) -> bool:
@@ -85,18 +92,21 @@ class GigaCrawler(Crawler):
             blob = " ".join([*card.xpath(".//text()").getall(), *card.xpath(".//@src | .//@alt | .//@title").getall()])
             numbers = [f"{m.group(1)}-{m.group(2)}" for m in _CARD_NUMBER.finditer(blob) if m.group(1).upper() in known]
             candidates.append((urljoin(self.base_url, hrefs[0]), numbers))
-        if not candidates:
-            return None
-        # 关键字检索会带回相近品番的别的作品: 卡片上读得出品番时必须与查询同一部才取, 不无条件取首条.
-        # 卡片上完全读不出品番 (页面改版) 时才退回首条, 由调用方 (兜底放行) 再按页面作品番号核对.
-        if not any(numbers for _, numbers in candidates):
-            return candidates[0][0]
         wanted = prefix_digits(query.number)
         for url, numbers in candidates:
             if any(
                 is_same_number(n, query.number) or (wanted is not None and prefix_digits(n) == wanted) for n in numbers
             ):
                 return url
+        # (fork) 「没有」和「取首条」只在认得出是检索结果页时下结论: 首页也有作品卡片, 别的页面按暂时失败, 会再试.
+        if not _is_search_page(html):
+            raise SourceError(FailureReason.PARSE_ERROR, detail="不是检索结果页")
+        if not candidates:
+            return None
+        # 关键字检索会带回相近品番的别的作品: 卡片上读得出品番时必须与查询同一部才取, 不无条件取首条.
+        # 卡片上完全读不出品番 (页面改版) 时才退回首条, 由调用方 (兜底放行) 再按页面作品番号核对.
+        if not any(numbers for _, numbers in candidates):
+            return candidates[0][0]
         return None
 
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
@@ -108,7 +118,8 @@ class GigaCrawler(Crawler):
 
         title = extract_text(html, '//div[@id="works_pic"]//h5/text()')
         if not title:
-            return None
+            # (fork) 地址是检索刚给出的, 取回的却不是商品页 (缺 Referer 回首页等): 按暂时失败, 不记成「没有」.
+            raise SourceError(FailureReason.PARSE_ERROR, detail="不是商品页", url=url)
 
         actors = extract_all_texts(html, '//div[@id="works_txt"]//a[contains(@href,"actor_id")]/text()')
         cover = extract_text(html, '//div[@id="works_pic"]//img/@src')
