@@ -229,6 +229,25 @@ async def test_only_films_with_bare_host_images_are_recomputed(
 
 
 @pytest.mark.asyncio
+async def test_only_films_with_unverified_duga_stills_are_recomputed(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    lineage, sources = layers
+    duga = ["https://pic.duga.jp/unsecure/maker/0001/cap/0001.jpg"]
+
+    async def film(number: str, **snapshot: object) -> int:
+        meta = await repo.upsert_metadata(number=number, raw={"avbase": {"number": number, **snapshot}})
+        assert meta.id is not None
+        return meta.id
+
+    unverified = await film("ZZT-811", extrafanart=duga)
+    await film("ZZT-812", extrafanart=duga, verified_stills=duga)
+    await film("ZZT-813", extrafanart=["https://img.invalid/a.jpg"])
+
+    assert await movie_targets(["duga-own-id"], repo, lineage, sources) == {unverified}
+
+
+@pytest.mark.asyncio
 async def test_only_films_with_marks_lacking_a_reason_are_recomputed(
     repo: Repository, layers: tuple[LineageStore, SourcesStore]
 ) -> None:
