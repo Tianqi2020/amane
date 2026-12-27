@@ -20,6 +20,7 @@ from ...db.transcode_models import (
     TranscodeOrigin,
     TranscodeStatus,
     TranscodeVerdict,
+    near_source,
 )
 from ...db.transcode_sort import TranscodeSortField
 from ...handlers.models import TranscodeReplacePayload
@@ -55,13 +56,8 @@ if TYPE_CHECKING:
 router = APIRouter(prefix="/transcode", tags=["transcode"])
 
 _WAITING = (TranscodeStatus.PENDING, TranscodeStatus.WORKING, TranscodeStatus.WAITING)
-_OVER = (TranscodeStatus.DONE, TranscodeStatus.SKIPPED, TranscodeStatus.CANCELED)
-_RETRYABLE = (
-    TranscodeStatus.PROBLEM,
-    TranscodeStatus.SKIPPED,
-    TranscodeStatus.WAITING,
-    TranscodeStatus.CANCELED,
-)
+_OVER = (TranscodeStatus.DONE, TranscodeStatus.CANCELED)
+_RETRYABLE = (TranscodeStatus.PROBLEM, TranscodeStatus.WAITING, TranscodeStatus.CANCELED)
 
 
 def _service(runtime: RuntimeDep) -> TranscodeService:
@@ -94,7 +90,7 @@ def _picture(facts: MediaFacts | None) -> TranscodePicture | None:
     )
 
 
-def _item(job: TranscodeJob, metadata_id: int | None, rule: ReplaceRule) -> TranscodeItem:
+def _item(job: TranscodeJob, metadata_id: int | None, rule: ReplaceRule, remind_percent: int) -> TranscodeItem:
     assert job.id is not None
     plan = plan_of(job)
     done = job.status == TranscodeStatus.DONE
@@ -118,6 +114,7 @@ def _item(job: TranscodeJob, metadata_id: int | None, rule: ReplaceRule) -> Tran
         wait_until=job.wait_until,
         output=job.output,
         output_size=job.output_size,
+        near_source=near_source(job.output_size, job.source_size, remind_percent),
         score=plan.score,
         verdict=job.verdict,
         compare=TranscodeCompare.model_validate(plan.compare.model_dump()) if plan.compare is not None else None,
@@ -171,6 +168,8 @@ async def transcode_status(repo: RepoDep, config: ConfigDep, service: ServiceDep
         replaceable=await repo.transcode_replaceable_count(ReplaceRule.of(settings)),
         unsent=len(await repo.transcodes_unsent()),
         restorable=await repo.transcode_restorable_count(),
+        near_source=await repo.transcode_near_source_count(settings.remind_size_percent),
+        remind_size_percent=settings.remind_size_percent,
         source_size=before,
         output_size=after,
         progress=progress,
@@ -207,8 +206,9 @@ async def transcode_jobs(
         order=order,
     )
     films = await _films(repo, rows)
+    percent = config.hot.transcode.remind_size_percent
     return TranscodePage(
-        items=[_item(row, films.get((row.number or "", row.variant)), rule) for row in rows], total=total
+        items=[_item(row, films.get((row.number or "", row.variant)), rule, percent) for row in rows], total=total
     )
 
 
@@ -294,7 +294,7 @@ async def transcode_add(
 @router.post("/retry")
 async def transcode_retry(req: TranscodeRetryRequest, service: ServiceDep) -> TranscodeChanged:
     """重新做. 转好了还没换的只能 ``restart``, 转好的那一份会删掉."""
-    done = [await _answered(service.retry(job_id, anyway=req.anyway, restart=req.restart)) for job_id in req.ids]
+    done = [await _answered(service.retry(job_id, restart=req.restart)) for job_id in req.ids]
     return TranscodeChanged(changed=sum(done))
 
 

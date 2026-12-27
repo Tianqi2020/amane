@@ -32,7 +32,7 @@ from .intake import Intake
 from .memory import free_memory
 from .process import ToolFailed
 from .program import ensure_ffmpeg
-from .records import NotWorthIt, TranscodeTrouble, TranscodeWaits, plan_of
+from .records import TranscodeTrouble, TranscodeWaits, plan_of
 from .runner import Hung, Progress, Transcoder
 from .sources import fetched_jobs
 from .trial import try_out
@@ -256,8 +256,8 @@ class TranscodeService:
         row = await self._repo.transcode_job(job_id)
         return row is not None and await self._drop_output(row)
 
-    async def retry(self, job_id: int, *, anyway: bool = False, restart: bool = False) -> bool:
-        """停着的、跳过的、取消的重新做. ``anyway``: 省得少也转. ``restart``: 扔掉做了一半的, 从选参数开始.
+    async def retry(self, job_id: int, *, restart: bool = False) -> bool:
+        """停着的、取消的重新做. ``restart``: 扔掉做了一半的, 从选参数开始.
 
         转好了还没换进片库的只能从头转, 转好的那一份删掉. 原档不在了或变过时不动它, 返回假; 盘没有响应抛 ``Stalled``.
         """
@@ -291,7 +291,7 @@ class TranscodeService:
             job_id,
             status=TranscodeStatus.PENDING,
             step=TranscodeStep.NEW if again else row.step,
-            plan=plan.model_copy(update={"anyway": plan.anyway or anyway, "hangs": 0}).model_dump(mode="json"),
+            plan=plan.model_copy(update={"hangs": 0}).model_dump(mode="json"),
             problem=None,
             detail=None,
             wait_until=None,
@@ -476,15 +476,6 @@ class TranscodeService:
             job = await self._hung(job_id, tools, work, exc)
         except Stalled as exc:  # 编好的各段与原档都留着
             job = await self._later(job_id, exc)
-        except NotWorthIt as exc:
-            await self._clear(work)
-            job = await change(
-                job_id,
-                status=TranscodeStatus.SKIPPED,
-                problem=TranscodeProblem.SMALL_SAVING,
-                detail=str(exc),
-                finished_at=datetime.now(UTC),
-            )
         except TranscodeTrouble as exc:
             if exc.problem is TranscodeProblem.ENCODE_FAILED:
                 await self._encoder_works(tools)
@@ -544,7 +535,7 @@ class TranscodeService:
             names = await within(partial(_numbered_folders, root), path=root)
         except Stalled, OSError:
             return
-        over = (TranscodeStatus.DONE, TranscodeStatus.CANCELED, TranscodeStatus.SKIPPED)
+        over = (TranscodeStatus.DONE, TranscodeStatus.CANCELED)
         for name in names:
             row = await self._repo.transcode_job(int(name))
             if row is not None and row.status in over:

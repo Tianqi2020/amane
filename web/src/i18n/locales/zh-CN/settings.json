@@ -4713,9 +4713,9 @@
         "label": "现在用的画质档位",
         "description": "改了只影响还没选好画质的影片"
       },
-      "min_saving_percent": {
-        "label": "至少省百分之几",
-        "description": "预计比原档小不了这么多就不转, 只列出来, 可以在队列里点「照样转」. 0 = 只要变小就转"
+      "remind_size_percent": {
+        "label": "超过原档百分之几时提醒",
+        "description": "转好的文件大于原档的百分之几时提醒, 只提醒, 不影响能不能换进片库"
       },
       "auto_fetched": {
         "label": "取回的原档自动排队",

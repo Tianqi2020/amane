@@ -26,12 +26,12 @@ if TYPE_CHECKING:
     from amane.db.repository import Repository
 
 _GB = 10**9
-#: 队列里的几件: 可以替换的 (在片库里)、换好了还没传的、有问题的、省得太少的、排队中的; 取回文件夹里没转过的.
+#: 队列里的几件: 可以替换的 (在片库里)、换好了还没传的、有问题的、和原档差不多大的、排队中的; 取回文件夹里没转过的.
 TRANSCODE: dict[str, str] = {
     "ready": "ABC-001",
     "unsent": "ABC-002",
     "problem": "ABC-401",
-    "skipped": "ABC-402",
+    "near": "ABC-402",
     "pending": "ABC-403",
     "original": "ABC-404",
 }
@@ -93,12 +93,7 @@ async def add_transcodes(repo: Repository, data_dir: Path) -> None:
     unsent.replaced_at = now
     problem = job("problem", TranscodeStatus.PROBLEM, TranscodePlan(facts=_facts(5 * _GB), cq=29.0, estimate=2 * _GB))
     problem.problem, problem.detail = TranscodeProblem.MISMATCH, "少了 3 帧"
-    skipped = job(
-        "skipped",
-        TranscodeStatus.SKIPPED,
-        TranscodePlan(facts=_facts(5 * _GB, "hevc"), cq=24.0, estimate=47 * _GB // 10),
-    )
-    skipped.problem, skipped.detail = TranscodeProblem.SMALL_SAVING, "画质达标时预计只省 6%, 不到设定的 20%"
-    rows = [ready, unsent, problem, skipped, job("pending", TranscodeStatus.PENDING, TranscodePlan())]
+    near = finished("near", 47 * _GB // 10, TranscodeVerdict.WORSE)
+    rows = [ready, unsent, problem, near, job("pending", TranscodeStatus.PENDING, TranscodePlan())]
     await repo.add_transcode_jobs(rows)
     await repo.set_transcode_state(paused=True)

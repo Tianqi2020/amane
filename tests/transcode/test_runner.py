@@ -28,7 +28,6 @@ from amane.transcode.records import (
     MARK,
     Chunk,
     LibraryScore,
-    NotWorthIt,
     TranscodePlan,
     TranscodeTrouble,
     TranscodeWaits,
@@ -148,28 +147,22 @@ async def test_refuses_what_it_cannot_do(
     assert not list((tmp_path / "out").rglob("*.mp4"))
 
 
-async def test_small_saving_is_skipped_unless_told(repo: Repository, tools: Tools, film: Path, tmp_path: Path) -> None:
+async def test_a_result_that_is_not_smaller_is_still_delivered(
+    repo: Repository, tools: Tools, film: Path, tmp_path: Path
+) -> None:
+    """原档压得很狠, 转码固定用很高的质量, 结果一定更大: 预计与实际都比原档大, 照样放进输出文件夹."""
     source = tmp_path / "ABC-123.mp4"
-    squeezed = ["-c:v", "libx264", "-crf", "38", "-an"]
+    squeezed = ["-c:v", "libx264", "-crf", "45", "-an"]
     subprocess.run([tools.ffmpeg, "-v", "error", "-i", film, *squeezed, source], check=True)
-    job = await _job(repo, source)
-    with pytest.raises(NotWorthIt, match="20%"):
-        await _transcoder(repo, tools, tmp_path).run(job)
-    row = await repo.transcode_job(job.id or 0)
-    assert row is not None and row.step == TranscodeStep.NEW
-    plan = plan_of(row)
-    assert plan.estimate is not None and plan.trials
-
-    plan.anyway = True
-    row = await repo.change_transcode_job(row.id or 0, plan=plan.model_dump(mode="json"))
-    assert (await _transcoder(repo, tools, tmp_path).run(row)).step == TranscodeStep.PLACED
-
-
-async def test_the_saving_wanted_is_adjustable(repo: Repository, tools: Tools, film: Path, tmp_path: Path) -> None:
     transcoder = _transcoder(repo, tools, tmp_path)
-    transcoder.config.min_saving_percent = 90
-    with pytest.raises(NotWorthIt, match="90%"):
-        await transcoder.run(await _job(repo, film))
+    transcoder.encoder = lambda video, _cq: x265(video, 10.0)
+
+    done = await transcoder.run(await _job(repo, source))
+
+    estimate, size = plan_of(done).estimate, source.stat().st_size
+    assert done.step == TranscodeStep.PLACED
+    assert estimate is not None and estimate > size
+    assert done.output_size is not None and done.output_size > size
 
 
 FAULTS: list[tuple[list[str] | None, str]] = [
@@ -438,7 +431,7 @@ async def _queued(repo: Repository, tmp_path: Path, plan: TranscodePlan | None =
         source_size=1,
         source_mtime_ns=1,
         source_sha1="AB",
-        plan=(plan or TranscodePlan(anyway=True)).model_dump(mode="json"),
+        plan=(plan or TranscodePlan()).model_dump(mode="json"),
     )
     [job] = await repo.add_transcode_jobs([row])
     return job
@@ -495,7 +488,7 @@ async def test_trials_taken_over_from_another_profile_do_not_count(
 
     fresh = plan_of(await chosen(second, await _queued(repo, tmp_path / "fresh"))).cq
     taken = plan_of(await chosen(first, await _queued(repo, tmp_path / "first")))
-    again = await _queued(repo, tmp_path / "again", plan=TranscodePlan(anyway=True, trials=taken.trials))
+    again = await _queued(repo, tmp_path / "again", plan=TranscodePlan(trials=taken.trials))
     cq = plan_of(await chosen(second, again)).cq
     assert cq is not None and fresh is not None and abs(cq - fresh) <= 0.5
 

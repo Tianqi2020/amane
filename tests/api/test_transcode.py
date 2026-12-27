@@ -116,6 +116,24 @@ async def test_pause_resume_and_status(desk: Desk) -> None:
     assert (await desk.status())["stopped"] is None
 
 
+async def test_near_source_follows_the_setting(desk: Desk) -> None:
+    """大于设定百分比的才提醒 (刚好等于不算); 改设置立即生效; 列表与件数一致; 换进片库的不再计."""
+
+    async def seen() -> tuple[dict[object, object], object]:
+        flags = {item["output_size"]: item["near_source"] for item in await desk.items()}
+        return flags, (await desk.status())["near_source"]
+
+    for size in (80, 81, 120):
+        await desk.job(source=str(size), status=TranscodeStatus.DONE, output_size=size)
+    await desk.job(source="replaced", status=TranscodeStatus.DONE, output_size=99, replaced_at=datetime.now(UTC))
+    await desk.job(source="waiting")
+
+    assert await seen() == ({80: False, 81: True, 120: True, 99: True, None: False}, 2)
+    desk.transcode(remind_size_percent=100)
+    assert await seen() == ({80: False, 81: False, 120: True, 99: False, None: False}, 1)
+    assert (await desk.status())["remind_size_percent"] == 100
+
+
 async def test_shows_progress(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
     service = type(desk.runtime.transcode)
     named, unknown = await desk.job(source="/in/a.mkv"), await desk.job(source="/in/b.mkv", number=None)
@@ -146,7 +164,7 @@ async def test_originals_of_the_fetch_folder(desk: Desk) -> None:
     film = await desk.repo.upsert_metadata("ABC-123")
     copy = str(desk.home / "lib" / "ABC-123.mp4")
     await desk.repo.create_media_file(library.id or 0, path=copy, size=77, metadata_id=film.id)
-    await desk.job(source=str(plain), status=TranscodeStatus.SKIPPED)
+    await desk.job(source=str(plain), status=TranscodeStatus.PROBLEM)
 
     found = await desk.post("/originals", {})
 
@@ -170,7 +188,7 @@ async def test_originals_of_the_fetch_folder(desk: Desk) -> None:
             "version": None,
             "transcoded": False,
             "library_size": None,
-            "status": "skipped",
+            "status": "problem",
         },
     ]
     assert await desk.post("", {"files": [{"path": str(fetched)}]}, 202) == {"changed": 0}, "转码过的不再转"
@@ -222,7 +240,6 @@ async def test_what_can_be_done_with_each(desk: Desk) -> None:
             "retry",
             "restart",
         },
-        await desk.job(status=TranscodeStatus.SKIPPED): {"retry", "restart"},
         await desk.job(status=TranscodeStatus.CANCELED): {"retry", "restart"},
         await desk.job(**done, verdict=TranscodeVerdict.BETTER): {"recompare", "replace", "restart"},
         await desk.job(**done, verdict=TranscodeVerdict.WORSE): {"recompare", "restart"},
@@ -309,9 +326,9 @@ async def test_queue_actions(desk: Desk) -> None:
     assert await desk.post("/cancel", {"ids": [first, 999]}) == {"changed": 1}
     await desk.post(f"/{first}/top", code=404)
     await desk.post("/999/top", code=404)
-    assert await desk.post("/retry", {"ids": [first, second], "anyway": True}) == {"changed": 1}
+    assert await desk.post("/retry", {"ids": [first, second]}) == {"changed": 1}
     [again] = [job for job in (await desk.repo.query_transcode_jobs(list(TranscodeStatus)))[0] if job.id == first]
-    assert again.status == TranscodeStatus.PENDING and again.plan["anyway"] is True
+    assert again.status == TranscodeStatus.PENDING
     for bad in ({"ids": []}, {"ids": list(range(1001))}, {}):
         await desk.post("/cancel", bad, 422)
 

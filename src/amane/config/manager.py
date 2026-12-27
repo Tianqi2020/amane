@@ -4962,8 +4962,8 @@ class TranscodeConfig(SettingsModel):
         description="转码现在用哪个画质档位. 改了只影响还没选好画质的影片",
         json_schema_extra={"x-widget": "TranscodeProfilePicker"},
     )
-    min_saving_percent: int = Field(
-        default=20, ge=0, le=90, description="预计省不到原档的百分之几就不转, 只列出来. 0 = 只要变小就转"
+    remind_size_percent: int = Field(
+        default=80, ge=1, le=100, description="转好的文件大于原档的百分之几时提醒, 只提醒, 不影响能不能换"
     )
     hours_start: int = Field(default=0, ge=0, le=23, description="从几点开始允许转码")
     hours_end: int = Field(default=0, ge=0, le=23, description="到几点为止. 和开始的时间相同 = 全天都可以")
@@ -5006,11 +5006,12 @@ class TranscodeConfig(SettingsModel):
     @model_validator(mode="before")
     @classmethod
     def _drop_removed_fields(cls, data: Any) -> Any:
-        """丢弃已移进画质档位的 max_loss / max_loss_worst / good_enough."""
+        """丢弃已移进画质档位的 max_loss / max_loss_worst / good_enough, 与已删的 min_saving_percent."""
         if isinstance(data, dict):
             data.pop("max_loss", None)
             data.pop("max_loss_worst", None)
             data.pop("good_enough", None)
+            data.pop("min_saving_percent", None)
         return data
 
     @field_validator("profiles")

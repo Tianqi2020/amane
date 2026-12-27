@@ -41,7 +41,6 @@ from .records import (
     MARK,
     Chunk,
     LibraryScore,
-    NotWorthIt,
     TranscodePlan,
     TranscodeTrouble,
     comment_for,
@@ -183,7 +182,7 @@ class Transcoder:
     """外部程序写的临时文件带着它: 以前放下的进程可能还在写它自己那些, 重试不能用同样的名字."""
 
     async def run(self, job: TranscodeJob) -> TranscodeJob:
-        """做到放进输出文件夹为止. 转不了抛 ``TranscodeTrouble`` / ``TranscodeWaits`` / ``NotWorthIt``, 盘没有响应或读不到抛 ``Stalled``."""
+        """做到放进输出文件夹为止. 转不了抛 ``TranscodeTrouble`` / ``TranscodeWaits``, 盘没有响应或读不到抛 ``Stalled``."""
         try:
             return await self._run(job)
         except TranscodeTrouble:
@@ -294,11 +293,6 @@ class Transcoder:
                 "whole": not frames.known,
             }
         )
-        if estimate > facts.size * (100 - self.config.min_saving_percent) / 100 and not plan.anyway:
-            await self._save(job, plan)
-            percent = round(100 - estimate / facts.size * 100)
-            said = f"只能省下约 {percent}%" if percent > 0 else "不会变小"
-            raise NotWorthIt(f"画质达标时{said}, 不到设定的 {self.config.min_saving_percent}%")
         return await self._save(job, plan, TranscodeStep.CHOSEN)
 
     async def _search(
@@ -509,7 +503,7 @@ class Transcoder:
         return target
 
     async def _check(self, job: TranscodeJob, source: Source, joined: Path) -> TranscodeJob:
-        """帧数、时长、音轨、字幕、章节与原档一致, 从头解到尾没有错误, 画质与试转时相当, 而且更小."""
+        """帧数、时长、音轨、字幕、章节与原档一致, 从头解到尾没有错误, 画质与试转时相当."""
         plan = plan_of(job)
         self.progress.enter(Stage.CHECKING, total=source.frames.total)
         try:
@@ -541,8 +535,6 @@ class Transcoder:
         if any(got < wanted - _SLACK for got, wanted in zip(scores, plan.expected, strict=True)):
             got, wanted = (" / ".join(f"{score:.1f}" for score in row) for row in (scores, plan.expected))
             raise TranscodeTrouble(TranscodeProblem.LOW_QUALITY, f"整部转完后的画质分是 {got}, 试转时是 {wanted}")
-        if facts.size >= source.facts.size and not plan.anyway:
-            raise NotWorthIt(f"转好的文件有 {facts.size / _GB:.2f} GB, 不比原档小")
         return await self._save(job, plan.model_copy(update={"result": facts, "scores": scores}))
 
     async def _place_subtitles(self, source: Path, target: Path) -> list[Path]:

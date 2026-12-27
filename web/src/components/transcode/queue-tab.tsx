@@ -1,13 +1,7 @@
 // (fork) 「转码 › 队列」: 每一件做到哪, 有问题的在这里重试、从头转或取消.
 import { Button, Center, Loader, Stack, TextInput } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
-import {
-  IconArrowBackUp,
-  IconBan,
-  IconPlayerTrackNext,
-  IconRefresh,
-  IconSearch,
-} from "@tabler/icons-react";
+import { IconArrowBackUp, IconBan, IconRefresh, IconSearch } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 import type { TranscodeItem, TranscodeStatusResponse } from "@/client/types.gen";
 import { QueryError } from "@/components/common/query-error";
@@ -103,8 +97,7 @@ function QueueActions({
   const { t } = useTranslation("transcode");
   const { retry } = useTranscodeActions();
   const ask = useAskFirst(status);
-  const skipped = picked.filter((job) => job.status === "skipped");
-  const again = picked.filter((job) => job.can_retry && job.status !== "skipped");
+  const again = picked.filter((job) => job.can_retry);
   const restartable = picked.filter((job) => job.can_restart);
   const stoppable = picked.filter((job) => job.can_cancel);
   return (
@@ -118,16 +111,6 @@ function QueueActions({
         onClick={() => retry.mutate({ body: { ids: idsOf(again) } })}
       >
         {t("actions.retry")}
-      </Button>
-      <Button
-        size="xs"
-        variant="light"
-        leftSection={<IconPlayerTrackNext size={14} />}
-        loading={retry.isPending}
-        disabled={skipped.length === 0}
-        onClick={() => retry.mutate({ body: { ids: idsOf(skipped), anyway: true } })}
-      >
-        {t("actions.anyway")}
       </Button>
       <Button
         size="xs"
