@@ -4915,10 +4915,10 @@ class TranscodeProfile(SettingsModel):
         ),
     )
     max_loss_worst: float = Field(
-        default=4.0, ge=0.5, le=40.0, description="取的几个片段里, 最差的那一段最多比它能达到的最好成绩低几分"
+        default=5.0, ge=0.5, le=40.0, description="取的几个片段里, 最差的那一段最多比它能达到的最好成绩低几分"
     )
     good_enough: float = Field(
-        default=92.0, ge=60.0, le=100.0, description="画质分到了这个数就算达标, 不再为更高的分数加码率"
+        default=91.0, ge=60.0, le=100.0, description="画质分到了这个数就算达标, 不再为更高的分数加码率"
     )
     beat_library: bool = Field(
         default=True,

@@ -447,11 +447,11 @@ async def _queued(repo: Repository, tmp_path: Path, plan: TranscodePlan | None =
 @pytest.mark.parametrize(
     ("profile", "beat", "held", "cq"),
     [
-        ("小", True, None, 34.0),
+        ("小", True, None, 36.0),
         ("大", True, None, 28.0),
         ("小", True, 94.0, 28.5),
         ("小", True, 99.0, 24.0),
-        ("小", False, 99.0, 34.0),
+        ("小", False, 99.0, 36.0),
     ],
     ids=["小", "大", "比片库高一点", "不超过参照减允许的", "不看片库"],
 )
