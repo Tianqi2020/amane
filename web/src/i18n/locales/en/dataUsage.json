@@ -20,6 +20,7 @@
   "empty": "No data found",
   "scanning": "Measuring disk usage. With many files this can take a minute or two",
   "rescanning": "Measuring again; the previous results are shown below",
+  "previousResources": "Image, trailer and other resource entries were measured at {{time}}; rescanning now, clearing them is disabled until done",
   "pending": "Still measuring: {{names}}",
   "pendingSeparator": ", ",
   "failedParts": "Not measured: {{names}}",
