@@ -90,6 +90,7 @@ KEY_USERS: dict[str, str] = {
     "aggregate/actor_identity.py": "排除: 演员身份比对不含旧 NFO",
     "handlers/actor_cast_namesake.py": "排除: 单人片署名投票跳过旧 NFO 快照",
     "handlers/actor_borrowed_name.py": "排除: 影片名单与资料页依据都跳过旧 NFO",
+    "db/alias_films.py": "排除: 别名改认看的署名、片商与资料页都不含旧 NFO",
     "aggregate/actor_second_evidence.py": "排除: 第二证据不含旧 NFO",
     "aggregate/actor_merge.py": "排除 + 收紧: 投票 / 独立来源不含旧 NFO; 只在旧 NFO 里的名字不新建演员实体",
     "db/facet_names.py": "排除: 分类写法的来源不含旧 NFO",

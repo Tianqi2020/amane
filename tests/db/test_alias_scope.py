@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import pytest
 from sqlmodel import col, select
 
+from amane.aggregate.actor_identity import fold_number
 from amane.aggregate.alias_scope import AliasFilm, AliasHolder, Namesake, Verdict, in_scope, judge
 from amane.crawlers.actor.sites.minnano import minnano_alias_scopes
 from amane.db.alias_films import alias_owner
@@ -44,7 +45,8 @@ def test_in_scope() -> None:
 
 
 def _holder(**kw: object) -> AliasHolder:
-    base: dict = {"name": "甲", "works": frozenset({"aa1"}), "complete": True, "person_ids": frozenset({"11"})}
+    works = frozenset({fold_number("AA-001")})
+    base: dict = {"name": "甲", "works": works, "complete": True, "person_ids": frozenset({"11"})}
     return AliasHolder(**{**base, **kw})
 
 
@@ -55,7 +57,10 @@ def _film(number: str, person_ids: frozenset[str] = frozenset()) -> AliasFilm:
 def test_judge() -> None:
     other = frozenset({"22"})
     assert judge(_film("BB-001", person_ids=other), _holder(), "乙", None).verdict is Verdict.MOVE
-    assert judge(_film("BB-001"), _holder(), "乙", Namesake(works=frozenset({"bb1"}))).verdict is Verdict.MOVE
+    assert (
+        judge(_film("BB-001"), _holder(), "乙", Namesake(works=frozenset({fold_number("BB-001")}))).verdict
+        is Verdict.MOVE
+    )
     assert judge(_film("BB-001"), _holder(), "乙", Namesake()).verdict is Verdict.REVIEW
     assert judge(_film("BB-001", person_ids=other), _holder(complete=False), "乙", None).verdict is Verdict.REVIEW
     assert judge(_film("BB-001"), _holder(scopes=("某TV",)), "乙", None).verdict is Verdict.REVIEW

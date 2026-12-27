@@ -275,6 +275,7 @@ class AliasReassignRepoMixin(ActorFieldReviewsRepoMixin):
         session.add(row)
 
 
+@lineage_entry("actor_alias_reassign_revert", decided_by="user")
 async def revert_alias_films_in_session(session: AsyncSession, row: ActorCorrection, actor: Actor) -> str | None:
     """撤销一次改认; 返回撤不了的原因. 新建出来的那一位留着 (没有片、没有资料的由孤儿清理删掉)."""
     old, new_value = row.old_value, row.new_value
