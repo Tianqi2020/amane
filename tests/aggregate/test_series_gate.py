@@ -882,6 +882,7 @@ def test_series_outside_every_title_still_needs_official_backing() -> None:
     assert gate.allowed == set() and "官方" in gate.rejected["javdb"]
 
 
+@pytest.mark.asyncio
 async def test_series_title_a21_targets_only_films_without_an_official_series() -> None:
     from amane.handlers.rule_targets import MOVIE_TARGETS
 

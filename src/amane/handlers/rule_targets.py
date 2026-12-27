@@ -693,7 +693,7 @@ async def _shared_series_films(repo: Repository, lineage: LineageStore, sources:
         if _has_official_series(raw):
             continue
         for key, snap in raw.items():
-            if str(key).split(":", 1)[0] == SiteName.LOCAL_NFO or not isinstance(snap, Mapping):
+            if str(key).split(":", 1)[0] in NON_INDEPENDENT_SITES or not isinstance(snap, Mapping):
                 continue
             series = snap.get("series")
             if not isinstance(series, str) or not (name := match_key(series)):
