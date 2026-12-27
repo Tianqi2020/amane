@@ -86,7 +86,8 @@ class HeyzoCrawler(Crawler):
 
     async def _load(self, url: str) -> MediaMetadata | None:
         try:
-            text = await self.client.get_text(url, cookies=self.cookies, headers=self.headers)
+            # (fork) 经 get_html: 被 Cloudflare 质询时转浏览器 / 过盾.
+            text = await self.client.get_html(url, cookies=self.cookies, headers=self.headers, age_check=False)
         except RequestError as exc:
             # 未知 id 是未命中, 其余失败照旧上报.
             if exc.reason is FailureReason.NOT_FOUND:

@@ -8,6 +8,8 @@
 - **检索**: ``/search?category=307&search_word=<无短横线番号>&adult_s=1&ck=true&inStock=On``. 番号必须去掉短横线 (带横线会被拆词模糊匹配);
   ``ck=true&inStock=On`` 必须带 (否则隐藏品切れ商品, RCTD-072 只有品切れ商品); ``category=307`` 是成人. 结果列表 (``div.item``) 没有品番,
   只有标题 / 商品 ID / 片商 / 品种, 要进详情页核对. 空结果页面写「検索結果は０件です」.
+- (fork) **检索页不经浏览器 / 过盾服务**: solver 的 ``request.get`` 不转发请求里的 cookie, 不带年龄 cookie 的检索会隐藏成人商品、返回 0 件;
+  网址里也没有已知的替代参数. 检索页被质询时按取页失败 (``cloudflare_challenge``, 可重试); 页面写着有商品被セーフサーチ排除时同样按失败, 不记成「站内没有」.
 - **状态码怪癖**: 检索页与详情页有时回 HTTP 404 但页面完整, 所以请求时 404 按成功取回 (``ok_statuses``), 靠内容判断有没有; 拦截页 (质询 403 / 封禁页) 仍冒泡 ``SourceError``.
 - **详情页** ``/product/detail/<商品ID>`` (UTF-8): ``table.tbl_product_info`` 里 th / td 成对平铺 (管理番号 / メーカー / 発売日 / 定価 / 型番 / 出演 (一人一对) / カテゴリ);
   ``<h3>備考</h3>`` 之后的 ``p.note`` 是備考 (在表格之外); ``<title>`` 是「駿河屋 -【アダルト】<中古>标题 / 出演者（ＡＶ）」. 没有出演栏的商品
@@ -198,8 +200,17 @@ def product_url(base_url: str, product_id: str) -> str:
     return f"{base_url}/product/detail/{product_id}"
 
 
+_HIDDEN_BY_SAFE_SEARCH = "セーフサーチによって"
+"""(fork) 检索页按セーフサーチ排除了商品时的提示 (「セーフサーチによって19件の商品が除外されています」)."""
+
+
 def parse_search(text: str) -> list[SearchItem] | None:
-    """检索页 → 商品列表 (同一商品去重); 页面明说 0 件返回空列表, 看不出是检索结果页返回 ``None``."""
+    """检索页 → 商品列表 (同一商品去重); 页面明说 0 件返回空列表, 看不出是检索结果页返回 ``None``.
+
+    (fork) 页面写着成人商品被セーフサーチ排除 (年龄 cookie 没生效) 时抛 ``AGE_VERIFICATION``: 那个「0 件」不是「站内没有」.
+    """
+    if _HIDDEN_BY_SAFE_SEARCH in text:
+        raise SourceError(FailureReason.AGE_VERIFICATION, detail="检索页隐藏了成人商品 (年龄 cookie 没生效)")
     selector = Selector(text)
     items: list[SearchItem] = []
     seen: set[str] = set()
