@@ -2,6 +2,7 @@
 
 只在图片步里别的来源都没有可用预告时调 (``media/trailer_fallback.find_trailer`` 的最后一步), 有别的预告的片一次请求都不发.
 结果记在 javdb 快照的内部键 ``_preview`` (``at`` / ``url`` / ``reason``): 没取到的在「查无」记忆的期限内不再问.
+每次聚合出的快照是重新生成的, 不带内部键; 写库 / 取地址之前要用 ``carry_preview_mark`` 从库里的快照接过来.
 开关 ``USE_JAVDB_WHEN_ONLY`` 关着时只记地址: 不下载、不进预告地址表.
 """
 
@@ -19,12 +20,12 @@ from ..net.errors import SourceError
 from ..sources.answered import miss_ttl
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Mapping
 
     from ..aggregate.models import AggregateResult
     from .scrape import CrawlerFactoryLike
 
-__all__ = ["javdb_preview"]
+__all__ = ["carry_preview_mark", "javdb_preview"]
 
 MARK = "_preview"
 
@@ -37,6 +38,16 @@ def _fresh_miss(mark: dict[str, Any], release: str | None, now: datetime) -> boo
     except KeyError, TypeError, ValueError:
         return False
     return not mark.get("url") and now - at < miss_ttl(release, now)
+
+
+def carry_preview_mark(raw: dict[str, dict], stored: Mapping[str, Any] | None) -> None:
+    """把库里 javdb 快照的 ``_preview`` 接到本次的快照上 (就地改). 详情网址不同 (换了条目) 的不接."""
+    for key, snap in raw.items():
+        if base_site(key) != SiteName.JAVDB or MARK in snap:
+            continue
+        old = (stored or {}).get(key)
+        if isinstance(old, dict) and MARK in old and old.get("source_url") == snap.get("source_url"):
+            snap[MARK] = dict(old[MARK])
 
 
 def javdb_preview(factory: CrawlerFactoryLike, result: AggregateResult) -> Callable[[], Awaitable[str | None]]:
@@ -66,7 +77,8 @@ def javdb_preview(factory: CrawlerFactoryLike, result: AggregateResult) -> Calla
         logger.info("javdb preview asked", found=bool(url), reason=reason, url=snap["source_url"])
         if url is None or not use:
             return None
-        snap["trailer_urls"] = [url]
+        # 追加: 第一层快照里来源原有的地址不覆盖
+        snap["trailer_urls"] = list(dict.fromkeys([*(snap.get("trailer_urls") or []), url]))
         result.metadata.item_sources.setdefault("trailer_urls", {})[url] = SiteName.JAVDB
         return url
 

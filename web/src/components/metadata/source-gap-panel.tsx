@@ -23,11 +23,20 @@ import { useLocalSort, useSortedRows, type SortAccessors } from "@/lib/table-sor
 const SITE_SORT_KEYS = ["site", "outcome", "at"] as const;
 type SiteSortKey = (typeof SITE_SORT_KEYS)[number];
 
-export function useSourceGaps(metadataId: number) {
-  return useQuery({
+/** 完整度全是「有」的片没有可列的项; 没给完整度时照常请求. */
+function mayHaveGaps(entries: CompletenessEntry[] | undefined): boolean {
+  return entries === undefined || entries.some((entry) => entry.state !== "present");
+}
+
+export function useSourceGaps(metadataId: number, entries?: CompletenessEntry[]) {
+  const enabled = mayHaveGaps(entries);
+  const query = useQuery({
     ...getSourceGapsOptions({ path: { metadata_id: metadataId } }),
     retry: false,
+    enabled,
   });
+  // 停用时缓存里可能还有补齐之前的旧记录, 不再显示
+  return { data: enabled ? query.data : undefined };
 }
 
 function when(value: string | null | undefined): string {
@@ -59,22 +68,31 @@ export function SourceGapCompleteness({
   entries: CompletenessEntry[];
   onOpenRecords: () => void;
 }) {
-  const { data } = useSourceGaps(metadataId);
+  const { data } = useSourceGaps(metadataId, entries);
   const note = useGapNote();
   const notes = Object.fromEntries((data?.items ?? []).map((gap) => [gap.item, note(gap)]));
   return <CompletenessDetail entries={entries} notes={notes} onOpenRecords={onOpenRecords} />;
 }
 
-export function SourceGapPanel({ metadataId }: { metadataId: number }) {
+/** 一个再试按钮自带一份提交状态: 转圈只跟自己这一个. */
+function RetryButton({
+  metadataId,
+  items,
+  label,
+  ariaLabel,
+}: {
+  metadataId: number;
+  items: CompletenessItem[] | null;
+  label: string;
+  ariaLabel?: string;
+}) {
   const { t } = useTranslation("metadata");
-  const { data } = useSourceGaps(metadataId);
   const retry = useAppMutation({
     mutationOptions: retrySourceGapsMutation(),
     invalidates: [getSourceGapsQueryKey({ path: { metadata_id: metadataId } })],
   });
-  const note = useGapNote();
 
-  async function onRetry(items: CompletenessItem[] | null) {
+  async function onRetry() {
     const ok = await confirm({
       title: t("sourceGaps.retry"),
       message: t("sourceGaps.retryConfirm"),
@@ -84,19 +102,36 @@ export function SourceGapPanel({ metadataId }: { metadataId: number }) {
     if (ok) retry.mutate({ path: { metadata_id: metadataId }, body: { items } });
   }
 
+  return (
+    <Button
+      size="compact-xs"
+      variant="default"
+      aria-label={ariaLabel}
+      loading={retry.isPending}
+      onClick={() => void onRetry()}
+    >
+      {label}
+    </Button>
+  );
+}
+
+export function SourceGapPanel({
+  metadataId,
+  entries,
+}: {
+  metadataId: number;
+  entries?: CompletenessEntry[];
+}) {
+  const { t } = useTranslation("metadata");
+  const { data } = useSourceGaps(metadataId, entries);
+  const note = useGapNote();
+
   if (!data || data.items.length === 0) return null;
   return (
     <Card withBorder radius="md" p="md" id="source-gaps">
       <Group justify="space-between" mb="xs">
         <Title order={5}>{t("sourceGaps.title")}</Title>
-        <Button
-          size="compact-xs"
-          variant="default"
-          loading={retry.isPending}
-          onClick={() => void onRetry(null)}
-        >
-          {t("sourceGaps.retryAll")}
-        </Button>
+        <RetryButton metadataId={metadataId} items={null} label={t("sourceGaps.retryAll")} />
       </Group>
       <Text size="xs" c="dimmed" mb="sm">
         {t("sourceGaps.hint")}
@@ -116,15 +151,12 @@ export function SourceGapPanel({ metadataId }: { metadataId: number }) {
               >
                 {t(`sourceGaps.state.${gap.state as "nosource" | "partial" | "failed"}`)}
               </Badge>
-              <Button
-                size="compact-xs"
-                variant="default"
-                aria-label={`${t("sourceGaps.retry")} ${t(`completeness.items.${gap.item}`)}`}
-                loading={retry.isPending}
-                onClick={() => void onRetry([gap.item])}
-              >
-                {t("sourceGaps.retry")}
-              </Button>
+              <RetryButton
+                metadataId={metadataId}
+                items={[gap.item]}
+                label={t("sourceGaps.retry")}
+                ariaLabel={`${t("sourceGaps.retry")} ${t(`completeness.items.${gap.item}`)}`}
+              />
             </Group>
             <Text size="xs">{note(gap)}</Text>
             <Text size="xs" c="dimmed">
@@ -146,7 +178,11 @@ export function SourceGapPanel({ metadataId }: { metadataId: number }) {
                   t(`sourceGaps.url.${url.outcome}` as never, { defaultValue: url.outcome }),
                   url.http_status ? `HTTP ${url.http_status}` : null,
                   url.at ? when(url.at) : null,
-                  (url.count ?? 0) > 1 ? t("sourceGaps.times", { count: url.count }) : null,
+                  url.history_missing
+                    ? t("sourceGaps.historyMissing")
+                    : (url.count ?? 0) > 1
+                      ? t("sourceGaps.times", { count: url.count })
+                      : null,
                   url.exit ? t("sourceGaps.exit", { exit: url.exit }) : t("sourceGaps.noExit"),
                   url.same_exit_ok ? t("sourceGaps.sameExitOk") : null,
                   url.next_at ? t("sourceGaps.note.next", { time: when(url.next_at) }) : null,

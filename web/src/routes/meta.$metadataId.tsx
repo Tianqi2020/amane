@@ -1182,7 +1182,7 @@ function TitleDetailPage() {
         }
         records={
           <>
-            <SourceGapPanel metadataId={id} />
+            <SourceGapPanel metadataId={id} entries={data.completeness ?? undefined} />
             <LineagePanel metadataId={id} />
             <PinnedUrlsPanel metadataId={id} />
             <OutputsPanel metadataId={id} />

@@ -9,7 +9,12 @@ import pytest
 
 from amane.app.runtime import build_network_stack
 from amane.config import HotSettings
+from amane.crawlers.solver_gate import SolverClearanceGate
+from amane.enums import BrowserBackendName
+from amane.net.browser import SolverBackend
+from amane.net.clearance_gate import DirectAccess
 from amane.net.errors import RequestError
+from amane.net.recording import last_exit, note_exit
 from tests.helpers import stub_web_session
 from tests.net.test_http import _StubResponse
 
@@ -67,11 +72,11 @@ class _Upstream:
         return _StubResponse(status=status, headers={"cf-mitigated": "challenge"}, stream=True)
 
 
-def _stack(monkeypatch: pytest.MonkeyPatch, upstream: _Upstream) -> NetworkStack:
+def _stack(monkeypatch: pytest.MonkeyPatch, upstream: _Upstream, *, reuse: bool = True) -> NetworkStack:
     hot = HotSettings.model_validate(
         {
             "network": {
-                "browser": {"solver_url": SOLVER},
+                "browser": {"solver_url": SOLVER, "solver_reuse_clearance": reuse},
                 "proxy_exits": {
                     "jp1": {"url": "http://jp1.exit.test:1", "region": "jp"},
                     "jp2": {"url": "http://jp2.exit.test:2", "region": "jp"},
@@ -149,3 +154,66 @@ async def test_other_hosts_are_untouched(monkeypatch: pytest.MonkeyPatch) -> Non
 
     assert upstream.solved == []
     assert not upstream.images[0]["cookies"]
+
+
+async def test_reuse_switched_off_never_opens_the_warmup_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    upstream = _Upstream()
+    stack = _stack(monkeypatch, upstream, reuse=False)
+
+    with pytest.raises(RequestError):
+        await stack.web_client.request("GET", IMAGE)
+
+    assert upstream.solved == [] and upstream.images == []
+
+
+async def test_no_clearance_cools_down_the_warmup_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    upstream = _Upstream(clearance=False)
+    stack = _stack(monkeypatch, upstream)
+
+    for _ in range(3):
+        with pytest.raises(RequestError):
+            await stack.web_client.request("GET", IMAGE)
+
+    assert upstream.solved == [WARMUP]
+
+
+async def test_rejected_images_pause_downloads_but_not_page_reuse(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    upstream = _Upstream(*[403] * 10)
+    stack = _stack(monkeypatch, upstream)
+
+    for name in ("a.jpg", "b.jpg", "c.jpg"):
+        assert not await stack.web_client.download(IMAGE, tmp_path / name)
+
+    assert len(upstream.images) == 3 and upstream.solved == [WARMUP] * 3
+    gate = stack.web_client.clearance_gate
+    assert isinstance(gate, SolverClearanceGate)
+    backend = gate._browser._instances[BrowserBackendName.SOLVER]
+    assert isinstance(backend, SolverBackend)
+    assert not backend.direct_reuse_allowed("xslist")
+    assert not backend._reuse_disabled("xslist")
+
+
+class _ProxiedGate:
+    def handles(self, host: str) -> bool:
+        return True
+
+    async def access(self, url: str) -> DirectAccess:
+        return DirectAccess({"cf_clearance": "FAKE"}, UA, "chrome", "http://jp1.exit.test:1")
+
+    def succeeded(self, url: str, access: DirectAccess) -> None: ...
+
+    def rejected(self, url: str, access: DirectAccess, reason: str) -> None: ...
+
+
+async def test_proxied_clearance_clears_the_previous_exit_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    upstream = _Upstream()
+    stack = _stack(monkeypatch, upstream)
+    stack.web_client.clearance_gate = _ProxiedGate()
+    note_exit("https://other.example.test/a", "tokyo")
+
+    await stack.web_client.request("GET", IMAGE)
+
+    assert upstream.images[0]["proxy"] == "http://jp1.exit.test:1"
+    assert last_exit() is None

@@ -207,6 +207,10 @@ async def test_retry_all_is_paced_by_the_queue(repo: Repository, store: SourcesS
     meta = await _film(repo)
     await _answered(store, "dmm")
     hot = _hot()
+    # 只估算: 还没盘点过的库, 估算也不写 source_gaps
+    estimate = await retry_all(repo, hot, None, store=store, dry_run=True, now=_NOW)
+    assert (estimate.films, estimate.requests) == (1, {"dmm": 2})
+    assert await _row(repo, meta) is None
     await scan_source_gaps(repo, hot, store=store, now=_NOW)
     estimate = await retry_all(repo, hot, None, store=store, dry_run=True, now=_NOW)
     assert (estimate.films, estimate.requests) == (1, {"dmm": 2})

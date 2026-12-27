@@ -1027,8 +1027,8 @@ class WebClient:
                     if access is not None:  # (fork)
                         proxy = access.proxy
                         sent_cookies = {**(sent_cookies or {}), **access.cookies}
-                    if access is None or access.proxy is None:  # (fork) 第一层记出口名; 过盾记录走代理时出口名不明, 不记
-                        note_exit(url, exit_name or "direct")
+                    # (fork) 第一层记出口名; 过盾记录走代理时出口名不明, 记空 (同时清掉上一次请求留下的)
+                    note_exit(url, (exit_name or "direct") if access is None or access.proxy is None else None)
                     resp = await session.request(
                         method,
                         url,

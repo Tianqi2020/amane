@@ -41,6 +41,7 @@ class SourceGapUrl(BaseModel):
     exit: str | None = None
     same_exit_ok: bool = False
     final_url: str | None = None
+    history_missing: bool = Field(default=False, description="历次下载记录这次没取到, count / next_at 不可信")
 
 
 class SourceGapResource(BaseModel):

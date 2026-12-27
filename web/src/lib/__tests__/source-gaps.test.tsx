@@ -8,14 +8,16 @@ import { NosourceSection } from "@/components/data-usage/nosource-section";
 import { SourceGapPanel } from "@/components/metadata/source-gap-panel";
 import { renderAt } from "./route-harness";
 
-function mount(node: ReactNode, body: unknown) {
+function mount(node: ReactNode, body: unknown, onRequest?: () => void) {
   apiClient.setConfig({
     baseUrl: "http://localhost",
-    fetch: (async () =>
-      new Response(JSON.stringify(body), {
+    fetch: (async () => {
+      onRequest?.();
+      return new Response(JSON.stringify(body), {
         status: 200,
         headers: { "content-type": "application/json" },
-      })) as typeof fetch,
+      });
+    }) as typeof fetch,
   });
   return renderAt(
     "/page",
@@ -46,6 +48,43 @@ describe("暂时找不到", () => {
     expect(screen.getByText("https://a.test/t.mp4")).toBeTruthy();
     expect(screen.getByRole("button", { name: "sourceGaps.retryAll" })).toBeTruthy();
     expect(screen.getByText("sourceGaps.state.partial")).toBeTruthy();
+  });
+
+  it("完整度全是「有」时不请求逐项记录", async () => {
+    let requests = 0;
+    await mount(
+      <>
+        <SourceGapPanel
+          metadataId={1}
+          entries={[{ item: "trailer", state: "present", required: true }]}
+        />
+        <span>mounted</span>
+      </>,
+      { items: [] },
+      () => requests++,
+    );
+    expect(await screen.findByText("mounted")).toBeTruthy();
+    expect(requests).toBe(0);
+  });
+
+  it("下载记录没取到时写明, 不当成没有次数", async () => {
+    await mount(<SourceGapPanel metadataId={1} />, {
+      items: [
+        {
+          item: "trailer",
+          state: "partial",
+          max_auto_retries: 3,
+          auto_retries: 0,
+          unasked: [],
+          resources: [],
+          sites: [],
+          urls: [
+            { url: "https://a.test/u.mp4", outcome: "gone", state: "dead", history_missing: true },
+          ],
+        },
+      ],
+    });
+    expect(await screen.findByText(/sourceGaps\.historyMissing/)).toBeTruthy();
   });
 
   it("数据页: 按资料项的部数、全部再试与重新盘点", async () => {

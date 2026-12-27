@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+import structlog
+
 from ..aggregate.reconcile import base_site
 from ..enums import CompletenessItem
 from ..media.fetch_backoff import pending_backoff
@@ -31,6 +33,8 @@ if TYPE_CHECKING:
     from ..db.repository import Repository
     from ..db.rescue_failure_models import RescueFailure
     from ..sources.store import SourcesStore
+
+logger = structlog.get_logger(__name__)
 
 SHOWN_STATES = (NOSOURCE, PARTIAL, FAILED)
 
@@ -68,6 +72,8 @@ class UrlRecord:
     same_exit_ok: bool = False
     """同一出口、同一主机前后一小时内别的地址下载成功 (排除出口问题)."""
     final_url: str | None = None
+    history_missing: bool = False
+    """历次下载记录这次没取到: ``count`` / ``next_at`` 不可信, 不是「0 次」."""
 
 
 @dataclass
@@ -146,7 +152,9 @@ async def _url_record(
     try:
         history = await store.resource_fetch_history(result.url)
     except Exception:
+        logger.warning("resource fetch history not read", url=result.url, exc_info=True)
         history = []
+        record.history_missing = True
     record.count = len(history)
     if (backoff := pending_backoff(history)) is not None:
         record.next_at = backoff.until

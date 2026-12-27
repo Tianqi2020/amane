@@ -575,7 +575,7 @@ async def retry_all(
 ) -> RetryEstimate:
     """「全部再试」: 记下要求, 由定时检查按现有限速分批排 (``dry_run`` 只估请求数)."""
     stamp = now or datetime.now(UTC)
-    summary = await scan_source_gaps(repo, hot, store=store, now=stamp)
+    summary = await scan_source_gaps(repo, hot, store=store, now=stamp, dry_run=dry_run)
     files = await repo.list_media_files(metadata_ids=list(summary.films), limit=None)
     with_file = {f.metadata_id for f in files}
     films = 0

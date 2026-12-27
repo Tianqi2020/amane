@@ -1338,6 +1338,7 @@
     "times": "共 {{count}} 次",
     "exit": "出口 {{exit}}",
     "noExit": "当时没记出口",
+    "historyMissing": "下载记录没取到",
     "sameExitOk": "同一出口当时别的地址下载成功",
     "columns": {
       "site": "站点",

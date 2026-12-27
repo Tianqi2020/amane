@@ -81,6 +81,26 @@ describe("任务完成后的列表重取", () => {
     expect(invalidations(spy, listMediaQueryKey())).toBe(1);
   });
 
+  it("推送不带类型 (后端查询出错) 时, 做完过任务的组照样重取", () => {
+    const spy = vi.spyOn(client, "invalidateQueries");
+    completed("scrape");
+    emit("task_group.updated", { group_ids: [8] });
+    expect(invalidations(spy, seriesKey)).toBe(0);
+    emit("task_group.updated", { group_ids: [7] });
+    emit("task_group.updated", { group_ids: [7] });
+    expect(invalidations(spy, seriesKey)).toBe(1);
+    expect(invalidations(spy, detailKey)).toBe(1);
+    expect(invalidations(spy, listMediaQueryKey())).toBe(1);
+  });
+
+  it("盘点任务做完不重取", () => {
+    const spy = vi.spyOn(client, "invalidateQueries");
+    completed("source_gap_scan");
+    groupUpdated({ 7: [] });
+    expect(invalidations(spy, seriesKey)).toBe(0);
+    expect(invalidations(spy, listMediaQueryKey())).toBe(0);
+  });
+
   it("组里有任务失败待重试 (组还没做完) 不重取", () => {
     const spy = vi.spyOn(client, "invalidateQueries");
     completed("scrape");

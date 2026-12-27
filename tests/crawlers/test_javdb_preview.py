@@ -9,7 +9,7 @@ import pytest
 
 from amane.aggregate.models import AggregatedMetadata, AggregateResult
 from amane.crawlers.sites.javdb import JavDBCrawler, preview_video_url
-from amane.handlers.javdb_preview import javdb_preview
+from amane.handlers.javdb_preview import carry_preview_mark, javdb_preview
 from amane.media import trailer_fallback
 from amane.net.errors import FailureKind, RequestError, RequestFailure
 
@@ -98,3 +98,17 @@ async def test_switch_off_records_the_address_only(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(trailer_fallback, "USE_JAVDB_WHEN_ONLY", True)
     assert await javdb_preview(cast(Any, _Factory()), result)() == VIDEO
     assert raw["javdb"]["trailer_urls"] == [VIDEO]
+    # 快照里来源原有的地址不覆盖
+    raw["javdb"]["trailer_urls"] = ["https://v.example.test/old.mp4"]
+    assert await javdb_preview(cast(Any, _Factory()), result)() == VIDEO
+    assert raw["javdb"]["trailer_urls"] == ["https://v.example.test/old.mp4", VIDEO]
+
+
+def test_preview_mark_follows_the_same_detail_page_only() -> None:
+    mark = {"at": "2026-12-27T00:00:00+00:00", "url": None, "reason": "no_preview_box"}
+    stored = {"javdb": {"source_url": DETAIL, "_preview": mark}}
+    same: dict[str, dict] = {"javdb": {"source_url": DETAIL}}
+    other: dict[str, dict] = {"javdb": {"source_url": "https://javdb.com/v/zzz?locale=zh"}}
+    carry_preview_mark(same, stored)
+    carry_preview_mark(other, stored)
+    assert same["javdb"]["_preview"] == mark and "_preview" not in other["javdb"]

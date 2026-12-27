@@ -257,7 +257,7 @@ from .file_witness import (
 from .genre_canon import DEFAULT_TAG_TARGET, GenreCanonService
 from .hot_source import IMAGES_SCOPES, TRANSLATE_SCOPES, HotSource, log_hot_change
 from .identity import merge_site_findings, site_part_of, source_identity_finding, update_identity
-from .javdb_preview import javdb_preview  # (fork)
+from .javdb_preview import carry_preview_mark, javdb_preview  # (fork)
 from .legacy_nfo import (
     NFO_SOURCE,
     ImportOutcome,
@@ -1330,6 +1330,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     else None,
                 )
 
+        carry_preview_mark(
+            result.raw, prior.raw if prior is not None else None
+        )  # (fork) javdb 预告的「问过」记忆跨刮削
         # (fork) 快照与合集识别补查里的 DUGA 大封面: 库里的快照也算 (avbase 是兜底站, 这次不一定请求), 联网与离线算出的一样
         snapshots = {**((prior.raw or {}) if prior is not None else {}), **result.raw, **result.identity_raw}
         result.metadata.duga_covers = list(

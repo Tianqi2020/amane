@@ -338,6 +338,8 @@ class SourcesStore:
             indexes=(
                 f"CREATE INDEX IF NOT EXISTS ix_{PAGE_FETCHES}_snapshot ON {PAGE_FETCHES}(snapshot_id)",
                 f"CREATE INDEX IF NOT EXISTS ix_{PAGE_FETCHES}_page ON {PAGE_FETCHES}(page_sha256)",
+                # (fork) 逐站请求记录按尝试查页面 (``gap_reads.film_requests``); 随 v10, 每次打开都跑, 新库与旧库都有
+                f"CREATE INDEX IF NOT EXISTS ix_{PAGE_FETCHES}_attempt ON {PAGE_FETCHES}(attempt_id)",
             ),
         )
         await ao.ensure_table(

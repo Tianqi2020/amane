@@ -79,14 +79,14 @@ def _plan(url: str, records: Sequence[dict[str, Any]], now: datetime) -> tuple[b
     return now >= at + BACKOFF[failures - 1], None
 
 
-async def _missing(urls: list[str], held: Mapping[str, object], store: ResourceStore) -> list[str]:
-    """(fork) 这位演员要补下的网址: 没下到的首选头像 (不算 xslist 的); 用得着时再加没下到的 xslist 头像."""
+def _missing(urls: list[str], held: Mapping[str, object]) -> list[str]:
+    """(fork) 这位演员可能要补下的网址: 没下到的首选头像 (不算 xslist 的), 加没下到的 xslist 头像 (用不用得着由调用方另判)."""
     found: list[str] = []
     primary = next((url for url in urls if not is_xslist_image(url)), None)
     if primary is not None and primary.startswith(("http://", "https://")) and primary not in held:
         found.append(primary)
     extra = next((url for url in urls if is_xslist_image(url) and url not in held), None)
-    if extra is not None and await xslist_wanted(urls, store):
+    if extra is not None:
         found.append(extra)
     return found
 
@@ -117,12 +117,13 @@ async def retry_missing_avatars(
     held_rows = await store.rows_for([url for _, urls in actors for url in urls if url.startswith("http")])
     by_host: dict[str, list[tuple[int, list[str], str, float | None]]] = {}
     for actor_id, urls in actors:
-        for url in await _missing(urls, held_rows, store):
+        for url in _missing(urls, held_rows):
             due, recheck = _plan(url, await history(url), stamp)
             if failed := unrecorded.get(url):
                 count, at = failed
                 due = due and count <= len(BACKOFF) and stamp >= at + BACKOFF[count - 1]
-            if due:
+            # (fork) 到期了才量本地头像尺寸 (要读文件)
+            if due and (not is_xslist_image(url) or await xslist_wanted(urls, store)):
                 by_host.setdefault(urlsplit(url).netloc, []).append((actor_id, urls, url, recheck))
     turns = [item for item in chain.from_iterable(zip_longest(*by_host.values())) if item is not None][:BATCH]
     policy = size_policy_from_config(hot.scraping)

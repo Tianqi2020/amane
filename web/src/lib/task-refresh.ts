@@ -45,6 +45,8 @@ const SERIES_UNRELATED_TASK_TYPES: ReadonlySet<string> = new Set<TaskType>([
   "sources_backfill",
   "sources_pages_check",
   "lineage_backfill",
+  "source_gap_scan",
+  "source_gap_scan",
   "semantic_index",
   "semantic_benchmark",
   "scan_invalid",
@@ -89,6 +91,8 @@ const MEDIA_UNRELATED_TASK_TYPES: ReadonlySet<string> = new Set<TaskType>([
   "sources_backfill",
   "sources_pages_check",
   "lineage_backfill",
+  "source_gap_scan",
+  "source_gap_scan",
   "recompute",
   "semantic_index",
   "semantic_benchmark",
@@ -165,9 +169,18 @@ export function createTaskRefresh(queryClient: QueryClient) {
     /**
      * `task_group.updated` 的数据: 组里剩下的 (运行中 / 排队) 任务类型都与某个列表无关时, 重取那个列表.
      * 后端在每个任务收尾后都会再推一次所在组, 所以即使某次推送早于最后一个完成事件到达, 后面还会再来一次.
+     * 推送不带类型 (后端查询出错) 时这些组按可以重取处理, 免得标脏的组一直不重取.
      */
-    groupsUpdated({ pending_task_types: pending }: Record<string, unknown>) {
-      if (!isRecord(pending)) return;
+    groupsUpdated({ pending_task_types: pending, group_ids: ids }: Record<string, unknown>) {
+      if (!isRecord(pending)) {
+        if (!Array.isArray(ids)) return;
+        for (const list of lists) {
+          let ready = false;
+          for (const id of ids) if (list.dirty.delete(Number(id))) ready = true;
+          if (ready) list.run();
+        }
+        return;
+      }
       for (const list of lists) {
         let ready = false;
         for (const [id, types] of Object.entries(pending)) {

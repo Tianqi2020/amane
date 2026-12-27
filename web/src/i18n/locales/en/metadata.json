@@ -1431,6 +1431,7 @@
     "times_other": "{{count}} times",
     "exit": "Exit {{exit}}",
     "noExit": "Exit not recorded",
+    "historyMissing": "Download history could not be read",
     "sameExitOk": "Other downloads on the same exit succeeded then",
     "columns": {
       "site": "Site",
