@@ -16,6 +16,7 @@ from amane.media.cover_orient import (
     comparable,
     crop_source,
     find_lift,
+    hd_first,
     lift_landscape,
     orientation_of,
     pick_portrait,
@@ -64,12 +65,12 @@ def test_comparable_needs_same_known_class() -> None:
 @pytest.mark.parametrize(
     ("urls", "sizes", "excluded", "expected"),
     [
-        # 竖图主选 + 后面有横图: 第一张横图 (不是方图) 提前, 其余保序, 竖图不删
+        # 竖图主选 + 后面有横图: DVD 封套比例的横图 (不是方图) 先于更宽的提前, 其余保序, 竖图不删
         (
             ["p", "sq", "w1", "w2"],
             {"p": PORTRAIT, "sq": SQUARE, "w1": WIDE, "w2": JACKET},
             (),
-            ["w1", "p", "sq", "w2"],
+            ["w2", "p", "sq", "w1"],
         ),
         # 没有横图: 不动
         (["p", "sq"], {"p": PORTRAIT, "sq": SQUARE}, (), ["p", "sq"]),
@@ -354,3 +355,86 @@ async def test_cached_sizes_reports_size_before_in_place_upscale(resource_store:
     await resource_store.acquire("https://s/u.jpg", cast("WebClient", FakeClient({"https://s/u.jpg": BIG})))
     assert await resource_store.patch_meta("https://s/u.jpg", set_={"sr": {"scale": 4}})
     assert await cached_sizes(resource_store, ["https://s/u.jpg"]) == {"https://s/u.jpg": (381, 540)}
+
+
+@pytest.mark.parametrize(
+    ("urls", "barred", "expected"),
+    [
+        (["w", "j"], (), "j"),  # 16:9 在前, 后面有 DVD 封套: 换成封套
+        (["p", "w", "j"], (), "j"),
+        (["w"], (), "w"),
+        (["p", "w"], (), "w"),
+        (["w", "j"], ("j",), "w"),  # 比例被换掉 / 降级站的「封套」(拼出来的) 不顶替 16:9
+        (["w", "j2", "j"], (), "j2"),  # 同一档保持原顺序
+    ],
+)
+def test_arrange_cover_prefers_dvd_jacket(urls: list[str], barred: tuple[str, ...], expected: str) -> None:
+    sizes = {"w": WIDE, "j": JACKET, "j2": FULL_800, "p": BIG}
+    got = arrange_cover(urls, [], sizes, thumb_barred=barred)
+    assert got.thumbs[0] == expected
+    assert sorted(got.thumbs) == sorted(urls)
+
+
+@pytest.mark.parametrize("content_type", [ContentType.CENSORED, ContentType.AMATEUR])
+@pytest.mark.asyncio
+async def test_pipeline_dvd_jacket_over_16_9(
+    resource_store: ResourceStore, tmp_path: Path, content_type: ContentType
+) -> None:
+    sizes = {"https://s/w.jpg": WIDE, "https://s/j.jpg": JACKET}
+    out = await _materialize(resource_store, tmp_path, [], list(sizes), sizes, content_type=content_type)
+    assert out.thumb_urls == ["https://s/j.jpg", "https://s/w.jpg"]
+
+
+@pytest.mark.asyncio
+async def test_pipeline_only_16_9_is_used(resource_store: ResourceStore, tmp_path: Path) -> None:
+    sizes = {"https://s/w.jpg": WIDE}
+    out = await _materialize(resource_store, tmp_path, [], list(sizes), sizes)
+    assert (out.thumb_urls, out.cover_missing) == (["https://s/w.jpg"], False)
+
+
+_AWS = "https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/abc00001"
+_PICS = "https://pics.dmm.co.jp/digital/video/abc00001"
+HD_J, HD_W, HD_P = (2184, 1468), (2184, 1227), (1524, 2161)
+
+
+def test_hd_first_stays_within_tier() -> None:
+    sizes = {
+        "https://s/j.jpg": JACKET,
+        f"{_PICS}/abc00001pl.jpg": JACKET,
+        f"{_AWS}/abc00001pl.jpg": HD_J,
+        "https://pic.duga.jp/w.jpg": HD_W,
+    }
+    urls = list(sizes)
+    # 同档 (DVD 封套) 里 aws 排最前; DUGA 的 16:9 没有同档 DMM 普通图可比, 位置不动
+    assert hd_first(urls, sizes) == [urls[2], urls[0], urls[1], urls[3]]
+    assert hd_first(urls, sizes, excluded={urls[2]}) == urls
+    small = {**sizes, urls[2]: JACKET}
+    assert hd_first(urls, small) == urls  # 不比普通图大就不算高清
+
+
+@pytest.mark.parametrize(
+    ("thumbs", "expected"),
+    [
+        ({f"{_PICS}/abc00001pl.jpg": JACKET, f"{_AWS}/abc00001pl.jpg": HD_J}, f"{_AWS}/abc00001pl.jpg"),
+        # aws 只有 16:9, DMM 普通图是 DVD 封套: 选 DVD 封套 (HD_BEATS_DVD_TIER 默认关)
+        ({f"{_AWS}/abc00001pl.jpg": HD_W, f"{_PICS}/abc00001pl.jpg": JACKET}, f"{_PICS}/abc00001pl.jpg"),
+        # 两边都是 16:9: 选高清的
+        ({f"{_PICS}/abc00001pl.jpg": (800, 449), f"{_AWS}/abc00001pl.jpg": HD_W}, f"{_AWS}/abc00001pl.jpg"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_pipeline_prefers_hd_cover(
+    resource_store: ResourceStore, tmp_path: Path, thumbs: dict[str, tuple[int, int]], expected: str
+) -> None:
+    out = await _materialize(resource_store, tmp_path, [], list(thumbs), thumbs)
+    assert out.thumb_urls[0] == expected
+    assert sorted(out.thumb_urls) == sorted(thumbs)
+
+
+@pytest.mark.parametrize("small", [f"{_PICS}/abc00001ps.jpg", "https://s/small.jpg"])
+@pytest.mark.asyncio
+async def test_pipeline_prefers_hd_poster(resource_store: ResourceStore, tmp_path: Path, small: str) -> None:
+    hd = f"{_AWS}/abc00001ps.jpg"
+    sizes = {small: (147, 200), f"{_PICS}/abc00001pl.jpg": (564, 800), hd: HD_P}
+    out = await _materialize(resource_store, tmp_path, [small, f"{_PICS}/abc00001pl.jpg", hd], [], sizes)
+    assert out.poster_urls[0] == hd
