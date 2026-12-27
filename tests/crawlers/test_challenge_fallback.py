@@ -62,7 +62,7 @@ def _rendered_urls(browser: MagicMock) -> list[str]:
         pytest.param(SodSelectCrawler, lambda c: c._match(["1"], ("START", 1)), id="sod_select 核对"),
         pytest.param(SodSelectCrawler, lambda c: c._scrape(URL), id="sod_select 详情"),
         pytest.param(MousouzokuCrawler, lambda c: c._scrape(URL), id="mousouzoku"),
-        pytest.param(WikipediaActorCrawler, lambda c: c._fetch_wiki_page({"jawiki": {"url": URL}}), id="wikipedia"),
+        pytest.param(WikipediaActorCrawler, lambda c: c._fetch_wiki_page({"jawiki": {"title": "女優"}}), id="wikipedia"),
     ],
 )
 @pytest.mark.asyncio
@@ -80,7 +80,7 @@ async def test_challenge_moves_to_browser(make, fetch) -> None:
         pytest.param(HeyzoCrawler, lambda c: c._load(URL), id="heyzo"),
         pytest.param(SodSelectCrawler, lambda c: c._listing("START-001"), id="sod_select"),
         pytest.param(MousouzokuCrawler, lambda c: c._scrape(URL), id="mousouzoku"),
-        pytest.param(WikipediaActorCrawler, lambda c: c._fetch_wiki_page({"jawiki": {"url": URL}}), id="wikipedia"),
+        pytest.param(WikipediaActorCrawler, lambda c: c._fetch_wiki_page({"jawiki": {"title": "女優"}}), id="wikipedia"),
         pytest.param(SurugayaCrawler, lambda c: c._get(URL), id="surugaya 检索"),
         pytest.param(Jav321Crawler, lambda c: c.client.post_html(URL, data={"sn": "A-1"}), id="jav321 POST"),
         pytest.param(GigaCrawler, lambda c: c._get_html(URL), id="giga 入口"),
