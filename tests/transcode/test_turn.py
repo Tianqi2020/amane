@@ -1,5 +1,7 @@
 """替换分步做: 旧的先存好, 换进片库后写内容, 两份核对过才删本机的; 中断后接着做, 只接着做点过替换的."""
 
+# ruff: noqa: F811
+
 from __future__ import annotations
 
 from pathlib import Path

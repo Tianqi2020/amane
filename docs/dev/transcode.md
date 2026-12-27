@@ -6,8 +6,8 @@
 
 ## 约束
 
-- 原档只读: 不改名、不移动、不删除. 例外是重新打包时留下的一份 (`TranscodeOrigin.REPACK`), 它是解开的副本, 用完删除.
-- 转码不修改片库. 只有用户提交的 `TRANSCODE_REPLACE` 会替换片库里的文件或换回旧文件, 旧文件移到用户选的文件夹, 不删除. 常驻服务、定时任务与其他任务不得提交它.
+- 原档只读: 不改名、不移动、不删除. 例外: 重新打包时留下的一份 (`TranscodeOrigin.REPACK`) 是解开的副本, 用完删除; 用户点名移到为转码取回的文件夹; 替换做完并两份核对过以后删掉该文件夹里的 (见下).
+- 转码不修改片库. 只有处理 `TRANSCODE_REPLACE` 任务会改片库. 用户没点过替换的件, 任何常驻服务、定时任务与其他任务不得提交它; 点过、还没做完的由 `follow.py::Follower` 接着提交.
 - 输出文件夹与存放旧文件的文件夹必须在媒体库之外 (`folders.py::outside_libraries`), 否则扫描会把这些文件当成影片.
 - 番号处于 [暂停处理](processing-hold.md) 时不读原档, 也不改片库 (`records.py::ensure_free`); 新增的步骤动文件之前须经同一判断.
 - 影片一次只转一部. 显卡只能由 `gpu.py::GpuTurn` 申请.
@@ -42,16 +42,33 @@
 | 取回以后转码 | `sources.py::fetched_jobs` | 取回记录里的 SHA-1 与来源直接沿用, 转码不重新计算 |
 | 重新打包时留下原档 | `intake.py::Intake`, 由 `cloud115/repack/pipeline.py` 在新包打好以后调用 | 先移走文件夹再写表: 中途退出时文件夹没有对应的行, 启动时删除, 115 上的原档不受影响 |
 | 空间不够 | `Intake.full` | 重新打包在下载之前询问, 占满时停在 `TRANSCODING`; 重新打包自己的空间预留不包含这部分 |
-| 上传成品 | `cloud115/jobs/transcoded_upload.py` | 只传换进片库的, 读的是输出文件夹里的一份; 归在原档来源的转码版; 包名带版本号, 给过的号记在 `plan.generations`, 重做、换回都不清 |
+| 上传成品与换下的旧文件 | `cloud115/jobs/transcoded_upload.py`, `turn_upload.py` | 归在新文件来源的转码版; 新包带版本号, 给过的号记在 `plan.generations`, 重做、换回都不清; 旧的是 v00 |
+| 按来源分文件夹 | `cloud115/versions.py::source_folder` | 为转码取回的放 `transcode.source_folder/<来源>/<番号>`, 来源是 115 归档前路径上定出来源那层文件夹的原名; 转码输出与旧文件存放同样分层 |
 | 弃置片的来源 | `cloud115/jobs/source.py` | 本程序转码的影片以 `transcode_jobs` 的记录为最先 |
 
 - 同一番号只留来源级别最高的一份, 级别取自 `cloud115.versions`, 不另定取舍.
 - 由 115 原档转码的, 该原档处于 `VERIFIED` 才能替换片库里的文件.
-- 输出文件夹里的一份在换进片库并传到 115 之后, 或用户选择不传时删除. 删除之前核对片库里的那一份存在且大小一致.
+- 用户选择不传时可以删掉输出文件夹里的一份, 删除之前核对片库里的那一份存在且大小一致.
 
 ## 替换片库里的文件
 
-`replace.py::Replacer` 同时负责替换与换回, 几个位置先写进 `plan.swap`, 中断后重新执行同一任务时按磁盘上还有哪些文件继续; `plan.swap` 不为空时不得改动该行的比较结果与输出文件. 写盘一律经 `library/fsops.py`, 因此进入[成果清单](outputs.md)与测试模式的账本; 测试模式进行中不删除输出文件夹里的文件, 撤回时仍要用到.
+进度在 `plan.turn` (`db/transcode_models.py::Turn`), 只经 `change_transcode_turn` 改, 每次阶段转换带当前阶段的守卫; 整份写 `plan` 不影响它.
+
+| 阶段 | 做什么 | 谁做 |
+|---|---|---|
+| `saving` → `saved` | 旧影片与归它的附属文件复制到 `transcode.replaced_folder`, 重读核对 SHA-1 | 任务 (`turn.py`) |
+| → `archived` | 开着 `upload_replaced` 时: 旧的传到 115 (v00 视频包与同名 `.data` 刮削内容包) 并核对 | 115 传输 (`turn_upload.py`) |
+| → `swapped` | 换进片库 (`replace.py`); 换之前片库里的文件与存下的名单、大小、修改时间一致, 否则回到 `saving` | 任务 |
+| → `written` | 在影片现在的位置写图片、NFO、`-mediainfo.xml` (原来有才写), 与整理同一套代码, 不移动不改名 | 任务 |
+| → `confirmed` | 新的传到 115 (v01), 现列一次: 新旧各包的编号、大小、SHA-1 与取回的原视频都在 | 115 传输 |
+| → `clearing` → `cleared` | 片库里的新文件重读核对后删本机的: 存下的旧文件、转好的、为转码取回文件夹里的原视频. 只删记下且大小一致的, 不进回收目录; 测试模式不删 | `follow.py` |
+
+- 关着 `upload_replaced` 时从 `saved` 直接换; 用户之后点上传, 新旧两份一起传, 同样核对后删.
+- 做不下去的原因记在 `turn.problem` 并登记告警 `transcode_turn`, 有问题的不自动接着做; 用户再点一次替换 (换回中则换回) 清掉问题继续. 暂停处理的过后自动继续.
+- `swapped`、`written`、`confirmed` 可换回: 旧影片换回, 内容不同的附属文件换回 (换掉的进回收目录). 与删本机抢的时候靠 `turn.back` 与阶段守卫, 只有一边成功.
+- 没有 `turn` 的已替换件 (`replaced_at` 有值) 按换回、上传的原有条件处理.
+
+`replace.py::Replacer` 同时负责换文件这一步与换回, 几个位置先写进 `plan.swap`, 中断后重新执行同一任务时按磁盘上还有哪些文件继续; `plan.swap` 不为空时不得改动该行的比较结果与输出文件. 写盘一律经 `library/fsops.py`, 因此进入[成果清单](outputs.md)与测试模式的账本; 测试模式进行中不删除输出文件夹里的文件, 撤回时仍要用到.
 
 新文件沿用旧文件的名字, 同名的 NFO 与字幕不需要修改. 扩展名不同时更新 `media_files.path`.
 
