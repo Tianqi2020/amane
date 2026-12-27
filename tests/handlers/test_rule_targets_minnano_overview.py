@@ -4,8 +4,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from amane.db.models import FacetKind
 from amane.db.repository import Repository
-from amane.enums import FacetKind
 from amane.handlers import rule_targets
 
 _URL = "https://www.minnano-av.com/actress1.html"
