@@ -66,6 +66,10 @@ class CannotReplace(Exception):
     """换不了, 旧文件没有动 (或已经退回). 说明给用户看."""
 
 
+class NotYet(CannotReplace):
+    """要先换回同一部片的别的碟: 只是先后不对, 不记成这一件的问题."""
+
+
 def _busy(film: int) -> bool:
     if left := [done for done in _RUNNING.get(film, ()) if not done()]:
         _RUNNING[film] = left

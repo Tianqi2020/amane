@@ -75,6 +75,7 @@ class TurnChanges(TypedDict, total=False):
     owed: bool
     written: list[tuple[str, int, int]]
     verified: list[int]
+    copied_at: datetime | None
 
 
 def _stage() -> ColumnElement[str]:

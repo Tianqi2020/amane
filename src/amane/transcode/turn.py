@@ -30,7 +30,7 @@ from ..library.rules import is_in_reserved_dir, is_work_file
 from ..observability.recorder import get_task_id
 from ..organize.path_templates import normalize_link_template
 from .records import plan_of, turn_of
-from .replace import CannotReplace, Replacer, _busy, _id, _there, _write, replaceable
+from .replace import CannotReplace, NotYet, Replacer, _busy, _id, _there, _write, replaceable
 
 if TYPE_CHECKING:
     from ..config import HotSettings
@@ -55,6 +55,7 @@ RESTORABLE = (TurnStage.SWAPPED, TurnStage.WRITTEN, TurnStage.CONFIRMED)
 ABANDONABLE = (TurnStage.SAVING, TurnStage.SAVED, TurnStage.ARCHIVED)
 """片库还没动过: 可以「不换了」."""
 _MEDIAINFO = "-mediainfo.xml"
+_EARLIEST = datetime.min.replace(tzinfo=UTC)
 
 _Listed = list[tuple[str, Path, int, int]]
 """(相对影片文件夹的名字, 位置, 大小, 修改时间)."""
@@ -64,6 +65,11 @@ def files_digest(files: list[SavedFile]) -> str:
     """刮削内容 (视频以外) 的摘要: 一样就不用重传."""
     items = sorted((item.name, item.size, item.sha1) for item in files if not item.video)
     return hashlib.sha1(repr(items).encode(), usedforsecurity=False).hexdigest() if items else ""
+
+
+def _order(job: TranscodeJob) -> tuple[datetime, int]:
+    """同片几碟存旧内容的先后."""
+    return (turn_of(job).copied_at or _EARLIEST, job.id or 0)
 
 
 class Turner:
@@ -112,9 +118,9 @@ class Turner:
             logger.warning("replacing step failed", job=job.id, exc_info=exc)
         reason = str(exc) or type(exc).__name__
         current = await self._repo.transcode_job(_id(job))
-        if current is not None and turn_of(current).stage is not None:
+        if current is not None and turn_of(current).stage is not None and not isinstance(exc, NotYet):
             await self._repo.change_transcode_turn(_id(job), frm=None, problem=reason)
-        return CannotReplace(reason)
+        return NotYet(reason) if isinstance(exc, NotYet) else CannotReplace(reason)
 
     async def _film(self, job: TranscodeJob) -> tuple[MediaFile, Library]:
         media = await self._repo.get_media_file(job.media_file_id) if job.media_file_id is not None else None
@@ -181,6 +187,7 @@ class Turner:
             folder="",
             written=[],
             verified=[],
+            copied_at=None,
         )
         return await self._reload(job)
 
@@ -254,7 +261,9 @@ class Turner:
                 or await within(partial(_size, local), path=local) != size
             ):
                 kept[name] = await self._store_one(film, name, source, local, size, mtime_ns, media)
-                await self._repo.change_transcode_turn(_id(job), frm=(TurnStage.SAVING,), files=list(kept.values()))
+                await self._repo.change_transcode_turn(
+                    _id(job), frm=(TurnStage.SAVING,), files=list(kept.values()), copied_at=datetime.now(UTC)
+                )
         if _stamps(await self._current(job, media, library)) != _stamps(listed):
             return job  # 存的工夫又变了, 再来一遍
         names = {name for name, *_ in listed}
@@ -386,12 +395,17 @@ class Turner:
                 continue
             parts = [_OUTSIDE if part == ".." else part for part in name.split("/")]
             # 还没传到 115 时原来存的那份是仅有的, 不盖掉
-            local = Path(turn.folder).joinpath(*([] if sent else ["_changed"]), *parts)
+            if sent and saved is not None:
+                local = Path(saved.path)  # 这份已在 v00 里: 就地换成新的, 不碰 ``_previous/`` 那条指着的文件
+            else:
+                local = Path(turn.folder).joinpath(*([] if sent else ["_changed"]), *parts)
             before = f"_previous/{name}"
             if not sent and saved is not None and before not in files:  # 原来那份另记一条, 照样传、照样清
                 files[before] = saved.model_copy(update={"name": before, "gone": True})
             files[name] = await self._store_one(media.id or 0, name, source, local, size, mtime_ns, media)
-            await self._repo.change_transcode_turn(_id(job), frm=(TurnStage.SWAPPED,), files=list(files.values()))
+            await self._repo.change_transcode_turn(
+                _id(job), frm=(TurnStage.SWAPPED,), files=list(files.values()), copied_at=datetime.now(UTC)
+            )
 
     async def restore(self, job: TranscodeJob) -> None:
         """换回: 旧影片与旧刮削内容放回片库, 这一件回到「可以换」. 片库还没动过的是「不换了」."""
@@ -400,8 +414,8 @@ class Turner:
             if turn.stage in ABANDONABLE and job.replaced_at is None:
                 await self._abandon(job)
                 return
-            if await self._half_written_disc(job):
-                raise CannotReplace("同一部片的另一碟写新刮削内容写到一半, 先接着做完或换回那一碟")
+            if (film := await self._restore_blocker(job)) is not None:
+                raise _wait_for(film, resumed=turn.back)
             if turn.stage in ABANDONABLE:
                 await self._repo.change_transcode_turn(_id(job), frm=ABANDONABLE, stage=TurnStage.SWAPPED)
             if (
@@ -424,29 +438,43 @@ class Turner:
                 await self._repo.change_transcode_turn(_id(job), frm=RESTORABLE, back=False)
             raise error from exc
 
-    async def _half_written_disc(self, job: TranscodeJob) -> bool:
-        """同一文件夹里同一部片的别的碟写新内容写到一半.
+    async def _restore_blocker(self, job: TranscodeJob) -> MediaFile | None:
+        """先换回这一件会让共用的旧文件丢掉时, 返回要先换回的那一碟 (挡着的里面最后存的), 否则空.
 
-        共用的旧图片、NFO 由先写的这一件存着, 那一碟没存. 这一件这时换回, 放回去的旧文件那一碟接着写时会盖掉,
-        本机这份又已删掉. 那一碟自己写了一半的文件分不出来, 不能让它重新比对, 所以先不换回这一件.
+        同片几碟按 ``_order`` 排先后. 一件开始写以后不再存, 所以先存的那件存下的不含后存那件写的; 后存的那件存下的
+        可能是先存那件写了一半的, 也可能没存共用文件. 只有后存的、还在换着的件会挡: 它在写到一半 (接着写不再比对,
+        会盖掉放回去的旧文件), 或它存的同名附属文件和这一件存的内容不同 (它换回时会把它那份放回去盖掉).
         """
+        job = await self._reload(job)
         media = await self._repo.get_media_file(job.media_file_id) if job.media_file_id is not None else None
         if media is None or media.metadata_id is None:
-            return False
-        folder = Path(media.path).parent
+            return None
+        mine = {item.name: item.sha1 for item in turn_of(job).files if not item.video and not item.gone}
+        folder, key = Path(media.path).parent, _order(job)
+        found: tuple[tuple[datetime, int], MediaFile] | None = None
         for other in await self._repo.transcodes_turning():
             turn = turn_of(other)
-            if other.id == job.id or other.media_file_id is None or turn.stage != TurnStage.SWAPPED or not turn.writing:
+            if (
+                other.id == job.id
+                or other.media_file_id is None
+                or turn.stage not in RESTORABLE
+                or _order(other) <= key
+            ):
                 continue
             film = await self._repo.get_media_file(other.media_file_id)
             if (
-                film is not None
-                and film.id != media.id
-                and film.metadata_id == media.metadata_id
-                and Path(film.path).parent == folder
+                film is None
+                or film.id == media.id
+                or film.metadata_id != media.metadata_id
+                or Path(film.path).parent != folder
             ):
-                return True
-        return False
+                continue
+            differs = any(
+                mine.get(item.name, item.sha1) != item.sha1 for item in turn.files if not item.video and not item.gone
+            )
+            if (turn.writing or differs) and (found is None or _order(other) > found[0]):
+                found = (_order(other), film)
+        return found[1] if found is not None else None
 
     async def _abandon(self, job: TranscodeJob) -> None:
         """不换了: 片库里一样都不碰, 只删本机存的那一份."""
@@ -472,7 +500,15 @@ class Turner:
         plan = plan_of(job).model_copy(update={"kept": None})
         await self._repo.change_transcode_job(_id(job), plan=plan.model_dump(mode="json"))
         await self._repo.change_transcode_turn(
-            _id(job), frm=ABANDONABLE, stage=None, back=False, files=[], folder="", task_id=None, owed=False
+            _id(job),
+            frm=ABANDONABLE,
+            stage=None,
+            back=False,
+            files=[],
+            folder="",
+            task_id=None,
+            owed=False,
+            copied_at=None,
         )
 
     async def _drop_saved(self, turn: Turn, *, videos: bool) -> None:
@@ -521,16 +557,39 @@ class Turner:
         others = [item for item in turn.files if not item.video and not item.gone]
         lock = await self._locks.get(media.library_id)
         async with lock:
+            # 判过以后别的碟可能动过 (并发调大、换 worker 时)
+            if (film := await self._restore_blocker(job)) is not None:
+                raise _wait_for(film, resumed=True)
             for item in others:
                 target = Path(os.path.normpath(folder / item.name))
                 await _write(media.id or 0, partial(_put, item, target, root), patience=_PATIENCE_S)
-        await self._remove_new(job, media, root)
-        await self._drop_saved(turn, videos=False)
+            await self._remove_new(job, media, root)
+            await self._drop_saved(turn, videos=False)
         if turn.folder:
             await within(partial(_prune, Path(turn.folder)), path=self._replaced)
         await self._repo.change_transcode_turn(
-            _id(job), frm=RESTORABLE, stage=None, back=False, files=[], folder="", task_id=None, written=[], owed=False
+            _id(job),
+            frm=RESTORABLE,
+            stage=None,
+            back=False,
+            files=[],
+            folder="",
+            task_id=None,
+            written=[],
+            owed=False,
+            copied_at=None,
         )
+
+
+def _wait_for(film: MediaFile, *, resumed: bool) -> CannotReplace:
+    """要先换回 ``film`` 那一碟. ``resumed``: 这一件已经开始换回, 记成问题."""
+    name = Path(film.path).name
+    if resumed:
+        return CannotReplace(f"同一部片后换的 {name} 要先换回: 换回它以后再点这一件的「换回」接着换完")
+    return NotYet(
+        f"同一部片后换的 {name} 还没换回: 先换回它再换回这一件 (反过来共用的旧图片、NFO 会被它盖掉); "
+        "几碟一起选中点「换回」会自动按先后换"
+    )
 
 
 async def library_files(repo: Repository, media: MediaFile, library: Library, safe_dirs: list[Path] | None) -> _Listed:

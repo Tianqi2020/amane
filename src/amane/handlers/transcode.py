@@ -11,7 +11,7 @@ from ..db.transcode_models import ReplaceRule
 from ..observability.recorder import get_task_id
 from ..transcode.folders import BadFolder, outside_libraries
 from ..transcode.records import plan_of, turn_of
-from ..transcode.replace import CannotReplace, Replacer
+from ..transcode.replace import CannotReplace, NotYet, Replacer
 from ..transcode.turn import Turner
 from ._common import LibraryTaskLocks
 from .models import TranscodeReplacePayload, TranscodeReplaceResult
@@ -55,6 +55,7 @@ class TranscodeReplaceHandler(TaskHandler[TranscodeReplacePayload, TranscodeRepl
         self._watermarks = watermark_dir
         self._locks = library_locks if library_locks is not None else LibraryTaskLocks()
         self._result = TranscodeReplaceResult()
+        self._later: list[tuple[int, int, str]] = []
 
     async def handle(self, payload: TranscodeReplacePayload) -> TaskResult[TranscodeReplaceResult]:
         job_ids = list(dict.fromkeys(payload.job_ids))
@@ -76,9 +77,17 @@ class TranscodeReplaceHandler(TaskHandler[TranscodeReplacePayload, TranscodeRepl
                 safe_dirs=self._safe_dirs,
                 watermark_dir=self._watermarks,
             )
+            self._later = []
             await self._claim(job_ids)
             for index, job_id in enumerate(job_ids):
                 await self._one(replacer, turner, job_id, index)
+            while later := self._later:  # 要等别的碟先换回的: 别的做完再试, 一轮都没换成就停
+                self._later = []
+                for job_id, index, _ in later:
+                    await self._one(replacer, turner, job_id, index)
+                if len(self._later) == len(later):
+                    result.problems.extend(text for _, _, text in self._later)
+                    break
         except (BadFolder, Stalled) as exc:
             return TaskResult(False, result=result, error=str(exc))
         await self.report_progress(result.total, result.total)
@@ -122,6 +131,8 @@ class TranscodeReplaceHandler(TaskHandler[TranscodeReplacePayload, TranscodeRepl
         await self.report_progress(index, result.total, name)
         try:
             stopped = await self._change(replacer, turner, job)
+        except NotYet as exc:
+            self._later.append((job_id, index, f"{name}: {exc}"))
         except CannotReplace as exc:
             result.problems.append(f"{name}: {exc}")
         else:

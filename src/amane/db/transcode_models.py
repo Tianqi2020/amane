@@ -182,6 +182,8 @@ class Turn(BaseModel):
     """写完以后片库里的附属文件 (名字, 大小, 修改时间)."""
     verified: list[int] = PydanticField(default_factory=list)
     """原视频在 115 上核对过的几条取回记录."""
+    copied_at: datetime | None = None
+    """最后一次从片库存下文件的时间. 同片几碟换回的先后看它 (``transcode/turn.py::Turner._restore_blocker``)."""
 
 
 class TranscodeJob(SQLModel, table=True):

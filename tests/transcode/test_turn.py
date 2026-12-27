@@ -16,15 +16,19 @@ from amane.cloud115.versions import Versions
 from amane.config import HotSettings
 from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobStatus
 from amane.db.models import TaskType
-from amane.db.transcode_models import TurnStage
+from amane.db.transcode_models import Archived, SentPack, TurnStage
+from amane.handlers import file as companion_file
 from amane.media.resource_store import RESOURCE_URL_PREFIX
 from amane.transcode.follow import Follower
 from amane.transcode.records import Compared, TranscodePlan, plan_of, turn_of
-from amane.transcode.turn import Turner, clear_local
+from amane.transcode.replace import Replacer
+from amane.transcode.turn import Turner, clear_local, files_digest, sha1_now
 
 from .test_replace import NEW, OLD, shelf  # noqa: F401
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from amane.db.transcode_models import TranscodeJob
 
     from .test_replace import Shelf
@@ -49,6 +53,46 @@ async def _job(shelf: Shelf) -> TranscodeJob:
 
 def _nas(shelf: Shelf) -> dict[str, bytes]:
     return {name: data for name, data in shelf.files().items() if name.startswith("lib/") and "amane" not in name}
+
+
+async def _disc(shelf: Shelf, cd: int) -> TranscodeJob:
+    """同一文件夹里同一部片的第 ``cd`` 碟."""
+    video = shelf.old.with_name(f"ABC-123-CD{cd}.mp4")
+    video.write_bytes(OLD)
+    media = await shelf.repo.create_media_file(
+        shelf.media.library_id, path=str(video), size=len(OLD), metadata_id=shelf.media.metadata_id
+    )
+    plan = TranscodePlan(compare=Compared(path=str(video), size=len(OLD))).model_dump(mode="json")
+    return await shelf.job(match_key="abc-123", source=f"/in/{cd}.mkv", media_file_id=media.id, plan=plan, cd=cd)
+
+
+async def _archived(shelf: Shelf, job: TranscodeJob, *, digest: str | None = None) -> None:
+    """当作旧的已传到 115 (``ARCHIVED``); ``digest`` 不给就是现在 ``files`` 的摘要."""
+    turn = turn_of(await shelf.now(job))
+    video = next(item for item in turn.files if item.video)
+    pack = SentPack(id="1", path="/115/ABC-123.rar", size=1, sha1="0" * 40)
+    old = Archived(content=video.sha1, video=pack, extras=pack, digest=digest or files_digest(turn.files))
+    assert await shelf.repo.change_transcode_turn(
+        job.id or 0, frm=(TurnStage.SAVED,), stage=TurnStage.ARCHIVED, old=old
+    )
+
+
+async def _uploaded(shelf: Shelf, job: TranscodeJob) -> None:
+    """当作 owed 的那次传完了: 摘要换成现在的, 清掉 owed."""
+    turn = turn_of(await shelf.now(job))
+    assert turn.old is not None
+    old = turn.old.model_copy(update={"digest": files_digest(turn.files)})
+    assert await shelf.repo.change_transcode_turn(job.id or 0, frm=(TurnStage.SWAPPED,), owed=False, old=old)
+
+
+def _half_written(shelf: Shelf) -> Callable[..., Awaitable[None]]:
+    """写了共用的封面就断了."""
+
+    async def half(*_: object, **__: object) -> None:
+        (shelf.old.parent / "poster.jpg").write_bytes(b"half written")
+        raise OSError("断了")
+
+    return half
 
 
 async def test_saves_video_and_companions_before_anything_changes(shelf: Shelf) -> None:
@@ -563,15 +607,9 @@ async def test_a_disc_is_not_restored_while_the_other_is_half_written(
     shelf: Shelf, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await _scraped(shelf, monkeypatch)
-    second = shelf.old.with_name("ABC-123-CD2.mp4")
-    second.write_bytes(OLD)
-    media = await shelf.repo.create_media_file(
-        shelf.media.library_id, path=str(second), size=len(OLD), metadata_id=shelf.media.metadata_id
-    )
-    plan = TranscodePlan(compare=Compared(path=str(second), size=len(OLD))).model_dump(mode="json")
+    other = await _disc(shelf, 2)
     before = _nas(shelf)
     first = await _job(shelf)
-    other = await shelf.job(match_key="abc-123", source="/in/2.mkv", media_file_id=media.id, plan=plan, cd=2)
     await shelf.replace(first)
 
     async def failing(*_: object, **__: object) -> None:
@@ -585,10 +623,217 @@ async def test_a_disc_is_not_restored_while_the_other_is_half_written(
 
     blocked = await shelf.replace(first, restore=True)
 
-    assert not blocked.success and blocked.result is not None and "写到一半" in blocked.result.problems[0]
+    assert not blocked.success and blocked.result is not None and "ABC-123-CD2.mp4" in blocked.result.problems[0]
     kept = turn_of(await shelf.now(first))
-    assert kept.stage == TurnStage.WRITTEN and not kept.back
+    assert kept.stage == TurnStage.WRITTEN and not kept.back and kept.problem == ""
     for job, restore in ((other, False), (first, True), (other, True)):
         result = await shelf.replace(job, restore=restore)
         assert result.success, result.result
     assert _nas(shelf) == before
+
+
+async def test_two_discs_left_half_written_are_restored_together(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
+    await _scraped(shelf, monkeypatch)
+    other = await _disc(shelf, 2)
+    before = _nas(shelf)
+    first = await _job(shelf)
+    with monkeypatch.context() as broken:
+        broken.setattr("amane.handlers.file.write_companions", _half_written(shelf))
+        await shelf.replace(first, other)
+    for job in (first, other):
+        turn = turn_of(await shelf.now(job))
+        assert turn.stage == TurnStage.SWAPPED and turn.writing
+    cover = next(item for item in turn_of(await shelf.now(other)).files if item.name == "poster.jpg")
+    assert Path(cover.path).read_bytes() == b"half written"
+
+    blocked = await shelf.replace(first, restore=True)
+
+    assert not blocked.success and blocked.result is not None and "ABC-123-CD2.mp4" in blocked.result.problems[0]
+    kept = turn_of(await shelf.now(first))
+    assert (kept.problem, kept.back, kept.stage) == ("", False, TurnStage.SWAPPED)
+
+    result = await shelf.replace(first, other, restore=True)
+
+    assert result.success, result.result
+    for job in (first, other):
+        assert turn_of(await shelf.now(job)).stage is None
+    assert _nas(shelf) == before
+
+
+async def test_a_later_disc_that_saved_half_written_files_is_restored_first(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _scraped(shelf, monkeypatch)
+    other = await _disc(shelf, 2)
+    before = _nas(shelf)
+    first = await _job(shelf)
+    real = companion_file.write_companions
+    calls: list[int] = []
+
+    async def cut_once(*args: object, **kwargs: object) -> str | None:
+        calls.append(1)
+        if len(calls) == 1:
+            (shelf.old.parent / "poster.jpg").write_bytes(b"half written")
+            raise OSError("断了")
+        return await real(*args, **kwargs)  # type: ignore[arg-type]
+
+    with monkeypatch.context() as broken:
+        broken.setattr("amane.handlers.file.write_companions", cut_once)
+        for job in (first, other, first):  # 写到一半, 第二碟存下写了一半的封面并写完, 第一碟接着写完
+            await shelf.replace(job)
+    for job in (first, other):
+        assert turn_of(await shelf.now(job)).stage == TurnStage.WRITTEN
+
+    blocked = await shelf.replace(first, restore=True)
+
+    assert not blocked.success and blocked.result is not None and "ABC-123-CD2.mp4" in blocked.result.problems[0]
+    assert turn_of(await shelf.now(first)).problem == ""
+    for job in (other, first):
+        result = await shelf.replace(job, restore=True)
+        assert result.success, result.result
+    assert _nas(shelf) == before
+
+
+async def test_three_discs_left_half_written_are_restored_together(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _scraped(shelf, monkeypatch)
+    other = await _disc(shelf, 2)
+    third = await _disc(shelf, 3)
+    before = _nas(shelf)
+    first = await _job(shelf)
+    jobs = (first, other, third)
+    with monkeypatch.context() as broken:
+        broken.setattr("amane.handlers.file.write_companions", _half_written(shelf))
+        await shelf.replace(*jobs)
+    for job in jobs:
+        turn = turn_of(await shelf.now(job))
+        assert turn.stage == TurnStage.SWAPPED and turn.writing
+
+    result = await shelf.replace(*jobs, restore=True)
+
+    assert result.success, result.result
+    for job in jobs:
+        assert turn_of(await shelf.now(job)).stage is None
+    assert _nas(shelf) == before
+
+
+async def test_restoring_checks_the_other_disc_again_under_the_lock(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _scraped(shelf, monkeypatch)
+    other = await _disc(shelf, 2)
+    before = _nas(shelf)
+    first = await _job(shelf)
+    await shelf.replace(first)
+
+    async def failing(_self: Turner, _job: TranscodeJob) -> str:
+        raise OSError("断了")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(Turner, "_write_new", failing)
+        await shelf.replace(other)
+    waiting = turn_of(await shelf.now(other))
+    assert waiting.stage == TurnStage.SWAPPED and not waiting.writing
+
+    real = Replacer.restore
+
+    async def starting(self: Replacer, job: TranscodeJob) -> TranscodeJob:
+        result = await real(self, job)
+        # 别的任务这时开始写第二碟
+        assert await shelf.repo.change_transcode_turn(other.id or 0, frm=(TurnStage.SWAPPED,), writing=True)
+        return result
+
+    with monkeypatch.context() as broken:
+        broken.setattr(Replacer, "restore", starting)
+        stopped = await shelf.replace(first, restore=True)
+
+    assert not stopped.success
+    turn = turn_of(await shelf.now(first))
+    assert turn.back and "ABC-123-CD2.mp4" in turn.problem
+    assert _content(_saved(shelf)) == OLD_CONTENT  # 本机存的一个没删
+    assert (shelf.old.parent / "poster.jpg").read_bytes() == NEW_IMAGES["poster.jpg"]  # 还没放回
+    for job in (other, first):
+        result = await shelf.replace(job, restore=True)
+        assert result.success, result.result
+    assert _nas(shelf) == before
+
+
+async def _swap_without_writing(shelf: Shelf, monkeypatch: pytest.MonkeyPatch, job: TranscodeJob) -> None:
+    """换进片库, 还没写新内容."""
+
+    async def failing(_self: Turner, _job: TranscodeJob) -> str:
+        raise OSError("断了")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(Turner, "_write_new", failing)
+        await shelf.replace(job)
+    assert turn_of(await shelf.now(job)).stage == TurnStage.SWAPPED
+
+
+async def test_a_sent_file_changed_after_the_swap_is_updated_in_place(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _upload(shelf)
+    job = await _job(shelf)
+    await shelf.replace(job)
+    await _archived(shelf, job)
+    await _swap_without_writing(shelf, monkeypatch, job)
+    nfo = shelf.old.with_suffix(".nfo")
+    nfo.write_bytes(b"edited after the swap")
+
+    await shelf.replace(job)
+
+    turn = turn_of(await shelf.now(job))
+    assert (turn.stage, turn.owed, turn.writing) == (TurnStage.SWAPPED, True, False)
+    assert (_saved(shelf) / "ABC-123.nfo").read_bytes() == b"edited after the swap"
+    assert not (_saved(shelf) / "_changed").exists()
+    assert nfo.read_bytes() == b"edited after the swap"
+
+    await _uploaded(shelf, job)
+    await shelf.replace(job)
+    assert turn_of(await shelf.now(job)).stage == TurnStage.WRITTEN
+
+
+async def test_a_sent_file_changed_with_upload_off_is_updated_and_written(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _upload(shelf)
+    job = await _job(shelf)
+    await shelf.replace(job)
+    await _archived(shelf, job)
+    _upload(shelf, False)
+    await _swap_without_writing(shelf, monkeypatch, job)
+    shelf.old.with_suffix(".nfo").write_bytes(b"edited after the swap")
+
+    await shelf.replace(job)
+
+    turn = turn_of(await shelf.now(job))
+    assert turn.stage == TurnStage.WRITTEN and not turn.owed
+    assert (_saved(shelf) / "ABC-123.nfo").read_bytes() == b"edited after the swap"
+    assert not (_saved(shelf) / "_changed").exists()
+    assert turn.old is not None and turn.old.digest != files_digest(turn.files)  # 打开上传会重传内容包
+
+
+async def test_changing_again_does_not_touch_the_previous_copy(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
+    _upload(shelf)
+    job = await _job(shelf)
+    await shelf.replace(job)
+    await _archived(shelf, job, digest="stale")  # 上一轮存到一半中断, 摘要对不上
+    await _swap_without_writing(shelf, monkeypatch, job)
+    nfo = shelf.old.with_suffix(".nfo")
+    nfo.write_bytes(b"edited once")
+    await shelf.replace(job)
+    assert turn_of(await shelf.now(job)).owed
+    await _uploaded(shelf, job)
+    nfo.write_bytes(b"edited a second time")
+
+    await shelf.replace(job)
+
+    assert (_saved(shelf) / "ABC-123.nfo").read_bytes() == b"nfo"
+    assert (_saved(shelf) / "_changed" / "ABC-123.nfo").read_bytes() == b"edited a second time"
+    files = turn_of(await shelf.now(job)).files
+    for item in files:
+        local = Path(item.path)
+        assert (local.stat().st_size, sha1_now(local)) == (item.size, item.sha1), item.name
+    assert {path for path in _saved(shelf).rglob("*") if path.is_file()} == {Path(item.path) for item in files}
