@@ -529,4 +529,4 @@ async def test_named_empty_cast_only_site_never_votes_on_a_listed_cast(listed: b
     assert ("女優丙花子" in names) is not listed
     if listed:
         assert result.costars == []
-    assert "avwikidb" in result.metadata.raw
+    assert "avwikidb" in result.raw

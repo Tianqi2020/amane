@@ -69,6 +69,10 @@ async def test_network_check(client: HttpxClient, app: FastAPI, monkeypatch: pyt
     routes = app.state.runtime.config.hot.scraping.content_routes
     for content_type, sites in routes.items():
         routes[content_type] = [site for site in sites if site != SiteName.JAVLIBRARY]
+    # (fork) 兜底来源 avwikidb 只经过盾服务, 这里没配: 不探它.
+    rescue = app.state.runtime.config.hot.scraping.rescue_routes
+    for content_type, sites in rescue.items():
+        rescue[content_type] = [site for site in sites if site != SiteName.AVWIKIDB]
     # 演员来源 xslist 同样声明 needs_browser.
     actors = app.state.runtime.config.hot.actor_scraping
     actors.profile_sites = [site for site in actors.profile_sites if site != SiteName.XSLIST]

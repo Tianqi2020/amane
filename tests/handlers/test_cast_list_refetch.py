@@ -589,9 +589,5 @@ async def test_avwikidb_registration_names_unconfirmed_pending_films(
 
     assert create.await_args is not None
     [(_, data)] = create.await_args.args[2]
-    assert (data["number"], data["only_sites"], data["ask_named"], data["fresh_sites"]) == (
-        "XQ-001",
-        ["avwikidb"],
-        True,
-        [],
-    )
+    assert (data["number"], data["only_sites"], data["ask_named"]) == ("XQ-001", ["avwikidb"], True)
+    assert not data.get("fresh_sites")
