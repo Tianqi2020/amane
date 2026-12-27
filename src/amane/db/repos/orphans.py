@@ -434,6 +434,7 @@ async def scan_orphans(
       (用户 12-21 定), 只有带变性 / 伪娘标记 (含只撞名的) 的男演员例外; ``keep_scraped_actors`` 时按旧口径保护 (男演员除外);
       (fork) 用户 12-27 改了 12-21 的口径: 整类清理时, 非男演员资料齐全且刮完 (``_has_complete_profile``) 的保留, 缺头像或缺资料的照旧清;
       还有排队 / 运行中的演员刮削的非男演员这次不清. 男演员与 ``keep_scraped_actors`` 不受影响;
+      (fork) 短假名演员 (``is_short_kana``) 按名字搜来的资料不算, 不按「资料齐全」保留, 只看用户自己的动作;
       (fork) 展示名只是没有姓的短假名 (``is_short_kana``) 的演员一律不认人物资料、别名行与撞名标记, 查重记录只认用户判过的;
     - 系列: 已关联到 DMM 系列清单 (``SeriesCatalogLink.catalog_id`` 非空).
     导演只有名字与收藏位, 没有别的资料列.
@@ -528,7 +529,9 @@ async def scan_orphans(
                 if not (keep_scraped_actors or row.male):  # (fork) 用户 12-27
                     if row.id in scraping:
                         reasons.append(PROTECT_SCRAPE_PENDING)
-                    elif _has_complete_profile(row):
+                    # 只写名的短假名演员: 按名字搜来的头像 / 生日 / 身材本来就不认 (见上面 ``given_only``), 不能拿系统自己都不信的
+                    # 资料证明是真人 (用户 12-27: 缺资料的可能是曾用名或刮削错误的产物), 所以不算资料齐全; 用户手改过的另由锁定保护.
+                    elif not given_only and _has_complete_profile(row):
                         reasons.append(PROTECT_COMPLETE_PROFILE)
             if row.name in restored.get(kind, ()):  # (fork)
                 reasons.append(PROTECT_RESTORED)

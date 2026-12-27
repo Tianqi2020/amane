@@ -457,6 +457,24 @@ async def test_bulk_cleanup_keeps_actors_with_complete_profile(
     assert scan.protected == ({reason: 1} if reason else {})
 
 
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        pytest.param({}, None, id="按名字搜来的齐全资料: 清"),
+        pytest.param({"locked_fields": ["birthday"]}, "locked_fields", id="手动改过锁定: 保留"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_bulk_cleanup_ignores_searched_profile_of_given_name_only_actor(
+    repo: Repository, changes: dict[str, Any], reason: str | None
+) -> None:
+    """只写名的短假名演员: 按名字搜来的资料多是别人的, 不能当「资料齐全」(用户 12-27)."""
+    await _add(repo, Actor(name="りか", gender=ActorGender.FEMALE, **{**_COMPLETE, **changes}))
+    scan = await _actor_scan(repo, keep_scraped=False)
+    assert [i.name for i in scan.items] == ([] if reason else ["りか"])
+    assert scan.protected == ({reason: 1} if reason else {})
+
+
 @pytest.mark.parametrize("status", [TaskStatus.QUEUED, TaskStatus.RUNNING])
 @pytest.mark.asyncio(loop_scope="function")
 async def test_bulk_cleanup_leaves_actors_still_being_scraped(repo: Repository, status: TaskStatus) -> None:
