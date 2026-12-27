@@ -400,23 +400,28 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
             }
         await self._heal_group_status({gid: gid in active for gid in ids})
 
-    async def settled_task_groups(self, group_ids: Iterable[int], ignore_types: Collection[TaskType] = ()) -> list[int]:
-        """(fork) ``group_ids`` 里已经做完的组: 没有运行中的任务, 也没有排队的任务 (含等自动再试的).
+    async def pending_task_types(
+        self, group_ids: Iterable[int], ignore_types: Collection[TaskType] = ()
+    ) -> dict[int, list[str]]:
+        """(fork) 各组里运行中、排队 (含等自动再试) 的任务有哪些类型; 做完的组给空列表.
         ``ignore_types`` 里的排队任务不算."""
         ids = list(dict.fromkeys(group_ids))
         if not ids:
-            return []
+            return {}
         waiting = col(Task.status) == TaskStatus.QUEUED
         if ignore_types:
             waiting = and_(waiting, col(Task.type).not_in(list(ignore_types)))
+        out: dict[int, list[str]] = {gid: [] for gid in ids}
         async with self._session() as session:
             rows = await session.exec(
-                select(col(Task.group_id))
+                select(col(Task.group_id), col(Task.type))
                 .where(col(Task.group_id).in_(ids), or_(col(Task.status) == TaskStatus.RUNNING, waiting))
                 .distinct()
             )
-            pending = set(rows.all())
-        return [gid for gid in ids if gid not in pending]
+            for gid, task_type in rows.all():
+                if gid is not None:
+                    out[int(gid)].append(str(task_type))
+        return {gid: sorted(types) for gid, types in out.items()}
 
     async def task_overview(self) -> TaskOverview:
         """全局各阶段排队 + 运行中的任务数, 以及进行中的组数."""

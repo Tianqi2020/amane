@@ -275,7 +275,7 @@ class AsyncWorker:
                     closing=lambda: self._shutting_down,
                     on_closing=on_groups_closing,
                 ),
-                settled=self._settled_groups,  # (fork)
+                pending=self._pending_group_types,  # (fork)
             )
             if event_bus
             else None
@@ -425,10 +425,10 @@ class AsyncWorker:
             except Exception:
                 logger.warning("flushing task group updates failed", exc_info=True)
 
-    async def _settled_groups(self, group_ids: list[int]) -> list[int]:
-        """(fork) 已经做完的组: ``held_types`` 里的排队任务要等用户放行, 不算没做完."""
+    async def _pending_group_types(self, group_ids: list[int]) -> dict[int, list[str]]:
+        """(fork) 各组还没做完的任务类型: ``held_types`` 里的排队任务要等用户放行, 不算."""
         held = self._get_hot().worker.held_types if self._get_hot is not None else ()
-        return await self._repo.settled_task_groups(group_ids, held)
+        return await self._repo.pending_task_types(group_ids, held)
 
     def notify_groups(self, group_ids: Iterable[int]) -> None:
         """入队 / 取消等不经 worker 的变化也走同一个合并节流; 未接事件总线时无操作."""
