@@ -526,6 +526,7 @@ class Task(SQLModel, table=True):
     created_at: datetime = Field(default_factory=_utcnow)
     started_at: datetime | None = None
     finished_at: datetime | None = None
+    operator: str | None = None  # (fork) 经接口写入或改动它的操作者, 见 ``db/operator_stamp.py``
 
 
 class TaskIdCounter(SQLModel, table=True):
@@ -933,6 +934,7 @@ class ActorFieldReview(SQLModel, table=True):
     resolved_at: datetime | None = None
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
+    operator: str | None = None  # (fork) 经接口写入或改动它的操作者, 见 ``db/operator_stamp.py``
 
 
 class ActorSiteRetry(SQLModel, table=True):
@@ -1139,6 +1141,7 @@ class FacetRule(SQLModel, table=True):
     """自动规则来源名的比对键 (``match_key``); 刮削时精确规则与实体都没命中的写法按它找同键的自动规则. 手动规则为空."""
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
+    operator: str | None = None  # (fork) 经接口写入或改动它的操作者, 见 ``db/operator_stamp.py``
 
 
 class FacetRuleChange(SQLModel, table=True):
@@ -1244,6 +1247,7 @@ class TagTranslation(SQLModel, table=True):
     """用户改过; 为假表示翻译器给出的译名."""
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
+    operator: str | None = None  # (fork) 经接口写入或改动它的操作者, 见 ``db/operator_stamp.py``
 
 
 class GenreMapping(SQLModel, table=True):
@@ -1269,6 +1273,7 @@ class GenreMapping(SQLModel, table=True):
     """这个落库名字是从哪些原文翻出来的 (待审行: 影片上可能还留着原文, 改判生效时按原文一并找影片)."""
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
+    operator: str | None = None  # (fork) 经接口写入或改动它的操作者, 见 ``db/operator_stamp.py``
 
 
 class LearnedGenre(SQLModel, table=True):
@@ -1439,6 +1444,7 @@ class NfoFieldReview(SQLModel, table=True):
     reason: str = ""
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
+    operator: str | None = None  # (fork) 经接口写入或改动它的操作者, 见 ``db/operator_stamp.py``
 
 
 class UnmaskRecord(SQLModel, table=True):
@@ -1759,6 +1765,7 @@ class IdentityReview(SQLModel, table=True):
     prior_findings: list[dict[str, Any]] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
+    operator: str | None = None  # (fork) 经接口写入或改动它的操作者, 见 ``db/operator_stamp.py``
 
 
 INTENT_MOVING = "move"
@@ -1936,6 +1943,7 @@ class FacetDedupReview(SQLModel, table=True):
     """合并时被改写的影片与旧值 / 新值, 以及写下的别名来源, 供撤销; 形状见 ``db/repo_types.py::MergeRecord``."""
     created_at: datetime = Field(default_factory=_utcnow)
     decided_at: datetime | None = None
+    operator: str | None = None  # (fork) 经接口写入或改动它的操作者, 见 ``db/operator_stamp.py``
 
 
 class UnresolvedKind(StrEnum):
@@ -2016,6 +2024,7 @@ class ImageReview(SQLModel, table=True):
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
     resolved_at: datetime | None = None
+    operator: str | None = None  # (fork) 经接口写入或改动它的操作者, 见 ``db/operator_stamp.py``
 
 
 class OrganizeGateOverride(SQLModel, table=True):
@@ -2224,6 +2233,11 @@ from amane.lineage.guard import install as _install_lineage_guard  # noqa: E402
 
 _install_lineage_guard()
 
+# (fork) 落库时记操作者 (见 ``amane.db.operator_stamp``).
+from amane.db.operator_stamp import install as _install_operator_stamp  # noqa: E402
+
+_install_operator_stamp()
+
 # (fork) 变性/伪娘类演员标记的判定结果表: 模型在独立文件, 这里只登记到同一份 metadata.
 # (fork) JavLibrary 状态同步的账本与想要清单表: 模型在独立文件, 这里只登记到同一份 metadata.
 # (fork) 论坛下载的三张表 (帖子、链接、追踪): 同上.
@@ -2237,6 +2251,7 @@ from . import forum_models as _forum_models  # noqa: E402, F401
 from . import javlibrary_sync_models as _javlibrary_sync_models  # noqa: E402, F401
 from . import localized_name_models as _localized_name_models  # noqa: E402, F401  (fork)
 from . import online_check_models as _online_check_models  # noqa: E402, F401  (fork)
+from . import operation_log_models as _operation_log_models  # noqa: E402, F401  (fork)
 from . import performer_flag_models as _performer_flag_models  # noqa: E402, F401
 from . import pinned_url_models as _pinned_url_models  # noqa: E402, F401
 from . import release_version_models as _release_version_models  # noqa: E402, F401  (fork)

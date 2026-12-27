@@ -225,3 +225,27 @@ func TestIsAuthFailure(t *testing.T) {
 		t.Fatal("200 与 404 不应判为鉴权失败")
 	}
 }
+
+func TestOperatorAndApprovalHeaders(t *testing.T) {
+	var operator, approval []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		operator = append(operator, r.Header.Get("X-Amane-Operator"))
+		approval = append(approval, r.Header.Get("X-Amane-Approval"))
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+
+	named := &Client{BaseURL: srv.URL, Operator: "sync script", Approval: "同意删除"}
+	plain := &Client{BaseURL: srv.URL}
+	for _, c := range []*Client{named, plain} {
+		if _, err := c.PostJSON(context.Background(), "/api/tasks", []byte(`{}`)); err != nil {
+			t.Fatalf("未预期的错误: %v", err)
+		}
+	}
+	if operator[0] != "sync%20script" || approval[0] != "%E5%90%8C%E6%84%8F%E5%88%A0%E9%99%A4" {
+		t.Fatalf("请求头为 %q / %q", operator[0], approval[0])
+	}
+	if operator[1] != "" || approval[1] != "" {
+		t.Fatalf("没给参数时不该带请求头: %q / %q", operator[1], approval[1])
+	}
+}

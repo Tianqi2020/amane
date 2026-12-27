@@ -27,6 +27,7 @@ import {
   revertConfigChangeMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { UndoRecordItem, UndoRestoreResponse } from "@/client/types.gen";
+import { operatorLabel } from "@/lib/operator-label";
 import { EmptyState } from "@/components/common/empty-state";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { FormModal } from "@/components/common/form-modal";
@@ -291,7 +292,7 @@ export function UndoRecordsPanel({ scope, end }: { scope?: UndoScope; end?: Reac
                           <Text size="sm">{names.title(item)}</Text>
                           <Text size="xs" c="dimmed">
                             {new Date(item.created_at).toLocaleString()}
-                            {item.origin === "user" ? "" : ` · ${t("bySystem")}`}
+                            {` · ${operatorLabel(t, item.origin)}`}
                           </Text>
                           {item.blocked_reason ? (
                             <Text size="xs" c={toneColor("danger")}>

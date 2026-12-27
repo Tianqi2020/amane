@@ -12,6 +12,7 @@ from httpx2 import ASGITransport, AsyncClient
 
 from amane.api.routes import API_PREFIX
 from amane.config import RatingConfig, RatingMode
+from tests.api.conftest import UI_HEADERS
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -58,7 +59,9 @@ async def test_rating_section_change_triggers_one_recompute(app: FastAPI, monkey
         spy = AsyncMock(side_effect=original)
         monkeypatch.setattr(repo, "recompute_ratings", spy)
 
-        async with AsyncClient(transport=ASGITransport(app=app), base_url=f"http://test{API_PREFIX}/") as client:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url=f"http://test{API_PREFIX}/", headers=UI_HEADERS
+        ) as client:
             # 与评分无关的配置变更不重算.
             assert (await client.patch("config", json={"watermark": {"enabled": True}})).status_code == 200
             await runtime.wait_rating_recompute()

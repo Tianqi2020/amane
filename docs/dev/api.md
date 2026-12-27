@@ -22,7 +22,7 @@ HTTP 宿主与 DI 在 `app.py` / `deps.py` / `middleware.py` / `spa.py`; `routes
 | `nfo-reviews` | `/nfo-reviews` | 旧 NFO 导入的冲突判定记录; 人工选定取值与记录状态同一个写事务 (`resolve_nfo_review`, 手动写入加锁), 库开启自动整理时顺带入队 ORGANIZE. `POST /retry` 不重刮、把待审的字段冲突与身份审核重新交给大模型 (裁决器未启用或不可用返回 409), `GET /retry/status` 查进度, `POST /retry/cancel` 取消; 入口 `handlers/review_retry.py` |
 | `series-folder-reviews` | `/series-folder-reviews` | 整理时因系列文件夹与系列不一致被拦下的文件; resolve 三种决定 (`keep_folder` / `accept_new` / `recheck`), 放行即入队 ORGANIZE, 处理前核对现状, 不符或仍不一致返回 409 |
 | `duplicate-reviews` | `/duplicate-reviews` | 整理时因库里已有同番号同版本 (或内容明显不同) 文件被拦下的文件, 带 Amane 写的 NFO 摘要 (旧 NFO 不读) 与按实测时长的内容比对结果; resolve 四种决定 (`replace` / `keep_old` / `keep_both` / `different_films`), 前两者移入回收目录, 放行即入队 ORGANIZE, `different_films` 把被拦下的文件重新绑定同号的另一个条目并为两个文件入队 SCRAPE (`scrape_task_ids`); 与涉及库的整理 / 删除任务互斥, 处理前核对现状, 不符返回 409 |
-| `identity-reviews` | `/identity-reviews` | 没能确认视频是不是刮到的这部片 (站与站认成不同片、片长不符) 而被整理处理器搁置的文件; resolve 的 `same` (确认同一部: 清待审, 库开自动整理时入队 ORGANIZE) 已处理返回 409; `rejudge` 把 `kind=nfo` 且 `resolution=confirmed` 的项转回待确认并排一次缓存重刮 (`rescrape_task_ids`, 不整理; 其余状态 409); 请求可带 `decided_by` (`ui` / `api` / `thread:<名字>`, 不传记 `api`) 记进第二层, 因为 `same` 的人工确认会盖住差别在快照内的新判定; 「不是」无操作, 保持搁置, 手动改番号重刮; `differences` 里带 `context` 标记的项只供重试重建身份问题, 列表不返回; 带 `site` 的项来自站级身份核对 (`nfo` 为主群取值, `online` 为存疑站取值), 重试 = 提交一次只用缓存的重刮; `kind` 区分来源: `nfo` 是身份核对 (名字沿用旧值), `duration` 是一份副本的「片长不符」(`verdict = duration`, `reason` 为中文文案, `differences` 恰有一项 `runtime`: `nfo` 为标称分钟、`online` 为实际分钟, `file_duration` 为该副本总秒数), 同一个文件可以同时有两条, 片长不符不进重试; 确认片长不符时为整份副本里还没整理的文件补排自动整理 (`skip_organized`, 已整理过的执行时跳过; 已排队的不重复排; 回到拦下它的任务分组; 排出的整理任务仍过整理处理器里的门卡). 确认只管本条: 影片换了、或标称 / 实际与确认时不同, 片长不符重新转回待审 |
+| `identity-reviews` | `/identity-reviews` | 没能确认视频是不是刮到的这部片 (站与站认成不同片、片长不符) 而被整理处理器搁置的文件; resolve 的 `same` (确认同一部: 清待审, 库开自动整理时入队 ORGANIZE) 已处理返回 409; `rejudge` 把 `kind=nfo` 且 `resolution=confirmed` 的项转回待确认并排一次缓存重刮 (`rescrape_task_ids`, 不整理; 其余状态 409); 第二层 `decided_by` 由服务端按请求头判定 (请求体里的 `decided_by` 不采用), 因为 `same` 的人工确认会盖住差别在快照内的新判定; 「不是」无操作, 保持搁置, 手动改番号重刮; `differences` 里带 `context` 标记的项只供重试重建身份问题, 列表不返回; 带 `site` 的项来自站级身份核对 (`nfo` 为主群取值, `online` 为存疑站取值), 重试 = 提交一次只用缓存的重刮; `kind` 区分来源: `nfo` 是身份核对 (名字沿用旧值), `duration` 是一份副本的「片长不符」(`verdict = duration`, `reason` 为中文文案, `differences` 恰有一项 `runtime`: `nfo` 为标称分钟、`online` 为实际分钟, `file_duration` 为该副本总秒数), 同一个文件可以同时有两条, 片长不符不进重试; 确认片长不符时为整份副本里还没整理的文件补排自动整理 (`skip_organized`, 已整理过的执行时跳过; 已排队的不重复排; 回到拦下它的任务分组; 排出的整理任务仍过整理处理器里的门卡). 确认只管本条: 影片换了、或标称 / 实际与确认时不同, 片长不符重新转回待审 |
 | `maintenance` | `/maintenance` | `POST /orphans {dry_run=true, kinds?}`: 找出没有影片引用、且用户没动过的标签 / 演员 / 导演 / 制作商 / 发行商 / 系列 (判定见 data-model); dry_run 返回每类总数、前 200 条清单与因用户动过而保留的原因计数. `dry_run=false` 才删除, **不可撤回**: 删除前先用 SQLite 在线备份写到数据目录 `backups/amane.db.pre-migrate-orphans-<时间戳>.bak` (保留规则见 database.md, 备份失败不删 (残缺的备份文件一并删掉), 500; 数据用量页把该目录算作数据库备份), 队列里有任何排队 / 运行中的任务时 409; 响应带备份路径 |
 | `facet-dedup-reviews` | `/facet-dedup-reviews` | 分类重名审核: 列表 (`status` 可重复、`kind`、分页)、`POST /{id}/merge` (`canonical` 为组内写法或自填新名, `names` 可选子集至少两个, `reorganize`)、`POST /{id}/reject`、`POST /{id}/undo`、(fork) `POST /manual-merge` (没有待审项时人工确认的合并, `reason` 必填, 留 `source=manual` 的已合并记录, 可撤销); 返回 `sync_task_ids` (提交的 NFO 同步任务). 缺失 404, 已处理 / 组内实体已变 / 非已合并不可撤销 / 合并后规则又被改过无法自动撤销 409 (带原因), 参数不合法 422 (含标签组里有 VR 固定写法而标准名不是它); 查重经 `POST /tasks` 的 `facet_dedup` |
 | `provenance` | `/provenance` | 刮削来历 (口径见 [data-model.md](data-model.md) 刮削来历): `GET /summary` 返回当前代码版本、各步骤当前指纹, 以及每个步骤记录的指纹与当前不同、代码版本与当前不同、没有记录的影片数; `GET /stale?stage=&limit=&offset=` 列出该步骤指纹与当前不同的影片及改动的设置路径; `POST /redo` (body `stage` 与 `metadata_ids` / `all_stale` 二选一, 202) 只重做一个步骤, 返回派发数、已有任务数、没有可用文件数、影片缺失数与任务 id |
@@ -87,6 +87,8 @@ OpenAPI 列出参数, 不表达组合语义:
 
 `create_app` 先 `include_router` 再 `mount_spa` (SPA catch-all 会截获 `/api`), 最后注册 `LoggingMiddleware`. `add_middleware` 后注册者在栈外层 (`insert(0)`), 故 LoggingMiddleware 包住 TokenAuth / CORS / SPA fallback, 401 / 403 直返与内层中间件自身异常也进入请求日志. **新增自定义中间件时 LoggingMiddleware 必须仍为最外层.**
 
+(fork) `OperationLogMiddleware` 与 `UserRequestMiddleware` 都在鉴权之内 (401 与网段 / cookie 来源的 403 不进 `operation_log`); 二者见 [data-model.md](data-model.md)「记录是谁改的」.
+
 **免鉴权只有两条**, 都在 `middleware.py::_TOKEN_EXEMPT` 里显式登记: `/api/health` 与接入引导 `/api/agent-guide`. 其余 `/api/*` 一律要 token; 非 `/api` 路径 (SPA 静态资源) 不校验. `/api/resources/*` 另接受图片 token (`?token=` 或 Bearer), 该凭证只能读取资源, 见 [config.md](config.md). 接口文档挂在 `/api/docs`, schema 在 `/api/docs/openapi.json`, 同样受校验 —— 它们完整暴露接口结构, 不对匿名开放; 根级 `/docs` / `/redoc` / `/openapi.json` 已不注册. 浏览器无法加 `Authorization`, 只能靠登录下发的 cookie (`path=/api`), 先在 Web 登录再访问; 命令行与智能体用 Bearer.
 
 `TokenAuthMiddleware` 与 `LoggingMiddleware` 都是 `BaseHTTPMiddleware`: 它交给下游的是包装过的 `receive`, 必须真正挂起等待才会收到 `http.disconnect`, 因此 `Request.is_disconnected()` (立刻取消式探测) 在本栈内恒为 `False`; 需要感知客户端离开的长响应改用 `DisconnectSignal` (见 [plugins.md](plugins.md)).
@@ -94,6 +96,22 @@ OpenAPI 列出参数, 不表达组合语义:
 **浏览器来源**: cookie 认证的非安全方法要求 `Sec-Fetch-Site` 为 `same-origin` / `none`, `same-site` / `cross-site` 一律 403; 缺该头时退回 `Origin` — 无 `Origin` (脚本) 放行, 否则须与 `Host` 同 host:port 或命中 `AMANE_TRUSTED_ORIGINS` (未配置时信任开发默认 `http://localhost:5173` / `http://127.0.0.1:5173`, 因为 Vite 代理改写了 `Host`; (fork) 本 fork 的代理不改写, 见下段). Bearer 请求与只读方法不检查, `/ws` 握手同规则. CORS 只在 token 开启时全开 (`*`, 无凭据); token 关闭时只允许 `AMANE_CORS_ORIGINS` (默认空 = 同源可用, 预检不通过). 该检查按页面同源判定, 不防 DNS rebinding. 相关实现: `middleware.py::browser_source_allowed` / `::CORSPolicyMiddleware`.
 
 (fork) **允许访问的网段**: `api/client_access.py::ClientAccessMiddleware` 紧贴 LoggingMiddleware 之内, 对全部路径 (含 SPA、免鉴权的两条与 `/ws`) 按 `scope["client"]` 判定: 回环放行, 其余须在 `access.allowed_networks` 内, 否则 403. 它与 token 相互独立, 不替代鉴权. uvicorn 只采信回环发来的 `X-Forwarded-For`, 因此同机的代理 (含 dev server) 必须追加该头, 否则局域网请求全部被当成本机; `FORWARDED_ALLOW_IPS` 设为 `*` 会使该头可伪造. 「本机」只用于放行, 不得据此给予更高权限. dev server 监听所有地址, `web/vite-lan-access.ts` 负责另一半: `lanAccessGuard` 以同一判定 (询问 `/api/health`) 拦页面、模块与 HMR 的 WebSocket, `apiProxy` 固定转发选项 (追加真实地址、不改写 `Host`: 局域网地址打开时浏览器不发 `Sec-Fetch-Site`, 来源检查依赖 `Origin` 与 `Host` 一致).
+
+## 标记与人工判定类写接口 (fork)
+
+`api/human_only.py` 是 app 级依赖, 按匹配到的路由模板查表. `HUMAN_ONLY` 列出的接口 (各类待审决定及撤销、分类与演员与影片资料的手工修改和删除、设置、任务类型的挡住与放行、新建与删除媒体库、删除媒体文件、测试模式提交、换片与换回、115 整理执行与撤销) 只接受两种请求: 界面请求; 同时带 `X-Amane-Operator` (名字) 与 `X-Amane-Approval` (URL 编码的 UTF-8 用户同意原话, 去掉控制字符后 4～500 字) 的脚本请求. 其余返回 403. 放行脚本时原话写入 `operation_log.approval`. CLI 的 `--operator` 与 `--approval` 发出这两个请求头.
+
+- 取决于请求内容的接口由路由调用 `require_approval`:
+  - 整理、删除、清理旧版产物任务 (`GUARDED_TASK_TYPES`): `POST /tasks` 与 `/tasks/batch/submit` 提交; `/tasks/batch` 重试; `/tasks/{id}/redo-failed` 重做.
+  - `/tasks/resume` 在有未完成整理任务时选择重新提交; `/provenance/redo` 的 `nfo_write` 步骤; `/reviews/unresolved/requeue-organize` 的真排 (预演不限).
+  - `PATCH /libraries/{id}` 改扫描路径、自动整理、整理与纠错去向、移动方式或任一命名模板 (`touches_library_guard`).
+  - `POST /tools/{name}` 的 `submit_task`、`retry_task`、`update_library` 按工具 schema 校验后的入参, 口径同上.
+- 库开启自动整理后由刮削、片长放行自动引出的整理不在此列.
+- 工具派发的其他调用按 `HUMAN_ONLY_TOOLS` 判定.
+- 应用内智能体的工具调用不经 HTTP, 不受限制.
+- `AMANE_E2E=1` 时自动化浏览器按界面放行, 只供 `web/e2e` 启动后端时设置; 缺省关闭.
+- 新增写接口必须归入 `HUMAN_ONLY` 或 `SCRIPT_ALLOWED`, 新增工具归入 `HUMAN_ONLY_TOOLS` 或 `SCRIPT_TOOLS`; `tests/api/test_human_only.py` 检查.
+- 界面与脚本的区分依据请求头, 用于防止脚本和智能体未经用户同意作出判定, 不是访问控制: 鉴权仍由 token 与网段限制负责.
 
 ## 约定
 

@@ -11,6 +11,7 @@ import { PageHeader } from "@/components/common/page-header";
 import { DataUsagePanel } from "@/components/data-usage/data-usage-panel";
 import { TRASH_VIEWS, TrashPanel } from "@/components/data-usage/trash-panel";
 import { APP_SHELL_MAIN_HEIGHT } from "@/components/layout/app-shell-metrics";
+import { OPERATOR_FILTERS, OperationLogPanel } from "@/components/undo/operation-log-panel";
 import { LogsPage } from "@/components/log/logs-page";
 import { LineagePanel, lineageSearchSchema } from "@/components/lineage/lineage-panel";
 import { RecomputePanel } from "@/components/lineage/recompute-panel";
@@ -18,6 +19,7 @@ import { AutoReverts } from "@/components/undo/auto-reverts";
 import { UNDO_STATES, UndoRecordsPanel } from "@/components/undo/undo-records-panel";
 
 const DATA_TABS = ["logs", "usage", "trash", "history", "lineage", "recompute"] as const;
+const HISTORY_VIEWS = ["records", "operations"] as const;
 
 const dataSearchSchema = lineageSearchSchema.extend({
   tab: z.enum(DATA_TABS).catch("usage").default("usage"),
@@ -27,6 +29,11 @@ const dataSearchSchema = lineageSearchSchema.extend({
   /** 修改记录分页: 搜索词、状态、页码. */
   q: z.string().optional().catch(undefined),
   state: z.enum(UNDO_STATES).optional().catch(undefined),
+  /** 修改记录分页里看哪一种记录 (缺省改动记录); 写请求记录的操作者筛选与日期范围. */
+  view: z.enum(HISTORY_VIEWS).optional().catch(undefined),
+  by: z.enum(OPERATOR_FILTERS).optional().catch(undefined),
+  from: z.string().optional().catch(undefined),
+  to: z.string().optional().catch(undefined),
   page: z.coerce.number().int().positive().optional().catch(undefined),
 });
 
@@ -39,7 +46,20 @@ export const Route = createFileRoute("/data")({
 function DataPage() {
   const { t } = useTranslation("common");
   // q / state / page 归修改记录分页 (它自己读地址), 这里只是不让它们混进来源追溯的条件.
-  const { tab, library, trash, q: _q, state: _s, page: _p, ...lineageSearch } = Route.useSearch();
+  const {
+    tab,
+    library,
+    trash,
+    view,
+    q: _q,
+    state: _s,
+    page: _p,
+    by: _by,
+    from: _from,
+    to: _to,
+    ...lineageSearch
+  } = Route.useSearch();
+  const { t: tUndo } = useTranslation("undo");
   const navigate = Route.useNavigate();
   const labels = {
     logs: t("nav.logs"),
@@ -84,7 +104,24 @@ function DataPage() {
           }
         />
       ) : tab === "history" ? (
-        <UndoRecordsPanel end={<AutoReverts />} />
+        <Stack gap="md">
+          <EnumToggle
+            options={HISTORY_VIEWS}
+            value={view ?? "records"}
+            getLabel={(v) => tUndo(`views.${v}`)}
+            onChange={(next) =>
+              void navigate({
+                search: { tab, view: next === "records" ? undefined : next },
+                replace: true,
+              })
+            }
+          />
+          {view === "operations" ? (
+            <OperationLogPanel />
+          ) : (
+            <UndoRecordsPanel end={<AutoReverts />} />
+          )}
+        </Stack>
       ) : tab === "lineage" ? (
         <LineagePanel
           search={lineageSearch}

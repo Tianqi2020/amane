@@ -91,7 +91,7 @@ class IdentityResolveRequest(BaseModel):
     note: str | None = Field(default=None, max_length=500)
     """用户的说明 (例如确认时的原话), 和这次选择一起记进第二层; 空则按动作写默认说明."""
     decided_by: str | None = Field(default=None, max_length=100, pattern=r"^(ui|api|thread:\S.*)$")
-    """谁点的, 记进第二层 ``decided_by``: ``ui`` (界面) / ``api`` / ``thread:<名字>`` (线程); 不传记 ``api``."""
+    """不采用 (保留给旧客户端): 第二层 ``decided_by`` 由服务端按请求头判定 (``amane.operator_context``)."""
 
 
 class IdentityResolveResponse(BaseModel):

@@ -82,6 +82,18 @@ func TestParseArgs(t *testing.T) {
 			},
 		},
 		{
+			name: "名字与同意原话",
+			args: []string{"api", "tasks", "--profile", "default", "--operator", "sync", "--approval=同意这一步"},
+			check: func(t *testing.T, p *parsed) {
+				if err := p.validate(); err != nil {
+					t.Fatalf("校验失败: %v", err)
+				}
+				if p.operator != "sync" || p.approval != "同意这一步" {
+					t.Fatalf("解析错误: %+v", p)
+				}
+			},
+		},
+		{
 			name: "默认超时",
 			args: []string{"catalog"},
 			check: func(t *testing.T, p *parsed) {

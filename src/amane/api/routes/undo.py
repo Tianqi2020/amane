@@ -29,6 +29,7 @@ from ..models.undo import (
 )
 from ..support.facet_sync import submit_nfo_sync
 from ..support.search_text import SearchText
+from ..support.task_origin import task_origins
 from .facet_dedup_reviews import _BRIEF_CACHES
 
 logger = structlog.get_logger()
@@ -135,7 +136,11 @@ async def list_undo_records(
         limit=limit,
     )
     _, size = await repo.undo_usage()
-    return UndoRecordList(items=[_item(row) for row in rows], total=total, total_bytes=size)
+    items = [_item(row) for row in rows]
+    origins = await task_origins(repo, [item.origin for item in items])
+    for item in items:
+        item.origin = origins.get(item.origin, item.origin)
+    return UndoRecordList(items=items, total=total, total_bytes=size)
 
 
 @router.get("/{record_id}")
@@ -145,8 +150,10 @@ async def get_undo_record(record_id: int, repo: RepoDep) -> UndoRecordDetail:
         raise HTTPException(status_code=404, detail="没有这条记录")
     record, body = found
     entries = (body or {}).get("entries", [])
+    item = _item(record)
+    item.origin = (await task_origins(repo, [item.origin])).get(item.origin, item.origin)
     return UndoRecordDetail(
-        **_item(record).model_dump(),
+        **item.model_dump(),
         changes=[_row_change(entry) for entry in entries[:_MAX_ROWS]],
         truncated=len(entries) > _MAX_ROWS,
         archive_missing=body is None,

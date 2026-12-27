@@ -49,6 +49,7 @@ from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.ui.ag_ui import AGUIAdapter
 from pydantic_ai.usage import RunUsage
 
+from ... import operator_context  # (fork)
 from ...agent.reasoning import EmbeddedThinkingRows
 from ...agent.rows import (
     AguiEventRow,
@@ -352,7 +353,12 @@ async def run_agent_agui(
             # 失败与取消都要把已产生的往返落盘: 页面已经把这些展示给用户, 历史缺一截就会让下一轮的
             # 上下文与所见内容对不上. 捕获到的是异常路径上已有的部分 (用户提示与被打断的响应,
             # 后者标 state='interrupted'), 框架会在下一轮据此补出中断回执.
-            with capture_run_messages() as captured, retry_sink(_on_retry):
+            # (fork) 回合里改的记成应用内智能体, 不算到发起这轮对话的请求头上.
+            with (
+                operator_context.as_operator(operator_context.AGENT),
+                capture_run_messages() as captured,
+                retry_sink(_on_retry),
+            ):
                 try:
                     async for event in adapter.run_stream(
                         message_history=history,

@@ -12,7 +12,16 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ...undo import Recorder, recording
 
 _UNGUARDED = frozenset(
-    {"updated_at", "created_at", "rating", "locked_fields", "user_locked_fields", "field_sources", "external_ids"}
+    {
+        "updated_at",
+        "created_at",
+        "rating",
+        "locked_fields",
+        "user_locked_fields",
+        "field_sources",
+        "external_ids",
+        "operator",
+    }
 )
 """记账列和派生列: 它们变了不算「这次审核的结果又改过」(锁与来源另按项合并)."""
 _TARGETS = {

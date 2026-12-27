@@ -119,6 +119,8 @@ export async function startBackend(
       AMANE_TOKEN: "off",
       AMANE_HOST: "127.0.0.1",
       AMANE_PORT: String(port),
+      // 浏览器测试的页面与接口请求都来自自动化浏览器: 让它按界面放行「标记 / 人工判定」类写接口.
+      AMANE_E2E: "1",
     },
     stdio: ["ignore", log, log],
   });

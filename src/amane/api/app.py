@@ -1,7 +1,8 @@
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
-from fastapi import FastAPI, Request
+import structlog
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from ..app.bootstrap import start_app
@@ -9,7 +10,14 @@ from ..concurrency.thread_switch import quick_thread_switch  # (fork)
 from ..undo import UndoWriteError  # (fork)
 from ..version import get_version
 from .client_access import ClientAccessMiddleware  # (fork) 允许访问的网段
-from .middleware import CORSPolicyMiddleware, LoggingMiddleware, TokenAuthMiddleware, UserRequestMiddleware
+from .human_only import e2e_mode, require_human  # (fork)
+from .middleware import (
+    CORSPolicyMiddleware,
+    LoggingMiddleware,
+    OperationLogMiddleware,
+    TokenAuthMiddleware,
+    UserRequestMiddleware,
+)
 from .routes import router
 from .spa import mount_spa
 
@@ -54,13 +62,18 @@ def create_app() -> FastAPI:
         swagger_ui_oauth2_redirect_url=None,
         lifespan=lifespan,
         generate_unique_id_function=generate_operation_id,
+        dependencies=[Depends(require_human)],  # (fork) 标记 / 人工判定类写接口只认本人
     )
+    if e2e_mode():  # (fork)
+        structlog.get_logger().warning("AMANE_E2E is on: automated browsers are treated as the user")
     app.state.exit_code = 0
     app.state.server = None
     app.include_router(router)
     app.add_exception_handler(UndoWriteError, _undo_write_failed)  # (fork) 撤销留档写不进: 什么都没改
     mount_spa(app)  # 必须在 API 路由之后, 以免 catch-all 覆盖 API
     app.add_middleware(UserRequestMiddleware)  # (fork) 须在鉴权之内
+    # (fork) 写请求总记录: 在网段与鉴权之内, 被它们拒掉的请求不记, 没权限的来源写不大这张表
+    app.add_middleware(OperationLogMiddleware)
     app.add_middleware(TokenAuthMiddleware)
     # token 关闭时不放开跨源, 见 CORSPolicyMiddleware
     app.add_middleware(CORSPolicyMiddleware)

@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 from pydantic import BaseModel
 
-from .. import failures, task_issues, task_outcome  # (fork)
+from .. import failures, operator_context, task_issues, task_outcome  # (fork)
 from ..concurrency.net_activity import NetActivity, bind_activity  # (fork) 请求全在排队就让位
 from ..concurrency.priority import bind_task_priority  # (fork) 限速门前按任务优先级排队
 from ..concurrency.slot_lease import SlotLease  # (fork) 工作位软让位
@@ -658,7 +658,8 @@ class AsyncWorker:
         lease = SlotLease(task_id, self._parks) if self._parks.max_parked > 0 else None
         activity = NetActivity(lease.park, lease.unpark) if lease is not None else None
         try:
-            with bind_activity(activity), bind_task_priority(task.priority):
+            # (fork) 任务写的记录算到任务号上, 不算到恰好在途的请求头上.
+            with bind_activity(activity), bind_task_priority(task.priority), operator_context.as_task(task_id):
                 await self._execute_claimed(task, lease)
         except asyncio.CancelledError:
             # 取消落在信号量等待 / recorder 初始化 / 完成事务等无终态窗口: 条件补写后传播.

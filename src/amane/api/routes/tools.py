@@ -18,15 +18,16 @@
 from typing import Any
 
 import structlog
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import ValidationError
 
-from ...agent.external import ToolCallContext, catalog, dispatch
+from ...agent.external import ToolCallContext, catalog, dispatch, validated_args
 from ...agent.external_guard import CONFIRM_ARG, needs_confirm, targets
 from ...agent.schema_docs import build_schema_docs
 from ...agent.tools import AgentDeps
 from ...version import get_version
 from ..deps import AgentDep, ConfigDep
+from ..human_only import GUARDED_TASK_TYPES, require_approval, touches_library_guard  # (fork)
 from ..models.tools import (
     RuntimePaths,
     ToolCallRequest,
@@ -86,7 +87,7 @@ async def get_db_schema() -> dict[str, str]:
 
 
 @router.post("/tools/{name}")
-async def call_tool(name: str, body: ToolCallRequest, agent: AgentDep) -> Any:
+async def call_tool(name: str, body: ToolCallRequest, agent: AgentDep, request: Request) -> Any:
     """派发一次工具调用.
 
     上下文固定为「已批准」且无会话: 外部通道没有可等用户点击的界面, 审批只对内置助理生效;
@@ -110,7 +111,9 @@ async def call_tool(name: str, body: ToolCallRequest, agent: AgentDep) -> Any:
     args = dict(body.args)
     confirmed = args.pop(CONFIRM_ARG, False) is True
     ids = targets(args)
-    if not confirmed and await needs_confirm(name, args, deps):
+    checked = validated_args(registry, name, args)
+    await _check_approval(name, checked, deps, request)
+    if not confirmed and await needs_confirm(name, checked, deps):
         logger.info("external tool rejected", tool=name, outcome="needs_confirm", targets=ids)
         raise HTTPException(
             409,
@@ -144,6 +147,24 @@ async def call_tool(name: str, body: ToolCallRequest, agent: AgentDep) -> Any:
         targets=ids,
     )
     return result
+
+
+async def _check_approval(name: str, args: dict[str, Any], deps: AgentDeps, request: Request) -> None:
+    """(fork) 按请求内容只认本人的工具调用, 口径同对应的 REST 接口. ``args`` 是按工具 schema 校验后的值."""
+    match name:
+        case "submit_task":
+            submission = args.get("submission")
+            if isinstance(submission, dict) and str(submission.get("type")) in GUARDED_TASK_TYPES:
+                require_approval(request)
+        case "retry_task":
+            task_id = args.get("task_id")
+            task = await deps.repo.get_task(task_id) if isinstance(task_id, int) else None
+            if task is not None and task.type in GUARDED_TASK_TYPES:
+                require_approval(request)
+        case "update_library":
+            patch = args.get("patch")
+            if isinstance(patch, dict) and touches_library_guard(patch):
+                require_approval(request)
 
 
 def _format_validation_error(exc: ValidationError) -> str:

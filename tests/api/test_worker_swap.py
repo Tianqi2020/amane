@@ -25,7 +25,7 @@ from amane.db.task_group_context import as_user_request, is_user_request
 from amane.handlers.models import RefreshPayload, RefreshResult
 from amane.handlers.protocol import TaskHandler, TaskResult
 from amane.scheduler.worker import CANCEL_ERROR, AsyncWorker
-from tests.api.conftest import make_app
+from tests.api.conftest import UI_HEADERS, make_app
 from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
 if TYPE_CHECKING:
@@ -85,7 +85,7 @@ async def swap_client(
     ctx = app.router.lifespan_context(app)
     await ctx.__aenter__()
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url=f"http://test{API_PREFIX}/") as client:
+    async with AsyncClient(transport=transport, base_url=f"http://test{API_PREFIX}/", headers=UI_HEADERS) as client:
         yield client, blocker, app.state.runtime
     await ctx.__aexit__(None, None, None)
 

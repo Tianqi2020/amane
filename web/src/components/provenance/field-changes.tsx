@@ -7,6 +7,7 @@ import { useTranslation } from "react-i18next";
 import { filmFieldChangesOptions } from "@/client/@tanstack/react-query.gen";
 import { QueryError } from "@/components/common/query-error";
 import { useRecordNames } from "@/components/undo/record-names";
+import { operatorLabel } from "@/lib/operator-label";
 import { isRecord } from "@/lib/utils";
 
 /** 值写成人话: 列表用逗号连, 代号与开关换成界面上的叫法. */
@@ -27,6 +28,7 @@ function useShow() {
 
 export function FieldChanges({ metadataId }: { metadataId: number }) {
   const { t, i18n } = useTranslation(["undo", "tasks"]);
+  const { t: tUndo } = useTranslation("undo");
   const names = useRecordNames();
   const show = useShow();
   const { data, error, isPending, refetch } = useQuery(
@@ -45,9 +47,10 @@ export function FieldChanges({ metadataId }: { metadataId: number }) {
   }
   if (data == null) return failure;
   if (data.items.length === 0) return failure || null;
-  /** 来源是任务类型代号或 ``manual``. */
-  const sourceName = (source: string) => {
-    if (source === "manual") return t("fieldChanges.manual");
+  /** 来源是任务类型代号或 ``manual``; 手改记了操作者的显示是谁. */
+  const sourceName = (source: string, operator?: string | null) => {
+    if (source === "manual")
+      return operator ? operatorLabel(tUndo, operator) : t("fieldChanges.manual");
     const key = `tasks:submit.types.${source}`;
     return i18n.exists(key as never) ? t(key as never) : t("fieldChanges.program");
   };
@@ -77,7 +80,7 @@ export function FieldChanges({ metadataId }: { metadataId: number }) {
                 <Table.Td style={{ wordBreak: "break-word" }}>
                   {show(item.field, item.after)}
                 </Table.Td>
-                <Table.Td>{sourceName(item.source)}</Table.Td>
+                <Table.Td>{sourceName(item.source, item.operator)}</Table.Td>
               </Table.Tr>
             ))}
           </Table.Tbody>
