@@ -277,11 +277,12 @@ type FilmPageRow = tuple[
     str,
     tuple[str, ...],
     bool,
+    tuple[str, ...],
 ]
 """(fork) 依次是 ``cast_ruling.PagePerson`` 的各项: 展示名, 站, 展示名与别名, 早于出道, 谁的页面写她共演 (只有线索行非空), 身份核对过的站,
 她页面上本片条目写的共演者, 本片比她库里别的片晚了多少年 (不到
 ``ERA_GAP_YEARS`` 记 0), 生日, 她页面上有没有发行日与片名都和本片一致的作品; 第 11 项非空 = 另一部同番号片里的人 (哪一条), 页面还没按现行解析重读过的站,
-本片名单上是不是已有她 (只凭资料页补进的)."""
+本片名单上是不是已有她 (只凭资料页补进的), 列本片的那一条只有番号的站."""
 
 
 class CostarsRepoMixin(RepositoryMixinBase):
@@ -704,10 +705,12 @@ class CostarsRepoMixin(RepositoryMixinBase):
             proven: set[int] = set()  # (fork) 资料页条目能确认就是本片的演员
             owners_same: dict[int, bool] = {}
             entries: dict[int, set[tuple[str, str]]] = {}
+            detailed: set[tuple[int, str]] = set()  # (fork) 列本片的那一条写着日期或片名的 (演员, 站)
             elsewhere: list[tuple[int, str, str, str]] = []  # (fork) 条目其实是另一部片的
             for actor_id, site, written in listings:
                 if (actor := actors.get(actor_id)) is None:
                     continue
+                entry = None
                 if site in FILM_ENTRY_SITES:  # (fork) 番号相同的另一部片: 不当证据也不当反证
                     entry = (((actor.raw or {}).get(site) or {}).get("film_entries") or {}).get(written)
                     if same_entry(entry, release, title) and number_match(written, number) is not NumberMatch.NONE:
@@ -725,6 +728,8 @@ class CostarsRepoMixin(RepositoryMixinBase):
                     )
                 ):
                     found.setdefault(actor_id, set()).add(site)
+                    if str(entry or "").strip():
+                        detailed.add((actor_id, site))
                     entries.setdefault(actor_id, set()).add((site, written))
             accepted: dict[int, dict[str, ActorIdentityRecord]] = {}
             for batch in chunks(sorted({*found, *(item[0] for item in elsewhere)})):
@@ -787,6 +792,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
                         "",
                         unread,
                         number in added.values(),
+                        () if same else tuple(s for s in sorted(sites) if (actor_id, s) not in detailed),
                     )
                 )
             # (fork) 素人百科页条目写的共演者: 只是线索, 多一个「谁的页面写的」
@@ -816,6 +822,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
                         "",
                         (),
                         False,
+                        (),
                     )
                     for name in mentioned.get(written, [])
                 )
@@ -830,7 +837,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 listed = (((owner.raw or {}).get(site) or {}).get("film_costars") or {}).get(written, [])
                 people += [(str(name), (str(name),)) for name in listed]
                 out.extend(
-                    (name, (), names, False, "", (), (), 0, "", False, where, (), False) for name, names in people
+                    (name, (), names, False, "", (), (), 0, "", False, where, (), False, ()) for name, names in people
                 )
             return out
 

@@ -33,7 +33,7 @@ ADOPT_REASON = "现行规则会把他补进名单, 要重刮才能写名单"
 
 UNBALANCED_REASON = "名字括号不配对, 是旧规则拆开的括号残段, 按缓存重算 (不联网) 后会接回"
 
-_PAGE_REASONS = (CostarReason.PAGE_UNVERIFIED, CostarReason.PAGE_COUNTER)
+_PAGE_REASONS = (CostarReason.PAGE_UNVERIFIED, CostarReason.PAGE_COUNTER, CostarReason.PAGE_UNDATED)
 _HEADCOUNT_REASONS = frozenset({CostarReason.COUNT_MISMATCH, CostarReason.OFFICIAL_COUNT_MATCHED})
 """(fork) 人数核对 (``aggregate/cast_count.py``) 转出来的待审: 重审不改判, 只做前面的撤回判断."""
 _HEADCOUNT_KEEP_REASON = "片名人数 / 官方名单的人数核对仍拦着, 名单人数变了重刮时会重判"

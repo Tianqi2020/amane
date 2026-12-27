@@ -1209,6 +1209,8 @@ class CostarReason(StrEnum):
     """``PENDING``: 演员页列了本片, 但那一页的身份没核对过 (不是 ``accepted`` 且 ``confirmed``), 不自动补."""
     PAGE_COUNTER = "page_counter"
     """``PENDING``: 演员页列了本片, 但有反证 (``aggregate/cast_counter.py``), 依据里写明是哪一条."""
+    PAGE_UNDATED = "page_undated"
+    """``PENDING``: 演员页列了本片, 但那一条只有番号、没有日期和片名, 认不出是不是同号的另一部片, 不单凭它补人."""
     LIST_BACKED = "list_backed"
     """``ADOPTED``: 同一份名单过半已由本人资料页证实, 整份采用 (她自己的作品表没列本片)."""
     MIRROR_UNCHECKED = "mirror_unchecked"

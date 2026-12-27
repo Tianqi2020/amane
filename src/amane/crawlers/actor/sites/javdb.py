@@ -10,11 +10,13 @@ from parsel import Selector
 from amane.enums import ActorGender, SiteName
 from amane.parsing.actor_name import strip_uncensored_marker
 from amane.plugins.models import SourceCapability
+from amane.utils.film_page_date import film_entries  # (fork)
 
 from ...base import CrawlerProfile, note_search_page_ok
 from ...parsing import extract_text, is_same_name, normalize_name
 from ...sites.javdb import JAVDB_LOGIN_PROBE, reject_login_page
 from ..base import ActorCrawler
+from ..film_numbers import expand_listed_numbers  # (fork)
 from ..models import ActorMetadata
 
 _ACTOR_PATH_RE = re.compile(r"^/actors/([A-Za-z0-9]+)/?$")
@@ -145,11 +147,24 @@ def parse_javdb_actor_detail(html_text: str, *, page_url: str, base_url: str) ->
         source_url=source,
         provider_ids={"javdb": actor_id} if actor_id else {},
         film_numbers=numbers,
+        film_entries=_film_entries(html),  # (fork)
         # 只有认出分页栏、且没有「下一頁」才算列全; 栏没匹配到 (页面改版) 不当作列全.
         films_complete=bool(html.xpath('//*[contains(@class,"pagination")]'))
         and not html.xpath('//a[contains(@class,"pagination-next")]'),
         films_oldest=min(dates) if dates else None,
     )
+
+
+def _film_entries(html: Selector) -> dict[str, str]:
+    """(fork) 每部作品的番号 -> 「日期 片名开头」."""
+    works: list[tuple[str, str | None, str]] = []
+    for box in html.xpath('//div[contains(@class,"video-title")]'):
+        number = normalize_name(box.xpath("string(./strong)").get("")).upper()
+        meta = " ".join(box.xpath('./following-sibling::div[@class="meta"][1]/text()').getall())
+        day = _DATE_RE.search(meta)
+        title = " ".join(box.xpath("./text()").getall()).strip()
+        works.extend((n, day[0] if day else None, title) for n in expand_listed_numbers([number]))
+    return film_entries(works)
 
 
 def _split_names(raw: str) -> list[str]:

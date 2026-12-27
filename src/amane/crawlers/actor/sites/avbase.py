@@ -14,12 +14,14 @@ from amane.enums import ActorGender, SiteName
 from amane.net.errors import FailureReason, RequestError
 from amane.plugins.models import SourceCapability
 from amane.utils.dates import normalize_calendar_date
+from amane.utils.film_page_date import film_entries  # (fork)
 
 from ...base import CrawlerProfile
 from ...http import capture_detail  # (fork)
 from ...parsing import next_data_props
 from ..avbase_credits import LatestCredit, latest_original_credit  # (fork)
 from ..base import ActorCrawler
+from ..film_numbers import expand_listed_numbers  # (fork)
 from ..models import ActorMetadata
 
 _MALE_NOTE = "男優"
@@ -101,6 +103,7 @@ def build_metadata(
         provider_ids={"avbase": str(talent["id"])} if talent.get("id") is not None else {},
         source_url=url,
         film_numbers=numbers,
+        film_entries=_film_entries(works, numbers),  # (fork)
         # 页面只给一页作品; 总数缺失时也按没列全处理.
         films_complete=not truncated and isinstance(total, int) and len(numbers) >= total,
         films_oldest=oldest,
@@ -122,17 +125,32 @@ def _film_numbers(works: object) -> tuple[list[str], str | None, bool]:
         number = _text(work.get("work_id")).upper()
         if not number:
             continue
-        match = _JS_DATE_RE.match(_text(work.get("min_date")))
-        date = (
-            f"{match['year']}-{_MONTHS[match['month']]:02d}-{int(match['day']):02d}"
-            if match and match["month"] in _MONTHS
-            else None
-        )
+        date = _work_date(work)
         if dated.get(number) is None:
             dated[number] = date
     kept = list(dated)[:_MAX_FILMS]
     dates = [d for n in kept if (d := dated[n])]
     return kept, (min(dates) if dates else None), len(dated) > len(kept)
+
+
+def _work_date(work: dict[str, Any]) -> str | None:
+    match = _JS_DATE_RE.match(_text(work.get("min_date")))
+    if not match or match["month"] not in _MONTHS:
+        return None
+    return f"{match['year']}-{_MONTHS[match['month']]:02d}-{int(match['day']):02d}"
+
+
+def _film_entries(works: object, kept: list[str]) -> dict[str, str]:
+    """(fork) 留下的作品: 番号 -> 「日期 片名开头」."""
+    if not isinstance(works, list):
+        return {}
+    wanted = set(kept)
+    return film_entries(
+        (listed, _work_date(work), _text(work.get("title")))
+        for work in works
+        if isinstance(work, dict) and (number := _text(work.get("work_id")).upper()) in wanted
+        for listed in expand_listed_numbers([number])
+    )
 
 
 def _basic_info(talent: dict[str, Any]) -> dict[str, Any]:

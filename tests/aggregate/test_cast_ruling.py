@@ -458,3 +458,15 @@ def test_page_added_person_stays_until_shown_wrong():
     assert not unverified.added and _by_name(unverified)["山川三奈"] == ("pending", "page_unverified")
     gone = _rule(["青空一花"], sources, pages=[_page("山川三奈", ("avbase",), listed=True)], elsewhere=wrong)
     assert not gone.added and _by_name(gone)["山川三奈"] == ("withdrawn", "other_film")
+
+
+def test_numbers_only_page_cannot_add_alone():
+    """(fork) 条目只有番号的页面不单凭它补人, 当初这样补进的也转待审; 另有带日期片名的页面时照补."""
+    sources = {"dmm": ["青空一花"], "javbus": ["青空一花"]}
+    for listed in (False, True):
+        alone = _page("山川三奈", ("javdb",), bare=("javdb",), listed=listed)
+        result = _rule(["青空一花"], sources, pages=[alone])
+        assert not result.added and _by_name(result)["山川三奈"] == ("pending", "page_undated")
+    both = _page("山川三奈", ("javdb", "sougouwiki"), bare=("javdb",))
+    added = _rule(["青空一花"], sources, pages=[both])
+    assert _by_name(added)["山川三奈"] == ("adopted", "actor_pages")

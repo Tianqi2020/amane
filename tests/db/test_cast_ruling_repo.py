@@ -310,3 +310,36 @@ async def test_unread_page_used_by_an_open_costar_row_is_outdated(repo: Reposito
     }
     await repo.replace_costar_records(meta.id, [entry])
     assert await repo.actors_with_outdated_own_rows([actor]) == {actor}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("site", ["javdb", "avbase"])
+async def test_javdb_and_avbase_entries_are_checked_like_the_wikis(repo: Repository, site: str) -> None:
+    """(fork) 同番号不同片不补; 日期片名对得上的照补; 只有番号的记成 ``bare``, 不单凭它补人."""
+    meta = await repo.upsert_metadata(number="XQ-720", release="2024-03-29", title="従順な新人の育て方 06")
+    assert meta.id is not None
+    entries = {
+        "山川三奈": "2015-07-17 ぜんぜん別の作品の題名",
+        "海野二葉": "2024-03-29 従順な新人の育て方 06",
+    }
+    for name, entry in entries.items():
+        await _actor(repo, name, {site: ["XQ-720"]}, film_entries={"XQ-720": entry})
+    await _actor(repo, "青空一花", {site: ["XQ-720"]})
+
+    rows = {row[0]: PagePerson(*row) for row in await repo.get_film_page_people("XQ-720")}
+    assert rows["山川三奈"].elsewhere and not rows["山川三奈"].sites
+    assert rows["海野二葉"].same_work and not rows["海野二葉"].bare
+    assert rows["青空一花"].bare == (site,)
+
+
+@pytest.mark.asyncio
+async def test_numbers_only_additions_are_reread_and_recomputed(repo: Repository) -> None:
+    bare = await _actor(repo, "山川三奈", {"javdb": ["XQ-730"]})
+    dated = await _actor(repo, "海野二葉", {"javdb": ["XQ-731"]}, film_entries={"XQ-731": "2020-01-01 題名"})
+    await _page_added(repo, "XQ-730", "山川三奈")
+    await _page_added(repo, "XQ-731", "海野二葉")
+    assert await repo.actors_with_numbers_only_additions([bare, dated], ("javdb", "avbase")) == {bare}
+    assert await repo.actors_with_numbers_only_additions([bare], ("avbase",)) == set()
+    metas = [await repo.get_metadata_by_number(n) for n in ("XQ-730", "XQ-731")]
+    assert await repo.films_added_by_pages(("javdb",)) == {m.id for m in metas if m is not None}
+    assert await repo.films_added_by_pages(("avbase",)) == set()

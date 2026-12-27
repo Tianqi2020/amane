@@ -14,7 +14,7 @@ DMM / MGS 只列一部分而素人百科更全时取百科). **不收或去掉�
 
 用户采纳过的、带变性者标记的不动; 只有 JavLibrary 列的维持 ``reference_only`` 待审. 结案是把共演记录记成 ``withdrawn``, 不删行, 可在待审里
 采纳翻案; 来源没变重刮不再挂待审. 影片来源都没列、演员页作品表有本片的人, 没有反证就补进名单 (``actor_pages``, 一个页面也算; 只写名的先待审; 补完超过片名人数的
-全部记 ``count_mismatch`` 待审). 自动补还要: 那一页的身份记录核对过 (``accepted`` 且 ``confirmed``, 否则 ``page_unverified``), 且没有反证
+全部记 ``count_mismatch`` 待审). 列本片的页面条目全都只有番号、没有日期也没有片名的不单凭它补人 (``page_undated``). 自动补还要: 那一页的身份记录核对过 (``accepted`` 且 ``confirmed``, 否则 ``page_unverified``), 且没有反证
 (``aggregate/cast_counter.py``, 否则 ``page_counter``). 官方只写名换成全名时, 全名只有 javbus 写着、资料页也没有的不结案.
 """
 
@@ -111,6 +111,9 @@ class PagePerson:
     listed: bool = False
     """库里这部的名单上已有她, 当初只凭资料页补进: 页面身份仍核对得过、仍列着本片,
     又没查明是错的 (另一部片 / 官方名单齐全 / 早于出道) 就留着."""
+    bare: tuple[str, ...] = ()
+    """``sites`` 里列本片的那一条只有番号、没有日期也没有片名的站: 认不出是不是同号的另一部片. 全是这种的不单凭它补人;
+    当初补进名单的也转待审."""
 
 
 @dataclass
@@ -856,6 +859,9 @@ def rule_cast(
             doubts[person.name] = why
             add(person.name, person.sites, "actor_pages")
             return
+        pend(person, reason, why)
+
+    def pend(person: PagePerson, reason: str, why: str) -> None:
         entry = _entry(film, person.name, "pending", reason)
         entry["basis"] = f"本人资料页列了本片的站: {'、'.join(sorted(person.sites))}; {why}"
         groups = list(dict.fromkeys(map(source_group, person.sites)))
@@ -882,17 +888,28 @@ def rule_cast(
         elif is_given_name(person.name):  # 只写名 (演员页可能挂错人): 交人工
             entry = _entry(film, person.name, "pending", "short_name")
             result.entries.append({**entry, "sources": list(person.sites), "groups": groups})
-        elif against := [
-            *_counter_evidence(film, person, on_list, other_film, "" if person.name in vouched else crowded),
-            *([f"这个番号还有另一部片 ({shared}), 她的页面没写日期与片名"] if shared and not person.same_work else []),
-        ]:
-            hold(person, "page_counter", "反证: " + "; ".join(against))
-        elif not person.confirmed:
-            hold(
-                person, "page_unverified", "这些页的身份没核对过 (没有作品 / 编号 / 署名佐证, 或佐证只有本片), 不自动补"
-            )
         else:
-            joining.append(person)
+            against = [
+                *_counter_evidence(film, person, on_list, other_film, "" if person.name in vouched else crowded),
+                *(
+                    [f"这个番号还有另一部片 ({shared}), 她的页面没写日期与片名"]
+                    if shared and not person.same_work
+                    else []
+                ),
+            ]
+            undated = not person.same_work and bool(person.bare) and set(person.sites) <= set(person.bare)
+            if undated and (person.listed or (not against and person.confirmed)):
+                pend(person, "page_undated", "这些页只给番号, 没有日期和片名, 认不出是不是同号的另一部片, 不单凭它补人")
+            elif against:
+                hold(person, "page_counter", "反证: " + "; ".join(against))
+            elif not person.confirmed:
+                hold(
+                    person,
+                    "page_unverified",
+                    "这些页的身份没核对过 (没有作品 / 编号 / 署名佐证, 或佐证只有本片), 不自动补",
+                )
+            else:
+                joining.append(person)
     # 补完超过片名写明的人数: 分不出哪一位是多的, 全部转人工, 一位都不直接写进名单
     total = len(film.people(listed)) + len(joining)
     for person in joining:

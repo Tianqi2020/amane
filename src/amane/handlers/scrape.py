@@ -3674,7 +3674,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     ) -> list[FollowupTask]:
         """(fork) 凭资料页补进名单的人, 资料页还没解析过条目日期与片名的: 按缺的站重新解析 (没存原页的请求一次).
         给 ``number`` 时, 列了本片、因页面没重读过而没被采用的资料页也排一次. 失败不阻断主流程."""
-        names = {str(entry["name"]) for entry in costars if entry.get("reason") == PAGE_ADDED}
+        # 只有番号被拦下的 (``page_undated``) 也补读: 补上日期片名才判得了
+        wanted = (PAGE_ADDED, CostarReason.PAGE_UNDATED)
+        names = {str(entry["name"]) for entry in costars if entry.get("reason") in wanted}
         if not names and not number:
             return []
         try:

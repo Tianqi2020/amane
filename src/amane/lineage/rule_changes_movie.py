@@ -157,6 +157,7 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("unmask-review", "2026-12-26T18:30:00Z", "", "打码还原: 与 × * 紧挨的 ● 单独判; 词表补词、长汉字词可跨两段; 单一候选但全库没见过的也问模型; 没有能填的词的 ● 按类别保留, 认不出的进审核 (涉及学段、年龄的一律保留, 「幼」不再按词表填)"),
     ("costar-own-rows", "2026-12-26T21:00:00Z", "", "共演: 资料页只认写着页面主人的行、角色标签拆开、同番号另一部片的人结案; 与主群硬冲突且标题无关的来源排除; MGS 特典版片长按普通版加特典对; 待审共演缺完整演员表来源的片补问一次"),
     ("unmask-school-restore", "2026-12-27T05:00:00Z", "", "打码还原: 涉及学段、年龄或长相的字与别的词一样按依据还原 (来源明文 → 词表唯一 → 同片证据 → 大模型 → 审核, 清单 A-33), 「幼」也按词表填; 撤回 unmask-review 里一律保留打码的那部分"),
+    ("page-entry-films", "2026-12-27T08:00:00Z", "", "资料页补人: javdb / avbase 的条目也比日期与片名; 条目只有番号、没有日期和片名的不单凭它补人, 转待审"),
 )
 # fmt: on
 
@@ -210,6 +211,7 @@ MOVIE_RULES_AFTER: dict[str, tuple[str, ...]] = {
     "rerun-gaps": ("actor-page-costars",),  # 要读补取回来的演员页共演者
     "film-page-date": ("actor-film-page-date",),  # 要读演员页补上的条目日期与片名
     "costar-own-rows": ("actor-page-own-rows",),
+    "page-entry-films": ("actor-page-film-entries",),  # 要读演员页补上的条目日期与片名
 }
 """影片登记 -> 要先重跑完的登记: 规则读演员重算的结果 (身份判定、别名), 自动重跑排在它们之后 (``handlers/facet_rule_rerun.py``)."""
 
@@ -231,6 +233,7 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "cast-mention-whole-name",
         "costar-own-rows",
         "unmask-school-restore",
+        "page-entry-films",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.

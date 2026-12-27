@@ -51,6 +51,7 @@ def merge_film_pages(first: ActorMetadata, more: ActorMetadata) -> ActorMetadata
             "film_numbers": list(dict.fromkeys([*first.film_numbers, *more.film_numbers])),
             "film_titles": list(dict.fromkeys([*first.film_titles, *more.film_titles])),
             "films_oldest": min(dates) if dates else None,
+            "film_entries": {**more.film_entries, **first.film_entries},  # (fork)
             "films_complete": more.films_complete,
         }
     )

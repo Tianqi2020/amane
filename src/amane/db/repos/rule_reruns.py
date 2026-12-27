@@ -19,6 +19,7 @@ from sqlmodel import col, select
 from ...aggregate.actor_fill_only import REFRESHABLE_FIELDS
 from ...aggregate.actor_identity import source_group
 from ...aggregate.costar_gate import unasked_cast_sites
+from ...aggregate.rescue import CostarReason  # (fork)
 from ...crawlers.cast_names import split_role_labels
 from ...crawlers.parsing import NumberMatch, fc2_article_id, fold_number, number_match
 from ...enums import ActorGender, MetadataField, SiteName
@@ -480,10 +481,10 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
     async def actors_with_undated_film_pages(
         self, actor_ids: Sequence[int] | None = None, sites: Sequence[str] = FILM_ENTRY_SITES
     ) -> dict[int, list[str]]:
-        """(fork) 凭资料页补进过某部片、而 ``sites`` 里某站的演员页快照没解析过条目日期与片名的演员 -> 缺的站;
+        """(fork) 凭资料页补进过 (或只给番号被拦下) 某部片、而 ``sites`` 里某站的演员页快照没解析过条目日期与片名的演员 -> 缺的站;
         ``actor_ids`` 非空时只看其中的."""
         async with self._session() as session:
-            names = {name for found in (await _page_added(session)).values() for name in found}
+            names = {name for found in (await _page_added(session, undated=True)).values() for name in found}
         used = set((await cast("Any", self).actor_ids_by_name(names)).values())  # 另一个混入类的方法
         if actor_ids is not None:
             used &= set(actor_ids)
@@ -500,6 +501,34 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                         if actor_id is not None:
                             out.setdefault(actor_id, []).append(site)
         return out
+
+    async def actors_with_numbers_only_additions(self, actor_ids: Sequence[int], sites: Sequence[str]) -> set[int]:
+        """(fork) 凭 ``sites`` 的资料页补进过 (或只给番号被拦下) 某部片、而那一站快照没解析过条目日期与片名的演员."""
+        async with self._session() as session:
+            stmt = select(col(CostarRecord.name), col(CostarRecord.sources)).where(_page_based(undated=True))
+            rows = (await session.exec(stmt)).all()
+        ids = await cast("Any", self).actor_ids_by_name({name for name, _ in rows})  # 另一个混入类的方法
+        wanted = set(actor_ids)
+        out: set[int] = set()
+        async with self._session() as session:
+            for name, sources in rows:
+                if (actor_id := ids.get(name)) not in wanted:
+                    continue
+                for site in set(sites) & set(sources or ()):
+                    stmt = select(col(Actor.id)).where(
+                        col(Actor.id) == actor_id,
+                        func.json_type(col(Actor.raw), f'$."{site}"') == "object",
+                        func.json_extract(col(Actor.raw), f'$."{site}".film_entries').is_(None),
+                    )
+                    if (await session.exec(stmt)).first() is not None:
+                        out.add(actor_id)
+        return out
+
+    async def films_added_by_pages(self, sites: Sequence[str]) -> set[int]:
+        """(fork) 有人凭 ``sites`` 里某站的资料页补进名单 (或只给番号被拦下) 的片."""
+        async with self._session() as session:
+            stmt = select(col(CostarRecord.metadata_id), col(CostarRecord.sources)).where(_page_based(undated=True))
+            return {film for film, sources in (await session.exec(stmt)).all() if set(sites) & set(sources or ())}
 
     async def actors_with_unread_film_pages(self, number: str) -> dict[int, list[str]]:
         """(fork) 作品表列了 ``number``、身份已采用、但快照还没按现行解析重读过的资料页 (avwiki_perfect): 演员 id -> 站."""
@@ -877,11 +906,15 @@ async def _film_entries(session: AsyncSession, actor_id: int | None = None) -> d
     return out
 
 
-async def _page_added(session: AsyncSession) -> dict[int, list[str]]:
-    """(fork) 影片 id -> 只凭演员资料页补进名单的名字."""
-    stmt = select(col(CostarRecord.metadata_id), col(CostarRecord.name)).where(
-        col(CostarRecord.status) == CostarStatus.ADOPTED, col(CostarRecord.reason) == PAGE_ADDED
-    )
+def _page_based(*, undated: bool) -> ColumnElement[bool]:
+    """(fork) 只凭演员资料页补进名单的记录; ``undated`` 时连只给番号被拦下的 (``page_undated``) 一起."""
+    added = (col(CostarRecord.status) == CostarStatus.ADOPTED) & (col(CostarRecord.reason) == PAGE_ADDED)
+    return or_(added, col(CostarRecord.reason) == CostarReason.PAGE_UNDATED) if undated else added
+
+
+async def _page_added(session: AsyncSession, *, undated: bool = False) -> dict[int, list[str]]:
+    """(fork) 影片 id -> 只凭演员资料页补进名单的名字; ``undated`` 时连只给番号被拦下的 (``page_undated``) 一起."""
+    stmt = select(col(CostarRecord.metadata_id), col(CostarRecord.name)).where(_page_based(undated=undated))
     out: dict[int, list[str]] = {}
     for metadata_id, name in (await session.exec(stmt)).all():
         out.setdefault(metadata_id, []).append(name)

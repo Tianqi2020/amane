@@ -417,6 +417,7 @@
       "mirror_unchecked": "Only javbus lists her besides the official cast, and the wiki entry was not fetched or this is a compilation: please confirm",
       "page_unverified": "An actor page lists this film, but that page was never verified as hers: please confirm",
       "page_counter": "An actor page lists this film, but there is evidence against adding her (another film under the same number, too many additions, co-stars that do not match, the release year does not fit her other films, or possibly someone already listed): please confirm",
+      "page_undated": "An actor page lists this film by number only, with no date or title, so it may be a different film with the same number: please confirm",
       "other_film": "An actor page listed this film, but it is another film under the same number",
       "before_debut": "An actor page lists this film, but it was released before her earliest work: please confirm",
       "same_person": "Another spelling or former name of someone already listed",
