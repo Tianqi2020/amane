@@ -179,6 +179,24 @@ async def _unmatched_records(repo: Repository, lineage: LineageStore, sources: S
     return await _films_numbered(repo, found)
 
 
+async def _unrecorded_origins(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """第二层现行取值记的快照在来源库里找不到的, 与链接 / 站内编号没认出来源的片."""
+    if sources is None:
+        raise RuntimeError("来源库未就绪, 规则重跑留到下次")  # 抛出 = 登记不记完成
+    known = await sources.movie_snapshot_hashes()
+    conn = await lineage.connection()
+    async with conn.execute(
+        f"SELECT DISTINCT number, payload_sha256, field IN ('source_urls', 'external_ids') AND origin = 'unsourced' "
+        f"FROM {VALUES} WHERE superseded_by IS NULL AND (payload_sha256 IS NOT NULL OR origin = 'unsourced')"
+    ) as cursor:
+        found = {
+            str(number)
+            for number, sha, link in await cursor.fetchall()
+            if link or (sha is not None and sha not in known)
+        }
+    return await _films_numbered(repo, found)
+
+
 async def _films_numbered(repo: Repository, found: Collection[str]) -> set[int]:
     """第二层按番号记, 换成没弃置的影片 id."""
     numbers = await repo.get_metadata_numbers(sorted(await repo.live_metadata_ids()))
@@ -684,6 +702,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "unmask-review": _unmask_review_films,
     "costar-own-rows": _open_costar_films,
     "unmask-school-restore": _unmask_school_films,
+    "lineage-resync": _unrecorded_origins,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,

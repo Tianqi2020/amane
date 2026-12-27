@@ -92,6 +92,14 @@ class FirstLayer:
             return None
         return self._holding(row)
 
+    def link_holder(self, row: Mapping[str, Any]) -> str | None:
+        """没认出来源的链接 / 站内编号行: 这个站在第一层的哪份快照给过这个值; 不是这类行或没有为 ``None``.
+
+        只在来源库里有快照而 ``raw`` 里没有的站 (离线刮削与重算照样读它, 链接照记进库) 按 ``raw`` 认不出来源."""
+        if row.get("field") not in LINK_FIELDS or row.get("item_group") not in self.versions:
+            return None
+        return self._holding(row)
+
     def _holding(self, row: Mapping[str, Any]) -> str | None:
         """这一行的值出自的那个站, 哪份快照里有这个值: 当前的先, 旧的后."""
         group = row.get("item_group")
@@ -104,6 +112,9 @@ class FirstLayer:
         candidates.sort(key=lambda v: v.current, reverse=True)  # 稳定排序: 同样新旧的保持站的先后
         return next((v.payload_sha256 for v in candidates if _holds(v.payload(), str(row["field"]), wanted)), None)
 
+
+LINK_FIELDS = frozenset({"external_ids", "source_urls"})
+"""按站点键分组记的链接与站内编号."""
 
 _STILL_KEYS = ("extrafanart", "verified_stills", "scene_images")
 """快照里装剧照的键."""

@@ -567,6 +567,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
 
 
 POSTER_UNSOURCED = "poster:unsourced"
+LINK_UNSOURCED = "link:unsourced"
 
 
 async def _stale_costar_names_of(repo: Any, metadata_id: int) -> list[str]:
@@ -601,7 +602,7 @@ async def _pending_costars_of(repo: Any, metadata_id: int) -> list[str]:
 
 async def _stale_hashes(repo: Any, meta: Any, sources: SourcesStore) -> list[str]:
     """(fork) 现行第二层记录里能改记成第一层某一份的快照哈希 (``lineage/first_layer.py``), 以及没认出来源、现在认得出是借了剧照的
-    海报 (记作 ``POSTER_UNSOURCED``). 清理认快照在用只看取值与逐站结论两张表.
+    海报 (记作 ``POSTER_UNSOURCED``) 和没认出来源、现在认得出的链接与站内编号 (记作 ``LINK_UNSOURCED``). 清理认快照在用只看取值与逐站结论两张表.
 
     逐站结论只追加、从不标「已取代」, 只看现行那次判定的 (历史判定里的旧哈希改不掉, 算进来的话采用多少次都还是「有差异」)."""
     store = lineage_runtime.get_store()
@@ -623,6 +624,8 @@ async def _stale_hashes(repo: Any, meta: Any, sources: SourcesStore) -> list[str
         for row in rows
     ):
         stale.add(POSTER_UNSOURCED)
+    if any(row.get("origin") == "unsourced" and found.link_holder(row) is not None for row in rows):
+        stale.add(LINK_UNSOURCED)
     return sorted(stale)
 
 
