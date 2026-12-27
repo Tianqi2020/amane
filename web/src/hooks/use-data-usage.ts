@@ -1,8 +1,5 @@
 import { useQueries, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
-import {
-  getDataUsageOptions,
-  getDataUsageQueryKey,
-} from "@/client/@tanstack/react-query.gen";
+import { getDataUsageOptions, getDataUsageQueryKey } from "@/client/@tanstack/react-query.gen";
 import type { DataUsagePart, DataUsageResponse } from "@/client/types.gen";
 import { DATA_USAGE_PARTS, mergeDataUsageParts } from "@/lib/data-usage";
 
