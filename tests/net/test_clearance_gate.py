@@ -16,8 +16,17 @@ from amane.crawlers.solver_gate import SolverClearanceGate
 from amane.enums import BrowserBackendName
 from amane.net.browser import SolverBackend
 from amane.net.clearance_gate import DirectAccess
-from amane.net.errors import FailureReason, RequestError, SourceError
+from amane.net.errors import (
+    BROWSER_PAUSED_DETAIL,
+    FailureKind,
+    FailureReason,
+    RequestError,
+    RequestFailure,
+    SourceError,
+)
+from amane.net.proxy_pool import _cooling_error
 from amane.net.recording import last_exit, note_exit
+from amane.net.site_session import BUDGET_EXHAUSTED_DETAIL
 from tests.helpers import stub_web_session
 from tests.net.test_http import _StubResponse
 
@@ -200,9 +209,18 @@ async def test_cooldown_expires_and_keeps_the_reason(monkeypatch: pytest.MonkeyP
 
 
 @pytest.mark.parametrize(
-    "error", [asyncio.CancelledError(), SourceError(FailureReason.RATE_LIMITED, detail="hourly budget")]
+    "error",
+    [
+        asyncio.CancelledError(),
+        SourceError(FailureReason.RATE_LIMITED, detail=BUDGET_EXHAUSTED_DETAIL),
+        SourceError(FailureReason.CLOUDFLARE_CHALLENGE, detail=BROWSER_PAUSED_DETAIL),
+        _cooling_error("xslist.org", 60.0, down=False),
+    ],
+    ids=["cancel", "budget", "browser_paused", "exits_cooling"],
 )
-async def test_cancel_and_rate_limit_do_not_cool_down(monkeypatch: pytest.MonkeyPatch, error: BaseException) -> None:
+async def test_cancel_and_unsent_requests_do_not_cool_down(
+    monkeypatch: pytest.MonkeyPatch, error: BaseException
+) -> None:
     upstream = _Upstream()
     stack = _stack(monkeypatch, upstream)
     real = HttpClient.get_html
@@ -220,6 +238,33 @@ async def test_cancel_and_rate_limit_do_not_cool_down(monkeypatch: pytest.Monkey
     await stack.web_client.request("GET", IMAGE)
 
     assert upstream.solved == [WARMUP] and len(upstream.images) == 1
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        RequestError(WARMUP, RequestFailure(kind=FailureKind.HTTP_STATUS, status=429, message="HTTP 429 via solver")),
+        SourceError(FailureReason.RATE_LIMITED, detail=WARMUP),
+    ],
+    ids=["http_429", "limit_page"],
+)
+async def test_real_rate_limit_cools_down(monkeypatch: pytest.MonkeyPatch, error: SourceError) -> None:
+    assert error.reason is FailureReason.RATE_LIMITED
+    upstream = _Upstream()
+    stack = _stack(monkeypatch, upstream)
+    asked: list[str] = []
+
+    async def get_html(self: HttpClient, url: str, *args: Any, **kwargs: Any) -> str:
+        asked.append(url)
+        raise error
+
+    monkeypatch.setattr(HttpClient, "get_html", get_html)
+
+    for _ in range(3):
+        with pytest.raises(RequestError):
+            await stack.web_client.request("GET", IMAGE)
+
+    assert asked == [WARMUP] and upstream.images == []
 
 
 async def test_rejected_images_pause_downloads_but_not_page_reuse(

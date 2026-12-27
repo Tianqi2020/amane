@@ -10,7 +10,9 @@ import time
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-from ..net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError
+from ..net.anon_wall import SKIP_DETAILS_ALL
+from ..net.errors import BROWSER_PAUSED_DETAIL, FailureKind, RequestError, RequestFailure, SourceError
+from ..net.exit_errors import ExitsUnavailable
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -23,8 +25,11 @@ if TYPE_CHECKING:
 _NO_CLEARANCE_COOLDOWN_S = 600.0
 """过盾页打开了仍没拿到记录: 该来源这么久 (秒) 内不再为直连下载去打开它. 取值是我们定的, 与熔断冷却同长."""
 
-_NOT_ASKED = frozenset({FailureReason.RATE_LIMITED, FailureReason.ACCOUNT_SUSPENDED})
-"""限速 / 预算 / 账号停用: 过盾页没打开成, 不算拿不到记录, 不进上面的冷却 (任务取消同样不进)."""
+
+def _not_asked(exc: SourceError) -> bool:
+    """过盾页请求根本没发出去 (预算 / 份额 / 熔断 / 账号停用 / 匿名登录墙 / 浏览器暂停 / 出口整站冷却): 不算拿不到记录,
+    不进上面的冷却 (任务取消同样不进). 真发出去而被限流 (429、限速页) 的照样进."""
+    return isinstance(exc, ExitsUnavailable) or exc.detail in SKIP_DETAILS_ALL or exc.detail == BROWSER_PAUSED_DETAIL
 
 
 class SolverClearanceGate:
@@ -70,7 +75,7 @@ class SolverClearanceGate:
         try:
             await client.get_html(warmup)
         except SourceError as exc:
-            if exc.reason not in _NOT_ASKED:
+            if not _not_asked(exc):
                 self._cool_down(scope, _why(exc))
             raise _unavailable(url, _why(exc)) from exc
         found = self._browser.solver_access(scope, url, proxy)

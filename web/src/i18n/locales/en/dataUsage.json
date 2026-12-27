@@ -642,7 +642,7 @@
   },
   "nosource": {
     "title": "Not found for now",
-    "hint": "Missing items no asked source provides. New or changed sources are re-checked automatically.",
+    "hint": "Missing items no asked source provides. New or changed sources are re-checked automatically. Retry all also covers items waiting after temporary failures, so its film count can be higher than the table.",
     "columns": {
       "item": "Item",
       "nosource": "Not found",

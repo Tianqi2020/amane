@@ -284,6 +284,43 @@ async def test_temporary_failure_backs_off_1_6_24_hours(repo: Repository, store:
     assert row is not None and (row.state, row.failed_retries) == (NOSOURCE, 0)
 
 
+@pytest.mark.asyncio
+async def test_found_item_failing_again_gets_a_new_row(repo: Repository, store: SourcesStore) -> None:
+    meta = await _film(repo)
+    hot = _hot()
+    await _answered(store, "dmm")
+    await scan_source_gaps(repo, hot, store=store, now=_NOW)
+    filled = await repo.upsert_metadata(number="ABC-123", actors=["a"])
+    await scan_source_gaps(repo, hot, store=store, now=_NOW + _DAY)
+    row = await _row(repo, filled)
+    assert row is not None and row.state == "found"
+
+    await repo.upsert_metadata(number="ABC-123", actors=[], raw={})
+    await _failed(store, "dmm", _NOW + 2 * _DAY)
+    await scan_source_gaps(repo, hot, store=store, now=_NOW + 2 * _DAY)
+
+    row = await _row(repo, meta)
+    assert row is not None and (row.state, row.failed_retries, row.resolved_at) == ("waiting", 0, None)
+
+
+@pytest.mark.asyncio
+async def test_challenged_site_is_not_counted(repo: Repository, store: SourcesStore) -> None:
+    meta = await _film(repo, raw={})
+    hot = _hot()
+    await store.record_observations(
+        subject_kind="movie",
+        subject_key="ABC-123",
+        observations=[],
+        attempts=[FetchAttempt(key="dmm", outcome="error", fetched_at=_NOW, reason="cloudflare_challenge")],
+    )
+    assert await queue_source_gap_retries(repo, hot, now=_NOW) == 0
+
+    assert await queue_source_gap_retries(repo, hot, now=_NOW + timedelta(hours=2)) == 0
+
+    row = await _row(repo, meta)
+    assert row is not None and (row.failed_retries, row.last_retry_at) == (0, None)
+
+
 def test_dead_address_counts_as_no_source() -> None:
     from amane.db.models import Metadata
 

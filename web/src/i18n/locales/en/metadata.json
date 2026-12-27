@@ -1409,7 +1409,7 @@
   },
   "sourceGaps": {
     "title": "Not found for now",
-    "hint": "Per-site records for missing items. New or changed sources trigger a re-check; time-based retries are capped at 3 (temporary failures: after 1, 6 and 24 hours) and queued by the scheduled check.",
+    "hint": "Per-site records for missing items. New or changed sources trigger a re-check; time-based retries are capped at 3 (temporary failures: after 1, 6 and 24 hours) and queued by the scheduled check. After the cap, only source changes and manual retries ask again.",
     "retry": "Retry",
     "retryAll": "Retry all",
     "retryConfirm": "This queues a task right away that asks the candidate sites again (including sites that use your login). Start now?",

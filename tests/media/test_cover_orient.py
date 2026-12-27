@@ -475,6 +475,21 @@ def test_hd_first_never_swaps_in_a_smaller_image() -> None:
     assert hd_first([other, pics, aws], sizes, excluded={other}) == [aws, other, pics]
 
 
+@pytest.mark.asyncio
+async def test_pipeline_keeps_the_larger_first_cover(resource_store: ResourceStore, tmp_path: Path) -> None:
+    other = "https://img.example.test/a.jpg"
+    sizes = {other: (3000, 2017), f"{_PICS}/abc00001pl.jpg": JACKET, f"{_AWS}/abc00001pl.jpg": HD_J}
+    out = await _materialize(resource_store, tmp_path, [], list(sizes), sizes)
+    assert out.thumb_urls[0] == other
+
+
+@pytest.mark.asyncio
+async def test_pipeline_banner_after_a_jacket_stays_listed(resource_store: ResourceStore, tmp_path: Path) -> None:
+    sizes = {"https://s/j.jpg": JACKET, BANNER: (840, 472)}
+    out = await _materialize(resource_store, tmp_path, [], list(sizes), sizes)
+    assert out.thumb_urls == ["https://s/j.jpg", BANNER]
+
+
 @pytest.mark.parametrize("content_type", [ContentType.CENSORED, ContentType.UNCENSORED])
 @pytest.mark.asyncio
 async def test_pipeline_promo_banner_is_not_a_cover(
