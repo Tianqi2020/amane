@@ -3,7 +3,8 @@
 - 盘点 (``scan_source_gaps``, 离线): 缺项的片逐项归类, 只写 ``source_gaps``. 装上后每个代码版本自动跑一次 (任务 ``SOURCE_GAP_SCAN``),
   之后挂在每小时的定时检查上做增量, 联网刮削写库后只重判这一部 (``note_source_gaps``). 整表删掉重跑结果相同 (再试记账除外).
 - 自动再试 (``queue_source_gap_retries``): 起因 = 新接了能给这一项的站或资源兜底 / 某站解析或检索改了 (只点名受影响的站) / 按时间
-  慢慢再试 (最多 ``MAX_TIMER_RETRIES`` 次) / 点了「全部再试」. 与缺项补问共用队列规矩, 不另立限速: 优先级 ``PRIORITY``, 有正常刮削排队时
+  慢慢再试 (最多 ``MAX_TIMER_RETRIES`` 次) / 暂时失败按 ``retry_steps.BACKOFF`` (1、6、24 小时) 再试, 三档用完
+  同样停止按时间再试 / 点了「全部再试」. 与缺项补问共用队列规矩, 不另立限速: 优先级 ``PRIORITY``, 有正常刮削排队时
   不排, 补问与再试在途合计不超过 ``BATCH`` 部, 站点预算与停用 / 熔断 / 撞验证走同一个 ``SiteAllowance``; 弃置片不排, 没有文件的片只记不排.
 - 第一次盘点只记现状: 记下的 ``considered`` 就是当时的候选, 时间从记下起算, 所以什么都不会立刻触发.
 """
@@ -44,6 +45,7 @@ from .online_check import (
     daily_shares,
 )
 from .protocol import TaskHandler, TaskResult
+from .retry_steps import BACKOFF
 from .source_gap_classify import (
     FAILED,
     NOSOURCE,
@@ -51,6 +53,7 @@ from .source_gap_classify import (
     PENDING,
     PRESENT,
     RESOURCE_PREFIX,
+    SITE_FAILED,
     UNADOPTED,
     FilmFacts,
     ItemGap,
@@ -116,6 +119,28 @@ def timer_due_at(row: SourceGap, release: str | None, now: datetime) -> datetime
     return base + timer_interval(row.kind, release, now)
 
 
+def failed_due_at(row: SourceGap, gap: ItemGap) -> datetime | None:
+    """暂时失败的下一次再试时刻: 距这次失败 (或上次再试、开始记录) 满当前这一档; 三档用完为 ``None``."""
+    if row.state != WAITING or gap.state != FAILED or row.failed_retries >= len(BACKOFF):
+        return None
+    moments = [row.classified_at, row.last_retry_at]
+    moments += [s.at for s in gap.sites if s.outcome in ("failed", "not_sent")]
+    moments += [u.at for u in gap.urls if u.state == "transient"]
+    return max(_aware(m) for m in moments if m is not None) + BACKOFF[row.failed_retries]
+
+
+def _failed_targets(gap: ItemGap, rescue: Collection[str]) -> tuple[set[str], bool]:
+    """暂时失败的项要再问哪些站、要不要重下. 有兜底失败记录的站归 ``rescue_backoff`` 补抓, 这里不重复排."""
+    candidates = {k for k, _v in gap.considered}
+    keys = {s.site for s in gap.sites if s.outcome in SITE_FAILED - {"url_failed"}}
+    redownload = (
+        any(u.state == "transient" for u in gap.urls)
+        or any(s.outcome == "url_failed" for s in gap.sites)
+        or any(status == "transient" for _n, status in gap.resources)
+    )
+    return (keys & candidates) - set(rescue), redownload
+
+
 @dataclass
 class FilmScan:
     metadata_id: int
@@ -126,6 +151,8 @@ class FilmScan:
     gaps: dict[CompletenessItem, ItemGap]
     rows: dict[str, SourceGap]
     """盘点之后的记录 (项 → 行)."""
+    rescue: frozenset[str] = frozenset()
+    """有未解决兜底失败记录的站."""
 
 
 @dataclass
@@ -185,9 +212,19 @@ def _merge_row(
             )
         row = SourceGap(**old.model_dump())
         row.state, row.kind, row.considered = gap.state, gap.kind, _merged_considered(old.considered, gap)
+        row.failed_retries = 0
         return row
     if old is None or old.state == FOUND:
-        return None
+        if gap.state != FAILED:
+            return None
+        return SourceGap(
+            metadata_id=metadata_id,
+            item=str(gap.item),
+            state=WAITING,
+            kind=gap.kind,
+            considered=gap.considered,
+            classified_at=now,
+        )
     row = SourceGap(**old.model_dump())
     if gap.state in (FAILED, PENDING, UNADOPTED):
         row.state = WAITING
@@ -287,7 +324,14 @@ async def scan_source_gaps(
             managed = {str(i) for i in gaps}
             dropped += [(meta.id, name) for name in old_rows if name not in managed]
             summary.films[meta.id] = FilmScan(
-                meta.id, meta.number, str(meta.content_type), meta.variant or "", meta.release, gaps, rows
+                meta.id,
+                meta.number,
+                str(meta.content_type),
+                meta.variant or "",
+                meta.release,
+                gaps,
+                rows,
+                frozenset(facts.rescue),
             )
         if not dry_run:
             await repo.save_source_gaps(changed)
@@ -318,6 +362,8 @@ class RetryPlan:
     """项 → 这一项要问的候选键 (站名或 ``res:``); 空集 = 只重下图片."""
     images_only: bool = True
     redownload: bool = False
+    failed_rows: set[str] = field(default_factory=set)
+    """这次因暂时失败到了退避时间而排上的项."""
 
 
 def _new_targets(row: SourceGap, gap: ItemGap) -> dict[str, str]:
@@ -354,7 +400,7 @@ def _plan_retry(film: FilmScan, now: datetime, asked_elsewhere: Collection[str])
         if gap is None or row.state not in _LIVE:
             continue
         keys: set[str] = set()
-        redownload = False
+        redownload = failed = False
         cause: str | None = None
         candidates = {k for k, _v in gap.considered if not k.startswith(RESOURCE_PREFIX)}
         if row.last_retry_cause == CAUSE_MANUAL_REQUESTED:
@@ -371,6 +417,9 @@ def _plan_retry(film: FilmScan, now: datetime, asked_elsewhere: Collection[str])
                     redownload = True
                 elif candidates:
                     keys = candidates
+            elif (due := failed_due_at(row, gap)) is not None and now >= due:
+                cause, failed = CAUSE_TIMER, True
+                keys, redownload = _failed_targets(gap, film.rescue)
         if cause is None or (not keys and not redownload):
             continue
         if plan is None:
@@ -378,6 +427,8 @@ def _plan_retry(film: FilmScan, now: datetime, asked_elsewhere: Collection[str])
         elif _CAUSE_ORDER[cause] < _CAUSE_ORDER[plan.cause]:
             plan.cause = cause
         plan.rows[name] = keys
+        if failed:
+            plan.failed_rows.add(name)
         plan.sites |= {k for k in keys if not k.startswith(RESOURCE_PREFIX)}
         plan.redownload |= redownload or any(k.startswith(RESOURCE_PREFIX) for k in keys)
         plan.images_only &= name in images
@@ -491,7 +542,9 @@ async def queue_source_gap_retries(
             merged.update({k: current[k] for k in done})
             row.considered = [[k, v] for k, v in merged.items()]
             row.last_retry_at, row.last_retry_cause = stamp, plan.cause
-            if plan.cause == CAUSE_TIMER:
+            if name in plan.failed_rows:
+                row.failed_retries += 1
+            elif plan.cause == CAUSE_TIMER:
                 row.auto_retries += 1
             changed.append(row)
     await repo.save_source_gaps(changed)

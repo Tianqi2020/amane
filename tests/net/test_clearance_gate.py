@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from amane.app.runtime import build_network_stack
 from amane.config import HotSettings
+from amane.crawlers import solver_gate
+from amane.crawlers.http import HttpClient
 from amane.crawlers.solver_gate import SolverClearanceGate
 from amane.enums import BrowserBackendName
 from amane.net.browser import SolverBackend
 from amane.net.clearance_gate import DirectAccess
-from amane.net.errors import RequestError
+from amane.net.errors import FailureReason, RequestError, SourceError
 from amane.net.recording import last_exit, note_exit
 from tests.helpers import stub_web_session
 from tests.net.test_http import _StubResponse
@@ -175,6 +178,48 @@ async def test_no_clearance_cools_down_the_warmup_page(monkeypatch: pytest.Monke
             await stack.web_client.request("GET", IMAGE)
 
     assert upstream.solved == [WARMUP]
+
+
+async def test_cooldown_expires_and_keeps_the_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    upstream = _Upstream(clearance=False)
+    stack = _stack(monkeypatch, upstream)
+    clock = [1000.0]
+    monkeypatch.setattr(solver_gate, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+
+    with pytest.raises(RequestError):
+        await stack.web_client.request("GET", IMAGE)
+    with pytest.raises(RequestError) as cooling:
+        await stack.web_client.request("GET", IMAGE)
+    assert "solver gave no clearance" in str(cooling.value) and "cooling down" in str(cooling.value)
+
+    upstream.clearance = True
+    clock[0] += 601
+    await stack.web_client.request("GET", IMAGE)
+
+    assert upstream.solved == [WARMUP, WARMUP] and len(upstream.images) == 1
+
+
+@pytest.mark.parametrize(
+    "error", [asyncio.CancelledError(), SourceError(FailureReason.RATE_LIMITED, detail="hourly budget")]
+)
+async def test_cancel_and_rate_limit_do_not_cool_down(monkeypatch: pytest.MonkeyPatch, error: BaseException) -> None:
+    upstream = _Upstream()
+    stack = _stack(monkeypatch, upstream)
+    real = HttpClient.get_html
+    pending = [error]
+
+    async def get_html(self: HttpClient, url: str, *args: Any, **kwargs: Any) -> str:
+        if pending:
+            raise pending.pop()
+        return await real(self, url, *args, **kwargs)
+
+    monkeypatch.setattr(HttpClient, "get_html", get_html)
+
+    with pytest.raises((asyncio.CancelledError, RequestError)):
+        await stack.web_client.request("GET", IMAGE)
+    await stack.web_client.request("GET", IMAGE)
+
+    assert upstream.solved == [WARMUP] and len(upstream.images) == 1
 
 
 async def test_rejected_images_pause_downloads_but_not_page_reuse(

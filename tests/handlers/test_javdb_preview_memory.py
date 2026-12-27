@@ -50,5 +50,10 @@ async def test_second_scrape_does_not_ask_javdb_again(
         assert (await handler.handle(payload)).success
 
     assert asked == ["http://javdb/x"]
+
+    # 用户要求重取图片: 不沿用「没有」, 再问一次
+    again = payload.model_copy(update={"refetch_images": True})
+    assert (await handler.handle(again)).success
+    assert asked == ["http://javdb/x"] * 2
     stored = await repo.get_metadata_by_number(NUMBER, "")
     assert stored is not None and stored.raw["javdb"]["_preview"]["reason"] == "no_preview_box"

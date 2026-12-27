@@ -276,6 +276,34 @@ async def test_unresolvable_names_are_listed_with_the_new_reasons_and_nothing_ch
     assert stats is not None and (stats.films, stats.resolved, stats.no_brand, stats.not_in_r18) == (1, 0, 1, 0)
 
 
+async def test_japanese_name_without_usable_english_name_is_listed(repo: Repository, tmp_path: Path) -> None:
+    """(fork) 片商该用英文名: r18dev 没给英文名、或英文名和别的牌子撞了而保持日文的, 进未映射清单; 有英文名的、厂牌的不列."""
+    makers = [
+        (1, "ハラスメント", None),
+        (2, "アパッチ", "Apache"),
+        (3, "別アパッチ", "Apache"),
+        (4, "黒い会社", "Black"),
+    ]
+    await _film(repo, "HAR-001", "ハラスメント", publisher="ヨナカ")
+    await _film(repo, "APA-001", "アパッチ")
+    await _film(repo, "BLK-001", "黒い会社")
+    r18 = FakeR18(makers, LABELS, [])
+    await _run(_handler(repo, r18, tmp_path))
+
+    assert await _names(repo, FacetKind.STUDIO) == {"ハラスメント": 1, "アパッチ": 1, "Black": 1}
+    report = await unmapped_report(repo, cast("R18Database", r18), FacetKind.STUDIO, STUDIO_ORDER)
+    assert {(i.name, i.reason) for i in report} == {
+        ("ハラスメント", UnmappedReason.NO_EN_NAME),
+        ("アパッチ", UnmappedReason.EN_NAME_TAKEN),
+    }
+    excluded = await unmapped_report(
+        repo, cast("R18Database", r18), FacetKind.STUDIO, STUDIO_ORDER, exclude=["ハラスメント"]
+    )
+    assert [i.name for i in excluded] == ["アパッチ"]
+    publisher_order = [NameSource.MANUAL, NameSource.DMM, NameSource.JA]
+    assert await unmapped_report(repo, cast("R18Database", r18), FacetKind.PUBLISHER, publisher_order) == []
+
+
 async def test_skipped_brand_is_neither_written_nor_changed(repo: Repository, tmp_path: Path) -> None:
     """需求: 牌子被跳过 → 不写、不改. 显示名撞了、争用的两个牌子都在库里: 原因 contested_in_library (手动冲突等原因的跳过见纯函数测试)."""
     await _film(repo, "DUP-001", "Dup Alias")
@@ -609,8 +637,11 @@ async def test_contested_pair_with_both_in_the_library_only_the_all_contested_on
     assert await _names(repo, FacetKind.STUDIO) == {"ロイヤル": 1, "ROYAL": 1}
     assert result.studio.unmapped == 1 and result.studio.unmapped_contested_in_library == 1
     report = await unmapped_report(repo, cast("R18Database", r18), FacetKind.STUDIO, STUDIO_ORDER)
-    assert {i.name: i.reason for i in report} == {"ROYAL": UnmappedReason.CONTESTED_IN_LIBRARY}
-    stats = report[0].by_film
+    assert {i.name: i.reason for i in report} == {
+        "ROYAL": UnmappedReason.CONTESTED_IN_LIBRARY,
+        "ロイヤル": UnmappedReason.EN_NAME_TAKEN,  # (fork) 英文名被占而保持日文: 也进清单
+    }
+    stats = next(i.by_film for i in report if i.name == "ROYAL")
     assert stats is not None and [(b.films, b.usable) for b in stats.brands] == [(1, False)]
 
 

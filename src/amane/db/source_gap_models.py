@@ -27,6 +27,8 @@ class SourceGap(SQLModel, table=True):
     """这一段「找不到」开始的时间 (按时间再试从它或上次再试算起)."""
     auto_retries: int = 0
     """按时间再试过几次 (来源变化与手动的不计)."""
+    failed_retries: int = 0
+    """这一段「暂时失败」按退避再试过几次; 重新得到明确答复 (回到「找不到」) 时归零."""
     last_retry_at: datetime | None = None
     last_retry_cause: str | None = None
     """``new_source`` / ``rule_change`` / ``timer`` / ``manual``; ``manual_requested`` = 点了「全部再试」还没排上."""

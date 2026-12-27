@@ -1028,7 +1028,7 @@
     "none": "No result yet; click Preview first",
     "unavailable": "The local r18dev database is not configured, so there is nothing to compare against",
     "unmappedEmpty": "Every name in use can be matched",
-    "unmappedIntro": "These {{total}} names have no r18dev match, match more than one brand, or cannot be resolved by looking up each film's brand by number, and keep their spelling:",
+    "unmappedIntro": "These {{total}} names have no r18dev match, match more than one brand, or cannot be resolved by looking up each film's brand by number (they keep their spelling); or have no usable English name and stay in Japanese:",
     "name": "Name",
     "films": "Films",
     "reason": "Reason",
@@ -1042,7 +1042,9 @@
       "split": "The resolved films are changed per film (they point to several brands, or too few resolved to write a name-level rule); some are left",
       "by_film_conflict": "An existing per-film rule met films that point to another brand; the rule is kept, those films were left alone, please look",
       "owner_mismatch": "The films point to a brand that does not own this name in r18dev; not guessed",
-      "reverted_skip": "The brand's sync was reverted; its rules and names are left alone until the revert marker is cleared"
+      "reverted_skip": "The brand's sync was reverted; its rules and names are left alone until the revert marker is cleared",
+      "no_en_name": "r18dev has no English name for this brand; Japanese name kept",
+      "en_name_taken": "The English name is shared with another r18dev brand; Japanese name kept"
     },
     "byFilm": "By film: {{films}} total, {{resolved}} resolved to a brand, {{notInR18}} not in r18dev, {{noBrand}} without a brand id",
     "byFilmBrand": "{{name}} {{films}}{{skipped}}",
@@ -1409,7 +1411,7 @@
   },
   "sourceGaps": {
     "title": "Not found for now",
-    "hint": "Per-site records for missing items. New or changed sources trigger a re-check; time-based retries are capped at 3 and queued by the scheduled check.",
+    "hint": "Per-site records for missing items. New or changed sources trigger a re-check; time-based retries are capped at 3 (temporary failures: after 1, 6 and 24 hours) and queued by the scheduled check.",
     "retry": "Retry",
     "retryAll": "Retry all",
     "retryConfirm": "This queues a task right away that asks the candidate sites again (including sites that use your login). Start now?",

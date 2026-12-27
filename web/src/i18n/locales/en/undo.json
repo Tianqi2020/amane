@@ -150,6 +150,7 @@
     "considered": "Sources already handled",
     "classified_at": "Not found since",
     "auto_retries": "Timed retries",
+    "failed_retries": "Retries after temporary failures",
     "last_retry_cause": "Last retry reason",
     "action": "action",
     "activated_at": "activated at",
