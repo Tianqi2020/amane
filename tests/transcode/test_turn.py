@@ -351,7 +351,7 @@ async def _scraped(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
         "ABC-123", title="新标题", studio="某厂", thumb_urls=[urls[0]], poster_urls=[urls[1]]
     )
     await shelf.repo.update_library(shelf.media.library_id, write_nfo=True)
-    monkeypatch.setattr("amane.handlers.file.mediainfo_xml", lambda _path: "<new/>\n")
+    monkeypatch.setattr("amane.handlers.file.mediainfo_xml", lambda _path: "<new/>")
 
 
 def _content(folder: Path) -> dict[str, bytes]:
@@ -362,7 +362,7 @@ def _assert_new(shelf: Shelf) -> None:
     now = _content(shelf.old.parent)
     assert {name: now[name] for name in NEW_IMAGES} == NEW_IMAGES
     assert "新标题" in now["ABC-123.nfo"].decode("utf-8")
-    assert now[XML] == b"<new/>\n"
+    assert now[XML] == b"<new/>"
     assert shelf.old.read_bytes() == NEW
 
 
@@ -442,3 +442,58 @@ async def test_goes_on_clearing_after_an_interruption(
     assert not any(path.exists() for path in local)
     assert stranger.read_bytes() == b"not ours"
     assert _nas(shelf)[VIDEO] == NEW
+
+
+async def test_two_discs_restored_and_replaced_again_end_up_as_before(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _scraped(shelf, monkeypatch)
+    second = shelf.old.with_name("ABC-123-CD2.mp4")
+    second.write_bytes(OLD)
+    media = await shelf.repo.create_media_file(
+        shelf.media.library_id, path=str(second), size=len(OLD), metadata_id=shelf.media.metadata_id
+    )
+    plan = TranscodePlan(compare=Compared(path=str(second), size=len(OLD))).model_dump(mode="json")
+    before = _nas(shelf)
+    first = await _job(shelf)
+    other = await shelf.job(match_key="abc-123", source="/in/2.mkv", media_file_id=media.id, plan=plan, cd=2)
+    await shelf.replace(first)
+    await shelf.replace(other)
+
+    for job, restore in ((first, True), (first, False), (first, True), (other, True)):
+        result = await shelf.replace(job, restore=restore)
+        assert result.success, result.result
+
+    assert _nas(shelf) == before
+
+
+async def test_a_missing_video_template_field_does_not_block_writing(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _scraped(shelf, monkeypatch)
+    await shelf.repo.upsert_metadata("ABC-123", studio="")
+    await shelf.repo.update_library(shelf.media.library_id, video_template="{studio}/{number}.{ext}")
+    job = await _job(shelf)
+
+    await shelf.replace(job)
+
+    assert turn_of(await shelf.now(job)).stage == TurnStage.WRITTEN
+    _assert_new(shelf)
+
+
+async def test_without_upload_an_unfinished_turn_blocks_the_next(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def failing(_self: Turner, _job: TranscodeJob) -> str:
+        raise OSError("断了")
+
+    job = await _job(shelf)
+    with monkeypatch.context() as broken:
+        broken.setattr(Turner, "_write_new", failing)
+        await shelf.replace(job)
+    again = await shelf.job(match_key="abc-123", source="/in/2.mkv")
+
+    await shelf.replace(again)
+
+    assert turn_of(await shelf.now(again)).stage is None
+    assert turn_of(await shelf.now(job)).stage == TurnStage.SWAPPED
