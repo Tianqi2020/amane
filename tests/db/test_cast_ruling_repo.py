@@ -378,9 +378,9 @@ async def test_numbers_only_additions_are_reread_and_recomputed(repo: Repository
 @pytest.mark.asyncio
 async def test_kept_but_unmatched_person_still_counts_as_added_by_her_page(repo: Repository) -> None:
     """(fork) 没自动撤下、在等人定的, 下次刮削仍认得她是资料页补进名单的."""
+    await _actor(repo, "山川三奈", {"javdb": ["XQ-750"]})
     meta = await repo.upsert_metadata(number="XQ-750", actors=["山川三奈"])
     assert meta.id is not None
-    await _actor(repo, "山川三奈", {"javdb": ["XQ-750"]})
     entry = {
         "name": "山川三奈",
         "status": "pending",
