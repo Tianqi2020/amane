@@ -12,11 +12,24 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..config import DownloadableResource
-from ..crawlers.sites.dmm_cdn import same_image_key
+from ..crawlers.sites.dmm_cdn import is_pics_preview_thumb, same_image_key
 from ..parsing import ContentType
 from ..sr import get_preset_meta
 from .cover_check import JACKET_RATIO_MAX, CoverKind, assess_cover, is_front_shape
-from .cover_orient import cached_sizes, lift_landscape, lift_note  # (fork) 封面横竖
+from .cover_orient import (  # (fork) 封面横竖
+    HD_BEATS_DVD_TIER,
+    Orientation,
+    Tier,
+    arrange_cover,
+    cached_sizes,
+    hd_first,
+    is_dmm_normal,
+    is_hd_host,
+    is_wider_than_jacket,
+    lift_note,
+    orientation_of,
+    placeholder_urls,
+)
 from .cover_ratio import (  # (fork) 来源取舍
     BASIS_USED_REJECTED_FALLBACK,
     RatioGate,
@@ -158,6 +171,26 @@ _COVER_FALLBACK_ORDER: tuple[CoverKind, ...] = (
     CoverKind.NOT_JACKET,
     CoverKind.UNREADABLE,
 )
+
+
+async def _hd_candidates_first(
+    urls: list[str],
+    store: ResourceStore,
+    client: WebClient,
+    *,
+    kind: ResourceKind,
+    size_policy: SizePolicy,
+    excluded: Collection[str],
+    normal_long: Mapping[Tier, int] | None = None,
+) -> list[str]:
+    """(fork) 挑图之前把高清大图排到同档最前 (``cover_orient.hd_first``). 要比尺寸, 高清图与 DMM 普通图先下下来;
+    高清图本来就排首位、或没有可比的普通图时不为此下载."""
+    if not any(is_hd_host(u) for u in urls[1:]) or not (normal_long or any(map(is_dmm_normal, urls))):
+        return urls
+    wanted = [u for u in urls if is_hd_host(u) or is_dmm_normal(u)]
+    for url in wanted:
+        await store.acquire(url, client, recheck_hours=None, kind=kind, size_policy=size_policy)
+    return hd_first(urls, await cached_sizes(store, wanted), excluded=excluded, normal_long=normal_long)
 
 
 async def _acquire_cover(
@@ -555,6 +588,7 @@ async def _materialize_images(
     # (fork) 用户锁定的封面 / 海报 (手动导入或选定): 只用首张、原样保留顺序, 不清洗、不判比例、不换图、海报不裁
     pinned_thumbs = list(thumb_urls) if pin_thumb and thumb_urls else None
     pinned_posters = list(poster_urls) if pin_poster and poster_urls else None
+    had_preview = any(map(is_pics_preview_thumb, poster_urls))  # (fork) 147x200 的 DMM 普通图, 下面会丢掉
     if pinned_posters is None:
         poster_urls = clean_poster_candidates(
             poster_urls, min_height=min_height
@@ -565,6 +599,31 @@ async def _materialize_images(
     watermark_deferred = first_before if thumb_urls and thumb_urls[0] != first_before else None
     if pinned_thumbs is not None:
         thumb_urls, watermark_deferred = pinned_thumbs, None
+    # (fork) 高清大图排同档最前: 挑封套、裁海报、挑来源海报都照这个顺序. 降级站与带水印的不提前.
+    demoted_sites = ratio_gate.demoted_sites if ratio_gate is not None else frozenset()
+
+    def not_promotable(urls: list[str], sources: Mapping[str, str]) -> set[str]:
+        return {u for u in urls if is_watermarked_url(u) or sources.get(u, "").split(":", 1)[0] in demoted_sites}
+
+    if pinned_thumbs is None and (DownloadableResource.thumb in kinds or DownloadableResource.poster in kinds):
+        thumb_urls = await _hd_candidates_first(
+            thumb_urls,
+            store,
+            client,
+            kind="cover",
+            size_policy=policy,
+            excluded=not_promotable(thumb_urls, ratio_gate.thumb_sources if ratio_gate is not None else {}),
+        )
+    if pinned_posters is None and DownloadableResource.poster in kinds:
+        poster_urls = await _hd_candidates_first(
+            poster_urls,
+            store,
+            client,
+            kind="poster",
+            size_policy=policy,
+            excluded=not_promotable(poster_urls, ratio_gate.poster_sources if ratio_gate is not None else {}),
+            normal_long={Tier.PORTRAIT: 200} if had_preview else None,
+        )
     thumb_candidates = thumb_urls[:1] if pinned_thumbs is not None else thumb_urls
     pick_notes = PickNotes()  # (fork)
 
@@ -921,6 +980,64 @@ async def _materialize_images(
     if fanart_task is not None:
         await fanart_task
 
+    ordered_thumbs = (
+        list(pinned_thumbs)
+        if pinned_thumbs is not None
+        else _winner_first(thumb_urls, thumb_winner, thumb_trace.rejected_urls)
+    )
+    orient_notes: list[str] = []  # (fork)
+    no_cover = False  # (fork) 只有竖图, 封套留空
+    if want_thumb and ordered_thumbs and pinned_thumbs is None:
+        # (fork) 竖图不当封套 (``cover_orient.arrange_cover``): 有横图提到最前; 一张都没有时封套留空, 最大的竖图当海报.
+        # 16:9 这类比 DVD 封套宽的排在 DVD 封套后面, 这条只在验封面时做 (没有封套的类型、关了封面校验的照旧首张即用).
+        sizes = await cached_sizes(store, ordered_thumbs[:1])
+        front = sizes[ordered_thumbs[0]]
+        if orientation_of(front) is Orientation.PORTRAIT or (
+            verify_cover and (is_wider_than_jacket(front) or HD_BEATS_DVD_TIER)
+        ):
+            # 类型不验封面时只下过首张: 其余的补下了才知道横竖 (下过的直接用缓存)
+            for url in ordered_thumbs[1:]:
+                await store.acquire(url, client, recheck_hours=None, kind="cover", size_policy=policy)
+            sizes = await cached_sizes(store, ordered_thumbs)
+            posters_open = DownloadableResource.poster in kinds and pinned_posters is None
+            if (
+                posters_open
+                and orientation_of(front) is Orientation.PORTRAIT
+                and not any(orientation_of(s) is Orientation.LANDSCAPE for s in sizes.values())
+            ):
+                for url in result_poster_urls:
+                    await store.acquire(url, client, recheck_hours=None, kind="poster", size_policy=policy)
+                sizes = {**await cached_sizes(store, result_poster_urls), **sizes}
+            sources = ratio_gate.thumb_sources if ratio_gate is not None else {}
+            poster_sources = ratio_gate.poster_sources if ratio_gate is not None else {}
+            demoted = ratio_gate.demoted_sites if ratio_gate is not None else frozenset()
+            barred = thumb_trace.rejected_urls | {
+                u for u in ordered_thumbs if sources.get(u, "").split(":", 1)[0] in demoted
+            }
+            # (fork) 带水印的来源 (javdb): 有干净的图可用时提前也不提它 (见 ``cover_watermark``)
+            have = {u for u, size in sizes.items() if size is not None}
+            if any(u in have and not is_watermarked_url(u) for u in ordered_thumbs):
+                barred |= {u for u in ordered_thumbs if is_watermarked_url(u)}
+            arranged = arrange_cover(
+                ordered_thumbs,
+                result_poster_urls,
+                sizes,
+                thumb_barred=barred,
+                poster_barred=barred
+                | poster_trace.rejected_urls
+                | set(fallback_poster_urls)
+                | {u for u in result_poster_urls if poster_sources.get(u, "").split(":", 1)[0] in demoted}
+                | {u for u in result_poster_urls if is_watermarked_url(u)},
+                placeholders=await placeholder_urls(store, ordered_thumbs),
+            )
+            ordered_thumbs, no_cover = arranged.thumbs, arranged.no_cover
+            if arranged.posters is not None and posters_open:
+                result_poster_urls = arranged.posters
+            if (lift := arranged.lift) is not None:
+                orient_notes.append(lift_note(lift, source=sources.get(lift.url), url_hash=short_hash(lift.url)))
+                logger.info("cover lifted to jacket", url=lift.url, over=lift.front, size=lift.size)
+            elif arranged.posters is not None:
+                logger.info("no landscape cover, portraits not used as cover", poster=result_poster_urls[:1])
     # (fork) 取舍留痕: 只写最终用上的那张
     ratio_notes: dict[str, list[str]] = {}
     if thumb_judge is not None and (notes := thumb_trace.notes(ratio_thumb)):
@@ -946,31 +1063,8 @@ async def _materialize_images(
             *ratio_notes.get("poster_urls", []),
             *pick_notes.items,
         ]  # (fork) 海报小图下限 / 高清优先
-    ordered_thumbs = (
-        list(pinned_thumbs)
-        if pinned_thumbs is not None
-        else _winner_first(thumb_urls, thumb_winner, thumb_trace.rejected_urls)
-    )
-    if want_thumb and len(ordered_thumbs) > 1 and pinned_thumbs is None:
-        # (fork) fanart 主选要是横图: 首张是竖图 (没有封套扫描图时只有正面的图排在前) 而后面有横图, 把第一张横图提前.
-        # 只在这批已进候选表的图之间重排, 尺寸取资源缓存 (上面的挑选已下过), 比例被换掉的不提; 海报的取舍不受影响.
-        sizes = await cached_sizes(store, ordered_thumbs)
-        sources = ratio_gate.thumb_sources if ratio_gate is not None else {}
-        demoted = ratio_gate.demoted_sites if ratio_gate is not None else frozenset()
-        barred = thumb_trace.rejected_urls | {
-            u for u in ordered_thumbs if sources.get(u, "").split(":", 1)[0] in demoted
-        }
-        # (fork) 带水印的来源 (javdb): 有干净的图可用时提前也不提它 (见 ``cover_watermark``)
-        have = {u for u, size in sizes.items() if size is not None}
-        if any(u in have and not is_watermarked_url(u) for u in ordered_thumbs):
-            barred |= {u for u in ordered_thumbs if is_watermarked_url(u)}
-        ordered_thumbs, lift = lift_landscape(ordered_thumbs, sizes, barred)
-        if lift is not None:
-            ratio_notes["thumb_urls"] = [
-                *ratio_notes.get("thumb_urls", []),
-                lift_note(lift, source=sources.get(lift.url), url_hash=short_hash(lift.url)),
-            ]
-            logger.info("cover lifted to landscape", url=lift.url, over=lift.front, size=lift.size)
+    if orient_notes:  # (fork)
+        ratio_notes["thumb_urls"] = [*ratio_notes.get("thumb_urls", []), *orient_notes]
     if watermark_deferred is not None and want_thumb and ordered_thumbs and ordered_thumbs[0] != watermark_deferred:
         sources = ratio_gate.thumb_sources if ratio_gate is not None else {}
         ratio_notes["thumb_urls"] = [
@@ -985,7 +1079,7 @@ async def _materialize_images(
         origins=origins,
         ratio_notes=ratio_notes,
         extrafanart_report=extrafanart_report,  # (fork) 下架片剧照兜底
-        cover_missing=want_thumb and pinned_thumbs is None and thumb_winner is None,  # (fork) 封面兜底
+        cover_missing=want_thumb and pinned_thumbs is None and (thumb_winner is None or no_cover),  # (fork) 封面兜底
     )
     logger.debug(
         "images materialized",
