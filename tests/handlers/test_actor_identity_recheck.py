@@ -122,6 +122,12 @@ async def test_new_film_for_an_unsettled_actor_queues_an_offline_recheck(repo: R
     assert [t.payload.get("offline") for t in tasks if t.payload.get("actor_id") == actor_id] == [True]
 
 
+def _cast_apart(name: str) -> dict[str, dict[str, object]]:
+    """影片侧佐证要的最小形状: 一个来源写别名, 另一个来源写展示名."""
+    written = {"javbus": name, "javdb": "元木小夜"}
+    return {site: {"actors": [{"name": n, "gender": "female"}]} for site, n in written.items()}
+
+
 async def test_offline_recheck_sends_no_request_and_recomputes_from_snapshots(repo: Repository) -> None:
     actor_id = await _actor(repo, "甲乙", "OF-1", gender=ActorGender.UNKNOWN)
     crawler = _Crawler(ActorMetadata(name="丙丁", film_numbers=["OF-1"], films_complete=True))
@@ -144,7 +150,7 @@ async def test_offline_recheck_sends_no_request_and_recomputes_from_snapshots(re
 
 async def test_film_side_evidence_confirms_a_page_whose_list_does_not_overlap(repo: Repository) -> None:
     """库里挂着元木小夜的影片, 网上来源的出演名单写的是有本紗世: 页面主名对上, 就算作品佐证 (作品表不重合也行)."""
-    cast = {site: {"actors": [{"name": "有本紗世", "gender": "female"}]} for site in ("javbus", "javdb")}
+    cast = _cast_apart("有本紗世")
     actor_id = await _actor(repo, "元木小夜", "HUNT-783", gender=ActorGender.FEMALE, raw=cast)
     page = ActorMetadata(name="有本紗世", film_numbers=["ZZZ-001", "ZZZ-002"], birthday="1990-01-01")
     factory = _Factory({"minnano": _Crawler(page)})
@@ -157,7 +163,7 @@ async def test_film_side_evidence_confirms_a_page_whose_list_does_not_overlap(re
 
 
 async def test_page_name_that_is_another_actor_goes_to_merge_review(repo: Repository) -> None:
-    cast = {site: {"actors": [{"name": "有本紗世", "gender": "female"}]} for site in ("javbus", "javdb")}
+    cast = _cast_apart("有本紗世")
     actor_id = await _actor(repo, "元木小夜", "HUNT-783", gender=ActorGender.FEMALE, raw=cast)
     await _actor(repo, "有本紗世", "OTHER-1", gender=ActorGender.FEMALE)
     page = ActorMetadata(name="有本紗世", current_name="有本紗世", film_numbers=["ZZZ-001"])
@@ -206,7 +212,7 @@ async def test_cast_name_merge_needs_a_sound_link_and_films(
     对方没有作品的也不提."""
     cast_name = page.aliases[0] if page.aliases else page.name
     assert cast_name is not None
-    cast = {site: {"actors": [{"name": cast_name, "gender": "female"}]} for site in ("javbus", "javdb")}
+    cast = _cast_apart(cast_name)
     actor_id = await _actor(repo, "元木小夜", "HUNT-783", gender=ActorGender.FEMALE, raw=cast)
     for name, (number, aliases) in others.items():
         if number is not None:
@@ -231,7 +237,7 @@ async def test_cast_name_merge_needs_a_sound_link_and_films(
 
 async def test_short_kana_credit_is_no_evidence_and_proposes_nothing(repo: Repository) -> None:
     """(用户 12-21 第 2 轮) 名单里只写名的短假名 (えりか) 同名的人多: 不算影片侧佐证, 页面不采用, 也不提合并."""
-    cast = {site: {"actors": [{"name": "えりか", "gender": "female"}]} for site in ("javbus", "javdb")}
+    cast = _cast_apart("えりか")
     actor_id = await _actor(repo, "元木小夜", "HUNT-784", gender=ActorGender.FEMALE, raw=cast)
     await _actor(repo, "えりか", "X-1", gender=ActorGender.FEMALE)
     page = ActorMetadata(name="乙葉ののか", aliases=["えりか"], film_numbers=["ZZZ-001"])

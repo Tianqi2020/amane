@@ -207,9 +207,13 @@ async def _ensure_user_tags_once(session: AsyncSession, names: Sequence[str]) ->
 
 _CAST_HIT_FILMS = 60
 """影片侧证据最多读这位演员的几部影片 (按发行日倒序): 每部要读一份 ``raw``; 更多的影片作品重合本来就够核对."""
-_CAST_HIT_MIN_GROUPS = 2
-"""(fork) 影片侧佐证里一个名字至少要这么多个独立来源组写过 (``source_group``, 语言后缀算同一站): 只有一个独立来源的值不采用."""
 _ACTOR_FIELD_NAMES = frozenset(str(field) for field in ActorField)
+
+
+def _sorted_hits(hits: Mapping[str, Collection[str]]) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    return tuple((key, tuple(sorted(numbers))) for key, numbers in sorted(hits.items()))
+
+
 # 查性别证据时按子串粗筛影片的写法个数上限; 超过 (多为整批写出) 就整库读出影片快照, 不拼过长的 OR.
 _EVIDENCE_PATTERN_LIMIT = 128
 GENDER_AWARE_SITES = frozenset({"javdb", "avbase", "r18dev", "avwiki_perfect", "minnano_film", "theporndb"})
@@ -873,7 +877,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
         kept = [row for row in rows if row[0] not in same_list]
         async with self._session() as session:
             recent = sorted(kept, key=lambda row: row[3] or "", reverse=True)
-            cast_hits = await self._film_cast_hits(
+            cast_hits, cast_candidates = await self._film_cast_hits(
                 session, actor_id, [(int(row[0] or 0), str(row[1])) for row in recent if row[0] is not None]
             )
             shared = await self._films_with_other_actresses(session, actor_id)
@@ -886,7 +890,13 @@ class FacetsRepoMixin(RepositoryMixinBase):
         solo = build_film_refs(
             (str(number), [], release) for film_id, number, _, release in kept if film_id not in shared
         )
-        return replace(refs, excluded_ids=tuple(excluded), cast_hits=cast_hits, solo_dates=solo.dates)
+        return replace(
+            refs,
+            excluded_ids=tuple(excluded),
+            cast_hits=cast_hits,
+            cast_candidates=cast_candidates,
+            solo_dates=solo.dates,
+        )
 
     @staticmethod
     async def _films_with_other_actresses(session: AsyncSession, actor_id: int) -> set[int]:
@@ -911,17 +921,19 @@ class FacetsRepoMixin(RepositoryMixinBase):
 
     async def _film_cast_hits(
         self, session: AsyncSession, actor_id: int, films: Sequence[tuple[int, str]]
-    ) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    ) -> tuple[tuple[tuple[str, tuple[str, ...]], ...], tuple[tuple[str, tuple[str, ...]], ...]]:
         """影片侧证据 (``FilmRefs.cast_hits``): 库里这位演员的影片, 某个网上来源快照的出演名单里, 去掉这位演员自己的名字 / 别名与这部片挂着的
         别的演员的名字之后, **只剩一个**名字: 名单写的是这位演员的另一个写法. 返回 ``(身份比对键, 影片番号)``.
         (fork) 只有参考站列了、因此不在名单上的人 (``_reference_only_keys``) 不是没认出来的名字: 名单里已写着这位演员的展示名, 或去掉她们后
         还剩别的名字时, 按已知的别人去掉. 剩下的只有她们时不去掉: 那可能就是这位演员的另一个写法.
 
-        (fork) 只返回至少 ``_CAST_HIT_MIN_GROUPS`` 个独立来源组这样写过的名字 (跨她的这些影片合计), 番号是这个名字命中的全部影片.
+        (fork) 返回 ``(作数的, 全部候选)``. 作数的 (``FilmRefs.cast_hits``) 一部片要同时有: 一个网上来源的名单只剩这个名字, 另一个来源组的
+        名单写着展示名. 全网只写这个名字的片不算: 它多半是这个名字先被记成她的别名、片才归到她名下的, 拿它再证明就是循环自证. 旧 NFO 不算.
+        全部候选 (``FilmRefs.cast_candidates``) 不加这两条, 只给「资料页已把两个名字列在一起」时用 (``actor_identity``).
 
-        只读最近 ``_CAST_HIT_FILMS`` 部 (按发行日倒序; 影片多的演员作品重合本来就够用); 旧 NFO 与过期 / 身份未放行的快照不算."""
+        只读最近 ``_CAST_HIT_FILMS`` 部 (按发行日倒序; 影片多的演员作品重合本来就够用); 过期 / 身份未放行的快照不算."""
         if not films:
-            return ()
+            return (), ()
         by_id = dict(films[:_CAST_HIT_FILMS])
         film_ids = sorted(by_id)
         # (fork, 用户 12-21 第 2 轮) 她自己的名字只去掉展示名: 库里她的别名每遍重算都可能变, 拿来判结果不收敛;
@@ -944,7 +956,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
         other_keys = await self._costar_name_keys(session, every_other)
         reference_only = await self._reference_only_keys(session, film_ids)  # (fork)
         hits: dict[str, set[str]] = {}
-        groups: dict[str, set[str]] = {}  # (fork) 名字 -> 写过它的独立来源组
+        candidates: dict[str, set[str]] = {}  # (fork)
         for film_id, raw in (
             await session.exec(select(Metadata.id, Metadata.raw).where(col(Metadata.id).in_(film_ids)))
         ).all():
@@ -952,10 +964,9 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 continue
             known = own.union(*(other_keys.get(other, set()) for other in linked.get(int(film_id), ())))
             set_aside = reference_only.get(int(film_id), frozenset())  # (fork)
+            alone: list[tuple[str, str]] = []  # (fork) (来源组, 名单里唯一没认出的名字), 只记网上来源
+            shown: set[str] = set()  # (fork) 名单写着展示名的网上来源组
             for source, snapshot in current_sources(raw).items():
-                site = source.split(":", 1)[0]
-                if site == SiteName.LOCAL_NFO.value:  # (fork) 旧 NFO 不作任何判定依据
-                    continue
                 entries = snapshot.get("actors") if isinstance(snapshot, Mapping) else None
                 if not isinstance(entries, list):
                     continue
@@ -968,15 +979,20 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 left = listed - known
                 if set_aside and (listed & own or left - set_aside):  # (fork)
                     left -= set_aside
-                if len(left) == 1:
-                    name = next(iter(left))
+                name = next(iter(left)) if len(left) == 1 else None
+                if name is not None:
+                    candidates.setdefault(name, set()).add(by_id[int(film_id)])
+                site = source.split(":", 1)[0]
+                if site == SiteName.LOCAL_NFO.value:  # (fork) 旧 NFO 不作判定依据
+                    continue
+                if listed & own:
+                    shown.add(source_group(site))
+                if name is not None:
+                    alone.append((source_group(site), name))
+            for group, name in alone:
+                if shown - {group}:
                     hits.setdefault(name, set()).add(by_id[int(film_id)])
-                    groups.setdefault(name, set()).add(source_group(site))
-        return tuple(
-            (key, tuple(sorted(numbers)))
-            for key, numbers in sorted(hits.items())
-            if len(groups[key]) >= _CAST_HIT_MIN_GROUPS
-        )
+        return _sorted_hits(hits), _sorted_hits(candidates)
 
     @staticmethod
     async def _reference_only_keys(session: AsyncSession, film_ids: list[int]) -> dict[int, frozenset[str]]:

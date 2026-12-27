@@ -480,7 +480,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
     ),
     RuleChange(
         id="actor-cast-evidence",
-        title="影片侧佐证不再算旧 NFO, 同一名字要两个以上独立来源组",
+        title="影片侧佐证不算旧 NFO, 全网只写别名的片不再拿来证明别名",
         effective_at=datetime(2026, 12, 27, 7, 25, tzinfo=UTC),
         commit="",
         subject="actor",

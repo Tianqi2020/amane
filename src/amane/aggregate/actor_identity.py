@@ -12,9 +12,10 @@
    作品有重合 (``CONFIRMED``) 但冲突也超过比例的页面是混了别人作品的页面 (``PAGE_MIXED``), 页面主名不是展示名 / 可信别名时转 ``HELD``.
    库里早于窗口的影片不算: 改名前的作品页面本来就不会有. (fork) 窗口只数她单独出演的影片 (``FilmRefs.solo_dates``): 多人共演 / 合集片
    人工维护的作品表常漏, 漏了不说明页面是别人. 作品表与本演员别的站已核对通过的页面重合的, 也不判 ``FOREIGN`` (``_release_by_cross_site_numbers``). 页面作品是库里影片所在的那份出演名单里「页面那位」的作品时 (见 ``FilmRefs.shared_only``) 直接是 ``FOREIGN``.
-   **影片侧证据** (``FilmRefs.cast_hits``): 库里这位演员的影片, 网上来源的出演名单里只剩一个对不上这位演员 / 同片别的演员的名字 (旧 NFO 不算; 同一个名字要两个以上独立来源组写过),
-   页面主名或别名对上它,
+   **影片侧证据** (``FilmRefs.cast_hits``): 库里这位演员的影片, 网上来源的出演名单里只剩一个对不上这位演员 / 同片别的演员的名字, 页面主名或别名对上它,
    也算作品佐证 (``CONFIRMED``), 作品表不全、库里只有几部影片时的补充; 先于零重合的 ``FOREIGN`` 判定.
+   (fork) 旧 NFO 不算; 一部片要一个来源写这个名字、另一个来源写展示名才算 (全网只写这个名字是循环自证). 例外: ``MIN_LINKING_GROUPS`` 个以上
+   独立来源组的资料页同时列着这个名字与展示名 (``_linked_cast_refs``), 列着两个名字的页面不受这两条限制.
 2. **生日与身材只做辅助**: 改名后公称生日常常跟着改, 不用它们判人; 只在多个来源冲突时参与取值.
    (fork) 例外: 没有作品证据、名字只靠别的页面列成别名连上的页面, 生日 (月日) 与身材都对不上的是同艺名的另一个人 (``_apply_namesake_body``).
 3. **多来源取值按独立来源计票** (``vote_fields``): 互相抄的站归成一组 (``INDEPENDENCE_GROUPS``), 一组只算一票
@@ -82,7 +83,7 @@ from .birthday_slip import (  # (fork)
     slipped_placeholders,
     widest_backed,
 )
-from .name_keyed_pages import misfiled_page, vouches_for_others  # (fork)
+from .name_keyed_pages import NAME_KEYED_SITES, misfiled_page, vouches_for_others  # (fork)
 from .name_strength import is_generic_name, is_weak_name
 
 __all__ = [
@@ -267,6 +268,8 @@ class FilmRefs:
     """影片侧证据: ``(名字的身份比对键, 写着这个名字的影片番号)``. 库里这位演员的影片, 网上来源 (不含旧 NFO) 的出演名单里有一个
     既不是这位演员的名字 / 别名、也不是这部片挂着的别的演员的名字 (名单里只剩它一个没对上的) —— 名单写的是另一个写法 (改名前后、异写).
     页面主名或别名对上这个名字时就是作品佐证 (``assess_film_overlap``): 站点作品表不全、库里只有几部片也能核对."""
+    cast_candidates: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    """(fork) 不要求别的来源写展示名、也不排除旧 NFO 的影片侧名字 (含 ``cast_hits``); 只在资料页已把它和展示名列在一起时用."""
     unproven: frozenset[str] = frozenset()
     """(fork, 用户 12-21) 页面主名不是她已证实的名字时, 库里她的影片里**不能证明身份**的 (折叠番号): 多人片, 且库里的名单把这部片归给页面那位
     (同片另一位演员叫这个名字), 或页面主名在这部片的出演名单里、却不是只有她能对上的那一格. 这些片与页面重合不算「同一人」的证据
@@ -350,6 +353,41 @@ def _dated_title_matches(meta: ActorMetadata, refs: FilmRefs) -> list[str]:
 
 
 _MATCHED_SAMPLE = 20
+
+MIN_LINKING_GROUPS = 2
+"""(fork) 几个独立来源组的资料页同时列着某个名字与展示名, 这个名字的影片侧证据就不要求影片名单两边互证."""
+
+
+def _linked_cast_refs(
+    present: Mapping[str, ActorMetadata], refs: FilmRefs | Mapping[str, FilmRefs], display_name: str
+) -> FilmRefs | Mapping[str, FilmRefs]:
+    """(fork) 页面同时列着展示名与某个影片侧候选名 (``FilmRefs.cast_candidates``), 而这样列的独立来源组够 ``MIN_LINKING_GROUPS`` 个时,
+    把这个候选并进那一页的 ``cast_hits``. 被动来源与按罗马字归页的站 (页面混着同音的别人) 不算组."""
+    display = identity_key(display_name)
+    if not display:
+        return refs
+    listing: dict[str, set[str]] = {}  # 页面列着展示名的站 -> 页面上的全部名字
+    for site, meta in present.items():
+        names = (meta.name, meta.current_name, *meta.aliases)
+        keys = {key for n in names if n and (key := identity_key(n))}
+        if display in keys:
+            listing[site] = keys - {display}
+    groups: dict[str, set[str]] = {}
+    for site, keys in listing.items():
+        if site not in PASSIVE_SITES and site not in NAME_KEYED_SITES:
+            for key in keys:
+                groups.setdefault(key, set()).add(source_group(site))
+    linked = {key for key, found in groups.items() if len(found) >= MIN_LINKING_GROUPS}
+    if not linked:
+        return refs
+    out: dict[str, FilmRefs] = {}
+    for site in present:
+        own = refs if isinstance(refs, FilmRefs) else refs.get(site, FilmRefs())
+        extra = {k: v for k, v in own.cast_candidates if k in linked and k in listing.get(site, ())}
+        if extra:
+            own = dataclasses.replace(own, cast_hits=tuple(sorted({**dict(own.cast_hits), **extra}.items())))
+        out[site] = own
+    return out
 
 
 def _cast_hit_numbers(meta: ActorMetadata, refs: FilmRefs) -> tuple[str, list[str]]:
@@ -1406,6 +1444,7 @@ def resolve_site_results(
     rules = rules or IdentityRules()
     female_only = rules.female_only_sites
     present = {site: meta for site, meta in results.items() if meta is not None}
+    refs = _linked_cast_refs(present, refs, display_name)  # (fork)
     for site, meta in present.items():
         site_refs = refs if isinstance(refs, FilmRefs) else refs.get(site, FilmRefs())
         res.assessments[site] = assess_film_overlap(meta, site_refs, rules)

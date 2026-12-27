@@ -633,7 +633,8 @@ async def test_cast_name_pending_is_rejudged_with_the_stage_name_rules(
 ) -> None:
     """(fork) 影片侧证据提出的 ``cast_name`` 待审: 与生成时同一口径重判, 只撤回不合并."""
     cast: dict[str, dict[str, object]] = {
-        site: {"actors": [{"name": "有本紗世", "gender": "female"}]} for site in ("javbus", "javdb")
+        site: {"actors": [{"name": name, "gender": "female"}]}
+        for site, name in (("javbus", "有本紗世"), ("javdb", "元木小夜"))
     }
     await repo.upsert_metadata("HUNT-783", actors=["元木小夜"], release="2020-03-01", raw=cast)
     await repo.upsert_metadata("OTHER-1", actors=["有本紗世"], release="2020-03-01")
