@@ -14,7 +14,7 @@ from structlog.testing import capture_logs
 
 from amane.crawlers.queue_clock import QueueClock, bind_queue_clock
 from amane.enums import BrowserBackendName
-from amane.net.backends import fresh_session_scopes
+from amane.net.backends import fresh_session_scopes, solver_warmup_urls
 from amane.net.browser import (
     DEFAULT_BACKEND_ORDER,
     BrowserPageResult,
@@ -2369,3 +2369,61 @@ async def test_solver_queued_request_with_new_clearance_does_not_wait() -> None:
     assert await asyncio.wait_for(queued, 5) == ("<html>direct</html>", None)
     assert clock.sleeps == []
     assert web.calls == []
+
+
+def _warmup_solver(pages: list[object], direct: list[str]) -> tuple[SolverBackend, _SolverWeb]:
+    async def fetcher(url: str, *args: object) -> tuple[int, str]:
+        direct.append(url)
+        return 200, "No results found."
+
+    return _scripted_solver(
+        pages, _SpacingClock(), reuse_clearance=True, clearance_fetcher=fetcher, warmup_urls=solver_warmup_urls()
+    )
+
+
+def _page_urls(web: _SolverWeb) -> list[str]:
+    return [call["url"] for call in web.calls if call["cmd"] == "request.get"]
+
+
+@pytest.mark.asyncio
+async def test_solver_warmup_then_direct_fetch() -> None:
+    home = {
+        "status": "ok",
+        "solution": {
+            "response": "<html>home</html>",
+            "status": 200,
+            "userAgent": "Firefox",
+            "cookies": [{"name": "cf_clearance", "value": "abc", "domain": ".xslist.org"}],
+        },
+    }
+    direct: list[str] = []
+    solver, web = _warmup_solver([home], direct)
+    search = "https://xslist.org/search?query=nobody&lg=en"
+
+    assert await solver.get_page(search, scope="xslist") == ("No results found.", None)
+    assert _page_urls(web) == [solver_warmup_urls()["xslist"]]
+    assert direct == [search]
+
+
+@pytest.mark.asyncio
+async def test_solver_warmup_failure_does_not_send_the_page() -> None:
+    direct: list[str] = []
+    solver, web = _warmup_solver([_SOLVER_BAD], direct)
+
+    html, failure = await solver.get_page("https://xslist.org/en/model/1.html", scope="xslist")
+
+    assert html is None
+    assert failure is not None
+    assert _page_urls(web) == [solver_warmup_urls()["xslist"]]
+    assert direct == []
+
+
+@pytest.mark.asyncio
+async def test_solver_javlibrary_has_no_warmup() -> None:
+    assert set(solver_warmup_urls()) == {"xslist"}
+    direct: list[str] = []
+    solver, web = _warmup_solver([_SOLVER_OK], direct)
+
+    await solver.get_page("https://www.javlibrary.com/1", scope="javlibrary")
+
+    assert _page_urls(web) == ["https://www.javlibrary.com/1"]

@@ -411,9 +411,11 @@ class BrowserPool:
         corner: CornerWindowBackend | None = None,
         clearance_store: ClearanceStore | None = None,  # (fork) 见 ``net.clearance_store``
         solver_fresh_session_scopes: frozenset[str] = frozenset(),  # (fork) 见 ``CrawlerProfile.solver_fresh_session``
+        solver_warmup_urls: Mapping[str, str] | None = None,  # (fork) 见 ``CrawlerProfile.solver_warmup_url``
     ) -> None:
         self._clearance_store = clearance_store
         self._solver_fresh_session_scopes = solver_fresh_session_scopes
+        self._solver_warmup_urls = dict(solver_warmup_urls or {})
         self._corner = corner  # (fork) 角落小窗过盾 (见 ``net.corner_window``); 没有 = 不启用
         if corner is not None:
             # 直连复用与 WebClient 共用同一套按 host 限速; 取当前实例, 热重建后随 rebind_web_client 更新
@@ -870,6 +872,7 @@ class BrowserPool:
                     acquire=lambda url: self._web.acquire(url),
                     clearance_store=self._clearance_store,  # (fork)
                     fresh_session_scopes=self._solver_fresh_session_scopes,  # (fork)
+                    warmup_urls=self._solver_warmup_urls,  # (fork)
                 )
             case _:
                 raise ValueError(f"unsupported browser backend: {name}")
@@ -1272,8 +1275,10 @@ class SolverBackend:
         monotonic: Callable[[], float] = time.monotonic,
         clearance_store: ClearanceStore | None = None,  # (fork) 打开了跨重启保留的来源见它; 其余来源只在内存
         fresh_session_scopes: frozenset[str] = frozenset(),  # (fork) 失败后换会话、两次送 solver 隔开的来源
+        warmup_urls: Mapping[str, str] | None = None,  # (fork) 来源 -> 先送 solver 过盾的那一页
     ) -> None:
         self._monotonic = monotonic
+        self._warmup_urls = dict(warmup_urls or {})
         self._fresh_session_scopes = fresh_session_scopes
         self._solver_failed_at: dict[
             str, float
@@ -1364,7 +1369,7 @@ class SolverBackend:
                     held = False
                 failed = True  # (fork) 被取消或抛错也按失败隔开
                 try:
-                    html, failure = await self._fetch(url, scope, session, effective, cookies, proxy)
+                    html, failure = await self._fetch_via_solver(url, scope, session, effective, cookies, proxy)
                     failed = _unusable_page(html, failure) is not None
                 finally:
                     if fresh:  # (fork)
@@ -1378,6 +1383,40 @@ class SolverBackend:
         finally:
             if held:
                 lock.release()
+
+    async def _fetch_via_solver(
+        self,
+        url: str,
+        scope: str,
+        session: str | None,
+        effective: float,
+        cookies: Mapping[str, str] | None,
+        proxy: str | None,
+    ) -> BrowserPageResult:
+        """(fork) 送 solver 取页. 声明了 warmup 页且手里没有 clearance 的来源: 先让 solver 打开那一页过盾, 再直连取 ``url``.
+
+        warmup 没成就按这次 solver 失败返回, 不接着送 ``url`` (免得连发); warmup 过了但没拿到 clearance 或直连取不到, 照旧把
+        ``url`` 送 solver. warmup 页只为拿 cookie, 正文不交给调用方.
+        """
+        warmup = self._warmup_urls.get(scope)
+        if (
+            warmup is not None
+            and warmup != url
+            and self._reuse_clearance
+            and not self._reuse_disabled(scope)
+            and scope not in self._clearances  # 还在的 clearance 只是这一页直连取不到 (404 等): 直接送 solver
+        ):
+            html, failure = await self._fetch(warmup, scope, session, effective, None, proxy)
+            why = _unusable_page(html, failure)
+            ok = failure is None and why is None
+            logger.info("solver warmup", scope=scope, result="ok" if ok else "failed")
+            if not ok:
+                return None, failure or RequestFailure(kind=FailureKind.UNEXPECTED, message=f"solver warmup: {why}")
+            reused, _ = await self._try_reuse_clearance(url, scope, effective, cookies, proxy, retry_429=False)
+            if reused is not None:
+                logger.info("solver clearance reused", scope=scope, after_warmup=True)
+                return reused, None
+        return await self._fetch(url, scope, session, effective, cookies, proxy)
 
     async def _space_out(self, scope: str) -> None:
         """(fork) 本来源上一次 solver 取页失败不足 ``_SOLVER_REVERIFY_INTERVAL_S`` 就等够; 记作排队时间."""

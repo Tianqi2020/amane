@@ -199,6 +199,9 @@ class CrawlerProfile:
     # (fork) solver 这次没取到可用页面 (质询没过 / 空页 / solver 报错) 就销毁本站的 solver 会话、下次换新名字新建, 并且隔
     # ``net.browser._SOLVER_REVERIFY_INTERVAL_S`` 才再送 solver (成功后不等). 默认关: 会话一直复用, 不等.
     solver_fresh_session: bool = False
+    # (fork) 没有可复用的 clearance、要送 solver 时, 先让 solver 打开这一页过盾拿 clearance, 再直连取原本的页. 给有些页面 solver
+    # 取不了的站 (xslist 搜不到人的搜索页是一行纯文本, solver 认作空页). ``None`` = 直接送原本的页. 要浏览器不转发的内容不能靠它.
+    solver_warmup_url: str | None = None
     # (fork) 演员来源: 同时最多几个「只点本站、没有别的事要做」的演员刮削在跑, 其余留在队列里不认领 (见 ``claim_next_task``);
     # ``None`` = 不限. 给请求严格串行、又慢的站: 一大批任务同时在跑会把页面请求摊到所有人身上, 谁都取不完.
     max_running_actor_tasks: int | None = None

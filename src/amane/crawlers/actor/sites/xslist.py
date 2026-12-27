@@ -174,6 +174,7 @@ class XsListActorCrawler(ActorCrawler):
             solver_only=True,
             persist_clearance=True,
             solver_fresh_session=True,
+            solver_warmup_url="https://xslist.org/zh",
             max_running_actor_tasks=2,
             capabilities=frozenset({SourceCapability.ACTOR_PROFILE}),
             genders=frozenset({ActorGender.FEMALE}),

@@ -210,3 +210,13 @@ def fresh_session_scopes() -> frozenset[str]:
     return frozenset(
         str(cls.profile().name) for cls in classes if cls is not None and cls.profile().solver_fresh_session
     )
+
+
+def solver_warmup_urls() -> dict[str, str]:
+    """(fork) 声明 ``solver_warmup_url`` 的来源 -> 先送 solver 过盾的那一页."""
+    from ..crawlers import registry
+    from ..crawlers.actor.registry import actor_registry
+
+    classes = [*(registry.get(site) for site in registry.sites()), *actor_registry.classes()]
+    profiles = (cls.profile() for cls in classes if cls is not None)
+    return {str(profile.name): profile.solver_warmup_url for profile in profiles if profile.solver_warmup_url}
