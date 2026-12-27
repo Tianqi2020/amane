@@ -226,11 +226,17 @@ async def _check_with(
                 for sha in _shas(raw)
             )
     async with conn.execute(
-        f"SELECT page_shas, site_key, subject_kind, subject_key, metadata_id FROM {FETCH_ATTEMPTS} WHERE page_shas IS NOT NULL AND page_shas <> ''"
+        # (fork) 只认仍有页面记录的哈希: 旧的「搜不到」搜索页清掉后尝试行不改, 页面记录没了就不算声称存着
+        f"SELECT a.page_shas, a.site_key, a.subject_kind, a.subject_key, a.metadata_id, "
+        f"(SELECT json_group_array(p.page_sha256) FROM {PAGE_FETCHES} p WHERE p.attempt_id = a.id) "
+        f"FROM {FETCH_ATTEMPTS} a WHERE a.page_shas IS NOT NULL AND a.page_shas <> ''"
     ) as cur:
-        for raw, site_key, kind, subject, metadata_id in await cur.fetchall():
+        for raw, site_key, kind, subject, metadata_id, recorded in await cur.fetchall():
+            kept = set(_shas(recorded))
             claims.extend(
-                (sha, PageCheckItem(LOST, site_key, kind, subject, None, metadata_id, sha)) for sha in _shas(raw)
+                (sha, PageCheckItem(LOST, site_key, kind, subject, None, metadata_id, sha))
+                for sha in _shas(raw)
+                if sha in kept
             )
     present = await _stored(store, [sha for sha, _ in claims])
     reported: set[tuple[str, str, int | None, str]] = set()

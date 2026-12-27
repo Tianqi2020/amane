@@ -905,6 +905,11 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/sources/test_purge.py::test_current_rows_survive_even_when_ancient",
         "tests/sources/test_purge.py::test_scope_all_is_selectable_and_runs_in_automatic_purges",
     ),
+    "sources.miss_page_retention_days": (
+        "tests/sources/test_purge.py::test_miss_pages_have_their_own_retention_and_auto_purge",
+        "tests/sources/test_purge.py::test_miss_page_auto_purge_is_off_at_zero",
+        "tests/sources/test_purge.py::test_janitor_cleans_miss_pages_even_with_auto_purge_off",
+    ),
     "sources.auto_purge": (
         "tests/sources/test_purge.py::test_auto_purge_runs_at_most_once_a_day_and_only_when_enabled",
         "tests/sources/test_purge.py::test_janitor_expires_packages_and_runs_auto_purge_from_settings",
