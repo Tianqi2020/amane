@@ -6,7 +6,7 @@
 - 对象: 没弃置的影片里, 开着下载且没锁定的封面 / 海报 / 预告片首个网址对应的资源行不可用, 或首组剧照里有这样的行;
   并且其余候选里还有没下过的, 或 (封面 / 海报 / 预告片) 已经下到可用的、只差换到首位;
 - 同一组「坏的与没下过的网址」只排一次 (记在数据目录 ``image_fallback.json``): 剩下的也都下不到时不会天天重排;
-- 有正常优先级的刮削在排队或运行时照常排 (优先级低, 排在它们后面).
+- 不设部数上限, 查到的一次排完; 有正常优先级的刮削在排队或运行时照常排 (优先级低, 排在它们后面).
 
 任务用库里的快照, 不为它请求资料页; 下载照常受各图床限速.
 """
@@ -31,13 +31,11 @@ if TYPE_CHECKING:
     from ..db.repository import Repository
     from .resource_store import ResourceStore
 
-__all__ = ["DAILY_FILMS", "STATE_FILE", "queue_image_fallbacks"]
+__all__ = ["STATE_FILE", "queue_image_fallbacks"]
 
 logger = structlog.get_logger()
 
 STATE_FILE = "image_fallback.json"
-DAILY_FILMS = 200
-"""一次 (一天) 最多排这么多部; 剩下的第二天接着排."""
 _PRIORITY = -1
 
 _SINGLE = (
@@ -110,7 +108,7 @@ async def queue_image_fallbacks(repo: Repository, store: ResourceStore, kinds: C
         mark = _signature(urls)
         if done.get(key) == mark:
             state[key] = mark
-        elif len(payloads) < DAILY_FILMS and (meta.number, meta.variant or "") not in queued:
+        elif (meta.number, meta.variant or "") not in queued:
             state[key] = mark
             payloads.append(
                 ScrapePayload(

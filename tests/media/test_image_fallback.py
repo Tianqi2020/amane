@@ -170,3 +170,13 @@ async def test_broken_avatar_falls_back_to_the_next_candidate(
     assert client.downloaded == ([] if on_hand else [B])
     updated = await repo.get_actor(actor_id)
     assert updated is not None and updated.image_urls == [B, A]
+
+
+@pytest.mark.asyncio
+async def test_every_affected_film_is_queued_at_once(stores: tuple[Repository, ResourceStore]) -> None:
+    repo, resource_store = stores
+    await _row(resource_store, A, broken=True)
+    for index in range(205):
+        await repo.upsert_metadata(f"ZZZ-{index:03d}", thumb_urls=[A, B])
+
+    assert await queue_image_fallbacks(repo, resource_store, KINDS) == 205
