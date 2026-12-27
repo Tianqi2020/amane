@@ -141,13 +141,14 @@ class TrashJanitor:
                 await purger.cleanup_stale_parts()
         except Exception:
             logger.warning("sources purge stale part cleanup failed", exc_info=True)
+        # (fork) 旧搜索页先清: 它自己接住异常, 一般清理读记录时抛错也不连累它
+        await purger.run_auto_miss_pages(retention_days=hot.sources.miss_page_retention_days)
         await purger.run_auto(
             enabled=hot.sources.auto_purge,
             retention_days=hot.sources.retention_days,
             scope=hot.sources.purge_scope,
             miss_page_days=hot.sources.miss_page_retention_days,  # (fork)
         )
-        await purger.run_auto_miss_pages(retention_days=hot.sources.miss_page_retention_days)  # (fork)
 
     async def run_once(self) -> dict[int, PurgeSummary]:
         """跑一轮, 返回各库的清理结果 (没清理过的库不在其中)."""

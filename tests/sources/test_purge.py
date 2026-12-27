@@ -25,7 +25,9 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from amane import failures
 from amane.aggregate.models import FetchAttempt, SiteObservation
+from amane.app.alerts import AlertBoard
 from amane.app.trash_janitor import TrashJanitor
 from amane.config.manager import SourcesConfig, SourcesPurgeScope
 from amane.crawlers.http import CapturedPage
@@ -1781,6 +1783,116 @@ async def test_miss_page_auto_purge_is_off_at_zero(env: Env) -> None:
         retention_days=183, scope=SourcesPurgeScope.SUPERSEDED_ONLY, dry_run=True, miss_page_days=30
     )
     assert report.page_fetches == 1
+
+
+@pytest.mark.asyncio
+async def test_body_shared_by_several_misses_is_released_once_the_last_record_goes(env: Env) -> None:
+    """(fork) 按天分两轮清: 尝试行的 ``page_shas`` 还列着哈希, 不能因此永远删不掉; 保留页正文相同时要留下."""
+    await _miss(env, 40, _search(b"shared"))
+    await _miss(env, 29, _search(b"shared"))
+    await _miss(env, 1, _search(b"changed"))
+    # 另一个站: 旧页与要保留的最新页正文相同
+    await _miss(env, 40, _search(b"same-as-latest"), site="hmv")
+    await _miss(env, 1, _search(b"same-as-latest"), site="hmv")
+
+    first = await env.purger.run_auto_miss_pages(retention_days=30)
+    assert first is not None and (first.page_fetches, first.pages) == (2, 0)
+    assert await _bodies(env) == {b"shared", b"changed", b"same-as-latest"}
+
+    env.clock = NOW + timedelta(days=2)
+    env.purger = SourcesPurger(  # 「每天一次」按 purge_log 的真实时间算, 这里直接调清理本身
+        env.store,
+        env.pages,
+        lineage_path=env.root / "lineage.db",
+        archive_dir=env.archive,
+        test_mode_active=env._test_mode,
+        clock=lambda: env.clock,
+    )
+    second = await env.purger.purge_miss_pages(retention_days=30)
+    assert (second.page_fetches, second.pages) == (1, 1)
+    assert await _bodies(env) == {b"changed", b"same-as-latest"}
+    assert (await check_pages(env.store)).totals()[LOST] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("newer", ["no-hash", "body-not-stored"])
+async def test_newer_miss_without_a_stored_body_does_not_replace_the_old_page(env: Env, newer: str) -> None:
+    await _miss(env, 60, _search(b"old"))
+    await _miss(env, 1, replace(_search(b"new"), truncated=newer == "no-hash"))
+    if newer == "body-not-stored":
+        conn = await env.store.connection()
+        await conn.execute("UPDATE page_fetches SET body_stored = 0 WHERE id = (SELECT MAX(id) FROM page_fetches)")
+        await conn.commit()
+    report = await env.purger.purge_miss_pages(retention_days=30)
+    assert report.page_fetches == 0 and b"old" in await _bodies(env)
+
+
+@pytest.mark.asyncio
+async def test_test_mode_does_not_raise_an_alert_for_the_miss_page_purge(env: Env) -> None:
+    await _miss(env, 60, _search(b"replaced"))
+    await _miss(env, 1, _search(b"latest"))
+    env.test_mode = True
+    board = AlertBoard()
+    failures.bind(board)
+    try:
+        for _ in range(failures.THRESHOLD + 1):
+            assert await env.purger.run_auto_miss_pages(retention_days=30) is None
+        assert not board.items()
+        env.test_mode = False  # 跳过的那几次不占「每天一次」
+        report = await env.purger.run_auto_miss_pages(retention_days=30)
+        assert report is not None and report.page_fetches == 1
+    finally:
+        failures.bind(None)
+
+
+@pytest.mark.asyncio
+async def test_confirm_request_checks_the_miss_search_pages(env: Env) -> None:
+    """(fork) 旧搜索页记录的 id 进摘要: 预览后天数改小、或又刮到新的「搜不到」, 确认时不能多删."""
+    await _miss(env, 60, _search(b"a"))
+    await _miss(env, 20, _search(b"b"))
+    await _miss(env, 1, _search(b"c"))
+    preview = await purge(env, dry_run=True, miss_page_days=30)
+    assert (preview.snapshots, preview.page_fetches) == (0, 1)
+
+    with pytest.raises(PurgeMismatch):
+        await purge(env, expect=_expect(preview), miss_page_days=10)
+    other = "https://x.test/search?q=AAA002"
+    await _miss(env, 50, _search(b"d", other))
+    await _miss(env, 0, _search(b"e", other))  # 预览之后又有新结果: 多出一条可清的
+    with pytest.raises(PurgeMismatch):
+        await purge(env, expect=_expect(preview), miss_page_days=30)
+    assert await count(env, "purge_log") == 0 and not _packages(env)
+
+    fresh = await purge(env, dry_run=True, miss_page_days=30)
+    env.clock = NOW + timedelta(hours=1)
+    report = await purge(env, expect=_expect(fresh), miss_page_days=30)
+    assert report.page_fetches == 2 and await _bodies(env) == {b"b", b"c", b"e"}
+
+
+@pytest.mark.asyncio
+async def test_janitor_cleans_miss_pages_even_if_the_general_purge_blows_up(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _miss(env, 60, _search(b"replaced"))
+    await _miss(env, 1, _search(b"latest"))
+
+    async def boom(**_: Any) -> None:
+        raise RuntimeError("cannot read purge_log")
+
+    monkeypatch.setattr(env.purger, "run_auto", boom)
+    hot = SimpleNamespace(
+        trash=SimpleNamespace(retention_days=30),
+        sources=SimpleNamespace(
+            auto_purge=True,
+            retention_days=183,
+            purge_scope=SourcesPurgeScope.SUPERSEDED_ONLY,
+            miss_page_retention_days=30,
+        ),
+    )
+    janitor = TrashJanitor(None, SimpleNamespace(hot=hot), None, sources_purger=env.purger)  # pyright: ignore[reportArgumentType]
+    with pytest.raises(RuntimeError):
+        await janitor.run_sources_once()
+    assert await _bodies(env) == {b"latest"}
 
 
 @pytest.mark.asyncio

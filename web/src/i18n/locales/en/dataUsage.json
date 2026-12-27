@@ -228,7 +228,7 @@
     },
     "open": "Source history cleanup",
     "title": "Source history cleanup",
-    "intro": "Removes old site snapshots in the source store that are past the retention period (with their page records and detail-page originals no longer referenced), plus superseded image / trailer download records past the retention period. By default only versions superseded by newer ones are removed; with the scope set to All, current versions not seen again within the retention period are removed too. Snapshots the second layer (field provenance) still references, and the sole latest backfilled copy, are always kept; nothing is removed while test mode is on; rows restored from a recovery package are exempt for one retention period so they are not removed again right away. Source history retention days, scope and automatic cleanup are set under Sources in Settings (while automatic cleanup is off, cleanup only runs here, by hand). The content is packed into a recovery package first and can be restored in one click while the package is retained.",
+    "intro": "Removes old site snapshots in the source store that are past the retention period (with their page records and detail-page originals no longer referenced), plus superseded image / trailer download records past the retention period. Old search pages saved for \"not found\" results have their own number of days (30 by default): they are removed only when older than that and a later \"not found\" result exists for the same URL (the latest one is kept); unless that number is 0 this happens automatically once a day, whether or not automatic cleanup is on. By default only versions superseded by newer ones are removed; with the scope set to All, current versions not seen again within the retention period are removed too. Snapshots the second layer (field provenance) still references, and the sole latest backfilled copy, are always kept; nothing is removed while test mode is on; rows restored from a recovery package are exempt for one retention period so they are not removed again right away. Source history retention days, scope and automatic cleanup are set under Sources in Settings (while automatic cleanup is off, cleanup only runs here, by hand). The content is packed into a recovery package first and can be restored in one click while the package is retained.",
     "preview": "Preview",
     "previewTitle": "Preview for {{days}} days retention, scope: {{scope}}",
     "scope": {
@@ -250,6 +250,7 @@
     "done": "Removed {{counts}}, freed {{size}}; package {{file}}",
     "pagesLeftover": "{{value}} originals could not be deleted and remain in the originals store (they are also in the package); no data is affected",
     "packages": "Source purge recovery packages",
+    "missPagesTitle": "Old \"not found\" search pages",
     "noPackages": "No recovery packages yet",
     "retention": "Packages are kept for {{days}} days and then deleted automatically (see the Trash section on the Settings Discard & trash page)",
     "retentionNever": "Packages never expire by age",
