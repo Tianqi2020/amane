@@ -972,7 +972,12 @@ async def test_film_credits_undo_a_rename_to_an_older_name(repo: Repository) -> 
         ("NEW-002", "2025-01-01", "花野新"),
     ):
         await repo.upsert_metadata(
-            number, actors=["花野旧"], release=release, title="作品", raw={"dmm": {"actors": [{"name": credited}]}}
+            number,
+            actors=["花野旧"],
+            release=release,
+            title="作品",
+            studio=number,  # 各家片商: 写法相近的名字只有一家片商时保持现名
+            raw={"dmm": {"actors": [{"name": credited}]}},
         )
     actor_id = await _female(repo, "花野旧")
     assert await repo.add_actor_alias(actor_id, "花野新")

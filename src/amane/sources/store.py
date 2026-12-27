@@ -738,6 +738,23 @@ class SourcesStore:
             logger.error("sources stored page lookup failed", subject_key=subject_key, site=site_key, exc_info=True)
         return None
 
+    async def pages_after(self, *, subject_kind: str, site_key: str, after: int) -> list[tuple[int, str, str]] | None:
+        """(fork) 编号大于 ``after`` 的当前快照里存着正文的详情页 ``(快照编号, 对象键, 正文哈希)``, 同一对象新的在前; 库不可用时 ``None``."""
+        if self._pages is None:
+            return None
+        try:
+            conn = await self.connection()
+            async with conn.execute(
+                "SELECT s.id, s.subject_key, pf.page_sha256 FROM snapshots s JOIN page_fetches pf ON pf.snapshot_id = s.id "
+                "WHERE s.subject_kind = ? AND s.site_key = ? AND s.id > ? AND s.superseded_by IS NULL "
+                "AND pf.superseded_by IS NULL AND pf.truncated = 0 AND pf.page_sha256 IS NOT NULL "
+                "AND pf.body_stored IS NOT 0 ORDER BY pf.fetched_at DESC, pf.id DESC",
+                (subject_kind, site_key, after),
+            ) as cur:
+                return [(int(r[0]), str(r[1]), str(r[2])) for r in await cur.fetchall()]
+        except DatabaseUnavailable:
+            return None
+
     async def subjects_with_stored_page(self, *, subject_kind: str, site_key: str) -> set[str] | None:
         """(fork) 某站当前快照里存着详情页正文的对象键 (只记了哈希的不算); 来源库或原文库不可用时 ``None`` (分不清有没有存)."""
         if self._pages is None:

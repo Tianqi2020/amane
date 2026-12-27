@@ -265,6 +265,12 @@ class ActorIdentityEvidenceRepoMixin(FacetDedupReviewsRepoMixin):
             )
         return actor.name, aliases, views
 
+    async def get_library_works(self) -> list[tuple[str, str | None, str | None, str | None]]:
+        """(fork) 全库影片的 ``(番号, 发行日期, 标题, 片商)``: 认再版时的日期表 (``handlers/actor_work_index.py``)."""
+        async with self._session() as session:
+            rows = await session.exec(select(Metadata.number, Metadata.release, Metadata.title, Metadata.studio))
+            return [(str(number), release, title, studio) for number, release, title, studio in rows.all()]
+
     async def get_actor_name_credits(self, actor_id: int) -> list[NameCredit]:
         """(fork) 库里影片对这位演员的署名 (``aggregate/film_name_credits``), 最近 ``_FILMS`` 部."""
         async with self._session() as session:

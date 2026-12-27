@@ -25,6 +25,7 @@ __all__ = [
     "MIN_NAME_CREDITS",
     "REISSUE_DAYS",
     "LatestCredit",
+    "WorkRecord",
     "is_compilation_title",
     "is_original_work",
     "is_solo_work",
@@ -32,6 +33,7 @@ __all__ = [
     "latest_original_credit",
     "parallel_names",
     "release_dates",
+    "work_records",
 ]
 
 MAX_ORIGINAL_CAST = 3
@@ -82,6 +84,60 @@ class LatestCredit:
     收录它的作品发售日在本页查不到时作品号照记, 读的一方拿库里影片的发售日再认 (``latest_stage_name.name_usage``)."""
 
 
+@dataclass(frozen=True)
+class WorkRecord:
+    """一部作品认再版要用的几项 (``aggregate/reissue_works.py``); ``parents`` / ``children``: 收录它的 / 它收录的作品 ``(作品号, 发售日)``."""
+
+    number: str
+    released: date | None = None
+    title: str = ""
+    maker: str = ""
+    parents: tuple[tuple[str, date | None], ...] = ()
+    children: tuple[tuple[str, date | None], ...] = ()
+
+    def merged(self, other: WorkRecord) -> WorkRecord:
+        """同一作品号的两份记录: 日期取较早的, 空的项用另一份补, 收录关系取并集."""
+        days = [d for d in (self.released, other.released) if d is not None]
+        return WorkRecord(
+            self.number,
+            min(days) if days else None,
+            self.title or other.title,
+            self.maker or other.maker,
+            tuple(dict.fromkeys((*self.parents, *other.parents))),
+            tuple(dict.fromkeys((*self.children, *other.children))),
+        )
+
+
+def work_records(works: object) -> list[WorkRecord]:
+    """avbase 演员页作品表里的作品, 连同关系里带着作品号的条目."""
+    found: list[WorkRecord] = []
+    for work in works if isinstance(works, list) else []:
+        if not isinstance(work, Mapping) or not (number := _number(work)):
+            continue
+        title = work.get("title")
+        related = [
+            tuple((n, _date(w.get("min_date"))) for w in _related(work, side) if (n := _number(w)))
+            for side in ("parents", "children")
+        ]
+        found.append(
+            WorkRecord(
+                number,
+                _date(work.get("min_date")),
+                title if isinstance(title, str) else "",
+                _maker(work),
+                related[0],
+                related[1],
+            )
+        )
+        found.extend(
+            WorkRecord(n, _date(w.get("min_date")), t if isinstance(t := w.get("title"), str) else "", _maker(w))
+            for side in ("parents", "children")
+            for w in _related(work, side)
+            if (n := _number(w)) and (w.get("min_date") or w.get("title"))
+        )
+    return found
+
+
 def is_solo_work(work: Mapping[str, object], released: Mapping[str, date] | None = None) -> bool:
     """单人作品: 出演者只有一人, 片名不带合集字样, 不是认得出的旧作再版 / 从更早作品里切出来的. 素人作品也算; 收录关系查不到日期、
     认不出是不是再版的也算."""
@@ -91,7 +147,13 @@ def is_solo_work(work: Mapping[str, object], released: Mapping[str, date] | None
     if is_compilation_title(title if isinstance(title, str) else None):
         return False
     lookup = released or {}
-    return _collects_old_works(work, lookup) is not True and _cut_from_another(work, lookup) is not True
+    if _collects_old_works(work, lookup) is True:
+        return False
+    when = _date(work.get("min_date"))
+    # 同一天的收录关系不算切出来的 (``reissue_works``: 记作查不到)
+    return when is None or not any(
+        (day := _released_on(p, lookup)) is not None and day < when for p in _related(work, "parents")
+    )
 
 
 def is_original_work(work: Mapping[str, object], released: Mapping[str, date] | None = None) -> bool:

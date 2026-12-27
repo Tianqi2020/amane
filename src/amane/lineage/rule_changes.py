@@ -480,8 +480,8 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
     ),
     RuleChange(
         id="actor-name-usage",
-        title="现名按单人作品 (含素人) 上各名字的使用时间定: 不重叠取最新, 重叠不改名进待审",
-        effective_at=datetime(2026, 12, 27, 18, 0, tzinfo=UTC),
+        title="现名按单人作品 (含素人, 再版和预售不算) 上各名字的使用时间定: 不重叠取最新, 重叠不改名进待审",
+        effective_at=datetime(2026, 12, 27, 23, 0, tzinfo=UTC),
         commit="",
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,

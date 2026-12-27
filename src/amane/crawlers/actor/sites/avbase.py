@@ -18,7 +18,7 @@ from amane.utils.dates import normalize_calendar_date
 from ...base import CrawlerProfile
 from ...http import capture_detail  # (fork)
 from ...parsing import next_data_props
-from ..avbase_credits import LatestCredit, latest_original_credit  # (fork)
+from ..avbase_credits import LatestCredit, WorkRecord, latest_original_credit, work_records  # (fork)
 from ..base import ActorCrawler
 from ..models import ActorMetadata
 
@@ -72,6 +72,33 @@ def credit_from_page(text: str) -> LatestCredit | None:
     return latest_original_credit(props.get("works"), talent.get("id")) if props and isinstance(talent, dict) else None
 
 
+_ACTRESS_ID = re.compile(r"(?:%3D|=)actress(?:%2F|/)id(?:%3D|=)(\d+)")
+
+
+def _name_ids(talent: dict[str, Any]) -> dict[str, str]:
+    """(fork) 名字 -> DMM 女优编号 (名字表各条链接里的 ``actress/id=``)."""
+    found: dict[str, str] = {}
+    for entry in [talent.get("primary"), *_actors(talent)]:
+        if not isinstance(entry, dict) or not (name := _text(entry.get("name"))):
+            continue
+        if (match := _ACTRESS_ID.search(_text(entry.get("url")) or "")) is not None:
+            found.setdefault(name, match[1])
+    return found
+
+
+def name_ids_from_page(text: str) -> dict[str, str]:
+    """(fork) 留存的演员页原文里各名字的 DMM 女优编号."""
+    props = next_data_props(text)
+    talent = props.get("talent") if props else None
+    return _name_ids(talent) if isinstance(talent, dict) else {}
+
+
+def records_from_page(text: str) -> list[WorkRecord]:
+    """(fork) 留存的演员页原文里的作品 (认再版用)."""
+    props = next_data_props(text)
+    return work_records(props.get("works")) if props else []
+
+
 def build_metadata(
     talent: dict[str, Any], *, url: str, works: object = None, total: object = None
 ) -> ActorMetadata | None:
@@ -109,6 +136,7 @@ def build_metadata(
         credited_names=dict(credit.credited) if credit is not None else {},
         original_credits=dict(credit.originals) if credit is not None else {},
         solo_credits=dict(credit.solo) if credit is not None else {},
+        name_ids=_name_ids(talent),
     )
 
 
