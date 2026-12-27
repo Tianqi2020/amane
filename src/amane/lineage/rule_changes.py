@@ -478,6 +478,16 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
         affected_only=True,
     ),
+    RuleChange(
+        id="actor-minnano-overview-keep",
+        title="minnano 简介只去掉评论和猜测, 其余照原文保留",
+        effective_at=datetime(2026, 12, 27, 21, 30, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+        note="按留存的演员页原文重新取简介, 不联网; 简介变了的会重译",
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,

@@ -10,6 +10,8 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapp
 from datetime import date, timedelta
 from typing import TYPE_CHECKING
 
+from parsel import Selector
+
 from ..aggregate.actor_identity import (
     PAGE_MIXED,
     PASSIVE_SITES,
@@ -46,6 +48,7 @@ from ..aggregate.unmask import (
 from ..config import HotSettings
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.actor.avbase_credits import label_alias
+from ..crawlers.actor.minnano_overview import parse_minnano_overview
 from ..crawlers.editions import EditionKind
 from ..crawlers.models import FilmActor, MediaMetadata
 from ..enums import ActorGender, MetadataField, SiteName
@@ -55,6 +58,8 @@ from ..lineage.translation_link import made_from_voided_text
 from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
 from ..sources.reparse_actor import OLD_FILM_LIST_CAP
 from ..utils.name_key import match_key
+from ..utils.text import normalize_long_text
+from .actor_alias_clean import stored_minnano_page
 from .actor_borrowed_name import stored_borrowed
 from .actor_cast_namesake import NamesakeVote, lookalike_ids, miscredit_merge, namesake_votes
 from .actor_stage_name import StageNameUpdater
@@ -405,6 +410,21 @@ async def _outdated_own_rows(repo: Repository, actor_ids: Sequence[int]) -> set[
     return await repo.actors_with_outdated_own_rows(actor_ids)
 
 
+async def _changed_minnano_overviews(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 留存的 minnano 演员页按现行规则取出的简介与库里快照记的不同的."""
+    found: set[int] = set()
+    for actor in await repo.get_actors(actor_ids):
+        snapshot = (actor.raw or {}).get(SiteName.MINNANO.value)
+        if actor.id is None or not isinstance(snapshot, dict):
+            continue
+        if (page := await stored_minnano_page(actor.id, actor.raw)) is None:
+            continue
+        now = parse_minnano_overview(Selector(text=page))
+        if normalize_long_text(now) != normalize_long_text(snapshot.get("overview")):
+            found.add(actor.id)
+    return found
+
+
 async def _alias_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     notices = await repo.actors_with_overview_notices(actor_ids)  # 同一条登记: 简介要按现行清理重出
     return await repo.actors_with_fillable_alias_pages(actor_ids) | notices
@@ -703,6 +723,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-cast-miscredit": _miscredited_names,
     "actor-borrowed-name": _borrowed_name_pages,
     "actor-page-own-rows": _outdated_own_rows,
+    "actor-minnano-overview-keep": _changed_minnano_overviews,
 }
 
 
