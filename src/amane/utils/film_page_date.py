@@ -11,6 +11,7 @@ from .name_key import match_key
 
 __all__ = [
     "FILM_ENTRY_SITES",
+    "OTHER_FILM_SITES",
     "TITLE_HEAD",
     "entry_head",
     "film_entries",
@@ -21,6 +22,9 @@ __all__ = [
 
 FILM_ENTRY_SITES = ("sougouwiki", "avwiki_perfect", "javdb", "avbase")
 """快照里带 ``film_entries`` (番号 -> 「日期 片名开头」) 的演员资料站."""
+
+OTHER_FILM_SITES = ("sougouwiki", "avwiki_perfect")
+"""条目日期和片名都对不上时直接认作同番号另一部片的站 (``other_film``). 其余带条目的站对不上时只进待审 (``aggregate/page_film.py``)."""
 
 TITLE_HEAD = 20
 """资料页快照里每部片只存片名开头这么多个字."""

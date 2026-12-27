@@ -26,7 +26,7 @@ async def test_page_added_person_is_withdrawn_once_her_page_is_not_verified(
     repo: Repository, resource_store: ResourceStore
 ) -> None:
     async with repo._write_session() as session:
-        entries = {NUMBER: " 架空の題名"}  # 只有番号的条目本来就不补人 (page_undated)
+        entries = {NUMBER: "2021-12-10 架空の題名"}  # 条目日期等于来源写的发售日才认得是本片
         actor = Actor(name=NAME, raw={"javdb": {"name": NAME, "film_numbers": [NUMBER], "film_entries": entries}})
         session.add(actor)
         await session.flush()

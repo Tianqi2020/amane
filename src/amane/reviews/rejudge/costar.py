@@ -33,7 +33,7 @@ ADOPT_REASON = "现行规则会把他补进名单, 要重刮才能写名单"
 
 UNBALANCED_REASON = "名字括号不配对, 是旧规则拆开的括号残段, 按缓存重算 (不联网) 后会接回"
 
-_PAGE_REASONS = (CostarReason.PAGE_UNVERIFIED, CostarReason.PAGE_COUNTER, CostarReason.PAGE_UNDATED)
+_PAGE_REASONS = (CostarReason.PAGE_UNVERIFIED, CostarReason.PAGE_COUNTER, CostarReason.PAGE_UNMATCHED)
 _HEADCOUNT_REASONS = frozenset({CostarReason.COUNT_MISMATCH, CostarReason.OFFICIAL_COUNT_MATCHED})
 """(fork) 人数核对 (``aggregate/cast_count.py``) 转出来的待审: 重审不改判, 只做前面的撤回判断."""
 _HEADCOUNT_KEEP_REASON = "片名人数 / 官方名单的人数核对仍拦着, 名单人数变了重刮时会重判"
@@ -88,6 +88,8 @@ class CostarRejudger(RowRejudger):
             row.name
         ):  # (fork) 旧规则拆开的括号残段: 按缓存重算后接回「现名（旧名、旧名）」, 这行由整组替换换掉
             return RejudgeOutcome.NEEDS_RESCRAPE, UNBALANCED_REASON, None
+        if row.reason == CostarReason.PAGE_UNMATCHED_LISTED:  # (fork) 人在名单里, 问的是这部是不是她演的
+            return RejudgeOutcome.KEEP, "资料页补进、认不出页面条目是不是本片: 没自动撤下, 等人定", None
         listed = list(meta.actors or [])
         noted = await self._judge_noted_name(row, listed, meta)  # (fork) Q213 名字是编辑备注 / 连写
         if noted is not None:

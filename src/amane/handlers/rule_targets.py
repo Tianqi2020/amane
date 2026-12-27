@@ -409,7 +409,7 @@ async def _numbers_only_additions(repo: Repository, actor_ids: Sequence[int]) ->
 
 
 async def _page_entry_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
-    return await repo.films_added_by_pages(_NUMBERS_ONLY_SITES)
+    return await repo.films_added_by_pages()
 
 
 async def _outdated_own_rows(repo: Repository, actor_ids: Sequence[int]) -> set[int]:

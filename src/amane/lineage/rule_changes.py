@@ -480,7 +480,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
     ),
     RuleChange(
         id="actor-page-film-entries",
-        title="Q270 凭 javdb / avbase 资料页补进过片子的演员: 补上作品表每条的日期与片名, 用来认出番号相同的另一部片",
+        title="Q270 凭 javdb / avbase 资料页补进过片子的演员: 补上作品表每条的日期与片名, 用来认页面上那一条是不是本片",
         effective_at=datetime(2026, 12, 27, 8, 0, tzinfo=UTC),
         commit="",
         subject="actor",
