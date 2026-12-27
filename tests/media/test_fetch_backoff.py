@@ -116,12 +116,23 @@ async def test_skipped_download_reports_like_a_failed_one(
 
 
 @pytest.mark.asyncio
-async def test_videos_are_not_held_back(resource_store: ResourceStore, sources: SourcesStore) -> None:
+@pytest.mark.parametrize(("statuses", "requests"), [([404], 1), ([], 2)])
+async def test_videos_are_held_back_only_when_gone(
+    resource_store: ResourceStore, sources: SourcesStore, statuses: list[int], requests: int
+) -> None:
+    """预告片 404 与图片一样隔一段时间再取; 连不上照旧每次都取. 用户要求重新取时照旧请求."""
     client = _Client(_png())
-    client.fail_status = [404]
+    client.fail_status = statuses
+    out: list[str] = []
     for _ in range(2):
-        assert await resource_store.acquire(VID, _wc(client), kind="video") is None
-    assert len(await sources.resource_fetch_history(VID)) == 2
+        out.clear()
+        assert await resource_store.acquire(VID, _wc(client), kind="video", verdict_out=out) is None
+    assert len(await sources.resource_fetch_history(VID)) == requests
+    assert out[0] == (rs.CHECK_SOURCE_GONE if statuses else rs.CHECK_CHANGED_UNFETCHED)
+
+    with retry_scope():
+        await resource_store.acquire(VID, _wc(client), kind="video")
+    assert len(await sources.resource_fetch_history(VID)) == requests + 1
 
 
 @pytest.mark.parametrize(
