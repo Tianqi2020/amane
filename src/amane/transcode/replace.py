@@ -67,7 +67,12 @@ class CannotReplace(Exception):
 
 
 class NotYet(CannotReplace):
-    """要先换回同一部片的别的碟: 只是先后不对, 不记成这一件的问题."""
+    """要先换回同一部片的别的碟: 只是先后不对. 任务里先做别的, 回头再试; 一轮下来还被挡才记成这一件的问题."""
+
+    def __init__(self, message: str, *, blocker: str = "") -> None:
+        super().__init__(message)
+        self.blocker = blocker
+        """挡着的那一碟 (碟号与文件名), 给 ``Turner.hold`` 写问题用."""
 
 
 def _busy(film: int) -> bool:

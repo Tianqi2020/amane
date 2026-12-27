@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import structlog
@@ -32,6 +33,14 @@ logger = structlog.get_logger()
 __all__ = ["TranscodeReplaceHandler", "TranscodeReplacePayload", "TranscodeReplaceResult"]
 
 
+@dataclass
+class _Run:
+    """一次任务的结果与等着重试的件. 同一个处理器可能同时跑几件任务 (用户调大了并发), 不能放在实例上."""
+
+    result: TranscodeReplaceResult
+    later: list[tuple[int, int, str, NotYet]] = field(default_factory=list)
+
+
 class TranscodeReplaceHandler(TaskHandler[TranscodeReplacePayload, TranscodeReplaceResult]):
     def __init__(
         self,
@@ -54,12 +63,13 @@ class TranscodeReplaceHandler(TaskHandler[TranscodeReplacePayload, TranscodeRepl
         self._safe_dirs = safe_dirs
         self._watermarks = watermark_dir
         self._locks = library_locks if library_locks is not None else LibraryTaskLocks()
-        self._result = TranscodeReplaceResult()
-        self._later: list[tuple[int, int, str]] = []
+        self._runs: dict[int, _Run] = {}
+        """``id(payload)`` → 在跑的那一次: ``failure_result`` 收到的是同一个载荷对象."""
 
     async def handle(self, payload: TranscodeReplacePayload) -> TaskResult[TranscodeReplaceResult]:
         job_ids = list(dict.fromkeys(payload.job_ids))
-        self._result = result = TranscodeReplaceResult(total=len(job_ids), restore=payload.restore)
+        result = TranscodeReplaceResult(total=len(job_ids), restore=payload.restore)
+        self._runs[id(payload)] = run = _Run(result)
         hot = self._hot_source.hot() if self._hot_source is not None else self._hot
         try:
             keep = await outside_libraries(self._repo, hot.transcode.replaced_folder, "放换下来的旧文件")
@@ -77,20 +87,23 @@ class TranscodeReplaceHandler(TaskHandler[TranscodeReplacePayload, TranscodeRepl
                 safe_dirs=self._safe_dirs,
                 watermark_dir=self._watermarks,
             )
-            self._later = []
             await self._claim(job_ids)
             for index, job_id in enumerate(job_ids):
-                await self._one(replacer, turner, job_id, index)
-            while later := self._later:  # 要等别的碟先换回的: 别的做完再试, 一轮都没换成就停
-                self._later = []
-                for job_id, index, _ in later:
-                    await self._one(replacer, turner, job_id, index)
-                if len(self._later) == len(later):
-                    result.problems.extend(text for _, _, text in self._later)
+                await self._one(run, replacer, turner, job_id, index)
+            while later := run.later:  # 要等别的碟先换回的: 别的做完再试, 一轮都没换成就停
+                run.later = []
+                for job_id, index, _, _ in later:
+                    await self._one(run, replacer, turner, job_id, index)
+                if len(run.later) == len(later):
+                    for job_id, _, name, blocked in run.later:
+                        result.problems.append(f"{name}: {blocked}")
+                        await turner.hold(job_id, blocked)
                     break
         except (BadFolder, Stalled) as exc:
+            self._runs.pop(id(payload), None)
             return TaskResult(False, result=result, error=str(exc))
         await self.report_progress(result.total, result.total)
+        self._runs.pop(id(payload), None)
         done = result.replaced or result.saved
         error = "都没换成, 原因见结果" if result.problems and not done else None
         return TaskResult(error is None, result=result, error=error)
@@ -102,12 +115,12 @@ class TranscodeReplaceHandler(TaskHandler[TranscodeReplacePayload, TranscodeRepl
             if job is not None and turn_of(job).stage is not None:
                 await self._repo.change_transcode_turn(job_id, frm=None, task_id=get_task_id())
 
-    async def _change(self, replacer: Replacer, turner: Turner, job: TranscodeJob) -> str:
+    async def _change(self, run: _Run, replacer: Replacer, turner: Turner, job: TranscodeJob) -> str:
         """返回停在哪: ``saved`` 旧的存好了等传, 否则 ``replaced``. 附带的说明记进结果."""
         turn = turn_of(job)
         # 点「替换」以前换进片库的 (没有 turn) 照原样换回
         earlier = turn.stage is None and (job.replaced_at is not None or plan_of(job).swap is not None)
-        if self._result.restore:
+        if run.result.restore:
             if turn.stage is None:
                 await replacer.restore(job)
             else:
@@ -118,11 +131,11 @@ class TranscodeReplaceHandler(TaskHandler[TranscodeReplacePayload, TranscodeRepl
             return "replaced"
         stopped, note = await turner.replace(job)
         if note:
-            self._result.notes.append(f"{job.number or job.source}: {note}")
+            run.result.notes.append(f"{job.number or job.source}: {note}")
         return stopped
 
-    async def _one(self, replacer: Replacer, turner: Turner, job_id: int, index: int) -> None:
-        result = self._result
+    async def _one(self, run: _Run, replacer: Replacer, turner: Turner, job_id: int, index: int) -> None:
+        result = run.result
         job = await self._repo.transcode_job(job_id)
         if job is None:
             result.problems.append(f"没有第 {job_id} 件转码")
@@ -130,9 +143,9 @@ class TranscodeReplaceHandler(TaskHandler[TranscodeReplacePayload, TranscodeRepl
         name = job.number or job.source
         await self.report_progress(index, result.total, name)
         try:
-            stopped = await self._change(replacer, turner, job)
+            stopped = await self._change(run, replacer, turner, job)
         except NotYet as exc:
-            self._later.append((job_id, index, f"{name}: {exc}"))
+            run.later.append((job_id, index, name, exc))
         except CannotReplace as exc:
             result.problems.append(f"{name}: {exc}")
         else:
@@ -143,4 +156,5 @@ class TranscodeReplaceHandler(TaskHandler[TranscodeReplacePayload, TranscodeRepl
 
     def failure_result(self, payload: TranscodeReplacePayload) -> TranscodeReplaceResult:
         """取消或崩溃时留下已换的部分."""
-        return self._result
+        run = self._runs.pop(id(payload), None)
+        return run.result if run is not None else TranscodeReplaceResult(restore=payload.restore)

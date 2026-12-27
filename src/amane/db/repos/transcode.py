@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, TypedDict, Unpack
 
 from sqlalchemy import case, func, or_
@@ -76,6 +76,7 @@ class TurnChanges(TypedDict, total=False):
     written: list[tuple[str, int, int]]
     verified: list[int]
     copied_at: datetime | None
+    stale: list[tuple[str, int]]
 
 
 def _stage() -> ColumnElement[str]:
@@ -210,7 +211,7 @@ class TranscodeRepoMixin(RepositoryMixinBase):
         **changes: Unpack[TurnChanges],
     ) -> TranscodeJob | None:
         """一次写事务里读、改、写 ``plan.turn``. 现在的阶段不在 ``frm`` 里 (``None`` = 不看),
-        或 ``back`` 不是 ``only_back`` 时不改, 返回空. 阶段变了同时记下时间, 清掉问题与次数.
+        或 ``back`` 不是 ``only_back`` 时不改, 返回空. 阶段变了同时记下时间, 清掉问题与次数. 给 ``copied_at`` 时会调成单调递增.
         """
         async with self._write_session() as session:
             row = await session.get(TranscodeJob, job_id)
@@ -222,6 +223,12 @@ class TranscodeRepoMixin(RepositoryMixinBase):
             given: dict[str, object] = dict(changes)
             if "stage" in changes and changes["stage"] != turn.stage:
                 given = {"moved_at": datetime.now(UTC), "problem": "", "tries": 0} | given
+            if isinstance(stamp := given.get("copied_at"), datetime):
+                # 同片几碟换回的先后看它: 取「现在」与正在换的各件里最大的加 1 微秒中较大的, 系统时间往回调也不排反
+                rows = (await session.exec(select(TranscodeJob).where(_turning()))).all()
+                latest = max((t for r in rows if (t := _turn(r).copied_at) is not None), default=None)
+                if latest is not None and latest >= stamp:
+                    given["copied_at"] = latest + timedelta(microseconds=1)
             changed = Turn.model_validate(dict(turn) | given)
             row.plan = {**row.plan, "turn": changed.model_dump(mode="json")}
             row.updated_at = datetime.now(UTC)

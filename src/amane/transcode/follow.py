@@ -25,13 +25,14 @@ if TYPE_CHECKING:
     from ..app.alerts import AlertBoard
     from ..config import HotSettings
     from ..db.repository import Repository
-    from ..db.transcode_models import TranscodeJob
+    from ..db.transcode_models import TranscodeJob, Turn
 
 logger = structlog.get_logger()
 
 _EVERY_S = 15.0
 _MAX_TRIES = 5
 _ALERT = "transcode_turn"
+_UNFINISHED_BACK = "点了「换回」还没换完 (任务被中断、取消或没轮到): 要换回就再点「换回」, 要接着替换就点「接着做」"
 
 
 class Follower:
@@ -73,6 +74,8 @@ class Follower:
         turn = turn_of(job)
         if turn.problem:
             return
+        if await self._asked_back(job, turn):
+            return
         upload = self._hot().transcode.upload_replaced
         if not turn.back and turn.stage in (TurnStage.CONFIRMED, TurnStage.CLEARING):
             await clear_local(self._repo, job, self._hot())
@@ -83,6 +86,19 @@ class Follower:
             or (turn.stage == TurnStage.SAVED and not upload)
         ):
             await self._submit(job)
+
+    async def _asked_back(self, job: TranscodeJob, turn: Turn) -> bool:
+        """最近一次任务是用户点的换回、还没做完时, 这一轮跳过这件: 不替他往前做, 不删本机."""
+        task = await self._repo.get_task(turn.task_id) if turn.task_id is not None else None
+        if task is None or task.type != TaskType.TRANSCODE_REPLACE or not (task.payload or {}).get("restore"):
+            return False
+        if task.status in (TaskStatus.QUEUED, TaskStatus.RUNNING):
+            return True  # 用户点的换回还排着或在做: 不删本机、不自动往前
+        if turn.back:
+            return False  # 换回到一半: 照旧由 _submit 接着排换回
+        assert job.id is not None
+        await self._repo.change_transcode_turn(job.id, frm=(turn.stage,), problem=_UNFINISHED_BACK)
+        return True
 
     async def _submit(self, job: TranscodeJob) -> None:
         assert job.id is not None

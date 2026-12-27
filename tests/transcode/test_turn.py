@@ -4,32 +4,42 @@
 
 from __future__ import annotations
 
+import asyncio
+from datetime import datetime, timedelta
 from io import BytesIO
 from pathlib import Path
-from typing import TYPE_CHECKING
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from PIL import Image
 
+import amane.transcode.turn as turn_module
+from amane.api.models.transcode import TranscodeIds
+from amane.api.routes.transcode import transcode_restore
 from amane.cloud115.jobs.records import JobFile, JobPlan
 from amane.cloud115.versions import Versions
 from amane.config import HotSettings
 from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobStatus
-from amane.db.models import TaskType
+from amane.db.models import TaskStatus, TaskType
 from amane.db.transcode_models import Archived, SentPack, TurnStage
+from amane.handlers import TranscodeReplaceHandler, TranscodeReplacePayload
 from amane.handlers import file as companion_file
+from amane.handlers._common import LibraryTaskLocks
 from amane.media.resource_store import RESOURCE_URL_PREFIX
+from amane.observability.recorder import _task_id_ctx
 from amane.transcode.follow import Follower
 from amane.transcode.records import Compared, TranscodePlan, plan_of, turn_of
-from amane.transcode.replace import Replacer
+from amane.transcode.replace import NotYet, Replacer
 from amane.transcode.turn import Turner, clear_local, files_digest, sha1_now
 
 from .test_replace import NEW, OLD, shelf  # noqa: F401
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+    from types import TracebackType
 
-    from amane.db.transcode_models import TranscodeJob
+    from amane.db.transcode_models import SavedFile, TranscodeJob, Turn
 
     from .test_replace import Shelf
 
@@ -83,6 +93,14 @@ async def _uploaded(shelf: Shelf, job: TranscodeJob) -> None:
     assert turn.old is not None
     old = turn.old.model_copy(update={"digest": files_digest(turn.files)})
     assert await shelf.repo.change_transcode_turn(job.id or 0, frm=(TurnStage.SWAPPED,), owed=False, old=old)
+
+
+def _entry(turn: Turn, name: str) -> SavedFile:
+    return next(item for item in turn.files if item.name == name)
+
+
+def _kept_files(shelf: Shelf) -> set[Path]:
+    return {path for path in _saved(shelf).rglob("*") if path.is_file()}
 
 
 def _half_written(shelf: Shelf) -> Callable[..., Awaitable[None]]:
@@ -625,7 +643,8 @@ async def test_a_disc_is_not_restored_while_the_other_is_half_written(
 
     assert not blocked.success and blocked.result is not None and "ABC-123-CD2.mp4" in blocked.result.problems[0]
     kept = turn_of(await shelf.now(first))
-    assert kept.stage == TurnStage.WRITTEN and not kept.back and kept.problem == ""
+    assert kept.stage == TurnStage.WRITTEN and not kept.back
+    assert "ABC-123-CD2.mp4" in kept.problem and "「换回」" in kept.problem
     for job, restore in ((other, False), (first, True), (other, True)):
         result = await shelf.replace(job, restore=restore)
         assert result.success, result.result
@@ -645,13 +664,13 @@ async def test_two_discs_left_half_written_are_restored_together(shelf: Shelf, m
         assert turn.stage == TurnStage.SWAPPED and turn.writing
     cover = next(item for item in turn_of(await shelf.now(other)).files if item.name == "poster.jpg")
     assert Path(cover.path).read_bytes() == b"half written"
-    cut = turn_of(await shelf.now(first)).problem  # 写断时记下的
 
     blocked = await shelf.replace(first, restore=True)
 
     assert not blocked.success and blocked.result is not None and "ABC-123-CD2.mp4" in blocked.result.problems[0]
     kept = turn_of(await shelf.now(first))
-    assert (kept.problem, kept.back, kept.stage) == (cut, False, TurnStage.SWAPPED)  # 被挡不记问题
+    assert kept.back is False and kept.stage == TurnStage.SWAPPED
+    assert "ABC-123-CD2.mp4" in kept.problem and "「换回」" in kept.problem
 
     result = await shelf.replace(first, other, restore=True)
 
@@ -688,7 +707,8 @@ async def test_a_later_disc_that_saved_half_written_files_is_restored_first(
     blocked = await shelf.replace(first, restore=True)
 
     assert not blocked.success and blocked.result is not None and "ABC-123-CD2.mp4" in blocked.result.problems[0]
-    assert turn_of(await shelf.now(first)).problem == ""
+    problem = turn_of(await shelf.now(first)).problem
+    assert "ABC-123-CD2.mp4" in problem and "「换回」" in problem
     for job in (other, first):
         result = await shelf.replace(job, restore=True)
         assert result.success, result.result
@@ -751,12 +771,13 @@ async def test_restoring_checks_the_other_disc_again_under_the_lock(
 
     assert not stopped.success
     turn = turn_of(await shelf.now(first))
-    assert turn.back and "ABC-123-CD2.mp4" in turn.problem
+    assert turn.back and "ABC-123-CD2.mp4" in turn.problem and "「接着做」" in turn.problem
     assert _content(_saved(shelf)) == OLD_CONTENT  # 本机存的一个没删
     assert (shelf.old.parent / "poster.jpg").read_bytes() == NEW_IMAGES["poster.jpg"]  # 还没放回
-    for job in (other, first):
-        result = await shelf.replace(job, restore=True)
-        assert result.success, result.result
+    result = await shelf.replace(first, other, restore=True)  # 先被挡, 同批里等第二碟换完再试
+    assert result.success, result.result
+    for job in (first, other):
+        assert turn_of(await shelf.now(job)).stage is None
     assert _nas(shelf) == before
 
 
@@ -772,7 +793,7 @@ async def _swap_without_writing(shelf: Shelf, monkeypatch: pytest.MonkeyPatch, j
     assert turn_of(await shelf.now(job)).stage == TurnStage.SWAPPED
 
 
-async def test_a_sent_file_changed_after_the_swap_is_updated_in_place(
+async def test_a_sent_file_changed_after_the_swap_is_saved_beside_it(
     shelf: Shelf, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _upload(shelf)
@@ -787,8 +808,11 @@ async def test_a_sent_file_changed_after_the_swap_is_updated_in_place(
 
     turn = turn_of(await shelf.now(job))
     assert (turn.stage, turn.owed, turn.writing) == (TurnStage.SWAPPED, True, False)
-    assert (_saved(shelf) / "ABC-123.nfo").read_bytes() == b"edited after the swap"
-    assert not (_saved(shelf) / "_changed").exists()
+    moved = _saved(shelf) / "_changed" / "ABC-123.nfo"
+    assert _entry(turn, "ABC-123.nfo").path == str(moved)
+    assert moved.read_bytes() == b"edited after the swap"
+    assert not (_saved(shelf) / "ABC-123.nfo").exists()  # 已传, 旧件删了
+    assert _kept_files(shelf) == {Path(item.path) for item in turn.files}
     assert nfo.read_bytes() == b"edited after the swap"
 
     await _uploaded(shelf, job)
@@ -811,8 +835,11 @@ async def test_a_sent_file_changed_with_upload_off_is_updated_and_written(
 
     turn = turn_of(await shelf.now(job))
     assert turn.stage == TurnStage.WRITTEN and not turn.owed
-    assert (_saved(shelf) / "ABC-123.nfo").read_bytes() == b"edited after the swap"
-    assert not (_saved(shelf) / "_changed").exists()
+    moved = _saved(shelf) / "_changed" / "ABC-123.nfo"
+    assert _entry(turn, "ABC-123.nfo").path == str(moved)
+    assert moved.read_bytes() == b"edited after the swap"
+    assert not (_saved(shelf) / "ABC-123.nfo").exists()
+    assert _kept_files(shelf) == {Path(item.path) for item in turn.files}
     assert turn.old is not None and turn.old.digest != files_digest(turn.files)  # 打开上传会重传内容包
 
 
@@ -832,9 +859,292 @@ async def test_changing_again_does_not_touch_the_previous_copy(shelf: Shelf, mon
     await shelf.replace(job)
 
     assert (_saved(shelf) / "ABC-123.nfo").read_bytes() == b"nfo"
-    assert (_saved(shelf) / "_changed" / "ABC-123.nfo").read_bytes() == b"edited a second time"
-    files = turn_of(await shelf.now(job)).files
+    turn = turn_of(await shelf.now(job))
+    second = Path(_entry(turn, "ABC-123.nfo").path)
+    assert second == _saved(shelf) / "_changed-2" / "ABC-123.nfo"
+    assert second.read_bytes() == b"edited a second time"
+    assert not (_saved(shelf) / "_changed" / "ABC-123.nfo").exists()  # 上一次的中间版本已删
+    files = turn.files
     for item in files:
         local = Path(item.path)
         assert (local.stat().st_size, sha1_now(local)) == (item.size, item.sha1), item.name
     assert {path for path in _saved(shelf).rglob("*") if path.is_file()} == {Path(item.path) for item in files}
+
+
+async def test_a_blocked_restore_from_the_page_is_not_pushed_forward(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _scraped(shelf, monkeypatch)
+    other = await _disc(shelf, 2)
+    first = await _job(shelf)
+    with monkeypatch.context() as broken:
+        broken.setattr("amane.handlers.file.write_companions", _half_written(shelf))
+        await shelf.replace(first, other)
+    assert turn_of(await shelf.now(first)).problem
+
+    config = cast("Any", SimpleNamespace(hot=shelf.hot))
+    queued = await transcode_restore(TranscodeIds(ids=[first.id or 0]), shelf.repo, config)
+    assert turn_of(await shelf.now(first)).problem == ""  # 入队时清掉了
+    token = _task_id_ctx.set(queued.task_id)
+    try:
+        [task] = await shelf.repo.list_tasks(task_types=[TaskType.TRANSCODE_REPLACE])
+        handler = TranscodeReplaceHandler(shelf.repo, shelf.hot, resource_store=shelf.store)
+        result = await handler.handle(TranscodeReplacePayload.model_validate(task.payload))
+    finally:
+        _task_id_ctx.reset(token)
+    await shelf.repo.fail_task(queued.task_id, result.error or "")  # worker 把没换成的任务记成失败
+
+    turn = turn_of(await shelf.now(first))
+    assert "ABC-123-CD2.mp4" in turn.problem and "「换回」" in turn.problem
+    assert turn.back is False and turn.stage == TurnStage.SWAPPED and turn.writing
+
+    await Follower(shelf.repo, lambda: shelf.hot).step()
+
+    assert len(await shelf.repo.list_tasks(task_types=[TaskType.TRANSCODE_REPLACE])) == 1
+    turn = turn_of(await shelf.now(first))
+    assert turn.stage == TurnStage.SWAPPED and turn.writing
+    assert _content(_saved(shelf)) == OLD_CONTENT
+
+
+async def test_follow_does_not_clear_while_a_restore_is_queued(shelf: Shelf, tmp_path: Path) -> None:
+    job, _ = await _confirmed(shelf, tmp_path, apart=True)
+    config = cast("Any", SimpleNamespace(hot=shelf.hot))
+    queued = await transcode_restore(TranscodeIds(ids=[job.id or 0]), shelf.repo, config)
+    task = await shelf.repo.get_task(queued.task_id)
+    assert task is not None and task.status == TaskStatus.QUEUED
+
+    await Follower(shelf.repo, lambda: shelf.hot).step()
+
+    turn = turn_of(await shelf.now(job))
+    assert turn.stage == TurnStage.CONFIRMED and turn.problem == ""
+    assert (_saved(shelf) / "ABC-123.mp4").exists()
+
+
+async def test_an_interrupted_restore_is_not_turned_into_a_replace(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = await _job(shelf)
+    await _swap_without_writing(shelf, monkeypatch, job)
+    config = cast("Any", SimpleNamespace(hot=shelf.hot))
+    queued = await transcode_restore(TranscodeIds(ids=[job.id or 0]), shelf.repo, config)
+    assert await shelf.repo.fail_task(queued.task_id, "应用关闭, 任务被中断")
+
+    await Follower(shelf.repo, lambda: shelf.hot).step()
+
+    assert len(await shelf.repo.list_tasks(task_types=[TaskType.TRANSCODE_REPLACE])) == 1
+    turn = turn_of(await shelf.now(job))
+    assert turn.stage == TurnStage.SWAPPED and "「换回」" in turn.problem
+
+
+async def test_a_disc_put_in_but_not_yet_marked_still_blocks(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
+    await _scraped(shelf, monkeypatch)
+    other = await _disc(shelf, 2)
+    before = _nas(shelf)
+    first = await _job(shelf)
+    with monkeypatch.context() as broken:
+        broken.setattr("amane.handlers.file.write_companions", _half_written(shelf))
+        await shelf.replace(first)
+    await _swap_without_writing(shelf, monkeypatch, other)
+    # 换进片库后、记 swapped 前中断
+    assert await shelf.repo.change_transcode_turn(other.id or 0, frm=(TurnStage.SWAPPED,), stage=TurnStage.SAVED)
+    assert (await shelf.now(other)).replaced_at is not None
+
+    blocked = await shelf.replace(first, restore=True)
+
+    assert not blocked.success and blocked.result is not None and "ABC-123-CD2.mp4" in blocked.result.problems[0]
+    assert (_saved(shelf) / "poster.jpg").exists()
+    result = await shelf.replace(first, other, restore=True)
+    assert result.success, result.result
+    assert _nas(shelf) == before
+
+
+async def test_restore_order_survives_a_clock_going_back(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
+    await _scraped(shelf, monkeypatch)
+    other = await _disc(shelf, 2)
+    before = _nas(shelf)
+    first = await _job(shelf)
+
+    class _Back(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) - timedelta(days=1)
+
+    with monkeypatch.context() as broken:
+        broken.setattr("amane.handlers.file.write_companions", _half_written(shelf))
+        await shelf.replace(first)
+        broken.setattr("amane.transcode.turn.datetime", _Back)
+        await shelf.replace(other)
+    earlier, later = turn_of(await shelf.now(first)).copied_at, turn_of(await shelf.now(other)).copied_at
+    assert earlier is not None and later is not None and later > earlier
+
+    blocked = await shelf.replace(first, restore=True)
+
+    assert not blocked.success and blocked.result is not None and "ABC-123-CD2.mp4" in blocked.result.problems[0]
+    result = await shelf.replace(first, other, restore=True)
+    assert result.success, result.result
+    assert _nas(shelf) == before
+
+
+@pytest.mark.parametrize("then", ["restore", "replace"])
+async def test_an_interrupted_save_beside_keeps_the_record_true(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch, then: str
+) -> None:
+    _upload(shelf)
+    job = await _job(shelf)
+    await shelf.replace(job)
+    await _archived(shelf, job)
+    await _swap_without_writing(shelf, monkeypatch, job)
+    nfo = shelf.old.with_suffix(".nfo")
+    nfo.write_bytes(b"edited after the swap")
+
+    def cut(*_: object, **__: object) -> None:
+        raise OSError("断了")
+
+    with monkeypatch.context() as broken:
+        broken.setattr("amane.library.fsops.staged_copy", cut)
+        await shelf.replace(job)
+
+    for item in turn_of(await shelf.now(job)).files:
+        local = Path(item.path)
+        assert local.exists(), item.name
+        assert (local.stat().st_size, sha1_now(local)) == (item.size, item.sha1), item.name
+
+    if then == "restore":
+        result = await shelf.replace(job, restore=True)
+        assert result.success, result.result
+        assert nfo.read_bytes() == b"nfo" and shelf.old.read_bytes() == OLD
+        assert turn_of(await shelf.now(job)).stage is None
+    else:
+        await shelf.replace(job)
+        turn = turn_of(await shelf.now(job))
+        assert turn.stage == TurnStage.SWAPPED and turn.owed
+        for item in turn.files:
+            local = Path(item.path)
+            assert (local.stat().st_size, sha1_now(local)) == (item.size, item.sha1), item.name
+        assert _kept_files(shelf) == {Path(item.path) for item in turn.files}
+
+
+@pytest.mark.parametrize("end", ["clear", "restore"])
+async def test_a_superseded_copy_left_behind_is_removed_later(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch, end: str
+) -> None:
+    _upload(shelf)
+    job = await _job(shelf)
+    await shelf.replace(job)
+    await _archived(shelf, job)
+    await _swap_without_writing(shelf, monkeypatch, job)
+    shelf.old.with_suffix(".nfo").write_bytes(b"edited after the swap")
+    superseded = _saved(shelf) / "ABC-123.nfo"
+    real = turn_module._unlink_sized
+
+    def stuck(path: Path, size: int) -> None:
+        if path == superseded:
+            raise OSError("删不掉")
+        real(path, size)
+
+    with monkeypatch.context() as broken:
+        broken.setattr("amane.transcode.turn._unlink_sized", stuck)
+        await shelf.replace(job)
+        await _uploaded(shelf, job)
+        await shelf.replace(job)
+    turn = turn_of(await shelf.now(job))
+    assert turn.stage == TurnStage.WRITTEN
+    assert turn.stale == [(str(superseded), 3)]
+    assert superseded.exists()
+
+    if end == "clear":
+        assert await shelf.repo.change_transcode_turn(job.id or 0, frm=(TurnStage.WRITTEN,), stage=TurnStage.CONFIRMED)
+        await clear_local(shelf.repo, await shelf.now(job), shelf.hot)
+    else:
+        result = await shelf.replace(job, restore=True)
+        assert result.success, result.result
+
+    assert not _saved(shelf).exists()
+
+
+async def test_restoring_clears_the_turn_before_letting_go_of_the_lock(shelf: Shelf) -> None:
+    job = await _job(shelf)
+    seen: list[Turn] = []
+
+    class _Spy(asyncio.Lock):
+        async def __aexit__(
+            self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None
+        ) -> None:
+            seen.append(turn_of(await shelf.now(job)))
+            await super().__aexit__(exc_type, exc, tb)
+
+    locks = LibraryTaskLocks()
+    locks._locks[shelf.media.library_id] = _Spy()
+    await shelf.replace(job)
+    assert turn_of(await shelf.now(job)).stage == TurnStage.WRITTEN
+    handler = TranscodeReplaceHandler(shelf.repo, shelf.hot, resource_store=shelf.store, library_locks=locks)
+
+    result = await handler.handle(TranscodeReplacePayload(job_ids=[job.id or 0], restore=True))
+
+    assert result.success, result.result
+    assert len(seen) == 1
+    assert seen[0].stage is None and seen[0].written == [] and seen[0].files == []
+
+
+async def test_two_restores_at_once_keep_their_own_results(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
+    a = await shelf.job(match_key="abc-123")
+    b = await shelf.job(match_key="abc-123", source="/in/2.mkv")
+    for job in (a, b):
+        assert await shelf.repo.change_transcode_turn(job.id or 0, frm=None, stage=TurnStage.SWAPPED)
+    entered, gate = asyncio.Event(), asyncio.Event()
+
+    async def blocked(_self: Turner, job: TranscodeJob) -> None:
+        if job.id == a.id:
+            if not entered.is_set():
+                entered.set()
+                await gate.wait()
+            raise NotYet("挡着a", blocker="A 碟")
+        raise NotYet("挡着b", blocker="B 碟")
+
+    monkeypatch.setattr(Turner, "restore", blocked)
+    handler = TranscodeReplaceHandler(shelf.repo, shelf.hot, resource_store=shelf.store)
+    pa = TranscodeReplacePayload(job_ids=[a.id or 0], restore=True)
+    pb = TranscodeReplacePayload(job_ids=[b.id or 0], restore=True)
+
+    async def second():
+        await entered.wait()  # 第一件停在半路时第二件整个跑完
+        outcome = await handler.handle(pb)
+        gate.set()
+        return outcome
+
+    ra, rb = await asyncio.gather(handler.handle(pa), second())
+
+    assert ra.result is not None and ra.result.problems == ["ABC-123: 挡着a"]
+    assert rb.result is not None and rb.result.problems == ["ABC-123: 挡着b"]
+    assert "A 碟" in turn_of(await shelf.now(a)).problem
+    assert "B 碟" in turn_of(await shelf.now(b)).problem
+    assert handler._runs == {}
+
+
+async def test_replacing_again_after_restoring_does_not_count_the_last_pack(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _upload(shelf)
+    job = await _job(shelf)
+    await shelf.replace(job)
+    await _archived(shelf, job)
+    await shelf.replace(job)
+    assert turn_of(await shelf.now(job)).stage == TurnStage.WRITTEN
+    await shelf.replace(job, restore=True)
+    kept = turn_of(await shelf.now(job))
+    assert kept.stage is None and kept.old is not None
+
+    _upload(shelf, False)
+    await _swap_without_writing(shelf, monkeypatch, job)
+    old = turn_of(await shelf.now(job)).old
+    assert old is not None and old.digest == "" and old.extras is None and old.video.id == "1"
+    shelf.old.with_suffix(".nfo").write_bytes(b"edited after the swap")
+
+    await shelf.replace(job)
+
+    turn = turn_of(await shelf.now(job))
+    assert turn.stage == TurnStage.WRITTEN
+    assert Path(_entry(turn, "_previous/ABC-123.nfo").path).read_bytes() == b"nfo"  # 原件留在本机
+    changed = Path(_entry(turn, "ABC-123.nfo").path)
+    assert changed == _saved(shelf) / "_changed" / "ABC-123.nfo"
+    assert changed.read_bytes() == b"edited after the swap"
