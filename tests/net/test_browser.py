@@ -2264,7 +2264,7 @@ async def test_solver_fresh_session_kept_on_site_answers(status: int) -> None:
 
 @pytest.mark.asyncio
 async def test_solver_javlibrary_keeps_session_and_does_not_wait() -> None:
-    assert fresh_session_scopes() == {"xslist"}
+    assert fresh_session_scopes() == {"xslist", "avwikidb"}
     clock = _SpacingClock()
     solver, web = _scripted_solver([_SOLVER_BAD, _SOLVER_BAD, _SOLVER_OK], clock)
 

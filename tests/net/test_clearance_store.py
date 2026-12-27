@@ -81,7 +81,7 @@ async def _solve(path: Path, scope: str, **web: Any) -> None:
 
 
 def test_only_declared_sources_ask_to_keep_their_clearance() -> None:
-    assert persisted_clearance_scopes() == {"xslist", "surugaya"}
+    assert persisted_clearance_scopes() == {"xslist", "surugaya", "avwikidb"}
 
 
 @pytest.mark.asyncio
