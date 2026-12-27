@@ -487,7 +487,7 @@ class SurugayaCrawler(Crawler):
     async def check_connectivity(self) -> ConnectivityOutcome:
         """探测检索入口 (不是首页): 缺日本出口时检索入口会被 Cloudflare 质询, 首页反映不出这一点."""
         url = search_url(self.base_url, "SSIS-001") or self.base_url
-        return await self.client.check(url, cookies=self.cookies, headers=self.headers)
+        return await self.client.check(url, cookies=self.cookies, headers=self.headers, direct=True)
 
     @override
     def accepts(self, query: SearchQuery) -> bool:

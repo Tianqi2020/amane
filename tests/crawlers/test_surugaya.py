@@ -152,6 +152,7 @@ class TestProfile:
         url = client.check.await_args.args[0]
         assert url.startswith(f"{BASE}/search?category=307&search_word=")
         assert client.check.await_args.kwargs["cookies"] == {"safe_search_option": "3"}
+        assert client.check.await_args.kwargs["direct"] is True
 
 
 class TestUrls:

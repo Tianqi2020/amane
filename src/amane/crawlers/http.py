@@ -1038,11 +1038,16 @@ class HttpClient:
         return html
 
     async def check(
-        self, url: str, *, headers: dict[str, str] | None = None, cookies: dict[str, str] | None = None
+        self,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        cookies: dict[str, str] | None = None,
+        direct: bool = False,  # (fork) 探的是一向直连的入口 (surugaya 检索页): 不经浏览器, 遇质询也不转
     ) -> ConnectivityOutcome:
         """按本视图的请求形态探测: 渲染视图经浏览器, 否则单次 HTTP GET; auto 命中挑战后切换."""
         scope = self._scope(url)
-        if self._solver_only or self._should_render(scope):
+        if self._solver_only or (not direct and self._should_render(scope)):
             return await self._check_rendered(url, headers=headers, cookies=cookies)
         outcome = await probe_get(
             self._web,
@@ -1051,7 +1056,7 @@ class HttpClient:
             headers=headers,
             challenge_fails_fast=self._policy.can_escalate(),
         )
-        if self._policy.escalate(scope, outcome.reason, self._signature()):
+        if not direct and self._policy.escalate(scope, outcome.reason, self._signature()):
             return await self._check_rendered(url, headers=headers, cookies=cookies)
         return outcome
 

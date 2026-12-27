@@ -800,11 +800,21 @@ class TestRescueFilledList:
         assert result.rescue_fields["actors"][:2] == [AVB, SGW]
 
     @pytest.mark.asyncio
-    async def test_a_single_rescue_list_is_still_adopted_whole_without_a_costar_round(self) -> None:
+    @pytest.mark.parametrize(
+        ("verdict", "names", "status"),
+        [
+            pytest.param("profiled", [A, C, B], ("adopted", "profile_backed"), id="能确认存在: 整份写入并记依据"),
+            pytest.param("unknown", [], ("pending", "single_source"), id="确认不了: 待审"),
+        ],
+    )
+    async def test_a_single_rescue_list_needs_people_known_to_exist(
+        self, verdict: str, names: list[str], status: tuple[str, str]
+    ) -> None:
+        """清单 R-01: 名单为空时单个兜底站的名单, 能确认人存在才写入."""
         crawlers = {**self._crawlers(), SGW: MockCrawler(None)}
-        result = await _run(crawlers, check_costar_identity=self._identity("unknown", ""))
-        assert _names(result) == [A, C, B]
-        assert result.costars == []
+        result = await _run(crawlers, check_costar_identity=self._identity(verdict, ""))
+        assert _names(result) == names
+        assert _costars(result) == dict.fromkeys([A, B, C], status)
 
 
 class TestNotesAreNotAliases:
