@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable
 from dataclasses import replace
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
@@ -11,6 +12,8 @@ from typing import TYPE_CHECKING, Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ...cloud115.classify import match_key
+from ...cloud115.jobs.records import JobPlan
+from ...cloud115.jobs.records import plan_of as fetch_plan
 from ...concurrency.detached import Stalled, within
 from ...db.cloud115_models import Cloud115Job, Cloud115JobKind
 from ...db.models import SortOrder, TaskType
@@ -20,15 +23,18 @@ from ...db.transcode_models import (
     TranscodeOrigin,
     TranscodeStatus,
     TranscodeVerdict,
+    Turn,
+    TurnStage,
     near_source,
 )
 from ...db.transcode_sort import TranscodeSortField
 from ...handlers.models import TranscodeReplacePayload
 from ...scheduler.interactive import interactive_priority
 from ...transcode.compare import copy_of
-from ...transcode.records import plan_of
+from ...transcode.records import plan_of, turn_of
 from ...transcode.service import TranscodeService, TranscodeStop
 from ...transcode.sources import find_originals
+from ...transcode.turn import RESTORABLE
 from ...utils.path import is_any_descendant, path_is_under, path_key
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.transcode import (
@@ -38,6 +44,7 @@ from ..models.transcode import (
     TranscodeFindRequest,
     TranscodeIds,
     TranscodeItem,
+    TranscodeMoveRequest,
     TranscodeOriginal,
     TranscodeOriginals,
     TranscodePage,
@@ -95,7 +102,10 @@ def _item(job: TranscodeJob, metadata_id: int | None, rule: ReplaceRule, remind_
     plan = plan_of(job)
     done = job.status == TranscodeStatus.DONE
     half = plan.swap
-    waits = job.replaced_at is None and done and half is None
+    turn = plan.turn or Turn()
+    stage = turn.stage
+    turning = stage is not None and stage != TurnStage.CLEARED
+    waits = job.replaced_at is None and done and half is None and stage is None
     return TranscodeItem(
         id=job.id,
         origin=job.origin,
@@ -128,10 +138,22 @@ def _item(job: TranscodeJob, metadata_id: int | None, rule: ReplaceRule, remind_
         can_cancel=job.status not in _OVER,
         can_top=job.status == TranscodeStatus.PENDING,
         can_recompare=waits and job.output is not None and job.verdict != TranscodeVerdict.ORIGINAL,
-        can_replace=(waits and rule.allows(job)) or (half is not None and not half.back),
-        can_restore=(job.replaced_at is not None and plan.kept is not None) or (half is not None and half.back),
+        can_replace=(waits and rule.allows(job)) or (stage is None and half is not None and not half.back),
+        can_restore=(
+            stage in RESTORABLE and not turn.back
+            if stage is not None
+            else (job.replaced_at is not None and plan.kept is not None) or (half is not None and half.back)
+        ),
         half_done=half is not None,
-        can_upload=job.replaced_at is not None and job.uploaded_at is None and job.output is not None,
+        can_upload=(
+            stage == TurnStage.WRITTEN and not turn.back
+            if stage is not None
+            else job.replaced_at is not None and job.uploaded_at is None and job.output is not None
+        ),
+        turn_stage=stage,
+        turn_back=turn.back,
+        turn_problem=turn.problem,
+        can_continue=turning and bool(turn.problem),
     )
 
 
@@ -149,6 +171,7 @@ async def transcode_status(repo: RepoDep, config: ConfigDep, service: ServiceDep
     state, live, settings = await repo.transcode_state(), service.live, config.hot.transcode
     before, after = await repo.transcode_saved()
     progress = None
+    turning = await repo.transcodes_turning()
     if live is not None:
         job_id, now = live
         job = await repo.transcode_job(job_id)
@@ -167,6 +190,8 @@ async def transcode_status(repo: RepoDep, config: ConfigDep, service: ServiceDep
         counts=await repo.transcode_counts(),
         replaceable=await repo.transcode_replaceable_count(ReplaceRule.of(settings)),
         unsent=len(await repo.transcodes_unsent()),
+        turning=len(turning),
+        turn_problems=sum(1 for job in turning if turn_of(job).problem),
         restorable=await repo.transcode_restorable_count(),
         near_source=await repo.transcode_near_source_count(settings.remind_size_percent),
         remind_size_percent=settings.remind_size_percent,
@@ -175,6 +200,7 @@ async def transcode_status(repo: RepoDep, config: ConfigDep, service: ServiceDep
         progress=progress,
         output_folder=settings.output_folder,
         replaced_folder=settings.replaced_folder,
+        source_folder=settings.source_folder,
         upload_replaced=settings.upload_replaced,
     )
 
@@ -187,6 +213,7 @@ async def transcode_jobs(
     replaceable: Annotated[bool, Query(description="只要可以替换的, 这时不看 ``status``")] = False,
     unsent: Annotated[bool, Query(description="只要换进了片库、还没传到 115 的, 这时不看 ``status``")] = False,
     restorable: Annotated[bool, Query(description="只要可以换回旧文件的, 这时不看 ``status``")] = False,
+    turning: Annotated[bool, Query(description="只要点过替换还没做完的, 这时不看 ``status``")] = False,
     number: Annotated[str | None, Query(description="只要这个番号的")] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
@@ -199,6 +226,7 @@ async def transcode_jobs(
         replaceable=rule if replaceable else None,
         unsent=unsent,
         restorable=restorable,
+        turning=turning,
         match_key=match_key(number) if number else None,
         offset=offset,
         limit=limit,
@@ -223,10 +251,15 @@ async def transcode_resume(service: ServiceDep) -> None:
     await service.resume()
 
 
+def _fetch_folders(config: ConfigDep) -> list[str]:
+    """设置里取回影片的文件夹: 为转码取回的与其余的."""
+    return [item for item in (config.hot.transcode.source_folder, config.hot.cloud115.fetch_folder) if item]
+
+
 async def _find(repo: Repository, config: ConfigDep, runtime: RuntimeDep, paths: list[str]) -> list[Original]:
-    """只看允许浏览的位置, 与设置里取回影片的文件夹."""
-    fetched, safe = config.hot.cloud115.fetch_folder, runtime.safe_dirs
-    allowed = [*safe, *([Path(fetched)] if fetched else [])] if safe is not None else None
+    """只看允许浏览的位置, 与设置里两个取回影片的文件夹."""
+    fetched, safe = _fetch_folders(config), runtime.safe_dirs
+    allowed = [*safe, *map(Path, fetched)] if safe is not None else None
     chosen: list[Path] = []
     for path in paths:
         if not Path(path).is_absolute():
@@ -247,8 +280,9 @@ async def transcode_originals(
     req: TranscodeFindRequest, repo: RepoDep, config: ConfigDep, runtime: RuntimeDep
 ) -> TranscodeOriginals:
     """文件夹里 (连同子文件夹) 可以转码的视频. 不改动任何东西."""
-    folder = config.hot.cloud115.fetch_folder
-    paths = req.paths if req.paths is not None else [folder] if folder else []
+    paths = req.paths
+    if paths is None:
+        paths = [item for item in _fetch_folders(config) if await _answered(within(Path(item).is_dir, path=Path(item)))]
     found = await _find(repo, config, runtime, paths)
     last = await repo.last_transcodes([str(item.path) for item in found])
     items: list[TranscodeOriginal] = []
@@ -270,6 +304,47 @@ async def transcode_originals(
     return TranscodeOriginals(folders=paths, items=items)
 
 
+@router.post("/originals/move", status_code=202)
+async def transcode_originals_move(
+    req: TranscodeMoveRequest, repo: RepoDep, config: ConfigDep, runtime: RuntimeDep
+) -> TranscodeChanged:
+    """点名的取回文件搬到为转码取回的文件夹, 按来源、番号分子文件夹. 同一次取回的字幕等一起搬."""
+    root = config.hot.transcode.source_folder
+    if not root:
+        raise HTTPException(status_code=409, detail="还没设置为转码取回的原视频放在哪")
+    if runtime.cloud115_jobs is None:
+        raise HTTPException(status_code=503, detail="115 传输没有启动")
+    films: dict[tuple[str, str], tuple[Cloud115Job, set[int]]] = {}
+    done: dict[str, list[Cloud115Job]] = {}
+    for item in await _find(repo, config, runtime, req.paths):
+        if item.fetched is None:
+            raise HTTPException(status_code=422, detail=f"不是从 115 取回的文件: {item.path}")
+        if path_is_under(str(item.path), root):
+            continue
+        key = match_key(item.fetched.number)
+        if key not in done:
+            done[key] = await repo.cloud115_done_jobs(key, Cloud115JobKind.FETCH)
+        record = next(
+            (job for job in done[key] if any(f.local_path == str(item.path) for f in fetch_plan(job).files)), None
+        )
+        if record is None or record.id is None:
+            raise HTTPException(status_code=422, detail=f"没有找到取回它的记录: {item.path}")
+        films.setdefault((key, record.variant), (record, set()))[1].add(record.id)
+    for (key, variant), (record, fetches) in films.items():
+        plan = JobPlan(transcode=True, fetches=sorted(fetches))
+        await runtime.cloud115_jobs.add(
+            Cloud115Job(
+                kind=Cloud115JobKind.RELOCATE,
+                number=record.number,
+                variant=variant,
+                match_key=key,
+                metadata_id=record.metadata_id,
+                plan=plan.model_dump(mode="json"),
+            )
+        )
+    return TranscodeChanged(changed=len(films))
+
+
 @router.post("", status_code=202)
 async def transcode_add(
     req: TranscodeAddRequest, repo: RepoDep, config: ConfigDep, runtime: RuntimeDep, service: ServiceDep
@@ -280,13 +355,13 @@ async def transcode_add(
     numbers = {path_key(item.path): item.number.strip() for item in req.files if item.number and item.number.strip()}
     order = {path_key(item.path): index for index, item in enumerate(req.files)}
     found = await _find(repo, config, runtime, [item.path for item in req.files])
-    fetched = config.hot.cloud115.fetch_folder
+    fetched = _fetch_folders(config)
     jobs: list[TranscodeJob] = []
     for item in sorted(found, key=lambda item: order.get(path_key(item.path), len(order))):
         if item.fetched is not None and item.fetched.transcoded:
             continue
         chosen = replace(item, number=numbers.get(path_key(item.path), item.number))
-        inside = bool(fetched) and path_is_under(item.path, fetched)
+        inside = any(path_is_under(item.path, folder) for folder in fetched)
         jobs.append(chosen.job(TranscodeOrigin.FOLDER if inside else TranscodeOrigin.PICKED))
     return TranscodeChanged(changed=len(await service.add(jobs)))
 
@@ -322,7 +397,8 @@ async def transcode_top(job_id: int, repo: RepoDep, service: ServiceDep) -> None
 
 @router.post("/replace", status_code=202)
 async def transcode_replace(req: TranscodeIds, repo: RepoDep, config: ConfigDep) -> TranscodeReplaceQueued:
-    """用转好的换掉片库里的旧文件. 旧文件移到设置的文件夹, 不删. 只能由用户点."""
+    """用转好的换掉片库里的旧文件: 旧的与刮削内容先存好, 两份在 115 上核对过以后才删本机的. 只能由用户点;
+    停下的再点一次接着做."""
     return await _queue(TranscodeReplacePayload(job_ids=req.ids), repo, config)
 
 
@@ -341,6 +417,12 @@ async def _queue(payload: TranscodeReplacePayload, repo: Repository, config: Con
         priority=interactive_priority(config.hot, TaskType.TRANSCODE_REPLACE),
     )
     assert task.id is not None
+    for job_id in payload.job_ids:
+        job = await repo.transcode_job(job_id)
+        if job is not None and turn_of(job).stage is not None:  # 接着做: 问题清掉, 要传的重新排
+            await repo.change_transcode_turn(
+                job_id, frm=None, task_id=task.id, tries=0, problem="", moved_at=datetime.now(UTC)
+            )
     return TranscodeReplaceQueued(task_id=task.id)
 
 
@@ -355,7 +437,12 @@ async def transcode_upload(req: TranscodeIds, repo: RepoDep, runtime: RuntimeDep
     """换进片库的新文件打包加密, 传到 115. 同一部片的几集一起传."""
     if runtime.cloud115_jobs is None:
         raise HTTPException(status_code=503, detail="115 传输没有启动")
-    films = {(job.match_key, job.variant): job.number for job in await _put_in(repo, req.ids) if job.number}
+    chosen = set(req.ids)
+    films = {
+        (job.match_key, job.variant): job.number
+        for job in await repo.transcodes_to_send()
+        if job.id in chosen and job.number
+    }
     for (key, variant), number in films.items():
         await runtime.cloud115_jobs.add(
             Cloud115Job(kind=Cloud115JobKind.TRANSCODED, number=number, variant=variant, match_key=key)
