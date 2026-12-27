@@ -361,7 +361,8 @@ async def test_offline_recompute_queues_offline_scrapes_for_every_actor(repo: Re
     ("stored", "kept"),
     [
         pytest.param("RIMA", None, id="only-a-name"),
-        pytest.param("2014", "2014", id="only-a-year"),
+        pytest.param("2014", None, id="only-a-year"),
+        pytest.param("2017–", None, id="open-year-range"),
         pytest.param("日本のAV女優", "日本のAV女優", id="introduction"),
     ],
 )
@@ -369,7 +370,7 @@ async def test_offline_recompute_queues_offline_scrapes_for_every_actor(repo: Re
 async def test_recompute_drops_a_stored_tagline_that_is_only_a_name_and_its_translation(
     repo: Repository, hot: HotSettings, stored: str, kept: str | None
 ) -> None:
-    """(fork) 库里以前写进去的「只是名字」的一句话介绍, 重算时清掉 (来源快照不动), 它的译文记录一起删."""
+    """(fork) 库里以前写进去的只有名字或年份的一句话介绍, 重算时清掉 (来源快照不动), 它的译文记录一起删."""
     actor_id = await _actor(repo)
     handler = _handler(repo, hot, _Crawler(_profile()), _Crawler(_avatar()))
     await _first_scrape(handler, actor_id)

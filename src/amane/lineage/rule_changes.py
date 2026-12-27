@@ -480,7 +480,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
     ),
     RuleChange(
         id="actor-name-tagline",
-        title="一句话介绍栏里只是名字的旧值清掉",
+        title="一句话介绍栏里只是名字或年份的旧值清掉",
         effective_at=datetime(2026, 12, 27, 17, 40, tzinfo=UTC),
         commit="",
         subject="actor",

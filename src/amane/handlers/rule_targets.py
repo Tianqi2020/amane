@@ -54,7 +54,7 @@ from ..lineage.recompute import RESULTS, differs_movie_ids
 from ..lineage.store import TRANSLATIONS, VALUES
 from ..lineage.translation_link import made_from_voided_text
 from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
-from ..parsing.bio_text import name_only_tagline
+from ..parsing.bio_text import not_intro_tagline
 from ..sources.reparse_actor import OLD_FILM_LIST_CAP
 from ..utils.name_key import match_key
 from .actor_borrowed_name import stored_borrowed
@@ -669,13 +669,13 @@ async def _borrowed_name_pages(repo: Repository, actor_ids: Sequence[int]) -> se
     return found
 
 
-async def _name_taglines(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
-    """(fork) 一句话介绍栏放的只是名字的 (手填并锁定的不算: 重跑也不改它)."""
+async def _non_intro_taglines(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 一句话介绍栏放的只是名字或年份的 (手填并锁定的不算: 重跑也不改它)."""
     return {
         actor.id
         for actor in await repo.get_actors(actor_ids)
         if actor.id is not None
-        and name_only_tagline(actor.tagline)
+        and not_intro_tagline(actor.tagline)
         and ActorField.TAGLINE not in locked_fields_of(actor)
     }
 
@@ -716,7 +716,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-cast-miscredit": _miscredited_names,
     "actor-borrowed-name": _borrowed_name_pages,
     "actor-page-own-rows": _outdated_own_rows,
-    "actor-name-tagline": _name_taglines,
+    "actor-name-tagline": _non_intro_taglines,
 }
 
 
