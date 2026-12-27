@@ -24,7 +24,15 @@ from .source_gap_classify import (
     UrlResult,
     role_of,
 )
-from .source_gaps import MAX_TIMER_RETRIES, failed_due_at, load_facts, scan_source_gaps, timer_due_at
+from .source_gaps import (
+    MAX_TIMER_RETRIES,
+    _failed_targets,
+    address_held_until,
+    failed_due_at,
+    load_facts,
+    scan_source_gaps,
+    timer_due_at,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -240,7 +248,10 @@ async def _item_record(
         if site not in listed and site != "local_nfo"
     ]
     record.urls = [await _url_record(store, r, fetches) for r in gap.urls]
-    next_times = [u.next_at for u in record.urls if u.next_at is not None and u.state == "transient"]
+    # 暂时失败的项什么时候再试由下面的到期时间定; 单个地址的放行时刻不等于会有人去取
+    next_times = [
+        u.next_at for u in record.urls if u.next_at is not None and u.state == "transient" and gap.state != FAILED
+    ]
     for site in gap.sites:
         if (failure := rescue.get(site.site)) is not None:
             at = next_auto_retry_at(failure, auto_retry=auto_retry_rescue, retry_max=hot.scraping.rescue_retry_max)
@@ -250,9 +261,14 @@ async def _item_record(
         record.classified_at, record.auto_retries = _aware(row.classified_at), row.auto_retries
         record.last_retry_at = _aware(row.last_retry_at) if row.last_retry_at else None
         record.last_retry_cause = row.last_retry_cause
+        due = timer_due_at(row, meta.release, now)
         if gap.state == FAILED:
-            record.auto_retries, record.max_auto_retries = row.failed_retries, len(BACKOFF)
-        if (due := timer_due_at(row, meta.release, now) or failed_due_at(row, gap)) is not None:
+            keys, redownload = _failed_targets(gap, rescue)
+            # 这里没有要再问 / 重下的 (只剩兜底补抓的站): 上限记 0, 界面不显示「已再试 0 / 3 次」
+            record.auto_retries = row.failed_retries
+            record.max_auto_retries = len(BACKOFF) if keys or redownload else 0
+            due = failed_due_at(row, gap, rescue, await address_held_until(store, gap, now))
+        if due is not None:
             next_times.append(due)
     record.next_retry_at = min(next_times, default=None)
     return record

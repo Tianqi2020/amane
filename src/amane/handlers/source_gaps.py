@@ -28,6 +28,7 @@ from ..db.models import TaskStatus
 from ..db.source_gap_models import SourceGap
 from ..db.task_group_context import as_system_origin
 from ..enums import CompletenessItem, TaskType
+from ..media.fetch_backoff import pending_backoff
 from ..media.rejections import NEW_PLACEHOLDER_DAYS, NEW_RELEASE_DAYS, RETRY_DAYS
 from ..parsing import ContentType
 from ..sources import gap_reads
@@ -119,14 +120,46 @@ def timer_due_at(row: SourceGap, release: str | None, now: datetime) -> datetime
     return base + timer_interval(row.kind, release, now)
 
 
-def failed_due_at(row: SourceGap, gap: ItemGap) -> datetime | None:
-    """暂时失败的下一次再试时刻: 距这次失败 (或上次再试、开始记录) 满当前这一档; 三档用完为 ``None``."""
+def failed_due_at(
+    row: SourceGap, gap: ItemGap, rescue: Collection[str] = (), held: datetime | None = None
+) -> datetime | None:
+    """暂时失败的下一次再试时刻: 距这次失败 (或上次再试、开始记录) 满当前这一档; 三档用完为 ``None``.
+
+    只看这里要做的事 (``_failed_targets``: 要再问的站、要重下的地址); 只剩兜底补抓的站时没有要做的, 也是 ``None``.
+    ``held`` 是要重下的地址最早放行的时刻 (``address_held_until``): 只重下图片时取两者较晚的, 免得排了任务却没发请求还计次."""
     if row.state != WAITING or gap.state != FAILED or row.failed_retries >= len(BACKOFF):
         return None
+    keys, redownload = _failed_targets(gap, rescue)
+    if not keys and not redownload:
+        return None
     moments = [row.classified_at, row.last_retry_at]
-    moments += [s.at for s in gap.sites if s.outcome in ("failed", "not_sent")]
-    moments += [u.at for u in gap.urls if u.state == "transient"]
-    return max(_aware(m) for m in moments if m is not None) + BACKOFF[row.failed_retries]
+    moments += [s.at for s in gap.sites if s.site in keys and s.outcome in ("failed", "not_sent")]
+    if redownload:
+        moments += [u.at for u in gap.urls if u.state == "transient"]
+    due = max(_aware(m) for m in moments if m is not None) + BACKOFF[row.failed_retries]
+    return max(due, _aware(held)) if held is not None and not keys else due
+
+
+async def address_held_until(store: SourcesStore | None, gap: ItemGap, now: datetime) -> datetime | None:
+    """这一项要重下的地址是否全被各自的再试间隔挡着 (``media/fetch_backoff.py``): 是则返回最早放行的时刻.
+
+    有任何一个现在就能取、还有没下过的地址或资源兜底一时失败, 都返回 ``None``. 预告片不走图片的再试间隔."""
+    if store is None or gap.item is CompletenessItem.TRAILER:
+        return None
+    if any(u.state == "untried" for u in gap.urls) or any(status == "transient" for _n, status in gap.resources):
+        return None
+    moments: list[datetime] = []
+    for url in {u.url for u in gap.urls if u.state == "transient"}:
+        try:
+            history = await store.resource_fetch_history(url)
+        except Exception:
+            logger.warning("resource fetch history not read", url=url, exc_info=True)
+            return None
+        wait = pending_backoff(history, now=now)
+        if wait is None:
+            return None
+        moments.append(wait.until)
+    return min(moments, default=None)
 
 
 def _failed_targets(gap: ItemGap, rescue: Collection[str]) -> tuple[set[str], bool]:
@@ -153,6 +186,8 @@ class FilmScan:
     """盘点之后的记录 (项 → 行)."""
     rescue: frozenset[str] = frozenset()
     """有未解决兜底失败记录的站."""
+    held: dict[str, datetime] = field(default_factory=dict)
+    """项 → 要重下的地址最早放行的时刻 (只在排再试时填)."""
 
 
 @dataclass
@@ -417,7 +452,7 @@ def _plan_retry(film: FilmScan, now: datetime, asked_elsewhere: Collection[str])
                     redownload = True
                 elif candidates:
                     keys = candidates
-            elif (due := failed_due_at(row, gap)) is not None and now >= due:
+            elif (due := failed_due_at(row, gap, film.rescue, film.held.get(name))) is not None and now >= due:
                 cause, failed = CAUSE_TIMER, True
                 keys, redownload = _failed_targets(gap, film.rescue)
         if cause is None or (not keys and not redownload):
@@ -481,6 +516,12 @@ async def queue_source_gap_retries(
             if gap is not None and row.state in _LIVE and _new_targets(row, gap):
                 row.considered = gap.considered
                 handled.append(row)
+        for name, row in film.rows.items():
+            gap = film.gaps.get(CompletenessItem(name))
+            if gap is None or row.state != WAITING or gap.state != FAILED:
+                continue
+            if (held := await address_held_until(store, gap, stamp)) is not None:
+                film.held[name] = held
         if (plan := _plan_retry(film, stamp, asked)) is not None:
             plans.append((film, plan))
     await repo.save_source_gaps(handled)
@@ -504,11 +545,19 @@ async def queue_source_gap_retries(
             break
         if film.metadata_id not in with_file or film.number.upper() in busy:
             continue
-        only_download = plan.redownload and not plan.sites
-        if only_download and redownloads >= image_limit:
+        if not plan.sites and plan.redownload and redownloads >= image_limit:
             continue
         sites = [site for site in sorted(plan.sites) if allowance.take(site)]
-        if plan.sites and not sites and not plan.redownload:
+        # 要问的站这一轮一个名额都没有 (暂停 / 预算), 又没有哪一项能记成「这一档做过了」: 不排,
+        # 免得站点暂停期间每个整点都排一个只下图片的任务.
+        if (
+            plan.sites
+            and not sites
+            and not any(not keys or any(k.startswith(RESOURCE_PREFIX) for k in keys) for keys in plan.rows.values())
+        ):
+            continue
+        only_download = plan.redownload and not sites
+        if only_download and redownloads >= image_limit:
             continue
         parts = {ScrapePart.images} if plan.images_only else set[ScrapePart]()
         if not parts and not sites:
