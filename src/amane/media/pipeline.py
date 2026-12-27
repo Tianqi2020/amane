@@ -189,8 +189,10 @@ async def _hd_candidates_first(
     高清图本来就排首位、或没有可比的普通图时不为此下载."""
     if not any(is_hd_host(u) for u in urls[1:]) or not (normal_long or any(map(is_dmm_normal, urls))):
         return urls
-    # 首张是现在用的图, 一并下下来比大小; 别的来源只看缓存里已有的尺寸
-    for url in dict.fromkeys([urls[0], *(u for u in urls if is_hd_host(u) or is_dmm_normal(u))]):
+    # 首张是现在用的图, 一并下下来比大小; 它本来就不提前 (降级 / 带水印) 时不当门槛, 不为此下载.
+    # 别的来源只看缓存里已有的尺寸. (宣传横幅要下到尺寸才认得出, 照下.)
+    front = [] if urls[0] in excluded else urls[:1]
+    for url in dict.fromkeys([*front, *(u for u in urls if is_hd_host(u) or is_dmm_normal(u))]):
         await store.acquire(url, client, recheck_hours=None, kind=kind, size_policy=size_policy)
     return hd_first(urls, await cached_sizes(store, urls), excluded=excluded, normal_long=normal_long)
 

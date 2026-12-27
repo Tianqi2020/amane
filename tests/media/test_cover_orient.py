@@ -24,6 +24,8 @@ from amane.media.cover_orient import (
     placeholder_urls,
     poster_crop_origin,
 )
+from amane.media.pipeline import _hd_candidates_first
+from amane.media.placeholders import size_policy_from_config
 from amane.net.http import WebClient
 from amane.parsing import ContentType
 
@@ -473,6 +475,26 @@ def test_hd_first_never_swaps_in_a_smaller_image() -> None:
     assert hd_first([other, pics, aws], {**sizes, other: (2184, 1468)}) == [aws, other, pics]
     # 首张本来就不提前 (降级 / 带水印) 时不拿它当现用图
     assert hd_first([other, pics, aws], sizes, excluded={other}) == [aws, other, pics]
+
+
+@pytest.mark.parametrize("excluded", [True, False])
+@pytest.mark.asyncio
+async def test_hd_pass_does_not_fetch_an_excluded_first_cover(resource_store: ResourceStore, excluded: bool) -> None:
+    first = "https://img.example.test/a.jpg"
+    urls = [first, f"{_PICS}/abc00001pl.jpg", f"{_AWS}/abc00001pl.jpg"]
+    client = FakeClient({first: JACKET, urls[1]: JACKET, urls[2]: HD_J})
+
+    out = await _hd_candidates_first(
+        urls,
+        resource_store,
+        cast("WebClient", client),
+        kind="cover",
+        size_policy=size_policy_from_config(HotSettings().scraping),
+        excluded={first} if excluded else set(),
+    )
+
+    assert out[0] == urls[2]
+    assert (await resource_store.resolve(first) is None) is excluded
 
 
 @pytest.mark.asyncio
