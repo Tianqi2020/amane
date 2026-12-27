@@ -1,5 +1,8 @@
 """孤儿分类实体: 判定 (被引用 / 用户动过) 与删除."""
 
+from pathlib import Path
+from typing import Any
+
 import pytest
 from sqlalchemy import delete, update
 from sqlmodel import col, select
@@ -21,6 +24,9 @@ from amane.db.models import (
     FacetRuleAction,
     MetadataActor,
     MetadataTag,
+    NfoFieldReview,
+    NfoReviewChoice,
+    NfoReviewStatus,
     Publisher,
     Series,
     SeriesCatalog,
@@ -37,9 +43,15 @@ from amane.db.repos import OrphanCleanupBusy
 from amane.db.repos.orphans import OrphanKindScan, scan_orphans
 from amane.db.repository import Repository
 from amane.db.undo_models import UndoRecord
-from amane.enums import ActorGender
+from amane.enums import ActorGender, MetadataField
 from amane.operator_context import as_task
+from amane.undo import UndoWriteError, capture
 from amane.undo.rows import find_row, insert_row
+
+
+def _must_str(value: str | None) -> str:
+    assert value is not None
+    return value
 
 
 def _must(value: int | None) -> int:
@@ -675,7 +687,7 @@ async def test_film_rewrite_records_removed_actor_and_it_can_be_restored(repo: R
 
     assert await repo.get_actors_by_names(["わかな"]) == []
     [record] = await _orphan_records(repo)
-    assert (record.title, record.entity, record.entity_id) == ("清掉空条目: 演员 わかな", "actors", old_id)
+    assert (record.title, record.entity, record.entity_id) == ("写 SGA-139 时清掉空条目: 演员 わかな", "actors", old_id)
     assert record.origin == "task:7"
     stored = await repo.get_undo_record(_must(record.id))
     assert stored is not None and stored[1] is not None  # 留档文件没有被丢掉
@@ -694,7 +706,11 @@ async def test_manual_edit_records_removed_entries(repo: Repository) -> None:
     await repo.update_metadata(_must(meta.id), mode=WriteMode.MANUAL, series="新系列", tags=[])
 
     records = await _orphan_records(repo)
-    assert sorted(r.title for r in records) == ["清掉空条目: 标签 旧标签", "清掉空条目: 系列 旧系列"]
+    assert sorted(r.title for r in records) == [
+        "写 AAA-020 时清掉空条目: 标签 旧标签",
+        "写 AAA-020 时清掉空条目: 系列 旧系列",
+    ]
+    assert {r.action for r in records} == {"prune_orphans"}
     for record in records:
         stored = await repo.get_undo_record(_must(record.id))
         assert stored is not None and stored[1] is not None
@@ -713,7 +729,7 @@ async def test_replacing_costar_records_records_removed_actor_and_it_can_be_rest
 
     assert await repo.get_actors_by_names(["待审旧名"]) == []
     [record] = await _orphan_records(repo)
-    assert record.title == "清掉空条目: 演员 待审旧名"
+    assert record.title == "SGA-140 共演处置时清掉空条目: 演员 待审旧名"
     stored = await repo.get_undo_record(_must(record.id))
     assert stored is not None and stored[1] is not None
     assert [line["number"] for line in logs if line["event"] == "empty entry removed"] == ["SGA-140"]
@@ -726,13 +742,14 @@ async def test_replacing_costar_records_records_removed_actor_and_it_can_be_rest
 @pytest.mark.asyncio(loop_scope="function")
 async def test_name_sync_cleanup_records_removed_scalar_entities(repo: Repository) -> None:
     """台账 Q290 同类: 名字同步 / 撤回清掉的片商条目也进修改记录."""
-    await _add(repo, Studio(name="旧牌子"))
+    await _add(repo, Studio(name="旧牌子"), _review(["旧牌子", "别的"], kind=FacetKind.STUDIO))
 
     with as_task(8), capture_logs() as logs:
         assert await repo.delete_unused_scalar_entities(FacetKind.STUDIO, {"旧牌子"}) == ["旧牌子"]
 
     [record] = await _orphan_records(repo)
-    assert (record.title, record.origin) == ("清掉空条目: 片商 旧牌子", "task:8")
+    assert (record.title, record.origin) == ("名字同步时清掉空条目: 片商 旧牌子", "task:8")
+    assert (await _reviews(repo))["旧牌子、别的"][0] is FacetDedupStatus.PENDING  # 名字同步不动待审
     assert [line["name"] for line in logs if line["event"] == "empty entry removed"] == ["旧牌子"]
     result = await repo.restore_undo(_must(record.id))
     assert result is not None and not result.missing
@@ -743,7 +760,7 @@ async def test_name_sync_cleanup_records_removed_scalar_entities(repo: Repositor
 @pytest.mark.asyncio(loop_scope="function")
 async def test_tag_rewrites_record_removed_tags(repo: Repository) -> None:
     meta = await repo.upsert_metadata("AAA-030", tags=["改前标签"])
-    await _add(repo, Tag(name="无片标签"))
+    await _add(repo, Tag(name="无片标签"), _review(["无片标签", "改前标签"], kind=FacetKind.TAG))
 
     await repo.set_film_tags(
         [MetadataFacetChange(metadata_id=_must(meta.id), before=["改后标签"], after=["改前标签"])], source="x"
@@ -751,10 +768,104 @@ async def test_tag_rewrites_record_removed_tags(repo: Repository) -> None:
     assert await repo.delete_unlinked_tags(["无片标签", "改后标签"]) == 1
 
     records = await _orphan_records(repo)
-    assert sorted(r.title for r in records) == ["清掉空条目: 标签 改前标签", "清掉空条目: 标签 无片标签"]
+    assert sorted(r.title for r in records) == [
+        "改标签时清掉空条目: 标签 改前标签",
+        "改标签时清掉空条目: 标签 无片标签",
+    ]
+    assert (await _reviews(repo))["无片标签、改前标签"][0] is FacetDedupStatus.PENDING  # 改标签不动待审
     for record in records:
         result = await repo.restore_undo(_must(record.id))
         assert result is not None and not result.missing
     async with repo._session() as session:
         names = sorted(t.name for t in (await session.exec(select(Tag))).all())
     assert names == sorted(["改前标签", "改后标签", "无片标签"])
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("failing_write", [1, 2], ids=["capture", "stage"])
+async def test_archive_write_failure_skips_cleanup_and_keeps_the_film_write(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch, failing_write: int
+) -> None:
+    """留档写不进: 这次不清条目 (没删就没有「删了没记录」), 影片照常写入."""
+    meta = await repo.upsert_metadata("AAA-040", series="旧系列")
+    await _add(repo, _review(["旧系列", "别的系列"]))
+    real = capture.write_archive
+    calls: list[Path] = []
+
+    def write(directory: Path, name: str, body: dict[str, Any]) -> int:
+        calls.append(directory / name)
+        if len(calls) == failing_write:
+            raise UndoWriteError("disk full")
+        return real(directory, name, body)
+
+    monkeypatch.setattr(capture, "write_archive", write)
+    with capture_logs() as logs:
+        await repo.upsert_metadata("AAA-040", series="新系列")
+
+    stored = await repo.get_metadata(_must(meta.id))
+    assert stored is not None and stored.series == "新系列"
+    async with repo._session() as session:
+        assert sorted(s.name for s in (await session.exec(select(Series))).all()) == sorted(["新系列", "旧系列"])
+    assert await _orphan_records(repo) == []
+    assert (await _reviews(repo))["旧系列、别的系列"] == (FacetDedupStatus.PENDING, "原理由")
+    assert len(calls) == failing_write and not any(path.exists() for path in calls)
+    events = [entry["event"] for entry in logs]
+    assert "empty entry cleanup skipped, undo archive not written" in events
+    assert "empty entry removed" not in events
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_restoring_a_cleanup_brings_the_withdrawn_review_back(repo: Repository) -> None:
+    await repo.upsert_metadata("AAA-041", series="旧系列")
+    await _add(repo, _review(["旧系列", "别的系列"]))
+
+    await repo.upsert_metadata("AAA-041", series="新系列")
+    assert (await _reviews(repo))["旧系列、别的系列"][0] is FacetDedupStatus.WITHDRAWN
+
+    [record] = await _orphan_records(repo)
+    result = await repo.restore_undo(_must(record.id))
+    assert result is not None and not result.missing
+    assert (await _reviews(repo))["旧系列、别的系列"] == (FacetDedupStatus.PENDING, "原理由")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_resolving_an_nfo_review_keeps_the_cleanup_record(repo: Repository) -> None:
+    """``resolve_nfo_review`` 的事务由另一条记录提交, 清理记录的留档同样要保住."""
+    meta = await repo.upsert_metadata("AAA-042", studio="旧牌子")
+    await repo.replace_nfo_reviews(
+        _must(meta.id),
+        [
+            NfoFieldReview(
+                metadata_id=0,
+                field=MetadataField.STUDIO,
+                status=NfoReviewStatus.PENDING,
+                nfo_value="旧牌子",
+                online_value="新牌子",
+            )
+        ],
+    )
+    rows, _ = await repo.list_nfo_reviews(metadata_id=_must(meta.id))
+
+    await repo.resolve_nfo_review(_must(rows[0].review.id), NfoReviewChoice.ONLINE, {"studio": "新牌子"})
+
+    [record] = await _orphan_records(repo)
+    assert record.title == "写 AAA-042 时清掉空条目: 片商 旧牌子"
+    stored = await repo.get_undo_record(_must(record.id))
+    assert stored is not None and stored[1] is not None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_large_cleanup_is_recorded_in_batches(repo: Repository) -> None:
+    tags = [f"批量标签{i:03d}" for i in range(201)]
+    meta = await repo.upsert_metadata("AAA-043", tags=tags)
+
+    await repo.update_metadata(_must(meta.id), mode=WriteMode.MANUAL, tags=[])
+
+    records = await _orphan_records(repo)
+    assert len(records) == 2 and len({r.batch for r in records}) == 1 and records[0].batch
+    for record in records:
+        stored = await repo.get_undo_record(_must(record.id))
+        assert stored is not None and stored[1] is not None
+    await repo.restore_undo_batch(_must_str(records[0].batch))
+    async with repo._session() as session:
+        assert sorted(t.name for t in (await session.exec(select(Tag))).all()) == tags

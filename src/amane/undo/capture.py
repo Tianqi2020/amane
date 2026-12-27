@@ -2,10 +2,12 @@
 
 import asyncio
 import uuid
-from collections.abc import AsyncGenerator, Iterable, Mapping
+from collections.abc import AsyncGenerator, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager, suppress
 from typing import Any
 
+from sqlalchemy import event
+from sqlalchemy.orm import Session
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..db.undo_models import UndoRecord
@@ -265,6 +267,28 @@ class Staged:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
         self._recorders: list[Recorder] = []
+        self._on_commit: list[Callable[[], None]] = []
+
+    def on_commit(self, callback: Callable[[], None]) -> None:
+        """事务提交成功后调一次; 回滚则不调."""
+        self._on_commit.append(callback)
+
+    def committed_by_session(self) -> None:
+        """``staged`` 挂在会话上: 不管事务由谁提交, 提交后这些记录的留档都保住."""
+        self.keep()
+        callbacks, self._on_commit = self._on_commit, []
+        for callback in callbacks:
+            callback()
+
+    def mark(self) -> int:
+        """配 ``discard_since``: 保存点前记下位置."""
+        return len(self._recorders)
+
+    def discard_since(self, mark: int) -> None:
+        """保存点回滚后: 丢掉 ``mark`` 之后建的记录和留档."""
+        for recorder in self._recorders[mark:]:
+            recorder.discard()
+        del self._recorders[mark:]
 
     def new(self, **record: Any) -> Recorder:
         recorder = Recorder(self._session, UndoRecord(**record), None)
@@ -272,7 +296,7 @@ class Staged:
         return recorder
 
     def keep(self) -> None:
-        """事务交给别人提交时 (同一事务里另有一条记录, 由它 ``commit``), 提交前调用: 之后不再丢留档."""
+        """之后不再丢留档. 提交中途被取消时提交可能已经做完, 所以要在提交前调用."""
         for recorder in self._recorders:
             recorder.committed = True  # 同 ``Recorder.commit``; 真没提交成的留档由启动核对清掉
 
@@ -289,9 +313,17 @@ class Staged:
 @asynccontextmanager
 async def staged(session: AsyncSession) -> AsyncGenerator[Staged]:
     group = Staged(session)
+    target = session.sync_session
+
+    def committed(current: Session) -> None:
+        if not current.in_nested_transaction():  # 释放保存点也派发这个事件, 那时还没提交
+            group.committed_by_session()
+
+    event.listen(target, "after_commit", committed)
     try:
         yield group
     finally:
+        event.remove(target, "after_commit", committed)
         group.discard()
 
 

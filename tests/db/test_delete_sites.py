@@ -1,6 +1,7 @@
 """(fork) 程序里能删到影片、媒体文件、演员这三张表的地方都要归类: 备份按条目比, 没登记的删除会被当成数据无故不见.
 
 新加了删除语句这里就会红: 删的是这三张表就先调 ``db/removal_log`` 里的 ``record_*``, 标 ``RECORDS``; 删别的表标 ``OTHER``.
+删的是分类条目 (演员 / 导演 / 标签 / 片商 / 发行商 / 系列 / 用户标签) 的, 另在 ``FACET_DELETE_SITES`` 写明修改记录由谁记 (台账 Q290).
 """
 
 from __future__ import annotations
@@ -14,6 +15,8 @@ import amane
 
 ROOT = Path(amane.__file__).parent
 TRACKED = frozenset({"Metadata", "MediaFile", "Actor"})
+FACET_MODELS = frozenset({"Actor", "Director", "Tag", "Studio", "Publisher", "Series", "UserTag"})
+FACET_SQL = re.compile(r"\s*DELETE FROM (actors|directors|tags|studios|publishers|series|user_tags)\b")
 RECORDS = "records"
 """删这三张表的行, 函数里登记了."""
 OTHER = "other"
@@ -111,10 +114,11 @@ SITES: dict[tuple[str, str], tuple[int, str]] = {
 }
 
 
-def _sites() -> tuple[Counter[tuple[str, str]], set[tuple[str, str]]]:
-    """``({(文件, 函数): 删除语句条数}, 其中函数里调了 record_* 的)``; 删写明了别的模型的不算."""
+def _sites() -> tuple[Counter[tuple[str, str]], set[tuple[str, str]], set[tuple[str, str]]]:
+    """``({(文件, 函数): 删除语句条数}, 其中函数里调了 record_* 的, 写明删分类条目的)``; 删写明了别的模型的不算."""
     found: Counter[tuple[str, str]] = Counter()
     recording: set[tuple[str, str]] = set()
+    facets: set[tuple[str, str]] = set()
     for path in ROOT.rglob("*.py"):
         rel = path.relative_to(ROOT).as_posix()
         if "migrations" in rel:
@@ -126,6 +130,8 @@ def _sites() -> tuple[Counter[tuple[str, str]], set[tuple[str, str]]]:
             for node in ast.walk(function):
                 if isinstance(node, ast.Constant) and isinstance(node.value, str):
                     found[key] += bool(re.match(r"\s*DELETE FROM", node.value))
+                    if FACET_SQL.match(node.value):
+                        facets.add(key)
                 if not isinstance(node, ast.Call):
                     continue
                 func = node.func
@@ -144,17 +150,19 @@ def _sites() -> tuple[Counter[tuple[str, str]], set[tuple[str, str]]]:
                 if on in ("router", "self._api", "ctx.connection.api"):  # 接口路由与网盘接口, 不是数据库
                     continue
                 target = ast.unparse(node.args[0])
-                if target[:1].isupper() and target.isidentifier() and target not in TRACKED:
+                if target[:1].isupper() and target.isidentifier() and target not in TRACKED | FACET_MODELS:
                     continue
                 found[key] += 1
-    return +found, recording
+                if target in FACET_MODELS:
+                    facets.add(key)
+    return +found, recording, facets
 
 
 def test_every_delete_that_can_reach_tracked_tables_is_classified() -> None:
-    found, recording = _sites()
+    found, recording, _ = _sites()
 
     assert dict(found) == {key: count for key, (count, _) in SITES.items()}, (
-        "新加、挪走或删掉了删除语句: 归类后更新这张表"
+        "新加、挪走或删掉了删除语句: 归类后更新这张表; 删的是分类条目的另填 FACET_DELETE_SITES"
     )
     assert {key for key, (_, kind) in SITES.items() if kind == RECORDS} <= recording
 
@@ -192,12 +200,6 @@ def test_scanned_orphan_delete_is_only_reached_through_undo_record() -> None:
         assert captured and min(captured) < min(deleted), "删之前先取前像记进撤销记录"
 
 
-_FACET_ARGS = frozenset(
-    {"Actor", "Director", "Tag", "Studio", "Publisher", "Series", "UserTag"}
-    | {"model", "entity", "spec.entity", "source", "src", "tag", "new"}
-)
-"""删分类条目 (演员 / 导演 / 标签 / 片商 / 发行商 / 系列 / 用户标签) 时 ``delete(...)`` 里写的东西."""
-
 FACET_DELETE_SITES: dict[tuple[str, str], str] = {
     ("db/repos/orphans.py", "_delete_scanned"): "清空条目: 只经 _delete_recorded (有撤销记录)",
     ("db/repos/facets.py", "batch_delete_facets"): "用户批量删除: facet_delete 记录",
@@ -214,21 +216,8 @@ FACET_DELETE_SITES: dict[tuple[str, str], str] = {
 
 
 def test_every_facet_entry_delete_is_classified() -> None:
-    """台账 Q290: 程序删分类条目要留撤销记录; 新的删除点在这里写明归类."""
-    found: set[tuple[str, str]] = set()
-    for path in ROOT.rglob("*.py"):
-        rel = path.relative_to(ROOT).as_posix()
-        if "migrations" in rel:
-            continue
-        for function in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            for node in ast.walk(function):
-                if not isinstance(node, ast.Call) or len(node.args) != 1:
-                    continue
-                func = node.func
-                name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-                if name in ("delete", "sqla_delete", "sa_delete") and ast.unparse(node.args[0]) in _FACET_ARGS:
-                    found.add((rel, function.name))
+    """台账 Q290: 程序删分类条目要留撤销记录. 写明模型或表名的删除自动认出; 按变量删的靠上面 ``SITES`` 条数变红时人工归类."""
+    found, _, facets = _sites()
 
-    assert found == set(FACET_DELETE_SITES), "清空条目一律经 ``prune_recorded``; 别的删除在表里写明原因"
+    assert facets <= set(FACET_DELETE_SITES), "清空条目一律经 ``prune_recorded``; 别的删除在表里写明原因"
+    assert set(FACET_DELETE_SITES) <= set(found), "表里的删除点已经不存在"

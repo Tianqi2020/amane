@@ -589,9 +589,15 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
             await acquire_write_lock(session)
             [scan] = await scan_orphans(session, [kind])
             hits = [item for item in scan.items if item.name in wanted]
-            await prune_recorded(session, [OrphanKindScan(kind=kind, items=hits)], records, None)
+            done = await prune_recorded(
+                session,
+                [OrphanKindScan(kind=kind, items=hits)],
+                records,
+                context="名字同步时清掉",
+                withdraw_reviews=False,
+            )
             await records.commit()
-        return [item.name for item in hits]
+        return [item.name for item in hits] if done else []
 
     async def replace_auto_rules(
         self, kind: FacetKind, desired: Mapping[str, tuple[str, dict[str, Any]]], *, task_id: int | None = None

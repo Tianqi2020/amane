@@ -341,8 +341,12 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 scans = await scan_orphans(
                     session, [FacetKind.ACTOR], only={FacetKind.ACTOR: dropped_names}, keep_scraped_actors=True
                 )
-                number = (await session.exec(select(Metadata.number).where(col(Metadata.id) == metadata_id))).first()
-                await prune_recorded(session, scans, records, number or "")
+                if any(scan.items for scan in scans):
+                    number = (
+                        await session.exec(select(Metadata.number).where(col(Metadata.id) == metadata_id))
+                    ).first()
+                    context = f"{number} 共演处置时清掉" if number else "共演处置时清掉"
+                    await prune_recorded(session, scans, records, context=context, number=number)
             await records.commit()
 
     async def actor_strong_links(self, pairs: Sequence[tuple[str, str]]) -> dict[tuple[str, str], str]:

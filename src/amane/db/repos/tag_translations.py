@@ -4,7 +4,7 @@ import re
 from collections.abc import Sequence
 
 from sqlalchemy import delete as sqla_delete
-from sqlalchemy import func, or_
+from sqlalchemy import exists, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -59,13 +59,15 @@ _KANA_OR_LATIN = re.compile(r"[぀-ヿ･-ﾟA-Za-z]")
 async def _drop_unlinked_tags(session: AsyncSession, records: Staged, names: Sequence[str]) -> int:
     """(fork) ``names`` 里没有影片关联、也不是收藏的标签实体删掉并记进撤销记录; 不提交. 返回删除数."""
     items: list[OrphanEntity] = []
+    linked = exists().where(col(MetadataTag.tag_id) == col(Tag.id))
     for part in chunks(list(names)):
-        for tag in (await session.exec(select(Tag).where(col(Tag.name).in_(part)))).all():
-            linked = (await session.exec(select(MetadataTag.metadata_id).where(MetadataTag.tag_id == tag.id))).first()
-            if linked is None and not tag.is_favorite and tag.id is not None:
-                items.append(OrphanEntity(id=tag.id, name=tag.name))
-    await prune_recorded(session, [OrphanKindScan(kind=FacetKind.TAG, items=items)], records, None)
-    return len(items)
+        stmt = select(Tag).where(col(Tag.name).in_(part), col(Tag.is_favorite).is_not(True), ~linked)
+        items += [
+            OrphanEntity(id=tag.id, name=tag.name) for tag in (await session.exec(stmt)).all() if tag.id is not None
+        ]
+    scans = [OrphanKindScan(kind=FacetKind.TAG, items=items)]
+    done = await prune_recorded(session, scans, records, context="改标签时清掉", withdraw_reviews=False)
+    return len(items) if done else 0
 
 
 class TagTranslationsRepoMixin(RepositoryMixinBase):
