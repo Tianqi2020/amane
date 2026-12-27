@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     from amane.db.repos.transcode import TranscodeChanges
     from amane.db.repository import Repository
     from amane.handlers import TaskResult, TranscodeReplaceResult
+    from amane.media import ResourceStore
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
 
@@ -63,6 +64,7 @@ class Shelf:
     output: Path
     media: MediaFile
     hot: HotSettings
+    store: ResourceStore
     job_ids: list[int] = field(default_factory=list)
 
     async def job(self, **changes: object) -> TranscodeJob:
@@ -85,7 +87,7 @@ class Shelf:
         return job
 
     async def replace(self, *jobs: TranscodeJob, restore: bool = False) -> TaskResult[TranscodeReplaceResult]:
-        handler = TranscodeReplaceHandler(self.repo, self.hot)
+        handler = TranscodeReplaceHandler(self.repo, self.hot, resource_store=self.store)
         return await handler.handle(TranscodeReplacePayload(job_ids=[job.id or 0 for job in jobs], restore=restore))
 
     async def registered(self) -> tuple[str, int | None, str | None, float | None]:
@@ -99,12 +101,17 @@ class Shelf:
         return row
 
     def files(self) -> dict[str, bytes]:
-        found = (path for path in self.library.parent.rglob("*") if path.is_file())
+        """除开存下来的旧刮削内容 (``test_turn.py`` 里看)."""
+        found = (
+            path
+            for path in self.library.parent.rglob("*")
+            if path.is_file() and not (path.suffix == ".nfo" and path.is_relative_to(self.keep))
+        )
         return {path.relative_to(self.library.parent).as_posix(): path.read_bytes() for path in found}
 
 
 @pytest_asyncio.fixture(loop_scope="function")
-async def shelf(repo: Repository, tmp_path: Path) -> Shelf:
+async def shelf(repo: Repository, tmp_path: Path, resource_store: ResourceStore) -> Shelf:
     library, keep, output = (tmp_path / "disk" / name for name in ("lib", "keep", "out/ABC-123.mp4"))
     old = library / "ABC-123" / "ABC-123.mp4"
     for folder in (old.parent, keep, output.parent):
@@ -112,13 +119,13 @@ async def shelf(repo: Repository, tmp_path: Path) -> Shelf:
     old.write_bytes(OLD)
     old.with_suffix(".nfo").write_bytes(b"nfo")
     output.write_bytes(NEW)
-    row = await repo.create_library("lib", str(library))
+    row = await repo.create_library("lib", str(library), write_nfo=False)
     film = await repo.upsert_metadata("ABC-123")
     media = await repo.create_media_file(
         row.id or 0, path=str(old), size=len(OLD), oshash="ff", metadata_id=film.id, duration=60.0
     )
     hot = HotSettings.model_validate({"transcode": {"replaced_folder": str(keep)}})
-    return Shelf(repo, library, keep, old, output, media, hot)
+    return Shelf(repo, library, keep, old, output, media, hot, resource_store)
 
 
 UNTOUCHED = {"lib/ABC-123/ABC-123.mp4": OLD, "lib/ABC-123/ABC-123.nfo": b"nfo", "out/ABC-123.mp4": NEW}

@@ -17,8 +17,16 @@ from amane.cloud115.jobs.records import JobFile, JobPlan, plan_of
 from amane.config.manager import DiscardConfig
 from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobProblem, Cloud115JobStatus
 from amane.db.repos import HoldEntry
-from amane.db.transcode_models import TranscodeJob, TranscodeOrigin, TranscodeStatus, TranscodeStep
+from amane.db.transcode_models import (
+    SavedFile,
+    TranscodeJob,
+    TranscodeOrigin,
+    TranscodeStatus,
+    TranscodeStep,
+    TurnStage,
+)
 from amane.library.pack_io import MEDIA_NAME
+from amane.transcode.records import turn_of
 
 from ..repack.bench import KEY, VIDEO
 
@@ -256,3 +264,52 @@ async def test_a_refused_pack_gives_its_key_back(bench: JobBench, tmp_path: Path
     assert pack.retired_at is not None and not list((tmp_path / "bench").rglob("*.rar"))
     assert await bench.service.retry(job.id or 0)
     assert (await bench.settled(job)).status == Cloud115JobStatus.DONE
+
+
+async def test_sends_the_old_one_then_the_new_one_and_confirms(bench: JobBench, tmp_path: Path) -> None:
+    folder = tmp_path / "lib" / "ABC-123"
+    folder.mkdir(parents=True)
+    video, nfo = folder / "ABC-123.mp4", folder / "ABC-123.nfo"
+    video.write_bytes(VIDEO + b"old")
+    nfo.write_bytes(b"old nfo")
+    library = await bench.repo.create_library("lib", str(folder.parent))
+    film = await bench.repo.upsert_metadata("ABC-123")
+    media = await bench.repo.create_media_file(library.id or 0, path=str(video), size=1, metadata_id=film.id)
+    row = await _replaced(bench, tmp_path, media_file_id=media.id, replaced_at=None)
+    keep = tmp_path / "keep" / "ABC-123"
+    keep.mkdir(parents=True)
+    saved: list[SavedFile] = []
+    for source in (video, nfo):
+        copy = keep / source.name
+        copy.write_bytes(source.read_bytes())
+        sha1 = hashlib.sha1(source.read_bytes(), usedforsecurity=False).hexdigest().upper()
+        saved.append(
+            SavedFile(
+                name=source.name,
+                path=str(copy),
+                size=copy.stat().st_size,
+                sha1=sha1,
+                mtime_ns=1,
+                video=source == video,
+            )
+        )
+    await bench.repo.change_transcode_turn(row.id or 0, frm=None, stage=TurnStage.SAVED, folder=str(keep), files=saved)
+
+    job = await bench.settled(await _queue(bench))
+
+    assert (job.status, job.problem, job.detail) == (Cloud115JobStatus.DONE, None, None)
+    turn = turn_of(await _now(bench, row))
+    assert turn.stage == TurnStage.ARCHIVED and turn.old is not None and turn.old.extras is not None
+    assert "v00" in turn.old.video.path and turn.old.extras.path.endswith(".data")
+    assert {turn.old.video.path, turn.old.extras.path} <= bench.on_cloud()
+
+    video.write_bytes(Path(row.output or "").read_bytes())
+    nfo.write_bytes(b"new nfo")
+    await bench.repo.change_transcode_turn(row.id or 0, frm=None, stage=TurnStage.WRITTEN)
+    job = await bench.settled(await _queue(bench))
+
+    assert (job.status, job.problem, job.detail) == (Cloud115JobStatus.DONE, None, None)
+    turn = turn_of(await _now(bench, row))
+    assert turn.stage == TurnStage.CONFIRMED and turn.new is not None and turn.new.extras is not None
+    assert "v01" in turn.new.video.path
+    assert len(bench.on_cloud()) == 4
