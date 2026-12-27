@@ -694,3 +694,21 @@ class TestChallengeFallsBackToBrowser:
         rendered.clear()
         assert await crawler.fetch(_query("RCTD-072")) is not None
         assert web.request.await_count == 1 and len(rendered) == 2
+
+
+@pytest.mark.parametrize(
+    ("cast_rows", "actors"),
+    [("<tr><th>出演</th><td>架空花子</td><th>出演</th><td>架空桃子</td></tr>", ["架空花子", "架空桃子"]), ("", [])],
+)
+def test_product_page_with_and_without_cast_column(cast_rows: str, actors: list[str]) -> None:
+    """假页面: 有出演栏的和没有出演栏、标题里也不写出演者的."""
+    text = (
+        "<html><head><title>駿河屋 -【アダルト】<中古>架空の作品タイトル（ＡＶ）</title></head><body>"
+        "<table class='tbl_product_info'><tr><th>型番</th><td>3ZZAB-014</td></tr>"
+        f"{cast_rows}</table></body></html>"
+    )
+
+    product = parse_product(text, _detail("1"))
+
+    assert product is not None and product.actors == actors
+    assert model_rank(product.model, "ZZAB-014") == 1
