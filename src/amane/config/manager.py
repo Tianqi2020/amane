@@ -210,7 +210,7 @@ _DEFAULT_RESCUE_ROUTES: dict[ContentType, list[SiteName]] = {
         SiteName.AVWIKI_PERFECT,  # (fork) avwiki_perfect: 只补演员 (素人系品番), 追加在 javdatabase 之后
         SiteName.JAVTRAILERS,  # (fork) javtrailers: 日文标题 / 发售日 / 片长 / 演员 / 封面 / 剧照兜底, 追加在 avwiki_perfect 之后
         SiteName.SURUGAYA,  # (fork) surugaya: 标题 / 片商 / 发售日 / 演员 / 简介 / 竖版封面兜底 (要日本出口), 追加在 javtrailers 之后
-        SiteName.JAV321,  # (fork) jav321: 只补简介, 追加在 surugaya 之后
+        SiteName.JAV321,  # (fork) jav321: 补简介与缺演员时的演员, 追加在 surugaya 之后
         SiteName.JPTT,  # (fork) jptt: 只补封面 (各站封面都没下到时), 追加在 jav321 之后
     ],
     # (fork) 素人 (``ContentType.AMATEUR``) 之前没有兜底链: 只放 avwiki_perfect (按厂牌页查 MGS 素人品番的女优).
@@ -1074,7 +1074,7 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     SiteName.JAVTRAILERS: {"use_proxy": False, "rate_limit": 0.2},
     # (fork) surugaya 要日本出口 (直连是 Cloudflare 质询): 不设 use_proxy / proxy, 与 dmm / mgstage 一样走全局代理, 用户在站点设置里填日本 HTTP 代理; 约每 6 秒一次.
     SiteName.SURUGAYA: {"rate_limit": 1 / 6},
-    # (fork) jav321 只当简介兜底 (第三段, 缺简介时才请求), 约每 5 秒一次; 一部片 2 次请求 (检索表单 + 详情页).
+    # (fork) jav321 只当兜底 (第三段, 缺简介或缺演员时才请求), 约每 5 秒一次; 一部片 2 次请求 (检索表单 + 详情页).
     SiteName.JAV321: {"rate_limit": 0.2},
     # (fork) jptt 直连可达 (无质询、无年龄确认、不用登录), 只在封面都没下到时请求, 一部片 1 次请求, 约每 5 秒一次.
     SiteName.JPTT: {"use_proxy": False, "rate_limit": 0.2},

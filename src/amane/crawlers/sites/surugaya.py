@@ -8,6 +8,10 @@
 - **检索**: ``/search?category=307&search_word=<无短横线番号>&adult_s=1&ck=true&inStock=On``. 番号必须去掉短横线 (带横线会被拆词模糊匹配);
   ``ck=true&inStock=On`` 必须带 (否则隐藏品切れ商品, RCTD-072 只有品切れ商品); ``category=307`` 是成人. 结果列表 (``div.item``) 没有品番,
   只有标题 / 商品 ID / 片商 / 品种, 要进详情页核对. 空结果页面写「検索結果は０件です」.
+- **详情页质询** (2026-12-20 起): 详情页对直连回 Cloudflare JS 质询 (403, ``cf-mitigated: challenge``), 检索页仍可直连. 照 javlibrary 声明 ``needs_browser``:
+  详情页走 ``client.get_html`` (浏览器后端链, 过盾拿到的 clearance 直连复用, 跨重启保留); 检索页仍直连. 浏览器链取到的页面没有商品信息表时
+  (solver 不转发年龄 cookie) 再取一次 (复用 clearance 时带 cookie), 仍没有按取页失败处理, 不当成「站内没有」.
+- **solver 与站点代理**: solver 在别的机器上时, 本机回环地址的站点代理 (``127.0.0.1``) 它够不着, 不传给它 (``solver_skips_loopback_proxy``), 由它用自己的出口; 本机引擎与直连检索照旧走站点代理.
 - **状态码怪癖**: 检索页与详情页有时回 HTTP 404 但页面完整, 所以请求时 404 按成功取回 (``ok_statuses``), 靠内容判断有没有; 拦截页 (质询 403 / 封禁页) 仍冒泡 ``SourceError``.
 - **详情页** ``/product/detail/<商品ID>`` (UTF-8): ``table.tbl_product_info`` 里 th / td 成对平铺 (管理番号 / メーカー / 発売日 / 定価 / 型番 / 出演 (一人一对) / カテゴリ);
   ``<h3>備考</h3>`` 之后的 ``p.note`` 是備考 (在表格之外); ``<title>`` 是「駿河屋 -【アダルト】<中古>标题 / 出演者（ＡＶ）」. 没有出演栏的商品
@@ -45,6 +49,7 @@ from ..parsing import fold_studio, is_same_number
 from .javdatabase import date_conflicts, reference_dates
 
 HOST = "www.suruga-ya.jp"
+_PRODUCT_TABLE = "tbl_product_info"
 MIN_INTERVAL = 6.0
 """同一主机相邻请求的最小间隔 (秒)."""
 MAX_DETAILS = 4
@@ -463,6 +468,9 @@ class SurugayaCrawler(Crawler):
             base_url="https://www.suruga-ya.jp",
             cookies=dict(AGE_COOKIE),
             traits=frozenset({SourceTrait.RESCUE}),
+            needs_browser=True,
+            persist_clearance=True,
+            solver_skips_loopback_proxy=True,
             rescue_fields=frozenset(
                 {
                     MetadataField.TITLE,
@@ -504,8 +512,7 @@ class SurugayaCrawler(Crawler):
 
     @override
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
-        text = await self._get(url)
-        product = parse_product(text, url) if text else None
+        product = await self._product(url)
         if product is None:
             return None
         return merge_work([product])
@@ -546,8 +553,16 @@ class SurugayaCrawler(Crawler):
         return merge_work(work)
 
     async def _product(self, url: str) -> Product | None:
-        text = await self._get(url)
-        return parse_product(text, url) if text else None
+        """详情页 → 商品. 能用浏览器后端时经 ``get_html`` 取 (详情页有质询), 否则直连 (``_get``, 带 404 处理)."""
+        if not self.client.renders(url):
+            text = await self._get(url)
+            return parse_product(text, url) if text else None
+        for _ in range(2):
+            text = await paced(self.client, HOST, MIN_INTERVAL, lambda: self.client.get_html(url, cookies=self.cookies))
+            if _PRODUCT_TABLE in text:
+                return parse_product(text, url)
+        # 检索刚给出的商品, 取回的页面却没有商品信息表 (年龄确认页 / 残页): 按暂时失败, 会再试, 不记成「站内没有」
+        raise SourceError(FailureReason.PARSE_ERROR, detail="详情页没有商品信息表", url=url)
 
     async def _get(self, url: str) -> str | None:
         """取页 (经主机门限速). 404 也取回内容 (站点常在页面正常时回 404); 拦截页冒泡, 内容不是站点页面且状态是 404 视为「没有」."""

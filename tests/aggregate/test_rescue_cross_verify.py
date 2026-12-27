@@ -457,3 +457,57 @@ class TestEngineCrossVerification:
         assert result.metadata.plot == "先到的简介"
         by_site = {r["site"]: r["status"] for r in result.rescue_report}
         assert by_site[WB] == "accepted" and by_site[WBO] == "timeout" and by_site[AVB] == "timeout"
+
+
+class TestSingleSourceCast:
+    """(fork) 名单为空、只有一个兜底站给出的人 (清单 R-01 / B-25): 能确认存在才写入, 片名人数要对上."""
+
+    @staticmethod
+    async def _fill(names: tuple[str, ...], verdict: str, title: str | None = None):
+        async def check(ids_by_name):
+            return {name: (verdict, frozenset()) for name in ids_by_name}
+
+        kw: dict[str, object] = {"actors": _unknown(*names)}
+        if title is not None:
+            kw["title"] = title
+        main = _male_only_main()
+        if title is not None:
+            main = {DMM: MockCrawler(None), DB: MockCrawler(_film(actors=[MALE], title=title))}
+        crawlers = {**main, WB: MockCrawler(_rescue(**kw))}
+        return await _run(crawlers, [WB], check_costar_identity=check)
+
+    @pytest.mark.asyncio
+    async def test_person_with_a_real_profile_is_adopted(self) -> None:
+        result = await self._fill(("女優乙花子",), "profiled")
+        assert [a.name for a in result.metadata.actors] == ["女優乙花子"]
+        assert [(c["name"], c["status"], c["reason"]) for c in result.costars] == [
+            ("女優乙花子", "adopted", "profile_backed")
+        ]
+
+    @pytest.mark.asyncio
+    async def test_unknown_person_waits_for_review(self) -> None:
+        result = await self._fill(("女優乙花子",), "unknown")
+        assert result.metadata.actors == []
+        assert [(c["name"], c["status"], c["reason"]) for c in result.costars] == [
+            ("女優乙花子", "pending", "single_source")
+        ]
+
+    @pytest.mark.asyncio
+    async def test_headcount_in_the_title_must_match(self) -> None:
+        title = "美しい2人の共演作品スペシャル"
+        result = await self._fill(("女優乙花子", "女優丙花子", "女優丁花子"), "profiled", title)
+        assert result.metadata.actors == []
+        assert {c["reason"] for c in result.costars} == {"count_mismatch"}
+
+
+@pytest.mark.asyncio
+async def test_empty_cast_only_site_is_not_asked_for_actors_when_a_woman_is_listed() -> None:
+    """(fork) jav321 抄自别处: 名单里已有女优时不向它要演员 (不参与共演缺口)."""
+    listed = {
+        DMM: MockCrawler(None),
+        DB: MockCrawler(_film(actors=[ACTRESS])),
+        "jav321": MockCrawler(_rescue(actors=_unknown("女優丙花子"))),
+    }
+    result = await _run(listed, ["jav321"], rescue_fields={"jav321": [MetadataField.ACTORS]})
+    assert [a.name for a in result.metadata.actors] == [ACTRESS]
+    assert "jav321" not in result.rescue_accepted

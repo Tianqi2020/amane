@@ -600,6 +600,10 @@ class HttpClient:
     def _should_render(self, scope: str) -> bool:
         return self._policy.should_render(scope, self._signature(), preset=self._preset())
 
+    def renders(self, url: str) -> bool:
+        """(fork) ``get_html(url)`` 现在会不会直接经浏览器后端取 (不先直连)."""
+        return self._should_render(self._scope(url))
+
     def _merge_cookies(self, url: str, cookies: Mapping[str, str] | None) -> dict[str, str] | None:
         """默认 cookie 与调用方 cookie 按键合并 (调用方优先); 两者都空时返回 ``None``.
 

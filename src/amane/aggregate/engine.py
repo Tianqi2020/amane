@@ -210,6 +210,7 @@ from .reference_cast import unbacked_reference_names  # (fork)
 from .release_dates import DateSource, ReleaseReview, pick_dates
 from .release_dates import source_of as date_source_of
 from .rescue import (
+    EMPTY_CAST_ONLY_SITES,
     MIN_COSTAR_GROUPS,
     RESCUE_MARK,
     SINGLE_SOURCE_ADOPTIONS,
@@ -4569,7 +4570,7 @@ async def _guarded_rescue(
     except Exception:
         current().exception("rescue phase failed", number=query.number, sites=names)
     try:
-        await _adopt_rescue(graph, state, load_rules, queried, rules, load_actor_identity)
+        await _adopt_rescue(graph, state, load_rules, queried, rules, load_actor_identity, check_costar_identity)
     except Exception:
         current().exception("rescue adoption failed", number=query.number, sites=names)
     try:
@@ -4757,6 +4758,8 @@ async def _collect_rescue(
         is_on_demand = node.site in on_demand
         stale_wanted = node.site in stale_sites
         wanted = allowed[node.site] & (base_empty if is_on_demand else empty)
+        if node.site in EMPTY_CAST_ONLY_SITES and MetadataField.ACTORS not in base_empty:  # (fork)
+            wanted = wanted - {MetadataField.ACTORS}
         if node.site == SiteName.WAYBACK_MGSTAGE:
             # (fork) 只在片长对不上时请求, 且只补片长 (快照里的其它字段只供身份核对).
             if not runtime_probe:
@@ -5565,6 +5568,91 @@ def _log_headcount_mismatch(state: ExecutionState, stated: int | None, adopted: 
     )
 
 
+def _strongest_identity(found: Collection[str]) -> CostarIdentity:
+    """一个人各种写法的身份核对结果合成一个: 确认 > 存疑 > 有作品的实体 > 有资料 > 查不到."""
+    for identity in (
+        CostarIdentity.CONFIRMED,
+        CostarIdentity.SUSPECT,
+        CostarIdentity.ESTABLISHED,
+        CostarIdentity.PROFILED,
+    ):
+        if str(identity) in found:
+            return identity
+    return CostarIdentity.UNKNOWN
+
+
+async def _screen_single_source_cast(
+    state: ExecutionState,
+    adopted: Sequence[tuple[FilmActor, tuple[SourceKey, ...]]],
+    check_costar_identity: CheckCostarIdentity | None,
+) -> list[tuple[FilmActor, tuple[SourceKey, ...]]]:
+    """(fork) 整份靠兜底补的名单里只有一个站点组给出的人 (清单 R-01 / B-25): 能确认真实存在、没有反证才写入, 片名写了人数时人数要对上;
+    否则记待审 (判定与共演补充同一套: ``judge_costar`` / ``cast_count.headcount_verdicts``). 两个以上站点组给出的人照旧.
+    不记共演 (``costar_record`` 为假) 或调用方没给身份核对时不判."""
+    single = {item.name for item, keys in adopted if len({site_group(key) for key in keys}) < MIN_COSTAR_GROUPS}
+    if not single or not state.costar_record or check_costar_identity is None:
+        return list(adopted)
+    wanted = {
+        item.name: frozenset(entity.ids if (entity := state.actor_identity.get(item.name)) else ())
+        for item, _ in adopted
+        if item.name in single
+    }
+    try:
+        verdicts = await check_costar_identity(wanted)
+    except Exception as error:
+        current().warning("cast identity check failed, single-source names held", error=str(error))
+        verdicts = {}
+    matcher = _Matcher(state.actor_identity)
+    judged: list[tuple[FilmActor, tuple[SourceKey, ...], ExtraCostar, CostarStatus, CostarReason | None]] = []
+    for item, keys in adopted:
+        entity = state.actor_identity.get(item.name)
+        extra = ExtraCostar(
+            actor=item.model_copy(),
+            written=dict.fromkeys(keys, item.name),
+            groups=tuple(dict.fromkeys(site_group(key) for key in keys)),
+            ambiguous=bool(entity and entity.ambiguous),
+        )
+        if item.name not in single:
+            judged.append((item, keys, extra, CostarStatus.ADOPTED, None))
+            continue
+        if any(matcher.same(item.name, name) for name in state.suppressed_costars):
+            continue  # 用户撤回过的不再补
+        verdict, sites = verdicts.get(item.name, (CostarIdentity.UNKNOWN, frozenset()))
+        approved = any(matcher.same(item.name, name) for name in state.approved_costars)
+        if str(verdict) == str(CostarIdentity.MALE):
+            if _costar_protected(state, extra):
+                judged.append((item, keys, extra, CostarStatus.PENDING, CostarReason.MALE_PROTECTED))
+            continue
+        status, reason = judge_costar(
+            extra,
+            _strongest_identity({str(verdict)}),
+            approved=approved,
+            confirmed_by=sites,
+            ts_signal=_costar_protected(state, extra, film=False),
+            ts_film=is_trans_film(_costar_texts(state)),
+        )
+        judged.append((item, keys, extra, status, reason))
+    counts = headcount_verdicts(
+        _stated_headcount(state),
+        [
+            Seat(_seat_kind(status, reason), approved=reason is CostarReason.APPROVED)
+            if item.name in single
+            else Seat(SeatKind.FIRM)
+            for item, _, _, status, reason in judged
+        ],
+        official_complete=False,
+    )
+    out: list[tuple[FilmActor, tuple[SourceKey, ...]]] = []
+    for (item, keys, extra, status, reason), count in zip(judged, counts, strict=True):
+        if count is not SeatVerdict.KEEP:
+            status, reason = CostarStatus.PENDING, CostarReason(count.value)
+        if item.name in single:
+            state.costars.append(costar_entry(extra, status, reason))
+        if status is CostarStatus.ADOPTED:
+            out.append((item, keys))
+    return out
+
+
 async def _supplement_costars(
     graph: FetchGraph,
     state: ExecutionState,
@@ -5652,17 +5740,7 @@ async def _supplement_costars(
             if via_rescue:
                 judged.append((extra, CostarStatus.PENDING, CostarReason.POSSIBLE_RENAME, None))
             continue
-        identity = (
-            CostarIdentity.CONFIRMED
-            if CostarIdentity.CONFIRMED in found
-            else CostarIdentity.SUSPECT
-            if CostarIdentity.SUSPECT in found
-            else CostarIdentity.ESTABLISHED
-            if CostarIdentity.ESTABLISHED in found
-            else CostarIdentity.PROFILED
-            if CostarIdentity.PROFILED in found
-            else CostarIdentity.UNKNOWN
-        )
+        identity = _strongest_identity(found)
         confirmed_by = {site for verdict, sites in results if verdict == CostarIdentity.CONFIRMED for site in sites}
         status, reason = judge_costar(
             extra,
@@ -5840,13 +5918,14 @@ async def _adopt_rescue(
     queried: set[tuple[FacetKind, str]],
     rules: RulesByKind | None,
     load_actor_identity: LoadActorIdentity | None = None,
+    check_costar_identity: CheckCostarIdentity | None = None,  # (fork)
 ) -> None:
     """交叉验证后采用: 只补空字段, 记下每个补上的字段来自哪些来源 (``state.rescue_field_sources``).
 
     - 标量 (标题 / 日期 / 片商 / 发行商 / 系列 / 导演 / 时长 / 简介 / 标签): 给了值的来源数 n=1 采用并提示单一来源;
       n>=2 且一致采用第一个 (一致的来源都记下); n>=2 不一致取靠前的并记字段分歧.
     - 封面 / 缩略图 / 剧照: 整项为空才补, 取靠前第一个有的 (不做表决).
-    - 演员: 见 ``rescue.consensus_actors``.
+    - 演员: 见 ``rescue.consensus_actors``; (fork) 只有一个站点组给出的人再过 ``_screen_single_source_cast`` (清单 R-01 / B-25).
     """
     cands = state.rescue_candidates
     if not cands:
@@ -5916,7 +5995,8 @@ async def _adopt_rescue(
                 state.result.item_sources["actors"] = {}
                 state.actor_sources = {}
                 state.primary_actors = []
-            keys = _apply_rescue_actors(state, consensus.adopted)
+            chosen = await _screen_single_source_cast(state, consensus.adopted, check_costar_identity)  # (fork)
+            keys = _apply_rescue_actors(state, chosen)
             if stale_actors and not keys:
                 state.result.actors, source, items, state.actor_sources, state.primary_actors = saved
                 if source is not None:
