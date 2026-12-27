@@ -7,7 +7,7 @@ from sqlalchemy import create_engine, inspect, text
 
 from tests.helpers import alembic_config
 
-_BEFORE, _AFTER = "277e6c1b5c9d", "c41a7d9e2b58"
+_BEFORE, _AFTER = "c3e8d51f0a27", "c41a7d9e2b58"
 
 
 def test_upgrade_keeps_old_rows_and_downgrade_removes_the_additions(tmp_path: Path) -> None:
@@ -19,20 +19,21 @@ def test_upgrade_keeps_old_rows_and_downgrade_removes_the_additions(tmp_path: Pa
     with engine.begin() as conn:
         conn.execute(
             text(
-                "INSERT INTO processing_holds (number, key, reason, created_at)"
-                " VALUES ('AAA-001', 'AAA001', 'other', '2026-01-01 00:00:00')"
+                "INSERT INTO tag_translations"
+                " (source, source_key, translated, target_lang, manual, created_at, updated_at) VALUES"
+                " ('a', 'a', 'b', 'ZH_CN', 1, '2026-01-01 00:00:00', '2026-01-01 00:00:00')"
             )
         )
-        before = conn.execute(text("SELECT * FROM processing_holds")).mappings().one()
+        before = conn.execute(text("SELECT * FROM tag_translations")).mappings().one()
 
     command.upgrade(config, _AFTER)
     with engine.connect() as conn:
-        after = conn.execute(text("SELECT * FROM processing_holds")).mappings().one()
-    assert dict(after) == {**before, "operator": None, "release_operator": None}
+        after = conn.execute(text("SELECT * FROM tag_translations")).mappings().one()
+    assert dict(after) == {**before, "operator": None}
     assert "operation_log" in inspect(engine).get_table_names()
 
     command.downgrade(config, _BEFORE)
     with engine.connect() as conn:
-        assert dict(conn.execute(text("SELECT * FROM processing_holds")).mappings().one()) == dict(before)
+        assert dict(conn.execute(text("SELECT * FROM tag_translations")).mappings().one()) == dict(before)
     assert "operation_log" not in inspect(engine).get_table_names()
     engine.dispose()

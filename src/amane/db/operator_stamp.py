@@ -19,7 +19,6 @@ _DECIDING: Final[dict[str, frozenset[str]]] = {
     "genre_mappings": frozenset({"action", "code", "keep_name", "origin"}),
     "tag_translations": frozenset({"translated", "manual"}),
     "facet_dedup_reviews": frozenset({"status", "decided_canonical"}),
-    "processing_holds": frozenset({"reason"}),
     "identity_reviews": frozenset({"status", "resolution"}),
     "image_reviews": frozenset({"status", "resolution", "chosen_url"}),
     "nfo_field_reviews": frozenset({"status", "choice"}),
@@ -54,9 +53,7 @@ def _on_update(mapper: Mapper[Any], _connection: Any, target: Any) -> None:
     if not changed:
         return
     operator = operator_context.current_operator()
-    if table == "processing_holds" and "released_at" in changed:
-        target.release_operator = operator
-    elif operator is not None:
+    if operator is not None:
         target.operator = operator
     elif changed & _DECIDING[table]:
         target.operator = None
@@ -71,9 +68,7 @@ def _on_orm_execute(state: ORMExecuteState) -> None:
         return
     changed = {getattr(key, "key", str(key)) for key in getattr(statement, "_values", None) or {}}
     operator = operator_context.current_operator()
-    if table == "processing_holds" and "released_at" in changed:
-        state.statement = statement.values(release_operator=operator)
-    elif operator is not None:
+    if operator is not None:
         state.statement = statement.values(operator=operator)
     elif changed & _DECIDING[table]:
         state.statement = statement.values(operator=None)

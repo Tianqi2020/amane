@@ -1388,20 +1388,6 @@
     "noFavoriteMovies": "No favorite movies yet. Star a movie on its page to add one.",
     "noFavoriteActors": "No favorite actors yet. Star an actor on their page to add one."
   },
-  "hold": {
-    "title": "On hold",
-    "effect": "Scraping, images, NFO writing, organizing, packing, uploading and downloading all skip this number.",
-    "release": "Release",
-    "releaseTitle": "Release hold",
-    "basis": "Verification basis",
-    "add": "Put on hold",
-    "reason": "Reason",
-    "note": "Note",
-    "reasons": {
-      "age_unverified": "Age not verified",
-      "other": "Other"
-    }
-  },
   "detailTabs": {
     "sources": "Contains",
     "containers": "Contained in",

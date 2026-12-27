@@ -9,7 +9,6 @@ import { exhaustiveRecord } from "@/lib/exhaustive";
 import { toneColor } from "@/lib/ui-colors";
 
 const GATE_I18N_KEY = exhaustiveRecord<OrganizeGate>()({
-  processing_hold: "unresolved.gate.processing_hold",
   identity: "unresolved.gate.identity",
   duplicate: "unresolved.gate.duplicate",
   series_folder: "unresolved.gate.series_folder",

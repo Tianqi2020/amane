@@ -16,7 +16,7 @@ from amane.db.repository import Repository
 _WRITES = {"POST", "PUT", "PATCH", "DELETE"}
 _APPROVAL = "好的, 加上这条标记"
 _APPROVED = {"X-Amane-Operator": "sync-script", "X-Amane-Approval": quote(_APPROVAL)}
-_HOLD = {"numbers": ["AAA-001"], "reason": "other"}
+_MAPPING = {"source_name": "写法甲", "action": "keep"}
 _ORGANIZE = {"type": "organize", "library_id": 1}
 _AUTOMATION = {"Origin": "http://test", "User-Agent": "Playwright/1.50"}
 _DELETE = {"type": "delete", "library_id": 1, "inventory_id": "x"}
@@ -68,14 +68,14 @@ async def test_marking_is_refused_without_the_user(
     script: AsyncClient, repo: Repository, monkeypatch: pytest.MonkeyPatch, headers: dict[str, str]
 ) -> None:
     monkeypatch.delenv(E2E_ENV, raising=False)
-    resp = await script.post("holds", json=_HOLD, headers=headers)
+    resp = await script.put("genres/mappings", json=_MAPPING, headers=headers)
     assert resp.status_code == 403 and resp.json()["detail"] == REFUSAL
-    assert await repo.list_processing_holds() == []
+    assert "写法甲" not in {row.source_name for row in await repo.list_genre_mappings()}
 
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_marking_with_the_users_words_is_recorded(script: AsyncClient, repo: Repository) -> None:
-    assert (await script.post("holds", json=_HOLD, headers=_APPROVED)).status_code == 200
+    assert (await script.put("genres/mappings", json=_MAPPING, headers=_APPROVED)).status_code == 204
     [item] = (await script.get("operation-log")).json()["items"]
     assert (item["operator"], item["approval"]) == ("api:sync-script", _APPROVAL)
 
@@ -83,8 +83,8 @@ async def test_marking_with_the_users_words_is_recorded(script: AsyncClient, rep
 @pytest.mark.asyncio(loop_scope="function")
 async def test_e2e_mode_only_admits_automated_browsers(script: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(E2E_ENV, "1")
-    assert (await script.post("holds", json=_HOLD)).status_code == 403
-    assert (await script.post("holds", json=_HOLD, headers=_AUTOMATION)).status_code == 200
+    assert (await script.put("genres/mappings", json=_MAPPING)).status_code == 403
+    assert (await script.put("genres/mappings", json=_MAPPING, headers=_AUTOMATION)).status_code == 204
 
 
 @pytest.mark.asyncio(loop_scope="function")

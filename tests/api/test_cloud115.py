@@ -28,9 +28,7 @@ from amane.cloud115.scope import Scope
 from amane.config.manager import Cloud115Config
 from amane.db.cloud115_models import Cloud115Op, Cloud115OpKind, Cloud115OpReason
 from amane.db.models import TaskStatus, TaskType
-from amane.db.repos import HoldEntry
 
-from ..cloud115.conftest import holds_ready  # noqa: F401
 from ..cloud115.fake import FakeCloud115
 
 if TYPE_CHECKING:
@@ -241,7 +239,6 @@ async def test_scan_can_be_paused_abandoned_and_restarted(
     assert (await repo.cloud115_open_scan()).id != fresh.id
 
 
-@pytest.mark.usefixtures("holds_ready")
 async def test_files_annotations_plan_and_movie_originals(client: AsyncClient, repo: Repository, app: FastAPI) -> None:
     fake = FakeCloud115()
     fake.add("/下载/SSIS-001/SSIS-001.mp4", size=10, sha1="A" * 40)
@@ -321,7 +318,6 @@ async def test_files_annotations_plan_and_movie_originals(client: AsyncClient, r
     assert (await client.get("cloud115/batches")).json() == {"items": [], "total": 0}
 
 
-@pytest.mark.usefixtures("holds_ready")
 async def test_sources_are_reviewed_by_folder_and_picked_per_file(client: AsyncClient, repo: Repository) -> None:
     fake = FakeCloud115()
     fake.add("/片/原版 - DMM/SSIS-001.mp4", size=10, sha1="A" * 40)
@@ -387,23 +383,6 @@ async def test_partial_scan_needs_a_finished_one(
     assert (await client.post("cloud115/scan", json={"path": "/下载/甲"})).status_code == 202
     fresh = await repo.cloud115_open_scan()
     assert fresh.id == done.id + 1
-
-
-async def test_plan_runs_without_a_paused_list_and_leaves_marked_films_alone(
-    client: AsyncClient,
-    repo: Repository,
-) -> None:
-    fake = FakeCloud115()
-    fake.add("/片/DMM/SSIS-001.mp4", size=10, sha1="A" * 40)
-    chosen = {"include_paths": ["/片"], "trusted_paths": ["/片"], "archive_mode": "move"}
-    assert (await client.patch("config", json={"cloud115": chosen})).status_code == 200
-    cfg = Cloud115Config.model_validate(chosen)
-    await Scanner(fake, repo, Classifier.from_config(cfg), scope=Scope.from_config(cfg), page_size=100).run()
-    plan = (await client.get("cloud115/plan")).json()
-    assert plan["ready"] and plan["unavailable"] is None and plan["counts"]["paused"] == 0
-    await repo.add_processing_holds([HoldEntry("SSIS-001")])
-    plan = (await client.get("cloud115/plan", params={"view": "organize_other"})).json()
-    assert (plan["unavailable"], plan["counts"]["paused"], plan["items"]) == (None, 1, [])
 
 
 async def test_folders_lists_subfolders_live(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -9,7 +9,6 @@ import pytest
 
 from amane.config import HotSettings, NfoConfig
 from amane.db.models import IdentityVerdict, MediaFileStatus
-from amane.db.repos.processing_holds import HoldEntry
 from amane.db.series_state import active_names
 from amane.enums import LibrarySeriesKind
 from amane.handlers.duplicates import find_duplicates
@@ -41,9 +40,6 @@ async def _naive(repo: Repository, hot: HotSettings) -> set[tuple[OrganizeGate, 
         library = libraries.get(media.library_id)
         path = Path(media.path)
         if film is None or library is None or not library.contains(path) or is_in_reserved_dir(path):
-            continue
-        if await repo.held_media_ids([media.id]):
-            out.add((OrganizeGate.PROCESSING_HOLD, media.id))
             continue
         if await identity_gate(repo, media):
             out.add((OrganizeGate.IDENTITY, media.id))
@@ -131,7 +127,7 @@ async def test_preflight_equals_the_unoptimized_walk(repo: Repository, tmp_path:
     await add(single.id, root, "AIAV-007.mp4", "AIAV-007")
     await add(single.id, root, ".amane_trash/AIAV-007.mp4", "AIAV-007")
     await add(single.id, tmp_path / "elsewhere", "AIAV-007.mp4", "AIAV-007")
-    await add(single.id, root, "e/aiav00007hhb.mp4", "AIAV-007")  # 别的写法也要认出来
+    await add(single.id, root, "e/aiav00007hhb.mp4", "AIAV-007")
     await repo.hold_identity(
         pending_identity,
         ids["AIAV-006"],
@@ -153,7 +149,6 @@ async def test_preflight_equals_the_unoptimized_walk(repo: Repository, tmp_path:
         dest_library_id=single.id,
     )
     await add(single.id, root, "T28-908.mp4", "T28-908")  # 系列名本身带数字
-    await repo.add_processing_holds([HoldEntry(number="AIAV-007"), HoldEntry(number="T28-908")])
 
     hot = HotSettings(nfo=NfoConfig(duplicate_check=True, series_folder_check=True))
     got = {(hit.gate, hit.media_file_id) for hit in await organize_preflight(repo, hot)}

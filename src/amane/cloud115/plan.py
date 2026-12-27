@@ -17,7 +17,7 @@
   归档外的垃圾与副本只列出来标「不复制」(``DeleteStep.kept``). 本软件以前移进归档、归档外没有同内容的 (``only_in_archive``),
   列「复制回原文件夹」; 在复制回去之前它们不删、不列「审核通过」、不重新打包.
 
-标了「不整理」的文件、用户确认不是影片的文件都不进清单; 「暂停处理」的影片 (``holds.paused_files``) 的全部文件, 连同与它们内容相同的, 一概不动. 清单每次执行前按当时的索引重算, 预览只是参考.
+标了「不整理」的文件、用户确认不是影片的文件都不进清单. 清单每次执行前按当时的索引重算, 预览只是参考.
 """
 
 from __future__ import annotations
@@ -32,7 +32,6 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, NamedTuple
 
 from .classify import Cloud115Category, archived_name, has_copy_suffix, is_side_pack, looks_truncated, match_key
-from .holds import paused_files
 from .layout import UNKNOWN_FILM
 from .scope import REVIEW
 from .versions import SUBTITLE, UNKNOWN_LEVEL, unnumbered_pack
@@ -41,7 +40,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Mapping
 
     from ..db.cloud115_models import Cloud115OpReason
-    from ..db.holds import ProcessingHoldSnapshot
     from ..db.repos.cloud115 import FileMark, FileRow
     from .classify import Classifier, JunkHit
     from .layout import ArchiveLayout, FilmFacts
@@ -120,14 +118,10 @@ class Plan:
     blocked: list[Blocked] = field(default_factory=list)
     in_place: int = 0
     """已经在归档位置的视频与压缩包数."""
-    paused: int = 0
-    """「暂停处理」的影片的视频与压缩包数."""
     copied: int = 0
     """归档外、内容已经在归档里的文件数 (复制归档方式)."""
     unreturned: int = 0
     """原件现在只在归档里、要先复制回原文件夹的文件数."""
-    restore_paused: int = 0
-    """其中因为影片暂停处理而不列复制回去的."""
     restore_held: int = 0
     """其中因为标了不整理而不列复制回去的."""
 
@@ -308,7 +302,6 @@ def build_plan(
     versions: Versions,
     films: Mapping[str, FilmFacts],
     marks: Mapping[str, FileMark],
-    holds: ProcessingHoldSnapshot,
     packed: Mapping[str, str],
     copying: bool = False,
     only_copy: Mapping[str, str] = MappingProxyType({}),
@@ -322,10 +315,7 @@ def build_plan(
     every = list(files)
     rows = [row for row in every if not row.is_dir and scope.covers(row.path)]
     by_path = {row.path: row for row in rows}
-    paused = paused_files(rows, holds)
-    untouchable = {_content_key(row) for row in rows if row.id in paused}
-    plan = Plan(paused=sum(row.id in paused and row.category in FILM_CATEGORIES for row in rows))
-    rows = [row for row in rows if row.id not in paused]
+    plan = Plan()
     in_film_folder = _in_film_folder(rows, classifier, scope)
 
     def outside(row: FileRow) -> bool:
@@ -345,11 +335,7 @@ def build_plan(
     originals = [locate(row, marks.get(row.id), scope, versions) for row in rows if row.category in FILM_CATEGORIES]
     copy_ids: set[str] = set()
     by_id = {row.id: row for row in rows}
-    free = [
-        file
-        for file in originals
-        if not file.reviewing and file.row.id not in copied and _content_key(file.row) not in untouchable
-    ]
+    free = [file for file in originals if not file.reviewing and file.row.id not in copied]
     for file in free:
         pack = by_id.get(packed.get(file.row.id, ""))
         if pack is not None and not file.row.hold and file.row.id not in only_copy:
@@ -394,12 +380,7 @@ def build_plan(
             if other is None:
                 place(step)
                 return
-            if (
-                content is not None
-                and content not in untouchable
-                and content == _content_key(other)
-                and step.file.id not in only_copy
-            ):
+            if content is not None and content == _content_key(other) and step.file.id not in only_copy:
                 kept = outside(step.file)
                 plan.deletes.append(DeleteStep(Cloud115PlanKind.IDENTICAL, step.file, keeper=other, kept=kept))
                 return
@@ -510,9 +491,6 @@ def build_plan(
     occupied = {file_id: origin for file_id, origin in only_copy.items() if origin in anywhere}
     for file_id, origin in sorted({**occupied, **restoring}.items(), key=lambda item: item[1]):
         row = by_file[file_id]
-        if file_id in paused:
-            plan.restore_paused += 1
-            continue
         if row.hold:
             plan.restore_held += 1
             continue

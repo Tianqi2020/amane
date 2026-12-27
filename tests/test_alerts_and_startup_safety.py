@@ -129,7 +129,7 @@ async def test_image_upkeep_error_is_reported_not_raised(
     async def broken(*_args: object, **_kwargs: object) -> Any:
         raise OSError("disk full")
 
-    monkeypatch.setattr(image_upkeep, "_held", broken)
+    monkeypatch.setattr(image_upkeep, "_upkeep", broken)
 
     await image_upkeep.run_image_upkeep(None, None, None, None, tmp_path, delay=0)  # type: ignore[arg-type]
 

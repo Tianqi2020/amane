@@ -8,7 +8,7 @@
 
 javdb 不是官方站, 存量补下先不碰它: 不重取 javdb 头像和坏掉的 javdb 图, 要下 javdb 图的影片不排.
 
-暂停处理的影片整部跳过, 它们的图片不打开. 图片体检只读文件尾部, 缺结束标记的才整张解码.
+图片体检只读文件尾部, 缺结束标记的才整张解码.
 """
 
 from __future__ import annotations
@@ -58,7 +58,6 @@ DAILY_FILMS = 200
 """补图任务每天 (UTC) 最多排这么多部."""
 POLL_SECONDS = 600.0
 """没排完时隔这么久再看一次 (换了日子、正常刮削跑完了)."""
-_IMAGE_KEYS = ("thumb_urls", "poster_urls", "trailer_urls", "extrafanart", "scene_images", "verified_stills")
 START_DELAY_SECONDS = 60.0
 """启动后等这么久再开始, 不拖启动."""
 _NOT_MAKER = frozenset({"dmm", "r18dev", "wayback_dmm", "mgstage", "javlibrary"})
@@ -190,23 +189,6 @@ async def _size(store: ResourceStore, row: Resource) -> tuple[int, int] | None:
     return await asyncio.to_thread(probe_oriented_size, path)
 
 
-async def _held(repo: Repository) -> tuple[list[int], set[str]]:
-    """``(没被暂停的影片 id, 暂停影片引用的全部网址)``."""
-    ids = sorted(await repo.live_metadata_ids())
-    held = await repo.held_metadata_ids(ids)
-    urls: set[str] = set()
-    for metadata_id in held:
-        if (meta := await repo.get_metadata(metadata_id)) is None:
-            continue
-        for items in (meta.thumb_urls, meta.poster_urls, meta.trailer_urls, *(meta.extrafanart_urls or {}).values()):
-            urls.update(items or [])
-        for snap in (meta.raw or {}).values():  # 快照里的候选图同样不打开
-            if isinstance(snap, Mapping):
-                for key in _IMAGE_KEYS:
-                    urls.update(u for u in snap.get(key) or [] if isinstance(u, str))
-    return [i for i in ids if i not in held], urls
-
-
 async def _check_row(row: Resource, store: ResourceStore, client: WebClient | None) -> bool:
     """体检一行; 返回是不是坏文件."""
     mark = (row.meta or {}).get(META_PLACEHOLDER)
@@ -230,13 +212,11 @@ async def _check_row(row: Resource, store: ResourceStore, client: WebClient | No
     return True
 
 
-async def _scan(state: UpkeepState, path: Path, store: ResourceStore, client: WebClient | None, skip: set[str]) -> None:
+async def _scan(state: UpkeepState, path: Path, store: ResourceStore, client: WebClient | None) -> None:
     broken = 0
     while rows := await store.rows_after(state.cursor, BATCH):
         for row in rows:
-            # 由暂停片的图裁出来的派生图也不打开
-            if row.url not in skip and (row.meta or {}).get("src") not in skip:
-                broken += await _check_row(row, store, client)
+            broken += await _check_row(row, store, client)
         state.cursor = rows[-1].id or state.cursor
         state.save(path)
         await asyncio.sleep(PAUSE_SECONDS)
@@ -339,9 +319,9 @@ async def _upkeep(
     if state.scanned and state.queued:
         return
     await asyncio.sleep(delay)
-    ids, skip = await _held(repo)
+    ids = sorted(await repo.live_metadata_ids())
     if not state.scanned:
-        await _scan(state, path, store, client, skip)
+        await _scan(state, path, store, client)
     if client is None:
         return
     while not state.queued:
@@ -350,4 +330,4 @@ async def _upkeep(
             logger.info("image redo queued", **counts)
         if not state.queued:
             await asyncio.sleep(POLL_SECONDS)
-            ids, _ = await _held(repo)  # 暂停名单可能变了
+            ids = sorted(await repo.live_metadata_ids())

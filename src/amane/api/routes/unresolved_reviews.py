@@ -28,7 +28,6 @@ from ...db.repos.actor_split import new_split_batch  # (fork)
 from ...db.repos.unresolved import ReleaseFilter, UnresolvedItem
 from ...db.repository import Repository
 from ...handlers.actor_organize_followup import count_organize_released, requeue_organize_released
-from ...handlers.actor_scrape import unheld_split  # (fork)
 from ...handlers.models import ActorScrapePayload, CacheKind
 from ...handlers.nfo_follow import follow_nfo  # (fork)
 from ...handlers.organize_preflight import OrganizeGate, organize_preflight
@@ -65,7 +64,6 @@ from ..models.unresolved_reviews import (
     UnresolvedSummaryResponse,
     UnresolvedUnreleaseResponse,
 )
-from ..support.holds import require_not_held
 from ..support.media_type import media_type_and_headers
 
 logger = structlog.get_logger()
@@ -252,7 +250,7 @@ async def split_actor_field_review(review_id: int, repo: RepoDep, config: Config
     review = next((r for r in rows if r.id == review_id and r.field == SPLIT_REVIEW_FIELD), None)
     if review is None:
         raise HTTPException(status_code=404, detail="没有这条待定的拆分")
-    plan = await unheld_split(repo, await repo.plan_actor_split(review.actor_id, forced=True))
+    plan = await repo.plan_actor_split(review.actor_id, forced=True)
     if plan.action != "split":
         raise HTTPException(status_code=409, detail=f"不能自动拆开: {plan.reason}")
     old = await repo.get_actor(review.actor_id)
@@ -389,8 +387,6 @@ async def resolve_image_review_group(
     rows = await repo.pending_image_reviews(metadata_id)
     if not rows:
         raise HTTPException(status_code=409, detail="这部片没有待审的封面问题 (已处理)")
-    if req.action is ImageReviewAction.CHOOSE:  # (fork) 换封面要取图重做
-        await require_not_held(repo, metadata_id)
     has_local = any(row.kind is ImageReviewKind.LOCAL_DIFFERS for row in rows)
     if req.action is ImageReviewAction.KEEP_LOCAL and not has_local:
         raise HTTPException(status_code=422, detail="只有「与已有图片不同」可以选保留本地图")
@@ -568,8 +564,6 @@ async def resolve_image_review(
         raise HTTPException(status_code=422, detail="只有「与已有图片不同」可以选保留本地图")
     if req.action is ImageReviewAction.KEEP and local_kind:
         raise HTTPException(status_code=422, detail="「与已有图片不同」要选「用新图」或「保留本地图」")
-    if req.action is ImageReviewAction.CHOOSE:  # (fork)
-        await require_not_held(repo, review.metadata_id)
     url = _chosen(review, req.url) if req.action is ImageReviewAction.CHOOSE else None
     resolution = {
         ImageReviewAction.CHOOSE: ImageReviewResolution.CHOSEN,

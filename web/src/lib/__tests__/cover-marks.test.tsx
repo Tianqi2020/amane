@@ -61,7 +61,6 @@ describe("登记表", () => {
     ["work.download_links", "dark", "#099268", "#000000"],
     ["work.download_links", "light", "#12b886", "#000000"],
     ["work.download_pending", "dark", "#1971c2", "#ffffff"],
-    ["work.held", "light", "#fab005", "#ffffff"],
   ])("%s 在 %s 主题的底色与字色", (key, scheme, background, text) => {
     const mark = resolveMarks("work", NO_OVERRIDES, scheme).find((item) => item.key === key);
     expect(mark?.style).toMatchObject({ background, text_color: text });
@@ -119,7 +118,7 @@ describe("改一个标记", () => {
 });
 
 describe("位置与先后", () => {
-  const top = ["held", "missing", "source_none", "discarded", "vr", "score", "my_score"];
+  const top = ["missing", "source_none", "discarded", "vr", "score", "my_score"];
 
   it("默认先后就是登记的先后", () => {
     expect(at([], "movie", "top_right")).toEqual(top);
@@ -138,16 +137,16 @@ describe("位置与先后", () => {
   });
 
   it.each<[string, CoverMarkKey, -1 | 1, string[] | null]>([
-    ["往前", "movie.missing", -1, ["missing", "held", ...top.slice(2)]],
-    ["往后", "movie.held", 1, ["missing", "held", ...top.slice(2)]],
+    ["往前", "movie.source_none", -1, ["source_none", "missing", ...top.slice(2)]],
+    ["往后", "movie.missing", 1, ["source_none", "missing", ...top.slice(2)]],
     [
       "插到中间",
       "movie.vr",
       -1,
-      ["held", "missing", "source_none", "vr", "discarded", "score", "my_score"],
+      ["missing", "source_none", "vr", "discarded", "score", "my_score"],
     ],
-    ["移到最后", "movie.score", 1, [...top.slice(0, 5), "my_score", "score"]],
-    ["已在最前", "movie.held", -1, null],
+    ["移到最后", "movie.score", 1, [...top.slice(0, 4), "my_score", "score"]],
+    ["已在最前", "movie.missing", -1, null],
     ["已在最后", "movie.my_score", 1, null],
   ])("%s", (_name, key, step, expected) => {
     const next = shiftMark([], key, step, "dark");
@@ -191,7 +190,7 @@ describe("封面上的标记", () => {
     const marks = {
       censored: { label: "有码" },
       vr: null,
-      held: false,
+      leaked: false,
       score: { label: "8" },
     } as const;
     show("movie", marks);

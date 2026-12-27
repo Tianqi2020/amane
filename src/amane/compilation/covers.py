@@ -32,11 +32,9 @@ SMALL_WIDTH = 909
 
 
 async def small_covers(repo: Repository, resources: ResourceStore) -> list[CoverRow]:
-    """正在用的封面偏小、没被用户锁定、不在暂停处理中的影片."""
+    """正在用的封面偏小、没被用户锁定的影片."""
     rows = [row for row in await repo.cover_rows() if not is_duga(row.url)]
-    small = await asyncio.to_thread(lambda: [row for row in rows if _is_small(row, resources)])
-    held = await repo.held_metadata_ids(row.metadata_id for row in small)
-    return [row for row in small if row.metadata_id not in held]
+    return await asyncio.to_thread(lambda: [row for row in rows if _is_small(row, resources)])
 
 
 def _is_small(row: CoverRow, resources: ResourceStore) -> bool:

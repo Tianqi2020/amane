@@ -24,7 +24,7 @@ from .fake import FakeCloud115
 if TYPE_CHECKING:
     from amane.db.repository import Repository
 
-pytestmark = [pytest.mark.asyncio(loop_scope="function"), pytest.mark.usefixtures("holds_ready")]
+pytestmark = [pytest.mark.asyncio(loop_scope="function")]
 
 A, B, C, D, E, F, G = (f"{c * 40}" for c in "ABCDEFG")
 
@@ -611,7 +611,6 @@ async def test_unknown_sources_wait_in_the_review_folder_until_approved(repo: Re
         scope=Scope.from_config(cfg),
         versions=Versions.from_config(cfg),
         marks=await repo.cloud115_marks(),
-        holds=await repo.processing_hold_snapshot(),
         packed=(),
     )
     assert {item.first.path.rsplit("/", 1)[0] for item in selection.originals} == {

@@ -318,8 +318,6 @@ class Cloud115JobStatus(StrEnum):
 
 
 class Cloud115JobProblem(StrEnum):
-    HELD = "held"
-    """影片暂停处理."""
     BUSY = "busy"
     """这部片的弃置、撤销等任务还没做完."""
     NOT_DISCARDED = "not_discarded"

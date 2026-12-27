@@ -87,13 +87,6 @@ export function Cloud115PlanTab() {
       />
     );
 
-  if (data.unavailable != null)
-    return (
-      <Alert color={toneColor("warning")} variant="light">
-        {data.unavailable}
-      </Alert>
-    );
-
   const archiveRoot = status.data?.archive_root ?? "";
   // 切换种类时旧数据还在 (keepPreviousData): 表格按数据自己的种类说明, 不按刚点的
   const shown = data.view;
@@ -128,19 +121,9 @@ export function Cloud115PlanTab() {
                 {t("plan.unreturned", { count: data.counts.unreturned ?? 0 })}
               </Text>
             )}
-            {(data.counts.restore_paused ?? 0) > 0 && (
-              <Text size="sm" c="dimmed">
-                {t("plan.restorePaused", { count: data.counts.restore_paused ?? 0 })}
-              </Text>
-            )}
             {(data.counts.restore_held ?? 0) > 0 && (
               <Text size="sm" c="dimmed">
                 {t("plan.restoreHeld", { count: data.counts.restore_held ?? 0 })}
-              </Text>
-            )}
-            {(data.counts.paused ?? 0) > 0 && (
-              <Text size="sm" c="dimmed">
-                {t("plan.paused", { count: data.counts.paused ?? 0 })}
               </Text>
             )}
           </>

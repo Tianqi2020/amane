@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
@@ -134,13 +134,9 @@ RERUN_ALREADY_QUEUED = 0
 
 
 class RuleRerunsRepoMixin(RepositoryMixinBase):
-    if TYPE_CHECKING:  # 实现在 ``ProcessingHoldsRepoMixin``
-
-        async def held_metadata_ids(self, metadata_ids: Iterable[int | None]) -> set[int]: ...
-
     async def films_dated_by(self, site: str) -> list[tuple[str, ContentType, str]]:
         """实体发售日取自 ``site`` 快照 (两者相同) 的影片 ``(番号, 类型, 版本)``: 这个站的日期口径改了、旧快照没存原文时补取用.
-        弃置、发售日锁定、暂停处理的不算."""
+        弃置、发售日锁定的不算."""
         path = f'$."{site}".release_physical'
         async with self._session() as session:
             rows = (
@@ -154,15 +150,14 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                     .order_by(col(Metadata.number))
                 )
             ).all()
-        held = await self.held_metadata_ids([m.id for m in rows])
         return [
             (m.number, m.content_type, m.variant or "")
             for m in rows
-            if m.id not in held and MetadataField.RELEASE not in (m.locked_fields or [])
+            if MetadataField.RELEASE not in (m.locked_fields or [])
         ]
 
     async def iter_shared_casts(self) -> AsyncIterator[Metadata]:
-        """名单两人以上、没弃置也没暂停处理的影片, 按 id 分批读 (带来源快照, 一次全读太占内存)."""
+        """名单两人以上、没弃置的影片, 按 id 分批读 (带来源快照, 一次全读太占内存)."""
         last = 0
         while True:
             async with self._session() as session:
@@ -181,10 +176,8 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             if not rows:
                 return
             last = rows[-1].id or last
-            held = await self.held_metadata_ids([m.id for m in rows])
             for meta in rows:
-                if meta.id not in held:
-                    yield meta
+                yield meta
 
     async def iter_live_raws(self) -> AsyncIterator[tuple[int, list[str], dict]]:
         """没弃置的影片 (id, 标签, raw), 按 id 分批读."""
@@ -292,16 +285,13 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
         return out
 
     async def films_with_unasked_pending_costars(self) -> list[tuple[str, ContentType, str, list[str]]]:
-        """(fork) 有待审共演、还有完整演员表来源没快照的片 ``(番号, 类型, 版本, 缺的站)``; 弃置与暂停处理的不算."""
+        """(fork) 有待审共演、还有完整演员表来源没快照的片 ``(番号, 类型, 版本, 缺的站)``; 弃置的不算."""
         async with self._session() as session:
             pending = select(col(CostarRecord.metadata_id)).where(col(CostarRecord.status) == CostarStatus.PENDING)
             stmt = select(Metadata).where(col(Metadata.id).in_(pending), metadata_not_discarded())
             films = list((await session.exec(stmt.order_by(col(Metadata.id)))).all())
-        held = await cast("Any", self).held_metadata_ids([m.id for m in films])  # 另一个混入类的方法
         return [
-            (m.number, m.content_type, m.variant or "", sites)
-            for m in films
-            if m.id not in held and (sites := unasked_cast_sites(m.raw))
+            (m.number, m.content_type, m.variant or "", sites) for m in films if (sites := unasked_cast_sites(m.raw))
         ]
 
     async def open_costar_film_ids(self) -> set[int]:

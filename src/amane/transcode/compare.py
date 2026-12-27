@@ -15,7 +15,7 @@ from ..parsing import parse_file_info
 from .encoder import Scene
 from .probe import Unreadable, read_facts, read_frames
 from .quality import BETTER
-from .records import Compared, LibraryScore, TranscodeTrouble, ensure_free, plan_of
+from .records import Compared, LibraryScore, TranscodeTrouble, plan_of
 from .runner import Stage, confirm_reachable
 
 if TYPE_CHECKING:
@@ -79,7 +79,6 @@ async def library_score(job: TranscodeJob, transcoder: Transcoder) -> LibrarySco
     media = await _library_copy(job, transcoder)
     if media is None or Path(media.path) == Path(job.source):
         return None
-    await ensure_free(transcoder.repo, job.number, [media.path])
     path = Path(media.path)
     try:
         stat = await within(path.stat, path=path)
@@ -108,7 +107,6 @@ async def compare(job: TranscodeJob, transcoder: Transcoder) -> Outcome:
     if media is None:
         return Outcome(TranscodeVerdict.ABSENT)
     transcoder.progress.enter(Stage.COMPARING)
-    await ensure_free(transcoder.repo, job.number, [media.path])
     path = Path(media.path)
     unknown = Compared(path=media.path, size=media.size or 0)
 

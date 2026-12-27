@@ -19,7 +19,6 @@ from ..cloud115.api import StopReason
 from ..cloud115.apply import Applier, ApplyReport
 from ..cloud115.classify import Classifier, derive
 from ..cloud115.guard import GuardedApi, read_only
-from ..cloud115.holds import HoldsUnavailable, film_holds
 from ..cloud115.layout import ArchiveLayout, film_facts
 from ..cloud115.password_login import has_credentials, relogin
 from ..cloud115.plan import FILM_CATEGORIES, LocatedFile, MovedAway, Plan, build_plan, locate
@@ -107,7 +106,6 @@ def _scan_result(report: ScanReport) -> Cloud115ScanResult:
 def _apply_result(report: ApplyReport, undo_batch: int | None) -> Cloud115ApplyResult:
     return Cloud115ApplyResult(
         batch=report.batch,
-        held=report.held,
         undo_batch=undo_batch,
         total=report.total,
         steps=report.steps,
@@ -240,11 +238,6 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
         batch = self._batch_id()
         if batch is None:
             return TaskResult(False, error="整理必须作为任务运行 (批次号取任务 id)")
-        # (fork) 撤销同样会动文件: 不知道哪些影片暂停处理时都不执行.
-        try:
-            await film_holds(self._ctx.repo)
-        except HoldsUnavailable as exc:
-            return TaskResult(False, error=str(exc))
         session = load_session(self._ctx.data_dir)
         if session is None:
             result = Cloud115ApplyResult(batch=batch, stopped=StopReason.NOT_LOGGED_IN.value)
@@ -289,9 +282,7 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
                     self._ctx.hot().compilation.folder_kinds,
                 )
                 deletes, moves = plan.selected(set(payload.kinds))
-                report = await applier.run(deletes, moves, paused=plan.paused)
-        except HoldsUnavailable as exc:
-            return TaskResult(False, error=str(exc))
+                report = await applier.run(deletes, moves)
         finally:
             await api.close()
         self._ctx.forget_login(report.stopped)
@@ -312,7 +303,7 @@ async def current_plan(
     films: Mapping[str, Sequence[LibraryFilm]],
     compilation_kinds: Collection[CompilationKind] = tuple(CompilationKind),
 ) -> Plan:
-    """按当时的索引、设置与片库算整理清单 (预览与执行共用; 文件多时要算几秒, 放到线程里). 不知道哪些影片暂停处理时抛 ``HoldsUnavailable``."""
+    """按当时的索引、设置与片库算整理清单 (预览与执行共用; 文件多时要算几秒, 放到线程里)."""
     classifier = Classifier.from_config(cfg)
     rows = indexed = await repo.cloud115_files()
     latest = await repo.cloud115_latest_scan()
@@ -332,7 +323,6 @@ async def current_plan(
         layout=ArchiveLayout.from_config(cfg),
         versions=Versions.from_config(cfg),
         marks=await repo.cloud115_marks(),
-        holds=await film_holds(repo),
         packed=await repo.cloud115_packed_copies(),
         films=film_facts(
             films,

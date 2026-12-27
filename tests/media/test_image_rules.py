@@ -403,26 +403,6 @@ class TestReviewFixes:
         assert reasons == ["cover_missing"]
 
     @pytest.mark.asyncio
-    async def test_held_film_candidates_are_not_checked(
-        self, repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        url = "https://img.example.com/candidate.jpg"
-        fake = FakeWeb({url: image_bytes(800, 538)})
-        path = await resource_store.acquire(url, web(fake), kind="cover")
-        assert path is not None
-        path.write_bytes(path.read_bytes()[:-200])
-        meta = await repo.upsert_metadata(number="ZZAB-014", raw={"dmm": {"thumb_urls": [url]}})
-
-        async def held(_ids: object) -> set[int]:
-            return {cast("int", meta.id)}
-
-        monkeypatch.setattr(repo, "held_metadata_ids", held)
-
-        await run_image_upkeep(repo, resource_store, web(fake), HotSettings(), tmp_path, delay=0)
-
-        assert fake.requested == [url]
-
-    @pytest.mark.asyncio
     async def test_web_page_answer_is_retried(self, resource_store: ResourceStore) -> None:
         url = "https://img.example.com/wall.jpg"
         fake = FakeWeb({url: HTML})

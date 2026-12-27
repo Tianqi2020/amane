@@ -43,7 +43,7 @@ from .rows import (
 from .store import MASKED, ArchiveBroken, is_hidden, read_archive, undo_dir
 from .trash_back import move_back, why_absent
 
-_BOOKKEEPING = frozenset({"updated_at", "operator", "release_operator"})
+_BOOKKEEPING = frozenset({"updated_at", "operator"})
 _ADOPT = {"libraries": "path", "media_files": "path"}
 """写回前按这一列找现成的行: 删库后按原路径重建、文件重新扫描过, 绑定要对到现在的行上."""
 _FILE_FACTS = frozenset({"id", "path", "path_key", "library_id", "oshash", "size", "created_at", "updated_at"})

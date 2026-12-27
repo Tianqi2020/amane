@@ -21,7 +21,6 @@ _UNGUARDED = frozenset(
         "field_sources",
         "external_ids",
         "operator",
-        "release_operator",
     }
 )
 """记账列和派生列: 它们变了不算「这次审核的结果又改过」(锁与来源另按项合并)."""

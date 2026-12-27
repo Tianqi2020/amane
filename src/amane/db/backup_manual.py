@@ -43,7 +43,6 @@ WHOLE = [
     "unmask_decisions",
     "unmask_word_decisions",
     "organize_gate_overrides",
-    "processing_holds",
     "javlibrary_wanted",
     "download_requests",
     "forum_tracking",
@@ -107,7 +106,6 @@ OTHER = [
     "movie_performer_flags",
     "operation_log",  # (fork) 写请求总记录
     "organize_history",
-    "processing_hold_state",
     "rescue_failures",
     "rescue_site_health",
     "resources",

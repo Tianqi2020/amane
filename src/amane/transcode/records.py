@@ -2,24 +2,17 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field
 
-from ..cloud115.holds import film_holds
-from ..db.holds import HELD_LABEL, paths_touch_holds
 from ..db.transcode_models import TranscodeProblem
 from .probe import MediaFacts
 from .quality import Trial
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
-
-    from ..db.repository import Repository
     from ..db.transcode_models import TranscodeJob
 
-_HELD_AGAIN_MIN = 60
 MARK = "amane-transcode"
 """转好的文件在「注释」标签里带着它, 以后不会再当原档."""
 
@@ -31,14 +24,6 @@ class TranscodeTrouble(Exception):
         self.problem = problem
         self.detail = detail
         super().__init__(detail)
-
-
-class TranscodeWaits(Exception):
-    """影片暂停处理, 过一会再看."""
-
-    def __init__(self) -> None:
-        self.until = datetime.now(UTC) + timedelta(minutes=_HELD_AGAIN_MIN)
-        super().__init__(HELD_LABEL)
 
 
 class Chunk(BaseModel, frozen=True):
@@ -136,13 +121,6 @@ class TranscodePlan(BaseModel):
 
 def plan_of(job: TranscodeJob) -> TranscodePlan:
     return TranscodePlan.model_validate(job.plan)
-
-
-async def ensure_free(repo: Repository, number: str | None, paths: Iterable[str]) -> None:
-    """影片暂停处理时抛 ``TranscodeWaits``. 每次动文件之前都要调. 清单读不出抛 ``cloud115.holds.HoldsUnavailable``."""
-    holds = await film_holds(repo)
-    if (number and holds.holds(number)) or paths_touch_holds(paths, holds.keys):
-        raise TranscodeWaits
 
 
 def comment_for(sha1: str, cq: float, score: float | None, old: str) -> str:

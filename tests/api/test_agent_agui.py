@@ -40,9 +40,7 @@ from amane.agent.service import AgentService
 from amane.agent.tools import AgentDeps, build_explore_toolset, require_approval
 from amane.agent.trace import SessionStore
 from amane.api.routes import agent_agui
-from amane.db.holds import HoldReason
-from amane.db.models import AgentSessionStatus
-from amane.db.repos import HoldEntry
+from amane.db.models import AgentSessionStatus, GenreMappingAction, GenreMappingOrigin
 from amane.db.repository import Repository
 
 if TYPE_CHECKING:
@@ -1019,9 +1017,9 @@ async def test_writes_made_in_a_turn_are_recorded_as_the_agent(
     toolset: FunctionToolset[AgentDeps] = FunctionToolset()
 
     @toolset.tool
-    async def add_hold(ctx: RunContext[AgentDeps], number: str) -> str:
-        """加一条暂停处理."""
-        await ctx.deps.repo.add_processing_holds([HoldEntry(number, HoldReason.OTHER, None)])
+    async def keep_tag(ctx: RunContext[AgentDeps], name: str) -> str:
+        """把一个标签写法保留为独立分类."""
+        await ctx.deps.repo.set_genre_mapping(name, GenreMappingAction.KEEP, GenreMappingOrigin.MANUAL)
         return "OK"
 
     service = await service_of(app, client)
@@ -1029,14 +1027,14 @@ async def test_writes_made_in_a_turn_are_recorded_as_the_agent(
     assert session.id is not None
     _install_agent(
         service,
-        _call_then_text(name="add_hold", args={"number": "AAA-001"}, call_id="call-1", text="好了"),
+        _call_then_text(name="keep_tag", args={"name": "写法甲"}, call_id="call-1", text="好了"),
         toolset,
     )
-    body = _body(session.id, [_user("暂停 AAA-001")])
+    body = _body(session.id, [_user("保留 写法甲")])
     resp = await client.post(
         f"/agent/sessions/{session.id}/agui",
         json=body,
         headers={"Accept": "text/event-stream", "Origin": "http://test"},
     )
     assert resp.status_code == 200, resp.text
-    assert [h.operator for h in await repo.list_processing_holds()] == ["api:agent"]
+    assert [r.operator for r in await repo.list_genre_mappings() if r.source_name == "写法甲"] == ["api:agent"]

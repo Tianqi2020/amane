@@ -145,8 +145,7 @@ class SeriesKindClassifier:
             except SeriesLookupError as e:  # (fork) 缺资料下的结论会盖掉原来的, 这个清单这次不判
                 report.warnings.append(f"清单 {catalog.name}: {e}")
                 continue
-            held = await self._repo.held_numbers([r.number for r in rows])  # (fork) 暂停的作品一个字也不送大模型
-            self._plan(catalog.name, rows, report, updates, pending, held, use_llm=use_llm)
+            self._plan(catalog.name, rows, report, updates, pending, use_llm=use_llm)
         if use_llm:
             await self._ask(pending, report, updates, dry_run=dry_run)
         # (fork) use_llm=False (规则登记的自动重跑): 规则判不出的作品原样不动 (不写「待大模型判定」, 免得盖掉以前大模型的判定)
@@ -221,7 +220,6 @@ class SeriesKindClassifier:
         report: ClassifyReport,
         updates: list[WorkKindUpdate],
         pending: list[_Pending],
-        held: set[str],
         *,
         use_llm: bool,
     ) -> None:
@@ -266,8 +264,6 @@ class SeriesKindClassifier:
             ):  # (fork)
                 report.kinds[row.kind.value] += 1
                 continue
-            elif case is not None and row.number in held:
-                continue
             elif (
                 case is not None
                 and not use_llm
@@ -281,20 +277,15 @@ class SeriesKindClassifier:
                 entry = by_number[row.number]
                 origin = by_number.get(case.origin) if case.origin else None
                 origin_row = next((r for r in rows if r.number == case.origin), None) if case.origin else None
-                why = case.why
-                asked_origin = case.origin
-                if asked_origin in held:  # (fork) 原片暂停: 题里不带它的番号、片名、演员
-                    why = why.replace(asked_origin, "另一部作品")
-                    origin, origin_row, asked_origin = None, None, None
                 question = KindQuestion(
                     number=row.number,
                     title=row.title or "",
                     series=series_name,
-                    why=why,
+                    why=case.why,
                     release=row.release,
                     runtime_mins=row.runtime_mins,
                     labels=_labels(entry),
-                    origin=asked_origin,
+                    origin=case.origin,
                     origin_title=origin.title if origin else None,
                     origin_release=origin.release if origin else None,
                     origin_runtime_mins=origin.runtime_mins if origin else None,

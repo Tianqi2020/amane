@@ -7,9 +7,7 @@ import pytest
 from sqlmodel import col, select, update
 
 from amane.db import operator_stamp
-from amane.db.holds import HoldReason
 from amane.db.models import FacetKind, FacetRule, FacetRuleAction, TaskType
-from amane.db.repos import HoldEntry
 from amane.db.repository import Repository
 from amane.db.undo_models import UndoRecord
 from amane.handlers.models import ScrapePayload
@@ -56,18 +54,6 @@ async def test_operator_column_on_insert_update_and_bulk_update(repo: Repository
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_processing_hold_keeps_who_added_and_who_released(repo: Repository) -> None:
-    with as_operator("ui"):
-        await repo.add_processing_holds([HoldEntry("AAA-001", HoldReason.OTHER, None)])
-    [hold] = await repo.list_processing_holds()
-    assert hold.id is not None
-    with as_operator("api:script"):
-        await repo.release_processing_hold(hold.id, "checked")
-    [hold] = await repo.list_processing_holds(include_released=True)
-    assert (hold.operator, hold.release_operator) == ("ui", "api:script")
-
-
-@pytest.mark.asyncio(loop_scope="function")
 async def test_tasks_record_who_created_them(repo: Repository) -> None:
     program = await repo.create_task(TaskType.SCRAPE, ScrapePayload(number="AAA-001"))
     with as_operator("api"):
@@ -97,7 +83,7 @@ def test_bulk_inserts_of_stamped_tables_are_known() -> None:
     """批量 ``insert`` 监听不到行: 新写入点要自己带 ``operator``, 带上后登记在这里."""
     models = {
         "ActorFieldReview", "FacetDedupReview", "FacetRule", "GenreMapping", "IdentityReview", "ImageReview",
-        "NfoFieldReview", "ProcessingHold", "TagTranslation", "Task", "UndoRecord", "ActorCorrection",
+        "NfoFieldReview", "TagTranslation", "Task", "UndoRecord", "ActorCorrection",
         "UnmaskDecision", "UnmaskWordDecision",
     }  # fmt: skip
     assert len(models) == len(operator_stamp._DECIDING) + len(operator_stamp._NAMED)

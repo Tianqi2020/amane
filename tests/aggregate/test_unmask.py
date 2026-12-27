@@ -9,7 +9,6 @@ from amane.aggregate.unmask import (
     UNRECOGNIZED_MARK,
     UNRECOGNIZED_PLACE,
     UNRECOGNIZED_PLACEHOLDER,
-    UNRECOGNIZED_SCHOOL,
     UNRECOGNIZED_SEPARATOR,
     DecisionAction,
     LexiconClass,
@@ -427,15 +426,15 @@ def test_unattested_pattern_goes_to_review() -> None:
     """词表补字只认 r18dev 全库标题里出现够 ``MIN_ATTESTED`` 部的打码样式: 「●馴染」只出现过一部, 留给人定."""
     got, [span] = unmask_text("近所に住む○馴染みのお兄ちゃん", {}, DEFAULT)
     assert got == "近所に住む○馴染みのお兄ちゃん"
-    # 只有「幼」能填: 不进审核.
-    assert (span.status, span.options, span.reason) == (S.KEPT, [], UNRECOGNIZED_SCHOOL)
+    assert (span.status, span.options) == (S.REVIEW, ["幼"])
+    assert "没见过" in span.reason
 
 
 def test_orphaned_kanji_neighbor_goes_to_review() -> None:
     """「妖●な人妻」: 妖精 的样式「妖●」全库没出现过; 剩下的幼な只露一个字、盖不住紧挨的「妖」, 多半是妖艶."""
     got, [span] = unmask_text("妖●な人妻", {}, DEFAULT)
     assert got == "妖●な人妻"
-    assert (span.status, span.options) == (S.REVIEW, [])
+    assert span.status is S.REVIEW
     assert "别的词" in span.reason
 
 

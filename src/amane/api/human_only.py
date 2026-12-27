@@ -59,8 +59,6 @@ def _routes(method: str, *paths: str) -> list[tuple[str, str]]:
 
 HUMAN_ONLY: Final[frozenset[tuple[str, str]]] = frozenset(
     [
-        # 暂停处理标记
-        *_routes("POST", "/holds", "/holds/{hold_id}/release"),
         # 各类待审的决定, 及撤销决定
         *_routes(
             "POST",

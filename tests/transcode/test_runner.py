@@ -16,7 +16,6 @@ import pytest
 from amane.concurrency import detached
 from amane.concurrency.detached import Stalled
 from amane.config.manager import TranscodeConfig, TranscodeProfile
-from amane.db.repos import HoldEntry
 from amane.db.transcode_models import TranscodeJob, TranscodeOrigin, TranscodeProblem, TranscodeStep
 from amane.library.presence import RootState
 from amane.transcode import runner
@@ -30,7 +29,6 @@ from amane.transcode.records import (
     LibraryScore,
     TranscodePlan,
     TranscodeTrouble,
-    TranscodeWaits,
     plan_of,
 )
 from amane.transcode.runner import Hung, Source, Transcoder
@@ -224,12 +222,6 @@ async def test_never_overwrites(repo: Repository, tools: Tools, film: Path, tmp_
         await _transcoder(repo, tools, tmp_path).run(await _job(repo, film))
     assert caught.value.problem == TranscodeProblem.TARGET_TAKEN
     assert taken.read_bytes() == b"mine"
-
-
-async def test_held_films_wait(repo: Repository, tools: Tools, film: Path, tmp_path: Path) -> None:
-    await repo.add_processing_holds([HoldEntry("ABC-123")])
-    with pytest.raises(TranscodeWaits):
-        await _transcoder(repo, tools, tmp_path).run(await _job(repo, film))
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="别的系统可以覆盖打开着的文件")

@@ -108,7 +108,7 @@ async def shelf(repo: Repository, tmp_path: Path) -> Shelf:
 
 
 @pytest.fixture
-def bench(shelf: Shelf, fake_rar: str, holds_ready: None) -> Bench:
+def bench(shelf: Shelf, fake_rar: str) -> Bench:
     made = Bench(shelf.repo, fake_rar, shelf.work)
     made.intake = shelf.intake
     made.courier.put("/片/ABC-001.rar", archive({"正片/ABC-001.mp4": VIDEO, "花絮.txt": b"x"}))
@@ -326,7 +326,7 @@ def _kept(original_id: int, size: int = 1, name: str = "a.mp4", root: Path = Pat
         (TranscodeStatus.CANCELED, None, True),
         (TranscodeStatus.PROBLEM, TranscodeProblem.UNSUPPORTED, True),
         (TranscodeStatus.PROBLEM, TranscodeProblem.TARGET_TAKEN, False),
-        (TranscodeStatus.WAITING, TranscodeProblem.HELD, False),
+        (TranscodeStatus.WAITING, TranscodeProblem.NO_RESPONSE, False),
     ],
 )
 async def test_files_go_when_nothing_needs_them(

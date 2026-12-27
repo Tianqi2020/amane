@@ -2,7 +2,7 @@
 
 图片体检与影片补图都只管已有资源行或影片的图, 从没下到过的头像没有资源行, 没人会再去取.
 
-- 对象: 首选头像 (``image_urls`` 第一个网址) 没有可用资源行的演员; 头像字段锁定的、片子全在暂停处理中的不动;
+- 对象: 首选头像 (``image_urls`` 第一个网址) 没有可用资源行的演员; 头像字段锁定的不动;
 - 上次的结果取自来源库的下载记录: 429、超时 / 连不上、5xx 按 1 / 6 / 24 小时退避重试, 这三次用完为止;
   404、下到的不是图等不重试; 当作带水印拒收过、而现行规则下这个网址不带水印的 (javdb 头像), 再给一次; 来源库没启用时看不出上次结果, 整个不做;
   没留下记录的失败 (本机写盘 / 写库出错) 在本次程序运行里按同样的间隔与次数退避;
@@ -111,9 +111,6 @@ async def retry_missing_avatars(
             count, at = failed
             due = due and count <= len(BACKOFF) and stamp >= at + BACKOFF[count - 1]
         if not due:
-            continue
-        numbers = await repo.get_actor_film_numbers(actor_id)
-        if numbers and len(await repo.held_numbers(numbers)) == len(set(numbers)):
             continue
         by_host.setdefault(urlsplit(urls[0]).netloc, []).append((actor_id, urls, recheck))
     turns = [item for item in chain.from_iterable(zip_longest(*by_host.values())) if item is not None][:BATCH]

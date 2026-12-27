@@ -19,8 +19,7 @@ import structlog
 
 from .. import failures
 from ..library import LibraryFileKind
-from ..parsing import parse_file_info
-from ..utils.path import nfc_path, path_is_under, path_key
+from ..utils.path import path_is_under, path_key
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -152,15 +151,14 @@ class CatchUp:
         return bool(added)
 
     async def _add(self, library_id: int, paths: list[str]) -> set[str]:
-        """登记新文件, 返回没登记的 (弃置占位目录、暂停处理、出错): 它们不进清单, 下次启动再看."""
+        """登记新文件, 返回没登记的 (弃置占位目录、出错): 它们不进清单, 下次启动再看."""
         if not paths:
             return set()
         discarded = await self._repo.list_discarded_video_dirs()
         skipped: set[str] = set()
         for path in paths:
             try:
-                parsed = parse_file_info(nfc_path(path))
-                if _under_any(path, discarded) or (parsed.number and await self._repo.is_held(parsed.number)):
+                if _under_any(path, discarded):
                     skipped.add(path)
                     continue
                 await self._register(Path(path), library_id)

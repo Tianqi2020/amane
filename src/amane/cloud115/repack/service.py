@@ -27,7 +27,6 @@ from ..backoff import Backoff, pause
 from ..classify import Classifier
 from ..connection import ConnectionHub, NotLoggedIn, connection_settings, open_clients
 from ..guard import GuardedApi
-from ..holds import HoldsUnavailable, film_holds
 from ..scope import Scope
 from ..session_store import clear_session, load_session
 from ..stops import REPACK_FOLDER, Cloud115PauseReason, NotReady, check_key, check_rar, local_limit, work_folder
@@ -260,7 +259,7 @@ class RepackService:
         self._wake.set()
 
     async def refresh(self) -> None:
-        """按现在的索引、标注与设置更新核实表. 不知道哪些影片暂停处理时抛 ``HoldsUnavailable``."""
+        """按现在的索引、标注与设置更新核实表."""
         await refresh_originals(self._repo, self._hot().cloud115)
 
     async def _halt(self) -> None:
@@ -332,10 +331,6 @@ class RepackService:
             raise NotReady(Cloud115PauseReason.NOT_LOGGED_IN, "还没登录 115")
         check_rar(hot)
         check_key(hot, DiscardPackKind.ARCHIVE)
-        try:
-            await film_holds(self._repo)
-        except HoldsUnavailable as exc:
-            raise NotReady(Cloud115PauseReason.HOLDS_UNKNOWN, str(exc)) from None
         await self._work_folder()
 
     async def _work_folder(self) -> Path:
@@ -356,17 +351,13 @@ class RepackService:
     # --- 运行 ---
 
     async def _look(self) -> None:
-        """设置变了、``touch`` 过或隔得够久了就重新挑一遍. 不知道哪些影片暂停处理时抛 ``NotReady``."""
+        """设置变了、``touch`` 过或隔得够久了就重新挑一遍."""
         now, chosen_by = time.monotonic(), _fixed(self._hot())
         if now < self._refresh_at and chosen_by == self._chosen_by:
             return
         self._refresh_at, self._chosen_by = now + _LOOK_AGAIN_S, chosen_by
         self._rest_until = 0.0
-        try:
-            await self.refresh()
-        except HoldsUnavailable as exc:
-            self._refresh_at = 0.0
-            raise NotReady(Cloud115PauseReason.HOLDS_UNKNOWN, str(exc)) from None
+        await self.refresh()
 
     async def _step(self) -> None:
         current = self._round
@@ -410,7 +401,6 @@ class RepackService:
         logger.info(
             "cloud115 repack run ended",
             done={status.value: count for status, count in report.done.items()},
-            held=report.held,
             stopped=report.stopped.value if report.stopped is not None else None,
         )
         if report.stopped is not None:
@@ -421,7 +411,7 @@ class RepackService:
             await self._stop(Cloud115PauseReason.TRIAL_DONE, None)
         elif report.done or self._wake.is_set():  # 途中有人叫过: 有新动静, 不歇
             self._wake.set()
-        else:  # 剩下的都是暂停处理的影片: 别每分钟连一次 115
+        else:  # 这一轮一份也没做: 别每分钟连一次 115
             self._rest_until = time.monotonic() + _LOOK_AGAIN_S
             self.live = Live(Cloud115RepackPhase.IDLE)
 

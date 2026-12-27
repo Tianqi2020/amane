@@ -24,7 +24,6 @@ from ..cloud115.parts import special_of
 from ..config import DiscardConfig, HotSettings
 from ..config.manager import DiscardPackKind
 from ..db.discard import DiscardedArchive, DiscardedMember, DiscardRecord, PackFile
-from ..db.holds import HELD_LABEL, ProcessingHeld
 from ..db.models import Library, MediaFile, Metadata, TaskErrorKind
 from ..javlibrary_sync.codes import number_key
 from ..library import discard as files
@@ -167,8 +166,6 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
     async def handle(self, payload: DiscardPayload) -> TaskResult[DiscardResult]:
         try:
             return await self._discard(payload)
-        except ProcessingHeld:  # (fork) 执行途中才加的标记: 包已撤掉, 原文件未动
-            return TaskResult(True, result=DiscardResult(metadata_id=payload.metadata_id, held=1, notes=[HELD_LABEL]))
         except (files.DiscardError, RarError) as exc:
             logger.warning("discard refused", metadata_id=payload.metadata_id, error=str(exc))
             return TaskResult(False, error=str(exc), error_kind=_error_kind(exc))
@@ -212,16 +209,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             )
         return sources
 
-    async def _held_discard(self, metadata_id: int) -> TaskResult[DiscardResult] | None:
-        """(fork) 暂停处理: 不打包、不移走、不删."""
-        if not await self._repo.held_metadata_ids([metadata_id]):
-            return None
-        logger.info("discard skipped, processing hold", metadata_id=metadata_id)
-        return TaskResult(True, result=DiscardResult(metadata_id=metadata_id, held=1, notes=[HELD_LABEL]))
-
     async def _discard(self, payload: DiscardPayload) -> TaskResult[DiscardResult]:
-        if (skipped := await self._held_discard(payload.metadata_id)) is not None:  # (fork)
-            return skipped
         metadata = await self._repo.get_metadata(payload.metadata_id)
         if metadata is None:
             raise files.DiscardTargetMissing(f"影片 {payload.metadata_id} 不存在")
@@ -314,7 +302,6 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             packed += await self._pack_data(payload, metadata, config, plans, discarded_at)
             for plan in plans:  # 预检之后原文件一直没变过, 才能移走
                 await asyncio.to_thread(verify_unchanged, plan.snapshots)
-            await self._repo.ensure_not_held([metadata.number])  # (fork) 动原文件前紧挨着再查一次
         except BaseException as exc:
             # 走到这里原文件一个都没动: 写出的包全部撤掉
             await withdraw_packs(self._repo, packed)
@@ -535,22 +522,11 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
     async def handle(self, payload: DiscardRestorePayload) -> TaskResult[DiscardRestoreResult]:
         try:
             return await self._restore(payload)
-        except ProcessingHeld:  # (fork) 等锁或解包期间才加的标记: 没有放回任何文件
-            return TaskResult(
-                True,
-                result=DiscardRestoreResult(metadata_id=payload.metadata_id, held=1, notes=[HELD_LABEL]),
-            )
         except (files.DiscardError, RarError) as exc:
             logger.warning("discard restore refused", metadata_id=payload.metadata_id, error=str(exc))
             return TaskResult(False, error=str(exc), error_kind=_error_kind(exc))
 
     async def _restore(self, payload: DiscardRestorePayload) -> TaskResult[DiscardRestoreResult]:
-        if await self._repo.held_metadata_ids([payload.metadata_id]):  # (fork) 暂停处理: 不解包、不放回
-            logger.info("discard restore skipped, processing hold", metadata_id=payload.metadata_id)
-            return TaskResult(
-                True,
-                result=DiscardRestoreResult(metadata_id=payload.metadata_id, held=1, notes=[HELD_LABEL]),
-            )
         metadata = await self._repo.get_metadata(payload.metadata_id)
         if metadata is None:
             raise files.DiscardTargetMissing(f"影片 {payload.metadata_id} 不存在")
@@ -562,7 +538,6 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
             await _lock_libraries(
                 stack, self._locks, [a.library_id for a in record.archives if a.library_id in libraries]
             )
-            await self._repo.ensure_not_held([metadata.number])  # (fork) 等锁期间可能才加的标记
             if payload.clear_only:
                 return await self._clear_only(payload, record, libraries)
             return await self._extract_and_place(payload, record, libraries, metadata)
@@ -708,7 +683,6 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
                 for line in messages:
                     logger.info("discard restore step", archive=str(pack), detail=line)
                 moves.extend((temp / Path(m.path).name, Path(m.path)) for m in archive.members)
-            await self._repo.ensure_not_held([metadata.number])  # (fork) 放回前紧挨着再查一次
             # 放回、登记与清状态不可被取消打断, 否则会停在「文件已放回、状态还是弃置」.
             return await settle_before_cancel(
                 self._place_and_finish(payload, record, libraries, moves, prepared, notes, pending)
@@ -768,7 +742,7 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
     async def after_test_undo(self, restored: set[str]) -> None:
         """(fork) 测试模式撤回只退文件不退数据库: 这次撤回放回了原文件的弃置片, 一并取消弃置状态、重新登记.
 
-        ``restored`` 是撤回过的路径 (``path_key``). 原文件不齐、大小不符或片在暂停处理的不动.
+        ``restored`` 是撤回过的路径 (``path_key``). 原文件不齐、大小不符的不动.
         """
         libraries = {lib.id: lib for lib in await self._repo.list_libraries() if lib.id is not None}
         for metadata_id in await self._repo.list_discarded_ids():
@@ -786,7 +760,6 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
                     continue
                 if not await asyncio.to_thread(lambda ms=members: all(_has_size(m.path, m.size) for m in ms)):
                     continue
-                await self._repo.ensure_not_held([meta.number])
                 rows = [await self._repo.get_media_file_by_path(a.video.path) for a in record.archives]
                 if any(row is not None and row.metadata_id not in (None, metadata_id) for row in rows):
                     task_issues.warn("撤回后取消弃置状态", label, "原位置的文件记录已归别的影片, 没有接管")

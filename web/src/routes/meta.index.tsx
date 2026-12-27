@@ -1,7 +1,6 @@
 import { Alert, Button, Group, Text, TextInput, Title } from "@mantine/core";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import {
-  IconPlayerPause,
   IconArrowLeft,
   IconArrowRight,
   IconFilter,
@@ -234,7 +233,6 @@ function MetaIndexPage() {
     compilation_level: compilation.level ?? undefined, // (fork)
     plot_translation: plotTranslation ?? undefined,
     favorite: search.favorite, // (fork) 收藏按钮
-    processing_hold: search.processing_hold != null ? true : undefined, // (fork) 暂停处理
     ...filters,
     match_any: search.match_any,
     ...(search.saved_query_id != null ? { saved_query_id: search.saved_query_id } : {}),
@@ -538,7 +536,6 @@ function MetaIndexPage() {
     performerFlagActive ||
     isCompilationFilterActive(compilation) || // (fork)
     plotTranslation !== null ||
-    search.processing_hold != null ||
     libraryIds.length > 0 ||
     search.saved_query_id != null ||
     search.kind != null ||
@@ -574,23 +571,6 @@ function MetaIndexPage() {
               })
             }
           />
-          <Button
-            variant={search.processing_hold != null ? "light" : "default"}
-            color={search.processing_hold != null ? "yellow" : undefined}
-            aria-pressed={search.processing_hold != null}
-            leftSection={<IconPlayerPause size={16} />}
-            onClick={() =>
-              void navigate({
-                search: (prev) => ({
-                  ...prev,
-                  processing_hold: prev.processing_hold != null ? undefined : "true",
-                  page: 1,
-                }),
-              })
-            }
-          >
-            {t("hold.title")}
-          </Button>
           <FavoriteToggle
             active={search.favorite === true}
             onChange={(next) =>

@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Collection, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -103,10 +103,10 @@ def title_fills(gaps: Sequence[SeriesTitleGap], works: Sequence[AvbaseWork]) -> 
 
 
 async def fill_series_titles(
-    repo: Repository, works: Sequence[AvbaseWork], classifier: SeriesKindClassifier, held: Collection[str] = ()
+    repo: Repository, works: Sequence[AvbaseWork], classifier: SeriesKindClassifier
 ) -> list[str]:
-    """按手头的资料补一遍, 返回仍没有日文标题的番号 (暂停处理的不动也不返回)."""
-    gaps = [g for g in await repo.list_series_title_gaps() if g.work.number not in held]
+    """按手头的资料补一遍, 返回仍没有日文标题的番号."""
+    gaps = await repo.list_series_title_gaps()
     fills = title_fills(gaps, works)
     await _apply(repo, fills, classifier)
     titled = {fill.work_id for fill in fills if fill.title}

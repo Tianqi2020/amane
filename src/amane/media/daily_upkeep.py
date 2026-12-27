@@ -16,7 +16,6 @@ from typing import TYPE_CHECKING
 import structlog
 from sqlalchemy.exc import SQLAlchemyError
 
-from .image_upkeep import _held
 from .placeholder_auto import AutoReport, auto_adjudicate
 from .placeholder_scan import RowInfo, ScanReport, Usage, scan_stored_resources
 from .placeholders import size_policy_from_config
@@ -132,9 +131,8 @@ async def scan_placeholders(store: ResourceStore, repo: Repository, config: Conf
     async def augment(rows: list[RowInfo], usages: dict[str, list[Usage]], found: ScanReport) -> None:
         await auto_adjudicate(store, repo, rows, usages, found, auto, policy=policy, apply=True)
 
-    _, held = await _held(repo)  # 暂停名单读不出时抛错, 这次不扫
     report = await scan_stored_resources(
-        store, repo, policy=policy, mark=True, augment=augment if scraping.placeholder_auto else None, skip=held
+        store, repo, policy=policy, mark=True, augment=augment if scraping.placeholder_auto else None
     )
     logger.info(
         "daily placeholder scan",

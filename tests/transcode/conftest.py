@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Self
 
 import pytest
-import pytest_asyncio
 
 from amane.concurrency import detached
 from amane.llm import local_turn
@@ -19,14 +18,7 @@ from amane.transcode.encoder import Tools
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-    from amane.db.repository import Repository
     from amane.transcode.probe import VideoFacts
-
-
-@pytest_asyncio.fixture
-async def repo(repo: Repository) -> Repository:
-    """「暂停处理」清单已导入, 没有标记."""
-    return repo
 
 
 @pytest.fixture

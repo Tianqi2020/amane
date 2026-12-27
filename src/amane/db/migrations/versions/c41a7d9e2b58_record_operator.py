@@ -1,7 +1,7 @@
 """(fork) 记录分清是谁改的
 
 Revision ID: c41a7d9e2b58
-Revises: 277e6c1b5c9d
+Revises: c3e8d51f0a27
 Create Date: 2026-12-26 00:00:00
 
 只加列、加表, 不改任何旧行 (旧行的 ``operator`` 留空).
@@ -15,7 +15,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "c41a7d9e2b58"
-down_revision: str | None = "277e6c1b5c9d"
+down_revision: str | None = "c3e8d51f0a27"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -27,8 +27,6 @@ _COLUMNS: tuple[tuple[str, str], ...] = (
     ("identity_reviews", "operator"),
     ("image_reviews", "operator"),
     ("nfo_field_reviews", "operator"),
-    ("processing_holds", "operator"),
-    ("processing_holds", "release_operator"),
     ("tag_translations", "operator"),
     ("tasks", "operator"),
 )

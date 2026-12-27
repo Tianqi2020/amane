@@ -19,7 +19,7 @@ from .test_flow import ALL_KINDS, _apply, _cfg, _messy, _scan
 if TYPE_CHECKING:
     from amane.db.repository import Repository
 
-pytestmark = [pytest.mark.asyncio(loop_scope="function"), pytest.mark.usefixtures("holds_ready")]
+pytestmark = [pytest.mark.asyncio(loop_scope="function")]
 
 _REVIEW_DIR = "/原档/"
 

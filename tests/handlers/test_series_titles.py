@@ -175,13 +175,13 @@ async def test_refresh_keeps_the_japanese_title_and_a_second_run_changes_nothing
     assert after["title"] == "日本語の題名"
 
 
-def test_title_lookups_skip_cached_recent_and_held_numbers() -> None:
-    wanted = ["AAA-001", "AAA-001", "BBB-001", "CCC-001", "DDD-001", "EEE-001"]
+def test_title_lookups_skip_cached_and_recent_numbers() -> None:
+    wanted = ["AAA-001", "AAA-001", "BBB-001", "CCC-001", "EEE-001"]
     fresh = NOW.isoformat()
     stale = (NOW - RETRY_AFTER - timedelta(days=1)).isoformat()
     looked = {"titles:BBB-001": fresh, "CCC-001": fresh, "titles:EEE-001": stale, "covers:EEE-001": fresh}
 
-    queries = plan_title_lookups(wanted, [_found("AAA-001")], looked, now=NOW, held={"DDD-001"})
+    queries = plan_title_lookups(wanted, [_found("AAA-001")], looked, now=NOW)
 
     assert [(q.term, q.mark) for q in queries] == [("EEE-001", "titles:EEE-001")]
 

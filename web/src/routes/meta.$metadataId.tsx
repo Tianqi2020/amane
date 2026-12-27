@@ -58,7 +58,6 @@ import { UserRatingInput } from "@/components/media/user-rating-input";
 import { VrBadge } from "@/components/media/vr-badge";
 import { FanartLightbox, FanartStrip } from "@/components/media/fanart-lightbox";
 import { CompletenessDetail } from "@/components/media/completeness-detail";
-import { ProcessingHoldNotice } from "@/components/metadata/processing-hold"; // (fork)
 import { PerformerFlagNotice } from "@/components/media/performer-flag-hint";
 import { FilmCommunityCast } from "@/components/community-cast/community-cast"; // (fork)
 import { CoverMarks } from "@/components/cover-marks/cover-marks"; // (fork)
@@ -873,7 +872,6 @@ function TitleDetailPage() {
               </Group>
             )}
           </div>
-          <ProcessingHoldNotice number={item.number} held={item.held === true} />
           <PerformerFlagNotice flag={item.performer_flag} />
           <CompilationHeadline info={item.compilation} containedIn={data.contained_in ?? 0} />
           <Group gap="lg" wrap="wrap">

@@ -316,8 +316,7 @@ class FacetRuleRerun:
             )
             if meta is not None and meta.id is not None and meta.discarded_at is None:
                 found[meta.id] = (meta.number, meta.content_type, meta.variant or "")
-        held = await self._repo.held_metadata_ids(found)
-        return [film for metadata_id, film in found.items() if metadata_id not in held]
+        return list(found.values())
 
     async def _advance_movies(self, store: LineageStore, done: set[str]) -> set[str]:
         """记下已经重算并采用完的影片登记; 还有剩的就排重算. 返回这次记下的. 调用时没有离线重算与采用在跑."""

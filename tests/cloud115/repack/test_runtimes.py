@@ -94,7 +94,7 @@ async def test_without_the_mirror_there_is_nothing_to_compare(repo: Repository, 
 
 
 @pytest_asyncio.fixture
-async def bench(repo: Repository, fake_rar: str, tmp_path: Path, holds_ready: None) -> Bench:
+async def bench(repo: Repository, fake_rar: str, tmp_path: Path) -> Bench:
     return Bench(repo, fake_rar, tmp_path / "work")
 
 

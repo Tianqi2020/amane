@@ -16,7 +16,6 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from ...db.holds import ProcessingHoldUnavailable, paths_touch_holds, touches
 from ...db.task_group_context import as_system_origin
 from ...dependencies.fetch import WebFetch
 from ...dependencies.programs import ProgramError
@@ -52,7 +51,7 @@ _POLL_S = 20.0
 _RETRY = timedelta(days=7)
 """没取到声音的隔这么久再试; 用户要求核对时马上再试."""
 _PAUSE = timedelta(minutes=30)
-"""没有 ffmpeg、网络盘不在或没有响应、影片暂停处理时隔这么久再看."""
+"""没有 ffmpeg、网络盘不在或没有响应时隔这么久再看."""
 _SKIP = timedelta(days=1)
 """读到一半盘没有响应的影片隔这么久再读: 先读别的, 不让同一部反复挡住后面的."""
 _READ_EVERY_S = 300.0
@@ -183,9 +182,6 @@ class SoundService:
             again = False
             try:
                 again = await self.step()
-            except ProcessingHoldUnavailable as exc:
-                logger.warning("sound prints wait", reason=str(exc))
-                self.phase = SoundPhase.IDLE
             except Exception:
                 logger.exception("sound print step failed")
                 self.phase = SoundPhase.IDLE
@@ -327,10 +323,6 @@ class SoundService:
             return SoundPhase.LOW_MEMORY
         file = take.file
         path = Path(file.path)
-        held = await self._repo.processing_hold_keys()
-        if touches(file.number, held) or paths_touch_holds([file.path], held):
-            self._later[file.path] = now + _PAUSE
-            return None
         try:
             return await self._read(take, path)
         except ReadStalled:

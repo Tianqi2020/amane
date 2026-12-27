@@ -38,16 +38,13 @@ class SourcesPagesCheckHandler(TaskHandler[SourcesPagesCheckPayload, SourcesPage
         self._repo = repo  # (fork) 按站补抓用
 
     async def _rescrape_followups(self, spec: PagesCheckRescrapeSpec, report: PagesCheckReport) -> list[FollowupTask]:
-        """(fork) 缺口影片 → 单站刮削后继: 同一部片只排一次, 已有排队 / 运行中刮削的番号跳过, 最多 ``limit`` 部;
-        暂停处理中的不排 (后继不像批量建任务那样过滤, 这里先滤)."""
+        """(fork) 缺口影片 → 单站刮削后继: 同一部片只排一次, 已有排队 / 运行中刮削的番号跳过, 最多 ``limit`` 部."""
         ids: list[int] = []
         seen: set[int] = set()
         for item in report.items:
             if item.subject_kind == "movie" and item.metadata_id is not None and item.metadata_id not in seen:
                 seen.add(item.metadata_id)
                 ids.append(item.metadata_id)
-        held = await self._repo.held_metadata_ids(ids)  # 先去掉暂停处理的, 不让它们占 ``limit``
-        ids = [i for i in ids if i not in held]
         active = {
             (str(t.payload.get("number")), str(t.payload.get("variant") or ""))
             for t in await self._repo.find_tasks(
@@ -74,11 +71,9 @@ class SourcesPagesCheckHandler(TaskHandler[SourcesPagesCheckPayload, SourcesPage
                 ).model_dump(mode="json")
             )
             owners.append(metadata_id)
-        kept = {id(p) for p in await self._repo.drop_held_scrapes(payloads)}
         return [
             FollowupTask(key=f"scrape:{owner}", task_type=TaskType.SCRAPE, payload=p)
             for owner, p in zip(owners, payloads, strict=True)
-            if id(p) in kept
         ]
 
     async def handle(self, payload: SourcesPagesCheckPayload) -> TaskResult[SourcesPagesCheckResult]:

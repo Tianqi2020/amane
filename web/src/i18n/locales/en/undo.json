@@ -395,7 +395,6 @@
     "release": "release date",
     "release_date": "release day",
     "release_digital": "digital release",
-    "release_operator": "Released by",
     "release_physical": "physical release",
     "removed": "removed",
     "removed_by_task_id": "removing task ID",

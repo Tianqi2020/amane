@@ -395,7 +395,6 @@
     "release": "发行日期",
     "release_date": "发售日",
     "release_digital": "配信开始日",
-    "release_operator": "解除者",
     "release_physical": "实体发售日",
     "removed": "已移除",
     "removed_by_task_id": "移除它的任务编号",

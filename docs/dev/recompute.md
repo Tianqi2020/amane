@@ -78,7 +78,7 @@
 - 结果与旧快照一样不写; 不一样追加新快照、旧的按取代链保留, 抓取时间沿用, 来源记 `reparse`, 网页记录照抄到新行.
 - 缺页、解析出错、番号对不上、有值的字段变空: 保留旧快照并记原因. 例外: 现行解析明确不再产出的字段 (`_INTENDED_REMOVALS`); 那一页根本不是影片 (`_REJECTS`) 时新快照只剩番号, 不再供任何值.
 - 每份快照做完记一行 (`lineage.db` 的 `reparse_checks`, 带代码版本), 中断后续做不重复.
-- 任务参数 `RecomputePayload.reparse_sites`: 重算前对范围内影片执行; 暂停处理的影片不做. 规则登记在 `MOVIE_RULES_REPARSE` 里写了来源的, 自动重跑时带上.
+- 任务参数 `RecomputePayload.reparse_sites`: 重算前对范围内影片执行; 规则登记在 `MOVIE_RULES_REPARSE` 里写了来源的, 自动重跑时带上.
 
 ## 存量与验收
 

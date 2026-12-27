@@ -22,7 +22,6 @@ from amane.compilation.sound.prints import RATE, NoSound, SoundPrint
 from amane.compilation.sound.service import SoundService
 from amane.config import HotSettings
 from amane.db.models import TaskType
-from amane.db.repos.processing_holds import HoldEntry
 from amane.db.transcode_models import TranscodeJob, TranscodeOrigin, TranscodeStatus
 from amane.dependencies.programs import ProgramError
 from amane.handlers.compilation_sync import CompilationSyncHandler, CompilationSyncPayload
@@ -279,15 +278,13 @@ async def test_a_replaced_video_is_taken_again(desk: Desk, monkeypatch: pytest.M
     assert desk.taken[3:] == ["ABF-001"]
 
 
-@pytest.mark.parametrize("trouble", ["missing", "held", "memory", "ffmpeg"])
+@pytest.mark.parametrize("trouble", ["missing", "memory", "ffmpeg"])
 async def test_waits_without_recording_a_failure(desk: Desk, trouble: str) -> None:
     await _selection(desk)
     phase = SoundPhase.IDLE
     if trouble == "missing":
         for path in desk.folder.iterdir():
             path.unlink()
-    elif trouble == "held":
-        await desk.repo.add_processing_holds([HoldEntry(number) for number in desk.ids])
     elif trouble == "memory":
         desk.memory[0], phase = _GB, SoundPhase.LOW_MEMORY
     else:

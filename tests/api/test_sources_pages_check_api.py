@@ -10,7 +10,6 @@ import pytest_asyncio
 
 from amane.aggregate.models import SiteObservation
 from amane.db.models import TaskStatus, TaskType
-from amane.db.repos import HoldEntry
 from amane.handlers import SourcesPagesCheckHandler
 from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore
 from amane.sources import runtime as sources_runtime
@@ -96,26 +95,6 @@ async def test_rescrape_defaults_to_50_caps_at_500_and_skips_numbers_already_que
     assert (await client.post("sources/pages-check/rescrape", json={**body, "limit": 0})).status_code == 422
     _, rest = await _run_rescrape(client, repo, body)
     assert [t.payload["number"] for t in rest] == [numbers[3]]  # 前两部已在排队, 跳过
-
-
-async def test_rescrape_skips_held_films(
-    client: AsyncClient, repo: Repository, stop_worker: None, store: SourcesStore
-) -> None:
-    numbers = await _movies(store, repo, 3)
-    await repo.add_processing_holds([HoldEntry(numbers[1])])
-    body = {"category": SNAPSHOT_NO_PAGE_OBSERVED, "site": "sougouwiki_film"}
-    _, tasks = await _run_rescrape(client, repo, body)
-    assert sorted(t.payload["number"] for t in tasks) == [numbers[0], numbers[2]]
-
-
-async def test_rescrape_limit_is_not_used_up_by_held_films(
-    client: AsyncClient, repo: Repository, stop_worker: None, store: SourcesStore
-) -> None:
-    numbers = await _movies(store, repo, 2)
-    await repo.add_processing_holds([HoldEntry(numbers[0])])
-    body = {"category": SNAPSHOT_NO_PAGE_OBSERVED, "site": "sougouwiki_film", "limit": 1}
-    _, tasks = await _run_rescrape(client, repo, body)
-    assert [t.payload["number"] for t in tasks] == [numbers[1]]
 
 
 async def test_rescrape_refuses_unrescrapable_category_and_suspended_or_open_circuit_sites(

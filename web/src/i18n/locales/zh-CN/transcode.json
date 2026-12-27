@@ -38,7 +38,6 @@
     "disk_full": "硬盘空间不够",
     "no_ffmpeg": "没有可用的 ffmpeg",
     "no_encoder": "显卡不能编码 H265",
-    "holds_unknown": "不知道哪些影片暂停处理",
     "failed": "程序出错, 详见日志"
   },
   "stage": {
@@ -59,7 +58,6 @@
     "canceled": "已取消"
   },
   "problem": {
-    "held": "这部片暂停处理",
     "gone": "原档不在了, 或排队以后变过",
     "unreadable": "读不出这个文件",
     "disc_image": "光盘镜像还不能转",

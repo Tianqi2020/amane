@@ -8,16 +8,13 @@ import pytest
 from sqlmodel import select
 
 from amane.cloud115.classify import Classifier, match_key
-from amane.cloud115.holds import HoldsUnavailable
 from amane.cloud115.layout import ArchiveLayout, FilmFacts, film_facts
 from amane.cloud115.plan import Cloud115PlanKind
 from amane.cloud115.scan import Scanner
 from amane.cloud115.scope import Scope
 from amane.config.manager import Cloud115Config
 from amane.crawlers.series_facets import WorkFormat
-from amane.db.holds import ProcessingHoldUnavailable
 from amane.db.models import Series, SeriesCatalog, SeriesCatalogLink, SeriesCatalogWork, SeriesWorkKind
-from amane.db.repos import HoldEntry
 from amane.db.repos.cloud115 import LibraryFilm, ListedWork
 from amane.handlers.cloud115 import current_plan
 from amane.parsing import ContentType
@@ -25,7 +22,6 @@ from amane.parsing import ContentType
 from .fake import FakeCloud115
 
 if TYPE_CHECKING:
-    from amane.db.holds import ProcessingHoldSnapshot
     from amane.db.repository import Repository
 
 LIBRARY = FilmFacts(in_library=True, content_type=ContentType.CENSORED, series="")
@@ -196,7 +192,6 @@ async def test_series_of_films_missing_from_the_library_comes_from_catalogs(repo
     assert await repo.cloud115_vr_films() == {tagged.id, titled.id}
 
 
-@pytest.mark.usefixtures("holds_ready")
 @pytest.mark.asyncio(loop_scope="function")
 async def test_packed_originals_go_into_their_source_folder_unrenamed(repo: Repository) -> None:
     fake = FakeCloud115()
@@ -232,7 +227,6 @@ async def test_packed_originals_go_into_their_source_folder_unrenamed(repo: Repo
     assert plan.blocked == []
 
 
-@pytest.mark.usefixtures("holds_ready")
 @pytest.mark.asyncio(loop_scope="function")
 async def test_loose_subtitles_with_the_same_name(repo: Repository) -> None:
     """同名的单独字幕: 内容相同的留一份 (已经归档的那份也算), 内容不同的都留, 后面的加序号."""
@@ -259,7 +253,6 @@ async def test_loose_subtitles_with_the_same_name(repo: Repository) -> None:
     assert plan.blocked == []
 
 
-@pytest.mark.usefixtures("holds_ready")
 @pytest.mark.asyncio(loop_scope="function")
 async def test_archived_film_moves_with_its_whole_folder(repo: Repository) -> None:
     fake = FakeCloud115()
@@ -302,45 +295,3 @@ async def test_archived_film_moves_with_its_whole_folder(repo: Repository) -> No
         for name in ("DMM-原版/ABP-009.mp4", "DMM-原版/ABP-009.srt")
     } | {("/下载/DMM/SSIS-003.mp4", "/Amane/未分类/SSIS/SSIS-003/DMM-原版/SSIS-003.mp4", other)}
     assert plan.in_place == 2
-
-
-@pytest.mark.asyncio
-async def test_paused_films_are_left_alone_with_everything_beside_them(repo: Repository) -> None:
-    fake = FakeCloud115()
-    for path, sha1 in {
-        "/下载/DMM/SSIS-001/SSIS-001.mp4": "A",
-        "/下载/DMM/SSIS-001/SSIS-001.srt": "1",
-        "/下载/DMM/SSIS-001/广告.url": "2",
-        "/下载/DMM/手动认领的.mp4": "B",
-        "/下载/DMM/认错的 ABP-777.mp4": "C",
-        # 文件名认成别的番号, 只有文件夹名对得上.
-        "/下载/DMM/ABP-777 合集/IPX-555.mp4": "E",
-        # 与暂停的那部内容相同、番号不同的几份: 不知道哪份对, 都不删.
-        "/下载/R18/IPX-100.mp4": "A",
-        "/下载/R18/IPX-100(1).mp4": "A",
-        "/下载/DMM/SSIS-002/SSIS-002.mp4": "D",
-        "/下载/DMM/SSIS-002/广告.url": "3",
-    }.items():
-        fake.add(path, size=900, sha1=sha1 * 40)
-    cfg = Cloud115Config(include_paths=["/下载"], trusted_paths=["/下载"], junk_keyword_max_mb=0)
-    await Scanner(fake, repo, Classifier.from_config(cfg), scope=Scope.from_config(cfg), page_size=100).run()
-    ids = {row.name: row.id for row in await repo.cloud115_files()}
-    await repo.cloud115_annotate(ids["手动认领的.mp4"], manual_number="SSIS-001")
-    await repo.cloud115_annotate(ids["认错的 ABP-777.mp4"], manual_number="ABP-778")
-
-    await repo.add_processing_holds([HoldEntry("ssis001"), HoldEntry("ABP-777")])
-    plan = await current_plan(repo, cfg, {})
-    assert plan.paused == 4
-    assert {step.file.path for step in plan.deletes} == {"/下载/DMM/SSIS-002/广告.url"}
-    assert {step.number for step in plan.moves} == {"SSIS-002", "IPX-100"}
-    assert all("SSIS-001" not in step.target_path and "ABP" not in step.target_path for step in plan.moves)
-
-
-@pytest.mark.asyncio
-async def test_unreadable_marks_are_not_taken_for_no_marks(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fail() -> ProcessingHoldSnapshot:
-        raise ProcessingHoldUnavailable("database is locked")
-
-    monkeypatch.setattr(repo, "processing_hold_snapshot", fail)
-    with pytest.raises(HoldsUnavailable, match=r"读不出.*先不执行"):
-        await current_plan(repo, Cloud115Config(include_paths=["/下载"]), {})

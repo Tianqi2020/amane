@@ -30,7 +30,6 @@ from ..db.cloud115_models import (
     Cloud115OpStatus,
 )
 from ..db.repos.cloud115 import ROOT_ID, child_path
-from ..parsing import parse_file_info
 from .api import (
     Cloud115Error,
     Entry,
@@ -72,7 +71,6 @@ _COPY_SHOWS_WAITS = (0.0, 2.0, 5.0, 15.0)
 @dataclass
 class ApplyReport:
     batch: int
-    held: int = 0  # (fork) 暂停处理而没有动的文件数
     undo: bool = False
     total: int = 0
     steps: int = 0
@@ -530,10 +528,8 @@ class Applier:
 
     # --- 执行 ---
 
-    async def run(self, deletes: list[DeleteStep], moves: list[MoveStep], *, paused: int = 0) -> ApplyReport:
-        """``paused``: 列清单时已经跳过的暂停处理的文件数."""
+    async def run(self, deletes: list[DeleteStep], moves: list[MoveStep]) -> ApplyReport:
         report = self.report
-        report.held = paused
         done = 0
         if not await self.recover():
             report.total = report.remaining = len(deletes) + len(moves)
@@ -544,14 +540,6 @@ class Applier:
             for step in deletes:
                 if not self._budget_left():
                     raise _Stop(StopReason.LIMIT)
-                keeper = step.keeper
-                if await self._held(  # (fork) 暂停处理: 这一份或要留下的那一份是暂停的片, 都不动
-                    step.file.effective_number,
-                    keeper.effective_number if keeper else None,
-                    paths=(step.file.path, keeper.path if keeper else None),
-                ):
-                    done += 1
-                    continue
                 await self._guarded(step.file.path, self._delete(step))
                 done += 1
                 self._check_streak()
@@ -559,9 +547,6 @@ class Applier:
             for step in moves:
                 if not self._budget_left():
                     raise _Stop(StopReason.LIMIT)
-                if await self._held(step.number, step.file.effective_number, paths=(step.file.path,)):  # (fork)
-                    done += 1
-                    continue
                 await self._guarded(step.file.path, self._move(step))
                 done += 1
                 self._check_streak()
@@ -644,15 +629,6 @@ class Applier:
                     await self._delete(DeleteStep(reason, row))
         with suppress(_Stop):  # 旧文件夹删不掉不要紧
             await self._remove_emptied()
-
-    async def _held(self, *numbers: str | None, paths: tuple[str | None, ...] = ()) -> bool:
-        """(fork) 这一步碰不碰暂停处理的番号; 每步现取快照 (执行途中才加的标记也生效). 标记读不出时抛异常, 不执行."""
-        snapshot = await self._repo.processing_hold_snapshot()
-        parsed = (parse_file_info(text=part).number for path in paths if path for part in path.split("/") if part)
-        if not any(snapshot.holds(n) for n in (*numbers, *parsed) if n):
-            return False
-        self.report.held += 1
-        return True
 
     async def _delete(self, step: DeleteStep) -> None:
         row = step.file
@@ -958,11 +934,6 @@ class Applier:
                     report.skipped += 1
                     report.unreturned += self._is_file_op(op)
                     report.note(op.error or f"{label}: 没搬回")
-                    done += 1
-                    continue
-                if await self._held(paths=(op.path_before, op.path_after, op.name_before, op.name_after)):  # (fork)
-                    report.unreturned += self._is_file_op(op)
-                    report.note(f"{label}: 暂停处理, 没搬回")
                     done += 1
                     continue
                 problems_before = len(report.problems)

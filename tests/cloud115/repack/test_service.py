@@ -129,7 +129,7 @@ async def _settled(stage: Stage) -> Cloud115RepackState:
 
 
 @pytest_asyncio.fixture
-async def stage(repo: Repository, fake_rar: str, tmp_path: Path, holds_ready: None) -> AsyncGenerator[Stage]:
+async def stage(repo: Repository, fake_rar: str, tmp_path: Path) -> AsyncGenerator[Stage]:
     bench = Bench(repo, fake_rar, tmp_path / "work")
     data_dir = tmp_path / "data"
     data_dir.mkdir()

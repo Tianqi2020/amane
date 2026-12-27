@@ -9,7 +9,6 @@ from amane.aggregate.unmask import (
     UNRECOGNIZED_NAME,
     UNRECOGNIZED_PENDING,
     UNRECOGNIZED_PLACE,
-    UNRECOGNIZED_SCHOOL,
     UNSEEN_REASON,
     DecisionAction,
     FieldUnmask,
@@ -73,16 +72,14 @@ def test_long_kanji_word_may_cover_two_masks() -> None:
     assert spans[0].options == ["身"] and spans[0].status is S.REVIEW
 
 
-@pytest.mark.parametrize("value", ["女子大の恥●", "学園で人●売●される", "女子●×", "生中出し凌●×"])
-def test_new_paths_keep_masks_near_school_words(value: str) -> None:
-    got, spans = _spans(value)
-    assert got == value
-    assert (spans[0].status, spans[0].reason, spans[0].options, spans[0].suggestion) == (
-        S.KEPT,
-        UNRECOGNIZED_SCHOOL,
-        [],
-        None,
-    )
+@pytest.mark.parametrize(
+    ("value", "status", "fill"),
+    [("女子大の恥●", S.REVIEW, None), ("生中出し凌●×", S.APPLIED, "辱")],
+)
+def test_new_paths_near_school_words_are_judged_as_usual(value: str, status: UnmaskStatus, fill: str | None) -> None:
+    """涉及学段、年龄的字附近与别处一样按依据判 (清单 A-33): 词表唯一的填, 新词问模型."""
+    _, spans = _spans(value)
+    assert (spans[0].status, spans[0].fill) == (status, fill)
 
 
 @pytest.mark.parametrize(
@@ -92,13 +89,11 @@ def test_new_paths_keep_masks_near_school_words(value: str) -> None:
         *("子供", "子ども", "こども", "ショタ", "未成年", "JK", "JC", "JS", "J●", "J○"),
     ],
 )
-def test_unknown_mask_near_every_school_word_is_kept(hint: str) -> None:
+def test_unknown_mask_near_school_words_goes_to_review(hint: str) -> None:
     for value in (f"{hint}、ぬ●ぬ", f"ぬ●ぬ、{hint}"):
         _, spans = _spans(value)
         [span] = [s for s in spans if value[s.start - 1] == "ぬ"]
-        assert (span.status, span.reason) == (S.KEPT, UNRECOGNIZED_SCHOOL), value
-        record = FieldUnmask(field=MetadataField.TITLE, original=value, restored=value, spans=[span])
-        assert build_questions([record]) == []
+        assert (span.status, span.reason) == (S.REVIEW, UNRECOGNIZED_PENDING), value
 
 
 @pytest.mark.parametrize(
@@ -145,47 +140,43 @@ def _unseen(word: str, option: str) -> UnmaskSpan:
 
 
 @pytest.mark.parametrize(("word", "option"), [("ロリ", "リ"), ("幼妻", "妻"), ("女子高生", "子")])
-def test_single_candidate_of_a_young_word_is_not_asked(word: str, option: str) -> None:
-    assert not askable(_unseen(word, option))
+def test_single_candidate_of_a_young_word_is_asked(word: str, option: str) -> None:
+    assert askable(_unseen(word, option))
 
 
-def test_single_candidate_near_school_words_is_not_asked() -> None:
-    assert askable(_unseen("恥辱", "辱"))
+def test_single_candidate_near_school_words_is_asked() -> None:
     record = FieldUnmask(
         field=MetadataField.TITLE, original="恥●の学園", restored="恥●の学園", spans=[_unseen("恥辱", "辱")]
     )
-    assert build_questions([record]) == []
-
-
-@pytest.mark.parametrize("value", ["ロ●×", "中●×", "ショ●×", "子●×", "少●×", "J●×", "小●×", "女子●×"])
-def test_split_off_mask_of_a_young_word_stays_masked(value: str) -> None:
-    got, spans = _spans(value)
-    assert got == value
-    assert (spans[0].status, spans[0].reason, spans[0].options, spans[0].fill) == (
-        S.KEPT,
-        UNRECOGNIZED_SCHOOL,
-        [],
-        None,
-    )
-    assert _asked(value) == []
+    assert len(build_questions([record])) == 1
 
 
 @pytest.mark.parametrize(
-    ("value", "source"),
-    [("女子●×の話", "女子校×の話"), ("あの中●×の話", "あの中学×の話"), ("あのぬ●×の話", "あのぬ少×の話")],
+    ("value", "fill"),
+    [("ロ●×", "リ"), ("中●×", "学"), ("ショ●×", "タ"), ("子●×", "供"), ("少●×", "女"), ("J●×", None), ("小●×", None)],
 )
-def test_split_off_young_mask_ignores_source_text(value: str, source: str) -> None:
-    got, spans = unmask_text(value, {"javbus": source.replace("ぬ少", "ぬ幼")}, DEFAULT)
-    assert got == value
-    assert (spans[0].status, spans[0].reason, spans[0].sources) == (S.KEPT, UNRECOGNIZED_SCHOOL, {})
+def test_split_off_mask_of_a_young_word_is_judged_as_usual(value: str, fill: str | None) -> None:
+    """切开的打码段涉及学段、年龄的词也照常判: 词表唯一的填, 几个词都能填的进审核问模型."""
+    _, spans = _spans(value)
+    assert spans[0].fill == fill
+    assert spans[0].status is (S.APPLIED if fill else S.REVIEW)
+    assert len(_asked(value)) == (0 if fill else 1)
 
 
-@pytest.mark.parametrize("value", ["JKの恥●", "未成年の恥●", "子供の恥●", "JKにMa○ko"])
-def test_added_words_stay_masked_near_young_hints(value: str) -> None:
-    got, spans = _spans(value)
-    assert got == value
-    assert [(s.status, s.reason) for s in spans] == [(S.KEPT, UNRECOGNIZED_SCHOOL)]
-    assert _asked(value) == []
+@pytest.mark.parametrize(
+    ("value", "source", "restored"),
+    [("女子●×の話", "女子校×の話", "女子校×の話"), ("あのぬ●×の話", "あのぬ幼×の話", "あのぬ幼×の話")],
+)
+def test_split_off_young_mask_uses_source_text(value: str, source: str, restored: str) -> None:
+    got, spans = unmask_text(value, {"javbus": source}, DEFAULT)
+    assert got == restored
+    assert spans[0].status is S.APPLIED and spans[0].sources
+
+
+@pytest.mark.parametrize(("value", "restored"), [("JKの恥●", "JKの恥●"), ("JKにMa○ko", "JKにManko")])
+def test_added_words_near_young_hints_are_judged_as_usual(value: str, restored: str) -> None:
+    got, _ = _spans(value)
+    assert got == restored
 
 
 @pytest.mark.parametrize("value", ["近●相●", "援●交際", "人●売●"])
@@ -198,9 +189,10 @@ def test_words_across_masks_are_never_filled_from_the_lexicon(value: str) -> Non
         assert spans[0].status is S.REVIEW and spans[0].fill is None
 
 
-def test_assisted_dating_word_does_not_span_masks() -> None:
+def test_assisted_dating_word_across_masks_is_not_auto_filled() -> None:
+    """援助交際与别的全是汉字的长词一样可以跨两段打码 (清单 A-33), 跨段时不自动填."""
     _, spans = _spans("援●交●")
-    assert all(span.fill is None and "助" not in span.options for span in spans)
+    assert all(span.fill is None and span.status is S.REVIEW for span in spans)
 
 
 @pytest.mark.parametrize(

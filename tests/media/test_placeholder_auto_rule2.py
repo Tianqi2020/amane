@@ -33,7 +33,7 @@ def _repo(**urls: list[str]) -> SimpleNamespace:
 
 
 def _usages(kind: str) -> dict[str, list[Usage]]:
-    """同 ``collect_usages``: 本片引用的网址都在里面 (不在的是暂停处理的片, 不打开)."""
+    """同 ``collect_usages``: 本片引用的网址都在里面 (不在的没有影片引用, 不打开)."""
     return {url: [Usage("movie", kind, number="ABC-001")] for url in (SMALL, OTHER)}
 
 
@@ -83,11 +83,11 @@ async def test_similar_images_are_normal_regardless_of_candidates(
 @pytest.mark.parametrize(
     ("referenced", "opened"),
     [
-        ((OTHER,), []),  # 待审小图属于暂停处理的片: 什么都不读
-        ((SMALL,), [SMALL]),  # 别站的图属于暂停处理的片: 只读待审小图
+        ((OTHER,), []),  # 待审小图没有影片引用: 什么都不读
+        ((SMALL,), [SMALL]),  # 别站的图没有影片引用: 只读待审小图
     ],
 )
-async def test_images_of_held_films_are_not_opened(
+async def test_unreferenced_images_are_not_opened(
     monkeypatch: pytest.MonkeyPatch, referenced: tuple[str, ...], opened: list[str]
 ) -> None:
     read: list[str] = []

@@ -16,7 +16,7 @@ from ...db.cloud115_models import Cloud115JobKind
 from ...media.packs import in_thread
 from .fetch import fetch_root
 from .local import Placed, check_room, film_folder, place
-from .records import ensure_free, plan_of
+from .records import plan_of
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -68,7 +68,6 @@ async def _still_there(repo: Repository, job: Cloud115Job, root: Path) -> list[J
 async def relocate(job: Cloud115Job, ctx: JobContext) -> None:
     """这部片取回过几次就搬几次的; 上次搬到一半断了的接着搬."""
     assert job.id is not None
-    await ensure_free(ctx.repo, job.number)
     root = await fetch_root(ctx)
     folder = film_folder(root, job.number, job.variant)
     fetches = await ctx.repo.cloud115_done_jobs(job.match_key, Cloud115JobKind.FETCH)

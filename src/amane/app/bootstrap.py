@@ -149,7 +149,6 @@ from .backup_janitor import (  # (fork)
     stop_backup_cleanup,
     watch_backup_cleanup,
 )
-from .holds_import import warn_holds_file  # (fork)
 from .proxy_failure_cache import ProxyFailureCache
 from .recompute_worker import worker_main  # (fork)
 from .resume import restart_unfinished, snapshot_unfinished, summarize_unfinished
@@ -516,7 +515,6 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         lineage_path=cold.data_dir / LINEAGE_DB_NAME,
         archive_dir=cold.data_dir / ARCHIVE_DIRNAME,
         test_mode_active=_test_mode_active,
-        hold_keys=repo.processing_hold_keys,
     )
     # 第二层 (字段来源、身份判定记录): 独立 SQLite, 只追加, 不经 Alembic, 数据管理页归「受保护」. 惰性建连.
     lineage_store = LineageStore(cold.data_dir / LINEAGE_DB_NAME)
@@ -617,15 +615,6 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     await steps.run(  # (fork) 任务号只增不复用; 须在任何任务新建之前
         "task_id_floor", "任务号起点没对齐", partial(repo.seed_task_id_floor, cold.data_dir, cold.log_dir), None
     )
-
-    # (fork) 暂停处理标记读不出时, 下面会动影片的自动任务都不启动
-    await asyncio.to_thread(warn_holds_file, cold.data_dir)
-
-    async def _read_holds() -> bool:
-        await repo.processing_hold_keys()
-        return True
-
-    holds_ok = await steps.run("holds", "暂停处理标记读不出, 会动影片的自动任务都没启动", _read_holds, False)
 
     async def _recover_tasks() -> None:
         if worker_running():  # 「再试一次」: 有任务在跑时不能把它们当残留清掉
@@ -729,17 +718,14 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         logger.warning("duration recheck failed", exc_info=True)
     else:
         logger.info("durations rechecked", changed=duration_summary.changed)
-    if holds_ok:  # (fork) 撤了待审而还没整理的存量: 只提示
-        try:
-            waiting = await restore_held_organize(repo)
-        except Exception as exc:
-            logger.warning("held organize restore failed", exc_info=True)
-            failures.note(
-                "restore_held_organize", "启动时查待整理文件没做成", exc, threshold=1, hint=failures.NEXT_START
-            )
-        else:
-            if waiting:
-                logger.info("files passed review, organize left to user", files=waiting)
+    try:  # (fork) 撤了待审而还没整理的存量: 只提示
+        waiting = await restore_held_organize(repo)
+    except Exception as exc:
+        logger.warning("held organize restore failed", exc_info=True)
+        failures.note("restore_held_organize", "启动时查待整理文件没做成", exc, threshold=1, hint=failures.NEXT_START)
+    else:
+        if waiting:
+            logger.info("files passed review, organize left to user", files=waiting)
 
     facet_rule_rerun = FacetRuleRerun(
         repo, lambda: lineage_store, get_sources=lambda: sources_store, get_hot=lambda: config.hot
@@ -821,8 +807,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     await label_legacy_translations(repo, translation_cache)  # (fork) 译文缓存旧行标上刮削来历里记的模型 (只跑一次)
     try:  # (fork) 规则登记还没重跑过的: 影片 → 演员 → 分类依次排上 (不调模型); 上次做完没来得及记的先补记
         with failures.startup("rule_rerun", "规则登记的自动重跑没排上, 库里数据停在旧规则"):
-            if holds_ok:
-                await facet_rule_rerun.queue()
+            await facet_rule_rerun.queue()
     except Exception:
         logger.error("rule rerun queue failed", exc_info=True)
     try:  # (fork) 中字判定规则升版: 存量字幕只读重判一次 (平时只有用户扫描媒体库才重判)
@@ -833,8 +818,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     if steps.failed:  # (fork) 有步骤没做成: 库里状态可能不对, 自动任务先不跑, 由用户恢复
         worker.set_paused(True)
     worker.start()
-    if holds_ok:
-        await post_batch_dedup.resume()  # (fork) 重启前因全局还有刮削在跑而推迟的自动查重 (库里有「待查重」标记) 补触发
+    await post_batch_dedup.resume()  # (fork) 重启前因全局还有刮削在跑而推迟的自动查重 (库里有「待查重」标记) 补触发
     try:  # (fork) 自动重跑做完、分组通知没到就重启的: 补排那次 NFO 过期检查
         with failures.startup("stale_check", "NFO 过期检查补排没做成"):
             await outputs_stale_auto.on_groups([])
@@ -879,7 +863,6 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             config,
             library_locks,
             sources_purger=sources_purger,
-            alerts=alerts,
             forget_task_logs=task_log_usage.forget,  # (fork)
         ).run_forever()
     )
@@ -894,14 +877,14 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     downloads_task = asyncio.create_task(DownloadsAuto(repo, config).run_forever())  # (fork)
     name_localize_task = asyncio.create_task(NameLocalizeAuto(repo, config).run_forever())  # (fork)
     loop_watch_task = asyncio.create_task(watch_event_loop())  # (fork) 事件循环停住时记下停在哪
-    image_upkeep_task = asyncio.create_task(  # (fork) 图片存量体检与补齐 (后台分批, 暂停名单读不出时不做)
-        run_image_upkeep(repo, resource_store, web_client, config.hot, cold.data_dir) if holds_ok else asyncio.sleep(0)
+    image_upkeep_task = asyncio.create_task(  # (fork) 图片存量体检与补齐 (后台分批)
+        run_image_upkeep(repo, resource_store, web_client, config.hot, cold.data_dir)
     )
     backup_cleanup_task = asyncio.create_task(
         run_backup_cleanup_daily(
             backup_cleanup,
             partial(run_daily_backup, config, repo, alerts),
-            daily_image_upkeep(resource_store, repo, config) if holds_ok else None,
+            daily_image_upkeep(resource_store, repo, config),
         )
     )  # (fork)
 
@@ -915,8 +898,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             debounce_seconds=hot.watcher.debounce_seconds,
             observer_timeout=watcher_observer_timeout(hot.watcher),
             video_info=lambda: config.hot.video_info,
-            # (fork) 启动后补登记新出现的文件; 暂停处理标记读不出时不做
-            manifest_dir=cold.data_dir / "watch_manifest" if holds_ok else None,
+            # (fork) 启动后补登记新出现的文件
+            manifest_dir=cold.data_dir / "watch_manifest",
         )
         await watcher_service.start()
     except Exception:
@@ -994,37 +977,31 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     # 登记进后台集合, 与整理触发的清理互斥, 关闭时由 ``cancel_background_sweeps`` 取消.
     schedule_trailer_sweep(resource_store, repo, lambda: hot, startup=True)
 
-    if holds_ok:  # (fork) 暂停处理标记读不出时, 下面的自动重跑一个都不启动
-        runtime.start_budget_retry()  # 预算用完被跳过的站, 预算恢复后自动补抓 (低优先级、不整理)
-        cloud115_jobs.start()  # 与 115 传输: 接着做没做完的
-        cloud115_repack.mirror = lambda: runtime.r18_db  # 片库里没有的片拿它的片长核对
-        cloud115_repack.start()  # 115 后台重新打包: 关着时只按盘点结果更新待做的清单
-        transcode.start()  # 视频转码: 接着做没做完的
-        sound.start()  # 声纹: 转好的影片随转随取, 片库现有的在设定的时段补取
-        runtime.start_rescue_backoff()  # 兜底失败按退避 (1 / 6 / 24 小时) 自动补抓, 低优先级、不整理
+    runtime.start_budget_retry()  # 预算用完被跳过的站, 预算恢复后自动补抓 (低优先级、不整理)
+    cloud115_jobs.start()  # 与 115 传输: 接着做没做完的
+    cloud115_repack.mirror = lambda: runtime.r18_db  # 片库里没有的片拿它的片长核对
+    cloud115_repack.start()  # 115 后台重新打包: 关着时只按盘点结果更新待做的清单
+    transcode.start()  # 视频转码: 接着做没做完的
+    sound.start()  # 声纹: 转好的影片随转随取, 片库现有的在设定的时段补取
+    runtime.start_rescue_backoff()  # 兜底失败按退避 (1 / 6 / 24 小时) 自动补抓, 低优先级、不整理
     dependencies.start()  # (fork) 定期检查外部程序有没有新版
     runtime.start_actor_retry()  # 演员站点请求失败 (年龄验证 / Cloudflare / 超时等) 冷却过后定期重排只请求该站的刮削
     runtime.start_translation_guard()  # 翻译连不上 / 模型不存在: 等条件满足再重试, 服务没起由软件起
     runtime.start_connection_checker()  # 每 30 分钟检查一次需要登录的站 (状态页的「上次验证」)
-    if holds_ok:  # (fork) 暂停处理标记读不出时不自动重裁
-        runtime.start_cooldown_retry()  # 额度冷却结束后自动重裁因额度失败的旧 NFO 审核条目 (启动后先查一次)
+    runtime.start_cooldown_retry()  # 额度冷却结束后自动重裁因额度失败的旧 NFO 审核条目 (启动后先查一次)
 
     retranslate_task = asyncio.create_task(  # (fork) 翻译失败的自动重译
-        AutoRetranslate(repo, lambda: config.hot).run() if holds_ok else asyncio.sleep(0)
+        AutoRetranslate(repo, lambda: config.hot).run()
     )
     retry_counts = RetryCounts(cold.data_dir / RETRY_COUNTS_FILE)  # (fork) 重试次数重启不清零
     dedup_retry_task = asyncio.create_task(
-        AutoDedupRetry(repo, lambda: config.hot, counts=retry_counts).run() if holds_ok else asyncio.sleep(0)
+        AutoDedupRetry(repo, lambda: config.hot, counts=retry_counts).run()
     )  # (fork) 查重待审因模型失败的自动重判
     model_rerun_task = asyncio.create_task(
         AutoModelRerun(repo, lambda: config.hot, lambda: runtime.lineage_store, counts=retry_counts).run()
-        if holds_ok
-        else asyncio.sleep(0)
     )  # (fork) 自动重跑里「要模型」的片, 模型可用时补一次带模型的重算
     rejudge_task = asyncio.create_task(  # (fork) 存量译文按译后检查重判一次, 不合格的排队重译
         rejudge_translations(repo, lineage_store, config.hot, facet_rule_rerun.settled)
-        if holds_ok
-        else asyncio.sleep(0)
     )
     orphan_sweep_task = asyncio.create_task(  # (fork) 没有影片用的空条目: 有请求时与每天各清一次
         OrphanSweep(
@@ -1033,8 +1010,6 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             cold.data_dir,
             held_types=lambda: {*config.hot.worker.held_types, *translation_gate().held_task_types()},
         ).run()
-        if holds_ok
-        else asyncio.sleep(0)
     )
 
     logger.info("amane service ready")

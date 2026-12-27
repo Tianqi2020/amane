@@ -208,13 +208,7 @@ async def test_cancel_waits_for_library_write(
 
 
 async def test_cancel_waits_for_legacy_cleanup_of_a_film(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    async def no(*_a: object) -> bool:
-        return False
-
-    async def nothing(*_a: object) -> set[int]:
-        return set()
-
-    repo = SimpleNamespace(is_held=no, held_media_ids=nothing)
+    repo = SimpleNamespace()
     plan = SimpleNamespace(inputs=SimpleNamespace(number="ABC-001", media_file_id=1), files=[])
     await _cancel_during_write(
         monkeypatch,
