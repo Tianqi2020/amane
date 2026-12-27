@@ -48,6 +48,7 @@ from ...db.models import ActorFieldReview, ActorFieldReviewKind, ActorFieldRevie
 from ...db.repos.actor_field_reviews import (
     AUTO_MAJORITY,
     AUTO_PRIORITY,
+    NAME_OVERLAP_FIELD,
     SPLIT_REVIEW_FIELD,
     ActorCorrectionDraft,
     ActorFieldReviewDraft,
@@ -158,6 +159,8 @@ class ActorFieldRejudger(RowRejudger):
             outcome, reason, detail = RejudgeOutcome.KEEP, "站点结果仍在, 离线无法重判取值", {}
             if actor is None:
                 reason = "演员已不存在"
+            elif row.field == NAME_OVERLAP_FIELD:  # (fork)
+                reason = "几个名字的使用时间重叠要人定: 是不是把几个人并成了一个"
             else:
                 if row.kind is ActorFieldReviewKind.CONFLICT:
                     restored = await self._repo.restored_actor_values(row.actor_id)

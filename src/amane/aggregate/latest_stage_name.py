@@ -2,6 +2,11 @@
 
 依次 (``decide_current_name``):
 
+0. (用户 12-27, 清单 B-07) 各个名字在单人作品 (含素人; 合集、多人作品不算) 上的使用时间 (``name_usage``): 不重叠就取最新的那个名字;
+   有重叠就不改名, 交人审核 (可能把几个人并成了一个). 不看 avbase 有没有给出 ``current_name``, 不看生日.
+   只算展示名与别的来源组页面也记着的全名 (只有 avbase 署过的一次性化名、通用名不算). 单人作品取 avbase 演员页 (``solo_credits``) 与库里影片.
+   同一名字相邻两部相隔 ``PERIOD_GAP_DAYS`` 天以内算同一段; 隔得更久是又用回来, 另算一段. 两个名字的段有交集即重叠.
+   没有单人作品可看, 或展示名一部单人作品都没有 (比不出先后) 时, 按下面各条.
 1. avbase 演员页原创单体作品最新一部的署名 (``crawlers/actor/avbase_credits.py``, 结果在 avbase 快照的
    ``current_name`` / ``current_name_basis``), 且这个名字另有一个与 avbase 不同来源组 (``source_group``) 的资料站页面
    (主名 / 现名 / 别名) 或这次的 sougouwiki 结果也记着: 「这个署名是这位演员」只有 avbase 一站说时不采用
@@ -51,11 +56,13 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date
 
 import structlog
 
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.actor.avbase_credits import label_alias, parallel_names
+from ..crawlers.parsing import fold_number
 from ..enums import SiteName
 from ..parsing.actor_name import year_marked_base
 from ..utils.jp_variants import to_standard
@@ -69,10 +76,14 @@ from .name_strength import is_generic_name
 __all__ = [
     "AMATEUR_MAKER_WORDS",
     "MAX_SETTLE_ROUNDS",
+    "PERIOD_GAP_DAYS",
     "SOUGOUWIKI_BASIS",
     "CurrentName",
+    "NamePeriod",
     "decide_current_name",
     "may_have_newer_name",
+    "name_usage",
+    "overlapping_periods",
     "settle_current_name",
 ]
 
@@ -109,11 +120,103 @@ AMATEUR_MAKER_WORDS = (
 """片商名含这些的是素人片: 给职业演员起一次性化名, 第 2 条里不算改署."""
 
 
+PERIOD_GAP_DAYS = 365
+"""第 0 条: 同一名字相邻两部单人作品相隔这么多天以内算连续在用; 更久之后又署上的另算一段."""
+
+
 @dataclass(frozen=True)
 class CurrentName:
     name: str
     basis: str
     """依据, 写进改名 / 合并的审核记录."""
+
+
+@dataclass(frozen=True)
+class NamePeriod:
+    """一个名字连续在用的一段 (按单人作品)."""
+
+    name: str
+    first: str
+    first_number: str
+    last: str
+    last_number: str
+
+    def describe(self) -> str:
+        if self.first_number == self.last_number:
+            return f"「{self.name}」{self.first} ({self.first_number})"
+        return f"「{self.name}」{self.first} ({self.first_number}) 至 {self.last} ({self.last_number})"
+
+
+def name_usage(
+    snapshots: Mapping[str, ActorMetadata],
+    sougouwiki: ActorMetadata | None,
+    display: str = "",
+    credits: Sequence[NameCredit] = (),
+) -> list[NamePeriod]:
+    """第 0 条: 各个名字在单人作品上的使用时间段, 按开始日期排; 参数同 ``decide_current_name``."""
+    avbase = snapshots.get(str(SiteName.AVBASE))
+    found: list[tuple[str, str, str]] = []  # (名字, 日期, 番号)
+    released = {fold_number(film.number): film.release.isoformat() for film in credits}
+    if avbase is not None:
+        found.extend(
+            (name, day, number)
+            for name, listed in avbase.solo_credits.items()
+            for day, number, *parents in listed
+            # 收录它的作品在库里、发售得不比它晚: 从那部切出来的再版, 署名是那部当时的
+            if not any(released.get(fold_number(p), "9999") <= day for p in parents)
+        )
+    found.extend((film.name, film.release.isoformat(), film.number) for film in credits if film.solo and film.name)
+    shown = _usage_key(display)
+    known: dict[str, bool] = {}
+    works: defaultdict[str, set[tuple[str, str]]] = defaultdict(set)
+    written: dict[str, tuple[str, str]] = {}  # 比对键 -> (最近一次署的日期, 写法)
+    for name, day, number in found:
+        key = _usage_key(name)
+        if key not in known:
+            known[key] = key == shown or (
+                not is_generic_name(name) and _vouching_site(name, snapshots, sougouwiki) is not None
+            )
+        if not known[key]:
+            continue
+        works[key].add((day, number))
+        written[key] = max(written.get(key, ("", "")), (day, year_marked_base(name) or name))
+    periods: list[NamePeriod] = []
+    for key, listed in works.items():
+        run: list[tuple[str, str]] = []
+        for day, number in sorted(listed):
+            if run and (date.fromisoformat(day) - date.fromisoformat(run[-1][0])).days > PERIOD_GAP_DAYS:
+                periods.append(NamePeriod(written[key][1], *run[0], *run[-1]))
+                run = []
+            run.append((day, number))
+        periods.append(NamePeriod(written[key][1], *run[0], *run[-1]))
+    return sorted(periods, key=lambda p: (p.first, p.last, p.name))
+
+
+def overlapping_periods(periods: Sequence[NamePeriod]) -> list[tuple[NamePeriod, NamePeriod]]:
+    """时间有交集的两段 (不同的名字)."""
+    return [
+        (a, b)
+        for i, a in enumerate(periods)
+        for b in periods[i + 1 :]
+        if _usage_key(a.name) != _usage_key(b.name) and a.first <= b.last and b.first <= a.last
+    ]
+
+
+def _usage_key(name: str) -> str:
+    return _reading_key(year_marked_base(name) or name)
+
+
+def _latest_in_use(periods: Sequence[NamePeriod], display: str) -> CurrentName | None:
+    """第 0 条的结论 (``periods`` 已知互不重叠): 最新的名字; 没有单人作品, 或展示名一部都没有 (比不出先后) 时 ``None``."""
+    if not periods:
+        return None
+    newest = max(periods, key=lambda p: p.last)
+    shown, key = _usage_key(display), _usage_key(newest.name)
+    if shown and key != shown and not any(_usage_key(p.name) == shown for p in periods):
+        return None
+    earlier = "; ".join(p.describe() for p in periods if p != newest)
+    basis = f"单人作品 (含素人) 上各名字的使用时间不重叠, 最新的是 {newest.describe()}"
+    return CurrentName(display if key == shown else newest.name, f"{basis}; 此前: {earlier}" if earlier else basis)
 
 
 def settle_current_name(
@@ -156,6 +259,11 @@ def decide_current_name(
 
     ``display`` / ``official_names``: 当前展示名与官方出演者栏给这位演员署过的名字 (含括号里的写法), 用于第 3、6 条的两道护栏; ``display`` 为空不查.
     ``credits``: 库里影片对她的署名 (第 4、5 条); ``fill_only``: 不算主名票数的站."""
+    periods = name_usage(snapshots, sougouwiki, display, credits)
+    if overlapping_periods(periods):
+        return None  # 第 0 条: 时间重叠, 不改名, 由 ``handlers/actor_name_overlap.py`` 提待审
+    if (in_use := _latest_in_use(periods, display)) is not None:
+        return in_use
     avbase = snapshots.get(str(SiteName.AVBASE))
     denied = label_alias(avbase.current_name_basis) if avbase is not None else ""
     mains = _main_names(snapshots, sougouwiki, fill_only)

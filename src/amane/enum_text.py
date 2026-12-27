@@ -145,6 +145,8 @@ def field_text(value: str) -> str:
     """审核行里的字段名: 演员字段、影片字段, 或 ``source:<站点>`` (疑似错人)."""
     if value.startswith("source:"):
         return f"来源 {value.removeprefix('source:')}"
+    if value == "name:overlap":  # (fork) ``actor_field_reviews.NAME_OVERLAP_FIELD``
+        return "现名 (名字使用时间重叠)"
     return _TEXT["ActorField"].get(value) or _TEXT["MetadataField"].get(value) or value
 
 

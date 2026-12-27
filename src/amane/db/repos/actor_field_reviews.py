@@ -55,6 +55,12 @@ NO_LONGER_CONFLICT = "auto_no_conflict"
 SPLIT_REVIEW_FIELD = "identity:split"
 """(fork) 「名下可能混了两个人」的待审行: 只由拆分那条路写, 只能由用户结案."""
 
+NAME_OVERLAP_FIELD = "name:overlap"
+"""(fork) 「几个名字的使用时间重叠」的待审行 (清单 B-07): 只由定现名那条路写 (``handlers/actor_name_overlap.py``)."""
+
+_OWN_PATH_FIELDS = frozenset({SPLIT_REVIEW_FIELD, NAME_OVERLAP_FIELD})
+"""(fork) 不随演员刮削的待审整组替换结案的行."""
+
 _CLOSE_COLUMNS = ("status", "resolution", "fingerprint", "reason", "resolved_at", "updated_at")
 
 
@@ -249,7 +255,7 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
             wanted = {draft.field for draft in drafts}
             for row in rows:
                 stale = row.status is ActorFieldReviewStatus.PENDING or row.resolution in AUTO_UNVERIFIED  # (fork)
-                if stale and row.field not in wanted and row.field != SPLIT_REVIEW_FIELD:
+                if stale and row.field not in wanted and row.field not in _OWN_PATH_FIELDS:
                     await self._close_gone(session, row)
             for draft in drafts:
                 row = by_field.get(draft.field)
@@ -311,6 +317,44 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                     )
             await session.commit()
             return sum(1 for draft in drafts if not draft.resolution)
+
+    async def save_actor_name_overlap_review(self, actor_id: int, draft: ActorFieldReviewDraft | None) -> None:
+        """(fork) 记 / 撤「名字使用时间重叠」的待审行. ``draft`` 为 ``None``: 现在不重叠了, 待审行结案. 用户结过、名字组没变的不重开."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            row = (
+                await session.exec(
+                    select(ActorFieldReview).where(
+                        col(ActorFieldReview.actor_id) == actor_id, col(ActorFieldReview.field) == NAME_OVERLAP_FIELD
+                    )
+                )
+            ).first()
+            if draft is None:
+                if row is not None and row.status is ActorFieldReviewStatus.PENDING:
+                    await self._close_gone(session, row)
+                    await session.commit()
+                return
+            fingerprint = draft_fingerprint(draft)
+            if (
+                row is not None
+                and row.status is ActorFieldReviewStatus.RESOLVED
+                and row.resolution != NO_LONGER_CONFLICT
+                and row.fingerprint == fingerprint
+            ):
+                return
+            row = row or ActorFieldReview(
+                actor_id=actor_id, field=draft.field, kind=draft.kind, status=ActorFieldReviewStatus.PENDING
+            )
+            row.status = ActorFieldReviewStatus.PENDING
+            row.resolution = None
+            row.resolved_at = None
+            row.fingerprint = fingerprint
+            row.candidates = draft.candidates
+            row.kept_value = draft.kept_value
+            row.reason = draft.reason
+            row.updated_at = _utcnow()
+            session.add(row)
+            await session.commit()
 
     async def list_actor_field_reviews(
         self, *, status: ActorFieldReviewStatus | None = None, actor_id: int | None = None

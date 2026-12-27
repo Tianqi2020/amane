@@ -27,6 +27,7 @@ __all__ = [
     "LatestCredit",
     "is_compilation_title",
     "is_original_work",
+    "is_solo_work",
     "label_alias",
     "latest_original_credit",
     "parallel_names",
@@ -76,6 +77,21 @@ class LatestCredit:
     originals: Mapping[str, list[list[str]]] = field(default_factory=dict)
     """每个署名 -> 它的原创作品 ``[日期, 片商, 作品号]``, 按日期、作品号排; 只收认得准是原创的 (``_originality`` 为 ``True``).
     一部作品一项 (``_one_per_work``)."""
+    solo: Mapping[str, list[list[str]]] = field(default_factory=dict)
+    """每个署名 -> 它的单人作品 ``[日期, 作品号, 收录它的作品号...]``, 按日期排 (``is_solo_work``).
+    收录它的作品发售日在本页查不到时作品号照记, 读的一方拿库里影片的发售日再认 (``latest_stage_name.name_usage``)."""
+
+
+def is_solo_work(work: Mapping[str, object], released: Mapping[str, date] | None = None) -> bool:
+    """单人作品: 出演者只有一人, 片名不带合集字样, 不是认得出的旧作再版 / 从更早作品里切出来的. 素人作品也算; 收录关系查不到日期、
+    认不出是不是再版的也算."""
+    actors, title = work.get("actors"), work.get("title")
+    if not isinstance(actors, list) or len(actors) != 1:
+        return False
+    if is_compilation_title(title if isinstance(title, str) else None):
+        return False
+    lookup = released or {}
+    return _collects_old_works(work, lookup) is not True and _cut_from_another(work, lookup) is not True
 
 
 def is_original_work(work: Mapping[str, object], released: Mapping[str, date] | None = None) -> bool:
@@ -189,6 +205,7 @@ def latest_original_credit(works: object, talent_id: object) -> LatestCredit | N
     originals: defaultdict[str, defaultdict[str, list[_Listing]]] = defaultdict(lambda: defaultdict(list))
     labels: defaultdict[str, set[str]] = defaultdict(set)
     saw_cast = False
+    solo: defaultdict[str, set[tuple[str, ...]]] = defaultdict(set)
     for work in works:
         cast = work.get("actors") if isinstance(work, Mapping) else None
         if not isinstance(work, Mapping) or not isinstance(cast, list):
@@ -200,6 +217,10 @@ def latest_original_credit(works: object, talent_id: object) -> LatestCredit | N
         if when is None or not name:
             continue
         number = _number(work)
+        if is_solo_work(work, released):
+            unit = _whole_number(work)
+            sources = {_number(p) for p in _related(work, "parents")} - {"", number, unit}
+            solo[name].add((when.isoformat(), unit, *sorted(sources)))
         labels[match_key(name)].add(number_prefix(number) or number)
         credited[name] = max(credited.get(name, ""), "" if original is False else when.isoformat())
         if original is False:
@@ -214,7 +235,13 @@ def latest_original_credit(works: object, talent_id: object) -> LatestCredit | N
     if not saw_cast:
         return None
     name, basis = _newest_name(credits, unsettled, whole, labels)
-    return LatestCredit(name, basis, credited, {n: _one_per_work(originals[n]) for n in sorted(originals)})
+    return LatestCredit(
+        name,
+        basis,
+        credited,
+        {n: _one_per_work(originals[n]) for n in sorted(originals)},
+        {n: [list(item) for item in sorted(solo[n])] for n in sorted(solo)},
+    )
 
 
 _Listing = tuple[bool, bool, str, str, str]

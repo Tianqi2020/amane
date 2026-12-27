@@ -44,6 +44,9 @@ class ActorMetadata(BaseModel):
     original_credits: dict[str, list[list[str]]] = Field(default_factory=dict, exclude_if=lambda v: not v)
     """(fork) 页面作品表里的每个署名 -> 它的原创作品 ``[日期, 片商, 作品号]`` (avbase, 见 ``avbase_credits.LatestCredit``); 只进 raw.
     为空时不写进快照."""
+    solo_credits: dict[str, list[list[str]]] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    """(fork) 页面作品表里的每个署名 -> 它的单人作品 ``[日期, 作品号, 收录它的作品号...]`` (含素人, 不含合集与认得出的再版; avbase, 定现名用); 只进 raw.
+    为空时不写进快照."""
     film_numbers: list[str] = Field(default_factory=list)
     """来源页面列出的作品番号 (大写), 用于确认页面与库里的演员是同一人."""
     film_costars: dict[str, list[str]] = Field(default_factory=dict, exclude_if=lambda v: not v)

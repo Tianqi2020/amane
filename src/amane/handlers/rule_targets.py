@@ -667,6 +667,27 @@ async def _borrowed_name_pages(repo: Repository, actor_ids: Sequence[int]) -> se
     return found
 
 
+async def _other_solo_names(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 单人作品上可能署过展示名以外名字的演员: avbase 页有别的名字 (``may_have_newer_name``), 或库里单人影片署过别的写法."""
+    found: set[int] = set()
+    for actor in await repo.get_actors(actor_ids):
+        if actor.id is None:
+            continue
+        snapshot = (actor.raw or {}).get(str(SiteName.AVBASE))
+        if isinstance(snapshot, Mapping):
+            try:
+                avbase = ActorMetadata.model_validate(snapshot)
+            except ValueError:
+                avbase = None
+            if avbase is not None and may_have_newer_name(avbase, actor.name):
+                found.add(actor.id)
+                continue
+        credits = await repo.get_actor_name_credits(actor.id)
+        if any(f.solo and f.name and match_key(f.name) != match_key(actor.name) for f in credits):
+            found.add(actor.id)
+    return found
+
+
 MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]] = {
     "PR425-cast2": _costar_pages,
     "lineage-sources": _unmatched_records,
@@ -703,6 +724,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-cast-miscredit": _miscredited_names,
     "actor-borrowed-name": _borrowed_name_pages,
     "actor-page-own-rows": _outdated_own_rows,
+    "actor-name-usage": _other_solo_names,
 }
 
 
