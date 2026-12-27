@@ -32,6 +32,7 @@ SITES: dict[tuple[str, str], tuple[int, str]] = {
     ("db/repos/actor_field_reviews.py", "apply_corrections_in_session"): (2, OTHER),
     ("db/repos/actor_field_reviews.py", "replace_actor_identity_records"): (1, OTHER),
     ("db/repos/actor_merge_archive.py", "restore_actor_source"): (1, OTHER),
+    ("db/repos/actor_overview.py", "drop_unused_tagline_translation"): (1, OTHER),
     ("db/repos/actor_protections.py", "move_actor_protections"): (1, OTHER),
     ("db/repos/actor_protections.py", "return_actor_protections"): (1, OTHER),
     ("db/repos/actor_split.py", "revert_split_in_session"): (2, RECORDS),
