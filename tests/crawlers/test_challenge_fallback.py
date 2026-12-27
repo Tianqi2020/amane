@@ -65,6 +65,7 @@ def _rendered_urls(browser: MagicMock) -> list[str]:
         pytest.param(WikipediaActorCrawler, lambda c: c._fetch_wiki_page({"jawiki": {"url": URL}}), id="wikipedia"),
     ],
 )
+@pytest.mark.asyncio
 async def test_challenge_moves_to_browser(make, fetch) -> None:
     browser = _browser()
     crawler = make(HttpClient(web=_web(), browser=browser))
@@ -85,6 +86,7 @@ async def test_challenge_moves_to_browser(make, fetch) -> None:
         pytest.param(GigaCrawler, lambda c: c._get_html(URL), id="giga 入口"),
     ],
 )
+@pytest.mark.asyncio
 async def test_challenge_without_browser_is_a_failure(make, fetch) -> None:
     crawler = make(HttpClient(web=_web()))
     with pytest.raises(SourceError) as caught:
@@ -100,6 +102,7 @@ async def test_challenge_without_browser_is_a_failure(make, fetch) -> None:
         pytest.param(GigaCrawler, lambda c: c._get_html(URL), id="giga 入口"),
     ],
 )
+@pytest.mark.asyncio
 async def test_direct_only_requests_never_use_browser(make, fetch) -> None:
     browser = _browser()
     crawler = make(HttpClient(web=_web(), browser=browser))
@@ -109,6 +112,7 @@ async def test_direct_only_requests_never_use_browser(make, fetch) -> None:
     assert not _rendered_urls(browser)
 
 
+@pytest.mark.asyncio
 async def test_mousouzoku_challenge_page_with_200_is_not_a_miss() -> None:
     web = _web()
     web.request.side_effect = None
@@ -124,6 +128,7 @@ async def test_mousouzoku_challenge_page_with_200_is_not_a_miss() -> None:
     assert _rendered_urls(browser) == [URL]
 
 
+@pytest.mark.asyncio
 async def test_rendered_challenge_page_is_a_failure() -> None:
     crawler = HeyzoCrawler(HttpClient(web=_web(), browser=_browser(CHALLENGE_PAGE)))
     with pytest.raises(SourceError) as caught:
@@ -131,6 +136,7 @@ async def test_rendered_challenge_page_is_a_failure() -> None:
     assert caught.value.reason is FailureReason.CLOUDFLARE_CHALLENGE
 
 
+@pytest.mark.asyncio
 async def test_age_check_is_only_off_when_asked() -> None:
     web = _web()
     web.get_text.side_effect = None
