@@ -207,11 +207,8 @@ async def adopt_followups(
     rows = await ao.current_rows(conn, store_api.RESULTS, {"run_id": run_id, "status": "differs"})
     followups: list[FollowupTask] = []
     held: list[int] = []
-    on_hold = await repo.held_metadata_ids([int(row["metadata_id"]) for row in rows])  # (fork) 暂停处理的不采用
     for row in rows:
         metadata_id = int(row["metadata_id"])
-        if metadata_id in on_hold:
-            continue
         unpacked = store_api.unpack_detail(row.get("detail"))
         detail = unpacked.get("fields", {})
         changed = json.loads(row.get("changed_fields") or "[]")

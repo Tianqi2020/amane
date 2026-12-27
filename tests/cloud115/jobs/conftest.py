@@ -58,7 +58,7 @@ class Film:
 
 
 @pytest_asyncio.fixture
-async def bench(repo: Repository, tmp_path: Path, fake_rar: str, holds_ready: None) -> AsyncGenerator[JobBench]:
+async def bench(repo: Repository, tmp_path: Path, fake_rar: str) -> AsyncGenerator[JobBench]:
     """空片库, 设好了钥匙与取回文件夹 ``tmp_path/取回``."""
     data_dir, home = tmp_path / "bench", tmp_path / "取回"
     data_dir.mkdir()
@@ -72,9 +72,7 @@ async def bench(repo: Repository, tmp_path: Path, fake_rar: str, holds_ready: No
 
 
 @pytest_asyncio.fixture
-async def film(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_rar: str, holds_ready: None
-) -> AsyncGenerator[Film]:
+async def film(repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_rar: str) -> AsyncGenerator[Film]:
     case, _, _ = await _film(repo, resource_store, tmp_path, fake_rar)
     case.videos[0].write_bytes(VIDEO)
     data_dir = tmp_path / "bench"

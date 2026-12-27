@@ -18,7 +18,7 @@ export const WALL: Row = {
     ["censored", "score", "subtitle", "definition", "release"],
     ["uncensored", "vr", "my_score", "definition", "release"],
     ["censored", "leaked", "score", "subtitle", "release"],
-    ["censored", "performer_flag", "held", "missing", "score", "definition", "release"],
+    ["censored", "performer_flag", "missing", "score", "definition", "release"],
   ],
   actor: [
     ["female", "films", "age"],
@@ -29,7 +29,7 @@ export const WALL: Row = {
   work: [
     ["owned", "stills"],
     ["missing", "edition", "download_links", "stills"],
-    ["metadata_only", "held", "stills"],
+    ["metadata_only", "stills"],
     ["missing", "new", "download_pending", "stills"],
   ],
   facet: [["favorite", "films"], ["films"], ["films"], ["favorite", "films"]],

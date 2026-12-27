@@ -19,7 +19,6 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from ..cloud115.holds import HoldsUnavailable
 from ..concurrency.detached import Stalled, within
 from ..db.transcode_models import TranscodeProblem, TranscodeStatus, TranscodeStep
 from ..dependencies.fetch import FetchError, WebFetch
@@ -32,7 +31,7 @@ from .intake import Intake
 from .memory import free_memory
 from .process import ToolFailed
 from .program import ensure_ffmpeg
-from .records import TranscodeTrouble, TranscodeWaits, plan_of
+from .records import TranscodeTrouble, plan_of
 from .runner import Hung, Progress, Transcoder
 from .sources import fetched_jobs
 from .trial import try_out
@@ -86,7 +85,6 @@ class TranscodeStop(StrEnum):
     NO_FFMPEG = "no_ffmpeg"
     NO_ENCODER = "no_encoder"
     """显卡不能编码, 或 ffmpeg 不完整."""
-    HOLDS_UNKNOWN = "holds_unknown"
     FAILED = "failed"
 
 
@@ -468,10 +466,6 @@ class TranscodeService:
         try:
             job = await transcoder.run(job)
             outcome = await compare(job, transcoder)
-        except TranscodeWaits as exc:
-            await change(
-                job_id, status=TranscodeStatus.WAITING, problem=TranscodeProblem.HELD, detail=None, wait_until=exc.until
-            )
         except Hung as exc:
             job = await self._hung(job_id, tools, work, exc)
         except Stalled as exc:  # 编好的各段与原档都留着
@@ -482,8 +476,6 @@ class TranscodeService:
             await self._clear(work)
             job = await change(job_id, status=TranscodeStatus.PROBLEM, problem=exc.problem, detail=exc.detail)
             logger.info("transcode has a problem", job=job_id, problem=exc.problem.value)
-        except HoldsUnavailable as exc:
-            raise _Stop(TranscodeStop.HOLDS_UNKNOWN, str(exc)) from None
         else:
             await self._clear(work)
             plan = plan_of(job).model_copy(update={"compare": outcome.compared})

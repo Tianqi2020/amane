@@ -11,21 +11,18 @@
    露出的字要不少于打码字.
    × 与 * 多半是分隔符或品牌名, 只认落在词中间的; 两侧都是片假名时不补汉字 (左邻是 ヲ ハ 等假名助词的除外);
    词不跨原值里的空白; 英文缩写 (JK) 紧挨别的字母时不填 (「F●CK」). ● 一类与 × * 紧挨着时分成两段各自判 (「凌●×絶頂」).
-   长的片商伏字词、以及全是汉字的长词 (「人●売●」= 人身売買, 学段词与援助交際除外) 可以分在两段打码里; 后者跨段时不自动填.
-   「幼」只按来源或同片证据填.
+   长的片商伏字词、以及全是汉字的长词 (「人●売●」= 人身売買) 可以分在两段打码里; 后者跨段时不自动填.
 4. 「強●」两候选按右侧上下文分強姦 / 強制, 其余进审核.
 5. 仍有几个候选时, 看同一部片别的字段与各来源的原始文本 (标题、简介、系列、标签的原文) 里有没有同一处上下文的未打码写法
    (打码两侧各取几个字原样对上、中间正好是一个候选), 有就按它填 (``UnmaskMethod.EVIDENCE``, 记来源). 旧 NFO 不当证据.
 6. 再定不了的, 由调用方问大模型 (``aggregate/unmask_llm.py``, ``UnmaskMethod.LLM``): 只接受落在候选里且把握度达到门槛的答案.
    几个整词都能填的处全库同一个判定 (``aggregate/unmask_word.py``): 全库人工判定先套, 再按候选整词问一次大模型.
-   只有一个候选、但全库标题里没见过这样打码的也问 (涉及学段、年龄的除外, 仍留人工).
+   只有一个候选、但全库标题里没见过这样打码的也问.
 
 词表里没有能填的词、也没有来源的打码见 ``_unrecognized``: 多数保留, 站点打码 (●) 里判不出是什么的进审核.
-涉及学段、年龄或长相的字附近 (``_near_school``), 词表没见过的新词、跨段填词与切开的打码段一律保留打码, 不问模型、不进审核;
-切开的打码段还看能填的词与来源给的字 (``_split_run_young``).
 
 「中学生」「JK」「ロリ」等词 (词表 ``minor``) 是片商的营销话术: 日本影片的出演者都是成年人 (用户 12-18), 与别的词一样按依据还原,
-除上面两条和「幼」外没有特殊对待 (设置 ``unmask.minor_words`` 已弃用、恒为开).
+不再有任何特殊对待 (设置 ``unmask.minor_words`` 已弃用、恒为开).
 
 取值来自旧 NFO 时, MDCx 补过的位置 (别的来源在那里打码) 先重新打码再走上面的判定, 定不了的沿用 NFO 的字.
 
@@ -458,64 +455,15 @@ class _Candidate:
 
 
 _ADDED_WORDS = frozenset({"Manko", "オメコ", "恥辱", "ストーキング", "パワハラ"})
-"""(fork) 没按全库重数过打码样式的词: 只有它们能填的处, 先过学段那一道 (``_near_school``). ``Ma●ko`` 的部数是片库里 r18dev 快照标题数出来的
+"""(fork) 没按全库重数过打码样式的词: ``Ma●ko`` 的部数是片库里 r18dev 快照标题数出来的
 下限 (全库只会更多), 够自动填; 别的按「没见过」走待审 / 问大模型."""
-
-_SCHOOL_HINTS = (
-    *("生", "学", "校", "児", "園", "幼", "歳", "才", "娘", "少女", "女子", "少年", "思春期", "ロリ"),
-    *("子供", "子ども", "こども", "ショタ", "未成年", "JK", "JC", "JS"),
-)
-"""(fork) 涉及学段、年龄或长相的字."""
-_MASKED_ABBREVIATION = re.compile(r"J[●○〇◯]")
-"""打了码的缩写 (``J●`` / ``J○``)."""
-_YOUNG_ONLY_WORDS = ("援助交際", "援交")
-"""词本身按年幼类处理, 但不算「附近的字」."""
-_SCHOOL_WINDOW = 6
-
-
-def _has_hint(text: str) -> bool:
-    return any(hint in text for hint in _SCHOOL_HINTS) or _MASKED_ABBREVIATION.search(text) is not None
-
-
-def _near_school(text: str, s: int, e: int) -> bool:
-    """打码处左右各 ``_SCHOOL_WINDOW`` 个字 (同一段文字内) 里有没有涉及学段、年龄或长相的字."""
-    return _has_hint(text[max(0, s - _SCHOOL_WINDOW) : s]) or _has_hint(text[e : e + _SCHOOL_WINDOW])
-
-
-def _young_word(word: str, lexicon: Lexicon) -> bool:
-    """这个词本身涉及学段、年龄或长相."""
-    return word.startswith("幼") or any(m in word for m in (*lexicon.minor, *_SCHOOL_HINTS, *_YOUNG_ONLY_WORDS))
-
-
-def _lands_young(text: str, s: int, e: int, fill: str, lexicon: Lexicon) -> bool:
-    """填上 ``fill`` 之后, 盖住这处打码的是涉及学段、年龄的字词."""
-    restored = text[:s] + fill + text[e:]
-    for word in (*lexicon.minor, *_SCHOOL_HINTS, *_YOUNG_ONLY_WORDS):
-        at = restored.find(word, max(0, s - len(word) + 1))
-        while at != -1 and at < e:
-            if at + len(word) > s:
-                return True
-            at = restored.find(word, at + 1)
-    return False
-
-
-def _split_run_young(
-    text: str, s: int, e: int, fills: Mapping[str, str], lexicon: Lexicon, breaks: frozenset[int]
-) -> bool:
-    """(fork) 切出来的打码段涉及学段、年龄: 附近有这类字、词表里能填的任一个词是这类词, 或来源给的字填上后落进这类词.
-    这些段切开之前整段保留, 切开后照旧保留."""
-    return (
-        _near_school(text, s, e)
-        or any(_young_word(c.word, lexicon) for c in _candidates(text, s, e, lexicon, breaks))
-        or any(_lands_young(text, s, e, fill, lexicon) for fill in fills.values())
-    )
 
 
 def _spans_runs(word: str, cls: LexiconClass, lexicon: Lexicon) -> bool:
-    """(fork) 这个词能不能分在几段打码里: 长的片商伏字词 (「オチ●チ●」)、全是汉字的长词 (「人●売●」), 学段词除外."""
+    """(fork) 这个词能不能分在几段打码里: 长的片商伏字词 (「オチ●チ●」)、全是汉字的长词 (「人●売●」)."""
     if len(word) < _MIN_SPLIT_WORD:
         return False
-    return cls is LexiconClass.MAKER or (all(_KANJI.match(ch) for ch in word) and not _young_word(word, lexicon))
+    return cls is LexiconClass.MAKER or all(_KANJI.match(ch) for ch in word)
 
 
 def _candidates(text: str, s: int, e: int, lexicon: Lexicon, breaks: frozenset[int] = frozenset()) -> list[_Candidate]:
@@ -989,6 +937,7 @@ UNRECOGNIZED_LATIN = "英文品牌或缩写里的打码, 不是词表里的敏�
 UNRECOGNIZED_UNKNOWN = "无源可还原, 保留: 站点打码 (●), 词表里没有能填的词、也没有来源给明文"
 """旧记录里的理由 (现在按下面几类细分), 只用来认出旧记录 (``handlers/rule_targets.py``)."""
 UNRECOGNIZED_SCHOOL = "涉及学段、年龄或长相的字, 保留打码"
+"""旧记录里的理由 (现在这类字与别的词一样按依据还原), 只用来认出旧记录 (``handlers/rule_targets.py``)."""
 UNRECOGNIZED_GENERIC = "连着两个以上打码字, 是片商写的泛指占位, 保留打码"
 UNRECOGNIZED_PLACE = "地名里的打码, 保留打码"
 UNRECOGNIZED_NAME = "两侧都是片假名, 多半是人名、角色名或品牌, 保留打码"
@@ -1009,7 +958,6 @@ _UNRECOGNIZED_REASONS = (
             UNRECOGNIZED_PLACEHOLDER,
             UNRECOGNIZED_MARK,
             UNRECOGNIZED_LATIN,
-            UNRECOGNIZED_SCHOOL,
             UNRECOGNIZED_GENERIC,
             UNRECOGNIZED_PLACE,
             UNRECOGNIZED_NAME,
@@ -1029,7 +977,7 @@ def _unrecognized(where: _Where, text: str, s: int, e: int, breaks: frozenset[in
     - ``○ 〇 ◯``: 片商自己写的泛指占位 (「○○を、飼いならす」「毎回○発」), 用户 12-10: 通配一致、只有多种意思才人工审, 不还原: 保留.
     - ``■ ◎ □``: 强调 / 分隔符号: 保留.
     - ``●``: 紧挨拉丁字母的 (「Y●uTuber」「F●CK」「T●KT●K」) 是英文品牌 / 缩写里的打码, 不是词表里的敏感词: 保留.
-      其余按顺序看, 能认出是哪一类的保留: 附近有涉及学段、年龄或长相的字; 连着两个以上 (泛指占位); 地名; 两侧都是片假名
+      其余按顺序看, 能认出是哪一类的保留: 连着两个以上 (泛指占位); 地名; 两侧都是片假名
       (人名、角色名、品牌); 后面是量词 (数字占位). 都不是的 (「取れ●い」) 判不出, 进审核 (``REVIEW``, 没有候选与建议).
     """
     masked = where.masked
@@ -1042,8 +990,6 @@ def _unrecognized(where: _Where, text: str, s: int, e: int, breaks: frozenset[in
     left, right = text[s - 1 : s], text[e : e + 1]
     if _LATIN.search(left + right):
         return where.span(UnmaskStatus.KEPT, reason=UNRECOGNIZED_LATIN)
-    if _near_school(text, s, e):
-        return where.span(UnmaskStatus.KEPT, reason=UNRECOGNIZED_SCHOOL)
     if e - s >= 2:
         return where.span(UnmaskStatus.KEPT, reason=UNRECOGNIZED_GENERIC)
     if guards.in_place_name(text, breaks, s, e):
@@ -1070,13 +1016,6 @@ def _judge(
     if bullet and not (fills and all(fill.isalpha() for fill in fills.values())):
         symbol = where.masked[0] in "■□◎"
         return where.span(UnmaskStatus.KEPT, reason=UNRECOGNIZED_MARK if symbol else guards.BULLET_REASON)
-    # (fork) 切出来的 ● 段涉及学段、年龄的整段保留, 来源给了字也不填 (分隔符那一段照分隔符记).
-    if (
-        _is_split_run(base.text, s, e)
-        and not set(where.masked) <= _SEPARATOR_MASKS
-        and _split_run_young(base.text, s, e, fills, lexicon, base.breaks)
-    ):
-        return where.span(UnmaskStatus.KEPT, reason=UNRECOGNIZED_SCHOOL)
     if fills:
         distinct = sorted(set(fills.values()))
         minor = (
@@ -1107,8 +1046,6 @@ def _judge(
     decision = _decide(base.text, s, e, lexicon, base.breaks)
     if decision.verdict is _Verdict.NONE:
         return _unrecognized(where, base.text, s, e, base.breaks)
-    if _near_school(base.text, s, e) and _new_path(base.text, s, e, lexicon, base.breaks):
-        return where.span(UnmaskStatus.KEPT, reason=UNRECOGNIZED_SCHOOL)
     if decision.verdict is _Verdict.AMBIGUOUS:
         if pool and decision.options and not any(ch in _SEPARATOR_MASKS for ch in base.text[s:e]):
             found = _evidence_fills(base.text, s, e, pool, decision.options)
@@ -1117,10 +1054,6 @@ def _judge(
                 return evidence
         if guards.letter_before_digit(base.text, s, e):
             return where.span(UnmaskStatus.KEPT, reason=guards.LETTER_DIGIT_REASON)
-        if decision.options == ("幼",):  # (fork) 「幼」只按来源或同片证据填, 只有它能填时不当候选
-            if decision.reason == _ORPHAN_REASON:  # 「妖●な」: 多半是别的词 (妖艶), 仍由人看
-                return where.span(UnmaskStatus.REVIEW, reason=_ORPHAN_REASON)
-            return where.span(UnmaskStatus.KEPT, reason=UNRECOGNIZED_SCHOOL)
         return where.span(
             UnmaskStatus.REVIEW,
             options=list(decision.options),
@@ -1136,12 +1069,11 @@ def _judge(
     assert decision.fill is not None
     assert decision.word is not None
     reason = guards.option_reason(base.text, base.breaks, s, e, decision.fill, decision.word)
-    # (fork) 「只露一个假名」这一道不管未成年相关的词 (``minor``): 它们的判定保持原样.
-    if reason == guards.WEAK_KANA_REASON and _minor_word(base.text, s, e, decision.fill, lexicon) is not None:
+    # (fork) 「只露一个假名」这一道不管未成年相关的词 (「幼…」与 ``minor``): 它们的判定保持原样.
+    if reason == guards.WEAK_KANA_REASON and (
+        decision.word.startswith("幼") or _minor_word(base.text, s, e, decision.fill, lexicon) is not None
+    ):
         reason = None
-    # (fork) 「幼」只按来源或同片证据填, 不按词表填: 「欲情して●い」是吸い, 「絶頂●淫乱」的 ● 是分隔符.
-    if "幼" in decision.fill:
-        reason = UNRECOGNIZED_SCHOOL
     if reason is not None:
         if guards.letter_before_digit(base.text, s, e):
             reason = guards.LETTER_DIGIT_REASON
@@ -1183,28 +1115,6 @@ def _judge(
         suggestion=None if applied else decision.fill,
         seen=decision.seen,
         reason=reason,
-    )
-
-
-def _new_path(text: str, s: int, e: int, lexicon: Lexicon, breaks: frozenset[int]) -> bool:
-    """(fork) 这一处的词表判定是新词、跨段填词或切开打码段才有的 (附近有学段字时一律保留)."""
-    if _is_split_run(text, s, e):
-        return True
-    cands = _candidates(text, s, e, lexicon, breaks)
-    return bool(cands) and all(c.across or c.word in _ADDED_WORDS for c in cands)
-
-
-def school_blocked(value: str, start: int, end: int, fill: str, word: str, lexicon: Lexicon) -> bool:
-    """(fork) 原值 ``[start, end)`` 填成 ``word`` 是否涉及学段、年龄或长相 (词本身, 或填上后打码处附近有这类字): 是就不问大模型."""
-    base = _compact(value)
-    s = sum(1 for i in base.index if i < start)
-    e = sum(1 for i in base.index if i < end)
-    restored = base.text[:s] + fill + base.text[e:]
-    return (
-        _young_word(word, lexicon)
-        or _minor_word(base.text, s, e, fill, lexicon) is not None
-        or _near_school(restored, s, e)
-        or _has_hint(restored[max(0, s - _SCHOOL_WINDOW) : e + _SCHOOL_WINDOW])
     )
 
 

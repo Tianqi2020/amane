@@ -22,7 +22,7 @@ from ..apply import Applier
 from ..guard import Allowance, allow, read_only
 from ..scan import child_path, list_all
 from .cloud import cloud_folder, film_path
-from .records import JobTrouble, JobWaits, batch_of, ensure_free, plan_of
+from .records import JobTrouble, JobWaits, batch_of, plan_of
 
 if TYPE_CHECKING:
     from ...db.cloud115_models import Cloud115Job
@@ -65,7 +65,6 @@ async def cloud_move(job: Cloud115Job, ctx: JobContext) -> None:
         if (left.job.match_key, left.job.variant) != (job.match_key, job.variant):
             continue
         assert left.job.id is not None
-        await ensure_free(ctx.repo, job.number, [item.path for item in left.files])
         plan = plan_of(left.job)
         if plan.cloud is None or not plan.cloud.folder:
             continue

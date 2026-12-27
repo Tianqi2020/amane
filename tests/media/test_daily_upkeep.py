@@ -121,36 +121,6 @@ async def test_daily_scan_marks_no_image_rows(resource_store: ResourceStore, rep
 
 
 @pytest.mark.asyncio
-async def test_daily_scan_leaves_held_films_alone(
-    resource_store: ResourceStore, repo: Repository, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async with resource_store._session() as session:
-        for name in ("held", "free"):
-            session.add(
-                Resource(url=f"http://x/{name}/img_no.jpg", file_path=f"a1/{name}.jpg", content_hash=name, size=1)
-            )
-        await session.commit()
-    config = SimpleNamespace(hot=SimpleNamespace(scraping=ScrapingConfig()))
-
-    async def held(_repo: Repository) -> tuple[list[int], set[str]]:
-        return [], {"http://x/held/img_no.jpg"}
-
-    monkeypatch.setattr(daily_upkeep, "_held", held)
-    await daily_upkeep.scan_placeholders(resource_store, repo, config)  # type: ignore[arg-type]
-    marked = {r.url for r in await resource_store.list_all() if META_PLACEHOLDER in (r.meta or {})}
-    assert marked == {"http://x/free/img_no.jpg"}
-
-    async def broken(_repo: Repository) -> tuple[list[int], set[str]]:
-        raise OSError("db")
-
-    monkeypatch.setattr(daily_upkeep, "_held", broken)
-    await resource_store.patch_meta("http://x/free/img_no.jpg", remove=[META_PLACEHOLDER])
-    with pytest.raises(OSError):
-        await daily_upkeep.scan_placeholders(resource_store, repo, config)  # type: ignore[arg-type]
-    assert not [r for r in await resource_store.list_all() if META_PLACEHOLDER in (r.meta or {})]
-
-
-@pytest.mark.asyncio
 async def test_shared_url_mark_is_lifted_only_when_no_longer_shared(
     resource_store: ResourceStore, repo: Repository
 ) -> None:

@@ -11,7 +11,6 @@ import pytest
 
 from amane.app.trash_janitor import TrashJanitor
 from amane.config import ColdSettings, ConfigManager, HotSettings
-from amane.db.repos.processing_holds import HoldEntry
 from amane.handlers import LibraryTaskLocks
 from amane.library import TRASH_DIRNAME, fsops
 from amane.library import recycle as recycle_module
@@ -134,10 +133,10 @@ async def test_batch_with_unreadable_ledger_is_kept(
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_janitor_cleans_trash_dirs_outside_library_roots(repo: Repository, tmp_path: Path) -> None:
-    """链接树在库根外时它旁边的回收目录: 同样按保留天数清, 只清有台账的批次, 暂停处理的片不动."""
+    """链接树在库根外时它旁边的回收目录: 同样按保留天数清, 只清有台账的批次."""
     recycle_module.configure_side_trash(tmp_path / "side_trash.txt")
     try:
-        links = {name: tmp_path / "links" / name for name in ("ZZT-901", "ZZT-902")}
+        links = {name: tmp_path / "links" / name for name in ("ZZT-902",)}
         for name, folder in links.items():
             folder.mkdir(parents=True)
             (folder / f"{name}.strm").write_text("x", encoding="utf-8")
@@ -148,11 +147,9 @@ async def test_janitor_cleans_trash_dirs_outside_library_roots(repo: Repository,
         for folder in links.values():
             for manifest in (folder / TRASH_DIRNAME).glob(f"*/{BATCH_MANIFEST_NAME}"):
                 _age(manifest.parent, days=10)
-        await repo.add_processing_holds([HoldEntry("ZZT-901")], initialize=True)
 
         await TrashJanitor(repo, _config(retention_days=5), LibraryTaskLocks()).run_once()
 
-        assert [p.name for p in links["ZZT-901"].rglob("*.strm")] == ["ZZT-901.strm"]
         assert not list(links["ZZT-902"].rglob("*.strm"))
         assert (unlisted / "keep.txt").exists()
     finally:

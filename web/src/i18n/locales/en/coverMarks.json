@@ -83,10 +83,6 @@
         "sample": "Best-of 6",
         "note": "Best-of, joined clips or re-edit, with the number of films inside. A green check means all of them are in the library."
       },
-      "held": {
-        "name": "On hold",
-        "sample": "On hold"
-      },
       "missing": {
         "name": "Missing items",
         "sample": "Missing 2 items"
@@ -172,10 +168,6 @@
         "name": "Missing",
         "sample": "Missing",
         "note": "Not in the library"
-      },
-      "held": {
-        "name": "On hold",
-        "sample": "On hold"
       },
       "edition": {
         "name": "Edition or kind",

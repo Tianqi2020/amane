@@ -607,7 +607,6 @@
     "requeueDo": "Queue organize",
     "totals": "{{pending}} films not organized = {{ready}} ready + {{held}} held back (a film can be in several groups, so group counts may add up to more)",
     "gate": {
-      "processing_hold": "Processing paused",
       "identity": "Video identity unconfirmed",
       "duplicate": "Duplicate number",
       "series_folder": "Series folder mismatch",

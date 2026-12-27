@@ -1,4 +1,4 @@
-"""一份原档从下载到换掉旧文件: 正常走完、各种问题停在哪里、中断后接着做、暂停处理的不碰."""
+"""一份原档从下载到换掉旧文件: 正常走完、各种问题停在哪里、中断后接着做."""
 
 from __future__ import annotations
 
@@ -21,9 +21,7 @@ from amane.cloud115.repack.table import FilmFolders, refresh_originals
 from amane.cloud115.scope import Scope
 from amane.cloud115.transfer.download import ChecksumMismatch
 from amane.db.cloud115_models import Cloud115OriginalProblem, Cloud115OriginalStatus, Cloud115OriginalStep
-from amane.db.holds import ProcessingHeld
 from amane.db.models import Metadata
-from amane.db.repos.processing_holds import HoldEntry
 from amane.handlers.cloud115 import current_plan
 from amane.library.pack_io import MEDIA_NAME, SUMS_NAME
 
@@ -35,7 +33,7 @@ if TYPE_CHECKING:
 
 
 @pytest_asyncio.fixture
-async def bench(repo: Repository, fake_rar: str, tmp_path: Path, holds_ready: None) -> Bench:
+async def bench(repo: Repository, fake_rar: str, tmp_path: Path) -> Bench:
     return Bench(repo, fake_rar, tmp_path / "work")
 
 
@@ -351,22 +349,6 @@ async def test_too_big_for_the_disk(bench: Bench) -> None:
     await bench.scan()
     row = await bench.process(await bench.only())
     assert (row.problem, bench.courier.downloads) == (Cloud115OriginalProblem.TOO_BIG, 0)
-
-
-@pytest.mark.parametrize("inner", ["ABC-001.mp4", "XYZ-777.mp4"])
-@pytest.mark.asyncio
-async def test_paused_film_is_left_alone(bench: Bench, inner: str) -> None:
-    """盘点之后才加的标记也生效; 只有包里的文件名对得上的也算. 不下载、不上传、不改 115."""
-    bench.courier.put("/片/ABC-001.rar", archive({inner: VIDEO}))
-    await bench.scan()
-    row = await bench.only()
-    await bench.repo.add_processing_holds([HoldEntry(inner.removesuffix(".mp4"))])
-    with pytest.raises(ProcessingHeld):
-        await bench.process(row)
-    kept = await bench.repo.cloud115_original(row.id or 0)
-    assert kept is not None and (kept.status, kept.step) == (Cloud115OriginalStatus.PENDING, Cloud115OriginalStep.NEW)
-    assert bench.files() == {"/片/ABC-001.rar"} and bench.courier.downloads == 0
-    assert not bench.work.exists() or not list(bench.work.iterdir())
 
 
 @pytest.mark.asyncio

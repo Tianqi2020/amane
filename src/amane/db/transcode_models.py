@@ -36,7 +36,7 @@ class TranscodeStatus(StrEnum):
     WORKING = "working"
     """做了一部分, 中断后接着做."""
     WAITING = "waiting"
-    """影片暂停处理, 到 ``wait_until`` 再看."""
+    """现在做不了, 到 ``wait_until`` 再看."""
     PROBLEM = "problem"
     """做不下去, 等用户处理. 原档没有动过."""
     DONE = "done"
@@ -56,8 +56,6 @@ class TranscodeStep(StrEnum):
 
 
 class TranscodeProblem(StrEnum):
-    HELD = "held"
-    """影片暂停处理."""
     NO_RESPONSE = "no_response"
     """读原档的盘没有响应, 过一会再做."""
     GONE = "gone"

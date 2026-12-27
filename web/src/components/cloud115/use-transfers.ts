@@ -107,7 +107,6 @@ export function useTransferActions() {
           ? t("transfers.queued", { count })
           : t("cloudDownload.skipped", {
               count,
-              held: skipped.filter((item) => item.reason === "held").length,
               noLinks: skipped.filter((item) => item.reason === "no_links").length,
             }),
       toastKind: ({ queued: count }) => (count > 0 ? "submitted" : "warning"),

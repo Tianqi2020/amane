@@ -35,7 +35,14 @@ from ..aggregate.latest_stage_name import may_have_newer_name
 from ..aggregate.media_urls import is_bare_host
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..aggregate.stale import IDENTITY_MARK, retry_decision
-from ..aggregate.unmask import UNRECOGNIZED_UNKNOWN, UNSEEN_REASON, Lexicon, load_lexicon, new_rules_touch
+from ..aggregate.unmask import (
+    UNRECOGNIZED_SCHOOL,
+    UNRECOGNIZED_UNKNOWN,
+    UNSEEN_REASON,
+    Lexicon,
+    load_lexicon,
+    new_rules_touch,
+)
 from ..config import HotSettings
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.actor.avbase_credits import label_alias
@@ -277,10 +284,34 @@ def _unmask_changed(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]
 
 
 async def _unmask_review_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
-    """现行打码还原记录里有旧的「没有能填的词」保留项、单一候选的「全库没见过」待审项 (现在要问模型)、按词表填的「幼」(现在保留打码) 的片, 与原文里有
+    """现行打码还原记录里有旧的「没有能填的词」保留项、单一候选的「全库没见过」待审项 (现在要问模型)、按词表填的「幼」(#454 当时改成保留打码, 已由 ``unmask-school-restore`` 撤回) 的片, 与原文里有
     切开打码段、新增的词、跨段填词能对上的打码处的片."""
     rows = await repo.list_unmask_originals()
     return await asyncio.to_thread(_unmask_changed, rows, load_lexicon())
+
+
+def _school_kept(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]]) -> set[int]:
+    found: set[int] = set()
+    for metadata_id, _original, spans in rows:
+        for span in spans:
+            options = span.get("options")
+            unseen_single = (
+                span.get("status") == "review"
+                and span.get("reason") == UNSEEN_REASON
+                and isinstance(options, list)
+                and len(options) == 1
+            )
+            if span.get("reason") == UNRECOGNIZED_SCHOOL or unseen_single:
+                found.add(metadata_id)
+                break
+    return found
+
+
+async def _unmask_school_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """现行打码还原记录里有「涉及学段、年龄或长相的字, 保留打码」的处 (现在照常还原), 或单一候选的「全库没见过」待审处
+    (其中涉及这类字的以前不问模型, 现在问) 的片."""
+    rows = await repo.list_unmask_originals()
+    return await asyncio.to_thread(_school_kept, rows)
 
 
 async def _noted_results(lineage: LineageStore, note: str) -> set[int]:
@@ -652,6 +683,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "plot-voided-restore": _voided_plot_films,
     "unmask-review": _unmask_review_films,
     "costar-own-rows": _open_costar_films,
+    "unmask-school-restore": _unmask_school_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,
@@ -677,7 +709,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
 async def movie_targets(
     rule_ids: Collection[str], repo: Repository, lineage: LineageStore, sources: SourcesStore | None
 ) -> set[int]:
-    """这几条影片登记影响的影片 id (可能含暂停处理的, 重算任务自己会跳过)."""
+    """这几条影片登记影响的影片 id."""
     if unknown := set(rule_ids) - MOVIE_TARGETS.keys():
         raise ValueError(f"这些登记没有写怎么挑受影响的影片: {'、'.join(sorted(unknown))}")
     found: set[int] = set()

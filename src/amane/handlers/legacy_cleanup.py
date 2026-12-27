@@ -443,7 +443,6 @@ async def build_preview(
 
 @dataclass
 class RunSummary:
-    held: int = 0  # (fork) 暂停处理而没有动的影片数
     films: int = 0
     moved: int = 0
     moved_bytes: int = 0
@@ -486,9 +485,6 @@ async def run_plans(
     batches: dict[str, None] = {}
     for index, plan in enumerate(plans, start=1):
         inputs = plan.inputs
-        if await repo.is_held(inputs.number) or await repo.held_media_ids([inputs.media_file_id]):  # (fork) 暂停处理
-            summary.held += 1
-            continue
         try:
             outcome = await settle_before_cancel(
                 asyncio.to_thread(
@@ -663,7 +659,6 @@ class LegacyCleanupHandler(TaskHandler[LegacyCleanupPayload, LegacyCleanupResult
             "legacy cleanup completed",
             library_id=library.id,
             films=summary.films,
-            held=summary.held,
             moved=summary.moved,
             moved_bytes=summary.moved_bytes,
             dirs_removed=summary.dirs_removed,
@@ -678,7 +673,6 @@ class LegacyCleanupHandler(TaskHandler[LegacyCleanupPayload, LegacyCleanupResult
             result=LegacyCleanupResult(
                 library_id=library.id,
                 films=summary.films,
-                held=summary.held,
                 moved=summary.moved,
                 moved_bytes=summary.moved_bytes,
                 dirs_removed=summary.dirs_removed,

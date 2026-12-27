@@ -83,7 +83,7 @@ beforeEach(() => {
   status = IDLE;
   output = "/转好的";
   jobs = [];
-  copies = { number: "ABC-001", options: [], held: false };
+  copies = { number: "ABC-001", options: [] };
   left = { folder: "", films: 0, size: 0, places: [] };
   cloudLeft = left;
   apiClient.setConfig({
@@ -237,7 +237,6 @@ describe("「取回本机」", () => {
   });
 
   it.each<[string, Partial<Cloud115Copies>, Partial<Cloud115JobsStatus>, RegExp]>([
-    ["暂停处理", { held: true }, {}, /fetch\.held/],
     [
       "已经在取回",
       { fetching: job(1, { kind: "fetch", status: "working" }) },

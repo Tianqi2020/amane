@@ -40,7 +40,6 @@ from .series_classify import SeriesKindClassifier
 from .series_titles import fetch_javbus_titles, fill_series_titles
 
 if TYPE_CHECKING:
-    from ..compilation.avbase import AvbaseWork
     from ..config import HotSettings
     from ..crawlers.factory import CrawlerFactory
     from ..db.repos.compilations import CoverRow
@@ -154,9 +153,7 @@ class CompilationSyncHandler(TaskHandler[CompilationSyncPayload, CompilationSync
 
     async def _fill_titles(self, store: CompilationStore) -> list[str]:
         works = await store.load_works()
-        gaps = [g.work.number for g in await self._repo.list_series_title_gaps()]
-        held = await self._repo.marked_numbers(gaps)
-        return await fill_series_titles(self._repo, works, self._classifier, held)
+        return await fill_series_titles(self._repo, works, self._classifier)
 
     async def _ask_javbus(
         self, store: CompilationStore, report: LookupReport, limit: int, untitled: Sequence[str]
@@ -202,7 +199,7 @@ class CompilationSyncHandler(TaskHandler[CompilationSyncPayload, CompilationSync
         works = await store.load_works()
         unchecked: Collection[str] | None = None  # 关掉补查时不会再有发售日, 只能照名单算
         if lookup:
-            skip = {*await store.lookups(), *await self._held(library, works)}
+            skip = set(await store.lookups())
             unchecked = await asyncio.to_thread(unchecked_members, library.films, works, skip)
         if self._data_dir is None or not (path := self._data_dir / SOUND_DB_NAME).exists():
             return await recompute(self._repo, library, works, unchecked=unchecked)
@@ -215,11 +212,6 @@ class CompilationSyncHandler(TaskHandler[CompilationSyncPayload, CompilationSync
         finally:
             await sounds.close()
         return stats
-
-    async def _held(self, library: Library, works: Sequence[AvbaseWork]) -> set[str]:
-        """暂停处理的番号, 含名单里写着、不在片库的."""
-        refs = {ref.number for work in works for ref in (*work.children, *work.parents)}
-        return await self._repo.marked_numbers({film.number for film in library.films} | refs)
 
     async def _new_sounds(self) -> bool:
         if self._data_dir is None or not (path := self._data_dir / SOUND_DB_NAME).exists():
@@ -253,14 +245,14 @@ class CompilationSyncHandler(TaskHandler[CompilationSyncPayload, CompilationSync
         # 查到的作品会带出新的名单, 名单里的片也要查: 一直查到没有可查的或请求用完. 查过的词都有记录, 不会重复
         while True:
             works = await store.load_works()
-            looked_up, now, held = await store.lookups(), datetime.now(UTC), await self._held(library, works)
-            queries = await asyncio.to_thread(plan_lookups, library.films, works, looked_up, now=now, held=held)
+            looked_up, now = await store.lookups(), datetime.now(UTC)
+            queries = await asyncio.to_thread(plan_lookups, library.films, works, looked_up, now=now)
             queries += await asyncio.to_thread(
-                plan_cover_lookups, [film.number for film in films], works, looked_up, now=now, held=held
+                plan_cover_lookups, [film.number for film in films], works, looked_up, now=now
             )
             # (fork) 系列清单缺的标题排在最后, 不挤掉前面的
             planned = {query.term for query in queries}
-            titles = await asyncio.to_thread(plan_title_lookups, untitled, works, looked_up, now=now, held=held)
+            titles = await asyncio.to_thread(plan_title_lookups, untitled, works, looked_up, now=now)
             queries += [query for query in titles if query.term not in planned]
             report.pending = len(queries)
             if not queries or report.stopped is not None or report.requests >= limit:

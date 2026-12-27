@@ -156,8 +156,6 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             ids = await self._select(payload, lineage)
         except ValueError as exc:
             return TaskResult(success=False, error=str(exc))
-        on_hold = await self._repo.held_metadata_ids(ids)  # (fork) 暂停处理的不重算
-        ids = [i for i in ids if i not in on_hold]
         params = payload.model_dump(mode="json", exclude={"metadata_ids"})
         params["metadata_count"] = len(payload.metadata_ids)
         task_id = get_task_id()
@@ -276,7 +274,6 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 await asyncio.shield(pool.close(force=state != "done"))
             await asyncio.shield(save(state, last_id))
         result = RecomputeResult(
-            held=len(on_hold),
             run_id=run_id,
             scope=payload.scope,
             total=total,

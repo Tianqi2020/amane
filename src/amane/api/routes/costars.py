@@ -77,9 +77,8 @@ async def list_costar_groups(repo: RepoDep) -> CostarGroupListResponse:
 
 
 async def _recompute_films(repo: Repository, metadata_ids: set[int]) -> None:
-    """(fork) 采纳后按缓存把这些片重算一遍 (不联网、不整理), 名单马上更新; 暂停处理的不排."""
-    held = await repo.held_metadata_ids(metadata_ids)
-    for metadata_id in sorted(metadata_ids - held):
+    """(fork) 采纳后按缓存把这些片重算一遍 (不联网、不整理), 名单马上更新."""
+    for metadata_id in sorted(metadata_ids):
         meta = await repo.get_metadata(metadata_id)
         if meta is not None:
             await repo.create_task(task_type=TaskType.SCRAPE, payload=adopt_payload(meta))

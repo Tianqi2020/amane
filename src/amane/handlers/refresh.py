@@ -347,12 +347,8 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
             (TaskType.SCRAPE,), "media_file_id", [f.id for f in media_files if f.id is not None]
         )
         followups = []
-        # (fork) 暂停处理: 扫描登记照做, 但不为这些文件排刮削与更新文件标记
-        held_ids = await self._repo.held_media_ids(
-            [*(f.id for f in media_files), *(m.media_file_id for m in marks.payloads)]
-        )
         for f in media_files:
-            if f.id in busy or f.id in held_ids:
+            if f.id in busy:
                 continue
             parsed = parse_file_info(f.path)
             assert f.id is not None
@@ -391,7 +387,6 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
                 priority=FILE_MARKS_PRIORITY,
             )
             for mark in marks.payloads
-            if mark.media_file_id not in held_ids
         )
 
         # 只扫描的库: 同番号只提醒, 不影响扫描结果; 会整理的库由整理阶段的查重管.
@@ -410,7 +405,6 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
             file_marks=len(marks.payloads),
             file_marks_deferred=marks.deferred,
             duplicates=duplicates,
-            held=len(held_ids),
         )
 
         return TaskResult(
@@ -423,7 +417,6 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
                 file_marks=len(marks.payloads),
                 file_marks_deferred=marks.deferred,
                 duplicates=duplicates,
-                held=len(held_ids),
             ),
             followups=followups,
         )

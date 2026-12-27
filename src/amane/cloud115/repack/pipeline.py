@@ -27,7 +27,6 @@ from ...db.cloud115_models import (
     Cloud115OriginalStatus,
     Cloud115OriginalStep,
 )
-from ...db.holds import ProcessingHeld, paths_touch_holds
 from ...db.repos.cloud115 import ROOT_ID, FileRow, child_path
 from ...library.pack_io import MEDIA_NAME
 from ...library.rar import RarError
@@ -36,7 +35,6 @@ from ...parsing import frame_rate_label
 from ..api import Rejected
 from ..apply import Applier, StepRefused
 from ..budget import space_needed
-from ..holds import film_holds
 from ..parts import is_fix
 from ..placing import PackOnCloud, index_row, staged_row
 from ..plan import MoveStep
@@ -169,10 +167,9 @@ class Repacker:
         self._staging = Staging(api, courier, setup.scope, setup.page_size, remote=self._remote, sleep=sleep)
 
     async def process(self, original_id: int) -> Cloud115Original:
-        """做完一份, 返回做完后的那一行 (换好了, 或记下了问题). 暂停处理的放回待处理并抛 ``ProcessingHeld``."""
+        """做完一份, 返回做完后的那一行 (换好了, 或记下了问题)."""
         row = await self._row(original_id)
         try:
-            await self._ensure_free(row)
             if row.step == Cloud115OriginalStep.UPLOADED and not await self._still_staged(row):
                 placed = await self._placed_path(row)  # (fork) 移到位了、还没记下就被打断
                 if placed is not None:
@@ -194,12 +191,6 @@ class Repacker:
                 detail=trouble.detail or None,
             )
             logger.info("cloud115 original has a problem", original=original_id, problem=trouble.problem.value)
-        except ProcessingHeld:
-            row = await self._row(original_id)
-            if row.step not in (Cloud115OriginalStep.UPLOADED, Cloud115OriginalStep.PLACED):
-                await self._repo.cloud115_reset_originals([original_id], only=[Cloud115OriginalStatus.WORKING])
-            await self._clear(original_id)
-            raise
         await self._clear(original_id)
         return row
 
@@ -208,13 +199,6 @@ class Repacker:
         if row is None:
             raise LookupError(f"原版核实表里没有 {original_id}")
         return row
-
-    async def _ensure_free(self, row: Cloud115Original, names: Sequence[str] = ()) -> None:
-        """番号、旧文件的位置与包里的文件名, 有一个对上暂停处理的影片就抛 ``ProcessingHeld``."""
-        holds = await film_holds(self._repo)
-        paths = [row.origin, row.path, *(source.path for source in sources_of(row)), *names]
-        if (row.number and holds.holds(row.number)) or paths_touch_holds(paths, holds.keys):
-            raise ProcessingHeld
 
     # --- 本机 ---
 
@@ -297,7 +281,6 @@ class Repacker:
                 raise OriginalTrouble(Cloud115OriginalProblem.MISSING_VOLUME, f"缺第 {len(sources) + 1} 卷")
             names += [item.name for item in listing.items if not item.is_dir]
             total += sum(item.size for item in listing.items if not item.is_dir and not item.from_previous)
-        await self._ensure_free(row, names)
         self._check_numbers(row, names)
         return total
 
@@ -319,7 +302,6 @@ class Repacker:
             paths = await in_thread(stop, list_files, files)
             unpacked = await asyncio.to_thread(lambda: sum(path.stat().st_size for path in paths))
             share.shrink(space_needed(unpacked, unpacked=True))
-            await self._ensure_free(row, [path.relative_to(files).as_posix() for path in paths])
             extensions = self._setup.video_extensions
             contents = [await in_thread(stop, read_file, path, files, extensions, stop) for path in paths]
             found = findings(contents, extensions)
@@ -490,7 +472,6 @@ class Repacker:
     async def _upload(self, row: Cloud115Original, pack: Path) -> Cloud115Original:
         """传到暂存文件夹并核对大小与 SHA-1. 上次已经传完的不再传."""
         assert row.id is not None and row.pack_sha1 is not None and row.pack_size is not None
-        await self._ensure_free(row)
         with blamed(Cloud115OriginalProblem.BAD_UPLOAD):
             entry = await self._staging.put(pack, pack.name, size=row.pack_size, sha1=row.pack_sha1)
         now = datetime.now(UTC)
@@ -522,7 +503,6 @@ class Repacker:
         assert row.id is not None and row.number is not None and row.pack_name is not None
         original_id, name = row.id, row.pack_name
         async with self._remote:
-            await self._ensure_free(row)
             old = await self._old_files(row)
             stays: set[str] = set()
             if self._setup.copying:  # 归档外的留着; 原件只在归档里的那一份也留着

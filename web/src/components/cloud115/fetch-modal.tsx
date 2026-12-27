@@ -81,7 +81,7 @@ function FetchModal({
   const noOutput = transcoding.data?.output_folder === "";
   // 转码过的那一份不能当原档
   const canTranscode = chosen?.transcoded === false && transcoding.data !== undefined && !noOutput;
-  const busy = copies.data?.held === true || copies.data?.fetching != null;
+  const busy = copies.data?.fetching != null;
   return (
     <FormModal
       opened
@@ -106,11 +106,6 @@ function FetchModal({
           </Center>
         )}
         {copies.error && <QueryError error={copies.error} onRetry={() => void copies.refetch()} />}
-        {copies.data?.held && (
-          <Alert color={toneColor("warning")} variant="light">
-            {t("fetch.held")}
-          </Alert>
-        )}
         {copies.data?.fetching != null && (
           <Alert color={toneColor("progress")} variant="light">
             {t("fetch.already")}

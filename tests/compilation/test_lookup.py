@@ -81,17 +81,6 @@ def test_member_known_only_from_another_studio_is_still_looked_up() -> None:
     assert unchecked_members(films("BAZX-001"), works, ()) == {"oks1": "OKS-1"}
 
 
-def test_plan_leaves_held_numbers_alone() -> None:
-    listed = (WorkRef("ETQR-1"), WorkRef("ETQR-2"), WorkRef("BBB-001"))
-    works = [
-        AvbaseWork("BAZX-1", "", children=listed, parents=(WorkRef("OFJE-1"), WorkRef("OFJE-2"))),
-        AvbaseWork("CCC-1", "", children=(WorkRef("DDD-1"), WorkRef("DDD-2"))),
-    ]
-    held = {"ETQR-2", "BBB-001", "OFJE-2", "CCC-001"}
-    queries = plan_lookups(films("BAZX-001", "BBB-001", "CCC-001"), works, {}, now=NOW, held=held)
-    assert terms(queries) == [("ETQR-1", False), ("OFJE-1", False)]
-
-
 def test_plan_skips_paging_when_the_label_is_longer_than_the_list() -> None:
     library = films("IPTD-001", "IPTD-002", "IPTD-999")
     assert terms(plan_lookups(library, [], {}, now=NOW)) == [
@@ -172,9 +161,10 @@ def test_covers_are_looked_up_again_only_where_not_recorded() -> None:
     assert terms(queries) == [("AAA", True), ("CCC-001", False)], "为收录关系翻过的品番, 为封面还要再翻"
     assert [query.mark for query in queries] == ["covers:AAA", "covers:CCC-001"]
     looked = {"covers:AAA": stamp, "covers:AAA-001": stamp}
-    assert terms(plan_cover_lookups(wanted, works, looked, now=NOW, held={"CCC-001"})) == [
+    assert terms(plan_cover_lookups(wanted, works, looked, now=NOW)) == [
         ("AAA-002", False),
         ("AAA-003", False),
+        ("CCC-001", False),
     ]
 
 

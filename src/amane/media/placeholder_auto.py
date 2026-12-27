@@ -129,7 +129,7 @@ async def judge_small_by_other_sites(
         url, sha = entry.get("url"), entry.get("sha256")
         if not isinstance(url, str) or not isinstance(sha, str) or entry.get("kind") not in ("cover", "poster"):
             continue
-        if url not in usages:  # 没有影片引用 (或属于暂停处理的片): 不打开
+        if url not in usages:  # 没有影片引用: 不打开
             continue
         mine = await _facts(store, url)
         if mine is None:

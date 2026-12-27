@@ -25,7 +25,7 @@ from ..guard import read_only
 from ..scan import child_path, ensure_folder, list_all
 from .copies import cloud_row
 from .local import film_folder
-from .records import CloudFile, CloudProgress, JobPlan, JobTrouble, JobWaits, batch_of, ensure_free, plan_of
+from .records import CloudFile, CloudProgress, JobPlan, JobTrouble, JobWaits, batch_of, plan_of
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -95,7 +95,6 @@ class _CloudDownload:
         """换过位置的话, 已经交了的仍在原处."""
 
     async def run(self) -> None:
-        await ensure_free(self._repo, self._job.number)
         if self._plan.cloud_files:  # 上次做完了, 没来得及记完成
             await self._queue_fetch()
             return
@@ -141,7 +140,6 @@ class _CloudDownload:
             folder=self._folder,
         )
         async with self._ctx.connection.remote:
-            await ensure_free(self._repo, self._job.number)
             folder_id = await cloud_folder(self._ctx, self._folder)
         added = await self._cloud.add(links.urls, folder_id)
         self._ctx.board.forget()
@@ -292,7 +290,6 @@ class _CloudDownload:
     async def _clean(self, rows: Sequence[FileRow]) -> list[FileRow]:
         """广告进回收站, 番号对不上时停下. 返回要取回的文件."""
         films = [row for row in rows if row.category in (Cloud115Category.VIDEO, Cloud115Category.ARCHIVE)]
-        await ensure_free(self._repo, self._job.number, [row.path for row in rows])
         others = sorted({row.number for row in films if row.number and not self._own(row)})
         if others and not self._state.accepted:
             raise JobTrouble(Cloud115JobProblem.NUMBER_MISMATCH, f"下好的影片是 {', '.join(others[:5])}")

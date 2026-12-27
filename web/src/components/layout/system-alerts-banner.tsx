@@ -164,9 +164,6 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
     return t("systemAlerts.backupCleanup.title"); // (fork)
   }
   if (alert.code === "database_backup_disk") return t("systemAlerts.backupDisk.title"); // (fork)
-  if (alert.code === "processing_hold_trash_kept") {
-    return t("systemAlerts.holdTrashKept.title", { library: alert.params.library ?? "" });
-  }
   if (alert.code === "manual_ops_recovered") return t("systemAlerts.manualOpsRecovered.title"); // (fork)
   if (alert.code === "scan_only_duplicates") {
     return t("systemAlerts.scanOnlyDuplicates.title", {
@@ -255,12 +252,6 @@ function alertBody(t: CommonT, alert: SystemAlertResponse, language?: string): s
           value: alert.params.count ?? "",
           detail: alert.params.detail ?? "",
         });
-  }
-  if (alert.code === "processing_hold_trash_kept") {
-    return t("systemAlerts.holdTrashKept.body", {
-      batches: alert.params.count ?? "",
-      detail: alert.params.detail ?? "",
-    });
   }
   if (alert.code === "scan_only_duplicates") {
     // (fork) 清单里的版本说明由后端拼好, 中英各一份.

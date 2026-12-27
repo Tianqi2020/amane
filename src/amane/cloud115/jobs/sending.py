@@ -21,7 +21,7 @@ from ..repack.originals import pack_name, resolution_label
 from ..scan import child_path, list_all
 from ..staging import Staging
 from ..versions import generation_label
-from .records import JobTrouble, batch_of, ensure_free
+from .records import JobTrouble, batch_of
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -128,7 +128,6 @@ class Sender:
             entry = await self._staging.put(pack.path, name, size=pack.size, sha1=pack.sha1)
             on_cloud = PackOnCloud(entry.id, name, pack.size, pack.sha1, datetime.now(UTC), self._job.number, pack.cd)
             async with self._remote:
-                await ensure_free(self._repo, self._job.number)
                 staged = staged_row(on_cloud, await self._staging.folder_id(), ctx.scope.staging)
                 step = MoveStep(Cloud115OpReason.UPLOAD, staged, self._job.number, folders, name)
                 parent_id = await applier.place(step, [])

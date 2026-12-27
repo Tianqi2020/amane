@@ -34,9 +34,8 @@ class RescrapeHandler(TaskHandler[RescrapePayload, RescrapeResult]):
         metadata_count = 0
         actor_count = 0
 
-        held = 0
         if RescrapeTarget.metadata in payload.targets:
-            meta_followups, held = await self._metadata_followups(payload.limit, updated_before)
+            meta_followups = await self._metadata_followups(payload.limit, updated_before)
             metadata_count = len(meta_followups)
             followups.extend(meta_followups)
 
@@ -47,13 +46,11 @@ class RescrapeHandler(TaskHandler[RescrapePayload, RescrapeResult]):
 
         return TaskResult(
             success=True,
-            result=RescrapeResult(
-                submitted=metadata_count + actor_count, metadata=metadata_count, actors=actor_count, held=held
-            ),
+            result=RescrapeResult(submitted=metadata_count + actor_count, metadata=metadata_count, actors=actor_count),
             followups=followups,
         )
 
-    async def _metadata_followups(self, limit: int, updated_before: datetime | None) -> tuple[list[FollowupTask], int]:
+    async def _metadata_followups(self, limit: int, updated_before: datetime | None) -> list[FollowupTask]:
         items, _ = await self._repo.list_metadata(
             sort_by=MetadataSortField.UPDATED_AT,
             order=SortOrder.ASC,
@@ -61,12 +58,8 @@ class RescrapeHandler(TaskHandler[RescrapePayload, RescrapeResult]):
             updated_before=updated_before,
         )
         identified = [(m, m.id) for m in items if m.id is not None]
-        held = await self._repo.held_numbers([m.number for m, _ in identified])  # (fork) 暂停处理的不排
-        total = len(identified)
-        identified = [(m, i) for m, i in identified if m.number not in held]
-        skipped = total - len(identified)
         if not identified:
-            return [], skipped
+            return []
 
         return [
             FollowupTask(
@@ -82,7 +75,7 @@ class RescrapeHandler(TaskHandler[RescrapePayload, RescrapeResult]):
                 priority=-1,
             )
             for meta, meta_id in identified
-        ], skipped
+        ]
 
     async def _actor_followups(self, limit: int, updated_before: datetime | None) -> list[FollowupTask]:
         actors = await self._repo.list_actors(

@@ -24,7 +24,7 @@ from ..repack.originals import Cloud115Packing
 from ..rules import ensure_current_rules
 from .copies import chosen_copies, cloud_copies
 from .local import Placed, all_there, check_room, film_files, film_folder, place, targets_of
-from .records import JobFile, JobTrouble, JobWaits, ensure_free, plan_of
+from .records import JobFile, JobTrouble, JobWaits, plan_of
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -71,7 +71,6 @@ async def fetch_root(ctx: JobContext) -> Path:
 
 async def _fetch(job: Cloud115Job, ctx: JobContext) -> None:
     assert job.id is not None
-    await ensure_free(ctx.repo, job.number)
     root = await fetch_root(ctx)
     if placed := plan_of(job).files:
         if await asyncio.to_thread(all_there, placed):  # 上次放完了, 没来得及记完成
@@ -101,7 +100,6 @@ async def _fetch(job: Cloud115Job, ctx: JobContext) -> None:
             generations += [copy.generation] * len(found)
         targets = targets_of(files, film_folder(root, job.number, job.variant))
         await _note(job, ctx, copies, files, targets, generations)  # 放完再记的话, 中间断了就不知道放过哪些
-        await ensure_free(ctx.repo, job.number)
         await _place(ctx, files, targets)
 
 
@@ -200,7 +198,6 @@ async def _get(job: Cloud115Job, ctx: JobContext, copy: CloudCopy, folder: Path)
     async with ctx.disk:
         found = await in_thread(cancel, film_files, files, job.number, copy.cd, ctx.classifier, cancel=cancel)
     names = [str(path.relative_to(files)) for path in (item.source for item in found)]
-    await ensure_free(ctx.repo, job.number, names)
     cloud = plan_of(job).cloud
     if not (copy.files[0].manual_number or (cloud is not None and cloud.accepted)):  # 用户定过番号的听用户的
         check_numbers(names, job.number, ctx.classifier.video_extensions)

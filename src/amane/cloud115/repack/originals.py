@@ -1,6 +1,6 @@
 """从 115 文件索引里挑出要重新打包的原档 (纯函数): 分卷合成一份, 裸视频与 ISO 各算一份.
 
-只挑核实过的文件夹里、来源已确定、不是转码后的; 「不整理」「暂停处理」的不挑. 认不出番号的也算一份, 由调用方记成有问题.
+只挑核实过的文件夹里、来源已确定、不是转码后的; 「不整理」的不挑. 认不出番号的也算一份, 由调用方记成有问题.
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING
 
 from ...library.discard_pack import safe_name
 from ..classify import MAX_NAME_BYTES, Cloud115Category
-from ..holds import paused_files
 from ..parts import part_label, part_order
 from ..plan import FILM_CATEGORIES
 from ..versions import SEPARATOR, SUBTITLE
@@ -22,7 +21,6 @@ from ..versions import SEPARATOR, SUBTITLE
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Mapping, Sequence
 
-    from ...db.holds import ProcessingHoldSnapshot
     from ...db.repos.cloud115 import FileMark, FileRow
     from ..scope import Scope
     from ..versions import Version, Versions
@@ -43,7 +41,6 @@ class Skipped(StrEnum):
     """不挑的原因."""
 
     HOLD = "hold"
-    PAUSED = "paused"
     UNVERIFIED = "unverified"
     UNDECIDED = "undecided"
     """来源还没定."""
@@ -158,7 +155,6 @@ def select_originals(
     scope: Scope,
     versions: Versions,
     marks: Mapping[str, FileMark],
-    holds: ProcessingHoldSnapshot,
     packed: Collection[str],
 ) -> Selection:
     """``packed``: 已经是我们打的包的文件 id (重新打包传回的、弃置时上传的), 不再挑."""
@@ -171,13 +167,12 @@ def select_originals(
         and row.id not in packed
         and scope.covers(row.path)
     ]
-    paused = paused_files(rows, holds)
     for packing, members, missing in grouped(rows):
         first = members[0]
         mark = marks.get(first.id)
         origin = mark.origin if mark is not None and mark.origin else first.path
         version = versions.resolve(origin, mark.version if mark is not None else None)
-        reason = _skip_reason(members, paused, version, scope, origin)
+        reason = _skip_reason(members, version, scope, origin)
         if reason is not None or version is None:
             result.skipped[reason or Skipped.UNDECIDED] += 1
             continue
@@ -186,12 +181,8 @@ def select_originals(
     return result
 
 
-def _skip_reason(
-    members: list[FileRow], paused: set[str], version: Version | None, scope: Scope, origin: str
-) -> Skipped | None:
+def _skip_reason(members: list[FileRow], version: Version | None, scope: Scope, origin: str) -> Skipped | None:
     first = members[0]
-    if any(row.id in paused for row in members):
-        return Skipped.PAUSED
     if any(row.hold for row in members):
         return Skipped.HOLD
     if not scope.verified(first.path, first.manual_number, origin):

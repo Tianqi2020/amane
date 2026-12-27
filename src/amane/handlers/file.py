@@ -2275,7 +2275,6 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                 already_organized = sum(1 for mf in live if mf.id in done_ids)
                 live = [mf for mf in live if mf.id not in done_ids]
         organized = 0
-        held_count = 0  # (fork) 暂停处理而跳过
         misfit = 0
         conflicted = 0
         conflicts: list[OrganizeConflict] = []
@@ -2318,11 +2317,6 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                         if media_file.metadata_id is not None
                         else None
                     )
-                    if await self._repo.held_media_ids([media_file.id]):  # (fork) 暂停处理: 原处不动
-                        held_count += 1
-                        await self.report_progress(i, total, file_path.name)
-                        continue
-
                     if metadata is None:
                         skipped += 1
                         if worklog is not None:
@@ -2538,10 +2532,6 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                             else (result.error or ""),
                         )
 
-                    if await self._repo.held_media_ids([media_file.id]):  # (fork) 挪动 / 写盘前紧挨着再查一次
-                        held_count += 1
-                        await self.report_progress(i, total, file_path.name)
-                        continue
                     await record_nfo_version_as_mosaic(self._repo, media_file, library.trailer_pattern)
                     prefer_token = PREFER_LOCAL_IMAGES.set(keep_local_cover)
                     try:
@@ -2720,7 +2710,6 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
             True,
             result=OrganizeResult(
                 organized=organized,
-                held=held_count,
                 misfit=misfit,
                 skipped=skipped,
                 already_organized=already_organized,
@@ -3063,7 +3052,7 @@ def _add_resource_ref(url: str, live_urls: set[str], live_hashes: set[str]) -> N
         live_urls.add(url)
 
 
-add_resource_ref = _add_resource_ref  # (fork) 数据管理页清缓存时认暂停片引用的资源
+add_resource_ref = _add_resource_ref
 
 LIVE_REFS_PAGE = 500
 """(fork) ``collect_live_resource_refs`` 每批读多少行."""
@@ -3124,7 +3113,6 @@ class CleanupHandler(TaskHandler[CleanupPayload, CleanupResult]):
         files_removed = 0
         files_kept = 0
         resources_removed = 0
-        held = 0
 
         # 删除磁盘上不存在的 MediaFile 记录.
         if payload.remove_missing_files:
@@ -3136,12 +3124,8 @@ class CleanupHandler(TaskHandler[CleanupPayload, CleanupResult]):
                 verdict = await judge_missing(
                     await self._repo.get_library(library_id), rows, total=len(rows), basis=RemovalBasis.SIGHT
                 )
-                on_hold = await self._repo.held_media_ids([mf.id for mf in verdict.removable])  # (fork)
-                held += len(on_hold)
                 for mf in verdict.removable:
                     assert mf.id is not None
-                    if mf.id in on_hold:  # 暂停处理的记录不自动删
-                        continue
                     # 路径已被整理改走或有未收尾的整理意图的行不删.
                     if gone := await self._repo.delete_missing_media_file(mf.id, mf.path):
                         files_removed += gone.count
@@ -3180,6 +3164,6 @@ class CleanupHandler(TaskHandler[CleanupPayload, CleanupResult]):
         return TaskResult(
             True,
             result=CleanupResult(
-                files_removed=files_removed, files_kept=files_kept, resources_removed=resources_removed, held=held
+                files_removed=files_removed, files_kept=files_kept, resources_removed=resources_removed
             ),
         )

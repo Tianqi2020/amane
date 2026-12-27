@@ -18,7 +18,6 @@ from amane.cloud115.repack.originals import (
 from amane.cloud115.scope import Scope
 from amane.cloud115.versions import Versions
 from amane.config.manager import Cloud115Config
-from amane.db.holds import HoldListState, ProcessingHoldSnapshot, match_keys
 from amane.db.repos.cloud115 import FileMark
 from amane.parsing import parse_file_info
 
@@ -55,7 +54,7 @@ def _row(path: str, **changes: object) -> FileRow:
     )
 
 
-def _select(rows: list[FileRow], *, held: str = "", **kwargs: object) -> tuple[list[Original], dict[Skipped, int]]:
+def _select(rows: list[FileRow], **kwargs: object) -> tuple[list[Original], dict[Skipped, int]]:
     marks = kwargs.get("marks", {})
     packed = kwargs.get("packed", ())
     assert isinstance(marks, dict)
@@ -65,7 +64,6 @@ def _select(rows: list[FileRow], *, held: str = "", **kwargs: object) -> tuple[l
         scope=Scope.from_config(CONFIG),
         versions=Versions.from_config(CONFIG),
         marks=marks,
-        holds=ProcessingHoldSnapshot(HoldListState.READY, frozenset(match_keys(held)) if held else frozenset()),
         packed=packed,
     )
     return result.originals, dict(result.skipped)
@@ -109,8 +107,6 @@ def test_what_is_left_alone() -> None:
         _row("/片/DMM/ABC-001.rar"),
         _row("/片/DMM/没有番号.rar"),
         _row("/片/DMM/ABC-002.rar", hold=True),
-        _row("/片/DMM/ABC-003.part1.rar"),
-        _row("/片/DMM/ABC-003.part2.rar", manual_number="ABC-777"),
         _row("/片/DMM/ABC-004.rar", manual_number=""),
         _row("/片/没写来源/ABC-005.rar"),
         _row("/另/DMM/ABC-006.rar"),
@@ -127,7 +123,7 @@ def test_what_is_left_alone() -> None:
         "/Amane/未分类/ABC/ABC-012/DMM-NAS版/ABC-012.mkv": FileMark(version="DMM", origin="/片/备份/ABC-012.mkv"),
         "/Amane/未核实/ABC/ABC-014/ABC-014.rar": FileMark(origin="/片/DMM/ABC-014.rar"),
     }
-    originals, skipped = _select(rows, held="ABC-777", marks=marks, packed=("/片/DMM/ABC-010.rar",))
+    originals, skipped = _select(rows, marks=marks, packed=("/片/DMM/ABC-010.rar",))
     assert [(item.number, item.first.name) for item in originals] == [
         (None, "没有番号.rar"),
         ("ABC-001", "ABC-001.rar"),
@@ -135,7 +131,6 @@ def test_what_is_left_alone() -> None:
     ]
     assert skipped[Skipped.HOLD] == 1
     assert skipped[Skipped.TRANSCODED] == 1
-    assert skipped[Skipped.PAUSED] == 1
     assert skipped[Skipped.UNDECIDED] == 1
     assert skipped[Skipped.UNVERIFIED] == 2
     assert skipped[Skipped.SUBTITLE] == 1

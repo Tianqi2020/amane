@@ -157,7 +157,6 @@ async def lineage_rule_changes(repo: RepoDep, runtime: RuntimeDep) -> RuleChange
                 note=s.change.note,
                 total=s.total,
                 pending=s.pending,
-                paused=s.paused,
             )
             for s in statuses
         ]

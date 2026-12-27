@@ -25,7 +25,6 @@ from amane.db.cloud115_models import (
 )
 from amane.db.transcode_models import TranscodeJob, TranscodeOrigin, TranscodeStatus, TranscodeVerdict
 
-from ..cloud115.conftest import holds_ready  # noqa: F401
 from ..cloud115.fake import FakeCloud115
 
 if TYPE_CHECKING:
@@ -149,7 +148,6 @@ async def test_sources(client: AsyncClient, repo: Repository) -> None:
     )
 
 
-@pytest.mark.usefixtures("holds_ready")
 async def test_plan(client: AsyncClient, repo: Repository) -> None:
     fake = FakeCloud115()
     fake.add("/片/a/ABC-001.mp4", size=10, sha1="A1")
@@ -176,7 +174,6 @@ async def test_plan(client: AsyncClient, repo: Repository) -> None:
     )
 
 
-@pytest.mark.usefixtures("holds_ready")
 async def test_plan_keeps_what_is_not_copied_apart(client: AsyncClient, repo: Repository) -> None:
     """复制归档方式: 归档外的垃圾只是不复制, 按「结果」排时不和真要删的混在一起."""
     fake = FakeCloud115()

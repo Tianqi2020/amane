@@ -16,7 +16,6 @@ from amane.cloud115.cloud_download.links import content_key
 from amane.cloud115.jobs.cloud_move import cloud_left_behind
 from amane.cloud115.jobs.records import plan_of
 from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobProblem, Cloud115JobStatus
-from amane.db.repos.processing_holds import HoldEntry
 from amane.enums import ForumSource
 
 from ..repack.bench import VIDEO, archive
@@ -436,17 +435,6 @@ async def test_a_cancel_made_while_paused_reaches_115_later(bench: JobBench) -> 
     await bench.service.resume()
     await until(lambda: bench.links.canceled)
     assert bench.links.canceled == [content_key(slow)]
-
-
-async def test_a_held_film_is_neither_submitted_nor_moved(bench: JobBench) -> None:
-    await bench.post("ABC-123", "ABC-123", (M, bench.links.seed(magnet("a"), FILM)))
-    await bench.scan()
-    await bench.repo.add_processing_holds([HoldEntry("ABC-123")])
-
-    job = await bench.download("ABC-123")
-
-    assert (job.status, job.problem) == (Cloud115JobStatus.WAITING, Cloud115JobProblem.HELD)
-    assert not bench.links.added and bench.on_cloud() == set()
 
 
 async def test_a_refusal_stops_only_this_film_and_an_outage_waits(bench: JobBench) -> None:

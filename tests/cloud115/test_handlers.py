@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
     from amane.db.repository import Repository
 
-pytestmark = [pytest.mark.asyncio(loop_scope="function"), pytest.mark.usefixtures("holds_ready")]
+pytestmark = [pytest.mark.asyncio(loop_scope="function")]
 
 
 SESSION = Session(

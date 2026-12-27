@@ -21,7 +21,7 @@ from ..repack.inspect import OriginalTrouble
 from .fetch import job_trouble
 from .local import check_room
 from .pack_upload import UPLOADED_FOLDER, aside, ensure_discarded, ensure_idle
-from .records import JobFile, JobTrouble, ensure_free, plan_of
+from .records import JobFile, JobTrouble, plan_of
 
 if TYPE_CHECKING:
     from ...db.cloud115_models import Cloud115Job
@@ -70,7 +70,6 @@ async def fetch_packs(job: Cloud115Job, ctx: JobContext) -> None:
 
 
 async def _ready(job: Cloud115Job, ctx: JobContext) -> None:
-    await ensure_free(ctx.repo, job.number)
     await ensure_discarded(ctx.repo, job)
     await ensure_idle(ctx.repo, job)
 

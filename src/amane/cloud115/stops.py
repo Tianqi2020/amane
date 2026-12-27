@@ -41,7 +41,6 @@ class Cloud115PauseReason(StrEnum):
     NO_LINE = "no_line"
     """专用线路起不来."""
     BAD_FOLDER = "bad_folder"
-    HOLDS_UNKNOWN = "holds_unknown"
     CLOUD_FULL = "cloud_full"
     OUTSIDE_ARCHIVE = "outside_archive"
     DISK_FULL = "disk_full"

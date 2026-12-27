@@ -6,7 +6,6 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from amane.db.repos import HoldEntry
 from amane.handlers.facet_rule_rerun import REFETCH_SOURCE, FacetRuleRerun
 from amane.lineage.rule_changes import RULE_CHANGES
 
@@ -24,14 +23,12 @@ async def test_nagae_rule_refetches_only_films_dated_by_nagae(repo: Repository) 
         "ZZT-001": {"release_physical": "2007-12-25", "raw": {"nagae": _snapshot("2007-12-25")}},  # 要补取
         "ZZT-002": {"release_physical": "2008-01-25", "raw": {"nagae": _snapshot("2007-12-25")}},  # 日期取自别处
         "ZZT-003": {"release_physical": "2007-12-25", "raw": {"nagae": _snapshot("2007-12-25")}},  # 发售日锁着
-        "ZZT-004": {"release_physical": "2007-12-25", "raw": {"nagae": _snapshot("2007-12-25")}},  # 暂停处理
         "ZZT-005": {"release_physical": "2007-12-25", "raw": {"dmm": _snapshot("2007-12-25")}},
         "ZZT-006": {"release_physical": None, "raw": {"nagae": {"number": "ZZT"}}},
     }
     for number, fields in films.items():
         extra: dict[str, Any] = {**fields, "locked_fields": ["release"] if number == "ZZT-003" else []}
         await repo.upsert_metadata(number=number, **extra)
-    await repo.add_processing_holds([HoldEntry("ZZT-004")], initialize=True)
 
     await FacetRuleRerun(repo, lambda: None)._queue_refetch({"PR425-nagae-rental"})
 

@@ -105,7 +105,6 @@ def test_pack_name_keeps_parts_apart(cd: int | None, name: str) -> None:
 
 
 @pytest.mark.asyncio(loop_scope="function")
-@pytest.mark.usefixtures("holds_ready")
 async def test_index_follows_the_folder(repo: Repository) -> None:
     fake = FakeCloud115()
     first = fake.add("/片/NSPS-666/NSPS-666_1.mp4", size=10, sha1="A" * 40)
@@ -149,7 +148,6 @@ def test_fetched_parts_get_names_the_library_reads(tmp_path: Path, name: str, cd
 
 
 @pytest.mark.asyncio(loop_scope="function")
-@pytest.mark.usefixtures("holds_ready")
 async def test_copies_are_counted_once(repo: Repository) -> None:
     fake = FakeCloud115()
     fake.add("/片/SSIS-001.mp4", size=9, sha1="A" * 40)
@@ -219,7 +217,6 @@ def test_fetched_pack_with_several_videos_gets_disc_names(tmp_path: Path) -> Non
 
 
 @pytest.mark.asyncio(loop_scope="function")
-@pytest.mark.usefixtures("holds_ready")
 async def test_partial_scan_does_not_hide_outdated_rules(repo: Repository) -> None:
     fake = FakeCloud115()
     fake.add("/片/NSPS-666/NSPS-666_1.mp4", size=10, sha1="A" * 40)

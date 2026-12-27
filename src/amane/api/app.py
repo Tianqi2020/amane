@@ -6,7 +6,6 @@ from fastapi.responses import JSONResponse
 
 from ..app.bootstrap import start_app
 from ..concurrency.thread_switch import quick_thread_switch  # (fork)
-from ..db.holds import ProcessingHoldUnavailable
 from ..undo import UndoWriteError  # (fork)
 from ..version import get_version
 from .client_access import ClientAccessMiddleware  # (fork) 允许访问的网段
@@ -41,10 +40,6 @@ async def _undo_write_failed(_request: Request, exc: Exception) -> JSONResponse:
     return JSONResponse(status_code=500, content={"detail": f"{exc} (什么都没改)"})
 
 
-async def _hold_unavailable(_request: Request, exc: Exception) -> JSONResponse:
-    return JSONResponse({"detail": str(exc)}, status_code=503)
-
-
 def create_app() -> FastAPI:
     # 文档与 schema 都放在 /api 下, 从而复用同一道 token 校验 (中间件只拦 /api/*):
     # 它们完整暴露接口结构, 不该对匿名开放. 不再提供根级 /openapi.json 与 /redoc.
@@ -63,7 +58,6 @@ def create_app() -> FastAPI:
     app.state.exit_code = 0
     app.state.server = None
     app.include_router(router)
-    app.add_exception_handler(ProcessingHoldUnavailable, _hold_unavailable)  # (fork) 读不到暂停处理标记: 停下, 不放行
     app.add_exception_handler(UndoWriteError, _undo_write_failed)  # (fork) 撤销留档写不进: 什么都没改
     mount_spa(app)  # 必须在 API 路由之后, 以免 catch-all 覆盖 API
     app.add_middleware(UserRequestMiddleware)  # (fork) 须在鉴权之内

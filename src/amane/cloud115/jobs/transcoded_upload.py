@@ -24,7 +24,7 @@ from ..budget import space_needed
 from ..parts import is_fix
 from ..repack.inspect import DurationRule
 from ..versions import Versions
-from .records import JobFile, JobTrouble, ensure_free, plan_of
+from .records import JobFile, JobTrouble, plan_of
 from .sending import Outgoing, Sender
 from .source import provenance
 
@@ -52,7 +52,6 @@ async def upload_transcoded(job: Cloud115Job, ctx: JobContext) -> None:
     total = sum(row.output_size or 0 for row in rows) + sum(item.size for item in files)
     await ctx.repo.cloud115_change_job(job.id, size=total)
     for row in rows:
-        await ensure_free(ctx.repo, job.number, [row.output or ""])
         files.append(await _send(row, job, ctx, sender))
         plan = plan_of(job).model_copy(update={"files": files})
         await ctx.repo.cloud115_change_job(job.id, plan=plan.model_dump(mode="json"))

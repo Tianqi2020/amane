@@ -20,15 +20,7 @@ from pydantic import BaseModel, Field
 
 from ..enums import MetadataField
 from . import unmask_guards as guards
-from .unmask import (
-    UNSEEN_REASON,
-    FieldUnmask,
-    UnmaskMethod,
-    UnmaskSpan,
-    UnmaskStatus,
-    load_lexicon,
-    school_blocked,
-)
+from .unmask import UNSEEN_REASON, FieldUnmask, UnmaskMethod, UnmaskSpan, UnmaskStatus
 
 _WINDOW = 40
 """题面里打码两侧各取几个字."""
@@ -63,13 +55,10 @@ class UnmaskAnswer(BaseModel):
 
 
 def _single_allowed(span: UnmaskSpan) -> bool:
-    """只有一个候选也问: 只露一个假名、词表不自动填的; 全库标题里没见过这样打码的 (清单 A-32: 模型先判), 涉及学段、年龄的词除外."""
+    """只有一个候选也问: 只露一个假名、词表不自动填的; 全库标题里没见过这样打码的 (清单 A-32: 模型先判)."""
     if span.reason == guards.ASK_MODEL_REASON:
         return True
-    if span.reason != UNSEEN_REASON or len(span.words) != 1 or len(span.options) != 1:
-        return False
-    word = span.words[0]
-    return not word.startswith("幼") and not any(m in word for m in load_lexicon().minor)
+    return span.reason == UNSEEN_REASON and len(span.words) == 1 and len(span.options) == 1
 
 
 def askable(span: UnmaskSpan) -> bool:
@@ -93,19 +82,8 @@ def _refused(record: FieldUnmask, span: UnmaskSpan, choice: str) -> bool:
     return reason is not None and reason != guards.WEAK_KANA_REASON
 
 
-def _school_single(record: FieldUnmask, span: UnmaskSpan) -> bool:
-    """(fork) 因「全库没见过」只有一个候选的处, 涉及学段、年龄或长相的不问 (仍留人工)."""
-    if span.reason != UNSEEN_REASON or len(span.options) != 1 or len(span.words) != 1:
-        return False
-    return school_blocked(record.original, span.start, span.end, span.options[0], span.words[0], load_lexicon())
-
-
 def _askable_in(record: FieldUnmask, span: UnmaskSpan) -> bool:
-    return (
-        askable(span)
-        and not _school_single(record, span)
-        and not all(_refused(record, span, option) for option in span.options)
-    )
+    return askable(span) and not all(_refused(record, span, option) for option in span.options)
 
 
 def _window(record: FieldUnmask, span: UnmaskSpan) -> str:

@@ -132,26 +132,6 @@ async def test_unreadable_folder_keeps_the_old_listing(repo: Repository, tmp_pat
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_held_number_is_skipped_until_released(repo: Repository, tmp_path: Path, monkeypatch) -> None:
-    root, data = tmp_path / "lib", tmp_path / "data"
-    library = await _library(repo, root)
-    _video(root, "seed/SEED-000.mp4")  # 空目录第一次不记清单
-    await _start(repo, data, library)
-    _video(root, "ABC-001.mp4")
-    held = {"on": True}
-
-    async def is_held(_repo: Repository, _number: str | None) -> bool:
-        return held["on"]
-
-    monkeypatch.setattr(Repository, "is_held", is_held)
-    await _start(repo, data, library)
-    assert await _names(repo) == []
-    held["on"] = False
-    await _start(repo, data, library)
-    assert await _names(repo) == ["ABC-001.mp4"]
-
-
-@pytest.mark.asyncio(loop_scope="function")
 async def test_polling_watcher_shares_its_own_walk(repo: Repository, tmp_path: Path) -> None:
     root, data = tmp_path / "lib", tmp_path / "data"
     library = await _library(repo, root)

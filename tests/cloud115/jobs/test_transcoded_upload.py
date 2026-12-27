@@ -16,7 +16,6 @@ from amane.cloud115.classify import match_key
 from amane.cloud115.jobs.records import JobFile, JobPlan, plan_of
 from amane.config.manager import DiscardConfig
 from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobProblem, Cloud115JobStatus
-from amane.db.repos import HoldEntry
 from amane.db.transcode_models import TranscodeJob, TranscodeOrigin, TranscodeStatus, TranscodeStep
 from amane.library.pack_io import MEDIA_NAME
 
@@ -198,7 +197,6 @@ async def test_a_canceled_upload_is_not_queued_again(bench: JobBench, tmp_path: 
         ("changed", Cloud115JobProblem.PACK_MISSING),
         ("password", Cloud115JobProblem.NO_PASSWORD),
         ("space", Cloud115JobProblem.NO_SPACE),
-        ("held", Cloud115JobProblem.HELD),
     ],
 )
 async def test_stops_before_sending(
@@ -215,8 +213,6 @@ async def test_stops_before_sending(
         bench.hot = bench.hot.model_copy(update={"discard": discard})
     elif case == "space":
         monkeypatch.setattr("amane.cloud115.jobs.service.local_limit", lambda *_: 10)
-    else:
-        await bench.repo.add_processing_holds([HoldEntry("ABC-123")])
 
     job = await bench.settled(await _queue(bench))
 

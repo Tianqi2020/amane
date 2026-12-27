@@ -403,7 +403,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
     async def _split_mixed(self, payload: ActorScrapePayload) -> tuple[int | None, SplitPlan | None]:
         """(fork) 名下混了两个人 (两个官方女优编号) 的先拆开再刮; 返回 ``(新条目 id, 要记待审的计划)``. 失败不挡刮削."""
         try:
-            plan = await unheld_split(self._repo, await self._repo.plan_actor_split(payload.actor_id))
+            plan = await self._repo.plan_actor_split(payload.actor_id)
             if plan.action == "review":
                 return None, plan
             if plan.action != "split":
@@ -2413,18 +2413,6 @@ async def _fetch_site(
         rec.info("actor site unchanged", site=site)
         return cached, True
     return fetched, False
-
-
-async def unheld_split(repo: Repository, plan: SplitPlan) -> SplitPlan:
-    """(fork) 自动拆分会改影片的演员名单: 有暂停处理的影片、或暂停名单读不出来时不拆."""
-    if plan.action != "split":
-        return plan
-    try:
-        held = await repo.held_metadata_ids(plan.move_films)
-    except Exception:
-        current().info("actor split skipped, processing holds unreadable")
-        return replace(plan, action="none", reason="暂停处理名单读不出来, 不拆")
-    return replace(plan, action="review", reason="要移走的影片里有暂停处理的, 不拆") if held else plan
 
 
 def refresh_settled(

@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from amane.cloud115.apply import ApplyReport
     from amane.db.repository import Repository
 
-pytestmark = [pytest.mark.asyncio(loop_scope="function"), pytest.mark.usefixtures("holds_ready")]
+pytestmark = [pytest.mark.asyncio(loop_scope="function")]
 
 _COPY, _MOVE = _unknown_source("copy"), _unknown_source("move")
 
