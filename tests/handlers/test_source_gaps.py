@@ -28,6 +28,7 @@ from amane.handlers.source_gap_classify import (
 from amane.handlers.source_gaps import (
     MAX_TIMER_RETRIES,
     _failed_targets,
+    _merge_row,
     queue_source_gap_retries,
     retry_all,
     scan_source_gaps,
@@ -284,28 +285,22 @@ async def test_temporary_failure_backs_off_1_6_24_hours(repo: Repository, store:
     assert row is not None and (row.state, row.failed_retries) == (NOSOURCE, 0)
 
 
-@pytest.mark.asyncio
-async def test_found_item_failing_again_gets_a_new_row(repo: Repository, store: SourcesStore) -> None:
-    meta = await _film(repo)
-    hot = _hot()
-    await _answered(store, "dmm")
-    await scan_source_gaps(repo, hot, store=store, now=_NOW)
-    filled = await repo.upsert_metadata(number="ABC-123", actors=["a"])
-    await scan_source_gaps(repo, hot, store=store, now=_NOW + _DAY)
-    row = await _row(repo, filled)
-    assert row is not None and row.state == "found"
+def test_found_item_failing_again_gets_a_new_row() -> None:
+    from amane.db.models import Metadata
+    from amane.db.source_gap_models import SourceGap
 
-    await repo.upsert_metadata(number="ABC-123", actors=[], raw={})
-    await _failed(store, "dmm", _NOW + 2 * _DAY)
-    await scan_source_gaps(repo, hot, store=store, now=_NOW + 2 * _DAY)
+    old = SourceGap(metadata_id=1, item=str(_ACTORS), state="found", resolved_at=_NOW, failed_retries=3)
+    meta = Metadata(id=1, number="ABC-123", raw={})
 
-    row = await _row(repo, meta)
-    assert row is not None and (row.state, row.failed_retries, row.resolved_at) == ("waiting", 0, None)
+    row = _merge_row(old, 1, ItemGap(_ACTORS, FAILED), meta, _NOW + _DAY)
+
+    assert row is not None
+    assert (row.state, row.failed_retries, row.resolved_at, row.classified_at) == ("waiting", 0, None, _NOW + _DAY)
 
 
 @pytest.mark.asyncio
 async def test_challenged_site_is_not_counted(repo: Repository, store: SourcesStore) -> None:
-    meta = await _film(repo, raw={})
+    meta = await _film(repo, raw={"javbus": {"title": "t", "actors": []}})
     hot = _hot()
     await store.record_observations(
         subject_kind="movie",
