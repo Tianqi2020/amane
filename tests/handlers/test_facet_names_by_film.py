@@ -288,8 +288,13 @@ async def test_japanese_name_without_usable_english_name_is_listed(repo: Reposit
     await _film(repo, "APA-001", "アパッチ")
     await _film(repo, "BLK-001", "黒い会社")
     r18 = FakeR18(makers, LABELS, [])
-    await _run(_handler(repo, r18, tmp_path))
+    preview = await _run(_handler(repo, r18, tmp_path), dry_run=True)
+    result = await _run(_handler(repo, r18, tmp_path))
 
+    # 任务结果里另计「保留日文」, 不混进未映射数; 预演与真跑一致; 厂牌不算.
+    for run in (preview, result):
+        assert (run.studio.kept_japanese, run.studio.unmapped) == (2, 0)
+        assert run.publisher.kept_japanese == 0
     assert await _names(repo, FacetKind.STUDIO) == {"ハラスメント": 1, "アパッチ": 1, "Black": 1}
     report = await unmapped_report(repo, cast("R18Database", r18), FacetKind.STUDIO, STUDIO_ORDER)
     assert {(i.name, i.reason) for i in report} == {

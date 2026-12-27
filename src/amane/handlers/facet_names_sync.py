@@ -349,6 +349,13 @@ class KindAnalysis:
     """旁证不一致: 不是取值站的快照把来源名写成了别的牌子 (不挡规则, 只列出来)."""
     snapshot_mismatches: list[SnapshotMismatch] = field(default_factory=list)
     """快照里的牌子编号和现查的不一致的片: 要重刮; 重刮之前同步按快照里的编号判断它们 (与刮削核对一致), 不跟着现查的编号改名字与规则."""
+    kept_japanese: dict[str, UnmappedReason] = field(default_factory=dict)
+    """(fork) 库里在用、认得出牌子但没有可用英文名而保持日文的名字 (``kept_japanese_names``); 不在 ``unmapped()`` 里."""
+
+    def kept_japanese_total(self) -> int:
+        """(fork) 同步之后还保持日文的名字数: 会被规则并成同一个写法的只算一个."""
+        rules = self.rules()
+        return len({rules.get(name, name) for name in self.kept_japanese})
 
     def rules(self) -> dict[str, str]:
         """来源名 → 显示名: 名字比对的规则加按片的名字级规则."""
@@ -540,7 +547,10 @@ async def analyze_kind(
         ),
         key=lambda m: (m.number, m.snapshot_id, m.metadata_id),
     )
+    # (fork) 名字比对认得、只是没有可用英文名的; 名字比对没认出来的 (在 reasons 里) 和排除名单里的不重复算.
+    recognised = [n for n in in_use if n not in reasons and match_key(n) not in excluded]
     return KindAnalysis(
+        kept_japanese=kept_japanese_names(plan, recognised, order, manual),
         plan=plan,
         in_use=in_use,
         reasons=reasons,
@@ -578,14 +588,7 @@ async def unmapped_report(
         UnmappedItem(name, analysis.in_use[name], reason, analysis.by_film.stats.get(name))
         for name, reason in analysis.unmapped().items()
     ]
-    # (fork) 名字比对认得、只是没有可用英文名的; 名字比对没认出来的 (在 reasons 里) 和排除名单里的不重复列.
-    skip = {match_key(n) for n in exclude}
-    names = [n for n in analysis.in_use if n not in analysis.reasons and match_key(n) not in skip]
-    manual = await repo.list_manual_rules(kind)
-    items.extend(
-        UnmappedItem(name, analysis.in_use[name], reason)
-        for name, reason in kept_japanese_names(analysis.plan, names, order, manual).items()
-    )
+    items.extend(UnmappedItem(name, analysis.in_use[name], reason) for name, reason in analysis.kept_japanese.items())
     return sorted(items, key=lambda i: (-i.count, i.name))
 
 
@@ -1025,6 +1028,7 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
             entities_renamed=sum(1 for c in changes if c.action == "rename"),
             entities_merged=sum(1 for c in changes if c.action == "merge"),
             films_changed=sum(c.films for c in changes) + len(film_changes),
+            kept_japanese=analysis.kept_japanese_total(),  # (fork)
             unmapped=len(reasons),
             unmapped_multiple=sum(1 for r in reasons.values() if r is UnmappedReason.MULTIPLE),
             unmapped_manual_conflict=sum(1 for r in reasons.values() if r is UnmappedReason.MANUAL_CONFLICT),

@@ -443,6 +443,13 @@ export function FacetNamesSyncCounts({
                   ownerMismatch: part.unmapped_owner_mismatch ?? 0,
                 })}
               </Badge>
+              {(part.kept_japanese ?? 0) > 0 && (
+                <Badge variant="light" color="yellow">
+                  {t("result.facetNamesSync.keptJapanese", {
+                    value: part.kept_japanese,
+                  })}
+                </Badge>
+              )}
               {(part.by_film_rules ?? 0) > 0 && (
                 <Badge variant="light" color="teal">
                   {t("result.facetNamesSync.byFilmRules", {
