@@ -218,8 +218,8 @@ function handleEvent(
     case "task.completed":
       useProgressStore.getState().clearProgress(numField(event.data, "task_id", -1));
       invalidateTaskQueries(queryClient);
-      // (fork) 影片列表与系列清单: 按任务类型筛选并合并失效, 见 task-refresh.ts.
-      taskRefresh.completed(event.data.type);
+      // (fork) 影片列表与系列清单: 等整个任务组做完才重取, 见 task-refresh.ts.
+      taskRefresh.completed(event.data);
       break;
     case "task.failed":
       useProgressStore.getState().clearProgress(numField(event.data, "task_id", -1));
@@ -227,6 +227,7 @@ function handleEvent(
       break;
     case "task_group.updated":
       invalidateTaskGroupQueries(queryClient);
+      taskRefresh.groupsUpdated(event.data); // (fork)
       break;
     case "file.discovered":
       queryClient.invalidateQueries({ queryKey: listMediaQueryKey() });

@@ -135,3 +135,34 @@ async def test_worker_pushes_group_counts_merged_and_inherits_group(repo: Reposi
     assert pushed and len(pushed) < 6 and all(ids == [group.id] for ids in pushed)
     refreshed = await repo.get_task_group(group.id or 0)
     assert refreshed is not None and refreshed.status.value == "finished"
+
+
+async def test_push_carries_settled_groups_and_check_failure_does_not_block() -> None:
+    """(fork) 推送带上做完的组; 判断出错时照常推分组号."""
+    bus = _Recorder()
+
+    async def settled(ids: list[int]) -> list[int]:
+        return ids[:1]
+
+    async def broken(ids: list[int]) -> list[int]:
+        raise RuntimeError("boom")
+
+    throttle = TaskGroupUpdateThrottle(bus, interval=0.02, settled=settled)
+    throttle.mark_many([1, 2])
+    await _pushed(bus, 1)
+    throttle._settled = broken
+    throttle.mark(3)
+    await _pushed(bus, 2)
+    assert [data for _, data in bus.events] == [{"group_ids": [1, 2], "settled_group_ids": [1]}, {"group_ids": [3]}]
+    await throttle.aclose()
+
+
+async def test_settled_groups_wait_for_retries_but_not_held_types(repo: Repository) -> None:
+    """(fork) 排队 (含等自动再试) 与运行中的都算没做完; 等放行的类型不算."""
+    group = await repo.create_task_group(TaskGroupKind.SCAN, "lib")
+    gid = group.id or 0
+    task = await repo.create_task(TaskType.SCRAPE, {"number": "W-1"}, group_id=gid)
+    assert await repo.settled_task_groups([gid]) == []
+    assert await repo.settled_task_groups([gid], [TaskType.SCRAPE]) == [gid]
+    await repo.fail_task(task.id or 0, error="x")
+    assert await repo.settled_task_groups([gid]) == [gid]

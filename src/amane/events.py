@@ -93,7 +93,7 @@ class TaskGroupUpdateThrottle:
     """分组计数变化的合并节流.
 
     任务起止时 ``mark(group_id)`` 只登记; 窗口 (默认 1.5 秒) 到点后把期间变化过的组合成一条
-    ``task_group.updated`` (``group_ids``) 广播, 同一组每窗口至多出现一次. 落地前先调 ``before_emit``
+    ``task_group.updated`` (``group_ids``, 给了 ``settled`` 时另带 ``settled_group_ids``) 广播, 同一组每窗口至多出现一次. 落地前先调 ``before_emit``
     (用来校正组的缓存状态), 它出错不影响广播.
     """
 
@@ -103,10 +103,12 @@ class TaskGroupUpdateThrottle:
         *,
         interval: float = GROUP_UPDATE_INTERVAL,
         before_emit: Callable[[list[int]], Awaitable[None]] | None = None,
+        settled: Callable[[list[int]], Awaitable[list[int]]] | None = None,  # (fork)
     ) -> None:
         self._bus = bus
         self._interval = interval
         self._before_emit = before_emit
+        self._settled = settled  # (fork) 给出这些组里已经做完的
         self._pending: set[int] = set()
         self._flusher: asyncio.Task[None] | None = None
         self._flushing = False
@@ -139,7 +141,13 @@ class TaskGroupUpdateThrottle:
                     await self._before_emit(ids)
                 except Exception:
                     logger.warning("task group status refresh failed", exc_info=True)
-            await self._bus.emit(EventType.TASK_GROUP_UPDATED, {"group_ids": ids})
+            data: dict[str, list[int]] = {"group_ids": ids}
+            if self._settled is not None:  # (fork) 前端据此在整组做完后才重取现算的列表
+                try:
+                    data["settled_group_ids"] = await self._settled(ids)
+                except Exception:
+                    logger.warning("task group settled check failed", exc_info=True)
+            await self._bus.emit(EventType.TASK_GROUP_UPDATED, data)
         finally:
             self._flushing = False
 

@@ -2,7 +2,6 @@ import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listMediaQueryKey, listSeriesCatalogsQueryKey } from "@/client/@tanstack/react-query.gen";
 import { initConnection } from "@/lib/connection";
-import { TASK_REFRESH_WINDOW_MS } from "@/lib/task-refresh";
 
 class FakeSocket {
   static readonly CONNECTING = 0;
@@ -22,23 +21,29 @@ class FakeSocket {
 const seriesKey = listSeriesCatalogsQueryKey();
 const detailKey = [{ _id: "getSeriesCatalogBySeries" }];
 
-function completed(type: string) {
+function emit(type: string, data: Record<string, unknown>) {
   FakeSocket.last.onmessage?.({
-    data: JSON.stringify({
-      type: "task.completed",
-      data: { task_id: 1, type },
-      timestamp: "2026-01-01T00:00:00Z",
-    }),
+    data: JSON.stringify({ type, data, timestamp: "2026-01-01T00:00:00Z" }),
   });
 }
 
-const invalidations = (spy: { mock: { calls: unknown[][] } }, key: unknown) =>
-  spy.mock.calls.filter(
+function completed(type: string, groupId: number | null = 7) {
+  emit("task.completed", { task_id: 1, type, group_id: groupId });
+}
+
+/** `settled` 是这次推送里已经做完的组. */
+function groupUpdated(settled: number[], ids: number[] = [7]) {
+  emit("task_group.updated", { group_ids: ids, settled_group_ids: settled });
+}
+
+function invalidations(spy: { mock: { calls: unknown[][] } }, key: unknown) {
+  return spy.mock.calls.filter(
     ([filters]) =>
       JSON.stringify((filters as { queryKey?: unknown }).queryKey) === JSON.stringify(key),
   ).length;
+}
 
-describe("task.completed 之后的列表刷新", () => {
+describe("任务完成后的列表重取", () => {
   let client: QueryClient;
   let cleanup: () => void;
 
@@ -57,32 +62,62 @@ describe("task.completed 之后的列表刷新", () => {
     vi.useRealTimers();
   });
 
-  it("演员刮削完成不让系列总览与详情失效, 影片列表照常", async () => {
+  it("组里 100 个刮削陆续完成, 组结束才重取一次", async () => {
+    const spy = vi.spyOn(client, "invalidateQueries");
+    for (let i = 0; i < 100; i++) {
+      completed("scrape");
+      groupUpdated([]);
+      await vi.advanceTimersByTimeAsync(2000);
+    }
+    expect(invalidations(spy, seriesKey)).toBe(0);
+    expect(invalidations(spy, listMediaQueryKey())).toBe(0);
+    groupUpdated([7]);
+    groupUpdated([7]);
+    expect(invalidations(spy, seriesKey)).toBe(1);
+    expect(invalidations(spy, detailKey)).toBe(1);
+    expect(invalidations(spy, listMediaQueryKey())).toBe(1);
+  });
+
+  it("组里有任务失败待重试 (组还没做完) 不重取", () => {
+    const spy = vi.spyOn(client, "invalidateQueries");
+    completed("scrape");
+    emit("task.failed", { task_id: 2, type: "scrape" });
+    groupUpdated([]);
+    groupUpdated([8], [7, 8]);
+    expect(invalidations(spy, seriesKey)).toBe(0);
+    expect(invalidations(spy, listMediaQueryKey())).toBe(0);
+  });
+
+  it("「已做完」早于最后一个完成事件到达时, 下一次推送补上", () => {
+    const spy = vi.spyOn(client, "invalidateQueries");
+    groupUpdated([7]);
+    completed("scrape");
+    groupUpdated([7]);
+    expect(invalidations(spy, seriesKey)).toBe(1);
+  });
+
+  it("演员刮削组结束不重取系列, 影片列表照常", () => {
     const spy = vi.spyOn(client, "invalidateQueries");
     completed("actor_scrape");
-    await vi.advanceTimersByTimeAsync(TASK_REFRESH_WINDOW_MS);
+    completed("actor_scrape");
+    groupUpdated([7]);
     expect(invalidations(spy, seriesKey)).toBe(0);
     expect(invalidations(spy, detailKey)).toBe(0);
     expect(invalidations(spy, listMediaQueryKey())).toBe(1);
   });
 
-  it.each(["scrape", "series_refresh", "some_new_type"])("%s 完成让系列失效", async (type) => {
+  it.each(["scrape", "series_refresh", "some_new_type"])("单个 %s 完成重取一次", (type) => {
     const spy = vi.spyOn(client, "invalidateQueries");
     completed(type);
-    await vi.advanceTimersByTimeAsync(TASK_REFRESH_WINDOW_MS);
+    groupUpdated([7]);
     expect(invalidations(spy, seriesKey)).toBe(1);
     expect(invalidations(spy, detailKey)).toBe(1);
   });
 
-  it("窗口内多次完成只失效一次", async () => {
+  it("不带组号的任务当场重取", () => {
     const spy = vi.spyOn(client, "invalidateQueries");
-    for (let i = 0; i < 20; i++) {
-      completed("scrape");
-      await vi.advanceTimersByTimeAsync(100);
-    }
-    await vi.advanceTimersByTimeAsync(TASK_REFRESH_WINDOW_MS * 2);
+    completed("scrape", null);
     expect(invalidations(spy, seriesKey)).toBe(1);
-    expect(invalidations(spy, listMediaQueryKey())).toBe(1);
   });
 
   it("不取消在途请求, 等它返回后再取一次", async () => {
@@ -96,22 +131,19 @@ describe("task.completed 之后的列表刷新", () => {
       },
     });
     const unsubscribe = observer.subscribe(() => {});
+
+    completed("scrape");
+    groupUpdated([7]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(signals).toHaveLength(1);
+    expect(signals[0]?.aborted).toBe(false);
+
     resolvers[0]?.();
-    await vi.advanceTimersByTimeAsync(0);
-
-    completed("scrape");
-    await vi.advanceTimersByTimeAsync(TASK_REFRESH_WINDOW_MS);
+    await vi.advanceTimersByTimeAsync(10);
     expect(signals).toHaveLength(2);
-
-    // 第二次请求在途时又有任务完成: 不取消, 也不叠发.
-    completed("scrape");
-    await vi.advanceTimersByTimeAsync(TASK_REFRESH_WINDOW_MS * 3);
-    expect(signals).toHaveLength(2);
-    expect(signals[1]?.aborted).toBe(false);
-
     resolvers[1]?.();
-    await vi.advanceTimersByTimeAsync(TASK_REFRESH_WINDOW_MS);
-    expect(signals).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(signals).toHaveLength(2);
     unsubscribe();
   });
 });

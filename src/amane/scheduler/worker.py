@@ -275,6 +275,7 @@ class AsyncWorker:
                     closing=lambda: self._shutting_down,
                     on_closing=on_groups_closing,
                 ),
+                settled=self._settled_groups,  # (fork)
             )
             if event_bus
             else None
@@ -423,6 +424,11 @@ class AsyncWorker:
                 await self._group_updates.aclose(flush=True)
             except Exception:
                 logger.warning("flushing task group updates failed", exc_info=True)
+
+    async def _settled_groups(self, group_ids: list[int]) -> list[int]:
+        """(fork) 已经做完的组: ``held_types`` 里的排队任务要等用户放行, 不算没做完."""
+        held = self._get_hot().worker.held_types if self._get_hot is not None else ()
+        return await self._repo.settled_task_groups(group_ids, held)
 
     def notify_groups(self, group_ids: Iterable[int]) -> None:
         """入队 / 取消等不经 worker 的变化也走同一个合并节流; 未接事件总线时无操作."""
@@ -812,7 +818,8 @@ class AsyncWorker:
                 await self._settle(lambda: self._repo.complete_task(task_id, early.as_dict()))
                 logger.info("task skipped before running", task_type=task_type_str)
                 if self._event_bus:
-                    await self._event_bus.emit(EventType.TASK_COMPLETED, {"task_id": task_id, "type": task_type_str})
+                    done = {"task_id": task_id, "type": task_type_str, "group_id": task.group_id}  # (fork)
+                    await self._event_bus.emit(EventType.TASK_COMPLETED, done)
                 self._done_queue.put_nowait(task_id)
                 return
 
@@ -1024,7 +1031,7 @@ class AsyncWorker:
                     if self._event_bus:
                         await self._event_bus.emit(
                             EventType.TASK_COMPLETED,
-                            {"task_id": task_id, "type": task_type_str},
+                            {"task_id": task_id, "type": task_type_str, "group_id": task.group_id},
                         )
                 else:
                     duration_s = round(time.monotonic() - start_time, 2)

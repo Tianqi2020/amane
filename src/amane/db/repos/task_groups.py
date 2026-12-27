@@ -3,7 +3,7 @@
 归属只认 ``tasks.group_id``. 计数 / 阶段 / 预计剩余都在这里一次批量算出, 接口层只做形状转换.
 """
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -399,6 +399,24 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
                 if gid is not None
             }
         await self._heal_group_status({gid: gid in active for gid in ids})
+
+    async def settled_task_groups(self, group_ids: Iterable[int], ignore_types: Collection[TaskType] = ()) -> list[int]:
+        """(fork) ``group_ids`` 里已经做完的组: 没有运行中的任务, 也没有排队的任务 (含等自动再试的).
+        ``ignore_types`` 里的排队任务不算."""
+        ids = list(dict.fromkeys(group_ids))
+        if not ids:
+            return []
+        waiting = col(Task.status) == TaskStatus.QUEUED
+        if ignore_types:
+            waiting = and_(waiting, col(Task.type).not_in(list(ignore_types)))
+        async with self._session() as session:
+            rows = await session.exec(
+                select(col(Task.group_id))
+                .where(col(Task.group_id).in_(ids), or_(col(Task.status) == TaskStatus.RUNNING, waiting))
+                .distinct()
+            )
+            pending = set(rows.all())
+        return [gid for gid in ids if gid not in pending]
 
     async def task_overview(self) -> TaskOverview:
         """全局各阶段排队 + 运行中的任务数, 以及进行中的组数."""
