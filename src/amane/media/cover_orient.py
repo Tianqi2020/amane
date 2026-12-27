@@ -10,7 +10,10 @@
   长边不到 ``PORTRAIT_MIN_LONG_SIDE`` 的不用.
 - 横图分两档: DVD 封套比例 (``DVD_JACKET_MIN`` ~ ``DVD_JACKET_MAX``) 排在 16:9 这类更宽的前面, 同档保持站点顺序.
   首张更宽而后面有 DVD 封套 (不是降级站 / 比例被换掉 / 带水印的) 时换成它.
-- 高清大图排同档最前 (``hd_first``): 高清图床 (DMM 的 aws、DUGA) 上长边大于同档 DMM 普通图的, 排到同一档的最前面.
+- mgstage 宣传横幅不当封套 (``is_promo_banner``): 那是「片商标志 + 小封面」拼成的图, 比例与尺寸像 16:9 横图, 不能当封套.
+  它不被提前, 也从重排后的封套候选里去掉; 只剩它时按没有横图处理 (与别的降级情形不同, 没有别的图时也不用它).
+- 高清大图排同档最前 (``hd_first``): 高清图床 (DMM 的 aws、DUGA) 上长边大于同档 DMM 普通图、且不小于同档原来排第一那张的,
+  排到同一档的最前面 (换上的图不能比现在用的小).
   档之间的先后不变 (只有 16:9 是高清、DMM 普通图有 DVD 封套时仍用 DVD 封套, 见 ``HD_BEATS_DVD_TIER``).
 """
 
@@ -43,6 +46,12 @@ DVD_JACKET_MIN = 1.3
 DVD_JACKET_MAX = JACKET_RATIO_MAX
 """(fork) DVD 封套比例的宽高比范围, 本 fork 定: 上限 1.61 取自用户认可 800x499 (1.603) 是完整封套; 更宽的 (16:9 约 1.78)
 也能当封套, 但排在 DVD 封套后面."""
+
+PROMO_BANNER_HOST = "image.mgstage.com"
+PROMO_BANNER_MARK = "/pb_e_"
+PROMO_BANNER_SIZE = (840, 472)
+"""(fork) 宣传横幅的地址规则: 看图确认过这个图床上文件名含 ``/pb_e_`` 且正好 840x472 的图是宣传横幅, 不是封套.
+只按地址或只按尺寸都不认 (同一前缀也有别的尺寸的图)."""
 
 HD_HOSTS = ("awsimgsrc.dmm.co.jp", "pic.duga.jp")
 """(fork) 给高清大图的图床. 是不是「高清大图」按尺寸比: 长边大于同档的 DMM 普通图 (pics.dmm.co.jp) 才算, 不认固定分辨率;
@@ -84,6 +93,11 @@ def is_dvd_jacket(size: Size | None) -> bool:
 
 def is_wider_than_jacket(size: Size | None) -> bool:
     return size is not None and size[1] > 0 and size[0] / size[1] > DVD_JACKET_MAX
+
+
+def is_promo_banner(url: str, size: Size | None) -> bool:
+    parts = urlsplit(url)
+    return parts.hostname == PROMO_BANNER_HOST and PROMO_BANNER_MARK in parts.path and size == PROMO_BANNER_SIZE
 
 
 def is_hd_host(url: str) -> bool:
@@ -134,6 +148,8 @@ def hd_first(
 ) -> list[str]:
     """每一档里把高清大图 (见 ``HD_HOSTS``) 排到该档最前, 其余保持原顺序; 各档占的位置不变, 尺寸未知的不动.
 
+    提前的图长边还要不小于这一档原来排第一的那张 (``excluded`` 与宣传横幅不算「第一张」).
+
     ``excluded`` 里的不提前; ``normal_long`` 补上没进候选表的 DMM 普通图的长边 (入口丢掉的 147x200 预览图)."""
     normal = _normal_long_sides(urls, sizes)
     for tier, long_side in (normal_long or {}).items():
@@ -143,10 +159,18 @@ def hd_first(
     for tier in normal:
         slots = [i for i, t in enumerate(tiers) if t is tier]
         members = [urls[i] for i in slots]
+        current = next(
+            (s for u in members if u not in excluded and (s := sizes.get(u)) and not is_promo_banner(u, s)), None
+        )
+        floor = max(current) if current else 0  # 现在排第一的那张: 换上的不能比它小
         hd = [
             u
             for u in members
-            if is_hd_host(u) and u not in excluded and (size := sizes.get(u)) is not None and max(size) > normal[tier]
+            if is_hd_host(u)
+            and u not in excluded
+            and (size := sizes.get(u)) is not None
+            and max(size) > normal[tier]
+            and max(size) >= floor
         ]
         for i, url in zip(slots, [*hd, *(u for u in members if u not in hd)], strict=True):
             out[i] = url
@@ -191,6 +215,8 @@ def find_lift(urls: Sequence[str], sizes: Mapping[str, Size | None], excluded: C
     for index, url in enumerate(urls[1:], start=1):
         size = sizes.get(url)
         if url in excluded or size is None or orientation_of(size) is not Orientation.LANDSCAPE:
+            continue
+        if is_promo_banner(url, size):
             continue
         lift = Lift(url=url, front=front, index=index, size=size, front_size=front_size)
         if is_dvd_jacket(size):
@@ -267,7 +293,20 @@ def arrange_cover(
 
     有横图: 提到最前, 先提不在 ``thumb_barred`` 里的, 没有才提里面的. 没有横图: 竖图退出封套候选,
     海报取封套与海报候选里最大的竖图 (``pick_portrait``), 其余海报候选里的小竖图去掉.
-    ``placeholders`` (下到过、认出是占位图的, ``placeholder_urls``) 这时也退出封套候选: 它们不是封套, 留着会被当封套显示."""
+    ``placeholders`` (下到过、认出是占位图的, ``placeholder_urls``) 这时也退出封套候选: 它们不是封套, 留着会被当封套显示.
+    宣传横幅 (``is_promo_banner``) 一律先从封套候选里去掉."""
+    if any(is_promo_banner(u, sizes.get(u)) for u in thumbs):
+        real = [u for u in thumbs if not is_promo_banner(u, sizes.get(u))]
+        if not real:
+            return CoverArrangement([], None, None, True)
+        return arrange_cover(
+            real,
+            posters,
+            sizes,
+            thumb_barred=thumb_barred,
+            poster_barred=poster_barred,
+            placeholders=placeholders,
+        )
     jacket = find_jacket_over_wide(thumbs, sizes, thumb_barred)
     if HD_BEATS_DVD_TIER:
         jacket = _hd_wide_over_dvd(thumbs, sizes, thumb_barred)

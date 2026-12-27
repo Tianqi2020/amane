@@ -25,6 +25,7 @@ from .cover_orient import (  # (fork) 封面横竖
     hd_first,
     is_dmm_normal,
     is_hd_host,
+    is_promo_banner,
     is_wider_than_jacket,
     lift_note,
     orientation_of,
@@ -188,10 +189,10 @@ async def _hd_candidates_first(
     高清图本来就排首位、或没有可比的普通图时不为此下载."""
     if not any(is_hd_host(u) for u in urls[1:]) or not (normal_long or any(map(is_dmm_normal, urls))):
         return urls
-    wanted = [u for u in urls if is_hd_host(u) or is_dmm_normal(u)]
-    for url in wanted:
+    # 首张是现在用的图, 一并下下来比大小; 别的来源只看缓存里已有的尺寸
+    for url in dict.fromkeys([urls[0], *(u for u in urls if is_hd_host(u) or is_dmm_normal(u))]):
         await store.acquire(url, client, recheck_hours=None, kind=kind, size_policy=size_policy)
-    return hd_first(urls, await cached_sizes(store, wanted), excluded=excluded, normal_long=normal_long)
+    return hd_first(urls, await cached_sizes(store, urls), excluded=excluded, normal_long=normal_long)
 
 
 async def _acquire_cover(
@@ -1008,18 +1009,22 @@ async def _materialize_images(
         # 16:9 这类比 DVD 封套宽的排在 DVD 封套后面, 这条只在验封面时做 (没有封套的类型、关了封面校验的照旧首张即用).
         sizes = await cached_sizes(store, ordered_thumbs[:1])
         front = sizes[ordered_thumbs[0]]
-        if orientation_of(front) is Orientation.PORTRAIT or (
-            verify_cover and (is_wider_than_jacket(front) or HD_BEATS_DVD_TIER)
+        if (
+            is_promo_banner(ordered_thumbs[0], front)
+            or orientation_of(front) is Orientation.PORTRAIT
+            or (verify_cover and (is_wider_than_jacket(front) or HD_BEATS_DVD_TIER))
         ):
             # 类型不验封面时只下过首张: 其余的补下了才知道横竖 (下过的直接用缓存)
             for url in ordered_thumbs[1:]:
                 await store.acquire(url, client, recheck_hours=None, kind="cover", size_policy=policy)
             sizes = await cached_sizes(store, ordered_thumbs)
             posters_open = DownloadableResource.poster in kinds and pinned_posters is None
+            real = [u for u in ordered_thumbs if not is_promo_banner(u, sizes.get(u))]  # 宣传横幅不算横图封套
             if (
                 posters_open
-                and orientation_of(front) is Orientation.PORTRAIT
-                and not any(orientation_of(s) is Orientation.LANDSCAPE for s in sizes.values())
+                and real
+                and orientation_of(sizes.get(real[0])) is Orientation.PORTRAIT
+                and not any(orientation_of(sizes.get(u)) is Orientation.LANDSCAPE for u in real)
             ):
                 for url in result_poster_urls:
                     await store.acquire(url, client, recheck_hours=None, kind="poster", size_policy=policy)

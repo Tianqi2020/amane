@@ -17,6 +17,7 @@ from amane.media.cover_orient import (
     crop_source,
     find_lift,
     hd_first,
+    is_promo_banner,
     lift_landscape,
     orientation_of,
     pick_portrait,
@@ -438,3 +439,49 @@ async def test_pipeline_prefers_hd_poster(resource_store: ResourceStore, tmp_pat
     sizes = {small: (147, 200), f"{_PICS}/abc00001pl.jpg": (564, 800), hd: HD_P}
     out = await _materialize(resource_store, tmp_path, [small, f"{_PICS}/abc00001pl.jpg", hd], [], sizes)
     assert out.poster_urls[0] == hd
+
+
+BANNER = "https://image.mgstage.com/images/a/pb_e_abc-1.jpg"
+
+
+def test_promo_banner_rule_needs_address_and_size() -> None:
+    assert is_promo_banner(BANNER, (840, 472))
+    assert not is_promo_banner(BANNER, (840, 560))
+    assert not is_promo_banner("https://image.mgstage.com/images/a/pf_abc-1.jpg", (840, 472))
+    assert not is_promo_banner("https://img.example.test/pb_e_abc.jpg", (840, 472))
+    assert not is_promo_banner(BANNER, None)
+
+
+def test_arrange_cover_never_uses_the_promo_banner() -> None:
+    sizes = {"p": (1539, 2184), BANNER: (840, 472), "j": JACKET}
+    # 除它以外只有竖图: 封套留空, 竖图当海报
+    got = arrange_cover(["p", BANNER], ["p"], sizes)
+    assert (got.thumbs, got.lift, got.posters, got.no_cover) == ([], None, ["p"], True)
+    # 只剩它
+    got = arrange_cover([BANNER], [], sizes)
+    assert (got.thumbs, got.no_cover) == ([], True)
+    # 排在首位而后面有封套: 用封套
+    assert arrange_cover([BANNER, "j"], [], sizes).thumbs == ["j"]
+    assert arrange_cover(["p", BANNER, "j"], [], sizes).thumbs == ["j", "p"]
+
+
+def test_hd_first_never_swaps_in_a_smaller_image() -> None:
+    pics, aws = "https://pics.dmm.co.jp/a.jpg", "https://awsimgsrc.dmm.co.jp/a.jpg"
+    other = "https://img.example.test/a.jpg"
+    sizes = {other: (3000, 2017), pics: (800, 538), aws: (2184, 1468)}
+    assert hd_first([other, pics, aws], sizes) == [other, pics, aws]
+    assert hd_first([other, pics, aws], {**sizes, other: (2184, 1468)}) == [aws, other, pics]
+    # 首张本来就不提前 (降级 / 带水印) 时不拿它当现用图
+    assert hd_first([other, pics, aws], sizes, excluded={other}) == [aws, other, pics]
+
+
+@pytest.mark.parametrize("content_type", [ContentType.CENSORED, ContentType.UNCENSORED])
+@pytest.mark.asyncio
+async def test_pipeline_promo_banner_is_not_a_cover(
+    resource_store: ResourceStore, tmp_path: Path, content_type: ContentType
+) -> None:
+    sizes = {"https://s/p.jpg": BIG, BANNER: (840, 472)}
+    out = await _materialize(
+        resource_store, tmp_path, ["https://s/p.jpg"], list(sizes), sizes, content_type=content_type
+    )
+    assert (out.thumb_urls, out.poster_urls[:1], out.cover_missing) == ([], ["https://s/p.jpg"], True)
