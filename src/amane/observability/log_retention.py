@@ -10,7 +10,7 @@
 以及旧启动器每次启动挪进 ``archive/`` 的整批日志 (``archive/<YYYYMMDD-HHMMSS>``, 以后不再产生). 只认这种启动器的名字格式:
 ``archive/`` 下其它名字的东西 (比如日志目录被指到公用目录、里面恰好有个 ``archive`` 文件夹) 与 ``tasks/`` 下不认识的
 东西、其它不认识的文件一样, 只计入总量、不进可删条目、不删. 正在写的 ``app.log`` / ``request.log``
-不删, 但计入总量. 修改时间在最近 ``RECENT_GUARD_SECONDS`` (10 分钟) 内的条目一律跳过不删 (只计总量): 活动任务列表是扫描前的
+不删, 但计入总量. (fork) 任务共用的设置副本目录 ``tasks/config`` 不是任务目录, 同样只计总量, 由 ``shared_config.py`` 清理. 修改时间在最近 ``RECENT_GUARD_SECONDS`` (10 分钟) 内的条目一律跳过不删 (只计总量): 活动任务列表是扫描前的
 快照, 之后才开始的任务不受它保护, 这条兜底防止删到正在写的目录. 条目的新旧按其中最新文件的修改时间. 删除失败的条目跳过, 下一轮再试.
 
 由 ``app/trash_janitor.py`` 的定时循环调用 (启动后稍等, 之后每 6 小时一次).
@@ -60,6 +60,13 @@ class RetentionOutcome:
     total_after: int = 0
     removed: list[Path] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    failed: list[Path] = field(default_factory=list)
+    """(fork) 删失败的条目: 可能已经删掉一部分."""
+
+
+def task_ids_of(paths: Collection[Path]) -> list[int]:
+    """(fork) 其中任务日志目录 (``task-{id}``) 的任务号."""
+    return [int(match.group(1)) for path in paths if (match := _TASK_DIR.fullmatch(path.name))]
 
 
 def _usage(path: Path) -> tuple[int, float]:
@@ -186,6 +193,7 @@ def apply(
             _remove(entry.path, log_dir)
         except OSError as exc:
             outcome.errors.append(f"{entry.path.name}: {exc}")
+            outcome.failed.append(entry.path)
             continue
         outcome.removed.append(entry.path)
         outcome.total_after -= entry.size

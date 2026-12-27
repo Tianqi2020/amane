@@ -9,6 +9,7 @@ from ...app.data_usage import (
     DataClearRequest,
     DataClearResponse,
     DataUsageBusy,
+    DataUsagePart,
     DataUsageRefusal,
     DataUsageResponse,
     clear_data_usage,
@@ -27,9 +28,14 @@ async def get_data_usage(
     include_libraries: Annotated[
         bool, Query(description="同时统计各媒体库的回收目录; 库在 NAS 上时可能较慢, 单库超时只让该库报错")
     ] = False,
+    part: Annotated[
+        DataUsagePart | None, Query(description="(fork) 只统计其中一块; 不传则全部. 不能和 include_libraries 同用")
+    ] = None,
 ) -> DataUsageResponse:
     """数据目录与日志目录总是统计; 媒体库按需统计."""
-    return await shared_data_usage(runtime, include_libraries=include_libraries)
+    if part is not None and include_libraries:
+        raise HTTPException(status_code=422, detail="part 不能和 include_libraries 同时使用")
+    return await shared_data_usage(runtime, include_libraries=include_libraries, part=part)
 
 
 @router.post("/clear")

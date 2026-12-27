@@ -40,6 +40,8 @@ class TaskSnapshot(BaseModel):
     created_at: datetime | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None
+    config_hot: str | None = None
+    """(fork) 设置快照共用副本的编号 (见 ``shared_config.py``)."""
 
 
 class TaskLogEntry(BaseModel):

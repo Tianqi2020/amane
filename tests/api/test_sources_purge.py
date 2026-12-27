@@ -361,7 +361,7 @@ async def test_data_usage_request_after_purge_or_restore_does_not_join_earlier_s
     gate = asyncio.Event()
     calls = 0
 
-    async def scan(_runtime: Any, *, include_libraries: bool) -> int:
+    async def scan(_runtime: Any, *, include_libraries: bool, part: object = None) -> int:
         nonlocal calls
         calls += 1
         number = calls
