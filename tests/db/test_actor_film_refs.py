@@ -170,6 +170,7 @@ async def test_cast_hits_need_an_online_source_writing_the_display_name(
     repo: Repository, casts: dict[str, str], counted: bool
 ) -> None:
     """(fork) 影片侧佐证不算旧 NFO; 一部片要一个来源写别名、另一个来源写展示名. 候选不受这两条限制."""
+    await repo.upsert_metadata("BBB-001", actors=["甲野花子"])  # 只在旧 NFO 里的名字不新建实体, 先建好
     raw = {site: _cast(name) for site, name in casts.items()}
     await repo.upsert_metadata("AAA-001", actors=["甲野花子"], raw=raw)
     refs = await repo.get_actor_film_refs((await _ids(repo))["甲野花子"])
