@@ -667,6 +667,16 @@ async def _borrowed_name_pages(repo: Repository, actor_ids: Sequence[int]) -> se
     return found
 
 
+async def _cast_evidence_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 采用着靠影片侧佐证核对通过的页面的 (记录里有 ``cast_name``): 现行规则下这份佐证可能不再成立, 宁多不漏."""
+    wanted = set(actor_ids)
+    return {
+        row.actor_id
+        for row in await repo.list_actor_identity_records()
+        if row.actor_id in wanted and row.status == SiteStatus.ACCEPTED and (row.detail or {}).get("cast_name")
+    }
+
+
 MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]] = {
     "PR425-cast2": _costar_pages,
     "lineage-sources": _unmatched_records,
@@ -702,6 +712,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-generic-chain": _generic_name_chains,
     "actor-cast-miscredit": _miscredited_names,
     "actor-borrowed-name": _borrowed_name_pages,
+    "actor-cast-evidence": _cast_evidence_pages,
     "actor-page-own-rows": _outdated_own_rows,
 }
 

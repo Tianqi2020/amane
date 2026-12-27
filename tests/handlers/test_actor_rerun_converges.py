@@ -141,7 +141,7 @@ async def test_costar_names_come_from_her_own_snapshots(repo: Repository) -> Non
     await repo.upsert_metadata(
         number="CS-3",
         actors=["甲野花子", "乙野桃子"],
-        raw={"javdb": {"actors": [{"name": "甲野花子"}, {"name": "丙野旧名"}]}},
+        raw={site: {"actors": [{"name": "甲野花子"}, {"name": "丙野旧名"}]} for site in ("javdb", "javbus")},
     )
     costar = await repo.get_actor(other)
     assert costar is not None

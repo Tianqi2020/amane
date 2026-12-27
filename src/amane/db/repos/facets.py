@@ -20,6 +20,7 @@ from ...aggregate.actor_identity import (
     cast_list_keys,
     identity_key,
     listed_apart,
+    source_group,
 )
 from ...aggregate.actor_merge import (
     FEMALE_ONLY_ACTOR_SITES,
@@ -206,6 +207,8 @@ async def _ensure_user_tags_once(session: AsyncSession, names: Sequence[str]) ->
 
 _CAST_HIT_FILMS = 60
 """影片侧证据最多读这位演员的几部影片 (按发行日倒序): 每部要读一份 ``raw``; 更多的影片作品重合本来就够核对."""
+_CAST_HIT_MIN_GROUPS = 2
+"""(fork) 影片侧佐证里一个名字至少要这么多个独立来源组写过 (``source_group``, 语言后缀算同一站): 只有一个独立来源的值不采用."""
 _ACTOR_FIELD_NAMES = frozenset(str(field) for field in ActorField)
 # 查性别证据时按子串粗筛影片的写法个数上限; 超过 (多为整批写出) 就整库读出影片快照, 不拼过长的 OR.
 _EVIDENCE_PATTERN_LIMIT = 128
@@ -914,6 +917,8 @@ class FacetsRepoMixin(RepositoryMixinBase):
         (fork) 只有参考站列了、因此不在名单上的人 (``_reference_only_keys``) 不是没认出来的名字: 名单里已写着这位演员的展示名, 或去掉她们后
         还剩别的名字时, 按已知的别人去掉. 剩下的只有她们时不去掉: 那可能就是这位演员的另一个写法.
 
+        (fork) 只返回至少 ``_CAST_HIT_MIN_GROUPS`` 个独立来源组这样写过的名字 (跨她的这些影片合计), 番号是这个名字命中的全部影片.
+
         只读最近 ``_CAST_HIT_FILMS`` 部 (按发行日倒序; 影片多的演员作品重合本来就够用); 旧 NFO 与过期 / 身份未放行的快照不算."""
         if not films:
             return ()
@@ -939,6 +944,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
         other_keys = await self._costar_name_keys(session, every_other)
         reference_only = await self._reference_only_keys(session, film_ids)  # (fork)
         hits: dict[str, set[str]] = {}
+        groups: dict[str, set[str]] = {}  # (fork) 名字 -> 写过它的独立来源组
         for film_id, raw in (
             await session.exec(select(Metadata.id, Metadata.raw).where(col(Metadata.id).in_(film_ids)))
         ).all():
@@ -946,7 +952,10 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 continue
             known = own.union(*(other_keys.get(other, set()) for other in linked.get(int(film_id), ())))
             set_aside = reference_only.get(int(film_id), frozenset())  # (fork)
-            for snapshot in current_sources(raw).values():
+            for source, snapshot in current_sources(raw).items():
+                site = source.split(":", 1)[0]
+                if site == SiteName.LOCAL_NFO.value:  # (fork) 旧 NFO 不作任何判定依据
+                    continue
                 entries = snapshot.get("actors") if isinstance(snapshot, Mapping) else None
                 if not isinstance(entries, list):
                     continue
@@ -960,8 +969,14 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 if set_aside and (listed & own or left - set_aside):  # (fork)
                     left -= set_aside
                 if len(left) == 1:
-                    hits.setdefault(next(iter(left)), set()).add(by_id[int(film_id)])
-        return tuple((key, tuple(sorted(numbers))) for key, numbers in sorted(hits.items()))
+                    name = next(iter(left))
+                    hits.setdefault(name, set()).add(by_id[int(film_id)])
+                    groups.setdefault(name, set()).add(source_group(site))
+        return tuple(
+            (key, tuple(sorted(numbers)))
+            for key, numbers in sorted(hits.items())
+            if len(groups[key]) >= _CAST_HIT_MIN_GROUPS
+        )
 
     @staticmethod
     async def _reference_only_keys(session: AsyncSession, film_ids: list[int]) -> dict[int, frozenset[str]]:
