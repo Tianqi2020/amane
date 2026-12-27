@@ -241,8 +241,10 @@ class TurnUpload:
             (plan for plan in fetched if any(item.sha1 and item.sha1 == row.source_sha1 for item in plan.files)),
             next((plan for plan in fetched if any(item.local_path == row.source for item in plan.files)), None),
         )
-        if record is None:
-            return []
+        if record is None:  # 只有为转码取回的文件夹里的原视频之后会删, 它必须核对得了
+            apart = self._ctx.hot.transcode.source_folder
+            unknown = bool(apart) and Path(row.source).is_relative_to(apart)
+            return ["找不到取回记录, 核对不了 115 上的原视频"] if unknown else []
         copies = await chosen_copies(self._repo, self._ctx.hot.cloud115, row.match_key, record.copies)
         if len(copies) < len(record.copies):
             return ["115 上的原视频不在了"]
