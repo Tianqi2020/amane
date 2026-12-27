@@ -55,8 +55,8 @@ class SiteName(StrEnum):
     JAVDB = "javdb"
     JAVLIBRARY = "javlibrary"
     JAVSTASH = "javstash"  # (fork) stash-box 来源 (JAVStash)
-    JAVTRAILERS = "javtrailers"  # (fork) javtrailers 兜底来源
     JAVTEN = "javten"  # (fork) javten 只补演员的兜底来源
+    JAVTRAILERS = "javtrailers"  # (fork) javtrailers 兜底来源
     JPTT = "jptt"  # (fork) JPTT 只补封面的兜底来源
     KIN8 = "kin8"
     LOCAL_NFO = "local_nfo"
