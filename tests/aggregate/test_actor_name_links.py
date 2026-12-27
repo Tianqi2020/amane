@@ -23,6 +23,7 @@ _APART = FilmRefs(frozenset({"aaa001"}), together_names=frozenset({identity_key(
 
 def test_single_linked_name_listed_apart_is_not_used() -> None:
     pages = {"javdb": _page(_OTHER, _DISPLAY), "wikipedia": _page(_OTHER), "minnano": _page(_DISPLAY)}
+    # 主名是那个名字的两页不用; 主名是展示名的照用
     resolution = _resolve(pages, _APART)
 
     assert resolution.status["javdb"] is SiteStatus.UNUSED and resolution.status["wikipedia"] is SiteStatus.UNUSED
@@ -59,3 +60,28 @@ def test_linked_name_counts_the_film_side_candidates() -> None:
     resolution = _resolve({"javdb": _page(_OTHER, _DISPLAY), "avbase": _page(_DISPLAY, _OTHER)}, refs)
 
     assert resolution.assessments["javdb"].detail["cast_name"] == _OTHER
+
+
+def test_page_headed_by_the_display_name_only_loses_the_doubted_alias() -> None:
+    """主名是展示名、只在别名里列着存疑名字的页面照用, 只是那个名字不写进别名."""
+    resolution = _resolve({"minnano": _page(_DISPLAY, _OTHER)}, _APART)
+
+    assert "minnano" in resolution.kept
+    assert resolution.borrowed_names == (_OTHER,)
+
+
+@pytest.mark.parametrize(
+    ("site", "main", "aliases", "kept"),
+    [
+        pytest.param("stashdb", "Miku Kouno", ["甲野みく", "旧名さくら"], True, id="读音且别名写着展示名"),
+        pytest.param("stashdb", "Miku Kouno", ["旧名さくら"], False, id="只凭读音"),
+        pytest.param("stashdb", "Hana Otsuka", ["甲野みく", "旧名さくら"], False, id="不是这个读音"),
+        pytest.param("javdatabase", "Miku Kouno", ["甲野みく", "旧名さくら"], False, id="按罗马字归页的站"),
+    ],
+)
+def test_romaji_main_name_reading_the_display_name(site: str, main: str, aliases: list[str], kept: bool) -> None:
+    """(fork) 罗马字主名读作展示名、别名又写着展示名: 主名算她. 别的页面已经锚定时, 不靠这条的页面不用."""
+    pages = {"minnano": ActorMetadata(name="甲野みく", height=160), site: ActorMetadata(name=main, aliases=aliases)}
+    resolution = resolve_site_results(pages, FilmRefs(), display_name="甲野みく", order=list(pages))
+
+    assert (site in resolution.kept) is kept

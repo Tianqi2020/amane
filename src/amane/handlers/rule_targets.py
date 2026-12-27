@@ -20,6 +20,7 @@ from ..aggregate.actor_identity import (
     identity_key,
     is_other_birthday,
     is_unnamed_page,
+    reads_as_display,
 )
 from ..aggregate.actor_merge import ACTOR_MIN_INDEPENDENT_SOURCES, NON_INDEPENDENT_SITES, site_group
 from ..aggregate.actor_unverified import ChainKind, other_owner_birthday, unbacked_generic_chain
@@ -669,7 +670,8 @@ async def _borrowed_name_pages(repo: Repository, actor_ids: Sequence[int]) -> se
 
 async def _cast_evidence_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     """(fork) 现行影片侧规则可能改判的: 采用着靠影片侧佐证核对通过的页面 (记录里有 ``cast_name``); 影片侧名字比原先少了的;
-    采用着的页面列着某个在影片名单里与展示名并列的名字的. 宁多不漏."""
+    采用着的页面列着某个在影片名单里与展示名并列的名字的; 影片署名有写着展示名的「甲（乙）」的; 有罗马字主名按读音算她的页面的.
+    宁多不漏."""
     wanted = set(actor_ids)
     adopted: dict[int, dict[str, Mapping[str, object]]] = {}
     for row in await repo.list_actor_identity_records():
@@ -686,8 +688,18 @@ async def _cast_evidence_pages(repo: Repository, actor_ids: Sequence[int]) -> se
             except ValueError:
                 continue
             listed |= {identity_key(n) for n in (page.name, page.current_name, *page.aliases) if n}
-        if refs.cast_candidates != refs.cast_hits or listed & refs.together_names:
+        if refs.cast_candidates != refs.cast_hits or refs.official_names or listed & refs.together_names:
             found.add(actor.id)
+    for actor in await repo.get_actors(sorted(wanted - found)):
+        assert actor.id is not None
+        for site, raw in (actor.raw or {}).items():
+            try:
+                page = ActorMetadata.model_validate(raw)
+            except ValueError:
+                continue
+            if reads_as_display(site, page, actor.name):
+                found.add(actor.id)
+                break
     return found
 
 

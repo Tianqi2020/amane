@@ -991,27 +991,36 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 entries = snapshot.get("actors") if isinstance(snapshot, Mapping) else None
                 if not isinstance(entries, list):
                     continue
-                written = [e["name"] for e in entries if isinstance(e, Mapping) and isinstance(e.get("name"), str)]
-                listed = {key for n in written if (key := identity_key(n))}
+                listed: set[str] = set()
+                credited: set[str] = set()  # (fork) 写着展示名的「甲（乙）」格里的其余名字
+                writes_her = False
+                for entry in entries:
+                    if not isinstance(entry, Mapping) or not isinstance(entry.get("name"), str):
+                        continue
+                    head, aliases = split_actor_aliases(entry["name"])
+                    keys = {key for n in (head, *aliases) if (key := identity_key(n))}
+                    if aliases and keys & own:  # (fork) 这一格就是她, 不是没认出来的名字
+                        writes_her = True
+                        credited |= keys - own
+                    elif key := identity_key(entry["name"]):
+                        listed.add(key)
+                writes_her = writes_her or bool(listed & own)
                 site = source.split(":", 1)[0]
                 if site != SiteName.LOCAL_NFO.value:  # (fork)
-                    if listed & own:
+                    official |= credited
+                    if writes_her:
                         together |= listed - own
-                    for head, aliases in map(split_actor_aliases, written):
-                        keys = {key for n in (head, *aliases) if (key := identity_key(n))}
-                        if aliases and keys & own:
-                            official |= keys - own
                 if int(film_id) not in by_id:
                     continue
                 left = listed - known
-                if set_aside and (listed & own or left - set_aside):  # (fork)
+                if set_aside and (writes_her or left - set_aside):  # (fork)
                     left -= set_aside
                 name = next(iter(left)) if len(left) == 1 else None
                 if name is not None:
                     candidates.setdefault(name, set()).add(by_id[int(film_id)])
                 if site == SiteName.LOCAL_NFO.value:  # (fork) 旧 NFO 不作判定依据
                     continue
-                if listed & own:
+                if writes_her:
                     shown.add(source_group(site))
                 if name is not None:
                     alone.append((source_group(site), name))

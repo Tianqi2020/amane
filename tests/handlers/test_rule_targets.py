@@ -787,8 +787,12 @@ async def test_generic_names_chained_to_another_person_are_picked(repo: Reposito
 
 @pytest.mark.asyncio
 async def test_actors_confirmed_by_film_side_evidence_are_picked(repo: Repository) -> None:
-    """(fork) 采用着的记录里有 ``cast_name`` 的重跑; 作品重合认下的与没采用的不算."""
+    """(fork) 采用着的记录里有 ``cast_name`` 的、有罗马字主名按读音算她的页面的重跑; 作品重合认下的与没采用的不算."""
     ids = await _actors(repo, {}, {}, {})
+    await repo.upsert_metadata(number="ZZT-901", actors=["甲野みく"])
+    romaji = (await repo.get_actors_by_names(["甲野みく"]))[0].id
+    assert romaji is not None
+    await repo.update_actor(romaji, raw={"stashdb": {"name": "Miku Kouno", "aliases": ["甲野みく"]}})
     cast: dict[str, object] = {"cast_name": "架空旧名"}
     for actor_id, status, detail in zip(
         ids,
@@ -799,4 +803,4 @@ async def test_actors_confirmed_by_film_side_evidence_are_picked(repo: Repositor
         await repo.replace_actor_identity_records(
             actor_id, [ActorIdentityDraft("minnano", "confirmed", status, 1, 0, "", detail, None)]
         )
-    assert await ACTOR_TARGETS["actor-cast-evidence"](repo, ids) == {ids[0]}
+    assert await ACTOR_TARGETS["actor-cast-evidence"](repo, [*ids, romaji]) == {ids[0], romaji}

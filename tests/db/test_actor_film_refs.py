@@ -160,6 +160,7 @@ async def test_people_set_aside_for_review_stay_known(
         pytest.param({"javdb": "乙野桃子"}, False, id="全网只写别名"),
         pytest.param({"javdb": "乙野桃子", "javbus": "乙野桃子"}, False, id="两个来源都只写别名"),
         pytest.param({"javdb": "乙野桃子", "javbus": "甲野花子"}, True, id="另一个来源写展示名"),
+        pytest.param({"javdb": "乙野桃子", "dmm": "甲野花子（乙野桃子）"}, True, id="另一个来源的署名括号里写着展示名"),
         pytest.param({"r18dev:jp": "甲野花子", "r18dev:zh_cn": "乙野桃子"}, False, id="同一站两种语言不算另一个来源"),
         pytest.param({"local_nfo": "乙野桃子", "javbus": "甲野花子"}, False, id="别名只在旧 NFO"),
         pytest.param({"local_nfo:jp": "乙野桃子", "javbus": "甲野花子"}, False, id="带语言后缀的旧 NFO"),
