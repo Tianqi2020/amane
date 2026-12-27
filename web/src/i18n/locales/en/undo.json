@@ -712,7 +712,9 @@
     "api": "Changed by a script or Claude via the API",
     "apiNamed": "Changed by a script or Claude via the API ({{name}})",
     "automation": "Changed by a script or Claude via the API (headless / automated browser)",
-    "legacy": "Old record, author unknown"
+    "legacy": "Old record, author unknown",
+    "agent": "Changed by the in-app agent",
+    "unknown": "Not recorded"
   },
   "views": {
     "records": "Changes",

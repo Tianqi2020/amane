@@ -5,7 +5,7 @@ from urllib.parse import quote
 
 import pytest
 
-from amane.operator_context import as_operator, classify, current_operator, detach, or_current
+from amane.operator_context import as_operator, as_task, classify, current_operator, or_current
 
 _BROWSER = {"Origin": "http://localhost:8000", "User-Agent": "Mozilla/5.0 Chrome/140.0 Safari/537.36"}
 
@@ -56,8 +56,23 @@ async def test_context_is_void_after_the_request_and_isolated_between_requests()
 
 
 def test_only_unnamed_values_are_replaced() -> None:
-    assert (or_current("user"), or_current("system")) == ("user", "system")
+    assert (or_current("user"), or_current("manual"), or_current("system")) == ("unknown", "unknown", "system")
     with as_operator("api"):
         assert [or_current(v) for v in ("user", "manual", "system", "task:3")] == ["api", "api", "system", "task:3"]
-        detach()
-        assert or_current("user") == "user"
+        with as_task(7):
+            assert (current_operator(), or_current("user")) == (None, "task:7")
+        assert or_current("user") == "api"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_task_number_is_void_after_the_task() -> None:
+    release = asyncio.Event()
+
+    async def late() -> str:
+        await release.wait()
+        return or_current("user")
+
+    with as_task(7):
+        left_over = asyncio.create_task(late())
+    release.set()
+    assert await left_over == "unknown"

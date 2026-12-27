@@ -1,9 +1,13 @@
 """写请求总记录与经接口写入时记下的操作者."""
 
-import pytest
-from httpx2 import AsyncClient
+from pathlib import Path
 
+import pytest
+from httpx2 import ASGITransport, AsyncClient
+
+from amane.api.routes import API_PREFIX
 from amane.db.repository import Repository
+from tests.api.test_auth import TOKEN, make_token_app
 
 _UI = {"Origin": "http://test"}
 _NAMED = {"X-Amane-Operator": "sync-script"}
@@ -57,3 +61,20 @@ async def test_failed_log_write_does_not_block_the_request(
     monkeypatch.setattr(repo, "add_operation", broken)
     await _add_hold(client, "AAA-001", {})
     assert [h.number for h in await repo.list_processing_holds()] == ["AAA-001"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_requests_rejected_before_authentication_are_not_logged(tmp_path: Path) -> None:
+    app = make_token_app(tmp_path, TOKEN)
+    body = {"numbers": ["AAA-001"], "reason": "other"}
+    async with app.router.lifespan_context(app):
+        outside = ASGITransport(app=app, client=("203.0.113.9", 1234))
+        async with AsyncClient(transport=outside, base_url=f"http://test{API_PREFIX}/") as far:
+            assert (await far.post("holds", json=body)).status_code == 403
+        async with AsyncClient(transport=ASGITransport(app=app), base_url=f"http://test{API_PREFIX}/") as near:
+            assert (await near.post("holds", json=body)).status_code == 401
+            auth = {"Authorization": f"Bearer {TOKEN}"}
+            assert (await near.post("holds", json={}, headers=auth)).status_code == 422
+            assert (await near.post("holds/999999/release", json={"basis": "x"}, headers=auth)).status_code == 404
+            logged = (await near.get("operation-log", headers=auth)).json()
+    assert [item["status"] for item in logged["items"]] == [404, 422]

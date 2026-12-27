@@ -24,7 +24,7 @@ from typing import Any
 
 import structlog
 
-from .. import failures
+from .. import failures, operator_context  # (fork)
 from ..net.urls import normalize_detail_url
 
 logger = structlog.get_logger()
@@ -361,7 +361,7 @@ def _field_change_row(
 ) -> dict[str, Any] | None:
     if canonical_json(before) == canonical_json(after):
         return None
-    return {
+    row = {
         "changed_at": now.isoformat(),
         "kind": kind,
         "subject_id": subject_id,
@@ -372,6 +372,9 @@ def _field_change_row(
         "source": source,
         "task_id": task_id if task_id is not None else _current_task_id(),
     }
+    if source == "manual":  # (fork) 手改另记是谁改的; 旧行没有这一项
+        row["operator"] = operator_context.or_current(source)
+    return row
 
 
 def record_field_change(

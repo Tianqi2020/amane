@@ -32,6 +32,7 @@ from amane.crawlers.http import CapturedPage
 from amane.db.holds import match_keys
 from amane.lineage import append_only as ao
 from amane.lineage.store import VALUES, VERDICTS, LineageStore
+from amane.operator_context import as_operator
 from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore, decode_payload
 from amane.sources import purge as purge_module
 from amane.sources.purge import (
@@ -537,7 +538,7 @@ async def test_expired_package_is_deleted_and_logged(env: Env) -> None:
     conn = await env.store.connection()
     logs = await ao.history_rows(conn, "purge_log")
     assert [(r["action"], r["ref_id"], r["decided_by"]) for r in logs] == [
-        ("purge", None, "user"),
+        ("purge", None, "unknown"),
         ("expire", report.purge_id, "auto"),
     ]
     assert [(p.status, p.archive_exists) for p in await env.purger.list_purges(trash_retention_days=30)] == [
@@ -1685,3 +1686,17 @@ async def test_old_search_page_is_released_once_a_newer_miss_exists(env: Env) ->
     assert restored.page_fetches == 1 and await count(env, "page_fetches") == before
     again = await purge(env)
     assert (again.page_fetches, again.pages) == (0, 0) and await count(env, "page_fetches") == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operator", ["ui", "api", "api:sync-script"])
+async def test_purge_log_records_the_operator_and_keeps_old_rows(env: Env, operator: str) -> None:
+    await seed(env)
+    conn = await env.store.connection()
+    await ao.append_row(conn, "purge_log", {"action": "purge"}, decided_by="user")  # 旧行
+    with as_operator(operator):
+        report = await purge(env)
+        assert report.purge_id is not None
+        await env.purger.restore(report.purge_id)
+    rows = await ao.history_rows(conn, "purge_log")
+    assert [r["decided_by"] for r in rows] == ["user", operator, operator]

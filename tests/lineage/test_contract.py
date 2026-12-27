@@ -199,7 +199,7 @@ async def test_manual_edit_records_user_and_the_value_before(repo: Repository, s
     await repo.update_metadata(meta.id, mode=WriteMode.MANUAL, title="新标题")
     [row] = await store.rows("field_values", {"number": "GRD-003", "field": "title"})
     assert (row["decided_by"], row["origin"], row["value"], row["before_value"]) == (
-        "user",
+        "unknown",
         "update_metadata",
         '"新标题"',
         '"旧标题"',
@@ -217,7 +217,7 @@ async def test_facet_rename_records_user_and_the_name_before(repo: Repository, s
     await repo.rename_facet(FacetKind.STUDIO, item.id, "新片商")
     [row] = await store.rows("field_values", {"number": "GRD-004", "field": "studio"})
     assert (row["decided_by"], row["origin"], row["value"], row["before_value"]) == (
-        "user",
+        "unknown",
         "facet_rename",
         '"新片商"',
         '"旧片商"',

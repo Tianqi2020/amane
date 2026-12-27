@@ -73,13 +73,13 @@ def create_app() -> FastAPI:
     app.add_exception_handler(UndoWriteError, _undo_write_failed)  # (fork) 撤销留档写不进: 什么都没改
     mount_spa(app)  # 必须在 API 路由之后, 以免 catch-all 覆盖 API
     app.add_middleware(UserRequestMiddleware)  # (fork) 须在鉴权之内
+    # (fork) 写请求总记录: 在网段与鉴权之内, 被它们拒掉的请求不记, 没权限的来源写不大这张表
+    app.add_middleware(OperationLogMiddleware)
     app.add_middleware(TokenAuthMiddleware)
     # token 关闭时不放开跨源, 见 CORSPolicyMiddleware
     app.add_middleware(CORSPolicyMiddleware)
     # (fork) 允许访问的网段: 紧贴 LoggingMiddleware 之内, 被拒的请求不进入鉴权与路由, 但仍进访问日志
     app.add_middleware(ClientAccessMiddleware)
-    # (fork) 写请求总记录: 在网段与鉴权之外, 被拒的写请求也留一行
-    app.add_middleware(OperationLogMiddleware)
     # 最后注册 LoggingMiddleware, 使其位于最外层, 才能记录内层自定义中间件的异常
     app.add_middleware(LoggingMiddleware)
     return app

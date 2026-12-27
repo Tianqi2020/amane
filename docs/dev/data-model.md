@@ -314,6 +314,6 @@ r18dev 重查以前每查一次就追加一行 `page_fetches`, 内容没变也�
 
 判定只在 `operator_context.py::classify`, 由 `UserRequestMiddleware` 绑给写请求, 请求结束即作废; 落库处理集中在 `db/operator_stamp.py` (主库) 与 `or_current` (第二层、第一层清理记录).
 
-- 旧记录里的 `user` / `manual` 分不清是谁, 不改、不回填. 没有请求上下文的写入保持原来的值, 所以任务里默认来路的撤销记录仍写 `user`.
+- 新记录不写 `user` / `manual`: 依次取请求里的操作者、任务里的 `task:<任务号>`、`unknown`. 应用内智能体回合是 `api:agent`; 字段改动记录里的手改另带 `operator`. 旧记录不改、不回填.
 - `operator` 列: 经接口写入或改动时是操作者; 程序改了结论列就清空. 批量 `insert` 不经监听, 写入点自己带.
-- `operation_log`: 每个 `/api/*` 写请求一行, 只记方法、路径、路由、返回码、操作者与来源地址; 不记请求体、查询串、凭据. 只读接口 `GET /api/operation-log`, 界面在「日志与数据 › 修改记录」.
+- `operation_log`: 每个通过网段与鉴权的 `/api/*` 写请求一行, 只记方法、路径、路由、返回码、操作者与来源地址; 不记请求体、查询串、凭据. 只读接口 `GET /api/operation-log`, 界面在「日志与数据 › 修改记录」.

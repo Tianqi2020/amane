@@ -140,9 +140,9 @@ _LOGGED_PATH_MAX = 500
 
 
 class OperationLogMiddleware:
-    """(fork) 每个 ``/api/*`` 写请求记一行 ``operation_log``, 包括失败与鉴权前被拒的; 以后新加的接口自动覆盖.
+    """(fork) 通过网段与鉴权的每个 ``/api/*`` 写请求记一行 ``operation_log``, 含业务返回 4xx / 5xx 的; 新接口自动覆盖.
 
-    放在访问日志之内、其余中间件之外. 响应发完才写库, 写失败只记 error. 不记请求体、查询串与任何请求头原文.
+    放在鉴权之内: 401 与网段 / cookie 来源的 403 不记. 响应发完才写库, 写失败只记 error. 不记请求体、查询串与任何请求头原文.
     """
 
     def __init__(self, app: ASGIApp) -> None:

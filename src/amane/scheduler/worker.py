@@ -650,7 +650,6 @@ class AsyncWorker:
         structlog.contextvars.bind_contextvars(task_id=task_id, task_type=task_type_str)
         # 任务内再入队的任务 (整理 / 审核重试等) 默认落在同一请求分组.
         current_group_id.set(task.group_id)
-        operator_context.detach()  # (fork) 任务写的记录不算到恰好在途的请求头上
         if self._group_updates is not None:
             self._group_updates.mark(task.group_id)
 
@@ -659,7 +658,8 @@ class AsyncWorker:
         lease = SlotLease(task_id, self._parks) if self._parks.max_parked > 0 else None
         activity = NetActivity(lease.park, lease.unpark) if lease is not None else None
         try:
-            with bind_activity(activity), bind_task_priority(task.priority):
+            # (fork) 任务写的记录算到任务号上, 不算到恰好在途的请求头上.
+            with bind_activity(activity), bind_task_priority(task.priority), operator_context.as_task(task_id):
                 await self._execute_claimed(task, lease)
         except asyncio.CancelledError:
             # 取消落在信号量等待 / recorder 初始化 / 完成事务等无终态窗口: 条件补写后传播.

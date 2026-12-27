@@ -73,6 +73,8 @@ class FieldChangeItem(BaseModel):
     source: str
     """任务类型或 ``manual``."""
     task_id: int | None = None
+    operator: str | None = None
+    """``manual`` 改动是谁做的 (``amane.operator_context``); 旧记录没有."""
 
 
 class FieldChangesResponse(BaseModel):

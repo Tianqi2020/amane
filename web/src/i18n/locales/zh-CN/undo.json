@@ -712,7 +712,9 @@
     "api": "脚本或 Claude 调接口改的",
     "apiNamed": "脚本或 Claude 调接口改的 ({{name}})",
     "automation": "脚本或 Claude 调接口改的 (无头 / 自动化浏览器)",
-    "legacy": "旧记录, 分不清是谁"
+    "legacy": "旧记录, 分不清是谁",
+    "agent": "应用内智能体改的",
+    "unknown": "没记到是谁"
   },
   "views": {
     "records": "改动记录",

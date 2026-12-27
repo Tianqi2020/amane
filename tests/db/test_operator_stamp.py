@@ -90,7 +90,7 @@ async def test_unnamed_user_values_take_the_operator(repo: Repository) -> None:
         await add("user")
         await add("auto")
         await add("task:7")
-    assert [r.origin for r in await _rows(repo, UndoRecord)] == ["user", "ui", "auto", "task:7"]
+    assert [r.origin for r in await _rows(repo, UndoRecord)] == ["unknown", "ui", "auto", "task:7"]
 
 
 def test_bulk_inserts_of_stamped_tables_are_known() -> None:
