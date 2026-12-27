@@ -8,6 +8,7 @@ from __future__ import annotations
 import importlib.util
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit  # (fork)
 
 import httpx2
 import structlog
@@ -199,6 +200,20 @@ def persisted_clearance_scopes() -> frozenset[str]:
 
     classes = [*(registry.get(site) for site in registry.sites()), *actor_registry.classes()]
     return frozenset(str(cls.profile().name) for cls in classes if cls is not None and cls.profile().persist_clearance)
+
+
+def clearance_download_sites() -> dict[str, tuple[str, str]]:
+    """(fork) 声明 ``clearance_downloads`` 的来源: 主机 -> (来源, 过盾页)."""
+    from ..crawlers import registry
+    from ..crawlers.actor.registry import actor_registry
+
+    classes = [*(registry.get(site) for site in registry.sites()), *actor_registry.classes()]
+    profiles = (cls.profile() for cls in classes if cls is not None)
+    return {
+        host: (str(profile.name), profile.solver_warmup_url or profile.base_url)
+        for profile in profiles
+        if profile.clearance_downloads and (host := urlsplit(profile.base_url).hostname)
+    }
 
 
 def fresh_session_scopes() -> frozenset[str]:

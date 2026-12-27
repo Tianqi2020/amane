@@ -1,0 +1,151 @@
+"""(fork) 质询后面的图片下载带过盾记录、与取页面同一路 (``net/clearance_gate.py``). 假 solver、假应答, cookie 与代理全是假的."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from amane.app.runtime import build_network_stack
+from amane.config import HotSettings
+from amane.net.errors import RequestError
+from tests.helpers import stub_web_session
+from tests.net.test_http import _StubResponse
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from amane.app.runtime import NetworkStack
+
+pytestmark = pytest.mark.asyncio(loop_scope="function")
+
+IMAGE = "https://xslist.org/kojav/model2/0/1.jpg"
+WARMUP = "https://xslist.org/zh"
+SOLVER = "http://solver.test:8191"
+UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0 Safari/537.36"
+JPEG = b"\xff\xd8fake-image\xff\xd9"
+
+
+class _Envelope(_StubResponse):
+    def __init__(self, payload: dict[str, Any]) -> None:
+        super().__init__()
+        self._payload = payload
+
+    def json(self) -> dict[str, Any]:
+        return self._payload
+
+
+class _Upstream:
+    """solver 与图片主机合在一个会话桩里: 每过一次盾发一份新 cookie; ``statuses`` 依次决定图片应答."""
+
+    def __init__(self, *statuses: int, clearance: bool = True) -> None:
+        self.statuses = list(statuses)
+        self.clearance = clearance
+        self.solved: list[str] = []
+        self.images: list[dict[str, Any]] = []
+
+    async def request(self, method: str, url: str, **kwargs: Any) -> _StubResponse:
+        if url.startswith(SOLVER):
+            payload = kwargs["json"]
+            if payload["cmd"] != "request.get":
+                return _Envelope({"status": "ok"})
+            self.solved.append(payload["url"])
+            cookies = [{"name": "cf_clearance", "value": f"FAKE-{len(self.solved)}", "domain": ".xslist.org"}]
+            solution = {
+                "url": payload["url"],
+                "status": 200,
+                "response": "<html><body>ok</body></html>",
+                "userAgent": UA,
+                "cookies": cookies if self.clearance else [],
+            }
+            return _Envelope({"status": "ok", "solution": solution})
+        self.images.append({"url": url, **kwargs})
+        status = self.statuses.pop(0) if self.statuses else 200
+        if status == 200:
+            return _StubResponse(content=JPEG, headers={"Content-Length": str(len(JPEG))}, stream=True)
+        return _StubResponse(status=status, headers={"cf-mitigated": "challenge"}, stream=True)
+
+
+def _stack(monkeypatch: pytest.MonkeyPatch, upstream: _Upstream) -> NetworkStack:
+    hot = HotSettings.model_validate(
+        {
+            "network": {
+                "browser": {"solver_url": SOLVER},
+                "proxy_exits": {
+                    "jp1": {"url": "http://jp1.exit.test:1", "region": "jp"},
+                    "jp2": {"url": "http://jp2.exit.test:2", "region": "jp"},
+                },
+            },
+            "scraping": {"site_config": {"xslist": {"proxy_exits": ["@pool"], "rate_limit": 100}}},
+        }
+    )
+    stack = build_network_stack(hot)
+    stub_web_session(monkeypatch, stack.web_client, upstream)
+
+    async def no_sleep(_seconds: float, *_a: Any) -> None:
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", no_sleep)
+    return stack
+
+
+async def test_image_download_uses_clearance_without_proxy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    upstream = _Upstream()
+    stack = _stack(monkeypatch, upstream)
+
+    assert await stack.web_client.download(IMAGE, tmp_path / "a.jpg")
+    assert await stack.web_client.download(IMAGE, tmp_path / "b.jpg")
+
+    assert (tmp_path / "a.jpg").read_bytes() == JPEG
+    assert upstream.solved == [WARMUP]  # 一份记录接着用
+    for call in upstream.images:
+        assert call["cookies"] == {"cf_clearance": "FAKE-1"}
+        assert call["headers"]["User-Agent"] == UA
+        assert call["impersonate"] == "chrome"
+        assert call["proxy"] is None
+        assert call["discard_cookies"] is True
+
+
+async def test_challenge_reverifies_and_never_pauses_an_exit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    upstream = _Upstream(403)
+    stack = _stack(monkeypatch, upstream)
+
+    assert await stack.web_client.download(IMAGE, tmp_path / "a.jpg")
+
+    assert upstream.solved == [WARMUP, WARMUP]
+    assert [call["cookies"]["cf_clearance"] for call in upstream.images] == ["FAKE-1", "FAKE-2"]
+    assert [call["proxy"] for call in upstream.images] == [None, None]
+    assert all(not entry["cooling"] for entry in stack.exit_health.snapshot())
+
+
+async def test_challenged_twice_fails_without_pausing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    upstream = _Upstream(403, 403)
+    stack = _stack(monkeypatch, upstream)
+
+    status: list[int] = []
+    assert not await stack.web_client.download(IMAGE, tmp_path / "a.jpg", status_out=status)
+
+    assert status == [403]
+    assert len(upstream.images) == 2
+    assert all(not entry["cooling"] for entry in stack.exit_health.snapshot())
+
+
+async def test_without_clearance_nothing_is_sent_to_the_site(monkeypatch: pytest.MonkeyPatch) -> None:
+    upstream = _Upstream(clearance=False)
+    stack = _stack(monkeypatch, upstream)
+
+    with pytest.raises(RequestError):
+        await stack.web_client.request("GET", IMAGE)
+
+    assert upstream.images == []
+
+
+async def test_other_hosts_are_untouched(monkeypatch: pytest.MonkeyPatch) -> None:
+    upstream = _Upstream()
+    stack = _stack(monkeypatch, upstream)
+
+    await stack.web_client.request("GET", "https://img.example.test/a.jpg", stream=True)
+
+    assert upstream.solved == []
+    assert not upstream.images[0]["cookies"]

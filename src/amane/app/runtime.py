@@ -27,6 +27,7 @@ from ..crawlers.http import HttpClient
 from ..crawlers.minnano_reuse import MinnanoReuse  # (fork)
 from ..crawlers.r18dev import R18Database
 from ..crawlers.r18dev.readings import R18ReadingSource
+from ..crawlers.solver_gate import SolverClearanceGate  # (fork)
 from ..db.models import TaskType
 from ..enums import MetadataField, SiteName
 from ..forum.hub import ForumHub  # (fork)
@@ -104,7 +105,12 @@ from ..llm.series_kind import build_series_kind_judge
 from ..media.series_catalog_cache import SERIES_CATALOG_DIRNAME, SeriesCatalogImageCache
 from ..media.watermarks import user_watermark_dir
 from ..net.anon_wall import anon_walls
-from ..net.backends import fresh_session_scopes, persisted_clearance_scopes, solver_warmup_urls  # (fork)
+from ..net.backends import (  # (fork)
+    clearance_download_sites,
+    fresh_session_scopes,
+    persisted_clearance_scopes,
+    solver_warmup_urls,
+)
 from ..net.browser import BrowserPool
 from ..net.bucket_stats import BUCKET_STATS_KEY, BucketStats  # (fork) 限速桶统计
 from ..net.clearance_store import CLEARANCE_FILE, ClearanceStore  # (fork)
@@ -326,6 +332,7 @@ def build_network_stack(
         browser_required=browser.challenged_scopes,
         sessions=sessions,
     )
+    web_client.clearance_gate = _clearance_gate(browser, http_client, hot)  # (fork)
     factory = CrawlerFactory(
         http_client,
         site_configs=hot.scraping.site_config,
@@ -350,6 +357,18 @@ def build_network_stack(
         sessions=sessions,
         exit_health=exit_health,  # (fork)
     )
+
+
+def _clearance_gate(browser: BrowserPool, http_client: HttpClient, hot: HotSettings) -> SolverClearanceGate:
+    """(fork) 图片也在质询后面的站: 下载走它取页面的那一路, 见 ``crawlers/solver_gate.py``."""
+    configs = {str(site): config for site, config in hot.scraping.site_config.items()}
+    sites = clearance_download_sites()
+    urls = dict(sites.values())
+
+    def view(scope: str) -> HttpClient:
+        return http_client.for_source(scope, configs.get(scope), [urls[scope]], solver_only=True)
+
+    return SolverClearanceGate(browser, sites, view)
 
 
 def make_cookie_persister(

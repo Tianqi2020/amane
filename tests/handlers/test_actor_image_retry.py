@@ -8,7 +8,9 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
 import pytest
+from PIL import Image
 
+from amane.aggregate.actor_avatar import order_avatars, prune_xslist
 from amane.config import HotSettings
 from amane.db.models import Actor
 from amane.db.repo_types import WriteMode
@@ -18,6 +20,8 @@ from amane.handlers.actor_image_retry import BATCH, retry_missing_avatars
 from amane.handlers.actor_retry import ActorRetryScheduler
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from amane.db.repository import Repository
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
@@ -199,3 +203,80 @@ async def test_a_failure_that_leaves_no_record_backs_off(repo: Repository) -> No
         )
         asked.append(len(store.asked))
     assert asked == [1, 1, 2, 2, 3, 4, 4]
+
+
+# (fork) xslist 头像: 只在别的站没有够大的时候取
+
+XSLIST = "https://xslist.org/kojav/model2/0/1.jpg"
+
+
+class SizedStore(FakeStore):
+    """``files``: 已下到的网址 -> 本地文件."""
+
+    def __init__(self, files: dict[str, Path], history: dict[str, list[dict[str, object]]] | None = None) -> None:
+        super().__init__(history)
+        self.files = files
+        self.rows = set(files)
+
+    async def resolve(self, url):
+        return self.files.get(url)
+
+
+def _picture(path: Path, width: int, height: int) -> Path:
+    Image.new("RGB", (width, height)).save(path)
+    return path
+
+
+@pytest.mark.parametrize(("side", "expected"), [(400, []), (399, [XSLIST])])
+async def test_xslist_only_when_nothing_large_enough(
+    repo: Repository, tmp_path: Path, side: int, expected: list[str]
+) -> None:
+    await _actor(repo, "架空一", [URL, XSLIST])
+    store = SizedStore({URL: _picture(tmp_path / "a.jpg", side, side)})
+
+    await _run(repo, store)
+
+    assert [url for url, _ in store.asked] == expected
+
+
+@pytest.mark.parametrize(("hours", "expected"), [(2, [XSLIST]), (0.5, [])])
+async def test_xslist_403_backs_off_and_retries(repo: Repository, hours: float, expected: list[str]) -> None:
+    await _actor(repo, "架空二", [XSLIST])
+    store = SizedStore({}, {XSLIST: [_failed(403, hours)]})
+
+    await _run(repo, store)
+
+    assert [url for url, _ in store.asked] == expected
+
+
+@pytest.mark.parametrize(
+    ("other", "mine", "first"),
+    [(None, (125, 125), XSLIST), ((300, 300), (250, 374), XSLIST), ((400, 400), (250, 374), URL)],
+)
+async def test_order_puts_xslist_first_only_when_larger(
+    tmp_path: Path, other: tuple[int, int] | None, mine: tuple[int, int], first: str
+) -> None:
+    files = {XSLIST: _picture(tmp_path / "x.jpg", *mine)}
+    if other is not None:
+        files[URL] = _picture(tmp_path / "a.jpg", *other)
+
+    ordered = await order_avatars([URL, XSLIST] if other else [XSLIST], SizedStore(files))  # type: ignore[arg-type]
+
+    assert ordered[0] == first
+    assert sorted(ordered) == sorted(files)
+
+
+async def test_order_keeps_other_sites_order(tmp_path: Path) -> None:
+    second = "https://img.example.test/b.jpg"
+    store = SizedStore({second: _picture(tmp_path / "b.jpg", 500, 500)})
+
+    assert await order_avatars([XSLIST, URL, second], store) == [URL, second, XSLIST]  # type: ignore[arg-type]
+
+
+async def test_prune_drops_unneeded_xslist_url_only_when_not_downloaded(tmp_path: Path) -> None:
+    large = {URL: _picture(tmp_path / "a.jpg", 400, 400)}
+
+    assert await prune_xslist([URL, XSLIST], SizedStore(large)) == [URL]  # type: ignore[arg-type]
+    held = {**large, XSLIST: _picture(tmp_path / "x.jpg", 125, 125)}
+    assert await prune_xslist([URL, XSLIST], SizedStore(held)) == [URL, XSLIST]  # type: ignore[arg-type]
+    assert await prune_xslist([URL, XSLIST], SizedStore({})) == [URL, XSLIST]  # type: ignore[arg-type]

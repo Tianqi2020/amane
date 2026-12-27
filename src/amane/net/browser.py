@@ -33,6 +33,7 @@ from ..secret_scrub import redact_proxy
 from .backends import MODULE_BACKENDS, module_available
 from .bsk import BskBackend
 from .challenge import ChallengeMemory, pause_bypass
+from .clearance_gate import DirectAccess  # (fork)
 from .errors import (
     BROWSER_PAUSED_DETAIL,
     SELECTOR_TIMEOUT,
@@ -495,6 +496,23 @@ class BrowserPool:
             return True
         solver = self._instances.get(BrowserBackendName.SOLVER)
         return isinstance(solver, SolverBackend) and solver.has_clearance(scope)
+
+    # (fork) 见 ``net.clearance_gate``: 过盾记录在 solver 后端手里
+    def solver_access(self, scope: str, url: str, proxy: str | None) -> DirectAccess | None:
+        if not self._solver_url or self._closed:
+            return None
+        solver = self._instance(BrowserBackendName.SOLVER)
+        return solver.direct_access(scope, url, proxy) if isinstance(solver, SolverBackend) else None
+
+    def solver_access_ok(self, scope: str, access: DirectAccess) -> None:
+        solver = self._instances.get(BrowserBackendName.SOLVER)
+        if isinstance(solver, SolverBackend):
+            solver.direct_access_ok(scope, access)
+
+    def solver_access_rejected(self, scope: str, access: DirectAccess, reason: str) -> None:
+        solver = self._instances.get(BrowserBackendName.SOLVER)
+        if isinstance(solver, SolverBackend):
+            solver.direct_access_rejected(scope, access, reason)
 
     def rebind_web_client(self, web_client: WebClient) -> None:
         """热重建复用本实例时同步新的 HTTP 通道 (solver 经它出站)."""
@@ -1315,6 +1333,27 @@ class SolverBackend:
 
     def has_clearance(self, scope: str) -> bool:
         return self._reuse_clearance and scope in self._clearances and not self._reuse_disabled(scope)
+
+    # (fork) 页面以外的直连 (图片下载) 借用同一份过盾记录, 见 ``net.clearance_gate``
+    def direct_access(self, scope: str, url: str, proxy: str | None) -> DirectAccess | None:
+        clearance = self._clearances.get(scope) if self.has_clearance(scope) else None
+        host = urlsplit(url).hostname
+        if clearance is None or not host:
+            return None
+        impersonate = clearance_impersonate(clearance.user_agent)
+        cookies = {c["name"]: c["value"] for c in filter_clearance_cookies(clearance.cookies, host)}
+        if impersonate is None or not cookies:
+            return None
+        return DirectAccess(cookies, clearance.user_agent, impersonate, proxy or self._reuse_proxy, clearance)
+
+    def direct_access_ok(self, scope: str, access: DirectAccess) -> None:
+        if isinstance(access.token, _Clearance):
+            access.token.reused = True
+            self._clearance_quick_failures.pop(scope, None)
+
+    def direct_access_rejected(self, scope: str, access: DirectAccess, reason: str) -> None:
+        if isinstance(access.token, _Clearance):
+            self._drop_clearance(scope, access.token, reason)
 
     async def get_page(
         self,

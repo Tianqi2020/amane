@@ -1063,6 +1063,10 @@ class HttpClient:
             pause_bypass.reset(token)
         return ConnectivityOutcome.ok(url, None)
 
+    def render_proxy(self, url: str) -> str | None:
+        """(fork) 本视图取这个网址的页面走哪个代理 (带过盾记录的直连要和它一致, 见 ``crawlers/solver_gate.py``)."""
+        return self._render_proxy(url)
+
     def _render_proxy(self, url: str) -> str | None:
         """浏览器取这一页走的代理: 站点代理 (``None`` = 全局代理). (fork) 多账号站走主账号现在的出口: 站点代理可能正是别的账号的出口."""
         router = getattr(self._web, "exit_router", None)
