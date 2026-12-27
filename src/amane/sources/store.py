@@ -33,7 +33,8 @@
 7 = ``purge_log`` 补列 ``retention_days`` (保留期改按天记; 旧行的 ``retention_months`` 原样留着不改, 新行只写天数, ``_migrate_6_to_7``);
 8 = ``page_fetches`` 补列 ``origin_kind`` / ``origin_time`` / ``origin_version`` / ``origin_detail`` (原始来源不是 HTTP 时的种类、来源自带的时间与版本、
 白名单键的详情) 与 ``body_stored`` (正文真存进原文库记 1, 只算了哈希记 0; 旧行为空, 由页面核对任务分类, ``_migrate_7_to_8``);
-9 = ``page_fetches`` 补列 ``restored_at`` (清理掉又还原的搜索页保留期内不再被清, ``_migrate_8_to_9``).
+9 = ``page_fetches`` 补列 ``restored_at`` (清理掉又还原的搜索页保留期内不再被清, ``_migrate_8_to_9``);
+10 = ``page_fetches`` / ``fetch_attempts`` 补列 ``exit`` (请求用的出口名, 只记名字; 旧行为空 = 当时没记, ``_migrate_9_to_10``).
 
 ``page_fetches`` 的 ``origin_kind`` 不为空 (``file`` / ``db`` / ``reuse``) 时 ``url`` 原样写入 (本机路径、``r18dev://...``, 不打码), ``origin_detail`` 只收
 ``ORIGIN_DETAIL_KEYS`` 里的键.
@@ -77,7 +78,7 @@ PENDING_RESOURCE_FETCHES_MAX = 5000
 """下载记录补写队列的上限 (内存里最多排这么多行); 超过丢新来的并记 error."""
 RESOURCE_FETCH_BATCH = 200
 """补写队列每次拿写入锁最多写的行数 (一个事务), 写完放锁."""
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 _SQLITE_SUFFIXES = ("", "-wal", "-shm", "-journal")
 _SOURCES_FILES = frozenset(SOURCES_DB_NAME + suffix for suffix in _SQLITE_SUFFIXES)
@@ -122,12 +123,13 @@ _PAGE_COLUMNS = (
     "snapshot_id INTEGER, seen_id INTEGER, attempt_id INTEGER, method TEXT, url TEXT, final_url TEXT, "
     "http_status INTEGER, content_type TEXT, fetched_at TEXT NOT NULL, rendered INTEGER NOT NULL DEFAULT 0, "
     "truncated INTEGER NOT NULL DEFAULT 0, page_sha256 TEXT, size INTEGER, "
-    "origin_kind TEXT, origin_time TEXT, origin_version TEXT, origin_detail TEXT, body_stored INTEGER, restored_at TEXT"
+    "origin_kind TEXT, origin_time TEXT, origin_version TEXT, origin_detail TEXT, body_stored INTEGER, restored_at TEXT, "
+    "exit TEXT"
 )
 _ATTEMPT_COLUMNS = (
     "subject_kind TEXT NOT NULL, subject_key TEXT NOT NULL, metadata_id INTEGER, actor_id INTEGER, "
     "site_key TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT, http_status INTEGER, fetched_at TEXT NOT NULL, "
-    "task_id INTEGER, page_shas TEXT, duration_ms INTEGER"
+    "task_id INTEGER, page_shas TEXT, duration_ms INTEGER, exit TEXT"
 )
 _PURGE_LOG_COLUMNS = (
     "action TEXT NOT NULL, ref_id INTEGER, cutoff TEXT, retention_months INTEGER, retention_days INTEGER, scope TEXT, "
@@ -301,6 +303,8 @@ class SourcesStore:
                 await self._migrate_7_to_8(conn)
             if 0 < version < 9:
                 await self._migrate_8_to_9(conn)
+            if 0 < version < 10:
+                await self._migrate_9_to_10(conn)
             if version < SCHEMA_VERSION:
                 await conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                 await conn.commit()
@@ -334,6 +338,8 @@ class SourcesStore:
             indexes=(
                 f"CREATE INDEX IF NOT EXISTS ix_{PAGE_FETCHES}_snapshot ON {PAGE_FETCHES}(snapshot_id)",
                 f"CREATE INDEX IF NOT EXISTS ix_{PAGE_FETCHES}_page ON {PAGE_FETCHES}(page_sha256)",
+                # (fork) 逐站请求记录按尝试查页面 (``gap_reads.film_requests``); 随 v10, 每次打开都跑, 新库与旧库都有
+                f"CREATE INDEX IF NOT EXISTS ix_{PAGE_FETCHES}_attempt ON {PAGE_FETCHES}(attempt_id)",
             ),
         )
         await ao.ensure_table(
@@ -379,6 +385,16 @@ class SourcesStore:
         """
         await conn.execute(f"UPDATE {SNAPSHOTS} SET detail_url = '' WHERE detail_url IS NULL")
         await conn.execute(f"DROP INDEX IF EXISTS ix_{SNAPSHOTS}_key")
+        await conn.commit()
+
+    @staticmethod
+    async def _migrate_9_to_10(conn: aiosqlite.Connection) -> None:
+        """(fork) v9 -> v10: ``page_fetches`` / ``fetch_attempts`` 补列 ``exit`` (出口名). 旧行为空, 可重复执行."""
+        for table in (PAGE_FETCHES, FETCH_ATTEMPTS):
+            async with conn.execute(f"PRAGMA table_info({table})") as cur:
+                have = {r[1] for r in await cur.fetchall()}
+            if "exit" not in have:
+                await conn.execute(f"ALTER TABLE {table} ADD COLUMN exit TEXT")
         await conn.commit()
 
     @staticmethod
@@ -1178,6 +1194,7 @@ class SourcesStore:
                         "origin_version": page.origin_version,
                         "origin_detail": detail,
                         "body_stored": int(kept is not None),
+                        "exit": page.exit,  # (fork)
                     },
                     source=source,
                     decided_by=decided_by,
@@ -1197,6 +1214,7 @@ class SourcesStore:
             http_status: int | None = None,
             kept: Sequence[str | None] | None = None,
             own_note: str | None = None,  # (fork)
+            exit_name: str | None = None,  # (fork)
         ) -> None:
             status = http_status if http_status is not None else _last_status(pages)
             if outcome == "miss" and status is not None and status >= 400 and status != 404:
@@ -1217,6 +1235,7 @@ class SourcesStore:
                     "task_id": task_id,
                     "page_shas": _json_list([s for s in (shas if kept is None else kept) if s]),
                     "duration_ms": duration_ms,
+                    "exit": exit_name or next((p.exit for p in reversed(pages) if p.exit), None),  # (fork)
                 },
                 source=source,
                 decided_by=decided_by,
@@ -1316,6 +1335,7 @@ class SourcesStore:
                         att.http_status,
                         attempt_shas[id(att)][1],
                         att.note,  # (fork)
+                        att.exit,  # (fork)
                     )
                 await conn.commit()
             except BaseException:

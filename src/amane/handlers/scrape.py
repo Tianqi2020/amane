@@ -257,6 +257,7 @@ from .file_witness import (
 from .genre_canon import DEFAULT_TAG_TARGET, GenreCanonService
 from .hot_source import IMAGES_SCOPES, TRANSLATE_SCOPES, HotSource, log_hot_change
 from .identity import merge_site_findings, site_part_of, source_identity_finding, update_identity
+from .javdb_preview import carry_preview_mark, javdb_preview  # (fork)
 from .legacy_nfo import (
     NFO_SOURCE,
     ImportOutcome,
@@ -306,6 +307,7 @@ from .scrape_sandbox import (
     unmask_spans_of,
 )  # 离线重算的沙盒 (``RECOMPUTE``)
 from .scrape_stills import run_stills_round  # (fork) 下架片剧照兜底
+from .source_gaps import note_source_gaps  # (fork)
 from .translate_terms import film_terms, named_in_text, split_parenthetical
 from .translation_retry import mostly_chinese, plot_outcome, retry_followups  # (fork) 译文不合格排到队尾重译
 from .untouched_context import LockSnapshot, plan_lock_release, user_locked
@@ -1328,6 +1330,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     else None,
                 )
 
+        carry_preview_mark(
+            result.raw, prior.raw if prior is not None else None
+        )  # (fork) javdb 预告的「问过」记忆跨刮削
         # (fork) 快照与合集识别补查里的 DUGA 大封面: 库里的快照也算 (avbase 是兜底站, 这次不一定请求), 联网与离线算出的一样
         snapshots = {**((prior.raw or {}) if prior is not None else {}), **result.raw, **result.identity_raw}
         result.metadata.duga_covers = list(
@@ -1484,6 +1489,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                             duga_covers=result.metadata.duga_covers,  # (fork)
                             edition_covers=result.metadata.edition_covers,
                             edition_posters=result.metadata.edition_posters,
+                            javdb_preview=javdb_preview(self._factory, result),  # (fork)
                         )
 
                 materialized = await materialize(materialize_thumbs)
@@ -2017,6 +2023,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 report=result.rescue_report,
                 skip_reasons=result.skip_reasons,
             )
+        if sb is None:  # (fork) 「暂时找不到」只重判这一部
+            await note_source_gaps(self._repo, self._hot(), meta)
         found = site_failures.classify(current().site_outcomes(), skip=result.rescue_sources)  # (fork)
         missing = (  # (fork) 图片来源给了地址、最终没下到: 记问题, 网络类的过一会只重做图片
             await image_missing.find_missing(
@@ -3416,6 +3424,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     def _note_materialized_origins(metadata: AggregatedMetadata, origins: Mapping[str, str]) -> None:
         """物化出的本地地址 (裁切海报) 记下原始网址与它出自的站: 本地地址跟快照里的网址永远对不上, 第二层靠这张对应表认来源."""
         for local, original in origins.items():
+            trailers = metadata.item_sources.get("trailer_urls", {})
+            if original in trailers:  # (fork) 预告片备用来源: 其它清晰度 / 存档副本记在原址的站名下
+                metadata.item_origins[local] = original
+                trailers[local] = trailers[original]
+                continue
             source = next(
                 (
                     sources[original]

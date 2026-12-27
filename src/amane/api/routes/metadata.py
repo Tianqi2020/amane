@@ -181,6 +181,7 @@ class _ObtainedImages:
     downloaded: frozenset[CompletenessItem]
     usable: frozenset[str]
     unchecked: Mapping[int, frozenset[CompletenessItem]]
+    dead: Mapping[int, frozenset[CompletenessItem]]  # (fork) 来源给的地址都不能用, 记为暂时找不到的项
 
     @classmethod
     async def load(cls, repo: RepoDep, config: ConfigDep, items: Sequence[Metadata]) -> Self:
@@ -190,11 +191,13 @@ class _ObtainedImages:
             downloaded,
             frozenset(await repo.usable_resource_keys(keys)) if keys else frozenset(),
             await repo.unchecked_items([m.id for m in items if m.id is not None]),
+            await repo.dead_url_items([m.id for m in items if m.id is not None]),
         )
 
     def states(self, meta: Metadata) -> dict[CompletenessItem, CompletenessState]:
         unchecked = self.unchecked.get(meta.id, frozenset()) if meta.id is not None else frozenset()
-        return completeness_states(meta, downloaded=self.downloaded, usable=self.usable, unchecked=unchecked)
+        dead = self.dead.get(meta.id, frozenset()) if meta.id is not None else frozenset()
+        return completeness_states(meta, downloaded=self.downloaded, usable=self.usable, unchecked=unchecked, dead=dead)
 
 
 def _completeness_marks(

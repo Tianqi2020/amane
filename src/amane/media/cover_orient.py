@@ -5,6 +5,17 @@
 - fanart 主选 (``thumb_urls[0]``) 应是横图: 拼好候选后首张是竖图, 而后面有横图, 就把第一张横图提到最前 (``lift_landscape``).
   只在已经进了候选表的图之间重排: 竖图不删、横图之间保持原来的站点顺序、比例被换掉的 (``excluded``) 不提;
   取不到尺寸的图不动. 尺寸只取资源缓存里已有的文件, 不联网 (``cached_sizes``).
+- 竖图一律不当封套 (``arrange_cover``): 有横图就用横图 (降级站 / 比例被换掉 / 带水印的只在没有别的横图时才用);
+  一张横图都没有时竖图从封套候选里去掉 (方图与取不到尺寸的照旧留着), 改当海报: 取最大的一张,
+  长边不到 ``PORTRAIT_MIN_LONG_SIDE`` 的不用.
+- 横图分两档: DVD 封套比例 (``DVD_JACKET_MIN`` ~ ``DVD_JACKET_MAX``) 排在 16:9 这类更宽的前面, 同档保持站点顺序.
+  首张更宽而后面有 DVD 封套 (不是降级站 / 比例被换掉 / 带水印的) 时换成它.
+- mgstage 宣传横幅不当封套 (``is_promo_banner``): 那是「片商标志 + 小封面」拼成的图, 比例与尺寸像 16:9 横图, 不能当封套.
+  它不被提前; 首张触发重排 (首张是横幅、竖图或更宽的图) 时从封套候选里去掉, 只剩它时按没有横图处理 (没有别的图时也不用它).
+  首张本来就是合用的封套时不重排, 排在后面的横幅仍留在列表里, 不影响封面.
+- 高清大图排同档最前 (``hd_first``): 高清图床 (DMM 的 aws、DUGA) 上长边大于同档 DMM 普通图、且不小于同档原来排第一那张的,
+  排到同一档的最前面 (换上的图不能比现在用的小). 只比尺寸: 不论原来排第一的那张来自哪个站.
+  档之间的先后不变 (只有 16:9 是高清、DMM 普通图有 DVD 封套时仍用 DVD 封套, 见 ``HD_BEATS_DVD_TIER``).
 """
 
 from __future__ import annotations
@@ -14,9 +25,12 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
+from ..crawlers.sites.dmm_cdn import PICS_CDN
+from .cover_check import JACKET_RATIO_MAX
 from .images import probe_oriented_size
-from .resource_store import RESOURCE_URL_PREFIX, internal_url_hash
+from .resource_store import META_PLACEHOLDER, RESOURCE_URL_PREFIX, internal_url_hash
 
 if TYPE_CHECKING:
     from .resource_store import ResourceStore
@@ -25,6 +39,27 @@ PORTRAIT_MAX = 0.9
 """宽高比低于它的图是竖图 (封面正面约 0.7)."""
 LANDSCAPE_MIN = 1.1
 """宽高比高于它的图是横图 (封套约 1.33 ~ 1.5, 16:9 约 1.78); 两者之间是方图 (如 1000x1000)."""
+
+PORTRAIT_MIN_LONG_SIDE = 800
+"""(fork) 长边不到这么多像素的竖图不当封面也不当封套. 是本 fork 定的门槛, 取自现有检查脚本「封面图宽度不到 800 像素」的口径."""
+
+DVD_JACKET_MIN = 1.3
+DVD_JACKET_MAX = JACKET_RATIO_MAX
+"""(fork) DVD 封套比例的宽高比范围, 本 fork 定: 上限 1.61 取自用户认可 800x499 (1.603) 是完整封套; 更宽的 (16:9 约 1.78)
+也能当封套, 但排在 DVD 封套后面."""
+
+PROMO_BANNER_HOST = "image.mgstage.com"
+PROMO_BANNER_MARK = "/pb_e_"
+PROMO_BANNER_SIZE = (840, 472)
+"""(fork) 宣传横幅的地址规则: 看图确认过这个图床上文件名含 ``/pb_e_`` 且正好 840x472 的图是宣传横幅, 不是封套.
+只按地址或只按尺寸都不认 (同一前缀也有别的尺寸的图)."""
+
+HD_HOSTS = ("awsimgsrc.dmm.co.jp", "pic.duga.jp")
+"""(fork) 给高清大图的图床. 是不是「高清大图」按尺寸比: 长边大于同档的 DMM 普通图 (pics.dmm.co.jp) 才算, 不认固定分辨率;
+同档没有 DMM 普通图时无从比, 保持原顺序."""
+HD_BEATS_DVD_TIER = False
+"""(fork) 只有 16:9 是高清大图、而 DVD 封套只有普通尺寸时谁当封套: ``False`` = DVD 封套 (现在的默认), ``True`` = 高清 16:9.
+这个取舍只在 ``arrange_cover`` 里读这一处."""
 
 Size = tuple[int, int]
 
@@ -53,9 +88,113 @@ def comparable(a: Size | None, b: Size | None) -> bool:
     return first is not None and first is second
 
 
+def is_dvd_jacket(size: Size | None) -> bool:
+    return size is not None and size[1] > 0 and DVD_JACKET_MIN <= size[0] / size[1] <= DVD_JACKET_MAX
+
+
+def is_wider_than_jacket(size: Size | None) -> bool:
+    return size is not None and size[1] > 0 and size[0] / size[1] > DVD_JACKET_MAX
+
+
+def is_promo_banner(url: str, size: Size | None) -> bool:
+    parts = urlsplit(url)
+    return parts.hostname == PROMO_BANNER_HOST and PROMO_BANNER_MARK in parts.path and size == PROMO_BANNER_SIZE
+
+
+def is_hd_host(url: str) -> bool:
+    return (urlsplit(url).hostname or "") in HD_HOSTS
+
+
+def is_dmm_normal(url: str) -> bool:
+    return url.startswith(f"{PICS_CDN}/")
+
+
+class Tier(StrEnum):
+    """高清比较与排序的「同一档」."""
+
+    JACKET = "jacket"
+    """横图里不比 DVD 封套宽的."""
+    WIDE = "wide"
+    SQUARE = "square"
+    PORTRAIT = "portrait"
+
+
+def tier_of(size: Size | None) -> Tier | None:
+    match orientation_of(size):
+        case Orientation.PORTRAIT:
+            return Tier.PORTRAIT
+        case Orientation.SQUARE:
+            return Tier.SQUARE
+        case Orientation.LANDSCAPE:
+            return Tier.WIDE if is_wider_than_jacket(size) else Tier.JACKET
+        case _:
+            return None
+
+
+def _normal_long_sides(urls: Sequence[str], sizes: Mapping[str, Size | None]) -> dict[Tier, int]:
+    out: dict[Tier, int] = {}
+    for url in urls:
+        size = sizes.get(url)
+        if size is not None and is_dmm_normal(url) and (tier := tier_of(size)) is not None:
+            out[tier] = max(out.get(tier, 0), *size)
+    return out
+
+
+def hd_first(
+    urls: Sequence[str],
+    sizes: Mapping[str, Size | None],
+    *,
+    excluded: Collection[str] = (),
+    normal_long: Mapping[Tier, int] | None = None,
+) -> list[str]:
+    """每一档里把高清大图 (见 ``HD_HOSTS``) 排到该档最前, 其余保持原顺序; 各档占的位置不变, 尺寸未知的不动.
+
+    提前的图长边还要不小于这一档原来排第一的那张 (``excluded`` 与宣传横幅不算「第一张」).
+
+    ``excluded`` 里的不提前; ``normal_long`` 补上没进候选表的 DMM 普通图的长边 (入口丢掉的 147x200 预览图)."""
+    normal = _normal_long_sides(urls, sizes)
+    for tier, long_side in (normal_long or {}).items():
+        normal[tier] = max(normal.get(tier, 0), long_side)
+    tiers = [tier_of(sizes.get(u)) for u in urls]
+    out = list(urls)
+    for tier in normal:
+        slots = [i for i, t in enumerate(tiers) if t is tier]
+        members = [urls[i] for i in slots]
+        current = next(
+            (s for u in members if u not in excluded and (s := sizes.get(u)) and not is_promo_banner(u, s)), None
+        )
+        floor = max(current) if current else 0  # 现在排第一的那张: 换上的不能比它小
+        hd = [
+            u
+            for u in members
+            if is_hd_host(u)
+            and u not in excluded
+            and (size := sizes.get(u)) is not None
+            and max(size) > normal[tier]
+            and max(size) >= floor
+        ]
+        for i, url in zip(slots, [*hd, *(u for u in members if u not in hd)], strict=True):
+            out[i] = url
+    return out
+
+
+def _hd_wide_over_dvd(urls: Sequence[str], sizes: Mapping[str, Size | None], excluded: Collection[str]) -> Lift | None:
+    """``HD_BEATS_DVD_TIER`` 打开时: 首张是 DVD 封套而有比它清晰的高清 16:9, 返回那张."""
+    front_size = sizes.get(urls[0]) if urls else None
+    if front_size is None or tier_of(front_size) is not Tier.JACKET or is_hd_host(urls[0]):
+        return None
+    for index, url in enumerate(urls[1:], start=1):
+        size = sizes.get(url)
+        if url in excluded or size is None or tier_of(size) is not Tier.WIDE:
+            continue
+        if is_hd_host(url) and max(size) > max(front_size):
+            return Lift(url=url, front=urls[0], index=index, size=size, front_size=front_size)
+    return None
+
+
 @dataclass(frozen=True)
 class Lift:
-    """一次主选提前: 把 ``url`` (原第 ``index`` 张) 提到最前, 代替首张竖图 ``front``."""
+    """一次主选提前: 把 ``url`` (原第 ``index`` 张) 提到最前, 代替首张 ``front`` (竖图, 或比 DVD 封套宽的图)."""
 
     url: str
     front: str
@@ -65,19 +204,39 @@ class Lift:
 
 
 def find_lift(urls: Sequence[str], sizes: Mapping[str, Size | None], excluded: Collection[str] = ()) -> Lift | None:
-    """首张是竖图且后面有横图时返回要提前的那张 (第一张横图); 无需调整 / 拿不到首张尺寸 / 没有可提的返回 ``None``."""
+    """首张是竖图且后面有横图时返回要提前的那张 (第一张 DVD 封套比例的, 没有才是第一张横图);
+    无需调整 / 拿不到首张尺寸 / 没有可提的返回 ``None``."""
     if len(urls) < 2:
         return None
     front = urls[0]
     front_size = sizes.get(front)
     if orientation_of(front_size) is not Orientation.PORTRAIT or front_size is None:
         return None
+    wider: Lift | None = None
     for index, url in enumerate(urls[1:], start=1):
         size = sizes.get(url)
-        if url in excluded or size is None:
+        if url in excluded or size is None or orientation_of(size) is not Orientation.LANDSCAPE:
             continue
-        if orientation_of(size) is Orientation.LANDSCAPE:
-            return Lift(url=url, front=front, index=index, size=size, front_size=front_size)
+        if is_promo_banner(url, size):
+            continue
+        lift = Lift(url=url, front=front, index=index, size=size, front_size=front_size)
+        if is_dvd_jacket(size):
+            return lift
+        wider = wider or lift
+    return wider
+
+
+def find_jacket_over_wide(
+    urls: Sequence[str], sizes: Mapping[str, Size | None], excluded: Collection[str] = ()
+) -> Lift | None:
+    """首张比 DVD 封套宽 (16:9 一类) 而后面有 DVD 封套时返回第一张 DVD 封套."""
+    front_size = sizes.get(urls[0]) if urls else None
+    if front_size is None or not is_wider_than_jacket(front_size):
+        return None
+    for index, url in enumerate(urls[1:], start=1):
+        size = sizes.get(url)
+        if url not in excluded and size is not None and is_dvd_jacket(size):
+            return Lift(url=url, front=urls[0], index=index, size=size, front_size=front_size)
     return None
 
 
@@ -91,6 +250,82 @@ def lift_landscape(
     return [lift.url, *(u for u in urls if u != lift.url)], lift
 
 
+def is_small_portrait(size: Size | None) -> bool:
+    return orientation_of(size) is Orientation.PORTRAIT and size is not None and max(size) < PORTRAIT_MIN_LONG_SIDE
+
+
+def pick_portrait(urls: Sequence[str], sizes: Mapping[str, Size | None], barred: Collection[str] = ()) -> str | None:
+    """够大的竖图里像素最多的那张 (一样大取靠前的); ``barred`` 里的只在没有别的可选时才用; 没有够大的返回 ``None``."""
+    usable = [
+        (u, size)
+        for u in dict.fromkeys(urls)
+        if (size := sizes.get(u)) is not None
+        and orientation_of(size) is Orientation.PORTRAIT
+        and not is_small_portrait(size)
+    ]
+    pool = [item for item in usable if item[0] not in barred] or usable
+    return max(pool, key=lambda item: item[1][0] * item[1][1])[0] if pool else None
+
+
+@dataclass(frozen=True)
+class CoverArrangement:
+    """``arrange_cover`` 的结果."""
+
+    thumbs: list[str]
+    lift: Lift | None
+    posters: list[str] | None
+    """``None`` 表示海报不动 (只有整部片一张横图都没有时才重排)."""
+    no_cover: bool
+    """竖图去掉之后没有任何横图 / 方图可当封套."""
+
+
+def arrange_cover(
+    thumbs: Sequence[str],
+    posters: Sequence[str],
+    sizes: Mapping[str, Size | None],
+    *,
+    thumb_barred: Collection[str] = (),
+    poster_barred: Collection[str] = (),
+    placeholders: Collection[str] = (),
+) -> CoverArrangement:
+    """首张封套候选是竖图或比 DVD 封套宽时的重排; 其余原样返回.
+
+    首张更宽: 后面有不在 ``thumb_barred`` 里的 DVD 封套就提到最前.
+
+    有横图: 提到最前, 先提不在 ``thumb_barred`` 里的, 没有才提里面的. 没有横图: 竖图退出封套候选,
+    海报取封套与海报候选里最大的竖图 (``pick_portrait``), 其余海报候选里的小竖图去掉.
+    ``placeholders`` (下到过、认出是占位图的, ``placeholder_urls``) 这时也退出封套候选: 它们不是封套, 留着会被当封套显示.
+    这里收到的宣传横幅 (``is_promo_banner``) 先从封套候选里去掉 (调用方只在首张需要重排时才进来)."""
+    if any(is_promo_banner(u, sizes.get(u)) for u in thumbs):
+        real = [u for u in thumbs if not is_promo_banner(u, sizes.get(u))]
+        if not real:
+            return CoverArrangement([], None, None, True)
+        return arrange_cover(
+            real,
+            posters,
+            sizes,
+            thumb_barred=thumb_barred,
+            poster_barred=poster_barred,
+            placeholders=placeholders,
+        )
+    jacket = find_jacket_over_wide(thumbs, sizes, thumb_barred)
+    if HD_BEATS_DVD_TIER:
+        jacket = _hd_wide_over_dvd(thumbs, sizes, thumb_barred)
+    if jacket is not None:
+        return CoverArrangement([jacket.url, *(u for u in thumbs if u != jacket.url)], jacket, None, False)
+    lifted, lift = lift_landscape(thumbs, sizes, thumb_barred)
+    if lift is None:
+        lifted, lift = lift_landscape(thumbs, sizes)
+    if lift is not None or not thumbs or orientation_of(sizes.get(thumbs[0])) is not Orientation.PORTRAIT:
+        return CoverArrangement(lifted, lift, None, False)
+    portraits = [u for u in thumbs if orientation_of(sizes.get(u)) is Orientation.PORTRAIT]
+    rest = [u for u in thumbs if u not in portraits and u not in placeholders]
+    best = pick_portrait([*posters, *portraits], sizes, poster_barred)
+    kept = [u for u in posters if u != best and not is_small_portrait(sizes.get(u))]
+    no_cover = not any(orientation_of(sizes.get(u)) is not None for u in rest)
+    return CoverArrangement(rest, None, [best, *kept] if best else kept, no_cover)
+
+
 def lift_note(lift: Lift, *, source: str | None, url_hash: str) -> str:
     """第二层 steps 的留痕: ``cover_orient:lifted:<站>:<宽x高>:over:<宽x高>:<网址短哈希>``."""
     return (
@@ -100,12 +335,33 @@ def lift_note(lift: Lift, *, source: str | None, url_hash: str) -> str:
 
 
 async def cached_sizes(store: ResourceStore, urls: Sequence[str]) -> dict[str, Size | None]:
-    """资源缓存里已有文件的尺寸 (EXIF 转正后); 没缓存 / 读不出的记 ``None``. 只读本地, 不联网."""
+    """资源缓存里已有文件的尺寸 (EXIF 转正后, 超分之前); 没缓存 / 读不出的记 ``None``. 只读本地, 不联网."""
     out: dict[str, Size | None] = {}
     for url in dict.fromkeys(urls):
         path = await store.resolve(url)
-        out[url] = await asyncio.to_thread(probe_oriented_size, path) if path is not None else None
+        size = await asyncio.to_thread(probe_oriented_size, path) if path is not None else None
+        if size is not None and (record := await store.get_by_url(url)) is not None:
+            size = _before_upscale(record.meta, size)
+        out[url] = size
     return out
+
+
+async def placeholder_urls(store: ResourceStore, urls: Sequence[str]) -> set[str]:
+    """资源缓存里打了占位图标记的网址."""
+    out: set[str] = set()
+    for url in dict.fromkeys(urls):
+        record = await store.get_by_url(url)
+        if record is not None and isinstance((record.meta or {}).get(META_PLACEHOLDER), dict):
+            out.add(url)
+    return out
+
+
+def _before_upscale(meta: object, size: Size) -> Size:
+    """早先超分是就地覆盖的 (``meta.sr`` 只记倍率): 按倍率除回, 免得放大过的小图过了门槛."""
+    sr = meta.get("sr") if isinstance(meta, dict) else None
+    if not isinstance(sr, dict) or "file" in sr or not isinstance(scale := sr.get("scale"), int) or scale <= 0:
+        return size
+    return size[0] // scale, size[1] // scale
 
 
 async def poster_crop_origin(store: ResourceStore, poster_urls: Sequence[str]) -> str | None:

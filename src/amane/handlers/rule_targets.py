@@ -687,6 +687,15 @@ async def _borrowed_name_pages(repo: Repository, actor_ids: Sequence[int]) -> se
     return found
 
 
+async def _xslist_works_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 存着带作品表的 xslist 演员页的."""
+    return {
+        actor.id
+        for actor in await repo.get_actors(actor_ids)
+        if actor.id is not None and ((actor.raw or {}).get("xslist") or {}).get("film_numbers")
+    }
+
+
 MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]] = {
     "PR425-cast2": _costar_pages,
     "lineage-sources": _unmatched_records,
@@ -723,6 +732,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-cast-miscredit": _miscredited_names,
     "actor-borrowed-name": _borrowed_name_pages,
     "actor-page-own-rows": _outdated_own_rows,
+    "actor-xslist-works": _xslist_works_pages,
     "actor-minnano-overview-keep": _changed_minnano_overviews,
 }
 

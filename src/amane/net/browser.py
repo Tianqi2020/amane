@@ -33,6 +33,7 @@ from ..secret_scrub import redact_proxy
 from .backends import MODULE_BACKENDS, module_available
 from .bsk import BskBackend
 from .challenge import ChallengeMemory, pause_bypass
+from .clearance_gate import DirectAccess  # (fork)
 from .errors import (
     BROWSER_PAUSED_DETAIL,
     SELECTOR_TIMEOUT,
@@ -495,6 +496,29 @@ class BrowserPool:
             return True
         solver = self._instances.get(BrowserBackendName.SOLVER)
         return isinstance(solver, SolverBackend) and solver.has_clearance(scope)
+
+    # (fork) 见 ``net.clearance_gate``: 过盾记录在 solver 后端手里
+    def solver_reuse_allowed(self, scope: str) -> bool:
+        if not self._solver_url or self._closed:
+            return False
+        solver = self._instance(BrowserBackendName.SOLVER)
+        return isinstance(solver, SolverBackend) and solver.direct_reuse_allowed(scope)
+
+    def solver_access(self, scope: str, url: str, proxy: str | None) -> DirectAccess | None:
+        if not self._solver_url or self._closed:
+            return None
+        solver = self._instance(BrowserBackendName.SOLVER)
+        return solver.direct_access(scope, url, proxy) if isinstance(solver, SolverBackend) else None
+
+    def solver_access_ok(self, scope: str, access: DirectAccess) -> None:
+        solver = self._instances.get(BrowserBackendName.SOLVER)
+        if isinstance(solver, SolverBackend):
+            solver.direct_access_ok(scope, access)
+
+    def solver_access_rejected(self, scope: str, access: DirectAccess, reason: str) -> None:
+        solver = self._instances.get(BrowserBackendName.SOLVER)
+        if isinstance(solver, SolverBackend):
+            solver.direct_access_rejected(scope, access, reason)
 
     def rebind_web_client(self, web_client: WebClient) -> None:
         """热重建复用本实例时同步新的 HTTP 通道 (solver 经它出站)."""
@@ -1300,6 +1324,9 @@ class SolverBackend:
                 )
         self._clearance_quick_failures: dict[str, int] = {}
         self._clearance_disabled: dict[str, float] = {}  # 来源 -> 冷却到期时刻 (monotonic)
+        # (fork) 页面以外的直连 (图片下载) 单独计数与冷却: 图片被拒不影响取页面复用过盾记录
+        self._direct_failures: dict[str, int] = {}
+        self._direct_disabled: dict[str, float] = {}
         self._web_provider = web_provider
         self._url = url.rstrip("/")
         self._default_timeout = default_timeout
@@ -1315,6 +1342,51 @@ class SolverBackend:
 
     def has_clearance(self, scope: str) -> bool:
         return self._reuse_clearance and scope in self._clearances and not self._reuse_disabled(scope)
+
+    # (fork) 页面以外的直连 (图片下载) 借用同一份过盾记录, 见 ``net.clearance_gate``
+    def direct_reuse_allowed(self, scope: str) -> bool:
+        """现在许不许图片直连借用过盾记录: 设置开着, 取页面与图片两个熔断都不在冷却中. 不许时也不必去过盾."""
+        if not self._reuse_clearance or self._reuse_disabled(scope):
+            return False
+        until = self._direct_disabled.get(scope)
+        if until is None:
+            return True
+        if self._monotonic() < until:
+            return False
+        del self._direct_disabled[scope]
+        self._direct_failures[scope] = _CLEARANCE_BREAKER_LIMIT - 1
+        return True
+
+    def direct_access(self, scope: str, url: str, proxy: str | None) -> DirectAccess | None:
+        clearance = self._clearances.get(scope) if self.direct_reuse_allowed(scope) else None
+        host = urlsplit(url).hostname
+        if clearance is None or not host:
+            return None
+        impersonate = clearance_impersonate(clearance.user_agent)
+        cookies = {c["name"]: c["value"] for c in filter_clearance_cookies(clearance.cookies, host)}
+        if impersonate is None or not cookies:
+            return None
+        return DirectAccess(cookies, clearance.user_agent, impersonate, proxy or self._reuse_proxy, clearance)
+
+    def direct_access_ok(self, scope: str, access: DirectAccess) -> None:
+        if isinstance(access.token, _Clearance):
+            access.token.reused = True
+            self._clearance_quick_failures.pop(scope, None)
+            self._direct_failures.pop(scope, None)
+
+    def direct_access_rejected(self, scope: str, access: DirectAccess, reason: str) -> None:
+        clearance = access.token
+        if not isinstance(clearance, _Clearance):
+            return
+        current = self._clearances.get(scope) is clearance
+        self._drop_clearance(scope, clearance, reason, count=False)
+        if not current or self._expired(clearance):
+            return
+        failures = self._direct_failures.get(scope, 0) + 1
+        self._direct_failures[scope] = failures
+        if failures >= _CLEARANCE_BREAKER_LIMIT:
+            self._direct_disabled[scope] = self._monotonic() + _CLEARANCE_BREAKER_COOLDOWN_S
+            logger.warning("direct downloads with clearance paused for scope", scope=scope, failures=failures)
 
     async def get_page(
         self,
@@ -1757,7 +1829,15 @@ class SolverBackend:
         self._clearance_quick_failures.pop(scope, None)
         return text, None
 
-    def _drop_clearance(self, scope: str, clearance: _Clearance, reason: str, *, expected: bool = True) -> None:
+    def _expired(self, clearance: _Clearance) -> bool:
+        """(fork) 放久了自然过期: 只是重新拿一个, 不说明出口或指纹对不上."""
+        return self._monotonic() - clearance.obtained_at >= _CLEARANCE_MAX_AGE_S or (
+            clearance.expires_at is not None and time.time() >= clearance.expires_at
+        )
+
+    def _drop_clearance(
+        self, scope: str, clearance: _Clearance, reason: str, *, expected: bool = True, count: bool = True
+    ) -> None:
         current = self._clearances.get(scope) is clearance
         if current:
             del self._clearances[scope]
@@ -1771,13 +1851,11 @@ class SolverBackend:
             logger.warning(
                 "solver clearance reuse raised unexpectedly; falling back to solver", scope=scope, reason=reason
             )
-        if not current or clearance.reused:
+        if not current or clearance.reused or not count:  # (fork) count=False: 只作废, 不计取页面的熔断
             # 同一条 clearance 被并发请求同时判失效时, 只有第一个 (实际作废它的) 计入熔断.
             return
-        if self._monotonic() - clearance.obtained_at >= _CLEARANCE_MAX_AGE_S or (
-            clearance.expires_at is not None and time.time() >= clearance.expires_at
-        ):
-            return  # (fork) 放久了自然过期: 只是重新拿一个, 不说明出口或指纹对不上
+        if self._expired(clearance):
+            return
         failures = self._clearance_quick_failures.get(scope, 0) + 1
         self._clearance_quick_failures[scope] = failures
         if failures >= _CLEARANCE_BREAKER_LIMIT and scope not in self._clearance_disabled:

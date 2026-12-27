@@ -4,6 +4,7 @@ WebClient 不依赖 observability; 由 observability.recorder 在导入时
 ``bind_http_recorder_lookup(get_recorder)`` 注入查找函数.
 """
 
+import re
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
@@ -121,3 +122,46 @@ def emit_response(method: str, url: str, resp: Response) -> None:
         body=body,
         rendered=False,
     )
+
+
+# --- (fork) 这次请求用的出口名 (记进第一层; 只是名字, 不含代理地址、端口、账号) ---
+
+_last_exit_ctx: ContextVar[tuple[str, str] | None] = ContextVar("last_exit", default=None)
+"""本任务里最近一次真发出的请求: (网址, 出口名)."""
+_ADDRESS_LIKE = re.compile(r"://|@|/|:\d|\d{1,3}(\.\d{1,3}){3}")
+
+
+def safe_exit_label(name: str | None) -> str | None:
+    """出口名; 长得像地址 (带协议、账号、端口、IP) 的不记."""
+    if not name or len(name) > 60 or _ADDRESS_LIKE.search(name):
+        return None
+    return name
+
+
+def note_exit(url: str, name: str | None) -> None:
+    """``WebClient`` 发出请求前调."""
+    label = safe_exit_label(name)
+    _last_exit_ctx.set(None if label is None else (url, label))
+
+
+def clear_exit() -> None:
+    _last_exit_ctx.set(None)
+
+
+def last_exit() -> str | None:
+    found = _last_exit_ctx.get()
+    return found[1] if found else None
+
+
+def exit_for(url: str) -> str | None:
+    """最近一次请求就是这个网址时它的出口名."""
+    found = _last_exit_ctx.get()
+    return found[1] if found and found[0] == url else None
+
+
+def take_exit(url: str) -> str | None:
+    """同 ``exit_for``, 取走: 一次请求只记给一条下载记录."""
+    label = exit_for(url)
+    if label is not None:
+        _last_exit_ctx.set(None)
+    return label

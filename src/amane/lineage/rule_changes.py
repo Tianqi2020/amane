@@ -479,6 +479,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         affected_only=True,
     ),
     RuleChange(
+        id="actor-xslist-works",
+        title="xslist 演员页的作品表在身份判断里与别的站同等算数 (生日、身材的处理不变)",
+        effective_at=datetime(2026, 12, 27, 8, 30, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
+    RuleChange(
         id="actor-minnano-overview-keep",
         title="minnano 简介只去掉评论和猜测, 其余照原文保留",
         effective_at=datetime(2026, 12, 27, 21, 30, tzinfo=UTC),

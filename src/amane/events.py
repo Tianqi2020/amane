@@ -93,7 +93,7 @@ class TaskGroupUpdateThrottle:
     """分组计数变化的合并节流.
 
     任务起止时 ``mark(group_id)`` 只登记; 窗口 (默认 1.5 秒) 到点后把期间变化过的组合成一条
-    ``task_group.updated`` (``group_ids``) 广播, 同一组每窗口至多出现一次. 落地前先调 ``before_emit``
+    ``task_group.updated`` (``group_ids``, 给了 ``pending`` 时另带 ``pending_task_types``) 广播, 同一组每窗口至多出现一次. 落地前先调 ``before_emit``
     (用来校正组的缓存状态), 它出错不影响广播.
     """
 
@@ -103,10 +103,12 @@ class TaskGroupUpdateThrottle:
         *,
         interval: float = GROUP_UPDATE_INTERVAL,
         before_emit: Callable[[list[int]], Awaitable[None]] | None = None,
+        pending: Callable[[list[int]], Awaitable[dict[int, list[str]]]] | None = None,  # (fork)
     ) -> None:
         self._bus = bus
         self._interval = interval
         self._before_emit = before_emit
+        self._pending_types = pending  # (fork) 各组还没做完的任务类型
         self._pending: set[int] = set()
         self._flusher: asyncio.Task[None] | None = None
         self._flushing = False
@@ -139,7 +141,14 @@ class TaskGroupUpdateThrottle:
                     await self._before_emit(ids)
                 except Exception:
                     logger.warning("task group status refresh failed", exc_info=True)
-            await self._bus.emit(EventType.TASK_GROUP_UPDATED, {"group_ids": ids})
+            data: dict[str, object] = {"group_ids": ids}
+            if self._pending_types is not None:  # (fork) 前端据此等相关类型做完才重取现算的列表
+                try:
+                    found = await self._pending_types(ids)
+                    data["pending_task_types"] = {str(gid): types for gid, types in found.items()}
+                except Exception:
+                    logger.warning("task group pending types check failed", exc_info=True)
+            await self._bus.emit(EventType.TASK_GROUP_UPDATED, data)
         finally:
             self._flushing = False
 

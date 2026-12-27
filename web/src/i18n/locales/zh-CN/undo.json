@@ -40,6 +40,7 @@
     "partial": "已撤销 {{value}} 项, 有内容没能改回, 见「日志与数据 › 修改记录」"
   },
   "tables": {
+    "source_gaps": "暂时找不到记录",
     "metadata": "影片",
     "actors": "演员",
     "directors": "导演",
@@ -144,6 +145,13 @@
     "reverted": "恢复了 {{value}} 项"
   },
   "columns": {
+    "item": "资料项",
+    "state": "状态",
+    "considered": "已处理过的来源",
+    "classified_at": "开始找不到的时间",
+    "auto_retries": "按时间再试次数",
+    "failed_retries": "暂时失败再试次数",
+    "last_retry_cause": "上次再试原因",
     "action": "动作",
     "activated_at": "启用时间",
     "actor_id": "演员编号",
@@ -526,6 +534,7 @@
     "SOURCES_BACKFILL": "补全来源库",
     "SOURCES_PAGES_CHECK": "核对页面原文",
     "LINEAGE_BACKFILL": "补记第二层",
+    "SOURCE_GAP_SCAN": "盘点暂时找不到的资料",
     "OUTPUTS_CHECK": "核对成果清单",
     "OUTPUTS_STALE_CHECK": "检查 NFO 是否过期",
     "RECOMPUTE": "离线重算",

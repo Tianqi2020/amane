@@ -87,8 +87,8 @@
         "sample": "缺 2 项"
       },
       "source_none": {
-        "name": "来源没有",
-        "sample": "来源没有",
+        "name": "暂时找不到",
+        "sample": "暂时找不到",
         "note": "缺的项各站都没有"
       },
       "discarded": {
