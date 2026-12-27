@@ -783,3 +783,15 @@ async def test_generic_names_chained_to_another_person_are_picked(repo: Reposito
             ],
         )
     assert await ACTOR_TARGETS["actor-generic-chain"](repo, ids) == {ids[0]}
+
+
+@pytest.mark.asyncio
+async def test_nfo_sourced_tags_are_the_only_ones_recomputed(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    lineage, sources = layers
+    old = await repo.upsert_metadata(number="ZZT-001", tags=["剧情"], field_sources={"tags": "local_nfo"})
+    await repo.upsert_metadata(number="ZZT-002", tags=["剧情"], field_sources={"tags": "r18dev:jp"})
+    assert await movie_targets(["nfo-tags-unused"], repo, lineage, sources) == {old.id}
+    plot = await repo.upsert_metadata(number="ZZT-003", plot="旧", field_sources={"plot": "local_nfo"})
+    assert await movie_targets(["nfo-values-web-found"], repo, lineage, sources) == {old.id, plot.id}

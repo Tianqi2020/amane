@@ -61,6 +61,7 @@ from ..aggregate.maker_composite import MakerLexicon
 from ..aggregate.models import FetchAttempt, ObservationCollector, SiteObservation
 from ..aggregate.pinned import pinned_urls  # (fork)
 from ..aggregate.reconcile import (
+    NFO_NEVER_FIELDS,
     RECONCILE_FIELDS,
     FieldComparison,
     FieldValue,
@@ -4728,7 +4729,8 @@ def _unsupplied_kept_fields(
 ) -> list[MetadataField]:
     """(fork) 已有条目里网上来源一个都没给值的字段: 保持库里现值 (不覆盖、不清空、不改记来源), 就地把库里的值与来源填回 ``result``, 返回这些字段
     (写库时列入 ``keep_fields``). 旧 NFO 不是可信来源 (用户 2026-12-19 定): 不拿它供值, 也不因为它不算数就把库里已有的值清掉; 只有网上来源给了值
-    才替换. 「给了值」看这次聚合用的网上快照里该字段链 (``chains``) 上的站 (不含旧 NFO 与这次被排除 / 搁置的站): 有站给了值却被规则挡下
+    才替换. 例外 (清单 A-17): 库里的值取自旧 NFO, 而网上找得到这部片 (有没被排除的网上快照) 时不保持, 网上没给就留空; 网上一个来源都
+    找不到的片才保持 (标签除外, A-41). 「给了值」看这次聚合用的网上快照里该字段链 (``chains``) 上的站 (不含旧 NFO 与这次被排除 / 搁置的站): 有站给了值却被规则挡下
     (属性类标签、厂牌抄片商之类) 算给了值, 照规则的结果写; 链外的兜底站 / 存档站只补它被允许补的字段 (例如只补片长), 它快照里别的字段不算.
     库里值的来源站这次被排除 / 搁置 (另一部片) 时不保持. ``skip`` 是锁着 / 范围外的字段 (锁名), 它们本来就不动."""
     if prior is None or prior.id is None:
@@ -4757,6 +4759,8 @@ def _unsupplied_kept_fields(
         source = stored_sources.get(name)
         if source:
             site = source.split(",")[0].split(":", 1)[0]
+            if site == NFO_SOURCE and (online or field in NFO_NEVER_FIELDS):
+                continue  # (fork) 旧 NFO 的值: 网上找得到这部片时任何字段都不保持 (清单 A-17); 标签找不到也不保持 (A-41)
             snapshot = (prior.raw or {}).get(source) or (prior.raw or {}).get(site)
             if site in barred or source in barred or site_state(snapshot) in BARRED_STATES or conflict_barred(snapshot):
                 continue  # 库里的值取自这次判为另一部片的站: 不保持

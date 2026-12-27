@@ -199,6 +199,20 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                 if metadata_id is not None and raw:
                     yield metadata_id, tags or [], raw
 
+    async def metadata_ids_sourced_from(self, site: str, field: str | None = None) -> set[int]:
+        """没弃置、``field`` (不给: 任一字段) 的取值来源记为 ``site`` (含带语言后缀的键) 的影片 id."""
+        clause = text(
+            "EXISTS (SELECT 1 FROM json_each(metadata.field_sources) AS s WHERE (:field IS NULL OR s.key = :field)"
+            " AND (s.value = :site OR s.value LIKE :site || ':%'))"
+        )
+        async with self._session() as session:
+            rows = await session.exec(
+                select(col(Metadata.id)).where(
+                    col(Metadata.discarded_at).is_(None), clause.bindparams(site=site, field=field)
+                )
+            )
+            return {i for i in rows.all() if i is not None}
+
     async def iter_image_urls(self) -> AsyncIterator[tuple[int, list[str]]]:
         """(fork) 没弃置影片的全部图片网址 (封面 / 海报 / 预告片 / 各组剧照): (id, 网址), 按 id 分批读."""
         last = 0

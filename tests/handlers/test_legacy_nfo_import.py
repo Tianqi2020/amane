@@ -32,6 +32,8 @@ NFO = """<?xml version="1.0" encoding="UTF-8"?>
   <plot>旧简介</plot>
   <studio>片商</studio>
   <actor><name>演员甲</name></actor>
+  <tag>剧情</tag>
+  <genre>美少女·4P</genre>
 </movie>
 """
 
@@ -159,14 +161,71 @@ def test_release_is_compared_like_any_other_field_and_never_ruled_by_order() -> 
     assert str(meta.release) == "2025-07-24" and meta.field_sources["release"] == "dmm"
 
 
+def test_nfo_tags_are_never_compared_or_filled() -> None:
+    """旧 NFO 的标签一概不用 (用户 12-27): 网上没有来源、或网上没给标签时都不比对、不补."""
+    nfo = MediaMetadata(number="ABC-123", tags=["剧情", "3P・4P"])
+    for online in (None, AggregatedMetadata(number="ABC-123")):
+        comparisons = reconcile(nfo, online, {})
+        assert F.TAGS not in {c.field for c in comparisons}
+        meta = AggregatedMetadata(number="ABC-123")
+        fill_missing(meta, comparisons)
+        assert meta.tags == [] and "tags" not in meta.field_sources
+
+
+@pytest.mark.asyncio
+async def test_aggregate_from_the_nfo_alone_takes_no_tags() -> None:
+    """全部网上来源都没结果、只剩旧 NFO 单站聚合时, 标题取它, 标签不取."""
+    from amane.aggregate import aggregate
+    from amane.aggregate.engine import compile_priority
+    from amane.crawlers.models import SearchQuery
+    from amane.enums import SiteName
+
+    class NfoCrawler:
+        async def fetch(self, query, options=None) -> MediaMetadata | None:
+            return MediaMetadata.model_validate({"number": "ABC-123", "title": "旧标题", "tags": ["剧情"]})
+
+    result = await aggregate(
+        SearchQuery(number="ABC-123", content_type=ContentType.CENSORED),
+        {SiteName.LOCAL_NFO: NfoCrawler()},
+        compile_priority([SiteName.LOCAL_NFO], {}, {}),
+        {},
+        None,
+    )
+    assert result.metadata.title == "旧标题"
+    assert result.metadata.tags == [] and "tags" not in result.field_sources
+
+
+@pytest.mark.parametrize(("stored_source", "kept"), [("local_nfo", False), ("dmm", True)])
+def test_stored_tags_taken_from_the_nfo_are_not_kept(stored_source: str, kept: bool) -> None:
+    from amane.aggregate import AggregateResult
+    from amane.db.models import Metadata
+    from amane.handlers.scrape import _unsupplied_kept_fields
+
+    result = AggregateResult(
+        metadata=AggregatedMetadata(number="ABC-123"),
+        field_sources={},
+        failed_sites=[],
+        sites_queried=[],
+        raw={"javdb": {"title": "t"}},
+        log="",
+    )
+    prior = Metadata(id=1, number="ABC-123", tags=["剧情"], field_sources={"tags": stored_source})
+    out = _unsupplied_kept_fields(result, prior, {F.TAGS: ["javdb", "dmm"]})
+    assert (F.TAGS in out) is kept
+    assert list(result.metadata.tags) == (["剧情"] if kept else [])
+
+
 @pytest.mark.parametrize(
     ("raw", "excluded", "stored_source", "kept"),
     [
-        pytest.param({"javdb": {"title": "t"}}, [], "local_nfo", True, id="链上的站都没给简介: 保持"),
+        pytest.param({"javdb": {"title": "t"}}, [], "dmm", True, id="链上的站都没给简介: 保持"),
+        pytest.param({"javdb": {"title": "t"}}, [], "local_nfo", False, id="网上找得到: 旧 NFO 的值不保持"),
+        pytest.param({}, [], "local_nfo", True, id="网上一个来源都找不到: 旧 NFO 的值照旧"),
+        pytest.param({"local_nfo": {"plot": "旧NFO"}}, [], "local_nfo", True, id="只有旧 NFO 快照: 照旧"),
         pytest.param(
             {"javdb": {"title": "t"}, "wayback_mgstage": {"plot": "存档的简介"}},
             [],
-            "local_nfo",
+            "dmm",
             True,
             id="只有链外的存档站快照里有简介 (它只补片长): 仍算没给, 保持",
         ),
@@ -208,6 +267,23 @@ def test_unsupplied_kept_fields(raw: dict, excluded: list, stored_source: str, k
 
 
 @pytest.mark.asyncio
+async def test_a_web_found_film_loses_the_plot_imported_from_the_nfo_and_gets_no_lock(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """清单 A-17: 网上找得到、各站都没给简介, 以前从旧 NFO 导入的简介撤下; 不加任何锁."""
+    await repo.upsert_metadata(number="ABC-123", plot="旧简介", field_sources={"plot": "local_nfo"})
+    handler = _handler(repo, resource_store, OnlineCrawler())
+
+    result = await handler.handle(_payload(await _media(repo, tmp_path)))
+
+    assert result.success is True
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None
+    assert meta.plot is None and "plot" not in meta.field_sources
+    assert meta.locked_fields == [] and meta.user_locked_fields == []
+
+
+@pytest.mark.asyncio
 async def test_online_value_wins_and_nothing_goes_to_review_or_the_model(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
@@ -224,6 +300,7 @@ async def test_online_value_wins_and_nothing_goes_to_review_or_the_model(
     assert meta.field_sources["title"] != "local_nfo" and "plot" not in meta.field_sources
     assert meta.locked_fields == [] and spy.calls == []
     assert "local_nfo" in meta.raw
+    assert meta.tags == []  # 网上没给标签也不取旧 NFO 的 (含拼坏的 X·4P 拆出来的)
     _, total = await repo.list_nfo_reviews(metadata_id=meta.id)
     assert total == 0
     assert result.result is not None and result.result.legacy_nfo is not None
@@ -245,6 +322,8 @@ async def test_offline_takes_the_nfo_fields_but_not_the_cast(
     assert meta is not None
     assert (meta.title, meta.actors) == ("中文标题", [])
     assert meta.field_sources["title"] == "local_nfo"
+    assert meta.tags == [] and "tags" not in meta.field_sources  # 旧 NFO 的标签一概不用 (A-41)
+    assert meta.raw["local_nfo"]["tags"]  # 第一层快照照留
     rows, _ = await repo.list_nfo_reviews()
     assert rows == []
     from amane.db.completeness import ActorsUnknown, actors_unknown
@@ -363,12 +442,14 @@ async def test_no_web_source_keeps_existing_values(
 @pytest.mark.parametrize(
     ("stored_source", "with_nfo", "stored_plot", "expected_plot"),
     [
-        pytest.param("local_nfo", True, "库里简介", "库里简介", id="库里简介取自旧 NFO"),
+        pytest.param("wayback_dmm", True, "库里简介", "库里简介", id="库里简介取自旧 NFO"),
         pytest.param("wayback_dmm", False, "库里简介", "库里简介", id="库里简介的来源站这次没有快照"),
         # 保持的库里值同样按现行规则去宣传套话 (库里留着的是规则改之前的写法), 来源照旧
-        pytest.param("local_nfo", True, "库里简介。 *本作品中没有18岁以下的表演者。", "库里简介。", id="年龄声明去掉"),
         pytest.param(
-            "local_nfo",
+            "wayback_dmm", True, "库里简介。 *本作品中没有18岁以下的表演者。", "库里简介。", id="年龄声明去掉"
+        ),
+        pytest.param(
+            "wayback_dmm",
             False,
             "库里简介。\n\n[*图像和音频可能会失真，但这不是产品本身的缺陷，请理解]*",
             "库里简介。",
@@ -383,7 +464,7 @@ async def test_no_web_source_keeps_existing_values(
         ),
         # 特典标注同样去掉 (R-24)
         pytest.param(
-            "local_nfo",
+            "wayback_dmm",
             True,
             "库里简介。【附MGS专属特典视频】40分钟",
             "库里简介。",
@@ -391,7 +472,11 @@ async def test_no_web_source_keeps_existing_values(
         ),
         # 只有套话: 去完为空, 保持库里原值 (不清空)
         pytest.param(
-            "local_nfo", True, "*本作品中没有18岁以下的表演者。", "*本作品中没有18岁以下的表演者。", id="去完为空不清空"
+            "wayback_dmm",
+            True,
+            "*本作品中没有18岁以下的表演者。",
+            "*本作品中没有18岁以下的表演者。",
+            id="去完为空不清空",
         ),
     ],
 )
@@ -465,3 +550,18 @@ async def test_dates_never_use_the_nfo_when_online_has_one(
     meta = await repo.get_metadata_by_number("ABC-123")
     assert meta is not None and str(meta.release) == "2025-07-24"
     assert meta.field_sources["release"] != "local_nfo"
+
+
+@pytest.mark.parametrize(
+    ("source", "title_changes", "lost"), [("local_nfo", False, False), ("dmm", False, True), ("local_nfo", True, True)]
+)
+def test_dropping_an_nfo_value_is_adopted_automatically(source: str, title_changes: bool, lost: bool) -> None:
+    """撤下旧 NFO 的值不算丢值; 同时换了标题 (像换了片) 的留给人审."""
+    from amane.db.models import Metadata
+    from amane.handlers.rule_rerun import lost_fields
+    from amane.lineage.recompute import _nfo_dropped
+
+    stored = Metadata(number="ABC-123", plot="旧", field_sources={"plot": source})
+    detail = {"plot": {"stored": "旧", "candidate": None, **_nfo_dropped(stored, "plot", None)}}
+    changed = ["plot", "title"] if title_changes else ["plot"]
+    assert (lost_fields(detail, changed) == ["plot"]) is lost
