@@ -11,7 +11,8 @@
 (取到过快照或明确查无都算答复过); 每位演员每站只排一次 (请求失败的由 ``actor_retry`` 重排). DMM 官方演员档案很少补得到, 别的站都问过了才问它, 排最后.
 
 空闲补抓 (``queue_actor_idle_backfill``, 用户 12-27): 平时按需跳过的站 (``IDLE_SITES``: javdb 按需, avwiki_perfect 只填空按需) 在没有正常刮削时
-补问缺它快照的演员; 不受缺项补问开关约束, 预算用法与缺项补问相同 (``SiteAllowance``), 每位演员每站只排一次.
+补问缺它快照的演员; 受缺项补问开关 ``scraping.online_backfill`` 管 (关掉后排着的也不发请求), 预算用法与缺项补问相同 (``SiteAllowance``),
+每位演员每站只排一次.
 
 任务不带 ``no_organize`` 以外的后继 (补抓只为填资料, 不排整理); 优先级低于失败重试. 新站存量补抓 (``queue_site_backfill``) 更低 (``SITE_BACKFILL_PRIORITY``):
 排在失败重试、成批离线重算等其它低优先任务之后.
@@ -271,6 +272,11 @@ async def queue_avbase_renamed_backfill(repo: Repository, hot: HotSettings, *, g
     return len(ids)
 
 
+def idle_mark(actor_id: int, site: str) -> str:
+    """「空闲时已为这位演员排过这个站」的标记."""
+    return f"{IDLE_MARK}:{actor_id}:{site}"
+
+
 def page_mark(site: str, actor_id: int) -> str:
     """「为了留存原页请求过这位演员在 ``site`` 的页」的标记, 与 ``avbase_credit_mark`` 同一张表."""
     return f"{site}_page:{actor_id}"
@@ -410,6 +416,7 @@ async def queue_actor_gap_backfill(
             if site not in have
             and site not in off
             and f"{GAP_MARK}:{actor_id}:{site}" not in origins
+            and idle_mark(actor_id, site) not in origins  # 空闲补抓排过的不重复问
             and attempts.get((actor_id, site), ("", None))[0] != "miss"
             and (site not in with_id or actor_id in with_id[site])
         ]
@@ -465,11 +472,13 @@ async def queue_actor_idle_backfill(
 ) -> int:
     """空闲时给缺 ``IDLE_SITES`` 快照的演员各排一条只问这些站的最低优先级刮削; 返回排了几位.
 
+    缺项补问开关 ``scraping.online_backfill`` 关着时不排.
+
     不排: 有快照的 (过期重抓另有规则)、最近一次答「没有」的、有失败重试记录的 (由 ``actor_retry`` 排)、空闲补抓或缺项补问排过的、
     已有演员刮削在排队或运行的. 优先级 ``SITE_BACKFILL_PRIORITY``: 之后来的正常任务在工作位和限速门前都排在它前面."""
     cfg = hot.actor_scraping
     sites = [site for site in IDLE_SITES if site in cfg.profile_sites]
-    if not (cfg.auto_scrape and sites):
+    if not (cfg.auto_scrape and hot.scraping.online_backfill and sites):
         return 0
     active = [TaskStatus.QUEUED, TaskStatus.RUNNING]
     if await repo.count_tasks(active, [TaskType.SCRAPE, TaskType.ACTOR_SCRAPE], min_priority=NORMAL_PRIORITY):
@@ -499,7 +508,7 @@ async def queue_actor_idle_backfill(
             if (
                 actor_id not in busy
                 and (actor_id, site) not in noted
-                and f"{IDLE_MARK}:{actor_id}:{site}" not in origins
+                and idle_mark(actor_id, site) not in origins
                 and f"{GAP_MARK}:{actor_id}:{site}" not in origins
             ):
                 wanted.setdefault(actor_id, []).append(site)
@@ -525,12 +534,12 @@ async def queue_actor_idle_backfill(
     with as_system_origin():
         await repo.create_tasks(
             TaskType.ACTOR_SCRAPE,
-            [ActorScrapePayload(actor_id=i, only_sites=found, no_organize=True) for i, found in picked],
+            [ActorScrapePayload(actor_id=i, only_sites=found, no_organize=True, backfill=True) for i, found in picked],
             priority=SITE_BACKFILL_PRIORITY,
         )
     now = datetime.now(UTC)
     for actor_id, found in picked:
         for site in found:
-            await repo.record_site_backfill(f"{IDLE_MARK}:{actor_id}:{site}", origin="idle", actors=1, now=now)
+            await repo.record_site_backfill(idle_mark(actor_id, site), origin="idle", actors=1, now=now)
     logger.info("actor idle backfill queued", actors=len(picked))
     return len(picked)

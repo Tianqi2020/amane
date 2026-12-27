@@ -23,7 +23,7 @@ archive_budget, javlibrary 的 fetch_timeout; 它们本来就不计入站点健�
 - 只补抓这个站 (``only_sites``) 且一律不整理 (``no_organize``).
 
 同一个定时检查每 ``CHECK_SECONDS`` 另跑一次缺项影片与演员的低优先级补问 (``handlers/online_check.py`` / ``actor_site_backfill.py``);
-每一轮还做一次演员资料的空闲补抓 (``actor_site_backfill.queue_actor_idle_backfill``, 只看有没有正常优先级的刮削, 不看下面的排队上限).
+缺项补问开关开着时, 每一轮还做一次演员资料的空闲补抓 (``actor_site_backfill.queue_actor_idle_backfill``, 只看有没有正常优先级的刮削, 不看下面的排队上限).
 """
 
 from __future__ import annotations

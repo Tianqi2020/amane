@@ -167,6 +167,7 @@ from .actor_site_backfill import (  # (fork)
     SITE_BACKFILL_PRIORITY,
     avbase_credit_mark,
     avbase_renamed_mark,
+    idle_mark,  # (fork)
     page_mark,
 )
 from .actor_stage_name import StageNameUpdater, is_actor_scraped
@@ -252,6 +253,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
     async def handle(self, payload: ActorScrapePayload) -> TaskResult[ActorScrapeResult]:
         """刮削一个演员; 结束时 (成功、失败、抛错都算, 取消不算) 记下刮削时间, 并给被「演员资料未刮削」挡住的影片补排整理."""
         if payload.backfill and not backfill_run.active(self._config):  # (fork) 开关关掉后排着的补问不发请求
+            # 空闲补抓排的撤掉记录, 开关再打开时能重新排
+            await self._repo.forget_site_backfills([idle_mark(payload.actor_id, str(s)) for s in payload.only_sites])
             off = ActorScrapeResult(
                 actor_id=payload.actor_id, field_sources={}, failed_sites=[], image_count=0, skipped="backfill_off"
             )

@@ -21,6 +21,7 @@ from amane.handlers.actor_site_backfill import (
     KEYED_SITES,
     SITE_BACKFILL_PRIORITY,
     align_site_backfill_priority,
+    idle_mark,
     queue_actor_gap_backfill,
     queue_actor_idle_backfill,
     queue_site_backfill,
@@ -374,19 +375,24 @@ async def test_actor_gaps_ask_only_unasked_sites_once_and_dmm_last(repo: Reposit
     assert await queue_actor_gap_backfill(repo, off) == 0
 
 
+def _idle_hot(actor_scraping: dict[str, object] | None = None) -> HotSettings:
+    """缺项补问开关开着的设置."""
+    return HotSettings.model_validate({"actor_scraping": actor_scraping or {}, "scraping": {"online_backfill": True}})
+
+
 async def test_idle_backfill_asks_the_on_demand_sites_once_at_lowest_priority(repo: Repository) -> None:
-    """缺 javdb / avwiki_perfect 快照的排进同一条任务; 有快照的站不重问; 不受缺项补问开关约束; 每站只排一次."""
+    """缺 javdb / avwiki_perfect 快照的排进同一条任务; 有快照的站不重问; 每站只排一次."""
     both = await _actor(repo, "甲", {"minnano": {"name": "甲"}})
     one = await _actor(repo, "乙", {"javdb": {"name": "乙"}})
     await _actor(repo, "丙", {"javdb": {"name": "丙"}, "avwiki_perfect": {"name": "丙"}})
-    hot = HotSettings()
+    hot = _idle_hot()
     assert await queue_actor_idle_backfill(repo, hot) == 2
     tasks = {t.payload["actor_id"]: t for t in await _queued(repo)}
     assert tasks[both].payload["only_sites"] == ["javdb", "avwiki_perfect"]
     assert tasks[one].payload["only_sites"] == ["avwiki_perfect"]
     for task in tasks.values():
         assert task.priority == SITE_BACKFILL_PRIORITY
-        assert task.payload["no_organize"] is True and not task.payload.get("backfill")
+        assert task.payload["no_organize"] is True and task.payload["backfill"] is True
     await repo.fail_queued_tasks(error="结束")
     assert await queue_actor_idle_backfill(repo, hot) == 0
 
@@ -406,7 +412,7 @@ async def test_idle_backfill_waits_for_normal_scrapes(
     await _actor(repo, "甲", {})
     payload: dict[str, object] = {"actor_id": 9001} if task_type is TaskType.ACTOR_SCRAPE else {"number": "BF-9"}
     await repo.create_task(task_type, payload, priority=priority)
-    assert await queue_actor_idle_backfill(repo, HotSettings()) == queued
+    assert await queue_actor_idle_backfill(repo, _idle_hot()) == queued
 
 
 async def test_idle_backfill_skips_answered_retrying_and_busy_actors(repo: Repository, tmp_path: Path) -> None:
@@ -425,7 +431,7 @@ async def test_idle_backfill_skips_answered_retrying_and_busy_actors(repo: Repos
             await store.record_observations(
                 subject_kind="actor", subject_key=str(actor), actor_id=actor, observations=[], attempts=[attempt]
             )
-        assert await queue_actor_idle_backfill(repo, HotSettings(), store=store) == 1
+        assert await queue_actor_idle_backfill(repo, _idle_hot(), store=store) == 1
     finally:
         await store.close()
     assert {t.payload["actor_id"] for t in await _queued(repo)} == {errored, busy}
@@ -433,8 +439,17 @@ async def test_idle_backfill_skips_answered_retrying_and_busy_actors(repo: Repos
 
 async def test_idle_backfill_respects_switches(repo: Repository) -> None:
     await _actor(repo, "甲", {})
-    off = HotSettings.model_validate({"actor_scraping": {"auto_scrape": False}})
-    assert await queue_actor_idle_backfill(repo, off) == 0
-    without = HotSettings.model_validate({"actor_scraping": {"profile_sites": ["minnano"]}})
-    assert await queue_actor_idle_backfill(repo, without) == 0
+    assert await queue_actor_idle_backfill(repo, HotSettings()) == 0  # 缺项补问开关默认关
+    assert await queue_actor_idle_backfill(repo, _idle_hot({"auto_scrape": False})) == 0
+    assert await queue_actor_idle_backfill(repo, _idle_hot({"profile_sites": ["minnano"]})) == 0
     assert not await _queued(repo)
+    assert await queue_actor_idle_backfill(repo, _idle_hot()) == 1
+
+
+async def test_forgotten_idle_marks_let_the_actor_be_queued_again(repo: Repository) -> None:
+    actor_id = await _actor(repo, "甲", {})
+    assert await queue_actor_idle_backfill(repo, _idle_hot()) == 1
+    await repo.fail_queued_tasks(error="结束")
+    await repo.forget_site_backfills([idle_mark(actor_id, "javdb")])
+    assert await queue_actor_idle_backfill(repo, _idle_hot()) == 1
+    assert [t.payload["only_sites"] for t in await _queued(repo)][-1] == ["javdb"]
