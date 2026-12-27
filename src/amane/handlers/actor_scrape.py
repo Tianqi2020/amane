@@ -146,7 +146,12 @@ from . import (
 from .actor_alias_clean import APPLIED_BY as ALIAS_CLEAN_APPLIED_BY  # (fork)
 from .actor_alias_clean import AliasDrop, AliasRebase, new_batch_id, stored_minnano_work_titles  # (fork)
 from .actor_avatar import pick_avatars  # (fork)
-from .actor_borrowed_name import DECLINE_PREFIX, borrowed_pages, separate_people  # (fork)
+from .actor_borrowed_name import (  # (fork)
+    DECLINE_PREFIX,
+    borrowed_pages,
+    decline_basis,
+    reopen_page_only_declines,
+)
 from .actor_cast_namesake import alike_names, describe_votes, miscredit_merge, namesake_merge, pair_votes  # (fork)
 from .actor_costar_recheck import recheck_costars_for_actor  # (fork)
 from .actor_defer import DEFERRABLE_SITES, QUEUE_CAP_DETAIL, cap_for, deferred_followups, fetch_with_queue_cap  # (fork)
@@ -846,7 +851,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             film_window_start.set(own_films.dates[0] if own_films.dates else None)
         # (fork) 库里已知的编号交给按编号查人的站 (dmm、wikidata、tmdb). 不按站名挑: 漏了哪个站, 只点名它时就没有编号可查、一次都不请求
         if actor.id is not None:
-            known_site_ids.set(known_ids_for(actor.provider_ids, await self._repo.get_actor_site_ids(actor.id)))
+            known_site_ids.set(known_ids_for(actor.provider_ids, {"dmm": await self._repo.get_actor_dmm_ids(actor.id)}))
         known_person.set(
             known_person_of(actor, names, locked=locked_fields_of(actor))
         )  # (fork) 按名字查人时排除同名的别人
@@ -1254,6 +1259,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         if await withdraw_emptied_overview(self._repo, saved, by_site):  # (fork)
             final_overview = None
         await self._decline_borrowed(payload.actor_id, resolution)  # (fork) 要在「失去依据撤回」之前
+        await reopen_page_only_declines(self._repo, payload.actor_id)  # (fork) 只凭各立一页记的「不是同一人」撤回
         gone = [*(a.name for a in withdrawn.plan.aliases), *(d.alias for d in cleaned_aliases)]
         if unlinked := await self._repo.withdraw_unlinked_actor_pending(payload.actor_id, gone):
             rec.info("actor pending pairs lost their link", actor_id=payload.actor_id, withdrawn=unlinked)
@@ -1482,7 +1488,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         present = [meta for meta in results.values() if meta is not None]
         by_others: dict[frozenset[int], FilmRefs] = {}
         costars = await self._repo.get_costar_name_keys(actor_id)
-        dmm_ids = frozenset((await self._repo.get_actor_site_ids(actor_id)).get("dmm", ()))
+        dmm_ids = await self._repo.get_actor_dmm_ids(actor_id)
         for site, meta in results.items():
             if meta is None:
                 continue
@@ -1838,14 +1844,14 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         return left, pairs
 
     async def _decline_borrowed(self, actor_id: int, resolution: Resolution) -> None:
-        """(fork) 撤掉了另一位的页面之后, 两人各有各的页面的, 已有的待审记「不是同一人」(``separate_people``)."""
+        """(fork) 撤掉了另一位的页面之后, 两人各有各的页面且有正面反证的, 已有的待审记「不是同一人」(``decline_basis``)."""
         borrowed = {s: str(who) for s, a in resolution.assessments.items() if (who := a.detail.get("borrowed_name"))}
         for name in sorted(set(borrowed.values())):
             actor = await self._repo.get_actor(actor_id)
             found = await self._repo.get_actors_by_names([name])
             if actor is None or not found or found[0].id == actor_id:
                 continue
-            if (why := await separate_people(self._repo, actor, found[0], without=borrowed)) is None:
+            if (why := await decline_basis(self._repo, actor, found[0], without=borrowed)) is None:
                 continue
             if await self._repo.decline_pending_actor_pair([actor.name, name], f"{DECLINE_PREFIX}{why}"):
                 current().info("actor pair declined: separate pages", actor_id=actor_id, other_id=found[0].id)
@@ -2082,8 +2088,8 @@ def _paused_followup(payload: ActorScrapePayload, sites: Sequence[str]) -> Follo
 def known_ids_for(provider_ids: Mapping[str, str] | None, site_ids: Mapping[str, Collection[str]]) -> dict[str, str]:
     """(fork) 这位演员已知的站点编号 (给 dmm、wikidata 与 tmdb 查人): ``wikidata`` 的 Q 号、``fanza`` 女优编号与 ``tmdb`` 人物编号.
 
-    FANZA 编号先取演员档案里记的 (取自 wikipedia 快照的 P9781), 没有再取影片署名里 DMM 给的 (只有一个编号才用: 两个以上是实体里混了同名的人);
-    r18dev 的编号对应没逐一核对, 不用."""
+    FANZA 编号先取演员档案里记的 (取自 wikipedia 快照的 P9781), 没有再取影片署名给的 (``site_ids["dmm"]``, 调用方传
+    ``Repository.get_actor_dmm_ids``: 含 r18dev 以展示名署名的; 只有一个编号才用: 两个以上是实体里混了同名的人)."""
     out: dict[str, str] = {}
     qid = normalize_id("wikidata", (provider_ids or {}).get("wikidata"))
     if qid:

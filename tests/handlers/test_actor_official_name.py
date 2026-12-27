@@ -31,8 +31,8 @@ class _Repo:
     async def get_actor_official_views(self, actor_id: int) -> tuple[str, list[str], list[Any]]:
         return "旧名字", [], []
 
-    async def get_actor_site_ids(self, actor_id: int) -> dict[str, set[str]]:
-        return {}
+    async def get_actor_dmm_ids(self, actor_id: int) -> frozenset[str]:
+        return frozenset()
 
     async def facet_name_pinned(self, kind: FacetKind, name: str) -> bool:
         return False

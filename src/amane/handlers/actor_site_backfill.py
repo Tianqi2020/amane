@@ -100,7 +100,7 @@ async def _has_site_id(repo: Repository, site: str, actor_id: int, provider_ids:
     keys = _ID_KEYS.get(site, ())
     if any(provider_ids.get(key) for key in keys):
         return True
-    return "fanza" in keys and bool((await repo.get_actor_site_ids(actor_id)).get("dmm"))
+    return "fanza" in keys and bool(await repo.get_actor_dmm_ids(actor_id))
 
 
 async def without_known_misses(repo: Repository, site: str, ids: list[int], ttl: timedelta) -> list[int]:

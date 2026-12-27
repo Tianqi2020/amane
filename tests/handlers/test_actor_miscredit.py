@@ -14,7 +14,14 @@ from amane.db.models import FacetDedupSource, FacetDedupStatus, FacetKind
 from amane.db.repo_types import FacetGroupDraft
 from amane.db.repos import ActorIdentityDraft
 from amane.enums import ActorGender, SiteName
-from amane.handlers.actor_borrowed_name import borrowed_pages, separate_people
+from amane.handlers.actor_borrowed_name import (
+    DECLINE_PREFIX,
+    borrowed_pages,
+    co_listed_films,
+    decline_basis,
+    reopen_page_only_declines,
+    separate_people,
+)
 from amane.handlers.actor_cast_namesake import miscredit_merge
 from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.handlers.actor_stage_name import StageNameUpdater
@@ -285,6 +292,7 @@ async def test_scrape_drops_the_borrowed_page_and_declines_the_pair(repo: Reposi
         source=FacetDedupSource.CAST_NAME,
     )
     assert await repo.add_pending_facet_dedup(draft) is not None
+    await _list_both(repo)
     pages = {**_own_pages(_HERS, "a", ("ZZT-001",)), "minnano": _page(_THEIRS, ident="m")}
     for _ in range(2):  # 再刮一遍结果不变
         await _scrape(repo, hers.id, pages)
@@ -368,3 +376,62 @@ async def test_separate_pages_on_three_groups_decline_the_pair(
     rows, _ = await repo.list_facet_dedup_reviews(kind=FacetKind.ACTOR)
     assert rows[0].status is FacetDedupStatus.REJECTED
     assert await repo.add_pending_facet_dedup(draft) is None  # 判过之后不再提
+
+
+async def _list_both(repo: Repository, source: str = "javbus", *, names: tuple[str, ...] = (_HERS, _OTHER)) -> None:
+    """另一位的一部片里, ``source`` 的出演名单列着 ``names``."""
+    listed: dict[str, object] = {"actors": [{"name": name, "gender": "female"} for name in names]}
+    await repo.upsert_metadata("ZZT-003", actors=[_OTHER], raw={source: listed})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source", "names", "countered"),
+    [
+        ("javbus", (_HERS, _OTHER), True),
+        ("local_nfo", (_HERS, _OTHER), False),  # 旧 NFO 不算
+        ("javbus", (f"{_HERS}（{_OTHER}）",), False),  # 一个条目写两个名字: 当成一个人
+        ("javbus", (_HERS,), False),
+    ],
+)
+async def test_declining_a_pair_needs_both_names_listed_as_two_people(
+    repo: Repository, source: str, names: tuple[str, ...], countered: bool
+) -> None:
+    hers, other = await _borrowed_setup(repo, {"javlibrary": [_HERS]})
+    await _list_both(repo, source, names=names)
+    assert bool(await co_listed_films(repo, hers, other)) is countered
+    assert await separate_people(repo, hers, other) is not None
+    assert (await decline_basis(repo, hers, other) is not None) is countered
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("countered", [False, True])
+async def test_page_only_decline_is_reopened_without_counter_evidence(repo: Repository, countered: bool) -> None:
+    hers, other = await _borrowed_setup(repo, {"javlibrary": [_HERS]})
+    assert hers.id is not None
+    if countered:
+        await _list_both(repo)
+    draft = FacetGroupDraft(kind=FacetKind.ACTOR, names=[_HERS, _OTHER], reason="x", source=FacetDedupSource.CAST_NAME)
+    assert await repo.add_pending_facet_dedup(draft) is not None
+    why = await separate_people(repo, hers, other)
+    assert why is not None
+    assert await repo.decline_pending_actor_pair([_HERS, _OTHER], f"{DECLINE_PREFIX}{why}") == 1
+    assert bool(await reopen_page_only_declines(repo, hers.id)) is not countered
+    [row] = (await repo.list_facet_dedup_reviews(kind=FacetKind.ACTOR))[0]
+    assert row.status is (FacetDedupStatus.REJECTED if countered else FacetDedupStatus.WITHDRAWN)
+    assert (await repo.add_pending_facet_dedup(draft) is None) is countered  # 撤回的以后可再提出
+
+
+@pytest.mark.asyncio
+async def test_r18dev_ids_count_only_when_signed_with_the_display_name(repo: Repository) -> None:
+    credits = [{"name": f"{_HERS}（架空旧名）", "source_person_id": "11"}]
+    borrowed = [{"name": _THEIRS, "source_person_id": "22"}]
+    await repo.upsert_metadata("ZZT-001", actors=[_HERS], raw={"r18dev:jp": {"actors": credits}})
+    await repo.upsert_metadata("ZZT-002", actors=[_HERS], raw={"r18dev:jp": {"actors": borrowed}})
+    actor = await _actor(repo, _HERS)
+    assert actor.id is not None
+    await repo.record_actor_site_ids([(_HERS, "r18dev", "11"), (_HERS, "r18dev", "22")])
+    assert await repo.get_actor_dmm_ids(actor.id) == {"11"}
+    await repo.record_actor_site_ids([(_HERS, "dmm", "33")])  # dmm 的照认; 两套是同一编号, 取并集
+    assert await repo.get_actor_dmm_ids(actor.id) == {"11", "33"}
+    assert (await repo.list_actor_dmm_ids())[actor.id] == {"11", "33"}
