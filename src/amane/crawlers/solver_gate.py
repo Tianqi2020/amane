@@ -10,7 +10,7 @@ import time
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-from ..net.errors import FailureKind, RequestError, RequestFailure, SourceError
+from ..net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -23,6 +23,9 @@ if TYPE_CHECKING:
 _NO_CLEARANCE_COOLDOWN_S = 600.0
 """过盾页打开了仍没拿到记录: 该来源这么久 (秒) 内不再为直连下载去打开它. 取值是我们定的, 与熔断冷却同长."""
 
+_NOT_ASKED = frozenset({FailureReason.RATE_LIMITED, FailureReason.ACCOUNT_SUSPENDED})
+"""限速 / 预算 / 账号停用: 过盾页没打开成, 不算拿不到记录, 不进上面的冷却 (任务取消同样不进)."""
+
 
 class SolverClearanceGate:
     def __init__(
@@ -33,7 +36,9 @@ class SolverClearanceGate:
         self._sites = dict(sites)
         self._view = view
         self._locks: dict[str, asyncio.Lock] = {}
-        self._retry_after: dict[str, float] = {}  # 来源 -> 可再开过盾页的时刻 (monotonic)
+        self._retry_after: dict[
+            str, tuple[float, str]
+        ] = {}  # 来源 -> (可再开过盾页的时刻 (monotonic), 上次为什么没拿到)
 
     def handles(self, host: str) -> bool:
         return host.lower() in self._sites
@@ -47,25 +52,35 @@ class SolverClearanceGate:
         client = self._view(scope)
         try:
             proxy = client.render_proxy(url)
-            found = self._browser.solver_access(scope, url, proxy)
-            if found is None:
-                async with self._locks.setdefault(scope, asyncio.Lock()):  # 一批图同时要: 只验证一次
-                    found = self._browser.solver_access(scope, url, proxy)
-                    if found is None:
-                        self._check_allowed(url, scope)  # 排队期间可能刚熔断
-                        if time.monotonic() < self._retry_after.get(scope, 0.0):
-                            raise _unavailable(url, "no clearance last time, cooling down")
-                        try:
-                            await client.get_html(warmup)
-                            found = self._browser.solver_access(scope, url, proxy)
-                        finally:
-                            if found is None:
-                                self._retry_after[scope] = time.monotonic() + _NO_CLEARANCE_COOLDOWN_S
         except SourceError as exc:
-            raise _unavailable(url, str(exc.reason)) from None
+            raise _unavailable(url, _why(exc)) from exc
+        found = self._browser.solver_access(scope, url, proxy)
         if found is None:
+            async with self._locks.setdefault(scope, asyncio.Lock()):  # 一批图同时要: 只验证一次
+                found = self._browser.solver_access(scope, url, proxy)
+                if found is None:
+                    found = await self._warm_up(url, scope, warmup, client, proxy)
+        return found
+
+    async def _warm_up(self, url: str, scope: str, warmup: str, client: HttpClient, proxy: str | None) -> DirectAccess:
+        self._check_allowed(url, scope)  # 排队期间可能刚熔断
+        until, last = self._retry_after.get(scope, (0.0, ""))
+        if time.monotonic() < until:
+            raise _unavailable(url, f"no clearance last time ({last}), cooling down")
+        try:
+            await client.get_html(warmup)
+        except SourceError as exc:
+            if exc.reason not in _NOT_ASKED:
+                self._cool_down(scope, _why(exc))
+            raise _unavailable(url, _why(exc)) from exc
+        found = self._browser.solver_access(scope, url, proxy)
+        if found is None:
+            self._cool_down(scope, "solver gave no clearance")
             raise _unavailable(url, "solver gave no clearance")
         return found
+
+    def _cool_down(self, scope: str, why: str) -> None:
+        self._retry_after[scope] = (time.monotonic() + _NO_CLEARANCE_COOLDOWN_S, why)
 
     def _check_allowed(self, url: str, scope: str) -> None:
         if not self._browser.solver_reuse_allowed(scope):
@@ -76,6 +91,10 @@ class SolverClearanceGate:
 
     def rejected(self, url: str, access: DirectAccess, reason: str) -> None:
         self._browser.solver_access_rejected(self._site(url)[0], access, reason)
+
+
+def _why(exc: SourceError) -> str:
+    return f"{exc.reason}: {exc.detail}" if exc.detail else str(exc.reason)
 
 
 def _unavailable(url: str, why: str) -> RequestError:

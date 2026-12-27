@@ -1,7 +1,7 @@
 """(fork) javdb 预告地址按需取 (详情页改版后页面里只有取地址用的接口网址, 见 ``crawlers/sites/javdb.py``).
 
 只在图片步里别的来源都没有可用预告时调 (``media/trailer_fallback.find_trailer`` 的最后一步), 有别的预告的片一次请求都不发.
-结果记在 javdb 快照的内部键 ``_preview`` (``at`` / ``url`` / ``reason``): 没取到的在「查无」记忆的期限内不再问.
+结果记在 javdb 快照的内部键 ``_preview`` (``at`` / ``url`` / ``reason``): 没取到的在「查无」记忆的期限内不再问 (用户要求重取图片时照问).
 每次聚合出的快照是重新生成的, 不带内部键; 写库 / 取地址之前要用 ``carry_preview_mark`` 从库里的快照接过来.
 开关 ``USE_JAVDB_WHEN_ONLY`` 关着时只记地址: 不下载、不进预告地址表.
 """
@@ -16,6 +16,7 @@ import structlog
 from ..aggregate.reconcile import base_site
 from ..enums import SiteName
 from ..media import trailer_fallback
+from ..media.rejections import retry_requested
 from ..net.errors import SourceError
 from ..sources.answered import miss_ttl
 
@@ -60,7 +61,7 @@ def javdb_preview(factory: CrawlerFactoryLike, result: AggregateResult) -> Calla
         now = datetime.now(UTC)
         use = trailer_fallback.USE_JAVDB_WHEN_ONLY
         mark = snap.get(MARK) or {}
-        if _fresh_miss(mark, result.metadata.release, now):
+        if _fresh_miss(mark, result.metadata.release, now) and not retry_requested():  # 用户要求重取图片时再问一次
             return None
         if not use and mark.get("url"):
             return None  # 地址已经记着, 现在不用
