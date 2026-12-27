@@ -74,8 +74,6 @@ class TurnUpload:
             return
         try:
             await self._send(turn, owed=owed)
-            # 内容变过以后没传成的旧包一起清
-            await asyncio.to_thread(shutil.rmtree, self._ctx.work / str(self._id), ignore_errors=True)
         except JobTrouble:
             now = turn_of(await self._current())
             if now.back or now.stage != stage:  # 这一件换回去了或已经不在这一步: 不算问题, 不连累别的件
@@ -120,8 +118,9 @@ class TurnUpload:
         old, digest = turn.old, files_digest(turn.files)
         origin = replace(self._source, generation=0)
         if old is None or old.content != video.sha1 or not await self._on_cloud(old.video):
-            # 只有影片包缺了时, 内容包的记录留着, 在就不重传
-            extras, known = (old.extras, old.digest) if old is not None else (None, "")
+            # 只是影片包缺了时, 内容包的记录留着, 在就不重传
+            same = old is not None and old.content == video.sha1
+            extras, known = (old.extras, old.digest) if old is not None and same else (None, "")
 
             async def keep_old(sent: SentPack) -> None:
                 await self._record(old=Archived(content=video.sha1, video=sent, extras=extras, digest=known))
@@ -161,7 +160,8 @@ class TurnUpload:
         new, content = turn_of(row).new, row.output_sha1
         if new is None or new.content != content or not await self._on_cloud(new.video):
             path = Path(row.output) if row.output is not None else Path(media.path)
-            extras, known = (new.extras, new.digest) if new is not None else (None, "")
+            same = new is not None and new.content == content
+            extras, known = (new.extras, new.digest) if new is not None and same else (None, "")
 
             async def keep_new(sent: SentPack) -> None:
                 await self._record(new=Archived(content=content, video=sent, extras=extras, digest=known))

@@ -362,8 +362,8 @@ class Replacer:
             def leave(_stop: threading.Event, step: Callable[[], None]) -> None:
                 _leave(aside, None if spare else kept, root, step)
 
-            def drop(*_: object) -> None:
-                _drop_kept(plan.kept, now, _size_of(job, swap))
+            def drop(stop: threading.Event, step: Callable[[], None]) -> None:
+                _drop_kept(plan.kept, now, _size_of(job, swap), stop, step)
 
             await _write(film, leave, patience=_COPY_PATIENCE_S, leave=0)
             if swap.back:
@@ -474,7 +474,9 @@ def _leave(aside: Path, kept: Path | None, root: Path, step: Callable[[], None])
         fsops.remove(aside, library_root=root, kind=OutputKind.VIDEO)
 
 
-def _drop_kept(kept: str | None, final: Path, size: int | None) -> None:
+def _drop_kept(
+    kept: str | None, final: Path, size: int | None, stop: threading.Event, step: Callable[[], None]
+) -> None:
     """(同步) 旧文件换回片库以后, 删掉外面留着的那一份."""
     if kept is None:
         return
@@ -484,7 +486,7 @@ def _drop_kept(kept: str | None, final: Path, size: int | None) -> None:
     if get_journal().active:  # 测试模式里可能要撤回
         fsops.remove(copy, missing_ok=True, kind=OutputKind.VIDEO)
     elif copy.exists():
-        if sha1_of(final, threading.Event()) != sha1_of(copy, threading.Event()):
+        if sha1_of(final, stop, step) != sha1_of(copy, stop, step):
             raise OSError(f"{final} 和存着的旧文件内容不一样, 存着的留着")
         copy.unlink()
     with suppress(OSError):

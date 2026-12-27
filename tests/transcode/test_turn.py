@@ -467,6 +467,48 @@ async def test_two_discs_restored_and_replaced_again_end_up_as_before(
     assert _nas(shelf) == before
 
 
+async def test_shared_files_stay_when_both_discs_were_saved_first(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _scraped(shelf, monkeypatch)
+    second = shelf.old.with_name("ABC-123-CD2.mp4")
+    second.write_bytes(OLD)
+    (shelf.old.parent / "trailer.mp4").write_bytes(b"trailer")
+    media = await shelf.repo.create_media_file(
+        shelf.media.library_id, path=str(second), size=len(OLD), metadata_id=shelf.media.metadata_id
+    )
+    plan = TranscodePlan(compare=Compared(path=str(second), size=len(OLD))).model_dump(mode="json")
+    before = _nas(shelf)
+    first = await _job(shelf)
+    other = await shelf.job(match_key="abc-123", source="/in/2.mkv", media_file_id=media.id, plan=plan, cd=2)
+    for upload in (True, False):  # 两碟都存好了才开始换
+        _upload(shelf, upload)
+        for job in (first, other):
+            result = await shelf.replace(job)
+            assert result.success, result.result
+
+    for job in (first, other):
+        result = await shelf.replace(job, restore=True)
+        assert result.success, result.result
+
+    assert _nas(shelf) == before
+
+
+async def test_calling_it_off_keeps_the_only_copy(shelf: Shelf) -> None:
+    _upload(shelf)
+    job = await _job(shelf)
+    await shelf.replace(job)
+    lost = shelf.old.with_suffix(".nfo")
+    content = lost.read_bytes()
+    lost.unlink()
+
+    result = await shelf.replace(job, restore=True)
+
+    assert result.success
+    assert (_saved(shelf) / lost.name).read_bytes() == content
+    assert not (_saved(shelf) / shelf.old.name).exists()
+
+
 async def test_a_missing_video_template_field_does_not_block_writing(
     shelf: Shelf, monkeypatch: pytest.MonkeyPatch
 ) -> None:

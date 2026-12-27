@@ -233,14 +233,7 @@ class Turner:
         video = Path(media.path)
         theirs = await self._siblings(job, media)
         listed = await library_files(self._repo, media, library, self._safe_dirs)
-        stem = video.stem.casefold()
-        return [
-            item
-            for item in listed
-            if item[1] == video
-            or item[1].name.casefold().startswith(stem)  # 本碟名下的一律自己存
-            or (item[0], item[2], item[3]) not in theirs
-        ]
+        return [item for item in listed if item[1] == video or (item[0], item[2], item[3]) not in theirs]
 
     async def _save_old(self, job: TranscodeJob) -> TranscodeJob:
         media, library = await self._film(job)
@@ -361,7 +354,7 @@ class Turner:
                 mediainfo=any(name.endswith(_MEDIAINFO) for name in names),
             )
             media, library = await self._film(job)
-            own = {item.name for item in turn.files}
+            own = {item.name for item in turn.files if not item.gone}
             listed = {
                 name: (name, size, mtime_ns)
                 for name, path, size, mtime_ns in await library_files(self._repo, media, library, self._safe_dirs)
@@ -398,8 +391,8 @@ class Turner:
             parts = [_OUTSIDE if part == ".." else part for part in name.split("/")]
             # 不传 115 时原来存的那份是仅有的, 不盖掉
             local = Path(turn.folder).joinpath(*([] if upload else ["_changed"]), *parts)
-            if not upload and saved is not None:  # 原来那份另记一条, 照样传、照样清
-                before = f"_previous/{name}"
+            before = f"_previous/{name}"
+            if not upload and saved is not None and before not in files:  # 原来那份另记一条, 照样传、照样清
                 files[before] = saved.model_copy(update={"name": before, "gone": True})
             files[name] = await self._store_one(media.id or 0, name, source, local, size, mtime_ns, media)
             await self._repo.change_transcode_turn(_id(job), frm=(TurnStage.SWAPPED,), files=list(files.values()))
@@ -449,6 +442,10 @@ class Turner:
             await self._replacer._forget(job, media.id or 0, root, swap)
         job = await self._reload(job)
         turn = turn_of(job)
+        for index, item in enumerate(turn.files):  # 片库里已经没有或变过的, 本机这份可能是仅有的
+            target = Path(media.path) if item.video else Path(os.path.normpath(Path(media.path).parent / item.name))
+            if not item.gone and not await within(partial(_still, target, item.size, root), path=target):
+                turn.files[index] = item.model_copy(update={"gone": True})
         await self._drop_saved(turn, videos=True)
         if turn.folder:
             await within(partial(_prune, Path(turn.folder)), path=self._replaced)
@@ -460,8 +457,11 @@ class Turner:
 
     async def _drop_saved(self, turn: Turn, *, videos: bool) -> None:
         """删本机存的. 片库里早没了的 (``gone``) 只有本机这一份, 已在 v00 里才删."""
-        sent = turn.old is not None and turn.old.digest == files_digest(turn.files)
+        old = turn.old
         for item in turn.files:
+            sent = old is not None and (
+                old.content == item.sha1 if item.video else old.digest == files_digest(turn.files)
+            )
             if (videos or not item.video) and (sent or not item.gone):
                 await within(partial(_unlink_sized, Path(item.path), item.size), path=Path(item.path))
 
@@ -470,6 +470,7 @@ class Turner:
         turn = turn_of(job)
         video = Path(media.path)
         had = {item.name for item in turn.files if not item.gone}
+        originals = {(item.name, item.size, item.mtime_ns) for item in turn.files}
         others = [
             other
             for other, _ in await self._discs(job, media)
@@ -478,7 +479,7 @@ class Turner:
         ]
         handed: list[tuple[str, int, int]] = []
         for name, size, mtime_ns in turn.written:
-            if name in had:
+            if name in had or (name, size, mtime_ns) in originals:
                 continue
             if others and not Path(name).name.casefold().startswith(video.stem.casefold()):
                 handed.append((name, size, mtime_ns))
@@ -630,6 +631,11 @@ def _size(path: Path) -> int | None:
         return path.stat().st_size
     except OSError:
         return None
+
+
+def _still(path: Path, size: int, root: Path) -> bool:
+    """(同步) 片库里还有这个大小的文件. 读不到盘时抛 ``OSError``."""
+    return _there(path, root) and _size(path) == size
 
 
 def _unlink_sized(path: Path, size: int) -> None:
