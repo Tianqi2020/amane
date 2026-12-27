@@ -5,12 +5,12 @@ import {
   getTaskOverviewQueryKey,
   getTaskResumeQueryKey,
   listMediaQueryKey,
-  listSeriesCatalogsQueryKey,
   listTaskGroupsQueryKey,
   listTasksQueryKey,
 } from "@/client/@tanstack/react-query.gen";
 import { handleControlSignal } from "@/lib/connection-signals"; // (fork)
 import { assertNever, exhaustiveTuple, isOneOf } from "@/lib/exhaustive";
+import { createTaskRefresh } from "@/lib/task-refresh"; // (fork)
 import { isRecord } from "@/lib/utils";
 import { useConnectionStore } from "@/stores/connection";
 import { useLogStore } from "@/stores/logs";
@@ -191,7 +191,11 @@ export function invalidateTaskGroupQueries(queryClient: QueryClient): void {
 }
 
 // 按 event.type 更新 store 并失效对应 query
-function handleEvent(queryClient: QueryClient, event: WSEvent) {
+function handleEvent(
+  queryClient: QueryClient,
+  event: WSEvent,
+  taskRefresh: ReturnType<typeof createTaskRefresh>, // (fork)
+) {
   switch (event.type) {
     case "task.started":
       // id 复用: 删除任务后新建会复用其 id, 缓冲区可能残留已删除任务的日志.
@@ -214,10 +218,8 @@ function handleEvent(queryClient: QueryClient, event: WSEvent) {
     case "task.completed":
       useProgressStore.getState().clearProgress(numField(event.data, "task_id", -1));
       invalidateTaskQueries(queryClient);
-      queryClient.invalidateQueries({ queryKey: listMediaQueryKey() });
-      // 系列刷新与刮削都会改清单状态 (番号现算), 总览与系列详情的清单一并失效.
-      queryClient.invalidateQueries({ queryKey: listSeriesCatalogsQueryKey() });
-      queryClient.invalidateQueries({ queryKey: [{ _id: "getSeriesCatalogBySeries" }] });
+      // (fork) 影片列表与系列清单: 按任务类型筛选并合并失效, 见 task-refresh.ts.
+      taskRefresh.completed(event.data.type);
       break;
     case "task.failed":
       useProgressStore.getState().clearProgress(numField(event.data, "task_id", -1));
@@ -296,8 +298,9 @@ function setupFallbackPolling(queryClient: QueryClient): () => void {
  * 返回的清理函数通常仅测试使用.
  */
 export function initConnection(queryClient: QueryClient): () => void {
+  const taskRefresh = createTaskRefresh(queryClient); // (fork)
   const unsubEvent = connectionManager.subscribe((event) => {
-    handleEvent(queryClient, event);
+    handleEvent(queryClient, event, taskRefresh);
   });
   connectionManager.start();
   const unsubPolling = setupFallbackPolling(queryClient);
@@ -305,5 +308,6 @@ export function initConnection(queryClient: QueryClient): () => void {
   return () => {
     unsubEvent();
     unsubPolling();
+    taskRefresh.dispose(); // (fork)
   };
 }
