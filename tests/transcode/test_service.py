@@ -232,7 +232,7 @@ async def test_yields_to_a_model_request_and_continues(bench: Bench) -> None:
     bench.model_clock[0] += 181
     await bench.settled(job, TranscodeStatus.DONE)
     assert bench.ollama.unloaded == ["big"], "轮到转码时先卸载翻译模型"
-    assert not local_model_turn().taken
+    await bench.until(lambda: not local_model_turn().taken, "做完以后归还显卡")  # 先记下做完, 再归还
 
 
 @pytest.mark.parametrize("running", [False, True], ids=["排队", "在跑"])
