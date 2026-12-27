@@ -77,6 +77,33 @@ async def test_login_required_and_odd_answers_mean_none() -> None:
     assert preview_video_url(["//cdn.test/a.m3u8"]) == "https://cdn.test/a.m3u8"
 
 
+@pytest.mark.parametrize(
+    ("value", "shape"),
+    [
+        ("", "str scheme=none host=none ext=none query=no len=0"),
+        (None, "NoneType"),
+        (
+            "https://v.example.test/play/s3cretpath?sign=s3cret",
+            "str scheme=https host=v.example.test ext=none query=yes len=50",
+        ),
+        ("play/abc.webm", "str scheme=none host=none ext=.webm query=no len=13"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_unrecognized_address_reports_its_shape_only(value: str | None, shape: str) -> None:
+    url, reason = await _crawler(_Client({"url": value})).preview_trailer(DETAIL)
+    assert url is None and reason == f"unrecognized: url (url: {shape})"
+    assert "s3cret" not in reason
+
+
+@pytest.mark.asyncio
+async def test_site_relative_video_path_is_joined() -> None:
+    client = _Client({"data": {"url": "/media/abc.m3u8?sign=1"}})
+    assert await _crawler(client).preview_trailer(DETAIL) == ("https://javdb.com/media/abc.m3u8?sign=1", "")
+    assert preview_video_url("/media/abc.webm", "https://javdb.com") is None
+    assert preview_video_url("media/abc.mp4", "https://javdb.com") is None
+
+
 @pytest.mark.asyncio
 async def test_switch_off_records_the_address_only(monkeypatch: pytest.MonkeyPatch) -> None:
     client = _Client({"url": VIDEO})
