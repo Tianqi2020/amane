@@ -4,7 +4,7 @@ import hashlib
 import os
 import shutil
 import tempfile
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import AsyncExitStack, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -943,6 +943,7 @@ async def write_companions(
     safe_dirs: Sequence[Path] | None = (),
     watermark_dir: Path | None = None,
     mediainfo: bool = False,
+    saved: Collection[Path] = (),
 ) -> str | None:
     """在视频现在的位置写图片、NFO 与 MediaInfo XML (``mediainfo``: 原来有), 不移动、不改名视频. 与整理写的同一套.
 
@@ -958,7 +959,9 @@ async def write_companions(
     if normalize_link_template(library.link_template) is not None:
         return "这个库配了链接模板, 没写刮削内容"
     actor_genders = await repo.get_film_actor_genders(metadata)
-    if missing := missing_template_fields(library, metadata, actor_genders):
+    # 影片不移动: 只看附属文件的模板
+    attached = library.model_copy(update={"video_template": "{number}.{ext}", "link_template": None})
+    if missing := missing_template_fields(attached, metadata, actor_genders):
         return f"影片资料缺 {', '.join(missing)}, 没写刮削内容"
     targets = await companion_targets(repo, media, metadata, library, safe_dirs)
     paths, file_info = targets.paths, targets.file_info
@@ -972,6 +975,7 @@ async def write_companions(
     library_root = Path(library.root_for(media.path))
     owner = output_owner(metadata_id=metadata.id, media_file_id=media.id, number=metadata.number, library_id=library.id)
     prefer_token = PREFER_LOCAL_IMAGES.set(keep_local)
+    stills_token = _SAVED_STILLS.set((library_root, {path_key(path) for path in saved}))
     try:
         with owner:
             await _place_images(
@@ -1014,6 +1018,7 @@ async def write_companions(
             if mediainfo:
                 await _renew_mediainfo(video, library_root)
     finally:
+        _SAVED_STILLS.reset(stills_token)
         PREFER_LOCAL_IMAGES.reset(prefer_token)
     if write_nfo and metadata.id is not None:
         await record_provenance(repo, metadata.id, config, [ProvenanceStage.NFO_WRITE])
@@ -1880,6 +1885,7 @@ def _place_library_images(
         extrafanart_kept = keep and paths.extrafanart_dir.is_dir() and any(paths.extrafanart_dir.iterdir())
         if extrafanart_targets and DownloadableResource.extrafanart in kinds and not extrafanart_kept:
             extra_options: _PlaceOptions = {"legacy": True} if "extrafanart" in wanted else {}
+            _drop_saved_stills(paths.extrafanart_dir)
             for name, p in extrafanart_targets:
                 wrote(
                     "extrafanart",
@@ -1978,6 +1984,20 @@ def _has_extrafanart_files(paths: ResolvedPaths) -> bool:
         return paths.extrafanart_dir.is_dir() and any(paths.extrafanart_dir.iterdir())
     except OSError:
         return True  # 读不出来就当有, 不往里写
+
+
+_SAVED_STILLS: ContextVar[tuple[Path, set[str]] | None] = ContextVar("amane_saved_stills", default=None)
+"""(fork) 转码替换写新内容时: (库根, 已经存到别处的旧文件). 写新剧照以前把其中的旧剧照移走, 不两套并存."""
+
+
+def _drop_saved_stills(folder: Path) -> None:
+    """(同步)"""
+    if (held := _SAVED_STILLS.get()) is None or not folder.is_dir():
+        return
+    root, saved = held
+    for path in list(folder.iterdir()):
+        if path.is_file() and path_key(path) in saved:
+            fsops.remove(path, library_root=root)
 
 
 PREFER_LOCAL_IMAGES: ContextVar[bool] = ContextVar("amane_prefer_local_images", default=False)

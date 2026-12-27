@@ -26,6 +26,7 @@ from ..concurrency.detached import Stalled, progressing, within
 from ..db.cloud115_models import Cloud115OriginalStatus
 from ..db.transcode_models import TranscodeStatus, TranscodeVerdict
 from ..library import fsops
+from ..library.journal import get_journal
 from ..library.outputs import OutputKind, media_arg, owned_by
 from ..library.pack_io import sha1_of
 from ..library.presence import Presence, RootState, probe_path, probe_root
@@ -479,7 +480,13 @@ def _drop_kept(kept: str | None, final: Path, size: int | None) -> None:
         return
     if _size(final) != size:
         raise OSError(f"{final} 不在或变过")
-    fsops.remove(Path(kept), missing_ok=True, kind=OutputKind.VIDEO)
+    copy = Path(kept)
+    if get_journal().active:  # 测试模式里可能要撤回
+        fsops.remove(copy, missing_ok=True, kind=OutputKind.VIDEO)
+    elif copy.exists():
+        if sha1_of(final, threading.Event()) != sha1_of(copy, threading.Event()):
+            raise OSError(f"{final} 和存着的旧文件内容不一样, 存着的留着")
+        copy.unlink()
     with suppress(OSError):
         Path(kept).parent.rmdir()
 

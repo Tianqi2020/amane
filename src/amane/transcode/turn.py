@@ -168,8 +168,10 @@ class Turner:
         for other in await self._repo.transcodes_turning():
             if other.id == job.id or other.media_file_id != job.media_file_id:
                 continue
-            if upload:
-                raise CannotReplace("这个文件上一次换的还没走完 (等传到 115 或清本机), 走完再换")
+            before = turn_of(other)
+            settled = before.stage in (TurnStage.WRITTEN, TurnStage.CONFIRMED) and not before.back
+            if upload or not settled or plan_of(other).swap is not None:
+                raise CannotReplace("这个文件上一次换的还没走完, 走完再换")
             await self._repo.change_transcode_turn(_id(other), frm=(turn_of(other).stage,), stage=TurnStage.CLEARED)
         await self._repo.change_transcode_turn(
             _id(job),
@@ -206,10 +208,10 @@ class Turner:
         await self._repo.change_transcode_turn(_id(job), frm=(TurnStage.SAVING,), folder=str(folder))
         return folder
 
-    async def _siblings(self, job: TranscodeJob, media: MediaFile) -> set[tuple[str, int, int]]:
-        """同一文件夹里同一部片别的件写下的附属文件: 由那一件存过、写的, 这一件不用再存."""
+    async def _discs(self, job: TranscodeJob, media: MediaFile) -> list[tuple[TranscodeJob, MediaFile]]:
+        """同一文件夹里同一部片别的文件上写过新内容的件."""
         folder = Path(media.path).parent
-        found: set[tuple[str, int, int]] = set()
+        found: list[tuple[TranscodeJob, MediaFile]] = []
         for other in await self._repo.transcodes_written(besides=_id(job)):
             film = await self._repo.get_media_file(other.media_file_id) if other.media_file_id is not None else None
             if (
@@ -219,15 +221,26 @@ class Turner:
                 and film.metadata_id == media.metadata_id
                 and Path(film.path).parent == folder
             ):
-                found.update(turn_of(other).written)
+                found.append((other, film))
         return found
+
+    async def _siblings(self, job: TranscodeJob, media: MediaFile) -> set[tuple[str, int, int]]:
+        """别的碟写下的附属文件: 要保的旧内容在那一件手里, 这一件不用再存."""
+        return {entry for other, _ in await self._discs(job, media) for entry in turn_of(other).written}
 
     async def _current(self, job: TranscodeJob, media: MediaFile, library: Library) -> _Listed:
         """片库里现在归这一件存的."""
         video = Path(media.path)
         theirs = await self._siblings(job, media)
         listed = await library_files(self._repo, media, library, self._safe_dirs)
-        return [item for item in listed if item[1] == video or (item[0], item[2], item[3]) not in theirs]
+        stem = video.stem.casefold()
+        return [
+            item
+            for item in listed
+            if item[1] == video
+            or item[1].name.casefold().startswith(stem)  # 本碟名下的一律自己存
+            or (item[0], item[2], item[3]) not in theirs
+        ]
 
     async def _save_old(self, job: TranscodeJob) -> TranscodeJob:
         media, library = await self._film(job)
@@ -238,7 +251,11 @@ class Turner:
         folder = await self._folder(job, media)
         job = await self._reload(job)
         listed = await self._current(job, media, library)
-        kept = {item.name: item for item in turn_of(job).files}
+        kept = {
+            item.name: item
+            for item in turn_of(job).files
+            if not item.gone or await within(partial(_size, Path(item.path)), path=Path(item.path)) == item.size
+        }
         for name, source, size, mtime_ns in listed:
             local = folder.joinpath(*(_OUTSIDE if part == ".." else part for part in name.split("/")))
             saved = kept.get(name)
@@ -320,7 +337,9 @@ class Turner:
             turn = turn_of(job)
             upload = self._hot.transcode.upload_replaced
             if not turn.writing:
-                if await self._keep_changed(job, media, library, upload=upload) and upload:
+                await self._keep_changed(job, media, library, upload=upload)
+                turn = turn_of(await self._reload(job))
+                if upload and turn.old is not None and turn.old.digest != files_digest(turn.files):
                     await self._repo.change_transcode_turn(
                         _id(job), frm=(TurnStage.SWAPPED,), owed=True, moved_at=datetime.now(UTC)
                     )
@@ -336,38 +355,52 @@ class Turner:
                 web_client=self._web,
                 safe_dirs=self._safe_dirs,
                 watermark_dir=self._watermarks,
+                saved=[Path(os.path.normpath(Path(media.path).parent / item.name)) for item in turn.files],
                 mediainfo=any(name.endswith(_MEDIAINFO) for name in names),
             )
             media, library = await self._film(job)
-            written = [
-                (name, size, mtime_ns)
+            own = {item.name for item in turn.files}
+            listed = {
+                name: (name, size, mtime_ns)
                 for name, path, size, mtime_ns in await library_files(self._repo, media, library, self._safe_dirs)
                 if path != Path(media.path)
-            ]
+            }
+            theirs: set[str] = set()
+            for other, _ in await self._discs(job, media):
+                entries = turn_of(other).written
+                theirs.update(name for name, _, _ in entries)
+                # 别的碟新写的又被这次写过: 记的大小和时间跟着改, 它换回时才认得出
+                fresh = [
+                    listed.get(name, (name, size, at)) if name not in own else (name, size, at)
+                    for name, size, at in entries
+                ]
+                if fresh != entries:
+                    await self._repo.change_transcode_turn(_id(other), frm=(turn_of(other).stage,), written=fresh)
+            written = [entry for name, entry in listed.items() if name in own or name not in theirs]
         await self._repo.change_transcode_turn(
             _id(job), frm=(TurnStage.SWAPPED,), only_back=False, stage=TurnStage.WRITTEN, writing=False, written=written
         )
         return skipped or ""
 
-    async def _keep_changed(self, job: TranscodeJob, media: MediaFile, library: Library, *, upload: bool) -> bool:
-        """写之前片库里的附属文件和存下的不一样了: 把变了的、多出来的存下. 返回有没有."""
+    async def _keep_changed(self, job: TranscodeJob, media: MediaFile, library: Library, *, upload: bool) -> None:
+        """写之前片库里的附属文件和存下的不一样了: 把变了的、多出来的存下."""
         turn = turn_of(job)
         video = Path(media.path)
         files = {item.name: item for item in turn.files}
-        changed = False
         for name, source, size, mtime_ns in await self._current(job, media, library):
             if source == video:
                 continue
             saved = files.get(name)
-            if saved is not None and not saved.video and (saved.size, saved.mtime_ns) == (size, mtime_ns):
+            if saved is not None and not saved.gone and (saved.size, saved.mtime_ns) == (size, mtime_ns):
                 continue
             parts = [_OUTSIDE if part == ".." else part for part in name.split("/")]
             # 不传 115 时原来存的那份是仅有的, 不盖掉
             local = Path(turn.folder).joinpath(*([] if upload else ["_changed"]), *parts)
+            if not upload and saved is not None:  # 原来那份另记一条, 照样传、照样清
+                before = f"_previous/{name}"
+                files[before] = saved.model_copy(update={"name": before, "gone": True})
             files[name] = await self._store_one(media.id or 0, name, source, local, size, mtime_ns, media)
             await self._repo.change_transcode_turn(_id(job), frm=(TurnStage.SWAPPED,), files=list(files.values()))
-            changed = True
-        return changed
 
     async def restore(self, job: TranscodeJob) -> None:
         """换回: 旧影片与旧刮削内容放回片库, 这一件回到「可以换」. 片库还没动过的是「不换了」."""
@@ -414,8 +447,7 @@ class Turner:
             await self._replacer._forget(job, media.id or 0, root, swap)
         job = await self._reload(job)
         turn = turn_of(job)
-        for item in turn.files:
-            await within(partial(_unlink_sized, Path(item.path), item.size), path=Path(item.path))
+        await self._drop_saved(turn, videos=True)
         if turn.folder:
             await within(partial(_prune, Path(turn.folder)), path=self._replaced)
         plan = plan_of(job).model_copy(update={"kept": None})
@@ -423,6 +455,40 @@ class Turner:
         await self._repo.change_transcode_turn(
             _id(job), frm=ABANDONABLE, stage=None, back=False, files=[], folder="", task_id=None, owed=False
         )
+
+    async def _drop_saved(self, turn: Turn, *, videos: bool) -> None:
+        """删本机存的. 片库里早没了的 (``gone``) 只有本机这一份, 已在 v00 里才删."""
+        sent = turn.old is not None and turn.old.digest == files_digest(turn.files)
+        for item in turn.files:
+            if (videos or not item.video) and (sent or not item.gone):
+                await within(partial(_unlink_sized, Path(item.path), item.size), path=Path(item.path))
+
+    async def _remove_new(self, job: TranscodeJob, media: MediaFile, root: Path) -> None:
+        """换回时这次新写出来、写完没动过的移进回收目录. 别的碟还换着时共用的交给它, 它换回时再移."""
+        turn = turn_of(job)
+        video = Path(media.path)
+        had = {item.name for item in turn.files if not item.gone}
+        others = [
+            other
+            for other, _ in await self._discs(job, media)
+            if turn_of(other).stage not in (None, TurnStage.SAVING, TurnStage.SAVED, TurnStage.ARCHIVED)
+            and not turn_of(other).back
+        ]
+        handed: list[tuple[str, int, int]] = []
+        for name, size, mtime_ns in turn.written:
+            if name in had:
+                continue
+            if others and not Path(name).name.casefold().startswith(video.stem.casefold()):
+                handed.append((name, size, mtime_ns))
+                continue
+            target = Path(os.path.normpath(video.parent / name))
+            await _write(media.id or 0, partial(_remove_as_written, target, size, mtime_ns, root), patience=_PATIENCE_S)
+        if handed:
+            other = others[0]
+            merged = {entry[0]: entry for entry in [*handed, *turn_of(other).written]}
+            await self._repo.change_transcode_turn(
+                _id(other), frm=(turn_of(other).stage,), written=list(merged.values())
+            )
 
     async def _put_back(self, job: TranscodeJob) -> None:
         """视频以外的放回去: 内容不一样才换, 换掉的进回收目录. 放好以后删本机存的."""
@@ -436,9 +502,8 @@ class Turner:
             for item in others:
                 target = Path(os.path.normpath(folder / item.name))
                 await _write(media.id or 0, partial(_put, item, target, root), patience=_PATIENCE_S)
-        for item in turn.files:
-            if not item.video:
-                await within(partial(_unlink_sized, Path(item.path), item.size), path=Path(item.path))
+        await self._remove_new(job, media, root)
+        await self._drop_saved(turn, videos=False)
         if turn.folder:
             await within(partial(_prune, Path(turn.folder)), path=self._replaced)
         await self._repo.change_transcode_turn(
@@ -480,7 +545,7 @@ def _listing(video: Path, videos: set[Path], targets: list[Path], *, shared: boo
             (s for s in stems if name.startswith(s) and (len(name) == len(s) or name[len(s)] in _SEPARATORS)),
             None,
         )
-        return owner == mine
+        return owner == mine if shared else owner in (None, mine)
 
     def walk(top: Path) -> list[Path]:
         found: list[Path] = []
@@ -499,7 +564,7 @@ def _listing(video: Path, videos: set[Path], targets: list[Path], *, shared: boo
 
     chosen = {video}
     for path in walk(folder):
-        if not shared or owned(path.relative_to(folder).parts[0]):
+        if owned(path.relative_to(folder).parts[0]):
             chosen.add(path)
     for target in targets:
         if target.is_dir():
@@ -525,6 +590,16 @@ def _stamps(listed: list[tuple[str, Path, int, int]]) -> list[tuple[str, int, in
 
 def _all_there(files: list[SavedFile]) -> bool:
     return all(_size(Path(item.path)) == item.size for item in files)
+
+
+def _remove_as_written(
+    target: Path, size: int, mtime_ns: int, root: Path, _stop: threading.Event, _step: Callable[[], None]
+) -> None:
+    """(同步) 还是写完时那个样子的移进回收目录."""
+    if _there(target, root):
+        stat = target.stat()
+        if (stat.st_size, stat.st_mtime_ns) == (size, mtime_ns):
+            fsops.remove(target, library_root=root)
 
 
 def _put(item: SavedFile, target: Path, root: Path, _stop: threading.Event, step: Callable[[], None]) -> None:
