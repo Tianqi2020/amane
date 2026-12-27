@@ -2,6 +2,7 @@ name: Rule registration
 
 # (fork) 改了影片规则文件的 PR 要在 src/amane/lineage/rule_changes_movie.py 登记规则变更 (开发版启动后据此自动重算并采用),
 # 或在 PR 正文写一行 `rule-change: none <理由>`. 改正文也会重跑 (edited).
+# 会改动库里已有内容的另写 `data-change: <条数> <清单文件 SHA-256>` (scripts/check_data_change.py).
 on:
   pull_request:
     branches: ["**"]
@@ -25,3 +26,10 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/check_rule_registration.py "$BASE_SHA"
+
+      # 会改动库里已有内容的 PR, 正文要有 `data-change:` 一行 (条数与改动清单的哈希).
+      - name: Check data change declaration
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/check_data_change.py "$BASE_SHA"
