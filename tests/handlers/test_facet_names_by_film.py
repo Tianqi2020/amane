@@ -637,8 +637,11 @@ async def test_contested_pair_with_both_in_the_library_only_the_all_contested_on
     assert await _names(repo, FacetKind.STUDIO) == {"ロイヤル": 1, "ROYAL": 1}
     assert result.studio.unmapped == 1 and result.studio.unmapped_contested_in_library == 1
     report = await unmapped_report(repo, cast("R18Database", r18), FacetKind.STUDIO, STUDIO_ORDER)
-    assert {i.name: i.reason for i in report} == {"ROYAL": UnmappedReason.CONTESTED_IN_LIBRARY}
-    stats = report[0].by_film
+    assert {i.name: i.reason for i in report} == {
+        "ROYAL": UnmappedReason.CONTESTED_IN_LIBRARY,
+        "ロイヤル": UnmappedReason.EN_NAME_TAKEN,  # (fork) 英文名被占而保持日文: 也进清单
+    }
+    stats = next(i.by_film for i in report if i.name == "ROYAL")
     assert stats is not None and [(b.films, b.usable) for b in stats.brands] == [(1, False)]
 
 
