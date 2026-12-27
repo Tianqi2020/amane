@@ -3,6 +3,7 @@
 from urllib.parse import quote
 
 import pytest
+import pytest_asyncio
 from fastapi import FastAPI
 from fastapi.routing import iter_route_contexts
 from httpx2 import AsyncClient
@@ -43,7 +44,7 @@ def test_every_tool_is_classified() -> None:
     assert names == HUMAN_ONLY_TOOLS | SCRIPT_TOOLS
 
 
-@pytest.fixture
+@pytest_asyncio.fixture
 async def script(client: AsyncClient) -> AsyncClient:
     """不带任何浏览器请求头的客户端."""
     del client.headers["Origin"]

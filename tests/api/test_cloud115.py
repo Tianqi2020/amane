@@ -389,7 +389,7 @@ async def test_partial_scan_needs_a_finished_one(
     assert fresh.id == done.id + 1
 
 
-async def test_plan_says_why_it_cannot_run_while_the_paused_films_are_unknown(
+async def test_plan_runs_without_a_paused_list_and_leaves_marked_films_alone(
     client: AsyncClient,
     repo: Repository,
 ) -> None:
@@ -400,7 +400,7 @@ async def test_plan_says_why_it_cannot_run_while_the_paused_films_are_unknown(
     cfg = Cloud115Config.model_validate(chosen)
     await Scanner(fake, repo, Classifier.from_config(cfg), scope=Scope.from_config(cfg), page_size=100).run()
     plan = (await client.get("cloud115/plan")).json()
-    assert plan["ready"] and "还没导入" in plan["unavailable"] and plan["items"] == []
+    assert plan["ready"] and plan["unavailable"] is None and plan["counts"]["paused"] == 0
     await repo.add_processing_holds([HoldEntry("SSIS-001")])
     plan = (await client.get("cloud115/plan", params={"view": "organize_other"})).json()
     assert (plan["unavailable"], plan["counts"]["paused"], plan["items"]) == (None, 1, [])

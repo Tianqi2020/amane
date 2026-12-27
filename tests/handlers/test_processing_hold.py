@@ -455,15 +455,15 @@ async def test_forum_search_skips_held(repo: Repository, tmp_path: Path) -> None
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_forum_search_does_nothing_before_the_list_is_initialized(repo: Repository, tmp_path: Path) -> None:
+async def test_forum_search_runs_in_a_library_without_any_marks(repo: Repository, tmp_path: Path) -> None:
     gateway = ForumGateway({HELD: [("r1", Post(HELD))]})
     handler, _ = forum_handler(repo, tmp_path, gateway)
     await forum_add(repo, HELD)
 
     result = await handler.handle(ForumSearchPayload())
 
-    assert result.result is not None and result.result.skipped
-    assert gateway.searches == [] and gateway.downloads == []
+    assert result.result is not None and result.result.skipped is None and result.result.held == 0
+    assert gateway.searches
 
 
 @pytest.mark.asyncio(loop_scope="function")
