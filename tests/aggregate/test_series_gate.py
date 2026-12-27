@@ -856,6 +856,13 @@ def test_title_like_series_from_the_first_work_is_adopted() -> None:
     assert gate.allowed == {"javdb"}
 
 
+def test_title_like_series_peer_with_one_identical_title_but_another_performer_counts() -> None:
+    """另一部片有的来源片名与本片一模一样, 别的来源带着别的演员名: 是另一部片 (同名系列的不同作品)."""
+    census = _shared_census([_SHARED, f"{_SHARED} 乙川雪子"], _facts("AAA-002", studio=["片商甲"]))
+    gate = _shared_gate(census, _facts("AAA-001", studio=["片商甲"]), _SHARED)
+    assert gate.allowed == {"javdb"}
+
+
 def test_title_like_series_used_only_by_this_film_stays_rejected() -> None:
     census = _shared_census([f"{_SHARED} 甲野花子"], _facts("AAA-001", studio=["片商甲"]))
     gate = _shared_gate(census, _facts("AAA-001", studio=["片商甲"]), f"{_SHARED} 甲野花子")

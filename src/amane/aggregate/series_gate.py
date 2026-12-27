@@ -10,7 +10,7 @@
   比对用的片名与标签只取网上来源的, 旧 NFO 的不算 (调用方负责排除).
 - 后两项只对非官方来源做: 官方系列名常常就是第一部片名去掉演员名 / 卷号 (DMM 用首部片名命名系列), 官方站自己的类别也可能与系列同名.
   非官方来源还有两条库内佐证 (``SeriesCensus``, 只读): 同一系列值出现在库里别的番号的另一部片上 → 它是真系列, 不做整句片名否决
-  (那部片的片名不是整句片名, 或片名与本片的各不相同; 两个番号的片名一模一样的是同一部片的两个番号, 仍挡);
+  (那部片的片名不是整句片名, 或有本片没有的片名写法, 如带别的演员名; 片名全都和本片一模一样的是同一部片的两个番号, 仍挡);
   值恰好等于库里另一部片的整句片名, 且没有别的片用它做系列 → 挡.
 
 官方没给系列、只有非官方站 (第三方) 给了系列名的, 是「补认第一部」(用户 12-21): 官方有时忘了给系列的第一部 (往往是很早以前出的) 打系列标签,
@@ -256,14 +256,14 @@ class SeriesCensus:
     def shared_title_series(self, value: str, mine: FilmFacts, titles: Iterable[str]) -> bool:
         """``value`` 是片名样的系列名 (片名的整句或一段) 且另有一部片在用它, 那部片与本片同片商 / 同厂牌 / 番号前缀相同 (清单 A-21).
 
-        别的片: 库里别的番号上来源给了这个系列值的, 加官方给过同名系列的 (含官方系列清单的作品); 片名与本片有一模一样的算同一部片, 不算."""
+        别的片: 库里别的番号上来源给了这个系列值的, 加官方给过同名系列的 (含官方系列清单的作品); 片名全都和本片一模一样的算同一部片, 不算."""
         key, me = match_key(value), mine.number.upper()
         own = {k for title in titles if (k := match_key(title))}
         others = self.other_films(value, mine.number)
         peers = [
             (self.facts.get(n.upper(), FilmFacts(n)), peer_titles)
             for n, peer_titles in sorted(others.items())
-            if not own.intersection(peer_titles)
+            if _another_film(peer_titles, own)
         ]
         listed = {n.upper() for n in others} | {me}
         peers.extend((p, ()) for p in self.official_peers(value, mine.number) if p.number.upper() not in listed)
@@ -310,6 +310,11 @@ def number_prefix(number: str) -> str:
 
 
 _number_prefix = number_prefix
+
+
+def _another_film(peer_titles: Iterable[str], own: Collection[str]) -> bool:
+    """那部片有本片没有的片名写法 (比对键): 是另一部片, 不是同一部片的另一个番号."""
+    return any(title not in own for title in peer_titles)
 
 
 def title_reason(key: str, titles: Iterable[str]) -> str | None:
@@ -366,9 +371,9 @@ def not_a_series_reason(
         return why
     others = census.other_films(text, number)
     if why is not None:
-        # 跨片豁免: 别的番号也用这个系列值, 且其中有一部的片名不是整句片名, 或片名与本片的各不相同 (另一部片) → 真系列
+        # 跨片豁免: 别的番号也用这个系列值, 且其中有一部的片名不是整句片名, 或是另一部片 → 真系列
         own = {k for title in title_list if (k := match_key(title))}
-        if any(title_reason(key, ts) is None or (ts and not own.intersection(ts)) for ts in others.values()):
+        if any(title_reason(key, ts) is None or _another_film(ts, own) for ts in others.values()):
             return None
         return why
     if not others and census.other_title_numbers(text, number):
