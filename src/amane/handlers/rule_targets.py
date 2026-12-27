@@ -668,13 +668,27 @@ async def _borrowed_name_pages(repo: Repository, actor_ids: Sequence[int]) -> se
 
 
 async def _cast_evidence_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
-    """(fork) 采用着靠影片侧佐证核对通过的页面的 (记录里有 ``cast_name``): 现行规则下这份佐证可能不再成立, 宁多不漏."""
+    """(fork) 现行影片侧规则可能改判的: 采用着靠影片侧佐证核对通过的页面 (记录里有 ``cast_name``); 影片侧名字比原先少了的;
+    采用着的页面列着某个在影片名单里与展示名并列的名字的. 宁多不漏."""
     wanted = set(actor_ids)
-    return {
-        row.actor_id
-        for row in await repo.list_actor_identity_records()
-        if row.actor_id in wanted and row.status == SiteStatus.ACCEPTED and (row.detail or {}).get("cast_name")
-    }
+    adopted: dict[int, dict[str, Mapping[str, object]]] = {}
+    for row in await repo.list_actor_identity_records():
+        if row.actor_id in wanted and row.status == SiteStatus.ACCEPTED:
+            adopted.setdefault(row.actor_id, {})[row.site] = row.detail or {}
+    found = {actor_id for actor_id, sites in adopted.items() if any(d.get("cast_name") for d in sites.values())}
+    for actor in await repo.get_actors(sorted(adopted.keys() - found)):
+        assert actor.id is not None
+        refs = await repo.get_actor_film_refs(actor.id)
+        listed: set[str] = set()
+        for site in adopted[actor.id]:
+            try:
+                page = ActorMetadata.model_validate((actor.raw or {}).get(site))
+            except ValueError:
+                continue
+            listed |= {identity_key(n) for n in (page.name, page.current_name, *page.aliases) if n}
+        if refs.cast_candidates != refs.cast_hits or listed & refs.together_names:
+            found.add(actor.id)
+    return found
 
 
 MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]] = {

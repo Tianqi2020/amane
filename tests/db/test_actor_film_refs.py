@@ -176,3 +176,15 @@ async def test_cast_hits_need_an_online_source_writing_the_display_name(
     expected = ((identity_key("乙野桃子"), ("AAA-001",)),)
     assert refs.cast_hits == (expected if counted else ())
     assert refs.cast_candidates == expected
+
+
+async def test_names_listed_apart_and_official_credits_are_recorded(repo: Repository) -> None:
+    """(fork) 网上名单里与展示名并列的名字、「甲（乙）」署名; 旧 NFO 里的不记, 被排除的同片影片照样算."""
+    await repo.upsert_metadata("AAA-001", actors=["甲野花子", "乙野桃子"], raw={"javdb": _cast("甲野花子", "乙野桃子")})
+    await repo.upsert_metadata("AAA-002", actors=["甲野花子"], raw={"r18dev:jp": _cast("甲野花子（丙野旧名）")})
+    await repo.upsert_metadata("AAA-003", actors=["甲野花子"], raw={"local_nfo": _cast("甲野花子", "丁野春子")})
+    ids = await _ids(repo)
+
+    refs = await repo.get_actor_film_refs(ids["甲野花子"], [ids["乙野桃子"]])
+    assert refs.together_names == {identity_key("乙野桃子")}
+    assert refs.official_names == {identity_key("丙野旧名")}
