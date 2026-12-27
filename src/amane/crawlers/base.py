@@ -192,10 +192,13 @@ class CrawlerProfile:
     needs_browser: bool = False
     # (fork) 取页只用 solver 后端 (``network.browser.solver_url``), 不用本机浏览器引擎, 不进角落小窗, 不退回普通直连: 全局与站点的
     # 后端顺序都压不过; solver 没配置时抛 ``SourceError`` 不发请求, 取页失败同样抛错. 过盾拿到的 clearance 按 solver 后端原有机制直连
-    # 复用 (与 JavLibrary 相同), 图片直接下载. ``HttpClient`` 的直接请求方法对这类来源一律拒绝. 见 ``HttpClient.for_source``.
+    # 复用 (与 JavLibrary 相同), 图片直接下载 (图片也在质询后面的站另开 ``clearance_downloads``). ``HttpClient`` 的直接请求方法对这类来源一律拒绝. 见 ``HttpClient.for_source``.
     solver_only: bool = False
     # (fork) 过盾拿到的 clearance 存进数据目录、重启后接着用 (``net.clearance_store``). 默认只在内存里.
     persist_clearance: bool = False
+    # (fork) 本站的图片等文件也在质询后面: 经 ``WebClient`` 发往 ``base_url`` 主机的请求一律带过盾记录、与取页面走同一路
+    # (``net.clearance_gate``), 不经代理池出口.
+    clearance_downloads: bool = False
     # (fork) solver 这次没取到可用页面 (质询没过 / 空页 / solver 报错) 就销毁本站的 solver 会话、下次换新名字新建, 并且隔
     # ``net.browser._SOLVER_REVERIFY_INTERVAL_S`` 才再送 solver (成功后不等). 默认关: 会话一直复用, 不等.
     solver_fresh_session: bool = False

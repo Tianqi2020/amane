@@ -4,6 +4,8 @@
   且页面作品与库里她的影片对得上才用; 同一张图另一位演员也在用、而他是凭全名查到的, 通用名这一方不用.
   两份档案互相写着对方的名字 (多半是同一人, 归演员合并) 不算「别人」.
 - 占位图网址、横图 (场景图) 不当头像; 短边太小的排在最后, 只在没有别的时候用.
+- xslist 的头像在质询后面, 取它要过盾: 只在别的站已下到的头像里没有长边够 ``XSLIST_BELOW_LONG_SIDE`` 的时候才取;
+  取到且比别的都大才排到最前, 否则排在别的站后面.
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ import asyncio
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 from ..crawlers.actor.film_numbers import expand_listed_numbers
 from ..media.images import probe_oriented_size
@@ -24,12 +27,25 @@ if TYPE_CHECKING:
 
     from ..media.resource_store import ResourceStore
 
-__all__ = ["MIN_SHORT_SIDE", "ImageHolder", "NamedPage", "bad_avatar", "gfriends_usable", "order_avatars"]
+__all__ = [
+    "MIN_SHORT_SIDE",
+    "XSLIST_BELOW_LONG_SIDE",
+    "ImageHolder",
+    "NamedPage",
+    "bad_avatar",
+    "gfriends_usable",
+    "is_xslist_image",
+    "order_avatars",
+    "prune_xslist",
+    "xslist_wanted",
+]
 
 MIN_SHORT_SIDE = 120
 """短边不到这么多像素的头像只在没有别的时候用."""
 MAX_WIDTH_RATIO = 1.2
 """宽超过高这么多倍算横图 (场景图 / 横幅)."""
+XSLIST_BELOW_LONG_SIDE = 400
+"""别的站已下到的头像最好的一张长边不到这么多像素 (或一张都没有) 才取 xslist 的. 取自 gfriends 图的常见尺寸 (400x400)."""
 
 
 @dataclass(frozen=True)
@@ -109,15 +125,59 @@ def bad_avatar(size: tuple[int, int] | None) -> bool:
     return size is not None and (size[0] > size[1] * MAX_WIDTH_RATIO or min(size) < MIN_SHORT_SIDE)
 
 
+def is_xslist_image(url: str) -> bool:
+    return (urlsplit(url).hostname or "").lower() == "xslist.org"
+
+
+def _landscape(size: tuple[int, int]) -> bool:
+    return size[0] > size[1] * MAX_WIDTH_RATIO
+
+
+def _best_other(sizes: Iterable[tuple[str, tuple[int, int] | None]]) -> int:
+    """xslist 以外已下到的头像里最大的长边; 一张都没有为 0."""
+    return max(
+        (
+            max(size)
+            for url, size in sizes
+            if size is not None and not (_landscape(size) or is_xslist_image(url) or is_placeholder_url(url))
+        ),
+        default=0,
+    )
+
+
+async def xslist_wanted(urls: Sequence[str], store: ResourceStore) -> bool:
+    """这位演员还要不要去取 xslist 的头像."""
+    sizes = [(url, await _size(store, url)) for url in urls if not is_xslist_image(url)]
+    return _best_other(sizes) < XSLIST_BELOW_LONG_SIDE
+
+
+async def prune_xslist(urls: Sequence[str], store: ResourceStore) -> list[str]:
+    """不需要 xslist 头像时, 把还没下到的 xslist 网址从候选里去掉 (免得界面与补图再去取); 原网址仍在第一层快照里."""
+    if not any(map(is_xslist_image, urls)) or await xslist_wanted(urls, store):
+        return list(urls)
+    return [url for url in urls if not is_xslist_image(url) or await store.resolve(url) is not None]
+
+
 async def order_avatars(urls: Sequence[str], store: ResourceStore) -> list[str]:
-    """去掉占位图与横图, 太小的排最后; 本地没有文件的 (量不出) 原位保留."""
+    """去掉占位图与横图, 太小的排最后; 本地没有文件的 (量不出) 原位保留.
+
+    xslist 的图例外: 长边比别的站已下到的都大才排最前, 否则 (含没下到) 排在别的站后面; 别的站之间顺序不变.
+    """
+    sizes = [(url, await _size(store, url)) for url in urls if not is_placeholder_url(url)]
+    best = _best_other(sizes)
+    first: list[str] = []
     kept: list[str] = []
+    behind: list[str] = []
     small: list[str] = []
-    for url in urls:
-        if is_placeholder_url(url):
+    for url, size in sizes:
+        if size is not None and _landscape(size):
             continue
-        size = await _size(store, url)
-        if size is not None and size[0] > size[1] * MAX_WIDTH_RATIO:
-            continue
-        (small if size is not None and min(size) < MIN_SHORT_SIDE else kept).append(url)
-    return [*kept, *small]
+        if size is not None and min(size) < MIN_SHORT_SIDE:
+            small.append(url)
+        elif not is_xslist_image(url):
+            kept.append(url)
+        elif size is not None and max(size) > best:
+            first.append(url)
+        else:
+            behind.append(url)
+    return [*first, *kept, *behind, *small]
