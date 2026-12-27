@@ -668,15 +668,16 @@ async def _borrowed_name_pages(repo: Repository, actor_ids: Sequence[int]) -> se
 
 
 async def _signed_dmm_id_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
-    """(fork) 有资料页给的 FANZA 编号只靠 r18dev 署名才认得出 (不在 ``dmm`` 来源记的编号里) 的."""
+    """(fork) 有没采用的资料页给的 FANZA 编号就是她唯一的 DMM 女优编号的 (现行规则按编号一致认回)."""
     ids = await repo.list_actor_dmm_ids()
     found: set[int] = set()
-    for actor in await repo.get_actors([i for i in actor_ids if i in ids]):
-        if actor.id is None:
-            continue
-        added = ids[actor.id] - (await repo.get_actor_site_ids(actor.id)).get("dmm", set())
+    for actor in await repo.get_actors([i for i in actor_ids if len(ids.get(i, ())) == 1]):
+        assert actor.id is not None
+        adopted = {r.site for r in await repo.list_actor_identity_records(actor.id) if r.status == SiteStatus.ACCEPTED}
         if any(
-            str(((page or {}).get("provider_ids") or {}).get("fanza")) in added for page in (actor.raw or {}).values()
+            str(((page or {}).get("provider_ids") or {}).get("fanza")) in ids[actor.id]
+            for site, page in (actor.raw or {}).items()
+            if site not in adopted
         ):
             found.add(actor.id)
     return found

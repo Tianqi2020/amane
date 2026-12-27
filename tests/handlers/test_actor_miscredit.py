@@ -23,7 +23,7 @@ from amane.handlers.actor_borrowed_name import (
     separate_people,
 )
 from amane.handlers.actor_cast_namesake import miscredit_merge
-from amane.handlers.actor_scrape import ActorScrapeHandler
+from amane.handlers.actor_scrape import ActorScrapeHandler, _rescued_by_dmm_id
 from amane.handlers.actor_stage_name import StageNameUpdater
 from amane.handlers.actor_withdraw import untrusted_sites_of
 from amane.handlers.models import ActorScrapePayload
@@ -437,20 +437,14 @@ async def test_r18dev_ids_count_only_when_signed_with_the_display_name(repo: Rep
     assert (await repo.list_actor_dmm_ids())[actor.id] == {"11", "33"}
 
 
-@pytest.mark.asyncio
-async def test_dmm_id_is_evidence_only_where_the_works_do_not_already_confirm(repo: Repository) -> None:
-    """(fork) 编号一致的判定不带作品重合明细, 作品表已经对上的页不换成它."""
-    signed: dict[str, object] = {"actors": [{"name": _HERS, "source_person_id": "11"}]}
-    await repo.upsert_metadata("ZZT-001", actors=[_HERS], raw={"r18dev:jp": signed})
-    actor = await _actor(repo, _HERS)
-    assert actor.id is not None
-    await repo.record_actor_site_ids([(_HERS, "r18dev", "11")])
+@pytest.mark.parametrize(("ids", "rescued"), [(("11",), ["wikipedia"]), (("11", "22"), []), ((), [])])
+def test_dmm_id_rescues_only_pages_that_are_not_adopted(ids: tuple[str, ...], rescued: list[str]) -> None:
+    """(fork) 编号一致只用来认回没采用的页; 已采用的页不换判定, 两个编号时一个都不用."""
     results = {
         "avbase": _page(_HERS, films=("ZZT-001",)),
         "wikipedia": ActorMetadata(name=_THEIRS, provider_ids={"fanza": "11"}),
     }
-    refs = {site: FilmRefs(frozenset({"zzt001"})) for site in results}
-    handler = ActorScrapeHandler(repo, _Factory({}), AsyncMock(), HotSettings(), web_client=None)
-    await handler._add_dmm_ids(actor.id, results, refs, None)
-    assert refs["avbase"].dmm_ids == frozenset()
-    assert refs["wikipedia"].dmm_ids == {"11"}
+    refs = FilmRefs(frozenset({"zzt001"}))
+    resolution = resolve_site_results(results, dict.fromkeys(results, refs), display_name=_HERS, order=[*results])
+    assert resolution.status["wikipedia"] is not SiteStatus.ACCEPTED
+    assert _rescued_by_dmm_id(results, resolution, ids) == rescued
