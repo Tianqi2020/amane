@@ -10,8 +10,9 @@ import pytest
 import pytest_asyncio
 
 from amane.config import HotSettings
-from amane.db.models import Metadata, OverviewTranslationStatus, TaskType
-from amane.enums import MetadataField
+from amane.db.actor_overview import source_hash
+from amane.db.models import ActorOverviewTranslation, Metadata, OverviewTranslationStatus, TaskType
+from amane.enums import Language, MetadataField
 from amane.handlers import ActorOverviewTranslatePayload, translate_terms, translation_rejudge
 from amane.handlers.translate_terms import KnownNames, actor_terms, known_names_in
 from amane.handlers.translation_rejudge import ENTITY_REPAIR_ID, LANGUAGE_ID, REJUDGE_ID, rejudge_translations
@@ -183,25 +184,32 @@ async def test_entity_repair_keeps_a_plot_written_meanwhile(repo: Repository, mo
 
 @pytest.mark.asyncio
 async def test_misjudged_overviews_are_requeued_once(repo: Repository, store: LineageStore) -> None:
-    """整库重判做过的库: 只挑记下的语言与现判不同的和被判「答的不是译文」的, ok 的不动."""
-    ids = await _translated_actors(repo, ("山田花子", "鈴木夏美", "佐藤春子"))
-    ok, skipped, failed = ids
+    """整库重判做过的库: 只挑现判为英文 / 中文而记下的不是的, 和被判「答的不是译文」的; ok 的与别的改判不动."""
+    ok, mixed, failed = await _translated_actors(repo, ("山田花子", "鈴木夏美", "佐藤春子"))
+    english = await _actor(repo, "Ena", "Ena (惠奈) is a Japanese adult video actress from Chiba.", url=None)
     for actor_id, status, lang, error in (
-        (skipped, OverviewTranslationStatus.SKIPPED, None, None),
+        (english, OverviewTranslationStatus.SKIPPED, None, None),
+        (mixed, OverviewTranslationStatus.SKIPPED, "zh", None),  # 现判 ja: 不是这次改判的, 不动
         (failed, OverviewTranslationStatus.FAILED, "ja", "invalid_output"),
     ):
         actor = await repo.get_actor(actor_id)
         assert actor is not None
-        record = (await repo.live_overview_translations([actor]))[actor_id]
-        record.status, record.source_lang, record.error_kind, record.translated_text = status, lang, error, None
-        assert await repo.save_overview_translation(actor_id, expected_overview=actor.overview or "", record=record)
-    await _film(repo, "AAA-004", "25岁的新人职员。下班顺路去了前辈家。")
+        overview = actor.overview or ""
+        record = ActorOverviewTranslation(
+            actor_id=actor_id,
+            source_hash=source_hash(overview),
+            status=status,
+            source_lang=lang,
+            error_kind=error,
+            target_lang=Language.ZH_CN,
+        )
+        assert await repo.save_overview_translation(actor_id, expected_overview=overview, record=record)
     await translation_rejudge._mark(store, REJUDGE_ID)
 
     await rejudge_translations(repo, store, _hot())
 
-    assert await _queued(repo) == sorted([skipped, failed])
+    assert await _queued(repo) == sorted([english, failed])
     assert ok not in await _queued(repo)
     assert LANGUAGE_ID in await rerun_rule_ids(store)
     await rejudge_translations(repo, store, _hot())
-    assert await _queued(repo) == sorted([skipped, failed])
+    assert await _queued(repo) == sorted([english, failed])
