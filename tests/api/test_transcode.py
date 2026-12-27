@@ -263,7 +263,7 @@ async def test_what_can_be_done_with_each(desk: Desk) -> None:
         listed = {item["id"] for item in await desk.items(**{name: "true"})}
         assert listed == {key for key, can in cases.items() if flag in can}, f"{name} 列出的与能点的一致"
         assert status[name] == len(listed)
-    assert [item["status"] for item in await desk.items(status="skipped")] == ["skipped"]
+    assert [item["status"] for item in await desk.items(status="canceled")] == ["canceled"]
     assert (await desk.client.get(URL, params={"status": "x"})).status_code == 422
 
 
