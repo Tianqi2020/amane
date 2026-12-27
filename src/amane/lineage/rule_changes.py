@@ -478,6 +478,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
         affected_only=True,
     ),
+    RuleChange(
+        id="actor-sole-source-profile",
+        title="单一来源演员资料页不是占位、没有冲突就采用, 不要求作品对得上、信息较全",
+        effective_at=datetime(2026, 12, 27, 18, 10, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,

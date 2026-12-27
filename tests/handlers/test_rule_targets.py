@@ -783,3 +783,16 @@ async def test_generic_names_chained_to_another_person_are_picked(repo: Reposito
             ],
         )
     assert await ACTOR_TARGETS["actor-generic-chain"](repo, ids) == {ids[0]}
+
+
+@pytest.mark.asyncio
+async def test_only_actors_with_a_held_page_that_lists_works_are_rerun_for_the_sole_source_rule(
+    repo: Repository,
+) -> None:
+    """(fork) 单一来源口径改了的只会改到还在待审、且页面列了作品的那些."""
+    ids = [await _actor_with_pages(repo, name, {}) for name in ("虚那甲", "虚那乙", "虚那丙")]
+    for actor_id, status, listed in zip(ids, ("held", "held", "accepted"), (3, 0, 3), strict=True):
+        await repo.replace_actor_identity_records(
+            actor_id, [ActorIdentityDraft("minnano", "none", status, 0, listed, "", {}, None)]
+        )
+    assert await ACTOR_TARGETS["actor-sole-source-profile"](repo, ids) == {ids[0]}

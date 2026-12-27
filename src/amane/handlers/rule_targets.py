@@ -405,6 +405,16 @@ async def _outdated_own_rows(repo: Repository, actor_ids: Sequence[int]) -> set[
     return await repo.actors_with_outdated_own_rows(actor_ids)
 
 
+async def _held_pages_with_works(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 有作品表的资料页还在待审的演员: 单一来源口径改了的只会改到这些."""
+    found: set[int] = set()
+    for actor_id in actor_ids:
+        records = await repo.list_actor_identity_records(actor_id)
+        if any(r.status == SiteStatus.HELD and r.listed_films > 0 for r in records):
+            found.add(actor_id)
+    return found
+
+
 async def _alias_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     notices = await repo.actors_with_overview_notices(actor_ids)  # 同一条登记: 简介要按现行清理重出
     return await repo.actors_with_fillable_alias_pages(actor_ids) | notices
@@ -703,6 +713,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-cast-miscredit": _miscredited_names,
     "actor-borrowed-name": _borrowed_name_pages,
     "actor-page-own-rows": _outdated_own_rows,
+    "actor-sole-source-profile": _held_pages_with_works,
 }
 
 

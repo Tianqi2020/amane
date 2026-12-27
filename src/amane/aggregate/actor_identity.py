@@ -397,7 +397,7 @@ class Assessment:
     counter: bool = False
     """反证: 只给标题的站点, 窗口内库里有足够多的影片却一部都对不上 (不够判 ``FOREIGN``)."""
     library_empty: bool = False
-    """(fork) 页面有作品列表, 但库里这位演员没有任何影片 (没有可对照的作品): 此时才允许单一来源凭资料采用 (``judge_unsettled_source``)."""
+    """(fork) 页面有作品列表, 但库里这位演员没有任何影片 (没有可对照的作品): 通用名页面也可采用 (``judge_unsettled_source``)."""
     detail: Mapping[str, object] = field(default_factory=dict)
     """判定依据 (存进 ``actor_identity_records.detail``): 页面是否列全、最早日期、窗口内库里影片数、排除的实体、命中的番号 (前 20 个)."""
 
@@ -1615,7 +1615,7 @@ def resolve_site_results(
         named = "展示名只出现在页面别名里" if named_linked else "页面名字里没有展示名"
         # (fork) 「唯一的信息来源」看所有还在的页面 (几个没锚定的页面互相报同一个错人时, 谁也不是唯一来源)
         verdict, why = _unsettled_verdict(
-            site, meta, a, anchored, rules, others_with_profile=usable, name_linked=named_linked
+            site, meta, a, anchored, rules, others_with_profile=usable, name_linked=named_linked, shown=display_name
         )
         if (
             verdict is SourceVerdict.USE
@@ -1821,6 +1821,7 @@ def _unsettled_verdict(
     *,
     others_with_profile: Mapping[str, ActorMetadata] | None = None,
     name_linked: bool = True,
+    shown: str | None = None,
 ) -> tuple[SourceVerdict, str]:
     """没被采用的来源按新规则处置 (``actor_identity_rules.judge_unsettled_source``): 不是同一人 / 不用不审 / 仍审."""
     others = [
@@ -1840,6 +1841,7 @@ def _unsettled_verdict(
         has_profile=has_real_profile(meta),
         name_linked=name_linked,
         exclusive=not rivals,
+        common_name=bool(shown) and is_generic_name(shown or ""),
     )
 
 
