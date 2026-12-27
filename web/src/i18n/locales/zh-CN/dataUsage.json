@@ -451,7 +451,9 @@
       "trusted_site": "认定过可信站",
       "pending_costar": "在待审共演里",
       "manual_id": "手填过编号",
-      "restored": "恢复过"
+      "restored": "恢复过",
+      "complete_profile": "资料齐全",
+      "scrape_pending": "还没刮完"
     },
     "history": "清掉的条目可在「日志与数据 › 修改记录」里恢复"
   },

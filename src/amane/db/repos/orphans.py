@@ -17,6 +17,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.actor_dup import is_short_kana  # (fork)
 from ...enums import ActorField, ActorGender  # (fork)
+from ...media.placeholders import is_placeholder_url  # (fork)
 from ...performer_flag.kinds import FlagLevel  # (fork)
 from ...undo import BATCH_SIZE, Staged, new_batch, staged  # (fork)
 from ...undo.finish import ORPHAN_KIND, RESTORED_MARK  # (fork)
@@ -108,6 +109,9 @@ PROTECT_TRUSTED_SITE: Final = "trusted_site"  # (fork) 用户在演员页认定�
 PROTECT_PENDING_COSTAR: Final = "pending_costar"  # (fork) 名字 (或别名) 在待审共演里: 采纳了就会回到影片上
 PROTECT_MANUAL_ID: Final = "manual_id"  # (fork) 用户手填过外部编号
 PROTECT_RESTORED: Final = "restored"  # (fork) 用户从清理留档里放回的条目, 不再当空条目清
+# (fork) 没有影片但资料齐全且刮完的非男演员 (``_has_complete_profile``)
+PROTECT_COMPLETE_PROFILE: Final = "complete_profile"
+PROTECT_SCRAPE_PENDING: Final = "scrape_pending"  # (fork) 还有排队 / 运行中的演员刮削: 没刮完, 这次不判
 UNJUDGED_REVIEW_STATUSES: Final = (FacetDedupStatus.PENDING, FacetDedupStatus.WITHDRAWN)
 """(fork) 查重自动生成、还没人判过的待审与撤回的记录: 不算用户动过, 不挡空条目清理 (清理时把指向它的待审一起撤回, ``_withdraw_pending_reviews``)."""
 
@@ -323,6 +327,29 @@ async def _pending_review_ids(session: AsyncSession, kind: FacetKind, names: Col
     return [row.id for row in (await session.exec(stmt)).all() if row.id and gone.intersection(row.names or [])]
 
 
+async def _actors_being_scraped(session: AsyncSession) -> set[int]:
+    """(fork) 有排队或运行中的 ``ACTOR_SCRAPE`` 任务 (含被扣住的) 的演员 id."""
+    conn = await session.connection()
+    stmt = select(col(Task.payload)).where(
+        col(Task.type) == TaskType.ACTOR_SCRAPE, col(Task.status).in_([TaskStatus.QUEUED, TaskStatus.RUNNING])
+    )
+    return {
+        actor_id
+        for payload in (await conn.execute(stmt)).scalars()
+        if isinstance(actor_id := (payload or {}).get("actor_id"), int)
+    }
+
+
+def _has_complete_profile(row: Any) -> bool:
+    """(fork, 用户 12-27) 资料齐全且刮完: 有不是占位图的头像, 有生日或身材 (身高 / 三围 / 罩杯) 至少一项, 做过一次刮削.
+    性别、简介单独不算."""
+    return (
+        row.scraped_at is not None
+        and any(isinstance(url, str) and url and not is_placeholder_url(url) for url in row.image_urls or [])
+        and any((row.birthday, row.height, row.bust, row.waist, row.hip, row.cup))
+    )
+
+
 def _bump(scan: OrphanKindScan, reason: str) -> None:
     scan.protected[reason] = scan.protected.get(reason, 0) + 1
 
@@ -362,6 +389,14 @@ def _candidate_query(kind: FacetKind) -> Any:
                 "trusted"
             ),  # (fork)
             (col(Actor.gender) == ActorGender.MALE).label("male"),
+            col(Actor.image_urls).label("image_urls"),  # (fork) 以下: 资料齐全的判定
+            col(Actor.birthday).label("birthday"),
+            col(Actor.height).label("height"),
+            col(Actor.bust).label("bust"),
+            col(Actor.waist).label("waist"),
+            col(Actor.hip).label("hip"),
+            col(Actor.cup).label("cup"),
+            col(Actor.last_scraped_at).label("scraped_at"),
         ]
     if kind is FacetKind.SERIES:
         columns.append(
@@ -397,6 +432,8 @@ async def scan_orphans(
       用户认定过某站可信 (fork, ``ActorTrustedSite``)、(fork) 名字或别名在待审共演里、有硬证据的变性 / 伪娘标记;
       (fork) 别名行与人物资料 (``raw`` / ``field_sources`` / ``provider_ids`` / ``image_urls``) 是刮削写入的, 整类清理时不算保护
       (用户 12-21 定), 只有带变性 / 伪娘标记 (含只撞名的) 的男演员例外; ``keep_scraped_actors`` 时按旧口径保护 (男演员除外);
+      (fork) 用户 12-27 改了 12-21 的口径: 整类清理时, 非男演员资料齐全且刮完 (``_has_complete_profile``) 的保留, 缺头像或缺资料的照旧清;
+      还有排队 / 运行中的演员刮削的非男演员这次不清. 男演员与 ``keep_scraped_actors`` 不受影响;
       (fork) 展示名只是没有姓的短假名 (``is_short_kana``) 的演员一律不认人物资料、别名行与撞名标记, 查重记录只认用户判过的;
     - 系列: 已关联到 DMM 系列清单 (``SeriesCatalogLink.catalog_id`` 非空).
     导演只有名字与收藏位, 没有别的资料列.
@@ -407,6 +444,7 @@ async def scan_orphans(
     rule_names, review_names, user_review_names = await _rule_and_review_names(session, wanted_set)
     pushed = await _pushed_actor_ids(session) if FacetKind.ACTOR in wanted_set else set()
     costar_keys = await _pending_costar_keys(session) if FacetKind.ACTOR in wanted_set else set()  # (fork)
+    scraping = await _actors_being_scraped(session) if FacetKind.ACTOR in wanted_set else set()  # (fork)
     conn = await session.connection()
     restored = await _restored_names(session)  # (fork)
     results: list[OrphanKindScan] = []
@@ -487,6 +525,11 @@ async def scan_orphans(
                     reasons.append(PROTECT_PERFORMER_FLAG)
                 if row.trusted:  # (fork)
                     reasons.append(PROTECT_TRUSTED_SITE)
+                if not (keep_scraped_actors or row.male):  # (fork) 用户 12-27
+                    if row.id in scraping:
+                        reasons.append(PROTECT_SCRAPE_PENDING)
+                    elif _has_complete_profile(row):
+                        reasons.append(PROTECT_COMPLETE_PROFILE)
             if row.name in restored.get(kind, ()):  # (fork)
                 reasons.append(PROTECT_RESTORED)
             if kind is FacetKind.SERIES and row.cataloged:

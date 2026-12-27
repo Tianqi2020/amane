@@ -1,5 +1,7 @@
 """孤儿分类实体: 判定 (被引用 / 用户动过) 与删除."""
 
+from datetime import UTC, datetime
+
 import pytest
 from sqlalchemy import delete, update
 from sqlmodel import col, select
@@ -422,6 +424,58 @@ async def test_only_judged_dedup_reviews_protect(repo: Repository, status: Facet
     assert got == (
         {"items": [], "protected": ["facet_dedup_review"]} if protected else {"items": ["B"], "protected": []}
     )
+
+
+# (fork) 用户 12-27: 整类清理时, 资料齐全且刮完的非男演员保留; 缺头像或缺资料的照旧清; 还在刮的不判.
+_COMPLETE: dict[str, object] = {
+    "image_urls": ["http://x/a.jpg"],
+    "birthday": "1990-05-06",
+    "last_scraped_at": datetime(2026, 12, 20, tzinfo=UTC),
+}
+
+
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        pytest.param({}, "complete_profile", id="头像+生日+刮过: 保留"),
+        pytest.param({"birthday": None, "height": 160}, "complete_profile", id="没有生日但有身高: 保留"),
+        pytest.param({"image_urls": []}, None, id="缺头像: 清"),
+        pytest.param({"image_urls": ["http://x/now_printing/a.jpg"]}, None, id="头像只有占位图: 清"),
+        pytest.param({"birthday": None, "overview": "简介"}, None, id="只有简介, 缺生日和身材: 清"),
+        pytest.param({"last_scraped_at": None}, None, id="没刮过、也没有刮削任务: 清"),
+        pytest.param({"locked_fields": ["birthday"], "image_urls": []}, "locked_fields", id="缺头像但手动改过: 保留"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_bulk_cleanup_keeps_actors_with_complete_profile(
+    repo: Repository, changes: dict[str, object], reason: str | None
+) -> None:
+    await _add(repo, Actor(name="逢見リカ", gender=ActorGender.FEMALE, **{**_COMPLETE, **changes}))
+    scan = await _actor_scan(repo, keep_scraped=False)
+    assert [i.name for i in scan.items] == ([] if reason else ["逢見リカ"])
+    assert scan.protected == ({reason: 1} if reason else {})
+
+
+@pytest.mark.parametrize("status", [TaskStatus.QUEUED, TaskStatus.RUNNING])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_bulk_cleanup_leaves_actors_still_being_scraped(repo: Repository, status: TaskStatus) -> None:
+    await _add(repo, Actor(id=7, name="还在刮"), Actor(id=8, name="没有任务"))
+    task = await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": 7})
+    async with repo._session() as session:
+        await session.exec(update(Task).where(col(Task.id) == task.id).values(status=status))
+        await session.commit()
+    scan = await _actor_scan(repo, keep_scraped=False)
+    assert [i.name for i in scan.items] == ["没有任务"]
+    assert scan.protected == {"scrape_pending": 1}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_complete_profile_does_not_change_male_or_write_time_rules(repo: Repository) -> None:
+    await _add(repo, Actor(name="男资料全", gender=ActorGender.MALE, **_COMPLETE), Actor(name="女资料全", **_COMPLETE))
+    assert (await _names(repo, FacetKind.ACTOR))["items"] == ["男资料全"]
+    kept = await _actor_scan(repo, keep_scraped=True)  # 局部清理口径不变: 男演员清, 女演员按人物资料保留
+    assert [i.name for i in kept.items] == ["男资料全"]
+    assert kept.protected == {"person_data": 1}
 
 
 async def _reviews(repo: Repository) -> dict[str, tuple[FacetDedupStatus, str]]:

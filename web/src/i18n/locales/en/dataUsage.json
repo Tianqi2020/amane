@@ -451,7 +451,9 @@
       "trusted_site": "Trusted site set",
       "pending_costar": "In pending co-star review",
       "manual_id": "Manual ID",
-      "restored": "Restored"
+      "restored": "Restored",
+      "complete_profile": "Complete profile",
+      "scrape_pending": "Still being scraped"
     },
     "history": "Removed entries can be restored under Logs & data › Change history"
   },

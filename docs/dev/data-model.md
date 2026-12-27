@@ -306,7 +306,7 @@ r18dev 重查以前每查一次就追加一行 `page_fetches`, 内容没变也�
 
 ## 分类页的空条目与改动记录 (fork)
 
-- 影片删除、分类合并与批量删除、任务分组做完后置清理请求, `scheduler/orphan_sweep.py` 在没有会改分类引用的任务时 (`BLOCKING_TYPES`, 扣住的排队任务不算; 删除事务内复查) 按整类清理的同一判定 (`delete_orphan_facets`) 删掉, 另有每天一次补漏; 删前备份数据库并把整行写进 `archive/orphan-cleanup-*.jsonl`.
+- 影片删除、分类合并与批量删除、任务分组做完后置清理请求, `scheduler/orphan_sweep.py` 在没有会改分类引用的任务时 (`BLOCKING_TYPES`, 扣住的排队任务不算; 删除事务内复查) 按整类清理的同一判定 (`delete_orphan_facets`) 删掉, 另有每天一次补漏; 删前备份数据库并把整行写进 `archive/orphan-cleanup-*.jsonl`. 整类清理里没有影片的非男演员 (用户 2026-12-27 定, 改了 12-21「没作品也没有待审引用的女演员清掉」的口径): 有不是占位图的头像、有生日或身材 (身高 / 三围 / 罩杯)、刮削过的保留 (`complete_profile`); 缺头像或缺资料的照旧清; 有排队 / 运行中的演员刮削的这次不清 (`scrape_pending`). 男演员与影片写入后的局部清理不受影响.
 - 类别表 / 种子有结论的标签以它为准: 手改译名只对表外标签生效, 手改过的写法当别名认. 经接口改映射、译名、类别显示名记进 `facet_rule_changes` (`GET /genres/changes`, `POST /genres/changes/{id}/revert`).
 - 拉丁写法的名字级牌子规则, 若别的站快照把它写给了别的牌子的片, 依据记 `ids_only`: 只给 r18dev 认出是该牌子的片套用.
 
