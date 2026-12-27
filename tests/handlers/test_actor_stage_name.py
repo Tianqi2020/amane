@@ -968,7 +968,7 @@ async def test_film_credits_undo_a_rename_to_an_older_name(repo: Repository) -> 
     """(fork) 展示名曾被改成 sougouwiki 停在旧名的页面名: 库里影片最近署的是新名, 刮削时改回来, 再算一遍不变."""
     for number, release, credited in (
         ("OLD-001", "2020-01-01", "花野旧"),
-        ("NEW-001", "2024-01-01", "花野新"),
+        ("NEW-001", "2024-06-01", "花野新"),
         ("NEW-002", "2025-01-01", "花野新"),
     ):
         await repo.upsert_metadata(
@@ -983,6 +983,6 @@ async def test_film_credits_undo_a_rename_to_an_older_name(repo: Repository) -> 
         assert await _name(repo, actor_id) == "花野新"
     rows, _ = await repo.list_facet_dedup_reviews()
     assert [r.reason for r in rows] == [
-        "单人作品 (含素人) 上各名字的使用时间不重叠, 最新的是 「花野新」2024-01-01 (NEW-001) 至 2025-01-01 (NEW-002); "
+        "单人作品 (含素人) 上各名字的使用时间不重叠, 最新的是 「花野新」2024-06-01 (NEW-001) 至 2025-01-01 (NEW-002); "
         "此前: 「花野旧」2020-01-01 (OLD-001)"
     ]
