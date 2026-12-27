@@ -398,4 +398,15 @@ class ActorUnmergeRepoMixin(FacetDedupReviewsRepoMixin):
 
     async def actors_with_misfiled_merges(self, actor_ids: Collection[int]) -> set[int]:
         repo = cast("Repository", self)
-        return {i for i in actor_ids if await repo.misfiled_merges(i)}
+        async with self._session() as session:  # 先一次取出并过别人的条目名, 不逐位扫一遍审核行
+            canonical = await session.exec(
+                select(func.json_extract(col(FacetDedupReview.affected), "$.canonical")).where(
+                    col(FacetDedupReview.kind) == FacetKind.ACTOR,
+                    col(FacetDedupReview.status) == FacetDedupStatus.AUTO_MERGED,
+                    col(FacetDedupReview.source) == FacetDedupSource.SOUGOUWIKI,
+                )
+            )
+            names = {str(n) for n in canonical.all() if n}
+            rows = await session.exec(select(Actor.id, Actor.name))
+            merged = {int(i) for i, name in rows.all() if i is not None and name in names}
+        return {i for i in actor_ids if i in merged and await repo.misfiled_merges(i)}
