@@ -645,12 +645,13 @@ async def test_two_discs_left_half_written_are_restored_together(shelf: Shelf, m
         assert turn.stage == TurnStage.SWAPPED and turn.writing
     cover = next(item for item in turn_of(await shelf.now(other)).files if item.name == "poster.jpg")
     assert Path(cover.path).read_bytes() == b"half written"
+    cut = turn_of(await shelf.now(first)).problem  # 写断时记下的
 
     blocked = await shelf.replace(first, restore=True)
 
     assert not blocked.success and blocked.result is not None and "ABC-123-CD2.mp4" in blocked.result.problems[0]
     kept = turn_of(await shelf.now(first))
-    assert (kept.problem, kept.back, kept.stage) == ("", False, TurnStage.SWAPPED)
+    assert (kept.problem, kept.back, kept.stage) == (cut, False, TurnStage.SWAPPED)  # 被挡不记问题
 
     result = await shelf.replace(first, other, restore=True)
 
