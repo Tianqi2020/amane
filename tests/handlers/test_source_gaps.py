@@ -15,9 +15,19 @@ from amane.db.completeness import CompletenessState, evaluate
 from amane.db.models import TaskStatus
 from amane.enums import CompletenessItem, TaskType
 from amane.handlers import backfill_run
-from amane.handlers.source_gap_classify import FAILED, NOSOURCE, PARTIAL, PENDING, FilmFacts, classify
+from amane.handlers.source_gap_classify import (
+    FAILED,
+    NOSOURCE,
+    PARTIAL,
+    PENDING,
+    FilmFacts,
+    ItemGap,
+    SiteResult,
+    classify,
+)
 from amane.handlers.source_gaps import (
     MAX_TIMER_RETRIES,
+    _failed_targets,
     queue_source_gap_retries,
     retry_all,
     scan_source_gaps,
@@ -236,6 +246,44 @@ async def test_found_value_closes_the_row(repo: Repository, store: SourcesStore)
     assert row is None or row.state == "found"
 
 
+async def _failed(store: SourcesStore, site: str, at: datetime, number: str = "ABC-123") -> None:
+    await store.record_observations(
+        subject_kind="movie",
+        subject_key=number,
+        observations=[],
+        attempts=[FetchAttempt(key=site, outcome="error", fetched_at=at, reason="network")],
+    )
+
+
+@pytest.mark.asyncio
+async def test_temporary_failure_backs_off_1_6_24_hours(repo: Repository, store: SourcesStore) -> None:
+    meta = await _film(repo, raw={"javbus": {"title": "t", "actors": []}})
+    hot = _hot()
+    now = _NOW
+    await _failed(store, "dmm", now)
+    assert await queue_source_gap_retries(repo, hot, now=now) == 0
+    row = await _row(repo, meta)
+    assert row is not None and (row.state, row.failed_retries) == ("waiting", 0)
+    for turn, hours in enumerate((1, 6, 24)):
+        assert await queue_source_gap_retries(repo, hot, now=now + timedelta(hours=hours, minutes=-1)) == 0, turn
+        now += timedelta(hours=hours)
+        assert await queue_source_gap_retries(repo, hot, now=now) == 1, turn
+        assert (await _tasks(repo))[0]["only_sites"] == ["dmm"]
+        await repo.fail_queued_tasks(error="结束")
+        await _failed(store, "dmm", now)
+    row = await _row(repo, meta)
+    assert row is not None and (row.failed_retries, row.auto_retries) == (3, 0)
+    # 三档用完: 不再按时间排; 新来源照样再试
+    assert await queue_source_gap_retries(repo, hot, now=now + 90 * _DAY) == 0
+    assert await queue_source_gap_retries(repo, _hot(("dmm", "javdb")), now=now + 90 * _DAY) == 1
+    await repo.fail_queued_tasks(error="结束")
+    # 重新得到明确答复: 归零
+    await _answered(store, "dmm", "javdb", at=now + 91 * _DAY)
+    await scan_source_gaps(repo, hot, store=store, now=now + 91 * _DAY)
+    row = await _row(repo, meta)
+    assert row is not None and (row.state, row.failed_retries) == (NOSOURCE, 0)
+
+
 def test_dead_address_counts_as_no_source() -> None:
     from amane.db.models import Metadata
 
@@ -252,3 +300,14 @@ def test_timer_interval_follows_existing_numbers() -> None:
     assert timer_interval("no_url", "2026-12-01", _NOW).days == 3
     assert timer_interval("dead_urls", "2020-01-01", _NOW).days == 30
     assert timer_interval("dead_urls", None, _NOW).days == 3
+
+
+def test_temporary_failure_targets() -> None:
+    gap = ItemGap(
+        CompletenessItem.TRAILER,
+        FAILED,
+        sites=[SiteResult("dmm", "failed"), SiteResult("javdb", "not_sent"), SiteResult("javbus", "url_failed")],
+        considered=[["dmm", ""], ["javdb", ""], ["javbus", ""]],
+    )
+    # 有兜底失败记录的站归兜底补抓; 地址下载暂时失败的只重下, 不重问站
+    assert _failed_targets(gap, {"javdb"}) == ({"dmm"}, True)

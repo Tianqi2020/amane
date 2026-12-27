@@ -49,6 +49,7 @@ from .budget_retry import CHALLENGE_REASONS  # (fork)
 from .models import ScrapePayload
 from .online_check import queue_online_checks
 from .rescue_failures import empty_wanted_fields, resolve_never_asked, scrape_numbers_in_queue, site_queued
+from .retry_steps import BACKOFF  # (fork) 距上次补抓, 没补抓过则距上次失败; 超过档数沿用最后一档
 from .source_gaps import ensure_scan_for_version, queue_source_gap_retries  # (fork)
 
 if TYPE_CHECKING:
@@ -59,8 +60,6 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger(__name__)
 
-BACKOFF: tuple[timedelta, ...] = (timedelta(hours=1), timedelta(hours=6), timedelta(hours=24))
-"""第 n 次自动补抓 (n 从 0 起) 要等多久: 距上次补抓, 没补抓过则距上次失败. 超过档数的次数沿用最后一档."""
 POLL_SECONDS = 600.0
 CHECK_SECONDS = 3600.0
 BATCH = 20

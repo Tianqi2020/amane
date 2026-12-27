@@ -15,6 +15,7 @@ from ..parsing import ContentType
 from ..sources import gap_reads
 from ..sources.answered import load_movie_answers
 from .rescue_backoff import next_auto_retry_at
+from .retry_steps import BACKOFF
 from .source_gap_classify import (
     FAILED,
     NOSOURCE,
@@ -23,7 +24,7 @@ from .source_gap_classify import (
     UrlResult,
     role_of,
 )
-from .source_gaps import MAX_TIMER_RETRIES, load_facts, scan_source_gaps, timer_due_at
+from .source_gaps import MAX_TIMER_RETRIES, failed_due_at, load_facts, scan_source_gaps, timer_due_at
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -249,7 +250,9 @@ async def _item_record(
         record.classified_at, record.auto_retries = _aware(row.classified_at), row.auto_retries
         record.last_retry_at = _aware(row.last_retry_at) if row.last_retry_at else None
         record.last_retry_cause = row.last_retry_cause
-        if (due := timer_due_at(row, meta.release, now)) is not None:
+        if gap.state == FAILED:
+            record.auto_retries, record.max_auto_retries = row.failed_retries, len(BACKOFF)
+        if (due := timer_due_at(row, meta.release, now) or failed_due_at(row, gap)) is not None:
             next_times.append(due)
     record.next_retry_at = min(next_times, default=None)
     return record

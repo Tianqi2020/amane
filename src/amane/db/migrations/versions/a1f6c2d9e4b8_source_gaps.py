@@ -30,6 +30,7 @@ def upgrade() -> None:
         sa.Column("considered", sa.JSON(), nullable=False),
         sa.Column("classified_at", sqlmodel.sql.sqltypes.UTCDateTime(), nullable=False),
         sa.Column("auto_retries", sa.Integer(), nullable=False),
+        sa.Column("failed_retries", sa.Integer(), nullable=False),
         sa.Column("last_retry_at", sqlmodel.sql.sqltypes.UTCDateTime(), nullable=True),
         sa.Column("last_retry_cause", sqlmodel.sql.sqltypes.AutoString(), nullable=True),
         sa.Column("resolved_at", sqlmodel.sql.sqltypes.UTCDateTime(), nullable=True),

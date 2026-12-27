@@ -150,6 +150,7 @@
     "considered": "已处理过的来源",
     "classified_at": "开始找不到的时间",
     "auto_retries": "按时间再试次数",
+    "failed_retries": "暂时失败再试次数",
     "last_retry_cause": "上次再试原因",
     "action": "动作",
     "activated_at": "启用时间",
