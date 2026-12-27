@@ -93,19 +93,19 @@ class TestPureFunctions:
             one, CostarIdentity.CONFIRMED, official_listed=False, doubt=CostarReason.POSSIBLE_RENAME
         ) == (CostarStatus.ADOPTED, CostarReason.PROFILE_BACKED)
         short = ExtraCostar(FilmActor(name="RICA"), {"avbase": "RICA"}, ("avbase",))
-        assert judge_costar(short, official_listed=False) == (CostarStatus.PENDING, CostarReason.SHORT_NAME)
+        assert judge_costar(short, official_listed=False) == (CostarStatus.PENDING, CostarReason.SINGLE_SOURCE)
 
     def test_single_source_doubts(self) -> None:
         def same(a: str, b: str) -> bool:
             return a == b
 
-        listed = ["佐藤真由美"]
-        assert single_source_doubt("鈴木真由美", listed, [["佐藤真由美"], ["鈴木真由美"]], {}, same) is (
+        listed = ["佐藤まゆみ"]
+        assert single_source_doubt("鈴木まゆみ", listed, [["佐藤まゆみ"], ["鈴木まゆみ"]], {}, same) is (
             CostarReason.POSSIBLE_RENAME
         )
         # 有一份来源把两个人并列写出: 是两个人
-        assert single_source_doubt("鈴木真由美", listed, [["佐藤真由美", "鈴木真由美"]], {}, same) is None
-        assert single_source_doubt("山川三奈", listed, [["佐藤真由美"], ["山川三奈"]], {}, same) is None
+        assert single_source_doubt("鈴木まゆみ", listed, [["佐藤まゆみ", "鈴木まゆみ"]], {}, same) is None
+        assert single_source_doubt("山川三奈", listed, [["佐藤まゆみ"], ["山川三奈"]], {}, same) is None
         noted = "栄川乃亜　エキストラ：真島かおる"
         assert single_source_doubt(noted, [], [[noted]], {}, same) is CostarReason.SINGLE_SOURCE
 

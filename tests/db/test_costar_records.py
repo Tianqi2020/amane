@@ -203,6 +203,7 @@ async def test_film_released_after_the_snapshot_is_not_counter_evidence(repo: Re
     assert after != "unknown"
 
 
+@pytest.mark.asyncio
 async def test_identity_check_ignores_a_number_listed_only_after_the_film(repo: Repository) -> None:
     """(fork) 作品表只记番号: 表里最早的作品都比本片晚, 那个番号是同号的另一部片, 不算本片证据."""
     cur = await repo.upsert_metadata(number="NOW-002", release="2012-05-01", actors=["老演员"])

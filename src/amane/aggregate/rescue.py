@@ -1361,9 +1361,11 @@ def judge_costar(
             return CostarStatus.PENDING, CostarReason.TS_SIGNAL
         if set(extra.groups) <= REFERENCE_ONLY_GROUPS:
             return CostarStatus.PENDING, CostarReason.REFERENCE_ONLY
-        short = identity in (CostarIdentity.PROFILED, CostarIdentity.UNKNOWN) and is_short_costar_name(extra.actor.name)
-        if not empty_cast and short:
-            return CostarStatus.PENDING, CostarReason.SHORT_NAME
+        if not empty_cast and identity is not CostarIdentity.CONFIRMED and is_short_costar_name(extra.actor.name):
+            if identity is CostarIdentity.PROFILED:
+                return CostarStatus.PENDING, CostarReason.SHORT_NAME
+            if identity is CostarIdentity.UNKNOWN:  # 库里查不到的短名: 照旧记单一来源
+                return CostarStatus.PENDING, CostarReason.SINGLE_SOURCE
         if doubt is not None and identity is not CostarIdentity.CONFIRMED:
             return CostarStatus.PENDING, doubt
         return CostarStatus.ADOPTED, CostarReason.PROFILE_BACKED if known else CostarReason.SINGLE_SOURCE_NO_CONFLICT
