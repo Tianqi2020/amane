@@ -146,7 +146,10 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
   const canPurge =
     preview != null &&
     preview.blocked == null &&
-    ((preview.snapshots ?? 0) > 0 || (preview.resource_fetches ?? 0) > 0) &&
+    ((preview.snapshots ?? 0) > 0 ||
+      (preview.resource_fetches ?? 0) > 0 ||
+      // (fork) 可能只有「搜不到」旧搜索页的页面记录可清
+      (preview.page_fetches ?? 0) > 0) &&
     !busy;
 
   function packageRow(entry: PurgePackage) {
@@ -163,6 +166,10 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
           {entry.action === "dedupe" ? (
             <Text size="xs" fw={600}>
               {t("sourcesPurge.duplicates.title")}
+            </Text>
+          ) : entry.scope === "miss_pages" ? (
+            <Text size="xs" fw={600}>
+              {t("sourcesPurge.missPagesTitle")}
             </Text>
           ) : null}
           <Text size="xs">{counts(entry)}</Text>

@@ -83,3 +83,59 @@ describe("重复页面记录清理", () => {
     expect(button("sourcesPurge.preview").disabled).toBe(false);
   });
 });
+
+describe("「搜不到」旧搜索页的清理", () => {
+  it("只有页面记录可清时能确认; 这类回收包有标题", async () => {
+    const sent: unknown[] = [];
+    const report = {
+      dry_run: true,
+      cutoff: "2026-06-01T00:00:00+00:00",
+      retention_days: 183,
+      scope: "superseded_only",
+      snapshots: 0,
+      seen: 0,
+      page_fetches: 3,
+      pages: 2,
+      resource_fetches: 0,
+      bytes: 10,
+      ids_digest: "d",
+      kept_in_use: 0,
+      kept_in_use_hashes: 0,
+    };
+    const entry = {
+      ...report,
+      id: 1,
+      created_at: "2026-12-01T00:00:00+00:00",
+      action: "purge",
+      status: "available",
+      scope: "miss_pages",
+      archive_path: "purged-x.tar.zst",
+      archive_exists: true,
+    };
+    apiClient.setConfig({
+      baseUrl: "http://localhost",
+      fetch: (async (input: Request | string, init?: RequestInit) => {
+        const req = input instanceof Request ? input : new Request(String(input), init);
+        if (req.url.endsWith("/sources/purge")) {
+          sent.push(JSON.parse(await req.text()));
+          return json(report);
+        }
+        return json({ purges: [entry], trash_retention_days: 30, unrecorded_packages: [] });
+      }) as typeof fetch,
+    });
+    await renderAt(
+      "/page",
+      <QueryClientProvider client={new QueryClient()}>
+        <SourcesPurgeModal opened onClose={() => {}} />
+      </QueryClientProvider>,
+    );
+    await tick();
+    expect(screen.getByText("sourcesPurge.missPagesTitle")).toBeTruthy();
+    await act(async () => {
+      screen.getByText("sourcesPurge.preview").click();
+    });
+    await tick();
+    expect(sent).toEqual([{ dry_run: true }]);
+    expect(button("sourcesPurge.confirm").disabled).toBe(false);
+  });
+});
