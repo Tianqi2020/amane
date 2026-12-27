@@ -69,6 +69,7 @@ from ..db.facet_names import (
     diff_rules,
     find_twin_groups,
     guard_rules_by_raw,
+    kept_japanese_names,
     plan_by_film,
     plan_names,
     side_disagreements,
@@ -569,13 +570,22 @@ async def unmapped_report(
     exclude: Collection[str] = (),
     stamp: str | None = None,
 ) -> list[UnmappedItem]:
-    """库里在用的名字里 r18dev 没有对应、对应不唯一或按片也认不回的: 名字、影片数、原因、按片统计; 影片多的在前.
+    """库里在用的名字里 r18dev 没有对应、对应不唯一或按片也认不回的, 以及 (fork) 该用英文名却只能保持日文的
+    (``kept_japanese_names``): 名字、影片数、原因、按片统计; 影片多的在前.
     ``stamp`` 是 r18dev 数据包的导入时间, 孪生与泛称按它缓存."""
     analysis = await analyze_kind(repo, db, FilmBrandLookup(db), kind, order, exclude, stamp)
     items = [
         UnmappedItem(name, analysis.in_use[name], reason, analysis.by_film.stats.get(name))
         for name, reason in analysis.unmapped().items()
     ]
+    # (fork) 名字比对认得、只是没有可用英文名的; 名字比对没认出来的 (在 reasons 里) 和排除名单里的不重复列.
+    skip = {match_key(n) for n in exclude}
+    names = [n for n in analysis.in_use if n not in analysis.reasons and match_key(n) not in skip]
+    manual = await repo.list_manual_rules(kind)
+    items.extend(
+        UnmappedItem(name, analysis.in_use[name], reason)
+        for name, reason in kept_japanese_names(analysis.plan, names, order, manual).items()
+    )
     return sorted(items, key=lambda i: (-i.count, i.name))
 
 
