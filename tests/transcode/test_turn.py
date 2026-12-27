@@ -481,9 +481,7 @@ async def test_a_missing_video_template_field_does_not_block_writing(
     _assert_new(shelf)
 
 
-async def test_without_upload_an_unfinished_turn_blocks_the_next(
-    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_without_upload_an_unfinished_turn_blocks_the_next(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
     async def failing(_self: Turner, _job: TranscodeJob) -> str:
         raise OSError("断了")
 
