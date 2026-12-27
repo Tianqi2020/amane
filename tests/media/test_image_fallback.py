@@ -39,8 +39,10 @@ async def stores(tmp_path: Path, resource_engine: AsyncEngine) -> AsyncGenerator
 
 
 class _Client:
-    def __init__(self, size: tuple[int, int] = (800, 538)) -> None:
+    def __init__(self, size: tuple[int, int] = (800, 538), truncated: tuple[str, ...] = ()) -> None:
         self.size = size
+        self.truncated = truncated
+        """这些网址上的文件本身就不完整."""
         self.downloaded: list[str] = []
 
     async def head_info(self, url: str, **kwargs: object) -> None:
@@ -50,6 +52,8 @@ class _Client:
         self.downloaded.append(url)
         dest.parent.mkdir(parents=True, exist_ok=True)
         Image.new("RGB", self.size, "blue").save(dest)
+        if url in self.truncated:
+            dest.write_bytes(dest.read_bytes()[: dest.stat().st_size // 2])
         return True
 
 
@@ -85,7 +89,7 @@ async def test_broken_first_cover_is_queued_and_the_next_candidate_downloaded(
     assert await queue_image_fallbacks(repo, resource_store, KINDS) == 1
     assert await _queued(repo) == ["ZZZ-001"]
 
-    client = _Client()
+    client = _Client(truncated=(A,))
     out = await materialize_images(
         [],
         [A, B, C],
