@@ -20,7 +20,7 @@ from ..db.holds import keeps_trash_batch
 from ..db.models import TaskStatus
 from ..library.recycle import side_trash_dirs
 from ..library.trash_janitor import PurgeSummary, purge_expired
-from ..observability import log_retention
+from ..observability import log_retention, shared_config  # (fork) shared_config
 from ..utils.path import path_key
 from .alerts import CODE_PROCESSING_HOLD_TRASH_KEPT
 
@@ -51,12 +51,15 @@ class TrashJanitor:
         *,
         sources_purger: SourcesPurger | None = None,
         alerts: AlertBoard | None = None,
+        forget_task_logs: Callable[[list[int]], None] | None = None,  # (fork) 数据管理页记住的日志大小
     ) -> None:
         self._repo = repo
         self._config = config
         self._library_locks = library_locks
         self._sources_purger = sources_purger
         self._alerts = alerts
+        self._forget_task_logs = forget_task_logs
+        self._shared_configs = 0  # (fork) 上次查过引用后剩下的共用设置副本数
 
     async def run_forever(self) -> None:
         await asyncio.sleep(FIRST_RUN_DELAY_SECONDS)
@@ -94,7 +97,38 @@ class TrashJanitor:
         """按日志保留设置清理一轮; 排队中与执行中任务的日志目录不动."""
         tasks = await self._repo.list_tasks(statuses=_ACTIVE_STATUSES, limit=_ACTIVE_LIMIT)
         active = {task.id for task in tasks if task.id is not None}
-        return await asyncio.to_thread(log_retention.apply, self._config.cold.log_dir, self._config.hot.logging, active)
+        tasks_dir = self._config.cold.log_dir / log_retention.TASKS_DIRNAME
+        converted = await asyncio.to_thread(shared_config.convert, tasks_dir, active)  # (fork) 先转换再保留清理
+        if self._forget_task_logs is not None:  # (fork)
+            self._forget_task_logs(converted.task_ids)
+        outcome = await asyncio.to_thread(
+            log_retention.apply, self._config.cold.log_dir, self._config.hot.logging, active
+        )
+        if self._forget_task_logs is not None:  # (fork) 删到一半失败时目录修改时间可能不变
+            self._forget_task_logs(log_retention.task_ids_of([*outcome.removed, *outcome.failed]))
+        changed = bool(outcome.removed or outcome.failed or converted.converted)
+        await asyncio.to_thread(self._tidy_shared_configs, tasks_dir, converted, changed=changed)  # (fork)
+        return outcome
+
+    def _tidy_shared_configs(self, tasks_dir: Path, converted: shared_config.ConvertOutcome, *, changed: bool) -> None:
+        """(fork) 清没人用的共用设置副本. 要读全部 ``task.json``, 只在引用可能变少或副本变多时做."""
+        count = shared_config.count(tasks_dir)
+        swept = shared_config.SweepOutcome()
+        if changed or count > self._shared_configs:
+            swept = shared_config.sweep(tasks_dir)
+            if swept.settled:
+                self._shared_configs = swept.remaining
+        else:
+            self._shared_configs = count
+        errors = converted.errors + len(swept.errors)
+        if converted.converted or swept.removed or errors:
+            logger.info(
+                "task config copies tidied",
+                converted=converted.converted,
+                converted_bytes=converted.bytes,
+                removed_shared=swept.removed,
+                errors=errors,
+            )
 
     async def run_sources_once(self) -> None:
         """来源库维护: 回收包到期删除; 自动清理开着时再跑一次保留期清理 (内部限每天一次). 各自失败只记日志."""

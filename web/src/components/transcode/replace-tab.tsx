@@ -1,4 +1,4 @@
-// (fork) 「转码 › 替换片库」: 转好了、比片库现有的好的, 看过以后点替换; 换好了还没传到 115 的, 选传还是删; 换过的可以换回旧文件.
+// (fork) 「转码 › 替换片库」: 转好了、可以换进片库的, 看过以后点替换; 换好了还没传到 115 的, 选传还是删; 换过的可以换回旧文件.
 import { Button, Center, Loader, Stack, Text } from "@mantine/core";
 import { IconCloudUpload, IconReplace, IconRestore, IconTrash } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";

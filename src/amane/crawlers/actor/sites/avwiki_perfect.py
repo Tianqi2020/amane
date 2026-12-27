@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -271,7 +272,7 @@ class AvWikiPerfectActorCrawler(ActorCrawler):
             if exc.reason is FailureReason.NOT_FOUND:
                 return None
             raise
-        meta = parse_actor_page(text, url)
+        meta = await asyncio.to_thread(parse_actor_page, text, url)  # (fork) 大页解析要几秒, 不占事件循环
         if meta is None or not is_same_name(meta.name or "", name):
             return None
         return meta

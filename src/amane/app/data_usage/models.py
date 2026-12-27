@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class DataUsageLevel(StrEnum):
@@ -48,6 +48,17 @@ class DataUsageType(StrEnum):
     TASK_LOGS = "task_logs"
     LIBRARY_TRASH = "library_trash"
     LIBRARY_UNDO = "library_undo"
+
+
+class DataUsagePart(StrEnum):
+    """(fork) 分开统计的四块: 界面各取各的, 先算好的先显示."""
+
+    SMALL = "small"
+    """数据目录里除下面几项以外的所有条目, 加上应用日志."""
+    SERIES_CATALOG = "series_catalog"
+    RESOURCES = "resources"
+    """``resources`` 目录与数据库记录对账得出的条目."""
+    TASK_LOGS = "task_logs"
 
 
 @dataclass(frozen=True)
@@ -171,6 +182,8 @@ class DataUsageResponse(BaseModel):
     """本次是否扫描了媒体库 (``include_libraries``)."""
     running_tasks: int
     """此刻正在执行的任务数; 非零时需要 worker 空闲的条目不可清."""
+    item_order: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
+    """(fork) 只有 ``part=small`` 给: 数据目录顶层条目 (含系列目录缓存) 在不分块结果里的先后, 合并各块时按它排."""
 
 
 class DataClearRequest(BaseModel):

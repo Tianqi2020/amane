@@ -18,7 +18,7 @@ from amane.config import HotSettings
 from amane.db.models import TaskStatus, TaskType
 from amane.db.repository import Repository
 from amane.handlers.protocol import TaskHandler, TaskResult
-from amane.observability import setup_logging
+from amane.observability import setup_logging, shared_config
 from amane.observability.export import build_record_zip
 from amane.observability.recorder import get_recorder, task_dir_for
 from amane.observability.redact import redact_hot
@@ -163,7 +163,7 @@ async def test_task_dir_has_no_plaintext_secrets(repo: Repository, tmp_path: Pat
         done = await repo.get_task(task.id)
         assert done is not None and done.status in (TaskStatus.DONE, TaskStatus.FAILED)
         root = task_dir_for(log_dir, task.id)
-        assert (root / "config.hot.json").is_file()  # 确实走了真实的 begin
+        assert shared_config.read(root)  # 确实走了真实的 begin
         assert not list(root.rglob(".secrets*"))
         export = tmp_path / f"export-{task.id}.zip"
         export.write_bytes(build_record_zip(log_dir, task.id))
@@ -171,6 +171,7 @@ async def test_task_dir_has_no_plaintext_secrets(repo: Repository, tmp_path: Pat
 
     # 启动器会把整个 logs 挪进 archive/<时间>/: 用复制模拟归档, 归档后同样不得有密钥
     shutil.copytree(log_dir, tmp_path / "archive" / "20260101-000000")
+    assert list((log_dir / "tasks" / "config").glob("*.json"))  # 共用设置副本也在下面的扫描里
     assert _scan_tree(log_dir, secrets) == []
     assert _scan_tree(tmp_path / "archive", secrets) == []
     for export in exports:
@@ -179,7 +180,7 @@ async def test_task_dir_has_no_plaintext_secrets(repo: Repository, tmp_path: Pat
                 blob = zf.read(name)
                 assert not any(s.encode() in blob for s in secrets), name
     # config.hot.json 脱敏而非丢弃: 结构仍在
-    cfg = json.loads((task_dir_for(log_dir, t1.id or 0) / "config.hot.json").read_text(encoding="utf-8"))
+    cfg = json.loads(shared_config.read(task_dir_for(log_dir, t1.id or 0)))
     assert cfg["llm"]["api_key"] == "***"
 
 

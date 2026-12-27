@@ -45,7 +45,9 @@ scrape 等 handler 只调用 `current()`; 其它代码仍可直接使用 `logger
 
 ## 任务目录布局
 
-`task-{id}/` 内: `manifest.json`、`task.json`、`config.hot.json` (已脱敏; **任务目录不存任何密钥原值**, 旧版本写过的 `.secrets.hot.json` 见下)、`summary.json`、可选 `raw_cache.json`、`http/index.jsonl` 与 `http/bodies/{seq}.*`、`task.log`.
+`task-{id}/` 内: `manifest.json`、`task.json`、`summary.json`、可选 `raw_cache.json`、`http/index.jsonl` 与 `http/bodies/{seq}.*`、`task.log`. (fork) 设置快照 (`config.hot.json`, 已脱敏) 内容相同的只存一份, 在 `{log_dir}/tasks/config/{编号}.json`, `task.json` 的 `config_hot` 记编号; 旧任务与导出包是任务目录里自带的 `config.hot.json`, 读取时它优先 (`shared_config.py`). 日志保留那一轮把已结束任务的旧副本转成同样的形式, 并清掉没人引用的共用副本.
+
+密钥: **任务目录不存任何密钥原值**, 旧版本写过的 `.secrets.hot.json` 见下.
 
 导出: `GET /api/tasks/{id}/record` → `task-{id}-record.zip` (永远是脱敏记录, 没有带密钥导出; 旧的 `include_secrets` 参数已移除, 传了也被忽略), 仅终态可导出. 界面读任务结果的 JSON: 站点明细在任务结束时经 `Recorder.site_outcomes()` 写进 SCRAPE / ACTOR_SCRAPE 的结果 (失败侧来自 handler 的失败返回, 或 worker 崩溃 / 取消时 `TaskHandler.failure_result` 的补交; 边界见 [task-system.md](task-system.md) 的结果侧), 与 summary.json 是**同一结构** (`SiteOutcomeRecord`) 的不同序列化, `detail` 在入结果前截断并置 `detail_truncated`, 完整文本只留在记录里; 结果不解析任何文本. 出站 HTTP (含 ORGANIZE 缺资源时的 `acquire`) 只写入 `http/`, **不是**站点 outcome.
 
@@ -58,7 +60,7 @@ scrape 等 handler 只调用 `current()`; 其它代码仍可直接使用 `logger
 | 番号 / 终态错误 / payload | `task.json` |
 | 资格站 / 调度顺序 / 站点结果 (含失败原因) | `summary.json` |
 | 每次出站 HTTP (刮削 / Feed / ORGANIZE acquire) | `http/` |
-| Hot 切片 | `config.hot.json` |
+| Hot 切片 | `config.hot.json` (共用副本, 见上) |
 | 过程叙事 | `task.log` |
 
 Feed 失败记在源的 `last_error`, 不写入站点 outcome 表.
@@ -73,7 +75,7 @@ Feed 失败记在源的 `last_error`, 不写入站点 outcome 表.
 
 | 内容 | 时机 |
 |------|------|
-| `task.json` + `config.hot.json` | `begin` |
+| `task.json` + 设置快照 | `begin` |
 | HTTP body | 失败时; 或 `logging.debug_capture=true` |
 | `summary.json` / `manifest.json` | `finalize` |
 | 图片 `get_bytes` / `download` | 只记 meta |

@@ -294,6 +294,18 @@ describe("替换片库", () => {
     expect(posts()).toEqual([{ method: "POST", path: "/replace", body: { ids: [1] } }]);
   });
 
+  it.each([
+    ["不比现有的好时多说一句", "worse", true],
+    ["更好时不提", "better", false],
+  ] as const)("确认框: %s", async (_name, verdict, told) => {
+    status = { ...IDLE, replaceable: 1 };
+    jobs = [{ ...ready, verdict }];
+    open(<TranscodeReplaceTab />);
+    await click((await rowOf("ABC-001")).getByRole("button", { name: /actions\.replace/ }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.queryByText(/confirm\.replaceWorse/) !== null).toBe(told);
+  });
+
   it("没选旧文件放在哪时不能换", async () => {
     status = { ...IDLE, replaceable: 1, replaced_folder: "" };
     jobs = [ready];

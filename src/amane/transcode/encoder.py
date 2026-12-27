@@ -126,10 +126,13 @@ def mux(
 
 
 def model_for(video: VideoFacts) -> str:
-    """按大屏幕前约三倍画面高的观看距离打分的模型."""
+    """打分用的模型: 1080p 按三倍画面高的观看距离, 更大的画面按一倍半, 两者每度视角的像素一样多.
+
+    更大的画面不用三倍距离的那一个: 坐得远, 细节没了也看不出来, 分数能超过 100, 同样的分数要求会低很多.
+    """
     kind = "hdr_vmaf_v1.1.8" if video.hdr else "vmaf_v1.0.16"
     fast = "_hfr" if video.fps > _FAST else ""
-    return f"{kind}{fast}_3d0h{'_2160' if video.pixels > LARGE else ''}"
+    return f"{kind}{fast}_{'1d5h_2160' if video.pixels > LARGE else '3d0h'}"
 
 
 @dataclass(frozen=True, slots=True)

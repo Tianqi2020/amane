@@ -4,11 +4,16 @@
 - ``transcode_state``: 转码的开关, 只有一行.
 """
 
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 from sqlmodel import Field, SQLModel
+
+if TYPE_CHECKING:
+    from ..config.manager import TranscodeConfig
 
 
 def _utcnow() -> datetime:
@@ -89,7 +94,7 @@ class TranscodeVerdict(StrEnum):
     ORIGINAL = "original"
     """现有的就是原档, 可以替换."""
     WORSE = "worse"
-    """不比现有的好, 不替换."""
+    """不比现有的好; 档位关掉 ``beat_library`` 时才能替换 (``ReplaceRule``)."""
     UNKNOWN = "unknown"
     """比不了, 原因在 ``plan.compare.note``."""
 
@@ -139,6 +144,35 @@ class TranscodeJob(SQLModel, table=True):
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
     finished_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class ReplaceRule:
+    """比较的结论能不能替换: ``REPLACEABLE`` 的能; ``WORSE`` 的看选它时用的档位现在是否关着 ``beat_library``.
+
+    ``db/repos/transcode.py`` 按同样的几项拼 SQL, 两处一起改.
+    """
+
+    loose: frozenset[str]
+    """关着 ``beat_library`` 的档位名."""
+    known: frozenset[str]
+    """设置里有的档位名."""
+    otherwise: bool
+    """记的档位名不在设置里 (改名、删掉、旧记录没记) 时: 现在选用的档位是否关着."""
+
+    @classmethod
+    def of(cls, config: TranscodeConfig) -> ReplaceRule:
+        return cls(
+            loose=frozenset(name for name, profile in config.profiles.items() if not profile.beat_library),
+            known=frozenset(config.profiles),
+            otherwise=not config.chosen.beat_library,
+        )
+
+    def allows(self, job: TranscodeJob) -> bool:
+        if job.verdict != TranscodeVerdict.WORSE:
+            return job.verdict in REPLACEABLE
+        profile = job.plan.get("profile")
+        return profile in self.loose if profile in self.known else self.otherwise
 
 
 class TranscodeState(SQLModel, table=True):

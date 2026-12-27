@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 import pytest
 import pytest_asyncio
 
+from amane.config.manager import TranscodeProfile
 from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobStatus
 from amane.db.models import TaskType
 from amane.db.transcode_models import (
@@ -247,6 +248,30 @@ async def test_what_can_be_done_with_each(desk: Desk) -> None:
         assert status[name] == len(listed)
     assert [item["status"] for item in await desk.items(status="skipped")] == ["skipped"]
     assert (await desk.client.get(URL, params={"status": "x"})).status_code == 422
+
+
+@pytest.mark.parametrize("chosen_beats", [True, False])
+async def test_worse_ones_follow_the_switch_of_their_profile(desk: Desk, chosen_beats: bool) -> None:
+    """转好以后改开关也算数; 记的档位名不在设置里时看现在选用的."""
+    done: dict[str, object] = {"status": TranscodeStatus.DONE, "output_size": 40, "verdict": TranscodeVerdict.WORSE}
+    ids = {
+        name: await desk.job(**done, source=name, plan=TranscodePlan(profile=name).model_dump(mode="json"))
+        for name in ("开着", "关着", "改过名", "")
+    }
+    unrecorded = await desk.job(**done, source="unrecorded")
+    for source, verdict in (("unknown", TranscodeVerdict.UNKNOWN), ("absent", TranscodeVerdict.ABSENT)):
+        plan = TranscodePlan(profile="关着").model_dump(mode="json")
+        await desk.job(**done | {"verdict": verdict}, source=source, plan=plan)
+    chosen = TranscodeProfile(beat_library=chosen_beats)
+    profiles = {"开着": TranscodeProfile(), "关着": TranscodeProfile(beat_library=False), "选用": chosen}
+    desk.transcode(profiles=profiles, profile="选用")
+
+    expected = {ids["关着"]}
+    if not chosen_beats:
+        expected |= {ids["改过名"], ids[""], unrecorded}
+    assert {item["id"] for item in await desk.items() if item["can_replace"]} == expected
+    assert {item["id"] for item in await desk.items(replaceable="true")} == expected
+    assert (await desk.status())["replaceable"] == len(expected)
 
 
 def _plan(*, kept: str | None = None, back: bool | None = None) -> dict[str, object]:

@@ -185,6 +185,14 @@ async def reparse_payload(site: str, old: Mapping[str, Any], pages: Sequence[Sto
         return Outcome("failed", f"缺页: {missing[0]}")
     if result is None:
         return Outcome("failed", "解析不出结果")
+    # (fork) 比对也是纯 CPU (大演员的共演者比对要几秒): 同样放到线程里
+    return await asyncio.to_thread(_compare, site, stored, old, result, pages)
+
+
+def _compare(
+    site: str, stored: ActorMetadata, old: Mapping[str, Any], result: ActorMetadata, pages: Sequence[StoredPage]
+) -> Outcome:
+    """(fork) 重新解析的结果与旧快照比: 一样 / 有变化 / 变少了保留旧值."""
     before = stored.model_dump(mode="json")
     after = result.model_dump(mode="json")
     for key in _KEPT_FROM_OLD:
