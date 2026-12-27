@@ -21,7 +21,12 @@ from ..aggregate.actor_identity import (
     is_other_birthday,
     is_unnamed_page,
 )
-from ..aggregate.actor_merge import ACTOR_MIN_INDEPENDENT_SOURCES, NON_INDEPENDENT_SITES, site_group
+from ..aggregate.actor_merge import (
+    ACTOR_MIN_INDEPENDENT_SOURCES,
+    NON_INDEPENDENT_SITES,
+    OFFICIAL_ACTOR_SITES,
+    site_group,
+)
 from ..aggregate.actor_unverified import ChainKind, other_owner_birthday, unbacked_generic_chain
 from ..aggregate.birthday_precision import table_from_entries
 from ..aggregate.birthday_slip import EARLY_DAY_SITES, days_apart
@@ -34,7 +39,7 @@ from ..aggregate.identity import NO_POSITIVE_DIMENSION, is_legacy_mark
 from ..aggregate.latest_stage_name import may_have_newer_name
 from ..aggregate.media_urls import is_bare_host
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
-from ..aggregate.stale import IDENTITY_MARK, retry_decision
+from ..aggregate.stale import IDENTITY_MARK, STALE_MARK, retry_decision
 from ..aggregate.unmask import (
     UNRECOGNIZED_SCHOOL,
     UNRECOGNIZED_UNKNOWN,
@@ -667,6 +672,38 @@ async def _borrowed_name_pages(repo: Repository, actor_ids: Sequence[int]) -> se
     return found
 
 
+def _has_official_series(raw: Mapping[str, object]) -> bool:
+    """有身份没问题的现行官方快照给了成形的系列名: 系列闸只认它, 别的来源怎么放宽都不影响."""
+    for key, snap in raw.items():
+        if str(key).split(":", 1)[0] not in OFFICIAL_ACTOR_SITES or not isinstance(snap, Mapping):
+            continue
+        series = snap.get("series")
+        if IDENTITY_MARK in snap or STALE_MARK in snap or not isinstance(series, str):
+            continue
+        if len(match_key(series)) > 1 and not series.strip().endswith(("…", "...")):
+            return True
+    return False
+
+
+async def _shared_series_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, 清单 A-21) 官方没给系列、别的来源给的系列名另有别的番号或官方系列清单在用的片: 只有这些片的系列取舍会变."""
+    census = await repo.series_census(fresh=True)
+    found: set[int] = set()
+    async for metadata_id, _tags, raw in repo.iter_live_raws():
+        if _has_official_series(raw):
+            continue
+        for key, snap in raw.items():
+            if str(key).split(":", 1)[0] == SiteName.LOCAL_NFO or not isinstance(snap, Mapping):
+                continue
+            series = snap.get("series")
+            if not isinstance(series, str) or not (name := match_key(series)):
+                continue
+            if len(census.films.get(name, {})) > 1 or name in census.catalog:
+                found.add(metadata_id)
+                break
+    return found
+
+
 MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]] = {
     "PR425-cast2": _costar_pages,
     "lineage-sources": _unmatched_records,
@@ -684,6 +721,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "unmask-review": _unmask_review_films,
     "costar-own-rows": _open_costar_films,
     "unmask-school-restore": _unmask_school_films,
+    "series-title-a21": _shared_series_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,

@@ -814,3 +814,83 @@ async def test_loop_keeps_running_while_series_census_is_built(repo, monkeypatch
         monkeypatch.setattr(module, "census_from_rows", monitor.guard(module.census_from_rows))
         await repo.series_census(fresh=True)
     assert monitor.alive == {"census_from_rows": True}
+
+
+# ---- 片名样的系列名: 另有一部片在用就采用 (清单 A-21) ----
+
+_SHARED = "放課後の図書室で待っていた二人の秘密"
+
+
+def _shared_census(peer_titles: list[str], peer):
+    from amane.aggregate.series_gate import SeriesCensus
+    from amane.utils.name_key import match_key
+
+    return SeriesCensus(
+        {match_key(_SHARED): {peer.number: tuple(match_key(t) for t in peer_titles)}},
+        {},
+        _canon(),
+        facts={peer.number.upper(): peer},
+    )
+
+
+def _shared_gate(census, facts, title: str, number: str = "AAA-001"):
+    return build_series_gate([("javdb", _SHARED)], titles=[title], tags=[], census=census, number=number, facts=facts)
+
+
+@pytest.mark.parametrize(
+    ("peer_number", "studio"),
+    [("BBB-002", "片商甲"), ("AAA-002", "片商乙")],  # 同片商; 同番号前缀
+)
+@pytest.mark.parametrize("title", [f"{_SHARED} 甲野花子", f"新人 {_SHARED}の続き 完全版"])
+def test_title_like_series_used_by_another_film_is_adopted(peer_number: str, studio: str, title: str) -> None:
+    """第三方给的系列名是片名的整句或一段, 另一部片也在用, 且同片商或同番号前缀: 官方没给过也取."""
+    census = _shared_census([f"{_SHARED} 乙川雪子"], _facts(peer_number, studio=[studio]))
+    gate = _shared_gate(census, _facts("AAA-001", studio=["片商甲"]), title)
+    assert gate.allowed == {"javdb"} and gate.pending == {}
+
+
+def test_title_like_series_from_the_first_work_is_adopted() -> None:
+    """系列名是第一部的片名, 本片片名与它不同 (只是别的那部片的片名含有它)."""
+    census = _shared_census([_SHARED], _facts("AAA-002", studio=["片商甲"]))
+    gate = _shared_gate(census, _facts("AAA-001", studio=["片商甲"]), "別の片名")
+    assert gate.allowed == {"javdb"}
+
+
+def test_title_like_series_used_only_by_this_film_stays_rejected() -> None:
+    census = _shared_census([f"{_SHARED} 甲野花子"], _facts("AAA-001", studio=["片商甲"]))
+    gate = _shared_gate(census, _facts("AAA-001", studio=["片商甲"]), f"{_SHARED} 甲野花子")
+    assert gate.allowed == set()
+
+
+def test_title_like_series_needs_a_similar_peer() -> None:
+    """另一部片在片商、厂牌、番号前缀上都对不上 (只是重名): 不取."""
+    census = _shared_census([f"{_SHARED} 乙川雪子"], _facts("BBB-002", studio=["片商乙"]))
+    gate = _shared_gate(census, _facts("AAA-001", studio=["片商甲"]), f"{_SHARED} 甲野花子")
+    assert gate.allowed == set()
+
+
+def test_series_outside_every_title_still_needs_official_backing() -> None:
+    census = _shared_census(["別の片名その二"], _facts("AAA-002", studio=["片商甲"]))
+    gate = _shared_gate(census, _facts("AAA-001", studio=["片商甲"]), "別の片名")
+    assert gate.allowed == set() and "官方" in gate.rejected["javdb"]
+
+
+async def test_series_title_a21_targets_only_films_without_an_official_series() -> None:
+    from amane.handlers.rule_targets import MOVIE_TARGETS
+
+    shared = {"javdb": {"series": _SHARED}}
+    films = [
+        (1, [], shared),
+        (2, [], shared | {"dmm": {"series": "官方系列"}}),  # 官方有系列名: 只认官方, 不受影响
+        (3, [], {"javdb": {"series": "只有一部在用"}}),
+    ]
+
+    class Repo:
+        async def series_census(self, *, fresh: bool = False):
+            return census_from_rows([("AAA-001", shared), ("AAA-002", shared)], None)
+
+        async def iter_live_raws(self):
+            for film in films:
+                yield film
+
+    assert await MOVIE_TARGETS["series-title-a21"](Repo(), None, None) == {1}  # type: ignore[arg-type]

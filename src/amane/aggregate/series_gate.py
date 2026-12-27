@@ -9,14 +9,19 @@
   片名在系列名后面紧接独立的卷号 (``○○ 14``、``○○ VOL.3``、``○○ 第5弾``) 时是「系列名 + 卷号」的标准写法, 不算整句片名.
   比对用的片名与标签只取网上来源的, 旧 NFO 的不算 (调用方负责排除).
 - 后两项只对非官方来源做: 官方系列名常常就是第一部片名去掉演员名 / 卷号 (DMM 用首部片名命名系列), 官方站自己的类别也可能与系列同名.
-  非官方来源还有两条库内佐证 (``SeriesCensus``, 只读): 同一系列值出现在库里别的番号上、且那部片的片名不是整句片名 → 它是真系列, 不做整句片名否决
-  (两个番号的片名都等于系列值的, 是同一部片的两个番号, 仍挡); 值恰好等于库里另一部片的整句片名, 且没有别的片用它做系列 → 挡.
+  非官方来源还有两条库内佐证 (``SeriesCensus``, 只读): 同一系列值出现在库里别的番号的另一部片上 → 它是真系列, 不做整句片名否决
+  (那部片的片名不是整句片名, 或片名与本片的各不相同; 两个番号的片名一模一样的是同一部片的两个番号, 仍挡);
+  值恰好等于库里另一部片的整句片名, 且没有别的片用它做系列 → 挡.
 
 官方没给系列、只有非官方站 (第三方) 给了系列名的, 是「补认第一部」(用户 12-21): 官方有时忘了给系列的第一部 (往往是很早以前出的) 打系列标签,
 靠第三方数据判断. 前提是官方给过同名系列 (库里别的番号上官方来源给过, 或官方系列清单 ``series_catalogs`` 里有这个系列); 没有官方同名系列的一律不取
 (「两个独立站一致」不是用户的口径, 12-21 去掉). 有前提时拿这部片与官方同名系列里的片逐部比四项相似点, 取相似点最多的那一部:
 同片商、同厂牌 (发行商)、番号前缀相同 (含满 999 后换的新前缀)、同导演 (双方都有导演名). 相似点 >= 2 直接取, 恰好 1 个进待审 (``SeriesGate.pending``), 0 个不取.
 没有库内统计 (``census`` 为 ``None``) 时不做这一关.
+
+片名样的系列名 (清单 A-21, 用户 12-27): 第三方给的系列名与片名一样或是片名的一段 (本片的, 或用它做系列的那部片的), 而且这个系列名不止一部在用
+(库里别的番号上的另一部片, 或官方系列清单里的另一部作品), 那部片与本片同片商、同厂牌或番号前缀相同 (含满 999 后换的新前缀) → 直接取,
+不要求官方给过同名系列, 也不因只有 1 项相似点进待审. 只有本片在用的照旧按上面的补认规则.
 
 比相似点之前先看官方系列清单是否列有这部片 (``SeriesCensus.lists``): 本片网上来源带的 DMM 商品编号在清单里, 且清单的系列名与第三方给的同名, 就是官方把这部片
 列在这个系列下, 直接取, 并优先于别的第三方写法. 按商品编号对 (店铺前缀 + 字母前缀 + 数字), 只有番号相同的不算: 同一番号可以是两部片.
@@ -61,6 +66,7 @@ _MAX_TRUNCATED_KEY = 3
 """以省略号结尾、去掉省略号后比对键不超过这么多个字的系列名是截断的残片 (「in…」); 更长的 (「あの日…」) 可能是真名, 不挡."""
 _MIN_TITLE_KEY_FOR_CONTAINS = 3
 """片名比对键不到这么多个字时, 不做「系列名包含整个片名」的否决 (1~2 字的片名几乎什么系列名里都包含得了)."""
+_SAME_DIRECTOR = "同导演"
 _ADOPT_POINTS = 2
 """补认第一部: 相似点至少这么多项直接取; 恰好 1 项进待审; 0 项不取."""
 _RUN_FULL_NO = 900
@@ -205,7 +211,7 @@ class SeriesCensus:
         if prefix_point := self._prefix_point(mine, peer):
             out.append(prefix_point)
         if mine.directors & peer.directors:
-            out.append("同导演")
+            out.append(_SAME_DIRECTOR)
         return tuple(out)
 
     def _prefix_point(self, mine: FilmFacts, peer: FilmFacts) -> str:
@@ -246,6 +252,23 @@ class SeriesCensus:
         """这个系列值在库里别的番号上的出现 (不含本片)."""
         me = number.upper()
         return {n: t for n, t in self.films.get(match_key(value), {}).items() if n.upper() != me}
+
+    def shared_title_series(self, value: str, mine: FilmFacts, titles: Iterable[str]) -> bool:
+        """``value`` 是片名样的系列名 (片名的整句或一段) 且另有一部片在用它, 那部片与本片同片商 / 同厂牌 / 番号前缀相同 (清单 A-21).
+
+        别的片: 库里别的番号上来源给了这个系列值的, 加官方给过同名系列的 (含官方系列清单的作品); 片名与本片有一模一样的算同一部片, 不算."""
+        key, me = match_key(value), mine.number.upper()
+        own = {k for title in titles if (k := match_key(title))}
+        others = self.other_films(value, mine.number)
+        peers = [
+            (self.facts.get(n.upper(), FilmFacts(n)), peer_titles)
+            for n, peer_titles in sorted(others.items())
+            if not own.intersection(peer_titles)
+        ]
+        listed = {n.upper() for n in others} | {me}
+        peers.extend((p, ()) for p in self.official_peers(value, mine.number) if p.number.upper() not in listed)
+        similar = [(p, ts) for p, ts in peers if any(point != _SAME_DIRECTOR for point in self._points(mine, p))]
+        return bool(similar) and any(key in k for k in (*own, *(k for _, ts in similar for k in ts)))
 
     def full_writing(self, value: str, number: str) -> str | None:
         """截断写法 (以省略号结尾) 在库里的完整写法: 别的番号上同一部片的来源同时给了这个截断写法和一个以它开头、更长的写法 (同一部片的两个来源
@@ -343,8 +366,9 @@ def not_a_series_reason(
         return why
     others = census.other_films(text, number)
     if why is not None:
-        # 跨片豁免: 别的番号也用这个系列值, 且其中有一部的片名不是整句片名 → 真系列
-        if any(title_reason(key, ts) is None for ts in others.values()):
+        # 跨片豁免: 别的番号也用这个系列值, 且其中有一部的片名不是整句片名, 或片名与本片的各不相同 (另一部片) → 真系列
+        own = {k for title in title_list if (k := match_key(title))}
+        if any(title_reason(key, ts) is None or (ts and not own.intersection(ts)) for ts in others.values()):
             return None
         return why
     if not others and census.other_title_numbers(text, number):
@@ -443,7 +467,7 @@ def build_series_gate(
             return gate
         kept: list[tuple[str, str]] = []
         for key, value in shaped:
-            if key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES:
+            if key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES or census.shared_title_series(value, mine, title_list):
                 kept.append((key, value))
                 continue
             likeness = census.likeness(value, mine)
