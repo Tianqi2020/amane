@@ -9,8 +9,9 @@ import pytest
 from sqlmodel import col, select
 
 from amane.aggregate.actor_identity import fold_number
-from amane.aggregate.actor_split import SplitFilm, SplitPage, SplitPlan, plan_split
+from amane.aggregate.actor_split import SplitFilm, SplitPage, SplitPlan, is_mixed_page, page_mark, plan_split
 from amane.config import HotSettings
+from amane.crawlers.actor import ActorMetadata
 from amane.db.actor_lookup import resolve_actor_by_name
 from amane.db.models import (
     Actor,
@@ -26,9 +27,11 @@ from amane.db.models import (
     MetadataActor,
 )
 from amane.db.repo_types import MergeRecord, MetadataFacetChange
+from amane.enums import SiteName
 from amane.handlers.actor_scrape import ActorScrapeHandler, ActorScrapePayload
 from amane.handlers.rule_targets import ACTOR_TARGETS
 from amane.lineage.guard import lineage_write
+from tests.handlers.test_actor_identity_recheck import _Crawler, _Factory, _hot, _run
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -394,3 +397,68 @@ async def test_split_halves_need_two_sources_on_each_others_films(repo: Reposito
     elsewhere = await repo.costar_identity_check(wanted, "CC-001", exclude_metadata_id=10_000)
     assert on_hers["甲野みみ"][0] == "unknown"
     assert elsewhere["甲野みみ"][0] != "unknown"
+
+
+@pytest.mark.parametrize(
+    ("site", "page", "mixed"),
+    [
+        ("javdb", {"name": "改过名", "source_url": "https://mirror.example/actors/x1"}, True),  # 换镜像域名
+        ("javdb", {"name": "甲野みみ", "source_url": "https://javdb.com/actors/x2"}, False),  # 换了一张页
+        ("avbase", {"name": "甲野みみ", "source_url": "https://javdb.com/actors/x1"}, False),
+    ],
+)
+def test_mixed_page_is_recognized_again(site: str, page: dict, mixed: bool) -> None:
+    mark = page_mark("javdb", {"name": "甲野みみ", "source_url": "https://javdb.com/actors/x1/"})
+    assert is_mixed_page([mark], site, page) is mixed
+
+
+@pytest.mark.asyncio
+async def test_mixed_page_fetched_again_is_used_by_neither_side_until_revert(repo: Repository) -> None:
+    actor_id, films = await _seed(repo)
+    page = ActorMetadata(
+        name="甲野みみ",
+        aliases=["混页别名"],
+        film_numbers=["AA-001", "BB-001"],
+        source_url="https://javdb.com/actors/x1",
+    )
+    async with repo._write_session() as session:
+        actor = await session.get(Actor, actor_id)
+        assert actor is not None
+        actor.raw = {**actor.raw, "javdb": page.model_dump()}
+        session.add(actor)
+        await session.commit()
+    plan = SplitPlan(
+        "split",
+        "测试",
+        keep_id="22",
+        move_id="11",
+        new_name="甲野みみ",
+        move_films=(films[2],),
+        move_sites=("minnano",),
+        drop_sites=("javdb",),
+    )
+    new_id = await repo.split_actor(actor_id, plan)
+    assert new_id is not None
+
+    async def scrape(who: int) -> Actor:
+        factory = _Factory({"javdb": _Crawler(page)})
+        await _run(repo, factory, _hot(SiteName.JAVDB, max_age=0), ActorScrapePayload(actor_id=who, use_cache=set()))
+        actor = await repo.get_actor(who)
+        assert actor is not None
+        return actor
+
+    for who in (actor_id, new_id):
+        assert "javdb" not in (await scrape(who)).raw
+        assert "混页别名" not in await repo.get_actor_aliases(who)
+
+    async with repo._session() as session:
+        batch = (await session.exec(select(ActorCorrection.batch_id))).one()
+    await repo.revert_actor_corrections(batch)
+    assert await repo.mixed_actor_pages(actor_id) == []
+    async with repo._write_session() as session:  # 撤销放回的快照先去掉: 看刮削自己会不会再采用
+        actor = await session.get(Actor, actor_id)
+        assert actor is not None
+        actor.raw = {s: v for s, v in actor.raw.items() if s != "javdb"}
+        session.add(actor)
+        await session.commit()
+    assert "javdb" in (await scrape(actor_id)).raw

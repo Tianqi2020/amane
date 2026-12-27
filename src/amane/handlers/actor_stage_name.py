@@ -30,6 +30,7 @@ from ..aggregate.actor_second_evidence import (
     gender_contradiction,
     trusted_snapshots,
 )
+from ..aggregate.actor_split import is_mixed_page
 from ..aggregate.latest_stage_name import SOUGOUWIKI_BASIS, CurrentName, settle_current_name  # (fork)
 from ..aggregate.name_strength import (
     is_generic_name,  # (fork)
@@ -179,6 +180,9 @@ class StageNameUpdater:
             return StageNameOutcome()
         outcome = StageNameOutcome(actor_id=actor_id)
         if ActorField.ALIASES in locked_fields_of(actor):
+            return outcome
+        marks = await self._repo.mixed_actor_pages(actor_id)  # (fork) 拆分时认定的混页不提供名字
+        if is_mixed_page(marks, str(SiteName.SOUGOUWIKI), meta.model_dump()):
             return outcome
         listed = meta.film_numbers
         page_ids = await self._page_entity_ids(meta)

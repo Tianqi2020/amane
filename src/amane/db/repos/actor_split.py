@@ -20,7 +20,7 @@ from ...aggregate.actor_dup import normalize_id
 from ...aggregate.actor_identity import fold_number, identity_key, source_group
 from ...aggregate.actor_merge import NON_INDEPENDENT_SITES
 from ...aggregate.actor_site_ids import credit_parts, person_credits
-from ...aggregate.actor_split import SplitFilm, SplitPage, SplitPlan, plan_split
+from ...aggregate.actor_split import SplitFilm, SplitPage, SplitPlan, page_mark, plan_split
 from ...aggregate.stale import current_sources
 from ...enums import ActorField
 from ...lineage.guard import lineage_entry, note_changes
@@ -132,6 +132,22 @@ async def _split_films(session: AsyncSession, actor: Actor) -> list[SplitFilm]:
     return out
 
 
+async def _mixed_marks(session: AsyncSession, actor_id: int) -> list[dict[str, Any]]:
+    rows = (
+        await session.exec(
+            select(ActorCorrection).where(
+                col(ActorCorrection.kind) == SPLIT_KIND, col(ActorCorrection.reverted_at).is_(None)
+            )
+        )
+    ).all()
+    return [
+        mark
+        for r in rows
+        if r.actor_id == actor_id or (isinstance(r.new_value, dict) and r.new_value.get("actor_id") == actor_id)
+        for mark in (r.evidence or {}).get("mixed_pages", [])
+    ]
+
+
 def new_split_batch(actor_id: int) -> str:
     """一次拆分的纠正批次号 (按批次还原用)."""
     return f"split-{actor_id}-{uuid.uuid4().hex[:8]}"
@@ -234,6 +250,11 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
             people |= {int(r.new_value["actor_id"]) for r in rows if isinstance(r.new_value, dict)}
             stmt = select(MetadataActor.metadata_id).where(col(MetadataActor.actor_id).in_(sorted(people)))
             return {int(i) for i in (await session.exec(stmt)).all()}
+
+    async def mixed_actor_pages(self, actor_id: int) -> list[dict[str, Any]]:
+        """拆分时认定混了两个人的资料页 (``page_mark``): 拆开的两位都不再采用; 撤销拆分后失效."""
+        async with self._session() as session:
+            return await _mixed_marks(session, actor_id)
 
     async def get_actor_row(self, actor_id: int) -> Actor | None:
         async with self._session() as session:
@@ -449,7 +470,11 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
                         **plan.evidence,
                         "review_id": review.id,
                         "sites": sorted(gone),  # 撤销时按这些站放回
-                        "mixed_sites": list(plan.drop_sites),
+                        "mixed_pages": [
+                            page_mark(s, v)
+                            for s, v in (saved["raw"] or {}).items()
+                            if s in plan.drop_sites and isinstance(v, dict)
+                        ],
                     },
                     applied_by=applied_by,
                 )

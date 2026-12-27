@@ -57,7 +57,7 @@ from ..aggregate.actor_identity_rules import (  # (fork)
     infer_gender,
     is_anonymous_name,
 )
-from ..aggregate.actor_split import SplitPlan
+from ..aggregate.actor_split import SplitPlan, is_mixed_page
 from ..aggregate.actor_unverified import COMPILATION_ACTORS  # (fork)
 from ..aggregate.actor_vote import (
     minority_conflicts,
@@ -650,6 +650,13 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         if not sites and not snapshot_only:
             return TaskResult(success=False, error=f"没有适用于性别「{enum_text(gender)}」的演员刮削站点")
 
+        # (fork) 拆分时认定的混页: 库里不留, 本次取到的也不用 (不给名字与资料, 不当证据)
+        mixed = await self._repo.mixed_actor_pages(payload.actor_id)
+        if mixed:
+            actor.raw = {
+                s: v for s, v in (actor.raw or {}).items() if not (isinstance(v, dict) and is_mixed_page(mixed, s, v))
+            }
+
         use_metadata_cache = CacheKind.metadata in payload.use_cache
         # CacheKind.trans 写入 payload 但不改变本任务行为; raw 快照只经已查站读取, 被裁站不消费.
         raw_cache = (
@@ -822,6 +829,10 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             # 并发完成, 结果按配置顺序收集: failed_sites 与合并优先级都不随完成顺序变化.
             gathered = await asyncio.gather(*(_one(site) for site in phase))
             for site, meta in gathered:
+                if meta is not None and is_mixed_page(mixed, str(site), meta.model_dump()):
+                    rec.info("actor page skipped: mixes two people", site=str(site), url=meta.source_url)
+                    results[site] = None
+                    continue
                 results[site] = meta
                 if meta is None:
                     failed_sites.append(site)

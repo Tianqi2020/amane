@@ -20,15 +20,27 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
+from .actor_dup import normalize_id
 from .actor_identity import fold_number, identity_key, source_group
 from .actor_site_ids import credit_parts
 from .name_keyed_pages import NOT_OWN_PAGE_SITES
 from .name_strength import is_generic_name
+from .page_claims import identity_key_of
 
-__all__ = ["BIRTHDAY_GAP_YEARS", "SplitFilm", "SplitPage", "SplitPlan", "plan_split", "year_marked_name"]
+__all__ = [
+    "BIRTHDAY_GAP_YEARS",
+    "SplitFilm",
+    "SplitPage",
+    "SplitPlan",
+    "is_mixed_page",
+    "page_mark",
+    "plan_split",
+    "year_marked_name",
+]
 
 BIRTHDAY_GAP_YEARS = 5
 
@@ -128,6 +140,27 @@ def _mixed_pages(pages: Sequence[SplitPage], own: Sequence[set[str]], only: Sequ
             if identity_key(page.name) in only[side] and not page.films & own[side] and page.films & works[other]:
                 found.append(page)
     return found
+
+
+def page_mark(site: str, payload: Mapping[str, object]) -> dict[str, object]:
+    """认得出「同一张页」的记号: 站、页面自己的人物编号、网址路径 (镜像换域名不影响)、主名."""
+    key, ids = identity_key_of(site), payload.get("provider_ids")
+    number = normalize_id(key, ids.get(key)) if isinstance(ids, Mapping) else None
+    url = urlsplit(str(payload.get("source_url") or ""))
+    path = url.path.rstrip("/") + (f"?{url.query}" if url.query else "")
+    return {"site": site, "id": number or "", "path": path, "name": identity_key(str(payload.get("name") or ""))}
+
+
+def is_mixed_page(marks: Iterable[Mapping[str, object]], site: str, payload: Mapping[str, object]) -> bool:
+    """这张页是不是拆分时认定的混页. 依次比编号、网址、主名, 两边都有的第一项定 (同站换了一张页照常采用)."""
+    found = page_mark(site, payload)
+    for mark in marks:
+        if mark.get("site") != site:
+            continue
+        key = next((k for k in ("id", "path", "name") if mark.get(k) and found[k]), None)
+        if key is not None and mark[key] == found[key]:
+            return True
+    return False
 
 
 def plan_split(
