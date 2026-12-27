@@ -60,6 +60,7 @@ from amane.handlers.models import (
     SemanticBenchmarkResult,
     SemanticIndexResult,
     SeriesRefreshResult,
+    SourceGapScanResult,
     SourcesBackfillResult,
     SourcesPagesCheckResult,
     TagTranslateLeftoverResult,
@@ -259,6 +260,7 @@ RESULT_CASES = [
         id="video_info_backfill",
     ),
     pytest.param(FileMarksTaskResult(media_file_id=3, trigger="t"), id="file_marks"),
+    pytest.param(SourceGapScanResult(films=2, nosource={"trailer": 1}), id="source_gap_scan"),  # (fork)
     pytest.param(OutputsCheckResult(scanned=4, ok=1, missing=1, modified=1, replaced=1), id="outputs_check"),
     pytest.param(
         OutputsStaleCheckResult(checked=3, counts={"current": 2, "stale_values": 1}), id="outputs_stale_check"

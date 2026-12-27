@@ -2020,7 +2020,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 report=result.rescue_report,
                 skip_reasons=result.skip_reasons,
             )
-        await note_source_gaps(self._repo, self._hot(), meta)  # (fork) 「暂时找不到」只重判这一部
+        if sb is None:  # (fork) 「暂时找不到」只重判这一部
+            await note_source_gaps(self._repo, self._hot(), meta)
         found = site_failures.classify(current().site_outcomes(), skip=result.rescue_sources)  # (fork)
         missing = (  # (fork) 图片来源给了地址、最终没下到: 记问题, 网络类的过一会只重做图片
             await image_missing.find_missing(

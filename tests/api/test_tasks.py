@@ -214,6 +214,7 @@ class TestSubmitTask:
                 TaskType.TRANSCODE_REPLACE,  # 只经 /transcode/replace 提交
                 TaskType.CLOUD115_SCAN,  # 只经 /cloud115/scan 提交
                 TaskType.CLOUD115_APPLY,  # 只经 /cloud115/apply 与 /cloud115/batches/{batch}/undo 提交
+                TaskType.SOURCE_GAP_SCAN,  # (fork) 程序自己排, 或经 /online-backfill/nosource/rescan
             }
         )
         assert not missing, f"TaskSubmission missing: {missing}. Add submission model to TaskSubmission union."

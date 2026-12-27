@@ -115,6 +115,7 @@ OTHER = [
     "series_catalog_links",
     "series_catalog_works",
     "series_catalogs",
+    "source_gaps",  # (fork) 程序判出来的「暂时找不到」
     "tag_translations",
     "task_id_counter",
     "unmask_records",
