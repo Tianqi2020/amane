@@ -21,6 +21,7 @@ from ..net.errors import FailureReason
 from ..net.recording import bind_http_recorder_lookup, skip_http_body
 from ..secret_scrub import scrub_text
 from ..version import get_version
+from . import shared_config  # (fork)
 from .logging import SHARED_PROCESSORS
 from .models import (
     OUTCOME_DETAIL_LIMIT,
@@ -177,6 +178,7 @@ class Recorder:
         self.root = root
         self.task_id = task_id
         self.summary = TaskSummary()
+        self._config_hot: str | None = None  # (fork) 设置快照共用副本的编号
         self._exchanges: list[_PendingExchange] = []
         self._seq = 0
         self._http_captured = False
@@ -200,11 +202,26 @@ class Recorder:
         rec._task_id_token = _task_id_ctx.set(task.id)
         rec._recorder_token = _recorder_ctx.set(rec)
         rec._install_log_handler()
-        rec._write_task_snapshot(task)
         task_type = str(task.type)
         hot_dump = hot_slice_for_task(hot.model_dump(mode="json"), task_type)
-        rec._write_json(root / "config.hot.json", redact_hot(hot_dump))
+        rec._write_config_and_snapshot(task, redact_hot(hot_dump))  # (fork)
         return rec
+
+    def _write_config_and_snapshot(self, task: Task, config: dict[str, Any]) -> None:
+        """(fork) 设置快照存共用副本, ``task.json`` 记编号; 共用副本写不进去时照旧在任务目录里写一份."""
+        own = self.root / shared_config.TASK_CONFIG_FILENAME
+        text = self._json_text(config)
+        try:
+            self._config_hot = shared_config.store(self.root.parent, text.encode("utf-8"))
+        except OSError:
+            _log.warning("shared task config write failed", task_id=self.task_id, exc_info=True)
+            own.write_text(text, encoding="utf-8")
+        self._write_task_snapshot(task)
+        if self._config_hot is not None:  # 同 id 目录里残留的旧副本: 读取时它优先, 必须删掉
+            try:
+                own.unlink(missing_ok=True)
+            except OSError:
+                _log.warning("stale task config not removed", path=str(own), exc_info=True)
 
     def debug(self, event: str, **kwargs: Any) -> None:
         _caller_logger().debug(event, **kwargs)
@@ -468,14 +485,19 @@ class Recorder:
             created_at=task.created_at,
             started_at=task.started_at,
             finished_at=task.finished_at,
+            config_hot=self._config_hot,  # (fork)
         )
         self._write_json(self.root / "task.json", snap.model_dump(mode="json"))
 
     @staticmethod
-    def _write_json(path: Path, data: Any, *, scrub: bool = True) -> None:
+    def _json_text(data: Any, *, scrub: bool = True) -> str:
         # 兜底: 任务错误文本、站点 detail 等自由文本里可能带出配置原文, 落盘前遮蔽已知密钥值 (Q116)
         text = json.dumps(data, ensure_ascii=False, indent=2, default=str) + "\n"
-        path.write_text(scrub_text(text) if scrub else text, encoding="utf-8")
+        return scrub_text(text) if scrub else text
+
+    @classmethod
+    def _write_json(cls, path: Path, data: Any, *, scrub: bool = True) -> None:
+        path.write_text(cls._json_text(data, scrub=scrub), encoding="utf-8")
 
 
 def load_http_index(http_dir: Path) -> list[tuple[HttpExchangeMeta, bytes | None]]:

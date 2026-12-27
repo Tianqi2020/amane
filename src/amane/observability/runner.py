@@ -23,6 +23,7 @@ from ..handlers import ScrapeHandler
 from ..handlers.models import CacheKind, ScrapePayload
 from ..media import ResourceStore
 from ..net.http import WebClient
+from . import shared_config  # (fork)
 from .models import RecordManifest, TaskSnapshot
 from .replay import ReplayWebClient
 
@@ -50,7 +51,7 @@ async def run_record(record_path: Path, *, online: bool = False) -> int:
             print(f"v1 replay only supports scrape tasks, got {task.type}", file=sys.stderr)  # noqa: T201
             return 2
 
-        hot_data = json.loads((root / "config.hot.json").read_text(encoding="utf-8"))
+        hot_data = json.loads(shared_config.read(root))  # (fork)
         hot = HotSettings.load_lenient(hot_data)
         if manifest.redacted:
             print(  # noqa: T201

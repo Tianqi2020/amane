@@ -16,7 +16,8 @@ import structlog
 from ...db.models import Library, TaskStatus
 from ...handlers.file import collect_live_resource_refs
 from ...library.rules import TRASH_DIRNAME, UNDO_DIRNAME
-from ...observability.log_retention import RECENT_GUARD_SECONDS
+from ...observability import shared_config  # (fork)
+from ...observability.log_retention import RECENT_GUARD_SECONDS, TASKS_DIRNAME
 from ...utils.threads import in_thread
 from .fs import disk_free, files_usage, walk_usage
 from .models import (
@@ -191,6 +192,9 @@ def _scan_task_logs_sync(
             continue
         task_size += size
         task_files += files
+    shared_size, shared_files = shared_config.usage(log_dir / TASKS_DIRNAME)  # (fork) 共用设置副本
+    task_size += shared_size
+    task_files += shared_files
     if not task_files:
         return []
     return [

@@ -20,6 +20,8 @@ from ...library.trash_janitor import held_in_trash
 from ...media.archive_still import archive_refs
 from ...media.resource_store import META_PLACED, ResourceStore
 from ...media.trailer_retention import sweep_test_mode_state
+from ...observability import shared_config  # (fork)
+from ...observability.log_retention import TASKS_DIRNAME  # (fork)
 from ...undo import UndoWriteError  # (fork)
 from ...utils.threads import in_thread
 from .fs import files_usage, remove_entry
@@ -277,9 +279,21 @@ async def _clear_task_logs(runtime: AppRuntime) -> _Outcome:
     active = await active_task_ids(runtime)
     targets = {task_id: path for task_id, path in listed.items() if task_id not in active}
     try:
-        return await _remove_paths_sync(list(targets.values()), log_dir)
+        outcome = await _remove_paths_sync(list(targets.values()), log_dir)
+        await _sweep_shared_configs(log_dir, outcome, busy=bool(await active_task_ids(runtime)))  # (fork)
+        return outcome
     finally:  # (fork) 删一半失败时目录修改时间可能不变, 记住的大小一并丢掉
         runtime.task_log_usage.forget(targets)
+
+
+@in_thread
+def _sweep_shared_configs(log_dir: Path, outcome: _Outcome, *, busy: bool) -> None:
+    """(fork) 清掉没人引用的共用设置副本; 有活动任务时, 刚用过的照样留着."""
+    tasks_dir = log_dir / TASKS_DIRNAME
+    swept = shared_config.sweep(tasks_dir) if busy else shared_config.sweep(tasks_dir, min_age=0)
+    outcome.freed += swept.freed
+    outcome.removed += swept.removed
+    outcome.errors.extend(swept.errors)
 
 
 @in_thread

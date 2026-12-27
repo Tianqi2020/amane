@@ -14,6 +14,7 @@ from amane.crawlers.block import FailureReason
 from amane.db.models import Task, TaskStatus, TaskType
 from amane.enums import SiteName
 from amane.net import reset_skip_http_body, set_skip_http_body
+from amane.observability import shared_config
 from amane.observability.export import build_record_zip
 from amane.observability.models import (
     OUTCOME_DETAIL_LIMIT,
@@ -68,7 +69,7 @@ def test_recorder_failure_keeps_http(tmp_path: Path, task: Task):
     idx = json.loads((root / "http" / "index.jsonl").read_text(encoding="utf-8").splitlines()[0])
     assert idx["site"] == "javdb"
     assert (root / "task.log").is_file()
-    cfg = json.loads((root / "config.hot.json").read_text(encoding="utf-8"))
+    cfg = json.loads(shared_config.read(root))
     assert "watcher" not in cfg
     assert "worker" not in cfg
     assert cfg["scraping"]["site_config"]["javdb"]["cookie"]["session"] == "***"
@@ -87,7 +88,7 @@ def test_recorder_never_writes_secrets_file(tmp_path: Path, task: Task):
     rec.finalize(task, success=False, error="boom", debug_capture=False)
     root = task_dir_for(tmp_path, 42)
     assert not (root / SECRETS_HOT_FILENAME).exists()
-    cfg = json.loads((root / "config.hot.json").read_text(encoding="utf-8"))
+    cfg = json.loads(shared_config.read(root))
     assert set(cfg.keys()) == {"scraping", "network", "llm", "nfo_import", "r18", "plugins"}
 
 

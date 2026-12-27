@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import io
 import zipfile
+from contextlib import suppress
 from pathlib import Path
 
 from ..sources.pages import is_raw_pages_file
+from . import shared_config  # (fork)
 from .models import SECRETS_HOT_FILENAME
 from .recorder import task_dir_for
 
@@ -24,4 +26,7 @@ def build_record_zip(log_dir: Path, task_id: int) -> bytes:
             if not path.is_file() or path.name == SECRETS_HOT_FILENAME or is_raw_pages_file(path.name):
                 continue
             zf.write(path, arcname=str(Path(f"task-{task_id}") / path.relative_to(root)))
+        if not (root / shared_config.TASK_CONFIG_FILENAME).is_file():  # (fork) 共用副本放回包里
+            with suppress(OSError, ValueError):  # 副本丢了就不放
+                zf.writestr(f"task-{task_id}/{shared_config.TASK_CONFIG_FILENAME}", shared_config.read(root))
     return buf.getvalue()

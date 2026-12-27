@@ -40,7 +40,7 @@ from amane.library.journal import get_journal
 from amane.library.rules import TRASH_DIRNAME, UNDO_DIRNAME
 from amane.media import ResourceStore
 from amane.net.http import WebClient
-from amane.observability import log_retention
+from amane.observability import log_retention, shared_config
 from amane.sources import runtime as sources_runtime
 from tests.helpers import make_junction, requires_symlink
 
@@ -979,6 +979,21 @@ async def test_clearing_task_logs_forgets_remembered_sizes(
     resp = await client.post("data-usage/clear", json={"keys": ["log_dir/task_logs"]})
     assert resp.status_code == 200
     assert world.done_task_id not in runtime.task_log_usage
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_task_logs_include_shared_configs_and_clear_removes_them(client: AsyncClient, world: World) -> None:
+    tasks = world.log_dir / "tasks"
+    ident = shared_config.store(tasks, b"x" * 30)
+    assert await _task_logs(client) == (830, 2)
+    # 没有任务引用它, 但还有活动任务: 刚用过的不清
+    resp = await client.post("data-usage/clear", json={"keys": ["log_dir/task_logs"]})
+    assert resp.json()["freed_bytes"] == 800
+    assert (tasks / "config" / f"{ident}.json").is_file()
+    os.utime(tasks / "config" / f"{ident}.json", (1_767_225_600, 1_767_225_600))
+    resp = await client.post("data-usage/clear", json={"keys": ["log_dir/task_logs"]})
+    assert resp.json()["freed_bytes"] == 30
+    assert not (tasks / "config" / f"{ident}.json").exists()
 
 
 @pytest.mark.parametrize("trouble", ["cleared_meanwhile", "read_error"])
