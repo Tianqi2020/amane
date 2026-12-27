@@ -27,7 +27,9 @@ _VIDEO = b"\x00\x00\x00\x18ftypmp42" + b"0" * 4096
 class _Web:
     exit_router = None
 
-    def __init__(self, *, live: set[str] = frozenset(), archived: set[str] = frozenset()) -> None:
+    def __init__(
+        self, *, live: frozenset[str] | set[str] = frozenset(), archived: frozenset[str] | set[str] = frozenset()
+    ) -> None:
         self.live, self.archived = set(live), set(archived)
         self.downloads: list[str] = []
         self.queries: list[str] = []
@@ -85,7 +87,7 @@ async def test_dead_address_tries_other_qualities_then_archive(resource_store: R
     found = await _find(resource_store, archived, [mhb])
     assert found == f"https://web.archive.org/web/id_/{dm}"  # 高清的都没有才轮到低清里最高的
     assert archived.queries == [mhb, dmb, dm]
-    assert await resource_store.resolve(found) is not None
+    assert found is not None and await resource_store.resolve(found) is not None
     # 副本下过以后不再发查询
     again = _Web(archived={dm})
     assert await _find(resource_store, again, [mhb]) == found
@@ -108,3 +110,38 @@ async def test_low_resolution_archive_switch(monkeypatch: pytest.MonkeyPatch) ->
     assert tf.archive_originals([MHB]) == [MHB, DMB, DM, SM]
     monkeypatch.setattr(tf, "USE_LOW_RES_ARCHIVE", False)
     assert tf.archive_originals([MHB]) == [MHB, DMB]
+
+
+@pytest.mark.asyncio
+async def test_javdb_preview_is_asked_only_as_last_resort(
+    resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[int] = []
+    url = "https://v.example.test/preview.mp4"
+
+    async def preview() -> str | None:
+        asked.append(1)
+        return url
+
+    async def find(web: _Web) -> str | None:
+        async def first_hit(candidates: list[str]) -> str | None:
+            winner, _ = await _acquire_first(candidates, resource_store, cast(WebClient, web), kind="video")
+            return winner
+
+        return await tf.find_trailer(
+            [DM], resource_store, cast(WebClient, web), first_hit, max_bytes=10**7, javdb_preview=preview
+        )
+
+    assert await find(_Web(live={DM})) == DM
+    assert asked == []  # 有可用预告: 不去要
+    monkeypatch.setattr(tf, "USE_JAVDB_WHEN_ONLY", False)
+    other = _Web(live={url})
+    assert (
+        await tf.find_trailer([], resource_store, cast(WebClient, other), _none, max_bytes=1, javdb_preview=preview)
+        is None
+    )
+    assert asked == [1] and url not in other.downloads  # 问了记下地址, 不下载
+
+
+async def _none(candidates: list[str]) -> str | None:
+    return None

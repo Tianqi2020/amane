@@ -57,7 +57,7 @@ from .stills_round import ExtrafanartReport, drop_stamped  # (fork) 下架片剧
 from .trailer_fallback import find_trailer, trailer_base  # (fork) 预告片备用来源
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Awaitable, Callable, Collection
 
     from ..config import HotSettings, SrConfig
     from ..net.http import WebClient
@@ -446,6 +446,7 @@ async def materialize_images(
     duga_covers: Sequence[str] = (),
     edition_covers: Sequence[str] = (),
     edition_posters: Mapping[str, str] | None = None,
+    javdb_preview: Callable[[], Awaitable[str | None]] | None = None,  # (fork) javdb 预告按需取
 ) -> MaterializedImages:
     """见 ``_materialize_images``. ``revalidate_remote`` 为假 (用缓存重刮, Q235) 时已下载的图不发 HEAD 核对远端, 本地有同网址的完好文件就直接复用. (fork) 预告片与剧照和封面 / 海报的挑选互不依赖, 开头就并行取:
     之前整条串行, 一部片约一半的时间在等预告片; 各主机的限速器照常约束 (不绕过), 剧照自身最多 ``EXTRAFANART_CONCURRENCY`` 张并发,
@@ -461,7 +462,9 @@ async def materialize_images(
             return winner
 
         # (fork) 备用来源: 其它清晰度 → 网页存档 → javdb
-        return await find_trailer(trailer_urls, store, client, first_hit, max_bytes=TRAILER_MAX_BYTES)
+        return await find_trailer(
+            trailer_urls, store, client, first_hit, max_bytes=TRAILER_MAX_BYTES, javdb_preview=javdb_preview
+        )
 
     want_fanart = DownloadableResource.extrafanart in kinds and bool(extrafanart_urls)
     extrafanart_report = ExtrafanartReport() if want_fanart else None  # (fork) 下架片剧照兜底

@@ -161,6 +161,7 @@ async def find_trailer(
     *,
     max_bytes: int,
     recheck_hours: float | None = None,
+    javdb_preview: Callable[[], Awaitable[str | None]] | None = None,
 ) -> str | None:
     """按上面的顺序找一个能用的预告, 返回用上的地址; 都没有为 ``None``. ``first_hit`` 是按序下载命中即停."""
     own = [u for u in urls if not is_archive_key(u) and not is_watermarked_url(u)]
@@ -175,6 +176,9 @@ async def find_trailer(
         archived = await _from_archive(originals, store, client, max_bytes=max_bytes, recheck_hours=recheck_hours)
     if archived:
         return archived
-    if javdb and USE_JAVDB_WHEN_ONLY:
-        return await first_hit(javdb)
+    if javdb and USE_JAVDB_WHEN_ONLY and (winner := await first_hit(javdb)):
+        return winner
+    # javdb 详情页里没有视频地址, 走到这里才另外去要 (开关关着时只记地址, 返回 None)
+    if javdb_preview is not None and (url := await javdb_preview()) and USE_JAVDB_WHEN_ONLY:
+        return await first_hit([url])
     return None

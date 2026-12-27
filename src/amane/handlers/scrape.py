@@ -257,6 +257,7 @@ from .file_witness import (
 from .genre_canon import DEFAULT_TAG_TARGET, GenreCanonService
 from .hot_source import IMAGES_SCOPES, TRANSLATE_SCOPES, HotSource, log_hot_change
 from .identity import merge_site_findings, site_part_of, source_identity_finding, update_identity
+from .javdb_preview import javdb_preview  # (fork)
 from .legacy_nfo import (
     NFO_SOURCE,
     ImportOutcome,
@@ -1485,6 +1486,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                             duga_covers=result.metadata.duga_covers,  # (fork)
                             edition_covers=result.metadata.edition_covers,
                             edition_posters=result.metadata.edition_posters,
+                            javdb_preview=javdb_preview(self._factory, result),  # (fork)
                         )
 
                 materialized = await materialize(materialize_thumbs)

@@ -81,6 +81,7 @@ async def _film(repo: Repository, number: str = "ABC-123", **kw: Any) -> Metadat
     meta = await repo.upsert_metadata(number=number, **values)
     libraries = await repo.list_libraries()
     library = libraries[0] if libraries else await repo.create_library("lib", "/lib")
+    assert library.id is not None
     await repo.create_media_file(library.id, path=f"/lib/{number}.mp4", metadata_id=meta.id)
     return meta
 
@@ -234,7 +235,7 @@ async def test_found_value_closes_the_row(repo: Repository, store: SourcesStore)
 def test_dead_address_counts_as_no_source() -> None:
     from amane.db.models import Metadata
 
-    meta = Metadata(number="ABC-123", thumb="https://a.test/x.jpg", raw={})
+    meta = Metadata(number="ABC-123", thumb_urls=["https://a.test/x.jpg"], raw={})
     states = evaluate(meta, downloaded=(CompletenessItem.THUMB,), usable=set(), dead={CompletenessItem.THUMB})
     assert states[CompletenessItem.THUMB] is CompletenessState.SOURCE_NONE
     assert evaluate(meta, downloaded=(CompletenessItem.THUMB,), usable=set())[CompletenessItem.THUMB] is (

@@ -1,10 +1,21 @@
 import re
+import time
+from typing import Any
 from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit, urlunsplit
 
 from parsel import Selector
 
 from ...enums import ActorGender, MetadataField, SiteName
-from ..base import Crawler, CrawlerProfile, broken_detail_error, login_wall_error, note_search_page_ok
+from ...net.errors import RequestError
+from ..base import (
+    Crawler,
+    CrawlerProfile,
+    broken_detail_error,
+    guard_site_access,
+    login_wall_error,
+    note_search_page_ok,
+    with_account,
+)
 from ..login_form import LoginForm
 from ..login_probe import SUSPENDED_MARKERS, SUSPENDED_UNTIL_PATTERN, LoginProbe
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
@@ -82,6 +93,23 @@ JAVDB_LOGIN_FORM = LoginForm(
     human_check_selector=f'{_SIGNIN} input[name="_rucaptcha"]',
     success_cookie_names=("remember_me_token",),
 )
+
+
+#: (fork) 预告取地址接口的网址在详情页的播放器上; 页面里没有视频地址, 要另外请求. 不登录时页面没有这一块.
+_PREVIEW_DATA_URL = "//div[@id='preview-video-box']//video/@data-url"
+_PREVIEW_LINK_SECONDS = 600.0
+"""刚解析过的详情页里的接口网址 (带令牌) 多久内直接用, 不再重取详情页."""
+_PREVIEW_LINKS_KEPT = 200
+
+
+def preview_video_url(data: Any) -> str | None:
+    """(fork) 从接口的 JSON 里找视频地址: 任意层级的第一个 ``.mp4`` / ``.m3u8`` 字符串. 登录后的返回格式没见过, 所以不认固定字段."""
+    if isinstance(data, str):
+        url = f"https:{data}" if data.startswith("//") else data
+        path = urlsplit(url).path.lower()
+        return url if url.startswith(("https://", "http://")) and path.endswith((".mp4", ".m3u8")) else None
+    values = data.values() if isinstance(data, dict) else data if isinstance(data, list) else ()
+    return next((found for value in values if (found := preview_video_url(value))), None)
 
 
 class JavDBCrawler(Crawler):
@@ -242,6 +270,7 @@ class JavDBCrawler(Crawler):
             if urlsplit(href).path not in ("", "/")
         ]
         trailer_url = extract_text(html, "//video[@id='preview-video']/source/@src")
+        self._note_preview_link(url, html)  # (fork)
 
         return MediaMetadata(
             number=number,
@@ -264,6 +293,58 @@ class JavDBCrawler(Crawler):
             source_url=url,
             external_id=url,
         )
+
+    def _note_preview_link(self, detail_url: str, html: Selector) -> None:
+        link = extract_text(html, _PREVIEW_DATA_URL)
+        if not link:
+            return
+        links = self.__dict__.setdefault("_preview_links", {})
+        links.pop(detail_url, None)
+        links[detail_url] = (urljoin(self.base_url, link), time.monotonic())
+        while len(links) > _PREVIEW_LINKS_KEPT:
+            del links[next(iter(links))]
+
+    async def preview_trailer(self, detail_url: str) -> tuple[str | None, str]:
+        """(fork) 这部片的预告地址: ``(地址, "")`` 或 ``(None, 原因)``. 只在需要时调 (见 ``handlers/javdb_preview.py``):
+        刚取过详情页时一次请求, 否则两次 (详情页 + 接口). 限速、预算、停用与登录闸同刮削."""
+        return await with_account(self, lambda: self._preview_guarded(detail_url))
+
+    async def _preview_guarded(self, detail_url: str) -> tuple[str | None, str]:
+        probe = guard_site_access(self.client, self.base_url)
+        try:
+            return await self._preview(detail_url)
+        finally:
+            if probe:
+                self.client.end_probe()
+
+    async def _preview(self, detail_url: str) -> tuple[str | None, str]:
+        noted = self.__dict__.get("_preview_links", {}).pop(detail_url, None)
+        if noted is None or time.monotonic() - noted[1] > _PREVIEW_LINK_SECONDS:
+            html = Selector(text=await self.client.get_html(detail_url, cookies=self.cookies))
+            reject_login_page(html, url=detail_url)
+            link = extract_text(html, _PREVIEW_DATA_URL)
+            if not link:
+                return None, "no_preview_box"
+            api = urljoin(self.base_url, link)
+        else:
+            api = noted[0]
+        if urlsplit(api).netloc != urlsplit(self.base_url).netloc:
+            return None, "unexpected_host"  # 带登录 cookie 的请求只发给本站
+        headers = {"Referer": detail_url, "X-Requested-With": "XMLHttpRequest", "Accept": "application/json"}
+        try:
+            data = await self.client.get_json(api, headers=headers, cookies=self.cookies)
+        except RequestError as exc:
+            if exc.http_status == 401:
+                return None, "login_required"
+            raise
+        except ValueError:
+            return None, "not_json"
+        if found := preview_video_url(data):
+            return found, ""
+        if isinstance(data, dict) and data.get("login_required"):
+            return None, "login_required"
+        keys = ",".join(sorted(map(str, data))) if isinstance(data, dict) else type(data).__name__
+        return None, f"unrecognized: {keys}"[:120]
 
     @staticmethod
     def _parse_runtime(text: str) -> int | None:
