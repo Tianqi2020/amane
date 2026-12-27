@@ -104,7 +104,7 @@ from ..llm.series_kind import build_series_kind_judge
 from ..media.series_catalog_cache import SERIES_CATALOG_DIRNAME, SeriesCatalogImageCache
 from ..media.watermarks import user_watermark_dir
 from ..net.anon_wall import anon_walls
-from ..net.backends import fresh_session_scopes, persisted_clearance_scopes  # (fork)
+from ..net.backends import fresh_session_scopes, persisted_clearance_scopes, solver_warmup_urls  # (fork)
 from ..net.browser import BrowserPool
 from ..net.bucket_stats import BUCKET_STATS_KEY, BucketStats  # (fork) 限速桶统计
 from ..net.clearance_store import CLEARANCE_FILE, ClearanceStore  # (fork)
@@ -313,6 +313,7 @@ def build_network_stack(
             failure_pause_s=hot.network.browser.failure_pause_minutes * 60.0,  # (fork, Q229)
             corner=corner,
             solver_fresh_session_scopes=fresh_session_scopes(),  # (fork)
+            solver_warmup_urls=solver_warmup_urls(),  # (fork)
             clearance_store=ClearanceStore(data_dir / CLEARANCE_FILE, persisted_clearance_scopes())  # (fork)
             if data_dir is not None
             else None,
