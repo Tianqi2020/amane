@@ -555,6 +555,7 @@
       "twinList": "Twin brands (name keys contested, enough dvd_id overlap, merged into one) {{value}}:",
       "fallbackList": "Brands whose display name fell back (the wanted spelling is taken by another brand) {{value}}:",
       "rulesStamped": "Rules that got an import time {{value}}",
+      "keptJapanese": "Kept in Japanese {{value}} (no usable English name; not counted as unmapped, listed together)",
       "revertedSkipCount": "Brands skipped because their sync was reverted {{value}}",
       "displayChangeList": "Brands whose display name differs from last time (or was held) {{value}}:",
       "displayHeld": "the most common spelling is {{leader}}, but it is not over 2/3 or under 3 films; the display name is kept",

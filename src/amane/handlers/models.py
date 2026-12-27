@@ -1635,6 +1635,8 @@ class FacetNamesKindOutcome(BaseModel):
     """库里改了名字的影片数 (实体改名 / 并入的 + 片级改动的)."""
     unmapped: int = 0
     """库里在用、但 r18dev 里没有对应或对应不唯一的名字数 (清单见 ``GET /facets/{kind}/unmapped``)."""
+    kept_japanese: int = 0
+    """(fork) 认得出牌子但没有可用英文名、保持日文的名字数; 不含在 ``unmapped`` 里, 同一份清单里一并列出."""
     unmapped_multiple: int = 0
     """其中对应不唯一 (多个牌子) 的名字数."""
     unmapped_manual_conflict: int = 0

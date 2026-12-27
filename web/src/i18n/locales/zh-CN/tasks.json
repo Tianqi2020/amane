@@ -488,6 +488,7 @@
       "twinList": "孪生牌子 (名字比对键争用、dvd_id 重合够多, 并成一个) {{value}} 个:",
       "fallbackList": "显示名退位的牌子 (想用的名字被别的牌子占着, 改用下一个写法) {{value}} 个:",
       "rulesStamped": "补上导入时间的规则 {{value}}",
+      "keptJapanese": "保留日文 {{value}} 个 (没有可用英文名, 不含在未映射数里, 清单里一并列出)",
       "revertedSkipCount": "撤回过而跳过的牌子 {{value}}",
       "displayChangeList": "显示名和上次不一样 (或想换而保持) 的牌子 {{value}} 个:",
       "displayHeld": "票数最多的写法是 {{leader}}, 没超过 2/3 或不足 3 部, 保持原显示名",
