@@ -39,6 +39,7 @@ from ...parsing.placeholder import is_placeholder
 from ...undo import BATCH_SIZE, Recorder, new_batch, recording, referencing, staged  # (fork)
 from ...utils.collections import unique_ids
 from ...utils.name_key import match_key
+from ...utils.name_variants import has_kana, kana_key
 from ...utils.text import normalize_long_text
 from ..actor_lookup import (
     build_actor_lookup_names,
@@ -947,7 +948,8 @@ class FacetsRepoMixin(RepositoryMixinBase):
         与展示名写成「甲（乙）」的名字.
 
         (fork) 返回里作数的 (``FilmRefs.cast_hits``) 一部片要同时有: 一个网上来源的名单只剩这个名字, 另一个来源组的
-        名单写着展示名. 全网只写这个名字的片不算: 它多半是这个名字先被记成她的别名、片才归到她名下的, 拿它再证明就是循环自证. 旧 NFO 不算.
+        名单写着展示名. 全网只写这个名字的片不算: 它多半是这个名字先被记成她的别名、片才归到她名下的, 拿它再证明就是循环自证 (只差平 / 片假名的就是展示名,
+        不要求另一个来源). 旧 NFO 不算.
         全部候选 (``FilmRefs.cast_candidates``) 不加这两条, 只给「资料页已把两个名字列在一起」时用 (``actor_identity``).
 
         只读最近 ``_CAST_HIT_FILMS`` 部 (按发行日倒序; 影片多的演员作品重合本来就够用); 过期 / 身份未放行的快照不算."""
@@ -957,11 +959,9 @@ class FacetsRepoMixin(RepositoryMixinBase):
         film_ids = sorted({*by_id, *related[:_CAST_HIT_FILMS]})
         # (fork, 用户 12-21 第 2 轮) 她自己的名字只去掉展示名: 库里她的别名每遍重算都可能变, 拿来判结果不收敛;
         # 名单里写着她别名的那一格本来就是她, 记成影片侧佐证也对
-        own = {
-            key
-            for name in (await session.exec(select(Actor.name).where(col(Actor.id) == actor_id))).all()
-            if (key := identity_key(name))
-        }
+        display = (await session.exec(select(Actor.name).where(col(Actor.id) == actor_id))).all()
+        own = {key for name in display if (key := identity_key(name))}
+        own_kana = {kana_key(name) for name in display if has_kana(name)}  # (fork) 只差平 / 片假名的就是展示名
         linked: dict[int, set[int]] = {}
         for film_id, other in (
             await session.exec(
@@ -1025,7 +1025,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 if name is not None:
                     alone.append((source_group(site), name))
             for group, name in alone:
-                if shown - {group}:
+                if shown - {group} or (has_kana(name) and kana_key(name) in own_kana):  # (fork)
                     hits.setdefault(name, set()).add(by_id[int(film_id)])
         return _CastEvidence(_sorted_hits(hits), _sorted_hits(candidates), frozenset(together), frozenset(official))
 

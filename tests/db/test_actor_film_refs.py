@@ -180,6 +180,13 @@ async def test_cast_hits_need_an_online_source_writing_the_display_name(
     assert refs.cast_candidates == expected
 
 
+async def test_kana_spelling_of_the_display_name_needs_no_second_source(repo: Repository) -> None:
+    """(fork) 名单只差平 / 片假名地写着展示名: 就是她, 不要求另一个来源."""
+    await repo.upsert_metadata("AAA-001", actors=["甲野はなこ"], raw={"javdb": _cast("甲野ハナコ")})
+    refs = await repo.get_actor_film_refs((await _ids(repo))["甲野はなこ"])
+    assert refs.cast_hits == ((identity_key("甲野ハナコ"), ("AAA-001",)),)
+
+
 async def test_names_listed_apart_and_official_credits_are_recorded(repo: Repository) -> None:
     """(fork) 网上名单里与展示名并列的名字、「甲（乙）」署名; 旧 NFO 里的不记, 被排除的同片影片照样算."""
     await repo.upsert_metadata("AAA-001", actors=["甲野花子", "乙野桃子"], raw={"javdb": _cast("甲野花子", "乙野桃子")})
