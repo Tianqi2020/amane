@@ -26,7 +26,7 @@ from amane.lineage.guard import lineage_write
 from amane.lineage.rule_reruns import rerun_rule_ids
 from amane.lineage.store import LINEAGE_DB_NAME, LineageStore
 
-from .test_actor_overview_translate import FakeTranslator, _actor, _hot
+from .test_actor_overview_translate import JA, FakeTranslator, _actor, _hot, _row
 from .test_translation_quality_flow import _film, _run
 
 if TYPE_CHECKING:
@@ -225,7 +225,10 @@ async def test_misjudged_overviews_are_requeued_once(repo: Repository, store: Li
 async def test_failed_taglines_are_judged_again_once(repo: Repository, store: LineageStore) -> None:
     """停在失败上、次数用完的一句话介绍: 只是名字的记 skipped 不问模型, 真介绍重译; 已译好的简介不动."""
     named = await _actor(repo, "山田花子", None)
-    [bio] = await _translated_actors(repo, ("鈴木夏美",))
+    bio = await _actor(repo, "鈴木夏美", JA)
+    await _run(repo, FakeTranslator(), actor_ids=[bio])
+    before = await _row(repo, bio)
+    assert before is not None and before.status is OverviewTranslationStatus.OK
     for actor_id, tagline in ((named, "MEW"), (bio, "Japanese model")):
         actor = await repo.get_actor(actor_id)
         assert actor is not None
