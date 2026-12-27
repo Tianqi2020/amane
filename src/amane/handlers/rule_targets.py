@@ -38,6 +38,7 @@ from ..aggregate.engine import ARCHIVE_RESCUE_SITES, EDITION_COVER_SITES
 from ..aggregate.identity import NO_POSITIVE_DIMENSION, is_legacy_mark
 from ..aggregate.latest_stage_name import may_have_newer_name
 from ..aggregate.media_urls import is_bare_host
+from ..aggregate.series_gate import not_a_series_reason
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..aggregate.stale import IDENTITY_MARK, STALE_MARK, retry_decision
 from ..aggregate.unmask import (
@@ -70,9 +71,18 @@ if TYPE_CHECKING:
     from ..db.models import Actor, Metadata
     from ..db.repository import Repository
     from ..lineage.store import LineageStore
+    from ..parsing import ContentType
     from ..sources.store import SourcesStore
 
-__all__ = ["ACTOR_TARGETS", "MOVIE_TARGETS", "OLD_FILM_LIST_CAP", "actor_targets", "movie_targets", "weak_casts"]
+__all__ = [
+    "ACTOR_TARGETS",
+    "MOVIE_TARGETS",
+    "OLD_FILM_LIST_CAP",
+    "actor_targets",
+    "movie_targets",
+    "series_evidence_films",
+    "weak_casts",
+]
 
 _NOT_FRONT_SITES = COMPLETE_CAST_SITES | ARCHIVE_RESCUE_SITES | NON_INDEPENDENT_SITES | {"javtrailers", "surugaya"}
 """不算前两段名单来源的站 (兜底站与旧 NFO)."""
@@ -701,6 +711,40 @@ async def _shared_series_films(repo: Repository, lineage: LineageStore, sources:
             if len(census.films.get(name, {})) > 1 or name in census.catalog:
                 found.add(metadata_id)
                 break
+    return found
+
+
+async def series_evidence_films(repo: Repository) -> list[tuple[str, ContentType, str, str]]:
+    """(fork, 清单 A-21) 系列空着、要联网取证或建待审的片 ``(番号, 类型, 版本, 站)``: javdb 给了系列名而没有第二部在用、还没抓过系列页的
+    (站 ``javdb``: 联网重刮, 爬虫抓系列页); 有来源只给了单字母系列名的 (站为空: 离线重刮建待审)."""
+    census = await repo.series_census(fresh=True)
+    found: list[tuple[str, ContentType, str, str]] = []
+    async for metadata_id, tags, raw in repo.iter_live_raws():
+        if _has_official_series(raw):
+            continue
+        wanted: list[tuple[str, str]] = []
+        for key, snap in raw.items():
+            site = str(key).split(":", 1)[0]
+            if site in NON_INDEPENDENT_SITES or not isinstance(snap, Mapping):
+                continue
+            series = snap.get("series")
+            if isinstance(series, str) and (name := match_key(series)):
+                letter = len(name) == 1 and name.isascii() and name.isalpha()
+                if letter or (site == SiteName.JAVDB and not snap.get("series_works")):
+                    wanted.append(("" if letter else site, series))
+        if not wanted:
+            continue
+        meta = await repo.get_metadata(metadata_id)
+        if meta is None or meta.series:
+            continue
+        for site, series in wanted:
+            if site and (
+                not census.needs_series_page(series, meta.number)
+                or not_a_series_reason(series, titles=[], tags=tags, census=census, number=meta.number)
+            ):
+                continue
+            found.append((meta.number, meta.content_type, meta.variant or "", site))
+            break
     return found
 
 

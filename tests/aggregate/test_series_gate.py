@@ -902,3 +902,66 @@ async def test_series_title_a21_targets_only_films_without_an_official_series() 
                 yield film
 
     assert await MOVIE_TARGETS["series-title-a21"](Repo(), None, None) == {1}  # type: ignore[arg-type]
+
+
+# ---- 系列页取证与单字母系列名 (清单 A-21) ----
+
+_FIRST = "一週間の禁欲の果てに彼女の親友と僕だけで過ごした彼女不在の2日間。"
+_SECOND = "一週間の禁欲の果てに彼女のルームメイトと僕だけで過ごした彼女不在の3日間。 甲野花子"
+
+
+def _listed_gate(census, facts, title: str):
+    return build_series_gate([("javdb", _FIRST)], titles=[title], tags=[], census=census, number="AAA-001", facts=facts)
+
+
+def test_series_page_works_count_as_other_films_using_the_name() -> None:
+    """来源站系列页列出的别的作品 (库里没有) 也算「不止一部」, 番号前缀相同作辅助确认; 片名与系列名几乎一样也算片名样."""
+    raw = {"javdb": {"series": _FIRST, "title": _SECOND, "series_works": [["AAA-001", _SECOND], ["AAA-000", "x"]]}}
+    census = census_from_rows([("AAA-001", raw)], None)
+    assert _listed_gate(census, _facts("AAA-001"), _SECOND).allowed == {"javdb"}
+    alone = {"javdb": {"series": _FIRST, "title": _SECOND, "series_works": [["AAA-001", _SECOND]]}}
+    assert _listed_gate(census_from_rows([("AAA-001", alone)], None), _facts("AAA-001"), _SECOND).allowed == set()
+    other = {"javdb": {"series": _FIRST, "title": _SECOND, "series_works": [["BBB-000", "x"]]}}
+    assert _listed_gate(census_from_rows([("AAA-001", other)], None), _facts("AAA-001"), _SECOND).allowed == set()
+
+
+def test_series_works_fetched_this_scrape_extend_the_census() -> None:
+    census = census_from_rows([], None)
+    assert census.needs_series_page(_FIRST, "AAA-001")
+    extended = census.with_works([(_FIRST, [["AAA-000", "x"]])])
+    assert not extended.needs_series_page(_FIRST, "AAA-001")
+    assert census.needs_series_page(_FIRST, "AAA-001")  # 原统计不变
+
+
+def test_single_letter_series_goes_to_review() -> None:
+    gate = build_series_gate([("javbus", "B")], titles=["別の片名"], tags=[])
+    assert gate.allowed == set() and gate.pending["javbus"].value == "B" and gate.pending["javbus"].points == ()
+    assert build_series_gate([("javbus", "あ")], titles=["別の片名"], tags=[]).pending == {}
+
+
+@pytest.mark.asyncio
+async def test_series_evidence_films_picks_javdb_without_peers_and_single_letters() -> None:
+    from types import SimpleNamespace
+
+    from amane.handlers.rule_targets import series_evidence_films
+
+    films = {
+        1: ("AAA-001", {"javdb": {"series": _FIRST}}),
+        2: ("BBB-001", {"javbus": {"series": "B"}}),
+        3: ("CCC-001", {"javdb": {"series": "官方也给了的系列"}, "dmm": {"series": "官方系列"}}),
+        4: ("DDD-001", {"javdb": {"series": "抓过系列页的系列", "series_works": [["DDD-000", "x"]]}}),
+    }
+
+    class Repo:
+        async def series_census(self, *, fresh: bool = False):
+            return census_from_rows(list(films.values()), None)
+
+        async def iter_live_raws(self):
+            for key, (_number, raw) in films.items():
+                yield key, [], raw
+
+        async def get_metadata(self, metadata_id: int):
+            return SimpleNamespace(number=films[metadata_id][0], series=None, content_type="censored", variant="")
+
+    found = await series_evidence_films(Repo())  # type: ignore[arg-type]
+    assert [(number, site) for number, _type, _variant, site in found] == [("AAA-001", "javdb"), ("BBB-001", "")]

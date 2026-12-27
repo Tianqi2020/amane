@@ -117,6 +117,7 @@ from ..crawlers.hint import can_distinguish
 from ..crawlers.models import FileDuration, FilmActor, MediaMetadata, SearchHint, SearchQuery
 from ..crawlers.r18dev.edition_cache import edition_rows_scope  # (fork) 一次刮削内共用镜像查询 (台账 Q179)
 from ..crawlers.same_number import Candidate, current_undecided, path_years, report_undecided, undecided_scope
+from ..crawlers.series_page import series_page_wanted  # (fork)
 from ..crawlers.site_roles import RESCUE_SOURCE_IDS, builtin_descriptors
 from ..crawlers.sites.avwiki import alt_slug as avwiki_alt_slug  # (fork)
 from ..crawlers.sites.local_nfo import find_legacy_nfo, is_own_output, nfo_source_page, parse_nfo
@@ -927,8 +928,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         released = stored.release if stored is not None else None
         remembered = await remembered_misses(payload, released)  # (fork) 「查无」记忆
 
+        census = await self._series_census()  # (fork)
+
         async def _aggregate(rejudge: bool, *, void_witness: bool = False) -> AggregateResult:
             with (
+                series_page_wanted(  # (fork) 清单 A-21
+                    (lambda number, series: census.needs_series_page(series, number)) if census is not None else None
+                ),
                 cache_only_sites(
                     [str(name) for name in (*crawlers, *rescue_crawlers) if str(name) not in only] if limited else ()
                 ),
@@ -954,7 +960,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     deferred_sites=frozenset(name for name in crawlers if name in self._partial_sources),
                     load_rules=self._load_rules,
                     maker_lexicon=await self._maker_lexicon(),  # (fork)
-                    series_census=await self._series_census(),  # (fork)
+                    series_census=census,  # (fork)
                     rescue_sites=rescue_sites,
                     rescue_fields=aggregate_rescue_fields,
                     load_actor_identity=partial(

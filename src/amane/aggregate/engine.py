@@ -71,6 +71,7 @@ from ..db.models import (
     RULE_REVIEW_MALE,
     RULE_REVIEW_RELEASE,
     RULE_REVIEW_SERIES_FIRST,
+    RULE_REVIEW_SERIES_LETTER,
     FacetKind,
 )
 from ..enums import ActorGender, Language, MetadataField, SiteName
@@ -2467,6 +2468,10 @@ def _series_gate_for(
         for key, data in fetched.items()
         if data is not None and (site := key.split(":", 1)[0]) != SiteName.LOCAL_NFO and site not in untrusted_sites
     ]
+    if census is not None:  # (清单 A-21) 这次刚抓到的系列页作品还不在库内统计里
+        census = census.with_works(
+            [(data.series, data.series_works) for data in web if data.series and data.series_works]
+        )
     gate = build_series_gate(
         series_candidates(keys, values),
         titles=titles,
@@ -3571,9 +3576,28 @@ def _rule_reviews(state: ExecutionState) -> list[dict[str, Any]]:
                 ),
             }
         )
-    if getattr(state, "series_pending", None) and not state.result.series:
+    candidates = getattr(state, "series_pending", None) or {}
+    first = {k: p for k, p in candidates.items() if p.points}
+    if candidates and not first and not state.result.series:
+        # (fork, 清单 A-21) 单字母系列名: 值不取, 转人工审.
+        key, pending = next(iter(candidates.items()))
+        site = key.split(":", 1)[0]
+        out.append(
+            {
+                "field": str(MetadataField.SERIES),
+                "tag": RULE_REVIEW_SERIES_LETTER,
+                "value": pending.value,
+                "alternative": "",
+                "evidence": {site: pending.value},
+                "reason": (
+                    f"{RULE_REASON_PREFIX} {RULE_REVIEW_SERIES_LETTER}: {site} 给了系列「{pending.value}」, 只有一个字母, "
+                    "多半是页面上别的角标 (没有取值). 选「网上」= 采用, 选「NFO」= 不采用"
+                ),
+            }
+        )
+    if first and not state.result.series:
         # (fork, 12-21 补认第一部) 第三方给了系列名、官方给过同名系列, 但本片与官方同名系列只有 1 项相似点: 值不取, 转人工审.
-        key, pending = next(iter(state.series_pending.items()))
+        key, pending = next(iter(first.items()))
         site = key.split(":", 1)[0]
         points = "、".join(pending.points)
         out.append(

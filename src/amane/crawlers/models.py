@@ -242,6 +242,10 @@ class MediaMetadata(BaseModel):
     series: str | None = None
     # 来源给出的系列 ID (目前只有 DMM 配信); 只留在 raw 快照里供系列补全取用, 不进聚合.
     series_id: str | None = None
+    # (fork, 清单 A-21) 来源站系列页的路径 (javdb ``/series/<编号>``; 不是 DMM 系列 ID, 不能写进 ``series_id``), 与按需抓到的系列页作品
+    # ``[番号, 片名]``. 只留在 raw 快照里供系列闸取证; 空时不写进快照 (旧快照的哈希不变).
+    series_page: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    series_works: list[list[str]] = Field(default_factory=list, exclude_if=lambda v: not v)
     # r18dev 这部片选中的行指向的牌子编号 (maker_id / label_id); 只留在 raw 快照里, 刮削写库套用名字级自动规则前用来核对牌子 (不进聚合).
     maker_id: int | None = None
     label_id: int | None = None

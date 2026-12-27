@@ -47,7 +47,7 @@ from .models import (
 )
 from .online_check import askable_sites
 from .rule_rerun import pending_movie_rules, queue_rule_rerun, reparse_sites
-from .rule_targets import actor_targets, weak_casts
+from .rule_targets import actor_targets, series_evidence_films, weak_casts
 
 if TYPE_CHECKING:
     from ..config import HotSettings
@@ -242,6 +242,7 @@ class FacetRuleRerun:
         wanted: dict[tuple[str, ContentType, str], list[str]] = {}
         forced: dict[tuple[str, ContentType, str], list[str]] = {}  # 要强制重取的片与站 (点名站一定要问)
         named: set[tuple[str, ContentType, str]] = set()  # 只点名问、不强制重取的片
+        offline: list[tuple[str, ContentType, str]] = []  # (清单 A-21) 只用快照重刮一次建待审的片
         for change in pending:
             if change.refetch_pending:
                 for number, content_type, variant, missing in await self._repo.films_with_unasked_pending_costars():
@@ -252,6 +253,15 @@ class FacetRuleRerun:
                         named.add(film)
                         sites = wanted.setdefault(film, [])
                         sites.extend(site for site in asked if site not in sites)
+                continue
+            if change.refetch_series:  # (清单 A-21) 缺系列证据的片只问那个站; 单字母系列名的离线重刮建待审
+                for number, content_type, variant, site in await series_evidence_films(self._repo):
+                    film = (number, content_type, variant)
+                    if site not in change.refetch:
+                        offline.append(film)
+                        continue
+                    forced.setdefault(film, []).append(site)
+                    wanted.setdefault(film, []).append(site)
                 continue
             if change.refetch_weak:  # 只算一次: 片按缺口条件挑, 站全部点名
                 for film in await self._films_weakly_cast():
@@ -268,7 +278,7 @@ class FacetRuleRerun:
                     sites = wanted.setdefault(film, [])
                     if site not in sites:
                         sites.append(site)
-        if not wanted:
+        if not wanted and not offline:
             return True
         tasks = [
             (
@@ -285,6 +295,15 @@ class FacetRuleRerun:
                 ).model_dump(mode="json"),
             )
             for (number, content_type, variant), sites in wanted.items()
+        ]
+        tasks += [
+            (
+                TaskType.SCRAPE,
+                ScrapePayload(
+                    number=number, content_type=content_type, variant=variant, offline=True, no_organize=True
+                ).model_dump(mode="json"),
+            )
+            for number, content_type, variant in offline
         ]
         rule_ids = [change.id for change in pending]
         if await self._repo.create_rerun_group(REFETCH_SOURCE, rule_ids, tasks, priority=BACKFILL_PRIORITY) is None:

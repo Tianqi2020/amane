@@ -1,14 +1,19 @@
 import re
 from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit, urlunsplit
 
+import structlog
 from parsel import Selector
 
 from ...enums import ActorGender, MetadataField, SiteName
+from ...net.errors import SourceError
 from ..base import Crawler, CrawlerProfile, broken_detail_error, login_wall_error, note_search_page_ok
 from ..login_form import LoginForm
 from ..login_probe import SUSPENDED_MARKERS, SUSPENDED_UNTIL_PATTERN, LoginProbe
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
 from ..parsing import extract_all_texts, extract_text, parse_western_number, select_number_index
+from ..series_page import wants_series_page
+
+logger = structlog.get_logger(__name__)
 
 
 def _parse_actors(html: Selector) -> list[FilmActor]:
@@ -212,6 +217,15 @@ class JavDBCrawler(Crawler):
             '//strong[contains(text(),"系列:")]/following-sibling::span/a/text()',
             '//strong[contains(text(),"系列:")]/../span/a/text()',
         )
+        # (fork, 清单 A-21) 系列页链接; 库里没有第二部用这个系列名时按需抓系列页, 看站点还列了哪些作品.
+        series_page = extract_text(
+            html,
+            '//strong[contains(text(),"系列:")]/following-sibling::span/a/@href',
+            '//strong[contains(text(),"系列:")]/../span/a/@href',
+        )
+        series_works: list[list[str]] = []
+        if series and series_page and wants_series_page(number, series):
+            series_works = await self._series_works(series_page)
         directors = extract_all_texts(
             html,
             '//strong[contains(text(),"導演:")]/following-sibling::span/a/text()',
@@ -254,6 +268,8 @@ class JavDBCrawler(Crawler):
             runtime=runtime,
             tags=tags,
             series=series or None,
+            series_page=series_page or None,
+            series_works=series_works,
             directors=directors,
             thumb_urls=[thumb_url] if thumb_url else [],
             score=score,
@@ -264,6 +280,23 @@ class JavDBCrawler(Crawler):
             source_url=url,
             external_id=url,
         )
+
+    async def _series_works(self, path: str) -> list[list[str]]:
+        """(fork, 清单 A-21) 系列页第一页列出的作品 ``[番号, 片名]``; 条目结构同搜索页. 取不到只记日志 (详情页照常用, 下次刮削再试)."""
+        url = f"{urljoin(self.base_url, path)}?locale=zh"
+        try:
+            text = await self.client.get_html(url, cookies=self.cookies)
+            html = Selector(text=text)
+            reject_login_page(html, url=url)
+        except SourceError as exc:
+            logger.warning("series page unavailable", url=url, error=str(exc))
+            return []
+        works: dict[str, str] = {}
+        for item in html.xpath("//a[@class='box']"):
+            if number := extract_text(item, "div[@class='video-title']/strong/text()"):
+                title = "".join(item.xpath("div[@class='video-title']/text()").getall()).strip()
+                works.setdefault(number, title)
+        return [[number, title] for number, title in works.items()]
 
     @staticmethod
     def _parse_runtime(text: str) -> int | None:

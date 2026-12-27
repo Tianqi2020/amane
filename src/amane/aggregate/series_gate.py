@@ -33,8 +33,9 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
+from difflib import SequenceMatcher
 
 from ..crawlers.editions import ProductKey
 from ..utils.language import is_romanized
@@ -164,6 +165,26 @@ class SeriesCensus:
     listed: Mapping[ProductKey, frozenset[str]] = field(default_factory=dict)
     """DMM 商品编号 -> 列有它的官方系列清单的系列比对键."""
 
+    def with_works(self, works: Sequence[tuple[str, Sequence[Sequence[str]]]]) -> SeriesCensus:
+        """加上本片这次抓到的系列页作品 (``(系列名, [[番号, 片名]])``; 库内统计里还没有). 没有就返回自身."""
+        if not works:
+            return self
+        films = {key: dict(numbers) for key, numbers in self.films.items()}
+        for value, listed in works:
+            if key := match_key(value):
+                add_series_works(films, key, listed)
+        return replace(self, films=films)
+
+    def needs_series_page(self, value: str, number: str) -> bool:
+        """这个系列名要不要去来源站系列页取证 (清单 A-21): 官方没在别的片上给过、清单里没有、库里也没有别的番号在用."""
+        key = match_key(value)
+        return (
+            len(key) > 1
+            and not self.official_elsewhere(value, number)
+            and key not in self.catalog
+            and not self.other_films(value, number)
+        )
+
     def lists(self, value: str, mine: FilmFacts) -> bool:
         """官方系列清单把本片 (按商品编号) 列在与 ``value`` 同名的系列下; 清单的系列名被和谐时按打码写法对."""
         key = match_key(value)
@@ -268,7 +289,7 @@ class SeriesCensus:
         listed = {n.upper() for n in others} | {me}
         peers.extend((p, ()) for p in self.official_peers(value, mine.number) if p.number.upper() not in listed)
         similar = [(p, ts) for p, ts in peers if any(point != _SAME_DIRECTOR for point in self._points(mine, p))]
-        return bool(similar) and any(key in k for k in (*own, *(k for _, ts in similar for k in ts)))
+        return bool(similar) and any(_title_like(key, k) for k in (*own, *(k for _, ts in similar for k in ts)))
 
     def full_writing(self, value: str, number: str) -> str | None:
         """截断写法 (以省略号结尾) 在库里的完整写法: 别的番号上同一部片的来源同时给了这个截断写法和一个以它开头、更长的写法 (同一部片的两个来源
@@ -310,6 +331,33 @@ def number_prefix(number: str) -> str:
 
 
 _number_prefix = number_prefix
+_NEAR_MIN = 12
+_NEAR_SHARE = 0.75
+"""片名样: 系列名至少 ``_NEAR_MIN`` 个字, 且其中 ``_NEAR_SHARE`` 以上按顺序出现在某个片名里 (首部片名换了几个字当系列名)."""
+
+
+def _title_like(key: str, title_key: str) -> bool:
+    """系列名是片名的整句或一段, 或几乎一样."""
+    if key in title_key:
+        return True
+    if len(key) < _NEAR_MIN:
+        return False
+    blocks = SequenceMatcher(None, key, title_key, autojunk=False).get_matching_blocks()
+    return sum(b.size for b in blocks if b.size > 1) >= len(key) * _NEAR_SHARE
+
+
+def add_series_works(films: dict[str, dict[str, tuple[str, ...]]], series_key: str, works: Iterable[object]) -> None:
+    """把来源站系列页列出的作品 (``[番号, 片名]``) 记为用这个系列名的片; 已经记着的番号不动."""
+    known = {n.upper() for n in films.get(series_key, {})}
+    for work in works:
+        if not isinstance(work, (list, tuple)) or len(work) != 2:
+            continue
+        number, title = work
+        if not isinstance(number, str) or not number or number.upper() in known:
+            continue
+        key = match_key(title) if isinstance(title, str) else ""
+        films.setdefault(series_key, {})[number] = (key,) if key else ()
+        known.add(number.upper())
 
 
 def _another_film(peer_titles: Iterable[str], own: Collection[str]) -> bool:
@@ -400,7 +448,8 @@ def _truncated(value: str, others: Iterable[str]) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class PendingSeries:
-    """补认第一部待审的候选: 第三方给的系列名、相似点最多的那一部官方同名系列的片 (``peer``) 与比出的相似点."""
+    """待审的系列候选. 补认第一部: 第三方给的系列名、相似点最多的那一部官方同名系列的片 (``peer``) 与比出的相似点;
+    单字母系列名: ``peer`` 与 ``points`` 为空."""
 
     value: str
     peer: str
@@ -454,6 +503,9 @@ def build_series_gate(
             why = "被截断的写法, 别的来源有完整写法"
         if why is not None:
             gate.rejected[key] = why
+            if len(name := match_key(value)) == 1 and name.isascii() and name.isalpha():
+                # (清单 A-21) 单字母系列名不取, 进待审
+                gate.pending[key] = PendingSeries(value, "", ())
         else:
             shaped.append((key, value))
     official = [(k, v) for k, v in shaped if is_official(k)]

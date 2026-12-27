@@ -19,6 +19,7 @@ from ..aggregate.series_gate import (
     FilmFacts,
     PrefixRun,
     SeriesCensus,
+    add_series_works,
     name_keys,
     number_prefix,
     number_serial,
@@ -48,7 +49,7 @@ _LOCKS: weakref.WeakKeyDictionary[Any, asyncio.Lock] = weakref.WeakKeyDictionary
 _ROWS_SQL = text(
     f"""
     SELECT m.number, j.key,
-           json_extract(j.value, '$.title'), json_extract(j.value, '$.series'),
+           json_extract(j.value, '$.title'), json_extract(j.value, '$.series'), json_extract(j.value, '$.series_works'),
            json_type(j.value, '$.{STALE_MARK}'),
            json_type(j.value, '$.{IDENTITY_MARK}'), json_extract(j.value, '$.{IDENTITY_MARK}.state')
     FROM metadata AS m, json_each(m.raw) AS j
@@ -135,6 +136,7 @@ def census_from_rows(
     titles: dict[str, set[str]] = {}
     spellings: dict[str, Counter[tuple[bool, str]]] = {}
     official_films: dict[str, set[str]] = {}  # (12-21 审计 P5) 系列比对键 -> 官方来源给了它的番号
+    listed_works: list[tuple[str, Any]] = []  # (清单 A-21) (系列比对键, 来源站系列页列出的作品)
     for number, raw in rows:
         if not number or not raw:
             continue
@@ -150,6 +152,8 @@ def census_from_rows(
             series = snap.get("series")
             if isinstance(series, str) and (series_key := match_key(series)):
                 series_keys.add(series_key)
+                if works := snap.get("series_works"):
+                    listed_works.append((series_key, works))
                 official = str(key).split(":", 1)[0] in OFFICIAL_ACTOR_SITES
                 spellings.setdefault(series_key, Counter())[(official, series.strip())] += 1
                 if official:
@@ -157,6 +161,8 @@ def census_from_rows(
         unique_titles = tuple(dict.fromkeys(film_titles))
         for series_key in series_keys:
             films.setdefault(series_key, {})[number] = unique_titles
+    for series_key, works in listed_works:  # 库里自己有的片用库里的片名, 系列页只补库里没有的
+        add_series_works(films, series_key, _json_list(works))
     writings = {
         key: max(counts.items(), key=lambda kv: (kv[0][0], kv[1]))[0][1] for key, counts in spellings.items() if counts
     }
@@ -184,8 +190,8 @@ def census_from_rows(
 def _rows_from_sql(records: Sequence[Sequence[Any]]) -> list[tuple[str, dict[str, Any]]]:
     """SQL 取回的 (番号, 来源键, 片名, 系列, 旧快照标记类型, 身份标记类型, 身份状态) 还原成 ``census_from_rows`` 吃的「番号 -> 精简快照」."""
     films: dict[str, dict[str, Any]] = {}
-    for number, key, title, series, stale_type, identity_type, state in records:
-        snap: dict[str, Any] = {"title": title, "series": series}
+    for number, key, title, series, works, stale_type, identity_type, state in records:
+        snap: dict[str, Any] = {"title": title, "series": series, "series_works": works}
         if stale_type is not None:
             snap[STALE_MARK] = {}
         if identity_type == "object":
