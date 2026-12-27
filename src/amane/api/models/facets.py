@@ -176,6 +176,8 @@ class UnmappedFacetName(BaseModel):
         "by_film_conflict",
         "owner_mismatch",
         "reverted_skip",
+        "no_en_name",
+        "en_name_taken",
     ] = Field(
         description=(
             "none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一; "
@@ -186,7 +188,9 @@ class UnmappedFacetName(BaseModel):
             "split: 认到牌子的片已按片改了 (片指向多个牌子, 或认到的片太少不写名字级规则), 仍剩认不到的片; "
             "by_film_conflict: 已有按片规则的来源名又出现在库里, 却有片指向别的牌子, 规则保留、片不动; "
             "owner_mismatch: 名字本身属于某些 r18dev 牌子, 片在 r18dev 里指向的却是别的牌子 (不是这个名字的拥有者), 不猜、不改; "
-            "reverted_skip: 所属牌子的同步被撤回过, 不动规则、不改名, 清掉「撤销过」标记后才重新处理"
+            "reverted_skip: 所属牌子的同步被撤回过, 不动规则、不改名, 清掉「撤销过」标记后才重新处理; "
+            "no_en_name: 认得出牌子但 r18dev 没有英文名, 保持日文; "
+            "en_name_taken: 认得出牌子但英文名和别的牌子撞了, 保持日文"
         )
     )
     by_film: UnmappedByFilm | None = Field(
