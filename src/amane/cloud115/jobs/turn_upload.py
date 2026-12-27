@@ -74,6 +74,8 @@ class TurnUpload:
             return
         try:
             await self._send(turn, owed=owed)
+            # 内容变过以后没传成的旧包一起清
+            await asyncio.to_thread(shutil.rmtree, self._ctx.work / str(self._id), ignore_errors=True)
         except JobTrouble:
             now = turn_of(await self._current())
             if now.back or now.stage != stage:  # 这一件换回去了或已经不在这一步: 不算问题, 不连累别的件
@@ -255,10 +257,10 @@ class TurnUpload:
                 remote_path=sent.path,
                 uploaded_at=datetime.now(UTC),
             )
+            done = SentPack(id=sent.id, path=sent.path, size=pack.size, sha1=pack.sha1.upper())
+            await record(done)  # 记下了才删本机的包, 删完才放开临时空间
+            await asyncio.to_thread(shutil.rmtree, path.parent, ignore_errors=True)
         self.sent.append(JobFile(name=recorded_name(sent.path), size=pack.size, sha1=pack.sha1, cloud_path=sent.path))
-        done = SentPack(id=sent.id, path=sent.path, size=pack.size, sha1=pack.sha1.upper())
-        await record(done)
-        await asyncio.to_thread(shutil.rmtree, path.parent, ignore_errors=True)
         return done
 
     async def _on_cloud(self, pack: SentPack) -> bool:

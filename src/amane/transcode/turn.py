@@ -339,7 +339,9 @@ class Turner:
             if not turn.writing:
                 await self._keep_changed(job, media, library, upload=upload)
                 turn = turn_of(await self._reload(job))
-                if upload and turn.old is not None and turn.old.digest != files_digest(turn.files):
+                sent = turn.old
+                others = any(not item.video for item in turn.files)
+                if upload and sent is not None and others and sent.digest != files_digest(turn.files):
                     await self._repo.change_transcode_turn(
                         _id(job), frm=(TurnStage.SWAPPED,), owed=True, moved_at=datetime.now(UTC)
                     )
