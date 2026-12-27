@@ -160,3 +160,36 @@ def test_every_delete_that_can_reach_tracked_tables_is_classified() -> None:
         "新加、挪走或删掉了删除语句: 归类后更新这张表"
     )
     assert {key for key, (_, kind) in SITES.items() if kind == RECORDS} <= recording
+
+
+SCANNED_DELETE = "_delete_scanned"
+"""清空条目的删除函数: 删的是用户看得到的条目, 只许记撤销记录的地方调."""
+
+
+def test_scanned_orphan_delete_is_only_reached_through_undo_record() -> None:
+    """台账 Q290: 直接调 ``_delete_scanned`` 的删除在修改记录里看不到, 也放不回."""
+    callers: dict[tuple[str, str], tuple[list[int], list[int]]] = {}
+    for path in ROOT.rglob("*.py"):
+        rel = path.relative_to(ROOT).as_posix()
+        for function in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            captured: list[int] = []
+            deleted: list[int] = []
+            for node in ast.walk(function):
+                if not isinstance(node, ast.Call):
+                    continue
+                func = node.func
+                name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+                if name == "capture":
+                    captured.append(node.lineno)
+                elif name == SCANNED_DELETE:
+                    deleted.append(node.lineno)
+            if deleted:
+                callers[(rel, function.name)] = (captured, deleted)
+
+    assert set(callers) == {("db/repos/orphans.py", "_delete_recorded")}, (
+        "经 ``_delete_recorded`` / ``prune_recorded`` 删"
+    )
+    for captured, deleted in callers.values():
+        assert captured and min(captured) < min(deleted), "删之前先取前像记进撤销记录"

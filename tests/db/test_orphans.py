@@ -3,6 +3,7 @@
 import pytest
 from sqlalchemy import delete, update
 from sqlmodel import col, select
+from structlog.testing import capture_logs
 
 from amane.db.actor_film_index import ActorFilmIndex
 from amane.db.models import (
@@ -31,10 +32,13 @@ from amane.db.models import (
     TaskType,
 )
 from amane.db.performer_flag_models import ActorPerformerFlag
+from amane.db.repo_types import WriteMode
 from amane.db.repos import OrphanCleanupBusy
 from amane.db.repos.orphans import OrphanKindScan, scan_orphans
 from amane.db.repository import Repository
+from amane.db.undo_models import UndoRecord
 from amane.enums import ActorGender
+from amane.operator_context import as_task
 from amane.undo.rows import find_row, insert_row
 
 
@@ -653,3 +657,67 @@ async def test_film_index_keeps_changes_it_failed_to_read(repo: Repository, monk
         with pytest.raises(OSError, match="读不到"):
             await repo.films_listed_by_many(["abc001"], actors=2)
     assert await repo.films_listed_by_many(["abc001"], actors=2) == {"abc001"}
+
+
+async def _orphan_records(repo: Repository) -> list[UndoRecord]:
+    return list((await repo.list_undo_records(kind="orphan_cleanup"))[0])
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_film_rewrite_records_removed_actor_and_it_can_be_restored(repo: Repository) -> None:
+    """台账 Q290: 重刮把名单里只写名的人换成全名, 随之清掉的旧条目要进修改记录、打日志, 并能放回."""
+    await repo.upsert_metadata("SGA-139", actors=["わかな"])
+    async with repo._session() as session:
+        old_id = _must((await session.exec(select(Actor).where(col(Actor.name) == "わかな"))).one().id)
+
+    with as_task(7), capture_logs() as logs:
+        await repo.upsert_metadata("SGA-139", actors=["城山若菜"])
+
+    assert await repo.get_actors_by_names(["わかな"]) == []
+    [record] = await _orphan_records(repo)
+    assert (record.title, record.entity, record.entity_id) == ("清掉空条目: 演员 わかな", "actors", old_id)
+    assert record.origin == "task:7"
+    stored = await repo.get_undo_record(_must(record.id))
+    assert stored is not None and stored[1] is not None  # 留档文件没有被丢掉
+    [line] = [entry for entry in logs if entry["event"] == "empty entry removed"]
+    assert (line["kind"], line["entity_id"], line["name"], line["number"]) == ("actor", old_id, "わかな", "SGA-139")
+
+    result = await repo.restore_undo(_must(record.id))
+    assert result is not None and not result.missing
+    assert [a.name for a in await repo.get_actors_by_names(["わかな"])] == ["わかな"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_manual_edit_records_removed_entries(repo: Repository) -> None:
+    meta = await repo.upsert_metadata("AAA-020", series="旧系列", tags=["旧标签"])
+
+    await repo.update_metadata(_must(meta.id), mode=WriteMode.MANUAL, series="新系列", tags=[])
+
+    records = await _orphan_records(repo)
+    assert sorted(r.title for r in records) == ["清掉空条目: 标签 旧标签", "清掉空条目: 系列 旧系列"]
+    for record in records:
+        stored = await repo.get_undo_record(_must(record.id))
+        assert stored is not None and stored[1] is not None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_replacing_costar_records_records_removed_actor_and_it_can_be_restored(repo: Repository) -> None:
+    meta = await repo.upsert_metadata("SGA-140", title="t")
+    await _add(repo, Actor(name="待审旧名"))
+    entry = {"name": "待审旧名", "status": "pending", "reason": "single_source", "sources": ["dmm"], "groups": ["dmm"]}
+    await repo.replace_costar_records(_must(meta.id), [entry])
+    assert await _orphan_records(repo) == []
+
+    with capture_logs() as logs:
+        await repo.replace_costar_records(_must(meta.id), [])
+
+    assert await repo.get_actors_by_names(["待审旧名"]) == []
+    [record] = await _orphan_records(repo)
+    assert record.title == "清掉空条目: 演员 待审旧名"
+    stored = await repo.get_undo_record(_must(record.id))
+    assert stored is not None and stored[1] is not None
+    assert [line["number"] for line in logs if line["event"] == "empty entry removed"] == ["SGA-140"]
+
+    result = await repo.restore_undo(_must(record.id))
+    assert result is not None and not result.missing
+    assert [a.name for a in await repo.get_actors_by_names(["待审旧名"])] == ["待审旧名"]

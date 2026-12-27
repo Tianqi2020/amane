@@ -2,6 +2,7 @@
 
 维护接口 (``api/routes/maintenance.py``) 按整类查找与删除; 影片写入后 ``prune_dropped_facets`` 只看这部片刚换掉的名字
 (重刮把系列名从打码写法换成完整写法等, 旧实体随之没了影片), 两处共用同一套判定, 删除都在写事务内判定.
+(fork) 删除一律经 ``_delete_recorded`` 记进撤销记录.
 用户标签 (``UserTag``) 是用户自建的, 不在范围内.
 """
 
@@ -9,6 +10,7 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final
 
+import structlog
 from sqlalchemy import ColumnElement, and_, exists, func, literal, or_, select, text
 from sqlalchemy import delete as sqla_delete
 from sqlmodel import col
@@ -55,6 +57,8 @@ from ..removal_log import record_actor
 from ..repo_types import _utcnow  # (fork)
 from .actor_protections import MANUAL_ID_KIND  # (fork)
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
+
+logger = structlog.get_logger()
 
 ORPHAN_KINDS: Final[tuple[FacetKind, ...]] = (
     FacetKind.TAG,
@@ -312,6 +316,25 @@ async def _delete_recorded(session: AsyncSession, scans: list[OrphanKindScan], r
                 await rec.capture("facet_dedup_reviews", reviews)
             await _delete_scanned(session, [OrphanKindScan(kind=scan.kind, items=part)])
             await rec.stage()
+
+
+async def prune_recorded(session: AsyncSession, scans: list[OrphanKindScan], records: Staged, number: str) -> None:
+    """(fork) 写片 / 共演处置顺手清空条目: 记进撤销记录并逐条打日志; 不提交, 由调用方 ``records.commit()``.
+
+    ``origin`` 传默认值, 落库时换成当前操作者或 ``task:<任务号>`` (``db/operator_stamp``)."""
+    from ...observability import get_task_id  # 延迟导入: 同 ``db/raw_archive``, 避免导入环
+
+    await _delete_recorded(session, scans, records, "user")
+    for scan in scans:
+        for item in scan.items:
+            logger.info(
+                "empty entry removed",
+                kind=str(scan.kind),
+                entity_id=item.id,
+                name=item.name,
+                number=number,
+                task_id=get_task_id(),
+            )
 
 
 async def _pending_review_ids(session: AsyncSession, kind: FacetKind, names: Collection[str]) -> list[int]:
@@ -578,11 +601,11 @@ def film_facet_names(meta: Metadata) -> dict[FacetKind, set[str]]:
 
 
 async def prune_dropped_facets(
-    session: AsyncSession, before: Mapping[FacetKind, Collection[str]], meta: Metadata
+    session: AsyncSession, records: Staged, before: Mapping[FacetKind, Collection[str]], meta: Metadata
 ) -> dict[FacetKind, list[str]]:
     """这部片写入前有、写入后没有的名字里, 已经没有任何影片在用、用户也没动过的实体删掉 (判定同 ``scan_orphans``).
 
-    在调用方的写事务里做, 不提交; 返回删掉的名字. 重刮把打码写法换成完整写法、片商改了写法等, 旧实体不会再留成空壳
+    在调用方的写事务里做, 不提交 (调用方用 ``records.commit()`` 提交, 否则留档被丢掉); 删掉的记进撤销记录; 返回删掉的名字. 重刮把打码写法换成完整写法、片商改了写法等, 旧实体不会再留成空壳
     (12-15: 「レ●プ」写法的系列在影片改挂「レイプ」后一直留在系列列表里, 影片数 0)."""
     after = film_facet_names(meta)
     dropped = {
@@ -594,7 +617,7 @@ async def prune_dropped_facets(
         return {}
     await session.flush()
     scans = await scan_orphans(session, dropped.keys(), only=dropped, keep_scraped_actors=True)
-    await _delete_scanned(session, scans)
+    await prune_recorded(session, scans, records, meta.number)
     return {scan.kind: [item.name for item in scan.items] for scan in scans if scan.items}
 
 

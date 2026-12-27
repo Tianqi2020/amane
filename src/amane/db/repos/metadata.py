@@ -35,7 +35,7 @@ from ...enums import ActorGender, CompletenessItem, Language, MetadataField
 from ...lineage.guard import lineage_entry, note_source, set_decided_by
 from ...parsing import ContentType, Mosaic, infer_content_type
 from ...performer_flag.filters import PerformerFlagFilter  # (fork)
-from ...undo import BATCH_SIZE, new_batch, recording, staged  # (fork)
+from ...undo import BATCH_SIZE, Staged, new_batch, recording, staged  # (fork)
 from ...undo.restore import YIELD_SECONDS  # (fork)
 from ...utils.collections import unique_ids
 from ...utils.text import decode_entities, normalize_long_text
@@ -1047,7 +1047,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         """
         fields = _without_user_rating(_normalize_text_fields(kwargs))
         changed = False
-        async with self._write_session() as session:
+        async with self._write_session() as session, staged(session) as records:  # (fork)
             # pysqlite 只在 DML 之前发出 BEGIN, 查号落在事务之外时并发同号写入会双双判定为「无行」,
             # 后者在插入时违反 ix_metadata_number. 手工取得写锁后判定与写入同处一个事务.
             await acquire_write_lock(session)
@@ -1107,10 +1107,10 @@ class MetadataRepoMixin(RepositoryMixinBase):
                     split_makers=True,  # (fork)
                 )
                 await sync_metadata_facets(session, existing)
-                await prune_dropped_facets(session, prior_names, existing)
+                await prune_dropped_facets(session, records, prior_names, existing)
                 # 刮削路径: 新演员的 ACTOR_SCRAPE 由刮削任务的后继统一排 (_actor_scrape_followups), 这里不重复入队.
                 session.info.pop(CREATED_ACTORS_KEY, None)
-                await session.commit()
+                await records.commit()
                 await session.refresh(existing)
                 assert existing.id is not None
                 changed = _image_signature(existing) != before
@@ -1159,12 +1159,15 @@ class MetadataRepoMixin(RepositoryMixinBase):
         updates: MetadataFields,
         *,
         mode: WriteMode,
+        records: Staged,  # (fork)
         actor_genders: Mapping[str, ActorGender] | None = None,
         bypass_locks: bool = False,
         tag_glyph_target: Language | None = None,
         align_keys: bool | None = None,
     ) -> tuple[list[str], list[str], list[tuple[str, list[str]]]]:
         """在调用方的写事务里写入字段并重建投影, 不提交. 返回写入前的图片签名.
+
+        (fork) 顺手清掉的空条目记进 ``records``: 调用方要用 ``records.commit()`` 提交 (事务由别的记录提交时先 ``records.keep()``).
 
         ``bypass_locks``: AUTO 写入 (名字按比对键对齐) 但不跳过锁定列, 写入的列并入锁定集 —— 供已被锁定的字段由程序改值.
         ``align_keys``: 名字是否按比对键归到已有实体; 省略时 AUTO 归一、MANUAL 保留用户写的. 人工在字段审核里选定的值不是「用户键入的名字」,
@@ -1309,7 +1312,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
             film_rules=mode is not WriteMode.MANUAL,
         )
         await sync_metadata_facets(session, metadata)
-        await prune_dropped_facets(session, prior_names, metadata)
+        await prune_dropped_facets(session, records, prior_names, metadata)
         return before
 
     async def add_raw_snapshots(self, metadata_id: int, snapshots: Mapping[str, Mapping[str, Any]]) -> list[str]:
@@ -1413,7 +1416,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         updates = _normalize_text_fields(updates)
         if mode is WriteMode.MANUAL:
             set_decided_by("user")
-        async with self._write_session() as session:
+        async with self._write_session() as session, staged(session) as records:  # (fork)
             # 读改写须同事务: 锁定集合合并、投影重建都依据本次读到的值, 见 docs/dev/database.md.
             await acquire_write_lock(session)
             metadata = await session.get(Metadata, metadata_id)
@@ -1423,7 +1426,13 @@ class MetadataRepoMixin(RepositoryMixinBase):
             tracked = [key for key in updates if key not in _UNTRACKED_FIELDS] if mode is WriteMode.MANUAL else []
             old_values = {key: copy.deepcopy(getattr(metadata, key)) for key in tracked}
             before = await self._write_metadata_fields(
-                session, metadata, updates, mode=mode, actor_genders=actor_genders, tag_glyph_target=tag_glyph_target
+                session,
+                metadata,
+                updates,
+                mode=mode,
+                records=records,
+                actor_genders=actor_genders,
+                tag_glyph_target=tag_glyph_target,
             )
             for key in tracked:
                 record_field_change(
@@ -1435,7 +1444,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
                     after=getattr(metadata, key),
                     source="manual",
                 )
-            await session.commit()
+            await records.commit()
             await session.refresh(metadata)
             changed = _image_signature(metadata) != before
         # 与 upsert_metadata 同一约束: 通知须在会话关闭之后.
@@ -1458,7 +1467,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
 
     async def replace_plot_if_unchanged(self, metadata_id: int, expected: str, plot: str | None) -> bool:
         """(fork) 简介还是 ``expected`` 且没锁定才写成 ``plot``; 核对与写入在同一个写事务里. 返回写了没有."""
-        async with self._write_session() as session:
+        async with self._write_session() as session, staged(session) as records:  # (fork)
             await acquire_write_lock(session)
             metadata = await session.get(Metadata, metadata_id)
             if (
@@ -1467,8 +1476,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 or str(MetadataField.PLOT) in (metadata.locked_fields or [])
             ):
                 return False
-            await self._write_metadata_fields(session, metadata, {"plot": plot}, mode=WriteMode.AUTO)
-            await session.commit()
+            await self._write_metadata_fields(session, metadata, {"plot": plot}, mode=WriteMode.AUTO, records=records)
+            await records.commit()
             return True
 
     async def settle_nfo_review(
@@ -1494,7 +1503,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         ``field_sources`` 只改 ``source`` 给出的那一个键 (站点为 None 时删除该键). 记录已不是待审 (被人工处理或重刮替换)
         或条目不存在时什么都不改, 返回 None; 任何一步失败整体回滚.
         """
-        async with self._write_session() as session:
+        async with self._write_session() as session, staged(session) as records:  # (fork)
             await acquire_write_lock(session)
             review = await session.get(NfoFieldReview, review_id)
             if review is None or review.status is not NfoReviewStatus.PENDING or review.metadata_id != metadata_id:
@@ -1524,6 +1533,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
                     metadata,
                     cast("MetadataFields", fields),
                     mode=WriteMode.AUTO,
+                    records=records,
                     actor_genders=actor_genders,
                     bypass_locks=True,
                 )
@@ -1540,7 +1550,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
             session.add(review)
             if rejudge is not None:  # (fork) 日志与审核行 / 影片取值同一事务
                 session.add(rejudge.finish(review, metadata))
-            await session.commit()
+            await records.commit()
             await session.refresh(review)
             await session.refresh(metadata)
             changed = before is not None and _image_signature(metadata) != before
@@ -1556,7 +1566,11 @@ class MetadataRepoMixin(RepositoryMixinBase):
 
         与 ``settle_nfo_review`` 同在写锁内串行, 重试不会在两步之间插进来. 记录或条目不存在时返回 None.
         """
-        async with self._write_session() as session, reviewing(session, "review_nfo") as keep:  # (fork)
+        async with (  # (fork)
+            self._write_session() as session,
+            reviewing(session, "review_nfo") as keep,
+            staged(session) as records,
+        ):
             await acquire_write_lock(session)
             review = await session.get(NfoFieldReview, review_id)
             if review is None:
@@ -1567,12 +1581,18 @@ class MetadataRepoMixin(RepositoryMixinBase):
             await keep.watch("metadata", metadata.id or 0)
             await keep.watch("nfo_field_reviews", review_id)
             before = await self._write_metadata_fields(
-                session, metadata, _normalize_text_fields(updates), mode=WriteMode.MANUAL, align_keys=True
+                session,
+                metadata,
+                _normalize_text_fields(updates),
+                mode=WriteMode.MANUAL,
+                records=records,
+                align_keys=True,
             )
             review.status = NfoReviewStatus.MANUAL
             review.choice = choice
             review.updated_at = _utcnow()
             session.add(review)
+            records.keep()  # (fork) 清空条目的记录随下面这次提交落库
             await keep.commit(f"NFO 判定: {metadata.number}", "metadata", metadata.id)  # (fork)
             await session.refresh(review)
             await session.refresh(metadata)
@@ -2063,7 +2083,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
 
         不存在返回 None. 写值同 ``settle_nfo_review``: 不跳过锁定、名字按比对键对齐.
         """
-        async with self._write_session() as session:
+        async with self._write_session() as session, staged(session) as records:  # (fork)
             await acquire_write_lock(session)
             metadata = await session.get(Metadata, metadata_id)
             if metadata is None:
@@ -2076,6 +2096,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 metadata,
                 cast("MetadataFields", {name: value, "field_sources": sources}),  # ty: ignore[redundant-cast]
                 mode=WriteMode.AUTO,
+                records=records,
                 bypass_locks=True,
                 align_keys=True,
             )
@@ -2104,7 +2125,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 after=getattr(metadata, name, None),
                 source="manual",
             )
-            await session.commit()
+            await records.commit()
             await session.refresh(metadata)
             return metadata
 

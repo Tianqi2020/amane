@@ -15,6 +15,7 @@ from ...crawlers.parsing import NumberMatch, fold_number, number_match
 from ...enums import ActorGender, SiteName
 from ...parsing.actor_name import split_actor_aliases
 from ...parsing.file_info import ContentType
+from ...undo import staged  # (fork)
 from ...utils.film_page_date import FILM_ENTRY_SITES, other_film, same_entry
 from ...utils.name_key import match_key
 from ...version import get_version
@@ -35,7 +36,7 @@ from ..repo_types import _utcnow
 from ..review_sort import CostarSortField, order_clauses
 from .actor_page_claims import not_fill_only
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
-from .orphans import _delete_scanned, scan_orphans
+from .orphans import prune_recorded, scan_orphans
 
 NFO_SOURCE = str(SiteName.LOCAL_NFO)
 """``field_sources`` 里旧 NFO 的来源名."""
@@ -292,7 +293,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
 
         (fork) 「同一人」按演员库实体 / 别名判 (``_same_person``, ``entity_ids`` 是调用方查好的名字 -> 演员 id), 不只比写法; 「库里原来有、这次被去掉」的待审行 (``previously_listed``) 不再保留或产生."""
         version = get_version()
-        async with self._write_session() as session:
+        async with self._write_session() as session, staged(session) as records:
             await acquire_write_lock(session)
             rows = (await session.exec(select(CostarRecord).where(col(CostarRecord.metadata_id) == metadata_id))).all()
             # (fork) 结过案 (``withdrawn``) 而来源与写法没变的待审不重新挂: 原行留着; 来源变了按新判定写
@@ -340,8 +341,9 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 scans = await scan_orphans(
                     session, [FacetKind.ACTOR], only={FacetKind.ACTOR: dropped_names}, keep_scraped_actors=True
                 )
-                await _delete_scanned(session, scans)
-            await session.commit()
+                number = (await session.exec(select(Metadata.number).where(col(Metadata.id) == metadata_id))).first()
+                await prune_recorded(session, scans, records, number or "")
+            await records.commit()
 
     async def actor_strong_links(self, pairs: Sequence[tuple[str, str]]) -> dict[tuple[str, str], str]:
         """两个名字是不是「同一人」的强证据 (只读): 只靠别名表或比对键撞上的不算.

@@ -271,9 +271,13 @@ class Staged:
         self._recorders.append(recorder)
         return recorder
 
-    async def commit(self) -> None:
+    def keep(self) -> None:
+        """事务交给别人提交时 (同一事务里另有一条记录, 由它 ``commit``), 提交前调用: 之后不再丢留档."""
         for recorder in self._recorders:
             recorder.committed = True  # 同 ``Recorder.commit``; 真没提交成的留档由启动核对清掉
+
+    async def commit(self) -> None:
+        self.keep()
         await self._session.commit()
 
     def discard(self) -> None:
