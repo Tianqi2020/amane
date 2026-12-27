@@ -1,13 +1,13 @@
 """「暂停处理」的影片: 115 上的整理、重新打包、上传、下载都跳过它们.
 
-标记归片库管 (``db/holds.py``), 这里只取一次快照并在内存里比对; 清单读不出或还没导入时一律先不执行, 不当成没有标记.
+标记归片库管 (``db/holds.py``), 这里只取一次快照并在内存里比对; 标记读不出时一律先不执行, 不当成没有标记.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ..db.holds import HoldListState, ProcessingHoldUnavailable
+from ..db.holds import ProcessingHoldUnavailable
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -22,14 +22,11 @@ class HoldsUnavailable(Exception):
 
 
 async def film_holds(repo: Repository) -> ProcessingHoldSnapshot:
-    """取一次全部标记. 读不出或清单还没导入时抛 ``HoldsUnavailable``."""
+    """取一次全部标记. 读不出时抛 ``HoldsUnavailable``."""
     try:
-        snapshot = await repo.processing_hold_snapshot()
+        return await repo.processing_hold_snapshot()
     except ProcessingHoldUnavailable as exc:
         raise HoldsUnavailable("读不出「暂停处理」的影片清单, 先不执行: 115 上的文件没有改动") from exc
-    if snapshot.state is not HoldListState.READY:
-        raise HoldsUnavailable("「暂停处理」的影片清单还没导入, 先不执行: 115 上的文件没有改动")
-    return snapshot
 
 
 def paused_files(rows: Iterable[FileRow], holds: ProcessingHoldSnapshot) -> set[str]:

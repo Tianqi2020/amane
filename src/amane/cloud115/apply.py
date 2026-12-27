@@ -646,7 +646,7 @@ class Applier:
             await self._remove_emptied()
 
     async def _held(self, *numbers: str | None, paths: tuple[str | None, ...] = ()) -> bool:
-        """(fork) 这一步碰不碰暂停处理的番号; 每步现取快照 (执行途中才加的标记也生效). 清单没就绪时抛异常, 不执行."""
+        """(fork) 这一步碰不碰暂停处理的番号; 每步现取快照 (执行途中才加的标记也生效). 标记读不出时抛异常, 不执行."""
         snapshot = await self._repo.processing_hold_snapshot()
         parsed = (parse_file_info(text=part).number for path in paths if path for part in path.split("/") if part)
         if not any(snapshot.holds(n) for n in (*numbers, *parsed) if n):

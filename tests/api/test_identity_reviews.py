@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from amane.db.repository import Repository
 
 NUMBER = "AIAV-001"
+_SCRIPT = {"X-Amane-Operator": "script", "X-Amane-Approval": "yes go ahead"}
 
 
 async def _seed(repo: Repository, *, auto_organize: bool) -> tuple[int, int]:
@@ -290,11 +291,10 @@ async def test_choice_queues_one_cache_rescrape_that_does_not_organize(
 @pytest.mark.parametrize(
     ("sent", "headers", "recorded"),
     [
-        (None, {}, "api"),
-        ("ui", {}, "api"),  # 自报界面不算数
-        ("api", {"Origin": "http://test"}, "ui"),
-        ("thread:修复刮削", {}, "thread:修复刮削"),
-        ("thread:修复刮削", {"X-Amane-Operator": "script"}, "api:script"),
+        (None, _SCRIPT, "api:script"),
+        ("ui", _SCRIPT, "api:script"),  # 自报界面不算数
+        ("api", {}, "ui"),
+        ("thread:修复刮削", _SCRIPT, "api:script"),
     ],
 )
 async def test_choice_is_recorded_in_lineage_with_who_clicked(

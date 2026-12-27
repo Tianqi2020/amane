@@ -148,7 +148,7 @@ async def test_janitor_cleans_trash_dirs_outside_library_roots(repo: Repository,
         for folder in links.values():
             for manifest in (folder / TRASH_DIRNAME).glob(f"*/{BATCH_MANIFEST_NAME}"):
                 _age(manifest.parent, days=10)
-        await repo.add_processing_holds([HoldEntry("ZZT-901")], initialize=True)
+        await repo.add_processing_holds([HoldEntry("ZZT-901")])
 
         await TrashJanitor(repo, _config(retention_days=5), LibraryTaskLocks()).run_once()
 

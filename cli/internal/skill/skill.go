@@ -161,6 +161,7 @@ func renderMain(version string) string {
 	b.WriteString("- 批量删除或批量修改用户标签、订阅源条目.\n")
 	b.WriteString("- 预计耗时较长的查询 (allow_slow 只跳过实例的慢查询闸门, 时限仍由 sql_timeout_ms 决定), 以及任何预计会全表扫描的 SQL.\n")
 	b.WriteString("- 经 REST 的删除、合并与批量修改与工具调用同等对待, 不因绕开工具而放宽; 改实例配置 (`PATCH /api/config`)、重启实例、安装或卸载插件这类运维动作, 先向用户复述影响并取得同意, 或让用户自己执行.\n")
+	b.WriteString("- 标记与人工判定类接口 (暂停处理、待审决定、手工修改与删除资料、改设置、放行任务类型、提交整理任务) 只认用户在界面的操作; 经 CLI 调用返回 403, 请用户在界面执行, 不要改用别的方式绕过.\n")
 	b.WriteString("\n用户未答复或答复含糊时不执行. 不要用 `--yes` 之类的开关跳过这一步: CLI 不提供它.\n")
 
 	b.WriteString("\n## 自服务\n\n")

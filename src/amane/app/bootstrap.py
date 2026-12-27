@@ -149,7 +149,7 @@ from .backup_janitor import (  # (fork)
     stop_backup_cleanup,
     watch_backup_cleanup,
 )
-from .holds_import import HoldFileError, import_holds_file, skip_while_holds_broken  # (fork)
+from .holds_import import warn_holds_file  # (fork)
 from .proxy_failure_cache import ProxyFailureCache
 from .recompute_worker import worker_main  # (fork)
 from .resume import restart_unfinished, snapshot_unfinished, summarize_unfinished
@@ -618,13 +618,14 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         "task_id_floor", "任务号起点没对齐", partial(repo.seed_task_id_floor, cold.data_dir, cold.log_dir), None
     )
 
-    # (fork) 暂停处理清单文件: 须先于任何后台任务与自动重跑; 文件坏了时下面的自动重跑都不启动
-    async def _import_holds() -> bool:
-        if not await import_holds_file(repo, cold.data_dir):  # 清单坏了也算这一步没做成: 暂停并告警
-            raise HoldFileError((await repo.processing_hold_status()).import_error or "清单有问题")
+    # (fork) 暂停处理标记读不出时, 下面会动影片的自动任务都不启动
+    await asyncio.to_thread(warn_holds_file, cold.data_dir)
+
+    async def _read_holds() -> bool:
+        await repo.processing_hold_keys()
         return True
 
-    holds_ok = await steps.run("holds", "暂停处理清单读不出, 会动影片的自动任务都没启动", _import_holds, False)
+    holds_ok = await steps.run("holds", "暂停处理标记读不出, 会动影片的自动任务都没启动", _read_holds, False)
 
     async def _recover_tasks() -> None:
         if worker_running():  # 「再试一次」: 有任务在跑时不能把它们当残留清掉
@@ -757,15 +758,10 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         get_hot=lambda: config.hot,
         max_parked=hot.worker.effective_max_parked,  # (fork) 工作位软让位
         on_groups_settled=settled_hooks(
-            *(
-                skip_while_holds_broken(repo, hook)  # (fork) 暂停处理清单坏着时不排自动重跑
-                for hook in (
-                    facet_rule_rerun.on_groups,
-                    post_batch_dedup.on_groups,
-                    outputs_stale_auto.on_groups,
-                    request_on_groups,  # 空条目清理
-                )
-            )
+            facet_rule_rerun.on_groups,
+            post_batch_dedup.on_groups,
+            outputs_stale_auto.on_groups,
+            request_on_groups,  # 空条目清理
         ),  # (fork) 规则重跑往下走 (先于批量查重: 它刚排上的同类查重就不再排)、批量刮削后自动查重、过期检查
         on_groups_closing=post_batch_dedup.defer,  # (fork) 关闭时不再排任务, 只记下待查重的分组
         extra_held_types=translation_gate().held_task_types,  # (fork) 翻译后端在等条件时纯翻译任务留队
@@ -841,7 +837,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         await post_batch_dedup.resume()  # (fork) 重启前因全局还有刮削在跑而推迟的自动查重 (库里有「待查重」标记) 补触发
     try:  # (fork) 自动重跑做完、分组通知没到就重启的: 补排那次 NFO 过期检查
         with failures.startup("stale_check", "NFO 过期检查补排没做成"):
-            await skip_while_holds_broken(repo, outputs_stale_auto.on_groups)([])
+            await outputs_stale_auto.on_groups([])
     except Exception:
         logger.warning("outputs stale check resume failed", exc_info=True)
     # 兜底: 新建演员的入队曾失败 / 被开关挡住时, 没有快照也没排过任务的演员在这里补排 (尊重 auto_scrape).
@@ -919,7 +915,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             debounce_seconds=hot.watcher.debounce_seconds,
             observer_timeout=watcher_observer_timeout(hot.watcher),
             video_info=lambda: config.hot.video_info,
-            # (fork) 启动后补登记新出现的文件; 暂停处理清单读不出时不做
+            # (fork) 启动后补登记新出现的文件; 暂停处理标记读不出时不做
             manifest_dir=cold.data_dir / "watch_manifest" if holds_ok else None,
         )
         await watcher_service.start()
@@ -998,7 +994,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     # 登记进后台集合, 与整理触发的清理互斥, 关闭时由 ``cancel_background_sweeps`` 取消.
     schedule_trailer_sweep(resource_store, repo, lambda: hot, startup=True)
 
-    if holds_ok:  # (fork) 暂停处理清单有问题时, 下面的自动重跑一个都不启动
+    if holds_ok:  # (fork) 暂停处理标记读不出时, 下面的自动重跑一个都不启动
         runtime.start_budget_retry()  # 预算用完被跳过的站, 预算恢复后自动补抓 (低优先级、不整理)
         cloud115_jobs.start()  # 与 115 传输: 接着做没做完的
         cloud115_repack.mirror = lambda: runtime.r18_db  # 片库里没有的片拿它的片长核对
@@ -1010,7 +1006,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     runtime.start_actor_retry()  # 演员站点请求失败 (年龄验证 / Cloudflare / 超时等) 冷却过后定期重排只请求该站的刮削
     runtime.start_translation_guard()  # 翻译连不上 / 模型不存在: 等条件满足再重试, 服务没起由软件起
     runtime.start_connection_checker()  # 每 30 分钟检查一次需要登录的站 (状态页的「上次验证」)
-    if holds_ok:  # (fork) 暂停处理清单有问题时不自动重裁
+    if holds_ok:  # (fork) 暂停处理标记读不出时不自动重裁
         runtime.start_cooldown_retry()  # 额度冷却结束后自动重裁因额度失败的旧 NFO 审核条目 (启动后先查一次)
 
     retranslate_task = asyncio.create_task(  # (fork) 翻译失败的自动重译

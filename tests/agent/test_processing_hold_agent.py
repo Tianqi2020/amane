@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 async def env(repo: Repository, tmp_path: Path) -> QueryExecutor:
     await repo.upsert_metadata(number="ZZT-901", title="secret heroine story", actors=["甲"])
     await repo.upsert_metadata(number="ZZT-902", title="public title", actors=["乙"])
-    await repo.add_processing_holds([HoldEntry("ZZT-901", HoldReason.OTHER)], initialize=True)
+    await repo.add_processing_holds([HoldEntry("ZZT-901", HoldReason.OTHER)])
     return QueryExecutor(ReadonlySqlSandbox(tmp_path / "amane.db"), ResultCache(ttl_s=60, max_entries=8))
 
 

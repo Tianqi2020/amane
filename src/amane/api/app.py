@@ -1,7 +1,8 @@
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
-from fastapi import FastAPI, Request
+import structlog
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from ..app.bootstrap import start_app
@@ -10,6 +11,7 @@ from ..db.holds import ProcessingHoldUnavailable
 from ..undo import UndoWriteError  # (fork)
 from ..version import get_version
 from .client_access import ClientAccessMiddleware  # (fork) 允许访问的网段
+from .human_only import e2e_mode, require_human  # (fork)
 from .middleware import (
     CORSPolicyMiddleware,
     LoggingMiddleware,
@@ -65,7 +67,10 @@ def create_app() -> FastAPI:
         swagger_ui_oauth2_redirect_url=None,
         lifespan=lifespan,
         generate_unique_id_function=generate_operation_id,
+        dependencies=[Depends(require_human)],  # (fork) 标记 / 人工判定类写接口只认本人
     )
+    if e2e_mode():  # (fork)
+        structlog.get_logger().warning("AMANE_E2E is on: automated browsers are treated as the user")
     app.state.exit_code = 0
     app.state.server = None
     app.include_router(router)

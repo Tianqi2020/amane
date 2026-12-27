@@ -57,7 +57,6 @@ async def add_originals(engine: AsyncEngine, repo: Repository) -> None:
                 )
             )
         await session.commit()
-    await repo.initialize_processing_holds()
     await refresh_originals(repo, cloud115_config())
     [row], _ = await repo.cloud115_query_originals(OriginalQuery(text=CLOUD115["problem"]), offset=0, limit=1)
     assert row.id is not None

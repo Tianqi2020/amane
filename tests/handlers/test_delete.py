@@ -98,7 +98,7 @@ async def test_delete_leaves_films_on_processing_hold(repo: Repository, tmp_path
     assert lib.id is not None
     store = InventoryStore()
     inventory_id = await _inventory_id(repo, store, lib.id)
-    await repo.add_processing_holds([HoldEntry("ZZT-901")], initialize=True)
+    await repo.add_processing_holds([HoldEntry("ZZT-901")])
 
     result = await DeleteHandler(repo, store).handle(DeletePayload(library_id=lib.id, inventory_id=inventory_id))
 

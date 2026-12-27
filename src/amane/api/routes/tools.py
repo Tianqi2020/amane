@@ -18,15 +18,17 @@
 from typing import Any
 
 import structlog
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import ValidationError
 
 from ...agent.external import ToolCallContext, catalog, dispatch
 from ...agent.external_guard import CONFIRM_ARG, needs_confirm, targets
 from ...agent.schema_docs import build_schema_docs
 from ...agent.tools import AgentDeps
+from ...db.models import TaskType
 from ...version import get_version
 from ..deps import AgentDep, ConfigDep
+from ..human_only import require_approval  # (fork)
 from ..models.tools import (
     RuntimePaths,
     ToolCallRequest,
@@ -86,7 +88,7 @@ async def get_db_schema() -> dict[str, str]:
 
 
 @router.post("/tools/{name}")
-async def call_tool(name: str, body: ToolCallRequest, agent: AgentDep) -> Any:
+async def call_tool(name: str, body: ToolCallRequest, agent: AgentDep, request: Request) -> Any:
     """派发一次工具调用.
 
     上下文固定为「已批准」且无会话: 外部通道没有可等用户点击的界面, 审批只对内置助理生效;
@@ -108,6 +110,13 @@ async def call_tool(name: str, body: ToolCallRequest, agent: AgentDep) -> Any:
         bridge=agent.bridge,
     )
     args = dict(body.args)
+    submission = args.get("submission")  # (fork) 提交整理任务与 ``POST /tasks`` 同口径
+    if name == "submit_task" and isinstance(submission, dict) and submission.get("type") == TaskType.ORGANIZE:
+        require_approval(request)
+    if name == "retry_task" and isinstance(task_id := args.get("task_id"), int):  # (fork) 重试整理任务同上
+        task = await agent.repo.get_task(task_id)
+        if task is not None and task.type is TaskType.ORGANIZE:
+            require_approval(request)
     confirmed = args.pop(CONFIRM_ARG, False) is True
     ids = targets(args)
     if not confirmed and await needs_confirm(name, args, deps):

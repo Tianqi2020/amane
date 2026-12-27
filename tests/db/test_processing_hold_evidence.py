@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 async def test_genre_evidence_leaves_held_films_out(repo: Repository) -> None:
     await repo.upsert_metadata(number="ZZT-901", title="held title", tags=["甲", "仅暂停片有"])
     await repo.upsert_metadata(number="ZZT-902", title="free title", tags=["甲", "公开标签"])
-    await repo.add_processing_holds([HoldEntry("ZZT-901", HoldReason.OTHER)], initialize=True)
+    await repo.add_processing_holds([HoldEntry("ZZT-901", HoldReason.OTHER)])
 
     evidence = (await repo.genre_evidence(["甲"]))["甲"]
 

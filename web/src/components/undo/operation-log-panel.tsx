@@ -126,6 +126,7 @@ export function OperationLogPanel() {
                   <Table.Th>{t("operations.request")}</Table.Th>
                   <Table.Th>{t("operations.status")}</Table.Th>
                   <Table.Th>{t("operations.client")}</Table.Th>
+                  <Table.Th>{t("operations.approval")}</Table.Th>
                 </Table.Tr>
               </Table.Thead>
               <Table.Tbody>
@@ -138,6 +139,7 @@ export function OperationLogPanel() {
                     </Table.Td>
                     <Table.Td>{item.status}</Table.Td>
                     <Table.Td>{item.client ?? t("operations.local")}</Table.Td>
+                    <Table.Td style={{ wordBreak: "break-word" }}>{item.approval}</Table.Td>
                   </Table.Tr>
                 ))}
               </Table.Tbody>

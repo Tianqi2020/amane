@@ -23,23 +23,50 @@ OPERATOR_HEADER: Final = "x-amane-operator"
 """脚本自报名字的请求头, 值是 URL 编码的 UTF-8."""
 AUTOMATED_HEADER: Final = "x-amane-automated"
 """前端在 ``navigator.webdriver`` 为真时带 ``1``."""
+APPROVAL_HEADER: Final = "x-amane-approval"
+"""脚本带的用户同意原话, 值是 URL 编码的 UTF-8; 只在「标记 / 人工判定」类写接口上认 (``api/human_only.py``)."""
 NAME_MAX: Final = 60
+APPROVAL_MIN: Final = 4
+APPROVAL_MAX: Final = 500
+AGENT_NAME: Final = "agent"
+"""留给应用内智能体的名字: 脚本自报它时另记, 与 ``AGENT`` 分开."""
 _AUTOMATION_AGENTS: Final = ("headlesschrome", "playwright", "puppeteer", "claude/")
 _UNNAMED: Final = frozenset({"user", "manual"})
 """原来写进记录、不说明是谁的取值."""
 
 
-def _clean_name(raw: str) -> str:
+def _clean(raw: str) -> str:
     text = unquote(raw, errors="replace")
-    return "".join(c for c in text if not unicodedata.category(c).startswith("C")).strip()[:NAME_MAX]
+    return "".join(c for c in text if not unicodedata.category(c).startswith("C")).strip()
+
+
+def _lowered(headers: Mapping[str, str]) -> dict[str, str]:
+    return {key.lower(): value for key, value in headers.items()}
+
+
+def declared_name(headers: Mapping[str, str]) -> str | None:
+    """请求头里自报的名字; 没带或清理后为空返回 None."""
+    raw = _lowered(headers).get(OPERATOR_HEADER)
+    return (_clean(raw)[:NAME_MAX] or None) if raw is not None else None
+
+
+def approval_text(headers: Mapping[str, str]) -> str | None:
+    """请求头里带的用户同意原话; 没带或长度不在 ``APPROVAL_MIN``～``APPROVAL_MAX`` 字返回 None."""
+    raw = _lowered(headers).get(APPROVAL_HEADER)
+    if raw is None:
+        return None
+    text = _clean(raw)
+    return text if APPROVAL_MIN <= len(text) <= APPROVAL_MAX else None
 
 
 def classify(headers: Mapping[str, str]) -> str:
     """由请求头判定操作者; ``headers`` 的键不分大小写. 认不出浏览器的一律是 ``api``, 不默认成 ``ui``."""
-    lowered = {key.lower(): value for key, value in headers.items()}
-    if (raw := lowered.get(OPERATOR_HEADER)) is not None:
-        name = _clean_name(raw)
-        return f"{API}:{name}" if name else API
+    lowered = _lowered(headers)
+    if OPERATOR_HEADER in lowered:
+        name = declared_name(lowered)
+        if name is None:
+            return API
+        return f"{AGENT}(自报)" if name.casefold() == AGENT_NAME else f"{API}:{name}"
     agent = lowered.get("user-agent", "").lower()
     if lowered.get(AUTOMATED_HEADER, "").strip() == "1" or any(mark in agent for mark in _AUTOMATION_AGENTS):
         return AUTOMATION

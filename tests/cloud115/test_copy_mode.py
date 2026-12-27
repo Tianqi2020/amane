@@ -23,7 +23,7 @@ from amane.cloud115.settle import Drive
 from amane.cloud115.versions import Versions
 from amane.config.manager import Cloud115Config
 from amane.db.cloud115_models import Cloud115Op, Cloud115OpKind, Cloud115OpReason, Cloud115OpStatus
-from amane.db.holds import HoldListState, ProcessingHoldSnapshot
+from amane.db.holds import ProcessingHoldSnapshot
 from amane.handlers.cloud115 import current_plan
 from amane.handlers.models import Cloud115ApplyPayload, Cloud115ScanPayload
 
@@ -497,7 +497,7 @@ def test_original_inside_a_pack_outside_the_archive_is_kept() -> None:
         versions=Versions.from_config(cfg),
         films={},
         marks={},
-        holds=ProcessingHoldSnapshot(state=HoldListState.READY, keys=frozenset()),
+        holds=ProcessingHoldSnapshot(keys=frozenset()),
         packed={"a": "p"},
         copying=True,
     )

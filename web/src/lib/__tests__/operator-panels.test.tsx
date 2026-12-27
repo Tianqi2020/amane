@@ -68,6 +68,7 @@ describe("操作者显示", () => {
           request_id: "r",
           duration_ms: 1,
           client: null,
+          approval: null,
         },
       ],
     });

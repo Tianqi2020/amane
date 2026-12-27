@@ -172,7 +172,7 @@ def test_every_task_type_is_registered_with_an_existing_proof() -> None:
 
 
 async def _hold(repo: Repository, *numbers: str) -> None:
-    await repo.add_processing_holds([HoldEntry(n) for n in numbers], initialize=True)
+    await repo.add_processing_holds([HoldEntry(n) for n in numbers])
 
 
 @pytest.mark.asyncio(loop_scope="function")

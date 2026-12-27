@@ -123,7 +123,7 @@ async def test_paused_movies_are_not_counted_as_waiting_for_a_rerun(client: Http
     runtime = app.state.runtime
     await _movie(app, "NONE-001", judged_at=None)
     await _movie(app, "HELD-001", judged_at=None)
-    await runtime.repo.add_processing_holds([HoldEntry("HELD-001")], initialize=True)
+    await runtime.repo.add_processing_holds([HoldEntry("HELD-001")])
 
     (status,) = await rule_change_statuses(runtime.repo, runtime.lineage_store, (_MOVIE,))
     assert (status.total, status.pending, status.paused) == (1, 1, 1)

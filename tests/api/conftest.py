@@ -31,6 +31,9 @@ if TYPE_CHECKING:
 # API 测试写入的 worker.poll_interval. 生产默认 2s, 空队列认领会把任务测试钉在 2s+ 上.
 TEST_WORKER_POLL_INTERVAL = 0.1
 
+# (fork) 夹具客户端按界面请求发: 「标记 / 人工判定」类写接口只认本人 (``api/human_only.py``).
+UI_HEADERS = {"Origin": "http://test"}
+
 
 def hot_for_tests(hot: HotSettings | None = None) -> HotSettings:
     """API 夹具用 HotSettings: 保留调用方覆盖, 只把 poll_interval 压到测试下限."""
@@ -140,7 +143,7 @@ async def client(app: FastAPI):
         feed_service.set_web_client(_SilentFeedHttp())  # pyright: ignore[reportArgumentType]
 
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url=f"http://test{API_PREFIX}/") as c:
+    async with AsyncClient(transport=transport, base_url=f"http://test{API_PREFIX}/", headers=UI_HEADERS) as c:
         yield c
 
     await ctx.__aexit__(None, None, None)
@@ -164,7 +167,7 @@ async def allow_all_client(allow_all_app: FastAPI):
         feed_service.set_web_client(_SilentFeedHttp())  # pyright: ignore[reportArgumentType]
 
     transport = ASGITransport(app=allow_all_app)
-    async with AsyncClient(transport=transport, base_url=f"http://test{API_PREFIX}/") as c:
+    async with AsyncClient(transport=transport, base_url=f"http://test{API_PREFIX}/", headers=UI_HEADERS) as c:
         yield c
 
     await ctx.__aexit__(None, None, None)

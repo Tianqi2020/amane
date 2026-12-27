@@ -4,7 +4,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field, field_validator
 
-from ...db.holds import HoldListState, HoldReason
+from ...db.holds import HoldReason
 
 
 class ProcessingHoldItem(BaseModel):
@@ -19,10 +19,6 @@ class ProcessingHoldItem(BaseModel):
 
 
 class ProcessingHoldList(BaseModel):
-    state: HoldListState = Field(description="清单是否就绪; 未就绪时 115 / 论坛下载不执行")
-    import_error: str | None = Field(
-        default=None, description="启动时清单文件没能导入的原因; 有值时刮削、整理等会停下报错"
-    )
     items: list[ProcessingHoldItem]
 
 

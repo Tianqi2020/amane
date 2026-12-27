@@ -50,6 +50,7 @@ def upgrade() -> None:
         sa.Column("request_id", sqlmodel.sql.sqltypes.AutoString(), nullable=True),
         sa.Column("duration_ms", sa.Float(), nullable=False),
         sa.Column("client", sqlmodel.sql.sqltypes.AutoString(), nullable=True),
+        sa.Column("approval", sqlmodel.sql.sqltypes.AutoString(), nullable=True),
         sa.PrimaryKeyConstraint("id"),
     )
     op.create_index("ix_operation_log_at", "operation_log", ["at"])

@@ -87,7 +87,6 @@ import {
 import { metaListDefaults } from "@/lib/nav-defaults";
 import { toneColor } from "@/lib/ui-colors";
 import { useUIStore } from "@/stores/ui";
-import { ProcessingHoldImportError } from "@/components/metadata/processing-hold"; // (fork)
 import { FavoriteToggle } from "@/components/library-shelf/favorite-toggle"; // (fork)
 import { LibrarySeriesPage } from "@/components/library-shelf/library-series-page"; // (fork)
 import { LibraryTabs } from "@/components/library-shelf/library-tabs"; // (fork)
@@ -781,7 +780,6 @@ function MetaIndexPage() {
         />
       }
     >
-      <ProcessingHoldImportError />
       {hasActiveFilters && (
         <BrowseFilterSummary onClear={clearFilters}>
           {search.q && (

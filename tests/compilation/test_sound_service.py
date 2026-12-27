@@ -287,7 +287,7 @@ async def test_waits_without_recording_a_failure(desk: Desk, trouble: str) -> No
         for path in desk.folder.iterdir():
             path.unlink()
     elif trouble == "held":
-        await desk.repo.add_processing_holds([HoldEntry(number) for number in desk.ids], initialize=True)
+        await desk.repo.add_processing_holds([HoldEntry(number) for number in desk.ids])
     elif trouble == "memory":
         desk.memory[0], phase = _GB, SoundPhase.LOW_MEMORY
     else:

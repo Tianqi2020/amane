@@ -21,3 +21,5 @@ class OperationLog(SQLModel, table=True):
     duration_ms: float
     client: str | None = None
     """别的设备来的请求记来源地址, 本机为空 (同访问日志)."""
+    approval: str | None = None
+    """脚本带用户同意原话 (``X-Amane-Approval``) 通过「标记 / 人工判定」类接口时记下原话."""

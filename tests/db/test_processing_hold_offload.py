@@ -72,7 +72,6 @@ async def seeded(repo: Repository) -> Repository:
             for number, path, film in FILES
         )
         await session.commit()
-    await repo.initialize_processing_holds()
     await repo.add_processing_holds([HoldEntry(n) for n in MARKS])
     return repo
 

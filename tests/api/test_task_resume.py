@@ -18,7 +18,7 @@ from amane.config import HotSettings
 from amane.db.models import MediaFileStatus, Task, TaskStatus, TaskType, is_cancel_error
 from amane.db.repository import Repository
 from amane.scheduler.worker import AsyncWorker
-from tests.api.conftest import make_app
+from tests.api.conftest import UI_HEADERS, make_app
 from tests.helpers import finish_task
 
 
@@ -38,7 +38,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[tuple[FastAPI, AsyncClient]]:
     ctx = app.router.lifespan_context(app)
     await ctx.__aenter__()
     try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url=f"http://test{API_PREFIX}/") as client:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url=f"http://test{API_PREFIX}/", headers=UI_HEADERS) as client:
             yield app, client
     finally:
         await ctx.__aexit__(None, None, None)

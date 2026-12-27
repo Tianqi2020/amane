@@ -31,7 +31,7 @@ async def test_nagae_rule_refetches_only_films_dated_by_nagae(repo: Repository) 
     for number, fields in films.items():
         extra: dict[str, Any] = {**fields, "locked_fields": ["release"] if number == "ZZT-003" else []}
         await repo.upsert_metadata(number=number, **extra)
-    await repo.add_processing_holds([HoldEntry("ZZT-004")], initialize=True)
+    await repo.add_processing_holds([HoldEntry("ZZT-004")])
 
     await FacetRuleRerun(repo, lambda: None)._queue_refetch({"PR425-nagae-rental"})
 

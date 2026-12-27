@@ -5,7 +5,7 @@ import pathlib
 from typing import Annotated
 
 import structlog
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
 from ... import failures  # (fork)
@@ -37,6 +37,7 @@ from ...media.file_type import detect_media_type, is_image_mime
 from ...media.pipeline import crop_poster_from_cover
 from ...media.resource_store import internal_url_hash
 from ..deps import ConfigDep, RepoDep, RuntimeDep
+from ..human_only import require_approval  # (fork)
 from ..models.unresolved_reviews import (
     ActorFieldResolveResponse,
     ImageCandidate,
@@ -187,6 +188,7 @@ async def unrelease_unresolved(metadata_id: int, repo: RepoDep) -> UnresolvedUnr
 
 @router.post("/unresolved/requeue-organize")
 async def requeue_organize(
+    request: Request,
     repo: RepoDep,
     config: ConfigDep,
     runtime: RuntimeDep,
@@ -196,13 +198,14 @@ async def requeue_organize(
     """重新整理已放行的片 (用户手动发起): 上次整理被待审项挡下、没整理过、现在门槛已放行 (改了设置或人工放行) 的文件排整理.
 
     不限开了自动整理的库; 排进去的任务照常受 ``worker.held_types`` 约束, 已排队的不重复排. 默认 ``dry_run=true`` 只数不排; 真排须 ``dry_run=false&confirm=true`` (前端确认框之后才传).
-    排整理只由用户本人发起: 任何线程、脚本都不得调用真排, 预演可以调."""
+    排整理只由用户本人发起: 任何线程、脚本都不得调用真排, 预演可以调; 脚本真排要带用户同意的原话 (``api/human_only.py``)."""
     held = runtime.worker.is_paused or TaskType.ORGANIZE in config.hot.worker.held_types
     if dry_run:
         files, films = await count_organize_released(repo, config.hot)
         return UnresolvedRequeueResponse(queued_files=files, films=films, organize_held=held, dry_run=True)
     if not confirm:
         raise HTTPException(status_code=422, detail="真排整理须带 confirm=true (只由用户在界面确认后发起)")
+    require_approval(request)
     queued = await requeue_organize_released(repo, config.hot)
     return UnresolvedRequeueResponse(queued_files=queued, organize_held=held)
 

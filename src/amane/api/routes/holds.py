@@ -1,4 +1,4 @@
-"""(fork) 「暂停处理」标记: 列出、批量加、凭核实依据解除、确认目前没有要暂停的."""
+"""(fork) 「暂停处理」标记: 列出、批量加、凭核实依据解除."""
 
 from __future__ import annotations
 
@@ -28,7 +28,6 @@ async def list_processing_holds(
     include_released: Annotated[bool, Query(description="连已解除的一起列")] = False,
     number: Annotated[str | None, Query(description="只列这个番号的 (按归一键认)")] = None,
 ) -> ProcessingHoldList:
-    status = await repo.processing_hold_status()
     rows = await repo.list_processing_holds(include_released=include_released)
     if number is not None:
         keys = match_keys(number)
@@ -37,30 +36,17 @@ async def list_processing_holds(
     items = [ProcessingHoldItem.model_validate(row, from_attributes=True) for row in rows]
     for item in items:
         item.matched = item.number not in unmatched
-    return ProcessingHoldList(
-        state=status.state,
-        import_error=status.import_error,
-        items=items,
-    )
+    return ProcessingHoldList(items=items)
 
 
 @router.post("")
 async def add_processing_holds(req: ProcessingHoldAddRequest, repo: RepoDep) -> ProcessingHoldAddResponse:
-    """批量加. 不改清单就绪状态 (就绪只由清单文件导入或 ``/holds/initialize`` 决定)."""
+    """批量加."""
     if bad := [number for number in req.numbers if not match_keys(number)]:
         raise HTTPException(status_code=422, detail=f"认不出番号 (空的或只有符号), 整批没有加: 共 {len(bad)} 条")
     entries = [HoldEntry(number, req.reason, req.note) for number in req.numbers]
     added = await repo.add_processing_holds(entries)
     return ProcessingHoldAddResponse(added=added, unmatched=await repo.unmatched_numbers(req.numbers))
-
-
-@router.post("/initialize", status_code=204)
-async def initialize_processing_holds(repo: RepoDep) -> None:
-    """确认目前的清单就是全部要暂停的 (可以是空的); 之后状态一直是就绪, 并清掉清单文件的导入错误.
-
-    (fork) 只给程序 / 脚本用 (迁移暂停清单时用一次), 界面没有入口.
-    """
-    await repo.initialize_processing_holds()
 
 
 @router.post("/{hold_id}/release")

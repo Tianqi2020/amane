@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 from typing import Annotated
 
 import structlog
-from fastapi import APIRouter, Body, HTTPException, Query
+from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, TypeAdapter
 
@@ -35,6 +35,7 @@ from ...task_warnings import from_result as warnings_from_result  # (fork)
 from ...transient import RESULT_KEY as TRANSIENT_RESULT_KEY  # (fork)
 from ...utils.model import to_resp
 from ..deps import ConfigDep, RepoDep, RuntimeDep
+from ..human_only import require_approval  # (fork)
 from ..models import (
     ActorScrapeSubmission,
     LegacyCleanupSubmission,
@@ -52,6 +53,8 @@ from ..models import (
     TaskSubmission,
 )
 from ..models.tasks import (
+    OrganizeSubmission,  # (fork)
+    TaskBatchAction,  # (fork)
     TaskBatchRequest,
     TaskBatchResponse,
     TaskCancelBy,  # (fork)
@@ -332,7 +335,11 @@ async def get_task_children(
 
 
 @router.post("", status_code=202)
-async def submit_task(req: Annotated[TaskSubmission, Body(...)], repo: RepoDep, config: ConfigDep) -> TaskResponse:
+async def submit_task(
+    request: Request, req: Annotated[TaskSubmission, Body(...)], repo: RepoDep, config: ConfigDep
+) -> TaskResponse:
+    if isinstance(req, OrganizeSubmission):  # (fork) 整理改动片库文件, 只认本人
+        require_approval(request)
     if isinstance(req, LegacyCleanupSubmission) and not config.hot.legacy_cleanup.enabled:
         raise HTTPException(status_code=409, detail=DISABLED_MESSAGE)
     task_type, payload = await resolve_submission(req, repo)
@@ -497,12 +504,22 @@ async def get_task_resume(runtime: RuntimeDep, repo: RepoDep) -> TaskResumeStatu
 
 @router.post("/resume")
 async def decide_task_resume(
-    req: Annotated[TaskResumeRequest, Body(...)], runtime: RuntimeDep, repo: RepoDep, config: ConfigDep
+    request: Request,
+    req: Annotated[TaskResumeRequest, Body(...)],
+    runtime: RuntimeDep,
+    repo: RepoDep,
+    config: ConfigDep,
 ) -> TaskResumeResponse:
     """对启动时没做完的任务作决定; 没有待决定的事时 409. 处置完才恢复 worker; 并发的决定只有第一个执行."""
     async with runtime.resume_lock:
         if not runtime.resume_pending:
             raise HTTPException(status_code=409, detail="没有待决定的恢复")
+        # (fork) 重新提交会把没做完的整理任务再排一遍
+        unfinished = (TaskStatus.QUEUED, TaskStatus.RUNNING)
+        if req.action == "restart" and await repo.list_tasks(
+            statuses=unfinished, task_types=(TaskType.ORGANIZE,), limit=1
+        ):
+            require_approval(request)
         if req.action == "restart":
             outcome = await restart_unfinished(repo, runtime.resume_scope)
         elif req.action == "discard":
@@ -516,12 +533,22 @@ async def decide_task_resume(
 
 @router.post("/batch")
 async def batch_tasks(
+    request: Request,
     req: Annotated[TaskBatchRequest, Body(...)],
     repo: RepoDep,
     runtime: RuntimeDep,
     config: ConfigDep,
 ) -> TaskBatchResponse:
     """``task_ids`` 与 status/type 互斥."""
+    if req.action == TaskBatchAction.RETRY:  # (fork) 重试整理任务就是再排一次整理
+        matched = await repo.find_tasks(
+            task_ids=req.task_ids,
+            statuses=None if req.task_ids is not None else [TaskStatus.FAILED],
+            task_types=None if req.task_ids is not None else req.type,
+            group_id=None if req.task_ids is not None else req.group_id,
+        )
+        if any(t.type == TaskType.ORGANIZE and t.status == TaskStatus.FAILED for t in matched):
+            require_approval(request)
     result = await execute_task_batch(
         action=req.action,
         repo=repo,
@@ -611,7 +638,9 @@ def _batch_dedupe_key(entry: tuple[TaskType, BaseModel]) -> tuple[TaskType, str,
 
 
 @router.post("/batch/submit", status_code=202)
-async def batch_submit_tasks(req: TaskBatchSubmitRequest, repo: RepoDep, config: ConfigDep) -> TaskBatchSubmitResponse:
+async def batch_submit_tasks(
+    request: Request, req: TaskBatchSubmitRequest, repo: RepoDep, config: ConfigDep
+) -> TaskBatchSubmitResponse:
     """批量提交任务. 逐项解析同单条提交, 同类型合并为一次入队事务.
 
     ``missing`` 只覆盖目标实体不存在 (404); 只重做一部分 (``parts`` 非空) 的刮削要求同号条目已存在, 否则同样算 missing、不建任务 (整部刮削不受影响); 路径越界 / 参数互斥等仍是整批中断.
@@ -619,6 +648,8 @@ async def batch_submit_tasks(req: TaskBatchSubmitRequest, repo: RepoDep, config:
     同一文件已有排队中的刮削任务时不再新建: 新提交的参数覆盖旧任务的载荷, 该任务 id 照常出现在 ``task_ids``, 并计入 ``overwritten``.
     """
     submissions = req.submissions
+    if any(isinstance(s, OrganizeSubmission) for s in submissions):  # (fork) 整理改动片库文件, 只认本人
+        require_approval(request)
     media_ids = {s.media_id for s in submissions if isinstance(s, ScrapeSubmission) and s.media_id is not None}
     files_by_id = (
         {f.id: f for f in await repo.list_media_files(limit=None, ids=sorted(media_ids)) if f.id is not None}
@@ -730,7 +761,7 @@ async def get_task(task_id: int, repo: RepoDep, config: ConfigDep) -> TaskRespon
 
 
 @router.post("/{task_id}/redo-failed", status_code=202)
-async def redo_failed_items(task_id: int, repo: RepoDep, config: ConfigDep) -> TaskResponse:
+async def redo_failed_items(request: Request, task_id: int, repo: RepoDep, config: ConfigDep) -> TaskResponse:
     """(fork) 「完成但有问题」的任务: 只把没做成的那部分重新做一遍."""
     task = await repo.get_task(task_id)
     if task is None:
@@ -738,6 +769,8 @@ async def redo_failed_items(task_id: int, repo: RepoDep, config: ConfigDep) -> T
     payload = (task.result or {}).get(RESULT_REDO_KEY)
     if task.status is not TaskStatus.DONE or not isinstance(payload, dict) or task_retried_by(task) is not None:
         raise HTTPException(status_code=409, detail="这个任务没有可重做的失败项, 或已经重做过")
+    if task.type is TaskType.ORGANIZE:  # (fork)
+        require_approval(request)
     # 重做不带整理 (第一次跑时该整理的已经排过); 是用户按的, 不留记号、不告警.
     payload = without_organize(task.type, payload, mark=False) or payload
     if task.type is TaskType.SCRAPE and ScrapePart.images in (payload.get("parts") or ()):

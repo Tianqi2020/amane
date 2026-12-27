@@ -26,7 +26,6 @@ if TYPE_CHECKING:
 @pytest_asyncio.fixture
 async def repo(repo: Repository) -> Repository:
     """「暂停处理」清单已导入, 没有标记."""
-    await repo.initialize_processing_holds()
     return repo
 
 

@@ -727,6 +727,7 @@
     "request": "请求",
     "status": "返回码",
     "client": "来源地址",
+    "approval": "同意原话",
     "local": "本机",
     "from": "开始日期",
     "to": "结束日期",

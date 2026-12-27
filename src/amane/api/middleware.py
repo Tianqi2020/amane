@@ -142,7 +142,8 @@ _LOGGED_PATH_MAX = 500
 class OperationLogMiddleware:
     """(fork) 通过网段与鉴权的每个 ``/api/*`` 写请求记一行 ``operation_log``, 含业务返回 4xx / 5xx 的; 新接口自动覆盖.
 
-    放在鉴权之内: 401 与网段 / cookie 来源的 403 不记. 响应发完才写库, 写失败只记 error. 不记请求体、查询串与任何请求头原文.
+    放在鉴权之内: 401 与网段 / cookie 来源的 403 不记. 响应发完才写库, 写失败只记 error. 不记请求体与查询串;
+    请求头只记操作者, 以及 ``api/human_only.py`` 放行时认下的用户同意原话.
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -178,6 +179,7 @@ class OperationLogMiddleware:
                 request_id=structlog.contextvars.get_contextvars().get("request_id"),
                 duration_ms=round(duration_ms, 1),
                 client=remote_client_host(scope),
+                approval=scope.get("state", {}).get("amane_approval"),
             )
             await scope["app"].state.runtime.repo.add_operation(row)
         except Exception:

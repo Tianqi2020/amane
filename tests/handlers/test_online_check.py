@@ -349,7 +349,7 @@ async def test_filled_locked_discarded_and_switched_off_films_are_left_alone(rep
 @pytest.mark.asyncio(loop_scope="function")
 async def test_held_film_is_not_asked_nor_counted(repo: Repository) -> None:
     held = await _film(repo)
-    await repo.add_processing_holds([HoldEntry(held.number)], initialize=True)
+    await repo.add_processing_holds([HoldEntry(held.number)])
     for week in range(MAX_ATTEMPTS + 1):
         assert await queue_online_checks(repo, _hot(), now=_T0 + timedelta(days=7 * week)) == 0
     assert [(c.attempts, c.checked_at) for c in (await repo.online_checks()).values()] == [(0, None)]

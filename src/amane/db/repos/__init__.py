@@ -68,7 +68,7 @@ from .orphans import (
 from .performer_flags import PerformerFlagsRepoMixin, StoredFlag  # (fork)
 from .pinned_urls import PinnedUrlsRepoMixin  # (fork)
 from .post_batch_dedup import PostBatchDedupRepoMixin  # (fork)
-from .processing_holds import HoldEntry, HoldStatus, ProcessingHoldsRepoMixin  # (fork) 暂停处理
+from .processing_holds import HoldEntry, ProcessingHoldsRepoMixin  # (fork) 暂停处理
 from .provenance import ProvenanceCounts, ProvenanceRepoMixin, StageCounts, StageEntry, StaleRow
 from .release_versions import ReleaseVersionsRepoMixin  # (fork)
 from .rescue_failures import RescueFailuresRepoMixin, RescueOutcome, RescueRecordResult  # (fork)
@@ -150,7 +150,6 @@ __all__ = [
     "GenreChangesRepoMixin",
     "GenresRepoMixin",
     "HoldEntry",
-    "HoldStatus",
     "IdentityAlreadyResolved",
     "IdentityNotRejudgeable",
     "IdentityReviewRow",

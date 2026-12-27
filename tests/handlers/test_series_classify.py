@@ -461,7 +461,7 @@ async def test_held_works_are_never_sent_to_the_model(repo: Repository) -> None:
     assert target.origin_title
 
     # 被问的作品暂停: 整题不送
-    await repo.add_processing_holds([HoldEntry(target.number, HoldReason.OTHER)], initialize=True)
+    await repo.add_processing_holds([HoldEntry(target.number, HoldReason.OTHER)])
     judge = _Judge()
     await SeriesKindClassifier(repo, judge).classify([catalog_id], _source(_TRAITS))
     assert target.number not in [q.number for q in judge.questions]

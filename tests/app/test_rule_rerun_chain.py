@@ -158,7 +158,9 @@ async def _running(tmp_path: Path) -> AsyncIterator[tuple[AsyncClient, AppRuntim
     app = api_conftest.make_app(settings, tmp_path / "data", tmp_path / "logs", tmp_path / "files")
     async with app.router.lifespan_context(app):
         transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url=f"http://test{API_PREFIX}/") as client:
+        async with AsyncClient(
+            transport=transport, base_url=f"http://test{API_PREFIX}/", headers=api_conftest.UI_HEADERS
+        ) as client:
             yield client, app.state.runtime
 
 

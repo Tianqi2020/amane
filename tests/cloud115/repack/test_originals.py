@@ -18,7 +18,7 @@ from amane.cloud115.repack.originals import (
 from amane.cloud115.scope import Scope
 from amane.cloud115.versions import Versions
 from amane.config.manager import Cloud115Config
-from amane.db.holds import HoldListState, ProcessingHoldSnapshot, match_keys
+from amane.db.holds import ProcessingHoldSnapshot, match_keys
 from amane.db.repos.cloud115 import FileMark
 from amane.parsing import parse_file_info
 
@@ -65,7 +65,7 @@ def _select(rows: list[FileRow], *, held: str = "", **kwargs: object) -> tuple[l
         scope=Scope.from_config(CONFIG),
         versions=Versions.from_config(CONFIG),
         marks=marks,
-        holds=ProcessingHoldSnapshot(HoldListState.READY, frozenset(match_keys(held)) if held else frozenset()),
+        holds=ProcessingHoldSnapshot(frozenset(match_keys(held)) if held else frozenset()),
         packed=packed,
     )
     return result.originals, dict(result.skipped)

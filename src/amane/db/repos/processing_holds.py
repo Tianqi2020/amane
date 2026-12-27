@@ -18,7 +18,6 @@ from sqlmodel import col, select
 
 from ..holds import (
     HiddenFilms,
-    HoldListState,
     HoldReason,
     ProcessingHeld,
     ProcessingHoldSnapshot,
@@ -30,7 +29,7 @@ from ..holds import (
     touches,
 )
 from ..models import MediaFile, Metadata
-from ..processing_hold_models import ProcessingHold, ProcessingHoldState
+from ..processing_hold_models import ProcessingHold
 from .base import RepositoryMixinBase, chunks
 
 if TYPE_CHECKING:
@@ -46,12 +45,6 @@ class HoldEntry:
     number: str
     reason: HoldReason = HoldReason.AGE_UNVERIFIED
     note: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class HoldStatus:
-    state: HoldListState
-    import_error: str | None
 
 
 @asynccontextmanager
@@ -115,34 +108,15 @@ def _released_ids(rows: Iterable[tuple[int | None, str | None]], number: str, ac
 
 
 class ProcessingHoldsRepoMixin(RepositoryMixinBase):
-    async def processing_hold_status(self) -> HoldStatus:
-        async with _guarded_read(), self._session() as session:
-            row = await session.get(ProcessingHoldState, 1)
-        if row is None:
-            return HoldStatus(HoldListState.NOT_INITIALIZED, None)
-        state = HoldListState.READY if row.initialized_at is not None else HoldListState.NOT_INITIALIZED
-        return HoldStatus(state, row.import_error)
-
-    async def _active_hold_keys(self) -> frozenset[str]:
+    async def processing_hold_keys(self) -> frozenset[str]:
+        """没解除的归一键; 读库失败抛异常, 不放行."""
         async with _guarded_read(), self._session() as session:
             rows = await session.exec(select(ProcessingHold.number).where(col(ProcessingHold.released_at).is_(None)))
             return frozenset(key for number in rows.all() for key in match_keys(number))
 
     async def processing_hold_snapshot(self) -> ProcessingHoldSnapshot:
-        """一次取全部 (给 115、论坛下载这类要把文件送出去或拿进来的调用方): 状态不是 ``READY`` 就先不执行.
-
-        清单文件坏了时状态按 ``NOT_INITIALIZED`` 报. 读库失败抛 ``ProcessingHoldUnavailable``.
-        """
-        status = await self.processing_hold_status()
-        state = HoldListState.NOT_INITIALIZED if status.import_error is not None else status.state
-        return ProcessingHoldSnapshot(state, await self._active_hold_keys())
-
-    async def processing_hold_keys(self) -> frozenset[str]:
-        """本地流程 (刮削、整理等) 用的归一键: 没初始化按没有标记算; 清单文件坏了或读库失败抛异常, 不放行."""
-        status = await self.processing_hold_status()
-        if status.import_error is not None:
-            raise ProcessingHoldUnavailable(f"暂停处理清单文件没有导入: {status.import_error}")
-        return await self._active_hold_keys()
+        """一次取全部 (给 115、论坛下载这类要把文件送出去或拿进来的调用方). 读库失败抛 ``ProcessingHoldUnavailable``."""
+        return ProcessingHoldSnapshot(await self.processing_hold_keys())
 
     async def held_numbers(self, numbers: Iterable[str | None]) -> set[str]:
         """``numbers`` 里暂停中的那些 (原样返回传入的写法); 本地流程用, 见 ``processing_hold_keys``."""
@@ -250,14 +224,14 @@ class ProcessingHoldsRepoMixin(RepositoryMixinBase):
             p for p in payloads if p.get("number") not in held and _as_int(p.get("media_file_id")) not in held_media
         ]
 
-    # --- 只用于显示 (清单文件坏了也照常标出已有的标记, 不抛导入错误) ---
+    # --- 只用于显示 ---
 
     async def marked_numbers(self, numbers: Iterable[str]) -> set[str]:
-        keys = await self._active_hold_keys()
+        keys = await self.processing_hold_keys()
         return {n for n in numbers if touches(n, keys)} if keys else set()
 
     async def marked_metadata_ids(self) -> list[int]:
-        keys = await self._active_hold_keys()
+        keys = await self.processing_hold_keys()
         if not keys:
             return []
         async with _guarded_read():
@@ -282,8 +256,8 @@ class ProcessingHoldsRepoMixin(RepositoryMixinBase):
         async with _guarded_read(), self._session() as session:
             return (await session.exec(stmt)).all()
 
-    async def add_processing_holds(self, entries: Sequence[HoldEntry], *, initialize: bool = False) -> int:
-        """批量加; 同一番号已有没解除的跳过. ``initialize`` 时同一事务里把清单记为就绪并清掉导入错误. 返回新增条数."""
+    async def add_processing_holds(self, entries: Sequence[HoldEntry]) -> int:
+        """批量加; 同一番号已有没解除的跳过. 返回新增条数."""
         added = 0
         async with self._write_session() as session:
             connection = await session.connection()
@@ -301,27 +275,12 @@ class ProcessingHoldsRepoMixin(RepositoryMixinBase):
                     )
                 )
                 added += 1
-            if initialize:
-                state = await session.get(ProcessingHoldState, 1) or ProcessingHoldState()
-                state.initialized_at = state.initialized_at or datetime.now(UTC)
-                state.import_error = None
-                session.add(state)
             await session.commit()
         return added
 
-    async def initialize_processing_holds(self) -> None:
-        await self.add_processing_holds((), initialize=True)
-
-    async def set_processing_hold_import_error(self, error: str) -> None:
-        async with self._write_session() as session:
-            state = await session.get(ProcessingHoldState, 1) or ProcessingHoldState()
-            state.import_error = error
-            session.add(state)
-            await session.commit()
-
     async def released_metadata_ids(self, number: str) -> list[int]:
         """番号命中 ``number``、且现在已经没有任何标记挡着的影片条目 (解除后补做错过的重算用)."""
-        active = await self._active_hold_keys()
+        active = await self.processing_hold_keys()
         async with _guarded_read():
             async with self._session() as session:
                 rows = (await session.exec(select(Metadata.id, Metadata.number))).all()

@@ -153,7 +153,7 @@ async def test_preflight_equals_the_unoptimized_walk(repo: Repository, tmp_path:
         dest_library_id=single.id,
     )
     await add(single.id, root, "T28-908.mp4", "T28-908")  # 系列名本身带数字
-    await repo.add_processing_holds([HoldEntry(number="AIAV-007"), HoldEntry(number="T28-908")], initialize=True)
+    await repo.add_processing_holds([HoldEntry(number="AIAV-007"), HoldEntry(number="T28-908")])
 
     hot = HotSettings(nfo=NfoConfig(duplicate_check=True, series_folder_check=True))
     got = {(hit.gate, hit.media_file_id) for hit in await organize_preflight(repo, hot)}

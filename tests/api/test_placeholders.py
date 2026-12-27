@@ -259,7 +259,7 @@ async def test_scan_skips_films_on_hold(app: FastAPI, client: AsyncClient, repo:
     for number, url in urls.items():
         assert await store.acquire(url, stub) is not None
         await repo.upsert_metadata(number, thumb_urls=[url])
-    await repo.add_processing_holds([HoldEntry("ZZT-901")], initialize=True)
+    await repo.add_processing_holds([HoldEntry("ZZT-901")])
 
     body = (await client.post("placeholders/scan", json={"mark": True})).json()
     assert body["scanned"] == 1

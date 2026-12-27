@@ -1,4 +1,4 @@
-"""(fork) 「暂停处理」的接口、列表筛选, 以及要靠应用环境的两个任务与启动顺序."""
+"""(fork) 「暂停处理」的接口、列表筛选, 以及要靠应用环境的两个任务与启动."""
 
 from __future__ import annotations
 
@@ -6,10 +6,10 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from fastapi import FastAPI
+from structlog.testing import capture_logs
 
 import tests.api.test_file_marks as fm
-from amane.app import bootstrap
-from amane.app.holds_import import HOLDS_FILE, skip_while_holds_broken
+from amane.app.holds_import import HOLDS_FILE
 from amane.config import HotSettings
 from amane.db.holds import HoldReason
 from amane.db.models import ImageReviewStatus, TaskStatus, TaskType
@@ -40,16 +40,13 @@ make_case = fm.make_case
 
 
 async def test_holds_endpoints(client: AsyncClient, stop_worker: None) -> None:
-    empty = (await client.get("holds")).json()
-    assert empty == {"state": "NOT_INITIALIZED", "import_error": None, "items": []}
+    assert (await client.get("holds")).json() == {"items": []}
 
     added = await client.post("holds", json={"numbers": ["ZZT-901", "zzt901"], "note": "n"})
     assert added.status_code == 200 and added.json() == {"added": 1, "unmatched": ["ZZT-901", "zzt901"]}
-    assert (await client.get("holds")).json()["state"] == "NOT_INITIALIZED"
     assert (await client.post("holds", json={"numbers": [" "]})).status_code == 422
-    assert (await client.post("holds/initialize")).status_code == 204
     body = (await client.get("holds")).json()
-    assert body["state"] == "READY" and [i["number"] for i in body["items"]] == ["ZZT-901"]
+    assert [i["number"] for i in body["items"]] == ["ZZT-901"]
     hold_id = body["items"][0]["id"]
 
     assert (await client.post(f"holds/{hold_id}/release", json={})).status_code == 422
@@ -64,7 +61,6 @@ async def test_holds_endpoints(client: AsyncClient, stop_worker: None) -> None:
 async def test_metadata_list_filter_and_held_field(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
     held = await repo.upsert_metadata("ZZT-901", title="a")
     free = await repo.upsert_metadata("ZZT-902", title="b")
-    await repo.initialize_processing_holds()
     await client.post("holds", json={"numbers": ["ZZT-901"]})
 
     only = (await client.get("metadata", params={"processing_hold": True})).json()
@@ -82,7 +78,6 @@ async def test_file_marks_task_skips_held(
     await _scan(seed_library, runtime, case.library_id, case.library_root)
     (case.folder / "ABC-123.srt").write_text(ZH_SRT, encoding="utf-8")
     (task,) = await _scan(seed_library, runtime, case.library_id, case.library_root)
-    await seed_library.initialize_processing_holds()
     await seed_library.add_processing_holds([HoldEntry("ABC-123")])
     before = _snapshot(case.folder)
 
@@ -94,7 +89,6 @@ async def test_file_marks_task_skips_held(
 
 async def test_review_rejudge_skips_held(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
     review_id = await _low_res_review(repo)
-    await repo.initialize_processing_holds()
     preview = (await client.post("reviews/image/rejudge", json={})).json()["preview"]
     await client.post("holds", json={"numbers": ["API-1"]})
 
@@ -108,29 +102,19 @@ async def test_review_rejudge_skips_held(client: AsyncClient, repo: Repository, 
     assert row is not None and row.status is ImageReviewStatus.PENDING
 
 
-async def test_holds_file_is_imported_before_tasks_are_recovered(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    (tmp_path / "data" / HOLDS_FILE).write_text("number,reason,note\nZZT-901,other,\n", encoding="utf-8")
-    order: list[str] = []
-    real_import = bootstrap.import_holds_file
-    real_recover = Repository.recover_interrupted_tasks
+async def test_holds_file_in_the_data_dir_is_left_untouched(app: FastAPI, tmp_path: Path) -> None:
+    path = tmp_path / "data" / HOLDS_FILE
+    content = "number,reason,note\nZZT-901,other,\n"
+    path.write_text(content, encoding="utf-8")
 
-    async def import_holds(*args: Any) -> bool:
-        order.append("holds")
-        return await real_import(*args)
+    with capture_logs() as logs:
+        async with app.router.lifespan_context(app):
+            repo = app.state.runtime.repo
+            assert await repo.list_processing_holds(include_released=True) == []
+            assert not await repo.is_held("ZZT-901")
 
-    async def recover(self: Repository, *args: Any, **kwargs: Any) -> Any:
-        order.append("recover")
-        return await real_recover(self, *args, **kwargs)
-
-    monkeypatch.setattr(bootstrap, "import_holds_file", import_holds)
-    monkeypatch.setattr(Repository, "recover_interrupted_tasks", recover)
-
-    async with app.router.lifespan_context(app):
-        assert await app.state.runtime.repo.is_held("ZZT-901")
-
-    assert order[:2] == ["holds", "recover"]
+    assert path.read_text(encoding="utf-8") == content
+    assert any(e["event"].startswith("processing holds file is no longer imported") for e in logs)
 
 
 @pytest.mark.asyncio
@@ -174,19 +158,3 @@ async def test_held_film_images_are_not_downloaded(
     response = await client.get("resources/proxy", params={"url": url})
 
     assert response.status_code == 404 and calls == []
-
-
-@pytest.mark.asyncio
-async def test_group_hooks_do_nothing_while_the_list_file_is_broken(repo: Repository) -> None:
-    called: list[list[int]] = []
-
-    async def hook(groups):
-        called.append(list(groups))
-
-    guarded = skip_while_holds_broken(repo, hook)
-    await repo.set_processing_hold_import_error("bad")
-    await guarded([1])
-    assert called == []
-    await repo.initialize_processing_holds()
-    await guarded([2])
-    assert called == [[2]]

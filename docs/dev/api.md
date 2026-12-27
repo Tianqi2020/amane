@@ -89,6 +89,17 @@ OpenAPI 列出参数, 不表达组合语义:
 
 (fork) `OperationLogMiddleware` 与 `UserRequestMiddleware` 都在鉴权之内 (401 与网段 / cookie 来源的 403 不进 `operation_log`); 二者见 [data-model.md](data-model.md)「记录是谁改的」.
 
+## 标记与人工判定类写接口 (fork)
+
+`api/human_only.py` 是 app 级依赖, 按匹配到的路由模板查表. `HUMAN_ONLY` 列出的接口 (暂停处理标记、各类待审决定及撤销、分类与演员与影片资料的手工修改和删除、设置、任务类型的挡住与放行) 只接受两种请求: 界面请求; 同时带 `X-Amane-Operator` (名字) 与 `X-Amane-Approval` (URL 编码的 UTF-8 用户同意原话, 去掉控制字符后 4～500 字) 的脚本请求. 其余返回 403. 放行脚本时原话写入 `operation_log.approval`.
+
+- 会不会排整理任务取决于请求内容的接口由路由调用 `require_approval`: `POST /tasks` 与 `/tasks/batch/submit` 提交整理任务; `/tasks/batch` 重试整理任务; `/tasks/resume` 在有未完成整理任务时选择重新提交; `/tasks/{id}/redo-failed` 重做整理任务; `/provenance/redo` 的 `nfo_write` 步骤; `/reviews/unresolved/requeue-organize` 的真排 (预演不限); `POST /tools/submit_task` 与 `/tools/retry_task` 的同类调用. 库开启自动整理后由刮削、片长放行自动引出的整理不在此列.
+- 工具派发的其他调用按 `HUMAN_ONLY_TOOLS` 判定.
+- 应用内智能体的工具调用不经 HTTP, 不受限制.
+- `AMANE_E2E=1` 时自动化浏览器按界面放行, 只供 `web/e2e` 启动后端时设置; 缺省关闭.
+- 新增写接口必须归入 `HUMAN_ONLY` 或 `SCRIPT_ALLOWED`, 新增工具归入 `HUMAN_ONLY_TOOLS` 或 `SCRIPT_TOOLS`; `tests/api/test_human_only.py` 检查.
+- 界面与脚本的区分依据请求头, 用于防止脚本和智能体未经用户同意作出判定, 不是访问控制: 鉴权仍由 token 与网段限制负责.
+
 **免鉴权只有两条**, 都在 `middleware.py::_TOKEN_EXEMPT` 里显式登记: `/api/health` 与接入引导 `/api/agent-guide`. 其余 `/api/*` 一律要 token; 非 `/api` 路径 (SPA 静态资源) 不校验. `/api/resources/*` 另接受图片 token (`?token=` 或 Bearer), 该凭证只能读取资源, 见 [config.md](config.md). 接口文档挂在 `/api/docs`, schema 在 `/api/docs/openapi.json`, 同样受校验 —— 它们完整暴露接口结构, 不对匿名开放; 根级 `/docs` / `/redoc` / `/openapi.json` 已不注册. 浏览器无法加 `Authorization`, 只能靠登录下发的 cookie (`path=/api`), 先在 Web 登录再访问; 命令行与智能体用 Bearer.
 
 `TokenAuthMiddleware` 与 `LoggingMiddleware` 都是 `BaseHTTPMiddleware`: 它交给下游的是包装过的 `receive`, 必须真正挂起等待才会收到 `http.disconnect`, 因此 `Request.is_disconnected()` (立刻取消式探测) 在本栈内恒为 `False`; 需要感知客户端离开的长响应改用 `DisconnectSignal` (见 [plugins.md](plugins.md)).

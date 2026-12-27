@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from amane.db.holds import HoldListState, HoldReason, ProcessingHoldSnapshot, match_keys, paths_touch_holds, touches
+from amane.db.holds import HoldReason, ProcessingHoldSnapshot, match_keys, paths_touch_holds, touches
 from amane.db.repos import HoldEntry
 
 if TYPE_CHECKING:
@@ -43,7 +43,7 @@ def test_spellings_match_both_ways(left: str, right: str) -> None:
     assert touches(right, match_keys(left)), f"标记 {left!r} 应认出 {right!r}"
     assert touches(left, match_keys(right)), f"标记 {right!r} 应认出 {left!r}"
     for mark, number in ((left, right), (right, left)):
-        assert ProcessingHoldSnapshot(HoldListState.READY, match_keys(mark)).holds(number)
+        assert ProcessingHoldSnapshot(match_keys(mark)).holds(number)
 
 
 @pytest.mark.parametrize(
@@ -69,7 +69,7 @@ def test_paths_are_recognized(path: str) -> None:
 
 @pytest.mark.asyncio
 async def test_held_numbers_and_paths_use_the_same_rules(repo: Repository) -> None:
-    await repo.add_processing_holds([HoldEntry("ZZT-901-C", HoldReason.OTHER)], initialize=True)
+    await repo.add_processing_holds([HoldEntry("ZZT-901-C", HoldReason.OTHER)])
     assert await repo.held_numbers(["ZZT-901", "ZZT–901", "ZZT-902"]) == {"ZZT-901", "ZZT–901"}
     assert await repo.held_paths(["lib/zzt00901.mp4", "lib/zzt00902.mp4"]) == {"lib/zzt00901.mp4"}
     film = await repo.upsert_metadata(number="ZZT-901-V", title="t")

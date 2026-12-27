@@ -1306,7 +1306,6 @@
     "add": "暂停处理",
     "reason": "原因",
     "note": "说明",
-    "importError": "暂停处理清单没能导入, 刮削、整理等已停下",
     "reasons": {
       "age_unverified": "年龄待核实",
       "other": "其它"

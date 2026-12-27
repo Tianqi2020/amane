@@ -22,7 +22,6 @@ from typing import TYPE_CHECKING
 import structlog
 
 from .. import task_issues  # (fork)
-from ..db.holds import HoldListState
 from ..db.repos import LinkRow, ResourceRow, TrackingRow
 from .backfill import MARKER_NAME, backfill_local
 from .codes import number_key, safe_dir_name, title_matches_number
@@ -174,10 +173,6 @@ class ForumExecutor:
         return self.report
 
     async def _run(self, numbers: Sequence[str] | None) -> None:
-        # (fork) 要把文件拿进来的流程: 暂停处理清单没就绪就不执行 (读不出来直接抛, 任务失败)
-        if (await self._repo.processing_hold_snapshot()).state is not HoldListState.READY:
-            self.report.skipped = "暂停处理清单还没初始化, 本次不搜索也不下载"
-            return
         manual = [number_key(n) for n in numbers or () if n.strip()]
         await self._sync_tracking(manual)
         await self._backfill()

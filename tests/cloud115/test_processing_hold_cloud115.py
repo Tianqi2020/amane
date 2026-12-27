@@ -1,4 +1,4 @@
-"""(fork) 「暂停处理」: 115 整理不动暂停影片的文件, 清单没就绪不执行."""
+"""(fork) 「暂停处理」: 115 整理不动暂停影片的文件, 标记读不出不执行."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import pytest
 
 from amane.cloud115.plan import Cloud115PlanKind
 from amane.cloud115.session_store import save_session
+from amane.db.holds import ProcessingHoldUnavailable
 from amane.db.repos import HoldEntry
 from amane.handlers.models import Cloud115ApplyPayload, Cloud115ScanPayload
 
@@ -17,6 +18,7 @@ from .test_handlers import SESSION, _handlers
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from amane.db.holds import ProcessingHoldSnapshot
     from amane.db.repository import Repository
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
@@ -36,7 +38,7 @@ async def test_cloud115_apply_leaves_held_files(repo: Repository, tmp_path: Path
     save_session(tmp_path, SESSION)
     scan, apply = _handlers(repo, tmp_path, fake)
     assert (await scan.handle(Cloud115ScanPayload())).success
-    await repo.add_processing_holds([HoldEntry("ZZT-901")], initialize=True)
+    await repo.add_processing_holds([HoldEntry("ZZT-901")])
     before = fake.tree()
 
     result = await apply.handle(Cloud115ApplyPayload(archive_mode="move", kinds=KINDS))
@@ -46,13 +48,19 @@ async def test_cloud115_apply_leaves_held_files(repo: Repository, tmp_path: Path
     assert fake.tree() == before
 
 
-async def test_cloud115_apply_refuses_before_the_list_is_initialized(repo: Repository, tmp_path: Path) -> None:
+async def test_cloud115_apply_refuses_when_marks_cannot_be_read(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     fake = _drive()
     save_session(tmp_path, SESSION)
     scan, apply = _handlers(repo, tmp_path, fake)
     assert (await scan.handle(Cloud115ScanPayload())).success
     before = fake.tree()
 
+    async def fail() -> ProcessingHoldSnapshot:
+        raise ProcessingHoldUnavailable("database is locked")
+
+    monkeypatch.setattr(repo, "processing_hold_snapshot", fail)
     result = await apply.handle(Cloud115ApplyPayload(archive_mode="move", kinds=KINDS))
 
     assert not result.success and "清单" in (result.error or "")

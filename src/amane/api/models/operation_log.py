@@ -16,6 +16,7 @@ class OperationLogItem(BaseModel):
     request_id: str | None
     duration_ms: float
     client: str | None
+    approval: str | None
 
 
 class OperationLogList(BaseModel):

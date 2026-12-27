@@ -328,9 +328,7 @@ async def test_paused_films_are_left_alone_with_everything_beside_them(repo: Rep
     await repo.cloud115_annotate(ids["手动认领的.mp4"], manual_number="SSIS-001")
     await repo.cloud115_annotate(ids["认错的 ABP-777.mp4"], manual_number="ABP-778")
 
-    with pytest.raises(HoldsUnavailable, match="还没导入"):
-        await current_plan(repo, cfg, {})
-    await repo.add_processing_holds([HoldEntry("ssis001"), HoldEntry("ABP-777")], initialize=True)
+    await repo.add_processing_holds([HoldEntry("ssis001"), HoldEntry("ABP-777")])
     plan = await current_plan(repo, cfg, {})
     assert plan.paused == 4
     assert {step.file.path for step in plan.deletes} == {"/下载/DMM/SSIS-002/广告.url"}

@@ -727,6 +727,7 @@
     "request": "Request",
     "status": "Status",
     "client": "Client address",
+    "approval": "User's approval",
     "local": "This computer",
     "from": "From date",
     "to": "To date",

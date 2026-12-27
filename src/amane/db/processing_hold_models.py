@@ -23,13 +23,13 @@ class ProcessingHold(SQLModel, table=True):
     released_at: datetime | None = None
     release_basis: str | None = None
     operator: str | None = None
-    """(fork) 经接口加标记的操作者; 启动导入清单等程序写的为空."""
+    """(fork) 经接口加标记的操作者; 程序写的为空."""
     release_operator: str | None = None
     """(fork) 经接口解除标记的操作者."""
 
 
 class ProcessingHoldState(SQLModel, table=True):
-    """单行: 清单是否初始化过, 以及上次启动导入清单文件的错误."""
+    """已不读写: 表留着 (不删旧数据)."""
 
     __tablename__ = "processing_hold_state"  # type: ignore[assignment]
 

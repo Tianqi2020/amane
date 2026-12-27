@@ -1,4 +1,4 @@
-// (fork) 「暂停处理」: 详情页提示条与解除、手动加标记、清单导入失败提示.
+// (fork) 「暂停处理」: 详情页提示条与解除、手动加标记.
 import { Alert, Button, Group, Select, Stack, Text, Textarea } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconPlayerPause } from "@tabler/icons-react";
@@ -120,18 +120,5 @@ export function ProcessingHoldNotice({ number, held }: { number: string; held: b
         </Stack>
       </FormModal>
     </>
-  );
-}
-
-/** 片库页顶部: 启动时清单文件没能导入. */
-export function ProcessingHoldImportError() {
-  const { t } = useTranslation("metadata");
-  const holds = useQuery(listProcessingHoldsOptions());
-  const error = holds.data?.import_error;
-  if (!error) return null;
-  return (
-    <Alert color="red" title={t("hold.importError")}>
-      {error}
-    </Alert>
   );
 }

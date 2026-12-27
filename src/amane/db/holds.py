@@ -29,14 +29,8 @@ class HoldReason(StrEnum):
     OTHER = "other"
 
 
-class HoldListState(StrEnum):
-    READY = "READY"
-    """导入过清单, 或有人确认过「没有要暂停的」."""
-    NOT_INITIALIZED = "NOT_INITIALIZED"
-
-
 class ProcessingHoldUnavailable(RuntimeError):
-    """标记读不出来 (读库失败、清单文件坏了), 或要求清单已就绪而还没就绪. 调用方必须停下, 不能当作「没有标记」."""
+    """标记读不出来 (读库失败). 调用方必须停下, 不能当作「没有标记」."""
 
 
 #: 各种长横线、减号、长音符都按短横线认 (NFKC 之后).
@@ -161,12 +155,9 @@ _WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.\-‐-―−]*[A-Za-z0-9]")
 
 @dataclass(frozen=True, slots=True)
 class ProcessingHoldSnapshot:
-    state: HoldListState
     keys: frozenset[str]
     """没解除的归一键."""
 
     def holds(self, number: str) -> bool:
-        """``number`` 是否暂停中. 清单还没初始化时抛 ``ProcessingHoldUnavailable``, 不返回假."""
-        if self.state is not HoldListState.READY:
-            raise ProcessingHoldUnavailable("暂停处理清单还没初始化")
+        """``number`` 是否暂停中."""
         return touches(number, self.keys)

@@ -558,7 +558,7 @@ async def test_pending_refetch_skips_paused_and_discarded_films(
     await _pending_film(repo, "XQ-001")
     await _pending_film(repo, "XQ-002")
     gone = await _pending_film(repo, "XQ-003")
-    await repo.add_processing_holds([HoldEntry("XQ-002")], initialize=True)
+    await repo.add_processing_holds([HoldEntry("XQ-002")])
     async with repo._write_session() as session:
         row = await session.get(Metadata, gone.id)
         assert row is not None

@@ -446,7 +446,7 @@ async def test_startup_leaves_held_entries_pending(
     assert response.status_code == 200 and response.json()["lineage_error"]
     pending = world.store.data_dir / PENDING_FILE
     before = pending.read_text(encoding="utf-8")
-    await world.repo.add_processing_holds([HoldEntry(world.gone.number, HoldReason.OTHER)], initialize=True)
+    await world.repo.add_processing_holds([HoldEntry(world.gone.number, HoldReason.OTHER)])
 
     runtime = app.state.runtime
     stores = DeleteStores(runtime.lineage_store, runtime.sources_store)

@@ -26,6 +26,7 @@ _BROWSER = {"Origin": "http://localhost:8000", "User-Agent": "Mozilla/5.0 Chrome
         ({"X-Amane-Operator": quote("整理脚本")}, "api:整理脚本"),
         ({"X-Amane-Operator": quote("a\r\nb\x00c")}, "api:abc"),
         ({"X-Amane-Operator": "x" * 200}, "api:" + "x" * 60),
+        ({"X-Amane-Operator": "Agent"}, "api:agent(自报)"),  # 应用内智能体的名字不能冒用
         ({**_BROWSER, "X-Amane-Operator": "%20"}, "api"),
     ],
 )

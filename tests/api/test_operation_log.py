@@ -1,6 +1,7 @@
 """写请求总记录与经接口写入时记下的操作者."""
 
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 from httpx2 import ASGITransport, AsyncClient
@@ -10,7 +11,8 @@ from amane.db.repository import Repository
 from tests.api.test_auth import TOKEN, make_token_app
 
 _UI = {"Origin": "http://test"}
-_NAMED = {"X-Amane-Operator": "sync-script"}
+_APPROVAL = "go ahead and add it"
+_NAMED = {"X-Amane-Operator": "sync-script", "X-Amane-Approval": quote(_APPROVAL)}
 _SECRET = "do-not-store-this"
 
 
@@ -25,14 +27,16 @@ async def _add_hold(client: AsyncClient, number: str, headers: dict[str, str]) -
 async def test_every_write_is_logged_with_its_operator_and_without_content(
     client: AsyncClient, repo: Repository
 ) -> None:
-    await _add_hold(client, "AAA-001", {})  # 脚本不带头: api, 不能记成 ui
+    del client.headers["Origin"]  # 夹具默认按界面发; 这里要看脚本
+    # 脚本不带头: api, 不能记成 ui (用不限人工的接口)
+    assert (await client.post("tasks/worker/pause")).status_code == 200
     await _add_hold(client, "AAA-002", _UI)
     await _add_hold(client, "AAA-003", _NAMED)
     assert (await client.post("holds/999999/release", json={"basis": "x"}, headers=_UI)).status_code == 404
     assert (await client.get("holds")).status_code == 200  # 读请求不记
 
     holds = {h.number: h.operator for h in await repo.list_processing_holds()}
-    assert holds == {"AAA-001": "api", "AAA-002": "ui", "AAA-003": "api:sync-script"}
+    assert holds == {"AAA-002": "ui", "AAA-003": "api:sync-script"}
 
     body = (await client.get("operation-log")).json()
     assert body["total"] == 4
@@ -42,6 +46,7 @@ async def test_every_write_is_logged_with_its_operator_and_without_content(
     assert newest["route"].endswith("/holds/{hold_id}/release")
     assert newest["request_id"]
     assert [i["operator"] for i in body["items"]] == ["ui", "api:sync-script", "ui", "api"]
+    assert [i["approval"] for i in body["items"]] == [None, _APPROVAL, None, None]  # 只有脚本带原话放行的记原话
     assert _SECRET not in (await client.get("operation-log")).text
 
     async def total(**params: str) -> int:
@@ -59,7 +64,7 @@ async def test_failed_log_write_does_not_block_the_request(
         raise RuntimeError("disk full")
 
     monkeypatch.setattr(repo, "add_operation", broken)
-    await _add_hold(client, "AAA-001", {})
+    await _add_hold(client, "AAA-001", _UI)
     assert [h.number for h in await repo.list_processing_holds()] == ["AAA-001"]
 
 
@@ -73,7 +78,7 @@ async def test_requests_rejected_before_authentication_are_not_logged(tmp_path: 
             assert (await far.post("holds", json=body)).status_code == 403
         async with AsyncClient(transport=ASGITransport(app=app), base_url=f"http://test{API_PREFIX}/") as near:
             assert (await near.post("holds", json=body)).status_code == 401
-            auth = {"Authorization": f"Bearer {TOKEN}"}
+            auth = {"Authorization": f"Bearer {TOKEN}", **_UI}
             assert (await near.post("holds", json={}, headers=auth)).status_code == 422
             assert (await near.post("holds/999999/release", json={"basis": "x"}, headers=auth)).status_code == 404
             logged = (await near.get("operation-log", headers=auth)).json()
