@@ -10,11 +10,11 @@ import pytest
 import pytest_asyncio
 
 from amane.config import HotSettings
-from amane.db.models import Metadata, TaskType
+from amane.db.models import Metadata, OverviewTranslationStatus, TaskType
 from amane.enums import MetadataField
 from amane.handlers import ActorOverviewTranslatePayload, translate_terms, translation_rejudge
 from amane.handlers.translate_terms import KnownNames, actor_terms, known_names_in
-from amane.handlers.translation_rejudge import ENTITY_REPAIR_ID, REJUDGE_ID, rejudge_translations
+from amane.handlers.translation_rejudge import ENTITY_REPAIR_ID, LANGUAGE_ID, REJUDGE_ID, rejudge_translations
 from amane.lineage.guard import lineage_write
 from amane.lineage.rule_reruns import rerun_rule_ids
 from amane.lineage.store import LINEAGE_DB_NAME, LineageStore
@@ -179,3 +179,29 @@ async def test_entity_repair_keeps_a_plot_written_meanwhile(repo: Repository, mo
     assert await translation_rejudge.repair_plot_entities(repo) == 1
     metas = [await repo.get_metadata(cast("int", i)) for i in ids]
     assert [m.plot for m in metas if m is not None] == ["别处刚写的新简介", "旧的&简介"]
+
+
+@pytest.mark.asyncio
+async def test_misjudged_overviews_are_requeued_once(repo: Repository, store: LineageStore) -> None:
+    """整库重判做过的库: 只挑记下的语言与现判不同的和被判「答的不是译文」的, ok 的不动."""
+    ids = await _translated_actors(repo, ("山田花子", "鈴木夏美", "佐藤春子"))
+    ok, skipped, failed = ids
+    for actor_id, status, lang, error in (
+        (skipped, OverviewTranslationStatus.SKIPPED, None, None),
+        (failed, OverviewTranslationStatus.FAILED, "ja", "invalid_output"),
+    ):
+        actor = await repo.get_actor(actor_id)
+        assert actor is not None
+        record = (await repo.live_overview_translations([actor]))[actor_id]
+        record.status, record.source_lang, record.error_kind, record.translated_text = status, lang, error, None
+        assert await repo.save_overview_translation(actor_id, expected_overview=actor.overview or "", record=record)
+    await _film(repo, "AAA-004", "25岁的新人职员。下班顺路去了前辈家。")
+    await translation_rejudge._mark(store, REJUDGE_ID)
+
+    await rejudge_translations(repo, store, _hot())
+
+    assert await _queued(repo) == sorted([skipped, failed])
+    assert ok not in await _queued(repo)
+    assert LANGUAGE_ID in await rerun_rule_ids(store)
+    await rejudge_translations(repo, store, _hot())
+    assert await _queued(repo) == sorted([skipped, failed])

@@ -9,6 +9,9 @@
 - 实体残留: 现行简介里没解码的字符实体 (含全角写错的 ``＆#39;``) 直接按写库口径解码, 不重译; 不依赖模型,
   单独记 ``ENTITY_REPAIR_ID``, 翻译没启用也做. 锁定的简介不动.
 
+**语言判定改过** (``LANGUAGE_ID``): 上面那一遍做过的库, 再挑一次没有译文的演员记录 (``skipped`` / ``failed``) —— 现在判为英文 / 中文、与记下的
+来源语言不一样的, 和被判「模型答的不是译文」的 (判法改过) —— 排队重译; 有 ok 译文的不动. 判定再改时换一个编号.
+
 规则登记的重跑做完才开始 (不和它抢). 比对放在线程里分批做; 每批排完任务记一次进度 (同一张表里的 ``REJUDGE_ID/阶段/最后一个 id``),
 重启后接着做, 不重复排.
 """
@@ -28,10 +31,17 @@ from ..lineage.guard import lineage_write
 from ..lineage.rule_reruns import mark_rerun, rerun_rule_ids
 from ..lineage.store import TRANSLATIONS
 from ..lineage.translation_link import carried_by, successor_row
+from ..llm.failures import TranslationFailureKind
 from ..llm.translation_check import check_translation
 from ..utils.text import has_entity, normalize_long_text, strip_promo_boilerplate
 from .legacy_nfo import NFO_SOURCE
-from .models import ActorOverviewTranslatePayload, CacheKind, ScrapePart, ScrapePayload
+from .models import (
+    OVERVIEW_TRANSLATE_MAX_IDS,
+    ActorOverviewTranslatePayload,
+    CacheKind,
+    ScrapePart,
+    ScrapePayload,
+)
 from .translate_terms import KnownNames, actor_terms, film_terms
 from .translation_retry import RETRY_PRIORITY
 
@@ -39,7 +49,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
 
     from ..config import HotSettings
-    from ..db.models import Metadata
+    from ..db.models import Actor, ActorOverviewTranslation, Metadata
     from ..db.repository import Repository
     from ..lineage.store import LineageStore
 
@@ -47,6 +57,7 @@ logger = structlog.get_logger()
 
 __all__ = [
     "ENTITY_REPAIR_ID",
+    "LANGUAGE_ID",
     "REJUDGE_ID",
     "film_has_problems",
     "rejudge_translations",
@@ -56,6 +67,7 @@ __all__ = [
 
 REJUDGE_ID = "translation-check-2"
 ENTITY_REPAIR_ID = "translation-entities-1"
+LANGUAGE_ID = "overview-language-1"
 _BATCH = 200
 _WAIT_SECONDS = 60.0
 
@@ -233,6 +245,32 @@ async def _queue_actors(repo: Repository, store: LineageStore, target: Language,
     return queued
 
 
+def _misjudged(actor: Actor, row: ActorOverviewTranslation) -> bool:
+    source = overview_source(actor)
+    if source is None or source.kind == "manual" or row.status is OverviewTranslationStatus.OK:
+        return False
+    if row.source_lang != source.lang and source.lang in ("en", "zh"):  # 这次改判只改出这两种
+        return True
+    return row.status is OverviewTranslationStatus.FAILED and row.error_kind == str(
+        TranslationFailureKind.INVALID_OUTPUT
+    )
+
+
+async def _queue_misjudged(repo: Repository) -> int:
+    """语言判定改过后, 受影响的演员简介排队重译. 返回排了几个演员."""
+    bad: list[int] = []
+    for batch in _batches(await repo.list_overview_translate_candidates(include_done=True)):
+        actors = await repo.get_actors(batch)
+        rows = await repo.live_overview_translations(actors)
+        bad += [a.id for a in actors if a.id is not None and (row := rows.get(a.id)) and _misjudged(a, row)]
+    bad.sort()
+    for start in range(0, len(bad), OVERVIEW_TRANSLATE_MAX_IDS):
+        # force: 记成 skipped 的不在补译口径里
+        payload = ActorOverviewTranslatePayload(actor_ids=bad[start : start + OVERVIEW_TRANSLATE_MAX_IDS], force=True)
+        await repo.create_task(TaskType.ACTOR_OVERVIEW_TRANSLATE, payload, priority=RETRY_PRIORITY)
+    return len(bad)
+
+
 async def rejudge_translations(
     repo: Repository,
     store: LineageStore,
@@ -252,16 +290,24 @@ async def rejudge_translations(
     if target is None or not hot.llm.enabled or not hot.llm.api_key:
         return
     try:
-        if REJUDGE_ID in await rerun_rule_ids(store) or not await repo.has_live_metadata():
+        if {REJUDGE_ID, LANGUAGE_ID} <= await rerun_rule_ids(store) or not await repo.has_live_metadata():
             return
         while ready is not None and not await ready():
             await asyncio.sleep(_WAIT_SECONDS)
         done = await rerun_rule_ids(store)
-        linked = await relink_translation_records(repo, store)
         translating = MetadataField.PLOT in hot.llm.translate_fields
+        if REJUDGE_ID in done:  # 整库重判做过了: 只补语言判定改过的那部分
+            if translating:
+                queued = await _queue_misjudged(repo)
+                await _mark(store, LANGUAGE_ID)
+                logger.info("misjudged actor overviews queued", actors=queued)
+            return
+        linked = await relink_translation_records(repo, store)
         films = await _queue_films(repo, store, target, done) if translating else 0
         actors = await _queue_actors(repo, store, target, done) if translating else 0
         await _mark(store, REJUDGE_ID)
+        if translating:
+            await _mark(store, LANGUAGE_ID)  # 整库重判已经包含没有译文的记录
         logger.info("translations rejudged", films_queued=films, actors_queued=actors, records_linked=linked)
     except Exception as exc:
         logger.warning("translation rejudge failed", exc_info=True)

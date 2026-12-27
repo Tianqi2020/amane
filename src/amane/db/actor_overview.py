@@ -72,19 +72,53 @@ _ANNOTATION = re.compile(
 )
 _ZH_ONLY_MIN = 2
 """日文字符集 (cp932) 编不出的汉字至少这么多个才算中文证据: 日文里偶有异体字 (﨑 / 髙), 单个不足为凭."""
+_LATIN_PER_CJK = 10
+"""(fork) 正文 (去掉括号注音与引号内容) 里拉丁字母达到汉字与假名的这么多倍, 按英文: 英文简介里夹带的日文名、作品名不改变它的语言."""
 
 
-def text_language(text: str) -> str | None:
-    """字符证据 (来源语言未知时用): 先看日文字符集外的汉字 (简体专有字形, 至少 2 个) → zh, 夹在中文里的假名人名不会判成日文;
-    再看假名 → ja; 无汉字假名而有字母 → en; 其余 (含纯汉字) 判不出.
+def strip_annotations(text: str) -> str:
+    """(fork) 去掉括号注音与引号里的内容 (作品名、读音、原名), 判语言时只看正文."""
+    return _ANNOTATION.sub("", text)
+
+
+def _script_counts(text: str) -> tuple[int, int]:
+    """``(拉丁字母数, 汉字与假名数)``."""
+    latin = sum(1 for ch in text if ch.isalpha() and ch < "\u0250")
+    return latin, sum(1 for ch in text if has_han(ch) or has_kana(ch))
+
+
+def _mostly_latin(text: str, body: str) -> bool:
+    latin, cjk = _script_counts(body)
+    if latin == 0 or cjk * _LATIN_PER_CJK > latin:
+        return False
+    # 整段也要以字母为主: 正文只剩 "DVD" 而日文全在引号里的不算英文
+    total_latin, total_cjk = _script_counts(text)
+    return total_latin >= total_cjk
+
+
+def text_language(text: str, own_names: Iterable[str] = ()) -> str | None:
+    """字符证据 (来源语言未知时用): 正文以拉丁字母为主的 → en (夹带的日文名不算); 再看日文字符集外的汉字 (简体专有字形, 至少 2 个) → zh, 夹在中文里的假名人名不会判成日文;
+    再看假名 → ja; 无汉字假名而有字母 → en; 其余 (含纯汉字、只有人名与数字单位的) 判不出.
 
     (fork) 中日混杂的文字不能只凭有简体字就判中文: 去掉括号注音与引号里的作品名后, 假名占「假名 + 汉字」达到
-    ``_KANA_SHARE_JA`` 的按日文 (要译)."""
-    body = _ANNOTATION.sub("", text)
+    ``_KANA_SHARE_JA`` 的按日文 (要译).
+
+    (fork) 短的中文简介常只有一个简体专有字, 假名至多是本人的名字或括号里的读音: 去掉括号、引号与 ``own_names`` 后没有假名、
+    又有简体字 (一个就够; 日文异体字 﨑 / 髙 在 cp932 里, 不算) 的按中文."""
+    body = strip_annotations(text)
+    if _mostly_latin(text, body):
+        return "en"
     kana = sum(1 for ch in body if has_kana(ch))
     mixed = kana >= max(_MIXED_MIN_KANA, _KANA_SHARE_JA * (kana + sum(1 for ch in body if has_han(ch))))
-    if not mixed and sum(1 for ch in text if has_han(ch) and not is_cp932_encodable(ch)) >= _ZH_ONLY_MIN:
+    zh_only = sum(1 for ch in text if has_han(ch) and not is_cp932_encodable(ch))
+    if not mixed and zh_only >= _ZH_ONLY_MIN:
         return "zh"
+    if zh_only:
+        rest = body
+        for name in sorted({n.strip() for n in own_names if n and has_kana(n)}, key=len, reverse=True):
+            rest = rest.replace(name, "")
+        if not has_kana(rest):
+            return "zh"
     if has_kana(text):
         return "ja"
     if has_letter(text) and not has_han(text):
@@ -92,10 +126,25 @@ def text_language(text: str) -> str | None:
     return None
 
 
+def _own_names(actor: Actor) -> list[str]:
+    """(fork) 本人的写法: 展示名, 以及各来源快照记的名字与别名."""
+    names: list[object] = [actor.name]
+    for snapshot in (actor.raw or {}).values():
+        if isinstance(snapshot, dict):
+            aliases = snapshot.get("aliases")
+            names += [
+                snapshot.get("name"),
+                snapshot.get("current_name"),
+                *(aliases if isinstance(aliases, list) else []),
+            ]
+    return [name for name in names if isinstance(name, str)]
+
+
 def overview_source(actor: Actor) -> OverviewSource | None:
     text = normalize_source(actor.overview)
     if not text:
         return None
+    names = _own_names(actor)
     locked = ActorField.OVERVIEW in {str(f) for f in actor.locked_fields or []}
     site = (actor.field_sources or {}).get(str(ActorField.OVERVIEW))
     snapshot = (actor.raw or {}).get(site) if isinstance(site, str) else None
@@ -109,10 +158,10 @@ def overview_source(actor: Actor) -> OverviewSource | None:
             kind="site",
             site=site,
             url=url,
-            lang=lang or text_language(text),
+            lang=lang or text_language(text, names),
             fetched_at=fetched if isinstance(fetched, str) and fetched else None,
         )
-    return OverviewSource(text=text, kind="manual" if locked else "unknown", lang=text_language(text))
+    return OverviewSource(text=text, kind="manual" if locked else "unknown", lang=text_language(text, names))
 
 
 def live_translation(actor: Actor, rows: Iterable[ActorOverviewTranslation]) -> ActorOverviewTranslation | None:
