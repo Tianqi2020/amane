@@ -242,17 +242,6 @@ async def _bare_host_images(repo: Repository, lineage: LineageStore, sources: So
     return {metadata_id async for metadata_id, urls in repo.iter_image_urls() if any(map(is_bare_host, urls))}
 
 
-async def _unverified_duga_stills(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
-    """avbase 快照里有 DUGA 剧照、还没有核对过的剧照 (``verified_stills``) 的片: 按内容旁证可能认得出."""
-    return {
-        metadata_id
-        async for metadata_id, _, raw in repo.iter_live_raws()
-        if isinstance(snap := raw.get(SiteName.AVBASE), Mapping)
-        and not snap.get("verified_stills")
-        and any("pic.duga.jp" in str(url) for url in snap.get("extrafanart") or [])
-    }
-
-
 async def _legacy_marked_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """有快照带没记理由的旧身份标记 (``identity.is_legacy_mark``) 的片."""
     return {
@@ -704,7 +693,6 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "unmask-review": _unmask_review_films,
     "costar-own-rows": _open_costar_films,
     "unmask-school-restore": _unmask_school_films,
-    "duga-own-id": _unverified_duga_stills,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,
