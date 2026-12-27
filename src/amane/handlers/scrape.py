@@ -930,11 +930,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         census = await self._series_census()  # (fork)
 
+        def _wanted_page(found: SeriesCensus, number: str, series: str) -> bool:
+            return found.needs_series_page(series, number)
+
+        wanted_page = None if census is None else partial(_wanted_page, census)
+
         async def _aggregate(rejudge: bool, *, void_witness: bool = False) -> AggregateResult:
             with (
-                series_page_wanted(  # (fork) 清单 A-21
-                    (lambda number, series: census.needs_series_page(series, number)) if census is not None else None
-                ),
+                series_page_wanted(wanted_page),  # (fork) 清单 A-21
                 cache_only_sites(
                     [str(name) for name in (*crawlers, *rescue_crawlers) if str(name) not in only] if limited else ()
                 ),
