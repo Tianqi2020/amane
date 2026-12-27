@@ -736,10 +736,21 @@ class HttpClient:
         cookies: dict[str, str] | None = None,
         encoding: str = "utf-8",
         wait_for: str | None = None,
+        ok_statuses: frozenset[int]
+        | None = None,  # (fork) 页面正常却回这些状态码的站 (surugaya 的 404): 直连时照取正文
+        status_out: list[int] | None = None,  # (fork) 配合 ``ok_statuses``: 直连取回时追加状态码; 渲染路径不追加
     ) -> str:
         """取 HTML; ``wait_for`` 只在渲染路径生效 (等元素可见), 直连时忽略."""
         last_send_seq.set(None)
-        text = await self._get_html(url, headers=headers, cookies=cookies, encoding=encoding, wait_for=wait_for)
+        text = await self._get_html(
+            url,
+            headers=headers,
+            cookies=cookies,
+            encoding=encoding,
+            wait_for=wait_for,
+            ok_statuses=ok_statuses,
+            status_out=status_out,
+        )
         self._check_suspension(url, text)  # 先于登录判定: 停用页可能也带登录入口
         # 页面是哪个序号的请求取回来的 (渲染路径没有序号 = None): 重置 / 解除之前发出的请求, 登录判定不认.
         self._note_login_state(url, text, last_send_seq.get())
@@ -753,6 +764,8 @@ class HttpClient:
         cookies: dict[str, str] | None,
         encoding: str,
         wait_for: str | None,
+        ok_statuses: frozenset[int] | None = None,  # (fork)
+        status_out: list[int] | None = None,  # (fork)
     ) -> str:
         if self._solver_only:  # (fork) 不直连, 不看质询记忆与 cookie
             return await self._render(url, headers=headers, cookies=cookies, wait_for=wait_for)
@@ -771,6 +784,8 @@ class HttpClient:
                     wait_for=wait_for,
                     may_escalate=True,
                     probe=True,
+                    ok_statuses=ok_statuses,
+                    status_out=status_out,
                 )
             try:
                 return await self._render(url, headers=headers, cookies=cookies, wait_for=wait_for)
@@ -785,6 +800,8 @@ class HttpClient:
                         wait_for=wait_for,
                         may_escalate=False,
                         fail_fast=True,  # 记忆说这站有质询, 直连多半还是被挡: 遇到质询立刻失败, 不换指纹重试拖时间
+                        ok_statuses=ok_statuses,
+                        status_out=status_out,
                     )
                 if exc.reason is FailureReason.CLOUDFLARE_CHALLENGE:
                     raise
@@ -792,10 +809,24 @@ class HttpClient:
                 logger.warning("browser fetch failed, falling back to direct", source=scope, error=exc.message)
                 self._policy.memory.discard(scope)
                 return await self._direct_html(
-                    url, headers=headers, cookies=cookies, encoding=encoding, wait_for=wait_for, may_escalate=False
+                    url,
+                    headers=headers,
+                    cookies=cookies,
+                    encoding=encoding,
+                    wait_for=wait_for,
+                    may_escalate=False,
+                    ok_statuses=ok_statuses,
+                    status_out=status_out,
                 )
         return await self._direct_html(
-            url, headers=headers, cookies=cookies, encoding=encoding, wait_for=wait_for, may_escalate=True
+            url,
+            headers=headers,
+            cookies=cookies,
+            encoding=encoding,
+            wait_for=wait_for,
+            may_escalate=True,
+            ok_statuses=ok_statuses,
+            status_out=status_out,
         )
 
     def _reprobe_due(self, scope: str, signature: str) -> bool:
@@ -817,20 +848,38 @@ class HttpClient:
         may_escalate: bool,
         probe: bool = False,
         fail_fast: bool = False,
+        ok_statuses: frozenset[int] | None = None,  # (fork)
+        status_out: list[int] | None = None,  # (fork)
     ) -> str:
         scope = self._scope(url)
         signature = self._signature()
         # 只有调用方真能转浏览器时, 直连层才对质询快速失败 (否则换指纹 / 重试照旧); (fork, Q229) ``fail_fast`` 强制快速失败 (浏览器暂停期间的回退直连).
         fast = fail_fast or (may_escalate and self._policy.can_escalate())
         mark = _captured_count()
+        status: int | None = None  # (fork)
         try:
-            text = await self._web.get_text(
-                url,
-                headers=headers,
-                cookies=self._cookie_source(url, cookies),
-                encoding=encoding,
-                challenge_fails_fast=fast,
-            )
+            if ok_statuses is None:
+                text = await self._web.get_text(
+                    url,
+                    headers=headers,
+                    cookies=self._cookie_source(url, cookies),
+                    encoding=encoding,
+                    challenge_fails_fast=fast,
+                )
+            else:  # (fork) ``get_text`` 把 404 当失败: 改用 ``request``, 正文自己交给截取器
+                resp = await self._web.request(
+                    "GET",
+                    url,
+                    headers=headers,
+                    cookies=self._cookie_source(url, cookies),
+                    ok_statuses=ok_statuses,
+                    challenge_fails_fast=fast,
+                )
+                status = resp.status_code
+                capture_response(method="GET", url=url, http_status=status, content_type="text/html", body=resp.content)
+                text = resp.content.decode(encoding, errors="replace")
+                if status_out is not None:
+                    status_out.append(status)
         except RequestError as exc:
             # Cloudflare 挑战页常以 403 返回, 直连层把它当 HTTP 失败抛出; 正文判定已写进 ``reason``.
             if may_escalate and self._policy.escalate(scope, exc.reason, signature):
@@ -838,7 +887,8 @@ class HttpClient:
             if probe and exc.http_status == 404:
                 self._policy.memory.discard(scope)  # 404 是站点的正常应答, 不是质询: 直连已通
             raise
-        reason = classify_block(text)
+        # (fork) 放行的状态码带空正文 = 页面不存在, 不按拦截页判
+        reason = None if ok_statuses and status in ok_statuses and not text else classify_block(text)
         if reason is not None:
             _drop_captured_since(mark)
         if reason is None:

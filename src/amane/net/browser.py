@@ -413,10 +413,12 @@ class BrowserPool:
         clearance_store: ClearanceStore | None = None,  # (fork) 见 ``net.clearance_store``
         solver_fresh_session_scopes: frozenset[str] = frozenset(),  # (fork) 见 ``CrawlerProfile.solver_fresh_session``
         solver_warmup_urls: Mapping[str, str] | None = None,  # (fork) 见 ``CrawlerProfile.solver_warmup_url``
+        solver_cookie_pages: Mapping[str, frozenset[int]] | None = None,  # (fork) 见 ``solver_cookie_statuses``
     ) -> None:
         self._clearance_store = clearance_store
         self._solver_fresh_session_scopes = solver_fresh_session_scopes
         self._solver_warmup_urls = dict(solver_warmup_urls or {})
+        self._solver_cookie_pages = dict(solver_cookie_pages or {})  # (fork)
         self._corner = corner  # (fork) 角落小窗过盾 (见 ``net.corner_window``); 没有 = 不启用
         if corner is not None:
             # 直连复用与 WebClient 共用同一套按 host 限速; 取当前实例, 热重建后随 rebind_web_client 更新
@@ -891,6 +893,7 @@ class BrowserPool:
                     clearance_store=self._clearance_store,  # (fork)
                     fresh_session_scopes=self._solver_fresh_session_scopes,  # (fork)
                     warmup_urls=self._solver_warmup_urls,  # (fork)
+                    cookie_pages=self._solver_cookie_pages,  # (fork)
                 )
             case _:
                 raise ValueError(f"unsupported browser backend: {name}")
@@ -1294,9 +1297,11 @@ class SolverBackend:
         clearance_store: ClearanceStore | None = None,  # (fork) 打开了跨重启保留的来源见它; 其余来源只在内存
         fresh_session_scopes: frozenset[str] = frozenset(),  # (fork) 失败后换会话、两次送 solver 隔开的来源
         warmup_urls: Mapping[str, str] | None = None,  # (fork) 来源 -> 先送 solver 过盾的那一页
+        cookie_pages: Mapping[str, frozenset[int]] | None = None,  # (fork) 见 ``CrawlerProfile.solver_cookie_statuses``
     ) -> None:
         self._monotonic = monotonic
         self._warmup_urls = dict(warmup_urls or {})
+        self._cookie_pages = dict(cookie_pages or {})  # (fork)
         self._fresh_session_scopes = fresh_session_scopes
         self._solver_failed_at: dict[
             str, float
@@ -1438,6 +1443,8 @@ class SolverBackend:
         ``url`` 送 solver. warmup 页只为拿 cookie, 正文不交给调用方.
         """
         warmup = self._warmup_urls.get(scope)
+        if warmup is not None and cookies and scope in self._cookie_pages:  # (fork)
+            return await self._fetch_with_cookies(url, warmup, scope, session, effective, cookies, proxy)
         if (
             warmup is not None
             and warmup != url
@@ -1456,6 +1463,33 @@ class SolverBackend:
                 logger.info("solver clearance reused", scope=scope, after_warmup=True)
                 return reused, None
         return await self._fetch(url, scope, session, effective, cookies, proxy)
+
+    async def _fetch_with_cookies(
+        self,
+        url: str,
+        warmup: str,
+        scope: str,
+        session: str | None,
+        effective: float,
+        cookies: Mapping[str, str],
+        proxy: str | None,
+    ) -> BrowserPageResult:
+        """(fork) 页面要带 cookie 才对的来源: solver 只用来过盾, 页面带 cookie 直连取; 取不成就算本后端失败."""
+        if scope not in self._clearances:
+            html, failure = await self._fetch(warmup, scope, session, effective, None, proxy)
+            why = _unusable_page(html, failure)
+            ok = failure is None and why is None
+            logger.info("solver warmup", scope=scope, result="ok" if ok else "failed")
+            if not ok:
+                return None, failure or RequestFailure(kind=FailureKind.UNEXPECTED, message=f"solver warmup: {why}")
+            reused, _ = await self._try_reuse_clearance(url, scope, effective, cookies, proxy, retry_429=False)
+            if reused is not None:
+                logger.info("solver clearance reused", scope=scope, after_warmup=True)
+                return reused, None
+        return None, RequestFailure(
+            kind=FailureKind.UNEXPECTED,
+            message="solver cannot send cookies and the direct fetch with its clearance did not work",
+        )
 
     async def _space_out(self, scope: str) -> None:
         """(fork) 本来源上一次 solver 取页失败不足 ``_SOLVER_REVERIFY_INTERVAL_S`` 就等够; 记作排队时间."""
@@ -1788,7 +1822,7 @@ class SolverBackend:
         if status in _CLEARANCE_INVALID_STATUSES or block in _FAILOVER_BLOCKS:
             self._drop_clearance(scope, clearance, f"status {status}" + (f", {block}" if block is not None else ""))
             return None, clearance
-        if status != 200:
+        if status != 200 and status not in self._cookie_pages.get(scope, frozenset()):  # (fork) 放行的状态码照取
             # 404 等与挑战无关: 这个 URL 直连取不到, 交给 solver 走常规路径; clearance 仍有效, 不计熔断.
             logger.debug("solver clearance reuse got non-challenge status; falling back", scope=scope, status=status)
             return None, None

@@ -109,6 +109,7 @@ from ..net.backends import (  # (fork)
     clearance_download_sites,
     fresh_session_scopes,
     persisted_clearance_scopes,
+    solver_cookie_pages,
     solver_warmup_urls,
 )
 from ..net.browser import BrowserPool
@@ -319,6 +320,7 @@ def build_network_stack(
             corner=corner,
             solver_fresh_session_scopes=fresh_session_scopes(),  # (fork)
             solver_warmup_urls=solver_warmup_urls(),  # (fork)
+            solver_cookie_pages=solver_cookie_pages(),  # (fork)
             clearance_store=ClearanceStore(data_dir / CLEARANCE_FILE, persisted_clearance_scopes())  # (fork)
             if data_dir is not None
             else None,
