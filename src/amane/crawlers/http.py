@@ -615,44 +615,6 @@ class HttpClient:
     def _should_render(self, scope: str) -> bool:
         return self._policy.should_render(scope, self._signature(), preset=self._preset())
 
-    def renders(self, url: str) -> bool:
-        """(fork) ``get_html(url)`` 现在会不会直接经浏览器后端取 (不先直连)."""
-        return self._should_render(self._scope(url))
-
-    async def request_or_escalate(
-        self,
-        url: str,
-        *,
-        headers: dict[str, str] | None = None,
-        cookies: dict[str, str] | None = None,
-        allow_redirects: bool = True,
-    ) -> Response | None:
-        """(fork) 要看状态码 / 重定向的单次直连 GET. ``None`` = 改用 ``get_html`` 取: 本来源已经走浏览器, 或这次应答是
-        Cloudflare 质询且策略允许转 (已记下). 不允许转时质询照常按失败抛出 (不交给调用方当页面解析)."""
-        scope = self._scope(url)
-        if self._should_render(scope):
-            return None
-        self._reject_solver_only(url)
-        signature = self._signature()
-        try:
-            resp = await self._web.request(
-                "GET",
-                url,
-                headers=headers,
-                cookies=self._cookie_source(url, cookies),
-                allow_redirects=allow_redirects,
-                challenge_fails_fast=self._policy.can_escalate(),
-            )
-        except RequestError as exc:
-            if self._policy.escalate(scope, exc.reason, signature):
-                return None
-            raise
-        if classify_block(resp.text) is FailureReason.CLOUDFLARE_CHALLENGE:
-            if self._policy.escalate(scope, FailureReason.CLOUDFLARE_CHALLENGE, signature):
-                return None
-            raise SourceError(FailureReason.CLOUDFLARE_CHALLENGE, detail=url)
-        return resp
-
     def _merge_cookies(self, url: str, cookies: Mapping[str, str] | None) -> dict[str, str] | None:
         """默认 cookie 与调用方 cookie 按键合并 (调用方优先); 两者都空时返回 ``None``.
 
@@ -767,6 +729,40 @@ class HttpClient:
             rotate_on_block=rotate_on_block,  # (fork)
             ok_statuses=ok_statuses,  # (fork)
         )
+
+    async def request_or_escalate(
+        self,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        cookies: dict[str, str] | None = None,
+        allow_redirects: bool = True,
+    ) -> Response | None:
+        """(fork) 要看状态码 / 重定向的单次直连 GET. ``None`` = 改用 ``get_html`` 取: 本来源已经走浏览器, 或这次应答是
+        Cloudflare 质询且策略允许转 (已记下). 不允许转时质询照常按失败抛出 (不交给调用方当页面解析)."""
+        scope = self._scope(url)
+        if self._should_render(scope):
+            return None
+        self._reject_solver_only(url)
+        signature = self._signature()
+        try:
+            resp = await self._web.request(
+                "GET",
+                url,
+                headers=headers,
+                cookies=self._cookie_source(url, cookies),
+                allow_redirects=allow_redirects,
+                challenge_fails_fast=self._policy.can_escalate(),
+            )
+        except RequestError as exc:
+            if self._policy.escalate(scope, exc.reason, signature):
+                return None
+            raise
+        if classify_block(resp.text) is FailureReason.CLOUDFLARE_CHALLENGE:
+            if self._policy.escalate(scope, FailureReason.CLOUDFLARE_CHALLENGE, signature):
+                return None
+            raise SourceError(FailureReason.CLOUDFLARE_CHALLENGE, detail=url)
+        return resp
 
     async def get_text(
         self,
