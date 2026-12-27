@@ -123,14 +123,16 @@ export function ActorIdentityPanel({ actorId }: { actorId: number }) {
           ) : (
             <Text size="sm">{review.field}:</Text>
           )}
-          {Object.entries(review.field === NAME_OVERLAP_FIELD ? {} : review.candidates).map(([value, sites]) => (
-            <Group key={value} gap={4} wrap="wrap">
-              <Text size="sm">{value}</Text>
-              {sites.map((site) => (
-                <SourcePageBadge key={site} site={site} url={pageUrls.get(site)} color="yellow" />
-              ))}
-            </Group>
-          ))}
+          {Object.entries(review.field === NAME_OVERLAP_FIELD ? {} : review.candidates).map(
+            ([value, sites]) => (
+              <Group key={value} gap={4} wrap="wrap">
+                <Text size="sm">{value}</Text>
+                {sites.map((site) => (
+                  <SourcePageBadge key={site} site={site} url={pageUrls.get(site)} color="yellow" />
+                ))}
+              </Group>
+            ),
+          )}
         </Group>
       ))}
       {flagged.map((record) => {

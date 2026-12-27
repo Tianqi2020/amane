@@ -983,5 +983,6 @@ async def test_film_credits_undo_a_rename_to_an_older_name(repo: Repository) -> 
         assert await _name(repo, actor_id) == "花野新"
     rows, _ = await repo.list_facet_dedup_reviews()
     assert [r.reason for r in rows] == [
-        "影片最近署名「花野新」NEW-002 (2025-01-01), 晚于 「花野旧」OLD-001 (2020-01-01)"
+        "单人作品 (含素人) 上各名字的使用时间不重叠, 最新的是 「花野新」2024-01-01 (NEW-001) 至 2025-01-01 (NEW-002); "
+        "此前: 「花野旧」2020-01-01 (OLD-001)"
     ]

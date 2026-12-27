@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from amane.db.models import ActorFieldReviewStatus
-from amane.db.repos.actor_field_reviews import NAME_OVERLAP_FIELD
+from amane.db.repos.actor_field_reviews import NAME_OVERLAP_FIELD, ActorIdentityDraft
 from amane.db.repository import Repository
 from amane.handlers.actor_name_overlap import record_name_overlap
 
@@ -22,6 +22,9 @@ async def _actor(repo: Repository, solo: dict[str, list[list[str]]]) -> int:
     actor.raw = {"avbase": {"name": OLD, "solo_credits": solo}, "minnano": {"name": OLD, "aliases": [NEW]}}
     await repo.save_actor(actor)
     assert actor.id is not None
+    await repo.replace_actor_identity_records(
+        actor.id, [ActorIdentityDraft(site, "films", "accepted", 1, 1, "", {}, None) for site in ("avbase", "minnano")]
+    )
     return actor.id
 
 
