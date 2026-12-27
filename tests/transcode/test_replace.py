@@ -407,7 +407,8 @@ class _Outage:
     def _run(self, real: Callable[..., None], source: Path, dest: Path, **options: object) -> None:
         self.left -= 1
         if self.left != 0:
-            return real(source, dest, **options)
+            real(source, dest, **options)
+            return
         if self.late:
             real(source, dest, **options)
         self.shelf.library.rename(self.away)
@@ -462,7 +463,8 @@ async def test_a_failed_copy_leaves_nothing_behind(
 
     def half(source: Path, dest: Path, **options: Any) -> None:
         if not dest.name.endswith(".amane-new"):
-            return real(source, dest, **options)
+            real(source, dest, **options)
+            return
         dest.write_bytes(source.read_bytes()[:4])
         raise error
 
@@ -511,7 +513,8 @@ def _stuck_copy(monkeypatch: pytest.MonkeyPatch, hang: threading.Event, stuck: t
 
     def copy(source: Path, dest: Path, **options: Any) -> None:
         if not dest.name.endswith(".amane-new"):
-            return real(source, dest, **options)
+            real(source, dest, **options)
+            return
         on_chunk = options["on_chunk"]
 
         def block() -> None:
@@ -654,7 +657,8 @@ async def test_a_half_copy_that_cannot_be_removed_stays_on_record(
 
     def half(source: Path, dest: Path, **options: Any) -> None:
         if not dest.name.endswith(".amane-new"):
-            return copy(source, dest, **options)
+            copy(source, dest, **options)
+            return
         dest.write_bytes(source.read_bytes()[:4])
         raise OSError(59, "网络错误")
 
@@ -800,7 +804,8 @@ async def test_gives_up_on_a_copy_without_progress(
 
     def copy(source: Path, dest: Path, **options: Any) -> None:
         if not dest.name.endswith(".amane-new"):
-            return real(source, dest, **options)
+            real(source, dest, **options)
+            return
         block()
 
     if step == "copy":

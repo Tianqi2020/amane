@@ -313,3 +313,26 @@ async def test_sends_the_old_one_then_the_new_one_and_confirms(bench: JobBench, 
     assert turn.stage == TurnStage.CONFIRMED and turn.new is not None and turn.new.extras is not None
     assert "v01" in turn.new.video.path
     assert len(bench.on_cloud()) == 4
+
+
+async def test_a_failed_transfer_is_told_once_and_retried_on_request(bench: JobBench, tmp_path: Path) -> None:
+    _auto(bench)
+    row = await _replaced(bench, tmp_path, replaced_at=None)
+    keep = tmp_path / "keep"
+    keep.mkdir()
+    gone = SavedFile(name="ABC-123.mp4", path=str(keep / "no.mp4"), size=3, sha1="AB" * 20, mtime_ns=1, video=True)
+    await bench.repo.change_transcode_turn(
+        row.id or 0, frm=None, stage=TurnStage.SAVED, folder=str(keep), files=[gone], moved_at=datetime.now(UTC)
+    )
+
+    job = await bench.settled(await _queue(bench))
+
+    assert job.status == Cloud115JobStatus.PROBLEM
+    turn = turn_of(await _now(bench, row))
+    assert turn.stage == TurnStage.SAVED and "传到 115 没成" in turn.problem
+    await bench.service._queue_transcoded()
+    assert turn_of(await _now(bench, row)).asked_at is None
+
+    await bench.repo.change_transcode_turn(row.id or 0, frm=None, problem="", moved_at=datetime.now(UTC))
+    await bench.service._queue_transcoded()
+    assert turn_of(await _now(bench, row)).asked_at is not None

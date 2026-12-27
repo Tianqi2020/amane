@@ -9,12 +9,14 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from amane.cloud115.jobs.records import JobFile, JobPlan
 from amane.cloud115.versions import Versions
 from amane.config import HotSettings
+from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobStatus
 from amane.db.models import TaskType
 from amane.db.transcode_models import TurnStage
 from amane.transcode.follow import Follower
-from amane.transcode.records import TranscodePlan, plan_of, turn_of
+from amane.transcode.records import Compared, TranscodePlan, plan_of, turn_of
 from amane.transcode.turn import Turner, clear_local
 
 from .test_replace import NEW, OLD, shelf  # noqa: F401
@@ -231,3 +233,80 @@ def test_originals_go_under_their_source() -> None:
     assert versions.source_folder("/原档/某来源/ABC-123/ABC-123.mp4", "ABC-123") == "某来源"
     assert versions.source_folder("/原档/某来源/ABC-123.mp4", "ABC-123") == "某来源"
     assert versions.source_folder("/ABC-123.mp4", "ABC-123") == ""
+
+
+async def test_calling_it_off_leaves_the_library_alone(shelf: Shelf) -> None:
+    _upload(shelf)
+    job = await _job(shelf)
+    await shelf.replace(job)
+    before = _nas(shelf)
+
+    result = await shelf.replace(job, restore=True)
+
+    assert result.success
+    assert _nas(shelf) == before
+    row = await shelf.now(job)
+    assert (turn_of(row).stage, turn_of(row).back, plan_of(row).kept) == (None, False, None)
+    assert not (_saved(shelf) / "ABC-123.mp4").exists()
+    again = await shelf.replace(job)
+    assert again.result is not None and again.result.saved == 1
+
+
+async def test_saves_what_changed_before_writing_over_it(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
+    job = await _job(shelf)
+    real = Turner._write_new
+
+    async def failing(_self: Turner, _job: TranscodeJob) -> str:
+        raise OSError("断了")
+
+    monkeypatch.setattr(Turner, "_write_new", failing)
+    await shelf.replace(job)
+    monkeypatch.setattr(Turner, "_write_new", real)
+    shelf.old.with_suffix(".nfo").write_bytes(b"edited after the swap")
+
+    await shelf.replace(job)
+
+    assert turn_of(await shelf.now(job)).stage == TurnStage.WRITTEN
+    assert (_saved(shelf) / "_changed" / "ABC-123.nfo").read_bytes() == b"edited after the swap"
+    assert (_saved(shelf) / "ABC-123.nfo").read_bytes() == b"nfo"
+
+
+async def test_the_second_disc_does_not_save_what_the_first_wrote(shelf: Shelf) -> None:
+    second = shelf.old.with_name("ABC-123-CD2.mp4")
+    second.write_bytes(OLD)
+    media = await shelf.repo.create_media_file(
+        shelf.media.library_id, path=str(second), size=len(OLD), metadata_id=shelf.media.metadata_id
+    )
+    plan = TranscodePlan(compare=Compared(path=str(second), size=len(OLD))).model_dump(mode="json")
+    first = await _job(shelf)
+    await shelf.replace(first)
+    other = await shelf.job(match_key="abc-123", source="/in/2.mkv", media_file_id=media.id, plan=plan, cd=2)
+
+    await shelf.replace(other)
+
+    names = {item.name for item in turn_of(await shelf.now(other)).files}
+    assert names == {"ABC-123-CD2.mp4"}
+
+
+@pytest.mark.parametrize("checked", [True, False])
+async def test_side_files_go_only_with_a_checked_record(shelf: Shelf, tmp_path: Path, checked: bool) -> None:
+    job, source = await _confirmed(shelf, tmp_path, apart=True)
+    subtitle = source.with_suffix(".srt")
+    subtitle.write_bytes(b"sub")
+    files = [JobFile(name=p.name, size=p.stat().st_size, local_path=str(p)) for p in (source, subtitle)]
+    record = await shelf.repo.cloud115_add_job(
+        Cloud115Job(
+            kind=Cloud115JobKind.FETCH,
+            number="ABC-123",
+            match_key="abc-123",
+            status=Cloud115JobStatus.DONE,
+            plan=JobPlan(files=files).model_dump(mode="json"),
+        )
+    )
+    verified = [record.id or 0] if checked else []
+    assert await shelf.repo.change_transcode_turn(job.id or 0, frm=None, verified=verified)
+
+    await clear_local(shelf.repo, await shelf.now(job), shelf.hot)
+
+    assert not source.exists()
+    assert subtitle.exists() is not checked
