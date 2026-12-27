@@ -2,22 +2,23 @@
 
 整站在 Cloudflare 后面, 连接方式同 javlibrary (``needs_browser``, 走默认浏览器后端链); 不进角落小窗.
 
-**页面结构没有对着真实页面核对** (编写时取不到页面). 依据:
+页面结构的依据 (网页存档 2026 年的快照, 没有对着实时页面核对):
 
-- 详情页网址 ``/ja/jav/video/<站内号>/<番号>``: 用户给出的实际网址. 站内号拼不出来, 要先搜.
-- 搜索 ``/search?kw=<关键字>``, 只有一条命中时直接落到详情页 (``og:url`` / canonical): 公开爬虫 (peach ``sources/javten.py``,
-  mdcz ``crawler/sites/fc2hub.ts``, OpenAver ``fc2_javten.py``) 在本站 FC2 分区的做法; JAV 分区是否用同一地址未核实.
-- 详情页字段: FC2 页有 JSON-LD ``Movie`` (mdcz); JAV 页未知, 所以按 JSON-LD 与「标签: 值」两种写法宽松解析.
+- 详情页 ``/ja/jav/video/<站内号>/<番号>``: 番号在 ``h1.fc2-id``, 片名在 ``h1.fc2-title``, 其余是 ``div.detail-item`` 里的
+  「``detail-label`` / ``detail-value``」成对字段 (手机与桌面版各一份), 没填的值写 ``-----``. 看过的几页「出演者」都没填,
+  有值时按链接文字取 (未核对).
+- 列表页的条目是卡片, 详情页链接指向同样的地址.
+- 搜索: 页面表单 ``POST /ja/jav/search/post`` (带 CSRF 令牌, 过盾通道发不了); 这里直接 ``GET /ja/jav/search?kw=``,
+  是按本站另一分区存档里的 ``/en/search?kw=`` 推出来的, **有码区的搜索页没有存档, 未核实**. 「没有结果」页同样没有存档.
+  只有一条命中时直接落到详情页 (公开爬虫在 FC2 分区的观察) 也按 canonical 处理.
 
 认不出的页面一律按暂时失败抛出并记日志, 原页随快照存进第一层, 以后按它校正解析. 身份核对 (番号 / 标题 / 发售日 / 片长) 走第三段现有规则.
 """
 
 from __future__ import annotations
 
-import json
 import re
-from collections.abc import Iterator
-from typing import Any, override
+from typing import override
 from urllib.parse import quote, unquote, urljoin, urlsplit
 
 from parsel import Selector
@@ -31,130 +32,45 @@ from ..http import capture_detail, capture_response
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..parsing import is_same_number
 
-SEARCH_PATH = "/search?kw="
+SEARCH_PATH = "/ja/jav/search?kw="
 
 _DETAIL_PATH = re.compile(r"^/(?:(?P<lang>[a-z]{2})/)?jav/video/(?P<inner>\d+)/(?P<slug>[^/]+)/?$", re.IGNORECASE)
 _DETAIL_PAGE_KEEP = 8
 
-_TITLE_LABELS = ("品番", "番号", "商品番号")
-_DATE_LABELS = ("発売日", "配信開始日", "配信日", "販売日", "リリース日")
-_RUNTIME_LABELS = ("収録時間", "再生時間", "収録分数")
-_ACTOR_LABELS = ("出演者", "出演女優", "出演", "女優", "女優名")
-_STUDIO_LABELS = ("メーカー", "制作会社", "スタジオ")
-_PUBLISHER_LABELS = ("レーベル",)
-_LABEL_TEXT = re.compile(
-    r"^[\s■【]*(?P<label>"
-    + "|".join(
-        sorted(
-            (
-                *_TITLE_LABELS,
-                *_DATE_LABELS,
-                *_RUNTIME_LABELS,
-                *_ACTOR_LABELS,
-                *_STUDIO_LABELS,
-                *_PUBLISHER_LABELS,
-                "監督",
-                "シリーズ",
-                "ジャンル",
-                "タグ",
-            ),
-            key=len,
-            reverse=True,
-        )
-    )
-    + r")[\s】]*(?:[:：]\s*(?P<rest>.*?))?\s*$",
-    re.DOTALL,
-)
-_LABEL_ELEMENTS = "|".join(
-    f"//{tag}[not(ancestor::nav or ancestor::header or ancestor::footer)]"
-    for tag in ("th", "td", "dt", "span", "strong", "b", "div", "p", "li", "h4", "h5", "h6", "label")
-)
-_VALUE_TRIM = " \t\r\n:：/／、,，|・"
+_NUMBER_LABELS = ("DVD ID", "配信ID", "商品ID")
+_DATE_LABEL = "発売日"
+_RUNTIME_LABEL = "収録時間"
+_ACTOR_LABEL = "出演者"
+_STUDIO_LABEL = "メーカー"
+_PUBLISHER_LABEL = "レーベル"
 _NAME_SEPARATOR = re.compile(r"[、,，/／|\n]")
 _NO_NAME = re.compile(r"^(?:[-‐―ー—－?？*＊.…]+|不明|なし|未定|素人|N/?A)$", re.IGNORECASE)
 _DATE = re.compile(r"(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})")
-_ISO_DURATION = re.compile(r"^PT(?:(\d+)H)?(?:(\d+)M)?(?:\d+S)?$", re.IGNORECASE)
-_CLOCK = re.compile(r"(?<!\d)(\d{1,2}):(\d{2}):\d{2}(?!\d)")
+#: 本站给类别 / 片商等附的英文名 (「巨乳(Big Tits)」「ROCKET(ROCKET)」).
+_LATIN_SUFFIX = re.compile(r"(?<=.)\s*\([A-Za-z0-9 .,'&!\-]+\)$")
 _MINUTES = re.compile(r"(\d+)\s*(?:分|min)", re.IGNORECASE)
-_SITE_SUFFIX = re.compile(r"\s*[|｜\-–—]\s*(?:JAV\s*ten|javten\.com).*$", re.IGNORECASE)
 
 
-def _element_text(node: Any) -> str:
-    return " ".join("".join(node.itertext()).split())
+def _text(node: Selector) -> str:
+    return " ".join("".join(node.xpath(".//text()").getall()).split())
 
 
-def _is_label(node: Any) -> bool:
-    return _LABEL_TEXT.match((node.text or "").strip()) is not None
-
-
-def _values_after(node: Any) -> list[str]:
-    """标签元素之后的值: 优先取链接文字, 没有链接取第一段文字; 遇到下一个标签为止."""
-    links: list[str] = []
-    texts: list[str] = []
-
-    def take(text: str | None) -> None:
-        if text and (cleaned := " ".join(text.split()).strip(_VALUE_TRIM)):
-            texts.append(cleaned)
-
-    take(node.tail)
-    for sibling in node.itersiblings():
-        if not isinstance(sibling.tag, str):  # 注释
-            take(sibling.tail)
+def detail_values(html: Selector, label: str) -> list[str]:
+    """信息栏里 ``label`` 的值: 有链接取链接文字, 否则整格文字; 占位 (``-----``) 当没有. 手机 / 桌面两份取第一份有值的."""
+    for item in html.css("div.detail-item"):
+        if _text_of(item, "div.detail-label") != label:
             continue
-        if _is_label(sibling):
-            break
-        anchors = [sibling] if sibling.tag == "a" else list(sibling.iter("a"))
-        links.extend(text for a in anchors if (text := _element_text(a)))
-        if not anchors and sibling.tag not in ("br", "script", "style"):
-            take(_element_text(sibling))
-        take(sibling.tail)
-        if sibling.tag in ("td", "dd"):
-            break
-    return links or texts[:1]
+        cell = item.css("div.detail-value")
+        values = [_text(a) for a in cell.css("a")] or [_text(c) for c in cell]
+        values = [_LATIN_SUFFIX.sub("", value) for value in values]
+        if kept := [value for value in values if value and not _NO_NAME.match(value)]:
+            return kept
+    return []
 
 
-def labeled_values(html: Selector, labels: tuple[str, ...]) -> list[str]:
-    """页面里「<标签>: 值」的值: 表格 / 定义列表 / 行内标签几种写法都认; 按 ``labels`` 的顺序取第一个有值的标签."""
-    found: dict[str, list[str]] = {}
-    for element in html.xpath(_LABEL_ELEMENTS):
-        node = element.root
-        match = _LABEL_TEXT.match((node.text or "").strip())
-        if match is None or match["label"] not in labels or match["label"] in found:
-            continue
-        rest = (match["rest"] or "").strip(_VALUE_TRIM)
-        children = [text for a in node.iter("a") if (text := _element_text(a))]
-        values = children or ([rest] if rest else _values_after(node))
-        if values:
-            found[match["label"]] = values
-    return next((found[label] for label in labels if label in found), [])
-
-
-def _json_ld_records(value: Any) -> Iterator[dict[str, Any]]:
-    if isinstance(value, list):
-        for item in value:
-            yield from _json_ld_records(item)
-    elif isinstance(value, dict):
-        yield value
-        yield from _json_ld_records(value.get("@graph"))
-
-
-def movie_json_ld(html: Selector) -> dict[str, Any]:
-    for script in html.xpath('//script[@type="application/ld+json"]/text()').getall():
-        try:
-            data = json.loads(script, strict=False)
-        except ValueError:
-            continue
-        for record in _json_ld_records(data):
-            kind = record.get("@type")
-            if {"Movie", "VideoObject"} & set(kind if isinstance(kind, list) else [str(kind)]):
-                return record
-    return {}
-
-
-def _json_names(value: Any) -> list[str]:
-    items = value if isinstance(value, list) else [value]
-    names = [item.get("name") if isinstance(item, dict) else item for item in items]
-    return [name.strip() for name in names if isinstance(name, str) and name.strip()]
+def _text_of(node: Selector, css: str) -> str:
+    found = node.css(css)
+    return _text(found[0]) if found else ""
 
 
 def clean_actor_names(values: list[str]) -> list[str]:
@@ -171,25 +87,8 @@ def parse_date(text: str) -> str | None:
 
 
 def parse_runtime(text: str) -> int | None:
-    text = text.strip()
-    if match := _ISO_DURATION.match(text):
-        return int(match[1] or 0) * 60 + int(match[2] or 0) or None
-    if match := _CLOCK.search(text):
-        return int(match[1]) * 60 + int(match[2]) or None
-    if match := _MINUTES.search(text):
-        return int(match[1]) or None
-    return int(text) or None if text.isdigit() else None
-
-
-def _number_pattern(number: str) -> re.Pattern[str]:
-    body = r"[-_ ]?".join(re.escape(part) for part in re.split(r"[-_ ]", number) if part)
-    return re.compile(rf"(?<![A-Za-z0-9]){body}(?![0-9])", re.IGNORECASE)
-
-
-def _clean_title(text: str, number: str) -> str:
-    text = _SITE_SUFFIX.sub("", " ".join(text.split()))
-    pattern = _number_pattern(number).pattern
-    return re.sub(rf"^[\[【(]?\s*{pattern}\s*[\]】)]?\s*", "", text, flags=re.IGNORECASE).strip(" -|｜:：")
+    match = _MINUTES.search(text)
+    return int(match[1]) or None if match else None
 
 
 class JavtenCrawler(Crawler):
@@ -295,41 +194,21 @@ class JavtenCrawler(Crawler):
     def parse_detail(self, text: str, url: str, number: str) -> MediaMetadata | None:
         """详情页 → 结果; 页面认不出、或写的是别的番号时返回 ``None``."""
         html = Selector(text=text)
-        data = movie_json_ld(html)
-        og_title = html.xpath('//meta[@property="og:title"]/@content').get() or ""
-        headings = [_element_text(node.root) for node in html.xpath("//h1")]
+        stated = [_text_of(html, "h1.fc2-id"), *(v for label in _NUMBER_LABELS for v in detail_values(html, label))]
+        if not any(value and is_same_number(value, number) for value in stated):
+            return None
 
-        # 番号确认: 页面自己标的品番优先, 对不上就不认; 没有这一栏时要求页面标题里带这个番号.
-        stated = labeled_values(html, _TITLE_LABELS)
-        if stated:
-            if not is_same_number(stated[0], number):
-                return None
-        else:
-            pattern = _number_pattern(number)
-            seen = [*headings, og_title, html.xpath("//title/text()").get() or ""]
-            seen += _json_names(data.get("name")) + _json_names(data.get("identifier"))
-            if not any(pattern.search(value) for value in seen):
-                return None
-
-        candidates = [*_json_names(data.get("name")), og_title, *headings]
-        title = next((cleaned for value in candidates if (cleaned := _clean_title(value, number))), None)
-
-        def first(labels: tuple[str, ...]) -> str:
-            values = labeled_values(html, labels)
+        def first(label: str) -> str:
+            values = detail_values(html, label)
             return values[0] if values else ""
 
-        release = parse_date(first(_DATE_LABELS)) or parse_date(str(data.get("datePublished") or ""))
-        runtime = parse_runtime(first(_RUNTIME_LABELS)) or parse_runtime(str(data.get("duration") or ""))
-        actors = clean_actor_names(_json_names(data.get("actor"))) or clean_actor_names(
-            labeled_values(html, _ACTOR_LABELS)
-        )
         return MediaMetadata(
             number=number,
-            title=title,
-            actors=film_actors(actors),
-            studio=first(_STUDIO_LABELS) or None,
-            publisher=first(_PUBLISHER_LABELS) or None,
-            release=release,
-            runtime=runtime,
+            title=_text_of(html, "h1.fc2-title") or None,
+            actors=film_actors(clean_actor_names(detail_values(html, _ACTOR_LABEL))),
+            studio=first(_STUDIO_LABEL) or None,
+            publisher=first(_PUBLISHER_LABEL) or None,
+            release=parse_date(first(_DATE_LABEL)),
+            runtime=parse_runtime(first(_RUNTIME_LABEL)),
             source_url=url,
         )

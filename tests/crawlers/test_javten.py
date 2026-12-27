@@ -1,4 +1,4 @@
-"""javten 兜底来源: 页面全部是按推测结构构造的, 不是真实页面."""
+"""javten 兜底来源: 页面按网页存档里的结构构造, 内容是编的."""
 
 from __future__ import annotations
 
@@ -16,25 +16,39 @@ from amane.parsing.file_info import ContentType
 from amane.plugins.models import SourceTrait
 
 _BASE = "https://javten.com"
-_SEARCH = f"{_BASE}/search?kw=NSPS-817"
+_SEARCH = f"{_BASE}/ja/jav/search?kw=NSPS-817"
 _DETAIL_URL = f"{_BASE}/ja/jav/video/76434/NSPS-817"
 
-_TABLE = """<html><head><title>NSPS-817 題名テスト - JAVten</title>
-<link rel="canonical" href="https://javten.com/ja/jav/video/76434/NSPS-817"></head><body>
-<nav><ul><li><span>女優</span><a href="/x">一覧</a></li></ul></nav>
-<h1>NSPS-817 題名テスト</h1>
-<table><tr><th>品番</th><td>NSPS-817</td></tr><tr><th>発売日</th><td>2019年07月05日</td></tr>
-<tr><th>収録時間</th><td>120分</td></tr><tr><th>出演者</th><td><a>山田 花子</a> <a>佐藤愛</a></td></tr>
-<tr><th>メーカー</th><td><a>メーカー甲</a></td></tr><tr><th>レーベル</th><td>----</td></tr></table></body></html>"""
 
-_INLINE = """<html><body><h1>[NSPS-817] 題名テスト</h1>
-<p><strong>配信開始日:</strong> 2019/07/05<br><strong>出演:</strong> <a>山田花子</a>、<a>佐藤愛</a><br>
-<strong>メーカー:</strong> <a>メーカー甲</a></p><ul><li>収録時間: 120分</li></ul></body></html>"""
+def _item(label: str, value: str) -> str:
+    return (
+        f'<div class="detail-item"><div class="detail-label">{label}</div><div class="detail-value">{value}</div></div>'
+    )
 
-_JSON_LD = """<html><head><script type="application/ld+json">
-{"@context":"https://schema.org","@type":"Movie","name":"NSPS-817 題名テスト","datePublished":"2019-07-05",
-"duration":"PT2H0M","actor":[{"@type":"Person","name":"山田花子"},"佐藤愛"]}
-</script></head><body></body></html>"""
+
+def _detail(number: str = "NSPS-817", actors: str = "-----") -> str:
+    """网页存档里详情页的结构 (只留用到的部分, 内容是编的)."""
+    info = "".join(
+        (
+            _item("DVD ID", number),
+            _item("配信ID", "-----"),
+            _item("収録時間", "120 Min"),
+            _item("発売日", "2019-07-05"),
+            _item("出演者", actors),
+            _item("レーベル", "-----"),
+            _item("メーカー", '<a href="https://javten.com/ja/jav/maker/1/x">メーカー甲(MAKER)</a>'),
+        )
+    )
+    return f"""<html><head><link rel="canonical" href="{_BASE}/ja/jav/video/76434/{number}" /></head><body>
+<h1 class="card-title fc2-id">{number}</h1><h1 class="card-text fc2-title">題名テスト</h1>
+<div class="card-body p-0">{info}</div><div class="card-body p-0">{info}</div></body></html>"""
+
+
+def _card(number: str, inner: int, lang: str = "ja") -> str:
+    return f'<div class="card-body"><h4 class="card-title">{number}</h4><a href="{_BASE}/{lang}/jav/video/{inner}/{number}" class="stretched-link">もっと...</a></div>'
+
+
+_ACTORS = '<a href="/a/1">山田花子(Hanako Yamada)</a>&nbsp;&nbsp;<a href="/a/2">佐藤愛</a>'
 
 
 class _Client:
@@ -74,7 +88,7 @@ def test_registration_and_defaults() -> None:
 
 @pytest.mark.asyncio
 async def test_single_hit_lands_on_detail_and_page_is_reused() -> None:
-    crawler, client = _crawler({_SEARCH: _TABLE})
+    crawler, client = _crawler({_SEARCH: _detail(actors=_ACTORS)})
     url = await crawler._search(SearchQuery(number="NSPS-817"))
     assert url is not None and url == _DETAIL_URL
     meta = await crawler._scrape(url)
@@ -85,26 +99,24 @@ async def test_single_hit_lands_on_detail_and_page_is_reused() -> None:
     assert meta.release == "2019-07-05"
     assert meta.runtime == 120
     assert meta.studio == "メーカー甲"
+    assert meta.publisher is None
     assert [a.name for a in meta.actors] == ["山田花子", "佐藤愛"]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("page", [_INLINE, _JSON_LD])
-async def test_result_list_and_other_layouts(page: str) -> None:
-    listing = """<a href="/ja/jav/video/1/NSPS-81">x</a><a href="/tw/jav/video/76434/NSPS-817">y</a>
-<a href="https://evil.example/ja/jav/video/2/NSPS-817">z</a>"""
-    crawler, _ = _crawler({_SEARCH: listing, _DETAIL_URL: page})
+async def test_result_list_then_detail_without_actors() -> None:
+    listing = _card("NSPS-81", 1) + _card("NSPS-817", 76434, "tw")
+    listing += '<a href="https://evil.example/ja/jav/video/2/NSPS-817">z</a>'
+    crawler, _ = _crawler({_SEARCH: listing, _DETAIL_URL: _detail()})
     url = await crawler._search(SearchQuery(number="NSPS-817"))
     assert url is not None and url == _DETAIL_URL
     meta = await crawler._scrape(url)
-    assert meta is not None
-    assert (meta.title, meta.release, meta.runtime) == ("題名テスト", "2019-07-05", 120)
-    assert [a.name for a in meta.actors] == ["山田花子", "佐藤愛"]
+    assert meta is not None and meta.actors == []
 
 
 @pytest.mark.asyncio
 async def test_only_other_numbers_is_a_miss() -> None:
-    crawler, _ = _crawler({_SEARCH: '<a href="/ja/jav/video/1/NSPS-81">x</a>'})
+    crawler, _ = _crawler({_SEARCH: _card("NSPS-81", 1)})
     assert await crawler._search(SearchQuery(number="NSPS-817")) is None
 
 
@@ -121,7 +133,7 @@ async def test_unrecognized_search_page_is_an_error() -> None:
     "page",
     [
         "<html><body><h1>出错了</h1></body></html>",
-        _TABLE.replace("<td>NSPS-817</td>", "<td>ABC-001</td>"),
+        _detail("ABC-001"),
     ],
 )
 async def test_wrong_or_unknown_detail_page_is_not_used(page: str) -> None:
