@@ -435,3 +435,22 @@ async def test_r18dev_ids_count_only_when_signed_with_the_display_name(repo: Rep
     await repo.record_actor_site_ids([(_HERS, "dmm", "33")])  # dmm 的照认; 两套是同一编号, 取并集
     assert await repo.get_actor_dmm_ids(actor.id) == {"11", "33"}
     assert (await repo.list_actor_dmm_ids())[actor.id] == {"11", "33"}
+
+
+@pytest.mark.asyncio
+async def test_dmm_id_is_evidence_only_where_the_works_do_not_already_confirm(repo: Repository) -> None:
+    """(fork) 编号一致的判定不带作品重合明细, 作品表已经对上的页不换成它."""
+    signed: dict[str, object] = {"actors": [{"name": _HERS, "source_person_id": "11"}]}
+    await repo.upsert_metadata("ZZT-001", actors=[_HERS], raw={"r18dev:jp": signed})
+    actor = await _actor(repo, _HERS)
+    assert actor.id is not None
+    await repo.record_actor_site_ids([(_HERS, "r18dev", "11")])
+    results = {
+        "avbase": _page(_HERS, films=("ZZT-001",)),
+        "wikipedia": ActorMetadata(name=_THEIRS, provider_ids={"fanza": "11"}),
+    }
+    refs = {site: FilmRefs(frozenset({"zzt001"})) for site in results}
+    handler = ActorScrapeHandler(repo, _Factory({}), AsyncMock(), HotSettings(), web_client=None)
+    await handler._add_dmm_ids(actor.id, results, refs, None)
+    assert refs["avbase"].dmm_ids == frozenset()
+    assert refs["wikipedia"].dmm_ids == {"11"}

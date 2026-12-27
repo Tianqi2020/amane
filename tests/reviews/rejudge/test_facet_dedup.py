@@ -840,9 +840,6 @@ async def test_solo_credit_pair_is_only_queued(repo: Repository, blocker: str) -
         await repo.record_actor_site_ids([(_GONE, "dmm", "11"), (_KEPT, "dmm", "22")])
     elif blocker == "r18dev":
         await repo.record_actor_site_ids([(_GONE, "r18dev", "11"), (_KEPT, "r18dev", "22")])
-        for number, name, pid in (("ZZK-077", _GONE, "11"), ("ZZK-078", _KEPT, "22")):  # 各以展示名署名
-            signed: dict[str, object] = {"actors": [{"name": name, "source_person_id": pid}]}
-            await repo.upsert_metadata(number, actors=[name], raw={"r18dev:jp": signed})
     elif blocker == "copying_sites":  # minnano 与 sougouwiki 互相照抄: sougouwiki 的作品表不另算一组
         credit: dict[str, object] = {"actors": [{"name": _KEPT, "gender": "female"}]}
         await _set_film_raw(repo, "ZZK-071", {"avwiki": credit, "minnano": credit})

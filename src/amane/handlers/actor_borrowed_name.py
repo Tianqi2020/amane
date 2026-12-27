@@ -69,9 +69,16 @@ def alike_names(a: str, b: str) -> bool:
 
 
 async def dmm_apart(repo: Repository, a: Actor, b: Actor) -> bool:
-    """两人都有能当身份证据的 DMM 女优编号 (``Repository.get_actor_dmm_ids``) 且没有一个相同."""
+    """两人都有影片署名给的 DMM 女优编号 (``dmm`` 与 ``r18dev`` 是同一套) 且没有一个相同.
+
+    这里不限「以展示名署名」(``get_actor_dmm_ids``): 它只用来拦合并、保护两个极像的名字, 不把任何页面认给谁;
+    改过名的人 r18dev 只用旧名署名, 限了会丢掉保护."""
     assert a.id is not None and b.id is not None
-    first, second = [await repo.get_actor_dmm_ids(actor_id) for actor_id in (a.id, b.id)]
+    found: list[set[str]] = []
+    for actor_id in (a.id, b.id):
+        ids = await repo.get_actor_site_ids(actor_id)
+        found.append({v for site in ("dmm", "r18dev") for raw in ids.get(site, ()) if (v := normalize_id("dmm", raw))})
+    first, second = found
     return bool(first and second and not first & second)
 
 

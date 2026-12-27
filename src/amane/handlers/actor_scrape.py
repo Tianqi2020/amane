@@ -1488,14 +1488,13 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         present = [meta for meta in results.values() if meta is not None]
         by_others: dict[frozenset[int], FilmRefs] = {}
         costars = await self._repo.get_costar_name_keys(actor_id)
-        dmm_ids = await self._repo.get_actor_dmm_ids(actor_id)
         for site, meta in results.items():
             if meta is None:
                 continue
             # 页面没有作品表的站也要查: 影片侧证据 (库里影片的网上出演名单写着页面上的名字) 不需要页面列出作品
             others = frozenset(await self._page_entities(meta, present, display_name, costars))
             if others not in by_others:
-                by_others[others] = replace(await self._repo.get_actor_film_refs(actor_id, [*others]), dmm_ids=dmm_ids)
+                by_others[others] = await self._repo.get_actor_film_refs(actor_id, [*others])
             refs[site] = by_others[others]
             if meta.film_numbers:  # (fork, 用户 12-21) 页面作品里库里有完整官方名单的影片: 官方列的是别的演员的算冲突片 (零重合按冲突比例判, 不按部数)
                 checkable, conflicts = await self._repo.page_official_conflicts(
@@ -1509,6 +1508,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         two_people = await pages_of_two_people(  # (fork)
             self._repo, self._stage_names, actor_id, display_name, results, refs
         )
+        await self._add_dmm_ids(actor_id, results, refs, rules)  # (fork)
         # (fork) 同一外部页库里另一位也采用着时互斥 (``actor_identity._apply_page_claims``); 用户认定可信的站不查
         page_ids = {
             site: ids for site, meta in results.items() if meta is not None and (ids := own_page_ids(site, meta))
@@ -1842,6 +1842,26 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 if other.id is not None:
                     pairs[other.id] = sorted({*pairs.get(other.id, ()), *sites})
         return left, pairs
+
+    async def _add_dmm_ids(
+        self,
+        actor_id: int,
+        results: Mapping[str, ActorMetadata | None],
+        refs: dict[str, FilmRefs],
+        rules: IdentityRules | None,
+    ) -> None:
+        """(fork) 给各页的比对材料加上她的 DMM 女优编号 (``get_actor_dmm_ids``). 作品表已经对上她影片的页不加:
+        编号一致的判定不带作品重合的明细 (``matched_numbers`` / ``common``), 加了反而丢掉后面认人要用的依据."""
+        dmm_ids = await self._repo.get_actor_dmm_ids(actor_id)
+        if not dmm_ids:
+            return
+        for site, meta in results.items():
+            if meta is None:
+                continue
+            found = assess_film_overlap(meta, refs[site], rules)
+            if found.evidence is Evidence.CONFIRMED and found.common and "cast_name" not in found.detail:
+                continue
+            refs[site] = replace(refs[site], dmm_ids=dmm_ids)
 
     async def _decline_borrowed(self, actor_id: int, resolution: Resolution) -> None:
         """(fork) 撤掉了另一位的页面之后, 两人各有各的页面且有正面反证的, 已有的待审记「不是同一人」(``decline_basis``)."""
