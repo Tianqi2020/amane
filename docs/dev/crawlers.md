@@ -206,7 +206,7 @@ mgstage 的 `459TEN-019` (DIEGO) 与 DMM 配信 `h_859ten00019` 不是同一部�
 (fork) **取网页一律经能转浏览器 / 过盾的入口**, 站点给 Cloudflare 质询时按 `use_browser=auto` 转过去; 不要为了取 HTML 直接用 `get_text` / `request`.
 
 - 正文里本来就可能写年龄确认字样、由爬虫自己认确认页的站 (aurora / heyzo / sod_select / wikipedia 词条): `get_html(..., age_check=False)`, 只关掉年龄确认这一项判定.
-- 要看状态码与重定向的页 (mousouzoku 详情页, 302 = 没有这部): `request_or_escalate`; 返回 `None` 时改走 `get_html`.
+- 要看状态码与重定向的页 (mousouzoku 详情页, 302 = 没有这部): `request_or_escalate`; 返回 `None` 时改走 `get_html`; 这条路看不到状态码, 只有认得出是站点 404 页才算「没有」, 其它没有作品标题的页按取页失败 (可重试).
 - 转不了、被质询时按取页失败 (可重试, 不当成「没有」) 的请求:
 
 | 请求 | 原因 |

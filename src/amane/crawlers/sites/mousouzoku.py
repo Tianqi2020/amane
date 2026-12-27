@@ -72,8 +72,7 @@ class MousouzokuCrawler(Crawler):
                 self.logger.info("not found", url=url, status=exc.http_status)
             raise
         if resp is None:
-            # (fork) 浏览器跟随重定向到 /404.html 时页面没有作品标题, 按未命中返回.
-            return self._parse(url, await self.client.get_html(url, age_check=False))
+            return await self._scrape_rendered(url)
         capture_response(
             method="GET",
             url=url,
@@ -87,6 +86,18 @@ class MousouzokuCrawler(Crawler):
             self.logger.info("not a work page", url=url, status=resp.status_code, location=resp.headers.get("Location"))
             raise SourceError(FailureReason.NOT_FOUND, http_status=resp.status_code, detail=url)
         return self._parse(url, resp.text)
+
+    async def _scrape_rendered(self, url: str) -> MediaMetadata | None:
+        """(fork) 经 ``get_html`` 取: 看不到状态码, 只有认得出是站点 404 页才算「没有」; 其它没有作品标题的页 (残页 / 年龄页 / 错误页)
+        按暂时失败, 会再试."""
+        text = await self.client.get_html(url, age_check=False)
+        html = Selector(text=text)
+        if html.xpath('//section[contains(@class,"sect-404")]'):
+            self.logger.info("not found", url=url)
+            return None
+        if not extract_text(html, '//h1[@class="ttl-works"]/text()'):
+            raise SourceError(FailureReason.PARSE_ERROR, detail="页面没有作品标题", url=url)
+        return self._parse(url, text)
 
     def _parse(self, url: str, text: str) -> MediaMetadata | None:
         html = Selector(text=text)
