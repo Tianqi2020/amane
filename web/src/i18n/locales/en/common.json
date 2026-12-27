@@ -391,6 +391,11 @@
       "body": "{{reason}}. The queue is kept; fix this, then press Resume on the Transcode page",
       "open": "Take a look"
     },
+    "transcodeTurn": {
+      "title": "Replacement stopped",
+      "body_one": "{{count}} movie stopped halfway through replacement: {{error}}",
+      "body_other": "{{count}} movies stopped halfway through replacement: {{error}}"
+    },
     "backupDisk": {
       "title": "The disk is almost full",
       "body": "{{value}} backups take {{size}} ({{percent}}% of the disk); {{free}} left. Automatic cleanup is paused, so move old backups away yourself when needed. Backups are in the data folder and its backups subfolder."

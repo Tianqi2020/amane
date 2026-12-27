@@ -24,6 +24,15 @@ export interface Picture {
   bitrate?: number;
 }
 
+/** `path` 是否在 `folder` 里; 带盘符或 UNC 的路径不分大小写. */
+export function isUnder(path: string, folder: string): boolean {
+  const plain = (value: string) => {
+    const slashed = value.replaceAll("\\", "/").replace(/\/+$/, "");
+    return /^([a-z]:|\/\/)/i.test(slashed) ? slashed.toLowerCase() : slashed;
+  };
+  return plain(path).startsWith(`${plain(folder)}/`);
+}
+
 /** 「H264 · 1920x1080 · 59.94 fps · 6.0 Mbps」; 不知道的部分略去. */
 export function pictureFacts(picture: Picture): string {
   return videoFactParts(picture).join(" · ");

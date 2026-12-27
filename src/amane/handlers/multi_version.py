@@ -102,7 +102,7 @@ def looks_same_file(media: MediaFile, other: MediaFile) -> bool:
     return media.duration is not None and other.duration is not None and abs(media.duration - other.duration) <= 1
 
 
-async def _planned_video(repo: Repository, media: MediaFile, metadata: Metadata) -> Path | None:
+async def planned_video(repo: Repository, media: MediaFile, metadata: Metadata) -> Path | None:
     """整理这份文件时视频的目标路径 (与整理同一套去向与模板), 渲染不出返回 None."""
     library = await repo.get_library(media.library_id)
     if library is None or library.link_template:
@@ -138,8 +138,8 @@ async def keep_both_names(
 
     已经在目标位置的那份用原名; 都还没整理时, 放行的 ``media`` 会先整理、用原名.
     """
-    mine = await _planned_video(repo, media, metadata)
-    theirs = await _planned_video(repo, other, metadata)
+    mine = await planned_video(repo, media, metadata)
+    theirs = await planned_video(repo, other, metadata)
     if mine is None or theirs is None:
         return None
     if path_key(mine.parent) != path_key(theirs.parent) or mine.stem.casefold() != theirs.stem.casefold():

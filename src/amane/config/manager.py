@@ -4988,17 +4988,30 @@ class TranscodeConfig(SettingsModel):
     take_max_gb: int = Field(
         default=300, ge=10, le=100_000, description="为转码留下的原档最多占多少 GB. 占满以后, 后台重新打包先等转码"
     )
+    source_folder: str = Field(
+        default="",
+        description=(
+            "为转码取回的原视频放在本机哪个文件夹, 下面按来源、番号分子文件夹. 空着时照旧放在 115 取回影片的文件夹"
+        ),
+        json_schema_extra={"x-widget": "PathPicker", "x-path-type": "directory"},
+    )
     replaced_folder: str = Field(
         default="",
-        description="点「替换」以后, 片库里原来的那一份移到哪个文件夹. 必须是已存在的文件夹, 不能在媒体库里. 没填时不能替换",
+        description=(
+            "替换时先把片库里旧的影片和刮削内容存到这个文件夹, 下面按来源、番号分子文件夹. "
+            "必须是已存在的文件夹, 不能在媒体库里. 没填时不能替换"
+        ),
         json_schema_extra={"x-widget": "PathPicker", "x-path-type": "directory"},
     )
     upload_replaced: bool = Field(
         default=False,
-        description="替换以后, 把新文件打包加密传到 115, 放进对应来源的「NAS版」文件夹, 传完删掉本机那一份. 关着时在「转码」页里选传还是删",
+        description=(
+            "开着时: 旧的影片和刮削内容先传到 115 (v00), 核对好才换进片库, 新的写好以后再传 (v01), 放进对应来源的「NAS版」文件夹, "
+            "两份都核对一致后删掉本机的原视频、转好的与旧的. 关着时在「转码」页里选传还是删"
+        ),
     )
 
-    @field_validator("output_folder", "replaced_folder")
+    @field_validator("output_folder", "replaced_folder", "source_folder")
     @classmethod
     def _strip_folder(cls, value: str) -> str:
         return value.strip()

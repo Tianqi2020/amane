@@ -22,6 +22,7 @@ import structlog
 
 from ...db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobProblem, Cloud115JobStatus
 from ...net.mihomo_line import LineError
+from ...transcode.records import turn_of
 from ..api import Cloud115Error, LoginLost, Rejected, Unreachable, stop_reason
 from ..backoff import Backoff, pause
 from ..classify import Classifier, match_key
@@ -270,6 +271,7 @@ class JobService:
             finished_at=datetime.now(UTC),
         )
         await self._drop_files(job_id)
+        await self._tell_turns(row, "115 传输已取消, 点「接着做」重新传")
         if on_cloud:
             self.wake()
         return True
@@ -393,15 +395,35 @@ class JobService:
                 await self.add_upload(film)
 
     async def _queue_transcoded(self) -> None:
-        """设置里开着时, 换进片库的转码成品自动排队, 每换一次只排一次."""
+        """设置里开着时, 要传的转码成品与换下的旧文件自动排队, 每到该传的一步只排一次."""
         if not self._hot().transcode.upload_replaced:
             return
         asked = await self._repo.cloud115_jobs_asked(Cloud115JobKind.TRANSCODED)
-        for row in await self._repo.transcodes_unsent():
-            last = asked.get((row.match_key, row.variant))
-            if row.number is not None and row.replaced_at is not None and (last is None or last < row.replaced_at):
-                kind = Cloud115JobKind.TRANSCODED
-                await self.add(Cloud115Job(kind=kind, number=row.number, variant=row.variant, match_key=row.match_key))
+        for row in await self._repo.transcodes_to_send():
+            turn = turn_of(row)
+            if row.number is None or turn.back or turn.problem:
+                continue
+            if turn.stage is None:  # 点「替换」以前换进片库的
+                last = asked.get((row.match_key, row.variant))
+                if row.replaced_at is None or (last is not None and _utc(last) >= _utc(row.replaced_at)):
+                    continue
+            elif turn.asked_at is not None and turn.moved_at is not None and turn.asked_at >= turn.moved_at:
+                continue
+            kind = Cloud115JobKind.TRANSCODED
+            job = await self.add(
+                Cloud115Job(kind=kind, number=row.number, variant=row.variant, match_key=row.match_key)
+            )
+            # 并到正在做的那一件时不记: 它可能已经看过这一行了, 下一轮再排
+            if turn.stage is not None and row.id is not None and job.status != Cloud115JobStatus.WORKING:
+                await self._repo.change_transcode_turn(row.id, frm=(turn.stage,), asked_at=datetime.now(UTC))
+
+    async def _tell_turns(self, job: Cloud115Job, reason: str) -> None:
+        """传输做不下去或被取消: 记到这部片等着传的件上, 不再自动排, 用户点「接着做」重来."""
+        if job.kind != Cloud115JobKind.TRANSCODED:
+            return
+        for row in await self._repo.transcodes_to_send(job.match_key):
+            if row.variant == job.variant and row.id is not None and (stage := turn_of(row).stage) is not None:
+                await self._repo.change_transcode_turn(row.id, frm=(stage,), problem=reason)
 
     async def _next(self, kinds: Sequence[Cloud115JobKind] = (*_QUICK, *_HEAVY)) -> Cloud115Job | None:
         order = [kind for kind in kinds if kind in self._workers]
@@ -477,6 +499,7 @@ class JobService:
                     return
                 await self._hub.adjust_slots(lease.connection, self._repo)
                 await drop_canceled(self._repo, lease.connection, self._board)
+                await self._queue_transcoded()  # 换进片库的不用等整队做完
                 while (job := await self._next_in_turn()) is not None:
                     assert job.id is not None
                     if changed():  # 挑的时候变的: 这一件要按新设置做
@@ -539,11 +562,14 @@ class JobService:
         except (JobTrouble, Rejected) as caught:
             exc = JobTrouble(Cloud115JobProblem.REJECTED, str(caught)) if isinstance(caught, Rejected) else caught
             await self._unblock(job)
+            # 先记到件上再标作业: 看到 PROBLEM 时件上已经写好, 和 JobDropped、_file_busy 一致
+            await self._tell_turns(job, f"传到 115 没成: {exc.detail or exc.problem.value}")
             await self._repo.cloud115_change_job(
                 job.id, status=Cloud115JobStatus.PROBLEM, problem=exc.problem, detail=exc.detail
             )
             logger.info("cloud115 transfer has a problem", job=job.id, problem=exc.problem.value)
         except JobDropped as exc:
+            await self._tell_turns(job, f"传到 115 没成: {exc.detail or '这件传输取消了'}")
             await self._repo.cloud115_change_job(
                 job.id,
                 status=Cloud115JobStatus.CANCELED,
@@ -586,6 +612,8 @@ class JobService:
         logger.warning("cloud115 transfer blocked by a file", job=job_id, gave_up=give_up, error=str(exc))
         if give_up:
             await self._remove_work(ctx.work)
+            if (row := await self._repo.cloud115_job(job_id)) is not None:
+                await self._tell_turns(row, f"传到 115 没成: {detail}")
             await self._repo.cloud115_change_job(
                 job_id, status=Cloud115JobStatus.PROBLEM, problem=Cloud115JobProblem.NO_FOLDER, detail=detail
             )
@@ -632,3 +660,7 @@ class JobService:
     def _clear_alert(self) -> None:
         if self._alerts is not None:
             self._alerts.clear(_ALERT)
+
+
+def _utc(moment: datetime) -> datetime:
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)

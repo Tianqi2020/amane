@@ -9,7 +9,7 @@ import { useAppMutation } from "@/hooks/use-app-mutation";
 import { toneColor } from "@/lib/ui-colors";
 import { useRefreshTranscode } from "./use-transcode";
 
-export type TranscodeFolder = "output_folder" | "replaced_folder";
+export type TranscodeFolder = "output_folder" | "replaced_folder" | "source_folder";
 
 export function TranscodeFolderModal({
   which,
@@ -42,10 +42,7 @@ export function TranscodeFolderModal({
       submitDisabled={next === "" || next === folder}
       onSubmit={() =>
         save.mutate({
-          body: {
-            transcode:
-              which === "output_folder" ? { output_folder: next } : { replaced_folder: next },
-          },
+          body: { transcode: { [which]: next } },
         })
       }
     >

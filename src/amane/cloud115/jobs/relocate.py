@@ -12,11 +12,14 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
-from ...db.cloud115_models import Cloud115JobKind
+from ...db.cloud115_models import Cloud115JobKind, Cloud115JobProblem
+from ...db.transcode_models import TranscodeStatus
 from ...media.packs import in_thread
-from .fetch import fetch_root
+from ..versions import Versions
+from .copies import chosen_copies
+from .fetch import fetch_root, source_root
 from .local import Placed, check_room, film_folder, place
-from .records import plan_of
+from .records import JobWaits, plan_of
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -25,6 +28,8 @@ if TYPE_CHECKING:
     from ...db.repository import Repository
     from ..classify import Classifier
     from .records import JobContext, JobFile
+
+_TRANSCODING_AGAIN_MIN = 5
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,21 +44,24 @@ class LeftBehind:
         return sum(item.size for item in self.files)
 
 
-async def left_behind(repo: Repository, folder: str) -> list[LeftBehind]:
-    """取回过的影片里, 还在本机、没入库、又不在 ``folder`` 下面的."""
+async def left_behind(repo: Repository, folder: str, apart: str = "") -> list[LeftBehind]:
+    """取回过的影片里, 还在本机、没入库、又不在 ``folder`` 下面的. ``apart`` (为转码取回的文件夹) 下面的不算."""
     if not folder:
         return []
     found: list[LeftBehind] = []
     for job in await repo.cloud115_jobs_of(Cloud115JobKind.FETCH):
-        files = await _still_there(repo, job, Path(folder))
+        files = await _still_there(repo, job, Path(folder), apart)
         if files:
             found.append(LeftBehind(job, files))
     return found
 
 
-async def _still_there(repo: Repository, job: Cloud115Job, root: Path) -> list[JobFile]:
+async def _still_there(repo: Repository, job: Cloud115Job, root: Path, apart: str = "") -> list[JobFile]:
+    roots = [root, *([Path(apart)] if apart else [])]
     outside = [
-        item for item in plan_of(job).files if item.local_path and not Path(item.local_path).is_relative_to(root)
+        item
+        for item in plan_of(job).files
+        if item.local_path and not any(Path(item.local_path).is_relative_to(kept) for kept in roots)
     ]
 
     def present() -> list[JobFile]:
@@ -68,6 +76,9 @@ async def _still_there(repo: Repository, job: Cloud115Job, root: Path) -> list[J
 async def relocate(job: Cloud115Job, ctx: JobContext) -> None:
     """这部片取回过几次就搬几次的; 上次搬到一半断了的接着搬."""
     assert job.id is not None
+    if plan_of(job).transcode:
+        await _move_originals(job, ctx)
+        return
     root = await fetch_root(ctx)
     folder = film_folder(root, job.number, job.variant)
     fetches = await ctx.repo.cloud115_done_jobs(job.match_key, Cloud115JobKind.FETCH)
@@ -75,9 +86,9 @@ async def relocate(job: Cloud115Job, ctx: JobContext) -> None:
     for fetched in fetches:
         if fetched.id is None or fetched.variant != job.variant:
             continue
-        files = await _still_there(ctx.repo, fetched, root)
+        files = await _still_there(ctx.repo, fetched, root, ctx.hot.transcode.source_folder)
         if files:
-            await _move_all(files, folder, ctx)
+            await _move_all(files, folder, folder.parent, ctx)
         plan = plan_of(fetched)
         now = await asyncio.to_thread(_located, plan.files, folder)
         if now != plan.files:
@@ -88,9 +99,50 @@ async def relocate(job: Cloud115Job, ctx: JobContext) -> None:
     await ctx.repo.cloud115_change_job(job.id, plan=mine.model_dump(mode="json"), size=sum(item.size for item in moved))
 
 
-async def _move_all(files: Sequence[JobFile], folder: Path, ctx: JobContext) -> None:
+async def _move_originals(job: Cloud115Job, ctx: JobContext) -> None:
+    """点名的几次取回搬到 ``<为转码取回的文件夹>/<来源>/<番号>``, 指着旧位置的转码跟着改. 中断后接着搬."""
+    assert job.id is not None
+    root = await source_root(ctx)
+    wanted = set(plan_of(job).fetches)
+    moved: list[JobFile] = []
+    for fetched in await ctx.repo.cloud115_done_jobs(job.match_key, Cloud115JobKind.FETCH):
+        if fetched.id not in wanted:
+            continue
+        plan = plan_of(fetched)
+        for item in plan.files:
+            using = await ctx.repo.transcodes_using(item.local_path or "", besides=0)
+            if any(row.status == TranscodeStatus.WORKING for row in using):
+                raise JobWaits(Cloud115JobProblem.BUSY, "这部片正在转码, 转完再搬", minutes=_TRANSCODING_AGAIN_MIN)
+        place_name = await _source_of(fetched, ctx)
+        folder = film_folder(root, fetched.number, fetched.variant, place_name)
+        files = await _still_there(ctx.repo, fetched, folder)
+        if files:
+            await _move_all(files, folder, root, ctx)
+        now = await asyncio.to_thread(_located, plan.files, folder)
+        if now == plan.files:
+            continue
+        for item, before in zip(now, plan.files, strict=True):
+            if item != before:
+                moved.append(item)
+                await ctx.repo.move_transcode_source(before.local_path or "", item.local_path or "")
+        plan.files, plan.folder = now, place_name
+        await ctx.repo.cloud115_change_job(fetched.id, plan=plan.model_dump(mode="json"))
+    mine = plan_of(job).model_copy(update={"files": moved})
+    await ctx.repo.cloud115_change_job(job.id, plan=mine.model_dump(mode="json"), size=sum(item.size for item in moved))
+
+
+async def _source_of(fetched: Cloud115Job, ctx: JobContext) -> str:
+    """这次取回的来源文件夹名: 按索引查, 查不到用取回时记下的."""
+    plan = plan_of(fetched)
+    copies = await chosen_copies(ctx.repo, ctx.hot.cloud115, fetched.match_key, plan.copies)
+    if copies and copies[0].origin:
+        return Versions.from_config(ctx.hot.cloud115).source_folder(copies[0].origin, fetched.number)
+    return plan.folder
+
+
+async def _move_all(files: Sequence[JobFile], folder: Path, room: Path, ctx: JobContext) -> None:
     source = Path(files[0].local_path or "").parent
-    await asyncio.to_thread(check_room, folder.parent, source, sum(item.size for item in files))
+    await asyncio.to_thread(check_room, room, source, sum(item.size for item in files))
     moves = [_move(item, ctx.classifier, folder) for item in files]
     cancel = threading.Event()
     async with ctx.disk:
