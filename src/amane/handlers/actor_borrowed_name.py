@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 
 from ..aggregate.actor_dup import normalize_id
 from ..aggregate.actor_identity import FILL_ONLY, SiteStatus, identity_key, source_group
-from ..aggregate.name_keyed_pages import NAME_KEYED_SITES
+from ..aggregate.name_keyed_pages import NOT_OWN_PAGE_SITES
 from ..aggregate.stale import REASON_NOT_FETCHED, STALE_MARK, current_sources, is_identity_marked
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.parsing import fold_number
@@ -47,8 +47,6 @@ DECLINE_PREFIX = "按现行规则记为不是同一人: "
 
 MIN_ALIKE_LEN = 3
 _SEPARATE_GROUPS = 3
-_NOT_OWN_PAGE = frozenset({*NAME_KEYED_SITES, SiteName.GFRIENDS.value, SiteName.AVWIKI_PERFECT.value})
-"""不算「给一个人单立一页」的站: gfriends 的编号就是名字, javdatabase 按罗马字归页, avwiki_perfect 同样按名字."""
 
 
 def alike_names(a: str, b: str) -> bool:
@@ -231,7 +229,7 @@ async def separate_people(
     pages: Mapping[str, ActorMetadata | None] | None = None,
     without: Collection[str] = (),
 ) -> str | None:
-    """两位是否能记「不是同一人」: 三个以上独立来源组给两人各立一页 (编号或网址不同, ``_NOT_OWN_PAGE`` 的站不算), 没有一致的人物编号,
+    """两位是否能记「不是同一人」: 三个以上独立来源组给两人各立一页 (编号或网址不同, ``NOT_OWN_PAGE_SITES`` 的站不算), 没有一致的人物编号,
     作品不重叠, 采信的页面也没有一页列着对方的展示名; 两个展示名极像 (``alike_names``) 的还要 DMM 女优编号不同. 成立时返回依据.
 
     ``pages``: ``first`` 这次取到、还没存库的站点结果 (盖在采信页上; 还没有身份记录的站也算她的).
@@ -266,7 +264,7 @@ async def separate_people(
     if ids[0] & ids[1] or films[0] & films[1]:
         return None
     apart: dict[str, list[str]] = {}
-    for site in sorted((mine.keys() & theirs.keys()) - _NOT_OWN_PAGE):
+    for site in sorted((mine.keys() & theirs.keys()) - NOT_OWN_PAGE_SITES):
         one, two = (str(m.provider_ids.get(site) or m.source_url or "") for m in (mine[site], theirs[site]))
         if not one or not two:
             continue

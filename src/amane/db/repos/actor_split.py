@@ -44,7 +44,12 @@ from ..models import (
 from ..raw_archive import archive_raw_changes
 from ..removal_log import record_entity
 from ..repo_types import FacetChange, FacetRename, MetadataFacetChange
-from .actor_field_reviews import SPLIT_REVIEW_FIELD, ActorCorrectionDraft, ActorFieldReviewsRepoMixin
+from .actor_field_reviews import (
+    NO_LONGER_CONFLICT,
+    SPLIT_REVIEW_FIELD,
+    ActorCorrectionDraft,
+    ActorFieldReviewsRepoMixin,
+)
 from .base import acquire_write_lock
 
 __all__ = ["SPLIT_KIND", "SPLIT_REVIEW_FIELD", "ActorSplitRepoMixin", "revert_split_in_session"]
@@ -185,6 +190,16 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
             ],
             applied_by="actor_scrape.shared_id",
         )
+
+    async def actors_with_two_official_ids(self, actor_ids: Collection[int]) -> set[int]:
+        """``actor_ids`` 里名下影片署名带着两个以上官方女优编号的 (与 ``plan_actor_split`` 同一口径)."""
+        found: set[int] = set()
+        async with self._session() as session:
+            for actor_id in actor_ids:
+                actor = await session.get(Actor, actor_id)
+                if actor is not None and len({p for f in await _split_films(session, actor) for p, _ in f.credits}) > 1:
+                    found.add(actor_id)
+        return found
 
     async def get_actor_row(self, actor_id: int) -> Actor | None:
         async with self._session() as session:
@@ -422,7 +437,11 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
                 )
             ).first()
             if row is not None and row.status is ActorFieldReviewStatus.RESOLVED:
-                return
+                if row.resolution != NO_LONGER_CONFLICT:
+                    return
+                row.status = ActorFieldReviewStatus.PENDING  # 程序结过、现在又像两个人: 重开
+                row.resolution = None
+                row.resolved_at = None
             row = row or ActorFieldReview(
                 actor_id=actor_id,
                 field=SPLIT_REVIEW_FIELD,
@@ -433,6 +452,24 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
             row.reason = f"名下有两个以上官方女优编号, 可能混了两个人, 不自动拆: {plan.reason}"
             row.updated_at = datetime.now(UTC)
             session.add(row)
+            await session.commit()
+
+    async def close_actor_split_review(self, actor_id: int, why: str) -> None:
+        """拆开了、或按规则认定是同一人: 还挂着的待审行由程序结案 (写重审日志, 可撤销; 撤销过的不再结)."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            row = (
+                await session.exec(
+                    select(ActorFieldReview).where(
+                        col(ActorFieldReview.actor_id) == actor_id,
+                        col(ActorFieldReview.field) == SPLIT_REVIEW_FIELD,
+                        col(ActorFieldReview.status) == ActorFieldReviewStatus.PENDING,
+                    )
+                )
+            ).first()
+            if row is None:
+                return
+            await self._close_gone(session, row, why=why)
             await session.commit()
 
 

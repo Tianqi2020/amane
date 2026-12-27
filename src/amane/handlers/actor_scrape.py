@@ -406,12 +406,15 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             plan = await self._repo.plan_actor_split(payload.actor_id)
             if plan.action == "review":
                 return None, plan
+            if plan.same_person:
+                await self._repo.close_actor_split_review(payload.actor_id, plan.reason)
             if plan.action != "split":
                 return None, None
             actor = await self._repo.get_actor(payload.actor_id)
             new_id = await self._repo.split_actor(payload.actor_id, plan)
             if new_id is None or actor is None:
                 return None, None
+            await self._repo.close_actor_split_review(payload.actor_id, "已按规则拆开")
             current().warning("actor split in two", new_actor_id=new_id, films=len(plan.move_films), why=plan.reason)
             await follow_nfo(
                 self._repo,

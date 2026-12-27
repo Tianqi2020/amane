@@ -53,7 +53,7 @@ NO_LONGER_CONFLICT = "auto_no_conflict"
 """(fork) ``resolution``: 重算后不再有冲突, 行留着只结案."""
 
 SPLIT_REVIEW_FIELD = "identity:split"
-"""(fork) 「名下可能混了两个人」的待审行: 只由拆分那条路写, 只能由用户结案."""
+"""(fork) 「名下可能混了两个人」的待审行: 只由拆分那条路写; 结案的是用户, 或拆分那条路自己 (拆开了、按规则认定是同一人)."""
 
 _CLOSE_COLUMNS = ("status", "resolution", "fingerprint", "reason", "resolved_at", "updated_at")
 
@@ -214,7 +214,7 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return await _close_undone(session, review_id, fingerprint)
 
-    async def _close_gone(self, session: AsyncSession, row: ActorFieldReview) -> None:
+    async def _close_gone(self, session: AsyncSession, row: ActorFieldReview, *, why: str = "重算后不再有冲突") -> None:
         """(fork) 本次结论里没有这一项: 不删行, 结案并记日志 (可撤销; 撤销过的不再自动结)."""
         assert row.id is not None
         if await _close_undone(session, row.id, row.fingerprint):
@@ -223,7 +223,7 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
         now = _utcnow()
         row.status = ActorFieldReviewStatus.RESOLVED
         row.resolution = NO_LONGER_CONFLICT
-        row.reason = f"重算后不再有冲突 ({now:%Y-%m-%d %H:%M} UTC); 原理由: {row.reason}"
+        row.reason = f"{why} ({now:%Y-%m-%d %H:%M} UTC); 原理由: {row.reason}"
         row.resolved_at = row.updated_at = now
         session.add(row)
         session.add(

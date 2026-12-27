@@ -667,6 +667,11 @@ async def _borrowed_name_pages(repo: Repository, actor_ids: Sequence[int]) -> se
     return found
 
 
+async def _two_official_ids(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 名下影片署名里有两个以上 DMM 官方编号的: 拆人规则只作用于她们."""
+    return await repo.actors_with_two_official_ids(actor_ids)
+
+
 MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]] = {
     "PR425-cast2": _costar_pages,
     "lineage-sources": _unmatched_records,
@@ -703,6 +708,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-cast-miscredit": _miscredited_names,
     "actor-borrowed-name": _borrowed_name_pages,
     "actor-page-own-rows": _outdated_own_rows,
+    "actor-split-rules": _two_official_ids,
 }
 
 

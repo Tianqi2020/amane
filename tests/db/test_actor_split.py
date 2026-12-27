@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlmodel import col, select
 
+from amane.aggregate.actor_identity import fold_number
+from amane.aggregate.actor_split import SplitFilm, SplitPage, SplitPlan, plan_split
+from amane.config import HotSettings
 from amane.db.actor_lookup import resolve_actor_by_name
 from amane.db.models import (
     Actor,
     ActorAlias,
     ActorCorrection,
+    ActorFieldReview,
+    ActorFieldReviewStatus,
     FacetDedupReview,
     FacetDedupSource,
     FacetDedupStatus,
@@ -20,6 +26,8 @@ from amane.db.models import (
     MetadataActor,
 )
 from amane.db.repo_types import MergeRecord, MetadataFacetChange
+from amane.handlers.actor_scrape import ActorScrapeHandler, ActorScrapePayload
+from amane.handlers.rule_targets import ACTOR_TARGETS
 from amane.lineage.guard import lineage_write
 
 if TYPE_CHECKING:
@@ -178,3 +186,121 @@ async def test_films_listed_by_many_follow_page_changes(repo: Repository) -> Non
         await session.commit()
     assert await repo.films_listed_by_many(["abc001", "abc002"], actors=2) == {"abc002"}
     assert await repo.films_listed_by_many([], actors=2) == set()
+
+
+def _films(keep: str, move: str) -> list[SplitFilm]:
+    return [
+        SplitFilm(1, "AA-001", "2015-01-01", (("22", keep),)),
+        SplitFilm(2, "AA-002", "2015-02-01", (("22", keep),)),
+        SplitFilm(3, "BB-001", "2009-05-05", (("11", move),)),
+    ]
+
+
+def _page(site: str, name: str, *others: str, fanza: str = "", films: str = "", born: int | None = None) -> SplitPage:
+    numbers = frozenset(fold_number(n) for n in films.split())
+    return SplitPage(site=site, name=name, other_names=others, fanza=fanza, films=numbers, birth_year=born)
+
+
+_TWO_PEOPLE = [
+    _page("minnano", "乙野花子", fanza="11", born=1975),
+    _page("wikidata", "甲川葉子", fanza="22", born=1990),
+]
+
+
+@pytest.mark.parametrize(
+    ("sites", "action"),
+    [(["javdb"], "split"), (["javdb", "javdb:jp"], "split"), (["javdb", "avbase"], "review")],
+)
+def test_only_two_source_groups_listing_both_names_block_the_split(sites: list[str], action: str) -> None:
+    pages = [*_TWO_PEOPLE, *(_page(site, "甲川葉子", "乙野花子") for site in sites)]
+    assert plan_split("甲川葉子", _films("甲川葉子", "乙野花子"), pages).action == action
+
+
+@pytest.mark.parametrize(
+    ("move", "taken", "new_name"),
+    [
+        ("乙野花子", [], "乙野花子"),
+        ("乙野花子", ["乙野花子"], "乙野花子(2009)"),
+        ("甲川葉子", [], "甲川葉子(2009)"),
+    ],
+)
+def test_year_is_added_only_when_the_name_is_not_free(move: str, taken: list[str], new_name: str) -> None:
+    plan = plan_split("甲川葉子", _films("甲川葉子", move), _TWO_PEOPLE, taken_names=taken)
+    assert (plan.action, plan.new_name) == ("split", new_name)
+
+
+@pytest.mark.parametrize(
+    ("site", "other_year", "action"),
+    [("sougouwiki", 1990, "none"), ("avwiki_perfect", 1990, "review"), ("sougouwiki", 1991, "review")],
+)
+def test_same_name_on_her_own_page_with_one_birth_year_is_one_person(site: str, other_year: int, action: str) -> None:
+    pages = [
+        _page(site, "甲川葉子", films="AA-001 BB-001", born=1990),
+        _page("minnano", "甲川葉子", born=other_year),
+    ]
+    plan = plan_split("甲川葉子", _films("甲川葉子", "甲川葉子"), pages)
+    assert (plan.action, plan.same_person) == (action, action == "none")
+
+
+async def _split_row(repo: Repository, actor_id: int) -> ActorFieldReview:
+    async with repo._session() as session:
+        stmt = select(ActorFieldReview).where(col(ActorFieldReview.actor_id) == actor_id)
+        return (await session.exec(stmt)).one()
+
+
+async def _run_split_step(repo: Repository, actor_id: int) -> None:
+    handler = ActorScrapeHandler(repo, AsyncMock(), AsyncMock(), HotSettings(), web_client=None)
+    _, review = await handler._split_mixed(ActorScrapePayload(actor_id=actor_id, offline=True))
+    assert review is None
+
+
+async def _seed_one_person(repo: Repository) -> int:
+    page = {"name": "甲川葉子", "birthday": "1990-01-02", "film_numbers": ["AA-001", "BB-001"]}
+    async with repo._write_session() as session:
+        actor = Actor(name="甲川葉子", raw={"sougouwiki": page})
+        session.add(actor)
+        await session.flush()
+        assert actor.id is not None
+        for number, pid in (("AA-001", "22"), ("BB-001", "11")):
+            film = Metadata(number=number, actors=[actor.name], raw=_raw(actor.name, pid))
+            session.add(film)
+            await session.flush()
+            assert film.id is not None
+            session.add(MetadataActor(metadata_id=film.id, actor_id=actor.id, position=0))
+        await session.commit()
+        return actor.id
+
+
+@pytest.mark.asyncio
+async def test_pending_review_of_one_person_is_closed_and_can_reopen(repo: Repository) -> None:
+    actor_id = await _seed_one_person(repo)
+    old = SplitPlan("review", "两个编号", evidence={})
+    await repo.save_actor_split_review(actor_id, old)
+
+    await _run_split_step(repo, actor_id)
+    row = await _split_row(repo, actor_id)
+    assert (row.status, row.resolution) == (ActorFieldReviewStatus.RESOLVED, "auto_no_conflict")
+
+    await repo.save_actor_split_review(actor_id, old)
+    row = await _split_row(repo, actor_id)
+    assert (row.status, row.resolution) == (ActorFieldReviewStatus.PENDING, None)
+
+
+@pytest.mark.asyncio
+async def test_pending_review_is_closed_once_she_is_split(repo: Repository) -> None:
+    actor_id, _ = await _seed(repo)
+    await repo.save_actor_split_review(actor_id, SplitPlan("review", "两个编号", evidence={}))
+    await _run_split_step(repo, actor_id)
+    assert (await _split_row(repo, actor_id)).status is ActorFieldReviewStatus.RESOLVED
+
+
+@pytest.mark.asyncio
+async def test_rule_targets_actors_credited_under_two_official_ids(repo: Repository) -> None:
+    mixed, _ = await _seed(repo)
+    async with repo._write_session() as session:
+        single = Actor(name="丙田桜")
+        session.add(single)
+        await session.commit()
+        await session.refresh(single)
+    assert single.id is not None
+    assert await ACTOR_TARGETS["actor-split-rules"](repo, [mixed, single.id]) == {mixed}

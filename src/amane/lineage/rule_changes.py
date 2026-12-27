@@ -478,6 +478,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
         affected_only=True,
     ),
+    RuleChange(
+        id="actor-split-rules",
+        title="拆人规则: 单一来源写两个名字不挡拆分、分出去的不同名不加年份、同名两编号且本人页面与生日一致的不拆",
+        effective_at=datetime(2026, 12, 27, 7, 30, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,
