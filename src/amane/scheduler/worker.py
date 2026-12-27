@@ -58,6 +58,7 @@ DEFAULT_TYPE_CONCURRENCY: dict[TaskType, int] = {
     TaskType.TRANSCODE_REPLACE: 1,  # (fork) 大文件读写, 不并发压 NAS
     TaskType.REVIEW_REJUDGE: 1,  # (fork) 冲突审核重审一次一个 (会合并演员、改审核行)
     TaskType.LINEAGE_BACKFILL: 1,  # (fork) 第二层补记一次一个
+    TaskType.SOURCE_GAP_SCAN: 1,  # (fork) 离线盘点一次一个
     TaskType.SOURCES_PAGES_CHECK: 1,  # (fork) 页面原文核对一次一个 (只读)
     TaskType.OUTPUTS_STALE_CHECK: 1,  # (fork) NFO 过期检查一次一个 (只读, 不与整理互斥)
     TaskType.RECOMPUTE: 1,  # (fork) 离线重算一次一个 (只读主库与来源库, 全库跑时占一个位很久)
@@ -149,6 +150,7 @@ REQUEUE_REASONS: dict[TaskType, str] = {
     TaskType.RESCRAPE: "(fork) 只挑条目排后继, 后继与完成同一事务, 被打断时一个后继也没建",
     TaskType.RECOMPUTE: "(fork) 按当前规则和已存快照重算, 不动媒体库文件, 重跑结果相同",
     TaskType.LINEAGE_BACKFILL: "(fork) 只补第二层记录, 已记过的跳过",
+    TaskType.SOURCE_GAP_SCAN: "(fork) 离线归类, 整表可重算, 重跑结果相同",
     TaskType.SOURCES_PAGES_CHECK: "(fork) 只读核对页面原文, 不写任何数据",
     TaskType.ACTOR_OVERVIEW_TRANSLATE: "(fork) 只补简介译文, 已译好的跳过",
     TaskType.NFO_FIELD_SYNC: "(fork) 按改名记录给 NFO 打补丁, 改过的文件里已没有旧名, 重跑只补没改到的; 单个文件先写临时文件再改名顶替",

@@ -94,6 +94,7 @@ from .series_folder_reviews import SeriesFolderReviewRow, SeriesFolderReviewsRep
 from .series_official_names import FilmSeriesNames, SeriesOfficialNamesRepoMixin  # (fork)
 from .series_shelf import SeriesShelfRepoMixin, SeriesShelfRow, SeriesShelfSort  # (fork)
 from .sound import SoundFile, SoundRepoMixin  # (fork) 合集识别的声纹
+from .source_gaps import SourceGapsRepoMixin  # (fork)
 from .sources_backfill import BackfillMetadataRow, BackfillTaskRow, SourcesBackfillRepoMixin, TranslationCandidateRow
 from .tag_translations import TagTranslationsRepoMixin
 from .task_groups import TaskGroupsRepoMixin
@@ -214,6 +215,7 @@ __all__ = [
     "SeriesWorkRow",
     "SoundFile",  # (fork)
     "SoundRepoMixin",  # (fork)
+    "SourceGapsRepoMixin",  # (fork)
     "SourcesBackfillRepoMixin",
     "StageCounts",
     "StageEntry",

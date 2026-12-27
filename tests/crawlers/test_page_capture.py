@@ -91,6 +91,7 @@ async def test_records_text_responses_without_headers_or_cookies() -> None:
         "http_status",
         "content_type",
         "fetched_at",
+        "exit",  # (fork) 出口名
         "rendered",
         "truncated",
         "body",

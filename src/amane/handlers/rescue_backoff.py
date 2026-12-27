@@ -49,6 +49,7 @@ from .budget_retry import CHALLENGE_REASONS  # (fork)
 from .models import ScrapePayload
 from .online_check import queue_online_checks
 from .rescue_failures import empty_wanted_fields, resolve_never_asked, scrape_numbers_in_queue, site_queued
+from .source_gaps import ensure_scan_for_version, queue_source_gap_retries  # (fork)
 
 if TYPE_CHECKING:
     from ..config.manager import HotSettings
@@ -271,6 +272,8 @@ class RescueBackoffScheduler:
             self._next_check = self._clock() + CHECK_SECONDS
             hot, sessions = self._get_hot(), self._get_sessions()
             queued += await queue_online_checks(self._repo, hot, sessions=sessions)
+            await ensure_scan_for_version(self._repo)  # (fork) 装上新版本后盘点一次「暂时找不到」
+            queued += await queue_source_gap_retries(self._repo, hot, sessions=sessions)  # (fork)
             store = sources_runtime.get_store()
             queued += await queue_actor_gap_backfill(self._repo, hot, store=store, sessions=sessions)
         return queued

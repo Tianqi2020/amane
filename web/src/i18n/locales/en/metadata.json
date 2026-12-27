@@ -435,7 +435,10 @@
         "poster": "Import poster",
         "extrafanart": "Add still"
       }
-    }
+    },
+    "trailerFromJavdb": "Trailer from javdb, may be watermarked",
+    "trailerFromArchive": "Trailer from web archive",
+    "trailerFromArchiveLines": "Trailer from web archive ({{lines}}p)"
   },
   "browse": {
     "title": "Browse",
@@ -1182,7 +1185,7 @@
     "modes": {
       "any": "Any",
       "required": "Missing required",
-      "sourceNone": "Not in source",
+      "sourceNone": "Not found for now",
       "items": "Missing selected"
     },
     "items": {
@@ -1204,7 +1207,7 @@
     },
     "hints": {
       "required": "Entries that may still be filled: {{items}}. Items no source provides are not counted; required items can be changed in Settings",
-      "sourceNone": "Entries where no source provides a required item: {{items}}",
+      "sourceNone": "Entries where a required item is not found for now: {{items}}",
       "any": "",
       "items": ""
     },
@@ -1215,7 +1218,7 @@
     "badge_other": "Missing {{count}} items",
     "badgeTitle_one": "Missing {{count}} required item",
     "badgeTitle_other": "Missing {{count}} required items",
-    "sourceNone": "not in source",
+    "sourceNone": "not found for now",
     "actorsUnknown": {
       "label": "Cast unknown",
       "no_site_list": "no site lists a cast",
@@ -1224,16 +1227,16 @@
     "detailTitle": "Information completeness",
     "detailSummary_one": "Missing {{count}} required item",
     "detailSummary_other": "Missing {{count}} required items",
-    "detailSourceNone_one": "{{count}} not in source",
-    "detailSourceNone_other": "{{count}} not in source",
+    "detailSourceNone_one": "{{count}} not found for now",
+    "detailSourceNone_other": "{{count}} not found for now",
     "detailComplete": "All required items present",
     "state": {
       "present": "Present",
       "missing": "Not scraped",
-      "source_none": "Not in source"
+      "source_none": "Not found for now"
     },
     "required": "Required",
-    "detailHint": "\"Not scraped\" means some source gave it or has not answered yet; it is checked online automatically, or rescrape it yourself. \"Not in source\" means no source provides it."
+    "detailHint": "\"Not scraped\" means some source gave it or has not answered yet; it is checked online automatically, or rescrape it yourself. \"Not found for now\" means no asked source has it or the given addresses do not work; it is checked again when sources are added or changed."
   },
   "pinnedUrls": {
     "title": "Pinned detail pages",
@@ -1403,5 +1406,75 @@
     "image_gray_tail": "The lower part of the image is solid gray, so it was probably not fully transferred. Not imported.",
     "image_web_page": "This is a web page, not an image. Not imported.",
     "image_unrecognized": "Not a recognizable image file. Not imported."
+  },
+  "sourceGaps": {
+    "title": "Not found for now",
+    "hint": "Per-site records for missing items. New or changed sources trigger a re-check; time-based retries are capped at 3 and queued by the scheduled check.",
+    "retry": "Retry",
+    "retryAll": "Retry all",
+    "retryConfirm": "This queues a task right away that asks the candidate sites again (including sites that use your login). Start now?",
+    "state": {
+      "nosource": "Not found for now",
+      "partial": "Not found (some sites not asked)",
+      "failed": "Temporary failure"
+    },
+    "note": {
+      "noUrl": "No asked site provides it",
+      "deadUrls": "None of the provided addresses works",
+      "failed": "A site could not be reached",
+      "unasked": "Not asked yet: {{sites}}",
+      "next": "Next no earlier than {{time}}"
+    },
+    "retries_one": "Timed retries {{count}} / {{max}}; last {{last}}",
+    "retries_other": "Timed retries {{count}} / {{max}}; last {{last}}",
+    "times_one": "{{count}} time",
+    "times_other": "{{count}} times",
+    "exit": "Exit {{exit}}",
+    "noExit": "Exit not recorded",
+    "sameExitOk": "Other downloads on the same exit succeeded then",
+    "columns": {
+      "site": "Site",
+      "outcome": "Result",
+      "at": "Time",
+      "how": "How"
+    },
+    "role": {
+      "main": "main",
+      "rescue": "rescue",
+      "on_demand": "on demand",
+      "archive": "archive",
+      "other": "not routed"
+    },
+    "outcome": {
+      "has_value": "Provided a value",
+      "url_dead": "Address does not work",
+      "url_failed": "Download failed for now",
+      "url_untried": "Address not downloaded yet",
+      "empty_page": "Page lacks this item",
+      "not_found": "Film not found",
+      "mismatch": "Different film",
+      "permanent": "Unavailable for this film",
+      "failed": "Request failed",
+      "not_sent": "Request not sent",
+      "not_asked": "Not asked yet",
+      "not_candidate": "Not asked for this item"
+    },
+    "url": {
+      "gone": "Address gone",
+      "placeholder": "Placeholder only",
+      "rejected": "Rejected by rules",
+      "archive_missing": "Not in web archive",
+      "error": "Download error",
+      "ok": "Usable",
+      "untried": "Not downloaded"
+    },
+    "how": {
+      "direct": "Direct",
+      "browser": "Browser",
+      "mirror": "Local mirror",
+      "reuse": "Stored page",
+      "file": "Local file",
+      "archive": "Web archive"
+    }
   }
 }

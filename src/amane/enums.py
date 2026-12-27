@@ -323,6 +323,7 @@ class TaskType(StrEnum):
     SOURCES_BACKFILL = "sources_backfill"
     SOURCES_PAGES_CHECK = "sources_pages_check"  # (fork)
     LINEAGE_BACKFILL = "lineage_backfill"  # (fork)
+    SOURCE_GAP_SCAN = "source_gap_scan"  # (fork) 「暂时找不到」盘点 (离线)
     FACET_NAMES_SYNC = "facet_names_sync"
     OUTPUTS_CHECK = "outputs_check"
     PERFORMER_FLAG_SYNC = "performer_flag_sync"  # (fork)

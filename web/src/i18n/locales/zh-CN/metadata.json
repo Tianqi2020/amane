@@ -412,7 +412,10 @@
         "poster": "导入海报",
         "extrafanart": "添加剧照"
       }
-    }
+    },
+    "trailerFromJavdb": "预告来自 javdb, 可能有水印",
+    "trailerFromArchive": "预告来自网页存档",
+    "trailerFromArchiveLines": "预告来自网页存档 ({{lines}}p)"
   },
   "browse": {
     "title": "分类浏览",
@@ -1097,7 +1100,7 @@
     "modes": {
       "any": "不限",
       "required": "缺必需项",
-      "sourceNone": "来源没有",
+      "sourceNone": "暂时找不到",
       "items": "缺指定项"
     },
     "items": {
@@ -1118,8 +1121,8 @@
       "trailer": "预告片"
     },
     "hints": {
-      "required": "还可能补上的部数: {{items}}. 不含来源没有的; 必需项可在设置里调整",
-      "sourceNone": "所有来源都没给必需项的部数: {{items}}",
+      "required": "还可能补上的部数: {{items}}. 不含暂时找不到的; 必需项可在设置里调整",
+      "sourceNone": "必需项暂时找不到的部数: {{items}}",
       "any": "completeness.hints.any",
       "items": "completeness.hints.items"
     },
@@ -1128,7 +1131,7 @@
     "statsScope": "数字为全库 {{total}} 部 (不含已弃置) 中缺该项的部数, 不随上方筛选变化",
     "badge": "缺 {{count}} 项",
     "badgeTitle": "缺 {{count}} 项必需信息",
-    "sourceNone": "来源没有",
+    "sourceNone": "暂时找不到",
     "actorsUnknown": {
       "label": "演员不详",
       "no_site_list": "网上没有名单",
@@ -1136,15 +1139,15 @@
     },
     "detailTitle": "信息完整度",
     "detailSummary": "必需项缺 {{count}} 项",
-    "detailSourceNone": "来源没有 {{count}} 项",
+    "detailSourceNone": "暂时找不到 {{count}} 项",
     "detailComplete": "必需项齐全",
     "state": {
       "present": "有",
       "missing": "没刮到",
-      "source_none": "来源没有"
+      "source_none": "暂时找不到"
     },
     "required": "必需",
-    "detailHint": "「没刮到」指有来源给过这项, 或还有来源没答复; 程序会自动联网补抓, 也可以手动重刮. 「来源没有」指所有来源都没给这项."
+    "detailHint": "「没刮到」指有来源给过这项, 或还有来源没答复; 程序会自动联网补抓, 也可以手动重刮. 「暂时找不到」指问过的来源都没有或给的地址都不能用, 来源增加或改了会自动再问."
   },
   "pinnedUrls": {
     "title": "指定详情页网址",
@@ -1312,5 +1315,73 @@
     "image_gray_tail": "图片下半部分是一整片灰色, 多半没传完整, 没有导入",
     "image_web_page": "这是一个网页, 不是图片, 没有导入",
     "image_unrecognized": "不是可识别的图片文件, 没有导入"
+  },
+  "sourceGaps": {
+    "title": "暂时找不到",
+    "hint": "缺的项逐站记录. 来源增加、解析改了会自动再问; 按时间最多再试 3 次; 下次时间到了在定时检查里排队.",
+    "retry": "再试",
+    "retryAll": "全部再试",
+    "retryConfirm": "会立即排一个任务, 向候选站重新请求缺的项 (用登录账号的站也会请求). 现在开始?",
+    "state": {
+      "nosource": "暂时找不到",
+      "partial": "暂时找不到 (还有站没问)",
+      "failed": "暂时失败"
+    },
+    "note": {
+      "noUrl": "问过的站都没给",
+      "deadUrls": "给出的地址都不能用",
+      "failed": "有站这次没连上",
+      "unasked": "还没问过: {{sites}}",
+      "next": "下次最早 {{time}}"
+    },
+    "retries": "按时间已再试 {{count}} / {{max}} 次; 最近一次 {{last}}",
+    "times": "共 {{count}} 次",
+    "exit": "出口 {{exit}}",
+    "noExit": "当时没记出口",
+    "sameExitOk": "同一出口当时别的地址下载成功",
+    "columns": {
+      "site": "站点",
+      "outcome": "结果",
+      "at": "时间",
+      "how": "怎么问的"
+    },
+    "role": {
+      "main": "主来源",
+      "rescue": "兜底",
+      "on_demand": "按需",
+      "archive": "存档",
+      "other": "不在路由"
+    },
+    "outcome": {
+      "has_value": "给过值",
+      "url_dead": "给过地址但不能用",
+      "url_failed": "给过地址, 下载暂时失败",
+      "url_untried": "给过地址, 还没下载",
+      "empty_page": "页面上没有这项",
+      "not_found": "查无此片",
+      "mismatch": "不是这部片",
+      "permanent": "这部片拿不到",
+      "failed": "请求失败",
+      "not_sent": "没发出请求",
+      "not_asked": "还没问过",
+      "not_candidate": "这一项不问它"
+    },
+    "url": {
+      "gone": "地址已失效",
+      "placeholder": "只有占位图",
+      "rejected": "按规则不采用",
+      "archive_missing": "网页存档里没有",
+      "error": "下载出错",
+      "ok": "可用",
+      "untried": "还没下载"
+    },
+    "how": {
+      "direct": "直连",
+      "browser": "浏览器",
+      "mirror": "本机镜像",
+      "reuse": "复用留存页",
+      "file": "本地文件",
+      "archive": "网页存档"
+    }
   }
 }

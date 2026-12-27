@@ -1,0 +1,250 @@
+"""(fork) 「暂时找不到」: 判定、盘点、自动再试 (不连网, 全部用库里造的记录)."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
+
+import pytest
+import pytest_asyncio
+
+from amane.aggregate.models import FetchAttempt
+from amane.config import HotSettings, NfoImportConfig, ScrapingConfig
+from amane.config.manager import CompletenessConfig
+from amane.db.completeness import CompletenessState, evaluate
+from amane.db.models import TaskStatus
+from amane.enums import CompletenessItem, TaskType
+from amane.handlers import backfill_run
+from amane.handlers.source_gap_classify import FAILED, NOSOURCE, PARTIAL, PENDING, FilmFacts, classify
+from amane.handlers.source_gaps import (
+    MAX_TIMER_RETRIES,
+    queue_source_gap_retries,
+    retry_all,
+    scan_source_gaps,
+    timer_interval,
+)
+from amane.net.recording import clear_exit, last_exit, note_exit, safe_exit_label, take_exit
+from amane.parsing import ContentType
+from amane.sources import runtime as sources_runtime
+from amane.sources.answered import load_movie_answers
+from amane.sources.store import SourcesStore
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Iterable, Iterator
+    from pathlib import Path
+
+    from amane.db.models import Metadata
+    from amane.db.repository import Repository
+
+_NOW = datetime(2026, 12, 27, 12, 0, tzinfo=UTC)
+_ACTORS = CompletenessItem.ACTORS
+_DAY = timedelta(days=1)
+
+
+@pytest.fixture(autouse=True)
+def _backfill_state(tmp_path: Path) -> Iterator[None]:
+    backfill_run.configure(tmp_path)
+    yield
+    backfill_run.configure(None)
+
+
+@pytest_asyncio.fixture
+async def store(tmp_path: Path) -> AsyncIterator[SourcesStore]:
+    found = SourcesStore(tmp_path / "sources.db")
+    previous = sources_runtime.get_store()
+    sources_runtime.set_store(found)
+    yield found
+    sources_runtime.set_store(previous)
+    await found.close()
+
+
+def _hot(sites: Iterable[str] = ("dmm",), required: Iterable[CompletenessItem] = (_ACTORS,), **kw: Any) -> HotSettings:
+    scraping = {
+        "content_routes": {ContentType.CENSORED: list(sites)},
+        "content_routes_seen": ScrapingConfig().content_routes_seen,
+        "rescue_routes": {ContentType.CENSORED: []},
+        "rescue_routes_seen": ScrapingConfig().rescue_routes_seen,
+        "online_backfill": False,
+        "rescue_auto_retry": True,
+        "download_resources": [],
+        **kw,
+    }
+    return HotSettings(
+        scraping=ScrapingConfig.model_validate(scraping),
+        completeness=CompletenessConfig(required=list(required)),
+        nfo_import=NfoImportConfig(auto_on_scrape=False),
+    )
+
+
+async def _film(repo: Repository, number: str = "ABC-123", **kw: Any) -> Metadata:
+    values = {"release": "2020-01-01", "title": "t", "raw": {"dmm": {"title": "t", "actors": []}}, **kw}
+    meta = await repo.upsert_metadata(number=number, **values)
+    libraries = await repo.list_libraries()
+    library = libraries[0] if libraries else await repo.create_library("lib", "/lib")
+    assert library.id is not None
+    await repo.create_media_file(library.id, path=f"/lib/{number}.mp4", metadata_id=meta.id)
+    return meta
+
+
+async def _answered(store: SourcesStore, *sites: str, number: str = "ABC-123", at: datetime = _NOW - _DAY) -> None:
+    await store.record_observations(
+        subject_kind="movie",
+        subject_key=number,
+        observations=[],
+        attempts=[FetchAttempt(key=site, outcome="miss", fetched_at=at, reason="not_found") for site in sites],
+    )
+
+
+async def _tasks(repo: Repository) -> list[dict[str, Any]]:
+    tasks = await repo.find_tasks(statuses=[TaskStatus.QUEUED], task_types=[TaskType.SCRAPE])
+    return [dict(t.payload or {}) for t in tasks]
+
+
+async def _row(repo: Repository, meta: Metadata, item: CompletenessItem = _ACTORS):
+    assert meta.id is not None
+    return {r.item: r for r in await repo.source_gaps([meta.id])}.get(str(item))
+
+
+def test_exit_label_keeps_names_only() -> None:
+    assert safe_exit_label("tokyo") == "tokyo"
+    assert safe_exit_label("东京家宽") == "东京家宽"
+    for bad in ("http://127.0.0.1:1", "user@host", "10.0.0.1", "host:8080", "a/b", "x" * 61):
+        assert safe_exit_label(bad) is None
+    clear_exit()
+    note_exit("https://a.test/x.jpg", "tokyo")
+    assert last_exit() == "tokyo"
+    assert take_exit("https://a.test/x.jpg") == "tokyo"
+    assert take_exit("https://a.test/x.jpg") is None
+
+
+@pytest.mark.asyncio
+async def test_classify_states(repo: Repository, store: SourcesStore) -> None:
+    meta = await _film(repo)
+    hot = _hot(("dmm", "javbus"))
+
+    async def judge(item: CompletenessItem = _ACTORS) -> str:
+        answers = (await load_movie_answers(store, ["ABC-123"])).get("ABC-123", {})
+        facts = FilmFacts(meta, answers=answers, fetches={}, usable=set(), placeholders=set(), check=None, rescue={})
+        return classify(facts, hot, downloaded=(), backfill=False, now=_NOW)[item].state
+
+    await _answered(store, "dmm")
+    # 必需项还有站没问过: 补问会去问; 可补项没人会自动问: 「还有站没问」
+    assert await judge() == PENDING
+    assert await judge(CompletenessItem.THUMB) == PARTIAL
+    await _answered(store, "javbus")
+    assert await judge() == NOSOURCE
+    await store.record_observations(
+        subject_kind="movie",
+        subject_key="ABC-123",
+        observations=[],
+        attempts=[FetchAttempt(key="javbus", outcome="error", fetched_at=_NOW, reason="network")],
+    )
+    assert await judge() in (NOSOURCE, FAILED)
+
+
+@pytest.mark.asyncio
+async def test_first_scan_records_without_queueing(repo: Repository, store: SourcesStore) -> None:
+    meta = await _film(repo)
+    await _answered(store, "dmm")
+    hot = _hot()
+    assert await queue_source_gap_retries(repo, hot, now=_NOW) == 0
+    row = await _row(repo, meta)
+    assert row is not None and row.state == NOSOURCE and row.auto_retries == 0
+    assert await _tasks(repo) == []
+    # 删表重扫结果相同
+    await repo.delete_source_gaps([(row.metadata_id, row.item)])
+    await scan_source_gaps(repo, hot, store=store, now=_NOW)
+    again = await _row(repo, meta)
+    assert again is not None and (again.state, again.kind, again.considered) == (row.state, row.kind, row.considered)
+
+
+@pytest.mark.asyncio
+async def test_new_source_is_retried_once(repo: Repository, store: SourcesStore) -> None:
+    meta = await _film(repo)
+    await _answered(store, "dmm")
+    await queue_source_gap_retries(repo, _hot(), now=_NOW)
+    wider = _hot(("dmm", "javbus"))
+    assert await queue_source_gap_retries(repo, wider, now=_NOW) == 1
+    (task,) = await _tasks(repo)
+    assert task["only_sites"] == ["javbus"] and task["no_organize"] is True
+    row = await _row(repo, meta)
+    assert row is not None and row.last_retry_cause == "new_source" and row.auto_retries == 0
+    await repo.fail_queued_tasks(error="结束")
+    assert await queue_source_gap_retries(repo, wider, now=_NOW) == 0
+
+
+@pytest.mark.asyncio
+async def test_timer_retry_stops_at_the_limit(repo: Repository, store: SourcesStore) -> None:
+    meta = await _film(repo)
+    hot = _hot()
+    await _answered(store, "dmm")
+    now = _NOW
+    await queue_source_gap_retries(repo, hot, now=now)
+    for turn in range(MAX_TIMER_RETRIES + 2):
+        now += 61 * _DAY
+        await _answered(store, "dmm", at=now - _DAY)
+        queued = await queue_source_gap_retries(repo, hot, now=now)
+        assert queued == (1 if turn < MAX_TIMER_RETRIES else 0), turn
+        await repo.fail_queued_tasks(error="结束")
+    row = await _row(repo, meta)
+    assert row is not None and row.auto_retries == MAX_TIMER_RETRIES
+    # 次数用完以后, 新来源照样再试
+    assert await queue_source_gap_retries(repo, _hot(("dmm", "javbus")), now=now) == 1
+
+
+@pytest.mark.asyncio
+async def test_switches_off_means_record_only(repo: Repository, store: SourcesStore) -> None:
+    await _film(repo)
+    await _answered(store, "dmm")
+    off = _hot(rescue_auto_retry=False)
+    await queue_source_gap_retries(repo, off, now=_NOW)
+    assert await queue_source_gap_retries(repo, _hot(("dmm", "javbus"), rescue_auto_retry=False), now=_NOW) == 0
+    assert await _tasks(repo) == []
+
+
+@pytest.mark.asyncio
+async def test_retry_all_is_paced_by_the_queue(repo: Repository, store: SourcesStore) -> None:
+    meta = await _film(repo)
+    await _answered(store, "dmm")
+    hot = _hot()
+    await scan_source_gaps(repo, hot, store=store, now=_NOW)
+    estimate = await retry_all(repo, hot, None, store=store, dry_run=True, now=_NOW)
+    assert (estimate.films, estimate.requests) == (1, {"dmm": 2})
+    row = await _row(repo, meta)
+    assert row is not None and row.last_retry_cause is None
+    await retry_all(repo, hot, None, store=store, dry_run=False, now=_NOW)
+    assert await queue_source_gap_retries(repo, hot, now=_NOW) == 1
+    (task,) = await _tasks(repo)
+    assert task["recheck_misses"] is True and task["only_sites"] == ["dmm"]
+    row = await _row(repo, meta)
+    assert row is not None and row.auto_retries == 0 and row.last_retry_cause == "manual"
+
+
+@pytest.mark.asyncio
+async def test_found_value_closes_the_row(repo: Repository, store: SourcesStore) -> None:
+    meta = await _film(repo)
+    await _answered(store, "dmm")
+    hot = _hot()
+    await scan_source_gaps(repo, hot, store=store, now=_NOW)
+    await repo.upsert_metadata(number="ABC-123", actors=["甲"], raw={"dmm": {"title": "t", "actors": ["甲"]}})
+    await scan_source_gaps(repo, hot, store=store, now=_NOW)
+    row = await _row(repo, meta)
+    assert row is None or row.state == "found"
+
+
+def test_dead_address_counts_as_no_source() -> None:
+    from amane.db.models import Metadata
+
+    meta = Metadata(number="ABC-123", thumb_urls=["https://a.test/x.jpg"], raw={})
+    states = evaluate(meta, downloaded=(CompletenessItem.THUMB,), usable=set(), dead={CompletenessItem.THUMB})
+    assert states[CompletenessItem.THUMB] is CompletenessState.SOURCE_NONE
+    assert evaluate(meta, downloaded=(CompletenessItem.THUMB,), usable=set())[CompletenessItem.THUMB] is (
+        CompletenessState.MISSING
+    )
+
+
+def test_timer_interval_follows_existing_numbers() -> None:
+    assert timer_interval("no_url", "2020-01-01", _NOW).days == 60
+    assert timer_interval("no_url", "2026-12-01", _NOW).days == 3
+    assert timer_interval("dead_urls", "2020-01-01", _NOW).days == 30
+    assert timer_interval("dead_urls", None, _NOW).days == 3

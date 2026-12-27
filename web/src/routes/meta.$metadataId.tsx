@@ -57,7 +57,6 @@ import { UserTagActions } from "@/components/media/user-tag-add";
 import { UserRatingInput } from "@/components/media/user-rating-input";
 import { VrBadge } from "@/components/media/vr-badge";
 import { FanartLightbox, FanartStrip } from "@/components/media/fanart-lightbox";
-import { CompletenessDetail } from "@/components/media/completeness-detail";
 import { PerformerFlagNotice } from "@/components/media/performer-flag-hint";
 import { FilmCommunityCast } from "@/components/community-cast/community-cast"; // (fork)
 import { CoverMarks } from "@/components/cover-marks/cover-marks"; // (fork)
@@ -79,6 +78,7 @@ import { LineagePanel } from "@/components/metadata/lineage-panel";
 import { ReleaseVersionField } from "@/components/metadata/release-version-field"; // (fork) 影片版本
 import { OutputsPanel } from "@/components/metadata/outputs-panel";
 import { PinnedUrlsPanel } from "@/components/metadata/pinned-urls-panel"; // (fork)
+import { SourceGapCompleteness, SourceGapPanel } from "@/components/metadata/source-gap-panel"; // (fork)
 import { Cloud115MoviePanel } from "@/components/cloud115/movie-panel"; // (fork)
 import { useWideStills } from "@/components/metadata/wide-stills"; // (fork)
 import { MergeDialog } from "@/components/metadata/merge-dialog";
@@ -86,6 +86,7 @@ import { type JSONSchemaObject, resolveSchema } from "@/components/schema-form/s
 import { SchemaForm } from "@/components/schema-form/schema-form";
 import { useConfig } from "@/hooks/use-config"; // (fork)
 import { extractErrorMessage } from "@/lib/api-error";
+import { trailerOrigin } from "@/lib/media/trailer-origin"; // (fork)
 import { confirm } from "@/lib/confirm";
 import { USER_TAG_FACET_LIST } from "@/lib/facets";
 import { LOCKABLE_FIELDS } from "@/lib/media/metadata-fields";
@@ -513,6 +514,7 @@ function TitleDetailPage() {
   const trailerUrl = item.discarded_at
     ? null
     : (data.trailer_local_url ?? item.trailer_url ?? null);
+  const trailerNote = item.discarded_at ? null : trailerOrigin(item.trailer_url); // (fork)
   const hasExtrafanart = item.extrafanart && item.extrafanart.length > 0;
   const runtime = formatRuntime(item.runtime);
 
@@ -591,6 +593,21 @@ function TitleDetailPage() {
         <IconPlayerPlay size={28} />
       </HintedActionIcon>
     ) : null;
+  // (fork) 备用来源的预告标出处
+  const trailerOriginBadge = trailerNote ? (
+    <Badge
+      size="sm"
+      variant="filled"
+      color="dark"
+      style={{ position: "absolute", left: 8, bottom: 8, zIndex: 1, textTransform: "none" }}
+    >
+      {trailerNote.kind === "javdb"
+        ? t("detail.trailerFromJavdb")
+        : trailerNote.lines
+          ? t("detail.trailerFromArchiveLines", { lines: trailerNote.lines })
+          : t("detail.trailerFromArchive")}
+    </Badge>
+  ) : null;
 
   // (fork) 可用/总数: 只显示能加载的图, 下不到的不出框.
   const stills = (
@@ -790,6 +807,7 @@ function TitleDetailPage() {
                   }}
                 />
                 {trailerPlayButton}
+                {trailerOriginBadge}
               </>
             ) : (
               <div
@@ -1007,7 +1025,17 @@ function TitleDetailPage() {
           )}
           {data.completeness != null && data.completeness.length > 0 && (
             <FieldBlock label={t("completeness.detailTitle")}>
-              <CompletenessDetail entries={data.completeness} />
+              <SourceGapCompleteness
+                metadataId={id}
+                entries={data.completeness}
+                onOpenRecords={() =>
+                  void navigate({
+                    to: ".",
+                    search: (prev) => ({ ...prev, tab: "records" }),
+                    replace: true,
+                  })
+                }
+              />
             </FieldBlock>
           )}
           {item.source_urls && Object.keys(item.source_urls).length > 0 && (
@@ -1154,6 +1182,7 @@ function TitleDetailPage() {
         }
         records={
           <>
+            <SourceGapPanel metadataId={id} />
             <LineagePanel metadataId={id} />
             <PinnedUrlsPanel metadataId={id} />
             <OutputsPanel metadataId={id} />

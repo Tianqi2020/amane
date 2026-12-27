@@ -64,6 +64,7 @@ from .series_folder_reviews import router as series_folder_reviews_router
 from .series_shelf import router as series_shelf_router  # (fork)
 from .site_cookies import router as site_cookies_router
 from .site_pauses import router as site_pauses_router
+from .source_gaps import router as source_gaps_router
 from .sources import router as sources_router
 from .sr import router as sr_router
 from .startup import router as startup_router  # (fork)
@@ -90,6 +91,7 @@ router.include_router(config_router)
 router.include_router(site_cookies_router)
 router.include_router(site_pauses_router)
 router.include_router(online_backfill_router)  # (fork)
+router.include_router(source_gaps_router)  # (fork)
 router.include_router(connections_router)
 router.include_router(cleanup_router)
 router.include_router(legacy_cleanup_router)
