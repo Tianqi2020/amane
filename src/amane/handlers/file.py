@@ -64,6 +64,7 @@ from ..media.rejections import release_scope  # (fork)
 from ..media.resource_store import VIDEO_KIND, internal_url_hash
 from ..media.still_choice import with_whole_sets  # (fork)
 from ..media.trailer_retention import schedule_trailer_sweep, sweep_test_mode_state
+from ..media.video_probe import mediainfo_xml  # (fork)
 from ..net.http import WebClient
 from ..observability.models import OrganizeConflict, OrganizeConflictReason
 from ..observability.provenance import ProvenanceStage
@@ -93,6 +94,8 @@ from ..organize.misfit import is_misfit, is_series_entry
 from ..organize.path_templates import (
     missing_template_fields,
     missing_template_fields_error,
+    normalize_link_template,
+    resolve_companion_paths,
     single_library_series_template_error,
 )
 from ..organize.worklog import OrganizeWorklog, RemainingFile, WorkResult, pending_has
@@ -787,6 +790,220 @@ class FileOperationsResult:
     """覆盖前把现有 NFO 另存成了 ``X.nfo.<sha12>.bak`` (已有 ``.bak`` 且内容不同、现有 NFO 又不是 Amane 写的)."""
 
 
+async def _place_images(
+    metadata: Metadata,
+    resource_store: ResourceStore,
+    web_client: WebClient | None,
+    paths: ResolvedPaths,
+    config: HotSettings | None,
+    copy_resources: Sequence[DownloadableResource] | None,
+    *,
+    file_info: FileInfo,
+    watermark_dir: Path | None,
+    library: Library | None,
+    trash_batch: TrashBatch | None,
+    source_video: Path,
+    source_library: Library | None,
+    legacy_context: LegacyContext | None,
+    actor_genders: Mapping[str, ActorGender] | None,
+) -> list[str]:
+    """把图片与预告片放到 ``paths``, 返回改用源目录旧资源的类别."""
+    logger.debug("downloading images via store", number=metadata.number)
+    kinds = set(copy_resources) if copy_resources is not None else set(DownloadableResource)
+    # 第一层: 整理时补下载的图包同样要记下载记录, 带上这部片与各网址出自的站 (从库里的各站快照得出)
+    with (
+        resource_context(
+            subject_kind="movie",
+            subject_key=metadata.number,
+            metadata_id=metadata.id,
+            task_id=get_task_id(),
+            sites=sites_from_raw(metadata.raw),
+        ),
+        release_scope(metadata.release),
+    ):  # (fork)
+        return await _download_images_via_store(
+            metadata,
+            resource_store,
+            web_client,
+            paths,
+            config,
+            kinds,
+            file_info=file_info,
+            content_type=metadata.content_type,
+            watermark_dir=watermark_dir,
+            library=library,
+            trash_batch=trash_batch,
+            source_video=source_video,
+            source_library=source_library,
+            legacy_context=legacy_context,
+            actor_genders=actor_genders,
+        )
+
+
+async def _place_nfo(
+    media_file: MediaFile,
+    metadata: Metadata,
+    paths: ResolvedPaths,
+    file_info: FileInfo,
+    config: HotSettings | None,
+    *,
+    library_root: Path | None,
+    actor_genders: dict[str, ActorGender] | None,
+    nfo_names: Callable[[], Awaitable[NfoView]] | None,
+) -> tuple[bool, str | None]:
+    """按设置备份旧 NFO 再写; 返回 (是不是另存了一份备份, 没写成的原因)."""
+    nfo_options = config.nfo if config is not None else NfoConfig()
+    nfo_error: str | None = None
+    nfo_extra_backup = False
+    nfo_backup = NfoBackup(NfoBackupOutcome.NONE)
+    if nfo_options.backup_existing:
+        try:
+            nfo_backup = await backup_nfo(
+                paths.nfo, library_root=library_root, is_amane_output=outputs.is_recorded_file
+            )
+        except OSError as exc:  # (fork) 旧 NFO 备份不了就不覆盖
+            nfo_error = nfo_backup_failed(paths.nfo, exc)
+        nfo_extra_backup = nfo_backup.outcome is NfoBackupOutcome.EXTRA_BACKUP
+    # 第三层依据: 这份 NFO 依据的值 / 来源 / 设置 (读不到第二层时为空, 不挡写盘).
+    view = await nfo_names() if nfo_names is not None else NfoView(metadata, actor_genders)  # (fork)
+    basis = await basis_for(view.metadata, nfo_options, view.actor_genders)
+    if nfo_error is None:
+        nfo_failures: list[Exception] = []
+        with output_owner(basis=basis):
+            written = await write_nfo_file(
+                view.metadata,
+                paths.nfo,
+                nfo_options,
+                has_subtitle=file_info.has_subtitle,
+                definition_label=nfo_definition_label(file_info.definition, is_vr=metadata.vr),
+                frame_rate_label=frame_rate_label(media_file.video_frame_rate),
+                format3d=effective_format3d(media_file),
+                library_root=library_root,
+                actor_genders=view.actor_genders,
+                original_title=view.original_title,
+                on_error=nfo_failures.append,
+            )
+        if not written:
+            nfo_error = await undo_failed_nfo(paths.nfo, nfo_backup, nfo_failures, library_root=library_root)
+    return nfo_extra_backup, nfo_error
+
+
+async def write_companions(
+    repo: Repository,
+    media_file_id: int,
+    config: HotSettings,
+    resource_store: ResourceStore,
+    *,
+    web_client: WebClient | None = None,
+    safe_dirs: Sequence[Path] | None = (),
+    watermark_dir: Path | None = None,
+) -> str | None:
+    """在视频现在的位置写图片、NFO 与 MediaInfo XML, 不移动、不改名视频. 与整理写的同一套.
+
+    不用写时返回原因; 没写成抛异常.
+    """
+    media = await repo.get_media_file(media_file_id)
+    library = await repo.get_library(media.library_id) if media is not None else None
+    if media is None or library is None:
+        raise RuntimeError("片库里已经没有这个文件")
+    metadata = await repo.get_metadata(media.metadata_id) if media.metadata_id is not None else None
+    if metadata is None:
+        return "没有绑定影片资料, 没写刮削内容"
+    if normalize_link_template(library.link_template) is not None:
+        return "这个库配了链接模板, 没写刮削内容"
+    definition = await sync_effective_definition(repo, media, is_vr=metadata.vr)
+    file_info = replace(parse_file_info(media.path, has_subtitle=media.has_subtitle), definition=definition)
+    actor_genders = await repo.get_film_actor_genders(metadata)
+    video = Path(media.path)
+    paths = resolve_companion_paths(
+        library, metadata, video, file_info=file_info, safe_dirs=safe_dirs, actor_genders=actor_genders
+    )
+    write_nfo = library.write_nfo
+    keep_local = metadata.id is not None and await repo.keeps_local_image(metadata.id)
+    second = await second_copy_paths(
+        repo,
+        media,
+        metadata,
+        library,
+        paths,
+        file_info=file_info,
+        safe_dirs=safe_dirs,
+        actor_genders=actor_genders,
+    )
+    if second is not None:
+        paths = second.paths
+        write_nfo = write_nfo and not second.shares_nfo
+    if keep_local or second is not None:
+        config = config.model_copy(
+            update={"scraping": config.scraping.model_copy(update={"keep_existing_images": True})}
+        )
+    copy_resources = library.copy_resources
+    library_root = Path(library.root_for(media.path))
+    owner = output_owner(metadata_id=metadata.id, media_file_id=media.id, number=metadata.number, library_id=library.id)
+    prefer_token = PREFER_LOCAL_IMAGES.set(keep_local)
+    try:
+        with owner:
+            await _place_images(
+                metadata,
+                resource_store,
+                web_client,
+                paths,
+                config,
+                copy_resources,
+                file_info=file_info,
+                watermark_dir=watermark_dir,
+                library=library,
+                trash_batch=TrashBatch.start(TrashBatchKind.ORGANIZE),
+                source_video=video,
+                source_library=library,
+                legacy_context=None,
+                actor_genders=actor_genders,
+            )
+            if write_nfo:
+                _, error = await _place_nfo(
+                    media,
+                    metadata,
+                    paths,
+                    file_info,
+                    config,
+                    library_root=library_root,
+                    actor_genders=actor_genders,
+                    nfo_names=lambda: nfo_view(
+                        repo,
+                        config.name_zh,
+                        metadata,
+                        actor_genders,
+                        config.scraping.download_resources,
+                        set(copy_resources),
+                        list_sources=config.compilation.list_in_plot,
+                    ),
+                )
+                if error is not None:
+                    raise RuntimeError(error)
+            await _renew_mediainfo(video, library_root)
+    finally:
+        PREFER_LOCAL_IMAGES.reset(prefer_token)
+    if write_nfo and metadata.id is not None:
+        await record_provenance(repo, metadata.id, config, [ProvenanceStage.NFO_WRITE])
+    return None
+
+
+async def _renew_mediainfo(video: Path, library_root: Path) -> None:
+    """``<视频名>-mediainfo.xml`` 原来有才换成现在这个视频的, 旧的进回收目录."""
+    target = video.with_name(f"{video.stem}-mediainfo.xml")
+    if not await asyncio.to_thread(target.is_file):
+        return
+    text = await asyncio.to_thread(mediainfo_xml, video)
+    if text is None:
+        raise RuntimeError(f"读不出视频信息, 没更新 {target.name}")
+
+    def renew() -> None:
+        fsops.remove(target, library_root=library_root)
+        fsops.create(target, lambda: fsops.write_text_atomic(target, text), library_root=library_root)
+
+    await asyncio.to_thread(renew)
+
+
 @owned_by(
     lambda media_file, metadata, *_args, library=None, **_kw: OutputOwner(
         metadata_id=metadata.id,
@@ -855,36 +1072,22 @@ async def execute_file_operations(
     # 下载图片; 水印打在库路径副本上, 不能修改 Resource 原图.
     legacy_used: list[str] = []
     if download_images:
-        logger.debug("downloading images via store", number=metadata.number)
-        kinds = set(copy_resources) if copy_resources is not None else set(DownloadableResource)
-        # 第一层: 整理时补下载的图包同样要记下载记录, 带上这部片与各网址出自的站 (从库里的各站快照得出)
-        with (
-            resource_context(
-                subject_kind="movie",
-                subject_key=metadata.number,
-                metadata_id=metadata.id,
-                task_id=get_task_id(),
-                sites=sites_from_raw(metadata.raw),
-            ),
-            release_scope(metadata.release),
-        ):  # (fork)
-            legacy_used = await _download_images_via_store(
-                metadata,
-                resource_store,
-                web_client,
-                paths,
-                config,
-                kinds,
-                file_info=file_info,
-                content_type=metadata.content_type,
-                watermark_dir=watermark_dir,
-                library=library,
-                trash_batch=trash_batch,
-                source_video=source_path,
-                source_library=source_library,
-                legacy_context=legacy_context,
-                actor_genders=actor_genders,
-            )
+        legacy_used = await _place_images(
+            metadata,
+            resource_store,
+            web_client,
+            paths,
+            config,
+            copy_resources,
+            file_info=file_info,
+            watermark_dir=watermark_dir,
+            library=library,
+            trash_batch=trash_batch,
+            source_video=source_path,
+            source_library=source_library,
+            legacy_context=legacy_context,
+            actor_genders=actor_genders,
+        )
 
     # 发现字幕: 必须在视频移动前检查同目录.
     subtitles: list[Path] = []
@@ -946,37 +1149,16 @@ async def execute_file_operations(
 
         # 写入 NFO.
         if org_result.outcome is PlaceOutcome.PLACED and org_result.dest and write_nfo:
-            nfo_options = config.nfo if config is not None else NfoConfig()
-            nfo_backup = NfoBackup(NfoBackupOutcome.NONE)
-            if nfo_options.backup_existing:
-                try:
-                    nfo_backup = await backup_nfo(
-                        paths.nfo, library_root=library_root, is_amane_output=outputs.is_recorded_file
-                    )
-                except OSError as exc:  # (fork) 旧 NFO 备份不了就不覆盖
-                    nfo_error = nfo_backup_failed(paths.nfo, exc)
-                nfo_extra_backup = nfo_backup.outcome is NfoBackupOutcome.EXTRA_BACKUP
-            # 第三层依据: 这份 NFO 依据的值 / 来源 / 设置 (读不到第二层时为空, 不挡写盘).
-            view = await nfo_names() if nfo_names is not None else NfoView(metadata, actor_genders)  # (fork)
-            basis = await basis_for(view.metadata, nfo_options, view.actor_genders)
-            if nfo_error is None:
-                nfo_failures: list[Exception] = []
-                with output_owner(basis=basis):
-                    written = await write_nfo_file(
-                        view.metadata,
-                        paths.nfo,
-                        nfo_options,
-                        has_subtitle=file_info.has_subtitle,
-                        definition_label=nfo_definition_label(file_info.definition, is_vr=metadata.vr),
-                        frame_rate_label=frame_rate_label(media_file.video_frame_rate),
-                        format3d=effective_format3d(media_file),
-                        library_root=library_root,
-                        actor_genders=view.actor_genders,
-                        original_title=view.original_title,
-                        on_error=nfo_failures.append,
-                    )
-                if not written:
-                    nfo_error = await undo_failed_nfo(paths.nfo, nfo_backup, nfo_failures, library_root=library_root)
+            nfo_extra_backup, nfo_error = await _place_nfo(
+                media_file,
+                metadata,
+                paths,
+                file_info,
+                config,
+                library_root=library_root,
+                actor_genders=actor_genders,
+                nfo_names=nfo_names,
+            )
 
         # 字幕按模板落到 video_dest 侧.
         if org_result.outcome is PlaceOutcome.PLACED and org_result.dest and library is not None and subtitles:

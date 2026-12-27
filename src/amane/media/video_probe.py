@@ -171,3 +171,14 @@ def media_report(path: Path, shown: str) -> str | None:
         text = _WHOLE_FILE_FACTS.sub("", f"{text}\n").strip()
     text, named = _REPORT_PATH.subn(lambda found: f"{found[1]}{shown}", text)
     return text if named else f"{shown}\n{text}"
+
+
+def mediainfo_xml(path: Path) -> str | None:
+    """(fork) (同步) MediaInfo 的 XML 全量报告 (``-mediainfo.xml`` 的格式); 读不出返回 ``None``."""
+    try:
+        text = MediaInfo.parse(str(path), output="XML", full=True)
+    except (OSError, RuntimeError, ValueError) as exc:
+        task_issues.warn("生成 MediaInfo XML", path.name, exc)
+        logger.warning("media info xml failed", path=str(path), exc_info=True)
+        return None
+    return text.strip() + "\n" if isinstance(text, str) and text.strip() else None

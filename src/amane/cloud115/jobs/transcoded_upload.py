@@ -17,9 +17,8 @@ from ...config.manager import DiscardPackKind
 from ...db.cloud115_models import Cloud115JobProblem
 from ...library.pack_io import MEDIA_NAME
 from ...library.pack_locate import recorded_name
-from ...library.rar import RarError
-from ...media.packs import PackJob, pack_files
 from ...media.video_probe import media_report, probe_video_size
+from ...transcode.records import turn_of
 from ..budget import space_needed
 from ..parts import is_fix
 from ..repack.inspect import DurationRule
@@ -27,12 +26,12 @@ from ..versions import Versions
 from .records import JobFile, JobTrouble, ensure_free, plan_of
 from .sending import Outgoing, Sender
 from .source import provenance
+from .turn_upload import TurnUpload, pack_once
 
 if TYPE_CHECKING:
     from collections.abc import Collection
 
     from ...db.cloud115_models import Cloud115Job
-    from ...db.models import DiscardPack
     from ...db.repository import Repository
     from ...db.transcode_models import TranscodeJob
     from ...parsing import VideoSize
@@ -47,13 +46,19 @@ _GB = 1024**3
 async def upload_transcoded(job: Cloud115Job, ctx: JobContext) -> None:
     assert job.id is not None
     sender = Sender(job, ctx)
-    rows = [row for row in await ctx.repo.transcodes_unsent(job.match_key) if row.variant == job.variant]
+    rows = [row for row in await ctx.repo.transcodes_to_send(job.match_key) if row.variant == job.variant]
     files = plan_of(job).files
     total = sum(row.output_size or 0 for row in rows) + sum(item.size for item in files)
     await ctx.repo.cloud115_change_job(job.id, size=total)
     for row in rows:
         await ensure_free(ctx.repo, job.number, [row.output or ""])
-        files.append(await _send(row, job, ctx, sender))
+        if turn_of(row).stage is None:
+            files.append(await _send(row, job, ctx, sender))
+        else:
+            picture = await probe_video_size(Path(row.output)) if row.output is not None else None
+            turn = TurnUpload(row, job, ctx, sender, await _source(row, job, ctx, picture))
+            await turn.run()
+            files += turn.sent
         plan = plan_of(job).model_copy(update={"files": files})
         await ctx.repo.cloud115_change_job(job.id, plan=plan.model_dump(mode="json"))
 
@@ -74,7 +79,10 @@ async def _send(row: TranscodeJob, job: Cloud115Job, ctx: JobContext, sender: Se
         )
     async with ctx.space.reserve(need):
         path = ctx.work / str(row.id) / names[0]
-        pack = await _pack(output, path, job, ctx)
+        report = await asyncio.to_thread(media_report, output, output.name)
+        media = [(MEDIA_NAME, f"{report}\n".encode())] if report is not None else []
+        members = ((output.name, output), *media)
+        pack = await pack_once(path, DiscardPackKind.ARCHIVE, members, None, job, ctx)
         assert pack.id is not None and pack.size is not None and pack.sha1 is not None
         film = await sender.film_folders(source)
         sent = await sender.send(
@@ -112,32 +120,6 @@ async def _source(row: TranscodeJob, job: Cloud115Job, ctx: JobContext, picture:
         seconds=picture.duration if picture is not None else None,
         rule=DurationRule(video.duration_tolerance_percent, video.duration_tolerance_minutes),
     )
-
-
-async def _pack(output: Path, path: Path, job: Cloud115Job, ctx: JobContext) -> DiscardPack:
-    """打包. 上次已经打好的直接用."""
-    written = await ctx.repo.cloud115_registered_pack(str(path))
-    if written is not None and await asyncio.to_thread(_size, path) == written.size:
-        return written
-    discard = ctx.hot.discard
-    if discard.key_id_for(discard.password_for(DiscardPackKind.ARCHIVE)) is None:
-        raise JobTrouble(
-            Cloud115JobProblem.NO_PASSWORD, "还没设置压缩包的密码: 先在「设置 › 账号与密钥 › 压缩包密码」里填好默认密码"
-        )
-    report = await asyncio.to_thread(media_report, output, output.name)
-    media = [(MEDIA_NAME, f"{report}\n".encode())] if report is not None else []
-    await asyncio.to_thread(shutil.rmtree, path.parent, ignore_errors=True)
-    task = PackJob(
-        DiscardPackKind.ARCHIVE, path, ((output.name, output), *media), job.number, job.variant, root=ctx.work.parent
-    )
-    try:
-        async with ctx.disk:
-            await pack_files(ctx.repo, discard, [task])
-    except (RarError, OSError) as exc:
-        raise JobTrouble(Cloud115JobProblem.BAD_ARCHIVE, f"{output.name}: {exc}") from exc
-    written = await ctx.repo.cloud115_registered_pack(str(path))
-    assert written is not None
-    return written
 
 
 async def drop_unsent_packs(repo: Repository, folder: Path) -> None:

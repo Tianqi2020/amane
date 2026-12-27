@@ -22,6 +22,7 @@ import structlog
 
 from ...db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobProblem, Cloud115JobStatus
 from ...net.mihomo_line import LineError
+from ...transcode.records import turn_of
 from ..api import Cloud115Error, LoginLost, Rejected, Unreachable, stop_reason
 from ..backoff import Backoff, pause
 from ..classify import Classifier, match_key
@@ -394,13 +395,17 @@ class JobService:
                 await self.add_upload(film)
 
     async def _queue_transcoded(self) -> None:
-        """设置里开着时, 换进片库的转码成品自动排队, 每换一次只排一次."""
+        """设置里开着时, 要传的转码成品与换下的旧文件自动排队, 每到该传的一步只排一次."""
         if not self._hot().transcode.upload_replaced:
             return
         asked = await self._repo.cloud115_jobs_asked(Cloud115JobKind.TRANSCODED)
-        for row in await self._repo.transcodes_unsent():
+        for row in await self._repo.transcodes_to_send():
             last = asked.get((row.match_key, row.variant))
-            if row.number is not None and row.replaced_at is not None and (last is None or last < row.replaced_at):
+            turn = turn_of(row)
+            since = turn.moved_at if turn.stage is not None else row.replaced_at
+            if turn.back or turn.problem:
+                continue
+            if row.number is not None and since is not None and (last is None or _utc(last) < _utc(since)):
                 kind = Cloud115JobKind.TRANSCODED
                 await self.add(Cloud115Job(kind=kind, number=row.number, variant=row.variant, match_key=row.match_key))
 
@@ -635,3 +640,7 @@ class JobService:
     def _clear_alert(self) -> None:
         if self._alerts is not None:
             self._alerts.clear(_ALERT)
+
+
+def _utc(moment: datetime) -> datetime:
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)

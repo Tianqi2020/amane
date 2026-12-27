@@ -236,6 +236,12 @@ class TranscodeRepoMixin(RepositoryMixinBase):
             stmt = select(folder).where(folder != "", col(TranscodeJob.id) != besides)
             return {str(item) for item in (await session.exec(stmt)).all() if item}
 
+    async def transcodes_using(self, source: str, *, besides: int) -> list[TranscodeJob]:
+        """用同一个原档的别的件."""
+        async with self._session() as session:
+            stmt = select(TranscodeJob).where(col(TranscodeJob.source) == source, col(TranscodeJob.id) != besides)
+            return list((await session.exec(stmt)).all())
+
     async def move_transcode_source(self, old: str, new: str) -> None:
         """原档搬了位置: 还没换进片库的跟着改."""
         async with self._write_session() as session:

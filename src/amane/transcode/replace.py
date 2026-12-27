@@ -220,7 +220,11 @@ class Replacer:
             check = restorable if back else partial(replaceable, rule=self._rule)
             source, sha1 = await check(self._repo, job, media)
             await ensure_free(self._repo, job.number, [media.path])
-            kept = await within(partial(self._free_kept, job.number or path.stem, path), path=self._keep)
+            turn = plan_of(job).turn
+            saved = None
+            if not back and turn is not None and turn.stage is not None:  # 旧的已经存好在那里
+                saved = next((Path(item.path) for item in turn.files if item.video), None)
+            kept = saved or await within(partial(self._free_kept, job.number or path.stem, path), path=self._keep)
             swap = await within(partial(self._places, path, source, kept, root, back=back), path=path)
             job = await self._save(job, swap)
             try:

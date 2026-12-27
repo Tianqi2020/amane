@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import errno
-import os
 import json
+import os
 import shutil
 import time
 import uuid
@@ -634,6 +634,7 @@ def _flush(path: Path) -> None:
     """(同步) 把文件内容真正写到硬盘."""
     with path.open("rb+") as handle:
         os.fsync(handle.fileno())
+
 
 def _size(path: Path) -> int | None:
     try:

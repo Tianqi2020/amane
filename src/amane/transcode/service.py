@@ -21,12 +21,13 @@ import structlog
 
 from ..cloud115.holds import HoldsUnavailable
 from ..concurrency.detached import Stalled, within
-from ..db.transcode_models import TranscodeProblem, TranscodeStatus, TranscodeStep
+from ..db.transcode_models import TranscodeProblem, TranscodeStatus, TranscodeStep, TurnStage
 from ..dependencies.fetch import FetchError, WebFetch
 from ..dependencies.programs import ProgramError
 from ..library.journal import get_journal
 from .compare import compare, library_score
 from .folders import BadFolder, outside_libraries
+from .follow import Follower
 from .gpu import GpuTurn
 from .intake import Intake
 from .memory import free_memory
@@ -174,14 +175,17 @@ class TranscodeService:
         self._progress = Progress()
         self.phase = TranscodePhase.IDLE
         self.intake = Intake(repo, hot, data_dir)
+        self.follower = Follower(repo, hot, alerts=alerts)
 
     # --- 生命周期 ---
 
     def start(self) -> None:
         if self._loop_task is None:
             self._loop_task = asyncio.create_task(self._loop())
+            self.follower.start()
 
     async def aclose(self) -> None:
+        await self.follower.aclose()
         task, self._loop_task = self._loop_task, None
         if task is not None:
             task.cancel()
@@ -247,9 +251,20 @@ class TranscodeService:
             return False
         if await _look(Path(row.source)) != (row.source_size, row.source_mtime_ns):
             return False
+        await self._drop_turn(job_id)
         await self._repo.change_transcode_job(job_id, status=TranscodeStatus.PENDING, verdict=None, finished_at=None)
         self.wake()
         return True
+
+    async def _drop_turn(self, job_id: int) -> None:
+        """重新做的一件: 还没换进片库的替换不算数了, 以后要再点「替换」."""
+        await self._repo.change_transcode_turn(
+            job_id,
+            frm=(TurnStage.SAVING, TurnStage.SAVED, TurnStage.ARCHIVED),
+            stage=None,
+            back=False,
+            task_id=None,
+        )
 
     async def drop_output(self, job_id: int) -> bool:
         """换进片库以后不传 115, 删掉输出文件夹里的那一份. 没删的返回假."""
@@ -269,6 +284,7 @@ class TranscodeService:
             return False
         if placed and restart and not await self._drop_result(row):
             return False
+        await self._drop_turn(job_id)
         plan = plan_of(row)
         was = (row.source_size, row.source_mtime_ns)
         if row.problem == TranscodeProblem.GONE and (now := await _look(Path(row.source))) and now != was:
