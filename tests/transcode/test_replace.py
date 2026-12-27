@@ -827,7 +827,7 @@ async def test_a_slow_copy_that_progresses_is_not_given_up(
     real_copy, real_rename = fsops.staged_copy, Path.rename
 
     def rename(self: Path, target: Path) -> Path:
-        if self.name.endswith(".amane-old"):
+        if self.name.endswith(".amane-old") and Path(target).resolve().is_relative_to(shelf.keep.resolve()):
             raise OSError(errno.EXDEV, "跨盘")
         return real_rename(self, target)
 
