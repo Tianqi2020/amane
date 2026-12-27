@@ -37,7 +37,7 @@ from amane.transcode.encoder import Tools
 from amane.transcode.gpu import GpuTurn
 from amane.transcode.intake import TAKEN_FOLDER
 from amane.transcode.process import ToolFailed
-from amane.transcode.records import Compared, TranscodePlan, TranscodeTrouble, TranscodeWaits, plan_of
+from amane.transcode.records import Compared, TranscodePlan, TranscodeTrouble, plan_of
 from amane.transcode.runner import Hung, Progress, Source, Transcoder
 from amane.transcode.service import WORK_FOLDER, TranscodePhase, TranscodeService, TranscodeStop, in_hours
 from amane.transcode.sources import fetched_jobs
@@ -401,17 +401,12 @@ async def test_pause_survives_a_restart_and_cancel_removes_the_files(bench: Benc
 
 
 async def test_records_why_one_did_not_work_and_goes_on(bench: Bench) -> None:
-    later = TranscodeWaits()
-    bench.work.fails = {
-        "BBB-002": TranscodeTrouble(TranscodeProblem.MISMATCH, "少了 3 帧"),
-        "CCC-003": later,
-    }
-    broken, held, fine = await bench.add("BBB-002", "CCC-003", "DDD-004")
+    bench.work.fails = {"BBB-002": TranscodeTrouble(TranscodeProblem.MISMATCH, "少了 3 帧")}
+    broken, fine = await bench.add("BBB-002", "DDD-004")
     bench.work.release.set()
     await bench.settled(fine, TranscodeStatus.DONE)
-    broken, held = [await bench.status(job) for job in (broken, held)]
+    broken = await bench.status(broken)
     assert (broken.status, broken.detail) == (TranscodeStatus.PROBLEM, "少了 3 帧")
-    assert (held.status, held.problem) == (TranscodeStatus.WAITING, TranscodeProblem.HELD)
 
 
 @pytest.mark.parametrize("case", ["fine", "no_restart", "source_changed", "output_changed", "replaced"])

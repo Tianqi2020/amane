@@ -72,7 +72,6 @@ class _Run:
     images_cached: int = 0
     images_not_found: int = 0
     consecutive_failures: int = 0
-    held: int = 0  # (fork) 暂停处理而不下图的作品数
     warnings: list[str] = field(default_factory=list)  # (fork) 没查成 / 没做成的步骤
     image_errors: int = 0  # (fork) 下图出错的作品数
     image_failures: int = 0
@@ -300,7 +299,6 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
             mgstage_merged=run.mgstage.merged,
             mgstage_failed=run.mgstage.failed,
             images_cached=run.images_cached,
-            held=run.held,
             images_not_found=run.images_not_found,
             kind_counts=dict(report.kinds),
             kind_changed=report.changed,
@@ -475,11 +473,7 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
         for site, works in groups:
             # 同号只下一次: 几部同时下时两份同号作品会同时写一个目录.
             todo: dict[str, SeriesWork] = {}
-            on_hold = await self._repo.held_numbers([work.number for work in works])  # (fork) 暂停处理的不下图
-            run.held += len(on_hold)
             for work in works:
-                if work.number in on_hold:
-                    continue
                 owned = library.get(work.number.upper())
                 if (owned is None or owned.cover_url is None) and work.number not in todo:
                     todo[work.number] = work

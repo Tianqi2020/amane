@@ -11,13 +11,12 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from ..cloud115.holds import HoldsUnavailable
 from ..concurrency.detached import Stalled
 from ..db.models import TaskStatus, TaskType, is_cancel_error
 from ..db.transcode_models import TurnStage
 from ..handlers.models import TranscodeReplacePayload
 from ..scheduler.interactive import interactive_priority
-from .records import TranscodeWaits, ensure_free, turn_of
+from .records import turn_of
 from .turn import clear_local
 
 if TYPE_CHECKING:
@@ -64,7 +63,7 @@ class Follower:
         for job in await self._repo.transcodes_turning():
             try:
                 await self._follow(job)
-            except TranscodeWaits, HoldsUnavailable, Stalled:
+            except Stalled:
                 continue  # 过后再看
             except Exception:
                 logger.exception("following a replacement failed", job=job.id)
@@ -99,7 +98,6 @@ class Follower:
                 job.id, frm=(turn.stage,), problem="做了几次都没做成, 看任务结果, 处理好后点「接着做」"
             )
             return
-        await ensure_free(self._repo, job.number, [job.source])  # 暂停处理的过后再排
         payload = TranscodeReplacePayload(job_ids=[job.id], restore=turn.back)
         priority = interactive_priority(self._hot(), TaskType.TRANSCODE_REPLACE)
         queued = await self._repo.create_task(TaskType.TRANSCODE_REPLACE, payload, priority=priority)

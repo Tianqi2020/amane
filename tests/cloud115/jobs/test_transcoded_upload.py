@@ -16,7 +16,6 @@ from amane.cloud115.classify import match_key
 from amane.cloud115.jobs.records import CloudFile, JobFile, JobPlan, plan_of
 from amane.config.manager import DiscardConfig
 from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobProblem, Cloud115JobStatus
-from amane.db.repos import HoldEntry
 from amane.db.transcode_models import (
     SavedFile,
     TranscodeJob,
@@ -207,7 +206,6 @@ async def test_a_canceled_upload_is_not_queued_again(bench: JobBench, tmp_path: 
         ("changed", Cloud115JobProblem.PACK_MISSING),
         ("password", Cloud115JobProblem.NO_PASSWORD),
         ("space", Cloud115JobProblem.NO_SPACE),
-        ("held", Cloud115JobProblem.HELD),
     ],
 )
 async def test_stops_before_sending(
@@ -224,8 +222,6 @@ async def test_stops_before_sending(
         bench.hot = bench.hot.model_copy(update={"discard": discard})
     elif case == "space":
         monkeypatch.setattr("amane.cloud115.jobs.service.local_limit", lambda *_: 10)
-    else:
-        await bench.repo.add_processing_holds([HoldEntry("ABC-123")])
 
     job = await bench.settled(await _queue(bench))
 
@@ -345,11 +341,11 @@ async def test_a_failed_transfer_is_told_once_and_retried_on_request(bench: JobB
     turn = turn_of(await _now(bench, row))
     assert turn.stage == TurnStage.SAVED and "传到 115 没成" in turn.problem
     await bench.service._queue_transcoded()
-    assert turn_of(await _now(bench, row)).asked_at is None
+    assert turn_of(await _now(bench, row)).asked_at == turn.asked_at, "有问题的不自动再排"
 
     await bench.repo.change_transcode_turn(row.id or 0, frm=None, problem="", moved_at=datetime.now(UTC))
     await bench.service._queue_transcoded()
-    assert turn_of(await _now(bench, row)).asked_at is not None
+    assert turn_of(await _now(bench, row)).asked_at not in (None, turn.asked_at)
 
 
 @pytest.mark.parametrize("lost", ["old", "new"])

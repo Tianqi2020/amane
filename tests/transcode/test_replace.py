@@ -19,7 +19,6 @@ import pytest_asyncio
 from amane.concurrency import detached
 from amane.config import HotSettings
 from amane.db.cloud115_models import Cloud115Original, Cloud115OriginalStatus
-from amane.db.repos import HoldEntry
 from amane.db.transcode_models import (
     ReplaceRule,
     TranscodeJob,
@@ -136,6 +135,11 @@ def _but_saved(shelf: Shelf) -> dict[str, bytes]:
     return {name: data for name, data in shelf.files().items() if not name.startswith("keep/")}
 
 
+def _but_trash(shelf: Shelf) -> dict[str, bytes]:
+    """除开回收目录: 旧文件已经存到本机, 片库里换下来的那份进回收目录."""
+    return {name: data for name, data in shelf.files().items() if TRASH_DIRNAME not in name}
+
+
 @pytest.mark.parametrize("suffix", [".mp4", ".mkv"])
 async def test_swaps_and_keeps_the_old_one(shelf: Shelf, suffix: str) -> None:
     shelf.output = shelf.output.rename(shelf.output.with_suffix(suffix))
@@ -143,7 +147,7 @@ async def test_swaps_and_keeps_the_old_one(shelf: Shelf, suffix: str) -> None:
     result = await shelf.replace(job)
 
     assert result.success and result.result is not None and result.result.replaced == 1
-    assert shelf.files() == {
+    assert _but_trash(shelf) == {
         f"lib/ABC-123/ABC-123{suffix}": NEW,
         "lib/ABC-123/ABC-123.nfo": b"nfo",
         "keep/ABC-123/ABC-123.mp4": OLD,
@@ -234,13 +238,6 @@ async def test_a_repacked_original_must_be_verified_first(shelf: Shelf, status: 
     assert result.success is (status is Cloud115OriginalStatus.VERIFIED)
 
 
-async def test_held_films_are_not_replaced(shelf: Shelf) -> None:
-    await shelf.repo.add_processing_holds([HoldEntry("ABC-123")])
-    result = await shelf.replace(await shelf.job())
-    assert result.result is not None and (result.result.held, result.result.replaced) == (1, 0)
-    assert shelf.files() == UNTOUCHED
-
-
 @pytest.mark.parametrize("folder", ["", "nowhere", "lib"])
 async def test_needs_a_folder_outside_the_library(shelf: Shelf, folder: str) -> None:
     shelf.hot.transcode.replaced_folder = str(shelf.library.parent / folder) if folder else ""
@@ -312,7 +309,7 @@ async def test_continues_after_an_interruption(shelf: Shelf, interrupted: Callab
     job = await shelf.job(plan=TranscodePlan(compare=compared, swap=swap).model_dump(mode="json"))
     result = await shelf.replace(job)
     assert result.success, result.result
-    assert shelf.files() == UNTOUCHED | {"lib/ABC-123/ABC-123.mp4": NEW, "keep/ABC-123/ABC-123.mp4": OLD}
+    assert _but_trash(shelf) == UNTOUCHED | {"lib/ABC-123/ABC-123.mp4": NEW, "keep/ABC-123/ABC-123.mp4": OLD}
 
 
 async def test_tries_again_to_move_the_old_file_away(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -373,13 +370,9 @@ async def _kept_is_gone(shelf: Shelf, _job: TranscodeJob) -> None:
     (shelf.keep / "ABC-123" / "ABC-123.mp4").unlink()
 
 
-async def _held(shelf: Shelf, _job: TranscodeJob) -> None:
-    await shelf.repo.add_processing_holds([HoldEntry("ABC-123")])
-
-
 @pytest.mark.parametrize(
     ("change", "says"),
-    [(_library_changed, "片库里的文件又变过"), (_kept_is_gone, "旧文件不在了"), (_held, "")],
+    [(_library_changed, "片库里的文件又变过"), (_kept_is_gone, "旧文件不在了")],
 )
 async def test_does_not_put_back_blindly(
     shelf: Shelf, change: Callable[[Shelf, TranscodeJob], Awaitable[None]], says: str
@@ -390,7 +383,7 @@ async def test_does_not_put_back_blindly(
     before = shelf.files()
     result = await shelf.replace(job, restore=True)
     assert result.result is not None and result.result.replaced == 0
-    assert (result.result.held, len(result.result.problems)) == ((1, 0) if not says else (0, 1))
+    assert len(result.result.problems) == 1
     assert says in "".join(result.result.problems)
     assert shelf.files() == before and (await shelf.now(job)).replaced_at is not None
 
@@ -590,7 +583,7 @@ async def test_an_unresponsive_drive_leaves_the_replacement_unfinished(
     result = await shelf.replace(job)
 
     assert result.success, result.result
-    assert shelf.files() == UNTOUCHED | {"lib/ABC-123/ABC-123.mp4": NEW, "keep/ABC-123/ABC-123.mp4": OLD}
+    assert _but_trash(shelf) == UNTOUCHED | {"lib/ABC-123/ABC-123.mp4": NEW, "keep/ABC-123/ABC-123.mp4": OLD}
     row = await shelf.now(job)
     assert row.replaced_at is not None and plan_of(row).swap is None
 
@@ -671,7 +664,7 @@ async def test_a_half_copy_that_cannot_be_removed_stays_on_record(
 
     monkeypatch.undo()
     assert (await shelf.replace(job)).success
-    assert shelf.files() == UNTOUCHED | {"lib/ABC-123/ABC-123.mp4": NEW, "keep/ABC-123/ABC-123.mp4": OLD}
+    assert _but_trash(shelf) == UNTOUCHED | {"lib/ABC-123/ABC-123.mp4": NEW, "keep/ABC-123/ABC-123.mp4": OLD}
 
 
 async def test_the_record_stays_where_another_task_put_it(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -855,7 +848,7 @@ async def test_a_slow_copy_that_progresses_is_not_given_up(
     monkeypatch.setattr(fsops, "staged_copy", copy)
     result = await shelf.replace(job)
     assert result.success, result.result
-    assert shelf.files() == UNTOUCHED | {"lib/ABC-123/ABC-123.mp4": NEW, "keep/ABC-123/ABC-123.mp4": OLD}
+    assert _but_trash(shelf) == UNTOUCHED | {"lib/ABC-123/ABC-123.mp4": NEW, "keep/ABC-123/ABC-123.mp4": OLD}
 
 
 async def test_a_silent_keep_drive_is_blamed_by_name(

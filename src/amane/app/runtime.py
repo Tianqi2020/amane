@@ -131,7 +131,6 @@ from ..semantic import SemanticService
 from ..sources import RawPageStore, SourcesStore
 from ..sources.purge import SourcesPurger
 from .alerts import AlertBoard, corner_pending_listener, refresh_dependency_alerts
-from .holds_import import skip_while_holds_broken  # (fork)
 from .task_log_usage import TaskLogUsageCache  # (fork)
 
 if TYPE_CHECKING:
@@ -909,15 +908,10 @@ class AppRuntime:
             log_dir=self.config.cold.log_dir,
             get_hot=lambda: self.config.hot,
             on_groups_settled=settled_hooks(  # (fork) 先后与启动时相同 (app/bootstrap.py)
-                *(
-                    skip_while_holds_broken(self.repo, hook)
-                    for hook in (
-                        facet_rule_rerun.on_groups,
-                        post_batch_dedup.on_groups,
-                        OutputsStaleAuto(self.repo, facet_rule_rerun.underway).on_groups,
-                        request_on_groups,  # 空条目清理
-                    )
-                )
+                facet_rule_rerun.on_groups,
+                post_batch_dedup.on_groups,
+                OutputsStaleAuto(self.repo, facet_rule_rerun.underway).on_groups,
+                request_on_groups,  # 空条目清理
             ),
             on_groups_closing=post_batch_dedup.defer,  # (fork)
             extra_held_types=translation_gate().held_task_types,  # (fork) 翻译后端在等条件时纯翻译任务留队

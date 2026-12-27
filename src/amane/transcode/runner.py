@@ -45,7 +45,6 @@ from .records import (
     TranscodePlan,
     TranscodeTrouble,
     comment_for,
-    ensure_free,
     plan_of,
 )
 
@@ -183,7 +182,7 @@ class Transcoder:
     """外部程序写的临时文件带着它: 以前放下的进程可能还在写它自己那些, 重试不能用同样的名字."""
 
     async def run(self, job: TranscodeJob) -> TranscodeJob:
-        """做到放进输出文件夹为止. 转不了抛 ``TranscodeTrouble`` / ``TranscodeWaits``, 盘没有响应或读不到抛 ``Stalled``."""
+        """做到放进输出文件夹为止. 转不了抛 ``TranscodeTrouble``, 盘没有响应或读不到抛 ``Stalled``."""
         try:
             return await self._run(job)
         except TranscodeTrouble:
@@ -225,7 +224,6 @@ class Transcoder:
 
     async def _read(self, job: TranscodeJob) -> Source:
         path = Path(job.source)
-        await ensure_free(self.repo, job.number, [job.source])
         try:
             stat = await within(path.stat, path=path)
         except OSError as exc:
@@ -445,7 +443,6 @@ class Transcoder:
             path = self._chunk_path(first, kept.name if kept is not None else "")
             if kept is not None and kept.count == count and await asyncio.to_thread(_size, path) == kept.size:
                 continue
-            await ensure_free(self.repo, job.number, [job.source])
             self.progress.enter(Stage.ENCODING, done=first, total=source.frames.total)
             path = self._chunk_path(first)
             part = self.work / f"{first:09d}.{self._token}.part"
@@ -568,7 +565,6 @@ class Transcoder:
 
     async def _place(self, job: TranscodeJob, source: Source, joined: Path, target: Path) -> TranscodeJob:
         self.progress.enter(Stage.PLACING)
-        await ensure_free(self.repo, job.number, [job.source])
         sha1 = await progressing(partial(sha1_of, joined), patience=_READ_PATIENCE_S, path=joined)
         size = (await asyncio.to_thread(joined.stat)).st_size
         extras = await self._place_subtitles(source.path, target)

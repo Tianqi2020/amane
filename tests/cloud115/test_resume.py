@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from amane.config.manager import Cloud115Config
     from amane.db.repository import Repository
 
-pytestmark = [pytest.mark.asyncio(loop_scope="function"), pytest.mark.usefixtures("holds_ready")]
+pytestmark = [pytest.mark.asyncio(loop_scope="function")]
 
 Mode = Literal["copy", "move"]
 

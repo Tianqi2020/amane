@@ -55,7 +55,6 @@ export function useMovieMarks(
     ...phaseMarks(item.file_phase, t),
     performer_flag: performerFlagMark(item.performer_flag, "movie", t),
     compilation: compilationMark(item.compilation, t),
-    held: item.held && { label: t("hold.title") },
     ...(missing && { [missing.id]: missing.content }),
     discarded: item.discarded_at ? { label: t("discard.badge") } : null,
     vr: item.vr && { label: t("detail.fields.vr") },

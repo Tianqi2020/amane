@@ -7,8 +7,6 @@
 
 import asyncio
 import os
-import re
-import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -33,7 +31,6 @@ from .series_folder import folder_name_for, mismatched_folder, series_folder_app
 if TYPE_CHECKING:
     from ..config import HotSettings
     from ..db.models import DuplicateReview, Library, MediaFile, Metadata
-    from ..db.repos.unresolved import PreflightInputs
     from ..db.repository import Repository
 
 _ACTOR_PLACEHOLDERS = ("actor", "actors", "actress", "actresses")
@@ -43,7 +40,6 @@ YIELD_EVERY = 50
 
 
 class OrganizeGate(StrEnum):
-    PROCESSING_HOLD = "processing_hold"
     IDENTITY = "identity"
     DUPLICATE = "duplicate"
     SERIES_FOLDER = "series_folder"
@@ -123,48 +119,10 @@ def _root_keys(library: Library) -> tuple[str, ...]:
     return tuple(os.path.join(path_key(root), "") for root in library.roots)  # noqa: PTH118
 
 
-def _compact(text: str) -> str:
-    """只留字母数字并去掉 0: 分隔符和补零写法不同的番号, 压出来是一样的."""
-    return "".join(c for c in text if c.isalnum() and c != "0")
-
-
-def _hold_needles(keys: frozenset[str]) -> list[tuple[str, str, str]] | None:
-    """每个标记键的 (字母串, 数字串, 压紧写法); 认不出形状的返回 None (不预筛)."""
-    needles: set[tuple[str, str, str]] = set()
-    for key in keys:
-        if match := re.fullmatch(r"(?:fc2:|([a-z]+))-?0*([0-9]+)", key):
-            needles.add((match[1] or "", match[2], _compact(key.removeprefix("fc2:"))))
-        else:
-            return None
-    return sorted(needles)
-
-
-async def _may_be_held(repo: Repository, rows: PreflightInputs) -> list[int]:
-    """暂停标记的预筛 (只为快): 逐个解析全库番号与路径要十几秒. 宁可多认: 字母串与数字串同时出现, 或压紧写法出现
-    (系列名本身带数字的, 如 ``T28-430``), 都交给整理用的 ``held_media_ids`` 判."""
-    keys = await repo.processing_hold_keys()
-    if not keys:
-        return []
-    needles = _hold_needles(keys)
-    if needles is None:
-        return [f.id for f in rows.pending if f.id is not None]
-    out: list[int] = []
-    for media in rows.pending:
-        film = rows.films.get(media.metadata_id or 0)
-        text = unicodedata.normalize("NFKC", f"{media.number} {film.number if film else ''} {media.path}").casefold()
-        packed = _compact(text)
-        if media.id is not None and any(
-            (letters in text and digits in text) or compact in packed for letters, digits, compact in needles
-        ):
-            out.append(media.id)
-    return out
-
-
 async def organize_preflight(repo: Repository, hot: HotSettings) -> list[GateHit]:
     """还没整理过的文件里, 整理时会被待审项以外的门槛拦下的. 一个文件可以同时命中几道门."""
     rows = await repo.preflight_inputs()
     libraries = {lib.id: lib for lib in await repo.list_libraries() if lib.id is not None}
-    held = await repo.held_media_ids(await _may_be_held(repo, rows))
     used = {lib_id: _placeholders(lib) for lib_id, lib in libraries.items()}
     single_errors = {lib_id: single_library_series_template_error(lib) for lib_id, lib in libraries.items()}
     genders: Mapping[int, Mapping] = {}
@@ -208,9 +166,6 @@ async def organize_preflight(repo: Repository, hot: HotSettings) -> list[GateHit
             assert _media.id is not None and _film.id is not None
             hits.append(GateHit(gate, _film.id, _media.id, _film.number, _media.path, folder, series, detail))
 
-        if media.id in held:
-            hit(OrganizeGate.PROCESSING_HOLD)
-            continue
         if (media.id in rows.identity_files or film.id in rows.duration_films) and await identity_gate(repo, media):
             hit(OrganizeGate.IDENTITY)
         if hot.nfo.duplicate_check and film.id in rows.multi_file_films:

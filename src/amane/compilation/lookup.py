@@ -69,7 +69,7 @@ def unchecked_members(
 ) -> dict[str, str]:
     """片库影片的收录名单里, 还没到站点查过的番号 (比对键 -> 番号). 要知道它们的发售日, 才分得清谁收录谁.
 
-    名单里已经写着发售日的 (详情页) 不用查. ``skip``: 查过的与暂停处理的番号. 片库里有的也要查: 片库的日期与站点的常差几天, 不能拿来比先后.
+    名单里已经写着发售日的 (详情页) 不用查. ``skip``: 查过的番号. 片库里有的也要查: 片库的日期与站点的常差几天, 不能拿来比先后.
     """
     library = {number_key(film.number): film.number for film in films}
     known: dict[str, list[AvbaseWork]] = {}
@@ -117,15 +117,13 @@ def plan_lookups(
     looked_up: Mapping[str, str],
     *,
     now: datetime,
-    held: Collection[str] = (),
 ) -> list[Query]:
     """要查的检索词: 先是已知名单里的片 (查到发售日才能下结论), 再是片库影片, 最后是收录它们的合集.
 
-    查过没有的番号在 ``RETRY_AFTER`` 之内不再查; ``held`` 是暂停处理的番号, 它们自己与只为它们才要查的都不查.
+    查过没有的番号在 ``RETRY_AFTER`` 之内不再查.
     """
-    films = [film for film in films if film.number not in held]
     cutoff = now - RETRY_AFTER
-    recent = {term for term, stamp in looked_up.items() if datetime.fromisoformat(stamp) > cutoff} | set(held)
+    recent = {term for term, stamp in looked_up.items() if datetime.fromisoformat(stamp) > cutoff}
     known = {work.key for work in works}
     members = unchecked_members(films, works, recent)
     pages = _page_counts([*(film.number for film in films), *(work.number for work in works), *members.values()])
@@ -159,7 +157,6 @@ def plan_cover_lookups(
     looked_up: Mapping[str, str],
     *,
     now: datetime,
-    held: Collection[str] = (),
 ) -> list[Query]:
     """``wanted`` (封面偏小的番号) 里, 站点有这部作品而存着的那份没记封面的, 再查一次. 站点上还没见过的由 ``plan_lookups`` 查."""
     cutoff = now - RETRY_AFTER
@@ -167,7 +164,7 @@ def plan_cover_lookups(
         term.removeprefix(_COVER_MARK)
         for term, stamp in looked_up.items()
         if term.startswith(_COVER_MARK) and datetime.fromisoformat(stamp) > cutoff
-    } | set(held)
+    }
     unrecorded = {work.key for work in works} - {work.key for work in works if work.covers is not None}
     missing = [(key, number) for number in wanted if number not in recent and (key := number_key(number)) in unrecorded]
     pages = _page_counts([*(number for _, number in missing), *(work.number for work in works)])
@@ -184,13 +181,12 @@ def plan_title_lookups(
     looked_up: Mapping[str, str],
     *,
     now: datetime,
-    held: Collection[str] = (),
 ) -> list[Query]:
     """(fork) ``wanted`` (系列清单里缺日文标题的番号) 里缓存没有的. 别处按同一番号查过而缓存没有的, 站点上就是没有, 也不再查."""
     cutoff = now - RETRY_AFTER
     recent = {
         term.removeprefix(_TITLE_MARK) for term, stamp in looked_up.items() if datetime.fromisoformat(stamp) > cutoff
-    } | set(held)
+    }
     known = {work.key for work in works}
     missing = {
         key: number for number in wanted if number not in recent and (key := number_key(number)) and key not in known

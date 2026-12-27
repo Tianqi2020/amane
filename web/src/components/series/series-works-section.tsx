@@ -443,7 +443,6 @@ function WorkCardView({
           ...downloadMark,
           discarded: work.discarded && { label: t("discarded") },
           [work.status]: !work.discarded && { label: t(STATUS_I18N_KEY[work.status]) },
-          held: work.held && { label: t("held") },
           edition: editionMark(work, readOnly, t),
           new: work.is_new && { label: t("new") },
           mgstage: !work.unlisted &&

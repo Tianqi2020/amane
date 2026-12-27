@@ -9,7 +9,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ...cloud115.classify import match_key
 from ...cloud115.cloud_download.links import film_link_sets
-from ...cloud115.holds import HoldsUnavailable, film_holds
 from ...cloud115.jobs.cloud_move import cloud_left_behind
 from ...cloud115.jobs.copies import copies_of, together
 from ...cloud115.jobs.records import JobPlan, plan_of
@@ -240,14 +239,6 @@ def _copy(option: list[CloudCopy]) -> Cloud115Copy:
     )
 
 
-async def _held(repo: RepoDep, number: str) -> bool:
-    """暂停处理的片; 清单读不出来时按暂停算."""
-    try:
-        return (await film_holds(repo)).holds(number)
-    except HoldsUnavailable:
-        return True
-
-
 @router.get("/copies")
 async def cloud115_jobs_copies(
     number: Annotated[str, Query(min_length=1, max_length=100)], repo: RepoDep, config: ConfigDep, service: ServiceDep
@@ -259,7 +250,6 @@ async def cloud115_jobs_copies(
     return Cloud115Copies(
         number=number,
         options=[_copy(option) for option in together(await copies_of(repo, config.hot.cloud115, key))],
-        held=await _held(repo, number),
         fetching=(
             job_item(fetching, service.live.get(fetching.id or 0), Versions.from_config(config.hot.cloud115))
             if fetching is not None
@@ -275,8 +265,6 @@ async def cloud115_jobs_fetch(
     """把挑的这一份取回本机. 这部片已经在取回时返回那一件."""
     if not config.hot.cloud115.fetch_folder:
         raise HTTPException(status_code=409, detail="还没设置取回的影片放在哪")
-    if await _held(repo, req.number):
-        raise HTTPException(status_code=409, detail="这部片暂停处理, 现在不能取回")
     key = match_key(req.number)
     present = {copy.id for copy in await copies_of(repo, config.hot.cloud115, key)}
     if not present.issuperset(req.ids):
@@ -337,12 +325,10 @@ async def cloud115_jobs_relocate(repo: RepoDep, config: ConfigDep, service: Serv
 async def cloud115_jobs_cloud(
     req: Cloud115CloudRequest, repo: RepoDep, config: ConfigDep, service: ServiceDep
 ) -> Cloud115CloudQueued:
-    """论坛找到的链接交给 115 云下载. 暂停处理的、没有能交的链接的跳过; 已经在做的不重复排."""
+    """论坛找到的链接交给 115 云下载. 没有能交的链接的跳过; 已经在做的不重复排."""
     queued, skipped = 0, []
     for number in dict.fromkeys(req.numbers):
-        if await _held(repo, number):
-            skipped.append(Cloud115CloudSkipped(number=number, reason=Cloud115CloudSkip.HELD))
-        elif not await film_link_sets(repo, config.hot.forum, number):
+        if not await film_link_sets(repo, config.hot.forum, number):
             skipped.append(Cloud115CloudSkipped(number=number, reason=Cloud115CloudSkip.NO_LINKS))
         else:
             film = await repo.get_metadata_by_number(number)

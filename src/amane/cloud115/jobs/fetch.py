@@ -26,7 +26,7 @@ from ..rules import ensure_current_rules
 from ..versions import Versions
 from .copies import chosen_copies, cloud_copies
 from .local import Placed, all_there, check_room, film_files, film_folder, place, targets_of
-from .records import JobFile, JobTrouble, JobWaits, ensure_free, plan_of
+from .records import JobFile, JobTrouble, JobWaits, plan_of
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -81,7 +81,6 @@ async def source_root(ctx: JobContext) -> Path:
 
 async def _fetch(job: Cloud115Job, ctx: JobContext) -> None:
     assert job.id is not None
-    await ensure_free(ctx.repo, job.number)
     apart = plan_of(job).transcode and bool(ctx.hot.transcode.source_folder)
     root = await source_root(ctx) if apart else await fetch_root(ctx)
     if placed := plan_of(job).files:
@@ -115,7 +114,6 @@ async def _fetch(job: Cloud115Job, ctx: JobContext) -> None:
         place_name = versions.source_folder(origin, job.number) if origin else ""
         targets = targets_of(files, film_folder(root, job.number, job.variant, place_name if apart else ""))
         await _note(job, ctx, copies, files, targets, generations, place_name)  # 放完再记的话, 中间断了就不知道放过哪些
-        await ensure_free(ctx.repo, job.number)
         await _place(ctx, files, targets)
 
 
@@ -216,7 +214,6 @@ async def _get(job: Cloud115Job, ctx: JobContext, copy: CloudCopy, folder: Path)
     async with ctx.disk:
         found = await in_thread(cancel, film_files, files, job.number, copy.cd, ctx.classifier, cancel=cancel)
     names = [str(path.relative_to(files)) for path in (item.source for item in found)]
-    await ensure_free(ctx.repo, job.number, names)
     cloud = plan_of(job).cloud
     if not (copy.files[0].manual_number or (cloud is not None and cloud.accepted)):  # 用户定过番号的听用户的
         check_numbers(names, job.number, ctx.classifier.video_extensions)

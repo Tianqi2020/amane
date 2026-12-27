@@ -110,7 +110,6 @@ class Cloud115Copy(BaseModel):
 class Cloud115Copies(BaseModel):
     number: str
     options: list[Cloud115Copy]
-    held: bool = Field(description="这部片暂停处理, 现在不能取回")
     fetching: Cloud115JobItem | None = Field(default=None, description="已经在取回的那一件")
 
 
@@ -127,8 +126,6 @@ class Cloud115CloudRequest(BaseModel):
 class Cloud115CloudSkip(StrEnum):
     """为什么没有交给 115."""
 
-    HELD = "held"
-    """影片暂停处理."""
     NO_LINKS = "no_links"
     """论坛还没找到磁力或 ed2k 链接."""
 

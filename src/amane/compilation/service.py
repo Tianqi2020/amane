@@ -6,7 +6,7 @@ import asyncio
 import json
 from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from ..aggregate.special_edition import COMPILATION_TAG, is_compilation
@@ -15,7 +15,7 @@ from ..db.repo_types import MetadataFacetChange
 from ..enums import SiteName, TaskType
 from .judge import judge
 from .kinds import COMPILATION_TAGS, TAG_LEVELS
-from .models import CompilationFilm, Judgment, LibraryFilm, SoundResult
+from .models import CompilationFilm, LibraryFilm, SoundResult
 
 if TYPE_CHECKING:
     from ..aggregate.models import AggregatedMetadata
@@ -96,7 +96,6 @@ async def recompute(
         edits = await repo.compilation_edits()
         judgment = await asyncio.to_thread(judge, library.films, works, edits, sounds, unchecked)
         before = {film.metadata_id: film for film in await repo.all_movie_compilations()}
-        judgment = await _keep_held(repo, judgment, before)
         after = {film.metadata_id: film for film in judgment.films}
         # 标签先于结果写入: 中断后重跑仍能由旧结果知道「合集」是不是之前加的
         applied = await _write_tags(repo, library, before, after)
@@ -112,15 +111,6 @@ async def recompute(
         links=len(judgment.links),
         tags_changed=len(changed),
     )
-
-
-async def _keep_held(repo: Repository, judgment: Judgment, before: Mapping[int, CompilationFilm]) -> Judgment:
-    """暂停处理的影片不改标签, 原来的结果也留着: 恢复处理后才知道它的「合集」标签是这里加的."""
-    held = await repo.held_metadata_ids(before)
-    if not held:
-        return judgment
-    films = {film.metadata_id: film for film in judgment.films} | {film_id: before[film_id] for film_id in held}
-    return replace(judgment, films=tuple(film for _, film in sorted(films.items())))
 
 
 async def edit_link(repo: Repository, metadata_id: int, source: str, keep: bool | None) -> bool:
@@ -142,10 +132,7 @@ async def _write_tags(
         tags = _new_tags(film, current.tags, before.get(film.id), after.get(film.id))
         if tags != current.tags and not current.locked:
             changes.append(MetadataFacetChange(metadata_id=film.id, before=list(tags), after=list(current.tags)))
-    held = await repo.held_metadata_ids([change.metadata_id for change in changes])
-    return await repo.set_film_tags(
-        [change for change in changes if change.metadata_id not in held], source=TaskType.COMPILATION_SYNC.value
-    )
+    return await repo.set_film_tags(changes, source=TaskType.COMPILATION_SYNC.value)
 
 
 def _new_tags(

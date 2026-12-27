@@ -211,11 +211,8 @@ async def migrate_discarded_resources(repo: Repository, store: ResourceStore) ->
         batch, _count = await repo.list_metadata(offset=offset, limit=_PAGE, discarded=True)
         if not batch:
             break
-        held = await repo.held_metadata_ids([meta.id for meta in batch])  # (fork) 暂停处理的片文件不挪
         for meta in batch:
-            if meta.id in held or _packed(
-                meta
-            ):  # 本机缓存已打成 .internal: 之后按需重下的图片 (同「没下载的片」) 留在原处
+            if _packed(meta):  # 本机缓存已打成 .internal: 之后按需重下的图片 (同「没下载的片」) 留在原处
                 continue
             total.add(await discard_film_resources(repo, store, meta, live=live))
         offset += len(batch)
@@ -578,7 +575,6 @@ async def finish_pending_deletes(repo: Repository, store: ResourceStore, stores:
         if present:
             pending = [e for e in pending if e["id"] not in present]
             await asyncio.to_thread(_save_pending, store.data_dir, pending)
-        held = await repo.held_numbers([str(e["number"]) for e in pending])  # (fork) 暂停处理的留在清单里不删
-        if due := [e for e in pending if str(e["number"]) not in held]:
-            await _cleanup(repo, store, stores, due, report, before=cutoffs)
+        if pending:
+            await _cleanup(repo, store, stores, pending, report, before=cutoffs)
         return report

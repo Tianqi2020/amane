@@ -30,7 +30,7 @@ pytestmark = [
 
 
 @pytest_asyncio.fixture
-async def bench(repo: Repository, tmp_path: Path, holds_ready: None) -> Bench:
+async def bench(repo: Repository, tmp_path: Path) -> Bench:
     bench = Bench(repo, RAR, tmp_path / "work")
     bench.discard = bench.discard.model_copy(update={"recovery_percent": 3})
     bench.read_headers = None

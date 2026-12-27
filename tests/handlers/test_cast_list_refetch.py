@@ -15,7 +15,6 @@ from amane.config.manager import HotSettings
 from amane.crawlers.http import CapturedPage
 from amane.crawlers.models import MediaMetadata
 from amane.db.models import Metadata, TaskStatus, TaskType
-from amane.db.repos import HoldEntry
 from amane.db.repos.rescue_failures import NAMED_ASK, RescueOutcome
 from amane.db.repos.rule_reruns import RERUN_ALREADY_QUEUED, RuleRecompute
 from amane.handlers import ScrapePayload
@@ -552,13 +551,9 @@ async def test_unasked_cast_followup_names_only_sites_that_can_answer(
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_pending_refetch_skips_paused_and_discarded_films(
-    repo: Repository, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_pending_refetch_skips_discarded_films(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
     await _pending_film(repo, "XQ-001")
-    await _pending_film(repo, "XQ-002")
     gone = await _pending_film(repo, "XQ-003")
-    await repo.add_processing_holds([HoldEntry("XQ-002")], initialize=True)
     async with repo._write_session() as session:
         row = await session.get(Metadata, gone.id)
         assert row is not None

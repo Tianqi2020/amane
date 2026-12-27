@@ -15,7 +15,6 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from ..db.holds import HELD_LABEL
 from ..media.nfo_marks import FileMarksNfoOutcome
 from ._common import LibraryTaskLocks, judge_external_subtitle
 from .file_marks import FileMarksItem, auto_marks_ineligible_reason, update_file_marks
@@ -77,12 +76,6 @@ class FileMarksHandler(TaskHandler[FileMarksPayload, FileMarksTaskResult]):
             ),
         )
 
-    def _held(self, payload: FileMarksPayload, path: str) -> TaskResult[FileMarksTaskResult]:
-        result = self._skipped(payload, HELD_LABEL, path=path)
-        assert isinstance(result.result, FileMarksTaskResult)
-        result.result.held = 1
-        return result
-
     async def handle(self, payload: FileMarksPayload) -> TaskResult[FileMarksTaskResult]:
         hot = self._hot()
         media = await self._repo.get_media_file(payload.media_file_id)
@@ -93,8 +86,6 @@ class FileMarksHandler(TaskHandler[FileMarksPayload, FileMarksTaskResult]):
         library = await self._repo.get_library(media.library_id)
         if library is None:
             return self._skipped(payload, "所属媒体库不存在", path=media.path)
-        if await self._repo.held_media_ids([media.id]):  # (fork)
-            return self._held(payload, media.path)
 
         async with AsyncExitStack() as stack:
             # 与整理 / 删除 / 手动更新文件标记同一把库锁; 任务里等锁, 不像手动接口那样直接 409.
@@ -108,8 +99,6 @@ class FileMarksHandler(TaskHandler[FileMarksPayload, FileMarksTaskResult]):
             library = await self._repo.get_library(library.id)
             if library is None:
                 return self._skipped(payload, "所属媒体库不存在", path=media.path)
-            if await self._repo.held_media_ids([media.id]):  # (fork) 等锁期间才加的标记
-                return self._held(payload, media.path)
             reason = await auto_marks_ineligible_reason(self._repo, media, library)
             if reason is not None:
                 return self._skipped(payload, f"不满足自动更新条件: {reason}", path=media.path)
@@ -153,8 +142,6 @@ class FileMarksHandler(TaskHandler[FileMarksPayload, FileMarksTaskResult]):
                 safe_dirs=self._safe_dirs,
                 watermark_dir=self._watermark_dir,
             )
-        if not items:  # (fork) 更新途中才加的暂停处理标记
-            return self._held(payload, media.path)
         item = items[0]
         result = self._result(payload, item)
         failed = item.nfo is FileMarksNfoOutcome.FAILED or item.images is FileMarksImageOutcome.FAILED

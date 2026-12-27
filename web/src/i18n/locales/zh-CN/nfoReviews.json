@@ -592,7 +592,6 @@
     "requeueDo": "确定排整理",
     "totals": "还没整理 {{pending}} 部 = 可以落盘 {{ready}} 部 + 整理时会被拦 {{held}} 部 (一部可能同时属于几类, 各类数相加会大于总数)",
     "gate": {
-      "processing_hold": "暂停处理",
       "identity": "视频身份待审",
       "duplicate": "同番号重复",
       "series_folder": "系列文件夹不一致",

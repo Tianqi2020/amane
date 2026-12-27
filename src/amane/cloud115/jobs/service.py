@@ -28,7 +28,6 @@ from ..backoff import Backoff, pause
 from ..classify import Classifier, match_key
 from ..cloud_download.board import CloudTaskBoard
 from ..connection import NotLoggedIn, connection_settings
-from ..holds import HoldsUnavailable
 from ..rar_headers import read_rar
 from ..repack.table import FilmFolders
 from ..rules import ensure_current_rules
@@ -472,8 +471,6 @@ class JobService:
             raise NotReady(Cloud115PauseReason.NO_LINE, str(exc)) from None
         except NotLoggedIn as exc:
             raise NotReady(Cloud115PauseReason.NOT_LOGGED_IN, str(exc)) from None
-        except HoldsUnavailable as exc:
-            raise NotReady(Cloud115PauseReason.HOLDS_UNKNOWN, str(exc)) from None
         except Unreachable as exc:
             self._offline_until = time.monotonic() + _OFFLINE_WAIT_S
             logger.warning("cloud115 transfers offline, waiting", error=str(exc))

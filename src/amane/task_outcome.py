@@ -69,11 +69,7 @@ def _scan_invalid(result: Result) -> Counts:
 
 
 def _delete(result: Result) -> Counts:
-    failed, held = _n(result, "failed"), _n(result, "held_failed")
-    reason = "删除出错"
-    if held:
-        reason = "影片暂停处理, 按设置留下没删" if held >= failed else f"删除出错, 另有 {held} 项暂停处理留下没删"
-    return Counts(failed, _n(result, "deleted"), reason)
+    return Counts(_n(result, "failed"), _n(result, "deleted"), "删除出错")
 
 
 def _actor_scrape(result: Result) -> Counts:

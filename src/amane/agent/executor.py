@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..db.holds import HiddenFilms
 from ..db.models import SavedQuery, SavedQueryEntity
 from .cache import CachedResult, ResultCache
 from .sql import ReadonlySqlSandbox, SqlResult
@@ -40,7 +39,6 @@ class QueryExecutor:
         allow_slow: bool = False,
         approved: bool = False,
         max_rows: int | None = None,
-        hidden: HiddenFilms | None = None,
     ) -> SqlResult:
         return await self.sandbox.execute(
             sql,
@@ -48,7 +46,6 @@ class QueryExecutor:
             allow_slow=allow_slow,
             approved=approved,
             max_rows=max_rows,
-            hidden=hidden,
         )
 
     async def validate_saved_query(self, sql: str, *, entity: SavedQueryEntity, timeout_ms: int) -> None:

@@ -6,12 +6,11 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from ..cloud115.holds import HoldsUnavailable
 from ..concurrency.detached import Stalled
 from ..db.transcode_models import ReplaceRule
 from ..observability.recorder import get_task_id
 from ..transcode.folders import BadFolder, outside_libraries
-from ..transcode.records import TranscodeWaits, plan_of, turn_of
+from ..transcode.records import plan_of, turn_of
 from ..transcode.replace import CannotReplace, Replacer
 from ..transcode.turn import Turner
 from ._common import LibraryTaskLocks
@@ -80,7 +79,7 @@ class TranscodeReplaceHandler(TaskHandler[TranscodeReplacePayload, TranscodeRepl
             await self._claim(job_ids)
             for index, job_id in enumerate(job_ids):
                 await self._one(replacer, turner, job_id, index)
-        except (BadFolder, HoldsUnavailable, Stalled) as exc:
+        except (BadFolder, Stalled) as exc:
             return TaskResult(False, result=result, error=str(exc))
         await self.report_progress(result.total, result.total)
         done = result.replaced or result.saved
@@ -123,8 +122,6 @@ class TranscodeReplaceHandler(TaskHandler[TranscodeReplacePayload, TranscodeRepl
         await self.report_progress(index, result.total, name)
         try:
             stopped = await self._change(replacer, turner, job)
-        except TranscodeWaits:
-            result.held += 1
         except CannotReplace as exc:
             result.problems.append(f"{name}: {exc}")
         else:

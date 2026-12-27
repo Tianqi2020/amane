@@ -14,7 +14,6 @@ from amane.cloud115.budget import SpaceBudget
 from amane.cloud115.repack import runner as module
 from amane.cloud115.repack.runner import RepackReport, RepackRunner, RunnerLimits
 from amane.db.cloud115_models import Cloud115OriginalProblem, Cloud115OriginalStatus
-from amane.db.holds import ProcessingHeld
 from amane.db.repos.cloud115_originals import OriginalSeed
 from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
@@ -117,11 +116,11 @@ async def _statuses(repo: Repository) -> dict[Cloud115OriginalStatus, int]:
 @pytest.mark.asyncio
 async def test_everything_is_done_in_parallel(repo: Repository) -> None:
     await _seed(repo, 7)
-    repacker = FakeRepacker(repo, {2: [Cloud115OriginalProblem.NO_VIDEO], 5: [ProcessingHeld()]})
+    repacker = FakeRepacker(repo, {2: [Cloud115OriginalProblem.NO_VIDEO]})
     report = await _runner(repo, repacker).run()
     assert sorted(repacker.calls) == list(range(1, 8)) and repacker.peak == 3
-    assert report.done == {Cloud115OriginalStatus.VERIFIED: 5, Cloud115OriginalStatus.PROBLEM: 1}
-    assert (report.held, report.uploaded, report.stopped) == (1, 500, None)
+    assert report.done == {Cloud115OriginalStatus.VERIFIED: 6, Cloud115OriginalStatus.PROBLEM: 1}
+    assert (report.uploaded, report.stopped) == (600, None)
     assert report.problems == {Cloud115OriginalProblem.NO_VIDEO: 1}
 
 

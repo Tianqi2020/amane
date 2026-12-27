@@ -168,10 +168,6 @@ class NameLocalizeHandler(TaskHandler[NameLocalizePayload, NameLocalizeResult]):
         names = list(
             dict.fromkeys(n.strip() for n in payload.names if n.strip())
         ) or await self._repo.names_to_localize(kind)
-        if kind is NameKind.TITLE:  # (fork) 暂停处理影片的片名不处理、不送大模型
-            on_hold = await self._repo.held_titles()
-            result.held += sum(n in on_hold for n in names)
-            names = [n for n in names if n not in on_hold]
         counts.names = len(names)
         existing = await self._repo.localized_names(kind, target, names if payload.names else None)
         manual_elsewhere = {
@@ -249,10 +245,6 @@ class NameLocalizeHandler(TaskHandler[NameLocalizePayload, NameLocalizeResult]):
                 if item is None:
                     return
                 text, existing = item
-                if kind is NameKind.TITLE and text in await self._repo.held_titles():  # (fork) 途中才加的标记
-                    result.held += 1
-                    processed += 1
-                    continue
                 draft = await self._machine(kind, text, existing, translator, target)
                 processed += 1
                 if draft.status is LocalizedNameStatus.OK:

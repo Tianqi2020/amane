@@ -45,7 +45,6 @@
     "disk_full": "The disk is full",
     "no_ffmpeg": "No usable ffmpeg",
     "no_encoder": "The GPU cannot encode H265",
-    "holds_unknown": "Cannot tell which movies are on hold",
     "failed": "Something went wrong, see the logs"
   },
   "stage": {
@@ -66,7 +65,6 @@
     "canceled": "Canceled"
   },
   "problem": {
-    "held": "The movie is on hold",
     "gone": "The original is gone or changed after it was queued",
     "unreadable": "The file cannot be read",
     "disc_image": "Disc images are not supported yet",

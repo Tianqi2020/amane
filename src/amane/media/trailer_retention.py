@@ -8,7 +8,7 @@
 
 import asyncio
 import time
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -19,7 +19,7 @@ import structlog
 from .. import failures  # (fork)
 from ..db.models import MediaFileStatus, MediaSortField, Resource, SortOrder
 from ..utils.path import existing_disk_path
-from .resource_store import LOCAL_OFFLOADED, META_LOCAL, META_PLACED, ResourceStore, internal_url_hash
+from .resource_store import LOCAL_OFFLOADED, META_LOCAL, META_PLACED, ResourceStore
 
 if TYPE_CHECKING:
     from ..config.manager import HotSettings
@@ -100,7 +100,6 @@ async def sweep_placed_trailers(
     test_mode: bool,
     ledger_open: bool = False,
     now: datetime | None = None,
-    held_urls: Collection[str] = (),
 ) -> TrailerSweepResult:
     """对已落盘的预告片资源, 满足任一条件就只删本机文件: 最早落盘时间距今 >= ``keep_days`` 天, 或
     ``count_videos()`` (库里存在的影片数, 分段文件按影片计一次) > ``video_threshold``.
@@ -122,9 +121,6 @@ async def sweep_placed_trailers(
             continue
         placed_at = _earliest_placed(record)
         if placed_at is None:
-            continue
-        if record.url in held_urls:  # (fork) 暂停处理影片的预告片不自动删
-            result.kept += 1
             continue
         if ledger_open and _placed_in_test_mode(record):
             result.kept += 1
@@ -270,22 +266,10 @@ async def sweep_placed_trailers_for(
                 count_videos=count_videos,
                 test_mode=test_mode,
                 ledger_open=ledger_open,
-                held_urls=await _held_trailer_urls(repo, store),
             )
     except Exception:
         logger.warning("trailer sweep failed", exc_info=True)
         return None
-
-
-async def _held_trailer_urls(repo: Repository, store: ResourceStore) -> set[str]:
-    """(fork) 暂停处理影片的预告片资源 locator."""
-    out: set[str] = set()
-    for film in await repo.held_films():
-        for url in film.trailer_urls or []:
-            token = internal_url_hash(url)
-            found = await store.get_by_url_hash(token) if token is not None else None
-            out.add(found[0].url if found is not None else url)
-    return out
 
 
 SWEEP_MIN_INTERVAL_SECONDS = 3600.0

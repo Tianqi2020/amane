@@ -32,7 +32,7 @@ from ..library.pack_io import sha1_of
 from ..library.presence import Presence, RootState, probe_path, probe_root
 from ..library.watch_suspension import get_watch_suspension
 from ..media.video_probe import probe_video_size
-from .records import Swap, ensure_free, plan_of
+from .records import Swap, plan_of
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -141,7 +141,7 @@ class Replacer:
         self._keep = keep
 
     async def replace(self, job: TranscodeJob) -> TranscodeJob:
-        """换不了抛 ``CannotReplace``, 影片暂停处理时抛 ``TranscodeWaits``."""
+        """换不了抛 ``CannotReplace``."""
         return await self._change(job, back=False)
 
     async def restore(self, job: TranscodeJob) -> TranscodeJob:
@@ -220,7 +220,6 @@ class Replacer:
                 raise CannotReplace(f"这部片的第 {other} 件转码换到一半, 要先接着做完那一件")
             check = restorable if back else partial(replaceable, rule=self._rule)
             source, sha1 = await check(self._repo, job, media)
-            await ensure_free(self._repo, job.number, [media.path])
             turn = plan_of(job).turn
             saved = None
             if not back and turn is not None and turn.stage is not None:  # 旧的已经存好在那里
@@ -230,7 +229,6 @@ class Replacer:
             job = await self._save(job, swap)
             try:
                 await self._bring(film, source, sha1, Path(swap.fresh))
-                await ensure_free(self._repo, job.number, [media.path])
             except BaseException:
                 if not _busy(film):  # 还在写的不删, 记录留着
                     await self._give_up(job, film, root, swap)

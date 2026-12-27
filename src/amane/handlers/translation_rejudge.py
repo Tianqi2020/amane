@@ -3,11 +3,11 @@
 启动后跑一次 (``lineage/rule_reruns.py`` 里记 ``REJUDGE_ID``, 检查规则再改时换一个编号). 合格的一个字不动; 重译排在队尾,
 新译文不比库里的好就留库里的 (``handlers/scrape.py`` / ``actor_overview_translate.py``). 翻译没启用时不跑、不记.
 
-- 影片: 现行简介对照来源快照的原文; 没有原文可对的 (旧 NFO 来的) 只查译文本身. 暂停处理的片不看.
+- 影片: 现行简介对照来源快照的原文; 没有原文可对的 (旧 NFO 来的) 只查译文本身.
 - 演员: 现行简介的译文; 中文简介里整句没译的日文也算.
 - 译文记录: 现行简介是某条已作废记录清理过的样子时, 补一条接替记录 (只补记录, 不改文字).
 - 实体残留: 现行简介里没解码的字符实体 (含全角写错的 ``＆#39;``) 直接按写库口径解码, 不重译; 不依赖模型,
-  单独记 ``ENTITY_REPAIR_ID``, 翻译没启用也做. 锁定的简介与暂停处理的片不动.
+  单独记 ``ENTITY_REPAIR_ID``, 翻译没启用也做. 锁定的简介不动.
 
 规则登记的重跑做完才开始 (不和它抢). 比对放在线程里分批做; 每批排完任务记一次进度 (同一张表里的 ``REJUDGE_ID/阶段/最后一个 id``),
 重启后接着做, 不重复排.
@@ -88,10 +88,9 @@ async def repair_plot_entities(repo: Repository) -> int:
 
     不等规则重跑: 库里先筛出候选, 写的时候在同一事务里核对简介没变 (被别处改过的不覆盖)."""
     rows = await repo.plot_entity_candidates()
-    held = await repo.held_metadata_ids([meta_id for meta_id, _ in rows])
     fixed = 0
     for meta_id, old in rows:
-        if meta_id in held or not has_entity(old):
+        if not has_entity(old):
             continue
         plot = normalize_long_text(old)
         if plot == old:
@@ -168,12 +167,11 @@ def _bad_films(films: Sequence[tuple[Metadata, list[tuple[str, str]]]], target: 
 async def _queue_films(repo: Repository, store: LineageStore, target: Language, done: set[str]) -> int:
     after = _cursor(done, "films")
     ids = sorted(i for i in await repo.live_metadata_ids() if i > after)
-    held = await repo.held_metadata_ids(ids)
     queued = 0
     for batch in _batches(ids):
         films: list[tuple[Metadata, list[tuple[str, str]]]] = []
         for meta_id in batch:
-            meta = None if meta_id in held else await repo.get_metadata(meta_id)
+            meta = await repo.get_metadata(meta_id)
             if meta is None or not meta.plot:
                 continue
             records = await repo.list_unmask_records(meta_id)

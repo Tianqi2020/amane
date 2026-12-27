@@ -33,7 +33,7 @@ from ...media.video_probe import media_report, probe_video_size
 from ..parts import base_stem, is_fix, special_of
 from ..repack.inspect import DurationRule
 from ..versions import Versions
-from .records import JobDropped, JobFile, JobTrouble, JobWaits, ensure_free, plan_of
+from .records import JobDropped, JobFile, JobTrouble, JobWaits, plan_of
 from .sending import Outgoing, Sender
 from .source import Provenance, provenance
 
@@ -137,8 +137,7 @@ class _Upload:
         await self._put_away()
 
     async def _ready(self) -> None:
-        """每一步之前都看一遍: 影片还是弃置状态、没有暂停处理、没有别的任务在动它的包."""
-        await ensure_free(self._repo, self._job.number)
+        """每一步之前都看一遍: 影片还是弃置状态、没有别的任务在动它的包."""
         await ensure_discarded(self._repo, self._job)
         await ensure_idle(self._repo, self._job)
 
@@ -185,7 +184,6 @@ class _Upload:
                 require_sums=parcel.pack.sha1 is not None,
             )
             names = await asyncio.to_thread(_listed, files)
-            await ensure_free(self._repo, self._job.number, names)
             archive = parcel.archive
             members: list[tuple[str, Path | bytes]] = [(name, files / name) for name in names]
             if parcel.is_video:

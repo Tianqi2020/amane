@@ -23,7 +23,7 @@ from ..budget import space_needed
 from ..parts import is_fix
 from ..repack.inspect import DurationRule
 from ..versions import Versions
-from .records import JobFile, JobTrouble, ensure_free, plan_of
+from .records import JobFile, JobTrouble, plan_of
 from .sending import Outgoing, Sender
 from .source import provenance
 from .turn_upload import TurnUpload, pack_once
@@ -51,7 +51,6 @@ async def upload_transcoded(job: Cloud115Job, ctx: JobContext) -> None:
     total = sum(row.output_size or 0 for row in rows) + sum(item.size for item in files)
     await ctx.repo.cloud115_change_job(job.id, size=total)
     for row in rows:  # 做着的工夫到了该传的一步的, 由自动排队再排一件
-        await ensure_free(ctx.repo, job.number, [row.output or ""])
         if turn_of(row).stage is None:
             files.append(await _send(row, job, ctx, sender))
         else:

@@ -18,12 +18,6 @@ def test_one_unreadable_subfolder_is_not_a_failed_scan() -> None:
     assert result.success and result.warnings
 
 
-def test_delete_of_held_films_says_why() -> None:
-    result = TaskResult(True, result={"deleted": 0, "failed": 2, "held_failed": 2})
-    task_outcome.apply(TaskType.DELETE, {}, result)
-    assert not result.success and "暂停处理" in (result.error or "") and "删除出错" not in (result.error or "")
-
-
 @pytest.mark.asyncio(loop_scope="function")
 async def test_empty_first_listing_is_not_recorded(repo: Repository, tmp_path: Path) -> None:
     library = await repo.create_library(name="甲", path=str(tmp_path / "lib"))

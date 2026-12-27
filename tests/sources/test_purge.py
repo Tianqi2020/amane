@@ -29,7 +29,6 @@ from amane.aggregate.models import FetchAttempt, SiteObservation
 from amane.app.trash_janitor import TrashJanitor
 from amane.config.manager import SourcesConfig, SourcesPurgeScope
 from amane.crawlers.http import CapturedPage
-from amane.db.holds import match_keys
 from amane.lineage import append_only as ao
 from amane.lineage.store import VALUES, VERDICTS, LineageStore
 from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore, decode_payload
@@ -197,21 +196,6 @@ async def test_purges_only_expired_superseded_and_never_current_rows(env: Env) -
     rows = await ao.history_rows(conn, "snapshots")
     assert sorted(r["site_key"] for r in rows) == ["dmm", "javbus"]  # v1 没了, 两个当前行都在
     assert all(r["superseded_by"] is None for r in rows)
-
-
-@pytest.mark.asyncio
-async def test_films_on_processing_hold_keep_their_history(env: Env) -> None:
-    for title in ("one", "two"):
-        await env.record(_obs("dmm", title, title.encode()), number="ZZT-901")
-    await env.age_superseded()
-
-    async def held() -> frozenset[str]:
-        return match_keys("ZZT-901")
-
-    env.purger._hold_keys = held
-    report = await env.purger.preview(retention_days=30, scope=SourcesPurgeScope.SUPERSEDED_ONLY)
-
-    assert report.snapshots == 0
 
 
 @pytest.mark.asyncio(loop_scope="function")

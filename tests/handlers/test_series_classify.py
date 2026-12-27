@@ -12,9 +12,7 @@ from amane.crawlers.r18dev.models import R18WorkTraits
 from amane.crawlers.series import SeriesCatalogSource, SeriesLookupError
 from amane.crawlers.series_facts import WorkFact
 from amane.crawlers.series_kinds import RULE_VERSION
-from amane.db.holds import HoldReason
 from amane.db.models import SeriesKindSource, SeriesWorkKind
-from amane.db.repos import HoldEntry
 from amane.db.repos.series_catalogs import SeriesTitleFill
 from amane.db.repository import Repository
 from amane.handlers import SeriesKindClassifier, SeriesRefreshHandler, SeriesRefreshPayload
@@ -449,35 +447,6 @@ async def test_use_llm_false_leaves_uncertain_works_untouched(repo: Repository) 
     assert kinds["BBB-001"] is SeriesWorkKind.COMPILATION
     untouched = await _work(repo, catalog_id, "DUP-010")
     assert untouched.kind_reason is None or "待大模型" not in untouched.kind_reason
-
-
-@pytest.mark.asyncio
-async def test_held_works_are_never_sent_to_the_model(repo: Repository) -> None:
-    catalog_id = await _catalog(repo, _mixed())
-    baseline = _Judge()
-    await SeriesKindClassifier(repo, baseline).classify([catalog_id], _source(_TRAITS), dry_run=False)
-    asked = baseline.questions
-    target = next(q for q in asked if q.origin)
-    assert target.origin_title
-
-    # 被问的作品暂停: 整题不送
-    await repo.add_processing_holds([HoldEntry(target.number, HoldReason.OTHER)], initialize=True)
-    judge = _Judge()
-    await SeriesKindClassifier(repo, judge).classify([catalog_id], _source(_TRAITS))
-    assert target.number not in [q.number for q in judge.questions]
-
-    # 它的「疑似原片」暂停: 题照送, 但不带那部的番号、片名、演员
-    assert target.origin is not None
-    held = (await repo.list_processing_holds())[0]
-    assert held.id is not None
-    await repo.release_processing_hold(held.id, "x")
-    await repo.add_processing_holds([HoldEntry(target.origin, HoldReason.OTHER)])
-    judge = _Judge()
-    await SeriesKindClassifier(repo, judge).classify([catalog_id], _source(_TRAITS))
-    sent = judge.questions
-    question = next(q for q in sent if q.number == target.number)
-    assert (question.origin, question.origin_title, question.origin_actors) == (None, None, ())
-    assert all(target.origin not in repr(q) for q in sent)
 
 
 @pytest.mark.asyncio(loop_scope="function")

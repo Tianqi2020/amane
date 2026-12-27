@@ -90,7 +90,6 @@ class Repository(
     repos.TaskGroupsRepoMixin,
     repos.TaskTransientRepoMixin,  # (fork) 一时资源不够的任务退回队列
     repos.TasksRepoMixin,
-    repos.ProcessingHoldsRepoMixin,  # (fork) 暂停处理标记; 须在继承它的 TasksRepoMixin 之后
     repos.CostarsRepoMixin,
     repos.ReviewSuggestionsRepoMixin,  # (fork)
     repos.UnmaskRepoMixin,

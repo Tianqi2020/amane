@@ -17,7 +17,6 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ...db.cloud115_models import Cloud115OriginalProblem, Cloud115OriginalStatus
-from ...db.holds import ProcessingHeld
 from ..api import Cloud115Error, LoginLost, StopReason, Unreachable, stop_reason
 
 if TYPE_CHECKING:
@@ -44,8 +43,6 @@ class RepackReport:
     done: Counter[Cloud115OriginalStatus] = field(default_factory=Counter)
     """这一次做完的份数, 按结果分."""
     problems: Counter[Cloud115OriginalProblem] = field(default_factory=Counter)
-    held: int = 0
-    """暂停处理的影片, 跳过."""
     uploaded: int = 0
     """这一次传上去的字节数."""
     stopped: StopReason | None = None
@@ -91,7 +88,6 @@ class RepackRunner:
         self._started = 0
         self._refused = 0
         self._offline = 0
-        self._held: set[int] = set()
         self._resume_at = 0.0
         self._capped: tuple[int, float] | None = None
         """(到了的上限, 下次再查的时间)."""
@@ -138,9 +134,7 @@ class RepackRunner:
             self.blocked = self._blocked is not None and await self._blocked()
             if self.blocked or self.offline or await self._over_daily():
                 return False
-            rows = await self._repo.cloud115_next_originals(
-                1, skip=[*running.values(), *self._held], levels=self._limits.levels
-            )
+            rows = await self._repo.cloud115_next_originals(1, skip=list(running.values()), levels=self._limits.levels)
             if not rows or rows[0].id is None:
                 return True
             self._started += 1
@@ -161,11 +155,6 @@ class RepackRunner:
         report = self.report
         try:
             row = task.result()
-        except ProcessingHeld:
-            self._held.add(original_id)
-            self._started -= 1
-            report.held += 1
-            return
         except Unreachable as exc:
             self._started -= 1  # 没做完, 等一会接着做的还是它
             if not self.offline:  # 同时断的几份只算一次

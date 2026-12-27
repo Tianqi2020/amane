@@ -162,12 +162,10 @@
     "inPlace": "{{count}} 个视频和压缩包已在归档位置",
     "copied": "{{count}} 个文件已经复制过",
     "unreturned": "{{count}} 个文件的原件现在只在归档里: 先复制回原文件夹",
-    "restorePaused": "其中 {{count}} 个是暂停处理的影片, 不复制回去",
     "restoreHeld": "其中 {{count}} 个标了不整理, 不复制回去",
     "keptNote": "归档方式是「复制」: 归档文件夹以外的东西不删除, 也不复制它",
     "copyNote": "复制到「{{root}}」, 归档文件夹以外的原文件不动",
     "restoreNote": "「复制回原文件夹」: 复制回原来的文件夹, Amane 里那份留着",
-    "paused": "{{count}} 个文件属于暂停处理的影片, 不动",
     "setSources": "去定来源",
     "empty": "这一类没有要处理的",
     "view": {
@@ -297,7 +295,6 @@
       "no_rar": "停下了: 找不到 rar 程序",
       "no_line": "停下了: 专用线路连不通",
       "bad_folder": "停下了: 临时文件夹不能用",
-      "holds_unknown": "停下了: 不知道哪些影片暂停处理",
       "outside_archive": "停下了: 想动归档外的东西",
       "cloud_full": "停下了: 115 空间不够",
       "disk_full": "停下了: 本机硬盘空间不够",
@@ -506,7 +503,6 @@
       "transcoded": "上传转好的新文件"
     },
     "problem": {
-      "held": "影片暂停处理",
       "busy": "这部片还有别的任务没做完",
       "not_discarded": "已经不是弃置状态",
       "no_folder": "本机文件夹没设置或不能用",
@@ -557,7 +553,6 @@
       "trusted": "来源可信",
       "untrusted": "未核实"
     },
-    "held": "这部片暂停处理, 现在不能取回",
     "already": "这部片已经在取回, 进度在「115 网盘 › 传输」",
     "onCloud": "115 上有",
     "transcode": "取回以后转码",
@@ -590,7 +585,7 @@
     "action": "交给 115",
     "all": "交给 115 云下载 ({{count}})",
     "confirm": "把 {{count}} 部片在论坛找到的磁力或 ed2k 链接交给 115 云下载. 每部先用清晰度最好的帖子, 下不成自动换下一个, 会用掉云下载配额",
-    "skipped": "{{count}} 件已排队. 没交的: {{noLinks}} 部没有磁力或 ed2k 链接, {{held}} 部暂停处理",
+    "skipped": "{{count}} 件已排队. 没交的: {{noLinks}} 部没有磁力或 ed2k 链接",
     "details": "看进度",
     "anotherPost": "换一个帖子",
     "accept": "番号没错, 照样要",

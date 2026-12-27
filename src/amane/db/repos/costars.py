@@ -1,7 +1,7 @@
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from difflib import SequenceMatcher
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from sqlalchemy.sql.selectable import ScalarSelect
 from sqlmodel import col, func, select
@@ -285,10 +285,6 @@ type FilmPageRow = tuple[
 
 
 class CostarsRepoMixin(RepositoryMixinBase):
-    if TYPE_CHECKING:  # (fork) 实现在 ``ProcessingHoldsRepoMixin``
-
-        async def held_metadata_ids(self, metadata_ids: Iterable[int | None]) -> set[int]: ...
-
     async def replace_costar_records(
         self, metadata_id: int, entries: Sequence[Mapping[str, Any]], entity_ids: Mapping[str, int] | None = None
     ) -> None:
@@ -415,7 +411,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
 
     async def films_waiting_for_cast_list(self, site: str) -> list[tuple[str, ContentType, str]]:
         """(fork) 有共演待审因为没拿到 ``site`` 的名单而定不下 (``mirror_unchecked`` / 官方只写名 ``identity_ambiguous``)、
-        快照里也没有它的名单的影片 ``(番号, 类型, 版本)``; 弃置与暂停处理的不算."""
+        快照里也没有它的名单的影片 ``(番号, 类型, 版本)``; 弃置的不算."""
         async with self._session() as session:
             rows = (
                 await session.exec(
@@ -430,11 +426,10 @@ class CostarsRepoMixin(RepositoryMixinBase):
                     .distinct()
                 )
             ).all()
-        held = await self.held_metadata_ids([m.id for m in rows if m.id is not None])
         return [
             (m.number, m.content_type, m.variant or "")
             for m in rows
-            if m.id not in held and not (((m.raw or {}).get(site) or {}).get("actors"))
+            if not (((m.raw or {}).get(site) or {}).get("actors"))
         ]
 
     async def list_costar_records(self, metadata_id: int) -> list[CostarRecord]:

@@ -12,7 +12,6 @@ from amane.cloud115.classify import match_key
 from amane.cloud115.jobs.records import JobFile, JobPlan, plan_of
 from amane.cloud115.jobs.relocate import left_behind
 from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobProblem, Cloud115JobStatus
-from amane.db.repos.processing_holds import HoldEntry
 from amane.db.transcode_models import TranscodeJob, TranscodeOrigin, TranscodeStatus
 
 from ..repack.bench import VIDEO, archive
@@ -93,16 +92,6 @@ async def test_never_overwrites(bench: JobBench) -> None:
 
     assert (job.status, job.problem) == (Cloud115JobStatus.PROBLEM, Cloud115JobProblem.TARGET_TAKEN)
     assert (new / "ABC-123" / "ABC-123.mp4").read_bytes() == b"other" and _files(old) > FILES
-
-
-async def test_held_films_stay(bench: JobBench) -> None:
-    old, _ = await _fetched(bench)
-    await bench.repo.add_processing_holds([HoldEntry("ABC-123")])
-
-    job = await _move(bench)
-
-    assert (job.status, job.problem) == (Cloud115JobStatus.WAITING, Cloud115JobProblem.HELD)
-    assert _files(old) > FILES
 
 
 async def _record(bench: JobBench, folder: Path, names: tuple[str, ...], copies: tuple[str, ...] = ()) -> Cloud115Job:

@@ -22,7 +22,6 @@ from typing import TYPE_CHECKING
 import structlog
 
 from .. import task_issues  # (fork)
-from ..db.holds import HoldListState
 from ..db.repos import LinkRow, ResourceRow, TrackingRow
 from .backfill import MARKER_NAME, backfill_local
 from .codes import number_key, safe_dir_name, title_matches_number
@@ -105,7 +104,6 @@ class ForumReport:
     stopped: StopReason | None = None
     boards: list[BoardUsage] = field(default_factory=list)
     reset_at: datetime | None = None
-    held: int = 0  # (fork) 暂停处理而没有搜 / 下的番号数
     numbers_total: int = 0
     found_numbers: list[str] = field(default_factory=list)
     skipped: str | None = None
@@ -174,10 +172,6 @@ class ForumExecutor:
         return self.report
 
     async def _run(self, numbers: Sequence[str] | None) -> None:
-        # (fork) 要把文件拿进来的流程: 暂停处理清单没就绪就不执行 (读不出来直接抛, 任务失败)
-        if (await self._repo.processing_hold_snapshot()).state is not HoldListState.READY:
-            self.report.skipped = "暂停处理清单还没初始化, 本次不搜索也不下载"
-            return
         manual = [number_key(n) for n in numbers or () if n.strip()]
         await self._sync_tracking(manual)
         await self._backfill()
@@ -186,9 +180,6 @@ class ForumExecutor:
             self.report.skipped = "每板块每天自动下载次数设成了 0, 本次不搜索也不下载"
             return
         due = await self._due(manual)
-        snapshot = await self._repo.processing_hold_snapshot()  # (fork) 排任务时过滤
-        self.report.held += sum(1 for row in due if snapshot.holds(row.number))
-        due = [row for row in due if not snapshot.holds(row.number)]
         self.report.numbers_total = len(due)
         if not due:
             return
@@ -364,9 +355,6 @@ class ForumExecutor:
     async def _process(self, row: TrackingRow) -> None:
         now = self._now()
         number = row.number
-        if (await self._repo.processing_hold_snapshot()).holds(number):  # (fork) 处理到这一部之前再查
-            self.report.held += 1
-            return
         self._number_failures = 0
         try:
             outcome, found = await self._search_and_download(number)
@@ -459,8 +447,6 @@ class ForumExecutor:
         if board_id and self._exhausted(board_id):  # 板块次数用完就不打开页面 (正文帖也推迟到明天)
             self.report.skipped_quota += 1
             await self._remember_skipped(number, hit)
-            return False
-        if (await self._repo.processing_hold_snapshot()).holds(number):  # (fork) 下载前紧挨着再查
             return False
         dest = self._data_dir / DOWNLOADS_DIR / safe_dir_name(number) / safe_dir_name(hit.resource_id)
 

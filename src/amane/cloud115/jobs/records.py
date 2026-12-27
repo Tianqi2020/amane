@@ -9,13 +9,11 @@ from typing import TYPE_CHECKING, Protocol
 from pydantic import BaseModel, Field
 
 from ...db.cloud115_models import Cloud115JobProblem
-from ...db.holds import HELD_LABEL, paths_touch_holds
 from ...enums import ForumSource
-from ..holds import film_holds
 
 if TYPE_CHECKING:
     import asyncio
-    from collections.abc import Awaitable, Callable, Iterable
+    from collections.abc import Awaitable, Callable
     from pathlib import Path
 
     from ...config import HotSettings
@@ -31,7 +29,6 @@ if TYPE_CHECKING:
     from ..transfer.courier import Courier
 
 _BATCH_BASE = 1_000_000_000
-_HELD_AGAIN_MIN = 60
 
 
 def batch_of(job_id: int) -> int:
@@ -151,13 +148,6 @@ class JobPlan(BaseModel):
 
 def plan_of(job: Cloud115Job) -> JobPlan:
     return JobPlan.model_validate(job.plan)
-
-
-async def ensure_free(repo: Repository, number: str, names: Iterable[str] = ()) -> None:
-    """番号或文件名对上暂停处理的影片时抛 ``JobWaits``. 每次动文件之前都要调. 清单读不出抛 ``HoldsUnavailable``."""
-    holds = await film_holds(repo)
-    if holds.holds(number) or paths_touch_holds(names, holds.keys):
-        raise JobWaits(Cloud115JobProblem.HELD, HELD_LABEL, minutes=_HELD_AGAIN_MIN)
 
 
 @dataclass(frozen=True, slots=True)

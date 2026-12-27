@@ -70,7 +70,7 @@ async def test_rescrape_followups_do_not_organize(repo: Repository) -> None:
     await _add_actor(repo, "月島花")
     await repo.upsert_metadata("ABC-001", title="t")
     handler = RescrapeHandler(repo)
-    films, _ = await handler._metadata_followups(10, None)
+    films = await handler._metadata_followups(10, None)
     actors = await handler._actor_followups(10, None)
     assert [f.payload["no_organize"] for f in [*films, *actors]] == [True, True]
 

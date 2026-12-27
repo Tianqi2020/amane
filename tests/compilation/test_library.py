@@ -22,7 +22,6 @@ from amane.config import HotSettings
 from amane.crawlers.sites.avbase import AvbaseCrawler
 from amane.db.models import Resource
 from amane.db.repo_types import WriteMode
-from amane.db.repos import HoldEntry
 from amane.db.repository import Repository
 from amane.enums import SiteName, TaskType
 from amane.handlers.compilation_sync import LAST_FULL, CompilationSyncHandler, CompilationSyncPayload
@@ -262,7 +261,7 @@ async def test_new_sounds_do_not_wait_for_a_long_lookup(repo: Repository, tmp_pa
 
 async def test_small_covers_get_one_image_redo_once_a_duga_cover_is_known(repo: Repository, tmp_path: Path) -> None:
     resources = ResourceStore(engine=repo._engine, base_dir=tmp_path / "resources")
-    widths = {"AAA-001": 800, "BBB-001": 1500, "CCC-001": 800, "DDD-001": 800}
+    widths = {"AAA-001": 800, "BBB-001": 1500, "CCC-001": 800}
     for number, width in widths.items():
         url = f"https://example.com/{number}.jpg"
         values = {"user_locked_fields": ["thumb_urls"]} if number == "CCC-001" else {}
@@ -273,32 +272,16 @@ async def test_small_covers_get_one_image_redo_once_a_duga_cover_is_known(repo: 
         async with repo._session() as session:
             session.add(row)
             await session.commit()
-    await repo.add_processing_holds([HoldEntry("DDD-001")])
     store = CompilationStore(tmp_path / COMPILATION_DB_NAME)
     await store.put_works([AvbaseWork(number, "", fetched_at="2026-01-01") for number in widths])
     await store.close()
     client = FakeClient({number: page(number, covers=[DUGA]) for number in widths})
     first = await handler(repo, tmp_path, client, resources).handle(CompilationSyncPayload())
-    assert client.asked == ["AAA-001"], "封面够大、锁定、暂停的都不查"
+    assert client.asked == ["AAA-001"], "封面够大、锁定的都不查"
     assert [(task.payload["number"], task.payload["parts"]) for task in first.followups] == [("AAA-001", ["images"])]
     assert first.result is not None and first.result.covers == 1
     again = await handler(repo, tmp_path, client, resources).handle(CompilationSyncPayload())
     assert (again.followups, client.asked) == ([], ["AAA-001"])
-
-
-async def test_held_films_are_neither_looked_up_nor_tagged(repo: Repository, tmp_path: Path) -> None:
-    held = await add(repo, "BAZX-268")
-    await add(repo, "SSIS-001")
-    await repo.add_processing_holds([HoldEntry("BAZX-268")])
-    store = CompilationStore(tmp_path / COMPILATION_DB_NAME)
-    await store.put_works([merged("BAZX-269", "ETQR-1")])
-    await store.close()
-    client = FakeClient({"SSIS-001": page("SSIS-1"), "BAZX-268": page("BAZX-268", children=["ETQR-1", "ETQR-2"])})
-    await handler(repo, tmp_path, client).handle(CompilationSyncPayload())
-    assert client.asked == ["SSIS-001"]
-    await run(repo, merged("BAZX-268", "ETQR-1", "ETQR-2"))
-    assert (await repo.compilation_view(held)).film is not None
-    assert await tags_of(repo, held) == []
 
 
 async def test_without_lookup_the_list_is_taken_as_it_is(repo: Repository, tmp_path: Path) -> None:
@@ -309,22 +292,6 @@ async def test_without_lookup_the_list_is_taken_as_it_is(repo: Repository, tmp_p
     for lookup, tags in ((True, []), (False, ["短片合并"])):
         await handler(repo, tmp_path, lookup=lookup).handle(CompilationSyncPayload(online=False))
         assert await tags_of(repo, film) == tags
-
-
-async def test_result_is_kept_while_the_film_is_held(repo: Repository) -> None:
-    """不留着的话, 恢复处理后就不知道「合集」标签是这里加的, 再也去不掉."""
-    film = await add(repo, "ONEX-077")
-    await add(repo, "MDTM-729")
-    works = merged("ONEX-077", "MDTM-729", "MDTM-734")
-    await run(repo, works)
-    await repo.add_processing_holds([HoldEntry("ONEX-077")])
-    await run(repo)
-    assert await tags_of(repo, film) == ["合集"]
-    [hold] = await repo.list_processing_holds()
-    assert hold.id is not None
-    await repo.release_processing_hold(hold.id, "test")
-    await run(repo)
-    assert await tags_of(repo, film) == []
 
 
 async def test_edit_updates_the_tag(repo: Repository) -> None:

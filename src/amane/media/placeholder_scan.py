@@ -9,7 +9,7 @@
 
 import asyncio
 import gc
-from collections.abc import Awaitable, Callable, Collection, Generator, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Generator, Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -202,14 +202,13 @@ async def scan_stored_resources(
     policy: SizePolicy,
     mark: bool = False,
     augment: Augment | None = None,
-    skip: Collection[str] = (),
 ) -> ScanReport:
     """扫全部资源行. ``mark``: 命中占位表的行打 ``meta["placeholder"]``、大小疑似与同哈希线索记进待审清单; 默认 (假) 只出清单, 不写任何东西.
 
     (fork) 几十万行: 分批读, 判定放线程, 待审清单一次写完, 不长时间占住事件循环.
     """
     with _gc_paused():
-        return await _scan(store, repo, policy=policy, mark=mark, augment=augment, skip=skip)
+        return await _scan(store, repo, policy=policy, mark=mark, augment=augment)
 
 
 async def _scan(
@@ -219,25 +218,21 @@ async def _scan(
     policy: SizePolicy,
     mark: bool,
     augment: Augment | None,
-    skip: Collection[str],
 ) -> ScanReport:
     rows = await _all(store.scan_rows)
     usages = await collect_usages(repo)
     ledger = store.ledger
 
     def judge() -> tuple[list[RowInfo], dict[str, list[Usage]], ScanReport, set[str]]:
-        # (fork) 暂停处理的片引用的图 (及由它裁出的派生图) 不判、不打标记、不打开
-        kept = [r for r in rows if r[1] not in skip and r[6] not in skip] if skip else rows
-        used = {url: found for url, found in usages.items() if url not in skip} if skip else usages
-        infos = [RowInfo(url, size, sha, by) for _, url, size, sha, _, by, _ in kept]
+        infos = [RowInfo(url, size, sha, by) for _, url, size, sha, _, by, _ in rows]
         report = evaluate_rows(
             infos,
-            used,
+            usages,
             policy=policy,
             confirmed_placeholder=ledger.confirmed_placeholder(),
             confirmed_normal=ledger.confirmed_normal(),
         )
-        return infos, used, report, {r[1] for r in kept if r[4] is not None}
+        return infos, usages, report, {r[1] for r in rows if r[4] is not None}
 
     infos, usages, report, already = await asyncio.to_thread(judge)
     if augment is not None:

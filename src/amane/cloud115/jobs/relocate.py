@@ -19,7 +19,7 @@ from ..versions import Versions
 from .copies import chosen_copies
 from .fetch import fetch_root, source_root
 from .local import Placed, check_room, film_folder, place
-from .records import JobWaits, ensure_free, plan_of
+from .records import JobWaits, plan_of
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -76,7 +76,6 @@ async def _still_there(repo: Repository, job: Cloud115Job, root: Path, apart: st
 async def relocate(job: Cloud115Job, ctx: JobContext) -> None:
     """这部片取回过几次就搬几次的; 上次搬到一半断了的接着搬."""
     assert job.id is not None
-    await ensure_free(ctx.repo, job.number)
     if plan_of(job).transcode:
         await _move_originals(job, ctx)
         return

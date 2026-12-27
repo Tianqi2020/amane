@@ -24,7 +24,6 @@ from amane.cloud115.transfer.check import CheckStep
 from amane.db.cloud115_models import Cloud115Op, Cloud115OriginalProblem, Cloud115OriginalStatus, Cloud115OriginalStep
 from amane.db.models import TaskType
 
-from ..cloud115.conftest import holds_ready  # noqa: F401
 from ..cloud115.fake import FakeCloud115
 from ..cloud115.repack.bench import CONFIG, KEY
 
@@ -102,7 +101,7 @@ class Desk:
 
 
 @pytest_asyncio.fixture
-async def desk(app: FastAPI, client: AsyncClient, repo: Repository, fake_rar: str, holds_ready: None) -> Desk:  # noqa: F811
+async def desk(app: FastAPI, client: AsyncClient, repo: Repository, fake_rar: str) -> Desk:
     desk = Desk(app, client, repo, fake_rar)
     await desk.scan()
     return desk

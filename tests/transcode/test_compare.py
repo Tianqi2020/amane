@@ -12,14 +12,13 @@ import pytest
 from amane.concurrency.detached import Stalled
 from amane.config.manager import TranscodeConfig
 from amane.db.models import MediaFile
-from amane.db.repos import HoldEntry
 from amane.db.transcode_models import TranscodeJob, TranscodeOrigin, TranscodeVerdict
 from amane.library.presence import RootState
 from amane.transcode import compare as comparing
 from amane.transcode import runner
 from amane.transcode.compare import compare, copy_of, judge, library_score
 from amane.transcode.encoder import Tools
-from amane.transcode.records import TranscodePlan, TranscodeWaits
+from amane.transcode.records import TranscodePlan
 from amane.transcode.runner import Source, Transcoder
 
 if TYPE_CHECKING:
@@ -170,13 +169,6 @@ async def test_nothing_to_compare_with(repo: Repository, tools: Tools, film: Pat
     assert (await compare(_job(film), transcoder)).verdict is TranscodeVerdict.ABSENT
     await _in_library(repo, film)
     assert (await compare(_job(film), transcoder)).verdict is TranscodeVerdict.ORIGINAL
-
-
-async def test_held_films_are_left_alone(repo: Repository, tools: Tools, film: Path, tmp_path: Path) -> None:
-    await _in_library(repo, tmp_path / "ABC-123.mp4")
-    await repo.add_processing_holds([HoldEntry("ABC-123")])
-    with pytest.raises(TranscodeWaits):
-        await compare(_job(film), _transcoder(repo, tools, tmp_path))
 
 
 async def _in_library(repo: Repository, path: Path) -> MediaFile:

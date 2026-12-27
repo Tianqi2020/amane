@@ -23,7 +23,6 @@ from ...cloud115.api import (
     TwoStepNeeded,
 )
 from ...cloud115.classify import Cloud115Category, JunkRule, match_key
-from ...cloud115.holds import HoldsUnavailable
 from ...cloud115.jobs.copies import one_of_each
 from ...cloud115.password_login import has_credentials, password_login, send_sms, sms_login
 from ...cloud115.plan import FILM_CATEGORIES, Cloud115PlanKind, DeleteStep, Plan, locate
@@ -688,17 +687,14 @@ async def cloud115_plan(
     if finished is None:
         return Cloud115PlanPreview(ready=False, counts={}, sizes={}, view=view, items=[], total=0)
     lookup = await _lookup(repo, config)
-    try:
-        plan = sort_plan(await current_plan(repo, cfg, lookup.films, config.hot.compilation.folder_kinds), sort, order)
-    except HoldsUnavailable as exc:
-        return Cloud115PlanPreview(ready=True, unavailable=str(exc), counts={}, sizes={}, view=view, items=[], total=0)
+    plan = sort_plan(await current_plan(repo, cfg, lookup.films, config.hot.compilation.folder_kinds), sort, order)
     counts = plan.counts()
     sizes = {kind.value: 0 for kind in Cloud115PlanKind}
     for step in [*(s for s in plan.deletes if not s.kept), *plan.moves]:
         sizes[step.kind.value] += step.file.size
     kept = sum(step.kept for step in plan.deletes)
-    counts.update(blocked=len(plan.blocked), in_place=plan.in_place, paused=plan.paused, copied=plan.copied, kept=kept)
-    counts.update(unreturned=plan.unreturned, restore_paused=plan.restore_paused, restore_held=plan.restore_held)
+    counts.update(blocked=len(plan.blocked), in_place=plan.in_place, copied=plan.copied, kept=kept)
+    counts.update(unreturned=plan.unreturned, restore_held=plan.restore_held)
     items, total = _plan_items(plan, view, lookup, offset, limit)
     copying = cfg.archive_mode == "copy"
     return Cloud115PlanPreview(

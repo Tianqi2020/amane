@@ -18,7 +18,6 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from ..cloud115.holds import HoldsUnavailable
 from ..cloud115.jobs.local import film_folder
 from ..cloud115.jobs.records import plan_of as fetch_plan
 from ..concurrency.detached import Stalled, progressing, within
@@ -30,7 +29,7 @@ from ..library.pack_io import sha1_of
 from ..library.rules import is_in_reserved_dir, is_work_file
 from ..observability.recorder import get_task_id
 from ..organize.path_templates import normalize_link_template
-from .records import TranscodeWaits, ensure_free, plan_of, turn_of
+from .records import plan_of, turn_of
 from .replace import CannotReplace, Replacer, _busy, _id, _there, _write, replaceable
 
 if TYPE_CHECKING:
@@ -98,14 +97,12 @@ class Turner:
     async def replace(self, job: TranscodeJob) -> tuple[str, str]:
         """往下做到要等传输或做完为止. 返回 (停在哪: ``saved`` 等传 / ``replaced``, 附带说明).
 
-        做不下去抛 ``CannotReplace``, 影片暂停处理时抛 ``TranscodeWaits``; 原因记在 ``turn.problem``.
+        做不下去抛 ``CannotReplace``; 原因记在 ``turn.problem``.
         """
         if turn_of(job).back:
             raise CannotReplace("正在换回, 要先做完")
         try:
             return await self._forward(job)
-        except TranscodeWaits, HoldsUnavailable:
-            raise
         except Exception as exc:
             raise await self._trouble(job, exc) from exc
 
@@ -162,7 +159,6 @@ class Turner:
         if job.replaced_at is not None:
             raise CannotReplace("已经换过了")
         await replaceable(self._repo, job, media, rule=self._rule)
-        await ensure_free(self._repo, job.number, [media.path])
         if upload and not job.match_key:
             raise CannotReplace("认不出番号, 传不到 115; 关掉「传到 115」再换")
         for other in await self._repo.transcodes_turning():
@@ -237,7 +233,6 @@ class Turner:
 
     async def _save_old(self, job: TranscodeJob) -> TranscodeJob:
         media, library = await self._film(job)
-        await ensure_free(self._repo, job.number, [media.path])
         film = media.id or 0
         if _busy(film):
             raise CannotReplace("这部片上一次的读写还没停下 (盘没有响应), 稍后再试")
@@ -321,7 +316,6 @@ class Turner:
         from ..handlers.file import write_companions  # 处理器依赖本模块
 
         media, library = await self._film(job)
-        await ensure_free(self._repo, job.number, [media.path])
         if self._store is None:
             raise CannotReplace("没有图片缓存, 写不了刮削内容")
         lock = await self._locks.get(library.id or 0)
@@ -418,8 +412,6 @@ class Turner:
                 await self._replacer.restore(job)
                 job = await self._reload(job)
             await self._put_back(job)
-        except TranscodeWaits, HoldsUnavailable:
-            raise
         except Exception as exc:
             error = await self._trouble(job, exc)
             current = await self._repo.transcode_job(_id(job))
@@ -496,7 +488,6 @@ class Turner:
     async def _put_back(self, job: TranscodeJob) -> None:
         """视频以外的放回去: 内容不一样才换, 换掉的进回收目录. 放好以后删本机存的."""
         media, library = await self._film(job)
-        await ensure_free(self._repo, job.number, [media.path])
         turn = turn_of(job)
         folder, root = Path(media.path).parent, Path(library.root_for(media.path))
         others = [item for item in turn.files if not item.video and not item.gone]
@@ -667,7 +658,6 @@ async def clear_local(repo: Repository, job: TranscodeJob, hot: HotSettings) -> 
     turn = turn_of(job)
     if get_journal().active or turn.back or turn.stage not in (TurnStage.CONFIRMED, TurnStage.CLEARING):
         return  # 测试模式下不删: 撤回时找不回来
-    await ensure_free(repo, job.number, [job.source])
     media = await repo.get_media_file(job.media_file_id) if job.media_file_id is not None else None
 
     async def stop(reason: str) -> None:

@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from ..db.holds import HELD_LABEL
 from ..db.models import TaskErrorKind
 from ..db.repo_types import RemovedMediaFiles
 from ..library import (
@@ -37,7 +36,6 @@ from ..library.cleanup.orphan import JunkKind, classify_junk
 from ..library.cleanup.tree_check import file_refusal, tree_refusal
 from ..library.presence import confirm_missing
 from ..library.recycle import RecycleBatch, TrashBatchKind
-from ..library.trash_janitor import held_in_trash
 from ..utils.path import is_name_surrogate, path_key
 from ..utils.settle import settle_before_cancel
 from ..utils.threads import in_thread, path_is_dir
@@ -150,7 +148,6 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
         # 复验的探测按目录记忆: 同一目录下的条目走的是同一趟路, 网络盘上这是删除的主要开销.
         probe = _MediaProbe(orphan_scan=orphan_scan) if orphan_scan is not None else None
         tally = DeleteTally()
-        held_failed = 0  # (fork) 因影片暂停处理留下的
         removed_paths: list[Path] = []
         moved: list[tuple[Path, Path]] = []  # (fork) 挪进回收目录的 (原路径, 现路径): 记进删文件行的修改记录
         reverify_rejected = 0
@@ -158,9 +155,6 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
         film_extensions = _film_extensions(self._config)
         task_id = structlog.contextvars.get_contextvars().get("task_id")
         batch = RecycleBatch.start(TrashBatchKind.DELETE, task_id=task_id if isinstance(task_id, int) else None)
-        # (fork) 暂停处理的片什么清理都不动; 读不出标记时抛异常, 一个都不删.
-        hold_keys = await self._repo.processing_hold_keys()
-        held = await self._repo.held_paths([str(entry.path) for entry in targets]) if hold_keys else set()
         await self.report_progress(0, total, "delete")
         # (fork) 动手前记下: 中途被杀时启动后把已挪走的补删索引行
         token = op_intents.begin(
@@ -170,11 +164,6 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
             targets=[str(entry.path) for entry in targets],
         )
         for i, entry in enumerate(targets, start=1):
-            if str(entry.path) in held or held_in_trash(entry.path, library_root, hold_keys):
-                tally.record(DeleteOutcome(status="failed", error=f"{HELD_LABEL}, 留下没删: {entry.path}"))
-                held_failed += 1
-                await self.report_progress(i, total, entry.path.name)
-                continue
             refusal = await _reverify(
                 entry,
                 probe=probe,
@@ -223,7 +212,6 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
             deleted=tally.deleted,
             changed=tally.changed,
             failed=tally.failed,
-            held_failed=held_failed,
             freed_bytes=tally.freed_bytes,
             trashed_bytes=tally.trashed_bytes,
             trash_batches=batch.names,
@@ -239,7 +227,6 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
                 deleted=tally.deleted,
                 changed=tally.changed,
                 failed=tally.failed,
-                held_failed=held_failed,
                 freed_bytes=tally.freed_bytes,
                 trashed_bytes=tally.trashed_bytes,
                 trash_batches=batch.names,

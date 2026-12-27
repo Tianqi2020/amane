@@ -11,7 +11,6 @@ import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
 from ...cloud115.classify import match_key
-from ...cloud115.holds import HoldsUnavailable
 from ...cloud115.repack.originals import Cloud115Packing
 from ...cloud115.repack.pipeline import ACCEPTABLE, batch_of
 from ...cloud115.repack.records import contents_of, sources_of
@@ -261,10 +260,7 @@ async def cloud115_repack_number(
         raise HTTPException(status_code=409, detail="正在做或已经做完的不能改番号")
     if await repo.cloud115_annotate(row.source_id, manual_number=req.number) is None:
         raise HTTPException(status_code=404, detail="索引里没有这个文件 (重新盘点后再试)")
-    try:
-        await service.refresh()
-    except HoldsUnavailable as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from None
+    await service.refresh()
     await repo.cloud115_retry_originals([original_id])
     service.touch()
     return _item(await _require(repo, original_id))

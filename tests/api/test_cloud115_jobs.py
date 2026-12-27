@@ -18,10 +18,8 @@ from amane.cloud115.scope import Scope
 from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobProblem, Cloud115JobStatus
 from amane.db.discard import DiscardedArchive, DiscardedMember, DiscardRecord, PackFile
 from amane.db.repos.forum import LinkRow, ResourceRow
-from amane.db.repos.processing_holds import HoldEntry
 from amane.enums import ForumSource
 
-from ..cloud115.conftest import holds_ready  # noqa: F401
 from ..cloud115.fake import FakeCloud115
 from ..cloud115.jobs.links import magnet
 from ..cloud115.repack.bench import CONFIG
@@ -107,7 +105,6 @@ async def desk(
     repo: Repository,
     tmp_path: Path,
     stop_worker: None,
-    holds_ready: None,  # noqa: F811
 ) -> Desk:
     await app.state.runtime.cloud115_jobs.aclose()
     home = tmp_path / "home"
@@ -178,7 +175,7 @@ async def test_copies_and_fetch(desk: Desk) -> None:
 
     found = (await desk.client.get(f"{URL}/copies", params={"number": "abc-123"})).json()
     options = {tuple(option["ids"]): option for option in found["options"]}
-    assert set(options) == {(first, second), (loose,)} and (found["held"], found["fetching"]) == (False, None)
+    assert set(options) == {(first, second), (loose,)} and found["fetching"] is None
     pair = options[first, second]
     assert (pair["version"], pair["cds"], pair["size"], pair["packing"]) == ("DMM-原版", [1, 2], 20, "rar")
     assert (pair["folder"], pair["verified"], pair["checked"], pair["missing"]) == ("/片/DMM", True, False, False)
@@ -202,15 +199,6 @@ async def test_copies_and_fetch(desk: Desk) -> None:
     assert unset.status_code == 409 and "放在哪" in unset.json()["detail"]
     for bad in ({"number": "", "ids": [first]}, {"number": "ABC-123", "ids": []}):
         assert (await desk.client.post(f"{URL}/fetch", json=bad)).status_code == 422
-
-
-async def test_held_films_say_so(desk: Desk) -> None:
-    [file_id] = await desk.scan("/片/DMM/ABC-123.mp4")
-    await desk.repo.add_processing_holds([HoldEntry("ABC-123")])
-
-    assert (await desk.client.get(f"{URL}/copies", params={"number": "ABC-123"})).json()["held"]
-    refused = await desk.client.post(f"{URL}/fetch", json={"number": "ABC-123", "ids": [file_id]})
-    assert refused.status_code == 409 and await desk.jobs() == []
 
 
 async def test_packs_on_115_are_fetched_before_undoing(desk: Desk) -> None:
@@ -287,17 +275,15 @@ async def _post(desk: Desk, number: str, source: ForumSource, url: str) -> None:
 async def test_films_with_usable_links_are_handed_to_115(desk: Desk) -> None:
     await _post(desk, "ABC-001", ForumSource.MAGNET, magnet("a"))
     await _post(desk, "ABC-002", ForumSource.FICHIER, "https://example.com/a")
-    await _post(desk, "ABC-003", ForumSource.MAGNET, magnet("c"))
-    await desk.repo.add_processing_holds([HoldEntry("ABC-003")])
     film = await desk.repo.upsert_metadata(number="ABC-001", title="t")
 
-    asked = await desk.client.post(f"{URL}/cloud", json={"numbers": ["ABC-001", "ABC-001", "ABC-002", "ABC-003"]})
+    asked = await desk.client.post(f"{URL}/cloud", json={"numbers": ["ABC-001", "ABC-001", "ABC-002"]})
 
     assert (asked.status_code, asked.json()) == (
         202,
         {
             "queued": 1,
-            "skipped": [{"number": "ABC-002", "reason": "no_links"}, {"number": "ABC-003", "reason": "held"}],
+            "skipped": [{"number": "ABC-002", "reason": "no_links"}],
         },
     )
     [job] = await desk.jobs()

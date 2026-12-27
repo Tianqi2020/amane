@@ -11,7 +11,7 @@
   补问最多用掉一半 (``SiteAllowance``), 站点停用 / 熔断 / 判故障 / 近期被质询时不点名它, 也不计次数. 缺必需项的、命中率高的站 (别的站没给、它给了的比例,
   ``hit_rates``) 先问, 命中率低的排后但不跳过. 问过仍有站没答复的按 ``RETRY_AFTER`` 间隔再排, 排满 ``MAX_ATTEMPTS`` 次停下 (仍算没问到), 可手动重试.
 
-弃置的片不补问; 暂停处理的、库里没有文件的只记「还没问」, 不排任务.
+弃置的片不补问; 库里没有文件的只记「还没问」, 不排任务.
 """
 
 from __future__ import annotations
@@ -560,7 +560,6 @@ async def queue_online_checks(
     mine = [t for t in running if t.priority == PRIORITY]
     inflight = Counter(str(site) for t in mine for site in (t.payload or {}).get("only_sites", ()))
     busy = {str((t.payload or {}).get("number")).upper() for t in running}
-    held = await repo.held_metadata_ids([c.metadata_id for c in plan.candidates])
     files = await repo.list_media_files(metadata_ids=[c.metadata_id for c in plan.candidates], limit=None)
     with_file = {f.metadata_id for f in files}
     faulty = {row.site for row in await repo.rescue_site_health() if row.faulty_since is not None}
@@ -574,7 +573,7 @@ async def queue_online_checks(
         if check.attempts >= MAX_ATTEMPTS or not _due(check, stamp):
             continue
         number = candidate.number
-        if candidate.metadata_id in held or candidate.metadata_id not in with_file or number.upper() in busy:
+        if candidate.metadata_id not in with_file or number.upper() in busy:
             continue
         sites = [site for site in sorted(candidate.todo) if allowance.take(site)]
         if not sites:

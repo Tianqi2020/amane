@@ -16,7 +16,6 @@ from amane.cloud115.jobs.records import plan_of
 from amane.cloud115.repack.table import refresh_originals
 from amane.config.manager import Cloud115Grade, Cloud115Source, DiscardConfig
 from amane.db.cloud115_models import Cloud115JobProblem, Cloud115JobStatus, Cloud115OriginalStatus
-from amane.db.repos.processing_holds import HoldEntry
 
 from ..repack.bench import KEY, VIDEO, archive, sha1_of
 from .bench import until
@@ -225,17 +224,6 @@ async def test_repacked_originals_open_with_the_registered_key(bench: JobBench) 
 
     assert job.status == Cloud115JobStatus.DONE, job.detail
     assert _placed(bench) == {"ABC-123/abc-123.mp4": VIDEO}
-
-
-async def test_held_films_wait_and_nothing_is_downloaded(bench: JobBench) -> None:
-    file_id = bench.courier.put("/片/DMM/ABC-123.mp4", VIDEO)
-    await bench.scan()
-    await bench.repo.add_processing_holds([HoldEntry("ABC-123")])
-
-    job = await bench.fetch("ABC-123", file_id)
-
-    assert (job.status, job.problem) == (Cloud115JobStatus.WAITING, Cloud115JobProblem.HELD)
-    assert bench.courier.downloads == 0
 
 
 @pytest.mark.parametrize(

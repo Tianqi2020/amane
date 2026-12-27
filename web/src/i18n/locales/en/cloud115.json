@@ -163,12 +163,8 @@
     "stale": "The list is based on the latest inventory. Each file is checked against 115 when it runs, and changed ones are skipped",
     "inPlace_one": "{{count}} video or archive is already filed",
     "inPlace_other": "{{count}} videos and archives are already filed",
-    "paused_one": "{{count}} file of paused movies is left alone",
-    "paused_other": "{{count}} files of paused movies are left alone",
     "unreturned_one": "{{count}} original now exists only in the archive: copy it back to its folder first",
     "unreturned_other": "{{count}} originals now exist only in the archive: copy them back to their folders first",
-    "restorePaused_one": "{{count}} of them belongs to a paused movie and is not copied back",
-    "restorePaused_other": "{{count}} of them belong to paused movies and are not copied back",
     "restoreHeld_one": "{{count}} of them is marked do-not-organize and is not copied back",
     "restoreHeld_other": "{{count}} of them are marked do-not-organize and are not copied back",
     "setSources": "Set sources",
@@ -310,7 +306,6 @@
       "no_rar": "Stopped: rar was not found",
       "no_line": "Stopped: the dedicated line does not connect",
       "bad_folder": "Stopped: the temporary folder cannot be used",
-      "holds_unknown": "Stopped: unknown which movies are on hold",
       "outside_archive": "Stopped: a step would have changed something outside the archive folder",
       "cloud_full": "Stopped: not enough space on 115",
       "disk_full": "Stopped: not enough disk space",
@@ -538,7 +533,6 @@
       "transcoded": "Upload the transcoded file"
     },
     "problem": {
-      "held": "The movie is on hold",
       "busy": "Another task of this movie is still running",
       "not_discarded": "No longer discarded",
       "no_folder": "The local folder is not set or not usable",
@@ -592,7 +586,6 @@
       "trusted": "Trusted source",
       "untrusted": "Unverified"
     },
-    "held": "This movie is on hold and cannot be fetched now",
     "already": "This movie is already being fetched, see the Transfers tab",
     "onCloud": "On 115",
     "transcode": "Transcode afterwards",
@@ -641,8 +634,8 @@
     },
     "all_one": "Cloud download on 115 ({{count}})",
     "all_other": "Cloud download on 115 ({{count}})",
-    "skipped_one": "{{count}} queued. Not sent: {{noLinks}} without magnet or ed2k links, {{held}} on hold",
-    "skipped_other": "{{count}} queued. Not sent: {{noLinks}} without magnet or ed2k links, {{held}} on hold"
+    "skipped_one": "{{count}} queued. Not sent: {{noLinks}} without magnet or ed2k links",
+    "skipped_other": "{{count}} queued. Not sent: {{noLinks}} without magnet or ed2k links"
   },
   "discard": {
     "upload": "Upload to 115",
