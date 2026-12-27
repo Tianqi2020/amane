@@ -11,6 +11,7 @@ from amane.db.actor_film_index import ActorFilmIndex
 from amane.db.models import (
     Actor,
     ActorAlias,
+    ActorSiteRetry,
     ActorUserTag,
     CostarRecord,
     CostarStatus,
@@ -486,6 +487,53 @@ async def test_bulk_cleanup_leaves_actors_still_being_scraped(repo: Repository, 
     scan = await _actor_scan(repo, keep_scraped=False)
     assert [i.name for i in scan.items] == ["没有任务"]
     assert scan.protected == {"scrape_pending": 1}
+
+
+@pytest.mark.parametrize("status", [TaskStatus.DONE, TaskStatus.FAILED])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_bulk_cleanup_ignores_finished_scrape_tasks(repo: Repository, status: TaskStatus) -> None:
+    await _add(repo, Actor(id=7, name="刮过了"))
+    task = await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": 7})
+    async with repo._session() as session:
+        await session.exec(update(Task).where(col(Task.id) == task.id).values(status=status))
+        await session.commit()
+    scan = await _actor_scan(repo, keep_scraped=False)
+    assert [i.name for i in scan.items] == ["刮过了"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_queued_scrape_does_not_keep_male_actor(repo: Repository) -> None:
+    await _add(repo, Actor(id=7, name="男演员", gender=ActorGender.MALE))
+    await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": 7})
+    scan = await _actor_scan(repo, keep_scraped=False)
+    assert [i.name for i in scan.items] == ["男演员"]
+
+
+def _failed(reason: str) -> dict[str, Any]:
+    return {"minnano": {"_stale": {"reason": reason}}}
+
+
+@pytest.mark.parametrize(
+    ("raw", "retries", "kept"),
+    [
+        pytest.param(_failed("timeout"), None, True, id="请求失败、还没排过重试: 保留"),
+        pytest.param(_failed("timeout"), 2, True, id="重试次数没用完: 保留"),
+        pytest.param(_failed("timeout"), 3, False, id="重试次数用完: 清"),
+        pytest.param(_failed("not_found"), None, False, id="查无此人不重试: 清"),
+        pytest.param({}, 0, True, id="从没取到过的站等重试: 保留"),
+        pytest.param({"minnano": {}}, 1, False, id="后来取到了, 重试行还没清掉: 清"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_bulk_cleanup_waits_for_site_retries(
+    repo: Repository, raw: dict[str, Any], retries: int | None, kept: bool
+) -> None:
+    await _add(repo, Actor(id=7, name="逢見リカ", raw=raw))
+    if retries is not None:
+        await _add(repo, ActorSiteRetry(actor_id=7, site="minnano", retries=retries))
+    scan = await _actor_scan(repo, keep_scraped=False)
+    assert [i.name for i in scan.items] == ([] if kept else ["逢見リカ"])
+    assert scan.protected == ({"scrape_pending": 1} if kept else {})
 
 
 @pytest.mark.asyncio(loop_scope="function")

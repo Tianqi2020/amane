@@ -127,6 +127,17 @@ async def test_waits_only_for_tasks_that_change_references(repo: Repository, tmp
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_held_actor_scrape_keeps_the_actor(repo: Repository, tmp_path: Path) -> None:
+    """扣住的排队任务不挡整次清理, 但它要刮的演员还没刮完, 不删."""
+    await _add(repo, Actor(id=7, name="还在刮"), Actor(id=8, name="空人"))
+    await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": 7})
+    sweep = _sweep(repo, tmp_path, _Clock())
+    sweep._held_types = lambda: {TaskType.ACTOR_SCRAPE}
+    assert await sweep.tick() == 1
+    assert await _names(repo, Actor) == {"还在刮"}
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_film_delete_and_settled_groups_request_a_sweep(repo: Repository) -> None:
     meta = await repo.upsert_metadata("AAA-001", studio="商")
     assert meta.id is not None
