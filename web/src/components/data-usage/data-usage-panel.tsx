@@ -369,7 +369,10 @@ export function DataUsagePanel() {
                 librariesOlder
                   ? t("librariesScannedAt", { time: formatTime(full.dataUpdatedAt) })
                   : null,
-                rescanning ? t("rescanning") : null,
+                rescanning && local.previousAt == null ? t("rescanning") : null,
+                full.data == null && local.previousAt != null
+                  ? t("previousResources", { time: formatTime(Date.parse(local.previousAt)) })
+                  : null,
               ]
                 .filter((part) => part != null)
                 .join(" · ")}

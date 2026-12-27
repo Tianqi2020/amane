@@ -879,6 +879,27 @@ async def test_part_cannot_be_combined_with_libraries(client: AsyncClient, world
     assert resp.status_code == 422
 
 
+async def test_previous_resources_result(client: AsyncClient, world: World) -> None:
+    """(fork) ``previous=true``: 有上一次的资源结果就给它并带时间, 条目不可清; 清除之后不再给."""
+    params = {"part": "resources", "previous": True}
+    first = (await client.get("data-usage", params=params)).json()
+    assert "measured_at" not in first  # 还没有上一次: 现算的
+    last = (await client.get("data-usage", params=params)).json()
+    assert last["measured_at"]
+    assert [(i["key"], i["size_bytes"]) for i in last["items"]] == [(i["key"], i["size_bytes"]) for i in first["items"]]
+    assert not any(i["clearable"] for i in last["items"])
+    assert "measured_at" not in (await client.get("data-usage", params={"part": "resources"})).json()
+
+    cleared = await client.post("data-usage/clear", json={"keys": ["data_dir/unreferenced_resources"]})
+    assert cleared.status_code == 200
+    assert "measured_at" not in (await client.get("data-usage", params=params)).json()
+
+
+async def test_previous_needs_the_resources_part(client: AsyncClient, world: World) -> None:
+    for params in ({"previous": True}, {"previous": True, "part": "small"}):
+        assert (await client.get("data-usage", params=params)).status_code == 422
+
+
 def _count_task_walks(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
     walked: list[Path] = []
 
