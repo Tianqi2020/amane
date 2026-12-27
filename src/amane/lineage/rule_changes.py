@@ -480,7 +480,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
     ),
     RuleChange(
         id="actor-split-rules",
-        title="拆人规则: 单一来源写两个名字不挡拆分、分出去的不同名不加年份、同名两编号且本人页面与生日一致的不拆",
+        title="拆人规则: 单一来源不挡拆分、混页两边不用、生日不单独定案、两个来源说是同一人的不拆",
         effective_at=datetime(2026, 12, 27, 7, 30, tzinfo=UTC),
         commit="",
         subject="actor",

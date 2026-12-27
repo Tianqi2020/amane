@@ -3,13 +3,18 @@
 自动拆要四条全部满足, 缺一条只进待审或不动:
 
 1. 条目名下影片的署名里有两个官方编号 (三个以上转待审);
-2. 两个编号的主名相同或都是通用名, 或者同时写着两个编号各自名字的页面来自不到两个独立来源组 (单一来源不采用);
-3. 没有任何一个页面的作品表同时盖住两边的片;
-4. 有独立证据说是两个人: 两个资料站条目各写着其中一个编号, 或两边各自对得上的页面生日年份差 ``BIRTHDAY_GAP_YEARS`` 年以上.
+2. 两个编号的主名相同或都是通用名, 或者把两个名字联系在一起的独立来源组不到两个 (同时写着两个名字的页面, 加上官方署名
+   ``甲（乙）``; 单一来源不采用);
+3. 同时盖住两边片子的本人页面 (不是按名字归页的站) 不到两个独立来源组;
+4. 有说是两个人的证据: 两个资料站条目各写着其中一个编号; 或两个编号署的名字不同, 且两边页面生日年份差 ``BIRTHDAY_GAP_YEARS`` 年以上.
+   生日只是辅助, 不单独定案: 同名的两个编号只有生日不同的不拆.
 
-同名的两个编号, 本人页面 (不是按名字归页的站) 的作品表同时盖住两边、各页面的生日年份一致、又没有两个人的独立证据: 是同一人, 不拆也不提.
+同名两个编号合成一人 (不拆也不提): 本人页面作品表盖住两边与官方署名 ``甲（乙）`` 合起来至少两个独立来源组, 主名是这个名字的页面
+生日年份不冲突, 也没有两个资料站条目各写一个编号.
 同一部片里两个编号都署了 (DMM 重复登记) 不算两个人. 只靠改名、重复登记凑出两个编号的不动也不报.
-分出去的一位: 署名括号里有别的名字用那个名字; 否则署名主名与原条目不同且没人用就直接用, 同名或被占用时加年份.
+
+拆开时: 分出去的一位, 署名括号里有别的名字用那个名字; 否则署名主名与原条目不同且没人用就直接用, 同名或被占用时加年份.
+混页 (作品全是一边的、主名是另一边的) 两边都不用. 没有官方编号的片, 至少两个独立来源组署分出去那一位才跟着搬.
 """
 
 from __future__ import annotations
@@ -37,6 +42,8 @@ class SplitFilm:
     """归到本条目的带编号署名: ``(编号, 署名原文)``."""
     locked: bool = False
     """用户锁了这部片的演员名单."""
+    written: tuple[tuple[str, str], ...] = ()
+    """没有官方编号署名的片: 各网上来源写着的 ``(来源组, 名字比对键)``."""
 
 
 @dataclass(frozen=True)
@@ -48,6 +55,8 @@ class SplitPage:
     films: frozenset[str] = frozenset()
     """作品番号 (``fold_number``)."""
     birth_year: int | None = None
+    adopted: bool = True
+    """身份核对采用着的页面 (没有记录的算采用)."""
 
 
 @dataclass(frozen=True)
@@ -66,6 +75,12 @@ class SplitPlan:
     evidence: dict[str, object] = field(default_factory=dict)
     same_person: bool = False
     """按规则认定两个编号是同一人 (已有的待审行可以结掉)."""
+    move_used_shown: bool = False
+    """分出去那一位的官方署名用过原条目展示名 (才记成它的别名)."""
+    drop_sites: tuple[str, ...] = ()
+    """混页: 两边都不用它的名字、头像、编号."""
+    drop_names: frozenset[str] = frozenset()
+    """只有混页给过的写法 (比对键)."""
 
 
 def year_marked_name(name: str, release: str | None) -> str:
@@ -75,6 +90,44 @@ def year_marked_name(name: str, release: str | None) -> str:
 
 def _page_keys(page: SplitPage) -> set[str]:
     return {k for n in (page.name, *page.other_names) if n and (k := identity_key(n))}
+
+
+def _page_groups(sites: Collection[str]) -> set[str]:
+    return {source_group(s.split(":", 1)[0]) for s in sites}
+
+
+def _officially_linked(films: Sequence[SplitFilm], heads: dict[str, Counter[str]], a: str, b: str) -> bool:
+    """官方署名 ``甲（乙）`` 把两个编号的名字连在一起: 名字不同时括号里写着另一个编号的主名; 同名时主名是共用名、括号里另有名字."""
+    shared = set(heads.get(a, ())) & set(heads.get(b, ()))
+    for film in films:
+        for pid, name in film.credits:
+            keys = [k for part in credit_parts(name) if (k := identity_key(part))]
+            if len(keys) < 2 or pid not in (a, b):
+                continue
+            if shared:
+                if keys[0] in shared and set(keys[1:]) - shared:
+                    return True
+            elif set(keys[1:]) & set(heads.get(b if pid == a else a, ())):
+                return True
+    return False
+
+
+def _mixed_pages(pages: Sequence[SplitPage], own: Sequence[set[str]], only: Sequence[set[str]]) -> list[SplitPage]:
+    """主名是一边的、作品却全是另一边的页面. ``own``: 两边在库里的片 (番号); ``only``: 两边各自独有的写法.
+
+    另一边的作品除库里的片外, 还认主名是那一边、且对得上那一边库里片子的已采用页的作品表 (对不上的页面不能替别的页作证)."""
+    works = [set(nums) for nums in own]
+    for page in pages:
+        for side in (0, 1):
+            if page.adopted and identity_key(page.name) in only[side] and page.films & own[side]:
+                works[side] |= page.films
+    found: list[SplitPage] = []
+    for page in pages:
+        for side in (0, 1):
+            other = 1 - side
+            if identity_key(page.name) in only[side] and not page.films & own[side] and page.films & works[other]:
+                found.append(page)
+    return found
 
 
 def plan_split(
@@ -87,6 +140,8 @@ def plan_split(
 ) -> SplitPlan:
     """``taken_names``: 库里别的演员的展示名. ``forced``: 用户认定是两个人, 不要求独立证据 (其余限制照旧)."""
     by_id: dict[str, list[SplitFilm]] = {}
+    everything = films
+    films = [f for f in films if f.credits]
     for film in films:
         for pid in {pid for pid, _ in film.credits}:
             by_id.setdefault(pid, []).append(film)
@@ -120,16 +175,29 @@ def plan_split(
         for p in pages
         if _page_keys(p) & spellings.get(keep, set()) and _page_keys(p) & spellings.get(move, set())
     ]
-    listing_groups = {source_group(s.split(":", 1)[0]) for s in listed_both}
-    names_apart = same_head or generic or len(listing_groups) < 2
+    official = {source_group("dmm")} if _officially_linked(films, heads, keep, move) else set[str]()
+    names_apart = same_head or generic or len(_page_groups(listed_both) | official) < 2
     covering = [p.site for p in pages if p.films & keep_nums and p.films & move_nums]
 
     entries = {pid: sorted(p.site for p in pages if p.fanza == pid) for pid in ids}
+    # 名字不同时, 主名就是展示名的已采用页说的是保留的这一位 (她没有作品表也算)
+    shown_is_keep = not same_head and shown in spellings.get(keep, set())
     years = {
         keep: {
             p.birth_year
             for p in pages
-            if p.birth_year and (p.fanza == keep or (p.films & keep_nums and not p.films & move_nums))
+            if p.birth_year
+            and (
+                p.fanza == keep
+                or (p.films & keep_nums and not p.films & move_nums)
+                or (
+                    shown_is_keep
+                    and p.adopted
+                    and identity_key(p.name) == shown
+                    and p.fanza != move
+                    and not p.films & move_nums
+                )
+            )
         },
         move: {
             p.birth_year
@@ -147,25 +215,39 @@ def plan_split(
         "covering_pages": covering,
         "pages_listing_both": listed_both,
     }
-    own_covering = [s for s in covering if s.split(":", 1)[0] not in NOT_OWN_PAGE_SITES]
-    one_birth_year = len({p.birth_year for p in pages if p.birth_year}) == 1
-    if not forced and same_head and own_covering and one_birth_year and not (two_entries or far):
+    covering_groups = _page_groups(
+        [
+            p.site
+            for p in pages
+            if p.adopted and p.site in covering and p.site.split(":", 1)[0] not in NOT_OWN_PAGE_SITES
+        ]
+    )
+    shared = set(heads.get(keep, ())) & set(heads.get(move, ()))
+    namesake_years = {p.birth_year for p in pages if p.adopted and p.birth_year and identity_key(p.name) in shared}
+    one_person = bool(covering_groups) and len(covering_groups | official) >= 2 and len(namesake_years) < 2
+    if not forced and same_head and not two_entries and one_person:
         return SplitPlan(
             "none",
-            "同名两个编号, 本人页面作品表同时列着两边的片、生日一致: 同一人, 按规则不拆",
+            "同名两个编号, 两个独立来源说是同一人 (本人页面作品表盖住两边 / 官方署名括号): 按规则不拆",
             keep_id=keep,
             move_id=move,
             evidence=evidence,
             same_person=True,
         )
-    if not forced and not (names_apart and not covering and (two_entries or far)):
+    covered = len(covering_groups) >= 2
+    apart = two_entries or (far and not same_head)
+    if not forced and not (names_apart and not covered and apart):
         missing = []
         if not names_apart:
             missing.append(f"页面 {'、'.join(listed_both)} 同时写着两个名字")
-        if covering:
+        if covered:
             missing.append(f"页面 {'、'.join(covering)} 的作品表同时盖住两边")
-        if not (two_entries or far):
-            missing.append("没有两个资料站条目各写一个编号, 生日也对不出差别")
+        if not apart:
+            missing.append(
+                "同名两个编号只有生日年份不同, 生日不能单独定案"
+                if far
+                else "没有两个资料站条目各写一个编号, 生日也对不出差别"
+            )
         # 只是改名 (名字不同、没有独立证据) 不报; 同名、或有独立证据说是两个人的才请人看
         action = "review" if same_head or two_entries or far else "none"
         return SplitPlan(action, "; ".join(missing), keep_id=keep, move_id=move, evidence=evidence)
@@ -196,7 +278,25 @@ def plan_split(
     mine: list[str] = []
     theirs_names: set[str] = set(spellings.get(keep, set()))
     mine_names: set[str] = set(spellings.get(move, set())) - theirs_names
-    for p in pages:
+    move_only = set(mine_names)
+    keep_only = theirs_names - set(spellings.get(move, set()))
+    lib = [set(keep_nums), set(move_nums)]
+    for film in everything:
+        if film.credits:
+            continue
+        theirs = {g for g, k in film.written if k in theirs_names}
+        ours = {g for g, k in film.written if k in move_only}
+        # 没有官方编号的片: 网上只署一边名字的算那一边的作品 (认混页用)
+        for side, groups in enumerate((theirs, ours)):
+            if groups and not (ours if side == 0 else theirs):
+                lib[side].add(fold_number(film.number))
+        # 至少两个独立来源组署分出去那一位、且多过署保留那一位的才搬
+        if not film.locked and len(ours) >= 2 and len(ours) > len(theirs):
+            move_films = tuple(sorted({*move_films, film.metadata_id}))
+    mixed = _mixed_pages([p for p in pages if p.fanza not in ids], lib, (keep_only, move_only))
+    drop_sites = {p.site for p in mixed}
+    pages_used = [p for p in pages if p.site not in drop_sites]
+    for p in pages_used:
         on_move = bool(p.films & move_nums)
         on_keep = bool(p.films & keep_nums)
         hers = (
@@ -206,11 +306,13 @@ def plan_split(
         )
         if hers:
             mine.append(p.site)
-    mine_names |= {k for p in pages if p.site in mine for k in _page_keys(p)}
-    mine_names -= {k for p in pages if p.site not in mine for k in _page_keys(p)} | theirs_names
+    mine_names |= {k for p in pages_used if p.site in mine for k in _page_keys(p)}
+    mine_names -= {k for p in pages_used if p.site not in mine for k in _page_keys(p)} | theirs_names
+    drop_names = {k for p in mixed for k in _page_keys(p)} - {k for p in pages_used for k in _page_keys(p)}
+    drop_names -= theirs_names | move_only | {shown}
     return SplitPlan(
         "split",
-        "两个官方编号: 没有页面同时盖住两边, 并有独立证据说是两个人",
+        "两个官方编号: 没有两个来源的页面盖住两边, 并有证据说是两个人",
         keep_id=keep,
         move_id=move,
         new_name=new_name,
@@ -218,4 +320,7 @@ def plan_split(
         move_names=frozenset(mine_names),
         move_sites=tuple(sorted(mine)),
         evidence=evidence,
+        move_used_shown=shown in spellings.get(move, set()),
+        drop_sites=tuple(sorted(drop_sites)),
+        drop_names=frozenset(drop_names),
     )

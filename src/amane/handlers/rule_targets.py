@@ -672,6 +672,11 @@ async def _two_official_ids(repo: Repository, actor_ids: Sequence[int]) -> set[i
     return await repo.actors_with_two_official_ids(actor_ids)
 
 
+async def _split_actor_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork) 拆分过的两位名下的片 (含没有官方编号、没跟着搬的): 按拆开后的条目重算署名."""
+    return await repo.films_of_split_actors()
+
+
 MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]] = {
     "PR425-cast2": _costar_pages,
     "lineage-sources": _unmatched_records,
@@ -689,6 +694,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "unmask-review": _unmask_review_films,
     "costar-own-rows": _open_costar_films,
     "unmask-school-restore": _unmask_school_films,
+    "actor-split-films": _split_actor_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,
