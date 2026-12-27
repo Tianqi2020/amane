@@ -797,9 +797,9 @@ async def test_links_with_no_recorded_origin_are_recomputed(
     await conn.commit()
     assert await movie_targets(["lineage-resync"], repo, lineage, sources) == set()
 
-    await conn.execute(
-        "UPDATE field_values SET origin = 'unsourced', payload_sha256 = NULL "
-        "WHERE superseded_by IS NULL AND field = 'source_urls'"
+    await conn.execute(  # 样本片没有详情页链接: 把一行现行取值改成来源不明的链接
+        "UPDATE field_values SET field = 'source_urls', item_group = 'wayback_official', origin = 'unsourced', "
+        "payload_sha256 = NULL WHERE id = (SELECT MAX(id) FROM field_values WHERE superseded_by IS NULL)"
     )
     await conn.commit()
     assert await movie_targets(["lineage-resync"], repo, lineage, sources) == {metadata_id}
