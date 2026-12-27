@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from ..concurrency.thread_switch import quick_thread_switch
 from ..config import ConfigManager, RatingConfig
+from ..db import rules_cache
 from ..db.engine import BUSY_TIMEOUT_MS
 from ..db.models import TaskType
 from ..db.repository import Repository
@@ -83,6 +84,7 @@ async def worker_runtime(data_dir: Path) -> AsyncGenerator[WorkerRuntime]:
     engine = _read_only_engine(cold.db_path)
     write_lock = asyncio.Lock()
     repo = Repository(engine, write_lock=write_lock, rating_config=lambda: config.hot.rating)
+    rules_cache.disable(engine)  # (fork) 规则由父进程写, 这里的监听看不到
     r18_db = build_r18_db(hot.r18)
     plugin_manager = PluginManager.discover(cold.data_dir)
     stack = build_network_stack(
