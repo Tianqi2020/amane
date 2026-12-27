@@ -401,6 +401,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/handlers/test_unresolved_organize.py::test_gate_kind_removed_lets_file_through",
         "tests/handlers/test_unresolved_organize.py::test_unresolved_holds_file",
     ),
+    "nfo.version_folders": ("tests/organize/test_duplicates.py::test_version_folders_setting",),
     "nfo.lockdata": (
         f"{_NFO_WRITE}::test_write_nfo_defaults_keep_kodi_layout",
         f"{_NFO_WRITE}::test_write_nfo_emby_options",

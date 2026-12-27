@@ -75,8 +75,8 @@ def _same_physical_file(left: Path, right: Path) -> bool:
 _PREFIX_RE = re.compile(r"^\s*(?:片商|发行商)\s*[:：]")
 _AI_CRACK_TAG = re.compile(r"ai[ _.\-]?破解", re.IGNORECASE)
 _NFO_KEYWORDS: tuple[tuple[Mosaic, tuple[str, ...]], ...] = (
-    (Mosaic.LEAKED, ("流出", "leaked")),
     (Mosaic.CRACKED, ("破解", "cracked")),
+    (Mosaic.LEAKED, ("流出", "leaked")),
     (Mosaic.UNCENSORED, ("无码", "無碼", "uncensored")),
 )
 _PRIORITY = {Mosaic.CRACKED: 3, Mosaic.LEAKED: 2, Mosaic.UNCENSORED: 1}

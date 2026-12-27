@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from amane.config.manager import ColdSettings, ConfigManager, HotSettings, NfoConfig, VersionFolder
 from amane.db.models import MediaFile
 from amane.organize import duplicates as duplicates_module
 from amane.organize.duplicates import (
@@ -659,3 +660,15 @@ def test_project_nfo_wins_over_folder_setting(tmp_path: Path) -> None:
     media = _mf(1, "x.mp4")
     media.path = str(video)
     assert file_version(media, ContentType.CENSORED) == FileVersion(DuplicateVersion.LEAKED, VersionSource.NFO)
+
+
+def test_version_folders_setting(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """设置里给片源文件夹定的版本决定查重的版本; 改设置随之改变."""
+    monkeypatch.setattr(version_folders, "_folders", ())
+    media = _sourced(1, "/src/a/ABC-123.mp4")
+    seen: list[DuplicateVersion] = []
+    for version in ("cracked", "leaked"):
+        hot = HotSettings(nfo=NfoConfig(version_folders=[VersionFolder(path="/src/a", version=version)]))
+        ConfigManager(ColdSettings(data_dir=tmp_path), hot)
+        seen.append(file_version(media, ContentType.CENSORED, disk=False).version)
+    assert seen == [DuplicateVersion.CRACKED, DuplicateVersion.LEAKED]

@@ -60,6 +60,7 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
         "network.tls_insecure_hosts[]",  # 主机名列表, 不是凭据
         "access.allowed_networks[]",  # (fork) 允许访问的网段, 不是凭据
         "release_versions.categories[].name",  # (fork) 版本名称
+        "nfo.version_folders[].path",  # (fork) 片源文件夹路径, 不是凭据
         "network.proxy_exits.*.egress_group",  # 出口分组名, 不是凭据
         "scraping.site_config.*.proxy_exits[]",  # 引用出口的名字 (出口地址在 network.proxy_exits.*.url, 已标 x-secret)
         "scraping.site_config.*.accounts.*.exits[]",  # 同上: 其他账号固定的出口名
