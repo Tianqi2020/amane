@@ -25,8 +25,8 @@ from amane.handlers.source_gaps import (
 )
 from amane.net.recording import clear_exit, last_exit, note_exit, safe_exit_label, take_exit
 from amane.parsing import ContentType
-from amane.sources.answered import load_movie_answers
 from amane.sources import runtime as sources_runtime
+from amane.sources.answered import load_movie_answers
 from amane.sources.store import SourcesStore
 
 if TYPE_CHECKING:
