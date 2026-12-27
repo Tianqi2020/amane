@@ -146,6 +146,8 @@ const REPLIES: Record<string, unknown> = {
     replaceable: 0,
     unsent: 0,
     restorable: 0,
+    near_source: 0,
+    remind_size_percent: 80,
     source_size: 0,
     output_size: 0,
     output_folder: "/转好的",

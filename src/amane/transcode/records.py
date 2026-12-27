@@ -41,10 +41,6 @@ class TranscodeWaits(Exception):
         super().__init__(HELD_LABEL)
 
 
-class NotWorthIt(Exception):
-    """预计省下的太少."""
-
-
 class Chunk(BaseModel, frozen=True):
     """编好的一段."""
 
@@ -119,8 +115,6 @@ class TranscodePlan(BaseModel):
     chunks: list[Chunk] = Field(default_factory=list)
     hangs: int = 0
     """程序连续几次卡死 (盘有回应). 编好一段或重试时归零."""
-    anyway: bool = False
-    """省得少也照样转."""
     result: MediaFacts | None = None
     """转好的文件的概况."""
     scores: list[float] = Field(default_factory=list)

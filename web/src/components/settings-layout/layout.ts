@@ -501,7 +501,7 @@ export const SETTINGS_LAYOUT = [
           {
             section: "transcode",
             title: "transcodeQuality",
-            fields: ["profile", "profiles", "min_saving_percent"],
+            fields: ["profile", "profiles", "remind_size_percent"],
           },
           {
             section: "transcode",

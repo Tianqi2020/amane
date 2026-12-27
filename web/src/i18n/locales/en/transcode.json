@@ -16,6 +16,8 @@
     "problems_other": "{{count}} with a problem",
     "replaceable_one": "{{count}} ready for the library",
     "replaceable_other": "{{count}} ready for the library",
+    "nearSource_one": "{{count}} about as large as the original",
+    "nearSource_other": "{{count}} about as large as the original",
     "saved_one": "{{count}} done, {{before}} became {{after}} ({{percent}}%)",
     "saved_other": "{{count}} done, {{before}} became {{after}} ({{percent}}%)",
     "trials_one": "{{count}} setting tried",
@@ -60,7 +62,6 @@
     "working": "Running",
     "waiting": "Waiting",
     "problem": "Problem",
-    "skipped": "Not worth it",
     "done": "Done",
     "canceled": "Canceled"
   },
@@ -74,7 +75,6 @@
     "encode_failed": "Encoding failed",
     "mismatch": "The result does not match the original",
     "low_quality": "The quality target was not met",
-    "small_saving": "Saves too little",
     "target_taken": "The output folder already has a file with this name",
     "no_folder": "The output folder is not usable",
     "no_response": "Drive not responding"
@@ -109,12 +109,13 @@
     "score": "quality {{score}}",
     "newScore": "new one scores {{score}} on the same clips",
     "estimate": "about {{size}}",
+    "nearSource": "About as large as the original",
+    "nearSourceHint": "The result is {{percent}}% of the original, above the set {{limit}}%",
     "existing": "now {{facts}}",
     "before": "before {{facts}}"
   },
   "actions": {
     "retry": "Retry",
-    "anyway": "Transcode anyway",
     "restart": "Start over",
     "cancel": "Cancel",
     "top": "Do next",
@@ -133,6 +134,8 @@
     "replace_other": "Put {{count}} results in place of the library files. The old files move to {{folder}} and are not deleted. They are checked once more first; mismatches are left alone.",
     "replaceWorse_one": "{{count}} of them is not better than the library file.",
     "replaceWorse_other": "{{count}} of them are not better than the library files.",
+    "replaceNear_one": "{{count}} of them is about as large as the original.",
+    "replaceNear_other": "{{count}} of them are about as large as their originals.",
     "thenUpload": "Afterwards they are packed, encrypted and uploaded to 115.",
     "restore_one": "Put {{count}} old file back where it was in the library. The transcoded file is kept and can be used again later. Files are checked first; a library file that has changed since is left alone",
     "restore_other": "Put {{count}} old files back where they were in the library. The transcoded files are kept and can be used again later. Files are checked first; a library file that has changed since is left alone",

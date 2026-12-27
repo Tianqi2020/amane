@@ -4713,9 +4713,9 @@
         "label": "Profile in use",
         "description": "Only affects movies whose quality has not been chosen yet"
       },
-      "min_saving_percent": {
-        "label": "Save at least (%)",
-        "description": "If the estimated saving is smaller, the movie is only listed; use Transcode anyway in the queue. 0 = transcode whenever it gets smaller"
+      "remind_size_percent": {
+        "label": "Warn above (% of the original)",
+        "description": "Flags results larger than this share of the original. A reminder only; it does not stop them from going into the library"
       },
       "auto_fetched": {
         "label": "Queue fetched originals",

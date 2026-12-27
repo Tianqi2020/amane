@@ -27,6 +27,8 @@ const IDLE: TranscodeStatusResponse = {
   replaceable: 0,
   unsent: 0,
   restorable: 0,
+  near_source: 0,
+  remind_size_percent: 80,
   source_size: 0,
   output_size: 0,
   progress: null,
@@ -53,6 +55,7 @@ const job = (id: number, changes: Partial<TranscodeItem>): TranscodeItem => ({
   wait_until: null,
   output: null,
   output_size: null,
+  near_source: false,
   score: null,
   verdict: null,
   compare: null,
@@ -184,6 +187,11 @@ describe("队列", () => {
       /^phase\.gpu_busy · card\.todo .*card\.problems .*card\.replaceable/,
     ],
     [
+      "和原档差不多大的另外数",
+      { replaceable: 2, near_source: 1 },
+      /^phase\.idle · card\.replaceable.* · card\.nearSource/,
+    ],
+    [
       "省了多少",
       { counts: { done: 2 }, source_size: 4000, output_size: 1000 },
       /^phase\.idle · card\.saved/,
@@ -192,6 +200,23 @@ describe("队列", () => {
     status = { ...IDLE, ...changes };
     open(<TranscodeQueueTab />);
     expect((await screen.findByTestId("transcode-line")).textContent).toMatch(line);
+  });
+
+  it("没有和原档差不多大的时状态里不提", async () => {
+    open(<TranscodeQueueTab />);
+    expect((await screen.findByTestId("transcode-line")).textContent).not.toMatch(
+      /card\.nearSource/,
+    );
+  });
+
+  it.each([
+    ["和原档差不多大的带提醒", true],
+    ["小得多的不带", false],
+  ])("结果一栏: %s", async (_name, near) => {
+    jobs = [job(1, { output_size: near ? 3600 : 1000, near_source: near })];
+    open(<TranscodeQueueTab />);
+    const row = await rowOf("ABC-001");
+    expect(row.queryByText("table.nearSource") !== null).toBe(near);
   });
 
   it("自己停下的写明原因, 点继续", async () => {
@@ -227,13 +252,6 @@ describe("队列", () => {
       { ids: [1] },
     ],
     [
-      "省得少的照样转",
-      { status: "skipped", problem: "small_saving", can_retry: true },
-      /actions\.anyway/,
-      "/retry",
-      { ids: [1], anyway: true },
-    ],
-    [
       "没开始的取消不用确认",
       { status: "pending", can_cancel: true },
       /actions\.cancel/,
@@ -264,7 +282,7 @@ describe("队列", () => {
   it("成批操作只算做得了的", async () => {
     jobs = [
       job(1, { status: "problem", can_retry: true }),
-      job(2, { status: "skipped", can_retry: true }),
+      job(2, { status: "canceled" }),
       job(3, {}),
     ];
     open(<TranscodeQueueTab />);
@@ -304,6 +322,18 @@ describe("替换片库", () => {
     await click((await rowOf("ABC-001")).getByRole("button", { name: /actions\.replace/ }));
     const dialog = within(await screen.findByRole("dialog"));
     expect(dialog.queryByText(/confirm\.replaceWorse/) !== null).toBe(told);
+  });
+
+  it.each([
+    ["和原档差不多大时多说一句", true],
+    ["小得多时不提", false],
+  ])("确认框: %s", async (_name, near) => {
+    status = { ...IDLE, replaceable: 1 };
+    jobs = [{ ...ready, near_source: near }];
+    open(<TranscodeReplaceTab />);
+    await click((await rowOf("ABC-001")).getByRole("button", { name: /actions\.replace/ }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.queryByText(/confirm\.replaceNear/) !== null).toBe(near);
   });
 
   it("没选旧文件放在哪时不能换", async () => {

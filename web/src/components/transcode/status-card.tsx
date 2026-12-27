@@ -78,6 +78,7 @@ function StatusLine({ status }: { status: TranscodeStatusResponse }) {
   if (todo > 0) parts.push(t("card.todo", { count: todo }));
   if ((counts.problem ?? 0) > 0) parts.push(t("card.problems", { count: counts.problem }));
   if (status.replaceable > 0) parts.push(t("card.replaceable", { count: status.replaceable }));
+  if (status.near_source > 0) parts.push(t("card.nearSource", { count: status.near_source }));
   if ((counts.done ?? 0) > 0)
     parts.push(
       t("card.saved", {

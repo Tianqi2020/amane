@@ -39,8 +39,6 @@ class TranscodeStatus(StrEnum):
     """影片暂停处理, 到 ``wait_until`` 再看."""
     PROBLEM = "problem"
     """做不下去, 等用户处理. 原档没有动过."""
-    SKIPPED = "skipped"
-    """省下的太少, 不值得转; 原因在 ``problem``."""
     DONE = "done"
     CANCELED = "canceled"
 
@@ -76,7 +74,6 @@ class TranscodeProblem(StrEnum):
     """转好的与原档对不上: 帧数、时长、音轨、字幕、章节."""
     LOW_QUALITY = "low_quality"
     """转完以后在别的位置量, 画质分没有达标."""
-    SMALL_SAVING = "small_saving"
     TARGET_TAKEN = "target_taken"
     """输出文件夹里已有别的同名文件."""
     NO_FOLDER = "no_folder"
@@ -144,6 +141,14 @@ class TranscodeJob(SQLModel, table=True):
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
     finished_at: datetime | None = None
+
+
+def near_source(output_size: int | None, source_size: int, percent: int) -> bool:
+    """转好的文件是否大于原档的 ``percent``% (只提醒).
+
+    ``db/repos/transcode.py::transcode_near_source_count`` 用同一个式子拼 SQL, 两处一起改.
+    """
+    return output_size is not None and output_size * 100 > source_size * percent
 
 
 @dataclass(frozen=True)

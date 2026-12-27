@@ -261,7 +261,6 @@ export const TRANSCODE_STATUSES = exhaustiveTuple<TranscodeStatus>()(
   "pending",
   "waiting",
   "problem",
-  "skipped",
   "done",
   "canceled",
 );
