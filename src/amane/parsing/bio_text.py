@@ -2,6 +2,7 @@
 
 - ``strip_page_markup``: 页面取文字时带进来的样式代码与编辑链接;
 - ``intro_tagline``: 一句话介绍只有年份、罗马字名或另一个名字的, 不当介绍;
+- ``name_only_tagline``: 其中只是名字的那一类 (库里留着的旧值清掉);
 - ``drop_conflicting_date``: 显示时去掉和本人档案矛盾的出生日期 (只去来源自己写的那一个).
 """
 
@@ -9,7 +10,7 @@ from __future__ import annotations
 
 import re
 
-__all__ = ["drop_conflicting_date", "intro_tagline", "strip_page_markup"]
+__all__ = ["drop_conflicting_date", "intro_tagline", "name_only_tagline", "strip_page_markup"]
 
 _CSS_RULE = re.compile(
     r"(?:\.mw-parser-output|@media\b|(?<![\w.])[.#][A-Za-z][\w-]*(?=[^{}。\n]{0,400}\{\s*[a-z-]+\s*:))[^{}。\n]*\{[^{}]*\}"
@@ -44,6 +45,13 @@ def intro_tagline(value: str | None) -> str | None:
     if value is None or _ROLE_WORDS.search(value):
         return value
     return None
+
+
+def name_only_tagline(value: str | None) -> bool:
+    """一句话介绍栏放的只是名字: 不是介绍 (``intro_tagline``) 且有文字; 只有年份的 (``2014``、``2017–``) 不算名字."""
+    if not value or intro_tagline(value) is not None:
+        return False
+    return any(char.isalpha() and char not in "年月日" for char in value)
 
 
 _PARTIAL = re.compile(r"(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?")

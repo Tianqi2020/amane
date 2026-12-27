@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from ..crawlers.actor import ActorMetadata
 from ..enums import ActorGender, SiteName
 from ..parsing.alias_clean import clean_actor_aliases  # (fork)
+from ..parsing.bio_text import name_only_tagline  # (fork)
 from .actor_basis import BASIS_SUFFIX, parse_basis  # (fork)
 
 if TYPE_CHECKING:
@@ -172,8 +173,12 @@ def merge_actor_scrape_result(fetched: AggregatedActor, current: AggregatedActor
 
     ``image_urls`` 同样以本次结果为准, 手工裁剪与编辑由 ``ActorField.IMAGE_URLS`` 锁保护;
     别名仍与库内并集 (别名行还承载影片名单解析与用户手改, 无来源标记), 收缩由别名的锁承担.
+    (fork) 一句话介绍只是名字的不留: 来源给的在 ``ActorMetadata`` 校验时已挡掉, 这里清的是库里以前写进去、被兜底带回来的.
     """
     merged = merge_actor_rows_fill_empty(fetched.model_copy(deep=True), current)
+    if name_only_tagline(merged.tagline):
+        merged.tagline = None
+        merged.field_sources.pop("tagline", None)
     if fetched.image_urls:
         merged.image_urls = list(fetched.image_urls)
     return merged

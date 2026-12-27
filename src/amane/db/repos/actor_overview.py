@@ -285,6 +285,16 @@ class ActorOverviewRepoMixin(RepositoryMixinBase):
                 session.add(existing)
             await session.commit()
 
+    async def drop_unused_tagline_translation(self, text: str) -> None:
+        """(fork) 这句一句话介绍没有演员再用时删掉它的译文记录 (第二层, 按写法存, 可重新生成)."""
+        async with self._write_session() as session:
+            if (await session.exec(select(Actor.id).where(col(Actor.tagline) == text).limit(1))).first() is not None:
+                return
+            row = await session.get(ActorTaglineTranslation, source_hash(text))
+            if row is not None:
+                await session.delete(row)
+                await session.commit()
+
     async def reopen_tagline_failures(self, error_kind: str) -> list[int]:
         """(fork) 停在这类失败上的一句话介绍次数清零 (判法改了, 让翻译任务再看一遍); 返回用着这些介绍的演员 (升序)."""
         async with self._write_session() as session:
