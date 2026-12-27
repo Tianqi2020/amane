@@ -562,10 +562,11 @@ class JobService:
         except (JobTrouble, Rejected) as caught:
             exc = JobTrouble(Cloud115JobProblem.REJECTED, str(caught)) if isinstance(caught, Rejected) else caught
             await self._unblock(job)
+            # 先记到件上再标作业: 看到 PROBLEM 时件上已经写好, 和 JobDropped、_file_busy 一致
+            await self._tell_turns(job, f"传到 115 没成: {exc.detail or exc.problem.value}")
             await self._repo.cloud115_change_job(
                 job.id, status=Cloud115JobStatus.PROBLEM, problem=exc.problem, detail=exc.detail
             )
-            await self._tell_turns(job, f"传到 115 没成: {exc.detail or exc.problem.value}")
             logger.info("cloud115 transfer has a problem", job=job.id, problem=exc.problem.value)
         except JobDropped as exc:
             await self._tell_turns(job, f"传到 115 没成: {exc.detail or '这件传输取消了'}")
