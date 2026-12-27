@@ -250,6 +250,8 @@ _MOSAIC_DIR_TOKENS: dict[str, Mosaic] = {
         ("破解", Mosaic.CRACKED),
         ("leaked", Mosaic.LEAKED),
         ("流出", Mosaic.LEAKED),
+        ("无码流出", Mosaic.LEAKED),
+        ("無碼流出", Mosaic.LEAKED),
     )
 }
 MOSAIC_VALUES: tuple[Mosaic, ...] = tuple(Mosaic)

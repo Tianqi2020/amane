@@ -158,14 +158,12 @@
     },
     "version": {
       "normal": "Normal",
-      "uncensored": "Uncensored",
       "cracked": "Cracked",
-      "leaked": "Leaked"
+      "leaked": "Uncensored leak"
     },
     "versionSource": {
       "nfo": "NFO",
       "filename": "File name",
-      "content_type": "Item type",
       "none": "untagged"
     },
     "looksDifferent": "The two files are clearly different in content (measured durations far apart, only one matches a web runtime, or the two Amane NFOs name different products / source URLs); they may be two different films with the same number",

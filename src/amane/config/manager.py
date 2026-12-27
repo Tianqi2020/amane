@@ -2853,7 +2853,7 @@ class NfoConfig(SettingsModel):
     duplicate_check: bool = Field(
         default=True,
         description=(
-            "整理前检查库里 (所有媒体库) 是否已有同番号、同版本 (有码 / 无码 / 破解 / 流出, 分段相容) 的视频: "
+            "整理前检查库里 (所有媒体库) 是否已有同番号、同版本 (普通版 / 破解 / 无码流出, 分段相容) 的视频: "
             "有则暂不整理, 转入待处理, 由人工决定替换 / 保留旧的 / 两个都留"
         ),
     )

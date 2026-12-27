@@ -87,7 +87,7 @@ from ..organize import (
     video_dest,
 )
 from ..organize.bif import discover_bif, place_bif  # (fork) 整理时带走 Emby 缩略图轨
-from ..organize.duplicates import nfo_version
+from ..organize.duplicates import nfo_mosaic
 from ..organize.legacy_assets import LegacyAssets, LegacyContext, find_legacy_assets, snapshot_titles
 from ..organize.link import create_video_link
 from ..organize.misfit import is_misfit, is_series_entry
@@ -99,7 +99,7 @@ from ..organize.path_templates import (
     single_library_series_template_error,
 )
 from ..organize.worklog import OrganizeWorklog, RemainingFile, WorkResult, pending_has
-from ..parsing import ContentType, FileInfo, Mosaic, frame_rate_label, nfo_definition_label, parse_file_info
+from ..parsing import ContentType, FileInfo, frame_rate_label, nfo_definition_label, parse_file_info
 from ..sources.resource_context import resource_context, sites_from_raw
 from ..utils.path import is_descendant, nfc_path, path_is_under, path_key
 from ..utils.settle import settle_before_cancel, write_in_thread
@@ -1431,10 +1431,9 @@ async def record_nfo_version_as_mosaic(repo: Repository, media: MediaFile, trail
     """
     if media.id is None or media.mosaic is not None:
         return
-    version = await asyncio.to_thread(nfo_version, Path(media.path), trailer_pattern)
-    if version is None:
+    mosaic = await asyncio.to_thread(nfo_mosaic, Path(media.path), trailer_pattern)
+    if mosaic is None:
         return
-    mosaic = Mosaic(version.value)
     await repo.update_media_file(media.id, mosaic=mosaic)
     media.mosaic = mosaic
 

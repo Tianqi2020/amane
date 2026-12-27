@@ -239,8 +239,8 @@ async def test_alerts_are_rebuilt_on_startup_and_cleared_with_library(
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_alert_version_uses_entry_content_type(repo: Repository, tmp_path: Path, board: AlertBoard) -> None:
-    """显示的版本与判定用的一致: 条目是无码类型, 两份都是无码 (来源: 条目类型)."""
-    a = _video(tmp_path / "scan", f"a/{NUMBER}.mp4")
+    """显示的版本与判定用的一致: 条目是无码类型, 带「无码」标记的文件与没标记的都是普通版."""
+    a = _video(tmp_path / "scan", f"无码/{NUMBER}.mp4")
     b = _video(tmp_path / "scan", f"b/{NUMBER} 2.mp4")
     lib = await _library(repo, tmp_path / "scan", "只扫描")
     assert lib.id is not None
@@ -249,7 +249,8 @@ async def test_alert_version_uses_entry_content_type(repo: Repository, tmp_path:
         await repo.create_media_file(lib.id, path=str(path), metadata_id=meta.id, number=NUMBER, size=5)
 
     assert await refresh_scan_only_alerts(repo, board) == 1
-    assert "(无码, 按条目类型判)" in _alerts(board)[0].params["detail"]  # (fork)
+    detail = _alerts(board)[0].params["detail"]
+    assert "无码流出" not in detail and "判)" not in detail  # (fork) 默认的版本不写
 
 
 @pytest.mark.asyncio(loop_scope="function")

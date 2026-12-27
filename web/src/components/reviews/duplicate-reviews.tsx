@@ -72,7 +72,6 @@ const RESOLUTION_I18N_KEY = exhaustiveRecord<DuplicateResolution>()({
 
 const VERSION_I18N_KEY = exhaustiveRecord<DuplicateVersion>()({
   normal: "duplicates.version.normal",
-  uncensored: "duplicates.version.uncensored",
   cracked: "duplicates.version.cracked",
   leaked: "duplicates.version.leaked",
 } as const satisfies Record<DuplicateVersion, ParseKeys<"nfoReviews">>);
@@ -80,7 +79,6 @@ const VERSION_I18N_KEY = exhaustiveRecord<DuplicateVersion>()({
 const VERSION_SOURCE_I18N_KEY = exhaustiveRecord<VersionSource>()({
   nfo: "duplicates.versionSource.nfo",
   filename: "duplicates.versionSource.filename",
-  content_type: "duplicates.versionSource.content_type",
   none: "duplicates.versionSource.none",
 } as const satisfies Record<VersionSource, ParseKeys<"nfoReviews">>);
 
