@@ -852,7 +852,7 @@ async def test_overview_prompt_digest_changes_with_custom_prompt():
 
 @pytest.mark.asyncio
 async def test_placeholder_note_added_only_when_text_has_placeholders(cache):
-    """带占位符的文本才追加占位符说明 (影片字段); 演员简介的提示词总带说明, 摘要随之可追溯."""
+    """带占位符的文本才追加占位符说明 (影片字段与演员简介同一口径); 演员简介的摘要按带说明的写法算."""
     model, calls = _recording_model("译文")
     t = _translator(model, cache)
 
@@ -860,8 +860,8 @@ async def test_placeholder_note_added_only_when_text_has_placeholders(cache):
     await t.translate("さつきは日本の女優。", Language.ZH_CN, MetadataField.PLOT)
     await t.translate_overview("さつきは日本の女優だ。", Language.ZH_CN)
 
-    assert "占位符" in calls[0][0] and "占位符" not in calls[1][0] and "占位符" in calls[2][0]
-    assert "占位符" in t.overview_prompt(Language.ZH_CN)
+    assert "占位符" in calls[0][0] and "占位符" not in calls[1][0] and "占位符" not in calls[2][0]
+    assert "占位符" in t.overview_prompt(Language.ZH_CN, placeholders=True)
 
 
 @pytest.mark.asyncio
@@ -1069,12 +1069,21 @@ class TestRetryEndToEnd:
     @pytest.mark.asyncio
     async def test_translate_overview_retry_keeps_placeholder_and_glossary_notes(self) -> None:
         probe = _translator(FunctionModel(lambda m, i: ModelResponse(parts=[TextPart("")])))
-        model, seen = self._scripted([probe.overview_prompt(Language.ZH_CN, ["Madonna"]), self.GOOD])
-        result = await _translator(model).translate_overview(self.SRC, Language.ZH_CN, glossary=["Madonna"])
+        model, seen = self._scripted([probe.overview_prompt(Language.ZH_CN, ["Madonna"], placeholders=True), self.GOOD])
+        text = f"⟦T1⟧{self.SRC}"
+        result = await _translator(model).translate_overview(text, Language.ZH_CN, glossary=["Madonna"])
         assert result == self.GOOD
         retry_system = seen[1][0]
         assert term_guard.PLACEHOLDER_NOTE in retry_system
         assert term_guard.glossary_note(["Madonna"]) in retry_system
+
+    @pytest.mark.asyncio
+    async def test_overview_without_placeholders_never_mentions_them(self) -> None:
+        """原文没有占位符时提示词里提到占位符, 小模型会在译文里照抄一个."""
+        model, seen = self._scripted(["日本模特"])
+        assert await _translator(model).translate_overview("Japanese model", Language.ZH_CN) == "日本模特"
+        assert "⟦" not in seen[0][0]
+        assert term_guard.NAMES_NOTE in seen[0][0]
 
     @pytest.mark.parametrize(
         ("name", "text", "sakura_user"),

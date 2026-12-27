@@ -285,6 +285,27 @@ class ActorOverviewRepoMixin(RepositoryMixinBase):
                 session.add(existing)
             await session.commit()
 
+    async def reopen_tagline_failures(self, error_kind: str) -> list[int]:
+        """(fork) 停在这类失败上的一句话介绍次数清零 (判法改了, 让翻译任务再看一遍); 返回用着这些介绍的演员 (升序)."""
+        async with self._write_session() as session:
+            rows = (
+                await session.exec(
+                    select(ActorTaglineTranslation).where(
+                        col(ActorTaglineTranslation.status) == OverviewTranslationStatus.FAILED,
+                        col(ActorTaglineTranslation.error_kind) == error_kind,
+                    )
+                )
+            ).all()
+            for row in rows:
+                row.attempts = 0
+                session.add(row)
+            found: set[int] = set()
+            for part in chunks([row.source_text for row in rows]):
+                ids = await session.exec(select(Actor.id).where(col(Actor.tagline).in_(part)))
+                found.update(i for i in ids.all() if i is not None)
+            await session.commit()
+            return sorted(found)
+
     async def get_overview_push_digests(self, actor_ids: Sequence[int]) -> dict[int, tuple[str | None, str | None]]:
         """演员 -> (确认在服务器上的摘要, 准备推而没收到应答的摘要)."""
         ids = unique_ids(actor_ids)

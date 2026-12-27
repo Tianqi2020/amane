@@ -11,6 +11,7 @@
 
 **语言判定改过** (``LANGUAGE_ID``): 上面那一遍做过的库, 再挑一次没有译文的演员记录 (``skipped`` / ``failed``) —— 现在判为英文 / 中文、与记下的
 来源语言不一样的, 和被判「模型答的不是译文」的 (判法改过) —— 排队重译; 有 ok 译文的不动. 判定再改时换一个编号.
+停在「答的不是译文」上的一句话介绍同一步清零次数再看一遍 (只是名字的记 ``skipped``, 不再送模型).
 
 规则登记的重跑做完才开始 (不和它抢). 比对放在线程里分批做; 每批排完任务记一次进度 (同一张表里的 ``REJUDGE_ID/阶段/最后一个 id``),
 重启后接着做, 不重复排.
@@ -271,6 +272,15 @@ async def _queue_misjudged(repo: Repository) -> int:
     return len(bad)
 
 
+async def _queue_failed_taglines(repo: Repository) -> int:
+    """没译成的一句话介绍排队再看一遍. 不 force: 这些演员已经译好的简介与介绍不动. 返回排了几个演员."""
+    ids = await repo.reopen_tagline_failures(str(TranslationFailureKind.INVALID_OUTPUT))
+    for start in range(0, len(ids), OVERVIEW_TRANSLATE_MAX_IDS):
+        payload = ActorOverviewTranslatePayload(actor_ids=ids[start : start + OVERVIEW_TRANSLATE_MAX_IDS])
+        await repo.create_task(TaskType.ACTOR_OVERVIEW_TRANSLATE, payload, priority=RETRY_PRIORITY)
+    return len(ids)
+
+
 async def rejudge_translations(
     repo: Repository,
     store: LineageStore,
@@ -299,10 +309,13 @@ async def rejudge_translations(
         if REJUDGE_ID in done:  # 整库重判做过了: 只补语言判定改过的那部分
             if translating:
                 queued = await _queue_misjudged(repo)
+                taglines = await _queue_failed_taglines(repo)
                 await _mark(store, LANGUAGE_ID)
-                logger.info("misjudged actor overviews queued", actors=queued)
+                logger.info("misjudged actor overviews queued", actors=queued, tagline_actors=taglines)
             return
         linked = await relink_translation_records(repo, store)
+        if translating:  # 整库重判最后那条补译任务会带上它们
+            await repo.reopen_tagline_failures(str(TranslationFailureKind.INVALID_OUTPUT))
         films = await _queue_films(repo, store, target, done) if translating else 0
         actors = await _queue_actors(repo, store, target, done) if translating else 0
         await _mark(store, REJUDGE_ID)

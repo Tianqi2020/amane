@@ -43,6 +43,7 @@ from ..llm.translator import (
     LATEST_STRATEGY,
     asking_from,
 )
+from ..parsing.bio_text import intro_tagline
 from ..utils import zhconv
 from ..utils.language import has_han, has_kana, is_romanized, needs_llm_translation
 from ..utils.refusal import is_translation_refusal
@@ -280,6 +281,9 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
             if converted == text:
                 return None
             record.translated_text = converted
+            return record
+        if intro_tagline(text) is None:  # (fork) 只是一个名字的不是介绍: 送去翻译, 模型会编出一段履历
+            record.status = OverviewTranslationStatus.SKIPPED
             return record
         record.attempts, record.model = 1, translator.model_name
         kind: TranslationFailureKind | None = None  # (fork) 超时等记实际原因

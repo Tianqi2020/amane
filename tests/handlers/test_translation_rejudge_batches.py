@@ -11,7 +11,13 @@ import pytest_asyncio
 
 from amane.config import HotSettings
 from amane.db.actor_overview import source_hash
-from amane.db.models import ActorOverviewTranslation, Metadata, OverviewTranslationStatus, TaskType
+from amane.db.models import (
+    ActorOverviewTranslation,
+    ActorTaglineTranslation,
+    Metadata,
+    OverviewTranslationStatus,
+    TaskType,
+)
 from amane.enums import Language, MetadataField
 from amane.handlers import ActorOverviewTranslatePayload, translate_terms, translation_rejudge
 from amane.handlers.translate_terms import KnownNames, actor_terms, known_names_in
@@ -213,3 +219,37 @@ async def test_misjudged_overviews_are_requeued_once(repo: Repository, store: Li
     assert LANGUAGE_ID in await rerun_rule_ids(store)
     await rejudge_translations(repo, store, _hot())
     assert await _queued(repo) == sorted([english, failed])
+
+
+@pytest.mark.asyncio
+async def test_failed_taglines_are_judged_again_once(repo: Repository, store: LineageStore) -> None:
+    """停在失败上、次数用完的一句话介绍: 只是名字的记 skipped 不问模型, 真介绍重译; 已译好的简介不动."""
+    named = await _actor(repo, "山田花子", None)
+    [bio] = await _translated_actors(repo, ("鈴木夏美",))
+    for actor_id, tagline in ((named, "MEW"), (bio, "Japanese model")):
+        actor = await repo.get_actor(actor_id)
+        assert actor is not None
+        actor.tagline = tagline
+        await repo.save_actor(actor)
+        record = ActorTaglineTranslation(
+            source_hash=source_hash(tagline),
+            source_text=tagline,
+            status=OverviewTranslationStatus.FAILED,
+            target_lang=Language.ZH_CN,
+            error_kind="invalid_output",
+            attempts=4,
+        )
+        await repo.save_tagline_translation(record)
+    await translation_rejudge._mark(store, REJUDGE_ID)
+
+    await rejudge_translations(repo, store, _hot())
+
+    assert await _queued(repo) == sorted([named, bio])
+    translator = FakeTranslator({"Japanese model": "日本模特"})
+    await _run(repo, translator, actor_ids=[named, bio])
+    assert [text for text, _ in translator.calls] == ["Japanese model"]
+    records = await repo.tagline_translations(["MEW", "Japanese model"])
+    assert records["MEW"].status is OverviewTranslationStatus.SKIPPED
+    assert records["Japanese model"].translated_text == "日本模特"
+    await rejudge_translations(repo, store, _hot())
+    assert await _queued(repo) == sorted([named, bio])
