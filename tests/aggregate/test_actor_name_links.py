@@ -71,17 +71,23 @@ def test_page_headed_by_the_display_name_only_loses_the_doubted_alias() -> None:
 
 
 @pytest.mark.parametrize(
-    ("site", "main", "aliases", "kept"),
+    ("site", "main", "aliases", "reading", "kept"),
     [
-        pytest.param("stashdb", "Miku Kouno", ["甲野みく", "旧名さくら"], True, id="读音且别名写着展示名"),
-        pytest.param("stashdb", "Miku Kouno", ["旧名さくら"], False, id="只凭读音"),
-        pytest.param("stashdb", "Hana Otsuka", ["甲野みく", "旧名さくら"], False, id="不是这个读音"),
-        pytest.param("javdatabase", "Miku Kouno", ["甲野みく", "旧名さくら"], False, id="按罗马字归页的站"),
+        pytest.param("stashdb", "Miku Kouno", ["甲野みく", "旧名さくら"], "こうのみく", True, id="全名读音对得上"),
+        pytest.param("stashdb", "Miku Kouno", ["旧名さくら"], "こうのみく", False, id="只凭读音"),
+        pytest.param("stashdb", "Miku Kouno", ["甲野みく", "旧名さくら"], None, False, id="姓的读音没处核对"),
+        pytest.param("stashdb", "Miku Otsuka", ["甲野みく", "旧名さくら"], "こうのみく", False, id="姓对不上"),
+        pytest.param(
+            "javdatabase", "Miku Kouno", ["甲野みく", "旧名さくら"], "こうのみく", False, id="按罗马字归页的站"
+        ),
     ],
 )
-def test_romaji_main_name_reading_the_display_name(site: str, main: str, aliases: list[str], kept: bool) -> None:
-    """(fork) 罗马字主名读作展示名、别名又写着展示名: 主名算她. 别的页面已经锚定时, 不靠这条的页面不用."""
-    pages = {"minnano": ActorMetadata(name="甲野みく", height=160), site: ActorMetadata(name=main, aliases=aliases)}
+def test_romaji_main_name_reading_the_display_name(
+    site: str, main: str, aliases: list[str], reading: str | None, kept: bool
+) -> None:
+    """(fork) 罗马字主名是展示名全名的读音、别名又写着展示名: 主名算她. 别的页面已经锚定时, 不靠这条的页面不用."""
+    anchor = ActorMetadata(name="甲野みく", aliases=[reading] if reading else [], height=160)
+    pages = {"minnano": anchor, site: ActorMetadata(name=main, aliases=aliases)}
     resolution = resolve_site_results(pages, FilmRefs(), display_name="甲野みく", order=list(pages))
 
     assert (site in resolution.kept) is kept

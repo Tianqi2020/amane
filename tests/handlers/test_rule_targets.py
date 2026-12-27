@@ -792,7 +792,13 @@ async def test_actors_confirmed_by_film_side_evidence_are_picked(repo: Repositor
     await repo.upsert_metadata(number="ZZT-901", actors=["甲野みく"])
     romaji = (await repo.get_actors_by_names(["甲野みく"]))[0].id
     assert romaji is not None
-    await repo.update_actor(romaji, raw={"stashdb": {"name": "Miku Kouno", "aliases": ["甲野みく"]}})
+    await repo.update_actor(
+        romaji,
+        raw={
+            "stashdb": {"name": "Miku Kouno", "aliases": ["甲野みく"]},
+            "minnano": {"name": "甲野みく", "aliases": ["こうのみく"]},
+        },
+    )
     cast: dict[str, object] = {"cast_name": "架空旧名"}
     for actor_id, status, detail in zip(
         ids,

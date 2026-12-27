@@ -692,14 +692,14 @@ async def _cast_evidence_pages(repo: Repository, actor_ids: Sequence[int]) -> se
             found.add(actor.id)
     for actor in await repo.get_actors(sorted(wanted - found)):
         assert actor.id is not None
+        pages: dict[str, ActorMetadata] = {}
         for site, raw in (actor.raw or {}).items():
             try:
-                page = ActorMetadata.model_validate(raw)
+                pages[site] = ActorMetadata.model_validate(raw)
             except ValueError:
                 continue
-            if reads_as_display(site, page, actor.name):
-                found.add(actor.id)
-                break
+        if any(reads_as_display(site, pages, actor.name) for site in pages):
+            found.add(actor.id)
     return found
 
 
