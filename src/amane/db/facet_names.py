@@ -23,6 +23,7 @@ from enum import StrEnum
 from functools import lru_cache
 from itertools import combinations
 
+from ..utils.name_key import has_han_or_kana
 from ..utils.name_key import match_key as _match_key
 from .facet_rules import PRIMARY_NAME_SITES, RuleEntry
 from .models import FacetKind, FacetRuleAction
@@ -68,6 +69,10 @@ class UnmappedReason(StrEnum):
     """按片反查: 名字本身属于某些 r18dev 牌子, 而片在 r18dev 里指向的牌子不在其中 (不是这个名字的拥有者): 不猜, 不写不改."""
     REVERTED_SKIP = "reverted_skip"
     """所属牌子的同步被撤回过 (库里有「撤销过」标记): 不动规则、不改名, 清掉标记后才重新处理."""
+    NO_EN_NAME = "no_en_name"
+    """(fork) 认得出牌子, 但 r18dev 没给英文名: 保持日文, 列出来待补表."""
+    EN_NAME_TAKEN = "en_name_taken"
+    """(fork) 认得出牌子, 但它的英文名和别的牌子撞了 (对应不唯一): 保持日文, 列出来待补表."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -741,6 +746,31 @@ def classify_library_names(
         reason = plan.classify(name, manual)
         if reason is not None:
             out[name] = reason
+    return out
+
+
+def kept_japanese_names(
+    plan: NamePlan, names: Collection[str], order: Sequence[NameSource], manual: Mapping[str, RuleEntry]
+) -> dict[str, UnmappedReason]:
+    """(fork) 该用英文名却只能保持日文的名字 → 原因: 牌子认得出, 显示名退到了日文名. 只用于「未映射」清单, 不影响规则与改名.
+
+    设置顺序里英文排在日文前面时才算 (厂牌默认用日文, 不会列出); 手动名、不含汉字和假名的写法不列.
+    """
+    if NameSource.EN not in order or NameSource.JA not in order[order.index(NameSource.EN) :]:
+        return {}
+    manual_targets = {r.target_name for r in manual.values() if r.target_name}
+    out: dict[str, UnmappedReason] = {}
+    for name in names:
+        if name in manual or name in manual_targets or not has_han_or_kana(name):
+            continue
+        owners = plan.owners_of(name)
+        if len(owners) != 1:
+            continue
+        (index,) = owners
+        if plan.basis_of(index)[0] != NameSource.JA:
+            continue
+        fallback = plan.fallback_of(index)
+        out[name] = UnmappedReason.EN_NAME_TAKEN if fallback is not None else UnmappedReason.NO_EN_NAME
     return out
 
 
