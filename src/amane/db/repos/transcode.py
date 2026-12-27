@@ -208,10 +208,12 @@ class TranscodeRepoMixin(RepositoryMixinBase):
         *,
         frm: Collection[TurnStage | None] | None,
         only_back: bool | None = None,
+        only_task: Collection[int | None] | None = None,
         **changes: Unpack[TurnChanges],
     ) -> TranscodeJob | None:
         """一次写事务里读、改、写 ``plan.turn``. 现在的阶段不在 ``frm`` 里 (``None`` = 不看),
-        或 ``back`` 不是 ``only_back`` 时不改, 返回空. 阶段变了同时记下时间, 清掉问题与次数. 给 ``copied_at`` 时会调成单调递增.
+        ``back`` 不是 ``only_back``、或 ``task_id`` 不在 ``only_task`` 里时不改, 返回空. 阶段变了同时记下时间, 清掉问题与次数.
+        给 ``copied_at`` 时会调成单调递增.
         """
         async with self._write_session() as session:
             row = await session.get(TranscodeJob, job_id)
@@ -219,6 +221,8 @@ class TranscodeRepoMixin(RepositoryMixinBase):
                 return None
             turn = _turn(row)
             if (frm is not None and turn.stage not in frm) or (only_back is not None and turn.back != only_back):
+                return None
+            if only_task is not None and turn.task_id not in only_task:
                 return None
             given: dict[str, object] = dict(changes)
             if "stage" in changes and changes["stage"] != turn.stage:

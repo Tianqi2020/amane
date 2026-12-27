@@ -16,8 +16,8 @@ from ..db.models import TaskStatus, TaskType, is_cancel_error
 from ..db.transcode_models import TurnStage
 from ..handlers.models import TranscodeReplacePayload
 from ..scheduler.interactive import interactive_priority
-from .records import turn_of
-from .turn import clear_local
+from .records import plan_of, turn_of
+from .turn import ABANDONABLE, RESTORABLE, clear_local
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -32,7 +32,20 @@ logger = structlog.get_logger()
 _EVERY_S = 15.0
 _MAX_TRIES = 5
 _ALERT = "transcode_turn"
-_UNFINISHED_BACK = "点了「换回」还没换完 (任务被中断、取消或没轮到): 要换回就再点「换回」, 要接着替换就点「接着做」"
+_UNFINISHED_BACK = "点了「换回」还没换完 (任务被中断、取消或没轮到): "
+
+
+def _unfinished_back(job: TranscodeJob, turn: Turn) -> str:
+    """换回没做成时的提示: 只提界面上这一件现在有的按钮."""
+    if turn.stage in RESTORABLE:
+        how = "要换回就再点「换回」, 要接着替换就点「接着做」"
+    elif turn.stage not in ABANDONABLE:
+        how = "点「接着做」做完剩下的"
+    elif job.replaced_at is None and plan_of(job).swap is None:
+        how = "要换回就点「不换了」, 要接着替换就点「接着做」"
+    else:  # 已经换进片库或换到一半: 这时没有「换回」
+        how = "先点「接着做」, 要换回等它做完再点「换回」"
+    return _UNFINISHED_BACK + how
 
 
 class Follower:
@@ -97,7 +110,7 @@ class Follower:
         if turn.back:
             return False  # 换回到一半: 照旧由 _submit 接着排换回
         assert job.id is not None
-        await self._repo.change_transcode_turn(job.id, frm=(turn.stage,), problem=_UNFINISHED_BACK)
+        await self._repo.change_transcode_turn(job.id, frm=(turn.stage,), problem=_unfinished_back(job, turn))
         return True
 
     async def _submit(self, job: TranscodeJob) -> None:

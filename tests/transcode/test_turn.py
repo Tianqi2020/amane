@@ -864,6 +864,7 @@ async def test_changing_again_does_not_touch_the_previous_copy(shelf: Shelf, mon
     assert second == _saved(shelf) / "_changed-2" / "ABC-123.nfo"
     assert second.read_bytes() == b"edited a second time"
     assert not (_saved(shelf) / "_changed" / "ABC-123.nfo").exists()  # 上一次的中间版本已删
+    assert turn.stale == []  # 删掉的不再记着
     files = turn.files
     for item in files:
         local = Path(item.path)
@@ -916,6 +917,29 @@ async def test_follow_does_not_clear_while_a_restore_is_queued(shelf: Shelf, tmp
     await Follower(shelf.repo, lambda: shelf.hot).step()
 
     turn = turn_of(await shelf.now(job))
+    assert turn.stage == TurnStage.CONFIRMED and turn.problem == ""
+    assert (_saved(shelf) / "ABC-123.mp4").exists()
+
+
+async def test_follow_does_not_clear_when_a_restore_is_queued_while_it_checks(
+    shelf: Shelf, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job, _ = await _confirmed(shelf, tmp_path, apart=True)
+    config = cast("Any", SimpleNamespace(hot=shelf.hot))
+    real = turn_module.progressing
+    queued: list[int] = []
+
+    async def restore_meanwhile(*args: Any, **kwargs: Any) -> object:
+        digest = await real(*args, **kwargs)
+        queued.append((await transcode_restore(TranscodeIds(ids=[job.id or 0]), shelf.repo, config)).task_id)
+        return digest
+
+    monkeypatch.setattr("amane.transcode.turn.progressing", restore_meanwhile)
+
+    await Follower(shelf.repo, lambda: shelf.hot).step()
+
+    turn = turn_of(await shelf.now(job))
+    assert queued == [turn.task_id]
     assert turn.stage == TurnStage.CONFIRMED and turn.problem == ""
     assert (_saved(shelf) / "ABC-123.mp4").exists()
 
@@ -1060,6 +1084,42 @@ async def test_a_superseded_copy_left_behind_is_removed_later(
         assert result.success, result.result
 
     assert not _saved(shelf).exists()
+
+
+@pytest.mark.parametrize("end", ["clear", "restore"])
+async def test_a_superseded_copy_that_cannot_be_removed_does_not_stop(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch, end: str
+) -> None:
+    _upload(shelf)
+    job = await _job(shelf)
+    await shelf.replace(job)
+    await _archived(shelf, job)
+    await _swap_without_writing(shelf, monkeypatch, job)
+    shelf.old.with_suffix(".nfo").write_bytes(b"edited after the swap")
+    superseded = _saved(shelf) / "ABC-123.nfo"
+    real = turn_module._unlink_sized
+
+    def stuck(path: Path, size: int) -> None:
+        if path == superseded:
+            raise OSError("删不掉")
+        real(path, size)
+
+    monkeypatch.setattr("amane.transcode.turn._unlink_sized", stuck)
+    await shelf.replace(job)
+    await _uploaded(shelf, job)
+    await shelf.replace(job)
+
+    if end == "clear":
+        assert await shelf.repo.change_transcode_turn(job.id or 0, frm=(TurnStage.WRITTEN,), stage=TurnStage.CONFIRMED)
+        await clear_local(shelf.repo, await shelf.now(job), shelf.hot)
+        turn = turn_of(await shelf.now(job))
+        assert turn.stage == TurnStage.CLEARED and turn.problem == ""
+    else:
+        result = await shelf.replace(job, restore=True)
+        assert result.success, result.result
+        assert turn_of(await shelf.now(job)).stage is None
+
+    assert superseded.exists()
 
 
 async def test_restoring_clears_the_turn_before_letting_go_of_the_lock(shelf: Shelf) -> None:

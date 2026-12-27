@@ -11,7 +11,6 @@ import hashlib
 import os
 import threading
 from collections.abc import Callable
-from contextlib import suppress
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -134,7 +133,10 @@ class Turner:
         try:
             return await self._forward(job)
         except Exception as exc:
-            raise await self._trouble(job, exc) from exc
+            error = await self._trouble(job, exc)
+            if error is exc:
+                raise
+            raise error from exc
 
     async def _trouble(self, job: TranscodeJob, exc: Exception) -> CannotReplace:
         """一部做不下去: 记下原因, 返回给任务结果用的异常."""
@@ -440,15 +442,9 @@ class Turner:
                 stale=stale,
                 copied_at=datetime.now(UTC),
             )
-        await self._drop_stale(list(files.values()), stale)
-
-    async def _drop_stale(self, files: list[SavedFile], stale: list[tuple[str, int]]) -> None:
-        """删不再有记录指着的旧件; 删不掉的留到换回、清本机时."""
-        kept = {item.path for item in files}
-        for path, size in stale:
-            if path not in kept:
-                with suppress(OSError, Stalled):
-                    await within(partial(_unlink_sized, Path(path), size), path=Path(path))
+        if gone := await _drop_stale(list(files.values()), stale):
+            left = [entry for entry in stale if entry[0] not in gone]
+            await self._repo.change_transcode_turn(_id(job), frm=(TurnStage.SWAPPED,), stale=left)
 
     async def restore(self, job: TranscodeJob) -> None:
         """换回: 旧影片与旧刮削内容放回片库, 这一件回到「可以换」. 片库还没动过的是「不换了」."""
@@ -479,6 +475,8 @@ class Turner:
             if current is not None and current.replaced_at is not None and plan_of(current).swap is None:
                 # 一样都还没动: 不算换回到一半, 用户可以另作打算
                 await self._repo.change_transcode_turn(_id(job), frm=RESTORABLE, back=False)
+            if error is exc:
+                raise
             raise error from exc
 
     async def hold(self, job_id: int, blocked: NotYet) -> None:
@@ -486,7 +484,12 @@ class Turner:
         current = await self._repo.transcode_job(job_id)
         if current is None or (turn := turn_of(current)).stage is None:
             return
-        button = "「接着做」接着换回" if turn.back else "「换回」"
+        if turn.back:
+            button = "「接着做」接着换回"
+        elif turn.stage in RESTORABLE:
+            button = "「换回」"
+        else:  # 已换进片库、还没记 ``swapped``: 这时没有「换回」
+            button = "「接着做」, 做完再点「换回」"
         text = f"同一部片后换的 {blocked.blocker} 要先换回: 换回它以后再点这一件的{button}"
         await self._repo.change_transcode_turn(job_id, frm=None, problem=text)
 
@@ -568,10 +571,7 @@ class Turner:
             )
             if (videos or not item.video) and (sent or not item.gone):
                 await within(partial(_unlink_sized, Path(item.path), item.size), path=Path(item.path))
-        kept = {item.path for item in turn.files}
-        for path, size in turn.stale:
-            if path not in kept:
-                await within(partial(_unlink_sized, Path(path), size), path=Path(path))
+        await _drop_stale(turn.files, turn.stale)
 
     async def _remove_new(self, job: TranscodeJob, media: MediaFile, root: Path) -> None:
         """换回时这次新写出来、写完没动过的移进回收目录. 别的碟还换着时共用的交给它, 它换回时再移."""
@@ -635,6 +635,21 @@ class Turner:
             )
         if turn.folder:
             await within(partial(_prune, Path(turn.folder)), path=self._replaced)
+
+
+async def _drop_stale(files: list[SavedFile], stale: list[tuple[str, int]]) -> set[str]:
+    """尽力删不再有记录指着的旧件 (不用留的副本), 删不掉只记日志. 返回删掉了或已经不在的路径."""
+    kept = {item.path for item in files}
+    gone: set[str] = set()
+    for path, size in stale:
+        if path in kept:
+            continue
+        try:
+            if await within(partial(_unlink_stale, Path(path), size), path=Path(path)):
+                gone.add(path)
+        except OSError, Stalled:
+            logger.warning("superseded copy not removed", path=path, exc_info=True)
+    return gone
 
 
 def _who(job: TranscodeJob, film: MediaFile) -> str:
@@ -783,6 +798,16 @@ def _unlink_sized(path: Path, size: int) -> None:
         path.unlink()
 
 
+def _unlink_stale(path: Path, size: int) -> bool:
+    """(同步) 同 ``_unlink_sized``; 返回现在是不是已经不在了."""
+    _unlink_sized(path, size)
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
 def _prune(top: Path, *, above: int = 0) -> None:
     """(同步) 删掉 ``top`` 里空了的文件夹和它自己, 再往上 ``above`` 层; 不空的留着."""
     if top.is_dir():
@@ -824,9 +849,14 @@ async def clear_local(repo: Repository, job: TranscodeJob, hot: HotSettings) -> 
             if job.output_sha1 is None or sha1.upper() != job.output_sha1.upper():
                 await stop(f"片库里的新文件内容和转好的不一样, 本机的都留着: {video}")
                 return
+            # 上面要算一两分钟, 期间用户点了「换回」(换了 ``task_id``) 就不删, 下一轮再看
             if (
                 await repo.change_transcode_turn(
-                    _id(job), frm=(TurnStage.CONFIRMED,), only_back=False, stage=TurnStage.CLEARING
+                    _id(job),
+                    frm=(TurnStage.CONFIRMED,),
+                    only_back=False,
+                    only_task=(turn.task_id,),
+                    stage=TurnStage.CLEARING,
                 )
                 is None
             ):
@@ -848,10 +878,7 @@ async def _delete_local(repo: Repository, job: TranscodeJob, hot: HotSettings) -
     plan = plan_of(job)
     for item in turn.files:
         await within(partial(_unlink_sized, Path(item.path), item.size), path=Path(item.path))
-    kept = {item.path for item in turn.files}
-    for path, size in turn.stale:
-        if path not in kept:
-            await within(partial(_unlink_sized, Path(path), size), path=Path(path))
+    await _drop_stale(turn.files, turn.stale)
     if turn.folder:
         folder = Path(turn.folder)
         above = 1 if plan.folder else 0
