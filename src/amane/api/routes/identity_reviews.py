@@ -23,6 +23,7 @@ from ...enum_text import enum_text  # (fork)
 from ...handlers.duration_review import enqueue_organize_for_files
 from ...handlers.models import OrganizePayload, ScrapePayload
 from ...lineage import runtime as lineage_runtime
+from ...operator_context import API, current_operator  # (fork)
 from ..deps import RepoDep
 from ..models.identity_reviews import (
     IdentityAction,
@@ -113,6 +114,12 @@ async def list_identity_reviews(
     return IdentityReviewListResponse(items=[_row_item(row) for row in rows], total=total)
 
 
+def _decided_by(claimed: str | None) -> str:
+    """(fork) 第二层记谁点的: 以服务端判定为准; 判定是没带名字的 ``api`` 时, 请求体里的 ``thread:<名字>`` 仍然记下."""
+    operator = current_operator() or API
+    return claimed if operator == API and claimed and claimed.startswith("thread:") else operator
+
+
 async def _after_click(
     repo: Repository,
     review: IdentityReview,
@@ -178,13 +185,13 @@ async def resolve_identity_review(
     「只放行整理」只在库开了自动整理时才排整理 (整理只由用户本人发起; 库没开自动整理时不排, 返回 ``organize_ready``):
     旧 NFO 审核 (``kind=nfo``) 提交这一个文件的整理任务; 片长不符 (``kind=duration``) 为这份副本 (多段 CD 合计) 里还没整理的
     全部文件补排整理, 已有排队整理任务的不重复排; 片长不符只有 ``same``. 排出的整理任务仍过整理处理器里的门卡.
-    每次选择都连同 ``note`` (用户的说明, 可空) 记进第二层, ``decided_by`` 取请求里的 ``decided_by`` (界面 ``ui``, 线程 ``thread:<名字>``, 不传记 ``api``).
+    每次选择都连同 ``note`` (用户的说明, 可空) 记进第二层, ``decided_by`` 见 ``_decided_by``.
     确认只管本条审核: 之后影片换了、或标称 / 实际片长与确认时不同, 片长不符会重新转回待审.
 
     「不是这部片」没有对应操作: 文件保持搁置, 请手动改番号后重新刮削 (重新刮削判定为同一部时待审随之清掉).
     已处理的项返回 409 (``undo`` 反过来: 没处理过返回 409).
     """
-    decided_by = req.decided_by or "api"
+    decided_by = _decided_by(req.decided_by)
     review = await repo.get_identity_review(review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="待确认项不存在")

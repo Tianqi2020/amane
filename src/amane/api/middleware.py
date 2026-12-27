@@ -5,21 +5,24 @@ import uuid
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
+import anyio
 import structlog
+from starlette.datastructures import Headers
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse
 
+from ..db.operation_log_models import OperationLog  # (fork)
 from ..db.task_group_context import as_user_request  # (fork)
+from ..operator_context import as_operator, classify  # (fork)
 from ..secret_scrub import is_secret_key
 from .client_access import remote_client_host  # (fork)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from starlette.datastructures import Headers
     from starlette.requests import Request
-    from starlette.types import ASGIApp, Receive, Scope, Send
+    from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 logger = structlog.get_logger("amane.request")
 
@@ -118,7 +121,8 @@ def presents_api_token(request: Request) -> bool:
 
 
 class UserRequestMiddleware:
-    """(fork) 写请求标成「用户发起」(``task_group_context.is_user_request``), 入队层据此区分用户与后台循环."""
+    """(fork) 写请求标成「用户发起」(``task_group_context.is_user_request``), 入队层据此区分用户与后台循环;
+    同时记下操作者 (``operator_context.current_operator``), 落库处据此写是谁改的."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -127,8 +131,57 @@ class UserRequestMiddleware:
         if scope["type"] != "http" or scope["method"] in ("GET", "HEAD", "OPTIONS"):
             await self.app(scope, receive, send)
             return
-        with as_user_request():
+        with as_user_request(), as_operator(classify(Headers(raw=list(scope.get("headers", ()))))):
             await self.app(scope, receive, send)
+
+
+_LOGGED_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_LOGGED_PATH_MAX = 500
+
+
+class OperationLogMiddleware:
+    """(fork) 每个 ``/api/*`` 写请求记一行 ``operation_log``, 包括失败与鉴权前被拒的; 以后新加的接口自动覆盖.
+
+    放在访问日志之内、其余中间件之外. 响应发完才写库, 写失败只记 error. 不记请求体、查询串与任何请求头原文.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["method"] not in _LOGGED_METHODS or not scope["path"].startswith("/api/"):
+            await self.app(scope, receive, send)
+            return
+        status = 500  # 没发出响应头就结束 = 出错
+        began = time.monotonic()
+
+        async def capture(message: Message) -> None:
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = message["status"]
+            await send(message)
+
+        try:
+            await self.app(scope, receive, capture)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await self._record(scope, status, (time.monotonic() - began) * 1000)
+
+    async def _record(self, scope: Scope, status: int, duration_ms: float) -> None:
+        try:
+            row = OperationLog(
+                operator=classify(Headers(raw=list(scope.get("headers", ())))),
+                method=scope["method"],
+                path=scope["path"][:_LOGGED_PATH_MAX],
+                route=getattr(scope.get("route"), "path", None),
+                status=status,
+                request_id=structlog.contextvars.get_contextvars().get("request_id"),
+                duration_ms=round(duration_ms, 1),
+                client=remote_client_host(scope),
+            )
+            await scope["app"].state.runtime.repo.add_operation(row)
+        except Exception:
+            logger.error("operation log write failed", method=scope["method"], path=scope["path"], exc_info=True)
 
 
 class CORSPolicyMiddleware:

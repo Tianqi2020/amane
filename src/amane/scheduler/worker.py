@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 from pydantic import BaseModel
 
-from .. import failures, task_issues, task_outcome  # (fork)
+from .. import failures, operator_context, task_issues, task_outcome  # (fork)
 from ..concurrency.net_activity import NetActivity, bind_activity  # (fork) 请求全在排队就让位
 from ..concurrency.priority import bind_task_priority  # (fork) 限速门前按任务优先级排队
 from ..concurrency.slot_lease import SlotLease  # (fork) 工作位软让位
@@ -650,6 +650,7 @@ class AsyncWorker:
         structlog.contextvars.bind_contextvars(task_id=task_id, task_type=task_type_str)
         # 任务内再入队的任务 (整理 / 审核重试等) 默认落在同一请求分组.
         current_group_id.set(task.group_id)
+        operator_context.detach()  # (fork) 任务写的记录不算到恰好在途的请求头上
         if self._group_updates is not None:
             self._group_updates.mark(task.group_id)
 

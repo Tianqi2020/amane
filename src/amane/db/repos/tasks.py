@@ -31,6 +31,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
 from ... import task_issues  # (fork)
+from ...operator_context import current_operator  # (fork)
 from ...parsing.placeholder import is_placeholder
 from ...task_warnings import RESULT_KEY as WARNINGS_KEY  # (fork)
 from ...transient import RESULT_KEY as TRANSIENT_KEY  # (fork)
@@ -847,6 +848,7 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                             "priority": row.priority,
                             "root_task_id": row.root_task_id,
                             "group_id": row.group_id,
+                            "operator": current_operator(),  # (fork) 批量插入监听不到行, 这里带上
                         }
                         for offset, row in enumerate(batch)
                     ],

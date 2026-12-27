@@ -95,6 +95,7 @@ class Repository(
     repos.ReviewSuggestionsRepoMixin,  # (fork)
     repos.UnmaskRepoMixin,
     repos.UndoRepoMixin,  # (fork) 撤销记录
+    repos.OperationLogRepoMixin,  # (fork) 写请求总记录
     repos.UnresolvedRepoMixin,
 ):
     def __init__(

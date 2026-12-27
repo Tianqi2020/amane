@@ -66,6 +66,7 @@ from pydantic import BaseModel, Field
 
 from .. import (
     failures,  # (fork)
+    operator_context,  # (fork)
     task_issues,  # (fork)
 )
 from ..config.manager import SourcesPurgeScope
@@ -644,6 +645,7 @@ class SourcesPurger:
         expect: PurgeExpectation | None = None,
     ) -> PurgeReport:
         """清理; ``expect`` 给出时 (接口的确认请求) 按预览的分界时刻重算, 范围或快照数对不上抛 ``PurgeMismatch``, 什么也不删."""
+        decided_by = operator_context.or_current(decided_by)  # (fork)
         if dry_run:
             return await self.preview(retention_days=retention_days, scope=scope)
         if await self._test_mode_active():
@@ -977,6 +979,7 @@ class SourcesPurger:
     async def dedupe_pages(self, *, expect: PageDedupeExpectation, decided_by: str = DECIDED_USER) -> PageDedupeReport:
         """清掉重复页面记录 (整行进回收包, 可还原). 写入锁里重算清单, 与预览对不上抛 ``PurgeMismatch``; 要删的行过不了
         ``purge_dedupe.blocker`` 抛 ``PurgeAborted``. 两种情况都什么也不删. 原文库与快照不动. 测试模式开着也能清 (用户 2026-12-25 定)."""
+        decided_by = operator_context.or_current(decided_by)  # (fork)
         conn = await self._store.connection()
         async with self._store.write_lock:
             ids, snapshots = await purge_dedupe.find_duplicates(conn)
@@ -1153,6 +1156,7 @@ class SourcesPurger:
         return removed
 
     async def restore(self, purge_id: int, *, decided_by: str = DECIDED_USER) -> RestoreReport:
+        decided_by = operator_context.or_current(decided_by)  # (fork)
         conn = await self._store.connection()
         async with self._store.write_lock:
             rows = await ao.history_rows(conn, PURGE_LOG)

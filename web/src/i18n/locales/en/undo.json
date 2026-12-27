@@ -338,6 +338,7 @@
     "old_position": "old position",
     "old_value": "old value",
     "online_value": "online value",
+    "operator": "Changed by",
     "organize_target_id": "organize target ID",
     "organized_at": "organized at",
     "origin": "origin",
@@ -394,6 +395,7 @@
     "release": "release date",
     "release_date": "release day",
     "release_digital": "digital release",
+    "release_operator": "Released by",
     "release_physical": "physical release",
     "removed": "removed",
     "removed_by_task_id": "removing task ID",
@@ -704,5 +706,33 @@
   },
   "detailHide": "Hide",
   "settings": "Retention",
-  "configPrefix": "Settings changed: "
+  "configPrefix": "Settings changed: ",
+  "operator": {
+    "ui": "Changed by you in the app",
+    "api": "Changed by a script or Claude via the API",
+    "apiNamed": "Changed by a script or Claude via the API ({{name}})",
+    "automation": "Changed by a script or Claude via the API (headless / automated browser)",
+    "legacy": "Old record, author unknown"
+  },
+  "views": {
+    "records": "Changes",
+    "operations": "Write requests"
+  },
+  "operations": {
+    "total": "{{total}} in total",
+    "time": "Time",
+    "operator": "By",
+    "request": "Request",
+    "status": "Status",
+    "client": "Client address",
+    "local": "This computer",
+    "from": "From date",
+    "to": "To date",
+    "by": {
+      "all": "All",
+      "ui": "App",
+      "api": "API",
+      "automation": "Automated browser"
+    }
+  }
 }

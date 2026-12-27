@@ -22,6 +22,10 @@ class ProcessingHold(SQLModel, table=True):
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     released_at: datetime | None = None
     release_basis: str | None = None
+    operator: str | None = None
+    """(fork) 经接口加标记的操作者; 启动导入清单等程序写的为空."""
+    release_operator: str | None = None
+    """(fork) 经接口解除标记的操作者."""
 
 
 class ProcessingHoldState(SQLModel, table=True):

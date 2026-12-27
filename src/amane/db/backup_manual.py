@@ -105,6 +105,7 @@ OTHER = [
     "metadata_release_versions",
     "metadata_tags",
     "movie_performer_flags",
+    "operation_log",  # (fork) 写请求总记录
     "organize_history",
     "processing_hold_state",
     "rescue_failures",

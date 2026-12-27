@@ -42,6 +42,7 @@ from .metadata import router as metadata_router
 from .network import router as network_router
 from .nfo_reviews import router as nfo_reviews_router
 from .online_backfill import router as online_backfill_router
+from .operation_log import router as operation_log_router  # (fork)
 from .outputs import router as outputs_router
 from .performer_flag import router as performer_flag_router  # (fork)
 from .pinned_urls import router as pinned_urls_router  # (fork)
@@ -144,6 +145,7 @@ router.include_router(feeds_router)
 router.include_router(genres_router)
 router.include_router(comments_router)
 router.include_router(undo_router)  # (fork) 撤销记录
+router.include_router(operation_log_router)  # (fork) 写请求总记录
 router.include_router(resources_router)
 router.include_router(schedules_router)
 router.include_router(llm_service_router)

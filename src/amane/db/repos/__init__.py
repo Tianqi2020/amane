@@ -55,6 +55,7 @@ from .media import MediaRepoMixin
 from .metadata import MetadataRepoMixin
 from .nfo_reviews import NfoReviewRow, NfoReviewsRepoMixin, ReadjudicateFile, TagReviewCandidates
 from .online_checks import OnlineChecksRepoMixin  # (fork)
+from .operation_log import OperationLogRepoMixin  # (fork)
 from .organize_history import OrganizeHistoryRepoMixin
 from .organize_intents import OrganizeIntentsRepoMixin
 from .orphans import (
@@ -175,6 +176,7 @@ __all__ = [
     "NfoReviewRow",
     "NfoReviewsRepoMixin",
     "OnlineChecksRepoMixin",  # (fork)
+    "OperationLogRepoMixin",  # (fork)
     "OrganizeHistoryRepoMixin",
     "OrganizeIntentsRepoMixin",
     "OrphanCleanupBusy",

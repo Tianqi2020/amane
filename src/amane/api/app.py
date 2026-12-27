@@ -10,7 +10,13 @@ from ..db.holds import ProcessingHoldUnavailable
 from ..undo import UndoWriteError  # (fork)
 from ..version import get_version
 from .client_access import ClientAccessMiddleware  # (fork) 允许访问的网段
-from .middleware import CORSPolicyMiddleware, LoggingMiddleware, TokenAuthMiddleware, UserRequestMiddleware
+from .middleware import (
+    CORSPolicyMiddleware,
+    LoggingMiddleware,
+    OperationLogMiddleware,
+    TokenAuthMiddleware,
+    UserRequestMiddleware,
+)
 from .routes import router
 from .spa import mount_spa
 
@@ -72,6 +78,8 @@ def create_app() -> FastAPI:
     app.add_middleware(CORSPolicyMiddleware)
     # (fork) 允许访问的网段: 紧贴 LoggingMiddleware 之内, 被拒的请求不进入鉴权与路由, 但仍进访问日志
     app.add_middleware(ClientAccessMiddleware)
+    # (fork) 写请求总记录: 在网段与鉴权之外, 被拒的写请求也留一行
+    app.add_middleware(OperationLogMiddleware)
     # 最后注册 LoggingMiddleware, 使其位于最外层, 才能记录内层自定义中间件的异常
     app.add_middleware(LoggingMiddleware)
     return app
