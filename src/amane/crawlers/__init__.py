@@ -21,6 +21,7 @@ from .sites import (
     AvbaseCrawler,
     AvsoxCrawler,
     AvWikiCrawler,
+    AvWikiDbCrawler,  # (fork) avwikidb
     AvWikiPerfectFilmCrawler,  # (fork) avwiki_perfect
     C0930Crawler,
     CaribbeanComCrawler,
@@ -129,6 +130,7 @@ registry.register(JavStashCrawler)  # (fork) stash-box 来源 (追加在末尾)
 registry.register(StashDbCrawler)  # (fork) stash-box 来源 (追加在末尾)
 registry.register(SodSelectCrawler)  # (fork) SOD select 官网 (追加在末尾)
 registry.register(JpttCrawler)  # (fork) JPTT 只补封面的兜底来源 (追加在末尾)
+registry.register(AvWikiDbCrawler)  # (fork) avwikidb 只补空演员名单的兜底来源 (追加在末尾)
 
 # 演员站在 amane.crawlers.actor 导入时注册.
 
@@ -138,6 +140,7 @@ __all__ = [
     "AiravCrawler",
     "AuroraCrawler",
     "AvWikiCrawler",
+    "AvWikiDbCrawler",  # (fork) avwikidb
     "AvWikiPerfectFilmCrawler",  # (fork) avwiki_perfect
     "AvbaseActorCrawler",
     "AvbaseCrawler",

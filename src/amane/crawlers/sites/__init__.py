@@ -4,6 +4,7 @@ from .avbase import AvbaseCrawler
 from .avsox import AvsoxCrawler
 from .avwiki import AvWikiCrawler
 from .avwiki_perfect import AvWikiPerfectFilmCrawler  # (fork) avwiki_perfect
+from .avwikidb import AvWikiDbCrawler  # (fork) avwikidb
 from .caribbeancom import CaribbeanComCrawler
 from .d2pass import (
     D2PassCrawler,
@@ -58,6 +59,7 @@ __all__ = [
     "AiravCrawler",
     "AuroraCrawler",
     "AvWikiCrawler",
+    "AvWikiDbCrawler",  # (fork) avwikidb
     "AvWikiPerfectFilmCrawler",  # (fork) avwiki_perfect
     "AvbaseCrawler",
     "AvsoxCrawler",

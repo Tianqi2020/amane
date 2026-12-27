@@ -212,6 +212,7 @@ _DEFAULT_RESCUE_ROUTES: dict[ContentType, list[SiteName]] = {
         SiteName.SURUGAYA,  # (fork) surugaya: 标题 / 片商 / 发售日 / 演员 / 简介 / 竖版封面兜底 (要日本出口), 追加在 javtrailers 之后
         SiteName.JAV321,  # (fork) jav321: 补简介与缺演员时的演员, 追加在 surugaya 之后
         SiteName.JPTT,  # (fork) jptt: 只补封面 (各站封面都没下到时), 追加在 jav321 之后
+        SiteName.AVWIKIDB,  # (fork) avwikidb: 只在名单为空时补演员, 追加在末尾
     ],
     # (fork) 素人 (``ContentType.AMATEUR``) 之前没有兜底链: 只放 avwiki_perfect (按厂牌页查 MGS 素人品番的女优).
     ContentType.AMATEUR: [SiteName.AVWIKI_PERFECT],
@@ -220,7 +221,11 @@ _DEFAULT_RESCUE_ROUTES: dict[ContentType, list[SiteName]] = {
 #: 本机制上线前的默认兜底来源 (= 当时的 ``_DEFAULT_RESCUE_ROUTES``). 配置文件里有 ``rescue_routes`` 而没有 ``rescue_routes_seen``
 #: 的旧文件按它认定「用户已见过的默认站」; 之后新增的默认站不要再改这份, 只改 ``_DEFAULT_RESCUE_ROUTES``.
 _LEGACY_SEEN_RESCUE_ROUTES: dict[ContentType, list[SiteName]] = {
-    ContentType.CENSORED: [s for s in _DEFAULT_RESCUE_ROUTES[ContentType.CENSORED] if s != SiteName.WAYBACK_MGSTAGE],
+    ContentType.CENSORED: [
+        s
+        for s in _DEFAULT_RESCUE_ROUTES[ContentType.CENSORED]
+        if s not in (SiteName.WAYBACK_MGSTAGE, SiteName.AVWIKIDB)
+    ],
     ContentType.AMATEUR: list(_DEFAULT_RESCUE_ROUTES[ContentType.AMATEUR]),
 }
 
@@ -1078,6 +1083,8 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     SiteName.JAV321: {"rate_limit": 0.2},
     # (fork) jptt 直连可达 (无质询、无年龄确认、不用登录), 只在封面都没下到时请求, 一部片 1 次请求, 约每 5 秒一次.
     SiteName.JPTT: {"use_proxy": False, "rate_limit": 0.2},
+    # (fork) avwikidb 只经过盾服务取页, 走直连 (clearance 绑定过盾服务的出口); 3 秒一次、同时 1 个是用户定的取值, 站点层限速没核实.
+    SiteName.AVWIKIDB: {"use_proxy": False, "rate_limit": 1 / 3, "max_concurrency": 1},
     # (fork) sod_select 要日本出口 (2026-12-18 实测走 127.0.0.1:1082 日本出口返回 200): 不设 use_proxy / proxy, 与 dmm / surugaya 一样走全局代理; 站点配了出口列表时只用日本出口; 约每 5 秒一次 (详情页逐个核对品番, 先按片名搜, 搜不到退回番号, 一部片最多 10 次请求).
     SiteName.SOD_SELECT: {"rate_limit": 0.2, "exit_region": "jp"},
     # (fork) HMV 来源: HMV 是零售站, 覆盖低、只当最低优先级的兜底 (用户 12-15 定): 默认按需抓取 (第三段, 前面的来源缺字段才请求, 不是每部都请求), 每 2 秒一次.
@@ -1111,8 +1118,8 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
 """个别站点的默认站点配置, 其余站点用 ``SiteConfig`` 的默认值."""
 
 _SITE_DEFAULTS_FILL_MISSING: frozenset[SiteName] = frozenset(
-    {SiteName.JAVDB, SiteName.JAVLIBRARY, SiteName.HMV, SiteName.XSLIST}
-)  # (fork) HMV 来源; xslist 只走过盾服务
+    {SiteName.JAVDB, SiteName.JAVLIBRARY, SiteName.HMV, SiteName.XSLIST, SiteName.AVWIKIDB}
+)  # (fork) HMV 来源; xslist / avwikidb 只走过盾服务
 """已有设置条目缺某键时, 这些站点用 ``_SITE_CONFIG_DEFAULTS`` 补上, 而不是退回 ``SiteConfig`` 的类默认值.
 
 保存时与类默认值相同的字段会被省略 (``exclude_defaults``), 所以「缺键」既可能是从没改过, 也可能是用户设成了旧默认值 (2.0);

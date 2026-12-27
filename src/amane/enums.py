@@ -30,6 +30,7 @@ class SiteName(StrEnum):
     AVSOX = "avsox"
     AVWIKI = "avwiki"
     AVWIKI_PERFECT = "avwiki_perfect"  # (fork) AV女優パーフェクトWiki: 影片兜底 + 演员来源
+    AVWIKIDB = "avwikidb"  # (fork) avwikidb.com 兜底来源: 只补空演员名单
     C0930 = "c0930"
     CARIBBEANCOM = "caribbeancom"
     DAHLIA = "dahlia"

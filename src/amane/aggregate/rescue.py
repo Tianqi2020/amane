@@ -65,7 +65,9 @@ MIN_AGREE_DIMENSIONS = 2
 ACTOR_MATCH_SOURCES: frozenset[str] = frozenset({str(SiteName.JPTT)})
 
 #: (fork) 这些兜底站只在名单为空 (没有非男演员) 时补演员, 不参与共演缺口: 数据抄自别处, 不能给已有名单凑第二个来源.
-EMPTY_CAST_ONLY_SITES: frozenset[str] = frozenset({str(SiteName.JAV321)})
+EMPTY_CAST_ONLY_SITES: frozenset[str] = frozenset(
+    {str(SiteName.JAV321), str(SiteName.AVWIKIDB)}
+)  # avwikidb: 资料来源不明
 """(fork) 只给番号 / 女优 / 封面的兜底来源 (没有日期 / 片长 / 片商, 标题是站方改写的译名): 番号已由爬虫按页面核对, 能比的只剩女优.
 女优一致、没有冲突就算同一片 (一致维度的下限对它降为 1, 且那一维必须是演员); 它只补封面 (``rescue_fields``)."""
 RESOLVED_VIEW = "resolved"

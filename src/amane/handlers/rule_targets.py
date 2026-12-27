@@ -69,7 +69,9 @@ if TYPE_CHECKING:
 
 __all__ = ["ACTOR_TARGETS", "MOVIE_TARGETS", "OLD_FILM_LIST_CAP", "actor_targets", "movie_targets", "weak_casts"]
 
-_NOT_FRONT_SITES = COMPLETE_CAST_SITES | ARCHIVE_RESCUE_SITES | NON_INDEPENDENT_SITES | {"javtrailers", "surugaya"}
+_NOT_FRONT_SITES = (
+    COMPLETE_CAST_SITES | ARCHIVE_RESCUE_SITES | NON_INDEPENDENT_SITES | {"javtrailers", "surugaya", "avwikidb"}
+)
 """不算前两段名单来源的站 (兜底站与旧 NFO)."""
 
 
@@ -667,6 +669,11 @@ async def _borrowed_name_pages(repo: Repository, actor_ids: Sequence[int]) -> se
     return found
 
 
+async def _no_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork) 只为排联网补问的登记 (新接的来源库里还没有快照): 没有要离线重算的片."""
+    return set()
+
+
 MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]] = {
     "PR425-cast2": _costar_pages,
     "lineage-sources": _unmatched_records,
@@ -684,6 +691,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "unmask-review": _unmask_review_films,
     "costar-own-rows": _open_costar_films,
     "unmask-school-restore": _unmask_school_films,
+    "avwikidb-source": _no_films,  # (fork)
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,

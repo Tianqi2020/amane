@@ -253,6 +253,16 @@ class FacetRuleRerun:
                         sites = wanted.setdefault(film, [])
                         sites.extend(site for site in asked if site not in sites)
                 continue
+            if change.refetch_unconfirmed:  # (fork)
+                for number, content_type, variant, have in await self._repo.films_with_unconfirmed_costars():
+                    film = (number, content_type, variant)
+                    listed = [site for site in change.refetch if site not in have]
+                    hot = self._get_hot() if self._get_hot is not None else None
+                    if asked := await askable_sites(hot, self._get_sources(), number, content_type, None, listed):
+                        named.add(film)
+                        sites = wanted.setdefault(film, [])
+                        sites.extend(site for site in asked if site not in sites)
+                continue
             if change.refetch_weak:  # 只算一次: 片按缺口条件挑, 站全部点名
                 for film in await self._films_weakly_cast():
                     sites = wanted.setdefault(film, [])

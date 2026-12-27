@@ -35,6 +35,7 @@ from .rule_changes_movie import (
     MOVIE_RULES_REFETCH,
     MOVIE_RULES_REFETCH_DATED,
     MOVIE_RULES_REFETCH_PENDING,
+    MOVIE_RULES_REFETCH_UNCONFIRMED,
     MOVIE_RULES_REFETCH_WEAK,
     MOVIE_RULES_REPARSE,
 )  # (fork) 影片规则登记数据
@@ -85,6 +86,8 @@ class RuleChange:
     """(fork) 影片登记: ``refetch`` 的对象是名单支持不足、没问过完整演员表来源的片 (按现行缺口条件挑)."""
     refetch_pending: bool = False
     """(fork) 影片登记: ``refetch`` 的对象是有待审共演、还有完整演员表来源没快照的片, 每部只问缺的站."""
+    refetch_unconfirmed: bool = False
+    """(fork) 影片登记: ``refetch`` 的对象是有缺第二来源的待审共演、还没有该站快照的片, 每部点名问."""
     refetch_truncated: tuple[str, ...] = ()
     """(fork) 演员登记: ``reparse`` 里的站没存原文时, 只给作品表被旧上限截断的演员联网补抓 (``refetch`` 是给所有人)."""
 
@@ -493,6 +496,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
             refetch_dated=rule_id in MOVIE_RULES_REFETCH_DATED,
             refetch_weak=rule_id in MOVIE_RULES_REFETCH_WEAK,
             refetch_pending=rule_id in MOVIE_RULES_REFETCH_PENDING,
+            refetch_unconfirmed=rule_id in MOVIE_RULES_REFETCH_UNCONFIRMED,
         )
         for rule_id, at, commit, title in MOVIE_RULES
     ),

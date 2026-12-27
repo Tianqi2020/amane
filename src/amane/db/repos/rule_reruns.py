@@ -52,6 +52,9 @@ if TYPE_CHECKING:
 
 __all__ = ["RuleRecompute", "RuleRerunsRepoMixin"]
 
+UNCONFIRMED_COSTAR_REASONS = ("single_source", "mirror_unchecked", "reference_only", "page_unverified")
+"""(fork) 待审共演里缺第二来源的原因 (``aggregate/rescue.CostarReason``)."""
+
 
 _DIGITS = re.compile(r"\d+")
 
@@ -292,6 +295,19 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             films = list((await session.exec(stmt.order_by(col(Metadata.id)))).all())
         return [
             (m.number, m.content_type, m.variant or "", sites) for m in films if (sites := unasked_cast_sites(m.raw))
+        ]
+
+    async def films_with_unconfirmed_costars(self) -> list[tuple[str, ContentType, str, set[str]]]:
+        """(fork) 有缺第二来源的待审共演 (``UNCONFIRMED_COSTAR_REASONS``) 的片 ``(番号, 类型, 版本, 已有快照的站)``; 弃置的不算."""
+        async with self._session() as session:
+            pending = select(col(CostarRecord.metadata_id)).where(
+                col(CostarRecord.status) == CostarStatus.PENDING,
+                col(CostarRecord.reason).in_(UNCONFIRMED_COSTAR_REASONS),
+            )
+            stmt = select(Metadata).where(col(Metadata.id).in_(pending), metadata_not_discarded())
+            films = list((await session.exec(stmt.order_by(col(Metadata.id)))).all())
+        return [
+            (m.number, m.content_type, m.variant or "", {key.split(":", 1)[0] for key in (m.raw or {})}) for m in films
         ]
 
     async def open_costar_film_ids(self) -> set[int]:
