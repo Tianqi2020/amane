@@ -4,10 +4,12 @@
 
 from __future__ import annotations
 
+from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from PIL import Image
 
 from amane.cloud115.jobs.records import JobFile, JobPlan
 from amane.cloud115.versions import Versions
@@ -15,6 +17,7 @@ from amane.config import HotSettings
 from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobStatus
 from amane.db.models import TaskType
 from amane.db.transcode_models import TurnStage
+from amane.media.resource_store import RESOURCE_URL_PREFIX
 from amane.transcode.follow import Follower
 from amane.transcode.records import Compared, TranscodePlan, plan_of, turn_of
 from amane.transcode.turn import Turner, clear_local
@@ -228,11 +231,18 @@ async def test_follows_only_what_the_user_asked_for(shelf: Shelf) -> None:
     assert turn_of(await shelf.now(job)).task_id == task_id  # 还排着不重复提交
 
 
-def test_originals_go_under_their_source() -> None:
-    versions = Versions.from_config(HotSettings().cloud115)
-    assert versions.source_folder("/原档/某来源/ABC-123/ABC-123.mp4", "ABC-123") == "某来源"
-    assert versions.source_folder("/原档/某来源/ABC-123.mp4", "ABC-123") == "某来源"
-    assert versions.source_folder("/ABC-123.mp4", "ABC-123") == ""
+@pytest.mark.parametrize(
+    ("path", "folder"),
+    [
+        ("/原档/某来源/ABC-123/ABC-123.mp4", "某来源"),
+        ("/原档/某来源/ABC-123.mp4", "某来源"),
+        ("/JAV 原版/JAV 收藏系列/某系列/原版 - 1080官方/ABC-123.mp4", "原版 - 1080官方"),
+        ("/JAV 原版/JAV 收藏系列/某系列/原版 - 1080官方/ABC-123/ABC-123.mp4", "原版 - 1080官方"),
+        ("/ABC-123.mp4", ""),
+    ],
+)
+def test_originals_go_under_their_source(path: str, folder: str) -> None:
+    assert Versions.from_config(HotSettings().cloud115).source_folder(path, "ABC-123") == folder
 
 
 async def test_calling_it_off_leaves_the_library_alone(shelf: Shelf) -> None:
@@ -310,3 +320,125 @@ async def test_side_files_go_only_with_a_checked_record(shelf: Shelf, tmp_path: 
 
     assert not source.exists()
     assert subtitle.exists() is not checked
+
+
+def _jpeg(color: str) -> bytes:
+    buffer = BytesIO()
+    Image.new("RGB", (800, 538), color).save(buffer, "JPEG")
+    return buffer.getvalue()
+
+
+XML = "ABC-123-mediainfo.xml"
+OLD_CONTENT = {
+    "thumb.jpg": _jpeg("red"),
+    "fanart.jpg": _jpeg("yellow"),
+    "poster.jpg": _jpeg("green"),
+    "ABC-123.nfo": b"nfo",
+    XML: b"<old/>\n",
+}
+NEW_IMAGES = {"thumb.jpg": _jpeg("blue"), "fanart.jpg": _jpeg("blue"), "poster.jpg": _jpeg("purple")}
+
+
+async def _scraped(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
+    """片库里有旧的图片、NFO、MediaInfo XML; 影片资料换了新的, 新图已经在缓存里. 这个库写 NFO."""
+    for name, data in OLD_CONTENT.items():
+        (shelf.old.parent / name).write_bytes(data)
+    urls: list[str] = []
+    for name in ("thumb.jpg", "poster.jpg"):
+        record = await shelf.store.import_user_image(NEW_IMAGES[name], filename=name, kind="cover")
+        urls.append(f"{RESOURCE_URL_PREFIX}/{shelf.store.url_hash(record.url)}")
+    await shelf.repo.upsert_metadata(
+        "ABC-123", title="新标题", studio="某厂", thumb_urls=[urls[0]], poster_urls=[urls[1]]
+    )
+    await shelf.repo.update_library(shelf.media.library_id, write_nfo=True)
+    monkeypatch.setattr("amane.handlers.file.mediainfo_xml", lambda _path: "<new/>\n")
+
+
+def _content(folder: Path) -> dict[str, bytes]:
+    return {name: (folder / name).read_bytes() for name in OLD_CONTENT}
+
+
+def _assert_new(shelf: Shelf) -> None:
+    now = _content(shelf.old.parent)
+    assert {name: now[name] for name in NEW_IMAGES} == NEW_IMAGES
+    assert "新标题" in now["ABC-123.nfo"].decode("utf-8")
+    assert now[XML] == b"<new/>\n"
+    assert shelf.old.read_bytes() == NEW
+
+
+@pytest.mark.parametrize("cut", [None, "_place_nfo", "_renew_mediainfo"])
+async def test_writes_the_new_content_and_keeps_the_old(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch, cut: str | None
+) -> None:
+    """``cut``: 写到这一步断掉, 重跑结果一样."""
+    await _scraped(shelf, monkeypatch)
+    job = await _job(shelf)
+    if cut is not None:
+
+        async def failing(*_: object, **__: object) -> None:
+            raise OSError("断了")
+
+        with monkeypatch.context() as broken:
+            broken.setattr(f"amane.handlers.file.{cut}", failing)
+            await shelf.replace(job)
+        assert turn_of(await shelf.now(job)).stage == TurnStage.SWAPPED
+
+    await shelf.replace(job)
+
+    assert turn_of(await shelf.now(job)).stage == TurnStage.WRITTEN
+    _assert_new(shelf)
+    assert _content(_saved(shelf)) == OLD_CONTENT
+    assert not (_saved(shelf) / "_changed").exists()
+
+
+async def test_restoring_brings_the_old_content_back_and_can_replace_again(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _scraped(shelf, monkeypatch)
+    job = await _job(shelf)
+    await shelf.replace(job)
+    _assert_new(shelf)
+
+    result = await shelf.replace(job, restore=True)
+
+    assert result.success, result.result
+    assert _content(shelf.old.parent) == OLD_CONTENT and shelf.old.read_bytes() == OLD
+    assert turn_of(await shelf.now(job)).stage is None
+
+    again = await shelf.replace(job)
+
+    assert again.success, again.result
+    assert turn_of(await shelf.now(job)).stage == TurnStage.WRITTEN
+    _assert_new(shelf)
+    assert _content(_saved(shelf)) == OLD_CONTENT
+
+
+async def test_goes_on_clearing_after_an_interruption(
+    shelf: Shelf, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job, source = await _confirmed(shelf, tmp_path, apart=True)
+    stranger = _saved(shelf) / "stranger.txt"
+    stranger.write_bytes(b"not ours")
+    local = [_saved(shelf) / "ABC-123.mp4", _saved(shelf) / "ABC-123.nfo", shelf.output, source]
+    removed: list[Path] = []
+
+    def one_then_fail(path: Path, size: int) -> None:
+        if removed:
+            raise OSError("断了")
+        removed.append(path)
+        path.unlink()
+
+    with monkeypatch.context() as broken:
+        broken.setattr("amane.transcode.turn._unlink_sized", one_then_fail)
+        await clear_local(shelf.repo, job, shelf.hot)
+    turn = turn_of(await shelf.now(job))
+    assert turn.stage == TurnStage.CLEARING and turn.problem
+    assert sum(path.exists() for path in local) == len(local) - 1
+
+    await clear_local(shelf.repo, await shelf.now(job), shelf.hot)
+
+    row = await shelf.now(job)
+    assert turn_of(row).stage == TurnStage.CLEARED and row.output is None
+    assert not any(path.exists() for path in local)
+    assert stranger.read_bytes() == b"not ours"
+    assert _nas(shelf)[VIDEO] == NEW
