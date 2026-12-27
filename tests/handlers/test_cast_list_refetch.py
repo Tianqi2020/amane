@@ -653,3 +653,28 @@ async def test_pending_refetch_does_not_name_sites_the_crawler_would_skip(
     monkeypatch.setattr("amane.handlers.online_check._accepts", lambda _hot, _site, _query: True)
 
     assert listed and await named() - listed == {"minnano_film", "avwiki_perfect"}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_avwikidb_registration_names_unconfirmed_pending_films(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork) 缺第二来源的待审片点名问 avwikidb 一次; 别的原因的、已有它快照的不问."""
+    await _pending_film(repo, "XQ-001")
+    other = await _pending_film(repo, "XQ-002")
+    entry = {"name": "山川三奈", "status": "pending", "reason": "count_mismatch"}
+    await repo.replace_costar_records(other.id, [entry | {"sources": [], "groups": [], "written": {}}])
+    create = AsyncMock(return_value=1)
+    monkeypatch.setattr(repo, "create_rerun_group", create)
+    monkeypatch.setattr(repo, "rerun_groups", AsyncMock(return_value=[]))
+
+    await FacetRuleRerun(repo, lambda: None, get_hot=HotSettings)._queue_refetch({"avwikidb-source"})
+
+    assert create.await_args is not None
+    [(_, data)] = create.await_args.args[2]
+    assert (data["number"], data["only_sites"], data["ask_named"], data["fresh_sites"]) == (
+        "XQ-001",
+        ["avwikidb"],
+        True,
+        [],
+    )

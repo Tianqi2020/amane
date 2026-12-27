@@ -543,3 +543,22 @@ async def test_empty_cast_only_site_is_not_asked_for_actors_when_a_woman_is_list
     result = await _run(listed, ["jav321"], rescue_fields={"jav321": [MetadataField.ACTORS]})
     assert [a.name for a in result.metadata.actors] == [ACTRESS]
     assert "jav321" not in result.rescue_accepted
+
+
+@pytest.mark.parametrize("listed", [True, False])
+@pytest.mark.asyncio
+async def test_named_empty_cast_only_site_never_votes_on_a_listed_cast(listed: bool) -> None:
+    """(fork) avwikidb 被点名问到: 名单里已有女优时结果只存快照 (不补人、不记共演); 名单空时照常补."""
+    site = MockCrawler(_rescue(actors=_unknown("女優丙花子")))
+    crawlers = {
+        DMM: MockCrawler(None),
+        DB: MockCrawler(_film(actors=[ACTRESS] if listed else [MALE])),
+        "avwikidb": site,
+    }
+    with engine.asked_rescue_sites(["avwikidb"]):
+        result = await _run(crawlers, ["avwikidb"], rescue_fields={"avwikidb": [MetadataField.ACTORS]})
+    names = [a.name for a in result.metadata.actors]
+    assert ("女優丙花子" in names) is not listed
+    if listed:
+        assert result.costars == []
+    assert "avwikidb" in result.metadata.raw
