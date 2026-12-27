@@ -45,9 +45,10 @@ class Placed:
     sha1: str
 
 
-def film_folder(root: Path, number: str, variant: str) -> Path:
+def film_folder(root: Path, number: str, variant: str, place: str = "") -> Path:
+    """``place``: 多分一层的来源文件夹名."""
     name = f"{number.upper()} [{safe_name(variant)}]" if variant else number.upper()
-    return root / safe_name(name)
+    return (root / safe_name(place) if place else root) / safe_name(name)
 
 
 def check_room(root: Path, work: Path, size: int) -> None:

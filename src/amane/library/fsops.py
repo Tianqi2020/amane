@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import hashlib
 import os
 import shutil
 import sys
@@ -160,13 +161,19 @@ def staged_move(source: Path, dest: Path, *, on_chunk: Callable[[], None] | None
 
 
 def staged_copy(
-    source: Path, dest: Path, *, part: Path | None = None, on_chunk: Callable[[], None] | None = None
+    source: Path,
+    dest: Path,
+    *,
+    part: Path | None = None,
+    on_chunk: Callable[[], None] | None = None,
+    digest: hashlib._Hash | None = None,
 ) -> None:
     """复制方式用的落盘: 先完整写到目标目录的临时名 (``part_path``), fsync 后 replace 成正式名, 目标上不会留半截文件.
 
     临时文件独占创建, 目标已存在抛 ``FileExistsError``; 失败只清掉自己的临时文件.
 
     (fork) ``part``: 换一个临时文件名. ``on_chunk``: 每复制一块与改成正式名之前调一次, 它抛异常即中止.
+    ``digest``: 把读到的源文件内容顺手喂给它.
     """
     if os.path.lexists(dest):
         raise FileExistsError(errno.EEXIST, "目标已存在", str(dest))
@@ -174,12 +181,15 @@ def staged_copy(
     writer = part.open("xb")
     try:
         with source.open("rb") as reader, writer:
-            if on_chunk is None:
+            if on_chunk is None and digest is None:
                 shutil.copyfileobj(reader, writer)
             else:
                 while chunk := reader.read(_COPY_CHUNK):
                     writer.write(chunk)
-                    on_chunk()
+                    if digest is not None:
+                        digest.update(chunk)
+                    if on_chunk is not None:
+                        on_chunk()
             writer.flush()
             os.fsync(writer.fileno())
         shutil.copystat(source, part)

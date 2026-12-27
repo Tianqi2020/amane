@@ -131,7 +131,11 @@ class JobPlan(BaseModel):
     generation: int = 0
     """取回的这一份包名里的版本号 (``versions.generation_of``)."""
     transcode: bool = False
-    """取回以后自动排队转码 (``transcode.sources``)."""
+    """取回以后自动排队转码 (``transcode.sources``). 搬动 (RELOCATE): 搬到为转码取回的文件夹."""
+    folder: str = ""
+    """取回的这一份所在的来源文件夹名 (``versions.Versions.source_folder``)."""
+    fetches: list[int] = Field(default_factory=list)
+    """RELOCATE 且 ``transcode``: 搬哪几次取回的."""
     verified: bool = True
     """内容核实过; 假的弃置后上传到「未核实」."""
     task_id: int | None = None

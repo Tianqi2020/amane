@@ -22,6 +22,7 @@ from ..repack.fetching import download_parts, open_parts
 from ..repack.inspect import OriginalTrouble, check_numbers
 from ..repack.originals import Cloud115Packing
 from ..rules import ensure_current_rules
+from ..versions import Versions
 from .copies import chosen_copies, cloud_copies
 from .local import Placed, all_there, check_room, film_files, film_folder, place, targets_of
 from .records import JobFile, JobTrouble, JobWaits, ensure_free, plan_of
@@ -69,10 +70,20 @@ async def fetch_root(ctx: JobContext) -> Path:
     return root
 
 
+async def source_root(ctx: JobContext) -> Path:
+    """设置里放为转码取回的原视频的文件夹."""
+    chosen = ctx.hot.transcode.source_folder
+    root = Path(chosen)
+    if not root.is_absolute() or not await asyncio.to_thread(root.is_dir):
+        raise JobTrouble(Cloud115JobProblem.NO_FOLDER, f"放为转码取回的原视频的文件夹不存在: {chosen}")
+    return root
+
+
 async def _fetch(job: Cloud115Job, ctx: JobContext) -> None:
     assert job.id is not None
     await ensure_free(ctx.repo, job.number)
-    root = await fetch_root(ctx)
+    apart = plan_of(job).transcode and bool(ctx.hot.transcode.source_folder)
+    root = await source_root(ctx) if apart else await fetch_root(ctx)
     if placed := plan_of(job).files:
         if await asyncio.to_thread(all_there, placed):  # 上次放完了, 没来得及记完成
             return
@@ -99,8 +110,11 @@ async def _fetch(job: Cloud115Job, ctx: JobContext) -> None:
             found = await _get(job, ctx, copy, ctx.work / str(index))
             files += found
             generations += [copy.generation] * len(found)
-        targets = targets_of(files, film_folder(root, job.number, job.variant))
-        await _note(job, ctx, copies, files, targets, generations)  # 放完再记的话, 中间断了就不知道放过哪些
+        origin = copies[0].origin
+        versions = Versions.from_config(ctx.hot.cloud115)
+        place_name = versions.source_folder(origin, job.number) if origin else ""
+        targets = targets_of(files, film_folder(root, job.number, job.variant, place_name if apart else ""))
+        await _note(job, ctx, copies, files, targets, generations, place_name)  # 放完再记的话, 中间断了就不知道放过哪些
         await ensure_free(ctx.repo, job.number)
         await _place(ctx, files, targets)
 
@@ -139,6 +153,7 @@ async def _note(
     files: Sequence[Placed],
     targets: Sequence[Path],
     generations: Sequence[int],
+    folder: str,
 ) -> None:
     assert job.id is not None
     first = copies[0]
@@ -149,6 +164,7 @@ async def _note(
                 for item, target, generation in zip(files, targets, generations, strict=True)
             ],
             "staged": [str(item.source) for item in files],  # (fork)
+            "folder": folder,
             "version": first.version.name if first.version is not None else None,
             "transcoded": first.transcoded,
             "generation": first.generation,

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import os
 import json
 import shutil
 import time
@@ -245,7 +246,12 @@ class Transcoder:
 
     def _target(self, job: TranscodeJob, facts: MediaFacts) -> Path:
         path = Path(job.source)
-        folder = film_folder(self.output, job.number, job.variant) if job.number else self.output / safe_name(path.stem)
+        place = plan_of(job).folder
+        folder = (
+            film_folder(self.output, job.number, job.variant, place)
+            if job.number
+            else self.output / safe_name(path.stem)
+        )
         target = folder / (path.stem + encoder.container_for(facts))
         if target.exists():
             raise TranscodeTrouble(TranscodeProblem.TARGET_TAKEN, f"{target} 已经有了, 没有覆盖")
@@ -455,6 +461,7 @@ class Transcoder:
                 plan = plan.model_copy(update={"whole": True, "chunks": []})
                 return await self._encode(await self._save(job, plan), source)
             name = ""
+            await asyncio.to_thread(_flush, part)  # 断电也不丢编好的段
             try:
                 await asyncio.to_thread(part.replace, path)
             except PermissionError:  # 放下的进程还开着原来那一段
@@ -564,9 +571,11 @@ class Transcoder:
         sha1 = await progressing(partial(sha1_of, joined), patience=_READ_PATIENCE_S, path=joined)
         size = (await asyncio.to_thread(joined.stat)).st_size
         extras = await self._place_subtitles(source.path, target)
+        sizes = {str(path): (await asyncio.to_thread(path.stat)).st_size for path in extras}
+        await asyncio.to_thread(_flush, joined)
         await asyncio.to_thread(fsops.staged_move, joined, target)
         assert job.id is not None
-        plan = plan_of(job).model_copy(update={"extras": [str(path) for path in extras]})
+        plan = plan_of(job).model_copy(update={"extras": [str(path) for path in extras], "extra_sizes": sizes})
         return await self.repo.change_transcode_job(
             job.id,
             plan=plan.model_dump(mode="json"),
@@ -620,6 +629,11 @@ def _sweep(work: Path, kept: set[str]) -> None:
             with suppress(OSError):
                 path.unlink()
 
+
+def _flush(path: Path) -> None:
+    """(同步) 把文件内容真正写到硬盘."""
+    with path.open("rb+") as handle:
+        os.fsync(handle.fileno())
 
 def _size(path: Path) -> int | None:
     try:
