@@ -19,6 +19,7 @@ from ..actor_page_index import TITLES, actor_page_index
 from ..actor_person import locked_fields_of
 from ..actor_recheck import in_recheck_scope, note_partner_recheck, pending_partner_ids
 from ..actor_trust_models import ActorTrustedSite
+from ..alias_films import ALIAS_FILMS_KIND, ALIAS_REVIEW_PREFIX
 from ..models import (
     Actor,
     ActorAlias,
@@ -249,7 +250,8 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
             wanted = {draft.field for draft in drafts}
             for row in rows:
                 stale = row.status is ActorFieldReviewStatus.PENDING or row.resolution in AUTO_UNVERIFIED  # (fork)
-                if stale and row.field not in wanted and row.field != SPLIT_REVIEW_FIELD:
+                standing = row.field == SPLIT_REVIEW_FIELD or row.field.startswith(ALIAS_REVIEW_PREFIX)  # (fork)
+                if stale and row.field not in wanted and not standing:
                     await self._close_gone(session, row)
             for draft in drafts:
                 row = by_field.get(draft.field)
@@ -651,6 +653,12 @@ async def revert_corrections_in_session(
                 continue
             if kept:
                 result.skipped.append(f"{label} 拆分后改过或锁定的没有放回: {', '.join(kept)}")
+        elif row.kind == ALIAS_FILMS_KIND:  # (fork)
+            from .alias_reassign import revert_alias_films_in_session
+
+            if why := await revert_alias_films_in_session(session, row, actor):
+                result.skipped.append(f"{label} {why}")
+                continue
         elif row.kind == "alias":
             name = str(row.old_value)
             taken = (

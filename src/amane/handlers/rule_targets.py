@@ -667,6 +667,11 @@ async def _borrowed_name_pages(repo: Repository, actor_ids: Sequence[int]) -> se
     return found
 
 
+async def _alias_holders(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 名下有只靠别名认来、按现行规则不是她的片的 (``aggregate/alias_scope.py``)."""
+    return await repo.alias_reassign_candidates(actor_ids)
+
+
 MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]] = {
     "PR425-cast2": _costar_pages,
     "lineage-sources": _unmatched_records,
@@ -702,6 +707,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-generic-chain": _generic_name_chains,
     "actor-cast-miscredit": _miscredited_names,
     "actor-borrowed-name": _borrowed_name_pages,
+    "actor-alias-scope": _alias_holders,
     "actor-page-own-rows": _outdated_own_rows,
 }
 

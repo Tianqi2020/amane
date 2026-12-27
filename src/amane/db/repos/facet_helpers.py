@@ -38,6 +38,7 @@ from ..actor_lookup import (
     weak_alias_unbacked,
 )
 from ..actor_person import locked_fields_of, merge_person_fields_into_target
+from ..alias_films import alias_owner, mark_apart
 from ..facet_rules import (
     BRAND_ID_KEYS,
     PRIMARY_NAME_SITES,
@@ -2095,6 +2096,15 @@ async def clean_actor_names(
                 actor = Actor(name=name)
                 session.add(actor)
                 await session.flush()
+        if name not in merged and name not in legacy_only:  # (fork) 别名带适用范围、或作品表反证 (``alias_owner``)
+            owner, excluded = await alias_owner(session, meta, name, actor, co_names)
+            if excluded is not None and owner is None and not dry_run:
+                owner = Actor(name=name)
+                session.add(owner)
+                await session.flush()
+            if excluded is not None and owner is not None and not dry_run:
+                await mark_apart(session, excluded.name, owner.name)
+            actor = owner
         resolved.append((raw, name, aliases, actor))
     claims: dict[int | None, int] = {}
     for *_, actor in resolved:

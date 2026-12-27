@@ -25,6 +25,7 @@ from ...lineage.guard import lineage_entry, note_changes
 from ..actor_film_index import actor_film_index
 from ..actor_lookup import CREATED_ACTORS_KEY
 from ..actor_person import locked_fields_of
+from ..alias_films import ALIAS_FILMS_KIND
 from ..models import (
     Actor,
     ActorAlias,
@@ -106,6 +107,13 @@ async def _split_films(session: AsyncSession, actor: Actor) -> list[SplitFilm]:
             )
         )
     return out
+
+
+def _revert_change(old: str, new: str, metadata_ids: Collection[int]) -> FacetChange:
+    return FacetChange(
+        renames=[FacetRename(kind=FacetKind.ACTOR, old=old, new=new)],
+        changes=[MetadataFacetChange(metadata_id=i, before=[old], after=[new]) for i in metadata_ids],
+    )
 
 
 def new_split_batch(actor_id: int) -> str:
@@ -389,7 +397,7 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
                 await session.exec(
                     select(ActorCorrection).where(
                         col(ActorCorrection.batch_id) == batch_id,
-                        col(ActorCorrection.kind) == SPLIT_KIND,
+                        col(ActorCorrection.kind).in_([SPLIT_KIND, ALIAS_FILMS_KIND]),  # (fork)
                         col(ActorCorrection.reverted_at).is_(None),
                     )
                 )
@@ -400,13 +408,11 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
             new = await session.get(Actor, row.new_value.get("actor_id"))
             if actor is None or new is None:
                 return None
+            if row.kind == ALIAS_FILMS_KIND:  # 只改回挪过的那几部, 那一位别的片不动
+                moved = [int(item["id"]) for item in (row.old_value or {}).get("films", [])]
+                return _revert_change(new.name, actor.name, moved)
             films = await session.exec(select(MetadataActor.metadata_id).where(col(MetadataActor.actor_id) == new.id))
-            return FacetChange(
-                renames=[FacetRename(kind=FacetKind.ACTOR, old=new.name, new=actor.name)],
-                changes=[
-                    MetadataFacetChange(metadata_id=i, before=[new.name], after=[actor.name]) for i in films.all()
-                ],
-            )
+            return _revert_change(new.name, actor.name, [int(i) for i in films.all()])
 
     async def save_actor_split_review(self, actor_id: int, plan: SplitPlan) -> None:
         """拆不了但像两个人: 记一行演员待审 (不开的话重刮会清掉, 每次刮削后重记)."""

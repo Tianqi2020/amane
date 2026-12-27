@@ -78,7 +78,7 @@ from ..aggregate.stale import (
 from ..crawlers.actor import ActorCrawler, ActorFetcher, ActorMetadata, filter_sites_for_gender
 from ..crawlers.actor.base import film_window_start, known_site_ids, searched_urls  # (fork, Q230)
 from ..crawlers.actor.known_person import current_person, known_person  # (fork)
-from ..crawlers.actor.sites.minnano import is_minnano_thumbnail  # (fork)
+from ..crawlers.actor.sites.minnano import is_minnano_thumbnail, minnano_alias_scopes  # (fork)
 from ..crawlers.cast_names import cast_roster_scope  # (fork)
 from ..crawlers.http import collect_details  # (fork)
 from ..crawlers.minnano_reuse import known_minnano_url  # (fork)
@@ -144,7 +144,13 @@ from . import (
     site_failures,  # (fork)
 )
 from .actor_alias_clean import APPLIED_BY as ALIAS_CLEAN_APPLIED_BY  # (fork)
-from .actor_alias_clean import AliasDrop, AliasRebase, new_batch_id, stored_minnano_work_titles  # (fork)
+from .actor_alias_clean import (  # (fork)
+    AliasDrop,
+    AliasRebase,
+    new_batch_id,
+    stored_minnano_page,
+    stored_minnano_work_titles,
+)
 from .actor_avatar import pick_avatars  # (fork)
 from .actor_borrowed_name import DECLINE_PREFIX, borrowed_pages, separate_people  # (fork)
 from .actor_cast_namesake import alike_names, describe_votes, miscredit_merge, namesake_merge, pair_votes  # (fork)
@@ -393,6 +399,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             after = await self._repo.get_actor(payload.actor_id)
             if after is None:  # 她被并进了另一位: 那一位的重核已随合并排上
                 return result
+            await self._reassign_alias_films(payload)  # (fork)
             withdrawn = result.result is not None and bool(result.result.withdrawn_fields)
             merged = set(await self._repo.get_actor_film_numbers(payload.actor_id)) != films
             if after.name != before.name or withdrawn or merged:
@@ -429,6 +436,39 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         except Exception:
             current().warning("actor split failed", actor_id=payload.actor_id, exc_info=True)
             return None, None
+
+    async def _reassign_alias_films(self, payload: ActorScrapePayload) -> None:
+        """(fork) 只靠别名认错人的片改认给同名的另一位 (``aggregate/alias_scope.py``). 失败不挡刮削."""
+        try:
+            for holder_id in await self._repo.alias_holder_ids(payload.actor_id):
+                holder = await self._repo.get_actor(holder_id)
+                page = await stored_minnano_page(holder_id, holder.raw) if holder is not None else None
+                if page is not None:  # 旧快照解析时没留别名适用范围: 用第一层原文补认
+                    await self._repo.set_actor_alias_scopes(holder_id, minnano_alias_scopes(page))
+            for plan in await self._repo.plan_alias_reassign(payload.actor_id):
+                target = await self._repo.apply_alias_reassign(plan)
+                if target is None:
+                    continue
+                current().warning(
+                    "films reassigned from an alias holder",
+                    holder_actor_id=plan.holder_id,
+                    target_actor_id=target,
+                    films=len(plan.move),
+                )
+                await follow_nfo(
+                    self._repo,
+                    FacetChange(
+                        renames=[FacetRename(kind=FacetKind.ACTOR, old=plan.holder_name, new=plan.alias)],
+                        changes=[
+                            MetadataFacetChange(metadata_id=i, before=[plan.holder_name], after=[plan.alias])
+                            for i in plan.move
+                        ],
+                    ),
+                    sync_nfo=payload.sync_nfo,
+                    enabled=self._config.facet_dedup.sync_nfo,
+                )
+        except Exception:
+            current().warning("alias reassign failed", actor_id=payload.actor_id, exc_info=True)
 
     async def _recheck_offline(self, actor_id: int, reason: str, *, sync_nfo: bool = False) -> list[FollowupTask]:
         """用库里快照重核一位 (``sync_nfo`` 照原任务传: 重核里改名 / 合并也要同步 NFO); 重核时又并入了别人 (影片变了) 的再核, 最多 ``MAX_SELF_RECHECKS`` 次.

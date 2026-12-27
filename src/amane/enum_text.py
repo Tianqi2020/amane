@@ -145,6 +145,8 @@ def field_text(value: str) -> str:
     """审核行里的字段名: 演员字段、影片字段, 或 ``source:<站点>`` (疑似错人)."""
     if value.startswith("source:"):
         return f"来源 {value.removeprefix('source:')}"
+    if value.startswith("alias:"):  # (fork) 按别名认的片定不下是不是她的
+        return f"别名「{value.removeprefix('alias:')}」署名的片"
     return _TEXT["ActorField"].get(value) or _TEXT["MetadataField"].get(value) or value
 
 

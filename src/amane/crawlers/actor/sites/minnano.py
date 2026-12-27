@@ -256,6 +256,45 @@ def minnano_work_title_aliases(html_text: str) -> frozenset[str]:
     return frozenset(keys - keep)
 
 
+def _alias_scope_groups(raw: str) -> tuple[str, list[str]]:
+    """(fork) ``別名`` 行 -> ``(名字, 适用范围)``: 读音之外的圆括号组. 有两组以上时最右边那组是读音, 其余是范围; 只有一组时,
+    纯假名或纯拉丁字母的是读音 (「シロウトTV」两种字混着, 照范围收). 年龄、「仮名」之类的注记不算."""
+    from amane.aggregate.actor_merge import is_note_word  # 延迟导入: aggregate 依赖爬虫模型
+
+    text = normalize_name(raw)
+    groups: list[str] = []
+    while (m := _TRAILING_GROUP_RE.match(text)) is not None and m.group("head").strip():
+        if (parenthesis := m.group("parenthesis")) is not None:
+            groups.append(parenthesis.strip())
+        text = m.group("head").strip()
+    if len(groups) == 1 and all(
+        _READING_RE.match(part.strip()) for part in _READING_SEPARATOR_RE.split(groups[0]) if part.strip()
+    ):
+        groups = []
+    elif len(groups) > 1:
+        groups = groups[1:]
+    scopes = [group for group in reversed(groups) if group and not is_note_word(group)]
+    return _TRAILING_AGE_RE.sub("", text).strip(), scopes
+
+
+def minnano_alias_scopes(html_text: str) -> dict[str, list[str]]:
+    """(fork) 演员页里带适用范围的别名 -> 范围. 同一个别名另有不带范围的一行时不算带范围."""
+    profiles = Selector(text=html_text).xpath('//div[contains(@class,"act-profile")]')
+    if not profiles:
+        return {}
+    scoped: dict[str, list[str]] = {}
+    plain: set[str] = set()
+    for row in profiles[0].xpath('.//tr[td/span[normalize-space()="別名"]]'):
+        name, scopes = _alias_scope_groups((extract_text(row, "string(./td/p)") or "").strip())
+        if not (name := normalize_actor_name(name)):
+            continue
+        if scopes:
+            scoped.setdefault(name, []).extend(s for s in scopes if s not in scoped.get(name, []))
+        else:
+            plain.add(name)
+    return {name: scopes for name, scopes in scoped.items() if name not in plain}
+
+
 def parse_minnano_detail(html_text: str, *, page_url: str, base_url: str) -> ActorMetadata | None:
     html = Selector(text=html_text)
     profiles = html.xpath('//div[contains(@class,"act-profile")]')
@@ -302,6 +341,7 @@ def parse_minnano_detail(html_text: str, *, page_url: str, base_url: str) -> Act
     return ActorMetadata(
         name=name,
         aliases=aliases,
+        alias_scopes=minnano_alias_scopes(html_text),  # (fork)
         birthday=birthday,
         birthplace=birthplace,
         height=height,
