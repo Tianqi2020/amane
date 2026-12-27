@@ -210,10 +210,12 @@ async def _strip_source_data(
 
     ids = dict(target.provider_ids or {})
     old_ids = before.get("provider_ids") or {}
+    # 对方的编号: 合并前她行里记的, 加上撤下的页面给的 (合并后重刮才写进来的)
+    foreign_pages = [entry.row, *(theirs[site] for site in gone)]
     for key, value in list(ids.items()):
         norm = normalize_id(key, value)
-        source_value = normalize_id(key, (entry.row.get("provider_ids") or {}).get(key))
-        if norm is None or norm != source_value or norm == normalize_id(key, old_ids.get(key)):
+        given = {normalize_id(key, (page.get("provider_ids") or {}).get(key)) for page in foreign_pages}
+        if norm is None or norm not in given or norm == normalize_id(key, old_ids.get(key)):
             continue
         if any(
             isinstance(page, dict) and normalize_id(key, (page.get("provider_ids") or {}).get(key)) == norm
