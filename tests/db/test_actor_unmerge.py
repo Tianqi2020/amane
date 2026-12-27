@@ -147,6 +147,7 @@ async def test_merge_built_on_misfiled_films_is_reversed(repo: Repository) -> No
     assert await repo.mixed_actor_pages(gone_id) == []
     assert await repo.misfiled_merges(keep_id) == []
     # 两条官方记录: 之后也只进待审
+    await repo.record_actor_site_ids([(KEEP, "r18dev", "11")])  # 影片署名给的编号, 生产里由刮削记下
     check = await StageNameUpdater(repo, HotSettings()).pair_check(keep_id, gone_id)
     assert any("DMM 女优编号不同" in h for h in check.hard)
 
