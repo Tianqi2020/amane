@@ -27,7 +27,7 @@ class TranscodeStatusResponse(BaseModel):
     stopped: TranscodeStop | None = Field(description="自己停下的原因; 用户停的为空")
     error: str | None
     counts: dict[TranscodeStatus, int]
-    replaceable: int = Field(description="转好了、比片库里现有的好、还没换的件数")
+    replaceable: int = Field(description="转好了、可以换进片库、还没换的件数")
     unsent: int = Field(description="换进了片库、还没传到 115 的件数")
     restorable: int = Field(description="换进了片库、可以把旧文件换回去的件数")
     source_size: int = Field(description="转好的那些, 原档一共多大")

@@ -131,6 +131,8 @@
     "restart_other": "Transcode {{count}} items again, starting with the settings; finished results are deleted first. The originals are not touched",
     "replace_one": "Put {{count}} result in place of the library file. The old file moves to {{folder}} and is not deleted. It is checked once more first; a mismatch is left alone.",
     "replace_other": "Put {{count}} results in place of the library files. The old files move to {{folder}} and are not deleted. They are checked once more first; mismatches are left alone.",
+    "replaceWorse_one": "{{count}} of them is not better than the library file.",
+    "replaceWorse_other": "{{count}} of them are not better than the library files.",
     "thenUpload": "Afterwards they are packed, encrypted and uploaded to 115.",
     "restore_one": "Put {{count}} old file back where it was in the library. The transcoded file is kept and can be used again later. Files are checked first; a library file that has changed since is left alone",
     "restore_other": "Put {{count}} old files back where they were in the library. The transcoded files are kept and can be used again later. Files are checked first; a library file that has changed since is left alone",
@@ -200,7 +202,7 @@
       "replaced": "In the library"
     },
     "hint": {
-      "ready": "Results were compared with the library file on the same clips; only better or smaller ones are listed. Quality is out of 100, and about 6 points are needed to see a difference",
+      "ready": "Results were compared with the library file on the same clips; only the ones that can replace it are listed: better or smaller ones, and also worse ones when “Better than the library copy” is turned off in the quality profile. Quality is out of 100, and about 6 points are needed to see a difference",
       "unsent": "A local copy is still here. Upload it to 115 or just delete it; the library file is not touched",
       "replaced": "Everything replaced whose old file is still kept. If you don't like the result, put the old file back"
     },

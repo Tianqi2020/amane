@@ -76,17 +76,20 @@ export function useAskFirst(status: TranscodeStatusResponse) {
         askFirst(t("actions.restart"), t("confirm.restart", { count: jobs.length }), go);
       else go();
     },
-    replace: (jobs: readonly TranscodeItem[]) =>
+    replace: (jobs: readonly TranscodeItem[]) => {
+      const worse = jobs.filter((job) => job.verdict === "worse").length;
       askFirst(
         t("actions.replace"),
         [
           t("confirm.replace", { count: jobs.length, folder: status.replaced_folder }),
+          worse > 0 ? t("confirm.replaceWorse", { count: worse }) : "",
           status.upload_replaced ? t("confirm.thenUpload") : "",
         ]
           .filter((part) => part !== "")
           .join(" "),
         () => replace.mutate({ body: { ids: idsOf(jobs) } }),
-      ),
+      );
+    },
     restore: (jobs: readonly TranscodeItem[]) =>
       askFirst(t("actions.restore"), t("confirm.restore", { count: jobs.length }), () =>
         restore.mutate({ body: { ids: idsOf(jobs) } }),

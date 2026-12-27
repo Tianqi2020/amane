@@ -4705,7 +4705,7 @@
           },
           "beat_library": {
             "label": "Better than the library copy",
-            "description": "When the library already has this movie, the result is at least slightly better than that copy (still within the allowed points below the best). Turned off, only the three values above decide and the result may not be able to replace it (it can also replace it when the score is about the same and the file is smaller)"
+            "description": "When the library already has this movie, the result is at least slightly better than that copy (still within the allowed points below the best). Turned off, only the three values above decide, and a result that is worse than the library copy can also replace it"
           }
         }
       },
