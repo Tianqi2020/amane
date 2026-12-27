@@ -324,7 +324,7 @@ class Turner:
             turn = turn_of(job)
             upload = self._hot.transcode.upload_replaced
             if not turn.writing:
-                await self._keep_changed(job, media, library, upload=upload)
+                await self._keep_changed(job, media, library)
                 turn = turn_of(await self._reload(job))
                 sent = turn.old
                 others = any(not item.video for item in turn.files)
@@ -371,11 +371,13 @@ class Turner:
         )
         return skipped or ""
 
-    async def _keep_changed(self, job: TranscodeJob, media: MediaFile, library: Library, *, upload: bool) -> None:
+    async def _keep_changed(self, job: TranscodeJob, media: MediaFile, library: Library) -> None:
         """写之前片库里的附属文件和存下的不一样了: 把变了的、多出来的存下."""
         turn = turn_of(job)
         video = Path(media.path)
         files = {item.name: item for item in turn.files}
+        # 看存下的这份传没传到 115, 不看现在的开关: 关着开关换进、再打开时, 本机那份仍是仅有的
+        sent = turn.old is not None and turn.old.digest == files_digest(turn.files)
         for name, source, size, mtime_ns in await self._current(job, media, library):
             if source == video:
                 continue
@@ -383,10 +385,10 @@ class Turner:
             if saved is not None and not saved.gone and (saved.size, saved.mtime_ns) == (size, mtime_ns):
                 continue
             parts = [_OUTSIDE if part == ".." else part for part in name.split("/")]
-            # 不传 115 时原来存的那份是仅有的, 不盖掉
-            local = Path(turn.folder).joinpath(*([] if upload else ["_changed"]), *parts)
+            # 还没传到 115 时原来存的那份是仅有的, 不盖掉
+            local = Path(turn.folder).joinpath(*([] if sent else ["_changed"]), *parts)
             before = f"_previous/{name}"
-            if not upload and saved is not None and before not in files:  # 原来那份另记一条, 照样传、照样清
+            if not sent and saved is not None and before not in files:  # 原来那份另记一条, 照样传、照样清
                 files[before] = saved.model_copy(update={"name": before, "gone": True})
             files[name] = await self._store_one(media.id or 0, name, source, local, size, mtime_ns, media)
             await self._repo.change_transcode_turn(_id(job), frm=(TurnStage.SWAPPED,), files=list(files.values()))
@@ -395,10 +397,12 @@ class Turner:
         """换回: 旧影片与旧刮削内容放回片库, 这一件回到「可以换」. 片库还没动过的是「不换了」."""
         try:
             turn = turn_of(job)
+            if turn.stage in ABANDONABLE and job.replaced_at is None:
+                await self._abandon(job)
+                return
+            if await self._half_written_disc(job):
+                raise CannotReplace("同一部片的另一碟写新刮削内容写到一半, 先接着做完或换回那一碟")
             if turn.stage in ABANDONABLE:
-                if job.replaced_at is None:
-                    await self._abandon(job)
-                    return
                 await self._repo.change_transcode_turn(_id(job), frm=ABANDONABLE, stage=TurnStage.SWAPPED)
             if (
                 await self._repo.change_transcode_turn(
@@ -419,6 +423,30 @@ class Turner:
                 # 一样都还没动: 不算换回到一半, 用户可以另作打算
                 await self._repo.change_transcode_turn(_id(job), frm=RESTORABLE, back=False)
             raise error from exc
+
+    async def _half_written_disc(self, job: TranscodeJob) -> bool:
+        """同一文件夹里同一部片的别的碟写新内容写到一半.
+
+        共用的旧图片、NFO 由先写的这一件存着, 那一碟没存. 这一件这时换回, 放回去的旧文件那一碟接着写时会盖掉,
+        本机这份又已删掉. 那一碟自己写了一半的文件分不出来, 不能让它重新比对, 所以先不换回这一件.
+        """
+        media = await self._repo.get_media_file(job.media_file_id) if job.media_file_id is not None else None
+        if media is None or media.metadata_id is None:
+            return False
+        folder = Path(media.path).parent
+        for other in await self._repo.transcodes_turning():
+            turn = turn_of(other)
+            if other.id == job.id or other.media_file_id is None or turn.stage != TurnStage.SWAPPED or not turn.writing:
+                continue
+            film = await self._repo.get_media_file(other.media_file_id)
+            if (
+                film is not None
+                and film.id != media.id
+                and film.metadata_id == media.metadata_id
+                and Path(film.path).parent == folder
+            ):
+                return True
+        return False
 
     async def _abandon(self, job: TranscodeJob) -> None:
         """不换了: 片库里一样都不碰, 只删本机存的那一份."""

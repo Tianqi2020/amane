@@ -537,3 +537,58 @@ async def test_without_upload_an_unfinished_turn_blocks_the_next(shelf: Shelf, m
 
     assert turn_of(await shelf.now(again)).stage is None
     assert turn_of(await shelf.now(job)).stage == TurnStage.SWAPPED
+
+
+async def test_turning_upload_on_after_the_swap_keeps_the_only_original(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def failing(_self: Turner, _job: TranscodeJob) -> str:
+        raise OSError("断了")
+
+    job = await _job(shelf)
+    with monkeypatch.context() as broken:
+        broken.setattr(Turner, "_write_new", failing)
+        await shelf.replace(job)  # 关着「传到 115」换进, 写新内容前断了
+    _upload(shelf)
+    shelf.old.with_suffix(".nfo").write_bytes(b"edited after the swap")
+
+    await shelf.replace(job)
+
+    assert turn_of(await shelf.now(job)).stage == TurnStage.WRITTEN
+    assert (_saved(shelf) / "ABC-123.nfo").read_bytes() == b"nfo"  # 还没传到 115, 本机这份是仅有的
+    assert (_saved(shelf) / "_changed" / "ABC-123.nfo").read_bytes() == b"edited after the swap"
+
+
+async def test_a_disc_is_not_restored_while_the_other_is_half_written(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _scraped(shelf, monkeypatch)
+    second = shelf.old.with_name("ABC-123-CD2.mp4")
+    second.write_bytes(OLD)
+    media = await shelf.repo.create_media_file(
+        shelf.media.library_id, path=str(second), size=len(OLD), metadata_id=shelf.media.metadata_id
+    )
+    plan = TranscodePlan(compare=Compared(path=str(second), size=len(OLD))).model_dump(mode="json")
+    before = _nas(shelf)
+    first = await _job(shelf)
+    other = await shelf.job(match_key="abc-123", source="/in/2.mkv", media_file_id=media.id, plan=plan, cd=2)
+    await shelf.replace(first)
+
+    async def failing(*_: object, **__: object) -> None:
+        raise OSError("断了")
+
+    with monkeypatch.context() as broken:
+        broken.setattr("amane.handlers.file.write_companions", failing)
+        await shelf.replace(other)
+    half = turn_of(await shelf.now(other))
+    assert half.stage == TurnStage.SWAPPED and half.writing
+
+    blocked = await shelf.replace(first, restore=True)
+
+    assert not blocked.success and blocked.result is not None and "写到一半" in blocked.result.problems[0]
+    kept = turn_of(await shelf.now(first))
+    assert kept.stage == TurnStage.WRITTEN and not kept.back
+    for job, restore in ((other, False), (first, True), (other, True)):
+        result = await shelf.replace(job, restore=restore)
+        assert result.success, result.result
+    assert _nas(shelf) == before
