@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 import structlog
 from sqlalchemy.exc import SQLAlchemyError
 
+from .image_fallback import queue_image_fallbacks
 from .placeholder_auto import AutoReport, auto_adjudicate
 from .placeholder_scan import RowInfo, ScanReport, Usage, scan_stored_resources
 from .placeholders import size_policy_from_config
@@ -149,17 +150,24 @@ class DailyImageUpkeep:
         self._done_at: float | None = None
 
     async def __call__(self) -> None:
-        """到点才做; 两步互不影响, 出错记日志, 明天再做."""
+        """到点才做; 各步互不影响, 出错记日志, 明天再做."""
         now = time.monotonic()
         if self._done_at is not None and now - self._done_at < INTERVAL_S:
             return
         self._done_at = now
         for name, step in (
-            ("stale download temps", remove_stale_parts(self._store)),
-            ("placeholder scan", scan_placeholders(self._store, self._repo, self._config)),
+            ("stale download temps", lambda: remove_stale_parts(self._store)),
+            ("placeholder scan", lambda: scan_placeholders(self._store, self._repo, self._config)),
+            # (fork) 放在扫描之后: 这次刚打上标记的图当天就改下后面的候选
+            (
+                "broken image fallback",
+                lambda: queue_image_fallbacks(
+                    self._repo, self._store, set(self._config.hot.scraping.download_resources)
+                ),
+            ),
         ):
             try:
-                await step
+                await step()
             except Exception:
                 logger.warning("daily image upkeep step failed", step=name, exc_info=True)
 

@@ -110,14 +110,19 @@ def bad_avatar(size: tuple[int, int] | None) -> bool:
 
 
 async def order_avatars(urls: Sequence[str], store: ResourceStore) -> list[str]:
-    """去掉占位图与横图, 太小的排最后; 本地没有文件的 (量不出) 原位保留."""
+    """去掉占位图与横图, 太小的排最后; 本地没有文件的 (量不出) 原位保留, 下到了但认出是坏图 / 占位图的排到最末."""
     kept: list[str] = []
     small: list[str] = []
+    broken: list[str] = []
+    bad = await store.unusable_urls(urls)
     for url in urls:
         if is_placeholder_url(url):
+            continue
+        if url in bad:
+            broken.append(url)
             continue
         size = await _size(store, url)
         if size is not None and size[0] > size[1] * MAX_WIDTH_RATIO:
             continue
         (small if size is not None and min(size) < MIN_SHORT_SIDE else kept).append(url)
-    return [*kept, *small]
+    return [*kept, *small, *broken]

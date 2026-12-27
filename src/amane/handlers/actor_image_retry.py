@@ -3,6 +3,8 @@
 图片体检与影片补图都只管已有资源行或影片的图, 从没下到过的头像没有资源行, 没人会再去取.
 
 - 对象: 首选头像 (``image_urls`` 第一个网址) 没有可用资源行的演员; 头像字段锁定的不动;
+- 首选头像下到了但认出是坏图 / 占位图的, 按顺序改用后一个候选: 已经下到的直接换到首位, 没下过的现在下;
+  下不到的 (不会再退避重试的) 接着看再后面的, 直到有一张好的或候选用完;
 - 上次的结果取自来源库的下载记录: 429、超时 / 连不上、5xx 按 1 / 6 / 24 小时退避重试, 这三次用完为止;
   404、下到的不是图等不重试; 当作带水印拒收过、而现行规则下这个网址不带水印的 (javdb 头像), 再给一次; 来源库没启用时看不出上次结果, 整个不做;
   没留下记录的失败 (本机写盘 / 写库出错) 在本次程序运行里按同样的间隔与次数退避;
@@ -21,9 +23,10 @@ from urllib.parse import urlsplit
 
 import structlog
 
-from ..aggregate.actor_avatar import order_avatars
+from ..aggregate.actor_avatar import bad_avatar, order_avatars
 from ..db.repo_types import WriteMode
 from ..media.cover_watermark import is_watermarked_url
+from ..media.images import probe_oriented_size
 from ..media.placeholders import size_policy_from_config
 from ..sources.resource_context import OUTCOME_HTTP_ERROR, OUTCOME_SUSPECT_REJECTED, ResourceSites, resource_context
 from .rescue_backoff import BACKOFF
@@ -56,6 +59,16 @@ def _temporary(record: dict[str, Any]) -> bool:
 
 def _stamped(record: dict[str, Any]) -> bool:
     return record.get("outcome") == OUTCOME_SUSPECT_REJECTED and (record.get("detail") or {}).get("suspect") == "stamp"
+
+
+def _waiting(records: Sequence[dict[str, Any]]) -> bool:
+    """上次是暂时失败、退避重试还没用完: 等它, 不跳到后面的候选."""
+    failures = 0
+    for record in reversed(records):
+        if not _temporary(record):
+            break
+        failures += 1
+    return 0 < failures <= len(BACKOFF)
 
 
 def _plan(url: str, records: Sequence[dict[str, Any]], now: datetime) -> tuple[bool, float | None]:
@@ -101,24 +114,47 @@ async def retry_missing_avatars(
         for actor_id, urls in await repo.list_unlocked_actor_images()
         if urls[0].startswith(("http://", "https://"))
     ]
-    held_rows = await store.rows_for([urls[0] for _, urls in actors])
-    by_host: dict[str, list[tuple[int, list[str], float | None]]] = {}
+    firsts = [urls[0] for _, urls in actors]
+    held_rows = await store.rows_for(firsts)
+    bad_firsts = await store.unusable_urls(firsts)
+
+    async def due(url: str) -> tuple[bool, float | None]:
+        ok, recheck = _plan(url, await history(url), stamp)
+        if failed := unrecorded.get(url):
+            count, at = failed
+            ok = ok and count <= len(BACKOFF) and stamp >= at + BACKOFF[count - 1]
+        return ok, recheck
+
+    by_host: dict[str, list[tuple[int, list[str], str, float | None]]] = {}
     for actor_id, urls in actors:
         if urls[0] in held_rows:
             continue
-        due, recheck = _plan(urls[0], await history(urls[0]), stamp)
-        if failed := unrecorded.get(urls[0]):
-            count, at = failed
-            due = due and count <= len(BACKOFF) and stamp >= at + BACKOFF[count - 1]
-        if not due:
-            continue
-        by_host.setdefault(urlsplit(urls[0]).netloc, []).append((actor_id, urls, recheck))
+        target: tuple[str, float | None] | None = None
+        if urls[0] not in bad_firsts:
+            ok, recheck = await due(urls[0])
+            target = (urls[0], recheck) if ok else None
+        else:  # 首选是坏图: 按顺序找下一个
+            have, bad = await store.rows_for(urls), await store.unusable_urls(urls)
+            for url in urls[1:]:
+                if url in bad or not url.startswith(("http://", "https://")):
+                    continue
+                if url in have:
+                    await _put_first(repo, store, actor_id, urls, url)
+                    break
+                ok, recheck = await due(url)
+                if ok:
+                    target = (url, recheck)
+                    break
+                failed = unrecorded.get(url)
+                if _waiting(await history(url)) or (failed is not None and failed[0] <= len(BACKOFF)):
+                    break
+        if target is not None:
+            by_host.setdefault(urlsplit(target[0]).netloc, []).append((actor_id, urls, *target))
     turns = [item for item in chain.from_iterable(zip_longest(*by_host.values())) if item is not None][:BATCH]
     policy = size_policy_from_config(hot.scraping)
     asked: set[str] = set()
     landed = 0
-    for actor_id, urls, recheck in turns:
-        url = urls[0]
+    for actor_id, urls, url, recheck in turns:
         host = urlsplit(url).netloc
         if host in asked:
             await sleep(HOST_GAP)
@@ -136,11 +172,20 @@ async def retry_missing_avatars(
             continue
         unrecorded.pop(url, None)
         landed += 1
-        ordered = await order_avatars(urls, store)
-        if ordered != urls:
-            actor = await repo.get_actor(actor_id)  # 一轮要几分钟, 期间刮削换过列表就不拿旧的盖掉
-            if actor is not None and actor.image_urls == urls:
-                await repo.update_actor(actor_id, mode=WriteMode.AUTO, image_urls=ordered)
+        await _put_first(repo, store, actor_id, urls, url)
     if turns:
         logger.info("missing actor images retried", asked=len(turns), downloaded=landed)
     return landed
+
+
+async def _put_first(repo: Repository, store: ResourceStore, actor_id: int, urls: list[str], got: str) -> None:
+    """``got`` 已下到: 按现行规则重排; 它顶替的是坏图时放到首位 (前面没下到的候选不挡它, 横图 / 太小的照规则)."""
+    ordered = await order_avatars(urls, store)
+    if got != urls[0] and urls[0] in await store.unusable_urls(urls[:1]):
+        path = await store.resolve(got)
+        if path is not None and not bad_avatar(await asyncio.to_thread(probe_oriented_size, path)):
+            ordered = [got, *(u for u in ordered if u != got)]
+    if ordered != urls:
+        actor = await repo.get_actor(actor_id)  # 一轮要几分钟, 期间刮削换过列表就不拿旧的盖掉
+        if actor is not None and actor.image_urls == urls:
+            await repo.update_actor(actor_id, mode=WriteMode.AUTO, image_urls=ordered)
