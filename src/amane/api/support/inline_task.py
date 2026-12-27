@@ -132,7 +132,8 @@ async def _write_back[T](
             await event_bus.emit(EventType.TASK_STARTED, event)
             value = await run.compute
             if await repo.complete_task(task_id, result(value, task_id).model_dump(mode="json")):
-                await event_bus.emit(EventType.TASK_COMPLETED, event)
+                done = {**event, "group_id": task.group_id}  # (fork)
+                await event_bus.emit(EventType.TASK_COMPLETED, done)
         except Exception as exc:
             error = scrub_text(str(exc))
             logger.exception("inline task failed", task_id=task_id, error=error)
