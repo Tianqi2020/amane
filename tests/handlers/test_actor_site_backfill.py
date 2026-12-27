@@ -22,6 +22,7 @@ from amane.handlers.actor_site_backfill import (
     SITE_BACKFILL_PRIORITY,
     align_site_backfill_priority,
     queue_actor_gap_backfill,
+    queue_actor_idle_backfill,
     queue_site_backfill,
     sync_new_profile_sites,
 )
@@ -371,3 +372,69 @@ async def test_actor_gaps_ask_only_unasked_sites_once_and_dmm_last(repo: Reposit
     assert await queue_actor_gap_backfill(repo, hot) == 0  # 每站只问一次; dmm 没有女优编号
     off = HotSettings.model_validate({"scraping": {"online_backfill": False}})
     assert await queue_actor_gap_backfill(repo, off) == 0
+
+
+async def test_idle_backfill_asks_the_on_demand_sites_once_at_lowest_priority(repo: Repository) -> None:
+    """缺 javdb / avwiki_perfect 快照的排进同一条任务; 有快照的站不重问; 不受缺项补问开关约束; 每站只排一次."""
+    both = await _actor(repo, "甲", {"minnano": {"name": "甲"}})
+    one = await _actor(repo, "乙", {"javdb": {"name": "乙"}})
+    await _actor(repo, "丙", {"javdb": {"name": "丙"}, "avwiki_perfect": {"name": "丙"}})
+    hot = HotSettings()
+    assert await queue_actor_idle_backfill(repo, hot) == 2
+    tasks = {t.payload["actor_id"]: t for t in await _queued(repo)}
+    assert tasks[both].payload["only_sites"] == ["javdb", "avwiki_perfect"]
+    assert tasks[one].payload["only_sites"] == ["avwiki_perfect"]
+    for task in tasks.values():
+        assert task.priority == SITE_BACKFILL_PRIORITY
+        assert task.payload["no_organize"] is True and not task.payload.get("backfill")
+    await repo.fail_queued_tasks(error="结束")
+    assert await queue_actor_idle_backfill(repo, hot) == 0
+
+
+@pytest.mark.parametrize(
+    ("task_type", "priority", "queued"),
+    [
+        (TaskType.SCRAPE, 0, 0),
+        (TaskType.ACTOR_SCRAPE, -1, 0),
+        (TaskType.SCRAPE, -3, 1),
+        (TaskType.ACTOR_SCRAPE, -2, 1),
+    ],
+)
+async def test_idle_backfill_waits_for_normal_scrapes(
+    repo: Repository, task_type: TaskType, priority: int, queued: int
+) -> None:
+    await _actor(repo, "甲", {})
+    payload: dict[str, object] = {"actor_id": 9001} if task_type is TaskType.ACTOR_SCRAPE else {"number": "BF-9"}
+    await repo.create_task(task_type, payload, priority=priority)
+    assert await queue_actor_idle_backfill(repo, HotSettings()) == queued
+
+
+async def test_idle_backfill_skips_answered_retrying_and_busy_actors(repo: Repository, tmp_path: Path) -> None:
+    """答过「没有」的站、在失败重试里的站、已有任务在排队的演员不排; 请求出错 (不是「没有」) 的照排."""
+    missed = await _actor(repo, "甲", {"avwiki_perfect": {"name": "甲"}})
+    retrying = await _actor(repo, "乙", {"avwiki_perfect": {"name": "乙"}})
+    errored = await _actor(repo, "丙", {"avwiki_perfect": {"name": "丙"}})
+    busy = await _actor(repo, "丁", {"avwiki_perfect": {"name": "丁"}})
+    await repo.note_actor_sites_never_fetched({(retrying, "javdb"): datetime.now(UTC)})
+    await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": busy, "offline": True}, priority=BACKFILL_PRIORITY)
+    store = SourcesStore(tmp_path / SOURCES_DB_NAME)
+    try:
+        for actor, outcome, reason in ((missed, "miss", "not_found"), (errored, "error", "timeout")):
+            note = encode_asked({"name:x"})
+            attempt = FetchAttempt("javdb", outcome, datetime.now(UTC), reason=reason, note=note)
+            await store.record_observations(
+                subject_kind="actor", subject_key=str(actor), actor_id=actor, observations=[], attempts=[attempt]
+            )
+        assert await queue_actor_idle_backfill(repo, HotSettings(), store=store) == 1
+    finally:
+        await store.close()
+    assert {t.payload["actor_id"] for t in await _queued(repo)} == {errored, busy}
+
+
+async def test_idle_backfill_respects_switches(repo: Repository) -> None:
+    await _actor(repo, "甲", {})
+    off = HotSettings.model_validate({"actor_scraping": {"auto_scrape": False}})
+    assert await queue_actor_idle_backfill(repo, off) == 0
+    without = HotSettings.model_validate({"actor_scraping": {"profile_sites": ["minnano"]}})
+    assert await queue_actor_idle_backfill(repo, without) == 0
+    assert not await _queued(repo)
