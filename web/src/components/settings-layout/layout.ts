@@ -403,7 +403,7 @@ export const SETTINGS_LAYOUT = [
           {
             section: "nfo",
             title: "organizeChecks",
-            fields: ["duplicate_check", "series_folder_check", "gate_disabled_kinds"],
+            fields: ["duplicate_check", "version_folders", "series_folder_check", "gate_disabled_kinds"],
           },
           { section: "library_defaults" },
         ],

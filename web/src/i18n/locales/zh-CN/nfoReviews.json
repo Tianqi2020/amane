@@ -158,12 +158,15 @@
     },
     "version": {
       "normal": "普通",
+      "uncensored": "无码",
       "cracked": "破解",
-      "leaked": "无码流出"
+      "leaked": "流出"
     },
     "versionSource": {
       "nfo": "NFO",
+      "folder": "片源文件夹",
       "filename": "文件名",
+      "content_type": "条目类型",
       "none": "未标记"
     },
     "looksDifferent": "两个文件内容明显不同 (实测时长差得很多、只有一份与网上片长吻合, 或两份 Amane 写的 NFO 商品编号 / 来源地址不同), 可能是同番号的两部片",

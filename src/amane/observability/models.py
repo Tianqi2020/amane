@@ -92,6 +92,8 @@ class OrganizeConflictReason(StrEnum):
     """系列文件夹与条目系列不一致, 待人工确认."""
     duplicate = "duplicate"
     """库里已有同番号同版本的文件, 待人工确认."""
+    version_mismatch = "version_mismatch"
+    """(fork) 片源文件夹定的版本与文件名写的不一致, 待人工确认."""
     identity_unconfirmed = "identity_unconfirmed"
     """旧 NFO 与网上数据差别很大、或实际片长与标称片长不符, 视频是不是刮到的这部片没能确认, 待人工确认."""
     unresolved_reviews = "unresolved_reviews"

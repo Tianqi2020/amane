@@ -303,6 +303,7 @@
         "target_exists": "目标路径已有其它文件",
         "subtitle_target_exists": "字幕目标路径已有其它文件",
         "series_mismatch": "系列文件夹与系列不一致, 待确认",
+        "version_mismatch": "片源文件夹定的版本与文件名写的不一致, 改文件名或文件夹设置后再整理",
         "duplicate": "库里已有同番号同版本的文件, 待确认",
         "identity_unconfirmed": "视频是不是这部片待确认 (来源之间对不上, 或片长与标称不符)",
         "unresolved_reviews": "影片还有待审项 (字段冲突、演员 / 片商写法、打码还原、共演、封面等), 暂不落盘; 到审核页「落盘前确认」处理后自动放行",

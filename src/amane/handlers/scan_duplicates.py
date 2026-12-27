@@ -182,8 +182,13 @@ async def find_scan_only_duplicates(
     return result
 
 
-_EN_VERSION = {"cracked": "cracked", "leaked": "uncensored leak"}
-_EN_SOURCE = {"nfo": "from NFO", "filename": "from file name"}
+_EN_VERSION = {"uncensored": "uncensored", "cracked": "cracked", "leaked": "leaked"}
+_EN_SOURCE = {
+    "nfo": "from NFO",
+    "folder": "from source folder",
+    "filename": "from file name",
+    "content_type": "from content type",
+}
 
 
 def _version_note(version: FileVersion, *, english: bool) -> str:

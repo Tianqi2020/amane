@@ -87,7 +87,7 @@ from ..organize import (
     video_dest,
 )
 from ..organize.bif import discover_bif, place_bif  # (fork) 整理时带走 Emby 缩略图轨
-from ..organize.duplicates import nfo_mosaic
+from ..organize.duplicates import file_version, nfo_mosaic
 from ..organize.legacy_assets import LegacyAssets, LegacyContext, find_legacy_assets, snapshot_titles
 from ..organize.link import create_video_link
 from ..organize.misfit import is_misfit, is_series_entry
@@ -99,7 +99,8 @@ from ..organize.path_templates import (
     single_library_series_template_error,
 )
 from ..organize.worklog import OrganizeWorklog, RemainingFile, WorkResult, pending_has
-from ..parsing import ContentType, FileInfo, frame_rate_label, nfo_definition_label, parse_file_info
+from ..parsing import ContentType, FileInfo, Mosaic, frame_rate_label, nfo_definition_label, parse_file_info
+from ..parsing.version_folders import folder_version
 from ..sources.resource_context import resource_context, sites_from_raw
 from ..utils.path import is_descendant, nfc_path, path_is_under, path_key
 from ..utils.settle import settle_before_cancel, write_in_thread
@@ -1424,15 +1425,26 @@ async def apply_file_operations(
 
 
 async def record_nfo_version_as_mosaic(repo: Repository, media: MediaFile, trailer_pattern: str | None) -> None:
-    """整理前把源 NFO 里标的版本 (流出 / 破解 / 无码) 记进 ``MediaFile.mosaic``.
+    """整理前把这份文件的版本记进 ``MediaFile.mosaic``: 源 NFO 里标的 (流出 / 破解 / 无码), 没有则片源文件夹设置定的.
 
-    整理按模板改名, 文件名没有版本标记, 旧 NFO 又留在原目录; 版本只存在于 NFO 时, 不先记下来整理后查重就把它当普通版.
-    只在文件自己没有标记时写, 且必须在移动之前 (移动后读不到源 NFO); 提前写还有个好处: 之后中断也不会丢.
+    整理按模板改名、移出片源文件夹, 版本只存在于 NFO 或片源文件夹时, 不先记下来整理后查重就把它当普通版.
+    必须在移动之前 (移动后读不到源 NFO); 提前写还有个好处: 之后中断也不会丢.
     """
-    if media.id is None or media.mosaic is not None:
+    if media.id is None:
         return
     mosaic = await asyncio.to_thread(nfo_mosaic, Path(media.path), trailer_pattern)
-    if mosaic is None:
+    if mosaic is not None:
+        if media.mosaic is not None:
+            return
+    else:
+        ruled = folder_version(media.path)
+        if ruled is None:
+            return
+        mosaic = {"cracked": Mosaic.CRACKED, "leaked": Mosaic.LEAKED}.get(ruled)
+        # 文件夹定的是普通 / 无码: 只清掉和它矛盾的破解 / 流出标记
+        if mosaic is None and media.mosaic not in (Mosaic.CRACKED, Mosaic.LEAKED):
+            return
+    if mosaic is media.mosaic:
         return
     await repo.update_media_file(media.id, mosaic=mosaic)
     media.mosaic = mosaic
@@ -2634,6 +2646,35 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                                 number=metadata.number,
                                 source=path_str,
                                 note="同一份副本还有分段没刮削, 刮完后自动补排; 也可手动整理",
+                            )
+                        await self.report_progress(i, total, file_path.name)
+                        continue
+
+                    version = await asyncio.to_thread(
+                        file_version, media_file, metadata.content_type, library.trailer_pattern
+                    )
+                    if version.conflict is not None:
+                        # 片源文件夹定的版本与文件名写的不一致: 不移动、不写 NFO, 等人工改文件名或文件夹设置.
+                        detail = (
+                            f"片源文件夹定的是{enum_text(version.version)}, 文件名写的是{enum_text(version.conflict)}"
+                        )
+                        conflicted += _record_conflicts(
+                            conflicts,
+                            [
+                                OrganizeConflict(
+                                    path=path_str,
+                                    target="",
+                                    reason=OrganizeConflictReason.version_mismatch,
+                                    detail=detail,
+                                )
+                            ],
+                        )
+                        if worklog is not None:
+                            await worklog.record(
+                                WorkResult.VERSION_MISMATCH,
+                                number=metadata.number,
+                                source=path_str,
+                                note=f"{detail}; 改文件名或文件夹设置后再整理",
                             )
                         await self.report_progress(i, total, file_path.name)
                         continue

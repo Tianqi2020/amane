@@ -8,8 +8,14 @@ from collections.abc import Mapping
 from enum import StrEnum
 
 _TEXT: dict[str, Mapping[str, str]] = {
-    "DuplicateVersion": {"normal": "普通版", "cracked": "破解", "leaked": "无码流出"},
-    "VersionSource": {"nfo": "按 NFO 判", "filename": "按文件名判", "none": "未标记"},
+    "DuplicateVersion": {"normal": "普通版", "uncensored": "无码", "cracked": "破解", "leaked": "流出"},
+    "VersionSource": {
+        "nfo": "按 NFO 判",
+        "folder": "按片源文件夹判",
+        "filename": "按文件名判",
+        "content_type": "按条目类型判",
+        "none": "未标记",
+    },
     "ActorGender": {"female": "女", "male": "男", "unknown": "未知", "virtual": "虚拟人物"},
     "ActorField": {
         "gender": "性别",

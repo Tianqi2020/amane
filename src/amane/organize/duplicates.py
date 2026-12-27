@@ -1,6 +1,8 @@
 """重复影片的判定规则: 同一条目下, 版本相同、或版本不同但内容明显不同 (实测文件时长比对) 的两个文件互为重复. 规则只在这一处.
 
-版本只有三种 (用户 2026-12-27 定): 普通版、破解、无码流出. 中字与分辨率是别的维度, 不区分版本.
+版本四类 (用户 2026-12-27 定): 普通 (有码片的正常发行, 片子本身带 AI 的也是)、无码 (番号本来就无码)、破解 (有码片去码, 含 AI 破解;
+只写「无码」没写流出的也算)、流出. 同时写着破解和流出的暂按破解 (待用户确认). 中字与分辨率是别的维度, 不区分版本.
+还没有 Amane 写的 NFO 的文件以片源文件夹的设置 (``nfo.version_folders``) 为主, 没设的按文件名 / 文件夹名上的标记.
 
 数据来源 (用户 2026-12-19 定, 旧 NFO 不是可信来源):
 
@@ -28,24 +30,27 @@ from ..media.nfo_backup import NfoLookup
 from ..media.nfo_marks import _locate_nfo
 from ..parsing import ContentType, Mosaic, parse_file_info
 from ..parsing.nfo_files import is_nfo_backup, mirror_source_name
+from ..parsing.version_folders import folder_version
 from ..sources.safeopen import DatabaseUnavailable
 from ..utils.path import existing_disk_path
 
 
 class DuplicateVersion(StrEnum):
-    """影片版本: 同一版本的文件才可能互为重复. 有码、本来就无码的番号、类型未知都是普通版; 中文字幕与分辨率不区分版本."""
+    """影片版本: 同一版本的文件才可能互为重复. 有码与类型未知是普通版; 中文字幕与分辨率不区分版本."""
 
     NORMAL = "normal"
+    UNCENSORED = "uncensored"
     CRACKED = "cracked"
     LEAKED = "leaked"
-    """无码流出."""
 
 
 class VersionSource(StrEnum):
-    """版本是从哪里判出来的, 按优先级: Amane 写的 NFO、文件自己的标记 (文件名 / 文件夹名); 都没有就是普通版."""
+    """版本是从哪里判出来的, 按优先级: Amane 写的 NFO、片源文件夹的设置、文件自己的标记、条目类型; 都没有就是普通版."""
 
     NFO = "nfo"
+    FOLDER = "folder"
     FILENAME = "filename"
+    CONTENT_TYPE = "content_type"
     NONE = "none"
 
 
@@ -55,6 +60,8 @@ class FileVersion:
     source: VersionSource
     special_edition: bool = False
     """Amane 写的 NFO 带「特典版」标签: 内容与同号普通版不同 (多出的特典影像). 只看 Amane 写的 NFO, 不影响 ``version``."""
+    conflict: DuplicateVersion | None = None
+    """片源文件夹定的版本 (``version``) 与文件名写的不一致时, 这里是文件名写的那个; 要人工确认."""
 
 
 def _same_physical_file(left: Path, right: Path) -> bool:
@@ -66,16 +73,18 @@ def _same_physical_file(left: Path, right: Path) -> bool:
 
 
 _PREFIX_RE = re.compile(r"^\s*(?:片商|发行商)\s*[:：]")
+_AI_CRACK_TAG = re.compile(r"ai[ _.\-]?破解", re.IGNORECASE)
 _NFO_KEYWORDS: tuple[tuple[Mosaic, tuple[str, ...]], ...] = (
     (Mosaic.LEAKED, ("流出", "leaked")),
     (Mosaic.CRACKED, ("破解", "cracked")),
     (Mosaic.UNCENSORED, ("无码", "無碼", "uncensored")),
 )
-_PRIORITY = {Mosaic.LEAKED: 3, Mosaic.CRACKED: 2, Mosaic.UNCENSORED: 1}
+_PRIORITY = {Mosaic.CRACKED: 3, Mosaic.LEAKED: 2, Mosaic.UNCENSORED: 1}
 
 
 def _text_mark(text: str) -> Mosaic | None:
-    if _PREFIX_RE.match(text):
+    # 「AI破解」标签是整部片的 (片里任一份是就写进每一份的 NFO), 不当作这一份的标记; 这种文件本身记为破解.
+    if _PREFIX_RE.match(text) or _AI_CRACK_TAG.search(text):
         return None
     lowered = text.casefold()
     for mark, words in _NFO_KEYWORDS:
@@ -85,16 +94,16 @@ def _text_mark(text: str) -> Mosaic | None:
 
 
 def _version_of_mark(mark: Mosaic, content_type: ContentType | None) -> DuplicateVersion:
-    """马赛克标记归到三种版本之一. 只写「无码」的: 本来就无码的番号是普通版, 其余是无码流出 (破解另有「破解」标记)."""
-    if mark is Mosaic.CRACKED:
-        return DuplicateVersion.CRACKED
+    """马赛克标记归到版本. 只写「无码」(没写流出) 的: 本来就无码的番号是无码, 有码番号上的是破解."""
+    if mark is Mosaic.LEAKED:
+        return DuplicateVersion.LEAKED
     if mark is Mosaic.UNCENSORED and content_type is ContentType.UNCENSORED:
-        return DuplicateVersion.NORMAL
-    return DuplicateVersion.LEAKED
+        return DuplicateVersion.UNCENSORED
+    return DuplicateVersion.CRACKED
 
 
 def _nfo_marks_of(path: Path) -> tuple[Mosaic | None, bool]:
-    """一份 NFO (或备份) 里 ``<tag>`` / ``<genre>`` 命中的 (马赛克标记, 是否特典版); 多项命中取优先级最高的; 读不到或解析失败为 (None, False)."""
+    """一份 NFO (或备份) 里 ``<tag>`` / ``<genre>`` 命中的 (马赛克标记, 是否特典版); 多项命中取优先级最高的 (破解 > 流出 > 无码); 读不到或解析失败为 (None, False)."""
     try:
         root = _parse_xml(path.read_bytes())
     except OSError:
@@ -136,7 +145,7 @@ def _amane_nfo_candidates(video: Path, trailer_pattern: str | None) -> list[Path
 
 
 def nfo_marks(video: Path, trailer_pattern: str | None = None) -> tuple[Mosaic | None, bool]:
-    """视频旁 **Amane 写的** NFO 里标出的 (马赛克标记, 是否特典版): 标记取 流出 > 破解 > 无码, 没有命中为 None; 任何读取 / 解析失败都不抛.
+    """视频旁 **Amane 写的** NFO 里标出的 (马赛克标记, 是否特典版): 标记取 破解 > 流出 > 无码, 没有命中为 None; 任何读取 / 解析失败都不抛.
 
     旧 NFO 和 ``.nfo.bak`` 不读 (刮削之前生成的 NFO 不是可信来源).
     """
@@ -149,7 +158,7 @@ def nfo_marks(video: Path, trailer_pattern: str | None = None) -> tuple[Mosaic |
 
 
 def nfo_mosaic(video: Path, trailer_pattern: str | None = None) -> Mosaic | None:
-    """视频旁 Amane 写的 NFO 里标出的马赛克标记 (流出 > 破解 > 无码); 没有命中为 None, 任何读取 / 解析失败都不抛."""
+    """视频旁 Amane 写的 NFO 里标出的马赛克标记 (破解 > 流出 > 无码, 「AI破解」标签不算); 没有命中为 None, 任何读取 / 解析失败都不抛."""
     return nfo_marks(video, trailer_pattern)[0]
 
 
@@ -368,18 +377,24 @@ def compare_content(
 def file_version(
     media: MediaFile, content_type: ContentType | None, trailer_pattern: str | None = None, *, disk: bool = True
 ) -> FileVersion:
-    """文件的版本, 取第一个命中的: Amane 写的 NFO、文件自己的标记 (文件名 / 目录名, 与水印同源); 都没有为普通版.
+    """文件的版本, 取第一个命中的: Amane 写的 NFO、片源文件夹的设置、文件自己的标记 (文件名 / 目录名, 与水印同源)、条目类型 (无码); 都没有为普通版.
 
-    还没有 Amane 写的 NFO 的文件按来源文件夹名和文件名上的标记判, 整理写出 NFO 之后以 NFO 为准 (用户 2026-12-27 定).
-    ``content_type`` 只用来解读「无码」(见 ``_version_of_mark``).
-
-    读 NFO 是磁盘 I/O, 调用方应在线程里跑. (fork) ``disk=False`` 时不读盘, 只看库里记的标记与条目类型.
+    片源文件夹定了版本而文件名上写的是另一个时, ``conflict`` 记下文件名的那个, 整理时暂缓、等人工确认.
+    ``content_type`` 决定没有标记时是普通还是无码, 以及「无码」两字怎么解读. 读 NFO 是磁盘 I/O, 调用方应在线程里跑.
+    (fork) ``disk=False`` 时不读盘, 只看路径与库里记的标记.
     """
     mark, special = nfo_marks(Path(media.path), trailer_pattern) if disk else (None, False)
     if mark is not None:
         return FileVersion(_version_of_mark(mark, content_type), VersionSource.NFO, special)
+    if (ruled := folder_version(media.path)) is not None:
+        version = DuplicateVersion(ruled)
+        named = parse_file_info(text=Path(media.path).name).mosaic
+        said = None if named is None else _version_of_mark(named, content_type)
+        return FileVersion(version, VersionSource.FOLDER, special, None if said is version else said)
     if media.mosaic is not None:
         return FileVersion(_version_of_mark(media.mosaic, content_type), VersionSource.FILENAME, special)
+    if content_type is ContentType.UNCENSORED:
+        return FileVersion(DuplicateVersion.UNCENSORED, VersionSource.CONTENT_TYPE, special)
     return FileVersion(DuplicateVersion.NORMAL, VersionSource.NONE, special)
 
 
@@ -429,7 +444,7 @@ def are_duplicates(
       任一边还没绑定则按 ``number`` 相同 (忽略大小写) 算.
     - 一边 Amane 写的 NFO 带「特典版」标签、另一边没有, 两份都不分段 (或分段号相同), 且带标签的那份比另一份长出 ``max(3 分, 3%)``:
       是不同的内容版次, 不算重复. 时长缺失、差在窗口内、带标签的更短、整片对分段时判断不了, 照下面的规则走.
-    - 版本相同 (``file_version``: 普通版 / 破解 / 无码流出三种, NFO 只读 Amane 写的); 版本不同时, 实测时长差得很多
+    - 版本相同 (``file_version``: 普通 / 无码 / 破解 / 流出, NFO 只读 Amane 写的); 版本不同时, 实测时长差得很多
       (``compare_content(...).looks_different``: 实测时长差得多、只有一份与库里网上片长 ``web_runtimes`` 吻合、两份 Amane 写的 NFO 商品编号 / 来源地址不同) 也算, 交给人工二次确认. 旧 NFO 与 ``.nfo.bak`` 不参与.
     - 分段相容: 分集相等, 或任一侧不分段 (整片与分段算重复, CD1 与 CD2 不算).
     - 同一物理文件 (硬链接 / 符号链接) 不算重复.

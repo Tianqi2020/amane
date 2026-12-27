@@ -76,6 +76,7 @@ from ..enums import (
 from ..library.rar import password_matches_fingerprint
 from ..net.bsk import resolve_bsk_path
 from ..parsing import ContentType
+from ..parsing.version_folders import register_version_folders  # (fork) 片源文件夹的版本
 from ..plugins.models import PluginConfig
 from ..secret_scrub import register_secrets
 from ..sr import SrPreset
@@ -2818,6 +2819,17 @@ type UnresolvedGateKind = Literal[
 """落盘前确认可以单独关掉的未决项类别, 取值同 ``UnresolvedKind``; 配置层不依赖数据库模型, 故用字面量 (测试核对两边一致)."""
 
 
+class VersionFolder(BaseModel):
+    """(fork) 一个片源文件夹是哪个版本, 子文件夹随它 (更深的规则优先)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(default="", min_length=1, description="文件夹的完整路径, 与媒体库里填的写法一致")
+    version: Literal["normal", "uncensored", "cracked", "leaked"] = Field(
+        default="normal", description="normal 普通 / uncensored 无码 / cracked 破解 (含 AI 破解) / leaked 流出"
+    )
+
+
 class NfoConfig(SettingsModel):
     """整理时写出的 NFO 内容. 默认值保持 Kodi 通用写法; 面向 Emby 时按需调整."""
 
@@ -2853,7 +2865,7 @@ class NfoConfig(SettingsModel):
     duplicate_check: bool = Field(
         default=True,
         description=(
-            "整理前检查库里 (所有媒体库) 是否已有同番号、同版本 (普通版 / 破解 / 无码流出, 分段相容) 的视频: "
+            "整理前检查库里 (所有媒体库) 是否已有同番号、同版本 (普通 / 无码 / 破解 / 流出, 分段相容) 的视频: "
             "有则暂不整理, 转入待处理, 由人工决定替换 / 保留旧的 / 两个都留"
         ),
     )
@@ -2863,6 +2875,13 @@ class NfoConfig(SettingsModel):
             "落盘前确认里不再挡落盘的待审类别 (默认空: 全部类别都挡, 以后新增的类别也默认挡). 影片有未关掉类别的待审项 "
             "(字段冲突、演员 / 片商 / 标签写法、打码还原、共演、封面、演员资料未刮削等) 时暂不整理: 不移动视频、不写 NFO、"
             "不动图片, 留在原处等人工处理, 处理完下次整理自动放行. 「演员身份未核实」(站点结果没有被采用) 与「演员字段待审」(身高、三围、生日等取值冲突; 整理不写这些字段; 推送演员资料时本来就不看这些待审行) 只作提示, 不论这里怎么选都不挡落盘. 改完这一项后, 到「落盘前确认」页点「重新整理已放行的片」, 把之前被挡住、现在放行的视频重新排进整理"
+        ),
+    )
+    version_folders: list[VersionFolder] = Field(
+        default_factory=list,
+        description=(
+            "(查重的版本) 片源文件夹各是哪个版本: 从这里进来、还没有本程序 NFO 的文件按它定. "
+            "文件名上写的版本和文件夹不一致时暂不整理, 由人工确认"
         ),
     )
     lockdata: bool = Field(
@@ -5444,6 +5463,7 @@ class ConfigManager:
         """换入当前配置, 并把其中的密钥值登记给日志兜底脱敏 (只读收集, 见 ``secret_scrub``)."""
         self._hot = hot
         register_secrets(hot.model_dump(mode="json"))
+        register_version_folders((rule.path, rule.version) for rule in hot.nfo.version_folders)  # (fork) 查重与整理用
 
     @property
     def cold(self) -> ColdSettings:
