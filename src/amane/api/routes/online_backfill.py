@@ -2,8 +2,10 @@
 
 from fastapi import APIRouter
 
+from ...enums import CompletenessItem
 from ...handlers import backfill_run
 from ...handlers.online_check import InventoryCache, backfill_status, retry_stopped_checks
+from ...handlers.source_gaps import last_scan
 from ...sources import runtime as sources_runtime
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.online_backfill import (
@@ -12,6 +14,7 @@ from ..models.online_backfill import (
     BackfillStartRequest,
     BackfillStatusResponse,
 )
+from ..models.source_gaps import NosourceItemCount, NosourceSummary
 
 router = APIRouter(prefix="/online-backfill", tags=["online-backfill"])
 
@@ -23,7 +26,21 @@ async def get_backfill_status(repo: RepoDep, config: ConfigDep, runtime: Runtime
     """还剩多少部、今天已问多少、各站剩多少、停下来的片和原因; 只读."""
     store = sources_runtime.get_store()
     status = await backfill_status(repo, config.hot, store=store, sessions=runtime.sessions, cache=_inventory)
-    return BackfillStatusResponse.model_validate(status, from_attributes=True)
+    response = BackfillStatusResponse.model_validate(status, from_attributes=True)
+    return response.model_copy(update={"nosource": await _nosource(repo)})
+
+
+async def _nosource(repo: RepoDep) -> NosourceSummary:
+    counts = await repo.source_gap_counts()
+    scanned_at, waiting = last_scan(repo)
+    items = [
+        NosourceItemCount(
+            item=item, nosource=counts.get((item, "nosource"), 0), partial=counts.get((item, "partial"), 0)
+        )
+        for item in CompletenessItem
+        if (item, "nosource") in counts or (item, "partial") in counts
+    ]
+    return NosourceSummary(items=items, waiting=waiting, scanned_at=scanned_at)
 
 
 @router.post("/retry")

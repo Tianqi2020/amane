@@ -526,6 +526,7 @@
     "SOURCES_BACKFILL": "Backfill source store",
     "SOURCES_PAGES_CHECK": "Verify page originals",
     "LINEAGE_BACKFILL": "Backfill lineage layer",
+    "SOURCE_GAP_SCAN": "Take stock of items not found",
     "OUTPUTS_CHECK": "Verify output manifest",
     "OUTPUTS_STALE_CHECK": "Check NFO staleness",
     "RECOMPUTE": "recompute",

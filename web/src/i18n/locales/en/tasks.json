@@ -128,6 +128,7 @@
     "sources_backfill": "Backfill source store",
     "sources_pages_check": "Verify page originals",
     "lineage_backfill": "Backfill lineage layer",
+    "source_gap_scan": "Take stock of items not found",
     "outputs_check": "Verify output manifest",
     "outputs_stale_check": "Check NFO staleness",
     "recompute": "Offline recompute",
@@ -813,6 +814,12 @@
       "withoutStore": "Page store not attached; cannot verify",
       "truncated": "At most 500 items per category are listed"
     },
+    "sourceGapScan": {
+      "films_one": "{{count}} film checked",
+      "films_other": "{{count}} films checked",
+      "nosource": "{{item}}: {{count}} not found",
+      "partial": "{{item}}: {{count}} not fully asked"
+    },
     "lineageBackfill": {
       "groupSha": "Group hashes filled {{value}}",
       "translations": "Translations recorded {{value}}",
@@ -952,6 +959,7 @@
       "sources_backfill": "Backfill source store",
       "sources_pages_check": "Verify page originals",
       "lineage_backfill": "Backfill lineage layer",
+      "source_gap_scan": "Take stock of items not found",
       "outputs_check": "Verify output manifest",
       "outputs_stale_check": "Check NFO staleness",
       "recompute": "Offline recompute",

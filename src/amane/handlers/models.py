@@ -875,6 +875,21 @@ class SourcesPagesCheckResult(BaseModel):
     )  # (fork)
 
 
+class SourceGapScanPayload(BaseModel):
+    """(fork) 「暂时找不到」盘点 (离线, 只写 ``source_gaps``; 见 ``handlers/source_gaps.py``)."""
+
+    version: str = ""
+    """排任务时的代码版本: 装上新版本后自动跑一次, 靠它认出跑过没有."""
+
+
+class SourceGapScanResult(BaseModel):
+    type: Literal[TaskType.SOURCE_GAP_SCAN] = TaskType.SOURCE_GAP_SCAN
+    films: int = 0
+    """判过的影片数."""
+    nosource: dict[str, int] = Field(default_factory=dict, description="暂时找不到 (问全了), 按资料项")
+    partial: dict[str, int] = Field(default_factory=dict, description="问过的都没有但还有站没问过, 按资料项")
+
+
 class LineageBackfillPayload(BaseModel):
     """第二层补记: 补正按组字段来源行的快照哈希, 并给存量译文补记翻译记录. 只读主库与 ``translations.db``, 只写 ``lineage.db``; 可重跑 (幂等).
     只经 `POST /api/lineage/backfill` 提交."""

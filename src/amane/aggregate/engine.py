@@ -80,6 +80,7 @@ from ..net.errors import (
     FailureReason,
     SourceError,
 )
+from ..net.recording import clear_exit, last_exit  # (fork)
 from ..net.urls import normalize_detail_url, redact_stored_url
 from ..observability import SiteOutcomeKind, current, get_recorder, invoke_source
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
@@ -4333,6 +4334,7 @@ async def _fetch_one(
     captured: list[CapturedPage] = []
     searched: list[CapturedPage] = []
     started_at = time.monotonic()
+    clear_exit()  # (fork) 之后 ``last_exit`` 只认这次取回发出的请求
 
     def _attempt(outcome: str, reason: str | None = None, http_status: int | None = None) -> None:
         if attempts is not None:
@@ -4346,6 +4348,7 @@ async def _fetch_one(
                     pages=[*searched, *captured] if outcome == "miss" else list(captured),
                     duration_ms=round((time.monotonic() - started_at) * 1000),
                     http_status=http_status,
+                    exit=last_exit(),  # (fork)
                 )
             )
 

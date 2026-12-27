@@ -639,5 +639,24 @@
     },
     "confirmBody": "This visits those sites with your signed-in accounts to fill in movies with missing items. Start now?",
     "settings": "Automatic lookup settings"
+  },
+  "nosource": {
+    "title": "Not found for now",
+    "hint": "Missing items no asked source provides. New or changed sources are re-checked automatically.",
+    "columns": {
+      "item": "Item",
+      "nosource": "Not found",
+      "partial": "Some sites not asked"
+    },
+    "waiting": {
+      "new_source": "{{count}} films waiting for new sources",
+      "rule_change": "{{count}} films waiting after parser changes",
+      "manual_requested": "{{count}} films waiting for manual retry"
+    },
+    "retry": "Retry all",
+    "rescan": "Rescan",
+    "confirm": "{{films}} films, estimated requests: {{requests}}. Queued in batches under existing rate limits. Start now?",
+    "none": "Nothing to retry",
+    "empty": "No records yet"
   }
 }

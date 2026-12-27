@@ -639,5 +639,24 @@
     },
     "confirmBody": "会用你的登录账号访问这些站点, 补缺资料的影片. 现在开始?",
     "settings": "自动补抓设置"
+  },
+  "nosource": {
+    "title": "暂时找不到",
+    "hint": "问过的来源都没有的缺项. 来源增加或改了会自动再问.",
+    "columns": {
+      "item": "资料项",
+      "nosource": "找不到",
+      "partial": "还有站没问"
+    },
+    "waiting": {
+      "new_source": "新来源等着再问 {{count}} 部",
+      "rule_change": "解析改了等着再问 {{count}} 部",
+      "manual_requested": "手动要求再试还有 {{count}} 部"
+    },
+    "retry": "全部再试",
+    "rescan": "重新盘点",
+    "confirm": "共 {{films}} 部, 估计请求: {{requests}}. 按现有限速分批排队. 现在开始?",
+    "none": "没有可再试的片",
+    "empty": "还没有记录"
   }
 }

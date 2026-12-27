@@ -109,6 +109,7 @@
     "sources_backfill": "补全来源库",
     "sources_pages_check": "核对页面原文",
     "lineage_backfill": "补记第二层",
+    "source_gap_scan": "盘点暂时找不到的资料",
     "outputs_check": "核对成果清单",
     "outputs_stale_check": "检查 NFO 是否过期",
     "recompute": "离线重算",
@@ -739,6 +740,11 @@
       "withoutStore": "没接原文库, 无法核对",
       "truncated": "明细每类最多显示 500 条"
     },
+    "sourceGapScan": {
+      "films": "判过 {{count}} 部",
+      "nosource": "{{item}}: 找不到 {{count}} 部",
+      "partial": "{{item}}: 还有站没问 {{count}} 部"
+    },
     "lineageBackfill": {
       "groupSha": "补全组哈希 {{value}}",
       "translations": "补记译文 {{value}}",
@@ -872,6 +878,7 @@
       "sources_backfill": "补全来源库",
       "sources_pages_check": "核对页面原文",
       "lineage_backfill": "补记第二层",
+      "source_gap_scan": "盘点暂时找不到的资料",
       "outputs_check": "核对成果清单",
       "outputs_stale_check": "检查 NFO 是否过期",
       "recompute": "离线重算",

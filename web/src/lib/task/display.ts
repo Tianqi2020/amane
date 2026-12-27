@@ -61,6 +61,7 @@ export const TASK_ICONS: Record<TaskType, Icon> = exhaustiveRecord<TaskType>()({
   sources_backfill: IconDatabase,
   sources_pages_check: IconDatabase,
   lineage_backfill: IconDatabase,
+  source_gap_scan: IconDatabase,
   outputs_check: IconFileCheck,
   outputs_stale_check: IconFileCheck,
   recompute: IconDatabase,

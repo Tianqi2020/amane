@@ -23,11 +23,11 @@ describe("片库卡片的完整度标记", () => {
     ["没给字段", {}, null],
     ["都还可能补上", { missing: ["plot", "actors"], missing_source_none: [] }, "缺 2 项"],
     [
-      "来源没有的不计数",
+      "暂时找不到的不计数",
       { missing: ["plot", "actors"], missing_source_none: ["actors"] },
       "缺 1 项",
     ],
-    ["全是来源没有", { missing: ["actors"], missing_source_none: ["actors"] }, "来源没有"],
+    ["全是暂时找不到", { missing: ["actors"], missing_source_none: ["actors"] }, "暂时找不到"],
   ])("%s", (_name, marks, expected) => {
     expect(badgeLabel(marks)).toBe(expected);
   });

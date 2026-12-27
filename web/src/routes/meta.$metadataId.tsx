@@ -57,7 +57,6 @@ import { UserTagActions } from "@/components/media/user-tag-add";
 import { UserRatingInput } from "@/components/media/user-rating-input";
 import { VrBadge } from "@/components/media/vr-badge";
 import { FanartLightbox, FanartStrip } from "@/components/media/fanart-lightbox";
-import { CompletenessDetail } from "@/components/media/completeness-detail";
 import { PerformerFlagNotice } from "@/components/media/performer-flag-hint";
 import { FilmCommunityCast } from "@/components/community-cast/community-cast"; // (fork)
 import { CoverMarks } from "@/components/cover-marks/cover-marks"; // (fork)
@@ -79,6 +78,7 @@ import { LineagePanel } from "@/components/metadata/lineage-panel";
 import { ReleaseVersionField } from "@/components/metadata/release-version-field"; // (fork) 影片版本
 import { OutputsPanel } from "@/components/metadata/outputs-panel";
 import { PinnedUrlsPanel } from "@/components/metadata/pinned-urls-panel"; // (fork)
+import { SourceGapCompleteness, SourceGapPanel } from "@/components/metadata/source-gap-panel"; // (fork)
 import { Cloud115MoviePanel } from "@/components/cloud115/movie-panel"; // (fork)
 import { useWideStills } from "@/components/metadata/wide-stills"; // (fork)
 import { MergeDialog } from "@/components/metadata/merge-dialog";
@@ -1007,7 +1007,17 @@ function TitleDetailPage() {
           )}
           {data.completeness != null && data.completeness.length > 0 && (
             <FieldBlock label={t("completeness.detailTitle")}>
-              <CompletenessDetail entries={data.completeness} />
+              <SourceGapCompleteness
+                metadataId={id}
+                entries={data.completeness}
+                onOpenRecords={() =>
+                  void navigate({
+                    to: ".",
+                    search: (prev) => ({ ...prev, tab: "records" }),
+                    replace: true,
+                  })
+                }
+              />
             </FieldBlock>
           )}
           {item.source_urls && Object.keys(item.source_urls).length > 0 && (
@@ -1154,6 +1164,7 @@ function TitleDetailPage() {
         }
         records={
           <>
+            <SourceGapPanel metadataId={id} />
             <LineagePanel metadataId={id} />
             <PinnedUrlsPanel metadataId={id} />
             <OutputsPanel metadataId={id} />

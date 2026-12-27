@@ -75,6 +75,7 @@ from ..handlers import (
     SemanticIndexHandler,
     SeriesKindClassifier,
     SeriesRefreshHandler,
+    SourceGapScanHandler,
     SourcesBackfillHandler,
     SourcesPagesCheckHandler,
     TagTranslateLeftoverHandler,
@@ -1368,6 +1369,7 @@ def build_handlers(
         ),
         TaskType.SOURCES_PAGES_CHECK: SourcesPagesCheckHandler(repo),  # (fork)
         TaskType.LINEAGE_BACKFILL: LineageBackfillHandler(repo, translation_cache),  # (fork)
+        TaskType.SOURCE_GAP_SCAN: SourceGapScanHandler(repo, hot, hot_source),  # (fork) 「暂时找不到」盘点
         TaskType.OUTPUTS_CHECK: OutputsCheckHandler(repo),
         TaskType.OUTPUTS_STALE_CHECK: OutputsStaleCheckHandler(
             repo,

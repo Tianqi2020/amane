@@ -57,6 +57,7 @@ TASK_NAMES: dict[TaskType, str] = {
     TaskType.SOURCES_BACKFILL: "补全来源库",
     TaskType.SOURCES_PAGES_CHECK: "核对页面原文",
     TaskType.LINEAGE_BACKFILL: "补记第二层",
+    TaskType.SOURCE_GAP_SCAN: "盘点暂时找不到的资料",  # (fork)
     TaskType.FACET_NAMES_SYNC: "同步片商 / 厂牌名",
     TaskType.OUTPUTS_CHECK: "核对成果清单",
     TaskType.PERFORMER_FLAG_SYNC: "同步变性/伪娘类演员名单",

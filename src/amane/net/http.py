@@ -35,7 +35,7 @@ from .host_exclusive import HostExclusive  # (fork) 独占段
 from .proxied_egress import ensure_allowed as ensure_site_egress  # (fork) 经代理的站点域名不按本机解析判内网
 from .proxied_egress import resolves_remotely  # (fork)
 from .rate_headers import RateHeaderTracker, parse_retry_after
-from .recording import emit_response, get_bound_http_recorder, skip_body_recording
+from .recording import emit_response, get_bound_http_recorder, note_exit, skip_body_recording  # (fork) note_exit
 from .site_session import ACCOUNT_SUSPENDED_DETAIL, last_send_seq, response_set_cookies
 
 if TYPE_CHECKING:
@@ -989,6 +989,7 @@ class WebClient:
                     proxy = (
                         (lease.proxy if lease is not None else self._proxy_for(host)) if use_proxy else None
                     )  # (fork)
+                    note_exit(url, exit_name or "direct")  # (fork) 第一层记出口名
                     resp = await session.request(
                         method,
                         url,

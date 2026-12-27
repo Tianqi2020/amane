@@ -50,7 +50,7 @@ from ..net.errors import (
 from ..net.exit_errors import ExitsUnavailable  # (fork)
 from ..net.host_exclusive import HostExclusive
 from ..net.proxy_pool import ExitRouter  # (fork)
-from ..net.recording import bind_page_sink, get_page_sink, reset_page_sink
+from ..net.recording import bind_page_sink, exit_for, get_page_sink, reset_page_sink
 from ..net.site_accounts import NO_BROWSER_DETAIL, AccountPicker  # (fork) 多账号
 from ..net.site_session import (
     SessionStore,
@@ -113,6 +113,8 @@ class CapturedPage:
     origin_version: str | None = None
     origin_detail: Mapping[str, Any] | None = None
     """只放白名单键 (见 ``sources.store.ORIGIN_DETAIL_KEYS``); 不放连接串、库名之类."""
+    exit: str | None = None
+    """(fork) 直连请求用的出口名; 浏览器渲染、复用留存页等为空."""
 
 
 @dataclass
@@ -144,6 +146,7 @@ class PageCapture:
                 rendered=rendered,
                 truncated=truncated,
                 body=b"" if truncated else body,
+                exit=None if rendered else exit_for(url),  # (fork)
             )
         )
 

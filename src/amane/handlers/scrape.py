@@ -306,6 +306,7 @@ from .scrape_sandbox import (
     unmask_spans_of,
 )  # 离线重算的沙盒 (``RECOMPUTE``)
 from .scrape_stills import run_stills_round  # (fork) 下架片剧照兜底
+from .source_gaps import note_source_gaps  # (fork)
 from .translate_terms import film_terms, named_in_text, split_parenthetical
 from .translation_retry import mostly_chinese, plot_outcome, retry_followups  # (fork) 译文不合格排到队尾重译
 from .untouched_context import LockSnapshot, plan_lock_release, user_locked
@@ -2017,6 +2018,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 report=result.rescue_report,
                 skip_reasons=result.skip_reasons,
             )
+        await note_source_gaps(self._repo, self._hot(), meta)  # (fork) 「暂时找不到」只重判这一部
         found = site_failures.classify(current().site_outcomes(), skip=result.rescue_sources)  # (fork)
         missing = (  # (fork) 图片来源给了地址、最终没下到: 记问题, 网络类的过一会只重做图片
             await image_missing.find_missing(
