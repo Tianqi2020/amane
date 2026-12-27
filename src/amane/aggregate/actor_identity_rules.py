@@ -223,6 +223,7 @@ def judge_unsettled_source(
     exclusive: bool = True,
     library_empty: bool = False,
     common_name: bool = False,
+    other_pages: bool = False,
 ) -> tuple[SourceVerdict, str]:
     """没有被采用的来源的处置. ``listed`` 页面作品数, ``common`` 与库里影片重合数, ``window`` 页面日期窗口内库里影片数.
 
@@ -233,6 +234,7 @@ def judge_unsettled_source(
     占位 = 名字是占位名 / 匿名写法, 或页面没有资料项、没有头像 (别名不算) 也没有作品表. 它是这个人唯一的信息来源 (``sole_info_source``:
     没有锚定的别的来源; ``exclusive``: 也没有别的没锚定的页面; 几个没锚定的页面互相报同一个人不算佐证)、不是占位、展示名 / 可信别名在页面
     别名里有名字联系 (``name_linked``) -> 采用 (``USE``, 之后与别的来源冲突由逐字段计票处理); 唯一来源但不满足这些 -> 进审核.
+    页面列了作品而库里有她的影片时, 另有已采用的页面 (``other_pages``, 哪怕它只有作品表) 就不算单一来源, 照多来源规则: 作品对不上不采用.
     算冲突不采用的: 只给标题的页面窗口内库里影片一部都对不上 (``window``, 判不是同一人); 展示名是通用名 (``common_name``)、页面列了作品而库里
     她的影片一部都不在里面 (页面列着这个名字多半只是同名的另一个人, 进审核). 有别的来源在则不用."""
     if common >= 1:  # 防御: 上游已判 CONFIRMED, 正常走不到
@@ -246,6 +248,8 @@ def judge_unsettled_source(
                 SourceVerdict.NOT_SAME,
                 f"页面列出 {listed} 部作品, 库里窗口内 {window} 部影片一部都对不上: 不是同一人",
             )
+        if other_pages and not library_empty:  # 多来源: 作品对不上的页面不采用
+            can_use = False
         if can_use and common_name and not library_empty:
             return SourceVerdict.REVIEW, "展示名多人共用, 页面作品表里没有库里她的影片, 可能是同名的另一个人, 请人核对"
         if can_use:

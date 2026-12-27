@@ -1841,6 +1841,7 @@ def _unsettled_verdict(
         has_profile=has_real_profile(meta),
         name_linked=name_linked,
         exclusive=not rivals,
+        other_pages=any(s != site and s not in PASSIVE_SITES for s in anchored),
         common_name=bool(shown) and is_generic_name(shown or ""),
     )
 

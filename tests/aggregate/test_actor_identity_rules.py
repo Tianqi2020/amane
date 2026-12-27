@@ -291,6 +291,18 @@ def test_sole_page_with_unmatched_works_is_adopted_when_nothing_conflicts(birthd
     assert "单一来源采用" in res.reasons["minnano"]
 
 
+def test_unmatched_works_page_is_not_sole_when_an_adopted_page_has_only_works() -> None:
+    """另有已采用的页面 (只有作品表, 没有资料项) 就不是单一来源."""
+    pages = {
+        "avbase": ActorMetadata(name="演员子", film_numbers=["AAA-001"]),
+        "minnano": ActorMetadata(name="别名写法", aliases=["演员子"], film_numbers=["ZZZ-009"], birthday="1995-03-04"),
+    }
+    res = resolve_site_results(
+        pages, build_film_refs(_LIBRARY_FILM), display_name="演员子", order=["avbase", "minnano"]
+    )
+    assert res.status["minnano"] is SiteStatus.HELD
+
+
 def test_sole_page_with_unmatched_works_under_a_common_name_stays_in_review() -> None:
     """展示名多人共用 (短假名) 时, 列着这个名字而没有她任何影片的页面可能是另一个人: 仍进审核."""
     page = ActorMetadata(name="别名写法", aliases=["ゆら"], film_numbers=["ZZZ-009"], birthday="1995-03-04")
