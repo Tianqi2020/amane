@@ -261,7 +261,12 @@ from .series_gate import (
     parse_day,
     series_candidates,
 )
-from .single_source import official_names_by_source, single_source_doubt  # (fork) 单一来源的人怎么判
+from .single_source import (  # (fork) 单一来源的人怎么判
+    off_era,
+    official_names_by_source,
+    other_evidence,
+    single_source_doubt,
+)
 from .special_edition import apply_special_edition_tag
 from .stale import (
     CONSENSUS_MARK,
@@ -5643,6 +5648,7 @@ async def _screen_single_source_cast(
             ts_film=is_trans_film(_costar_texts(state)),
             empty_cast=checked,
             doubt=single_source_doubt(item.name, names, list(by_source.values()), state.actor_identity, matcher.same),
+            off_era=off_era(entity, state.result.release),
         )
         judged.append((item, keys, extra, status, reason))
     counts = headcount_verdicts(
@@ -5738,7 +5744,9 @@ async def _supplement_costars(
     lists = [(key, [a.name for a in non_male_actors(actors)]) for key, actors in sources]
     lists = [(key, names) for key, names in lists if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES]
     listed = [a.name for a in non_male_actors(state.result.actors)]
-    official_listed = has_official_list(official_names_by_source(lists, OFFICIAL_ACTOR_SITES), listed, matcher.same)
+    official_names = official_names_by_source(lists, OFFICIAL_ACTOR_SITES)
+    official_listed = has_official_list(official_names, listed, matcher.same)
+    titles = [data.title for data in _web_snapshots(state) if data.title]
     excluded_sites = {key.split(":", 1)[0] for key in state.excluded}
     other_cast = [n for names, _ in _excluded_cast(state, state.snapshots, excluded_sites) for n in names]
     for extra in extras:
@@ -5768,6 +5776,8 @@ async def _supplement_costars(
         doubt = single_source_doubt(
             extra.actor.name, listed, [names for _, names in lists], state.actor_identity, matcher.same
         )
+        written = [extra.actor.name, *extra.written.values()]
+        backing = other_evidence(written, listed, lists, official_names, titles, matcher.same)
         status, reason = judge_costar(
             extra,
             identity,
@@ -5776,7 +5786,10 @@ async def _supplement_costars(
             ts_signal=_costar_protected(state, extra, film=False),
             ts_film=is_trans_film(_costar_texts(state)),
             official_listed=official_listed,
-            doubt=None if official_listed else doubt,
+            # 有官方名单时名字上的疑点只挡库里查不到、凭片名 / 素人百科补的人
+            doubt=doubt if not official_listed or identity is CostarIdentity.UNKNOWN else None,
+            off_era=off_era(state.actor_identity.get(extra.actor.name), state.result.release),
+            backing=backing,
         )
         seat = Seat(
             _seat_kind(status, reason),

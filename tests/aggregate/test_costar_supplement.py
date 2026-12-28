@@ -8,7 +8,7 @@ from amane.aggregate import aggregate
 from amane.aggregate.actor_merge import ActorEntity, ExtraCostar, find_extra_costars
 from amane.aggregate.engine import asked_rescue_sites
 from amane.aggregate.rescue import CostarIdentity, CostarReason, CostarStatus, judge_costar
-from amane.aggregate.single_source import official_names_by_source, single_source_doubt
+from amane.aggregate.single_source import off_era, official_names_by_source, other_evidence, single_source_doubt
 from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
 from amane.enums import ActorGender, MetadataField
 from tests.aggregate.test_engine import MockCrawler
@@ -94,6 +94,42 @@ class TestPureFunctions:
         ) == (CostarStatus.ADOPTED, CostarReason.PROFILE_BACKED)
         short = ExtraCostar(FilmActor(name="RICA"), {"avbase": "RICA"}, ("avbase",))
         assert judge_costar(short, official_listed=False) == (CostarStatus.PENDING, CostarReason.SINGLE_SOURCE)
+
+    def test_era_mismatch(self) -> None:
+        """单一来源署名, 库里有她但年代对不上 (早一年以上 / 晚五年以上且中间没有作品) 进待审; 缺日期、查不到、同名多人不判."""
+        entity = ActorEntity(ids=frozenset({1}), first_work="2015-06-01", last_work="2016-03-01")
+        assert off_era(entity, "2014-05-01")
+        assert not off_era(entity, "2014-07-01")
+        assert off_era(entity, "2021-04-01")
+        assert not off_era(entity, "2021-02-01")
+        assert not off_era(entity, None)
+        assert not off_era(ActorEntity(ids=frozenset({1})), "2000-01-01")
+        assert not off_era(ActorEntity(ambiguous=True, first_work="2015-06-01"), "2000-01-01")
+        one = ExtraCostar(FilmActor(name="山川三奈"), {"avbase": "山川三奈"}, ("avbase",))
+        held = (CostarStatus.PENDING, CostarReason.ERA_MISMATCH)
+        assert judge_costar(one, CostarIdentity.PROFILED, off_era=True) == held
+        assert judge_costar(one, CostarIdentity.CONFIRMED, off_era=True)[0] is CostarStatus.ADOPTED
+
+    def test_title_or_wiki_counts_as_other_evidence(self) -> None:
+        """清单 B-26: 官方名单没列她时, 片名写了她的名字、或素人百科列了她且官方名单只是其中一部分 (R-02), 算别的证据."""
+
+        def same(a: str, b: str) -> bool:
+            return a == b
+
+        official = {"dmm": ["石倉えいみ"]}
+        wiki = [("dmm", ["石倉えいみ"]), ("sougouwiki_film", ["石倉えいみ", "愛原エレナ"])]
+        listed = ["石倉えいみ"]
+        assert other_evidence(["愛原エレナ"], listed, wiki, official, [], same) is CostarReason.WIKI_LISTED
+        partial = {"dmm": ["石倉えいみ", "山川三奈"]}
+        assert other_evidence(["愛原エレナ"], listed, wiki, partial, [], same) is None
+        titles = ["共演 愛原エレナ スペシャル"]
+        assert other_evidence(["愛原エレナ"], listed, [], official, titles, same) is CostarReason.TITLE_NAMED
+        assert other_evidence(["エレナ"], ["愛原エレナ"], [], official, titles, same) is None
+        one = ExtraCostar(FilmActor(name="愛原エレナ"), {"sougouwiki_film": "愛原エレナ"}, ("sougouwiki",))
+        adopted = (CostarStatus.ADOPTED, CostarReason.WIKI_LISTED)
+        assert judge_costar(one, backing=CostarReason.WIKI_LISTED) == adopted
+        renamed = (CostarStatus.PENDING, CostarReason.POSSIBLE_RENAME)
+        assert judge_costar(one, backing=CostarReason.WIKI_LISTED, doubt=CostarReason.POSSIBLE_RENAME) == renamed
 
     def test_single_source_doubts(self) -> None:
         def same(a: str, b: str) -> bool:

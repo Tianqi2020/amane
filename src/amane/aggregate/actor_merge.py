@@ -131,6 +131,10 @@ class ActorEntity:
     """(fork) 唯一命中的实体有身份核对已采用的资料页 (``cast_ruling`` 整份采用名单时要它); 只在给了本片番号时查."""
     birthday: str = ""
     """(fork) 唯一命中的实体的生日 (``cast_ruling`` 分两个名相同的人用); 只在给了本片番号时查."""
+    first_work: str = ""
+    """(fork) 唯一命中的实体除本片外已知最早作品日 (``YYYY-MM-DD``, ``get_actor_work_spans``); 只在给了本片番号时查."""
+    last_work: str = ""
+    """(fork) 同上, 已知最晚作品日."""
 
 
 def settle_by_film_pages(

@@ -27,7 +27,12 @@ from ...aggregate.actor_merge import (
     name_keys,
 )
 from ...aggregate.rescue import MIN_COSTAR_GROUPS, CostarIdentity, CostarReason, judge_costar
-from ...aggregate.single_source import official_names_by_source, single_source_doubt  # (fork)
+from ...aggregate.single_source import (  # (fork)
+    off_era,
+    official_names_by_source,
+    other_evidence,
+    single_source_doubt,
+)
 from ...aggregate.stale import current_sources
 from ...crawlers.cast_names import cast_roster_scope, clean_cast_names, costar_display_name  # (fork)
 from ...crawlers.models import FilmActor
@@ -164,15 +169,14 @@ class CostarRejudger(RowRejudger):
             groups=tuple(row.groups),
             ambiguous=row.reason == CostarReason.IDENTITY_AMBIGUOUS,
         )
-        official_listed, doubt = await self._single_source_context(row, meta, listed)  # (fork)
+        context = await self._single_source_context(row, meta, listed, CostarIdentity(verdict))  # (fork)
         status, why = judge_costar(
             extra,
             CostarIdentity(verdict),
             confirmed_by=sites,
             ts_signal=await self._ts_signal(row, meta),
             ts_film=self._ts_film(meta),
-            official_listed=official_listed,
-            doubt=None if official_listed else doubt,
+            **context,
         )
         if str(status) == CostarStatus.ADOPTED.value:  # 聚合模块自带一个同值枚举
             return RejudgeOutcome.NEEDS_RESCRAPE, ADOPT_REASON, None
@@ -199,13 +203,15 @@ class CostarRejudger(RowRejudger):
         return RejudgeOutcome.KEEP, "已在名单里, 名字在演员库对应多个实体, 挂哪个实体待人指认", None
 
     async def _single_source_context(
-        self, row: CostarRecord, meta: Any, listed: Sequence[str]
-    ) -> tuple[bool, CostarReason | None]:
+        self, row: CostarRecord, meta: Any, listed: Sequence[str], verdict: CostarIdentity
+    ) -> dict[str, Any]:
         """(fork) 与刮削同一口径: 本片有没有官方名单, 这个单一来源的署名有没有认错人 / 曾用名的疑点 (清单 B-23)."""
-        lists = [
-            [str(a.get("name") if isinstance(a, Mapping) else a) for a in snap.get("actors") or []]
-            for snap in self._web_snapshots(meta)
+        keyed = [
+            (key, [str(a.get("name") if isinstance(a, Mapping) else a) for a in snap.get("actors") or []])
+            for key, snap in current_sources(getattr(meta, "raw", None)).items()
+            if isinstance(snap, Mapping) and key.split(":", 1)[0] != NFO_SOURCE
         ]
+        titles = [str(snap["title"]) for snap in self._web_snapshots(meta) if snap.get("title")]
 
         def same(a: str, b: str) -> bool:
             return a == b or bool(name_keys(a) & name_keys(b))
@@ -215,10 +221,15 @@ class CostarRejudger(RowRejudger):
         identity = await load_actor_identity(
             self._repo, [row.name, *listed], exclude_metadata_id=row.metadata_id, number=meta.number
         )
-        return (
-            has_official_list(official, listed, same),
-            single_source_doubt(row.name, listed, lists, identity, same),
-        )
+        official_listed = has_official_list(official, listed, same)
+        doubt = single_source_doubt(row.name, listed, [names for _, names in keyed], identity, same)
+        release = str(meta.release) if meta.release else None
+        return {
+            "official_listed": official_listed,
+            "doubt": doubt if not official_listed or verdict is CostarIdentity.UNKNOWN else None,
+            "off_era": off_era(identity.get(row.name), release),
+            "backing": other_evidence(list(row.written.values()), listed, keyed, official, titles, same),
+        }
 
     @staticmethod
     def _web_snapshots(meta: Any) -> list[Mapping[str, Any]]:

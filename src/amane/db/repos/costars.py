@@ -688,7 +688,14 @@ class CostarsRepoMixin(RepositoryMixinBase):
             stmt = select(CostarRecord).where(
                 col(CostarRecord.metadata_id) == metadata_id,
                 col(CostarRecord.status) == CostarStatus.ADOPTED,
-                col(CostarRecord.reason).in_((CostarReason.PROFILE_BACKED, CostarReason.SINGLE_SOURCE_NO_CONFLICT)),
+                col(CostarRecord.reason).in_(
+                    (
+                        CostarReason.PROFILE_BACKED,
+                        CostarReason.SINGLE_SOURCE_NO_CONFLICT,
+                        CostarReason.TITLE_NAMED,
+                        CostarReason.WIKI_LISTED,
+                    )
+                ),
             )
             return [row.name for row in (await session.exec(stmt)).all() if len(set(row.groups or [])) == 1]
 

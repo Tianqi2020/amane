@@ -480,3 +480,23 @@ def test_pending_costar_changes_compares_what_a_rewrite_would_leave() -> None:
     ]
     assert pending_costar_changes(rows, entries, None, {"javbus"}) == ["-甲野花子|page_counter"]
     assert pending_costar_changes(rows, entries) == ["-丙田泉|single_source", "-甲野花子|page_counter"]
+
+
+@pytest.mark.asyncio
+async def test_actor_work_spans_skip_this_film_and_nfo_lists(repo: Repository) -> None:
+    """(fork) 年代核对用的作品日期范围: 不含本片、旧 NFO 并进来的名单不算; 没有日期的不出现."""
+    cur = await repo.upsert_metadata(number="ERA-NEW", release="2026-01-01", actors=["年代花子"])
+    await repo.upsert_metadata(
+        number="ERA-1", release="2015-03-01", actors=["年代花子"], field_sources={"actors": "javdb"}
+    )
+    await repo.upsert_metadata(
+        number="ERA-2", release="2017-05-02", actors=["年代花子"], field_sources={"actors": "javdb"}
+    )
+    await repo.upsert_metadata(
+        number="ERA-3", release="2001-01-01", actors=["年代花子"], field_sources={"actors": "local_nfo"}
+    )
+    async with repo._session() as session:
+        actor = (await session.exec(select(Actor).where(Actor.name == "年代花子"))).one()
+    assert actor.id and cur.id
+    found = await repo.get_actor_work_spans([actor.id], exclude_metadata_id=cur.id, number="ERA-NEW")
+    assert found == {actor.id: ("2015-03-01", "2017-05-02")}
