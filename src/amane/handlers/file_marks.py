@@ -276,7 +276,10 @@ async def _update_one(
     # 分辨率按当前 VR 状态现算: 标签手动编辑等路径不会重算存的列.
     definition = await sync_effective_definition(repo, media, is_vr=is_vr)
     # 水印相位与整理同源: 中字取生效值 (判为中文的外挂字幕), 分辨率换成有效值 (实测优先).
-    file_info = media_file_info(media.path, has_subtitle=media.has_subtitle, mosaic=media.mosaic)
+    content_type = metadata.content_type if metadata is not None else None
+    file_info = media_file_info(
+        media.path, has_subtitle=media.has_subtitle, mosaic=media.mosaic, content_type=content_type
+    )
     file_info = replace(file_info, definition=definition)
 
     linked = normalize_link_template(library.link_template) is not None
@@ -351,7 +354,9 @@ async def auto_marks_ineligible_reason(repo: Repository, media: MediaFile, libra
     nfo_path: Path | None = None
     if metadata is not None:
         try:
-            file_info = media_file_info(media.path, has_subtitle=media.has_subtitle, mosaic=media.mosaic)
+            file_info = media_file_info(
+                media.path, has_subtitle=media.has_subtitle, mosaic=media.mosaic, content_type=metadata.content_type
+            )
             nfo_path = (await render_companion_paths(repo, metadata, library, video, file_info, None)).nfo
         except ValueError:
             nfo_path = None  # 渲染失败时退回视频旁的口径, 与 _update_one 一致

@@ -752,12 +752,21 @@ def file_phase_from_path(path: str | Path) -> FilePhase:
     )
 
 
-def media_file_info(path: str | Path, *, has_subtitle: bool, mosaic: Mosaic | None) -> FileInfo:
+def effective_mosaic(mosaic: Mosaic | None, content_type: ContentType | None) -> Mosaic | None:
+    """(fork) 有码番号上只标了「无码」(没写流出) 的按破解: 无码只指番号本来无码. 与查重的版本口径一致."""
+    if mosaic is Mosaic.UNCENSORED and content_type is ContentType.CENSORED:
+        return Mosaic.CRACKED
+    return mosaic
+
+
+def media_file_info(
+    path: str | Path, *, has_subtitle: bool, mosaic: Mosaic | None, content_type: ContentType | None
+) -> FileInfo:
     """(fork) 已入库文件的解析结果: 马赛克标记取库里记的 (``MediaFile.mosaic``), 不从当时的路径解析.
 
     整理按模板改名后路径里不再带版本标记, 只看路径会在重写角标 / NFO 时把版本丢掉.
     """
-    return replace(parse_file_info(path, has_subtitle=has_subtitle), mosaic=mosaic)
+    return replace(parse_file_info(path, has_subtitle=has_subtitle), mosaic=effective_mosaic(mosaic, content_type))
 
 
 def shows_uncensored(mosaic: Mosaic | None, content_type: ContentType | None) -> bool:

@@ -606,6 +606,45 @@ async def test_organize_stamps_the_source_folder_version(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("number", "mosaic"), [("MIDV-123", Mosaic.CRACKED), ("HEYZO-1234", Mosaic.UNCENSORED)], ids=["有码", "无码"]
+)
+async def test_organize_uncensored_in_the_file_name(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, number: str, mosaic: Mosaic
+) -> None:
+    """文件名写「无码」: 有码番号按破解 (角标、记在文件上的版本), 无码番号仍是无码."""
+    lib_root = tmp_path / "lib"
+    src_dir = lib_root / "incoming"
+    src_dir.mkdir(parents=True)
+    src = src_dir / f"{number}-无码.mp4"
+    src.write_bytes(b"video")
+
+    lib = await repo.create_library(name="t", path=str(lib_root), write_nfo=False, video_template="{number}.{ext}")
+    assert lib.id is not None
+    meta = await repo.upsert_metadata(number=number, thumb_urls=["https://s/t.jpg"])
+    assert meta.id is not None
+    media = await repo.create_media_file(
+        lib.id, path=str(src), number=number, status=MediaFileStatus.SCRAPED, metadata_id=meta.id
+    )
+    assert media.id is not None
+
+    config = HotSettings(watermark=WatermarkConfig(enabled=True, scale=0.2, targets=list(WatermarkTarget)))
+    with patch(
+        "amane.handlers.file.apply_cover_watermarks_from_info", wraps=apply_cover_watermarks_from_info
+    ) as watermark:
+        org = OrganizeHandler(
+            repo, config, resource_store, web_client=cast("WebClient", _FakeImageClient()), watermark_dir=tmp_path
+        )
+        result = await org.handle(OrganizePayload(library_id=lib.id, path=str(src_dir)))
+    assert result.result is not None
+    assert (result.result.organized, result.result.failed) == (1, 0)
+    assert watermark.call_args_list
+    assert {call.args[1].mosaic for call in watermark.call_args_list} == {mosaic}
+    moved = await repo.get_media_file(media.id)
+    assert moved is not None and moved.mosaic is mosaic
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_organize_does_not_trash_blacklisted(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:

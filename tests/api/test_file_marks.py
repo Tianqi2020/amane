@@ -305,6 +305,7 @@ PHASE_CASES: list[tuple[str, dict[str, Any], str, dict[str, Any]]] = [
     ("subtitle-in-name", {}, "ABC-123-C.mp4", {"subtitle": True}),
     ("cracked", {}, "ABC-123-U.mp4", {"mosaic": Mosaic.CRACKED}),
     ("leaked", {}, "ABC-123-流出.mp4", {"mosaic": Mosaic.LEAKED}),
+    ("uncensored-name-on-censored", {}, "ABC-123-无码.mp4", {"mosaic": Mosaic.CRACKED}),
     ("uncensored-cracked-subtitle", {}, "ABC-123-UC.mp4", {"mosaic": Mosaic.CRACKED, "subtitle": True}),
     ("definition-from-name", {}, "ABC-123-1080p.mp4", {"definition": "1080p"}),
     ("uncensored-content", {"content_type": ContentType.UNCENSORED}, "ABC-123.mp4", {}),

@@ -103,6 +103,7 @@ from ..parsing import (
     ContentType,
     FileInfo,
     Mosaic,
+    effective_mosaic,
     frame_rate_label,
     media_file_info,
     nfo_definition_label,
@@ -353,7 +354,9 @@ async def _carry_over_subtitles(
             return
         target = dest_library if dest_library is not None else source_library
         # 与正常整理同口径: 按源路径解析文件信息, 分辨率取有效值; 模板里的 {def?} 等依赖它.
-        file_info = media_file_info(str(source), has_subtitle=media.has_subtitle, mosaic=media.mosaic)
+        file_info = media_file_info(
+            str(source), has_subtitle=media.has_subtitle, mosaic=media.mosaic, content_type=metadata.content_type
+        )
         file_info = replace(file_info, definition=await sync_effective_definition(repo, media, is_vr=metadata.vr))
         actor_genders = await repo.get_film_actor_genders(metadata)
         paths = resolve_paths(
@@ -914,7 +917,9 @@ async def companion_targets(
 ) -> CompanionTargets:
     """影片现在的位置上附属文件各写到哪."""
     definition = await sync_effective_definition(repo, media, is_vr=metadata.vr)
-    file_info = media_file_info(media.path, has_subtitle=media.has_subtitle, mosaic=media.mosaic)
+    file_info = media_file_info(
+        media.path, has_subtitle=media.has_subtitle, mosaic=media.mosaic, content_type=metadata.content_type
+    )
     file_info = replace(file_info, definition=definition)
     actor_genders = await repo.get_film_actor_genders(metadata)
 
@@ -1344,7 +1349,12 @@ async def apply_file_operations(
     ext = Path(media_file.path).suffix.lstrip(".")
     # 分辨率取有效值 (实测优先, 回退文件名标记), {def?}、分辨率水印与 NFO 同口径.
     definition = await sync_effective_definition(repo, media_file, is_vr=metadata.vr)
-    file_info = media_file_info(media_file.path, has_subtitle=media_file.has_subtitle, mosaic=media_file.mosaic)
+    file_info = media_file_info(
+        media_file.path,
+        has_subtitle=media_file.has_subtitle,
+        mosaic=media_file.mosaic,
+        content_type=metadata.content_type,
+    )
     file_info = replace(file_info, definition=definition)
     file_info = await _with_folder_version(media_file, metadata.content_type, library.trailer_pattern, file_info)
     actor_genders = await repo.get_film_actor_genders(metadata)
@@ -1455,7 +1465,8 @@ async def _with_folder_version(
 async def record_nfo_version_as_mosaic(
     repo: Repository, media: MediaFile, content_type: ContentType | None, trailer_pattern: str | None
 ) -> None:
-    """整理前把这份文件的版本记进 ``MediaFile.mosaic``: 源 NFO 里标的 (流出 / 破解 / 无码), 没有则片源文件夹设置定的.
+    """整理前把这份文件的版本记进 ``MediaFile.mosaic``: 源 NFO 里标的 (流出 / 破解 / 无码), 没有则片源文件夹设置定的,
+    再没有则是文件名上的 (原来记的).
 
     整理按模板改名、移出片源文件夹, 版本只存在于 NFO 或片源文件夹时, 不先记下来整理后查重就把它当普通版.
     必须在移动之前 (移动后读不到源 NFO); 提前写还有个好处: 之后中断也不会丢.
@@ -1463,20 +1474,16 @@ async def record_nfo_version_as_mosaic(
     """
     if media.id is None:
         return
-    mosaic = await asyncio.to_thread(nfo_mosaic, Path(media.path), trailer_pattern)
-    if mosaic is not None:
-        if media.mosaic is not None:
-            return
-        if mosaic is Mosaic.UNCENSORED and content_type is ContentType.CENSORED:
-            mosaic = Mosaic.CRACKED
-    else:
-        ruled = ruled_version(media.path, content_type)
-        if ruled is None:
-            return
-        mosaic = {DuplicateVersion.CRACKED: Mosaic.CRACKED, DuplicateVersion.LEAKED: Mosaic.LEAKED}.get(ruled)
+    marked = await asyncio.to_thread(nfo_mosaic, Path(media.path), trailer_pattern)
+    mosaic = media.mosaic
+    if marked is not None:
+        mosaic = mosaic or marked
+    elif (ruled := ruled_version(media.path, content_type)) is not None:
+        decided = {DuplicateVersion.CRACKED: Mosaic.CRACKED, DuplicateVersion.LEAKED: Mosaic.LEAKED}.get(ruled)
         # 文件夹定的是普通 / 无码: 只清掉和它矛盾的破解 / 流出标记
-        if mosaic is None and media.mosaic not in (Mosaic.CRACKED, Mosaic.LEAKED):
-            return
+        if decided is not None or mosaic in (Mosaic.CRACKED, Mosaic.LEAKED):
+            mosaic = decided
+    mosaic = effective_mosaic(mosaic, content_type)
     if mosaic is media.mosaic:
         return
     await repo.update_media_file(media.id, mosaic=mosaic)

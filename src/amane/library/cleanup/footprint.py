@@ -304,7 +304,12 @@ def _render_products(
             metadata,
             source,
             file_info=replace(
-                media_file_info(item.path, has_subtitle=item.has_subtitle, mosaic=item.mosaic),
+                media_file_info(
+                    item.path,
+                    has_subtitle=item.has_subtitle,
+                    mosaic=item.mosaic,
+                    content_type=metadata.content_type,
+                ),
                 definition=item.definition,
             ),
             safe_dirs=None,

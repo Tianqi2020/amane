@@ -121,7 +121,9 @@ async def planned_video(repo: Repository, media: MediaFile, metadata: Metadata) 
             target,
             metadata,
             ext=source.suffix.lstrip("."),
-            file_info=media_file_info(media.path, has_subtitle=media.has_subtitle, mosaic=media.mosaic),
+            file_info=media_file_info(
+                media.path, has_subtitle=media.has_subtitle, mosaic=media.mosaic, content_type=metadata.content_type
+            ),
             source_path=source,
             safe_dirs=None,
             actor_genders=await repo.get_film_actor_genders(metadata),

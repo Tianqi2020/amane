@@ -207,7 +207,9 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
     async def _nfo_path(self, media: MediaFile, metadata: Metadata, library: Library) -> Path | None:
         """按整理模板算出的 NFO 路径; 渲染失败时退回视频旁的口径."""
         video = Path(media.path)
-        file_info = media_file_info(media.path, has_subtitle=media.has_subtitle, mosaic=media.mosaic)
+        file_info = media_file_info(
+            media.path, has_subtitle=media.has_subtitle, mosaic=media.mosaic, content_type=metadata.content_type
+        )
         try:
             genders = await self._repo.get_film_actor_genders(metadata)
             return resolve_companion_paths(

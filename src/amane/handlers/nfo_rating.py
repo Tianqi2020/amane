@@ -71,7 +71,9 @@ async def _update_one(
     # 渲染失败时 NFO 退回视频旁口径, 与更新文件标记一致.
     paths: ResolvedPaths | None = None
     path_error: str | None = None
-    file_info = media_file_info(media.path, has_subtitle=media.has_subtitle, mosaic=media.mosaic)
+    file_info = media_file_info(
+        media.path, has_subtitle=media.has_subtitle, mosaic=media.mosaic, content_type=metadata.content_type
+    )
     file_info = replace(file_info, definition=media.definition)
     try:
         paths = await render_companion_paths(repo, metadata, library, video, file_info, safe_dirs)
