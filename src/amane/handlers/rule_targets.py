@@ -11,6 +11,8 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapp
 from datetime import date, timedelta
 from typing import TYPE_CHECKING
 
+from parsel import Selector
+
 from ..aggregate.actor_identity import (
     PAGE_MIXED,
     PASSIVE_SITES,
@@ -23,6 +25,7 @@ from ..aggregate.actor_identity import (
     is_unnamed_page,
 )
 from ..aggregate.actor_merge import ACTOR_MIN_INDEPENDENT_SOURCES, NON_INDEPENDENT_SITES, site_group
+from ..aggregate.actor_overview_pick import is_thin_overview
 from ..aggregate.actor_unverified import ChainKind, other_owner_birthday, unbacked_generic_chain
 from ..aggregate.birthday_precision import table_from_entries
 from ..aggregate.birthday_slip import EARLY_DAY_SITES, days_apart
@@ -47,6 +50,7 @@ from ..aggregate.unmask import (
 from ..config import HotSettings
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.actor.avbase_credits import label_alias
+from ..crawlers.actor.minnano_overview import parse_minnano_overview
 from ..crawlers.editions import EditionKind
 from ..crawlers.models import FilmActor, MediaMetadata
 from ..db.actor_person import locked_fields_of
@@ -59,6 +63,8 @@ from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
 from ..parsing.bio_text import not_intro_tagline
 from ..sources.reparse_actor import OLD_FILM_LIST_CAP
 from ..utils.name_key import match_key
+from ..utils.text import normalize_long_text
+from .actor_alias_clean import stored_minnano_page
 from .actor_borrowed_name import DECLINE_PREFIX, PAGE_ONLY_MARKER, co_listed_films, stored_borrowed
 from .actor_cast_namesake import NamesakeVote, lookalike_ids, miscredit_merge, namesake_votes
 from .actor_stage_name import StageNameUpdater
@@ -490,6 +496,22 @@ async def _held_pages_with_works(repo: Repository, actor_ids: Sequence[int]) -> 
     return found
 
 
+async def _changed_minnano_overviews(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 留存的 minnano 演员页按现行规则取出的简介与库里快照记的不同的; 或库里正用着不成介绍的 minnano 简介的."""
+    found: set[int] = set()
+    for actor in await repo.get_actors(actor_ids):
+        snapshot = (actor.raw or {}).get(SiteName.MINNANO.value)
+        if actor.id is None or not isinstance(snapshot, dict):
+            continue
+        if (page := await stored_minnano_page(actor.id, actor.raw)) is None:
+            continue
+        now = parse_minnano_overview(Selector(text=page))
+        thin_in_use = actor.field_sources.get("overview") == SiteName.MINNANO.value and is_thin_overview(actor.overview)
+        if thin_in_use or normalize_long_text(now) != normalize_long_text(snapshot.get("overview")):
+            found.add(actor.id)
+    return found
+
+
 async def _alias_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     notices = await repo.actors_with_overview_notices(actor_ids)  # 同一条登记: 简介要按现行清理重出
     return await repo.actors_with_fillable_alias_pages(actor_ids) | notices
@@ -901,6 +923,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-page-film-entries": _numbers_only_additions,
     "actor-sole-source-profile": _held_pages_with_works,
     "actor-name-tagline": _non_intro_taglines,
+    "actor-minnano-overview-keep": _changed_minnano_overviews,
 }
 
 

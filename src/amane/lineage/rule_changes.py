@@ -497,6 +497,16 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         affected_only=True,
     ),
     RuleChange(
+        id="actor-minnano-overview-keep",
+        title="minnano 简介只去掉评论和猜测, 其余照原文保留",
+        effective_at=datetime(2026, 12, 27, 21, 30, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+        note="按留存的演员页原文重新取简介, 不联网; 简介变了的会重译",
+    ),
+    RuleChange(
         id="actor-sole-source-profile",
         title="单一来源演员资料页不是占位、没有冲突就采用; 只靠短名对上的不算, 标题零重合只进待审",
         effective_at=datetime(2026, 12, 27, 18, 10, tzinfo=UTC),

@@ -1,6 +1,6 @@
-"""(fork) 旧的 minnano 快照没有简介 (那时还不取演员页的经历区块): 按第一层留存的演员页原文补上, 不发请求.
+"""(fork) 旧的 minnano 快照没有简介 (那时还不取演员页的简介区块): 按第一层留存的演员页原文补上, 不发请求.
 
-没有留存页的演员要等下一次真取到演员页才有. 聚合时没有站给值的字段保留库里现值, 所以页面不再算有经历 (tmdb 是空白模板, 见
+没有留存页的演员要等下一次真取到演员页才有. 聚合时没有站给值的字段保留库里现值, 所以页面不再给得出简介 (minnano 只剩评论与猜测, tmdb 是空白模板, 见
 ``parsing/bio_template.py``) 时, 库里取自它的简介在这里撤回.
 """
 
@@ -61,7 +61,7 @@ async def withdraw_emptied_overview(
         actor_id=actor.id,
         target="overview",
         new_value=None,
-        reason=f"{site} 页面上没有经历, 简介撤回",
+        reason=f"{site} 页面上没有可用的简介, 撤回",
         evidence={"source": site, "fallback": None},
         new_source=None,
         sync_source=True,

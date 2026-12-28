@@ -72,7 +72,7 @@ from .actor_identity_rules import (
     judge_unsettled_source,
     profile_field_count,
 )
-from .actor_overview_pick import prefer_wiki_overview  # (fork)
+from .actor_overview_pick import prefer_wiki_overview, skip_thin_minnano  # (fork)
 from .actor_profile_fix import PROFILE_KEYS, sane_profile
 from .birthday_precision import PlaceholderTable
 from .birthday_slip import (  # (fork)
@@ -2754,6 +2754,7 @@ def merge_actor_checked(
         profile_sites=cast("list[SiteName]", sites_profile),
         image_sites=cast("list[SiteName]", sites_image),
     )
+    skip_thin_minnano(out, kept, sites_profile)  # (fork)
     prefer_wiki_overview(out, {site: kept[site] for site in sites_profile if site not in fill})  # (fork)
 
     for site, meta in profiles.items():  # (fork) 原始数据不因判定 / 换算而删改: 快照照旧记页面原值
