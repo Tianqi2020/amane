@@ -20,6 +20,7 @@ import unicodedata
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
+from types import MappingProxyType
 
 from .editions import SPECIAL_SUFFIXES, special_title
 from .work_number import canonical_number, limited_edition_numbers
@@ -271,6 +272,29 @@ def editions_of(found: Mapping[str, Edition]) -> dict[str, list[tuple[str, Editi
         if edition.base is not None:
             grouped.setdefault(edition.base, []).append((number, edition))
     return grouped
+
+
+def edition_bases(entries: Iterable[CatalogEntry]) -> Mapping[str, str]:
+    """(fork) 清单里不算独立作品的番号 -> 它所属的基础番号 (都是规范写法); 与 ``other_edition_numbers`` 同口径.
+
+    拆不出基础番号的 (只凭【数量限定】一类标记认出) 不在结果里; 基础番号本身又是某作品的其它形态时一直追到最底层."""
+    return _edition_bases(tuple(entries))
+
+
+@lru_cache(maxsize=4096)
+def _edition_bases(rows: tuple[CatalogEntry, ...]) -> Mapping[str, str]:
+    direct = {number: e.base for number, e in classify_editions(rows).items() if e.base is not None}
+    for number in limited_edition_numbers(row.number for row in rows):
+        letters, _, digits = number.partition("-")
+        direct.setdefault(number, f"{letters[2:]}-{digits}")  # DK / TK: 去掉这两个字母就是基础番号
+    out: dict[str, str] = {}
+    for number, base in direct.items():
+        seen = {number}
+        while base in direct and base not in seen:
+            seen.add(base)
+            base = direct[base]
+        out[number] = base
+    return MappingProxyType(out)
 
 
 def other_edition_numbers(entries: Iterable[CatalogEntry]) -> frozenset[str]:

@@ -5108,6 +5108,13 @@
         "ignore": "Skip (not asked again until cleared from the history)",
         "confirm": "OK"
       },
+      "confirmAll": {
+        "title": "Sync all differences to the account?",
+        "add": "Will be added on the account: owned {{owned}}, watched {{watched}}, wanted {{wanted}}",
+        "remove": "Will be removed from the account: watched {{watched}}, wanted {{wanted}}",
+        "note": "Owned marks on the account are never removed; numbers follow the differences listed now",
+        "confirm": "Sync to account"
+      },
       "done": "Recorded {{recorded}}, of which {{pending}} will be written on the next sync",
       "notApplicable_one": "{{count}} did not fit this action and was not recorded",
       "notApplicable_other": "{{count}} did not fit this action and were not recorded",

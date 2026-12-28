@@ -66,7 +66,7 @@ const FacetPosterCard = memo(function FacetPosterCard({
             marks={{
               favorite: facet.is_favorite && { label: t("favorite.filterYes") },
               films: {
-                label: `${countText(facet.count, facet.series_total)}${
+                label: `${countText(facet.count, facet.series_owned, facet.series_total)}${
                   facet.inactive ? ` · ${t("browse.inactiveSeries")}` : ""
                 }`,
               },

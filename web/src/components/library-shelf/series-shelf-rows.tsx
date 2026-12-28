@@ -95,7 +95,7 @@ function SeriesShelfRow({
           <ShownName kind="series" name={row.name} />
         </Title>
         <Text size="sm" c="dimmed" style={{ whiteSpace: "nowrap" }}>
-          {countText(row.count, row.total_works)}
+          {countText(row.count, row.owned_works, row.total_works)}
           {row.studio ? (
             <>
               {" · "}

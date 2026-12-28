@@ -41,7 +41,7 @@ function FacetChip({ kind, facet }: { kind: CatalogKind; facet: FacetResponse })
         )}
         <ShownName kind={kind} name={facet.name} /> {/* (fork) 名称中文版 */}
         <Text span c="dimmed" size="xs" ml={4}>
-          ({countRatio(facet.count, facet.series_total)})
+          ({countRatio(facet.count, facet.series_owned, facet.series_total)})
         </Text>
       </Badge>
     </Link>

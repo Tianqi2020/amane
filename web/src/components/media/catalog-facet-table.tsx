@@ -89,7 +89,9 @@ const CatalogFacetRow = memo(function CatalogFacetRow({
         </Link>
       </Table.Td>
       <Table.Td>
-        <Badge variant="light">{countRatio(facet.count, facet.series_total)}</Badge>
+        <Badge variant="light">
+          {countRatio(facet.count, facet.series_owned, facet.series_total)}
+        </Badge>
         <InactiveSeriesBadge inactive={facet.inactive} />
       </Table.Td>
       <Table.Td>

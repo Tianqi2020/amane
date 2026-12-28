@@ -863,5 +863,8 @@ async def test_series_totals_and_latest_covers(client: AsyncClient, repo: Reposi
     assert facets == {series_id: item["counts"]["total"], unresolved_id: None}
     single = (await client.get(f"facets/series/{series_id}")).json()
     assert single["series_total"] == item["counts"]["total"]
-    shelf = {r["id"]: r["total_works"] for r in (await client.get("series-shelf")).json()["items"]}
-    assert shelf == facets
+    shelf = (await client.get("series-shelf")).json()["items"]
+    assert {r["id"]: r["total_works"] for r in shelf} == facets
+    owned = item["counts"]["owned"]
+    assert single["series_owned"] == owned and single["series_owned"] <= single["series_total"]
+    assert {r["id"]: r["owned_works"] for r in shelf} == {series_id: owned, unresolved_id: None}

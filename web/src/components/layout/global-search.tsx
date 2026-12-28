@@ -263,7 +263,7 @@ function SearchBox({
                       aside={
                         item.series_total
                           ? t("metadata:browse.countOfTotal", {
-                              count: item.count,
+                              count: item.series_owned ?? 0,
                               total: item.series_total,
                             })
                           : t("metadata:search.globalCount", { count: item.count })

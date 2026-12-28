@@ -14,7 +14,7 @@ from amane.db.repos import RemoteRow
 from amane.db.repos.downloads import JL_NONE, JL_PENDING_ADD, JL_PENDING_REMOVE, JL_PREEXISTING, STATUS_ACTIVE
 from amane.downloads.service import DownloadService
 from amane.javlibrary_sync.diffs import DiffAction, DiffCategory
-from amane.javlibrary_sync.review import decide, local_state, review
+from amane.javlibrary_sync.review import AccountWrites, decide, local_state, review, sync_all_writes
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -155,6 +155,24 @@ async def test_bulk_to_cloud_never_unmarks_owned(repo: Repository) -> None:
 
     assert (result.recorded, result.not_applicable) == (0, 1)
     assert await _categories(repo) == {("CLOUD-001", C.OWNED_CLOUD_ONLY)}
+
+
+async def test_sync_all_preview_matches_what_the_decision_queues(repo: Repository) -> None:
+    """确认框的部数: 同一部落在两类里只数一次, 账号的「已拥有」只加不撤."""
+    await _video(repo, "HAVE-001")  # 账号想要、本地已拥有: 加拥有 (也在「本地拥有账号没标」里, 只数一次), 撤想要
+    await _service(repo).add(["WANT-002"], "manual", jl_override=JL_NONE)  # 本地想要、账号没标
+    await repo.javlibrary_remote_replace(
+        [
+            RemoteRow("HAVE-001", wanted=True),
+            RemoteRow("SEEN-003", watched=True),
+            RemoteRow("MORE-004", wanted=True),
+            RemoteRow("OWN-005", owned=True),
+        ]
+    )
+
+    writes = sync_all_writes((await review(repo, include_skipped=True)).rows)
+
+    assert writes == AccountWrites(owned_add=1, wanted_add=1, watched_remove=1, wanted_remove=2)
 
 
 async def test_ignore_is_remembered_until_cleared(repo: Repository) -> None:

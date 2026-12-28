@@ -63,12 +63,23 @@ class DiffItem(BaseModel):
     actions: list[DiffAction] = Field(description="这一类能选的动作")
 
 
+class AccountWriteCounts(BaseModel):
+    """「全部差异 + 本地同步到账号」会在账号上改的部数 (不受类别筛选影响)."""
+
+    owned_add: int
+    watched_add: int
+    wanted_add: int
+    watched_remove: int
+    wanted_remove: int
+
+
 class DiffListResponse(BaseModel):
     cloud_read_at: datetime | None = Field(description="空 = 还没读过账号, 此时没有差异可比")
     items: list[DiffItem]
     total: int = Field(description="当前筛选下的条数")
     counts: dict[DiffCategory, int] = Field(description="各类的条数")
     pending_total: int = Field(description="已决定、等同步任务写账号的条数")
+    sync_all: AccountWriteCounts = Field(description="对全部差异选「本地同步到账号」会改什么 (确认框用)")
 
 
 class DecisionRef(BaseModel):

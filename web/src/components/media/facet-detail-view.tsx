@@ -142,7 +142,7 @@ export function FacetDetailView({
         }
         count={
           facet && !isUserTag
-            ? countText(facet.count, facet.series_total) +
+            ? countText(facet.count, facet.series_owned, facet.series_total) +
               (facet.inactive ? ` · ${t("browse.inactiveSeries")}` : "")
             : undefined
         }

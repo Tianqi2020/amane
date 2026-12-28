@@ -3,6 +3,7 @@
 import csv
 import io
 from collections.abc import Sequence
+from dataclasses import asdict
 from datetime import datetime, timedelta
 from typing import Annotated
 
@@ -19,10 +20,11 @@ from ...handlers import JavlibrarySyncPayload, JavlibrarySyncResult
 from ...javlibrary_sync import gateway as sync_gateway
 from ...javlibrary_sync.codes import fold_key
 from ...javlibrary_sync.diffs import ALLOWED, DiffAction, DiffCategory, Marks
-from ...javlibrary_sync.review import DiffRow, decide, review
+from ...javlibrary_sync.review import DiffRow, decide, review, sync_all_writes
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ..deps import ConfigDep, RepoDep
 from ..models.javlibrary_sync import (
+    AccountWriteCounts,
     DecisionGroup,
     DecisionHistoryResponse,
     DecisionItem,
@@ -187,6 +189,7 @@ async def javlibrary_diffs(
         total=len(rows),
         counts=counts,
         pending_total=len(await repo.javlibrary_decisions([DECISION_PENDING])),
+        sync_all=AccountWriteCounts(**asdict(sync_all_writes(found.rows))),
     )
 
 

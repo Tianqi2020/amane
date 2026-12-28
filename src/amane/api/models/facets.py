@@ -15,8 +15,10 @@ class FacetResponse(BaseModel):
     count: int
     #: 不支持收藏的分类恒为假.
     is_favorite: bool
-    #: (fork) 仅系列: 补全页上的作品总数 (「N/X 部」的 X); 没有补全数据时为空. 只在列表与单项读取时给.
+    #: (fork) 仅系列: 补全页上的正片总数 (「N/X 部」的 X); 没有补全数据时为空. 只在列表与单项读取时给.
     series_total: int | None = None
+    #: (fork) 仅系列: X 里拥有的部数 (「N/X 部」的 N, 限定版与正片合算 1); 与 ``series_total`` 同时给或同时为空.
+    series_owned: int | None = None
     #: (fork, 12-21 系列门槛) 仅系列: 还没激活 (本库只有 1 部, 「1 部, 未成系列」); 别的分类恒为假.
     inactive: bool = False
     #: (fork) 仅演员搜索: 展示名对不上搜索词时, 是靠哪个别名或中文名找到的.

@@ -89,6 +89,14 @@ async def test_diffs_decisions_history_and_clearing(client: AsyncClient, repo: R
     await _account(repo)
     body = (await client.get("javlibrary-sync/diffs")).json()
     assert body["total"] == 2 and body["counts"]["owned_cloud_only"] == 1
+    # 确认框的数字: 只撤看过; 账号拥有的不在「全部同步到账号」里
+    assert body["sync_all"] == {
+        "owned_add": 0,
+        "watched_add": 0,
+        "wanted_add": 0,
+        "watched_remove": 1,
+        "wanted_remove": 0,
+    }
     first = body["items"][0]
     assert first["number"] == "CLD-001" and first["actions"] == ["to_cloud", "want", "ignore"]
     assert first["url"].endswith("/cn/?v=javcld001")

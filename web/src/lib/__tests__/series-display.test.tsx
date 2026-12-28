@@ -13,12 +13,13 @@ import { renderAt } from "./route-harness";
 afterEach(cleanup);
 
 it.each([
-  [20, 30, "20/30"],
-  [20, null, "20"],
-  [20, undefined, "20"],
-  [20, 0, "20"],
-])("部数 %i, 总数 %s → %s", (count, total, expected) => {
-  expect(countRatio(count, total)).toBe(expected);
+  [25, 20, 30, "20/30"],
+  [25, 0, 30, "0/30"],
+  [25, null, null, "25"],
+  [25, undefined, undefined, "25"],
+  [25, 0, 0, "25"],
+])("本库 %i, 拥有 %s, 总数 %s → %s", (count, owned, total, expected) => {
+  expect(countRatio(count, owned, total)).toBe(expected);
 });
 
 describe("系列海报: 2x2", () => {
@@ -28,6 +29,7 @@ describe("系列海报: 2x2", () => {
     count: 5,
     is_favorite: false,
     series_total: 8,
+    series_owned: 3,
   };
   const cover = (mosaic: string[]): FacetCoverResponse => ({
     facet_id: 1,

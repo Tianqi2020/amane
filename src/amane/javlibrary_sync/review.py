@@ -34,9 +34,10 @@ from ..db.repos.javlibrary_diff import DECISION_DONE, DECISION_PENDING, DECISION
 from .codes import fold_key, number_key
 from .diffs import ALLOWED, CLOUD_WRITES, DiffAction, DiffCategory, DiffSubject, Marks, categories
 from .evidence import deleted_numbers
+from .plan import StateKind
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Sequence
+    from collections.abc import Collection, Iterable, Sequence
 
     from ..db.repos import DecisionRow, RemoteRow
     from ..db.repository import Repository
@@ -237,6 +238,55 @@ class _Notes:
 
 
 @dataclass(frozen=True, slots=True)
+class AccountWrites:
+    """「全部 + 同步到账号」会在账号上加、撤的部数 (界面二次确认用). 账号上的「已拥有」只会加, 不会撤."""
+
+    owned_add: int = 0
+    watched_add: int = 0
+    wanted_add: int = 0
+    watched_remove: int = 0
+    wanted_remove: int = 0
+
+
+def _in_everything(row: DiffRow, action: DiffAction) -> bool:
+    """「全部」带不带这一行: 撤账号的「已拥有」要逐条或整类明确选."""
+    return not (action is DiffAction.TO_CLOUD and row.category is DiffCategory.OWNED_CLOUD_ONLY)
+
+
+def sync_all_writes(rows: Iterable[DiffRow]) -> AccountWrites:
+    """``rows`` 是当前差异; 忽略过的不算 (「全部」不带它们). 按番号计, 同一部落在两类里只数一次."""
+    found: dict[tuple[StateKind, bool], set[str]] = {}
+    for row in rows:
+        if (
+            row.skipped
+            or DiffAction.TO_CLOUD not in ALLOWED[row.category]
+            or not _in_everything(row, DiffAction.TO_CLOUD)
+        ):
+            continue
+        writes: list[tuple[StateKind, bool]] = []
+        write = CLOUD_WRITES.get((row.category, DiffAction.TO_CLOUD))
+        if write is not None and not (row.category is DiffCategory.WANTED_CLOUD_OWNED and row.cloud.owned):
+            writes.append(write)
+        if row.category in {DiffCategory.WANTED_CLOUD_ONLY, DiffCategory.WANTED_CLOUD_OWNED}:
+            writes.append((StateKind.WANTED, False))
+        elif row.category is DiffCategory.WANTED_LOCAL_ONLY:
+            writes.append((StateKind.WANTED, True))
+        for key in writes:
+            found.setdefault(key, set()).add(fold_key(row.number))
+
+    def size(kind: StateKind, add: bool) -> int:
+        return len(found.get((kind, add), ()))
+
+    return AccountWrites(
+        owned_add=size(StateKind.OWNED, True),
+        watched_add=size(StateKind.WATCHED, True),
+        wanted_add=size(StateKind.WANTED, True),
+        watched_remove=size(StateKind.WATCHED, False),
+        wanted_remove=size(StateKind.WANTED, False),
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class DecisionResult:
     batch_id: str | None = None
     recorded: int = 0
@@ -266,12 +316,7 @@ async def decide(
     elif category is not None:
         current = [r for r in current if r.category is category]
     everything = items is None and category is None
-    chosen = [
-        r
-        for r in current
-        if action in ALLOWED[r.category]
-        and not (everything and action is DiffAction.TO_CLOUD and r.category is DiffCategory.OWNED_CLOUD_ONLY)
-    ]
+    chosen = [r for r in current if action in ALLOWED[r.category] and (not everything or _in_everything(r, action))]
     not_applicable = missing + len(current) - len(chosen)
     if not chosen:
         return DecisionResult(not_applicable=not_applicable)

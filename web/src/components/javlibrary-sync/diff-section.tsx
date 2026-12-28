@@ -48,6 +48,7 @@ export function DiffSection() {
   const [selected, setSelected] = useState<ReadonlyMap<string, DiffItem>>(new Map());
   const [scope, setScope] = useState<Scope>("selected");
   const [choosing, setChoosing] = useState(false);
+  const [confirmingAll, setConfirmingAll] = useState(false);
   const [choice, setChoice] = useState<DiffAction>("want");
   const [history, setHistory] = useState(false);
 
@@ -94,6 +95,7 @@ export function DiffSection() {
       }
       setSelected(new Map());
       setChoosing(false);
+      setConfirmingAll(false);
       refresh();
     },
     onError,
@@ -252,7 +254,7 @@ export function DiffSection() {
               "wanted_cloud_owned",
             ])
           }
-          onClick={() => submit("to_cloud")}
+          onClick={() => (scope === "all" ? setConfirmingAll(true) : submit("to_cloud"))}
         >
           {t("javlibrarySync.diffs.action.to_cloud")}
         </Button>
@@ -383,6 +385,36 @@ export function DiffSection() {
             ))}
           </Stack>
         </Radio.Group>
+      </FormModal>
+      <FormModal
+        opened={confirmingAll}
+        onClose={() => setConfirmingAll(false)}
+        title={t("javlibrarySync.diffs.confirmAll.title")}
+        size="simple"
+        onSubmit={() => submit("to_cloud")}
+        submitting={busy}
+        submitLabel={t("javlibrarySync.diffs.confirmAll.confirm")}
+      >
+        {data && (
+          <Stack gap="xs">
+            <Text size="sm">
+              {t("javlibrarySync.diffs.confirmAll.add", {
+                owned: data.sync_all.owned_add,
+                watched: data.sync_all.watched_add,
+                wanted: data.sync_all.wanted_add,
+              })}
+            </Text>
+            <Text size="sm">
+              {t("javlibrarySync.diffs.confirmAll.remove", {
+                watched: data.sync_all.watched_remove,
+                wanted: data.sync_all.wanted_remove,
+              })}
+            </Text>
+            <Text size="xs" c="dimmed">
+              {t("javlibrarySync.diffs.confirmAll.note")}
+            </Text>
+          </Stack>
+        )}
       </FormModal>
       <HistoryModal opened={history} onClose={() => setHistory(false)} onChanged={refresh} />
     </Stack>

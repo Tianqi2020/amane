@@ -145,7 +145,7 @@ export function SeriesShelfTable({
                 </Link>
               </Table.Td>
               <Table.Td ta="right" ff="monospace">
-                {countRatio(row.count, row.total_works)}
+                {countRatio(row.count, row.owned_works, row.total_works)}
               </Table.Td>
               <Table.Td visibleFrom="md">
                 {row.studio ? <ShownName kind="studio" name={row.studio} /> : null}

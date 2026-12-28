@@ -8,9 +8,10 @@ import pytest
 
 from amane.config.manager import SeriesShelfConfig
 from amane.crawlers.models import SeriesWork
+from amane.db.cloud115_models import Cloud115File
 from amane.db.discard import DiscardRecord
 from amane.db.models import FacetKind, SortOrder
-from amane.db.repos import SeriesShelfSort
+from amane.db.repos import SeriesProgress, SeriesShelfSort
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -43,12 +44,65 @@ async def test_totals_match_the_completion_page(repo: Repository) -> None:
     await repo.apply_series_works(shared, [*works, SeriesWork(number="TKA-2", title="限定版", release="2026-01-01")])
     ids = [await _series_id(repo, name) for name in ("甲", "乙", "丙", "丁")]
 
-    totals = await repo.series_catalog_totals(ids)
+    totals = {i: p.total for i, p in (await repo.series_catalog_progress(ids)).items()}
 
     [summary] = [s for s in await repo.list_series_catalog_summaries() if s.catalog.id == shared]
     assert summary.total >= 3
     assert totals == {ids[0]: summary.total, ids[1]: summary.total}
-    assert await repo.series_catalog_totals([]) == {}
+    assert await repo.series_catalog_progress([]) == {}
+
+
+async def _add_video(repo: Repository, number: str) -> None:
+    film = await repo.upsert_metadata(number, series="甲")
+    assert film.id is not None
+    await repo.create_media_file(1, path=f"/lib/{number}.mp4", number=number, metadata_id=film.id)
+
+
+async def _add_cloud_file(repo: Repository, number: str) -> None:
+    async with repo._write_session() as session:
+        session.add(
+            Cloud115File(
+                id=number,
+                parent_id="0",
+                path=f"/{number}.mp4",
+                name=f"{number}.mp4",
+                is_dir=False,
+                category="video",
+                match_key=number.casefold().replace("-", ""),
+            )
+        )
+        await session.commit()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_owned_counts_films_of_the_total_not_editions(repo: Repository) -> None:
+    """N 与 X 数同一批正片: 正片和它的限定版合算 1; 只有资料不算, 有资料且 115 上有才算, 弃置的照算."""
+    await repo.upsert_metadata("ABC-001", series="甲")
+    catalog_id = await _link(repo, "甲", "100")
+    numbers = [f"ABC-00{n}" for n in range(1, 8)]
+    limited = ["TKABC-001", "TKABC-002"]
+    works = [SeriesWork(number=n, title=f"标题 {n}", release="2026-01-01") for n in numbers]
+    works += [SeriesWork(number=n, title="限定版", release="2026-01-01") for n in limited]
+    await repo.apply_series_works(catalog_id, works)
+
+    await _add_video(repo, "TKABC-001")  # 只有限定版
+    await _add_video(repo, "ABC-002")  # 正片和限定版都有
+    await _add_video(repo, "TKABC-002")
+    await _add_video(repo, "abc-003")  # 只有正片 (番号大小写不敏感)
+    await repo.upsert_metadata("ABC-004", series="甲")  # 只有资料
+    await repo.upsert_metadata("ABC-005", series="甲")  # 资料 + 115
+    await _add_cloud_file(repo, "ABC-005")
+    gone = await repo.upsert_metadata("ABC-006", series="甲")  # 弃置 + 115
+    assert gone.id is not None
+    await repo.apply_metadata_discard(gone.id, DiscardRecord(), [])
+    await _add_cloud_file(repo, "ABC-006")
+    await _add_cloud_file(repo, "ABC-007")  # 115 上有但片库没有资料
+
+    series_id = await _series_id(repo, "甲")
+    progress = (await repo.series_catalog_progress([series_id]))[series_id]
+
+    assert progress == SeriesProgress(owned=5, total=7)  # 001 002 003 005 006
+    assert progress.owned <= progress.total
 
 
 async def _film(repo: Repository, number: str, release: str, *, series: str = "甲", variant: str = "") -> int:

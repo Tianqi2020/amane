@@ -11,10 +11,10 @@ from sqlmodel import col, select
 
 from ...javlibrary_sync.codes import fold_key, number_key, video_code_from_url
 from ...javlibrary_sync.plan import LibraryFilm
-from ..cloud115_models import Cloud115File
 from ..javlibrary_sync_models import JavlibrarySyncEntry, JavlibraryWantedEntry
-from ..models import MediaFile, Metadata
+from ..models import Metadata
 from .base import RepositoryMixinBase, chunks
+from .ownership import owned_evidence
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable
@@ -38,8 +38,6 @@ _JAVLIBRARY_SOURCE_URL = _usable("$.javlibrary.source_url")
 _JAVLIBRARY_AJAX_ID = _usable("$.javlibrary.ajax_id")
 _JAVLIBRARY_NUMBER = _usable("$.javlibrary.number")
 _PAGE = 2000
-#: 算「115 上有云端数据」的文件类别 (值同 ``cloud115.classify.Cloud115Category``).
-_CLOUD_CATEGORIES = ("video", "archive")
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,7 +98,8 @@ class JavlibrarySyncRepoMixin(RepositoryMixinBase):
         films: dict[str, LibraryFilm] = {}
         ajax_ids: dict[str, str] = {}
         page_numbers: dict[str, str] = {}
-        with_video, on_cloud = await self._owned_evidence()
+        async with self._session() as session:
+            with_video, on_cloud = await owned_evidence(session)
         after = 0
         while True:
             async with self._session() as session:
@@ -143,24 +142,6 @@ class JavlibrarySyncRepoMixin(RepositoryMixinBase):
                     ajax_ids[key] = ajax_id
                     page_numbers[key] = page_number
         return LibrarySyncView(films=films, ajax_ids=ajax_ids, page_numbers=page_numbers)
-
-    async def _owned_evidence(self) -> tuple[set[int], set[str]]:
-        """(有在库视频的影片 id, 115 上有视频或压缩包的番号比对键). 「生效番号」即 ``match_key``; 手动认领成空串 (不是影片) 的不算."""
-        async with self._session() as session:
-            with_video = (
-                await session.exec(select(MediaFile.metadata_id).where(col(MediaFile.metadata_id).is_not(None)))
-            ).all()
-            keys = (
-                await session.exec(
-                    select(Cloud115File.match_key).where(
-                        col(Cloud115File.is_dir).is_(False),
-                        col(Cloud115File.category).in_(_CLOUD_CATEGORIES),
-                        col(Cloud115File.match_key).is_not(None),
-                        or_(col(Cloud115File.manual_number).is_(None), col(Cloud115File.manual_number) != ""),
-                    )
-                )
-            ).all()
-        return {i for i in with_video if i is not None}, {k for k in keys if k}
 
     async def javlibrary_ledger(self) -> dict[str, LedgerEntry]:
         async with self._session() as session:

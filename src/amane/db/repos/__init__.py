@@ -85,6 +85,7 @@ from .series_catalogs import (
     SeriesCatalogDetail,
     SeriesCatalogsRepoMixin,
     SeriesCatalogSummary,
+    SeriesProgress,
     SeriesRef,
     SeriesWorkRow,
     UnresolvedSeries,
@@ -214,6 +215,7 @@ __all__ = [
     "SeriesFolderReviewsRepoMixin",
     "SeriesLinkEvidence",  # (fork)
     "SeriesOfficialNamesRepoMixin",  # (fork)
+    "SeriesProgress",
     "SeriesRef",
     "SeriesShelfRepoMixin",  # (fork)
     "SeriesShelfRow",  # (fork)

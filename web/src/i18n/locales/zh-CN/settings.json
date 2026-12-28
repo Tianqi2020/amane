@@ -5083,6 +5083,13 @@
         "ignore": "跳过 (以后不再问, 可在决定历史里清掉)",
         "confirm": "确定"
       },
+      "confirmAll": {
+        "title": "把全部差异同步到账号?",
+        "add": "账号上将加上: 拥有 {{owned}} 部、看过 {{watched}} 部、想要 {{wanted}} 部",
+        "remove": "账号上将撤掉: 看过 {{watched}} 部、想要 {{wanted}} 部",
+        "note": "账号上的「已拥有」不会撤; 部数按现在列出的差异算",
+        "confirm": "同步到账号"
+      },
       "done": "已记下 {{recorded}} 条, 其中 {{pending}} 条等同步时写账号",
       "notApplicable": "{{count}} 条用不上这个动作, 没有记录"
     },

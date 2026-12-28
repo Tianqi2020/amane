@@ -1,0 +1,53 @@
+"""(fork) 「拥有」的判定 (用户 12-28): 有在库视频 (``MediaFile`` 关联到影片), 或有资料且 115 上有视频或压缩包; 弃置的也算.
+
+JavLibrary 同步与系列部数「N/X」的 N 共用, 只在这里写查询."""
+
+from collections.abc import Collection
+
+from sqlalchemy import or_
+from sqlmodel import col, select
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from ..cloud115_models import Cloud115File
+from ..models import MediaFile
+from .base import chunks
+
+__all__ = ["owned_evidence"]
+
+#: 算「115 上有云端数据」的文件类别 (值同 ``cloud115.classify.Cloud115Category``).
+_CLOUD_CATEGORIES = ("video", "archive")
+
+
+async def owned_evidence(
+    session: AsyncSession,
+    *,
+    metadata_ids: Collection[int] | None = None,
+    cloud_keys: Collection[str] | None = None,
+) -> tuple[set[int], set[str]]:
+    """(有在库视频的影片 id, 115 上有视频或压缩包的番号比对键). 给出 ``metadata_ids`` / ``cloud_keys`` 时只查这些 (分批), 缺省全部.
+
+    115 侧「生效番号」即 ``match_key``; 手动认领成空串 (不是影片) 的不算. 115 上有而片库没有资料的番号不算拥有, 由调用方按片库条目取用."""
+    videos = select(col(MediaFile.metadata_id)).where(col(MediaFile.metadata_id).is_not(None))
+    cloud = select(col(Cloud115File.match_key)).where(
+        col(Cloud115File.is_dir).is_(False),
+        col(Cloud115File.category).in_(_CLOUD_CATEGORIES),
+        col(Cloud115File.match_key).is_not(None),
+        or_(col(Cloud115File.manual_number).is_(None), col(Cloud115File.manual_number) != ""),
+    )
+    video_stmts = (
+        [videos]
+        if metadata_ids is None
+        else [videos.where(col(MediaFile.metadata_id).in_(part)) for part in chunks(list(metadata_ids))]
+    )
+    cloud_stmts = (
+        [cloud]
+        if cloud_keys is None
+        else [cloud.where(col(Cloud115File.match_key).in_(part)) for part in chunks(list(cloud_keys))]
+    )
+    with_video: set[int] = set()
+    on_cloud: set[str] = set()
+    for stmt in video_stmts:
+        with_video.update(i for i in (await session.exec(stmt)).all() if i is not None)
+    for stmt in cloud_stmts:
+        on_cloud.update(k for k in (await session.exec(stmt)).all() if k)
+    return with_video, on_cloud
