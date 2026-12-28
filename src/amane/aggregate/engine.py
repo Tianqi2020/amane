@@ -1005,6 +1005,8 @@ class ExecutionState:
     """演员名 → 演员库里按展示名 / 别名命中的实体 (id 与已知性别); 没有演员库的场合为空."""
     primary_actors: list[str] = _f(default_factory=list)
     """合并前主选来源的原始名单 (身份审核看「演员有没有交集」用它, 不用合并后的名单)."""
+    primary_actor_source: SourceKey | None = None
+    """(fork) 合并演员名单时的主选来源."""
     actor_sources: dict[str, list[str]] = _f(default_factory=dict)
     """合并时补入的人 → 给出他的来源."""
     actor_merge_warnings: list[str] = _f(default_factory=list)
@@ -1220,22 +1222,13 @@ def _holds_split_seat(state: ExecutionState, name: str, lists: Iterable[Sequence
     return bool(others) and not any(_credit_key(n) in others for names in lists for n in names)
 
 
-def _restore_split_seats(graph: FetchGraph, state: ExecutionState) -> None:
+def _restore_split_seats(state: ExecutionState) -> None:
     """(fork) 名单来源署的混页名字不取 (``_without_mixed_credits``), 别的来源证实的另一位是补进来的, 排在末位: 放回这个来源原来写
-    那个名字的座次. 名单来源是演员字段链上第一个去掉混页名字后还有人的来源 (合并名单按它的次序起头)."""
+    那个名字的座次. 名单来源取合并时的主选 (名单按它的次序起头; 超集来源只补人), 没合并过的取名单字段的来源."""
     if not state.split_pairs:
         return
-    usable = state.usable
-    chain = (node.cache_key for node in graph.field_chains.get(MetadataField.ACTORS, []))
-    source = next(
-        (
-            key
-            for key in chain
-            if (view := usable.get(key)) is not None and any(a.gender is not ActorGender.MALE for a in view.actors)
-        ),
-        None,
-    )
-    data = state.fetched.get(source) if source is not None else None
+    source = state.primary_actor_source or state.result.field_sources.get(MetadataField.ACTORS, "").split(",")[0]
+    data = state.fetched.get(source) if source else None
     if source is None or data is None:
         return
     site = source.split(":", 1)[0]
@@ -1442,7 +1435,7 @@ async def execute_graph(
     await _rule_cast(  # (fork) 出演名单与共演待审的收尾裁定
         state, load_actor_identity, load_cast_pages, other_film, _excluded_cast(state, snapshots, other_film)
     )
-    _restore_split_seats(graph, state)  # (fork)
+    _restore_split_seats(state)  # (fork)
     _fill_foreign_only_plot(graph, state)  # (fork)
     title_chain = graph.field_chains.get(MetadataField.TITLE, [])
     _complete_truncated_title(title_chain, state, snapshots)  # (fork) 各段都取完了才比
@@ -3183,6 +3176,7 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
     }
     state.result.field_sources[field] = merged.source
     state.primary_actors = [item.name for item in merged.primary_actors]
+    state.primary_actor_source = merged.primary_source  # (fork)
     state.actor_sources = merged.added_by
     state.actor_merge_warnings = merged.warnings
     if merged.added_by:
