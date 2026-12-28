@@ -3,7 +3,8 @@
 依次 (``decide_current_name``):
 
 0. (用户 12-27, 清单 B-07) 各个名字在单人作品 (含素人; 合集、多人作品、再版 (``reissue_works``) 不算; 还没发行的预售只用来判重叠) 上的使用时间
-   (``name_usage``): 不重叠就取最新的那个名字; 有重叠就不改名, 交人审核 (可能把几个人并成了一个). 不看 avbase 有没有给出 ``current_name``, 不看生日.
+   (``name_usage``): 不重叠就取最新的那个名字; 有重叠就不改名, 交人审核 (可能把几个人并成了一个);
+   但重叠只由一部单独作品造成、最新的仍是现名时放过, 保持现名不提审核 (用户 12-28, ``lone_overlap_work``). 不看 avbase 有没有给出 ``current_name``, 不看生日.
    要改的名字像旧名重现时保持现名 (``_held_back``). 现名以外的名字只有一部单人作品、片名里它紧跟在职务或部门词后面时不算 (``_is_role_name``).
    只算展示名与别的来源组页面也记着的全名 (只有 avbase 署过的一次性化名、通用名不算). 单人作品取 avbase 演员页 (``solo_credits``) 与库里影片.
    同一名字相邻两部相隔 ``PERIOD_GAP_DAYS`` 天以内算同一段; 隔得更久是又用回来, 另算一段. 两个名字的段有交集即重叠.
@@ -59,6 +60,7 @@ from collections import defaultdict
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from functools import partial
 
 import structlog
 
@@ -84,6 +86,7 @@ __all__ = [
     "CurrentName",
     "NamePeriod",
     "decide_current_name",
+    "lone_overlap_work",
     "may_have_newer_name",
     "name_usage",
     "overlapping_periods",
@@ -163,10 +166,12 @@ def name_usage(
     works_index: WorkIndex | None = None,
     today: date | None = None,
     presales: bool = False,
+    without: str = "",
 ) -> list[NamePeriod]:
     """第 0 条: 各个名字在单人作品上的使用时间段, 按开始日期排; 参数同 ``decide_current_name``.
 
-    ``presales``: 把还没发行的预售也算上. 预售说明这个名字还在用, 只用来判重叠; 定最新的名字时不算."""
+    ``presales``: 把还没发行的预售也算上. 预售说明这个名字还在用, 只用来判重叠; 定最新的名字时不算.
+    ``without``: 当这部作品不存在 (``lone_overlap_work`` 用)."""
     avbase = snapshots.get(str(SiteName.AVBASE))
     found: list[tuple[str, str, str]] = []  # (名字, 日期, 番号)
     released = {fold_number(film.number): film.release.isoformat() for film in credits}
@@ -181,7 +186,9 @@ def name_usage(
     found.extend((film.name, film.release.isoformat(), film.number) for film in credits if film.solo and film.name)
     until = "9999" if presales else (today or datetime.now(tz=UTC).date()).isoformat()
     found = [
-        item for item in found if item[1] <= until and (works_index is None or works_index.reissue(item[2]) is None)
+        item
+        for item in found
+        if item[1] <= until and item[2] != without and (works_index is None or works_index.reissue(item[2]) is None)
     ]
     shown = _usage_key(display)
     known: dict[str, bool] = {}
@@ -230,6 +237,31 @@ def overlapping_periods(periods: Sequence[NamePeriod]) -> list[tuple[NamePeriod,
         for b in periods[i + 1 :]
         if _usage_key(a.name) != _usage_key(b.name) and a.first <= b.last and b.first <= a.last
     ]
+
+
+def lone_overlap_work(
+    snapshots: Mapping[str, ActorMetadata],
+    sougouwiki: ActorMetadata | None,
+    display: str,
+    credits: Sequence[NameCredit] = (),
+    works_index: WorkIndex | None = None,
+) -> str | None:
+    """重叠只由一部单独作品造成时返回它的番号 (用户 12-28: 放过, 不进审核, 保持现名), 否则 ``None``. 参数同 ``name_usage``.
+
+    要同时成立: 最新一段的名字是现名; 有重叠; 不在最新段里的作品中, 去掉它就没有任何重叠的只有唯一一部, 而它单独成一段."""
+    usage = partial(name_usage, snapshots, sougouwiki, display, credits, works_index)
+    everything, current = usage(presales=True), usage()
+    pairs = overlapping_periods(everything)
+    if not pairs or not current:
+        return None
+    newest = max(current, key=lambda p: p.last)
+    if _usage_key(newest.name) != _usage_key(display):
+        return None
+    numbers = {n for pair in pairs for p in pair for n in p.numbers} - set(newest.numbers)
+    fixes = [n for n in numbers if not overlapping_periods(usage(presales=True, without=n))]
+    if len(fixes) != 1 or not any(p.numbers == (fixes[0],) for p in everything):
+        return None
+    return fixes[0]
 
 
 def _usage_key(name: str) -> str:
@@ -378,7 +410,10 @@ def decide_current_name(
     ``display`` / ``official_names``: 当前展示名与官方出演者栏给这位演员署过的名字 (含括号里的写法), 用于第 3、6 条的两道护栏; ``display`` 为空不查.
     ``credits``: 库里影片对她的署名 (第 4、5 条); ``fill_only``: 不算主名票数的站."""
     if overlapping_periods(name_usage(snapshots, sougouwiki, display, credits, works_index, presales=True)):
-        return None  # 第 0 条: 时间重叠, 不改名, 由 ``handlers/actor_name_overlap.py`` 提待审
+        lone = lone_overlap_work(snapshots, sougouwiki, display, credits, works_index)
+        if lone is None:
+            return None  # 第 0 条: 时间重叠, 不改名, 由 ``handlers/actor_name_overlap.py`` 提待审
+        return CurrentName(display, f"使用时间重叠只由一部单独作品 ({lone}) 造成, 最新的仍是现名, 保持现名")
     periods = name_usage(snapshots, sougouwiki, display, credits, works_index)
     if (in_use := _latest_in_use(periods, display, snapshots, sougouwiki, credits, works_index)) is not None:
         return in_use

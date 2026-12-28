@@ -32,7 +32,7 @@ from ..aggregate.costar_gate import COMPLETE_CAST_SITES, weakly_supported
 from ..aggregate.edition_decision import evidence_snapshots, snapshot_kinds
 from ..aggregate.engine import ARCHIVE_RESCUE_SITES, EDITION_COVER_SITES
 from ..aggregate.identity import NO_POSITIVE_DIMENSION, is_legacy_mark
-from ..aggregate.latest_stage_name import may_have_newer_name, name_usage, overlapping_periods
+from ..aggregate.latest_stage_name import lone_overlap_work, may_have_newer_name, name_usage, overlapping_periods
 from ..aggregate.media_urls import is_bare_host
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..aggregate.stale import IDENTITY_MARK, retry_decision
@@ -689,7 +689,8 @@ async def _name_usage_changed(repo: Repository, actor_ids: Sequence[int]) -> set
         snapshots = trusted_snapshots(raw, {r.site: r.status for r in records})
         sougouwiki = snapshots.pop(str(SiteName.SOUGOUWIKI), None)
         credits = await repo.get_actor_name_credits(actor.id)
-        if overlapping_periods(name_usage(snapshots, sougouwiki, actor.name, credits, index, presales=True)):
+        overlapped = overlapping_periods(name_usage(snapshots, sougouwiki, actor.name, credits, index, presales=True))
+        if overlapped and lone_overlap_work(snapshots, sougouwiki, actor.name, credits, index) is None:
             found.add(actor.id)
             continue
         current = await updater.latest_name(actor.model_copy(update={"raw": raw}), sougouwiki)

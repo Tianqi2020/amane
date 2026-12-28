@@ -30,7 +30,10 @@ async def _actor(repo: Repository, solo: dict[str, list[list[str]]]) -> int:
 
 @pytest.mark.asyncio
 async def test_overlap_review_is_written_kept_and_closed(repo: Repository) -> None:
-    both = {OLD: [["2024-01-01", "ZZA-001"], ["2024-09-01", "ZZA-003"]], NEW: [["2024-05-01", "ZZA-002"]]}
+    both = {
+        OLD: [["2024-01-01", "ZZA-001"], ["2024-09-01", "ZZA-003"]],
+        NEW: [["2024-05-01", "ZZA-002"], ["2024-06-01", "ZZA-004"]],
+    }
     actor_id = await _actor(repo, both)
 
     await record_name_overlap(repo, actor_id, None)
@@ -48,3 +51,13 @@ async def test_overlap_review_is_written_kept_and_closed(repo: Repository) -> No
     await _actor(repo, {OLD: [["2022-01-01", "ZZA-001"]], NEW: [["2024-05-01", "ZZA-002"]]})
     await record_name_overlap(repo, actor_id, None)
     assert not await repo.list_actor_field_reviews(status=ActorFieldReviewStatus.PENDING)
+
+
+@pytest.mark.asyncio
+async def test_an_overlap_made_by_one_lone_work_is_not_reviewed(repo: Repository) -> None:
+    lone = {OLD: [["2024-01-01", "ZZA-001"], ["2024-09-01", "ZZA-003"]], NEW: [["2024-05-01", "ZZA-002"]]}
+    actor_id = await _actor(repo, lone)
+
+    await record_name_overlap(repo, actor_id, None)
+
+    assert not await repo.list_actor_field_reviews(actor_id=actor_id)
