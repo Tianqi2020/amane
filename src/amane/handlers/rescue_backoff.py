@@ -22,7 +22,8 @@ archive_budget, javlibrary 的 fetch_timeout; 它们本来就不计入站点健�
   每轮最多 ``BATCH`` 部; 任务队列暂停时不排;
 - 只补抓这个站 (``only_sites``) 且一律不整理 (``no_organize``).
 
-同一个定时检查每 ``CHECK_SECONDS`` 另跑一次缺项影片与演员的低优先级补问 (``handlers/online_check.py`` / ``actor_site_backfill.py``).
+同一个定时检查每 ``CHECK_SECONDS`` 另跑一次缺项影片与演员的低优先级补问 (``handlers/online_check.py`` / ``actor_site_backfill.py``);
+缺项补问开关开着时, 每一轮还做一次演员资料的空闲补抓 (``actor_site_backfill.queue_actor_idle_backfill``, 只看有没有正常优先级的刮削, 不看下面的排队上限).
 """
 
 from __future__ import annotations
@@ -44,7 +45,7 @@ from ..enums import TaskType
 from ..parsing import ContentType
 from ..rescue_permanent import is_permanent_row
 from ..sources import runtime as sources_runtime
-from .actor_site_backfill import queue_actor_gap_backfill
+from .actor_site_backfill import queue_actor_gap_backfill, queue_actor_idle_backfill
 from .budget_retry import CHALLENGE_REASONS  # (fork)
 from .models import ScrapePayload
 from .online_check import queue_online_checks
@@ -261,6 +262,9 @@ class RescueBackoffScheduler:
         """查一次: 队列暂停 / 正忙时不排, 否则排到期的补抓; 返回排了几个."""
         if self._worker_paused():
             return 0
+        await queue_actor_idle_backfill(  # (fork) 不受下面的排队上限约束: 低优先级的影片批次排着也算空闲
+            self._repo, self._get_hot(), store=sources_runtime.get_store(), sessions=self._get_sessions()
+        )
         if await self._repo.count_tasks([TaskStatus.QUEUED], [TaskType.SCRAPE]) > BUSY_QUEUED:
             return 0
         await resolve_never_asked(self._repo, self._get_hot())  # (fork) 设置中途改了也能跟上

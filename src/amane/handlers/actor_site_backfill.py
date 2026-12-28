@@ -10,6 +10,10 @@
 缺项还有站没问过的演员 (``queue_actor_gap_backfill``): 与影片补问同一条低优先通道、同一个开关与请求预算, 只点名没答复过的站
 (取到过快照或明确查无都算答复过); 每位演员每站只排一次 (请求失败的由 ``actor_retry`` 重排). DMM 官方演员档案很少补得到, 别的站都问过了才问它, 排最后.
 
+空闲补抓 (``queue_actor_idle_backfill``, 用户 12-27): 平时按需跳过的站 (``IDLE_SITES``: javdb 按需, avwiki_perfect 只填空按需) 在没有正常刮削时
+补问缺它快照的演员; 受缺项补问开关 ``scraping.online_backfill`` 管 (关掉后排着的也不发请求), 预算用法与缺项补问相同 (``SiteAllowance``),
+每位演员每站只排一次.
+
 任务不带 ``no_organize`` 以外的后继 (补抓只为填资料, 不排整理); 优先级低于失败重试. 新站存量补抓 (``queue_site_backfill``) 更低 (``SITE_BACKFILL_PRIORITY``):
 排在失败重试、成批离线重算等其它低优先任务之后.
 """
@@ -25,13 +29,15 @@ from pydantic import ValidationError
 from .. import failures
 from ..aggregate.actor_identity import identity_key
 from ..config.manager import LEGACY_SEEN_PROFILE_SITES
+from ..crawlers.actor import filter_sites_for_gender
 from ..db.actor_person import locked_fields_of
 from ..db.models import TaskStatus
 from ..db.task_group_context import as_system_origin
-from ..enums import SiteName, TaskType
+from ..enums import ActorGender, SiteName, TaskType
 from ..sources import runtime as sources_runtime
 from ..sources.actor_answers import DEFAULT_MISS_DAYS, asked_keys, load_actor_answers, miss_ttl, still_missing
 from . import backfill_run
+from .actor_fill_gate import LAZY_FILL_SITES
 from .actor_known_person import known_person_of
 from .models import ActorScrapePayload
 from .online_check import PRIORITY, SiteAllowance, daily_shares
@@ -51,6 +57,7 @@ __all__ = [
     "AVBASE_CREDIT_MARK",
     "BACKFILL_PRIORITY",
     "BASELINE_SITES",
+    "IDLE_SITES",
     "KEYED_SITES",
     "SITE_BACKFILL_PRIORITY",
     "align_site_backfill_priority",
@@ -58,6 +65,7 @@ __all__ = [
     "avbase_renamed_mark",
     "page_mark",
     "queue_actor_gap_backfill",
+    "queue_actor_idle_backfill",
     "queue_avbase_credit_backfill",
     "queue_avbase_renamed_backfill",
     "queue_page_backfill",
@@ -264,6 +272,11 @@ async def queue_avbase_renamed_backfill(repo: Repository, hot: HotSettings, *, g
     return len(ids)
 
 
+def idle_mark(actor_id: int, site: str) -> str:
+    """「空闲时已为这位演员排过这个站」的标记."""
+    return f"{IDLE_MARK}:{actor_id}:{site}"
+
+
 def page_mark(site: str, actor_id: int) -> str:
     """「为了留存原页请求过这位演员在 ``site`` 的页」的标记, 与 ``avbase_credit_mark`` 同一张表."""
     return f"{site}_page:{actor_id}"
@@ -403,6 +416,7 @@ async def queue_actor_gap_backfill(
             if site not in have
             and site not in off
             and f"{GAP_MARK}:{actor_id}:{site}" not in origins
+            and idle_mark(actor_id, site) not in origins  # 空闲补抓排过的不重复问
             and attempts.get((actor_id, site), ("", None))[0] != "miss"
             and (site not in with_id or actor_id in with_id[site])
         ]
@@ -437,4 +451,95 @@ async def queue_actor_gap_backfill(
         for site in sites:
             await repo.record_site_backfill(f"{GAP_MARK}:{actor_id}:{site}", origin="gap", actors=1, now=now)
     logger.info("actor gap backfill queued", actors=len(picked))
+    return len(picked)
+
+
+IDLE_MARK = "actor_idle"
+"""``actor_site_backfills`` 里「空闲时已为这位演员排过这个站」的标记前缀."""
+IDLE_SITES: tuple[SiteName, ...] = (SiteName.JAVDB, *sorted(LAZY_FILL_SITES))
+"""平时按需跳过、因此很多演员从没问过的资料站 (``actor_javdb_gate`` / ``actor_fill_gate``). 其它资料站新启用时整批补抓过, 不在其中."""
+NORMAL_PRIORITY = -1
+"""优先级不低于它的刮削算正常任务 (手动提交、新片与它的演员后继); 有它们在排队或运行时不做空闲补抓."""
+
+
+async def queue_actor_idle_backfill(
+    repo: Repository,
+    hot: HotSettings,
+    *,
+    store: SourcesStore | None = None,
+    sessions: SessionStore | None = None,
+    limit: int = GAP_BATCH,
+) -> int:
+    """空闲时给缺 ``IDLE_SITES`` 快照的演员各排一条只问这些站的最低优先级刮削; 返回排了几位.
+
+    缺项补问开关 ``scraping.online_backfill`` 关着时不排.
+
+    不排: 有快照的 (过期重抓另有规则)、最近一次答「没有」的、有失败重试记录的 (由 ``actor_retry`` 排)、空闲补抓或缺项补问排过的、
+    已有演员刮削在排队或运行的. 优先级 ``SITE_BACKFILL_PRIORITY``: 之后来的正常任务在工作位和限速门前都排在它前面."""
+    cfg = hot.actor_scraping
+    sites = [site for site in IDLE_SITES if site in cfg.profile_sites]
+    if not (cfg.auto_scrape and hot.scraping.online_backfill and sites):
+        return 0
+    active = [TaskStatus.QUEUED, TaskStatus.RUNNING]
+    if await repo.count_tasks(active, [TaskType.SCRAPE, TaskType.ACTOR_SCRAPE], min_priority=NORMAL_PRIORITY):
+        return 0
+    tasks = await repo.find_tasks(statuses=active, task_types=[TaskType.ACTOR_SCRAPE])
+    inflight: dict[str, int] = {}
+    mine = 0
+    for task in tasks:
+        if task.priority == SITE_BACKFILL_PRIORITY:
+            mine += 1
+            for site in (task.payload or {}).get("only_sites", ()):
+                inflight[str(site)] = inflight.get(str(site), 0) + 1
+    room = max(limit - mine, 0)
+    if not room:
+        return 0
+    faulty = {row.site for row in await repo.rescue_site_health() if row.faulty_since is not None}
+    allowance = SiteAllowance(hot, sessions, inflight=inflight, blocked=faulty)
+    sites = [site for site in sites if allowance.blocked(site) is None]
+    if not sites:
+        return 0
+    busy = {(task.payload or {}).get("actor_id") for task in tasks}
+    origins = await repo.site_backfill_origins()
+    noted = await repo.actor_site_retry_state()
+    wanted: dict[int, list[SiteName]] = {}
+    for site in sites:
+        for actor_id in await repo.list_actor_ids_missing_site(site, only_with_works=False):
+            if (
+                actor_id not in busy
+                and (actor_id, site) not in noted
+                and idle_mark(actor_id, site) not in origins
+                and f"{GAP_MARK}:{actor_id}:{site}" not in origins
+            ):
+                wanted.setdefault(actor_id, []).append(site)
+    answers = await load_actor_answers(store, list(wanted))
+    picked: list[tuple[int, list[str]]] = []
+    for actor_id, missing in sorted(wanted.items()):
+        if len(picked) >= room:
+            break
+        answered = answers.get(actor_id, {})
+        unasked = [site for site in missing if site not in answered or answered[site].outcome != "miss"]
+        if not unasked or not any(allowance.blocked(site) is None for site in unasked):
+            continue
+        actor = await repo.get_actor(actor_id)
+        if actor is None or actor.gender is ActorGender.VIRTUAL:
+            continue
+        allowed, gated = filter_sites_for_gender(unasked, actor.gender)
+        if actor.gender is ActorGender.UNKNOWN:
+            allowed += gated
+        if found := [str(site) for site in allowed if allowance.take(site)]:
+            picked.append((actor_id, found))
+    if not picked:
+        return 0
+    with as_system_origin():
+        await repo.create_tasks(
+            TaskType.ACTOR_SCRAPE,
+            [ActorScrapePayload(actor_id=i, only_sites=found, no_organize=True, backfill=True) for i, found in picked],
+            priority=SITE_BACKFILL_PRIORITY,
+        )
+    now = datetime.now(UTC)
+    for actor_id, found in picked:
+        for site in found:
+            await repo.record_site_backfill(idle_mark(actor_id, site), origin="idle", actors=1, now=now)
+    logger.info("actor idle backfill queued", actors=len(picked))
     return len(picked)

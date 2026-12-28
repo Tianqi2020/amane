@@ -55,6 +55,16 @@ class ActorSiteBackfillRepoMixin(RepositoryMixinBase):
             )
             await session.commit()
 
+    async def forget_site_backfills(self, marks: Sequence[str]) -> None:
+        """删掉这些记录: 排了但没发请求就放弃的, 之后可以再排."""
+        if not marks:
+            return
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            stmt = delete(ActorSiteBackfill).where(col(ActorSiteBackfill.site).in_(marks))
+            await session.exec(stmt)  # type: ignore[call-overload]
+            await session.commit()
+
     async def lower_site_backfill_priority(
         self,
         current: int,
