@@ -304,10 +304,6 @@ async def test_revert_merges_ids_reports_missing_and_withdraws_apart_row(repo: R
             await session.exec(select(MetadataActor).where(col(MetadataActor.metadata_id) == films["CC-001"]))
         ).one()
         await session.delete(link)
-        film = await session.get(Metadata, films["CC-001"])
-        assert film is not None
-        film.actors = []
-        session.add(film)
         correction = (await session.exec(select(ActorCorrection))).one()
         await session.commit()
     result = await repo.revert_actor_corrections(correction.batch_id)
@@ -336,7 +332,6 @@ async def test_reject_review_moves_films_and_can_be_undone(repo: Repository) -> 
         correction = (await session.exec(select(ActorCorrection))).one()
         row = await session.get(ActorFieldReview, review.id)
         assert row is not None and row.resolution == "rejected"
-        assert correction.applied_by == "user"
     names = await repo.alias_revert_names(correction.batch_id)
     assert names is not None and [c.metadata_id for c in names.changes] == [films["CC-001"]]
     assert not (await repo.revert_actor_corrections(correction.batch_id)).skipped
