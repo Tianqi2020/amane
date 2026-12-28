@@ -20,6 +20,7 @@ from amane.aggregate.unmask import (
     UnmaskStatus,
 )
 from amane.db.models import Actor, ActorIdentityRecord, CostarRecord, CostarStatus, Metadata, MetadataActor, TaskType
+from amane.db.repo_types import WriteMode
 from amane.db.repos import ActorIdentityDraft
 from amane.enums import MetadataField
 from amane.handlers.facet_rule_rerun import ACTOR_RERUN_SOURCE, REFETCH_SOURCE, FacetRuleRerun, _ActorStep
@@ -324,6 +325,16 @@ async def test_only_affected_actors_are_queued(repo: Repository, layers: tuple[L
     assert await queued(films, shared) == sorted(ids[:4])
     assert await queued(films, _actor_rule("A9", affected_only=False)) == sorted(ids)
     assert await repo.rerun_active([ACTOR_RERUN_SOURCE]) is False
+
+
+@pytest.mark.asyncio
+async def test_only_actors_whose_tagline_is_not_an_introduction_are_picked(repo: Repository) -> None:
+    ids = await _actors(repo, {}, {}, {}, {})
+    for actor_id, tagline in zip(ids, ["RIMA", "2014", "日本のAV女優"], strict=False):
+        await repo.update_actor(actor_id, tagline=tagline)
+    await repo.update_actor(ids[3], mode=WriteMode.MANUAL, tagline="MEW")  # 手填的锁着, 不挑
+
+    assert await actor_targets(["actor-name-tagline"], repo, ids) == ids[:2]
 
 
 @pytest.mark.asyncio

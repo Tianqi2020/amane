@@ -127,6 +127,7 @@ from ..net.urls import normalize_detail_url
 from ..observability import current, get_task_id, invoke_source
 from ..observability.models import SiteOutcomeKind
 from ..parsing.actor_name import normalize_actor_name
+from ..parsing.bio_text import not_intro_tagline  # (fork)
 from ..parsing.placeholder import is_placeholder
 from ..sources import runtime as sources_runtime
 from ..sources.actor_answers import (  # (fork) 查无记忆与打断续做
@@ -1280,6 +1281,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         )
         stale_now = stale_sites(merged.raw, stamp.isoformat())
         merged = await fix_profile(self._repo, actor, merged, resolution, by_site, restored)  # (fork)
+        old_tagline = actor.tagline  # (fork)
         apply_aggregated_to_actor(actor, merged)
         # 别名行整表替换为「既有行 + 站点名」并集 (去重/去展示名/锁判定在行写入层).
         # (fork) 库里已有的、来源抓来的别名行重新过一遍格式校验: 存量脏别名靠这次 (走缓存的) 重跑清掉; 删掉 / 改写的在同一个写事务里
@@ -1316,6 +1318,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     outcomes=current().site_outcomes(),
                 ),
             )
+        if old_tagline and saved.tagline != old_tagline and not_intro_tagline(old_tagline):  # (fork)
+            await self._repo.drop_unused_tagline_translation(old_tagline)  # 清掉的旧值: 它的译文记录不留
         # (fork) avbase 署名补齐: 这次真请求了 avbase 并得到确定的结果才记该演员已补; 请求不到的下次启动再排
         await self._mark_refreshed(payload, actor.name, observations, attempts)
         await note_first_fetches(self._repo, payload.actor_id, saved.raw, current().site_outcomes())  # (fork)

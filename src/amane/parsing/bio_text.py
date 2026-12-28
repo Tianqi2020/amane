@@ -2,6 +2,7 @@
 
 - ``strip_page_markup``: 页面取文字时带进来的样式代码与编辑链接;
 - ``intro_tagline``: 一句话介绍只有年份、罗马字名或另一个名字的, 不当介绍;
+- ``not_intro_tagline``: 库里留着的这类旧值清掉;
 - ``drop_conflicting_date``: 显示时去掉和本人档案矛盾的出生日期 (只去来源自己写的那一个).
 """
 
@@ -9,7 +10,7 @@ from __future__ import annotations
 
 import re
 
-__all__ = ["drop_conflicting_date", "intro_tagline", "strip_page_markup"]
+__all__ = ["drop_conflicting_date", "intro_tagline", "not_intro_tagline", "strip_page_markup"]
 
 _CSS_RULE = re.compile(
     r"(?:\.mw-parser-output|@media\b|(?<![\w.])[.#][A-Za-z][\w-]*(?=[^{}。\n]{0,400}\{\s*[a-z-]+\s*:))[^{}。\n]*\{[^{}]*\}"
@@ -44,6 +45,11 @@ def intro_tagline(value: str | None) -> str | None:
     if value is None or _ROLE_WORDS.search(value):
         return value
     return None
+
+
+def not_intro_tagline(value: str | None) -> bool:
+    """栏里有内容但不是介绍 (``intro_tagline``): 只有名字或年份 (``2014``、``2017–``)."""
+    return bool(value) and intro_tagline(value) is None
 
 
 _PARTIAL = re.compile(r"(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?")

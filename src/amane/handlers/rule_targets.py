@@ -49,12 +49,14 @@ from ..crawlers.actor import ActorMetadata
 from ..crawlers.actor.avbase_credits import label_alias
 from ..crawlers.editions import EditionKind
 from ..crawlers.models import FilmActor, MediaMetadata
-from ..enums import ActorGender, MetadataField, SiteName
+from ..db.actor_person import locked_fields_of
+from ..enums import ActorField, ActorGender, MetadataField, SiteName
 from ..lineage.first_layer import held_in_current
 from ..lineage.recompute import RESULTS, differs_movie_ids
 from ..lineage.store import TRANSLATIONS, VALUES
 from ..lineage.translation_link import made_from_voided_text
 from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
+from ..parsing.bio_text import not_intro_tagline
 from ..sources.reparse_actor import OLD_FILM_LIST_CAP
 from ..utils.name_key import match_key
 from .actor_borrowed_name import DECLINE_PREFIX, PAGE_ONLY_MARKER, co_listed_films, stored_borrowed
@@ -836,6 +838,17 @@ async def _alias_holders(repo: Repository, actor_ids: Sequence[int]) -> set[int]
     return await repo.alias_reassign_candidates(actor_ids)
 
 
+async def _non_intro_taglines(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 一句话介绍栏放的只是名字或年份的 (手填并锁定的不算: 重跑也不改它)."""
+    return {
+        actor.id
+        for actor in await repo.get_actors(actor_ids)
+        if actor.id is not None
+        and not_intro_tagline(actor.tagline)
+        and ActorField.TAGLINE not in locked_fields_of(actor)
+    }
+
+
 MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]] = {
     "PR425-cast2": _costar_pages,
     "lineage-sources": _unmatched_records,
@@ -887,6 +900,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-alias-relink": _stranded_film_targets,
     "actor-page-film-entries": _numbers_only_additions,
     "actor-sole-source-profile": _held_pages_with_works,
+    "actor-name-tagline": _non_intro_taglines,
 }
 
 

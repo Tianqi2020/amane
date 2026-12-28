@@ -13,7 +13,7 @@ from pydantic import ValidationError
 from amane import task_outcome
 from amane.config import ActorScrapingConfig, HotSettings, MediaServerConfig
 from amane.crawlers.actor import ActorFetcher, ActorMetadata
-from amane.db.actor_overview import display_overview, overview_source, source_hash, wiki_language
+from amane.db.actor_overview import display_overview, overview_source, source_hash, text_language, wiki_language
 from amane.db.models import ActorOverviewFilter, FacetKind, OverviewTranslationStatus, TaskType
 from amane.db.repo_types import ActorBrowseParams
 from amane.enums import ActorField, ActorGender, Language, MetadataField, SiteName
@@ -1031,3 +1031,57 @@ def test_actor_terms_protect_the_opening_reading_and_aliases_in_prose() -> None:
     guarded = protect(text, required, optional, droppable=opening_readings(text))
     reading = guarded.terms.index("はるひ モカ")
     assert reading in guarded.optional  # 读音里含着单独写出的名, 译文省掉读音仍不算丢名字
+
+
+@pytest.mark.parametrize(
+    ("text", "names", "lang"),
+    [
+        # 英文简介里括号注的日文名, 以及括号外顺带写的日文名
+        ("Ena Satsuki (皋月 惠奈, Satsuki Ena, born 2002) is a Japanese AV actress from Chiba.", [], "en"),
+        ("Ena Satsuki (さつき えな) is a Japanese AV actress who made her debut in 2020.", [], "en"),
+        ("Ena Satsuki, formerly known as 皋月, is a Japanese AV actress who made her debut in 2020.", [], "en"),
+        # 中文里只有本人名字是假名
+        ("さつきえな(Ena Satsuki)出生于n/a。 三围: n/a，罩杯: D Cup，出道日期: 2021年07月。", ["さつきえな"], "zh"),
+        ("皋月惠奈是出生于千叶县的日本AV女优。", [], "zh"),
+        ("Ena Satsuki is an actress.", [], "en"),
+        (JA, [], "ja"),
+        # 去掉名字后没有假名, 但也没有简体字: 照旧按日文
+        ("さつきえな、東京都出身。身長160cm。", ["さつきえな"], "ja"),
+        # 名字之外的假名只在括号里 (事务所读音)
+        ("さつきえな，别名：えな；出身于千叶县；所属事务所：ACT(アクト)", ["さつきえな", "えな"], "zh"),
+        # 没有假名、只有一个简体专有字的短简介
+        ("三围：B:86 / W:54 / H:84\n\n罩杯：E\n\n身高：163厘米\n\n出道：2022年9月8日", [], "zh"),
+        ("2021 年出道的 AV 女演员。", [], "zh"),
+        # 只有人名、数字、单位: 判不出 (无需翻译)
+        ("月見伊織. 156cm / 35 - 25 - 35. 1995-08-29", [], None),
+        # 日文异体字在 cp932 里, 不算中文证据
+        ("髙橋 﨑山 身長160cm", [], None),
+        # 名字之外还有假名
+        ("さつきえなは围棋が趣味。", ["さつきえな"], "ja"),
+        # 日文正文全在引号里、只剩字母缩写: 不算英文
+        ("『はじめての撮影と二度目の撮影の記録』DVD", [], "ja"),
+    ],
+)
+def test_text_language_mixed_scripts(text: str, names: list[str], lang: str | None) -> None:
+    assert text_language(text, names) == lang
+
+
+def test_still_source_language_ignores_annotations_and_titles() -> None:
+    titles = "皋月惠奈（さつき えな）是日本AV女优。以『はじめてのさつえい ぎりぎりもざいく』转到エスワン。"
+    assert not still_source_language(titles, "ja")
+    assert still_source_language("さつき恵奈（皋月惠奈）は女優です。", "ja")
+    assert still_source_language("「はじめまして、よろしくおねがいします」", "ja")  # 整段在引号里的看全文
+
+
+@pytest.mark.asyncio
+async def test_own_kana_name_in_chinese_bio_is_not_translated(repo: Repository) -> None:
+    name = "さつきえな"
+    text = f"{name}(Ena Satsuki)出生于n/a。 三围: n/a，罩杯: D Cup。"
+    actor_id = await _actor(repo, name, text, url=None)
+    translator = FakeTranslator()
+
+    await _run(repo, translator, ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+
+    row = await _row(repo, actor_id)
+    assert row is not None and row.source_lang == "zh" and row.status is not OverviewTranslationStatus.FAILED
+    assert translator.calls == []

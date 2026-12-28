@@ -6,7 +6,7 @@ import pytest
 
 from amane.db.actor_overview import text_language
 from amane.lineage.translation_link import carried_by, successor_row
-from amane.parsing.bio_text import drop_conflicting_date, intro_tagline, strip_page_markup
+from amane.parsing.bio_text import drop_conflicting_date, intro_tagline, not_intro_tagline, strip_page_markup
 from amane.utils.text import strip_promo_boilerplate
 
 
@@ -88,3 +88,22 @@ def test_a_short_chinese_line_with_a_kana_name_stays_chinese() -> None:
 
 def test_truncated_style_rule_at_the_end_is_removed() -> None:
     assert strip_page_markup("山田花子是演员。.mw-parser-output .hlist dd::before,.…") == "山田花子是演员。"
+
+
+@pytest.mark.parametrize(
+    ("value", "dropped"),
+    [
+        ("RIMA", True),
+        ("MEW", True),
+        ("山田花子", True),
+        ("2014", True),
+        ("2017–", True),
+        ("2014年", True),
+        ("日本のAV女優", False),
+        ("Japanese model", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_a_name_or_a_year_in_the_tagline_is_told_apart_from_an_introduction(value: str | None, dropped: bool) -> None:
+    assert not_intro_tagline(value) is dropped

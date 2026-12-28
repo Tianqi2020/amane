@@ -488,6 +488,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         affected_only=True,
     ),
     RuleChange(
+        id="actor-name-tagline",
+        title="一句话介绍栏里只是名字或年份的旧值清掉",
+        effective_at=datetime(2026, 12, 27, 17, 40, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
+    RuleChange(
         id="actor-sole-source-profile",
         title="单一来源演员资料页不是占位、没有冲突就采用; 只靠短名对上的不算, 标题零重合只进待审",
         effective_at=datetime(2026, 12, 27, 18, 10, tzinfo=UTC),

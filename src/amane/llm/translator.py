@@ -61,7 +61,7 @@ from .model_switch import ModelSwitch
 from .plot_words import listed_makers, maker_names, plain_words
 from .segments import split_segments, split_sentences
 from .stand_in import current_roles, current_turn, dress
-from .term_guard import PLACEHOLDER_NOTE, glossary_note, has_placeholders
+from .term_guard import NAMES_NOTE, PLACEHOLDER_NOTE, glossary_note, has_placeholders
 from .translation_check import blocking_reason, check_translation
 from .translation_log import ZHCONV_MODEL, TranslationEvent, emit
 from .transport import llm_http_client
@@ -623,18 +623,19 @@ class LLMTranslator:
         """(fork) 这段原文实际送去的模型名 (写进缓存与翻译记录)."""
         return str(self._model_for(text).model_name)
 
-    def overview_prompt(self, target: Language, glossary: Sequence[str] = ()) -> str:
+    def overview_prompt(self, target: Language, glossary: Sequence[str] = (), *, placeholders: bool = False) -> str:
         """演员简介翻译用的系统提示词 (内置字段说明, 不受影片简介的字段提示词覆盖影响); ``glossary`` 非空时
-        追加片商 / 系列名参考表 (排序去重, 同样的名字永远得到同一条提示词, 译文缓存键因此稳定)."""
+        追加片商 / 系列名参考表 (排序去重, 同样的名字永远得到同一条提示词, 译文缓存键因此稳定).
+        (fork) ``placeholders``: 原文带占位符时才带占位符说明."""
         base = build_system_prompt(
             target, MetadataField.PLOT, system_prompt=self._system_prompt, hint=ACTOR_OVERVIEW_HINT
         )
-        prompt = f"{base} {PLACEHOLDER_NOTE}"
+        prompt = f"{base} {PLACEHOLDER_NOTE if placeholders else NAMES_NOTE}"
         return f"{prompt} {glossary_note(glossary)}" if glossary else prompt
 
     def overview_prompt_digest(self, target: Language, glossary: Sequence[str] = ()) -> str:
         """``overview_prompt`` 的摘要 (SHA-256 前 12 位), 写进翻译记录, 提示词 (含参考表) 变了摘要就变."""
-        return hashlib.sha256(self.overview_prompt(target, glossary).encode()).hexdigest()[:12]
+        return hashlib.sha256(self.overview_prompt(target, glossary, placeholders=True).encode()).hexdigest()[:12]
 
     async def translate_overview(
         self, text: str, target: Language, *, use_cache: bool = True, glossary: Sequence[str] = ()
@@ -644,8 +645,9 @@ class LLMTranslator:
         text = text.strip()
         if not text:
             return None
-        system = self.overview_prompt(target, glossary)
-        notes = [PLACEHOLDER_NOTE, *([glossary_note(glossary)] if glossary else [])]
+        held = has_placeholders(text)
+        system = self.overview_prompt(target, glossary, placeholders=held)
+        notes = [PLACEHOLDER_NOTE if held else NAMES_NOTE, *([glossary_note(glossary)] if glossary else [])]
         if offline.blocking():
             done = await self._translate_llm(
                 text, target, MetadataField.PLOT, system, use_cache=use_cache, notes=notes, overview=True
