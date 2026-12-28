@@ -63,6 +63,7 @@ function SyncTab() {
   useEffect(() => {
     if (wasRunning.current && !running) {
       void queryClient.invalidateQueries({ queryKey: [{ _id: "listFacets" }] });
+      void queryClient.invalidateQueries({ queryKey: [{ _id: "listLockedPending" }] });
       void queryClient.invalidateQueries({ queryKey: [{ _id: "listUnmappedFacets" }] });
     }
     wasRunning.current = running;
@@ -191,12 +192,14 @@ function RevertTab() {
   const refreshAll = () => {
     void queryClient.invalidateQueries({ queryKey: listTasksQueryKey() });
     void queryClient.invalidateQueries({ queryKey: [{ _id: "listFacets" }] });
+    void queryClient.invalidateQueries({ queryKey: [{ _id: "listLockedPending" }] });
     void queryClient.invalidateQueries({ queryKey: listNameRevertsQueryKey() });
   };
   const wasRunning = useRef(false);
   useEffect(() => {
     if (wasRunning.current && !running) {
       void queryClient.invalidateQueries({ queryKey: [{ _id: "listFacets" }] });
+      void queryClient.invalidateQueries({ queryKey: [{ _id: "listLockedPending" }] });
       void queryClient.invalidateQueries({ queryKey: listNameRevertsQueryKey() });
     }
     wasRunning.current = running;

@@ -58,6 +58,8 @@ class ReleaseReview:
     chosen_key: str
     others: dict[str, str]
     """别的来源 (按快照键) 的日期."""
+    store_preferred: bool = False
+    """``chosen`` 是按 MGSTAGE 版本改用的 DMM / MGSTAGE 日期 (不一定只有一个独立来源)."""
 
 
 @dataclass

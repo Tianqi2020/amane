@@ -40,6 +40,7 @@ class Repository(
     repos.DuplicateReviewsRepoMixin,
     repos.FacetNamesRepoMixin,
     repos.FacetsRepoMixin,
+    repos.LockedPendingRepoMixin,  # (fork)
     repos.FeedsRepoMixin,
     repos.GenresRepoMixin,
     repos.GenreChangesRepoMixin,  # (fork)

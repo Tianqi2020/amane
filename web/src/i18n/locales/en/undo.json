@@ -108,7 +108,8 @@
     "transcode_jobs": "transcode job",
     "unmask_decisions": "unmask decision",
     "unmask_records": "unmask record",
-    "files": "file"
+    "files": "file",
+    "facet_locked_skips": "change held by lock"
   },
   "fieldChanges": {
     "title": "Field changes",
@@ -509,7 +510,9 @@
     "wait_until": "wait until",
     "wanted": "wanted",
     "write_nfo": "write NFO",
-    "written": "written"
+    "written": "written",
+    "added": "new names",
+    "nfo_renames": "NFO renames"
   },
   "values": {
     "SCRAPE": "scrape",

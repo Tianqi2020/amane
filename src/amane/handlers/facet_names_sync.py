@@ -69,6 +69,7 @@ from ..db.facet_names import (
     diff_rules,
     find_twin_groups,
     guard_rules_by_raw,
+    kept_japanese_names,
     plan_by_film,
     plan_names,
     side_disagreements,
@@ -348,6 +349,13 @@ class KindAnalysis:
     """旁证不一致: 不是取值站的快照把来源名写成了别的牌子 (不挡规则, 只列出来)."""
     snapshot_mismatches: list[SnapshotMismatch] = field(default_factory=list)
     """快照里的牌子编号和现查的不一致的片: 要重刮; 重刮之前同步按快照里的编号判断它们 (与刮削核对一致), 不跟着现查的编号改名字与规则."""
+    kept_japanese: dict[str, UnmappedReason] = field(default_factory=dict)
+    """(fork) 库里在用、认得出牌子但没有可用英文名而保持日文的名字 (``kept_japanese_names``); 不在 ``unmapped()`` 里."""
+
+    def kept_japanese_total(self) -> int:
+        """(fork) 同步之后还保持日文的名字数: 会被规则并成同一个写法的只算一个."""
+        rules = self.rules()
+        return len({rules.get(name, name) for name in self.kept_japanese})
 
     def rules(self) -> dict[str, str]:
         """来源名 → 显示名: 名字比对的规则加按片的名字级规则."""
@@ -539,7 +547,10 @@ async def analyze_kind(
         ),
         key=lambda m: (m.number, m.snapshot_id, m.metadata_id),
     )
+    # (fork) 名字比对认得、只是没有可用英文名的; 名字比对没认出来的 (在 reasons 里) 和排除名单里的不重复算.
+    recognised = [n for n in in_use if n not in reasons and match_key(n) not in excluded]
     return KindAnalysis(
+        kept_japanese=kept_japanese_names(plan, recognised, order, manual),
         plan=plan,
         in_use=in_use,
         reasons=reasons,
@@ -569,13 +580,15 @@ async def unmapped_report(
     exclude: Collection[str] = (),
     stamp: str | None = None,
 ) -> list[UnmappedItem]:
-    """库里在用的名字里 r18dev 没有对应、对应不唯一或按片也认不回的: 名字、影片数、原因、按片统计; 影片多的在前.
+    """库里在用的名字里 r18dev 没有对应、对应不唯一或按片也认不回的, 以及 (fork) 该用英文名却只能保持日文的
+    (``kept_japanese_names``): 名字、影片数、原因、按片统计; 影片多的在前.
     ``stamp`` 是 r18dev 数据包的导入时间, 孪生与泛称按它缓存."""
     analysis = await analyze_kind(repo, db, FilmBrandLookup(db), kind, order, exclude, stamp)
     items = [
         UnmappedItem(name, analysis.in_use[name], reason, analysis.by_film.stats.get(name))
         for name, reason in analysis.unmapped().items()
     ]
+    items.extend(UnmappedItem(name, analysis.in_use[name], reason) for name, reason in analysis.kept_japanese.items())
     return sorted(items, key=lambda i: (-i.count, i.name))
 
 
@@ -778,8 +791,13 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
                 rejected[kind].extend(film_rejected)
                 # 逐片结论存起来 (影片 + 字段 + 来源名 → 显示名): 重刮把站点原样的写法写回来时刮削写入照这条改回去; 绝不是名字级规则.
                 # 结果里的条数是实际新增或改动的行数 (``upsert_film_rules`` 的返回值), 不是片数.
+                # (fork) 用户锁住而没改的片也记结论: 分类页的「锁住未改」据此列出来, 重刮不会写进锁住的字段 (A-18)
+                locked = await self._repo.user_locked_films(
+                    kind, [c.metadata_id for c in analyses[kind].by_film.film_changes]
+                )
+                held = [c for c in analyses[kind].by_film.film_changes if c.metadata_id in locked]
                 film_rules[kind] = await self._repo.upsert_film_rules(
-                    kind, await self._film_rule_items(kind, film_done[kind]), task_id=get_task_id()
+                    kind, await self._film_rule_items(kind, [*film_done[kind], *held]), task_id=get_task_id()
                 )
                 still[kind] = await self._still_multiple(kind, analyses[kind].rules())
         else:
@@ -1015,6 +1033,7 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
             entities_renamed=sum(1 for c in changes if c.action == "rename"),
             entities_merged=sum(1 for c in changes if c.action == "merge"),
             films_changed=sum(c.films for c in changes) + len(film_changes),
+            kept_japanese=analysis.kept_japanese_total(),  # (fork)
             unmapped=len(reasons),
             unmapped_multiple=sum(1 for r in reasons.values() if r is UnmappedReason.MULTIPLE),
             unmapped_manual_conflict=sum(1 for r in reasons.values() if r is UnmappedReason.MANUAL_CONFLICT),
@@ -1146,10 +1165,10 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
                 logger.warning(
                     "facet names sync: film change refused", kind=str(kind), number=change.number, old=change.old
                 )
+                locked = await self._repo.user_locked_films(kind, [change.metadata_id])
+                why = "这一字段被你锁住 (分类页「锁住未改」可确认强改)" if locked else f"名字已不是「{change.old}」"
                 rejected.append(
-                    FacetNamesRejected(
-                        old=change.old, new=change.new, reason=f"{change.number} 的名字已不是「{change.old}」, 保持现状"
-                    )
+                    FacetNamesRejected(old=change.old, new=change.new, reason=f"{change.number} 的{why}, 保持现状")
                 )
                 continue
             logger.info(

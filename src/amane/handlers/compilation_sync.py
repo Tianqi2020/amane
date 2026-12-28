@@ -146,6 +146,7 @@ class CompilationSyncHandler(TaskHandler[CompilationSyncPayload, CompilationSync
                 kinds=stats.kinds,
                 links=stats.links,
                 tags_changed=stats.tags_changed,
+                locked_skipped=stats.locked_skipped,
                 covers=len(offers),
             ),
             followups=[_image_redo(film) for film, _ in offers],

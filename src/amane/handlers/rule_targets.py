@@ -70,6 +70,7 @@ from ..lineage.store import TRANSLATIONS, VALUES
 from ..lineage.translation_link import made_from_voided_text
 from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
 from ..parsing.bio_text import not_intro_tagline
+from ..parsing.duration import MGS_RUNTIME_SITES
 from ..sources.reparse_actor import OLD_FILM_LIST_CAP
 from ..utils.name_key import match_key
 from ..utils.text import normalize_long_text
@@ -319,6 +320,11 @@ async def _edition_cover_films(repo: Repository, lineage: LineageStore, sources:
     }
 
 
+async def _nfo_sourced_tags(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """库里的标签取自旧 NFO 的片 (旧 NFO 的标签现在一概不用, 这些值要撤下)."""
+    return await repo.metadata_ids_sourced_from(str(SiteName.LOCAL_NFO), str(MetadataField.TAGS))
+
+
 async def _bare_host_images(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """图片字段里有只有图床根地址的网址的片."""
     return {metadata_id async for metadata_id, urls in repo.iter_image_urls() if any(map(is_bare_host, urls))}
@@ -399,6 +405,15 @@ async def _unmask_school_films(repo: Repository, lineage: LineageStore, sources:
 async def _single_source_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """(fork) 有单一来源待审的共演、或有人只凭单一来源加资料 / 作品表补进名单的片."""
     return await repo.single_source_judged_film_ids()
+
+
+async def _mgstage_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """有 MGSTAGE 页快照 (含网页存档) 的片: 只有它们可能是 MGSTAGE 版本."""
+    return {
+        metadata_id
+        async for metadata_id, _tags, raw in repo.iter_live_raws()
+        if any(key.split(":", 1)[0] in MGS_RUNTIME_SITES for key in raw)
+    }
 
 
 async def _noted_results(lineage: LineageStore, note: str) -> set[int]:
@@ -1068,6 +1083,8 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "page-entry-films": _page_entry_films,
     "cast-b23": _single_source_films,
     "series-title-a21": _shared_series_films,
+    "nfo-tags-unused": _nfo_sourced_tags,
+    "mgstage-version-a08": _mgstage_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,

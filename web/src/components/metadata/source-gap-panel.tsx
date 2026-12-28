@@ -159,13 +159,15 @@ export function SourceGapPanel({
               />
             </Group>
             <Text size="xs">{note(gap)}</Text>
-            <Text size="xs" c="dimmed">
-              {t("sourceGaps.retries", {
-                count: gap.auto_retries,
-                max: gap.max_auto_retries,
-                last: when(gap.last_retry_at),
-              })}
-            </Text>
+            {gap.max_auto_retries === 0 ? null : (
+              <Text size="xs" c="dimmed">
+                {t("sourceGaps.retries", {
+                  count: gap.auto_retries,
+                  max: gap.max_auto_retries,
+                  last: when(gap.last_retry_at),
+                })}
+              </Text>
+            )}
             {gap.sites.length > 0 ? <SiteTable sites={gap.sites} /> : null}
             {gap.urls.map((url) => (
               <Text key={url.url} size="xs" style={{ wordBreak: "break-all" }}>

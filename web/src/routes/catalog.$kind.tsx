@@ -15,6 +15,7 @@ import { SortMenu } from "@/components/common/sort-menu";
 import { TriStateSegment } from "@/components/common/tri-state-segment";
 import { FacetDedupButton } from "@/components/metadata/facet-dedup-button";
 import { FacetNamesButton } from "@/components/metadata/facet-names-panel";
+import { LockedFacetButton } from "@/components/metadata/locked-facet-button"; // (fork)
 import { TagManagementButton } from "@/components/metadata/tag-management-panel"; // (fork)
 import { UserTagCreateButton } from "@/components/metadata/user-tag-create-button"; // (fork)
 import { CatalogFacetPosterGrid } from "@/components/media/catalog-facet-poster-grid"; // (fork)
@@ -219,6 +220,7 @@ function CatalogKindPage() {
           {isOneOf(FACET_DEDUP_KINDS, kind) && <FacetDedupButton kind={kind} />}
           {(kind === "studio" || kind === "publisher") && <FacetNamesButton kind={kind} />}
           {kind === "tag" && <TagManagementButton />}
+          {kind !== "user_tag" && <LockedFacetButton key={kind} kind={kind} />} {/* (fork) */}
           {kind === "user_tag" && <UserTagCreateButton />}
           {/* 窄屏的筛选在底部面板里常驻展开, 该开关只在宽屏有意义. */}
           {narrow || !supportsFavorite ? null : (

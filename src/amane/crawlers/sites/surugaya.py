@@ -22,6 +22,9 @@
 同号不同作品 (ONED-001 有 S1 与 モンスター) 先用参照发售日 (``date_conflicts``) 剔除, 再用参照片商筛, 筛完正好一部才收, 否则 ``None``.
 
 備考不一定是简介 (见 ``plot_from_note``): 实测 11 个商品是作品简介, 1 个是中古状态说明 (「※パッケージ・ディスク…」), 1 个是品种标注 (「インディーズアダルトDVD」); 只有识别为简介的才产出 ``plot``.
+
+(fork) **检索页不经浏览器 / 过盾服务**: solver 的 ``request.get`` 不转发请求里的 cookie, 不带年龄 cookie 的检索会隐藏成人商品、返回 0 件;
+  网址里也没有已知的替代参数. 检索页被质询时按取页失败 (``cloudflare_challenge``, 可重试); 页面写着有商品被セーフサーチ排除时同样按失败, 不记成「站内没有」.
 """
 
 from __future__ import annotations
@@ -203,8 +206,17 @@ def product_url(base_url: str, product_id: str) -> str:
     return f"{base_url}/product/detail/{product_id}"
 
 
+_HIDDEN_BY_SAFE_SEARCH = "セーフサーチによって"
+"""(fork) 检索页按セーフサーチ排除了商品时的提示 (「セーフサーチによって19件の商品が除外されています」)."""
+
+
 def parse_search(text: str) -> list[SearchItem] | None:
-    """检索页 → 商品列表 (同一商品去重); 页面明说 0 件返回空列表, 看不出是检索结果页返回 ``None``."""
+    """检索页 → 商品列表 (同一商品去重); 页面明说 0 件返回空列表, 看不出是检索结果页返回 ``None``.
+
+    (fork) 页面写着成人商品被セーフサーチ排除 (年龄 cookie 没生效) 时抛 ``AGE_VERIFICATION``: 那个「0 件」不是「站内没有」.
+    """
+    if _HIDDEN_BY_SAFE_SEARCH in text:
+        raise SourceError(FailureReason.AGE_VERIFICATION, detail="检索页隐藏了成人商品 (年龄 cookie 没生效)")
     selector = Selector(text)
     items: list[SearchItem] = []
     seen: set[str] = set()

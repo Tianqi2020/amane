@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from ..db.models import FacetKind, TaskStatus, TaskType
+from ..db.repo_types import MetadataFacetChange  # (fork)
 from ..enum_text import enum_text  # (fork)
 from ..lineage import runtime as lineage_runtime
 from ..lineage.guard import lineage_write
@@ -87,6 +88,13 @@ async def _lineage_rows(task_id: int, created: datetime, started: datetime, fini
     ]
 
 
+def _count_locked(outcome: FacetNamesRevertKind, item: FacetNamesRevertFilm) -> None:
+    """(fork) 用户锁住而没撤回的单独计."""
+    outcome.films_locked += 1
+    if len(outcome.locked_items) < FACET_NAMES_SAMPLE_LIMIT:
+        outcome.locked_items.append(item)
+
+
 async def revert_sync(
     repo: Repository,
     task_id: int,
@@ -118,10 +126,12 @@ async def revert_sync(
 
     names: dict[FacetKind, set[str]] = {kind: set() for kind in NAME_KINDS}
     pending: dict[FacetKind, list[tuple[int, str, FacetNamesRevertFilm]]] = {kind: [] for kind in NAME_KINDS}
+    blocked: dict[FacetKind, list[MetadataFacetChange]] = {kind: [] for kind in NAME_KINDS}
     for kind in NAME_KINDS:
         outcome: FacetNamesRevertKind = getattr(result, str(kind))
         films = {key: chain for key, chain in grouped.items() if key[0] == str(kind)}
         current = await repo.film_scalar_values(kind, {(number, variant) for _f, number, variant in films})
+        locked = await repo.user_locked_films(kind, [found[0] for found in current.values()])  # (fork) A-18
         for (_field, number, variant), chain in sorted(films.items()):
             before, written = chain[0]["before"], chain[-1]["value"]
             if before is None or written is None:
@@ -135,6 +145,11 @@ async def revert_sync(
                     outcome.changed_since_items.append(item)
             elif now == before:
                 outcome.films_already += 1
+            elif now == written and found[0] in locked:
+                _count_locked(outcome, item)
+                if not dry_run:  # 记进「锁住未改」, 用户确认后可强改回去
+                    change = MetadataFacetChange(metadata_id=found[0], before=[written], after=[before])
+                    blocked[kind].append(change)
             elif now == written:
                 outcome.films_restored += 1
                 names[kind].update((before, written))  # 只有真改回的片涉及的牌子才记「撤销过」
@@ -201,7 +216,14 @@ async def revert_sync(
         result.notes.append(
             f"之后还有真跑过的同步任务 {', '.join(map(str, later[:5]))}: 撤回较早的任务只改回它改过而之后没再变的片与规则; 建议从最新的往回撤."
         )
+
+    async def note_blocked() -> None:  # (fork) A-18
+        for kind in NAME_KINDS:
+            if blocked[kind]:
+                await repo.note_locked_skips(kind, blocked[kind], source=REVERT_ORIGIN)
+
     if dry_run or not anything:
+        await note_blocked()  # 预演时为空; 没有别的可改时这就是全部写入
         for kind in NAME_KINDS:
             getattr(result, str(kind)).marked_names = len({match_key(n) for n in names[kind]}) if anything else 0
         return result
@@ -209,6 +231,7 @@ async def revert_sync(
     # 真跑: 先备份 (失败什么都不改), 再改回片、恢复规则、写标记.
     if await backup() is False:
         raise RevertError("数据库备份失败, 什么都没有改")
+    await note_blocked()
     for kind in NAME_KINDS:
         outcome = getattr(result, str(kind))
         restored_from: set[str] = set()
@@ -217,9 +240,16 @@ async def revert_sync(
                 REVERT_ORIGIN, decided_by="system", note=f"撤回任务 {task_id}: {enum_text(kind)} → {item.restored_to}"
             ):
                 changed = await repo.set_film_scalar_name(kind, metadata_id, item.written, item.restored_to)
-            if not changed:  # 备份期间被别处改了: 不覆盖
+            if not changed:
                 outcome.films_restored -= 1
-                outcome.films_changed_since += 1
+                if metadata_id in await repo.user_locked_films(kind, [metadata_id]):  # (fork) 备份期间被用户锁住
+                    _count_locked(outcome, item)
+                    change = MetadataFacetChange(
+                        metadata_id=metadata_id, before=[item.written], after=[item.restored_to]
+                    )
+                    await repo.note_locked_skips(kind, [change], source=REVERT_ORIGIN)
+                else:  # 备份期间被别处改了: 不覆盖
+                    outcome.films_changed_since += 1
                 continue
             restored_from.add(item.written)
             logger.info(

@@ -3858,7 +3858,11 @@
       },
       "auto_purge": {
         "label": "Automatic cleanup",
-        "description": "When on, cleanup runs automatically at most once a day (a recovery package is written first); when off (default), it only runs by hand under Logs & data › Usage & cleanup. Uses the scope and retention days above. Note: with the scope set to All, automatic cleanup removes current versions past the retention period every day, without a preview or confirmation"
+        "description": "When on, cleanup runs automatically at most once a day (a recovery package is written first); when off (default), it only runs by hand under Logs & data › Usage & cleanup. Uses the scope and retention days above (old \"not found\" search pages use their own days, 30 by default, and are not controlled by this switch). Note: with the scope set to All, automatic cleanup removes current versions past the retention period every day, without a preview or confirmation"
+      },
+      "miss_page_retention_days": {
+        "label": "Days to keep \"not found\" search pages",
+        "description": "Search pages saved when a title was not found are cleared once a day when they are older than this and a later \"not found\" result exists for the same URL (independent of \"Automatic cleanup\"; packed into a recovery package first, restorable). The latest one is never cleared. Default 30 days; 0 = no separate retention: follow the source history retention days, with no separate automatic cleanup"
       }
     },
     "backup": {

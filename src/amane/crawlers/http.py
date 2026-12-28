@@ -354,6 +354,18 @@ def capture_response(
         )
 
 
+_age_check: ContextVar[bool] = ContextVar("amane_html_age_check", default=True)
+"""(fork) 当前 ``get_html`` 要不要按年龄确认字样判拦截."""
+
+
+def _page_block(text: str) -> FailureReason | None:
+    """(fork) ``get_html`` 路径取回页面的拦截判定."""
+    reason = classify_block(text)
+    if reason is FailureReason.AGE_VERIFICATION and not _age_check.get():
+        return None
+    return reason
+
+
 # 渲染路径收尾前的网络静默上限: 挑战页与长轮询页面永远不会 idle, 到点就按当前正文继续.
 _NETWORK_IDLE_TIMEOUT_MS = 3000.0
 
@@ -722,6 +734,40 @@ class HttpClient:
             ok_statuses=ok_statuses,  # (fork)
         )
 
+    async def request_or_escalate(
+        self,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        cookies: dict[str, str] | None = None,
+        allow_redirects: bool = True,
+    ) -> Response | None:
+        """(fork) 要看状态码 / 重定向的单次直连 GET. ``None`` = 改用 ``get_html`` 取: 本来源已经走浏览器, 或这次应答是
+        Cloudflare 质询且策略允许转 (已记下). 不允许转时质询照常按失败抛出 (不交给调用方当页面解析)."""
+        scope = self._scope(url)
+        if self._should_render(scope):
+            return None
+        self._reject_solver_only(url)
+        signature = self._signature()
+        try:
+            resp = await self._web.request(
+                "GET",
+                url,
+                headers=headers,
+                cookies=self._cookie_source(url, cookies),
+                allow_redirects=allow_redirects,
+                challenge_fails_fast=self._policy.can_escalate(),
+            )
+        except RequestError as exc:
+            if self._policy.escalate(scope, exc.reason, signature):
+                return None
+            raise
+        if classify_block(resp.text) is FailureReason.CLOUDFLARE_CHALLENGE:
+            if self._policy.escalate(scope, FailureReason.CLOUDFLARE_CHALLENGE, signature):
+                return None
+            raise SourceError(FailureReason.CLOUDFLARE_CHALLENGE, detail=url)
+        return resp
+
     async def get_text(
         self,
         url: str,
@@ -743,10 +789,18 @@ class HttpClient:
         cookies: dict[str, str] | None = None,
         encoding: str = "utf-8",
         wait_for: str | None = None,
+        age_check: bool = True,  # (fork)
     ) -> str:
-        """取 HTML; ``wait_for`` 只在渲染路径生效 (等元素可见), 直连时忽略."""
+        """取 HTML; ``wait_for`` 只在渲染路径生效 (等元素可见), 直连时忽略.
+
+        (fork) ``age_check=False``: 不按正文里的年龄确认字样判拦截 (正常页面也写这些字的站自己认确认页), 质询 / 封禁页照判.
+        """
         last_send_seq.set(None)
-        text = await self._get_html(url, headers=headers, cookies=cookies, encoding=encoding, wait_for=wait_for)
+        token = _age_check.set(age_check)
+        try:
+            text = await self._get_html(url, headers=headers, cookies=cookies, encoding=encoding, wait_for=wait_for)
+        finally:
+            _age_check.reset(token)
         self._check_suspension(url, text)  # 先于登录判定: 停用页可能也带登录入口
         # 页面是哪个序号的请求取回来的 (渲染路径没有序号 = None): 重置 / 解除之前发出的请求, 登录判定不认.
         self._note_login_state(url, text, last_send_seq.get())
@@ -845,7 +899,7 @@ class HttpClient:
             if probe and exc.http_status == 404:
                 self._policy.memory.discard(scope)  # 404 是站点的正常应答, 不是质询: 直连已通
             raise
-        reason = classify_block(text)
+        reason = _page_block(text)
         if reason is not None:
             _drop_captured_since(mark)
         if reason is None:
@@ -1024,7 +1078,7 @@ class HttpClient:
             raise RequestError(
                 url, failure or RequestFailure(kind=FailureKind.UNEXPECTED, message="browser fetch failed")
             )
-        reason = classify_block(html)
+        reason = _page_block(html)
         if reason is not None:
             raise SourceError(reason, detail=url)
         capture = _detail_sink()

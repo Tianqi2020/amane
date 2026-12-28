@@ -121,8 +121,8 @@ async def _follow_library(
     old: str,
     new: str,
     target: Language,
-) -> int:
-    """只把属于本类别的标签 (按旧显示名判回本类别的) 在影片上换成新名, 不整体搬标签, 不写 NFO."""
+) -> tuple[int, int]:
+    """返回 (改了的影片数, 因用户锁住没改的影片数). 只把属于本类别的标签 (按旧显示名判回本类别的) 在影片上换成新名, 不整体搬标签, 不写 NFO."""
     probe = GenreCanonService(repo, target, [], record_unknown=False, overrides=old_overrides)
     entities = [entity.name for entity in await repo.list_facet_dedup_entities(FacetKind.TAG)]
     decided = await probe.decisions(entities)
@@ -135,7 +135,10 @@ async def _follow_library(
         renamed = list(dict.fromkeys(new if tag in names else tag for tag in film.tags))
         if renamed != film.tags:
             changes.append(MetadataFacetChange(metadata_id=film.metadata_id, before=renamed, after=film.tags))
-    return len(await repo.set_film_tags(changes, source="manual")) if changes else 0
+    await repo.retarget_locked_skips(FacetKind.TAG, names - {new}, new)  # (fork) 上次挡下的跟着换新名 / 撤掉
+    locked: set[int] = set()
+    applied = await repo.set_film_tags(changes, source="manual", skipped=locked) if changes else []
+    return len(applied), len(locked)
 
 
 _OLD_NAME_REASON = "改显示名前的旧名"
@@ -180,14 +183,17 @@ async def _rename(
     )
     new = await genre_display_name(repo, target, code)
     renamed: str | None = None
-    changed = 0
+    changed = locked = 0
     if old != new and target in (Language.ZH_CN, Language.ZH_TW):
-        changed = await _follow_library(repo, old_overrides, code, old, new, target)
+        changed, locked = await _follow_library(repo, old_overrides, code, old, new, target)
         renamed = old if changed else None
     overrides = await repo.list_genre_name_overrides()
     logger.info("genre display name changed", code=code, old=old, new=new, changed_metadata=changed)
     return GenreNameResponse(
-        item=_item(genre, overrides.get(code, (None, None))), renamed_tag=renamed, changed_metadata=changed
+        item=_item(genre, overrides.get(code, (None, None))),
+        renamed_tag=renamed,
+        changed_metadata=changed,
+        locked_skipped=locked,
     )
 
 

@@ -1,7 +1,7 @@
 """(fork) 共演记录带判定依据
 
 Revision ID: a5e0c7b93d14
-Revises: a1f6c2d9e4b8
+Revises: b7c3a91f5d20
 Create Date: 2026-12-27 00:00:00
 
 只加一列, 不改任何旧行 (旧行的 ``basis`` 留空).
@@ -15,7 +15,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "a5e0c7b93d14"
-down_revision: str | None = "a1f6c2d9e4b8"
+down_revision: str | None = "b7c3a91f5d20"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

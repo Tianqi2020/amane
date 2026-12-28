@@ -66,7 +66,7 @@ async def _referenced_outside(
     attempts: Sequence[int],
 ) -> set[str]:
     """``shas`` 里仍被清单之外的行引用的那些 (``page_fetches`` / 快照 / seen / 失败尝试). 与保留期清理同一套来源,
-    区别只在失败尝试也要按清单排除 (清理不删尝试, 这里删)."""
+    区别在失败尝试的 ``page_shas``: 这里照算引用 (按清单排除要删的尝试); 保留期清理不删尝试, 只认页面记录."""
     params = {
         "c": json.dumps(list(shas)),
         "sn": json.dumps(list(snapshots)),

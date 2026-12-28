@@ -90,6 +90,7 @@ OTHER = [
     "costar_records",
     "discard_key_exports",
     "discard_packs",
+    "facet_locked_skips",
     "facet_name_reverts",
     "facet_rule_changes",
     "feed_items",

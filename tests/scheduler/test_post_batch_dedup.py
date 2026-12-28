@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import pytest
-from sqlalchemy import delete, update
+from sqlalchemy import delete, event, update
 from sqlmodel import col, select
 
 from amane.config import HotSettings
@@ -492,3 +493,20 @@ async def test_idle_sweep_respects_the_switch(repo: Repository) -> None:
     await _new_series(repo, "AAA-001", "虚構系列甲")
     assert await dedup.sweep_idle() == []
     assert await _auto_tasks(repo) == []
+
+
+async def test_busy_check_skips_the_type_index(repo: Repository) -> None:
+    """(fork, Q44) 「全局还有没有刮削在跑」按状态找: 按类型找要扫过全部刮削历史, 而每个任务做完都查一次."""
+    statements: list[str] = []
+    group, tasks = await _batch(repo, MIN_BATCH_TASKS)
+    await _finish(repo, tasks)
+    assert group.id is not None
+
+    def on(conn: object, cursor: object, statement: str, *_: object) -> None:
+        statements.append(statement)
+
+    event.listen(repo._engine.sync_engine, "before_cursor_execute", on)
+    await _dedup(repo).on_groups([group.id])
+    busy = [s for s in statements if re.search(r"tasks\.type\)? IN \(\?, \?\)\s+AND tasks\.status IN", s)]
+    assert busy
+    assert all("(+ tasks.type)" in s for s in busy)

@@ -840,16 +840,29 @@ class TestScanOnlyDuplicateAlerts:
         return key
 
     @pytest.mark.asyncio(loop_scope="function")
-    async def test_delete_library_clears_alert(self, client: AsyncClient, app: FastAPI, safe_path: Path) -> None:
+    async def test_delete_library_clears_alert(
+        self, client: AsyncClient, app: FastAPI, safe_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """删库立即清掉它自己的告警, 别的库的交给后台重算 (这里换成假的: 手挂的告警没有真实重复, 真重算会清掉它)."""
         lib = await self._create(client, safe_path / "scan")
         other = await self._create(client, safe_path / "other")
+        await self._drain()  # 启动时的全量重算先跑完, 同样会清掉手挂的告警
+        recomputed: list[object] = []
+
+        async def spy(*args: object, **_: object) -> int:
+            recomputed.append(args)
+            return 0
+
+        monkeypatch.setattr(scan_duplicates, "refresh_scan_only_alerts", spy)
         key, other_key = self._raise(app, lib["id"]), self._raise(app, other["id"])
 
         assert (await client.delete(f"libraries/{lib['id']}")).status_code == 200
+        await self._drain()
 
         keys = {a.key for a in app.state.runtime.alerts.items()}
         assert key not in keys
         assert other_key in keys
+        assert len(recomputed) == 1
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_update_library_with_target_clears_alert(

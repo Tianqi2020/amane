@@ -465,6 +465,23 @@ async def _user_locked_names(session: AsyncSession, meta: Metadata) -> set[str]:
     return {name for name in meta.locked_fields or [] if name in evidence}
 
 
+def name_probe(meta: Metadata) -> Metadata:
+    """(fork) 只带名字规整要读的列的游离副本: 在内存里套分类规则, 不动库里的行 (「锁住未改」清单用)."""
+    return Metadata(
+        id=meta.id,
+        number=meta.number,
+        release=meta.release,
+        actors=list(meta.actors or []),
+        directors=list(meta.directors or []),
+        tags=list(meta.tags or []),
+        studio=meta.studio,
+        publisher=meta.publisher,
+        series=meta.series,
+        raw=dict(meta.raw or {}),
+        field_sources=dict(meta.field_sources or {}),
+    )
+
+
 class FilmResourceRefs(NamedTuple):
     """(fork) 一部片引用的资源地址 (只取这几列, 见 ``live_resource_columns``)."""
 
@@ -1258,6 +1275,11 @@ class MetadataRepoMixin(RepositoryMixinBase):
         rules_by_kind = await load_all_rules(session)
         if align_keys is None:
             align_keys = mode is WriteMode.AUTO
+        written_fields = (  # (fork) 手动 / 点名写入的字段照常归一; 别的用户锁住的字段不动 (A-18)
+            {str(_LOCK_COLUMN_FIELD[key]) for key in updates if key in _LOCK_COLUMN_FIELD}
+            if mode is WriteMode.MANUAL or bypass_locks
+            else set()
+        )
         # 旧 NFO 独有的人不建实体 (Q185) 只在自动写入、或写入里没有演员名单时 (保持现状) 适用; 手动写入 / 人工选定的名单照常建实体.
         await clean_actor_names(
             session,
@@ -1266,6 +1288,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
             rules_by_kind,
             align_keys=align_keys,
             legacy_unlink=("actors" not in updates) or (mode is WriteMode.AUTO and not bypass_locks),
+            rewrite_locked="actors" in written_fields,
         )
         if mode is WriteMode.MANUAL and metadata.id is not None:
             # 手动写入片商 / 厂牌: 用户的决定取代系统按片的结论 (删掉这部片这个字段的逐片结论); 手动写入也不套逐片结论.
@@ -1311,6 +1334,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
             align_keys=align_keys,
             tag_glyph_target=tag_glyph_target,
             film_rules=mode is not WriteMode.MANUAL,
+            written=written_fields,
         )
         await sync_metadata_facets(session, metadata)
         await prune_dropped_facets(session, records, prior_names, metadata)

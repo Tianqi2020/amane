@@ -107,6 +107,7 @@ KEY_USERS: dict[str, str] = {
     "reviews/rejudge/identity.py": "排除: 身份重审不看旧 NFO",
     "sources/pages_check.py": "排除: 来源页检查跳过旧 NFO",
     "utils/script_lang.py": "排除: 文字语种判断跳过旧 NFO 来源",
+    "handlers/rule_targets.py": "撤下: 只挑出库里取自旧 NFO 的标签 (清单 A-41), 重算时不再保持",
 }
 
 # 三、带旧 NFO 导入的任务标志 (legacy_nfo / read_nfo_files): 只是把「要不要读文件」传下去、记下来
