@@ -93,6 +93,7 @@ from .facet_merge_rows import (
     restore_source_rows,
 )
 from .merge_record import MERGE_KIND  # (fork)
+from .official_records import official_conflict  # (fork)
 from .review_record import reviewing  # (fork)
 from .series_namesakes import is_named  # (fork)
 from .tag_translations import follow_translation_rows  # (fork)
@@ -1420,6 +1421,11 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             await session.commit()
             return len(rows)
 
+    async def two_official_records(self, names: Sequence[str]) -> str | None:
+        """(fork) 这些演员里有两条官方记录 (DMM 女优编号不同且资料站各有条目) 时返回说明."""
+        async with self._session() as session:
+            return await official_conflict(session, names)
+
     async def merge_facet_group(
         self,
         kind: FacetKind,
@@ -1439,7 +1445,21 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
         ``canonical`` 是现有实体 (不论在不在 ``names`` 里) 时并入它; 是新名字时, 组内影片最多 (打平取 id 最小)
         的实体改成这个名字, 其余并入. 不存在的名字跳过; 组里现存的实体不足以合并 (已被别处合并掉) 或审核行
         不存在时返回 ``None``, 什么都不写. 按审核行 id 合并时在写锁内再确认它仍是待审, 不是则抛 ``ValueError``.
+
+        (fork) 自动合并 (记成 ``auto_merged``) 两条官方记录的演员一律不做, 只进待审, 返回 ``None``; 用户手工合并不拦.
         """
+        outcome = status if isinstance(review, int) else review[1]
+        if (
+            kind == FacetKind.ACTOR
+            and outcome is FacetDedupStatus.AUTO_MERGED
+            and (why := await self.two_official_records([*names, canonical]))
+        ):
+            if not isinstance(review, int):  # 按行合并的本来就在待审
+                draft = review[0]
+                await self.add_pending_facet_dedup(
+                    draft.model_copy(update={"reason": f"{draft.reason}; {why}: 不自动合并, 需要人工确认"})
+                )
+            return None
         async with self._write_session() as session:
             await acquire_write_lock(session)
             existing: FacetDedupReview | None = None

@@ -12,6 +12,7 @@ from amane.config import HotSettings
 from amane.db.models import (
     Actor,
     ActorAlias,
+    ActorCorrection,
     FacetDedupReview,
     FacetDedupSource,
     FacetDedupStatus,
@@ -23,6 +24,7 @@ from amane.db.repo_types import FacetGroupDraft
 from amane.enums import SiteName
 from amane.handlers.actor_scrape import ActorScrapePayload
 from amane.handlers.actor_stage_name import StageNameUpdater
+from amane.handlers.nfo_field_sync import nfo_sync_payload
 from amane.handlers.rule_targets import ACTOR_TARGETS
 from tests.handlers.test_actor_identity_recheck import _Crawler, _Factory, _hot, _run
 
@@ -105,6 +107,46 @@ async def _seed(repo: Repository, *, wrong: bool = True) -> tuple[int, int, int]
     return keep_id, gone_id, merged.review.id
 
 
+@pytest.mark.asyncio
+async def test_two_official_records_are_never_merged_automatically(repo: Repository) -> None:
+    one = await _add(repo, Actor(name=KEEP, provider_ids=_ids("1", "10", fanza="11")), [])
+    two = await _add(repo, Actor(name=GONE, provider_ids=_ids("2", "20", fanza="22")), [])
+    draft = FacetGroupDraft(kind=FacetKind.ACTOR, names=[KEEP, GONE], reason="查重", source=FacetDedupSource.KEY)
+    merged = await repo.merge_facet_group(
+        FacetKind.ACTOR, [KEEP, GONE], KEEP, review=(draft, FacetDedupStatus.AUTO_MERGED)
+    )
+    assert merged is None and await repo.get_actor(two) is not None
+    [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert "DMM 女优编号不同" in row.reason
+    # 用户手工合并不拦
+    assert await repo.merge_facet_group(FacetKind.ACTOR, [KEEP, GONE], KEEP, review=row.id or 0) is not None
+    assert await repo.get_actor(two) is None and await repo.get_actor(one) is not None
+
+
+@pytest.mark.asyncio
+async def test_scrape_relinks_films_of_aliases_withdrawn_earlier(repo: Repository) -> None:
+    other_id = await _add(repo, Actor(name=KEEP), [])
+    holder_id = await _add(repo, Actor(name=GONE), [("WW-001", _cast(KEEP)), ("GG-001", _cast(GONE))])
+    async with repo._write_session() as session:
+        session.add(
+            ActorCorrection(
+                batch_id="old",
+                actor_id=holder_id,
+                kind="alias",
+                target=KEEP,
+                old_value=KEEP,
+                reason="来源站点身份不可信, 别名回撤",
+                applied_by="actor_scrape.withdraw",
+            )
+        )
+        await session.commit()
+    assert await ACTOR_TARGETS["actor-alias-relink"](repo, [holder_id, other_id]) == {holder_id}
+    factory = _Factory({"avbase": _Crawler(None)})
+    await _run(repo, factory, _hot(SiteName.AVBASE), ActorScrapePayload(actor_id=holder_id))
+    assert await _numbers(repo, other_id) == ["WW-001"]
+    assert await _numbers(repo, holder_id) == ["GG-001"]
+
+
 async def _numbers(repo: Repository, actor_id: int) -> list[str]:
     return sorted(await repo.get_actor_film_numbers(actor_id))
 
@@ -146,8 +188,13 @@ async def test_merge_built_on_misfiled_films_is_reversed(repo: Repository) -> No
     assert [m["site"] for m in await repo.mixed_actor_pages(keep_id)] == ["wikipedia"]
     assert await repo.mixed_actor_pages(gone_id) == []
     assert await repo.misfiled_merges(keep_id) == []
+    assert nfo_sync_payload(done.change.renames, done.change.metadata_ids) is not None
     # 两条官方记录: 之后也只进待审
     await repo.record_actor_site_ids([(KEEP, "r18dev", "11")])  # 影片署名给的编号, 生产里由刮削记下
+    draft = FacetGroupDraft(kind=FacetKind.ACTOR, names=[KEEP, GONE], reason="查重", source=FacetDedupSource.KEY)
+    auto = FacetDedupStatus.AUTO_MERGED
+    assert await repo.merge_facet_group(FacetKind.ACTOR, [KEEP, GONE], KEEP, review=(draft, auto)) is None
+    assert await repo.get_actor(gone_id) is not None
     check = await StageNameUpdater(repo, HotSettings()).pair_check(keep_id, gone_id)
     assert any("DMM 女优编号不同" in h for h in check.hard)
 
@@ -176,8 +223,10 @@ async def test_films_under_a_withdrawn_alias_are_relinked(repo: Repository) -> N
     async with repo._write_session() as session:
         session.add(ActorAlias(actor_id=holder_id, name="旧名", position=0))
         await session.commit()
-    change = await repo.relink_films_of_withdrawn_aliases(holder_id, [KEEP, "无名氏"])
+    assert [n for _, n, _, _ in await repo.stranded_films(holder_id, [KEEP, "无名氏"])] == ["WW-001"]
+    [change] = await repo.relink_films_of_withdrawn_aliases(holder_id, [KEEP, "无名氏"])
     assert len(change.changes) == 1
+    assert nfo_sync_payload(change.renames, change.metadata_ids) is not None
     assert await _numbers(repo, other_id) == ["WW-001"]
     assert await _numbers(repo, holder_id) == ["GG-001", "UU-001"]
     async with repo._session() as session:

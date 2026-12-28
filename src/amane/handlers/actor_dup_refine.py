@@ -83,6 +83,9 @@ async def kept_by_votes(
 async def refine_group(group: DupGroup, by_id: Mapping[int, ActorDupInput], updater: StageNameUpdater) -> Refined:
     """对一个候选组 (强或弱) 再判一次; 不写库."""
     if group.verdict is Verdict.STRONG:
+        # (fork) 两条官方记录: 有交叉署名的强证据也只进待审
+        if why := await updater.two_official_records([by_id[m].name for m in group.members]):
+            return Refined(RefinedAction.PENDING, weak_of(group, [f"有冲突: {why}"]), [why])
         if not group.waived:
             return Refined(RefinedAction.MERGE, group)
         # 免了交叉署名的强证据: 再核硬反证 (每两个成员各查一次)

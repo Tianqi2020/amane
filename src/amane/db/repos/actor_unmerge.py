@@ -30,6 +30,7 @@ from ...enums import ActorField
 from ...lineage.guard import lineage_entry, note_changes
 from ...utils.name_key import match_key
 from ..actor_person import locked_fields_of
+from ..actor_recheck import note_partner_recheck
 from ..models import (
     Actor,
     ActorAlias,
@@ -42,15 +43,17 @@ from ..models import (
     Metadata,
     MetadataActor,
 )
-from ..repo_types import ActorSourceArchive, FacetChange, MergeRecord, MetadataFacetChange
+from ..repo_types import ActorSourceArchive, FacetChange, FacetRename, MergeRecord, MetadataFacetChange
 from .facet_dedup_reviews import FacetDedupReviewsRepoMixin
+from .official_records import DMM_SITES
 
 if TYPE_CHECKING:
     from ..repository import Repository
 
 __all__ = ["UNMERGE_KIND", "ActorUnmergeRepoMixin", "MergeReversal"]
 
-_DMM_SITES = frozenset({"dmm", "r18dev"})
+_WITHDRAWN_BY = "actor_scrape.withdraw"
+"""与 ``handlers/actor_withdraw.APPLIED_BY`` 同值."""
 
 UNMERGE_KIND = "unmerge"
 """``actor_corrections``: 撤回合并时从保留那一位撤下的对方资料页 (``mixed_pages``), 之后刮削不再采用; 还原这条即解除."""
@@ -110,10 +113,35 @@ async def _move_film(session: AsyncSession, film: Metadata, source: Actor, targe
     await note_changes(session, {film.id: None}, {film.id: {"actors": after}}, {film.id: {"actors": before}})
 
 
+def _renamed(old: str, new: str, changes: list[MetadataFacetChange]) -> FacetChange:
+    return FacetChange(renames=[FacetRename(kind=FacetKind.ACTOR, old=old, new=new)], changes=changes)
+
+
 async def _films_of(session: AsyncSession, actor_id: int) -> list[Metadata]:
     mine = select(MetadataActor.metadata_id).where(col(MetadataActor.actor_id) == actor_id)
     stmt = select(Metadata).where(col(Metadata.id).in_(mine)).order_by(col(Metadata.id))
     return list((await session.exec(stmt)).all())
+
+
+async def _stranded(session: AsyncSession, actor: Actor, names: Collection[str]) -> list[tuple[Metadata, Actor]]:
+    assert actor.id is not None
+    own = name_keys([actor.name, *await _aliases(session, actor.id)])
+    gone = name_keys(names) - own
+    found: list[tuple[Metadata, Actor]] = []
+    if not gone:
+        return found
+    for film in await _films_of(session, actor.id):
+        written = written_names(film.raw)
+        keys = name_keys(written)
+        if _locked_cast(film) or not keys & gone or keys & own:
+            continue
+        wanted = {match_key(n) for n in written if identity_key(n) in gone}
+        owners = (
+            await session.exec(select(Actor).where(col(Actor.match_key).in_(wanted), col(Actor.id) != actor.id))
+        ).all()
+        if len(owners) == 1:
+            found.append((film, owners[0]))
+    return found
 
 
 def _pages_with_both(rows: Collection[dict[str, Any]], a: str, b: str) -> set[str]:
@@ -143,7 +171,7 @@ async def _misfiled_merge(
     moved = {c.metadata_id for c in record.changes}
 
     dmm_source = {
-        str(row["site_person_id"]) for row in entry.site_ids if str(row.get("site", "")).split(":")[0] in _DMM_SITES
+        str(row["site_person_id"]) for row in entry.site_ids if str(row.get("site", "")).split(":")[0] in DMM_SITES
     }
     dmm_target: set[str] = set()
     for film in await _films_of(session, target.id):
@@ -257,18 +285,6 @@ async def _strip_source_data(
 
 
 class ActorUnmergeRepoMixin(FacetDedupReviewsRepoMixin):
-    async def actor_official_ids(self, actor_id: int) -> set[str]:
-        """她的 DMM 女优编号: 影片署名给的 (``dmm`` / ``r18dev``) 加档案里的 ``fanza``."""
-        found: set[str] = set()
-        for site, ids in (await self.get_actor_site_ids(actor_id)).items():
-            if site.split(":")[0] in _DMM_SITES:
-                found |= ids
-        async with self._session() as session:
-            actor = await session.get(Actor, actor_id)
-        if actor is not None and (value := normalize_id("fanza", (actor.provider_ids or {}).get("fanza"))):
-            found.add(value)
-        return found
-
     async def misfiled_merges(self, actor_id: int, *, min_films: int = 2) -> list[tuple[int, str, str]]:
         """并进这位的自动合并里依据不成立的: ``(审核行 id, 被并的名字, 依据)``. 只读."""
         async with self._session() as session:
@@ -341,9 +357,10 @@ class ActorUnmergeRepoMixin(FacetDedupReviewsRepoMixin):
             found.update(
                 restored_id=source.id,
                 back=tuple(back),
-                change=FacetChange(
-                    renames=[],
-                    changes=[
+                change=_renamed(
+                    target.name,
+                    source.name,
+                    [
                         MetadataFacetChange(metadata_id=i, before=[target.name], after=[source.name])
                         for i in films.all()
                     ],
@@ -368,35 +385,65 @@ class ActorUnmergeRepoMixin(FacetDedupReviewsRepoMixin):
             others = name_keys(theirs) - own
             return {fold_number(f.number) for f in await _films_of(session, actor_id) if misfiled(f.raw, own, others)}
 
+    async def withdrawn_alias_names(self, actor_id: int) -> list[str]:
+        """按身份回撤掉、没还原的别名 (``actor_scrape.withdraw``)."""
+        async with self._session() as session:
+            rows = await session.exec(
+                select(ActorCorrection.target).where(
+                    col(ActorCorrection.actor_id) == actor_id,
+                    col(ActorCorrection.kind) == "alias",
+                    col(ActorCorrection.applied_by) == _WITHDRAWN_BY,
+                    col(ActorCorrection.reverted_at).is_(None),
+                )
+            )
+            return list(dict.fromkeys(str(n) for n in rows.all()))
+
+    async def stranded_films(self, actor_id: int, names: Collection[str]) -> list[tuple[int, str, int, str]]:
+        """只靠撤掉的 ``names`` 挂在她名下、恰好认得出另一位的片: ``(影片 id, 番号, 那位 id, 那位展示名)``. 只读."""
+        async with self._session() as session:
+            actor = await session.get(Actor, actor_id)
+            if actor is None:
+                return []
+            return [
+                (film.id or 0, film.number, owner.id or 0, owner.name)
+                for film, owner in await _stranded(session, actor, names)
+            ]
+
     @lineage_entry("actor_split")
-    async def relink_films_of_withdrawn_aliases(self, actor_id: int, names: Collection[str]) -> FacetChange:
+    async def relink_films_of_withdrawn_aliases(self, actor_id: int, names: Collection[str]) -> list[FacetChange]:
         """撤掉别名 ``names`` 之后: 只靠这些名字挂在她名下的片重新认人. 来源署的其它名字恰好是另一位演员的展示名时改挂过去;
-        认不出唯一一位的不动. 用户锁了演员名单的片不动."""
-        gone = name_keys(names)
-        changes: list[MetadataFacetChange] = []
+        认不出唯一一位的不动. 用户锁了演员名单的片不动. 每个改挂去处一份变化 (NFO 跟改用)."""
+        moved: dict[str, list[MetadataFacetChange]] = {}
+        old = ""
         async with self._write_session() as session:
             actor = await session.get(Actor, actor_id)
-            if actor is None or not gone:
-                return FacetChange(renames=[], changes=[])
-            own = name_keys([actor.name, *await _aliases(session, actor_id)])
-            gone -= own
-            for film in await _films_of(session, actor_id):
-                written = written_names(film.raw)
-                keys = name_keys(written)
-                if _locked_cast(film) or not keys & gone or keys & own:
-                    continue
-                wanted = {match_key(n) for n in written if identity_key(n) in gone}
-                owners = (
-                    await session.exec(select(Actor).where(col(Actor.match_key).in_(wanted), col(Actor.id) != actor_id))
-                ).all()
-                if len(owners) != 1:
-                    continue
+            if actor is None:
+                return []
+            old = actor.name
+            for film, owner in await _stranded(session, actor, names):
                 before = list(film.actors or [])
-                await _move_film(session, film, actor, owners[0], {actor.name})
+                await _move_film(session, film, actor, owner, {actor.name})
+                note_partner_recheck(session, [owner.id])
                 assert film.id is not None
-                changes.append(MetadataFacetChange(metadata_id=film.id, before=before, after=list(film.actors or [])))
+                change = MetadataFacetChange(metadata_id=film.id, before=before, after=list(film.actors or []))
+                moved.setdefault(owner.name, []).append(change)
             await session.commit()
-        return FacetChange(renames=[], changes=changes)
+        return [_renamed(old, new, changes) for new, changes in moved.items()]
+
+    async def actors_with_stranded_films(self, actor_ids: Collection[int]) -> set[int]:
+        repo = cast("Repository", self)
+        async with self._session() as session:
+            rows = await session.exec(
+                select(ActorCorrection.actor_id).where(
+                    col(ActorCorrection.kind) == "alias",
+                    col(ActorCorrection.applied_by) == _WITHDRAWN_BY,
+                    col(ActorCorrection.reverted_at).is_(None),
+                )
+            )
+            withdrawn = {int(i) for i in rows.all()}
+        return {
+            i for i in actor_ids if i in withdrawn and await repo.stranded_films(i, await repo.withdrawn_alias_names(i))
+        }
 
     async def actors_with_misfiled_merges(self, actor_ids: Collection[int]) -> set[int]:
         repo = cast("Repository", self)

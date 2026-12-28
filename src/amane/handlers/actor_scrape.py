@@ -380,6 +380,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             before = await self._repo.get_actor(payload.actor_id)
             films = set(await self._repo.get_actor_film_numbers(payload.actor_id))
             restored = await self._undo_misfiled_merges(payload)  # (fork) 要在拆分之前
+            await self._relink_stranded(payload)  # (fork)
             split_id, split_review = await self._split_mixed(payload)  # (fork)
             result = await self._scrape(payload)
             for other in restored:
@@ -421,6 +422,18 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         except Exception:
             current().warning("actor merge reversal failed", actor_id=payload.actor_id, exc_info=True)
         return restored
+
+    async def _relink_stranded(self, payload: ActorScrapePayload) -> None:
+        """(fork) 以前撤过别名、靠它挂在她名下的片重新认人 (撤的当时没做的). 失败不挡刮削."""
+        try:
+            names = await self._repo.withdrawn_alias_names(payload.actor_id)
+            for change in await self._repo.relink_films_of_withdrawn_aliases(payload.actor_id, names) if names else []:
+                current().info("actor films relinked", actor_id=payload.actor_id, films=change.metadata_ids)
+                await follow_nfo(
+                    self._repo, change, sync_nfo=payload.sync_nfo, enabled=self._config.facet_dedup.sync_nfo
+                )
+        except Exception:
+            current().warning("actor film relink failed", actor_id=payload.actor_id, exc_info=True)
 
     async def _split_mixed(self, payload: ActorScrapePayload) -> tuple[int | None, SplitPlan | None]:
         """(fork) 名下混了两个人 (两个官方女优编号) 的先拆开再刮; 返回 ``(新条目 id, 要记待审的计划)``. 失败不挡刮削."""
@@ -1276,6 +1289,10 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 order=[str(s) for s in profile_sites],
                 blocked_aliases=[*blocked_aliases, *resolution.predebut_names, *resolution.borrowed_names],
             )
+            for change in withdrawn.relinked:  # (fork) 改挂的片, NFO 跟改
+                await follow_nfo(
+                    self._repo, change, sync_nfo=payload.sync_nfo, enabled=self._config.facet_dedup.sync_nfo
+                )
             if withdrawn.plan:
                 rec.update_summary(
                     withdrawn_aliases=[a.name for a in withdrawn.plan.aliases],
