@@ -42,6 +42,7 @@ from ..repo_types import (
 from ..review_sort import TagTranslationSortField, order_clauses
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .facet_helpers import LINK_FACETS, merge_link_facets, rename_link_facet, restore_facet_values, revert_rule_changes
+from .facet_locks import user_locked_facets  # (fork)
 from .facet_rename_record import (  # (fork)
     RENAME_KIND,
     RenameScope,
@@ -289,6 +290,8 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
         """
         async with self._write_session() as session:
             await acquire_write_lock(session)
+            locked = await user_locked_facets(session, [c.metadata_id for c in changes])  # (fork) A-18
+            changes = [c for c in changes if "tags" not in locked.get(c.metadata_id, ())]
             applied = await restore_facet_values(session, FacetKind.TAG, changes)
             # 恢复的是 before: 这次的「改前」是 change.after, 「改后」是 change.before.
             await _record_tag_changes(session, applied, source=source, restore=True)

@@ -113,6 +113,7 @@ from .base import PERFORMER_FLAG_PENDING_KEY, chunks  # (fork)
 from .compilations import detach_compilation  # (fork)
 from .costars import APPROVED
 from .director_align import align_directors_to_existing  # (fork)
+from .facet_locks import FACET_LOCK_COLUMN, keep_locked, user_locked_facets  # (fork)
 from .localized_names import FACET_NAME_KINDS  # (fork)
 from .manual_rules import KEY_MATCH_KINDS, add_manual_key_rules  # (fork)
 from .media import sync_definition
@@ -1229,6 +1230,7 @@ async def apply_facet_rules_to_metadata(
     tag_glyph_target: Language | None = None,
     film_rules: bool = True,
     split_makers: bool = False,  # (fork)
+    written: Collection[str] = (),  # (fork) 本次手动 / 点名写入的字段: 照常套规则, 不按用户锁挡
 ) -> None:
     """就地执行治理规则并落在当前事务; 规则表由调用方一次读好后复用. ``film_rules`` 为假 (手动写入) 时不套逐片结论.
 
@@ -1243,6 +1245,7 @@ async def apply_facet_rules_to_metadata(
         tag_glyph_target=tag_glyph_target,
         film_rules=film_rules,
         split_makers=split_makers,
+        written=written,
     )
     session.add(meta)
     await session.flush()
@@ -1257,8 +1260,12 @@ async def apply_facet_rules_in_memory(
     tag_glyph_target: Language | None = None,
     film_rules: bool = True,
     split_makers: bool = False,  # (fork)
+    written: Collection[str] = (),  # (fork) 见 ``apply_facet_rules_to_metadata``
 ) -> None:
     """``apply_facet_rules_to_metadata`` 的计算部分: 只读库、只改传进来的 ``meta`` 对象 (不 add、不 flush). 离线重算用它在不写库的前提下预演写库时的名字规整."""
+    # (fork) 用户锁住的字段原样放回 (A-18)
+    locked = (await user_locked_facets(session, [meta.id])).get(meta.id, set()) if meta.id is not None else set()
+    held = {name: getattr(meta, name) for name in locked.difference(written)}
     # 名字级自动规则套用前核对牌子: r18dev 快照 (这次刮削本来就读了那一行) 说这部片属于别的牌子时, 这条规则不套用, 保留原名.
     sources = meta.field_sources or {}
     r18_ids = {
@@ -1293,6 +1300,9 @@ async def apply_facet_rules_in_memory(
         await align_facets_to_existing(
             session, meta, rules_by_kind, tag_glyph_target=tag_glyph_target, skip_keys=skip_keys
         )
+    for name, value in held.items():  # (fork)
+        if getattr(meta, name) != value:
+            setattr(meta, name, value)
 
 
 async def apply_film_name_rules(session: AsyncSession, meta: Metadata) -> None:
@@ -2022,6 +2032,7 @@ async def clean_actor_names(
     align_keys: bool = False,
     legacy_unlink: bool = False,
     dry_run: bool = False,
+    rewrite_locked: bool = False,  # (fork) 本次写入的就是这份名单: 照常归一
 ) -> list[str]:
     """拆 ``name(alias1, alias2)``: 展示名留真值, 别名并入 ActorAlias.
     须在 ``apply_facet_rules_to_metadata`` 之前运行. block 在解析前查原始名、解析后查展示名.
@@ -2143,6 +2154,9 @@ async def clean_actor_names(
         if actor is not None and ActorField.ALIASES not in locked_fields_of(actor):
             aliases = [await _strip_former_prefix(session, actor, a, other_names) for a in aliases]
             await add_actor_aliases(session, actor, aliases)
+    keep = not (dry_run or rewrite_locked) and meta.id is not None
+    if keep and "actors" in (await user_locked_facets(session, [meta.id])).get(meta.id, ()):  # (fork) A-18
+        return list(meta.actors)
     if dry_run or canonical == meta.actors:
         return canonical
     meta.actors = canonical
@@ -2288,23 +2302,25 @@ async def _bulk_set_scalar_field(
     kind: FacetKind,
     old_names: Sequence[str],
     new_name: str,
+    skip_ids: Collection[int] = (),  # (fork) 用户锁住这一字段的影片
 ) -> None:
     if not old_names:
         return
     names = list(old_names)
     now = _utcnow()
-    await note_scalar_rewrite(session, _SCALAR_COLUMN[kind], names, new_name)
+    kept = col(Metadata.id).not_in(sorted(skip_ids))  # (fork)
+    await note_scalar_rewrite(session, _SCALAR_COLUMN[kind], names, new_name, skip_ids=skip_ids)
     if kind == FacetKind.STUDIO:
         await session.exec(
-            update(Metadata).where(col(Metadata.studio).in_(names)).values(studio=new_name, updated_at=now)
+            update(Metadata).where(col(Metadata.studio).in_(names), kept).values(studio=new_name, updated_at=now)
         )
     elif kind == FacetKind.PUBLISHER:
         await session.exec(
-            update(Metadata).where(col(Metadata.publisher).in_(names)).values(publisher=new_name, updated_at=now)
+            update(Metadata).where(col(Metadata.publisher).in_(names), kept).values(publisher=new_name, updated_at=now)
         )
     elif kind == FacetKind.SERIES:
         await session.exec(
-            update(Metadata).where(col(Metadata.series).in_(names)).values(series=new_name, updated_at=now)
+            update(Metadata).where(col(Metadata.series).in_(names), kept).values(series=new_name, updated_at=now)
         )
         note_series(session, [new_name])  # (fork, 系列门槛)
     else:
@@ -2326,13 +2342,19 @@ async def _rewrite_renamed_metadata(
     """
     rewrites: list[tuple[int, FacetFieldValues, FacetFieldValues]] = []
     rebuild: dict[FacetKind, list[tuple[int, list[str]]]] = {}
+    locked = await user_locked_facets(session, [metadata_id for metadata_id, _ in loaded])  # (fork)
     for metadata_id, before in loaded:
+        mine = locked.get(metadata_id, set())
         after = before.with_names(
             spec.kind, _replace_names_in_list(before.names(spec.kind), {old_name}, new_name)
         ).apply_rules(rules_by_kind)
+        after = keep_locked(before, after, mine)  # (fork)
         if after != before:
             rewrites.append((metadata_id, before, after))
-        in_place = _is_in_place_rename(before, after, spec.kind, old_name, new_name, rules_by_kind.get(spec.kind, {}))
+        # (fork) 锁住的本分类: 真值不改, 关联行照旧指向改了名的同一实体
+        in_place = FACET_LOCK_COLUMN[spec.kind] in mine or _is_in_place_rename(
+            before, after, spec.kind, old_name, new_name, rules_by_kind.get(spec.kind, {})
+        )
         for kind in LINK_KINDS:
             needs_rebuild = not in_place if kind == spec.kind else before.names(kind) != after.names(kind)
             if needs_rebuild:
@@ -2354,6 +2376,16 @@ def _kind_changes(
         for metadata_id, before, after in rewrites
         if before.names(kind) != after.names(kind)
     ]
+
+
+async def _locked_scalar_films(session: AsyncSession, spec: _ScalarFacetSpec, names: Sequence[str]) -> set[int]:
+    """(fork) 写着这些名字、且用户锁住这一字段的影片."""
+    column = FACET_LOCK_COLUMN[spec.kind]
+    locked = [mid for mid, fields in (await user_locked_facets(session)).items() if column in fields]
+    if not locked:
+        return set()
+    query = select(Metadata.id).where(col(Metadata.id).in_(locked), spec.meta_col.in_(sorted(set(names))))
+    return {int(mid) for mid in (await session.exec(query)).all() if mid is not None}
 
 
 async def _scalar_changes(
@@ -2565,11 +2597,15 @@ async def rename_scalar_facet(
         old_name = entity.name
         await _upsert_alias(session, spec.kind, old_name, new_name, change.rule_changes)
         change.changes = await _scalar_changes(session, spec, [old_name], new_name)
-        await _bulk_set_scalar_field(session, spec.kind, [old_name], new_name)
+        skipped = await _locked_scalar_films(session, spec, [old_name])  # (fork)
+        change.changes = [c for c in change.changes if c.metadata_id not in skipped]
+        await _bulk_set_scalar_field(session, spec.kind, [old_name], new_name, skip_ids=skipped)
         entity.name = new_name
         entity.updated_at = _utcnow()
         session.add(entity)
         await session.flush()
+        if skipped:  # (fork) 锁住的片还写着旧名, 旧名实体要在
+            await _get_or_create_named(session, spec.entity, old_name)
         change.renames = [FacetRename(kind=spec.kind, old=old_name, new=new_name)]
     change.item = await get_facet(session, spec.kind, facet_id)
     return change
@@ -2628,11 +2664,15 @@ async def merge_link_facets(
     rewrites: list[tuple[int, FacetFieldValues, FacetFieldValues]] = []
     final_names: list[tuple[int, list[str]]] = []
     rebuild: dict[FacetKind, list[tuple[int, list[str]]]] = {}
+    locked = await user_locked_facets(session, [metadata_id for metadata_id, _ in loaded])  # (fork)
     for metadata_id, before in loaded:
+        mine = locked.get(metadata_id, set())
         after = before.with_names(
             spec.kind, _replace_names_in_list(before.names(spec.kind), source_names, target.name)
         ).apply_rules(rules_by_kind)
-        final_names.append((metadata_id, after.names(spec.kind)))
+        after = keep_locked(before, after, mine)  # (fork)
+        if FACET_LOCK_COLUMN[spec.kind] not in mine:  # (fork) 锁住的只改关联行, 不按旧写法重排
+            final_names.append((metadata_id, after.names(spec.kind)))
         if after != before:
             rewrites.append((metadata_id, before, after))
         if before.names(spec.kind) != after.names(spec.kind):
@@ -2701,13 +2741,20 @@ async def merge_scalar_facets(
     for src_name in source_names:
         await _upsert_alias(session, spec.kind, src_name, target.name, change.rule_changes)
     change.changes = await _scalar_changes(session, spec, source_names, target.name)
-    await _bulk_set_scalar_field(session, spec.kind, source_names, target.name)
+    skipped = await _locked_scalar_films(session, spec, source_names)  # (fork)
+    change.changes = [c for c in change.changes if c.metadata_id not in skipped]
+    still_used = {
+        name
+        for name in (await session.exec(select(spec.meta_col).where(col(Metadata.id).in_(sorted(skipped))))).all()
+        if name in source_names
+    }
+    await _bulk_set_scalar_field(session, spec.kind, source_names, target.name, skip_ids=skipped)
     await _carry_favorites_into_target(session, spec.kind, target_id, source_id_set)
     if spec.kind == FacetKind.SERIES:
         await carry_links_on_merge(session, target_id, source_id_set)  # (fork) 清单关联跟着目标走
         assert isinstance(target, Series)
         carry_activation(session, target, [s for s in sources if isinstance(s, Series)])  # (fork) 激活状态也跟着走
-    for src in sources:
+    for src in [s for s in sources if s.name not in still_used]:  # (fork) 锁住的片在用的旧名实体留着
         await session.delete(src)
     change.item = await get_facet(session, spec.kind, target_id)
     return change

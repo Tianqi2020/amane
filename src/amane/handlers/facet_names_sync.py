@@ -791,8 +791,13 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
                 rejected[kind].extend(film_rejected)
                 # 逐片结论存起来 (影片 + 字段 + 来源名 → 显示名): 重刮把站点原样的写法写回来时刮削写入照这条改回去; 绝不是名字级规则.
                 # 结果里的条数是实际新增或改动的行数 (``upsert_film_rules`` 的返回值), 不是片数.
+                # (fork) 用户锁住而没改的片也记结论: 分类页的「锁住未改」据此列出来, 重刮不会写进锁住的字段 (A-18)
+                locked = await self._repo.user_locked_films(
+                    kind, [c.metadata_id for c in analyses[kind].by_film.film_changes]
+                )
+                held = [c for c in analyses[kind].by_film.film_changes if c.metadata_id in locked]
                 film_rules[kind] = await self._repo.upsert_film_rules(
-                    kind, await self._film_rule_items(kind, film_done[kind]), task_id=get_task_id()
+                    kind, await self._film_rule_items(kind, [*film_done[kind], *held]), task_id=get_task_id()
                 )
                 still[kind] = await self._still_multiple(kind, analyses[kind].rules())
         else:
@@ -1160,10 +1165,10 @@ class FacetNamesSyncHandler(TaskHandler[FacetNamesSyncPayload, FacetNamesSyncRes
                 logger.warning(
                     "facet names sync: film change refused", kind=str(kind), number=change.number, old=change.old
                 )
+                locked = await self._repo.user_locked_films(kind, [change.metadata_id])
+                why = "这一字段被你锁住 (分类页「锁住未改」可确认强改)" if locked else f"名字已不是「{change.old}」"
                 rejected.append(
-                    FacetNamesRejected(
-                        old=change.old, new=change.new, reason=f"{change.number} 的名字已不是「{change.old}」, 保持现状"
-                    )
+                    FacetNamesRejected(old=change.old, new=change.new, reason=f"{change.number} 的{why}, 保持现状")
                 )
                 continue
             logger.info(

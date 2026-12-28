@@ -263,7 +263,7 @@ async def note_changes(session: Any, ids: Any, values: Any, before: Any = None) 
                 sc.before.setdefault(key, {}).update({k: v for k, v in before[metadata_id].items() if k in changed})
 
 
-async def note_scalar_rewrite(session: Any, column: str, names: Any, new_value: Any) -> None:
+async def note_scalar_rewrite(session: Any, column: str, names: Any, new_value: Any, skip_ids: Any = ()) -> None:
     """批量改名 / 去掉一个标量分类 (片商 / 发行商 / 系列) 之前, 逐片记下受影响的片."""
     from sqlmodel import col, select
 
@@ -274,7 +274,7 @@ async def note_scalar_rewrite(session: Any, column: str, names: Any, new_value: 
         return
     rows = await session.exec(
         select(Metadata.number, Metadata.variant, getattr(Metadata, column)).where(
-            col(getattr(Metadata, column)).in_(list(names))
+            col(getattr(Metadata, column)).in_(list(names)), col(Metadata.id).not_in(list(skip_ids))
         )
     )
     for number, variant, old_value in rows.all():

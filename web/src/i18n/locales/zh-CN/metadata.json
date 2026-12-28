@@ -912,6 +912,18 @@
     "openReviews": "去审核页「分类重名」查看",
     "settingsHint": "自动合并、合并后同步 NFO 等选项"
   },
+  "lockedPending": {
+    "open": "锁住未改 {{total}}",
+    "title": "锁住而没有统一写法的影片",
+    "intro": "这些影片的字段被你锁住, 改名、合并、别名和去重没有改它们. 勾选后确认才会强行改; 锁保持不变.",
+    "all": "全选",
+    "number": "番号",
+    "before": "现在",
+    "after": "改成",
+    "removed": "(去掉)",
+    "apply": "强行改 {{total}} 处",
+    "done": "改了 {{changed}} 处, {{skipped}} 处因值已变化没有改"
+  },
   "facetNames": {
     "open": "片商 / 厂牌名",
     "title": "统一片商 / 厂牌名",

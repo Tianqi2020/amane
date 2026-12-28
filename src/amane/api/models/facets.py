@@ -118,6 +118,36 @@ class FacetMergeRequest(BaseModel):
     reorganize: bool = Field(default=False, description="同步 NFO 后按模板整理受影响的文件 (会挪动文件夹)")
 
 
+class LockedPendingItem(BaseModel):
+    """(fork) 用户锁住而统一写法没改的一部片."""
+
+    metadata_id: int
+    number: str
+    before: list[str] = Field(description="库里现值 (标量分类至多一个元素)")
+    after: list[str] = Field(description="统一写法会改成的值")
+
+
+class LockedPendingResponse(BaseModel):
+    items: list[LockedPendingItem]
+
+
+class LockedPendingChange(BaseModel):
+    """用户确认的一处: 原样带回清单里看到的改前改后."""
+
+    metadata_id: int
+    before: list[str]
+    after: list[str]
+
+
+class LockedPendingApplyRequest(BaseModel):
+    items: list[LockedPendingChange] = Field(min_length=1, max_length=10000)
+
+
+class LockedPendingApplyResponse(BaseModel):
+    changed: int
+    skipped: int = Field(description="确认之后值已经变了、没有改的处数")
+
+
 class FacetRuleResponse(BaseModel):
     id: int
     kind: str

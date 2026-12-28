@@ -103,6 +103,7 @@ HUMAN_ONLY: Final[frozenset[tuple[str, str]]] = frozenset(
         *_routes("POST", "/genres/changes/{change_id}/revert"),
         *_routes("PATCH", "/tag-translations/{translation_id}", "/facets/{kind}/{facet_id}"),
         *_routes("POST", "/facets/{kind}/batch", "/facets/{kind}/merge", "/facets/{kind}/rules/batch/delete"),
+        *_routes("POST", "/facets/{kind}/locked-pending/apply"),  # (fork) 强改用户锁住的字段
         # 演员
         *_routes("PATCH", "/actors/{actor_id}"),
         *_routes("PUT", "/actors/{actor_id}/locks"),
