@@ -560,6 +560,13 @@
     "splitUndone": "已撤销拆分, 两个条目合回一个.",
     "splitUndoPartial": "已撤销拆分, 但拆分后改过或重算过的个别资料没有放回, 请到演员页看一下.",
     "splitUndoFailed": "没能撤销: 拆出来的条目可能已经被删除或合并了",
+    "notHers": "不是她的",
+    "notHersDone": "已挪给叫这个名字的那一位",
+    "notHersConfirmTitle": "这些片不是她的?",
+    "notHersConfirm": "这条待审里列的片会从这位演员名下挪给以这个别名为名字的那一位 (库里没有就新建). 这些影片 NFO 里的演员名会照设置「合并、改名、删除分类后同步改写 NFO」跟着改. 挪完的提示里有「撤销」按钮, 关掉提示或刷新页面后就没有撤回入口了.",
+    "notHersUndone": "已撤销, 片回到原来那位名下.",
+    "notHersUndoPartial": "已撤销, 但有些片没能放回, 请到演员页看一下.",
+    "notHersUndoFailed": "没能撤销: 挪过去的那位可能已经被删除或合并了",
     "kind": {
       "nfo_field": "NFO 字段冲突",
       "actor_field": "演员字段",

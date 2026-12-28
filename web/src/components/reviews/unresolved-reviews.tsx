@@ -22,6 +22,7 @@ import {
   countUnresolvedOptions,
   listUnresolvedOptions,
   listUnresolvedQueryKey,
+  rejectActorFieldReviewMutation,
   releaseUnresolvedMutation,
   requeueOrganizeMutation,
   adoptActorFieldReviewMutation,
@@ -95,7 +96,10 @@ function ItemRow({ item, film }: { item: UnresolvedItemResponse; film: number })
   const adoptActor = useMutation({ ...adoptActorFieldReviewMutation(), ...options });
   const queryClient = useQueryClient();
   // (fork) 撤销入口只在这条提示里 (不进「修改记录」), 所以不自动消失
-  const undoSplit = async (batch: string) => {
+  const undoBatch = async (
+    batch: string,
+    texts: { done: string; partial: string; failed: string },
+  ) => {
     notifications.hide(batch);
     try {
       const { data } = await revertWithdrawBatch({
@@ -104,10 +108,10 @@ function ItemRow({ item, film }: { item: UnresolvedItemResponse; film: number })
       });
       const partial = (data.skipped?.length ?? 0) > 0;
       if (data.reverted === 0) {
-        notifications.show({ message: t("unresolved.splitUndoFailed"), color: "red" });
+        notifications.show({ message: texts.failed, color: "red" });
       } else {
         notifications.show({
-          message: t(partial ? "unresolved.splitUndoPartial" : "unresolved.splitUndone"),
+          message: partial ? texts.partial : texts.done,
           color: partial ? "yellow" : "teal",
         });
       }
@@ -134,7 +138,13 @@ function ItemRow({ item, film }: { item: UnresolvedItemResponse; film: number })
                 size="compact-sm"
                 variant="light"
                 style={{ flexShrink: 0 }}
-                onClick={() => void undoSplit(batch)}
+                onClick={() =>
+                  void undoBatch(batch, {
+                    done: t("unresolved.splitUndone"),
+                    partial: t("unresolved.splitUndoPartial"),
+                    failed: t("unresolved.splitUndoFailed"),
+                  })
+                }
               >
                 {t("unresolved.splitUndo")}
               </Button>
@@ -144,6 +154,50 @@ function ItemRow({ item, film }: { item: UnresolvedItemResponse; film: number })
       });
     },
   }); // (fork)
+  // (fork) 按别名认的片: 「不是她的」把待审里的片挪给叫这个名字的那一位, 撤销同样只在提示里
+  const rejectAlias = useMutation({
+    ...rejectActorFieldReviewMutation(),
+    onError,
+    onSuccess: ({ batch_id: batch }) => {
+      void queryClient.invalidateQueries({ queryKey: listUnresolvedQueryKey() });
+      notifications.show({
+        id: batch ?? undefined,
+        color: "teal",
+        autoClose: batch ? false : undefined,
+        message: (
+          <Group justify="space-between" wrap="nowrap">
+            <Text size="sm">{t("unresolved.notHersDone")}</Text>
+            {batch && (
+              <Button
+                size="compact-sm"
+                variant="light"
+                style={{ flexShrink: 0 }}
+                onClick={() =>
+                  void undoBatch(batch, {
+                    done: t("unresolved.notHersUndone"),
+                    partial: t("unresolved.notHersUndoPartial"),
+                    failed: t("unresolved.notHersUndoFailed"),
+                  })
+                }
+              >
+                {t("unresolved.splitUndo")}
+              </Button>
+            )}
+          </Group>
+        ),
+      });
+    },
+  });
+  const notHers = async (reviewId: number) => {
+    const ok = await confirmDialog({
+      title: t("unresolved.notHersConfirmTitle"),
+      message: t("unresolved.notHersConfirm"),
+      confirmLabel: t("unresolved.notHers"),
+      danger: false,
+      confirmColor: toneColor("warning"),
+    });
+    if (ok) rejectAlias.mutate({ path: { review_id: reviewId } });
+  };
   const split = async (reviewId: number) => {
     const ok = await confirmDialog({
       title: t("unresolved.splitConfirmTitle"),
@@ -196,6 +250,16 @@ function ItemRow({ item, film }: { item: UnresolvedItemResponse; film: number })
               onClick={() => void split(item.ref_id as number)}
             >
               {t("unresolved.splitActor")}
+            </Button>
+          )}
+          {item.alias_review && ( // (fork) 按别名认的片
+            <Button
+              size="compact-xs"
+              variant="light"
+              loading={rejectAlias.isPending}
+              onClick={() => void notHers(item.ref_id as number)}
+            >
+              {t("unresolved.notHers")}
             </Button>
           )}
           {item.kind === "actor_unverified" && !item.split && (

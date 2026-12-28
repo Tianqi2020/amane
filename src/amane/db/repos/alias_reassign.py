@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -19,6 +19,7 @@ from ..actor_recheck import note_partner_recheck
 from ..alias_films import (
     ALIAS_FILMS_KIND,
     ALIAS_REVIEW_PREFIX,
+    DECLINE_PREFIX,
     alias_film,
     kept_together,
     load_holder,
@@ -33,13 +34,32 @@ from ..models import (
     ActorFieldReviewKind,
     ActorFieldReviewStatus,
     ActorSiteId,
+    FacetDedupReview,
+    FacetDedupStatus,
+    FacetKind,
     Metadata,
     MetadataActor,
 )
+from ..repo_types import FacetChange, FacetRename, MetadataFacetChange
 from .actor_field_reviews import NO_LONGER_CONFLICT, ActorFieldReviewsRepoMixin
 from .base import acquire_write_lock
+from .unresolved import ActorFieldAlreadyResolved
 
-__all__ = ["AliasPlan", "AliasReassignRepoMixin", "revert_alias_films_in_session"]
+__all__ = [
+    "REJECTED_RESOLUTION",
+    "AliasPlan",
+    "AliasReassignRepoMixin",
+    "new_alias_batch",
+    "revert_alias_films_in_session",
+]
+
+REJECTED_RESOLUTION = "rejected"
+"""别名待审的结论「不是她的」(用户点的)."""
+
+
+def new_alias_batch(actor_id: int) -> str:
+    """一次改认的纠正批次号 (按批次还原用)."""
+    return f"{ALIAS_FILMS_KIND}-{actor_id}-{uuid.uuid4().hex[:8]}"
 
 
 @dataclass(frozen=True)
@@ -95,10 +115,24 @@ class AliasReassignRepoMixin(ActorFieldReviewsRepoMixin):
                 )
             ).all()
             pairs += [(other, actor.name) for other in others]
-            plans = [await self._plan_pair(session, holder, name) for holder, name in pairs]
+            films = await self._linked_films(session, actor)
+            plans = [
+                await self._plan_pair(session, holder, name, films if holder.id == actor_id else None)
+                for holder, name in pairs
+            ]
         return [p for p in plans if p is not None]
 
-    async def _plan_pair(self, session: AsyncSession, holder: Actor, name: str) -> AliasPlan | None:
+    @staticmethod
+    async def _linked_films(session: AsyncSession, actor: Actor) -> Sequence[Metadata]:
+        linked = select(MetadataActor.metadata_id).where(col(MetadataActor.actor_id) == actor.id)
+        return (
+            await session.exec(select(Metadata).where(col(Metadata.id).in_(linked)).order_by(col(Metadata.id)))
+        ).all()
+
+    async def _plan_pair(
+        self, session: AsyncSession, holder: Actor, name: str, films: Sequence[Metadata] | None = None
+    ) -> AliasPlan | None:
+        """``films``: ``holder`` 名下的片, 同一位的几个别名只读一次."""
         assert holder.id is not None
         key = identity_key(name)
         if not key or key == identity_key(holder.name) or await kept_together(session, holder, name):
@@ -106,10 +140,8 @@ class AliasReassignRepoMixin(ActorFieldReviewsRepoMixin):
         shown = (await session.exec(select(Actor).where(Actor.name == name))).first()
         namesake = await load_namesake(session, shown) if shown is not None else None
         side = await load_holder(session, holder, key)
-        linked = select(MetadataActor.metadata_id).where(col(MetadataActor.actor_id) == holder.id)
-        films = (
-            await session.exec(select(Metadata).where(col(Metadata.id).in_(linked)).order_by(col(Metadata.id)))
-        ).all()
+        if films is None:
+            films = await self._linked_films(session, holder)
         plan = AliasPlan(holder.id, holder.name, name)
         moved_ids: set[str] = set()
         for meta in films:
@@ -145,30 +177,48 @@ class AliasReassignRepoMixin(ActorFieldReviewsRepoMixin):
             for actor_id, pid in (await session.exec(select(ActorSiteId.actor_id, ActorSiteId.site_person_id))).all():
                 numbered.setdefault(int(actor_id), set()).add(pid)
         wanted = set(actor_ids)
-        found: set[int] = set()
+        aliases: dict[int, list[str]] = {}
         for actor_id, name in rows:
             holder_id = int(actor_id)
             # 只有另有一位叫这个名字、或名下有两个官方编号时才可能动; 先按这两条粗筛, 不逐位读片
-            if holder_id not in wanted or holder_id in found:
-                continue
-            if name not in shown and len(numbered.get(holder_id, ())) < 2:
-                continue
-            async with self._session() as session:
+            if holder_id in wanted and (name in shown or len(numbered.get(holder_id, ())) > 1):
+                aliases.setdefault(holder_id, []).append(name)
+        found: set[int] = set()
+        async with self._session() as session:
+            for holder_id, names in aliases.items():
                 holder = await session.get(Actor, holder_id)
-                plan = await self._plan_pair(session, holder, name) if holder is not None else None
-            if plan is not None and (plan.move or plan.review):
-                found.add(holder_id)
+                if holder is None:
+                    continue
+                films = await self._linked_films(session, holder)
+                for name in names:
+                    plan = await self._plan_pair(session, holder, name, films)
+                    if plan is not None and (plan.move or plan.review):
+                        found.add(holder_id)
+                        break
         return found
 
     @lineage_entry("actor_alias_reassign")
-    async def apply_alias_reassign(self, plan: AliasPlan) -> int | None:
-        """照计划挪片、记待审; 返回改认到的演员 id (没有要挪的为 ``None``). 库里没有叫这个名字的就新建 (提交时自动排资料刮削)."""
+    async def apply_alias_reassign(
+        self, plan: AliasPlan, *, batch_id: str | None = None, rejected_review: int | None = None
+    ) -> int | None:
+        """照计划挪片、记待审; 返回改认到的演员 id (没有要挪的为 ``None``). 库里没有叫这个名字的就新建 (提交时自动排资料刮削).
+
+        ``rejected_review``: 用户在这条待审上点了「不是她的」(``reject_alias_review``): 结的是这一条, 它已不是待审时什么都不写."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
             holder = await session.get(Actor, plan.holder_id)
             if holder is None or holder.name != plan.holder_name:
                 return None
-            await self._save_alias_review(session, plan)
+            if rejected_review is None:
+                await self._save_alias_review(session, plan)
+            else:
+                review = await session.get(ActorFieldReview, rejected_review)
+                if review is None or review.status is not ActorFieldReviewStatus.PENDING:
+                    return None
+                review.status = ActorFieldReviewStatus.RESOLVED
+                review.resolution = REJECTED_RESOLUTION
+                review.resolved_at = review.updated_at = datetime.now(UTC)
+                session.add(review)
             if not plan.move:
                 await session.commit()
                 return None
@@ -220,8 +270,11 @@ class AliasReassignRepoMixin(ActorFieldReviewsRepoMixin):
             for row in rows:
                 if row.site_person_id not in plan.person_ids:
                     continue
-                moved_ids.append({"site": row.site, "pid": row.site_person_id, "name": row.name, "films": row.films})
-                if (row.site, row.site_person_id) not in taken:
+                had = (row.site, row.site_person_id) in taken
+                moved_ids.append(
+                    {"site": row.site, "pid": row.site_person_id, "name": row.name, "films": row.films, "had": had}
+                )
+                if not had:
                     session.add(
                         ActorSiteId(
                             actor_id=target.id,
@@ -232,23 +285,90 @@ class AliasReassignRepoMixin(ActorFieldReviewsRepoMixin):
                         )
                     )
                 await session.delete(row)
-            await mark_apart(session, holder.name, target.name)
+            apart = await mark_apart(session, holder.name, target.name)
             session.add(
                 ActorCorrection(
-                    batch_id=f"{ALIAS_FILMS_KIND}-{plan.holder_id}-{uuid.uuid4().hex[:8]}",
+                    batch_id=batch_id or new_alias_batch(plan.holder_id),
                     actor_id=plan.holder_id,
                     kind=ALIAS_FILMS_KIND,
                     target=plan.alias,
-                    old_value={"films": films, "ids": moved_ids},
+                    old_value={"films": films, "ids": moved_ids, "apart": apart},
                     new_value={"actor_id": target.id},
                     reason="; ".join(sorted(set(plan.move.values()))),
                     evidence={"numbers": sorted(plan.numbers[i] for i in plan.move)},
-                    applied_by="actor_scrape.alias_reassign",
+                    applied_by="actor_scrape.alias_reassign" if rejected_review is None else "user",
                 )
             )
             note_partner_recheck(session, [plan.holder_id])
             await session.commit()
             return target.id
+
+    @lineage_entry("actor_alias_reassign", decided_by="user")
+    async def reject_alias_review(self, review_id: int, batch_id: str) -> tuple[AliasPlan, int] | None:
+        """用户判定「不是她的」: 待审里的片照改认的路径挪给展示名是这个别名的那一位 (可按 ``batch_id`` 撤销). 返回 ``(挪了什么, 改认到谁)``.
+
+        不存在返回 ``None``; 已处理抛 ``ActorFieldAlreadyResolved``; 不是别名待审、片已不在她名下抛 ``ValueError``."""
+        async with self._session() as session:
+            review = await session.get(ActorFieldReview, review_id)
+            if review is None:
+                return None
+            if not review.field.startswith(ALIAS_REVIEW_PREFIX):
+                raise ValueError("这条待审不是按别名认的片")
+            if review.status is not ActorFieldReviewStatus.PENDING:
+                raise ActorFieldAlreadyResolved(review_id)
+            holder = await session.get(Actor, review.actor_id)
+            if holder is None or holder.id is None:
+                return None
+            alias = review.field.removeprefix(ALIAS_REVIEW_PREFIX)
+            key = identity_key(alias)
+            side = await load_holder(session, holder, key)
+            wanted = set(review.candidates.get(alias, []))
+            plan = AliasPlan(holder.id, holder.name, alias)
+            person_ids: set[str] = set()
+            for meta in await self._linked_films(session, holder):
+                if meta.id is None or meta.number not in wanted or holder.name not in (meta.actors or []):
+                    continue
+                film = alias_film(meta, key)
+                if key not in film.names:
+                    continue
+                plan.move[meta.id] = "用户判定不是她的"
+                plan.numbers[meta.id] = meta.number
+                person_ids |= film.person_ids - side.person_ids
+        if not plan.move:
+            raise ValueError("待审里的片已经不在她名下")
+        plan = AliasPlan(
+            plan.holder_id, plan.holder_name, alias, plan.move, numbers=plan.numbers, person_ids=frozenset(person_ids)
+        )
+        target = await self.apply_alias_reassign(plan, batch_id=batch_id, rejected_review=review_id)
+        if target is None:
+            raise ActorFieldAlreadyResolved(review_id)
+        return plan, target
+
+    async def alias_revert_names(self, batch_id: str) -> FacetChange | None:
+        """撤销改认要跟着改回的 NFO 名字 (撤销之前取); 不是改认批次、已撤过返回 ``None``."""
+        async with self._session() as session:
+            row = (
+                await session.exec(
+                    select(ActorCorrection).where(
+                        col(ActorCorrection.batch_id) == batch_id,
+                        col(ActorCorrection.kind) == ALIAS_FILMS_KIND,
+                        col(ActorCorrection.reverted_at).is_(None),
+                    )
+                )
+            ).first()
+            if row is None or not isinstance(row.old_value, dict) or not isinstance(row.new_value, dict):
+                return None
+            holder = await session.get(Actor, row.actor_id)
+            target = await session.get(Actor, row.new_value.get("actor_id"))
+        if holder is None or target is None:
+            return None
+        return FacetChange(
+            renames=[FacetRename(kind=FacetKind.ACTOR, old=target.name, new=holder.name)],
+            changes=[
+                MetadataFacetChange(metadata_id=int(item["id"]), before=[target.name], after=[holder.name])
+                for item in row.old_value.get("films", [])
+            ],
+        )
 
     @staticmethod
     async def _save_alias_review(session: AsyncSession, plan: AliasPlan) -> None:
@@ -286,14 +406,17 @@ class AliasReassignRepoMixin(ActorFieldReviewsRepoMixin):
 
 
 @lineage_entry("actor_alias_reassign_revert", decided_by="user")
-async def revert_alias_films_in_session(session: AsyncSession, row: ActorCorrection, actor: Actor) -> str | None:
-    """撤销一次改认; 返回撤不了的原因. 新建出来的那一位留着 (没有片、没有资料的由孤儿清理删掉)."""
+async def revert_alias_films_in_session(
+    session: AsyncSession, row: ActorCorrection, actor: Actor
+) -> tuple[str | None, list[str]]:
+    """撤销一次改认; 返回 ``(整批撤不了的原因, 没放回的番号)``. 新建出来的那一位留着 (没有片、没有资料的由孤儿清理删掉)."""
     old, new_value = row.old_value, row.new_value
     if not isinstance(old, dict) or not isinstance(new_value, dict) or actor.id is None:
-        return "记录不完整"
+        return "记录不完整", []
     target = await session.get(Actor, new_value.get("actor_id"))
     if target is None or target.id is None:
-        return "改认到的条目已不在"
+        return "改认到的条目已不在", []
+    missed: list[str] = []
     for item in old.get("films", []):
         metadata_id = int(item["id"])
         film = await session.get(Metadata, metadata_id)
@@ -304,7 +427,12 @@ async def revert_alias_films_in_session(session: AsyncSession, row: ActorCorrect
                 )
             )
         ).first()
-        if film is None or link is None:
+        if film is None:
+            missed.append(f"影片 {metadata_id} (已删除)")
+            continue
+        if link is None:
+            if actor.name not in (film.actors or []):
+                missed.append(film.number)
             continue
         if not item.get("had"):
             await session.delete(link)
@@ -326,24 +454,36 @@ async def revert_alias_films_in_session(session: AsyncSession, row: ActorCorrect
             session, {metadata_id: None}, {metadata_id: {"actors": after}}, {metadata_id: {"actors": before}}
         )
     for item in old.get("ids", []):
-        moved = (
-            await session.exec(
-                select(ActorSiteId).where(
-                    col(ActorSiteId.actor_id) == target.id,
-                    col(ActorSiteId.site) == item["site"],
-                    col(ActorSiteId.site_person_id) == item["pid"],
-                )
-            )
-        ).first()
-        if moved is not None:
-            await session.delete(moved)
-        session.add(
-            ActorSiteId(
+        same = [col(ActorSiteId.site) == item["site"], col(ActorSiteId.site_person_id) == item["pid"]]
+        # 改认前那一位已经有这个编号的, 她那一行不是改认写的, 留着
+        if not item.get("had"):
+            moved = (
+                await session.exec(select(ActorSiteId).where(col(ActorSiteId.actor_id) == target.id, *same))
+            ).first()
+            if moved is not None:
+                await session.delete(moved)
+        # 之后的刮削可能又给她记过这个编号: 合并次数, 不插第二行 (唯一约束)
+        back = (await session.exec(select(ActorSiteId).where(col(ActorSiteId.actor_id) == actor.id, *same))).first()
+        if back is not None:
+            back.films = min(back.films + item["films"], 9999)
+        else:
+            back = ActorSiteId(
                 actor_id=actor.id,
                 site=item["site"],
                 site_person_id=item["pid"],
                 name=item["name"],
                 films=item["films"],
             )
-        )
-    return None
+        session.add(back)
+    if apart := old.get("apart"):
+        marked = await session.get(FacetDedupReview, apart)
+        if (
+            marked is not None
+            and marked.status is FacetDedupStatus.REJECTED
+            and marked.reason.startswith(DECLINE_PREFIX)
+        ):
+            marked.status = FacetDedupStatus.WITHDRAWN
+            marked.reason = f"改认已撤销 | {marked.reason}"
+            marked.decided_at = datetime.now(UTC)
+            session.add(marked)
+    return None, missed

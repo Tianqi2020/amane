@@ -702,9 +702,12 @@ async def revert_corrections_in_session(
         elif row.kind == ALIAS_FILMS_KIND:  # (fork)
             from .alias_reassign import revert_alias_films_in_session
 
-            if why := await revert_alias_films_in_session(session, row, actor):
+            why, missed = await revert_alias_films_in_session(session, row, actor)
+            if why:
                 result.skipped.append(f"{label} {why}")
                 continue
+            if missed:
+                result.skipped.append(f"{label} 改认到的那位名下已经没有、没放回: {', '.join(missed)}")
         elif row.kind == "alias":
             name = str(row.old_value)
             taken = (
