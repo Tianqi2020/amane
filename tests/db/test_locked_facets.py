@@ -97,3 +97,13 @@ async def test_manual_write_of_the_field_still_applies_rules(repo: Repository) -
     await repo.update_metadata(film, mode=WriteMode.MANUAL, studio="旧片商")
 
     assert await _names(repo, film, FacetKind.STUDIO) == ["新片商"]
+
+
+async def test_block_rule_still_applies_to_a_locked_field(repo: Repository) -> None:
+    film = await _film(repo, "AAA-001")
+    await repo.set_metadata_locks(film, [MetadataField.TAGS])
+    await repo.batch_delete_facets(FacetKind.TAG, [await _facet_id(repo, FacetKind.TAG, "旧标签")], add_rule=True)
+
+    await repo.upsert_metadata("AAA-001", title="重刮")
+
+    assert await _names(repo, film, FacetKind.TAG) == []

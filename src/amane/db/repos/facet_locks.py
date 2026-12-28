@@ -29,7 +29,7 @@ FACET_LOCK_COLUMN: dict[FacetKind, str] = {
 
 async def user_locked_facets(session: AsyncSession, ids: Collection[int] | None = None) -> dict[int, set[str]]:
     """影片 id → 用户锁住的分类字段名; ``ids`` 省略时查全库. 没有这种锁的影片不在结果里."""
-    query = select(Metadata.id, Metadata.locked_fields, Metadata.user_locked_fields, Metadata.field_sources).where(  # type: ignore[call-overload]  # ty: ignore[no-matching-overload]
+    query = select(Metadata.id, Metadata.locked_fields, Metadata.user_locked_fields, Metadata.field_sources).where(  # type: ignore[call-overload]
         cast(col(Metadata.locked_fields), String).not_in(["[]", "null"])
     )
     if ids is not None:
@@ -50,6 +50,7 @@ async def user_locked_facets(session: AsyncSession, ids: Collection[int] | None 
         manual.setdefault(metadata_id, []).append(str(name))
     found: dict[int, set[str]] = {}
     for metadata_id, locked, user_locked, sources in rows:
+        assert metadata_id is not None
         mine = columns.intersection(locked or ()) & user_evidence_fields(
             user_locked, sources, manual.get(metadata_id, [])
         )

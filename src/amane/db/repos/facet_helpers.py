@@ -45,6 +45,7 @@ from ..facet_rules import (
     RuleEntry,
     RuleRow,
     RulesByKind,
+    RulesBySource,
     apply_metadata_facet_fields,
     drop_foreign_brand_rules,
     empty_rules_by_kind,
@@ -166,6 +167,8 @@ def select_facet_link_ids(
 # 关联表投影: Metadata list JSON 为真值 (actor/director/tag), 或纯挂载 (user_tag).
 # 标量投影: Metadata.studio/publisher/series 字符串为真值, 实体表按 name 对齐.
 type _NamedEntity = Actor | Director | Tag | UserTag | Studio | Publisher | Series
+
+_LOCKED_KIND: dict[str, FacetKind] = {column: kind for kind, column in FACET_LOCK_COLUMN.items()}  # (fork)
 
 # 关联表投影对应的三个分类; 批量治理按 kind 分组重建.
 LINK_KINDS: tuple[FacetKind, ...] = (FacetKind.ACTOR, FacetKind.DIRECTOR, FacetKind.TAG)
@@ -1301,8 +1304,16 @@ async def apply_facet_rules_in_memory(
             session, meta, rules_by_kind, tag_glyph_target=tag_glyph_target, skip_keys=skip_keys
         )
     for name, value in held.items():  # (fork)
+        value = _without_blocked(value, rules_by_kind.get(_LOCKED_KIND[name], {}))  # 剔除规则不是统一写法, 照常生效
         if getattr(meta, name) != value:
             setattr(meta, name, value)
+
+
+def _without_blocked(value: Any, rules: RulesBySource) -> Any:
+    """(fork) 只去掉规则剔除的名字, 别的写法原样."""
+    if isinstance(value, list):
+        return [name for name in value if resolve_name(name, rules) is not None]
+    return None if value and resolve_name(value, rules) is None else value
 
 
 async def apply_film_name_rules(session: AsyncSession, meta: Metadata) -> None:
@@ -2154,8 +2165,8 @@ async def clean_actor_names(
         if actor is not None and ActorField.ALIASES not in locked_fields_of(actor):
             aliases = [await _strip_former_prefix(session, actor, a, other_names) for a in aliases]
             await add_actor_aliases(session, actor, aliases)
-    keep = not (dry_run or rewrite_locked) and meta.id is not None
-    if keep and "actors" in (await user_locked_facets(session, [meta.id])).get(meta.id, ()):  # (fork) A-18
+    film = None if dry_run or rewrite_locked else meta.id
+    if film is not None and "actors" in (await user_locked_facets(session, [film])).get(film, ()):  # (fork) A-18
         return list(meta.actors)
     if dry_run or canonical == meta.actors:
         return canonical
@@ -2670,9 +2681,8 @@ async def merge_link_facets(
         after = before.with_names(
             spec.kind, _replace_names_in_list(before.names(spec.kind), source_names, target.name)
         ).apply_rules(rules_by_kind)
+        final_names.append((metadata_id, after.names(spec.kind)))  # 关联行指向合并后的实体, 锁住的也一样
         after = keep_locked(before, after, mine)  # (fork)
-        if FACET_LOCK_COLUMN[spec.kind] not in mine:  # (fork) 锁住的只改关联行, 不按旧写法重排
-            final_names.append((metadata_id, after.names(spec.kind)))
         if after != before:
             rewrites.append((metadata_id, before, after))
         if before.names(spec.kind) != after.names(spec.kind):
