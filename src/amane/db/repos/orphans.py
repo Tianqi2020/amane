@@ -369,9 +369,11 @@ async def prune_recorded(
 
     ``context`` 是记录标题的开头; ``number`` 是引起清理的番号, 整批改动没有单一番号时为 None.
     清理放在保存点里: 留档写不进时退回保存点、这次不清, 返回 False, 调用方的主写入照常提交.
+    不要在外层保存点里调用: 外层保存点回滚时, 这里登记的记录和提交后日志收不回.
     ``origin`` 传默认值, 落库时换成当前操作者或 ``task:<任务号>`` (``db/operator_stamp``)."""
     from ...observability import get_task_id  # 延迟导入: 同 ``db/raw_archive``, 避免导入环
 
+    assert not session.in_nested_transaction(), "prune_recorded 不能在保存点里调用"
     removed = [(str(scan.kind), item.id, item.name) for scan in scans for item in scan.items]
     if not removed:
         return True
@@ -663,7 +665,7 @@ async def prune_dropped_facets(
 ) -> dict[FacetKind, list[str]]:
     """这部片写入前有、写入后没有的名字里, 已经没有任何影片在用、用户也没动过的实体删掉 (判定同 ``scan_orphans``).
 
-    在调用方的写事务里做, 不提交 (调用方用 ``records.commit()`` 提交, 否则留档被丢掉); 删掉的记进撤销记录; 返回删掉的名字. 重刮把打码写法换成完整写法、片商改了写法等, 旧实体不会再留成空壳
+    在调用方的写事务里做, 不提交; ``records`` 要来自同一会话的 ``staged`` (事务提交后留档才保住, 没提交成则丢掉); 删掉的记进撤销记录; 返回删掉的名字 (留档写不进时这次不清, 返回空). 重刮把打码写法换成完整写法、片商改了写法等, 旧实体不会再留成空壳
     (12-15: 「レ●プ」写法的系列在影片改挂「レイプ」后一直留在系列列表里, 影片数 0)."""
     after = film_facet_names(meta)
     dropped = {

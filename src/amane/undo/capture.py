@@ -6,6 +6,7 @@ from collections.abc import AsyncGenerator, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager, suppress
 from typing import Any
 
+import structlog
 from sqlalchemy import event
 from sqlalchemy.orm import Session
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -15,6 +16,8 @@ from .rows import SLIM_COLUMNS, find_rows, pk_of, references, referencing, selec
 from .store import clean_value, new_name, undo_dir, write_archive
 
 __all__ = ["BATCH_SIZE", "Recorder", "new_batch", "recording", "referencing"]
+
+logger = structlog.get_logger()
 
 BATCH_SIZE = 200
 """批量操作每这么多个对象一条记录、一个写事务, 同一个批次号, 可整批放回."""
@@ -278,7 +281,10 @@ class Staged:
         self.keep()
         callbacks, self._on_commit = self._on_commit, []
         for callback in callbacks:
-            callback()
+            try:
+                callback()
+            except Exception:  # 事务已经提交: 回调出错不能让写入报失败
+                logger.warning("after-commit callback failed", exc_info=True)
 
     def mark(self) -> int:
         """配 ``discard_since``: 保存点前记下位置."""

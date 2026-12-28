@@ -1167,7 +1167,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
     ) -> tuple[list[str], list[str], list[tuple[str, list[str]]]]:
         """在调用方的写事务里写入字段并重建投影, 不提交. 返回写入前的图片签名.
 
-        (fork) 顺手清掉的空条目记进 ``records``: 调用方要用 ``records.commit()`` 提交 (事务由别的记录提交时先 ``records.keep()``).
+        (fork) 顺手清掉的空条目记进 ``records``: 调用方用 ``records.commit()`` 提交 (事务由别的记录提交时先 ``records.keep()``, 提交中途被取消也不丢留档).
 
         ``bypass_locks``: AUTO 写入 (名字按比对键对齐) 但不跳过锁定列, 写入的列并入锁定集 —— 供已被锁定的字段由程序改值.
         ``align_keys``: 名字是否按比对键归到已有实体; 省略时 AUTO 归一、MANUAL 保留用户写的. 人工在字段审核里选定的值不是「用户键入的名字」,

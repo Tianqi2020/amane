@@ -9,6 +9,7 @@ from sqlmodel import col, select
 from structlog.testing import capture_logs
 
 from amane.db.actor_film_index import ActorFilmIndex
+from amane.db.actor_page_index import MERGED, actor_page_index
 from amane.db.models import (
     Actor,
     ActorAlias,
@@ -40,12 +41,13 @@ from amane.db.models import (
 from amane.db.performer_flag_models import ActorPerformerFlag
 from amane.db.repo_types import MetadataFacetChange, WriteMode
 from amane.db.repos import OrphanCleanupBusy
-from amane.db.repos.orphans import OrphanKindScan, scan_orphans
+from amane.db.repos.base import acquire_write_lock
+from amane.db.repos.orphans import OrphanKindScan, prune_recorded, scan_orphans
 from amane.db.repository import Repository
 from amane.db.undo_models import UndoRecord
 from amane.enums import ActorGender, MetadataField
 from amane.operator_context import as_task
-from amane.undo import UndoWriteError, capture
+from amane.undo import Staged, UndoWriteError, capture, staged
 from amane.undo.rows import find_row, insert_row
 
 
@@ -869,3 +871,53 @@ async def test_large_cleanup_is_recorded_in_batches(repo: Repository) -> None:
     await repo.restore_undo_batch(_must_str(records[0].batch))
     async with repo._session() as session:
         assert sorted(t.name for t in (await session.exec(select(Tag))).all()) == tags
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_cleanup_is_dropped_when_the_outer_transaction_rolls_back(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """清理本身成功、外层随后出错回滚: 条目还在, 没打日志, 留档已删."""
+    meta = await repo.upsert_metadata("AAA-044", series="旧系列")
+    real = capture.write_archive
+    written: list[Path] = []
+
+    def write(directory: Path, name: str, body: dict[str, Any]) -> int:
+        written.append(directory / name)
+        return real(directory, name, body)
+
+    async def fail_commit(_self: Staged) -> None:
+        raise RuntimeError("commit failed")
+
+    monkeypatch.setattr(capture, "write_archive", write)
+    monkeypatch.setattr(Staged, "commit", fail_commit)
+    with capture_logs() as logs, pytest.raises(RuntimeError):
+        await repo.upsert_metadata("AAA-044", series="新系列")
+
+    stored = await repo.get_metadata(_must(meta.id))
+    assert stored is not None and stored.series == "旧系列"
+    async with repo._session() as session:
+        assert [s.name for s in (await session.exec(select(Series))).all()] == ["旧系列"]
+    assert await _orphan_records(repo) == []
+    assert written and not any(path.exists() for path in written)
+    assert "empty entry removed" not in [entry["event"] for entry in logs]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_removed_actor_leaves_the_page_index_only_after_commit(repo: Repository) -> None:
+    await _add(repo, Actor(name="わかな", provider_ids={"javdatabase": "wakana"}))
+    ids = {"javdatabase": "wakana"}
+    async with repo._session() as session:
+        index = actor_page_index(session)
+        [old_id] = await index.owners(session, MERGED, ids)
+
+    async with repo._write_session() as session, staged(session) as records:
+        await acquire_write_lock(session)
+        [scan] = await scan_orphans(session, [FacetKind.ACTOR], keep_scraped_actors=True)
+        assert await prune_recorded(session, [scan], records, context="测试清掉")
+        assert old_id not in index._stale  # 保存点已释放, 事务还没提交
+        await records.commit()
+
+    assert old_id in index._stale
+    async with repo._session() as session:
+        assert await index.owners(session, MERGED, ids) == set()
