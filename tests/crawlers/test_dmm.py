@@ -1711,3 +1711,43 @@ async def test_mono_reissue_suffix_needs_date_evidence(cid: str, sale: str, digi
         assert meta.release_physical is None and meta.release_reissue == sale.replace("/", "-")
     else:
         assert meta.release_physical == sale.replace("/", "-") and meta.release_reissue is None
+
+
+# (fork) 搜索查不到时, 按系列清单里 DMM 给的 DVD 商品编号直接开详情页
+
+
+def _listed_client() -> AsyncMock:
+    client = AsyncMock(spec=HttpClient)
+
+    async def get_html(url: str, **_: object) -> str:
+        if "/search/" in url:
+            return "<html>検索結果なし</html>"
+        if url == _mono_url("1start331"):
+            return _mono_html()
+        raise RequestError(url, "not found")
+
+    client.get_html.side_effect = get_html
+    return client
+
+
+def _mono_page_requests(client: AsyncMock) -> list[str]:
+    return [c.args[0] for c in client.get_html.await_args_list if "/mono/" in c.args[0]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("listed", "found"), [(["1start331"], "START-331"), ([], None)])
+async def test_search_miss_opens_the_listed_dvd_page(listed: list[str], found: str | None) -> None:
+    client = _listed_client()
+    lookup = AsyncMock(return_value=listed)
+    meta = await DmmCrawler(client, catalog_mono_cids=lookup).fetch(SearchQuery("START-331"))
+    assert (meta.number if meta is not None else None) == found
+    assert _mono_page_requests(client) == [_mono_url(cid) for cid in listed]
+    lookup.assert_awaited_once_with("START-331")
+
+
+@pytest.mark.asyncio
+async def test_catalog_lookup_failure_is_logged_not_raised() -> None:
+    client = _listed_client()
+    lookup = AsyncMock(side_effect=RuntimeError("db down"))
+    assert await DmmCrawler(client, catalog_mono_cids=lookup).fetch(SearchQuery("START-331")) is None
+    assert _mono_page_requests(client) == []

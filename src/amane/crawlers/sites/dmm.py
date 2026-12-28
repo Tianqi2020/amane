@@ -6,7 +6,7 @@ import json
 import re
 import time
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 from typing import TYPE_CHECKING, ClassVar
@@ -401,8 +401,17 @@ class _UndecidedPages(Exception):
 class DmmCrawler(Crawler):
     """``base_url`` 只决定检索页 (``/search/``) 与连通性探测的主机; GraphQL 接口与详情页主机取自检索结果与固定地址."""
 
-    def __init__(self, client: HttpClient, config: SiteConfig | None = None, *, r18_db: R18Database | None = None):
+    def __init__(
+        self,
+        client: HttpClient,
+        config: SiteConfig | None = None,
+        *,
+        r18_db: R18Database | None = None,
+        catalog_mono_cids: Callable[[str], Awaitable[list[str]]] | None = None,  # (fork)
+    ):
         super().__init__(client, config)
+        # (fork) 系列清单里 DMM 给的 DVD 商品编号 (按番号), 搜索查不到时直接开详情页
+        self._catalog_mono_cids = catalog_mono_cids
         # 只读 r18 镜像: 检索结果里没有实体版时, 按 dvd_id 对应关系取通販 cid (Q105); 未配置时只靠推导.
         self._r18_db = r18_db
 
@@ -777,13 +786,14 @@ class DmmCrawler(Crawler):
     async def _mirror_mono_fallback(
         self, query: SearchQuery, options: FetchOptions | None, cache: dict[str, MediaMetadata | None]
     ) -> list[str]:
-        """(fork) 检索没有结果时按 r18 镜像的 dvd_id 对应关系直接打开通販页: 老片 (店铺前缀 cid, 如 ``24qbd001``) 的通販页常检索不到、详情页还在.
+        """(fork) 检索没有结果时按系列清单给的 DVD 商品编号和 r18 镜像的 dvd_id 对应关系直接打开通販页:
+        老片 (店铺前缀 cid, 如 ``24qbd001``) 的通販页常检索不到、详情页还在. 清单的编号是 DMM 自己给的, 排在前面.
 
         没有文件片长时至多试 ``_MIRROR_MONO_PROBES`` 个 cid, 取第一个打得开的; 有片长时镜像给的几个 (``find_mono_content_ids`` 的上限)
         都取回, 交给主路径按证据挑. 页面留在 ``cache`` 里不重抓; 都取不到返回空列表 (仍算检索未命中).
         """
         number = query.number
-        cids = await self._r18_mono_cids(number)
+        cids = list(dict.fromkeys([*await self._listed_mono_cids(number), *await self._r18_mono_cids(number)]))
         if query.file_duration is None:
             cids = cids[:_MIRROR_MONO_PROBES]
         urls: list[str] = []
@@ -802,6 +812,18 @@ class DmmCrawler(Crawler):
                 if query.file_duration is None:
                     break
         return urls
+
+    async def _listed_mono_cids(self, number: str) -> list[str]:
+        """(fork) 系列清单里这个番号的通販 cid; 没接清单或查询失败返回空列表 (只记日志, 不影响刮削)."""
+        if self._catalog_mono_cids is None:
+            return []
+        try:
+            return await self._catalog_mono_cids(number)
+        except Exception as exc:
+            task_issues.warn("从系列清单查 DMM 通販编号", number, exc)
+            self.logger.warning("catalog mono lookup failed", number=number, error=str(exc))
+            partial.missed(partial.EDITION)
+            return []
 
     async def _r18_mono_cids(self, number: str) -> list[str]:
         """r18 镜像里这个番号的通販 cid; 镜像未配置或查询失败返回空列表 (只记日志, 不影响刮削)."""

@@ -1069,6 +1069,24 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             stmt = select(SeriesCatalogWork).where(col(SeriesCatalogWork.catalog_id) == catalog_id)
             return list((await session.exec(stmt.order_by(col(SeriesCatalogWork.id)))).all())
 
+    async def catalog_mono_content_ids(self, number: str) -> list[str]:
+        """(fork) 系列清单里 DMM 给这个番号的 DVD 商品编号 (DMM 搜索查不到时直接开详情页用).
+
+        只认本体 (``ORIGINAL``) 行; 版本 / 合集等行不用. 是不是通販商品看封面地址 (配信柜台的行给的是配信编号).
+        """
+        async with self._session() as session:
+            stmt = select(SeriesCatalogWork).where(
+                col(SeriesCatalogWork.number) == number.upper(),
+                col(SeriesCatalogWork.kind) == SeriesWorkKind.ORIGINAL,
+            )
+            rows = (await session.exec(stmt.order_by(col(SeriesCatalogWork.id)))).all()
+        found = [
+            row.content_id.lower()
+            for row in rows
+            if row.content_id and WorkSource.DMM.value in _listings(row) and "/mono/movie/" in (row.cover_url or "")
+        ]
+        return list(dict.fromkeys(found))
+
     async def save_series_work_traits(self, updates: Sequence[WorkTraitsUpdate]) -> None:
         """记下 r18dev 的片长与分类, 并标已取过 (镜像里没有这部作品时片长与分类留空)."""
         if not updates:
