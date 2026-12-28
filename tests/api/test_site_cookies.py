@@ -347,6 +347,9 @@ class _FakeCorner:
         self.calls.append((scope, url))
         return self.result
 
+    async def close(self) -> None:
+        pass  # 关停时浏览器池会关它
+
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_open_corner_window_endpoint(client: HttpxClient, app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> None:
