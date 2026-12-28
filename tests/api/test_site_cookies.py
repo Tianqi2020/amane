@@ -14,6 +14,8 @@ if TYPE_CHECKING:
     from fastapi import FastAPI
     from httpx2 import AsyncClient as HttpxClient
 
+pytestmark = pytest.mark.usefixtures("javlibrary_direct_fetch")
+
 SECRET = "FAKE-SECRET-VALUE"
 FUTURE = int(time.time()) + 90 * 86400
 PAST = int(time.time()) - 3600

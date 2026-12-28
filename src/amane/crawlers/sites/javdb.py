@@ -21,7 +21,7 @@ from ..login_form import LoginForm
 from ..login_probe import SUSPENDED_MARKERS, SUSPENDED_UNTIL_PATTERN, LoginProbe
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
 from ..parsing import extract_all_texts, extract_text, parse_western_number, select_number_index
-from ..series_page import note_series_page_failure, wants_series_page
+from ..series_page import kept_series_works, note_series_page_failure, wants_series_page
 
 logger = structlog.get_logger(__name__)
 
@@ -250,8 +250,8 @@ class JavDBCrawler(Crawler):
             '//strong[contains(text(),"系列:")]/following-sibling::span/a/@href',
             '//strong[contains(text(),"系列:")]/../span/a/@href',
         )
-        series_works: list[list[str]] = []
-        if series and series_page and wants_series_page(number, series):
+        series_works = kept_series_works(series) if series else []
+        if not series_works and series and series_page and wants_series_page(number, series, title or ""):
             series_works = await self._series_works(series_page)
         directors = extract_all_texts(
             html,

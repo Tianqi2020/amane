@@ -534,7 +534,16 @@ async def queue_actor_idle_backfill(
     with as_system_origin():
         await repo.create_tasks(
             TaskType.ACTOR_SCRAPE,
-            [ActorScrapePayload(actor_id=i, only_sites=found, no_organize=True, backfill=True) for i, found in picked],
+            [
+                ActorScrapePayload(
+                    actor_id=i,
+                    only_sites=found,
+                    no_organize=True,
+                    backfill=True,
+                    daily_share=daily_shares(hot, found),
+                )
+                for i, found in picked
+            ],
             priority=SITE_BACKFILL_PRIORITY,
         )
     now = datetime.now(UTC)

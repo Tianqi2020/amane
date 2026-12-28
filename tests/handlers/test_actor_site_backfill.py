@@ -14,6 +14,7 @@ from amane.config.manager import ACTOR_PROFILE_SITES
 from amane.crawlers.actor.base import ActorCrawler
 from amane.crawlers.actor.registry import actor_registry
 from amane.db.models import Actor, Task, TaskType
+from amane.handlers import backfill_run
 from amane.handlers.actor_retry import PRIORITY, requeue_workless_xslist
 from amane.handlers.actor_site_backfill import (
     BACKFILL_PRIORITY,
@@ -395,6 +396,19 @@ async def test_idle_backfill_asks_the_on_demand_sites_once_at_lowest_priority(re
         assert task.payload["no_organize"] is True and task.payload["backfill"] is True
     await repo.fail_queued_tasks(error="结束")
     assert await queue_actor_idle_backfill(repo, hot) == 0
+
+
+async def test_idle_backfill_requests_count_against_the_daily_share(repo: Repository) -> None:
+    """发起人填了每天份额时, 空闲补抓的任务带上它: javdb 的请求计进补问份额并受它限制."""
+    actor = await _actor(repo, "甲", {"minnano": {"name": "甲"}})
+    backfill_run.start(40)
+    try:
+        assert await queue_actor_idle_backfill(repo, _idle_hot()) == 1
+    finally:
+        backfill_run.stop()
+    [task] = await _queued(repo)
+    payload = ActorScrapePayload.model_validate(task.payload)
+    assert payload.actor_id == actor and payload.daily_share == {"javdb": 40}
 
 
 @pytest.mark.parametrize(

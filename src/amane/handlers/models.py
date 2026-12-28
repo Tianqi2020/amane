@@ -2439,6 +2439,10 @@ class ActorOverviewTranslatePayload(BaseModel):
         default=False, description="演员 ID 为空且 force 时必须为 true: 确认对全部演员重新翻译 (耗时长)"
     )
     retried: int = Field(default=0, ge=0, description="(fork) 译后检查有毛病而排队再试的第几次")
+    keep_taglines: bool = Field(
+        default=False,
+        description="(fork) 重新翻译只重做简介: 已经译好的一句话介绍不重译",
+    )
     push_after: bool = Field(
         default=False,
         description="处理完无论显示值有没有变化都推送到媒体服务器 (演员刮削后继用, 推送因此等翻译完成后再入队)",

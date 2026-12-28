@@ -2091,7 +2091,7 @@
           },
           "sites": {
             "label": "Sites",
-            "description": "Sites that use the corner window (site ids such as javlibrary); JavLibrary by default"
+            "description": "Sites that use the corner window (site ids); none by default. Sources that only use the solver (such as javlibrary) never use it, even when listed"
           },
           "anchor": {
             "label": "Window Position",

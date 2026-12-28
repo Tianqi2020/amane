@@ -32,9 +32,7 @@ def _patch_find_spec(monkeypatch: pytest.MonkeyPatch, absent: set[str]) -> None:
 
 
 def test_warns_when_configured_engine_package_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
-    hot = _hot(
-        monkeypatch, javlibrary={"browser_backend": [BrowserBackendName.CAMOUFOX, BrowserBackendName.PATCHRIGHT]}
-    )
+    hot = _hot(monkeypatch, surugaya={"browser_backend": [BrowserBackendName.CAMOUFOX, BrowserBackendName.PATCHRIGHT]})
     _patch_find_spec(monkeypatch, {"camoufox"})
     board = AlertBoard()
     with capture_logs() as logs:
@@ -49,7 +47,7 @@ def test_warns_when_configured_engine_package_is_missing(monkeypatch: pytest.Mon
 
 def test_no_warning_when_packages_present(monkeypatch: pytest.MonkeyPatch) -> None:
     hot = _hot(
-        monkeypatch, javlibrary={"browser_backend": [BrowserBackendName.CAMOUFOX], "use_browser": BrowserMode.ALWAYS}
+        monkeypatch, surugaya={"browser_backend": [BrowserBackendName.CAMOUFOX], "use_browser": BrowserMode.ALWAYS}
     )
     board = AlertBoard()
     with capture_logs() as logs:
@@ -58,7 +56,7 @@ def test_no_warning_when_packages_present(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 def test_alert_cleared_once_package_is_back_and_not_repeated(monkeypatch: pytest.MonkeyPatch) -> None:
-    hot = _hot(monkeypatch, javlibrary={"browser_backend": [BrowserBackendName.PATCHRIGHT]})
+    hot = _hot(monkeypatch, surugaya={"browser_backend": [BrowserBackendName.PATCHRIGHT]})
     board = AlertBoard()
     _patch_find_spec(monkeypatch, {"patchright"})
     with capture_logs() as first:
@@ -73,7 +71,7 @@ def test_alert_cleared_once_package_is_back_and_not_repeated(monkeypatch: pytest
 
 
 def test_default_settings_only_need_engines_for_sites_that_must_render() -> None:
-    """默认设置里只有声明了 ``needs_browser`` 的 javlibrary / surugaya / javten 要用本机引擎, 走默认顺序; xslist 只走过盾服务, 其余 auto 的站不算「用到」."""
+    """默认设置里只有声明了 ``needs_browser`` 的 surugaya 要用本机引擎, 走默认顺序; javlibrary / javten / xslist 只走过盾服务, 其余 auto 的站不算「用到」."""
     assert configured_engine_backends(HotSettings()) == {BrowserBackendName.PATCHRIGHT, BrowserBackendName.CAMOUFOX}
     all_off = {str(s): {"use_browser": BrowserMode.OFF} for s in HotSettings().scraping.site_config}
     assert configured_engine_backends(HotSettings.model_validate({"scraping": {"site_config": all_off}})) == frozenset()
@@ -84,10 +82,9 @@ def test_global_backend_list_and_always_mode_count(monkeypatch: pytest.MonkeyPat
     assert configured_engine_backends(solver_only) == frozenset()  # 全局列表压过各站
     off = _hot(
         monkeypatch,
-        javlibrary={"use_browser": BrowserMode.OFF, "browser_backend": [BrowserBackendName.CAMOUFOX]},
+        surugaya={"use_browser": BrowserMode.OFF, "browser_backend": [BrowserBackendName.CAMOUFOX]},
         xslist={"use_browser": BrowserMode.OFF},
         javten={"use_browser": BrowserMode.OFF},
-        surugaya={"use_browser": BrowserMode.OFF},
     )
     assert BrowserBackendName.CAMOUFOX not in configured_engine_backends(off)
     explicit = _hot(monkeypatch, javbus={"browser_backend": [BrowserBackendName.CAMOUFOX]})
@@ -97,7 +94,7 @@ def test_global_backend_list_and_always_mode_count(monkeypatch: pytest.MonkeyPat
 @pytest.mark.asyncio
 async def test_startup_does_not_block_when_packages_missing(monkeypatch: pytest.MonkeyPatch) -> None:
     """``missing_browser_packages`` 只返回清单, 不抛异常; 配置了也缺包时应用照常起得来 (告警栏里能看到)."""
-    hot = _hot(monkeypatch, javlibrary={"use_browser": BrowserMode.ALWAYS})
+    hot = _hot(monkeypatch, surugaya={"use_browser": BrowserMode.ALWAYS})
     _patch_find_spec(monkeypatch, {"camoufox", "patchright"})
     assert missing_browser_packages(hot) == ["camoufox", "patchright"]
 

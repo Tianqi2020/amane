@@ -222,6 +222,46 @@ async def test_misjudged_overviews_are_requeued_once(repo: Repository, store: Li
 
 
 @pytest.mark.asyncio
+async def test_misjudged_rerun_keeps_the_translated_tagline(repo: Repository, store: LineageStore) -> None:
+    """改判语言后重排的简介重译, 不重译已经译好的一句话介绍."""
+    english = await _actor(repo, "Ena", "Ena (惠奈) is a Japanese adult video actress from Chiba.", url=None)
+    actor = await repo.get_actor(english)
+    assert actor is not None
+    actor.tagline = "Japanese model"
+    await repo.save_actor(actor)
+    await repo.save_tagline_translation(
+        ActorTaglineTranslation(
+            source_hash=source_hash("Japanese model"),
+            source_text="Japanese model",
+            status=OverviewTranslationStatus.OK,
+            target_lang=Language.ZH_CN,
+            translated_text="日本模特",
+            attempts=1,
+        )
+    )
+    overview = actor.overview or ""
+    record = ActorOverviewTranslation(
+        actor_id=english,
+        source_hash=source_hash(overview),
+        status=OverviewTranslationStatus.SKIPPED,
+        target_lang=Language.ZH_CN,
+    )
+    assert await repo.save_overview_translation(english, expected_overview=overview, record=record)
+    await translation_rejudge._mark(store, REJUDGE_ID)
+
+    await rejudge_translations(repo, store, _hot())
+
+    [task] = await repo.find_tasks(task_types=[TaskType.ACTOR_OVERVIEW_TRANSLATE])
+    payload = ActorOverviewTranslatePayload.model_validate(task.payload)
+    assert payload.actor_ids == [english] and payload.force and payload.keep_taglines
+    translator = FakeTranslator()
+    await _run(repo, translator, actor_ids=[english], force=True, keep_taglines=True)
+    assert "Japanese model" not in [text for text, _ in translator.calls]
+    row = (await repo.tagline_translations(["Japanese model"]))["Japanese model"]
+    assert row.translated_text == "日本模特"
+
+
+@pytest.mark.asyncio
 async def test_failed_taglines_are_judged_again_once(repo: Repository, store: LineageStore) -> None:
     """停在失败上、次数用完的一句话介绍: 只是名字的记 skipped 不问模型, 真介绍重译; 已译好的简介不动."""
     named = await _actor(repo, "山田花子", None)

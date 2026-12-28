@@ -52,7 +52,7 @@ async def test_flawed_translation_is_used_and_queued_again(repo: Repository) -> 
     assert (row.status, row.error_kind) == (OverviewTranslationStatus.OK, "quality:year_lost")
     assert await _shown(repo, actor_id) == FLAWED
     [retry] = [f for f in outcome.followups if f.task_type is TaskType.ACTOR_OVERVIEW_TRANSLATE]
-    assert retry.payload["retried"] == 1
+    assert retry.payload["retried"] == 1 and retry.payload["keep_taglines"] is True  # 重试只重做简介
 
     outcome = await _run(repo, FakeTranslator({JA: GOOD}), **retry.payload)
     assert await _shown(repo, actor_id) == GOOD

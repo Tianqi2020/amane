@@ -127,8 +127,8 @@ async def test_only_items_with_something_left_to_try_are_queued(stores: tuple[Re
     await _row(resource_store, C)
     await repo.upsert_metadata("EXHAUSTED-1", thumb_urls=[A, "https://img.example.test/bad2.jpg"])
     await repo.upsert_metadata("GOOD-1", thumb_urls=[C, B])
-    await repo.upsert_metadata("POSTER-1", poster_urls=[A, C])  # 后面的已经下到: 换到首位
-    await repo.upsert_metadata("STILLS-1", extrafanart_urls={"x": [A], "y": [B]})
+    await repo.upsert_metadata("POSTER-1", thumb_urls=[C], poster_urls=[A, C])  # 后面的已经下到: 换到首位
+    await repo.upsert_metadata("STILLS-1", thumb_urls=[C], extrafanart_urls={"x": [A], "y": [B]})
     await repo.upsert_metadata("OFF-1", trailer_urls=[A, B])  # 没开预告片下载
 
     await queue_image_fallbacks(repo, resource_store, KINDS)
@@ -180,3 +180,17 @@ async def test_every_affected_film_is_queued_at_once(stores: tuple[Repository, R
         await repo.upsert_metadata(f"ZZZ-{index:03d}", thumb_urls=[A, B])
 
     assert await queue_image_fallbacks(repo, resource_store, KINDS) == 205
+
+
+@pytest.mark.asyncio
+async def test_films_whose_redo_would_ask_javdb_are_left_alone(stores: tuple[Repository, ResourceStore]) -> None:
+    """重做图片会向 javdb 发请求的不排; javdb 的图别处下到后再查到就排."""
+    repo, resource_store = stores
+    javdb = "https://c0.jdbstatic.com/covers/zz/zzzz.jpg"
+    await _row(resource_store, A, broken=True)
+    await repo.upsert_metadata("ZZZ-001", thumb_urls=[A, javdb])
+    assert await queue_image_fallbacks(repo, resource_store, KINDS) == 0
+    assert await _queued(repo) == []
+
+    await _row(resource_store, javdb)
+    assert await queue_image_fallbacks(repo, resource_store, KINDS) == 1
