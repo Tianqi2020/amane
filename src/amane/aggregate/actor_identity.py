@@ -74,7 +74,7 @@ from .actor_identity_rules import (
 )
 from .actor_overview_pick import prefer_wiki_overview, skip_thin_minnano  # (fork)
 from .actor_profile_fix import PROFILE_KEYS, sane_profile
-from .birthday_precision import PlaceholderTable
+from .birthday_precision import PlaceholderTable, lone_new_year
 from .birthday_slip import (  # (fork)
     SLIP_DAYS,
     agreeing_sites,
@@ -1698,7 +1698,9 @@ def resolve_site_results(
     if "birthday" in {**(library or {}), **(stored or {})} or any(birthdays.values()):
         weak |= PASSIVE_SITES  # (fork)
     voting_input = {s: m.model_copy(update={"birthday": None}) if s in weak else m for s, m in usable.items()}
-    voting, library = _demote_birthdays(voting_input, library, res, placeholders)
+    voting, library = _demote_birthdays(
+        voting_input, library, res, placeholders, {s: m.birthday for s, m in usable.items()}
+    )
     votes = vote_fields(voting, evidence, order=order, preferred=prefer, tiebreak_fields=TIEBREAK_FIELDS)
 
     # 无证据、冲突、名字孤立: 视同错人. 冲突各方都孤立时谁也不判.
@@ -2483,16 +2485,22 @@ def _demote_birthdays(
     library: Mapping[str, LibraryValue] | None,
     res: Resolution,
     placeholders: PlaceholderTable | None,
+    written: Mapping[str, str | None] | None = None,
 ) -> tuple[dict[str, ActorMetadata], Mapping[str, LibraryValue] | None]:
     """计票用的站点结果: 命中该站占位写法的生日降精度 (整个月日是占位 -> 年份; 只有日是占位 -> 年月); 站点原始结果不动.
 
     库内的完整生日 (多源核对 / 人工审定采用过的) 若与某个站本次给出、且被判为占位的原值相同, 同样降精度: 它是靠几个抄占位的站「一致」采用的,
     不能当确切日期. 降精度的站记进 ``res.birthday_demoted`` (站点 -> (原值, 降精度后的值)); 没有占位表时原样返回."""
     voting = dict(usable)
+    # (fork) 单一来源的 1 月 1 日不计票 (库内值由 ``actor_kept_birthday`` 降到只剩年份)
+    # ``written`` (fork): 各页面上写的生日, 不计票的页 (弱页面、被动站) 写着同一天也算另一个来源
+    for site in lone_new_year(written or {s: m.birthday for s, m in usable.items()}, source_group):
+        if site in usable:
+            voting[site] = usable[site].model_copy(update={"birthday": None})
     if not placeholders:
         return voting, library
     demoted_values: dict[str, str] = {}
-    for site, meta in usable.items():
+    for site, meta in voting.items():
         value = meta.birthday
         if not value:
             continue

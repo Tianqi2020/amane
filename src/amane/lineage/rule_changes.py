@@ -653,6 +653,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
         affected_only=True,
     ),
+    RuleChange(
+        id="actor-lone-new-year-birthday",
+        title="单一来源的 1 月 1 日生日不当完整日期",
+        effective_at=datetime(2026, 12, 28, 22, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
 )
 
 

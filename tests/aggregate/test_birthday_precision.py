@@ -258,3 +258,22 @@ async def test_load_table_respects_detect_switch_manual_and_refresh(repo: Reposi
     assert (await load_placeholder_table(repo, on, now=datetime.now(UTC) + timedelta(days=30))).demote(
         "x", "1990-05-05"
     ) == "1990-05-05"
+
+
+@pytest.mark.parametrize(
+    ("given", "winner"),
+    [
+        ({"tmdb": "1995-01-01"}, None),  # 单一来源的 1 月 1 日不采用
+        ({"tmdb": "1995-01-01", "wikipedia": "1995-01-01"}, None),  # 同一来源组不算第二个来源
+        ({"tmdb": "1995-01-01", "av_league": "1995-01-01"}, "1995-01-01"),
+        ({"tmdb": "1995-01-01", "av_league": "1996-05-06"}, "1996-05-06"),
+        ({"tmdb": "1995-03-01"}, "1995-03-01"),
+        ({"minnano": "1971-01-01", "javdatabase": "1970-12-31"}, None),  # 常早一天的站写的前一天
+    ],
+)
+def test_lone_new_year_is_not_a_full_date(given: dict[str, str], winner: str | None) -> None:
+    results: dict[str, ActorMetadata | None] = {site: _m(value, "演员木") for site, value in given.items()}
+    res = resolve_site_results(results, {}, display_name="演员木", order=list(given), tiers=DEFAULT_BIRTHDAY_TIERS)
+    vote = res.votes.get("birthday")
+    assert (vote.winner if vote else None) == winner
+    assert {site: meta.birthday for site, meta in res.kept.items()} == given  # 站点原始结果不改

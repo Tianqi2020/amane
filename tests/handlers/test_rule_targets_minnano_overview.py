@@ -45,3 +45,18 @@ async def test_figures_only_overview_targets(repo: Repository) -> None:
     actor.raw = {"tmdb": {"name": "山田花子", "overview": "山田花子. 156cm / 80 - 58 - 85. 1995-08-29"}}
     await repo.save_actor(actor, aliases=[])
     assert await rule_targets.actor_targets(["actor-overview-figures-only"], repo, [actor.id]) == [actor.id]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_lone_new_year_birthday_targets(repo: Repository) -> None:
+    await repo.upsert_metadata(number="NY-1", actors=["山田花子"])
+    actors, _ = await repo.list_facets(FacetKind.ACTOR)
+    actor = await repo.get_actor(actors[0].id or 0)
+    assert actor is not None and actor.id is not None
+    rule = ["actor-lone-new-year-birthday"]
+    actor.raw = {"tmdb": {"name": "山田花子", "birthday": "1995-01-01"}}
+    await repo.save_actor(actor, aliases=[])
+    assert await rule_targets.actor_targets(rule, repo, [actor.id]) == [actor.id]
+    actor.raw = {**actor.raw, "minnano": {"name": "山田花子", "birthday": "1995-01-01"}}
+    await repo.save_actor(actor, aliases=[])
+    assert await rule_targets.actor_targets(rule, repo, [actor.id]) == []

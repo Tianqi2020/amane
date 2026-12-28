@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from parsel import Selector
 
+from ..aggregate.actor_basis import LEGACY_NFO_SOURCE
 from ..aggregate.actor_identity import (
     PAGE_MIXED,
     PASSIVE_SITES,
@@ -23,6 +24,7 @@ from ..aggregate.actor_identity import (
     identity_key,
     is_other_birthday,
     is_unnamed_page,
+    source_group,
 )
 from ..aggregate.actor_merge import (
     ACTOR_MIN_INDEPENDENT_SOURCES,
@@ -33,7 +35,7 @@ from ..aggregate.actor_merge import (
 from ..aggregate.actor_overview_pick import is_thin_overview
 from ..aggregate.actor_second_evidence import trusted_snapshots
 from ..aggregate.actor_unverified import ChainKind, other_owner_birthday, unbacked_generic_chain
-from ..aggregate.birthday_precision import table_from_entries
+from ..aggregate.birthday_precision import lone_new_year, table_from_entries
 from ..aggregate.birthday_slip import EARLY_DAY_SITES, days_apart
 from ..aggregate.cast_counter import MIN_NAME_PART
 from ..aggregate.cast_ruling import named_in, writing_key
@@ -72,6 +74,7 @@ from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
 from ..parsing.bio_template import figures_only  # (fork)
 from ..parsing.bio_text import not_intro_tagline
 from ..sources.reparse_actor import OLD_FILM_LIST_CAP
+from ..utils.dates import date_precision
 from ..utils.name_key import match_key
 from ..utils.text import normalize_long_text
 from .actor_alias_clean import stored_minnano_page
@@ -541,6 +544,22 @@ async def _figures_only_overviews(repo: Repository, actor_ids: Sequence[int]) ->
     for actor in await repo.get_actors(actor_ids):
         texts = [actor.overview, *(s.get("overview") for s in (actor.raw or {}).values() if isinstance(s, dict))]
         if actor.id is not None and any(isinstance(text, str) and figures_only(text) for text in texts):
+            found.add(actor.id)
+    return found
+
+
+async def _lone_new_year_birthdays(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 某个站单独写着 1 月 1 日, 库内生日是它、只有年份或为空的."""
+    found: set[int] = set()
+    for actor in await repo.get_actors(actor_ids):
+        given = {
+            site: snapshot.get("birthday")
+            for site, snapshot in (actor.raw or {}).items()
+            if site != LEGACY_NFO_SOURCE and isinstance(snapshot, dict)
+        }
+        lone = lone_new_year(given, source_group)
+        kept = actor.birthday or ""
+        if actor.id is not None and lone and (kept in lone.values() or date_precision(kept) != "day"):
             found.add(actor.id)
     return found
 
@@ -1112,6 +1131,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-minnano-overview-keep": _changed_minnano_overviews,
     "actor-name-usage": _name_usage_changed,
     "actor-overview-figures-only": _figures_only_overviews,
+    "actor-lone-new-year-birthday": _lone_new_year_birthdays,
 }
 
 

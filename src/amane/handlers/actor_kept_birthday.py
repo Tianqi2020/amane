@@ -13,8 +13,8 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..aggregate.actor_basis import KIND_MANUAL, LEGACY_NFO_SOURCE, MANUAL_ORIGIN, basis_key, parse_basis
-from ..aggregate.actor_identity import LibraryValue
-from ..aggregate.birthday_precision import demote_kept
+from ..aggregate.actor_identity import LibraryValue, source_group
+from ..aggregate.birthday_precision import demote_kept, lone_new_year
 from ..db.actor_person import locked_fields_of
 from ..enums import ActorField
 
@@ -43,6 +43,8 @@ def kept_birthday_of(
         return value
     given = {site: meta.birthday for site, meta in by_site.items() if meta is not None and site != LEGACY_NFO_SOURCE}
     reduced = demote_kept(placeholders, value, given, origin)
+    if reduced == value and value in lone_new_year(given, source_group).values():
+        reduced = f"{value[:4]}-00-00"  # 只有一个独立来源写的 1 月 1 日: 只留年份
     if reduced != value:
         logger.info("actor kept birthday demoted", actor_id=actor.id, raw=value, kept=reduced)
     return reduced

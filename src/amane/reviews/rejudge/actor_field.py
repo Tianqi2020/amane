@@ -40,7 +40,7 @@ from ...aggregate.actor_identity import (
 )
 from ...aggregate.actor_unverified import COMPILATION_ACTORS, chain_evidence, evidence_digest, not_adopted
 from ...aggregate.actor_vote import STORED_SITE
-from ...aggregate.birthday_precision import PlaceholderTable
+from ...aggregate.birthday_precision import PlaceholderTable, lone_new_year
 from ...aggregate.birthday_slip import slipped_placeholders
 from ...crawlers.actor import ActorMetadata
 from ...db.actor_person import locked_fields_of
@@ -92,13 +92,19 @@ def vote_for_candidates(
     results: dict[str, ActorMetadata] = {}
     demoted: dict[str, str] = {}
     lowered: dict[str, tuple[str, str]] = {}
+    lone: Mapping[str, str] = {}
+    if field == "birthday":  # (fork) 单一来源的 1 月 1 日不计票
+        lone = lone_new_year(
+            {s: value for value, sites in candidates.items() for s in sites if s not in (LIBRARY_SITE, STORED_SITE)},
+            source_group,
+        )
     for value, sites in candidates.items():
         try:
             parsed: str | int = int(value) if field in _NUMERIC_FIELDS else value
         except ValueError:
             return None
         for site in sites:
-            if site in (LIBRARY_SITE, STORED_SITE):
+            if site in (LIBRARY_SITE, STORED_SITE) or site in lone:
                 continue
             site_value = parsed
             if field == "birthday" and placeholders and isinstance(parsed, str):
@@ -315,6 +321,8 @@ class ActorFieldRejudger(RowRejudger):
                 if placeholders and meta.birthday and (lowered := placeholders.demote(site, meta.birthday)):
                     meta = meta.model_copy(update={"birthday": lowered})
                 metas[site] = meta
+        for site in lone_new_year({s: m.birthday for s, m in metas.items()}, source_group):  # (fork)
+            metas[site] = metas[site].model_copy(update={"birthday": None})
         evidence = {r.site: Evidence(r.evidence) for r in records if r.evidence}
         return settle_conflict(
             row.field,
