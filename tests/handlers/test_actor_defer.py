@@ -176,7 +176,7 @@ async def _run(
 
 
 def _crawlers(javdb: _Fake) -> tuple[dict[str, _Fake], _Fake]:
-    minnano = _Fake(ActorMetadata(name="Alice", birthday="2000-01-01", aliases=["ありす"]), work=0.05)
+    minnano = _Fake(ActorMetadata(name="Alice", birthday="2000-03-01", aliases=["ありす"]), work=0.05)
     gfriends = _Fake(ActorMetadata(name="Alice", image_urls=["https://img.example/a.jpg"]))
     return {"minnano": minnano, "javdb": javdb, "gfriends": gfriends}, minnano
 

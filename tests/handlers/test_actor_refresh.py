@@ -54,7 +54,7 @@ def hot() -> HotSettings:
 
 def _profile(overview: str = "bio", aliases: list[str] | None = None) -> ActorMetadata:
     return ActorMetadata(
-        name="Alice", overview=overview, birthday="1990-01-01", aliases=aliases or ["ありす"], fetched_at="2026-01-01"
+        name="Alice", overview=overview, birthday="1990-03-01", aliases=aliases or ["ありす"], fetched_at="2026-01-01"
     )
 
 
