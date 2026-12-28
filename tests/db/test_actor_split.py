@@ -506,7 +506,8 @@ async def test_mixed_page_credits_are_blocked_only_where_they_would_add_somebody
         session.add(record)
         await session.commit()
     both = frozenset({"javdb"})
-    assert await repo.get_blocked_mixed_credits(films[0]) == {"甲野みみ": both, "丙川": both}  # 片上是原来那位
+    blocked = await repo.get_blocked_mixed_credits(films[0])  # 片上是原来那位: 没挂着的人都不添
+    assert blocked == {"甲野みみ": both, "丙川": both, identity_key("涼南佳奈"): both}
     assert await repo.get_blocked_mixed_credits(films[2]) == {"丙川": both}  # 甲野みみ 本来就挂着
     assert await repo.get_blocked_mixed_credits(None) == {"丙川": both}
     assert new_id is not None
