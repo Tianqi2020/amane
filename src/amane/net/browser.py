@@ -182,6 +182,12 @@ def playwright_proxy(proxy: str) -> PlaywrightProxy:
     return options
 
 
+def _is_loopback(url: str) -> bool:
+    """(fork) 地址指向本机回环 (``localhost`` / ``127.x`` / ``::1``)."""
+    host = (urlsplit(url if "://" in url else f"//{url}").hostname or "").lower()
+    return host == "localhost" or host == "::1" or host.startswith("127.")
+
+
 def solver_proxy(proxy: str) -> dict[str, str]:
     """FlareSolverr 请求体的 ``proxy`` 对象."""
     url, username, password = split_proxy_credentials(proxy)
@@ -413,10 +419,12 @@ class BrowserPool:
         clearance_store: ClearanceStore | None = None,  # (fork) 见 ``net.clearance_store``
         solver_fresh_session_scopes: frozenset[str] = frozenset(),  # (fork) 见 ``CrawlerProfile.solver_fresh_session``
         solver_warmup_urls: Mapping[str, str] | None = None,  # (fork) 见 ``CrawlerProfile.solver_warmup_url``
+        solver_loopback_proxy_skip_scopes: frozenset[str] = frozenset(),  # (fork) 见 ``solver_skips_loopback_proxy``
     ) -> None:
         self._clearance_store = clearance_store
         self._solver_fresh_session_scopes = solver_fresh_session_scopes
         self._solver_warmup_urls = dict(solver_warmup_urls or {})
+        self._solver_loopback_proxy_skip_scopes = solver_loopback_proxy_skip_scopes
         self._corner = corner  # (fork) 角落小窗过盾 (见 ``net.corner_window``); 没有 = 不启用
         if corner is not None:
             # 直连复用与 WebClient 共用同一套按 host 限速; 取当前实例, 热重建后随 rebind_web_client 更新
@@ -897,6 +905,7 @@ class BrowserPool:
                     clearance_store=self._clearance_store,  # (fork)
                     fresh_session_scopes=self._solver_fresh_session_scopes,  # (fork)
                     warmup_urls=self._solver_warmup_urls,  # (fork)
+                    loopback_proxy_skip_scopes=self._solver_loopback_proxy_skip_scopes,  # (fork)
                 )
             case _:
                 raise ValueError(f"unsupported browser backend: {name}")
@@ -1300,9 +1309,11 @@ class SolverBackend:
         clearance_store: ClearanceStore | None = None,  # (fork) 打开了跨重启保留的来源见它; 其余来源只在内存
         fresh_session_scopes: frozenset[str] = frozenset(),  # (fork) 失败后换会话、两次送 solver 隔开的来源
         warmup_urls: Mapping[str, str] | None = None,  # (fork) 来源 -> 先送 solver 过盾的那一页
+        loopback_proxy_skip_scopes: frozenset[str] = frozenset(),  # (fork) 回环站点代理不传给远端 solver 的来源
     ) -> None:
         self._monotonic = monotonic
         self._warmup_urls = dict(warmup_urls or {})
+        self._loopback_proxy_skip_scopes = loopback_proxy_skip_scopes
         self._fresh_session_scopes = fresh_session_scopes
         self._solver_failed_at: dict[
             str, float
@@ -1403,6 +1414,10 @@ class SolverBackend:
         if wait_for is not None or network_idle_timeout is not None:
             logger.debug("solver ignores wait_for and network idle timeout", scope=scope)
         effective = timeout if timeout is not None else self._default_timeout
+        if (  # (fork) 远端 solver 够不着本机回环代理: 过盾与复用都不带它, 两者同一出口
+            proxy and scope in self._loopback_proxy_skip_scopes and _is_loopback(proxy) and not _is_loopback(self._url)
+        ):
+            proxy = None
         tried = self._clearances.get(scope)  # 本请求已试过的 clearance (没有则为 None)
         reused, _ = await self._try_reuse_clearance(url, scope, effective, cookies, proxy, prepaid=True)
         if reused is not None:

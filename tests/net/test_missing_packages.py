@@ -73,7 +73,7 @@ def test_alert_cleared_once_package_is_back_and_not_repeated(monkeypatch: pytest
 
 
 def test_default_settings_only_need_engines_for_sites_that_must_render() -> None:
-    """默认设置里只有声明了 ``needs_browser`` 的 javlibrary 与 javten 要用本机引擎, 走默认顺序; xslist 只走过盾服务, 其余 auto 的站不算「用到」."""
+    """默认设置里只有声明了 ``needs_browser`` 的 javlibrary / surugaya / javten 要用本机引擎, 走默认顺序; xslist 只走过盾服务, 其余 auto 的站不算「用到」."""
     assert configured_engine_backends(HotSettings()) == {BrowserBackendName.PATCHRIGHT, BrowserBackendName.CAMOUFOX}
     all_off = {str(s): {"use_browser": BrowserMode.OFF} for s in HotSettings().scraping.site_config}
     assert configured_engine_backends(HotSettings.model_validate({"scraping": {"site_config": all_off}})) == frozenset()
@@ -87,6 +87,7 @@ def test_global_backend_list_and_always_mode_count(monkeypatch: pytest.MonkeyPat
         javlibrary={"use_browser": BrowserMode.OFF, "browser_backend": [BrowserBackendName.CAMOUFOX]},
         xslist={"use_browser": BrowserMode.OFF},
         javten={"use_browser": BrowserMode.OFF},
+        surugaya={"use_browser": BrowserMode.OFF},
     )
     assert BrowserBackendName.CAMOUFOX not in configured_engine_backends(off)
     explicit = _hot(monkeypatch, javbus={"browser_backend": [BrowserBackendName.CAMOUFOX]})

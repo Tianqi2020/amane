@@ -13,12 +13,12 @@ from ..parsing import extract_all_texts, extract_text, is_same_number
 class Jav321Crawler(Crawler):
     @classmethod
     def profile(cls) -> CrawlerProfile:
-        # (fork) 兜底来源, 只补简介: 下架片 DMM 简介没了时它常还留着 (站内数据抄自 DMM); 别的字段主链与其它兜底站已覆盖.
+        # (fork) 兜底来源, 补简介, 以及名单为空时的演员 (``rescue.EMPTY_CAST_ONLY_SITES``): 下架片 DMM 没了时它常还留着 (站内数据抄自 DMM, 不算独立于 DMM).
         return CrawlerProfile(
             name=SiteName.JAV321,
             base_url="https://www.jav321.com",
             traits=frozenset({SourceTrait.RESCUE}),
-            rescue_fields=frozenset({MetadataField.PLOT}),
+            rescue_fields=frozenset({MetadataField.PLOT, MetadataField.ACTORS}),
         )
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:

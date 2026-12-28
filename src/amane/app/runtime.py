@@ -109,6 +109,7 @@ from ..net.anon_wall import anon_walls
 from ..net.backends import (  # (fork)
     clearance_download_sites,
     fresh_session_scopes,
+    loopback_proxy_skip_scopes,
     persisted_clearance_scopes,
     solver_warmup_urls,
 )
@@ -319,6 +320,7 @@ def build_network_stack(
             failure_pause_s=hot.network.browser.failure_pause_minutes * 60.0,  # (fork, Q229)
             corner=corner,
             solver_fresh_session_scopes=fresh_session_scopes(),  # (fork)
+            solver_loopback_proxy_skip_scopes=loopback_proxy_skip_scopes(),  # (fork)
             solver_warmup_urls=solver_warmup_urls(),  # (fork)
             clearance_store=ClearanceStore(data_dir / CLEARANCE_FILE, persisted_clearance_scopes())  # (fork)
             if data_dir is not None

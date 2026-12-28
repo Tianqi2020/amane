@@ -37,6 +37,7 @@ from ..models import (
 )
 from ..repo_types import _utcnow
 from ..review_sort import CostarSortField, order_clauses
+from .actor_merge_memory import split_away_names  # (fork)
 from .actor_page_claims import not_fill_only
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .orphans import _delete_scanned, scan_orphans
@@ -714,12 +715,12 @@ class CostarsRepoMixin(RepositoryMixinBase):
             return list((await session.exec(stmt)).all())
 
     async def single_source_costar_names(self, metadata_id: int) -> list[str]:
-        """(fork) 这部片里只有一个站点组列了、凭演员库资料补进名单的人 (两个独立完整演员表一致时重算撤下他们属于预期, 见 ``handlers/rule_rerun.py``)."""
+        """(fork) 这部片里只有一个站点组列了、凭演员库资料或「没有冲突」补进名单的人 (两个独立完整演员表一致时重算撤下他们属于预期, 见 ``handlers/rule_rerun.py``)."""
         async with self._session() as session:
             stmt = select(CostarRecord).where(
                 col(CostarRecord.metadata_id) == metadata_id,
                 col(CostarRecord.status) == CostarStatus.ADOPTED,
-                col(CostarRecord.reason) == CostarReason.PROFILE_BACKED,
+                col(CostarRecord.reason).in_((CostarReason.PROFILE_BACKED, CostarReason.SINGLE_SOURCE_NO_CONFLICT)),
             )
             return [row.name for row in (await session.exec(stmt)).all() if len(set(row.groups or [])) == 1]
 
@@ -905,6 +906,11 @@ class CostarsRepoMixin(RepositoryMixinBase):
                     for name, names in people
                 )
             return out
+
+    async def costar_split_names(self, metadata_id: int) -> set[str]:
+        """(fork) 这部片被拆分移出过的演员展示名 (拆分记录: 记录在案的反证)."""
+        async with self._session() as session:
+            return await split_away_names(session, metadata_id)
 
     async def costar_identity_check(
         self, ids_by_name: Mapping[str, Collection[int]], number: str, *, exclude_metadata_id: int | None = None

@@ -216,6 +216,16 @@ def clearance_download_sites() -> dict[str, tuple[str, str]]:
     }
 
 
+def loopback_proxy_skip_scopes() -> frozenset[str]:
+    """(fork) 声明 ``solver_skips_loopback_proxy`` 的来源."""
+    from ..crawlers import registry
+
+    classes = [registry.get(site) for site in registry.sites()]
+    return frozenset(
+        str(cls.profile().name) for cls in classes if cls is not None and cls.profile().solver_skips_loopback_proxy
+    )
+
+
 def fresh_session_scopes() -> frozenset[str]:
     """(fork) 声明 ``solver_fresh_session`` 的来源: solver 取页失败后换新名字的会话, 隔一会儿才重试."""
     from ..crawlers import registry

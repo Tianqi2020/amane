@@ -2431,3 +2431,34 @@ async def test_solver_javlibrary_has_no_warmup() -> None:
     await solver.get_page("https://www.javlibrary.com/1", scope="javlibrary")
 
     assert _page_urls(web) == ["https://www.javlibrary.com/1"]
+
+
+# (fork) 远端 solver 够不着本机回环代理: 声明了的来源不传给它, 别的来源照旧.
+
+
+@pytest.mark.parametrize(
+    ("scope", "solver_url", "proxy", "sent"),
+    [
+        ("site-a", "http://solver.test:8191", "http://127.0.0.1:1080", None),
+        ("site-a", "http://solver.test:8191", "http://localhost:1080", None),
+        ("site-a", "http://127.0.0.1:8191", "http://127.0.0.1:1080", "http://127.0.0.1:1080"),
+        ("site-a", "http://solver.test:8191", "http://proxy.test:1080", "http://proxy.test:1080"),
+        ("site-b", "http://solver.test:8191", "http://127.0.0.1:1080", "http://127.0.0.1:1080"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_solver_loopback_proxy_skipped_only_for_declared_scopes(
+    scope: str, solver_url: str, proxy: str, sent: str | None
+):
+    web = _SolverWeb(_solver_responder)
+    solver = SolverBackend(
+        web_provider=lambda: web,  # type: ignore[arg-type]
+        url=solver_url,
+        default_timeout=1000,
+        loopback_proxy_skip_scopes=frozenset({"site-a"}),
+    )
+
+    await solver.get_page("https://a.example/1", scope=scope, proxy=proxy)
+
+    (create,) = [call for call in web.calls if call["cmd"] == "sessions.create"]
+    assert create.get("proxy", {}).get("url") == sent

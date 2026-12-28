@@ -152,6 +152,7 @@ class TestProfile:
         url = client.check.await_args.args[0]
         assert url.startswith(f"{BASE}/search?category=307&search_word=")
         assert client.check.await_args.kwargs["cookies"] == {"safe_search_option": "3"}
+        assert client.check.await_args.kwargs["direct"] is True
 
 
 class TestUrls:
@@ -651,3 +652,53 @@ class TestTitlePrefixRequired:
         product = parse_product(stripped, _detail("131764093"))
         assert product is not None and product.title is None
         assert product.model and product.maker  # 其余字段不受影响
+
+
+class TestChallengedDetailPage:
+    """详情页有 Cloudflare 质询: 浏览器后端可用时经 ``get_html`` 取, 检索仍直连."""
+
+    @staticmethod
+    def _crawler(rendered: list[str]) -> tuple[SurugayaCrawler, AsyncMock]:
+        client = AsyncMock(spec=HttpClient)
+        client.web_client = AsyncMock(offline_replay=True)  # 不在主机门排队
+        client.renders = lambda url: True
+        client.get_html.side_effect = rendered
+        client.request.return_value = _ok("SSIS-001_search_inStock_cat307")
+        return SurugayaCrawler(client), client
+
+    def test_profile_declares_browser(self) -> None:
+        profile = SurugayaCrawler.profile()
+        assert profile.needs_browser and profile.persist_clearance and profile.solver_skips_loopback_proxy
+
+    @pytest.mark.asyncio
+    async def test_detail_goes_through_get_html(self) -> None:
+        crawler, client = self._crawler([_page("SSIS-001_detail_131964186")])
+        product = await crawler._product(_detail("131964186"))
+        assert product is not None and product.model
+        client.get_html.assert_awaited_once()
+        client.request.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_page_without_product_table_is_fetched_again(self) -> None:
+        crawler, client = self._crawler(["<html>年齢確認</html>", _page("SSIS-001_detail_131964186")])
+        assert await crawler._product(_detail("131964186")) is not None
+        assert client.get_html.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_twice_without_product_table_is_a_failure_not_a_miss(self) -> None:
+        crawler, _ = self._crawler(["<html>a</html>", "<html>b</html>"])
+        with pytest.raises(SourceError) as caught:
+            await crawler._product(_detail("131964186"))
+        assert caught.value.reason is FailureReason.PARSE_ERROR
+
+    @pytest.mark.asyncio
+    async def test_search_stays_direct_with_the_age_cookie(self) -> None:
+        """盾服务不转发请求 cookie, 检索不带年龄 cookie 会返回 0 件 (被当成「站内没有」): 检索页只走直连, 带着 cookie."""
+        crawler, client = self._crawler([])
+        client.get_html.side_effect = lambda url, **kwargs: _page("SSIS-001_detail_131964186")
+        await crawler.fetch(_query("SSIS-001"))
+        searched = client.request.await_args_list
+        assert [call.args[1] for call in searched] == [_search("SSIS-001")]
+        assert searched[0].kwargs["cookies"] == {"safe_search_option": "3"}
+        rendered = [call.args[0] for call in client.get_html.await_args_list]
+        assert rendered and all("/product/detail/" in url for url in rendered)

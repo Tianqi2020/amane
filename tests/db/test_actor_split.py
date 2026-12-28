@@ -110,6 +110,9 @@ async def test_split_and_revert(repo: Repository) -> None:
     assert old.birthday is None and "minnano" not in old.raw and "minnano" in new.raw
     assert "甲野みみ" not in await repo.get_actor_aliases(actor_id)
     assert (await repo.plan_actor_split(actor_id)).action == "none"
+    # (fork) 拆分记录: 这部片拆走过 MIMI, 单一来源再写这个名字时当反证
+    assert await repo.costar_split_names(films[2]) == {"MIMI"}
+    assert await repo.costar_split_names(films[0]) == set()
 
     async with repo._session() as session:
         # 以后的署名按编号认人; 只写原名、带分出去那位编号的也归她
@@ -120,6 +123,7 @@ async def test_split_and_revert(repo: Repository) -> None:
     assert other is not None and other.id == actor_id
 
     await repo.revert_actor_corrections(batch)
+    assert await repo.costar_split_names(films[2]) == set()
     assert await repo.get_actor(new_id) is None
     assert await _links(repo, films[2]) == ([actor_id], ["MIMI"])
     old = await repo.get_actor(actor_id)

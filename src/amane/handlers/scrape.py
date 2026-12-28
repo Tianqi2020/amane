@@ -822,6 +822,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             checked = await self._repo.costar_identity_check(
                 ids_by_name, payload.number, exclude_metadata_id=costar_meta_id
             )
+            if costar_meta_id is not None:  # (fork) 拆分记录: 本片拆走过的那一位, 来源再写这个名字当身份存疑
+                for name in (await self._repo.costar_split_names(costar_meta_id)) & set(ids_by_name):
+                    checked[name] = (CostarIdentity.SUSPECT.value, frozenset())
             for name in await self._repo.costar_male_names(list(ids_by_name)):  # (fork) 别的影片里有明确男优证据的不收
                 checked[name] = (CostarIdentity.MALE.value, frozenset())
             return checked
