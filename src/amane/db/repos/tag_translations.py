@@ -41,8 +41,15 @@ from ..repo_types import (
 )
 from ..review_sort import TagTranslationSortField, order_clauses
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
-from .facet_helpers import LINK_FACETS, merge_link_facets, rename_link_facet, restore_facet_values, revert_rule_changes
-from .facet_locks import user_locked_facets  # (fork)
+from .facet_helpers import (
+    LINK_FACETS,
+    _load_facet_values_by_ids,
+    merge_link_facets,
+    rename_link_facet,
+    restore_facet_values,
+    revert_rule_changes,
+)
+from .facet_locks import record_locked_skips, retarget_locked_skips, user_locked_facets  # (fork)
 from .facet_rename_record import (  # (fork)
     RENAME_KIND,
     RenameScope,
@@ -281,17 +288,35 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
             return films
 
     async def set_film_tags(
-        self, changes: Sequence[MetadataFacetChange], *, source: str = "unknown"
+        self,
+        changes: Sequence[MetadataFacetChange],
+        *,
+        source: str = "unknown",
+        sync_nfo: bool = False,
+        skipped: set[int] | None = None,
     ) -> list[MetadataFacetChange]:
         """把影片的标签真值从 ``after`` 改成 ``before`` 并重建投影, 不写治理规则; 返回实际改了的.
 
         真值已不等于 ``after`` 的影片不动. 被换掉的标签实体不再有影片关联、也不是收藏时随之删除.
         ``source`` 是做这次改动的任务类型 (或 ``manual``), 写进改前改后记录 (``db/raw_archive.py``).
+
+        (fork) 用户锁住标签的影片不改, 改动记进「锁住未改」(``sync_nfo``: 这一步本来会不会写 NFO), 影片 id 放进 ``skipped``.
         """
         async with self._write_session() as session:
             await acquire_write_lock(session)
             locked = await user_locked_facets(session, [c.metadata_id for c in changes])  # (fork) A-18
+            held = [c for c in changes if "tags" in locked.get(c.metadata_id, ())]
             changes = [c for c in changes if "tags" not in locked.get(c.metadata_id, ())]
+            if held:
+                current = await _load_facet_values_by_ids(session, [c.metadata_id for c in held])
+                blocked = [
+                    MetadataFacetChange(metadata_id=c.metadata_id, before=c.after, after=c.before)
+                    for c in held
+                    if c.metadata_id in current and current[c.metadata_id].tags == c.after
+                ]
+                await record_locked_skips(session, FacetKind.TAG, blocked, source=source, sync_nfo=sync_nfo)
+                if skipped is not None:
+                    skipped.update(c.metadata_id for c in blocked)
             applied = await restore_facet_values(session, FacetKind.TAG, changes)
             # 恢复的是 before: 这次的「改前」是 change.after, 「改后」是 change.before.
             await _record_tag_changes(session, applied, source=source, restore=True)
@@ -332,6 +357,8 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
         follow_translations: bool = False,
         skip_manual: bool = False,
         add_translation: tuple[str, str, Language] | None = None,
+        sync_nfo: bool = False,
+        skipped: set[int] | None = None,
     ) -> FacetChange | None:
         """库里同比对键的标签改名或并入 ``new_name`` (写别名规则、真值与投影一并处理); 没有这样的标签返回 ``None``.
 
@@ -350,6 +377,14 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                 change.rule_changes = []
                 change.aliased = []
             if change is not None:
+                # (fork) A-18: 锁住的片真值没跟着改, 规则又还原了的话只能靠这里记下
+                olds = {rename.old for rename in change.renames}
+                await retarget_locked_skips(session, FacetKind.TAG, olds, new_name)
+                if not keep_rules and olds:
+                    blocked = await _locked_tag_renames(session, olds, new_name)
+                    await record_locked_skips(session, FacetKind.TAG, blocked, source=source, sync_nfo=sync_nfo)
+                    if skipped is not None:
+                        skipped.update(c.metadata_id for c in blocked)
                 await _record_tag_changes(session, change.changes, source=source)
                 if add_translation is not None:
                     change.table_translation = (await _add_translation(session, *add_translation)).translated
@@ -576,6 +611,17 @@ async def _film_tags(session: AsyncSession, films: Sequence[int]) -> dict[int, l
         ).all():
             if film is not None:
                 out[film] = list(tags or [])
+    return out
+
+
+async def _locked_tag_renames(session: AsyncSession, olds: set[str], new: str) -> list[MetadataFacetChange]:
+    """(fork) 用户锁住标签、真值里还写着 ``olds`` 的影片, 本来会改成什么."""
+    locked = [mid for mid, fields in (await user_locked_facets(session)).items() if "tags" in fields]
+    out: list[MetadataFacetChange] = []
+    for mid, values in sorted((await _load_facet_values_by_ids(session, locked)).items()):
+        if olds.intersection(values.tags):
+            after = list(dict.fromkeys(new if tag in olds else tag for tag in values.tags))
+            out.append(MetadataFacetChange(metadata_id=mid, before=values.tags, after=after))
     return out
 
 

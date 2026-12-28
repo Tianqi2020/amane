@@ -221,14 +221,19 @@ async def list_locked_pending(kind: FacetKind, repo: RepoDep) -> LockedPendingRe
 
 @router.post("/{kind}/locked-pending/apply")
 async def apply_locked_pending(
-    kind: FacetKind, req: LockedPendingApplyRequest, repo: RepoDep, config: ConfigDep
+    kind: FacetKind, req: LockedPendingApplyRequest, repo: RepoDep, response: Response, config: ConfigDep
 ) -> LockedPendingApplyResponse:
     """(fork) 用户确认后强行改清单里勾选的几处; 锁本身不动. 开了 NFO 同步时把 NFO 里的旧名改成新名."""
     _require_lockable(kind)
     confirmed = [MetadataFacetChange(metadata_id=i.metadata_id, before=i.before, after=i.after) for i in req.items]
-    applied = await repo.apply_locked_pending(kind, confirmed)
+    batch = new_batch()
+    no_sync: set[int] = set()
+    applied = await repo.apply_locked_pending(kind, confirmed, batch=batch, no_sync=no_sync)
+    offer_undo(response, batch, len(applied))
     groups: dict[tuple[tuple[str, ...], tuple[str, ...]], list[int]] = {}
     for change in applied:
+        if change.metadata_id in no_sync:  # 挡下的那一步本来就只改库
+            continue
         groups.setdefault((tuple(change.before), tuple(change.after)), []).append(change.metadata_id)
     payloads = []
     for (before, after), films in groups.items():
@@ -237,6 +242,8 @@ async def apply_locked_pending(
         renames = [
             FacetRename(kind=kind, old=old, new=added[n] if n < len(added) else "") for n, old in enumerate(removed)
         ]
+        if renames and len(added) > len(removed):  # 一个名字拆成几个
+            renames[-1] = renames[-1].model_copy(update={"extra": added[len(removed) :]})
         payloads.append(nfo_sync_payload(renames, films) if renames else None)
     sync = await submit_nfo_sync(repo, config, payloads)
     logger.info("locked facet films forced", kind=kind, changed=len(applied), nfo_sync_tasks=sync)
