@@ -2,13 +2,14 @@
 
 两种依据合起来用:
 
-1. 别名的适用范围: minnano 写 ``甲（某企划）`` 的别名只在那个片商 / 企划的片上用 (``alias_scopes``). 范围外的片不能单凭它认人.
+1. 别名的适用范围: minnano 写 ``甲（某企划）`` 的别名只在那个片商 / 企划的片上用 (``alias_scopes``). 范围外的片不能单凭它认人;
+   另有一位展示名就是它的 (库里已有, 或本次改认就要建) 时直接归那一位.
 2. 作品表反证: 署名只是这位演员的别名 (没有一处写她的展示名), 她各页面的作品表都没有这部片, 而另有一位叫这个名字的人 ——
    片上这个署名带的官方女优编号不是她的, 或库里展示名就是它的那一位的作品表列着这部片 —— 归那一位. 她的作品表不完整、或只知道有
    另一位但没有哪边列着这部片的进待审; 根本没有另一位的迹象时不动. 她自己的页面认这个名字的 (完整作品表页面列作别名, 或某页主名
    就是它) 不动: 改名前后在 DMM 也会各有一个编号.
 
-``alias`` 按身份比对键比较. 调用方: ``db/repos/alias_reassign.py`` (改认库里已有的片)、``db/actor_lookup.py::scoped_alias_unbacked`` (写库时).
+``alias`` 按身份比对键比较. 调用方: ``db/repos/alias_reassign.py`` (改认库里已有的片)、``db/alias_films.py::alias_owner`` (写库时).
 """
 
 from __future__ import annotations
@@ -126,5 +127,12 @@ def judge(film: AliasFilm, holder: AliasHolder, alias: str, namesake: Namesake |
             else "同名另一位的作品表列着这部片"
         )
         return Decision(Verdict.MOVE, f"署名只是她的别名, 她的作品表没有这部片; {why}")
+    # 范围外的带范围别名认不了她, 署名就按主名归属给展示名是它的那一位 (与重刮一致); 署名带的编号两边都不是的除外
+    if (
+        holder.scopes
+        and namesake is not None
+        and not (film.person_ids and namesake.person_ids and not film.person_ids & namesake.person_ids)
+    ):
+        return Decision(Verdict.MOVE, "署名只是她带适用范围的别名, 片不在范围内; 有以它为展示名的另一位")
     missing = "她的作品表不完整" if other_id or listed else "两边的作品表都没有这部片"
     return Decision(Verdict.REVIEW, f"署名只是她的别名, {missing}")

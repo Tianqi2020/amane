@@ -72,6 +72,12 @@ def test_judge() -> None:
     )
     scoped = _holder(scopes=("シロウトTV",))
     assert judge(_film("SIRO-9", person_ids=other), scoped, "乙", None).verdict is Verdict.STAY
+    assert judge(_film("SIRO-9"), scoped, "乙", Namesake()).verdict is Verdict.STAY
+    # 带范围、片在范围外、有以它为展示名的另一位: 归她; 署名带的是第三个编号的待审
+    assert judge(_film("BB-001"), scoped, "乙", Namesake()).verdict is Verdict.MOVE
+    third = _film("BB-001", person_ids=frozenset({"33"}))
+    incomplete = _holder(scopes=("シロウトTV",), complete=False)
+    assert judge(third, incomplete, "乙", Namesake(person_ids=other)).verdict is Verdict.REVIEW
 
 
 def _raw(credit: str, pid: str | None) -> dict:
@@ -79,7 +85,10 @@ def _raw(credit: str, pid: str | None) -> dict:
     return {"r18dev:jp": {"actors": [entry]}}
 
 
-async def _seed(repo: Repository) -> tuple[int, dict[str, int]]:
+_FILMS = (("AA-001", None), ("BB-001", "22"), ("CC-001", None))
+
+
+async def _seed(repo: Repository, listed: tuple[tuple[str, str | None], ...] = _FILMS) -> tuple[int, dict[str, int]]:
     pages = {
         "sougouwiki": {"name": "甲野花", "film_numbers": ["AA-001", "SIRO-001"], "films_complete": True},
         "minnano": {
@@ -97,7 +106,7 @@ async def _seed(repo: Repository) -> tuple[int, dict[str, int]]:
         session.add(ActorAlias(actor_id=actor.id, name="乙野さと", position=0))
         session.add(ActorSiteId(actor_id=actor.id, site="r18dev", site_person_id="11", name="甲野花", films=1))
         session.add(ActorSiteId(actor_id=actor.id, site="r18dev", site_person_id="22", name="甲野花", films=1))
-        for number, pid in (("AA-001", None), ("BB-001", "22"), ("CC-001", None)):
+        for number, pid in listed:
             film = Metadata(number=number, actors=["甲野花"], raw=_raw("乙野さと", pid))
             session.add(film)
             await session.flush()
@@ -117,35 +126,40 @@ async def _cast(repo: Repository, metadata_id: int) -> list[str]:
 
 @pytest.mark.asyncio
 async def test_reassign_review_and_revert(repo: Repository) -> None:
-    actor_id, films = await _seed(repo)
+    # 库里没有以这个写法为展示名的人, 本次也没有别的片会建出她: 范围外的片进待审
+    actor_id, films = await _seed(repo, (("AA-001", None), ("CC-001", None)))
     assert await repo.alias_reassign_candidates([actor_id]) == {actor_id}
     [plan] = await repo.plan_alias_reassign(actor_id)
-    assert set(plan.move) == {films["BB-001"]}
+    assert not plan.move
     assert set(plan.review) == {films["CC-001"]}
+    assert await repo.apply_alias_reassign(plan) is None
+    async with repo._session() as session:
+        review = (await session.exec(select(ActorFieldReview))).one()
+        assert review.candidates == {"乙野さと": ["CC-001"]}
+
+    # 多了一部带另一个官方编号的片: 要建出那一位, 待审的同一次归给她, 待审结案
+    async with repo._write_session() as session:
+        film = Metadata(number="BB-001", actors=["甲野花"], raw=_raw("乙野さと", "22"))
+        session.add(film)
+        await session.flush()
+        assert film.id is not None
+        films["BB-001"] = film.id
+        session.add(MetadataActor(metadata_id=film.id, actor_id=actor_id, position=0))
+        await session.commit()
+    [plan] = await repo.plan_alias_reassign(actor_id)
+    assert set(plan.move) == {films["BB-001"], films["CC-001"]}
+    assert not plan.review
     target = await repo.apply_alias_reassign(plan)
     assert target is not None
     assert await _cast(repo, films["BB-001"]) == ["乙野さと"]
+    assert await _cast(repo, films["CC-001"]) == ["乙野さと"]
     assert await _cast(repo, films["AA-001"]) == ["甲野花"]
     async with repo._session() as session:
         ids = await session.exec(select(ActorSiteId.site_person_id).where(col(ActorSiteId.actor_id) == target))
         assert list(ids.all()) == ["22"]
         review = (await session.exec(select(ActorFieldReview))).one()
-        assert review.candidates == {"乙野さと": ["CC-001"]}
-        correction = (await session.exec(select(ActorCorrection))).one()
-
-    # 另一位的作品表列着 CC-001 之后改认过去, 待审结案
-    async with repo._write_session() as session:
-        other = await session.get(Actor, target)
-        assert other is not None
-        other.raw = {"sougouwiki": {"name": "乙野さと", "film_numbers": ["BB-001", "CC-001"]}}
-        session.add(other)
-        await session.commit()
-    [again] = await repo.plan_alias_reassign(target)
-    assert set(again.move) == {films["CC-001"]}
-    await repo.apply_alias_reassign(again)
-    async with repo._session() as session:
-        review = (await session.exec(select(ActorFieldReview))).one()
         assert review.status.value == "resolved"
+        correction = (await session.exec(select(ActorCorrection))).one()
 
     reverted = await repo.revert_actor_corrections(correction.batch_id)
     assert not reverted.skipped

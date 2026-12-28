@@ -12,7 +12,7 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.actor_identity import identity_key
-from ...aggregate.alias_scope import Verdict, judge
+from ...aggregate.alias_scope import Namesake, Verdict, judge
 from ...lineage.guard import lineage_entry, note_changes
 from ...utils.name_key import match_key
 from ..actor_recheck import note_partner_recheck
@@ -124,6 +124,16 @@ class AliasReassignRepoMixin(ActorFieldReviewsRepoMixin):
             plan.numbers[meta.id] = meta.number
             if decision.verdict is Verdict.MOVE:
                 moved_ids |= film.person_ids - side.person_ids
+        # 本次要建出展示名是这个别名的一位时, 待审的按「她已在库里」再判一次, 同一次重算归完 (与之后重刮一致)
+        if namesake is None and plan.move and plan.review:
+            created = Namesake(person_ids=frozenset(moved_ids))
+            for meta in films:
+                if meta.id not in plan.review:
+                    continue
+                decision = judge(alias_film(meta, key), side, key, created)
+                if decision.verdict is Verdict.MOVE:
+                    del plan.review[meta.id]
+                    plan.move[meta.id] = decision.reason
         return AliasPlan(holder.id, holder.name, name, plan.move, plan.review, plan.numbers, frozenset(moved_ids))
 
     async def alias_reassign_candidates(self, actor_ids: Collection[int]) -> set[int]:
