@@ -76,6 +76,7 @@ HUMAN_ONLY: Final[frozenset[tuple[str, str]]] = frozenset(
             "/reviews/actor-field/{review_id}/resolve",
             "/reviews/actor-field/{review_id}/adopt",
             "/reviews/actor-field/{review_id}/split",
+            "/reviews/actor-field/{review_id}/reject",
             "/reviews/images/groups/{metadata_id}/resolve",
             "/reviews/images/{review_id}/resolve",
             "/reviews/unresolved/release",

@@ -568,6 +568,13 @@
     "splitUndone": "Split undone; the two entries are one again.",
     "splitUndoPartial": "Split undone, but some details edited or recomputed since the split were not restored; check the performer page.",
     "splitUndoFailed": "Could not undo: the split-off entry may have been deleted or merged",
+    "notHers": "Not her",
+    "notHersDone": "Moved to the performer with that name",
+    "notHersConfirmTitle": "Not her films?",
+    "notHersConfirm": "All films listed in this review move from this performer to the performer whose name is this alias (created if missing). Actor names in those films' NFO files follow the setting that rewrites NFO after merging, renaming or deleting. The result toast has an Undo button; after closing it or reloading the page there is no way back.",
+    "notHersUndone": "Undone: the films are back with the original performer.",
+    "notHersUndoPartial": "Undone, but some films could not be moved back; check the performer pages.",
+    "notHersUndoFailed": "Could not undo: the performer the films moved to may have been deleted or merged",
     "kind": {
       "nfo_field": "NFO field conflict",
       "actor_field": "Actor field",

@@ -24,6 +24,7 @@ from ..aggregate.name_keyed_pages import NOT_OWN_PAGE_SITES
 from ..aggregate.stale import REASON_NOT_FETCHED, STALE_MARK, current_sources, is_identity_marked
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.parsing import fold_number
+from ..db.alias_films import DECLINE_PREFIX  # (fork) 前缀在 db 层定义, 别名改认也用它
 from ..enums import SiteName
 from ..parsing.actor_name import year_marked_base
 from ..utils.name_key import match_key
@@ -50,7 +51,6 @@ __all__ = [
     "stored_borrowed",
 ]
 
-DECLINE_PREFIX = "按现行规则记为不是同一人: "
 PAGE_ONLY_MARKER = "给两人各立一页 ("
 """``separate_people`` 写的依据里的固定字样, 认「只凭各立一页记的不是同一人」."""
 
