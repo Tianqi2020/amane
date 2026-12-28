@@ -1493,6 +1493,10 @@
         "label": "Confirm all",
         "description": "Required when actor IDs are empty and re-translate is on: confirms redoing every actor with an overview (slow)"
       },
+      "keep_taglines": {
+        "label": "Keep taglines",
+        "description": "Redo only the overview when re-translating; taglines that are already translated are left as they are"
+      },
       "push_after": {
         "label": "Push afterwards",
         "description": "Push to the media server when done whether or not the displayed text changed (used by actor scrape follow-ups)"

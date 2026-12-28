@@ -8,10 +8,12 @@ import pytest
 
 from amane.config.manager import ScrapingConfig
 from amane.crawlers import registry
+from amane.crawlers.http import collect_details
 from amane.crawlers.models import SearchQuery
 from amane.crawlers.sites.javten import JavtenCrawler
 from amane.enums import MetadataField, SiteName
-from amane.net.errors import FailureReason, SourceError
+from amane.net.browser import BrowserBackendName
+from amane.net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError
 from amane.parsing.file_info import ContentType
 from amane.plugins.models import SourceTrait
 
@@ -76,7 +78,7 @@ def _crawler(pages: dict[str, str]) -> tuple[JavtenCrawler, _Client]:
 def test_registration_and_defaults() -> None:
     assert registry.get(SiteName.JAVTEN) is JavtenCrawler
     profile = JavtenCrawler.profile()
-    assert profile.needs_browser and not profile.solver_only
+    assert profile.needs_browser and profile.solver_only
     assert profile.traits == {SourceTrait.RESCUE}
     assert profile.rescue_fields == {MetadataField.ACTORS}
     scraping = ScrapingConfig()
@@ -84,6 +86,7 @@ def test_registration_and_defaults() -> None:
     config = scraping.site_config[SiteName.JAVTEN]
     assert config.proxy is None
     assert (config.rate_limit, config.max_concurrency) == (0.1, 1)
+    assert config.browser_backend == [BrowserBackendName.SOLVER]
 
 
 @pytest.mark.asyncio
@@ -115,9 +118,43 @@ async def test_result_list_then_detail_without_actors() -> None:
 
 
 @pytest.mark.asyncio
-async def test_only_other_numbers_is_a_miss() -> None:
-    crawler, _ = _crawler({_SEARCH: _card("NSPS-81", 1)})
+@pytest.mark.parametrize(
+    "echo",
+    [
+        "<title>NSPS-817 の検索結果</title>",
+        "<h1>検索: NSPS-817</h1>",
+        '<input type="search" name="kw" value="nsps-817" />',
+    ],
+)
+async def test_result_page_with_only_other_numbers_is_a_miss(echo: str) -> None:
+    crawler, _ = _crawler({_SEARCH: echo + _card("NSPS-81", 1)})
     assert await crawler._search(SearchQuery(number="NSPS-817")) is None
+
+
+@pytest.mark.asyncio
+async def test_home_page_with_recommended_cards_is_not_a_miss() -> None:
+    home = '<title>JAVten</title><input type="search" name="kw" value="" />' + _card("NSPS-8170", 3)
+    crawler, _ = _crawler({_SEARCH: home + _card("ABC-001", 2)})
+    with pytest.raises(SourceError) as caught:
+        await crawler._search(SearchQuery(number="NSPS-817"))
+    assert caught.value.reason is FailureReason.PARSE_ERROR
+
+
+class _MissingSearch(_Client):
+    async def get_html(self, url: str, **_: Any) -> str:
+        failure = RequestFailure(kind=FailureKind.HTTP_STATUS, message="404", status=404, body=b"<h1>404</h1>")
+        raise RequestError(url, failure)
+
+
+@pytest.mark.asyncio
+async def test_search_404_is_unrecognized_and_keeps_the_page() -> None:
+    crawler, _ = _crawler({})
+    crawler.client = _MissingSearch({})  # type: ignore[assignment]
+    with collect_details() as collected, pytest.raises(SourceError) as caught:
+        await crawler._search(SearchQuery(number="NSPS-817"))
+    assert caught.value.reason is FailureReason.PARSE_ERROR
+    assert caught.value.detail == "检索页认不出"
+    assert [(page.http_status, page.body) for page in collected.pages] == [(404, b"<h1>404</h1>")]
 
 
 @pytest.mark.asyncio

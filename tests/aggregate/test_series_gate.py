@@ -927,10 +927,20 @@ def test_series_page_works_count_as_other_films_using_the_name() -> None:
 
 def test_series_works_fetched_this_scrape_extend_the_census() -> None:
     census = census_from_rows([], None)
-    assert census.needs_series_page(_FIRST, "AAA-001")
+    assert census.needs_series_page(_FIRST, "AAA-001", [_FIRST])
     extended = census.with_works([(_FIRST, [["AAA-000", "x"]])])
-    assert not extended.needs_series_page(_FIRST, "AAA-001")
-    assert census.needs_series_page(_FIRST, "AAA-001")  # 原统计不变
+    assert not extended.needs_series_page(_FIRST, "AAA-001", [_FIRST])
+    assert census.needs_series_page(_FIRST, "AAA-001", [_FIRST])  # 原统计不变
+
+
+def test_series_page_is_only_fetched_for_title_like_names() -> None:
+    plain = census_from_rows([("AAA-001", {"javdb": {"series": _FIRST, "title": "まったく別の話"}})], None)
+    assert not plain.needs_series_page(_FIRST, "AAA-001")
+    assert plain.needs_series_page(_FIRST, "AAA-001", [_FIRST + " 第二話"])  # 本次页面的片名带着它
+    own = census_from_rows([("AAA-001", {"javdb": {"series": _FIRST, "title": _FIRST}})], None)
+    assert own.needs_series_page(_FIRST, "AAA-001")
+    other = census_from_rows([("BBB-002", {"dmm": {"title": _FIRST}})], None)
+    assert other.needs_series_page(_FIRST, "AAA-001")  # 是别的番号的整句片名
 
 
 def test_single_letter_series_goes_to_review() -> None:
@@ -946,7 +956,7 @@ async def test_series_evidence_films_picks_javdb_without_peers_and_single_letter
     from amane.handlers.rule_targets import series_evidence_films
 
     films = {
-        1: ("AAA-001", {"javdb": {"series": _FIRST}}),
+        1: ("AAA-001", {"javdb": {"series": _FIRST, "title": _FIRST}}),
         2: ("BBB-001", {"javbus": {"series": "B"}}),
         3: ("CCC-001", {"javdb": {"series": "官方也给了的系列"}, "dmm": {"series": "官方系列"}}),
         4: ("DDD-001", {"javdb": {"series": "抓过系列页的系列", "series_works": [["DDD-000", "x"]]}}),

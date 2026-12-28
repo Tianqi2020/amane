@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from amane.crawlers.series_page import series_page_wanted
+from amane.crawlers.series_page import series_page_wanted, stored_series_works
 from amane.crawlers.sites.javdb import JavDBCrawler
 from amane.handlers import site_failures
 from amane.handlers.models import ScrapePayload
@@ -50,15 +50,25 @@ async def test_series_page_is_fetched_only_when_wanted() -> None:
     assert data is not None and data.series_page == "/series/Ab12" and data.series_works == []
     assert len(client.urls) == 1
     assert "series_works" not in data.source_dump()
-    with series_page_wanted(lambda number, series: (number, series) == ("AAA-001", "某系列")):
+    with series_page_wanted(lambda number, series, title: (number, series, title) == ("AAA-001", "某系列", "片名")):
         data = await _crawler(client)._scrape("https://javdb.com/v/x")
     assert data is not None and data.series_works == [["AAA-000", "第一部"], ["AAA-001", "第二部"]]
     assert client.urls[-1] == "https://javdb.com/series/Ab12?locale=zh"
 
 
 @pytest.mark.asyncio
+async def test_stored_series_works_are_kept_without_refetching() -> None:
+    client = _Client()
+    kept = stored_series_works({"javdb": {"series": "某系列", "series_works": [["AAA-000", "第一部"]]}})
+    with series_page_wanted(lambda number, series, title: True, kept=kept):
+        data = await _crawler(client)._scrape("https://javdb.com/v/x")
+    assert data is not None and data.series_works == [["AAA-000", "第一部"]]
+    assert len(client.urls) == 1
+
+
+@pytest.mark.asyncio
 async def test_unavailable_series_page_keeps_the_detail() -> None:
-    with series_page_wanted(lambda number, series: True):
+    with series_page_wanted(lambda number, series, title: True):
         data = await _crawler(_Client(fail=True))._scrape("https://javdb.com/v/x")
     assert data is not None and data.series == "某系列" and data.series_works == []
 
@@ -67,7 +77,7 @@ async def test_unavailable_series_page_keeps_the_detail() -> None:
 async def test_failed_series_page_is_retried_like_a_film_page_failure() -> None:
     """系列页连不上: 详情页照用, 这个站按单站重试机制排一次只重做它的刮削."""
     failed: dict[str, SourceError] = {}
-    with series_page_wanted(lambda number, series: True, failed):
+    with series_page_wanted(lambda number, series, title: True, failed):
         data = await _crawler(_Client(fail=True))._scrape("https://javdb.com/v/x")
     assert data is not None and data.series == "某系列"
     assert list(failed) == ["javdb"]

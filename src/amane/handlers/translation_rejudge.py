@@ -237,7 +237,8 @@ async def _queue_actors(repo: Repository, store: LineageStore, target: Language,
             texts.append((actor_id, actor.name, await repo.get_actor_aliases(actor_id), source.text, shown))
         bad += await asyncio.to_thread(_bad_actors, texts, known, target)
         if bad:
-            payload = ActorOverviewTranslatePayload(actor_ids=sorted(bad), force=True, retried=1)
+            # 只重做简介: 合格的一句话介绍不动
+            payload = ActorOverviewTranslatePayload(actor_ids=sorted(bad), force=True, keep_taglines=True, retried=1)
             await repo.create_task(TaskType.ACTOR_OVERVIEW_TRANSLATE, payload, priority=RETRY_PRIORITY)
             queued += len(bad)
         await _mark(store, f"{REJUDGE_ID}/actors/{batch[-1]}")
@@ -266,8 +267,10 @@ async def _queue_misjudged(repo: Repository) -> int:
         bad += [a.id for a in actors if a.id is not None and (row := rows.get(a.id)) and _misjudged(a, row)]
     bad.sort()
     for start in range(0, len(bad), OVERVIEW_TRANSLATE_MAX_IDS):
-        # force: 记成 skipped 的不在补译口径里
-        payload = ActorOverviewTranslatePayload(actor_ids=bad[start : start + OVERVIEW_TRANSLATE_MAX_IDS], force=True)
+        # force: 记成 skipped 的不在补译口径里. 改判的只是简介, 译好的一句话介绍不动
+        payload = ActorOverviewTranslatePayload(
+            actor_ids=bad[start : start + OVERVIEW_TRANSLATE_MAX_IDS], force=True, keep_taglines=True
+        )
         await repo.create_task(TaskType.ACTOR_OVERVIEW_TRANSLATE, payload, priority=RETRY_PRIORITY)
     return len(bad)
 

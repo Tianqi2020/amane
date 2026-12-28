@@ -175,15 +175,25 @@ class SeriesCensus:
                 add_series_works(films, key, listed)
         return replace(self, films=films)
 
-    def needs_series_page(self, value: str, number: str) -> bool:
-        """这个系列名要不要去来源站系列页取证 (清单 A-21): 官方没在别的片上给过、清单里没有、库里也没有别的番号在用."""
+    def needs_series_page(self, value: str, number: str, titles: Iterable[str] = ()) -> bool:
+        """这个系列名要不要去来源站系列页取证 (清单 A-21): 官方没在别的片上给过、清单里没有、库里也没有别的番号在用, 而且它是片名样的
+        (本片片名的整句或一段) 或恰好是别的番号的整句片名 —— 只有这两种取舍要靠「另有一部在用」.
+
+        本片片名: ``titles`` 加库内统计里本番号的."""
         key = match_key(value)
-        return (
-            len(key) > 1
-            and not self.official_elsewhere(value, number)
-            and key not in self.catalog
-            and not self.other_films(value, number)
-        )
+        if (
+            len(key) <= 1
+            or self.official_elsewhere(value, number)
+            or key in self.catalog
+            or self.other_films(value, number)
+        ):
+            return False
+        if self.other_title_numbers(value, number):
+            return True
+        me = number.upper()
+        own = {k for title in titles if (k := match_key(title))}
+        own.update(k for k, numbers in self.titles.items() if any(n.upper() == me for n in numbers))
+        return any(_title_like(key, k) for k in own)
 
     def lists(self, value: str, mine: FilmFacts) -> bool:
         """官方系列清单把本片 (按商品编号) 列在与 ``value`` 同名的系列下; 清单的系列名被和谐时按打码写法对."""

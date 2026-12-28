@@ -202,7 +202,7 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                 await self.report_progress(done, len(ids), f"actor {actor_id}")
 
         await _all_or_cancel([one(actor_id) for actor_id in ids])
-        tagline_failed = await self._taglines(payload, force=force)
+        tagline_failed = await self._taglines(payload, force=force and not payload.keep_taglines)
         changed.sort()
         logger.info(
             "actor overview translate done",
@@ -215,7 +215,9 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         push_ids = sorted(set(payload.actor_ids) if payload.push_after else set(changed))
         followups = self._push_followups(hot, push_ids)
         if flawed and payload.retried < MAX_QUALITY_RETRIES:
-            retry = ActorOverviewTranslatePayload(actor_ids=sorted(flawed), force=True, retried=payload.retried + 1)
+            retry = ActorOverviewTranslatePayload(
+                actor_ids=sorted(flawed), force=True, keep_taglines=payload.keep_taglines, retried=payload.retried + 1
+            )
             followups.append(
                 FollowupTask(
                     key=f"actor-overview-retry:{payload.retried + 1}:{min(flawed)}",

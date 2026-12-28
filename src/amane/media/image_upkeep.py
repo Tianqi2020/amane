@@ -168,7 +168,7 @@ def _is_javdb(url: str) -> bool:
     return (urlsplit(url).hostname or "").endswith("jdbstatic.com")
 
 
-async def _would_fetch_javdb(meta: Metadata, store: ResourceStore) -> bool:
+async def would_fetch_javdb(meta: Metadata, store: ResourceStore) -> bool:
     """重做这部片的图片会不会向 javdb 发请求: 有没下过的 javdb 图片地址, 或没有封面候选又没有 javdb 快照 (会去请求它)."""
     stills = [u for urls in (meta.extrafanart_urls or {}).values() for u in urls]
     urls = [*(meta.thumb_urls or []), *(meta.poster_urls or []), *(meta.trailer_urls or []), *stills]
@@ -256,7 +256,7 @@ async def queue_batch(
         )
         if not reasons:
             continue
-        if await _would_fetch_javdb(meta, store):
+        if await would_fetch_javdb(meta, store):
             counts["left_for_javdb"] = counts.get("left_for_javdb", 0) + 1
             continue
         for reason in reasons:

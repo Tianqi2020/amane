@@ -6,6 +6,7 @@
 - 对象: 没弃置的影片里, 开着下载且没锁定的封面 / 海报 / 预告片首个网址对应的资源行不可用, 或首组剧照里有这样的行;
   并且其余候选里还有没下过的, 或 (封面 / 海报 / 预告片) 已经下到可用的、只差换到首位;
 - 同一组「坏的与没下过的网址」只排一次 (记在数据目录 ``image_fallback.json``): 剩下的也都下不到时不会天天重排;
+- 和存量补下 (``image_upkeep``) 一样不碰 javdb: 重做会向 javdb 发请求的片不排, 也不记下 (javdb 的图别处下到后再查);
 - 不设部数上限, 查到的一次排完; 有正常优先级的刮削在排队或运行时照常排 (优先级低, 排在它们后面).
 
 任务用库里的快照, 不为它请求资料页; 下载照常受各图床限速.
@@ -23,6 +24,7 @@ import structlog
 from ..db.models import TaskStatus, TaskType
 from ..enums import DownloadableResource, MetadataField
 from ..handlers.models import ScrapePart, ScrapePayload
+from .image_upkeep import would_fetch_javdb
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -108,6 +110,8 @@ async def queue_image_fallbacks(repo: Repository, store: ResourceStore, kinds: C
         mark = _signature(urls)
         if done.get(key) == mark:
             state[key] = mark
+        elif await would_fetch_javdb(meta, store):
+            continue
         elif (meta.number, meta.variant or "") not in queued:
             state[key] = mark
             payloads.append(

@@ -117,7 +117,7 @@ from ..crawlers.hint import can_distinguish
 from ..crawlers.models import FileDuration, FilmActor, MediaMetadata, SearchHint, SearchQuery
 from ..crawlers.r18dev.edition_cache import edition_rows_scope  # (fork) 一次刮削内共用镜像查询 (台账 Q179)
 from ..crawlers.same_number import Candidate, current_undecided, path_years, report_undecided, undecided_scope
-from ..crawlers.series_page import series_page_wanted  # (fork)
+from ..crawlers.series_page import series_page_wanted, stored_series_works  # (fork)
 from ..crawlers.site_roles import RESCUE_SOURCE_IDS, builtin_descriptors
 from ..crawlers.sites.avwiki import alt_slug as avwiki_alt_slug  # (fork)
 from ..crawlers.sites.local_nfo import find_legacy_nfo, is_own_output, nfo_source_page, parse_nfo
@@ -935,15 +935,17 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         census = await self._series_census()  # (fork)
 
-        def _wanted_page(found: SeriesCensus, number: str, series: str) -> bool:
-            return found.needs_series_page(series, number)
+        def _wanted_page(found: SeriesCensus, number: str, series: str, title: str) -> bool:
+            return found.needs_series_page(series, number, [title])
 
         wanted_page = None if census is None else partial(_wanted_page, census)
         series_page_failed: dict[str, SourceError] = {}
 
         async def _aggregate(rejudge: bool, *, void_witness: bool = False) -> AggregateResult:
             with (
-                series_page_wanted(wanted_page, series_page_failed),  # (fork) 清单 A-21
+                series_page_wanted(
+                    wanted_page, series_page_failed, stored_series_works(stored.raw if stored is not None else None)
+                ),  # (fork) 清单 A-21
                 cache_only_sites(
                     [str(name) for name in (*crawlers, *rescue_crawlers) if str(name) not in only] if limited else ()
                 ),

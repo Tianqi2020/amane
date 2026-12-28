@@ -1112,7 +1112,13 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
         "on_demand": True,
     },
     # (fork) javten 整站过盾取页, 节奏照 javlibrary; 不设站点代理 (过盾服务不在本机).
-    SiteName.JAVTEN: {"rate_limit": 0.1, "jitter_seconds": 10, "max_concurrency": 1},
+    # 与 xslist 一样只走过盾服务, 人机验证不在本机浏览器过.
+    SiteName.JAVTEN: {
+        "rate_limit": 0.1,
+        "jitter_seconds": 10,
+        "max_concurrency": 1,
+        "browser_backend": [BrowserBackendName.SOLVER],
+    },
 }
 """个别站点的默认站点配置, 其余站点用 ``SiteConfig`` 的默认值."""
 

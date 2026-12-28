@@ -1,6 +1,7 @@
 """(fork) JAVten (javten.com) 日文 JAV 分区: 兜底来源 (第三段), 只补出演者.
 
-整站在 Cloudflare 后面, 连接方式同 javlibrary (``needs_browser``, 走默认浏览器后端链); 不进角落小窗.
+整站在 Cloudflare 后面, 人机验证只交给远端的过盾服务 (``solver_only``, 默认后端也只有 solver): 不用本机浏览器引擎,
+不进角落小窗, 不退回直连.
 
 页面结构的依据 (网页存档 2026 年的快照, 没有对着实时页面核对):
 
@@ -11,6 +12,8 @@
 - 搜索: 页面表单 ``POST /ja/jav/search/post`` (带 CSRF 令牌, 过盾通道发不了); 这里直接 ``GET /ja/jav/search?kw=``,
   是按本站另一分区存档里的 ``/en/search?kw=`` 推出来的, **有码区的搜索页没有存档, 未核实**. 「没有结果」页同样没有存档.
   只有一条命中时直接落到详情页 (公开爬虫在 FC2 分区的观察) 也按 canonical 处理.
+- 列表里都是别的番号时, 只有页面回显了检索词 (标题、大标题或搜索框) 才算搜索结果页、记「站内没有」; 检索页 404、落到首页
+  带推荐卡片之类都按认不出处理.
 
 认不出的页面一律按暂时失败抛出并记日志, 原页随快照存进第一层, 以后按它校正解析. 身份核对 (番号 / 标题 / 发售日 / 片长) 走第三段现有规则.
 """
@@ -24,7 +27,7 @@ from urllib.parse import quote, unquote, urljoin, urlsplit
 from parsel import Selector
 
 from ...enums import MetadataField, SiteName
-from ...net.errors import FailureReason, SourceError, classify_block
+from ...net.errors import FailureReason, RequestError, SourceError, classify_block
 from ...parsing.file_info import ContentType
 from ...plugins.models import SourceTrait
 from ..base import BrokenDetailError, Crawler, CrawlerProfile
@@ -86,6 +89,15 @@ def parse_date(text: str) -> str | None:
     return f"{year:04d}-{month:02d}-{day:02d}" if 1 <= month <= 12 and 1 <= day <= 31 else None
 
 
+_ECHO_PLACES = '//title/text() | //h1//text() | //h2//text() | //input[@name="kw" or @type="search"]/@value'
+
+
+def echoes_keyword(html: Selector, keyword: str) -> bool:
+    """页面的标题、大标题或搜索框回显了检索词: 这是这次检索的结果页 (结果卡片里的番号不算)."""
+    wanted = re.compile(rf"(?<![A-Za-z0-9]){re.escape(keyword)}(?![A-Za-z0-9])", re.IGNORECASE)
+    return any(wanted.search(text) for text in html.xpath(_ECHO_PLACES).getall())
+
+
 def parse_runtime(text: str) -> int | None:
     match = _MINUTES.search(text)
     return int(match[1]) or None if match else None
@@ -108,6 +120,7 @@ class JavtenCrawler(Crawler):
             name=SiteName.JAVTEN,
             base_url="https://javten.com",
             needs_browser=True,
+            solver_only=True,
             traits=frozenset({SourceTrait.RESCUE}),
             rescue_fields=frozenset({MetadataField.ACTORS}),
         )
@@ -131,7 +144,15 @@ class JavtenCrawler(Crawler):
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         number = query.number
         url = f"{self.base_url}{SEARCH_PATH}{quote(number)}"
-        text = await self.client.get_html(url)
+        try:
+            text = await self.client.get_html(url)
+        except SourceError as exc:
+            if exc.reason is not FailureReason.NOT_FOUND:
+                raise
+            # 检索地址是推出来的, 它 404 不说明站内没有这部片
+            failure = exc.failure if isinstance(exc, RequestError) else None
+            body = failure.body if failure is not None and failure.body else b""
+            raise self._unrecognized(number, url, body.decode("utf-8", errors="replace"), http_status=404) from exc
         html = Selector(text=text)
 
         # 只有一条命中时检索直接落到详情页: 按它自报的地址确认番号, 页面留给 ``_scrape`` 用, 不再请求一次.
@@ -154,15 +175,20 @@ class JavtenCrawler(Crawler):
         matched = [detail_url for _, detail_url, found in links if is_same_number(found, number)]
         if matched:
             return matched[0]
-        if links:  # 结果列表里都是别的番号
+        if links and echoes_keyword(html, number):  # 结果列表里都是别的番号
             return None
         # 「没有结果」的页面长什么样还不知道: 不当「站内没有」记, 原页留下来供校正.
+        raise self._unrecognized(number, url, text)
+
+    def _unrecognized(self, number: str, url: str, text: str, *, http_status: int | None = None) -> SourceError:
+        """认不出的检索页: 记日志、留存原页, 返回要抛的暂时失败."""
         self.logger.warning("javten search page not recognized", number=number, url=url, length=len(text))
         with capture_detail():
             capture_response(
-                method="GET", url=url, http_status=None, content_type="text/html", body=text.encode("utf-8")
+                method="GET", url=url, http_status=http_status, content_type="text/html", body=text.encode("utf-8")
             )
-        raise SourceError(classify_block(text) or FailureReason.PARSE_ERROR, detail="检索页认不出", url=url)
+        reason = classify_block(text) or FailureReason.PARSE_ERROR
+        return SourceError(reason, http_status=http_status, detail="检索页认不出", url=url)
 
     @override
     async def _scrape_hit(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
