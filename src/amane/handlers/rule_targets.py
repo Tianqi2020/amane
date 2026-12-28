@@ -416,6 +416,11 @@ async def _mgstage_films(repo: Repository, lineage: LineageStore, sources: Sourc
     }
 
 
+async def _single_page_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q296) 有人只凭本人资料页一个独立来源补进名单的片."""
+    return await repo.single_page_added_film_ids()
+
+
 async def _noted_results(lineage: LineageStore, note: str) -> set[int]:
     """现行重算结果是「有差异」且备注里有 ``note`` 的片."""
     conn = await lineage.connection()
@@ -943,6 +948,28 @@ async def _cast_evidence_pages(repo: Repository, actor_ids: Sequence[int]) -> se
     return found
 
 
+async def _unlinked_bulk_names(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 采用着的资料页列着某个只在合集 / 大名单的无链接名单里与展示名并列的名字的 (那种并列不再算反证)."""
+    wanted = set(actor_ids)
+    adopted: dict[int, set[str]] = {}
+    for row in await repo.list_actor_identity_records():
+        if row.actor_id in wanted:
+            adopted.setdefault(row.actor_id, set()).add(row.site)
+    found: set[int] = set()
+    for actor in await repo.get_actors(sorted(adopted)):
+        assert actor.id is not None
+        listed: set[str] = set()
+        for site in adopted[actor.id]:
+            try:
+                page = ActorMetadata.model_validate((actor.raw or {}).get(site))
+            except ValueError:
+                continue
+            listed |= {identity_key(n) for n in (page.name, page.current_name, *page.aliases) if n}
+        if listed and listed & await repo.unlinked_bulk_costars(actor.id):
+            found.add(actor.id)
+    return found
+
+
 async def _page_only_declines(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     """(fork) 在只凭「各立一页」记的「不是同一人」里、网上名单没有并列两人的演员."""
     found: set[int] = set()
@@ -1085,6 +1112,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "series-title-a21": _shared_series_films,
     "nfo-tags-unused": _nfo_sourced_tags,
     "mgstage-version-a08": _mgstage_films,
+    "cast-page-seat": _single_page_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,
@@ -1117,6 +1145,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-name-tagline": _non_intro_taglines,
     "actor-minnano-overview-keep": _changed_minnano_overviews,
     "actor-name-usage": _name_usage_changed,
+    "actor-bulk-cast-links": _unlinked_bulk_names,
 }
 
 

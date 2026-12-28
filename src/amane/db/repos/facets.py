@@ -223,9 +223,37 @@ class _CastEvidence(NamedTuple):
     official: frozenset[str] = frozenset()
 
 
+LINKED_CAST_SITES = frozenset({"dmm", "r18dev", "wayback_dmm", "mgstage", "wayback_mgstage"})
+"""(fork) 出演栏里每个名字都链到那位演员的站 (解析器只取链接文字 / 女优条目), 点进去看得出名字代表谁 (用户 12-28)."""
+
+
+def _linked_costars(site: str, entries: Sequence[object], own: Collection[str]) -> set[str]:
+    """(fork) 一份名单里与她并列、且两边都带演员链接 (``LINKED_CAST_SITES``) 或站内演员编号的别的名字 (身份比对键). 她那一格没有
+    链接时为空; 与她同一个编号的是她本人的另一种写法."""
+    mine_ids: set[object] = set()
+    others: list[tuple[str, object]] = []
+    listed_her = False
+    for entry in entries:
+        if not isinstance(entry, Mapping) or not isinstance(entry.get("name"), str):
+            continue
+        person_id = entry.get("source_person_id")
+        if not person_id and site not in LINKED_CAST_SITES:
+            continue
+        head, aliases = split_actor_aliases(entry["name"])
+        key = identity_key(entry["name"])
+        if key in own or (aliases and any(identity_key(n) in own for n in (head, *aliases))):
+            listed_her = True
+            mine_ids.add(person_id)
+        elif key:
+            others.append((key, person_id))
+    if not listed_her:
+        return set()
+    return {key for key, person_id in others if not person_id or person_id not in mine_ids}
+
+
 def _bulk_cast_film(title: str | None, raw: Mapping[str, Any] | None) -> bool:
     """(fork) 合集 (片名带总集编 / 精选等字样) 或人数多的片: 某个来源的出演名单有 ``COMPILATION_ACTORS`` 人以上
-    (门槛是我们定的, 与认资料页作品表里的合集同一个数). 这种片里名字排在一起说明不了是两个人."""
+    (门槛是我们定的, 与认资料页作品表里的合集同一个数). 这种片里只有名字、没有演员链接的名单, 名字排在一起说明不了是两个人."""
     if is_compilation_title(title):
         return True
     return any(
@@ -1024,8 +1052,8 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 site = source.split(":", 1)[0]
                 if site != SiteName.LOCAL_NFO.value:  # (fork)
                     official |= credited
-                    if writes_her and not bulk:
-                        together |= listed - own
+                    if writes_her:  # (fork) 大名单 / 合集只认带演员链接的名字
+                        together |= _linked_costars(site, entries, own) if bulk else listed - own
                 if int(film_id) not in by_id:
                     continue
                 left = listed - known
@@ -1044,6 +1072,42 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 if shown - {group} or (has_kana(name) and kana_key(name) in own_kana):  # (fork)
                     hits.setdefault(name, set()).add(by_id[int(film_id)])
         return _CastEvidence(_sorted_hits(hits), _sorted_hits(candidates), frozenset(together), frozenset(official))
+
+    async def unlinked_bulk_costars(self, actor_id: int) -> set[str]:
+        """(fork) 只在合集 / 大名单的无链接名单里与她并列的名字 (身份比对键): 这些并列不算反证. 供规则重算挑对象."""
+        async with self._session() as session:
+            display = (await session.exec(select(Actor.name).where(col(Actor.id) == actor_id))).all()
+            own = {key for name in display if (key := identity_key(name))}
+            films = (
+                await session.exec(
+                    select(Metadata.raw, Metadata.title)
+                    .join(MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id))
+                    .where(col(MetadataActor.actor_id) == actor_id)
+                )
+            ).all()
+        dropped: set[str] = set()
+        counted: set[str] = set()
+        for raw, title in films:
+            bulk = _bulk_cast_film(title, raw)
+            for source, snapshot in current_sources(raw).items():
+                site = source.split(":", 1)[0]
+                entries = snapshot.get("actors") if isinstance(snapshot, Mapping) else None
+                if site == SiteName.LOCAL_NFO.value or not isinstance(entries, list):
+                    continue
+                listed = {
+                    identity_key(e["name"])
+                    for e in entries
+                    if isinstance(e, Mapping) and isinstance(e.get("name"), str)
+                } - {""}
+                if not listed & own:
+                    continue
+                if bulk:
+                    linked = _linked_costars(site, entries, own)
+                    counted |= linked
+                    dropped |= listed - own - linked
+                else:
+                    counted |= listed - own
+        return dropped - counted
 
     @staticmethod
     async def _reference_only_keys(session: AsyncSession, film_ids: list[int]) -> dict[int, frozenset[str]]:

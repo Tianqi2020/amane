@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from amane.aggregate import aggregate
+from amane.aggregate.actor_identity import identity_key
 from amane.aggregate.actor_merge import ActorEntity, ExtraCostar, find_extra_costars
 from amane.aggregate.engine import asked_rescue_sites
 from amane.aggregate.rescue import CostarIdentity, CostarReason, CostarStatus, judge_costar
@@ -1187,3 +1188,37 @@ class TestNamedRescueSites:
         assert len(sgw.fetch_calls) == 1
         assert _names(result) == ([A, B, C] if named else [A, B])  # 核对到了就按素人百科取 (R-02)
         assert (C in _costars(result)) is bool(named)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("paired", "also_listed", "expected"),
+    [
+        (False, False, ("pending", "era_mismatch")),
+        (True, False, ("adopted", "profile_backed")),
+        (True, True, ("pending", "era_mismatch")),
+    ],
+    ids=["unrelated", "seat_of_the_split", "other_half_is_listed_too"],
+)
+async def test_the_seat_of_a_split_name_is_not_dropped_for_its_era(
+    paired: bool, also_listed: bool, expected: tuple[str, str]
+) -> None:
+    """CLUB-319: 片子原来凭这个名字挂在混着两个人的条目上; 拆开后新条目库里只有一部晚得多的片, 不能凭年代把她去掉.
+    各来源还写着另一位时与这个位置无关, 照旧按年代进待审."""
+    old, new = "涼花くるみ", "涼南佳奈"
+    sgw = [A, B, new, *([old] if also_listed else [])]
+    crawlers = {
+        DMM: MockCrawler(_dmm(A, B)),
+        SGW: MockCrawler(_film(actors=_f(*sgw))),
+    }
+
+    async def lookup(names):
+        return {n: ActorEntity(ids=frozenset({9}), first_work="2020-03-01") for n in names if n == new}
+
+    async def profiled(ids_by_name):
+        return {n: ("profiled" if n == new else "unknown", frozenset()) for n in ids_by_name}
+
+    pairs = ((frozenset({identity_key(old)}), frozenset({identity_key(new)})),) if paired else ()
+    result = await _run(crawlers, load_actor_identity=lookup, check_costar_identity=profiled, split_pairs=pairs)
+    assert _costars(result)[new] == expected
+    assert (new in _names(result)) is (expected[0] == "adopted")

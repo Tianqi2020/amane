@@ -170,6 +170,7 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("series-title-a21", "2026-12-27T22:00:00Z", "", "系列: 单字母系列名进待审; 第三方给的片名样系列名库里没有第二部时抓 javdb 系列页取证; 库里另一部片 (同片商 / 厂牌 / 番号前缀) 也在用就采用; 另一部片的片名带演员名等各不相同的, 不再当整句片名挡下 (清单 A-21)"),
     ("nfo-tags-unused", "2026-12-27T22:00:00Z", "", "旧 NFO 的标签一概不用 (清单 A-41), 含生成型标签和拼坏的 X·4P 拆出来的: 网上没有标签就留空, 库里取自旧 NFO 的标签撤下"),
     ("mgstage-version-a08", "2026-12-27T22:00:00Z", "", "MGSTAGE 版本 (文件时长只贴合 MGSTAGE 商品): 片名与导演先看 MGSTAGE、再片商官网, 发售日看 DMM / MGSTAGE (清单 A-08)"),
+    ("cast-page-seat", "2026-12-28T20:30:00Z", "", "出演名单: 只在本人资料页一个独立来源出现、页面写的共演者之外那个位置影片各来源一致写的是别人时不添, 以前这样添上的拿下待审"),
 )
 # fmt: on
 
@@ -235,6 +236,7 @@ MOVIE_RULES_AFTER: dict[str, tuple[str, ...]] = {
 
 MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
     {
+        "cast-page-seat",
         "actor-split-films",
         "PR425-cast2",
         "lineage-sources",

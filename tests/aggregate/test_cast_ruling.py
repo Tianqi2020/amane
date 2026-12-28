@@ -522,3 +522,33 @@ def test_birthday_plays_no_part():
         assert _by_name(_checked(person))["山川三奈"] == ("adopted", "actor_pages")
         unmatched = _page("山川三奈", ("javdb",), birthday=birthday)
         assert _by_name(_checked(unmatched))["山川三奈"] == ("pending", "page_unmatched")
+
+
+_FOUR = ["白雪一花", "若宮二葉", "及川三奈", "椎菜四季"]
+_FILM_SOURCES = {key: list(_FOUR) for key in ("dmm", "avbase", "avwiki", "sougouwiki_film")}
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["newcomer", "added_before"])
+def test_one_own_page_does_not_add_somebody_to_an_agreed_cast(listed: bool):
+    """(fork, Q296, DOCP-350 形态) 影片各来源一致写着四人, 第五位只在她本人资料页 (一个独立来源) 有本片: 不添, 以前添上的也拿下."""
+    person = _page("椎名五月", ("avwiki_perfect",), listed=listed, costars=tuple(_FOUR[:3]))
+    result = _rule(list(_FOUR), _FILM_SOURCES, pages=[person])
+    assert not result.added
+    assert _by_name(result)["椎名五月"] == ("pending", "page_counter")
+
+
+def test_agreed_cast_still_takes_two_independent_pages_and_sources_that_write_her():
+    """两个独立来源的资料页照旧添; 影片来源写着她的 (DOCP-354 形态) 不受影响; 影片来源不一致时也照旧."""
+    two = _rule(list(_FOUR), _FILM_SOURCES, pages=[_page("椎名五月", ("avwiki_perfect", "javdb"))])
+    assert [a.name for a, _ in two.added] == ["椎名五月"]
+    written = {key: [*_FOUR[:3], "椎名五月"] for key in _FILM_SOURCES}
+    listed = _rule(written["dmm"], written, pages=[_page("椎名五月", ("avwiki_perfect",))])
+    assert not listed.removed and "椎名五月" not in _by_name(listed)
+    solo = dict.fromkeys(_FILM_SOURCES, _FOUR[:1])  # 主演一人的片, 页面写她和主演共演: 配角照旧添
+    support = _rule(_FOUR[:1], solo, pages=[_page("椎名五月", ("avwiki_perfect",), costars=tuple(_FOUR[:1]))])
+    assert [a.name for a, _ in support.added] == ["椎名五月"]
+    unsaid = _rule(list(_FOUR), _FILM_SOURCES, pages=[_page("椎名五月", ("avwiki_perfect",))])
+    assert [a.name for a, _ in unsaid.added] == ["椎名五月"]
+    split = {"dmm": _FOUR[:3], "avbase": _FOUR}
+    open_cast = _rule(list(_FOUR), split, pages=[_page("椎名五月", ("avwiki_perfect",))])
+    assert [a.name for a, _ in open_cast.added] == ["椎名五月"]
