@@ -236,6 +236,7 @@ async def test_bulk_casts_with_actor_links_still_count_as_listed_apart(
         "actors": [{"name": n, **({"source_person_id": str(i)} if person_ids else {})} for i, n in enumerate(names)]
     }
     await repo.upsert_metadata("AAA-001", title=title, actors=["甲野花子", "乙野桃子"], raw={site: cast})
+    await repo.upsert_metadata("AAA-002", actors=["甲野花子"], raw={"dmm": _cast("甲野花子")})  # 不与乙同片的一部
     ids = await _ids(repo)
     refs = await repo.get_actor_film_refs(ids["甲野花子"], [ids["乙野桃子"]])
     assert (identity_key("乙野桃子") in refs.together_names) is counted
@@ -245,7 +246,7 @@ async def test_bulk_casts_with_actor_links_still_count_as_listed_apart(
 async def test_the_same_person_id_is_not_counter_evidence(repo: Repository) -> None:
     """(fork) 大名单里编号相同的两个写法是同一个人."""
     cast: dict[str, object] = {"actors": [{"name": n, "source_person_id": "7"} for n in ("甲野花子", "乙野桃子")]}
-    await repo.upsert_metadata("AAA-001", title="総集編", actors=["甲野花子"], raw={"javstash": cast})
+    await repo.upsert_metadata("AAA-001", title="総集編", actors=["甲野花子"], raw={"javstash": dict(cast)})
     ids = await _ids(repo)
     refs = await repo.get_actor_film_refs(ids["甲野花子"])
     assert refs.together_names == frozenset()

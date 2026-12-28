@@ -352,7 +352,8 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
             for row in rows:
                 new = row.new_value.get("actor_id") if isinstance(row.new_value, dict) else None
                 if new is not None and linked & {row.actor_id, new}:
-                    out.append((await keys(row.actor_id), await keys(int(new))))
+                    old, moved = await keys(row.actor_id), await keys(int(new))
+                    out.append((old - moved, moved - old))  # 两位都有的写法 (多为罗马字键) 认不出是谁
             return out
 
     async def get_actor_row(self, actor_id: int) -> Actor | None:

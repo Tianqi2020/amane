@@ -514,7 +514,8 @@ async def test_mixed_page_credits_are_blocked_only_where_they_would_add_somebody
     }  # 甲野みみ 本来就挂着
     [(old_keys, new_keys)] = await repo.get_split_pairs(films[0])  # 挂着哪一位的片都给两位各自的名字
     assert (old_keys, new_keys) == (await repo.get_split_pairs(films[2]))[0]
-    assert old_keys and new_keys and not old_keys & new_keys
+    assert identity_key("甲野みみ") in new_keys
+    assert not old_keys & new_keys  # 两位共有的罗马字认不出是谁, 不算任何一位
     assert await repo.get_split_pairs(None) == []
     assert await repo.get_blocked_mixed_credits(None) == {"丙川": both}
     assert new_id is not None

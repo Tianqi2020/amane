@@ -1220,12 +1220,23 @@ def _holds_split_seat(state: ExecutionState, name: str, lists: Iterable[Sequence
     return bool(others) and not any(_credit_key(n) in others for names in lists for n in names)
 
 
-def _restore_split_seats(state: ExecutionState) -> None:
+def _restore_split_seats(graph: FetchGraph, state: ExecutionState) -> None:
     """(fork) 名单来源署的混页名字不取 (``_without_mixed_credits``), 别的来源证实的另一位是补进来的, 排在末位: 放回这个来源原来写
-    那个名字的座次."""
-    source = state.result.field_sources.get(MetadataField.ACTORS, "").split(",")[0]
-    data = state.fetched.get(source) if source else None
-    if data is None or not state.split_pairs:
+    那个名字的座次. 名单来源是演员字段链上第一个去掉混页名字后还有人的来源 (合并名单按它的次序起头)."""
+    if not state.split_pairs:
+        return
+    usable = state.usable
+    chain = (node.cache_key for node in graph.field_chains.get(MetadataField.ACTORS, []))
+    source = next(
+        (
+            key
+            for key in chain
+            if (view := usable.get(key)) is not None and any(a.gender is not ActorGender.MALE for a in view.actors)
+        ),
+        None,
+    )
+    data = state.fetched.get(source) if source is not None else None
+    if source is None or data is None:
         return
     site = source.split(":", 1)[0]
     listed = [a for a in data.actors if a.gender is not ActorGender.MALE]
@@ -1431,7 +1442,7 @@ async def execute_graph(
     await _rule_cast(  # (fork) 出演名单与共演待审的收尾裁定
         state, load_actor_identity, load_cast_pages, other_film, _excluded_cast(state, snapshots, other_film)
     )
-    _restore_split_seats(state)  # (fork)
+    _restore_split_seats(graph, state)  # (fork)
     _fill_foreign_only_plot(graph, state)  # (fork)
     title_chain = graph.field_chains.get(MetadataField.TITLE, [])
     _complete_truncated_title(title_chain, state, snapshots)  # (fork) 各段都取完了才比
