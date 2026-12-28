@@ -219,7 +219,7 @@ def test_stored_tags_taken_from_the_nfo_are_not_kept(stored_source: str, kept: b
     ("raw", "excluded", "stored_source", "kept"),
     [
         pytest.param({"javdb": {"title": "t"}}, [], "dmm", True, id="链上的站都没给简介: 保持"),
-        pytest.param({"javdb": {"title": "t"}}, [], "local_nfo", False, id="网上找得到: 旧 NFO 的值不保持"),
+        pytest.param({"javdb": {"title": "t"}}, [], "local_nfo", True, id="网上找得到但没给简介: 旧 NFO 的值兜底"),
         pytest.param({}, [], "local_nfo", True, id="网上一个来源都找不到: 旧 NFO 的值照旧"),
         pytest.param({"local_nfo": {"plot": "旧NFO"}}, [], "local_nfo", True, id="只有旧 NFO 快照: 照旧"),
         pytest.param(
@@ -267,10 +267,10 @@ def test_unsupplied_kept_fields(raw: dict, excluded: list, stored_source: str, k
 
 
 @pytest.mark.asyncio
-async def test_a_web_found_film_loses_the_plot_imported_from_the_nfo_and_gets_no_lock(
+async def test_a_web_found_film_keeps_the_nfo_plot_while_no_site_gives_one_and_gets_no_lock(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
-    """清单 A-17: 网上找得到、各站都没给简介, 以前从旧 NFO 导入的简介撤下; 不加任何锁."""
+    """清单 A-16 按字段兜底: 网上找得到、各站都没给简介, 以前从旧 NFO 导入的简介保持, 来源照记旧 NFO; 不加任何锁."""
     await repo.upsert_metadata(number="ABC-123", plot="旧简介", field_sources={"plot": "local_nfo"})
     handler = _handler(repo, resource_store, OnlineCrawler())
 
@@ -279,7 +279,32 @@ async def test_a_web_found_film_loses_the_plot_imported_from_the_nfo_and_gets_no
     assert result.success is True
     meta = await repo.get_metadata_by_number("ABC-123")
     assert meta is not None
-    assert meta.plot is None and "plot" not in meta.field_sources
+    assert meta.plot == "旧简介" and meta.field_sources["plot"] == "local_nfo"
+    assert meta.field_sources["title"] != "local_nfo"
+    assert meta.locked_fields == [] and meta.user_locked_fields == []
+
+
+@pytest.mark.asyncio
+async def test_an_online_plot_replaces_the_one_imported_from_the_nfo(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """清单 A-16: 网上一给值就换成网上的值和来源."""
+
+    class PlotCrawler:
+        async def fetch(self, query, options=None) -> MediaMetadata | None:
+            return MediaMetadata.model_validate(
+                {"number": "ABC-123", "title": "日本語タイトル", "plot": "網上のあらすじ"}
+            )
+
+    await repo.upsert_metadata(number="ABC-123", plot="旧简介", field_sources={"plot": "local_nfo"})
+    handler = _handler(repo, resource_store, PlotCrawler())
+
+    result = await handler.handle(_payload(await _media(repo, tmp_path)))
+
+    assert result.success is True
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None
+    assert meta.plot == "網上のあらすじ" and meta.field_sources["plot"].startswith("javdb")
     assert meta.locked_fields == [] and meta.user_locked_fields == []
 
 
@@ -442,14 +467,12 @@ async def test_no_web_source_keeps_existing_values(
 @pytest.mark.parametrize(
     ("stored_source", "with_nfo", "stored_plot", "expected_plot"),
     [
-        pytest.param("wayback_dmm", True, "库里简介", "库里简介", id="库里简介取自旧 NFO"),
+        pytest.param("local_nfo", True, "库里简介", "库里简介", id="库里简介取自旧 NFO"),
         pytest.param("wayback_dmm", False, "库里简介", "库里简介", id="库里简介的来源站这次没有快照"),
         # 保持的库里值同样按现行规则去宣传套话 (库里留着的是规则改之前的写法), 来源照旧
+        pytest.param("local_nfo", True, "库里简介。 *本作品中没有18岁以下的表演者。", "库里简介。", id="年龄声明去掉"),
         pytest.param(
-            "wayback_dmm", True, "库里简介。 *本作品中没有18岁以下的表演者。", "库里简介。", id="年龄声明去掉"
-        ),
-        pytest.param(
-            "wayback_dmm",
+            "local_nfo",
             False,
             "库里简介。\n\n[*图像和音频可能会失真，但这不是产品本身的缺陷，请理解]*",
             "库里简介。",
@@ -464,7 +487,7 @@ async def test_no_web_source_keeps_existing_values(
         ),
         # 特典标注同样去掉 (R-24)
         pytest.param(
-            "wayback_dmm",
+            "local_nfo",
             True,
             "库里简介。【附MGS专属特典视频】40分钟",
             "库里简介。",
@@ -472,11 +495,7 @@ async def test_no_web_source_keeps_existing_values(
         ),
         # 只有套话: 去完为空, 保持库里原值 (不清空)
         pytest.param(
-            "wayback_dmm",
-            True,
-            "*本作品中没有18岁以下的表演者。",
-            "*本作品中没有18岁以下的表演者。",
-            id="去完为空不清空",
+            "local_nfo", True, "*本作品中没有18岁以下的表演者。", "*本作品中没有18岁以下的表演者。", id="去完为空不清空"
         ),
     ],
 )
@@ -553,15 +572,23 @@ async def test_dates_never_use_the_nfo_when_online_has_one(
 
 
 @pytest.mark.parametrize(
-    ("source", "title_changes", "lost"), [("local_nfo", False, False), ("dmm", False, True), ("local_nfo", True, True)]
+    ("name", "source", "title_changes", "lost"),
+    [
+        ("tags", "local_nfo", False, False),
+        ("tags", "dmm", False, True),
+        ("tags", "local_nfo", True, True),
+        ("plot", "local_nfo", False, True),  # 简介按字段兜底 (A-16), 不标可撤
+    ],
 )
-def test_dropping_an_nfo_value_is_adopted_automatically(source: str, title_changes: bool, lost: bool) -> None:
-    """撤下旧 NFO 的值不算丢值; 同时换了标题 (像换了片) 的留给人审."""
+def test_only_dropping_an_nfo_tag_is_adopted_automatically(
+    name: str, source: str, title_changes: bool, lost: bool
+) -> None:
+    """撤下旧 NFO 的标签不算丢值; 同时换了标题 (像换了片) 的留给人审; 别的字段变空仍算丢值."""
     from amane.db.models import Metadata
     from amane.handlers.rule_rerun import lost_fields
     from amane.lineage.recompute import _nfo_dropped
 
-    stored = Metadata(number="ABC-123", plot="旧", field_sources={"plot": source})
-    detail = {"plot": {"stored": "旧", "candidate": None, **_nfo_dropped(stored, "plot", None)}}
-    changed = ["plot", "title"] if title_changes else ["plot"]
-    assert (lost_fields(detail, changed) == ["plot"]) is lost
+    stored = Metadata(number="ABC-123", plot="旧", tags=["旧"], field_sources={name: source})
+    detail = {name: {"stored": "旧", "candidate": None, **_nfo_dropped(stored, name, None)}}
+    changed = [name, "title"] if title_changes else [name]
+    assert (lost_fields(detail, changed) == [name]) is lost
