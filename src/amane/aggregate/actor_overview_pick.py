@@ -49,13 +49,18 @@ def is_thin_overview(text: str | None) -> bool:
     return whole < _ENOUGH_SENTENCES
 
 
+def is_paragraph(text: str | None) -> bool:
+    """有成段内容, 可以顶掉不成介绍的 minnano 简介."""
+    return len((text or "").strip()) >= _PARAGRAPH_LENGTH
+
+
 def skip_thin_minnano(out: AggregatedActor, kept: Mapping[str, ActorMetadata], sites: Sequence[str]) -> None:
     """取到的是不成介绍的 minnano 简介时, 换成 ``sites`` (资料来源顺序) 里第一个有成段内容的 (``out`` 原地改)."""
     if out.field_sources.get("overview") != _MINNANO or not is_thin_overview(out.overview):
         return
     for site in sites:
         page = kept.get(site)
-        if site != _MINNANO and page is not None and len((page.overview or "").strip()) >= _PARAGRAPH_LENGTH:
+        if site != _MINNANO and page is not None and is_paragraph(page.overview):
             out.overview = page.overview
             out.field_sources["overview"] = site
             return

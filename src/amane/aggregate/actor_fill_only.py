@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 from ..enums import ActorGender, SiteName
 from .actor import _SCALAR_FIELDS, AggregatedActor, _scalar_empty
 from .actor_basis import VOTE_FIELDS
-from .actor_overview_pick import is_thin_overview
+from .actor_overview_pick import is_paragraph, is_thin_overview
 from .birthday_slip import EARLY_DAY_SITES
 
 if TYPE_CHECKING:
@@ -58,7 +58,7 @@ def apply_fill_only(
         value = getattr(out, field)
         if field == "birthday" and _fixes_early_day(current, str(value)):  # (fork)
             continue
-        if field == "overview" and _has_thin_minnano(current):  # (fork)
+        if field == "overview" and is_paragraph(str(value)) and _has_thin_minnano(current):  # (fork)
             continue
         if any(getattr(meta, field, None) == value for meta in others.values()):
             continue  # 别的来源给了同值: 这是普通来源的取值, 不动

@@ -204,15 +204,18 @@ def test_thin_minnano_gives_way(minnano: str, other: str | None, expected: str) 
     assert out.overview == expected
 
 
-@pytest.mark.parametrize(("stored", "replaced"), [(_CHAIN_ONLY, True), ("2015年にAVデビュー。", False)])
-def test_fill_only_replaces_only_thin_stored_minnano(stored: str, replaced: bool) -> None:
+@pytest.mark.parametrize(
+    ("stored", "offered", "replaced"),
+    [(_CHAIN_ONLY, _PARAGRAPH, True), (_CHAIN_ONLY, "短い紹介。", False), ("2015年にAVデビュー。", _PARAGRAPH, False)],
+)
+def test_fill_only_replaces_only_thin_stored_minnano(stored: str, offered: str, replaced: bool) -> None:
     current = AggregatedActor(overview=stored, field_sources={"overview": str(NORMAL)})
-    fetched = AggregatedActor(overview=_PARAGRAPH, field_sources={"overview": str(FILL)})
+    fetched = AggregatedActor(overview=offered, field_sources={"overview": str(FILL)})
     out = apply_fill_only(
         fetched,
         current,
-        kept={str(FILL): ActorMetadata(overview=_PARAGRAPH)},
+        kept={str(FILL): ActorMetadata(overview=offered)},
         fill_only_sites={str(FILL)},
         existing_aliases=[],
     )
-    assert (out.overview == _PARAGRAPH) is replaced
+    assert (out.overview == offered) is replaced
