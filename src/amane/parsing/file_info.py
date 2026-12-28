@@ -804,9 +804,12 @@ def max_definition(values: Iterable[str | None]) -> str | None:
 
 
 def summarize_file_phases(phases: Iterable[FilePhase], content_type: ContentType) -> FilePhaseSummary:
-    """``content_type`` 是条目类型: 有码取类型为有码, 无码取类型为无码或任一文件带无码标记; 其余按「任一文件具备」聚合."""
+    """``content_type`` 是条目类型: 有码取类型为有码, 无码取类型为无码或任一文件带无码标记; 其余按「任一文件具备」聚合.
+
+    (fork) 各文件的标记取生效值 (``effective_mosaic``): 有码条目上的无码标记算破解.
+    """
     items = list(phases)
-    mosaic_present = {phase["mosaic"] for phase in items if phase["mosaic"] is not None}
+    mosaic_present = {m for phase in items if (m := effective_mosaic(phase["mosaic"], content_type)) is not None}
     return FilePhaseSummary(
         has_subtitle=any(phase["has_subtitle"] for phase in items),
         censored=content_type is ContentType.CENSORED,

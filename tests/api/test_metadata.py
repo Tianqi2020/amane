@@ -111,18 +111,18 @@ class TestMetadataHttp:
             "definition": None,
         }
         assert items["MIDV-002"]["file_phase"]["censored"] is True
-        assert items["MIDV-002"]["file_phase"]["uncensored"] is True
-        assert items["MIDV-002"]["file_phase"]["mosaics"] == ["uncensored"]
+        assert items["MIDV-002"]["file_phase"]["uncensored"] is False
+        assert items["MIDV-002"]["file_phase"]["mosaics"] == ["cracked"]
 
         detail = await client.get(f"metadata/{uncensored.id}")
         assert detail.json()["metadata"]["file_phase"]["uncensored"] is True
         assert detail.json()["files"] == []
 
         uncensored_filtered = await client.get("metadata?uncensored=true")
-        assert {item["number"] for item in uncensored_filtered.json()["items"]} == {"HEYZO-1234", "MIDV-002"}
+        assert {item["number"] for item in uncensored_filtered.json()["items"]} == {"HEYZO-1234"}
         by_type = await client.get("metadata?content_type=uncensored")
         assert [item["number"] for item in by_type.json()["items"]] == ["HEYZO-1234"]
-        by_mosaic = await client.get("metadata?mosaic=uncensored")
+        by_mosaic = await client.get("metadata?mosaic=cracked")
         assert [item["number"] for item in by_mosaic.json()["items"]] == ["MIDV-002"]
         assert (await client.get("metadata?mosaic=censored")).status_code == 422
 
@@ -194,7 +194,7 @@ class TestMetadataHttp:
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_detail_file_rows_carry_derived_phase(self, client: AsyncClient, repo: Repository):
-        """详情里的文件行与条目相位同源: 有码条目的文件行带 censored, 带无码标记的再带 uncensored."""
+        """详情里的文件行与条目相位同源: 有码条目的文件行带 censored, 带无码标记的按破解."""
         meta = await repo.upsert_metadata(number="MIDV-123")
         assert meta.id is not None
         plain = await repo.create_media_file(library_id=1, path="/video/MIDV-123.mp4", metadata_id=meta.id)
@@ -204,7 +204,8 @@ class TestMetadataHttp:
         detail = await client.get(f"metadata/{meta.id}")
         rows = {row["id"]: row for row in detail.json()["files"]}
         assert (rows[plain.id]["censored"], rows[plain.id]["uncensored"]) == (True, False)
-        assert (rows[marked.id]["censored"], rows[marked.id]["uncensored"]) == (False, True)
+        assert (rows[marked.id]["censored"], rows[marked.id]["uncensored"]) == (False, False)
+        assert rows[marked.id]["mosaic"] == "cracked"
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_list_sort_by_score(self, client: AsyncClient, repo: Repository):

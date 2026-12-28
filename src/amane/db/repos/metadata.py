@@ -88,6 +88,7 @@ from ..repo_types import (
     WriteMode,
     _metadata_has_files_clause,
     _metadata_linked_file_exists,
+    _metadata_mosaic_predicate,
     _metadata_primary_order,
     _metadata_uncensored_predicate,
     _utcnow,
@@ -579,7 +580,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         elif discarded is False:
             conditions.append(metadata_not_discarded())
         if mosaic is not None:
-            conditions.append(_metadata_linked_file_exists(col(MediaFile.mosaic) == mosaic))
+            conditions.append(_metadata_mosaic_predicate(mosaic))
         if uncensored is not None:
             flag = _metadata_uncensored_predicate()
             conditions.append(flag if uncensored else ~flag)
