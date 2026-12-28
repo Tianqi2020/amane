@@ -336,6 +336,23 @@ async def test_known_placeholder_leaves_cover_with_portraits(resource_store: Res
 
 
 @pytest.mark.asyncio
+async def test_pipeline_rejected_candidate_does_not_fill_empty_cover(
+    resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """补查重刮时库里快照带着 javdb 封面: 下到发现带水印而不采用, 不能因为取不到尺寸就顶进空出来的封套."""
+    stamped = "https://c0.jdbstatic.com/covers/ab/abcde.jpg"
+    monkeypatch.setattr("amane.media.resource_store.carries_stamp", lambda _path: (True, 0.9))
+    sizes = {"https://s/dmm.jpg": BIG, "https://s/bus.jpg": PORTRAIT, stamped: JACKET}
+    for _ in range(2):  # 第二次沿用拒收记录, 不再下载
+        out = await _materialize(resource_store, tmp_path, [], list(sizes), sizes)
+        assert out.thumb_urls == []
+        assert out.cover_missing
+        assert out.poster_urls == ["https://s/dmm.jpg"]
+    assert resource_store.not_adopted(stamped)
+    assert not resource_store.not_adopted("https://s/never.jpg")
+
+
+@pytest.mark.asyncio
 async def test_pipeline_uses_landscape_behind_portrait(resource_store: ResourceStore, tmp_path: Path) -> None:
     sizes = {"https://s/p.jpg": BIG, "https://s/w.jpg": (840, 472)}
     out = await _materialize(resource_store, tmp_path, ["https://s/p.jpg"], list(sizes), sizes)

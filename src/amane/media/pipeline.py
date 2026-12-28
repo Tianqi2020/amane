@@ -1051,7 +1051,9 @@ async def _materialize_images(
                 | set(fallback_poster_urls)
                 | {u for u in result_poster_urls if poster_sources.get(u, "").split(":", 1)[0] in demoted}
                 | {u for u in result_poster_urls if is_watermarked_url(u)},
-                placeholders=await placeholder_urls(store, ordered_thumbs),
+                # 占位图, 以及没有本地文件且判定不采用的 (首次下载就拒收的没有资源行, 占位标记查不到)
+                placeholders=await placeholder_urls(store, ordered_thumbs)
+                | {u for u in ordered_thumbs if sizes.get(u) is None and store.not_adopted(u)},
             )
             ordered_thumbs, no_cover = arranged.thumbs, arranged.no_cover
             if arranged.posters is not None and posters_open:
