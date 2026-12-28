@@ -9,6 +9,7 @@ import pytest
 
 from amane.aggregate import AggregatedActor, merge_actor_metadata, merge_actor_scrape_result
 from amane.aggregate.actor_fill_only import apply_fill_only
+from amane.aggregate.actor_overview_pick import is_thin_overview, skip_thin_minnano
 from amane.crawlers.actor import ActorMetadata
 from amane.crawlers.actor.sites.avwiki_perfect import AvWikiPerfectActorCrawler
 from amane.crawlers.actor.sites.javdatabase import JavDatabaseActorCrawler
@@ -162,3 +163,56 @@ def test_lists_from_normal_source_unaffected() -> None:
     out = _run(results, current, fill={FILL}, existing_aliases=["既有"])
     assert out.aliases == ["N", "Shared"]
     assert out.image_urls == ["https://n/1.jpg"]
+
+
+_CHAIN_ONLY = "「旧名」[X]→(2021年4月10日)→「新名」[Y]"
+_PARAGRAPH = "これは別の来源の紹介文です。" * 8
+
+
+@pytest.mark.parametrize(
+    ("text", "thin"),
+    [
+        (None, True),
+        (_CHAIN_ONLY, True),
+        ("改名と所属\n" + _CHAIN_ONLY, True),
+        ("五反田「店名」在籍", True),
+        ("お尻にホクロがある。帝王切開の跡がある。", True),
+        ("2015年にAVデビュー。", False),
+        (_CHAIN_ONLY + "\n事務所を移籍して活動を続けている。", False),
+        ("アイドルグループの元メンバー。", False),
+        ("身長は高い。趣味は料理。特技は水泳。", False),
+    ],
+)
+def test_thin_overview(text: str | None, thin: bool) -> None:
+    assert is_thin_overview(text) is thin
+
+
+@pytest.mark.parametrize(
+    ("minnano", "other", "expected"),
+    [
+        (_CHAIN_ONLY, _PARAGRAPH, _PARAGRAPH),  # 让给有成段内容的
+        (_CHAIN_ONLY, "短い紹介。", _CHAIN_ONLY),  # 下一个也不成段
+        (_CHAIN_ONLY, None, _CHAIN_ONLY),
+        ("2015年にAVデビュー。", _PARAGRAPH, "2015年にAVデビュー。"),
+    ],
+)
+def test_thin_minnano_gives_way(minnano: str, other: str | None, expected: str) -> None:
+    results = {NORMAL: ActorMetadata(overview=minnano), FILL: ActorMetadata(overview=other)}
+    sites = list(results)
+    out = merge_actor_metadata(results, profile_sites=sites, image_sites=sites)
+    skip_thin_minnano(out, {str(s): m for s, m in results.items()}, [str(s) for s in sites])
+    assert out.overview == expected
+
+
+@pytest.mark.parametrize(("stored", "replaced"), [(_CHAIN_ONLY, True), ("2015年にAVデビュー。", False)])
+def test_fill_only_replaces_only_thin_stored_minnano(stored: str, replaced: bool) -> None:
+    current = AggregatedActor(overview=stored, field_sources={"overview": str(NORMAL)})
+    fetched = AggregatedActor(overview=_PARAGRAPH, field_sources={"overview": str(FILL)})
+    out = apply_fill_only(
+        fetched,
+        current,
+        kept={str(FILL): ActorMetadata(overview=_PARAGRAPH)},
+        fill_only_sites={str(FILL)},
+        existing_aliases=[],
+    )
+    assert (out.overview == _PARAGRAPH) is replaced

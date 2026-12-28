@@ -15,9 +15,10 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import TYPE_CHECKING
 
-from ..enums import ActorGender
+from ..enums import ActorGender, SiteName
 from .actor import _SCALAR_FIELDS, AggregatedActor, _scalar_empty
 from .actor_basis import VOTE_FIELDS
+from .actor_overview_pick import is_thin_overview
 from .birthday_slip import EARLY_DAY_SITES
 
 if TYPE_CHECKING:
@@ -57,6 +58,8 @@ def apply_fill_only(
         value = getattr(out, field)
         if field == "birthday" and _fixes_early_day(current, str(value)):  # (fork)
             continue
+        if field == "overview" and _has_thin_minnano(current):  # (fork)
+            continue
         if any(getattr(meta, field, None) == value for meta in others.values()):
             continue  # 别的来源给了同值: 这是普通来源的取值, 不动
         setattr(out, field, ActorGender.UNKNOWN if field == "gender" else None)
@@ -73,6 +76,11 @@ def apply_fill_only(
         if not out.image_urls:
             out.field_sources.pop("image_urls", None)
     return out
+
+
+def _has_thin_minnano(current: AggregatedActor) -> bool:
+    """(fork) 库里现在的简介是不成介绍的 minnano 文本: 有成段内容的来源可以换掉它 (``actor_overview_pick.py``)."""
+    return current.field_sources.get("overview") == SiteName.MINNANO.value and is_thin_overview(current.overview)
 
 
 def _fixes_early_day(current: AggregatedActor, birthday: str) -> bool:

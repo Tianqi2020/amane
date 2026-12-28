@@ -24,6 +24,7 @@ from ..aggregate.actor_identity import (
     is_unnamed_page,
 )
 from ..aggregate.actor_merge import ACTOR_MIN_INDEPENDENT_SOURCES, NON_INDEPENDENT_SITES, site_group
+from ..aggregate.actor_overview_pick import is_thin_overview
 from ..aggregate.actor_unverified import ChainKind, other_owner_birthday, unbacked_generic_chain
 from ..aggregate.birthday_precision import table_from_entries
 from ..aggregate.birthday_slip import EARLY_DAY_SITES, days_apart
@@ -411,7 +412,7 @@ async def _outdated_own_rows(repo: Repository, actor_ids: Sequence[int]) -> set[
 
 
 async def _changed_minnano_overviews(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
-    """(fork) 留存的 minnano 演员页按现行规则取出的简介与库里快照记的不同的."""
+    """(fork) 留存的 minnano 演员页按现行规则取出的简介与库里快照记的不同的; 或库里正用着不成介绍的 minnano 简介的."""
     found: set[int] = set()
     for actor in await repo.get_actors(actor_ids):
         snapshot = (actor.raw or {}).get(SiteName.MINNANO.value)
@@ -420,7 +421,8 @@ async def _changed_minnano_overviews(repo: Repository, actor_ids: Sequence[int])
         if (page := await stored_minnano_page(actor.id, actor.raw)) is None:
             continue
         now = parse_minnano_overview(Selector(text=page))
-        if normalize_long_text(now) != normalize_long_text(snapshot.get("overview")):
+        thin_in_use = actor.field_sources.get("overview") == SiteName.MINNANO.value and is_thin_overview(actor.overview)
+        if thin_in_use or normalize_long_text(now) != normalize_long_text(snapshot.get("overview")):
             found.add(actor.id)
     return found
 

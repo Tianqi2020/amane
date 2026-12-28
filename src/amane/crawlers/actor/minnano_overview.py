@@ -6,6 +6,9 @@
 - 评论: 写的人的感想与好坏评价, 给编辑和管理员的留言. 观后感段落与转贴的论坛帖从开头那一行起整段去掉.
 - 猜测: 推测、传闻、疑问句. 括号里的推定年龄只去掉括号.
 
+评论里还有编者的取舍说明 (「ここでは…を採用する」)、宣传式夸赞和讽刺; 传闻里还有不带推测字样的爆料. 整页是编出来的恶搞履历的,
+整页不取. 带着事实的混合句 (年龄对不上、发行记录、现在的工作、别人的资料混进来的提醒) 照留.
+
 另外处理的只有版面残留: 网址、广告链接串、只剩符号的行; 行尾是顿号的和下一行接成一句. 「…は同姓同名の別人」和它后面的内容写的是那位
 同名的人, 不取.
 """
@@ -39,6 +42,24 @@ _COMMENT = re.compile(
     # 给别的读者、编辑、管理员的话
     r"|管理人|確認お願いします|と重複して(?:いる|います)|嫌ならみなさんな|と思いますけど"
 )
+_EDITOR = re.compile(
+    r"ここでは[^。]*(?:採用|流用)|^(?:従って、)?ここでは(?:生年月日を)?$|ここでは(?:ＡＶ|AV)メーカー|^とする。?$"
+    r"|尊重し[^。]*(?:採用|とする)|ものを(?:そのまま)?採用|ままを採用"
+)
+"""编者自己的取舍说明 (同一句里带三围数据的照留, 见 ``_MIXED_FACT``)."""
+_RUMOR = re.compile(r"と不倫|不倫したため|デキ婚|ファンの間で指摘|指摘を裏付け|本人(?:確認|確定)|確定済み")
+_PRAISE = re.compile(
+    r"星屑|愛くるし|心を掴んで離さない|少女の殻|ハートをがっちり|小悪魔的な魅力|天然美人|そっくりさん。?$"
+)
+_IRONY = re.compile(r"急に[^。]{0,4}巨乳化|逆サバ読み|ハマってAV落ち")
+"""看引号里的字: 讽刺常用引号."""
+_MIXED_FACT = re.compile(
+    r"生まれとすれば|年齢詐称|有り得ない数字|^有り得ない。?$|信憑性に欠ける|典型的な着エロ|YouTuber|YuTuber|別人である"
+    r"|アングラな作品|[0-9]月[0-9]+日リリース|サイズ[）)]?[：:]\s*[TＴ]"
+)
+"""带着事实的混合句: 照留, 不按评论或猜测处理."""
+_PARODY = re.compile(r"示談済|食糞|有機生命体|枕営業は当たり前")
+"""整页是编出来的恶搞履历的标志词."""
 _COMMENT_BLOCK = re.compile(r"感想|ライターコメント|名無しさん|ちゃんねる[\s　]*から")
 """这一行起到区块末尾都是评论 (观后感、宣传式点评、转贴的论坛帖)."""
 _ASIDE = re.compile(r"[（(](?:[^（()）\n]*推定年齢[^（()）\n]*|王道)[）)]")
@@ -55,12 +76,16 @@ _CONTINUES = ("、", "，", ",")
 def parse_minnano_overview(page: Selector) -> str | None:
     """三个区块去掉评论和猜测后的原文, 区块之间空一行; 没有为 ``None``."""
     sections: list[str] = []
+    raw: list[str] = []
     for heading in page.xpath('//div[@id="profile-data"]//h4'):
         if "".join(heading.xpath("./text()").getall()).strip() not in SECTIONS:
             continue
         nodes = heading.xpath('./following-sibling::*[1][self::p][contains(@class,"wiki")]//text()').getall()
-        if lines := cleaned_lines("".join(nodes)):
+        raw.append("".join(nodes))
+        if lines := cleaned_lines(raw[-1]):
             sections.append("\n".join(lines))
+    if _PARODY.search("\n".join(raw)):
+        return None
     return "\n\n".join(sections) or None
 
 
@@ -92,5 +117,9 @@ def cleaned_lines(text: str) -> list[str]:
 
 
 def _dropped(sentence: str) -> bool:
+    if _MIXED_FACT.search(sentence.strip()):
+        return False
     unquoted = _QUOTED.sub("", sentence).strip()
-    return bool(_GUESS.search(unquoted) or _COMMENT.search(unquoted))
+    if _IRONY.search(sentence):
+        return True
+    return any(p.search(unquoted) for p in (_GUESS, _COMMENT, _EDITOR, _RUMOR, _PRAISE))
