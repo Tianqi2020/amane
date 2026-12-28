@@ -488,6 +488,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         affected_only=True,
     ),
     RuleChange(
+        id="actor-sole-source-profile",
+        title="单一来源演员资料页不是占位、没有冲突就采用; 只靠短名对上的不算, 标题零重合只进待审",
+        effective_at=datetime(2026, 12, 27, 18, 10, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
+    RuleChange(
         id="actor-split-rules",
         title="拆人规则: 单一来源不挡拆分、混页两边不用、生日不单独定案、两个来源说是同一人的不拆",
         effective_at=datetime(2026, 12, 27, 7, 30, tzinfo=UTC),

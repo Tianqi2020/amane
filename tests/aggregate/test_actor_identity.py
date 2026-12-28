@@ -564,9 +564,9 @@ class TestTsubomiMismatchedPage:
         """Q181: 展示名只在页面别名里、没有作品证据: 取值一致与否 (生日、身高、三围) 都不能替代作品证据, 整条不用、记待审."""
         res = self._held_status(page, other)
         if other and page.film_titles:
-            # 有作品表、窗口外 / 标题比对不出: 只有标题的站不判不是同一人, 没有别的信息 -> 不用也不审
-            assert res.status["minnano"] in (SiteStatus.UNUSED, SiteStatus.FOREIGN)
-            assert res.unvouched_sites == frozenset()
+            # (用户 12-27) 只给标题、窗口内零重合: 不判不是同一人, 只进待审
+            assert res.status["minnano"] is SiteStatus.HELD
+            assert res.unvouched_sites == frozenset({"minnano"})
         elif other:
             # 新规则: 没有作品表可对照、另有别的信息来源: 不用, 也不进审核
             assert res.status["minnano"] is SiteStatus.UNUSED

@@ -468,6 +468,21 @@ async def _outdated_own_rows(repo: Repository, actor_ids: Sequence[int]) -> set[
     return await repo.actors_with_outdated_own_rows(actor_ids)
 
 
+async def _held_pages_with_works(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 单一来源口径改了的只会改到这些演员: 有作品表的资料页还在待审; 或以前凭单一来源采用过 / 凭标题零重合判过不是同一人."""
+    found: set[int] = set()
+    for actor_id in actor_ids:
+        records = await repo.list_actor_identity_records(actor_id)
+        if any(
+            (r.status == SiteStatus.HELD and r.listed_films > 0)
+            or "唯一的信息来源" in r.reason
+            or "部影片一部都对不上: 不是同一人" in r.reason
+            for r in records
+        ):
+            found.add(actor_id)
+    return found
+
+
 async def _alias_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     notices = await repo.actors_with_overview_notices(actor_ids)  # 同一条登记: 简介要按现行清理重出
     return await repo.actors_with_fillable_alias_pages(actor_ids) | notices
@@ -737,6 +752,8 @@ async def _xslist_works_pages(repo: Repository, actor_ids: Sequence[int]) -> set
         for actor in await repo.get_actors(actor_ids)
         if actor.id is not None and ((actor.raw or {}).get("xslist") or {}).get("film_numbers")
     }
+
+
 async def _signed_dmm_id_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     """(fork) 有没采用的资料页给的 FANZA 编号就是她唯一的 DMM 女优编号的 (现行规则按编号一致认回)."""
     ids = await repo.list_actor_dmm_ids()
@@ -787,6 +804,8 @@ async def _page_only_declines(repo: Repository, actor_ids: Sequence[int]) -> set
             if actor.id is not None and len(people) == 2 and not await co_listed_films(repo, people[0], people[1]):
                 found.add(actor.id)
     return found
+
+
 async def _two_official_ids(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     """(fork) 名下影片署名里有两个以上 DMM 官方编号的: 拆人规则只作用于她们."""
     return await repo.actors_with_two_official_ids(actor_ids)
@@ -805,6 +824,8 @@ async def _stranded_film_targets(repo: Repository, actor_ids: Sequence[int]) -> 
 async def _split_actor_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """(fork) 拆分过的两位名下的片 (含没有官方编号、没跟着搬的): 按拆开后的条目重算署名."""
     return await repo.films_of_split_actors()
+
+
 async def _alias_holders(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     """(fork) 名下有只靠别名认来、按现行规则不是她的片的 (``aggregate/alias_scope.py``)."""
     return await repo.alias_reassign_candidates(actor_ids)
@@ -859,6 +880,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-merge-misfiled": _misfiled_merge_targets,
     "actor-alias-relink": _stranded_film_targets,
     "actor-page-film-entries": _numbers_only_additions,
+    "actor-sole-source-profile": _held_pages_with_works,
 }
 
 

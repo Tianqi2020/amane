@@ -8,8 +8,9 @@
    只是同名、没有作品证据的不算. JavLibrary 的演员栏只列女演员, 但 TS / 伪娘也会列进去, 所以它只算
    参考 (``javlibrary_cast``), (fork) 不再单凭它判女性; 有变性 / 伪娘标记 (confirmed / suspected) 或影片带官方类型标签 (``ts_genres``) 时说明里点明.
 2. **单一来源的处置** (``judge_unsettled_source``): 作用于没有作品证据、本来要进审核的来源.
-   页面有作品表而库里窗口内的影片一部都对不上 -> 不是同一人 (不进审核); 没有作品表可对照 -> 不用也不进审核, 只有它是这个人唯一的信息来源、
-   且不是占位 (占位 = 名字是占位名, 或没有资料项、没有头像、也没有作品表) 时才采用 (``USE``, 依据记进身份记录, 与别的来源冲突由逐字段计票处理). 单一来源有作品对得上 (哪怕 1 部) 就已是作品证据 ``CONFIRMED``, 在 ``resolve_site_results`` 里直接采用
+   只给标题的页面与库里窗口内的影片一部都对不上 -> 不采用, 进审核 (不判不是同一人); 它是这个人唯一的信息来源、不是占位 (占位 = 名字是占位名, 或没有资料项、
+   没有头像、也没有作品表)、没有别的来源冲突时采用 (``USE``, 依据记进身份记录, 与别的来源冲突由逐字段计票处理; 用户 12-27), 不要求作品对得上、
+   资料多少; 别的没有作品表的页面不用也不进审核. 单一来源有作品对得上 (哪怕 1 部) 就已是作品证据 ``CONFIRMED``, 在 ``resolve_site_results`` 里直接采用
    (依据记进身份记录; 与别的来源冲突由逐字段计票转人工审), 不经过这里.
 3. **虚拟人物** (``is_virtual_work`` / ``is_virtual_actor``): AI 作品的虚拟人设. 依据是官方类型标签、片商 / 厂牌、标题关键词 (都可配置, 不写死番号).
 4. **匿名占位名** (``is_anonymous_name``): 「N・Yさん」「Aさん」这类首字母加「さん」的写法不是可识别的名字.
@@ -75,8 +76,8 @@ DEFAULT_ANONYMOUS_PATTERNS: tuple[str, ...] = (
 )
 
 
-MIN_TITLE_ONLY_FOREIGN_FILMS = 3
-"""只靠标题比对的站点 (``judge_unsettled_source``): 窗口内库里至少这么多部一部都对不上才判不是同一人 (用户 12-21 改口径前的老规则, 只留给这一条)."""
+MIN_TITLE_ONLY_REVIEW_FILMS = 3
+"""只靠标题比对的站点 (``judge_unsettled_source``): 窗口内库里至少这么多部一部都对不上就不采用, 进审核 (零重合不判不是同一人, 用户 12-27)."""
 
 
 @dataclass(frozen=True)
@@ -187,8 +188,7 @@ def infer_gender(signals: GenderSignals) -> tuple[GenderVerdict, str, str]:
 
 class SourceVerdict(StrEnum):
     USE = "use"
-    """(fork) 采用: 唯一的信息来源、不是占位 (有资料 / 头像), 没有作品证据也没有作品对不上 (用户 12-18 #9); 与别的来源冲突由逐字段计票处理."""
-    NOT_SAME = "not_same"
+    """(fork) 采用: 唯一的信息来源、不是占位 (有资料 / 头像 / 作品)、没有冲突 (用户 12-18 #9, 12-27); 与别的来源冲突由逐字段计票处理."""
     NO_USE = "no_use"
     REVIEW = "review"
 
@@ -221,37 +221,46 @@ def judge_unsettled_source(
     name_linked: bool = True,
     exclusive: bool = True,
     library_empty: bool = False,
+    common_name: bool = False,
+    other_pages: bool = False,
 ) -> tuple[SourceVerdict, str]:
     """没有被采用的来源的处置. ``listed`` 页面作品数, ``common`` 与库里影片重合数, ``window`` 页面日期窗口内库里影片数.
 
     单一来源「有作品能对上、没有别的来源冲突就采用」(不看资料项数) 在上游已经成立: 作品对上 (哪怕 1 部) 就是 ``Evidence.CONFIRMED``,
     来源被当作锚点采用, 依据 (作品重合几部) 写进身份记录, 冲突由逐字段计票转人工审; 所以走到这里的来源一定没有作品对得上.
 
-    (fork) 占位只看资料, 不只看名字 (用户 12-18 #9): 名字是占位名 / 匿名写法, 或页面没有资料项、没有头像 (别名不算) 也没有作品表, 才是占位.
-    页面有作品表而库里窗口内的影片一部都对不上 -> 不是同一人; 没有作品证据但它是这个人唯一的信息来源 (``sole_info_source``: 没有锚定的别的来源;
-    ``exclusive``: 也没有别的没锚定的页面; 几个没锚定的页面互相报同一个人不算佐证, 仍进审核)、有资料或头像、展示名 / 可信别名在页面别名里有名字联系 (``name_linked``) -> 采用
-    (``USE``, 之后与别的来源冲突由逐字段计票处理); 唯一来源但不满足这些 -> 进审核;
-    页面列了作品、库里有这位演员的影片但一部都对不上、日期窗口又无法判断 (``window`` 不足) 时保持审核, 不采用 (``USE`` 只给没列作品的页面, 或库里这位演员没有任何影片 ``library_empty``; 用户 12-19); 占位不用; 有别的来源在则不用."""
+    (fork) 单一来源的口径 (用户 12-18 #9, 12-27 选「不是占位、不冲突都可以用」, 不再要求有作品对得上、信息较全):
+    占位 = 名字是占位名 / 匿名写法, 或页面没有资料项、没有头像 (别名不算) 也没有作品表. 它是这个人唯一的信息来源 (``sole_info_source``:
+    没有锚定的别的来源; ``exclusive``: 也没有别的没锚定的页面; 几个没锚定的页面互相报同一个人不算佐证)、不是占位、展示名 / 可信别名在页面
+    别名里有完整名字联系 (``name_linked``: 通用名, 即短假名 / 罗马字等, 对上的不算) -> 采用 (``USE``, 之后与别的来源冲突由逐字段计票处理); 唯一来源但不满足这些 -> 进审核.
+    页面列了作品而库里有她的影片时, 另有已采用的页面 (``other_pages``, 哪怕它只有作品表) 就不算单一来源, 照多来源规则: 作品对不上不采用.
+    不采用的: 只给标题的页面窗口内库里影片一部都对不上 (``window``, 进审核; 零重合不判不是同一人); 展示名是通用名 (``common_name``)、页面列了作品而库里
+    她的影片一部都不在里面 (页面列着这个名字多半只是同名的另一个人, 进审核). 有别的来源在则不用."""
     if common >= 1:  # 防御: 上游已判 CONFIRMED, 正常走不到
         return SourceVerdict.REVIEW, f"作品对上 {common} 部但没有被采用, 请人核对"
     placeholder = placeholder_entry or (not has_profile and listed == 0)
-    can_use = sole_info_source and exclusive and has_profile and name_linked and not placeholder_entry
+    can_use = sole_info_source and exclusive and name_linked and not placeholder
+    basis = "有资料或头像" if has_profile else "有作品表"
     if listed > 0:
-        if window >= MIN_TITLE_ONLY_FOREIGN_FILMS:
+        if window >= MIN_TITLE_ONLY_REVIEW_FILMS:
             return (
-                SourceVerdict.NOT_SAME,
-                f"页面列出 {listed} 部作品, 库里窗口内 {window} 部影片一部都对不上: 不是同一人",
+                SourceVerdict.REVIEW,
+                f"页面列出 {listed} 部作品, 库里窗口内 {window} 部影片一部都对不上: 没有采用, 请人核对",
             )
-        if can_use and library_empty:  # (fork) 库里这位演员一部影片都没有, 没有可对照的作品: 才凭资料采用
+        if other_pages and not library_empty:  # 多来源: 作品对不上的页面不采用
+            can_use = False
+        if can_use and common_name and not library_empty:
+            return SourceVerdict.REVIEW, "展示名多人共用, 页面作品表里没有库里她的影片, 可能是同名的另一个人, 请人核对"
+        if can_use:
             return (
                 SourceVerdict.USE,
-                "页面有作品表, 库里这位演员没有任何影片可对照; 它是这个人唯一的信息来源, 有资料或头像, 没有冲突: 采用",
+                f"单一来源采用: 它是这个人唯一的信息来源, {basis}, 不是占位, 没有别的来源冲突 (作品没对上只是没有佐证, 不算冲突)",
             )
-        return SourceVerdict.REVIEW, "页面有作品表, 但库里窗口内的影片不足以比出结果, 请人核对"
+        return SourceVerdict.REVIEW, "页面有作品表, 但没有作品对上, 请人核对"
     if sole_info_source and placeholder and exclusive:
         return SourceVerdict.NO_USE, "占位式条目 (只有名字, 没有资料、头像和作品), 不用也不进审核"
     if can_use:
-        return SourceVerdict.USE, "没有作品表可对照, 但它是这个人唯一的信息来源, 有资料或头像, 不是占位: 采用"
+        return SourceVerdict.USE, "单一来源采用: 它是这个人唯一的信息来源, 有资料或头像, 不是占位, 没有别的来源冲突"
     if sole_info_source:
         return SourceVerdict.REVIEW, "没有作品表可对照, 它是这个人唯一的信息来源, 请人核对"
     return SourceVerdict.NO_USE, "没有作品表可对照, 不用也不进审核"

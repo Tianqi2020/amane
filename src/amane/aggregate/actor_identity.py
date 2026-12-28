@@ -64,6 +64,7 @@ from .actor_basis import KIND_MULTI, LEGACY_NFO_SOURCE, VOTE_FIELDS, basis_key, 
 from .actor_cup_pick import pair_cup_with_bust, pick_set_cup  # (fork)
 from .actor_identity_rules import (
     DEFAULT_FEMALE_ONLY_SITES,
+    MIN_TITLE_ONLY_REVIEW_FILMS,
     IdentityRules,
     SourceVerdict,
     has_real_profile,
@@ -496,7 +497,7 @@ class Assessment:
     counter: bool = False
     """反证: 只给标题的站点, 窗口内库里有足够多的影片却一部都对不上 (不够判 ``FOREIGN``)."""
     library_empty: bool = False
-    """(fork) 页面有作品列表, 但库里这位演员没有任何影片 (没有可对照的作品): 此时才允许单一来源凭资料采用 (``judge_unsettled_source``)."""
+    """(fork) 页面有作品列表, 但库里这位演员没有任何影片 (没有可对照的作品): 通用名页面也可采用 (``judge_unsettled_source``)."""
     detail: Mapping[str, object] = field(default_factory=dict)
     """判定依据 (存进 ``actor_identity_records.detail``): 页面是否列全、最早日期、窗口内库里影片数、排除的实体、命中的番号 (前 20 个)."""
 
@@ -1743,9 +1744,20 @@ def resolve_site_results(
         a = res.assessments[site]
         named_linked = _alias_supported(site, meta, display_keys, known)
         named = "展示名只出现在页面别名里" if named_linked else "页面名字里没有展示名"
+        full_linked = _full_name_linked(site, meta, display_keys, known)  # (fork, 用户 12-27) 短名 / 罗马字对上不算
+        if named_linked and not full_linked:
+            named = f"{named} (对得上的只有短名或罗马字)"
         # (fork) 「唯一的信息来源」看所有还在的页面 (几个没锚定的页面互相报同一个错人时, 谁也不是唯一来源)
         verdict, why = _unsettled_verdict(
-            site, meta, a, anchored, rules, others_with_profile=usable, name_linked=named_linked, silent=silent
+            site,
+            meta,
+            a,
+            anchored,
+            rules,
+            others_with_profile=usable,
+            name_linked=full_linked,
+            silent=silent,
+            shown=display_name,
         )
         if (
             verdict is SourceVerdict.USE
@@ -1753,7 +1765,7 @@ def resolve_site_results(
             res.reasons[site] = f"页面主名不是这个演员, {named}; {why}"
             continue
         if (
-            verdict is not SourceVerdict.NOT_SAME
+            a.window < MIN_TITLE_ONLY_REVIEW_FILMS  # 标题窗口内零重合的只进审核, 不靠生日放行
             and key in stored_known  # 通用名别名也算: 还要生日一致; 页面不必列新艺名
             and (backer := _birthday_backed_by(site, res, usable, anchored, placeholders))
         ):
@@ -1761,10 +1773,7 @@ def resolve_site_results(
             res.assessments[site] = dataclasses.replace(a, detail={**a.detail, FILL_ONLY: True})
             fill_only.add(site)
             continue
-        if verdict is SourceVerdict.NOT_SAME:
-            res.status[site] = SiteStatus.FOREIGN
-            res.reasons[site] = why
-        elif verdict is SourceVerdict.NO_USE:
+        if verdict is SourceVerdict.NO_USE:
             res.status[site] = SiteStatus.UNUSED
             res.reasons[site] = f"页面主名不是这个演员, {named}; {why}"
         else:
@@ -1952,6 +1961,7 @@ def _unsettled_verdict(
     others_with_profile: Mapping[str, ActorMetadata] | None = None,
     name_linked: bool = True,
     silent: Collection[str] = PASSIVE_SITES,
+    shown: str | None = None,
 ) -> tuple[SourceVerdict, str]:
     """没被采用的来源按新规则处置 (``actor_identity_rules.judge_unsettled_source``): 不是同一人 / 不用不审 / 仍审."""
     others = [s for s, other in anchored.items() if s != site and s not in silent and profile_field_count(other) > 0]
@@ -1969,6 +1979,8 @@ def _unsettled_verdict(
         has_profile=has_real_profile(meta),
         name_linked=name_linked,
         exclusive=not rivals,
+        other_pages=any(s != site and s not in silent for s in anchored),
+        common_name=bool(shown) and is_generic_name(shown or ""),
     )
 
 
@@ -2603,6 +2615,17 @@ def _main_name_known(
 def _trusted(key: str, origin: frozenset[str], group: str) -> bool:
     """库里的别名可信: 没有站点记录过它, 或记录过它的站里有别的独立来源的站."""
     return not origin or any(source_group(o) != group for o in origin)
+
+
+def _full_name_linked(
+    site: str, meta: ActorMetadata, display_keys: set[str], known: Mapping[str, frozenset[str]]
+) -> bool:
+    """(fork) 页面的主名或别名与展示名 / 可信别名完全相等, 且这个名字不是通用名 (``is_generic_name``)."""
+    group = source_group(site)
+    return any(
+        not is_generic_name(key) and (key in display_keys or (key in known and _trusted(key, known[key], group)))
+        for key in _identity_keys(meta)
+    )
 
 
 def _alias_supported(
