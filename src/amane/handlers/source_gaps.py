@@ -7,6 +7,7 @@
   同样停止按时间再试 / 点了「全部再试」. 与缺项补问共用队列规矩, 不另立限速: 优先级 ``PRIORITY``, 有正常刮削排队时
   不排, 补问与再试在途合计不超过 ``BATCH`` 部, 站点预算与停用 / 熔断 / 撞验证走同一个 ``SiteAllowance``; 弃置片不排, 没有文件的片只记不排.
 - 第一次盘点只记现状: 记下的 ``considered`` 就是当时的候选, 时间从记下起算, 所以什么都不会立刻触发.
+  例外: 取自旧 NFO 的简介 (完整度算「有」, 这里仍当缺) 没问过或「没有」已作废的站不记进 ``considered``, 下一轮就排.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ from ..db.completeness import CompletenessState, downloaded_items, evaluate, res
 from ..db.models import TaskStatus
 from ..db.source_gap_models import SourceGap
 from ..db.task_group_context import as_system_origin
-from ..enums import CompletenessItem, TaskType
+from ..enums import CompletenessItem, SiteName, TaskType
 from ..media.fetch_backoff import pending_backoff
 from ..media.rejections import NEW_PLACEHOLDER_DAYS, NEW_RELEASE_DAYS, RETRY_DAYS
 from ..parsing import ContentType
@@ -212,7 +213,10 @@ def _resolved_by(meta: Metadata, item: CompletenessItem) -> str | None:
         (
             key
             for key, snap in current_sources(meta.raw or {}).items()
-            if isinstance(snap, dict) and item in snapshot_items(snap)
+            if isinstance(snap, dict)
+            and item in snapshot_items(snap)
+            # 旧 NFO 兜底的简介是网上给了值才算找到
+            and not (item is CompletenessItem.PLOT and key.startswith(str(SiteName.LOCAL_NFO)))
         ),
         None,
     )
@@ -231,6 +235,14 @@ def _merged_considered(old: list[list[str]], gap: ItemGap) -> list[list[str]]:
     return out
 
 
+def _processed(gap: ItemGap) -> list[list[str]]:
+    """新记录里算处理过的候选. 旧 NFO 兜底的项补问不会问, 没问过的站留成新来源, 下一轮就排 (不等按时间再试)."""
+    if not gap.nfo_fallback:
+        return gap.considered
+    unasked = set(gap.unasked)
+    return [pair for pair in gap.considered if pair[0] not in unasked]
+
+
 def _merge_row(
     old: SourceGap | None, metadata_id: int, gap: ItemGap, meta: Metadata, now: datetime
 ) -> SourceGap | None:
@@ -242,7 +254,7 @@ def _merge_row(
                 item=str(gap.item),
                 state=gap.state,
                 kind=gap.kind,
-                considered=gap.considered,
+                considered=_processed(gap),
                 classified_at=now,
             )
         row = SourceGap(**old.model_dump())
@@ -257,7 +269,7 @@ def _merge_row(
             item=str(gap.item),
             state=WAITING,
             kind=gap.kind,
-            considered=gap.considered,
+            considered=_processed(gap),
             classified_at=now,
         )
     row = SourceGap(**old.model_dump())
@@ -319,6 +331,8 @@ async def scan_source_gaps(
     existing_rows = await repo.source_gaps(ids)
     if ids is None:
         missing = await repo.list_metadata_ids(missing_items=items, missing_downloaded=downloaded, discarded=False)
+        if CompletenessItem.PLOT in items:  # 旧 NFO 兜底的简介完整度算「有」, 这里另外带上
+            missing = [*missing, *await repo.nfo_plot_metadata_ids()]
         targets = sorted(set(missing) | {r.metadata_id for r in existing_rows})
         answers = await load_movie_answers(store)
     else:

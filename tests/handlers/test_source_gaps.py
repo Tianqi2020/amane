@@ -432,3 +432,65 @@ def test_temporary_failure_targets() -> None:
     )
     # 有兜底失败记录的站归兜底补抓; 地址下载暂时失败的只重下, 不重问站
     assert failed_targets(gap, {"javdb"}) == ({"dmm"}, True)
+
+
+_PLOT = CompletenessItem.PLOT
+
+
+async def _nfo_plot_film(repo: Repository, number: str = "ABC-123") -> Metadata:
+    return await _film(
+        repo, number, plot="旧简介", field_sources={"plot": "local_nfo"}, raw={"local_nfo": {"plot": "旧简介"}}
+    )
+
+
+@pytest.mark.asyncio
+async def test_plot_from_legacy_nfo_is_asked_online(repo: Repository, store: SourcesStore) -> None:
+    meta = await _nfo_plot_film(repo)
+    await _film(repo, "ABC-124", plot="网上简介", field_sources={"plot": "dmm"})
+    assert meta.id is not None
+    hot = _hot(required=(_PLOT,))
+    assert await queue_source_gap_retries(repo, hot, now=_NOW) == 1
+    (task,) = await _tasks(repo)
+    assert task["number"] == "ABC-123" and task["only_sites"] == ["dmm"] and task["no_organize"] is True
+    row = await _row(repo, meta, _PLOT)
+    assert row is not None and row.state == PARTIAL and row.last_retry_cause == "new_source"
+    # 完整度口径不变: 旧 NFO 兜底的简介照旧算「有」
+    assert evaluate(meta)[_PLOT] is CompletenessState.PRESENT
+    assert meta.id not in await repo.list_metadata_ids(missing_items=[_PLOT])
+    await repo.fail_queued_tasks(error="结束")
+    # 答复了「没有」且还在有效期内: 不再问
+    await _answered(store, "dmm", at=_NOW)
+    assert await queue_source_gap_retries(repo, hot, now=_NOW + _DAY) == 0
+    row = await _row(repo, meta, _PLOT)
+    assert row is not None and row.state == NOSOURCE
+
+
+@pytest.mark.asyncio
+async def test_plot_from_legacy_nfo_respects_a_valid_miss(repo: Repository, store: SourcesStore) -> None:
+    await _nfo_plot_film(repo)
+    await _answered(store, "dmm")
+    assert await queue_source_gap_retries(repo, _hot(required=(_PLOT,)), now=_NOW) == 0
+    assert await _tasks(repo) == []
+
+
+@pytest.mark.asyncio
+async def test_plot_from_legacy_nfo_voided_miss_is_asked_again(repo: Repository, store: SourcesStore) -> None:
+    await _nfo_plot_film(repo)
+    await _answered(store, "dmm", at=datetime(2026, 12, 1, tzinfo=UTC))
+    assert await queue_source_gap_retries(repo, _hot(required=(_PLOT,)), now=_NOW) == 1
+
+
+@pytest.mark.asyncio
+async def test_online_plot_closes_the_legacy_nfo_row(repo: Repository, store: SourcesStore) -> None:
+    meta = await _nfo_plot_film(repo)
+    hot = _hot(required=(_PLOT,))
+    await scan_source_gaps(repo, hot, store=store, now=_NOW)
+    await repo.upsert_metadata(
+        number="ABC-123",
+        plot="网上简介",
+        field_sources={"plot": "dmm"},
+        raw={"local_nfo": {"plot": "旧简介"}, "dmm": {"plot": "网上简介"}},
+    )
+    await scan_source_gaps(repo, hot, store=store, now=_NOW + _DAY)
+    row = await _row(repo, meta, _PLOT)
+    assert row is not None and row.state == "found" and row.resolved_by == "dmm"
