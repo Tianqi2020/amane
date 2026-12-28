@@ -618,7 +618,7 @@ async def test_organize_stamps_the_source_folder_version(
 async def test_organize_uncensored_in_the_file_name(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path, number: str, mosaic: Mosaic
 ) -> None:
-    """文件名写「无码」: 有码番号按破解 (角标、记在文件上的版本), 无码番号仍是无码."""
+    """文件名写「无码」: 有码番号角标按破解, 无码番号仍是无码; 文件上记的是原始标记 (读的时候换算)."""
     lib_root = tmp_path / "lib"
     src_dir = lib_root / "incoming"
     src_dir.mkdir(parents=True)
@@ -647,7 +647,7 @@ async def test_organize_uncensored_in_the_file_name(
     assert watermark.call_args_list
     assert {call.args[1].mosaic for call in watermark.call_args_list} == {mosaic}
     moved = await repo.get_media_file(media.id)
-    assert moved is not None and moved.mosaic is mosaic
+    assert moved is not None and moved.mosaic is Mosaic.UNCENSORED
 
 
 @pytest.mark.asyncio(loop_scope="function")
