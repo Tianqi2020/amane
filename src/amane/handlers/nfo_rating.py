@@ -18,7 +18,7 @@ from ..library.outputs import media_arg, output_owner, owned_by
 from ..media.nfo import basis_field_hashes
 from ..media.nfo_marks import NfoRatingOutcome, patch_nfo_rating
 from ..organize import ResolvedPaths, normalize_link_template
-from ..parsing import parse_file_info
+from ..parsing import media_file_info
 from ..utils.threads import existing_disk_path
 from .file_marks import render_companion_paths
 
@@ -71,7 +71,8 @@ async def _update_one(
     # 渲染失败时 NFO 退回视频旁口径, 与更新文件标记一致.
     paths: ResolvedPaths | None = None
     path_error: str | None = None
-    file_info = replace(parse_file_info(media.path, has_subtitle=media.has_subtitle), definition=media.definition)
+    file_info = media_file_info(media.path, has_subtitle=media.has_subtitle, mosaic=media.mosaic)
+    file_info = replace(file_info, definition=media.definition)
     try:
         paths = await render_companion_paths(repo, metadata, library, video, file_info, safe_dirs)
     except ValueError as exc:

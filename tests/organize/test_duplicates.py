@@ -642,6 +642,10 @@ def folders(monkeypatch: pytest.MonkeyPatch) -> None:
         # 文件夹名上的字让位给设置.
         ("/src/c/流出/ABC-123.mp4", ContentType.CENSORED, DuplicateVersion.CRACKED, None),
         ("/src/u/ABC-123-无码.mp4", ContentType.UNCENSORED, DuplicateVersion.UNCENSORED, None),
+        # 有码番号放在标「无码」的文件夹: 按破解.
+        ("/src/u/ABC-123.mp4", ContentType.CENSORED, DuplicateVersion.CRACKED, None),
+        ("/src/u/ABC-123-无码.mp4", ContentType.CENSORED, DuplicateVersion.CRACKED, None),
+        ("/src/u/ABC-123-流出.mp4", ContentType.CENSORED, DuplicateVersion.CRACKED, DuplicateVersion.LEAKED),
     ],
 )
 @pytest.mark.usefixtures("folders")

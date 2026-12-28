@@ -23,7 +23,7 @@ from ..media.nfo import basis_field_values, hash_value, render_nfo_text
 from ..media.nfo_marks import FileMarksNfoOutcome, FileMarksNfoResult, patch_nfo_facet_renames
 from ..organize import normalize_link_template, resolve_companion_paths
 from ..organize.template import PathEngine
-from ..parsing import is_protected_vr_spelling, parse_file_info
+from ..parsing import is_protected_vr_spelling, media_file_info
 from ..utils.settle import settle_before_cancel
 from ._common import LibraryTaskLocks
 from .models import NfoFieldSyncPayload, NfoFieldSyncResult, OrganizePayload
@@ -207,7 +207,7 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
     async def _nfo_path(self, media: MediaFile, metadata: Metadata, library: Library) -> Path | None:
         """按整理模板算出的 NFO 路径; 渲染失败时退回视频旁的口径."""
         video = Path(media.path)
-        file_info = parse_file_info(media.path, has_subtitle=media.has_subtitle)
+        file_info = media_file_info(media.path, has_subtitle=media.has_subtitle, mosaic=media.mosaic)
         try:
             genders = await self._repo.get_film_actor_genders(metadata)
             return resolve_companion_paths(

@@ -752,6 +752,14 @@ def file_phase_from_path(path: str | Path) -> FilePhase:
     )
 
 
+def media_file_info(path: str | Path, *, has_subtitle: bool, mosaic: Mosaic | None) -> FileInfo:
+    """(fork) 已入库文件的解析结果: 马赛克标记取库里记的 (``MediaFile.mosaic``), 不从当时的路径解析.
+
+    整理按模板改名后路径里不再带版本标记, 只看路径会在重写角标 / NFO 时把版本丢掉.
+    """
+    return replace(parse_file_info(path, has_subtitle=has_subtitle), mosaic=mosaic)
+
+
 def shows_uncensored(mosaic: Mosaic | None, content_type: ContentType | None) -> bool:
     """无码: 条目类型为无码 (HEYZO 等不必带文件名无码标记), 或这一份文件带无码标记.
 

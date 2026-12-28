@@ -560,7 +560,8 @@ async def test_organize_stamps_uncensored_from_entry_type(
 @pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize(
     ("version", "mosaic"),
-    [("cracked", Mosaic.CRACKED), ("leaked", Mosaic.LEAKED), ("uncensored", Mosaic.UNCENSORED), ("normal", None)],
+    # 有码番号放在标「无码」的文件夹按破解 (角标、路径模板、记在文件上的版本一致).
+    [("cracked", Mosaic.CRACKED), ("leaked", Mosaic.LEAKED), ("uncensored", Mosaic.CRACKED), ("normal", None)],
 )
 async def test_organize_stamps_the_source_folder_version(
     repo: Repository,
@@ -583,9 +584,10 @@ async def test_organize_stamps_the_source_folder_version(
     assert lib.id is not None
     meta = await repo.upsert_metadata(number="MIDV-123", thumb_urls=["https://s/t.jpg"])
     assert meta.id is not None
-    await repo.create_media_file(
+    media = await repo.create_media_file(
         lib.id, path=str(src), number="MIDV-123", status=MediaFileStatus.SCRAPED, metadata_id=meta.id
     )
+    assert media.id is not None
 
     config = HotSettings(watermark=WatermarkConfig(enabled=True, scale=0.2, targets=list(WatermarkTarget)))
     with patch(
@@ -599,6 +601,8 @@ async def test_organize_stamps_the_source_folder_version(
     assert (result.result.organized, result.result.failed) == (1, 0)
     assert watermark.call_args_list
     assert {call.args[1].mosaic for call in watermark.call_args_list} == {mosaic}
+    moved = await repo.get_media_file(media.id)
+    assert moved is not None and moved.mosaic is mosaic
 
 
 @pytest.mark.asyncio(loop_scope="function")

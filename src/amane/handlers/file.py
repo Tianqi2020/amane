@@ -87,7 +87,7 @@ from ..organize import (
     video_dest,
 )
 from ..organize.bif import discover_bif, place_bif  # (fork) 整理时带走 Emby 缩略图轨
-from ..organize.duplicates import DuplicateVersion, file_version, nfo_mosaic
+from ..organize.duplicates import DuplicateVersion, file_version, nfo_mosaic, ruled_version
 from ..organize.legacy_assets import LegacyAssets, LegacyContext, find_legacy_assets, snapshot_titles
 from ..organize.link import create_video_link
 from ..organize.misfit import is_misfit, is_series_entry
@@ -99,7 +99,14 @@ from ..organize.path_templates import (
     single_library_series_template_error,
 )
 from ..organize.worklog import OrganizeWorklog, RemainingFile, WorkResult, pending_has
-from ..parsing import ContentType, FileInfo, Mosaic, frame_rate_label, nfo_definition_label, parse_file_info
+from ..parsing import (
+    ContentType,
+    FileInfo,
+    Mosaic,
+    frame_rate_label,
+    media_file_info,
+    nfo_definition_label,
+)
 from ..parsing.version_folders import folder_version
 from ..sources.resource_context import resource_context, sites_from_raw
 from ..utils.path import is_descendant, nfc_path, path_is_under, path_key
@@ -346,7 +353,7 @@ async def _carry_over_subtitles(
             return
         target = dest_library if dest_library is not None else source_library
         # 与正常整理同口径: 按源路径解析文件信息, 分辨率取有效值; 模板里的 {def?} 等依赖它.
-        file_info = parse_file_info(str(source), has_subtitle=media.has_subtitle)
+        file_info = media_file_info(str(source), has_subtitle=media.has_subtitle, mosaic=media.mosaic)
         file_info = replace(file_info, definition=await sync_effective_definition(repo, media, is_vr=metadata.vr))
         actor_genders = await repo.get_film_actor_genders(metadata)
         paths = resolve_paths(
@@ -907,7 +914,8 @@ async def companion_targets(
 ) -> CompanionTargets:
     """影片现在的位置上附属文件各写到哪."""
     definition = await sync_effective_definition(repo, media, is_vr=metadata.vr)
-    file_info = replace(parse_file_info(media.path, has_subtitle=media.has_subtitle), definition=definition)
+    file_info = media_file_info(media.path, has_subtitle=media.has_subtitle, mosaic=media.mosaic)
+    file_info = replace(file_info, definition=definition)
     actor_genders = await repo.get_film_actor_genders(metadata)
 
     def resolve(video: Path) -> ResolvedPaths:
@@ -1336,7 +1344,8 @@ async def apply_file_operations(
     ext = Path(media_file.path).suffix.lstrip(".")
     # 分辨率取有效值 (实测优先, 回退文件名标记), {def?}、分辨率水印与 NFO 同口径.
     definition = await sync_effective_definition(repo, media_file, is_vr=metadata.vr)
-    file_info = replace(parse_file_info(media_file.path, has_subtitle=media_file.has_subtitle), definition=definition)
+    file_info = media_file_info(media_file.path, has_subtitle=media_file.has_subtitle, mosaic=media_file.mosaic)
+    file_info = replace(file_info, definition=definition)
     file_info = await _with_folder_version(media_file, metadata.content_type, library.trailer_pattern, file_info)
     actor_genders = await repo.get_film_actor_genders(metadata)
     paths = resolve_paths(
@@ -1436,18 +1445,21 @@ _VERSION_MOSAIC = {
 async def _with_folder_version(
     media: MediaFile, content_type: ContentType | None, trailer_pattern: str | None, file_info: FileInfo
 ) -> FileInfo:
-    """(fork) 在标过版本的片源文件夹下的文件: 水印与路径模板按定下的版本 (NFO 优先于文件夹), 不按文件名."""
+    """(fork) 在标过版本的片源文件夹下的文件: 水印与路径模板按定下的版本 (NFO 优先于文件夹), 不按文件名或库里原记的标记."""
     if folder_version(media.path) is None:
         return file_info
     version = await asyncio.to_thread(file_version, media, content_type, trailer_pattern)
     return replace(file_info, mosaic=_VERSION_MOSAIC[version.version])
 
 
-async def record_nfo_version_as_mosaic(repo: Repository, media: MediaFile, trailer_pattern: str | None) -> None:
+async def record_nfo_version_as_mosaic(
+    repo: Repository, media: MediaFile, content_type: ContentType | None, trailer_pattern: str | None
+) -> None:
     """整理前把这份文件的版本记进 ``MediaFile.mosaic``: 源 NFO 里标的 (流出 / 破解 / 无码), 没有则片源文件夹设置定的.
 
     整理按模板改名、移出片源文件夹, 版本只存在于 NFO 或片源文件夹时, 不先记下来整理后查重就把它当普通版.
     必须在移动之前 (移动后读不到源 NFO); 提前写还有个好处: 之后中断也不会丢.
+    有码番号只标了「无码」(没写流出) 的记为破解.
     """
     if media.id is None:
         return
@@ -1455,11 +1467,13 @@ async def record_nfo_version_as_mosaic(repo: Repository, media: MediaFile, trail
     if mosaic is not None:
         if media.mosaic is not None:
             return
+        if mosaic is Mosaic.UNCENSORED and content_type is ContentType.CENSORED:
+            mosaic = Mosaic.CRACKED
     else:
-        ruled = folder_version(media.path)
+        ruled = ruled_version(media.path, content_type)
         if ruled is None:
             return
-        mosaic = {"cracked": Mosaic.CRACKED, "leaked": Mosaic.LEAKED}.get(ruled)
+        mosaic = {DuplicateVersion.CRACKED: Mosaic.CRACKED, DuplicateVersion.LEAKED: Mosaic.LEAKED}.get(ruled)
         # 文件夹定的是普通 / 无码: 只清掉和它矛盾的破解 / 流出标记
         if mosaic is None and media.mosaic not in (Mosaic.CRACKED, Mosaic.LEAKED):
             return
@@ -2824,7 +2838,9 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                             else (result.error or ""),
                         )
 
-                    await record_nfo_version_as_mosaic(self._repo, media_file, library.trailer_pattern)
+                    await record_nfo_version_as_mosaic(
+                        self._repo, media_file, metadata.content_type, library.trailer_pattern
+                    )
                     prefer_token = PREFER_LOCAL_IMAGES.set(keep_local_cover)
                     try:
                         fop_result = await self._place_and_commit(

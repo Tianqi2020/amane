@@ -51,7 +51,7 @@ from ..media.resource_store import (
     unscaled_size,
 )
 from ..organize import normalize_link_template, resolve_companion_paths
-from ..parsing import parse_file_info
+from ..parsing import media_file_info
 from ..sr import run_SR
 from ..sr.gpu_guard import GpuGate, HttpOllamaApi, OllamaApi
 from ..utils.settle import write_in_thread
@@ -671,7 +671,8 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
             self._note(result, f"{media.path}: 影片的海报已换成别的图, 跳过放图")
             return None
         definition = await sync_effective_definition(self._repo, fresh, is_vr=metadata.vr)
-        file_info = replace(parse_file_info(fresh.path, has_subtitle=fresh.has_subtitle), definition=definition)
+        file_info = media_file_info(fresh.path, has_subtitle=fresh.has_subtitle, mosaic=fresh.mosaic)
+        file_info = replace(file_info, definition=definition)
         genders = await self._repo.get_film_actor_genders(metadata)
         target = resolve_companion_paths(
             library,

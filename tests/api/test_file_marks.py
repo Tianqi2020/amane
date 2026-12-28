@@ -334,6 +334,23 @@ async def test_watermark_follows_file_phase(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_watermark_uses_the_stored_version_when_the_name_has_no_mark(
+    client: AsyncClient,
+    runtime: AppRuntime,
+    make_case: Callable[..., Any],
+    tmp_path: Path,
+    seed_library: Repository,
+) -> None:
+    """(fork) 整理改名后文件名不带版本标记: 重写角标按库里记的版本打, 不丢."""
+    case = await make_case("ABC-123.mp4")
+    await seed_library.update_media_file(case.media_id, mosaic=Mosaic.CRACKED)
+
+    await _run(client, case.media_id)
+
+    assert case.thumb.read_bytes() == await _expected(runtime, THUMB_URL, tmp_path, mosaic=Mosaic.CRACKED)
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_targets_remove_thumb_watermark(
     client: AsyncClient, runtime: AppRuntime, make_case: Callable[..., Any], tmp_path: Path
 ) -> None:

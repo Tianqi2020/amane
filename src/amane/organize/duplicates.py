@@ -374,6 +374,16 @@ def compare_content(
     return ContentComparison(tuple(found))
 
 
+def ruled_version(path: str | Path, content_type: ContentType | None) -> DuplicateVersion | None:
+    """片源文件夹设置给这个文件定的版本; 不在标过的文件夹下为 None. 有码番号标「无码」按破解 (无码只指番号本来无码)."""
+    if (ruled := folder_version(path)) is None:
+        return None
+    version = DuplicateVersion(ruled)
+    if version is DuplicateVersion.UNCENSORED and content_type is ContentType.CENSORED:
+        return DuplicateVersion.CRACKED
+    return version
+
+
 def file_version(
     media: MediaFile, content_type: ContentType | None, trailer_pattern: str | None = None, *, disk: bool = True
 ) -> FileVersion:
@@ -386,8 +396,7 @@ def file_version(
     mark, special = nfo_marks(Path(media.path), trailer_pattern) if disk else (None, False)
     if mark is not None:
         return FileVersion(_version_of_mark(mark, content_type), VersionSource.NFO, special)
-    if (ruled := folder_version(media.path)) is not None:
-        version = DuplicateVersion(ruled)
+    if (version := ruled_version(media.path, content_type)) is not None:
         named = parse_file_info(text=Path(media.path).name).mosaic
         said = None if named is None else _version_of_mark(named, content_type)
         return FileVersion(version, VersionSource.FOLDER, special, None if said is version else said)

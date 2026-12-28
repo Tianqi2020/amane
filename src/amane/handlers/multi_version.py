@@ -8,7 +8,7 @@ from ..db.models import DuplicateResolution
 from ..organize.misfit import is_misfit
 from ..organize.multi_version import VERSION_SEPARATOR, is_version_of, version_label
 from ..organize.path_templates import resolve_companion_paths, resolve_paths
-from ..parsing import parse_file_info
+from ..parsing import media_file_info
 from ..utils.path import path_key
 
 if TYPE_CHECKING:
@@ -121,7 +121,7 @@ async def planned_video(repo: Repository, media: MediaFile, metadata: Metadata) 
             target,
             metadata,
             ext=source.suffix.lstrip("."),
-            file_info=parse_file_info(media.path, has_subtitle=media.has_subtitle),
+            file_info=media_file_info(media.path, has_subtitle=media.has_subtitle, mosaic=media.mosaic),
             source_path=source,
             safe_dirs=None,
             actor_genders=await repo.get_film_actor_genders(metadata),
