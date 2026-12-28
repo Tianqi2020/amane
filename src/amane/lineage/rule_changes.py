@@ -487,6 +487,24 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
         affected_only=True,
     ),
+    RuleChange(
+        id="actor-dmm-id-signed",
+        title="r18dev 以展示名署名的 DMM 女优编号也当身份证据",
+        effective_at=datetime(2026, 12, 27, 20, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
+    RuleChange(
+        id="actor-decline-needs-evidence",
+        title="只凭两人各立一页记的「不是同一人」撤回, 要有同片名单并列两人才记",
+        effective_at=datetime(2026, 12, 27, 20, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,

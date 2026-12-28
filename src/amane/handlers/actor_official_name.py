@@ -32,7 +32,7 @@ __all__ = ["drop_year_marker", "official_name_of", "official_spelling", "unify_o
 async def official_name_of(repo: Repository, actor_id: int, *, min_films: int = 2) -> OfficialName | None:
     """官方出演者栏给这位演员的现名 (规则见 ``decide_official_name``); 没有或与展示名写法相同时为 ``None``."""
     name, aliases, views = await repo.get_actor_official_views(actor_id)
-    known_ids = (await repo.get_actor_site_ids(actor_id)).get("dmm", set())
+    known_ids = await repo.get_actor_dmm_ids(actor_id)
     return decide_official_name(name, aliases, views, min_films=min_films, known_ids=known_ids)
 
 

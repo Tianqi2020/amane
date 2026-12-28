@@ -57,7 +57,7 @@ from ..lineage.translation_link import made_from_voided_text
 from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
 from ..sources.reparse_actor import OLD_FILM_LIST_CAP
 from ..utils.name_key import match_key
-from .actor_borrowed_name import stored_borrowed
+from .actor_borrowed_name import DECLINE_PREFIX, PAGE_ONLY_MARKER, co_listed_films, stored_borrowed
 from .actor_cast_namesake import NamesakeVote, lookalike_ids, miscredit_merge, namesake_votes
 from .actor_stage_name import StageNameUpdater
 from .conflict_rules import load_actor_identity
@@ -726,6 +726,31 @@ async def _xslist_works_pages(repo: Repository, actor_ids: Sequence[int]) -> set
         for actor in await repo.get_actors(actor_ids)
         if actor.id is not None and ((actor.raw or {}).get("xslist") or {}).get("film_numbers")
     }
+async def _signed_dmm_id_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 有没采用的资料页给的 FANZA 编号就是她唯一的 DMM 女优编号的 (现行规则按编号一致认回)."""
+    ids = await repo.list_actor_dmm_ids()
+    found: set[int] = set()
+    for actor in await repo.get_actors([i for i in actor_ids if len(ids.get(i, ())) == 1]):
+        assert actor.id is not None
+        adopted = {r.site for r in await repo.list_actor_identity_records(actor.id) if r.status == SiteStatus.ACCEPTED}
+        if any(
+            str(((page or {}).get("provider_ids") or {}).get("fanza")) in ids[actor.id]
+            for site, page in (actor.raw or {}).items()
+            if site not in adopted
+        ):
+            found.add(actor.id)
+    return found
+
+
+async def _page_only_declines(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 在只凭「各立一页」记的「不是同一人」里、网上名单没有并列两人的演员."""
+    found: set[int] = set()
+    for actor in await repo.get_actors(actor_ids):
+        for _row, names in await repo.list_program_declines(actor.name, DECLINE_PREFIX, PAGE_ONLY_MARKER):
+            people = await repo.get_actors_by_names(names)
+            if actor.id is not None and len(people) == 2 and not await co_listed_films(repo, people[0], people[1]):
+                found.add(actor.id)
+    return found
 
 
 MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]] = {
@@ -767,6 +792,8 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-borrowed-name": _borrowed_name_pages,
     "actor-page-own-rows": _outdated_own_rows,
     "actor-xslist-works": _xslist_works_pages,
+    "actor-dmm-id-signed": _signed_dmm_id_pages,
+    "actor-decline-needs-evidence": _page_only_declines,
 }
 
 
