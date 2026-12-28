@@ -267,7 +267,7 @@ def plan_split(
             evidence=evidence,
             same_person=True,
         )
-    covered = len(covering_groups) >= 2
+    covered = bool(covering_groups)  # 一组说是同一人、别的证据说是两个人: 冲突转待审, 不替用户判
     apart = two_entries or (far and not same_head)
     if not forced and not (names_apart and not covered and apart):
         missing = []

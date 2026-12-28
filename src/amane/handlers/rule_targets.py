@@ -931,8 +931,12 @@ async def _cast_evidence_pages(repo: Repository, actor_ids: Sequence[int]) -> se
 async def _page_only_declines(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     """(fork) 在只凭「各立一页」记的「不是同一人」里、网上名单没有并列两人的演员."""
     found: set[int] = set()
+    declined: dict[str, list[list[str]]] = {}  # 一次取出按名字建索引, 不逐位查一遍
+    for _row, names in await repo.list_program_declines(None, DECLINE_PREFIX, PAGE_ONLY_MARKER):
+        for name in set(names):
+            declined.setdefault(name, []).append(names)
     for actor in await repo.get_actors(actor_ids):
-        for _row, names in await repo.list_program_declines(actor.name, DECLINE_PREFIX, PAGE_ONLY_MARKER):
+        for names in declined.get(actor.name, []):
             people = await repo.get_actors_by_names(names)
             if actor.id is not None and len(people) == 2 and not await co_listed_films(repo, people[0], people[1]):
                 found.add(actor.id)

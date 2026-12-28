@@ -25,6 +25,8 @@ class _Cache:
     index: WorkIndex = field(default_factory=WorkIndex)
     last_snapshot: int = 0
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    works: object = None
+    """上次并进索引的库里影片列表 (同一个对象就不再并)."""
 
 
 _CACHES: dict[str, _Cache] = {}
@@ -36,10 +38,12 @@ async def work_index(repo: Repository) -> WorkIndex:
     async with cache.lock:
         if store is not None:
             await _read_pages(cache, store)
-        cache.index.add(
-            WorkRecord(number, _day(release), title or "", studio or "")
-            for number, release, title, studio in await repo.get_library_works()
-        )
+        works = await repo.get_library_works()
+        if works is not cache.works:  # 影片没改过时仓库给回同一个列表, 不再逐行并一遍
+            cache.index.add(
+                WorkRecord(number, _day(release), title or "", studio or "") for number, release, title, studio in works
+            )
+            cache.works = works
     return cache.index
 
 

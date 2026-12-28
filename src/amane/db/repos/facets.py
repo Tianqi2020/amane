@@ -30,8 +30,10 @@ from ...aggregate.actor_merge import (
     site_group,
 )
 from ...aggregate.actor_second_evidence import PairCast
+from ...aggregate.actor_unverified import COMPILATION_ACTORS  # (fork)
 from ...aggregate.rescue import ESTABLISHED_MIN_FILMS, REFERENCE_ONLY_GROUPS, CostarReason
 from ...aggregate.stale import current_sources
+from ...crawlers.actor.avbase_credits import is_compilation_title  # (fork)
 from ...crawlers.parsing import fold_number
 from ...enums import ActorField, ActorGender, SiteName
 from ...parsing.actor_name import split_actor_aliases
@@ -219,6 +221,18 @@ class _CastEvidence(NamedTuple):
     candidates: tuple[tuple[str, tuple[str, ...]], ...] = ()
     together: frozenset[str] = frozenset()
     official: frozenset[str] = frozenset()
+
+
+def _bulk_cast_film(title: str | None, raw: Mapping[str, Any] | None) -> bool:
+    """(fork) 合集 (片名带总集编 / 精选等字样) 或人数多的片: 某个来源的出演名单有 ``COMPILATION_ACTORS`` 人以上
+    (门槛是我们定的, 与认资料页作品表里的合集同一个数). 这种片里名字排在一起说明不了是两个人."""
+    if is_compilation_title(title):
+        return True
+    return any(
+        isinstance(entries := snapshot.get("actors") if isinstance(snapshot, Mapping) else None, list)
+        and len(entries) >= COMPILATION_ACTORS
+        for snapshot in current_sources(dict(raw or {})).values()
+    )
 
 
 def _sorted_hits(hits: Mapping[str, Collection[str]]) -> tuple[tuple[str, tuple[str, ...]], ...]:
@@ -979,11 +993,12 @@ class FacetsRepoMixin(RepositoryMixinBase):
         candidates: dict[str, set[str]] = {}  # (fork)
         together: set[str] = set()  # (fork)
         official: set[str] = set()  # (fork)
-        for film_id, raw in (
-            await session.exec(select(Metadata.id, Metadata.raw).where(col(Metadata.id).in_(film_ids)))
+        for film_id, raw, title in (
+            await session.exec(select(Metadata.id, Metadata.raw, Metadata.title).where(col(Metadata.id).in_(film_ids)))
         ).all():
             if film_id is None:
                 continue
+            bulk = _bulk_cast_film(title, raw)  # (fork) 合集 / 人数多的片: 名字排在一起说明不了是两个人
             known = own.union(*(other_keys.get(other, set()) for other in linked.get(int(film_id), ())))
             set_aside = reference_only.get(int(film_id), frozenset())  # (fork)
             alone: list[tuple[str, str]] = []  # (fork) (来源组, 名单里唯一没认出的名字), 只记网上来源
@@ -1009,7 +1024,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 site = source.split(":", 1)[0]
                 if site != SiteName.LOCAL_NFO.value:  # (fork)
                     official |= credited
-                    if writes_her:
+                    if writes_her and not bulk:
                         together |= listed - own
                 if int(film_id) not in by_id:
                     continue

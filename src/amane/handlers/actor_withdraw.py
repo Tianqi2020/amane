@@ -213,7 +213,9 @@ async def withdraw_untrusted(
     result = await repo.apply_actor_corrections(batch, drafts, applied_by=APPLIED_BY)
     relinked: list[FacetChange] = []
     if result.done and plan.aliases:  # 只靠撤掉的名字挂在她名下的片重新认人
-        relinked = await repo.relink_films_of_withdrawn_aliases(actor.id, [a.name for a in plan.aliases])
+        relinked = await repo.relink_films_of_withdrawn_aliases(
+            actor.id, [a.name for a in plan.aliases], batch_id=batch
+        )
         if relinked:
             films = [c.metadata_id for change in relinked for c in change.changes]
             current().info("actor films relinked", actor_id=actor.id, films=films, batch=batch)

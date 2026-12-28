@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import delete as sqla_delete
+from sqlalchemy import func
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -25,9 +26,9 @@ from ...aggregate.stale import current_sources
 from ...enums import ActorField
 from ...lineage.guard import lineage_entry, note_changes
 from ..actor_film_index import actor_film_index
-from ..actor_lookup import CREATED_ACTORS_KEY
+from ..actor_lookup import CREATED_ACTORS_KEY, resolve_actor_by_name
 from ..actor_person import locked_fields_of
-from ..alias_films import ALIAS_FILMS_KIND
+from ..alias_films import ALIAS_FILMS_KIND, ALIAS_REVIEW_PREFIX
 from ..models import (
     Actor,
     ActorAlias,
@@ -113,9 +114,23 @@ async def _split_films(session: AsyncSession, actor: Actor) -> list[SplitFilm]:
     costars: dict[int, set[str]] = {}
     for metadata_id, name in others:
         costars.setdefault(int(metadata_id), set()).add(name)
+    # (fork) 按别名认、还在待审的片 (是不是她的没定): 不计编号、不参与分片, 免得连人带编号拆走
+    doubted: set[str] = set()
+    for candidates in (
+        await session.exec(
+            select(ActorFieldReview.candidates).where(
+                col(ActorFieldReview.actor_id) == actor.id,
+                col(ActorFieldReview.field).startswith(ALIAS_REVIEW_PREFIX),
+                col(ActorFieldReview.status) == ActorFieldReviewStatus.PENDING,
+            )
+        )
+    ).all():
+        doubted.update(fold_number(n) for numbers in candidates.values() for n in numbers)
     out: list[SplitFilm] = []
     for film in films:
         assert film.id is not None
+        if fold_number(film.number) in doubted:
+            continue
         found = {
             (pid, name)
             for _site, name, pid in person_credits(film.raw)
@@ -240,7 +255,17 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
         """``actor_ids`` 里名下影片署名带着两个以上官方女优编号的 (与 ``plan_actor_split`` 同一口径)."""
         found: set[int] = set()
         async with self._session() as session:
-            for actor_id in actor_ids:
+            # (fork) 记录的署名编号只有一个的不可能有两个, 不用读她的全部影片; 一个都没记的照旧逐片看
+            single = set(
+                (
+                    await session.exec(
+                        select(ActorSiteId.actor_id)
+                        .group_by(col(ActorSiteId.actor_id))
+                        .having(func.count(col(ActorSiteId.site_person_id).distinct()) == 1)
+                    )
+                ).all()
+            )
+            for actor_id in (i for i in actor_ids if i not in single):
                 actor = await session.get(Actor, actor_id)
                 if actor is not None and len({p for f in await _split_films(session, actor) for p, _ in f.credits}) > 1:
                     found.add(actor_id)
@@ -266,6 +291,38 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
         撤回合并时撤下的对方资料页 (``actor_unmerge``) 同样不再采用."""
         async with self._session() as session:
             return await _mixed_marks(session, actor_id)
+
+    async def get_blocked_mixed_credits(self, metadata_id: int | None) -> dict[str, frozenset[str]]:
+        """这部片上不能只凭混页署名来认的名字: 身份比对键 → 混页所在的站. 只列两种: 库里没有这个名字的演员 (不凭它新建);
+        片上已挂着那次拆分的某一位, 而这个名字指向没挂在片上的人 (不凭它添人)."""
+        async with self._session() as session:
+            rows = (
+                await session.exec(
+                    select(ActorCorrection).where(
+                        col(ActorCorrection.kind).in_([SPLIT_KIND, UNMERGE_KIND]),
+                        col(ActorCorrection.reverted_at).is_(None),
+                    )
+                )
+            ).all()
+            marked = [r for r in rows if (r.evidence or {}).get("mixed_pages")]
+            if not marked:
+                return {}
+            linked: set[int] = set()
+            if metadata_id is not None:
+                stmt = select(MetadataActor.actor_id).where(col(MetadataActor.metadata_id) == metadata_id)
+                linked = set((await session.exec(stmt)).all())
+            out: dict[str, frozenset[str]] = {}
+            for row in marked:
+                new = row.new_value.get("actor_id") if isinstance(row.new_value, dict) else None
+                on_a_half = row.kind == SPLIT_KIND and bool(linked & {row.actor_id, new})
+                for mark in (row.evidence or {}).get("mixed_pages", []):
+                    key, site = str(mark.get("name") or ""), str(mark.get("site") or "")
+                    if not key or not site or key.startswith("~"):  # 纯罗马字的键反查不了演员, 不挡
+                        continue
+                    found = await resolve_actor_by_name(session, key, by_key=True, create=False)
+                    if found is None or (on_a_half and found.id not in linked):
+                        out[key] = out.get(key, frozenset()) | {site}
+            return out
 
     async def get_actor_row(self, actor_id: int) -> Actor | None:
         async with self._session() as session:

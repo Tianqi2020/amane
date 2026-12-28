@@ -125,6 +125,7 @@ class TestPureFunctions:
         titles = ["共演 愛原エレナ スペシャル"]
         assert other_evidence(["愛原エレナ"], listed, [], official, titles, same) is CostarReason.TITLE_NAMED
         assert other_evidence(["エレナ"], ["愛原エレナ"], [], official, titles, same) is None
+        assert other_evidence(["さくら"], listed, [], official, ["新人 さくら デビュー"], same) is None  # 只有名
         one = ExtraCostar(FilmActor(name="愛原エレナ"), {"sougouwiki_film": "愛原エレナ"}, ("sougouwiki",))
         adopted = (CostarStatus.ADOPTED, CostarReason.WIKI_LISTED)
         assert judge_costar(one, backing=CostarReason.WIKI_LISTED) == adopted

@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlmodel import col, select
 
-from amane.aggregate.actor_identity import fold_number
+from amane.aggregate.actor_identity import fold_number, identity_key
 from amane.aggregate.actor_split import SplitFilm, SplitPage, SplitPlan, is_mixed_page, page_mark, plan_split
 from amane.config import HotSettings
 from amane.crawlers.actor import ActorMetadata
@@ -18,6 +18,7 @@ from amane.db.models import (
     ActorAlias,
     ActorCorrection,
     ActorFieldReview,
+    ActorFieldReviewKind,
     ActorFieldReviewStatus,
     FacetDedupReview,
     FacetDedupSource,
@@ -265,13 +266,15 @@ def test_birth_year_alone_does_not_split_two_of_the_same_name() -> None:
     assert plan_split("甲川葉子", _films("甲川葉子", "甲川葉子"), pages).action == "review"
 
 
-def test_display_name_pages_count_for_the_kept_side_and_one_group_does_not_cover() -> None:
+def test_display_name_pages_count_for_the_kept_side_and_one_covering_group_waits_for_review() -> None:
     pages = [
         _page("wikidata", "乙野花子", fanza="11", born=1975),
         _page("minnano", "甲川葉子", born=1990),
         _page("javstash", "甲川葉子", films="AA-001 BB-001"),
     ]
-    assert plan_split("甲川葉子", _films("甲川葉子", "乙野花子"), pages).action == "split"
+    films = _films("甲川葉子", "乙野花子")
+    assert plan_split("甲川葉子", films, pages[:2]).action == "split"
+    assert plan_split("甲川葉子", films, pages).action == "review"  # 只有一组盖住两边: 冲突, 不拆
 
 
 def test_mixed_page_is_used_by_neither_side() -> None:
@@ -466,3 +469,48 @@ async def test_mixed_page_fetched_again_is_used_by_neither_side_until_revert(rep
         session.add(actor)
         await session.commit()
     assert "javdb" in (await scrape(actor_id)).raw
+
+
+@pytest.mark.asyncio
+async def test_films_waiting_in_an_alias_review_are_neither_counted_nor_moved(repo: Repository) -> None:
+    """(fork) 按别名认、还在待审的片带着别人的编号: 不能连人带编号拆走."""
+    actor_id = await _seed_one_person(repo)
+    async with repo._write_session() as session:
+        session.add(
+            ActorFieldReview(
+                actor_id=actor_id,
+                field="alias:花子",
+                kind=ActorFieldReviewKind.CONFLICT,
+                status=ActorFieldReviewStatus.PENDING,
+                candidates={"花子": ["BB-001"]},
+            )
+        )
+        await session.commit()
+    assert await repo.actors_with_two_official_ids([actor_id]) == set()
+    plan = await repo.plan_actor_split(actor_id, forced=True)
+    assert (plan.action, plan.reason) == ("none", "名下署名只有一个官方编号")
+
+
+@pytest.mark.asyncio
+async def test_mixed_page_credits_are_blocked_only_where_they_would_add_somebody(repo: Repository) -> None:
+    """(fork) 混页署名: 库里没有这个名字的演员时不凭它新建; 名字指向拆开的另一位而片上挂着这一位时不凭它添人."""
+    actor_id, films = await _seed(repo)
+    assert await repo.get_blocked_mixed_credits(films[0]) == {}
+    new_id = await repo.split_actor(actor_id, await repo.plan_actor_split(actor_id))
+    async with repo._write_session() as session:
+        [record] = (await session.exec(select(ActorCorrection))).all()
+        session.add(Actor(name="涼南佳奈"))  # 库里已有: 折过字形的键也要查得到, 查到了就不挡
+        names = ("甲野みみ", "丙川", identity_key("涼南佳奈"))
+        marks = [{"site": "javdb", "id": "x", "path": "", "name": name} for name in names]
+        record.evidence = {**(record.evidence or {}), "mixed_pages": marks}
+        session.add(record)
+        await session.commit()
+    both = frozenset({"javdb"})
+    blocked = await repo.get_blocked_mixed_credits(films[0])  # 片上是原来那位: 没挂着的人都不添
+    assert blocked == {"甲野みみ": both, "丙川": both, identity_key("涼南佳奈"): both}
+    assert await repo.get_blocked_mixed_credits(films[2]) == {
+        "丙川": both,
+        identity_key("涼南佳奈"): both,
+    }  # 甲野みみ 本来就挂着
+    assert await repo.get_blocked_mixed_credits(None) == {"丙川": both}
+    assert new_id is not None

@@ -65,7 +65,8 @@ class ActorTrustRepoMixin(ActorFieldReviewsRepoMixin):
             ).all()
         by_batch: dict[str, list[int]] = {}
         for row in rows:
-            sites = row.evidence.get("sites") if row.kind in ("alias", "provider_id") else [row.evidence.get("source")]
+            listed = row.kind in ("alias", "provider_id", "relink")
+            sites = row.evidence.get("sites") if listed else [row.evidence.get("source")]
             if row.id is not None and isinstance(sites, list) and site in sites:
                 by_batch.setdefault(row.batch_id, []).append(row.id)
         total = ActorCorrectionResult()

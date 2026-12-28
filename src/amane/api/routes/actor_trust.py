@@ -26,12 +26,15 @@ async def list_trusted_sites(actor_id: int, repo: RepoDep) -> TrustedSitesRespon
 
 
 @router.post("/{actor_id}/trusted-sites")
-async def trust_site(actor_id: int, req: TrustedSiteRequest, repo: RepoDep) -> TrustSiteResponse:
+async def trust_site(actor_id: int, req: TrustedSiteRequest, repo: RepoDep, config: ConfigDep) -> TrustSiteResponse:
     """认定 ``site`` 对这位演员可信: 以后不再撤它的内容, 并还原此前被撤的 (被锁、值已改过的项跳过并报告)."""
     if await repo.get_actor(actor_id) is None:
         raise HTTPException(status_code=404, detail="演员不存在")
     created = await repo.trust_actor_site(actor_id, req.site, note=req.note)
+    relinks = await repo.relink_correction_ids(actor_id=actor_id, site=req.site)  # (fork) 改挂走的片一并挂回
     result = await repo.revert_site_withdrawals(actor_id, req.site)
+    for change in await repo.relink_revert_changes(relinks):
+        await follow_nfo(repo, change, sync_nfo=True, enabled=config.hot.facet_dedup.sync_nfo)
     return TrustSiteResponse(trusted=True, newly_trusted=created, reverted=result.done, skipped=result.skipped)
 
 
@@ -50,7 +53,9 @@ async def revert_withdraw_batch(batch_id: str, repo: RepoDep, config: ConfigDep)
     (fork) 拆分与别名改认批次也走这里: 撤销成功后按设置 ``facet_dedup.sync_nfo`` 把 NFO 里的名字改回."""
     split = await repo.split_revert_names(batch_id)  # (fork) 撤完新条目就没了, 先取
     renamed = split or await repo.alias_revert_names(batch_id)  # (fork)
+    relinks = await repo.relink_correction_ids(batch_id=batch_id)  # (fork)
     result = await repo.revert_actor_corrections(batch_id)
-    if renamed is not None and result.done:
-        await follow_nfo(repo, renamed, sync_nfo=True, enabled=config.hot.facet_dedup.sync_nfo)
+    changes = [renamed] if renamed is not None and result.done else []
+    for change in [*changes, *await repo.relink_revert_changes(relinks)]:
+        await follow_nfo(repo, change, sync_nfo=True, enabled=config.hot.facet_dedup.sync_nfo)
     return WithdrawRevertResponse(reverted=result.done, skipped=result.skipped)

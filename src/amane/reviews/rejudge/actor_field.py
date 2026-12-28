@@ -51,6 +51,7 @@ from ...db.repos.actor_field_reviews import (
     AUTO_PRIORITY,
     NAME_OVERLAP_FIELD,
     SPLIT_REVIEW_FIELD,
+    UNMERGE_REVIEW_PREFIX,
     ActorCorrectionDraft,
     ActorFieldReviewDraft,
     apply_corrections_in_session,
@@ -164,6 +165,8 @@ class ActorFieldRejudger(RowRejudger):
                 reason = "这几部片是不是她的要人定"
             elif row.field == NAME_OVERLAP_FIELD:  # (fork)
                 reason = "几个名字的使用时间重叠要人定: 是不是把几个人并成了一个"
+            elif row.field.startswith(UNMERGE_REVIEW_PREFIX):  # (fork)
+                reason = "要不要撤回这次合并要人定: 撤回会动您认过的页面"
             else:
                 if row.kind is ActorFieldReviewKind.CONFLICT:
                     restored = await self._repo.restored_actor_values(row.actor_id)

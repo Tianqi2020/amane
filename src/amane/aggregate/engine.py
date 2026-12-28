@@ -100,6 +100,7 @@ from ..utils.text import (
     strip_title_noise,
 )
 from ..utils.trailer_quality import best_first, trailer_quality  # (fork)
+from .actor_identity import identity_key  # (fork)
 from .actor_merge import (
     ACTOR_MIN_INDEPENDENT_SOURCES,
     JAVLIBRARY_ACTOR_DISPLAY_CAP,
@@ -134,6 +135,7 @@ from .actor_merge import (
     settle_display_names,
     site_group,
 )
+from .actor_site_ids import credit_parts  # (fork)
 from .barred import NOT_CONFLICT  # (fork)
 from .cast_count import (  # (fork) 片名人数核对
     Seat,
@@ -478,6 +480,7 @@ async def aggregate(
     maker_lexicon: MakerLexicon | None = None,  # (fork) 片商 / 发行商复合写法拆分的库内佐证 (``maker_composite``)
     series_census: SeriesCensus | None = None,  # (fork) 系列闸的库内佐证 (``series_gate``)
     load_cast_pages: LoadCastPages | None = None,  # (fork) 资料页列了本片的演员 (``cast_ruling``)
+    mixed_credits: Mapping[str, frozenset[str]] | None = None,  # (fork) ``_without_mixed_credits``
 ) -> AggregateResult:
     fl = field_language or {}
     snapshots = cache or {}
@@ -513,6 +516,7 @@ async def aggregate(
         costar_narrow=costar_narrow,  # (fork)
         maker_lexicon=maker_lexicon,
         series_census=series_census,
+        mixed_credits=mixed_credits,
         load_cast_pages=load_cast_pages,  # (fork)
     )
 
@@ -1109,6 +1113,8 @@ class ExecutionState:
     只有演员字段被用户锁定时才不记, 不让多出来的人无声消失 (Q178)."""
     official_cast_min_groups: int = 0
     """官方出演者栏对影片演员名单的核对 (``official_cast.reconcile_official_cast``): 库里有、官方没有的演员至少被几个非官方独立来源组列出才保留; 0 = 不核对 (设置 ``identity_official_extra_min_groups``)."""
+    mixed_credits: Mapping[str, frozenset[str]] = _f(default_factory=dict)
+    """(fork) 本片不能只凭混页署名来认的名字: 身份比对键 → 那张混页所在的站 (``_without_mixed_credits``)."""
     suppressed_costars: tuple[str, ...] = ()
     """用户撤回过的补入共演 (名字): 不再补, 也不再进待审."""
     approved_costars: tuple[str, ...] = ()
@@ -1142,7 +1148,10 @@ class ExecutionState:
     @property
     def usable(self) -> dict[SourceKey, MediaMetadata | None]:
         """取值用的结果视图: 被排除与 held 的节点记成空结果 (键仍在, 不会中断字段链)."""
-        return {key: (None if key in self.excluded or key in self.held else data) for key, data in self.fetched.items()}
+        views = {
+            key: (None if key in self.excluded or key in self.held else data) for key, data in self.fetched.items()
+        }
+        return _without_mixed_credits(views, self.mixed_credits)
 
     @property
     def demoted_keys(self) -> set[SourceKey]:
@@ -1157,6 +1166,32 @@ class ExecutionState:
     def __post_init__(self):
         if not self.result.number:
             self.result = AggregatedMetadata(number=self.number)
+
+
+def _without_mixed_credits(
+    views: dict[SourceKey, MediaMetadata | None], mixed: Mapping[str, frozenset[str]]
+) -> dict[SourceKey, MediaMetadata | None]:
+    """(fork) 拆人时认定混了两个人的演员页, 它所在站的片页署这页的名字说明不了是谁: ``mixed`` 里的名字没有别的独立来源署过时,
+    各来源的演员名单都去掉它 (只改取值视图, 原始快照不动)."""
+    if not mixed:
+        return views
+    backed: set[str] = set()
+    for key, data in views.items():
+        site = key.split(":", 1)[0]
+        if data is None or site in NON_INDEPENDENT_SITES:
+            continue
+        backed.update(found for actor in data.actors if site not in mixed.get(found := _credit_key(actor.name), {site}))
+    gone = set(mixed) - backed
+    return {
+        key: data
+        if data is None or not any(_credit_key(a.name) in gone for a in data.actors)
+        else data.model_copy(update={"actors": [a for a in data.actors if _credit_key(a.name) not in gone]})
+        for key, data in views.items()
+    }
+
+
+def _credit_key(name: str) -> str:
+    return identity_key(credit_parts(name)[0]) if name else ""
 
 
 _SEEN_GRAPHS: set[str] = set()
@@ -1212,6 +1247,7 @@ async def execute_graph(
     maker_lexicon: MakerLexicon | None = None,  # (fork)
     series_census: SeriesCensus | None = None,  # (fork)
     load_cast_pages: LoadCastPages | None = None,  # (fork)
+    mixed_credits: Mapping[str, frozenset[str]] | None = None,  # (fork)
 ) -> ExecutionState:
     """两段并发请求; 段间给声明来源注入已定值单源字段与第一段已抓到的图片地址, 全部结束后按字段链拼接多源字段."""
     snapshots = db_cache or {}
@@ -1224,6 +1260,7 @@ async def execute_graph(
         series_census=series_census,
         costar_record=costar_record,
         suppressed_costars=tuple(suppressed_costars),
+        mixed_credits=mixed_credits or {},
         official_cast_min_groups=official_cast_min_groups,
         approved_costars=tuple(approved_costars),
         witness=witness,
