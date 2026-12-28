@@ -350,7 +350,7 @@ async def test_two_aliases_of_one_holder(repo: Repository) -> None:
 
 @pytest.mark.asyncio
 async def test_film_waiting_for_review_does_not_split_her(repo: Repository) -> None:
-    """as 与拆人叠加: 转待审的片留在她名下、署名带别人的编号; 只有这一条时拆人规则不拆、不提审."""
+    """as 与拆人叠加: 转待审的片留在她名下、署名带别人的编号; 这条编号不算数, 拆人规则不拆、不提审."""
     actor_id, films = await _seed(repo, ())
     listed = (("AA-001", "甲野花", "11", "2020-01-01"), ("NEW-001", "乙野さと", "22", "2025-01-01"))
     async with repo._write_session() as session:
@@ -366,7 +366,7 @@ async def test_film_waiting_for_review_does_not_split_her(repo: Repository) -> N
     assert set(plan.review) == {films["NEW-001"]}
     assert not plan.move
     await repo.apply_alias_reassign(plan)
-    # 两个编号只让她进拆人规则的候选; 没有另一位的资料条目或生日差别, 结论是不动
-    assert await repo.actors_with_two_official_ids([actor_id]) == {actor_id}
+    # 别名待审里的片不计编号 (是不是她的没定): 她只剩一个编号, 不进拆人规则的候选, 结论是不动
+    assert await repo.actors_with_two_official_ids([actor_id]) == set()
     split = await repo.plan_actor_split(actor_id)
     assert split.action == "none", split.reason
