@@ -514,6 +514,20 @@ async def test_pool_solver_only_never_enters_corner_window() -> None:
 
 
 @pytest.mark.asyncio
+async def test_listed_solver_only_source_never_opens_a_window() -> None:
+    """保存过的设置里仍列着只走过盾服务的来源: 不归小窗管, 后台取页与「打开验证窗口」都不开窗."""
+    settings = CornerWindowSettings.from_config(CornerWindowConfig(sites=["javlibrary"], confirm=False))
+    launcher = _Launcher()
+    corner = _backend(launcher, settings=settings)
+    pool, _solver = _pool(corner, solver=_ChainBackend(SOLVER_BLOCKED))
+
+    assert not corner.handles("javlibrary")
+    assert await pool.open_corner_window("javlibrary", URL) is None
+    await pool.get_page(URL, scope="javlibrary")
+    assert launcher.calls == []
+
+
+@pytest.mark.asyncio
 async def test_pool_opens_corner_window_only_after_solver_fails() -> None:
     launcher = _Launcher()
     corner = _backend(launcher)
@@ -717,7 +731,7 @@ async def test_fetch_without_window_only_reuses_credential() -> None:
 def test_settings_from_config_maps_every_field() -> None:
     config = CornerWindowConfig(
         enabled=False,
-        sites=[" JavLibrary ", "javdb", "javdb"],
+        sites=[" Surugaya ", "javdb", "javdb", "javlibrary"],  # javlibrary 只走过盾服务, 去掉
         anchor=CornerAnchor.TOP_LEFT,
         width=500,
         height=400,
@@ -728,14 +742,14 @@ def test_settings_from_config_maps_every_field() -> None:
     settings = CornerWindowSettings.from_config(config)
     assert settings == CornerWindowSettings(
         enabled=False,
-        sites=frozenset({"javlibrary", "javdb"}),
+        sites=frozenset({"surugaya", "javdb"}),
         corner=CornerSpec(500, 400, CornerAnchor.TOP_LEFT),
         timeout_s=45.0,
         idle_minutes=7,
         confirm=False,
     )
     defaults = CornerWindowSettings.from_config(CornerWindowConfig())
-    assert defaults.enabled and defaults.sites == frozenset({"javlibrary"})
+    assert defaults.enabled and defaults.sites == frozenset()
     assert defaults.confirm  # 默认开窗前先问
 
 

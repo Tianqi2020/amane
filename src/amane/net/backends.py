@@ -237,6 +237,15 @@ def fresh_session_scopes() -> frozenset[str]:
     )
 
 
+def solver_only_sources() -> frozenset[str]:
+    """(fork) 声明 ``solver_only`` 的来源: 过验证只走过盾服务."""
+    from ..crawlers import registry
+    from ..crawlers.actor.registry import actor_registry
+
+    classes = [*(registry.get(site) for site in registry.sites()), *actor_registry.classes()]
+    return frozenset(str(cls.profile().name) for cls in classes if cls is not None and cls.profile().solver_only)
+
+
 def solver_warmup_urls() -> dict[str, str]:
     """(fork) 声明 ``solver_warmup_url`` 的来源 -> 先送 solver 过盾的那一页."""
     from ..crawlers import registry
