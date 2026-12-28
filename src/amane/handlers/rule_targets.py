@@ -689,7 +689,7 @@ async def _name_usage_changed(repo: Repository, actor_ids: Sequence[int]) -> set
         snapshots = trusted_snapshots(raw, {r.site: r.status for r in records})
         sougouwiki = snapshots.pop(str(SiteName.SOUGOUWIKI), None)
         credits = await repo.get_actor_name_credits(actor.id)
-        if overlapping_periods(name_usage(snapshots, sougouwiki, actor.name, credits, index)):
+        if overlapping_periods(name_usage(snapshots, sougouwiki, actor.name, credits, index, presales=True)):
             found.add(actor.id)
             continue
         current = await updater.latest_name(actor.model_copy(update={"raw": raw}), sougouwiki)

@@ -2,7 +2,7 @@
 
 依次 (``decide_current_name``):
 
-0. (用户 12-27, 清单 B-07) 各个名字在单人作品 (含素人; 合集、多人作品、再版 (``reissue_works``)、还没发行的预售不算) 上的使用时间
+0. (用户 12-27, 清单 B-07) 各个名字在单人作品 (含素人; 合集、多人作品、再版 (``reissue_works``) 不算; 还没发行的预售只用来判重叠) 上的使用时间
    (``name_usage``): 不重叠就取最新的那个名字; 有重叠就不改名, 交人审核 (可能把几个人并成了一个). 不看 avbase 有没有给出 ``current_name``, 不看生日.
    要改的名字像旧名重现时保持现名 (``_held_back``). 现名以外的名字只有一部单人作品、片名里它紧跟在职务或部门词后面时不算 (``_is_role_name``).
    只算展示名与别的来源组页面也记着的全名 (只有 avbase 署过的一次性化名、通用名不算). 单人作品取 avbase 演员页 (``solo_credits``) 与库里影片.
@@ -162,8 +162,11 @@ def name_usage(
     credits: Sequence[NameCredit] = (),
     works_index: WorkIndex | None = None,
     today: date | None = None,
+    presales: bool = False,
 ) -> list[NamePeriod]:
-    """第 0 条: 各个名字在单人作品上的使用时间段, 按开始日期排; 参数同 ``decide_current_name``."""
+    """第 0 条: 各个名字在单人作品上的使用时间段, 按开始日期排; 参数同 ``decide_current_name``.
+
+    ``presales``: 把还没发行的预售也算上. 预售说明这个名字还在用, 只用来判重叠; 定最新的名字时不算."""
     avbase = snapshots.get(str(SiteName.AVBASE))
     found: list[tuple[str, str, str]] = []  # (名字, 日期, 番号)
     released = {fold_number(film.number): film.release.isoformat() for film in credits}
@@ -176,7 +179,7 @@ def name_usage(
             if not any(released.get(fold_number(p), "9999") < day for p in parents)
         )
     found.extend((film.name, film.release.isoformat(), film.number) for film in credits if film.solo and film.name)
-    until = (today or datetime.now(tz=UTC).date()).isoformat()  # 预售的 (还没发行) 不算
+    until = "9999" if presales else (today or datetime.now(tz=UTC).date()).isoformat()
     found = [
         item for item in found if item[1] <= until and (works_index is None or works_index.reissue(item[2]) is None)
     ]
@@ -374,9 +377,9 @@ def decide_current_name(
 
     ``display`` / ``official_names``: 当前展示名与官方出演者栏给这位演员署过的名字 (含括号里的写法), 用于第 3、6 条的两道护栏; ``display`` 为空不查.
     ``credits``: 库里影片对她的署名 (第 4、5 条); ``fill_only``: 不算主名票数的站."""
-    periods = name_usage(snapshots, sougouwiki, display, credits, works_index)
-    if overlapping_periods(periods):
+    if overlapping_periods(name_usage(snapshots, sougouwiki, display, credits, works_index, presales=True)):
         return None  # 第 0 条: 时间重叠, 不改名, 由 ``handlers/actor_name_overlap.py`` 提待审
+    periods = name_usage(snapshots, sougouwiki, display, credits, works_index)
     if (in_use := _latest_in_use(periods, display, snapshots, sougouwiki, credits, works_index)) is not None:
         return in_use
     avbase = snapshots.get(str(SiteName.AVBASE))

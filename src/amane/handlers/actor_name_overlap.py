@@ -45,8 +45,7 @@ async def record_name_overlap(repo: Repository, actor_id: int, sougouwiki: Actor
         snapshots = trusted_snapshots(actor.raw, {r.site: r.status for r in records})
         meta = sougouwiki if sougouwiki is not None else ActorMetadata()
         snapshots.pop(str(SiteName.SOUGOUWIKI), None)
-        periods = name_usage(
-            snapshots, meta, actor.name, await repo.get_actor_name_credits(actor_id), await work_index(repo)
-        )
+        credits = await repo.get_actor_name_credits(actor_id)
+        periods = name_usage(snapshots, meta, actor.name, credits, await work_index(repo), presales=True)
         draft = overlap_draft(periods, actor.name)
     await repo.save_actor_name_overlap_review(actor_id, draft)

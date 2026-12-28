@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
@@ -197,3 +197,12 @@ def test_a_staff_name_in_the_title_is_not_a_stage_name(title: str, dropped: bool
     pages = _pages({OLD: [["2022-04-01", "ZZA-001"]], NEW: [["2024-05-01", "ZZA-002"]]})
     index = WorkIndex([WorkRecord("ZZA-002", date(2024, 5, 1), title.format(NEW))])
     assert [p.name for p in name_usage(pages, None, OLD, (), index)] == ([OLD] if dropped else [OLD, NEW])
+
+
+def test_a_preorder_shows_the_name_is_still_in_use() -> None:
+    today = datetime.now(tz=UTC).date()
+    days = [(today + timedelta(days=offset)).isoformat() for offset in (-60, -30, 30)]
+    pages = _pages({OLD: [[days[0], "ZZA-001"], [days[2], "ZZA-003"]], NEW: [[days[1], "ZZA-002"]]})
+    assert not overlapping_periods(name_usage(pages, None, OLD))
+    assert len(overlapping_periods(name_usage(pages, None, OLD, presales=True))) == 1
+    assert settle_current_name(pages, None, OLD) is None
