@@ -247,6 +247,32 @@ def test_a_work_cut_from_an_undated_source(others: list[WorkRecord], external: d
     assert (index.reissue("ZZA-900") is not None) is reissue
 
 
+@pytest.mark.parametrize(
+    ("listed", "reason"),
+    [
+        pytest.param({"ZZB-019": date(2012, 1, 1)}, "母片发售日按已知编号在 2012-01-01", id="资料页写着母片日期"),
+        pytest.param({"ZZB-019": date(2025, 1, 1)}, None, id="资料页写着母片更晚"),
+        pytest.param({"ZZB-018": date(2025, 1, 1)}, None, id="小编号晚于子片: 母片更晚"),
+        pytest.param({"ZZB-030": date(2012, 1, 1)}, "在 ? 至 2012-01-01", id="大编号早于子片"),
+        pytest.param(
+            {"ZZB-018": date(2023, 1, 1), "ZZB-030": date(2025, 1, 1)},
+            "在 2023-01-01 至 2025-01-01",
+            id="子片落在范围里: 照推断",
+        ),
+        pytest.param(
+            {"ZZB-018": date(2025, 1, 1), "ZZB-030": date(2012, 1, 1)},
+            "来源写明切自 ZZB-019",
+            id="两侧对不上: 夹不出, 照推断",
+        ),
+    ],
+)
+def test_an_undated_source_is_bounded_by_neighbouring_numbers(listed: dict[str, date], reason: str | None) -> None:
+    index = WorkIndex([_work("ZZA-900", date(2024, 1, 1), parents=(("ZZB-019", None),))])
+    index.add_listed_dates(listed)
+    found = index.reissue("ZZA-900")
+    assert found is None if reason is None else found is not None and reason in found
+
+
 def test_a_cut_work_counts_on_the_date_of_its_solo_source() -> None:
     pages = _pages({OLD: [["2024-01-01", "ZZA-900"]], NEW: [["2022-01-01", "ZZC-001"]]})
     index = WorkIndex([_work("ZZA-900", date(2024, 1, 1), parents=(("ZZB-019", None),))])

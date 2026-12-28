@@ -1,5 +1,6 @@
 """(fork) 认再版用的作品索引 (``aggregate/reissue_works.py``): 来源库里存着的全部 avbase 演员页原文, 加库里影片的发行日期与片名;
-另查总集编来源库与系列目录里作品的发行日期 (母片常只在这两处).
+另查总集编来源库与系列目录里作品的发行日期 (母片常只在这两处),
+资料页作品表的日期只给母片夹范围.
 
 一个来源库在进程里只解析一遍, 之后只补读新快照的页; 不发请求. 没有来源库 (或没存原文) 时只有库里影片.
 """
@@ -56,6 +57,7 @@ async def work_index(repo: Repository) -> WorkIndex:
             )
             cache.works = works
             cache.index.add_dates(_parsed(await repo.get_catalog_releases()))
+            cache.index.add_listed_dates(_parsed(await repo.get_film_entry_releases()))
         if store is not None:
             await _read_compilation_dates(cache, Path(store.path).with_name(COMPILATION_DB_NAME))
     return cache.index

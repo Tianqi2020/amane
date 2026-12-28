@@ -9,12 +9,14 @@
 - c: 仍「查不到」时, 同前缀里查得明的收录关系 ``CUT_RATIO`` 以上是切自旧作 (至少 ``CUT_SAMPLES`` 例), 按再版算.
 - d: 同前缀里上面认出的再版占 ``PREFIX_SHARE`` 以上 (认出的至少 ``PREFIX_REISSUES`` 部), 这个前缀其余作品也不作依据.
 - f: 来源写了母片 (``parents``), 母片的日期各处都查不到、也不在任何已收的作品表里: 按切自母片算. 比它晚的合集收了它并署着她时会列在她的演员页上,
-  这样的母片只能是更早的. 除外 (分不出哪边是母片): 母片前缀查得明的关系里比子片晚的居多 (合集前缀); 两个前缀互有收录 (母片前缀的作品
-  也写着被子片前缀收录); 同前缀更小的编号已晚于子片 (母片只能更晚). 只作用于这一部, 不计入 c / d 的前缀统计.
+  这样的母片只能是更早的. 母片的发售日先按范围夹一次 (``_source_range``: 资料页作品表写着的本号日期, 否则同前缀两侧已知日期的
+  编号): 两侧都晚于子片的不算母片, 范围早于子片、夹在两边或两侧对不上的照上面的推断. 除外 (分不出哪边是母片): 母片前缀查得明的关系里比子片晚的居多 (合集前缀); 两个前缀互有收录 (母片前缀的作品
+  也写着被子片前缀收录); 母片只能晚于子片. 只作用于这一部, 不计入 c / d 的前缀统计.
 
 母片不在任何作品表里、只在总集编来源库查到发行日期且是单人作品的, 切片上的署名按母片的日期算进使用时间 (``source_work``).
 
 日期除了作品表与库里影片, 还查 ``add_dates`` 给的 (总集编来源库、系列目录): 只当日期用, 不进前缀统计.
+``add_listed_dates`` 给的 (资料页作品表) 只用来给 f 的母片夹范围, 不参与别的认法.
 """
 
 from __future__ import annotations
@@ -65,6 +67,9 @@ class WorkIndex:
         self._reissue_prefix: set[str] = set()
         self._external: dict[str, date] = {}
         self._external_solo: set[str] = set()
+        self._external_series: dict[str, tuple[str, int, int]] = {}
+        self._listed: dict[str, tuple[str, date]] = {}  # 资料页作品表: 作品键 -> (番号, 日期)
+        self._bounds: dict[tuple[str, int], tuple[list[int], list[date]]] = {}
         self._from_source: dict[str, str] = {}  # 作品键 -> 按 f 认出的母片号
         self.add(records)
 
@@ -75,6 +80,16 @@ class WorkIndex:
             key = fold_number(number)
             if key and (key not in self._external or day < self._external[key]):
                 self._external[key] = day
+                self._stale = True
+                if (series := _series_of(number)) is not None:
+                    self._external_series[key] = series
+
+    def add_listed_dates(self, dates: Mapping[str, date]) -> None:
+        """资料页作品表写着的发行日期, 只给母片夹范围 (同号取较早的)."""
+        for number, day in dates.items():
+            key = fold_number(number)
+            if key and (key not in self._listed or day < self._listed[key][1]):
+                self._listed[key] = (number, day)
                 self._stale = True
 
     def add(self, records: Iterable[WorkRecord]) -> None:
@@ -127,7 +142,11 @@ class WorkIndex:
         if verdict is True:
             return "再版"
         if (mother := self._from_source.get(key)) is not None:
-            return f"来源写明切自 {mother} (母片日期查不到)"
+            after, before = self._source_range(mother)
+            if after is None and before is None:
+                return f"来源写明切自 {mother} (母片日期查不到)"
+            span = str(after) if after == before else f"{after or '?'} 至 {before or '?'}"
+            return f"来源写明切自 {mother} (母片发售日按已知编号在 {span})"
         series = self._works[key].series if key in self._works else _series_of(number.upper())
         prefix = series[0] if series is not None else None
         if prefix is None:
@@ -201,8 +220,8 @@ class WorkIndex:
                 continue
             if series is not None and own is not None and series[0] != own[0] and (series[0], own[0]) in listed:
                 continue
-            after = self._not_earlier_than(number)
-            if after is None or after <= record.released:
+            after, before = self._source_range(number)
+            if after is None or after <= record.released or (before is not None and before <= record.released):
                 return number
         return None
 
@@ -215,6 +234,34 @@ class WorkIndex:
         for group, listed in found.items():
             listed.sort()
             self._dates[group] = ([n for n, _ in listed], [d for _, d in listed])
+        self._build_bounds(found)
+
+    def _build_bounds(self, found: Mapping[tuple[str, int], list[tuple[int, date]]]) -> None:
+        """给母片夹范围用的编号-日期表: 作品表的日期, 加只有日期的来源 (同号以作品表为准, 其次取较早的)."""
+        known: defaultdict[tuple[str, int], dict[int, date]] = defaultdict(dict)
+        others = [(series, self._external[key]) for key, series in self._external_series.items()]
+        others += [(series, day) for number, day in self._listed.values() if (series := _series_of(number.upper()))]
+        for series, day in others:
+            group = known[series[:2]]
+            group[series[2]] = min(day, group.get(series[2], day))
+        for group_key, listed in found.items():
+            known[group_key].update(listed)
+        self._bounds = {
+            group_key: (sorted(dated), [dated[number] for number in sorted(dated)])
+            for group_key, dated in known.items()
+        }
+
+    def _source_range(self, number: str) -> tuple[date | None, date | None]:
+        """母片发售日的范围 (不早于, 不晚于): 本号有日期时两端相同, 否则取同前缀两侧最近的已知编号; 没有的一端为 ``None``."""
+        if (listed := self._listed.get(fold_number(number))) is not None:
+            return listed[1], listed[1]
+        series = _series_of(number.upper())
+        if series is None or (known := self._bounds.get(series[:2])) is None:
+            return None, None
+        numbers, days = known
+        below = bisect_left(numbers, series[2])
+        above = bisect_right(numbers, series[2])
+        return (days[below - 1] if below else None), (days[above] if above < len(numbers) else None)
 
     def _not_later_than(self, number: str) -> date | None:
         """按同前缀同位数的编号推断: 这个作品不晚于哪一天; 推不出 (或有反向证据) 时 ``None``."""
@@ -228,15 +275,6 @@ class WorkIndex:
         below = bisect_left(numbers, series[2])
         # 紧挨着往后的那部; 前一部反而更晚 (编号和日期对不上) 时取两者里较晚的, 宁可推得松
         return max(days[above], days[below - 1]) if below else days[above]
-
-    def _not_earlier_than(self, number: str) -> date | None:
-        """按同前缀同位数的编号推断: 这个作品不早于哪一天 (编号更小的那部的发售日)."""
-        series = _series_of(number.upper())
-        if series is None or (known := self._dates.get(series[:2])) is None:
-            return None
-        numbers, days = known
-        below = bisect_left(numbers, series[2])
-        return days[below - 1] if below else None
 
     def _released(self, number: str, given: date | None) -> date | None:
         if given is not None:

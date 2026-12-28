@@ -46,6 +46,9 @@ class _Repo:
     async def get_catalog_releases(self) -> list[tuple[str, str]]:
         return []
 
+    async def get_film_entry_releases(self) -> list[tuple[str, str]]:
+        return []
+
     async def list_actor_identity_records(self, actor_id: int) -> list[Any]:
         return []
 

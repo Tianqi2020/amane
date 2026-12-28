@@ -8,7 +8,7 @@ from collections import defaultdict
 from collections.abc import Collection, Mapping
 from typing import Any
 
-from sqlalchemy import Text, type_coerce
+from sqlalchemy import Text, func, type_coerce
 from sqlmodel import col, select
 
 from ...aggregate.actor_identity import identity_key
@@ -21,9 +21,10 @@ from ...aggregate.official_conflict import credit_parts, judge_film
 from ...aggregate.stale import current_sources
 from ...crawlers.parsing import fold_number
 from ...enums import ActorGender
+from ...utils.film_page_date import FILM_ENTRY_SITES
 from ...utils.name_key import match_key
 from ..library_version import library_version
-from ..models import Actor, ActorAlias, ActorSiteId, Metadata, MetadataActor, SeriesCatalogWork
+from ..models import Actor, ActorAlias, ActorIdentityRecord, ActorSiteId, Metadata, MetadataActor, SeriesCatalogWork
 from ..performer_flag_models import ActorPerformerFlag
 from .base import chunks
 from .facet_dedup_reviews import FacetDedupReviewsRepoMixin
@@ -290,6 +291,25 @@ class ActorIdentityEvidenceRepoMixin(FacetDedupReviewsRepoMixin):
                 )
             )
             return [(str(number), str(release)) for number, release in rows.all()]
+
+    async def get_film_entry_releases(self) -> list[tuple[str, str]]:
+        """(fork) 身份核对已采用的资料页作品表 (``film_entries``) 里写着的 ``(番号, 发行日期)``: 给再版的母片夹范围用."""
+        found: list[tuple[str, str]] = []
+        async with self._session() as session:
+            for site in FILM_ENTRY_SITES:
+                stmt = (
+                    select(func.json_extract(col(Actor.raw), f'$."{site}".film_entries'))
+                    .join(ActorIdentityRecord, col(ActorIdentityRecord.actor_id) == col(Actor.id))
+                    .where(
+                        col(ActorIdentityRecord.site) == site,
+                        col(ActorIdentityRecord.status) == "accepted",
+                        func.json_type(col(Actor.raw), f'$."{site}".film_entries') == "object",
+                    )
+                )
+                for entries in (await session.exec(stmt)).all():
+                    listed = json.loads(entries or "{}")
+                    found += [(number, str(entry).partition(" ")[0]) for number, entry in listed.items()]
+        return found
 
     async def get_actor_name_credits(self, actor_id: int) -> list[NameCredit]:
         """(fork) 库里影片对这位演员的署名 (``aggregate/film_name_credits``), 最近 ``_FILMS`` 部."""
