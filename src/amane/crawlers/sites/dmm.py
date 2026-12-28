@@ -93,7 +93,7 @@ if TYPE_CHECKING:
 
 #: 同号有兄弟条目时, 为找到与 hint 吻合的页面最多抓取的候选页数.
 _HINT_PROBE_LIMIT = 4
-#: (fork) 检索没有结果时按 r18 镜像试开的通販页数上限.
+#: (fork) 没有站点配置时, 检索没有结果按 DVD 商品编号试开的通販页数 (同 ``SiteConfig.search_miss_cid_probes`` 的默认值).
 _MIRROR_MONO_PROBES = 2
 
 #: 各分类页面与接口给出的评分都是五分制.
@@ -789,13 +789,13 @@ class DmmCrawler(Crawler):
         """(fork) 检索没有结果时按系列清单给的 DVD 商品编号和 r18 镜像的 dvd_id 对应关系直接打开通販页:
         老片 (店铺前缀 cid, 如 ``24qbd001``) 的通販页常检索不到、详情页还在. 清单的编号是 DMM 自己给的, 排在前面.
 
-        没有文件片长时至多试 ``_MIRROR_MONO_PROBES`` 个 cid, 取第一个打得开的; 有片长时镜像给的几个 (``find_mono_content_ids`` 的上限)
+        没有文件片长时至多试 ``SiteConfig.search_miss_cid_probes`` 个 cid, 取第一个打得开的; 有片长时候选 (清单的编号与镜像给的几个)
         都取回, 交给主路径按证据挑. 页面留在 ``cache`` 里不重抓; 都取不到返回空列表 (仍算检索未命中).
         """
         number = query.number
         cids = list(dict.fromkeys([*await self._listed_mono_cids(number), *await self._r18_mono_cids(number)]))
         if query.file_duration is None:
-            cids = cids[:_MIRROR_MONO_PROBES]
+            cids = cids[: self.config.search_miss_cid_probes if self.config is not None else _MIRROR_MONO_PROBES]
         urls: list[str] = []
         for cid in cids:
             url = _mono_url(cid)

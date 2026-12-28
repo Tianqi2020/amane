@@ -1746,6 +1746,17 @@ async def test_search_miss_opens_the_listed_dvd_page(listed: list[str], found: s
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("probes", "tried"), [(None, 2), (1, 1), (3, 3)])
+async def test_search_miss_probes_are_limited_by_the_site_setting(probes: int | None, tried: int) -> None:
+    client = _listed_client()
+    cids = ["1zzz001", "1zzz002", "1zzz003", "1zzz004"]
+    config = None if probes is None else SiteConfig(search_miss_cid_probes=probes)
+    crawler = DmmCrawler(client, config, catalog_mono_cids=AsyncMock(return_value=cids))
+    assert await crawler.fetch(SearchQuery("START-331")) is None
+    assert _mono_page_requests(client) == [_mono_url(cid) for cid in cids[:tried]]
+
+
+@pytest.mark.asyncio
 async def test_catalog_lookup_failure_is_logged_not_raised() -> None:
     client = _listed_client()
     lookup = AsyncMock(side_effect=RuntimeError("db down"))

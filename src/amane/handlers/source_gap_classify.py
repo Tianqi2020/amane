@@ -135,6 +135,8 @@ class FilmFacts:
     placeholders: Collection[str] = ()
     check: OnlineCheck | None = None
     rescue: Mapping[str, RescueFailure] = field(default_factory=dict)
+    mgs_archive: bool = False
+    """这部片现在是否满足引擎请 ``wayback_mgstage`` 的条件 (``rescue.runtime_unmatched``); 不满足时引擎一定跳过它, 不列为候选."""
 
 
 def _when(value: str | None) -> datetime | None:
@@ -348,6 +350,8 @@ def classify(
             for u in wanted_urls(meta, [item])
         }
         candidates = sorted(sites_for(hot, ContentType(meta.content_type), [item], meta.number))
+        if not facts.mgs_archive:
+            candidates = [site for site in candidates if site != SiteName.WAYBACK_MGSTAGE]
         # 给过地址的站即使现在不算候选也列出 (兜底站给的预告等)
         givers = sorted(
             {

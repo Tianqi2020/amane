@@ -22,8 +22,12 @@ from weakref import WeakKeyDictionary
 import structlog
 
 from .. import failures
+from ..aggregate.reconcile import base_site
+from ..aggregate.rescue import runtime_unmatched
 from ..aggregate.stale import current_sources
 from ..build_info import code_version
+from ..crawlers.models import FileDuration
+from ..crawlers.number_routing import is_mgs_number
 from ..db.completeness import CompletenessState, downloaded_items, evaluate, resource_keys, snapshot_items
 from ..db.models import TaskStatus
 from ..db.source_gap_models import SourceGap
@@ -32,6 +36,8 @@ from ..enums import CompletenessItem, SiteName, TaskType
 from ..media.fetch_backoff import pending_backoff
 from ..media.rejections import NEW_PLACEHOLDER_DAYS, NEW_RELEASE_DAYS, RETRY_DAYS
 from ..parsing import ContentType
+from ..parsing.duration import MGS_RUNTIME_SITES
+from ..release_version.service import load_file_facts
 from ..sources import gap_reads
 from ..sources import runtime as sources_runtime
 from ..sources.answered import load_movie_answers, miss_ttl
@@ -280,6 +286,24 @@ def _merge_row(
     return row
 
 
+async def _mgs_archive_wanted(repo: Repository, hot: HotSettings, meta: Metadata) -> bool:
+    """这部片现在请不请 ``wayback_mgstage``: 与引擎第三段同一个判定 (``runtime_unmatched``), 文件片长取条目绑定的文件、
+    各来源片长取库里现行快照."""
+    if meta.id is None or not is_mgs_number(meta.number):
+        return False
+    seconds = (await load_file_facts(repo, meta.id)).seconds
+    if not seconds:
+        return False
+    info = hot.video_info
+    runtimes = {
+        base_site(key): snap.get("runtime")
+        for key, snap in current_sources(meta.raw or {}).items()
+        if base_site(key) != str(SiteName.LOCAL_NFO) and isinstance(snap, dict)
+    }
+    duration = FileDuration(seconds, info.duration_tolerance_percent, info.duration_tolerance_minutes)
+    return runtime_unmatched(meta.number, duration, runtimes, MGS_RUNTIME_SITES)
+
+
 async def load_facts(
     repo: Repository, hot: HotSettings, store: SourcesStore | None, metas: Sequence[Metadata], answers: Answers
 ) -> list[FilmFacts]:
@@ -309,6 +333,7 @@ async def load_facts(
             placeholders=placeholders,
             check=checks.get(meta.id),
             rescue=rescue.get(meta.id, {}),
+            mgs_archive=await _mgs_archive_wanted(repo, hot, meta),
         )
         for meta in metas
         if meta.id is not None

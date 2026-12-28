@@ -1070,22 +1070,32 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             return list((await session.exec(stmt.order_by(col(SeriesCatalogWork.id)))).all())
 
     async def catalog_mono_content_ids(self, number: str) -> list[str]:
-        """(fork) 系列清单里 DMM 给这个番号的 DVD 商品编号 (DMM 搜索查不到时直接开详情页用).
+        """(fork) 系列清单里 DMM 给这个番号的 DVD 商品编号 (DMM 搜索查不到时直接开详情页用). 口径见 ``_catalog_mono``."""
+        return (await self._catalog_mono(number.upper())).get(number.upper(), [])
 
-        只认本体 (``ORIGINAL``) 行; 版本 / 合集等行不用. 是不是通販商品看封面地址 (配信柜台的行给的是配信编号).
-        """
+    async def catalog_mono_numbers(self) -> set[str]:
+        """(fork) 系列清单里有上述 DVD 商品编号的番号 (规则登记挑要重刮的片用)."""
+        return set(await self._catalog_mono())
+
+    async def _catalog_mono(self, number: str | None = None) -> dict[str, list[str]]:
+        """番号 → DVD 商品编号 (小写). 只认本体 (``ORIGINAL``) 行; 版本 / 合集等行不用. 是不是 DVD 商品看封面地址
+        (``/mono/movie/adult/``): 配信柜台的行给的是配信编号, 租赁 DVD 的封面不带 ``adult``."""
         async with self._session() as session:
-            stmt = select(SeriesCatalogWork).where(
-                col(SeriesCatalogWork.number) == number.upper(),
-                col(SeriesCatalogWork.kind) == SeriesWorkKind.ORIGINAL,
-            )
+            stmt = select(SeriesCatalogWork).where(col(SeriesCatalogWork.kind) == SeriesWorkKind.ORIGINAL)
+            if number is not None:
+                stmt = stmt.where(col(SeriesCatalogWork.number) == number)
             rows = (await session.exec(stmt.order_by(col(SeriesCatalogWork.id)))).all()
-        found = [
-            row.content_id.lower()
-            for row in rows
-            if row.content_id and WorkSource.DMM.value in _listings(row) and "/mono/movie/" in (row.cover_url or "")
-        ]
-        return list(dict.fromkeys(found))
+        found: dict[str, list[str]] = {}
+        for row in rows:
+            if (
+                row.content_id
+                and WorkSource.DMM.value in _listings(row)
+                and "/mono/movie/adult/" in (row.cover_url or "")
+            ):
+                cids = found.setdefault(row.number.upper(), [])
+                if row.content_id.lower() not in cids:
+                    cids.append(row.content_id.lower())
+        return found
 
     async def save_series_work_traits(self, updates: Sequence[WorkTraitsUpdate]) -> None:
         """记下 r18dev 的片长与分类, 并标已取过 (镜像里没有这部作品时片长与分类留空)."""

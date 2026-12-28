@@ -407,7 +407,10 @@ def _compare_dates(a: SiteView, b: SiteView) -> bool | None:
 
 def _disc_before_streaming(disc: SiteView, stream: SiteView) -> bool:
     """(fork, Q297) ``stream`` 只有配信日, ``disc`` 只有实体发售日且更早: 两个日期说的不是一件事 (老片的 DVD 先出、几个月到几年后才配信),
-    日期这一维记中性. 反过来 (实体日晚于配信日) 不放宽: 那可能是再版或同号的另一部片. 站点没声明种类的 ``release`` 不算实体发售日."""
+    日期这一维记中性. 反过来 (实体日晚于配信日) 不放宽: 那可能是再版或同号的另一部片. 站点没声明种类的 ``release`` 不算实体发售日.
+    两站片商冲突时也不放宽: 不同年代、不同片商是同号复用的另一部片 (BUG-023)."""
+    if _compare_maker(disc, stream) is False:
+        return False
     if not disc.physical_dates or disc.digital_dates or not stream.digital_dates or stream.physical_dates:
         return False
     if set(stream.dates) != set(stream.digital_dates):

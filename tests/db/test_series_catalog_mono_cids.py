@@ -9,6 +9,7 @@ from amane.db.repository import Repository
 from .test_series_catalogs import _link
 
 _DVD_COVER = "https://pics.dmm.co.jp/mono/movie/adult/24vdd001/24vdd001pl.jpg"
+_RENTAL_COVER = "https://pics.dmm.co.jp/mono/movie/24vdd004r/24vdd004rpl.jpg"
 _DIGITAL_COVER = "https://pics.dmm.co.jp/digital/video/24vdd00003/24vdd00003pl.jpg"
 
 
@@ -21,6 +22,7 @@ async def test_only_original_dvd_rows_are_used(repo: Repository) -> None:
             SeriesWork(number="VDD-001", content_id="24vdd001", cover_url=_DVD_COVER),
             SeriesWork(number="VDD-002", content_id="24vdd002dod", cover_url=_DVD_COVER),
             SeriesWork(number="VDD-003", content_id="24vdd00003", cover_url=_DIGITAL_COVER),
+            SeriesWork(number="VDD-004", content_id="24vdd004r", cover_url=_RENTAL_COVER),
         ],
     )
     for row in await repo.list_series_catalog_works(catalog_id):
@@ -30,4 +32,5 @@ async def test_only_original_dvd_rows_are_used(repo: Repository) -> None:
     assert await repo.catalog_mono_content_ids("vdd-001") == ["24vdd001"]
     assert await repo.catalog_mono_content_ids("VDD-002") == []
     assert await repo.catalog_mono_content_ids("VDD-003") == []
+    assert await repo.catalog_mono_content_ids("VDD-004") == []
     assert await repo.catalog_mono_content_ids("VDD-999") == []

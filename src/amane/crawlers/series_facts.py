@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 
-from .editions import late_enough_for_reissue, parse_cid
+from .editions import BLURAY_SUFFIXES, late_enough_for_reissue, parse_cid
 from .r18dev.models import R18Product
 
 __all__ = ["OFFICIAL_GAP_DAYS", "WorkFact", "WorkKey", "sort_release", "work_facts"]
@@ -75,26 +75,49 @@ def _suffix(content_id: str) -> str:
     return parts.suffix if parts else ""
 
 
+_PLAIN_SUFFIXES = frozenset({"z"})
+"""不是版本后缀的后缀, 按正片认: ``cid_format_kind`` 不认它 (不是蓝光也不是租赁), 也不是重制 / 特典 / 再版后缀; 清单把带它的配信行归为正片
+(``1sdjs00240z``), 实体行是不带后缀的 ``1sdjs240``."""
+
+
+def _rental_of(suffix: str) -> str | None:
+    """租赁版后缀对应的出售版本后缀 (``r`` → 正片 ``""``, ``bodr`` / ``sobodr`` → ``bod`` / ``sobod``); 不是租赁返回 ``None``.
+
+    口径同 ``cid_format_kind``: 单个 ``r`` 是租赁, 蓝光后缀后面跟 ``r`` 是蓝光的租赁版. ``br`` / ``ar`` 之类不是租赁."""
+    if suffix == "r":
+        return ""
+    base = suffix.removesuffix("r")
+    return base if base != suffix and any(base.endswith(b) for b in BLURAY_SUFFIXES) else None
+
+
 def _same_edition(key: WorkKey, found: Sequence[R18Product]) -> list[R18Product]:
     """``found`` (同一部作品的全部行) 里这部作品这个版本的行, 日期只从它们取.
 
-    版本作品 (商品编号带后缀): 只认后缀相同的行. 正片: 认不带后缀的行; 它们没有实体 (mono) 行时, 再认与它们同期发售的带后缀实体行
-    (``rct203re`` 与配信同一天就是这部片的碟; 晚一年以上的是再版, 口径同 ``late_enough_for_reissue``). 没有商品编号的作品按正片认,
-    只有版本行时用全部.
+    版本作品 (商品编号带后缀): 只认后缀相同的行. 租赁版 (``_rental_of``) 按它对应的出售版本取日期: ``r`` 归正片, ``bodr`` / ``sobodr``
+    归同后缀或 ``bod`` 的实体行, 那个版本没有实体行时只认租赁版自己的行. 正片: 认不带后缀的行; 它们没有实体 (mono) 行时, 再认与它们
+    同期发售的带后缀实体行 (``rct203re`` 与配信同一天就是这部片的碟; 晚一年以上的是再版, 口径同 ``late_enough_for_reissue``), 不带后缀的行
+    全都没有日期时无从比较, 不认. 没有商品编号的作品按正片认, 只有版本行时用全部.
     """
     wanted = _suffix(key.content_id or "")
-    if wanted:
+    sale = _rental_of(wanted)
+    if sale:
+        rows = [r for r in found if (s := _suffix(r.content_id)) == sale or (s in BLURAY_SUFFIXES and sale.endswith(s))]
+        if any(r.service_code == "mono" and r.release_date for r in rows):
+            return rows
+    if wanted and sale != "" and wanted not in _PLAIN_SUFFIXES:
         return [r for r in found if _suffix(r.content_id) == wanted]
-    plain = [r for r in found if not _suffix(r.content_id)]
+    plain = [r for r in found if not _suffix(r.content_id) or _suffix(r.content_id) in _PLAIN_SUFFIXES]
     if not plain:
         return list(found)
     if any(r.service_code == "mono" and r.release_date for r in plain):
         return plain
     days = [r.release_date for r in plain]
+    if not any(days):
+        return plain
     return plain + [
         r
         for r in found
-        if _suffix(r.content_id) and r.service_code == "mono" and not late_enough_for_reissue(r.release_date, days)
+        if r not in plain and r.service_code == "mono" and not late_enough_for_reissue(r.release_date, days)
     ]
 
 

@@ -346,6 +346,15 @@ async def _disc_before_streaming_films(
     return found
 
 
+async def _catalog_dvd_missed(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """DMM 最近一次没搜到、系列清单里有它的 DVD 商品编号的片: 现在能按编号直接开详情页, 补抓会有结果."""
+    if sources is None:
+        raise RuntimeError("来源库未就绪, 规则重跑留到下次")  # 抛出 = 登记不记完成
+    listed = await repo.catalog_mono_numbers()
+    missed = {number.upper() for _, number in await sources.latest_missed("dmm")}
+    return await _films_numbered(repo, missed & listed)
+
+
 async def _noted_results(lineage: LineageStore, note: str) -> set[int]:
     """现行重算结果是「有差异」且备注里有 ``note`` 的片."""
     conn = await lineage.connection()
@@ -728,6 +737,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "nfo-tags-unused": _nfo_sourced_tags,
     "mgstage-version-a08": _mgstage_films,
     "disc-before-streaming": _disc_before_streaming_films,
+    "dmm-catalog-dvd-cid": _catalog_dvd_missed,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,
