@@ -9,6 +9,7 @@ import pytest
 from amane.aggregate.film_name_credits import NameCredit, film_credit
 from amane.aggregate.latest_stage_name import (
     decide_current_name,
+    lone_overlap_work,
     name_usage,
     overlapping_periods,
     settle_current_name,
@@ -48,10 +49,28 @@ def test_a_name_used_again_much_later_is_not_an_overlap() -> None:
 def test_overlapping_times_keep_the_name() -> None:
     solo = {
         OLD: [["2024-01-01", "ZZA-001"], ["2024-09-01", "ZZA-003"]],
-        NEW: [["2024-05-01", "ZZA-002"]],
+        NEW: [["2024-05-01", "ZZA-002"], ["2024-06-01", "ZZA-004"]],
     }
     assert len(overlapping_periods(name_usage(_pages(solo), None, OLD))) == 1
     assert settle_current_name(_pages(solo), None, OLD) is None
+
+
+@pytest.mark.parametrize(
+    ("others", "lone"),
+    [
+        pytest.param({NEW: [["2024-05-01", "ZZA-002"]]}, "ZZA-002", id="一部单独作品"),
+        pytest.param({NEW: [["2024-05-01", "ZZA-002"], ["2024-06-01", "ZZA-004"]]}, None, id="同一个名字两部"),
+        pytest.param(
+            {NEW: [["2024-05-01", "ZZA-002"]], "清水美鈴": [["2024-06-01", "ZZA-004"]]}, None, id="两个名字各一部"
+        ),
+    ],
+)
+def test_an_overlap_made_by_one_lone_work_is_passed_over(others: dict[str, list[list[str]]], lone: str | None) -> None:
+    pages = _pages({OLD: [["2024-01-01", "ZZA-001"], ["2024-09-01", "ZZA-003"]], **others})
+    pages["minnano"] = ActorMetadata(name=OLD, aliases=[NEW, "清水美鈴"])
+    assert lone_overlap_work(pages, None, OLD) == lone
+    decided = settle_current_name(pages, None, OLD)
+    assert (decided.name if decided else None) == (OLD if lone else None)
 
 
 def test_names_only_avbase_records_are_not_counted() -> None:

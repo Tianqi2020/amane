@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from ..aggregate.actor_second_evidence import trusted_snapshots
-from ..aggregate.latest_stage_name import NamePeriod, name_usage, overlapping_periods
+from ..aggregate.latest_stage_name import NamePeriod, lone_overlap_work, name_usage, overlapping_periods
 from ..crawlers.actor import ActorMetadata
 from ..db.actor_person import locked_fields_of
 from ..db.models import ActorFieldReviewKind
@@ -46,6 +46,7 @@ async def record_name_overlap(repo: Repository, actor_id: int, sougouwiki: Actor
         meta = sougouwiki if sougouwiki is not None else ActorMetadata()
         snapshots.pop(str(SiteName.SOUGOUWIKI), None)
         credits = await repo.get_actor_name_credits(actor_id)
-        periods = name_usage(snapshots, meta, actor.name, credits, await work_index(repo), presales=True)
-        draft = overlap_draft(periods, actor.name)
+        index = await work_index(repo)
+        if lone_overlap_work(snapshots, meta, actor.name, credits, index) is None:  # 只由一部片造成的重叠放过
+            draft = overlap_draft(name_usage(snapshots, meta, actor.name, credits, index, presales=True), actor.name)
     await repo.save_actor_name_overlap_review(actor_id, draft)
