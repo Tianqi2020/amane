@@ -24,6 +24,6 @@ class FacetLockedSkip(SQLModel, table=True):
     """换成的名字 (空 = 去掉)."""
     source: str
     """挡下的是哪一步: 任务类型或 ``manual``."""
-    sync_nfo: bool = False
+    writes_nfo: bool = False
     """那一步本来会不会写 NFO; 强改时照办."""
     created_at: datetime = Field(default_factory=_utcnow)

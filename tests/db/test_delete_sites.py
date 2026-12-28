@@ -77,6 +77,8 @@ SITES: dict[tuple[str, str], tuple[int, str]] = {
     ("db/repos/genres.py", "delete_manual_genre_mappings"): (1, OTHER),
     ("db/repos/genres.py", "delete_review_placeholders"): (1, OTHER),
     ("db/repos/genres.py", "seed_genre_mappings"): (1, OTHER),
+    ("db/repos/facet_locks.py", "record_locked_skips"): (1, OTHER),
+    ("db/repos/facet_locks.py", "retarget_locked_skips"): (1, OTHER),
     ("db/repos/genres.py", "set_genre_name_override"): (1, OTHER),
     ("db/repos/libraries.py", "_delete_library_rows"): (2, RECORDS),
     ("db/repos/media.py", "batch_delete_media_files"): (1, RECORDS),

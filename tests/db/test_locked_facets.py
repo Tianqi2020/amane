@@ -123,7 +123,7 @@ async def test_changes_without_rules_are_recorded_and_forced_only_after_confirm(
     skipped: set[int] = set()
 
     # 两次不写规则的改动 (改名、去掉) 合在一起列出.
-    await repo.move_library_tag("甲", "甲新", keep_rules=False, sync_nfo=True, skipped=skipped)
+    await repo.move_library_tag("甲", "甲新", keep_rules=False, writes_nfo=True, skipped=skipped)
     change = MetadataFacetChange(metadata_id=locked, before=["甲", "丙"], after=["甲", "乙", "丙"])
     assert await repo.set_film_tags([change], skipped=skipped) == []
 

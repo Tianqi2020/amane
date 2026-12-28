@@ -49,7 +49,7 @@ _LINK_TABLES = {
 class _Pending(NamedTuple):
     number: str
     change: MetadataFacetChange
-    sync_nfo: bool
+    writes_nfo: bool
     """强改后要不要写 NFO: 按规则算出来的照写; 只来自挡下记录的照那一步本来的做法."""
 
 
@@ -97,18 +97,18 @@ async def _pending(session: AsyncSession, kind: FacetKind, ids: Sequence[int] | 
             before = facet_field_values(meta).names(kind)
             unified = await _unified_names(session, meta, kind, rules_by_kind)
             after = unified
-            sync_nfo = unified != before
+            writes_nfo = unified != before
             for skip in skips.get(meta.id, ()):
                 if not (set(skip.removed) <= set(before) and (skip.removed or not set(skip.added) <= set(before))):
                     continue  # 现值已经对不上
                 # 挡下之后用户又改名 / 合并 / 屏蔽过目标名: 跟着现在的规则走
                 resolved = (resolve_name(name, kind_rules) for name in skip.added)
                 applied = _apply_skip(after, skip.removed, [name for name in resolved if name])
-                sync_nfo = sync_nfo or (skip.sync_nfo and applied != after)
+                writes_nfo = writes_nfo or (skip.writes_nfo and applied != after)
                 after = applied
             if after != before:
                 change = MetadataFacetChange(metadata_id=meta.id, before=before, after=after)
-                out.append(_Pending(meta.number, change, sync_nfo))
+                out.append(_Pending(meta.number, change, writes_nfo))
     return sorted(out, key=lambda item: (item.number, item.change.metadata_id))
 
 
@@ -118,12 +118,12 @@ class LockedPendingRepoMixin(RepositoryMixinBase):
             return [(item.number, item.change) for item in await _pending(session, kind)]
 
     async def note_locked_skips(
-        self, kind: FacetKind, blocked: Sequence[MetadataFacetChange], *, source: str, sync_nfo: bool = False
+        self, kind: FacetKind, blocked: Sequence[MetadataFacetChange], *, source: str, writes_nfo: bool = False
     ) -> None:
         """仓库之外的步骤 (撤回片商名同步) 被锁挡下的改动记下来."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            await record_locked_skips(session, kind, blocked, source=source, sync_nfo=sync_nfo)
+            await record_locked_skips(session, kind, blocked, source=source, writes_nfo=writes_nfo)
             await session.commit()
 
     async def retarget_locked_skips(self, kind: FacetKind, old: Collection[str], new: str) -> None:
@@ -186,5 +186,5 @@ class LockedPendingRepoMixin(RepositoryMixinBase):
                 await _ensure_scalar_entities(session, rewrites)
                 await rec.commit()
         if no_sync is not None:
-            no_sync.update(mid for mid in todo if not now_pending[mid].sync_nfo)
+            no_sync.update(mid for mid in todo if not now_pending[mid].writes_nfo)
         return list(todo.values())

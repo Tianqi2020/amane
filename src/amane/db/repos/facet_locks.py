@@ -75,7 +75,7 @@ async def record_locked_skips(
     blocked: Iterable[MetadataFacetChange],
     *,
     source: str,
-    sync_nfo: bool,
+    writes_nfo: bool,
 ) -> None:
     """记下被锁挡下的改动 (``before`` 是现值, ``after`` 是本来要改成的值); 同一部片里碰到同样名字的旧记录由新的顶掉."""
     for change in blocked:
@@ -96,7 +96,7 @@ async def record_locked_skips(
                 removed=removed,
                 added=added,
                 source=source,
-                sync_nfo=sync_nfo,
+                writes_nfo=writes_nfo,
             )
         )
     await session.flush()
