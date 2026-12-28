@@ -117,6 +117,7 @@ from .actor_field_reviews import (
     record_manual_ids,
 )
 from .actor_overview import delete_overview_records
+from .actor_page_claims import not_fill_only
 from .actor_protections import MANUAL_ID_KIND
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .costars import NFO_SOURCE, actor_has_profile, is_among, page_added_names
@@ -1593,6 +1594,44 @@ class FacetsRepoMixin(RepositoryMixinBase):
                         continue
                     counts[actor_id] = counts.get(actor_id, 0) + 1
         return profiled, counts
+
+    async def get_actor_work_spans(
+        self, ids: Collection[int], *, exclude_metadata_id: int | None = None, number: str | None = None
+    ) -> dict[int, tuple[str, str]]:
+        """(fork) 演员 id -> (已知最早作品日, 已知最晚作品日), ``YYYY-MM-DD``; 没有任何日期的不出现. 供单一来源署名的年代核对.
+
+        库里的影片与 ``_actor_standing`` 同一口径 (未弃置、名单来自网上来源), 不含当前这部 (``exclude_metadata_id`` / 同番号);
+        身份核对已采用的资料页给的 ``films_oldest`` (只填空页不算) 也是她的一部作品的日期, 两头都算 (资料页没有最晚日;
+        库里片子少时只看库里会把后来还在出演的人当成早已停了)."""
+        unique = sorted({i for i in ids if i is not None})
+        dates: dict[int, list[str]] = {}
+        async with self._session() as session:
+            for batch in chunks(unique):
+                films = (
+                    select(col(MetadataActor.actor_id), col(Metadata.release), col(Metadata.field_sources))
+                    .join(Metadata, col(Metadata.id) == col(MetadataActor.metadata_id))
+                    .where(col(MetadataActor.actor_id).in_(batch), metadata_not_discarded())
+                )
+                if exclude_metadata_id is not None:
+                    films = films.where(col(MetadataActor.metadata_id) != exclude_metadata_id)
+                if number is not None:
+                    films = films.where(col(Metadata.number) != number)
+                for actor_id, release, sources in (await session.exec(films)).all():
+                    if str((sources or {}).get("actors", "")).split(",")[0].split(":", 1)[0] == NFO_SOURCE:
+                        continue
+                    if release:
+                        dates.setdefault(actor_id, []).append(str(release)[:10])
+                pages = (
+                    select(col(ActorIdentityRecord.actor_id), col(ActorIdentityRecord.site), col(Actor.raw))
+                    .join(Actor, col(Actor.id) == col(ActorIdentityRecord.actor_id))
+                    .where(col(ActorIdentityRecord.actor_id).in_(batch), col(ActorIdentityRecord.status) == "accepted")
+                    .where(not_fill_only())
+                )
+                for actor_id, site, raw in (await session.exec(pages)).all():
+                    snap = (raw or {}).get(site)
+                    if isinstance(snap, Mapping) and isinstance(oldest := snap.get("films_oldest"), str):
+                        dates.setdefault(actor_id, []).append(oldest[:10])
+        return {i: (min(found), max(found)) for i, found in dates.items()}
 
     async def established_actor_ids(
         self, ids: Collection[int], exclude_metadata_id: int | None = None

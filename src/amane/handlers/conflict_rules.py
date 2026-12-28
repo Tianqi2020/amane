@@ -193,13 +193,16 @@ async def load_actor_identity(
     known_names: Mapping[int, tuple[str, ...]] = {}
     verified: set[int] = set()
     birthdays: Mapping[int, str] = {}
+    spans: Mapping[int, tuple[str, str]] = {}
     if number and single_ids:  # (fork) 出演名单收尾裁定用 (``aggregate/cast_ruling.py``)
         known_names = await repo.get_actor_known_names(single_ids)
         verified = await repo.get_identity_verified_actor_ids(single_ids)
         birthdays = await repo.get_actor_birthdays(single_ids)
+        spans = await repo.get_actor_work_spans(single_ids, exclude_metadata_id=exclude_metadata_id, number=number)
     out: dict[str, ActorEntity] = {}
     for name, (ids, gender, ambiguous) in found.items():
         _, basis, display = settled.get(name, (frozenset(), (), ""))
+        worked = [spans[i] for i in ids if i in spans] if not ambiguous else []
         out[name] = ActorEntity(
             ids=ids,
             gender=gender,
@@ -216,6 +219,8 @@ async def load_actor_identity(
             known_names=tuple(dict.fromkeys(n for i in sorted(ids) for n in known_names.get(i, ()))),  # (fork)
             identity_verified=not ambiguous and bool(ids) and ids <= verified,  # (fork)
             birthday=next((birthdays[i] for i in ids if i in birthdays), "") if len(ids) == 1 else "",  # (fork)
+            first_work=min((first for first, _ in worked), default=""),  # (fork)
+            last_work=max((last for _, last in worked), default=""),  # (fork)
         )
     for name, (winner, _, display) in settled.items():
         # 名单会改写成定出的实体的展示名: 它也要认得出是这个实体 (没在这批名字里查过时补一条; 查过的不动)

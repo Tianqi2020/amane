@@ -1,5 +1,6 @@
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date, timedelta
 from difflib import SequenceMatcher
 from typing import Any
 
@@ -73,6 +74,18 @@ PROFILED_MIN_FILMS = 2
 """演员库里的人在库里至少出演这么多部影片, 才算「有作品」(只出演本片的实体可能就是这次刚建的占位)."""
 
 _PROFILE_COLUMNS = ("birthday", "birthplace", "height", "bust", "waist", "hip", "cup", "overview", "tagline")
+
+
+def _all_listed_later(site: str, snapshot: object, release: str | None) -> bool:
+    """(fork) 作品表只记番号不记日期, 同番号可能是别家的另一部片: 本片发行日比表里最早的作品还早一个月以上时, 表里那个番号不会是本片.
+    只对按时间分页的站 (``TIME_ORDERED_FILM_SITES``) 用; 没有发行日 / 最早日期时不判."""
+    oldest = snapshot.get("films_oldest") if isinstance(snapshot, Mapping) else None
+    if site not in TIME_ORDERED_FILM_SITES or not release or not isinstance(oldest, str):
+        return False
+    try:
+        return date.fromisoformat(oldest[:10]) - date.fromisoformat(release) > timedelta(days=31)
+    except ValueError:
+        return False
 
 
 def _listed(snapshot: object) -> list[str]:
@@ -720,7 +733,14 @@ class CostarsRepoMixin(RepositoryMixinBase):
             stmt = select(CostarRecord).where(
                 col(CostarRecord.metadata_id) == metadata_id,
                 col(CostarRecord.status) == CostarStatus.ADOPTED,
-                col(CostarRecord.reason).in_((CostarReason.PROFILE_BACKED, CostarReason.SINGLE_SOURCE_NO_CONFLICT)),
+                col(CostarRecord.reason).in_(
+                    (
+                        CostarReason.PROFILE_BACKED,
+                        CostarReason.SINGLE_SOURCE_NO_CONFLICT,
+                        CostarReason.TITLE_NAMED,
+                        CostarReason.WIKI_LISTED,
+                    )
+                ),
             )
             return [row.name for row in (await session.exec(stmt)).all() if len(set(row.groups or [])) == 1]
 
@@ -974,6 +994,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 r.site
                 for r in usable
                 if folded in {fold_number(n) for n in _listed(raws.get(r.actor_id, {}).get(r.site))}
+                and not _all_listed_later(r.site, raws.get(r.actor_id, {}).get(r.site), release)
             )
             contradicted = (
                 bool(accepted)
