@@ -10,8 +10,8 @@
 - 从没取到过的站失败时没有快照可标: ``actor_first_fetch.py`` 在 ``actor_site_retries`` 记 0 次, 这里一并重排;
 - 整站不通时只探路: 某站上一轮排的没有一位取到, 这一轮只排一位 (``probe_only_sites``), 恢复后再成批排. 否则一次封锁就把全部演员的次数用完;
 - 现在发不出请求的站 (``unavailable_sites``) 不排, 也不计次数;
-- 每位演员每站最多 ``MAX_RETRIES`` (3) 次, 次数落库 (``actor_site_retries``); 站点后来取到了 (标记消失) 清零;
-- 退避 (B4): 距上次排的时刻满 ``BACKOFF`` (1 / 6 / 24 小时) 才再排; 同一演员已有排队 / 在跑的演员刮削时不排、不计次数 (只数真正新建的);
+- 次数落库 (``actor_site_retries``); 站点后来取到了 (标记消失) 清零;
+- 退避 (B4): 距上次排的时刻满 ``BACKOFF`` (1 / 6 小时) 才再排, 排过 ``MAX_RETRIES`` (3) 次还是一时的失败, 之后每 ``EXHAUSTED_RETRY`` (7 天) 再排一次 (清单 E-15); 同一演员已有排队 / 在跑的演员刮削时不排、不计次数 (只数真正新建的);
   同一演员多个站到期时合成一条 ``only_sites=[...]``;
 - 任务: ``ACTOR_SCRAPE`` 只请求点名的站 (``only_sites``), 其余站只用库里快照; 不补排整理 (``no_organize``); 优先级 ``-2`` (低于演员刮削后继的 -1).
 """
@@ -30,9 +30,11 @@ from .. import failures  # (fork)
 from ..aggregate.stale import DEFAULT_COOLDOWN, is_failure_reason, retry_decision, stale_reason
 from ..db.models import TaskStatus
 from ..db.task_group_context import as_system_origin
-from ..enums import TaskType
+from ..enums import SiteName, TaskType
+from ..net.errors import BROWSER_PAUSED_DETAIL
+from ..observability.models import SiteOutcomeKind
 from ..sources import runtime as sources_runtime
-from .actor_first_fetch import NOT_REQUEST_PROBLEMS
+from .actor_first_fetch import NOT_REQUEST_PROBLEMS, requeue_pairs
 from .actor_image_retry import retry_missing_avatars
 from .actor_site_backfill import PAGE_SITES, CrawlerSource, queue_page_backfill, sync_new_profile_sites
 from .models import ActorScrapePayload
@@ -52,8 +54,11 @@ MAX_WAITING = 150
 """没有完成的重试最多这么多个. 等待限速的任务让出工作位的名额有限 (``worker.max_parked``), 用完后会挡住别的演员任务."""
 PRIORITY = -2
 MAX_RETRIES = 3
-BACKOFF: tuple[timedelta, ...] = (timedelta(hours=1), timedelta(hours=6), timedelta(hours=24))
-"""第 n 次 (n >= 1) 排过之后要等多久才排下一次 (同影片兜底的 ``rescue_backoff.BACKOFF`` 档位); 超过档数沿用最后一档."""
+"""按 ``BACKOFF`` 密排的次数; 用完后改按 ``EXHAUSTED_RETRY``."""
+BACKOFF: tuple[timedelta, ...] = (timedelta(hours=1), timedelta(hours=6))
+"""第 n 次 (1 <= n < ``MAX_RETRIES``) 排过之后要等多久才排下一次."""
+EXHAUSTED_RETRY = timedelta(days=7)
+"""排过 ``MAX_RETRIES`` 次之后每隔多久再排一次."""
 
 
 def probe_only_sites(
@@ -85,10 +90,80 @@ def _aware(value: datetime) -> datetime:
 
 
 def retry_due(retries: int, last_retry_at: datetime | None, now: datetime) -> bool:
-    """按上次排的时刻退避: 排过 n 次 (n >= 1) 后要等 ``BACKOFF[n - 1]`` 才到期 (1 / 6 / 24 小时); 没排过立即到期."""
+    """按上次排的时刻退避: 排过 n 次后要等 ``BACKOFF[n - 1]`` (1 / 6 小时), n 达到 ``MAX_RETRIES`` 起要等 ``EXHAUSTED_RETRY``; 没排过立即到期."""
     if retries <= 0 or last_retry_at is None:
         return True
-    return now >= _aware(last_retry_at) + BACKOFF[min(retries - 1, len(BACKOFF) - 1)]
+    wait = EXHAUSTED_RETRY if retries >= MAX_RETRIES else BACKOFF[retries - 1]
+    return now >= _aware(last_retry_at) + wait
+
+
+LOST_REQUEUE_MARK = "requeue:paused_or_empty_search"
+"""``actor_site_backfills`` 里记「漏掉的请求已补排过」的标记 (不是站名)."""
+XSLIST_EMPTY_SEARCH_FIXED_AT = datetime(2026, 12, 27, 2, 58, 19, tzinfo=UTC)
+"""xslist 搜不到人的整页纯文本被当成过盾失败的问题修复的时刻; 在此之前用完的重试次数是这个问题耗掉的."""
+
+
+async def requeue_lost_requests(repo: Repository, hot: HotSettings) -> int:
+    """启动时补排一次旧版本漏掉、之后不会再请求的 (演员, 站), 返回排了几对 (出错只记日志, 不挡启动):
+
+    - 最近一次结果是来源暂停 (没发请求)、没有快照、也没有重试记录的 (完整刮削当时既不记失败也不排后继);
+    - xslist 在 ``XSLIST_EMPTY_SEARCH_FIXED_AT`` 之前用完重试次数、至今没有快照的."""
+    cfg = hot.actor_scraping
+    if not cfg.auto_scrape:
+        return 0
+    try:
+        with failures.startup("lost_actor_requeue", "启动时漏掉的演员站点请求没能补排"):
+            if LOST_REQUEUE_MARK in await repo.list_backfilled_sites():
+                return 0
+            enabled = {str(site) for site in cfg.profile_sites}
+            noted = await repo.actor_site_retry_state()
+            lost = {
+                pair
+                for pair, (outcome, detail) in (await repo.latest_actor_site_outcomes()).items()
+                if outcome == SiteOutcomeKind.FAILED and detail == BROWSER_PAUSED_DETAIL and pair not in noted
+            }
+            lost |= {
+                pair
+                for pair, (retries, last) in noted.items()
+                if pair[1] == SiteName.XSLIST and retries >= MAX_RETRIES and _aware(last) < XSLIST_EMPTY_SEARCH_FIXED_AT
+            }
+            pairs = await repo.never_fetched_pairs(pair for pair in lost if pair[1] in enabled)
+            asked = await requeue_pairs(repo, hot, pairs=pairs, mark=LOST_REQUEUE_MARK)
+    except Exception:
+        logger.warning("lost actor site requeue failed", exc_info=True)
+        return 0
+    if asked:
+        logger.info("lost actor site requests requeued", sites=dict(asked))
+    return asked.total()
+
+
+WORKLESS_REQUEUE_MARK = "requeue:workless_xslist"
+"""``actor_site_backfills`` 里记「没有作品的演员已补排过 xslist」的标记 (不是站名)."""
+
+
+async def requeue_workless_xslist(repo: Repository, hot: HotSettings) -> int:
+    """启动时给没有作品、没有 xslist 快照、也没有重试记录的演员补排一次 xslist, 返回排了几位 (出错只记日志, 不挡启动).
+
+    早先的存量补抓只排有作品的演员, 而每站只自动补一次. 有重试记录的由定时重试接着排."""
+    cfg = hot.actor_scraping
+    site = str(SiteName.XSLIST)
+    if not cfg.auto_scrape or site not in {str(s) for s in cfg.profile_sites}:
+        return 0
+    try:
+        with failures.startup("workless_xslist_requeue", "启动时没有作品的演员没能补排 xslist"):
+            if WORKLESS_REQUEUE_MARK in await repo.list_backfilled_sites():
+                return 0
+            every = await repo.list_actor_ids_missing_site(site, only_with_works=False)
+            with_works = set(await repo.list_actor_ids_missing_site(site))
+            noted = await repo.actor_site_retry_state()
+            pairs = {(i, site) for i in every if i not in with_works and (i, site) not in noted}
+            asked = await requeue_pairs(repo, hot, pairs=pairs, mark=WORKLESS_REQUEUE_MARK)
+    except Exception:
+        logger.warning("workless actor xslist requeue failed", exc_info=True)
+        return 0
+    if asked:
+        logger.info("workless actors queued for xslist", actors=asked.total())
+    return asked.total()
 
 
 def round_scale(hot: HotSettings) -> float:
@@ -126,12 +201,7 @@ async def schedule_actor_retries(
                 continue
             failing.add((actor_id, site))
             retries, last = state.get((actor_id, site), (0, None))
-            if (
-                site in unavailable
-                or retries >= MAX_RETRIES
-                or retry_decision(snapshot, stamp) != "retry"
-                or not retry_due(retries, last, stamp)
-            ):
+            if site in unavailable or retry_decision(snapshot, stamp) != "retry" or not retry_due(retries, last, stamp):
                 continue
             due.setdefault(actor_id, []).append(site)
     enabled = {str(site) for site in hot.actor_scraping.profile_sites}
@@ -139,7 +209,7 @@ async def schedule_actor_retries(
         failing.add((actor_id, site))
         retries, last = state[(actor_id, site)]
         rested = stamp >= _aware(last) + DEFAULT_COOLDOWN if retries <= 0 else retry_due(retries, last, stamp)
-        if site in enabled and site not in unavailable and retries < MAX_RETRIES and rested:
+        if site in enabled and site not in unavailable and rested:
             due.setdefault(actor_id, []).append(site)
     # 站点后来取到了 (有快照且不再带失败标记): 次数清零
     await repo.clear_actor_site_retries([pair for pair in state if pair not in failing])

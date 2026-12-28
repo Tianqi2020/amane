@@ -3,9 +3,11 @@
 ``merge_raw_keep_stale`` 只能在已有快照上标 ``_stale``; 演员第一次请求某站就失败时没有快照可标, 失败只留在来源库的尝试记录里, 重试调度看不见.
 这里把这样的 (演员, 站) 记进 ``actor_site_retries`` (0 次), 确定查无此人时再销掉. 「没有快照」本身不说明问题: 查无此人同样不留快照, 必须看尝试的结果.
 
+因来源暂停没发出请求的站同样记 0 次 (不算失败、不用次数), 暂停结束后由重试调度排上: 完整刮削没有后继任务, 不记就再也不会请求.
+
 旧版本把没发出请求的一次也记成了失败: ``requeue_unsent_failures`` 在启动时把这样的行删掉, 按新站补抓重新成批排一次.
 
-重试次数在排任务时就加 1, 而出口全在冷却、本机代理没开着时一个请求也没发出: 这样的一次退回 (``refund_unsent``), 否则站点不通的几天里 3 次就用完, 以后不再重试.
+重试次数在排任务时就加 1, 而出口全在冷却、本机代理没开着时一个请求也没发出: 这样的一次退回 (``refund_unsent``), 否则站点不通的几小时里密排的 3 次就用完, 之后只剩每周一次.
 """
 
 from __future__ import annotations
@@ -59,15 +61,18 @@ async def _last_unsent_pairs(repo: Repository) -> set[tuple[int, str]]:
 
 
 async def note_first_fetches(
-    repo: Repository, actor_id: int, raw: Mapping[str, object] | None, outcomes: Sequence[SiteOutcomeRecord]
+    repo: Repository,
+    actor_id: int,
+    raw: Mapping[str, object] | None,
+    outcomes: Sequence[SiteOutcomeRecord],
 ) -> None:
-    """按这次刮削的各站结果更新「没有快照的站」: 请求失败的记一笔, 确定查无此人的销掉."""
+    """按这次刮削的各站结果更新「没有快照的站」: 请求失败或因来源暂停没请求的记一笔, 确定查无此人的销掉."""
     failed: set[tuple[int, str]] = set()
     missed: set[tuple[int, str]] = set()
     for row in outcomes:
         site = row.site.split(":", 1)[0]
-        if row.outcome is not SiteOutcomeKind.FAILED or site in (raw or {}) or row.detail == BROWSER_PAUSED_DETAIL:
-            continue  # 来源暂停 = 没发请求, 不记失败
+        if row.outcome is not SiteOutcomeKind.FAILED or site in (raw or {}):
+            continue
         (missed if row.reason in NOT_REQUEST_PROBLEMS else failed).add((actor_id, site))
     if failed:
         now = datetime.now(UTC)
@@ -129,26 +134,32 @@ async def requeue_unsent_failures(repo: Repository, hot: HotSettings) -> int:
             enabled = {str(site) for site in cfg.profile_sites}
             noted = await repo.actor_site_retry_state()
             unsent = {pair for pair in await _last_unsent_pairs(repo) if pair in noted and pair[1] in enabled}
-            pairs = sorted(await repo.never_fetched_pairs(unsent))
-            wanted: dict[int, list[str]] = {}
-            asked: Counter[str] = Counter()
-            ttl = miss_ttl(cfg.cache_max_age_days)
-            for site in sorted({site for _, site in pairs}):
-                for actor_id in await without_known_misses(repo, site, [i for i, s in pairs if s == site], ttl):
-                    wanted.setdefault(actor_id, []).append(site)
-                    asked[site] += 1
-            done = await repo.requeue_actor_site_retries(
-                pairs,
-                {i: ActorScrapePayload(actor_id=i, only_sites=found, no_organize=True) for i, found in wanted.items()},
-                SITE_BACKFILL_PRIORITY,
-                mark=UNSENT_REQUEUE_MARK,
-                now=datetime.now(UTC),
+            asked = await requeue_pairs(
+                repo, hot, pairs=await repo.never_fetched_pairs(unsent), mark=UNSENT_REQUEUE_MARK
             )
     except Exception:
         logger.warning("unsent actor site requeue failed", exc_info=True)
         return 0
-    if not done:
-        return 0
-    if pairs:
-        logger.info("unsent actor sites requeued", sites=dict(asked), actors=len(wanted))
+    if asked:
+        logger.info("unsent actor sites requeued", sites=dict(asked))
     return asked.total()
+
+
+async def requeue_pairs(repo: Repository, hot: HotSettings, *, pairs: set[tuple[int, str]], mark: str) -> Counter[str]:
+    """删掉 ``pairs`` 的失败记录并按新站补抓 (``only_sites``) 排一次, 记下 ``mark`` (记过的什么都不做); 返回站 → 排了几位.
+    期限内答过「没有」的不排 (行照删)."""
+    wanted: dict[int, list[str]] = {}
+    asked: Counter[str] = Counter()
+    ttl = miss_ttl(hot.actor_scraping.cache_max_age_days)
+    for site in sorted({site for _, site in pairs}):
+        for actor_id in await without_known_misses(repo, site, sorted(i for i, s in pairs if s == site), ttl):
+            wanted.setdefault(actor_id, []).append(site)
+            asked[site] += 1
+    done = await repo.requeue_actor_site_retries(
+        sorted(pairs),
+        {i: ActorScrapePayload(actor_id=i, only_sites=found, no_organize=True) for i, found in wanted.items()},
+        SITE_BACKFILL_PRIORITY,
+        mark=mark,
+        now=datetime.now(UTC),
+    )
+    return asked if done else Counter()

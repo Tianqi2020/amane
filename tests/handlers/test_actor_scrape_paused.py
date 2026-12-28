@@ -94,7 +94,7 @@ async def test_other_sites_finish_and_paused_site_is_queued_again(repo: Reposito
     crawlers = {"minnano": _Failing(BROWSER_PAUSED_DETAIL), "gfriends": gfriends}
     actor_id, task = await _run_one(repo, tmp_path, crawlers, ["minnano", "gfriends"])
     assert task.status is TaskStatus.DONE
-    assert not await repo.actor_site_retry_state()
+    assert [v[0] for v in (await repo.actor_site_retry_state()).values()] == [0]  # 记着, 不算重试次数
     async with repo._session() as session:
         queued = (await session.exec(select(Task).where(col(Task.status) == TaskStatus.QUEUED))).all()
     [followup] = [t for t in queued if t.type == TaskType.ACTOR_SCRAPE]

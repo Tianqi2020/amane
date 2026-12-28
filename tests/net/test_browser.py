@@ -1897,6 +1897,10 @@ async def test_pool_pause_doubles_when_probe_fails_and_zero_disables(monkeypatch
     await pool.get_page("https://a.example/", scope="a")  # 试探失败
     assert backend.calls == 3
     assert pool.pause_remaining("a") == 120.0  # 翻倍
+    for _ in range(8):  # 按时长封顶 1 小时, 不按倍数
+        now[0] += 3601
+        await pool.get_page("https://a.example/", scope="a")
+    assert pool.pause_remaining("a") == 3600.0
 
     off = _paused_pool(monkeypatch, backend, threshold=0)
     before = backend.calls
