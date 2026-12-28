@@ -43,6 +43,9 @@ class _Repo:
     async def get_library_works(self) -> list[tuple[str, str | None, str | None, str | None]]:
         return [("AAA-001", "2013-05-01", "作品", None), ("AAA-002", "2013-06-01", "作品", None)]
 
+    async def get_catalog_releases(self) -> list[tuple[str, str]]:
+        return []
+
     async def list_actor_identity_records(self, actor_id: int) -> list[Any]:
         return []
 

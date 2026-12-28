@@ -1289,11 +1289,9 @@ def _apply_page_claims(
             )
         owner = [o.name for o in others if o.confirmed and page_key and identity_key(o.name) == page_key]
         rivals = [(o.confirmed, bool(page_key) and identity_key(o.name) == page_key) for o in others]
-        mine = (
-            evidence[site] is Evidence.CONFIRMED,
-            named or (page_key in proven_keys and not any(theirs for _, theirs in rivals)),
-        )
-        if _keeps_page(mine, rivals):
+        mine = (evidence[site] is Evidence.CONFIRMED, named)  # 别的认领者看到的本演员: 只认展示名
+        former = page_key in proven_keys and not any(theirs for _, theirs in rivals)
+        if former or _keeps_page(mine, rivals):
             if any(_keeps_page(rival, [mine, *rivals[:i], *rivals[i + 1 :]]) for i, rival in enumerate(rivals)):
                 detail[SHARED_PAGE] = True
             res.assessments[site] = dataclasses.replace(res.assessments[site], detail=detail)

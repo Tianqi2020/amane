@@ -147,7 +147,7 @@ def _work(
             True,
             id="两侧日期对不上取较晚的",
         ),
-        pytest.param(_work("ZZA-900", date(2024, 1, 1), parents=(("ZZB-019", None),)), [], False, id="查不到"),
+        pytest.param(_work("ZZA-900", date(2024, 1, 1), parents=(("ZZB-019", None),)), [], True, id="母片哪里都查不到"),
     ],
 )
 def test_reissue_by_relations(record: WorkRecord, others: list[WorkRecord], reissue: bool) -> None:
@@ -230,7 +230,6 @@ def test_a_preorder_shows_the_name_is_still_in_use() -> None:
 @pytest.mark.parametrize(
     ("others", "external", "reissue"),
     [
-        pytest.param([], {}, True, id="母片哪里都查不到"),
         pytest.param([], {"ZZB-019": date(2025, 1, 1)}, False, id="别处查到它更晚: 后来的合集"),
         pytest.param([_work("ZZB-010", date(2025, 1, 1))], {}, False, id="同前缀小编号已晚于子片"),
         pytest.param(
