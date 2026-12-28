@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 
 from ...db.models import FacetKind, ImageReviewKind, ImageReviewResolution, ImageReviewStatus, UnresolvedKind
 from ...handlers.organize_preflight import OrganizeGate
+from ...organize.duplicates import DuplicateVersion
 
 
 class UnresolvedItemResponse(BaseModel):
@@ -56,6 +57,10 @@ class UnresolvedGateHit(BaseModel):
     folder: str | None = None
     series: str | None = None
     detail: str = ""
+    version: DuplicateVersion | None = None
+    """``version_mismatch``: 片源文件夹定的版本."""
+    name_version: DuplicateVersion | None = None
+    """``version_mismatch``: 文件名写的版本."""
 
 
 class UnresolvedNonBlocking(BaseModel):

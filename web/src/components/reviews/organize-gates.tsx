@@ -10,6 +10,7 @@ import { toneColor } from "@/lib/ui-colors";
 
 const GATE_I18N_KEY = exhaustiveRecord<OrganizeGate>()({
   identity: "unresolved.gate.identity",
+  version_mismatch: "unresolved.gate.version_mismatch",
   duplicate: "unresolved.gate.duplicate",
   series_folder: "unresolved.gate.series_folder",
   missing_fields: "unresolved.gate.missing_fields",
@@ -56,6 +57,11 @@ export function OrganizeGates({ summary }: { summary: UnresolvedSummaryResponse 
       <Collapse expanded={open != null}>
         <Paper withBorder p="xs" radius="md" mah={320} style={{ overflow: "auto" }}>
           <Stack gap={4}>
+            {open === "version_mismatch" && (
+              <Text size="xs" c="dimmed">
+                {t("unresolved.versionMismatchHint")}
+              </Text>
+            )}
             {hits.map((hit) => (
               <Group key={`${hit.gate}-${hit.media_file_id}`} gap="xs" wrap="wrap">
                 <OriginLink kind="meta" id={hit.metadata_id}>
@@ -69,7 +75,13 @@ export function OrganizeGates({ summary }: { summary: UnresolvedSummaryResponse 
                         folder: hit.folder ?? "",
                         series: hit.series ?? "-",
                       })
-                    : hit.detail || hit.path}
+                    : hit.version != null && hit.name_version != null
+                      ? t("unresolved.folderVsName", {
+                          path: hit.path,
+                          folder: t(`duplicates.version.${hit.version}`),
+                          name: t(`duplicates.version.${hit.name_version}`),
+                        })
+                      : hit.detail || hit.path}
                 </Text>
               </Group>
             ))}

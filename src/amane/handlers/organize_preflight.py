@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from ..db.models import DuplicateReviewStatus, FacetKind
 from ..library.rules import is_in_reserved_dir
+from ..organize.duplicates import file_version
 from ..organize.misfit import is_misfit, is_series_entry
 from ..organize.path_templates import (
     empty_placeholders,
@@ -23,6 +24,7 @@ from ..organize.path_templates import (
     single_library_series_template_error,
 )
 from ..organize.template import METADATA_FALLBACK_KEYS, PathEngine
+from ..parsing.version_folders import folder_version
 from ..utils.path import path_key
 from .duplicates import find_duplicates
 from .identity import identity_gate
@@ -41,6 +43,7 @@ YIELD_EVERY = 50
 
 class OrganizeGate(StrEnum):
     IDENTITY = "identity"
+    VERSION_MISMATCH = "version_mismatch"
     DUPLICATE = "duplicate"
     SERIES_FOLDER = "series_folder"
     MISSING_FIELDS = "missing_fields"
@@ -88,6 +91,10 @@ class GateHit:
     """``series_folder``: 条目的系列 (没有系列时是片商 / 厂牌)."""
     detail: str = ""
     """``duplicate``: 库里已有那份的路径; ``missing_fields``: 缺什么."""
+    version: str | None = None
+    """``version_mismatch``: 片源文件夹定的版本 (``DuplicateVersion`` 的值)."""
+    name_version: str | None = None
+    """``version_mismatch``: 文件名写的版本."""
 
 
 def _uses_actors(library: Library) -> bool:
@@ -168,6 +175,21 @@ async def organize_preflight(repo: Repository, hot: HotSettings) -> list[GateHit
 
         if (media.id in rows.identity_files or film.id in rows.duration_films) and await identity_gate(repo, media):
             hit(OrganizeGate.IDENTITY)
+        # 只有标过版本的片源文件夹下的文件会不一致; 不读盘 (整理时会先看视频旁 Amane 写的 NFO, 未整理的文件一般没有).
+        if folder_version(media.path) is not None:
+            version = file_version(media, film.content_type, disk=False)
+            if version.conflict is not None:
+                hits.append(
+                    GateHit(
+                        OrganizeGate.VERSION_MISMATCH,
+                        film.id,
+                        media.id,
+                        film.number,
+                        media.path,
+                        version=version.version.value,
+                        name_version=version.conflict.value,
+                    )
+                )
         if hot.nfo.duplicate_check and film.id in rows.multi_file_films:
             # 内容比对要整行 (文件的实测时长、影片的站点快照)
             whole_file, whole_film = duplicates.files.get(media.id), checked_films.get(film.id)

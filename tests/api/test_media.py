@@ -119,11 +119,11 @@ class TestMediaHttp:
         listed = await client.get("media?limit=50")
         rows = {row["id"]: row for row in listed.json()["items"]}
         assert (rows[plain.id]["censored"], rows[plain.id]["uncensored"]) == (True, False)
-        # 带无码标记的副本: 性质是无码, 不再同时挂有码
-        assert (rows[marked.id]["censored"], rows[marked.id]["uncensored"]) == (False, True)
+        # 有码番号上带无码标记的副本按破解: 不挂有码, 也不算无码
+        assert (rows[marked.id]["censored"], rows[marked.id]["uncensored"]) == (False, False)
         assert (rows[inherited.id]["censored"], rows[inherited.id]["uncensored"]) == (False, True)
         assert (rows[orphan.id]["censored"], rows[orphan.id]["uncensored"]) == (False, False)
-        assert rows[marked.id]["mosaic"] == "uncensored"
+        assert rows[marked.id]["mosaic"] == "cracked"
 
         single = await client.get(f"media/{inherited.id}")
         assert (single.json()["censored"], single.json()["uncensored"]) == (False, True)

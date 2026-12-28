@@ -50,7 +50,7 @@ import structlog
 from ... import task_issues  # (fork)
 from ...enums import ActorGender
 from ...organize.path_templates import resolve_companion_paths
-from ...parsing import parse_file_info
+from ...parsing import media_file_info
 from ...utils.path import existing_disk_path, is_name_surrogate_dir, path_is_under, path_key
 from ...utils.threads import in_thread
 from ..rules import (
@@ -303,7 +303,15 @@ def _render_products(
             library,
             metadata,
             source,
-            file_info=replace(parse_file_info(item.path, has_subtitle=item.has_subtitle), definition=item.definition),
+            file_info=replace(
+                media_file_info(
+                    item.path,
+                    has_subtitle=item.has_subtitle,
+                    mosaic=item.mosaic,
+                    content_type=metadata.content_type,
+                ),
+                definition=item.definition,
+            ),
             safe_dirs=None,
             actor_genders=(actor_genders or {}).get(metadata.id or 0),
         )

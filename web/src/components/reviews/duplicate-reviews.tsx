@@ -79,6 +79,7 @@ const VERSION_I18N_KEY = exhaustiveRecord<DuplicateVersion>()({
 
 const VERSION_SOURCE_I18N_KEY = exhaustiveRecord<VersionSource>()({
   nfo: "duplicates.versionSource.nfo",
+  folder: "duplicates.versionSource.folder",
   filename: "duplicates.versionSource.filename",
   content_type: "duplicates.versionSource.content_type",
   none: "duplicates.versionSource.none",

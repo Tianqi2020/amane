@@ -318,8 +318,14 @@ class TestMediaFileRepo:
 
         yes = paths(await repo.list_media_files(uncensored=True, limit=None))
         no = paths(await repo.list_media_files(uncensored=False, limit=None))
-        assert yes == {"/v/HEYZO-1234.mp4", "/v/HEYZO-1235-U.mp4", "/v/MIDV-124-无码.mp4", "/v/PLAIN-1-无码.mp4"}
-        assert no == {"/v/MIDV-123.mp4", "/v/PLAIN-2.mp4"}
+        # 有码番号上的无码标记按破解, 不算无码.
+        assert yes == {"/v/HEYZO-1234.mp4", "/v/HEYZO-1235-U.mp4", "/v/PLAIN-1-无码.mp4"}
+        assert no == {"/v/MIDV-123.mp4", "/v/MIDV-124-无码.mp4", "/v/PLAIN-2.mp4"}
+        assert paths(await repo.list_media_files(mosaic=Mosaic.CRACKED, limit=None)) == {
+            "/v/HEYZO-1235-U.mp4",
+            "/v/MIDV-124-无码.mp4",
+        }
+        assert paths(await repo.list_media_files(mosaic=Mosaic.UNCENSORED, limit=None)) == {"/v/PLAIN-1-无码.mp4"}
         # 两侧互补: 没有一行同时落空 (mosaic 为空的行尤其容易被 NULL 语义漏掉)
         assert yes | no == paths(await repo.list_media_files(limit=None))
         assert yes & no == set()
@@ -1197,14 +1203,16 @@ class TestMetadataRepo:
         items, total = await repo.list_metadata(has_subtitle=True)
         assert total == 1
         assert items[0].number == "SUB-1"
-        # 无码: 条目类型为无码 (没有文件也命中), 或存在带无码标记的文件
+        # 无码: 条目类型为无码 (没有文件也命中), 或存在带无码标记的文件; 有码条目上的无码标记按破解
         items, total = await repo.list_metadata(uncensored=True, sort_by=MetadataSortField.NUMBER, order=SortOrder.ASC)
-        assert [m.number for m in items] == ["HEYZO-1234", "MIDV-002"]
+        assert [m.number for m in items] == ["HEYZO-1234"]
         items, total = await repo.list_metadata(uncensored=False, sort_by=MetadataSortField.NUMBER, order=SortOrder.ASC)
-        assert [m.number for m in items] == ["PLAIN-1", "SUB-1"]
+        assert [m.number for m in items] == ["MIDV-002", "PLAIN-1", "SUB-1"]
         items, total = await repo.list_metadata(content_type=ContentType.UNCENSORED)
         assert [m.number for m in items] == ["HEYZO-1234"]
         items, total = await repo.list_metadata(mosaic=Mosaic.UNCENSORED)
+        assert [m.number for m in items] == []
+        items, total = await repo.list_metadata(mosaic=Mosaic.CRACKED)
         assert [m.number for m in items] == ["MIDV-002"]
 
         summaries = await repo.summarize_media_by_metadata([sub, marked, uncensored, plain])
@@ -1213,7 +1221,8 @@ class TestMetadataRepo:
         assert summaries[uncensored.id].file_count == 0
         assert summaries[uncensored.id].phase.uncensored is True
         assert summaries[marked.id].phase.censored is True
-        assert summaries[marked.id].phase.uncensored is True
+        assert summaries[marked.id].phase.uncensored is False
+        assert summaries[marked.id].phase.mosaics == (Mosaic.CRACKED,)
         assert summaries[plain.id].phase.uncensored is False
 
     @pytest.mark.asyncio(loop_scope="function")

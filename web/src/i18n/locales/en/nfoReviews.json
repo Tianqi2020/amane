@@ -164,6 +164,7 @@
     },
     "versionSource": {
       "nfo": "NFO",
+      "folder": "Source folder",
       "filename": "File name",
       "content_type": "Item type",
       "none": "untagged"
@@ -614,11 +615,14 @@
     "totals": "{{pending}} films not organized = {{ready}} ready + {{held}} held back (a film can be in several groups, so group counts may add up to more)",
     "gate": {
       "identity": "Video identity unconfirmed",
+      "version_mismatch": "Version mismatch",
       "duplicate": "Duplicate number",
       "series_folder": "Series folder mismatch",
       "missing_fields": "Missing data for path template"
     },
     "folderVsSeries": "Folder “{{folder}}”, series “{{series}}”",
+    "folderVsName": "{{path}} — source folder says “{{folder}}”, file name says “{{name}}”",
+    "versionMismatchHint": "Organizing holds these files. Rename the file or change the source folder's version setting, then organize again.",
     "nonblockingHint": "Merging after organizing marks the NFO of {{films}} films as outdated: {{numbers}}",
     "nonblockingCount_one": "{{count}} spelling / same-person review that does not block organizing",
     "nonblockingCount_other": "{{count}} spelling / same-person reviews that do not block organizing",
