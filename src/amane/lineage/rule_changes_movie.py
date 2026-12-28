@@ -159,6 +159,7 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("unmask-school-restore", "2026-12-27T05:00:00Z", "", "打码还原: 涉及学段、年龄或长相的字与别的词一样按依据还原 (来源明文 → 词表唯一 → 同片证据 → 大模型 → 审核, 清单 A-33), 「幼」也按词表填; 撤回 unmask-review 里一律保留打码的那部分"),
     ("nfo-tags-unused", "2026-12-27T22:00:00Z", "", "旧 NFO 的标签一概不用 (清单 A-41), 含生成型标签和拼坏的 X·4P 拆出来的: 网上没有标签就留空, 库里取自旧 NFO 的标签撤下"),
     ("mgstage-version-a08", "2026-12-27T22:00:00Z", "", "MGSTAGE 版本 (文件时长只贴合 MGSTAGE 商品): 片名与导演先看 MGSTAGE、再片商官网, 发售日看 DMM / MGSTAGE (清单 A-08)"),
+    ("disc-before-streaming", "2026-12-28T21:30:00Z", "", "身份核对: 只有实体发售日的站比只有配信日的站早时, 日期记中性 (VDD-002 的 DVD 页不再被整份排除)"),
 )
 # fmt: on
 
@@ -235,6 +236,7 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "unmask-school-restore",
         "nfo-tags-unused",
         "mgstage-version-a08",
+        "disc-before-streaming",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.

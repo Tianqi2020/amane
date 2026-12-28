@@ -220,6 +220,10 @@ class SiteView:
 
     site: str
     dates: tuple[date, ...] = ()
+    physical_dates: tuple[date, ...] = ()
+    """(fork) ``dates`` 里站点声明为实体发售日 (``release_physical``) 的."""
+    digital_dates: tuple[date, ...] = ()
+    """(fork) ``dates`` 里站点声明为配信日 (``release_digital``) 的."""
     runtime: int | None = None
     actors: frozenset[str] = frozenset()
     male_actors: frozenset[str] = frozenset()
@@ -286,6 +290,8 @@ def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteV
             site,
             {
                 "dates": [],
+                "physical": [],
+                "digital": [],
                 "runtime": None,
                 "actors": {},
                 "males": set(),
@@ -301,6 +307,10 @@ def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteV
             parsed = parse_date(value)
             if parsed is not None and parsed not in acc["dates"]:
                 acc["dates"].append(parsed)
+        for kind, value in (("physical", meta.release_physical), ("digital", meta.release_digital)):
+            parsed = parse_date(value)
+            if parsed is not None and parsed not in acc[kind]:
+                acc[kind].append(parsed)
         if acc["release_text"] is None:
             acc["release_text"] = meta.release_physical or meta.release_digital or meta.release
         if acc["runtime"] is None and meta.runtime:
@@ -330,6 +340,8 @@ def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteV
             SiteView(
                 site=site,
                 dates=tuple(acc["dates"]),
+                physical_dates=tuple(acc["physical"]),
+                digital_dates=tuple(acc["digital"]),
                 runtime=acc["runtime"],
                 actors=frozenset(key for key in acc["actors"] if key),
                 male_actors=frozenset(key for key in acc["males"] if key),
@@ -389,8 +401,27 @@ def _compare_dates(a: SiteView, b: SiteView) -> bool | None:
     if min(gaps) <= DATE_AGREE_DAYS:
         return True
     if min(gaps) > DATE_CONFLICT_DAYS:
-        return False
+        return None if _disc_before_streaming(a, b) or _disc_before_streaming(b, a) else False
     return None
+
+
+def _disc_before_streaming(disc: SiteView, stream: SiteView) -> bool:
+    """(fork, Q297) ``stream`` 只有配信日, ``disc`` 只有实体发售日且更早: 两个日期说的不是一件事 (老片的 DVD 先出、几个月到几年后才配信),
+    日期这一维记中性. 反过来 (实体日晚于配信日) 不放宽: 那可能是再版或同号的另一部片. 站点没声明种类的 ``release`` 不算实体发售日."""
+    if not disc.physical_dates or disc.digital_dates or not stream.digital_dates or stream.physical_dates:
+        return False
+    if set(stream.dates) != set(stream.digital_dates):
+        return False
+    return min(disc.physical_dates) < min(stream.digital_dates)
+
+
+def disc_date_relaxed(views: Sequence[SiteView]) -> bool:
+    """(fork, Q297) 这几站里有没有一对靠 ``_disc_before_streaming`` 才不记日期冲突 (规则登记挑受影响的片用)."""
+    return any(
+        _disc_before_streaming(a, b) and min(abs((x - y).days) for x in a.dates for y in b.dates) > DATE_CONFLICT_DAYS
+        for a in views
+        for b in views
+    )
 
 
 def _compare_runtime(a: SiteView, b: SiteView) -> bool | None:
@@ -1418,6 +1449,8 @@ def view_dims(view: SiteView) -> dict[str, Any]:
     """一个站内容的比对维度 (日期、片长、演员比对键与原名、标题核与全文): 放行记录存它, 之后用 ``compare_views`` 判内容有没有换成别的片."""
     return {
         "dates": sorted(d.isoformat() for d in view.dates),
+        "physical_dates": sorted(d.isoformat() for d in view.physical_dates),
+        "digital_dates": sorted(d.isoformat() for d in view.digital_dates),
         "runtime": view.runtime,
         "actors": sorted(view.actors),
         "males": sorted(view.male_actors),
@@ -1437,6 +1470,8 @@ def view_from_dims(site: str, dims: Mapping[str, Any]) -> SiteView:
     return SiteView(
         site=site,
         dates=tuple(date.fromisoformat(d) for d in dims.get("dates", ())),
+        physical_dates=tuple(date.fromisoformat(d) for d in dims.get("physical_dates", ())),
+        digital_dates=tuple(date.fromisoformat(d) for d in dims.get("digital_dates", ())),
         runtime=dims.get("runtime"),
         actors=frozenset(dims.get("actors", ())),
         male_actors=frozenset(dims.get("males", ())),

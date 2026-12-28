@@ -499,3 +499,25 @@ def test_authority_with_three_agreeing_dimensions_and_one_conflict_is_corroborat
     assert corroborated(PairComparison("a", "b", (D.ACTORS, D.DATE), (D.RUNTIME,)))
     assert not corroborated(PairComparison("a", "b", (D.DATE, D.RUNTIME), (D.ACTORS,)))  # 撞尾号的另一部片
     assert not corroborated(PairComparison("a", "b", (D.DATE, D.RUNTIME, D.TITLE), (D.ACTORS, D.MAKER)))
+
+
+@pytest.mark.parametrize(
+    ("disc", "stream", "conflict"),
+    [
+        # (fork, Q297, VDD-002) 只有 DVD 发售日对只有配信日, DVD 更早: 日期记中性
+        ({"release_physical": "2006-07-05"}, {"release_digital": "2007-03-21"}, False),
+        # 反过来 (实体日晚于配信日) 照记冲突
+        ({"release_physical": "2008-07-05"}, {"release_digital": "2007-03-21"}, True),
+        # 站点没声明种类的 release 不算实体发售日
+        ({"release": "2006-07-05"}, {"release_digital": "2007-03-21"}, True),
+        # 实体日与配信日同一天的站不算「只有配信日」
+        ({"release_physical": "2006-07-05"}, {"release_digital": "2007-03-21", "release_physical": "2007-03-21"}, True),
+    ],
+)
+def test_disc_date_before_streaming_date_is_neutral(
+    disc: dict[str, str], stream: dict[str, str], conflict: bool
+) -> None:
+    views = build_views([("dmm", _meta("VDD-002", **disc)), ("r18dev", _meta("VDD-002", **stream))])
+    for a, b in (views, views[::-1]):
+        assert (Dimension.DATE in compare_views(a, b).conflict) is conflict
+        assert Dimension.DATE not in compare_views(a, b).agree

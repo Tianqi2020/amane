@@ -66,5 +66,6 @@ FACET_RULES: tuple[tuple[str, str, str, str, tuple[str, ...]], ...] = (
     ("F1226-bonus-disc", "2026-12-26T05:44:00Z", "", "系列清单: 附赠总集编碟的两碟装不再因赠品写法判成合集", ("series_reclassify",)),
     ("F1226-all-new", "2026-12-26T11:00:00Z", "", "系列清单: 写明全部新拍撮り下ろし的不再因「N枚組」判成合集", ("series_reclassify",)),
     ("F1226-series-kinds-ja", "2026-12-26T14:00:00Z", "", "系列清单: 补认日文合集写法 (卷号精选、N時間、超长成套收录); 同一字母段只凭片长的不再定为重发", ("series_reclassify",)),
+    ("Q297-series-edition-dates", "2026-12-28T21:30:00Z", "", "系列清单: 正片与 DOD / BOD / AI 等版本作品的官方发售日分开取, 算不出的旧值清掉", ("series_reclassify",)),
 )
 # fmt: on

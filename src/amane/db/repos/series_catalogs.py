@@ -1138,7 +1138,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
         return changed, sorted(catalogs)
 
     async def save_series_work_facts(self, facts: Sequence[WorkFact]) -> None:
-        """(fork) 官方资料库的资料: 片长覆盖, 发售日与演员只补空的, 实体发售日另存."""
+        """(fork) 官方资料库的资料: 片长覆盖, 发售日与演员只补空的, 实体发售日另存 (以这次算出的为准, 可清空旧值)."""
         if not facts:
             return
         async with self._write_session() as session:
@@ -1148,7 +1148,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 if row is None:
                     continue
                 row.release = row.release or fact.release
-                row.official_release = fact.official_release or row.official_release
+                row.official_release = fact.official_release
                 row.actors = row.actors or fact.actors
                 row.runtime_mins = fact.runtime_mins or row.runtime_mins
                 session.add(row)
