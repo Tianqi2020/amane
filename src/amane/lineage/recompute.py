@@ -28,6 +28,7 @@ from ..aggregate.barred import withdrawal_detail, withdrawn_images
 from ..aggregate.content_retype import retyped
 from ..aggregate.identity import NO_POSITIVE_DIMENSION, is_legacy_mark
 from ..aggregate.rating import compute_rating, score_counts_from_raw
+from ..aggregate.reconcile import NFO_NEVER_FIELDS
 from ..aggregate.stale import IDENTITY_MARK, STALE_MARK
 from ..aggregate.unmask import UnmaskMethod, UnmaskStatus, wildcard_equal
 from ..enums import MetadataField
@@ -316,10 +317,10 @@ def _reparsed_out(
 
 
 def _nfo_dropped(stored: Metadata, name: str, candidate: Any) -> dict[str, bool]:
-    """(fork) 候选是空、库里这个值取自旧 NFO: 返回 ``{"nfo_dropped": True}``, 自动重跑采用时照常撤下 (清单 A-17 / A-41).
-    网上一个来源都找不到的片, 刮削本来就保持库里值 (``handlers.scrape``), 不会走到这里."""
+    """(fork) 候选是空、``name`` 是不取旧 NFO 的字段 (``NFO_NEVER_FIELDS``: 标签、系列)、库里这个值取自旧 NFO: 返回 ``{"nfo_dropped": True}``,
+    自动重跑采用时照常撤下 (清单 A-41). 别的字段不标: 旧 NFO 的值按字段兜底 (清单 A-16), 不能当可撤的值清掉."""
     source = str((stored.field_sources or {}).get(name) or "")
-    if candidate not in (None, "", [], {}) or source.split(":", 1)[0] != LEGACY_SOURCE:
+    if name not in NFO_NEVER_FIELDS or candidate not in (None, "", [], {}) or source.split(":", 1)[0] != LEGACY_SOURCE:
         return {}
     return {"nfo_dropped": True}
 

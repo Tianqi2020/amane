@@ -45,7 +45,7 @@ NFO_ONLINE_EMPTY_FIELDS: frozenset[MetadataField] = frozenset(MetadataField)
 """(fork) 网上有这部片 (``online`` 不为 None, 有任何一个网上来源) 时不拿旧 NFO 补的字段: 全部字段 (用户 2026-12-19 定: 旧 NFO 不是可信来源,
 有网上来源时绝不用它供值; 简介、标题等网上全空时聚合结果留空, 不退回旧 NFO 的机翻 / 旧值). 页面上空着就是没有 (DMM / r18dev 对无厂牌、无导演的片留空).
 网上一个来源都没有时按 ``NFO_ONLY`` 比对. 已有条目: 这次只拿得到旧 NFO 的值时不覆盖库里现值 (``handlers.scrape._legacy_nfo_fields``); 网上来源一个都没给值
-的字段保持库里现值 (``_unsupplied_kept_fields``), 但库里的值本身取自旧 NFO 而网上找得到这部片时不保持 (清单 A-17). 新建条目没有现值, 这些字段留空."""
+的字段保持库里现值 (``_unsupplied_kept_fields``), 库里的值取自旧 NFO 的也照样保持 (清单 A-16 按字段兜底; ``NFO_NEVER_FIELDS`` 除外). 新建条目没有现值, 这些字段留空."""
 
 LIST_FIELDS: frozenset[MetadataField] = frozenset({MetadataField.ACTORS, MetadataField.TAGS, MetadataField.DIRECTORS})
 

@@ -792,6 +792,5 @@ async def test_nfo_sourced_tags_are_the_only_ones_recomputed(
     lineage, sources = layers
     old = await repo.upsert_metadata(number="ZZT-001", tags=["剧情"], field_sources={"tags": "local_nfo"})
     await repo.upsert_metadata(number="ZZT-002", tags=["剧情"], field_sources={"tags": "r18dev:jp"})
+    await repo.upsert_metadata(number="ZZT-003", plot="旧", field_sources={"plot": "local_nfo"})
     assert await movie_targets(["nfo-tags-unused"], repo, lineage, sources) == {old.id}
-    plot = await repo.upsert_metadata(number="ZZT-003", plot="旧", field_sources={"plot": "local_nfo"})
-    assert await movie_targets(["nfo-values-web-found"], repo, lineage, sources) == {old.id, plot.id}
