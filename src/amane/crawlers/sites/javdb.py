@@ -11,7 +11,7 @@ from ..login_form import LoginForm
 from ..login_probe import SUSPENDED_MARKERS, SUSPENDED_UNTIL_PATTERN, LoginProbe
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
 from ..parsing import extract_all_texts, extract_text, parse_western_number, select_number_index
-from ..series_page import wants_series_page
+from ..series_page import note_series_page_failure, wants_series_page
 
 logger = structlog.get_logger(__name__)
 
@@ -290,6 +290,7 @@ class JavDBCrawler(Crawler):
             reject_login_page(html, url=url)
         except SourceError as exc:
             logger.warning("series page unavailable", url=url, error=str(exc))
+            note_series_page_failure(SiteName.JAVDB.value, exc)
             return []
         works: dict[str, str] = {}
         for item in html.xpath("//a[@class='box']"):

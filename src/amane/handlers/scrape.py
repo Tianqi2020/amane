@@ -209,7 +209,7 @@ from ..media.resource_store import (
     track_local_failures,  # (fork)
     unscaled_size,
 )
-from ..net.errors import FailureReason
+from ..net.errors import FailureReason, SourceError
 from ..net.site_session import backfill_share_scope  # (fork)
 from ..observability import current
 from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
@@ -934,10 +934,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             return found.needs_series_page(series, number)
 
         wanted_page = None if census is None else partial(_wanted_page, census)
+        series_page_failed: dict[str, SourceError] = {}
 
         async def _aggregate(rejudge: bool, *, void_witness: bool = False) -> AggregateResult:
             with (
-                series_page_wanted(wanted_page),  # (fork) 清单 A-21
+                series_page_wanted(wanted_page, series_page_failed),  # (fork) 清单 A-21
                 cache_only_sites(
                     [str(name) for name in (*crawlers, *rescue_crawlers) if str(name) not in only] if limited else ()
                 ),
@@ -2026,7 +2027,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 report=result.rescue_report,
                 skip_reasons=result.skip_reasons,
             )
-        found = site_failures.classify(current().site_outcomes(), skip=result.rescue_sources)  # (fork)
+        found = site_failures.classify(  # (fork) 系列页没取到的站同样算进单站重试
+            [*current().site_outcomes(), *site_failures.page_failures(series_page_failed)], skip=result.rescue_sources
+        )
         missing = (  # (fork) 图片来源给了地址、最终没下到: 记问题, 网络类的过一会只重做图片
             await image_missing.find_missing(
                 self._resource_store,

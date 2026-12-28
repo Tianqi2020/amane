@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from ..net.anon_wall import SKIP_DETAILS_ALL
-from ..net.errors import FailureReason
+from ..net.errors import FailureReason, SourceError
 from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
 from ..transient import NETWORK_SITE_REASONS
 from .models import ActorScrapePayload, CacheKind, ScrapePayload
@@ -96,6 +96,20 @@ def classify(outcomes: Sequence[SiteOutcomeRecord], skip: Collection[str] = ()) 
             if row.reason is not None and row.reason not in _MISSING:
                 found.refused[row.site] = _refusal(row)
     return found
+
+
+def page_failures(failed: Mapping[str, SourceError]) -> list[SiteOutcomeRecord]:
+    """(fork) 影片页取到、同站另一页 (系列页) 没取到: 记成一条该站的失败交给 ``classify``, 与影片页失败同一套判法."""
+    return [
+        SiteOutcomeRecord(
+            site=site,
+            outcome=SiteOutcomeKind.FAILED,
+            reason=error.reason,
+            http_status=error.http_status,
+            detail=error.detail,
+        )
+        for site, error in failed.items()
+    ]
 
 
 def _refusal(row: SiteOutcomeRecord) -> str:
