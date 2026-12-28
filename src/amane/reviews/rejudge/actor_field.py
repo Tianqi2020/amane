@@ -44,6 +44,7 @@ from ...aggregate.birthday_precision import PlaceholderTable
 from ...aggregate.birthday_slip import slipped_placeholders
 from ...crawlers.actor import ActorMetadata
 from ...db.actor_person import locked_fields_of
+from ...db.alias_films import ALIAS_REVIEW_PREFIX
 from ...db.models import ActorFieldReview, ActorFieldReviewKind, ActorFieldReviewStatus
 from ...db.repos.actor_field_reviews import (
     AUTO_MAJORITY,
@@ -158,6 +159,8 @@ class ActorFieldRejudger(RowRejudger):
             outcome, reason, detail = RejudgeOutcome.KEEP, "站点结果仍在, 离线无法重判取值", {}
             if actor is None:
                 reason = "演员已不存在"
+            elif row.field.startswith(ALIAS_REVIEW_PREFIX):  # (fork) 按别名认的片: 要人定, 或等资料刮削改认后结案
+                reason = "这几部片是不是她的要人定"
             else:
                 if row.kind is ActorFieldReviewKind.CONFLICT:
                     restored = await self._repo.restored_actor_values(row.actor_id)

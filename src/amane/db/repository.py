@@ -32,6 +32,7 @@ class Repository(
     repos.ActorTrustRepoMixin,  # (fork) 须在它继承的 ActorFieldReviewsRepoMixin 之前
     repos.ActorSplitRepoMixin,  # (fork) 同上
     repos.ActorUnmergeRepoMixin,  # (fork) 须在它继承的 FacetDedupReviewsRepoMixin 之前
+    repos.AliasReassignRepoMixin,  # (fork) 同上
     repos.InlineTasksRepoMixin,  # (fork) 须在 TasksRepoMixin 之前 (它的子类)
     repos.ActorFieldReviewsRepoMixin,
     repos.ActorOverviewRepoMixin,

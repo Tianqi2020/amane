@@ -532,6 +532,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
         affected_only=True,
     ),
+    RuleChange(
+        id="actor-alias-scope",
+        title="带适用范围的别名不单凭它认人; 只靠别名认来、本人作品表没有而另有同名的一位的片改认给那一位",
+        effective_at=datetime(2026, 12, 27, 12, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,

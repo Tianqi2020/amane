@@ -36,6 +36,8 @@ SITES: dict[tuple[str, str], tuple[int, str]] = {
     ("db/repos/actor_protections.py", "return_actor_protections"): (1, OTHER),
     ("db/repos/actor_split.py", "revert_split_in_session"): (2, RECORDS),
     ("db/repos/actor_split.py", "split_actor"): (3, OTHER),
+    ("db/repos/alias_reassign.py", "apply_alias_reassign"): (2, OTHER),
+    ("db/repos/alias_reassign.py", "revert_alias_films_in_session"): (2, OTHER),
     ("db/repos/actor_trust.py", "untrust_actor_site"): (1, OTHER),
     ("db/repos/actor_unmerge.py", "_move_film"): (1, OTHER),
     ("db/repos/agent.py", "delete_agent_session"): (2, OTHER),

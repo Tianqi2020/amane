@@ -769,6 +769,9 @@ async def _stranded_film_targets(repo: Repository, actor_ids: Sequence[int]) -> 
 async def _split_actor_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """(fork) 拆分过的两位名下的片 (含没有官方编号、没跟着搬的): 按拆开后的条目重算署名."""
     return await repo.films_of_split_actors()
+async def _alias_holders(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 名下有只靠别名认来、按现行规则不是她的片的 (``aggregate/alias_scope.py``)."""
+    return await repo.alias_reassign_candidates(actor_ids)
 
 
 MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]] = {
@@ -809,6 +812,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-generic-chain": _generic_name_chains,
     "actor-cast-miscredit": _miscredited_names,
     "actor-borrowed-name": _borrowed_name_pages,
+    "actor-alias-scope": _alias_holders,
     "actor-page-own-rows": _outdated_own_rows,
     "actor-xslist-works": _xslist_works_pages,
     "actor-dmm-id-signed": _signed_dmm_id_pages,
