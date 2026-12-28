@@ -192,11 +192,11 @@ async def test_forced_change_syncs_only_what_the_step_would_write_to_nfo(repo: R
 async def test_tag_rename_does_not_scan_every_film_for_locks(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
     locked = await _locked_tag_film(repo, "AAA-001", ["甲"])
     await _locked_tag_film(repo, "AAA-002", ["别的"])
-    asked: list[object] = []
+    asked: list[list[int] | None] = []
     real = tag_translations.user_locked_facets
 
     async def spy(session, ids=None):
-        asked.append(ids)
+        asked.append(None if ids is None else list(ids))
         return await real(session, ids)
 
     monkeypatch.setattr(tag_translations, "user_locked_facets", spy)
@@ -205,4 +205,4 @@ async def test_tag_rename_does_not_scan_every_film_for_locks(repo: Repository, m
     await repo.move_library_tag("甲", "甲新", keep_rules=False, skipped=skipped)
 
     assert skipped == {locked}
-    assert asked and all(ids is not None and list(ids) == [locked] for ids in asked)
+    assert asked and all(ids == [locked] for ids in asked)
