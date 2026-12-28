@@ -992,6 +992,18 @@
     "openReviews": "Open \"Duplicate names\" in Review",
     "settingsHint": "Auto-merge, NFO sync after merging and other options"
   },
+  "lockedPending": {
+    "open": "Locked, unchanged {{total}}",
+    "title": "Films left unchanged because the field is locked",
+    "intro": "You locked this field on these films, so renames, merges, aliases and de-duplication skipped them. They change only after you confirm; the lock stays.",
+    "all": "Select all",
+    "number": "Number",
+    "before": "Now",
+    "after": "Would become",
+    "removed": "(removed)",
+    "apply": "Force change {{total}}",
+    "done": "Changed {{changed}}; {{skipped}} skipped because the value had changed"
+  },
   "facetNames": {
     "open": "Studio / label names",
     "title": "Unify studio / label names",

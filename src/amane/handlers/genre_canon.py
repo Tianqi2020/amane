@@ -561,7 +561,7 @@ class GenreCanonicalizeHandler(TaskHandler[GenreCanonicalizePayload, GenreCanoni
             result.seeded = await self._repo.seed_genre_mappings(load_seed())
 
         await self.report_progress(0, 3, "读取影片标签")
-        # 标签规范化不受 tags 锁限制、也不改锁 (锁只挡刮削覆盖).
+        # (fork) 用户锁住标签的片由 ``set_film_tags`` 跳过 (A-18); 程序加的锁只挡刮削覆盖.
         films = await self._scope(payload)
         for film in films:
             await service.learn(film.genre_codes, film.number)

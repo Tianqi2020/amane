@@ -51,6 +51,7 @@ from .image_reviews import (
 from .javlibrary_sync import JavlibrarySyncRepoMixin, LedgerEntry, LibrarySyncView, WantedRow  # (fork)
 from .libraries import LibrariesRepoMixin
 from .localized_names import ActorNameEvidence, LocalizedNamesRepoMixin  # (fork)
+from .locked_pending import LockedPendingRepoMixin  # (fork)
 from .media import MediaRepoMixin
 from .metadata import MetadataRepoMixin
 from .nfo_reviews import NfoReviewRow, NfoReviewsRepoMixin, ReadjudicateFile, TagReviewCandidates
@@ -169,6 +170,7 @@ __all__ = [
     "LinkPruneReport",
     "LinkRow",
     "LocalizedNamesRepoMixin",  # (fork)
+    "LockedPendingRepoMixin",
     "MediaRepoMixin",
     "MetadataRepoMixin",
     "NfoReviewRow",
