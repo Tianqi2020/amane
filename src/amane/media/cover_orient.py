@@ -294,7 +294,8 @@ def arrange_cover(
 
     有横图: 提到最前, 先提不在 ``thumb_barred`` 里的, 没有才提里面的. 没有横图: 竖图退出封套候选,
     海报取封套与海报候选里最大的竖图 (``pick_portrait``), 其余海报候选里的小竖图去掉.
-    ``placeholders`` (下到过、认出是占位图的, ``placeholder_urls``) 这时也退出封套候选: 它们不是封套, 留着会被当封套显示.
+    ``placeholders`` (下到过、认出是占位图的 ``placeholder_urls``, 和判定不采用的 ``ResourceStore.not_adopted``) 这时也退出封套候选:
+    它们不是封套, 留着会被当封套显示. 一时没下到的不在其中, 照旧留着等重试.
     这里收到的宣传横幅 (``is_promo_banner``) 先从封套候选里去掉 (调用方只在首张需要重排时才进来)."""
     if any(is_promo_banner(u, sizes.get(u)) for u in thumbs):
         real = [u for u in thumbs if not is_promo_banner(u, sizes.get(u))]

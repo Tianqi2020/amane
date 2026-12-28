@@ -58,6 +58,8 @@ class GenreNameResponse(BaseModel):
     """库里换了名字的标签 (旧名), 没有换为空."""
     changed_metadata: int = 0
     """库里被改写标签的影片数 (只改库, 不写 NFO)."""
+    locked_skipped: int = 0
+    """(fork) 用户锁住标签而没改的影片数 (在标签分类页「锁住未改」里)."""
 
 
 class GenreReviewItem(BaseModel):

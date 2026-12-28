@@ -488,6 +488,7 @@
       "twinList": "孪生牌子 (名字比对键争用、dvd_id 重合够多, 并成一个) {{value}} 个:",
       "fallbackList": "显示名退位的牌子 (想用的名字被别的牌子占着, 改用下一个写法) {{value}} 个:",
       "rulesStamped": "补上导入时间的规则 {{value}}",
+      "keptJapanese": "保留日文 {{value}} 个 (没有可用英文名, 不含在未映射数里, 清单里一并列出)",
       "revertedSkipCount": "撤回过而跳过的牌子 {{value}}",
       "displayChangeList": "显示名和上次不一样 (或想换而保持) 的牌子 {{value}} 个:",
       "displayHeld": "票数最多的写法是 {{leader}}, 没超过 2/3 或不足 3 部, 保持原显示名",
@@ -506,7 +507,9 @@
       "byFilmConflictSuspect": "【规则牌子可能有误: 别家 {{others}} 部 / 本家 {{own}} 部】",
       "sideEvidenceList": "旁证不一致 {{value}} 条 (不是取值站的快照里写着这个名字、而 r18dev 说属于别的牌子; 不挡规则, 点开查看)",
       "sideEvidenceItem": "{{name}} → {{target}}: {{site}} 的快照有 {{films}} 部片写着这个名字",
-      "revertChangedSince": "这些片之后被别的程序或用户改过, 保持现状 (番号: 现在 (当时写入 → 前值)):"
+      "revertChangedSince": "这些片之后被别的程序或用户改过, 保持现状 (番号: 现在 (当时写入 → 前值)):",
+      "revertLocked": "因锁未撤回 {{value}}",
+      "revertLockedList": "这些片的字段被你锁住, 没有撤回 (番号: 现在 → 前值); 在分类页「锁住未改」里确认后可强改:"
     },
     "tagRepair": {
       "translationsDeleted": "删除译名 {{value}}",
@@ -846,7 +849,8 @@
       "failed": "失败 {{value}}",
       "truncated": "只列出了前 500 条, 其余只计数.",
       "internalWritten": "缓存包 {{value}}"
-    }
+    },
+    "lockedSkipped": "因锁跳过 {{value}}"
   },
   "status": {
     "queued": "排队中",

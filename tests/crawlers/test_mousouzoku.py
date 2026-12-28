@@ -101,10 +101,37 @@ async def test_http_404_error_is_a_miss_but_other_errors_propagate() -> None:
 
 
 @pytest.mark.asyncio
-async def test_page_without_work_block_returns_none() -> None:
-    crawler, _ = _crawler(200, "<html><body><p>404</p></body></html>")
+async def test_direct_200_site_404_page_is_a_miss() -> None:
+    crawler, _ = _crawler(200, '<html><body><section class="sect-404">404</section></body></html>')
 
     assert await crawler.fetch(SearchQuery(number="DPMX-001")) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "page",
+    [
+        "<html><body><h1>ただいまメンテナンス中です</h1></body></html>",
+        "<html><body><p>18歳以上ですか?</p></body></html>",
+        '<html><body><div class="bx-info"></div></body></html>',
+    ],
+)
+async def test_direct_200_without_title_is_retryable_not_a_miss(page: str) -> None:
+    crawler, _ = _crawler(200, page)
+
+    with pytest.raises(SourceError) as info:
+        await crawler.fetch(SearchQuery(number="DPMX-001"))
+    assert info.value.reason is FailureReason.PARSE_ERROR
+
+
+@pytest.mark.asyncio
+async def test_redirect_elsewhere_is_retryable_not_a_miss() -> None:
+    crawler, web = _crawler(302)
+    web.request.return_value.headers = {"Location": "https://www.mousouzoku-av.com/maintenance.html"}
+
+    with pytest.raises(SourceError) as info:
+        await crawler.fetch(SearchQuery(number="DPMX-001"))
+    assert info.value.reason is FailureReason.PARSE_ERROR
 
 
 @pytest.mark.asyncio

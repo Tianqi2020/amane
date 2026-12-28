@@ -76,18 +76,19 @@ class AuroraCrawler(Crawler):
     async def _confirm_age(self) -> None:
         """两次请求入口: 第一次领会话, 第二次带着它换取确认. 只在 ``_get_html`` 的锁内调用."""
         for _ in range(_AGE_GATE_ATTEMPTS):
-            await self.client.get_text(f"{self.base_url}/-/index/p/answer_yes=1/")
+            # (fork) 经 get_html: 被 Cloudflare 质询时转浏览器 / 过盾 (浏览器里领不到会话时停在确认页, 按年龄确认失败上报).
+            await self.client.get_html(f"{self.base_url}/-/index/p/answer_yes=1/", age_check=False)
         self._confirmed = True
 
     async def _get_html(self, url: str) -> str:
         async with self._lock:
             if not self._confirmed:
                 await self._confirm_age()
-            text = await self.client.get_text(url)
+            text = await self.client.get_html(url, age_check=False)  # (fork) 确认页由本站按标题自己认
             if not _is_age_gate(text):
                 return text
             await self._confirm_age()
-            retry = await self.client.get_text(url)
+            retry = await self.client.get_html(url, age_check=False)
             if not _is_age_gate(retry):
                 return retry
             raise SourceError(FailureReason.AGE_VERIFICATION, url=url, detail="年龄确认会话未被站点接受")

@@ -11,9 +11,14 @@
 3. 测试模式开着 (含关了但账本里还有可撤回记录) 时不清 (``PurgeRefused``; 预览 ``blocked="test_mode"``). 清重复页面记录不受此限: 删的是内容完全相同的行, 与库里的文件和撤回无关.
 
 一并清的: 这些快照自己的 ``snapshot_seen`` 与 ``page_fetches``; 之后不再被任何 ``page_fetches`` / ``snapshots.page_shas`` /
-``snapshot_seen.page_shas`` / ``fetch_attempts.page_shas`` 引用的原文 (``raw-pages.db``). ``fetch_attempts`` 本身不清.
-(fork) 「搜不到」留下的搜索页: 同一对象同一站之后又有更新的「搜不到」、且那次尝试早于保留期分界时, 它的**搜索页** (``is_search_url``) 页面记录
-一并清, 不再算引用; 同一次尝试里的详情页记录照旧保留.
+``snapshot_seen.page_shas`` 引用的原文 (``raw-pages.db``). ``fetch_attempts`` 本身不清.
+(fork) ``fetch_attempts.page_shas`` 本身不算引用: 尝试取过的页面每页都有一条 ``page_fetches`` (``attempt_id``), 认页面记录; 尝试行不改,
+清掉页面记录后它还列着哈希, 若照它算, 多次尝试共用的正文分几轮清完页面记录后就永远删不掉.
+(fork) 「搜不到」留下的搜索页: 有自己的保留期 ``sources.miss_page_retention_days`` (默认 30 天, 0 = 不单独设, 沿用上面的保留期且不单独自动清).
+条件全部满足才清: 页面是「搜不到」(``outcome = miss``) 尝试的**搜索页** (``is_search_url``) 记录; 那次尝试早于这一类的分界时刻; 同一对象同一站之后又有
+更新的「搜不到」, 且那次**用同一个网址**取到并存下了正文的页面 (最新的一份永不清); 不是保留期内刚还原的. 同一次尝试里的详情页记录照旧保留,
+``fetch_attempts`` 行 (含 ``page_shas``) 一个字不改. 设置不为 0 时这一类每天自动清一次 (``purge_miss_pages``, 不看 ``auto_purge``,
+只删这类页面记录和随之无人引用的原文, 不碰快照、下载记录和别的孤儿原文; ``purge_log.scope = miss_pages``), 同样先打回收包、测试模式下不清.
 ``resource_fetches`` 同理按 (网址, 方法): 每个网址最新的一条 GET、最新的一条 HEAD 和最新的一条 PEEK (读尺寸, 当前行) 永不清 (``purge_scope = all`` 也不例外), 其余被取代、且取代时间早于保留期的旧行
 进回收包一并清 (``purge_log.resource_fetches`` 记条数; 它不引用原文, 第二层也不引用它, 所以没有「在用」判断).
 ``purged_snapshots`` 每份被清的快照一行, ``purge_log`` 每次动作一行 (``purge`` / ``dedupe`` / ``restore`` / ``expire``), 都只追加.
@@ -104,6 +109,8 @@ _PACKAGED_ACTIONS = (ACTION_PURGE, ACTION_DEDUPE)
 DECIDED_USER = "user"
 DECIDED_AUTO = "auto"
 BLOCKED_TEST_MODE = "test_mode"
+SCOPE_MISS_PAGES = "miss_pages"
+"""(fork) ``purge_log.scope``: 只清「搜不到」旧搜索页的那种清理."""
 
 ROW_TABLES = (SNAPSHOTS, SNAPSHOT_SEEN, PAGE_FETCHES, RESOURCE_FETCHES)
 """进回收包的表 (按依赖顺序: 还原时先快照, 后指向它的行)."""
@@ -167,7 +174,7 @@ class PurgeExpectation(BaseModel):
     snapshots: int = Field(ge=0, description="预览返回的 ``snapshots``")
     resource_fetches: int = Field(ge=0, description="预览返回的 ``resource_fetches``")
     ids_digest: str = Field(
-        description="预览返回的 ``ids_digest``: 待删快照 id 与下载记录 id 集合的 sha256; 确认时按同一分界时刻重算再比一次, 对不上 409 (条数一样但换了一批行也能发现)"
+        description="预览返回的 ``ids_digest``: 待删快照 id、下载记录 id 与旧「搜不到」搜索页记录 id 集合的 sha256; 确认时按同一分界时刻重算再比一次, 对不上 409 (条数一样但换了一批行也能发现)"
     )
     retention_days: int = Field(
         ge=1, description="预览返回的 ``retention_days``: 清理记录里记预览时的保留期, 与分界时刻一致"
@@ -196,7 +203,7 @@ class PurgeReport(BaseModel):
     archive_bytes: int | None = None
     ids_digest: str | None = Field(
         default=None,
-        description="待删快照 id 与下载记录 id 集合的 sha256 (预览给出, 确认请求带回; 确认时重算对不上就 409)",
+        description="待删快照 id、下载记录 id 与旧「搜不到」搜索页记录 id 集合的 sha256 (预览给出, 确认请求带回; 确认时重算对不上就 409)",
     )
     pages_leftover: int = Field(default=0, description="行已删但原文没删成的条数 (原文留在原文库, 回收包里也有)")
     orphan_pages: int = Field(
@@ -346,6 +353,7 @@ class _Plan:
         self.snapshot_shas: set[str] = set()
         self.seen_ids: list[int] = []
         self.page_fetch_ids: list[int] = []
+        self.miss_page_ids: list[int] = []  # (fork) ``page_fetch_ids`` 里旧「搜不到」搜索页那部分
         self.resource_fetch_ids: list[int] = []
         self.page_shas: list[str] = []
         self.orphan_pages = 0
@@ -360,9 +368,13 @@ class _Plan:
         return self.snapshot_bytes + self.page_bytes
 
     def ids_digest(self) -> str:
-        """待删快照 id 与下载记录 id 集合 (排序后) 的 sha256: 确认请求靠它发现「条数没变、行换了一批」."""
+        """待删快照 id、下载记录 id 与旧搜索页记录 id 集合 (排序后) 的 sha256: 确认请求靠它发现「条数没变、行换了一批」."""
         blob = json.dumps(
-            {"snapshots": sorted(self.snapshot_ids), "resource_fetches": sorted(self.resource_fetch_ids)},
+            {
+                "snapshots": sorted(self.snapshot_ids),
+                "resource_fetches": sorted(self.resource_fetch_ids),
+                "miss_pages": sorted(self.miss_page_ids),  # (fork) 它们不随快照走, 单独核对
+            },
             separators=(",", ":"),
         )
         return hashlib.sha256(blob.encode("ascii")).hexdigest()
@@ -388,6 +400,7 @@ class SourcesPurger:
         self._test_mode_active = test_mode_active
         self._clock = clock or (lambda: datetime.now(UTC))
         self._last_auto: datetime | None = None
+        self._last_miss_auto: datetime | None = None  # (fork)
         self._inflight: set[str] = set()
         """正在打包 / 提交的包文件名 (``.part`` 之前的正式名): 对账时不当成残留."""
 
@@ -409,16 +422,14 @@ class SourcesPurger:
         doomed_snapshots: str,
         doomed_seen: str,
         doomed_page_fetches: str,
-        doomed_attempts: str = "[]",  # (fork) 搜索页已放掉的旧「搜不到」尝试
     ) -> set[str]:
-        """``shas`` 里仍被「不在清单里的」行引用的那些 (``page_fetches`` / 快照 / ``snapshot_seen`` / 失败尝试). 全部用 SQL (``json_each``) 在库里算,
+        """``shas`` 里仍被「不在清单里的」行引用的那些 (``page_fetches`` / 快照 / ``snapshot_seen``). 全部用 SQL (``json_each``) 在库里算,
         不把整张表读进内存; ``doomed_*`` 是清单里各表行 id 的 JSON 数组."""
         params = {
             "c": json.dumps(list(shas)),
             "pf": doomed_page_fetches,
             "sn": doomed_snapshots,
             "se": doomed_seen,
-            "at": doomed_attempts,
         }
         queries = (
             (
@@ -436,12 +447,6 @@ class SourcesPurger:
                 "AND s.id NOT IN (SELECT value FROM json_each(:se)) AND j.value IN (SELECT value FROM json_each(:c))",
                 ("c", "se"),
             ),
-            (
-                f"SELECT DISTINCT j.value FROM {FETCH_ATTEMPTS} a, json_each(a.page_shas) j WHERE a.page_shas IS NOT NULL "
-                "AND a.id NOT IN (SELECT value FROM json_each(:at)) "
-                "AND j.value IN (SELECT value FROM json_each(:c))",
-                ("c", "at"),
-            ),
         )
         found: set[str] = set()
         for sql, names in queries:
@@ -449,8 +454,47 @@ class SourcesPurger:
                 found.update(str(r[0]) for r in await cur.fetchall() if r[0])
         return found
 
+    async def _stale_search_pages(self, conn: aiosqlite.Connection, *, cutoff: datetime) -> list[tuple[int, str]]:
+        """(fork) 被更新的「搜不到」顶掉、且早于 ``cutoff`` 的旧搜索页: ``[(页面记录 id, 原文哈希)]``.
+
+        顶掉它的必须是同一对象同一站、用**同一个网址**取到并存下了正文的更新的「搜不到」; 只有别的网址、没有页面或正文没存下的新尝试不算."""
+        cut = _iso(cutoff)
+        search_fetches: list[tuple[int, str]] = []
+        async with conn.execute(
+            f"SELECT p.id, p.url, p.page_sha256 FROM {PAGE_FETCHES} p "
+            f"JOIN {FETCH_ATTEMPTS} a ON a.id = p.attempt_id "
+            "WHERE p.snapshot_id IS NULL AND a.outcome = 'miss' AND a.fetched_at < ? "
+            "AND (p.restored_at IS NULL OR p.restored_at < ?) AND EXISTS ("  # 还原回来的同样豁免
+            f"SELECT 1 FROM {FETCH_ATTEMPTS} b JOIN {PAGE_FETCHES} q ON q.attempt_id = b.id "
+            "WHERE b.subject_kind = a.subject_kind AND b.subject_key = a.subject_key "
+            "AND b.site_key = a.site_key AND b.outcome = 'miss' AND (b.fetched_at, b.id) > (a.fetched_at, a.id) "
+            "AND q.url = p.url AND q.page_sha256 IS NOT NULL AND q.body_stored IS NOT 0) "
+            "ORDER BY p.id",
+            [cut, cut],
+        ) as cur:
+            for pf_id, url, sha in await cur.fetchall():
+                if is_search_url(url or ""):
+                    search_fetches.append((int(pf_id), sha or ""))
+        return search_fetches
+
+    async def _plan_miss_pages(self, conn: aiosqlite.Connection, *, cutoff: datetime) -> _Plan:
+        """(fork) 只含「搜不到」旧搜索页的清单. 不读第二层 (它只引用快照), 不带别的孤儿原文."""
+        plan = _Plan()
+        fetches = await self._stale_search_pages(conn, cutoff=cutoff)
+        if fetches:
+            plan.miss_page_ids = [pf_id for pf_id, _ in fetches]
+            plan.page_fetch_ids = list(plan.miss_page_ids)
+            await self._plan_pages(conn, plan, {sha for _, sha in fetches if sha}, sweep_orphans=False)
+        return plan
+
     async def _plan(
-        self, conn: aiosqlite.Connection, *, cutoff: datetime, scope: SourcesPurgeScope, with_pages: bool = True
+        self,
+        conn: aiosqlite.Connection,
+        *,
+        cutoff: datetime,
+        scope: SourcesPurgeScope,
+        with_pages: bool = True,
+        miss_cutoff: datetime | None = None,  # (fork) 「搜不到」搜索页自己的分界时刻; None 沿用 ``cutoff``
     ) -> _Plan:
         referenced = await asyncio.to_thread(_read_lineage_shas, self._lineage())
         cut = _iso(cutoff)
@@ -493,25 +537,11 @@ class SourcesPurger:
         ) as cur:
             plan.resource_fetch_ids = [int(r[0]) for r in await cur.fetchall()]
         # (fork) 被更新的「搜不到」顶掉的旧搜索页
-        stale_attempts: set[int] = set()
-        search_fetches: list[tuple[int, str]] = []
-        async with conn.execute(
-            f"SELECT p.id, p.attempt_id, p.url, p.page_sha256 FROM {PAGE_FETCHES} p "
-            f"JOIN {FETCH_ATTEMPTS} a ON a.id = p.attempt_id "
-            "WHERE p.snapshot_id IS NULL AND a.outcome = 'miss' AND a.fetched_at < ? "
-            "AND (p.restored_at IS NULL OR p.restored_at < ?) AND EXISTS ("  # (fork) 还原回来的同样豁免
-            f"SELECT 1 FROM {FETCH_ATTEMPTS} b WHERE b.subject_kind = a.subject_kind AND b.subject_key = a.subject_key "
-            "AND b.site_key = a.site_key AND b.outcome = 'miss' AND (b.fetched_at, b.id) > (a.fetched_at, a.id)) "
-            "ORDER BY p.id",
-            [cut, cut],
-        ) as cur:
-            for pf_id, attempt_id, url, sha in await cur.fetchall():
-                if is_search_url(url or ""):
-                    stale_attempts.add(int(attempt_id))
-                    search_fetches.append((int(pf_id), sha or ""))
+        search_fetches = await self._stale_search_pages(conn, cutoff=miss_cutoff or cutoff)
         if not plan.snapshot_ids and not search_fetches:
             return plan
-        plan.page_fetch_ids.extend(pf_id for pf_id, _ in search_fetches)
+        plan.miss_page_ids = [pf_id for pf_id, _ in search_fetches]
+        plan.page_fetch_ids.extend(plan.miss_page_ids)
         candidate_shas: set[str] = {sha for _, sha in search_fetches if sha}
         for chunk in _chunks(plan.snapshot_ids):
             async with conn.execute(
@@ -534,11 +564,22 @@ class SourcesPurger:
                     candidate_shas.update(_shas_from_json(shas))
         if not with_pages:  # 原文库文件还没建过 (预览不建它): 没有原文可清
             return plan
+        await self._plan_pages(conn, plan, candidate_shas, sweep_orphans=True)
+        return plan
+
+    async def _plan_pages(
+        self,
+        conn: aiosqlite.Connection,
+        plan: _Plan,
+        candidate_shas: set[str],
+        *,
+        sweep_orphans: bool,
+    ) -> None:
+        """按清单里的行算出可一并清的原文, 写进 ``plan``."""
         doomed = {
             "doomed_snapshots": json.dumps(plan.snapshot_ids),
             "doomed_seen": json.dumps(plan.seen_ids),
             "doomed_page_fetches": json.dumps(plan.page_fetch_ids),
-            "doomed_attempts": json.dumps(sorted(stale_attempts)),
         }
         # 清单里的行引用的原文: 不再被清单外的任何行引用才一并清
         orphans: set[str] = set()
@@ -548,7 +589,7 @@ class SourcesPurger:
         # 孤儿原文 (崩溃遗留: 原文存下了, 行没写成): 不单独删, 并进这一次的清单跟着打包. 持着写入锁时没有「刚存好、行还没写」的原文.
         extra: set[str] = set()
         after: str | None = None
-        while True:
+        while sweep_orphans:  # (fork)
             batch = await self._pages.list_shas(after, _ORPHAN_SCAN_BATCH)
             if not batch:
                 break
@@ -562,7 +603,6 @@ class SourcesPurger:
         plan.page_shas = [sha for sha in wanted if sha in sizes]
         plan.orphan_pages = sum(1 for sha in plan.page_shas if sha in extra)
         plan.page_bytes = sum(sizes[sha] for sha in plan.page_shas)
-        return plan
 
     def _report(
         self,
@@ -597,7 +637,7 @@ class SourcesPurger:
         """``(来源库文件在不在, 原文库文件在不在)``."""
         return Path(self._store.path).is_file(), Path(self._pages.path).is_file()
 
-    async def preview(self, *, retention_days: int, scope: SourcesPurgeScope) -> PurgeReport:
+    async def preview(self, *, retention_days: int, scope: SourcesPurgeScope, miss_page_days: int = 0) -> PurgeReport:
         """只读预览 (``dry_run``): 会清几行、几字节、哪些因第二层在用而保留; 不改任何数据, 不写包.
 
         来源库文件还不存在 (从没写过) 时直接给 0, 不建文件也不跑迁移; 原文库文件不存在时只是没有原文可清, 预览也不建它.
@@ -609,7 +649,13 @@ class SourcesPurger:
         if not sources_exists:
             return self._report(_Plan(), dry_run=True, cutoff=cutoff, days=retention_days, scope=scope, blocked=blocked)
         conn = await self._store.connection()
-        plan = await self._plan(conn, cutoff=cutoff, scope=scope, with_pages=pages_exist)
+        plan = await self._plan(
+            conn,
+            cutoff=cutoff,
+            scope=scope,
+            with_pages=pages_exist,
+            miss_cutoff=cutoff_for(now, miss_page_days) if miss_page_days > 0 else None,
+        )
         return self._report(plan, dry_run=True, cutoff=cutoff, days=retention_days, scope=scope, blocked=blocked)
 
     # ---- 清理 ----
@@ -637,11 +683,12 @@ class SourcesPurger:
         dry_run: bool = False,
         decided_by: str = DECIDED_USER,
         expect: PurgeExpectation | None = None,
+        miss_page_days: int = 0,  # (fork)
     ) -> PurgeReport:
         """清理; ``expect`` 给出时 (接口的确认请求) 按预览的分界时刻重算, 范围或快照数对不上抛 ``PurgeMismatch``, 什么也不删."""
         decided_by = operator_context.or_current(decided_by)  # (fork)
         if dry_run:
-            return await self.preview(retention_days=retention_days, scope=scope)
+            return await self.preview(retention_days=retention_days, scope=scope, miss_page_days=miss_page_days)
         if await self._test_mode_active():
             raise PurgeRefused("测试模式开着, 不清理来源库历史")
         conn = await self._store.connection()
@@ -655,7 +702,11 @@ class SourcesPurger:
             cutoff = cutoff_for(now, retention_days)
             if expect is not None:
                 cutoff = self._confirmed_cutoff(expect, cutoff, scope)
-            plan = await self._plan(conn, cutoff=cutoff, scope=scope)
+            miss_cutoff = None  # (fork) 确认请求按预览时的「现在」(分界时刻 + 保留期) 推算
+            if miss_page_days > 0:
+                previewed = cutoff + timedelta(days=expect.retention_days) if expect is not None else now
+                miss_cutoff = cutoff_for(previewed, miss_page_days)
+            plan = await self._plan(conn, cutoff=cutoff, scope=scope, miss_cutoff=miss_cutoff)
             if expect is not None and (
                 len(plan.snapshot_ids) != expect.snapshots or len(plan.resource_fetch_ids) != expect.resource_fetches
             ):
@@ -671,31 +722,12 @@ class SourcesPurger:
             report = self._report(plan, dry_run=False, cutoff=cutoff, days=days, scope=scope, blocked=None)
             if not (plan.snapshot_ids or plan.resource_fetch_ids or plan.page_fetch_ids):  # (fork) 可能只清旧搜索页
                 return report
-            archive_dir = self._archive()
-            try:
-                await asyncio.to_thread(archive_dir.mkdir, parents=True, exist_ok=True)
-            except OSError as exc:
-                raise PurgeAborted(f"回收包目录建不了, 没有删任何数据: {exc}") from exc
-            final = self._unique_package_path(archive_dir, now)
-            part = final.with_name(final.name + ".part")
-            self._inflight.add(final.name)
-            try:
-                purge_id = await self._package_and_delete(
-                    conn, plan, report, final, part, now=now, cutoff=cutoff, scope=scope, decided_by=decided_by
-                )
-            finally:
-                self._inflight.discard(final.name)
-            report.purge_id = purge_id
-            report.archive_path = final.name
-            try:
-                await self._pages.delete(plan.page_shas)
-            except Exception:
-                report.pages_leftover = len(plan.page_shas)
-                logger.error("sources purge: orphan pages not deleted", purge_id=purge_id, exc_info=True)
+            await self._execute(conn, plan, report, now=now, cutoff=cutoff, scope=scope, decided_by=decided_by)
         logger.info(
             "sources purged",
             purge_id=report.purge_id,
             snapshots=report.snapshots,
+            page_fetches=report.page_fetches,  # (fork)
             resource_fetches=report.resource_fetches,
             pages=report.pages,
             bytes=report.bytes,
@@ -703,6 +735,107 @@ class SourcesPurger:
             decided_by=decided_by,
         )
         return report
+
+    async def _execute(
+        self,
+        conn: aiosqlite.Connection,
+        plan: _Plan,
+        report: PurgeReport,
+        *,
+        now: datetime,
+        cutoff: datetime,
+        scope: SourcesPurgeScope | str,
+        decided_by: str,
+    ) -> None:
+        """持着写入锁时调用: 打回收包、删行、删原文, 结果记进 ``report``."""
+        archive_dir = self._archive()
+        try:
+            await asyncio.to_thread(archive_dir.mkdir, parents=True, exist_ok=True)
+        except OSError as exc:
+            raise PurgeAborted(f"回收包目录建不了, 没有删任何数据: {exc}") from exc
+        final = self._unique_package_path(archive_dir, now)
+        part = final.with_name(final.name + ".part")
+        self._inflight.add(final.name)
+        try:
+            purge_id = await self._package_and_delete(
+                conn, plan, report, final, part, now=now, cutoff=cutoff, scope=scope, decided_by=decided_by
+            )
+        finally:
+            self._inflight.discard(final.name)
+        report.purge_id = purge_id
+        report.archive_path = final.name
+        try:
+            await self._pages.delete(plan.page_shas)
+        except Exception:
+            report.pages_leftover = len(plan.page_shas)
+            logger.error("sources purge: orphan pages not deleted", purge_id=purge_id, exc_info=True)
+
+    # ---- (fork) 只清「搜不到」旧搜索页 ----
+
+    async def purge_miss_pages(self, *, retention_days: int, decided_by: str = DECIDED_USER) -> PurgeReport:
+        """只清早于 ``retention_days`` 天、且已被同一查询的更新结果顶掉的「搜不到」搜索页; 同样先打回收包, 别的都不动."""
+        decided_by = operator_context.or_current(decided_by)
+        if await self._test_mode_active():
+            raise PurgeRefused("测试模式开着, 不清理来源库历史")
+        conn = await self._store.connection()
+        async with self._store.write_lock:
+            if await self._test_mode_active():
+                raise PurgeRefused("测试模式开着, 不清理来源库历史")
+            now = self._clock()
+            cutoff = cutoff_for(now, retention_days)
+            exists = Path(self._pages.path).is_file()  # 原文库还没建过就没有原文可清, 不为此建库
+            plan = await self._plan_miss_pages(conn, cutoff=cutoff) if exists else _Plan()
+            report = self._report(
+                plan,
+                dry_run=False,
+                cutoff=cutoff,
+                days=retention_days,
+                scope=SourcesPurgeScope.SUPERSEDED_ONLY,
+                blocked=None,
+            )
+            if not plan.page_fetch_ids:
+                return report
+            await self._execute(
+                conn, plan, report, now=now, cutoff=cutoff, scope=SCOPE_MISS_PAGES, decided_by=decided_by
+            )
+        logger.info(
+            "sources miss search pages purged",
+            purge_id=report.purge_id,
+            page_fetches=report.page_fetches,
+            pages=report.pages,
+            bytes=report.bytes,
+            retention_days=retention_days,
+            archive=report.archive_path,
+            decided_by=decided_by,
+        )
+        return report
+
+    async def run_auto_miss_pages(self, *, retention_days: int) -> PurgeReport | None:
+        """``retention_days`` > 0 时每天最多自动清一次旧搜索页 (与 ``auto_purge`` 无关). 测试模式下安静跳过; 失败只记日志."""
+        if retention_days <= 0:
+            return None
+        now = self._clock()
+        if self._last_miss_auto is not None and now - self._last_miss_auto < _AUTO_INTERVAL:
+            return None
+        try:
+            # 测试模式是按规则不清, 不是失败: 不进 ``watch`` (否则开着几天就告警), 也不记时间 (关掉后下一轮就清)
+            if not all(await asyncio.to_thread(self._files_exist)) or await self._test_mode_active():
+                return None
+            with failures.watch("sources_miss_purge", "旧的搜索页一直没清成"):
+                conn = await self._store.connection()
+                rows = await ao.history_rows(conn, PURGE_LOG, {"action": ACTION_PURGE, "decided_by": DECIDED_AUTO})
+                done = [r for r in rows if r["scope"] == SCOPE_MISS_PAGES]
+                last: datetime | None = datetime.fromisoformat(done[-1]["created_at"]) if done else None
+                if last is not None and now - last < _AUTO_INTERVAL:
+                    self._last_miss_auto = last
+                    return None
+                self._last_miss_auto = now
+                return await self.purge_miss_pages(retention_days=retention_days, decided_by=DECIDED_AUTO)
+        except PurgeError as exc:
+            logger.warning("sources miss page purge skipped", reason=str(exc))
+        except Exception:
+            logger.error("sources miss page purge failed", exc_info=True)
+        return None
 
     async def _package_and_delete(
         self,
@@ -745,7 +878,11 @@ class SourcesPurger:
             if delete is not None:
                 return await _shielded(delete(digest))
             assert isinstance(report, PurgeReport)
-            return await _shielded(self._delete_rows(conn, plan, report, final, digest, now=now, decided_by=decided_by))
+            return await _shielded(
+                self._delete_rows(
+                    conn, plan, report, final, digest, now=now, decided_by=decided_by, log_scope=str(scope)
+                )
+            )
         except BaseException:
             with suppress(OSError):
                 part.unlink(missing_ok=True)
@@ -888,6 +1025,7 @@ class SourcesPurger:
         *,
         now: datetime,
         decided_by: str,
+        log_scope: str,
     ) -> int:
         try:
             purge_id = await ao.append_row(
@@ -898,7 +1036,7 @@ class SourcesPurger:
                     "ref_id": None,
                     "cutoff": report.cutoff,
                     "retention_days": report.retention_days,
-                    "scope": str(report.scope),
+                    "scope": log_scope,
                     "snapshots": report.snapshots,
                     "seen": report.seen,
                     "page_fetches": report.page_fetches,
@@ -1387,7 +1525,9 @@ class SourcesPurger:
             logger.info("sources purge packages expired", expired=report.expired)
         return report
 
-    async def run_auto(self, *, enabled: bool, retention_days: int, scope: SourcesPurgeScope) -> PurgeReport | None:
+    async def run_auto(
+        self, *, enabled: bool, retention_days: int, scope: SourcesPurgeScope, miss_page_days: int = 0
+    ) -> PurgeReport | None:
         """自动清理: 开着才跑, 每天最多一次 (进程内记最近一次尝试, 并看 ``purge_log`` 里最近一次自动清理的时间). 失败只记日志."""
         if not enabled:
             return None
@@ -1396,6 +1536,7 @@ class SourcesPurger:
             return None
         conn = await self._store.connection()
         rows = await ao.history_rows(conn, PURGE_LOG, {"action": ACTION_PURGE, "decided_by": DECIDED_AUTO})
+        rows = [r for r in rows if r["scope"] != SCOPE_MISS_PAGES]  # (fork) 旧搜索页的清理另算
         last_created: datetime | None = datetime.fromisoformat(rows[-1]["created_at"]) if rows else None
         if last_created is not None and now - last_created < _AUTO_INTERVAL:
             self._last_auto = last_created
@@ -1403,7 +1544,12 @@ class SourcesPurger:
         self._last_auto = now
         try:
             with failures.watch("sources_auto_purge", "来源库自动清理一直没做成"):
-                return await self.purge(retention_days=retention_days, scope=scope, decided_by=DECIDED_AUTO)
+                return await self.purge(
+                    retention_days=retention_days,
+                    scope=scope,
+                    decided_by=DECIDED_AUTO,
+                    miss_page_days=miss_page_days,
+                )
         except PurgeError as exc:
             logger.warning("sources auto purge skipped", reason=str(exc))
         except Exception:

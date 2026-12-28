@@ -185,6 +185,7 @@ async def test_undoing_a_translation_merge_keeps_the_other_tag(repo: Repository,
     for (film, nfo), tags in zip(films, (["旧名"], ["旧名", "已有"]), strict=True):
         meta = await repo.update_metadata(film, mode=WriteMode.MANUAL, tags=tags)
         assert meta is not None
+        await repo.set_metadata_locks(film, [])  # (fork) 手动写入加的用户锁会挡住改译名, 这里看的是没锁的片
         nfo.write_text(render_nfo_text(meta), encoding="utf-8")
     row = await repo.add_tag_translation("src", "旧名", Language.ZH_CN)
     changed = await repo.set_tag_translation(row.id or 0, "已有")

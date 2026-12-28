@@ -704,6 +704,15 @@ class ResourceStore:
         """(fork) ``url`` 最近一次没取到的原因; 取到过或没试过为 ``None``."""
         return self._problems.get(url)
 
+    def not_adopted(self, url: str) -> bool:
+        """(fork) ``url`` 取过而判定不采用 (水印图、占位图等) 或来源已没有: 本进程里最近一次的答复, 没有时看仍有效的拒收记录.
+        「来源没有」指 404 / 410: 这张退出封套候选, 网址仍在快照里, 以后下到了会回来.
+        一时没下到的 (连不上、5xx、429、截断) 不算."""
+        if (problem := self._problems.get(url)) is not None:
+            return problem.cause in ("rejected", "gone")
+        item = self._rejections.lookup(url)
+        return item is not None and not (item.sha256 is not None and item.sha256 in self._ledger.confirmed_normal())
+
     def _note_problem(
         self,
         url: str,
@@ -813,8 +822,8 @@ class ResourceStore:
             return None
         # 重下失败时: 本地损坏的文件不能当作命中; 只是远端变了, 现有文件仍可用.
         fallback = cached if reason == REASON_REMOTE_CHANGED else None
-        # (fork) 图片上次答复没有 / 连不上且还没到再试的时间: 不发请求, 结论与这次下载失败一样 (换来源 / 兜底照走).
-        # 用户要求重新取图 (``retry_scope``) 或现在就核对 (``recheck_hours=0``) 不拦. 预告片与存档副本各有自己的规则.
+        # (fork) 上次答复没有 / 连不上 (预告片只看没有) 且还没到再试的时间: 不发请求, 结论与这次下载失败一样 (换来源 / 兜底照走).
+        # 用户要求重新取图 (``retry_scope``) 或现在就核对 (``recheck_hours=0``) 不拦. 存档副本另有自己的负缓存.
         if (wait := await self._held_back(url, record, kind, recheck_hours)) is not None:
             gone = wait.cause == "gone"
             if url in (_REQUESTED.get() or ()) and before is not None:  # 本任务真请求过: 原因照旧
@@ -1184,7 +1193,7 @@ class ResourceStore:
             logger.warning("cannot drop stale suspect placeholder", url=url, error=f"{type(e).__name__}: {e}")
 
     def _own_retry_rules(self, url: str, record: Resource | None, kind: ResourceKind | None) -> bool:
-        """(fork) 预告片与存档副本不按图片的再试间隔走."""
+        """(fork) 预告片与存档副本的「连不上」不按图片的再试间隔走."""
         if is_archive_key(url) or kind == VIDEO_KIND or urlsplit(url).path.lower().endswith(".mp4"):
             return True
         return record is not None and self._is_video(record, kind)
@@ -1192,11 +1201,13 @@ class ResourceStore:
     async def _held_back(
         self, url: str, record: Resource | None, kind: ResourceKind | None, recheck_hours: float | None
     ) -> Backoff | None:
-        """(fork) 这张图现在还不该再取 (``media/fetch_backoff.py``). 预告片与存档副本各有自己的规则."""
-        if recheck_hours == 0 or retry_requested() or self._own_retry_rules(url, record, kind):
+        """(fork) 这个网址现在还不该再取 (``media/fetch_backoff.py``). 预告片只按「上游没有」(404 / 410) 隔开, 存档副本不归这里管."""
+        if recheck_hours == 0 or retry_requested() or is_archive_key(url):
             return None
         days = RETRY_DAYS if kind == "actor" else placeholder_retry_days()  # 「上游没有」与占位图同一间隔
         wait = pending_backoff(await rc.fetch_history(url), again=timedelta(days=days))
+        if wait is not None and wait.cause != "gone" and self._own_retry_rules(url, record, kind):
+            return None
         if wait is not None:
             logger.debug("resource failed before, not retrying yet", url=url, until=wait.until.isoformat())
         return wait

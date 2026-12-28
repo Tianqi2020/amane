@@ -229,6 +229,17 @@ async def test_only_films_with_bare_host_images_are_recomputed(
 
 
 @pytest.mark.asyncio
+async def test_only_films_with_mgstage_pages_are_recomputed_for_the_mgstage_version(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    lineage, sources = layers
+    live = await repo.upsert_metadata(number="ZZT-851", raw={"mgstage": {"number": "ZZT-851"}})
+    archived = await repo.upsert_metadata(number="ZZT-852", raw={"wayback_mgstage": {"number": "ZZT-852"}})
+    await repo.upsert_metadata(number="ZZT-853", raw={"dmm": {"number": "ZZT-853"}})
+    assert await movie_targets(["mgstage-version-a08"], repo, lineage, sources) == {live.id, archived.id}
+
+
+@pytest.mark.asyncio
 async def test_only_films_with_marks_lacking_a_reason_are_recomputed(
     repo: Repository, layers: tuple[LineageStore, SourcesStore]
 ) -> None:
@@ -783,3 +794,36 @@ async def test_generic_names_chained_to_another_person_are_picked(repo: Reposito
             ],
         )
     assert await ACTOR_TARGETS["actor-generic-chain"](repo, ids) == {ids[0]}
+
+
+@pytest.mark.asyncio
+async def test_nfo_sourced_tags_are_the_only_ones_recomputed(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    lineage, sources = layers
+    old = await repo.upsert_metadata(number="ZZT-001", tags=["剧情"], field_sources={"tags": "local_nfo"})
+    await repo.upsert_metadata(number="ZZT-002", tags=["剧情"], field_sources={"tags": "r18dev:jp"})
+    await repo.upsert_metadata(number="ZZT-003", plot="旧", field_sources={"plot": "local_nfo"})
+    assert await movie_targets(["nfo-tags-unused"], repo, lineage, sources) == {old.id}
+
+
+@pytest.mark.asyncio
+async def test_sourced_from_matches_any_item_of_a_multi_source_value(repo: Repository) -> None:
+    """``field_sources`` 的值可以是逗号分隔的多来源 ("a,b"): 任一项是这个站 (含带语言后缀) 就算."""
+    ids: dict[str, int] = {}
+    for number, source in (
+        ("ZZT-951", "local_nfo"),
+        ("ZZT-952", "local_nfo:ja"),
+        ("ZZT-953", "avbase,local_nfo"),
+        ("ZZT-954", "local_nfo:ja,avbase"),
+        ("ZZT-955", "avbase,local_nfo:zh"),
+        ("ZZT-956", "avbase"),
+        ("ZZT-957", "localxnfo,xlocal_nfo"),
+    ):
+        meta = await repo.upsert_metadata(number=number, field_sources={"actors": source})
+        assert meta.id is not None
+        ids[number] = meta.id
+
+    found = await repo.metadata_ids_sourced_from("local_nfo")
+    assert found == {ids[f"ZZT-95{i}"] for i in range(1, 6)}
+    assert await repo.metadata_ids_sourced_from("local_nfo", "tags") == set()

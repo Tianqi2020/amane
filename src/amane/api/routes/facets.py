@@ -13,9 +13,10 @@ from ...db.models import (
     FacetSortField,
     SortOrder,
 )
-from ...db.repo_types import FacetBatchResult, FacetItem
+from ...db.repo_types import FacetBatchResult, FacetItem, FacetRename, MetadataFacetChange
 from ...db.review_sort import FilmRuleSortField  # (fork)
 from ...handlers.facet_names_sync import NAME_KINDS, excludes, orders, unmapped_report
+from ...handlers.nfo_field_sync import nfo_sync_payload  # (fork)
 from ...handlers.tag_translation import follow_tag_translations
 from ...undo import new_batch
 from ...utils.model import to_resp
@@ -36,6 +37,10 @@ from ..models import (
     FacetRuleBatchResponse,
     FacetRuleListResponse,
     FacetRuleResponse,
+    LockedPendingApplyRequest,
+    LockedPendingApplyResponse,
+    LockedPendingItem,
+    LockedPendingResponse,
     UnmappedByFilm,
     UnmappedByFilmBrand,
     UnmappedFacetName,
@@ -45,7 +50,7 @@ from ..models import (
     UserTagsCreateResponse,
 )
 from ..support.facet_covers import FACET_LIST_MAX, facet_covers  # (fork)
-from ..support.facet_sync import submit_change_sync, submit_delete_sync
+from ..support.facet_sync import submit_change_sync, submit_delete_sync, submit_nfo_sync
 from ..support.search_text import SearchText
 from ..support.undo_header import offer_undo
 
@@ -194,6 +199,49 @@ async def list_unmapped_facets(kind: FacetKind, repo: RepoDep, runtime: RuntimeD
         ],
         total=len(rows),
     )
+
+
+def _require_lockable(kind: FacetKind) -> None:
+    if kind not in SCRAPE_FACET_KINDS:
+        raise HTTPException(status_code=400, detail="该分类没有字段锁")
+
+
+@router.get("/{kind}/locked-pending")
+async def list_locked_pending(kind: FacetKind, repo: RepoDep) -> LockedPendingResponse:
+    """(fork) 「锁住未改」: 用户锁住这一分类字段、而统一写法 (改名、合并、别名、去重) 没改的影片."""
+    _require_lockable(kind)
+    rows = await repo.list_locked_pending(kind)
+    return LockedPendingResponse(
+        items=[
+            LockedPendingItem(metadata_id=c.metadata_id, number=number, before=c.before, after=c.after)
+            for number, c in rows
+        ]
+    )
+
+
+@router.post("/{kind}/locked-pending/apply")
+async def apply_locked_pending(
+    kind: FacetKind, req: LockedPendingApplyRequest, repo: RepoDep, response: Response, config: ConfigDep
+) -> LockedPendingApplyResponse:
+    """(fork) 用户确认后强行改清单里勾选的几处; 锁本身不动. 开了 NFO 同步时同步本来就要进 NFO 的那部分."""
+    _require_lockable(kind)
+    confirmed = [MetadataFacetChange(metadata_id=i.metadata_id, before=i.before, after=i.after) for i in req.items]
+    batch = new_batch()
+    nfo: dict[int, list[FacetRename]] = {}
+    applied = await repo.apply_locked_pending(kind, confirmed, batch=batch, nfo_renames=nfo)
+    offer_undo(response, batch, len(applied))
+    groups: dict[tuple[tuple[str, str, tuple[str, ...]], ...], list[int]] = {}
+    for metadata_id, renames in nfo.items():  # 挡下的那一步本来只改库的不在里面
+        groups.setdefault(tuple((r.old, r.new, tuple(r.extra)) for r in renames), []).append(metadata_id)
+    payloads = [
+        nfo_sync_payload(
+            [FacetRename(kind=kind, old=old, new=new, extra=list(extra)) for old, new, extra in key], films
+        )
+        for key, films in groups.items()
+    ]
+    sync = await submit_nfo_sync(repo, config, payloads)
+    logger.info("locked facet films forced", kind=kind, changed=len(applied), nfo_sync_tasks=sync)
+    return LockedPendingApplyResponse(changed=len(applied), skipped=len(confirmed) - len(applied))
 
 
 @router.get("/{kind}/rules")

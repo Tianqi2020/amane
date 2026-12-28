@@ -2496,6 +2496,16 @@ class SourcesConfig(SettingsModel):
         ),
     )
 
+    miss_page_retention_days: int = Field(  # (fork)
+        default=30,
+        ge=0,
+        le=3650,
+        description=(
+            "「搜不到」时存下的搜索页保留天数: 超过它、且之后同一网址又有一次「搜不到」的自动清掉 (每天一次, 与上面的自动清理开关无关, "
+            "可在回收包里还原); 最新的一份不清. 0 = 不单独设, 跟上面的保留天数走, 也不单独自动清"
+        ),
+    )
+
     @model_validator(mode="before")
     @classmethod
     def _migrate_retention_months(cls, data: Any) -> Any:

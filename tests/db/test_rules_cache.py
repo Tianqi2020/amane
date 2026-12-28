@@ -12,6 +12,7 @@ from sqlalchemy import event
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from amane.db import rules_cache
 from amane.db.facet_rules import RuleEntry, RuleRow, empty_rules_by_kind, rules_from_rows
 from amane.db.models import SCRAPE_FACET_KINDS, FacetKind, FacetRule, FacetRuleAction, FacetRuleOrigin
 from amane.db.repos.base import acquire_write_lock
@@ -261,13 +262,31 @@ async def test_other_sessions_uncommitted_change_bypasses_cache(repo: Repository
     assert (await _load(repo))[_KIND]["a"].brand_ids == (7,)
 
 
-async def test_plain_session_never_uses_cache(repo: Repository, reads: _Reads) -> None:
+async def test_plain_session_uses_cache(repo: Repository, reads: _Reads) -> None:
+    """刮削取值期与规则预演走普通会话: 规则没变不重读, 提交了改动就重读, 别的连接改动没结束时不缓存."""
     await _seed(repo)
-    await _load(repo)
-    before = reads.count
+    first = await repo.load_facet_rules()
+    assert await repo.load_facet_rules() is first
+    assert await _load(repo) is first
+    assert reads.count == 1
+    async with repo._session() as other:
+        (await _one(other, "a")).evidence = {"ids": [8]}
+        await other.flush()
+        assert (await repo.load_facet_rules())[_KIND]["a"].brand_ids == (1,)
+        assert (await repo.load_facet_rules())[_KIND]["a"].brand_ids == (1,)
+        assert reads.count == 3
+        await other.commit()
+    assert (await repo.load_facet_rules())[_KIND]["a"].brand_ids == (8,)
+    assert (await repo.load_facet_rules())[_KIND]["a"].brand_ids == (8,)
+    assert reads.count == 4
+
+
+async def test_disabled_engine_always_reads(repo: Repository, reads: _Reads) -> None:
+    await _seed(repo)
+    rules_cache.disable(repo._engine)
     await repo.load_facet_rules()
     await repo.load_facet_rules()
-    assert reads.count == before + 2
+    assert reads.count == 2
 
 
 async def test_change_bypassing_the_engine_is_caught_by_fingerprint(repo: Repository, tmp_path: Path) -> None:

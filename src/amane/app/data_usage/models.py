@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 
 from pydantic import BaseModel, Field
@@ -184,6 +185,8 @@ class DataUsageResponse(BaseModel):
     """此刻正在执行的任务数; 非零时需要 worker 空闲的条目不可清."""
     item_order: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
     """(fork) 只有 ``part=small`` 给: 数据目录顶层条目 (含系列目录缓存) 在不分块结果里的先后, 合并各块时按它排."""
+    measured_at: datetime | None = Field(default=None, exclude_if=lambda value: value is None)
+    """(fork) 只有给的是上一次的结果 (``previous=true``) 时有: 那次统计的时间. 这时各条目一律不可清."""
 
 
 class DataClearRequest(BaseModel):

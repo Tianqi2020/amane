@@ -92,7 +92,12 @@ async def purge_sources(body: SourcesPurgeRequest, runtime: RuntimeDep, config: 
     purger = _purger(runtime)
     try:
         if body.dry_run:
-            return await purger.purge(retention_days=settings.retention_days, scope=settings.purge_scope, dry_run=True)
+            return await purger.purge(
+                retention_days=settings.retention_days,
+                scope=settings.purge_scope,
+                dry_run=True,
+                miss_page_days=settings.miss_page_retention_days,  # (fork)
+            )
         assert (
             body.cutoff is not None
             and body.scope is not None
@@ -104,6 +109,7 @@ async def purge_sources(body: SourcesPurgeRequest, runtime: RuntimeDep, config: 
         report = await purger.purge(
             retention_days=settings.retention_days,
             scope=settings.purge_scope,
+            miss_page_days=settings.miss_page_retention_days,  # (fork)
             expect=PurgeExpectation(
                 cutoff=body.cutoff,
                 scope=body.scope,

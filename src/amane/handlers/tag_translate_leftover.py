@@ -115,6 +115,8 @@ class _Canonical:
 class _Applied:
     pending: dict[int, list[tuple[str, str]]] = field(default_factory=dict)
     metadata_ids: set[int] = field(default_factory=set)
+    locked: set[int] = field(default_factory=set)
+    """(fork) 用户锁住标签而没改的影片."""
 
     def add(self, change: FacetChange, *, sync: bool = True) -> None:
         """登记一次库内改名; ``sync`` 为假 (类别表收敛的改名) 时只计影片数, 不攒 NFO 同步."""
@@ -233,6 +235,7 @@ class TagTranslateLeftoverHandler(TaskHandler[TagTranslateLeftoverPayload, TagTr
         # 没排同步的改动 (类别表收敛、丢弃) 只标「需要重写」
         await mark_nfo_stale(self._repo, applied.metadata_ids - set(applied.pending))
         result.metadata_affected = len(applied.metadata_ids)
+        result.locked_skipped = len(applied.locked)
         self._tally(result)
         await self.report_progress(4, 4, "完成")
         return TaskResult(success=True, result=result)
@@ -348,13 +351,22 @@ class TagTranslateLeftoverHandler(TaskHandler[TagTranslateLeftoverPayload, TagTr
         """类别表收敛的改名 / 丢弃: 只改库, 不建 NFO 同步 (整理前跑, 旧 NFO 不许改写)."""
         try:
             if item.name is None:
-                dropped = await self._drop_tag([e.name for e in item.entities])
+                locked: set[int] = set()
+                dropped = await self._drop_tag([e.name for e in item.entities], locked)
                 applied.metadata_ids.update(dropped)
+                applied.locked.update(locked)
+                if not dropped and locked:
+                    return self._canonical_item(item, Status.SKIPPED, "影片的标签被用户锁住, 见「锁住未改」")
                 if not dropped:
                     return self._canonical_item(item, Status.SKIPPED, "没有可改的影片 (标签已不存在)")
                 return self._canonical_item(item, Status.CHANGED)
             change = await self._repo.move_library_tag(
-                item.source, item.name, keep_vr=True, keep_rules=False, source=TaskType.TAG_TRANSLATE_LEFTOVER.value
+                item.source,
+                item.name,
+                keep_vr=True,
+                keep_rules=False,
+                source=TaskType.TAG_TRANSLATE_LEFTOVER.value,
+                skipped=applied.locked,
             )
         except Exception as e:
             logger.warning("tag translate leftover canonical failed", tag=item.source, error=str(e))
@@ -364,7 +376,7 @@ class TagTranslateLeftoverHandler(TaskHandler[TagTranslateLeftoverPayload, TagTr
         applied.add(change, sync=False)
         return self._canonical_item(item, Status.CHANGED)
 
-    async def _drop_tag(self, names: Sequence[str]) -> set[int]:
+    async def _drop_tag(self, names: Sequence[str], locked: set[int]) -> set[int]:
         """把这些标签从影片上摘掉; 返回改了的影片."""
         wanted = set(names)
         films = await self._repo.list_tag_films_by_keys({match_key(n) for n in names})
@@ -378,7 +390,9 @@ class TagTranslateLeftoverHandler(TaskHandler[TagTranslateLeftoverPayload, TagTr
         return (
             {
                 change.metadata_id
-                for change in await self._repo.set_film_tags(changes, source=TaskType.TAG_TRANSLATE_LEFTOVER.value)
+                for change in await self._repo.set_film_tags(
+                    changes, source=TaskType.TAG_TRANSLATE_LEFTOVER.value, skipped=locked
+                )
             }
             if changes
             else set()
@@ -420,6 +434,8 @@ class TagTranslateLeftoverHandler(TaskHandler[TagTranslateLeftoverPayload, TagTr
                 add_translation=(source, planned.translated, target),
                 follow_translations=True,
                 skip_manual=True,
+                writes_nfo=True,
+                skipped=applied.locked,
             )
         except Exception as e:
             logger.warning("tag translate leftover move failed", old=source, new=new_name, error=str(e))
@@ -443,7 +459,13 @@ class TagTranslateLeftoverHandler(TaskHandler[TagTranslateLeftoverPayload, TagTr
         """译名表里已有不同的译名时, 把库里刚改的名字再改到表里的那个; 返回写进结果的说明与是否改成."""
         try:
             second = await self._repo.move_library_tag(
-                old, new, keep_vr=True, keep_rules=False, source=TaskType.TAG_TRANSLATE_LEFTOVER.value
+                old,
+                new,
+                keep_vr=True,
+                keep_rules=False,
+                source=TaskType.TAG_TRANSLATE_LEFTOVER.value,
+                writes_nfo=True,
+                skipped=applied.locked,
             )
         except Exception as e:
             logger.warning("tag translate leftover follow table failed", old=old, new=new, error=str(e))

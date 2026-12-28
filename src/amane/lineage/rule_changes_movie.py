@@ -46,7 +46,7 @@ _HANDLERS_OTHER = (
     r"discard\w*|delete|duplicates|scan_duplicates|scan_invalid|duration_review|file|file_marks\w*|forum_search|javlibrary_\w+|legacy_cleanup|"
     r"name_localize|nfo_field_sync|nfo_follow|series_classify|series_mask_naming|series_official_names|series_overlap|nfo_rating|nfo_tag_repair|outputs_\w+|performer_flag_sync|compilation_sync|poster_upscale|upscale|semantic|test_mode|"
     r"unresolved|untouched_context|video_info_backfill|sources_backfill|sources_pages_check|rule_rerun|recompute_pool|review_\w+|"
-    r"cooldown_retry|budget_retry|rescue_\w+|lineage_backfill|source_gap\w*|javdb_preview|archive_gap|birthday_placeholders|organize_\w+|multi_version|op_recovery"
+    r"cooldown_retry|budget_retry|retry_steps|rescue_\w+|lineage_backfill|source_gap\w*|javdb_preview|archive_gap|birthday_placeholders|organize_\w+|multi_version|op_recovery"
 )
 MOVIE_RULE_EXCLUDES: tuple[str, ...] = (
     r"_series\.py$",
@@ -157,6 +157,8 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("unmask-review", "2026-12-26T18:30:00Z", "", "打码还原: 与 × * 紧挨的 ● 单独判; 词表补词、长汉字词可跨两段; 单一候选但全库没见过的也问模型; 没有能填的词的 ● 按类别保留, 认不出的进审核 (涉及学段、年龄的一律保留, 「幼」不再按词表填)"),
     ("costar-own-rows", "2026-12-26T21:00:00Z", "", "共演: 资料页只认写着页面主人的行、角色标签拆开、同番号另一部片的人结案; 与主群硬冲突且标题无关的来源排除; MGS 特典版片长按普通版加特典对; 待审共演缺完整演员表来源的片补问一次"),
     ("unmask-school-restore", "2026-12-27T05:00:00Z", "", "打码还原: 涉及学段、年龄或长相的字与别的词一样按依据还原 (来源明文 → 词表唯一 → 同片证据 → 大模型 → 审核, 清单 A-33), 「幼」也按词表填; 撤回 unmask-review 里一律保留打码的那部分"),
+    ("nfo-tags-unused", "2026-12-27T22:00:00Z", "", "旧 NFO 的标签一概不用 (清单 A-41), 含生成型标签和拼坏的 X·4P 拆出来的: 网上没有标签就留空, 库里取自旧 NFO 的标签撤下"),
+    ("mgstage-version-a08", "2026-12-27T22:00:00Z", "", "MGSTAGE 版本 (文件时长只贴合 MGSTAGE 商品): 片名与导演先看 MGSTAGE、再片商官网, 发售日看 DMM / MGSTAGE (清单 A-08)"),
 )
 # fmt: on
 
@@ -231,6 +233,8 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "cast-mention-whole-name",
         "costar-own-rows",
         "unmask-school-restore",
+        "nfo-tags-unused",
+        "mgstage-version-a08",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.

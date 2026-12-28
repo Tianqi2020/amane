@@ -111,7 +111,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 `field_priority` 是稀疏字段例外: 只写需要提前尝试的站; 编译时与该类型路由求交后前置, 其余路由站点保序回退. `field_blacklist` 是稀疏字段排除: 只写该字段不采用的站. 二者同时列出同一站时以字段排除为准. `preferred_sites` 按类型给出首选来源, `preferred_fields` 给出适用字段 (单源标量字段, 不含演员与发行日期), 由 `aggregate.anchor_priority` 并入这些字段的 `field_priority` 之前再编译, 因此同样与路由求交并受黑名单剔除.
 
-`local_nfo` (旧 NFO) 是合法的路由成员, 但校验时一律排到路由最后 (旧 NFO 只在网上完全没有值时兜底, 不能排在网上来源前面); `field_priority` 里去掉 `local_nfo`; 不再有「按来源顺序定值的字段」设置 (`nfo_import.order_fields` 已删, 磁盘上残留的键读入时被忽略). 默认路由不含 `local_nfo`. `preferred_sites` 不接受 `local_nfo`. 不在该类型路由中的站无效, 也不额外发请求. 取值顺序与空值回退见 [task-system.md](task-system.md).
+`local_nfo` (旧 NFO) 是合法的路由成员, 但校验时一律排到路由最后 (旧 NFO 只在网上完全没有值时兜底, 不能排在网上来源前面; (fork) 标签与系列不取旧 NFO); `field_priority` 里去掉 `local_nfo`; 不再有「按来源顺序定值的字段」设置 (`nfo_import.order_fields` 已删, 磁盘上残留的键读入时被忽略). 默认路由不含 `local_nfo`. `preferred_sites` 不接受 `local_nfo`. 不在该类型路由中的站无效, 也不额外发请求. 取值顺序与空值回退见 [task-system.md](task-system.md).
 
 外部影片来源的 descriptor 参与路由校验: 声明 `content_types` 时路由类型必须在声明集合内, 声明 `metadata_fields` 时字段优先级与字段排除只能选择声明过的字段; `traits` 决定来源的多语言节点展开与聚合分段.
 
@@ -163,7 +163,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 第一层来源库 (`sources.db` + `raw-pages.db`) 的保留期清理 (规则与回收包格式见 `sources/purge.py` 模块说明). 三项设置 (设置页「来源库」一节, 用户 2026-12-12 定): `retention_days` (默认 183 (旧默认 6 个月的换算), 范围 1 ~ 3650 天; 旧键 `retention_months` 加载时由 `SourcesConfig` 的 before 校验器换算成天, 一个月按 30.4375 天四舍五入, 新旧键同时在时以新键为准); `purge_scope` (单选, 默认 `superseded_only` 只清被新版本取代、取代时间超过保留期的旧快照; `all` 连超期没再出现 (最后一次观测早于保留期) 的当前快照也清, 预览与确认框有明显警告; 两种范围下 `superseded_by = 0` 的行 (回填来的、该站该片仅有的最新一份) 与第二层还在引用的快照都永不清; 当前快照只在 `all` 范围下才可能被清, `resource_fetches` 同理按网址: 每个网址最新一条永不清, 其余被取代且过了保留期的旧行进回收包); `auto_purge` (默认关; 与范围 `all` 同时开着时每天会自动清掉超期的当前版本, 不经预览和确认, 设置说明里写明了, 设置页没有按字段的警告机制所以没加警告) 开了每天最多自动清一次 (复用 `TrashJanitor` 循环), 关着只在「数据」页手动清, 自动与手动用同一份范围和天数. 预览返回 `retention_days`, 真清必须带回它, `purge_log` 新行记 `retention_days` (表结构 v7 补列; 旧行的 `retention_months` 原样保留, 还原 / 到期写的 `restore` / `expire` 行把两列都从原行抄过去; 回收包的 manifest 不记保留期, 所以旧包不受影响). 无论哪种范围: 第二层 (`lineage.db`) 当前行引用的快照不清, lineage 读不到整次中止, 测试模式开着不清. 被清的内容先打进数据目录 `archive/` 的回收包, `trash.retention_days` 天内可还原, 到期由 janitor 删包. 改动即时生效 (不重建 worker).
 
-(fork) 「搜不到」的旧搜索页: 同一对象同一站之后又有更新的「搜不到」、且旧的那次早于保留期分界时, 它的搜索页 (网址是搜索 / 查询接口) 页面记录随清理任务一并清; 详情页和最新那次的页面不动, `fetch_attempts` 行保留; 从回收包还原回来的在保留期内不再清.
+(fork) `sources.miss_page_retention_days` (默认 30, 0 ~ 3650): 「搜不到」时存下的搜索页正文单独的保留期. 超过它、且同一对象同一站之后又有用同一个网址取到页面的「搜不到」的, 才清 (最新的一份永不清; 只删页面记录和无人引用的原文, `fetch_attempts` 行不改). 不为 0 时 `TrashJanitor` 每天自动清一次, 与 `auto_purge` 无关 (`purge_log.scope = miss_pages`, 先打回收包, 测试模式下安静跳过), 手动清理的预览与执行也按这个天数算这一类 (这些页面记录的 id 进 `ids_digest`). 0 = 不单独设, 跟 `retention_days` 走, 也不单独自动清. 只算搜索页 (网址是搜索 / 查询接口) 的页面记录, 详情页不动; 从回收包还原回来的在保留期内不再清. 共用的正文认页面记录: 最后一条引用它的页面记录清掉时才删 (`fetch_attempts.page_shas` 本身不算引用). 删掉的行与原文空出的页由 SQLite 复用, `raw-pages.db` 文件本身不会变小.
 
 ## `test_mode` (Hot)
 

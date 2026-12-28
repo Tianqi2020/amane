@@ -10,13 +10,16 @@
 
 (fork) 下架片剧照兜底: ``extrafanart`` 保持上游语义, 核对过的剧照另写进快照独立字段 ``verified_stills``, 只含**非 DMM 主机**的 (duga 的 ``pic.duga.jp`` 等; DMM 地址下架后就是占位图, 主链上本来就有), 且只取
 商品编号 (``product_id``) 能核对回本番号的商品 (``work_key`` 相同, 或仅差开头数字段): 2026-12-15 审计里 STSK-020 挂的 duga 商品
-``shirouto39-0020``、NCAC-116 的 ``shinseiki-0098`` 都核不上, 不产出. avbase 仍只在常规兜底里补演员 (``rescue_fields`` 不变),
+``shirouto39-0020``、NCAC-116 的 ``shinseiki-0098`` 按编号都核不上. DUGA 的编号是它自家的「商家-序号」, 多数片本来就对不上番号, 所以
+编号核不上时再按内容旁证 (``_corroborated``): 同一 work 里要有一件番号核得上的商品, 与这件 DUGA 商品的标题 (只许打码字不同)、片商 / 厂牌、
+时长 (差 ``_RUNTIME_SLACK`` 分钟内) 都一致. avbase 仍只在常规兜底里补演员 (``rescue_fields`` 不变),
 它的剧照只在刮削的「只补剧照」回合里用 (``aggregate/stills_rescue``), 首张下不到就弃该站全部剧照.
 """
 
 from __future__ import annotations
 
 import re
+import unicodedata  # (fork) 下架片剧照兜底 (标题比对用)
 from typing import Any
 from urllib.parse import quote, urlsplit  # (fork) 下架片剧照兜底 (_is_dmm 用)
 
@@ -25,8 +28,9 @@ from amane.net.errors import FailureReason, SourceError
 from amane.plugins.models import SourceTrait
 
 from ..base import Crawler, CrawlerProfile
+from ..editions import parse_cid  # (fork) 下架片剧照兜底 (DMM 商品编号带店铺前缀)
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
-from ..parsing import NumberMatch, next_data_props, number_match, number_variants
+from ..parsing import NumberMatch, next_data_props, number_match, number_variants, prefix_digits
 from .dmm_cdn import PICS_CDN, image_candidates, poster_candidates, poster_image_candidates
 
 # JS Date.toString(): "Thu Feb 18 2021 09:00:00 GMT+0900 (Japan Standard Time)"; 星期前缀可选.
@@ -282,19 +286,88 @@ def _product_matches(product: dict[str, Any], number: str) -> bool:
 
 
 def verified_stills(products: list[dict[str, Any]], number: str) -> list[str]:
-    """(fork) 下架片剧照兜底用的剧照: 第一个商品编号核对得上、且有非 DMM 主机剧照的商品的那一组 (大图 ``l`` 优先); 没有为空."""
-    for product in products:
-        raw = product.get("sample_image_urls")
-        if not isinstance(raw, list) or not _product_matches(product, number):
-            continue
-        urls = [
-            url
-            for item in raw
-            if isinstance(item, dict) and (url := _text(item.get("l")) or _text(item.get("s"))) and not _is_dmm(url)
-        ]
-        if urls:
-            return list(dict.fromkeys(urls))
+    """(fork) 下架片剧照兜底用的剧照: 第一个核对得上、且有非 DMM 主机剧照的商品的那一组 (大图 ``l`` 优先); 没有为空. 先看商品编号核得上的,
+    都没有再看按内容旁证认下的 DUGA 商品 (``_corroborated``)."""
+    for matches in (_product_matches, lambda p, n: _corroborated(p, products, n)):
+        for product in products:
+            urls = _non_dmm_samples(product)
+            if urls and matches(product, number):
+                return urls
     return []
+
+
+def _non_dmm_samples(product: dict[str, Any]) -> list[str]:  # (fork) 下架片剧照兜底
+    raw = product.get("sample_image_urls")
+    if not isinstance(raw, list):
+        return []
+    urls = [
+        url
+        for item in raw
+        if isinstance(item, dict) and (url := _text(item.get("l")) or _text(item.get("s"))) and not _is_dmm(url)
+    ]
+    return list(dict.fromkeys(urls))
+
+
+_RUNTIME_SLACK = 2  # (fork) 下架片剧照兜底: 各商城的时长常差一两分钟
+_MASKS = str.maketrans(dict.fromkeys("○●◯〇", "○"))  # (fork) 同上: 各商城打码用的字不一样
+_NAME_PARTS = re.compile(r"[()（）【】]")  # (fork) 同上: ``million（ミリオン）`` 这类厂牌名两种写法都认
+
+
+def _corroborated(product: dict[str, Any], products: list[dict[str, Any]], number: str) -> bool:
+    """(fork) 编号核不上的 DUGA 商品能否按内容认作本番号: 有一件番号核得上的商品与它标题、片商 / 厂牌、时长都一致. 缺任何一项都不认;
+    编号的字母段就是番号字母段而数字不同的 (``zmen-0075`` 对 ``ZMEN-072``) 是另一个品番, 不认."""
+    if product.get("source") != "duga":
+        return False
+    own, wanted = prefix_digits(_text(product.get("product_id"))), prefix_digits(number)
+    if own and wanted and own[0] == wanted[0] and own[1] != wanted[1]:
+        return False
+    return any(_same_content(product, anchor) for anchor in products if _is_anchor(anchor, number))
+
+
+def _is_anchor(product: dict[str, Any], number: str) -> bool:  # (fork) 下架片剧照兜底
+    """番号核得上的商品; FANZA 的商品编号带店铺前缀 (``h_1275ncac116``), 按编号拆开比."""
+    if _product_matches(product, number):
+        return True
+    if product.get("source") != "fanza":
+        return False
+    cid = parse_cid(_text(product.get("product_id")))
+    wanted = prefix_digits(number)
+    return bool(cid and wanted and not cid.suffix and (cid.prefix.upper(), int(cid.digits)) == wanted)
+
+
+def _same_content(product: dict[str, Any], anchor: dict[str, Any]) -> bool:  # (fork) 下架片剧照兜底
+    runtime, other = parse_runtime(_volume(product)), parse_runtime(_volume(anchor))
+    if runtime is None or other is None or abs(runtime - other) > _RUNTIME_SLACK:
+        return False
+    if not _company_keys(product) & _company_keys(anchor):
+        return False
+    title, reference = _title_chars(product), _title_chars(anchor)
+    # 不去括号内容: 「【AIリマスター版】」这类版本标记正是区别所在.
+    return (
+        bool(title)
+        and len(title) == len(reference)
+        and all(a == b or "○" in (a, b) for a, b in zip(title, reference, strict=True))
+    )
+
+
+def _volume(product: dict[str, Any]) -> str:  # (fork) 下架片剧照兜底: mgstage 写 ``147分``
+    return _iteminfo(product, "volume").removesuffix("分")
+
+
+def _title_chars(product: dict[str, Any]) -> str:  # (fork) 下架片剧照兜底
+    text = unicodedata.normalize("NFKC", _text(product.get("title"))).translate(_MASKS).casefold()
+    return "".join(ch for ch in text if ch == "○" or unicodedata.category(ch)[0] in "LN")
+
+
+def _company_keys(product: dict[str, Any]) -> set[str]:  # (fork) 下架片剧照兜底
+    keys: set[str] = set()
+    for field in ("maker", "label"):
+        named = product.get(field)
+        name = unicodedata.normalize("NFKC", _text(named.get("name")) if isinstance(named, dict) else "")
+        for part in (name, *_NAME_PARTS.split(name)):
+            if key := "".join(ch for ch in part if unicodedata.category(ch)[0] in "LN").casefold():
+                keys.add(key)
+    return keys
 
 
 def _sample_url(url: str) -> str:

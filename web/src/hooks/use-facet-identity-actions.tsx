@@ -63,6 +63,7 @@ export function useFacetIdentityActions({
 
   const invalidate = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: listQueryKey });
+    void queryClient.invalidateQueries({ queryKey: [{ _id: "listLockedPending" }] });
     if (!isUserTag) {
       void queryClient.invalidateQueries({ queryKey: listFacetRulesQueryKey({ path: { kind } }) });
     }

@@ -1635,6 +1635,8 @@ class FacetNamesKindOutcome(BaseModel):
     """库里改了名字的影片数 (实体改名 / 并入的 + 片级改动的)."""
     unmapped: int = 0
     """库里在用、但 r18dev 里没有对应或对应不唯一的名字数 (清单见 ``GET /facets/{kind}/unmapped``)."""
+    kept_japanese: int = 0
+    """(fork) 认得出牌子但没有可用英文名、保持日文的名字数; 不含在 ``unmapped`` 里, 同一份清单里一并列出."""
     unmapped_multiple: int = 0
     """其中对应不唯一 (多个牌子) 的名字数."""
     unmapped_manual_conflict: int = 0
@@ -1705,6 +1707,9 @@ class FacetNamesRevertKind(BaseModel):
     """现在的值本来就是前值的片数."""
     films_changed_since: int = 0
     """之后被别的程序或用户改过 (现在的值既不是那次写入的也不是前值) 而保持原样的片数."""
+    films_locked: int = 0
+    """(fork) 用户锁住这一字段而没撤回的片数 (记进「锁住未改」, 确认后可强改)."""
+    locked_items: list[FacetNamesRevertFilm] = Field(default_factory=list)
     restored_items: list[FacetNamesRevertFilm] = Field(default_factory=list)
     changed_since_items: list[FacetNamesRevertFilm] = Field(default_factory=list)
     entities_removed: list[str] = Field(default_factory=list)
@@ -2246,6 +2251,8 @@ class NfoTagRepairResult(BaseModel):
     """删除的译名行数: 自动译名 (``manual`` 为假), 原文是生成型标签 (如「帧率:60FPS」)."""
     nfo_sync_tasks: int = 0
     """提交的 NFO 同步任务数."""
+    locked_skipped: int = 0
+    """(fork) 用户锁住标签而没改的影片数 (在标签分类页「锁住未改」里确认后可强改)."""
 
 
 # --- GENRE CANONICALIZE ---
@@ -2273,6 +2280,8 @@ class GenreCanonicalizeResult(BaseModel):
     tags_after: int = 0
     """收敛后在用的不同标签数."""
     films_changed: int = 0
+    locked_skipped: int = 0
+    """(fork) 用户锁住标签而没改的影片数 (在标签分类页「锁住未改」里确认后可强改)."""
     mapped: int = 0
     """换成类别表显示名的标签数 (影片与标签的关联数, 名字确有改变的)."""
     attr_dropped: int = 0
@@ -2347,6 +2356,8 @@ class TagTranslationRepairResult(BaseModel):
     """改名中途出错、已回滚并跳过的数目."""
     films_deduped: int = 0
     """同片里日文原词与其中文译词并存、去掉原词的影片数."""
+    locked_skipped: int = 0
+    """(fork) 用户锁住标签而没改的影片数 (在标签分类页「锁住未改」里确认后可强改)."""
 
 
 # --- TAG TRANSLATE LEFTOVER ---
@@ -2401,6 +2412,8 @@ class TagTranslateLeftoverResult(BaseModel):
     """译名仍含假名、已是定名、库里没有可改标签等而不改的标签数."""
     tags_changed: int = 0
     metadata_affected: int = 0
+    locked_skipped: int = 0
+    """(fork) 用户锁住标签而没改的影片数 (在标签分类页「锁住未改」里确认后可强改)."""
     nfo_sync_tasks: int = 0
     nfo_sync_disabled: bool = False
     """``facet_dedup.sync_nfo`` 关着: 本次改名不会写进 NFO."""
@@ -2534,6 +2547,8 @@ class CompilationSyncResult(BaseModel):
     """各种合集的部数."""
     links: int = 0
     tags_changed: int = 0
+    locked_skipped: int = 0
+    """(fork) 标签被用户锁挡下没改的影片数."""
     covers: int = 0
     """找到 DUGA 大封面、排了重做图片的影片数."""
     skipped: str | None = None

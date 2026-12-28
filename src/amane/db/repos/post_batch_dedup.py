@@ -95,16 +95,8 @@ async def _verdict(
     ).one()
     if finished < min_tasks:
         return _Verdict(False), group
-    busy = (
-        await session.exec(
-            select(col(Task.id))
-            .where(
-                col(Task.type).in_([t for t in BUSY_TYPES if t not in ignore_types]),
-                col(Task.status).in_(_ACTIVE_STATUSES),
-            )
-            .limit(1)
-        )
-    ).first()
+    # (fork) 这两类占任务表的大半: 按类型索引找要扫过全部历史行 (实测 100 毫秒以上), 每个任务做完都查一次
+    busy = (await session.exec(_any_active_query([t for t in BUSY_TYPES if t not in ignore_types]))).first()
     return (_Verdict(False, True) if busy is not None else _Verdict(True)), group
 
 

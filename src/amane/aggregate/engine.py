@@ -39,6 +39,7 @@ from ..crawlers.editions import (  # (fork)
     parse_cid,
     source_edition,
     strip_edition_markers,
+    tight_window,
     url_cid,
 )
 from ..crawlers.hint import hint_conflict, year_conflict_corroborated
@@ -55,7 +56,12 @@ from ..crawlers.queue_clock import (
 )
 from ..crawlers.same_number import node_undecided_scope
 from ..crawlers.series_kinds import mentions_compilation  # (fork)
-from ..crawlers.site_roles import MULTI_LANGUAGE_SOURCE_IDS, RESCUE_SOURCE_IDS, STUDIO_OFFICIAL_SITES
+from ..crawlers.site_roles import (
+    MULTI_LANGUAGE_SOURCE_IDS,
+    OFFICIAL_ARCHIVE_SITES,
+    RESCUE_SOURCE_IDS,
+    STUDIO_OFFICIAL_SITES,
+)
 from ..db.facet_rules import (
     PRIMARY_NAME_SITES,
     ResolvedField,
@@ -209,7 +215,7 @@ from .on_demand_gate import (  # (fork) 按需站请求闸门
 from .pinned import fetch_pinned, pinned_cache_plan, pinned_url, protect_pinned  # (fork)
 from .reconcile import NFO_NEVER_FIELDS, NFO_ONLINE_EMPTY_FIELDS
 from .reference_cast import unbacked_reference_names  # (fork)
-from .release_dates import DateSource, ReleaseReview, pick_dates
+from .release_dates import REVIEW_GAP_DAYS, DateSource, ReleaseReview, pick_dates
 from .release_dates import source_of as date_source_of
 from .rescue import (
     MIN_COSTAR_GROUPS,
@@ -2429,6 +2435,49 @@ def _runtime_chain(nodes: Sequence[FetchNode], state: ExecutionState) -> list[Fe
     return matched + rest
 
 
+_DMM_PRODUCT_SITES: frozenset[str] = frozenset({"dmm", "wayback_dmm", "r18dev"})
+MGS_VERSION_FIELDS: frozenset[MetadataField] = frozenset({MetadataField.TITLE, MetadataField.DIRECTORS})
+"""(fork) 文件是 MGSTAGE 版本时, 先看 MGSTAGE 与片商官网的字段 (``_mgs_version_chain``); 发售日另见 ``_prefer_store_release``."""
+
+
+def _file_is_mgs_version(state: ExecutionState) -> bool:
+    """(fork) 用户文件是 MGSTAGE 版本: 实测总时长与某个 MGSTAGE 商品页贴合, 而与 DMM 一系 (``dmm`` / ``wayback_dmm`` / ``r18dev``)
+    的任何同版次商品都不贴合 (与影片版本识别 ``release_version.detect`` 的默认登记表同口径: 两边片长都对得上时认 DMM).
+    文件时长未知时不认."""
+    seconds = state.edition_facts.seconds
+    if not seconds:
+        return False
+    minutes = seconds / 60
+    demoted = state.demoted_keys
+    fits = {
+        key.split(":", 1)[0]
+        for key, data in state.usable.items()
+        if data is not None
+        and key not in demoted
+        and data.runtime
+        and abs(data.runtime - minutes) <= tight_window(data.runtime)
+    }
+    return bool(fits & MGS_RUNTIME_SITES) and not fits & _DMM_PRODUCT_SITES
+
+
+def _mgs_version_chain(nodes: Sequence[FetchNode], state: ExecutionState) -> list[FetchNode]:
+    """(fork) MGSTAGE 版本的片名与导演: MGSTAGE, 再片商官网 (及其网页存档), 其余照原顺序.
+
+    官网页写的常是普通版商品 (版次上降级), 仍然提前: 导演是作品的资料, 片名里别的版次标记照常去掉 (``_strip_foreign_edition``).
+    被判为别的商品的 MGSTAGE 页不提前. 刷新失败退回的旧快照 (``stale_fallback``) 仍排在这次新取到的站后面."""
+    demoted = state.demoted_keys
+    stale = state.stale_fallback
+
+    def rank(node: FetchNode) -> int:
+        if node.site in MGS_RUNTIME_SITES:
+            return 3 if node.cache_key in demoted else 0
+        if node.site in STUDIO_OFFICIAL_SITES:
+            return 1
+        return 2 if node.site in OFFICIAL_ARCHIVE_SITES else 3
+
+    return sorted(nodes, key=lambda n: (n.cache_key in stale, rank(n)))  # 稳定排序: 同档保持原顺序
+
+
 def _identity_unsettled_sites(state: ExecutionState) -> set[str]:
     """身份没定下的站 (名), 系列闸里不享受官方优先: 存疑的站; 没有主群、或锚被质疑 (撤销了排除 / 第一段推迟了扎堆站的排除) 时所有站;
     身份冻结但主群已确认 (只是某个权威站降级) 时, 只有主群以外的站."""
@@ -2593,6 +2642,8 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
             chain = _demoted_last(chain, state)
         else:
             chain = _stale_last(chain, state)
+        if field in MGS_VERSION_FIELDS and _file_is_mgs_version(state):  # (fork)
+            chain = _mgs_version_chain(chain, state)
         series_gate = (
             _series_gate_for(
                 chain,
@@ -3508,7 +3559,8 @@ def _resolve_release_dates(graph: FetchGraph, state: ExecutionState) -> None:
     ``field_sources["release"]`` 指向实际给出该日期的站. 没有任何站声明日期种类时保持原值与来源.
     再版日不当实体日; 只剩再版日时才拿来当 ``release`` (最后兜底).
     """
-    picked = pick_dates(_release_date_sources(graph, state))
+    sources = _release_date_sources(graph, state)
+    picked = pick_dates(sources)
     physical, digital = picked.physical, picked.digital
     result = state.result
     result.release_physical = physical[0] if physical else None
@@ -3525,6 +3577,43 @@ def _resolve_release_dates(graph: FetchGraph, state: ExecutionState) -> None:
     state.release_review = picked.review
     if picked.dropped:
         current().info("reissue release dates dropped", number=state.number, dropped=picked.dropped)
+    _prefer_store_release(state, sources)  # (fork)
+
+
+_STORE_DATE_SITES: frozenset[str] = frozenset({"dmm", "wayback_dmm"}) | MGS_RUNTIME_SITES
+
+
+def _prefer_store_release(state: ExecutionState, sources: Sequence[DateSource]) -> None:
+    """(fork) MGSTAGE 版本的发售日看 DMM / MGSTAGE: ``release`` 取自别的站、而这两家有日期时改用它们的 (取值规则不变, 只在这两家之间取).
+    实体日 / 配信日两项 (``release_physical`` / ``release_digital``) 不动. 按全部来源记下的日期待审不丢 (``_merged_release_review``)."""
+    source = str(state.result.field_sources.get(MetadataField.RELEASE) or "").split(":", 1)[0]
+    if source in _STORE_DATE_SITES or not _file_is_mgs_version(state):
+        return
+    picked = pick_dates([s for s in sources if s.key.split(":", 1)[0] in _STORE_DATE_SITES])
+    chosen = picked.physical or picked.digital
+    if chosen is None:
+        return
+    state.result.release = chosen[0]
+    state.result.field_sources[MetadataField.RELEASE] = chosen[1]
+    state.release_review = _merged_release_review(state.release_review, picked.review, chosen)
+
+
+def _merged_release_review(
+    earlier: ReleaseReview | None, store: ReleaseReview | None, chosen: tuple[str, str]
+) -> ReleaseReview | None:
+    """(fork) 发售日改用 DMM / MGSTAGE 的 ``chosen`` 后的待审: 原来按全部来源记下的 (``earlier``) 与只看这两家的 (``store``) 合起来,
+    留下和改用后的日期相差一年以上的来源 (含原来选中的那个)."""
+    if earlier is None:
+        return None if store is None else dataclasses.replace(store, store_preferred=True)
+    value, key = chosen
+    day = parse_date(value)
+    candidates = {earlier.chosen_key: earlier.chosen} | earlier.others | (store.others if store is not None else {})
+    others = {
+        source: other
+        for source, other in candidates.items()
+        if day is not None and (found := parse_date(other)) is not None and abs((found - day).days) >= REVIEW_GAP_DAYS
+    }
+    return ReleaseReview(value, key, others, store_preferred=True) if others else None
 
 
 def _release_review_disagreements(state: ExecutionState) -> list[dict[str, Any]]:
@@ -3569,7 +3658,8 @@ def _rule_reviews(state: ExecutionState) -> list[dict[str, Any]]:
                 "evidence": values,
                 "reason": (
                     f"{RULE_REASON_PREFIX} {RULE_REVIEW_RELEASE}: 取值来自 {chosen_site} 的 {review.chosen}, "
-                    f"只有它一个独立来源, 与别的来源相差一年以上: {'; '.join(gaps)}; 转人工审 (值照取)"
+                    f"{'MGSTAGE 版本改用这一家的日期' if review.store_preferred else '只有它一个独立来源'}, "
+                    f"与别的来源相差一年以上: {'; '.join(gaps)}; 转人工审 (值照取)"
                 ),
             }
         )

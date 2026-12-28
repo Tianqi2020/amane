@@ -75,6 +75,8 @@ class NfoTagRepairHandler(TaskHandler[NfoTagRepairPayload, NfoTagRepairResult]):
         rules = await self._tag_rules({resolve(part) for parts in splits.values() for part in parts})
         govern = _Govern(rules)
 
+        # (fork) 整库按现值重算, 上次挡下的作废
+        await self._repo.clear_locked_skips(FacetKind.TAG, TaskType.NFO_TAG_REPAIR.value)
         pending = sorted(films, key=lambda f: f.metadata_id)
         replaced: set[str] = set()
         for start in range(0, len(pending), _BATCH):
@@ -145,7 +147,12 @@ class NfoTagRepairHandler(TaskHandler[NfoTagRepairPayload, NfoTagRepairResult]):
                 groups[tuple(plan.renames)].append(metadata_id)
         # 先建同步任务再改库: 建任务失败时库没改, 重跑不会丢同步; 改库失败时多出的同步只是把 NFO 先改成同样的结果.
         if self._hot.facet_dedup.sync_nfo:
-            for key, metadata_ids in groups.items():
+            # (fork) 锁住标签的片库里不改, NFO 也不许改 (A-18).
+            locked = await self._repo.user_locked_films(FacetKind.TAG, list(plans))
+            for key, group in groups.items():
+                metadata_ids = [mid for mid in group if mid not in locked]
+                if not metadata_ids:
+                    continue
                 renames = [
                     FacetRename(kind=FacetKind.TAG, old=old, new=new, extra=list(extra)) for old, new, extra in key
                 ]
@@ -154,7 +161,21 @@ class NfoTagRepairHandler(TaskHandler[NfoTagRepairPayload, NfoTagRepairResult]):
                 result.nfo_sync_tasks += 1
         replaced: set[str] = set()
         before = {film.metadata_id: film.tags for film in films}
-        for change in await self._repo.set_film_tags(changes, source=TaskType.NFO_TAG_REPAIR.value):
+        skipped: set[int] = set()
+        applied = await self._repo.set_film_tags(
+            changes,
+            source=TaskType.NFO_TAG_REPAIR.value,
+            nfo_renames={
+                metadata_id: [
+                    FacetRename(kind=FacetKind.TAG, old=old, new=new, extra=list(extra))
+                    for old, new, extra in plan.renames
+                ]
+                for metadata_id, plan in plans.items()
+            },
+            skipped=skipped,
+        )
+        result.locked_skipped += len(skipped)
+        for change in applied:
             plan = plans[change.metadata_id]
             result.films_changed += 1
             result.marks_removed += plan.counts[_Kind.MARK]

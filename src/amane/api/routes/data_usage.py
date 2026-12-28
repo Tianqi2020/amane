@@ -13,6 +13,7 @@ from ...app.data_usage import (
     DataUsageRefusal,
     DataUsageResponse,
     clear_data_usage,
+    previous_resources,
     shared_data_usage,
 )
 from ..deps import RuntimeDep
@@ -31,10 +32,21 @@ async def get_data_usage(
     part: Annotated[
         DataUsagePart | None, Query(description="(fork) 只统计其中一块; 不传则全部. 不能和 include_libraries 同用")
     ] = None,
+    previous: Annotated[
+        bool,
+        Query(
+            description="(fork) 只和 part=resources 同用: 有上一次的结果就直接给 (带 measured_at), 没有才统计",
+        ),
+    ] = False,
 ) -> DataUsageResponse:
     """数据目录与日志目录总是统计; 媒体库按需统计."""
     if part is not None and include_libraries:
         raise HTTPException(status_code=422, detail="part 不能和 include_libraries 同时使用")
+    if previous:
+        if part is not DataUsagePart.RESOURCES:
+            raise HTTPException(status_code=422, detail="previous 只能和 part=resources 同用")
+        if (last := previous_resources(runtime)) is not None:
+            return last
     return await shared_data_usage(runtime, include_libraries=include_libraries, part=part)
 
 

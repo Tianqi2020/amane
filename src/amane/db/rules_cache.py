@@ -2,14 +2,19 @@
 
 漏失效会让影片按旧规则写库, 所以只在下面几条全部成立时读、存缓存:
 
-1. 写会话 (``Repository._write_session``), 且本连接的事务已经拿到 SQLite 写锁 (执行过 ``BEGIN IMMEDIATE`` 或写语句).
-   此时看到的一定是最新数据, 别的连接也不可能在提交中途. 写会话里的纯 ``SELECT`` 落在事务之外, ``SAVEPOINT``
-   开出的是延迟事务 (快照可能已旧), 这两种都照旧读全表.
+1. 本连接读到的一定是已提交的最新数据: 不在事务里 (每条 ``SELECT`` 各取新快照; 刮削取值期的普通会话走这里),
+   或事务已经拿到 SQLite 写锁 (执行过 ``BEGIN IMMEDIATE`` 或写语句). ``SAVEPOINT`` 开出的延迟事务快照可能已旧,
+   照旧读表.
 2. 没有任何连接带着没结束的规则改动. 语句监听把碰过 ``facet_rules`` 的连接记下来并让版本号加一; 事务有没有结束看驱动
    连接的 ``in_transaction``, 不靠 ``commit`` 事件 (它在真正提交之前派发, 裸 SQL 提交也不派发). 结束后版本号再加一.
 3. 版本号与 ``count(*)`` / ``max(id)`` / ``max(updated_at)`` 都和存的时候一致 (后者挡住绕过引擎的改动).
 
 按引擎分开存; 状态不引用引擎, 引擎回收时一并回收. 返回值多处共用, 只读.
+
+缓存命中时只取一行指纹. 读表一次返回上百到上万行, pysqlite 每取一行都要交还再抢回解释器锁, 任务多时
+一次读要几百毫秒 (慢语句日志里的规则表读取).
+
+别的进程改规则只能靠第 3 条的指纹认出, 只读子进程 (离线重算) 用 ``disable`` 关掉缓存.
 """
 
 from __future__ import annotations
@@ -36,9 +41,6 @@ if TYPE_CHECKING:
 
     from .facet_rules import RulesByKind
 
-#: 写会话 ``info`` 里的标记键.
-WRITE_SESSION_KEY = "rules_cache_write_session"
-
 # 判定宁可多认 (多认只是少用一次缓存): 语句里同时出现表名与任一改动动词.
 _TABLE = re.compile(r"\bfacet_rules\b", re.IGNORECASE)
 _CHANGE = re.compile(r"\b(insert|update|delete|replace|drop|alter)\b", re.IGNORECASE)
@@ -64,7 +66,7 @@ class _State:
     def usable(self, raw: Any) -> bool:
         for other in list(self.changing):
             self.settle(other)
-        return not self.changing and raw in self.locked and _in_transaction(raw)
+        return not self.changing and (raw in self.locked or not _in_transaction(raw))
 
 
 _STATES: WeakKeyDictionary[Engine, _State] = WeakKeyDictionary()
@@ -126,6 +128,11 @@ def install(engine: AsyncEngine) -> None:
             state.settle(raw)
 
 
+def disable(engine: AsyncEngine) -> None:
+    """这个引擎不再缓存: 规则由别的进程写, 语句监听看不到."""
+    _STATES.pop(engine.sync_engine, None)
+
+
 def _freeze(rules: RulesByKind) -> RulesByKind:
     return MappingProxyType({kind: MappingProxyType(dict(by_name)) for kind, by_name in rules.items()})
 
@@ -141,7 +148,7 @@ async def cached_rules(session: AsyncSession, read: Callable[[AsyncSession], Awa
 
 async def cached_read[T](session: AsyncSession, key: str, read: Callable[[AsyncSession], Awaitable[T]]) -> T:
     """从规则表读出来的任意结果按 ``key`` 缓存, 条件与失效同模块说明; ``read`` 的返回值多处共用, 须只读."""
-    state = _STATES.get(session.get_bind().engine) if session.info.get(WRITE_SESSION_KEY) else None
+    state = _STATES.get(session.get_bind().engine)
     if state is None:
         return await read(session)
     # 指纹查询经会话执行, 先触发自动 flush: 本会话未落库的规则改动在下面的判定之前就被监听记下.
