@@ -1,13 +1,14 @@
 """(fork) 旧口径清掉的资料齐全的演员按修改记录放回 (``handlers/orphan_restore.py``)."""
 
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 
-from amane.db.models import Actor, FacetKind
+from amane.db.models import Actor, ActorAlias, FacetKind
 from amane.db.repository import Repository
 from amane.enums import ActorGender
-from amane.handlers.orphan_restore import restore_complete_orphan_actors
+from amane.handlers.orphan_restore import compare_identity, restore_complete_orphan_actors
 
 
 async def _add(repo: Repository, *rows: object) -> None:
@@ -50,3 +51,56 @@ async def test_restores_complete_actors_and_leaves_taken_names(
     await repo.restore_undo(records[0].id)
     assert await repo.get_actors_by_names(["山瀬美紀"]) == []
     assert (await restore_complete_orphan_actors(repo)).restored == []
+
+
+def _removed() -> Actor:
+    actor = _actor("MIREI")
+    actor.provider_ids = {"minnano": "https://m.example/1", "gfriends": "MIREI"}
+    actor.height, actor.bust, actor.waist, actor.hip = 171, 83, 55, 82
+    return actor
+
+
+_OTHER_PERSON: dict[str, Any] = {
+    "birthday": "1991-04-13",
+    "provider_ids": {"minnano": "https://m.example/2", "gfriends": "MIREI"},
+    "height": 158,
+    "bust": 85,
+    "waist": 58,
+    "hip": 88,
+}
+
+
+@pytest.mark.parametrize(
+    ("changes", "restored"),
+    [
+        pytest.param({}, True, id="生日和资料页都不同: 两个人, 放回"),
+        pytest.param({"birthday": "1990-01-02"}, False, id="生日相同: 同一人"),
+        pytest.param({"provider_ids": {"minnano": "http://m.example/1/"}}, False, id="同一资料页: 同一人"),
+        pytest.param({"provider_ids": {"javdb": "x"}}, False, id="只有生日不同: 证据不足"),
+        pytest.param({"birthday": None}, False, id="只有资料页不同: 证据不足"),
+        pytest.param({"height": 171, "bust": 83, "waist": 55, "hip": 82}, False, id="身高三围全同: 依据矛盾"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_name_used_as_alias_is_judged_by_evidence(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch, changes: dict[str, Any], restored: bool
+) -> None:
+    await _add(repo, _removed())
+    with monkeypatch.context() as old:
+        old.setattr("amane.db.repos.orphans._has_complete_profile", lambda row: False)
+        await repo.delete_orphan_facets([FacetKind.ACTOR])
+    await _add(repo, Actor(id=50, name="愛華みれい", **{**_OTHER_PERSON, **changes}))
+    await _add(repo, ActorAlias(actor_id=50, name="Mirei"))
+
+    outcome = await restore_complete_orphan_actors(repo)
+
+    assert outcome.restored == (["MIREI"] if restored else [])
+    assert [name for name, _ in outcome.kept_out] == ([] if restored else ["MIREI"])
+
+
+def test_partial_birthdays_only_tell_apart_on_known_parts() -> None:
+    pages = {"provider_ids": {"minnano": "1"}}
+    other = {"provider_ids": {"minnano": "2"}}
+    same_year = compare_identity({**pages, "birthday": "1990-00-00"}, {**other, "birthday": "1990-01-02"})
+    other_year = compare_identity({**pages, "birthday": "1967-00-00"}, {**other, "birthday": "1990-01-02"})
+    assert (same_year[0], other_year[0]) == (None, False)

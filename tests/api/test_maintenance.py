@@ -9,8 +9,9 @@ from sqlalchemy import update
 from sqlmodel import col
 
 from amane.api.routes import maintenance
-from amane.db.models import Tag, Task, TaskStatus, TaskType
+from amane.db.models import Actor, ActorSiteRetry, Tag, Task, TaskStatus, TaskType
 from amane.db.repository import Repository
+from amane.net.anon_wall import anon_walls
 
 
 async def _add_tags(repo: Repository, *names: str) -> None:
@@ -103,3 +104,25 @@ async def test_backup_failure_prevents_delete(
 @pytest.mark.asyncio(loop_scope="function")
 async def test_user_tag_kind_is_rejected(client: AsyncClient) -> None:
     assert (await client.post("maintenance/orphans", json={"kinds": ["user_tag"]})).status_code == 422
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_temporarily_blocked_site_still_counts_as_awaiting_retry(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    """(fork) 站只是临时发不出请求 (登录墙冷却): 等它重试的演员照留."""
+    raw = {"javdb": {"_stale": {"reason": "timeout", "tried_at": "2026-01-01T00:00:00+00:00"}}}
+    async with repo._write_session() as session:
+        session.add(Actor(id=7, name="逢見リカ", raw=raw))
+        session.add(ActorSiteRetry(actor_id=7, site="javdb", retries=1))
+        await session.commit()
+    anon_walls().reset()
+    anon_walls().configure(1, 10)
+    try:
+        anon_walls().note_wall("javdb")
+        resp = await client.post("maintenance/orphans", json={"kinds": ["actor"]})
+    finally:
+        anon_walls().reset()
+        anon_walls().configure(3, 30)
+    assert resp.status_code == 200
+    assert resp.json()["kinds"][0]["total"] == 0

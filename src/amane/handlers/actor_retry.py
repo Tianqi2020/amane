@@ -90,15 +90,17 @@ def _aware(value: datetime) -> datetime:
     return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
 
-def retrying_sites(hot: HotSettings, unavailable: Collection[str] = ()) -> RetrySites:
-    """现在还会重试演员请求的站: 自动刮削开着, 在来源列表里, 且不在 ``unavailable`` 里. 空条目清理只等这些站."""
+def retrying_sites(hot: HotSettings) -> RetrySites:
+    """按设置还会重试演员请求的站: 自动刮削开着, 且在来源列表里. 空条目清理只等这些站.
+
+    只看长期状况 (自动刮削关着、站已移出来源列表). 请求预算用完、浏览器通道暂停、账号熔断、登录墙冷却这类临时发不出请求的站照样算:
+    恢复后还会重试, 删除从严, 演员先留着."""
     cfg = hot.actor_scraping
     if not cfg.auto_scrape:
         return RetrySites()
-    blocked = set(unavailable)
     return RetrySites(
-        profile=frozenset(str(site) for site in cfg.profile_sites) - blocked,
-        images=frozenset(str(site) for site in cfg.image_sites) - blocked,
+        profile=frozenset(str(site) for site in cfg.profile_sites),
+        images=frozenset(str(site) for site in cfg.image_sites),
     )
 
 

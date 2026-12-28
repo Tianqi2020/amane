@@ -1012,9 +1012,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             cold.db_path,
             cold.data_dir,
             held_types=lambda: {*config.hot.worker.held_types, *translation_gate().held_task_types()},
-            retry_sites=lambda: retrying_sites(
-                config.hot, unavailable_sites_of(runtime.sessions, runtime.browser, runtime.exit_health)
-            ),
+            retry_sites=lambda: retrying_sites(config.hot),
         ).run()
     )
 

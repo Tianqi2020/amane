@@ -455,7 +455,7 @@ async def _retry_counts(session: AsyncSession) -> dict[int, dict[str, int]]:
 def _awaiting_retry(raw: Mapping[str, Any], retries: Mapping[str, int], sites: RetrySites | None) -> bool:
     """(fork) 还有站点请求失败、等着重试 (次数没用完): 快照带请求失败类 ``_stale`` (含还没排第一次的),
     或从没取到过的站记着重试行. 判定同 ``handlers/actor_retry.py::schedule_actor_retries``: 只算会排重试的站
-    (``sites``; 自动刮削关着、站已从来源列表移除、站现在发不出请求的不算; None 为不按站筛), 身份存疑要重新取的快照它也不排."""
+    (``sites``; 自动刮削关着、站已从来源列表移除的不算, 站只是临时发不出请求的照算; None 为不按站筛), 身份存疑要重新取的快照它也不排."""
     # 函数内导入: handlers 依赖本层, 模块级导入成环.
     from ...handlers.actor_first_fetch import NOT_REQUEST_PROBLEMS
     from ...handlers.actor_retry import MAX_RETRIES
@@ -815,24 +815,24 @@ class OrphansRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return await scan_orphans(session, kinds, retry_sites=retry_sites)
 
-    async def why_name_is_taken(self, kind: FacetKind, name: str) -> str | None:
-        """(fork) 这个演员名现在归谁: 是别的演员的名字 / 别名 (按比对键), 或有分类规则管着; 都没有返回 None."""
+    async def actor_name_holders(self, name: str) -> list[Actor]:
+        """(fork) 现在用着这个名字的演员: 展示名或别名与它相同 (按比对键)."""
         key = match_key(name)
+        same_name = or_(col(Actor.name) == name, and_(col(Actor.match_key) == key, col(Actor.match_key) != ""))
+        same_alias = or_(
+            col(ActorAlias.name) == name, and_(col(ActorAlias.match_key) == key, col(ActorAlias.match_key) != "")
+        )
+        aliased = select(col(ActorAlias.actor_id)).where(same_alias)
+        async with self._session() as session:
+            stmt = sm_select(Actor).where(or_(same_name, col(Actor.id).in_(aliased))).order_by(col(Actor.id))
+            return list((await session.exec(stmt)).all())
+
+    async def is_name_ruled(self, kind: FacetKind, name: str) -> bool:
+        """(fork) 这个名字现在由分类规则改名或屏蔽."""
         async with self._session() as session:
             conn = await session.connection()
-            same_name = or_(col(Actor.name) == name, and_(col(Actor.match_key) == key, col(Actor.match_key) != ""))
-            if found := (await conn.execute(select(col(Actor.id), col(Actor.name)).where(same_name).limit(1))).first():
-                return f"名字现在是演员 {found.id} ({found.name})"
-            same_alias = or_(
-                col(ActorAlias.name) == name, and_(col(ActorAlias.match_key) == key, col(ActorAlias.match_key) != "")
-            )
-            stmt = select(col(ActorAlias.actor_id)).where(same_alias).limit(1)
-            if holder := (await conn.execute(stmt)).scalar():
-                return f"名字现在是演员 {holder} 的别名"
             ruled = select(col(FacetRule.id)).where(col(FacetRule.kind) == kind, col(FacetRule.source_name) == name)
-            if (await conn.execute(ruled.limit(1))).first():
-                return "名字现在由分类规则改名或屏蔽"
-        return None
+            return (await conn.execute(ruled.limit(1))).first() is not None
 
     async def has_active_tasks(
         self, blocking: Collection[TaskType] | None = None, held: Collection[TaskType] = ()

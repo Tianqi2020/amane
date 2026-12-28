@@ -1051,7 +1051,7 @@ async def test_removed_actor_leaves_the_page_index_only_after_commit(repo: Repos
             _failed("timeout"), 1, RetrySites(profile=frozenset({"minnano"})), True, id="资料站还会重试: 保留"
         ),
         pytest.param(_failed("timeout"), 1, RetrySites(images=frozenset({"minnano"})), True, id="头像站还会重试: 保留"),
-        pytest.param(_failed("timeout"), 1, RetrySites(), False, id="自动刮削关着或站点移除 / 不可用: 清"),
+        pytest.param(_failed("timeout"), 1, RetrySites(), False, id="自动刮削关着或站点移出来源列表: 清"),
         pytest.param({}, 0, RetrySites(profile=frozenset({"minnano"})), True, id="从没取到过、资料站还会排: 保留"),
         pytest.param({}, 0, RetrySites(images=frozenset({"minnano"})), False, id="从没取到过的只排资料站: 清"),
     ],
@@ -1071,6 +1071,7 @@ def test_retrying_sites_follow_settings() -> None:
     hot.actor_scraping.auto_scrape = True
     site = str(hot.actor_scraping.profile_sites[0])
     assert site in retrying_sites(hot).profile
-    assert site not in retrying_sites(hot, unavailable=[site]).profile
+    hot.actor_scraping.profile_sites = hot.actor_scraping.profile_sites[1:]
+    assert site not in retrying_sites(hot).profile
     hot.actor_scraping.auto_scrape = False
     assert retrying_sites(hot) == RetrySites()
