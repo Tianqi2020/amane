@@ -3,7 +3,8 @@
 import pytest
 
 from amane.db.models import FacetKind, MetadataField
-from amane.db.repo_types import MetadataFacetChange, WriteMode
+from amane.db.repo_types import FacetRename, MetadataFacetChange, WriteMode
+from amane.db.repos import tag_translations
 from amane.db.repository import Repository
 from amane.db.series_state import is_active
 from amane.undo import new_batch
@@ -165,3 +166,43 @@ async def test_renaming_a_series_keeps_the_old_name_of_locked_films_activated(re
     async with repo._session() as session:
         assert await is_active(session, "旧系列")
         assert await is_active(session, "新系列")
+
+
+async def test_forced_change_syncs_only_what_the_step_would_write_to_nfo(repo: Repository) -> None:
+    locked = await _locked_tag_film(repo, "AAA-001", ["甲", "乙", "标记"])
+    # 只改库的一步 (题材归一、改显示名): 甲 → 甲新.
+    await repo.set_film_tags(
+        [MetadataFacetChange(metadata_id=locked, before=["甲新", "乙", "标记"], after=["甲", "乙", "标记"])]
+    )
+    # 会写 NFO 的一步: 乙 → 乙新 同步, 标记只从库里删.
+    rename = FacetRename(kind=FacetKind.TAG, old="乙", new="乙新")
+    await repo.set_film_tags(
+        [MetadataFacetChange(metadata_id=locked, before=["甲", "乙新"], after=["甲", "乙", "标记"])],
+        nfo_renames={locked: [rename]},
+    )
+    [(_number, expected)] = await repo.list_locked_pending(FacetKind.TAG)
+
+    nfo: dict[int, list[FacetRename]] = {}
+    assert await repo.apply_locked_pending(FacetKind.TAG, [expected], nfo_renames=nfo) == [expected]
+
+    assert await _names(repo, locked, FacetKind.TAG) == ["甲新", "乙新"]
+    assert nfo == {locked: [rename]}
+
+
+async def test_tag_rename_does_not_scan_every_film_for_locks(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    locked = await _locked_tag_film(repo, "AAA-001", ["甲"])
+    await _locked_tag_film(repo, "AAA-002", ["别的"])
+    asked: list[object] = []
+    real = tag_translations.user_locked_facets
+
+    async def spy(session, ids=None):
+        asked.append(ids)
+        return await real(session, ids)
+
+    monkeypatch.setattr(tag_translations, "user_locked_facets", spy)
+    skipped: set[int] = set()
+
+    await repo.move_library_tag("甲", "甲新", keep_rules=False, skipped=skipped)
+
+    assert skipped == {locked}
+    assert asked and all(ids is not None and list(ids) == [locked] for ids in asked)

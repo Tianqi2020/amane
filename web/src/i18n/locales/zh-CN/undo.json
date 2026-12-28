@@ -511,7 +511,7 @@
     "write_nfo": "写 NFO",
     "written": "已写入",
     "added": "换成的名字",
-    "writes_nfo": "会写 NFO"
+    "nfo_renames": "要同步进 NFO 的改动"
   },
   "values": {
     "SCRAPE": "刮削",

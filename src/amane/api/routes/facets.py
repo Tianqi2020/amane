@@ -223,28 +223,22 @@ async def list_locked_pending(kind: FacetKind, repo: RepoDep) -> LockedPendingRe
 async def apply_locked_pending(
     kind: FacetKind, req: LockedPendingApplyRequest, repo: RepoDep, response: Response, config: ConfigDep
 ) -> LockedPendingApplyResponse:
-    """(fork) 用户确认后强行改清单里勾选的几处; 锁本身不动. 开了 NFO 同步时把 NFO 里的旧名改成新名."""
+    """(fork) 用户确认后强行改清单里勾选的几处; 锁本身不动. 开了 NFO 同步时同步本来就要进 NFO 的那部分."""
     _require_lockable(kind)
     confirmed = [MetadataFacetChange(metadata_id=i.metadata_id, before=i.before, after=i.after) for i in req.items]
     batch = new_batch()
-    no_sync: set[int] = set()
-    applied = await repo.apply_locked_pending(kind, confirmed, batch=batch, no_sync=no_sync)
+    nfo: dict[int, list[FacetRename]] = {}
+    applied = await repo.apply_locked_pending(kind, confirmed, batch=batch, nfo_renames=nfo)
     offer_undo(response, batch, len(applied))
-    groups: dict[tuple[tuple[str, ...], tuple[str, ...]], list[int]] = {}
-    for change in applied:
-        if change.metadata_id in no_sync:  # 挡下的那一步本来就只改库
-            continue
-        groups.setdefault((tuple(change.before), tuple(change.after)), []).append(change.metadata_id)
-    payloads = []
-    for (before, after), films in groups.items():
-        removed = [name for name in before if name not in after]
-        added = [name for name in after if name not in before]
-        renames = [
-            FacetRename(kind=kind, old=old, new=added[n] if n < len(added) else "") for n, old in enumerate(removed)
-        ]
-        if renames and len(added) > len(removed):  # 一个名字拆成几个
-            renames[-1] = renames[-1].model_copy(update={"extra": added[len(removed) :]})
-        payloads.append(nfo_sync_payload(renames, films) if renames else None)
+    groups: dict[tuple[tuple[str, str, tuple[str, ...]], ...], list[int]] = {}
+    for metadata_id, renames in nfo.items():  # 挡下的那一步本来只改库的不在里面
+        groups.setdefault(tuple((r.old, r.new, tuple(r.extra)) for r in renames), []).append(metadata_id)
+    payloads = [
+        nfo_sync_payload(
+            [FacetRename(kind=kind, old=old, new=new, extra=list(extra)) for old, new, extra in key], films
+        )
+        for key, films in groups.items()
+    ]
     sync = await submit_nfo_sync(repo, config, payloads)
     logger.info("locked facet films forced", kind=kind, changed=len(applied), nfo_sync_tasks=sync)
     return LockedPendingApplyResponse(changed=len(applied), skipped=len(confirmed) - len(applied))

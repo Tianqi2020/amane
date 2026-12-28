@@ -1,7 +1,7 @@
 """标签译名表: 同一个原文固定同一个译名; 改译名时把库里用旧译名的影片一并改过去."""
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy import func, or_
@@ -17,6 +17,7 @@ from ...utils.glyphs import is_target_glyph
 from ...utils.language import has_kana  # (fork)
 from ...utils.name_key import match_key
 from ...utils.refusal import is_translation_refusal
+from ..locked_skip_models import FacetLockedSkip  # (fork)
 from ..models import (
     FacetKind,
     FacetRule,
@@ -292,7 +293,7 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
         changes: Sequence[MetadataFacetChange],
         *,
         source: str = "unknown",
-        writes_nfo: bool = False,
+        nfo_renames: Mapping[int, Sequence[FacetRename]] | None = None,
         skipped: set[int] | None = None,
     ) -> list[MetadataFacetChange]:
         """把影片的标签真值从 ``after`` 改成 ``before`` 并重建投影, 不写治理规则; 返回实际改了的.
@@ -300,7 +301,8 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
         真值已不等于 ``after`` 的影片不动. 被换掉的标签实体不再有影片关联、也不是收藏时随之删除.
         ``source`` 是做这次改动的任务类型 (或 ``manual``), 写进改前改后记录 (``db/raw_archive.py``).
 
-        (fork) 用户锁住标签的影片不改, 改动记进「锁住未改」(``writes_nfo``: 这一步本来会不会写 NFO), 影片 id 放进 ``skipped``.
+        (fork) 用户锁住标签的影片不改, 改动记进「锁住未改」(``nfo_renames``: 影片 id → 这一步本来要同步进 NFO 的改动), 影片 id 放进
+        ``skipped``.
         """
         async with self._write_session() as session:
             await acquire_write_lock(session)
@@ -314,7 +316,7 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                     for c in held
                     if c.metadata_id in current and current[c.metadata_id].tags == c.after
                 ]
-                await record_locked_skips(session, FacetKind.TAG, blocked, source=source, writes_nfo=writes_nfo)
+                await record_locked_skips(session, FacetKind.TAG, blocked, source=source, nfo_renames=nfo_renames)
                 if skipped is not None:
                     skipped.update(c.metadata_id for c in blocked)
             applied = await restore_facet_values(session, FacetKind.TAG, changes)
@@ -371,6 +373,8 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
         """
         async with self._write_session() as session:
             await acquire_write_lock(session)
+            # (fork) 改名前取关联到同键标签的影片: 查锁住的片只查这些, 不每个标签扫一遍全库
+            linked = [] if keep_rules else await _films_of_key(session, old_name)
             change = await _move_library_tag(session, old_name, new_name, keep_vr=keep_vr)
             if change is not None and not keep_rules:
                 await revert_rule_changes(session, FacetKind.TAG, change.rule_changes)
@@ -381,8 +385,16 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                 olds = {rename.old for rename in change.renames}
                 await retarget_locked_skips(session, FacetKind.TAG, olds, new_name)
                 if not keep_rules and olds:
-                    blocked = await _locked_tag_renames(session, olds, new_name)
-                    await record_locked_skips(session, FacetKind.TAG, blocked, source=source, writes_nfo=writes_nfo)
+                    blocked = await _locked_tag_renames(session, olds, new_name, linked)
+                    nfo = {
+                        c.metadata_id: [
+                            FacetRename(kind=FacetKind.TAG, old=old, new=new_name) for old in c.before if old in olds
+                        ]
+                        for c in blocked
+                    }
+                    await record_locked_skips(
+                        session, FacetKind.TAG, blocked, source=source, nfo_renames=nfo if writes_nfo else None
+                    )
                     if skipped is not None:
                         skipped.update(c.metadata_id for c in blocked)
                 await _record_tag_changes(session, change.changes, source=source)
@@ -614,9 +626,27 @@ async def _film_tags(session: AsyncSession, films: Sequence[int]) -> dict[int, l
     return out
 
 
-async def _locked_tag_renames(session: AsyncSession, olds: set[str], new: str) -> list[MetadataFacetChange]:
-    """(fork) 用户锁住标签、真值里还写着 ``olds`` 的影片, 本来会改成什么."""
-    locked = [mid for mid, fields in (await user_locked_facets(session)).items() if "tags" in fields]
+async def _films_of_key(session: AsyncSession, name: str) -> list[int]:
+    """(fork) 关联着与 ``name`` 同比对键标签的影片 (走关联表索引)."""
+    query = select(MetadataTag.metadata_id).join(Tag, col(Tag.id) == col(MetadataTag.tag_id))
+    return list((await session.exec(query.where(col(Tag.match_key) == match_key(name)))).all())
+
+
+async def _locked_tag_renames(
+    session: AsyncSession, olds: set[str], new: str, linked: Sequence[int]
+) -> list[MetadataFacetChange]:
+    """(fork) ``linked`` 里用户锁住标签、真值里还写着 ``olds`` 的影片, 本来会改成什么.
+
+    另查已有挡下记录的影片 (锁住的片关联行可能早已指向改过名的实体). 锁在写锁里现查, 任务中途新锁的片也算.
+    """
+    recorded = select(FacetLockedSkip.metadata_id).where(col(FacetLockedSkip.kind) == FacetKind.TAG)
+    candidates = sorted({*linked, *(await session.exec(recorded)).all()})
+    locked = [
+        mid
+        for chunk in chunks(candidates)
+        for mid, fields in (await user_locked_facets(session, chunk)).items()
+        if "tags" in fields
+    ]
     out: list[MetadataFacetChange] = []
     for mid, values in sorted((await _load_facet_values_by_ids(session, locked)).items()):
         if olds.intersection(values.tags):

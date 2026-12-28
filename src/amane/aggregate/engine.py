@@ -3604,7 +3604,7 @@ def _merged_release_review(
     """(fork) 发售日改用 DMM / MGSTAGE 的 ``chosen`` 后的待审: 原来按全部来源记下的 (``earlier``) 与只看这两家的 (``store``) 合起来,
     留下和改用后的日期相差一年以上的来源 (含原来选中的那个)."""
     if earlier is None:
-        return store
+        return None if store is None else dataclasses.replace(store, store_preferred=True)
     value, key = chosen
     day = parse_date(value)
     candidates = {earlier.chosen_key: earlier.chosen} | earlier.others | (store.others if store is not None else {})

@@ -14,10 +14,10 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...lineage.guard import lineage_entry
 from ...undo import recording
-from ..facet_rules import RulesByKind, facet_field_values, resolve_name
+from ..facet_rules import RulesByKind, RulesBySource, facet_field_values, resolve_name
 from ..locked_skip_models import FacetLockedSkip
 from ..models import FacetKind, Metadata
-from ..repo_types import MetadataFacetChange, _utcnow
+from ..repo_types import FacetRename, MetadataFacetChange, _utcnow
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .facet_helpers import (
     LINK_FACETS,
@@ -49,8 +49,8 @@ _LINK_TABLES = {
 class _Pending(NamedTuple):
     number: str
     change: MetadataFacetChange
-    writes_nfo: bool
-    """强改后要不要写 NFO: 按规则算出来的照写; 只来自挡下记录的照那一步本来的做法."""
+    nfo_renames: list[FacetRename]
+    """强改后要同步进 NFO 的改动: 按规则算出来的照写; 来自挡下记录的只写那一步本来要同步的."""
 
 
 async def _unified_names(
@@ -76,6 +76,27 @@ def _apply_skip(names: list[str], removed: list[str], added: list[str]) -> list[
     return [*head, *(name for name in added if name not in head and name not in tail), *tail]
 
 
+def _diff_renames(kind: FacetKind, before: list[str], after: list[str]) -> list[FacetRename]:
+    """``before`` → ``after`` 写成改名: 旧名依次对新名, 多出的旧名删掉, 多出的新名挂在最后一条上."""
+    removed = [name for name in before if name not in after]
+    added = [name for name in after if name not in before]
+    renames = [FacetRename(kind=kind, old=old, new=added[n] if n < len(added) else "") for n, old in enumerate(removed)]
+    if renames and len(added) > len(removed):  # 一个名字拆成几个
+        renames[-1] = renames[-1].model_copy(update={"extra": added[len(removed) :]})
+    return renames
+
+
+def _skip_renames(skip: FacetLockedSkip, rules: RulesBySource) -> list[FacetRename]:
+    """挡下记录里要同步进 NFO 的改动, 目标名套现在的规则."""
+    out: list[FacetRename] = []
+    for stored in skip.nfo_renames:
+        rename = FacetRename.model_validate(stored)
+        targets = (resolve_name(name, rules) for name in (rename.new, *rename.extra) if name)
+        names = [name for name in targets if name]
+        out.append(rename.model_copy(update={"new": names[0] if names else "", "extra": names[1:]}))
+    return out
+
+
 async def _pending(session: AsyncSession, kind: FacetKind, ids: Sequence[int] | None = None) -> list[_Pending]:
     """``before`` 是库里现值, ``after`` 是统一写法会改成的值."""
     column = FACET_LOCK_COLUMN[kind]
@@ -97,18 +118,19 @@ async def _pending(session: AsyncSession, kind: FacetKind, ids: Sequence[int] | 
             before = facet_field_values(meta).names(kind)
             unified = await _unified_names(session, meta, kind, rules_by_kind)
             after = unified
-            writes_nfo = unified != before
+            renames = _diff_renames(kind, before, unified)
             for skip in skips.get(meta.id, ()):
                 if not (set(skip.removed) <= set(before) and (skip.removed or not set(skip.added) <= set(before))):
                     continue  # 现值已经对不上
                 # 挡下之后用户又改名 / 合并 / 屏蔽过目标名: 跟着现在的规则走
                 resolved = (resolve_name(name, kind_rules) for name in skip.added)
                 applied = _apply_skip(after, skip.removed, [name for name in resolved if name])
-                writes_nfo = writes_nfo or (skip.writes_nfo and applied != after)
+                if applied != after:
+                    renames += _skip_renames(skip, kind_rules)
                 after = applied
             if after != before:
                 change = MetadataFacetChange(metadata_id=meta.id, before=before, after=after)
-                out.append(_Pending(meta.number, change, writes_nfo))
+                out.append(_Pending(meta.number, change, renames))
     return sorted(out, key=lambda item: (item.number, item.change.metadata_id))
 
 
@@ -117,13 +139,11 @@ class LockedPendingRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return [(item.number, item.change) for item in await _pending(session, kind)]
 
-    async def note_locked_skips(
-        self, kind: FacetKind, blocked: Sequence[MetadataFacetChange], *, source: str, writes_nfo: bool = False
-    ) -> None:
-        """仓库之外的步骤 (撤回片商名同步) 被锁挡下的改动记下来."""
+    async def note_locked_skips(self, kind: FacetKind, blocked: Sequence[MetadataFacetChange], *, source: str) -> None:
+        """仓库之外、不写 NFO 的步骤 (撤回片商名同步) 被锁挡下的改动记下来."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            await record_locked_skips(session, kind, blocked, source=source, writes_nfo=writes_nfo)
+            await record_locked_skips(session, kind, blocked, source=source)
             await session.commit()
 
     async def retarget_locked_skips(self, kind: FacetKind, old: Collection[str], new: str) -> None:
@@ -132,7 +152,7 @@ class LockedPendingRepoMixin(RepositoryMixinBase):
             await retarget_locked_skips(session, kind, old, new)
             await session.commit()
 
-    async def clear_locked_skips(self, kind: FacetKind, source: str, ids: Collection[int]) -> None:
+    async def clear_locked_skips(self, kind: FacetKind, source: str, ids: Collection[int] | None = None) -> None:
         async with self._write_session() as session:
             await acquire_write_lock(session)
             await clear_locked_skips(session, kind, source, ids)
@@ -145,9 +165,9 @@ class LockedPendingRepoMixin(RepositoryMixinBase):
         confirmed: Sequence[MetadataFacetChange],
         *,
         batch: str | None = None,
-        no_sync: set[int] | None = None,
+        nfo_renames: dict[int, list[FacetRename]] | None = None,
     ) -> list[MetadataFacetChange]:
-        """用户确认过的那些强行改 (锁本身不动); 返回实际改了的, 其中不该写 NFO 的影片 id 放进 ``no_sync``.
+        """用户确认过的那些强行改 (锁本身不动); 返回实际改了的, 其中要同步进 NFO 的改动按影片 id 放进 ``nfo_renames``.
 
         只改确认时看到的改动: 库里的值或会改成的值已经变了的不改. 可在修改记录里撤销.
         """
@@ -185,6 +205,6 @@ class LockedPendingRepoMixin(RepositoryMixinBase):
                     )
                 await _ensure_scalar_entities(session, rewrites)
                 await rec.commit()
-        if no_sync is not None:
-            no_sync.update(mid for mid in todo if not now_pending[mid].writes_nfo)
+        if nfo_renames is not None:
+            nfo_renames.update({mid: now_pending[mid].nfo_renames for mid in todo if now_pending[mid].nfo_renames})
         return list(todo.values())

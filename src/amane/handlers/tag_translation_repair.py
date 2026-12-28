@@ -167,6 +167,7 @@ class TagTranslationRepairHandler(TaskHandler[TagTranslationRepairPayload, TagTr
             return
         reverted: dict[tuple[str, str], list[int]] = defaultdict(list)  # (旧名, 新名) → 影片
         values: list[MetadataFacetChange] = []
+        nfo: dict[int, list[FacetRename]] = {}
         for film in await self._repo.list_tag_films_by_keys(set(wanted)):
             raw_keys = {match_key(tag) for tag in film.raw_tags}
             new_tags = list(film.tags)
@@ -194,12 +195,13 @@ class TagTranslationRepairHandler(TaskHandler[TagTranslationRepairPayload, TagTr
                         metadata_id=film.metadata_id, before=list(dict.fromkeys(new_tags)), after=film.tags
                     )
                 )
+                nfo[film.metadata_id] = [FacetRename(kind=FacetKind.TAG, old=old, new=new) for old, new in renames]
                 for rename in renames:
                     reverted[rename].append(film.metadata_id)
         applied = {
             change.metadata_id
             for change in await self._repo.set_film_tags(
-                values, source=TaskType.TAG_TRANSLATION_REPAIR.value, writes_nfo=True, skipped=run.locked
+                values, source=TaskType.TAG_TRANSLATION_REPAIR.value, nfo_renames=nfo, skipped=run.locked
             )
         }
         for (old, new), metadata_ids in sorted(reverted.items()):
@@ -279,6 +281,7 @@ class TagTranslationRepairHandler(TaskHandler[TagTranslationRepairPayload, TagTr
             return
         values: list[MetadataFacetChange] = []
         dropped: dict[str, list[int]] = defaultdict(list)
+        nfo: dict[int, list[FacetRename]] = {}
         for film in await self._repo.list_tag_films_by_keys({match_key(name) for name in wanted}):
             keys = {match_key(tag) for tag in film.tags}
             gone = [tag for tag in film.tags if tag in wanted and match_key(wanted[tag]) in keys]
@@ -289,12 +292,13 @@ class TagTranslationRepairHandler(TaskHandler[TagTranslationRepairPayload, TagTr
                     metadata_id=film.metadata_id, before=[t for t in film.tags if t not in gone], after=film.tags
                 )
             )
+            nfo[film.metadata_id] = [FacetRename(kind=FacetKind.TAG, old=tag, new=wanted[tag]) for tag in gone]
             for tag in gone:
                 dropped[tag].append(film.metadata_id)
         applied = {
             change.metadata_id
             for change in await self._repo.set_film_tags(
-                values, source=TaskType.TAG_TRANSLATION_REPAIR.value, writes_nfo=True, skipped=run.locked
+                values, source=TaskType.TAG_TRANSLATION_REPAIR.value, nfo_renames=nfo, skipped=run.locked
             )
         }
         for tag, metadata_ids in sorted(dropped.items()):

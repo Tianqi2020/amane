@@ -1067,6 +1067,11 @@ function CompilationSyncCounts({
           tags: result.tags_changed ?? 0,
         })}
       </Text>
+      {(result.locked_skipped ?? 0) > 0 && (
+        <Text size="sm" c="dimmed">
+          {t("result.lockedSkipped", { value: result.locked_skipped ?? 0 })}
+        </Text>
+      )}
       <Text size="xs" c="dimmed">
         {t("result.compilationSync.lookup", {
           requests: result.requests ?? 0,

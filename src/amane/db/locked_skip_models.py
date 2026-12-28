@@ -24,6 +24,6 @@ class FacetLockedSkip(SQLModel, table=True):
     """换成的名字 (空 = 去掉)."""
     source: str
     """挡下的是哪一步: 任务类型或 ``manual``."""
-    writes_nfo: bool = False
-    """那一步本来会不会写 NFO; 强改时照办."""
+    nfo_renames: list[dict] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    """那一步本来要同步进 NFO 的改动 (``FacetRename``); 空 = 只改库. 强改时只同步这些."""
     created_at: datetime = Field(default_factory=_utcnow)

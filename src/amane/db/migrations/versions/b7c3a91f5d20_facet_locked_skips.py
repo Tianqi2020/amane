@@ -31,7 +31,7 @@ def upgrade() -> None:
         sa.Column("removed", sa.JSON(), nullable=False),
         sa.Column("added", sa.JSON(), nullable=False),
         sa.Column("source", sqlmodel.sql.sqltypes.AutoString(), nullable=False),
-        sa.Column("writes_nfo", sa.Boolean(), nullable=False),
+        sa.Column("nfo_renames", sa.JSON(), nullable=False),
         sa.Column("created_at", sa.DateTime(), nullable=False),
     )
     op.create_index("ix_facet_locked_skips_metadata_id", "facet_locked_skips", ["metadata_id"])

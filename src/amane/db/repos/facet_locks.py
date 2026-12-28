@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import replace
 
 from sqlalchemy import String, cast
@@ -16,7 +16,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ..facet_rules import FacetFieldValues
 from ..locked_skip_models import FacetLockedSkip
 from ..models import FacetKind, Metadata, NfoFieldReview, NfoReviewStatus
-from ..repo_types import MetadataFacetChange, user_evidence_fields
+from ..repo_types import FacetRename, MetadataFacetChange, user_evidence_fields
 
 #: 分类种类 → 影片上的真值列 (也是锁集里的字段名).
 FACET_LOCK_COLUMN: dict[FacetKind, str] = {
@@ -75,9 +75,12 @@ async def record_locked_skips(
     blocked: Iterable[MetadataFacetChange],
     *,
     source: str,
-    writes_nfo: bool,
+    nfo_renames: Mapping[int, Sequence[FacetRename]] | None = None,
 ) -> None:
-    """记下被锁挡下的改动 (``before`` 是现值, ``after`` 是本来要改成的值); 同一部片里碰到同样名字的旧记录由新的顶掉."""
+    """记下被锁挡下的改动 (``before`` 是现值, ``after`` 是本来要改成的值); 同一部片里碰到同样名字的旧记录由新的顶掉.
+
+    ``nfo_renames``: 影片 id → 这一步本来要同步进 NFO 的改动; 没有的影片就是只改库.
+    """
     for change in blocked:
         removed = [name for name in change.before if name not in change.after]
         added = [name for name in change.after if name not in change.before]
@@ -96,7 +99,7 @@ async def record_locked_skips(
                 removed=removed,
                 added=added,
                 source=source,
-                writes_nfo=writes_nfo,
+                nfo_renames=[r.model_dump(mode="json") for r in (nfo_renames or {}).get(change.metadata_id, ())],
             )
         )
     await session.flush()
@@ -105,19 +108,33 @@ async def record_locked_skips(
 async def retarget_locked_skips(session: AsyncSession, kind: FacetKind, old: Collection[str], new: str) -> None:
     """库里 ``old`` 改名成 ``new`` 了: 记录里「换成 old」的跟着换成 new; 改回原样的记录删掉."""
     for row in (await session.exec(select(FacetLockedSkip).where(col(FacetLockedSkip.kind) == kind))).all():
-        if not set(row.added) & set(old):
+        targets = {name for r in row.nfo_renames for name in (r["new"], *r.get("extra", ()))}
+        if not (set(row.added) | targets) & set(old):
             continue
         added = list(dict.fromkeys(new if name in old else name for name in row.added))
-        if set(added) == set(row.removed):
+        if row.added and set(added) == set(row.removed):
             await session.delete(row)
         else:
             row.added = added
+            row.nfo_renames = [
+                r
+                | {"new": new if r["new"] in old else r["new"]}
+                | {"extra": [new if name in old else name for name in r.get("extra", ())]}
+                for r in row.nfo_renames
+            ]
             session.add(row)
     await session.flush()
 
 
-async def clear_locked_skips(session: AsyncSession, kind: FacetKind, source: str, ids: Collection[int]) -> None:
-    """``source`` 这一步按现值整个重算这些片之前, 先清掉它上次记的."""
+async def clear_locked_skips(
+    session: AsyncSession, kind: FacetKind, source: str, ids: Collection[int] | None = None
+) -> None:
+    """``source`` 这一步按现值整个重算这些片之前, 先清掉它上次记的; ``ids`` 省略 = 全库重算."""
+    if ids is None:
+        await session.exec(
+            sqla_delete(FacetLockedSkip).where(col(FacetLockedSkip.kind) == kind, col(FacetLockedSkip.source) == source)
+        )
+        return
     wanted = sorted(set(ids))
     for first in range(0, len(wanted), 500):
         await session.exec(
