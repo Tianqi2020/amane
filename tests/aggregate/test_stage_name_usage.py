@@ -290,6 +290,9 @@ def test_a_reposted_work_counts_on_its_first_release(day: date, title: str, expe
     found = name_usage(pages, None, OLD, (), index, date(2026, 12, 27))
     assert [p.first for p in found if p.name == OLD] == [expected]
     assert index.reissue("ZZA-015") is None
+    # 天数按设置: 调到比相差的还大就不认
+    index.repost_days = 6000
+    assert index.first_released("ZZA-015", date(2023, 6, 26)) == date(2023, 6, 26)
 
 
 def test_a_cut_work_counts_on_the_date_of_its_solo_source() -> None:

@@ -65,6 +65,8 @@ async def work_index(repo: Repository) -> WorkIndex:
             cache.index.add_titled_releases(_titled(chain(library, catalog, entries)))
         if store is not None:
             await _read_compilation_dates(cache, Path(store.path).with_name(COMPILATION_DB_NAME))
+    if (days := repo.repost_gap_days()) is not None:  # 现读, 改设置立即生效
+        cache.index.repost_days = days
     return cache.index
 
 

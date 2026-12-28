@@ -290,6 +290,7 @@ export const SETTINGS_LAYOUT = [
               "javdb_mode",
               "fill_only_mode",
               "cache_max_age_days",
+              "repost_gap_days",
               "download_images",
               "auto_scrape",
               "auto_push",

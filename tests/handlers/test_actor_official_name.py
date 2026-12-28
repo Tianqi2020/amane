@@ -43,6 +43,9 @@ class _Repo:
     async def get_library_works(self) -> list[tuple[str, str | None, str | None, str | None]]:
         return [("AAA-001", "2013-05-01", "作品", None), ("AAA-002", "2013-06-01", "作品", None)]
 
+    def repost_gap_days(self) -> int | None:
+        return None
+
     async def get_catalog_releases(self) -> list[tuple[str, str, str]]:
         return []
 

@@ -83,6 +83,7 @@ async def worker_runtime(data_dir: Path) -> AsyncGenerator[WorkerRuntime]:
     engine = _read_only_engine(cold.db_path)
     write_lock = asyncio.Lock()
     repo = Repository(engine, write_lock=write_lock, rating_config=lambda: config.hot.rating)
+    repo.set_repost_gap(lambda: config.hot.actor_scraping.repost_gap_days)  # (fork)
     r18_db = build_r18_db(hot.r18)
     plugin_manager = PluginManager.discover(cold.data_dir)
     stack = build_network_stack(

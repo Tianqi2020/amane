@@ -3763,6 +3763,15 @@ class ActorScrapingConfig(SettingsModel):
             "离线重算身份 (offline) 与手动选的强制刷新不受它影响. 它也是站点对某位演员答「没有」后不再问的期限和启动补排的间隔 (0 时按 30 天)"
         ),
     )
+    repost_gap_days: int = Field(  # (fork) 清单 E-21
+        default=200,
+        ge=1,
+        le=3650,
+        description=(
+            "定演员现名时认「重新上架」: 同一番号、片名对得上的作品, 别的来源写的发行日期早这么多天以上时, "
+            "按最早的那个日期算这部作品的使用时间"
+        ),
+    )
     download_images: bool = True
     auto_scrape: bool = True
     """影片刮削成功后自动入队该片演员的 ACTOR_SCRAPE; 已刮过的 Actor 跳过."""

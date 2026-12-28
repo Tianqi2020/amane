@@ -118,6 +118,7 @@ class Repository(
         self._group_notifier: Callable[[list[int]], None] | None = None
         self._actor_scrape_gate: Callable[[], bool] | None = None
         self._performer_flag_gate: Callable[[], bool] | None = None  # (fork)
+        self._repost_gap: Callable[[], int] | None = None  # (fork)
         self._performer_flag_pending: Path | None = None  # (fork)
 
     @property
@@ -135,6 +136,14 @@ class Repository(
     def set_performer_flag_gate(self, gate: Callable[[], bool] | None) -> None:  # (fork)
         """演员别名变动后是否排「变性/伪娘类标记重算」的开关读取; 运行时挂接, 每次现读热配置."""
         self._performer_flag_gate = gate
+
+    def set_repost_gap(self, read: Callable[[], int] | None) -> None:  # (fork)
+        """认重新上架的天数 (``actor_scraping.repost_gap_days``) 读取; 运行时挂接, 每次现读热配置."""
+        self._repost_gap = read
+
+    def repost_gap_days(self) -> int | None:  # (fork)
+        """没挂接 (测试、脚本) 时 ``None``, 用默认值."""
+        return None if self._repost_gap is None else self._repost_gap()
 
     def set_performer_flag_pending(self, path: Path | None) -> None:  # (fork)
         """「标记待重算」的标记文件位置 (运行时挂接, 在数据目录下); 没挂接 (测试) 时标记是空操作."""
