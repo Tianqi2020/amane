@@ -55,6 +55,7 @@ from ..facet_rules import (
     rules_from_rows,
     write_facet_field_values,
 )
+from ..locked_skip_models import FacetLockedSkip  # (fork)
 from ..maker_lexicon import split_composite_makers  # (fork)
 from ..models import (
     FAVORITE_FACET_ENTITIES,
@@ -1799,6 +1800,7 @@ async def cascade_delete_metadata(session: AsyncSession, metadata: Metadata) -> 
     # 逐片结论按影片 id 记: 编号会被复用, 不删会套到不相干的新片上.
     await session.exec(sqla_delete(FacetFilmRule).where(col(FacetFilmRule.metadata_id) == metadata_id))
     await session.exec(sqla_delete(FacetFilmRuleRemoval).where(col(FacetFilmRuleRemoval.metadata_id) == metadata_id))
+    await session.exec(sqla_delete(FacetLockedSkip).where(col(FacetLockedSkip.metadata_id) == metadata_id))  # (fork)
     await session.exec(
         sqla_delete(MoviePerformerFlag).where(col(MoviePerformerFlag.metadata_id) == metadata_id)
     )  # (fork)
@@ -2616,7 +2618,10 @@ async def rename_scalar_facet(
         session.add(entity)
         await session.flush()
         if skipped:  # (fork) 锁住的片还写着旧名, 旧名实体要在
-            await _get_or_create_named(session, spec.entity, old_name)
+            kept = await _get_or_create_named(session, spec.entity, old_name)
+            if isinstance(entity, Series) and isinstance(kept, Series):  # (fork) 旧名照样是激活过的系列
+                carry_activation(session, kept, [entity])
+                note_series(session, [old_name])
         change.renames = [FacetRename(kind=spec.kind, old=old_name, new=new_name)]
     change.item = await get_facet(session, spec.kind, facet_id)
     return change

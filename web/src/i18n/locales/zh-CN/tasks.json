@@ -507,7 +507,9 @@
       "byFilmConflictSuspect": "【规则牌子可能有误: 别家 {{others}} 部 / 本家 {{own}} 部】",
       "sideEvidenceList": "旁证不一致 {{value}} 条 (不是取值站的快照里写着这个名字、而 r18dev 说属于别的牌子; 不挡规则, 点开查看)",
       "sideEvidenceItem": "{{name}} → {{target}}: {{site}} 的快照有 {{films}} 部片写着这个名字",
-      "revertChangedSince": "这些片之后被别的程序或用户改过, 保持现状 (番号: 现在 (当时写入 → 前值)):"
+      "revertChangedSince": "这些片之后被别的程序或用户改过, 保持现状 (番号: 现在 (当时写入 → 前值)):",
+      "revertLocked": "因锁未撤回 {{value}}",
+      "revertLockedList": "这些片的字段被你锁住, 没有撤回 (番号: 现在 → 前值); 在分类页「锁住未改」里确认后可强改:"
     },
     "tagRepair": {
       "translationsDeleted": "删除译名 {{value}}",
@@ -847,7 +849,8 @@
       "failed": "失败 {{value}}",
       "truncated": "只列出了前 500 条, 其余只计数.",
       "internalWritten": "缓存包 {{value}}"
-    }
+    },
+    "lockedSkipped": "因锁跳过 {{value}}"
   },
   "status": {
     "queued": "排队中",

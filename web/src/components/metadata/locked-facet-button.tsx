@@ -10,30 +10,38 @@ import {
   applyLockedPendingMutation,
   listLockedPendingOptions,
 } from "@/client/@tanstack/react-query.gen";
+import { applyLockedPending } from "@/client/sdk.gen";
 import type { FacetKind } from "@/client/types.gen";
 import { FormModal } from "@/components/common/form-modal";
 import { extractErrorMessage } from "@/lib/api-error";
+import { useUndoToast, withUndoBatch } from "@/lib/undo-toast";
 
 /** 没有这样的影片时整个不显示. */
 export function LockedFacetButton({ kind }: { kind: FacetKind }) {
   const { t } = useTranslation(["metadata", "common"]);
   const queryClient = useQueryClient();
+  const showUndo = useUndoToast();
   const [opened, setOpened] = useState(false);
   // 默认全选: 记取消勾选的.
   const [unchecked, setUnchecked] = useState<ReadonlySet<number>>(new Set());
   const { data } = useQuery({
     ...listLockedPendingOptions({ path: { kind } }),
-    refetchInterval: 60_000,
+    // 后端对锁住的片现算, 不定时刷: 进页面、窗口聚焦和分类操作之后刷.
+    staleTime: 0,
+    refetchOnWindowFocus: true,
   });
   const items = data?.items ?? [];
   const chosen = items.filter((item) => !unchecked.has(item.metadata_id));
   const apply = useMutation({
     ...applyLockedPendingMutation(),
+    mutationFn: (options: Parameters<typeof applyLockedPending>[0]) =>
+      withUndoBatch(applyLockedPending({ ...options, throwOnError: true })),
     onSuccess: (res) => {
-      notifications.show({
-        color: "teal",
-        message: t("lockedPending.done", { changed: res.changed, skipped: res.skipped }),
-      });
+      showUndo(
+        t("lockedPending.done", { changed: res.changed, skipped: res.skipped }),
+        "teal",
+        res.undoBatch,
+      );
       void queryClient.invalidateQueries({ queryKey: [{ _id: "listLockedPending" }] });
       void queryClient.invalidateQueries({ queryKey: [{ _id: "listFacets" }] });
       setUnchecked(new Set());

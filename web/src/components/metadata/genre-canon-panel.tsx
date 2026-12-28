@@ -338,8 +338,14 @@ function GenreRow({ item }: { item: GenreItem }) {
   const [editing, setEditing] = useState(false);
   const [cn, setCn] = useState(item.zh_cn);
   const [tw, setTw] = useState(item.zh_tw);
-  const done = (renamed: number) => {
+  const done = (renamed: number, locked = 0) => {
     setEditing(false);
+    if (locked > 0) {
+      notifications.show({
+        color: "yellow",
+        message: t("genreCanon.catalog.lockedSkipped", { total: locked }),
+      });
+    }
     notifications.show({
       color: "teal",
       message:
@@ -351,15 +357,16 @@ function GenreRow({ item }: { item: GenreItem }) {
       queryKey: listGenresOptions().queryKey,
     });
     void queryClient.invalidateQueries({ queryKey: [{ _id: "listFacets" }] });
+    void queryClient.invalidateQueries({ queryKey: [{ _id: "listLockedPending" }] });
   };
   const save = useMutation({
     ...setGenreNameMutation(),
-    onSuccess: (res) => done(res.changed_metadata ?? 0),
+    onSuccess: (res) => done(res.changed_metadata ?? 0, res.locked_skipped ?? 0),
     onError,
   });
   const reset = useMutation({
     ...resetGenreNameMutation(),
-    onSuccess: (res) => done(res.changed_metadata ?? 0),
+    onSuccess: (res) => done(res.changed_metadata ?? 0, res.locked_skipped ?? 0),
     onError,
   });
   const submit = () =>
@@ -551,6 +558,7 @@ function ChangesTab() {
       void queryClient.invalidateQueries({ queryKey: listGenresOptions().queryKey });
       void queryClient.invalidateQueries({ queryKey: listGenreReviewsOptions().queryKey });
       void queryClient.invalidateQueries({ queryKey: [{ _id: "listFacets" }] });
+      void queryClient.invalidateQueries({ queryKey: [{ _id: "listLockedPending" }] });
     },
     onError,
   });

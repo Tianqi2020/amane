@@ -5,16 +5,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from dataclasses import replace
 
 from sqlalchemy import String, cast
+from sqlalchemy import delete as sqla_delete
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..facet_rules import FacetFieldValues
+from ..locked_skip_models import FacetLockedSkip
 from ..models import FacetKind, Metadata, NfoFieldReview, NfoReviewStatus
-from ..repo_types import user_evidence_fields
+from ..repo_types import MetadataFacetChange, user_evidence_fields
 
 #: 分类种类 → 影片上的真值列 (也是锁集里的字段名).
 FACET_LOCK_COLUMN: dict[FacetKind, str] = {
@@ -65,3 +67,63 @@ def keep_locked(before: FacetFieldValues, after: FacetFieldValues, locked: Colle
         return after
     values = {name: getattr(before, name) for name in FACET_LOCK_COLUMN.values() if name in locked}
     return replace(after, **values)
+
+
+async def record_locked_skips(
+    session: AsyncSession,
+    kind: FacetKind,
+    blocked: Iterable[MetadataFacetChange],
+    *,
+    source: str,
+    sync_nfo: bool,
+) -> None:
+    """记下被锁挡下的改动 (``before`` 是现值, ``after`` 是本来要改成的值); 同一部片里碰到同样名字的旧记录由新的顶掉."""
+    for change in blocked:
+        removed = [name for name in change.before if name not in change.after]
+        added = [name for name in change.after if name not in change.before]
+        if not removed and not added:
+            continue
+        query = select(FacetLockedSkip).where(
+            col(FacetLockedSkip.metadata_id) == change.metadata_id, col(FacetLockedSkip.kind) == kind
+        )
+        for row in (await session.exec(query)).all():
+            if set(removed) & set(row.removed) or (not removed and not row.removed and set(added) & set(row.added)):
+                await session.delete(row)
+        session.add(
+            FacetLockedSkip(
+                metadata_id=change.metadata_id,
+                kind=kind,
+                removed=removed,
+                added=added,
+                source=source,
+                sync_nfo=sync_nfo,
+            )
+        )
+    await session.flush()
+
+
+async def retarget_locked_skips(session: AsyncSession, kind: FacetKind, old: Collection[str], new: str) -> None:
+    """库里 ``old`` 改名成 ``new`` 了: 记录里「换成 old」的跟着换成 new; 改回原样的记录删掉."""
+    for row in (await session.exec(select(FacetLockedSkip).where(col(FacetLockedSkip.kind) == kind))).all():
+        if not set(row.added) & set(old):
+            continue
+        added = list(dict.fromkeys(new if name in old else name for name in row.added))
+        if set(added) == set(row.removed):
+            await session.delete(row)
+        else:
+            row.added = added
+            session.add(row)
+    await session.flush()
+
+
+async def clear_locked_skips(session: AsyncSession, kind: FacetKind, source: str, ids: Collection[int]) -> None:
+    """``source`` 这一步按现值整个重算这些片之前, 先清掉它上次记的."""
+    wanted = sorted(set(ids))
+    for first in range(0, len(wanted), 500):
+        await session.exec(
+            sqla_delete(FacetLockedSkip).where(
+                col(FacetLockedSkip.kind) == kind,
+                col(FacetLockedSkip.source) == source,
+                col(FacetLockedSkip.metadata_id).in_(wanted[first : first + 500]),
+            )
+        )

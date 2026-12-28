@@ -46,6 +46,7 @@ function TranslationRow({ item }: { item: TagTranslationItem }) {
         queryKey: [{ _id: "listTagTranslations" }],
       });
       void queryClient.invalidateQueries({ queryKey: [{ _id: "listFacets" }] });
+      void queryClient.invalidateQueries({ queryKey: [{ _id: "listLockedPending" }] });
     },
     onError: (err) =>
       notifications.show({

@@ -1176,7 +1176,8 @@
       "saved_one": "Saved; the tag on {{count}} film was renamed.",
       "saved_other": "Saved; tags on {{count}} films were renamed.",
       "savedNoRename": "Saved.",
-      "note": "Display name priority: manual translation in the translation table > edited here > built-in rewrite > JavLibrary name. Renaming also renames matching tags already in the library (library only; no NFO is written)."
+      "note": "Display name priority: manual translation in the translation table > edited here > built-in rewrite > JavLibrary name. Renaming also renames matching tags already in the library (library only; no NFO is written).",
+      "lockedSkipped": "{{total}} film(s) kept their tags because the field is locked; see \"Locked, unchanged\" on the tag page."
     },
     "changes": {
       "empty": "No changes yet",

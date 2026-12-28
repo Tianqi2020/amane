@@ -576,6 +576,10 @@ class GenreCanonicalizeHandler(TaskHandler[GenreCanonicalizePayload, GenreCanoni
             result.llm_decided = await self._judge_pending(service, counts_by_name, judge)
 
         await self.report_progress(2, 3, "收敛标签")
+        source = TaskType.GENRE_CANONICALIZE.value
+        locked: set[int] = set()  # (fork) 因锁跳过的片
+        if not payload.dry_run:  # (fork) 这一步按现值整个重算, 上次挡下的作废
+            await self._repo.clear_locked_skips(FacetKind.TAG, source, [film.metadata_id for film in films])
         before = {name for film in films for name in film.tags}
         after: set[str] = set()
         counts = GenreCounts()
@@ -606,11 +610,12 @@ class GenreCanonicalizeHandler(TaskHandler[GenreCanonicalizePayload, GenreCanoni
                 if final != film.tags:
                     changes.append(MetadataFacetChange(metadata_id=film.metadata_id, before=final, after=film.tags))
             if payload.dry_run:
-                result.films_changed += len(changes)
+                held = await self._repo.user_locked_films(FacetKind.TAG, [c.metadata_id for c in changes])
+                locked.update(held)
+                result.films_changed += len(changes) - len(held)
             else:
-                result.films_changed += len(
-                    await self._repo.set_film_tags(changes, source=TaskType.GENRE_CANONICALIZE.value)
-                )
+                result.films_changed += len(await self._repo.set_film_tags(changes, source=source, skipped=locked))
+        result.locked_skipped = len(locked)
         result.tags_before = len(before)
         result.tags_after = len(after)
         result.mapped, result.attr_dropped, result.kept = counts.mapped, counts.attr_dropped, counts.kept

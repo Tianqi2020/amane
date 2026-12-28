@@ -47,6 +47,8 @@ class _Run:
         """影片 → 还没提交同步的改名 (旧名, 新名), 按发生顺序."""
         self.metadata_ids: dict[int, None] = {}
         self.changed_tags: set[str] = set()
+        self.locked: set[int] = set()
+        """(fork) 用户锁住标签而没改的影片."""
 
     def add(self, renames: Sequence[FacetRename], metadata_ids: Iterable[int]) -> None:
         """记下一批改名及其实际改到的影片; 同步只按「这些影片, 这些改名」成对提交."""
@@ -76,6 +78,7 @@ class TagTranslationRepairHandler(TaskHandler[TagTranslationRepairPayload, TagTr
             await self._flush_sync(run)
         run.result.tags_changed = len(run.changed_tags)
         run.result.metadata_affected = len(run.metadata_ids)
+        run.result.locked_skipped = len(run.locked)
         await self.report_progress(6, 6, "完成")
         return TaskResult(success=True, result=run.result)
 
@@ -120,6 +123,8 @@ class TagTranslationRepairHandler(TaskHandler[TagTranslationRepairPayload, TagTr
                 keep_rules=False,
                 source=TaskType.TAG_TRANSLATION_REPAIR.value,
                 follow_translations=True,
+                sync_nfo=True,
+                skipped=run.locked,
             )
         except Exception as e:
             run.result.move_failed += 1
@@ -193,7 +198,9 @@ class TagTranslationRepairHandler(TaskHandler[TagTranslationRepairPayload, TagTr
                     reverted[rename].append(film.metadata_id)
         applied = {
             change.metadata_id
-            for change in await self._repo.set_film_tags(values, source=TaskType.TAG_TRANSLATION_REPAIR.value)
+            for change in await self._repo.set_film_tags(
+                values, source=TaskType.TAG_TRANSLATION_REPAIR.value, sync_nfo=True, skipped=run.locked
+            )
         }
         for (old, new), metadata_ids in sorted(reverted.items()):
             run.add(
@@ -286,7 +293,9 @@ class TagTranslationRepairHandler(TaskHandler[TagTranslationRepairPayload, TagTr
                 dropped[tag].append(film.metadata_id)
         applied = {
             change.metadata_id
-            for change in await self._repo.set_film_tags(values, source=TaskType.TAG_TRANSLATION_REPAIR.value)
+            for change in await self._repo.set_film_tags(
+                values, source=TaskType.TAG_TRANSLATION_REPAIR.value, sync_nfo=True, skipped=run.locked
+            )
         }
         for tag, metadata_ids in sorted(dropped.items()):
             run.add(

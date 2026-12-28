@@ -5,6 +5,8 @@ import pytest
 from amane.db.models import FacetKind, MetadataField
 from amane.db.repo_types import MetadataFacetChange, WriteMode
 from amane.db.repository import Repository
+from amane.db.series_state import is_active
+from amane.undo import new_batch
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
 
@@ -107,3 +109,59 @@ async def test_block_rule_still_applies_to_a_locked_field(repo: Repository) -> N
     await repo.upsert_metadata("AAA-001", title="重刮")
 
     assert await _names(repo, film, FacetKind.TAG) == []
+
+
+async def _locked_tag_film(repo: Repository, number: str, tags: list[str]) -> int:
+    meta = await repo.upsert_metadata(number, tags=tags)
+    assert meta.id is not None
+    await repo.set_metadata_locks(meta.id, [MetadataField.TAGS])
+    return meta.id
+
+
+async def test_changes_without_rules_are_recorded_and_forced_only_after_confirm(repo: Repository) -> None:
+    locked = await _locked_tag_film(repo, "AAA-001", ["甲", "乙", "丙"])
+    skipped: set[int] = set()
+
+    # 两次不写规则的改动 (改名、去掉) 合在一起列出.
+    await repo.move_library_tag("甲", "甲新", keep_rules=False, sync_nfo=True, skipped=skipped)
+    change = MetadataFacetChange(metadata_id=locked, before=["甲", "丙"], after=["甲", "乙", "丙"])
+    assert await repo.set_film_tags([change], skipped=skipped) == []
+
+    assert skipped == {locked}
+    assert await _names(repo, locked, FacetKind.TAG) == ["甲", "乙", "丙"]
+    expected = MetadataFacetChange(metadata_id=locked, before=["甲", "乙", "丙"], after=["甲新", "丙"])
+    assert await repo.list_locked_pending(FacetKind.TAG) == [("AAA-001", expected)]
+
+    batch = new_batch()
+    assert await repo.apply_locked_pending(FacetKind.TAG, [expected], batch=batch) == [expected]
+    assert await _names(repo, locked, FacetKind.TAG) == ["甲新", "丙"]
+    assert await repo.list_locked_pending(FacetKind.TAG) == []
+
+    # 撤销放回原值, 清单里又列得出.
+    await repo.restore_undo_batch(batch)
+    assert await _names(repo, locked, FacetKind.TAG) == ["甲", "乙", "丙"]
+    assert await repo.list_locked_pending(FacetKind.TAG) == [("AAA-001", expected)]
+
+
+async def test_recorded_change_is_dropped_once_the_value_moved_on(repo: Repository) -> None:
+    locked = await _locked_tag_film(repo, "AAA-001", ["甲"])
+    await repo.set_film_tags([MetadataFacetChange(metadata_id=locked, before=["乙"], after=["甲"])])
+    [(_number, expected)] = await repo.list_locked_pending(FacetKind.TAG)
+
+    await repo.update_metadata(locked, mode=WriteMode.MANUAL, tags=["丁"])
+
+    assert await repo.list_locked_pending(FacetKind.TAG) == []
+    assert await repo.apply_locked_pending(FacetKind.TAG, [expected]) == []
+    assert await _names(repo, locked, FacetKind.TAG) == ["丁"]
+
+
+async def test_renaming_a_series_keeps_the_old_name_of_locked_films_activated(repo: Repository) -> None:
+    films = [await repo.upsert_metadata(number, series="旧系列") for number in ("AAA-001", "AAA-002")]
+    assert films[0].id is not None
+    await repo.set_metadata_locks(films[0].id, [MetadataField.SERIES])
+
+    await repo.rename_facet_change(FacetKind.SERIES, await _facet_id(repo, FacetKind.SERIES, "旧系列"), "新系列")
+
+    async with repo._session() as session:
+        assert await is_active(session, "旧系列")
+        assert await is_active(session, "新系列")
