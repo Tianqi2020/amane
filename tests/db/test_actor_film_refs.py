@@ -142,7 +142,8 @@ async def test_people_set_aside_for_review_stay_known(
     repo: Repository, linked: list[str], listed: tuple[str, ...], record: str | None, expected: list[str]
 ) -> None:
     """只有参考站列了、转待审的人不是「没认出来的名字」: 不因为她不在名单上, 同片的人就失去影片侧佐证."""
-    meta = await repo.upsert_metadata("AAA-001", actors=linked, raw={"javlibrary": _cast(*listed)})
+    raw = {"javlibrary": _cast(*listed), "javbus": _cast("甲野花子")}
+    meta = await repo.upsert_metadata("AAA-001", actors=linked, raw=raw)
     assert meta.id is not None
     if record is not None:
         entry = {"name": "乙野桃子", "status": record, "reason": "reference_only", "groups": ["javlibrary"]}
@@ -151,3 +152,48 @@ async def test_people_set_aside_for_review_stay_known(
         )
     refs = await repo.get_actor_film_refs((await _ids(repo))["甲野花子"])
     assert [key for key, _ in refs.cast_hits] == [identity_key(name) for name in expected]
+
+
+@pytest.mark.parametrize(
+    ("casts", "counted"),
+    [
+        pytest.param({"javdb": "乙野桃子"}, False, id="全网只写别名"),
+        pytest.param({"javdb": "乙野桃子", "javbus": "乙野桃子"}, False, id="两个来源都只写别名"),
+        pytest.param({"javdb": "乙野桃子", "javbus": "甲野花子"}, True, id="另一个来源写展示名"),
+        pytest.param({"javdb": "乙野桃子", "dmm": "甲野花子（乙野桃子）"}, True, id="另一个来源的署名括号里写着展示名"),
+        pytest.param({"r18dev:jp": "甲野花子", "r18dev:zh_cn": "乙野桃子"}, False, id="同一站两种语言不算另一个来源"),
+        pytest.param({"local_nfo": "乙野桃子", "javbus": "甲野花子"}, False, id="别名只在旧 NFO"),
+        pytest.param({"local_nfo:jp": "乙野桃子", "javbus": "甲野花子"}, False, id="带语言后缀的旧 NFO"),
+        pytest.param({"javdb": "乙野桃子", "local_nfo": "甲野花子"}, False, id="展示名只在旧 NFO"),
+    ],
+)
+async def test_cast_hits_need_an_online_source_writing_the_display_name(
+    repo: Repository, casts: dict[str, str], counted: bool
+) -> None:
+    """(fork) 影片侧佐证不算旧 NFO; 一部片要一个来源写别名、另一个来源写展示名. 候选不受这两条限制."""
+    await repo.upsert_metadata("BBB-001", actors=["甲野花子"])  # 只在旧 NFO 里的名字不新建实体, 先建好
+    raw = {site: _cast(name) for site, name in casts.items()}
+    await repo.upsert_metadata("AAA-001", actors=["甲野花子"], raw=raw)
+    refs = await repo.get_actor_film_refs((await _ids(repo))["甲野花子"])
+    expected = ((identity_key("乙野桃子"), ("AAA-001",)),)
+    assert refs.cast_hits == (expected if counted else ())
+    assert refs.cast_candidates == expected
+
+
+async def test_kana_spelling_of_the_display_name_needs_no_second_source(repo: Repository) -> None:
+    """(fork) 名单只差平 / 片假名地写着展示名: 就是她, 不要求另一个来源."""
+    await repo.upsert_metadata("AAA-001", actors=["甲野はなこ"], raw={"javdb": _cast("甲野ハナコ")})
+    refs = await repo.get_actor_film_refs((await _ids(repo))["甲野はなこ"])
+    assert refs.cast_hits == ((identity_key("甲野ハナコ"), ("AAA-001",)),)
+
+
+async def test_names_listed_apart_and_official_credits_are_recorded(repo: Repository) -> None:
+    """(fork) 网上名单里与展示名并列的名字、「甲（乙）」署名; 旧 NFO 里的不记, 被排除的同片影片照样算."""
+    await repo.upsert_metadata("AAA-001", actors=["甲野花子", "乙野桃子"], raw={"javdb": _cast("甲野花子", "乙野桃子")})
+    await repo.upsert_metadata("AAA-002", actors=["甲野花子"], raw={"r18dev:jp": _cast("甲野花子（丙野旧名）")})
+    await repo.upsert_metadata("AAA-003", actors=["甲野花子"], raw={"local_nfo": _cast("甲野花子", "丁野春子")})
+    ids = await _ids(repo)
+
+    refs = await repo.get_actor_film_refs(ids["甲野花子"], [ids["乙野桃子"]])
+    assert refs.together_names == {identity_key("乙野桃子")}
+    assert refs.official_names == {identity_key("丙野旧名")}

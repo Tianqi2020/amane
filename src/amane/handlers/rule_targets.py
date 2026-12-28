@@ -742,6 +742,31 @@ async def _signed_dmm_id_pages(repo: Repository, actor_ids: Sequence[int]) -> se
     return found
 
 
+async def _cast_evidence_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 现行影片侧规则可能改判的: 采用着靠影片侧佐证核对通过的页面 (记录里有 ``cast_name``); 影片侧名字比原先少了的;
+    采用着的页面列着某个在影片名单里与展示名并列的名字的; 影片署名有写着展示名的「甲（乙）」的.
+    宁多不漏."""
+    wanted = set(actor_ids)
+    adopted: dict[int, dict[str, Mapping[str, object]]] = {}
+    for row in await repo.list_actor_identity_records():
+        if row.actor_id in wanted and row.status == SiteStatus.ACCEPTED:
+            adopted.setdefault(row.actor_id, {})[row.site] = row.detail or {}
+    found = {actor_id for actor_id, sites in adopted.items() if any(d.get("cast_name") for d in sites.values())}
+    for actor in await repo.get_actors(sorted(adopted.keys() - found)):
+        assert actor.id is not None
+        refs = await repo.get_actor_film_refs(actor.id)
+        listed: set[str] = set()
+        for site in adopted[actor.id]:
+            try:
+                page = ActorMetadata.model_validate((actor.raw or {}).get(site))
+            except ValueError:
+                continue
+            listed |= {identity_key(n) for n in (page.name, page.current_name, *page.aliases) if n}
+        if refs.cast_candidates != refs.cast_hits or refs.official_names or listed & refs.together_names:
+            found.add(actor.id)
+    return found
+
+
 async def _page_only_declines(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     """(fork) 在只凭「各立一页」记的「不是同一人」里、网上名单没有并列两人的演员."""
     found: set[int] = set()
@@ -813,6 +838,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-cast-miscredit": _miscredited_names,
     "actor-borrowed-name": _borrowed_name_pages,
     "actor-alias-scope": _alias_holders,
+    "actor-cast-evidence": _cast_evidence_pages,
     "actor-page-own-rows": _outdated_own_rows,
     "actor-xslist-works": _xslist_works_pages,
     "actor-dmm-id-signed": _signed_dmm_id_pages,

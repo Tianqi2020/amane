@@ -14,6 +14,9 @@
    人工维护的作品表常漏, 漏了不说明页面是别人. 作品表与本演员别的站已核对通过的页面重合的, 也不判 ``FOREIGN`` (``_release_by_cross_site_numbers``). 页面作品是库里影片所在的那份出演名单里「页面那位」的作品时 (见 ``FilmRefs.shared_only``) 直接是 ``FOREIGN``.
    **影片侧证据** (``FilmRefs.cast_hits``): 库里这位演员的影片, 网上来源的出演名单里只剩一个对不上这位演员 / 同片别的演员的名字, 页面主名或别名对上它,
    也算作品佐证 (``CONFIRMED``), 作品表不全、库里只有几部影片时的补充; 先于零重合的 ``FOREIGN`` 判定.
+   (fork) 旧 NFO 不算; 一部片要一个来源写这个名字、另一个来源写展示名才算 (全网只写这个名字是循环自证). 名字与展示名的联系
+   够 ``MIN_NAME_LINKS`` 处时, 列着两个名字的页面不受这两条限制; 不够又有反证 (同一部片的名单把两人并列) 时页面不用、名字不写进别名
+   (``_apply_name_links``; 主名是 X 的页面因此也改了「单凭年份差不否定有全名互证的页」的适用范围: 互证只有一处又有反证的不再照用).
 2. **生日与身材只做辅助**: 改名后公称生日常常跟着改, 不用它们判人; 只在多个来源冲突时参与取值.
    (fork) 例外: 没有作品证据、名字只靠别的页面列成别名连上的页面, 生日 (月日) 与身材都对不上的是同艺名的另一个人 (``_apply_namesake_body``).
 3. **多来源取值按独立来源计票** (``vote_fields``): 互相抄的站归成一组 (``INDEPENDENCE_GROUPS``), 一组只算一票
@@ -81,7 +84,7 @@ from .birthday_slip import (  # (fork)
     slipped_placeholders,
     widest_backed,
 )
-from .name_keyed_pages import misfiled_page, vouches_for_others  # (fork)
+from .name_keyed_pages import NAME_KEYED_SITES, misfiled_page, vouches_for_others  # (fork)
 from .name_strength import is_generic_name, is_weak_name
 
 __all__ = [
@@ -271,6 +274,12 @@ class FilmRefs:
     """影片侧证据: ``(名字的身份比对键, 写着这个名字的影片番号)``. 库里这位演员的影片, 网上来源 (不含旧 NFO) 的出演名单里有一个
     既不是这位演员的名字 / 别名、也不是这部片挂着的别的演员的名字 (名单里只剩它一个没对上的) —— 名单写的是另一个写法 (改名前后、异写).
     页面主名或别名对上这个名字时就是作品佐证 (``assess_film_overlap``): 站点作品表不全、库里只有几部片也能核对."""
+    cast_candidates: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    """(fork) 不要求别的来源写展示名、也不排除旧 NFO 的影片侧名字 (含 ``cast_hits``); 只在资料页已把它和展示名列在一起时用."""
+    together_names: frozenset[str] = frozenset()
+    """(fork) 某部片的某个网上出演名单里与展示名作为两个人并列过的名字 (比对键): 反证 (``_counter_evidence``)."""
+    official_names: frozenset[str] = frozenset()
+    """(fork) 网上出演名单的署名「甲（乙）」里与展示名写在同一格的名字 (比对键)."""
     unproven: frozenset[str] = frozenset()
     """(fork, 用户 12-21) 页面主名不是她已证实的名字时, 库里她的影片里**不能证明身份**的 (折叠番号): 多人片, 且库里的名单把这部片归给页面那位
     (同片另一位演员叫这个名字), 或页面主名在这部片的出演名单里、却不是只有她能对上的那一格. 这些片与页面重合不算「同一人」的证据
@@ -354,6 +363,91 @@ def _dated_title_matches(meta: ActorMetadata, refs: FilmRefs) -> list[str]:
 
 
 _MATCHED_SAMPLE = 20
+
+MIN_NAME_LINKS = 2
+"""(fork) 名字 X 与展示名的「联系」够这么多才照用 (``_apply_name_links``): 同一页同时列着两个名字的独立来源组每组算 1,
+影片名单里的官方署名「甲（乙）」算 1, 影片里一个来源写 X、另一个来源写展示名算 1."""
+
+
+@dataclass(frozen=True)
+class NameLinks:
+    """``_apply_name_links`` 的结果."""
+
+    refs: FilmRefs | Mapping[str, FilmRefs]
+    rejected: Mapping[str, str] = field(default_factory=dict)
+    """不采用的页面: 站 -> 存疑的名字."""
+    names: tuple[str, ...] = ()
+    """存疑名字在各页面上的写法: 不写进别名."""
+
+
+def _counter_evidence(key: str, refs: Sequence[FilmRefs]) -> str | None:
+    """名字 ``key`` 与展示名不是同一人的反证, 没有返回 ``None``. 目前只认一种: 同一部片的网上出演名单里两个名字作为两个人并列.
+    生日是编的、会随剧情改, 不作反证. 以后加别的反证写在这里."""
+    if any(key in r.together_names for r in refs):
+        return "同一部片的网上出演名单把它和展示名并列成两个人"
+    return None
+
+
+def _apply_name_links(
+    present: Mapping[str, ActorMetadata],
+    refs: FilmRefs | Mapping[str, FilmRefs],
+    display_name: str,
+    adopted: Collection[str],
+) -> NameLinks:
+    """(fork) 按「联系」处置页面上展示名以外的名字 X (短名与通用名不管):
+
+    - 联系 >= ``MIN_NAME_LINKS``: 照用; 同时列着两个名字的页面, 影片侧候选 (``FilmRefs.cast_candidates``) 也作数.
+    - 联系不够且有反证 (``_counter_evidence``): 主名 / 现名是 X 的页面不用, X 不写进别名、不作影片侧佐证; 主名是展示名、只在别名里
+      列着 X 的页面照用. 人工确认过的页面不动. 这一条先于「单凭年份差不否定有全名互证的页」(用户 12-22).
+    - 联系不够、没有反证: 不变.
+
+    被动来源与按罗马字归页的站 (页面混着同音的别人) 的互列不算联系."""
+    display = identity_key(display_name)
+    if not display:
+        return NameLinks(refs)
+    pages = {
+        site: {key: n for n in (meta.name, meta.current_name, *meta.aliases) if n and (key := identity_key(n))}
+        for site, meta in present.items()
+    }
+    listing = {site: keys for site, keys in pages.items() if display in keys}
+    by_site = {s: refs if isinstance(refs, FilmRefs) else refs.get(s, FilmRefs()) for s in present}
+    every = list(by_site.values())
+    names = {key: n for keys in pages.values() for key, n in keys.items() if key != display}
+    links: dict[str, int] = {}
+    for key in names:
+        groups = {
+            source_group(site)
+            for site, keys in listing.items()
+            if key in keys and site not in PASSIVE_SITES and site not in NAME_KEYED_SITES
+        }
+        official = any(key in r.official_names for r in every)
+        alternating = any(key in dict(r.cast_hits) for r in every)
+        links[key] = len(groups) + official + alternating
+    linked = {key for key, count in links.items() if count >= MIN_NAME_LINKS}
+    doubted = {
+        key
+        for key, count in links.items()
+        if count < MIN_NAME_LINKS
+        and _long_alias(names[key])
+        and not is_generic_name(names[key])
+        and _counter_evidence(key, every)
+    }
+    if not linked and not doubted:
+        return NameLinks(refs)
+    out: dict[str, FilmRefs] = {}
+    rejected: dict[str, str] = {}
+    for site, own in by_site.items():
+        hits = {k: v for k, v in own.cast_hits if k not in doubted}
+        hits |= {k: v for k, v in own.cast_candidates if k in linked and k in listing.get(site, ())}
+        out[site] = dataclasses.replace(own, cast_hits=tuple(sorted(hits.items())))
+        meta = present[site]
+        headline = {identity_key(n) for n in (meta.name, meta.current_name) if n}
+        if site in adopted:
+            continue
+        if hit := sorted(doubted & headline):
+            rejected[site] = pages[site][hit[0]]
+    written = dict.fromkeys(keys[k] for keys in pages.values() for k in sorted(doubted & keys.keys()))
+    return NameLinks(out, rejected, tuple(written))
 
 
 def _cast_hit_numbers(meta: ActorMetadata, refs: FilmRefs) -> tuple[str, list[str]]:
@@ -1088,7 +1182,8 @@ class Resolution:
     strong_birth_year: int | None = None
     """(fork, 用户 12-21) 强来源定下的生日年份 (官方档, 或两个以上作品核对通过的独立来源组一致; ``_apply_birthday_contradiction``); 定不了为 ``None``."""
     borrowed_names: tuple[str, ...] = ()
-    """(fork) 影片侧佐证收进来、其实属于库里另一位的页面 (``borrowed``) 独家列的名字: 库里的照撤."""
+    """(fork) 影片侧佐证收进来、其实属于库里另一位的页面 (``borrowed``) 独家列的名字, 与联系不够又有反证的名字 (``_apply_name_links``):
+    库里的照撤."""
     predebut_names: tuple[str, ...] = ()
     """(fork, 用户 12-22) 混了别人早年作品的页面 (``_mark_predebut_pages``) 独家列的名字: 库里的照撤."""
     far_birthday_sites: frozenset[str] = frozenset()
@@ -1425,6 +1520,8 @@ def resolve_site_results(
     rules = rules or IdentityRules()
     female_only = rules.female_only_sites
     present = {site: meta for site, meta in results.items() if meta is not None}
+    links = _apply_name_links(present, refs, display_name, adopted_sites)  # (fork)
+    refs = links.refs
     for site, meta in present.items():
         site_refs = refs if isinstance(refs, FilmRefs) else refs.get(site, FilmRefs())
         res.assessments[site] = assess_film_overlap(meta, site_refs, rules)
@@ -1444,6 +1541,12 @@ def resolve_site_results(
         detail = {k: v for k, v in a.detail.items() if k not in ("cast_name", "cast_matched_numbers")}
         res.assessments[site] = Assessment(
             Evidence.NONE, listed=a.listed, reason=a.reason, detail={**detail, "borrowed_name": other}
+        )
+    for site, name in links.rejected.items():  # (fork) 同上
+        a = res.assessments[site]
+        detail = {k: v for k, v in a.detail.items() if k not in ("cast_name", "cast_matched_numbers")}
+        res.assessments[site] = Assessment(
+            Evidence.NONE, listed=a.listed, reason=a.reason, detail={**detail, "doubted_name": name}
         )
     _mark_predebut_pages(res, present, display_name)
     res.verified_names = _verify_by_direct_pages(res, present, refs, display_name, rules)
@@ -1465,6 +1568,11 @@ def resolve_site_results(
         res.status[site] = SiteStatus.UNUSED
         res.reasons[site] = (
             f"页面主名「{present[site].name}」是库里「{other}」的名字, 写本人展示名的来源比写它的多: 这一页是那一位的, 不用"
+        )
+    for site, name in links.rejected.items():  # (fork)
+        res.status[site] = SiteStatus.UNUSED
+        res.reasons[site] = (
+            f"「{name}」与展示名的联系只有一处, 同一部片的出演名单又把两人并列: 这一页不用, 这个名字不写进别名"
         )
     # (fork, 用户 12-21 第 2 轮) 她自己的名字只认展示名、直接核对通过的页面的主名与没有站点来源的别名 (手工 / 合并 / 旧 NFO):
     # 库里站点写进去的别名每遍重算都可能变, 拿它作证结果不收敛
@@ -1562,6 +1670,7 @@ def resolve_site_results(
                 if n and identity_key(n) not in kept_keys
             )
         )
+    res.borrowed_names = tuple(dict.fromkeys((*res.borrowed_names, *links.names)))  # (fork)
     weak = weak_sites(res, usable)
     # (fork) 以下只管生日计票; 别名与外部编号仍按弱页面处理
     birthdays = {site: meta.birthday for site, meta in usable.items() if site not in PASSIVE_SITES}

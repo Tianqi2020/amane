@@ -803,3 +803,20 @@ async def test_links_with_no_recorded_origin_are_recomputed(
     )
     await conn.commit()
     assert await movie_targets(["lineage-resync"], repo, lineage, sources) == {metadata_id}
+
+
+@pytest.mark.asyncio
+async def test_actors_confirmed_by_film_side_evidence_are_picked(repo: Repository) -> None:
+    """(fork) 采用着的记录里有 ``cast_name`` 的重跑; 作品重合认下的与没采用的不算."""
+    ids = await _actors(repo, {}, {}, {})
+    cast: dict[str, object] = {"cast_name": "架空旧名"}
+    for actor_id, status, detail in zip(
+        ids,
+        ("accepted", "accepted", "foreign"),
+        (cast, dict[str, object](matched_numbers=["zzt900"]), cast),
+        strict=True,
+    ):
+        await repo.replace_actor_identity_records(
+            actor_id, [ActorIdentityDraft("minnano", "confirmed", status, 1, 0, "", detail, None)]
+        )
+    assert await ACTOR_TARGETS["actor-cast-evidence"](repo, ids) == {ids[0]}

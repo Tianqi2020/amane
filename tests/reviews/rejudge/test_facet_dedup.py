@@ -543,10 +543,13 @@ async def test_scrape_time_gender_difference_goes_to_pending_with_reason(repo: R
 
 
 async def test_scrape_time_current_name_held_with_conflict_goes_to_pending(repo: Repository) -> None:
-    """现名被另一演员占用那一支遇到反证 (出演名单分开列): 也提待审而不是合并或跳过."""
+    """现名被另一演员占用那一支遇到反证 (出演名单分开列): 也提待审而不是合并或跳过.
+
+    名字与展示名的联系要够两处 (页面互列 + 官方署名括号), 只有一处时这一页本身就不用了."""
     a, b = await _sougou_pair(repo, "甲野花子", "乙川花子", a_films=1, b_films=1)
     await _give_snapshot(repo, a, "minnano", ActorMetadata(name="甲野花子", aliases=["乙川花子"]))
-    await _set_film_raw(repo, "A-0", {"dmm": {"actors": [{"name": "甲野花子"}, {"name": "乙川花子"}]}})
+    casts = {"dmm": ["甲野花子", "乙川花子"], "r18dev": ["甲野花子（乙川花子）"]}
+    await _set_film_raw(repo, "A-0", {s: {"actors": [{"name": n} for n in names]} for s, names in casts.items()})
     meta = ActorMetadata(
         name="甲野花子", current_name="乙川花子", aliases=["甲野花子", "乙川花子"], film_numbers=["A-0", "B-0"]
     )
@@ -632,7 +635,10 @@ async def test_cast_name_pending_is_rejudged_with_the_stage_name_rules(
     repo: Repository, change: str, outcome: RejudgeOutcome
 ) -> None:
     """(fork) 影片侧证据提出的 ``cast_name`` 待审: 与生成时同一口径重判, 只撤回不合并."""
-    cast: dict[str, dict[str, object]] = {"javbus": {"actors": [{"name": "有本紗世", "gender": "female"}]}}
+    cast: dict[str, dict[str, object]] = {
+        site: {"actors": [{"name": name, "gender": "female"}]}
+        for site, name in (("javbus", "有本紗世"), ("javdb", "元木小夜"))
+    }
     await repo.upsert_metadata("HUNT-783", actors=["元木小夜"], release="2020-03-01", raw=cast)
     await repo.upsert_metadata("OTHER-1", actors=["有本紗世"], release="2020-03-01")
     a = await _female(repo, "元木小夜")
