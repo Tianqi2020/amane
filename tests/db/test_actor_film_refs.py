@@ -170,14 +170,15 @@ async def test_people_set_aside_for_review_stay_known(
 async def test_cast_hits_need_an_online_source_writing_the_display_name(
     repo: Repository, casts: dict[str, str], counted: bool
 ) -> None:
-    """(fork) 影片侧佐证不算旧 NFO; 一部片要一个来源写别名、另一个来源写展示名. 候选不受这两条限制."""
+    """(fork) 影片侧佐证与候选都不算旧 NFO; 佐证还要一部片一个来源写别名、另一个来源写展示名, 候选不要求."""
     await repo.upsert_metadata("BBB-001", actors=["甲野花子"])  # 只在旧 NFO 里的名字不新建实体, 先建好
     raw = {site: _cast(name) for site, name in casts.items()}
     await repo.upsert_metadata("AAA-001", actors=["甲野花子"], raw=raw)
     refs = await repo.get_actor_film_refs((await _ids(repo))["甲野花子"])
     expected = ((identity_key("乙野桃子"), ("AAA-001",)),)
     assert refs.cast_hits == (expected if counted else ())
-    assert refs.cast_candidates == expected
+    nfo_only = any(site.startswith("local_nfo") and name == "乙野桃子" for site, name in casts.items())
+    assert refs.cast_candidates == (() if nfo_only else expected)
 
 
 async def test_kana_spelling_of_the_display_name_needs_no_second_source(repo: Repository) -> None:

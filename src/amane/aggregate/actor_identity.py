@@ -276,9 +276,7 @@ class FilmRefs:
     既不是这位演员的名字 / 别名、也不是这部片挂着的别的演员的名字 (名单里只剩它一个没对上的) —— 名单写的是另一个写法 (改名前后、异写).
     页面主名或别名对上这个名字时就是作品佐证 (``assess_film_overlap``): 站点作品表不全、库里只有几部片也能核对."""
     cast_candidates: tuple[tuple[str, tuple[str, ...]], ...] = ()
-    """(fork) 不要求别的来源写展示名、也不排除旧 NFO 的影片侧名字 (含 ``cast_hits``); 只在资料页已把它和展示名列在一起时用."""
-    cast_web_candidates: tuple[tuple[str, tuple[str, ...]], ...] = ()
-    """(fork) ``cast_candidates`` 里去掉旧 NFO 的部分: 主名 / 别名是「联系」够数的名字、本身不列展示名的资料页用它."""
+    """(fork) 不要求别的来源写展示名的影片侧名字 (含 ``cast_hits``, 同样不含旧 NFO); 资料页列着的名字「联系」够数时用."""
     together_names: frozenset[str] = frozenset()
     """(fork) 某部片的某个网上出演名单里与展示名作为两个人并列过的名字 (比对键): 反证 (``_counter_evidence``)."""
     official_names: frozenset[str] = frozenset()
@@ -399,8 +397,8 @@ def _apply_name_links(
 ) -> NameLinks:
     """(fork) 按「联系」处置页面上展示名以外的名字 X (短名与通用名不管):
 
-    - 联系 >= ``MIN_NAME_LINKS``: 照用; 同时列着两个名字的页面, 影片侧候选 (``FilmRefs.cast_candidates``) 也作数;
-      只列着 X、不列展示名的页面, 网上名单的候选 (``cast_web_candidates``, 不含旧 NFO) 作数: X 是她的名字已另有依据, 不是循环自证.
+    - 联系 >= ``MIN_NAME_LINKS``: 照用; 列着 X 的页面 (列不列展示名都一样), 影片侧候选 (``FilmRefs.cast_candidates``) 也作数:
+      X 是她的名字已另有依据, 不是循环自证.
     - 联系不够且有反证 (``_counter_evidence``): 主名 / 现名是 X 的页面不用, X 不写进别名、不作影片侧佐证; 主名是展示名、只在别名里
       列着 X 的页面照用. 人工确认过的页面不动. 这一条先于「单凭年份差不否定有全名互证的页」(用户 12-22).
     - 联系不够、没有反证: 不变.
@@ -442,8 +440,7 @@ def _apply_name_links(
     rejected: dict[str, str] = {}
     for site, own in by_site.items():
         hits = {k: v for k, v in own.cast_hits if k not in doubted}
-        hits |= {k: v for k, v in own.cast_candidates if k in linked and k in listing.get(site, ())}
-        hits |= {k: v for k, v in own.cast_web_candidates if k in linked and k in pages.get(site, ())}
+        hits |= {k: v for k, v in own.cast_candidates if k in linked and k in pages.get(site, ())}
         out[site] = dataclasses.replace(own, cast_hits=tuple(sorted(hits.items())))
         meta = present[site]
         headline = {identity_key(n) for n in (meta.name, meta.current_name) if n}
@@ -1007,6 +1004,7 @@ def vote_fields(
             counted,
             stored=(stored or {}).get(name) or excluded_library,
             library_counts=library_value is not None,
+            tiers=tiers,
         )
         votes[name] = _settle_birthday_day(votes[name], order, tiers, evidence)  # (fork)
     return votes
@@ -1130,6 +1128,11 @@ def _vote_birthday_partial(
     )
 
 
+def second_source_tier(tiers: Mapping[str, str] | None, site: str) -> bool:
+    """(fork, 清单 B-16) 这个站能不能算进「新生日值有两个独立来源」: 低可信档 (``low``) 与最低的 ``wiki`` 档不能."""
+    return tiers is None or tier_rank(tiers, site) < _LOW_RANK
+
+
 def _finish_vote(
     vote: FieldVote,
     reps: list[object],
@@ -1137,6 +1140,7 @@ def _finish_vote(
     *,
     stored: LibraryValue | None,
     library_counts: bool,
+    tiers: Mapping[str, str] | None = None,
 ) -> FieldVote:
     """补上胜出取值的支持组数 (``groups``); 新值只有一个来源又与库里没核对过的已有值差一年以上时改记冲突 (``single_source``)."""
     if vote.conflict or vote.winner is None:
@@ -1151,12 +1155,19 @@ def _finish_vote(
             i for i, rep in enumerate(reps) if (gap := days_apart(rep, vote.winner)) is not None and gap <= SLIP_DAYS
         }
     new_groups = sum(1 for group, touched in by_group.items() if group != LIBRARY_SITE and same & touched.keys())
+    strong_groups = sum(  # (fork) 低档来源不算第二个独立来源
+        1
+        for group, touched in by_group.items()
+        if group != LIBRARY_SITE
+        and any(second_source_tier(tiers, s) for i in same & touched.keys() for s in touched[i])
+    )
     if (
         vote.field in SINGLE_SOURCE_REVIEW_FIELDS
         and vote.winner_site != LIBRARY_SITE
         and stored is not None
-        and not library_counts  # 库内值算票时, 它已经在表决里 (平票按差距转冲突, 其来源本次改口也不当单源)
-        and new_groups < 2
+        # 库内值算票时, 它已经在表决里 (平票按差距转冲突, 其来源本次改口也不当单源); (fork) 靠低档来源凑够两组的除外
+        and (not library_counts or new_groups >= 2)
+        and strong_groups < 2
         and stored.value != vote.winner
         and (gap := _year_gap(vote.winner, stored.value)) is not None
         and gap >= BIRTHDAY_NEAR_DAYS

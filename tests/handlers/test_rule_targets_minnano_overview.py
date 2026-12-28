@@ -60,3 +60,19 @@ async def test_lone_new_year_birthday_targets(repo: Repository) -> None:
     actor.raw = {**actor.raw, "minnano": {"name": "山田花子", "birthday": "1995-01-01"}}
     await repo.save_actor(actor, aliases=[])
     assert await rule_targets.actor_targets(rule, repo, [actor.id]) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_weakly_seconded_birthday_targets(repo: Repository) -> None:
+    await repo.upsert_metadata(number="BL-1", actors=["山田花子"])
+    actors, _ = await repo.list_facets(FacetKind.ACTOR)
+    actor = await repo.get_actor(actors[0].id or 0)
+    assert actor is not None and actor.id is not None
+    rule = ["actor-birthday-low-tier-second"]
+    actor.birthday = "1990-05-06"
+    actor.raw = {"minnano": {"birthday": "1995-03-03"}, "stashdb": {"birthday": "1995-03-03"}}
+    await repo.save_actor(actor, aliases=[])
+    assert await rule_targets.actor_targets(rule, repo, [actor.id]) == [actor.id]
+    actor.raw = {"minnano": {"birthday": "1995-03-03"}, "av_league": {"birthday": "1995-03-03"}}
+    await repo.save_actor(actor, aliases=[])
+    assert await rule_targets.actor_targets(rule, repo, [actor.id]) == []

@@ -662,6 +662,24 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
         affected_only=True,
     ),
+    RuleChange(
+        id="actor-cast-candidates-no-nfo",
+        title="资料页的影片名单佐证不用旧 NFO",
+        effective_at=datetime(2026, 12, 28, 23, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
+    RuleChange(
+        id="actor-birthday-low-tier-second",
+        title="低档来源不算生日的第二个独立来源",
+        effective_at=datetime(2026, 12, 28, 23, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
 )
 
 

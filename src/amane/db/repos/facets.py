@@ -221,7 +221,6 @@ class _CastEvidence(NamedTuple):
     candidates: tuple[tuple[str, tuple[str, ...]], ...] = ()
     together: frozenset[str] = frozenset()
     official: frozenset[str] = frozenset()
-    web_candidates: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 def _bulk_cast_film(title: str | None, raw: Mapping[str, Any] | None) -> bool:
@@ -926,7 +925,6 @@ class FacetsRepoMixin(RepositoryMixinBase):
             excluded_ids=tuple(excluded),
             cast_hits=evidence.hits,
             cast_candidates=evidence.candidates,
-            cast_web_candidates=evidence.web_candidates,
             together_names=evidence.together,
             official_names=evidence.official,
             solo_dates=solo.dates,
@@ -966,7 +964,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
 
         (fork) 返回里作数的 (``FilmRefs.cast_hits``) 一部片要同时有: 一个网上来源的名单只剩这个名字, 另一个来源组的
         名单写着展示名. 全网只写这个名字的片不算: 它多半是这个名字先被记成她的别名、片才归到她名下的, 拿它再证明就是循环自证 (只差平 / 片假名的就是展示名,
-        不要求另一个来源). 旧 NFO 不算.
+        不要求另一个来源). 旧 NFO 不算 (候选也不算).
         全部候选 (``FilmRefs.cast_candidates``) 不加这两条, 只给「资料页已把两个名字列在一起」时用 (``actor_identity``).
 
         只读最近 ``_CAST_HIT_FILMS`` 部 (按发行日倒序; 影片多的演员作品重合本来就够用); 过期 / 身份未放行的快照不算."""
@@ -993,7 +991,6 @@ class FacetsRepoMixin(RepositoryMixinBase):
         reference_only = await self._reference_only_keys(session, film_ids)  # (fork)
         hits: dict[str, set[str]] = {}
         candidates: dict[str, set[str]] = {}  # (fork)
-        web_candidates: dict[str, set[str]] = {}  # (fork) 不含旧 NFO
         together: set[str] = set()  # (fork)
         official: set[str] = set()  # (fork)
         for film_id, raw, title in (
@@ -1035,12 +1032,10 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 if set_aside and (writes_her or left - set_aside):  # (fork)
                     left -= set_aside
                 name = next(iter(left)) if len(left) == 1 else None
-                if name is not None:
-                    candidates.setdefault(name, set()).add(by_id[int(film_id)])
                 if site == SiteName.LOCAL_NFO.value:  # (fork) 旧 NFO 不作判定依据
                     continue
                 if name is not None:
-                    web_candidates.setdefault(name, set()).add(by_id[int(film_id)])
+                    candidates.setdefault(name, set()).add(by_id[int(film_id)])
                 if writes_her:
                     shown.add(source_group(site))
                 if name is not None:
@@ -1053,7 +1048,6 @@ class FacetsRepoMixin(RepositoryMixinBase):
             _sorted_hits(candidates),
             frozenset(together),
             frozenset(official),
-            _sorted_hits(web_candidates),
         )
 
     @staticmethod

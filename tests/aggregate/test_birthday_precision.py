@@ -277,3 +277,24 @@ def test_lone_new_year_is_not_a_full_date(given: dict[str, str], winner: str | N
     vote = res.votes.get("birthday")
     assert (vote.winner if vote else None) == winner
     assert {site: meta.birthday for site, meta in res.kept.items()} == given  # 站点原始结果不改
+
+
+@pytest.mark.parametrize(
+    ("sites", "review"),
+    [
+        (("minnano", "av_league"), False),  # 两个高档来源
+        (("minnano", "stashdb"), True),  # 低档的不算第二个
+        (("stashdb", "javdb"), True),
+    ],
+)
+def test_low_tier_is_not_a_second_source_for_a_far_new_birthday(sites: tuple[str, str], review: bool) -> None:
+    vote = vote_fields(
+        {site: _m("1995-03-03") for site in sites},
+        dict.fromkeys(sites, Evidence.NONE),
+        order=list(sites),
+        fields=["birthday"],
+        stored={"birthday": LibraryValue("1990-05-06", "javbus")},
+        tiers=DEFAULT_BIRTHDAY_TIERS,
+    )["birthday"]
+    assert vote.single_source is review
+    assert vote.winner == (None if review else "1995-03-03")

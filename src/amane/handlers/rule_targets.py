@@ -24,6 +24,7 @@ from ..aggregate.actor_identity import (
     identity_key,
     is_other_birthday,
     is_unnamed_page,
+    second_source_tier,
     source_group,
 )
 from ..aggregate.actor_merge import (
@@ -57,6 +58,7 @@ from ..aggregate.unmask import (
     new_rules_touch,
 )
 from ..config import HotSettings
+from ..config.manager import DEFAULT_BIRTHDAY_TIERS
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.actor.avbase_credits import label_alias
 from ..crawlers.actor.minnano_overview import parse_minnano_overview
@@ -958,6 +960,44 @@ async def _cast_evidence_pages(repo: Repository, actor_ids: Sequence[int]) -> se
     return found
 
 
+async def _cast_candidate_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 采用着的页面靠影片名单里的名字核对通过, 而那个名字 / 那些片在不含旧 NFO 的候选里已经没有了的."""
+    wanted = set(actor_ids)
+    relied: dict[int, list[tuple[str, set[str]]]] = {}
+    for row in await repo.list_actor_identity_records():
+        detail = row.detail or {}
+        name, numbers = detail.get("cast_name"), detail.get("cast_matched_numbers")
+        if row.actor_id in wanted and row.status == SiteStatus.ACCEPTED and isinstance(name, str):
+            listed = {str(n) for n in numbers} if isinstance(numbers, list) else set[str]()
+            relied.setdefault(row.actor_id, []).append((identity_key(name), listed))
+    found: set[int] = set()
+    for actor_id, pages in relied.items():
+        candidates = {key: set(numbers) for key, numbers in (await repo.get_actor_film_refs(actor_id)).cast_candidates}
+        if any(key not in candidates or not numbers <= candidates[key] for key, numbers in pages):
+            found.add(actor_id)
+    return found
+
+
+async def _weakly_seconded_birthdays(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 某个与库内生日差一年以上的取值有两个以上来源组, 其中高于低档的不到两组的."""
+    found: set[int] = set()
+    for actor in await repo.get_actors(actor_ids):
+        kept = actor.birthday or ""
+        if actor.id is None or not kept[:4].isdigit():
+            continue
+        given: dict[str, set[str]] = {}
+        for site, snapshot in (actor.raw or {}).items():
+            value = snapshot.get("birthday") if isinstance(snapshot, dict) else None
+            if site != LEGACY_NFO_SOURCE and isinstance(value, str) and value[:4].isdigit():
+                given.setdefault(value, set()).add(site)
+        for value, sites in given.items():
+            far = value[:4] != kept[:4]
+            strong = {source_group(s) for s in sites if second_source_tier(DEFAULT_BIRTHDAY_TIERS, s)}
+            if far and len({source_group(s) for s in sites}) >= 2 and len(strong) < 2:
+                found.add(actor.id)
+    return found
+
+
 async def _page_only_declines(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     """(fork) 在只凭「各立一页」记的「不是同一人」里、网上名单没有并列两人的演员."""
     found: set[int] = set()
@@ -1132,6 +1172,8 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-name-usage": _name_usage_changed,
     "actor-overview-figures-only": _figures_only_overviews,
     "actor-lone-new-year-birthday": _lone_new_year_birthdays,
+    "actor-cast-candidates-no-nfo": _cast_candidate_pages,
+    "actor-birthday-low-tier-second": _weakly_seconded_birthdays,
 }
 
 
