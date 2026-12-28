@@ -3759,7 +3759,7 @@ class ActorScrapingConfig(SettingsModel):
         default=20,
         ge=1,
         le=600,
-        description="演员刮削里按账号限速的站累计排队满这么多秒就改为稍后补抓 (「先完成别的站」开着时才用)",
+        description="演员刮削里按账号限速的站累计排队满这么多秒就改为稍后补抓 (「先完成别的站」开着时才用; 搜到演员页后取详情页不受它限制)",
     )
 
     gfriends_repo: str = Field(

@@ -27,6 +27,8 @@ class QueueClock:
     def __init__(self) -> None:
         self._total = 0.0
         self._since: float | None = None
+        self.allowed = 0.0
+        """(fork, Q230) 调用方的排队上限至少放宽到累计这么多秒 (见 ``allow``)."""
         self.abort: str | None = None
         """门放弃这个任务最近一次请求的原因 (``queue_timeout`` 排队超限 / ``cooldown`` 门在限速冷却); 之后有请求在门里成功就清掉,
         所以只有最终失败确实出在门上时才留着."""
@@ -38,6 +40,10 @@ class QueueClock:
         if self._since is not None:
             self._total += (time.monotonic() if now is None else now) - self._since
             self._since = None
+
+    def allow(self, seconds: float) -> None:
+        """(fork, Q230) 从现在起至少还可以再排 ``seconds`` 秒; 只放宽设了排队上限的调用 (``handlers/actor_defer.py``)."""
+        self.allowed = max(self.allowed, self.waited() + seconds)
 
     @property
     def queueing(self) -> bool:
