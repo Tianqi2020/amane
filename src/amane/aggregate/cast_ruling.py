@@ -46,6 +46,7 @@ from .actor_merge import (
 from .cast_counter import MIN_NAME_PART, may_be_same_name
 from .given_name import is_given_name
 from .page_film import PageFilmFacts, judge_page_film
+from .rescue import REFERENCE_ONLY_GROUPS
 
 _WIKI_GROUP = "sougouwiki_film"
 _CORROBORATORS = ("avwiki", "avbase")
@@ -262,6 +263,21 @@ def _agreed(
         if any(not film.has(n, members) and len(film.groups(n)) >= 2 for n in names):
             return ()
     return tuple(members)
+
+
+def _seats_taken(
+    film: _Film, person: PagePerson, lists: Mapping[str, list[str]], raw: Mapping[str, Sequence[str]]
+) -> tuple[str, ...]:
+    """(fork, Q296) 她要占的位置已经有主时返回影片各来源一致写的那批人, 否则为空. 三条同时成立: 列她的只有本人资料页这一个独立来源;
+    影片各来源一致写着一批人; 她页面上本片那一条写的共演者全在这批人里、且正好比它少一位 (页面把其中一位换成了她). 页面没写共演者、
+    或写的人数对不上时说明不了占的是谁的位置 (主演之外的配角), 不算."""
+    if len({source_group(site) for site in person.sites}) != 1:
+        return ()
+    agreed = _agreed(film, lists, raw, skip=REFERENCE_ONLY_GROUPS)
+    others = film.people([n for n in person.costars if not film.has(n, [person.name, *person.names])])
+    if not others or len(others) != len(film.people(agreed)) - 1 or not all(film.has(n, agreed) for n in others):
+        return ()
+    return agreed
 
 
 def _official_complete(film: _Film, listed: Sequence[str], stated: int | None) -> bool:
@@ -920,6 +936,12 @@ def rule_cast(
         elif is_given_name(person.name):  # 只写名 (演员页可能挂错人): 交人工
             entry = _entry(film, person.name, "pending", "short_name")
             result.entries.append({**entry, "sources": list(person.sites), "groups": groups})
+        elif agreed := _seats_taken(film, person, lists, raw_names):  # (fork, Q296)
+            pend(
+                person,
+                "page_counter",
+                f"反证: 列她的只有她本人的资料页 (一个独立来源), 页面上的共演者之外那个位置影片各来源一致写的是别人: {'、'.join(agreed)}",
+            )
         else:
             against = [
                 *_counter_evidence(film, person, on_list, other_film, "" if person.name in vouched else crowded),

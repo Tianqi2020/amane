@@ -401,6 +401,11 @@ async def _single_source_films(repo: Repository, lineage: LineageStore, sources:
     return await repo.single_source_judged_film_ids()
 
 
+async def _single_page_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q296) 有人只凭本人资料页一个独立来源补进名单的片."""
+    return await repo.single_page_added_film_ids()
+
+
 async def _noted_results(lineage: LineageStore, note: str) -> set[int]:
     """现行重算结果是「有差异」且备注里有 ``note`` 的片."""
     conn = await lineage.connection()
@@ -1090,6 +1095,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "page-entry-films": _page_entry_films,
     "cast-b23": _single_source_films,
     "series-title-a21": _shared_series_films,
+    "cast-page-seat": _single_page_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,

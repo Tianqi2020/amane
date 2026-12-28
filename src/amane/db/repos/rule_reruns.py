@@ -319,6 +319,16 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             )
             return set((await session.exec(stmt)).all())
 
+    async def single_page_added_film_ids(self) -> set[int]:
+        """(fork, Q296) 有人只凭一个独立来源的本人资料页补进名单的片."""
+        async with self._session() as session:
+            stmt = select(col(CostarRecord.metadata_id), col(CostarRecord.sources)).where(page_listed())
+            return {
+                film_id
+                for film_id, sources in (await session.exec(stmt)).all()
+                if len({source_group(site) for site in sources}) == 1
+            }
+
     async def actors_with_outdated_own_rows(self, actor_ids: Sequence[int]) -> set[int]:
         """(fork) ``actor_ids`` 里资料页要按现行解析重读的: 待审或凭资料页补进的共演用到其 avwiki_perfect 页、而快照没解析过条目的;
         素人百科页写库里影片的那几条共演者里还有带角色标签整串名字的."""
