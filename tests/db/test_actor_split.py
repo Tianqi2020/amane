@@ -265,13 +265,15 @@ def test_birth_year_alone_does_not_split_two_of_the_same_name() -> None:
     assert plan_split("甲川葉子", _films("甲川葉子", "甲川葉子"), pages).action == "review"
 
 
-def test_display_name_pages_count_for_the_kept_side_and_one_group_does_not_cover() -> None:
+def test_display_name_pages_count_for_the_kept_side_and_one_covering_group_waits_for_review() -> None:
     pages = [
         _page("wikidata", "乙野花子", fanza="11", born=1975),
         _page("minnano", "甲川葉子", born=1990),
         _page("javstash", "甲川葉子", films="AA-001 BB-001"),
     ]
-    assert plan_split("甲川葉子", _films("甲川葉子", "乙野花子"), pages).action == "split"
+    films = _films("甲川葉子", "乙野花子")
+    assert plan_split("甲川葉子", films, pages[:2]).action == "split"
+    assert plan_split("甲川葉子", films, pages).action == "review"  # 只有一组盖住两边: 冲突, 不拆
 
 
 def test_mixed_page_is_used_by_neither_side() -> None:

@@ -447,7 +447,9 @@ def _apply_name_links(
             continue
         if hit := sorted(doubted & headline):
             rejected[site] = pages[site][hit[0]]
-    written = dict.fromkeys(keys[k] for keys in pages.values() for k in sorted(doubted & keys.keys()))
+    # 用户采用的页面上列着的名字不当别人的名字撤 (与上面「人工确认过的页面不动」一致)
+    vouched = {key for site, keys in pages.items() if site in adopted for key in keys}
+    written = dict.fromkeys(keys[k] for keys in pages.values() for k in sorted((doubted - vouched) & keys.keys()))
     return NameLinks(out, rejected, tuple(written))
 
 

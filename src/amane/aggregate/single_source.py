@@ -14,6 +14,7 @@ from .actor_merge import ActorEntity, is_role_name
 from .cast_counter import may_be_same_name
 from .cast_ruling import writing_key
 from .given_name import given_only
+from .name_strength import is_generic_name
 from .rescue import CostarReason
 
 __all__ = ["off_era", "official_names_by_source", "other_evidence", "single_source_doubt"]
@@ -98,7 +99,8 @@ def other_evidence(
 ) -> CostarReason | None:
     """官方名单没列这个人时「别的证据」(清单 B-26); 没有返回 ``None``. ``written`` 是她在各来源里的写法, ``official`` 是官方名单.
 
-    - 片名直接写了她的名字 (名单里更长的名字先从片名里拿掉, 免得撞上别人名字的一部分; 三个字以上才算);
+    - 片名直接写了她的完整名字 (名单里更长的名字先从片名里拿掉, 免得撞上别人名字的一部分; 三个字以上才算; 只有名的短假名、
+      罗马字等通用名不算, 与清单 B-11「完整名字才算对上」同一口径 ``is_generic_name``);
     - 素人百科列了她, 而官方名单的人全在素人百科名单里 (官方只列了一部分, 清单 R-02)."""
     joined = ["".join(title.split()) for title in titles]
     for other in sorted(("".join(name.split()) for name in listed), key=len, reverse=True):
@@ -106,7 +108,7 @@ def other_evidence(
             joined = [title.replace(other, "\n") for title in joined]
     for name in written:
         core = "".join(name.split())
-        if len(core) >= 3 and any(core in title for title in joined):
+        if len(core) >= 3 and not is_generic_name(name) and any(core in title for title in joined):
             return CostarReason.TITLE_NAMED
     credited = [n for names in official.values() for n in names]
     for key, names in lists:

@@ -197,3 +197,18 @@ async def test_names_listed_apart_and_official_credits_are_recorded(repo: Reposi
     refs = await repo.get_actor_film_refs(ids["甲野花子"], [ids["乙野桃子"]])
     assert refs.together_names == {identity_key("乙野桃子")}
     assert refs.official_names == {identity_key("丙野旧名")}
+
+
+@pytest.mark.parametrize(
+    ("title", "names"),
+    [
+        pytest.param("総集編 ベスト", ["甲野花子", "乙野桃子"], id="合集片名"),
+        pytest.param("普通片", ["甲野花子", "乙野桃子", *(f"群演{i}子" for i in range(6))], id="人数多"),
+    ],
+)
+async def test_bulk_casts_do_not_count_as_listed_apart(repo: Repository, title: str, names: list[str]) -> None:
+    """(fork) 合集、人数多的片里名字并列说明不了是两个人."""
+    await repo.upsert_metadata("AAA-001", title=title, actors=["甲野花子", "乙野桃子"], raw={"javdb": _cast(*names)})
+    ids = await _ids(repo)
+    refs = await repo.get_actor_film_refs(ids["甲野花子"], [ids["乙野桃子"]])
+    assert refs.together_names == frozenset()

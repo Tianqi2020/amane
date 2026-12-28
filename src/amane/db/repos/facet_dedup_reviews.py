@@ -16,6 +16,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ...aggregate.actor_dup import SITE_KEYS, ActorDupInput, normalize_id
 from ...aggregate.actor_site_ids import signed_person_ids
 from ...enum_text import enum_text  # (fork)
+from ...reviews.rejudge.rows import capture  # (fork)
 from ...undo import recording  # (fork)
 from ...utils.name_key import match_key
 from ..actor_recheck import note_partner_recheck, pending_partner_ids
@@ -1463,8 +1464,9 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             await session.commit()
             return len(rows)
 
-    async def list_program_declines(self, name: str, prefix: str, marker: str) -> list[tuple[int, list[str]]]:
-        """(fork) 含 ``name`` 的、程序记的「不是同一个」演员行 ``(id, 名字组)``: 理由以 ``prefix`` 开头且第一段含 ``marker``."""
+    async def list_program_declines(self, name: str | None, prefix: str, marker: str) -> list[tuple[int, list[str]]]:
+        """(fork) 含 ``name`` 的、程序记的「不是同一个」演员行 ``(id, 名字组)``: 理由以 ``prefix`` 开头且第一段含 ``marker``.
+        ``name`` 给 ``None`` 时全部取出 (批量挑人时一次读完)."""
         async with self._session() as session:
             stmt = select(FacetDedupReview.id, FacetDedupReview.names, FacetDedupReview.reason).where(
                 col(FacetDedupReview.kind) == FacetKind.ACTOR,
@@ -1474,20 +1476,45 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             return [
                 (int(row_id), list(names))
                 for row_id, names, reason in (await session.exec(stmt)).all()
-                if row_id is not None and name in names and marker in reason.split(" | ", 1)[0]
+                if row_id is not None and (name is None or name in names) and marker in reason.split(" | ", 1)[0]
             ]
 
     async def withdraw_program_decline(self, review_id: int, reason: str) -> bool:
-        """(fork) 程序记的「不是同一个」改记撤回 (``reason`` 写在原因前面): 查重以后可以再提出."""
+        """(fork) 程序记的「不是同一个」改记撤回 (``reason`` 写在原因前面): 查重以后可以再提出.
+
+        记一条重审日志, 可撤销; 用户撤销过的不再改."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
             row = await session.get(FacetDedupReview, review_id)
             if row is None or row.status is not FacetDedupStatus.REJECTED:
                 return False
+            undone = await session.exec(
+                select(ReviewRejudgeLog.id).where(
+                    col(ReviewRejudgeLog.row_table) == "facet_dedup_reviews",
+                    col(ReviewRejudgeLog.row_id) == review_id,
+                    col(ReviewRejudgeLog.outcome) == "withdraw",
+                    col(ReviewRejudgeLog.undone_at).is_not(None),
+                )
+            )
+            if undone.first() is not None:
+                return False
+            columns = ("status", "reason", "decided_at")
+            before = capture(row, columns)
             row.status = FacetDedupStatus.WITHDRAWN
             row.reason = f"{reason} | {row.reason}"
             row.decided_at = _utcnow()
             session.add(row)
+            session.add(
+                ReviewRejudgeLog(
+                    kind="facet_dedup",
+                    row_table="facet_dedup_reviews",
+                    row_id=review_id,
+                    outcome="withdraw",
+                    reason=reason,
+                    before=before,
+                    after=capture(row, columns),
+                )
+            )
             await session.commit()
             return True
 

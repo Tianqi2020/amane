@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import delete as sqla_delete
+from sqlalchemy import func
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -240,7 +241,17 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
         """``actor_ids`` 里名下影片署名带着两个以上官方女优编号的 (与 ``plan_actor_split`` 同一口径)."""
         found: set[int] = set()
         async with self._session() as session:
-            for actor_id in actor_ids:
+            # (fork) 记录的署名编号只有一个的不可能有两个, 不用读她的全部影片; 一个都没记的照旧逐片看
+            single = set(
+                (
+                    await session.exec(
+                        select(ActorSiteId.actor_id)
+                        .group_by(col(ActorSiteId.actor_id))
+                        .having(func.count(col(ActorSiteId.site_person_id).distinct()) == 1)
+                    )
+                ).all()
+            )
+            for actor_id in (i for i in actor_ids if i not in single):
                 actor = await session.get(Actor, actor_id)
                 if actor is not None and len({p for f in await _split_films(session, actor) for p, _ in f.credits}) > 1:
                     found.add(actor_id)

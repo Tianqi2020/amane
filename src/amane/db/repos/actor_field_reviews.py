@@ -59,6 +59,9 @@ SPLIT_REVIEW_FIELD = "identity:split"
 NAME_OVERLAP_FIELD = "name:overlap"
 """(fork) 「几个名字的使用时间重叠」的待审行 (清单 B-07): 只由定现名那条路写 (``handlers/actor_name_overlap.py``)."""
 
+UNMERGE_REVIEW_PREFIX = "identity:unmerge:"
+"""(fork) 「自动合并依据不成立, 但撤回会动用户认过的页面」的待审行, 后面是被并的名字: 只由撤回合并那条路写, 结案的是用户."""
+
 _OWN_PATH_FIELDS = frozenset({SPLIT_REVIEW_FIELD, NAME_OVERLAP_FIELD})
 """(fork) 不随演员刮削的待审整组替换结案的行."""
 
@@ -256,7 +259,9 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
             wanted = {draft.field for draft in drafts}
             for row in rows:
                 stale = row.status is ActorFieldReviewStatus.PENDING or row.resolution in AUTO_UNVERIFIED  # (fork)
-                standing = row.field in _OWN_PATH_FIELDS or row.field.startswith(ALIAS_REVIEW_PREFIX)  # (fork)
+                standing = row.field in _OWN_PATH_FIELDS or row.field.startswith(  # (fork)
+                    (ALIAS_REVIEW_PREFIX, UNMERGE_REVIEW_PREFIX)
+                )
                 if stale and row.field not in wanted and not standing:
                     await self._close_gone(session, row)
             for draft in drafts:
@@ -697,8 +702,17 @@ async def revert_corrections_in_session(
                 continue
             if kept:
                 result.skipped.append(f"{label} 拆分后改过或锁定的没有放回: {', '.join(kept)}")
-        elif row.kind == "unmerge":  # (fork) 撤回合并时撤下的资料页: 还原即解除「不再采用」
-            pass
+        elif row.kind == "unmerge":  # (fork) 撤回合并时撤下的资料页: 放回, 还原即解除「不再采用」
+            from .actor_unmerge import revert_unmerge_in_session
+
+            if kept := await revert_unmerge_in_session(session, row, actor):
+                result.skipped.append(f"{label} 撤下后改过或锁定的没有放回: {', '.join(kept)}")
+        elif row.kind == "relink":  # (fork) 撤别名后改挂的片挂回原处
+            from .actor_unmerge import revert_relink_in_session
+
+            if why := await revert_relink_in_session(session, row, actor):
+                result.skipped.append(f"{label} {why}")
+                continue
         elif row.kind == ALIAS_FILMS_KIND:  # (fork)
             from .alias_reassign import revert_alias_films_in_session
 

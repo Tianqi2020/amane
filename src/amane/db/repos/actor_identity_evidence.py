@@ -22,6 +22,7 @@ from ...aggregate.stale import current_sources
 from ...crawlers.parsing import fold_number
 from ...enums import ActorGender
 from ...utils.name_key import match_key
+from ..library_version import library_version
 from ..models import Actor, ActorAlias, ActorSiteId, Metadata, MetadataActor
 from ..performer_flag_models import ActorPerformerFlag
 from .base import chunks
@@ -266,10 +267,19 @@ class ActorIdentityEvidenceRepoMixin(FacetDedupReviewsRepoMixin):
         return actor.name, aliases, views
 
     async def get_library_works(self) -> list[tuple[str, str | None, str | None, str | None]]:
-        """(fork) 全库影片的 ``(番号, 发行日期, 标题, 片商)``: 认再版时的日期表 (``handlers/actor_work_index.py``)."""
+        """(fork) 全库影片的 ``(番号, 发行日期, 标题, 片商)``: 认再版时的日期表 (``handlers/actor_work_index.py``).
+
+        影片没有改过时返回同一个列表对象 (调用方不得改它): 每刮一位要读好几次整表."""
+        version = library_version()
+        cached: tuple[int, list[tuple[str, str | None, str | None, str | None]]] | None
+        cached = getattr(self, "_library_works", None)
+        if cached is not None and cached[0] == version:
+            return cached[1]
         async with self._session() as session:
             rows = await session.exec(select(Metadata.number, Metadata.release, Metadata.title, Metadata.studio))
-            return [(str(number), release, title, studio) for number, release, title, studio in rows.all()]
+            works = [(str(number), release, title, studio) for number, release, title, studio in rows.all()]
+        self._library_works = (version, works)
+        return works
 
     async def get_actor_name_credits(self, actor_id: int) -> list[NameCredit]:
         """(fork) 库里影片对这位演员的署名 (``aggregate/film_name_credits``), 最近 ``_FILMS`` 部."""

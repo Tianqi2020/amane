@@ -70,6 +70,16 @@ def test_page_headed_by_the_display_name_only_loses_the_doubted_alias() -> None:
     assert resolution.borrowed_names == (_OTHER,)
 
 
+def test_names_on_a_page_the_user_adopted_are_not_withdrawn() -> None:
+    pages = {"javdb": _page(_OTHER, _DISPLAY), "minnano": _page(_DISPLAY, _OTHER)}
+    pages["wikipedia"] = _page(_OTHER)
+    assert _resolve({"minnano": pages["minnano"]}, _APART).borrowed_names == (_OTHER,)
+    resolution = resolve_site_results(
+        {"minnano": pages["minnano"]}, _APART, display_name=_DISPLAY, order=["minnano"], adopted_sites={"minnano"}
+    )
+    assert resolution.borrowed_names == ()
+
+
 def test_romaji_main_name_alone_does_not_adopt_the_page() -> None:
     """(fork) 罗马字主名读作展示名、别名里写着展示名, 别的页面也给出同一读音: 只凭这些不采用 (展示名只出现在别名里)."""
     pages = {
