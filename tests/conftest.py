@@ -353,6 +353,17 @@ def _no_size_judgement(request: pytest.FixtureRequest, monkeypatch: pytest.Monke
 
 
 @pytest.fixture
+def javlibrary_direct_fetch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """javlibrary 只走过盾服务; 要让它走被替身接住的直连 / 本机引擎的用例摘掉这个限制."""
+    from dataclasses import replace
+
+    from amane.crawlers.sites.javlibrary import JavLibraryCrawler
+
+    original = JavLibraryCrawler.profile
+    monkeypatch.setattr(JavLibraryCrawler, "profile", classmethod(lambda cls: replace(original(), solver_only=False)))
+
+
+@pytest.fixture
 def javdb_always_requested(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """javdb / javlibrary 默认按需抓取 (``on_demand``, 挪到第三段); 其它行为的测试要它们照常当主来源请求时用这个夹具."""
     import importlib
