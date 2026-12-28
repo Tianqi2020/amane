@@ -751,6 +751,24 @@ async def _page_only_declines(repo: Repository, actor_ids: Sequence[int]) -> set
             if actor.id is not None and len(people) == 2 and not await co_listed_films(repo, people[0], people[1]):
                 found.add(actor.id)
     return found
+async def _two_official_ids(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 名下影片署名里有两个以上 DMM 官方编号的: 拆人规则只作用于她们."""
+    return await repo.actors_with_two_official_ids(actor_ids)
+
+
+async def _misfiled_merge_targets(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 并进过依据不成立的两条官方记录的演员."""
+    return await repo.actors_with_misfiled_merges(actor_ids)
+
+
+async def _stranded_film_targets(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 撤过别名、还有只靠它挂着又认得出另一位的片的演员."""
+    return await repo.actors_with_stranded_films(actor_ids)
+
+
+async def _split_actor_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork) 拆分过的两位名下的片 (含没有官方编号、没跟着搬的): 按拆开后的条目重算署名."""
+    return await repo.films_of_split_actors()
 
 
 MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]] = {
@@ -772,6 +790,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "unmask-school-restore": _unmask_school_films,
     "lineage-resync": _unrecorded_origins,
     "links-restore": _lost_links,
+    "actor-split-films": _split_actor_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,
@@ -794,6 +813,9 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-xslist-works": _xslist_works_pages,
     "actor-dmm-id-signed": _signed_dmm_id_pages,
     "actor-decline-needs-evidence": _page_only_declines,
+    "actor-split-rules": _two_official_ids,
+    "actor-merge-misfiled": _misfiled_merge_targets,
+    "actor-alias-relink": _stranded_film_targets,
 }
 
 

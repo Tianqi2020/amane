@@ -15,6 +15,7 @@ from .actor_retry import ActorRetryRepoMixin  # (fork)
 from .actor_site_backfill import ActorSiteBackfillRepoMixin  # (fork)
 from .actor_split import ActorSplitRepoMixin
 from .actor_trust import ActorTrustRepoMixin  # (fork)
+from .actor_unmerge import ActorUnmergeRepoMixin
 from .agent import AgentRepoMixin
 from .base import RepositoryMixinBase
 from .birthday_placeholders import BirthdayPlaceholdersRepoMixin  # (fork)
@@ -124,6 +125,7 @@ __all__ = [
     "ActorSiteBackfillRepoMixin",  # (fork)
     "ActorSplitRepoMixin",  # (fork)
     "ActorTrustRepoMixin",  # (fork)
+    "ActorUnmergeRepoMixin",  # (fork)
     "AgentRepoMixin",
     "BackfillMetadataRow",
     "BackfillTaskRow",

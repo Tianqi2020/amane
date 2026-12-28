@@ -3,15 +3,22 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlmodel import col, select
 
+from amane.aggregate.actor_identity import fold_number
+from amane.aggregate.actor_split import SplitFilm, SplitPage, SplitPlan, is_mixed_page, page_mark, plan_split
+from amane.config import HotSettings
+from amane.crawlers.actor import ActorMetadata
 from amane.db.actor_lookup import resolve_actor_by_name
 from amane.db.models import (
     Actor,
     ActorAlias,
     ActorCorrection,
+    ActorFieldReview,
+    ActorFieldReviewStatus,
     FacetDedupReview,
     FacetDedupSource,
     FacetDedupStatus,
@@ -20,7 +27,11 @@ from amane.db.models import (
     MetadataActor,
 )
 from amane.db.repo_types import MergeRecord, MetadataFacetChange
+from amane.enums import SiteName
+from amane.handlers.actor_scrape import ActorScrapeHandler, ActorScrapePayload
+from amane.handlers.rule_targets import ACTOR_TARGETS
 from amane.lineage.guard import lineage_write
+from tests.handlers.test_actor_identity_recheck import _Crawler, _Factory, _hot, _run
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -178,3 +189,276 @@ async def test_films_listed_by_many_follow_page_changes(repo: Repository) -> Non
         await session.commit()
     assert await repo.films_listed_by_many(["abc001", "abc002"], actors=2) == {"abc002"}
     assert await repo.films_listed_by_many([], actors=2) == set()
+
+
+def _films(keep: str, move: str) -> list[SplitFilm]:
+    return [
+        SplitFilm(1, "AA-001", "2015-01-01", (("22", keep),)),
+        SplitFilm(2, "AA-002", "2015-02-01", (("22", keep),)),
+        SplitFilm(3, "BB-001", "2009-05-05", (("11", move),)),
+    ]
+
+
+def _page(site: str, name: str, *others: str, fanza: str = "", films: str = "", born: int | None = None) -> SplitPage:
+    numbers = frozenset(fold_number(n) for n in films.split())
+    return SplitPage(site=site, name=name, other_names=others, fanza=fanza, films=numbers, birth_year=born)
+
+
+_TWO_PEOPLE = [
+    _page("minnano", "乙野花子", fanza="11", born=1975),
+    _page("wikidata", "甲川葉子", fanza="22", born=1990),
+]
+
+
+@pytest.mark.parametrize(
+    ("sites", "action"),
+    [(["javdb"], "split"), (["javdb", "javdb:jp"], "split"), (["javdb", "avbase"], "review")],
+)
+def test_only_two_source_groups_listing_both_names_block_the_split(sites: list[str], action: str) -> None:
+    pages = [*_TWO_PEOPLE, *(_page(site, "甲川葉子", "乙野花子") for site in sites)]
+    assert plan_split("甲川葉子", _films("甲川葉子", "乙野花子"), pages).action == action
+
+
+@pytest.mark.parametrize(
+    ("move", "taken", "new_name"),
+    [
+        ("乙野花子", [], "乙野花子"),
+        ("乙野花子", ["乙野花子"], "乙野花子(2009)"),
+        ("甲川葉子", [], "甲川葉子(2009)"),
+    ],
+)
+def test_year_is_added_only_when_the_name_is_not_free(move: str, taken: list[str], new_name: str) -> None:
+    plan = plan_split("甲川葉子", _films("甲川葉子", move), _TWO_PEOPLE, taken_names=taken)
+    assert (plan.action, plan.new_name) == ("split", new_name)
+
+
+@pytest.mark.parametrize(
+    ("sites", "credit", "other_year", "action"),
+    [
+        (["sougouwiki", "javstash"], "甲川葉子", 1990, "none"),
+        (["sougouwiki"], "甲川葉子（旧名花子）", 1990, "none"),
+        (["sougouwiki"], "甲川葉子", 1990, "review"),
+        (["sougouwiki", "minnano"], "甲川葉子", 1990, "review"),  # 同一来源组
+        (["avwiki_perfect", "javstash"], "甲川葉子", 1990, "review"),  # 按名字归页的不算
+        (["sougouwiki", "javstash"], "甲川葉子", 1991, "review"),
+        ([], "甲川葉子（旧名花子）", 1990, "review"),
+    ],
+)
+def test_same_name_is_one_person_only_with_two_sources(
+    sites: list[str], credit: str, other_year: int, action: str
+) -> None:
+    pages = [_page(site, "甲川葉子", films="AA-001 BB-001", born=1990) for site in sites]
+    pages.append(_page("avbase", "甲川葉子", born=other_year))
+    plan = plan_split("甲川葉子", _films("甲川葉子", credit), pages)
+    assert (plan.action, plan.same_person) == (action, action == "none")
+
+
+def test_birth_year_alone_does_not_split_two_of_the_same_name() -> None:
+    pages = [
+        _page("javstash", "甲川葉子", films="AA-001", born=1990),
+        _page("xslist", "甲川葉子", films="BB-001", born=1975),
+    ]
+    assert plan_split("甲川葉子", _films("甲川葉子", "甲川葉子"), pages).action == "review"
+
+
+def test_display_name_pages_count_for_the_kept_side_and_one_group_does_not_cover() -> None:
+    pages = [
+        _page("wikidata", "乙野花子", fanza="11", born=1975),
+        _page("minnano", "甲川葉子", born=1990),
+        _page("javstash", "甲川葉子", films="AA-001 BB-001"),
+    ]
+    assert plan_split("甲川葉子", _films("甲川葉子", "乙野花子"), pages).action == "split"
+
+
+def test_mixed_page_is_used_by_neither_side() -> None:
+    pages = [
+        *_TWO_PEOPLE,
+        _page("avbase", "甲川葉子", films="AA-001 ZZ-001 ZZ-002"),
+        _page("javdb", "乙野花子", "混页别名", films="ZZ-001 ZZ-002"),  # 库里的片一部也没有
+    ]
+    plan = plan_split("甲川葉子", _films("甲川葉子", "乙野花子"), pages)
+    assert (plan.action, plan.drop_sites, "javdb" in plan.move_sites) == ("split", ("javdb",), False)
+    assert plan.drop_names == {"混页别名"}
+    assert not plan.move_used_shown
+
+
+@pytest.mark.parametrize(("groups", "moved"), [(("minnano",), False), (("minnano", "javdb"), True)])
+def test_film_without_official_id_moves_only_with_two_sources(groups: tuple[str, ...], moved: bool) -> None:
+    written = tuple((g, "乙野花子") for g in groups)
+    films = [*_films("甲川葉子", "乙野花子"), SplitFilm(9, "CC-001", None, (), written=written)]
+    plan = plan_split("甲川葉子", films, _TWO_PEOPLE)
+    assert (9 in plan.move_films) is moved
+
+
+async def _split_row(repo: Repository, actor_id: int) -> ActorFieldReview:
+    async with repo._session() as session:
+        stmt = select(ActorFieldReview).where(col(ActorFieldReview.actor_id) == actor_id)
+        return (await session.exec(stmt)).one()
+
+
+async def _run_split_step(repo: Repository, actor_id: int) -> None:
+    handler = ActorScrapeHandler(repo, AsyncMock(), AsyncMock(), HotSettings(), web_client=None)
+    _, review = await handler._split_mixed(ActorScrapePayload(actor_id=actor_id, offline=True))
+    assert review is None
+
+
+async def _seed_one_person(repo: Repository) -> int:
+    page = {"name": "甲川葉子", "birthday": "1990-01-02", "film_numbers": ["AA-001", "BB-001"]}
+    async with repo._write_session() as session:
+        actor = Actor(name="甲川葉子", raw={"sougouwiki": page, "javstash": page})
+        session.add(actor)
+        await session.flush()
+        assert actor.id is not None
+        for number, pid in (("AA-001", "22"), ("BB-001", "11")):
+            film = Metadata(number=number, actors=[actor.name], raw=_raw(actor.name, pid))
+            session.add(film)
+            await session.flush()
+            assert film.id is not None
+            session.add(MetadataActor(metadata_id=film.id, actor_id=actor.id, position=0))
+        await session.commit()
+        return actor.id
+
+
+@pytest.mark.asyncio
+async def test_pending_review_of_one_person_is_closed_and_can_reopen(repo: Repository) -> None:
+    actor_id = await _seed_one_person(repo)
+    old = SplitPlan("review", "两个编号", evidence={})
+    await repo.save_actor_split_review(actor_id, old)
+
+    await _run_split_step(repo, actor_id)
+    row = await _split_row(repo, actor_id)
+    assert (row.status, row.resolution) == (ActorFieldReviewStatus.RESOLVED, "auto_no_conflict")
+
+    await repo.save_actor_split_review(actor_id, old)
+    row = await _split_row(repo, actor_id)
+    assert (row.status, row.resolution) == (ActorFieldReviewStatus.PENDING, None)
+
+
+@pytest.mark.asyncio
+async def test_pending_review_is_closed_once_she_is_split(repo: Repository) -> None:
+    actor_id, _ = await _seed(repo)
+    await repo.save_actor_split_review(actor_id, SplitPlan("review", "两个编号", evidence={}))
+    await _run_split_step(repo, actor_id)
+    assert (await _split_row(repo, actor_id)).status is ActorFieldReviewStatus.RESOLVED
+
+
+@pytest.mark.asyncio
+async def test_rule_targets_actors_credited_under_two_official_ids(repo: Repository) -> None:
+    mixed, _ = await _seed(repo)
+    async with repo._write_session() as session:
+        single = Actor(name="丙田桜")
+        session.add(single)
+        await session.commit()
+        await session.refresh(single)
+    assert single.id is not None
+    assert await ACTOR_TARGETS["actor-split-rules"](repo, [mixed, single.id]) == {mixed}
+
+
+@pytest.mark.asyncio
+async def test_mixed_page_is_removed_and_comes_back_on_revert(repo: Repository) -> None:
+    actor_id, _ = await _seed(repo)
+    mixed = {"name": "甲野みみ", "film_numbers": ["AA-001"], "provider_ids": {"javdb": "x1"}}
+    async with repo._write_session() as session:
+        actor = await session.get(Actor, actor_id)
+        assert actor is not None
+        actor.raw = {**actor.raw, "javdb": mixed}
+        actor.provider_ids = {"javdb": "x1"}
+        session.add(actor)
+        await session.commit()
+
+    new_id = await repo.split_actor(actor_id, await repo.plan_actor_split(actor_id))
+    assert new_id is not None
+    old, new = await repo.get_actor(actor_id), await repo.get_actor(new_id)
+    assert old is not None and new is not None
+    assert "javdb" not in old.raw and "javdb" not in new.raw
+    assert "javdb" not in old.provider_ids and "javdb" not in new.provider_ids
+    assert await repo.films_of_split_actors()
+
+    async with repo._session() as session:
+        batch = (await session.exec(select(ActorCorrection.batch_id))).one()
+    await repo.revert_actor_corrections(batch)
+    old = await repo.get_actor(actor_id)
+    assert old is not None and "javdb" in old.raw and old.provider_ids.get("javdb") == "x1"
+
+
+@pytest.mark.asyncio
+async def test_split_halves_need_two_sources_on_each_others_films(repo: Repository) -> None:
+    actor_id, films = await _seed(repo)
+    new_id = await repo.split_actor(actor_id, await repo.plan_actor_split(actor_id))
+    assert new_id is not None
+    async with repo._write_session() as session:
+        new = await session.get(Actor, new_id)
+        assert new is not None
+        new.image_urls = ["https://example.com/a.jpg"]
+        session.add(new)
+        await session.commit()
+    wanted = {"甲野みみ": [new_id]}
+    on_hers = await repo.costar_identity_check(wanted, "AA-001", exclude_metadata_id=films[0])
+    elsewhere = await repo.costar_identity_check(wanted, "CC-001", exclude_metadata_id=10_000)
+    assert on_hers["甲野みみ"][0] == "unknown"
+    assert elsewhere["甲野みみ"][0] != "unknown"
+
+
+@pytest.mark.parametrize(
+    ("site", "page", "mixed"),
+    [
+        ("javdb", {"name": "改过名", "source_url": "https://mirror.example/actors/x1"}, True),  # 换镜像域名
+        ("javdb", {"name": "甲野みみ", "source_url": "https://javdb.com/actors/x2"}, False),  # 换了一张页
+        ("avbase", {"name": "甲野みみ", "source_url": "https://javdb.com/actors/x1"}, False),
+    ],
+)
+def test_mixed_page_is_recognized_again(site: str, page: dict, mixed: bool) -> None:
+    mark = page_mark("javdb", {"name": "甲野みみ", "source_url": "https://javdb.com/actors/x1/"})
+    assert is_mixed_page([mark], site, page) is mixed
+
+
+@pytest.mark.asyncio
+async def test_mixed_page_fetched_again_is_used_by_neither_side_until_revert(repo: Repository) -> None:
+    actor_id, films = await _seed(repo)
+    page = ActorMetadata(
+        name="甲野みみ",
+        aliases=["混页别名"],
+        film_numbers=["AA-001", "BB-001"],
+        source_url="https://javdb.com/actors/x1",
+    )
+    async with repo._write_session() as session:
+        actor = await session.get(Actor, actor_id)
+        assert actor is not None
+        actor.raw = {**actor.raw, "javdb": page.model_dump()}
+        session.add(actor)
+        await session.commit()
+    plan = SplitPlan(
+        "split",
+        "测试",
+        keep_id="22",
+        move_id="11",
+        new_name="甲野みみ",
+        move_films=(films[2],),
+        move_sites=("minnano",),
+        drop_sites=("javdb",),
+    )
+    new_id = await repo.split_actor(actor_id, plan)
+    assert new_id is not None
+
+    async def scrape(who: int) -> Actor:
+        factory = _Factory({"javdb": _Crawler(page)})
+        await _run(repo, factory, _hot(SiteName.JAVDB, max_age=0), ActorScrapePayload(actor_id=who, use_cache=set()))
+        actor = await repo.get_actor(who)
+        assert actor is not None
+        return actor
+
+    for who in (actor_id, new_id):
+        assert "javdb" not in (await scrape(who)).raw
+        assert "混页别名" not in await repo.get_actor_aliases(who)
+
+    async with repo._session() as session:
+        batch = (await session.exec(select(ActorCorrection.batch_id))).one()
+    await repo.revert_actor_corrections(batch)
+    assert await repo.mixed_actor_pages(actor_id) == []
+    async with repo._write_session() as session:  # 撤销放回的快照先去掉: 看刮削自己会不会再采用
+        actor = await session.get(Actor, actor_id)
+        assert actor is not None
+        actor.raw = {s: v for s, v in actor.raw.items() if s != "javdb"}
+        session.add(actor)
+        await session.commit()
+    assert "javdb" in (await scrape(actor_id)).raw

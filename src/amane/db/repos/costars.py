@@ -22,6 +22,7 @@ from ..actor_film_index import actor_film_index
 from ..models import (
     Actor,
     ActorAlias,
+    ActorCorrection,
     ActorIdentityRecord,
     ActorSiteId,
     CostarRecord,
@@ -915,6 +916,36 @@ class CostarsRepoMixin(RepositoryMixinBase):
             else:
                 verdict = "unknown"
             out[name] = (verdict, sites)
+        if exclude_metadata_id is not None:  # (fork) 拆开的两位同片: 单一来源不硬归, 要两个独立来源
+            halves = await self._split_counterparts_on(exclude_metadata_id)
+            for name, found in ids_by_name.items():
+                if halves & set(found):
+                    out[name] = ("unknown", frozenset())
+        return out
+
+    async def _split_counterparts_on(self, metadata_id: int) -> set[int]:
+        """这部片挂着拆分 (没撤销) 的某一位时, 另一位的 id."""
+        async with self._session() as session:
+            linked = set(
+                (
+                    await session.exec(
+                        select(MetadataActor.actor_id).where(col(MetadataActor.metadata_id) == metadata_id)
+                    )
+                ).all()
+            )
+            rows = (
+                await session.exec(
+                    select(ActorCorrection.actor_id, ActorCorrection.new_value).where(
+                        col(ActorCorrection.kind) == "split", col(ActorCorrection.reverted_at).is_(None)
+                    )
+                )
+            ).all()
+        out: set[int] = set()
+        for old, new_value in rows:
+            new = new_value.get("actor_id") if isinstance(new_value, dict) else None
+            if isinstance(new, int):
+                out |= {new} if old in linked else set()
+                out |= {old} if new in linked else set()
         return out
 
     async def _costar_release_context(

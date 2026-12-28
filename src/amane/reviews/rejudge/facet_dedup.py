@@ -419,7 +419,7 @@ class FacetDedupRejudger(RowRejudger):
         assert owner.id is not None
         assert other.id is not None
         page_ids = await updater.page_entity_ids(meta)
-        evidence = await updater.evidence(other.id, page_ids, meta.film_numbers)
+        evidence = await updater.evidence(other.id, page_ids, meta.film_numbers, updater.title_names(meta))
         # 独立作品够多 (>= MIN_MERGE_FILMS) 时生成待审的路径本来就直接合并, 不看连接强弱; 这里同口径.
         need = updater.merge_min_films
         weak = await updater.link_weakness(other, meta, evidence, owner.name) if evidence < MIN_MERGE_FILMS else None

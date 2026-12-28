@@ -159,6 +159,12 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("unmask-school-restore", "2026-12-27T05:00:00Z", "", "打码还原: 涉及学段、年龄或长相的字与别的词一样按依据还原 (来源明文 → 词表唯一 → 同片证据 → 大模型 → 审核, 清单 A-33), 「幼」也按词表填; 撤回 unmask-review 里一律保留打码的那部分"),
     ("lineage-resync", "2026-12-27T08:00:00Z", "", "来源记录: 只在来源库有快照的站给的链接认得出来源了; 第二层里找不到原始快照、或链接来源不明的行重记 (只补记录, 不改影片的值)"),
     ("links-restore", "2026-12-27T10:00:00Z", "", "来源链接: 联网刮削把只在来源库有快照的站给的链接与站内编号删掉了的, 补回来"),
+    (
+        "actor-split-films",
+        "2026-12-27T08:30:00Z",
+        "",
+        "拆开混人的演员后, 两边名下的片按现在的条目重算署名",
+    ),
 )
 # fmt: on
 
@@ -212,11 +218,13 @@ MOVIE_RULES_AFTER: dict[str, tuple[str, ...]] = {
     "rerun-gaps": ("actor-page-costars",),  # 要读补取回来的演员页共演者
     "film-page-date": ("actor-film-page-date",),  # 要读演员页补上的条目日期与片名
     "costar-own-rows": ("actor-page-own-rows",),
+    "actor-split-films": ("actor-split-rules",),  # 要等拆完
 }
 """影片登记 -> 要先重跑完的登记: 规则读演员重算的结果 (身份判定、别名), 自动重跑排在它们之后 (``handlers/facet_rule_rerun.py``)."""
 
 MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
     {
+        "actor-split-films",
         "PR425-cast2",
         "lineage-sources",
         "weak-cast",

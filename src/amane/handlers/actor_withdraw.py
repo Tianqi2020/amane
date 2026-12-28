@@ -33,6 +33,7 @@ from ..utils.language import has_han
 from .actor_stage_name import alias_is_shared
 
 if TYPE_CHECKING:
+    from ..db.repo_types import FacetChange
     from ..db.repository import Repository
 
 __all__ = ["APPLIED_BY", "WithdrawOutcome", "plan_actor_withdrawal", "untrusted_sites_of", "withdraw_untrusted"]
@@ -49,6 +50,8 @@ class WithdrawOutcome:
     plan: WithdrawPlan
     batch_id: str | None = None
     """写了纠正记录时的批次号 (按它可整批还原: ``POST /actors/withdraw-batches/{batch_id}/revert``)."""
+    relinked: tuple[FacetChange, ...] = ()
+    """因别名撤掉而改挂的影片 (NFO 跟改用)."""
 
 
 def untrusted_sites_of(
@@ -208,6 +211,12 @@ async def withdraw_untrusted(
         for item in plan.provider_ids
     ]
     result = await repo.apply_actor_corrections(batch, drafts, applied_by=APPLIED_BY)
+    relinked: list[FacetChange] = []
+    if result.done and plan.aliases:  # 只靠撤掉的名字挂在她名下的片重新认人
+        relinked = await repo.relink_films_of_withdrawn_aliases(actor.id, [a.name for a in plan.aliases])
+        if relinked:
+            films = [c.metadata_id for change in relinked for c in change.changes]
+            current().info("actor films relinked", actor_id=actor.id, films=films, batch=batch)
     current().info(
         "actor untrusted data withdrawn",
         actor_id=actor.id,
@@ -218,4 +227,4 @@ async def withdraw_untrusted(
         done=result.done,
         skipped=result.skipped,
     )
-    return WithdrawOutcome(plan, batch if result.done else None)
+    return WithdrawOutcome(plan, batch if result.done else None, tuple(relinked))

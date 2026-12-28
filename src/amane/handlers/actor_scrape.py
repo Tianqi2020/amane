@@ -63,7 +63,7 @@ from ..aggregate.actor_identity_rules import (  # (fork)
     infer_gender,
     is_anonymous_name,
 )
-from ..aggregate.actor_split import SplitPlan
+from ..aggregate.actor_split import SplitPlan, is_mixed_page
 from ..aggregate.actor_unverified import COMPILATION_ACTORS  # (fork)
 from ..aggregate.actor_vote import (
     minority_conflicts,
@@ -393,8 +393,14 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         with actor_recheck_scope(payload.actor_id, depth=payload.recheck, sync_nfo=payload.sync_nfo):
             before = await self._repo.get_actor(payload.actor_id)
             films = set(await self._repo.get_actor_film_numbers(payload.actor_id))
+            restored = await self._undo_misfiled_merges(payload)  # (fork) 要在拆分之前
+            await self._relink_stranded(payload)  # (fork)
             split_id, split_review = await self._split_mixed(payload)  # (fork)
             result = await self._scrape(payload)
+            for other in restored:
+                _add_followups(
+                    result, await self._recheck_offline(other, "restored from a wrong merge", sync_nfo=payload.sync_nfo)
+                )
             if split_review is not None:
                 await self._repo.save_actor_split_review(payload.actor_id, split_review)
             if split_id is not None:
@@ -414,18 +420,50 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 _add_followups(result, await self._recheck_offline(payload.actor_id, reason, sync_nfo=payload.sync_nfo))
             return result
 
+    async def _undo_misfiled_merges(self, payload: ActorScrapePayload) -> list[int]:
+        """(fork) 靠错挂的片并进这位的两条官方记录由程序撤回 (``repos/actor_unmerge.py``); 返回建回的条目. 失败不挡刮削."""
+        restored: list[int] = []
+        try:
+            for review_id, name, why in await self._repo.misfiled_merges(payload.actor_id):
+                done = await self._repo.reverse_misfiled_merge(review_id, why)
+                if done is None:
+                    continue
+                restored.append(done.restored_id)
+                current().warning("actor merge reversed", restored=name, review_id=review_id, why=why)
+                await follow_nfo(
+                    self._repo, done.change, sync_nfo=payload.sync_nfo, enabled=self._config.facet_dedup.sync_nfo
+                )
+        except Exception:
+            current().warning("actor merge reversal failed", actor_id=payload.actor_id, exc_info=True)
+        return restored
+
+    async def _relink_stranded(self, payload: ActorScrapePayload) -> None:
+        """(fork) 以前撤过别名、靠它挂在她名下的片重新认人 (撤的当时没做的). 失败不挡刮削."""
+        try:
+            names = await self._repo.withdrawn_alias_names(payload.actor_id)
+            for change in await self._repo.relink_films_of_withdrawn_aliases(payload.actor_id, names) if names else []:
+                current().info("actor films relinked", actor_id=payload.actor_id, films=change.metadata_ids)
+                await follow_nfo(
+                    self._repo, change, sync_nfo=payload.sync_nfo, enabled=self._config.facet_dedup.sync_nfo
+                )
+        except Exception:
+            current().warning("actor film relink failed", actor_id=payload.actor_id, exc_info=True)
+
     async def _split_mixed(self, payload: ActorScrapePayload) -> tuple[int | None, SplitPlan | None]:
         """(fork) 名下混了两个人 (两个官方女优编号) 的先拆开再刮; 返回 ``(新条目 id, 要记待审的计划)``. 失败不挡刮削."""
         try:
             plan = await self._repo.plan_actor_split(payload.actor_id)
             if plan.action == "review":
                 return None, plan
+            if plan.same_person:
+                await self._repo.close_actor_split_review(payload.actor_id, plan.reason)
             if plan.action != "split":
                 return None, None
             actor = await self._repo.get_actor(payload.actor_id)
             new_id = await self._repo.split_actor(payload.actor_id, plan)
             if new_id is None or actor is None:
                 return None, None
+            await self._repo.close_actor_split_review(payload.actor_id, "已按规则拆开")
             current().warning("actor split in two", new_actor_id=new_id, films=len(plan.move_films), why=plan.reason)
             await follow_nfo(
                 self._repo,
@@ -661,6 +699,13 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         if not sites and not snapshot_only:
             return TaskResult(success=False, error=f"没有适用于性别「{enum_text(gender)}」的演员刮削站点")
 
+        # (fork) 拆分时认定的混页: 库里不留, 本次取到的也不用 (不给名字与资料, 不当证据)
+        mixed = await self._repo.mixed_actor_pages(payload.actor_id)
+        if mixed:
+            actor.raw = {
+                s: v for s, v in (actor.raw or {}).items() if not (isinstance(v, dict) and is_mixed_page(mixed, s, v))
+            }
+
         use_metadata_cache = CacheKind.metadata in payload.use_cache
         # CacheKind.trans 写入 payload 但不改变本任务行为; raw 快照只经已查站读取, 被裁站不消费.
         raw_cache = (
@@ -833,6 +878,10 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             # 并发完成, 结果按配置顺序收集: failed_sites 与合并优先级都不随完成顺序变化.
             gathered = await asyncio.gather(*(_one(site) for site in phase))
             for site, meta in gathered:
+                if meta is not None and is_mixed_page(mixed, str(site), meta.model_dump()):
+                    rec.info("actor page skipped: mixes two people", site=str(site), url=meta.source_url)
+                    results[site] = None
+                    continue
                 results[site] = meta
                 if meta is None:
                     failed_sites.append(site)
@@ -1261,6 +1310,10 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 order=[str(s) for s in profile_sites],
                 blocked_aliases=[*blocked_aliases, *resolution.predebut_names, *resolution.borrowed_names],
             )
+            for change in withdrawn.relinked:  # (fork) 改挂的片, NFO 跟改
+                await follow_nfo(
+                    self._repo, change, sync_nfo=payload.sync_nfo, enabled=self._config.facet_dedup.sync_nfo
+                )
             if withdrawn.plan:
                 rec.update_summary(
                     withdrawn_aliases=[a.name for a in withdrawn.plan.aliases],

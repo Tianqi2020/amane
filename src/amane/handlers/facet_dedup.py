@@ -1807,8 +1807,17 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         run.pending.append((held, counts))
         return True
 
+    async def _hold_two_records(self, run: _Run, draft: FacetGroupDraft) -> bool:
+        """(fork) 组里有两位演员是两条官方记录 (DMM 女优编号不同且资料站各有条目): 不自动合并, 改进待审."""
+        if run.kind is not FacetKind.ACTOR or not (why := await self._repo.two_official_records(draft.names)):
+            return False
+        counts = {e.name: e.count for e in await self._live(run) if e.name in draft.names}
+        held = draft.model_copy(update={"reason": f"{draft.reason}; {why}, 需要人工确认"})
+        run.pending.append((held, counts))
+        return True
+
     async def _auto_merge(self, run: _Run, draft: FacetGroupDraft, canonical: str) -> bool:
-        if await self._hold_distinct_kanji(run, draft):
+        if await self._hold_distinct_kanji(run, draft) or await self._hold_two_records(run, draft):
             return False
         merged = await self._repo.merge_facet_group(
             run.kind,
