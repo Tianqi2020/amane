@@ -8,6 +8,7 @@ from amane.db.models import ActorFieldReviewStatus
 from amane.db.repos.actor_field_reviews import NAME_OVERLAP_FIELD, ActorIdentityDraft
 from amane.db.repository import Repository
 from amane.handlers.actor_name_overlap import record_name_overlap
+from amane.handlers.rule_targets import actor_targets
 
 OLD, NEW = "架空旧名", "架空新名"
 
@@ -61,3 +62,22 @@ async def test_an_overlap_made_by_one_lone_work_is_not_reviewed(repo: Repository
     await record_name_overlap(repo, actor_id, None)
 
     assert not await repo.list_actor_field_reviews(actor_id=actor_id)
+
+
+@pytest.mark.asyncio
+async def test_rule_targets_read_the_sougouwiki_page(repo: Repository) -> None:
+    both = {
+        OLD: [["2024-01-01", "ZZA-001"], ["2024-09-01", "ZZA-003"]],
+        NEW: [["2024-05-01", "ZZA-002"], ["2024-06-01", "ZZA-004"]],
+    }
+    actor_id = await _actor(repo, both)
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    actor.raw = {"avbase": {"name": OLD, "solo_credits": both}, "sougouwiki": {"name": OLD, "aliases": [NEW]}}
+    await repo.save_actor(actor)
+    await repo.replace_actor_identity_records(
+        actor_id,
+        [ActorIdentityDraft(site, "films", "accepted", 1, 1, "", {}, None) for site in ("avbase", "sougouwiki")],
+    )
+
+    assert await actor_targets(["actor-name-usage"], repo, [actor_id]) == [actor_id]

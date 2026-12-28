@@ -32,7 +32,7 @@ from ..aggregate.costar_gate import COMPLETE_CAST_SITES, weakly_supported
 from ..aggregate.edition_decision import evidence_snapshots, snapshot_kinds
 from ..aggregate.engine import ARCHIVE_RESCUE_SITES, EDITION_COVER_SITES
 from ..aggregate.identity import NO_POSITIVE_DIMENSION, is_legacy_mark
-from ..aggregate.latest_stage_name import lone_overlap_work, may_have_newer_name, name_usage, overlapping_periods
+from ..aggregate.latest_stage_name import may_have_newer_name, name_usage, overlapping_periods
 from ..aggregate.media_urls import is_bare_host
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..aggregate.stale import IDENTITY_MARK, retry_decision
@@ -49,6 +49,8 @@ from ..crawlers.actor import ActorMetadata
 from ..crawlers.actor.avbase_credits import label_alias
 from ..crawlers.editions import EditionKind
 from ..crawlers.models import FilmActor, MediaMetadata
+from ..db.models import ActorFieldReviewStatus
+from ..db.repos.actor_field_reviews import NAME_OVERLAP_FIELD
 from ..enums import ActorGender, MetadataField, SiteName
 from ..lineage.recompute import RESULTS, differs_movie_ids
 from ..lineage.store import TRANSLATIONS, VALUES
@@ -671,32 +673,50 @@ async def _borrowed_name_pages(repo: Repository, actor_ids: Sequence[int]) -> se
 
 
 async def _name_usage_changed(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
-    """(fork) 按现行定现名规则会改名或有使用时间重叠的演员: 先挑单人作品上可能署过别的名字的, 再用存着的 avbase 原页算一遍;
-    没存原页的算不了, 保留."""
+    """(fork) 按现行定现名规则算出来与现状可能不同的演员: 会改名、单人作品上几个名字的使用时间重叠 (提审核或放过), 或挂着重叠待审.
+
+    逐位用存着的 avbase 原页和 sougouwiki 快照算一遍 (与重跑时的输入同一口径). 没有原页、单人作品上又可能署过别的名字的算不了, 保留."""
     index = await work_index(repo)
     updater = StageNameUpdater(repo, HotSettings())
-    found: set[int] = set()
-    for actor in await repo.get_actors(sorted(await _other_solo_names(repo, actor_ids))):
+    unsure = await _other_solo_names(repo, actor_ids)
+    pending = {
+        row.actor_id
+        for row in await repo.list_actor_field_reviews(status=ActorFieldReviewStatus.PENDING)
+        if row.field == NAME_OVERLAP_FIELD
+    }
+    found: set[int] = pending & set(actor_ids)
+    for actor in await repo.get_actors(sorted(set(actor_ids) - found)):
         if actor.id is None:
             continue
         raw = dict(actor.raw or {})
         page = await _stored_name_page(actor.id, raw.get(str(SiteName.AVBASE)))
-        if page is None:
+        if page is not None:
+            raw[str(SiteName.AVBASE)] = page
+        elif actor.id in unsure:
             found.add(actor.id)
             continue
-        raw[str(SiteName.AVBASE)] = page
         records = await repo.list_actor_identity_records(actor.id)
         snapshots = trusted_snapshots(raw, {r.site: r.status for r in records})
-        sougouwiki = snapshots.pop(str(SiteName.SOUGOUWIKI), None)
+        # sougouwiki 不在 trusted_snapshots 里, 重跑时单独带上
+        sougouwiki = _stored_snapshot(raw.get(str(SiteName.SOUGOUWIKI)))
         credits = await repo.get_actor_name_credits(actor.id)
-        overlapped = overlapping_periods(name_usage(snapshots, sougouwiki, actor.name, credits, index, presales=True))
-        if overlapped and lone_overlap_work(snapshots, sougouwiki, actor.name, credits, index) is None:
+        if overlapping_periods(name_usage(snapshots, sougouwiki, actor.name, credits, index, presales=True)):
             found.add(actor.id)
             continue
         current = await updater.latest_name(actor.model_copy(update={"raw": raw}), sougouwiki)
         if current is not None and match_key(current.name) != match_key(actor.name):
             found.add(actor.id)
     return found
+
+
+def _stored_snapshot(snapshot: object) -> ActorMetadata | None:
+    """(fork) ``Actor.raw`` 里的一份站点快照; 没有或读不出时 ``None``."""
+    if not isinstance(snapshot, Mapping):
+        return None
+    try:
+        return ActorMetadata.model_validate(snapshot)
+    except ValueError:
+        return None
 
 
 async def _stored_name_page(actor_id: int, snapshot: object) -> dict[str, object] | None:
