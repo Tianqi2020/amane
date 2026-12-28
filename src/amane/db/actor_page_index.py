@@ -180,6 +180,8 @@ def on_actor_commit(hook: Callable[[Engine, Iterable[int]], None]) -> None:
 
 
 def _committed(session: Session) -> None:
+    if session.in_nested_transaction():  # (fork) 释放保存点也派发这个事件: 等外层提交
+        return
     touched = session.info.pop(_TOUCHED_KEY, None)
     if not touched:
         return
@@ -191,6 +193,8 @@ def _committed(session: Session) -> None:
 
 
 def _rolled_back(session: Session) -> None:
+    if session.in_nested_transaction():  # (fork) 只退回保存点: 外层事务里记下的照旧通知
+        return
     session.info.pop(_TOUCHED_KEY, None)
 
 

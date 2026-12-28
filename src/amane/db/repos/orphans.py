@@ -2,6 +2,7 @@
 
 维护接口 (``api/routes/maintenance.py``) 按整类查找与删除; 影片写入后 ``prune_dropped_facets`` 只看这部片刚换掉的名字
 (重刮把系列名从打码写法换成完整写法等, 旧实体随之没了影片), 两处共用同一套判定, 删除都在写事务内判定.
+(fork) 删除一律经 ``_delete_recorded`` 记进撤销记录.
 用户标签 (``UserTag``) 是用户自建的, 不在范围内.
 """
 
@@ -9,6 +10,7 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final
 
+import structlog
 from sqlalchemy import ColumnElement, and_, exists, func, literal, or_, select, text
 from sqlalchemy import delete as sqla_delete
 from sqlmodel import col
@@ -58,6 +60,8 @@ from ..removal_log import record_actor
 from ..repo_types import _utcnow  # (fork)
 from .actor_protections import MANUAL_ID_KIND  # (fork)
 from .base import RepositoryMixinBase, acquire_write_lock, chunks, no_index
+
+logger = structlog.get_logger()
 
 ORPHAN_KINDS: Final[tuple[FacetKind, ...]] = (
     FacetKind.TAG,
@@ -287,46 +291,130 @@ _KIND_LABEL: Final[dict[FacetKind, str]] = {
 }
 
 
-async def _delete_recorded(session: AsyncSession, scans: list[OrphanKindScan], records: Staged, origin: str) -> None:
-    """(fork) 删之前记进撤销记录 (留档写不进抛 ``UndoWriteError``, 整个事务回滚); 不提交."""
+type _PendingReviews = dict[str, list[FacetDedupReview]]
+"""(fork) 名字 -> 提到它的待审查重记录."""
+
+
+async def _pending_reviews(session: AsyncSession, kind: FacetKind) -> _PendingReviews:
+    """(fork) 这一类的待审查重记录, 按名字建索引 (一类读一次)."""
+    stmt = sm_select(FacetDedupReview).where(
+        col(FacetDedupReview.kind) == kind, col(FacetDedupReview.status) == FacetDedupStatus.PENDING
+    )
+    index: _PendingReviews = {}
+    for row in (await session.exec(stmt)).all():
+        for name in set(row.names or []):
+            index.setdefault(name, []).append(row)
+    return index
+
+
+def _reviews_naming(index: _PendingReviews, names: Collection[str]) -> list[FacetDedupReview]:
+    """(fork) 索引里提到这些名字、还没撤回的待审记录."""
+    found = {row.id: row for name in names for row in index.get(name, ())}
+    return [row for _, row in sorted(found.items()) if row.status is FacetDedupStatus.PENDING]
+
+
+async def _delete_recorded(
+    session: AsyncSession,
+    scans: list[OrphanKindScan],
+    records: Staged,
+    origin: str,
+    *,
+    withdraw_reviews: bool = True,
+    action: str = "delete_orphans",
+    context: str = "清掉",
+    payload: Mapping[str, Any] | None = None,
+) -> None:
+    """(fork) 删之前记进撤销记录 (留档写不进抛 ``UndoWriteError``); 不提交.
+
+    ``withdraw_reviews`` 为假时不动待审查重记录. ``context`` 是记录标题的开头 (哪部片、哪一步清的)."""
     total = sum(len(scan.items) for scan in scans)
     size = 1 if total <= _PER_ENTRY_LIMIT else BATCH_SIZE
     batch = new_batch() if total > 1 else None
     for scan in scans:
+        if not scan.items:
+            continue
         model = _ENTITY[scan.kind]
         table = str(model.__tablename__)
+        pending = await _pending_reviews(session, scan.kind) if withdraw_reviews else {}
         for start in range(0, len(scan.items), size):
             part = scan.items[start : start + size]
             names = [item.name for item in part]
             label = _KIND_LABEL[scan.kind]
             title = (
-                f"清掉空条目: {label} {names[0]}"
+                f"{context}空条目: {label} {names[0]}"
                 if len(part) == 1
-                else f"清掉空{label} {len(part)} 条 ({'、'.join(names[:3])} 等)"
+                else f"{context}空{label} {len(part)} 条 ({'、'.join(names[:3])} 等)"
             )
             rec = records.new(
                 kind=ORPHAN_KIND,
                 title=title,
-                action="delete_orphans",
+                action=action,
                 origin=origin,
                 entity=table,
                 entity_id=part[0].id if len(part) == 1 else None,
                 batch=batch,
             )
+            rec.payload.update(payload or {})
             await rec.capture(table, [item.id for item in part])
-            if reviews := await _pending_review_ids(session, scan.kind, names):
+            if reviews := [row.id for row in _reviews_naming(pending, names) if row.id]:
                 await rec.capture("facet_dedup_reviews", reviews)
-            await _delete_scanned(session, [OrphanKindScan(kind=scan.kind, items=part)])
+            await _delete_scanned(session, [OrphanKindScan(kind=scan.kind, items=part)], pending)
             await rec.stage()
 
 
-async def _pending_review_ids(session: AsyncSession, kind: FacetKind, names: Collection[str]) -> list[int]:
-    """(fork) 删掉这些名字会一起撤回的待审记录."""
-    stmt = sm_select(FacetDedupReview).where(
-        col(FacetDedupReview.kind) == kind, col(FacetDedupReview.status) == FacetDedupStatus.PENDING
-    )
-    gone = set(names)
-    return [row.id for row in (await session.exec(stmt)).all() if row.id and gone.intersection(row.names or [])]
+async def prune_recorded(
+    session: AsyncSession,
+    scans: list[OrphanKindScan],
+    records: Staged,
+    *,
+    context: str,
+    number: str | None = None,
+    withdraw_reviews: bool = True,
+) -> bool:
+    """(fork) 程序顺手清空条目 (写片、共演处置、名字同步、标签改回): 记进撤销记录, 提交成功后逐条打日志; 不提交.
+
+    ``context`` 是记录标题的开头; ``number`` 是引起清理的番号, 整批改动没有单一番号时为 None.
+    清理放在保存点里: 留档写不进时退回保存点、这次不清, 返回 False, 调用方的主写入照常提交.
+    不要在外层保存点里调用: 外层保存点回滚时, 这里登记的记录和提交后日志收不回.
+    ``origin`` 传默认值, 落库时换成当前操作者或 ``task:<任务号>`` (``db/operator_stamp``)."""
+    from ...observability import get_task_id  # 延迟导入: 同 ``db/raw_archive``, 避免导入环
+
+    assert not session.in_nested_transaction(), "prune_recorded 不能在保存点里调用"
+    removed = [(str(scan.kind), item.id, item.name) for scan in scans for item in scan.items]
+    if not removed:
+        return True
+    mark = records.mark()
+    try:
+        async with session.begin_nested():
+            await _delete_recorded(
+                session,
+                scans,
+                records,
+                "user",
+                withdraw_reviews=withdraw_reviews,
+                action="prune_orphans",
+                context=context,
+                payload={"number": number},
+            )
+    except OSError:
+        records.discard_since(mark)
+        logger.warning(
+            "empty entry cleanup skipped, undo archive not written",
+            names=[name for _, _, name in removed],
+            number=number,
+            exc_info=True,
+        )
+        return False
+    task_id = get_task_id()
+
+    def log_removed() -> None:
+        for kind, entity_id, name in removed:
+            logger.info(
+                "empty entry removed", kind=kind, entity_id=entity_id, name=name, number=number, task_id=task_id
+            )
+
+    records.on_commit(log_removed)
+    return True
 
 
 async def _actors_being_scraped(session: AsyncSession) -> set[int]:
@@ -595,8 +683,9 @@ async def _restored_names(session: AsyncSession) -> dict[FacetKind, set[str]]:
     return names
 
 
-async def _delete_scanned(session: AsyncSession, scans: Iterable[OrphanKindScan]) -> None:
-    """删掉扫描结果里的孤儿, 连同附属行 (演员的别名 / 标记 / 用户标签, 系列的清单关联)."""
+async def _delete_scanned(session: AsyncSession, scans: Iterable[OrphanKindScan], pending: _PendingReviews) -> None:
+    """删掉扫描结果里的孤儿, 连同附属行 (演员的别名 / 标记 / 用户标签, 系列的清单关联).
+    (fork) ``pending`` 是要一起撤回的待审记录索引 (``_pending_reviews``), 不撤回时传空."""
     for scan in scans:
         ids = [item.id for item in scan.items]
         model = _ENTITY[scan.kind]
@@ -617,24 +706,18 @@ async def _delete_scanned(session: AsyncSession, scans: Iterable[OrphanKindScan]
             await session.exec(sqla_delete(model).where(col(model.id).in_(chunk)))
             if scan.kind is FacetKind.ACTOR:  # (fork) 批量删除不触发 ORM 监听, 内存索引要另外通知
                 note_actor_rows(session, chunk)
-        await _withdraw_pending_reviews(session, scan.kind, [item.name for item in scan.items])  # (fork)
+        _withdraw_pending_reviews(session, pending, [item.name for item in scan.items])  # (fork)
 
 
-async def _withdraw_pending_reviews(session: AsyncSession, kind: FacetKind, names: Collection[str]) -> None:
+def _withdraw_pending_reviews(session: AsyncSession, pending: _PendingReviews, names: Collection[str]) -> None:
     """(fork) 删掉的空条目: 名字在里面的待审记撤回 (不删行, 写明原因), 审核页不留指向不存在条目的卡."""
     gone = set(names)
-    if not gone:
-        return
-    stmt = sm_select(FacetDedupReview).where(
-        col(FacetDedupReview.kind) == kind, col(FacetDedupReview.status) == FacetDedupStatus.PENDING
-    )
-    for row in (await session.exec(stmt)).all():
+    for row in _reviews_naming(pending, gone):
         hit = gone.intersection(row.names or [])
-        if hit:
-            row.status = FacetDedupStatus.WITHDRAWN
-            row.reason = f"条目已没有影片, 按空条目清掉: 「{'、'.join(sorted(hit))}」 | {row.reason}"
-            row.decided_at = _utcnow()
-            session.add(row)
+        row.status = FacetDedupStatus.WITHDRAWN
+        row.reason = f"条目已没有影片, 按空条目清掉: 「{'、'.join(sorted(hit))}」 | {row.reason}"
+        row.decided_at = _utcnow()
+        session.add(row)
 
 
 DROPPED_FACET_KINDS: Final[tuple[FacetKind, ...]] = (
@@ -662,11 +745,11 @@ def film_facet_names(meta: Metadata) -> dict[FacetKind, set[str]]:
 
 
 async def prune_dropped_facets(
-    session: AsyncSession, before: Mapping[FacetKind, Collection[str]], meta: Metadata
+    session: AsyncSession, records: Staged, before: Mapping[FacetKind, Collection[str]], meta: Metadata
 ) -> dict[FacetKind, list[str]]:
     """这部片写入前有、写入后没有的名字里, 已经没有任何影片在用、用户也没动过的实体删掉 (判定同 ``scan_orphans``).
 
-    在调用方的写事务里做, 不提交; 返回删掉的名字. 重刮把打码写法换成完整写法、片商改了写法等, 旧实体不会再留成空壳
+    在调用方的写事务里做, 不提交; ``records`` 要来自同一会话的 ``staged`` (事务提交后留档才保住, 没提交成则丢掉); 删掉的记进撤销记录; 返回删掉的名字 (留档写不进时这次不清, 返回空). 重刮把打码写法换成完整写法、片商改了写法等, 旧实体不会再留成空壳
     (12-15: 「レ●プ」写法的系列在影片改挂「レイプ」后一直留在系列列表里, 影片数 0)."""
     after = film_facet_names(meta)
     dropped = {
@@ -678,7 +761,9 @@ async def prune_dropped_facets(
         return {}
     await session.flush()
     scans = await scan_orphans(session, dropped.keys(), only=dropped, keep_scraped_actors=True)
-    await _delete_scanned(session, scans)
+    number = meta.number
+    if not await prune_recorded(session, scans, records, context=f"写 {number} 时清掉", number=number):
+        return {}
     return {scan.kind: [item.name for item in scan.items] for scan in scans if scan.items}
 
 
