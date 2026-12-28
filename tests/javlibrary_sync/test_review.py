@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from amane.cloud115.classify import match_key
 from amane.config import ForumConfig
 from amane.db.cloud115_models import Cloud115File
 from amane.db.discard import DiscardRecord
@@ -45,7 +46,7 @@ async def _cloud_file(repo: Repository, number: str) -> None:
                 name=f"{number}.mp4",
                 is_dir=False,
                 category="video",
-                match_key=number.replace("-", ""),
+                match_key=match_key(number),
             )
         )
         await session.commit()
@@ -144,6 +145,16 @@ async def test_local_wanted_to_cloud_or_dropped(repo: Repository) -> None:
     dropped = await repo.download_get("DROP-002")
     assert up is not None and up.jl_state == JL_PENDING_ADD
     assert dropped is not None and dropped.status != STATUS_ACTIVE and dropped.jl_state != JL_PENDING_REMOVE
+
+
+async def test_bulk_to_cloud_never_unmarks_owned(repo: Repository) -> None:
+    """账号拥有、本地没有的要单独选处理方式 (用户 12-28), 「全部同步到账号」不带上它."""
+    await repo.javlibrary_remote_replace([RemoteRow("CLOUD-001", owned=True)])
+
+    result = await decide(repo, _service(repo), DiffAction.TO_CLOUD)
+
+    assert (result.recorded, result.not_applicable) == (0, 1)
+    assert await _categories(repo) == {("CLOUD-001", C.OWNED_CLOUD_ONLY)}
 
 
 async def test_ignore_is_remembered_until_cleared(repo: Repository) -> None:

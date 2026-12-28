@@ -145,22 +145,27 @@ export function DiffSection() {
         : DIFF_CATEGORIES.filter((name) => (data?.counts[name] ?? 0) > 0);
   const some = (names: DiffCategory[]) => targets.some((name) => names.includes(name));
   const busy = decide.isPending;
-  const submit = (action: DiffAction) =>
+  /** ``only``: 只作用于这一类. 不给时, 「同步到账号」不带上账号独有的拥有 (要走三选一). */
+  const submit = (action: DiffAction, only?: DiffCategory) => {
+    if (scope === "selected") {
+      const chosen = [...selected.values()].filter((item) =>
+        only !== undefined
+          ? item.category === only
+          : !(action === "to_cloud" && item.category === "owned_cloud_only"),
+      );
+      decide.mutate({
+        body: {
+          action,
+          items: chosen.map((item) => ({ number: item.number, category: item.category })),
+        },
+      });
+      return;
+    }
+    const whole = only ?? (scope === "category" ? filter : undefined);
     decide.mutate({
-      body: {
-        action,
-        ...(scope === "selected"
-          ? {
-              items: [...selected.values()].map((item) => ({
-                number: item.number,
-                category: item.category,
-              })),
-            }
-          : scope === "category" && filter !== undefined
-            ? { category: filter }
-            : { all: true }),
-      },
+      body: { action, ...(whole !== undefined ? { category: whole } : { all: true }) },
     });
+  };
   const marksText = (marks: MarkFlags) =>
     markKeys(marks)
       .map((key) => t(`javlibrarySync.diffs.marks.${key}`))
@@ -241,6 +246,7 @@ export function DiffSection() {
             !some([
               "owned_local_only",
               "watched_local_only",
+              "watched_cloud_only",
               "wanted_cloud_only",
               "wanted_local_only",
               "wanted_cloud_owned",
@@ -362,7 +368,7 @@ export function DiffSection() {
         onClose={() => setChoosing(false)}
         title={t("javlibrarySync.diffs.choose.title")}
         size="simple"
-        onSubmit={() => submit(choice)}
+        onSubmit={() => submit(choice, "owned_cloud_only")}
         submitting={busy}
         submitLabel={t("javlibrarySync.diffs.choose.confirm")}
       >

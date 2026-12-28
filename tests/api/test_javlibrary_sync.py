@@ -100,10 +100,10 @@ async def test_diffs_decisions_history_and_clearing(client: AsyncClient, repo: R
 
     assert (await client.post("javlibrary-sync/decisions", json={"action": "ignore"})).status_code == 422
     result = (await client.post("javlibrary-sync/decisions", json={"action": "to_cloud", "all": True})).json()
-    # 看过的那条: 本地没有记录 -> 撤账号上的看过不在动作里, 不记
+    # 「全部同步到账号」撤看过, 但不带上「账号拥有、本地没有」的那条
     assert (result["recorded"], result["pending"], result["not_applicable"]) == (1, 1, 1)
     ignored = (
-        await client.post("javlibrary-sync/decisions", json={"action": "ignore", "category": "watched_cloud_only"})
+        await client.post("javlibrary-sync/decisions", json={"action": "ignore", "category": "owned_cloud_only"})
     ).json()
     assert ignored["recorded"] == 1
     after = (await client.get("javlibrary-sync/diffs")).json()
@@ -117,7 +117,7 @@ async def test_diffs_decisions_history_and_clearing(client: AsyncClient, repo: R
         assert history["total"] == (1 if group == "day" else 2)
 
     removed = await client.request(
-        "DELETE", "javlibrary-sync/decisions/history", json={"group": "movie", "keys": ["CLD-002"]}
+        "DELETE", "javlibrary-sync/decisions/history", json={"group": "movie", "keys": ["CLD-001"]}
     )
     assert removed.json() == {"removed": 1}
     assert (await client.get("javlibrary-sync/diffs")).json()["total"] == 1  # 清掉后再问
@@ -130,7 +130,7 @@ async def test_diffs_decisions_history_and_clearing(client: AsyncClient, repo: R
 async def test_wanted_filter_and_flags_on_metadata(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
     wanted = await repo.upsert_metadata("WNT-001")
     await repo.upsert_metadata("OTH-002")
-    assert (await client.post("downloads", json={"numbers": ["WNT-001"], "source": "wanted"})).status_code == 200
+    assert (await client.post("downloads", json={"numbers": ["WNT-001"], "source": "wanted"})).status_code == 202
 
     listed = (await client.get("metadata", params={"wanted": True})).json()
 

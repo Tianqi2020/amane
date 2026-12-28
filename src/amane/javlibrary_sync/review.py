@@ -254,7 +254,9 @@ async def decide(
     items: Sequence[tuple[str, DiffCategory]] | None = None,
     category: DiffCategory | None = None,
 ) -> DecisionResult:
-    """``items`` (逐条) / ``category`` (整类) / 都不给 (全部). 同一批记同一个 ``batch_id``."""
+    """``items`` (逐条) / ``category`` (整类) / 都不给 (全部). 同一批记同一个 ``batch_id``.
+
+    「全部 + 同步到账号」不带上 ``owned_cloud_only``: 撤账号的「已拥有」要逐条或整类明确选."""
     current = (await review(repo)).rows
     missing = 0
     if items is not None:
@@ -263,7 +265,13 @@ async def decide(
         missing = len(wanted_keys) - len(current)
     elif category is not None:
         current = [r for r in current if r.category is category]
-    chosen = [r for r in current if action in ALLOWED[r.category]]
+    everything = items is None and category is None
+    chosen = [
+        r
+        for r in current
+        if action in ALLOWED[r.category]
+        and not (everything and action is DiffAction.TO_CLOUD and r.category is DiffCategory.OWNED_CLOUD_ONLY)
+    ]
     not_applicable = missing + len(current) - len(chosen)
     if not chosen:
         return DecisionResult(not_applicable=not_applicable)
