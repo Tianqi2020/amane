@@ -1110,6 +1110,7 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
         "hourly_limit": 0,  # 用户 2026-12-18 要求取消每小时与每天上限
         "daily_limit": 0,
         "on_demand": True,
+        "browser_backend": [BrowserBackendName.SOLVER],
     },
     # (fork) javten 整站过盾取页, 节奏照 javlibrary; 不设站点代理 (过盾服务不在本机).
     # 与 xslist 一样只走过盾服务, 人机验证不在本机浏览器过.

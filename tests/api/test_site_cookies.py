@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import time
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
+from amane.crawlers.sites.javlibrary import JavLibraryCrawler
 from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
 if TYPE_CHECKING:
@@ -17,6 +19,13 @@ if TYPE_CHECKING:
 SECRET = "FAKE-SECRET-VALUE"
 FUTURE = int(time.time()) + 90 * 86400
 PAST = int(time.time()) - 3600
+
+
+@pytest.fixture(autouse=True)
+def _javlibrary_direct(monkeypatch: pytest.MonkeyPatch) -> None:
+    """javlibrary 只走过盾服务; 这里的登录探测要走被替身接住的直连, 测试里摘掉这个限制."""
+    original = JavLibraryCrawler.profile
+    monkeypatch.setattr(JavLibraryCrawler, "profile", classmethod(lambda cls: replace(original(), solver_only=False)))
 
 
 def _export(*items: dict[str, Any]) -> str:

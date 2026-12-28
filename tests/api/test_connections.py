@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
@@ -12,6 +13,7 @@ import pytest
 from amane.connections.checks import ConnectionChecker
 from amane.connections.collector import reset_probe_cache
 from amane.connections.log import KEY_INVALID, TRIGGER_REQUEST, connection_log
+from amane.crawlers.sites.javlibrary import JavLibraryCrawler
 from amane.net.anon_wall import anon_walls
 from amane.release import ReleaseChecker, ReleaseSnapshot
 
@@ -43,6 +45,13 @@ def release(monkeypatch: pytest.MonkeyPatch) -> _Release:
 
     monkeypatch.setattr(ReleaseChecker, "fetch", fetch)
     return stub
+
+
+@pytest.fixture(autouse=True)
+def _javlibrary_direct(monkeypatch: pytest.MonkeyPatch) -> None:
+    """javlibrary 只走过盾服务; 这里的登录探测要走被替身接住的直连, 测试里摘掉这个限制."""
+    original = JavLibraryCrawler.profile
+    monkeypatch.setattr(JavLibraryCrawler, "profile", classmethod(lambda cls: replace(original(), solver_only=False)))
 
 
 @pytest.fixture(autouse=True)
