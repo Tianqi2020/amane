@@ -783,3 +783,23 @@ async def test_generic_names_chained_to_another_person_are_picked(repo: Reposito
             ],
         )
     assert await ACTOR_TARGETS["actor-generic-chain"](repo, ids) == {ids[0]}
+
+
+@pytest.mark.asyncio
+async def test_links_with_no_recorded_origin_are_recomputed(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """来源记录重记: 链接 / 站内编号来源不明的算, 快照找不到的也算, 都对得上的不算."""
+    lineage, sources = layers
+    metadata_id = await _first_scrape(repo, resource_store)
+    conn = await lineage.connection()
+    await conn.execute("UPDATE field_values SET origin = 'site' WHERE origin = 'unsourced'")
+    await conn.commit()
+    assert await movie_targets(["lineage-resync"], repo, lineage, sources) == set()
+
+    await conn.execute(  # 样本片没有详情页链接: 把一行现行取值改成来源不明的链接
+        "UPDATE field_values SET field = 'source_urls', item_group = 'wayback_official', origin = 'unsourced', "
+        "payload_sha256 = NULL WHERE id = (SELECT MAX(id) FROM field_values WHERE superseded_by IS NULL)"
+    )
+    await conn.commit()
+    assert await movie_targets(["lineage-resync"], repo, lineage, sources) == {metadata_id}

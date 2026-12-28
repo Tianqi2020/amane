@@ -16,6 +16,7 @@ from amane.db.raw_archive import comparable_payload, payload_sha256
 from amane.handlers import RecomputeHandler, RecomputePayload, ScrapeHandler, ScrapePayload
 from amane.handlers.models import CacheKind
 from amane.handlers.recompute import _stale_hashes
+from amane.handlers.rule_targets import movie_targets
 from amane.lineage import runtime as lineage_runtime
 from amane.lineage.first_layer import FirstLayer, match_snapshots
 from amane.lineage.rows import value_row
@@ -341,3 +342,127 @@ async def test_an_unsourced_borrowed_poster_is_reported_until_adopted(
     judgment = {"metadata_id": meta.id, "number": NUMBER, "variant": "", "settled": 1}
     await lineage.record_judgment(judgment, [], [row], source="scrape")
     assert await _stale_hashes(repo, meta, sources) == ["poster:unsourced"]
+
+
+@pytest.mark.asyncio
+async def test_a_link_from_a_site_only_in_the_first_layer_is_attributed(
+    repo: Repository, resource_store: ResourceStore, stores: tuple[LineageStore, SourcesStore]
+) -> None:
+    """来源库有快照而 ``raw`` 里没有的站 (重新解析后才读得出的存档页): 离线刮削照记它的链接, 来源也要认到那份快照上;
+    以前记成「来源不明」的, 重算报差异, 采用后改记."""
+    lineage, sources = stores
+    data = with_extras(yonaka(), "dmm")
+    handler = ScrapeHandler(
+        repo=repo, factory=Factory({"dmm": data}), resource_store=resource_store, pipeline_config=hot(["dmm"])
+    )
+    meta = await repo.upsert_metadata(number=NUMBER, raw={"dmm": data.model_dump()})
+    url = "https://web.archive.org/web/2020/https://maker.test/works/x1"
+    archived = {**data.model_dump(), "source_url": url, "external_id": None}
+    for key, payload in (("dmm", data.model_dump()), ("wayback_official", archived)):
+        observation = SiteObservation(
+            key=key, payload=payload, detail_url=payload["source_url"], fetched_at=datetime.now(UTC), pages=[]
+        )
+        await sources.record_observations(
+            subject_kind="movie", subject_key=NUMBER, observations=[observation], attempts=[], metadata_id=meta.id
+        )
+    offline = ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
+
+    async def link_row() -> dict[str, Any]:
+        rows = await lineage.rows(VALUES, {"number": NUMBER, "field": "source_urls"})
+        [row] = [r for r in rows if r["item_group"] == "wayback_official"]
+        return row
+
+    original = handler._first_layer
+
+    async def blind(meta: object) -> FirstLayer:
+        return FirstLayer()
+
+    handler._first_layer = blind  # type: ignore[method-assign]
+    assert (await handler.handle(offline)).success
+    handler._first_layer = original  # type: ignore[method-assign]
+    assert (await link_row())["origin"] == "unsourced"
+
+    stored = await repo.get_metadata_by_number(NUMBER, "")
+    assert stored is not None and stored.id is not None and "wayback_official" not in stored.raw
+    assert await _stale_hashes(repo, stored, sources) == ["link:unsourced"]
+
+    recompute = RecomputeHandler(repo, handler, lambda: HotSettings().rating)
+    payload = RecomputePayload(scope="metadata_ids", metadata_ids=[stored.id], adopt_differs=True, max_per_second=200)
+    outcome = await recompute.handle(payload)
+    assert outcome.success and outcome.followups
+    for followup in outcome.followups:
+        assert (await handler.handle(ScrapePayload.model_validate(followup.payload))).success
+    row = await link_row()
+    versions = await sources.movie_snapshot_versions(stored.id, NUMBER)
+    [archive] = [v for v in versions if v.site_key == "wayback_official"]
+    assert (row["origin"], row["source_key"], row["payload_sha256"]) == (
+        "site",
+        "wayback_official",
+        archive.payload_sha256,
+    )
+    done = await repo.get_metadata_by_number(NUMBER, "")
+    assert done is not None and done.source_urls == stored.source_urls
+    assert await _stale_hashes(repo, done, sources) == []
+
+
+@pytest.mark.asyncio
+async def test_a_partial_scrape_keeps_links_of_sites_it_does_not_read(
+    repo: Repository, resource_store: ResourceStore, stores: tuple[LineageStore, SourcesStore]
+) -> None:
+    """联网的部分刮削读不到只在来源库有快照的站: 它给过的链接照旧保留; 以前删掉的, 挑得出来, 离线重算补回."""
+    lineage, sources = stores
+    data = with_extras(yonaka(), "dmm")
+    handler = ScrapeHandler(
+        repo=repo, factory=Factory({"dmm": data}), resource_store=resource_store, pipeline_config=hot(["dmm"])
+    )
+    meta = await repo.upsert_metadata(number=NUMBER, raw={"dmm": data.model_dump()})
+    url = "https://web.archive.org/web/2020/https://maker.test/works/x1"
+    archived = {**data.model_dump(), "source_url": url, "external_id": None}
+    for key, payload in (("dmm", data.model_dump()), ("wayback_official", archived)):
+        observation = SiteObservation(
+            key=key, payload=payload, detail_url=payload["source_url"], fetched_at=datetime.now(UTC), pages=[]
+        )
+        await sources.record_observations(
+            subject_kind="movie", subject_key=NUMBER, observations=[observation], attempts=[], metadata_id=meta.id
+        )
+    offline = ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
+    partial = ScrapePayload(
+        number=NUMBER,
+        content_type=ContentType.CENSORED,
+        no_organize=True,
+        use_cache={CacheKind.metadata},
+        only_sites=["dmm"],
+    )
+
+    async def links() -> dict[str, str]:
+        stored = await repo.get_metadata_by_number(NUMBER, "")
+        assert stored is not None
+        return stored.source_urls
+
+    assert (await handler.handle(offline)).success
+    assert (await links())["wayback_official"] == url
+    assert (await handler.handle(partial)).success
+    assert (await links())["wayback_official"] == url
+    assert await movie_targets(["links-restore"], repo, lineage, sources) == set()
+
+    original = handler._keep_unread_links
+
+    async def drop(*args: object) -> None:
+        return None
+
+    handler._keep_unread_links = drop  # type: ignore[method-assign]  # 旧行为: 链接被删掉
+    assert (await handler.handle(partial)).success
+    handler._keep_unread_links = original  # type: ignore[method-assign]
+    assert "wayback_official" not in await links()
+    assert await movie_targets(["links-restore"], repo, lineage, sources) == {meta.id}
+
+    recompute = RecomputeHandler(repo, handler, lambda: HotSettings().rating)
+    payload = RecomputePayload(
+        scope="metadata_ids", metadata_ids=[meta.id or 0], adopt_differs=True, max_per_second=200
+    )
+    outcome = await recompute.handle(payload)
+    assert outcome.success and outcome.followups
+    for followup in outcome.followups:
+        assert (await handler.handle(ScrapePayload.model_validate(followup.payload))).success
+    assert (await links())["wayback_official"] == url
+    assert await movie_targets(["links-restore"], repo, lineage, sources) == set()
