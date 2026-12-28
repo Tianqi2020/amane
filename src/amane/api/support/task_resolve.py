@@ -158,6 +158,7 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
                 force=req.force,
                 force_lang=req.force_lang,
                 confirm_all=req.confirm_all,
+                keep_taglines=req.keep_taglines,
                 push_after=req.push_after,
             )
         case RescrapeSubmission():

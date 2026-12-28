@@ -49,7 +49,13 @@ export function ActorOverviewTranslateButton() {
     });
     if (ok) {
       submit.mutate({
-        body: { type: "actor_overview_translate", force: true, confirm_all: true },
+        // (fork) 只重做简介: 已经译好的一句话介绍不动
+        body: {
+          type: "actor_overview_translate",
+          force: true,
+          confirm_all: true,
+          keep_taglines: true,
+        },
       });
     }
   };

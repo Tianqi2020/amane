@@ -505,7 +505,7 @@
       "batchPending": "Translate pending and failed bios",
       "batchPendingDesc": "Translate only, no re-scrape; translated bios are left alone",
       "batchAll": "Re-translate all",
-      "batchAllDesc": "Ignore existing translations and bypass the cache; takes a while",
+      "batchAllDesc": "Ignore existing overview translations and bypass the cache (translated taglines are kept); takes a while",
       "retranslateRejectedTitle": "Latest re-translation failed",
       "retranslateRejectedBody": "The latest re-translation gave no usable result; the previous translation is still shown (reason: {{reason}}).",
       "flawedTitle": "The translation may have problems",

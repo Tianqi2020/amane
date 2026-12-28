@@ -215,8 +215,9 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         push_ids = sorted(set(payload.actor_ids) if payload.push_after else set(changed))
         followups = self._push_followups(hot, push_ids)
         if flawed and payload.retried < MAX_QUALITY_RETRIES:
+            # 排队再试的是有毛病的简介: 一句话介绍不重译 (没译成的另有下面那条不 force 的)
             retry = ActorOverviewTranslatePayload(
-                actor_ids=sorted(flawed), force=True, keep_taglines=payload.keep_taglines, retried=payload.retried + 1
+                actor_ids=sorted(flawed), force=True, keep_taglines=True, retried=payload.retried + 1
             )
             followups.append(
                 FollowupTask(

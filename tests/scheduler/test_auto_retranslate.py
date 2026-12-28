@@ -135,6 +135,7 @@ async def test_actor_overviews_with_an_untried_method_are_queued_with_backoff() 
     [(task_type, payload, priority)] = repo.created
     assert task_type is TaskType.ACTOR_OVERVIEW_TRANSLATE
     assert (payload.actor_ids, payload.force, payload.retried) == ([3, 5], True, 1)
+    assert payload.keep_taglines  # 译好的一句话介绍不重译
     assert priority < 0
     assert await auto.tick() == 0  # 退避未到
     now[0] = T0 + timedelta(seconds=BACKOFF_BASE_SECONDS)
