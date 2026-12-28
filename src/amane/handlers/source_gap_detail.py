@@ -26,9 +26,9 @@ from .source_gap_classify import (
 )
 from .source_gaps import (
     MAX_TIMER_RETRIES,
-    _failed_targets,
     address_held_until,
     failed_due_at,
+    failed_targets,
     load_facts,
     scan_source_gaps,
     timer_due_at,
@@ -263,7 +263,7 @@ async def _item_record(
         record.last_retry_cause = row.last_retry_cause
         due = timer_due_at(row, meta.release, now)
         if gap.state == FAILED:
-            keys, redownload = _failed_targets(gap, rescue)
+            keys, redownload = failed_targets(gap, rescue)
             # 这里没有要再问 / 重下的 (只剩兜底补抓的站): 上限记 0, 界面不显示「已再试 0 / 3 次」
             record.auto_retries = row.failed_retries
             record.max_auto_retries = len(BACKOFF) if keys or redownload else 0

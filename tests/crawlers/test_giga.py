@@ -406,3 +406,14 @@ async def test_unexpected_product_page_is_retryable_not_a_miss(monkeypatch: pyte
     with pytest.raises(SourceError) as caught:
         await crawler._scrape(PRODUCT)
     assert caught.value.reason is FailureReason.PARSE_ERROR
+
+
+@pytest.mark.asyncio
+async def test_real_zero_result_search_page_is_a_miss(monkeypatch: pytest.MonkeyPatch) -> None:
+    """真实存下的检索 0 件页 (只留 ``div#main_info``): 标题是「【 番号 】検索結果」, 正文写「全0件」, 没有商品卡片."""
+    page = (Path(__file__).parent / "fixtures" / "giga" / "search_zero_shkd211.html").read_text(encoding="utf-8")
+    assert "全0件" in page
+    crawler = GigaCrawler(client=HttpClient(web=AsyncMock()))
+    monkeypatch.setattr(crawler, "_get_html", AsyncMock(return_value=page))
+
+    assert await crawler._search(SearchQuery("SHKD-211")) is None

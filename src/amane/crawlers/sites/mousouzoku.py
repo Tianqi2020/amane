@@ -12,7 +12,7 @@
 from __future__ import annotations
 
 import re
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 from parsel import Selector
 
@@ -83,14 +83,21 @@ class MousouzokuCrawler(Crawler):
         )
         # 未命中是 302 → /404.html (通道对带 Location 的 3xx 直接返回响应); 重定向不是作品页, 目标记进日志.
         if resp.status_code >= 300:
-            self.logger.info("not a work page", url=url, status=resp.status_code, location=resp.headers.get("Location"))
-            raise SourceError(FailureReason.NOT_FOUND, http_status=resp.status_code, detail=url)
-        return self._parse(url, resp.text)
+            location = resp.headers.get("Location")
+            self.logger.info("not a work page", url=url, status=resp.status_code, location=location)
+            # (fork) 只有跳到 404 页算「没有」; 跳到别处 (维护页 / 年龄页) 按暂时失败, 会再试.
+            if location and urlsplit(location).path.endswith("/404.html"):
+                raise SourceError(FailureReason.NOT_FOUND, http_status=resp.status_code, detail=url)
+            raise SourceError(FailureReason.PARSE_ERROR, http_status=resp.status_code, detail="跳转到别处", url=url)
+        return self._parse_page(url, resp.text)
 
     async def _scrape_rendered(self, url: str) -> MediaMetadata | None:
-        """(fork) 经 ``get_html`` 取: 看不到状态码, 只有认得出是站点 404 页才算「没有」; 其它没有作品标题的页 (残页 / 年龄页 / 错误页)
-        按暂时失败, 会再试."""
+        """(fork) 经 ``get_html`` 取: 看不到状态码, 判定同直连的 200 页 (``_parse_page``)."""
         text = await self.client.get_html(url, age_check=False)
+        return self._parse_page(url, text)
+
+    def _parse_page(self, url: str, text: str) -> MediaMetadata | None:
+        """(fork) 只有认得出是站点 404 页才算「没有」; 其它没有作品标题的页 (维护页 / 残页 / 年龄页) 按暂时失败, 会再试."""
         html = Selector(text=text)
         if html.xpath('//section[contains(@class,"sect-404")]'):
             self.logger.info("not found", url=url)
@@ -104,7 +111,7 @@ class MousouzokuCrawler(Crawler):
 
         title = extract_text(html, '//h1[@class="ttl-works"]/text()')
         slug = _SLUG.search(url)
-        if not title or slug is None:
+        if slug is None:
             return None
         # 站点可能把入参转到相近品番的另一部: 页面自报的品番 (``33dpmx001``, 去掉数字前缀) 须与地址一致, 解析不到也不当作命中.
         page_number = extract_text(html, f"{_field('品番')}//p/text()")
