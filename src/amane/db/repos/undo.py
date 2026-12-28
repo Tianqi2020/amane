@@ -164,7 +164,8 @@ class UndoRepoMixin(RepositoryMixinBase):
             except OSError:
                 return record, None
 
-    async def restore_undo(self, record_id: int) -> RestoreResult | None:
+    async def restore_undo(self, record_id: int, *, keep_marked: bool = True) -> RestoreResult | None:
+        """(fork) ``keep_marked`` 见 ``undo/restore.py::restore``."""
         async with self._session() as session:
             record = await session.get(UndoRecord, record_id)
         if record is None:
@@ -174,7 +175,7 @@ class UndoRepoMixin(RepositoryMixinBase):
         # 程序内的写锁全程持着 (别的写入排队等); 大批量时分批提交, 别的进程也写得进库
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            result = await restore(session, record_id, chunked=True)
+            result = await restore(session, record_id, chunked=True, keep_marked=keep_marked)
         if result is not None:
             for table, row, _ in result.inserted:
                 if table == "metadata":

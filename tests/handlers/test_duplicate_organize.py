@@ -324,3 +324,39 @@ async def test_source_folder_version_at_organize(
         assert result.conflicts[0].reason is OrganizeConflictReason.version_mismatch
     else:
         assert (await _media(repo, media_id)).mosaic is Mosaic.CRACKED
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_mark_recorded_like_organize_used_it(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """「普通」片源文件夹里叫「无码」的子文件夹: 整理按普通, 库里原记的无码也清掉."""
+    monkeypatch.setattr(version_folders, "_folders", ())
+    lib_id, root = await _library(repo, tmp_path)
+    version_folders.register_version_folders([(str(root / "src-a"), "normal")])
+    meta_id = await _metadata(repo)
+    media_id, _ = await _file(repo, lib_id, root, meta_id, f"src-a/无码/{NUMBER}.mp4")
+    await repo.update_media_file(media_id, mosaic=Mosaic.UNCENSORED)
+    result = await _run(repo, resource_store, lib_id, media_id)
+    assert result.organized == 1
+    assert (await _media(repo, media_id)).mosaic is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_outside_source_folders_keeps_the_stored_mark(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """不在片源文件夹下: 整理前不读 NFO 记版本, 库里的原始标记原样保留."""
+    monkeypatch.setattr(version_folders, "_folders", ())
+
+    def _unexpected(*args: object) -> None:
+        raise AssertionError("不该读 NFO")
+
+    monkeypatch.setattr("amane.handlers.file.nfo_mosaic", _unexpected)
+    lib_id, root = await _library(repo, tmp_path)
+    meta_id = await _metadata(repo)
+    media_id, _ = await _file(repo, lib_id, root, meta_id, f"inbox/{NUMBER}.mp4")
+    await repo.update_media_file(media_id, mosaic=Mosaic.UNCENSORED)
+    result = await _run(repo, resource_store, lib_id, media_id)
+    assert result.organized == 1
+    assert (await _media(repo, media_id)).mosaic is Mosaic.UNCENSORED

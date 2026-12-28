@@ -15,7 +15,7 @@ import structlog
 
 from .. import failures
 from ..db.orphan_requests import request_orphan_sweep, take_orphan_sweep_request
-from ..db.repos.orphans import OrphanCleanupBusy
+from ..db.repos.orphans import OrphanCleanupBusy, RetrySites
 from ..db.repository import Repository
 from ..db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
 from ..enums import TaskType
@@ -74,12 +74,14 @@ class OrphanSweep:
         *,
         clock: Callable[[], float] = time.monotonic,
         held_types: Callable[[], Collection[TaskType]] = tuple,
+        retry_sites: Callable[[], RetrySites | None] = lambda: None,
     ) -> None:
         self._repo = repo
         self._db_path = db_path
         self._data_dir = data_dir
         self._clock = clock
         self._held_types = held_types
+        self._retry_sites = retry_sites
         self._last: float | None = None
         self._failed = 0
         self._retry_at = 0.0
@@ -114,7 +116,8 @@ class OrphanSweep:
         held = self._held_types()
         if await self._repo.has_active_tasks(BLOCKING_TYPES, held):
             raise OrphanCleanupBusy
-        if not any(scan.items for scan in await self._repo.find_orphan_facets()):
+        sites = self._retry_sites()
+        if not any(scan.items for scan in await self._repo.find_orphan_facets(retry_sites=sites)):
             self._last = self._clock()
             return 0
         backup = await asyncio.to_thread(
@@ -128,7 +131,9 @@ class OrphanSweep:
             raise OSError("数据库备份失败")
         # 事务内再确认一次没有这些任务, 并重新扫描引用
         try:
-            scans = await self._repo.delete_orphan_facets(origin="system", blocking=BLOCKING_TYPES, held=held)
+            scans = await self._repo.delete_orphan_facets(
+                origin="system", blocking=BLOCKING_TYPES, held=held, retry_sites=sites
+            )
         except OrphanCleanupBusy:
             self._retry_at = self._clock() + _BUSY_AFTER_BACKUP
             raise

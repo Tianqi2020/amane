@@ -603,6 +603,16 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         affected_only=True,
         note="没存原页的重新请求一次 (javdb 不存演员页原文), 个位数请求",
     ),
+    RuleChange(
+        id="actor-orphan-restore",
+        title="旧口径清掉的资料齐全的演员按修改记录放回",
+        effective_at=datetime(2026, 12, 28, 0, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+        note="不联网、不重算; 名字现在归别的演员的不放回; 放回记在修改记录里, 可撤回",
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,

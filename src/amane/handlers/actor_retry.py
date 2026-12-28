@@ -29,6 +29,7 @@ import structlog
 from .. import failures  # (fork)
 from ..aggregate.stale import DEFAULT_COOLDOWN, is_failure_reason, retry_decision, stale_reason
 from ..db.models import TaskStatus
+from ..db.repos import RetrySites
 from ..db.task_group_context import as_system_origin
 from ..enums import SiteName, TaskType
 from ..net.errors import BROWSER_PAUSED_DETAIL
@@ -87,6 +88,18 @@ def limit_probes(
 
 def _aware(value: datetime) -> datetime:
     return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+def retrying_sites(hot: HotSettings, unavailable: Collection[str] = ()) -> RetrySites:
+    """现在还会重试演员请求的站: 自动刮削开着, 在来源列表里, 且不在 ``unavailable`` 里. 空条目清理只等这些站."""
+    cfg = hot.actor_scraping
+    if not cfg.auto_scrape:
+        return RetrySites()
+    blocked = set(unavailable)
+    return RetrySites(
+        profile=frozenset(str(site) for site in cfg.profile_sites) - blocked,
+        images=frozenset(str(site) for site in cfg.image_sites) - blocked,
+    )
 
 
 def retry_due(retries: int, last_retry_at: datetime | None, now: datetime) -> bool:

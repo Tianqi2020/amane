@@ -676,3 +676,21 @@ def test_version_folders_setting(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
         ConfigManager(ColdSettings(data_dir=tmp_path), hot)
         seen.append(file_version(media, ContentType.CENSORED, disk=False).version)
     assert seen == [DuplicateVersion.CRACKED, DuplicateVersion.LEAKED]
+
+
+@pytest.mark.parametrize(
+    "content_type",
+    [ContentType.FC2, ContentType.WESTERN, ContentType.CHINESE, ContentType.AMATEUR, ContentType.HENTAI, None],
+)
+def test_uncensored_mark_is_uncensored_outside_censored(
+    content_type: ContentType | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """本来无码的类型与未绑定的文件标「无码」就是无码: 文件夹定无码、文件名写无码不算冲突."""
+    monkeypatch.setattr(version_folders, "_folders", ())
+    version_folders.register_version_folders([("/src/un", "uncensored")])
+    named = _mf(1, "ABC-1-无码.mp4", mosaic=Mosaic.UNCENSORED)
+    named.path = "/src/un/ABC-1-无码.mp4"
+    found = file_version(named, content_type, disk=False)
+    assert (found.version, found.conflict) == (DuplicateVersion.UNCENSORED, None)
+    elsewhere = _mf(2, "ABC-1-无码.mp4", mosaic=Mosaic.UNCENSORED)
+    assert file_version(elsewhere, content_type, disk=False).version is DuplicateVersion.UNCENSORED

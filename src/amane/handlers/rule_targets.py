@@ -78,6 +78,7 @@ from .actor_stage_name import StageNameUpdater
 from .actor_stored_credit import refresh_stored_credit
 from .actor_work_index import work_index
 from .conflict_rules import load_actor_identity
+from .orphan_restore import restore_complete_orphan_actors
 from .translate_terms import film_terms
 
 if TYPE_CHECKING:
@@ -88,6 +89,7 @@ if TYPE_CHECKING:
     from ..sources.store import SourcesStore
 
 __all__ = [
+    "ACTOR_ACTIONS",
     "ACTOR_TARGETS",
     "MOVIE_TARGETS",
     "OLD_FILM_LIST_CAP",
@@ -1094,3 +1096,16 @@ async def actor_targets(rule_ids: Collection[str], repo: Repository, actor_ids: 
     for rule_id in rule_ids:
         found |= await ACTOR_TARGETS[rule_id](repo, actor_ids)
     return [i for i in actor_ids if i in found]
+
+
+async def _no_rescrape(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 只做一次性动作 (``ACTOR_ACTIONS``), 没有要重算的演员."""
+    return set()
+
+
+ACTOR_TARGETS["actor-orphan-restore"] = _no_rescrape
+
+ACTOR_ACTIONS: dict[str, Callable[[Repository], Awaitable[object]]] = {
+    "actor-orphan-restore": restore_complete_orphan_actors,
+}
+"""(fork) 演员登记里挑人重算之前先做的动作; 可以重复执行 (做过的自己跳过)."""

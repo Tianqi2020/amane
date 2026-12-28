@@ -9,6 +9,7 @@ from sqlalchemy import delete, update
 from sqlmodel import col, select
 from structlog.testing import capture_logs
 
+from amane.config.manager import HotSettings
 from amane.db.actor_film_index import ActorFilmIndex
 from amane.db.actor_page_index import MERGED, actor_page_index
 from amane.db.models import (
@@ -42,12 +43,13 @@ from amane.db.models import (
 )
 from amane.db.performer_flag_models import ActorPerformerFlag
 from amane.db.repo_types import MetadataFacetChange, WriteMode
-from amane.db.repos import OrphanCleanupBusy
+from amane.db.repos import OrphanCleanupBusy, RetrySites
 from amane.db.repos.base import acquire_write_lock
 from amane.db.repos.orphans import OrphanKindScan, prune_recorded, scan_orphans
 from amane.db.repository import Repository
 from amane.db.undo_models import UndoRecord
 from amane.enums import ActorGender, MetadataField
+from amane.handlers.actor_retry import retrying_sites
 from amane.operator_context import as_task
 from amane.undo import Staged, UndoWriteError, capture, staged
 from amane.undo.rows import find_row, insert_row
@@ -1040,3 +1042,35 @@ async def test_removed_actor_leaves_the_page_index_only_after_commit(repo: Repos
     assert old_id in index._stale
     async with repo._session() as session:
         assert await index.owners(session, MERGED, ids) == set()
+
+
+@pytest.mark.parametrize(
+    ("raw", "retries", "sites", "kept"),
+    [
+        pytest.param(
+            _failed("timeout"), 1, RetrySites(profile=frozenset({"minnano"})), True, id="资料站还会重试: 保留"
+        ),
+        pytest.param(_failed("timeout"), 1, RetrySites(images=frozenset({"minnano"})), True, id="头像站还会重试: 保留"),
+        pytest.param(_failed("timeout"), 1, RetrySites(), False, id="自动刮削关着或站点移除 / 不可用: 清"),
+        pytest.param({}, 0, RetrySites(profile=frozenset({"minnano"})), True, id="从没取到过、资料站还会排: 保留"),
+        pytest.param({}, 0, RetrySites(images=frozenset({"minnano"})), False, id="从没取到过的只排资料站: 清"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_bulk_cleanup_only_waits_for_sites_that_will_retry(
+    repo: Repository, raw: dict[str, Any], retries: int, sites: RetrySites, kept: bool
+) -> None:
+    await _add(repo, Actor(id=7, name="逢見リカ", raw=raw))
+    await _add(repo, ActorSiteRetry(actor_id=7, site="minnano", retries=retries))
+    scan = (await repo.find_orphan_facets([FacetKind.ACTOR], retry_sites=sites))[0]
+    assert [i.name for i in scan.items] == ([] if kept else ["逢見リカ"])
+
+
+def test_retrying_sites_follow_settings() -> None:
+    hot = HotSettings()
+    hot.actor_scraping.auto_scrape = True
+    site = str(hot.actor_scraping.profile_sites[0])
+    assert site in retrying_sites(hot).profile
+    assert site not in retrying_sites(hot, unavailable=[site]).profile
+    hot.actor_scraping.auto_scrape = False
+    assert retrying_sites(hot) == RetrySites()

@@ -45,7 +45,7 @@ from ..handlers import (
 from ..handlers.actor_enqueue import sweep_unscraped_actors
 from ..handlers.actor_first_fetch import note_past_first_fetch_failures, requeue_unsent_failures  # (fork)
 from ..handlers.actor_javdb_gate import cancel_unneeded_followups  # (fork)
-from ..handlers.actor_retry import requeue_lost_requests, requeue_workless_xslist  # (fork)
+from ..handlers.actor_retry import requeue_lost_requests, requeue_workless_xslist, retrying_sites  # (fork)
 from ..handlers.actor_site_backfill import (
     align_site_backfill_priority,  # (fork)
     queue_avbase_credit_backfill,
@@ -1012,6 +1012,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             cold.db_path,
             cold.data_dir,
             held_types=lambda: {*config.hot.worker.held_types, *translation_gate().held_task_types()},
+            retry_sites=lambda: retrying_sites(
+                config.hot, unavailable_sites_of(runtime.sessions, runtime.browser, runtime.exit_health)
+            ),
         ).run()
     )
 

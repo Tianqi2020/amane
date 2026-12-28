@@ -47,7 +47,7 @@ from .models import (
 )
 from .online_check import askable_sites
 from .rule_rerun import pending_movie_rules, queue_rule_rerun, reparse_sites
-from .rule_targets import actor_targets, series_evidence_films, weak_casts
+from .rule_targets import ACTOR_ACTIONS, actor_targets, series_evidence_films, weak_casts
 
 if TYPE_CHECKING:
     from ..config import HotSettings
@@ -366,6 +366,9 @@ class FacetRuleRerun:
         if await self._repo.rerun_active([ACTOR_RERUN_SOURCE]):
             return _ActorStep(blocks=True)
         ids = [c.id for c in pending]
+        for rule_id in ids:  # (fork) 先放回旧口径误清的演员一类的动作, 放回的人这一轮就在别的登记的范围里
+            if action := ACTOR_ACTIONS.get(rule_id):
+                await action(self._repo)
         groups = await self._repo.rerun_groups(ACTOR_RERUN_SOURCE, ids)
         retry = bool(groups) and not await self._repo.group_finished_since(groups[0][0], self.started_at)
         if groups and not retry and groups[0][1].get(_UNFINISHED_PARAM):
