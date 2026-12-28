@@ -331,8 +331,8 @@ class TestEngine:
             SGW: MockCrawler(_film(actors=_f(A, B, C, D))),
         }
         result = await _run(crawlers)
-        assert _names(result) == [A, B, C]
-        assert _costars(result) == {C: ("adopted", None), D: ("pending", "single_source")}
+        assert _names(result) == [A, B, C, D]  # 官方名单只是素人百科名单的一部分, D 按素人百科取 (R-02)
+        assert _costars(result) == {C: ("adopted", None), D: ("adopted", "wiki_listed")}
         assert set(result.actor_sources[C]) == {DB, AVB, SGW}
         assert result.rescue_fields[str(MetadataField.ACTORS)] == [AVB, SGW]
 
@@ -729,8 +729,8 @@ class TestGatingAndSettings:
             SGW: MockCrawler(_film(actors=stale)),
         }
         result = await _run(crawlers, [SGW], costar_narrow=False)
-        assert _names(result) == [A, B]
-        assert _costars(result) == {C: ("pending", "single_source"), D: ("pending", "single_source")}
+        assert _names(result) == [A, B, C, D]  # DMM 只列了素人百科名单的一部分 (R-02)
+        assert _costars(result) == {C: ("adopted", "wiki_listed"), D: ("adopted", "wiki_listed")}
         # 第一层 raw 保留来源原样 (清洗只作用在聚合用的那份), 清洗记第二层
         assert [a["name"] for a in result.raw[SGW]["actors"]] == [a.name for a in stale]
         assert f"cast_cleaned:{SGW}" in result.field_notes["actors"]
@@ -1184,5 +1184,5 @@ class TestNamedRescueSites:
                 rescue_fields={SGW: [MetadataField.ACTORS, MetadataField.EXTRAFANART]},
             )
         assert len(sgw.fetch_calls) == 1
-        assert _names(result) == [A, B]
+        assert _names(result) == ([A, B, C] if named else [A, B])  # 核对到了就按素人百科取 (R-02)
         assert (C in _costars(result)) is bool(named)
