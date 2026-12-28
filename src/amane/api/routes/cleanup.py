@@ -32,12 +32,14 @@ from ...library import (
     purge_expired,
     restore_from_trash,
     scan_trash,
+    trash_usage,  # (fork)
 )
 from ...utils.threads import path_is_dir
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.cleanup import (
     ImageTrashRestoreRequest,
     ImageTrashRestoreResponse,
+    ImageTrashSummaryResponse,  # (fork)
     InventoryNodePage,
     InventoryNodeResponse,
     InventorySummaryResponse,
@@ -295,6 +297,17 @@ async def get_image_trash(library_id: int, repo: RepoDep) -> ImageTrashListing:
     return await list_image_trash(await _library_root(repo, library_id))
 
 
+@router.get("/{library_id}/image-trash/summary")
+async def get_image_trash_summary(library_id: int, repo: RepoDep) -> ImageTrashSummaryResponse:
+    """(fork) 回收站里全部批次的数量与占用, 设置页「清空回收站」用."""
+    root = await _library_root(repo, library_id)
+    try:
+        usage = await trash_usage(root)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"回收目录读不出: {exc.strerror or type(exc).__name__}") from exc
+    return ImageTrashSummaryResponse(batches=len(usage.names), bytes=usage.bytes)
+
+
 @router.post("/{library_id}/image-trash/restore")
 async def restore_image_trash(
     library_id: int, req: ImageTrashRestoreRequest, repo: RepoDep, runtime: RuntimeDep
@@ -325,17 +338,20 @@ async def purge_image_trash(
 ) -> TrashPurgeResponse:
     """永久清理回收站里的批次 (不可撤销, 写清理记录). 与同库的整理 / 删除任务互斥: 任务持锁时返回 409.
 
-    (fork) 只给程序 / 脚本用 (界面的回收站面板只做恢复), 界面没有入口.
+    (fork) 界面入口在设置页的「回收站」块 (``all``); 回收站面板只做恢复. 只认本人 (``api/human_only.py``).
     """
-    if not req.batches and not req.expired:
+    if not req.batches and not req.expired and not req.all:
         raise HTTPException(status_code=422, detail="没有指定要清理的批次")
     root = await _library_root(repo, library_id)
     lock = await runtime.library_locks.get(library_id)
     if lock.locked():
         raise HTTPException(status_code=409, detail="该库有整理或删除任务正在执行, 请稍后重试")
     async with lock:
-        summary = await purge_batches(root, req.batches, reason="手动清理") if req.batches else None
-        if req.expired:
+        names = req.batches
+        if req.all:  # (fork) 持锁后再列: 清的就是此刻回收站里的全部
+            names = (await trash_usage(root)).names
+        summary = await purge_batches(root, names, reason="手动清理") if names or req.all else None
+        if req.expired and not req.all:
             settings = config.hot.trash
             expired = await purge_expired(
                 root,
