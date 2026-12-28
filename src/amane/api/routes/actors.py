@@ -540,10 +540,7 @@ async def translate_actor_overview(
             return to_resp(TaskResponse, task)
     task = await repo.create_task(
         task_type=TaskType.ACTOR_OVERVIEW_TRANSLATE,
-        # (fork) 只重做简介: 已经译好的一句话介绍不动
-        payload=ActorOverviewTranslatePayload(
-            actor_ids=[actor_id], force=True, force_lang=force_lang, keep_taglines=True
-        ),
+        payload=ActorOverviewTranslatePayload(actor_ids=[actor_id], force=True, force_lang=force_lang),
         priority=interactive_priority(config.hot, TaskType.ACTOR_OVERVIEW_TRANSLATE),  # (fork) 交互任务提档
     )
     logger.info("actor overview translate task created", actor_id=actor_id, task_id=task.id)

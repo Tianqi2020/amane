@@ -145,7 +145,8 @@ async def test_translate_endpoint_is_idempotent(client: AsyncClient, repo: Repos
     other = await client.post(f"actors/{actor_id}/translate-overview", params={"force_lang": "en"})
     assert other.status_code == 202 and other.json()["id"] != first.json()["id"]
     queued = await repo.find_tasks(task_types=[TaskType.ACTOR_OVERVIEW_TRANSLATE])
-    assert [task.payload["keep_taglines"] for task in queued] == [True, True]  # 译好的一句话介绍不重译
+    # 用户自己点的重新翻译: 一句话介绍照旧一起重译
+    assert [task.payload["keep_taglines"] for task in queued] == [False, False]
 
 
 @pytest.mark.asyncio(loop_scope="function")
