@@ -19,7 +19,7 @@ from amane.db.models import (
     TagTranslation,
     TaskType,
 )
-from amane.db.repo_types import FacetRename
+from amane.db.repo_types import FacetRename, MetadataFacetChange
 from amane.enums import Language, MetadataField
 from amane.handlers import NfoFieldSyncPayload, NfoTagRepairHandler, NfoTagRepairPayload
 from amane.handlers import nfo_tag_repair as module
@@ -380,3 +380,22 @@ async def test_locked_films_are_neither_changed_nor_synced_to_nfo(repo: Reposito
     assert [s.metadata_ids for s in await _syncs(repo)] == [[free.id]]
     [(number, change)] = await repo.list_locked_pending(FacetKind.TAG)
     assert number == "ABC-001" and change.after == ["SM"]
+    nfo: dict[int, list[FacetRename]] = {}
+    await repo.apply_locked_pending(FacetKind.TAG, [change], nfo_renames=nfo)
+    assert nfo == {locked.id: [FacetRename(kind=FacetKind.TAG, old=promo, new="")]}
+
+
+async def test_rerun_replaces_its_own_locked_records(repo: Repository) -> None:
+    """(fork, A-18) 重跑先清掉自己上次记的: 这次不会再改的不留在清单里."""
+    promo = "50％OFFセール第7弾"
+    await _seed(repo, {"ABC-001": [promo, "SM"]})
+    locked = await repo.get_metadata_by_number("ABC-001")
+    assert locked is not None and locked.id is not None
+    await repo.set_metadata_locks(locked.id, [MetadataField.TAGS])
+    stale = MetadataFacetChange(metadata_id=locked.id, before=[promo], after=[promo, "SM"])
+    await repo.set_film_tags([stale], source=TaskType.NFO_TAG_REPAIR.value)  # 上次记的: 去掉 SM
+
+    await _handler(repo).handle(NfoTagRepairPayload())
+
+    [(_number, change)] = await repo.list_locked_pending(FacetKind.TAG)
+    assert change.after == ["SM"]

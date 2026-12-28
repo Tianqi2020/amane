@@ -75,6 +75,8 @@ class NfoTagRepairHandler(TaskHandler[NfoTagRepairPayload, NfoTagRepairResult]):
         rules = await self._tag_rules({resolve(part) for parts in splits.values() for part in parts})
         govern = _Govern(rules)
 
+        # (fork) 整库按现值重算, 上次挡下的作废
+        await self._repo.clear_locked_skips(FacetKind.TAG, TaskType.NFO_TAG_REPAIR.value)
         pending = sorted(films, key=lambda f: f.metadata_id)
         replaced: set[str] = set()
         for start in range(0, len(pending), _BATCH):
@@ -161,7 +163,16 @@ class NfoTagRepairHandler(TaskHandler[NfoTagRepairPayload, NfoTagRepairResult]):
         before = {film.metadata_id: film.tags for film in films}
         skipped: set[int] = set()
         applied = await self._repo.set_film_tags(
-            changes, source=TaskType.NFO_TAG_REPAIR.value, writes_nfo=True, skipped=skipped
+            changes,
+            source=TaskType.NFO_TAG_REPAIR.value,
+            nfo_renames={
+                metadata_id: [
+                    FacetRename(kind=FacetKind.TAG, old=old, new=new, extra=list(extra))
+                    for old, new, extra in plan.renames
+                ]
+                for metadata_id, plan in plans.items()
+            },
+            skipped=skipped,
         )
         result.locked_skipped += len(skipped)
         for change in applied:

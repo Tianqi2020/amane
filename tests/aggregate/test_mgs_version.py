@@ -111,4 +111,6 @@ def test_store_date_keeps_the_review_recorded_from_all_sources() -> None:
     merged = _merged_release_review(earlier, store, ("2020-01-10", "dmm"))
     assert merged is not None
     assert merged.others == {"javbus": "2015-05-01", "mgstage": "2017-01-01"}
-    assert _merged_release_review(None, store, ("2020-01-10", "dmm")) == store
+    only_store = _merged_release_review(None, store, ("2020-01-10", "dmm"))
+    assert only_store == ReleaseReview("2020-01-10", "dmm", {"mgstage": "2017-01-01"}, store_preferred=True)
+    assert _merged_release_review(None, None, ("2020-01-10", "dmm")) is None

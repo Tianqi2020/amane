@@ -20,7 +20,7 @@ from amane.compilation.sound.store import SOUND_DB_NAME, SoundStore
 from amane.compilation.store import COMPILATION_DB_NAME, CompilationStore
 from amane.config import HotSettings
 from amane.crawlers.sites.avbase import AvbaseCrawler
-from amane.db.models import Resource
+from amane.db.models import Metadata, Resource
 from amane.db.repo_types import WriteMode
 from amane.db.repository import Repository
 from amane.enums import SiteName, TaskType
@@ -380,3 +380,18 @@ async def test_auto_queues_once_and_only_when_enabled(repo: Repository, tmp_path
     assert await auto.tick() is None, "已有同类任务在排队"
     task = await repo.get_task(task_id)
     assert task is not None and task.type == TaskType.COMPILATION_SYNC
+
+
+async def test_tags_held_by_a_user_lock_are_counted(repo: Repository) -> None:
+    """(fork, A-18) 只有别的用户证据 (来源记 manual) 的锁由 ``set_film_tags`` 挡下, 计入结果."""
+    clips = await add(repo, "BAZX-268", tags=["人妻"])
+    async with repo._write_session() as session:
+        meta = await session.get(Metadata, clips)
+        assert meta is not None
+        meta.locked_fields = ["tags"]
+        meta.field_sources = {**meta.field_sources, "tags": "manual"}
+        session.add(meta)
+        await session.commit()
+    stats = await recompute(repo, await load_library(repo), [merged("BAZX-268", "ETQR-1", "ETQR-2")])
+    assert (stats.tags_changed, stats.locked_skipped) == (0, 1)
+    assert await tags_of(repo, clips) == ["人妻"]

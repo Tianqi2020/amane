@@ -12,7 +12,8 @@ from sqlmodel import select
 
 from amane.config import HotSettings
 from amane.db.backup_retention import RetentionPolicy, apply_retention
-from amane.db.models import GenreMapping, Metadata, MetadataTag, Tag, TagTranslation, TaskType
+from amane.db.models import FacetKind, GenreMapping, Metadata, MetadataTag, Tag, TagTranslation, TaskType
+from amane.db.repo_types import MetadataFacetChange
 from amane.enums import GenreMappingAction, GenreMappingOrigin, Language, MetadataField
 from amane.handlers import GenreCanonicalizeHandler, GenreCanonicalizePayload
 from amane.handlers.genre_canon import GenreCanonService
@@ -670,3 +671,18 @@ async def test_no_film_left_without_tags_queues_nothing(repo: Repository) -> Non
     outcome = await _handler(repo).handle(GenreCanonicalizePayload(use_llm=False))
     assert outcome.result is not None and outcome.result.rescrape_queued == 0
     assert await repo.list_tasks(task_types=[TaskType.SCRAPE]) == []
+
+
+async def test_rerun_clears_the_locked_records_of_the_last_run(repo: Repository) -> None:
+    """(fork, A-18) 重跑先清掉题材归一上次记的."""
+    await _seed(repo, {"AAA-001": ["寝取"]})
+    meta = await repo.get_metadata_by_number("AAA-001")
+    assert meta is not None and meta.id is not None
+    await repo.set_metadata_locks(meta.id, [MetadataField.TAGS])
+    stale = MetadataFacetChange(metadata_id=meta.id, before=["旧记录"], after=["寝取"])
+    await repo.set_film_tags([stale], source=TaskType.GENRE_CANONICALIZE.value)
+
+    await _handler(repo).handle(GenreCanonicalizePayload(use_llm=False))
+
+    [(_number, change)] = await repo.list_locked_pending(FacetKind.TAG)
+    assert change.after == ["NTR"]

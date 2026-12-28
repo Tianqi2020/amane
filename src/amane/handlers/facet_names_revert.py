@@ -216,10 +216,14 @@ async def revert_sync(
         result.notes.append(
             f"之后还有真跑过的同步任务 {', '.join(map(str, later[:5]))}: 撤回较早的任务只改回它改过而之后没再变的片与规则; 建议从最新的往回撤."
         )
-    for kind in NAME_KINDS:
-        if blocked[kind]:
-            await repo.note_locked_skips(kind, blocked[kind], source=REVERT_ORIGIN)
+
+    async def note_blocked() -> None:  # (fork) A-18
+        for kind in NAME_KINDS:
+            if blocked[kind]:
+                await repo.note_locked_skips(kind, blocked[kind], source=REVERT_ORIGIN)
+
     if dry_run or not anything:
+        await note_blocked()  # 预演时为空; 没有别的可改时这就是全部写入
         for kind in NAME_KINDS:
             getattr(result, str(kind)).marked_names = len({match_key(n) for n in names[kind]}) if anything else 0
         return result
@@ -227,6 +231,7 @@ async def revert_sync(
     # 真跑: 先备份 (失败什么都不改), 再改回片、恢复规则、写标记.
     if await backup() is False:
         raise RevertError("数据库备份失败, 什么都没有改")
+    await note_blocked()
     for kind in NAME_KINDS:
         outcome = getattr(result, str(kind))
         restored_from: set[str] = set()

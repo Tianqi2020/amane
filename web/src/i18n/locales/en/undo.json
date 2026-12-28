@@ -109,7 +109,7 @@
     "unmask_decisions": "unmask decision",
     "unmask_records": "unmask record",
     "files": "file",
-    "facet_locked_skips": "Changes held by locks"
+    "facet_locked_skips": "change held by lock"
   },
   "fieldChanges": {
     "title": "Field changes",
@@ -510,8 +510,8 @@
     "wanted": "wanted",
     "write_nfo": "write NFO",
     "written": "written",
-    "added": "New names",
-    "writes_nfo": "Writes NFO"
+    "added": "new names",
+    "nfo_renames": "NFO renames"
   },
   "values": {
     "SCRAPE": "scrape",

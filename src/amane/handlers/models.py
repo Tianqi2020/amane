@@ -2547,6 +2547,8 @@ class CompilationSyncResult(BaseModel):
     """各种合集的部数."""
     links: int = 0
     tags_changed: int = 0
+    locked_skipped: int = 0
+    """(fork) 标签被用户锁挡下没改的影片数."""
     covers: int = 0
     """找到 DUGA 大封面、排了重做图片的影片数."""
     skipped: str | None = None
