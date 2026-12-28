@@ -92,7 +92,6 @@ async def test_expiry_is_checked_at_request_time_and_warns_once_without_values()
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("javlibrary_direct_fetch")
 async def test_crawler_instance_copy_of_expired_cookie_is_dropped(tmp_path: Path) -> None:
     web = _Web()
     cfg = SiteConfig(cookie={"dm": "x", "session": "y"}, cookie_expires={"dm": _PAST})
@@ -104,7 +103,6 @@ async def test_crawler_instance_copy_of_expired_cookie_is_dropped(tmp_path: Path
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("javlibrary_direct_fetch")
 async def test_javlibrary_direct_path_carries_cookie(tmp_path: Path) -> None:
     web = _Web()
     cfg = SiteConfig(cookie={"dm": "x", "session": "y"}, cookie_expires={"dm": _FUTURE})
@@ -248,7 +246,6 @@ async def test_local_browser_add_cookies_receives_live_cookies() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("javlibrary_direct_fetch")
 async def test_logged_out_page_warns_once_for_probe_sites_without_values(tmp_path: Path) -> None:
     web = _Web(text='<html><title>登入 - JAVLibrary</title><input type="password"></html>')
     cfg = SiteConfig(cookie={"dm": "SECRETVALUE"})

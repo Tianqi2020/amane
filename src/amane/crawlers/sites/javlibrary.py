@@ -72,8 +72,6 @@ class JavLibraryCrawler(Crawler):
             login_probe=JAVLIBRARY_LOGIN_PROBE,
             login_form=JAVLIBRARY_LOGIN_FORM,
             needs_browser=True,
-            # (fork) 过验证只在远端过盾服务做 (用户要求), 不落到本机浏览器引擎; 同 javten / xslist. 保存过的后端列表盖不过它.
-            solver_only=True,
             # 按需抓取 (``SiteConfig.on_demand``, javlibrary 默认开) 时第三段能补的字段: 本站解析得出的 (没有系列 / 简介 / 剧照 / 竖版封面).
             rescue_fields=frozenset(
                 {

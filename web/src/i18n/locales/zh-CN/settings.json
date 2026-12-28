@@ -2091,7 +2091,7 @@
           },
           "sites": {
             "label": "使用的站点",
-            "description": "哪些站点用角落小窗过验证 (站点标识); 默认没有. 只走 Solver 的来源 (如 javlibrary) 不用角落小窗, 列了也不开窗"
+            "description": "哪些站点用角落小窗过验证 (站点标识, 如 javlibrary); 默认只有 JavLibrary. 只走 Solver 的来源 (如 xslist) 不用角落小窗, 列了也不开窗"
           },
           "anchor": {
             "label": "窗口位置",

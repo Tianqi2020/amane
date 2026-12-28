@@ -2107,7 +2107,7 @@ def _solver_only_setup(
     )
     engine = _ScriptedBackend([("<html>engine</html>", None)])
     _install(monkeypatch, pool, {_S: solver, _P: engine})
-    configs = {"surugaya": SiteConfig()}
+    configs = {"javlibrary": SiteConfig()}
     if xslist:
         configs["xslist"] = SiteConfig(**xslist)
     return CrawlerFactory(HttpClient(web=web, browser=pool), configs), engine  # type: ignore[arg-type]
@@ -2126,9 +2126,9 @@ async def test_solver_only_source_never_uses_local_engines(
         await crawler.client.get_html("https://xslist.org/en/model/1.html")
     assert (solver.calls, engine.calls) == (1, 0)
 
-    # 没声明 solver_only 的 surugaya 照常按全局顺序换下一个后端
-    surugaya = await factory.get("surugaya")
-    assert await surugaya.client.get_html("https://www.suruga-ya.jp/a") == "<html>engine</html>"
+    # javlibrary 照常按全局顺序换下一个后端
+    javlibrary = await factory.get("javlibrary")
+    assert await javlibrary.client.get_html("https://www.javlibrary.com/a") == "<html>engine</html>"
     assert (solver.calls, engine.calls) == (2, 1)
 
 
