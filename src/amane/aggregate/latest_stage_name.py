@@ -184,6 +184,13 @@ def name_usage(
             if not any(released.get(fold_number(p), "9999") < day for p in parents)
         )
     found.extend((film.name, film.release.isoformat(), film.number) for film in credits if film.solo and film.name)
+    if works_index is not None:
+        # 切片本身不算; 母片只查得到日期的, 署名按母片的日期算
+        found.extend(
+            (name, source[1].isoformat(), source[0])
+            for name, _, number in list(found)
+            if works_index.reissue(number) is not None and (source := works_index.source_work(number)) is not None
+        )
     until = "9999" if presales else (today or datetime.now(tz=UTC).date()).isoformat()
     found = [
         item

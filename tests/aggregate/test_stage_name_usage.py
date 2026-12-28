@@ -225,3 +225,36 @@ def test_a_preorder_shows_the_name_is_still_in_use() -> None:
     assert not overlapping_periods(name_usage(pages, None, OLD))
     assert len(overlapping_periods(name_usage(pages, None, OLD, presales=True))) == 1
     assert settle_current_name(pages, None, OLD) is None
+
+
+@pytest.mark.parametrize(
+    ("others", "external", "reissue"),
+    [
+        pytest.param([], {}, True, id="母片哪里都查不到"),
+        pytest.param([], {"ZZB-019": date(2025, 1, 1)}, False, id="别处查到它更晚: 后来的合集"),
+        pytest.param([_work("ZZB-010", date(2025, 1, 1))], {}, False, id="同前缀小编号已晚于子片"),
+        pytest.param(
+            [_work("YYY-1", date(2020, 1, 1), parents=(("ZZB-001", date(2021, 1, 1)),))],
+            {},
+            False,
+            id="合集前缀",
+        ),
+        pytest.param([_work("ZZB-300", None, parents=(("ZZA-001", None),))], {}, False, id="两个前缀互有收录"),
+    ],
+)
+def test_a_work_cut_from_an_undated_source(others: list[WorkRecord], external: dict[str, date], reissue: bool) -> None:
+    index = WorkIndex([_work("ZZA-900", date(2024, 1, 1), parents=(("ZZB-019", None),)), *others])
+    index.add_dates(external)
+    assert (index.reissue("ZZA-900") is not None) is reissue
+
+
+def test_a_cut_work_counts_on_the_date_of_its_solo_source() -> None:
+    pages = _pages({OLD: [["2024-01-01", "ZZA-900"]], NEW: [["2022-01-01", "ZZC-001"]]})
+    index = WorkIndex([_work("ZZA-900", date(2024, 1, 1), parents=(("ZZB-019", None),))])
+    index.add_dates({"ZZB-019": date(2019, 3, 1)}, ["ZZB-019"])
+    found = name_usage(pages, None, OLD, (), index, date(2026, 12, 27))
+    assert [(p.name, p.first, p.first_number) for p in found if p.name == OLD] == [(OLD, "2019-03-01", "ZZB-019")]
+    # 母片不知道是不是单人作品时不算
+    index = WorkIndex([_work("ZZA-900", date(2024, 1, 1), parents=(("ZZB-019", None),))])
+    index.add_dates({"ZZB-019": date(2019, 3, 1)})
+    assert OLD not in [p.name for p in name_usage(pages, None, OLD, (), index, date(2026, 12, 27))]

@@ -1260,11 +1260,15 @@ def _apply_page_claims(
     evidence: Mapping[str, Evidence],
     display_keys: set[str],
     claims: Mapping[str, Sequence[PageClaim]],
+    proven_keys: Collection[str] = (),
 ) -> set[str]:
     """(fork) 同一外部页被两位演员采用时互斥: 本演员对这一页有身份证据 (作品核对通过, 或页面主名就是她不是通用名的展示名) 才用;
     没有就不用 (``HELD``, 进待审), 对方有没有证据都一样 -- 对方也没有时轮到她核对时同样不用, 两边都不采. 两边都有作品证据时
     (页面作品表混了两个人, 或同一个人建了两条) 看页面主名: 主名是对方 (不是通用名) 的展示名、不是她的, 她不用 (进待审,
     原因写明对方); 主名谁都不是的两边照用 (交查重). 返回因此不用的站.
+
+    ``proven_keys``: 她经直接作品核对的页面主名. 页面主名是其中之一、又不是任何一位别的认领者的展示名时, 同「主名是她的展示名」:
+    改了展示名, 仍写着旧艺名的页面还是她的.
 
     (fork, 用户 12-21 第 2 轮) 每一位认领者按同一条规则判 (``_keeps_page``), 结果与谁先处理无关; 两边都用时这一页自己的人物编号
     谁也不写 (``SHARED_PAGE``). 页面上的名字同时列着两人的展示名时记 ``Resolution.same_person_claims`` (调用方进「可能同一人」待审)."""
@@ -1284,8 +1288,11 @@ def _apply_page_claims(
                 (site, o) for o in others if (key := identity_key(o.name)) and key in page_names - display_keys
             )
         owner = [o.name for o in others if o.confirmed and page_key and identity_key(o.name) == page_key]
-        mine = (evidence[site] is Evidence.CONFIRMED, named)
         rivals = [(o.confirmed, bool(page_key) and identity_key(o.name) == page_key) for o in others]
+        mine = (
+            evidence[site] is Evidence.CONFIRMED,
+            named or (page_key in proven_keys and not any(theirs for _, theirs in rivals)),
+        )
         if _keeps_page(mine, rivals):
             if any(_keeps_page(rival, [mine, *rivals[:i], *rivals[i + 1 :]]) for i, rival in enumerate(rivals)):
                 detail[SHARED_PAGE] = True
@@ -1605,7 +1612,8 @@ def resolve_site_results(
                     else f"{a.reason}, 但官方出演者名单冲突超过比例, 页面混了别人的作品且主名不是她: 判不了, 待核对"
                 )
                 mixed_held.add(site)
-    claim_held = _apply_page_claims(res, present, evidence, display_keys, page_claims or {})
+    proven_keys = {identity_key(n) for n in res.verified_names}
+    claim_held = _apply_page_claims(res, present, evidence, display_keys, page_claims or {}, proven_keys)
     if external_female is not None:
         res.female_evidence, res.gender_basis = external_female
     for site in blind_sites:

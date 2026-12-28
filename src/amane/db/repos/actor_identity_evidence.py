@@ -23,7 +23,7 @@ from ...crawlers.parsing import fold_number
 from ...enums import ActorGender
 from ...utils.name_key import match_key
 from ..library_version import library_version
-from ..models import Actor, ActorAlias, ActorSiteId, Metadata, MetadataActor
+from ..models import Actor, ActorAlias, ActorSiteId, Metadata, MetadataActor, SeriesCatalogWork
 from ..performer_flag_models import ActorPerformerFlag
 from .base import chunks
 from .facet_dedup_reviews import FacetDedupReviewsRepoMixin
@@ -280,6 +280,16 @@ class ActorIdentityEvidenceRepoMixin(FacetDedupReviewsRepoMixin):
             works = [(str(number), release, title, studio) for number, release, title, studio in rows.all()]
         self._library_works = (version, works)
         return works
+
+    async def get_catalog_releases(self) -> list[tuple[str, str]]:
+        """(fork) 系列目录里作品的 ``(番号, 发行日期)``: 认再版查母片日期用."""
+        async with self._session() as session:
+            rows = await session.exec(
+                select(SeriesCatalogWork.number, SeriesCatalogWork.release).where(
+                    col(SeriesCatalogWork.release).is_not(None)
+                )
+            )
+            return [(str(number), str(release)) for number, release in rows.all()]
 
     async def get_actor_name_credits(self, actor_id: int) -> list[NameCredit]:
         """(fork) 库里影片对这位演员的署名 (``aggregate/film_name_credits``), 最近 ``_FILMS`` 部."""

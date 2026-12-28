@@ -1,4 +1,5 @@
-"""(fork) 认再版用的作品索引 (``aggregate/reissue_works.py``): 来源库里存着的全部 avbase 演员页原文, 加库里影片的发行日期与片名.
+"""(fork) 认再版用的作品索引 (``aggregate/reissue_works.py``): 来源库里存着的全部 avbase 演员页原文, 加库里影片的发行日期与片名;
+另查总集编来源库与系列目录里作品的发行日期 (母片常只在这两处).
 
 一个来源库在进程里只解析一遍, 之后只补读新快照的页; 不发请求. 没有来源库 (或没存原文) 时只有库里影片.
 """
@@ -6,10 +7,16 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date
+from pathlib import Path
+
+import structlog
 
 from ..aggregate.reissue_works import WorkIndex
+from ..compilation.store import COMPILATION_DB_NAME, read_release_dates
 from ..crawlers.actor.avbase_credits import WorkRecord
 from ..crawlers.actor.sites.avbase import records_from_page
 from ..db.repository import Repository
@@ -19,6 +26,8 @@ from ..sources.store import SourcesStore
 
 __all__ = ["work_index"]
 
+logger = structlog.get_logger(__name__)
+
 
 @dataclass
 class _Cache:
@@ -27,6 +36,8 @@ class _Cache:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     works: object = None
     """上次并进索引的库里影片列表 (同一个对象就不再并)."""
+    compilations: float = 0
+    """上次读总集编来源库时它的修改时间."""
 
 
 _CACHES: dict[str, _Cache] = {}
@@ -44,7 +55,35 @@ async def work_index(repo: Repository) -> WorkIndex:
                 WorkRecord(number, _day(release), title or "", studio or "") for number, release, title, studio in works
             )
             cache.works = works
+            cache.index.add_dates(_parsed(await repo.get_catalog_releases()))
+        if store is not None:
+            await _read_compilation_dates(cache, Path(store.path).with_name(COMPILATION_DB_NAME))
     return cache.index
+
+
+async def _read_compilation_dates(cache: _Cache, path: Path) -> None:
+    try:
+        changed = max(p.stat().st_mtime for p in (path, path.with_name(f"{path.name}-wal")) if p.exists())
+    except ValueError:  # 还没建
+        return
+    if changed == cache.compilations:
+        return
+    try:
+        rows = await asyncio.to_thread(read_release_dates, path)
+    except sqlite3.Error as error:
+        logger.warning("compilation release dates unreadable", error=str(error))
+        return
+    cache.index.add_dates(_parsed((n, r) for n, r, _ in rows), [n for n, _, solo in rows if solo])
+    cache.compilations = changed
+
+
+def _parsed(rows: Iterable[tuple[str, str]]) -> dict[str, date]:
+    found: dict[str, date] = {}
+    for number, release in rows:
+        day = _day(release)
+        if day is not None and (number not in found or day < found[number]):
+            found[number] = day
+    return found
 
 
 async def _read_pages(cache: _Cache, store: SourcesStore) -> None:
