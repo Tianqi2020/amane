@@ -105,18 +105,27 @@ async def test_merge_with_a_page_the_user_vouched_for_is_only_queued(repo: Repos
 async def test_reverting_the_unmerge_record_puts_the_page_and_record_back(repo: Repository) -> None:
     keep_id, _, review_id = await _seed(repo)
     await _record(repo, keep_id, {"cast_name": GONE})
+    async with repo._write_session() as session:  # 合并后才从对方页面来的一项: 撤回合并时撤下, 还原时放回
+        actor = await session.get(Actor, keep_id)
+        assert actor is not None
+        actor.birthplace = "某地"
+        actor.field_sources = {**actor.field_sources, "birthplace": "wikipedia"}
+        session.add(actor)
+        await session.commit()
     before = await repo.get_actor(keep_id)
     assert before is not None
     assert await repo.reverse_misfiled_merge(review_id, "依据") is not None
     assert await repo.list_actor_identity_records(keep_id) == []
+
+    stripped = await repo.get_actor(keep_id)
+    assert stripped is not None and "wikipedia" not in stripped.raw and stripped.birthplace is None
 
     result = await repo.revert_actor_corrections(f"unmerge-{keep_id}-{review_id}")
     assert (result.done, result.skipped) == (1, [])
     after = await repo.get_actor(keep_id)
     assert after is not None
     assert after.raw["wikipedia"] == before.raw["wikipedia"]
-    assert after.overview == before.overview
-    assert after.provider_ids["fanza"] == "22" and after.provider_ids["twitter"] == "onomai"
+    assert after.birthplace == "某地" and after.field_sources["birthplace"] == "wikipedia"
     [record] = await repo.list_actor_identity_records(keep_id)
     assert record.detail == {"cast_name": GONE}
     assert await repo.mixed_actor_pages(keep_id) == []
