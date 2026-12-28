@@ -32,6 +32,7 @@ async def list_series_shelf(
         offset=offset,
         limit=limit,
     )
+    totals = await repo.series_catalog_totals([row.id for row in rows])
     return SeriesShelfListResponse(
         items=[
             SeriesShelfItem(
@@ -39,6 +40,7 @@ async def list_series_shelf(
                 name=row.name,
                 is_favorite=row.is_favorite,
                 count=row.count,
+                total_works=totals.get(row.id),
                 release_first=row.release_first,
                 release_last=row.release_last,
                 studio=row.studio,

@@ -42,6 +42,12 @@ function stillSrcs(work: SeriesWorkImages): string[] {
   return work.still_urls ?? [];
 }
 
+/** (fork) 查看器里这部作品的图: 封面 (加载失败或没有时不放) + 剧照. */
+export function viewableImages(work: SeriesWorkImages, failed: (src: string) => boolean): string[] {
+  const cover = coverSrc(work);
+  return [...(cover && !failed(cover) ? [cover] : []), ...stillSrcs(work)];
+}
+
 /** 一部作品的取图候选: 封面在前, 剧照按序接在后面. */
 function workCandidates(work: SeriesWorkImages): string[] {
   const cover = coverSrc(work);
@@ -59,6 +65,8 @@ export function SeriesWorkCover({
   alternates = [],
   readOnly = false,
   marks,
+  onOpen,
+  onImageFailed,
 }: {
   work: SeriesWorkImages;
   /** (fork) 海报墙的其它代表作候选: 这部作品的封面与剧照都不是横版时依次换用. */
@@ -67,6 +75,10 @@ export function SeriesWorkCover({
   readOnly?: boolean;
   /** 封面上除剧照张数以外的标记. */
   marks?: CoverMarkContents<"work">;
+  /** (fork) 给了就由调用方开查看器 (「全部作品」要能换作品), 这里不再自带. */
+  onOpen?: () => void;
+  /** (fork) 某张图加载失败 (调用方据此从查看器里去掉失败的封面). */
+  onImageFailed?: (src: string) => void;
 }) {
   const { t } = useTranslation("seriesGaps");
   // 按地址记加载后的宽高比 (失败记 0), 而不是记一个布尔值: 刷新后地址变了 (例如缓存图替换外链) 会重新判.
@@ -81,7 +93,6 @@ export function SeriesWorkCover({
   );
   const shown = landscape ?? candidates.find((src) => (ratios.get(src) ?? 0) > 0);
   const shownRatio = shown === undefined ? undefined : ratios.get(shown);
-  const cover = coverSrc(work);
   const stills = stillSrcs(work);
 
   const placeholder = (
@@ -125,12 +136,14 @@ export function SeriesWorkCover({
           const { naturalWidth, naturalHeight } = e.currentTarget;
           record(shown, naturalHeight > 0 ? naturalWidth / naturalHeight : 0);
         }}
-        onError={() => record(shown, 0)}
+        onError={() => {
+          record(shown, 0);
+          onImageFailed?.(shown);
+        }}
       />
     );
 
-  // 查看器里的图: 封面 (加载失败或没有时不放) + 剧照.
-  const viewable = [...(cover && ratios.get(cover) !== 0 ? [cover] : []), ...stills];
+  const viewable = viewableImages(work, (src) => ratios.get(src) === 0);
   const opens = !readOnly && viewable.length > 0;
   const overlay = (
     <CoverMarks
@@ -154,7 +167,7 @@ export function SeriesWorkCover({
     <>
       <Box pos="relative">
         <UnstyledButton
-          onClick={() => setOpen(true)}
+          onClick={() => (onOpen ? onOpen() : setOpen(true))}
           aria-label={
             stills.length > 0 ? t("showStills", { count: stills.length }) : t("enlargeCover")
           }

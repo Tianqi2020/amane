@@ -86,6 +86,8 @@ class SeriesCatalogItem(BaseModel):
     subscribed_at: datetime | None
     covers: list[SeriesCatalogCover] = []
     """(fork) 代表作候选 (见 ``SeriesCatalogSummary.covers``), 页面按序取第一张横版图; 清单没有正片为空."""
+    latest_covers: list[SeriesCatalogCover] = []
+    """(fork) 关联的本地系列在片库里最新发行的至多 4 部 (新的在前); 有则封面用它们 (满 4 部可拼 2x2), 没有才用 ``covers``."""
     formats: SeriesCatalogFormats
     sources: SeriesCatalogSources
     mgstage_series: str | None

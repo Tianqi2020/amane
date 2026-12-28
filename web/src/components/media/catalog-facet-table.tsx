@@ -43,6 +43,7 @@ import { ShownName } from "@/components/localized-names/shown-name"; // (fork)
 import { InactiveSeriesBadge } from "./inactive-series-badge"; // (fork)
 import classes from "./catalog-facet-table.module.css";
 import { type PageChange } from "@/hooks/use-page-in-range"; // (fork)
+import { countRatio } from "@/lib/series-count";
 
 /**
  * 单行. 收藏切换后列表重新取数, 未变行因 structuralSharing 保持对象引用, memo 后只重绘被点的那行.
@@ -88,7 +89,7 @@ const CatalogFacetRow = memo(function CatalogFacetRow({
         </Link>
       </Table.Td>
       <Table.Td>
-        <Badge variant="light">{facet.count}</Badge>
+        <Badge variant="light">{countRatio(facet.count, facet.series_total)}</Badge>
         <InactiveSeriesBadge inactive={facet.inactive} />
       </Table.Td>
       <Table.Td>

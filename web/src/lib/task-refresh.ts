@@ -8,6 +8,7 @@ import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { listMediaQueryKey, listSeriesCatalogsQueryKey } from "@/client/@tanstack/react-query.gen";
 import type { TaskType } from "@/client/types.gen";
 import { isRecord } from "@/lib/utils";
+import { SERIES_COUNT_QUERY_KEYS } from "@/components/series/series-queries";
 
 /**
  * 完成后不会改变系列总览 / 系列详情的任务类型.
@@ -142,7 +143,11 @@ export function createTaskRefresh(queryClient: QueryClient) {
     { unrelated: MEDIA_UNRELATED_TASK_TYPES, keys: [listMediaQueryKey()] },
     {
       unrelated: SERIES_UNRELATED_TASK_TYPES,
-      keys: [listSeriesCatalogsQueryKey(), [{ _id: "getSeriesCatalogBySeries" }]],
+      keys: [
+        listSeriesCatalogsQueryKey(),
+        [{ _id: "getSeriesCatalogBySeries" }],
+        ...SERIES_COUNT_QUERY_KEYS,
+      ],
     },
   ].map(({ unrelated, keys }) => {
     const items = keys.map((key: QueryKey) => refetcher(queryClient, key));

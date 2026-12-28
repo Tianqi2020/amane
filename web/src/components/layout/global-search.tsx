@@ -260,7 +260,14 @@ function SearchBox({
                           ? t("metadata:search.globalAlias", { name: item.matched_name })
                           : undefined
                       }
-                      aside={t("metadata:search.globalCount", { count: item.count })}
+                      aside={
+                        item.series_total
+                          ? t("metadata:browse.countOfTotal", {
+                              count: item.count,
+                              total: item.series_total,
+                            })
+                          : t("metadata:search.globalCount", { count: item.count })
+                      }
                     />
                   ))}
                 </Combobox.Group>

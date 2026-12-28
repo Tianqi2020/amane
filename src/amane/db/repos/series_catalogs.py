@@ -3,7 +3,7 @@
 import asyncio
 import heapq
 from collections import Counter, defaultdict
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -182,6 +182,29 @@ DEFAULT_VIEW = CatalogView(
 
 COVER_CANDIDATES = 3
 """(fork) 总览海报每个清单给几部代表作候选."""
+
+
+def _views_and_limit(
+    catalogs: Sequence[SeriesCatalog], works: Sequence[SummaryWork]
+) -> tuple[dict[int, CatalogView], Callable[[SummaryWork], bool]]:
+    """(fork) 各清单这次的显示范围, 与「不算正片」的判定. 总览计数与系列部数的总数共用, 保证两处同口径."""
+    ids = [c.id for c in catalogs if c.id is not None]
+    entries: dict[int, list[CatalogEntry]] = {i: [] for i in ids}
+    for work in works:
+        entries[work.catalog_id].append(CatalogEntry(work.number, work.content_id, work.title))
+    limited_by_catalog = {i: other_edition_numbers(n) for i, n in entries.items()}
+
+    def is_limited(work: SummaryWork) -> bool:
+        return (
+            work.kind is not SeriesWorkKind.ORIGINAL
+            or canonical_number(work.number) in limited_by_catalog[work.catalog_id]
+        )
+
+    facts: dict[int, list[tuple[str | None, Mapping[str, bool] | None, bool]]] = {i: [] for i in ids}
+    for work in works:
+        facts[work.catalog_id].append((work.title, work.listed_on, is_limited(work)))
+    views = {c.id: catalog_view(c, facts[c.id]) for c in catalogs if c.id is not None}
+    return views, is_limited
 
 
 @dataclass(frozen=True)
@@ -839,21 +862,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
         def compute():
             rows = _one_row_per_work([(SummaryWork(*record[:-1]), record[-1]) for record in records])
             rows += converted
-            entries: dict[int, list[CatalogEntry]] = {i: [] for i in ids}
-            for work, _status in rows:
-                entries[work.catalog_id].append(CatalogEntry(work.number, work.content_id, work.title))
-            limited_by_catalog = {i: other_edition_numbers(n) for i, n in entries.items()}
-
-            def is_limited(work: SummaryWork) -> bool:
-                return (
-                    work.kind is not SeriesWorkKind.ORIGINAL
-                    or canonical_number(work.number) in limited_by_catalog[work.catalog_id]
-                )
-
-            facts: dict[int, list[tuple[str | None, Mapping[str, bool] | None, bool]]] = {i: [] for i in ids}
-            for work, _status in rows:
-                facts[work.catalog_id].append((work.title, work.listed_on, is_limited(work)))
-            views = {c.id: catalog_view(c, facts[c.id]) for c in catalogs if c.id is not None}
+            views, is_limited = _views_and_limit(catalogs, [work for work, _status in rows])
             counts: dict[int, Counter[SeriesWorkStatus]] = {i: Counter() for i in ids}
             new: Counter[int] = Counter()
             total: Counter[int] = Counter()
@@ -921,6 +930,53 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
         ]
         summaries.sort(key=lambda s: (-s.counts[SeriesWorkStatus.MISSING], s.catalog.name, s.catalog.id))
         return summaries
+
+    async def series_catalog_totals(self, series_ids: Sequence[int]) -> dict[int, int]:
+        """(fork) 本地系列 id → 这个系列在补全页上的作品总数 (「N/X 部」的 X), 与清单计数的 ``total`` 同口径.
+
+        每个本地系列至多关联一张清单 (``SeriesCatalogLink`` 主键是系列 id); 几个本地系列挂同一清单时各自得到同一个总数.
+        没关联清单、清单还没成功刷新过、或清单里没有正片 (总数 0) 的系列不在结果里. 查询按批, 不随系列数逐个查."""
+        ids = list(dict.fromkeys(series_ids))
+        if not ids:
+            return {}
+        links: dict[int, int] = {}
+        catalogs: list[SeriesCatalog] = []
+        records: list[Any] = []
+        unlisted: list[SummaryWork] = []
+        async with self._session() as session:
+            for offset in range(0, len(ids), 500):
+                stmt = (
+                    select(col(SeriesCatalogLink.series_id), col(SeriesCatalogLink.catalog_id))
+                    .join(SeriesCatalog, col(SeriesCatalog.id) == col(SeriesCatalogLink.catalog_id))
+                    .where(
+                        col(SeriesCatalogLink.series_id).in_(ids[offset : offset + 500]),
+                        col(SeriesCatalog.initialized).is_(True) | col(SeriesCatalog.mgstage_initialized).is_(True),
+                    )
+                )
+                found_links = (await session.exec(stmt)).all()
+                links.update({series_id: catalog_id for series_id, catalog_id in found_links if catalog_id is not None})
+            catalog_ids = sorted(set(links.values()))
+            conn = await session.connection()
+            for offset in range(0, len(catalog_ids), 500):
+                chunk = catalog_ids[offset : offset + 500]
+                found = await session.exec(select(SeriesCatalog).where(col(SeriesCatalog.id).in_(chunk)))
+                catalogs += found.all()
+                works = sa_select(*SUMMARY_COLUMNS).where(col(SeriesCatalogWork.catalog_id).in_(chunk))
+                records += (await conn.execute(works)).all()
+                for films in (await unlisted_works(session, chunk)).values():
+                    unlisted += [summary_work(work) for work, _status in films]
+
+        def compute() -> Counter[int]:
+            rows = [SummaryWork(*record) for record in records] + unlisted
+            views, is_limited = _views_and_limit(catalogs, rows)
+            return Counter(
+                work.catalog_id
+                for work in rows
+                if views[work.catalog_id].visible(work.title, work.listed_on) and not is_limited(work)
+            )
+
+        totals = await asyncio.to_thread(compute)
+        return {series_id: totals[catalog_id] for series_id, catalog_id in links.items() if totals[catalog_id]}
 
     async def _alert_rows(self, session: AsyncSession) -> list[tuple[SeriesCatalogWork, str]]:
         """订阅清单里 ``is_new`` 且本地没有 (状态现算为 MISSING) 的作品, 去掉 FANZA 限定版.

@@ -12,6 +12,7 @@ import { FacetFavoriteStar } from "@/components/media/facet-favorite-star";
 import { FilmGroupCheckbox } from "@/components/media/film-selection";
 import { type FilmSelection, usePosterSelection } from "@/hooks/use-film-selection";
 import { fetchAllFilms } from "@/lib/media/fetch-films";
+import { useSeriesCountText } from "@/lib/series-count";
 import { SHELF_PER_ROW, SHELF_ROW_FILM_LIMIT } from "@/lib/series-shelf";
 import { type ShelfEdgeHover, ShelfCarousel } from "./shelf-carousel";
 
@@ -58,6 +59,7 @@ function SeriesShelfRow({
   selection: FilmSelection;
 }) {
   const { t } = useTranslation("metadata");
+  const countText = useSeriesCountText();
   const { ref, seen } = useSeenOnce(PREFETCH_MARGIN);
 
   const films = useQuery({
@@ -93,7 +95,7 @@ function SeriesShelfRow({
           <ShownName kind="series" name={row.name} />
         </Title>
         <Text size="sm" c="dimmed" style={{ whiteSpace: "nowrap" }}>
-          {t("browse.count", { count: row.count })}
+          {countText(row.count, row.total_works)}
           {row.studio ? (
             <>
               {" · "}

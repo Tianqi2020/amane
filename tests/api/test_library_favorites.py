@@ -169,6 +169,7 @@ class TestSeriesShelfHttp:
             "name": "旅の記録",
             "is_favorite": False,
             "count": 2,
+            "total_works": None,
             "release_first": "2023-02-01",
             "release_last": "2025-06-01",
             "studio": "Studio A",

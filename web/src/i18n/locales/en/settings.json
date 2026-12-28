@@ -43,7 +43,7 @@
     "community_cast": "FC2 community records",
     "name_zh": "Chinese names",
     "series_catalog": "Series completion images",
-    "series_shelf": "Library series rows",
+    "series_shelf": "Series display",
     "dependencies": "Checks and updates",
     "undo": "Change history",
     "transcode": "Transcode"
@@ -211,7 +211,7 @@
     "community_cast": "How the actor page's \"FC2 works (community records)\" block behaves. The records come from fan-maintained sites, are for reference only and never go into metadata or NFO",
     "name_zh": "Chinese versions of actor, series, studio and label names (titles optional), for display and NFO only",
     "access": "Which devices can open this service. This computer always can; phones, tablets and other computers on the local network must be in one of the networks below, otherwise opening a page or calling the API is refused. From another device, open this computer's LAN IP and port (for example http://192.168.1.20:5173). With the API token off (the default in development mode), any device in these networks can open the app and change settings",
-    "series_shelf": "In the poster view of the library's Series tab, a row that does not fit flips left and right. Hovering the arrow zones on either side flips right away; the options below are for hovering the leftmost or rightmost movie",
+    "series_shelf": "Series covers and the library's Series tab. In that tab's poster view, a row that does not fit flips left and right. Hovering the arrow zones on either side flips right away; the options below are for hovering the leftmost or rightmost movie",
     "undo": "A copy is kept before films, libraries, actor profiles, comments, feeds and the like are removed; restore them under Logs & data › Change history. This sets how long copies are kept"
   },
   "config": {
@@ -4641,6 +4641,10 @@
       }
     },
     "series_shelf": {
+      "mosaic_cover": {
+        "label": "2×2 series covers",
+        "description": "Build each series cover from its 4 latest releases in a 2×2 grid (posters on the catalog and series completion pages). With fewer than 4 in the library, or when off, the latest one is shown"
+      },
       "edge_hover_flip": {
         "label": "Flip when hovering the end movies",
         "description": "Hovering the leftmost or rightmost movie of a row for a while flips back / forward. Off by default, so a movie you want to look at is not flipped away"

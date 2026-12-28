@@ -35,8 +35,10 @@ async def test_with_cover_lists_one_cover_per_facet_with_posters(client: AsyncCl
             "metadata_id": newer.id,
             "number": "CCC-002",
             "poster_url": "https://img.example/2.jpg",
+            "mosaic_urls": [],
         }
     ]
+    assert [item["series_total"] for item in covered["items"]] == [None, None]  # 没有补全数据
 
 
 @pytest.mark.parametrize(

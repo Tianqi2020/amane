@@ -7,9 +7,12 @@ import { memo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { FacetCoverResponse, FacetKind, FacetResponse } from "@/client/types.gen";
 import { CoverMarks } from "@/components/cover-marks/cover-marks";
+import { CoverMosaic, MOSAIC_SIZE } from "@/components/media/cover-mosaic";
 import { ProxyImage } from "@/components/media/proxy-image";
 import { ShownName } from "@/components/localized-names/shown-name";
+import { useSeriesMosaic } from "@/hooks/use-series-mosaic";
 import { DEFAULT_POSTER_RATIO } from "@/lib/media/poster-image";
+import { useSeriesCountText } from "@/lib/series-count";
 import { proxyImageUrl } from "@/lib/utils";
 
 // 与片库海报墙 (`poster-grid.tsx`) 同一套列数.
@@ -19,14 +22,19 @@ const FacetPosterCard = memo(function FacetPosterCard({
   facet,
   kind,
   cover,
+  mosaic,
 }: {
   facet: FacetResponse;
   kind: FacetKind;
   cover: FacetCoverResponse | undefined;
+  /** 设置打开且是系列分类. */
+  mosaic: boolean;
 }) {
   const { t } = useTranslation("metadata");
   const [errored, setErrored] = useState(false);
+  const countText = useSeriesCountText();
   const url = proxyImageUrl(cover?.poster_url);
+  const tiles = mosaic ? (cover?.mosaic_urls ?? []) : [];
   return (
     <Link
       to="/catalog/$kind/$facetId"
@@ -36,7 +44,9 @@ const FacetPosterCard = memo(function FacetPosterCard({
       <Card padding={0} radius="md" withBorder style={{ overflow: "hidden" }}>
         <Box pos="relative">
           <AspectRatio ratio={DEFAULT_POSTER_RATIO}>
-            {url && !errored ? (
+            {tiles.length >= MOSAIC_SIZE ? (
+              <CoverMosaic urls={tiles} label={cover?.number} />
+            ) : url && !errored ? (
               <ProxyImage
                 src={url}
                 alt={cover?.number}
@@ -56,7 +66,7 @@ const FacetPosterCard = memo(function FacetPosterCard({
             marks={{
               favorite: facet.is_favorite && { label: t("favorite.filterYes") },
               films: {
-                label: `${t("browse.count", { count: facet.count })}${
+                label: `${countText(facet.count, facet.series_total)}${
                   facet.inactive ? ` · ${t("browse.inactiveSeries")}` : ""
                 }`,
               },
@@ -86,6 +96,7 @@ export function CatalogFacetPosterGrid({
   loading: boolean;
 }) {
   const { t } = useTranslation("common");
+  const mosaicOn = useSeriesMosaic();
   if (loading) {
     return (
       <SimpleGrid cols={GRID_COLS} spacing="md">
@@ -111,7 +122,13 @@ export function CatalogFacetPosterGrid({
   return (
     <SimpleGrid cols={GRID_COLS} spacing="md">
       {items.map((facet) => (
-        <FacetPosterCard key={facet.id} facet={facet} kind={kind} cover={coverOf.get(facet.id)} />
+        <FacetPosterCard
+          key={facet.id}
+          facet={facet}
+          kind={kind}
+          cover={coverOf.get(facet.id)}
+          mosaic={kind === "series" && mosaicOn}
+        />
       ))}
     </SimpleGrid>
   );

@@ -144,7 +144,7 @@ class SeriesShelfRepoMixin(RepositoryMixinBase):
                 col(Metadata.number).label("number"),
                 latest_rank.label("rank"),
             )
-            .where(col(Metadata.series).in_(names))
+            .where(col(Metadata.series).in_(names), metadata_not_discarded())  # (fork) 与部数同口径
             .subquery()
         )
         studio_rows = (await session.exec(select(studios.c.name, studios.c.studio).where(studios.c.rank == 1))).all()

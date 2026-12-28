@@ -3990,8 +3990,12 @@ class AccessConfig(SettingsModel):
 
 
 class SeriesShelfConfig(SettingsModel):
-    """(fork) 片库「系列」页签海报模式: 每个系列一行, 放不下时左右翻. 只由前端读取."""
+    """(fork) 系列的显示: 片库「系列」页签海报模式 (每个系列一行, 放不下时左右翻) 与系列封面. 只由前端读取."""
 
+    mosaic_cover: bool = Field(
+        default=True,
+        description="系列封面用最新 4 部拼成 2x2 (分类页与系列补全的海报); 不足 4 部或关闭时显示最新一部",
+    )
     edge_hover_flip: bool = Field(
         default=False,
         description="鼠标停在一行最左或最右那部影片上一段时间后自动往前 / 往后翻; 关闭时只有两边的箭头区能翻",

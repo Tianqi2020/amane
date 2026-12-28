@@ -59,15 +59,21 @@ logger = structlog.get_logger()
 router = APIRouter(prefix="/facets", tags=["facets"])
 
 
-def _facet_response(item: FacetItem) -> FacetResponse:
+def _facet_response(item: FacetItem, series_total: int | None = None) -> FacetResponse:
     return FacetResponse(
         id=item.id,
         name=item.name,
         count=item.count,
+        series_total=series_total,  # (fork)
         is_favorite=item.is_favorite,
         inactive=item.inactive,
         matched_name=item.matched_name,
     )
+
+
+async def _series_totals(repo: RepoDep, kind: FacetKind, ids: list[int]) -> dict[int, int]:
+    """(fork) 只有系列分类有补全总数."""
+    return await repo.series_catalog_totals(ids) if kind is FacetKind.SERIES else {}
 
 
 @router.post("/user_tag")
@@ -152,8 +158,9 @@ async def list_facets(
     items, total = await repo.list_facets(
         kind, search=search, favorite=favorite, offset=offset, limit=limit, sort_by=sort_by, order=order
     )
+    totals = await _series_totals(repo, kind, [i.id for i in items])  # (fork)
     return FacetListResponse(
-        items=[_facet_response(i) for i in items],
+        items=[_facet_response(i, totals.get(i.id)) for i in items],
         total=total,
         covers=await facet_covers(repo, kind, [i.id for i in items]) if with_cover else None,  # (fork) 海报模式
     )
@@ -348,7 +355,7 @@ async def get_facet(kind: FacetKind, facet_id: int, repo: RepoDep) -> FacetRespo
     item = await repo.get_facet(kind, facet_id)
     if item is None:
         raise HTTPException(status_code=404, detail="分类不存在")
-    return _facet_response(item)
+    return _facet_response(item, (await _series_totals(repo, kind, [item.id])).get(item.id))
 
 
 @router.post("/{kind}/merge")

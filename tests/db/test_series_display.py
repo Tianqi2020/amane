@@ -1,0 +1,93 @@
+"""(fork) 系列部数「N/X」的总数与系列封面的最新 4 部."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import pytest
+
+from amane.config.manager import SeriesShelfConfig
+from amane.crawlers.models import SeriesWork
+from amane.db.discard import DiscardRecord
+from amane.db.models import FacetKind, SortOrder
+from amane.db.repos import SeriesShelfSort
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+
+
+async def _series_id(repo: Repository, name: str) -> int:
+    items, _ = await repo.list_facets(FacetKind.SERIES, search=name, limit=50)
+    return next(item.id for item in items if item.name == name)
+
+
+async def _link(repo: Repository, name: str, dmm_id: str) -> int:
+    catalog = await repo.link_series_catalog(await _series_id(repo, name), dmm_id, name)
+    assert catalog.id is not None
+    return catalog.id
+
+
+def test_mosaic_cover_is_on_by_default() -> None:
+    assert SeriesShelfConfig().mosaic_cover is True
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_totals_match_the_completion_page(repo: Repository) -> None:
+    for number, series in (("A-1", "甲"), ("B-1", "乙"), ("C-1", "丙"), ("D-1", "丁")):
+        await repo.upsert_metadata(number, series=series)
+    shared = await _link(repo, "甲", "100")
+    assert await _link(repo, "乙", "100") == shared  # 两个本地系列挂同一张清单
+    await _link(repo, "丙", "200")  # 关联了但还没刷新过
+    works = [SeriesWork(number=n, title=f"标题 {n}", release="2026-01-01") for n in ("A-1", "A-2", "A-3")]
+    # 限定版不计入总数
+    await repo.apply_series_works(shared, [*works, SeriesWork(number="TKA-2", title="限定版", release="2026-01-01")])
+    ids = [await _series_id(repo, name) for name in ("甲", "乙", "丙", "丁")]
+
+    totals = await repo.series_catalog_totals(ids)
+
+    [summary] = [s for s in await repo.list_series_catalog_summaries() if s.catalog.id == shared]
+    assert summary.total >= 3
+    assert totals == {ids[0]: summary.total, ids[1]: summary.total}
+    assert await repo.series_catalog_totals([]) == {}
+
+
+async def _film(repo: Repository, number: str, release: str, *, series: str = "甲", variant: str = "") -> int:
+    film = await repo.upsert_metadata(
+        number,
+        variant=variant,
+        series=series,
+        release=release,
+        poster_urls=[f"https://img.example/{number}{variant}.jpg"],
+    )
+    assert film.id is not None
+    return film.id
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_mosaic_takes_the_four_latest_kept_films(repo: Repository) -> None:
+    for year in range(2020, 2024):
+        await _film(repo, f"M-{year}", f"{year}-01-01")
+    await _film(repo, "M-2023", "2023-01-01", variant="2009")  # 同号兄弟条目只占一格
+    gone = await _film(repo, "M-2030", "2030-01-01")
+    await repo.apply_metadata_discard(gone, DiscardRecord(), [])
+    series_id = await _series_id(repo, "甲")
+
+    cover = (await repo.facet_covers(FacetKind.SERIES, [series_id]))[series_id]
+
+    assert [url.rsplit("/", 1)[1][:6] for url in cover.mosaic_urls] == ["M-2023", "M-2022", "M-2021", "M-2020"]
+    assert cover.poster_url == cover.mosaic_urls[0]
+    films = (await repo.latest_series_films(["甲"]))["甲"]
+    assert [film.number for film in films] == ["M-2023", "M-2022", "M-2021", "M-2020"]
+    (row,), _ = await repo.series_shelf(sort_by=SeriesShelfSort.NAME, order=SortOrder.ASC)
+    assert row.latest_number == "M-2023"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_fewer_than_four_films_keeps_the_latest_one(repo: Repository) -> None:
+    for year in range(2020, 2023):
+        await _film(repo, f"M-{year}", f"{year}-01-01")
+    series_id = await _series_id(repo, "甲")
+
+    cover = (await repo.facet_covers(FacetKind.SERIES, [series_id]))[series_id]
+
+    assert (cover.number, cover.mosaic_urls) == ("M-2022", ())
