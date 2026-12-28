@@ -479,7 +479,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/api/test_javlibrary_sync.py::test_run_refused_while_disabled",
     ),
     "javlibrary_sync.include_deleted": (
-        "tests/javlibrary_sync/test_executor.py::test_deleted_films_follow_the_setting",
+        "tests/javlibrary_sync/test_executor.py::test_nothing_is_written_without_a_decision_and_the_account_is_stored",
     ),
     "javlibrary_sync.interval_min_s": (
         "tests/javlibrary_sync/test_executor.py::test_intervals_between_films_and_between_list_pages",

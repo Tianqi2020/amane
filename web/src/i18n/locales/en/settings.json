@@ -3861,7 +3861,7 @@
       },
       "include_deleted": {
         "label": "Films deleted from the library",
-        "description": "Include / Exclude / undecided (set in the panel above)"
+        "description": "No longer used"
       },
       "interval_min_s": {
         "label": "Write interval, lower bound (s)",
@@ -5019,44 +5019,126 @@
   "javlibrarySync": {
     "enabled": {
       "label": "Enable JavLibrary sync",
-      "description": "Off: nothing is read from or written to JavLibrary, including the schedule"
-    },
-    "undecided": {
-      "title": "Decide what to do with deleted films",
-      "body_one": "{{count}} film was removed from the library. Choose below whether its marks are removed from the account; until then deletions are left alone",
-      "body_other": "{{count}} films were removed from the library. Choose below whether their marks are removed from the account; until then deletions are left alone"
-    },
-    "includeDeleted": {
-      "label": "Films deleted from the library",
-      "description": "Deleted (not discarded) films: Include = remove the Owned / Watched marks we set; Exclude = leave them on the account",
-      "include": "Include",
-      "exclude": "Exclude"
+      "description": "When off, JavLibrary is neither read nor written, and the scheduled sync does not run"
     },
     "runNow": "Sync now",
     "running": "Syncing...",
-    "submitted": "JavLibrary sync queued",
-    "summary": "Pending: {{add}} to add, {{remove}} to remove; Wanted list: {{wanted}}",
+    "submitted": "JavLibrary sync submitted",
+    "readEmby": "Read playback history from Emby",
+    "embySubmitted": "Emby playback read submitted",
+    "embyOff": "No media server is enabled (Settings, Media server)",
+    "counts": "Differences to review {{diffs}}, waiting to be written {{pending}}, wanted on the account {{wanted}}",
+    "neverRead": "The account has not been read yet: click \"Sync now\" or wait for the schedule, then differences are listed here",
+    "readAt": "Account lists read at {{time}}",
     "writeLocked": {
       "title": "Writing is unavailable",
-      "body": "Write parameters are not verified yet: sync only reads the lists, stores the wanted list and computes the to-do; nothing is written to the account"
+      "body": "The write parameters are still unverified: lists are read and differences listed, nothing is written to the account"
     },
     "testMode": {
       "title": "Test mode is on",
-      "body": "Writes to an external account are not recorded by test mode and cannot be restored in one click; sync still runs"
+      "body": "Writes to the external account are not recorded by test mode and cannot be reverted; the sync still runs"
     },
     "alert": {
       "title": "The last sync was stopped"
     },
-    "deleteSpike": {
-      "title": "Unusually many deleted films to undo",
-      "body_one": "{{count}} deleted film would be undone this time, above the safety limit (20 films or 5% of the ledger). Confirm the batch and the next sync will handle it",
-      "body_other": "{{count}} deleted films would be undone this time, above the safety limit (20 films or 5% of the ledger). Confirm the batch and the next sync will handle it",
-      "confirm": "Confirm this batch"
-    },
     "lastRun": "Last run: {{status}}, added {{added}}, removed {{removed}}, failed {{failed}}",
     "lastFailed": "Last run failed: {{error}}",
-    "deletedTotal_one": "{{count}} film deleted from the library",
-    "deletedTotal_other": "{{count}} films deleted from the library"
+    "lastEmby": "Last Emby read: {{watched}} films with playback, {{unrecognized}} items without a recognizable number, {{removed}} cleared",
+    "lastEmbyFailed": "The last Emby read failed",
+    "diffs": {
+      "title": "Differences between the account and this library",
+      "hint": "Differences are only listed; nothing is written automatically. The account side is the last list read",
+      "all": "All",
+      "empty": "No differences to review",
+      "includeSkipped": "Show ignored",
+      "skipped": "Ignored",
+      "export": "Export CSV",
+      "history": "Decision history",
+      "columns": {
+        "number": "Number",
+        "category": "Type",
+        "title": "Title",
+        "local": "Local",
+        "cloud": "Account",
+        "notes": "Notes"
+      },
+      "category": {
+        "owned_local_only": "Owned here, not on account",
+        "owned_cloud_only": "Owned on account, not here",
+        "watched_local_only": "Watched here, not on account",
+        "watched_cloud_only": "Watched on account, not here",
+        "wanted_cloud_only": "Wanted on account, not here",
+        "wanted_local_only": "Wanted here, not on account",
+        "wanted_cloud_owned": "Wanted on account, owned here"
+      },
+      "marks": {
+        "owned": "Owned",
+        "watched": "Watched",
+        "wanted": "Wanted",
+        "none": "None"
+      },
+      "note": {
+        "metadata_only": "Metadata only",
+        "discarded": "Discarded",
+        "pack_uploaded": "Discard pack on 115",
+        "deleted_marked": "Deleted film",
+        "ledger_written": "Marked by this app"
+      },
+      "selectPage": "Select this page",
+      "selectRow": "Select {{number}}",
+      "scope": {
+        "label": "Apply to",
+        "selected": "Selection",
+        "category": "Whole type",
+        "all": "All differences"
+      },
+      "action": {
+        "to_cloud": "Sync local to account",
+        "to_local": "Sync account to local",
+        "want": "Add to local wanted",
+        "ignore": "Ignore",
+        "ownedUnmark": "Remove owned mark",
+        "choose": "Handle account-only owned..."
+      },
+      "choose": {
+        "title": "Owned on the account, not in this library",
+        "body": "Pick one; it applies to the scope chosen above",
+        "to_cloud": "Remove the owned mark from the account (do not add to wanted)",
+        "want": "Add to local wanted and pre-scrape (keep the account's owned mark)",
+        "ignore": "Skip (not asked again until cleared from the history)",
+        "confirm": "OK"
+      },
+      "done": "Recorded {{recorded}}, of which {{pending}} will be written on the next sync",
+      "notApplicable_one": "{{count}} did not fit this action and was not recorded",
+      "notApplicable_other": "{{count}} did not fit this action and were not recorded",
+      "selected_one": "{{count}} selected",
+      "selected_other": "{{count}} selected"
+    },
+    "history": {
+      "title": "Decision history",
+      "hint": "Clearing a record means you are asked again; clearing a pending one cancels it. Actions already taken are not reverted",
+      "group": {
+        "movie": "By film",
+        "batch": "By batch",
+        "day": "By day"
+      },
+      "status": {
+        "pending": "Pending",
+        "done": "Done",
+        "failed": "Not written",
+        "skipped": "Ignored"
+      },
+      "onlyPending": "Pending only",
+      "empty": "No records",
+      "selectGroup": "Select {{key}}",
+      "clearSelected": "Clear selected",
+      "selectAll": "All",
+      "clearAll": "Clear all",
+      "cleared_one": "Cleared {{count}} record",
+      "cleared_other": "Cleared {{count}} records",
+      "groupCount_one": "{{count}} record",
+      "groupCount_other": "{{count}} records"
+    }
   },
   "transcodeProfile": {
     "missing": "There is no profile called {{name}} any more (renamed or removed). Pick another one"

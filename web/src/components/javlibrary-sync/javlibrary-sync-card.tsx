@@ -1,15 +1,16 @@
 import { Alert, Button, Group, Stack, Switch, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  confirmDeletesMutation,
   getConfigQueryKey,
+  javlibraryDiffsQueryKey,
   javlibrarySyncStatusOptions,
   javlibrarySyncStatusQueryKey,
   listTasksQueryKey,
+  readEmbyWatchedMutation,
   runJavlibrarySyncMutation,
-  setIncludeDeletedMutation,
   updateConfigMutation,
 } from "@/client/@tanstack/react-query.gen";
 import { extractErrorMessage } from "@/lib/api-error";
@@ -20,10 +21,9 @@ const ALERT_STOPS = new Set([
   "site_blocked",
   "too_many_failures",
   "write_unverified",
-  "delete_spike",
 ]);
 
-/** 「下载」页「JavLibrary 同步」分页顶部 (由 javlibrary-sync-panel.tsx 放置; 设置页那一页只留指引): 总开关、删掉的片怎么处理、立即同步与当前状态. */
+/** 「下载」页「JavLibrary 同步」分页顶部 (由 javlibrary-sync-panel.tsx 放置): 总开关、立即同步、读 Emby 与当前状态. */
 export function JavlibrarySyncCard() {
   const { t } = useTranslation(["settings", "common", "tasks"]);
   const queryClient = useQueryClient();
@@ -37,6 +37,11 @@ export function JavlibrarySyncCard() {
     void queryClient.invalidateQueries({ queryKey: javlibrarySyncStatusQueryKey() });
     void queryClient.invalidateQueries({ queryKey: listTasksQueryKey() });
   };
+  // 任务跑完后差异跟着变.
+  const finished = `${data?.last_run?.finished_at ?? ""}|${data?.last_emby?.finished_at ?? ""}`;
+  useEffect(() => {
+    void queryClient.invalidateQueries({ queryKey: javlibraryDiffsQueryKey() });
+  }, [finished, queryClient]);
   const onError = (err: unknown) =>
     notifications.show({
       message: extractErrorMessage(err, t("common:toast.operationFailed")),
@@ -50,8 +55,6 @@ export function JavlibrarySyncCard() {
     },
     onError,
   });
-  const decide = useMutation({ ...setIncludeDeletedMutation(), onSuccess: refresh, onError });
-  const confirmDeletes = useMutation({ ...confirmDeletesMutation(), onSuccess: refresh, onError });
   const run = useMutation({
     ...runJavlibrarySyncMutation(),
     onSuccess: () => {
@@ -60,9 +63,16 @@ export function JavlibrarySyncCard() {
     },
     onError,
   });
-  // (fork) 一部都没删时没有要决定的事
-  const undecided = data !== undefined && data.include_deleted === null && data.deleted_pending > 0;
+  const emby = useMutation({
+    ...readEmbyWatchedMutation(),
+    onSuccess: () => {
+      notifications.show({ color: "blue", message: t("javlibrarySync.embySubmitted") });
+      refresh();
+    },
+    onError,
+  });
   const last = data?.last_run;
+  const lastEmby = data?.last_emby;
   const stopped = last?.result?.stopped ?? undefined;
   return (
     <Stack gap="xs" mb="md">
@@ -90,68 +100,6 @@ export function JavlibrarySyncCard() {
           {t(`tasks:result.javlibrarySync.stopped.${stopped}` as never)}
         </Alert>
       )}
-      {data !== undefined && data.delete_spike > 0 && (
-        <Alert
-          color="yellow"
-          variant="filled"
-          autoContrast
-          title={t("javlibrarySync.deleteSpike.title")}
-        >
-          <Stack gap="xs">
-            <Text size="sm">
-              {t("javlibrarySync.deleteSpike.body", { count: data.delete_spike })}
-            </Text>
-            <Group>
-              <Button
-                size="xs"
-                color="dark"
-                loading={confirmDeletes.isPending}
-                onClick={() => confirmDeletes.mutate({})}
-              >
-                {t("javlibrarySync.deleteSpike.confirm")}
-              </Button>
-            </Group>
-          </Stack>
-        </Alert>
-      )}
-      {undecided && (
-        <Alert
-          color="yellow"
-          variant="filled"
-          autoContrast
-          title={t("javlibrarySync.undecided.title")}
-        >
-          {t("javlibrarySync.undecided.body", { count: data.deleted_pending })}
-        </Alert>
-      )}
-      <Stack gap={4}>
-        <Text size="sm" fw={500}>
-          {t("javlibrarySync.includeDeleted.label")}
-        </Text>
-        <Text size="xs" c="dimmed">
-          {t("javlibrarySync.includeDeleted.description")}
-        </Text>
-        <Group gap="xs">
-          <Button
-            size="xs"
-            variant={data?.include_deleted === true ? "filled" : "default"}
-            loading={decide.isPending && decide.variables?.body.value === true}
-            disabled={decide.isPending}
-            onClick={() => decide.mutate({ body: { value: true } })}
-          >
-            {t("javlibrarySync.includeDeleted.include")}
-          </Button>
-          <Button
-            size="xs"
-            variant={data?.include_deleted === false ? "filled" : "default"}
-            loading={decide.isPending && decide.variables?.body.value === false}
-            disabled={decide.isPending}
-            onClick={() => decide.mutate({ body: { value: false } })}
-          >
-            {t("javlibrarySync.includeDeleted.exclude")}
-          </Button>
-        </Group>
-      </Stack>
       <Group gap="xs">
         <Button
           size="xs"
@@ -161,21 +109,30 @@ export function JavlibrarySyncCard() {
         >
           {data?.running ? t("javlibrarySync.running") : t("javlibrarySync.runNow")}
         </Button>
+        <Button
+          size="xs"
+          variant="default"
+          loading={emby.isPending}
+          disabled={data === undefined || !data.emby_configured || data.running}
+          onClick={() => emby.mutate({})}
+        >
+          {t("javlibrarySync.readEmby")}
+        </Button>
       </Group>
       {data && (
         <Stack gap={2}>
+          {!data.emby_configured && (
+            <Text size="xs" c="dimmed">
+              {t("javlibrarySync.embyOff")}
+            </Text>
+          )}
           <Text size="xs" c="dimmed">
-            {t("javlibrarySync.summary", {
-              add: data.pending_add,
-              remove: data.pending_remove,
+            {t("javlibrarySync.counts", {
+              diffs: data.diff_total,
+              pending: data.pending_total,
               wanted: data.wanted_count,
             })}
           </Text>
-          {data.include_deleted !== null && data.deleted_total > 0 && (
-            <Text size="xs" c="dimmed">
-              {t("javlibrarySync.deletedTotal", { count: data.deleted_total })}
-            </Text>
-          )}
           {last && (
             <Text size="xs" c={last.error ? "red" : "dimmed"}>
               {last.error
@@ -186,6 +143,20 @@ export function JavlibrarySyncCard() {
                     removed: last.result?.removed ?? 0,
                     failed: last.result?.failed ?? 0,
                   })}
+            </Text>
+          )}
+          {lastEmby?.error && (
+            <Text size="xs" c="red">
+              {lastEmby.error}
+            </Text>
+          )}
+          {lastEmby?.result?.emby_status === "ok" && (
+            <Text size="xs" c="dimmed">
+              {t("javlibrarySync.lastEmby", {
+                watched: lastEmby.result.emby_watched ?? 0,
+                unrecognized: lastEmby.result.emby_unrecognized ?? 0,
+                removed: lastEmby.result.emby_removed ?? 0,
+              })}
             </Text>
           )}
         </Stack>

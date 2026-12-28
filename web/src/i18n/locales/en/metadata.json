@@ -1406,7 +1406,8 @@
     "noSeries": "No series",
     "noFavoriteSeries": "No favorite series yet. Star a series row or series page to add one.",
     "noFavoriteMovies": "No favorite movies yet. Star a movie on its page to add one.",
-    "noFavoriteActors": "No favorite actors yet. Star an actor on their page to add one."
+    "noFavoriteActors": "No favorite actors yet. Star an actor on their page to add one.",
+    "wantedToggle": "Wanted"
   },
   "detailTabs": {
     "sources": "Contains",
@@ -1494,5 +1495,10 @@
       "file": "Local file",
       "archive": "Web archive"
     }
+  },
+  "wanted": {
+    "add": "Want",
+    "remove": "Remove from wanted",
+    "owned": "Owned"
   }
 }

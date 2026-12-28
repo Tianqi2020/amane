@@ -4195,7 +4195,7 @@ class SeriesCatalogConfig(SettingsModel):
 
 
 class JavlibrarySyncConfig(SettingsModel):
-    """(fork) JavLibrary 状态同步: 把片库里的片标成账号上的「已拥有」「看过了」, 并读取「我想要」清单."""
+    """(fork) JavLibrary 状态同步: 读账号的三份清单, 与本地对出差异, 按用户的决定写账号."""
 
     enabled: bool = Field(
         default=False,
@@ -4204,11 +4204,8 @@ class JavlibrarySyncConfig(SettingsModel):
     )
     include_deleted: bool | None = Field(
         default=None,
-        json_schema_extra={"x-hidden": True},  # 在「JavLibrary 同步」面板里用专门的选择控件改, 不进通用表单
-        description=(
-            "片库里删掉 (彻底不在库里, 不是弃置) 的片: 真 = 撤掉账号上我们标过的「已拥有」「看过了」; 假 = 不动. "
-            "未决定 (空) 时同步不处理删除, 只在结果里报待决定的数量"
-        ),
+        json_schema_extra={"x-hidden": True},
+        description="已停用 (账号写入改为逐条审批差异, 用户 12-28); 保留只为读旧配置",
     )
     interval_min_s: int = Field(default=15, ge=5, le=3600, description="写入时每部片之间间隔的下限 (秒, 随机取值)")
     interval_max_s: int = Field(default=30, ge=5, le=3600, description="写入时每部片之间间隔的上限 (秒, 随机取值)")

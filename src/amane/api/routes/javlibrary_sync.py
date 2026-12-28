@@ -1,33 +1,45 @@
-"""JavLibrary 状态同步 (fork): 状态、手动触发、「删掉的片」设置、想要清单."""
+"""JavLibrary 状态同步 (fork): 状态、手动触发、差异与决定、决定历史、读 Emby 播放记录、想要清单."""
 
-import asyncio
-import math
+import csv
+import io
+from collections.abc import Sequence
+from datetime import datetime, timedelta
 from typing import Annotated
 
 import structlog
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 
 from ...crawlers.registry import registry
 from ...db import TaskStatus
 from ...db.models import TaskType
-from ...db.repos import LedgerEntry
+from ...db.repos import DecisionRow
+from ...db.repos.javlibrary_diff import DECISION_PENDING
+from ...downloads.service import DownloadService
 from ...handlers import JavlibrarySyncPayload, JavlibrarySyncResult
 from ...javlibrary_sync import gateway as sync_gateway
 from ...javlibrary_sync.codes import fold_key
-from ...javlibrary_sync.evidence import deleted_numbers
-from ...javlibrary_sync.executor import DELETE_SPIKE_MIN, DELETE_SPIKE_RATIO
-from ...javlibrary_sync.plan import FilmStatus, LedgerMarks, Plan, plan_actions
+from ...javlibrary_sync.diffs import ALLOWED, DiffAction, DiffCategory, Marks
+from ...javlibrary_sync.review import DiffRow, decide, review
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
-from ..deps import ConfigDep, RepoDep, RuntimeDep
+from ..deps import ConfigDep, RepoDep
 from ..models.javlibrary_sync import (
-    IncludeDeletedRequest,
+    DecisionGroup,
+    DecisionHistoryResponse,
+    DecisionItem,
+    DecisionRequest,
+    DecisionResponse,
+    DiffItem,
+    DiffListResponse,
+    HistoryDeleteRequest,
+    HistoryDeleteResponse,
+    HistoryGroupBy,
     JavlibrarySyncLastRun,
     JavlibrarySyncRunResponse,
     JavlibrarySyncStatus,
+    MarkFlags,
     WantedItem,
     WantedListResponse,
 )
-from .config import save_config_patch
 
 logger = structlog.get_logger()
 
@@ -35,6 +47,23 @@ router = APIRouter(prefix="/javlibrary-sync", tags=["javlibrary-sync"])
 
 SITE = "javlibrary"
 _ACTIVE = (TaskStatus.QUEUED, TaskStatus.RUNNING)
+
+_CATEGORY_LABELS = {
+    DiffCategory.OWNED_LOCAL_ONLY: "本地拥有、账号没标",
+    DiffCategory.OWNED_CLOUD_ONLY: "账号标了拥有、本地没有",
+    DiffCategory.WATCHED_LOCAL_ONLY: "本地看过、账号没标",
+    DiffCategory.WATCHED_CLOUD_ONLY: "账号标了看过、本地没有记录",
+    DiffCategory.WANTED_CLOUD_ONLY: "账号想要、本地没加",
+    DiffCategory.WANTED_LOCAL_ONLY: "本地想要、账号没标",
+    DiffCategory.WANTED_CLOUD_OWNED: "账号想要、本地已拥有",
+}
+_NOTE_LABELS = {
+    "metadata_only": "库里只有资料",
+    "discarded": "已弃置",
+    "pack_uploaded": "弃置包已传 115",
+    "deleted_marked": "删过的片 (有删除归档)",
+    "ledger_written": "以前由本软件标过",
+}
 
 
 def _base_url(config: ConfigDep) -> str:
@@ -45,69 +74,60 @@ def _base_url(config: ConfigDep) -> str:
     return cls.profile().base_url.rstrip("/") if cls is not None else "https://www.javlibrary.com"
 
 
-async def _plan(repo: RepoDep, include_deleted: bool | None) -> tuple[Plan, dict[str, LedgerEntry]]:
-    """按「账本里我们最后写入的状态」代替账号现状估算动作 (不联网); 删掉的片的归档只在确有候选时才读."""
-    view = await repo.javlibrary_library_view()
-    ledger = await repo.javlibrary_ledger()
-    in_library = {fold_key(key) for key in view.films}
-    candidates = [key for key in ledger if fold_key(key) not in in_library]
-    evidence = await asyncio.to_thread(deleted_numbers) if candidates else set()
-    plan = plan_actions(
-        view.films,
-        {key: LedgerMarks(row.owned, row.watched) for key, row in ledger.items()},
-        [key for key, row in ledger.items() if row.owned],
-        [key for key, row in ledger.items() if row.watched],
-        include_deleted,
-        evidence,
-    )
-    return plan, ledger
-
-
-def _spiking(plan: Plan, ledger: dict[str, LedgerEntry]) -> set[str]:
-    deleting = {a.number for a in plan.actions if a.status is FilmStatus.DELETED}
-    limit = max(DELETE_SPIKE_MIN, math.ceil(len(ledger) * DELETE_SPIKE_RATIO))
-    if len(deleting) <= limit or all(ledger[key].delete_confirmed for key in deleting if key in ledger):
-        return set()
-    return deleting
-
-
-async def _status(repo: RepoDep, config: ConfigDep) -> JavlibrarySyncStatus:
-    cfg = config.hot.javlibrary_sync
-    plan, ledger = await _plan(repo, cfg.include_deleted)
-    active = await repo.find_tasks(statuses=_ACTIVE, task_types=[TaskType.JAVLIBRARY_SYNC])
-    latest = await repo.list_tasks(task_types=[TaskType.JAVLIBRARY_SYNC], limit=1)
-    last_run: JavlibrarySyncLastRun | None = None
-    task = latest[0] if latest else None
-    if task is not None and task.id is not None:
-        result = JavlibrarySyncResult.model_validate(task.result) if task.result else None
-        last_run = JavlibrarySyncLastRun(
+async def _last_runs(repo: RepoDep) -> tuple[JavlibrarySyncLastRun | None, JavlibrarySyncLastRun | None]:
+    """(最近一次同步, 最近一次单独读 Emby)."""
+    sync: JavlibrarySyncLastRun | None = None
+    emby: JavlibrarySyncLastRun | None = None
+    for task in await repo.list_tasks(task_types=[TaskType.JAVLIBRARY_SYNC], limit=20):
+        if task.id is None:
+            continue
+        run = JavlibrarySyncLastRun(
             task_id=task.id,
             status=task.status,
             finished_at=task.finished_at,
             error=task.error,
-            result=result,
+            result=JavlibrarySyncResult.model_validate(task.result) if task.result else None,
         )
-    return JavlibrarySyncStatus(
-        enabled=cfg.enabled,
-        include_deleted=cfg.include_deleted,
-        cron=cfg.cron,
-        running=bool(active),
-        write_locked=not sync_gateway.FAVORITE_TYPE_VERIFIED,
-        test_mode=config.hot.test_mode.enabled,
-        delete_spike=len(_spiking(plan, ledger)),
-        ledger_total=len(ledger),
-        pending_add=sum(1 for a in plan.actions if a.add),
-        pending_remove=sum(1 for a in plan.actions if not a.add),
-        deleted_total=plan.deleted_total,
-        deleted_pending=plan.deleted_pending,
-        wanted_count=await repo.javlibrary_wanted_count(),
-        last_run=last_run,
-    )
+        if task.payload.get("emby_only"):
+            emby = emby or run
+        else:
+            sync = sync or run
+    return sync, emby
 
 
 @router.get("/status")
 async def javlibrary_sync_status(repo: RepoDep, config: ConfigDep) -> JavlibrarySyncStatus:
-    return await _status(repo, config)
+    cfg = config.hot.javlibrary_sync
+    active = await repo.find_tasks(statuses=_ACTIVE, task_types=[TaskType.JAVLIBRARY_SYNC])
+    found = await review(repo)
+    last_run, last_emby = await _last_runs(repo)
+    return JavlibrarySyncStatus(
+        enabled=cfg.enabled,
+        cron=cfg.cron,
+        running=bool(active),
+        write_locked=not sync_gateway.FAVORITE_TYPE_VERIFIED,
+        test_mode=config.hot.test_mode.enabled,
+        ledger_total=len(await repo.javlibrary_ledger()),
+        wanted_count=await repo.javlibrary_wanted_count(),
+        cloud_read_at=found.read_at,
+        emby_configured=config.hot.media_server.enabled,
+        diff_total=len(found.rows),
+        pending_total=len(await repo.javlibrary_decisions([DECISION_PENDING])),
+        last_run=last_run,
+        last_emby=last_emby,
+    )
+
+
+async def _submit(repo: RepoDep, config: ConfigDep, payload: JavlibrarySyncPayload) -> JavlibrarySyncRunResponse:
+    task = await repo.create_task_if_none_active(
+        TaskType.JAVLIBRARY_SYNC,
+        payload,
+        priority=interactive_priority(config.hot, TaskType.JAVLIBRARY_SYNC),  # (fork) 交互任务提档
+    )
+    if task is None or task.id is None:
+        raise HTTPException(status_code=409, detail="已有同步任务在排队或运行")
+    logger.info("javlibrary sync submitted", task_id=task.id, emby_only=payload.emby_only)
+    return JavlibrarySyncRunResponse(task_id=task.id)
 
 
 @router.post("/run", status_code=202)
@@ -115,37 +135,203 @@ async def run_javlibrary_sync(repo: RepoDep, config: ConfigDep) -> JavlibrarySyn
     """立即同步. 总开关关着 409; 已有同步任务在排队或运行时 409."""
     if not config.hot.javlibrary_sync.enabled:
         raise HTTPException(status_code=409, detail="JavLibrary 同步未启用")
-    task = await repo.create_task_if_none_active(
-        TaskType.JAVLIBRARY_SYNC,
-        JavlibrarySyncPayload(),
-        priority=interactive_priority(config.hot, TaskType.JAVLIBRARY_SYNC),  # (fork) 交互任务提档
+    return await _submit(repo, config, JavlibrarySyncPayload())
+
+
+@router.post("/emby-watched", status_code=202)
+async def read_emby_watched(repo: RepoDep, config: ConfigDep) -> JavlibrarySyncRunResponse:
+    """只读一次 Emby 的播放记录 (不碰 JavLibrary). 媒体服务器没启用 409; 已有同步任务 409."""
+    if not config.hot.media_server.enabled:
+        raise HTTPException(status_code=409, detail="没有启用媒体服务器")
+    return await _submit(repo, config, JavlibrarySyncPayload(emby_only=True))
+
+
+def _flags(marks: Marks) -> MarkFlags:
+    return MarkFlags(owned=marks.owned, watched=marks.watched, wanted=marks.wanted)
+
+
+def _diff_item(row: DiffRow, base: str) -> DiffItem:
+    return DiffItem(
+        number=row.number,
+        category=row.category,
+        local=_flags(row.local),
+        cloud=_flags(row.cloud),
+        title=row.title,
+        video_code=row.video_code,
+        url=f"{base}/cn/?v={row.video_code}" if row.video_code else None,
+        notes=list(row.notes),
+        skipped=row.skipped,
+        actions=sorted(ALLOWED[row.category], key=list(DiffAction).index),
     )
-    if task is None or task.id is None:
-        raise HTTPException(status_code=409, detail="已有同步任务在排队或运行")
-    logger.info("javlibrary sync submitted", task_id=task.id)
-    return JavlibrarySyncRunResponse(task_id=task.id)
 
 
-@router.put("/include-deleted")
-async def set_include_deleted(
-    req: IncludeDeletedRequest, repo: RepoDep, config: ConfigDep, runtime: RuntimeDep
-) -> JavlibrarySyncStatus:
-    """决定片库里删掉的片要不要一并从账号撤掉标记 (只能在 包括 / 不包括 之间选; 「未决定」是出厂状态)."""
-    await save_config_patch({"javlibrary_sync": {"include_deleted": req.value}}, config, runtime, repo)
-    logger.info("javlibrary sync include_deleted set", value=req.value)
-    return await _status(repo, config)
+@router.get("/diffs")
+async def javlibrary_diffs(
+    repo: RepoDep,
+    config: ConfigDep,
+    category: DiffCategory | None = None,
+    include_skipped: bool = False,
+    limit: Annotated[int, Query(ge=1, le=500)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> DiffListResponse:
+    """账号 (上次读到的) 与本地三种状态的不一致."""
+    found = await review(repo, include_skipped=include_skipped)
+    counts = dict.fromkeys(DiffCategory, 0)
+    for row in found.rows:
+        counts[row.category] += 1
+    rows = [r for r in found.rows if category is None or r.category is category]
+    base = _base_url(config)
+    return DiffListResponse(
+        cloud_read_at=found.read_at,
+        items=[_diff_item(row, base) for row in rows[offset : offset + limit]],
+        total=len(rows),
+        counts=counts,
+        pending_total=len(await repo.javlibrary_decisions([DECISION_PENDING])),
+    )
 
 
-@router.post("/confirm-deletes")
-async def confirm_deletes(repo: RepoDep, config: ConfigDep) -> JavlibrarySyncStatus:
-    """确认删除刹车拦下的这一批「删掉的片」: 标记它们, 下次同步才会撤它们账号上的标记. 只有选了「包括」时才有这一批."""
-    if config.hot.javlibrary_sync.include_deleted is not True:
-        raise HTTPException(status_code=409, detail="「删掉的片」没有选「包括」, 没有要确认的批次")
-    plan, ledger = await _plan(repo, True)
-    batch = _spiking(plan, ledger)
-    changed = await repo.javlibrary_ledger_confirm_deletes(batch)
-    logger.info("javlibrary sync deletes confirmed", batch=len(batch), changed=changed)
-    return await _status(repo, config)
+def _marks_text(marks: Marks) -> str:
+    names = [n for n, on in (("拥有", marks.owned), ("看过", marks.watched), ("想要", marks.wanted)) if on]
+    return "、".join(names) or "无"
+
+
+def _csv_cell(text: str) -> str:
+    """表格软件会把这些开头的单元格当公式."""
+    return f"'{text}" if text.startswith(("=", "+", "-", "@", "\t", "\r")) else text
+
+
+@router.get("/diffs.csv", response_class=Response, responses={200: {"content": {"text/csv": {}}}})
+async def javlibrary_diffs_csv(
+    repo: RepoDep, category: DiffCategory | None = None, include_skipped: bool = False
+) -> Response:
+    """差异列表导出 (UTF-8 带 BOM, 表格软件直接打开不乱码)."""
+    found = await review(repo, include_skipped=include_skipped)
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(["番号", "类别", "本地状态", "账号状态", "片名", "站内编号", "辅助信息", "决定"])
+    for row in found.rows:
+        if category is not None and row.category is not category:
+            continue
+        writer.writerow(
+            [
+                _csv_cell(cell)
+                for cell in (
+                    row.number,
+                    _CATEGORY_LABELS[row.category],
+                    _marks_text(row.local),
+                    _marks_text(row.cloud),
+                    row.title or "",
+                    row.video_code or "",
+                    "; ".join(_NOTE_LABELS.get(n, n) for n in row.notes),
+                    "忽略" if row.skipped else "",
+                )
+            ]
+        )
+    return Response(
+        content=("\ufeff" + out.getvalue()).encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="javlibrary-diffs.csv"'},
+    )
+
+
+@router.post("/decisions")
+async def decide_diffs(req: DecisionRequest, repo: RepoDep, config: ConfigDep) -> DecisionResponse:
+    """记下用户的决定并做本地动作; 要写账号的排进待办, 由下一次同步任务执行."""
+    if sum((req.items is not None, req.category is not None, req.all)) != 1:
+        raise HTTPException(status_code=422, detail="items / category / all 三选一")
+    result = await decide(
+        repo,
+        DownloadService(repo, lambda: config.hot.forum),
+        req.action,
+        items=[(ref.number, ref.category) for ref in req.items] if req.items is not None else None,
+        category=req.category,
+    )
+    return DecisionResponse(
+        batch_id=result.batch_id,
+        recorded=result.recorded,
+        pending=result.pending,
+        not_applicable=result.not_applicable,
+    )
+
+
+def _group_key(row: DecisionRow, group: HistoryGroupBy, tz_offset: int) -> str:
+    if group is HistoryGroupBy.MOVIE:
+        return fold_key(row.number)
+    if group is HistoryGroupBy.BATCH:
+        return row.batch_id
+    return (row.decided_at + timedelta(minutes=tz_offset)).date().isoformat()
+
+
+def _grouped(rows: Sequence[DecisionRow], group: HistoryGroupBy, tz_offset: int) -> dict[str, list[DecisionRow]]:
+    """``rows`` 按决定时间新到旧, 组也按组里最新的时间排."""
+    groups: dict[str, list[DecisionRow]] = {}
+    for row in rows:
+        groups.setdefault(_group_key(row, group, tz_offset), []).append(row)
+    return groups
+
+
+def _decision_item(row: DecisionRow) -> DecisionItem:
+    return DecisionItem(
+        id=row.id,
+        batch_id=row.batch_id,
+        number=row.number,
+        category=DiffCategory(row.category),
+        action=DiffAction(row.action),
+        decided_at=row.decided_at,
+        status=row.status,
+        error=row.error,
+        finished_at=row.finished_at,
+    )
+
+
+@router.get("/decisions/history")
+async def decision_history(
+    repo: RepoDep,
+    group: HistoryGroupBy = HistoryGroupBy.BATCH,
+    tz_offset: Annotated[int, Query(ge=-1440, le=1440, description="本地时间比 UTC 快的分钟数")] = 0,
+    status: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 20,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> DecisionHistoryResponse:
+    """决定历史, 按片 / 按次 / 按天分组; 分页按组."""
+    rows = await repo.javlibrary_decisions([status] if status else None)
+    groups = list(_grouped(rows, group, tz_offset).items())
+    page = groups[offset : offset + limit]
+    return DecisionHistoryResponse(
+        groups=[
+            DecisionGroup(
+                key=items[0].number if group is HistoryGroupBy.MOVIE else key,
+                decided_at=_newest(items),
+                items=[_decision_item(r) for r in items],
+            )
+            for key, items in page
+        ],
+        total=len(groups),
+        pending_total=len(await repo.javlibrary_decisions([DECISION_PENDING])),
+    )
+
+
+def _newest(rows: Sequence[DecisionRow]) -> datetime:
+    return max(r.decided_at for r in rows)
+
+
+@router.delete("/decisions/history")
+async def delete_decision_history(req: HistoryDeleteRequest, repo: RepoDep) -> HistoryDeleteResponse:
+    """清掉决定记录 (下次会再问; 清掉待执行的等于取消). 已经做过的动作不回退."""
+    by_group = req.group is not None and req.keys is not None
+    if sum((req.ids is not None, by_group, req.all)) != 1:
+        raise HTTPException(status_code=422, detail="ids / group+keys / all 三选一")
+    if req.ids is not None:
+        ids = req.ids
+    else:
+        rows = await repo.javlibrary_decisions()
+        if req.group is not None and req.keys is not None:
+            keys = {fold_key(k) for k in req.keys} if req.group is HistoryGroupBy.MOVIE else set(req.keys)
+            rows = [r for r in rows if _group_key(r, req.group, req.tz_offset) in keys]
+        ids = [r.id for r in rows]
+    removed = await repo.javlibrary_decisions_delete(ids)
+    logger.info("javlibrary decision history cleared", removed=removed)
+    return HistoryDeleteResponse(removed=removed)
 
 
 @router.get("/wanted")
