@@ -495,7 +495,7 @@ async def test_films_waiting_in_an_alias_review_are_neither_counted_nor_moved(re
 async def test_mixed_page_credits_are_blocked_only_where_they_would_add_somebody(repo: Repository) -> None:
     """(fork) 混页署名: 库里没有这个名字的演员时不凭它新建; 名字指向拆开的另一位而片上挂着这一位时不凭它添人."""
     actor_id, films = await _seed(repo)
-    assert await repo.blocked_mixed_credits(films[0]) == {}
+    assert await repo.get_blocked_mixed_credits(films[0]) == {}
     new_id = await repo.split_actor(actor_id, await repo.plan_actor_split(actor_id))
     async with repo._write_session() as session:
         [record] = (await session.exec(select(ActorCorrection))).all()
@@ -504,7 +504,7 @@ async def test_mixed_page_credits_are_blocked_only_where_they_would_add_somebody
         session.add(record)
         await session.commit()
     both = frozenset({"javdb"})
-    assert await repo.blocked_mixed_credits(films[0]) == {"甲野みみ": both, "丙川": both}  # 片上是原来那位
-    assert await repo.blocked_mixed_credits(films[2]) == {"丙川": both}  # 甲野みみ 本来就挂着
-    assert await repo.blocked_mixed_credits(None) == {"丙川": both}
+    assert await repo.get_blocked_mixed_credits(films[0]) == {"甲野みみ": both, "丙川": both}  # 片上是原来那位
+    assert await repo.get_blocked_mixed_credits(films[2]) == {"丙川": both}  # 甲野みみ 本来就挂着
+    assert await repo.get_blocked_mixed_credits(None) == {"丙川": both}
     assert new_id is not None

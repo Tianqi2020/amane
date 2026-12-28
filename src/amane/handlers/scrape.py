@@ -935,7 +935,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         census = await self._series_census()  # (fork)
         # (fork) 拆人认定的混页: 只凭它的署名, 不在拆开另一半的片上添人, 也不新建演员
-        mixed_credits = await self._repo.blocked_mixed_credits(stored.id if stored is not None else None)
+        mixed_credits = await self._repo.get_blocked_mixed_credits(stored.id if stored is not None else None)
 
         def _wanted_page(found: SeriesCensus, number: str, series: str) -> bool:
             return found.needs_series_page(series, number)

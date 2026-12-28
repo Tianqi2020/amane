@@ -292,7 +292,7 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
         async with self._session() as session:
             return await _mixed_marks(session, actor_id)
 
-    async def blocked_mixed_credits(self, metadata_id: int | None) -> dict[str, frozenset[str]]:
+    async def get_blocked_mixed_credits(self, metadata_id: int | None) -> dict[str, frozenset[str]]:
         """这部片上不能只凭混页署名来认的名字: 身份比对键 → 混页所在的站. 只列两种: 库里没有这个名字的演员 (不凭它新建);
         片上已挂着拆开的一位, 而这个名字指向没挂着的另一位 (不凭它添人)."""
         async with self._session() as session:

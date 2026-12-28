@@ -6,8 +6,9 @@ import pytest
 
 from amane.aggregate.engine import aggregate
 from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
-from amane.enums import ActorGender, MetadataField, SiteName
+from amane.enums import ActorGender, SiteName
 from tests.aggregate.test_engine import MockCrawler
+from tests.aggregate.test_rescue import _priority
 
 DB, AVB, WIKI = SiteName.JAVDB, SiteName.AVBASE, SiteName.AVWIKI
 GONE, KEPT = "涼南佳奈", "涼花くるみ"
@@ -31,7 +32,7 @@ async def _cast(number: str, lists: dict[SiteName, list[str]], mixed: dict[str, 
         )
         for site, names in lists.items()
     }
-    result = await aggregate(SearchQuery(number), crawlers, {MetadataField.ACTORS: list(lists)}, mixed_credits=mixed)
+    result = await aggregate(SearchQuery(number), crawlers, _priority(list(lists)), mixed_credits=mixed)
     return [a.name for a in result.metadata.actors]
 
 
