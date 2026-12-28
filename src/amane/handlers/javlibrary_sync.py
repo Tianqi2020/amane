@@ -1,19 +1,19 @@
-"""JAVLIBRARY_SYNC (fork): 把片库状态同步到 JavLibrary 账号 (已拥有 / 看过了), 并读取「我想要」清单.
+"""JAVLIBRARY_SYNC (fork): 读账号三份清单存快照, 读 Emby 播放记录, 执行用户批准的账号写入.
 
-只经 ``POST /api/javlibrary-sync/run`` (手动) 与定时循环 (``javlibrary_sync.auto``) 提交; 总开关 ``javlibrary_sync.enabled`` 关着时不读也不写.
-逻辑在 ``amane.javlibrary_sync.executor``; 本任务只做装配、把执行报告翻成任务结果. 不改文件, 不动片库数据, 只写账本与想要清单两张表.
+经 ``POST /api/javlibrary-sync/run`` (手动)、定时循环 (``javlibrary_sync.auto``) 提交; 总开关 ``javlibrary_sync.enabled`` 关着时不读也不写账号.
+``emby_only`` 只读 Emby (``POST /api/javlibrary-sync/emby-watched``), 不碰 JavLibrary, 不受总开关限制.
+逻辑在 ``amane.javlibrary_sync.executor`` / ``emby_watched``; 本任务只做装配、把执行报告翻成任务结果. 不改文件.
 """
 
 from __future__ import annotations
 
-import asyncio
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
 from ..crawlers.base import Crawler
 from ..enums import SiteName
-from ..javlibrary_sync.evidence import deleted_numbers
+from ..javlibrary_sync.emby_watched import EmbyReport, refresh_watched
 from ..javlibrary_sync.executor import SyncExecutor, SyncReport
 from ..javlibrary_sync.gateway import HttpGateway
 from ..javlibrary_sync.known import StoredPageReader
@@ -43,7 +43,6 @@ _FAILING_STOPS = frozenset(
         "site_blocked",
         "too_many_failures",
         "write_unverified",
-        "delete_spike",
     }
 )
 
@@ -57,8 +56,19 @@ _STOP_TEXT = {
     "site_blocked": "JavLibrary 拒绝或限流了请求 (Cloudflare / 429 / 封禁), 已停止",
     "too_many_failures": "连续多部写入失败, 已停止 (多半是站点或登录有问题)",
     "write_unverified": "写入后重开详情页核对, 按钮没有变化, 已停止: 请核对写接口参数与应答判定",
-    "delete_spike": "要撤标记的「删掉的片」数量异常 (超过 20 部或账本的 5%), 已停止: 请在面板里确认这一批后再同步",
 }
+
+
+def _emby_fields(emby: EmbyReport | None) -> dict[str, Any]:
+    if emby is None:
+        return {}
+    return {
+        "emby_status": emby.status,
+        "emby_watched": emby.watched,
+        "emby_unrecognized": emby.unrecognized,
+        "emby_removed": emby.removed,
+        "emby_kept": emby.kept,
+    }
 
 
 def _result(report: SyncReport) -> JavlibrarySyncResult:
@@ -73,12 +83,11 @@ def _result(report: SyncReport) -> JavlibrarySyncResult:
         removed=report.removed,
         failed=report.failed,
         failures=dict(report.failures),
-        deleted_pending=report.deleted_pending,
         wanted_added=report.wanted_added,
         wanted_removed=report.wanted_removed,
         ajax_sources=dict(report.ajax_sources),
         ajax_discarded=report.ajax_discarded,
-        delete_spike=report.delete_spike,
+        **_emby_fields(report.emby),
     )
 
 
@@ -109,12 +118,17 @@ class JavlibrarySyncHandler(TaskHandler[JavlibrarySyncPayload, JavlibrarySyncRes
         """每部片之间重读总开关: 运行中被关掉就停."""
         return self._current().javlibrary_sync.enabled
 
-    @staticmethod
-    async def _deleted_numbers() -> set[str]:
-        return await asyncio.to_thread(deleted_numbers)
+    async def _refresh_watched(self) -> EmbyReport:
+        return await refresh_watched(self._repo, self._current().media_server)
 
     async def handle(self, payload: JavlibrarySyncPayload) -> TaskResult[JavlibrarySyncResult]:
         self._report = None
+        if payload.emby_only:
+            emby = await self._refresh_watched()
+            result = JavlibrarySyncResult(emby_only=True, **_emby_fields(emby))
+            if emby.status in {"auth_failed", "unavailable"}:
+                return TaskResult(False, result=result, error="读不到 Emby 的播放记录, 请检查媒体服务器设置与网络")
+            return TaskResult(True, result=result)
         cfg = self._current().javlibrary_sync
         if not cfg.enabled:
             return TaskResult(True, result=JavlibrarySyncResult(skipped="JavLibrary 同步未启用"))
@@ -126,7 +140,7 @@ class JavlibrarySyncHandler(TaskHandler[JavlibrarySyncPayload, JavlibrarySyncRes
             HttpGateway(crawler.client, crawler.base_url),
             cfg,
             stored=self._stored,
-            deleted_numbers=self._deleted_numbers,
+            refresh_watched=self._refresh_watched,
             is_enabled=self._still_enabled,
             progress=self.report_progress,
         )

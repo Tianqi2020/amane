@@ -3861,7 +3861,7 @@
       },
       "include_deleted": {
         "label": "片库里删掉的片",
-        "description": "包括 / 不包括 / 未决定 (在上方面板里改)"
+        "description": "已停用"
       },
       "interval_min_s": {
         "label": "写入间隔下限 (秒)",
@@ -4991,24 +4991,18 @@
       "label": "启用 JavLibrary 同步",
       "description": "关闭时不读也不写 JavLibrary, 定时同步也不跑"
     },
-    "undecided": {
-      "title": "请决定删掉的片怎么处理",
-      "body": "片库里已有 {{count}} 部片被删除. 请在下面选择要不要把它们在账号上的标记撤掉; 选定之前同步不处理删除"
-    },
-    "includeDeleted": {
-      "label": "片库里删掉的片",
-      "description": "指彻底删除 (不是弃置) 的片: 包括 = 撤掉我们标过的「已拥有」「看过了」; 不包括 = 账号上保持原样",
-      "include": "包括",
-      "exclude": "不包括"
-    },
     "runNow": "立即同步",
     "running": "同步中...",
     "submitted": "已提交 JavLibrary 同步",
-    "summary": "待办: 要加 {{add}}, 要撤 {{remove}}; 想要清单 {{wanted}} 部",
-    "deletedTotal": "片库里删掉的片: {{count}} 部",
+    "readEmby": "从 Emby 读播放记录",
+    "embySubmitted": "已提交读取 Emby 播放记录",
+    "embyOff": "没有启用媒体服务器 (设置「媒体服务器」)",
+    "counts": "待处理差异 {{diffs}}, 待执行 {{pending}}, 账号想要 {{wanted}} 部",
+    "neverRead": "还没读过账号: 点「立即同步」或等定时同步, 之后这里列出差异",
+    "readAt": "账号清单读取于 {{time}}",
     "writeLocked": {
       "title": "写入暂不可用",
-      "body": "写接口参数待实测核对: 现在只读清单、存想要清单、算待办, 不会写入账号"
+      "body": "写接口参数待实测核对: 现在只读清单、列差异, 不会写入账号"
     },
     "testMode": {
       "title": "测试模式开着",
@@ -5017,13 +5011,100 @@
     "alert": {
       "title": "上次同步被拦下"
     },
-    "deleteSpike": {
-      "title": "要撤的「删掉的片」数量异常",
-      "body": "这次要撤标记的删掉的片有 {{count}} 部, 超过了安全上限 (20 部或账本的 5%). 确认无误后点「确认这一批」, 下次同步才会处理",
-      "confirm": "确认这一批"
-    },
     "lastRun": "上次: {{status}}, 加 {{added}}, 撤 {{removed}}, 失败 {{failed}}",
-    "lastFailed": "上次失败: {{error}}"
+    "lastFailed": "上次失败: {{error}}",
+    "lastEmby": "上次读 Emby: {{watched}} 部有观看记录, {{unrecognized}} 个条目认不出番号, 清掉 {{removed}} 部",
+    "lastEmbyFailed": "上次读 Emby 失败",
+    "diffs": {
+      "title": "账号与本地的差异",
+      "hint": "这里只列不一致, 不会自动写。账号那一侧以最后一次读到的清单为准",
+      "all": "全部",
+      "empty": "没有待处理的差异",
+      "includeSkipped": "显示忽略过的",
+      "skipped": "忽略过",
+      "export": "导出 CSV",
+      "history": "决定历史",
+      "columns": {
+        "number": "番号",
+        "category": "类别",
+        "title": "片名",
+        "local": "本地",
+        "cloud": "账号",
+        "notes": "辅助信息"
+      },
+      "category": {
+        "owned_local_only": "本地拥有, 账号没标",
+        "owned_cloud_only": "账号拥有, 本地没有",
+        "watched_local_only": "本地看过, 账号没标",
+        "watched_cloud_only": "账号看过, 本地没有",
+        "wanted_cloud_only": "账号想要, 本地没加",
+        "wanted_local_only": "本地想要, 账号没标",
+        "wanted_cloud_owned": "账号想要, 本地已拥有"
+      },
+      "marks": {
+        "owned": "拥有",
+        "watched": "看过",
+        "wanted": "想要",
+        "none": "无"
+      },
+      "note": {
+        "metadata_only": "只有资料",
+        "discarded": "已弃置",
+        "pack_uploaded": "弃置包已传 115",
+        "deleted_marked": "删过的片",
+        "ledger_written": "本软件标过"
+      },
+      "selectPage": "选中本页",
+      "selectRow": "选中 {{number}}",
+      "selected": "已选 {{count}} 条",
+      "scope": {
+        "label": "作用范围",
+        "selected": "所选",
+        "category": "本类全部",
+        "all": "全部差异"
+      },
+      "action": {
+        "to_cloud": "本地同步到账号",
+        "to_local": "账号同步到本地",
+        "want": "加进本地想要",
+        "ignore": "忽略",
+        "ownedUnmark": "撤掉账号的拥有",
+        "choose": "处理账号拥有..."
+      },
+      "choose": {
+        "title": "账号标了拥有, 本地没有",
+        "body": "选一种处理方式, 作用于上面选定的范围",
+        "to_cloud": "撤掉账号上的拥有标记 (不加想要)",
+        "want": "加进本地想要并预先刮削 (账号的拥有不动)",
+        "ignore": "跳过 (以后不再问, 可在决定历史里清掉)",
+        "confirm": "确定"
+      },
+      "done": "已记下 {{recorded}} 条, 其中 {{pending}} 条等同步时写账号",
+      "notApplicable": "{{count}} 条用不上这个动作, 没有记录"
+    },
+    "history": {
+      "title": "决定历史",
+      "hint": "清掉记录后下次会再问; 清掉待执行的等于取消。已经做过的动作不会回退",
+      "group": {
+        "movie": "按影片",
+        "batch": "按批次",
+        "day": "按天"
+      },
+      "status": {
+        "pending": "待执行",
+        "done": "已执行",
+        "failed": "没写成",
+        "skipped": "已忽略"
+      },
+      "onlyPending": "只看待执行",
+      "empty": "没有记录",
+      "selectGroup": "选中 {{key}}",
+      "groupCount": "{{count}} 条",
+      "clearSelected": "清除所选",
+      "selectAll": "全部",
+      "clearAll": "全部清除",
+      "cleared": "已清除 {{count}} 条"
+    }
   },
   "transcodeProfile": {
     "missing": "没有叫「{{name}}」的档位了 (改名或删掉了), 请另选一个"

@@ -52,6 +52,8 @@ class MetadataFilters:
     plot_translation: PlotTranslationFilter | None = None  # (fork)
     #: (fork) 只看收藏; 路由把它换成 id 子查询, 不进 repository 的筛选参数.
     favorite: bool = False
+    #: (fork) 只看想要 (下载列表里进行中); 同上.
+    wanted: bool = False
 
     def effective_discarded(self, *search_terms: str | None) -> bool | None:
         """(fork) 没指定 ``discarded`` 时: 有搜索词就连弃置片一起找 (可搜索), 否则默认不含."""
@@ -88,6 +90,7 @@ class MetadataFilters:
                 self.compilation is not None,  # (fork)
                 self.plot_translation is not None,  # (fork)
                 self.favorite,  # (fork)
+                self.wanted,  # (fork)
             )
         )
 
@@ -197,6 +200,7 @@ async def parse_metadata_filters(
     favorite: Annotated[
         bool, Query(description="(fork) Only favorited entries (feature_tags.favorite user tag)")
     ] = False,
+    wanted: Annotated[bool, Query(description="(fork) Only wanted entries (active download requests)")] = False,
 ) -> MetadataFilters:
     filters = MetadataFilters(
         actor_id=actor_id,
@@ -227,6 +231,7 @@ async def parse_metadata_filters(
         compilation=CompilationFilter.of(compilation_kind, compilation_presence, compilation_level),  # (fork)
         plot_translation=plot_translation,  # (fork)
         favorite=favorite,  # (fork)
+        wanted=wanted,  # (fork)
     )
     _enforce_id_limits(filters)
     return filters

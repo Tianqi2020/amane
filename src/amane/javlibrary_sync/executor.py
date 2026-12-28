@@ -1,26 +1,26 @@
-"""同步执行: 读三份清单 → 算动作 → 逐部写入 (间隔、预算、取消、账本).
+"""同步执行: 读三份清单 → 存账号快照与想要清单 → 刷新 Emby 看过 → 只执行用户批准的账号写入 (间隔、预算、取消、账本).
 
 约束:
 
+- 不按规则自动写 (用户 12-28): 账号与本地的不一致列成差异 (``javlibrary_sync.review``), 用户决定后排进 ``javlibrary_decisions``,
+  这里只做 ``pending`` 的决定. 写之前按刚读到的账号现状与本地现状再核对一遍: 账号已是目标状态的不写; 本地情况已经变了 (决定不再成立) 的不写.
 - 读清单与写入都经 ``SyncGateway``, 每个请求前站点总闸已查过 (账号停用 / 登录熔断 / 请求预算); 预算用完 (``BUDGET_EXHAUSTED``) 就停在当前位置,
-  下次运行从现状重新计算, 已完成的动作不会重复 (「已经是目标状态的不写」).
+  没做的决定保持待执行, 下次接着做.
 - 每部片写入前随机间隔 ``interval_min_s``..``interval_max_s`` 秒 (第一部不等); 同一部片的两次写入之间固定隔 ``WRITE_GAP_S`` 秒.
   睡眠与随机数都可注入, 测试不真等.
 - 取消 (``CancelledError``) 在任何 ``await`` 处生效; 每次成功写入立即写账本, 取消 / 中断都不丢进度.
   例外: 每次运行的第一部片先不记成「已写成」, 写完后重开详情页核对按钮真的变了 (``WRITE_UNVERIFIED``), 核对过再一并记.
 - 每个写请求发出前先在账本记「准备写」(``owned_pending`` / ``watched_pending``); 成功后改成已写成, 站点明确没执行就清掉.
-  应答丢失、进程被杀等不知道结果的留着, 下次读完清单按账号现状核实: 已是准备写的值就认作我们写的, 否则丢掉 (要写的话照常重写).
+  应答丢失、进程被杀等不知道结果的留着, 下次读完清单按账号现状核实: 已是准备写的值就认作我们写的, 否则丢掉.
   没有「准备写」记录的标记 (用户自己点的) 不认作我们写的.
 - 写接口 id 只在页面番号与这部片对得上 (``is_same_number``) 时才用; 对不上的丢弃, 改走检索.
-- 「删掉的片」要有删除归档作正面证据; 一次要撤的太多 (超过 20 部或账本的 5%) 先停, 等用户确认这一批 (``DELETE_SPIKE``).
-- ``FAVORITE_TYPE_VERIFIED`` 为假时只读清单、存想要清单、算待办, 不写.
+- ``FAVORITE_TYPE_VERIFIED`` 为假时只读清单、存快照, 不写.
 - 日志只写番号、动作、结果类别; 不写页面原文, 更不写 cookie.
 """
 
 from __future__ import annotations
 
 import asyncio
-import math
 import random
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -30,18 +30,22 @@ from typing import TYPE_CHECKING, Protocol
 import structlog
 
 from ..crawlers.parsing import is_same_number
-from ..db.repos import LedgerEntry
+from ..db.repos import LedgerEntry, RemoteRow
+from ..db.repos.javlibrary_diff import DECISION_DONE, DECISION_FAILED, DECISION_PENDING
 from . import gateway as gateway_module
 from .codes import fold_key
+from .diffs import CLOUD_WRITES, DiffAction, DiffCategory
 from .errors import ItemFailed, StopReason, SyncStopped
 from .parse import DetailState, ListEntry, ListKind
-from .plan import Action, FilmStatus, LedgerMarks, LibraryFilm, StateKind, plan_actions
+from .plan import Action, LibraryFilm, StateKind
+from .review import local_state
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Collection
+    from collections.abc import Awaitable, Callable
 
     from ..config import JavlibrarySyncConfig
     from ..db.repository import Repository
+    from .emby_watched import EmbyReport
     from .gateway import SyncGateway
 
 logger = structlog.get_logger()
@@ -57,9 +61,10 @@ NO_AJAX_ID = "no_ajax_id"
 NUMBER_MISMATCH = "number_mismatch"
 SOFT_FAILURES = frozenset({NOT_FOUND, NO_AJAX_ID, NUMBER_MISMATCH})
 """这些失败说明「这部片在站点上对不上」, 不是站点 / 网络出了问题, 不计入连续失败."""
-DELETE_SPIKE_MIN = 20
-DELETE_SPIKE_RATIO = 0.05
-"""一次运行要撤的「删掉的片」超过 ``max(20, 账本行数 * 5%)`` 就停, 等用户确认."""
+ALREADY = "already"
+"""决定不用写: 账号上已经是目标状态."""
+LOCAL_CHANGED = "local_changed"
+"""决定不再成立: 批准后本地情况变了 (如原本要撤「已拥有」的片下载回来了)."""
 _NOT_APPLIED_STOPS = frozenset(
     {
         StopReason.LOGIN_LOST,
@@ -95,8 +100,6 @@ class SyncReport:
     wanted_listed: int = 0
     planned_add: int = 0
     planned_remove: int = 0
-    deleted_pending: int = 0
-    """片库里已删、账号上仍有我们标过的标记, 而 ``include_deleted`` 未决定的片数."""
     added: int = 0
     removed: int = 0
     failed: int = 0
@@ -107,8 +110,7 @@ class SyncReport:
     """写接口 id 的来源 (账本 / 影片快照 / 留存页面 / 详情页 / 检索) -> 部数."""
     ajax_discarded: int = 0
     """番号对不上而丢弃重取的写接口 id 数."""
-    delete_spike: int = 0
-    """触发删除刹车时, 被拦下的「删掉的片」部数 (没触发为 0)."""
+    emby: EmbyReport | None = None
     stopped: StopReason | None = None
 
     def fail(self, category: str) -> None:
@@ -124,8 +126,7 @@ class SyncExecutor:
         cfg: JavlibrarySyncConfig,
         *,
         stored: StoredAjaxIds | None = None,
-        deleted_numbers: Callable[[], Awaitable[Collection[str]]] | None = None,
-        played_numbers: Callable[[], Awaitable[Collection[str]]] | None = None,
+        refresh_watched: Callable[[], Awaitable[EmbyReport]] | None = None,
         is_enabled: Callable[[], bool] | None = None,
         progress: Progress | None = None,
         sleep: Sleep = asyncio.sleep,
@@ -136,8 +137,7 @@ class SyncExecutor:
         self._gateway = gateway
         self._cfg = cfg
         self._stored = stored
-        self._deleted_numbers = deleted_numbers
-        self._played_numbers = played_numbers
+        self._refresh_watched = refresh_watched
         self._is_enabled = is_enabled
         self._progress = progress
         self._sleep = sleep
@@ -186,7 +186,6 @@ class SyncExecutor:
 
     async def _run(self) -> None:
         report = self.report
-        view = await self._repo.javlibrary_library_view()
         ledger = await self._repo.javlibrary_ledger()
         owned = await self._read_list(ListKind.OWNED)
         watched = await self._read_list(ListKind.WATCHED)
@@ -194,68 +193,54 @@ class SyncExecutor:
         report.owned_listed, report.watched_listed, report.wanted_listed = len(owned), len(watched), len(wanted)
         for entry in (*owned, *watched, *wanted):
             self._codes.setdefault(fold_key(entry.number), entry.video_code)
-        # 清单完整读完才对账想要清单 (读了一半会把没读到的当成取消了想要).
+        # 清单完整读完才存快照、对账想要清单 (读了一半会把没读到的当成取消了).
+        await self._repo.javlibrary_remote_replace(_snapshot(owned, watched, wanted))
         report.wanted_added, report.wanted_removed = await self._repo.javlibrary_wanted_replace(
             (e.number, e.video_code) for e in wanted
         )
-
         await self._reconcile_pending(ledger, [e.number for e in owned], [e.number for e in watched])
+        if self._refresh_watched is not None:
+            report.emby = await self._refresh_watched()
 
-        evidence = await self._deleted_numbers() if self._deleted_numbers is not None else ()
-        # 看过了只按播放状态加、不撤 (用户 12-18); 没有播放状态来源时一部也不标看过
-        played = await self._played_numbers() if self._played_numbers is not None else ()
-        plan = plan_actions(
-            view.films,
-            {key: LedgerMarks(row.owned, row.watched) for key, row in ledger.items()},
-            [e.number for e in owned],
-            [e.number for e in watched],
-            self._cfg.include_deleted,
-            evidence,
-            played,
+        actions = await self._approved_actions(
+            {fold_key(e.number) for e in owned}, {fold_key(e.number) for e in watched}
         )
-        if plan.stale_ledger:
-            # 片已删、账号上也没有标记: 没有可撤的东西, 账本行不再需要.
-            await self._repo.javlibrary_ledger_drop(plan.stale_ledger)
-        report.deleted_pending = plan.deleted_pending
-        actions = list(plan.actions)
-        spiking = self._delete_spike(actions, ledger)
-        if spiking:
-            report.delete_spike = len(spiking)
-            actions = [a for a in actions if a.status is not FilmStatus.DELETED]
         report.planned_add = sum(1 for a in actions if a.add)
         report.planned_remove = sum(1 for a in actions if not a.add)
-        logger.info(
-            "javlibrary sync planned",
-            add=report.planned_add,
-            remove=report.planned_remove,
-            deleted_pending=plan.deleted_pending,
-            delete_spike=len(spiking),
-        )
+        logger.info("javlibrary sync planned", add=report.planned_add, remove=report.planned_remove)
         if actions and not gateway_module.FAVORITE_TYPE_VERIFIED:
-            # 写接口参数还没实测核对: 清单读了、想要清单存了、待办算了, 但不写.
+            # 写接口参数还没实测核对: 清单读了、快照存了, 但不写.
             raise SyncStopped(StopReason.PARAMS_UNVERIFIED)
 
         by_film: dict[str, list[Action]] = {}
         for action in actions:
             by_film.setdefault(action.number, []).append(action)
+        view = await self._repo.javlibrary_library_view()
         total = len(by_film)
         consecutive = 0
         for done, (key, film_actions) in enumerate(by_film.items()):
             if self._is_enabled is not None and not self._is_enabled():
                 raise SyncStopped(StopReason.DISABLED)
             if await self._skip_recent_not_found(ledger.get(key)):
+                await self._repo.javlibrary_decision_finish(
+                    [a.decision_id for a in film_actions], DECISION_FAILED, NOT_FOUND
+                )
+                continue
+            # 运行中用户可能在历史里清掉了 (= 取消), 清掉的不写
+            pending = {d.id for d in await self._repo.javlibrary_decisions([DECISION_PENDING])}
+            film_actions = [a for a in film_actions if a.decision_id in pending]
+            if not film_actions:
                 continue
             if self._progress is not None:
                 await self._progress(done, total, key)
             await self._sleep_between_films()
-            folded = fold_key(key)
             outcome = await self._sync_film(
                 key,
                 film_actions,
                 view.films.get(key),
                 (view.ajax_ids.get(key), view.page_numbers.get(key)),
                 ledger.get(key),
-                self._codes.get(folded),
+                self._codes.get(fold_key(key)),
             )
             if outcome is Outcome.OK:
                 consecutive = 0
@@ -263,8 +248,39 @@ class SyncExecutor:
                 consecutive += 1
             if consecutive >= MAX_CONSECUTIVE_FAILURES:
                 raise SyncStopped(StopReason.TOO_MANY_FAILURES)
-        if spiking:
-            raise SyncStopped(StopReason.DELETE_SPIKE)
+
+    async def _approved_actions(self, owned: set[str], watched: set[str]) -> list[Action]:
+        """待执行的决定 → 要写的动作. ``owned`` / ``watched`` 是刚读到的账号现状 (``fold_key``).
+
+        已是目标状态的记完成不写; 本地情况变了的记失败不写. 动作按番号、状态排序."""
+        decisions = await self._repo.javlibrary_decisions([DECISION_PENDING])
+        if not decisions:
+            return []
+        local = await local_state(self._repo)
+        actions: list[Action] = []
+        already: list[int] = []
+        changed: list[int] = []
+        for item in sorted(decisions, key=lambda d: (d.number, d.id)):
+            category = DiffCategory(item.category)
+            write = CLOUD_WRITES.get((category, DiffAction(item.action)))
+            if write is None:
+                continue
+            kind, add = write
+            folded = fold_key(item.number)
+            marks = local.marks(folded)
+            if category is DiffCategory.WATCHED_CLOUD_ONLY or category is DiffCategory.WATCHED_LOCAL_ONLY:
+                holds = marks.watched is add
+            else:
+                holds = marks.owned is add
+            if not holds:
+                changed.append(item.id)
+            elif (folded in (owned if kind is StateKind.OWNED else watched)) is add:
+                already.append(item.id)
+            else:
+                actions.append(Action(item.number, kind, add, item.id))
+        await self._repo.javlibrary_decision_finish(already, DECISION_DONE, ALREADY)
+        await self._repo.javlibrary_decision_finish(changed, DECISION_FAILED, LOCAL_CHANGED)
+        return actions
 
     async def _reconcile_pending(self, ledger: dict[str, LedgerEntry], owned: list[str], watched: list[str]) -> None:
         """上次准备写、没记到结果的: 按刚读完的清单核实, 结果写账本并就地更新 ``ledger``."""
@@ -282,22 +298,12 @@ class SyncExecutor:
                 if pending is None:
                     continue
                 if pending == listed:
-                    settled = _after_write(settled, Action(key, kind, pending, FilmStatus.PRESENT), self._now())
+                    settled = _after_write(settled, kind, pending, self._now())
                     logger.info("javlibrary sync write recovered", number=key, kind=kind.value, add=pending)
                 else:
                     settled = _set_pending(settled, kind, None)
             await self._repo.javlibrary_ledger_save(settled)
             ledger[key] = settled
-
-    def _delete_spike(self, actions: list[Action], ledger: dict[str, LedgerEntry]) -> set[str]:
-        """要撤的「删掉的片」超过 ``max(20, 账本行数 * 5%)`` 且没有全部被用户确认过: 返回这批片的番号 (本次不动它们)."""
-        deleting = {a.number for a in actions if a.status is FilmStatus.DELETED}
-        limit = max(DELETE_SPIKE_MIN, math.ceil(len(ledger) * DELETE_SPIKE_RATIO))
-        if len(deleting) <= limit:
-            return set()
-        if all(ledger[key].delete_confirmed for key in deleting if key in ledger):
-            return set()
-        return deleting
 
     async def _sleep_between_films(self) -> None:
         cfg = self._cfg
@@ -339,11 +345,11 @@ class SyncExecutor:
         try:
             current, fetched = await self._resolve(key, film, snapshot, current, listed_code)
         except ItemFailed as failure:
-            await self._record_failure(current, failure.category)
+            await self._record_failure(current, failure.category, actions)
             return Outcome.SOFT if failure.category in SOFT_FAILURES else Outcome.FAILED
         ajax_id = current.ajax_id
         if ajax_id is None:  # _resolve 成功时一定有; 守住类型
-            await self._record_failure(current, NO_AJAX_ID)
+            await self._record_failure(current, NO_AJAX_ID, actions)
             return Outcome.SOFT
         if fetched:
             await self._sleep(WRITE_GAP_S)  # 刚请求过站点: 写入前再隔一会儿
@@ -371,13 +377,13 @@ class SyncExecutor:
                 if _not_applied(failure.category):
                     current = _set_pending(current, action.kind, None)
                 for done in unverified:
-                    current = _after_write(current, done, self._now())
-                await self._record_failure(current, failure.category)
+                    current = _after_write(current, done.kind, done.add, self._now())
+                await self._record_failure(current, failure.category, [action])
                 return Outcome.FAILED
             if self._verified:
-                current = _after_write(current, action, self._now())
+                current = _after_write(current, action.kind, action.add, self._now())
                 await self._repo.javlibrary_ledger_save(current)
-                self._count(action)
+                await self._written(current, action)
             else:
                 unverified.append(action)
             logger.info("javlibrary sync write", number=key, kind=action.kind.value, add=action.add, result="ok")
@@ -385,19 +391,25 @@ class SyncExecutor:
             await self._verify_first_write(key, actions, current)
             self._verified = True
             for action in unverified:
-                current = _after_write(current, action, self._now())
-                self._count(action)
+                current = _after_write(current, action.kind, action.add, self._now())
             await self._repo.javlibrary_ledger_save(current)
-        if actions[0].status is FilmStatus.DELETED:
-            # 删掉的片已撤完: 账本行不再需要 (留着只会一直算作「已删除」).
-            await self._repo.javlibrary_ledger_drop([key])
+            for action in unverified:
+                await self._written(current, action)
         return Outcome.OK
 
-    def _count(self, action: Action) -> None:
+    async def _written(self, row: LedgerEntry, action: Action) -> None:
+        """一个写入已确认: 计数、账号快照跟上、决定记完成."""
         if action.add:
             self.report.added += 1
         else:
             self.report.removed += 1
+        await self._repo.javlibrary_remote_set(
+            action.number,
+            video_code=row.video_code,
+            owned=action.add if action.kind is StateKind.OWNED else None,
+            watched=action.add if action.kind is StateKind.WATCHED else None,
+        )
+        await self._repo.javlibrary_decision_finish([action.decision_id], DECISION_DONE)
 
     async def _verify_first_write(self, key: str, actions: list[Action], row: LedgerEntry) -> None:
         """本次运行第一部写完后重开详情页, 对应按钮必须真的变成写入的状态; 否则立即停 (写接口参数或应答判定有问题)."""
@@ -499,9 +511,10 @@ class SyncExecutor:
         await self._repo.javlibrary_ledger_save(updated)
         return updated
 
-    async def _record_failure(self, row: LedgerEntry, category: str) -> None:
+    async def _record_failure(self, row: LedgerEntry, category: str, actions: list[Action]) -> None:
         self.report.fail(category)
         await self._repo.javlibrary_ledger_save(replace(row, last_error=category))
+        await self._repo.javlibrary_decision_finish([a.decision_id for a in actions], DECISION_FAILED, category)
 
 
 def _page_matches(detail: DetailState, key: str) -> bool:
@@ -523,10 +536,21 @@ def _set_pending(row: LedgerEntry, kind: StateKind, value: bool | None) -> Ledge
     return replace(row, watched_pending=value)
 
 
-def _after_write(row: LedgerEntry, action: Action, now: datetime) -> LedgerEntry:
+def _after_write(row: LedgerEntry, kind: StateKind, add: bool, now: datetime) -> LedgerEntry:
     """写入成功后的账本行: 记下我们写入的状态, 清掉上次的错误."""
-    if action.kind is StateKind.OWNED:
-        return replace(row, owned=action.add, owned_pending=None, synced_at=now, last_error=None)
-    if action.kind is StateKind.WANTED:
+    if kind is StateKind.OWNED:
+        return replace(row, owned=add, owned_pending=None, synced_at=now, last_error=None)
+    if kind is StateKind.WANTED:
         raise ValueError("想要不记进同步账本")
-    return replace(row, watched=action.add, watched_pending=None, synced_at=now, last_error=None)
+    return replace(row, watched=add, watched_pending=None, synced_at=now, last_error=None)
+
+
+def _snapshot(owned: list[ListEntry], watched: list[ListEntry], wanted: list[ListEntry]) -> list[RemoteRow]:
+    """三份清单合成快照: 同一番号 (``fold_key``) 一行."""
+    rows: dict[str, RemoteRow] = {}
+    for flag, entries in (("owned", owned), ("watched", watched), ("wanted", wanted)):
+        for entry in entries:
+            folded = fold_key(entry.number)
+            row = rows.get(folded) or RemoteRow(number=entry.number, video_code=entry.video_code)
+            rows[folded] = replace(row, **{flag: True})
+    return list(rows.values())

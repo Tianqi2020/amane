@@ -83,7 +83,7 @@ class DownloadListResponse(BaseModel):
 
 class DownloadAddRequest(BaseModel):
     numbers: list[str] = Field(min_length=1, max_length=200)
-    source: Literal["series", "alerts", "meta", "list"] = "series"
+    source: Literal["series", "alerts", "meta", "list", "wanted"] = "series"
 
 
 class DownloadNumbersRequest(BaseModel):

@@ -2620,7 +2620,10 @@ class ActorDupMergeResult(BaseModel):
 
 
 class JavlibrarySyncPayload(BaseModel):
-    """同步 JavLibrary 账号上的「已拥有」「看过了」并读取「我想要」清单 (没有参数: 目标一律按片库现状与设置算)."""
+    """读 JavLibrary 账号的三份清单, 读 Emby 播放记录, 执行用户批准的账号写入."""
+
+    emby_only: bool = Field(default=False, exclude_if=lambda v: not v)
+    """只读 Emby 的播放记录, 不碰 JavLibrary."""
 
 
 class JavlibrarySyncResult(BaseModel):
@@ -2635,15 +2638,13 @@ class JavlibrarySyncResult(BaseModel):
     """从账号读到的三份清单的条数."""
     planned_add: int = 0
     planned_remove: int = 0
-    """本次算出的要加 / 要撤的标记数 (一部片最多两个标记)."""
+    """本次要执行的 (用户批准的) 加 / 撤标记数."""
     added: int = 0
     removed: int = 0
     """已完成的加 / 撤."""
     failed: int = 0
     failures: dict[str, int] = Field(default_factory=dict)
     """单部失败的类别 -> 部数 (没找到 / 解析不了 / 站点错误码 ...)."""
-    deleted_pending: int = 0
-    """片库里已删、账号上仍有我们标过的标记, 而「删掉的片」设置未决定的片数 (待用户决定, 本次没处理)."""
     wanted_added: int = 0
     wanted_removed: int = 0
     """想要清单本次新增 / 移除的条数."""
@@ -2651,8 +2652,17 @@ class JavlibrarySyncResult(BaseModel):
     """写接口影片 id 的来源 (账本 / 影片快照 / 留存页面 / 详情页 / 检索) -> 部数."""
     ajax_discarded: int = 0
     """页面番号与这部片对不上而丢弃的写接口 id / 站内编号数."""
-    delete_spike: int = 0
-    """删除刹车拦下的「删掉的片」部数 (本次没处理, 等用户确认); 没触发为 0."""
+    emby_only: bool = False
+    emby_status: str | None = None
+    """``ok`` / ``not_configured`` / ``auth_failed`` / ``unavailable``; 没读为空."""
+    emby_watched: int = 0
+    """Emby 里有观看记录且认出番号的部数."""
+    emby_unrecognized: int = 0
+    """有观看记录但认不出番号的条目数."""
+    emby_removed: int = 0
+    """条目还在、记录没了而清掉 Emby 来源的部数."""
+    emby_kept: int = 0
+    """条目整个不在了而保留原记录的部数."""
 
 
 # --- JAVLIBRARY WANT (fork) ---

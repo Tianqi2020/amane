@@ -1,16 +1,13 @@
-"""JavLibrary 同步接口: 状态、手动触发 (开关 / 去重)、「删掉的片」设置、想要清单分页."""
+"""JavLibrary 同步接口: 状态、手动触发 (开关 / 去重)、差异与决定、决定历史、想要筛选、想要清单分页."""
 
-import json
 from typing import TYPE_CHECKING
 
 import pytest
 
 from amane.db.models import TaskType
-from amane.db.repos import LedgerEntry
+from amane.db.repos import RemoteRow
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from fastapi import FastAPI
     from httpx2 import AsyncClient
 
@@ -23,35 +20,13 @@ async def _enable(client: AsyncClient) -> None:
     assert (await client.patch("config", json={"javlibrary_sync": {"enabled": True}})).status_code == 200
 
 
-async def test_status_defaults_to_disabled_and_undecided(client: AsyncClient) -> None:
+async def test_status_defaults(client: AsyncClient) -> None:
     body = (await client.get("javlibrary-sync/status")).json()
 
-    assert body["enabled"] is False
-    assert body["include_deleted"] is None
-    assert body["running"] is False and body["last_run"] is None
-    assert (body["pending_add"], body["pending_remove"], body["wanted_count"]) == (0, 0, 0)
-
-
-async def test_status_counts_pending_work_and_deleted_films_awaiting_decision(
-    client: AsyncClient, repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr("amane.javlibrary_sync.evidence.get_archive_dir", lambda: tmp_path)
-    await repo.upsert_metadata("NEW-001")
-    await repo.javlibrary_ledger_save(
-        LedgerEntry(number="GONE-001", ajax_id="1", page_number="GONE-001", owned=True, watched=True)
-    )
-    (tmp_path / "raw-snapshots-202612.jsonl").write_text(
-        json.dumps({"reason": "film_deleted", "subject": "GONE-001"}) + "\n", encoding="utf-8"
-    )
-    body = (await client.get("javlibrary-sync/status")).json()
-
-    assert body["pending_add"] == 1  # NEW-001: 已拥有 (看过了只按播放状态加, 没有播放记录就不加)
-    assert (body["deleted_total"], body["deleted_pending"]) == (1, 1)
-    assert body["ledger_total"] == 1
-
-    await client.put("javlibrary-sync/include-deleted", json={"value": True})
-    decided = (await client.get("javlibrary-sync/status")).json()
-    assert (decided["pending_remove"], decided["deleted_pending"]) == (1, 0)  # 删除的片只撤已拥有, 不撤看过了
+    assert body["enabled"] is False and body["emby_configured"] is False
+    assert body["running"] is False and body["last_run"] is None and body["last_emby"] is None
+    assert (body["diff_total"], body["pending_total"], body["wanted_count"]) == (0, 0, 0)
+    assert body["cloud_read_at"] is None
 
 
 async def test_run_refused_while_disabled(client: AsyncClient, stop_worker: None) -> None:
@@ -72,19 +47,6 @@ async def test_run_enqueues_one_task_and_rejects_a_second(app: FastAPI, client: 
     assert (await client.get("javlibrary-sync/status")).json()["running"] is True
 
 
-@pytest.mark.parametrize("value", [True, False])
-async def test_include_deleted_is_saved_and_reflected(client: AsyncClient, value: bool) -> None:
-    response = await client.put("javlibrary-sync/include-deleted", json={"value": value})
-
-    assert response.status_code == 200 and response.json()["include_deleted"] is value
-    assert (await client.get("javlibrary-sync/status")).json()["include_deleted"] is value
-
-
-@pytest.mark.parametrize("payload", [{"value": None}, {"value": "maybe"}, {}])
-async def test_include_deleted_rejects_non_boolean(client: AsyncClient, payload: dict[str, object]) -> None:
-    assert (await client.put("javlibrary-sync/include-deleted", json=payload)).status_code == 422
-
-
 async def test_wanted_list_pages_and_validates_parameters(client: AsyncClient, repo: Repository) -> None:
     await repo.javlibrary_wanted_replace([(f"W-{i:02d}", f"javw{i:02d}") for i in range(5)])
 
@@ -99,30 +61,80 @@ async def test_wanted_list_pages_and_validates_parameters(client: AsyncClient, r
     assert (await client.get("javlibrary-sync/wanted", params={"offset": 99})).json()["items"] == []
 
 
-async def test_status_reports_write_lock_test_mode_and_delete_spike(
-    client: AsyncClient, repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr("amane.javlibrary_sync.evidence.get_archive_dir", lambda: tmp_path)
+async def test_status_reports_write_lock_and_test_mode(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
     # 硬闸 12-15 已打开; 这里验证闸门关着时状态接口报 write_locked.
     monkeypatch.setattr("amane.javlibrary_sync.gateway.FAVORITE_TYPE_VERIFIED", False)
     body = (await client.get("javlibrary-sync/status")).json()
-    assert body["write_locked"] is True and body["test_mode"] is False and body["delete_spike"] == 0
-
-    lines = []
-    for index in range(25):
-        number = f"GONE-{index:03d}"
-        await repo.javlibrary_ledger_save(
-            LedgerEntry(number=number, ajax_id=str(index), page_number=number, owned=True, watched=True)
-        )
-        lines.append(json.dumps({"reason": "film_deleted", "subject": number}))
-    (tmp_path / "raw-snapshots-202612.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    await client.put("javlibrary-sync/include-deleted", json={"value": True})
-
-    assert (await client.get("javlibrary-sync/status")).json()["delete_spike"] == 25
-    confirmed = await client.post("javlibrary-sync/confirm-deletes")
-    assert confirmed.status_code == 200 and confirmed.json()["delete_spike"] == 0
-    assert all(row.delete_confirmed for row in (await repo.javlibrary_ledger()).values())
+    assert body["write_locked"] is True and body["test_mode"] is False
 
 
-async def test_confirm_deletes_requires_include_deleted(client: AsyncClient) -> None:
-    assert (await client.post("javlibrary-sync/confirm-deletes")).status_code == 409
+async def test_emby_read_refused_without_a_media_server(client: AsyncClient) -> None:
+    assert (await client.post("javlibrary-sync/emby-watched")).status_code == 409
+
+
+async def test_diffs_say_the_account_was_never_read(client: AsyncClient, repo: Repository) -> None:
+    await repo.upsert_metadata("NEW-001")
+    body = (await client.get("javlibrary-sync/diffs")).json()
+    assert body["cloud_read_at"] is None and body["items"] == [] and body["total"] == 0
+
+
+async def _account(repo: Repository) -> None:
+    """账号: CLD-001 标了拥有, =EV-002 标了看过."""
+    await repo.javlibrary_remote_replace(
+        [RemoteRow("CLD-001", "javcld001", owned=True), RemoteRow("CLD-002", "javcld002", watched=True)]
+    )
+
+
+async def test_diffs_decisions_history_and_clearing(client: AsyncClient, repo: Repository) -> None:
+    await _account(repo)
+    body = (await client.get("javlibrary-sync/diffs")).json()
+    assert body["total"] == 2 and body["counts"]["owned_cloud_only"] == 1
+    first = body["items"][0]
+    assert first["number"] == "CLD-001" and first["actions"] == ["to_cloud", "want", "ignore"]
+    assert first["url"].endswith("/cn/?v=javcld001")
+    only = (await client.get("javlibrary-sync/diffs", params={"category": "watched_cloud_only"})).json()
+    assert [i["number"] for i in only["items"]] == ["CLD-002"]
+
+    exported = await client.get("javlibrary-sync/diffs.csv")
+    assert exported.content.startswith(b"\xef\xbb\xbf") and "CLD-001" in exported.text
+
+    assert (await client.post("javlibrary-sync/decisions", json={"action": "ignore"})).status_code == 422
+    result = (await client.post("javlibrary-sync/decisions", json={"action": "to_cloud", "all": True})).json()
+    # 看过的那条: 本地没有记录 -> 撤账号上的看过不在动作里, 不记
+    assert (result["recorded"], result["pending"], result["not_applicable"]) == (1, 1, 1)
+    ignored = (
+        await client.post("javlibrary-sync/decisions", json={"action": "ignore", "category": "watched_cloud_only"})
+    ).json()
+    assert ignored["recorded"] == 1
+    after = (await client.get("javlibrary-sync/diffs")).json()
+    assert after["total"] == 0 and after["pending_total"] == 1
+    shown = (await client.get("javlibrary-sync/diffs", params={"include_skipped": True})).json()
+    assert [i["skipped"] for i in shown["items"]] == [True]
+
+    for group in ("movie", "batch", "day"):
+        history = (await client.get("javlibrary-sync/decisions/history", params={"group": group})).json()
+        assert sum(len(g["items"]) for g in history["groups"]) == 2
+        assert history["total"] == (1 if group == "day" else 2)
+
+    removed = await client.request(
+        "DELETE", "javlibrary-sync/decisions/history", json={"group": "movie", "keys": ["CLD-002"]}
+    )
+    assert removed.json() == {"removed": 1}
+    assert (await client.get("javlibrary-sync/diffs")).json()["total"] == 1  # 清掉后再问
+    assert (await client.request("DELETE", "javlibrary-sync/decisions/history", json={})).status_code == 422
+    cleared = await client.request("DELETE", "javlibrary-sync/decisions/history", json={"all": True})
+    assert cleared.json() == {"removed": 1}
+    assert (await client.get("javlibrary-sync/diffs")).json()["total"] == 2  # 清掉待执行的 = 取消
+
+
+async def test_wanted_filter_and_flags_on_metadata(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    wanted = await repo.upsert_metadata("WNT-001")
+    await repo.upsert_metadata("OTH-002")
+    assert (await client.post("downloads", json={"numbers": ["WNT-001"], "source": "wanted"})).status_code == 200
+
+    listed = (await client.get("metadata", params={"wanted": True})).json()
+
+    assert [i["number"] for i in listed["items"]] == ["WNT-001"]
+    assert listed["items"][0]["is_wanted"] is True and listed["items"][0]["is_owned"] is False
+    detail = (await client.get(f"metadata/{wanted.id}")).json()
+    assert detail["metadata"]["is_wanted"] is True

@@ -1,17 +1,39 @@
 # JavLibrary 状态同步
 
-(fork) 把片库状态写到 JavLibrary 账号, 并存下账号上的「我想要」清单. 总开关 `javlibrary_sync.enabled` 默认关. 写接口的 `type` 对应关系 (`javlibrary_sync/gateway.py::FAVORITE_TYPE`) 12-15 已按站点影片页脚本 `js/videocensored.min.js` 静态核对: 看过 1、拥有 2、想要 3 (与页面上按钮的排列顺序不同; 之前按顺序推断的 想要 1 / 看过 2 / 拥有 3 全错), 请求体 `type=<type>&targetid=$ajaxid`, 应答 JSON 里 `ERROR` 大于 0 算成功 (`write_succeeded`). 应答可能被浏览器渲染成 `<pre>{json}</pre>` 或 `<html><head></head><body>{json}</body></html>` 的外壳, `write_error_code` 剥掉标签、还原 HTML 实体后取 JSON 对象 (整体必须是一个对象); `ERROR` 为非正数记「站点拒绝」(`site_error_<值>`, 日志里附可读说明 `describe_write_error`). 站点脚本对收藏写接口只分 `ERROR > 0` 成功与其余出错, 脚本里没有 -1 = 未登录的分支 (提示文字在站点语言文件里, 本机取不到, 未核实), 所以 -1 仍按单部失败处理 (连续 5 部即停), 不当作登录失效. 12-15 已对真实账号核对 (SSIS-961, 原本想要 / 看过 / 拥有都没标; 用户同意): 经 clearance 直连加「我想要」应答 `{"ERROR":1,"ID":...}`, 再读详情页为已想要; 撤掉应答 `{"ERROR":1,"DATA":1}`, 再读复原. 所以硬闸 `FAVORITE_TYPE_VERIFIED` 已改为真. 硬闸为假时 (以后若要临时关写入) 任务照常读三份清单、存想要清单、算待办, 但拒绝写入 (停止原因 `params_unverified`, 不算失败), `HttpGateway.write` 自己也拒绝, 界面开关禁用. 同一次核对里改前的写法 (经 solver、cookie 被丢) 得到 `ERROR -1`, 可见 -1 至少包括未登录的情况; 仍按单部失败处理 (连续 5 部即停).
+(fork) 读 JavLibrary 账号的「已拥有」「看过了」「我想要」, 与本地对出差异, 只按用户的决定写账号. 总开关 `javlibrary_sync.enabled` 默认关. 写接口的 `type` 对应关系 (`javlibrary_sync/gateway.py::FAVORITE_TYPE`) 12-15 已按站点影片页脚本 `js/videocensored.min.js` 静态核对: 看过 1、拥有 2、想要 3 (与页面上按钮的排列顺序不同; 之前按顺序推断的 想要 1 / 看过 2 / 拥有 3 全错), 请求体 `type=<type>&targetid=$ajaxid`, 应答 JSON 里 `ERROR` 大于 0 算成功 (`write_succeeded`). 应答可能被浏览器渲染成 `<pre>{json}</pre>` 或 `<html><head></head><body>{json}</body></html>` 的外壳, `write_error_code` 剥掉标签、还原 HTML 实体后取 JSON 对象 (整体必须是一个对象); `ERROR` 为非正数记「站点拒绝」(`site_error_<值>`, 日志里附可读说明 `describe_write_error`). 站点脚本对收藏写接口只分 `ERROR > 0` 成功与其余出错, 脚本里没有 -1 = 未登录的分支 (提示文字在站点语言文件里, 本机取不到, 未核实), 所以 -1 仍按单部失败处理 (连续 5 部即停), 不当作登录失效. 12-15 已对真实账号核对 (SSIS-961, 原本想要 / 看过 / 拥有都没标; 用户同意): 经 clearance 直连加「我想要」应答 `{"ERROR":1,"ID":...}`, 再读详情页为已想要; 撤掉应答 `{"ERROR":1,"DATA":1}`, 再读复原. 所以硬闸 `FAVORITE_TYPE_VERIFIED` 已改为真. 硬闸为假时 (以后若要临时关写入) 任务照常读三份清单、存账号快照与想要清单, 但拒绝写入 (停止原因 `params_unverified`, 不算失败), `HttpGateway.write` 自己也拒绝, 界面开关禁用. 同一次核对里改前的写法 (经 solver、cookie 被丢) 得到 `ERROR -1`, 可见 -1 至少包括未登录的情况; 仍按单部失败处理 (连续 5 部即停).
 
-## 规则
+## 本地三种状态 (用户 12-28)
 
-| 片库里的片 | 账号上应有 |
-|-----------|-----------|
-| 有影片记录 (在库、只有资料、弃置) | 已拥有; 已播放的再加看过了 (只加不减: 没播放的不标、账号上已有的不撤) |
-| 彻底删除 (账本里有、库里没有、且删除归档里有 `film_deleted` 记录) | 由 `javlibrary_sync.include_deleted` 定: 真 = 只撤账本里记着我们标过、账号上确实还在的「已拥有」, 看过了不撤; 假 = 不动; 空 (默认) = 不处理, 结果里报待决定的数量 |
+| 状态 | 本地口径 |
+|------|----------|
+| 拥有 | 有在库视频, 或有资料且 115 上有云端数据 (视频或压缩包; 手动认领成「不是影片」的不算). 只有资料不算拥有. 弃置包与账本记录只是辅助信息 (差异列表里的标注), 不参与判定 |
+| 看过 | `watch_marks` 里任一来源: Emby 有观看记录 (看完或中途停下), 或用户选了把账号的「看过了」同步到本地 |
+| 想要 | 下载列表里进行中的请求 (片库的「想要」按钮与「加入下载」是同一个清单, 见 [downloads.md](downloads.md)) |
 
-看过了只按 Emby 播放状态 (用户 12-18): 执行器的 `played_numbers` 回调给出已播放的番号. **目前没有接入 Emby 播放状态的读取** (`media_server.py` 只有人物接口), 回调缺省为空集, 所以同步暂时一部也不会新标「看过了」; 接入播放状态后只需给 `SyncExecutor` 传这个回调.
+## 差异与决定
 
-「我想要」清单只存 (`javlibrary_wanted`), 以账号现状整体对账 (新增记首次看到时间, 不在清单里的删), 只在三份清单都读完后才对账.
+账号与本地不一致的列成差异 (`javlibrary_sync/diffs.py` 分类, `review.py` 对比与执行决定), **不按规则自动写**. 账号那一侧是最后一次完整读完三份清单时的快照 (`javlibrary_remote`); 还没读过时没有差异可比.
+
+| 类别 | 可选动作 |
+|------|----------|
+| `owned_local_only` 本地拥有、账号没标 | 写账号 / 忽略 |
+| `owned_cloud_only` 账号拥有、本地没有 | 撤账号的拥有 (`to_cloud`) / 加进本地想要并预先刮削, 账号不动 (`want`) / 跳过 (`ignore`) |
+| `watched_local_only` | 写账号 / 忽略 |
+| `watched_cloud_only` | 记到本地 (`javlibrary` 来源, 不写 Emby) / 忽略 |
+| `wanted_cloud_only` | 加进本地想要 (账号不重写) / 撤账号的想要 / 忽略 |
+| `wanted_local_only` | 写账号 / 本地取消 / 忽略 |
+| `wanted_cloud_owned` 账号想要、本地已拥有 (没有进行中的请求) | 撤账号的想要并加账号的拥有 / 忽略 |
+
+- 决定记在 `javlibrary_decisions`, 同一次提交一个 `batch_id`. 本地动作当场做; 「已拥有」「看过了」的账号写入记 `pending`, 由 `JAVLIBRARY_SYNC` 执行; 「想要」的账号写入走 `JAVLIBRARY_WANT` 的单部状态机.
+- 执行前按刚读到的账号现状和本地现状再核对: 账号已是目标记 `done` (`already`), 本地情况变了记 `failed` (`local_changed`), 不写. 单部失败记 `failed`, 差异重新列出; 预算用完或站点级停止时保持 `pending`.
+- 忽略 / 跳过的不再列出 (可勾「显示忽略过的」). 决定历史按影片 / 批次 / 天查看和清除: 清掉后下次再问, 清掉待执行的等于取消; 已经做过的动作不回退.
+- `javlibrary_sync.include_deleted` 已停用: 删掉的片和别的片一样, 作为差异由用户决定. 删除归档只当辅助信息标注.
+
+「我想要」清单另存一份 (`javlibrary_wanted`, 记首次看到时间), 只在三份清单都读完后对账.
+
+## 看过: 读 Emby
+
+`javlibrary_sync/emby_watched.py`, 只发 GET: 用户列表, 再按用户分页读影片条目的路径与播放数据. 多个用户取并集. 番号按文件名识别, 认不出用上级文件夹名, 仍认不出的跳过并计数. 只有条目还在、播放记录没了才清掉 Emby 来源; 条目整个不在了 (删了视频、挪走) 保留原记录, `emby_seen_at` 是最后一次见到它的时间. 任何一步读不全就什么都不改. 每次同步任务读一次; 界面的「从 Emby 读播放记录」(`POST emby-watched`) 只做这一步, 不碰 JavLibrary, 不受总开关限制.
 
 ## 读与写
 
@@ -28,21 +50,19 @@
 
 **写后核对**: 每次运行第一部写完后重新打开详情页, 用 `DetailState` 核对对应按钮确实变了、番号也对, 不对停 (`write_unverified`); 核对前不记成「已写成」.
 
-**先记后写**: 每个写请求发出前, 账本先记「准备写」的值 (`owned_pending` / `watched_pending`). 成功 (第一部要核对过) 后写进 `owned` / `watched` 并清掉; 站点明确没执行的失败 (`site_error_*`、408 以外的 4xx、没取到写接口 id、登录失效、401 / 403、被拦、预算用完等) 当场清掉. 超时、5xx、认不出的应答、任务取消、进程被杀时不知道写没写成, 记录留着, 下次读完三份清单先核实: 账号已是准备写的值就认作我们写的 (补进账本, 删片时能撤), 否则丢掉, 要写的照常重写. 账本只认有「准备写」记录的标记, 用户自己在站点上点的不会认成我们写的. 限度: 不知道结果、写请求实际没生效, 而用户在下次同步前自己点了同一个标记时, 分不出来.
-
-**删除刹车**: 一次运行要撤的「删掉的片」超过 `max(20, 账本行数的 5%)` 部就不执行删除, 其余动作照做, 最后以 `delete_spike` 停 (任务失败, 面板告警); 用户在面板点「确认这一批」(`POST /javlibrary-sync/confirm-deletes`, 给这批账本行打 `delete_confirmed`) 后下次才放行. 「删除」的正面证据只认删除归档 (`archive/raw-snapshots-*.jsonl` 里 `reason == film_deleted`, 见 `javlibrary_sync/evidence.py`), 没有归档记录的不算删除. 片已删、账号上也没有标记的账本行在计算动作时清掉 (`Plan.stale_ledger`).
+**先记后写**: 每个写请求发出前, 账本先记「准备写」的值 (`owned_pending` / `watched_pending`). 成功 (第一部要核对过) 后写进 `owned` / `watched` 并清掉; 站点明确没执行的失败 (`site_error_*`、408 以外的 4xx、没取到写接口 id、登录失效、401 / 403、被拦、预算用完等) 当场清掉. 超时、5xx、认不出的应答、任务取消、进程被杀时不知道写没写成, 记录留着, 下次读完三份清单先核实: 账号已是准备写的值就认作我们写的 (补进账本, 删片时能撤), 否则丢掉, 要写的照常重写. 账本只认有「准备写」记录的标记, 用户自己在站点上点的不会认成我们写的 (账本现在只是辅助记录, 不决定写什么). 限度: 不知道结果、写请求实际没生效, 而用户在下次同步前自己点了同一个标记时, 分不出来.
 
 ## 存储与任务
 
-- 主库两张表 (迁移 `64785162b6ad`, 「准备写」两列在其后的迁移里加): `javlibrary_sync_entries` (账本: 番号、站内编号、ajaxid 与它的页面番号 `page_number`、我们最后写入的 owned / watched、准备写而结果未知的 `owned_pending` / `watched_pending`、删除批次确认 `delete_confirmed`、最后同步时间与错误类别; 不对 `metadata` 建外键) 与 `javlibrary_wanted`.
+- 主库两张表 (迁移 `64785162b6ad`, 「准备写」两列在其后的迁移里加): `javlibrary_sync_entries` (账本: 番号、站内编号、ajaxid 与它的页面番号 `page_number`、我们最后写入的 owned / watched、准备写而结果未知的 `owned_pending` / `watched_pending`、删除批次确认 `delete_confirmed`、最后同步时间与错误类别; 不对 `metadata` 建外键) 与 `javlibrary_wanted`; 迁移 `a4d1c7e9b260` 加 `javlibrary_remote` (账号快照)、`javlibrary_remote_state` (读取时间)、`watch_marks`、`javlibrary_decisions`.
 - 任务 `JAVLIBRARY_SYNC` (`handlers/javlibrary_sync.py`, 逻辑在 `javlibrary_sync/executor.py`), 并发 1. 定时由 `javlibrary_sync/auto.py` 按设置 `cron` 入队 (本机时间, 重启不补跑); 已有同类任务时不重复入队.
 - 日志只写番号、动作、结果类别, 不写 cookie 与页面内容.
 
 ## 接口与界面
 
-`/api/javlibrary-sync/`: `GET status` (含 `write_locked`、`test_mode`、`delete_spike`)、`POST run` (关闭或已有任务返回 409)、`PUT include-deleted`、`POST confirm-deletes`、`GET wanted`. 「JavLibrary 同步」界面是「下载」页 (`routes/forum-links.tsx`) 的一个分页, 切过去才挂载: 内容是 `web/src/components/javlibrary-sync/javlibrary-sync-panel.tsx`, 顶部放 `javlibrary-sync-card.tsx` (总开关与「删掉的片」选择在卡片里, 对应字段在通用表单中隐藏), 下面用同一个 `SchemaForm` 渲染设置页登记表 (`settings-layout/layout.ts` 的 `javlibrary_sync` 页) 解析出的字段块, 保存走同一个 `PATCH /api/config`. 登记表里的 `javlibrary_sync` 页仍登记这些字段 (编译期覆盖检查不受影响) 但标 `hidden`: 设置侧栏与分页不显示.
+`/api/javlibrary-sync/`: `GET status`、`POST run` (关闭或已有任务返回 409)、`POST emby-watched`、`GET diffs`、`GET diffs.csv`、`POST decisions` (`items` / `category` / `all` 三选一)、`GET`/`DELETE decisions/history`、`GET wanted`. 决定与清历史归人工接口 (`api/human_only.py`). 「JavLibrary 同步」界面是「下载」页 (`routes/forum-links.tsx`) 的一个分页, 切过去才挂载: 内容是 `web/src/components/javlibrary-sync/javlibrary-sync-panel.tsx`, 顶部放 `javlibrary-sync-card.tsx` (总开关在卡片里, 对应字段在通用表单中隐藏), 接着是差异列表 `diff-section.tsx` 与决定历史弹窗 `history-modal.tsx`, 下面用同一个 `SchemaForm` 渲染设置页登记表 (`settings-layout/layout.ts` 的 `javlibrary_sync` 页) 解析出的字段块, 保存走同一个 `PATCH /api/config`. 登记表里的 `javlibrary_sync` 页仍登记这些字段 (编译期覆盖检查不受影响) 但标 `hidden`: 设置侧栏与分页不显示.
 
-面板只在任务运行时每 5 秒轮询状态, 否则 60 秒; `site_blocked` / `too_many_failures` / `write_unverified` / `delete_spike` 在面板上用醒目告警显示; 测试模式开着时提示「写入外部账号不进测试模式记账, 无法一键还原」(不拒绝运行).
+面板只在任务运行时每 5 秒轮询状态, 否则 60 秒; `site_blocked` / `too_many_failures` / `write_unverified` 在面板上用醒目告警显示; 测试模式开着时提示「写入外部账号不进测试模式记账, 无法一键还原」(不拒绝运行).
 
 ## 登录窗口 (`net/login_window.py`)
 

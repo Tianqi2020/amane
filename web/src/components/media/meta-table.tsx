@@ -49,6 +49,7 @@ import { SelectionBar } from "@/components/common/selection-bar";
 import { BatchDiscardActions } from "@/components/metadata/batch-discard";
 import { RetranslatePlotButton } from "@/components/metadata/retranslate-plot-button";
 import { FavoriteStarButton } from "@/components/media/favorite-star";
+import { WantedButton, WantedMenuItem } from "@/components/media/wanted-button"; // (fork)
 import { MergeNotice } from "@/components/media/merge-notice";
 import { useFavoritePending } from "@/hooks/use-favorite-pending";
 import { useLatestRef } from "@/hooks/use-latest-ref";
@@ -230,6 +231,7 @@ const MetaTableRow = memo(function MetaTableRow({
             iconSize={16}
             onToggle={() => void onToggleFavorite(item)}
           />
+          <WantedButton item={item} compact />
           <Menu shadow="md" position="bottom-start">
             <Menu.Target>
               <HintedActionIcon variant="subtle" label={t("actions.scrape")}>
@@ -284,6 +286,7 @@ const MetaTableRow = memo(function MetaTableRow({
               >
                 {item.is_favorite ? t("favorite.remove") : t("favorite.add")}
               </Menu.Item>
+              <WantedMenuItem item={item} />
               <Menu.Sub>
                 <Menu.Sub.Target>
                   <Menu.Sub.Item leftSection={<IconRefresh size={14} />}>

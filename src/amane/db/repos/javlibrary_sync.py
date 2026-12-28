@@ -9,10 +9,11 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import and_, case, delete, func, or_
 from sqlmodel import col, select
 
-from ...javlibrary_sync.codes import number_key, video_code_from_url
+from ...javlibrary_sync.codes import fold_key, number_key, video_code_from_url
 from ...javlibrary_sync.plan import LibraryFilm
+from ..cloud115_models import Cloud115File
 from ..javlibrary_sync_models import JavlibrarySyncEntry, JavlibraryWantedEntry
-from ..models import Metadata
+from ..models import MediaFile, Metadata
 from .base import RepositoryMixinBase, chunks
 
 if TYPE_CHECKING:
@@ -37,6 +38,8 @@ _JAVLIBRARY_SOURCE_URL = _usable("$.javlibrary.source_url")
 _JAVLIBRARY_AJAX_ID = _usable("$.javlibrary.ajax_id")
 _JAVLIBRARY_NUMBER = _usable("$.javlibrary.number")
 _PAGE = 2000
+#: 算「115 上有云端数据」的文件类别 (值同 ``cloud115.classify.Cloud115Category``).
+_CLOUD_CATEGORIES = ("video", "archive")
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,10 +100,11 @@ class JavlibrarySyncRepoMixin(RepositoryMixinBase):
         films: dict[str, LibraryFilm] = {}
         ajax_ids: dict[str, str] = {}
         page_numbers: dict[str, str] = {}
+        with_video, on_cloud = await self._owned_evidence()
         after = 0
         while True:
             async with self._session() as session:
-                # sqlmodel 的 select 只有 4 列以内的重载, 这里 5 列, 故按序列展开
+                # sqlmodel 的 select 只有 4 列以内的重载, 这里 7 列, 故按序列展开
                 columns = (
                     col(Metadata.id),
                     col(Metadata.number),
@@ -108,13 +112,14 @@ class JavlibrarySyncRepoMixin(RepositoryMixinBase):
                     _JAVLIBRARY_SOURCE_URL,
                     _JAVLIBRARY_AJAX_ID,
                     _JAVLIBRARY_NUMBER,
+                    col(Metadata.title),
                 )
                 stmt = select(*columns).where(col(Metadata.id) > after).order_by(col(Metadata.id)).limit(_PAGE)  # type: ignore[call-overload]  # ty: ignore[no-matching-overload]
                 rows = (await session.exec(stmt)).all()
             if not rows:
                 break
             after = rows[-1][0]
-            for metadata_id, number, discarded_at, source_url, ajax_id, page_number in rows:
+            for metadata_id, number, discarded_at, source_url, ajax_id, page_number, title in rows:
                 key = number_key(number)
                 code = video_code_from_url(source_url) if isinstance(source_url, str) else None
                 old = films.get(key)
@@ -125,6 +130,9 @@ class JavlibrarySyncRepoMixin(RepositoryMixinBase):
                     discarded=discarded if old is None else (old.discarded and discarded),
                     video_code=code or (old.video_code if old else None),
                     metadata_id=old.metadata_id if old is not None and old.metadata_id is not None else metadata_id,
+                    has_video=metadata_id in with_video or (old is not None and old.has_video),
+                    on_cloud115=fold_key(key) in on_cloud,
+                    title=(old.title if old is not None else None) or title,
                 )
                 if (
                     isinstance(ajax_id, str)
@@ -135,6 +143,24 @@ class JavlibrarySyncRepoMixin(RepositoryMixinBase):
                     ajax_ids[key] = ajax_id
                     page_numbers[key] = page_number
         return LibrarySyncView(films=films, ajax_ids=ajax_ids, page_numbers=page_numbers)
+
+    async def _owned_evidence(self) -> tuple[set[int], set[str]]:
+        """(有在库视频的影片 id, 115 上有视频或压缩包的番号比对键). 「生效番号」即 ``match_key``; 手动认领成空串 (不是影片) 的不算."""
+        async with self._session() as session:
+            with_video = (
+                await session.exec(select(MediaFile.metadata_id).where(col(MediaFile.metadata_id).is_not(None)))
+            ).all()
+            keys = (
+                await session.exec(
+                    select(Cloud115File.match_key).where(
+                        col(Cloud115File.is_dir).is_(False),
+                        col(Cloud115File.category).in_(_CLOUD_CATEGORIES),
+                        col(Cloud115File.match_key).is_not(None),
+                        or_(col(Cloud115File.manual_number).is_(None), col(Cloud115File.manual_number) != ""),
+                    )
+                )
+            ).all()
+        return {i for i in with_video if i is not None}, {k for k in keys if k}
 
     async def javlibrary_ledger(self) -> dict[str, LedgerEntry]:
         async with self._session() as session:
@@ -160,35 +186,6 @@ class JavlibrarySyncRepoMixin(RepositoryMixinBase):
             row.updated_at = datetime.now(UTC)
             session.add(row)
             await session.commit()
-
-    async def javlibrary_ledger_confirm_deletes(self, numbers: Collection[str]) -> int:
-        """把这些番号的账本行标成「用户已确认撤掉标记」 (删除刹车放行); 返回改动的行数."""
-        keys = sorted(set(numbers))
-        changed = 0
-        async with self._write_session() as session:
-            for chunk in chunks(keys):
-                for row in (
-                    await session.exec(select(JavlibrarySyncEntry).where(col(JavlibrarySyncEntry.number).in_(chunk)))
-                ).all():
-                    if not row.delete_confirmed:
-                        row.delete_confirmed = True
-                        session.add(row)
-                        changed += 1
-            await session.commit()
-        return changed
-
-    async def javlibrary_ledger_drop(self, numbers: Collection[str]) -> int:
-        """账本里删掉这些番号 (已撤干净的删掉的片)."""
-        keys = sorted(set(numbers))
-        removed = 0
-        async with self._write_session() as session:
-            for chunk in chunks(keys):
-                result = await session.exec(
-                    delete(JavlibrarySyncEntry).where(col(JavlibrarySyncEntry.number).in_(chunk))
-                )  # type: ignore[call-overload]
-                removed += result.rowcount or 0
-            await session.commit()
-        return removed
 
     async def javlibrary_wanted_replace(self, entries: Iterable[tuple[str, str]]) -> tuple[int, int]:
         """想要清单整体对账: ``entries`` 是 ``(番号, 站内编号)``. 新的加入 (记首次看到时间), 已有的更新站内编号与最后看到时间,

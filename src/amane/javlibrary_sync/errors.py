@@ -30,8 +30,6 @@ class StopReason(StrEnum):
     """写接口参数 (``type`` 与状态的对应) 还没实测核对 (``FAVORITE_TYPE_VERIFIED`` 为假): 只读清单、算待办, 不写."""
     WRITE_UNVERIFIED = "write_unverified"
     """本次运行第一部写完后重开详情页, 对应按钮没有按预期变化: 写接口的参数或应答判定有问题, 立即停."""
-    DELETE_SPIKE = "delete_spike"
-    """一次要撤的「删掉的片」太多 (超过 20 部或账本的 5%): 停下, 等用户确认这一批."""
     DISABLED = "disabled"
     """运行中总开关被关掉, 在两部片之间停下."""
     CANCELLED = "cancelled"
