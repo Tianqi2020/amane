@@ -311,8 +311,8 @@ WAITING = [
     "rerun-gaps",
     "film-page-date",
     "costar-own-rows",
-    "actor-split-films",
     "page-entry-films",
+    "actor-split-films",
 ]
 """等演员做完才重算的影片登记 (``RuleChange.after``), 按登记顺序."""
 
