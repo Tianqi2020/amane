@@ -59,7 +59,9 @@ async def test_locked_film_is_listed_and_changes_only_after_confirm(
     assert await repo.apply_locked_pending(kind, [stale]) == []
     assert await _names(repo, locked, kind) == [old]
 
-    assert await repo.apply_locked_pending(kind, [expected]) == [expected]
+    nfo: dict[int, list[FacetRename]] = {}
+    assert await repo.apply_locked_pending(kind, [expected], nfo_renames=nfo) == [expected]
+    assert nfo == {locked: [FacetRename(kind=kind, old=old, new=new)]}  # 按规则的改动照常同步旧名
     assert await _names(repo, locked, kind) == [new]
     assert await repo.list_locked_pending(kind) == []
     row = await repo.get_metadata(locked)
@@ -169,24 +171,27 @@ async def test_renaming_a_series_keeps_the_old_name_of_locked_films_activated(re
 
 
 async def test_forced_change_syncs_only_what_the_step_would_write_to_nfo(repo: Repository) -> None:
-    locked = await _locked_tag_film(repo, "AAA-001", ["甲", "乙", "标记"])
+    locked = await _locked_tag_film(repo, "AAA-001", ["甲", "乙", "标记", "丙"])
     # 只改库的一步 (题材归一、改显示名): 甲 → 甲新.
     await repo.set_film_tags(
-        [MetadataFacetChange(metadata_id=locked, before=["甲新", "乙", "标记"], after=["甲", "乙", "标记"])]
+        [MetadataFacetChange(metadata_id=locked, before=["甲新", "乙", "标记", "丙"], after=["甲", "乙", "标记", "丙"])]
     )
     # 会写 NFO 的一步: 乙 → 乙新 同步, 标记只从库里删.
     rename = FacetRename(kind=FacetKind.TAG, old="乙", new="乙新")
     await repo.set_film_tags(
-        [MetadataFacetChange(metadata_id=locked, before=["甲", "乙新"], after=["甲", "乙", "标记"])],
+        [MetadataFacetChange(metadata_id=locked, before=["甲", "乙新", "丙"], after=["甲", "乙", "标记", "丙"])],
         nfo_renames={locked: [rename]},
     )
+    # 同一部片还有按规则的改动: 丙 → 丙新.
+    await repo.rename_facet_change(FacetKind.TAG, await _facet_id(repo, FacetKind.TAG, "丙"), "丙新")
     [(_number, expected)] = await repo.list_locked_pending(FacetKind.TAG)
 
     nfo: dict[int, list[FacetRename]] = {}
     assert await repo.apply_locked_pending(FacetKind.TAG, [expected], nfo_renames=nfo) == [expected]
 
-    assert await _names(repo, locked, FacetKind.TAG) == ["甲新", "乙新"]
-    assert nfo == {locked: [rename]}
+    assert await _names(repo, locked, FacetKind.TAG) == ["甲新", "乙新", "丙新"]
+    # 规则改动照常同步, 挡下记录只追加它存下的那部分 (甲 → 甲新与删标记只改库).
+    assert nfo == {locked: [FacetRename(kind=FacetKind.TAG, old="丙", new="丙新"), rename]}
 
 
 async def test_tag_rename_does_not_scan_every_film_for_locks(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:

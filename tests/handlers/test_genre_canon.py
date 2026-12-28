@@ -675,14 +675,15 @@ async def test_no_film_left_without_tags_queues_nothing(repo: Repository) -> Non
 
 async def test_rerun_clears_the_locked_records_of_the_last_run(repo: Repository) -> None:
     """(fork, A-18) 重跑先清掉题材归一上次记的."""
-    await _seed(repo, {"AAA-001": ["寝取"]})
+    await _seed(repo, {"AAA-001": ["寝取", "巨乳"]})
     meta = await repo.get_metadata_by_number("AAA-001")
     assert meta is not None and meta.id is not None
     await repo.set_metadata_locks(meta.id, [MetadataField.TAGS])
-    stale = MetadataFacetChange(metadata_id=meta.id, before=["旧记录"], after=["寝取"])
+    # 旧记录要去掉「巨乳」: 归一不动它, 与这次挡下的名字不重叠, 只有清掉才不会带进清单.
+    stale = MetadataFacetChange(metadata_id=meta.id, before=["寝取"], after=["寝取", "巨乳"])
     await repo.set_film_tags([stale], source=TaskType.GENRE_CANONICALIZE.value)
 
     await _handler(repo).handle(GenreCanonicalizePayload(use_llm=False))
 
     [(_number, change)] = await repo.list_locked_pending(FacetKind.TAG)
-    assert change.after == ["NTR"]
+    assert change.after == ["NTR", "巨乳"]
