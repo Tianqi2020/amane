@@ -212,3 +212,40 @@ async def test_bulk_casts_do_not_count_as_listed_apart(repo: Repository, title: 
     ids = await _ids(repo)
     refs = await repo.get_actor_film_refs(ids["甲野花子"], [ids["乙野桃子"]])
     assert refs.together_names == frozenset()
+
+
+@pytest.mark.parametrize(
+    "title",
+    [pytest.param("総集編 ベスト", id="合集片名"), pytest.param("普通片", id="人数多")],
+)
+@pytest.mark.parametrize(
+    ("site", "person_ids", "counted"),
+    [
+        pytest.param("dmm", False, True, id="DMM名单带链接"),
+        pytest.param("mgstage", False, True, id="MGStage名单带链接"),
+        pytest.param("javstash", True, True, id="带站内演员编号"),
+        pytest.param("javdb", False, False, id="只有名字"),
+    ],
+)
+async def test_bulk_casts_with_actor_links_still_count_as_listed_apart(
+    repo: Repository, title: str, site: str, person_ids: bool, counted: bool
+) -> None:
+    """(fork, 用户 12-28) 合集和大名单里, 带演员链接 / 站内编号的名字点进去看得出是谁, 照常算反证; 只有名字的不算."""
+    names = ["甲野花子", "乙野桃子", *(f"群演{i}子" for i in range(6))]
+    cast: dict[str, object] = {
+        "actors": [{"name": n, **({"source_person_id": str(i)} if person_ids else {})} for i, n in enumerate(names)]
+    }
+    await repo.upsert_metadata("AAA-001", title=title, actors=["甲野花子", "乙野桃子"], raw={site: cast})
+    ids = await _ids(repo)
+    refs = await repo.get_actor_film_refs(ids["甲野花子"], [ids["乙野桃子"]])
+    assert (identity_key("乙野桃子") in refs.together_names) is counted
+    assert (identity_key("乙野桃子") in await repo.unlinked_bulk_costars(ids["甲野花子"])) is not counted
+
+
+async def test_the_same_person_id_is_not_counter_evidence(repo: Repository) -> None:
+    """(fork) 大名单里编号相同的两个写法是同一个人."""
+    cast: dict[str, object] = {"actors": [{"name": n, "source_person_id": "7"} for n in ("甲野花子", "乙野桃子")]}
+    await repo.upsert_metadata("AAA-001", title="総集編", actors=["甲野花子"], raw={"javstash": cast})
+    ids = await _ids(repo)
+    refs = await repo.get_actor_film_refs(ids["甲野花子"])
+    assert refs.together_names == frozenset()

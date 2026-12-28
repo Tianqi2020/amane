@@ -644,6 +644,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         )
         for rule_id, at, commit, title, plans in FACET_RULES
     ),
+    RuleChange(
+        id="actor-bulk-cast-links",
+        title="合集与大名单里只有名字没有演员链接的并列不算两人不是同一个的反证; 带链接的照常算",
+        effective_at=datetime(2026, 12, 28, 20, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
 )
 
 
