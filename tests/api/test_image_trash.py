@@ -184,6 +184,30 @@ async def test_purge_image_trash(client: AsyncClient, safe_path: Path) -> None:
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_summary_and_purge_all(client: AsyncClient, safe_path: Path) -> None:
+    """(fork) 设置页「清空回收站」: 先报批次数与占用, ``all`` 清掉全部带清单的批次, 其余内容不动."""
+    root = safe_path / "lib"
+    library_id = await _library(client, root)
+    empty = await client.get(f"libraries/{library_id}/image-trash/summary")
+    assert empty.json() == {"batches": 0, "bytes": 0}
+    nothing = await client.post(f"libraries/{library_id}/image-trash/purge", json={"all": True})
+    assert nothing.status_code == 200 and nothing.json() == {"batches": 0, "bytes": 0, "failed": []}
+
+    _batch(root, "b1", **{"A/thumb.jpg": b"old"})
+    _batch(root, "b2", **{"A/poster.jpg": b"oldp"})
+    (root / TRASH_DIRNAME / "legacy").mkdir()
+    summary = (await client.get(f"libraries/{library_id}/image-trash/summary")).json()
+    assert summary["batches"] == 2 and summary["bytes"] >= 7
+
+    resp = await client.post(f"libraries/{library_id}/image-trash/purge", json={"all": True})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"batches": 2, "bytes": summary["bytes"], "failed": []}
+    assert not (root / TRASH_DIRNAME / "b1").exists() and not (root / TRASH_DIRNAME / "b2").exists()
+    assert (root / TRASH_DIRNAME / "legacy").is_dir()
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_purge_image_trash_expired_uses_settings(client: AsyncClient, safe_path: Path) -> None:
     """expired=true 按「回收站」设置 (默认保留 30 天) 清理到期的删除批次, 其余类型的批次不动."""
     root = safe_path / "lib"

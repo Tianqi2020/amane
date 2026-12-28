@@ -2091,7 +2091,7 @@
           },
           "sites": {
             "label": "Sites",
-            "description": "Sites that use the corner window (site ids); none by default. Sources that only use the solver (such as javlibrary) never use it, even when listed"
+            "description": "Sites that use the corner window (site ids such as javlibrary); JavLibrary by default. Sources that only use the solver (such as xslist) never use it, even when listed"
           },
           "anchor": {
             "label": "Window Position",
@@ -4801,6 +4801,21 @@
         "description": "CPU threads used at once. More is faster and uses more CPU"
       }
     }
+  },
+  "trashEmpty": {
+    "title": "Empty Trash",
+    "hint": "The trash holds old images replaced by organizing, legacy files cleared after organizing and items moved in by delete tasks. Emptying it deletes them permanently and cannot be undone; to get a single file back, restore it first under Data › Trash.",
+    "noLibrary": "No libraries yet",
+    "counting": "Counting",
+    "loadFailed": "The trash folder cannot be read",
+    "empty": "Trash is empty",
+    "summary": "Batches: {{batches}}, {{size}}",
+    "button": "Empty",
+    "confirmTitle": "Empty the trash of “{{name}}”",
+    "confirmMessage": "This permanently removes {{batches}} batch(es), {{size}} in total. It cannot be undone.",
+    "done": "Emptied the trash of “{{name}}”: {{batches}} batch(es), {{size}}",
+    "partial": "“{{name}}”: removed {{batches}} batch(es) ({{size}}), {{failed}} could not be removed: {{reason}}",
+    "busy": "An organize or delete task is running for this library. Nothing was removed; try again when it finishes"
   },
   "testMode": {
     "cardTitle": "Test mode records",

@@ -15,6 +15,7 @@ import structlog
 
 from .. import failures
 from ..utils.settle import stop_requested, write_in_thread
+from ..utils.threads import in_thread
 from . import fsops
 from .journal import get_journal
 from .recycle import (
@@ -161,6 +162,33 @@ def purge_expired(
             if purge(batch_dir, f"超过容量上限 {max_bytes} 字节"):
                 total -= sizes[batch_dir]
     return summary
+
+
+def _manual_batches(library_root: Path) -> list[Path]:
+    """(fork) 手动清理管得到的批次目录: 带清单、不是链接 (与 ``purge_batches`` 的判据相同). 回收目录是链接等情况下为空."""
+    trash_dir = library_root / TRASH_DIRNAME
+    if store_refusal(trash_dir, library_root) is not None:
+        return []
+    try:
+        children = sorted(trash_dir.iterdir())
+    except FileNotFoundError:
+        return []
+    return [c for c in children if c.is_dir() and not is_reparse(c) and read_manifest(c) is not None]
+
+
+@dataclass
+class TrashUsage:
+    """(fork) 回收站里现有的批次."""
+
+    names: list[str] = field(default_factory=list)
+    bytes: int = 0
+
+
+@in_thread
+def trash_usage(library_root: Path) -> TrashUsage:
+    """(fork) 全部批次的名字与占用 (不受列表接口的文件条数上限影响); 回收目录读不出时抛 ``OSError``."""
+    batches = _manual_batches(library_root)
+    return TrashUsage(names=[b.name for b in batches], bytes=sum(tree_size(b) for b in batches))
 
 
 @write_in_thread

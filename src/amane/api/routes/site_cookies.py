@@ -11,6 +11,7 @@ from typing import Annotated, Any
 import structlog
 from fastapi import APIRouter, HTTPException, Query, Request
 
+from ... import failures  # (fork)
 from ...account_keys import account_key, split_account_key  # (fork) 多账号
 from ...config import SiteConfig
 from ...config.clear_guard import CLEAR_CONFIRM_KEY  # (fork)
@@ -21,8 +22,10 @@ from ...connections.notify import announce_connections_changed  # (fork)
 from ...crawlers.base import Crawler
 from ...crawlers.login_probe import LoginState, LoginUnknownReason, check_login
 from ...crawlers.registry import registry
+from ...handlers.rescue_failures import schedule_recovered_retries  # (fork)
 from ...net.cookie_import import CookieImportError, cookie_status, import_cookies, site_hosts
 from ...net.corner_window import CornerCode, corner_code_of
+from ...net.errors import BROWSER_PAUSED_DETAIL  # (fork)
 from ...net.login_window import LoginCookie, LoginWindowStatus
 from ...net.proxy_pool import has_other_accounts, login_exit  # (fork)
 from ...net.site_session import account_bound  # (fork)
@@ -263,7 +266,9 @@ async def retry_login_circuit(
 
 
 @router.post("/{site}/corner-window/open", response_model=CornerWindowOpenResponse)
-async def open_corner_window(site: str, config: ConfigDep, runtime: RuntimeDep) -> CornerWindowOpenResponse:
+async def open_corner_window(
+    site: str, config: ConfigDep, runtime: RuntimeDep, repo: RepoDep
+) -> CornerWindowOpenResponse:
     """(fork) 告警栏横幅上的「打开验证窗口」: 在屏幕角落开小窗过该站的人机验证, 过了或超时才返回 (最长为设置里的时限).
 
     该站不归角落小窗管、角落小窗没启用或本机开不了窗 (非 Windows、没装 camoufox) 时 409 ``corner_window_unavailable``.
@@ -282,9 +287,21 @@ async def open_corner_window(site: str, config: ConfigDep, runtime: RuntimeDep) 
         raise HTTPException(status_code=409, detail="corner_window_unavailable")
     _html, failure = result
     if failure is None:
+        await _requeue_waiting(repo, config, site)
         return CornerWindowOpenResponse(site=site, passed=True)
     code = corner_code_of(failure)
     return CornerWindowOpenResponse(site=site, passed=False, code=str(code or CornerCode.PROFILE_BUSY))
+
+
+async def _requeue_waiting(repo: RepoDep, config: ConfigDep, site: str) -> None:
+    """(fork) 过了验证: 等确认期间记进兜底站失败表的片 (``browser_paused``) 马上排补抓, 不用等退避时间. 出错不影响「已通过」."""
+    if not config.hot.scraping.rescue_auto_retry:
+        return
+    try:
+        with failures.watch("rescue_after_corner", "过了验证后没能马上排上补抓"):
+            await schedule_recovered_retries(repo, config.hot, site, reason=BROWSER_PAUSED_DETAIL)
+    except Exception:
+        logger.warning("requeue after corner window failed", site=site, exc_info=True)
 
 
 # -- 登录窗口 ------------------------------------------------------------------

@@ -2091,7 +2091,7 @@
           },
           "sites": {
             "label": "使用的站点",
-            "description": "哪些站点用角落小窗过验证 (站点标识); 默认没有. 只走 Solver 的来源 (如 javlibrary) 不用角落小窗, 列了也不开窗"
+            "description": "哪些站点用角落小窗过验证 (站点标识, 如 javlibrary); 默认只有 JavLibrary. 只走 Solver 的来源 (如 xslist) 不用角落小窗, 列了也不开窗"
           },
           "anchor": {
             "label": "窗口位置",
@@ -4801,6 +4801,21 @@
         "description": "同时用几个处理器线程, 越多越快, 也越占处理器"
       }
     }
+  },
+  "trashEmpty": {
+    "title": "清空回收站",
+    "hint": "回收站里是整理替换下来的旧图片、整理后清出的旧文件和删除任务挪进来的内容. 清空是永久删除, 不能撤销; 要找回单个文件, 先到「数据 › 回收站」还原.",
+    "noLibrary": "还没有媒体库",
+    "counting": "正在统计",
+    "loadFailed": "回收目录读不出",
+    "empty": "回收站是空的",
+    "summary": "{{batches}} 批, {{size}}",
+    "button": "清空",
+    "confirmTitle": "清空「{{name}}」的回收站",
+    "confirmMessage": "将永久删除 {{batches}} 批内容 (共 {{size}}), 不能撤销.",
+    "done": "已清空「{{name}}」的回收站: {{batches}} 批, {{size}}",
+    "partial": "「{{name}}」清掉 {{batches}} 批 ({{size}}), 有 {{failed}} 批没清掉: {{reason}}",
+    "busy": "这个媒体库有整理或删除任务在跑, 这次什么都没删, 等任务结束再清空"
   },
   "testMode": {
     "cardTitle": "测试模式记录",
