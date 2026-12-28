@@ -221,6 +221,7 @@ class _CastEvidence(NamedTuple):
     candidates: tuple[tuple[str, tuple[str, ...]], ...] = ()
     together: frozenset[str] = frozenset()
     official: frozenset[str] = frozenset()
+    web_candidates: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 def _bulk_cast_film(title: str | None, raw: Mapping[str, Any] | None) -> bool:
@@ -925,6 +926,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
             excluded_ids=tuple(excluded),
             cast_hits=evidence.hits,
             cast_candidates=evidence.candidates,
+            cast_web_candidates=evidence.web_candidates,
             together_names=evidence.together,
             official_names=evidence.official,
             solo_dates=solo.dates,
@@ -991,6 +993,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
         reference_only = await self._reference_only_keys(session, film_ids)  # (fork)
         hits: dict[str, set[str]] = {}
         candidates: dict[str, set[str]] = {}  # (fork)
+        web_candidates: dict[str, set[str]] = {}  # (fork) 不含旧 NFO
         together: set[str] = set()  # (fork)
         official: set[str] = set()  # (fork)
         for film_id, raw, title in (
@@ -1036,6 +1039,8 @@ class FacetsRepoMixin(RepositoryMixinBase):
                     candidates.setdefault(name, set()).add(by_id[int(film_id)])
                 if site == SiteName.LOCAL_NFO.value:  # (fork) 旧 NFO 不作判定依据
                     continue
+                if name is not None:
+                    web_candidates.setdefault(name, set()).add(by_id[int(film_id)])
                 if writes_her:
                     shown.add(source_group(site))
                 if name is not None:
@@ -1043,7 +1048,13 @@ class FacetsRepoMixin(RepositoryMixinBase):
             for group, name in alone:
                 if shown - {group} or (has_kana(name) and kana_key(name) in own_kana):  # (fork)
                     hits.setdefault(name, set()).add(by_id[int(film_id)])
-        return _CastEvidence(_sorted_hits(hits), _sorted_hits(candidates), frozenset(together), frozenset(official))
+        return _CastEvidence(
+            _sorted_hits(hits),
+            _sorted_hits(candidates),
+            frozenset(together),
+            frozenset(official),
+            _sorted_hits(web_candidates),
+        )
 
     @staticmethod
     async def _reference_only_keys(session: AsyncSession, film_ids: list[int]) -> dict[int, frozenset[str]]:

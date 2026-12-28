@@ -277,6 +277,8 @@ class FilmRefs:
     页面主名或别名对上这个名字时就是作品佐证 (``assess_film_overlap``): 站点作品表不全、库里只有几部片也能核对."""
     cast_candidates: tuple[tuple[str, tuple[str, ...]], ...] = ()
     """(fork) 不要求别的来源写展示名、也不排除旧 NFO 的影片侧名字 (含 ``cast_hits``); 只在资料页已把它和展示名列在一起时用."""
+    cast_web_candidates: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    """(fork) ``cast_candidates`` 里去掉旧 NFO 的部分: 主名 / 别名是「联系」够数的名字、本身不列展示名的资料页用它."""
     together_names: frozenset[str] = frozenset()
     """(fork) 某部片的某个网上出演名单里与展示名作为两个人并列过的名字 (比对键): 反证 (``_counter_evidence``)."""
     official_names: frozenset[str] = frozenset()
@@ -397,7 +399,8 @@ def _apply_name_links(
 ) -> NameLinks:
     """(fork) 按「联系」处置页面上展示名以外的名字 X (短名与通用名不管):
 
-    - 联系 >= ``MIN_NAME_LINKS``: 照用; 同时列着两个名字的页面, 影片侧候选 (``FilmRefs.cast_candidates``) 也作数.
+    - 联系 >= ``MIN_NAME_LINKS``: 照用; 同时列着两个名字的页面, 影片侧候选 (``FilmRefs.cast_candidates``) 也作数;
+      只列着 X、不列展示名的页面, 网上名单的候选 (``cast_web_candidates``, 不含旧 NFO) 作数: X 是她的名字已另有依据, 不是循环自证.
     - 联系不够且有反证 (``_counter_evidence``): 主名 / 现名是 X 的页面不用, X 不写进别名、不作影片侧佐证; 主名是展示名、只在别名里
       列着 X 的页面照用. 人工确认过的页面不动. 这一条先于「单凭年份差不否定有全名互证的页」(用户 12-22).
     - 联系不够、没有反证: 不变.
@@ -440,6 +443,7 @@ def _apply_name_links(
     for site, own in by_site.items():
         hits = {k: v for k, v in own.cast_hits if k not in doubted}
         hits |= {k: v for k, v in own.cast_candidates if k in linked and k in listing.get(site, ())}
+        hits |= {k: v for k, v in own.cast_web_candidates if k in linked and k in pages.get(site, ())}
         out[site] = dataclasses.replace(own, cast_hits=tuple(sorted(hits.items())))
         meta = present[site]
         headline = {identity_key(n) for n in (meta.name, meta.current_name) if n}
