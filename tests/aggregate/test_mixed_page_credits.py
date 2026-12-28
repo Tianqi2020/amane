@@ -4,6 +4,7 @@ from typing import Any
 
 import pytest
 
+from amane.aggregate.actor_identity import identity_key
 from amane.aggregate.engine import aggregate
 from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
 from amane.enums import ActorGender, SiteName
@@ -43,12 +44,12 @@ async def test_a_credit_only_from_the_mixed_page_site_adds_nobody(
 ) -> None:
     lists = {DB: mixed_list, AVB: others, WIKI: others}
     assert GONE in await _cast(number, lists, {})
-    cast = await _cast(number, lists, {GONE: frozenset({"javdb"})})
+    cast = await _cast(number, lists, {identity_key(GONE): frozenset({"javdb"})})
     assert GONE not in cast
     assert KEPT in cast
 
 
 @pytest.mark.asyncio
 async def test_another_independent_source_still_backs_the_name() -> None:
-    cast = await _cast("AA-001", {DB: [GONE], AVB: [GONE]}, {GONE: frozenset({"javdb"})})
+    cast = await _cast("AA-001", {DB: [GONE], AVB: [GONE]}, {identity_key(GONE): frozenset({"javdb"})})
     assert cast == [GONE]

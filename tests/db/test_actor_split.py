@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlmodel import col, select
 
-from amane.aggregate.actor_identity import fold_number
+from amane.aggregate.actor_identity import fold_number, identity_key
 from amane.aggregate.actor_split import SplitFilm, SplitPage, SplitPlan, is_mixed_page, page_mark, plan_split
 from amane.config import HotSettings
 from amane.crawlers.actor import ActorMetadata
@@ -499,7 +499,9 @@ async def test_mixed_page_credits_are_blocked_only_where_they_would_add_somebody
     new_id = await repo.split_actor(actor_id, await repo.plan_actor_split(actor_id))
     async with repo._write_session() as session:
         [record] = (await session.exec(select(ActorCorrection))).all()
-        marks = [{"site": "javdb", "id": "x", "path": "", "name": name} for name in ("甲野みみ", "丙川")]
+        session.add(Actor(name="涼南佳奈"))  # 库里已有: 折过字形的键也要查得到, 查到了就不挡
+        names = ("甲野みみ", "丙川", identity_key("涼南佳奈"))
+        marks = [{"site": "javdb", "id": "x", "path": "", "name": name} for name in names]
         record.evidence = {**(record.evidence or {}), "mixed_pages": marks}
         session.add(record)
         await session.commit()
