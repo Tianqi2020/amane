@@ -292,7 +292,7 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
         changes: Sequence[MetadataFacetChange],
         *,
         source: str = "unknown",
-        sync_nfo: bool = False,
+        writes_nfo: bool = False,
         skipped: set[int] | None = None,
     ) -> list[MetadataFacetChange]:
         """把影片的标签真值从 ``after`` 改成 ``before`` 并重建投影, 不写治理规则; 返回实际改了的.
@@ -300,7 +300,7 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
         真值已不等于 ``after`` 的影片不动. 被换掉的标签实体不再有影片关联、也不是收藏时随之删除.
         ``source`` 是做这次改动的任务类型 (或 ``manual``), 写进改前改后记录 (``db/raw_archive.py``).
 
-        (fork) 用户锁住标签的影片不改, 改动记进「锁住未改」(``sync_nfo``: 这一步本来会不会写 NFO), 影片 id 放进 ``skipped``.
+        (fork) 用户锁住标签的影片不改, 改动记进「锁住未改」(``writes_nfo``: 这一步本来会不会写 NFO), 影片 id 放进 ``skipped``.
         """
         async with self._write_session() as session:
             await acquire_write_lock(session)
@@ -314,7 +314,7 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                     for c in held
                     if c.metadata_id in current and current[c.metadata_id].tags == c.after
                 ]
-                await record_locked_skips(session, FacetKind.TAG, blocked, source=source, sync_nfo=sync_nfo)
+                await record_locked_skips(session, FacetKind.TAG, blocked, source=source, writes_nfo=writes_nfo)
                 if skipped is not None:
                     skipped.update(c.metadata_id for c in blocked)
             applied = await restore_facet_values(session, FacetKind.TAG, changes)
@@ -357,7 +357,7 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
         follow_translations: bool = False,
         skip_manual: bool = False,
         add_translation: tuple[str, str, Language] | None = None,
-        sync_nfo: bool = False,
+        writes_nfo: bool = False,
         skipped: set[int] | None = None,
     ) -> FacetChange | None:
         """库里同比对键的标签改名或并入 ``new_name`` (写别名规则、真值与投影一并处理); 没有这样的标签返回 ``None``.
@@ -382,7 +382,7 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                 await retarget_locked_skips(session, FacetKind.TAG, olds, new_name)
                 if not keep_rules and olds:
                     blocked = await _locked_tag_renames(session, olds, new_name)
-                    await record_locked_skips(session, FacetKind.TAG, blocked, source=source, sync_nfo=sync_nfo)
+                    await record_locked_skips(session, FacetKind.TAG, blocked, source=source, writes_nfo=writes_nfo)
                     if skipped is not None:
                         skipped.update(c.metadata_id for c in blocked)
                 await _record_tag_changes(session, change.changes, source=source)

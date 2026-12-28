@@ -161,7 +161,7 @@ class NfoTagRepairHandler(TaskHandler[NfoTagRepairPayload, NfoTagRepairResult]):
         before = {film.metadata_id: film.tags for film in films}
         skipped: set[int] = set()
         applied = await self._repo.set_film_tags(
-            changes, source=TaskType.NFO_TAG_REPAIR.value, sync_nfo=True, skipped=skipped
+            changes, source=TaskType.NFO_TAG_REPAIR.value, writes_nfo=True, skipped=skipped
         )
         result.locked_skipped += len(skipped)
         for change in applied:

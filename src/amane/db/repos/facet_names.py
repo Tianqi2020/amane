@@ -30,7 +30,7 @@ from ..task_ids import since_task
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .facet_dedup_reviews import SNAPSHOT_LIVE_SQL, _snapshot_match_sql
 from .facet_helpers import SCALAR_FACETS, _get_or_create_named
-from .facet_locks import user_locked_facets  # (fork)
+from .facet_locks import FACET_LOCK_COLUMN, user_locked_facets  # (fork)
 from .manual_rules import redirect_through_manual  # (fork)
 from .orphans import scan_orphans
 
@@ -584,10 +584,9 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
 
     async def user_locked_films(self, kind: FacetKind, metadata_ids: Collection[int]) -> set[int]:
         """(fork) 这些影片里, 用户锁住了这一分类字段的."""
-        _check_kind(kind)
         async with self._session() as session:
             locked = await user_locked_facets(session, metadata_ids)
-        return {metadata_id for metadata_id, fields in locked.items() if str(kind) in fields}
+        return {metadata_id for metadata_id, fields in locked.items() if FACET_LOCK_COLUMN[kind] in fields}
 
     async def delete_unused_scalar_entities(self, kind: FacetKind, names: Collection[str]) -> list[str]:
         """这些名字的实体里没有影片在用、用户也没动过 (没收藏、不在分类规则与查重记录里: 与孤儿清理同一套判定) 的删掉, 返回删掉的名字."""

@@ -434,7 +434,7 @@ class TagTranslateLeftoverHandler(TaskHandler[TagTranslateLeftoverPayload, TagTr
                 add_translation=(source, planned.translated, target),
                 follow_translations=True,
                 skip_manual=True,
-                sync_nfo=True,
+                writes_nfo=True,
                 skipped=applied.locked,
             )
         except Exception as e:
@@ -464,7 +464,7 @@ class TagTranslateLeftoverHandler(TaskHandler[TagTranslateLeftoverPayload, TagTr
                 keep_vr=True,
                 keep_rules=False,
                 source=TaskType.TAG_TRANSLATE_LEFTOVER.value,
-                sync_nfo=True,
+                writes_nfo=True,
                 skipped=applied.locked,
             )
         except Exception as e:

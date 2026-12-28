@@ -123,7 +123,7 @@ class TagTranslationRepairHandler(TaskHandler[TagTranslationRepairPayload, TagTr
                 keep_rules=False,
                 source=TaskType.TAG_TRANSLATION_REPAIR.value,
                 follow_translations=True,
-                sync_nfo=True,
+                writes_nfo=True,
                 skipped=run.locked,
             )
         except Exception as e:
@@ -199,7 +199,7 @@ class TagTranslationRepairHandler(TaskHandler[TagTranslationRepairPayload, TagTr
         applied = {
             change.metadata_id
             for change in await self._repo.set_film_tags(
-                values, source=TaskType.TAG_TRANSLATION_REPAIR.value, sync_nfo=True, skipped=run.locked
+                values, source=TaskType.TAG_TRANSLATION_REPAIR.value, writes_nfo=True, skipped=run.locked
             )
         }
         for (old, new), metadata_ids in sorted(reverted.items()):
@@ -294,7 +294,7 @@ class TagTranslationRepairHandler(TaskHandler[TagTranslationRepairPayload, TagTr
         applied = {
             change.metadata_id
             for change in await self._repo.set_film_tags(
-                values, source=TaskType.TAG_TRANSLATION_REPAIR.value, sync_nfo=True, skipped=run.locked
+                values, source=TaskType.TAG_TRANSLATION_REPAIR.value, writes_nfo=True, skipped=run.locked
             )
         }
         for tag, metadata_ids in sorted(dropped.items()):
