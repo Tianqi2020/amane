@@ -32,6 +32,7 @@ from .javbus import JavBusCrawler
 from .javdatabase import JavDatabaseCrawler  # (fork) javdatabase
 from .javdb import JavDBCrawler
 from .javlibrary import JavLibraryCrawler
+from .javten import JavtenCrawler  # (fork) javten
 from .javtrailers import JavTrailersCrawler  # (fork) javtrailers
 from .jptt import JpttCrawler  # (fork) JPTT
 from .kin8 import Kin8Crawler
@@ -87,6 +88,7 @@ __all__ = [
     "JavLibraryCrawler",
     "JavStashCrawler",  # (fork) stash-box 来源
     "JavTrailersCrawler",  # (fork) javtrailers
+    "JavtenCrawler",  # (fork) javten
     "JpttCrawler",  # (fork) JPTT
     "Kin8Crawler",
     "LocalNfoCrawler",

@@ -29,7 +29,8 @@ def test_legacy_saved_routes_get_the_new_default_site_after_its_predecessor() ->
     hot = HotSettings.load_lenient({"scraping": {"rescue_routes": {_CENSORED: saved}}})
     routes = _censored(hot)
     assert routes[routes.index("wayback_official") + 1] == "wayback_mgstage"
-    assert [s for s in routes if s != "wayback_mgstage"] == saved
+    assert [s for s in routes if s not in ("wayback_mgstage", "javten")] == saved
+    assert routes[routes.index("jptt") + 1] == "javten"  # (fork) 旧文件没见过的新站照样并入
 
 
 def test_legacy_routes_the_user_trimmed_keep_their_order_and_omissions() -> None:
@@ -37,7 +38,7 @@ def test_legacy_routes_the_user_trimmed_keep_their_order_and_omissions() -> None
     hot = HotSettings.load_lenient({"scraping": {"rescue_routes": {_CENSORED: saved}}})
     routes = _censored(hot)
     # 前一个默认站 (wayback_official) 不在路由里: 接在它之前最近的 wayback_dmm 后面
-    assert routes == ["wayback_dmm", "wayback_mgstage", "avbase", "avwiki"]
+    assert routes == ["wayback_dmm", "wayback_mgstage", "avbase", "avwiki", "javten"]
 
 
 def test_a_site_the_user_removed_is_not_added_back() -> None:
