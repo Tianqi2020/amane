@@ -18,6 +18,7 @@ from amane.db.models import (
     ActorAlias,
     ActorCorrection,
     ActorFieldReview,
+    ActorFieldReviewKind,
     ActorFieldReviewStatus,
     FacetDedupReview,
     FacetDedupSource,
@@ -468,3 +469,23 @@ async def test_mixed_page_fetched_again_is_used_by_neither_side_until_revert(rep
         session.add(actor)
         await session.commit()
     assert "javdb" in (await scrape(actor_id)).raw
+
+
+@pytest.mark.asyncio
+async def test_films_waiting_in_an_alias_review_are_neither_counted_nor_moved(repo: Repository) -> None:
+    """(fork) 按别名认、还在待审的片带着别人的编号: 不能连人带编号拆走."""
+    actor_id = await _seed_one_person(repo)
+    async with repo._write_session() as session:
+        session.add(
+            ActorFieldReview(
+                actor_id=actor_id,
+                field="alias:花子",
+                kind=ActorFieldReviewKind.CONFLICT,
+                status=ActorFieldReviewStatus.PENDING,
+                candidates={"花子": ["BB-001"]},
+            )
+        )
+        await session.commit()
+    assert await repo.actors_with_two_official_ids([actor_id]) == set()
+    plan = await repo.plan_actor_split(actor_id, forced=True)
+    assert (plan.action, plan.reason) == ("none", "名下署名只有一个官方编号")

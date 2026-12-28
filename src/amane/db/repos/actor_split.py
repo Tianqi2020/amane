@@ -28,7 +28,7 @@ from ...lineage.guard import lineage_entry, note_changes
 from ..actor_film_index import actor_film_index
 from ..actor_lookup import CREATED_ACTORS_KEY
 from ..actor_person import locked_fields_of
-from ..alias_films import ALIAS_FILMS_KIND
+from ..alias_films import ALIAS_FILMS_KIND, ALIAS_REVIEW_PREFIX
 from ..models import (
     Actor,
     ActorAlias,
@@ -114,9 +114,23 @@ async def _split_films(session: AsyncSession, actor: Actor) -> list[SplitFilm]:
     costars: dict[int, set[str]] = {}
     for metadata_id, name in others:
         costars.setdefault(int(metadata_id), set()).add(name)
+    # (fork) 按别名认、还在待审的片 (是不是她的没定): 不计编号、不参与分片, 免得连人带编号拆走
+    doubted: set[str] = set()
+    for candidates in (
+        await session.exec(
+            select(ActorFieldReview.candidates).where(
+                col(ActorFieldReview.actor_id) == actor.id,
+                col(ActorFieldReview.field).startswith(ALIAS_REVIEW_PREFIX),
+                col(ActorFieldReview.status) == ActorFieldReviewStatus.PENDING,
+            )
+        )
+    ).all():
+        doubted.update(fold_number(n) for numbers in candidates.values() for n in numbers)
     out: list[SplitFilm] = []
     for film in films:
         assert film.id is not None
+        if fold_number(film.number) in doubted:
+            continue
         found = {
             (pid, name)
             for _site, name, pid in person_credits(film.raw)
