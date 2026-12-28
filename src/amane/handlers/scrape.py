@@ -936,6 +936,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         census = await self._series_census()  # (fork)
         # (fork) 拆人认定的混页: 只凭它的署名, 不在拆开另一半的片上添人, 也不新建演员
         mixed_credits = await self._repo.get_blocked_mixed_credits(stored.id if stored is not None else None)
+        split_pairs = await self._repo.get_split_pairs(stored.id if stored is not None else None)  # (fork)
 
         def _wanted_page(found: SeriesCensus, number: str, series: str, title: str) -> bool:
             return found.needs_series_page(series, number, [title])
@@ -975,6 +976,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     maker_lexicon=await self._maker_lexicon(),  # (fork)
                     series_census=census,  # (fork)
                     mixed_credits=mixed_credits,  # (fork)
+                    split_pairs=split_pairs,  # (fork)
                     rescue_sites=rescue_sites,
                     rescue_fields=aggregate_rescue_fields,
                     load_actor_identity=partial(

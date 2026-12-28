@@ -324,6 +324,37 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
                         out[key] = out.get(key, frozenset()) | {site}
             return out
 
+    async def get_split_pairs(self, metadata_id: int | None) -> list[tuple[frozenset[str], frozenset[str]]]:
+        """这部片挂着其中一位的拆分 (没撤销的): (原条目, 新条目) 各自名字与别名的身份比对键."""
+        if metadata_id is None:
+            return []
+        async with self._session() as session:
+            rows = (
+                await session.exec(
+                    select(ActorCorrection).where(
+                        col(ActorCorrection.kind) == SPLIT_KIND, col(ActorCorrection.reverted_at).is_(None)
+                    )
+                )
+            ).all()
+            if not rows:
+                return []
+            stmt = select(MetadataActor.actor_id).where(col(MetadataActor.metadata_id) == metadata_id)
+            linked = set((await session.exec(stmt)).all())
+
+            async def keys(actor_id: int) -> frozenset[str]:
+                actor = await session.get(Actor, actor_id)
+                if actor is None:
+                    return frozenset()
+                aliases = await session.exec(select(ActorAlias.name).where(col(ActorAlias.actor_id) == actor_id))
+                return frozenset(k for n in (actor.name, *aliases.all()) if (k := identity_key(n)))
+
+            out: list[tuple[frozenset[str], frozenset[str]]] = []
+            for row in rows:
+                new = row.new_value.get("actor_id") if isinstance(row.new_value, dict) else None
+                if new is not None and linked & {row.actor_id, new}:
+                    out.append((await keys(row.actor_id), await keys(int(new))))
+            return out
+
     async def get_actor_row(self, actor_id: int) -> Actor | None:
         async with self._session() as session:
             return await session.get(Actor, actor_id)

@@ -481,6 +481,7 @@ async def aggregate(
     series_census: SeriesCensus | None = None,  # (fork) 系列闸的库内佐证 (``series_gate``)
     load_cast_pages: LoadCastPages | None = None,  # (fork) 资料页列了本片的演员 (``cast_ruling``)
     mixed_credits: Mapping[str, frozenset[str]] | None = None,  # (fork) ``_without_mixed_credits``
+    split_pairs: Sequence[SplitPair] = (),  # (fork) ``_holds_split_seat`` / ``_restore_split_seats``
 ) -> AggregateResult:
     fl = field_language or {}
     snapshots = cache or {}
@@ -517,6 +518,7 @@ async def aggregate(
         maker_lexicon=maker_lexicon,
         series_census=series_census,
         mixed_credits=mixed_credits,
+        split_pairs=split_pairs,  # (fork)
         load_cast_pages=load_cast_pages,  # (fork)
     )
 
@@ -1115,6 +1117,8 @@ class ExecutionState:
     """官方出演者栏对影片演员名单的核对 (``official_cast.reconcile_official_cast``): 库里有、官方没有的演员至少被几个非官方独立来源组列出才保留; 0 = 不核对 (设置 ``identity_official_extra_min_groups``)."""
     mixed_credits: Mapping[str, frozenset[str]] = _f(default_factory=dict)
     """(fork) 本片不能只凭混页署名来认的名字: 身份比对键 → 那张混页所在的站 (``_without_mixed_credits``)."""
+    split_pairs: tuple[SplitPair, ...] = ()
+    """(fork) 本片挂着其中一位的拆人记录: 两位各自的身份比对键 (``_holds_split_seat`` / ``_restore_split_seats``)."""
     suppressed_costars: tuple[str, ...] = ()
     """用户撤回过的补入共演 (名字): 不再补, 也不再进待审."""
     approved_costars: tuple[str, ...] = ()
@@ -1168,6 +1172,10 @@ class ExecutionState:
             self.result = AggregatedMetadata(number=self.number)
 
 
+SplitPair = tuple[frozenset[str], frozenset[str]]
+"""(fork) 拆开的两位各自的名字 (身份比对键)."""
+
+
 def _without_mixed_credits(
     views: dict[SourceKey, MediaMetadata | None], mixed: Mapping[str, frozenset[str]]
 ) -> dict[SourceKey, MediaMetadata | None]:
@@ -1192,6 +1200,51 @@ def _without_mixed_credits(
 
 def _credit_key(name: str) -> str:
     return identity_key(credit_parts(name)[0]) if name else ""
+
+
+def _other_halves(state: ExecutionState, key: str) -> frozenset[str]:
+    """(fork) 本片上与 ``key`` 这个名字拆开的另一位的身份比对键; 与本片的拆分无关时为空."""
+    out: set[str] = set()
+    for first, second in state.split_pairs:
+        if key in first:
+            out |= second
+        elif key in second:
+            out |= first
+    return frozenset(out)
+
+
+def _holds_split_seat(state: ExecutionState, name: str, lists: Iterable[Sequence[str]]) -> bool:
+    """(fork) 本片挂着拆开的一位, 现在各来源只写另一位的名字、没有一份写她: 那个位置就是凭这个名字挂上的, 拆开后归这个名字的主人.
+    新条目在库里只有按官方编号搬过去的几部, 它们的年代代表不了这个人, 不能凭年代把人从名单上去掉."""
+    others = _other_halves(state, _credit_key(name))
+    return bool(others) and not any(_credit_key(n) in others for names in lists for n in names)
+
+
+def _restore_split_seats(state: ExecutionState) -> None:
+    """(fork) 名单来源署的混页名字不取 (``_without_mixed_credits``), 别的来源证实的另一位是补进来的, 排在末位: 放回这个来源原来写
+    那个名字的座次."""
+    source = state.result.field_sources.get(MetadataField.ACTORS, "").split(",")[0]
+    data = state.fetched.get(source) if source else None
+    if data is None or not state.split_pairs:
+        return
+    site = source.split(":", 1)[0]
+    listed = [a for a in data.actors if a.gender is not ActorGender.MALE]
+    written = {_credit_key(a.name) for a in listed}
+    for index, credit in enumerate(listed):
+        key = _credit_key(credit.name)
+        others = _other_halves(state, key)
+        actors = state.result.actors
+        if site not in state.mixed_credits.get(key, ()) or others & written:
+            continue
+        if any(_credit_key(a.name) == key for a in actors):
+            continue
+        found = next((a for a in actors if _credit_key(a.name) in others), None)
+        if found is None:
+            continue
+        rest = [a for a in actors if a is not found]
+        seats = [i for i, a in enumerate(rest) if a.gender is not ActorGender.MALE]
+        at = seats[index] if index < len(seats) else len(rest)
+        state.result.actors = [*rest[:at], found, *rest[at:]]
 
 
 _SEEN_GRAPHS: set[str] = set()
@@ -1248,6 +1301,7 @@ async def execute_graph(
     series_census: SeriesCensus | None = None,  # (fork)
     load_cast_pages: LoadCastPages | None = None,  # (fork)
     mixed_credits: Mapping[str, frozenset[str]] | None = None,  # (fork)
+    split_pairs: Sequence[SplitPair] = (),  # (fork)
 ) -> ExecutionState:
     """两段并发请求; 段间给声明来源注入已定值单源字段与第一段已抓到的图片地址, 全部结束后按字段链拼接多源字段."""
     snapshots = db_cache or {}
@@ -1261,6 +1315,7 @@ async def execute_graph(
         costar_record=costar_record,
         suppressed_costars=tuple(suppressed_costars),
         mixed_credits=mixed_credits or {},
+        split_pairs=tuple(split_pairs),
         official_cast_min_groups=official_cast_min_groups,
         approved_costars=tuple(approved_costars),
         witness=witness,
@@ -1376,6 +1431,7 @@ async def execute_graph(
     await _rule_cast(  # (fork) 出演名单与共演待审的收尾裁定
         state, load_actor_identity, load_cast_pages, other_film, _excluded_cast(state, snapshots, other_film)
     )
+    _restore_split_seats(state)  # (fork)
     _fill_foreign_only_plot(graph, state)  # (fork)
     title_chain = graph.field_chains.get(MetadataField.TITLE, [])
     _complete_truncated_title(title_chain, state, snapshots)  # (fork) 各段都取完了才比
@@ -5729,7 +5785,8 @@ async def _screen_single_source_cast(
             ts_film=is_trans_film(_costar_texts(state)),
             empty_cast=checked,
             doubt=single_source_doubt(item.name, names, list(by_source.values()), state.actor_identity, matcher.same),
-            off_era=off_era(entity, state.result.release),
+            off_era=off_era(entity, state.result.release)
+            and not _holds_split_seat(state, item.name, by_source.values()),  # (fork)
         )
         judged.append((item, keys, extra, status, reason))
     counts = headcount_verdicts(
@@ -5869,7 +5926,8 @@ async def _supplement_costars(
             official_listed=official_listed,
             # 有官方名单时名字上的疑点只挡库里查不到、凭片名 / 素人百科补的人
             doubt=doubt if not official_listed or identity is CostarIdentity.UNKNOWN else None,
-            off_era=off_era(state.actor_identity.get(extra.actor.name), state.result.release),
+            off_era=off_era(state.actor_identity.get(extra.actor.name), state.result.release)
+            and not _holds_split_seat(state, extra.actor.name, [names for _, names in lists]),  # (fork)
             backing=backing,
         )
         seat = Seat(
