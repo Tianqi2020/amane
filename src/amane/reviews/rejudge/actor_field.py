@@ -49,6 +49,7 @@ from ...db.models import ActorFieldReview, ActorFieldReviewKind, ActorFieldRevie
 from ...db.repos.actor_field_reviews import (
     AUTO_MAJORITY,
     AUTO_PRIORITY,
+    NAME_OVERLAP_FIELD,
     SPLIT_REVIEW_FIELD,
     ActorCorrectionDraft,
     ActorFieldReviewDraft,
@@ -161,6 +162,8 @@ class ActorFieldRejudger(RowRejudger):
                 reason = "演员已不存在"
             elif row.field.startswith(ALIAS_REVIEW_PREFIX):  # (fork) 按别名认的片: 要人定, 或等资料刮削改认后结案
                 reason = "这几部片是不是她的要人定"
+            elif row.field == NAME_OVERLAP_FIELD:  # (fork)
+                reason = "几个名字的使用时间重叠要人定: 是不是把几个人并成了一个"
             else:
                 if row.kind is ActorFieldReviewKind.CONFLICT:
                     restored = await self._repo.restored_actor_values(row.actor_id)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date
 
 import pytest
@@ -29,7 +30,9 @@ def _cast(*names: str, **extra: object) -> dict[str, object]:
     ],
 )
 def test_film_credit(raw: dict[str, object], title: str | None, name: str | None, replaced: object) -> None:
-    assert film_credit("AAA-001", "2024-01-02", title, raw, OWN) == NameCredit(
+    found = film_credit("AAA-001", "2024-01-02", title, raw, OWN)
+    assert found is not None
+    assert replace(found, solo=False) == NameCredit(
         "AAA-001",
         date(2024, 1, 2),
         name,

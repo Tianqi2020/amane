@@ -26,6 +26,7 @@ from ..aggregate.actor_identity import (
 )
 from ..aggregate.actor_merge import ACTOR_MIN_INDEPENDENT_SOURCES, NON_INDEPENDENT_SITES, site_group
 from ..aggregate.actor_overview_pick import is_thin_overview
+from ..aggregate.actor_second_evidence import trusted_snapshots
 from ..aggregate.actor_unverified import ChainKind, other_owner_birthday, unbacked_generic_chain
 from ..aggregate.birthday_precision import table_from_entries
 from ..aggregate.birthday_slip import EARLY_DAY_SITES, days_apart
@@ -35,7 +36,7 @@ from ..aggregate.costar_gate import COMPLETE_CAST_SITES, weakly_supported
 from ..aggregate.edition_decision import evidence_snapshots, snapshot_kinds
 from ..aggregate.engine import ARCHIVE_RESCUE_SITES, EDITION_COVER_SITES
 from ..aggregate.identity import NO_POSITIVE_DIMENSION, is_legacy_mark
-from ..aggregate.latest_stage_name import may_have_newer_name
+from ..aggregate.latest_stage_name import may_have_newer_name, name_usage, overlapping_periods
 from ..aggregate.media_urls import is_bare_host
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..aggregate.stale import IDENTITY_MARK, retry_decision
@@ -68,6 +69,8 @@ from .actor_alias_clean import stored_minnano_page
 from .actor_borrowed_name import DECLINE_PREFIX, PAGE_ONLY_MARKER, co_listed_films, stored_borrowed
 from .actor_cast_namesake import NamesakeVote, lookalike_ids, miscredit_merge, namesake_votes
 from .actor_stage_name import StageNameUpdater
+from .actor_stored_credit import refresh_stored_credit
+from .actor_work_index import work_index
 from .conflict_rules import load_actor_identity
 from .translate_terms import film_terms
 
@@ -799,6 +802,69 @@ async def _signed_dmm_id_pages(repo: Repository, actor_ids: Sequence[int]) -> se
     return found
 
 
+async def _name_usage_changed(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 按现行定现名规则会改名或有使用时间重叠的演员: 先挑单人作品上可能署过别的名字的, 再用存着的 avbase 原页算一遍;
+    没存原页的算不了, 保留."""
+    index = await work_index(repo)
+    updater = StageNameUpdater(repo, HotSettings())
+    found: set[int] = set()
+    for actor in await repo.get_actors(sorted(await _other_solo_names(repo, actor_ids))):
+        if actor.id is None:
+            continue
+        raw = dict(actor.raw or {})
+        page = await _stored_name_page(actor.id, raw.get(str(SiteName.AVBASE)))
+        if page is None:
+            found.add(actor.id)
+            continue
+        raw[str(SiteName.AVBASE)] = page
+        records = await repo.list_actor_identity_records(actor.id)
+        snapshots = trusted_snapshots(raw, {r.site: r.status for r in records})
+        sougouwiki = snapshots.pop(str(SiteName.SOUGOUWIKI), None)
+        credits = await repo.get_actor_name_credits(actor.id)
+        if overlapping_periods(name_usage(snapshots, sougouwiki, actor.name, credits, index, presales=True)):
+            found.add(actor.id)
+            continue
+        current = await updater.latest_name(actor.model_copy(update={"raw": raw}), sougouwiki)
+        if current is not None and match_key(current.name) != match_key(actor.name):
+            found.add(actor.id)
+    return found
+
+
+async def _stored_name_page(actor_id: int, snapshot: object) -> dict[str, object] | None:
+    """(fork) avbase 快照按存着的原页重算署名后的样子; 没有快照或原页时 ``None``."""
+    if not isinstance(snapshot, Mapping):
+        return None
+    try:
+        meta = ActorMetadata.model_validate(snapshot)
+    except ValueError:
+        return None
+    results: dict[SiteName, ActorMetadata | None] = {SiteName.AVBASE: meta}
+    await refresh_stored_credit(results, actor_id)
+    updated = results[SiteName.AVBASE]
+    return None if updated is None or updated is meta else updated.model_dump(mode="json")
+
+
+async def _other_solo_names(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 单人作品上可能署过展示名以外名字的演员: avbase 页有别的名字 (``may_have_newer_name``), 或库里单人影片署过别的写法."""
+    found: set[int] = set()
+    for actor in await repo.get_actors(actor_ids):
+        if actor.id is None:
+            continue
+        snapshot = (actor.raw or {}).get(str(SiteName.AVBASE))
+        if isinstance(snapshot, Mapping):
+            try:
+                avbase = ActorMetadata.model_validate(snapshot)
+            except ValueError:
+                avbase = None
+            if avbase is not None and may_have_newer_name(avbase, actor.name):
+                found.add(actor.id)
+                continue
+        credits = await repo.get_actor_name_credits(actor.id)
+        if any(f.solo and f.name and match_key(f.name) != match_key(actor.name) for f in credits):
+            found.add(actor.id)
+    return found
+
+
 async def _cast_evidence_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     """(fork) 现行影片侧规则可能改判的: 采用着靠影片侧佐证核对通过的页面 (记录里有 ``cast_name``); 影片侧名字比原先少了的;
     采用着的页面列着某个在影片名单里与展示名并列的名字的; 影片署名有写着展示名的「甲（乙）」的.
@@ -924,6 +990,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-sole-source-profile": _held_pages_with_works,
     "actor-name-tagline": _non_intro_taglines,
     "actor-minnano-overview-keep": _changed_minnano_overviews,
+    "actor-name-usage": _name_usage_changed,
 }
 
 

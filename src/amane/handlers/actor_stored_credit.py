@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections.abc import MutableMapping
 
 from ..crawlers.actor import ActorMetadata
-from ..crawlers.actor.sites.avbase import credit_from_page
+from ..crawlers.actor.sites.avbase import credit_from_page, name_ids_from_page
 from ..enums import SiteName
 from ..sources import runtime as sources_runtime
 
@@ -23,7 +23,8 @@ async def refresh_stored_credit(results: MutableMapping[SiteName, ActorMetadata 
     found = await store.stored_detail_page(
         subject_kind="actor", subject_key=str(actor_id), site_key=SiteName.AVBASE.value, detail_url=meta.source_url
     )
-    credit = credit_from_page(found[0].decode("utf-8", errors="replace")) if found is not None else None
+    text = found[0].decode("utf-8", errors="replace") if found is not None else ""
+    credit = credit_from_page(text) if text else None
     if credit is not None:
         results[SiteName.AVBASE] = meta.model_copy(
             update={
@@ -31,5 +32,7 @@ async def refresh_stored_credit(results: MutableMapping[SiteName, ActorMetadata 
                 "current_name_basis": credit.basis,
                 "credited_names": dict(credit.credited),
                 "original_credits": dict(credit.originals),
+                "solo_credits": dict(credit.solo),
+                "name_ids": name_ids_from_page(text),
             }
         )

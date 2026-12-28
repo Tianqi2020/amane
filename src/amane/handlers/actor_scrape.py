@@ -175,6 +175,7 @@ from .actor_kept_birthday import kept_birthday_of, with_kept_birthday  # (fork)
 from .actor_known_person import known_person_of  # (fork)
 from .actor_minnano_overview import add_stored_minnano_overview, withdraw_emptied_overview  # (fork)
 from .actor_mixed_pages import pages_of_two_people  # (fork)
+from .actor_name_overlap import record_name_overlap  # (fork)
 from .actor_official_name import drop_year_marker, unify_official_name  # (fork)
 from .actor_organize_followup import requeue_organize_for_actor
 from .actor_overview_translate import overview_translate_followups
@@ -1380,6 +1381,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         pushed_actor_id, shared_alias_skipped = await self._apply_stage_name(
             payload.actor_id, resolution.kept.get(SiteName.SOUGOUWIKI), sync_nfo=payload.sync_nfo
         )
+        await record_name_overlap(self._repo, pushed_actor_id, resolution.kept.get(SiteName.SOUGOUWIKI))  # (fork)
         await self._propose_cast_name_merges(
             actor, resolution, by_site
         )  # 放在改名 / 现名待审之后: 同一对名字已有待审时不再重复提

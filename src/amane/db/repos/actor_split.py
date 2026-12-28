@@ -149,6 +149,8 @@ async def _mixed_marks(session: AsyncSession, actor_id: int) -> list[dict[str, A
         or (r.kind == SPLIT_KIND and isinstance(r.new_value, dict) and r.new_value.get("actor_id") == actor_id)
         for mark in (r.evidence or {}).get("mixed_pages", [])
     ]
+
+
 def _revert_change(old: str, new: str, metadata_ids: Collection[int]) -> FacetChange:
     return FacetChange(
         renames=[FacetRename(kind=FacetKind.ACTOR, old=old, new=new)],

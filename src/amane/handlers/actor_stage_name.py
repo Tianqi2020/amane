@@ -47,6 +47,7 @@ from ..enums import ActorField, SiteName
 from ..parsing.actor_name import split_actor_aliases, year_marked_base
 from ..utils.jp_variants import to_standard
 from ..utils.name_key import match_key
+from .actor_work_index import work_index  # (fork)
 from .nfo_follow import follow_nfo
 
 logger = structlog.get_logger()
@@ -366,6 +367,7 @@ class StageNameUpdater:
             credited,
             await self._repo.get_actor_name_credits(actor.id),
             {r.site for r in records if r.detail.get(FILL_ONLY)},
+            await work_index(self._repo),
         )
 
     async def page_backs(self, actor: Actor, meta: ActorMetadata) -> bool:

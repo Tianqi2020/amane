@@ -147,6 +147,8 @@ def field_text(value: str) -> str:
         return f"来源 {value.removeprefix('source:')}"
     if value.startswith("alias:"):  # (fork) 按别名认的片定不下是不是她的
         return f"别名「{value.removeprefix('alias:')}」署名的片"
+    if value == "name:overlap":  # (fork) ``actor_field_reviews.NAME_OVERLAP_FIELD``
+        return "现名 (名字使用时间重叠)"
     return _TEXT["ActorField"].get(value) or _TEXT["MetadataField"].get(value) or value
 
 

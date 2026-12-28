@@ -1490,6 +1490,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             session.add(row)
             await session.commit()
             return True
+
     async def two_official_records(self, names: Sequence[str]) -> str | None:
         """(fork) 这些演员里有两条官方记录 (DMM 女优编号不同且资料站各有条目) 时返回说明."""
         async with self._session() as session:
