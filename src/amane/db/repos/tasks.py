@@ -2678,6 +2678,20 @@ class TasksRepoMixin(RepositoryMixinBase):
             result = await session.exec(select(Metadata.id).where(metadata_not_discarded()))
             return [i for i in result.all() if i is not None]
 
+    async def metadata_ids_with_marked_images(self) -> list[int]:
+        """(fork) 未弃置、且图片 / 预告片地址里有一个在资源表里打了占位 / 坏文件标记的条目 id."""
+        hits = " OR ".join(
+            f"EXISTS (SELECT 1 FROM json_tree(metadata.{column}) AS t WHERE t.type = 'text' AND t.value IN marked)"
+            for column in ("thumb_urls", "poster_urls", "trailer_urls", "extrafanart_urls")
+        )
+        stmt = text(
+            "WITH marked(url) AS MATERIALIZED (SELECT url FROM resources "
+            "WHERE json_extract(meta, '$.placeholder') IS NOT NULL) "
+            f"SELECT id FROM metadata WHERE discarded_at IS NULL AND ({hits}) ORDER BY id"
+        )
+        async with self._session() as session:
+            return [int(row[0]) for row in (await session.execute(stmt)).all()]  # type: ignore[deprecated]  # ty: ignore[deprecated]
+
     async def metadata_ids_filtered(self, *, fields: Sequence[str] = (), sites: Sequence[str] = ()) -> set[int]:
         """未弃置的条目里: 主库里至少有一个所选字段组的值 (``fields``) 且 ``raw`` 里至少有一个所选来源站的快照 (``sites``) 的 id (两类条件都给时取交集).
 

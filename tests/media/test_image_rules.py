@@ -1,5 +1,6 @@
 """(fork) 图片取用规则: 坏文件不登记、剧照取整套、预告片编号核对、头像筛选、存量体检与补齐. 假网络, 编造的番号与名字."""
 
+import json
 import os
 import time
 from io import BytesIO
@@ -425,25 +426,38 @@ class TestReviewFixes:
             assert (ledger.lookup("https://img.example.com/np.jpg") is not None) is kept
 
     @pytest.mark.asyncio
-    async def test_redo_is_spread_over_days(
-        self, repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    async def test_every_film_is_queued_at_once(
+        self, repo: Repository, resource_store: ResourceStore, tmp_path: Path
     ) -> None:
-        monkeypatch.setattr(image_upkeep, "DAILY_FILMS", 2)
-        for i in range(3):
-            await repo.upsert_metadata(number=f"ZZAB-02{i}", thumb_urls=[f"https://img.example.com/l{i}.jpg"])
+        for i in range(205):
+            await repo.upsert_metadata(number=f"ZZAB-{i:03d}", thumb_urls=[f"https://img.example.com/l{i}.jpg"])
         ids = sorted(await repo.live_metadata_ids())
         state = image_upkeep.UpkeepState()
 
-        async def step(day: str) -> int:
-            path = tmp_path / "state.json"
-            await image_upkeep.queue_batch(repo, resource_store, HotSettings(), ids, state, path, day)
-            return len(await repo.list_tasks(task_types=[TaskType.SCRAPE]))
+        counts = await image_upkeep.queue_batch(
+            repo, resource_store, HotSettings(), ids, state, tmp_path / "state.json"
+        )
 
-        assert await step("2026-01-01") == 2
-        assert await step("2026-01-01") == 2
-        assert not state.queued
-        assert await step("2026-01-02") == 3
+        assert counts["films"] == 205
         assert state.queued
+        assert await repo.count_tasks(task_types=(TaskType.SCRAPE,)) == 205
+
+    @pytest.mark.asyncio
+    async def test_state_with_daily_counters_keeps_its_progress(
+        self, repo: Repository, resource_store: ResourceStore, tmp_path: Path
+    ) -> None:
+        first = await repo.upsert_metadata(number="ZZAB-020", thumb_urls=["https://img.example.com/l0.jpg"])
+        await repo.upsert_metadata(number="ZZAB-021", thumb_urls=["https://img.example.com/l1.jpg"])
+        assert first.id is not None
+        path = tmp_path / image_upkeep.STATE_FILE
+        old = {"version": 1, "cursor": 7, "scanned": True, "queued": False, "queue_cursor": first.id}
+        path.write_text(json.dumps({**old, "day": "2026-01-01", "queued_today": 200}), encoding="utf-8")
+
+        await run_image_upkeep(repo, resource_store, web(FakeWeb({})), HotSettings(), tmp_path, delay=0)
+
+        tasks = await repo.list_tasks(task_types=[TaskType.SCRAPE])
+        assert [t.payload["number"] for t in tasks] == ["ZZAB-021"]
+        assert json.loads(path.read_text(encoding="utf-8")) == {**old, "queued": True, "queue_cursor": first.id + 1}
 
     @pytest.mark.asyncio
     async def test_broken_video_is_fetched_again_as_video(

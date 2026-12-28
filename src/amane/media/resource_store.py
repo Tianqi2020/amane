@@ -1705,6 +1705,16 @@ class ResourceStore:
                 out.update((row.url, row) for row in (await session.exec(stmt)).all())
         return {url: row for url, row in out.items() if not self._row_is_placeholder(row)}
 
+    async def unusable_urls(self, urls: Iterable[str]) -> set[str]:
+        """(fork) 这些网址里登记了、但内容是占位图 / 坏文件的 (``acquire`` 当它没有这张图)."""
+        wanted = list(dict.fromkeys(urls))
+        out: set[str] = set()
+        async with self._session() as session:
+            for start in range(0, len(wanted), 500):
+                stmt = select(Resource).where(col(Resource.url).in_(wanted[start : start + 500]))
+                out.update(row.url for row in (await session.exec(stmt)).all() if self._row_is_placeholder(row))
+        return out
+
     async def registered_paths(self, paths: Iterable[str]) -> set[str]:
         """(fork) 这些相对路径里资源表登记着的."""
         wanted = list(paths)

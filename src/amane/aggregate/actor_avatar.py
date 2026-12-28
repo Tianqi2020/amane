@@ -146,8 +146,9 @@ def _best_other(sizes: Iterable[tuple[str, tuple[int, int] | None]]) -> int:
 
 
 async def xslist_wanted(urls: Sequence[str], store: ResourceStore) -> bool:
-    """这位演员还要不要去取 xslist 的头像."""
-    sizes = [(url, await _size(store, url)) for url in urls if not is_xslist_image(url)]
+    """这位演员还要不要去取 xslist 的头像. 下到了但认出是坏图 / 占位图的不算「已经有够大的」."""
+    bad = await store.unusable_urls(urls)
+    sizes = [(url, await _size(store, url)) for url in urls if url not in bad and not is_xslist_image(url)]
     return _best_other(sizes) < XSLIST_BELOW_LONG_SIDE
 
 
@@ -159,11 +160,13 @@ async def prune_xslist(urls: Sequence[str], store: ResourceStore) -> list[str]:
 
 
 async def order_avatars(urls: Sequence[str], store: ResourceStore) -> list[str]:
-    """去掉占位图与横图, 太小的排最后; 本地没有文件的 (量不出) 原位保留.
+    """去掉占位图与横图, 太小的排最后; 本地没有文件的 (量不出) 原位保留, 下到了但认出是坏图 / 占位图的排到最末.
 
     xslist 的图例外: 长边比别的站已下到的都大才排最前, 否则 (含没下到) 排在别的站后面; 别的站之间顺序不变.
     """
-    sizes = [(url, await _size(store, url)) for url in urls if not is_placeholder_url(url)]
+    bad = await store.unusable_urls(urls)
+    broken = [url for url in urls if url in bad and not is_placeholder_url(url)]
+    sizes = [(url, await _size(store, url)) for url in urls if url not in bad and not is_placeholder_url(url)]
     best = _best_other(sizes)
     first: list[str] = []
     kept: list[str] = []
@@ -180,4 +183,4 @@ async def order_avatars(urls: Sequence[str], store: ResourceStore) -> list[str]:
             first.append(url)
         else:
             behind.append(url)
-    return [*first, *kept, *behind, *small]
+    return [*first, *kept, *behind, *small, *broken]

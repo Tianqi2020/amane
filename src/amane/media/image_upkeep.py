@@ -4,7 +4,7 @@
 
 1. 已登记的资源逐批体检: 网页 / 播放列表当文件存下来的、截断的图打上标记 (之后当作没有) 并立即按原网址重取; 头像上误打的水印标记去掉;
 2. 需要重做图片的影片排一次「只重做图片」的刮削 (用缓存快照, 联网只为下载): 剧照还够不上一套 (见 ``still_choice``)、有预告片网址却从没下到或网址挂错、
-   官网封面没下过或合格却没在用、海报是从竖版封面上裁的. 每部只排这一次, 每天最多 ``DAILY_FILMS`` 部, 有正常刮削时让位; 下载失败的原因记在资源下载记录里, 不反复重试.
+   官网封面没下过或合格却没在用、海报是从竖版封面上裁的. 每部只排这一次, 不设部数上限, 查到的一次排完; 有正常刮削时让位; 下载失败的原因记在资源下载记录里, 不反复重试.
 
 javdb 不是官方站, 存量补下先不碰它: 不重取 javdb 头像和坏掉的 javdb 图, 要下 javdb 图的影片不排.
 
@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
@@ -54,10 +54,8 @@ UPKEEP_VERSION = 1
 BATCH = 500
 PAUSE_SECONDS = 1.0
 REDO_PRIORITY = -1
-DAILY_FILMS = 200
-"""补图任务每天 (UTC) 最多排这么多部."""
 POLL_SECONDS = 600.0
-"""没排完时隔这么久再看一次 (换了日子、正常刮削跑完了)."""
+"""有正常刮削时没排, 隔这么久再看一次."""
 START_DELAY_SECONDS = 60.0
 """启动后等这么久再开始, 不拖启动."""
 _NOT_MAKER = frozenset({"dmm", "r18dev", "wayback_dmm", "mgstage", "javlibrary"})
@@ -73,14 +71,13 @@ class UpkeepState:
     queued: bool = False
     queue_cursor: int = 0
     """排到哪一部影片 (id)."""
-    day: str = ""
-    queued_today: int = 0
 
     @classmethod
     def load(cls, path: Path) -> UpkeepState:
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            state = cls(**raw)
+            raw = dict(json.loads(path.read_text(encoding="utf-8")))
+            # 只取认得的字段: 旧文件里按天计数的两项读到就丢, 不能因此把整份进度当坏文件重做
+            state = cls(**{f.name: raw[f.name] for f in fields(cls) if f.name in raw})
         except OSError, ValueError, TypeError:
             return cls()
         return state if state.version == UPKEEP_VERSION else cls()
@@ -232,14 +229,10 @@ async def queue_batch(
     ids: Collection[int],
     state: UpkeepState,
     path: Path,
-    today: str,
 ) -> dict[str, int]:
-    """从记下的位置接着排, 当天不超过 ``DAILY_FILMS`` 部; 有正常优先级的刮削在排队或运行时这次不排."""
-    if state.day != today:
-        state.day, state.queued_today = today, 0
-    room = DAILY_FILMS - state.queued_today
+    """从记下的位置接着一次排完; 有正常优先级的刮削在排队或运行时这次不排."""
     active = (TaskStatus.QUEUED, TaskStatus.RUNNING)
-    if room <= 0 or await repo.count_tasks(active, (TaskType.SCRAPE,), min_priority=0):
+    if await repo.count_tasks(active, (TaskType.SCRAPE,), min_priority=0):
         return {"films": 0}
     scraping = config.scraping
     # 上次排完没来得及记位置就停了的, 不重复排
@@ -247,11 +240,8 @@ async def queue_batch(
     queued = {(t.payload.get("number"), t.payload.get("variant") or "") for t in waiting}
     payloads: list[ScrapePayload] = []
     counts: dict[str, int] = {}
-    cursor, finished = state.queue_cursor, True
+    cursor = state.queue_cursor
     for index, metadata_id in enumerate((i for i in sorted(ids) if i > state.queue_cursor), 1):
-        if len(payloads) >= room:
-            finished = False
-            break
         if index % BATCH == 0:
             await asyncio.sleep(PAUSE_SECONDS)
         cursor = metadata_id
@@ -282,8 +272,7 @@ async def queue_batch(
         )
     if payloads:
         await repo.create_tasks(TaskType.SCRAPE, payloads, priority=REDO_PRIORITY)
-    state.queue_cursor, state.queued = cursor, finished
-    state.queued_today += len(payloads)
+    state.queue_cursor, state.queued = cursor, True
     state.save(path)
     return {**counts, "films": len(payloads)}
 
@@ -325,7 +314,7 @@ async def _upkeep(
     if client is None:
         return
     while not state.queued:
-        counts = await queue_batch(repo, store, config, ids, state, path, datetime.now(UTC).date().isoformat())
+        counts = await queue_batch(repo, store, config, ids, state, path)
         if counts["films"]:
             logger.info("image redo queued", **counts)
         if not state.queued:

@@ -35,6 +35,7 @@ class FakeStore:
 
     def __init__(self, history: dict[str, list[dict[str, object]]] | None = None, *, ok: bool = True) -> None:
         self.rows: set[str] = set()
+        self.broken: set[str] = set()
         self.history = history or {}
         self.ok = ok
         self.asked: list[tuple[str, float | None]] = []
@@ -48,6 +49,9 @@ class FakeStore:
             return None
         self.rows.add(url)
         return None if not self.ok else url
+
+    async def unusable_urls(self, urls):
+        return {u for u in urls if u in self.broken}
 
     async def resolve(self, url):
         return None
