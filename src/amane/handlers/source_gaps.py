@@ -125,11 +125,11 @@ def failed_due_at(
 ) -> datetime | None:
     """暂时失败的下一次再试时刻: 距这次失败 (或上次再试、开始记录) 满当前这一档; 三档用完为 ``None``.
 
-    只看这里要做的事 (``_failed_targets``: 要再问的站、要重下的地址); 只剩兜底补抓的站时没有要做的, 也是 ``None``.
+    只看这里要做的事 (``failed_targets``: 要再问的站、要重下的地址); 只剩兜底补抓的站时没有要做的, 也是 ``None``.
     ``held`` 是要重下的地址最早放行的时刻 (``address_held_until``): 只重下图片时取两者较晚的, 免得排了任务却没发请求还计次."""
     if row.state != WAITING or gap.state != FAILED or row.failed_retries >= len(BACKOFF):
         return None
-    keys, redownload = _failed_targets(gap, rescue)
+    keys, redownload = failed_targets(gap, rescue)
     if not keys and not redownload:
         return None
     moments = [row.classified_at, row.last_retry_at]
@@ -162,7 +162,7 @@ async def address_held_until(store: SourcesStore | None, gap: ItemGap, now: date
     return min(moments, default=None)
 
 
-def _failed_targets(gap: ItemGap, rescue: Collection[str]) -> tuple[set[str], bool]:
+def failed_targets(gap: ItemGap, rescue: Collection[str]) -> tuple[set[str], bool]:
     """暂时失败的项要再问哪些站、要不要重下. 有兜底失败记录的站归 ``rescue_backoff`` 补抓, 这里不重复排."""
     candidates = {k for k, _v in gap.considered}
     keys = {s.site for s in gap.sites if s.outcome in SITE_FAILED - {"url_failed"}}
@@ -454,7 +454,7 @@ def _plan_retry(film: FilmScan, now: datetime, asked_elsewhere: Collection[str])
                     keys = candidates
             elif (due := failed_due_at(row, gap, film.rescue, film.held.get(name))) is not None and now >= due:
                 cause, failed = CAUSE_TIMER, True
-                keys, redownload = _failed_targets(gap, film.rescue)
+                keys, redownload = failed_targets(gap, film.rescue)
         if cause is None or (not keys and not redownload):
             continue
         if plan is None:

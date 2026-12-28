@@ -28,10 +28,10 @@ from amane.handlers.source_gap_classify import (
 )
 from amane.handlers.source_gaps import (
     MAX_TIMER_RETRIES,
-    _failed_targets,
     _merge_row,
     address_held_until,
     failed_due_at,
+    failed_targets,
     queue_source_gap_retries,
     retry_all,
     scan_source_gaps,
@@ -431,4 +431,4 @@ def test_temporary_failure_targets() -> None:
         considered=[["dmm", ""], ["javdb", ""], ["javbus", ""]],
     )
     # 有兜底失败记录的站归兜底补抓; 地址下载暂时失败的只重下, 不重问站
-    assert _failed_targets(gap, {"javdb"}) == ({"dmm"}, True)
+    assert failed_targets(gap, {"javdb"}) == ({"dmm"}, True)

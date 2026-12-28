@@ -706,7 +706,8 @@ class ResourceStore:
 
     def not_adopted(self, url: str) -> bool:
         """(fork) ``url`` 取过而判定不采用 (水印图、占位图等) 或来源已没有: 本进程里最近一次的答复, 没有时看仍有效的拒收记录.
-        一时没下到的 (连不上、状态码) 不算."""
+        「来源没有」指 404 / 410: 这张退出封套候选, 网址仍在快照里, 以后下到了会回来.
+        一时没下到的 (连不上、5xx、429、截断) 不算."""
         if (problem := self._problems.get(url)) is not None:
             return problem.cause in ("rejected", "gone")
         item = self._rejections.lookup(url)

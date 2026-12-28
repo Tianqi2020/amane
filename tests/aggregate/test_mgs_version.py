@@ -1,8 +1,19 @@
 """(fork) MGSTAGE 版本 (文件实测时长只贴合 MGSTAGE 商品): 片名与导演先看 MGSTAGE、再片商官网, 发售日看 DMM / MGSTAGE."""
 
+from types import SimpleNamespace
+from typing import cast
+
 import pytest
 
-from amane.aggregate.engine import aggregate, compile_priority
+from amane.aggregate.engine import (
+    ExecutionState,
+    FetchNode,
+    _merged_release_review,
+    _mgs_version_chain,
+    aggregate,
+    compile_priority,
+)
+from amane.aggregate.release_dates import ReleaseReview
 from amane.crawlers.models import FetchOptions, FileDuration, FilmActor, MediaMetadata, SearchQuery
 from amane.enums import MetadataField, SiteName
 
@@ -79,3 +90,25 @@ async def test_mgstage_version_release_date_comes_from_dmm_or_mgstage() -> None:
     meta, sources = await _run(pages, 145, _ROUTE)
     assert meta.release == "2020-01-10"
     assert sources["release"] in {"dmm", "mgstage"}
+
+
+def test_stale_snapshot_stays_behind_fresh_sites_in_the_mgstage_version_chain() -> None:
+    """刷新失败退回的旧 MGSTAGE / 官网快照不越过这次新取到的站; 同一档里也排在新的后面."""
+    nodes = [FetchNode(SiteName.DMM, None), FetchNode(SiteName.MGSTAGE, None), FetchNode(SiteName.PRESTIGE, None)]
+    state = cast(
+        "ExecutionState",
+        SimpleNamespace(demoted_keys=set(), stale_fallback={nodes[1].cache_key, nodes[2].cache_key}),
+    )
+    assert [n.site for n in _mgs_version_chain(nodes, state)] == [SiteName.DMM, SiteName.MGSTAGE, SiteName.PRESTIGE]
+
+
+def test_store_date_keeps_the_review_recorded_from_all_sources() -> None:
+    earlier = ReleaseReview("2015-05-01", "javbus", {"dmm": "2020-01-10"})
+    merged = _merged_release_review(earlier, None, ("2020-01-10", "dmm"))
+    assert merged == ReleaseReview("2020-01-10", "dmm", {"javbus": "2015-05-01"}, store_preferred=True)
+
+    store = ReleaseReview("2020-01-10", "dmm", {"mgstage": "2017-01-01"})
+    merged = _merged_release_review(earlier, store, ("2020-01-10", "dmm"))
+    assert merged is not None
+    assert merged.others == {"javbus": "2015-05-01", "mgstage": "2017-01-01"}
+    assert _merged_release_review(None, store, ("2020-01-10", "dmm")) == store
