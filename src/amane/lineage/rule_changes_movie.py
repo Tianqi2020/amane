@@ -167,6 +167,7 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ),
     ("page-entry-films", "2026-12-27T08:00:00Z", "", "资料页补人: 页面条目日期等于某个来源写的发售日就认; 对不上或没有日期时, 时期和片商都和她其它作品对得上、又不是名单里某人换名才认; 认不得的进待审写明依据, 已在名单里的不自动撤下"),
     ("cast-b23", "2026-12-27T21:30:00Z", "", "出演名单: 只有一个来源给的人没有冲突就采用 (没有官方名单时, 演员库里查不到也算); 与名单里某人可能是同一人的另行待审; 资料站作品表最早日期晚于本片的不算本片证据"),
+    ("series-title-a21", "2026-12-27T22:00:00Z", "", "系列: 单字母系列名进待审; 第三方给的片名样系列名库里没有第二部时抓 javdb 系列页取证; 库里另一部片 (同片商 / 厂牌 / 番号前缀) 也在用就采用; 另一部片的片名带演员名等各不相同的, 不再当整句片名挡下 (清单 A-21)"),
 )
 # fmt: on
 
@@ -200,6 +201,7 @@ MOVIE_RULES_REFETCH: dict[str, tuple[str, ...]] = {
     "PR425-nagae-rental": ("nagae",),
     "wayback-snapshots": ("wayback_official", "wayback_dmm"),
     "weak-cast": ("sougouwiki_film", "avbase", "avwiki", "minnano_film", "avwiki_perfect"),
+    "series-title-a21": ("javdb",),
     "costar-own-rows": ("sougouwiki_film", "avbase", "avwiki", "minnano_film", "avwiki_perfect"),
 }
 """影片登记 -> 重算与采用做完后联网补取一次的来源 (``handlers/facet_rule_rerun.py``): 默认只给因「没取到它的名单」进了共演待审的片各排一次,
@@ -207,6 +209,10 @@ MOVIE_RULES_REFETCH: dict[str, tuple[str, ...]] = {
 
 MOVIE_RULES_REFETCH_DATED: frozenset[str] = frozenset({"PR425-nagae-rental"})
 """补取对象是实体发售日取自该站快照的片 (解析改了发售日口径、旧快照没存原文时用)."""
+
+MOVIE_RULES_REFETCH_SERIES: frozenset[str] = frozenset({"series-title-a21"})
+"""(fork) 补取对象是系列名缺第二部证据的片 (``handlers/rule_targets.series_evidence_films``): 只问给系列名的那个站, 爬虫按需抓系列页;
+单字母系列名的片离线重刮一次建待审."""
 
 MOVIE_RULES_REFETCH_WEAK: frozenset[str] = frozenset({"weak-cast"})
 """补取对象是名单支持不足、还没问过完整演员表来源的片 (``aggregate/costar_gate.weakly_supported``); 不强制重取, 两站一致就停."""
@@ -248,6 +254,7 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "links-restore",
         "page-entry-films",
         "cast-b23",
+        "series-title-a21",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.

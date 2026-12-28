@@ -18,6 +18,7 @@ from ..models import (
     RULE_REVIEW_MALE,
     RULE_REVIEW_RELEASE,
     RULE_REVIEW_SERIES_FIRST,
+    RULE_REVIEW_SERIES_LETTER,
     Actor,
     ActorAlias,
     IdentityReview,
@@ -316,6 +317,7 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
             RULE_REVIEW_MALE,
             RULE_REVIEW_LEGACY_ONLY,
             RULE_REVIEW_SERIES_FIRST,
+            RULE_REVIEW_SERIES_LETTER,
         )
         fields = set(managed) - set(skip)
         if not fields:

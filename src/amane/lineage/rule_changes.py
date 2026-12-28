@@ -35,6 +35,7 @@ from .rule_changes_movie import (
     MOVIE_RULES_REFETCH,
     MOVIE_RULES_REFETCH_DATED,
     MOVIE_RULES_REFETCH_PENDING,
+    MOVIE_RULES_REFETCH_SERIES,
     MOVIE_RULES_REFETCH_WEAK,
     MOVIE_RULES_REPARSE,
 )  # (fork) 影片规则登记数据
@@ -81,6 +82,8 @@ class RuleChange:
     开的时候 ``note`` 写明理由和估计请求数."""
     refetch_dated: bool = False
     """(fork) 影片登记: ``refetch`` 的对象是实体发售日取自该站快照的片; 默认是因没取到该站名单进了共演待审的片."""
+    refetch_series: bool = False
+    """(fork) 影片登记: ``refetch`` 的对象是系列名缺第二部证据的片 (``handlers/rule_targets.series_evidence_films``)."""
     refetch_weak: bool = False
     """(fork) 影片登记: ``refetch`` 的对象是名单支持不足、没问过完整演员表来源的片 (按现行缺口条件挑)."""
     refetch_pending: bool = False
@@ -614,6 +617,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
             refetch=MOVIE_RULES_REFETCH.get(rule_id, ()),
             refetch_dated=rule_id in MOVIE_RULES_REFETCH_DATED,
             refetch_weak=rule_id in MOVIE_RULES_REFETCH_WEAK,
+            refetch_series=rule_id in MOVIE_RULES_REFETCH_SERIES,
             refetch_pending=rule_id in MOVIE_RULES_REFETCH_PENDING,
         )
         for rule_id, at, commit, title in MOVIE_RULES

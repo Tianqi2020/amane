@@ -1408,6 +1408,7 @@ RULE_REVIEW_EDITION = "版次待定"
 RULE_REVIEW_MALE = "男演员待审"
 RULE_REVIEW_LEGACY_ONLY = "旧 NFO 演员待审"
 RULE_REVIEW_SERIES_FIRST = "补认第一部待审"
+RULE_REVIEW_SERIES_LETTER = "单字母系列名待审"
 """(fork) 聚合规则直接转人工的待审行 (没有旧 NFO 也建; ``reason`` 以 ``规则: <标记>`` 开头, 重刮时只替换这类行)."""
 
 
