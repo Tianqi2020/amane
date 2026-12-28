@@ -46,6 +46,8 @@ const PROTECT_REASONS = [
   "pending_costar",
   "manual_id",
   "restored",
+  "complete_profile",
+  "scrape_pending",
 ] as const;
 
 export function OrphanCleanupCard({ busy }: { busy: boolean }) {
