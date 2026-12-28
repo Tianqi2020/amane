@@ -273,6 +273,25 @@ def test_an_undated_source_is_bounded_by_neighbouring_numbers(listed: dict[str, 
     assert found is None if reason is None else found is not None and reason in found
 
 
+@pytest.mark.parametrize(
+    ("day", "title", "expected"),
+    [
+        pytest.param(date(2009, 8, 11), "【配信】长到可以比对的作品片名", "2009-08-11", id="早得多且片名对得上"),
+        pytest.param(date(2009, 8, 11), "长到可以比对的作", "2009-08-11", id="资料页只存片名开头"),
+        pytest.param(date(2009, 8, 11), "另一部完全不同的作品名字", "2023-06-26", id="片名对不上: 不动"),
+        pytest.param(date(2023, 1, 1), "长到可以比对的作品片名", "2023-06-26", id="相差不到 200 天: 不动"),
+    ],
+)
+def test_a_reposted_work_counts_on_its_first_release(day: date, title: str, expected: str) -> None:
+    pages = _pages({OLD: [["2023-06-26", "ZZA-015"]], NEW: [["2020-01-01", "ZZC-001"]]})
+    record = WorkRecord("ZZA-015", date(2023, 6, 26), "长到可以比对的作品片名")
+    index = WorkIndex([record])
+    index.add_titled_releases([("ZZA-015", day, title)])
+    found = name_usage(pages, None, OLD, (), index, date(2026, 12, 27))
+    assert [p.first for p in found if p.name == OLD] == [expected]
+    assert index.reissue("ZZA-015") is None
+
+
 def test_a_cut_work_counts_on_the_date_of_its_solo_source() -> None:
     pages = _pages({OLD: [["2024-01-01", "ZZA-900"]], NEW: [["2022-01-01", "ZZC-001"]]})
     index = WorkIndex([_work("ZZA-900", date(2024, 1, 1), parents=(("ZZB-019", None),))])

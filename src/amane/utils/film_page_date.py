@@ -17,6 +17,7 @@ __all__ = [
     "film_entries",
     "other_film",
     "same_entry",
+    "same_title",
     "unrelated_titles",
 ]
 
@@ -85,6 +86,12 @@ def same_entry(entry: str | None, release: str, title: str | None) -> bool:
         return True
     matcher = SequenceMatcher(None, key, ours, autojunk=False)
     return matcher.find_longest_match().size >= _SHARED_RUN or matcher.ratio() >= 0.6
+
+
+def same_title(a: str, b: str) -> bool:
+    """(fork) 两处写的是同一个片名: 去掉【…】后折叠比较, 一边是另一边的开头 (资料页只存片名开头) 且不少于 8 个字."""
+    short, long = sorted((match_key(_bare(a)), match_key(_bare(b))), key=len)
+    return len(short) >= _SHARED_RUN and long.startswith(short)
 
 
 def unrelated_titles(a: str, b: str) -> bool:

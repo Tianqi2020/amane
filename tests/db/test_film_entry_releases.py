@@ -24,4 +24,4 @@ async def test_film_entries_of_accepted_pages_only(repo: Repository) -> None:
         session.add(ActorIdentityRecord(actor_id=actor.id, site="sougouwiki", evidence="confirmed", status="accepted"))
         session.add(ActorIdentityRecord(actor_id=actor.id, site="avwiki_perfect", evidence="foreign", status="foreign"))
         await session.commit()
-    assert await repo.get_film_entry_releases() == [("ZZB-019", "2012-01-01")]
+    assert await repo.get_film_entry_releases() == [("ZZB-019", "2012-01-01", "片名")]

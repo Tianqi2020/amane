@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import date
+from itertools import chain
 from pathlib import Path
 
 import structlog
@@ -56,8 +57,12 @@ async def work_index(repo: Repository) -> WorkIndex:
                 WorkRecord(number, _day(release), title or "", studio or "") for number, release, title, studio in works
             )
             cache.works = works
-            cache.index.add_dates(_parsed(await repo.get_catalog_releases()))
-            cache.index.add_listed_dates(_parsed(await repo.get_film_entry_releases()))
+            catalog = await repo.get_catalog_releases()
+            entries = await repo.get_film_entry_releases()
+            cache.index.add_dates(_parsed((n, r) for n, r, _ in catalog))
+            cache.index.add_listed_dates(_parsed((n, r) for n, r, _ in entries))
+            library = ((number, release, title) for number, release, title, _ in works)
+            cache.index.add_titled_releases(_titled(chain(library, catalog, entries)))
         if store is not None:
             await _read_compilation_dates(cache, Path(store.path).with_name(COMPILATION_DB_NAME))
     return cache.index
@@ -75,8 +80,15 @@ async def _read_compilation_dates(cache: _Cache, path: Path) -> None:
     except sqlite3.Error as error:
         logger.warning("compilation release dates unreadable", error=str(error))
         return
-    cache.index.add_dates(_parsed((n, r) for n, r, _ in rows), [n for n, _, solo in rows if solo])
+    cache.index.add_dates(_parsed((n, r) for n, r, _, _ in rows), [n for n, _, solo, _ in rows if solo])
+    cache.index.add_titled_releases(_titled((n, r, t) for n, r, _, t in rows))
     cache.compilations = changed
+
+
+def _titled(rows: Iterable[tuple[str, str | None, str | None]]) -> Iterator[tuple[str, date, str]]:
+    for number, release, title in rows:
+        if title and (day := _day(release)) is not None:
+            yield number, day, title
 
 
 def _parsed(rows: Iterable[tuple[str, str]]) -> dict[str, date]:

@@ -185,6 +185,8 @@ def name_usage(
         )
     found.extend((film.name, film.release.isoformat(), film.number) for film in credits if film.solo and film.name)
     if works_index is not None:
+        # 重新上架的旧片按最早的发行日期算
+        found = [(name, _first_day(works_index, number, day), number) for name, day, number in found]
         # 切片本身不算; 母片只查得到日期的, 署名按母片的日期算
         found.extend(
             (name, source[1].isoformat(), source[0])
@@ -225,6 +227,10 @@ def name_usage(
             run.append((day, number))
         periods.append(_period(written[key][1], run))
     return sorted(periods, key=lambda p: (p.first, p.last, p.name))
+
+
+def _first_day(works_index: WorkIndex, number: str, day: str) -> str:
+    return works_index.first_released(number, date.fromisoformat(day)).isoformat()
 
 
 def _is_role_name(name: str, title: str) -> bool:
@@ -318,7 +324,7 @@ def _held_back(
     if len(makers) != 1:
         return None
     where = f"「{newest.name}」最近一段 ({newest.first} 至 {newest.last}) 只有 {next(iter(makers))} 一家片商"
-    older = _older_than(newest.name, display, snapshots, sougouwiki, credits)
+    older = _older_than(newest.name, display, snapshots, sougouwiki, credits, works_index)
     if older:
         return f"保持现名「{display}」: {where}, {older}, 像旧片或片商沿用旧名, 不是改名"
     if _spelled_alike(newest.name, display):
@@ -338,20 +344,21 @@ def _older_than(
     snapshots: Mapping[str, ActorMetadata],
     sougouwiki: ActorMetadata | None,
     credits: Sequence[NameCredit],
+    works_index: WorkIndex,
 ) -> str:
     """``name`` 比现名 ``display`` 更早用过的依据; 没有时空串. DMM 编号只用来决定要不要保护."""
     new, old = _usage_key(name), _usage_key(display)
     avbase = snapshots.get(str(SiteName.AVBASE))
     first: dict[str, str] = {}
-    dated = [(film.name, film.release.isoformat()) for film in credits if film.name]
+    dated = [(film.name, film.release.isoformat(), film.number) for film in credits if film.name]
     if avbase is not None:
         for table in (avbase.solo_credits, avbase.original_credits):
-            dated.extend((credited, item[0]) for credited, listed in table.items() for item in listed)
+            dated.extend((credited, item[0], item[1]) for credited, listed in table.items() for item in listed)
         ids = {_usage_key(n): int(i) for n, i in avbase.name_ids.items() if i.isdigit()}
         if new in ids and old in ids and ids[new] < ids[old]:
             return f"它的 DMM 女优编号 ({ids[new]}) 比现名 ({ids[old]}) 早"
-    for credited, day in dated:
-        key = _usage_key(credited)
+    for credited, written, number in dated:
+        key, day = _usage_key(credited), _first_day(works_index, number, written)
         first[key] = min(first.get(key, day), day)
     if new in first and old in first and first[new] < first[old]:
         return f"它在 {first[new]} 就署过, 早于现名最早的 {first[old]}"

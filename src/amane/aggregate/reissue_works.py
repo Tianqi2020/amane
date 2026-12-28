@@ -17,6 +17,9 @@
 
 日期除了作品表与库里影片, 还查 ``add_dates`` 给的 (总集编来源库、系列目录): 只当日期用, 不进前缀统计.
 ``add_listed_dates`` 给的 (资料页作品表) 只用来给 f 的母片夹范围, 不参与别的认法.
+
+重新上架 (``first_released``): 同一番号、片名对得上的作品, ``add_titled_releases`` 给的某处发行日期早 ``REPOST_DAYS`` 天以上时,
+这部作品的使用时间按最早的那个日期算 (晚的是重新上架); 不改是不是再版的判定.
 """
 
 from __future__ import annotations
@@ -31,13 +34,15 @@ from datetime import date
 from ..crawlers.actor.avbase_credits import REISSUE_DAYS, WorkRecord
 from ..crawlers.editions import has_reissue_mark
 from ..crawlers.parsing import fold_number
+from ..utils.film_page_date import same_title
 
-__all__ = ["CUT_RATIO", "CUT_SAMPLES", "PREFIX_REISSUES", "PREFIX_SHARE", "WorkIndex", "WorkRecord"]
+__all__ = ["CUT_RATIO", "CUT_SAMPLES", "PREFIX_REISSUES", "PREFIX_SHARE", "REPOST_DAYS", "WorkIndex", "WorkRecord"]
 
 CUT_RATIO = 0.9
 CUT_SAMPLES = 5
 PREFIX_SHARE = 0.5
 PREFIX_REISSUES = 10
+REPOST_DAYS = 200
 
 _SERIES = re.compile(r"^(?P<prefix>.+?)-(?P<digits>\d+)$")
 _DIGEST_MARK = re.compile(r"ダイジェスト|総集編|総集篇|傑作選|名場面")
@@ -70,6 +75,7 @@ class WorkIndex:
         self._external_series: dict[str, tuple[str, int, int]] = {}
         self._listed: dict[str, tuple[str, date]] = {}  # 资料页作品表: 作品键 -> (番号, 日期)
         self._bounds: dict[tuple[str, int], tuple[list[int], list[date]]] = {}
+        self._titled: defaultdict[str, set[tuple[date, str]]] = defaultdict(set)
         self._from_source: dict[str, str] = {}  # 作品键 -> 按 f 认出的母片号
         self.add(records)
 
@@ -91,6 +97,21 @@ class WorkIndex:
             if key and (key not in self._listed or day < self._listed[key][1]):
                 self._listed[key] = (number, day)
                 self._stale = True
+
+    def add_titled_releases(self, rows: Iterable[tuple[str, date, str]]) -> None:
+        """各来源写的 ``(番号, 发行日期, 片名)``, 只给 ``first_released`` 用."""
+        for number, day, title in rows:
+            if (key := fold_number(number)) and title:
+                self._titled[key].add((day, title))
+
+    def first_released(self, number: str, day: date) -> date:
+        """署名记在 ``day`` 的这部作品实际最早哪天发行: 别处同片名的日期早 ``REPOST_DAYS`` 天以上时取最早的, 否则 ``day``."""
+        key = fold_number(number)
+        if (entry := self._works.get(key)) is None:
+            return day
+        title = entry.record.title
+        earliest = min((d for d, other in self._titled.get(key, ()) if same_title(title, other)), default=day)
+        return earliest if (day - earliest).days >= REPOST_DAYS else day
 
     def add(self, records: Iterable[WorkRecord]) -> None:
         for record in records:

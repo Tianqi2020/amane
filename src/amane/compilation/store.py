@@ -39,11 +39,11 @@ _SCHEMA = (
 _COLUMNS = "number, prefix, title, release, actors, children, parents, fetched_at, covers"
 
 
-def read_release_dates(path: Path) -> list[tuple[str, str, bool]]:
-    """(fork) 存着的作品的 ``(番号, 发行日期, 是否只有一位出演者)``, 只读打开 (认再版查母片日期用). 同步, 放进线程里调."""
+def read_release_dates(path: Path) -> list[tuple[str, str, bool, str]]:
+    """(fork) 存着的作品的 ``(番号, 发行日期, 是否只有一位出演者, 片名)``, 只读打开 (认再版查母片日期用). 同步, 放进线程里调."""
     with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
-        rows = db.execute("SELECT number, release, actors FROM avbase_works WHERE release IS NOT NULL")
-        return [(number, release, len(json.loads(actors)) == 1) for number, release, actors in rows]
+        rows = db.execute("SELECT number, release, actors, title FROM avbase_works WHERE release IS NOT NULL")
+        return [(number, release, len(json.loads(actors)) == 1, title) for number, release, actors, title in rows]
 
 
 def now_iso() -> str:

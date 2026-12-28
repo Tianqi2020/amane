@@ -282,19 +282,19 @@ class ActorIdentityEvidenceRepoMixin(FacetDedupReviewsRepoMixin):
         self._library_works = (version, works)
         return works
 
-    async def get_catalog_releases(self) -> list[tuple[str, str]]:
-        """(fork) 系列目录里作品的 ``(番号, 发行日期)``: 认再版查母片日期用."""
+    async def get_catalog_releases(self) -> list[tuple[str, str, str]]:
+        """(fork) 系列目录里作品的 ``(番号, 发行日期, 片名)``: 认再版查母片日期、认重新上架用."""
         async with self._session() as session:
             rows = await session.exec(
-                select(SeriesCatalogWork.number, SeriesCatalogWork.release).where(
+                select(SeriesCatalogWork.number, SeriesCatalogWork.release, SeriesCatalogWork.title).where(
                     col(SeriesCatalogWork.release).is_not(None)
                 )
             )
-            return [(str(number), str(release)) for number, release in rows.all()]
+            return [(str(number), str(release), title or "") for number, release, title in rows.all()]
 
-    async def get_film_entry_releases(self) -> list[tuple[str, str]]:
-        """(fork) 身份核对已采用的资料页作品表 (``film_entries``) 里写着的 ``(番号, 发行日期)``: 给再版的母片夹范围用."""
-        found: list[tuple[str, str]] = []
+    async def get_film_entry_releases(self) -> list[tuple[str, str, str]]:
+        """(fork) 身份核对已采用的资料页作品表 (``film_entries``) 里写着的 ``(番号, 发行日期, 片名开头)``: 给再版的母片夹范围、认重新上架用."""
+        found: list[tuple[str, str, str]] = []
         async with self._session() as session:
             for site in FILM_ENTRY_SITES:
                 stmt = (
@@ -308,7 +308,9 @@ class ActorIdentityEvidenceRepoMixin(FacetDedupReviewsRepoMixin):
                 )
                 for entries in (await session.exec(stmt)).all():
                     listed = json.loads(entries or "{}")
-                    found += [(number, str(entry).partition(" ")[0]) for number, entry in listed.items()]
+                    for number, entry in listed.items():
+                        day, _, title = str(entry).partition(" ")
+                        found.append((number, day, title))
         return found
 
     async def get_actor_name_credits(self, actor_id: int) -> list[NameCredit]:
