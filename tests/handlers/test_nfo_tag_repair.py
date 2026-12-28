@@ -365,7 +365,8 @@ async def test_repair_cleans_tag_review_candidates(repo: Repository) -> None:
 
 async def test_locked_films_are_neither_changed_nor_synced_to_nfo(repo: Repository) -> None:
     """(fork, A-18) 用户锁住标签的片: 库里不改, NFO 同步任务里也没有它; 记进「锁住未改」."""
-    await _seed(repo, {"ABC-001": ["4K", "SM"], "ABC-002": ["4K", "SM"]})
+    promo = "50％OFFセール第7弾"  # 促销标签要同步进 NFO (文件属性标记不同步)
+    await _seed(repo, {"ABC-001": [promo, "SM"], "ABC-002": [promo, "SM"]})
     locked = await repo.get_metadata_by_number("ABC-001")
     free = await repo.get_metadata_by_number("ABC-002")
     assert locked is not None and locked.id is not None and free is not None
@@ -375,7 +376,7 @@ async def test_locked_films_are_neither_changed_nor_synced_to_nfo(repo: Reposito
 
     assert outcome.success and outcome.result is not None
     assert outcome.result.films_changed == 1 and outcome.result.locked_skipped == 1
-    assert await _tags_of(repo, "ABC-001") == ["4K", "SM"]
+    assert await _tags_of(repo, "ABC-001") == [promo, "SM"]
     assert [s.metadata_ids for s in await _syncs(repo)] == [[free.id]]
     [(number, change)] = await repo.list_locked_pending(FacetKind.TAG)
     assert number == "ABC-001" and change.after == ["SM"]
