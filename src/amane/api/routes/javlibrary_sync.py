@@ -20,7 +20,7 @@ from ...handlers import JavlibrarySyncPayload, JavlibrarySyncResult
 from ...javlibrary_sync import gateway as sync_gateway
 from ...javlibrary_sync.codes import fold_key
 from ...javlibrary_sync.diffs import ALLOWED, DiffAction, DiffCategory, Marks
-from ...javlibrary_sync.review import DiffRow, decide, review, sync_all_writes
+from ...javlibrary_sync.review import DiffRow, decide, review, sync_all_writes, with_details
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ..deps import ConfigDep, RepoDep
 from ..models.javlibrary_sync import (
@@ -101,7 +101,7 @@ async def _last_runs(repo: RepoDep) -> tuple[JavlibrarySyncLastRun | None, Javli
 async def javlibrary_sync_status(repo: RepoDep, config: ConfigDep) -> JavlibrarySyncStatus:
     cfg = config.hot.javlibrary_sync
     active = await repo.find_tasks(statuses=_ACTIVE, task_types=[TaskType.JAVLIBRARY_SYNC])
-    found = await review(repo)
+    found = await review(repo, details=False)  # 运行时每几秒一次: 只要条数
     last_run, last_emby = await _last_runs(repo)
     return JavlibrarySyncStatus(
         enabled=cfg.enabled,
@@ -177,17 +177,23 @@ async def javlibrary_diffs(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> DiffListResponse:
     """账号 (上次读到的) 与本地三种状态的不一致."""
-    found = await review(repo, include_skipped=include_skipped)
+    found = await review(repo, include_skipped=include_skipped, details=False)
     counts = dict.fromkeys(DiffCategory, 0)
+    actionable = dict.fromkeys(DiffCategory, 0)
     for row in found.rows:
         counts[row.category] += 1
+        if not row.skipped:
+            actionable[row.category] += 1
     rows = [r for r in found.rows if category is None or r.category is category]
+    # 只给当前页取片名与辅助信息
+    page = await with_details(repo, found.local, rows[offset : offset + limit]) if found.local else []
     base = _base_url(config)
     return DiffListResponse(
         cloud_read_at=found.read_at,
-        items=[_diff_item(row, base) for row in rows[offset : offset + limit]],
+        items=[_diff_item(row, base) for row in page],
         total=len(rows),
         counts=counts,
+        actionable=actionable,
         pending_total=len(await repo.javlibrary_decisions([DECISION_PENDING])),
         sync_all=AccountWriteCounts(**asdict(sync_all_writes(found.rows))),
     )

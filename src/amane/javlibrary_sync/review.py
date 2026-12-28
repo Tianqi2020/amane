@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -30,7 +30,7 @@ from ..db.repos.downloads import (
     STATUS_CANCELED,
     DownloadRow,
 )
-from ..db.repos.javlibrary_diff import DECISION_DONE, DECISION_PENDING, DECISION_SKIPPED
+from ..db.repos.javlibrary_diff import DECISION_DONE, DECISION_FAILED, DECISION_PENDING, DECISION_SKIPPED
 from .codes import fold_key, number_key
 from .diffs import ALLOWED, CLOUD_WRITES, DiffAction, DiffCategory, DiffSubject, Marks, categories
 from .evidence import deleted_numbers
@@ -66,6 +66,8 @@ class DiffRow:
     video_code: str | None = None
     notes: tuple[str, ...] = ()
     skipped: bool = False
+    request_number: str | None = None
+    """下载请求行自己的番号 (写法可能和影片番号差一个短横线); 改请求用它, 没有请求行为 ``None``."""
 
 
 @dataclass(slots=True)
@@ -73,6 +75,8 @@ class Review:
     read_at: datetime | None
     """账号清单最后一次完整读完的时间; ``None`` = 还没读过, 没有差异可比."""
     rows: list[DiffRow] = field(default_factory=list)
+    local: LocalState | None = None
+    """补片名与辅助信息用 (``with_details``)."""
 
 
 @dataclass(slots=True)
@@ -129,8 +133,10 @@ def _decided(decisions: Sequence[DecisionRow]) -> _Decided:
     return _Decided(frozenset(pending), frozenset(skipped), frozenset(wanted))
 
 
-async def review(repo: Repository, *, include_skipped: bool = False) -> Review:
-    """当前的差异 (按类别、番号排序). 待执行的不列; 忽略过的只在 ``include_skipped`` 时列出并标记."""
+async def review(repo: Repository, *, include_skipped: bool = False, details: bool = True) -> Review:
+    """当前的差异 (按类别、番号排序). 待执行的不列; 忽略过的只在 ``include_skipped`` 时列出并标记.
+
+    ``details`` 为假时不取片名与辅助信息 (只要条数或先分页的调用方, 之后对要显示的行调 ``with_details``)."""
     read_at = await repo.javlibrary_remote_read_at()
     if read_at is None:
         return Review(read_at=None)
@@ -177,26 +183,41 @@ async def review(repo: Repository, *, include_skipped: bool = False) -> Review:
             found.append((folded, category, subject, skipped))
     order = {category: index for index, category in enumerate(DiffCategory)}
     found.sort(key=lambda item: (order[item[1]], item[2].number))
-    notes = await _Notes.load(repo, local, [item[0] for item in found])
-    numbers = [item[2].number for item in found]
-    titles = await repo.download_titles(numbers) if numbers else {}
     rows: list[DiffRow] = []
     for folded, category, subject, skipped in found:
         film = local.films.get(folded)
         cloud_row = remote.get(folded)
+        request = local.requests.get(folded)
         rows.append(
             DiffRow(
                 number=subject.number,
                 category=category,
                 local=subject.local,
                 cloud=subject.cloud,
-                title=(film.title if film is not None else None) or titles.get(number_key(subject.number)),
                 video_code=(cloud_row.video_code if cloud_row else None) or (film.video_code if film else None),
-                notes=notes.of(folded),
                 skipped=skipped,
+                request_number=request.number if request is not None else None,
             )
         )
-    return Review(read_at=read_at, rows=rows)
+    result = Review(read_at=read_at, rows=rows, local=local)
+    if details:
+        result.rows = await with_details(repo, local, rows)
+    return result
+
+
+async def with_details(repo: Repository, local: LocalState, rows: Sequence[DiffRow]) -> list[DiffRow]:
+    """给这些行补片名与辅助信息."""
+    if not rows:
+        return []
+    folded = [fold_key(row.number) for row in rows]
+    notes = await _Notes.load(repo, local, folded)
+    titles = await repo.download_titles([row.number for row in rows])
+    out: list[DiffRow] = []
+    for key, row in zip(folded, rows, strict=True):
+        film = local.films.get(key)
+        title = (film.title if film is not None else None) or titles.get(number_key(row.number))
+        out.append(replace(row, title=title, notes=notes.of(key)))
+    return out
 
 
 @dataclass(slots=True)
@@ -307,7 +328,7 @@ async def decide(
     """``items`` (逐条) / ``category`` (整类) / 都不给 (全部). 同一批记同一个 ``batch_id``.
 
     「全部 + 同步到账号」不带上 ``owned_cloud_only``: 撤账号的「已拥有」要逐条或整类明确选."""
-    current = (await review(repo)).rows
+    current = (await review(repo, details=False)).rows
     missing = 0
     if items is not None:
         wanted_keys = {(fold_key(number), kind) for number, kind in items}
@@ -322,44 +343,60 @@ async def decide(
         return DecisionResult(not_applicable=not_applicable)
     now = datetime.now(UTC)
     batch_id = uuid.uuid4().hex
-    statuses = await _apply(repo, downloads, action, chosen, now)
+    outcomes = await _apply(repo, downloads, action, chosen, now)
     await repo.javlibrary_decisions_add(
         batch_id,
-        [(row.number, row.category.value, action.value, status) for row, status in zip(chosen, statuses, strict=True)],
+        [
+            (row.number, row.category.value, action.value, status)
+            for row, (status, _) in zip(chosen, outcomes, strict=True)
+        ],
         now,
+        errors={
+            (row.number, row.category.value): error for row, (_, error) in zip(chosen, outcomes, strict=True) if error
+        },
     )
-    pending = statuses.count(DECISION_PENDING)
+    pending = sum(1 for status, _ in outcomes if status == DECISION_PENDING)
     logger.info("javlibrary decisions", action=action.value, count=len(chosen), pending=pending)
     return DecisionResult(batch_id, len(chosen), pending, not_applicable)
 
 
+NO_REQUEST = "no_request"
+"""要改的下载请求行不在了, 或正在写账号: 什么都没做, 决定记失败."""
+
+
+def _request_key(row: DiffRow) -> str:
+    return row.request_number or row.number
+
+
 async def _apply(
     repo: Repository, downloads: DownloadService, action: DiffAction, rows: list[DiffRow], now: datetime
-) -> list[str]:
-    """当场做本地动作与想要的排队; 返回每行决定的状态."""
+) -> list[tuple[str, str | None]]:
+    """当场做本地动作与想要的排队; 返回每行决定的 (状态, 失败原因)."""
     if action is DiffAction.IGNORE:
-        return [DECISION_SKIPPED] * len(rows)
+        return [(DECISION_SKIPPED, None)] * len(rows)
     if action is DiffAction.WANT:
         # 只加本地想要并预先刮削, 账号上什么都不写
-        await downloads.add([r.number for r in rows], SOURCE, jl_override=JL_NONE)
-        return [DECISION_DONE] * len(rows)
+        await downloads.add([_request_key(r) for r in rows], SOURCE, jl_override=JL_NONE)
+        return [(DECISION_DONE, None)] * len(rows)
     by_category: dict[DiffCategory, list[DiffRow]] = {}
     for row in rows:
         by_category.setdefault(row.category, []).append(row)
+    failed: set[tuple[str, DiffCategory]] = set()
     for category, group in by_category.items():
         match category, action:
             case DiffCategory.WATCHED_CLOUD_ONLY, DiffAction.TO_LOCAL:
                 await repo.watch_marks_set_javlibrary([r.number for r in group])
             case DiffCategory.WANTED_CLOUD_ONLY, DiffAction.TO_LOCAL:
                 # 账号上本来就想要: 记 preexisting, 不重写
-                await downloads.add([r.number for r in group], SOURCE, jl_override=JL_PREEXISTING)
+                await downloads.add([_request_key(r) for r in group], SOURCE, jl_override=JL_PREEXISTING)
             case ((DiffCategory.WANTED_CLOUD_ONLY | DiffCategory.WANTED_CLOUD_OWNED), DiffAction.TO_CLOUD):
                 for row in group:
-                    await _queue_want_removal(repo, row, now)
+                    if not await _queue_want_removal(repo, row, now):
+                        failed.add((row.number, category))
             case DiffCategory.WANTED_LOCAL_ONLY, DiffAction.TO_CLOUD:
                 for row in group:
-                    await repo.download_update(
-                        row.number,
+                    updated = await repo.download_update(
+                        _request_key(row),
                         now,
                         expect_jl=_NOT_WRITING,
                         jl_state=JL_PENDING_ADD,
@@ -368,20 +405,31 @@ async def _apply(
                         jl_error=None,
                         jl_next_at=None,
                     )
+                    if updated is None:
+                        failed.add((row.number, category))
             case DiffCategory.WANTED_LOCAL_ONLY, DiffAction.TO_LOCAL:
                 # 账号上本来就没有: 先把状态置成已撤, 取消时就不会再排账号写入
+                cancel: list[str] = []
                 for row in group:
-                    await repo.download_update(row.number, now, expect_jl=_NOT_WRITING, jl_state=JL_REMOVED)
-                await downloads.cancel([r.number for r in group])
+                    key = _request_key(row)
+                    if await repo.download_update(key, now, expect_jl=_NOT_WRITING, jl_state=JL_REMOVED) is None:
+                        failed.add((row.number, category))
+                    else:
+                        cancel.append(key)
+                await downloads.cancel(cancel)
             case _:
                 pass
-    return [
-        DECISION_PENDING
-        if (r.category, action) in CLOUD_WRITES
-        and not (r.category is DiffCategory.WANTED_CLOUD_OWNED and r.cloud.owned)
-        else DECISION_DONE
-        for r in rows
-    ]
+    out: list[tuple[str, str | None]] = []
+    for r in rows:
+        if (r.number, r.category) in failed:
+            out.append((DECISION_FAILED, NO_REQUEST))
+        elif (r.category, action) in CLOUD_WRITES and not (
+            r.category is DiffCategory.WANTED_CLOUD_OWNED and r.cloud.owned
+        ):
+            out.append((DECISION_PENDING, None))
+        else:
+            out.append((DECISION_DONE, None))
+    return out
 
 
 _NOT_WRITING = frozenset(
@@ -389,13 +437,14 @@ _NOT_WRITING = frozenset(
 )
 
 
-async def _queue_want_removal(repo: Repository, row: DiffRow, now: datetime) -> None:
-    """排一次「撤掉账号上的想要」(走加入下载的单部写入). 没有请求行就建一个已取消的."""
-    existing = await repo.download_get(row.number)
+async def _queue_want_removal(repo: Repository, row: DiffRow, now: datetime) -> bool:
+    """排一次「撤掉账号上的想要」(走加入下载的单部写入). 没有请求行就建一个已取消的. 排不上 (正在写) 返回假."""
+    key = _request_key(row)
+    existing = await repo.download_get(key)
     if existing is None:
         await repo.download_save(
             DownloadRow(
-                number=number_key(row.number),
+                number=number_key(key),
                 status=STATUS_CANCELED,
                 source=SOURCE,
                 jl_state=JL_PENDING_REMOVE,
@@ -405,13 +454,17 @@ async def _queue_want_removal(repo: Repository, row: DiffRow, now: datetime) -> 
             ),
             now,
         )
-    elif existing.jl_state != JL_WRITING:
-        await repo.download_update(
-            row.number,
-            now,
-            jl_state=JL_PENDING_REMOVE,
-            jl_intent=None,
-            jl_attempts=0,
-            jl_error=None,
-            jl_next_at=None,
-        )
+        return True
+    if existing.jl_state == JL_WRITING:
+        return False
+    updated = await repo.download_update(
+        key,
+        now,
+        expect_jl=_NOT_WRITING,
+        jl_state=JL_PENDING_REMOVE,
+        jl_intent=None,
+        jl_attempts=0,
+        jl_error=None,
+        jl_next_at=None,
+    )
+    return updated is not None

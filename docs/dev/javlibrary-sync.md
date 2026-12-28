@@ -19,13 +19,15 @@
 | `owned_local_only` 本地拥有、账号没标 | 写账号 / 忽略 |
 | `owned_cloud_only` 账号拥有、本地没有 | 撤账号的拥有 (`to_cloud`) / 加进本地想要并预先刮削, 账号不动 (`want`) / 跳过 (`ignore`) |
 | `watched_local_only` | 写账号 / 忽略 |
-| `watched_cloud_only` | 记到本地 (`javlibrary` 来源, 不写 Emby) / 忽略 |
+| `watched_cloud_only` | 记到本地 (`javlibrary` 来源, 不写 Emby) / 撤账号的看过 / 忽略 |
 | `wanted_cloud_only` | 加进本地想要 (账号不重写) / 撤账号的想要 / 忽略 |
 | `wanted_local_only` | 写账号 / 本地取消 / 忽略 |
 | `wanted_cloud_owned` 账号想要、本地已拥有 (没有进行中的请求) | 撤账号的想要并加账号的拥有 / 忽略 |
 
-- 「全部 + 同步到账号」不带上 `owned_cloud_only`: 撤账号的「已拥有」要在三选一里选, 或逐条 / 整类明确选. 界面上这个组合点了先弹确认框, 写明账号上将加、撤几部 (接口 `/javlibrary-sync/diffs` 的 `sync_all`, `review.sync_all_writes`).
+- 「全部 + 同步到账号」不带上 `owned_cloud_only`: 撤账号的「已拥有」要在三选一里选, 或逐条 / 整类明确选. 界面上这个组合点了先弹确认框, 写明账号上将加、撤几部 (接口 `/javlibrary-sync/diffs` 的 `sync_all`, `review.sync_all_writes`); 批量「账号同步到本地」(本类全部 / 全部) 和「账号拥有」三选一 (没有默认项) 也先确认, 按类别列条数 (接口的 `actionable`).
+- `jl_state` 为 `not_on_site` 的请求不列进 `wanted_local_only` (站上没有, 永远对不上).
 - 决定记在 `javlibrary_decisions`, 同一次提交一个 `batch_id`. 本地动作当场做; 「已拥有」「看过了」的账号写入记 `pending`, 由 `JAVLIBRARY_SYNC` 执行; 「想要」的账号写入走 `JAVLIBRARY_WANT` 的单部状态机.
+- 同一部同一种写入批准了多次 (落在两类里、重复提交) 只写一次, 决定一起记结果. 开跑时核对一次, 写每一部前再按番号重算一次本地拥有 / 看过.
 - 执行前按刚读到的账号现状和本地现状再核对: 账号已是目标记 `done` (`already`), 本地情况变了记 `failed` (`local_changed`), 不写. 单部失败记 `failed`, 差异重新列出; 预算用完或站点级停止时保持 `pending`.
 - 忽略 / 跳过的不再列出 (可勾「显示忽略过的」). 决定历史按影片 / 批次 / 天查看和清除: 清掉后下次再问, 清掉待执行的等于取消; 已经做过的动作不回退.
 - `javlibrary_sync.include_deleted` 已停用: 删掉的片和别的片一样, 作为差异由用户决定. 删除归档只当辅助信息标注.

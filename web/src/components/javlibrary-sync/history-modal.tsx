@@ -11,6 +11,7 @@ import type { DecisionGroup, HistoryGroupBy } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { FormModal } from "@/components/common/form-modal";
 import { ListPagination } from "@/components/common/list-pagination";
+import { useDecisionErrorText } from "@/components/javlibrary-sync/history-labels";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 
@@ -27,6 +28,7 @@ export function HistoryModal({
   onChanged: () => void;
 }) {
   const { t } = useTranslation(["settings", "common"]);
+  const errorText = useDecisionErrorText();
   const [group, setGroup] = useState<HistoryGroupBy>("batch");
   const [onlyPending, setOnlyPending] = useState(false);
   const [page, setPage] = useState(1);
@@ -178,7 +180,7 @@ export function HistoryModal({
                 </Badge>
                 {item.error && (
                   <Text size="xs" c="dimmed">
-                    {item.error}
+                    {errorText(item.error)}
                   </Text>
                 )}
               </Group>

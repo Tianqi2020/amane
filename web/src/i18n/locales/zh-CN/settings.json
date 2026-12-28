@@ -1821,6 +1821,10 @@
       "carry_bif": {
         "label": "整理时带走缩略图轨",
         "description": "整理时把 Emby 生成的进度条缩略图 (视频名-320-10.bif 一类) 随视频带走, 按视频的新名改名. 关闭时它留在源目录, Emby 会对新位置重新读视频生成"
+      },
+      "playback_page_size": {
+        "label": "读播放记录每页条数",
+        "description": "读 Emby 播放记录时一次请求多少个影片条目; 服务器吃力或超时时调小"
       }
     },
     "nfo": {
@@ -5072,7 +5076,6 @@
         "to_local": "账号同步到本地",
         "want": "加进本地想要",
         "ignore": "忽略",
-        "ownedUnmark": "撤掉账号的拥有",
         "choose": "处理账号拥有..."
       },
       "choose": {
@@ -5083,15 +5086,23 @@
         "ignore": "跳过 (以后不再问, 可在决定历史里清掉)",
         "confirm": "确定"
       },
-      "confirmAll": {
-        "title": "把全部差异同步到账号?",
-        "add": "账号上将加上: 拥有 {{owned}} 部、看过 {{watched}} 部、想要 {{wanted}} 部",
-        "remove": "账号上将撤掉: 看过 {{watched}} 部、想要 {{wanted}} 部",
-        "note": "账号上的「已拥有」不会撤; 部数按现在列出的差异算",
-        "confirm": "同步到账号"
-      },
       "done": "已记下 {{recorded}} 条, 其中 {{pending}} 条等同步时写账号",
-      "notApplicable": "{{count}} 条用不上这个动作, 没有记录"
+      "notApplicable": "{{count}} 条用不上这个动作, 没有记录",
+      "confirm": {
+        "submit": "确认提交",
+        "toCloudTitle": "把全部差异同步到账号?",
+        "accountAdd": "账号上将加上: 拥有 {{owned}} 部、看过 {{watched}} 部、想要 {{wanted}} 部",
+        "accountRemove": "账号上将撤掉: 看过 {{watched}} 部、想要 {{wanted}} 部",
+        "toCloudNote": "账号上的「已拥有」不会撤; 部数按现在列出的差异算",
+        "toLocalTitle": "把账号同步到本地?",
+        "cancelRequests": "取消下载请求 {{total}} 条",
+        "addRequests": "加下载请求 {{total}} 条并预先刮削",
+        "markWatched": "本地记为看过 {{total}} 部",
+        "unmarkOwned": "撤掉账号上的「拥有」{{total}} 条",
+        "wantOwned": "加下载请求 {{total}} 条并预先刮削 (账号的拥有不动)",
+        "skip": "跳过 {{total}} 条, 以后不再问"
+      },
+      "skippedHint": "在历史里清除后会重新列出"
     },
     "history": {
       "title": "决定历史",
@@ -5114,7 +5125,27 @@
       "clearSelected": "清除所选",
       "selectAll": "全部",
       "clearAll": "全部清除",
-      "cleared": "已清除 {{count}} 条"
+      "cleared": "已清除 {{count}} 条",
+      "error": {
+        "already": "账号上已经是这样, 不用写",
+        "local_changed": "批准后本地情况变了, 没有写",
+        "no_request": "下载请求已不在或正在写账号, 没有执行",
+        "not_found": "站点上没找到这部",
+        "no_ajax_id": "取不到写接口编号",
+        "number_mismatch": "站点页面的番号对不上",
+        "page_unrecognized": "站点页面认不出",
+        "parse_error": "应答解析不了",
+        "site_error": "站点拒绝 (代码 {{code}})",
+        "http": "请求失败 (HTTP {{code}})",
+        "other": "失败 ({{code}})"
+      }
+    },
+    "pending": {
+      "count": "已批准、等同步写账号: {{count}} 条",
+      "show": "查看",
+      "hide": "收起",
+      "cancel": "取消",
+      "cancelOne": "取消 {{number}}"
     }
   },
   "transcodeProfile": {

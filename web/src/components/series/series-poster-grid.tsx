@@ -55,7 +55,9 @@ export function SeriesPosterGrid({ items, tab }: { items: SeriesCatalogItem[]; t
         const name = item.series.map((s) => s.name).join(" / ") || item.name;
         // 片库里有这个系列的影片时用最新发行的 (满 4 部可拼 2x2), 没有才用清单的代表作候选.
         const latest = item.latest_covers ?? [];
-        const [cover, ...alternates] = latest.length > 0 ? [latest[0]] : (item.covers ?? []);
+        // 代表作候选接在后面当备用图: 头一张加载失败时不至于只剩占位.
+        const candidates = item.covers ?? [];
+        const [cover, ...alternates] = latest.length > 0 ? [latest[0], ...candidates] : candidates;
         const tiles = latest.flatMap((work) => work.library_cover_url ?? []);
         return (
           <Card key={item.id} withBorder padding="xs" radius="md">

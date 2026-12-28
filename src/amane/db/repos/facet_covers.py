@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from sqlalchemy import func
+from sqlalchemy import select as sa_select
 from sqlmodel import col, select
 
 from ...utils.collections import unique_ids
@@ -123,18 +124,26 @@ class FacetCoversRepoMixin(RepositoryMixinBase):
                     )
                     .subquery()
                 )
+                # 只取要用的列: 整行带着几十 KB 的 ``raw``
                 stmt = (
-                    select(Metadata, ranked.c.cover)
+                    sa_select(
+                        col(Metadata.id),
+                        col(Metadata.number),
+                        col(Metadata.release),
+                        col(Metadata.series),
+                        col(Metadata.extrafanart_urls),
+                        ranked.c.cover,
+                    )
                     .join_from(ranked, Metadata, col(Metadata.id) == ranked.c.id)
                     .where(ranked.c.rank <= _MOSAIC_CANDIDATES)
                     .order_by(ranked.c.rank)
                 )
-                for film, url in (await session.exec(stmt)).all():
-                    if film.id is None or film.series is None or not url:
+                conn = await session.connection()
+                for film_id, number, release, series, extrafanart, url in (await conn.execute(stmt)).all():
+                    if film_id is None or series is None or not url:
                         continue
-                    stills = next(iter((film.extrafanart_urls or {}).values()), [])
-                    found.setdefault(film.series, {}).setdefault(
-                        film.number.upper(),
-                        SeriesFilm(film.id, film.number, film.release, str(url), tuple(stills)),
+                    stills = next(iter((extrafanart or {}).values()), [])
+                    found.setdefault(series, {}).setdefault(
+                        number.upper(), SeriesFilm(film_id, number, release, str(url), tuple(stills))
                     )
         return {name: list(by_number.values())[:MOSAIC_SIZE] for name, by_number in found.items()}

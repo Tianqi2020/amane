@@ -92,6 +92,7 @@ def categories(subject: DiffSubject) -> list[DiffCategory]:
         found.append(DiffCategory.WATCHED_CLOUD_ONLY)
     if cloud.wanted and not subject.request_active and jl_state not in _REMOVING:
         found.append(DiffCategory.WANTED_CLOUD_OWNED if local.owned else DiffCategory.WANTED_CLOUD_ONLY)
-    if subject.request_active and not cloud.wanted and jl_state not in _ADDING:
+    # not_on_site: 站上没有这部, 账号永远标不上, 列出来没法对齐, 不算差异 (我们定的). failed 的照列 (可以重试).
+    if subject.request_active and not cloud.wanted and jl_state not in _ADDING and jl_state != "not_on_site":
         found.append(DiffCategory.WANTED_LOCAL_ONLY)
     return found

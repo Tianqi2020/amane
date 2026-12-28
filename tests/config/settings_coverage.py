@@ -379,6 +379,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_ACTOR_SCRAPE}::test_actor_scrape_skips_push_when_unconfigured",
     ),
     "media_server.carry_bif": (f"{_FILE_OPS}::test_bif_follows_video",),
+    "media_server.playback_page_size": ("tests/media_server/test_client.py::test_playback_page_size_setting",),
     # --- NFO ---
     "nfo.tags.*.element": (f"{_NFO_WRITE}::test_write_nfo_tag_category_by_element",),
     "nfo.write_set": (
@@ -477,9 +478,6 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/javlibrary_sync/test_auto_handler.py::test_handler_disabled_does_nothing",
         "tests/javlibrary_sync/test_auto_handler.py::test_tick_disabled_never_queues_and_cron_change_recomputes",
         "tests/api/test_javlibrary_sync.py::test_run_refused_while_disabled",
-    ),
-    "javlibrary_sync.include_deleted": (
-        "tests/javlibrary_sync/test_executor.py::test_nothing_is_written_without_a_decision_and_the_account_is_stored",
     ),
     "javlibrary_sync.interval_min_s": (
         "tests/javlibrary_sync/test_executor.py::test_intervals_between_films_and_between_list_pages",
@@ -1065,6 +1063,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
 }
 
 EXEMPT: dict[str, str] = {
+    "javlibrary_sync.include_deleted": "已停用 (界面隐藏), 只为读旧配置; 没有读取点.",
     "actor_scraping.dmm_affiliate_api_id": "(预留) DMM アフィリエイト API 的 api_id: 目前官方出演名单走免登录的 GraphQL, 没有读取它的代码分支; 以后接 ItemList / ActressSearch 时再补行为测试.",
     "actor_scraping.dmm_affiliate_id": "(预留) DMM アフィリエイト API 的 affiliate_id: 同上, 目前没有读取它的代码分支.",
     "scraping.content_routes_seen": "内部记录 (界面隐藏): 用户见过的默认影片来源, 只决定新增默认站是否并入已落盘的 content_routes; 行为见 tests/config/test_new_default_merge.py.",

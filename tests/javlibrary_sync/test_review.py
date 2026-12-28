@@ -1,5 +1,6 @@
 """差异与决定 (用户 12-28): 拥有口径、七类差异、各动作的本地效果、忽略与重问."""
 
+import json
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -10,13 +11,33 @@ from amane.config import ForumConfig
 from amane.db.cloud115_models import Cloud115File
 from amane.db.discard import DiscardRecord
 from amane.db.models import TaskStatus, TaskType
+from amane.db.raw_archive import REASON_FILM_DELETED
 from amane.db.repos import RemoteRow
-from amane.db.repos.downloads import JL_NONE, JL_PENDING_ADD, JL_PENDING_REMOVE, JL_PREEXISTING, STATUS_ACTIVE
+from amane.db.repos.downloads import (
+    JL_FAILED,
+    JL_NONE,
+    JL_NOT_ON_SITE,
+    JL_PENDING_ADD,
+    JL_PENDING_REMOVE,
+    JL_PREEXISTING,
+    STATUS_ACTIVE,
+)
 from amane.downloads.service import DownloadService
 from amane.javlibrary_sync.diffs import DiffAction, DiffCategory
-from amane.javlibrary_sync.review import AccountWrites, decide, local_state, review, sync_all_writes
+from amane.javlibrary_sync.evidence import deleted_numbers
+from amane.javlibrary_sync.review import (
+    NO_REQUEST,
+    AccountWrites,
+    decide,
+    local_state,
+    review,
+    sync_all_writes,
+    with_details,
+)
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from amane.db.repository import Repository
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
@@ -194,3 +215,75 @@ async def test_watched_to_local_records_the_account_as_source(repo: Repository) 
     [mark] = await repo.watch_marks()
     assert mark.number == "SEEN-001" and mark.javlibrary_at is not None and not mark.from_emby
     assert await _categories(repo) == set()
+
+
+async def test_not_on_site_requests_are_not_a_difference(repo: Repository) -> None:
+    """站上没有的永远标不上, 不列; 写失败的照列."""
+    await repo.javlibrary_remote_replace([])
+    service = _service(repo)
+    await service.add(["GONE-001"], "wanted", jl_override=JL_NOT_ON_SITE)
+    await service.add(["FAIL-002"], "wanted", jl_override=JL_FAILED)
+
+    assert await _categories(repo) == {("FAIL-002", C.WANTED_LOCAL_ONLY)}
+
+
+async def test_request_spelled_differently_from_the_film_is_still_updated(repo: Repository) -> None:
+    await repo.javlibrary_remote_replace([])
+    await _service(repo).add(["ABC123"], "wanted", jl_override=JL_NONE)
+    await repo.upsert_metadata("ABC-123")
+
+    result = await decide(repo, _service(repo), DiffAction.TO_CLOUD, category=C.WANTED_LOCAL_ONLY)
+
+    row = await repo.download_get("ABC123")
+    assert result.recorded == 1 and row is not None and row.jl_state == JL_PENDING_ADD
+    [decision] = await repo.javlibrary_decisions()
+    assert decision.status == "done"
+
+
+async def test_a_request_that_cannot_be_changed_is_recorded_as_failed(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await repo.javlibrary_remote_replace([])
+    service = _service(repo)
+    await service.add(["BUSY-001"], "wanted", jl_override=JL_NONE)
+
+    async def gone(*_: object, **__: object) -> None:
+        return None
+
+    monkeypatch.setattr(repo, "download_update", gone)
+
+    for action in (DiffAction.TO_CLOUD, DiffAction.TO_LOCAL):
+        await decide(repo, service, action)
+        rows = await repo.javlibrary_decisions()
+        assert (rows[0].status, rows[0].error) == ("failed", NO_REQUEST)
+    row = await repo.download_get("BUSY-001")
+    assert row is not None and row.status == STATUS_ACTIVE
+
+
+async def test_titles_and_notes_can_be_added_to_a_page_only(repo: Repository) -> None:
+    await repo.javlibrary_remote_replace([RemoteRow("aaa-001", owned=True), RemoteRow("BBB-002", owned=True)])
+    await repo.upsert_metadata("AAA-001", title="片名甲")
+
+    bare = await review(repo, details=False)
+    assert [(r.title, r.notes) for r in bare.rows] == [(None, ()), (None, ())]
+    assert bare.local is not None
+    [first] = await with_details(repo, bare.local, bare.rows[:1])
+
+    assert (first.title, first.notes) == ("片名甲", ("metadata_only",))
+    assert await repo.download_titles(["aaa-001"]) == {"AAA-001": "片名甲"}
+
+
+def test_deleted_archive_is_reread_only_when_it_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "raw-snapshots-202612.jsonl"
+
+    def line(number: str) -> str:
+        return json.dumps({"reason": REASON_FILM_DELETED, "subject": number}) + "\n"
+
+    path.write_text(line("AAA-001"), encoding="utf-8")
+    assert deleted_numbers(tmp_path) == {"AAA-001"}
+    with monkeypatch.context() as patch:
+        patch.setattr(type(path), "open", lambda *_a, **_k: pytest.fail("没变的归档不该重读"))
+        assert deleted_numbers(tmp_path) == {"AAA-001"}
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(line("BBB-002"))
+    assert deleted_numbers(tmp_path) == {"AAA-001", "BBB-002"}

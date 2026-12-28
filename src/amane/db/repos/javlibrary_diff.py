@@ -21,6 +21,7 @@ from ..javlibrary_sync_models import (
 )
 from ..models import DiscardPack, Metadata
 from .base import RepositoryMixinBase, chunks
+from .ownership import owned_by_number
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping, Sequence
@@ -197,6 +198,15 @@ class JavlibraryDiffRepoMixin(RepositoryMixinBase):
                 await session.flush()
             await session.commit()
 
+    async def javlibrary_local_marks(self, folded: str) -> tuple[bool, bool]:
+        """这一个番号 (``fold_key``) 本地现在的 (拥有, 看过)."""
+        async with self._session() as session:
+            owned = await owned_by_number(session, folded)
+        watched = any(
+            fold_key(m.number) == folded and (m.from_emby or m.javlibrary_at) for m in await self.watch_marks()
+        )
+        return owned, watched
+
     async def javlibrary_uploaded_pack_numbers(self) -> set[str]:
         """弃置包已经传到 115 的番号 (只当辅助信息, 不参与「拥有」判定)."""
         async with self._session() as session:
@@ -216,9 +226,14 @@ class JavlibraryDiffRepoMixin(RepositoryMixinBase):
     # --- 决定 ---
 
     async def javlibrary_decisions_add(
-        self, batch_id: str, items: Sequence[tuple[str, str, str, str]], now: datetime
+        self,
+        batch_id: str,
+        items: Sequence[tuple[str, str, str, str]],
+        now: datetime,
+        *,
+        errors: Mapping[tuple[str, str], str] | None = None,
     ) -> None:
-        """``items`` 是 ``(番号, 类别, 动作, 状态)``; 待执行以外的同时记完成时间."""
+        """``items`` 是 ``(番号, 类别, 动作, 状态)``; 待执行以外的同时记完成时间. ``errors``: ``(番号, 类别)`` -> 失败原因."""
         async with self._write_session() as session:
             session.add_all(
                 JavlibraryDecision(
@@ -228,6 +243,7 @@ class JavlibraryDiffRepoMixin(RepositoryMixinBase):
                     action=action,
                     decided_at=now,
                     status=status,
+                    error=(errors or {}).get((number, category)),
                     finished_at=None if status == DECISION_PENDING else now,
                 )
                 for number, category, action, status in items

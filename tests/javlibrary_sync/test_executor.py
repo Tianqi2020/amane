@@ -872,3 +872,34 @@ async def test_a_successful_write_leaves_nothing_pending(repo: Repository) -> No
 
     for row in (await repo.javlibrary_ledger()).values():
         assert (row.owned, row.watched, row.owned_pending, row.watched_pending) == (True, True, None, None)
+
+
+async def test_the_same_write_approved_twice_goes_out_once(repo: Repository) -> None:
+    """本地拥有、账号没标、账号想要的片落在两类里, 两类都批准 (或同一条提交了两次): 只写一次, 决定一起记完成."""
+    await _film(repo, "AAA-001", ajax_id="11", watched=False)
+    gateway = FakeGateway(site={"AAA-001": "11"}, wanted=["AAA-001"])
+    for category in (DiffCategory.OWNED_LOCAL_ONLY, DiffCategory.WANTED_CLOUD_OWNED, DiffCategory.OWNED_LOCAL_ONLY):
+        await _decide(repo, "AAA-001", category)
+
+    report = await _executor(repo, gateway, Clock(), approve=False).run()
+
+    assert gateway.writes == [(OWN, "11", True)] and (report.planned_add, report.added) == (1, 1)
+    assert [d.status for d in await repo.javlibrary_decisions()] == ["done"] * 3
+
+
+async def test_local_state_is_checked_again_before_each_film(repo: Repository) -> None:
+    """运行中途本地变成拥有 (下载回来了): 那部撤拥有的决定不写, 记 local_changed."""
+    await _film(repo, "AAA-001", ajax_id="11", watched=False)
+    gateway = FakeGateway(site={"AAA-001": "11", "BBB-002": "22"}, owned=["BBB-002"])
+    await _decide(repo, "AAA-001", DiffCategory.OWNED_LOCAL_ONLY)
+    await _decide(repo, "BBB-002", DiffCategory.OWNED_CLOUD_ONLY)
+
+    async def arrives(done: int, total: int, key: str) -> None:
+        if key == "BBB-002":
+            await _film(repo, "BBB-002", ajax_id="22", watched=False)
+
+    report = await _executor(repo, gateway, Clock(), approve=False, progress=arrives).run()
+
+    assert gateway.writes == [(OWN, "11", True)] and report.removed == 0
+    outcomes = {d.number: (d.status, d.error) for d in await repo.javlibrary_decisions()}
+    assert outcomes == {"AAA-001": ("done", None), "BBB-002": ("failed", LOCAL_CHANGED)}

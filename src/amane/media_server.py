@@ -204,6 +204,7 @@ class MediaServerClient:
             raise MediaServerError("media_server.url 未配置")
         self._base = config.url.rstrip("/")
         self._api_key = config.api_key or ""
+        self._playback_page_size = config.playback_page_size  # (fork)
         self._client = client or AsyncClient(
             timeout=Timeout(_TIMEOUT_S), verify=config.verify_tls, follow_redirects=True
         )
@@ -322,7 +323,7 @@ class MediaServerClient:
                     "IncludeItemTypes": "Movie,Video",
                     "Fields": "Path,UserData,UserDataPlayCount,UserDataLastPlayedDate",
                     "StartIndex": offset,
-                    "Limit": _PAGE_SIZE,
+                    "Limit": self._playback_page_size,
                 },
             )
             page = payload.get("Items")

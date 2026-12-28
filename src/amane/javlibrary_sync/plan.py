@@ -46,4 +46,5 @@ class Action:
     """规范化番号 (``number_key``)."""
     kind: StateKind
     add: bool
-    decision_id: int
+    decision_ids: tuple[int, ...]
+    """要记结果的决定: 同一写入可能被批准了不止一次 (一部片落在两类里, 或重复提交), 只写一次, 一起记."""

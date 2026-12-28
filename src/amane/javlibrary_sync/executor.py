@@ -118,6 +118,15 @@ class SyncReport:
         self.failures[category] = self.failures.get(category, 0) + 1
 
 
+def _ids(actions: list[Action]) -> list[int]:
+    return [i for a in actions for i in a.decision_ids]
+
+
+def _holds(kind: StateKind, add: bool, owned: bool, watched: bool) -> bool:
+    """决定还成立: 本地现状和要写进账号的值一致."""
+    return (watched if kind is StateKind.WATCHED else owned) is add
+
+
 class SyncExecutor:
     def __init__(
         self,
@@ -222,18 +231,23 @@ class SyncExecutor:
             if self._is_enabled is not None and not self._is_enabled():
                 raise SyncStopped(StopReason.DISABLED)
             if await self._skip_recent_not_found(ledger.get(key)):
-                await self._repo.javlibrary_decision_finish(
-                    [a.decision_id for a in film_actions], DECISION_FAILED, NOT_FOUND
-                )
+                await self._repo.javlibrary_decision_finish(_ids(film_actions), DECISION_FAILED, NOT_FOUND)
                 continue
             # 运行中用户可能在历史里清掉了 (= 取消), 清掉的不写
             pending = {d.id for d in await self._repo.javlibrary_decisions([DECISION_PENDING])}
-            film_actions = [a for a in film_actions if a.decision_id in pending]
+            film_actions = [
+                replace(a, decision_ids=ids)
+                for a in film_actions
+                if (ids := tuple(i for i in a.decision_ids if i in pending))
+            ]
             if not film_actions:
                 continue
             if self._progress is not None:
                 await self._progress(done, total, key)
             await self._sleep_between_films()
+            film_actions = await self._recheck_local(key, film_actions)
+            if not film_actions:
+                continue
             outcome = await self._sync_film(
                 key,
                 film_actions,
@@ -257,7 +271,7 @@ class SyncExecutor:
         if not decisions:
             return []
         local = await local_state(self._repo)
-        actions: list[Action] = []
+        actions: dict[tuple[str, StateKind, bool], Action] = {}
         already: list[int] = []
         changed: list[int] = []
         for item in sorted(decisions, key=lambda d: (d.number, d.id)):
@@ -268,19 +282,29 @@ class SyncExecutor:
             kind, add = write
             folded = fold_key(item.number)
             marks = local.marks(folded)
-            if category is DiffCategory.WATCHED_CLOUD_ONLY or category is DiffCategory.WATCHED_LOCAL_ONLY:
-                holds = marks.watched is add
-            else:
-                holds = marks.owned is add
-            if not holds:
+            if not _holds(kind, add, marks.owned, marks.watched):
                 changed.append(item.id)
             elif (folded in (owned if kind is StateKind.OWNED else watched)) is add:
                 already.append(item.id)
             else:
-                actions.append(Action(item.number, kind, add, item.id))
+                key = (folded, kind, add)
+                if (prior := actions.get(key)) is None:
+                    actions[key] = Action(item.number, kind, add, (item.id,))
+                else:
+                    actions[key] = replace(prior, decision_ids=(*prior.decision_ids, item.id))
         await self._repo.javlibrary_decision_finish(already, DECISION_DONE, ALREADY)
         await self._repo.javlibrary_decision_finish(changed, DECISION_FAILED, LOCAL_CHANGED)
-        return actions
+        return list(actions.values())
+
+    async def _recheck_local(self, key: str, actions: list[Action]) -> list[Action]:
+        """写这一部前按番号重算本地拥有 / 看过: 一批要写很久, 开跑时成立的决定中途可能不再成立 (记失败, 不写)."""
+        owned, watched = await self._repo.javlibrary_local_marks(fold_key(key))
+        kept = [a for a in actions if _holds(a.kind, a.add, owned, watched)]
+        if len(kept) < len(actions):
+            changed = [a for a in actions if a not in kept]
+            await self._repo.javlibrary_decision_finish(_ids(changed), DECISION_FAILED, LOCAL_CHANGED)
+            logger.info("javlibrary sync local changed", number=key, count=len(changed))
+        return kept
 
     async def _reconcile_pending(self, ledger: dict[str, LedgerEntry], owned: list[str], watched: list[str]) -> None:
         """上次准备写、没记到结果的: 按刚读完的清单核实, 结果写账本并就地更新 ``ledger``."""
@@ -409,7 +433,7 @@ class SyncExecutor:
             owned=action.add if action.kind is StateKind.OWNED else None,
             watched=action.add if action.kind is StateKind.WATCHED else None,
         )
-        await self._repo.javlibrary_decision_finish([action.decision_id], DECISION_DONE)
+        await self._repo.javlibrary_decision_finish(action.decision_ids, DECISION_DONE)
 
     async def _verify_first_write(self, key: str, actions: list[Action], row: LedgerEntry) -> None:
         """本次运行第一部写完后重开详情页, 对应按钮必须真的变成写入的状态; 否则立即停 (写接口参数或应答判定有问题)."""
@@ -514,7 +538,7 @@ class SyncExecutor:
     async def _record_failure(self, row: LedgerEntry, category: str, actions: list[Action]) -> None:
         self.report.fail(category)
         await self._repo.javlibrary_ledger_save(replace(row, last_error=category))
-        await self._repo.javlibrary_decision_finish([a.decision_id for a in actions], DECISION_FAILED, category)
+        await self._repo.javlibrary_decision_finish(_ids(actions), DECISION_FAILED, category)
 
 
 def _page_matches(detail: DetailState, key: str) -> bool:

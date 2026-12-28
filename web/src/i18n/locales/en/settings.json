@@ -1821,6 +1821,10 @@
       "carry_bif": {
         "label": "Carry thumbnail tracks",
         "description": "When organizing, move the progress-bar thumbnails Emby generated (such as video-320-10.bif) along with the video and rename them after it. When off they stay in the source folder and Emby regenerates them by reading the video again"
+      },
+      "playback_page_size": {
+        "label": "Items per playback-history request",
+        "description": "Items requested at a time when reading Emby playback history; lower it if the server struggles or times out"
       }
     },
     "nfo": {
@@ -5097,7 +5101,6 @@
         "to_local": "Sync account to local",
         "want": "Add to local wanted",
         "ignore": "Ignore",
-        "ownedUnmark": "Remove owned mark",
         "choose": "Handle account-only owned..."
       },
       "choose": {
@@ -5108,18 +5111,26 @@
         "ignore": "Skip (not asked again until cleared from the history)",
         "confirm": "OK"
       },
-      "confirmAll": {
-        "title": "Sync all differences to the account?",
-        "add": "Will be added on the account: owned {{owned}}, watched {{watched}}, wanted {{wanted}}",
-        "remove": "Will be removed from the account: watched {{watched}}, wanted {{wanted}}",
-        "note": "Owned marks on the account are never removed; numbers follow the differences listed now",
-        "confirm": "Sync to account"
-      },
       "done": "Recorded {{recorded}}, of which {{pending}} will be written on the next sync",
       "notApplicable_one": "{{count}} did not fit this action and was not recorded",
       "notApplicable_other": "{{count}} did not fit this action and were not recorded",
       "selected_one": "{{count}} selected",
-      "selected_other": "{{count}} selected"
+      "selected_other": "{{count}} selected",
+      "confirm": {
+        "submit": "Submit",
+        "toCloudTitle": "Sync all differences to the account?",
+        "accountAdd": "Will be added on the account: owned {{owned}}, watched {{watched}}, wanted {{wanted}}",
+        "accountRemove": "Will be removed from the account: watched {{watched}}, wanted {{wanted}}",
+        "toCloudNote": "Owned marks on the account are never removed; numbers follow the differences listed now",
+        "toLocalTitle": "Sync the account to this library?",
+        "cancelRequests": "Download requests to cancel: {{total}}",
+        "addRequests": "Download requests to add and pre-scrape: {{total}}",
+        "markWatched": "Titles to mark as watched here: {{total}}",
+        "unmarkOwned": "Owned marks to remove from the account: {{total}}",
+        "wantOwned": "Download requests to add and pre-scrape (the account's owned mark is kept): {{total}}",
+        "skip": "Differences to skip and not ask about again: {{total}}"
+      },
+      "skippedHint": "Listed again after clearing it in the history"
     },
     "history": {
       "title": "Decision history",
@@ -5144,7 +5155,28 @@
       "cleared_one": "Cleared {{count}} record",
       "cleared_other": "Cleared {{count}} records",
       "groupCount_one": "{{count}} record",
-      "groupCount_other": "{{count}} records"
+      "groupCount_other": "{{count}} records",
+      "error": {
+        "already": "The account already matches; nothing to write",
+        "local_changed": "The library changed after approval; not written",
+        "no_request": "The download request is gone or being written; nothing done",
+        "not_found": "Not found on the site",
+        "no_ajax_id": "No write id on the page",
+        "number_mismatch": "The page shows a different number",
+        "page_unrecognized": "Unrecognized page",
+        "parse_error": "Could not parse the response",
+        "site_error": "Rejected by the site (code {{code}})",
+        "http": "Request failed (HTTP {{code}})",
+        "other": "Failed ({{code}})"
+      }
+    },
+    "pending": {
+      "show": "Show",
+      "hide": "Hide",
+      "cancel": "Cancel",
+      "cancelOne": "Cancel {{number}}",
+      "count_one": "Approved and waiting to be written to the account: {{count}}",
+      "count_other": "Approved and waiting to be written to the account: {{count}}"
     }
   },
   "transcodeProfile": {

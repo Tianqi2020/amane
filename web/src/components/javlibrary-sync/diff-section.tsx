@@ -29,7 +29,9 @@ import { FormModal } from "@/components/common/form-modal";
 import { ListPagination } from "@/components/common/list-pagination";
 import { HistoryModal } from "@/components/javlibrary-sync/history-modal";
 import { DIFF_CATEGORIES, markKeys } from "@/components/javlibrary-sync/marks";
+import { PendingSection } from "@/components/javlibrary-sync/pending-section";
 import { extractErrorMessage } from "@/lib/api-error";
+import { confirm } from "@/lib/confirm";
 
 const PAGE_SIZE = 50;
 
@@ -48,8 +50,8 @@ export function DiffSection() {
   const [selected, setSelected] = useState<ReadonlyMap<string, DiffItem>>(new Map());
   const [scope, setScope] = useState<Scope>("selected");
   const [choosing, setChoosing] = useState(false);
-  const [confirmingAll, setConfirmingAll] = useState(false);
-  const [choice, setChoice] = useState<DiffAction>("want");
+  /** 三选一没有默认项: 必须自己选了才能确定. */
+  const [choice, setChoice] = useState<DiffAction | null>(null);
   const [history, setHistory] = useState(false);
 
   const filter = category === "all" ? undefined : category;
@@ -95,7 +97,6 @@ export function DiffSection() {
       }
       setSelected(new Map());
       setChoosing(false);
-      setConfirmingAll(false);
       refresh();
     },
     onError,
@@ -128,10 +129,12 @@ export function DiffSection() {
     if (!next.delete(rowKey(item))) next.set(rowKey(item), item);
     setSelected(next);
   };
-  const allOnPage = items.length > 0 && items.every((item) => selected.has(rowKey(item)));
+  /** 忽略过的行不能再选: 在决定历史里清除后会重新列出. */
+  const selectable = items.filter((item) => !item.skipped);
+  const allOnPage = selectable.length > 0 && selectable.every((item) => selected.has(rowKey(item)));
   const togglePage = () => {
     const next = new Map(selected);
-    for (const item of items) {
+    for (const item of selectable) {
       if (allOnPage) next.delete(rowKey(item));
       else next.set(rowKey(item), item);
     }
@@ -167,6 +170,72 @@ export function DiffSection() {
     decide.mutate({
       body: { action, ...(whole !== undefined ? { category: whole } : { all: true }) },
     });
+  };
+  /** 当前作用范围里这一类会被批量决定作用到几条. */
+  const countOf = (name: DiffCategory) => {
+    if (scope === "selected") {
+      return [...selected.values()].filter((item) => item.category === name).length;
+    }
+    if (scope === "category" && filter !== name) return 0;
+    return data?.actionable[name] ?? 0;
+  };
+  /** 提交前列出会改什么, 用户确认后才提交. */
+  const confirmed = (title: string, lines: string[], note?: string) =>
+    confirm({
+      title,
+      message: (
+        <Stack gap="xs">
+          {lines.map((line) => (
+            <span key={line}>{line}</span>
+          ))}
+          {note && <Text size="xs">{note}</Text>}
+        </Stack>
+      ),
+      confirmLabel: t("javlibrarySync.diffs.confirm.submit"),
+      danger: false,
+    });
+  const syncToAccount = async () => {
+    if (scope !== "all") return submit("to_cloud");
+    if (!data) return;
+    const writes = data.sync_all;
+    const ok = await confirmed(
+      t("javlibrarySync.diffs.confirm.toCloudTitle"),
+      [
+        t("javlibrarySync.diffs.confirm.accountAdd", {
+          owned: writes.owned_add,
+          watched: writes.watched_add,
+          wanted: writes.wanted_add,
+        }),
+        t("javlibrarySync.diffs.confirm.accountRemove", {
+          watched: writes.watched_remove,
+          wanted: writes.wanted_remove,
+        }),
+      ],
+      t("javlibrarySync.diffs.confirm.toCloudNote"),
+    );
+    if (ok) submit("to_cloud");
+  };
+  const syncToLocal = async () => {
+    if (scope === "selected") return submit("to_local");
+    const lines = (
+      [
+        ["wanted_local_only", "cancelRequests"],
+        ["wanted_cloud_only", "addRequests"],
+        ["watched_cloud_only", "markWatched"],
+      ] as const
+    ).flatMap(([name, key]) => {
+      const count = countOf(name);
+      return count > 0 ? [t(`javlibrarySync.diffs.confirm.${key}`, { total: count })] : [];
+    });
+    if (await confirmed(t("javlibrarySync.diffs.confirm.toLocalTitle"), lines)) submit("to_local");
+  };
+  const submitChoice = async () => {
+    if (choice !== "to_cloud" && choice !== "want" && choice !== "ignore") return;
+    const key = ({ to_cloud: "unmarkOwned", want: "wantOwned", ignore: "skip" } as const)[choice];
+    const line = t(`javlibrarySync.diffs.confirm.${key}`, { total: countOf("owned_cloud_only") });
+    if (await confirmed(t("javlibrarySync.diffs.choose.title"), [line])) {
+      submit(choice, "owned_cloud_only");
+    }
   };
   const marksText = (marks: MarkFlags) =>
     markKeys(marks)
@@ -208,6 +277,7 @@ export function DiffSection() {
           </Text>
         )
       )}
+      <PendingSection total={data?.pending_total ?? 0} onChanged={refresh} />
       <EnumToggle<CategoryFilter>
         options={["all", ...DIFF_CATEGORIES]}
         value={category}
@@ -254,7 +324,7 @@ export function DiffSection() {
               "wanted_cloud_owned",
             ])
           }
-          onClick={() => (scope === "all" ? setConfirmingAll(true) : submit("to_cloud"))}
+          onClick={() => void syncToAccount()}
         >
           {t("javlibrarySync.diffs.action.to_cloud")}
         </Button>
@@ -262,7 +332,7 @@ export function DiffSection() {
           size="xs"
           variant="default"
           disabled={busy || !some(["watched_cloud_only", "wanted_cloud_only", "wanted_local_only"])}
-          onClick={() => submit("to_local")}
+          onClick={() => void syncToLocal()}
         >
           {t("javlibrarySync.diffs.action.to_local")}
         </Button>
@@ -270,7 +340,10 @@ export function DiffSection() {
           size="xs"
           variant="default"
           disabled={busy || !some(["owned_cloud_only"])}
-          onClick={() => setChoosing(true)}
+          onClick={() => {
+            setChoice(null);
+            setChoosing(true);
+          }}
         >
           {t("javlibrarySync.diffs.action.choose")}
         </Button>
@@ -311,11 +384,13 @@ export function DiffSection() {
               {items.map((item) => (
                 <Table.Tr key={rowKey(item)}>
                   <Table.Td>
-                    <Checkbox
-                      aria-label={t("javlibrarySync.diffs.selectRow", { number: item.number })}
-                      checked={selected.has(rowKey(item))}
-                      onChange={() => toggle(item)}
-                    />
+                    {!item.skipped && (
+                      <Checkbox
+                        aria-label={t("javlibrarySync.diffs.selectRow", { number: item.number })}
+                        checked={selected.has(rowKey(item))}
+                        onChange={() => toggle(item)}
+                      />
+                    )}
                   </Table.Td>
                   <Table.Td style={{ whiteSpace: "nowrap" }}>
                     {item.url ? (
@@ -329,9 +404,14 @@ export function DiffSection() {
                   <Table.Td>
                     <Text size="xs">{t(`javlibrarySync.diffs.category.${item.category}`)}</Text>
                     {item.skipped && (
-                      <Badge size="xs" color="gray" variant="light">
-                        {t("javlibrarySync.diffs.skipped")}
-                      </Badge>
+                      <>
+                        <Badge size="xs" color="gray" variant="light">
+                          {t("javlibrarySync.diffs.skipped")}
+                        </Badge>
+                        <Text size="xs" c="dimmed">
+                          {t("javlibrarySync.diffs.skippedHint")}
+                        </Text>
+                      </>
                     )}
                   </Table.Td>
                   <Table.Td>
@@ -370,12 +450,13 @@ export function DiffSection() {
         onClose={() => setChoosing(false)}
         title={t("javlibrarySync.diffs.choose.title")}
         size="simple"
-        onSubmit={() => submit(choice, "owned_cloud_only")}
+        onSubmit={() => void submitChoice()}
         submitting={busy}
+        submitDisabled={choice === null}
         submitLabel={t("javlibrarySync.diffs.choose.confirm")}
       >
         <Radio.Group
-          value={choice}
+          value={choice ?? ""}
           onChange={(value) => setChoice(value as DiffAction)}
           label={t("javlibrarySync.diffs.choose.body")}
         >
@@ -385,36 +466,6 @@ export function DiffSection() {
             ))}
           </Stack>
         </Radio.Group>
-      </FormModal>
-      <FormModal
-        opened={confirmingAll}
-        onClose={() => setConfirmingAll(false)}
-        title={t("javlibrarySync.diffs.confirmAll.title")}
-        size="simple"
-        onSubmit={() => submit("to_cloud")}
-        submitting={busy}
-        submitLabel={t("javlibrarySync.diffs.confirmAll.confirm")}
-      >
-        {data && (
-          <Stack gap="xs">
-            <Text size="sm">
-              {t("javlibrarySync.diffs.confirmAll.add", {
-                owned: data.sync_all.owned_add,
-                watched: data.sync_all.watched_add,
-                wanted: data.sync_all.wanted_add,
-              })}
-            </Text>
-            <Text size="sm">
-              {t("javlibrarySync.diffs.confirmAll.remove", {
-                watched: data.sync_all.watched_remove,
-                wanted: data.sync_all.wanted_remove,
-              })}
-            </Text>
-            <Text size="xs" c="dimmed">
-              {t("javlibrarySync.diffs.confirmAll.note")}
-            </Text>
-          </Stack>
-        )}
       </FormModal>
       <HistoryModal opened={history} onClose={() => setHistory(false)} onChanged={refresh} />
     </Stack>

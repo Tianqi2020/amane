@@ -97,6 +97,9 @@ async def test_diffs_decisions_history_and_clearing(client: AsyncClient, repo: R
         "watched_remove": 1,
         "wanted_remove": 0,
     }
+    assert body["actionable"] == body["counts"]
+    paged = (await client.get("javlibrary-sync/diffs", params={"limit": 1, "offset": 1})).json()
+    assert paged["total"] == 2 and [i["number"] for i in paged["items"]] == ["CLD-002"]
     first = body["items"][0]
     assert first["number"] == "CLD-001" and first["actions"] == ["to_cloud", "want", "ignore"]
     assert first["url"].endswith("/cn/?v=javcld001")
@@ -118,6 +121,7 @@ async def test_diffs_decisions_history_and_clearing(client: AsyncClient, repo: R
     assert after["total"] == 0 and after["pending_total"] == 1
     shown = (await client.get("javlibrary-sync/diffs", params={"include_skipped": True})).json()
     assert [i["skipped"] for i in shown["items"]] == [True]
+    assert shown["counts"]["owned_cloud_only"] == 1 and shown["actionable"]["owned_cloud_only"] == 0
 
     for group in ("movie", "batch", "day"):
         history = (await client.get("javlibrary-sync/decisions/history", params={"group": group})).json()

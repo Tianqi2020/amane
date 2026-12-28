@@ -3444,6 +3444,10 @@ class MediaServerConfig(SettingsModel):
         json_schema_extra={"x-secret": True, "x-secret-bound-to": "url"},
     )
     verify_tls: bool = Field(default=True, description="校验 HTTPS 证书; 自签名证书可关闭")
+    # (fork) 读播放记录的分页
+    playback_page_size: int = Field(
+        default=500, ge=20, le=2000, description="读 Emby 播放记录时一次请求多少个影片条目; 服务器吃力或超时时调小"
+    )
     # (fork) 整理时带走 Emby 缩略图轨
     carry_bif: bool = Field(
         default=False,

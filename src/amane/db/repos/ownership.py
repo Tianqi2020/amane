@@ -4,15 +4,15 @@ JavLibrary 同步与系列部数「N/X」的 N 共用, 只在这里写查询."""
 
 from collections.abc import Collection
 
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..cloud115_models import Cloud115File
-from ..models import MediaFile
+from ..models import MediaFile, Metadata
 from .base import chunks
 
-__all__ = ["owned_evidence"]
+__all__ = ["owned_by_number", "owned_evidence"]
 
 #: 算「115 上有云端数据」的文件类别 (值同 ``cloud115.classify.Cloud115Category``).
 _CLOUD_CATEGORIES = ("video", "archive")
@@ -51,3 +51,13 @@ async def owned_evidence(
     for stmt in cloud_stmts:
         on_cloud.update(k for k in (await session.exec(stmt)).all() if k)
     return with_video, on_cloud
+
+
+async def owned_by_number(session: AsyncSession, folded: str) -> bool:
+    """这一个番号 (``fold_key``) 现在是否拥有; 口径同 ``owned_evidence``."""
+    number = func.replace(func.replace(func.lower(col(Metadata.number)), "-", ""), " ", "")
+    ids = [i for i in (await session.exec(select(col(Metadata.id)).where(number == folded))).all() if i is not None]
+    if not ids:
+        return False
+    with_video, on_cloud = await owned_evidence(session, metadata_ids=ids, cloud_keys=[folded])
+    return bool(with_video) or folded in on_cloud
