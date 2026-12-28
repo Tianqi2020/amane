@@ -66,7 +66,8 @@ def test_classifies_only_resource_shortage() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("error", [PoolTimeoutError(POOL_ERROR), POOL_ERROR])
 async def test_deferred_then_limited(repo: Repository, monkeypatch: pytest.MonkeyPatch, error) -> None:
-    monkeypatch.setattr("amane.scheduler.worker.RETRY_DELAYS_S", (3600.0, 0.0))
+    # 两次间隔都不能是 0: 报完成到 ``retire`` 之间主循环仍在认领, 立刻到点的任务会在同一轮里被再跑一次
+    monkeypatch.setattr("amane.scheduler.worker.RETRY_DELAYS_S", (3600.0, 3600.0))
     task = await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": 1})
     assert task.id is not None
     handler = Failing(error)
@@ -80,6 +81,11 @@ async def test_deferred_then_limited(repo: Repository, monkeypatch: pytest.Monke
     # 到点后: 第二次仍失败再退一次, 第三次次数用完记失败
     monkeypatch.setattr("amane.db.repos.task_transient.time.time", lambda: 4_000_000_000.0)
     await run_once(repo, TaskType.ACTOR_SCRAPE, handler)
+    saved = await repo.get_task(task.id)
+    assert saved is not None and saved.status is TaskStatus.QUEUED
+    assert "第 2/2 次" in (saved.error or "")
+    assert handler.calls == 2
+    monkeypatch.setattr("amane.db.repos.task_transient.time.time", lambda: 5_000_000_000.0)
     await run_once(repo, TaskType.ACTOR_SCRAPE, handler)
     saved = await repo.get_task(task.id)
     assert saved is not None and saved.status is TaskStatus.FAILED
