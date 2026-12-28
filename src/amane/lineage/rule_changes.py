@@ -644,6 +644,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         )
         for rule_id, at, commit, title, plans in FACET_RULES
     ),
+    RuleChange(
+        id="actor-overview-figures-only",
+        title="只有名字、身高三围、日期的文字不当简介",
+        effective_at=datetime(2026, 12, 28, 20, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
 )
 
 

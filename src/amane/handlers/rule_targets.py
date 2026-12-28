@@ -69,6 +69,7 @@ from ..lineage.recompute import RESULTS, differs_movie_ids
 from ..lineage.store import TRANSLATIONS, VALUES
 from ..lineage.translation_link import made_from_voided_text
 from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
+from ..parsing.bio_template import figures_only  # (fork)
 from ..parsing.bio_text import not_intro_tagline
 from ..sources.reparse_actor import OLD_FILM_LIST_CAP
 from ..utils.name_key import match_key
@@ -530,6 +531,16 @@ async def _changed_minnano_overviews(repo: Repository, actor_ids: Sequence[int])
         now = parse_minnano_overview(Selector(text=page))
         thin_in_use = actor.field_sources.get("overview") == SiteName.MINNANO.value and is_thin_overview(actor.overview)
         if thin_in_use or normalize_long_text(now) != normalize_long_text(snapshot.get("overview")):
+            found.add(actor.id)
+    return found
+
+
+async def _figures_only_overviews(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 库里简介或某个快照的简介只有名字、身高三围、日期的."""
+    found: set[int] = set()
+    for actor in await repo.get_actors(actor_ids):
+        texts = [actor.overview, *(s.get("overview") for s in (actor.raw or {}).values() if isinstance(s, dict))]
+        if actor.id is not None and any(isinstance(text, str) and figures_only(text) for text in texts):
             found.add(actor.id)
     return found
 
@@ -1100,6 +1111,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-name-tagline": _non_intro_taglines,
     "actor-minnano-overview-keep": _changed_minnano_overviews,
     "actor-name-usage": _name_usage_changed,
+    "actor-overview-figures-only": _figures_only_overviews,
 }
 
 
