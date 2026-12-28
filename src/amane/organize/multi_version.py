@@ -6,7 +6,7 @@ from collections.abc import Collection, Iterable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ..parsing import SubtitleIndex
+from ..parsing import ContentType, SubtitleIndex, effective_mosaic
 
 if TYPE_CHECKING:
     from ..db.models import MediaFile
@@ -17,15 +17,18 @@ _NAME_BOUNDARY = frozenset(".-_ [(")
 _MOSAIC_LABELS = {"uncensored": "无码", "cracked": "破解", "leaked": "流出"}
 
 
-def version_label(second: MediaFile, first: MediaFile, taken: Collection[str] = ()) -> str:
+def version_label(
+    second: MediaFile, first: MediaFile, taken: Collection[str] = (), *, content_type: ContentType | None = None
+) -> str:
     """第二份相对第一份看得出差别的说明 (分辨率、字幕、来源); 看不出或已被占用时用「版本N」. ``taken`` 是已被别的文件用掉的说明."""
     parts: list[str] = []
     if second.definition and second.definition != first.definition:
         parts.append(second.definition)
     if second.has_subtitle != first.has_subtitle:
         parts.append("字幕" if second.has_subtitle else "无字幕")
-    if second.mosaic != first.mosaic:
-        parts.append(_MOSAIC_LABELS.get(second.mosaic.value, second.mosaic.value) if second.mosaic else "有码")
+    mine, theirs = effective_mosaic(second.mosaic, content_type), effective_mosaic(first.mosaic, content_type)
+    if mine != theirs:
+        parts.append(_MOSAIC_LABELS.get(mine.value, mine.value) if mine else "有码")
     used = {t.casefold() for t in taken}
     label = " ".join(parts)
     if label and label.casefold() not in used:

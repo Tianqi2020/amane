@@ -87,7 +87,7 @@ from ..organize import (
     video_dest,
 )
 from ..organize.bif import discover_bif, place_bif  # (fork) 整理时带走 Emby 缩略图轨
-from ..organize.duplicates import DuplicateVersion, file_version, nfo_mosaic, ruled_version
+from ..organize.duplicates import DuplicateVersion, file_version, nfo_mosaic
 from ..organize.legacy_assets import LegacyAssets, LegacyContext, find_legacy_assets, snapshot_titles
 from ..organize.link import create_video_link
 from ..organize.misfit import is_misfit, is_series_entry
@@ -103,7 +103,6 @@ from ..parsing import (
     ContentType,
     FileInfo,
     Mosaic,
-    effective_mosaic,
     frame_rate_label,
     media_file_info,
     nfo_definition_label,
@@ -1462,28 +1461,19 @@ async def _with_folder_version(
     return replace(file_info, mosaic=_VERSION_MOSAIC[version.version])
 
 
-async def record_nfo_version_as_mosaic(
-    repo: Repository, media: MediaFile, content_type: ContentType | None, trailer_pattern: str | None
-) -> None:
-    """整理前把这份文件的版本记进 ``MediaFile.mosaic``: 源 NFO 里标的 (流出 / 破解 / 无码), 没有则片源文件夹设置定的,
-    再没有则是文件名上的 (原来记的).
+async def record_nfo_version_as_mosaic(repo: Repository, media: MediaFile, trailer_pattern: str | None) -> None:
+    """整理前把片源文件夹下这份文件的版本记进 ``MediaFile.mosaic``: 与整理时用的同一来源 (``file_version``:
+    Amane 写的 NFO 优先, 没标的按片源文件夹的设置), 设为普通的清掉原记的标记.
 
-    整理按模板改名、移出片源文件夹, 版本只存在于 NFO 或片源文件夹时, 不先记下来整理后查重就把它当普通版.
-    必须在移动之前 (移动后读不到源 NFO); 提前写还有个好处: 之后中断也不会丢.
-    有码番号只标了「无码」(没写流出) 的记为破解.
+    整理按模板改名、移出片源文件夹, 版本不先记下来, 整理后查重就把它当普通版; 必须在移动之前 (移动后读不到源 NFO).
+    记的是原始标记, 不是换算后的值: 有码番号上的「无码」由读的一方套 ``effective_mosaic``, 条目类型改正后能跟着恢复.
+    不在片源文件夹下的文件不读盘, 库里记的标记保持原样.
     """
-    if media.id is None:
+    if media.id is None or (ruled := folder_version(media.path)) is None:
         return
-    marked = await asyncio.to_thread(nfo_mosaic, Path(media.path), trailer_pattern)
-    mosaic = media.mosaic
-    if marked is not None:
-        mosaic = mosaic or marked
-    elif (ruled := ruled_version(media.path, content_type)) is not None:
-        decided = {DuplicateVersion.CRACKED: Mosaic.CRACKED, DuplicateVersion.LEAKED: Mosaic.LEAKED}.get(ruled)
-        # 文件夹定的是普通 / 无码: 只清掉和它矛盾的破解 / 流出标记
-        if decided is not None or mosaic in (Mosaic.CRACKED, Mosaic.LEAKED):
-            mosaic = decided
-    mosaic = effective_mosaic(mosaic, content_type)
+    mosaic = await asyncio.to_thread(nfo_mosaic, Path(media.path), trailer_pattern)
+    if mosaic is None and ruled != DuplicateVersion.NORMAL:
+        mosaic = Mosaic(ruled)
     if mosaic is media.mosaic:
         return
     await repo.update_media_file(media.id, mosaic=mosaic)
@@ -2845,9 +2835,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                             else (result.error or ""),
                         )
 
-                    await record_nfo_version_as_mosaic(
-                        self._repo, media_file, metadata.content_type, library.trailer_pattern
-                    )
+                    await record_nfo_version_as_mosaic(self._repo, media_file, library.trailer_pattern)
                     prefer_token = PREFER_LOCAL_IMAGES.set(keep_local_cover)
                     try:
                         fop_result = await self._place_and_commit(

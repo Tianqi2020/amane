@@ -66,6 +66,7 @@ from .orphans import (
     OrphanEntity,
     OrphanKindScan,
     OrphansRepoMixin,
+    RetrySites,
 )
 from .performer_flags import PerformerFlagsRepoMixin, StoredFlag  # (fork)
 from .pinned_urls import PinnedUrlsRepoMixin  # (fork)

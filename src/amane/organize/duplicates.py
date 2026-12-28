@@ -28,7 +28,7 @@ from ..db.models import MediaFile
 from ..library import outputs
 from ..media.nfo_backup import NfoLookup
 from ..media.nfo_marks import _locate_nfo
-from ..parsing import ContentType, Mosaic, parse_file_info
+from ..parsing import ContentType, Mosaic, effective_mosaic, parse_file_info
 from ..parsing.nfo_files import is_nfo_backup, mirror_source_name
 from ..parsing.version_folders import folder_version
 from ..sources.safeopen import DatabaseUnavailable
@@ -94,10 +94,14 @@ def _text_mark(text: str) -> Mosaic | None:
 
 
 def _version_of_mark(mark: Mosaic, content_type: ContentType | None) -> DuplicateVersion:
-    """马赛克标记归到版本. 只写「无码」(没写流出) 的: 本来就无码的番号是无码, 有码番号上的是破解."""
-    if mark is Mosaic.LEAKED:
+    """马赛克标记归到版本, 换算与角标 / 路径模板 / 列表筛选同一口径 (``effective_mosaic``).
+
+    只写「无码」(没写流出) 的: 只有有码番号上的按破解; 其余类型 (无码、FC2、欧美、国产、素人、动画) 与类型未知的就是无码.
+    """
+    effective = effective_mosaic(mark, content_type)
+    if effective is Mosaic.LEAKED:
         return DuplicateVersion.LEAKED
-    if mark is Mosaic.UNCENSORED and content_type is ContentType.UNCENSORED:
+    if effective is Mosaic.UNCENSORED:
         return DuplicateVersion.UNCENSORED
     return DuplicateVersion.CRACKED
 

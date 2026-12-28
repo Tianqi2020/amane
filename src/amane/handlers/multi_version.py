@@ -82,7 +82,7 @@ async def second_copy_paths(
             for o in siblings
             if is_version_of(Path(o.path).stem, stem)
         ]
-        name = f"{stem}{VERSION_SEPARATOR}{version_label(media, first, taken)}"
+        name = f"{stem}{VERSION_SEPARATOR}{version_label(media, first, taken, content_type=metadata.content_type)}"
     video = target.with_name(f"{name}{target.suffix}")
     renamed = resolve_companion_paths(
         library,
@@ -151,5 +151,5 @@ async def keep_both_names(
     )
     first, second = (other, media) if there else (media, other)
     first_name, second_path = (theirs, mine) if there else (mine, theirs)
-    label = version_label(second, first)
+    label = version_label(second, first, content_type=metadata.content_type)
     return first_name.name, f"{second_path.stem}{VERSION_SEPARATOR}{label}{second_path.suffix}"

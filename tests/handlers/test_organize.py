@@ -559,9 +559,14 @@ async def test_organize_stamps_uncensored_from_entry_type(
 
 @pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize(
-    ("version", "mosaic"),
-    # 有码番号放在标「无码」的文件夹按破解 (角标、路径模板、记在文件上的版本一致).
-    [("cracked", Mosaic.CRACKED), ("leaked", Mosaic.LEAKED), ("uncensored", Mosaic.CRACKED), ("normal", None)],
+    ("version", "mosaic", "stored"),
+    # 有码番号放在标「无码」的文件夹: 角标与路径模板按破解, 文件上记原始的「无码」(读的时候换算).
+    [
+        ("cracked", Mosaic.CRACKED, Mosaic.CRACKED),
+        ("leaked", Mosaic.LEAKED, Mosaic.LEAKED),
+        ("uncensored", Mosaic.CRACKED, Mosaic.UNCENSORED),
+        ("normal", None, None),
+    ],
 )
 async def test_organize_stamps_the_source_folder_version(
     repo: Repository,
@@ -570,6 +575,7 @@ async def test_organize_stamps_the_source_folder_version(
     monkeypatch: pytest.MonkeyPatch,
     version: str,
     mosaic: Mosaic | None,
+    stored: Mosaic | None,
 ) -> None:
     """片源文件夹定了版本而文件名没有标记时, 整理时角标按文件夹定的版本打."""
     monkeypatch.setattr(version_folders, "_folders", ())
@@ -602,7 +608,7 @@ async def test_organize_stamps_the_source_folder_version(
     assert watermark.call_args_list
     assert {call.args[1].mosaic for call in watermark.call_args_list} == {mosaic}
     moved = await repo.get_media_file(media.id)
-    assert moved is not None and moved.mosaic is mosaic
+    assert moved is not None and moved.mosaic is stored
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -612,7 +618,7 @@ async def test_organize_stamps_the_source_folder_version(
 async def test_organize_uncensored_in_the_file_name(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path, number: str, mosaic: Mosaic
 ) -> None:
-    """文件名写「无码」: 有码番号按破解 (角标、记在文件上的版本), 无码番号仍是无码."""
+    """文件名写「无码」: 有码番号角标按破解, 无码番号仍是无码; 文件上记的是原始标记 (读的时候换算)."""
     lib_root = tmp_path / "lib"
     src_dir = lib_root / "incoming"
     src_dir.mkdir(parents=True)
@@ -641,7 +647,7 @@ async def test_organize_uncensored_in_the_file_name(
     assert watermark.call_args_list
     assert {call.args[1].mosaic for call in watermark.call_args_list} == {mosaic}
     moved = await repo.get_media_file(media.id)
-    assert moved is not None and moved.mosaic is mosaic
+    assert moved is not None and moved.mosaic is Mosaic.UNCENSORED
 
 
 @pytest.mark.asyncio(loop_scope="function")

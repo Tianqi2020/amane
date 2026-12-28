@@ -18,7 +18,7 @@ from sqlmodel import select as sm_select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.actor_dup import is_short_kana  # (fork)
-from ...aggregate.stale import is_failure_reason, stale_reason  # (fork)
+from ...aggregate.stale import is_failure_reason, retry_decision, stale_reason  # (fork)
 from ...enums import ActorField, ActorGender  # (fork)
 from ...media.placeholders import is_placeholder_url  # (fork)
 from ...performer_flag.kinds import FlagLevel  # (fork)
@@ -100,6 +100,15 @@ _SCALAR_COLUMN: Final[dict[FacetKind, Any]] = {
     FacetKind.PUBLISHER: Metadata.publisher,
     FacetKind.SERIES: Metadata.series,
 }
+
+
+@dataclass(frozen=True, slots=True)
+class RetrySites:
+    """(fork) 现在还会重试演员请求的站 (``handlers/actor_retry.py::retrying_sites``): 带失败标记的快照看两类, 从没取到过的只排资料站."""
+
+    profile: frozenset[str] = frozenset()
+    images: frozenset[str] = frozenset()
+
 
 PROTECT_FAVORITE: Final = "favorite"
 PROTECT_FACET_RULE: Final = "facet_rule"
@@ -443,13 +452,15 @@ async def _retry_counts(session: AsyncSession) -> dict[int, dict[str, int]]:
     return counts
 
 
-def _awaiting_retry(raw: Mapping[str, Any], retries: Mapping[str, int]) -> bool:
+def _awaiting_retry(raw: Mapping[str, Any], retries: Mapping[str, int], sites: RetrySites | None) -> bool:
     """(fork) 还有站点请求失败、等着重试 (次数没用完): 快照带请求失败类 ``_stale`` (含还没排第一次的),
-    或从没取到过的站记着重试行. 判定同 ``handlers/actor_retry.py::schedule_actor_retries``."""
+    或从没取到过的站记着重试行. 判定同 ``handlers/actor_retry.py::schedule_actor_retries``: 只算会排重试的站
+    (``sites``; 自动刮削关着、站已从来源列表移除的不算, 站只是临时发不出请求的照算; None 为不按站筛), 身份存疑要重新取的快照它也不排."""
     # 函数内导入: handlers 依赖本层, 模块级导入成环.
     from ...handlers.actor_first_fetch import NOT_REQUEST_PROBLEMS
     from ...handlers.actor_retry import MAX_RETRIES
 
+    stale_sites = None if sites is None else sites.profile | sites.images
     for site, snapshot in raw.items():
         reason = stale_reason(snapshot)
         if (
@@ -457,18 +468,31 @@ def _awaiting_retry(raw: Mapping[str, Any], retries: Mapping[str, int]) -> bool:
             and is_failure_reason(reason)
             and reason not in NOT_REQUEST_PROBLEMS
             and retries.get(site, 0) < MAX_RETRIES
+            and (stale_sites is None or site in stale_sites)
+            and retry_decision(snapshot) not in ("refetch", "skip")
         ):
             return True
-    return any(count < MAX_RETRIES and site not in raw for site, count in retries.items())
+    return any(
+        count < MAX_RETRIES and site not in raw and (sites is None or site in sites.profile)
+        for site, count in retries.items()
+    )
+
+
+def has_complete_profile(*, scraped_at: object, image_urls: Iterable[object] | None, traits: Iterable[object]) -> bool:
+    """(fork, 用户 12-27) 资料齐全且刮完: 有不是占位图的头像, 有生日或身材 (身高 / 三围 / 罩杯) 至少一项, 做过一次刮削.
+    性别、简介单独不算. ``traits`` = 生日与身材各项."""
+    return (
+        scraped_at is not None
+        and any(isinstance(url, str) and url and not is_placeholder_url(url) for url in image_urls or ())
+        and any(traits)
+    )
 
 
 def _has_complete_profile(row: Any) -> bool:
-    """(fork, 用户 12-27) 资料齐全且刮完: 有不是占位图的头像, 有生日或身材 (身高 / 三围 / 罩杯) 至少一项, 做过一次刮削.
-    性别、简介单独不算."""
-    return (
-        row.scraped_at is not None
-        and any(isinstance(url, str) and url and not is_placeholder_url(url) for url in row.image_urls or [])
-        and any((row.birthday, row.height, row.bust, row.waist, row.hip, row.cup))
+    return has_complete_profile(
+        scraped_at=row.scraped_at,
+        image_urls=row.image_urls,
+        traits=(row.birthday, row.height, row.bust, row.waist, row.hip, row.cup),
     )
 
 
@@ -542,6 +566,7 @@ async def scan_orphans(
     only: Mapping[FacetKind, Collection[str]] | None = None,
     *,
     keep_scraped_actors: bool = False,
+    retry_sites: RetrySites | None = None,
 ) -> list[OrphanKindScan]:
     """按 ``ORPHAN_KINDS`` 顺序返回所请求种类的扫描结果. ``only`` 给出时只判定这些名字的实体 (其余种类照常按 ``kinds``).
     (fork) ``keep_scraped_actors``: 刮削写入的人物资料、别名行、只撞名的标记仍保护演员 (影片写入时的局部清理用: 那里不先备份).
@@ -556,7 +581,7 @@ async def scan_orphans(
       (fork) 别名行与人物资料 (``raw`` / ``field_sources`` / ``provider_ids`` / ``image_urls``) 是刮削写入的, 整类清理时不算保护
       (用户 12-21 定), 只有带变性 / 伪娘标记 (含只撞名的) 的男演员例外; ``keep_scraped_actors`` 时按旧口径保护 (男演员除外);
       (fork) 用户 12-27 改了 12-21 的口径: 整类清理时, 非男演员资料齐全且刮完 (``_has_complete_profile``) 的保留, 缺头像或缺资料的照旧清;
-      还没刮完的非男演员 (有排队 / 运行中的演员刮削, 或站点请求失败还在等重试) 这次不清. 男演员与 ``keep_scraped_actors`` 不受影响;
+      还没刮完的非男演员 (有排队 / 运行中的演员刮削, 或还会排重试的站 (``retry_sites``) 请求失败还在等重试) 这次不清. 男演员与 ``keep_scraped_actors`` 不受影响;
       (fork) 展示名只是没有姓的短假名 (``is_short_kana``) 的演员一律不认人物资料、别名行与撞名标记, 也不按「资料齐全」保留,
       查重记录只认用户判过的; 还没刮完的这次同样不清;
     - 系列: 已关联到 DMM 系列清单 (``SeriesCatalogLink.catalog_id`` 非空).
@@ -653,7 +678,7 @@ async def scan_orphans(
                 if row.trusted:  # (fork)
                     reasons.append(PROTECT_TRUSTED_SITE)
                 if not (keep_scraped_actors or row.male):  # (fork) 用户 12-27
-                    if row.id in scraping or _awaiting_retry(row.raw or {}, retry_counts.get(row.id, {})):
+                    if row.id in scraping or _awaiting_retry(row.raw or {}, retry_counts.get(row.id, {}), retry_sites):
                         reasons.append(PROTECT_SCRAPE_PENDING)
                     # 只写名的短假名演员: 按名字搜来的头像 / 生日 / 身材本来就不认 (见上面 ``given_only``), 不能拿系统自己都不信的
                     # 资料证明是真人 (用户 12-27: 缺资料的可能是曾用名或刮削错误的产物), 所以不算资料齐全; 用户手改过的另由锁定保护.
@@ -783,10 +808,31 @@ async def _active_task_exists(
 
 
 class OrphansRepoMixin(RepositoryMixinBase):
-    async def find_orphan_facets(self, kinds: Iterable[FacetKind] = ORPHAN_KINDS) -> list[OrphanKindScan]:
+    async def find_orphan_facets(
+        self, kinds: Iterable[FacetKind] = ORPHAN_KINDS, *, retry_sites: RetrySites | None = None
+    ) -> list[OrphanKindScan]:
         """只读扫描; 不改库."""
         async with self._session() as session:
-            return await scan_orphans(session, kinds)
+            return await scan_orphans(session, kinds, retry_sites=retry_sites)
+
+    async def actor_name_holders(self, name: str) -> list[Actor]:
+        """(fork) 现在用着这个名字的演员: 展示名或别名与它相同 (按比对键)."""
+        key = match_key(name)
+        same_name = or_(col(Actor.name) == name, and_(col(Actor.match_key) == key, col(Actor.match_key) != ""))
+        same_alias = or_(
+            col(ActorAlias.name) == name, and_(col(ActorAlias.match_key) == key, col(ActorAlias.match_key) != "")
+        )
+        aliased = select(col(ActorAlias.actor_id)).where(same_alias)
+        async with self._session() as session:
+            stmt = sm_select(Actor).where(or_(same_name, col(Actor.id).in_(aliased))).order_by(col(Actor.id))
+            return list((await session.exec(stmt)).all())
+
+    async def is_name_ruled(self, kind: FacetKind, name: str) -> bool:
+        """(fork) 这个名字现在由分类规则改名或屏蔽."""
+        async with self._session() as session:
+            conn = await session.connection()
+            ruled = select(col(FacetRule.id)).where(col(FacetRule.kind) == kind, col(FacetRule.source_name) == name)
+            return (await conn.execute(ruled.limit(1))).first() is not None
 
     async def has_active_tasks(
         self, blocking: Collection[TaskType] | None = None, held: Collection[TaskType] = ()
@@ -802,6 +848,7 @@ class OrphansRepoMixin(RepositoryMixinBase):
         origin: str = "user",
         blocking: Collection[TaskType] | None = None,  # (fork)
         held: Collection[TaskType] = (),  # (fork)
+        retry_sites: RetrySites | None = None,  # (fork)
     ) -> list[OrphanKindScan]:
         """单个写事务内: 先确认没有任何排队 / 运行中的任务 (有则 ``OrphanCleanupBusy``; (fork) 定期清理用 ``blocking`` / ``held``
         只挡会改分类引用的任务), 再重新扫描并删除孤儿
@@ -814,7 +861,7 @@ class OrphansRepoMixin(RepositoryMixinBase):
             await acquire_write_lock(session)
             if await _active_task_exists(session, blocking, held):
                 raise OrphanCleanupBusy
-            scans = await scan_orphans(session, kinds)
+            scans = await scan_orphans(session, kinds, retry_sites=retry_sites)
             async with staged(session) as records:
                 await _delete_recorded(session, scans, records, origin)
                 await records.commit()
