@@ -5,6 +5,7 @@ import pytest
 from amane.aggregate.actor_merge import ActorEntity
 from amane.aggregate.cast_ruling import PagePerson, declared_total, named_in, rule_cast, writing_key
 from amane.aggregate.engine import RescueTrigger, asked_rescue_sites, with_asked_sites
+from amane.aggregate.page_film import PageFilmFacts
 from amane.crawlers.models import FilmActor
 
 
@@ -458,3 +459,66 @@ def test_page_added_person_stays_until_shown_wrong():
     assert not unverified.added and _by_name(unverified)["山川三奈"] == ("pending", "page_unverified")
     gone = _rule(["青空一花"], sources, pages=[_page("山川三奈", ("avbase",), listed=True)], elsewhere=wrong)
     assert not gone.added and _by_name(gone)["山川三奈"] == ("withdrawn", "other_film")
+
+
+_FACTS = PageFilmFacts(
+    release="2016-12-19",
+    studio="Kakuu",
+    dates=(("dmm", "2016-12-19"), ("javbus", "2016-12-17")),
+)
+_CAREER = {"works_from": "2009-09-07", "works_to": "2018-02-25", "studios": ("Kakuu", "架空堂")}
+_OFFICIAL = {"dmm": ["青空一花"], "javbus": ["青空一花"]}
+
+
+def _checked(person: PagePerson, facts: PageFilmFacts = _FACTS):
+    return _rule(["青空一花"], _OFFICIAL, pages=[person], facts=facts)
+
+
+def test_page_date_written_by_any_source_is_enough():
+    """(fork) 各站日期差一两天: 等于任何一个来源写的就算, 时期片商不用对."""
+    result = _checked(_page("山川三奈", ("avbase",), dates=("2016-12-17",)))
+    assert _by_name(result)["山川三奈"] == ("adopted", "actor_pages")
+
+
+@pytest.mark.parametrize("dates", [(), ("2015-07-17",)])
+def test_without_a_matching_date_both_career_and_studio_keep_her(dates: tuple[str, ...]):
+    result = _checked(_page("山川三奈", ("javdb",), dates=dates, **_CAREER))
+    assert _by_name(result)["山川三奈"] == ("adopted", "actor_pages")
+
+
+@pytest.mark.parametrize(
+    "career",
+    [
+        {**_CAREER, "works_to": "2016-01-01"},  # 只对上片商
+        {**_CAREER, "studios": ("Betsu",)},  # 只对上时期
+        {},  # 没有别的作品
+    ],
+)
+def test_only_one_of_career_and_studio_waits_for_the_user(career: dict):
+    result = _checked(_page("山川三奈", ("javdb",), **career))
+    assert not result.added and _by_name(result)["山川三奈"] == ("pending", "page_unmatched")
+    basis = next(e["basis"] for e in result.entries if e["name"] == "山川三奈")
+    for part in ("演员页条目日期 没有", "2016-12-17 (javbus)", "她其它作品", "片商 Kakuu", "另名重合: 没有"):
+        assert part in basis
+
+
+def test_unmatched_person_already_in_the_cast_is_not_dropped():
+    result = _checked(_page("山川三奈", ("javdb",), listed=True))
+    assert [item.name for item, _ in result.added] == ["山川三奈"]
+    assert _by_name(result)["山川三奈"] == ("pending", "page_unmatched_listed")
+
+
+def test_another_name_of_someone_on_the_list_waits():
+    """(fork) 别名或站点编号和名单上的人重合: 时期片商都对得上也不认."""
+    person = _page("山川三奈", ("javdb",), kin=("青空一花",), **_CAREER)
+    result = _checked(person)
+    assert not result.added and _by_name(result)["山川三奈"] == ("pending", "page_unmatched")
+    assert "另名重合: 青空一花" in next(e["basis"] for e in result.entries if e["name"] == "山川三奈")
+
+
+def test_birthday_plays_no_part():
+    for birthday in ("", "1990-01-01"):
+        person = _page("山川三奈", ("javdb",), birthday=birthday, **_CAREER)
+        assert _by_name(_checked(person))["山川三奈"] == ("adopted", "actor_pages")
+        unmatched = _page("山川三奈", ("javdb",), birthday=birthday)
+        assert _by_name(_checked(unmatched))["山川三奈"] == ("pending", "page_unmatched")

@@ -206,6 +206,7 @@ from .on_demand_gate import (  # (fork) 按需站请求闸门
     fillable_trigger_fields,
     provisional_rescue_fill,
 )
+from .page_film import PageFilmFacts  # (fork)
 from .pinned import fetch_pinned, pinned_cache_plan, pinned_url, protect_pinned  # (fork)
 from .reconcile import NFO_NEVER_FIELDS, NFO_ONLINE_EMPTY_FIELDS
 from .reference_cast import unbacked_reference_names  # (fork)
@@ -793,6 +794,7 @@ async def _rule_cast(
         elsewhere=elsewhere,
         excluded_lists=excluded_cast,
         protected=lambda name: _costar_protected(state, ExtraCostar(FilmActor(name=name), {}, ()), film=False),
+        facts=_page_film_facts(state, snapshots),
     )
     state.ruled_costars = ruling.entries
     if ruling.removed:
@@ -810,6 +812,20 @@ async def _rule_cast(
             added=[item.name for item, _ in ruling.added],
             males=len(males),
         )
+
+
+def _page_film_facts(state: ExecutionState, snapshots: Mapping[str, MediaMetadata]) -> PageFilmFacts:
+    """(fork) 资料页条目要对的本片发售日与片商 (``aggregate/page_film.py``); 各来源写的每个日期都算."""
+    return PageFilmFacts(
+        release=state.result.release or "",
+        studio=state.result.studio or "",
+        dates=tuple(
+            (key, day)
+            for key, data in snapshots.items()
+            for day in (data.release, data.release_physical, data.release_digital)
+            if day
+        ),
+    )
 
 
 def _all_costars(state: ExecutionState) -> list[dict[str, Any]]:

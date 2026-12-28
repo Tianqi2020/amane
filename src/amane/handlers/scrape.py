@@ -3136,7 +3136,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     @staticmethod
     def _drop_listed_costars(result: AggregateResult) -> None:
         """待审的共演里名字 (规范化后) 已在最终名单里的, 不记 (用户采纳 / 撤回过的行由记录表保留, 不受影响). 同名异人的指认待审
-        (``identity_ambiguous``: 人已在名单里, 问的是挂哪个实体) 照记."""
+        (``identity_ambiguous``: 人已在名单里, 问的是挂哪个实体) 与资料页补进、没自动撤下的 (``page_unmatched_listed``) 照记."""
         listed = [key for actor in result.metadata.actors for key in name_keys(actor.name)]
         if not listed or not result.costars:
             return
@@ -3147,7 +3147,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if not (
                 entry.get("status") == str(CostarStatus.PENDING)
                 and entry.get("reason")
-                not in (str(CostarReason.DUPLICATE_SUSPECT), str(CostarReason.IDENTITY_AMBIGUOUS))
+                not in (
+                    str(CostarReason.DUPLICATE_SUSPECT),
+                    str(CostarReason.IDENTITY_AMBIGUOUS),
+                    str(CostarReason.PAGE_UNMATCHED_LISTED),
+                )
                 and name_keys(entry["name"]) & known
             )
         ]
@@ -3726,7 +3730,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     ) -> list[FollowupTask]:
         """(fork) 凭资料页补进名单的人, 资料页还没解析过条目日期与片名的: 按缺的站重新解析 (没存原页的请求一次).
         给 ``number`` 时, 列了本片、因页面没重读过而没被采用的资料页也排一次. 失败不阻断主流程."""
-        names = {str(entry["name"]) for entry in costars if entry.get("reason") == PAGE_ADDED}
+        # 认不出页面条目是不是本片的也补读: 补上日期才判得了
+        wanted = (PAGE_ADDED, CostarReason.PAGE_UNMATCHED, CostarReason.PAGE_UNMATCHED_LISTED)
+        names = {str(entry["name"]) for entry in costars if entry.get("reason") in wanted}
         if not names and not number:
             return []
         try:

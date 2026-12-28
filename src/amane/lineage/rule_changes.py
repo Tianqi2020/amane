@@ -550,6 +550,18 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
         affected_only=True,
     ),
+    RuleChange(
+        id="actor-page-film-entries",
+        title="Q270 凭 javdb / avbase 资料页补进过片子的演员: 补上作品表每条的日期与片名, 用来认页面上那一条是不是本片",
+        effective_at=datetime(2026, 12, 27, 8, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        reparse=("javdb", "avbase"),
+        refetch=("javdb", "avbase"),
+        affected_only=True,
+        note="没存原页的重新请求一次 (javdb 不存演员页原文), 个位数请求",
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,

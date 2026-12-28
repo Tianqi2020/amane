@@ -165,6 +165,7 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
         "",
         "拆开混人的演员后, 两边名下的片按现在的条目重算署名",
     ),
+    ("page-entry-films", "2026-12-27T08:00:00Z", "", "资料页补人: 页面条目日期等于某个来源写的发售日就认; 对不上或没有日期时, 时期和片商都和她其它作品对得上、又不是名单里某人换名才认; 认不得的进待审写明依据, 已在名单里的不自动撤下"),
 )
 # fmt: on
 
@@ -219,6 +220,7 @@ MOVIE_RULES_AFTER: dict[str, tuple[str, ...]] = {
     "film-page-date": ("actor-film-page-date",),  # 要读演员页补上的条目日期与片名
     "costar-own-rows": ("actor-page-own-rows",),
     "actor-split-films": ("actor-split-rules",),  # 要等拆完
+    "page-entry-films": ("actor-page-film-entries",),  # 要读演员页补上的条目日期与片名
 }
 """影片登记 -> 要先重跑完的登记: 规则读演员重算的结果 (身份判定、别名), 自动重跑排在它们之后 (``handlers/facet_rule_rerun.py``)."""
 
@@ -243,6 +245,7 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "unmask-school-restore",
         "lineage-resync",
         "links-restore",
+        "page-entry-films",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.

@@ -1574,6 +1574,8 @@ class CostarRecord(SQLModel, table=True):
     """给出他的站点组 (独立来源数 = 组数; dmm 与 r18dev 同组)."""
     written: dict[str, str] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
     """来源键 -> 该来源里的写法."""
+    basis: str | None = None
+    """(fork) 判定依据的文字说明, 待审页显示给人看; 没有的留空."""
     code_version: str = Field(default="", sa_column_kwargs={"server_default": ""})
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)

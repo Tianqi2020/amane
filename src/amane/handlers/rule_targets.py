@@ -453,6 +453,17 @@ async def _undated_film_pages(repo: Repository, actor_ids: Sequence[int]) -> set
     return set(await repo.actors_with_undated_film_pages(actor_ids, sites=("sougouwiki",)))
 
 
+_NUMBERS_ONLY_SITES = ("javdb", "avbase")
+
+
+async def _numbers_only_additions(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    return await repo.actors_with_numbers_only_additions(actor_ids, _NUMBERS_ONLY_SITES)
+
+
+async def _page_entry_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    return await repo.films_added_by_pages()
+
+
 async def _outdated_own_rows(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     return await repo.actors_with_outdated_own_rows(actor_ids)
 
@@ -819,6 +830,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "lineage-resync": _unrecorded_origins,
     "links-restore": _lost_links,
     "actor-split-films": _split_actor_films,
+    "page-entry-films": _page_entry_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,
@@ -846,6 +858,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-split-rules": _two_official_ids,
     "actor-merge-misfiled": _misfiled_merge_targets,
     "actor-alias-relink": _stranded_film_targets,
+    "actor-page-film-entries": _numbers_only_additions,
 }
 
 

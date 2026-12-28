@@ -3,15 +3,28 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from datetime import date
 from difflib import SequenceMatcher
 
 from .name_key import match_key
 
-__all__ = ["FILM_ENTRY_SITES", "TITLE_HEAD", "entry_head", "other_film", "same_entry", "unrelated_titles"]
+__all__ = [
+    "FILM_ENTRY_SITES",
+    "OTHER_FILM_SITES",
+    "TITLE_HEAD",
+    "entry_head",
+    "film_entries",
+    "other_film",
+    "same_entry",
+    "unrelated_titles",
+]
 
-FILM_ENTRY_SITES = ("sougouwiki", "avwiki_perfect")
+FILM_ENTRY_SITES = ("sougouwiki", "avwiki_perfect", "javdb", "avbase")
 """快照里带 ``film_entries`` (番号 -> 「日期 片名开头」) 的演员资料站."""
+
+OTHER_FILM_SITES = ("sougouwiki", "avwiki_perfect")
+"""条目日期和片名都对不上时直接认作同番号另一部片的站 (``other_film``). 其余带条目的站对不上时只进待审 (``aggregate/page_film.py``)."""
 
 TITLE_HEAD = 20
 """资料页快照里每部片只存片名开头这么多个字."""
@@ -39,6 +52,23 @@ def _bare(title: str) -> str:
 def entry_head(title: str) -> str:
     """资料页快照里存的片名开头: 先去掉【…】再截断."""
     return _bare(title)[:TITLE_HEAD]
+
+
+def film_entries(works: Iterable[tuple[str, str | None, str]]) -> dict[str, str]:
+    """``(番号, 日期, 片名)`` -> 快照的 ``film_entries``. 同一番号取第一条; 页面上同一番号另有一条片名完全无关的 (两部片撞号),
+    这个番号不记, 分不出哪条是本片. 日期与片名都没有的不记."""
+    out: dict[str, str] = {}
+    titles: dict[str, str] = {}
+    mixed: set[str] = set()
+    for number, day, title in works:
+        head = entry_head(title)
+        if not number or not (day or head):
+            continue
+        key = match_key(head)
+        if key and (first := titles.setdefault(number, key)) != key and unrelated_titles(first, key):
+            mixed.add(number)
+        out.setdefault(number, f"{day or ''} {head}")
+    return {number: entry for number, entry in out.items() if number not in mixed}
 
 
 def same_entry(entry: str | None, release: str, title: str | None) -> bool:
