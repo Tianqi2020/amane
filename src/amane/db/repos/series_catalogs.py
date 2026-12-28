@@ -16,6 +16,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import col, exists, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ...crawlers.editions import parse_cid  # (fork)
 from ...crawlers.models import SeriesWork
 from ...crawlers.series_facets import (
     WorkFormat,
@@ -1079,7 +1080,8 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
 
     async def _catalog_mono(self, number: str | None = None) -> dict[str, list[str]]:
         """番号 → DVD 商品编号 (小写). 只认本体 (``ORIGINAL``) 行; 版本 / 合集等行不用. 是不是 DVD 商品看封面地址
-        (``/mono/movie/adult/``): 配信柜台的行给的是配信编号, 租赁 DVD 的封面不带 ``adult``."""
+        (``/mono/movie/adult/``: 配信柜台的行给的是配信编号, 租赁 DVD 的封面不带 ``adult``), 后缀以 ``r`` 结尾的 (租赁编号) 也不认:
+        有的行封面是出售版的、编号却是租赁的 (``164sbnr054r``)."""
         async with self._session() as session:
             stmt = select(SeriesCatalogWork).where(col(SeriesCatalogWork.kind) == SeriesWorkKind.ORIGINAL)
             if number is not None:
@@ -1091,6 +1093,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 row.content_id
                 and WorkSource.DMM.value in _listings(row)
                 and "/mono/movie/adult/" in (row.cover_url or "")
+                and not ((parts := parse_cid(row.content_id)) is not None and parts.suffix.endswith("r"))
             ):
                 cids = found.setdefault(row.number.upper(), [])
                 if row.content_id.lower() not in cids:

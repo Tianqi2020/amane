@@ -23,6 +23,7 @@ async def test_only_original_dvd_rows_are_used(repo: Repository) -> None:
             SeriesWork(number="VDD-002", content_id="24vdd002dod", cover_url=_DVD_COVER),
             SeriesWork(number="VDD-003", content_id="24vdd00003", cover_url=_DIGITAL_COVER),
             SeriesWork(number="VDD-004", content_id="24vdd004r", cover_url=_RENTAL_COVER),
+            SeriesWork(number="VDD-005", content_id="24vdd005r", cover_url=_DVD_COVER),
         ],
     )
     for row in await repo.list_series_catalog_works(catalog_id):
@@ -33,4 +34,5 @@ async def test_only_original_dvd_rows_are_used(repo: Repository) -> None:
     assert await repo.catalog_mono_content_ids("VDD-002") == []
     assert await repo.catalog_mono_content_ids("VDD-003") == []
     assert await repo.catalog_mono_content_ids("VDD-004") == []
+    assert await repo.catalog_mono_content_ids("VDD-005") == []
     assert await repo.catalog_mono_content_ids("VDD-999") == []
