@@ -27,25 +27,14 @@ from .facet_helpers import (
     load_all_rules,
 )
 from .facet_locks import FACET_LOCK_COLUMN, user_locked_facets
+from .metadata import name_probe
 
 
 async def _unified_names(
     session: AsyncSession, meta: Metadata, kind: FacetKind, rules_by_kind: RulesByKind
 ) -> list[str]:
     """不看用户锁时, 这部片这一分类现在会被统一成什么; 只读."""
-    probe = Metadata(
-        id=meta.id,
-        number=meta.number,
-        release=meta.release,
-        actors=list(meta.actors or []),
-        directors=list(meta.directors or []),
-        tags=list(meta.tags or []),
-        studio=meta.studio,
-        publisher=meta.publisher,
-        series=meta.series,
-        raw=dict(meta.raw or {}),
-        field_sources=dict(meta.field_sources or {}),
-    )
+    probe = name_probe(meta)
     if kind == FacetKind.ACTOR:
         probe.actors = await clean_actor_names(session, probe, None, rules_by_kind, dry_run=True)
     await apply_facet_rules_in_memory(session, probe, rules_by_kind, written=FACET_LOCK_COLUMN.values())

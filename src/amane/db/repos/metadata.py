@@ -464,6 +464,23 @@ async def _user_locked_names(session: AsyncSession, meta: Metadata) -> set[str]:
     return {name for name in meta.locked_fields or [] if name in evidence}
 
 
+def name_probe(meta: Metadata) -> Metadata:
+    """(fork) 只带名字规整要读的列的游离副本: 在内存里套分类规则, 不动库里的行 (「锁住未改」清单用)."""
+    return Metadata(
+        id=meta.id,
+        number=meta.number,
+        release=meta.release,
+        actors=list(meta.actors or []),
+        directors=list(meta.directors or []),
+        tags=list(meta.tags or []),
+        studio=meta.studio,
+        publisher=meta.publisher,
+        series=meta.series,
+        raw=dict(meta.raw or {}),
+        field_sources=dict(meta.field_sources or {}),
+    )
+
+
 class FilmResourceRefs(NamedTuple):
     """(fork) 一部片引用的资源地址 (只取这几列, 见 ``live_resource_columns``)."""
 
