@@ -115,7 +115,7 @@ async def test_actor_scrape_prefers_fetched_values_and_fills_empty(repo: Reposit
         {
             "Alice": ActorMetadata(
                 name="Alice",
-                birthday="2000-01-01",
+                birthday="2000-03-01",
                 height=160,
                 aliases=["ありす"],
                 overview="from minnano",
@@ -135,7 +135,7 @@ async def test_actor_scrape_prefers_fetched_values_and_fills_empty(repo: Reposit
 
     saved = await repo.get_actor(actor_id)
     assert saved is not None
-    assert saved.birthday == "2000-01-01"
+    assert saved.birthday == "2000-03-01"
     assert saved.height == 160
     assert saved.overview == "from minnano"
     assert saved.name == "Alice"
@@ -370,12 +370,12 @@ async def test_actor_scrape_bypasses_raw_when_use_cache_empty(repo: Repository, 
     assert actor is not None
     actor.birthday = "2000-09-01"
     actor.raw = {
-        "minnano": {"name": "Forced", "birthday": "1980-01-01", "overview": "stale"},
+        "minnano": {"name": "Forced", "birthday": "1980-03-01", "overview": "stale"},
         "wikipedia": {"name": "Forced", "overview": "kept"},
     }
     await repo.save_actor(actor)
 
-    minnano = _FakeActorCrawler({"Forced": ActorMetadata(name="Forced", birthday="2001-01-01", overview="fresh")})
+    minnano = _FakeActorCrawler({"Forced": ActorMetadata(name="Forced", birthday="2001-03-01", overview="fresh")})
     gfriends = _FakeActorCrawler({"Forced": ActorMetadata(name="Forced", image_urls=["https://img.example/new.jpg"])})
     factory = _FakeFactory({"minnano": minnano, "gfriends": gfriends})
     handler = ActorScrapeHandler(repo, factory, AsyncMock(), hot, web_client=None)
@@ -386,10 +386,10 @@ async def test_actor_scrape_bypasses_raw_when_use_cache_empty(repo: Repository, 
     assert gfriends.calls == ["Forced"]
     saved = await repo.get_actor(actor_id)
     assert saved is not None
-    assert saved.birthday == "2001-01-01"
+    assert saved.birthday == "2001-03-01"
     assert saved.overview == "fresh"
     assert saved.image_urls == ["https://img.example/new.jpg"]
-    assert saved.raw["minnano"]["birthday"] == "2001-01-01"
+    assert saved.raw["minnano"]["birthday"] == "2001-03-01"
     assert saved.raw["minnano"]["overview"] == "fresh"
     # 本次没查的站: 旧快照原样保留, 只多一个「旧数据」标记.
     assert saved.raw["wikipedia"] == {"name": "Forced", "overview": "kept", "_stale": saved.raw["wikipedia"]["_stale"]}

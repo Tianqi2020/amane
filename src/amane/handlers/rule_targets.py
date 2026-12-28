@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING
 
 from parsel import Selector
 
-from ..aggregate.actor_basis import LEGACY_NFO_SOURCE
 from ..aggregate.actor_identity import (
     PAGE_MIXED,
     PASSIVE_SITES,
@@ -82,6 +81,7 @@ from ..utils.text import normalize_long_text
 from .actor_alias_clean import stored_minnano_page
 from .actor_borrowed_name import DECLINE_PREFIX, PAGE_ONLY_MARKER, co_listed_films, stored_borrowed
 from .actor_cast_namesake import NamesakeVote, lookalike_ids, miscredit_merge, namesake_votes
+from .actor_kept_birthday import page_birthdays  # (fork)
 from .actor_stage_name import StageNameUpdater
 from .actor_stored_credit import refresh_stored_credit
 from .actor_work_index import work_index
@@ -554,11 +554,7 @@ async def _lone_new_year_birthdays(repo: Repository, actor_ids: Sequence[int]) -
     """(fork) 某个站单独写着 1 月 1 日, 库内生日是它、只有年份或为空的."""
     found: set[int] = set()
     for actor in await repo.get_actors(actor_ids):
-        given = {
-            site: snapshot.get("birthday")
-            for site, snapshot in (actor.raw or {}).items()
-            if site != LEGACY_NFO_SOURCE and isinstance(snapshot, dict)
-        }
+        given = page_birthdays(actor.raw)
         lone = lone_new_year(given, source_group)
         kept = actor.birthday or ""
         if actor.id is not None and lone and (kept in lone.values() or date_precision(kept) != "day"):
@@ -986,9 +982,8 @@ async def _weakly_seconded_birthdays(repo: Repository, actor_ids: Sequence[int])
         if actor.id is None or not kept[:4].isdigit():
             continue
         given: dict[str, set[str]] = {}
-        for site, snapshot in (actor.raw or {}).items():
-            value = snapshot.get("birthday") if isinstance(snapshot, dict) else None
-            if site != LEGACY_NFO_SOURCE and isinstance(value, str) and value[:4].isdigit():
+        for site, value in page_birthdays(actor.raw).items():
+            if value[:4].isdigit():
                 given.setdefault(value, set()).add(site)
         for value, sites in given.items():
             far = value[:4] != kept[:4]

@@ -61,13 +61,13 @@ def _resolve(results: dict[str, ActorMetadata], order: list[str], library: dict[
 
 def test_body_and_birthday_ties_go_to_earlier_site() -> None:
     results = {
-        "minnano": _meta(birthday="2000-01-01", hip=93),
-        "av_league": _meta(birthday="2000-01-02", hip=88),
+        "minnano": _meta(birthday="2000-03-01", hip=93),
+        "av_league": _meta(birthday="2000-03-02", hip=88),
     }
     res = _resolve(results, ["minnano", "av_league"])
     assert res.votes["hip"].winner == 93 and res.votes["hip"].tiebreak == "priority"
     assert (
-        res.votes["birthday"].winner == "2000-01-01" and res.votes["birthday"].tiebreak == "priority"
+        res.votes["birthday"].winner == "2000-03-01" and res.votes["birthday"].tiebreak == "priority"
     )  # Q207: 生日平票也按来源顺序
     assert res.conflicts == []
     assert minority_conflicts(res) == []  # 平票后按顺序定的不再另记「少数来源差距过大」

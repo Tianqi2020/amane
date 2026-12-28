@@ -39,7 +39,7 @@ async def test_actor_with_a_birthday_is_not_marked_and_the_mark_is_cleared(repo:
     hot = _hot(SiteName.MINNANO, max_age=0)
     await _run(repo, factory, hot, ActorScrapePayload(actor_id=actor_id))
     assert (await repo.get_actor(actor_id)).data_exhausted_at is not None  # type: ignore[union-attr]
-    page = _bare_page().model_copy(update={"film_numbers": ["EX-2"], "birthday": "1990-01-01"})
+    page = _bare_page().model_copy(update={"film_numbers": ["EX-2"], "birthday": "1990-03-01"})
     factory = _Factory({"minnano": _Crawler(page)})
     await _run(repo, factory, hot, ActorScrapePayload(actor_id=actor_id, use_cache=set()))
     assert (await repo.get_actor(actor_id)).data_exhausted_at is None  # type: ignore[union-attr]
@@ -93,7 +93,7 @@ async def test_offline_recompute_keeps_existing_mark_and_clears_it_once_data_exi
     # 快照里有了生日: 离线重算清掉标记
     actor = await repo.get_actor(actor_id)
     assert actor is not None
-    actor.raw = {"minnano": {**dict(actor.raw["minnano"]), "birthday": "2000-01-01"}}
+    actor.raw = {"minnano": {**dict(actor.raw["minnano"]), "birthday": "2000-03-01"}}
     await repo.save_actor(actor)
     await _run(repo, factory, hot, ActorScrapePayload(actor_id=actor_id, offline=True))
     assert (await repo.get_actor(actor_id)).data_exhausted_at is None  # type: ignore[union-attr]

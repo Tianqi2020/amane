@@ -202,7 +202,7 @@ async def test_javdb_queue_over_cap_finishes_others_then_followup_fills_javdb_fi
     assert detail["javdb"] == QUEUE_CAP_DETAIL
     saved = await repo.get_actor(actor_id)
     assert saved is not None
-    assert saved.birthday == "2000-01-01"  # 别的站的字段照写
+    assert saved.birthday == "2000-03-01"  # 别的站的字段照写
     assert "中文别名" not in await repo.get_actor_aliases(actor_id)
     assert [f.task_type for f in result.followups] == [TaskType.ACTOR_SCRAPE]
     follow_payload = ActorScrapePayload.model_validate(result.followups[0].payload)
@@ -365,7 +365,7 @@ async def test_followup_requests_only_deferred_sites_and_keeps_other_snapshots(
     """Q232: 补抓任务 (带 only_sites) 只请求被推迟的 javdb; 其它站有快照按快照参与, 没快照 (查无此人) 不请求、不改标记."""
     actor_id = await _actor(repo, "Alice")
     javdb = _Fake(ActorMetadata(name="Alice", aliases=["中文别名"], gender=ActorGender.FEMALE), queue=30.0)
-    minnano = _Fake(ActorMetadata(name="Alice", birthday="2000-01-01", aliases=["ありす"]))
+    minnano = _Fake(ActorMetadata(name="Alice", birthday="2000-03-01", aliases=["ありす"]))
     gfriends = _Fake(None)  # 查无此人: 没有可用快照
     crawlers = {"minnano": minnano, "javdb": javdb, "gfriends": gfriends}
     hot = _hot(defer_max_wait_seconds=1)
@@ -391,7 +391,7 @@ async def test_followup_requests_only_deferred_sites_and_keeps_other_snapshots(
         site: snap for site, snap in (after.raw or {}).items() if site != "javdb"
     } == raw_before  # 快照与 _stale 标记不变
     assert "中文别名" in await repo.get_actor_aliases(actor_id)
-    assert after.birthday == "2000-01-01"  # minnano 的旧快照仍参与合并
+    assert after.birthday == "2000-03-01"  # minnano 的旧快照仍参与合并
 
 
 @pytest.mark.asyncio(loop_scope="function")

@@ -39,7 +39,7 @@ def test_vote_strict_majority_by_independent_groups() -> None:
 
 def test_vote_copying_group_ties_with_a_single_site() -> None:
     vote = vote_for_candidates(
-        "birthday", {"1990-01-01": ["minnano"], "1991-01-01": ["avbase", "wikipedia"]}, order=ORDER
+        "birthday", {"1990-03-01": ["minnano"], "1991-03-01": ["avbase", "wikipedia"]}, order=ORDER
     )
     assert vote is not None and not vote.conflict and vote.tiebreak == "priority"  # 生日平票按来源顺序
 
@@ -130,7 +130,7 @@ async def test_conflict_majority_is_adopted_and_resolved(repo: Repository) -> No
 
 
 async def test_conflict_body_and_birthday_ties_adopt_priority_site(repo: Repository) -> None:
-    actor_id = await _actor(repo, "乙", hip=88, birthday="1980-01-01", raw=_raw("minnano", "javdb"))
+    actor_id = await _actor(repo, "乙", hip=88, birthday="1980-03-01", raw=_raw("minnano", "javdb"))
     await repo.replace_actor_field_reviews(
         actor_id,
         [
@@ -140,8 +140,8 @@ async def test_conflict_body_and_birthday_ties_adopt_priority_site(repo: Reposit
             ActorFieldReviewDraft(
                 "birthday",
                 ActorFieldReviewKind.CONFLICT,
-                {"1980-01-01": ["javdb"], "1981-01-01": ["minnano"]},
-                "1980-01-01",
+                {"1980-03-01": ["javdb"], "1981-03-01": ["minnano"]},
+                "1980-03-01",
                 "冲突",
             ),
         ],
@@ -157,7 +157,7 @@ async def test_conflict_body_and_birthday_ties_adopt_priority_site(repo: Reposit
         "auto_majority",
     )
     actor = await repo.get_actor(actor_id)
-    assert actor is not None and actor.hip == 92 and actor.birthday == "1981-01-01"
+    assert actor is not None and actor.hip == 92 and actor.birthday == "1981-03-01"
 
 
 async def _bust_row(repo: Repository, name: str, stored: int, candidates: dict[str, list[str]]) -> int:
@@ -281,7 +281,7 @@ async def _birthday_row(
 async def test_library_birthday_from_multi_source_adoption_breaks_tie_and_is_kept(repo: Repository) -> None:
     """库内值 (来源 av_league、多源核对采用过, 本次不在场) 与 javstash 一致 (同在高可信档): 2 票对 1 票, 保留库内值, 行结案, 不写纠正."""
     actor_id = await _birthday_row(
-        repo, "戊", "av_league", {"1980-01-01": ["javstash"], "1990-05-05": ["minnano"]}, verified=True
+        repo, "戊", "av_league", {"1980-03-01": ["javstash"], "1990-05-05": ["minnano"]}, verified=True
     )
     p = await preview(repo, RejudgeKind.ACTOR_FIELD)
     assert _nz(p.counts) == {"auto": 1}
@@ -289,7 +289,7 @@ async def test_library_birthday_from_multi_source_adoption_breaks_tie_and_is_kep
     (row,) = await repo.list_actor_field_reviews(actor_id=actor_id)
     assert (row.status, row.resolution) == (ActorFieldReviewStatus.RESOLVED, "auto_majority")
     actor = await repo.get_actor(actor_id)
-    assert actor is not None and actor.birthday == "1980-01-01"
+    assert actor is not None and actor.birthday == "1980-03-01"
 
 
 async def test_library_value_from_a_copying_site_that_spoke_again_does_not_let_minnano_win_silently(

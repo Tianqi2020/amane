@@ -165,17 +165,17 @@ def test_two_independent_sources_agreeing_records_multi_basis() -> None:
 
 
 def test_single_source_or_copying_sites_record_no_basis() -> None:
-    single = _merged({"minnano": _meta(birthday="1990-01-01")})
-    assert single.birthday == "1990-01-01" and basis_key("birthday") not in single.field_sources
-    copying = _merged({"avbase": _meta(birthday="1990-01-01"), "wikipedia": _meta(birthday="1990-01-01")})
-    assert copying.birthday == "1990-01-01" and basis_key("birthday") not in copying.field_sources
+    single = _merged({"minnano": _meta(birthday="1990-03-01")})
+    assert single.birthday == "1990-03-01" and basis_key("birthday") not in single.field_sources
+    copying = _merged({"avbase": _meta(birthday="1990-03-01"), "wikipedia": _meta(birthday="1990-03-01")})
+    assert copying.birthday == "1990-03-01" and basis_key("birthday") not in copying.field_sources
 
 
 def test_tie_broken_by_source_order_records_no_basis() -> None:
-    out = _merged({"minnano": _meta(birthday="1990-01-01"), "javdb": _meta(birthday="1993-03-03")})
-    assert out.birthday == "1990-01-01" and basis_key("birthday") not in out.field_sources
+    out = _merged({"minnano": _meta(birthday="1990-03-01"), "javdb": _meta(birthday="1993-03-03")})
+    assert out.birthday == "1990-03-01" and basis_key("birthday") not in out.field_sources
 
 
 def test_multi_basis_not_recorded_when_minnano_and_javdatabase_agree() -> None:
-    out = _merged({"minnano": _meta(birthday="1990-01-01"), "javdatabase": _meta(birthday="1990-01-01")})
-    assert out.birthday == "1990-01-01" and basis_key("birthday") not in out.field_sources
+    out = _merged({"minnano": _meta(birthday="1990-03-01"), "javdatabase": _meta(birthday="1990-03-01")})
+    assert out.birthday == "1990-03-01" and basis_key("birthday") not in out.field_sources

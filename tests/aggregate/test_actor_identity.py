@@ -787,14 +787,14 @@ class TestTsubomiMismatchedPage:
         results: dict[str, ActorMetadata | None] = {
             "minnano": ActorMetadata(name="桃谷りり", birthday="1995-07-29"),
             "javdb": ActorMetadata(name="桃谷りり", birthday="1995-07-29"),
-            "gfriends": ActorMetadata(name="アンナ", birthday="1990-01-01"),
+            "gfriends": ActorMetadata(name="アンナ", birthday="1990-03-01"),
         }
         resolution = resolve_site_results(
             results, LIBRARY, display_name="アンナ", order=["minnano", "javdb", "gfriends"]
         )
         vote = resolution.votes["birthday"]
         assert not vote.conflict
-        assert vote.winner == "1990-01-01"
+        assert vote.winner == "1990-03-01"
 
     def test_unanchored_pages_agreeing_on_someone_else_are_all_held(self):
         """Q181 アンナ: 三个站都给了 桃谷りり 的页面 (互相一致), 都没有作品证据: 互相不能佐证, 都不用; 叫库里名字的站照常采用."""
@@ -1012,7 +1012,7 @@ class TestJavdatabaseBirthdayConflict:
     def test_library_wins_leaves_value_to_library(self) -> None:
         """库内值一方胜 (库内值与 minnano 一致, 两票胜): 不写生日, 库内值与来源都不动."""
         results: dict[str, ActorMetadata | None] = {
-            "minnano": ActorMetadata(name="X", birthday="1990-01-01"),
+            "minnano": ActorMetadata(name="X", birthday="1990-03-01"),
             "javdatabase": ActorMetadata(name="X", birthday="1992-02-02"),
         }
         res = resolve_site_results(
@@ -1020,9 +1020,9 @@ class TestJavdatabaseBirthdayConflict:
             FilmRefs(),
             display_name="X",
             order=self.ORDER_JDB,
-            library={"birthday": LibraryValue("1990-01-01", "manual")},
+            library={"birthday": LibraryValue("1990-03-01", "manual")},
         )
-        assert res.votes["birthday"].winner == "1990-01-01" and res.votes["birthday"].winner_site == "库内"
+        assert res.votes["birthday"].winner == "1990-03-01" and res.votes["birthday"].winner_site == "库内"
         merged = merge_actor_checked(results, res, profile_sites=self.ORDER_JDB, image_sites=[])
         assert merged.birthday is None and "birthday" not in merged.field_sources  # 库内值保留, 来源也不动
 
@@ -1030,52 +1030,52 @@ class TestJavdatabaseBirthdayConflict:
         """库内值的来源站本次又给出了这个字段的值 (同来源组也算): 库内值不多算一票; 该站没给这个字段时仍算."""
         again: dict[str, ActorMetadata | None] = {
             "avbase": ActorMetadata(name="X", birthday="1992-02-02"),
-            "minnano": ActorMetadata(name="X", birthday="1990-01-01"),
+            "minnano": ActorMetadata(name="X", birthday="1990-03-01"),
         }
-        lib = {"birthday": LibraryValue("1990-01-01", "avbase")}
+        lib = {"birthday": LibraryValue("1990-03-01", "avbase")}
         res = resolve_site_results(again, FilmRefs(), display_name="X", order=["minnano", "avbase"], library=lib)
         assert (
-            res.votes["birthday"].tiebreak == "priority" and res.votes["birthday"].winner == "1990-01-01"
+            res.votes["birthday"].tiebreak == "priority" and res.votes["birthday"].winner == "1990-03-01"
         )  # minnano 先
         silent: dict[str, ActorMetadata | None] = {
             "avbase": ActorMetadata(name="X", hip=90),
-            "minnano": ActorMetadata(name="X", birthday="1990-01-01"),
+            "minnano": ActorMetadata(name="X", birthday="1990-03-01"),
         }
         res2 = resolve_site_results(silent, FilmRefs(), display_name="X", order=["minnano", "avbase"], library=lib)
-        assert res2.votes["birthday"].candidates == {"1990-01-01": ("minnano", "库内")}
+        assert res2.votes["birthday"].candidates == {"1990-03-01": ("minnano", "库内")}
 
     def test_page_name_tiebreak_is_ignored_only_when_the_library_value_is_in_the_tie(self) -> None:
         res_in = resolve_site_results(
-            {"javdatabase": ActorMetadata(name="X", birthday="1999-01-01")},
+            {"javdatabase": ActorMetadata(name="X", birthday="1999-03-01")},
             FilmRefs(),
             display_name="X",
             order=self.ORDER_JDB,
-            library={"birthday": LibraryValue("1980-01-01", "manual")},
+            library={"birthday": LibraryValue("1980-03-01", "manual")},
         )
         assert res_in.votes["birthday"].conflict  # 库内值在平票里: 页面主名不让单一新来源胜
         res_out = resolve_site_results(
             {
-                "minnano": ActorMetadata(name="X", birthday="1990-01-01"),
-                "javdatabase": ActorMetadata(name="Z", birthday="1999-01-01"),
+                "minnano": ActorMetadata(name="X", birthday="1990-03-01"),
+                "javdatabase": ActorMetadata(name="Z", birthday="1999-03-01"),
             },
             FilmRefs(),
             display_name="X",
             order=self.ORDER_JDB,
-            library={"birthday": LibraryValue("1980-01-01", "manual"), "hip": LibraryValue(80, "manual")},
+            library={"birthday": LibraryValue("1980-03-01", "manual"), "hip": LibraryValue(80, "manual")},
         )
         vote = res_out.votes["birthday"]  # 三方各一票 (库内也在顶上): 冲突
         assert vote.conflict
         agreed = resolve_site_results(
             {
-                "minnano": ActorMetadata(name="X", birthday="1990-01-01"),
-                "javdatabase": ActorMetadata(name="X", birthday="1999-01-01"),
+                "minnano": ActorMetadata(name="X", birthday="1990-03-01"),
+                "javdatabase": ActorMetadata(name="X", birthday="1999-03-01"),
             },
             FilmRefs(),
             display_name="X",
             order=self.ORDER_JDB,
-            library={"birthday": LibraryValue("1990-01-01", "manual")},
+            library={"birthday": LibraryValue("1990-03-01", "manual")},
         )
-        assert agreed.votes["birthday"].winner == "1990-01-01"  # 库内值与 minnano 一致, 两票胜
+        assert agreed.votes["birthday"].winner == "1990-03-01"  # 库内值与 minnano 一致, 两票胜
 
     def test_two_sources_tie_without_library_uses_source_order(self) -> None:
         results = self._results("1999-04-10", "2001-05-25")

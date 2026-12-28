@@ -27,7 +27,18 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger()
 
-__all__ = ["kept_birthday_of", "with_kept_birthday"]
+__all__ = ["kept_birthday_of", "page_birthdays", "with_kept_birthday"]
+
+
+def page_birthdays(raw: Mapping[str, object] | None) -> dict[str, str]:
+    """各站快照里写的生日 (旧 NFO 的不算)."""
+    return {
+        site: value
+        for site, snapshot in (raw or {}).items()
+        if site != LEGACY_NFO_SOURCE
+        and isinstance(snapshot, dict)
+        and isinstance(value := snapshot.get("birthday"), str)
+    }
 
 
 def kept_birthday_of(
