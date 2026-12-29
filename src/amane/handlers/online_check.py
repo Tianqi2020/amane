@@ -116,10 +116,8 @@ ITEM_FIELDS: dict[CompletenessItem, MetadataField] = {
 """检查项对应的字段."""
 _TRIGGERED: frozenset[MetadataField] = frozenset().union(*TRIGGER_FIELDS.values())
 """第三段会因为它空着就去问按需站的字段; 别的字段要点名才问."""
-_NO_SUCH_FILM = frozenset(
-    {FailureReason.NOT_FOUND, FailureReason.NO_USABLE_METADATA, FailureReason.CRAWLER_UNAVAILABLE}
-)
-"""站点记成失败, 但不是「没答复」: 站里没有这部片 / 这个来源没装."""
+_NO_SUCH_FILM = frozenset({FailureReason.NOT_FOUND, FailureReason.NO_USABLE_METADATA})
+"""站点记成失败, 但不是「没答复」: 站里没有这部片. 站没配好 (``crawler_unavailable``, 如没配过盾服务) 请求没发出去, 算没答复."""
 
 
 @cache

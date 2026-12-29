@@ -123,7 +123,7 @@ export function ActorIdentityPanel({ actorId }: { actorId: number }) {
               color="yellow"
             />
           ) : (
-            <Text size="sm">{review.field}:</Text>
+            <Text size="sm">{review.field.replace(/^(alias:.*)#\d+$/, "$1")}:</Text>
           )}
           {Object.entries(review.field === NAME_OVERLAP_FIELD ? {} : review.candidates).map(
             ([value, sites]) => (

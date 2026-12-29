@@ -11,7 +11,7 @@ from typing import Any
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ...aggregate.actor_identity import identity_key
+from ...aggregate.actor_identity import fold_number, identity_key
 from ...aggregate.alias_scope import Namesake, Verdict, judge
 from ...lineage.guard import lineage_entry, note_changes
 from ...utils.name_key import match_key
@@ -21,10 +21,12 @@ from ..alias_films import (
     ALIAS_REVIEW_PREFIX,
     DECLINE_PREFIX,
     alias_film,
+    alias_reviews,
     kept_together,
     load_holder,
     load_namesake,
     mark_apart,
+    review_alias,
 )
 from ..models import (
     Actor,
@@ -41,7 +43,7 @@ from ..models import (
     MetadataActor,
 )
 from ..repo_types import FacetChange, FacetRename, MetadataFacetChange
-from .actor_field_reviews import NO_LONGER_CONFLICT, ActorFieldReviewsRepoMixin, is_manual_resolution
+from .actor_field_reviews import NO_LONGER_CONFLICT, ActorFieldReviewsRepoMixin
 from .base import acquire_write_lock
 from .unresolved import ActorFieldAlreadyResolved
 
@@ -142,6 +144,8 @@ class AliasReassignRepoMixin(ActorFieldReviewsRepoMixin):
         side = await load_holder(session, holder, key)
         if films is None:
             films = await self._linked_films(session, holder)
+        history = await alias_reviews(session, holder.id, name)
+        films = [meta for meta in films if fold_number(meta.number) not in history.judged]  # 用户看过的片不再动
         plan = AliasPlan(holder.id, holder.name, name)
         moved_ids: set[str] = set()
         for meta in films:
@@ -166,6 +170,10 @@ class AliasReassignRepoMixin(ActorFieldReviewsRepoMixin):
                 if decision.verdict is Verdict.MOVE:
                     del plan.review[meta.id]
                     plan.move[meta.id] = decision.reason
+        if history.decided:  # 用户判过这个别名: 新的可疑片问他, 不自动挪
+            plan.review.update(plan.move)
+            plan.move.clear()
+            moved_ids.clear()
         return AliasPlan(holder.id, holder.name, name, plan.move, plan.review, plan.numbers, frozenset(moved_ids))
 
     async def alias_reassign_candidates(self, actor_ids: Collection[int]) -> set[int]:
@@ -214,6 +222,7 @@ class AliasReassignRepoMixin(ActorFieldReviewsRepoMixin):
             if rejected_review is None:
                 if await kept_together(session, holder, plan.alias):
                     return None
+                plan = await self._without_judged(session, plan)
                 await self._save_alias_review(session, plan)
             else:
                 review = await session.get(ActorFieldReview, rejected_review)
@@ -323,7 +332,7 @@ class AliasReassignRepoMixin(ActorFieldReviewsRepoMixin):
             holder = await session.get(Actor, review.actor_id)
             if holder is None or holder.id is None:
                 return None
-            alias = review.field.removeprefix(ALIAS_REVIEW_PREFIX)
+            alias = review_alias(review.field)
             key = identity_key(alias)
             side = await load_holder(session, holder, key)
             wanted = set(review.candidates.get(alias, []))
@@ -376,15 +385,22 @@ class AliasReassignRepoMixin(ActorFieldReviewsRepoMixin):
         )
 
     @staticmethod
+    async def _without_judged(session: AsyncSession, plan: AliasPlan) -> AliasPlan:
+        """计划是在写锁外算的: 之后用户结过案的片拿掉, 其余要挪的改进审核."""
+        history = await alias_reviews(session, plan.holder_id, plan.alias)
+
+        def new(films: dict[int, str]) -> dict[int, str]:
+            return {i: why for i, why in films.items() if fold_number(plan.numbers[i]) not in history.judged}
+
+        move, review = new(plan.move), new(plan.review)
+        if history.decided:
+            move, review = {}, {**review, **move}
+        return replace(plan, move=move, review=review)
+
+    @staticmethod
     async def _save_alias_review(session: AsyncSession, plan: AliasPlan) -> None:
-        name = ALIAS_REVIEW_PREFIX + plan.alias
-        row = (
-            await session.exec(
-                select(ActorFieldReview).where(
-                    col(ActorFieldReview.actor_id) == plan.holder_id, col(ActorFieldReview.field) == name
-                )
-            )
-        ).first()
+        history = await alias_reviews(session, plan.holder_id, plan.alias)
+        row = history.open
         now = datetime.now(UTC)
         if not plan.review:
             if row is not None and row.status is ActorFieldReviewStatus.PENDING:
@@ -393,11 +409,9 @@ class AliasReassignRepoMixin(ActorFieldReviewsRepoMixin):
                 row.resolved_at = row.updated_at = now
                 session.add(row)
             return
-        if row is not None and row.status is ActorFieldReviewStatus.RESOLVED and is_manual_resolution(row.resolution):
-            return  # 用户结过的案 (是她的 / 不是她的) 不重开
         row = row or ActorFieldReview(
             actor_id=plan.holder_id,
-            field=name,
+            field=history.next_field,
             kind=ActorFieldReviewKind.CONFLICT,
             status=ActorFieldReviewStatus.PENDING,
         )

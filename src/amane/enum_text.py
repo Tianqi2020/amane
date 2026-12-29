@@ -4,6 +4,7 @@
 按类名登记, 不导入那些类型: 这样配置、审核、任务哪一层都能用, 不会循环导入.
 """
 
+import re
 from collections.abc import Mapping
 from enum import StrEnum
 
@@ -152,7 +153,7 @@ def field_text(value: str) -> str:
     if value.startswith("source:"):
         return f"来源 {value.removeprefix('source:')}"
     if value.startswith("alias:"):  # (fork) 按别名认的片定不下是不是她的
-        return f"别名「{value.removeprefix('alias:')}」署名的片"
+        return f"别名「{re.sub(r'#\d+$', '', value.removeprefix('alias:'))}」署名的片"
     if value == "name:overlap":  # (fork) ``actor_field_reviews.NAME_OVERLAP_FIELD``
         return "现名 (名字使用时间重叠)"
     if value.startswith("identity:unmerge:"):  # (fork) ``actor_field_reviews.UNMERGE_REVIEW_PREFIX``

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from sqlalchemy import exists, func
@@ -40,14 +41,17 @@ __all__ = [
     "ALIAS_FILMS_KIND",
     "ALIAS_REVIEW_PREFIX",
     "DECLINE_PREFIX",
+    "AliasReviews",
     "adopted_pages",
     "alias_film",
     "alias_holders_by_name",
     "alias_owner",
+    "alias_reviews",
     "kept_together",
     "load_holder",
     "load_namesake",
     "mark_apart",
+    "review_alias",
     "scopes_of",
 ]
 
@@ -55,7 +59,9 @@ ALIAS_FILMS_KIND = "alias_films"
 """``actor_corrections.kind``: 把按别名认错的片改认给同名的另一位 (可按批次撤销)."""
 
 ALIAS_REVIEW_PREFIX = "alias:"
-"""``actor_field_reviews.field``: ``alias:<别名>``, 定不下是不是她的片."""
+"""``actor_field_reviews.field``: ``alias:<别名>``, 定不下是不是她的片. 用户结过案之后又有新片时另开 ``alias:<别名>#2`` (``#3`` ...):
+用户的决定只管他看过的那些片."""
+_ROUND = re.compile(r"#(\d+)$")
 
 DECLINE_PREFIX = "按现行规则记为不是同一人: "
 """程序记的「不是同一个」行的理由前缀 (与用户判定的行区分开; ``Repository.withdraw_program_decline`` 撤回的就是这类)."""
@@ -196,19 +202,59 @@ async def load_namesake(session: AsyncSession, actor: Actor) -> Namesake:
     return Namesake(works=_works(adopted), person_ids=_person_ids(actor, adopted))
 
 
-async def kept_together(session: AsyncSession, holder: Actor, alias_name: str) -> bool:
-    """用户定过了: 别名锁着、审核里确认保留、或撤销过改认."""
-    if ActorField.ALIASES in locked_fields_of(holder):
-        return True
-    kept = (
+def review_alias(field: str) -> str:
+    """别名待审行说的是哪个别名."""
+    return _ROUND.sub("", field.removeprefix(ALIAS_REVIEW_PREFIX))
+
+
+@dataclass
+class AliasReviews:
+    """一位演员一个别名的待审历史."""
+
+    judged: dict[str, str]
+    """用户结过案的片 (番号折叠后) -> 他的结论 (``kept`` 是她的 / ``rejected`` 不是她的). 这些片程序不再动."""
+    open: ActorFieldReview | None
+    """还能改的那一行 (待审中, 或程序结掉的); 没有时按 ``next_field`` 新开."""
+    next_field: str
+
+    @property
+    def decided(self) -> bool:
+        """用户判过这个别名下的片: 之后新出现的可疑片单独进审核问他, 不自动挪."""
+        return bool(self.judged)
+
+
+async def alias_reviews(session: AsyncSession, holder_id: int, alias: str) -> AliasReviews:
+    rows = (
         await session.exec(
-            select(ActorFieldReview.id).where(
-                col(ActorFieldReview.actor_id) == holder.id,
-                col(ActorFieldReview.field) == ALIAS_REVIEW_PREFIX + alias_name,
-                col(ActorFieldReview.resolution) == "kept",
+            select(ActorFieldReview).where(
+                col(ActorFieldReview.actor_id) == holder_id,
+                col(ActorFieldReview.field).startswith(ALIAS_REVIEW_PREFIX + alias, autoescape=True),
             )
         )
-    ).first()
+    ).all()
+    rounds: list[tuple[int, ActorFieldReview]] = []
+    for row in rows:
+        if review_alias(row.field) == alias:
+            found = _ROUND.search(row.field)
+            rounds.append((int(found[1]) if found else 1, row))
+    judged: dict[str, str] = {}
+    open_row: ActorFieldReview | None = None
+    for _, row in sorted(rounds, key=lambda pair: pair[0]):
+        resolution = row.resolution or ""
+        by_user = resolution and not resolution.startswith(("auto_", "rejudge_"))
+        if row.status is ActorFieldReviewStatus.RESOLVED and by_user:
+            judged.update(dict.fromkeys((fold_number(n) for n in row.candidates.get(alias, [])), resolution))
+        else:
+            open_row = row
+    last = max((n for n, _ in rounds), default=0)
+    suffix = f"#{last + 1}" if last else ""
+    return AliasReviews(judged, open_row, ALIAS_REVIEW_PREFIX + alias + suffix)
+
+
+async def kept_together(session: AsyncSession, holder: Actor, alias_name: str) -> bool:
+    """这个别名整个不动: 别名锁着、或撤销过改认. 审核里结过案的只管那几部片 (``alias_reviews``)."""
+    if ActorField.ALIASES in locked_fields_of(holder):
+        return True
     undone = (
         await session.exec(
             select(ActorCorrection.id).where(
@@ -219,7 +265,7 @@ async def kept_together(session: AsyncSession, holder: Actor, alias_name: str) -
             )
         )
     ).first()
-    return kept is not None or undone is not None
+    return undone is not None
 
 
 async def mark_apart(session: AsyncSession, holder: str, other: str) -> int | None:
@@ -273,21 +319,15 @@ async def _note_review(session: AsyncSession, holder: Actor, alias: str, number:
     key = identity_key(alias)
     stored = (await session.exec(select(ActorAlias.name).where(col(ActorAlias.actor_id) == holder.id))).all()
     alias = next((n for n in stored if identity_key(n) == key), alias)
-    field = ALIAS_REVIEW_PREFIX + alias
-    row = (
-        await session.exec(
-            select(ActorFieldReview).where(
-                col(ActorFieldReview.actor_id) == holder.id, col(ActorFieldReview.field) == field
-            )
-        )
-    ).first()
+    history = await alias_reviews(session, holder.id, alias)
+    row = history.open
     pending = row is not None and row.status is ActorFieldReviewStatus.PENDING
     listed = list(row.candidates.get(alias, [])) if row is not None and pending else []
-    if row is not None and (row.resolution == "kept" or number in listed):
+    if fold_number(number) in history.judged or number in listed:
         return
     row = row or ActorFieldReview(
         actor_id=holder.id,
-        field=field,
+        field=history.next_field,
         kind=ActorFieldReviewKind.CONFLICT,
         status=ActorFieldReviewStatus.PENDING,
     )
@@ -337,12 +377,20 @@ async def alias_owner(
         return actor, None
     if await kept_together(session, actor, name):
         return actor, None
+    assert actor.id is not None
+    stored = (await session.exec(select(ActorAlias.name).where(col(ActorAlias.actor_id) == actor.id))).all()
+    history = await alias_reviews(session, actor.id, next((n for n in stored if identity_key(n) == key), name))
+    if judged := history.judged.get(fold_number(meta.number)):  # 用户看过这一部: 照他的结论
+        if judged == "kept":
+            return actor, None
+        return (await session.exec(select(Actor).where(Actor.name == name))).first(), actor
     holder = await load_holder(session, actor, key)
     shown = (await session.exec(select(Actor).where(Actor.name == name))).first()
     namesake = await load_namesake(session, shown) if shown is not None else None
     decision = judge(film, holder, key, namesake)
-    if decision.verdict is Verdict.MOVE or (decision.verdict is Verdict.REVIEW and holder.scopes):
+    moves = decision.verdict is Verdict.MOVE or (decision.verdict is Verdict.REVIEW and holder.scopes)
+    if moves and not history.decided:
         return shown, actor
-    if decision.verdict is Verdict.REVIEW and record_review:
+    if decision.verdict is not Verdict.STAY and record_review:
         await _note_review(session, actor, name, meta.number, decision.reason)
     return actor, None
