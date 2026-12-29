@@ -1959,13 +1959,15 @@ def _shared_alias_page(
     display_keys: set[str],
 ) -> tuple[str, str] | None:
     """(fork) ``site`` 页的别名里有本人名 (全名), 又和另一个独立来源组的核对通过页面另有一个共同的全名 (不是本人名): 返回 (那一站, 名字).
-    ``site`` 有作品反证的不算."""
+    ``site`` 有作品反证的不算. 主名是通用名 (罗马字等) 的不算: 认不出是她的哪个名字 (stashdb 这类罗马字页数值常不准)."""
 
     def full_names(names: Sequence[str | None]) -> dict[str, str]:
         return {identity_key(n): n for n in names if n and not (is_weak_name(n) or is_generic_name(n))}
 
     meta = usable[site]
     own = full_names((meta.name, meta.current_name, *meta.aliases))
+    if not meta.name or is_generic_name(meta.name):
+        return None
     if res.assessments[site].counter or not full_names(meta.aliases).keys() & display_keys:
         return None
     for other, page in sorted(usable.items()):

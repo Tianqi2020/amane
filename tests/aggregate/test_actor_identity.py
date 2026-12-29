@@ -1630,22 +1630,23 @@ def test_old_name_page_is_taken_to_fill_gaps_when_the_birthday_is_backed(
 
 
 @pytest.mark.parametrize(
-    ("aliases", "day", "backer", "shared"),
+    ("aliases", "day", "backer", "headline", "shared"),
     [
-        pytest.param(["天月叶菜", "舞園花"], _DAY, "av_league", True, id="shared-alias"),
-        pytest.param(["天月叶菜", "別野花"], _DAY, "av_league", False, id="nothing-shared"),
-        pytest.param(["舞園花"], _DAY, "av_league", False, id="own-name-not-listed"),
-        pytest.param(["天月叶菜", "舞園花"], "1994-06-20", "av_league", False, id="other-birthday"),
-        pytest.param(["天月叶菜", "舞園花"], _DAY, "avbase", False, id="same-group"),
+        pytest.param(["天月叶菜", "舞園花"], _DAY, "av_league", "架空なごみ", True, id="shared-alias"),
+        pytest.param(["天月叶菜", "別野花"], _DAY, "av_league", "架空なごみ", False, id="nothing-shared"),
+        pytest.param(["舞園花"], _DAY, "av_league", "架空なごみ", False, id="own-name-not-listed"),
+        pytest.param(["天月叶菜", "舞園花"], "1994-06-20", "av_league", "架空なごみ", False, id="other-birthday"),
+        pytest.param(["天月叶菜", "舞園花"], _DAY, "avbase", "架空なごみ", False, id="same-group"),
+        pytest.param(["天月叶菜", "舞園花"], _DAY, "av_league", "Kakuu Nagomi", False, id="latin-headline"),
     ],
 )
 def test_page_with_another_spelling_as_headline_votes_when_an_alias_is_shared(
-    aliases: list[str], day: str, backer: str, shared: bool
+    aliases: list[str], day: str, backer: str, headline: str, shared: bool
 ) -> None:
     """(fork) 主名别的页面没这么写: 别名里有本人名、另有别名与核对通过的页面相同、生日一致的页照常采用并参加计票."""
     results = {
         backer: ActorMetadata(name="天月叶菜", aliases=["舞園花"], birthday=_DAY, film_numbers=["AAA-001", "AAA-002"]),
-        "wikipedia": ActorMetadata(name="架空なごみ", aliases=aliases, birthday=day, height=170),
+        "wikipedia": ActorMetadata(name=headline, aliases=aliases, birthday=day, height=170),
     }
     res = resolve_site_results(results, LIBRARY, display_name="天月叶菜", order=["wikipedia", backer])
 

@@ -46,6 +46,7 @@ from ..aggregate.engine import ARCHIVE_RESCUE_SITES, EDITION_COVER_SITES
 from ..aggregate.identity import NO_POSITIVE_DIMENSION, build_views, disc_date_relaxed, is_legacy_mark
 from ..aggregate.latest_stage_name import may_have_newer_name, name_usage, overlapping_periods
 from ..aggregate.media_urls import is_bare_host
+from ..aggregate.name_strength import is_generic_name
 from ..aggregate.series_gate import not_a_series_reason
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..aggregate.stale import IDENTITY_MARK, STALE_MARK, retry_decision
@@ -1065,7 +1066,7 @@ async def _page_name_cast_pages(repo: Repository, actor_ids: Sequence[int]) -> s
 
 
 async def _shared_alias_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
-    """(fork) 有「只填空 / 没采用」的资料页, 页面主名不是展示名、别名里有展示名, 又和核对通过的页面另有一个共同名字的."""
+    """(fork) 有「只填空 / 没采用」的资料页, 页面主名 (不是罗马字等通用名) 不是展示名、别名里有展示名, 又和核对通过的页面另有一个共同名字的."""
     wanted = set(actor_ids)
     records = [r for r in await repo.list_actor_identity_records() if r.actor_id in wanted]
     confirmed: dict[int, set[str]] = {}
@@ -1091,6 +1092,10 @@ async def _shared_alias_pages(repo: Repository, actor_ids: Sequence[int]) -> set
         theirs = {k for site in confirmed.get(actor.id or 0, ()) for k in keys(site, raw)} - {display, ""}
         for site in unused.get(actor.id or 0, ()):
             own = keys(site, raw)
+            page = raw.get(site)
+            headline = page.get("name") if isinstance(page, dict) else None
+            if not isinstance(headline, str) or is_generic_name(headline):
+                continue
             if actor.id is not None and own[:1] != [display] and display in own[2:] and theirs.intersection(own):
                 found.add(actor.id)
     return found
