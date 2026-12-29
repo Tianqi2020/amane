@@ -76,6 +76,7 @@ class WorkIndex:
         self._bounds: dict[tuple[str, int], tuple[list[int], list[date]]] = {}
         self._titled: defaultdict[str, set[tuple[date, str]]] = defaultdict(set)
         self.repost_days = 200  # 按设置改 (``handlers/actor_work_index.py``)
+        self.period_gap_days = 365  # 同上, 只给 ``latest_stage_name.name_usage`` 用
         self._from_source: dict[str, str] = {}  # 作品键 -> 按 f 认出的母片号
         self.add(records)
 

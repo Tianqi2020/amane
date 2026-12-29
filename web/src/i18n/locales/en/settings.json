@@ -3119,6 +3119,10 @@
         "label": "Re-listing threshold (days)",
         "description": "When deciding an actor's current name: if another source gives a release date at least this many days earlier for the same number with a matching title, the work counts on the earliest date (the later one is a re-listing)"
       },
+      "name_period_gap_days": {
+        "label": "Name continuity gap (days)",
+        "description": "When deciding an actor's current name: two solo works under the same name at most this many days apart count as one continuous period; a later return starts a new one. Overlapping periods of different names keep the current name and open a review"
+      },
       "cache_max_age_days": {
         "label": "Actor snapshot cache max age (days)",
         "description": "When actor scraping reuses stored site snapshots (cache includes metadata): a snapshot older than this many days is re-requested for that site; younger ones are reused. 0 = ignore age. A snapshot without a fetched time counts as expired. A site that had nothing for an actor is not asked again within this period, and recently scraped actors are not re-queued at startup (30 days when 0)"

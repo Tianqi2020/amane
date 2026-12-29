@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
+from amane.aggregate import latest_stage_name
 from amane.aggregate.film_name_credits import NameCredit, film_credit
 from amane.aggregate.latest_stage_name import (
     decide_current_name,
@@ -186,8 +187,61 @@ def test_protection_against_returning_to_an_old_name(
         WorkRecord(number, date(2026, 1, 1), "ある日", maker)
         for number, maker in zip(("ZZA-002", "ZZA-003"), makers, strict=True)
     )
-    decided = decide_current_name(pages, None, old, works_index=index)
+    decided = settle_current_name(pages, None, old, works_index=index)
     assert decided is not None and decided.name == (old if kept else new)
+    # 拦下来的要进待审: 写明哪道保护、两个名字、各自最近的作品
+    assert bool(decided.doubt) is kept
+    if kept:
+        assert decided.other == new
+        assert all(part in decided.doubt for part in (old, new, "ZZA-001", "ZZA-003", "保持现名"))
+
+
+def test_an_original_work_counts_on_its_first_release_by_number() -> None:
+    old, new = "花野旧子", "月島新"
+    pages = {
+        "avbase": ActorMetadata(
+            name=old,
+            solo_credits={old: [["2024-01-01", "ZZA-001"]], new: [["2026-01-01", "ZZA-002"]]},
+            original_credits={new: [["2025-06-01", "甲", "ZZA-004"]]},
+        ),
+        "minnano": ActorMetadata(name=old, aliases=[new]),
+    }
+    title = "长到可以比对的作品片名"
+    index = WorkIndex(
+        [WorkRecord("ZZA-002", date(2026, 1, 1), "ある日", "甲"), WorkRecord("ZZA-004", date(2025, 6, 1), title, "甲")]
+    )
+    decided = settle_current_name(pages, None, old, works_index=index)
+    assert decided is not None and decided.name == new
+    # ZZA-004 是 2022 年作品的重新上架: 新名早就用过, 现名最早的是 2024
+    index.add_titled_releases([("ZZA-004", date(2022, 6, 1), title)])
+    decided = settle_current_name(pages, None, old, works_index=index)
+    assert decided is not None and decided.name == old
+    assert "2022-06-01" in decided.doubt
+
+
+def test_an_overlap_that_appears_under_the_new_name_keeps_the_current_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    pages = _pages({OLD: [["2022-04-01", "ZZA-001"]], NEW: [["2026-05-01", "ZZA-002"]]})
+    real = latest_stage_name.name_usage
+
+    def usage(snapshots, sougouwiki, display="", *args, **kwargs):  # type: ignore[no-untyped-def]
+        periods = real(snapshots, sougouwiki, display, *args, **kwargs)
+        if display != NEW:
+            return periods
+        clash = latest_stage_name.NamePeriod("架空別名", "2026-01-01", "ZZA-007", "2026-06-01", "ZZA-008")
+        return [*periods, clash]
+
+    monkeypatch.setattr(latest_stage_name, "name_usage", usage)
+    decided = settle_current_name(pages, None, OLD)
+    assert decided is not None and decided.name == OLD and decided.other == NEW
+    assert "重叠" in decided.doubt and "ZZA-007" in decided.doubt
+
+
+def test_name_period_gap_days_decides_whether_a_name_stayed_in_use() -> None:
+    pages = _pages({OLD: [["2023-01-01", "ZZA-001"], ["2024-06-01", "ZZA-003"]]})
+    index = WorkIndex()
+    assert len(name_usage(pages, None, OLD, (), index)) == 2
+    index.period_gap_days = 600
+    assert len(name_usage(pages, None, OLD, (), index)) == 1
 
 
 def test_overview_saying_the_current_name_came_later_keeps_it() -> None:

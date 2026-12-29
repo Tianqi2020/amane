@@ -3796,6 +3796,15 @@ class ActorScrapingConfig(SettingsModel):
             "按最早的那个日期算这部作品的使用时间"
         ),
     )
+    name_period_gap_days: int = Field(  # (fork) 清单 E-21
+        default=365,
+        ge=1,
+        le=3650,
+        description=(
+            "定演员现名时: 同一名字相邻两部单人作品相隔这么多天以内算连续在用; 更久之后又署上的另算一段. "
+            "两个名字的时间段有交集即重叠 (不改名, 进待审)"
+        ),
+    )
     download_images: bool = True
     auto_scrape: bool = True
     """影片刮削成功后自动入队该片演员的 ACTOR_SCRAPE; 已刮过的 Actor 跳过."""

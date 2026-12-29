@@ -47,7 +47,7 @@ from ..enums import ActorField, SiteName
 from ..parsing.actor_name import split_actor_aliases, year_marked_base
 from ..utils.jp_variants import to_standard
 from ..utils.name_key import match_key
-from .actor_work_index import work_index  # (fork)
+from .actor_work_index import names_unjudgeable, work_index  # (fork)
 from .nfo_follow import follow_nfo
 
 logger = structlog.get_logger()
@@ -350,8 +350,11 @@ class StageNameUpdater:
 
     async def latest_name(self, actor: Actor, meta: ActorMetadata | None) -> CurrentName | None:
         """(fork) 这位演员的最新艺名与依据: 库里身份可信的站点快照 (与第二条独立证据同一口径, ``trusted_snapshots``) 加这次的 sougouwiki 结果,
-        按 ``aggregate/latest_stage_name.py`` 的顺序定, 算到不动为止 (含官方出演者栏署名的护栏与库里影片的署名)."""
+        按 ``aggregate/latest_stage_name.py`` 的顺序定, 算到不动为止 (含官方出演者栏署名的护栏与库里影片的署名).
+        作品索引读不到时不定 (``None``, 保持现名)."""
         assert actor.id is not None
+        if await names_unjudgeable(actor_id=actor.id):
+            return None
         records = await self._repo.list_actor_identity_records(actor.id)
         _, _, views = await self._repo.get_actor_official_views(actor.id)
         credited = [
