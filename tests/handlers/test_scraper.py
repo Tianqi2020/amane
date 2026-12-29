@@ -2019,7 +2019,7 @@ class TestScrapeUnmask:
         class _Asker:
             asked = 0
 
-            async def adjudicate_unmask(self, number, title, questions, asked_with=()):
+            async def adjudicate_unmask(self, number, title, questions):
                 _Asker.asked += 1
                 return {q.id: UnmaskRuling(id=q.id, scores=scores, reason="制服") for q in questions}
 
@@ -2079,7 +2079,7 @@ class TestScrapeUnmask:
         class _Asker:
             asked = 0
 
-            async def adjudicate_unmask(self, number, title, questions, asked_with=()):
+            async def adjudicate_unmask(self, number, title, questions):
                 _Asker.asked += 1
                 return {q.id: UnmaskRuling(id=q.id, scores={"校": 0.9}, reason="制服") for q in questions}
 
@@ -2114,7 +2114,7 @@ class TestScrapeUnmask:
             def __init__(self) -> None:
                 self.scores: dict[str, float] = {"校": 0.9}
 
-            async def adjudicate_unmask(self, number, title, questions, asked_with=()):
+            async def adjudicate_unmask(self, number, title, questions):
                 return {q.id: UnmaskRuling(id=q.id, scores=self.scores) for q in questions}
 
             async def adjudicate(self, number, conflicts):
@@ -2149,7 +2149,7 @@ class TestScrapeUnmask:
         from amane.llm.offline import OfflineGate, offline_gate
 
         class _Down:
-            async def adjudicate_unmask(self, number, title, questions, asked_with=()):
+            async def adjudicate_unmask(self, number, title, questions):
                 raise RuntimeError("down")
 
             async def adjudicate(self, number, conflicts):

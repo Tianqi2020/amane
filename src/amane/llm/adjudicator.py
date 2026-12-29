@@ -34,7 +34,6 @@ from ..aggregate.review_suggest import (
 from ..aggregate.review_suggest import build_user_prompt as build_review_prompt
 from ..aggregate.review_suggest import parse_rulings as parse_review_rulings
 from ..aggregate.review_suggest import system_prompt as review_system_prompt
-from ..aggregate.unmask_llm import SINGLE_CHOICE_PROMPT as UNMASK_SINGLE_CHOICE_PROMPT
 from ..aggregate.unmask_llm import (
     SYSTEM_PROMPT as UNMASK_SYSTEM_PROMPT,
 )
@@ -44,7 +43,6 @@ from ..aggregate.unmask_llm import (
 )
 from ..aggregate.unmask_llm import build_user_prompt as build_unmask_prompt
 from ..aggregate.unmask_llm import parse_rulings as parse_unmask_rulings
-from ..aggregate.unmask_llm import parse_single_choice as parse_unmask_single_choice
 from ..build_info import code_version
 from ..config import NfoImportConfig, NfoLlmProvider
 from ..db.models import ReviewSuggestionKind
@@ -478,54 +476,20 @@ class _BaseAdjudicator:
         rulings = await self.try_adjudicate(number, conflicts)
         return rulings if rulings is not None else _failed(conflicts)
 
-    async def _kept_text(self, system: str, user: str) -> str | None:
-        """(fork) 只查留存 (不发请求); 强制重新裁决、没启用留存、查不出时为 None."""
-        store, signature, scope = self._store, self._signature, current_scope()
-        if store is None or signature is None or (scope is not None and scope.force):
-            return None
-        try:
-            kept = await store.get_current(signature.key(system, user))
-            kept = kept or await store.get_same_line(signature, system, user)
-        except Exception:
-            logger.warning("llm ruling lookup failed", exc_info=True)
-            return None
-        return kept.response if kept is not None else None
-
     async def adjudicate_unmask(
-        self,
-        number: str,
-        title: str,
-        questions: Sequence[UnmaskQuestion],
-        asked_with: Sequence[UnmaskQuestion] = (),
-    ) -> dict[int, UnmaskRuling] | None:
-        """打码还原的裁决 (``aggregate/unmask_llm.py``): 每题给各候选打分; 请求失败或答复不是约定的 JSON 返回 None.
-
-        (fork) 这批题没有现行格式的留存时先查旧格式留存 (当时一题只回一个答案), 查到的题直接用, 剩下的才问."""
-        if not questions:
-            return {}
-        if await self._kept_text(UNMASK_SYSTEM_PROMPT, build_unmask_prompt(number, title, questions)) is None:
-            whole = asked_with or questions
-            old = await self._kept_text(UNMASK_SINGLE_CHOICE_PROMPT, build_unmask_prompt(number, title, whole))
-            wanted = {q.id for q in questions}
-            got = {k: v for k, v in parse_unmask_single_choice(old, whole).items() if k in wanted}
-            if got:
-                logger.info("adjudicator reused single-choice ruling", number=number, spans=len(got))
-                rest = [q for q in questions if q.id not in got]
-                if rest:
-                    got.update(await self._ask_unmask(number, title, rest) or {})
-                return got
-        return await self._ask_unmask(number, title, questions)
-
-    async def _ask_unmask(
         self, number: str, title: str, questions: Sequence[UnmaskQuestion]
     ) -> dict[int, UnmaskRuling] | None:
+        """打码还原的裁决 (``aggregate/unmask_llm.py``): 每题给各候选打分; 请求失败或答复不是约定的 JSON 返回 None."""
+        if not questions:
+            return {}
         text = await self._ask_kept(
             number,
             UNMASK_SYSTEM_PROMPT,
             build_unmask_prompt(number, title, questions),
             fields=["unmask"],
             kind="unmask",
-            accept=lambda t: parse_unmask_rulings(t, questions) is not None,
+            # (fork) 有题没答全的答复不留存, 下次重问
+            accept=lambda t: len(parse_unmask_rulings(t, questions) or {}) == len(questions),
         )
         return parse_unmask_rulings(text, questions)
 

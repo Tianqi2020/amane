@@ -217,6 +217,8 @@ class UnmaskSpan(BaseModel):
     reason: str = ""
     words: list[str] = Field(default_factory=list)
     """(fork) 候选写法各自补成的整词 (与 ``options`` 一一对应, 只在词表定不下而待审时有): 全库同一打码的键, 见 ``unmask_word.word_key``."""
+    model_reason: str = ""
+    """(fork) 大模型打分时说的理由 (``reason`` 是规则的待审理由, 判定要用, 不能被它盖掉)."""
     by_word: bool = False
     """(fork) 这一处按全库同一打码的判定 (人工或大模型) 定的, 不是这部片单独定的."""
 
