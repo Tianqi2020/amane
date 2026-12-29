@@ -2549,7 +2549,12 @@ def _apply_misfiled_pages(
             birthdays=checked,
             is_placeholder=lambda s, day: placeholders is not None and placeholders.unwitnessed(s, day),  # (fork)
             group_of=source_group,
-            own_film=res.assessments[site].common > 0 and not films.excluded_ids,
+            own_film=(
+                res.assessments[site].common > 0
+                # 她的影片名单写过页面主名, 页面作品表又和她核对通过的页面重合: 同样认得出是本人
+                or (bool(own.keys() & dict(films.cast_listed).keys()) and _shares_verified_works(site, res, present))
+            )
+            and not films.excluded_ids,
         )
         if why is not None:
             res.status[site] = SiteStatus.UNUSED
@@ -2558,6 +2563,20 @@ def _apply_misfiled_pages(
             res.assessments[site] = dataclasses.replace(
                 a, evidence=Evidence.NONE, detail={**a.detail, "misfiled_page": meta.name}
             )
+
+
+def _shares_verified_works(site: str, res: Resolution, present: Mapping[str, ActorMetadata]) -> bool:
+    """(fork) 页面作品表与另一来源组里核对通过、不按名字归页的页面重合 ``CROSS_SITE_MIN_COMMON`` 部以上: 认得出是本人的作品表."""
+    mine = {fold_number(n) for n in present[site].film_numbers if n}
+    return any(
+        other not in res.status
+        and other not in NAME_KEYED_SITES
+        and other not in PASSIVE_SITES
+        and source_group(other) != source_group(site)
+        and res.assessments[other].evidence is Evidence.CONFIRMED
+        and len(mine & {fold_number(n) for n in page.film_numbers if n}) >= CROSS_SITE_MIN_COMMON
+        for other, page in present.items()
+    )
 
 
 def _apply_two_people_pages(

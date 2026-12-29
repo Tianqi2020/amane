@@ -1,4 +1,4 @@
-"""(fork) gfriends 给的文件名是另一位演员时不采用; 来源网址只写采用的页."""
+"""(fork) gfriends 给的文件名是另一位演员时不采用; 来源网址只新写采用的页."""
 
 from __future__ import annotations
 

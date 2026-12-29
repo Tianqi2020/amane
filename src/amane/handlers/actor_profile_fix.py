@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
+from urllib.parse import unquote, urlsplit
 
 from ..aggregate.actor_basis import basis_key
 from ..aggregate.actor_conflict_settle import user_decided
@@ -20,6 +21,7 @@ from ..db.repos.actor_field_reviews import ActorCorrectionDraft
 from ..enums import ActorField
 from ..observability import current
 from ..utils.name_key import match_key
+from .actor_withdraw import page_disproved
 
 if TYPE_CHECKING:
     from ..aggregate.actor import AggregatedActor
@@ -28,11 +30,19 @@ if TYPE_CHECKING:
 
 __all__ = ["fix_profile"]
 
-_REJECTED = (SiteStatus.FOREIGN, SiteStatus.SUSPECT)
-
 
 def _page_id(meta: ActorMetadata | None, key: str) -> str | None:
     return normalize_id(key, meta.provider_ids.get(key)) if meta is not None else None
+
+
+def _url_path(url: str) -> str:
+    parts = urlsplit(url)
+    return f"{unquote(parts.path).rstrip('/')}?{parts.query}".casefold()
+
+
+def _same_page(url: str, meta: ActorMetadata | None) -> bool:
+    """库里存的网址和这次判定的是不是同一页 (按路径与查询串, 镜像换域名不算两页)."""
+    return meta is None or not meta.source_url or _url_path(url) == _url_path(meta.source_url)
 
 
 def _snapshot(page: object) -> ActorMetadata | None:
@@ -104,18 +114,22 @@ async def fix_profile(
             sources.pop(f"{field}#basis", None)
             removed("field", field, getattr(actor, field), "不像三围 / 地名")
 
-    rejected = {site for site, status in resolution.status.items() if status in _REJECTED}
-    accepted = [results.get(site) for site, status in resolution.status.items() if status is SiteStatus.ACCEPTED]
-    # 来源网址只写采用的页: 这次核对判了别人 / 不用 / 待定的不写 (库里带过来的同样拿掉; 用户认定可信、还原过的除外)
+    # 来源网址只新写采用的页; 库里原有的跟编号走: 判为别人的那一页才撤, 只是依据不够、待审的照留 (用户认定可信、还原过的除外)
     trusted = await repo.trusted_actor_sites(actor.id) if actor.id is not None else set()
     unadopted = {site for site, status in resolution.status.items() if status is not SiteStatus.ACCEPTED} - trusted
+    others = {site for site in unadopted if page_disproved(resolution, site)}
     urls = dict(merged.source_urls)
-    for site, url in merged.source_urls.items():
-        if site in unadopted and (site, url) not in restored.source_urls:
-            del urls[site]
-    for site, url in (actor.source_urls or {}).items():
-        if site in unadopted and site not in urls:
-            removed("source_url", site, url, "这一页判为别人的" if site in rejected else "这一页没采用")
+    for site in sorted(unadopted):
+        new, old = urls.get(site), (actor.source_urls or {}).get(site)
+        if new is not None and (site, new) in restored.source_urls:
+            continue
+        if old is None:
+            urls.pop(site, None)
+        elif site in others and (site, old) not in restored.source_urls and _same_page(old, results.get(site)):
+            urls.pop(site, None)
+            removed("source_url", site, old, "这一页判为别人的")
+        else:
+            urls[site] = old  # 依据不够, 或库里存的是另一页: 原值不动
     ids = dict(merged.provider_ids)
     disowned = await _disowned_ids(repo, actor, resolution, results)  # (fork)
     for key, value in list(ids.items()):
@@ -127,8 +141,8 @@ async def fix_profile(
             if (actor.provider_ids or {}).get(key) == value:
                 removed("provider_id", key, value, "编号是另一个人的页面")
             continue
-        if any(_page_id(results.get(s), key) == norm for s in rejected) and not any(
-            _page_id(meta, key) == norm for meta in accepted
+        if any(_page_id(results.get(s), key) == norm for s in others) and not any(
+            _page_id(meta, key) == norm for site, meta in results.items() if site not in others
         ):
             del ids[key]
             if (actor.provider_ids or {}).get(key) == value:

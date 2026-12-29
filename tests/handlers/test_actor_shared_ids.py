@@ -5,8 +5,15 @@ import dataclasses
 import pytest
 from sqlmodel import select
 
+from amane.aggregate.actor import AggregatedActor
 from amane.aggregate.actor_dup import normalize_id
-from amane.aggregate.actor_identity import SiteStatus, build_film_refs, merge_actor_checked, resolve_site_results
+from amane.aggregate.actor_identity import (
+    Resolution,
+    SiteStatus,
+    build_film_refs,
+    merge_actor_checked,
+    resolve_site_results,
+)
 from amane.crawlers.actor import ActorMetadata
 from amane.db import Repository
 from amane.db.models import Actor, ActorCorrection, ActorIdentityRecord
@@ -247,3 +254,30 @@ async def test_only_the_identity_id_of_someone_elses_page_is_dropped(repo: Repos
     merged = merge_actor_checked(pages, resolution, profile_sites=list(pages), image_sites=[])
     fixed = await fix_profile(repo, mine, merged, resolution, pages, RestoredValues())
     assert fixed.provider_ids.get("twitter") == "kakuu_x" and ("wikidata" in fixed.provider_ids) is kept
+
+
+@pytest.mark.parametrize(
+    ("status", "lacking", "stored", "kept"),
+    [
+        pytest.param(SiteStatus.FOREIGN, False, "https://a.example/p/1", False, id="判为别人"),
+        pytest.param(SiteStatus.UNUSED, False, "https://a.example/p/1", False, id="有反证的不用"),
+        pytest.param(SiteStatus.UNUSED, True, "https://a.example/p/1", True, id="依据不够"),
+        pytest.param(SiteStatus.HELD, False, "https://a.example/p/1", True, id="待审没有反证"),
+        pytest.param(SiteStatus.FOREIGN, False, "https://a.example/p/other", True, id="库里存的是另一页"),
+        pytest.param(SiteStatus.FOREIGN, False, None, False, id="库里没有的不新写"),
+    ],
+)
+async def test_stored_link_follows_the_verdict_on_that_page(
+    repo: Repository, status: SiteStatus, lacking: bool, stored: str | None, kept: bool
+) -> None:
+    async with repo._write_session() as session:
+        mine = Actor(name="架空庚子", source_urls={"stashdb": stored} if stored else {}, provider_ids={"stashdb": "1"})
+        session.add(mine)
+        await session.commit()
+    page = ActorMetadata(name="別の名", source_url="https://a.example/p/1", provider_ids={"stashdb": "1"})
+    resolution = Resolution(status={"stashdb": status}, lacking_sites=frozenset({"stashdb"} if lacking else ()))
+    merged = AggregatedActor(source_urls={"stashdb": "https://a.example/p/1"}, provider_ids={"stashdb": "1"})
+    fixed = await fix_profile(repo, mine, merged, resolution, {"stashdb": page}, RestoredValues())
+    assert fixed.source_urls.get("stashdb") == (stored if kept else None)
+    others = status is SiteStatus.FOREIGN or (status is SiteStatus.UNUSED and not lacking)
+    assert ("stashdb" in fixed.provider_ids) is not others

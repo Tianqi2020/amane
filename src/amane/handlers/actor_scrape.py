@@ -194,7 +194,7 @@ from .actor_site_backfill import (  # (fork)
 )
 from .actor_stage_name import StageNameUpdater, is_actor_scraped
 from .actor_stored_credit import refresh_stored_credit  # (fork)
-from .actor_withdraw import WithdrawOutcome, untrusted_sites_of, withdraw_untrusted  # (fork)
+from .actor_withdraw import WithdrawOutcome, page_disproved, untrusted_sites_of, withdraw_untrusted  # (fork)
 from .birthday_placeholders import load_placeholder_table  # (fork)
 from .cast_roster import CastRosterCache  # (fork)
 from .models import ActorPushPayload, ActorScrapePayload, ActorScrapeResult, CacheKind
@@ -1388,6 +1388,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 snapshots={**stored, **{site: meta for site, meta in by_site.items() if meta is not None}},
                 kept=resolution.kept,
                 unproven=resolution.lacking_sites,
+                keep_id_sites={  # 待审没有反证、库里网址照留的站: 编号跟网址走
+                    s for s in resolution.held if s in (saved.source_urls or {}) and not page_disproved(resolution, s)
+                },
                 order=[str(s) for s in profile_sites],
                 blocked_aliases=[*blocked_aliases, *resolution.predebut_names, *resolution.borrowed_names],
             )

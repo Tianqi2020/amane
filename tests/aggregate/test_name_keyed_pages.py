@@ -146,3 +146,16 @@ def test_adopted_page_keeps_another_main_name() -> None:
         adopted_sites=["javdatabase"],
     )
     assert resolution.status["javdatabase"] is SiteStatus.ACCEPTED
+
+
+@pytest.mark.parametrize(("shared", "listed", "accepted"), [(3, True, True), (2, True, False), (3, False, False)])
+def test_works_shared_with_a_verified_page_keep_the_page(shared: int, listed: bool, accepted: bool) -> None:
+    """她的影片名单写过页面主名, 页面作品表又和她核对通过的页面有几部相同: 认得出是本人; 名单没写过的可能是同音的另一位."""
+    works = [f"BBB-00{i}" for i in range(1, shared + 1)]
+    hers = HERS.model_copy(update={"film_numbers": ["AAA-001", *works]})
+    page = PAGE.model_copy(update={"birthday": None, "film_numbers": works})
+    pages = {"javdatabase": page, "avbase": hers}  # javdatabase 与 minnano 算同一来源组, 这里用另一组的站
+    names = ((identity_key("華野美久"), ("AAA-001",)),) if listed else ()
+    refs = dataclasses.replace(LIBRARY, cast_listed=names)
+    resolution = resolve_site_results(pages, refs, display_name="花野みく", order=list(pages))
+    assert (resolution.status["javdatabase"] is SiteStatus.ACCEPTED) is accepted
