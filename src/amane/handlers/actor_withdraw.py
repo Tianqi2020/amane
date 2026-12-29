@@ -27,6 +27,7 @@ from ..crawlers.actor import ActorMetadata
 from ..db.actor_person import locked_fields_of
 from ..db.models import Actor
 from ..db.repos import ActorCorrectionDraft
+from ..enums import SiteName
 from ..observability import current
 from ..sources import runtime as sources_runtime
 from ..utils.language import has_han
@@ -112,6 +113,9 @@ async def plan_actor_withdrawal(
         if n
     }
     blocked_aliases = [n for n in blocked_aliases if identity_key(n) not in vouched]
+    if (image_page := snapshots.get(SiteName.GFRIENDS)) is not None:
+        # gfriends 的页名是查图用的词, 不是页面列出的别名: 不能凭它认定某个别名出自这一页
+        snapshots = {**snapshots, SiteName.GFRIENDS: image_page.model_copy(update={"name": ""})}
     values = {name: getattr(actor, name) for name in ("birthday", "height", "bust", "waist", "hip", "cup")}
     values |= {name: getattr(actor, name) for name in ("birthplace", "overview", "tagline", "gender")}
     values["image_urls"] = list(actor.image_urls or [])  # (fork)

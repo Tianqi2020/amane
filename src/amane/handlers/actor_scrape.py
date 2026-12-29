@@ -159,7 +159,7 @@ from .actor_alias_clean import (  # (fork)
     stored_minnano_page,
     stored_minnano_work_titles,
 )
-from .actor_avatar import pick_avatars  # (fork)
+from .actor_avatar import pick_avatars, reject_borrowed_image  # (fork)
 from .actor_borrowed_name import (  # (fork)
     DECLINE_PREFIX,
     borrowed_pages,
@@ -1150,6 +1150,13 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             filled={name: getattr(actor, name, None) for name in VOTE_FIELDS},
         )
         await self._honor_manual_reviews(payload.actor_id, resolution)
+        await reject_borrowed_image(  # (fork) gfriends 给的文件名是另一位演员
+            self._repo,
+            actor,
+            by_site.get(SiteName.GFRIENDS),
+            resolution,
+            kept_sites={*adopted_sites, *await self._repo.trusted_actor_sites(payload.actor_id)},
+        )
         # (fork) 库内值对平票的保护 (Q207) 在 ``vote_fields(library=)`` 里按「库内一票」算 (只有多源核对或人工审定采用的值才算);
         # 单一来源改生日 (差一年以上) 由 ``vote_fields(stored=)`` 转人工审
         # 本次结果优先写回, 空位由库内值兜底.

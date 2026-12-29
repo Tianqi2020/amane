@@ -9,13 +9,13 @@ from __future__ import annotations
 from collections.abc import Collection, Iterable, Mapping
 
 from .actor_dup import normalize_id
-from .actor_identity import identity_key
+from .actor_identity import identity_key, source_group
 from .actor_merge import NON_INDEPENDENT_SITES
 from .actor_site_ids import credit_parts
 from .name_keyed_pages import NOT_OWN_PAGE_SITES
 from .stale import current_sources
 
-__all__ = ["misfiled", "name_keys", "separate_official_entries", "written_names"]
+__all__ = ["misfiled", "name_keys", "separate_official_entries", "written_groups", "written_names"]
 
 _NOT_ENTRY_KEYS = NOT_OWN_PAGE_SITES | {"fanza", "twitter", "instagram"}
 
@@ -44,6 +44,22 @@ def misfiled(raw: object, own: Collection[str], theirs: Collection[str]) -> bool
     """这部片挂在 ``own`` 名下, 来源却只署 ``theirs`` (比对键). 来源没写名单的不算."""
     written = name_keys(written_names(raw))
     return bool(written & set(theirs)) and not written & set(own)
+
+
+def written_groups(raw: object, keys: Collection[str]) -> set[str]:
+    """出演名单里写着 ``keys`` (比对键) 之一的独立来源组 (口径同 ``written_names``)."""
+    found: set[str] = set()
+    if not isinstance(raw, Mapping):
+        return found
+    for site, snapshot in current_sources(dict(raw)).items():
+        base = site.split(":", 1)[0]
+        actors = snapshot.get("actors") if isinstance(snapshot, Mapping) else None
+        if base in NON_INDEPENDENT_SITES or not isinstance(actors, list):
+            continue
+        names = [n for item in actors if isinstance(item, Mapping) and isinstance(n := item.get("name"), str)]
+        if name_keys(names) & set(keys):
+            found.add(source_group(base.removesuffix("_film")))
+    return found
 
 
 def separate_official_entries(

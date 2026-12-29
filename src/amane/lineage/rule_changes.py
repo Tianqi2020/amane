@@ -757,6 +757,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         affected_only=True,
         reparse=("avbase",),
     ),
+    RuleChange(
+        id="actor-adopted-page-links",
+        title="来源网址只写采用的页; gfriends 图片文件名是另一位演员的不采用; 撤回合并补改挂名单变过的片",
+        effective_at=datetime(2026, 12, 29, 20, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
 )
 
 

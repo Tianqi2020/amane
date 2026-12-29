@@ -106,13 +106,16 @@ async def fix_profile(
 
     rejected = {site for site, status in resolution.status.items() if status in _REJECTED}
     accepted = [results.get(site) for site, status in resolution.status.items() if status is SiteStatus.ACCEPTED]
+    # 来源网址只写采用的页: 这次核对判了别人 / 不用 / 待定的不写 (库里带过来的同样拿掉; 用户认定可信、还原过的除外)
+    trusted = await repo.trusted_actor_sites(actor.id) if actor.id is not None else set()
+    unadopted = {site for site, status in resolution.status.items() if status is not SiteStatus.ACCEPTED} - trusted
     urls = dict(merged.source_urls)
     for site, url in merged.source_urls.items():
-        if site in rejected and (site, url) not in restored.source_urls:
+        if site in unadopted and (site, url) not in restored.source_urls:
             del urls[site]
     for site, url in (actor.source_urls or {}).items():
-        if site in rejected and site not in urls:
-            removed("source_url", site, url, "这一页判为别人的")
+        if site in unadopted and site not in urls:
+            removed("source_url", site, url, "这一页判为别人的" if site in rejected else "这一页没采用")
     ids = dict(merged.provider_ids)
     disowned = await _disowned_ids(repo, actor, resolution, results)  # (fork)
     for key, value in list(ids.items()):

@@ -271,6 +271,19 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
                     found.add(actor_id)
         return found
 
+    async def split_partner_ids(self, actor_id: int) -> set[int]:
+        """和这位由同一次拆分 (没撤销) 分开的另一方."""
+        async with self._session() as session:
+            rows = (
+                await session.exec(
+                    select(ActorCorrection).where(
+                        col(ActorCorrection.kind) == SPLIT_KIND, col(ActorCorrection.reverted_at).is_(None)
+                    )
+                )
+            ).all()
+        pairs = [(r.actor_id, int(r.new_value["actor_id"])) for r in rows if isinstance(r.new_value, dict)]
+        return {b for a, b in pairs if a == actor_id} | {a for a, b in pairs if b == actor_id}
+
     async def films_of_split_actors(self) -> set[int]:
         """拆分过 (没撤销) 的两位名下的影片: 署名要按现在的演员条目重算."""
         async with self._session() as session:
