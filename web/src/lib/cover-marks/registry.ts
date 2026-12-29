@@ -4,7 +4,7 @@
  * 加一个标记: 在下面对应的封面里加一条, 在 `coverMarks.json` 的 `marks.<封面>.<id>` 写名称 / 示例 / 说明 (两种语言),
  * 再由卡片把内容交给 `components/cover-marks/cover-marks.tsx`. 位置、样子与用户的设置都不用管.
  * 每个标记在自己的角里固定占一行 (`lib/cover-marks/slots.ts`), 别的标记有没有都不挪. 不会同时出现的几个写同一个
- * `slot` 共用一行. 一个角里先排 `<角>` 的、再排 `<角>_2` 的, 同一位置里默认按登记的先后.
+ * `slot` 共用一行 (万一同时出现, 就在那一行里并排). 一个角里先排 `<角>` 的、再排 `<角>_2` 的, 同一位置里默认按登记的先后.
  * id 存进用户设置 (`ui.cover_marks`), 定了就不要改名; 换默认位置时写上 `legacyPosition`, 旧设置才认得原来的角.
  */
 import {
@@ -131,10 +131,10 @@ const AUTO = { text_color: "auto", icon_color: "auto" } as const;
 
 export const COVER_MARKS = {
   movie: [
-    chip("censored", "top_left", IconBlur, "gray.4"),
-    chip("uncensored", "top_left", IconEye, "red.4"),
-    chip("cracked", "top_left", IconLockOpen, "grape.3"),
-    chip("leaked", "top_left", IconDroplet, "teal.3"),
+    chip("censored", "top_left", IconBlur, "gray.4", { slot: "mosaic" }),
+    chip("uncensored", "top_left", IconEye, "red.4", { slot: "mosaic" }),
+    chip("cracked", "top_left", IconLockOpen, "grape.3", { slot: "release_form" }),
+    chip("leaked", "top_left", IconDroplet, "teal.3", { slot: "release_form" }),
     chip("performer_flag", "bottom_right_2", IconAlertTriangle, "yellow.4", {
       legacyPosition: "top_left_2",
     }),

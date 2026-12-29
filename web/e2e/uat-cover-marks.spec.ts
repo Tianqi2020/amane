@@ -74,8 +74,8 @@ test("不显示、位置、大小: 预览和片库马上跟着变, 刷新后还�
     .filter({ has: page.locator('[data-cover-mark="movie.release"]') });
   const cover = await card.first().boundingBox();
   const mark = await onCards(page, "movie.release").first().boundingBox();
-  // 上面固定留着有码、无码、破解、流出四行.
-  expect(cover && mark && mark.y - cover.y, "日期到了封面上半部").toBeLessThan(140);
+  // 上面固定留着有码 / 无码、破解 / 流出两行.
+  expect(cover && mark && mark.y - cover.y, "日期到了封面上部").toBeLessThan(90);
 });
 
 test("颜色、字体、只显示图标: 演员封面照着变; 手打到一半的颜色不算", async ({ page }) => {
