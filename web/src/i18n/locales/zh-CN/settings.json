@@ -4334,6 +4334,9 @@
           "order": {
             "label": "先后"
           },
+          "slot": {
+            "label": "同一行"
+          },
           "content": {
             "label": "内容",
             "options": {

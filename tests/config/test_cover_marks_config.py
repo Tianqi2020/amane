@@ -22,7 +22,14 @@ def test_only_changed_items_are_written_and_removed_items_go_back_to_default(tmp
     assert config.hot.ui.cover_marks == []
     marks: list[dict[str, Any]] = [
         {"id": "movie.censored", "visible": False},
-        {"id": "actor.age", "position": "top_left", "order": 12.5, "size": 20, "text_color": "#FFD43B"},
+        {
+            "id": "actor.age",
+            "position": "top_left",
+            "order": 12.5,
+            "size": 20,
+            "text_color": "#FFD43B",
+            "slot": "gender",
+        },
     ]
     config.update({"ui": {"cover_marks": marks}})
     with open(config.cold.config_path, "rb") as f:
@@ -53,6 +60,7 @@ def test_only_changed_items_are_written_and_removed_items_go_back_to_default(tmp
         ({"id": "movie.censored", "position": "middle"}, "position"),
         ({"id": "movie.censored", "font": "Comic Sans"}, "font"),
         ({"id": "movie.censored", "url": "x"}, "url"),
+        ({"id": "movie.censored", "slot": "Row 1"}, "slot"),
     ],
 )
 def test_invalid_values_are_rejected_naming_the_field(tmp_path: Path, mark: dict[str, Any], field: str) -> None:

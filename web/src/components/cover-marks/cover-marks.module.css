@@ -44,6 +44,11 @@
   justify-content: flex-end;
 }
 
+/* 左格不止一枚时也让它省略, 不然会把格子撑出封面. */
+.row:has(> .left > :nth-child(2)) {
+  grid-template-columns: minmax(0, 1fr) minmax(0, max-content);
+}
+
 .mark {
   display: inline-flex;
   align-items: center;
@@ -56,7 +61,7 @@
   white-space: nowrap;
 }
 
-.left .mark {
+.left .mark:only-child {
   flex-shrink: 0;
   max-width: none;
 }

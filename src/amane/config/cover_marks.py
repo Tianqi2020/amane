@@ -51,6 +51,8 @@ class CoverMarkStyle(BaseModel):
     position: CoverMarkPosition | None = None
     order: float | None = Field(default=None, ge=-1_000_000, le=1_000_000, allow_inf_nan=False)
     """同一位置里的先后, 小的靠前; 取小数是为了插到两个标记之间时不用改别的标记."""
+    slot: str | None = Field(default=None, pattern=r"^[a-z0-9_]+$", max_length=64)
+    """行的名字: 同一种封面、同一位置里名字相同的标记共用一行."""
     content: CoverMarkContent | None = None
     size: int | None = Field(default=None, ge=8, le=28)
     """字号 (px), 图标与留白按它等比缩放."""
