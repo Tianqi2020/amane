@@ -16,6 +16,7 @@ from amane.db.repos import ActorIdentityDraft
 from amane.enums import ActorGender, SiteName
 from amane.handlers.actor_borrowed_name import (
     DECLINE_PREFIX,
+    blocked_by_rival,
     borrowed_pages,
     co_listed_films,
     decline_basis,
@@ -448,3 +449,30 @@ def test_dmm_id_rescues_only_pages_that_are_not_adopted(ids: tuple[str, ...], re
     resolution = resolve_site_results(results, dict.fromkeys(results, refs), display_name=_HERS, order=[*results])
     assert resolution.status["wikipedia"] is not SiteStatus.ACCEPTED
     assert _rescued_by_dmm_id(results, resolution, ids) == rescued
+
+
+@pytest.mark.asyncio
+async def test_a_page_both_hold_is_no_evidence_and_waits_for_the_pending_merge(repo: Repository) -> None:
+    hers, other = await _borrowed_setup(repo, {"javlibrary": [_HERS], "avwiki": [_THEIRS]})
+    shared = _page(_THEIRS, aliases=(_HERS,), films=("ZZT-001", "ZZT-002"), ident="mixed")
+    theirs = {**_own_pages(_OTHER, "b", ("ZZT-002",)), "avbase": _page(_THEIRS, films=("ZZT-002",), ident="b-avbase")}
+    await _pages_of(repo, other, {**theirs, "javdb": shared}, matched=("zzt002",))
+    await _pages_of(repo, hers, {**_own_pages(_HERS, "a", ("ZZT-001",)), "javdb": shared}, matched=("zzt001",))
+    hers, other = await _actor(repo, _HERS), await _actor(repo, _OTHER)
+    assert hers.id is not None and other.id is not None
+    await repo.save_actor(other, aliases=[_THEIRS])
+    other = await _actor(repo, _OTHER)
+    assert hers.id is not None and other.id is not None
+    assert await separate_people(repo, hers, other) is not None  # 共有页不能否定「两人各立一页」
+    assert not await blocked_by_rival(repo, hers, other.id, "javdb", shared)  # 没有待审的合并
+    draft = FacetGroupDraft(
+        kind=FacetKind.ACTOR,
+        names=[_HERS, _OTHER],
+        suggested_canonical=_HERS,
+        reason="x",
+        source=FacetDedupSource.SITE_ID,
+    )
+    assert await repo.add_pending_facet_dedup(draft) is not None
+    # 页面主名是另一位采用页写着的名字: 本演员先不用, 另一位照用
+    assert await blocked_by_rival(repo, hers, other.id, "javdb", shared)
+    assert not await blocked_by_rival(repo, other, hers.id, "javdb", shared)

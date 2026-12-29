@@ -21,10 +21,12 @@ from ..aggregate.actor_dup import normalize_id
 from ..aggregate.actor_identity import FILL_ONLY, SiteStatus, identity_key, source_group
 from ..aggregate.actor_site_ids import credit_parts
 from ..aggregate.name_keyed_pages import NOT_OWN_PAGE_SITES
+from ..aggregate.name_strength import is_generic_name, is_weak_name
 from ..aggregate.stale import REASON_NOT_FETCHED, STALE_MARK, current_sources, is_identity_marked
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.parsing import fold_number
 from ..db.alias_films import DECLINE_PREFIX  # (fork) 前缀在 db 层定义, 别名改认也用它
+from ..db.models import FacetDedupStatus, FacetKind
 from ..enums import SiteName
 from ..parsing.actor_name import year_marked_base
 from ..utils.name_key import match_key
@@ -40,6 +42,7 @@ __all__ = [
     "PAGE_ONLY_MARKER",
     "accepted_pages",
     "alike_names",
+    "blocked_by_rival",
     "borrowed_pages",
     "cast_keys",
     "co_listed_films",
@@ -134,6 +137,53 @@ def _page_keys(meta: ActorMetadata) -> set[str]:
 
 def _main_keys(meta: ActorMetadata) -> set[str]:
     return {key for n in (meta.name, meta.current_name) if n and (key := identity_key(n))}
+
+
+def _same_page(site: str, first: ActorMetadata | None, second: ActorMetadata | None) -> bool:
+    """两份快照是不是同一个外部页 (同站的编号或网址相同)."""
+    if first is None or second is None:
+        return False
+    one, two = (str(m.provider_ids.get(site) or m.source_url or "") for m in (first, second))
+    return bool(one) and one == two
+
+
+def _snapshots(actor: Actor) -> dict[str, ActorMetadata]:
+    found: dict[str, ActorMetadata] = {}
+    for site, payload in (actor.raw or {}).items():
+        with suppress(ValueError):
+            found[site] = ActorMetadata.model_validate(payload)
+    return found
+
+
+async def blocked_by_rival(repo: Repository, actor: Actor, rival_id: int, site: str, meta: ActorMetadata) -> bool:
+    """两人都收着这一页、而两人的合并审核还没结: 页面主名只是对方的名字时返回 ``True`` (本演员这一页先不用, 等审核结案).
+
+    名字只认展示名和各自独有的采用页上写的 (共有的这一页不能证明自己是谁的); 两边都没有时, 看页面列着谁的完整展示名."""
+    rival = await repo.get_actor(rival_id)
+    if rival is None:
+        return False
+    rows, _ = await repo.list_facet_dedup_reviews(
+        statuses=[FacetDedupStatus.PENDING], kind=FacetKind.ACTOR, limit=1_000_000
+    )
+    if not any({actor.name, rival.name} <= set(row.names) for row in rows):
+        return False
+    main = _main_keys(meta)
+
+    async def owns(who: Actor, other: Actor) -> bool:
+        theirs = _snapshots(other)
+        keys = {identity_key(who.name)}
+        for name, (page, _) in (await accepted_pages(repo, who)).items():
+            if not _same_page(name, page, theirs.get(name)) and not (name == site and _same_page(name, page, meta)):
+                keys |= _page_keys(page)
+        return bool(main & keys)
+
+    def listed_in_full(who: Actor) -> bool:
+        return not (is_weak_name(who.name) or is_generic_name(who.name)) and identity_key(who.name) in _page_keys(meta)
+
+    mine, hers = await owns(actor, rival), await owns(rival, actor)
+    if not mine and not hers:
+        mine, hers = listed_in_full(actor), listed_in_full(rival)
+    return hers and not mine
 
 
 def _person_ids(found: Iterable[Mapping[str, str]]) -> set[tuple[str, str]]:
@@ -255,8 +305,13 @@ async def separate_people(
         for site, meta in pages.items():
             if meta is not None and site != SiteName.LOCAL_NFO and (site in mine or site not in recorded):
                 mine[site] = meta
-    mine = {s: m for s, m in mine.items() if s not in without}
     theirs = {s: m for s, (m, _) in (await accepted_pages(repo, second)).items()}
+    held = {**_snapshots(first), **{s: m for s, m in (pages or {}).items() if m is not None}}
+    # 两人同时收着的页两边都不算证据: 这一页是谁的正是要判的
+    shared = {s: m for s, m in theirs.items() if _same_page(s, m, held.get(s))}
+    shared_ids = _person_ids([{s: str(m.provider_ids[s])} for s, m in shared.items() if m.provider_ids.get(s)])
+    mine = {s: m for s, m in mine.items() if s not in without and s not in shared}
+    theirs = {s: m for s, m in theirs.items() if s not in shared}
     people = [(first, mine), (second, theirs)]
     for (_, found), other in ((people[0], second), (people[1], first)):
         if any(identity_key(other.name) in _page_keys(m) for m in found.values()):
@@ -269,6 +324,7 @@ async def separate_people(
         stored = _person_ids([actor.provider_ids or {}])
         if without and actor is first:
             stored &= from_pages
+        stored -= shared_ids - from_pages
         ids.append(stored | from_pages)
         films.append(
             _films(await repo.get_actor_film_numbers(actor.id)).union(*(_films(m.film_numbers) for m in found.values()))

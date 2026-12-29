@@ -1354,6 +1354,16 @@ async def _short_name_body_pages(repo: Repository, actor_ids: Sequence[int]) -> 
     return found
 
 
+async def _shared_page_actors(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 采用着的页面记着库里别人也收着 (``page_claims``) 的演员."""
+    wanted = set(actor_ids)
+    return {
+        r.actor_id
+        for r in await repo.list_actor_identity_records()
+        if r.actor_id in wanted and r.status == SiteStatus.ACCEPTED and (r.detail or {}).get("page_claims")
+    }
+
+
 async def _page_only_declines(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     """(fork) 在只凭「各立一页」记的「不是同一人」里、网上名单没有并列两人的演员."""
     found: set[int] = set()
@@ -1547,6 +1557,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-linked-cast-counter": _unlinked_bulk_names,
     "actor-latin-page-backing": _latin_backed_pages,
     "actor-short-name-body": _short_name_body_pages,
+    "actor-shared-page": _shared_page_actors,
 }
 
 

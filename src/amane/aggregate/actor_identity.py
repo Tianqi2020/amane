@@ -1279,6 +1279,8 @@ class PageClaim:
     name: str
     confirmed: bool
     """她对这一页有作品证据 (身份记录 ``evidence=confirmed``)."""
+    blocks: bool = False
+    """两人的合并审核未结, 页面主名是她的名字、不是本演员的 (``actor_borrowed_name.blocked_by_rival``)."""
 
 
 CLAIM_HELD = "claim_held"
@@ -1345,6 +1347,14 @@ def _apply_page_claims(
         rivals = [(o.confirmed, bool(page_key) and identity_key(o.name) == page_key) for o in others]
         mine = (evidence[site] is Evidence.CONFIRMED, named)  # 别的认领者看到的本演员: 只认展示名
         former = page_key in proven_keys and not any(theirs for _, theirs in rivals)
+        if blocking := [o.name for o in others if o.blocks]:
+            res.status[site] = SiteStatus.HELD
+            res.reasons[site] = (
+                f"同一外部页库里的 {'、'.join(blocking)} 也收着, 页面主名是她的名字, 两人的合并审核未结: 等审核结案"
+            )
+            res.assessments[site] = dataclasses.replace(res.assessments[site], detail={**detail, CLAIM_HELD: True})
+            held.add(site)
+            continue
         if former or _keeps_page(mine, rivals):
             if any(_keeps_page(rival, [mine, *rivals[:i], *rivals[i + 1 :]]) for i, rival in enumerate(rivals)):
                 detail[SHARED_PAGE] = True

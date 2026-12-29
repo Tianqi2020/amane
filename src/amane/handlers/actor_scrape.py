@@ -160,8 +160,9 @@ from .actor_alias_clean import (  # (fork)
     stored_minnano_work_titles,
 )
 from .actor_avatar import pick_avatars  # (fork)
-from .actor_borrowed_name import (  # (fork)
+from .actor_borrowed_name import (
     DECLINE_PREFIX,
+    blocked_by_rival,  # (fork)
     borrowed_pages,
     decline_basis,
     reopen_page_only_declines,
@@ -1643,6 +1644,13 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             site: [live for claim in found if (live := await self._live_claim(site, claim)) is not None]
             for site, found in claims.items()
         }
+        if claims and (subject := await self._repo.get_actor(actor_id)) is not None:  # (fork) 合并审核未结的共有页
+            for site, found in claims.items():
+                if (meta := results.get(site)) is not None:
+                    claims[site] = [
+                        replace(c, blocks=await blocked_by_rival(self._repo, subject, c.actor_id, site, meta))
+                        for c in found
+                    ]
         cast_pages: dict[str, tuple[str, list[str]]] = {}
         verified_works: set[str] = set()
         for site, meta in results.items():
