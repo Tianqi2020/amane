@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from amane.config import HotSettings
 from amane.media import RatioGate, ResourceStore, materialize_images
@@ -287,6 +287,31 @@ def test_arrange_cover_square_stays_and_leading_landscape_untouched() -> None:
     assert (got.thumbs, got.lift, got.posters, got.no_cover) == (["w", "p"], None, None, False)
 
 
+class _PictureClient(FakeClient):
+    """下载到的是同一幅带明暗块的画缩放成各自尺寸 (纯色图比不出是不是同一张); ``other`` 里的网址是另一幅画."""
+
+    def __init__(self, sizes: dict[str, tuple[int, int]], other: frozenset[str] = frozenset()) -> None:
+        super().__init__(sizes)
+        self.other = other
+
+    async def download(self, url: str, dest: Path, **kwargs) -> bool:
+        ok = await super().download(url, dest, **kwargs)
+        if ok and url in self._sizes:
+            _picture(1 if url in self.other else 0).resize(self._sizes[url]).save(dest, quality=92)
+        return ok
+
+
+def _picture(seed: int) -> Image.Image:
+    base = Image.new("RGB", (1600, 1076), (200, 190, 180))
+    draw = ImageDraw.Draw(base)
+    for i in range(12):
+        for j in range(8):
+            tone = (i * 37 + j * 91 + seed * 53) % 200
+            draw.rectangle((i * 133, j * 134, i * 133 + 110, j * 134 + 112), fill=(tone, 255 - tone, (tone * 3) % 255))
+            draw.line((i * 133, j * 134, i * 133 + 110, j * 134 + 112), fill="white", width=14)
+    return base
+
+
 async def _materialize(
     store: ResourceStore,
     tmp_path: Path,
@@ -294,9 +319,10 @@ async def _materialize(
     thumbs: list[str],
     sizes: Mapping[str, tuple[int, int]],
     content_type: ContentType = ContentType.CENSORED,
+    other: frozenset[str] = frozenset(),
 ):
     return await materialize_images(
-        posters, thumbs, [], store, cast("WebClient", FakeClient(dict(sizes))), HotSettings(), tmp_path,
+        posters, thumbs, [], store, cast("WebClient", _PictureClient(dict(sizes), other)), HotSettings(), tmp_path,
         content_type=content_type,
     )  # fmt: skip
 
@@ -458,6 +484,31 @@ async def test_pipeline_prefers_hd_poster(resource_store: ResourceStore, tmp_pat
     sizes = {small: (147, 200), f"{_PICS}/abc00001pl.jpg": (564, 800), hd: HD_P}
     out = await _materialize(resource_store, tmp_path, [small, f"{_PICS}/abc00001pl.jpg", hd], [], sizes)
     assert out.poster_urls[0] == hd
+
+
+def test_hd_first_only_swaps_in_the_same_picture() -> None:
+    pics, aws = f"{_PICS}/abc00001pl.jpg", f"{_AWS}/abc00001pl.jpg"
+    sizes = {pics: JACKET, aws: (2184, 1638)}  # 只有封底的那张是 4:3
+    assert hd_first([pics, aws], sizes) == [pics, aws]
+    assert hd_first([pics, aws], {**sizes, aws: HD_J}) == [aws, pics]
+    assert hd_first([pics, aws], {**sizes, aws: HD_J}, same_picture=lambda *_: False) == [pics, aws]
+
+
+@pytest.mark.parametrize(
+    ("size", "other", "swapped"),
+    [(HD_J, False, True), (HD_J, True, False), ((2184, 1638), False, False)],
+)
+@pytest.mark.asyncio
+async def test_pipeline_swaps_only_for_the_same_picture(
+    resource_store: ResourceStore, tmp_path: Path, size: tuple[int, int], other: bool, swapped: bool
+) -> None:
+    pics, aws = f"{_PICS}/abc00001pl.jpg", f"{_AWS}/abc00001pl.jpg"
+    out = await _materialize(
+        resource_store, tmp_path, [], [pics, aws], {pics: JACKET, aws: size},
+        other=frozenset({aws}) if other else frozenset(),
+    )  # fmt: skip
+    assert out.thumb_urls[0] == (aws if swapped else pics)
+    assert out.hd_compared
 
 
 BANNER = "https://image.mgstage.com/images/a/pb_e_abc-1.jpg"

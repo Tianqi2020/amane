@@ -45,6 +45,9 @@ RETRY_NOTE = "duga_cover:retry"
 EDITION_NOTE = "edition_cover"
 """版次官网封面的留痕前缀 (DUGA 的是 ``duga_cover``)."""
 
+RULE_SENSITIVE_RESULTS = (":used:", ":rejected:different_picture:", ":rejected:different_shape:")
+"""比对结论里可能随比对规则改变的几种 (留痕里的片段); 「不够大」「取不到」与规则无关."""
+
 COMPARE_NOTES = ("duga_cover:", f"{EDITION_NOTE}:")
 """比对过候选封面的留痕前缀."""
 
@@ -57,7 +60,8 @@ _SHRINK_OVER, _SHRINK_TO = 1200, 1000
 """较大那张宽过 ``_SHRINK_OVER`` 时先缩到 ``_SHRINK_TO`` 宽: 对齐用的仿射变换不抗锯齿, 大图直接缩下来混叠会被当成改过字."""
 
 COMPARE_VERSION = 2
-"""比对规则的版本, 算进比对记录的摘要 (``lineage/image_drift.covers_digest``). 改了判断就加一, 存量会重比."""
+"""比对规则的版本, 算进比对记录的摘要 (``lineage/image_drift.covers_digest``). 改了判断就加一; 存量里结论可能随规则改变的
+(``RULE_SENSITIVE_RESULTS``) 会重比, 其余照认旧记录."""
 
 MAX_BLOCK_DIFF = 18.0
 """对齐后逐小块比对 (条形码处不算), 差得最多的那一块不超过它, 而且没有改过字的地方 (``_rewritten``) 才算同一张图.

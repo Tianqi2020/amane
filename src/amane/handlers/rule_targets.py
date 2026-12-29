@@ -52,6 +52,7 @@ from ..enums import ActorGender, MetadataField, SiteName
 from ..lineage.recompute import RESULTS, differs_movie_ids
 from ..lineage.store import TRANSLATIONS, VALUES
 from ..lineage.translation_link import made_from_voided_text
+from ..media.cover_orient import is_dmm_normal, is_hd_host
 from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
 from ..parsing.duration import MGS_RUNTIME_SITES
 from ..sources.reparse_actor import OLD_FILM_LIST_CAP
@@ -236,6 +237,33 @@ async def _edition_cover_films(repo: Repository, lineage: LineageStore, sources:
         async for metadata_id, tags, raw in repo.iter_live_raws()
         if _has_edition_cover(SPECIAL_EDITION_TAG in tags, raw)
     }
+
+
+async def _hd_cover_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """封面候选里同时有高清图床与 DMM 普通图的片: 高清大图取舍 (``cover_orient.hd_first``) 会动它们."""
+    return {
+        metadata_id
+        async for metadata_id, urls in repo.iter_cover_urls()
+        if any(map(is_hd_host, urls)) and any(map(is_dmm_normal, urls))
+    }
+
+
+def _has_mixed_edition_stills(raw: Mapping[str, object]) -> bool:
+    """剧照的几组快照版次不全相同 (有的会让位)."""
+    snapshots: dict[str, MediaMetadata] = {}
+    for key, snapshot in raw.items():
+        if isinstance(snapshot, Mapping):
+            try:
+                snapshots[key] = MediaMetadata.model_validate(dict(snapshot))
+            except ValueError:
+                continue
+    kinds = snapshot_kinds(evidence_snapshots(snapshots))
+    return len({kind for key, kind in kinds.items() if snapshots[key].extrafanart}) > 1
+
+
+async def _mixed_edition_stills(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """各组剧照版次不一的片: 版次与文件不同的那组现在排到最后."""
+    return {metadata_id async for metadata_id, _, raw in repo.iter_live_raws() if _has_mixed_edition_stills(raw)}
 
 
 async def _nfo_sourced_tags(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
@@ -754,6 +782,8 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "dmm-catalog-dvd-cid": _catalog_dvd_missed,
     "rejudge-void-stale-marks": _void_marked_films,
     "dmm-catalog-cover-cid": _catalog_cover_missed,
+    "stills-other-edition": _mixed_edition_stills,
+    "cover-hd-first": _hd_cover_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,
