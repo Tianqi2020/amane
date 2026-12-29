@@ -201,7 +201,8 @@ async def _hd_candidates_first(
 ) -> list[str]:
     """(fork) 挑图之前把高清大图排到同档最前 (``cover_orient.hd_first``). 要比尺寸, 高清图与 DMM 普通图先下下来;
     高清图本来就排首位、或没有可比的普通图时不为此下载. 现用图是标准封套时换掉它之前要比对正面是同一幅画 (``same_front``).
-    一时没下到的高清图记进 ``unsettled`` (这次不算比过); 要与 DVD 封套比时, 配信版首张与 DVD 封套 (含普通尺寸) 一时没下到的也记."""
+    一时没下到的高清图记进 ``unsettled`` (这次不算比过); 作参照的 DMM 普通图 (没有 ``normal_long`` 兜底时) 一时没下到的也记;
+    要与 DVD 封套比时, 配信版首张与 DVD 封套 (含普通尺寸) 一时没下到的也记."""
     hd_comparable = any(is_hd_host(u) for u in urls[1:]) and bool(normal_long or any(map(is_dmm_normal, urls)))
     dvd_check = digital_over_dvd_possible(urls)  # (fork) 配信版首张与 DVD 封套比正面
     if not hd_comparable and not dvd_check:
@@ -212,7 +213,11 @@ async def _hd_candidates_first(
     for url in dict.fromkeys([*front, *(u for u in urls if is_hd_host(u) or is_dmm_normal(u) or is_dmm_dvd(u))]):
         verdicts: list[str] = []
         await store.acquire(url, client, recheck_hours=None, kind=kind, size_policy=size_policy, verdict_out=verdicts)
-        compared = is_hd_host(url) or (dvd_check and (url == urls[0] or is_dmm_dvd(url)))  # 缺了它比不成
+        compared = (  # 缺了它比不成
+            is_hd_host(url)
+            or (hd_comparable and not normal_long and is_dmm_normal(url))
+            or (dvd_check and (url == urls[0] or is_dmm_dvd(url)))
+        )
         if unsettled is not None and compared and VERDICT_TRANSIENT in verdicts:
             unsettled.append(url)
     sizes = await cached_sizes(store, urls)

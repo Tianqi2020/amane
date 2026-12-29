@@ -613,3 +613,19 @@ async def test_pipeline_dvd_comparison_missing_a_download_does_not_count(
         tmp_path, content_type=ContentType.CENSORED,
     )  # fmt: skip
     assert out.hd_compared is (missing is None)
+
+
+@pytest.mark.parametrize("missing", [False, True])
+@pytest.mark.asyncio
+async def test_pipeline_hd_comparison_missing_the_normal_reference_does_not_count(
+    resource_store: ResourceStore, tmp_path: Path, missing: bool
+) -> None:
+    """只做高清比较 (首张不是配信版): 作参照的 DMM 普通图一时没下到, 这次没比成."""
+    normal = f"{_PICS}/abc00001pl.jpg"
+    sizes = {"https://s/j.jpg": JACKET, normal: JACKET, f"{_AWS}/abc00001pl.jpg": HD_J}
+    out = await materialize_images(
+        [], list(sizes), [], resource_store,
+        cast("WebClient", FakeClient(dict(sizes), fail={normal} if missing else set())), HotSettings(),
+        tmp_path, content_type=ContentType.CENSORED,
+    )  # fmt: skip
+    assert out.hd_compared is (not missing)

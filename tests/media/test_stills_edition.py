@@ -390,3 +390,36 @@ async def test_a_tie_goes_to_the_edition_of_the_file(tmp_path: Path) -> None:
         other_edition={"mousouzoku"}, compare=EditionCompare(redrawn=()),
     )  # fmt: skip
     assert winner == "dmm"
+
+
+@pytest.mark.parametrize(("best_site", "expected"), [("r18dev:zh_cn", "r18dev:zh_cn"), ("mgstage", "r18dev:zh_cn")])
+@pytest.mark.asyncio
+async def test_current_stills_shared_by_several_groups_stay_with_the_edition_of_the_file(
+    tmp_path: Path, best_site: str, expected: str
+) -> None:
+    """NSPS-018: 别版次 (排前)、现用的文件版次组、非官方组地址完全相同; 现用不能认成别版次那组."""
+    shared = _group("dmm")
+    groups = {"dmm": shared, "r18dev:zh_cn": shared, "javbus": shared}
+    pictures = {u: _scene(i, (800, 450)) for i, u in enumerate(shared)}
+    if best_site == "mgstage":  # 挑出的是别的地址: 现用组在地址相同的两组里认文件版次那组
+        groups["mgstage"] = _group("mgstage")
+        pictures |= {u: _scene(i, (840, 472)) for i, u in enumerate(groups["mgstage"])}
+    store = _Stills(tmp_path, pictures)
+    winner, _ = await pick_still_set(
+        groups, list(groups), store.download, store.known_path, other_edition={"dmm"},
+        compare=EditionCompare(redrawn=()), current=shared,
+    )  # fmt: skip
+    assert winner == expected
+
+
+@pytest.mark.asyncio
+async def test_fallback_sites_keep_their_order_across_editions(tmp_path: Path) -> None:
+    # 「平手时文件版次在前」只用于官方组: 排在前面的别版次 8 张不被后面的文件版次 6 张顶掉
+    groups = {"javbus": _group("javbus", 8), "missav": _group("missav", 6)}
+    pictures = {u: _scene(i, (800, 450)) for urls in groups.values() for i, u in enumerate(urls)}
+    store = _Stills(tmp_path, pictures)
+    winner, _ = await pick_still_set(
+        groups, ["javbus", "missav"], store.download, store.known_path, other_edition={"javbus"},
+        compare=EditionCompare(redrawn=()),
+    )  # fmt: skip
+    assert winner == "javbus"

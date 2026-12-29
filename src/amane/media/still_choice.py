@@ -4,8 +4,9 @@
   (在它们中间照下面同样的规则挑). 不然官方站的 AI 重制版整套会盖过非官方站的原版整套. 本机缓存里两边都有图时比前几张
   (感知哈希, ``cover_hash``), 同一批画面 (如 MGS 特典版与 DVD 版的同一套剧照) 就不让位; 比不了时只有画面会改的版次
   (``EditionCompare.redrawn``, 如 AI 重制版) 让位. 画面相同而同版次某组张数不少、图不小, 且张数更多或长边大到 1.2 倍时也让位
-  (换过去没有损失; 张数按本机已有的算). 张数、大小一样时文件版次的组在前.
+  (换过去没有损失; 张数按本机已有的算). 官方组之间张数、大小一样时文件版次的组在前 (其余来源按给定顺序).
 - 库里现用的那组与挑出的是同一批画面时留用现用, 除非挑出的张数更多或长边大到 1.2 倍 (同封面「同一画面留用现用」).
+  现用组按地址与现用重合多少认; 挑出的组重合不少于别的组时它就算现用, 不换.
 - 官方组优先 (发行方、它的镜像、核对品番的片商官网与商城). 官方组之间先比能下到的张数, 再比大小, 再按给定顺序:
   另一官方组列出的张数比现在选中的实际下到的多, 就去试它; 张数可能相同而对方的长边已知大 20% 以上的也试.
   超时、限流不算下架, 所以没下齐的组挡不住别的组.
@@ -259,8 +260,7 @@ async def pick_still_set(
     compare = compare or EditionCompare()
     giving = await _giving_way(urls_by_site, other_edition, known_path, compare)
     own = {k: v for k, v in urls_by_site.items() if k not in giving}
-    ordered = sorted((k for k in priority if k in own), key=lambda k: k in other_edition)  # 平手时文件版次在前
-    best = await _pick(own, ordered, download, known_path)
+    best = await _pick(own, [k for k in priority if k in own], download, known_path, other_edition)
     later = {k: v for k, v in urls_by_site.items() if k in giving}
     if later and (best is None or not best.count):
         other = await _pick(later, [k for k in priority if k in later], download, known_path)
@@ -268,7 +268,8 @@ async def pick_still_set(
             logger.info("stills of another edition used, none from the file's edition", site=other.key)
             best = other
     if current and best is not None and best.count:
-        kept = await _kept_current(current, best, urls_by_site, priority, download, known_path, compare)
+        ordered = sorted(priority, key=lambda k: k in other_edition)  # 现用地址重合一样多时认文件版次那组
+        kept = await _kept_current(current, best, urls_by_site, ordered, download, known_path, compare)
         best = kept or best
     return (best.key, best.paths) if best is not None else (None, [])
 
@@ -283,11 +284,12 @@ async def _kept_current(
     compare: EditionCompare,
 ) -> _Got | None:
     """现用那组 (``priority`` 里与 ``current`` 地址重合最多的组) 该不该留下: 与挑出的 ``best`` 是同一批画面, 而 ``best``
-    张数没有更多、长边也没大到 ``LARGER`` 倍. 画面不同或比不了 (含重制版让位后比出画面不同的) 不留. 不该留返回 ``None``."""
+    张数没有更多、长边也没大到 ``LARGER`` 倍. 画面不同或比不了 (含重制版让位后比出画面不同的) 不留. 不该留返回 ``None``.
+    ``best`` 与现用的重合不少于那组时 (几组列着同样的地址) 它本身就是现用的文件, 不换."""
     wanted = set(listed(current))
     overlap = {k: len(wanted & set(listed(urls_by_site.get(k, ())))) for k in priority}
     key = max(overlap, key=lambda k: overlap[k], default=None)
-    if key is None or not overlap[key] or key == best.key:
+    if key is None or not overlap[key] or overlap.get(best.key, 0) >= overlap[key]:
         return None
     held = await _attempt(key, urls_by_site[key], download)
     if not held.count or best.count > held.count or (held.side > 0 and best.side >= held.side * LARGER):
@@ -313,6 +315,7 @@ async def _pick(
     priority: Sequence[str],
     download: Callable[[str, list[str]], Awaitable[tuple[list[Path], bool]]],
     known_path: Callable[[str], Awaitable[Path | None]],
+    other_edition: Collection[str] = (),
 ) -> _Got | None:
     keys = [k for k in priority if urls_by_site.get(k)]
     official = [k for k in keys if is_official(k)]
@@ -329,7 +332,10 @@ async def _pick(
 
     best: _Got | None = None
     specs = {key: await spec_side(key) for key in official}
-    for key in sorted(official, key=lambda k: (-len(listed(urls_by_site[k])), -specs[k], official.index(k))):
+    for key in sorted(
+        official,  # 张数、规格一样时文件版次的组在前
+        key=lambda k: (-len(listed(urls_by_site[k])), -specs[k], k in other_edition, official.index(k)),
+    ):
         if best is not None and best.count:
             count = len(listed(urls_by_site[key]))
             larger = best.side > 0 and specs[key] >= best.side * LARGER
