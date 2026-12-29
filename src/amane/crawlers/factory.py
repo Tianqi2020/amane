@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -96,6 +96,7 @@ class CrawlerFactory:
         plugin_configs: dict[str, PluginConfig] | None = None,
         nfo_tag_rules: Sequence[NfoTagRules] = (),
         minnano_reuse: MinnanoReuse | None = None,  # (fork) minnano 已抓过的演员页不再重抓
+        catalog_mono_cids: Callable[[str], Awaitable[list[str]]] | None = None,  # (fork) 系列清单的 DMM DVD 编号
     ):
         self._http = http_client
         self._site_configs: dict[str, SiteConfig] = {str(k): v for k, v in (site_configs or {}).items()}
@@ -106,6 +107,7 @@ class CrawlerFactory:
         self._plugin_configs = plugin_configs or {}
         self._nfo_tag_rules = nfo_tag_rules
         self._minnano_reuse = minnano_reuse
+        self._catalog_mono_cids = catalog_mono_cids
         self._instances: dict[str, Crawler | FilmSourceProvider] = {}
         self._actor_instances: dict[str, ActorCrawler] = {}
 
@@ -139,7 +141,9 @@ class CrawlerFactory:
                 )
             elif cls is DmmCrawler:
                 # 检索结果里没有实体版时按 r18 镜像的 dvd_id 对应关系找通販页 (Q105).
-                instance = DmmCrawler(client=client, config=site_config, r18_db=self._r18_db)
+                instance = DmmCrawler(
+                    client=client, config=site_config, r18_db=self._r18_db, catalog_mono_cids=self._catalog_mono_cids
+                )
             elif cls is WaybackDmmCrawler:  # (fork) 存档网址的 cid 先按 r18 镜像的对应关系取
                 instance = WaybackDmmCrawler(client=client, config=site_config, r18_db=self._r18_db)
             elif cls is LocalNfoCrawler:

@@ -3,7 +3,7 @@
 import asyncio
 import heapq
 from collections import Counter, defaultdict
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -16,6 +16,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import col, exists, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ...crawlers.editions import parse_cid  # (fork)
 from ...crawlers.models import SeriesWork
 from ...crawlers.series_facets import (
     WorkFormat,
@@ -38,9 +39,17 @@ from ...crawlers.series_numbers import (
     pick_primary,
     preferred_title,
 )
-from ...crawlers.work_editions import CatalogEntry, Edition, classify_editions, editions_of, other_edition_numbers
+from ...crawlers.work_editions import (
+    CatalogEntry,
+    Edition,
+    classify_editions,
+    edition_bases,
+    editions_of,
+    other_edition_numbers,
+)
 from ...crawlers.work_number import canonical_number, repair_number
 from ...enums import SiteName
+from ...javlibrary_sync.codes import fold_key
 from ...undo import recording  # (fork)
 from ..models import (
     MediaFile,
@@ -56,7 +65,8 @@ from ..models import (
     metadata_number_matches,
 )
 from ..repo_types import _utcnow
-from .base import RepositoryMixinBase, acquire_write_lock
+from .base import RepositoryMixinBase, acquire_write_lock, chunks
+from .ownership import owned_evidence
 from .series_catalog_links import (
     FOREIGN_LINK_ERROR,
     FilmCatalogMatch,
@@ -78,6 +88,15 @@ from .series_work_numbers import LibrarySpellings, load_library_spellings, renam
 class SeriesRef:
     id: int
     name: str
+
+
+@dataclass(frozen=True)
+class SeriesProgress:
+    """(fork) 本地系列在补全清单上的进度, 「N/X 部」: 两个数数的是同一批正片, 所以 ``owned <= total``."""
+
+    owned: int
+    """拥有的正片数: 正片本身或它的任一限定版等其它形态拥有就算 1 (拥有的判定见 ``ownership.py``)."""
+    total: int
 
 
 @dataclass(frozen=True)
@@ -182,6 +201,46 @@ DEFAULT_VIEW = CatalogView(
 
 COVER_CANDIDATES = 3
 """(fork) 总览海报每个清单给几部代表作候选."""
+
+
+def _views_and_limit(
+    catalogs: Sequence[SeriesCatalog], works: Sequence[SummaryWork]
+) -> tuple[dict[int, CatalogView], Callable[[SummaryWork], bool]]:
+    """(fork) 各清单这次的显示范围, 与「不算正片」的判定. 总览计数与系列部数的总数共用, 保证两处同口径."""
+    ids = [c.id for c in catalogs if c.id is not None]
+    entries: dict[int, list[CatalogEntry]] = {i: [] for i in ids}
+    for work in works:
+        entries[work.catalog_id].append(CatalogEntry(work.number, work.content_id, work.title))
+    limited_by_catalog = {i: other_edition_numbers(n) for i, n in entries.items()}
+
+    def is_limited(work: SummaryWork) -> bool:
+        return (
+            work.kind is not SeriesWorkKind.ORIGINAL
+            or canonical_number(work.number) in limited_by_catalog[work.catalog_id]
+        )
+
+    facts: dict[int, list[tuple[str | None, Mapping[str, bool] | None, bool]]] = {i: [] for i in ids}
+    for work in works:
+        facts[work.catalog_id].append((work.title, work.listed_on, is_limited(work)))
+    views = {c.id: catalog_view(c, facts[c.id]) for c in catalogs if c.id is not None}
+    return views, is_limited
+
+
+def _base_numbers(entries: Sequence[CatalogEntry], editions: Sequence[SummaryWork]) -> dict[str, str]:
+    """(fork) 清单里的其它形态番号 → 它归到的正片番号 (规范写法).
+
+    番号写法认出的 (``edition_bases``) 加上种类判定记下的版本 (``editions``: 种类为版本且有原片番号, 含蓝光版、特典版、租赁版孪生);
+    后者优先. 原片本身又是别的版本时一直追到最底层."""
+    direct = dict(edition_bases(entries))
+    direct |= {canonical_number(w.number): canonical_number(w.kind_of) for w in editions if w.kind_of}
+    out: dict[str, str] = {}
+    for number, base in direct.items():
+        seen = {number}
+        while base in direct and base not in seen:
+            seen.add(base)
+            base = direct[base]
+        out[number] = base
+    return out
 
 
 @dataclass(frozen=True)
@@ -839,21 +898,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
         def compute():
             rows = _one_row_per_work([(SummaryWork(*record[:-1]), record[-1]) for record in records])
             rows += converted
-            entries: dict[int, list[CatalogEntry]] = {i: [] for i in ids}
-            for work, _status in rows:
-                entries[work.catalog_id].append(CatalogEntry(work.number, work.content_id, work.title))
-            limited_by_catalog = {i: other_edition_numbers(n) for i, n in entries.items()}
-
-            def is_limited(work: SummaryWork) -> bool:
-                return (
-                    work.kind is not SeriesWorkKind.ORIGINAL
-                    or canonical_number(work.number) in limited_by_catalog[work.catalog_id]
-                )
-
-            facts: dict[int, list[tuple[str | None, Mapping[str, bool] | None, bool]]] = {i: [] for i in ids}
-            for work, _status in rows:
-                facts[work.catalog_id].append((work.title, work.listed_on, is_limited(work)))
-            views = {c.id: catalog_view(c, facts[c.id]) for c in catalogs if c.id is not None}
+            views, is_limited = _views_and_limit(catalogs, [work for work, _status in rows])
             counts: dict[int, Counter[SeriesWorkStatus]] = {i: Counter() for i in ids}
             new: Counter[int] = Counter()
             total: Counter[int] = Counter()
@@ -921,6 +966,87 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
         ]
         summaries.sort(key=lambda s: (-s.counts[SeriesWorkStatus.MISSING], s.catalog.name, s.catalog.id))
         return summaries
+
+    async def series_catalog_progress(self, series_ids: Sequence[int]) -> dict[int, SeriesProgress]:
+        """(fork) 本地系列 id → 这个系列的「N/X」: X 是补全页上的正片总数 (与清单计数的 ``total`` 同口径), N 是其中拥有的.
+
+        同一作品的正片与限定版等其它形态算一组 (``_base_numbers``), 组里任一个拥有就算这部正片拥有.
+        每个本地系列至多关联一张清单 (``SeriesCatalogLink`` 主键是系列 id); 几个本地系列挂同一清单时各自得到同一结果.
+        没关联清单、清单还没成功刷新过、或清单里没有正片 (总数 0) 的系列不在结果里. 查询按批, 不随系列数逐个查."""
+        ids = list(dict.fromkeys(series_ids))
+        if not ids:
+            return {}
+        links: dict[int, int] = {}
+        catalogs: list[SeriesCatalog] = []
+        records: list[Any] = []
+        unlisted: list[SummaryWork] = []
+        library: list[tuple[int, str]] = []
+        async with self._session() as session:
+            for part in chunks(ids):
+                stmt = (
+                    select(col(SeriesCatalogLink.series_id), col(SeriesCatalogLink.catalog_id))
+                    .join(SeriesCatalog, col(SeriesCatalog.id) == col(SeriesCatalogLink.catalog_id))
+                    .where(
+                        col(SeriesCatalogLink.series_id).in_(part),
+                        col(SeriesCatalog.initialized).is_(True) | col(SeriesCatalog.mgstage_initialized).is_(True),
+                    )
+                )
+                found_links = (await session.exec(stmt)).all()
+                links.update({series_id: catalog_id for series_id, catalog_id in found_links if catalog_id is not None})
+            conn = await session.connection()
+            for part in chunks(sorted(set(links.values()))):
+                found = await session.exec(select(SeriesCatalog).where(col(SeriesCatalog.id).in_(part)))
+                catalogs += found.all()
+                works = sa_select(*SUMMARY_COLUMNS).where(col(SeriesCatalogWork.catalog_id).in_(part))
+                records += (await conn.execute(works)).all()
+                for films in (await unlisted_works(session, part)).values():
+                    unlisted += [summary_work(work) for work, _status in films]
+            rows = [SummaryWork(*record) for record in records] + unlisted
+            # 片库里这些番号的条目 (大小写不敏感, 同补全页的状态), 含限定版的番号.
+            for part in chunks(list({work.number for work in rows})):
+                stmt = select(col(Metadata.id), col(Metadata.number)).where(
+                    col(Metadata.number).collate("NOCASE").in_(part)
+                )
+                library += [(i, number) for i, number in (await session.exec(stmt)).all() if i is not None]
+            with_video, on_cloud = await owned_evidence(
+                session,
+                metadata_ids=[i for i, _ in library],
+                cloud_keys={fold_key(number) for _, number in library},
+            )
+
+        def compute() -> tuple[Counter[int], Counter[int]]:
+            owned_numbers = {
+                canonical_number(number) for i, number in library if i in with_video or fold_key(number) in on_cloud
+            }
+            views, is_limited = _views_and_limit(catalogs, rows)
+            entries: dict[int, list[CatalogEntry]] = {}
+            for work in rows:
+                entries.setdefault(work.catalog_id, []).append(CatalogEntry(work.number, work.content_id, work.title))
+            owned_groups: dict[int, set[str]] = {}
+            kinds: dict[int, list[SummaryWork]] = {}
+            for work in rows:
+                if work.kind is SeriesWorkKind.EDITION and work.kind_of:
+                    kinds.setdefault(work.catalog_id, []).append(work)
+            for catalog_id, members in entries.items():
+                bases = _base_numbers(members, kinds.get(catalog_id, ()))
+                numbers = (canonical_number(member.number) for member in members)
+                owned_groups[catalog_id] = {bases.get(n, n) for n in numbers if n in owned_numbers}
+            owned: Counter[int] = Counter()
+            total: Counter[int] = Counter()
+            for work in rows:
+                if not views[work.catalog_id].visible(work.title, work.listed_on) or is_limited(work):
+                    continue
+                total[work.catalog_id] += 1
+                if canonical_number(work.number) in owned_groups[work.catalog_id]:
+                    owned[work.catalog_id] += 1
+            return owned, total
+
+        owned, total = await asyncio.to_thread(compute)
+        return {
+            series_id: SeriesProgress(owned=owned[catalog_id], total=total[catalog_id])
+            for series_id, catalog_id in links.items()
+            if total[catalog_id]
+        }
 
     async def _alert_rows(self, session: AsyncSession) -> list[tuple[SeriesCatalogWork, str]]:
         """订阅清单里 ``is_new`` 且本地没有 (状态现算为 MISSING) 的作品, 去掉 FANZA 限定版.
@@ -1069,6 +1195,36 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             stmt = select(SeriesCatalogWork).where(col(SeriesCatalogWork.catalog_id) == catalog_id)
             return list((await session.exec(stmt.order_by(col(SeriesCatalogWork.id)))).all())
 
+    async def catalog_mono_content_ids(self, number: str) -> list[str]:
+        """(fork) 系列清单里 DMM 给这个番号的 DVD 商品编号 (DMM 搜索查不到时直接开详情页用). 口径见 ``_catalog_mono``."""
+        return (await self._catalog_mono(number.upper())).get(number.upper(), [])
+
+    async def catalog_mono_numbers(self) -> set[str]:
+        """(fork) 系列清单里有上述 DVD 商品编号的番号 (规则登记挑要重刮的片用)."""
+        return set(await self._catalog_mono())
+
+    async def _catalog_mono(self, number: str | None = None) -> dict[str, list[str]]:
+        """番号 → DVD 商品编号 (小写). 只认本体 (``ORIGINAL``) 行; 版本 / 合集等行不用. 是不是 DVD 商品看封面地址
+        (``/mono/movie/adult/``: 配信柜台的行给的是配信编号, 租赁 DVD 的封面不带 ``adult``), 后缀以 ``r`` 结尾的 (租赁编号) 也不认:
+        有的行封面是出售版的、编号却是租赁的 (``164sbnr054r``)."""
+        async with self._session() as session:
+            stmt = select(SeriesCatalogWork).where(col(SeriesCatalogWork.kind) == SeriesWorkKind.ORIGINAL)
+            if number is not None:
+                stmt = stmt.where(col(SeriesCatalogWork.number) == number)
+            rows = (await session.exec(stmt.order_by(col(SeriesCatalogWork.id)))).all()
+        found: dict[str, list[str]] = {}
+        for row in rows:
+            if (
+                row.content_id
+                and WorkSource.DMM.value in _listings(row)
+                and "/mono/movie/adult/" in (row.cover_url or "")
+                and not ((parts := parse_cid(row.content_id)) is not None and parts.suffix.endswith("r"))
+            ):
+                cids = found.setdefault(row.number.upper(), [])
+                if row.content_id.lower() not in cids:
+                    cids.append(row.content_id.lower())
+        return found
+
     async def save_series_work_traits(self, updates: Sequence[WorkTraitsUpdate]) -> None:
         """记下 r18dev 的片长与分类, 并标已取过 (镜像里没有这部作品时片长与分类留空)."""
         if not updates:
@@ -1138,7 +1294,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
         return changed, sorted(catalogs)
 
     async def save_series_work_facts(self, facts: Sequence[WorkFact]) -> None:
-        """(fork) 官方资料库的资料: 片长覆盖, 发售日与演员只补空的, 实体发售日另存."""
+        """(fork) 官方资料库的资料: 片长覆盖, 发售日与演员只补空的, 实体发售日另存 (以这次算出的为准, 可清空旧值)."""
         if not facts:
             return
         async with self._write_session() as session:
@@ -1148,7 +1304,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 if row is None:
                     continue
                 row.release = row.release or fact.release
-                row.official_release = fact.official_release or row.official_release
+                row.official_release = fact.official_release
                 row.actors = row.actors or fact.actors
                 row.runtime_mins = fact.runtime_mins or row.runtime_mins
                 session.add(row)

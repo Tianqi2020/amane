@@ -39,7 +39,7 @@ def test_vote_strict_majority_by_independent_groups() -> None:
 
 def test_vote_copying_group_ties_with_a_single_site() -> None:
     vote = vote_for_candidates(
-        "birthday", {"1990-01-01": ["minnano"], "1991-01-01": ["avbase", "wikipedia"]}, order=ORDER
+        "birthday", {"1990-03-01": ["minnano"], "1991-03-01": ["avbase", "wikipedia"]}, order=ORDER
     )
     assert vote is not None and not vote.conflict and vote.tiebreak == "priority"  # 生日平票按来源顺序
 
@@ -102,15 +102,15 @@ def _raw(*sites: str) -> dict[str, dict[str, object]]:
 
 
 async def test_conflict_majority_is_adopted_and_resolved(repo: Repository) -> None:
-    actor_id = await _actor(repo, "甲", birthday="1980-01-01", raw=_raw("minnano", "javstash", "av_league"))
+    actor_id = await _actor(repo, "甲", birthday="1980-03-01", raw=_raw("minnano", "javstash", "av_league"))
     await repo.replace_actor_field_reviews(
         actor_id,
         [
             ActorFieldReviewDraft(
                 "birthday",
                 ActorFieldReviewKind.CONFLICT,
-                {"1980-01-01": ["minnano"], "1990-05-05": ["javstash", "av_league"]},
-                "1980-01-01",
+                {"1980-03-01": ["minnano"], "1990-05-05": ["javstash", "av_league"]},
+                "1980-03-01",
                 "冲突",
             )
         ],
@@ -121,7 +121,7 @@ async def test_conflict_majority_is_adopted_and_resolved(repo: Repository) -> No
     assert result.applied == {"auto": 1}
     (row,) = await repo.list_actor_field_reviews(actor_id=actor_id)
     assert (row.status, row.resolution) == (ActorFieldReviewStatus.RESOLVED, "auto_majority")
-    assert row.candidates == {"1980-01-01": ["minnano"], "1990-05-05": ["javstash", "av_league"]}  # 各方候选保留
+    assert row.candidates == {"1980-03-01": ["minnano"], "1990-05-05": ["javstash", "av_league"]}  # 各方候选保留
     actor = await repo.get_actor(actor_id)
     assert (
         actor is not None and actor.birthday == "1990-05-05" and actor.field_sources["birthday"] == "av_league"
@@ -130,7 +130,7 @@ async def test_conflict_majority_is_adopted_and_resolved(repo: Repository) -> No
 
 
 async def test_conflict_body_and_birthday_ties_adopt_priority_site(repo: Repository) -> None:
-    actor_id = await _actor(repo, "乙", hip=88, birthday="1980-01-01", raw=_raw("minnano", "javdb"))
+    actor_id = await _actor(repo, "乙", hip=88, birthday="1980-03-01", raw=_raw("minnano", "javdb"))
     await repo.replace_actor_field_reviews(
         actor_id,
         [
@@ -140,8 +140,8 @@ async def test_conflict_body_and_birthday_ties_adopt_priority_site(repo: Reposit
             ActorFieldReviewDraft(
                 "birthday",
                 ActorFieldReviewKind.CONFLICT,
-                {"1980-01-01": ["javdb"], "1981-01-01": ["minnano"]},
-                "1980-01-01",
+                {"1980-03-01": ["javdb"], "1981-03-01": ["minnano"]},
+                "1980-03-01",
                 "冲突",
             ),
         ],
@@ -157,7 +157,7 @@ async def test_conflict_body_and_birthday_ties_adopt_priority_site(repo: Reposit
         "auto_majority",
     )
     actor = await repo.get_actor(actor_id)
-    assert actor is not None and actor.hip == 92 and actor.birthday == "1981-01-01"
+    assert actor is not None and actor.hip == 92 and actor.birthday == "1981-03-01"
 
 
 async def _bust_row(repo: Repository, name: str, stored: int, candidates: dict[str, list[str]]) -> int:
@@ -264,16 +264,16 @@ async def _birthday_row(
     verified: bool = False,
 ) -> int:
     """``verified``: 库内生日带「多源核对采用」的依据记录 (没有它的真实站点来源只是单一来源, 不算一票, Q207)."""
-    actor_id = await _actor(repo, name, birthday="1980-01-01", raw=_raw("minnano", "javdb"))
+    actor_id = await _actor(repo, name, birthday="1980-03-01", raw=_raw("minnano", "javdb"))
     if library_source is not None:
         actor = await repo.get_actor(actor_id)
         assert actor is not None
         actor.field_sources = {"birthday": library_source}
         if verified:
-            actor.field_sources["birthday#basis"] = encode_basis(KIND_MULTI, library_source, "1980-01-01", 2)
+            actor.field_sources["birthday#basis"] = encode_basis(KIND_MULTI, library_source, "1980-03-01", 2)
         await repo.save_actor(actor)
     await repo.replace_actor_field_reviews(
-        actor_id, [ActorFieldReviewDraft("birthday", ActorFieldReviewKind.CONFLICT, candidates, "1980-01-01", "冲突")]
+        actor_id, [ActorFieldReviewDraft("birthday", ActorFieldReviewKind.CONFLICT, candidates, "1980-03-01", "冲突")]
     )
     return actor_id
 
@@ -281,7 +281,7 @@ async def _birthday_row(
 async def test_library_birthday_from_multi_source_adoption_breaks_tie_and_is_kept(repo: Repository) -> None:
     """库内值 (来源 av_league、多源核对采用过, 本次不在场) 与 javstash 一致 (同在高可信档): 2 票对 1 票, 保留库内值, 行结案, 不写纠正."""
     actor_id = await _birthday_row(
-        repo, "戊", "av_league", {"1980-01-01": ["javstash"], "1990-05-05": ["minnano"]}, verified=True
+        repo, "戊", "av_league", {"1980-03-01": ["javstash"], "1990-05-05": ["minnano"]}, verified=True
     )
     p = await preview(repo, RejudgeKind.ACTOR_FIELD)
     assert _nz(p.counts) == {"auto": 1}
@@ -289,7 +289,7 @@ async def test_library_birthday_from_multi_source_adoption_breaks_tie_and_is_kep
     (row,) = await repo.list_actor_field_reviews(actor_id=actor_id)
     assert (row.status, row.resolution) == (ActorFieldReviewStatus.RESOLVED, "auto_majority")
     actor = await repo.get_actor(actor_id)
-    assert actor is not None and actor.birthday == "1980-01-01"
+    assert actor is not None and actor.birthday == "1980-03-01"
 
 
 async def test_library_value_from_a_copying_site_that_spoke_again_does_not_let_minnano_win_silently(
@@ -297,7 +297,7 @@ async def test_library_value_from_a_copying_site_that_spoke_again_does_not_let_m
 ) -> None:
     """库内值来源 sougouwiki (抄 minnano, 与 minnano 同组), 本次 minnano 又给出别的值: 库内值作废, 不能因此悄悄取 minnano, 转人工审."""
     actor_id = await _birthday_row(
-        repo, "戊抄", "sougouwiki", {"1980-01-01": ["javdb"], "1990-05-05": ["minnano"]}, verified=True
+        repo, "戊抄", "sougouwiki", {"1980-03-01": ["javdb"], "1990-05-05": ["minnano"]}, verified=True
     )
     p = await preview(repo, RejudgeKind.ACTOR_FIELD)
     assert _nz(p.counts) == {"keep": 1}
@@ -305,12 +305,12 @@ async def test_library_value_from_a_copying_site_that_spoke_again_does_not_let_m
     (row,) = await repo.list_actor_field_reviews(actor_id=actor_id)
     assert row.status is ActorFieldReviewStatus.PENDING
     actor = await repo.get_actor(actor_id)
-    assert actor is not None and actor.birthday == "1980-01-01"
+    assert actor is not None and actor.birthday == "1980-03-01"
 
 
 async def test_birthday_year_is_not_switched_by_age_offline(repo: Repository) -> None:
     """离线改判不按作品发行日算年龄换年份 (与刮削路径一致): minnano / javdb 都给 2001, avbase 给 1998, 最早作品 2018-06-01, 仍取 2001."""
-    actor_id = await _actor(repo, "己", birthday="1980-01-01", raw=_raw("minnano", "javdb", "avbase"))
+    actor_id = await _actor(repo, "己", birthday="1980-03-01", raw=_raw("minnano", "javdb", "avbase"))
     await repo.upsert_metadata(number="AGE-001", actors=["己"], release="2018-06-01")
     await repo.replace_actor_field_reviews(
         actor_id,
@@ -319,7 +319,7 @@ async def test_birthday_year_is_not_switched_by_age_offline(repo: Repository) ->
                 "birthday",
                 ActorFieldReviewKind.CONFLICT,
                 {"2001-05-05": ["minnano", "javdb"], "1998-05-05": ["avbase"]},
-                "1980-01-01",
+                "1980-03-01",
                 "冲突",
             )
         ],
@@ -334,14 +334,14 @@ async def test_library_birthday_from_a_single_real_site_is_not_a_vote_and_far_ne
     repo: Repository,
 ) -> None:
     """库内值只是单一站点 (sougouwiki) 的话、没核对过: 不算一票. 平票里胜出的新值 (minnano, 单一来源) 与它差一年以上 -> 转人工审, 不自动改判."""
-    actor_id = await _birthday_row(repo, "戊单", "sougouwiki", {"1980-01-01": ["javdb"], "1990-05-05": ["minnano"]})
+    actor_id = await _birthday_row(repo, "戊单", "sougouwiki", {"1980-03-01": ["javdb"], "1990-05-05": ["minnano"]})
     p = await preview(repo, RejudgeKind.ACTOR_FIELD)
     assert _nz(p.counts) == {"keep": 1}
     await run(repo, RejudgeKind.ACTOR_FIELD, token=p.token)
     (row,) = await repo.list_actor_field_reviews(actor_id=actor_id)
     assert row.status is ActorFieldReviewStatus.PENDING
     actor = await repo.get_actor(actor_id)
-    assert actor is not None and actor.birthday == "1980-01-01"
+    assert actor is not None and actor.birthday == "1980-03-01"
 
 
 async def test_library_birthday_far_from_both_sources_stays_pending(repo: Repository) -> None:
@@ -379,7 +379,7 @@ async def test_auto_write_is_one_transaction(repo: Repository, monkeypatch: pyte
     (row,) = await repo.list_actor_field_reviews(actor_id=actor_id)
     assert row.status is ActorFieldReviewStatus.PENDING
     actor = await repo.get_actor(actor_id)
-    assert actor is not None and actor.birthday == "1980-01-01"
+    assert actor is not None and actor.birthday == "1980-03-01"
     logs, _ = await repo.list_rejudge_log(kind=RejudgeKind.ACTOR_FIELD.value)
     assert logs == []
 
@@ -387,12 +387,12 @@ async def test_auto_write_is_one_transaction(repo: Repository, monkeypatch: pyte
 async def test_library_values_rules() -> None:
     from amane.aggregate.actor_identity import LibraryValue, library_values
 
-    cur = {"birthday": "1980-01-01", "hip": 88, "height": None}
-    multi = encode_basis(KIND_MULTI, "sougouwiki", "1980-01-01", 2)
+    cur = {"birthday": "1980-03-01", "hip": 88, "height": None}
+    multi = encode_basis(KIND_MULTI, "sougouwiki", "1980-03-01", 2)
     # 单一来源 (没有依据记录) 的真实站点值不算票; 多源核对采用的、手填 (manual) 的算
     assert library_values(cur, {"birthday": "sougouwiki", "hip": "javdb"}) == {}
     assert library_values(cur, {"birthday": "sougouwiki", "birthday#basis": multi, "hip": "manual"}) == {
-        "birthday": LibraryValue("1980-01-01", "sougouwiki"),
+        "birthday": LibraryValue("1980-03-01", "sougouwiki"),
         "hip": LibraryValue(88, "manual"),
     }
     assert library_values(cur, {"birthday": "local_nfo", "hip": "manual"}) == {"hip": LibraryValue(88, "manual")}
@@ -423,7 +423,7 @@ async def test_auto_write_rolls_back_after_the_correction_row_was_written(
     (row,) = await repo.list_actor_field_reviews(actor_id=actor_id)
     assert row.status is ActorFieldReviewStatus.PENDING
     actor = await repo.get_actor(actor_id)
-    assert actor is not None and actor.birthday == "1980-01-01"
+    assert actor is not None and actor.birthday == "1980-03-01"
     async with repo._session() as session:
         assert (await session.exec(select(ActorCorrection))).all() == []
     logs, _ = await repo.list_rejudge_log(kind=RejudgeKind.ACTOR_FIELD.value)
@@ -482,8 +482,8 @@ async def test_split_row_is_left_for_a_person(repo: Repository) -> None:
 
 async def test_fill_only_page_is_not_a_vote(repo: Repository) -> None:
     """(fork) 只填空采用的页不参与定值: 它的可信档再高, 库里的值也不换成它的."""
-    raw = {"minnano": {"name": "x", "birthday": "1990-05-05"}, "javdb": {"name": "x", "birthday": "1980-01-01"}}
-    actor_id = await _actor(repo, "只填", birthday="1980-01-01", raw=raw)
+    raw = {"minnano": {"name": "x", "birthday": "1990-05-05"}, "javdb": {"name": "x", "birthday": "1980-03-01"}}
+    actor_id = await _actor(repo, "只填", birthday="1980-03-01", raw=raw)
     await repo.replace_actor_identity_records(
         actor_id, [ActorIdentityDraft("minnano", "confirmed", "accepted", 0, 0, "", {FILL_ONLY: True}, None)]
     )
@@ -493,8 +493,8 @@ async def test_fill_only_page_is_not_a_vote(repo: Repository) -> None:
             ActorFieldReviewDraft(
                 "birthday",
                 ActorFieldReviewKind.CONFLICT,
-                {"1980-01-01": ["javdb"], "1990-05-05": ["minnano"]},
-                "1980-01-01",
+                {"1980-03-01": ["javdb"], "1990-05-05": ["minnano"]},
+                "1980-03-01",
                 "冲突",
             )
         ],
@@ -503,4 +503,4 @@ async def test_fill_only_page_is_not_a_vote(repo: Repository) -> None:
     await run(repo, RejudgeKind.ACTOR_FIELD, token=(await preview(repo, RejudgeKind.ACTOR_FIELD)).token)
 
     actor = await repo.get_actor(actor_id)
-    assert actor is not None and actor.birthday == "1980-01-01"
+    assert actor is not None and actor.birthday == "1980-03-01"

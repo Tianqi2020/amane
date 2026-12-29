@@ -221,6 +221,7 @@ class _CastEvidence(NamedTuple):
     candidates: tuple[tuple[str, tuple[str, ...]], ...] = ()
     together: frozenset[str] = frozenset()
     official: frozenset[str] = frozenset()
+    listed: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 LINKED_CAST_SITES = frozenset({"dmm", "r18dev", "wayback_dmm", "mgstage", "wayback_mgstage"})
@@ -953,6 +954,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
             excluded_ids=tuple(excluded),
             cast_hits=evidence.hits,
             cast_candidates=evidence.candidates,
+            cast_listed=evidence.listed,
             together_names=evidence.together,
             official_names=evidence.official,
             solo_dates=solo.dates,
@@ -992,7 +994,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
 
         (fork) 返回里作数的 (``FilmRefs.cast_hits``) 一部片要同时有: 一个网上来源的名单只剩这个名字, 另一个来源组的
         名单写着展示名. 全网只写这个名字的片不算: 它多半是这个名字先被记成她的别名、片才归到她名下的, 拿它再证明就是循环自证 (只差平 / 片假名的就是展示名,
-        不要求另一个来源). 旧 NFO 不算.
+        不要求另一个来源). 旧 NFO 不算 (候选也不算).
         全部候选 (``FilmRefs.cast_candidates``) 不加这两条, 只给「资料页已把两个名字列在一起」时用 (``actor_identity``).
 
         只读最近 ``_CAST_HIT_FILMS`` 部 (按发行日倒序; 影片多的演员作品重合本来就够用); 过期 / 身份未放行的快照不算."""
@@ -1020,6 +1022,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
         hits: dict[str, set[str]] = {}
         candidates: dict[str, set[str]] = {}  # (fork)
         together: set[str] = set()  # (fork)
+        web_listed: dict[str, set[str]] = {}  # (fork)
         official: set[str] = set()  # (fork)
         for film_id, raw, title in (
             await session.exec(select(Metadata.id, Metadata.raw, Metadata.title).where(col(Metadata.id).in_(film_ids)))
@@ -1056,14 +1059,17 @@ class FacetsRepoMixin(RepositoryMixinBase):
                         together |= _linked_costars(site, entries, own) if bulk else listed - own
                 if int(film_id) not in by_id:
                     continue
+                if site != SiteName.LOCAL_NFO.value:  # (fork) 不限名单人数; 同片别的演员的名字不算
+                    for other_name in listed - known:
+                        web_listed.setdefault(other_name, set()).add(by_id[int(film_id)])
                 left = listed - known
                 if set_aside and (writes_her or left - set_aside):  # (fork)
                     left -= set_aside
                 name = next(iter(left)) if len(left) == 1 else None
-                if name is not None:
-                    candidates.setdefault(name, set()).add(by_id[int(film_id)])
                 if site == SiteName.LOCAL_NFO.value:  # (fork) 旧 NFO 不作判定依据
                     continue
+                if name is not None:
+                    candidates.setdefault(name, set()).add(by_id[int(film_id)])
                 if writes_her:
                     shown.add(source_group(site))
                 if name is not None:
@@ -1071,7 +1077,13 @@ class FacetsRepoMixin(RepositoryMixinBase):
             for group, name in alone:
                 if shown - {group} or (has_kana(name) and kana_key(name) in own_kana):  # (fork)
                     hits.setdefault(name, set()).add(by_id[int(film_id)])
-        return _CastEvidence(_sorted_hits(hits), _sorted_hits(candidates), frozenset(together), frozenset(official))
+        return _CastEvidence(
+            _sorted_hits(hits),
+            _sorted_hits(candidates),
+            frozenset(together),
+            frozenset(official),
+            _sorted_hits(web_listed),
+        )
 
     async def unlinked_bulk_costars(self, actor_id: int) -> set[str]:
         """(fork) 只在合集 / 大名单的无链接名单里与她并列的名字 (身份比对键): 这些并列不算反证. 供规则重算挑对象."""

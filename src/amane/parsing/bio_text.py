@@ -106,3 +106,60 @@ def drop_conflicting_date(text: str | None, written: str | None, adopted: str | 
     out = re.sub(r"(^|\n)\s*[、，,。]\s*", r"\1", out)
     out = re.sub(r"(?<=\S)[ 　]+([）)])", r"\1", out)
     return out.strip()
+
+
+_FULL = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
+_ANY_DATE = (
+    rf"(?<!\d)(?P<y>(?:19|20)\d\d)\s*(?:年{_ERA_NOTE}\s*|(?P<sep>[-/.]))"
+    r"(?P<m>\d{1,2})\s*(?(sep)(?P=sep)|月\s*)(?P<d>\d{1,2})(?!\d)\s*日?"
+)
+_BIRTH_LABEL = r"(?:(?:生年月日|誕生日|出生日期|生日)\s*(?:は|[:：为為是])?|(?:出生|生)[于於])\s*"
+_BIRTH_SUFFIX = r"\s*(?:出生(?![于於在地])|生まれ|生(?![于於活まれ地年誕诞下]))"
+_BIRTH_DASH = r"\s*[-–—―~〜～−]+(?=\s*[）)、，,;；。]|\s*$)"
+# 开头一句里单独列出的: 括号里、逗号分号后或段首; 要带「生日」字样、「出生 / 生まれ」或表示在世的破折号
+_LISTED_BIRTH = re.compile(
+    rf"(?:\s*[、，,；;]\s*|(?<=[（(])|^)[她他]?(?P<label>{_BIRTH_LABEL})?{_ANY_DATE}"
+    rf"(?P<suffix>{_BIRTH_SUFFIX})?(?P<dash>{_BIRTH_DASH})?(?=\s*[）)、，,；;。]|\s*$)",
+    re.MULTILINE,
+)
+_LINE_BIRTH = re.compile(rf"[\s　]*[她他]?(?P<label>{_BIRTH_LABEL})?{_ANY_DATE}(?P<suffix>{_BIRTH_SUFFIX})?[\s　]*")
+_NOT_HER_BIRTHDAY = re.compile(
+    r"記載|记载|出典|実際|其实|实际|発表|公布|名義|名义|となって|としていた|当時|当时|訂正|更正"
+)
+"""开头一句自己在解释日期来历的 (旧名时期的资料、各处记载不一) 不动."""
+_SEGMENT = re.compile(r"[^。\n]*(?:。|\n+|$)")
+
+
+def drop_other_birthday(text: str | None, adopted: str | None) -> str | None:
+    """简介里写的完整生日与采用的完整生日 ``adopted`` 矛盾时去掉那个日期 (用户 2026-12-28 同意); 只有年份、年月的不动.
+
+    只认说本人生日的写法: 开头一句里单独列出的, 与单独成句 / 成行的「生年月日: …」「…生まれ」. 正文叙述里的日期不动
+    (旧名时期自报的生日、宠物的生日、出道日)."""
+    ours = _FULL.fullmatch((adopted or "").strip())
+    if not text or ours is None or "00" in ours.groups()[1:]:
+        return text
+    mine = tuple(int(g) for g in ours.groups())
+
+    def other(found: re.Match[str]) -> bool:
+        return (int(found["y"]), int(found["m"]), int(found["d"])) != mine
+
+    def listed(found: re.Match[str]) -> str:
+        marked = found["label"] or found["suffix"] or found["dash"]
+        return "" if marked and other(found) else found[0]
+
+    segments = _SEGMENT.findall(text)
+    for index, segment in enumerate(segments):
+        body = segment.rstrip("。\n")
+        alone = _LINE_BIRTH.fullmatch(body)
+        if alone and (alone["label"] or alone["suffix"]) and other(alone):
+            segments[index] = ""
+    if segments and segments[0] and not _NOT_HER_BIRTHDAY.search(segments[0]):
+        segments[0] = _LISTED_BIRTH.sub(listed, segments[0])
+    out = "".join(segments)
+    if out == text:
+        return text
+    out = re.sub(r"([（(])\s*[、，,；;]\s*", r"\1", out)
+    out = re.sub(r"\s*[、，,；;]\s*([）)])", r"\1", out)
+    out = re.sub(r"\s*[（(]\s*[）)]", "", out)
+    out = re.sub(r"(^|\n)\s*[、，,；;。]\s*", r"\1", out)
+    return re.sub(r"\n{3,}", "\n\n", out).strip() or None

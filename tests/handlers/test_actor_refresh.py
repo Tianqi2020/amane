@@ -54,7 +54,7 @@ def hot() -> HotSettings:
 
 def _profile(overview: str = "bio", aliases: list[str] | None = None) -> ActorMetadata:
     return ActorMetadata(
-        name="Alice", overview=overview, birthday="1990-01-01", aliases=aliases or ["ありす"], fetched_at="2026-01-01"
+        name="Alice", overview=overview, birthday="1990-03-01", aliases=aliases or ["ありす"], fetched_at="2026-01-01"
     )
 
 
@@ -203,7 +203,7 @@ async def test_taken_down_site_keeps_last_version(repo: Repository, hot: HotSett
     after = await repo.get_actor(actor_id)
     assert after is not None
     assert after.overview == "bio"
-    assert after.birthday == "1990-01-01"
+    assert after.birthday == "1990-03-01"
     assert after.image_urls == ["https://img.example/b.jpg"]
     kept = {k: v for k, v in after.raw["minnano"].items() if k != "_stale"}
     assert kept == {k: v for k, v in before.raw["minnano"].items() if k != "_stale"}

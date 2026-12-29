@@ -44,6 +44,7 @@ from ..forum.plan import (
     next_after_search,
 )
 from ..forum.target import library_meets_target, links_meet_target
+from .prescrape import queue_prescrape
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -120,7 +121,10 @@ class DownloadService:
 
     # --- 加入 ---
 
-    async def add(self, numbers: Iterable[str], source: str = "series") -> list[ActionResult]:
+    async def add(
+        self, numbers: Iterable[str], source: str = "series", *, jl_override: str | None = None
+    ) -> list[ActionResult]:
+        """``jl_override``: 本来要排「写想要」(``pending_add``) 时改记成这个状态 (账号上本来就想要, 或这次不写账号)."""
         keys = list(dict.fromkeys(number_key(n) for n in numbers if n.strip()))
         if not keys:
             return []
@@ -139,6 +143,8 @@ class DownloadService:
                 continue
             kind = KIND_REDOWNLOAD if info is not None and info.discarded else KIND_DOWNLOAD
             new_state = jl_state_on_add(old.jl_state if old is not None else JL_NONE)
+            if jl_override is not None and new_state == JL_PENDING_ADD:
+                new_state = jl_override
             row = DownloadRow(
                 number=key,
                 kind=kind,
@@ -154,6 +160,8 @@ class DownloadService:
             await self._repo.download_save(row, now)
             logger.info("download added", number=key, kind=kind, source=source, jl_state=row.jl_state)
             out.append(ActionResult(key, ADDED))
+        # 想要的片预先刮削 (只有资料, 不写 NFO)
+        await queue_prescrape(self._repo, [r.number for r in out if r.result == ADDED])
         return out
 
     # --- 取消 ---

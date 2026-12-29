@@ -181,6 +181,11 @@ _PARAGRAPH = "これは別の来源の紹介文です。" * 8
         (_CHAIN_ONLY + "\n事務所を移籍して活動を続けている。", False),
         ("アイドルグループの元メンバー。", False),
         ("身長は高い。趣味は料理。特技は水泳。", False),
+        ("2024年2月配信開始作品でDAHLIA専属AV復活", True),  # 名词结尾的标题行
+        ("2019年にAVデビューした", False),
+        ("SODデビュー", True),
+        ("緒方みずき", True),
+        ("誕生日：５月３０日", True),
     ],
 )
 def test_thin_overview(text: str | None, thin: bool) -> None:
@@ -191,7 +196,10 @@ def test_thin_overview(text: str | None, thin: bool) -> None:
     ("minnano", "other", "expected"),
     [
         (_CHAIN_ONLY, _PARAGRAPH, _PARAGRAPH),  # 让给有成段内容的
-        (_CHAIN_ONLY, "短い紹介。", _CHAIN_ONLY),  # 下一个也不成段
+        (_CHAIN_ONLY, "短い紹介。", "短い紹介。"),  # 短的也算有内容
+        ("SODデビュー", "及川莉央は、日本のAV女優。", "及川莉央は、日本のAV女優。"),
+        ("緒方みずき", "あずま鈴は、日本のAV女優。\n\nサイズ：T:157", "あずま鈴は、日本のAV女優。\n\nサイズ：T:157"),
+        ("2024年2月配信開始作品でDAHLIA専属AV復活", _PARAGRAPH, _PARAGRAPH),
         (_CHAIN_ONLY, None, _CHAIN_ONLY),
         ("2015年にAVデビュー。", _PARAGRAPH, "2015年にAVデビュー。"),
     ],

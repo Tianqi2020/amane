@@ -8,3 +8,5 @@ class FacetCoverResponse(BaseModel):
     metadata_id: int
     number: str
     poster_url: str
+    #: 只有系列且凑得齐 4 部时非空: 最新 4 部的海报, 新的在前, 页面按设置拼成 2x2.
+    mosaic_urls: list[str] = []

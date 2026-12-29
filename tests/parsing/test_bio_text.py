@@ -6,7 +6,13 @@ import pytest
 
 from amane.db.actor_overview import text_language
 from amane.lineage.translation_link import carried_by, successor_row
-from amane.parsing.bio_text import drop_conflicting_date, intro_tagline, not_intro_tagline, strip_page_markup
+from amane.parsing.bio_text import (
+    drop_conflicting_date,
+    drop_other_birthday,
+    intro_tagline,
+    not_intro_tagline,
+    strip_page_markup,
+)
 from amane.utils.text import strip_promo_boilerplate
 
 
@@ -107,3 +113,27 @@ def test_truncated_style_rule_at_the_end_is_removed() -> None:
 )
 def test_a_name_or_a_year_in_the_tagline_is_told_apart_from_an_introduction(value: str | None, dropped: bool) -> None:
     assert not_intro_tagline(value) is dropped
+
+
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        ("樱美雪（日语：櫻美雪，1992年10月1日—），日本AV女优。", "樱美雪（日语：櫻美雪），日本AV女优。"),
+        ("白花暖，出生于2002-03-18，她是一名女优。", "白花暖，她是一名女优。"),
+        ("介绍。\n\n生日： 2000年12月25日\n\n星座： 摩羯座", "介绍。\n\n星座： 摩羯座"),
+        ("改名した。1986年4月19日生まれ。東京都出身。", "改名した。東京都出身。"),
+        ("樱美雪（1991年12月1日—），日本AV女优。", None),  # 一样的不动
+        ("樱美雪（1992年10月—），日本AV女优。", None),  # 只有年月
+        ("2017年11月1日宣布引退。", None),  # 不是生日
+        ("她养了一只狗。\n她有一只叫“ラム”（2010年1月20日生）的狗。", None),  # 正文叙述
+        ("事務所発表の誕生日は1993年6月10日であるが、実際は違う。", None),
+    ],
+)
+def test_drop_other_birthday(text: str, shown: str | None) -> None:
+    assert drop_other_birthday(text, "1991-12-01") == (text if shown is None else shown)
+
+
+def test_drop_other_birthday_needs_full_adopted_date() -> None:
+    text = "樱美雪（1992年10月1日—），日本AV女优。"
+    assert drop_other_birthday(text, "1991-00-00") == text
+    assert drop_other_birthday(text, None) == text

@@ -849,3 +849,22 @@ async def test_discarded_works_are_flagged_and_filterable(client: AsyncClient, r
     assert [(w["number"], w["discarded"]) for w in only["works"]] == [("A-2", True)]
     assert "A-2" not in {w["number"] for w in rest["works"]} and len(rest["works"]) == len(before["works"]) - 1
     assert only["counts"] == before["counts"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_series_totals_and_latest_covers(client: AsyncClient, repo: Repository) -> None:
+    series_id, unresolved_id = await _seed(repo)
+
+    [item] = (await client.get("series-catalogs")).json()["items"]
+    assert [(c["number"], c["library_cover_url"]) for c in item["latest_covers"]] == [
+        ("A-1", "/api/resources/a1-thumb.jpg")
+    ]
+    facets = {f["id"]: f["series_total"] for f in (await client.get("facets/series")).json()["items"]}
+    assert facets == {series_id: item["counts"]["total"], unresolved_id: None}
+    single = (await client.get(f"facets/series/{series_id}")).json()
+    assert single["series_total"] == item["counts"]["total"]
+    shelf = (await client.get("series-shelf")).json()["items"]
+    assert {r["id"]: r["total_works"] for r in shelf} == facets
+    owned = item["counts"]["owned"]
+    assert single["series_owned"] == owned and single["series_owned"] <= single["series_total"]
+    assert {r["id"]: r["owned_works"] for r in shelf} == {series_id: owned, unresolved_id: None}

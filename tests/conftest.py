@@ -66,6 +66,21 @@ def _no_real_recycle_bin(monkeypatch: pytest.MonkeyPatch) -> None:  # (fork)
     monkeypatch.setattr("amane.undo.recycle._system_trash", lambda path: False)
 
 
+def _skip_fsync(fd: int) -> None:
+    os.fstat(fd)  # 句柄无效 (已关闭、不是文件) 照样报错, 只是不刷盘
+
+
+@pytest.fixture(autouse=True)
+def _no_real_fsync(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:  # (fork)
+    """测试里的文件可丢弃: ``os.fsync`` 不真的刷盘, 与下面测试库的 ``PRAGMA synchronous=OFF`` 同理 (生产照常刷盘).
+
+    Windows CI 的盘上一次 fsync 要几十毫秒, 备份类用例 (每步都先落盘再改名) 因此比 Linux 慢十倍.
+    要测真实刷盘行为的 (如 Windows 上只读句柄不能 fsync) 用 ``@pytest.mark.real_fsync`` 标出; 要测「调没调」的自己再换.
+    """
+    if request.node.get_closest_marker("real_fsync") is None:
+        monkeypatch.setattr(os, "fsync", _skip_fsync)
+
+
 @pytest.fixture(autouse=True)
 def _structlog_without_logger_cache(monkeypatch: pytest.MonkeyPatch) -> None:  # (fork)
     """测试里 structlog 一律不缓存 logger.

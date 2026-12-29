@@ -258,3 +258,43 @@ async def test_load_table_respects_detect_switch_manual_and_refresh(repo: Reposi
     assert (await load_placeholder_table(repo, on, now=datetime.now(UTC) + timedelta(days=30))).demote(
         "x", "1990-05-05"
     ) == "1990-05-05"
+
+
+@pytest.mark.parametrize(
+    ("given", "winner"),
+    [
+        ({"tmdb": "1995-01-01"}, "1995-00-00"),  # 单一来源的 1 月 1 日只算到年份
+        ({"tmdb": "1995-01-01", "wikipedia": "1995-01-01"}, "1995-00-00"),  # 同一来源组不算第二个来源
+        ({"tmdb": "1995-01-01", "av_league": "1995-01-01"}, "1995-01-01"),
+        ({"tmdb": "1995-01-01", "av_league": "1996-05-06"}, "1996-05-06"),
+        ({"tmdb": "1995-03-01"}, "1995-03-01"),
+        ({"minnano": "1971-01-01", "javdatabase": "1970-12-31"}, "1971-00-00"),  # 常早一天的站写的前一天
+    ],
+)
+def test_lone_new_year_is_not_a_full_date(given: dict[str, str], winner: str | None) -> None:
+    results: dict[str, ActorMetadata | None] = {site: _m(value, "演员木") for site, value in given.items()}
+    res = resolve_site_results(results, {}, display_name="演员木", order=list(given), tiers=DEFAULT_BIRTHDAY_TIERS)
+    vote = res.votes.get("birthday")
+    assert (vote.winner if vote else None) == winner
+    assert {site: meta.birthday for site, meta in res.kept.items()} == given  # 站点原始结果不改
+
+
+@pytest.mark.parametrize(
+    ("sites", "review"),
+    [
+        (("minnano", "av_league"), False),  # 两个高档来源
+        (("minnano", "stashdb"), True),  # 低档的不算第二个
+        (("stashdb", "javdb"), True),
+    ],
+)
+def test_low_tier_is_not_a_second_source_for_a_far_new_birthday(sites: tuple[str, str], review: bool) -> None:
+    vote = vote_fields(
+        {site: _m("1995-03-03") for site in sites},
+        dict.fromkeys(sites, Evidence.NONE),
+        order=list(sites),
+        fields=["birthday"],
+        stored={"birthday": LibraryValue("1990-05-06", "javbus")},
+        tiers=DEFAULT_BIRTHDAY_TIERS,
+    )["birthday"]
+    assert vote.single_source is review
+    assert vote.winner == (None if review else "1995-03-03")

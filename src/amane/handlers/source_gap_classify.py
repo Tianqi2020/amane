@@ -1,5 +1,6 @@
 """(fork) 一部片的每个资料项是不是「暂时找不到 (无源)」的判定 (纯函数, 不读库; 业务见 ``handlers/source_gaps.py``).
 
+简介例外: 取自旧 NFO 的 (``plot_from_nfo``) 在这里仍按缺判 (完整度照旧算「有」), 好让能给简介的站照常补问.
 每个候选站对这一项的结果从库里现有记录现算 (``raw`` 快照、来源库的答复 / 出错记录、``online_checks``、``rescue_failures``);
 图片与预告另看地址自己的下载记录. 汇总顺序 (先中先停): 有 → 暂时失败 → 还没问完 → 暂时找不到 (问全了 / 没问全).
 不问任何站.
@@ -26,7 +27,7 @@ from ..db.completeness import (
     snapshots_lack,
 )
 from ..db.repos.rescue_failures import NO_REQUEST_REASONS
-from ..enums import CompletenessItem
+from ..enums import CompletenessItem, MetadataField, SiteName
 from ..media.archive_still import archive_key
 from ..media.trailer_fallback import ARCHIVE_FALLBACK, archive_originals
 from ..parsing import ContentType
@@ -113,6 +114,8 @@ class ItemGap:
     resources: list[tuple[str, str]] = field(default_factory=list)
     """``(资源兜底名, ok / dead / transient / unasked)``."""
     considered: list[list[str]] = field(default_factory=list)
+    nfo_fallback: bool = False
+    """这一项现在的值取自旧 NFO (``plot_from_nfo``): 补问不会问它 (完整度是「有」), 没问过的站只能由再试排."""
 
     @property
     def unasked(self) -> list[str]:
@@ -132,6 +135,8 @@ class FilmFacts:
     placeholders: Collection[str] = ()
     check: OnlineCheck | None = None
     rescue: Mapping[str, RescueFailure] = field(default_factory=dict)
+    mgs_archive: bool = False
+    """这部片现在是否满足引擎请 ``wayback_mgstage`` 的条件 (``rescue.runtime_unmatched``); 不满足时引擎一定跳过它, 不列为候选."""
 
 
 def _when(value: str | None) -> datetime | None:
@@ -303,6 +308,18 @@ def site_version(site: str, now: datetime) -> str:
     return moment.isoformat() if datetime.min.replace(tzinfo=UTC) < moment <= now else ""
 
 
+def plot_from_nfo(meta: Metadata) -> bool:
+    """简介取自旧 NFO: 网上一个值都没给时的兜底, 网上一给值就换 (清单 A-16 / A-17), 所以网上的仍当缺."""
+    return str((meta.field_sources or {}).get(str(MetadataField.PLOT), "")).startswith(str(SiteName.LOCAL_NFO))
+
+
+def _given_online(meta: Metadata, item: CompletenessItem) -> bool:
+    return any(
+        base_site(key) != str(SiteName.LOCAL_NFO) and isinstance(snap, dict) and item in snapshot_items(snap)
+        for key, snap in current_sources(meta.raw or {}).items()
+    )
+
+
 def classify(
     facts: FilmFacts,
     hot: HotSettings,
@@ -320,7 +337,9 @@ def classify(
     for item in items if items is not None else managed_items(hot.completeness.required):
         if item not in ITEM_FIELDS or ITEM_FIELDS[item] in meta.locked_fields:
             continue
-        if states[item] is CompletenessState.PRESENT:
+        present = states[item] is CompletenessState.PRESENT
+        nfo_fallback = present and item is CompletenessItem.PLOT and plot_from_nfo(meta)
+        if present and not nfo_fallback:
             out[item] = ItemGap(item, PRESENT)
             continue
         own = (
@@ -331,6 +350,8 @@ def classify(
             for u in wanted_urls(meta, [item])
         }
         candidates = sorted(sites_for(hot, ContentType(meta.content_type), [item], meta.number))
+        if not facts.mgs_archive:
+            candidates = [site for site in candidates if site != SiteName.WAYBACK_MGSTAGE]
         # 给过地址的站即使现在不算候选也列出 (兜底站给的预告等)
         givers = sorted(
             {
@@ -340,7 +361,7 @@ def classify(
             }
             - set(candidates)
         )
-        gap = ItemGap(item, NOSOURCE)
+        gap = ItemGap(item, NOSOURCE, nfo_fallback=nfo_fallback)
         gap.urls = [urls[u] for u in own]
         gap.sites = [_site_result(facts, site, item, urls) for site in (*candidates, *givers)]
         for name, _version in RESOURCE_FALLBACKS.get(item, ()):
@@ -362,7 +383,7 @@ def classify(
             if any(r.state in ("untried", "ok") for r in gap.urls):
                 gap.state = PENDING
                 continue
-        elif not snapshots_lack(meta.raw, item):
+        elif (_given_online(meta, item)) if nfo_fallback else not snapshots_lack(meta.raw, item):
             gap.state = UNADOPTED if current_sources(meta.raw or {}) else PENDING
             continue
         else:
@@ -372,7 +393,9 @@ def classify(
         elif gap.unasked:
             asking = item in required or (backfill and item in OPTIONAL_ITEMS)
             unasked_sites = any(s.outcome == "not_asked" for s in gap.sites)
-            gap.state = PENDING if gap.kind == "no_url" and unasked_sites and asking else PARTIAL
+            # 旧 NFO 兜底的项补问不会问 (完整度是「有」), 不能记成「还没问完」
+            pending = gap.kind == "no_url" and unasked_sites and asking and not nfo_fallback
+            gap.state = PENDING if pending else PARTIAL
         else:
             gap.state = NOSOURCE
     return out

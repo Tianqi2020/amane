@@ -46,6 +46,7 @@ SITES: dict[tuple[str, str], tuple[int, str]] = {
     ("db/repos/actor_unmerge.py", "_move_film"): (1, OTHER),
     ("db/repos/actor_unmerge.py", "revert_relink_in_session"): (1, OTHER),
     ("db/repos/agent.py", "delete_agent_session"): (2, OTHER),
+    ("db/repos/javlibrary_diff.py", "watch_marks_set_emby"): (1, OTHER),
     ("db/repos/agent.py", "delete_saved_queries"): (1, OTHER),
     ("db/repos/cloud115.py", "cloud115_drop_dir"): (1, OTHER),
     ("db/repos/cloud115.py", "cloud115_drop_op"): (1, OTHER),

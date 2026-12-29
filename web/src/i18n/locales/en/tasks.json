@@ -144,7 +144,7 @@
     "performer_flag_recompute": "Recompute performer flags",
     "compilation_sync": "Detect compilations",
     "javlibrary_sync": "Sync JavLibrary account",
-    "javlibrary_want": "Write queued downloads to JavLibrary Wanted",
+    "javlibrary_want": "Write download-list adds and removals to JavLibrary Wanted",
     "forum_search": "Forum search and download",
     "cloud115_scan": "Inventory 115 drive",
     "cloud115_apply": "Organize 115 drive",
@@ -744,7 +744,6 @@
         "too_many_failures": "Stopped: too many failures in a row",
         "params_unverified": "Stopped: write parameters not verified yet; lists were read, nothing was written",
         "write_unverified": "Stopped: the detail page showed no change after the first write",
-        "delete_spike": "Stopped: an unusually large batch of deleted films is waiting for your confirmation",
         "disabled": "Stopped: the master switch was turned off",
         "cancelled": "Cancelled",
         "unreachable": "Stopped: cannot reach the site, try again later"
@@ -752,10 +751,14 @@
       "listed": "Account: {{owned}} owned, {{watched}} watched, {{wanted}} wanted",
       "planned": "Planned: {{add}} to add, {{remove}} to remove",
       "done": "Done: {{added}} added, {{removed}} removed, {{failed}} failed",
-      "deletedPending_one": "{{count}} deleted film is waiting for your decision (Downloads › JavLibrary sync)",
-      "deletedPending_other": "{{count}} deleted films are waiting for your decision (Downloads › JavLibrary sync)",
       "wanted": "Wanted list: {{added}} new, {{removed}} dropped",
-      "failures": "Failures: {{value}}"
+      "failures": "Failures: {{value}}",
+      "emby": {
+        "ok": "Emby playback: {{watched}} watched, {{unrecognized}} items without a recognizable number, {{removed}} cleared, {{kept}} kept (item gone)",
+        "not_configured": "No media server enabled; playback history not read",
+        "auth_failed": "Emby playback not read: API key rejected",
+        "unavailable": "Emby playback not read: unreachable or incomplete"
+      }
     },
     "forumSearch": {
       "skipped": "Skipped: {{value}}",
@@ -890,7 +893,6 @@
         "too_many_failures": "Stopped: too many failures in a row",
         "params_unverified": "Stopped: write parameters not verified yet; lists were read, nothing was written",
         "write_unverified": "Stopped: the detail page showed no change after the first write",
-        "delete_spike": "Stopped: an unusually large batch of deleted films is waiting for your confirmation",
         "disabled": "Stopped: the master switch was turned off",
         "cancelled": "Cancelled",
         "unreachable": "Stopped: cannot reach the site, try again later"
@@ -980,7 +982,7 @@
       "performer_flag_recompute": "Recompute performer flags",
       "compilation_sync": "Detect compilations",
       "javlibrary_sync": "Sync JavLibrary account",
-      "javlibrary_want": "Write queued downloads to JavLibrary Wanted",
+      "javlibrary_want": "Write download-list adds and removals to JavLibrary Wanted",
       "forum_search": "Forum search and download",
       "cloud115_scan": "Inventory 115 drive",
       "cloud115_apply": "Organize 115 drive",

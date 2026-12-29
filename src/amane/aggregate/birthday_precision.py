@@ -23,10 +23,12 @@ from __future__ import annotations
 
 import calendar
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 
 from ..utils.dates import date_precision
+from .birthday_slip import EARLY_DAY_SITES  # (fork)
 
 __all__ = [
     "KIND_DAY",
@@ -37,6 +39,8 @@ __all__ = [
     "demote_kept",
     "demote_value",
     "detect_placeholders",
+    "lone_new_year",
+    "new_year_reduced",
     "table_from_entries",
 ]
 
@@ -119,6 +123,32 @@ def demote_kept(table: PlaceholderTable, value: str, given: Mapping[str, str | N
     sites = [site for site, birthday in given.items() if birthday == value] or [origin_site]
     reduced = {demote_value(table, site, value) or value for site in sites}
     return value if value in reduced else min(reduced)
+
+
+def lone_new_year(birthdays: Mapping[str, str | None], group_of: Callable[[str], str]) -> dict[str, str]:
+    """(fork, 要求清单 B-11 / R-01) 只有一个独立来源写的 ``YYYY-01-01``: 站点 -> 该值.
+
+    1 月 1 日是只知道年份时的占位写法, 样本小的站靠按站统计判不出来 (tmdb). 单一来源允许采用的前提是不是占位, 所以它单独写着时
+    只算到年份 (``new_year_reduced``); 另一个独立来源写着同一天时照常. 常早一天的站 (``EARLY_DAY_SITES``) 写的它前一天是同一个占位."""
+    groups: dict[str, set[str]] = defaultdict(set)
+    for site, value in birthdays.items():
+        if value and date_precision(value) == "day" and value[5:10] == "01-01":
+            groups[value].add(group_of(site))
+    lone = {site: value for site, value in birthdays.items() if value and len(groups.get(value, ())) == 1}
+    eves = {(date.fromisoformat(value) - timedelta(days=1)).isoformat() for value in lone.values()}
+    for eve in eves:
+        writers = {site for site, value in birthdays.items() if value == eve}
+        if writers <= EARLY_DAY_SITES:
+            lone |= dict.fromkeys(writers, eve)
+    return lone
+
+
+def new_year_reduced(value: str) -> str:
+    """(fork) ``lone_new_year`` 判出的值降到只有年份; 早一天的写法 (12-31) 取它后一天的年份."""
+    day = date.fromisoformat(value)
+    if (day.month, day.day) != (1, 1):
+        day += timedelta(days=1)
+    return f"{day.year:04d}-00-00"
 
 
 def _expected_md_share(month_day: str) -> float:

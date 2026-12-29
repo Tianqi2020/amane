@@ -414,7 +414,10 @@ export const SETTINGS_LAYOUT = [
           { section: "library_defaults" },
         ],
       },
-      { id: "media_server", blocks: [{ section: "media_server", fields: ["carry_bif"] }] },
+      {
+        id: "media_server",
+        blocks: [{ section: "media_server", fields: ["carry_bif", "playback_page_size"] }],
+      },
       {
         id: "cleanup",
         blocks: [

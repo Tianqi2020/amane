@@ -7,7 +7,7 @@ from sqlalchemy import create_engine, inspect
 
 from tests.helpers import alembic_config
 
-_BEFORE, _AFTER = "b7c3a91f5d20", "a5e0c7b93d14"
+_BEFORE, _AFTER = "a4d1c7e9b260", "a5e0c7b93d14"
 
 
 def test_upgrade_adds_the_column_and_downgrade_removes_it(tmp_path: Path) -> None:

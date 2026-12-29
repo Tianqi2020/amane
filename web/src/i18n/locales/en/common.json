@@ -46,7 +46,12 @@
   "fanartThumb": "Fanart {{index}}",
   "lightbox": {
     "actualSize": "Actual size",
-    "fitWindow": "Fit to window"
+    "fitWindow": "Fit to window",
+    "prevStill": "Previous still",
+    "nextStill": "Next still",
+    "prevWork": "Previous title",
+    "nextWork": "Next title",
+    "position": "{{index}} of {{total}}"
   },
   "copyName": "{{name}} (copy)",
   "status": {

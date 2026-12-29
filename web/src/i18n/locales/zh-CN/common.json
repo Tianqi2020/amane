@@ -46,7 +46,12 @@
   "fanartThumb": "剧照 {{index}}",
   "lightbox": {
     "actualSize": "原尺寸",
-    "fitWindow": "适应窗口"
+    "fitWindow": "适应窗口",
+    "prevStill": "上一张剧照",
+    "nextStill": "下一张剧照",
+    "prevWork": "上一部作品",
+    "nextWork": "下一部作品",
+    "position": "第 {{index}} / 共 {{total}} 张"
   },
   "copyName": "{{name}}（副本）",
   "status": {

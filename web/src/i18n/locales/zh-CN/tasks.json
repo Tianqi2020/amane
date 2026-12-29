@@ -125,7 +125,7 @@
     "performer_flag_recompute": "重算变性/伪娘类演员标记",
     "compilation_sync": "识别合集",
     "javlibrary_sync": "同步 JavLibrary 账号",
-    "javlibrary_want": "把加入下载的片写进 JavLibrary「我想要」",
+    "javlibrary_want": "把下载列表的加进与撤掉写到 JavLibrary「我想要」",
     "forum_search": "论坛搜索与下载",
     "cloud115_scan": "盘点 115 网盘",
     "cloud115_apply": "整理 115 网盘",
@@ -674,7 +674,6 @@
         "too_many_failures": "已停止: 连续失败太多",
         "params_unverified": "已停止: 写接口参数待实测核对, 只读了清单、没有写入",
         "write_unverified": "已停止: 写入后重开详情页核对, 按钮没变",
-        "delete_spike": "已停止: 要撤的「删掉的片」数量异常, 等你确认",
         "disabled": "已停止: 总开关被关掉",
         "cancelled": "已取消",
         "unreachable": "已停止: 连不上站点, 稍后重试"
@@ -682,9 +681,14 @@
       "listed": "账号现状: 已拥有 {{owned}}, 看过了 {{watched}}, 想要 {{wanted}}",
       "planned": "计划: 要加 {{add}}, 要撤 {{remove}}",
       "done": "完成: 加 {{added}}, 撤 {{removed}}, 失败 {{failed}}",
-      "deletedPending": "有 {{count}} 部删掉的片待你决定 (下载 › JavLibrary 同步)",
       "wanted": "想要清单: 新增 {{added}}, 移除 {{removed}}",
-      "failures": "失败: {{value}}"
+      "failures": "失败: {{value}}",
+      "emby": {
+        "ok": "Emby 播放记录: {{watched}} 部看过, {{unrecognized}} 个条目认不出番号, 清掉 {{removed}} 部, 条目不在而保留 {{kept}} 部",
+        "not_configured": "没有启用媒体服务器, 没读播放记录",
+        "auth_failed": "没读到 Emby 播放记录: 密钥被拒绝",
+        "unavailable": "没读到 Emby 播放记录: 连不上或读不全"
+      }
     },
     "forumSearch": {
       "skipped": "已跳过: {{value}}",
@@ -815,7 +819,6 @@
         "too_many_failures": "已停止: 连续失败太多",
         "params_unverified": "已停止: 写接口参数待实测核对, 只读了清单、没有写入",
         "write_unverified": "已停止: 写入后重开详情页核对, 按钮没变",
-        "delete_spike": "已停止: 要撤的「删掉的片」数量异常, 等你确认",
         "disabled": "已停止: 总开关被关掉",
         "cancelled": "已取消",
         "unreachable": "已停止: 连不上站点, 稍后重试"
@@ -899,7 +902,7 @@
       "performer_flag_recompute": "重算变性/伪娘类演员标记",
       "compilation_sync": "识别合集",
       "javlibrary_sync": "同步 JavLibrary 账号",
-      "javlibrary_want": "把加入下载的片写进 JavLibrary「我想要」",
+      "javlibrary_want": "把下载列表的加进与撤掉写到 JavLibrary「我想要」",
       "forum_search": "论坛搜索与下载",
       "cloud115_scan": "盘点 115 网盘",
       "cloud115_apply": "整理 115 网盘",

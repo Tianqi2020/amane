@@ -134,6 +134,7 @@ asyncio_mode = "strict"
 # 单个测试超过 10 分钟时打印所有线程调用栈 (不中止), 卡死时能看出是哪个测试、停在哪一行.
 faulthandler_timeout = 600
 markers = [
+    "real_fsync: 用真实的 os.fsync (默认测试里 fsync 不刷盘, 见 tests/conftest.py)",
     "placeholder_size: 测试按真实设置判「疑似占位图」的大小规则 (默认测试里这条被关掉, 见 tests/conftest.py)",
 ]
 

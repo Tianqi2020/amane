@@ -121,6 +121,7 @@ from ..support.performer_flag import flag_info  # (fork)
 from ..support.search_text import SearchText
 from ..support.site_dedupe import recent_ok_indexes
 from ..support.undo_header import offer_undo
+from ..support.wanted import wanted_and_owned, wanted_id_subquery
 from .saved_queries import resolve_saved_query_id_subquery
 
 if TYPE_CHECKING:
@@ -142,6 +143,8 @@ async def build_metadata_responses(
     flags = await repo.movie_performer_flags([m.id for m in items if m.id is not None])  # (fork)
     badges = await compilation_badges(repo, items)  # (fork)
     obtained = await _ObtainedImages.load(repo, config, items)  # (fork)
+    with_video = {mid for mid, summary in summaries.items() if summary.file_count}  # (fork)
+    wanted, owned = await wanted_and_owned(repo, items, with_video)  # (fork)
     responses: list[MetadataListItem] = []
     for m in items:
         summary = summaries.get(m.id) if m.id is not None else None
@@ -149,6 +152,8 @@ async def build_metadata_responses(
         response = to_resp(MetadataListItem, m).model_copy(
             update={
                 "is_favorite": m.id is not None and m.id in favorites,
+                "is_wanted": m.id in wanted,  # (fork)
+                "is_owned": m.id in owned,  # (fork)
                 "missing": missing,
                 "missing_source_none": missing_source_none,
                 "actors_unknown": actors_unknown(m),  # (fork)
@@ -267,6 +272,8 @@ async def list_metadata(
         id_subquery_sql = intersect_id_subqueries(
             id_subquery_sql, await favorite_id_subquery(repo, config.hot, "metadata")
         )
+    if filters.wanted:  # (fork) 只看想要
+        id_subquery_sql = intersect_id_subqueries(id_subquery_sql, await wanted_id_subquery(repo))
     if semantic_query is not None:
         return await _semantic_list(
             runtime=runtime,
@@ -611,6 +618,7 @@ async def get_metadata(
     missing, missing_source_none = _completeness_marks(metadata, required, obtained)
     unknown = actors_unknown(metadata)  # (fork)
     facts = await load_file_facts(repo, metadata_id)  # (fork)
+    wanted, owned = await wanted_and_owned(repo, [metadata], {metadata_id} if files else set())  # (fork)
     return MetadataDetailResponse(
         edition_gap_minutes=unmatched_minutes(
             usable_snapshots(metadata.raw or {}),
@@ -638,6 +646,8 @@ async def get_metadata(
                     summarize_file_phases((file_phase_of(f) for f in files), metadata.content_type)
                 ),
                 "is_favorite": metadata_id in favorites,
+                "is_wanted": metadata_id in wanted,  # (fork)
+                "is_owned": metadata_id in owned,  # (fork)
                 "performer_flag": await _performer_flag_of(repo, metadata_id),  # (fork)
                 "compilation": (await compilation_badges(repo, [metadata])).get(metadata_id),  # (fork)
             }

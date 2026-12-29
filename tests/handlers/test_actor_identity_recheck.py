@@ -152,14 +152,14 @@ async def test_film_side_evidence_confirms_a_page_whose_list_does_not_overlap(re
     """库里挂着元木小夜的影片, 网上来源的出演名单写的是有本紗世: 页面主名对上, 就算作品佐证 (作品表不重合也行)."""
     cast = _cast_apart("有本紗世")
     actor_id = await _actor(repo, "元木小夜", "HUNT-783", gender=ActorGender.FEMALE, raw=cast)
-    page = ActorMetadata(name="有本紗世", film_numbers=["ZZZ-001", "ZZZ-002"], birthday="1990-01-01")
+    page = ActorMetadata(name="有本紗世", film_numbers=["ZZZ-001", "ZZZ-002"], birthday="1990-03-01")
     factory = _Factory({"minnano": _Crawler(page)})
     await _run(repo, factory, _hot(SiteName.MINNANO), ActorScrapePayload(actor_id=actor_id, use_cache=set()))
     [record] = await repo.list_actor_identity_records(actor_id)
     assert record.status == "accepted" and record.evidence == "confirmed"
     assert record.detail["cast_matched_numbers"] == ["hunt783"]
     actor = await repo.get_actor(actor_id)
-    assert actor is not None and actor.birthday == "1990-01-01"
+    assert actor is not None and actor.birthday == "1990-03-01"
 
 
 async def test_page_name_that_is_another_actor_goes_to_merge_review(repo: Repository) -> None:

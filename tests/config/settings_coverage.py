@@ -281,6 +281,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "scraping.site_config.*.merge_variant_stills": (  # (fork) 上游 PR #921
         "tests/crawlers/test_dmm_variant_stills.py::test_fetch_appends_each_volume_cover_and_stills_after_the_main_stills",
     ),
+    "scraping.site_config.*.search_miss_cid_probes": (  # (fork)
+        "tests/crawlers/test_dmm.py::test_search_miss_probes_are_limited_by_the_site_setting",
+    ),
     # --- 代理池 (fork) ---
     "network.proxy_exits.*.url": (
         f"{_PROXY_POOL}::TestWebClientIntegration::test_pool_replaces_site_proxy_and_use_proxy_false_bypasses_it",
@@ -379,6 +382,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_ACTOR_SCRAPE}::test_actor_scrape_skips_push_when_unconfigured",
     ),
     "media_server.carry_bif": (f"{_FILE_OPS}::test_bif_follows_video",),
+    "media_server.playback_page_size": ("tests/media_server/test_client.py::test_playback_page_size_setting",),
     # --- NFO ---
     "nfo.tags.*.element": (f"{_NFO_WRITE}::test_write_nfo_tag_category_by_element",),
     "nfo.write_set": (
@@ -478,9 +482,6 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/javlibrary_sync/test_auto_handler.py::test_handler_disabled_does_nothing",
         "tests/javlibrary_sync/test_auto_handler.py::test_tick_disabled_never_queues_and_cron_change_recomputes",
         "tests/api/test_javlibrary_sync.py::test_run_refused_while_disabled",
-    ),
-    "javlibrary_sync.include_deleted": (
-        "tests/javlibrary_sync/test_executor.py::test_deleted_films_follow_the_setting",
     ),
     "javlibrary_sync.interval_min_s": (
         "tests/javlibrary_sync/test_executor.py::test_intervals_between_films_and_between_list_pages",
@@ -1069,6 +1070,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
 }
 
 EXEMPT: dict[str, str] = {
+    "javlibrary_sync.include_deleted": "已停用 (界面隐藏), 只为读旧配置; 没有读取点.",
     "actor_scraping.dmm_affiliate_api_id": "(预留) DMM アフィリエイト API 的 api_id: 目前官方出演名单走免登录的 GraphQL, 没有读取它的代码分支; 以后接 ItemList / ActressSearch 时再补行为测试.",
     "actor_scraping.dmm_affiliate_id": "(预留) DMM アフィリエイト API 的 affiliate_id: 同上, 目前没有读取它的代码分支.",
     "scraping.content_routes_seen": "内部记录 (界面隐藏): 用户见过的默认影片来源, 只决定新增默认站是否并入已落盘的 content_routes; 行为见 tests/config/test_new_default_merge.py.",
@@ -1086,6 +1088,7 @@ EXEMPT: dict[str, str] = {
     "ui.hidden_features": "(fork) 只由前端读取, 决定导航项与页面内入口是否显示; 后端没有按它分支的行为, 接口与页面不受影响.",
     "ui.trailer_muted": "(fork) 只由前端读取, 决定详情页的预告片点开时是否静音; 后端没有按它分支的行为.",
     "ui.cover_marks": "(fork) 只由前端读取, 决定影片、演员、作品与分类封面上每个标记的位置与样子; 校验见 tests/config/test_cover_marks_config.py, 显示见 web/src/lib/__tests__/cover-marks.test.tsx.",
+    "series_shelf.mosaic_cover": "(fork) 只由前端读取, 决定分类页与系列补全的系列海报是否用最新 4 部拼 2x2; 后端总是给出这 4 张, 没有按它分支的行为.",
     "series_shelf.edge_hover_flip": "(fork) 只由前端读取, 决定片库「系列」页签停在一行两端那部影片上是否自动翻; 后端没有按它分支的行为.",
     "series_shelf.edge_hover_seconds": "(fork) 只由前端读取, 是上一项开启后停多久才开始自动翻; 后端没有按它分支的行为.",
     "library.name": "库名称只用于显示与自动建去向库时取名, 不参与任何处理分支.",

@@ -52,3 +52,59 @@ class JavlibraryWantedEntry(SQLModel, table=True):
     first_seen_at: datetime = Field(default_factory=_utcnow)
     """首次在想要清单里看到的时间 (近似「加入时间」: 站点只给最后更新时间, 不给加入时间)."""
     last_seen_at: datetime = Field(default_factory=_utcnow)
+
+
+class JavlibraryRemoteEntry(SQLModel, table=True):
+    """账号三份清单 (已拥有 / 看过了 / 我想要) 的快照: 三份都读完后整体替换; 我们写成功后就地更新这一部."""
+
+    __tablename__ = "javlibrary_remote"  # type: ignore[assignment]
+
+    number: str = Field(primary_key=True)
+    """规范化番号 (``number_key``)."""
+    video_code: str | None = None
+    owned: bool = False
+    watched: bool = False
+    wanted: bool = False
+    first_seen_at: datetime = Field(default_factory=_utcnow)
+    last_seen_at: datetime = Field(default_factory=_utcnow)
+
+
+class JavlibraryRemoteState(SQLModel, table=True):
+    """单行: 最近一次完整读完三份清单的时间 (三份都空时快照表没有行, 靠它区分「还没读过」)."""
+
+    __tablename__ = "javlibrary_remote_state"  # type: ignore[assignment]
+
+    id: int = Field(default=1, primary_key=True)
+    read_at: datetime = Field(default_factory=_utcnow)
+
+
+class WatchMark(SQLModel, table=True):
+    """看过 (第二层数据): 每个番号一行, 两个来源可同时有. Emby 来源跟着 Emby 现状走, JavLibrary 来源只由用户的决定改."""
+
+    __tablename__ = "watch_marks"  # type: ignore[assignment]
+
+    number: str = Field(primary_key=True)
+    from_emby: bool = False
+    emby_last_played_at: datetime | None = None
+    emby_seen_at: datetime | None = None
+    """最后一次在 Emby 里见到这部条目的时间 (条目之后不在了也保留)."""
+    javlibrary_at: datetime | None = None
+    """用户在差异里选「云端同步到本地」的时间; 空 = 没有 JavLibrary 来源."""
+
+
+class JavlibraryDecision(SQLModel, table=True):
+    """用户对一条差异的决定 (同步 / 忽略); 云端写入的决定排在这里等同步任务执行."""
+
+    __tablename__ = "javlibrary_decisions"  # type: ignore[assignment]
+
+    id: int | None = Field(default=None, primary_key=True)
+    batch_id: str = Field(index=True)
+    number: str = Field(index=True)
+    category: str
+    action: str
+    decided_at: datetime = Field(default_factory=_utcnow)
+    status: str = Field(default="pending", index=True)
+    """``pending`` 待执行 / ``done`` / ``failed`` / ``skipped`` (忽略, 以后不再列出)."""
+    error: str | None = None
+    """失败或没写的原因类别."""
+    finished_at: datetime | None = None

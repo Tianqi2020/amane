@@ -36,6 +36,7 @@ from .rule_changes_movie import (
     MOVIE_RULES_REFETCH_DATED,
     MOVIE_RULES_REFETCH_PENDING,
     MOVIE_RULES_REFETCH_SERIES,
+    MOVIE_RULES_REFETCH_TARGETED,
     MOVIE_RULES_REFETCH_WEAK,
     MOVIE_RULES_REPARSE,
 )  # (fork) 影片规则登记数据
@@ -86,6 +87,8 @@ class RuleChange:
     """(fork) 影片登记: ``refetch`` 的对象是系列名缺第二部证据的片 (``handlers/rule_targets.series_evidence_films``)."""
     refetch_weak: bool = False
     """(fork) 影片登记: ``refetch`` 的对象是名单支持不足、没问过完整演员表来源的片 (按现行缺口条件挑)."""
+    refetch_targeted: bool = False
+    """(fork) 影片登记: ``refetch`` 的对象是 ``handlers/rule_targets.py`` 给这条登记挑中的片."""
     refetch_pending: bool = False
     """(fork) 影片登记: ``refetch`` 的对象是有待审共演、还有完整演员表来源没快照的片, 每部只问缺的站."""
     refetch_truncated: tuple[str, ...] = ()
@@ -629,6 +632,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
             refetch_weak=rule_id in MOVIE_RULES_REFETCH_WEAK,
             refetch_series=rule_id in MOVIE_RULES_REFETCH_SERIES,
             refetch_pending=rule_id in MOVIE_RULES_REFETCH_PENDING,
+            refetch_targeted=rule_id in MOVIE_RULES_REFETCH_TARGETED,
         )
         for rule_id, at, commit, title in MOVIE_RULES
     ),
@@ -648,6 +652,60 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         id="actor-bulk-cast-links",
         title="合集与大名单里只有名字没有演员链接的并列不算两人不是同一个的反证; 带链接的照常算",
         effective_at=datetime(2026, 12, 28, 20, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
+    RuleChange(
+        id="actor-overview-figures-only",
+        title="只有名字、身高三围、日期的文字不当简介",
+        effective_at=datetime(2026, 12, 28, 20, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
+    RuleChange(
+        id="actor-lone-new-year-birthday",
+        title="单一来源的 1 月 1 日生日不当完整日期",
+        effective_at=datetime(2026, 12, 28, 22, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
+    RuleChange(
+        id="actor-cast-candidates-no-nfo",
+        title="资料页的影片名单佐证不用旧 NFO",
+        effective_at=datetime(2026, 12, 28, 23, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
+    RuleChange(
+        id="actor-birthday-low-tier-second",
+        title="低档来源不算生日的第二个独立来源",
+        effective_at=datetime(2026, 12, 28, 23, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
+    RuleChange(
+        id="actor-cast-page-name-evidence",
+        title="资料页主名写在本片网上出演名单里算作品佐证",
+        effective_at=datetime(2026, 12, 29, 2, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
+    RuleChange(
+        id="actor-alias-shared-name",
+        title="别名里有本人名、另有别名与核对通过页面相同的资料页参加计票",
+        effective_at=datetime(2026, 12, 29, 9, 0, tzinfo=UTC),
         commit="",
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,

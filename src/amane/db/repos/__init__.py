@@ -50,6 +50,7 @@ from .image_reviews import (
     ImageReviewRow,
     ImageReviewsRepoMixin,
 )
+from .javlibrary_diff import DecisionRow, JavlibraryDiffRepoMixin, RemoteRow, WatchRow  # (fork)
 from .javlibrary_sync import JavlibrarySyncRepoMixin, LedgerEntry, LibrarySyncView, WantedRow  # (fork)
 from .libraries import LibrariesRepoMixin
 from .localized_names import ActorNameEvidence, LocalizedNamesRepoMixin  # (fork)
@@ -87,6 +88,7 @@ from .series_catalogs import (
     SeriesCatalogDetail,
     SeriesCatalogsRepoMixin,
     SeriesCatalogSummary,
+    SeriesProgress,
     SeriesRef,
     SeriesWorkRow,
     UnresolvedSeries,
@@ -141,6 +143,7 @@ __all__ = [
     "Cloud115OriginalsRepoMixin",  # (fork)
     "Cloud115RepoMixin",  # (fork)
     "CostarsRepoMixin",
+    "DecisionRow",
     "DownloadRow",
     "DownloadsRepoMixin",  # (fork)
     "DuplicateReviewRow",
@@ -166,6 +169,7 @@ __all__ = [
     "ImageReviewRow",
     "ImageReviewsRepoMixin",
     "InlineTasksRepoMixin",  # (fork)
+    "JavlibraryDiffRepoMixin",
     "JavlibrarySyncRepoMixin",
     "LedgerEntry",
     "LibrariesRepoMixin",
@@ -198,6 +202,7 @@ __all__ = [
     "RejudgeLogNotFound",  # (fork)
     "RejudgeUndoConflict",  # (fork)
     "ReleaseVersionsRepoMixin",  # (fork)
+    "RemoteRow",
     "RepositoryMixinBase",
     "RescueFailuresRepoMixin",  # (fork)
     "RescueOutcome",  # (fork)
@@ -216,6 +221,7 @@ __all__ = [
     "SeriesFolderReviewsRepoMixin",
     "SeriesLinkEvidence",  # (fork)
     "SeriesOfficialNamesRepoMixin",  # (fork)
+    "SeriesProgress",
     "SeriesRef",
     "SeriesShelfRepoMixin",  # (fork)
     "SeriesShelfRow",  # (fork)
@@ -246,6 +252,7 @@ __all__ = [
     "UnresolvedSeries",
     "UnresolvedSummary",
     "WantedRow",
+    "WatchRow",
     "WorkDetailUpdate",
     "WorkKindUpdate",
     "WorkTraitsUpdate",

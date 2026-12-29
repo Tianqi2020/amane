@@ -251,3 +251,20 @@ def test_matching_uses_display_name_and_aliases() -> None:
 
     assert [person.id for person in match_persons(["ありす"], [alice, alice_alias, bob])] == ["p2"]
     assert match_persons([], [alice]) == []
+
+
+@pytest.mark.parametrize(("setting", "sent"), [({}, "500"), ({"playback_page_size": 25}, "25")])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_playback_page_size_setting(setting: dict[str, int], sent: str) -> None:
+    """读播放记录每页条数由设置决定, 默认 500."""
+    limits: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        limits.append(request.url.params["Limit"])
+        return httpx2.Response(200, json={"Items": [], "TotalRecordCount": 0})
+
+    config = MediaServerConfig.model_validate({"url": "http://emby.test", "api_key": "k", **setting})
+    async with MediaServerClient(config, client=_transport(handler)) as client:
+        assert await client.list_user_videos("u1") == []
+
+    assert limits == [sent]

@@ -176,6 +176,8 @@ def test_size_cap_drops_oldest_but_never_keep_last() -> None:
 def _db(path: Path) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path)) as conn:
+        conn.execute("PRAGMA journal_mode=MEMORY")  # (fork) 造测试库不落盘: Windows CI 上每次提交刷盘几十毫秒
+        conn.execute("PRAGMA synchronous=OFF")
         conn.execute("CREATE TABLE t (x)")
         conn.execute("INSERT INTO t VALUES (1)")
         conn.commit()

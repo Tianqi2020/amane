@@ -32,6 +32,7 @@ async def list_series_shelf(
         offset=offset,
         limit=limit,
     )
+    progress = await repo.series_catalog_progress([row.id for row in rows])
     return SeriesShelfListResponse(
         items=[
             SeriesShelfItem(
@@ -39,6 +40,8 @@ async def list_series_shelf(
                 name=row.name,
                 is_favorite=row.is_favorite,
                 count=row.count,
+                total_works=progress[row.id].total if row.id in progress else None,
+                owned_works=progress[row.id].owned if row.id in progress else None,
                 release_first=row.release_first,
                 release_last=row.release_last,
                 studio=row.studio,

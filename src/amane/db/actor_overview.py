@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from ..enums import ActorField
-from ..parsing.bio_text import drop_conflicting_date
+from ..parsing.bio_text import drop_conflicting_date, drop_other_birthday
 from ..utils.language import has_han, has_kana, has_letter, is_cp932_encodable
 from ..utils.refusal import is_translation_refusal
 from ..utils.text import normalize_long_text, overview_source_hash
@@ -199,9 +199,10 @@ def display_tagline(actor: Actor, row: ActorTaglineTranslation | None) -> str | 
 def display_overview(actor: Actor, row: ActorOverviewTranslation | None) -> str | None:
     """显示值: 译文对应当前原文且状态为 ok 时取译文, 否则取原文.
 
-    (fork) 文字里写着来源自己的生日、而本人档案采用了另一个时, 显示时去掉那个日期 (原文与译文都不改)."""
+    (fork) 文字里写的生日与本人档案采用的矛盾时, 显示时去掉那个日期 (原文与译文都不改): 来源快照自己的生日, 以及正文写的完整生日."""
     shown = _stored_overview(actor, row)
-    return drop_conflicting_date(shown, _overview_snapshot_birthday(actor), actor.birthday)
+    shown = drop_conflicting_date(shown, _overview_snapshot_birthday(actor), actor.birthday)
+    return drop_other_birthday(shown, actor.birthday)
 
 
 def _stored_overview(actor: Actor, row: ActorOverviewTranslation | None) -> str | None:

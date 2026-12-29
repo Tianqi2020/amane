@@ -56,6 +56,7 @@ import { DownloadButton } from "@/components/downloads/download-button";
 import { workDownloadUi } from "@/components/downloads/download-state";
 import { useDownloadActions } from "@/components/downloads/use-download-actions";
 import { SortMenu } from "@/components/common/sort-menu";
+import { FanartLightbox } from "@/components/media/fanart-lightbox";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
@@ -63,7 +64,7 @@ import { seriesWorkRelease } from "@/lib/format-release";
 import { useUIStore } from "@/stores/ui";
 import { SeriesCounts } from "./series-counts";
 import { invalidateSeriesQueries } from "./series-queries";
-import { SeriesWorkCover } from "./series-work-cover";
+import { SeriesWorkCover, viewableImages } from "./series-work-cover";
 
 const STATUS_I18N_KEY = exhaustiveRecord<SeriesWorkStatus>()({
   owned: "status.owned",
@@ -420,6 +421,8 @@ function WorkCardView({
   kindMenu,
   footer,
   download,
+  onOpenImages,
+  onImageFailed,
 }: {
   work: SeriesWorkItem;
   readOnly?: boolean;
@@ -429,6 +432,9 @@ function WorkCardView({
   footer?: ReactNode;
   /** 下载状态 (待下载 / 有链接 / 没找到 / 重下), 标在封面上. */
   download?: DownloadBadgeProps | null;
+  /** (fork) 见 ``SeriesWorkCover`` 的 ``onOpen`` / ``onImageFailed``. */
+  onOpenImages?: () => void;
+  onImageFailed?: (src: string) => void;
 }) {
   const { t } = useTranslation("seriesGaps");
   const downloadMark = useDownloadMark(download);
@@ -439,6 +445,8 @@ function WorkCardView({
       <SeriesWorkCover
         work={work}
         readOnly={readOnly}
+        onOpen={onOpenImages}
+        onImageFailed={onImageFailed}
         marks={{
           ...downloadMark,
           discarded: work.discarded && { label: t("discarded") },
@@ -502,6 +510,8 @@ export function WorkCard({
   scraping,
   onSetKind,
   kindPending,
+  onOpenImages,
+  onImageFailed,
 }: {
   work: SeriesWorkItem;
   worksByNumber: Map<string, SeriesWorkItem>;
@@ -510,6 +520,8 @@ export function WorkCard({
   scraping: boolean;
   onSetKind: (work: SeriesWorkItem, kind: SeriesWorkKind | null) => void;
   kindPending: boolean;
+  onOpenImages?: () => void;
+  onImageFailed?: (src: string) => void;
 }) {
   const { t } = useTranslation("seriesGaps");
   const downloads = useDownloadActions("series");
@@ -519,6 +531,8 @@ export function WorkCard({
       work={work}
       worksByNumber={worksByNumber}
       actorHints={actorHints}
+      onOpenImages={onOpenImages}
+      onImageFailed={onImageFailed}
       download={
         ui.badge && {
           kind: ui.badge,
@@ -754,6 +768,16 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
     count: allWorks.filter((work) => work.limited && limitedCategory(work) === category).length,
   })).filter((entry) => entry.count > 0);
   const scrapable = allWorks.filter(isScrapable);
+  // (fork) 查看器里换作品的顺序与页面一致 (当前筛选与排序下的 ``works``), 没有图的跳过.
+  const [viewing, setViewing] = useState<string | null>(null);
+  const [failedImages, setFailedImages] = useState<ReadonlySet<string>>(() => new Set());
+  const viewerItems =
+    viewing === null
+      ? []
+      : works.flatMap((work) => {
+          const images = viewableImages(work, (src) => failedImages.has(src));
+          return images.length > 0 ? [{ number: work.number, images }] : [];
+        });
 
   return (
     <Stack gap="xs">
@@ -981,9 +1005,17 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
                 })
               }
               kindPending={setKind.isPending && setKind.variables?.path.work_id === work.id}
+              onOpenImages={() => setViewing(work.number)}
+              onImageFailed={(src) => setFailedImages((prev) => new Set(prev).add(src))}
             />
           ))}
         </SimpleGrid>
+      )}
+      {viewing !== null && viewerItems.length > 0 && (
+        <FanartLightbox
+          works={{ items: viewerItems, initialNumber: viewing }}
+          onClose={() => setViewing(null)}
+        />
       )}
     </Stack>
   );

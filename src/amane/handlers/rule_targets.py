@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 from parsel import Selector
 
 from ..aggregate.actor_identity import (
+    FILL_ONLY,
     PAGE_MIXED,
     PASSIVE_SITES,
     ZERO_OVERLAP,
@@ -23,6 +24,8 @@ from ..aggregate.actor_identity import (
     identity_key,
     is_other_birthday,
     is_unnamed_page,
+    second_source_tier,
+    source_group,
 )
 from ..aggregate.actor_merge import (
     ACTOR_MIN_INDEPENDENT_SOURCES,
@@ -33,16 +36,17 @@ from ..aggregate.actor_merge import (
 from ..aggregate.actor_overview_pick import is_thin_overview
 from ..aggregate.actor_second_evidence import trusted_snapshots
 from ..aggregate.actor_unverified import ChainKind, other_owner_birthday, unbacked_generic_chain
-from ..aggregate.birthday_precision import table_from_entries
+from ..aggregate.birthday_precision import lone_new_year, table_from_entries
 from ..aggregate.birthday_slip import EARLY_DAY_SITES, days_apart
 from ..aggregate.cast_counter import MIN_NAME_PART
 from ..aggregate.cast_ruling import named_in, writing_key
 from ..aggregate.costar_gate import COMPLETE_CAST_SITES, weakly_supported
 from ..aggregate.edition_decision import evidence_snapshots, snapshot_kinds
 from ..aggregate.engine import ARCHIVE_RESCUE_SITES, EDITION_COVER_SITES
-from ..aggregate.identity import NO_POSITIVE_DIMENSION, is_legacy_mark
+from ..aggregate.identity import NO_POSITIVE_DIMENSION, build_views, disc_date_relaxed, is_legacy_mark
 from ..aggregate.latest_stage_name import may_have_newer_name, name_usage, overlapping_periods
 from ..aggregate.media_urls import is_bare_host
+from ..aggregate.name_strength import is_generic_name
 from ..aggregate.series_gate import not_a_series_reason
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..aggregate.stale import IDENTITY_MARK, STALE_MARK, retry_decision
@@ -55,6 +59,7 @@ from ..aggregate.unmask import (
     new_rules_touch,
 )
 from ..config import HotSettings
+from ..config.manager import DEFAULT_BIRTHDAY_TIERS
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.actor.avbase_credits import label_alias
 from ..crawlers.actor.minnano_overview import parse_minnano_overview
@@ -69,14 +74,17 @@ from ..lineage.recompute import RESULTS, differs_movie_ids
 from ..lineage.store import TRANSLATIONS, VALUES
 from ..lineage.translation_link import made_from_voided_text
 from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
+from ..parsing.bio_template import figures_only  # (fork)
 from ..parsing.bio_text import not_intro_tagline
 from ..parsing.duration import MGS_RUNTIME_SITES
 from ..sources.reparse_actor import OLD_FILM_LIST_CAP
+from ..utils.dates import date_precision
 from ..utils.name_key import match_key
 from ..utils.text import normalize_long_text
 from .actor_alias_clean import stored_minnano_page
 from .actor_borrowed_name import DECLINE_PREFIX, PAGE_ONLY_MARKER, co_listed_films, stored_borrowed
 from .actor_cast_namesake import NamesakeVote, lookalike_ids, miscredit_merge, namesake_votes
+from .actor_kept_birthday import page_birthdays  # (fork)
 from .actor_stage_name import StageNameUpdater
 from .actor_stored_credit import refresh_stored_credit
 from .actor_work_index import work_index
@@ -421,6 +429,32 @@ async def _single_page_films(repo: Repository, lineage: LineageStore, sources: S
     return await repo.single_page_added_film_ids()
 
 
+async def _disc_before_streaming_films(
+    repo: Repository, lineage: LineageStore, sources: SourcesStore | None
+) -> set[int]:
+    """快照里有「只有实体发售日的站」比「只有配信日的站」早 180 天以上的片: 只有它们的日期核对结论会变."""
+    found: set[int] = set()
+    async for metadata_id, _tags, raw in repo.iter_live_raws():
+        items: list[tuple[str, MediaMetadata | None]] = []
+        for key, snapshot in raw.items():
+            try:
+                items.append((key.split(":", 1)[0], MediaMetadata(**snapshot)))
+            except TypeError, ValueError:
+                continue
+        if disc_date_relaxed(build_views(items)):
+            found.add(metadata_id)
+    return found
+
+
+async def _catalog_dvd_missed(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """DMM 最近一次没搜到、系列清单里有它的 DVD 商品编号的片: 现在能按编号直接开详情页, 补抓会有结果."""
+    if sources is None:
+        raise RuntimeError("来源库未就绪, 规则重跑留到下次")  # 抛出 = 登记不记完成
+    listed = await repo.catalog_mono_numbers()
+    missed = {number.upper() for _, number in await sources.latest_missed("dmm")}
+    return await _films_numbered(repo, missed & listed)
+
+
 async def _noted_results(lineage: LineageStore, note: str) -> set[int]:
     """现行重算结果是「有差异」且备注里有 ``note`` 的片."""
     conn = await lineage.connection()
@@ -550,6 +584,28 @@ async def _changed_minnano_overviews(repo: Repository, actor_ids: Sequence[int])
         now = parse_minnano_overview(Selector(text=page))
         thin_in_use = actor.field_sources.get("overview") == SiteName.MINNANO.value and is_thin_overview(actor.overview)
         if thin_in_use or normalize_long_text(now) != normalize_long_text(snapshot.get("overview")):
+            found.add(actor.id)
+    return found
+
+
+async def _figures_only_overviews(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 库里简介或某个快照的简介只有名字、身高三围、日期的."""
+    found: set[int] = set()
+    for actor in await repo.get_actors(actor_ids):
+        texts = [actor.overview, *(s.get("overview") for s in (actor.raw or {}).values() if isinstance(s, dict))]
+        if actor.id is not None and any(isinstance(text, str) and figures_only(text) for text in texts):
+            found.add(actor.id)
+    return found
+
+
+async def _lone_new_year_birthdays(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 某个站单独写着 1 月 1 日, 库内生日是它、只有年份或为空的."""
+    found: set[int] = set()
+    for actor in await repo.get_actors(actor_ids):
+        given = page_birthdays(actor.raw)
+        lone = lone_new_year(given, source_group)
+        kept = actor.birthday or ""
+        if actor.id is not None and lone and (kept in lone.values() or date_precision(kept) != "day"):
             found.add(actor.id)
     return found
 
@@ -970,6 +1026,108 @@ async def _unlinked_bulk_names(repo: Repository, actor_ids: Sequence[int]) -> se
     return found
 
 
+async def _cast_candidate_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 采用着的页面靠影片名单里的名字核对通过, 而那个名字 / 那些片在不含旧 NFO 的候选里已经没有了的."""
+    wanted = set(actor_ids)
+    relied: dict[int, list[tuple[str, set[str]]]] = {}
+    for row in await repo.list_actor_identity_records():
+        detail = row.detail or {}
+        name, numbers = detail.get("cast_name"), detail.get("cast_matched_numbers")
+        if row.actor_id in wanted and row.status == SiteStatus.ACCEPTED and isinstance(name, str):
+            listed = {str(n) for n in numbers} if isinstance(numbers, list) else set[str]()
+            relied.setdefault(row.actor_id, []).append((identity_key(name), listed))
+    found: set[int] = set()
+    for actor_id, pages in relied.items():
+        candidates = {key: set(numbers) for key, numbers in (await repo.get_actor_film_refs(actor_id)).cast_candidates}
+        if any(key not in candidates or not numbers <= candidates[key] for key, numbers in pages):
+            found.add(actor_id)
+    return found
+
+
+async def _weakly_seconded_birthdays(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 某个与库内生日差一年以上的取值有两个以上来源组, 其中高于低档的不到两组的."""
+    found: set[int] = set()
+    for actor in await repo.get_actors(actor_ids):
+        kept = actor.birthday or ""
+        if actor.id is None or not kept[:4].isdigit():
+            continue
+        given: dict[str, set[str]] = {}
+        for site, value in page_birthdays(actor.raw).items():
+            if value[:4].isdigit():
+                given.setdefault(value, set()).add(site)
+        for value, sites in given.items():
+            far = value[:4] != kept[:4]
+            strong = {source_group(s) for s in sites if second_source_tier(DEFAULT_BIRTHDAY_TIERS, s)}
+            if far and len({source_group(s) for s in sites}) >= 2 and len(strong) < 2:
+                found.add(actor.id)
+    return found
+
+
+async def _page_name_cast_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 还没核对通过、列着展示名的资料页, 它的主名写在本片的网上出演名单里的."""
+    wanted = set(actor_ids)
+    records = [r for r in await repo.list_actor_identity_records() if r.actor_id in wanted]
+    unproven: dict[int, set[str]] = {}
+    for row in records:
+        if row.evidence != Evidence.CONFIRMED:
+            unproven.setdefault(row.actor_id, set()).add(row.site)
+    found: set[int] = set()
+    for actor in await repo.get_actors(sorted(unproven)):
+        display = identity_key(actor.name)
+        headlines: set[str] = set()
+        for site in unproven.get(actor.id or 0, ()):
+            page = (actor.raw or {}).get(site)
+            if not isinstance(page, dict):
+                continue
+            aliases = page.get("aliases")
+            names = [page.get("name"), page.get("current_name"), *(aliases if isinstance(aliases, list) else [])]
+            keys = {identity_key(n) for n in names if isinstance(n, str)}
+            if display in keys:
+                headlines |= {identity_key(n) for n in names[:2] if isinstance(n, str)} - {display, ""}
+        if actor.id is None or not headlines:
+            continue
+        refs = await repo.get_actor_film_refs(actor.id)
+        if headlines & dict(refs.cast_listed).keys() - refs.together_names:
+            found.add(actor.id)
+    return found
+
+
+async def _shared_alias_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 有「只填空 / 没采用」的资料页, 页面主名 (不是罗马字等通用名) 不是展示名、别名里有展示名, 又和核对通过的页面另有一个共同名字的."""
+    wanted = set(actor_ids)
+    records = [r for r in await repo.list_actor_identity_records() if r.actor_id in wanted]
+    confirmed: dict[int, set[str]] = {}
+    unused: dict[int, set[str]] = {}
+    for row in records:
+        if row.evidence == Evidence.CONFIRMED:
+            confirmed.setdefault(row.actor_id, set()).add(row.site)
+        elif (row.detail or {}).get(FILL_ONLY) or row.status in (SiteStatus.HELD, SiteStatus.UNUSED):
+            unused.setdefault(row.actor_id, set()).add(row.site)
+    found: set[int] = set()
+    for actor in await repo.get_actors(sorted(confirmed.keys() & unused.keys())):
+        display = identity_key(actor.name)
+
+        def keys(site: str, raw: Mapping[str, object]) -> list[str]:
+            page = raw.get(site)
+            if not isinstance(page, dict):
+                return []
+            aliases = page.get("aliases")
+            names = [page.get("name"), page.get("current_name"), *(aliases if isinstance(aliases, list) else [])]
+            return [identity_key(n) if isinstance(n, str) else "" for n in names]
+
+        raw = actor.raw or {}
+        theirs = {k for site in confirmed.get(actor.id or 0, ()) for k in keys(site, raw)} - {display, ""}
+        for site in unused.get(actor.id or 0, ()):
+            own = keys(site, raw)
+            page = raw.get(site)
+            headline = page.get("name") if isinstance(page, dict) else None
+            if not isinstance(headline, str) or is_generic_name(headline):
+                continue
+            if actor.id is not None and own[:1] != [display] and display in own[2:] and theirs.intersection(own):
+                found.add(actor.id)
+    return found
+
+
 async def _page_only_declines(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     """(fork) 在只凭「各立一页」记的「不是同一人」里、网上名单没有并列两人的演员."""
     found: set[int] = set()
@@ -1113,6 +1271,8 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "nfo-tags-unused": _nfo_sourced_tags,
     "mgstage-version-a08": _mgstage_films,
     "cast-page-seat": _single_page_films,
+    "disc-before-streaming": _disc_before_streaming_films,
+    "dmm-catalog-dvd-cid": _catalog_dvd_missed,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,
@@ -1146,6 +1306,12 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-minnano-overview-keep": _changed_minnano_overviews,
     "actor-name-usage": _name_usage_changed,
     "actor-bulk-cast-links": _unlinked_bulk_names,
+    "actor-overview-figures-only": _figures_only_overviews,
+    "actor-lone-new-year-birthday": _lone_new_year_birthdays,
+    "actor-cast-candidates-no-nfo": _cast_candidate_pages,
+    "actor-birthday-low-tier-second": _weakly_seconded_birthdays,
+    "actor-cast-page-name-evidence": _page_name_cast_pages,
+    "actor-alias-shared-name": _shared_alias_pages,
 }
 
 

@@ -74,7 +74,7 @@ from .actor_identity_rules import (
 )
 from .actor_overview_pick import prefer_wiki_overview, skip_thin_minnano  # (fork)
 from .actor_profile_fix import PROFILE_KEYS, sane_profile
-from .birthday_precision import PlaceholderTable
+from .birthday_precision import PlaceholderTable, lone_new_year, new_year_reduced
 from .birthday_slip import (  # (fork)
     SLIP_DAYS,
     agreeing_sites,
@@ -276,7 +276,9 @@ class FilmRefs:
     既不是这位演员的名字 / 别名、也不是这部片挂着的别的演员的名字 (名单里只剩它一个没对上的) —— 名单写的是另一个写法 (改名前后、异写).
     页面主名或别名对上这个名字时就是作品佐证 (``assess_film_overlap``): 站点作品表不全、库里只有几部片也能核对."""
     cast_candidates: tuple[tuple[str, tuple[str, ...]], ...] = ()
-    """(fork) 不要求别的来源写展示名、也不排除旧 NFO 的影片侧名字 (含 ``cast_hits``); 只在资料页已把它和展示名列在一起时用."""
+    """(fork) 不要求别的来源写展示名的影片侧名字 (含 ``cast_hits``, 同样不含旧 NFO); 资料页列着的名字「联系」够数时用."""
+    cast_listed: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    """(fork) 本实体影片的网上名单里写着、又不是同片别的演员的名字; 只给资料页主名用 (``_apply_name_links``)."""
     together_names: frozenset[str] = frozenset()
     """(fork) 某部片的某个网上出演名单里与展示名作为两个人并列过的名字 (比对键): 反证 (``_counter_evidence``)."""
     official_names: frozenset[str] = frozenset()
@@ -397,7 +399,8 @@ def _apply_name_links(
 ) -> NameLinks:
     """(fork) 按「联系」处置页面上展示名以外的名字 X (短名与通用名不管):
 
-    - 联系 >= ``MIN_NAME_LINKS``: 照用; 同时列着两个名字的页面, 影片侧候选 (``FilmRefs.cast_candidates``) 也作数.
+    - 联系 >= ``MIN_NAME_LINKS``: 照用; 列着 X 的页面 (列不列展示名都一样), 影片侧候选 (``FilmRefs.cast_candidates``) 也作数:
+      X 是她的名字已另有依据, 不是循环自证.
     - 联系不够且有反证 (``_counter_evidence``): 主名 / 现名是 X 的页面不用, X 不写进别名、不作影片侧佐证; 主名是展示名、只在别名里
       列着 X 的页面照用. 人工确认过的页面不动. 这一条先于「单凭年份差不否定有全名互证的页」(用户 12-22).
     - 联系不够、没有反证: 不变.
@@ -439,10 +442,15 @@ def _apply_name_links(
     rejected: dict[str, str] = {}
     for site, own in by_site.items():
         hits = {k: v for k, v in own.cast_hits if k not in doubted}
-        hits |= {k: v for k, v in own.cast_candidates if k in linked and k in listing.get(site, ())}
+        hits |= {k: v for k, v in own.cast_candidates if k in linked and k in pages.get(site, ())}
         out[site] = dataclasses.replace(own, cast_hits=tuple(sorted(hits.items())))
         meta = present[site]
         headline = {identity_key(n) for n in (meta.name, meta.current_name) if n}
+        # (fork) 页面同时列着展示名, 它的主名与展示名联系够、没被并列成两个人, 又写在本片网上名单里: 这部片算本页的作品佐证
+        if site in listing:
+            proven = {key for key in headline & linked if not any(key in r.together_names for r in every)}
+            hits |= {k: v for k, v in own.cast_listed if k in proven}
+            out[site] = dataclasses.replace(own, cast_hits=tuple(sorted(hits.items())))
         if site in adopted:
             continue
         if hit := sorted(doubted & headline):
@@ -1003,6 +1011,7 @@ def vote_fields(
             counted,
             stored=(stored or {}).get(name) or excluded_library,
             library_counts=library_value is not None,
+            tiers=tiers,
         )
         votes[name] = _settle_birthday_day(votes[name], order, tiers, evidence)  # (fork)
     return votes
@@ -1126,6 +1135,11 @@ def _vote_birthday_partial(
     )
 
 
+def second_source_tier(tiers: Mapping[str, str] | None, site: str) -> bool:
+    """(fork, 清单 B-16) 这个站能不能算进「新生日值有两个独立来源」: 低可信档 (``low``) 与最低的 ``wiki`` 档不能."""
+    return tiers is None or tier_rank(tiers, site) < _LOW_RANK
+
+
 def _finish_vote(
     vote: FieldVote,
     reps: list[object],
@@ -1133,6 +1147,7 @@ def _finish_vote(
     *,
     stored: LibraryValue | None,
     library_counts: bool,
+    tiers: Mapping[str, str] | None = None,
 ) -> FieldVote:
     """补上胜出取值的支持组数 (``groups``); 新值只有一个来源又与库里没核对过的已有值差一年以上时改记冲突 (``single_source``)."""
     if vote.conflict or vote.winner is None:
@@ -1147,12 +1162,19 @@ def _finish_vote(
             i for i, rep in enumerate(reps) if (gap := days_apart(rep, vote.winner)) is not None and gap <= SLIP_DAYS
         }
     new_groups = sum(1 for group, touched in by_group.items() if group != LIBRARY_SITE and same & touched.keys())
+    strong_groups = sum(  # (fork) 低档来源不算第二个独立来源
+        1
+        for group, touched in by_group.items()
+        if group != LIBRARY_SITE
+        and any(second_source_tier(tiers, s) for i in same & touched.keys() for s in touched[i])
+    )
     if (
         vote.field in SINGLE_SOURCE_REVIEW_FIELDS
         and vote.winner_site != LIBRARY_SITE
         and stored is not None
-        and not library_counts  # 库内值算票时, 它已经在表决里 (平票按差距转冲突, 其来源本次改口也不当单源)
-        and new_groups < 2
+        # 库内值算票时, 它已经在表决里 (平票按差距转冲突, 其来源本次改口也不当单源); (fork) 靠低档来源凑够两组的除外
+        and (not library_counts or new_groups >= 2)
+        and strong_groups < 2
         and stored.value != vote.winner
         and (gap := _year_gap(vote.winner, stored.value)) is not None
         and gap >= BIRTHDAY_NEAR_DAYS
@@ -1700,7 +1722,9 @@ def resolve_site_results(
     if "birthday" in {**(library or {}), **(stored or {})} or any(birthdays.values()):
         weak |= PASSIVE_SITES  # (fork)
     voting_input = {s: m.model_copy(update={"birthday": None}) if s in weak else m for s, m in usable.items()}
-    voting, library = _demote_birthdays(voting_input, library, res, placeholders)
+    voting, library = _demote_birthdays(
+        voting_input, library, res, placeholders, {s: m.birthday for s, m in usable.items()}
+    )
     votes = vote_fields(voting, evidence, order=order, preferred=prefer, tiebreak_fields=TIEBREAK_FIELDS)
 
     # 无证据、冲突、名字孤立: 视同错人. 冲突各方都孤立时谁也不判.
@@ -1771,6 +1795,15 @@ def resolve_site_results(
             verdict is SourceVerdict.USE
         ):  # (fork) 单一来源、不是占位、没有冲突: 留在计票里, 依据记在身份记录 (用户 12-18 #9)
             res.reasons[site] = f"页面主名不是这个演员, {named}; {why}"
+            continue
+        if (  # (fork) 主名只是写法不同 (别的页面没这么写) 的本人页: 别名里有本人名, 另有别名与核对通过的页面相同
+            a.window < MIN_TITLE_ONLY_REVIEW_FILMS
+            and (proof := _shared_alias_page(site, res, usable, evidence, display_keys))
+            and (backer := _birthday_backed_by(site, res, usable, anchored, placeholders))
+        ):
+            res.reasons[site] = (
+                f"页面别名里有本人名, 与核对通过的 {proof[0]} 页另有共同名字「{proof[1]}」, 生日与 {backer} 一致"
+            )
             continue
         if (
             a.window < MIN_TITLE_ONLY_REVIEW_FILMS  # 标题窗口内零重合的只进审核, 不靠生日放行
@@ -1922,6 +1955,36 @@ def _settle_measurement_set(
             whole_set=tuple(sites),
             candidates={str(value): tuple(sites), **vote.candidates},
         )
+
+
+def _shared_alias_page(
+    site: str,
+    res: Resolution,
+    usable: Mapping[str, ActorMetadata],
+    evidence: Mapping[str, Evidence],
+    display_keys: set[str],
+) -> tuple[str, str] | None:
+    """(fork) ``site`` 页的别名里有本人名 (全名), 又和另一个独立来源组的核对通过页面另有一个共同的全名 (不是本人名): 返回 (那一站, 名字).
+    ``site`` 有作品反证的不算. 主名是通用名 (罗马字等) 的不算: 认不出是她的哪个名字 (stashdb 这类罗马字页数值常不准)."""
+
+    def full_names(names: Sequence[str | None]) -> dict[str, str]:
+        return {identity_key(n): n for n in names if n and not (is_weak_name(n) or is_generic_name(n))}
+
+    meta = usable[site]
+    own = full_names((meta.name, meta.current_name, *meta.aliases))
+    if not meta.name or is_generic_name(meta.name):
+        return None
+    if res.assessments[site].counter or not full_names(meta.aliases).keys() & display_keys:
+        return None
+    for other, page in sorted(usable.items()):
+        if other == site or evidence.get(other) is not Evidence.CONFIRMED or source_group(other) == source_group(site):
+            continue
+        if res.assessments[other].detail.get(PAGE_MIXED):
+            continue
+        theirs = full_names((page.name, page.current_name, *page.aliases))
+        if shared := sorted(own.keys() & theirs.keys() - display_keys - {""}):
+            return other, own[shared[0]]
+    return None
 
 
 def _birthday_backed_by(
@@ -2485,16 +2548,25 @@ def _demote_birthdays(
     library: Mapping[str, LibraryValue] | None,
     res: Resolution,
     placeholders: PlaceholderTable | None,
+    written: Mapping[str, str | None] | None = None,
 ) -> tuple[dict[str, ActorMetadata], Mapping[str, LibraryValue] | None]:
     """计票用的站点结果: 命中该站占位写法的生日降精度 (整个月日是占位 -> 年份; 只有日是占位 -> 年月); 站点原始结果不动.
 
     库内的完整生日 (多源核对 / 人工审定采用过的) 若与某个站本次给出、且被判为占位的原值相同, 同样降精度: 它是靠几个抄占位的站「一致」采用的,
     不能当确切日期. 降精度的站记进 ``res.birthday_demoted`` (站点 -> (原值, 降精度后的值)); 没有占位表时原样返回."""
     voting = dict(usable)
-    if not placeholders:
-        return voting, library
     demoted_values: dict[str, str] = {}
-    for site, meta in usable.items():
+    # (fork) 单一来源的 1 月 1 日与占位一样只算到年份
+    # ``written`` (fork): 各页面上写的生日, 不计票的页 (弱页面、被动站) 写着同一天也算另一个来源
+    for site, value in lone_new_year(written or {s: m.birthday for s, m in usable.items()}, source_group).items():
+        if site in usable and usable[site].birthday == value:
+            reduced = new_year_reduced(value)
+            voting[site] = usable[site].model_copy(update={"birthday": reduced})
+            res.birthday_demoted[site] = (value, reduced)
+            demoted_values[value] = reduced
+    if not placeholders:
+        return voting, _demoted_library(library, demoted_values)
+    for site, meta in voting.items():
         value = meta.birthday
         if not value:
             continue
@@ -2513,10 +2585,17 @@ def _demote_birthdays(
         voting[site] = usable[site].model_copy(update={"birthday": reduced})
         res.birthday_demoted[site] = (value, reduced)
         demoted_values.setdefault(value, reduced)
+    return voting, _demoted_library(library, demoted_values)
+
+
+def _demoted_library(
+    library: Mapping[str, LibraryValue] | None, demoted_values: Mapping[str, str]
+) -> Mapping[str, LibraryValue] | None:
+    """(fork) 库内生日与本次降了精度的原值相同时一起降."""
     lib = (library or {}).get("birthday")
-    if lib is not None and str(lib.value) in demoted_values:
-        library = {**(library or {}), "birthday": LibraryValue(demoted_values[str(lib.value)], lib.origin)}
-    return voting, library
+    if lib is None or str(lib.value) not in demoted_values:
+        return library
+    return {**(library or {}), "birthday": LibraryValue(demoted_values[str(lib.value)], lib.origin)}
 
 
 _LATIN_TOKEN_RE = re.compile(r"[a-z0-9]+")
