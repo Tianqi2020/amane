@@ -219,8 +219,9 @@ class AliasReviews:
 
     @property
     def decided(self) -> bool:
-        """用户判过这个别名下的片: 之后新出现的可疑片单独进审核问他, 不自动挪."""
-        return bool(self.judged)
+        """用户点过「保留」(程序在这个别名上判错过): 之后新出现的可疑片一律进审核问他, 不自动挪.
+        只点过「不是她的」是同意程序的判断, 程序能确定的新片照常挪."""
+        return "kept" in self.judged.values()
 
 
 async def alias_reviews(session: AsyncSession, holder_id: int, alias: str) -> AliasReviews:

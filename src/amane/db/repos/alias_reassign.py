@@ -170,7 +170,7 @@ class AliasReassignRepoMixin(ActorFieldReviewsRepoMixin):
                 if decision.verdict is Verdict.MOVE:
                     del plan.review[meta.id]
                     plan.move[meta.id] = decision.reason
-        if history.decided:  # 用户判过这个别名: 新的可疑片问他, 不自动挪
+        if history.decided:  # 用户点过「保留」: 新的可疑片问他, 不自动挪
             plan.review.update(plan.move)
             plan.move.clear()
             moved_ids.clear()

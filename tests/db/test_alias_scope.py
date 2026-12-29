@@ -425,18 +425,14 @@ async def _reviews(repo: Repository) -> dict[str, tuple[ActorFieldReviewStatus, 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("decision", ["kept", "rejected"])
-async def test_only_new_films_are_asked_again_after_a_decision(repo: Repository, decision: str) -> None:
+async def test_only_new_films_are_asked_again_after_kept(repo: Repository) -> None:
     actor_id, films = await _seed(repo, (("AA-001", None), ("CC-001", None)))
     [plan] = await repo.plan_alias_reassign(actor_id)
     await repo.apply_alias_reassign(plan)
     async with repo._session() as session:
         first = (await session.exec(select(ActorFieldReview))).one()
     assert first.id is not None
-    if decision == "kept":
-        await repo.resolve_actor_field_review(first.id)
-    else:
-        await repo.reject_alias_review(first.id, new_alias_batch(actor_id))
+    await repo.resolve_actor_field_review(first.id)
     films["DD-001"] = await _add_film(repo, actor_id, "DD-001", None)
     for found in await repo.plan_alias_reassign(actor_id):
         assert films["CC-001"] not in {*found.move, *found.review}
@@ -476,3 +472,20 @@ async def test_new_film_with_another_id_is_asked_not_moved(repo: Repository) -> 
         await repo.apply_alias_reassign(found)
     assert (await _reviews(repo))["alias:乙野さと#2"] == (ActorFieldReviewStatus.PENDING, ["BB-001"])
     assert await _cast(repo, films["BB-001"]) == ["甲野花"]
+
+
+@pytest.mark.asyncio
+async def test_sure_new_film_moves_after_rejected(repo: Repository) -> None:
+    actor_id, films = await _seed(repo, (("AA-001", None), ("CC-001", None)))
+    [plan] = await repo.plan_alias_reassign(actor_id)
+    await repo.apply_alias_reassign(plan)
+    async with repo._session() as session:
+        first = (await session.exec(select(ActorFieldReview))).one()
+    assert first.id is not None
+    await repo.reject_alias_review(first.id, new_alias_batch(actor_id))
+    films["DD-001"] = await _add_film(repo, actor_id, "DD-001", None)
+    for found in await repo.plan_alias_reassign(actor_id):
+        assert set(found.move) == {films["DD-001"]} and not found.review
+        await repo.apply_alias_reassign(found)
+    assert await _cast(repo, films["DD-001"]) == ["乙野さと"]
+    assert await _reviews(repo) == {"alias:乙野さと": (ActorFieldReviewStatus.RESOLVED, ["CC-001"])}
