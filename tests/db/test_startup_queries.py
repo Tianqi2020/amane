@@ -86,6 +86,9 @@ def _films() -> list[Metadata]:
         Metadata(number="NFO", scores={"local_nfo": 2.0, "dmm": 8.0}, raw={"dmm": {"score_count": 50}}),
         Metadata(number="NFO-ONLY", scores={"local_nfo": 2.0}, raw={"local_nfo": {"score_count": 9}}),
         Metadata(number="ORDER", scores={"javdb": 9.0, "dmm": 6.0}, raw=big),
+        # 站键含引号或反斜杠: JSON 路径要转义, 否则取不到评分人数.
+        Metadata(number="KEY-QUOTE", scores={'ja"v': 9.0, "dmm": 6.0}, raw={'ja"v': {"score_count": 400}}),
+        Metadata(number="KEY-BACKSLASH", scores={"ja\\v": 9.0, "dmm": 6.0}, raw={"ja\\v": {"score_count": 400}}),
     ]
     return films
 

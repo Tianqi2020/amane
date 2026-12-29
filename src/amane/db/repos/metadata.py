@@ -389,9 +389,11 @@ def _derive_rating(meta: Metadata, cfg: RatingConfig) -> float | None:
 _RATING_BATCH_SIZE = 500
 
 #: (fork) ``{站: raw 里该站的 score_count}``, 只取 ``scores`` 里的站 (``compute_rating`` 只查这些), 不读整个 raw.
+#: 路径里的站键先转义反斜杠再转义双引号, 否则取不到值 (或 bad JSON path).
 #: 用 ``->`` 而非 ``->>``: 保留 JSON 类型, 布尔与字符串不会变成数.
 _SCORE_COUNTS_SQL = (
-    """(SELECT json_group_object(s.key, metadata.raw -> ('$."' || s.key || '".score_count')) """
+    r"""(SELECT json_group_object(s.key, metadata.raw -> ('$."' || replace(replace(s.key, '\', '\\'), '"', '\"') """
+    """|| '".score_count')) """
     "FROM json_each(metadata.scores) s)"
 )
 

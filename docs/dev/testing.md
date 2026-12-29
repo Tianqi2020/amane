@@ -92,7 +92,7 @@ CI 的 Python 测试按文件分成几份, 每份一台机器同时跑: Linux 6 
 - **重算权重**: 各份用时差得多了, 或测试文件大批增删后, 用一轮跑完的 CI 重算: `just shard-weights <运行号>` (用 gh 下载该轮的 `junit-linux-*` / `junit-windows-*` 产物, 整平台替换), 改动随普通 PR 提交.
 - **本地复现某一份**: `uv run pytest tests/ --shard=3/6 -n 4` (Windows 上分法按 windows 的权重).
 - **覆盖率**: 各份只收数据 (`--cov-report=` 并关掉门槛), `coverage` 任务合并后出 `coverage-report-ubuntu` 并按 `pyproject.toml` 的 `fail_under` 查门槛. 有一份红了就不合并.
-- **Windows 跑不跑**: PR 一律跑; 手动运行 (`gh workflow run CI --ref <分支>`) 默认只有 `integ/*` 分支跑, 别的分支要跑时加 `-f windows=yes`; main / develop 的推送不跑 (进 main 的都先在 PR 上跑过). 每天 UTC 07:00 定时在 main 上只跑一轮 Windows 测试兜底 (静态检查、Linux 测试、Android 不跑; 并发组带 `-nightly`, 不与 main 的推送互相取消).
+- **Windows 跑不跑**: PR 一律跑; 手动运行 (`gh workflow run CI --ref <分支>`) 默认只有 `integ/*` 分支跑, 别的分支要跑时加 `-f windows=yes`; main / develop 的推送不跑 (进 main 的都先在 PR 上跑过). 每天 UTC 07:23 定时在 main 上只跑一轮 Windows 测试兜底 (静态检查、Linux 测试、Android 不跑; 并发组带 `-nightly`, 不与 main 的推送互相取消).
 - **静态检查** 拆成 `ci-static-python` (lint、pyright 多线程、ty) 与 `ci-static-web` (生成、前端检查与单测、打包) 两个任务同时跑; 本地 `just ci-static` 仍是两者合起来.
 
 ## 测试排队 (全机名额)

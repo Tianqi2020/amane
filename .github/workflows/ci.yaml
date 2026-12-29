@@ -15,9 +15,9 @@ on:
       - "docs/**"
       - "LICENSE"
       - ".gitignore"
-  # (fork) 每天夜里在 main 上跑一次 Windows 测试 (UTC 07:00 = 哈利法克斯凌晨 3 点, 夏令时 4 点): main 的推送不跑 Windows, 这一轮兜底.
+  # (fork) 每天 UTC 07:23 在 main 上跑一次 Windows 测试: main 的推送不跑 Windows, 这一轮兜底. 不放整点: GitHub 整点负载高, 定时运行可能延迟或被丢掉.
   schedule:
-    - cron: "0 7 * * *"
+    - cron: "23 7 * * *"
   pull_request:
     # (fork) 不限制 base 分支: 叠加 PR (base 不是 main) 也要跑 CI, 好有检查结果.
     branches: ["**"]
