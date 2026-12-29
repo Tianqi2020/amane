@@ -1077,6 +1077,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_CRON}::test_due_actor_refresh_schedule_enqueues_check_tasks",
         "tests/handlers/test_actor_refresh.py::test_queue_actor_refresh_picks_actors_with_works_and_skips_queued",
     ),
+    "unmask.min_confidence": ("tests/aggregate/test_unmask_llm.py::test_pick",),
     "unmask.enabled": (f"{_SCRAPER}::TestScrapeUnmask::test_restores_and_records",),
     "unmask.lexicon_auto": (f"{_UNMASK}::test_options",),
     "unmask.maker_masks": (f"{_UNMASK}::test_options",),

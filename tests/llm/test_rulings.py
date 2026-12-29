@@ -11,6 +11,8 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from amane.aggregate.reconcile import FieldComparison, compare_field
+from amane.aggregate.unmask import FieldUnmask, UnmaskOptions, unmask_text
+from amane.aggregate.unmask_llm import SINGLE_CHOICE_PROMPT, build_questions, build_user_prompt
 from amane.config import NfoImportConfig, NfoLlmProvider
 from amane.enums import MetadataField
 from amane.handlers.models import ScrapePayload
@@ -306,3 +308,40 @@ def test_scrape_payload_readjudicate_is_off_and_hidden_by_default() -> None:
     assert payload.readjudicate is False
     assert "readjudicate" not in payload.model_dump()
     assert ScrapePayload(number="ABC-123", readjudicate=True).model_dump()["readjudicate"] is True
+
+
+@pytest.mark.asyncio
+async def test_single_choice_unmask_answer_is_reused_without_asking(store: RulingStore) -> None:
+    """(fork) 旧格式 (一题只回一个答案) 的留存当作那个候选的分数, 不重问; 当时答 null 的题照新格式问; 强制重新裁决全部重问."""
+    record = _unmask_record("女子●生と女子●生")
+    questions = build_questions([record])
+    old = json.dumps(
+        {"rulings": [{"id": 1, "choice": "校", "confidence": 0.55}, {"id": 2, "choice": None, "confidence": 0.2}]},
+        ensure_ascii=False,
+    )
+    new = json.dumps({"rulings": [{"id": 2, "scores": {"高": 0.9}}]}, ensure_ascii=False)
+    scripted = _Scripted(old, new, _answer_unmask({"中": 0.1}))
+    adjudicator = _adjudicator(scripted, store)
+    user = build_user_prompt("ABC-123", "片名", questions)
+    await adjudicator._ask_kept(
+        "ABC-123", SINGLE_CHOICE_PROMPT, user, fields=["unmask"], kind="unmask", accept=lambda _: True
+    )
+
+    first = await adjudicator.adjudicate_unmask("ABC-123", "片名", questions)
+    again = await adjudicator.adjudicate_unmask("ABC-123", "片名", questions)
+
+    assert first is not None and again is not None
+    assert {k: v.scores for k, v in first.items()} == {1: {"校": 0.55}, 2: {"高": 0.9}}
+    assert again == first and scripted.calls == 2
+    with ruling_scope(force=True):
+        forced = await adjudicator.adjudicate_unmask("ABC-123", "片名", questions)
+    assert forced is not None and forced[1].scores == {"中": 0.1} and scripted.calls == 3
+
+
+def _unmask_record(value: str) -> FieldUnmask:
+    restored, spans = unmask_text(value, {}, UnmaskOptions())
+    return FieldUnmask(field=F.TITLE, original=value, restored=restored, spans=spans)
+
+
+def _answer_unmask(scores: dict[str, float]) -> str:
+    return json.dumps({"rulings": [{"id": 1, "scores": scores}]}, ensure_ascii=False)

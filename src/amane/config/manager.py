@@ -3107,6 +3107,13 @@ class UnmaskConfig(SettingsModel):
         description="也还原片商自己的伏字 (チ○ポ、マ○コ 等, 片商官网同样打码)",
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
+    min_confidence: float = Field(  # (fork)
+        default=0.8,
+        ge=0,
+        le=1,
+        description="问大模型时它给每个候选打把握度: 恰好一个达到这个值就填它, 两个以上达到则进待审, 一个都没达到填最高的 (并列进待审)",
+        json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
+    )
     tags: bool = Field(
         default=True,
         description="补回来源站整词删掉的敏感类别 (DMM 日文分类不给 レイプ、輪姦、痴漢 等): 片商官网、DMM 系自己的类别或收录站给了就补, 依据 (来源与分级) 记在还原记录里",

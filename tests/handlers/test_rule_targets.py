@@ -756,6 +756,8 @@ async def test_films_whose_masks_the_new_unmask_rules_judge_differently(
         ids.append(meta.id)
 
     assert await movie_targets(["unmask-review"], repo, lineage, sources) == set(ids[:6])
+    # 只挑有要问模型的待审处的片.
+    assert await movie_targets(["unmask-option-scores"], repo, lineage, sources) == {ids[9]}
 
 
 async def _discard(repo: Repository, metadata_id: int) -> None:
