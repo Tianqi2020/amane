@@ -154,6 +154,11 @@ class WorkIndex:
         entry = self._works.get(fold_number(number))
         return entry.record.title if entry is not None else ""
 
+    def contained(self, number: str) -> frozenset[str]:
+        """来源写明这部作品收录的作品号 (经 ``fold_number``)."""
+        entry = self._works.get(fold_number(number))
+        return frozenset(fold_number(child) for child, _ in entry.record.children) if entry is not None else frozenset()
+
     def reissue(self, number: str) -> str | None:
         """这部作品是再版 / 所在前缀多为再版 (不作依据) 的理由; 认不出是再版时 ``None``. 索引里没有这个作品号时只能看前缀."""
         self._prepare()

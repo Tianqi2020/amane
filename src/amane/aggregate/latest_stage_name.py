@@ -8,7 +8,8 @@
    要改的名字像旧名重现时保持现名并提现名待审 (``_held_back``, ``CurrentName.doubt``). 现名以外的名字只有一部单人作品、片名里它紧跟在职务或部门词后面时不算 (``_is_role_name``).
    只算展示名与别的来源组页面也记着的全名 (只有 avbase 署过的一次性化名、通用名不算). 单人作品取 avbase 演员页 (``solo_credits``) 与库里影片.
    同一名字相邻两部相隔 ``actor_scraping.name_period_gap_days`` 天 (默认 ``PERIOD_GAP_DAYS``) 以内算同一段; 隔得更久是又用回来, 另算一段. 两个名字的段有交集即重叠.
-   要改的新名只有一个发行日上的单人作品、而现名在那之后还有原创作品 (多人原创也算) 时保持现名, 不进审核 (``_one_off_name``).
+   要改的新名只有一个发行日上的单人作品、而现名在那之后还有原创作品 (多人原创也算) 时保持现名, 不进审核 (``_one_off_name``);
+   现名之后的作品全被判成再版或切片时保持现名并提待审 (``_only_reissues_since``).
    没有单人作品可看, 或展示名一部单人作品都没有 (比不出先后) 时, 按下面各条.
 1. avbase 演员页原创单体作品最新一部的署名 (``crawlers/actor/avbase_credits.py``, 结果在 avbase 快照的
    ``current_name`` / ``current_name_basis``), 且这个名字另有一个与 avbase 不同来源组 (``source_group``) 的资料站页面
@@ -339,37 +340,120 @@ def _one_off_name(
 ) -> CurrentName | None:
     """第 0 条: 定「最近一部」时, 展示名署在原创作品上的日期 (多人原创也算; 合集、总集编、再版、切片不算) 计入现名的使用期.
     要改的新名只有一个发行日上的单人作品 (一部, 或同日几部), 而现名在那之后还有原创: 新名落在现名使用期以内, 与 ``lone_overlap_work``
-    同一口径保持现名, 不进审核."""
-    key = _usage_key(newest.name)
-    if len({day for p in periods if _usage_key(p.name) == key for day in (p.first, p.last)}) != 1:
+    同一口径保持现名, 不进审核.
+    现名之后的作品全被判成再版或切片时见 ``_only_reissues_since``."""
+    days = _release_days(periods, newest.name, snapshots, works_index)
+    if len(days) != 1:
         return None
+    ((day, number),) = days.items()
     later = _last_original(snapshots, display, works_index)
-    if later is None or later[0] <= newest.last:
-        return None
+    if later is None or later[0] <= day:
+        return _only_reissues_since(newest.name, day, number, display, snapshots, works_index)
     basis = (
-        f"「{newest.name}」只有 {newest.last} ({newest.first_number}) {ONE_OFF_MARK}「{display}」之后还有原创作品 "
+        f"「{newest.name}」只有 {day} ({number}) {ONE_OFF_MARK}「{display}」之后还有原创作品 "
         f"{later[0]} ({later[1]}), 保持现名"
     )
     return CurrentName(display, basis)
+
+
+def _release_days(
+    periods: Sequence[NamePeriod], name: str, snapshots: Mapping[str, ActorMetadata], works_index: WorkIndex | None
+) -> dict[str, str]:
+    """署 ``name`` 的原创作品的发行日 (每天记一个番号): 单人作品各段的首末, 加 avbase 作品表里的原创 (多人也算). 收录了其中另一部的合集不另算."""
+    key = _usage_key(name)
+    found = {
+        (day, number)
+        for p in periods
+        if _usage_key(p.name) == key
+        for day, number in ((p.first, p.first_number), (p.last, p.last_number))
+    }
+    found.update((day, number) for day, number in _originals(snapshots, name, works_index))
+    if works_index is None:
+        return dict(sorted(found))
+    numbers = {fold_number(number) for _, number in found}
+    return dict(sorted(f for f in found if not works_index.contained(f[1]) & (numbers - {fold_number(f[1])})))
+
+
+def _only_reissues_since(
+    name: str,
+    day: str,
+    number: str,
+    display: str,
+    snapshots: Mapping[str, ActorMetadata],
+    works_index: WorkIndex | None,
+) -> CurrentName | None:
+    """同上, 新名只署过一次, 现名在那之后还有作品但全被判成再版或切片: 「算不算再版」决定哪个名字更新, 拿不准, 保持现名提待审,
+    写明是哪几部、各判成什么 (别的名字在那之后被判掉的作品一并写上). 合辑不算. 现名之后没有这种作品时 ``None``."""
+    mine = _judged_since(day, display, snapshots, works_index)
+    if not mine:
+        return None
+    held = (
+        f"保持现名「{display}」: 「{name}」只有 {day} ({number}) {ONE_OFF_MARK}「{display}」"
+        "之后的作品都被判成再版或切片, 拿不准哪个名字更新"
+    )
+    doubt = f"{held}. 「{display}」: {'; '.join(mine)}"
+    avbase = snapshots[str(SiteName.AVBASE)]
+    skip = {_usage_key(display), _usage_key(name)}
+    for other in dict.fromkeys([*avbase.solo_credits, *avbase.original_credits]):
+        if _usage_key(other) in skip or is_generic_name(other):
+            continue
+        skip.add(_usage_key(other))
+        if found := _judged_since(day, other, snapshots, works_index):
+            doubt += f". 另有「{other}」可能更新: {'; '.join(found)}"
+    return CurrentName(display, held, doubt, name)
+
+
+def _judged_since(
+    since: str, name: str, snapshots: Mapping[str, ActorMetadata], works_index: WorkIndex | None
+) -> list[str]:
+    """avbase 作品表里署着 ``name``、发行在 ``since`` 之后、被判成再版 / 切片 / 重新上架的已发行作品: ``日期 番号 (判定)``."""
+    avbase = snapshots.get(str(SiteName.AVBASE))
+    if avbase is None or works_index is None:
+        return []
+    key, today = _usage_key(name), datetime.now(tz=UTC).date().isoformat()
+    listed = [
+        (day, number)
+        for table in (avbase.solo_credits, avbase.original_credits)
+        for credited, rows in table.items()
+        if _usage_key(credited) == key
+        # 两张表的行不一样长: 单人作品 [日期, 番号, ...], 原创作品 [日期, 片商, 番号]
+        for day, number in ((row[0], row[1] if table is avbase.solo_credits else row[2]) for row in rows)
+    ]
+    found: list[str] = []
+    for day, number in sorted(set(listed)):
+        if not since < day <= today:
+            continue
+        first = _first_day(works_index, number, day)
+        why = works_index.reissue(number) or (f"重新上架, 最早 {first} 发行" if first < day else "")
+        if why:
+            found.append(f"{day} {number} ({why})")
+    return found
 
 
 def _last_original(
     snapshots: Mapping[str, ActorMetadata], display: str, works_index: WorkIndex | None
 ) -> tuple[str, str] | None:
     """avbase 作品表里署着 ``display`` 的最近一部已发行原创 ``(日期, 番号)``; 没有时 ``None``."""
+    return max(_originals(snapshots, display, works_index), default=None)
+
+
+def _originals(
+    snapshots: Mapping[str, ActorMetadata], name: str, works_index: WorkIndex | None
+) -> list[tuple[str, str]]:
+    """avbase 作品表里署着 ``name`` 的已发行原创 ``(日期, 番号)``, 不含再版与合辑."""
     avbase = snapshots.get(str(SiteName.AVBASE))
     if avbase is None:
-        return None
-    shown, today = _usage_key(display), datetime.now(tz=UTC).date().isoformat()
+        return []
+    key, today = _usage_key(name), datetime.now(tz=UTC).date().isoformat()
     found = [
         (day if works_index is None else _first_day(works_index, number, day), number)
-        for name, listed in avbase.original_credits.items()
-        if _usage_key(name) == shown
+        for credited, listed in avbase.original_credits.items()
+        if _usage_key(credited) == key
         for day, _, number in listed
         if works_index is None
         or (works_index.reissue(number) is None and _PACK_TITLE.search(works_index.title(number)) is None)
     ]
-    return max((item for item in found if item[0] <= today), default=None)
+    return [item for item in found if item[0] <= today]
 
 
 def _held_back(

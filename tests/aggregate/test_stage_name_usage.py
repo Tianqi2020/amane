@@ -406,3 +406,42 @@ def test_a_pack_release_is_not_an_original_of_the_current_name() -> None:
         index = WorkIndex([WorkRecord("ZZA-020", date(2026, 11, 1), title)])
         decided = settle_current_name(pages, None, mine, works_index=index)
         assert decided is not None and decided.name == name
+
+
+def test_only_reissues_after_a_one_off_name_keep_the_name_for_review() -> None:
+    mine, other, third = "青木一花", "白石鈴", "黒川奈緒"
+    solo = {
+        mine: [["2022-04-01", "ZZA-001"], ["2026-01-01", "ZZA-030"]],
+        other: [["2024-04-26", "ZZA-009"]],
+        third: [["2025-01-01", "ZZA-040"]],
+    }
+    avbase = ActorMetadata(name=mine, solo_credits=solo)
+    pages = {"avbase": avbase, "minnano": ActorMetadata(name=mine, aliases=[other, third])}
+    index = WorkIndex([WorkRecord(n, None, "総集編 甲") for n in ("ZZA-030", "ZZA-040")])
+    decided = settle_current_name(pages, None, mine, works_index=index)
+    assert decided is not None and decided.name == mine and decided.other == other
+    assert "2026-01-01 ZZA-030 (再版)" in decided.doubt and f"另有「{third}」" in decided.doubt
+    plain = settle_current_name(pages, None, mine, works_index=WorkIndex())
+    assert plain is not None and not plain.doubt
+
+
+def test_one_off_name_counts_originals_not_the_compilation_of_the_same_work() -> None:
+    mine, other = "青木一花", "白石鈴"
+    solo = {
+        mine: [["2022-04-01", "ZZA-001"], ["2026-01-01", "ZZA-030"]],
+        other: [["2024-04-26", "ZZA-009"], ["2024-06-01", "ZZA-010"]],
+    }
+    originals = {other: [["2024-04-26", "甲", "ZZA-009"]]}
+    pages = {
+        "avbase": ActorMetadata(name=mine, solo_credits=solo, original_credits=originals),
+        "minnano": ActorMetadata(name=mine, aliases=[other]),
+    }
+    reissued = WorkRecord("ZZA-030", None, "総集編 甲")
+    collected = [WorkRecord("ZZA-010", None, "乙", children=(("ZZA-009", None),)), reissued]
+    one = settle_current_name(pages, None, mine, works_index=WorkIndex(collected))
+    assert one is not None and one.name == mine and one.doubt
+    # 新名另有一个发行日的多人原创: 不止用过一次, 照常改名
+    originals[other].append(["2025-05-05", "甲", "ZZA-050"])
+    pages["avbase"] = ActorMetadata(name=mine, solo_credits=solo, original_credits=originals)
+    two = settle_current_name(pages, None, mine, works_index=WorkIndex(collected))
+    assert two is not None and two.name == other
