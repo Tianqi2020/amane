@@ -328,7 +328,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         verified = resolution.verified_names if resolution is not None else ()
         strong = resolution.strong_birth_year if resolution is not None else None
         others: set[str] = set()
-        former: set[str] = set()  # (fork) 别的演员已收、本演员没收的别名
+        former: set[str] = set()  # (fork) 别的演员署过作品的旧名, 本演员没收着的
         own = {identity_key(a) for a in await self._repo.get_actor_aliases(actor.id or 0)}
         far: list[str] = []
         for alias in dict.fromkeys(aliases):
@@ -342,9 +342,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 if other.id == actor.id or other.id is None:
                     continue
                 if identity_key(other.name) != key:
-                    if key not in own and any(
-                        identity_key(a) == key for a in await self._repo.get_actor_aliases(other.id)
-                    ):
+                    if key not in own and await self._former_name_of(other, key):
                         former.add(key)
                     continue
                 if not is_generic_name(other.name):
@@ -362,6 +360,19 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             rec.info("site aliases filtered", dropped=[{"name": n, "reason": r} for n, r in dropped])
         # 只有别人的名字交给回撤; 重复写法 / 与展示名同键 / 含系列词的只是这次不重复写, 库里已有的不撤
         return kept, [name for name, reason in dropped if reason in ("other_actor_display_name", "far_birthday")]
+
+    async def _former_name_of(self, other: Actor, key: str) -> bool:
+        """(fork) ``key`` 是 ``other`` 的旧名: 她收着这个别名, 且署着它出过作品 (avbase 作品表或库里影片署名).
+        只是别名相同、两边都没在作品上署过的不算 (同名写法照记, 查重靠它认出通用的短名与并错的页)."""
+        assert other.id is not None
+        if not any(identity_key(a) == key for a in await self._repo.get_actor_aliases(other.id)):
+            return False
+        page = (other.raw or {}).get(str(SiteName.AVBASE))
+        if isinstance(page, Mapping):
+            for field in ("solo_credits", "original_credits", "credited_names"):
+                if any(identity_key(str(name)) == key for name in page.get(field) or ()):
+                    return True
+        return any(identity_key(film.name) == key for film in await self._repo.get_actor_name_credits(other.id))
 
     async def _has_profile_snapshot(self, actor_id: int) -> bool:
         """库里有 sougouwiki 以外的站点快照 (``is_actor_scraped``): 只有艺名核对快照的演员没按档案处理过, 在线补刮还要排他."""
