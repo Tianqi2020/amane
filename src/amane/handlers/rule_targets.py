@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from parsel import Selector
 
+from ..aggregate.actor_dup import normalize_id
 from ..aggregate.actor_identity import (
     CLAIM_HELD,
     FILL_ONLY,
@@ -1460,6 +1461,26 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-name-link-limits": _limited_name_link_pages,
     "actor-linked-cast-counter": _unlinked_bulk_names,
 }
+
+
+async def _split_page_ids(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 某个外部编号上, 库里现值与各采用页给的值归一后不全相同的演员."""
+    found: set[int] = set()
+    async for actor, pages in _used_pages(repo, actor_ids):
+        claimed: dict[str, set[str]] = {}
+        for page in pages.values():
+            ids = page.get("provider_ids")
+            for key, raw in ids.items() if isinstance(ids, dict) else ():
+                if (norm := normalize_id(key, raw)) is not None:
+                    claimed.setdefault(key, set()).add(norm)
+        for key, values in claimed.items():
+            kept = normalize_id(key, (actor.provider_ids or {}).get(key))
+            if len(values | ({kept} if kept is not None else set())) > 1 and actor.id is not None:
+                found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-id-vote"] = _split_page_ids
 
 
 async def movie_targets(

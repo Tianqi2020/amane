@@ -1,0 +1,76 @@
+"""(fork) 外部编号写回按独立来源组计票."""
+
+import pytest
+
+from amane.aggregate.actor import AggregatedActor, merge_actor_metadata, merge_actor_scrape_result
+from amane.aggregate.actor_id_vote import pick_provider_id, settle_provider_ids, stored_form
+from amane.crawlers.actor import ActorMetadata
+from amane.db.models import FacetKind
+from amane.db.repository import Repository
+from amane.enums import SiteName
+from amane.handlers import rule_targets
+
+_URL = "https://x.com/aya8tachibana"
+
+
+@pytest.mark.parametrize(
+    ("key", "claims", "stored", "expected"),
+    [
+        # 两个来源组给同一值, 一组给另一值: 多的胜, 库里原串不改
+        ("instagram", {"wikipedia": "new_one", "javstash": "https://www.instagram.com/old", "minnano": "old"}, "old", "old"),
+        # javstash 与 stashdb 互抄, 只算一票: 与另一组平票, 保留现值
+        ("twitter", {"wikipedia": "kept", "javstash": "other", "stashdb": "other"}, "kept", "kept"),
+        # 1:1 平票保留现值
+        ("twitter", {"wikipedia": "mizuki_an", "javstash": _URL}, _URL, _URL),
+        # wikipedia / wikidata 同一组, 只算一票
+        ("twitter", {"wikipedia": "mizuki_an", "wikidata": "mizuki_an", "javstash": _URL}, _URL, _URL),
+        # 同一编号不同写法: 保留库里原来的字符串
+        ("twitter", {"javstash": "https://x.com/Ninolili_"}, "ninolili_", "ninolili_"),
+        # iafd 整条网址与旧式 slug 平票: 保留网址
+        ("iafd", {"wikidata": "nozomihazuki", "stashdb": "https://www.iafd.com/person.rme/id=a"},
+         "https://www.iafd.com/person.rme/id=a", "https://www.iafd.com/person.rme/id=a"),
+        # 库里没有: 存裸编号, 大小写照原样
+        ("twitter", {"javstash": "https://x.com/Shizuka_NAX?s=1"}, None, "Shizuka_NAX"),
+        # 库里值得票少: 换成多数
+        ("imdb", {"javstash": "nm2", "wikidata": "nm2"}, "nm1", "nm2"),
+        # 平票且库里值没有页面给: 仍保留库里现值
+        ("twitter", {"wikipedia": "a", "javstash": "b"}, "c", "c"),
+        ("gfriends", {"gfriends": "甲野花子"}, None, None),
+    ],
+)  # fmt: skip
+def test_pick_provider_id(key: str, claims: dict[str, str], stored: str | None, expected: str | None) -> None:
+    assert pick_provider_id(key, claims, stored) == expected
+
+
+def test_stored_form_keeps_project_formats() -> None:
+    assert stored_form("wikidata", "https://www.wikidata.org/wiki/Q123") == "Q123"
+    url = "https://www.minnano-av.com/actress1.html"
+    assert stored_form("minnano", url) == url
+
+
+def test_settle_after_merge() -> None:
+    results = {
+        SiteName.WIKIPEDIA: ActorMetadata(name="甲", provider_ids={"twitter": "other", "gfriends": "甲"}),
+        SiteName.JAVSTASH: ActorMetadata(name="甲", provider_ids={"twitter": _URL, "tmdb": "5"}),
+    }
+    sites = [SiteName.WIKIPEDIA, SiteName.JAVSTASH]
+    fetched = merge_actor_metadata(results, profile_sites=sites, image_sites=[])
+    current = AggregatedActor(provider_ids={"twitter": "aya8tachibana", "javdb": "Ab1"})
+    merged = settle_provider_ids(merge_actor_scrape_result(fetched, current), fetched, current)
+    assert merged.provider_ids == {"twitter": "aya8tachibana", "gfriends": "甲", "tmdb": "5", "javdb": "Ab1"}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_split_page_id_targets(repo: Repository) -> None:
+    await repo.upsert_metadata(number="ID-1", actors=["山田花子"])
+    actors, _ = await repo.list_facets(FacetKind.ACTOR)
+    actor = await repo.get_actor(actors[0].id or 0)
+    assert actor is not None and actor.id is not None
+    rule = ["actor-id-vote"]
+    actor.provider_ids = {"twitter": "aya8tachibana"}
+    actor.raw = {"javstash": {"provider_ids": {"twitter": _URL}}}
+    await repo.save_actor(actor, aliases=[])
+    assert await rule_targets.actor_targets(rule, repo, [actor.id]) == []
+    actor.raw = {**actor.raw, "wikipedia": {"provider_ids": {"twitter": "mizuki_an"}}}
+    await repo.save_actor(actor, aliases=[])
+    assert await rule_targets.actor_targets(rule, repo, [actor.id]) == [actor.id]

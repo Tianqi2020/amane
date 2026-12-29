@@ -757,6 +757,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         affected_only=True,
         reparse=("avbase",),
     ),
+    RuleChange(
+        id="actor-id-vote",
+        title="外部编号按来源组计票写回, 平票保留现值",
+        effective_at=datetime(2026, 12, 29, 15, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
 )
 
 
