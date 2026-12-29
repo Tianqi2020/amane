@@ -83,7 +83,8 @@ _PLAIN_SUFFIXES = frozenset({"z"})
 def _rental_of(suffix: str) -> str | None:
     """租赁版后缀对应的出售版本后缀 (``r`` → 正片 ``""``, ``bodr`` / ``sobodr`` → ``bod`` / ``sobod``); 不是租赁返回 ``None``.
 
-    口径同 ``cid_format_kind``: 单个 ``r`` 是租赁, 蓝光后缀后面跟 ``r`` 是蓝光的租赁版. ``br`` / ``ar`` 之类不是租赁."""
+    单个 ``r`` 是租赁, 蓝光后缀后面跟 ``r`` 是蓝光的租赁版 (``cid_format_kind`` 认 ``r`` / ``bodr``, 不认 ``sobodr``; 这里按「蓝光后缀 + r」一并认). ``br`` / ``ar`` 之类不是租赁.
+    ``sobodr`` 归 ``sobod``; ``_same_edition`` 取行时收后缀等于 ``sobod`` 的行, 也收 ``sobod`` 末尾那个蓝光后缀 (``bod``) 的行, 两种都有实体行时取较早的."""
     if suffix == "r":
         return ""
     base = suffix.removesuffix("r")
