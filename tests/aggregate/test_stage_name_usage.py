@@ -147,7 +147,7 @@ def _work(
             True,
             id="两侧日期对不上取较晚的",
         ),
-        pytest.param(_work("ZZA-900", date(2024, 1, 1), parents=(("ZZB-019", None),)), [], False, id="查不到"),
+        pytest.param(_work("ZZA-900", date(2024, 1, 1), parents=(("ZZB-019", None),)), [], True, id="母片哪里都查不到"),
     ],
 )
 def test_reissue_by_relations(record: WorkRecord, others: list[WorkRecord], reissue: bool) -> None:
@@ -225,3 +225,89 @@ def test_a_preorder_shows_the_name_is_still_in_use() -> None:
     assert not overlapping_periods(name_usage(pages, None, OLD))
     assert len(overlapping_periods(name_usage(pages, None, OLD, presales=True))) == 1
     assert settle_current_name(pages, None, OLD) is None
+
+
+@pytest.mark.parametrize(
+    ("others", "external", "reissue"),
+    [
+        pytest.param([], {"ZZB-019": date(2025, 1, 1)}, False, id="别处查到它更晚: 后来的合集"),
+        pytest.param([_work("ZZB-010", date(2025, 1, 1))], {}, False, id="同前缀小编号已晚于子片"),
+        pytest.param(
+            [_work("YYY-1", date(2020, 1, 1), parents=(("ZZB-001", date(2021, 1, 1)),))],
+            {},
+            False,
+            id="合集前缀",
+        ),
+        pytest.param([_work("ZZB-300", None, parents=(("ZZA-001", None),))], {}, False, id="两个前缀互有收录"),
+    ],
+)
+def test_a_work_cut_from_an_undated_source(others: list[WorkRecord], external: dict[str, date], reissue: bool) -> None:
+    index = WorkIndex([_work("ZZA-900", date(2024, 1, 1), parents=(("ZZB-019", None),)), *others])
+    index.add_dates(external)
+    assert (index.reissue("ZZA-900") is not None) is reissue
+
+
+@pytest.mark.parametrize(
+    ("listed", "reason"),
+    [
+        pytest.param({"ZZB-019": date(2012, 1, 1)}, "母片发售日按已知编号在 2012-01-01", id="资料页写着母片日期"),
+        pytest.param({"ZZB-019": date(2025, 1, 1)}, None, id="资料页写着母片更晚"),
+        pytest.param({"ZZB-018": date(2025, 1, 1)}, None, id="小编号晚于子片: 母片更晚"),
+        pytest.param({"ZZB-030": date(2012, 1, 1)}, "在 ? 至 2012-01-01", id="大编号早于子片"),
+        pytest.param(
+            {"ZZB-018": date(2023, 1, 1), "ZZB-030": date(2025, 1, 1)},
+            "在 2023-01-01 至 2025-01-01",
+            id="子片落在范围里: 照推断",
+        ),
+        pytest.param(
+            {"ZZB-018": date(2025, 1, 1), "ZZB-030": date(2012, 1, 1)},
+            "来源写明切自 ZZB-019",
+            id="两侧对不上: 夹不出, 照推断",
+        ),
+    ],
+)
+def test_an_undated_source_is_bounded_by_neighbouring_numbers(listed: dict[str, date], reason: str | None) -> None:
+    index = WorkIndex([_work("ZZA-900", date(2024, 1, 1), parents=(("ZZB-019", None),))])
+    index.add_listed_dates(listed)
+    found = index.reissue("ZZA-900")
+    assert found is None if reason is None else found is not None and reason in found
+
+
+@pytest.mark.parametrize(
+    ("day", "title", "expected"),
+    [
+        pytest.param(date(2009, 8, 11), "【配信】长到可以比对的作品片名", "2009-08-11", id="早得多且片名对得上"),
+        pytest.param(date(2009, 8, 11), "长到可以比对的作", "2009-08-11", id="资料页只存片名开头"),
+        pytest.param(date(2009, 8, 11), "另一部完全不同的作品名字", "2023-06-26", id="片名对不上: 不动"),
+        pytest.param(date(2023, 1, 1), "长到可以比对的作品片名", "2023-06-26", id="相差不到 200 天: 不动"),
+    ],
+)
+def test_a_reposted_work_counts_on_its_first_release(day: date, title: str, expected: str) -> None:
+    pages = _pages({OLD: [["2023-06-26", "ZZA-015"]], NEW: [["2020-01-01", "ZZC-001"]]})
+    record = WorkRecord("ZZA-015", date(2023, 6, 26), "长到可以比对的作品片名")
+    index = WorkIndex([record])
+    index.add_titled_releases([("ZZA-015", day, title)])
+    found = name_usage(pages, None, OLD, (), index, date(2026, 12, 27))
+    assert [p.first for p in found if p.name == OLD] == [expected]
+    assert index.reissue("ZZA-015") is None
+
+
+def test_repost_gap_days_decides_whether_an_earlier_date_counts() -> None:
+    index = WorkIndex([WorkRecord("ZZA-015", date(2023, 6, 26), "长到可以比对的作品片名")])
+    index.add_titled_releases([("ZZA-015", date(2022, 6, 26), "长到可以比对的作品片名")])
+    index.repost_days = 200
+    assert index.first_released("ZZA-015", date(2023, 6, 26)) == date(2022, 6, 26)
+    index.repost_days = 400
+    assert index.first_released("ZZA-015", date(2023, 6, 26)) == date(2023, 6, 26)
+
+
+def test_a_cut_work_counts_on_the_date_of_its_solo_source() -> None:
+    pages = _pages({OLD: [["2024-01-01", "ZZA-900"]], NEW: [["2022-01-01", "ZZC-001"]]})
+    index = WorkIndex([_work("ZZA-900", date(2024, 1, 1), parents=(("ZZB-019", None),))])
+    index.add_dates({"ZZB-019": date(2019, 3, 1)}, ["ZZB-019"])
+    found = name_usage(pages, None, OLD, (), index, date(2026, 12, 27))
+    assert [(p.name, p.first, p.first_number) for p in found if p.name == OLD] == [(OLD, "2019-03-01", "ZZB-019")]
+    # 母片不知道是不是单人作品时不算
+    index = WorkIndex([_work("ZZA-900", date(2024, 1, 1), parents=(("ZZB-019", None),))])
+    index.add_dates({"ZZB-019": date(2019, 3, 1)})
+    assert OLD not in [p.name for p in name_usage(pages, None, OLD, (), index, date(2026, 12, 27))]

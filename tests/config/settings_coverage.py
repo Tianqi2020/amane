@@ -733,6 +733,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/handlers/test_actor_fill_gate.py::test_wiki_is_skipped_when_two_sources_agree_and_asked_by_hand",
         "tests/handlers/test_actor_fill_gate.py::test_wiki_is_asked_when_a_field_is_still_empty_or_mode_is_always",
     ),
+    "actor_scraping.repost_gap_days": (
+        "tests/aggregate/test_stage_name_usage.py::test_repost_gap_days_decides_whether_an_earlier_date_counts",
+    ),
     "actor_scraping.cache_max_age_days": (
         "tests/handlers/test_actor_identity_recheck.py::test_fresh_cached_snapshot_is_reused",
         "tests/handlers/test_actor_identity_recheck.py::test_snapshot_older_than_the_limit_is_refetched",

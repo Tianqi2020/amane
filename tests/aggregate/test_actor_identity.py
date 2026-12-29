@@ -1305,6 +1305,25 @@ class TestPageClaims:
                 assert ("主名就是她的展示名" in resolution.reasons["javdb"]) is (page.name == display)
 
 
+class TestClaimAfterRename:
+    """(fork) 改了展示名: 仍写着旧艺名、而旧艺名经直接作品核对的页面, 不因同名搜到它的另一位而丢."""
+
+    @pytest.mark.parametrize(("other", "accepted"), [("柚木别人", True), ("旧艺名子", False)])
+    def test_former_name_page(self, other: str, accepted: bool) -> None:
+        films = ["AAA-001", "AAA-002", "AAA-003"]
+        resolution = resolve_site_results(
+            {
+                "minnano": ActorMetadata(name="旧艺名子", film_numbers=films),
+                "xslist": ActorMetadata(name="旧艺名子", film_numbers=["ZZZ-009"]),
+            },
+            LIBRARY,
+            display_name="新艺名子",
+            order=["minnano", "xslist"],
+            page_claims={"xslist": [PageClaim(7, other, False)]},
+        )
+        assert (resolution.status["xslist"] is SiteStatus.ACCEPTED) is accepted
+
+
 class TestMixedPage:
     """(用户 12-21) 作品有重合, 但官方名单冲突超过比例: 页面混了别人的作品, 按页面主名归属处置."""
 
