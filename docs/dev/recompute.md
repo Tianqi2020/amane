@@ -80,6 +80,23 @@
 - 每份快照做完记一行 (`lineage.db` 的 `reparse_checks`, 带代码版本), 中断后续做不重复.
 - 任务参数 `RecomputePayload.reparse_sites`: 重算前对范围内影片执行; 规则登记在 `MOVIE_RULES_REPARSE` 里写了来源的, 自动重跑时带上.
 
+## 合入前预演 (fork)
+
+会改动已有内容的改动合入前, 用 `scripts/recompute_preview.py` 生成 `data-change` 清单. 只比「同一份快照关 / 开新规则」会漏掉处理器里的重判保险、基线上积压的差异 (规则重跑会把算出的字段差异一起采用) 与图片重做, 所以它在库副本上跑真实路径.
+
+```
+python scripts/recompute_preview.py --data-dir <在用数据目录> --work-dir <放副本的目录> --base origin/main
+```
+
+- 在要合入的分支的检出里运行. 基线代码由 `git archive` 导出到结果目录, 两边用同一个解释器 (`PYTHONPATH` 指到各自的 `src`), 依赖不同的分支不适用.
+- 在用数据目录只读: 库用 sqlite backup 拷到 `<work-dir>/<时间>/data` (有重新解析的登记时才拷原页库; 这类登记与系列分类另需第二份副本). 设置文件只由副本进程读取, 不拷贝、不回写 (`--config` 可换一份). 不联网、不调大模型.
+- 范围: 缺省取本分支比基线新增的登记; 全带 `affected_only` 时按 `handlers/rule_targets.py` 挑片, 否则整库 (单进程, 整库较慢). `--rules` 指定登记, `--numbers <文件>` 只算清单里的番号, `--all` 整库.
+- 输出在结果目录: `data-change.json` (`branch` / `how` / `rows`, 批准由人补) 与 `summary.txt`, 末尾打印行数与文件 SHA-256. 改过这个文件后哈希要重算.
+- `rows` 只含本分支会自动采用的改动, 按 `category` 分: `only_pr`、`both_same` (积压)、`both_differ`; 只有基线会改的列在 `only_base`, 扣下的列在 `held`, 重判保险退回的列在 `rejudge_conflict`, 联网补取列在 `refetch`.
+- `reason` 是按重算明细拼的, 原值错在哪要人逐条核对.
+- 算不到的: 图片重做的结果 (`images`, 要联网)、补取回来的内容、演员登记、系列分类以外的分类重跑、数据库迁移改的数据; 采用那一步里比对字段之外的其它写入 (如快照同步) 不列.
+- 副本含整个片库, 用完清掉 (运行末尾打印目录).
+
 ## 存量与验收
 
 - 新增表随 `lineage.db` 打开时建立, 无存量需要迁移.
