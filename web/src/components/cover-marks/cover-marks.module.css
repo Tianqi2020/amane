@@ -1,8 +1,15 @@
 /* (fork) 封面标记: 上下各一条横带, 每行左右各一格, 一格是一个固定高度的标记位. */
+/* 只用来量封面高度和定位两条带. */
+.frame {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+
 .band {
   position: absolute;
   inset-inline: 6px;
-  z-index: 1;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -12,12 +19,14 @@
 
 .top {
   top: 6px;
+  transform-origin: top left;
 }
 
 /* 第一行贴底, 往上叠. */
 .bottom {
   bottom: 6px;
   flex-direction: column-reverse;
+  transform-origin: bottom left;
 }
 
 /* 左格优先: 按自身宽度占, 右格用剩下的并省略; 左格比整行还宽时它也省略. 两格绝不交叠. */

@@ -34,7 +34,6 @@ export function cornerSlots(
 /** 相对字号的高度: 上下留白加一行字, 见 resolve.ts 的 `SHAPE`. */
 const HEIGHT = { chip: 1.5, badge: 1.8 } as const;
 
-export function slotHeight(slot: MarkSlot): string {
-  const px = Math.max(...slot.marks.map((mark) => mark.style.size * HEIGHT[mark.def.shape]));
-  return `${px / 16}rem`;
+export function slotHeight(slot: MarkSlot): number {
+  return Math.max(...slot.marks.map((mark) => mark.style.size * HEIGHT[mark.def.shape]));
 }
