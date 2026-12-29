@@ -351,9 +351,20 @@ def _full_name_for(film: _Film, name: str, listed: Sequence[str]) -> str | None:
     return None
 
 
-def _unverifiable(film: _Film, name: str) -> bool:
-    """这个署名查无其人: 演员库里没有、或没有像样的资料与别的作品, 也没有资料页列本片."""
+def _unknown_romaji_single(film: _Film, name: str) -> bool:
+    """只写一个罗马字名、演员库里没有唯一对应实体的署名."""
+    plain = re.sub(r"[（(].*?[）)]", "", name).strip()
     entity = film.entity(name)
+    return plain.isascii() and len(plain.split()) == 1 and (entity is None or not entity.ids)
+
+
+def _unverifiable(film: _Film, name: str) -> bool:
+    """这个署名查无其人: 演员库里没有、或没有像样的资料与别的作品, 也没有资料页列本片.
+    库里认不出的罗马字单名只看页面主人就写这个名字的资料页: 别人的别名撞上 (「MIZUKI」对某位的别名 Mizuki) 不说明这个署名查得到人."""
+    entity = film.entity(name)
+    if _unknown_romaji_single(film, name):
+        key = writing_key(name)
+        return not any(writing_key(p.name) == key and not p.early and not p.mentioned_by for p in film.pages)
     return not film.page_groups(name) and (entity is None or not entity.established)
 
 
@@ -1020,4 +1031,12 @@ def rule_cast(
             entry["basis"] = (
                 f"官方只写名 {entry['name']}, 名单里已是全名 {full}; 写全名的: {'、'.join(sorted(film.groups(full)))}"
             )
+    # 官方只写罗马字单名、库里认不出是谁的, 换上别人之后不结案: 是不是名单里某位定不下, 留给人看; 也不为它新建演员
+    for entry in result.entries:
+        name = str(entry["name"])
+        if (entry["status"], entry["reason"]) == ("withdrawn", "unverified_credit") and _unknown_romaji_single(
+            film, name
+        ):
+            entry.update(status="pending", reason="short_name")
+            entry["basis"] = f"{entry.get('basis', '')}; 只写罗马字单名, 演员库里认不出是谁".lstrip("; ")
     return result

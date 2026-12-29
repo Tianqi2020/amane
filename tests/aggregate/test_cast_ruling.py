@@ -563,3 +563,26 @@ def test_page_that_names_someone_already_listed_is_not_a_newcomer() -> None:
     assert _by_name(_rule(["愛野ひなた"], sources, pages=[other])) == {"ひなた": ("pending", "short_name")}
     kept = _page("ひなた", ("javdb",), page_names=("愛野ひなた",), listed=True)  # 库里本片已有她: 不因这一条撤下
     assert "ひなた" in _by_name(_rule(["愛野ひなた"], sources, pages=[kept]))
+
+
+def test_unknown_romaji_single_credits_wait_instead_of_becoming_new_actors():
+    """官方只写罗马字单名、库里认不出: 别人的别名撞上不算查得到人; 照用有页的名单, 单名进待审."""
+    four = ["弥生みづき", "樋口みつは", "斎藤みなみ", "桃菜あこ"]
+    readings = {"弥生みづき": "Mizuki", "斎藤みなみ": "Minami"}
+    identity = {
+        n: ActorEntity(ids=frozenset({i}), established=True, identity_verified=True) for i, n in enumerate(four)
+    }
+    identity["弥生みづき"] = ActorEntity(
+        ids=frozenset({0}), established=True, identity_verified=True, known_names=("弥生みづき", "Mizuki")
+    )
+    identity["斎藤みなみ"] = ActorEntity(
+        ids=frozenset({2}), established=True, identity_verified=True, known_names=("斎藤みなみ", "Minami")
+    )
+    identity["MIZUKI"] = ActorEntity(ambiguous=True, candidates=frozenset({8, 9}))
+    pages = [_page(n, ("sougouwiki",), (n, *filter(None, [readings.get(n)]))) for n in four]
+    result = _rule(["MINAMI", "MIZUKI"], {"dmm": ["MINAMI", "MIZUKI"], "avbase": four}, identity=identity, pages=pages)
+    assert {a.name for a, _ in result.added} == set(four)
+    assert set(result.removed) == {"MINAMI", "MIZUKI"}
+    assert {n: _by_name(result)[n] for n in ("MINAMI", "MIZUKI")} == dict.fromkeys(
+        ("MINAMI", "MIZUKI"), ("pending", "short_name")
+    )
