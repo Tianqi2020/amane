@@ -16,6 +16,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import col, exists, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ...crawlers.editions import parse_cid  # (fork)
 from ...crawlers.models import SeriesWork
 from ...crawlers.series_facets import (
     WorkFormat,
@@ -1069,6 +1070,36 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             stmt = select(SeriesCatalogWork).where(col(SeriesCatalogWork.catalog_id) == catalog_id)
             return list((await session.exec(stmt.order_by(col(SeriesCatalogWork.id)))).all())
 
+    async def catalog_mono_content_ids(self, number: str) -> list[str]:
+        """(fork) 系列清单里 DMM 给这个番号的 DVD 商品编号 (DMM 搜索查不到时直接开详情页用). 口径见 ``_catalog_mono``."""
+        return (await self._catalog_mono(number.upper())).get(number.upper(), [])
+
+    async def catalog_mono_numbers(self) -> set[str]:
+        """(fork) 系列清单里有上述 DVD 商品编号的番号 (规则登记挑要重刮的片用)."""
+        return set(await self._catalog_mono())
+
+    async def _catalog_mono(self, number: str | None = None) -> dict[str, list[str]]:
+        """番号 → DVD 商品编号 (小写). 只认本体 (``ORIGINAL``) 行; 版本 / 合集等行不用. 是不是 DVD 商品看封面地址
+        (``/mono/movie/adult/``: 配信柜台的行给的是配信编号, 租赁 DVD 的封面不带 ``adult``), 后缀以 ``r`` 结尾的 (租赁编号) 也不认:
+        有的行封面是出售版的、编号却是租赁的 (``164sbnr054r``)."""
+        async with self._session() as session:
+            stmt = select(SeriesCatalogWork).where(col(SeriesCatalogWork.kind) == SeriesWorkKind.ORIGINAL)
+            if number is not None:
+                stmt = stmt.where(col(SeriesCatalogWork.number) == number)
+            rows = (await session.exec(stmt.order_by(col(SeriesCatalogWork.id)))).all()
+        found: dict[str, list[str]] = {}
+        for row in rows:
+            if (
+                row.content_id
+                and WorkSource.DMM.value in _listings(row)
+                and "/mono/movie/adult/" in (row.cover_url or "")
+                and not ((parts := parse_cid(row.content_id)) is not None and parts.suffix.endswith("r"))
+            ):
+                cids = found.setdefault(row.number.upper(), [])
+                if row.content_id.lower() not in cids:
+                    cids.append(row.content_id.lower())
+        return found
+
     async def save_series_work_traits(self, updates: Sequence[WorkTraitsUpdate]) -> None:
         """记下 r18dev 的片长与分类, 并标已取过 (镜像里没有这部作品时片长与分类留空)."""
         if not updates:
@@ -1138,7 +1169,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
         return changed, sorted(catalogs)
 
     async def save_series_work_facts(self, facts: Sequence[WorkFact]) -> None:
-        """(fork) 官方资料库的资料: 片长覆盖, 发售日与演员只补空的, 实体发售日另存."""
+        """(fork) 官方资料库的资料: 片长覆盖, 发售日与演员只补空的, 实体发售日另存 (以这次算出的为准, 可清空旧值)."""
         if not facts:
             return
         async with self._write_session() as session:
@@ -1148,7 +1179,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 if row is None:
                     continue
                 row.release = row.release or fact.release
-                row.official_release = fact.official_release or row.official_release
+                row.official_release = fact.official_release
                 row.actors = row.actors or fact.actors
                 row.runtime_mins = fact.runtime_mins or row.runtime_mins
                 session.add(row)

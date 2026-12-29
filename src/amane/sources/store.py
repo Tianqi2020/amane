@@ -798,6 +798,29 @@ class SourcesStore:
                 missed.append((metadata_id, str(key)))
         return missed
 
+    async def latest_missed(self, site_key: str) -> list[tuple[int | None, str]]:
+        """(fork) 某站最近一次尝试是「没有这部片」(``miss``)、且至今没有现行快照的 ``(影片条目 id, 番号)``."""
+        conn = await self.connection()
+        async with conn.execute(
+            f"SELECT subject_key FROM {SNAPSHOTS} WHERE subject_kind = 'movie' AND site_key = ? AND superseded_by IS NULL",
+            (site_key,),
+        ) as cursor:
+            seen = {str(row[0]).upper() for row in await cursor.fetchall()}
+        async with conn.execute(
+            f"SELECT subject_key, metadata_id, outcome FROM {FETCH_ATTEMPTS} WHERE subject_kind = 'movie' "
+            "AND site_key = ? AND superseded_by IS NULL ORDER BY fetched_at DESC, id DESC",
+            (site_key,),
+        ) as cursor:
+            attempts = await cursor.fetchall()
+        missed: list[tuple[int | None, str]] = []
+        for key, metadata_id, outcome in attempts:
+            if str(key).upper() in seen:
+                continue
+            seen.add(str(key).upper())  # 只看最近一次
+            if outcome == "miss":
+                missed.append((metadata_id, str(key)))
+        return missed
+
     async def _movie_rows(
         self, column: str, values: Sequence[Any]
     ) -> list[tuple[Any, Any, str, tuple[str, int], bytes, str, str]]:

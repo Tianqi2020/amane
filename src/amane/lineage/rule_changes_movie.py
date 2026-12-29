@@ -159,6 +159,8 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("unmask-school-restore", "2026-12-27T05:00:00Z", "", "打码还原: 涉及学段、年龄或长相的字与别的词一样按依据还原 (来源明文 → 词表唯一 → 同片证据 → 大模型 → 审核, 清单 A-33), 「幼」也按词表填; 撤回 unmask-review 里一律保留打码的那部分"),
     ("nfo-tags-unused", "2026-12-27T22:00:00Z", "", "旧 NFO 的标签一概不用 (清单 A-41), 含生成型标签和拼坏的 X·4P 拆出来的: 网上没有标签就留空, 库里取自旧 NFO 的标签撤下"),
     ("mgstage-version-a08", "2026-12-27T22:00:00Z", "", "MGSTAGE 版本 (文件时长只贴合 MGSTAGE 商品): 片名与导演先看 MGSTAGE、再片商官网, 发售日看 DMM / MGSTAGE (清单 A-08)"),
+    ("disc-before-streaming", "2026-12-29T01:30:00Z", "", "身份核对: 只有实体发售日的站比只有配信日的站早时, 日期记中性 (VDD-002 的 DVD 页不再被整份排除)"),
+    ("dmm-catalog-dvd-cid", "2026-12-29T01:30:00Z", "", "DMM 检索查不到时按系列清单给的 DVD 商品编号直接开详情页"),
 )
 # fmt: on
 
@@ -193,15 +195,19 @@ MOVIE_RULES_REFETCH: dict[str, tuple[str, ...]] = {
     "wayback-snapshots": ("wayback_official", "wayback_dmm"),
     "weak-cast": ("sougouwiki_film", "avbase", "avwiki", "minnano_film", "avwiki_perfect"),
     "costar-own-rows": ("sougouwiki_film", "avbase", "avwiki", "minnano_film", "avwiki_perfect"),
+    "dmm-catalog-dvd-cid": ("dmm",),
 }
 """影片登记 -> 重算与采用做完后联网补取一次的来源 (``handlers/facet_rule_rerun.py``): 默认只给因「没取到它的名单」进了共演待审的片各排一次,
-存档站只给取到过网页却记成「没有」的片排; 列在 ``MOVIE_RULES_REFETCH_DATED`` 里的按日期挑."""
+存档站只给取到过网页却记成「没有」的片排; 列在 ``MOVIE_RULES_REFETCH_DATED`` 里的按日期挑, 列在 ``MOVIE_RULES_REFETCH_TARGETED`` 里的只取 ``handlers/rule_targets.py`` 挑中的片."""
 
 MOVIE_RULES_REFETCH_DATED: frozenset[str] = frozenset({"PR425-nagae-rental"})
 """补取对象是实体发售日取自该站快照的片 (解析改了发售日口径、旧快照没存原文时用)."""
 
 MOVIE_RULES_REFETCH_WEAK: frozenset[str] = frozenset({"weak-cast"})
 """补取对象是名单支持不足、还没问过完整演员表来源的片 (``aggregate/costar_gate.weakly_supported``); 不强制重取, 两站一致就停."""
+
+MOVIE_RULES_REFETCH_TARGETED: frozenset[str] = frozenset({"dmm-catalog-dvd-cid"})
+"""(fork) 补取对象就是 ``handlers/rule_targets.py`` 为这条登记挑中的片 (``RuleChange.refetch_targeted``)."""
 
 MOVIE_RULES_REFETCH_PENDING: frozenset[str] = frozenset({"costar-own-rows"})
 """(fork) ``MOVIE_RULES_REFETCH`` 里对象按「有待审共演、完整演员表来源没问全」挑的 (``RuleChange.refetch_pending``)."""
@@ -235,6 +241,8 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "unmask-school-restore",
         "nfo-tags-unused",
         "mgstage-version-a08",
+        "disc-before-streaming",
+        "dmm-catalog-dvd-cid",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.

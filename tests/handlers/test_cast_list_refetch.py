@@ -13,7 +13,7 @@ from amane.aggregate.costar_gate import COMPLETE_CAST_SITES
 from amane.aggregate.models import FetchAttempt
 from amane.config.manager import HotSettings
 from amane.crawlers.http import CapturedPage
-from amane.crawlers.models import MediaMetadata
+from amane.crawlers.models import MediaMetadata, SeriesWork
 from amane.db.models import Metadata, TaskStatus, TaskType
 from amane.db.repos.rescue_failures import NAMED_ASK, RescueOutcome
 from amane.db.repos.rule_reruns import RERUN_ALREADY_QUEUED, RuleRecompute
@@ -29,6 +29,7 @@ from amane.sources.answered import SiteAnswer, invalid_before
 from amane.sources.pages import RawPageStore
 from amane.sources.store import SourcesStore
 
+from ..db.test_series_catalogs import _link
 from .test_scrape_parts import _env, _new_task, _recorder, _Site
 
 if TYPE_CHECKING:
@@ -570,3 +571,35 @@ async def test_pending_refetch_skips_discarded_films(repo: Repository, monkeypat
     [(task_type, data)] = create.await_args.args[2]
     assert task_type is TaskType.SCRAPE and data["number"] == "XQ-001"
     assert data["only_sites"] and set(data["only_sites"]) <= COMPLETE_CAST_SITES
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_dmm_catalog_rule_refetches_missed_films_with_a_listed_dvd(repo: Repository, tmp_path: Path) -> None:
+    """DMM 最近一次没搜到、清单里有 DVD 编号的片只问 dmm 一次; 租赁封面的编号、没进清单的片不排."""
+    _, catalog_id = await _link(repo, "系列甲")
+    cover = "https://pics.dmm.co.jp/mono/movie/adult/24vdd001/24vdd001pl.jpg"
+    rental = "https://pics.dmm.co.jp/mono/movie/24vdd002r/24vdd002rpl.jpg"
+    await repo.apply_series_works(
+        catalog_id,
+        [
+            SeriesWork(number="VDD-001", content_id="24vdd001", cover_url=cover),
+            SeriesWork(number="VDD-002", content_id="24vdd002r", cover_url=rental),
+        ],
+    )
+    sources = SourcesStore(tmp_path / "sources.db", RawPageStore(tmp_path / "raw-pages.db"))
+    try:
+        for number in ("VDD-001", "VDD-002", "VDD-003"):
+            await repo.upsert_metadata(number=number, title="t")
+            attempt = FetchAttempt("dmm", "miss", datetime(2026, 1, 1, tzinfo=UTC))
+            await sources.record_observations(
+                subject_kind="movie", subject_key=number, observations=[], attempts=[attempt]
+            )
+        hook = FacetRuleRerun(repo, lambda: object(), get_sources=lambda: sources)  # type: ignore[arg-type, return-value]
+
+        assert await hook._queue_refetch({"dmm-catalog-dvd-cid"})
+
+        [task] = await repo.rerun_tasks(REFETCH_SOURCE)
+        payload = ScrapePayload.model_validate(task.payload)
+        assert (payload.number, payload.only_sites, payload.fresh_sites) == ("VDD-001", ["dmm"], ["dmm"])
+    finally:
+        await sources.close()

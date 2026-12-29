@@ -162,6 +162,8 @@ _SITES_WITH_LOGIN_FORM: list[Any] = [
 _SITES_WITH_LANGUAGES: list[Any] = [SiteName.WIKIPEDIA, SiteName.TMDB]  # (fork) TMDB 按同一顺序取简介
 # (fork) 上游 PR #921 同名常量: 番号分卷有独立剧照的站点.
 _SITES_WITH_VARIANT_STILLS: list[Any] = [SiteName.DMM]
+# (fork) 检索没有结果时直接打开通販页的站点.
+_SITES_WITH_MONO_PROBES: list[Any] = [SiteName.DMM]
 # 片商专属站: 只有番号前缀匹配才查, 其余站点不展示这组设置.
 _SITES_WITH_NUMBER_ROUTING: list[Any] = [
     SiteName.GIGA,
@@ -964,6 +966,15 @@ class SiteConfig(SettingsModel):
         description="合并同番号分卷 (正片编号加一个字母, 如 1sgki00013a) 的封面与剧照: 正片页只放一部分剧照时能补全; 每个分卷多一次请求",
     )
     """(fork) 见 ``crawlers/sites/dmm_variant_stills.py``. 按文件片长换成某一卷时不合并别的卷."""
+
+    search_miss_cid_probes: int = Field(  # (fork)
+        default=2,
+        ge=1,
+        le=10,
+        json_schema_extra={"x-visible-keys": _SITES_WITH_MONO_PROBES},
+        description="检索查不到时按系列清单与 r18 镜像给的 DVD 商品编号直接打开详情页: 没有文件片长时最多试几个 (有文件片长时候选全部打开, 按片长挑)",
+    )
+    """(fork) 见 ``DmmCrawler._mirror_mono_fallback``."""
 
     max_concurrency: int | None = Field(
         default=None,

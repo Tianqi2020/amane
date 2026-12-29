@@ -47,7 +47,7 @@ from .models import (
 )
 from .online_check import askable_sites
 from .rule_rerun import pending_movie_rules, queue_rule_rerun, reparse_sites
-from .rule_targets import actor_targets, weak_casts
+from .rule_targets import actor_targets, movie_targets, weak_casts
 
 if TYPE_CHECKING:
     from ..config import HotSettings
@@ -258,9 +258,14 @@ class FacetRuleRerun:
                     sites = wanted.setdefault(film, [])
                     sites.extend(site for site in change.refetch if site not in sites)
                 continue
+            picked = await self._films_picked_by(change.id) if change.refetch_targeted else None  # (fork)
             for site in change.refetch:
-                films = await (
-                    self._repo.films_dated_by(site) if change.refetch_dated else self._films_to_refetch(site)
+                films = (
+                    picked
+                    if picked is not None
+                    else await (
+                        self._repo.films_dated_by(site) if change.refetch_dated else self._films_to_refetch(site)
+                    )
                 )
                 for film in films:
                     if site not in forced.setdefault(film, []):
@@ -292,6 +297,14 @@ class FacetRuleRerun:
             return False
         logger.info("rule refetch queued", rule_changes=rule_ids, films=len(tasks))
         return True
+
+    async def _films_picked_by(self, rule_id: str) -> list[tuple[str, ContentType, str]]:
+        """(fork) 这条影片登记挑中的片 ``(番号, 类型, 版本)``."""
+        store = self._get_store()
+        assert store is not None  # 只在记登记之前走到, 那时第二层必在
+        ids = await movie_targets([rule_id], self._repo, store, self._get_sources())
+        metas = await self._repo.get_metadata_by_ids(sorted(ids))
+        return [(m.number, m.content_type, m.variant or "") for m in metas if m.discarded_at is None]
 
     async def _films_weakly_cast(self) -> list[tuple[str, ContentType, str]]:
         """(fork) 库里名单支持不足 (``costar_gate.weakly_supported``)、还没有完整演员表来源快照的片 ``(番号, 类型, 版本)``.
