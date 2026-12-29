@@ -187,7 +187,7 @@ from ..llm.translation_log import TranslationEvent, mark_stored, translation_log
 from ..llm.translator import LLMTranslator, PriorTranslation, asking_from, prior_translations, rejection_reason
 from ..media import MaterializedImages, RatioGate, materialize_images
 from ..media.cover_hash import CoverFacts
-from ..media.cover_orient import poster_crop_origin, settled_hd_covers
+from ..media.cover_orient import has_real_poster, poster_crop_origin, settled_hd_covers
 from ..media.dmm_dvd_cover import (
     PROBED_SOURCE,
     DvdCoverMemory,
@@ -506,6 +506,14 @@ def _current_cover(prior: Metadata | None) -> str | None:
     """(fork) 库里现用的封面首张; 本地资源 (手动导入、裁切) 与没有的返回 ``None``."""
     first = next(iter((prior.thumb_urls if prior is not None else None) or []), None)
     return first if first is not None and first.startswith(("http://", "https://")) else None
+
+
+def _current_stills(prior: Metadata | None) -> list[str]:
+    """(fork) 库里现用的那组剧照 (首组) 的来源站地址."""
+    for urls in ((prior.extrafanart_urls if prior is not None else None) or {}).values():
+        if remote := [u for u in urls if u.startswith(("http://", "https://"))]:
+            return remote
+    return []
 
 
 class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
@@ -1525,6 +1533,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                             stills_redrawn=result.metadata.stills_redrawn,  # (fork)
                             # (fork) 现用封面: 新挑的是同一画面、又不明显更大就不换
                             current_cover=_current_cover(prior),
+                            current_stills=_current_stills(prior),  # (fork)
                         )
 
                 materialized = await materialize(materialize_thumbs)
@@ -1603,7 +1612,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         rematerialize=materialize,
                         record_sources=lambda c: self._record_sources(c, payload, variant),
                         known_missing=missing,  # (fork)
-                        first_posters=materialized.poster_urls,  # (fork)
+                        has_poster=await has_real_poster(self._resource_store, materialized.poster_urls),  # (fork)
                     )
                 )
                 source_hashes = {**source_hashes, **cover_round.hashes}
@@ -4175,6 +4184,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 _current_cover(prior),
                 candidate.thumb_urls or [],
                 front_ratio=self._hot().scraping.poster_ratio,
+                tolerance=self._hot().scraping.cover_ratio_tolerance,
             )
         except Exception:
             current().warning("cached cover check failed", number=prior.number, exc_info=True)

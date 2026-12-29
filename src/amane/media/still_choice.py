@@ -3,7 +3,9 @@
 - 版次与文件不同的组 (``other_edition``) 只在画面确实不同时排最后: 同版次的官方组、其余来源都一张大图也下不到时才用它们
   (在它们中间照下面同样的规则挑). 不然官方站的 AI 重制版整套会盖过非官方站的原版整套. 本机缓存里两边都有图时比前几张
   (感知哈希, ``cover_hash``), 同一批画面 (如 MGS 特典版与 DVD 版的同一套剧照) 就不让位; 比不了时只有画面会改的版次
-  (``EditionCompare.redrawn``, 如 AI 重制版) 让位. 画面相同而同版次某组张数不少、图不小且至少一项更好时也让位 (换过去没有损失).
+  (``EditionCompare.redrawn``, 如 AI 重制版) 让位. 画面相同而同版次某组张数不少、图不小, 且张数更多或长边大到 1.2 倍时也让位
+  (换过去没有损失; 张数按本机已有的算). 张数、大小一样时文件版次的组在前.
+- 库里现用的那组与挑出的是同一批画面时留用现用, 除非挑出的张数更多或长边大到 1.2 倍 (同封面「同一画面留用现用」).
 - 官方组优先 (发行方、它的镜像、核对品番的片商官网与商城). 官方组之间先比能下到的张数, 再比大小, 再按给定顺序:
   另一官方组列出的张数比现在选中的实际下到的多, 就去试它; 张数可能相同而对方的长边已知大 20% 以上的也试.
   超时、限流不算下架, 所以没下齐的组挡不住别的组.
@@ -178,11 +180,13 @@ async def _as_good(
     own: Mapping[str, Sequence[str]],
     known_path: Callable[[str], Awaitable[Path | None]],
 ) -> bool:
-    """同版次的某一组张数不少、图不小于 ``other`` 且至少一项更好: 画面相同也可以换过去, 没有损失."""
+    """同版次的某一组张数不少、图不小于 ``other``, 且张数更多或长边大到 ``LARGER`` 倍: 画面相同也可以换过去, 没有损失.
+    同版次组的张数按本机已有的算 (列得多而下不到的顶替不了)."""
     count, side = await _size_of_set(other, known_path)
     for urls in own.values():
-        have, size = await _size_of_set(urls, known_path)
-        if side and have >= count and size >= side and (have > count or size > side):
+        _, size = await _size_of_set(urls, known_path)
+        have = len([u for u in listed(urls) if await known_path(u) is not None])
+        if side and have >= count and size >= side and (have > count or size >= side * LARGER):
             return True
     return False
 
@@ -247,19 +251,61 @@ async def pick_still_set(
     *,
     other_edition: Collection[str] = (),
     compare: EditionCompare | None = None,
+    current: Sequence[str] = (),
 ) -> tuple[str | None, list[Path]]:
     """``download(组, 地址)`` 下一组, 返回 ``(下到的文件, 是否一张不缺)``; ``known_path`` 查本机已有的图. 返回选中的组与文件.
-    ``other_edition`` 是版次与文件不同的组, 让不让位按 ``compare`` 判 (见 ``_giving_way``)."""
-    giving = await _giving_way(urls_by_site, other_edition, known_path, compare or EditionCompare())
+    ``other_edition`` 是版次与文件不同的组, 让不让位按 ``compare`` 判 (见 ``_giving_way``). ``current`` 是库里现用那组的地址:
+    挑出的与它是同一批画面而没有明显更好时留用现用 (见 ``_kept_current``)."""
+    compare = compare or EditionCompare()
+    giving = await _giving_way(urls_by_site, other_edition, known_path, compare)
     own = {k: v for k, v in urls_by_site.items() if k not in giving}
-    best = await _pick(own, [k for k in priority if k in own], download, known_path)
+    ordered = sorted((k for k in priority if k in own), key=lambda k: k in other_edition)  # 平手时文件版次在前
+    best = await _pick(own, ordered, download, known_path)
     later = {k: v for k, v in urls_by_site.items() if k in giving}
     if later and (best is None or not best.count):
         other = await _pick(later, [k for k in priority if k in later], download, known_path)
         if other is not None and other.beats(best):
             logger.info("stills of another edition used, none from the file's edition", site=other.key)
             best = other
+    if current and best is not None and best.count:
+        kept = await _kept_current(current, best, urls_by_site, priority, download, known_path, compare)
+        best = kept or best
     return (best.key, best.paths) if best is not None else (None, [])
+
+
+async def _kept_current(
+    current: Sequence[str],
+    best: _Got,
+    urls_by_site: Mapping[str, Sequence[str]],
+    priority: Sequence[str],
+    download: Callable[[str, list[str]], Awaitable[tuple[list[Path], bool]]],
+    known_path: Callable[[str], Awaitable[Path | None]],
+    compare: EditionCompare,
+) -> _Got | None:
+    """现用那组 (``priority`` 里与 ``current`` 地址重合最多的组) 该不该留下: 与挑出的 ``best`` 是同一批画面, 而 ``best``
+    张数没有更多、长边也没大到 ``LARGER`` 倍. 画面不同或比不了 (含重制版让位后比出画面不同的) 不留. 不该留返回 ``None``."""
+    wanted = set(listed(current))
+    overlap = {k: len(wanted & set(listed(urls_by_site.get(k, ())))) for k in priority}
+    key = max(overlap, key=lambda k: overlap[k], default=None)
+    if key is None or not overlap[key] or key == best.key:
+        return None
+    held = await _attempt(key, urls_by_site[key], download)
+    if not held.count or best.count > held.count or (held.side > 0 and best.side >= held.side * LARGER):
+        return None
+    if not await _same_stills(urls_by_site[key], {best.key: urls_by_site[best.key]}, known_path, compare):
+        return None
+    logger.info("current stills kept, same pictures and not clearly better", site=key, over=best.key)
+    return held
+
+
+async def _attempt(
+    key: str, urls: Sequence[str], download: Callable[[str, list[str]], Awaitable[tuple[list[Path], bool]]]
+) -> _Got:
+    paths, complete = await download(key, list(urls))
+    sides = await asyncio.to_thread(_sides, paths)
+    small = sum(side <= SMALL_SAMPLE_SIDE for side in sides)
+    big = [side for side in sides if side > SMALL_SAMPLE_SIDE]
+    return _Got(key, paths, len(set(paths)) - small, median(big) if big else 0, complete)
 
 
 async def _pick(
@@ -271,14 +317,6 @@ async def _pick(
     keys = [k for k in priority if urls_by_site.get(k)]
     official = [k for k in keys if is_official(k)]
     others = sorted((k for k in keys if not is_official(k)), key=lambda k: _site(k) == "javdb")
-
-    async def attempt(key: str) -> _Got:
-        urls = list(urls_by_site[key])
-        paths, complete = await download(key, urls)
-        sides = await asyncio.to_thread(_sides, paths)
-        small = sum(side <= SMALL_SAMPLE_SIDE for side in sides)
-        big = [side for side in sides if side > SMALL_SAMPLE_SIDE]
-        return _Got(key, paths, len(set(paths)) - small, median(big) if big else 0, complete)
 
     async def spec_side(key: str) -> float:
         """没下过这组时它的图有多大: 固定规格或本机已有的文件; 不知道返回 0."""
@@ -297,7 +335,7 @@ async def _pick(
             larger = best.side > 0 and specs[key] >= best.side * LARGER
             if not (count > best.count or (count == best.count and larger)):
                 continue
-        got = await attempt(key)
+        got = await _attempt(key, urls_by_site[key], download)
         if got.beats(best):
             if best is not None and got.side < best.side:
                 logger.info("stills set with more images but smaller ones chosen", site=got.key, other=best.key)
@@ -308,7 +346,7 @@ async def _pick(
         for key in others:
             if best is not None and best.count and len(listed(urls_by_site[key])) < WHOLE_SET_MIN:
                 continue
-            got = await attempt(key)
+            got = await _attempt(key, urls_by_site[key], download)
             if got.beats(fallback):
                 fallback = got
             if got.paths and got.complete and not is_fragment(urls_by_site[key], urls_by_site):

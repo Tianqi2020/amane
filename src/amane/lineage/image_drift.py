@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..aggregate.media_urls import is_bare_host
 from ..enums import MetadataField
-from ..media.cover_orient import is_dmm_digital, is_dmm_dvd, is_dmm_normal, is_hd_host
+from ..media.cover_orient import HD_COMPARE_VERSION, is_dmm_digital, is_dmm_dvd, is_dmm_normal, is_hd_host
 from ..media.duga_cover import COMPARE_NOTES, COMPARE_VERSION, RULE_SENSITIVE_RESULTS, cover_identity
 from . import append_only as ao
 
@@ -135,8 +135,9 @@ def _made_under_older_rules(digest: str, candidate: AggregatedMetadata) -> bool:
 
 
 def hd_digest(candidate: AggregatedMetadata) -> str:
-    """高清大图取舍的输入: 封面候选里高清图床的地址."""
-    return _digest(sorted(url for url in candidate.thumb_urls or [] if is_hd_host(url)))
+    """高清大图取舍的输入: 比对规则版本, 封面候选里高清图床与 DMM DVD 商品图的地址."""
+    urls = {url for url in candidate.thumb_urls or [] if is_hd_host(url) or is_dmm_dvd(url)}
+    return _digest([HD_COMPARE_VERSION, sorted(urls)])
 
 
 def outputs_digest(meta: Metadata) -> str:

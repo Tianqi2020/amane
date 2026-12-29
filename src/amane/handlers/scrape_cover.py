@@ -68,13 +68,13 @@ async def run_cover_round(
     record_sources: Callable[[ObservationCollector], Awaitable[dict[str, str]]],
     stored_only: Collection[str] = (),
     known_missing: set[str] | None = None,
-    first_posters: Sequence[str] = (),
+    has_poster: bool = False,
 ) -> CoverOutcome:
     """跑一次「只补封面」回合 (``missing`` 为假或封面锁着时什么都不做). 不抛异常.
 
     ``stored_only``: ``rescue_sites`` 里这次不许请求的站 (限定范围的刮削), 只读 ``snapshots`` 里它们的快照.
     ``known_missing``: 已答过「没有」、这次不再请求的站键.
-    ``first_posters``: (fork) 首轮物化出的海报; 非空时不用大竖图换掉它."""
+    ``has_poster``: (fork) 首轮已有下到的海报 (``cover_orient.has_real_poster``); 有时不用大竖图换掉它."""
     out = CoverOutcome()
     portrait: MaterializedImages | None = None
     if not missing:
@@ -97,7 +97,7 @@ async def run_cover_round(
                 out.images = images
                 return True
             # (fork) 海报取的是这个站的新地址 = 没有横版封套时挑中了大竖图 (``cover_orient.pick_portrait``; 小竖图不会进海报)
-            if portrait is None and not first_posters and images.poster_urls[:1] and images.poster_urls[0] in urls:
+            if portrait is None and not has_poster and images.poster_urls[:1] and images.poster_urls[0] in urls:
                 portrait = images
                 return PORTRAIT_ONLY
             return False

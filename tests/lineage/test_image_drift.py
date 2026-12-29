@@ -269,3 +269,17 @@ async def test_offline_recompute_keeps_the_comparison_trace(
         assert found is not None and found.covers_rule_sensitive is sensitive
     finally:
         await store.close()
+
+
+def test_hd_digest_covers_dvd_candidates_and_the_rule_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    """多出 DVD 封套或改了取舍规则时重比."""
+    dvd = "https://pics.dmm.co.jp/mono/movie/adult/x001/x001pl.jpg"
+    digital = AggregatedMetadata(number="X-1", thumb_urls=[PICS])
+    with_dvd = AggregatedMetadata(number="X-1", thumb_urls=[PICS, dvd])
+    before = hd_digest(with_dvd)
+    assert hd_digest(digital) != before
+    stored = Metadata(number="X-1", thumb_urls=[PICS])
+    record = Materialized(inputs="old", outputs=outputs_digest(stored), hd=hd_digest(digital))
+    assert "thumb_urls" in image_drift(stored, with_dvd, materialized=record)
+    monkeypatch.setattr("amane.lineage.image_drift.HD_COMPARE_VERSION", -1)
+    assert hd_digest(with_dvd) != before

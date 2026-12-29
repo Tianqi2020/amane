@@ -201,9 +201,10 @@ async def _hd_candidates_first(
 ) -> list[str]:
     """(fork) 挑图之前把高清大图排到同档最前 (``cover_orient.hd_first``). 要比尺寸, 高清图与 DMM 普通图先下下来;
     高清图本来就排首位、或没有可比的普通图时不为此下载. 现用图是标准封套时换掉它之前要比对正面是同一幅画 (``same_front``).
-    一时没下到的高清图记进 ``unsettled`` (这次不算比过)."""
+    一时没下到的高清图记进 ``unsettled`` (这次不算比过); 要与 DVD 封套比时, 配信版首张与 DVD 封套 (含普通尺寸) 一时没下到的也记."""
     hd_comparable = any(is_hd_host(u) for u in urls[1:]) and bool(normal_long or any(map(is_dmm_normal, urls)))
-    if not hd_comparable and not digital_over_dvd_possible(urls):  # (fork) 后者: 配信版首张与 DVD 封套比正面
+    dvd_check = digital_over_dvd_possible(urls)  # (fork) 配信版首张与 DVD 封套比正面
+    if not hd_comparable and not dvd_check:
         return urls
     # 首张是现在用的图, 一并下下来比大小; 它本来就不提前 (降级 / 带水印) 时不当门槛, 不为此下载.
     # 别的来源只看缓存里已有的尺寸. (宣传横幅要下到尺寸才认得出, 照下.)
@@ -211,7 +212,8 @@ async def _hd_candidates_first(
     for url in dict.fromkeys([*front, *(u for u in urls if is_hd_host(u) or is_dmm_normal(u) or is_dmm_dvd(u))]):
         verdicts: list[str] = []
         await store.acquire(url, client, recheck_hours=None, kind=kind, size_policy=size_policy, verdict_out=verdicts)
-        if unsettled is not None and is_hd_host(url) and VERDICT_TRANSIENT in verdicts:
+        compared = is_hd_host(url) or (dvd_check and (url == urls[0] or is_dmm_dvd(url)))  # 缺了它比不成
+        if unsettled is not None and compared and VERDICT_TRANSIENT in verdicts:
             unsettled.append(url)
     sizes = await cached_sizes(store, urls)
     files = {url: store.full_path(row) for url, row in (await store.rows_for(urls)).items()}
@@ -244,10 +246,16 @@ async def _keep_current_cover(
     tolerance: float,
     recheck_hours: float | None,
     size_policy: SizePolicy,
+    listed: bool,
 ) -> Path | None:
     """(fork) 现用封面 ``current`` 与新挑出的 ``winner`` 是同一画面 (宽高比相近、``duga_cover.same_front``: 背面打码、角标等小差别不算)、
-    而新的不明显更大 (``clearly_larger``) 时返回现用图的本地文件; 否则 ``None`` (照换)."""
-    local = await store.acquire(current, client, recheck_hours=recheck_hours, kind="cover", size_policy=size_policy)
+    而新的不明显更大 (``clearly_larger``) 时返回现用图的本地文件; 否则 ``None`` (照换).
+    ``listed`` 为假 (现用网址已掉出候选): 只认本地还在的文件, 不再向那个网址发请求."""
+    local = (
+        await store.acquire(current, client, recheck_hours=recheck_hours, kind="cover", size_policy=size_policy)
+        if listed
+        else await store.resolve(current)
+    )
     if local is None:
         return None
     new_url, new_local = winner
@@ -552,6 +560,7 @@ async def materialize_images(
     stills_other_edition: Collection[str] = (),  # (fork) 版次与文件不同的剧照组 (``still_choice.other_edition_keys``)
     stills_redrawn: Collection[str] | None = None,  # (fork) 其中画面会改的版次 (比不了画面时照样让位)
     current_cover: str | None = None,  # (fork) 库里现用的封面首张: 同一画面又不明显更小就留用
+    current_stills: Sequence[str] = (),  # (fork) 库里现用那组剧照: 同一批画面又没有明显更好就留用
 ) -> MaterializedImages:
     """见 ``_materialize_images``. ``revalidate_remote`` 为假 (用缓存重刮, Q235) 时已下载的图不发 HEAD 核对远端, 本地有同网址的完好文件就直接复用. (fork) 预告片与剧照和封面 / 海报的挑选互不依赖, 开头就并行取:
     之前整条串行, 一部片约一半的时间在等预告片; 各主机的限速器照常约束 (不绕过), 剧照自身最多 ``EXTRAFANART_CONCURRENCY`` 张并发,
@@ -590,6 +599,7 @@ async def materialize_images(
                 distance=config.scraping.stills_same_picture_distance,
                 count=config.scraping.stills_compare_count,
             ),
+            current=current_stills,  # (fork)
         )
 
     # 注意: 封面 / 海报挑选 (``_acquire_front`` 借用剧照首张当海报候选) 与剧照任务可能同时取同一网址; ``ResourceStore`` 按网址串行写入,
@@ -694,7 +704,7 @@ async def _materialize_images(
     def not_promotable(urls: list[str], sources: Mapping[str, str]) -> set[str]:
         return {u for u in urls if is_watermarked_url(u) or sources.get(u, "").split(":", 1)[0] in demoted_sites}
 
-    hd_unsettled: list[str] = []  # (fork) 一时没下到的高清封面
+    hd_unsettled: list[str] = []  # (fork) 一时没下到、这次比不成的封面
     hd_checked = False
     if pinned_thumbs is None and (DownloadableResource.thumb in kinds or DownloadableResource.poster in kinds):
         hd_checked = True
@@ -796,7 +806,6 @@ async def _materialize_images(
         and thumb_winner is not None
         and thumb_local is not None
         and current_cover != thumb_winner
-        and current_cover in (*thumb_urls, *edition_covers, *duga_covers)
         and current_cover
         not in not_promotable([current_cover], ratio_gate.thumb_sources if ratio_gate is not None else {})
     ):
@@ -809,6 +818,7 @@ async def _materialize_images(
             tolerance=config.scraping.cover_ratio_tolerance,
             recheck_hours=recheck,
             size_policy=policy,
+            listed=current_cover in (*thumb_urls, *edition_covers, *duga_covers),
         )
         if kept is not None:
             thumb_urls = _winner_first(thumb_urls, thumb_winner, thumb_trace.rejected_urls)  # 新挑的紧跟在它后面
