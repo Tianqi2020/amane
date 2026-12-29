@@ -20,7 +20,7 @@ from ...aggregate.actor_fill_only import REFRESHABLE_FIELDS
 from ...aggregate.actor_identity import source_group
 from ...aggregate.costar_gate import unasked_cast_sites
 from ...aggregate.rescue import SINGLE_SOURCE_ADOPTIONS, CostarReason  # (fork)
-from ...crawlers.cast_names import split_role_labels
+from ...crawlers.cast_names import split_role_labels, stored_cast_names
 from ...crawlers.parsing import NumberMatch, fc2_article_id, fold_number, number_match
 from ...enums import ActorGender, MetadataField, SiteName
 from ...parsing import ContentType
@@ -380,6 +380,18 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                 ):
                     out.add(actor_id)
         return out
+
+    async def films_with_noted_page_costars(self) -> set[int]:
+        """(fork, Q310) 有待审共演是素人百科页带来、而按现行清洗口径名字会变 (带说明文字或连写) 的片."""
+        async with self._session() as session:
+            stmt = select(col(CostarRecord.metadata_id), col(CostarRecord.name), col(CostarRecord.sources)).where(
+                col(CostarRecord.status) == CostarStatus.PENDING
+            )
+            return {
+                metadata_id
+                for metadata_id, name, sources in (await session.exec(stmt)).all()
+                if SiteName.SOUGOUWIKI.value in sources and stored_cast_names([name]) != [name]
+            }
 
     async def sougouwiki_page_gaps(self) -> dict[int, set[int]]:
         """(fork) 身份核对已采用的素人百科演员页作品表列了库里的片, 而这位非男演员不在那部片的名单里、或只凭资料页补进去的:

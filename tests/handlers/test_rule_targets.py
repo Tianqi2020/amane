@@ -888,3 +888,17 @@ async def test_sourced_from_matches_any_item_of_a_multi_source_value(repo: Repos
     found = await repo.metadata_ids_sourced_from("local_nfo")
     assert found == {ids[f"ZZT-95{i}"] for i in range(1, 6)}
     assert await repo.metadata_ids_sourced_from("local_nfo", "tags") == set()
+
+
+@pytest.mark.asyncio
+async def test_only_given_credits_with_two_full_lists_are_recomputed(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    lineage, sources = layers
+    short = {"dmm": _cast("ほのか")}
+    two = {"avbase": _cast("辻井ほのか"), "sougouwiki_film": _cast("辻井ほのか")}
+    hit = await repo.upsert_metadata(number="ZZT-950", actors=["ほのか"], raw={**short, **two})
+    await repo.upsert_metadata(number="ZZT-951", actors=["ほのか"], raw={**short, "avbase": _cast("辻井ほのか")})
+    await repo.upsert_metadata(number="ZZT-952", actors=["ほのか"], raw={"dmm": _cast("辻井ほのか"), **two})
+    await repo.upsert_metadata(number="ZZT-953", actors=["辻井ほのか"], raw={**short, **two})
+    assert await movie_targets(["costar-given-full"], repo, lineage, sources) == {hit.id}
