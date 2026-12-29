@@ -1921,10 +1921,16 @@ def resolve_site_results(
 
 
 def _keep_filled_ties(votes: dict[str, FieldVote], filled: Mapping[str, object]) -> None:
-    """(fork) 身高三围打平、只按站点顺序取值时, 库里现值 (``filled``) 就是打平的一方则留着: 分不出哪个错, 不换."""
+    """(fork) 身高三围打平时库里现值 (``filled``) 就是打平的一方则留着: 分不出哪个错, 不换. 打平指只按站点顺序取值, 或给现值与给胜者的
+    独立来源组数同为最多 (靠来源档次等分出的胜负不算数)."""
     for name in ("height", *_MEASUREMENT_SET):
         vote, value = votes.get(name), filled.get(name)
-        if vote is None or value is None or vote.tiebreak != "priority" or str(value) not in vote.tied:
+        if vote is None or value is None or vote.conflict or str(value) not in vote.candidates:
+            continue
+        groups = {v: len({source_group(s) for s in sites if s != LIBRARY_SITE}) for v, sites in vote.candidates.items()}
+        most = max(groups.values())
+        level = groups[str(value)] == most and sum(n == most for n in groups.values()) > 1
+        if not level and (vote.tiebreak != "priority" or str(value) not in vote.tied):
             continue
         if str(value) != str(vote.winner):
             site = vote.candidates[str(value)][0]
