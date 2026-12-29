@@ -349,8 +349,27 @@ describe("改共用的行", () => {
     const split = setRow([], "movie.censored", null, "dark") ?? [];
     expect(corner(split, "movie.censored")).toEqual(["uncensored", "censored", "cracked+leaked"]);
     const back = setRow(split, "movie.censored", "movie.uncensored", "dark") ?? [];
-    expect(corner(back, "movie.censored")).toEqual(["uncensored+censored", "cracked+leaked"]);
-    expect(back.every((mark) => mark.slot === undefined)).toBe(true);
+    expect(corner(back, "movie.censored")).toEqual(["censored+uncensored", "cracked+leaked"]);
+    expect(back).toEqual([]);
+  });
+
+  it.each<[CoverSurface, CoverMarkKey, CoverMarkKey]>([
+    ["movie", "movie.censored", "movie.uncensored"],
+    ["movie", "movie.uncensored", "movie.censored"],
+    ["movie", "movie.score", "movie.my_score"],
+    ["movie", "movie.missing", "movie.source_none"],
+    ["actor", "actor.female", "actor.male"],
+    ["work", "work.discarded", "work.owned"],
+  ])("%s: %s 拆出来再并回默认, 什么都不记", (_surface, key, partner) => {
+    const split = setRow([], key, null, "dark") ?? [];
+    expect(setRow(split, key, partner, "dark")).toEqual([]);
+  });
+
+  it("整行挪过位置后拆开再并回: 行留在挪到的地方, 左右先后照默认", () => {
+    const moved = shiftMark([], "movie.censored", 1, "dark") ?? [];
+    const split = setRow(moved, "movie.censored", null, "dark") ?? [];
+    const back = setRow(split, "movie.censored", "movie.uncensored", "dark") ?? [];
+    expect(corner(back, "movie.censored")).toEqual(["cracked+leaked", "censored+uncensored"]);
   });
 
   it("并到别的行: 排在右边, 换到那一行的位置", () => {

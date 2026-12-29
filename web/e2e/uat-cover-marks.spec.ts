@@ -218,6 +218,7 @@ test("同一行: 拆开后存得下来, 再并回去就不记了", async ({ page
   await page.reload();
   await pick(page, "movie.censored");
   await expect(row).toHaveValue("和「无码」同一行");
+  await expect(page.getByRole("button", { name: "全部还原默认" })).toBeDisabled();
 });
 
 test("同一种标记在每张卡上都在同一处", async ({ page }) => {

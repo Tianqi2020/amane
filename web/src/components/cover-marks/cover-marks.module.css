@@ -20,10 +20,9 @@
   flex-direction: column-reverse;
 }
 
-/* 左格至少容得下它的标记, 右格让出其余宽度并省略: 两格绝不交叠. */
+/* 左格优先: 按自身宽度占, 右格用剩下的并省略; 左格比整行还宽时它也省略. 两格绝不交叠. */
 .row {
-  display: grid;
-  grid-template-columns: minmax(min-content, 1fr) minmax(0, max-content);
+  display: flex;
   gap: 4px;
   align-items: start;
 }
@@ -41,29 +40,24 @@
 }
 
 .end {
+  flex: 1 1 0;
   justify-content: flex-end;
 }
 
-/* 左格不止一枚时也让它省略, 不然会把格子撑出封面. */
-.row:has(> .left > :nth-child(2)) {
-  grid-template-columns: minmax(0, 1fr) minmax(0, max-content);
+.left {
+  flex: 0 1 auto;
 }
 
 .mark {
   display: inline-flex;
   align-items: center;
-  /* 右格放不下时省略. */
+  /* 格子放不下时省略. */
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
   border-radius: var(--mantine-radius-xl);
   line-height: 1;
   white-space: nowrap;
-}
-
-.left .mark:only-child {
-  flex-shrink: 0;
-  max-width: none;
 }
 
 /* 有悬浮说明或能点的标记自己接住指针. */

@@ -1,6 +1,13 @@
 // (fork) 封面标记的改动: 输入当前设置, 给出新的设置列表. 列表里只有与默认不同的项, 改回默认值的项自动拿掉.
 import type { CoverMarkPosition, CoverMarkStyle } from "@/client/types.gen";
-import type { CoverMarkKey, CoverSurface, MarkStyle } from "./registry";
+import {
+  CORNERS,
+  COVER_MARKS,
+  type CoverMarkDef,
+  type CoverMarkKey,
+  type CoverSurface,
+  type MarkStyle,
+} from "./registry";
 import {
   type ColorScheme,
   defaultSlot,
@@ -172,7 +179,7 @@ export function setRow(
   if (row !== undefined) {
     const last = row.marks[row.marks.length - 1];
     const patch = { position: row.position, slot: row.id, order: last.order + 1 / 1000 };
-    return setMark(next, key, patch, scheme);
+    return restoreDefaultRow(setMark(next, key, patch, scheme), key, scheme);
   }
   const inner = slots[at + 1];
   const order = inner?.position === mine.position ? (start + inner.marks[0].order) / 2 : start + 10;
@@ -182,6 +189,50 @@ export function setRow(
   let name = id;
   for (let n = 2; used.has(name); n++) name = `${id}_${n}`;
   return setMark(next, key, { position: mine.position, slot: name, order }, scheme);
+}
+
+/** 各行的位置与成员, 不看一行里的左右先后. */
+function layout(overrides: MarkOverrides, surface: CoverSurface, scheme: ColorScheme): string {
+  const marks = resolveMarks(surface, overrides, scheme);
+  return JSON.stringify(
+    Object.values(CORNERS).map((corner) =>
+      cornerSlots(marks, corner).map((slot) => [
+        slot.position,
+        slot.marks.map((mark) => mark.key).sort(),
+      ]),
+    ),
+  );
+}
+
+/**
+ * 并回去之后这一行又全是默认的行名时, 把左右先后还原成默认: 能不记先后就不记 (各行位置不变的话),
+ * 行整个挪过位置的, 按登记的先后重记.
+ */
+function restoreDefaultRow(
+  overrides: CoverMarkStyle[],
+  key: CoverMarkKey,
+  scheme: ColorScheme,
+): CoverMarkStyle[] {
+  const { slots, at } = slotsAround(overrides, key, scheme);
+  const row = slots[at];
+  if (row.marks.some((mark) => mark.slot !== defaultSlot(mark.def))) return overrides;
+  const surface = surfaceOf(key);
+  const cleared = row.marks.reduce<CoverMarkStyle[]>((list, mark) => {
+    const current = list.find((item) => item.id === mark.key);
+    if (current === undefined) return list;
+    const { order: _order, ...entry } = current;
+    const rest = list.filter((item) => item.id !== mark.key);
+    return setMark([...rest, entry], mark.key, {}, scheme);
+  }, overrides);
+  if (layout(cleared, surface, scheme) === layout(overrides, surface, scheme)) return cleared;
+  const defs: readonly CoverMarkDef[] = COVER_MARKS[surface];
+  const start = row.marks[0].order;
+  return [...row.marks]
+    .sort((a, b) => defs.indexOf(a.def) - defs.indexOf(b.def))
+    .reduce<CoverMarkStyle[]>(
+      (list, mark, index) => setMark(list, mark.key, { order: start + index / 1000 }, scheme),
+      overrides,
+    );
 }
 
 /** 把一组样子用到这种封面的全部标记上. */
