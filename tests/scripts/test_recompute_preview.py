@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+import json
+import shutil
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from amane.aggregate.models import AggregatedMetadata
+from amane.lineage import image_drift as drift
 from scripts import recompute_preview as preview
 
 
@@ -162,3 +170,155 @@ def test_children_run_together_and_return_in_call_order(tmp_path: Path) -> None:
     assert first == second
     assert first
     assert sorted(p.name for p in tmp_path.glob("*.out.json")) == ["01-base-rules.out.json", "02-pr-rules.out.json"]
+
+
+def _db_at(path: Path, revision: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS alembic_version (version_num TEXT NOT NULL)")
+        conn.execute("DELETE FROM alembic_version")
+        conn.execute("INSERT INTO alembic_version VALUES (?)", (revision,))
+
+
+def _revision(path: Path) -> str:
+    with closing(sqlite3.connect(path)) as conn:
+        return conn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
+
+
+def test_base_copy_is_taken_before_the_branch_upgrades_the_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """本分支带基线没有的迁移: 挑片升过 data 之后, 基线的副本仍是在用库的版本."""
+    migrations = preview.REPO_ROOT / "src" / "amane" / "db" / "migrations"
+    in_use, newer = "a4d1c7e9b260", "a5e0c7b93d14"
+    source = tmp_path / "source"
+    _db_at(source / "amane.db", in_use)
+    (source / "config.toml").write_text("", encoding="utf-8")
+    src = tmp_path / "base-src"
+    shutil.copytree(migrations, src / "amane" / "db" / "migrations")
+    for path in (src / "amane" / "db" / "migrations" / "versions").glob(f"{newer}*.py"):
+        path.unlink()
+    seen: dict[str, str] = {}
+
+    class Runner(FakeRunner):
+        def together(self, calls: Any) -> list[Any]:
+            self.batches.append(list(calls))
+            out: list[Any] = []
+            for call in calls:
+                if call.op == "rules":
+                    rule = {"id": "r", "subject": "movie", "affected_only": False, "plans": [], "reparse": []}
+                    out.append([] if call.side == "base" else [rule])
+                elif call.op == "pick":
+                    _db_at(call.data_dir / "amane.db", newer)  # 子进程升库
+                    out.append({"ids": [1], "picked_by": {}, "refetch": [], "pending_elsewhere": []})
+                else:
+                    seen[call.side] = _revision(call.data_dir / "amane.db")
+                    out.append({})
+            return out
+
+    monkeypatch.setattr(preview, "Runner", lambda run_dir, *_: Runner(run_dir))
+    monkeypatch.setattr(preview, "git", lambda *args: "x")
+    monkeypatch.setattr(preview, "export_source", lambda ref, target: src)
+
+    out = preview.run(
+        preview.parse_args(["--data-dir", str(source), "--work-dir", str(tmp_path / "work"), "--shards", "1"])
+    )
+
+    assert seen == {"base": in_use, "pr": newer}
+    notes = json.loads(out.read_text(encoding="utf-8"))["notes"]
+    assert any("迁移不同" in note for note in notes)
+    assert not any("没有升级" in note for note in notes)
+
+
+def test_a_database_newer_than_the_code_is_left_as_it_is(tmp_path: Path) -> None:
+    src = preview.REPO_ROOT / "src"
+    _db_at(tmp_path / "amane.db", "ffffffffffff")
+
+    assert preview.db_newer_than(tmp_path, src)
+    preview.upgrade_copy(tmp_path, src)
+
+    assert _revision(tmp_path / "amane.db") == "ffffffffffff"
+    _db_at(tmp_path / "amane.db", "a5e0c7b93d14")
+    assert not preview.db_newer_than(tmp_path, src)
+
+
+_GUARDED = """
+import sqlite3, sys
+from pathlib import Path
+from types import SimpleNamespace
+sys.path.insert(0, sys.argv[3])
+from scripts import recompute_preview as preview
+from amane.app import recompute_worker
+from amane.media import ResourceStore
+
+source, copy = Path(sys.argv[1]), Path(sys.argv[2])
+preview.use_source_images(source)
+store = SimpleNamespace(data_dir=copy, _base_dir=copy / "resources")
+found = ResourceStore.full_path(store, SimpleNamespace(file_path="ab/x.jpg"))
+assert found == source / "resources" / "ab" / "x.jpg", found
+assert found.read_bytes() == b"image"
+assert ResourceStore.full_path(store, SimpleNamespace(file_path="ab/new.jpg")) == copy / "resources" / "ab" / "new.jpg"
+for attempt in (
+    lambda: found.write_bytes(b"x"),
+    lambda: found.open("ab"),
+    lambda: found.unlink(),
+    lambda: found.replace(copy / "moved.jpg"),
+    lambda: (source / "resources" / "cd").mkdir(),
+    lambda: sqlite3.connect(source / "amane.db"),
+):
+    try:
+        attempt()
+    except PermissionError:
+        continue
+    raise AssertionError("写进了在用目录")
+(copy / "ok.txt").write_text("x")
+sqlite3.connect((source / "amane.db").as_uri() + "?mode=ro", uri=True).close()
+"""
+
+
+def test_children_read_the_images_in_use_and_cannot_write_there(tmp_path: Path) -> None:
+    source, copy = tmp_path / "source", tmp_path / "copy"
+    (source / "resources" / "ab").mkdir(parents=True)
+    (source / "resources" / "ab" / "x.jpg").write_bytes(b"image")
+    _db_at(source / "amane.db", "a5e0c7b93d14")
+    (copy / "resources").mkdir(parents=True)
+
+    done = subprocess.run(
+        [sys.executable, "-c", _GUARDED, str(source), str(copy), str(preview.REPO_ROOT)],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        check=False,
+    )
+
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert (source / "resources" / "ab" / "x.jpg").read_bytes() == b"image"
+
+
+@pytest.mark.parametrize(
+    ("stored", "compared", "sensitive", "expected"),
+    [
+        ("plain", "older", False, False),  # 旧版规则记的、结论与规则无关: 不算没比过
+        ("plain", "older", True, True),
+        ("plain", "current", False, False),
+        ("plain", None, False, True),
+        ("duga", None, False, False),  # 现用就是 DUGA 图且从没比过: 维持现状
+    ],
+)
+def test_reason_follows_whether_the_covers_count_as_compared(
+    stored: str, compared: str | None, sensitive: bool, expected: bool
+) -> None:
+    plain, duga = "https://pics.dmm.co.jp/a.jpg", "https://pic.duga.jp/a.jpg"
+    candidate = AggregatedMetadata(number="X-1", thumb_urls=[plain], duga_covers=[duga])
+    digests = {
+        "older": drift._covers_digest(candidate, None),
+        "current": drift.covers_digest(candidate),
+        None: None,
+    }
+    record = drift.Materialized(inputs="i", outputs="o", covers=digests[compared], covers_rule_sensitive=sensitive)
+    url = plain if stored == "plain" else duga
+
+    assert preview.covers_uncompared(drift, url, candidate, record) is expected
+    assert "取舍过" in preview.image_kind(duga, bare=False, recompare=False, listed=True)
+    assert "换首张" in preview.image_kind(duga, bare=False, recompare=False)

@@ -147,12 +147,15 @@ class _CoverWeb:
 
     exit_router = None
 
-    def __init__(self, sizes: dict[str, tuple[int, int]] | None = None) -> None:
+    def __init__(self, sizes: dict[str, tuple[int, int]] | None = None, fail: set[str] | None = None) -> None:
         self.requested: list[str] = []
         self.sizes = sizes or {}
+        self.fail = fail or set()
 
     async def download(self, url: str, dest: Path, *, reject_final_url: Any = None, **_kw: Any) -> bool:
         self.requested.append(url)
+        if url in self.fail:
+            return False
         if "dmm.co.jp" in url and url not in self.sizes:
             assert reject_final_url is not None and reject_final_url(PLACEHOLDER)
             return False
@@ -171,10 +174,17 @@ async def _scrape(
     web: _CoverWeb,
     *,
     main_thumb: str = GONE,
+    main_posters: list[str] | None = None,
     kinds: tuple[DownloadableResource, ...] = (DownloadableResource.thumb,),
     **payload: Any,
 ) -> Any:
-    factory = _Factory({"dmm": MockCrawler(_film(thumb_urls=[main_thumb])), "javbus": MockCrawler(_film()), JPTT: jptt})
+    factory = _Factory(
+        {
+            "dmm": MockCrawler(_film(thumb_urls=[main_thumb], poster_urls=main_posters or [])),
+            "javbus": MockCrawler(_film()),
+            JPTT: jptt,
+        }
+    )
     hot = HotSettings(
         nfo_import=NfoImportConfig(auto_on_scrape=False),
         scraping=ScrapingConfig(
@@ -335,3 +345,23 @@ async def test_small_portrait_from_rescue_is_not_used(repo: Repository, resource
     meta = await repo.get_metadata_by_number(NUMBER, "")
     assert meta is not None
     assert meta.thumb_urls == [] and meta.poster_urls == []
+
+
+@pytest.mark.asyncio
+async def test_large_portrait_wins_over_a_poster_that_never_downloaded(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """首轮的海报候选没下到不算有海报: 兜底站给的大竖图照样留作海报."""
+    broken = "https://img.example.test/never.jpg"
+    jptt = MockCrawler(_cover_only(["試験花子"]))
+    web = _CoverWeb({SMALL: (423, 600), COVER: (850, 1200)}, fail={broken})
+
+    outcome = await _scrape(
+        repo, resource_store, jptt, web, main_thumb=SMALL, main_posters=[broken], kinds=_PORTRAIT_KINDS
+    )
+
+    assert outcome.success
+    meta = await repo.get_metadata_by_number(NUMBER, "")
+    assert meta is not None
+    assert meta.thumb_urls == []
+    assert meta.poster_urls[:1] == [COVER]

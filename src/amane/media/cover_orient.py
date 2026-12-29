@@ -32,7 +32,8 @@ from urllib.parse import urlsplit
 
 from ..crawlers.sites.dmm_cdn import PICS_CDN
 from .cover_check import JACKET_RATIO_MAX
-from .duga_cover import same_front, same_shape
+from .cover_watermark import is_watermarked_url
+from .duga_cover import clearly_larger, same_front, same_shape
 from .images import probe_oriented_size
 from .resource_store import META_PLACEHOLDER, RESOURCE_URL_PREFIX, internal_url_hash
 
@@ -102,6 +103,10 @@ def is_dvd_jacket(size: Size | None) -> bool:
 
 def is_wider_than_jacket(size: Size | None) -> bool:
     return size is not None and size[1] > 0 and size[0] / size[1] > DVD_JACKET_MAX
+
+
+HD_COMPARE_VERSION = 1
+"""高清图 / DVD 封套取舍规则的版本, 算进取舍记录的摘要 (``lineage/image_drift.hd_digest``). 改了判断就加一, 存量记录随之重比."""
 
 
 def is_promo_banner(url: str, size: Size | None) -> bool:
@@ -321,6 +326,14 @@ def is_small_portrait(size: Size | None) -> bool:
     return orientation_of(size) is Orientation.PORTRAIT and size is not None and max(size) < PORTRAIT_MIN_LONG_SIDE
 
 
+async def has_real_poster(store: ResourceStore, posters: Sequence[str]) -> bool:
+    """(fork) 首张海报确实下到了 (缓存里读得出尺寸) 而且不是小竖图. 一时没下到的候选网址不算有海报."""
+    if not posters:
+        return False
+    size = (await cached_sizes(store, posters[:1]))[posters[0]]
+    return size is not None and not is_small_portrait(size)
+
+
 def pick_portrait(urls: Sequence[str], sizes: Mapping[str, Size | None], barred: Collection[str] = ()) -> str | None:
     """够大的竖图里像素最多的那张 (一样大取靠前的); ``barred`` 里的只在没有别的可选时才用; 没有够大的返回 ``None``."""
     usable = [
@@ -415,9 +428,10 @@ async def cached_sizes(store: ResourceStore, urls: Sequence[str]) -> dict[str, S
 
 
 async def settled_hd_covers(
-    store: ResourceStore, current: str | None, candidates: Sequence[str], *, front_ratio: float
+    store: ResourceStore, current: str | None, candidates: Sequence[str], *, front_ratio: float, tolerance: float
 ) -> set[str]:
-    """(fork) 只看缓存就能断定不会换掉现用封面 ``current`` 的候选: 尺寸已知而不比同档 DMM 普通图大的高清图; 现用是配信版时,
+    """(fork) 只看缓存就能断定不会换掉现用封面 ``current`` 的候选: 尺寸已知而不比同档 DMM 普通图大的高清图; 与现用同一画面
+    又不明显更大的高清图 (换上也会留用现用, ``pipeline._keep_current_cover``); 现用是配信版时,
     正面与现用相同 (或不成 DVD 封套) 的 DVD 商品图. 缓存里判不了的不在其中. ``lineage/image_drift`` 据此不把它们算作「没取舍过」."""
     sizes = await cached_sizes(store, [*candidates, *([current] if current else [])])
     normal = _normal_long_sides(candidates, sizes)
@@ -429,6 +443,8 @@ async def settled_hd_covers(
             continue
         if (tier in normal and max(size) <= normal[tier]) or (tier not in normal and all_normal_known):
             settled.add(url)
+    if current is not None:
+        settled |= await _kept_over(store, current, candidates, sizes, front_ratio=front_ratio, tolerance=tolerance)
     if current is None or not is_dmm_digital(current):
         return settled
     dvd = [u for u in candidates if is_dmm_dvd(u)]
@@ -446,6 +462,39 @@ async def settled_hd_covers(
                 break
     # 能换回 DVD 封套的: 即使尺寸不比普通图大也要取舍
     return settled | set(dvd) if keeps else settled - set(dvd)
+
+
+async def _kept_over(
+    store: ResourceStore,
+    current: str,
+    candidates: Sequence[str],
+    sizes: Mapping[str, Size | None],
+    *,
+    front_ratio: float,
+    tolerance: float,
+) -> set[str]:
+    """(fork) 挑出来也会留用现用 ``current`` 的高清候选: 宽高比相近、不明显更大、正面同一幅画. 带水印与宣传横幅的现用图不留."""
+    size = sizes.get(current)
+    if size is None or is_promo_banner(current, size) or is_watermarked_url(current):
+        return set()
+    near = [
+        u
+        for u in candidates
+        if u != current
+        and is_hd_host(u)
+        and (other := sizes.get(u)) is not None
+        and not clearly_larger(other, size)
+        and same_shape(other, size, tolerance=tolerance)
+    ]
+    front = await store.resolve(current) if near else None
+    if front is None:
+        return set()
+    out: set[str] = set()
+    for url in near:
+        path = await store.resolve(url)
+        if path is not None and await asyncio.to_thread(same_front, front, path, front_ratio=front_ratio):
+            out.add(url)
+    return out
 
 
 async def placeholder_urls(store: ResourceStore, urls: Sequence[str]) -> set[str]:

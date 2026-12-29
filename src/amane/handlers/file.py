@@ -2146,6 +2146,7 @@ async def _download_images_via_store(
                 archive_fallback=archive_still and source_video is None,  # (fork) 下架片剧照存档兜底
                 other_edition=other_edition_keys(metadata.raw),  # (fork)
                 edition_compare=_edition_compare(metadata, config),
+                current=next(iter(extrafanart_by_site.values()), []),  # (fork) 首组是现用的
             )
 
     # 线上没拿到的类别回退到源目录旧资源 (只补新位置缺的; 线上有就不用旧的, 剧照部分下载成功也算有).
@@ -2232,6 +2233,7 @@ async def _download_images_via_store(
             archive_fallback=archive_still,
             other_edition=other_edition_keys(metadata.raw),
             edition_compare=_edition_compare(metadata, config),
+            current=next(iter(metadata.extrafanart_urls.values()), []),  # (fork)
         )
 
     if fanart_only and fanart_local is None and not (config is not None and config.watermark.enabled):

@@ -113,12 +113,12 @@ async def test_compare_count_setting_decides(tmp_path: Path, count: int, expecte
     assert await _pick(tmp_path, [0, 11, 12, 13], EditionCompare(redrawn=(), count=count)) == expected
 
 
-@pytest.mark.parametrize(("other_side", "expected"), [(800, "mgstage"), (840, "prestige"), (1024, "prestige")])
+@pytest.mark.parametrize(("other_side", "expected"), [(800, "mgstage"), (840, "mgstage"), (1024, "prestige")])
 @pytest.mark.asyncio
 async def test_same_pictures_still_give_way_to_a_set_that_loses_nothing(
     tmp_path: Path, other_side: int, expected: str
 ) -> None:
-    # 张数一样: 文件版次那组更大才换过去; 一样大或更小就不换
+    # 张数一样: 别版次那组长边大到 1.2 倍才胜出; 一样大或更小时用文件版次的组
     dvd, mgs = _group("prestige"), _group("mgstage")
     pictures = {url: _scene(i, (840, 472)) for i, url in enumerate(mgs)}
     pictures |= {url: _scene(i, (other_side, other_side * 9 // 16)) for i, url in enumerate(dvd)}
@@ -225,6 +225,45 @@ async def test_pipeline_keeps_the_current_cover_for_the_same_picture(
     assert sorted(out.thumb_urls) == sorted(sizes)
 
 
+@pytest.mark.parametrize(
+    ("new_size", "other", "kept"),
+    [((840, 566), False, True), ((1000, 673), False, False), ((840, 566), True, False)],
+)
+@pytest.mark.asyncio
+async def test_pipeline_keeps_a_current_cover_that_left_the_candidates(
+    resource_store: ResourceStore, tmp_path: Path, new_size: tuple[int, int], other: bool, kept: bool
+) -> None:
+    """现用网址掉出候选而本地文件还在 (ABP-471: 只剩大 5% 的带角标同图): 照样留用, 且不再请求现用网址."""
+    sizes = {NEW: new_size, CURRENT: (800, 539)}
+    flipped = frozenset({CURRENT}) if other else frozenset()
+    client = _PictureClient(dict(sizes), flipped)
+    assert await resource_store.acquire(CURRENT, cast("WebClient", client), kind="cover") is not None
+    client.downloaded.clear()
+    out = await materialize_images(
+        [], [NEW], [], resource_store, cast("WebClient", client), HotSettings(), tmp_path,
+        content_type=ContentType.CENSORED, current_cover=CURRENT,
+    )  # fmt: skip
+    assert out.thumb_urls == ([CURRENT, NEW] if kept else [NEW])
+    assert CURRENT not in client.downloaded
+
+
+@pytest.mark.parametrize(("size", "settled"), [(HD_J, True), ((3000, 2010), False)])
+@pytest.mark.asyncio
+async def test_hd_candidate_of_the_same_picture_and_not_clearly_larger_is_settled(
+    resource_store: ResourceStore, size: tuple[int, int], settled: bool
+) -> None:
+    """现用是高清图, 同一画面的另一个高清地址不明显更大: 换上也会留用现用, 不用重做."""
+    normal = f"{_PICS}/digital/video/abc00001/abc00001pl.jpg"  # 有同档 DMM 普通图可比时高清图才可能被提前
+    client = _PictureClient({MONO_HD: HD_J, DIGITAL: size, normal: JACKET})
+    for url in (MONO_HD, DIGITAL, normal):
+        assert await resource_store.acquire(url, cast("WebClient", client), kind="cover") is not None
+    got = await settled_hd_covers(
+        resource_store, MONO_HD, [MONO_HD, DIGITAL, normal], front_ratio=HotSettings().scraping.poster_ratio,
+        tolerance=HotSettings().scraping.cover_ratio_tolerance,
+    )  # fmt: skip
+    assert (DIGITAL in got) is settled
+
+
 async def _store_image(store: ResourceStore, url: str, size: tuple[int, int]) -> None:
     buffer = BytesIO()
     _scene(1, size).save(buffer, "JPEG")
@@ -250,7 +289,9 @@ async def test_hd_candidates_known_not_to_be_larger_are_settled(resource_store: 
     await _store_image(resource_store, DIGITAL, HD_J)
     ratio = HotSettings().scraping.poster_ratio
     urls = [normal, MONO_HD, DIGITAL, unknown]
-    settled = await settled_hd_covers(resource_store, normal, urls, front_ratio=ratio)
+    settled = await settled_hd_covers(
+        resource_store, normal, urls, front_ratio=ratio, tolerance=HotSettings().scraping.cover_ratio_tolerance
+    )
     assert settled == {MONO_HD}
 
 
@@ -285,6 +326,67 @@ async def test_dvd_jacket_is_settled_only_when_its_front_matches_the_digital_cov
     for url in sizes:
         assert await resource_store.acquire(url, cast("WebClient", client), kind="cover") is not None
     got = await settled_hd_covers(
-        resource_store, DIGITAL, [DIGITAL, MONO], front_ratio=HotSettings().scraping.poster_ratio
+        resource_store,
+        DIGITAL,
+        [DIGITAL, MONO],
+        front_ratio=HotSettings().scraping.poster_ratio,
+        tolerance=HotSettings().scraping.cover_ratio_tolerance,
     )
     assert got - {DIGITAL} == settled
+
+
+async def _keep(
+    tmp_path: Path,
+    current: tuple[str, int, int],
+    other: tuple[str, int, int],
+    *,
+    other_edition: tuple[str, ...] = (),
+    redrawn: tuple[str, ...] = (),
+    seeds: int = 0,
+) -> str | None:
+    """现用组 ``current`` 与另一组 (站, 张数, 宽); ``seeds`` 非零时另一组是别的画面."""
+    groups = {site: _group(site, count) for site, count, _ in (current, other)}
+    pictures = {u: _scene(i, (current[2], current[2] * 9 // 16)) for i, u in enumerate(groups[current[0]])}
+    pictures |= {u: _scene(i + seeds, (other[2], other[2] * 9 // 16)) for i, u in enumerate(groups[other[0]])}
+    store = _Stills(tmp_path, pictures)
+    winner, _ = await pick_still_set(
+        groups, [other[0], current[0]], store.download, store.known_path, other_edition=set(other_edition),
+        compare=EditionCompare(redrawn=redrawn), current=groups[current[0]],
+    )  # fmt: skip
+    return winner
+
+
+@pytest.mark.parametrize(
+    ("current", "other", "expected"),
+    [
+        (("r18dev", 4, 800), ("dmm", 4, 800), "r18dev"),  # 只换主机: 留用
+        (("faleno", 4, 900), ("dmm", 4, 800), "faleno"),  # 非官方站的大图, 官方小图同一批画面: 留用
+        (("prestige", 4, 800), ("mgstage", 4, 840), "prestige"),  # 只大 5%: 留用
+        (("prestige", 4, 800), ("mgstage", 4, 1024), "mgstage"),  # 长边 1.2 倍以上: 换
+        (("official", 3, 800), ("dmm", 4, 800), "dmm"),  # 张数更多: 换
+    ],
+)
+@pytest.mark.asyncio
+async def test_current_stills_are_kept_unless_clearly_better(
+    tmp_path: Path, current: tuple[str, int, int], other: tuple[str, int, int], expected: str
+) -> None:
+    assert await _keep(tmp_path, current, other) == expected
+
+
+@pytest.mark.asyncio
+async def test_current_stills_of_different_pictures_are_replaced(tmp_path: Path) -> None:
+    # AI 重制版换回原版: 画面不同, 图变小也换
+    got = await _keep(tmp_path, ("dmm", 4, 800), ("r18dev", 4, 720), other_edition=("dmm",), redrawn=("dmm",), seeds=10)
+    assert got == "r18dev"
+
+
+@pytest.mark.asyncio
+async def test_a_tie_goes_to_the_edition_of_the_file(tmp_path: Path) -> None:
+    dvd, own = _group("mousouzoku"), _group("dmm")
+    pictures = {u: _scene(i, (800, 450)) for urls in (dvd, own) for i, u in enumerate(urls)}
+    store = _Stills(tmp_path, pictures)
+    winner, _ = await pick_still_set(
+        {"mousouzoku": dvd, "dmm": own}, ["mousouzoku", "dmm"], store.download, store.known_path,
+        other_edition={"mousouzoku"}, compare=EditionCompare(redrawn=()),
+    )  # fmt: skip
+    assert winner == "dmm"

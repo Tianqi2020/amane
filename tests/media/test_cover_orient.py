@@ -596,3 +596,20 @@ async def test_pipeline_promo_banner_is_not_a_cover(
         resource_store, tmp_path, ["https://s/p.jpg"], list(sizes), sizes, content_type=content_type
     )
     assert (out.thumb_urls, out.poster_urls[:1], out.cover_missing) == ([], ["https://s/p.jpg"], True)
+
+
+@pytest.mark.parametrize("missing", [None, "first", "dvd"])
+@pytest.mark.asyncio
+async def test_pipeline_dvd_comparison_missing_a_download_does_not_count(
+    resource_store: ResourceStore, tmp_path: Path, missing: str | None
+) -> None:
+    """配信版首张或普通尺寸 DVD 封套一时没下到: 这次没比成, 不记比对记录."""
+    digital = f"{_PICS}/abc00001pl.jpg"
+    dvd = "https://pics.dmm.co.jp/mono/movie/adult/abc001/abc001pl.jpg"
+    sizes = {digital: JACKET, dvd: JACKET}
+    fail = {None: set(), "first": {digital}, "dvd": {dvd}}[missing]
+    out = await materialize_images(
+        [], list(sizes), [], resource_store, cast("WebClient", FakeClient(dict(sizes), fail=fail)), HotSettings(),
+        tmp_path, content_type=ContentType.CENSORED,
+    )  # fmt: skip
+    assert out.hd_compared is (missing is None)

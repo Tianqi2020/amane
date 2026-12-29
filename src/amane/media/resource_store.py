@@ -84,7 +84,7 @@ from .stills_round import (  # (fork) 下架片剧照兜底
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Iterable, Mapping
+    from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 
     from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -2428,6 +2428,7 @@ class ResourceStore:
         report: ExtrafanartReport | None = None,
         other_edition: Collection[str] = (),  # (fork) 版次与文件不同的站, 画面不同时最后才用
         edition_compare: EditionCompare | None = None,  # (fork) 让不让位的判法
+        current: Sequence[str] = (),  # (fork) 库里现用那组的地址: 同一批画面且没有明显更好时留用
     ) -> list[Path]:
         """按站点顺序逐站下载, 第一个下齐的站胜出; 都不齐时取下到张数最多的站 ((fork), 见 ``stills_round.acquire_still_set``).
 
@@ -2447,6 +2448,7 @@ class ResourceStore:
             concurrency=EXTRAFANART_CONCURRENCY,
             other_edition=other_edition,
             edition_compare=edition_compare,
+            current=current,
         )
         if paths:
             return paths

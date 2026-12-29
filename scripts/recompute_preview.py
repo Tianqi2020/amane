@@ -30,6 +30,8 @@ from dataclasses import field as dataclass_field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -84,12 +86,31 @@ def as_text(value: Any) -> str:
     return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
-def image_kind(candidate: Any, *, bare: bool, recompare: bool) -> str:
+def image_kind(candidate: Any, *, bare: bool, recompare: bool, listed: bool = False) -> str:
+    """``listed``: 库里现值仍在新候选里."""
     if bare:
         return "库里是只有图床根地址的网址"
     if recompare and candidate is not None:
         return "重比 DUGA / 版次官网封面"
+    if listed:
+        return "现值仍在候选里, 高清图 / DVD 封套还没和它取舍过"
     return "现值不在新候选里, 换首张"
+
+
+def covers_uncompared(image_drift: Any, stored: str | None, candidate: Any, materialized: Any) -> bool:
+    """DUGA / 版次官网封面是否算没比过 (同 ``image_drift.image_drift``; 基线代码没有旧规则版本的判断时照它的算法)."""
+    extra = [*getattr(candidate, "edition_covers", ()), *getattr(candidate, "duga_covers", ())]
+    if not extra or not candidate.thumb_urls or stored is None:
+        return False
+    compared = materialized.covers if materialized is not None else None
+    if compared is None and stored in extra and not getattr(candidate, "edition_covers", ()):
+        return False
+    if compared == image_drift.covers_digest(candidate):
+        return False
+    older = getattr(image_drift, "_made_under_older_rules", None)
+    if older is None or compared is None or getattr(materialized, "covers_rule_sensitive", True):
+        return True
+    return not older(compared, candidate)
 
 
 def film_changes(film: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
@@ -288,6 +309,77 @@ def read_series(data_dir: Path) -> dict[str, dict[str, Any]]:
     return {str(row[0]): dict(zip(columns, row, strict=True)) for row in found}
 
 
+def db_newer_than(data_dir: Path, src: Path) -> bool:
+    """库的迁移版本是否比 ``src`` 这份代码高 (有它不认识的 revision)."""
+    from amane.db.sqlite_migrate import needs_upgrade
+
+    try:
+        needs_upgrade(data_dir / "amane.db", script_location=src / "amane" / "db" / "migrations")
+    except RuntimeError:
+        return True
+    return False
+
+
+def guard_source(source: Path) -> None:
+    """本进程从此不许写 ``source`` (在用数据目录) 里的任何东西: 写开文件、改名、删、建目录、非只读开库一律抛 ``PermissionError``.
+    审计钩子装上就撤不掉, 只在子进程里用."""
+    root = os.path.normcase(source.resolve()) + os.sep
+    write_flags = os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_TRUNC
+    changes = {"os.remove", "os.rmdir", "os.mkdir", "os.rename", "os.link", "os.symlink", "os.chmod"}
+    changes |= {"os.truncate", "os.utime", "shutil.rmtree"}
+
+    def inside(path: Any) -> bool:
+        if not isinstance(path, (str, bytes, os.PathLike)):
+            return False
+        return (os.path.normcase(Path(os.fsdecode(path)).resolve()) + os.sep).startswith(root)
+
+    def hook(event: str, args: tuple[Any, ...]) -> None:
+        if event == "open":
+            refused = bool((args[2] or 0) & write_flags) and inside(args[0])
+        elif event in changes:
+            refused = any(inside(a) for a in args[:2])
+        elif event == "sqlite3.connect":
+            name = os.fsdecode(args[0])
+            if name.startswith("file:"):
+                refused = "mode=ro" not in name and inside(url2pathname(urlsplit(name).path))
+            else:
+                refused = inside(name)
+        else:
+            return
+        if refused:
+            raise PermissionError(f"预演不许写在用数据目录: {event}")
+
+    sys.addaudithook(hook)
+
+
+def use_source_images(source: Path) -> None:
+    """副本里没有的图片缓存文件改读在用数据目录的那份 (不复制, 只读): 离线重算要看缓存里下到过什么图.
+    新写出的文件仍在副本里 (路径由副本目录算出), ``guard_source`` 兜底拦住任何对在用目录的写."""
+    from amane.app import recompute_worker  # noqa: F401  先走一遍子进程平常的导入顺序 (直接导入 media 会循环导入)
+    from amane.media import ResourceStore
+
+    guard_source(source)
+    original = ResourceStore.full_path
+
+    def full_path(self: Any, resource: Any) -> Path:
+        path = original(self, resource)
+        if path.exists() or not path.is_relative_to(self.data_dir):
+            return path
+        other = source / path.relative_to(self.data_dir)
+        return other if other.is_file() else path
+
+    ResourceStore.full_path = full_path
+
+
+def upgrade_copy(data_dir: Path, src: Path) -> None:
+    """被比的代码带新迁移时, 副本先升到这份代码的版本 (只改副本, 不备份). 已是最新的不动;
+    库比代码新的不升, 照旧在新库上跑 (输出里注明)."""
+    from amane.db.sqlite_migrate import upgrade_sqlite_database
+
+    if not db_newer_than(data_dir, src):
+        upgrade_sqlite_database(data_dir / "amane.db", backup=False)
+
+
 # --- 子进程: 用某一份代码在副本上跑 ---
 
 
@@ -310,6 +402,8 @@ def _prepare_child(job: Mapping[str, Any]) -> None:
     me = psutil.Process()
     me.nice(psutil.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 10)
     setup_logging("ERROR")
+    if source := job.get("source_data"):
+        use_source_images(Path(source))
 
 
 def _rules() -> list[dict[str, Any]]:
@@ -363,10 +457,7 @@ async def _child(job: Mapping[str, Any]) -> Any:
     recompute_worker.build_handlers = keep_handlers  # ty: ignore[invalid-assignment]
     recompute_worker._read_only_engine = writable_engine  # ty: ignore[invalid-assignment]
     recompute_worker.LineageStore = lambda path, read_only=False: LineageStore(path)  # ty: ignore[invalid-assignment]
-    # 被比的代码带新迁移时, 副本先升到这份代码的版本 (只改副本, 不备份); 已是最新的不动
-    from amane.db.sqlite_migrate import upgrade_sqlite_database
-
-    upgrade_sqlite_database(Path(job["data_dir"]) / "amane.db", backup=False)
+    upgrade_copy(Path(job["data_dir"]), Path(job["src"]))
     async with recompute_worker.worker_runtime(Path(job["data_dir"])) as runtime:
         lineage = lineage_runtime.get_store()
         assert lineage is not None
@@ -449,18 +540,16 @@ async def _movies(job: Mapping[str, Any], runtime: Any, lineage: Any) -> dict[st
         result = compare(stored, outcome, *args, **kwargs)
         candidate = outcome.metadata
         extra_covers = [*getattr(candidate, "edition_covers", ()), *getattr(candidate, "duga_covers", ())]
-        materialized = kwargs.get("materialized")
-        recompare = bool(extra_covers) and (
-            materialized is None or materialized.covers != image_drift.covers_digest(candidate)
-        )
         images = {}
         for name in IMAGE_FIELD_NAMES:
             if name in result.changed:
                 diff = result.detail.get(name) or {}
-                bare = bool(diff.get("stored")) and image_drift.is_bare_host(str(diff["stored"]))
-                images[name] = image_kind(
-                    diff.get("candidate"), bare=bare, recompare=recompare and name == "thumb_urls"
-                )
+                current = str(diff["stored"]) if diff.get("stored") else None
+                bare = current is not None and image_drift.is_bare_host(current)
+                thumbs = name == "thumb_urls"
+                recompare = thumbs and covers_uncompared(image_drift, current, candidate, kwargs.get("materialized"))
+                listed = thumbs and current in [*(candidate.thumb_urls or []), *extra_covers]
+                images[name] = image_kind(diff.get("candidate"), bare=bare, recompare=recompare, listed=listed)
         seen[stored.id] = {
             "sources_before": {k: str(v) for k, v in (stored.field_sources or {}).items()},
             "sources_after": {k: str(v) for k, v in (outcome.field_sources or {}).items()},
@@ -562,9 +651,11 @@ class Running:
 
 
 class Runner:
-    def __init__(self, run_dir: Path, config: Path) -> None:
+    def __init__(self, run_dir: Path, config: Path, source: Path | None = None) -> None:
         self.run_dir = run_dir
         self.config = config
+        self.source = source
+        """在用数据目录; 子进程只读地用它的图片缓存."""
         self._count = 0
 
     def __call__(self, side: str, src: Path, data_dir: Path, op: str, **args: Any) -> Any:
@@ -598,6 +689,7 @@ class Runner:
             "data_dir": str(call.data_dir),
             "config": str(self.config),
             "out": str(out),
+            "source_data": str(self.source) if self.source else None,
         }
         job.write_text(json.dumps(body | call.args, ensure_ascii=False), encoding="utf-8")
         env = os.environ | {
@@ -637,8 +729,9 @@ def run_movies(
     total = len(parts)
     dirs = {side: [child.run_dir / f"movies-{side}-{n}" for n in range(1, total + 1)] for side in ("base", "pr")}
     dirs["pr"][0] = data
-    # 动手之前先把基线的第一份拷好, 保证内容同挑片时
-    copy_data(data, dirs["base"][0], raw_pages=bool(reparse))
+    # 调用方没有先拷好时, 动手之前拷基线的第一份, 保证内容同挑片时
+    if not dirs["base"][0].exists():
+        copy_data(data, dirs["base"][0], raw_pages=bool(reparse))
     if reparse and total > 1:
         # 整批先重新解析再分片: 同步进主库的内容 (raw、女优编号) 会被别的片算到, 每份副本都要有全量的.
         # 之后 movies 里的重新解析会跳过同一代码版本查过的快照.
@@ -751,7 +844,7 @@ def run(args: argparse.Namespace) -> Path:
         raise SystemExit("找不到设置文件 (--config)")
     stamp = config.stat().st_mtime_ns
     run_dir.mkdir(parents=True)
-    child = Runner(run_dir, config)
+    child = Runner(run_dir, config, source)
     base_commit = git("rev-parse", "--short", args.base)
     srcs = {"base": export_source(args.base, run_dir / "base-code"), "pr": REPO_ROOT / "src"}
     registry = {side: child(side, src, run_dir, "rules") for side, src in srcs.items()}
@@ -773,7 +866,7 @@ def run(args: argparse.Namespace) -> Path:
     if skipped := [f"{c['id']}:{p}" for c in new for p in c["plans"] if p != "series_reclassify"]:
         notes.append(f"这些分类重跑离线算不了, 没有预演: {', '.join(skipped)}")
     if migrations(srcs["pr"]) != migrations(srcs["base"]):
-        notes.append("两边的数据库迁移不同: 预演没有在副本上跑迁移, 迁移自己改的数据不在清单里")
+        notes.append("两边的数据库迁移不同: 各自的库副本只升到自己代码的版本, 迁移自己改的数据不单列在清单里")
 
     numbers = None
     if args.numbers:
@@ -783,6 +876,12 @@ def run(args: argparse.Namespace) -> Path:
     data = run_dir / "data"
     print(f"副本目录 {run_dir}", flush=True)  # noqa: T201
     copy_data(source, data, raw_pages=bool(reparse))
+    for side, label in (("base", "基线"), ("pr", "本分支")):
+        if db_newer_than(data, srcs[side]):
+            notes.append(f"在用库的迁移版本比{label}代码高: {label}的副本没有升级, 照旧在新库上跑")
+    # 挑片子进程会把 data 升到本分支的版本: 基线的第一份要在那之前拷, 基线代码打不开版本更高的库
+    if films_wanted:
+        copy_data(data, run_dir / "movies-base-1", raw_pages=bool(reparse))
     series_before: dict[str, Any] = read_series(data) if series else {}
     if series:  # 基线那侧的系列分类要一份动手之前的主库
         copy_data(data, run_dir / "series-base", only_main=True)
