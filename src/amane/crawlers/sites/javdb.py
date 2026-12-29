@@ -396,7 +396,7 @@ class JavDBCrawler(Crawler):
 
     async def _series_works(self, path: str) -> list[list[str]]:
         """(fork, 清单 A-21) 系列页第一页列出的作品 ``[番号, 片名]``; 条目结构同搜索页. 取不到只记日志 (详情页照常用, 下次刮削再试)."""
-        url = f"{urljoin(self.base_url, path)}?locale=zh"
+        url = self._known_detail_url(urljoin(self.base_url, path))  # 系列页地址自带查询串时合并
         try:
             text = await self.client.get_html(url, cookies=self.cookies)
             html = Selector(text=text)

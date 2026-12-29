@@ -22,6 +22,7 @@ from amane.net.browser import (
     SolverBackend,
     _Clearance,
     _Cookie,
+    _is_loopback,
     _is_timeout,
     _LocalBackend,
     clearance_impersonate,
@@ -1839,7 +1840,14 @@ async def test_solver_without_queue_clock_just_runs():
     assert await solver.get_page("https://a.example/1", scope="site-a") == ("<html>https://a.example/1</html>", None)
 
 
-def _paused_pool(monkeypatch: pytest.MonkeyPatch, backend: _ScriptedBackend, *, threshold: int = 3) -> BrowserPool:
+def _paused_pool(
+    monkeypatch: pytest.MonkeyPatch,
+    backend: _ScriptedBackend,
+    *,
+    threshold: int = 3,
+    start_s: float = 60.0,
+    max_s: float = 3600.0,
+) -> BrowserPool:
     pool = BrowserPool(
         default_backends=[_P],
         solver_url="http://solver.test:8191",
@@ -1847,10 +1855,32 @@ def _paused_pool(monkeypatch: pytest.MonkeyPatch, backend: _ScriptedBackend, *, 
         web_client=_FakeWeb([]),  # type: ignore[arg-type]
         timeout_ms=1000,
         failure_pause_threshold=threshold,
-        failure_pause_s=60.0,
+        failure_pause_s=start_s,
+        failure_pause_max_s=max_s,
     )
     _install(monkeypatch, pool, {_P: backend})
     return pool
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("start_s", "max_s", "expected"),
+    [(60.0, 300.0, [60.0, 120.0, 240.0, 300.0, 300.0]), (600.0, 300.0, [600.0] * 5)],
+    ids=["capped", "start_above_cap"],
+)
+async def test_pool_pause_cap_is_a_setting(
+    monkeypatch: pytest.MonkeyPatch, start_s: float, max_s: float, expected: list[float]
+):
+    """翻倍到上限为止; 起始暂停比上限还大时一直按起始值."""
+    now = [1000.0]
+    monkeypatch.setattr("amane.net.browser.time", types.SimpleNamespace(monotonic=lambda: now[0]))
+    pool = _paused_pool(monkeypatch, _ScriptedBackend([(None, _TIMEOUT)]), threshold=1, start_s=start_s, max_s=max_s)
+    seen: list[float | None] = []
+    for _ in expected:
+        await pool.get_page("https://a.example/", scope="a")
+        seen.append(pool.pause_remaining("a"))
+        now[0] += 3601
+    assert seen == expected
 
 
 @pytest.mark.asyncio
@@ -2462,3 +2492,22 @@ async def test_solver_loopback_proxy_skipped_only_for_declared_scopes(
 
     (create,) = [call for call in web.calls if call["cmd"] == "sessions.create"]
     assert create.get("proxy", {}).get("url") == sent
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("http://localhost:8191", True),
+        ("LOCALHOST:8191", True),
+        ("http://127.0.0.1:8191", True),
+        ("socks5://127.8.0.3:1080", True),
+        ("http://[::1]:8191", True),
+        ("http://127.example.com:8191", False),
+        ("http://127.0.0.1.example.com", False),
+        ("http://0.0.0.0:8191", False),
+        ("http://solver.test:8191", False),
+        ("", False),
+    ],
+)
+def test_loopback_means_this_machine_only(url: str, expected: bool):
+    assert _is_loopback(url) is expected

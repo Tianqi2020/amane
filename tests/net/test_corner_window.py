@@ -749,7 +749,7 @@ def test_settings_from_config_maps_every_field() -> None:
         confirm=False,
     )
     defaults = CornerWindowSettings.from_config(CornerWindowConfig())
-    assert defaults.enabled and defaults.sites == frozenset({"javlibrary"})
+    assert defaults.enabled and defaults.sites == frozenset({"javlibrary", "javten"})
     assert defaults.confirm  # 默认开窗前先问
 
 
@@ -952,6 +952,34 @@ async def test_default_order_is_remote_solver_then_ask_before_a_local_window(
     solver_passes: bool, asked: list[tuple[str, bool]]
 ) -> None:
     """默认设置下 javlibrary: 远端过盾服务先试; 过了就不问; 没过才问要不要开本机小窗, 不等人点, 这次按推迟返回."""
+    await _assert_solver_then_ask("javlibrary", URL, solver_passes, asked)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("solver_passes", "asked"), [(True, []), (False, [("javten", True)])])
+async def test_javten_default_order_is_the_same_as_javlibrary(
+    solver_passes: bool, asked: list[tuple[str, bool]]
+) -> None:
+    """javten 连接方式同 javlibrary (用户 12-27): 同样先远端过盾, 没过才问, 无人点时按推迟返回."""
+    await _assert_solver_then_ask("javten", "https://javten.com/ja/jav/search?kw=ABC-123", solver_passes, asked)
+
+
+@pytest.mark.asyncio
+async def test_javten_asks_when_the_remote_solver_cannot_be_reached() -> None:
+    launcher = _Launcher()
+    events: list[tuple[str, bool]] = []
+    defaults = CornerWindowSettings.from_config(CornerWindowConfig())
+    corner = _backend(launcher, settings=defaults, on_pending=lambda site, pending: events.append((site, pending)))
+    solver = _ChainBackend((None, RequestFailure(kind=FailureKind.UNEXPECTED, message="connect refused")))
+    pool, _ = _pool(corner, solver=solver)
+
+    html, failure = await pool.get_page("https://javten.com/", scope="javten")
+
+    assert html is None and failure is not None and failure.message == BROWSER_PAUSED_DETAIL
+    assert launcher.calls == [] and events == [("javten", True)]
+
+
+async def _assert_solver_then_ask(site: str, url: str, solver_passes: bool, asked: list[tuple[str, bool]]) -> None:
     launcher = _Launcher()
     events: list[tuple[str, bool]] = []
     defaults = CornerWindowSettings.from_config(CornerWindowConfig())
@@ -959,7 +987,7 @@ async def test_default_order_is_remote_solver_then_ask_before_a_local_window(
     solver = _ChainBackend() if solver_passes else _ChainBackend(SOLVER_BLOCKED)
     pool, _ = _pool(corner, solver=solver)
 
-    html, failure = await pool.get_page(URL, scope="javlibrary")
+    html, failure = await pool.get_page(url, scope=site)
 
     assert solver.calls == 1 and launcher.calls == []
     assert [event for event in events if event[1]] == asked

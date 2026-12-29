@@ -162,7 +162,10 @@ class DailyImageUpkeep:
             (
                 "broken image fallback",
                 lambda: queue_image_fallbacks(
-                    self._repo, self._store, set(self._config.hot.scraping.download_resources)
+                    self._repo,
+                    self._store,
+                    set(self._config.hot.scraping.download_resources),
+                    retry_days=self._config.hot.scraping.image_fallback_retry_days,
                 ),
             ),
         ):

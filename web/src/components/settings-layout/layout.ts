@@ -255,6 +255,7 @@ export const SETTINGS_LAYOUT = [
               "placeholder_min_ratio",
               "extrafanart_archive_fallback",
               "resource_recheck_hours",
+              "image_fallback_retry_days",
               "trailer_offload_video_threshold",
             ],
             advanced: [
@@ -266,6 +267,7 @@ export const SETTINGS_LAYOUT = [
               "placeholder_min_ratio",
               "extrafanart_archive_fallback",
               "resource_recheck_hours",
+              "image_fallback_retry_days",
               "trailer_offload_video_threshold",
             ],
           },

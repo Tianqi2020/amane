@@ -320,6 +320,7 @@ def build_network_stack(
             challenge_reprobe_s=hot.network.browser.challenge_reprobe_minutes * 60.0,
             failure_pause_threshold=hot.network.browser.failure_pause_threshold,  # (fork, Q229)
             failure_pause_s=hot.network.browser.failure_pause_minutes * 60.0,  # (fork, Q229)
+            failure_pause_max_s=hot.network.browser.failure_pause_max_minutes * 60.0,  # (fork)
             corner=corner,
             solver_fresh_session_scopes=fresh_session_scopes(),  # (fork)
             solver_loopback_proxy_skip_scopes=loopback_proxy_skip_scopes(),  # (fork)

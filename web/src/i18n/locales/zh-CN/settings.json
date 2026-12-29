@@ -1494,6 +1494,14 @@
           }
         }
       },
+      "javten_solver_only_kept": {
+        "label": "JAVten 只用 Solver（内部记录）",
+        "description": "内部记录, 界面不显示: 用户自己把 JAVten 设成只用 Solver 后置位, 加载时不再当成旧默认改掉"
+      },
+      "image_fallback_retry_days": {
+        "label": "坏图换候选重试间隔 (天)",
+        "description": "在用的图坏了、后面的候选还没下到时会排一次只重做图片的任务; 隔这么多天还没换成就再排一次 (当时可能只是一时下不到)"
+      },
       "rescue_routes_seen": {
         "label": "已见过的默认兜底来源（内部记录）",
         "description": "内部记录, 界面不显示: 用户见过的默认兜底来源, 用来判断新增的默认站是否并入已保存的兜底路由",
@@ -2092,7 +2100,11 @@
         },
         "failure_pause_minutes": {
           "label": "失败暂停时长(分钟)",
-          "description": "暂停期间该网站取页直接失败、不发请求, 影片记进兜底站失败表, 恢复后自动补抓; 到期放一个请求试探, 又失败则时长翻倍 (最长 60 分钟); 0 关闭"
+          "description": "暂停期间该网站取页直接失败、不发请求, 影片记进兜底站失败表, 恢复后自动补抓; 到期放一个请求试探, 又失败则时长翻倍 (最长见「失败暂停上限」); 0 关闭"
+        },
+        "failure_pause_max_minutes": {
+          "label": "失败暂停上限(分钟)",
+          "description": "暂停时长翻倍最长到这么多分钟; 上面的起始时长设得比它还大时, 一直按起始值"
         },
         "solver_reuse_proxy": {
           "label": "复用直连代理",
@@ -2107,7 +2119,11 @@
           },
           "sites": {
             "label": "使用的站点",
-            "description": "哪些站点用角落小窗过验证 (站点标识, 如 javlibrary); 默认只有 JavLibrary. 只走 Solver 的来源 (如 xslist) 不用角落小窗, 列了也不开窗"
+            "description": "哪些站点用角落小窗过验证 (站点标识, 如 javlibrary); 默认 JavLibrary 与 JAVten. 只走 Solver 的来源 (如 xslist) 不用角落小窗, 列了也不开窗"
+          },
+          "sites_seen": {
+            "label": "已见过的默认站点（内部记录）",
+            "description": "内部记录, 界面不显示: 用户见过的默认站点, 用来判断新增的默认站点是否并入已保存的名单"
           },
           "anchor": {
             "label": "窗口位置",
@@ -4891,7 +4907,8 @@
     "confirmMessage": "将永久删除 {{batches}} 批内容 (共 {{size}}), 不能撤销.",
     "done": "已清空「{{name}}」的回收站: {{batches}} 批, {{size}}",
     "partial": "「{{name}}」清掉 {{batches}} 批 ({{size}}), 有 {{failed}} 批没清掉: {{reason}}",
-    "busy": "这个媒体库有整理或删除任务在跑, 这次什么都没删, 等任务结束再清空"
+    "busy": "这个媒体库有整理或删除任务在跑, 这次什么都没删, 等任务结束再清空",
+    "kept": "另有 {{kept}} 批不在刚才列出的名单里, 没有清."
   },
   "testMode": {
     "cardTitle": "测试模式记录",

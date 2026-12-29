@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-from amane.config.manager import ScrapingConfig
+from amane.config.manager import ColdSettings, ConfigManager, CornerWindowConfig, HotSettings, ScrapingConfig
 from amane.crawlers import registry
 from amane.crawlers.http import collect_details
 from amane.crawlers.models import SearchQuery
 from amane.crawlers.sites.javten import JavtenCrawler
 from amane.enums import MetadataField, SiteName
-from amane.net.browser import BrowserBackendName
 from amane.net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError
 from amane.parsing.file_info import ContentType
 from amane.plugins.models import SourceTrait
@@ -75,10 +75,40 @@ def _crawler(pages: dict[str, str]) -> tuple[JavtenCrawler, _Client]:
     return crawler, client
 
 
+def test_old_solver_only_default_is_dropped_on_load_but_a_later_choice_is_kept(tmp_path: Path) -> None:
+    """升级: 与旧默认完全一样的后端链改回默认; 用户改过的不动; 之后自己再选只用 solver 要记得住."""
+
+    def backends(hot: HotSettings) -> list[str]:
+        return [str(b) for b in hot.scraping.site_config[SiteName.JAVTEN].browser_backend]
+
+    def load(entry: list[str]) -> list[str]:
+        return backends(HotSettings.load_lenient({"scraping": {"site_config": {"javten": {"browser_backend": entry}}}}))
+
+    assert load(["solver"]) == []
+    assert load(["solver", "camoufox"]) == ["solver", "camoufox"]
+    assert load(["patchright"]) == ["patchright"]
+
+    cold = ColdSettings(data_dir=tmp_path)
+    manager = ConfigManager.with_cold(cold)
+    manager.update({"scraping": {"site_config": {"javten": {"browser_backend": ["solver"]}}}})
+    assert backends(ConfigManager.with_cold(cold).hot) == ["solver"]
+
+
+def test_saved_corner_window_sites_get_javten_once() -> None:
+    def sites(corner: dict[str, object]) -> list[str]:
+        return HotSettings.load_lenient(
+            {"network": {"browser": {"corner_window": corner}}}
+        ).network.browser.corner_window.sites
+
+    assert sites({"sites": ["javlibrary", "javdb"]}) == ["javlibrary", "javdb", "javten"]
+    assert sites({"sites": ["javdb"]}) == ["javdb"]  # 用户把 javlibrary 去掉了: 不替他加
+    assert sites({"sites": ["javlibrary"], "sites_seen": ["javlibrary", "javten"]}) == ["javlibrary"]  # 删过的不加回
+
+
 def test_registration_and_defaults() -> None:
     assert registry.get(SiteName.JAVTEN) is JavtenCrawler
     profile = JavtenCrawler.profile()
-    assert profile.needs_browser and profile.solver_only
+    assert profile.needs_browser and not profile.solver_only
     assert profile.traits == {SourceTrait.RESCUE}
     assert profile.rescue_fields == {MetadataField.ACTORS}
     scraping = ScrapingConfig()
@@ -86,7 +116,8 @@ def test_registration_and_defaults() -> None:
     config = scraping.site_config[SiteName.JAVTEN]
     assert config.proxy is None
     assert (config.rate_limit, config.max_concurrency) == (0.1, 1)
-    assert config.browser_backend == [BrowserBackendName.SOLVER]
+    assert config.browser_backend == scraping.site_config[SiteName.JAVLIBRARY].browser_backend == []
+    assert "javten" in CornerWindowConfig().sites
 
 
 @pytest.mark.asyncio

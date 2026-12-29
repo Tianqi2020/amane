@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import itertools
 import math
 import os
@@ -185,7 +186,10 @@ def playwright_proxy(proxy: str) -> PlaywrightProxy:
 def _is_loopback(url: str) -> bool:
     """(fork) 地址指向本机回环 (``localhost`` / ``127.x`` / ``::1``)."""
     host = (urlsplit(url if "://" in url else f"//{url}").hostname or "").lower()
-    return host == "localhost" or host == "::1" or host.startswith("127.")
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:  # 主机名: 只认 localhost
+        return host == "localhost"
 
 
 def solver_proxy(proxy: str) -> dict[str, str]:
@@ -415,6 +419,7 @@ class BrowserPool:
         challenge_reprobe_s: float = 0.0,
         failure_pause_threshold: int = 0,
         failure_pause_s: float = 0.0,
+        failure_pause_max_s: float = 3600.0,  # (fork) 翻倍的上限; 起始值更大时按起始值
         corner: CornerWindowBackend | None = None,
         clearance_store: ClearanceStore | None = None,  # (fork) 见 ``net.clearance_store``
         solver_fresh_session_scopes: frozenset[str] = frozenset(),  # (fork) 见 ``CrawlerProfile.solver_fresh_session``
@@ -431,6 +436,7 @@ class BrowserPool:
             corner.set_acquire(lambda url: self._web.acquire(url))
         self._pause_threshold = failure_pause_threshold
         self._pause_s = failure_pause_s
+        self._pause_max_s = failure_pause_max_s
         self._pause_states: dict[str, _PauseState] = {}
         self._corner_solver_locks: dict[str, asyncio.Lock] = {}  # (fork) 来源 -> 先试 solver 的锁 (同来源一次只一个)
         self._corner_solver_skip_until: dict[str, float] = {}  # (fork) 来源 -> 到这个时刻 (monotonic) 前不先试 solver
@@ -535,7 +541,7 @@ class BrowserPool:
     # --- (fork, Q229) 按来源暂停: 全部后端连续失败几次后一段时间不再去试 ---
     # 过盾失败每次要等 solver + 两个本地引擎各自超时 (实测 1~3 分钟); 站点 / 出口被判死时整批影片都白等这一趟.
     # 连续失败 ``threshold`` 次 (全部后端都没拿到可用正文) 就暂停 ``pause_s`` 秒, 期间直接返回失败 (不发任何请求, 失败的影片照常记进
-    # 兜底站失败表, 站点恢复后自动补抓); 到期放一个请求试探, 通了解除, 又失败则暂停时间翻倍 (最长 60 分钟).
+    # 兜底站失败表, 站点恢复后自动补抓); 到期放一个请求试探, 通了解除, 又失败则暂停时间翻倍 (最长见 failure_pause_max_minutes).
 
     def pause_remaining(self, scope: str) -> float:
         """该来源还要暂停多少秒; 没在暂停为 0."""
@@ -589,7 +595,7 @@ class BrowserPool:
         state.failures += 1
         if probe or state.failures >= self._pause_threshold:
             state.trips += 1
-            seconds = min(self._pause_s * 2 ** min(state.trips - 1, 16), max(self._pause_s, 3600.0))
+            seconds = min(self._pause_s * 2 ** min(state.trips - 1, 16), max(self._pause_s, self._pause_max_s))
             state.until = time.monotonic() + seconds
             state.failures = 0
             logger.warning(
