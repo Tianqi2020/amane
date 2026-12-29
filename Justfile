@@ -125,18 +125,18 @@ ci-test-shard shard: _ci-sync-python fixtures
 # (fork) 合并各分片的覆盖率 (数据文件在 coverage-data/), 出报告, 最后按 pyproject 的 fail_under 查门槛
 ci-coverage: _ci-sync-python
     uv run coverage combine coverage-data
-    uv run coverage html -d coverage_html
-    uv run coverage xml -o coverage.xml
+    uv run coverage html -d coverage_html --fail-under=0
+    uv run coverage xml -o coverage.xml --fail-under=0
     uv run coverage report
 
-# (fork) 用某一轮 CI 的 junit 结果重算分片权重 (tests/shard_weights.json), 需要 gh; run 是 Actions 运行号
-shard-weights run:
-    uv run python -m tests.pytest_shard update --run {{ run }}
+# (fork) 用某一轮 CI 的 junit 结果重算分片权重 (tests/shard_weights.json), 需要 gh; run 是 Actions 运行号, 仓库默认取 git 的 origin (可加 --repo owner/name)
+shard-weights run *args:
+    uv run python -m tests.pytest_shard update --run {{ run }} {{ args }}
 
 # (fork) 推送前本机先跑跟改动相关的测试 (按 git diff 挑, 规则见 scripts/changed_tests.py); 整套仍交给 GitHub CI. 照常走全机排队
-# 例: `just test-changed`、`just test-changed origin/main --list` (只列不跑)、`just test-changed origin/main -x`
-test-changed base="origin/main" *args:
-    uv run python scripts/changed_tests.py --base {{ base }} {{ args }}
+# 例: `just test-changed`、`just test-changed --list` (只列不跑)、`just test-changed --base HEAD~3 -x` (其它参数交给 pytest)
+test-changed *args:
+    uv run python scripts/changed_tests.py {{ args }}
 
 # (fork) CI: 浏览器测试, 见 docs/dev/testing.md「浏览器测试」
 ci-ui: ci-sync _web-playwright e2e

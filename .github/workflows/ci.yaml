@@ -148,7 +148,8 @@ jobs:
           name: coverage-data-${{ matrix.shard }}
           path: coverage-data/
           include-hidden-files: true
-          retention-days: 1
+          # 留 3 天: 隔天只重跑红了的那一份时, coverage 任务还要取其它份的数据.
+          retention-days: 3
 
       # 各文件实际用时, 供 `just shard-weights <运行号>` 重算分片权重.
       - name: Upload junit

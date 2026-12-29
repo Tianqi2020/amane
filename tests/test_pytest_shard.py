@@ -80,6 +80,13 @@ def test_junit_classnames_map_back_to_files(tmp_path: Path) -> None:
     assert ps.durations_from_junit([junit], tmp_path) == {"tests/api/test_x.py": 3.5}
 
 
+def test_origin_repo_reads_github_remotes() -> None:
+    assert ps.origin_repo("https://github.com/owner/repo.git\n") == "owner/repo"
+    assert ps.origin_repo("git@github.com:owner/repo.git") == "owner/repo"
+    assert ps.origin_repo("https://github.com/owner/repo") == "owner/repo"
+    assert ps.origin_repo("https://example.com/owner/repo.git") is None
+
+
 def _collect(project: Path, *args: str) -> set[str]:
     result = subprocess.run(
         [

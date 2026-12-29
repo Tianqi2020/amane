@@ -6,7 +6,7 @@
 
 必须自开文件库时调用 `copy_schema` (`tests/schema_template.py`), 不能在每个测试里 `create_all` / Alembic. **例外**: 测迁移本身必须从空文件起步. GET `/config` 全量相等用 `hot_for_tests()`, 不能与裸 `HotSettings()` 比较 (夹具 poll 不是生产默认). 真文件系统的 watcher 集成把 `observer_timeout` / `check_interval` 收到 0.1 / 0.05; 否定断言用短 `wait_for(duration=…)`, 先后顺序用事件判据 (`tests/helpers.py::LoopProgressProbe`), 条件等待上限用 `tests/helpers.py::LOAD_TOLERANT_TIMEOUT`; 不能用 sleep 长短或真实耗时代替同步原语 — 超售的 CI runner 上单次事件循环轮转可达数百毫秒.
 
-(fork) 前端单元测试 (`web/src/**/*.test.{ts,tsx}` 与 `web/vite-lan-access.test.ts`) 由 `just check-web` 运行, CI 随 `just ci-static` 执行 (只在 Linux), `ci-test` / `ci-windows` 不含.
+(fork) 前端单元测试 (`web/src/**/*.test.{ts,tsx}` 与 `web/vite-lan-access.test.ts`) 由 `just check-web` 运行, CI 随 `just ci-static-web` 执行 (只在 Linux), `ci-test` / `ci-windows` 不含.
 
 ## 测试分层
 
@@ -80,9 +80,9 @@ CI 的 Windows job 仍执行全套 Python 测试 — 盘符、原生分隔符、
 
 本机推送前先跑跟改动相关的测试, 整套交给 GitHub CI: `just test-changed` 按与 `origin/main` 的差异 (含未提交、未跟踪的文件) 挑测试文件, 照常经下一节的全机排队.
 
-- 挑法 (`scripts/changed_tests.py`): 改了的测试文件本身; `tests/<目录>/conftest.py` → 那个目录; `tests/` 下的辅助模块 → 引用它的测试; `src/amane/a/b.py` → 提到 `amane.a.b` 的测试 (import 与 monkeypatch 字符串都算) 和 `tests/a/` 下文件名含 `b` 的测试; `scripts/x.py` → 提到 `scripts.x` 的测试.
+- 挑法 (`scripts/changed_tests.py`): 改了的测试文件本身; `tests/<目录>/conftest.py` → 那个目录; `tests/` 下的辅助模块与被别的测试 import 的测试文件 → 引用它的测试 (含同目录的相对导入); `src/amane/a/b.py` → 提到 `amane.a.b` 的测试 (import 与 monkeypatch 字符串都算) 和 `tests/a/` 下文件名含 `b` 的测试; `scripts/x.py` → 提到 `scripts.x` 的测试.
 - 根 `conftest.py`、`tests/conftest.py`、`pyproject.toml`、`uv.lock` 影响整套, 只提示, 不在本机跑整套.
-- `just test-changed <base> --list` 只列出挑中的文件和原因; `<base>` 之后的其它参数原样交给 pytest (如 `-x`).
+- `just test-changed --list` 只列出挑中的文件和原因; `--base <提交>` 换比较对象; 挑中超过 150 个文件时只列不跑, 交给 CI (`--max 0` 不设上限); 其它参数原样交给 pytest (如 `-x`).
 
 ## CI 分片 (fork)
 

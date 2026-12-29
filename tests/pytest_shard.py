@@ -16,6 +16,8 @@ import argparse
 import fnmatch
 import heapq
 import json
+import math
+import re
 import sys
 import xml.etree.ElementTree as ET
 import zlib
@@ -61,9 +63,9 @@ def assign(files: Mapping[str, float], total: int) -> dict[str, int]:
 
 def estimate_weights(sizes: Mapping[str, int], known: Mapping[str, float]) -> dict[str, float]:
     """每个文件的权重: 表里有的用表里的秒数, 没有的按「表里文件的总秒数 / 总字节数」把文件大小折成秒数."""
-    measured = {path: known[path] for path in sizes if path in known}
+    measured = {path: known[path] for path in sorted(sizes) if path in known}
     measured_bytes = sum(sizes[path] for path in measured)
-    rate = sum(measured.values()) / measured_bytes if measured_bytes else 1.0
+    rate = math.fsum(measured.values()) / measured_bytes if measured_bytes else 1.0  # 与目录读取顺序无关
     return {path: measured.get(path, sizes[path] * rate) for path in sizes}
 
 
@@ -187,7 +189,7 @@ def junit_by_platform(paths: Iterable[Path]) -> dict[str, list[Path]]:
     for path in paths:
         files = sorted(path.rglob("*.xml")) if path.is_dir() else [path]
         for file in files:
-            text = file.as_posix().lower()
+            text = f"{file.parent.name}/{file.name}".lower()  # 只看产物目录名与文件名, 不看上层路径
             platform = "windows" if "windows" in text else "linux" if "linux" in text else None
             if platform:
                 found.setdefault(platform, []).append(file)
@@ -205,6 +207,12 @@ def write_weights(platform: str, totals: Mapping[str, float], path: Path = WEIGH
     path.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
 
 
+def origin_repo(url: str) -> str | None:
+    """``git remote get-url origin`` → ``owner/name`` (GitHub 的 https / ssh 地址); 认不出返回 None."""
+    match = re.search(r"github\.com[:/]+([^/\s]+/[^/\s]+?)(?:\.git)?/?$", url.strip())
+    return match.group(1) if match else None
+
+
 def _main(argv: Sequence[str] | None = None) -> int:
     import subprocess
     import tempfile
@@ -213,6 +221,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     update = sub.add_parser("update", help="用 junit 结果整平台改写权重表")
     update.add_argument("--run", help="Actions 运行号: 用 gh 下载这一轮的 junit-* 产物")
+    update.add_argument("--repo", help="owner/name; 默认取 git 的 origin (gh 自己的默认可能是上游仓库)")
     update.add_argument("paths", nargs="*", type=Path, help="junit 文件或文件夹 (路径里要有 linux / windows)")
     args = parser.parse_args(argv)
 
@@ -220,7 +229,14 @@ def _main(argv: Sequence[str] | None = None) -> int:
     with tempfile.TemporaryDirectory(prefix="amane-shard-junit-") as tmp:
         paths = list(args.paths)
         if args.run:
-            subprocess.run(["gh", "run", "download", args.run, "--pattern", "junit-*", "--dir", tmp], check=True)
+            repo = args.repo
+            if repo is None:
+                url = subprocess.run(
+                    ["git", "remote", "get-url", "origin"], cwd=root, capture_output=True, text=True, check=False
+                )
+                repo = origin_repo(url.stdout)
+            command = ["gh", "run", "download", args.run, "--pattern", "junit-*", "--dir", tmp]
+            subprocess.run([*command, "--repo", repo] if repo else command, check=True)
             paths.append(Path(tmp))
         grouped = junit_by_platform(paths)
         if not grouped:
