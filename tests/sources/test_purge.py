@@ -905,6 +905,7 @@ async def test_part_is_flushed_before_rename_and_directory_after(env: Env, monke
     assert events[1][2] == [report.archive_path]  # 改名之后刷目录: 只有正式包
 
 
+@pytest.mark.real_fsync
 def test_fsync_helpers_work_on_real_files_and_tolerate_directories_that_cannot_be_opened(tmp_path: Path) -> None:
     target = tmp_path / "x.part"
     target.write_bytes(b"data")

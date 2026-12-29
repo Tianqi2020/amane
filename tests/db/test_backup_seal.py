@@ -55,6 +55,8 @@ class Folder:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.unlink(missing_ok=True)
         with closing(sqlite3.connect(path)) as conn:
+            conn.execute("PRAGMA journal_mode=MEMORY")  # (fork) 造测试库不落盘: Windows CI 上每次提交刷盘几十毫秒
+            conn.execute("PRAGMA synchronous=OFF")
             for table, count in {"metadata": 50, "actors": 50, "media_files": 50, **rows}.items():
                 conn.execute(f"CREATE TABLE {table} (id INTEGER, number TEXT, name TEXT, path TEXT)")
                 conn.executemany(f"INSERT INTO {table} (id, number, name, path) VALUES (?, ?, ?, ?)",
