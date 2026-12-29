@@ -4459,6 +4459,9 @@
           "order": {
             "label": "Order"
           },
+          "slot": {
+            "label": "Row"
+          },
           "content": {
             "label": "Content",
             "options": {

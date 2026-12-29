@@ -1,4 +1,4 @@
-// (fork) 封面标记的行: 每个角从外到里排成一列, 一个标记 (或同一 `slot` 的几个) 固定占一行.
+// (fork) 封面标记的行: 每个角从外到里排成一列, 一个标记 (或行名相同的几个, 默认见登记表, 用户可改) 固定占一行.
 // 行和行高只由设置决定, 与这张卡有哪些内容无关, 所以每种标记在所有卡片上都在同一处.
 import type { CoverMarkPosition } from "@/client/types.gen";
 import { CORNERS } from "./registry";
@@ -25,8 +25,7 @@ export function cornerSlots(
     const slots = new Map<string, ResolvedMark[]>();
     for (const mark of marks) {
       if (mark.style.position !== position) continue;
-      const id = mark.def.slot ?? mark.def.id;
-      slots.set(id, [...(slots.get(id) ?? []), mark]);
+      slots.set(mark.slot, [...(slots.get(mark.slot) ?? []), mark]);
     }
     return [...slots].map(([id, members]) => ({ id, position, marks: members }));
   });

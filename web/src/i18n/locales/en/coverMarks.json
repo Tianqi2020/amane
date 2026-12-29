@@ -32,7 +32,9 @@
     "show": "Show on covers",
     "earlier": "Earlier",
     "later": "Later",
-    "orderHint": "Order from the edge inward within one corner; every badge keeps its own line, even when others are absent",
+    "alone": "Own line",
+    "shared": "Same line as {{names}}",
+    "orderHint": "Order from the edge inward within one corner; every line stays put, even when other badges are absent. Badges on one line sit side by side",
     "same": "Use this size and font for every badge here",
     "reset": "Reset this badge"
   },
@@ -44,6 +46,8 @@
     "message_other": "Reset the {{count}} changed badges on movie, actor, work and category covers to their default place and look."
   },
   "said": {
+    "alone": "{{name}} is on its own line",
+    "shared": "{{name}} shares a line with {{names}}",
     "moved": "\"{{name}}\" moved to: {{position}}",
     "reset": "\"{{name}}\" reset",
     "resetAll": "All badges reset",

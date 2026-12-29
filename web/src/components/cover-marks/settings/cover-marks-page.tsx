@@ -26,6 +26,7 @@ import {
   moveMark,
   resetMark,
   setMark,
+  setRow,
   shiftMark,
   slotsAround,
 } from "@/lib/cover-marks/edit";
@@ -72,6 +73,21 @@ export function CoverMarksPage() {
     t(`settings:fields.ui.cover_marks.$.position.options.${position}`);
   const usual: readonly string[] = USUAL[surface];
   const { slots, at } = slotsAround(overrides, current.key, scheme);
+  const rows = slots.flatMap((slot) => {
+    const others = slot.marks.filter((mark) => mark.key !== current.key);
+    if (others.length === 0) return [];
+    return [{ value: others[0].key, names: others.map((mark) => name(mark.key)).join("、") }];
+  });
+  const sharing = slots[at].marks.find((mark) => mark.key !== current.key)?.key ?? null;
+  const changeRow = (target: CoverMarkKey | null) => {
+    apply((before, now) => setRow(before, current.key, target, now));
+    const names = rows.find((item) => item.value === target)?.names;
+    setSaid(
+      names === undefined
+        ? t("said.alone", { name: name(current.key) })
+        : t("said.shared", { name: name(current.key), names }),
+    );
+  };
 
   const move = (key: CoverMarkKey, position: CoverMarkPosition) => {
     apply((before, now) => moveMark(before, key, position, now));
@@ -167,6 +183,9 @@ export function CoverMarksPage() {
           >
             <MarkEditor
               mark={current}
+              rows={rows}
+              row={sharing}
+              onRow={changeRow}
               canShift={{ earlier: at > 0, later: at < slots.length - 1 }}
               onPatch={(patch) => apply((before, now) => setMark(before, current.key, patch, now))}
               onMove={(position) => move(current.key, position)}

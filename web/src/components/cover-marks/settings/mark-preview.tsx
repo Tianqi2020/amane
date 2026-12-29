@@ -27,7 +27,7 @@ interface Drag {
   over: CoverMarkPosition | null;
 }
 
-/** 共用一行的几个不会同时出现: 一行只摆一个, 优先正在改的. */
+/** 登记表里默认共用一行的几个不会同时出现: 这样的一组只摆一个, 优先正在改的. 用户并到一起的照样并排. */
 function onePerSlot(
   marks: readonly ResolvedMark[],
   current: CoverMarkKey,
@@ -36,7 +36,7 @@ function onePerSlot(
   const picked = new Map<string, ResolvedMark>();
   const rank = (mark: ResolvedMark) => (mark.key === current ? 2 : usual(mark) ? 1 : 0);
   for (const mark of marks) {
-    const slot = `${mark.style.position}/${mark.def.slot ?? mark.def.id}`;
+    const slot = `${mark.style.position}/${mark.slot}/${mark.def.slot ?? mark.def.id}`;
     const other = picked.get(slot);
     if (other === undefined || rank(mark) > rank(other)) picked.set(slot, mark);
   }

@@ -22,6 +22,7 @@ import { useResettingState } from "@/hooks/use-resetting-state";
 import type { MarkPatch } from "@/lib/cover-marks/edit";
 import {
   BOTTOM_POSITIONS,
+  type CoverMarkKey,
   FONT_STACKS,
   MARK_SIZE,
   TOP_POSITIONS,
@@ -93,8 +94,17 @@ function ColorField({
   );
 }
 
+/** 「同一行」里能并过去的行: `value` 是那一行的某个标记. */
+export interface RowChoice {
+  value: CoverMarkKey;
+  names: string;
+}
+
 export function MarkEditor({
   mark,
+  rows,
+  row,
+  onRow,
   canShift,
   onPatch,
   onMove,
@@ -103,6 +113,11 @@ export function MarkEditor({
   onApplyToAll,
 }: {
   mark: ResolvedMark;
+  /** 同一个角里的其它行. */
+  rows: readonly RowChoice[];
+  /** 现在和它同一行的那一项; 单独一行时为 null. */
+  row: CoverMarkKey | null;
+  onRow: (target: CoverMarkKey | null) => void;
   canShift: { earlier: boolean; later: boolean };
   onPatch: (patch: MarkPatch) => void;
   onMove: (position: CoverMarkPosition) => void;
@@ -185,6 +200,23 @@ export function MarkEditor({
               </Text>
             </Stack>
           </Group>
+        </Field>
+        <Field label={t(`${field}.slot.label`)}>
+          <Select
+            w={280}
+            maw="100%"
+            allowDeselect={false}
+            aria-label={t(`${field}.slot.label`)}
+            data={[
+              { value: "", label: t("editor.alone") },
+              ...rows.map(({ value, names }) => ({
+                value,
+                label: t("editor.shared", { names }),
+              })),
+            ]}
+            value={row ?? ""}
+            onChange={(value) => onRow(rows.find((item) => item.value === value)?.value ?? null)}
+          />
         </Field>
         {def.icon && (
           <Field label={t(`${field}.content.label`)}>

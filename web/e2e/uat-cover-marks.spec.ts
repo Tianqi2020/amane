@@ -193,6 +193,33 @@ test("往前、往后改角里的行; 刚改完就离开也存得下来", async 
   expect(vr && cover && vr.y - cover.y, "VR 到了第一行").toBeLessThan(12);
 });
 
+test("同一行: 拆开后存得下来, 再并回去就不记了", async ({ page }) => {
+  await start(page);
+  await open(page);
+  await pick(page, "movie.censored");
+  const editor = page.getByTestId("cover-mark-editor");
+  const row = editor
+    .getByRole("combobox", { name: "同一行" })
+    .or(editor.getByLabel("同一行"))
+    .first();
+  await expect(row).toHaveValue("和「无码」同一行");
+  let done = saved(page);
+  await row.click();
+  await page.getByRole("option", { name: "单独一行" }).click();
+  await done;
+  await page.reload();
+  await pick(page, "movie.censored");
+  await expect(row).toHaveValue("单独一行");
+
+  done = saved(page);
+  await row.click();
+  await page.getByRole("option", { name: "和「无码」同一行" }).click();
+  await done;
+  await page.reload();
+  await pick(page, "movie.censored");
+  await expect(row).toHaveValue("和「无码」同一行");
+});
+
 test("同一种标记在每张卡上都在同一处", async ({ page }) => {
   await start(page);
   for (const viewport of [null, PHONE]) {

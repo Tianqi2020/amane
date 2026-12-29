@@ -11,6 +11,7 @@ import {
   moveMark,
   resetMark,
   setMark,
+  setRow,
   shiftMark,
   slotsAround,
 } from "@/lib/cover-marks/edit";
@@ -119,7 +120,7 @@ describe("改一个标记", () => {
 });
 
 describe("位置与先后", () => {
-  const top = ["score", "completeness", "discarded", "vr"];
+  const top = ["rating", "completeness", "discarded", "vr"];
   const column = (overrides: CoverMarkStyle[]) =>
     slotsAround(overrides, "movie.vr", "dark").slots.map((slot) => slot.id);
 
@@ -140,10 +141,10 @@ describe("位置与先后", () => {
   });
 
   it.each<[string, CoverMarkKey, -1 | 1, string[] | null]>([
-    ["往前", "movie.vr", -1, ["score", "completeness", "vr", "discarded"]],
-    ["往后", "movie.discarded", 1, ["score", "completeness", "vr", "discarded"]],
-    ["跨到外侧一组", "movie.missing", -1, ["completeness", "score", "discarded", "vr"]],
-    ["跨到靠里一组", "movie.my_score", 1, ["completeness", "score", "discarded", "vr"]],
+    ["往前", "movie.vr", -1, ["rating", "completeness", "vr", "discarded"]],
+    ["往后", "movie.discarded", 1, ["rating", "completeness", "vr", "discarded"]],
+    ["跨到外侧一组", "movie.missing", -1, ["completeness", "rating", "discarded", "vr"]],
+    ["跨到靠里一组", "movie.my_score", 1, ["completeness", "rating", "discarded", "vr"]],
     ["已在最前", "movie.score", -1, null],
     ["已在最后", "movie.vr", 1, null],
   ])("%s", (_name, key, step, expected) => {
@@ -337,5 +338,96 @@ describe("固定的行", () => {
     ]);
     expect(slots()).not.toContainEqual(expect.stringMatching(/^discarded:/));
     expect(slots()).toContain("vr:1.875rem");
+  });
+});
+
+describe("改共用的行", () => {
+  const corner = (overrides: CoverMarkStyle[], key: CoverMarkKey = "movie.vr") =>
+    slotsAround(overrides, key, "dark").slots.map((slot) => ids(slot.marks).join("+"));
+
+  it("默认共用的行能拆开, 拆出来的紧挨在里面, 别的行不动; 并回去行名就不记了", () => {
+    const split = setRow([], "movie.censored", null, "dark") ?? [];
+    expect(corner(split, "movie.censored")).toEqual(["uncensored", "censored", "cracked+leaked"]);
+    const back = setRow(split, "movie.censored", "movie.uncensored", "dark") ?? [];
+    expect(corner(back, "movie.censored")).toEqual(["uncensored+censored", "cracked+leaked"]);
+    expect(back.every((mark) => mark.slot === undefined)).toBe(true);
+  });
+
+  it("并到别的行: 排在右边, 换到那一行的位置", () => {
+    const next = setRow([], "movie.vr", "movie.score", "dark") ?? [];
+    expect(corner(next)).toEqual(["score+my_score+vr", "missing+source_none", "discarded"]);
+    expect(next).toEqual([
+      { id: "movie.vr", slot: "rating", position: "top_right", order: 120.001 },
+    ]);
+    const alone = setRow(next, "movie.vr", null, "dark") ?? [];
+    expect(corner(alone)).toEqual(["score+my_score", "vr", "missing+source_none", "discarded"]);
+  });
+
+  it("行名和自己同名的标记并过别人之后, 再拆也分得开", () => {
+    const joined = setRow([], "movie.cracked", "movie.censored", "dark") ?? [];
+    expect(corner(joined, "movie.cracked")).toEqual(["censored+uncensored+cracked", "leaked"]);
+    const split = setRow([], "movie.censored", null, "dark") ?? [];
+    const onto = setRow(split, "movie.cracked", "movie.censored", "dark") ?? [];
+    expect(corner(onto, "movie.censored")).toEqual(["uncensored", "censored+cracked", "leaked"]);
+    const apart = setRow(onto, "movie.censored", null, "dark") ?? [];
+    expect(corner(apart, "movie.censored")).toEqual([
+      "uncensored",
+      "cracked",
+      "censored",
+      "leaked",
+    ]);
+  });
+
+  it("没有可改的返回 null", () => {
+    expect(setRow([], "movie.vr", null, "dark")).toBeNull();
+    expect(setRow([], "movie.censored", "movie.uncensored", "dark")).toBeNull();
+    expect(setRow([], "movie.censored", "movie.vr", "dark")).toBeNull();
+  });
+
+  it.each<[CoverSurface, CoverMarkKey, CoverMarkKey]>([
+    ["actor", "actor.male", "actor.female"],
+    ["work", "work.owned", "work.discarded"],
+    ["work", "work.download_links", "work.download_pending"],
+  ])("%s: %s 能从默认的行里拆出来", (surface, key, partner) => {
+    const split = setRow([], key, null, "dark") ?? [];
+    const rowOf = (id: CoverMarkKey) =>
+      resolveMarks(surface, split, "dark").find((mark) => mark.key === id)?.slot;
+    expect(rowOf(key)).not.toBe(rowOf(partner));
+  });
+
+  it("分类封面的两个标记不在同一个角, 没有可并的", () => {
+    expect(slotsAround([], "facet.favorite", "dark").slots).toHaveLength(1);
+    expect(slotsAround([], "facet.films", "dark").slots).toHaveLength(1);
+  });
+
+  it("旧设置没有行名, 照默认共用; 改过的位置和先后不动", () => {
+    const old: CoverMarkStyle[] = [{ id: "movie.censored", position: "bottom_left", order: 5 }];
+    const marks = resolveMarks("movie", old, "dark");
+    expect(marks.find((mark) => mark.key === "movie.censored")).toMatchObject({
+      slot: "mosaic",
+      order: 5,
+      style: { position: "bottom_left" },
+    });
+    expect(marks.find((mark) => mark.key === "movie.uncensored")?.slot).toBe("mosaic");
+  });
+
+  it("卡片上: 并到一行的同时出现时并排, 拆开后没内容的行照样占着", () => {
+    const rows = () =>
+      [...document.querySelectorAll("[data-cover-slot]")].map((slot) =>
+        [...slot.querySelectorAll("[data-cover-mark]")].map((el) =>
+          el.getAttribute("data-cover-mark"),
+        ),
+      );
+    const joined = setRow([], "movie.vr", "movie.score", "dark") ?? [];
+    show("movie", { score: { label: "8" }, vr: { label: "VR" } }, joined);
+    expect(rows()).toContainEqual(["movie.score", "movie.vr"]);
+    cleanup();
+    const split = setRow([], "movie.censored", null, "dark") ?? [];
+    show("movie", { censored: { label: "有码" } }, split);
+    const full = rows().length;
+    cleanup();
+    show("movie", { censored: { label: "有码" }, uncensored: { label: "无码" } }, split);
+    expect(rows()).toHaveLength(full);
+    expect(rows()).toContainEqual(["movie.uncensored"]);
   });
 });

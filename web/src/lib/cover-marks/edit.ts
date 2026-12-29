@@ -3,6 +3,7 @@ import type { CoverMarkPosition, CoverMarkStyle } from "@/client/types.gen";
 import type { CoverMarkKey, CoverSurface, MarkStyle } from "./registry";
 import {
   type ColorScheme,
+  defaultSlot,
   defaultStyle,
   type MarkOverrides,
   type ResolvedMark,
@@ -10,7 +11,7 @@ import {
 } from "./resolve";
 import { cornerOf, cornerSlots, type MarkSlot } from "./slots";
 
-export type MarkPatch = Partial<MarkStyle> & { order?: number };
+export type MarkPatch = Partial<MarkStyle> & { order?: number; slot?: string };
 
 const FIELDS = [
   "visible",
@@ -48,6 +49,7 @@ function compact(
     const value = entry[field];
     if (value != null && value !== base[field]) kept[field] = value;
   }
+  if (entry.slot != null && entry.slot !== defaultSlot(mark.def)) kept.slot = entry.slot;
   // 先后只在挪过时才有: 换了位置要记, 留在原位置时记的就是用户排的先后.
   if (entry.order != null) {
     kept.order = entry.order;
@@ -138,10 +140,48 @@ export function shiftMark(
       : before
         ? before.order + 10
         : (after?.order ?? 20) - 10;
+  // 同一行里逐个加一点, 左右顺序不变.
   return mine.marks.reduce<CoverMarkStyle[]>(
-    (list, mark) => setMark(list, mark.key, { position: target.position, order }, scheme),
+    (list, mark, index) =>
+      setMark(list, mark.key, { position: target.position, order: order + index / 1000 }, scheme),
     [...overrides],
   );
+}
+
+/**
+ * 改共用的行: `target` 给同一个角里另一行的某个标记就并过去 (排在那行右边), 给 null 就拆出来单独占一行
+ * (紧挨着原来的行往里). 别的行位置不动; 没有可改的返回 null.
+ */
+export function setRow(
+  overrides: MarkOverrides,
+  key: CoverMarkKey,
+  target: CoverMarkKey | null,
+  scheme: ColorScheme,
+): CoverMarkStyle[] | null {
+  const { slots, at } = slotsAround(overrides, key, scheme);
+  const mine = slots[at];
+  const rest = mine.marks.filter((item) => item.key !== key);
+  const row = slots.find((slot) => slot.marks.some((item) => item.key === target));
+  if (target === null ? rest.length === 0 : row === undefined || row === mine) return null;
+  const start = mine.marks[0].order;
+  // 走的是定这一行位置的那个时, 把位置交给留下的第一个.
+  let next =
+    rest.length > 0 && rest[0].order > start
+      ? setMark(overrides, rest[0].key, { position: mine.position, order: start }, scheme)
+      : [...overrides];
+  if (row !== undefined) {
+    const last = row.marks[row.marks.length - 1];
+    const patch = { position: row.position, slot: row.id, order: last.order + 1 / 1000 };
+    return setMark(next, key, patch, scheme);
+  }
+  const inner = slots[at + 1];
+  const order = inner?.position === mine.position ? (start + inner.marks[0].order) / 2 : start + 10;
+  const marks = resolveMarks(surfaceOf(key), next, scheme);
+  const used = new Set(marks.filter((item) => item.key !== key).map((item) => item.slot));
+  const id = find(next, key, scheme).def.id;
+  let name = id;
+  for (let n = 2; used.has(name); n++) name = `${id}_${n}`;
+  return setMark(next, key, { position: mine.position, slot: name, order }, scheme);
 }
 
 /** 把一组样子用到这种封面的全部标记上. */
