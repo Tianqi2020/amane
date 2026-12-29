@@ -121,6 +121,8 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 单服务器, `url` 与 `api_key` 齐备才启用; Emby 与 Jellyfin 接口同源, 不区分类型. 客户端不读 `network.proxy`, 单请求超时固定 30s; `api_key` 与其他密钥一样进 secrets 脱敏. 配置变更经 `_rebuild()` 重建 handler 后对新任务生效, 运行中的推送继续使用旧客户端.
 
+- **`playback_page_size`** (默认 500, 范围 20–2000): 读 Emby 播放记录时一次请求多少个影片条目; 服务器吃力或超时时调小.
+
 ## `actor_scraping` (Hot)
 
 演员刮削与影片 `scraping` 分 section: 影片管线不读演员站列表, 演员任务也不读 `field_priority` / `field_blacklist`. 契约 (实现见 `ActorScrapeHandler` / `aggregate.actor`):

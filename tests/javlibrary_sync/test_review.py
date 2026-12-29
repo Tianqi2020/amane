@@ -273,7 +273,7 @@ async def test_titles_and_notes_can_be_added_to_a_page_only(repo: Repository) ->
     assert await repo.download_titles(["aaa-001"]) == {"AAA-001": "片名甲"}
 
 
-def test_deleted_archive_is_reread_only_when_it_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_deleted_archive_is_reread_only_when_it_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / "raw-snapshots-202612.jsonl"
 
     def line(number: str) -> str:
