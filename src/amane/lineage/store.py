@@ -133,8 +133,15 @@ async def _ensure_appended_columns(conn: aiosqlite.Connection) -> None:
 
 
 async def _backfill_child_metadata_id(conn: aiosqlite.Connection) -> None:
-    """Q154 存量: 子表 ``metadata_id`` 为空的行按所属判定补上 (只补空值, 不改已有值)."""
+    """Q154 存量: 子表 ``metadata_id`` 为空的行按所属判定补上 (只补空值, 不改已有值).
+
+    (fork) 先建只含空值行的部分索引: 没有它时每次启动都要扫整张子表, 而要补的行通常是 0. 写入时
+    ``metadata_id`` 为空的行才进这个索引, 平时几乎不用维护; 升级后第一次打开要扫一遍子表建它.
+    """
     for table in (VERDICTS, VALUES):
+        await conn.execute(
+            f"CREATE INDEX IF NOT EXISTS ix_{table}_metadata_missing ON {table}(judgment_id) WHERE metadata_id IS NULL"
+        )
         await conn.execute(
             f"UPDATE {table} SET metadata_id = (SELECT j.metadata_id FROM {JUDGMENTS} j WHERE j.id = {table}.judgment_id) "
             f"WHERE metadata_id IS NULL AND EXISTS (SELECT 1 FROM {JUDGMENTS} j WHERE j.id = {table}.judgment_id "

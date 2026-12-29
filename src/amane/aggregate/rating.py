@@ -16,8 +16,13 @@ def score_counts_from_raw(raw: Mapping[str, object]) -> dict[str, int | None]:
     for site, snapshot in raw.items():
         # 存量 raw 可能有非字典快照; 不能让一行坏数据中断全库重算.
         value = snapshot.get("score_count") if isinstance(snapshot, Mapping) else None
-        counts[site] = value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+        counts[site] = valid_score_count(value)
     return counts
+
+
+def valid_score_count(value: object) -> int | None:
+    """(fork) 评分人数只认正整数 (布尔不算), 其它一律 None."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
 
 def compute_rating(
