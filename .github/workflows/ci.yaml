@@ -2,6 +2,12 @@ name: CI
 
 on:
   workflow_dispatch:
+    inputs:
+      windows:
+        description: "Windows 测试: auto = 只在 integ/* 分支跑; yes = 这次也跑; no = 这次不跑"
+        type: choice
+        options: [auto, "yes", "no"]
+        default: auto
   push:
     branches: [main, develop]
     paths-ignore:
@@ -28,8 +34,9 @@ env:
   PNPM_VERSION: "11"
 
 jobs:
-  static:
-    name: just ci-static
+  # (fork) 静态检查拆成 Python 与前端两路同时跑: 合在一起时 pyright 单线程 4 分钟加前端检查 3 分钟是串行的.
+  static-python:
+    name: just ci-static-python
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -40,6 +47,37 @@ jobs:
         with:
           enable-cache: true
           # 托管解释器不在 uv 的缓存目录里, 要单独缓存: 否则每个 job 都重下一次 CPython.
+          cache-python: true
+
+      - name: Install managed Python
+        run: uv python install
+
+      # pyright 由 node 运行: 用 runner 自带缓存里的 node, 不让 pyright 自己再下载一份.
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Setup just
+        uses: extractions/setup-just@v4
+
+      - name: just ci-static-python
+        env:
+          # (fork) pyright 查全库偶尔超过 node 默认的约 4 GB 堆上限
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: just ci-static-python
+
+  static-web:
+    name: just ci-static-web
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup UV
+        uses: astral-sh/setup-uv@v9.0.0
+        with:
+          enable-cache: true
           cache-python: true
 
       - name: Install managed Python
@@ -60,19 +98,23 @@ jobs:
       - name: Setup just
         uses: extractions/setup-just@v4
 
-      - name: just ci-static
-        env:
-          # (fork) pyright 查全库偶尔超过 node 默认的约 4 GB 堆上限
-          NODE_OPTIONS: --max-old-space-size=8192
-        run: just ci-static
+      - name: just ci-static-web
+        run: just ci-static-web
 
+  # (fork) Python 测试按文件分成几份, 每份一台机器同时跑 (分法见 tests/pytest_shard.py, 说明见 docs/dev/testing.md「CI 分片」).
+  # 份数改这里的 shard 列表即可, 命令里的 N 取 strategy.job-total. 覆盖率由下面的 coverage 任务合并后再查门槛.
   test:
-    name: just ci-test
+    name: just ci-test (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: changes
     # 只改 web/ (或 APP、CLI) 时 Python 测试无关, 跳过.
     if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 75  # (fork) 整套已要 23–30 分钟, 30 分钟的上限会把没卡死的也取消
+    timeout-minutes: 30
+    strategy:
+      # 一份红了其余照跑完: 一轮里把所有失败都报出来.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v7
 
@@ -88,10 +130,66 @@ jobs:
       - name: Setup just
         uses: extractions/setup-just@v4
 
-      - name: just ci-test
+      - name: just ci-test-shard
         env:
           FIXTURES_DEPLOY_KEY: ${{ secrets.FIXTURES_DEPLOY_KEY }}
-        run: just ci-test
+        run: just ci-test-shard ${{ matrix.shard }}/${{ strategy.job-total }}
+
+      - name: Keep coverage data
+        if: always()
+        run: |
+          mkdir -p coverage-data
+          if [ -f .coverage ]; then mv .coverage "coverage-data/.coverage.linux-${{ matrix.shard }}"; fi
+
+      - name: Upload coverage data
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-data-${{ matrix.shard }}
+          path: coverage-data/
+          include-hidden-files: true
+          retention-days: 1
+
+      # 各文件实际用时, 供 `just shard-weights <运行号>` 重算分片权重.
+      - name: Upload junit
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit-linux-${{ matrix.shard }}
+          path: junit.xml
+          retention-days: 7
+
+  coverage:
+    name: coverage (合并各分片 + 门槛)
+    needs: test
+    # 有分片红了时不合并: 那一轮本来就是红的, 缺分片的覆盖率也不准.
+    if: needs.test.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup UV
+        uses: astral-sh/setup-uv@v9.0.0
+        with:
+          enable-cache: true
+          cache-python: true
+
+      - name: Install managed Python
+        run: uv python install
+
+      - name: Setup just
+        uses: extractions/setup-just@v4
+
+      - name: Download coverage data
+        uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-data-*
+          path: coverage-data
+          merge-multiple: true
+
+      - name: just ci-coverage
+        run: just ci-coverage
 
       - name: Upload coverage report
         if: always()
@@ -102,14 +200,18 @@ jobs:
             coverage_html/
             coverage.xml
 
-  # Windows 测试只在 PR 与手动触发时跑: PR 已在「PR + 当时的 main」上跑过一遍,
-  # 合入后 main 上的推送只跑 Linux 测试兜底 (合并之间的语义冲突与平台无关的居多), 省掉每次合入一轮 Windows.
+  # Windows 测试只在 PR、integ/* 分支的手动运行 (或手动运行时选 windows=yes) 上跑, 见 changes 任务的「Windows tests?」一步:
+  # 其余分支只跑 Linux, 合入前在集成分支或 PR 上补跑 Windows. main 上的推送不跑: 进 main 的都先在 PR 上跑过 Windows.
   windows:
-    name: just ci-windows
+    name: just ci-windows (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: changes
-    if: needs.changes.outputs.python == 'true' && github.event_name != 'push'
+    if: needs.changes.outputs.python == 'true' && needs.changes.outputs.windows == 'true'
     runs-on: windows-latest
-    timeout-minutes: 90  # (fork) 整套约 37–55 分钟, 机器慢时 60 分钟跑不完会被取消
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v7
 
@@ -125,8 +227,16 @@ jobs:
       - name: Setup just
         uses: extractions/setup-just@v4
 
-      - name: just ci-windows
-        run: just ci-windows
+      - name: just ci-windows-shard
+        run: just ci-windows-shard ${{ matrix.shard }}/${{ strategy.job-total }}
+
+      - name: Upload junit
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit-windows-${{ matrix.shard }}
+          path: junit.xml
+          retention-days: 7
 
   # APP 的编译与单测要装 JDK 与 Android SDK 再跑 Gradle (一次一两分钟, 冷缓存更久), 而 APP 的改动很少:
   # 先判断这次改动是否碰到 APP, 没碰到就整块跳过下面的 job.
@@ -138,6 +248,7 @@ jobs:
     outputs:
       changed: ${{ steps.filter.outputs.changed }}
       python: ${{ steps.python.outputs.changed }}
+      windows: ${{ steps.windows.outputs.run }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -181,6 +292,27 @@ jobs:
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
+
+      # (fork) Windows 测试跑不跑: PR 一律跑; 手动运行按 windows 输入, auto 时只有 integ/* 分支跑; main / develop 的推送不跑.
+      - name: Windows tests?
+        id: windows
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          WANT: ${{ inputs.windows || 'auto' }}
+        run: |
+          case "$EVENT" in
+            pull_request) run=true ;;
+            workflow_dispatch)
+              case "$WANT" in
+                yes) run=true ;;
+                no) run=false ;;
+                *) case "$REF_NAME" in integ/*) run=true ;; *) run=false ;; esac ;;
+              esac ;;
+            *) run=false ;;
+          esac
+          echo "Windows 测试: $run ($EVENT, $REF_NAME, windows=$WANT)"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
 
   android:
     name: Android app compile + unit test

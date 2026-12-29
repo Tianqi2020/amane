@@ -104,10 +104,39 @@ ci: ci-static ci-test
 
 # 前端只打包: check-web 已做完整 tsc 检查, 而 noEmit 下 `tsc -b` 没有可复用的增量结果, 再跑一次是同样的全量检查
 # (fork) 生成物不入库, 无漂移可查: 改为直接生成, 生成失败即失败
-ci-static: ci-sync generate lint typecheck check-web _web-bundle
+# (fork) CI 里拆成 Python 与前端两个任务同时跑 (ci-static-python / ci-static-web), 本地 `just ci-static` 仍是两者合起来
+ci-static: ci-static-python ci-static-web
+
+# (fork) Python 静态检查: pyright 在 CI 上多线程查 (单线程约 4 分钟); 本地 `just typecheck` 仍单线程, 不占满处理器
+ci-static-python: _ci-sync-python lint _typecheck-pyright-ci typecheck-ty
+
+_typecheck-pyright-ci:
+    uv run pyright --threads
+
+ci-static-web: ci-sync generate check-web _web-bundle
 
 # 测试不依赖 Node 与前端产物, CI 的 test job 因此不安装 Node / pnpm
 ci-test: _ci-sync-python test-cov
+
+# (fork) CI 分片: 只跑 N 份里的第 I 份 (shard 写成 I/N, 分法见 tests/pytest_shard.py); 覆盖率数据留给 ci-coverage 合并后再查门槛
+ci-test-shard shard: _ci-sync-python fixtures
+    uv run pytest tests/ -n logical --dist worksteal --shard={{ shard }} --durations=20 --junitxml=junit.xml --cov=amane --cov-report= --cov-fail-under=0
+
+# (fork) 合并各分片的覆盖率 (数据文件在 coverage-data/), 出报告, 最后按 pyproject 的 fail_under 查门槛
+ci-coverage: _ci-sync-python
+    uv run coverage combine coverage-data
+    uv run coverage html -d coverage_html
+    uv run coverage xml -o coverage.xml
+    uv run coverage report
+
+# (fork) 用某一轮 CI 的 junit 结果重算分片权重 (tests/shard_weights.json), 需要 gh; run 是 Actions 运行号
+shard-weights run:
+    uv run python -m tests.pytest_shard update --run {{ run }}
+
+# (fork) 推送前本机先跑跟改动相关的测试 (按 git diff 挑, 规则见 scripts/changed_tests.py); 整套仍交给 GitHub CI. 照常走全机排队
+# 例: `just test-changed`、`just test-changed origin/main --list` (只列不跑)、`just test-changed origin/main -x`
+test-changed base="origin/main" *args:
+    uv run python scripts/changed_tests.py --base {{ base }} {{ args }}
 
 # (fork) CI: 浏览器测试, 见 docs/dev/testing.md「浏览器测试」
 ci-ui: ci-sync _web-playwright e2e
@@ -117,6 +146,11 @@ ci-ui: ci-sync _web-playwright e2e
 ci-windows:
     uv sync --frozen --all-extras --dev
     uv run pytest tests/ -n logical --dist worksteal --durations=20
+
+# (fork) Windows CI 分片, shard 写成 I/N
+ci-windows-shard shard:
+    uv sync --frozen --all-extras --dev
+    uv run pytest tests/ -n logical --dist worksteal --shard={{ shard }} --durations=20 --junitxml=junit.xml
 
 deps: _deps-python _web-deps
 

@@ -76,6 +76,25 @@ CI 的 Windows job 仍执行全套 Python 测试 — 盘符、原生分隔符、
 
 **不为 `scripts/` 下的脚本创建测试.** 它们由维护者手动运行, 没有对外契约, 内部结构可随时重写, 正确性只在真实运行中确认; 已有的测试等同「实现复述」, 直接删除.
 
+## 推送前先跑相关测试 (fork)
+
+本机推送前先跑跟改动相关的测试, 整套交给 GitHub CI: `just test-changed` 按与 `origin/main` 的差异 (含未提交、未跟踪的文件) 挑测试文件, 照常经下一节的全机排队.
+
+- 挑法 (`scripts/changed_tests.py`): 改了的测试文件本身; `tests/<目录>/conftest.py` → 那个目录; `tests/` 下的辅助模块 → 引用它的测试; `src/amane/a/b.py` → 提到 `amane.a.b` 的测试 (import 与 monkeypatch 字符串都算) 和 `tests/a/` 下文件名含 `b` 的测试; `scripts/x.py` → 提到 `scripts.x` 的测试.
+- 根 `conftest.py`、`tests/conftest.py`、`pyproject.toml`、`uv.lock` 影响整套, 只提示, 不在本机跑整套.
+- `just test-changed <base> --list` 只列出挑中的文件和原因; `<base>` 之后的其它参数原样交给 pytest (如 `-x`).
+
+## CI 分片 (fork)
+
+CI 的 Python 测试按文件分成几份, 每份一台机器同时跑: Linux 6 份、Windows 8 份 (Windows 同样的用例慢约 1.8 倍; 改 `ci.yaml` 里 `test` / `windows` 的 `shard` 列表). 插件 `tests/pytest_shard.py` 由根目录 `conftest.py` 加载, 带 `--shard=I/N` 时只收集第 I 份的文件, 别的文件在收集阶段就跳过 (连导入都不做); 不带时什么都不做.
+
+- **分法**: 每个文件的权重是 `tests/shard_weights.json` 里按平台记的秒数, 表里没有的 (新文件) 按文件大小折算; 权重大的先放, 每次放进当前最轻的一份. 同一份代码在同一平台上分法处处相同, 每个文件恰好在一份里, 表过时只影响各份是否均匀, 不会漏测 (`tests/test_pytest_shard.py`).
+- **重算权重**: 各份用时差得多了, 或测试文件大批增删后, 用一轮跑完的 CI 重算: `just shard-weights <运行号>` (用 gh 下载该轮的 `junit-linux-*` / `junit-windows-*` 产物, 整平台替换), 改动随普通 PR 提交.
+- **本地复现某一份**: `uv run pytest tests/ --shard=3/6 -n 4` (Windows 上分法按 windows 的权重).
+- **覆盖率**: 各份只收数据 (`--cov-report=` 并关掉门槛), `coverage` 任务合并后出 `coverage-report-ubuntu` 并按 `pyproject.toml` 的 `fail_under` 查门槛. 有一份红了就不合并.
+- **Windows 跑不跑**: PR 一律跑; 手动运行 (`gh workflow run CI --ref <分支>`) 默认只有 `integ/*` 分支跑, 别的分支要跑时加 `-f windows=yes`; main / develop 的推送不跑 (进 main 的都先在 PR 上跑过).
+- **静态检查** 拆成 `ci-static-python` (lint、pyright 多线程、ty) 与 `ci-static-web` (生成、前端检查与单测、打包) 两个任务同时跑; 本地 `just ci-static` 仍是两者合起来.
+
 ## 测试排队 (全机名额)
 
 本机常有多个线程 / 子代理同时跑 pytest, 满核并行 (`-n logical` / `-n auto`) 会把大家一起拖慢并互相超时. 仓库内置插件 `tests/pytest_slot_queue.py`, 由根目录 `conftest.py` 的 `pytest_plugins` 加载, 所以 `pytest` / `uv run pytest` / `python -m pytest` / `just test` 在本仓库里都会生效, 不靠口头约定:
