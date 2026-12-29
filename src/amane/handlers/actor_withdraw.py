@@ -92,6 +92,7 @@ async def plan_actor_withdrawal(
     kept: Mapping[str, ActorMetadata],
     order: Sequence[str],
     blocked_aliases: Collection[str] = (),
+    unproven: Collection[str] = (),
 ) -> WithdrawPlan:
     """只算计划不写库 (预演与执行共用同一条路径)."""
     if actor.id is None or (not untrusted and not blocked_aliases):
@@ -140,6 +141,7 @@ async def plan_actor_withdrawal(
         display_shared=await display_name_is_shared(repo, actor.name) if needs_shared else False,
         provider_ids=provider_ids,
         blocked_aliases=blocked_aliases,
+        unproven=unproven,
         archived_ids=await _archived_ids(actor.id, unsupported_ids(provider_ids, snapshots)),
     )
 
@@ -167,10 +169,18 @@ async def withdraw_untrusted(
     order: Sequence[str],
     batch_id: str | None = None,
     blocked_aliases: Collection[str] = (),
+    unproven: Collection[str] = (),
 ) -> WithdrawOutcome:
     """按计划回撤并返回计划与批次号 (空计划不写库); 被锁、已不在的项由仓库层跳过并记日志."""
     plan = await plan_actor_withdrawal(
-        repo, actor, untrusted=untrusted, snapshots=snapshots, kept=kept, order=order, blocked_aliases=blocked_aliases
+        repo,
+        actor,
+        untrusted=untrusted,
+        snapshots=snapshots,
+        kept=kept,
+        order=order,
+        blocked_aliases=blocked_aliases,
+        unproven=unproven,
     )
     if actor.id is None or not plan:
         return WithdrawOutcome(plan)

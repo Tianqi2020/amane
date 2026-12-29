@@ -1358,6 +1358,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 ),
                 snapshots={**stored, **{site: meta for site, meta in by_site.items() if meta is not None}},
                 kept=resolution.kept,
+                unproven=resolution.lacking_sites,
                 order=[str(s) for s in profile_sites],
                 blocked_aliases=[*blocked_aliases, *resolution.predebut_names, *resolution.borrowed_names],
             )

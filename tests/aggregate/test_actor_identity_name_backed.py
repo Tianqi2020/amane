@@ -15,6 +15,7 @@ from amane.aggregate.actor_identity import (
     resolve_site_results,
 )
 from amane.aggregate.actor_identity_rules import IdentityRules
+from amane.aggregate.actor_withdraw import plan_withdrawal
 from amane.aggregate.birthday_precision import table_from_entries
 from amane.config import ActorScrapingConfig
 from amane.crawlers.actor import ActorMetadata
@@ -114,6 +115,41 @@ def test_a_different_id_than_an_adopted_page_is_counter_evidence(key: str, their
     assert page is not None
     results["minnano"] = page.model_copy(update={"provider_ids": {key: theirs}})
     assert _resolve(results, "星野花子").status["stashdb"] is not SiteStatus.ACCEPTED
+
+
+def test_a_lone_imdb_difference_is_ignored_when_minnano_agrees() -> None:
+    url = "https://www.minnano-av.com/actress5.html"
+    results = _named(provider_ids={"minnano": url, "imdb": "nm2"})
+    page = results["minnano"]
+    assert page is not None
+    results["minnano"] = page.model_copy(update={"provider_ids": {"minnano": url, "imdb": "nm1"}})
+    assert _resolve(results, "星野花子").status["stashdb"] is SiteStatus.ACCEPTED
+
+
+def test_a_page_only_lacking_backing_is_marked_and_a_disproved_one_is_not() -> None:
+    weak = _resolve(_named("1994-05-05"), "星野花子")
+    assert "stashdb" in weak.lacking_sites
+    results = _named("1994-05-05", provider_ids={"imdb": "nm2"})
+    page = results["minnano"]
+    assert page is not None
+    results["minnano"] = page.model_copy(update={"provider_ids": {"imdb": "nm1"}})
+    assert "stashdb" not in _resolve(results, "星野花子").lacking_sites
+
+
+@pytest.mark.parametrize(("unproven", "withdrawn"), [((), True), (("stashdb",), False)])
+def test_values_from_a_page_only_lacking_backing_are_kept(unproven: tuple[str, ...], withdrawn: bool) -> None:
+    plan = plan_withdrawal(
+        display_name="星野花子",
+        aliases=[],
+        field_sources={"birthplace": "stashdb"},
+        values={"birthplace": "東京都"},
+        untrusted={"stashdb": "unused"},
+        snapshots={"stashdb": _page("Hanako", provider_ids={"stashdb": "u1"})},
+        provider_ids={"stashdb": "u1"},
+        unproven=unproven,
+    )
+    assert bool(plan.fields) is withdrawn
+    assert bool(plan.provider_ids) is withdrawn
 
 
 def test_backed_latin_page_writes_only_its_own_id() -> None:

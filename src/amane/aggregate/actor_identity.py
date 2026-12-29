@@ -1235,6 +1235,8 @@ class Resolution:
     """(fork, 用户 12-22) 混了别人早年作品的页面 (``_mark_predebut_pages``) 独家列的名字: 库里的照撤."""
     far_birthday_sites: frozenset[str] = frozenset()
     """(fork, 用户 12-22) 生日与更强来源差很多、但有作品或全名互证而照用的页面: 生日不参与计票."""
+    lacking_sites: frozenset[str] = frozenset()
+    """(fork) 只因依据不够判不用的站 (``UNUSED``, 没有反证; 待审的照旧): 库里出自它们的字段值与编号不回撤."""
     fill_only_sites: frozenset[str] = frozenset()
     """(fork) 页面主名是已知别名、生日与核对通过的页面一致的站 (``_birthday_backed_by``): 采用, 只填空, 不计票."""
     far_birthday_names: frozenset[str] = frozenset()
@@ -1791,6 +1793,20 @@ def resolve_site_results(
     unvouched: set[str] = set()
     removed_sites: set[str] = set()
     fill_only: set[str] = set()
+    lacking: set[str] = set()
+
+    def disproved(site: str, meta: ActorMetadata) -> bool:
+        """(fork) 这一页有没有反证 (作品对不上, 一页两人, 生日相差远, 身体冲突, 编号冲突); 没有的只是依据不够."""
+        a = res.assessments[site]
+        others = {s: m for s, m in usable.items() if s != site}
+        return bool(
+            a.counter
+            or a.detail.get(PAGE_MIXED)
+            or site in res.far_birthday_sites
+            or body_contradiction(site, meta, others, rules)
+            or _id_conflict(site, meta, anchored)
+        )
+
     for site, meta in usable.items():
         # 没有主名的页面 (现有爬虫都给主名, 只在替身数据里见到) 无从按名字判断, 照旧不拦.
         if site in anchored or not meta.name:
@@ -1859,7 +1875,10 @@ def resolve_site_results(
             res.reasons[site] = f"页面主名不是这个演员, {named}, 没有作品证据; {why}"
             unvouched.add(site)
         removed_sites.add(site)
+        if res.status[site] is SiteStatus.UNUSED and not disproved(site, meta):
+            lacking.add(site)
     res.unvouched_sites = frozenset(unvouched | claim_held | mixed_held | body_held)
+    res.lacking_sites = frozenset(lacking)
     res.fill_only_sites = frozenset(fill_only)
     usable = {site: meta for site, meta in usable.items() if site not in removed_sites}
     voting = {site: meta for site, meta in voting.items() if site not in removed_sites | fill_only}
@@ -2117,6 +2136,31 @@ def _apply_short_name_body(res: Resolution, present: Mapping[str, ActorMetadata]
     return held
 
 
+def _id_conflict(site: str, meta: ActorMetadata, anchored: Mapping[str, ActorMetadata]) -> str:
+    """(fork) 页面的编号 (``CHECKED_ID_KEYS``) 与另一来源组的已采用页同一键全都不同: 返回该键, 没有返回空串.
+    minnano 或 wikidata 有一个对得上时, 单是 imdb 不同不算 (imdb 常有重复条目)."""
+    from .actor_dup import normalize_id  # (fork) 该模块反过来用本模块
+
+    group = witness_group(site)
+    agreed: set[str] = set()
+    differ: list[str] = []
+    for key in CHECKED_ID_KEYS:
+        if (mine := normalize_id(key, meta.provider_ids.get(key))) is None:
+            continue
+        theirs = {
+            value
+            for s, m in anchored.items()
+            if s != site and witness_group(s) != group and (value := normalize_id(key, m.provider_ids.get(key)))
+        }
+        if mine in theirs:
+            agreed.add(key)
+        elif theirs:
+            differ.append(key)
+    if differ == ["imdb"] and agreed & {"minnano", "wikidata"}:
+        return ""
+    return differ[0] if differ else ""
+
+
 def _latin_page_backing(
     site: str,
     res: Resolution,
@@ -2146,16 +2190,8 @@ def _latin_page_backing(
         return ""
     group = witness_group(site)
     backers = {s: m for s, m in sorted(vouchers.items()) if s != site and witness_group(s) != group}
-    for key in CHECKED_ID_KEYS:
-        if (mine := normalize_id(key, meta.provider_ids.get(key))) is None:
-            continue
-        theirs = {
-            value
-            for s, m in anchored.items()
-            if s != site and witness_group(s) != group and (value := normalize_id(key, m.provider_ids.get(key)))
-        }
-        if theirs and mine not in theirs:
-            return ""
+    if _id_conflict(site, meta, anchored):
+        return ""
 
     def witnessed(name: str, value: str) -> bool:
         return days_apart(value, value) is not None and not (
