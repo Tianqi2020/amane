@@ -137,3 +137,21 @@ def test_drop_other_birthday_needs_full_adopted_date() -> None:
     text = "樱美雪（1992年10月1日—），日本AV女优。"
     assert drop_other_birthday(text, "1991-00-00") == text
     assert drop_other_birthday(text, None) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "adopted", "shown"),
+    [
+        (
+            "かすみひかり （Kasumi Hikari:1989年11月30日生まれ）は、日本のAV女優。",
+            "1989-00-00",
+            "かすみひかり （Kasumi Hikari）は、日本のAV女優。",
+        ),
+        ("改名した。1990年1月1日生まれ。東京都出身。", "1990-00-00", "改名した。東京都出身。"),
+        ("かすみ（Kasumi:1989年3月4日生まれ）は、女優。", "1989-00-00", None),  # 不是占位写法
+    ],
+)
+def test_drop_other_birthday_hides_placeholder_when_only_the_year_is_adopted(
+    text: str, adopted: str, shown: str | None
+) -> None:
+    assert drop_other_birthday(text, adopted) == (text if shown is None else shown)

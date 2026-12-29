@@ -38,6 +38,29 @@ async def test_changed_minnano_overviews(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("source", "overview", "affected"),
+    [("minnano", "誕生日：１１月２３日", True), ("minnano", "2015年にデビュー。", False), ("tmdb", "①", False)],
+    ids=["不含经历事实", "讲经历", "不是 minnano 的"],
+)
+async def test_factless_minnano_overview_targets(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch, source: str, overview: str, affected: bool
+) -> None:
+    await repo.upsert_metadata(number="FM-1", actors=["山田花子"])
+    actors, _ = await repo.list_facets(FacetKind.ACTOR)
+    actor = await repo.get_actor(actors[0].id or 0)
+    assert actor is not None and actor.id is not None
+    actor.overview = overview
+    actor.field_sources = {"overview": source}
+    await repo.save_actor(actor, aliases=[])
+    monkeypatch.setattr(rule_targets.actor_work_index, "work_index_problem", AsyncMock(return_value=None))
+
+    found = await rule_targets.actor_targets(["actor-minnano-overview-facts"], repo, [actor.id])
+
+    assert found == ([actor.id] if affected else [])
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_figures_only_overview_targets(repo: Repository) -> None:
     await repo.upsert_metadata(number="FG-1", actors=["山田花子"])
     actors, _ = await repo.list_facets(FacetKind.ACTOR)
