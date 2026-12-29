@@ -365,3 +365,44 @@ def test_a_cut_work_counts_on_the_date_of_its_solo_source() -> None:
     index = WorkIndex([_work("ZZA-900", date(2024, 1, 1), parents=(("ZZB-019", None),))])
     index.add_dates({"ZZB-019": date(2019, 3, 1)})
     assert OLD not in [p.name for p in name_usage(pages, None, OLD, (), index, date(2026, 12, 27))]
+
+
+@pytest.mark.parametrize(
+    ("new_works", "originals", "name"),
+    [
+        pytest.param(
+            [["2024-04-26", "ZZA-009"]], [["2026-11-01", "甲", "ZZA-020"]], OLD, id="一部, 之后现名还有多人原创"
+        ),
+        pytest.param(
+            [["2024-04-26", "ZZA-009"], ["2024-04-26", "ZZA-010"]],
+            [["2026-11-01", "甲", "ZZA-020"]],
+            OLD,
+            id="同日两部",
+        ),
+        pytest.param([["2024-04-26", "ZZA-009"]], [["2024-01-01", "甲", "ZZA-020"]], NEW, id="现名的原创都更早"),
+        pytest.param(
+            [["2024-04-26", "ZZA-009"], ["2024-08-01", "ZZA-010"]],
+            [["2026-11-01", "甲", "ZZA-020"]],
+            NEW,
+            id="新名两个发行日",
+        ),
+    ],
+)
+def test_a_new_name_used_once_inside_the_current_names_originals_is_not_taken(
+    new_works: list[list[str]], originals: list[list[str]], name: str
+) -> None:
+    pages = _pages({OLD: [["2022-04-01", "ZZA-001"]], NEW: new_works})
+    pages["avbase"] = pages["avbase"].model_copy(update={"original_credits": {OLD: originals}})
+    decided = settle_current_name(pages, None, OLD)
+    assert decided is not None and decided.name == name and not decided.doubt
+
+
+def test_a_pack_release_is_not_an_original_of_the_current_name() -> None:
+    mine, other = "青木一花", "白石鈴"
+    solo = {mine: [["2022-04-01", "ZZA-001"]], other: [["2024-04-26", "ZZA-009"]]}
+    avbase = ActorMetadata(name=mine, solo_credits=solo, original_credits={mine: [["2026-11-01", "甲", "ZZA-020"]]})
+    pages = {"avbase": avbase, "minnano": ActorMetadata(name=mine, aliases=[other])}
+    for title, name in (("普通作品", mine), ("【熟女パックvol.1】甲", other)):
+        index = WorkIndex([WorkRecord("ZZA-020", date(2026, 11, 1), title)])
+        decided = settle_current_name(pages, None, mine, works_index=index)
+        assert decided is not None and decided.name == name

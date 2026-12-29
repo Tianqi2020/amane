@@ -8,6 +8,7 @@
    要改的名字像旧名重现时保持现名并提现名待审 (``_held_back``, ``CurrentName.doubt``). 现名以外的名字只有一部单人作品、片名里它紧跟在职务或部门词后面时不算 (``_is_role_name``).
    只算展示名与别的来源组页面也记着的全名 (只有 avbase 署过的一次性化名、通用名不算). 单人作品取 avbase 演员页 (``solo_credits``) 与库里影片.
    同一名字相邻两部相隔 ``actor_scraping.name_period_gap_days`` 天 (默认 ``PERIOD_GAP_DAYS``) 以内算同一段; 隔得更久是又用回来, 另算一段. 两个名字的段有交集即重叠.
+   要改的新名只有一个发行日上的单人作品、而现名在那之后还有原创作品 (多人原创也算) 时保持现名, 不进审核 (``_one_off_name``).
    没有单人作品可看, 或展示名一部单人作品都没有 (比不出先后) 时, 按下面各条.
 1. avbase 演员页原创单体作品最新一部的署名 (``crawlers/actor/avbase_credits.py``, 结果在 avbase 快照的
    ``current_name`` / ``current_name_basis``), 且这个名字另有一个与 avbase 不同来源组 (``source_group``) 的资料站页面
@@ -82,6 +83,7 @@ from .reissue_works import WorkIndex
 __all__ = [
     "AMATEUR_MAKER_WORDS",
     "MAX_SETTLE_ROUNDS",
+    "ONE_OFF_MARK",
     "PERIOD_GAP_DAYS",
     "SOUGOUWIKI_BASIS",
     "CurrentName",
@@ -99,6 +101,9 @@ logger = structlog.get_logger(__name__)
 MAX_SETTLE_ROUNDS = 5
 
 SOUGOUWIKI_BASIS = "sougouwiki 记载的最新艺名"
+
+ONE_OFF_MARK = "这一次单人作品, 现名"
+"""``_one_off_name`` 保持现名的依据里的固定字样 (规则重跑按它挑人)."""
 
 MIN_MAIN_NAME_GROUPS = 2
 """这么多个来源组 (不含 avbase 一组) 的主名一致, 才足以否定 avbase 的署名."""
@@ -300,6 +305,8 @@ def _latest_in_use(
         return None
     newest = max(periods, key=lambda p: p.last)
     shown, key = _usage_key(display), _usage_key(newest.name)
+    if shown and key != shown and (kept := _one_off_name(periods, newest, display, snapshots, works_index)):
+        return kept
     if shown and key != shown and not any(_usage_key(p.name) == shown for p in periods):
         return None
     if (
@@ -317,6 +324,52 @@ def _latest_in_use(
     earlier = "; ".join(p.describe() for p in periods if p != newest)
     basis = f"单人作品 (含素人) 上各名字的使用时间不重叠, 最新的是 {newest.describe()}"
     return CurrentName(display if key == shown else newest.name, f"{basis}; 此前: {earlier}" if earlier else basis)
+
+
+_PACK_TITLE = re.compile(r"【[^】]*パック[^】]*】")
+"""片名带「【…パック…】」标签的是合辑, 不算现名还在原创上署名."""
+
+
+def _one_off_name(
+    periods: Sequence[NamePeriod],
+    newest: NamePeriod,
+    display: str,
+    snapshots: Mapping[str, ActorMetadata],
+    works_index: WorkIndex | None,
+) -> CurrentName | None:
+    """第 0 条: 定「最近一部」时, 展示名署在原创作品上的日期 (多人原创也算; 合集、总集编、再版、切片不算) 计入现名的使用期.
+    要改的新名只有一个发行日上的单人作品 (一部, 或同日几部), 而现名在那之后还有原创: 新名落在现名使用期以内, 与 ``lone_overlap_work``
+    同一口径保持现名, 不进审核."""
+    key = _usage_key(newest.name)
+    if len({day for p in periods if _usage_key(p.name) == key for day in (p.first, p.last)}) != 1:
+        return None
+    later = _last_original(snapshots, display, works_index)
+    if later is None or later[0] <= newest.last:
+        return None
+    basis = (
+        f"「{newest.name}」只有 {newest.last} ({newest.first_number}) {ONE_OFF_MARK}「{display}」之后还有原创作品 "
+        f"{later[0]} ({later[1]}), 保持现名"
+    )
+    return CurrentName(display, basis)
+
+
+def _last_original(
+    snapshots: Mapping[str, ActorMetadata], display: str, works_index: WorkIndex | None
+) -> tuple[str, str] | None:
+    """avbase 作品表里署着 ``display`` 的最近一部已发行原创 ``(日期, 番号)``; 没有时 ``None``."""
+    avbase = snapshots.get(str(SiteName.AVBASE))
+    if avbase is None:
+        return None
+    shown, today = _usage_key(display), datetime.now(tz=UTC).date().isoformat()
+    found = [
+        (day if works_index is None else _first_day(works_index, number, day), number)
+        for name, listed in avbase.original_credits.items()
+        if _usage_key(name) == shown
+        for day, _, number in listed
+        if works_index is None
+        or (works_index.reissue(number) is None and _PACK_TITLE.search(works_index.title(number)) is None)
+    ]
+    return max((item for item in found if item[0] <= today), default=None)
 
 
 def _held_back(

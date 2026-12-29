@@ -327,6 +327,20 @@ class TestIndependentVotes:
             vote = _resolve(results, LIBRARY, name="X", filled={"waist": filled}).votes["waist"]
             assert vote.winner == winner and vote.kept_filled is (filled == 54)
 
+    @pytest.mark.parametrize(("filled", "winner"), [(83, 83), (88, 88), (None, 88), (95, 88)])
+    def test_body_figure_backed_by_as_many_groups_keeps_the_filled_value(self, filled: int | None, winner: int):
+        """(fork) 两边独立来源组数相同: 靠档次等分出的胜者不顶掉库里现值; 现值哪边都不是时照现行规则."""
+        sides = {"88": ("avbase", "xslist"), "83": ("minnano", "av_league")}
+        votes = {"bust": actor_identity.FieldVote("bust", 88, False, sides, "avbase")}
+        actor_identity._keep_filled_ties(votes, {"bust": filled})
+        assert votes["bust"].winner == winner
+
+    def test_body_figure_backed_by_more_groups_still_replaces_the_filled_value(self):
+        sides = {"88": ("avbase", "xslist"), "83": ("minnano",)}
+        votes = {"bust": actor_identity.FieldVote("bust", 88, False, sides, "avbase")}
+        actor_identity._keep_filled_ties(votes, {"bust": 83})
+        assert votes["bust"].winner == 88
+
     def test_far_apart_body_data_tie_keeps_the_set_already_filled(self):
         """(fork) 差得多的平票照样留现值, 不拼出两边各取一项的三围."""
         results = {

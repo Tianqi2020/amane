@@ -757,6 +757,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         affected_only=True,
         reparse=("avbase",),
     ),
+    RuleChange(
+        id="actor-one-off-name",
+        title="只署过一次的新名不顶掉还在原创上署名的现名; 身高三围来源组数打平时留库里现值; 仍有来源反对的待审不结案; 别人的旧名与截断名不收别名",
+        effective_at=datetime(2026, 12, 29, 19, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
 )
 
 

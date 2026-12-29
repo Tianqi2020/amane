@@ -67,6 +67,7 @@ from ..aggregate.actor_split import SplitPlan, is_mixed_page
 from ..aggregate.actor_unverified import COMPILATION_ACTORS  # (fork)
 from ..aggregate.actor_vote import (
     minority_conflicts,
+    still_opposed,
 )  # (fork)
 from ..aggregate.actor_withdraw import WithdrawPlan  # (fork)
 from ..aggregate.alias_hygiene import clean_site_aliases
@@ -327,6 +328,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         verified = resolution.verified_names if resolution is not None else ()
         strong = resolution.strong_birth_year if resolution is not None else None
         others: set[str] = set()
+        former: set[str] = set()  # (fork) 别的演员已收、本演员没收的别名
+        own = {identity_key(a) for a in await self._repo.get_actor_aliases(actor.id or 0)}
         far: list[str] = []
         for alias in dict.fromkeys(aliases):
             key = identity_key(alias)
@@ -336,7 +339,13 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 far.append(alias)
                 continue
             for other in await self._repo.find_actors_like_name(alias, exclude_id=actor.id):
-                if other.id == actor.id or identity_key(other.name) != key:
+                if other.id == actor.id or other.id is None:
+                    continue
+                if identity_key(other.name) != key:
+                    if key not in own and any(
+                        identity_key(a) == key for a in await self._repo.get_actor_aliases(other.id)
+                    ):
+                        former.add(key)
                     continue
                 if not is_generic_name(other.name):
                     others.add(key)
@@ -347,7 +356,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 ):
                     far.append(alias)  # 通用名正好是另一位的展示名, 两人生日差 5 年以上: 是那一位的名字
                     break
-        kept, dropped = clean_site_aliases(actor.name, [a for a in aliases if a not in far], others)
+        kept, dropped = clean_site_aliases(actor.name, [a for a in aliases if a not in far], others, former)
         dropped += [(name, "far_birthday") for name in far]
         if dropped:
             rec.info("site aliases filtered", dropped=[{"name": n, "reason": r} for n, r in dropped])
@@ -1739,6 +1748,27 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 resolution.votes[vote.field] = FieldVote(vote.field, None, True, vote.candidates)
                 current().info("actor tiebreak skipped: user resolved", actor_id=actor_id, field=vote.field)
 
+    async def _still_opposed(
+        self, actor_id: int, actor: Actor, resolution: Resolution, drafted: Collection[str]
+    ) -> list[ActorFieldReviewDraft]:
+        """(fork) 本次没有结论的字段待审行: 保留的值仍被别的独立来源组反对时继续留着待审, 不结成「不再冲突」."""
+        drafts: list[ActorFieldReviewDraft] = []
+        for row in await self._repo.list_actor_field_reviews(actor_id=actor_id, status=ActorFieldReviewStatus.PENDING):
+            if row.field not in VOTE_FIELDS or row.field in drafted:
+                continue
+            kept = _scalar_of(getattr(actor, row.field, None))
+            if found := still_opposed(row.field, kept, row.candidates, actor.raw or {}, resolution):
+                drafts.append(
+                    ActorFieldReviewDraft(
+                        field=row.field,
+                        kind=ActorFieldReviewKind.CONFLICT,
+                        candidates=found,
+                        kept_value=kept,
+                        reason=f"保留的 {kept} 仍有别的独立来源给出不同取值 (本次没有参与计票), 保留库内原值待核对",
+                    )
+                )
+        return drafts
+
     async def _save_field_reviews(
         self, actor_id: int, actor: Actor, resolution: Resolution, snapshot_times: Mapping[str, str | None]
     ) -> None:
@@ -1820,6 +1850,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 self._config.actor_scraping.height_review_gap_cm,
             )
         )
+        drafts.extend(await self._still_opposed(actor_id, actor, resolution, {d.field for d in drafts}))  # (fork)
         drafts = _one_draft_per_field(drafts)
         drafts.extend(
             ActorFieldReviewDraft(

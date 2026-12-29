@@ -18,6 +18,7 @@ from ..aggregate.actor_identity import (
     FILL_ONLY,
     PAGE_MIXED,
     PASSIVE_SITES,
+    VOTE_FIELDS,
     ZERO_OVERLAP,
     Evidence,
     SiteStatus,
@@ -37,6 +38,7 @@ from ..aggregate.actor_merge import (
 from ..aggregate.actor_overview_pick import is_thin_overview
 from ..aggregate.actor_second_evidence import trusted_snapshots
 from ..aggregate.actor_unverified import ChainKind, other_owner_birthday, unbacked_generic_chain
+from ..aggregate.actor_vote import holds_level_figure  # (fork)
 from ..aggregate.birthday_precision import lone_new_year, table_from_entries
 from ..aggregate.birthday_slip import EARLY_DAY_SITES, SLIP_DAYS, days_apart
 from ..aggregate.cast_counter import MIN_NAME_PART
@@ -46,7 +48,12 @@ from ..aggregate.edition_decision import evidence_snapshots, snapshot_kinds
 from ..aggregate.engine import ARCHIVE_RESCUE_SITES, EDITION_COVER_SITES
 from ..aggregate.given_name import given_only
 from ..aggregate.identity import NO_POSITIVE_DIMENSION, build_views, disc_date_relaxed, is_legacy_mark
-from ..aggregate.latest_stage_name import may_have_newer_name, name_usage, overlapping_periods
+from ..aggregate.latest_stage_name import (
+    ONE_OFF_MARK,
+    may_have_newer_name,
+    name_usage,
+    overlapping_periods,
+)
 from ..aggregate.media_urls import is_bare_host
 from ..aggregate.name_strength import is_generic_name
 from ..aggregate.rescue import MIN_COSTAR_GROUPS
@@ -1493,3 +1500,36 @@ ACTOR_ACTIONS: dict[str, Callable[[Repository], Awaitable[object]]] = {
     "actor-orphan-restore": restore_complete_orphan_actors,
 }
 """(fork) 演员登记里挑人重算之前先做的动作; 可以重复执行 (做过的自己跳过)."""
+
+
+async def _one_off_names_and_level_figures(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 受这几处改动影响的演员: 新名只署过一次、按现名之后的原创保持现名的; 库里身高三围是独立来源组数打平一方的; 身高三围生日还挂着待审的."""
+    await _require_work_index()
+    updater = StageNameUpdater(repo, HotSettings())
+    wanted = set(actor_ids)
+    found = {
+        row.actor_id
+        for row in await repo.list_actor_field_reviews(status=ActorFieldReviewStatus.PENDING)
+        if row.field in VOTE_FIELDS and row.actor_id in wanted
+    }
+    unsure = await _other_solo_names(repo, actor_ids)
+    for actor in await repo.get_actors(actor_ids):
+        if actor.id is None or actor.id in found:
+            continue
+        raw = dict(actor.raw or {})
+        if holds_level_figure({f: getattr(actor, f) for f in VOTE_FIELDS}, raw):
+            found.add(actor.id)
+            continue
+        if actor.id not in unsure:
+            continue
+        if (page := await _stored_name_page(actor.id, raw.get(str(SiteName.AVBASE)))) is None:
+            continue
+        raw[str(SiteName.AVBASE)] = page
+        sougouwiki = _stored_snapshot(raw.get(str(SiteName.SOUGOUWIKI)))
+        current = await updater.latest_name(actor.model_copy(update={"raw": raw}), sougouwiki)
+        if current is not None and ONE_OFF_MARK in current.basis:
+            found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-one-off-name"] = _one_off_names_and_level_figures
