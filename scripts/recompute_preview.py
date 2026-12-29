@@ -23,7 +23,10 @@ import tarfile
 import traceback
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -229,6 +232,29 @@ def series_rows(
     return rows, only_base
 
 
+# --- 分片 ---
+
+
+def default_shards() -> int:
+    return min(4, max(1, (os.cpu_count() or 1) // 5))
+
+
+def split_ids(ids: Sequence[int], shards: int) -> list[list[int]]:
+    """均分成至多 ``shards`` 份 (隔位取, 新旧片摊匀); 片比份数少时不留空份."""
+    count = min(shards, len(ids))
+    return [list(ids[i::count]) for i in range(count)]
+
+
+def merge_films(parts: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """各分片的 ``movies`` 输出 (影片 id -> 结果) 并成一份, 按 id 排序 (同不分片时的结果表顺序)."""
+    merged: dict[str, Any] = {}
+    for part in parts:
+        if both := merged.keys() & part.keys():
+            raise ValueError(f"分片之间有重复的影片: {sorted(both)[:10]}")
+        merged.update(part)
+    return {key: merged[key] for key in sorted(merged, key=int)}
+
+
 # --- 副本 ---
 
 
@@ -342,6 +368,9 @@ async def _child(job: Mapping[str, Any]) -> Any:
         assert lineage is not None
         if op == "pick":
             return await _pick(job, runtime, lineage)
+        if op == "reparse":
+            await runtime.handler._reparse(job["reparse"], job["ids"], runtime.sources, lineage, "preview")
+            return None
         if op == "movies":
             return await _movies(job, runtime, lineage)
         if op == "series":
@@ -500,6 +529,34 @@ def child_main(job_path: Path) -> int:
 # --- 父进程 ---
 
 
+@dataclass
+class Call:
+    """一次子进程调用; ``label`` 是进度里区分分片的记号 (如 ``2/4``)."""
+
+    side: str
+    src: Path
+    data_dir: Path
+    op: str
+    args: dict[str, Any] = dataclass_field(default_factory=dict)
+    label: str = ""
+
+
+@dataclass
+class Running:
+    stem: str
+    title: str
+    out: Path
+    began: datetime
+    process: subprocess.Popen[bytes]
+
+    def wait(self) -> int:
+        code = self.process.wait()
+        seconds = (datetime.now().astimezone() - self.began).total_seconds()
+        outcome = "done" if code == 0 else f"failed (exit {code})"
+        print(f"{self.title} {outcome} in {seconds:.0f}s", flush=True)  # noqa: T201
+        return code
+
+
 class Runner:
     def __init__(self, run_dir: Path, config: Path) -> None:
         self.run_dir = run_dir
@@ -507,30 +564,100 @@ class Runner:
         self._count = 0
 
     def __call__(self, side: str, src: Path, data_dir: Path, op: str, **args: Any) -> Any:
+        return self.together([Call(side, src, data_dir, op, args)])[0]
+
+    def together(self, calls: Sequence[Call]) -> list[Any]:
+        """同时起这几个子进程, 全部等完, 按 ``calls`` 的顺序返回结果; 任一失败整体报错退出."""
+        running: list[Running] = []
+        try:
+            running.extend(self._spawn(call, parallel=len(calls) > 1) for call in calls)
+            with ThreadPoolExecutor(max_workers=max(1, len(running))) as waiters:
+                codes = list(waiters.map(Running.wait, running))
+        finally:
+            for item in running:  # 中途出错或被打断: 只结束自己起的子进程
+                if item.process.poll() is None:
+                    item.process.kill()
+        if failed := [f"{item.stem} (退出码 {code})" for item, code in zip(running, codes, strict=True) if code]:
+            raise SystemExit(f"子进程失败: {', '.join(failed)}")
+        return [json.loads(item.out.read_text(encoding="utf-8")) for item in running]
+
+    def _spawn(self, call: Call, *, parallel: bool) -> Running:
         self._count += 1
-        stem = f"{self._count:02d}-{side}-{op}"
+        stem = f"{self._count:02d}-{call.side}-{call.op}"
+        if call.label:
+            stem += f"-{call.label.replace('/', 'of')}"
         out = self.run_dir / f"{stem}.out.json"
         job = self.run_dir / f"{stem}.job.json"
-        body = {"op": op, "src": str(src), "data_dir": str(data_dir), "config": str(self.config), "out": str(out)}
-        job.write_text(json.dumps(body | args, ensure_ascii=False), encoding="utf-8")
+        body = {
+            "op": call.op,
+            "src": str(call.src),
+            "data_dir": str(call.data_dir),
+            "config": str(self.config),
+            "out": str(out),
+        }
+        job.write_text(json.dumps(body | call.args, ensure_ascii=False), encoding="utf-8")
         env = os.environ | {
-            "PYTHONPATH": str(src),
+            "PYTHONPATH": str(call.src),
             "PYTHONDONTWRITEBYTECODE": "1",
             "PYTHONUTF8": "1",
-            "AMANE_DATA_DIR": str(data_dir),
-            "AMANE_LOG_DIR": str(self.run_dir / "logs"),
+            "AMANE_DATA_DIR": str(call.data_dir),
+            # 同时在跑的几个进程各写各的日志目录: 日志轮转时不抢同一个文件
+            "AMANE_LOG_DIR": str(self.run_dir / "logs" / stem if parallel else self.run_dir / "logs"),
         }
-        print(f"[{side}] {op} ...", flush=True)  # noqa: T201
-        began = datetime.now().astimezone()
-        subprocess.run(
+        title = f"[{call.side}{f' {call.label}' if call.label else ''}] {call.op}"
+        print(f"{title} ...", flush=True)  # noqa: T201
+        process = subprocess.Popen(
             [sys.executable, str(Path(__file__).resolve()), "--child", str(job)],
             cwd=self.run_dir,
             env=env,
-            check=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        print(f"[{side}] {op} done in {(datetime.now().astimezone() - began).total_seconds():.0f}s", flush=True)  # noqa: T201
-        return json.loads(out.read_text(encoding="utf-8"))
+        return Running(stem, title, out, datetime.now().astimezone(), process)
+
+
+def run_movies(
+    child: Runner,
+    srcs: Mapping[str, Path],
+    data: Path,
+    ids: Sequence[int],
+    *,
+    rules: Sequence[str],
+    reparse: Sequence[str],
+    narrowed: bool,
+    shards: int,
+) -> dict[str, dict[str, Any]]:
+    """两侧同时重算: 每侧分 ``shards`` 片, 每片用自己的一份库副本 (本分支第一片就用 ``data``)."""
+    parts = split_ids(ids, shards)
+    if not parts:
+        return {"base": {}, "pr": {}}
+    total = len(parts)
+    dirs = {side: [child.run_dir / f"movies-{side}-{n}" for n in range(1, total + 1)] for side in ("base", "pr")}
+    dirs["pr"][0] = data
+    # 动手之前先把基线的第一份拷好, 保证内容同挑片时
+    copy_data(data, dirs["base"][0], raw_pages=bool(reparse))
+    if reparse and total > 1:
+        # 整批先重新解析再分片: 同步进主库的内容 (raw、女优编号) 会被别的片算到, 每份副本都要有全量的.
+        # 之后 movies 里的重新解析会跳过同一代码版本查过的快照.
+        args = {"reparse": list(reparse), "ids": list(ids)}
+        child.together([Call(side, srcs[side], dirs[side][0], "reparse", args) for side in ("base", "pr")])
+    for side in ("base", "pr"):
+        for target in dirs[side][1:]:
+            copy_data(dirs[side][0], target, raw_pages=bool(reparse))
+    calls = [
+        Call(
+            side,
+            srcs[side],
+            dirs[side][n],
+            "movies",
+            # 分了片就只能按 id 给范围: 整库 (``scope=all``) 不看给的 id
+            {"rules": list(rules), "reparse": list(reparse), "ids": part, "narrowed": narrowed or total > 1},
+            f"{n + 1}/{total}" if total > 1 else "",
+        )
+        for side in ("base", "pr")
+        for n, part in enumerate(parts)
+    ]
+    outputs = child.together(calls)
+    return {"base": merge_films(outputs[:total]), "pr": merge_films(outputs[total:])}
 
 
 def git(*args: str) -> str:
@@ -598,10 +725,19 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--rules", help="按这几条登记挑片 (逗号分隔); 缺省为本分支比基线新增的")
     parser.add_argument("--numbers", type=Path, help="只算清单文件里的番号 (每行一个)")
     parser.add_argument("--all", action="store_true", help="整库重算")
+    parser.add_argument(
+        "--shards",
+        type=int,
+        default=default_shards(),
+        help="两侧各分几片同时重算 (缺省 %(default)s = 逻辑核数的五分之一, 1 到 4); "
+        "共 2N 个子进程 (各约 1 GB 内存) 和 2N 份库副本 (各约 4.7 GB)",
+    )
     return parser.parse_args(argv)
 
 
 def run(args: argparse.Namespace) -> Path:
+    if args.shards < 1:
+        raise SystemExit("--shards 至少为 1")
     source = args.data_dir.resolve()
     run_dir = args.work_dir.resolve() / datetime.now().astimezone().strftime("%m%d-%H%M%S")
     if run_dir.is_relative_to(source) or source.is_relative_to(run_dir) or run_dir.is_relative_to(REPO_ROOT):
@@ -655,13 +791,16 @@ def run(args: argparse.Namespace) -> Path:
             notes.append(f"在用库里还有别的没重跑的影片登记 (本次没算在内): {', '.join(picked['pending_elsewhere'])}")
         narrowed = not args.all and (bool(numbers) or all(c["affected_only"] for c in movie))
         print(f"picked films={len(picked['ids'])} narrowed={narrowed}", flush=True)  # noqa: T201
-        job = {"rules": movie_ids, "reparse": reparse, "ids": picked["ids"], "narrowed": narrowed}
-        base_data = data
-        if reparse:  # 重新解析会改快照: 两侧各用一份
-            base_data = run_dir / "movies-base"
-            copy_data(data, base_data, raw_pages=True)
-        for side, data_dir in (("base", base_data), ("pr", data)):
-            results[side] = child(side, srcs[side], data_dir, "movies", **job)
+        results = run_movies(
+            child,
+            srcs,
+            data,
+            picked["ids"],
+            rules=movie_ids,
+            reparse=reparse,
+            narrowed=narrowed,
+            shards=args.shards,
+        )
 
     rows, images, only_base = film_rows(results["base"], results["pr"], picked["picked_by"])
     bookkeeping = 0
@@ -728,7 +867,8 @@ def run(args: argparse.Namespace) -> Path:
 
 
 def _copies(run_dir: Path) -> Iterable[Path]:
-    return [p for p in (run_dir / "data", run_dir / "series-base", run_dir / "movies-base") if p.is_dir()]
+    names = [run_dir / "data", run_dir / "series-base", *sorted(run_dir.glob("movies-*"))]
+    return [p for p in names if p.is_dir()]
 
 
 def main(argv: Sequence[str] | None = None) -> int:
