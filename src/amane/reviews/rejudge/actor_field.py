@@ -32,6 +32,7 @@ from ...aggregate.actor_identity import (
     apply_year_only_rule,
     assess_film_overlap,
     fold_number,
+    group_birthday_conflict,
     identity_key,
     library_values,
     source_group,
@@ -215,6 +216,8 @@ class ActorFieldRejudger(RowRejudger):
             return RejudgeOutcome.WITHDRAW, "给出候选取值的站点快照都已不在演员资料里", {}
         if row.field in locked_fields_of(actor):
             return RejudgeOutcome.WITHDRAW, "这个字段已被人工锁定, 以锁定值为准", {}
+        if row.field == "birthday" and self._group_contradiction(raw, records, placeholders):  # (fork)
+            return RejudgeOutcome.KEEP, "同一来源组里生日自相矛盾, 没有别的独立来源支持任一值, 只能人工定", {}
         confirmed = frozenset(r.site for r in records if r.evidence == Evidence.CONFIRMED.value)
         fill = {r.site for r in records if (r.detail or {}).get(FILL_ONLY)}  # (fork) 只填空的页不投票
         candidates = {
@@ -300,6 +303,21 @@ class ActorFieldRejudger(RowRejudger):
             "actor_id": row.actor_id,
         }
         return RejudgeOutcome.AUTO, f"{how}, 采用 {vote.winner}", detail
+
+    @staticmethod
+    def _group_contradiction(
+        raw: Mapping[str, Any], records: Sequence[Any], placeholders: PlaceholderTable | None
+    ) -> bool:
+        unused = {r.site for r in records if r.status and r.status != "accepted"}
+        metas: dict[str, ActorMetadata] = {}
+        for site, snapshot in raw.items():
+            if site in unused or not isinstance(snapshot, dict):
+                continue
+            with contextlib.suppress(ValueError):
+                meta = ActorMetadata.model_validate(snapshot)
+                if not (placeholders and meta.birthday and placeholders.demote(site, meta.birthday)):
+                    metas[site] = meta
+        return group_birthday_conflict(metas) is not None
 
     def _settle(
         self,

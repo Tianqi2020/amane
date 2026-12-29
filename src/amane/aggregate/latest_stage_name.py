@@ -83,6 +83,7 @@ from .reissue_works import WorkIndex
 
 __all__ = [
     "AMATEUR_MAKER_WORDS",
+    "LATER_MARK",
     "MAX_SETTLE_ROUNDS",
     "ONE_OFF_MARK",
     "PERIOD_GAP_DAYS",
@@ -322,13 +323,17 @@ def _latest_in_use(
             f"现名「{display}」最近的单人作品 {mine.last} ({mine.last_number})"
         )
         return CurrentName(display, held, doubt, newest.name)
+    if shown and key != shown and (kept := _later_original(newest, display, snapshots, works_index)) is not None:
+        return kept
     earlier = "; ".join(p.describe() for p in periods if p != newest)
     basis = f"单人作品 (含素人) 上各名字的使用时间不重叠, 最新的是 {newest.describe()}"
     return CurrentName(display if key == shown else newest.name, f"{basis}; 此前: {earlier}" if earlier else basis)
 
 
-_PACK_TITLE = re.compile(r"【[^】]*パック[^】]*】")
-"""片名带「【…パック…】」标签的是合辑, 不算现名还在原创上署名."""
+_PACK_TITLE = re.compile(r"【[^】]*パック[^】]*】|特別編集")
+"""片名带「【…パック…】」标签的是合辑, 带「特別編集」的是旧素材再编辑, 都不算原创署名."""
+LATER_MARK = "最晚作品之后还有原创"
+"""现名在新名之后还有原创时依据里带的标记 (重算挑人用)."""
 
 
 def _one_off_name(
@@ -354,6 +359,20 @@ def _one_off_name(
         f"{later[0]} ({later[1]}), 保持现名"
     )
     return CurrentName(display, basis)
+
+
+def _later_original(
+    newest: NamePeriod, display: str, snapshots: Mapping[str, ActorMetadata], works_index: WorkIndex | None
+) -> CurrentName | None:
+    """第 0 条改名前: 现名在新名最晚作品之后还有原创 (多人也算) 时保持现名提待审, 写明是哪一部
+    (多人作品的前缀里合集多, 是不是新拍的核不了, 由人定)."""
+    last = max([newest.last, *(day for day, _ in _originals(snapshots, newest.name, works_index))])
+    later = _last_original(snapshots, display, works_index)
+    if later is None or later[0] <= last:
+        return None
+    held = f"保持现名「{display}」: 在「{newest.name}」{LATER_MARK}署「{display}」"
+    doubt = f"{held}: {later[0]} {later[1]}. 「{newest.name}」最晚作品 {last}"
+    return CurrentName(display, held, doubt, newest.name)
 
 
 def _release_days(

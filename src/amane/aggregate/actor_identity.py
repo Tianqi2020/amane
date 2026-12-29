@@ -36,6 +36,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import hashlib
 import json
@@ -122,6 +123,7 @@ __all__ = [
     "backed_birthdays",
     "build_film_refs",
     "cast_list_keys",
+    "group_birthday_conflict",
     "identity_key",
     "is_other_birthday",
     "is_unnamed_page",
@@ -1862,12 +1864,81 @@ def resolve_site_results(
         tiers=tiers,
         filled=filled,
     )  # (fork)
+    if "birthday" not in decided:  # (fork)
+        _hold_group_birthday(res.votes, usable, res.birthday_demoted, current)
     _settle_measurement_set(res.votes, voting, evidence, current, decided, order)  # (fork)
     for site in usable:
         res.status[site] = SiteStatus.ACCEPTED
     res.kept = usable
     settle_unadopted(res, present, refs)  # (fork) 没采用的页面按规则结案
     return res
+
+
+_WIKI_LEAD_BIRTHDAY = re.compile(
+    r"[（(][^（()）]{0,60}?((?:19|20)\d\d)年(?:（[^）]*）)?\s*(\d{1,2})月(\d{1,2})日\s*[-‐–—－〜~]"
+)
+"""(fork) 日文维基首句「（かな、1994年11月17日- ）」里的生日."""
+
+
+def group_birthday_conflict(
+    metas: Mapping[str, ActorMetadata], ignored: Collection[str] = ()
+) -> tuple[dict[str, tuple[str, ...]], str] | None:
+    """(fork) 维基一组 (各页面与维基正文首句) 的完整生日自相矛盾, 别的独立来源组又一个都不支持时, 返回 ``(各值 -> 出处, 说明)``.
+
+    只看这一组: 别的组里抄录站写得不一样仍按档次与来源顺序取. ``ignored`` 是生日按占位写法降了精度的站. 错开一天的算同一个生日."""
+    mine: list[tuple[str, date, str]] = []
+    others: list[date] = []
+    for site, meta in metas.items():
+        if site in ignored:
+            continue
+        found = [(site, str(meta.birthday or ""))]
+        if site == "wikipedia" and (lead := _WIKI_LEAD_BIRTHDAY.search((meta.overview or "")[:250])):
+            found.append(("维基正文", f"{lead[1]}-{int(lead[2]):02d}-{int(lead[3]):02d}"))
+        for label, value in found:
+            if date_precision(value) != "day" or len(value) < 10:
+                continue
+            with contextlib.suppress(ValueError):
+                day = date.fromisoformat(value[:10])
+                if source_group(site) == "wikipedia":
+                    mine.append((label, day, value))
+                else:
+                    others.append(day)
+    if all(abs((a[1] - b[1]).days) <= 1 for a in mine for b in mine):
+        return None
+    if any(abs((day - other).days) <= 1 for _, day, _ in mine for other in others):
+        return None
+    values: dict[str, list[str]] = {}
+    for label, _, value in mine:
+        values.setdefault(value, []).append("wikipedia" if label == "维基正文" else label)
+    note = "同一来源组里生日自相矛盾, 没有别的独立来源支持任一值, 不自动取: " + "; ".join(
+        f"{value} ({'、'.join('维基结构化字段 (Wikidata)' if label == 'wikipedia' else label for label, _, v in mine if v == value)})"
+        for value in values
+    )
+    return {value: tuple(dict.fromkeys(sites)) for value, sites in values.items()}, note
+
+
+_WIKI_ENTRY_SITES: frozenset[str] = frozenset({"wikipedia", "wikidata", "tmdb"})
+"""(fork) 生日直接出自维基条目的站 (avbase 同组但页面是它自己整理的, 由它定的值不受这条影响)."""
+
+
+def _hold_group_birthday(
+    votes: dict[str, FieldVote],
+    metas: Mapping[str, ActorMetadata],
+    ignored: Collection[str],
+    current: Mapping[str, LibraryValue],
+) -> None:
+    """(fork) ``group_birthday_conflict`` 命中、胜出的又是维基条目里那几个值之一时改成冲突: 保留库里现值 (空就空), 转待审."""
+    vote, found = votes.get("birthday"), group_birthday_conflict(metas, ignored)
+    if found is None or vote is None or vote.conflict or str(vote.winner) not in found[0]:
+        return
+    if vote.winner_site not in _WIKI_ENTRY_SITES | {LIBRARY_SITE}:
+        return
+    kept = current.get("birthday")
+    if kept is not None and str(kept.value) in found[0]:
+        origin = kept.origin.partition(":")[0]
+        if origin and source_group(origin) != "wikipedia":
+            return  # 现值记着别的来源组: 有独立支持
+    votes["birthday"] = FieldVote("birthday", None, True, found[0], settled=found[1])
 
 
 def _keep_filled_ties(votes: dict[str, FieldVote], filled: Mapping[str, object]) -> None:

@@ -24,6 +24,7 @@ from amane.aggregate.actor_identity import (
     assess_film_overlap,
     build_film_refs,
     cast_list_keys,
+    group_birthday_conflict,
     identity_key,
     known_name_origins,
     listed_apart,
@@ -1896,3 +1897,14 @@ def test_title_only_page_outside_its_window_still_votes_on_a_shared_alias() -> N
     res = resolve_site_results(results, library, display_name="天月叶菜", order=["avbase", "minnano"])
 
     assert res.status["minnano"] is SiteStatus.ACCEPTED
+
+
+def test_group_birthday_conflict_needs_no_outside_support() -> None:
+    pages = {
+        "wikipedia": ActorMetadata(name="甲", birthday="1994-03-13", overview="甲（こう、1994年11月17日- ）は"),
+        "tmdb": ActorMetadata(name="甲", birthday="1994-11-17"),
+    }
+    found = group_birthday_conflict(pages)
+    assert found is not None
+    assert found[0] == {"1994-03-13": ("wikipedia",), "1994-11-17": ("wikipedia", "tmdb")}
+    assert group_birthday_conflict({**pages, "minnano": ActorMetadata(name="甲", birthday="1994-11-17")}) is None
