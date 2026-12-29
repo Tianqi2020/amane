@@ -7,6 +7,7 @@ import {
   decisionHistoryOptions,
   deleteDecisionHistoryMutation,
 } from "@/client/@tanstack/react-query.gen";
+import type { DecisionItem } from "@/client/types.gen";
 import { ListPagination } from "@/components/common/list-pagination";
 import { extractErrorMessage } from "@/lib/api-error";
 
@@ -45,7 +46,15 @@ export function PendingSection({ total, onChanged }: { total: number; onChanged:
       }),
   });
   if (total === 0) return null;
-  const items = (history.data?.groups ?? []).flatMap((group) => group.items);
+  // 同一部的同一种写入批准过几次 (落在两类里) 只写一次: 合成一行, 取消时一起取消
+  const rows = (history.data?.groups ?? []).flatMap((group) => {
+    const merged = new Map<string, DecisionItem[]>();
+    for (const item of group.items) {
+      const key = item.write ?? String(item.id);
+      merged.set(key, [...(merged.get(key) ?? []), item]);
+    }
+    return [...merged.values()].map((items) => ({ items, first: items[0]! }));
+  });
   return (
     <Stack gap={4}>
       <Group gap="xs" wrap="wrap">
@@ -56,20 +65,23 @@ export function PendingSection({ total, onChanged }: { total: number; onChanged:
       </Group>
       {open && (
         <>
-          {items.map((item) => (
-            <Group key={item.id} gap="xs" wrap="wrap" pl="md">
-              <Text size="xs">{item.number}</Text>
+          {rows.map(({ items, first }) => (
+            <Group key={first.id} gap="xs" wrap="wrap" pl="md">
+              <Text size="xs">{first.number}</Text>
               <Text size="xs" c="dimmed">
-                {t(`javlibrarySync.diffs.category.${item.category}`)}
-                {" · "}
-                {t(`javlibrarySync.diffs.action.${item.action}`)}
+                {items
+                  .map(
+                    (item) =>
+                      `${t(`javlibrarySync.diffs.category.${item.category}`)} · ${t(`javlibrarySync.diffs.action.${item.action}`)}`,
+                  )
+                  .join(" / ")}
               </Text>
               <Button
                 size="compact-xs"
                 variant="default"
                 disabled={cancel.isPending}
-                aria-label={t("javlibrarySync.pending.cancelOne", { number: item.number })}
-                onClick={() => cancel.mutate({ body: { ids: [item.id] } })}
+                aria-label={t("javlibrarySync.pending.cancelOne", { number: first.number })}
+                onClick={() => cancel.mutate({ body: { ids: items.map((item) => item.id) } })}
               >
                 {t("javlibrarySync.pending.cancel")}
               </Button>

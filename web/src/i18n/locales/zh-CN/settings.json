@@ -5006,6 +5006,7 @@
     "embySubmitted": "已提交读取 Emby 播放记录",
     "embyOff": "没有启用媒体服务器 (设置「媒体服务器」)",
     "counts": "待处理差异 {{diffs}}, 待执行 {{pending}}, 账号想要 {{wanted}} 部",
+    "countsRunning": "待执行 {{pending}}, 账号想要 {{wanted}} 部",
     "neverRead": "还没读过账号: 点「立即同步」或等定时同步, 之后这里列出差异",
     "readAt": "账号清单读取于 {{time}}",
     "writeLocked": {

@@ -32,7 +32,7 @@ class JavlibrarySyncStatus(BaseModel):
     wanted_count: int = Field(description="账号想要清单的条数")
     cloud_read_at: datetime | None = Field(description="账号三份清单最后一次读完的时间; 空 = 还没读过账号")
     emby_configured: bool = Field(description="媒体服务器已启用 (可以读播放记录)")
-    diff_total: int = Field(description="还没决定的差异条数 (不含忽略过的)")
+    diff_total: int | None = Field(description="还没决定的差异条数 (不含忽略过的); 同步任务在跑时不算, 为空")
     pending_total: int = Field(description="已决定、等同步任务写账号的条数")
     last_run: JavlibrarySyncLastRun | None = Field(default=None, description="最近一次同步任务")
     last_emby: JavlibrarySyncLastRun | None = Field(default=None, description="最近一次单独读 Emby 播放记录的任务")
@@ -120,6 +120,7 @@ class DecisionItem(BaseModel):
     status: str = Field(description="pending / done / failed / skipped")
     error: str | None = Field(default=None, description="失败或未写的原因类别")
     finished_at: datetime | None = None
+    write: str | None = Field(default=None, description="要写账号的哪一项 (如 owned:add); 不写账号的为空")
 
 
 class DecisionGroup(BaseModel):

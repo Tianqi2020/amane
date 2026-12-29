@@ -17,6 +17,7 @@ from amane.api.app import create_app
 from amane.api.routes import API_PREFIX
 from amane.api.routes.ws import router as ws_router
 from amane.config import ColdSettings, ConfigManager, HotSettings
+from amane.downloads.prescrape import queue_prescrape
 from amane.events import EventBus
 from amane.net.errors import FailureKind, RequestError, RequestFailure
 from tests.helpers import write_text
@@ -112,6 +113,22 @@ class _SilentFeedHttp:
 def _inline_preview_stays_synchronous(monkeypatch: pytest.MonkeyPatch) -> None:
     """(fork) 重审预估默认不转后台 (机器忙时 2 秒会超); 测超时的用例自己改小."""
     monkeypatch.setattr("amane.api.routes.review_rejudge.ASYNC_PREVIEW_SECONDS", 60)
+
+
+@pytest.fixture(autouse=True)
+def _no_prescrape(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork) 加下载请求会排真的刮削任务让后台 worker 联网: API 测试默认不排, 要测的用例取 ``prescrape``."""
+
+    async def skipped(*_: object) -> int:
+        return 0
+
+    monkeypatch.setattr("amane.downloads.service.queue_prescrape", skipped)
+
+
+@pytest.fixture
+def prescrape(_no_prescrape: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """打开预先刮削."""
+    monkeypatch.setattr("amane.downloads.service.queue_prescrape", queue_prescrape)
 
 
 @pytest.fixture

@@ -150,3 +150,19 @@ async def test_wanted_filter_and_flags_on_metadata(client: AsyncClient, repo: Re
     assert listed["items"][0]["is_wanted"] is True and listed["items"][0]["is_owned"] is False
     detail = (await client.get(f"metadata/{wanted.id}")).json()
     assert detail["metadata"]["is_wanted"] is True
+
+
+async def test_status_skips_the_comparison_while_the_sync_task_runs(
+    client: AsyncClient, repo: Repository, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await client.patch("config", json={"javlibrary_sync": {"enabled": True}})
+    await app.state.runtime.stop_workers(closing=False)
+    assert (await client.post("javlibrary-sync/run")).status_code == 202
+
+    def refuse(*_: object, **__: object) -> None:
+        pytest.fail("任务在跑时不该做差异比对")
+
+    monkeypatch.setattr("amane.api.routes.javlibrary_sync.review", refuse)
+    body = (await client.get("javlibrary-sync/status")).json()
+
+    assert (body["running"], body["diff_total"]) == (True, None)

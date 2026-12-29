@@ -283,8 +283,9 @@ def edition_bases(entries: Iterable[CatalogEntry]) -> Mapping[str, str]:
 
 @lru_cache(maxsize=4096)
 def _edition_bases(rows: tuple[CatalogEntry, ...]) -> Mapping[str, str]:
-    direct = {number: e.base for number, e in classify_editions(rows).items() if e.base is not None}
-    for number in limited_edition_numbers(row.number for row in rows):
+    editions, limited = _classified(rows)
+    direct = {number: e.base for number, e in editions.items() if e.base is not None}
+    for number in limited:
         letters, _, digits = number.partition("-")
         direct.setdefault(number, f"{letters[2:]}-{digits}")  # DK / TK: 去掉这两个字母就是基础番号
     out: dict[str, str] = {}
@@ -304,4 +305,10 @@ def other_edition_numbers(entries: Iterable[CatalogEntry]) -> frozenset[str]:
 
 @lru_cache(maxsize=4096)  # (fork) 系列总览每次对每个清单都要算, 作品没变结果就不变; 键就是全部输入.
 def _other_edition_numbers(rows: tuple[CatalogEntry, ...]) -> frozenset[str]:
-    return frozenset(classify_editions(rows)) | limited_edition_numbers(row.number for row in rows)
+    editions, limited = _classified(rows)
+    return frozenset(editions) | limited
+
+
+@lru_cache(maxsize=4096)  # (fork) 上面两个对同一清单共用一次判定
+def _classified(rows: tuple[CatalogEntry, ...]) -> tuple[Mapping[str, Edition], frozenset[str]]:
+    return MappingProxyType(classify_editions(rows)), frozenset(limited_edition_numbers(row.number for row in rows))

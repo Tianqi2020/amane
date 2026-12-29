@@ -15,7 +15,7 @@ from sqlmodel import col, select
 
 from ...utils.collections import unique_ids
 from ..models import FacetKind, Metadata, metadata_not_discarded
-from .base import RepositoryMixinBase
+from .base import RepositoryMixinBase, chunks
 from .facet_helpers import LINK_FACETS, SCALAR_FACETS
 
 MOSAIC_SIZE = 4
@@ -114,11 +114,11 @@ class FacetCoversRepoMixin(RepositoryMixinBase):
         )
         found: dict[str, dict[str, SeriesFilm]] = {}
         async with self._session() as session:
-            for offset in range(0, len(wanted), 500):
+            for part in chunks(wanted):
                 ranked = (
                     select(col(Metadata.id).label("id"), cover.label("cover"), rank.label("rank"))
                     .where(
-                        col(Metadata.series).in_(wanted[offset : offset + 500]),
+                        col(Metadata.series).in_(part),
                         cover.is_not(None),
                         metadata_not_discarded(),
                     )

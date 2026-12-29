@@ -903,3 +903,38 @@ async def test_local_state_is_checked_again_before_each_film(repo: Repository) -
     assert gateway.writes == [(OWN, "11", True)] and report.removed == 0
     outcomes = {d.number: (d.status, d.error) for d in await repo.javlibrary_decisions()}
     assert outcomes == {"AAA-001": ("done", None), "BBB-002": ("failed", LOCAL_CHANGED)}
+
+
+async def _cancel_all(repo: Repository) -> None:
+    await repo.javlibrary_decisions_delete([d.id for d in await repo.javlibrary_decisions(["pending"])])
+
+
+async def test_a_decision_cancelled_during_the_wait_is_not_written(repo: Repository) -> None:
+    """两部之间要等十几秒: 这时在历史里清掉的决定, 醒来不写."""
+    await _film(repo, "AAA-001", ajax_id="11", watched=False)
+    await _decide(repo, "AAA-001", DiffCategory.OWNED_LOCAL_ONLY)
+    gateway = FakeGateway(site={"AAA-001": "11"})
+
+    class Cancelling(Clock):
+        async def sleep(self, seconds: float) -> None:
+            await _cancel_all(repo)
+            await super().sleep(seconds)
+
+    await _executor(repo, gateway, Cancelling(), approve=False).run()
+
+    assert gateway.writes == [] and _lookups(gateway) == []
+
+
+async def test_a_decision_cancelled_right_before_the_write_is_not_written(repo: Repository) -> None:
+    await _film(repo, "AAA-001", ajax_id=None, watched=False)
+    await _decide(repo, "AAA-001", DiffCategory.OWNED_LOCAL_ONLY)
+
+    class Cancelling(FakeGateway):
+        async def search(self, number: str) -> SearchHit:
+            await _cancel_all(repo)
+            return await super().search(number)
+
+    gateway = Cancelling(site={"AAA-001": "11"})
+    report = await _executor(repo, gateway, Clock(), approve=False).run()
+
+    assert _lookups(gateway) and gateway.writes == [] and (report.added, report.stopped) == (0, None)

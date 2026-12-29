@@ -127,11 +127,16 @@ export function JavlibrarySyncCard() {
             </Text>
           )}
           <Text size="xs" c="dimmed">
-            {t("javlibrarySync.counts", {
-              diffs: data.diff_total,
-              pending: data.pending_total,
-              wanted: data.wanted_count,
-            })}
+            {data.diff_total === null
+              ? t("javlibrarySync.countsRunning", {
+                  pending: data.pending_total,
+                  wanted: data.wanted_count,
+                })
+              : t("javlibrarySync.counts", {
+                  diffs: data.diff_total,
+                  pending: data.pending_total,
+                  wanted: data.wanted_count,
+                })}
           </Text>
           {last && (
             <Text size="xs" c={last.error ? "red" : "dimmed"}>

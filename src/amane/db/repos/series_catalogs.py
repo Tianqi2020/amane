@@ -225,6 +225,23 @@ def _views_and_limit(
     return views, is_limited
 
 
+def _base_numbers(entries: Sequence[CatalogEntry], editions: Sequence[SummaryWork]) -> dict[str, str]:
+    """(fork) 清单里的其它形态番号 → 它归到的正片番号 (规范写法).
+
+    番号写法认出的 (``edition_bases``) 加上种类判定记下的版本 (``editions``: 种类为版本且有原片番号, 含蓝光版、特典版、租赁版孪生);
+    后者优先. 原片本身又是别的版本时一直追到最底层."""
+    direct = dict(edition_bases(entries))
+    direct |= {canonical_number(w.number): canonical_number(w.kind_of) for w in editions if w.kind_of}
+    out: dict[str, str] = {}
+    for number, base in direct.items():
+        seen = {number}
+        while base in direct and base not in seen:
+            seen.add(base)
+            base = direct[base]
+        out[number] = base
+    return out
+
+
 @dataclass(frozen=True)
 class WorkTraitsUpdate:
     """r18dev 补来的片长与相关分类 (种类判定用)."""
@@ -952,7 +969,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
     async def series_catalog_progress(self, series_ids: Sequence[int]) -> dict[int, SeriesProgress]:
         """(fork) 本地系列 id → 这个系列的「N/X」: X 是补全页上的正片总数 (与清单计数的 ``total`` 同口径), N 是其中拥有的.
 
-        同一作品的正片与限定版等其它形态算一组 (``edition_bases``), 组里任一个拥有就算这部正片拥有.
+        同一作品的正片与限定版等其它形态算一组 (``_base_numbers``), 组里任一个拥有就算这部正片拥有.
         每个本地系列至多关联一张清单 (``SeriesCatalogLink`` 主键是系列 id); 几个本地系列挂同一清单时各自得到同一结果.
         没关联清单、清单还没成功刷新过、或清单里没有正片 (总数 0) 的系列不在结果里. 查询按批, 不随系列数逐个查."""
         ids = list(dict.fromkeys(series_ids))
@@ -1005,8 +1022,12 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             for work in rows:
                 entries.setdefault(work.catalog_id, []).append(CatalogEntry(work.number, work.content_id, work.title))
             owned_groups: dict[int, set[str]] = {}
+            kinds: dict[int, list[SummaryWork]] = {}
+            for work in rows:
+                if work.kind is SeriesWorkKind.EDITION and work.kind_of:
+                    kinds.setdefault(work.catalog_id, []).append(work)
             for catalog_id, members in entries.items():
-                bases = edition_bases(members)
+                bases = _base_numbers(members, kinds.get(catalog_id, ()))
                 numbers = (canonical_number(member.number) for member in members)
                 owned_groups[catalog_id] = {bases.get(n, n) for n in numbers if n in owned_numbers}
             owned: Counter[int] = Counter()

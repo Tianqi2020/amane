@@ -6,7 +6,7 @@ from sqlalchemy import false
 from sqlalchemy.dialects import sqlite
 from sqlmodel import col, select
 
-from ...cloud115.classify import Cloud115Category, match_key
+from ...cloud115.classify import match_key
 from ...db.models import Metadata
 from ...db.repos.downloads import STATUS_ACTIVE
 from ...db.repository import Repository
@@ -23,13 +23,10 @@ async def wanted_and_owned(
     """这批条目里 (想要的 id, 拥有的 id). ``with_video``: 已知有在库视频的 id."""
     wanted = await _wanted_keys(repo)
     keys = {m.id: match_key(m.number) for m in items if m.id is not None}
-    stored = {
-        found.match_key
-        for found in await repo.cloud115_for_keys({k for k in keys.values() if k})
-        if found.category in (Cloud115Category.VIDEO, Cloud115Category.ARCHIVE)
-    }
+    # 「拥有」只有一份判定 (``db/repos/ownership.py``)
+    on_video, on_cloud = await repo.javlibrary_owned_evidence(list(keys), {k for k in keys.values() if k})
     wanted_ids = {m.id for m in items if m.id is not None and fold_key(m.number) in wanted}
-    owned_ids = with_video | {mid for mid, key in keys.items() if key and key in stored}
+    owned_ids = with_video | on_video | {mid for mid, key in keys.items() if key in on_cloud}
     return wanted_ids, owned_ids
 
 

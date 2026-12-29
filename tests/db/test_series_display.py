@@ -10,7 +10,7 @@ from amane.config.manager import SeriesShelfConfig
 from amane.crawlers.models import SeriesWork
 from amane.db.cloud115_models import Cloud115File
 from amane.db.discard import DiscardRecord
-from amane.db.models import FacetKind, SortOrder
+from amane.db.models import FacetKind, SeriesWorkKind, SortOrder
 from amane.db.repos import SeriesProgress, SeriesShelfSort
 
 if TYPE_CHECKING:
@@ -103,6 +103,40 @@ async def test_owned_counts_films_of_the_total_not_editions(repo: Repository) ->
 
     assert progress == SeriesProgress(owned=5, total=7)  # 001 002 003 005 006
     assert progress.owned <= progress.total
+
+
+@pytest.mark.parametrize(
+    ("plain", "other", "other_title"),
+    [
+        pytest.param("STARS-228", "STARSBD-228", "{title}（ブルーレイディスク）", id="bluray"),
+        pytest.param("SHK-612", "SHKD-612", "{title}", id="suffix-d"),
+        pytest.param("ABCD-344", "ABCD-344-V", "【特典版】{title}", id="special"),
+        pytest.param("ABCD-500", "RENT-042", "{title}", id="rental-twin"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_owning_a_classified_edition_counts_for_its_film(
+    repo: Repository, plain: str, other: str, other_title: str
+) -> None:
+    """种类判定认出的版本 (带原片番号) 也归到正片: 只拥有版本算 1, 版本本身不进总数."""
+    title = "温泉旅館で過ごす特別な二日間の記録"
+    await repo.upsert_metadata(plain, series="甲")
+    catalog_id = await _link(repo, "甲", "100")
+    works = [
+        SeriesWork(number=plain, title=title, release="2026-01-01"),
+        SeriesWork(number=other, title=other_title.format(title=title), release="2026-02-01"),
+    ]
+    await repo.apply_series_works(catalog_id, works)
+    detail = await repo.get_series_catalog_detail(catalog_id)
+    assert detail is not None
+    [edition] = [row.work for row in detail.works if row.work.number == other]
+    assert edition.id is not None
+    await repo.set_series_work_kind(edition.id, SeriesWorkKind.EDITION, original=plain)
+    await _add_video(repo, other)
+
+    series_id = await _series_id(repo, "甲")
+
+    assert (await repo.series_catalog_progress([series_id]))[series_id] == SeriesProgress(owned=1, total=1)
 
 
 async def _film(repo: Repository, number: str, release: str, *, series: str = "甲", variant: str = "") -> int:

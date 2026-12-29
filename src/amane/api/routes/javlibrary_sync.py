@@ -19,7 +19,7 @@ from ...downloads.service import DownloadService
 from ...handlers import JavlibrarySyncPayload, JavlibrarySyncResult
 from ...javlibrary_sync import gateway as sync_gateway
 from ...javlibrary_sync.codes import fold_key
-from ...javlibrary_sync.diffs import ALLOWED, DiffAction, DiffCategory, Marks
+from ...javlibrary_sync.diffs import ALLOWED, CLOUD_WRITES, DiffAction, DiffCategory, Marks
 from ...javlibrary_sync.review import DiffRow, decide, review, sync_all_writes, with_details
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ..deps import ConfigDep, RepoDep
@@ -101,7 +101,8 @@ async def _last_runs(repo: RepoDep) -> tuple[JavlibrarySyncLastRun | None, Javli
 async def javlibrary_sync_status(repo: RepoDep, config: ConfigDep) -> JavlibrarySyncStatus:
     cfg = config.hot.javlibrary_sync
     active = await repo.find_tasks(statuses=_ACTIVE, task_types=[TaskType.JAVLIBRARY_SYNC])
-    found = await review(repo, details=False)  # 运行时每几秒一次: 只要条数
+    # 运行时界面每几秒拉一次: 不做差异比对, 账号清单时间直接读快照
+    found = None if active else await review(repo, details=False)
     last_run, last_emby = await _last_runs(repo)
     return JavlibrarySyncStatus(
         enabled=cfg.enabled,
@@ -111,9 +112,9 @@ async def javlibrary_sync_status(repo: RepoDep, config: ConfigDep) -> Javlibrary
         test_mode=config.hot.test_mode.enabled,
         ledger_total=len(await repo.javlibrary_ledger()),
         wanted_count=await repo.javlibrary_wanted_count(),
-        cloud_read_at=found.read_at,
+        cloud_read_at=await repo.javlibrary_remote_read_at() if found is None else found.read_at,
         emby_configured=config.hot.media_server.enabled,
-        diff_total=len(found.rows),
+        diff_total=None if found is None else len(found.rows),
         pending_total=len(await repo.javlibrary_decisions([DECISION_PENDING])),
         last_run=last_run,
         last_emby=last_emby,
@@ -280,7 +281,9 @@ def _grouped(rows: Sequence[DecisionRow], group: HistoryGroupBy, tz_offset: int)
 
 
 def _decision_item(row: DecisionRow) -> DecisionItem:
+    write = CLOUD_WRITES.get((DiffCategory(row.category), DiffAction(row.action)))
     return DecisionItem(
+        write=None if write is None else f"{write[0].value}:{'add' if write[1] else 'remove'}",
         id=row.id,
         batch_id=row.batch_id,
         number=row.number,

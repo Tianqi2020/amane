@@ -21,7 +21,7 @@ from ..javlibrary_sync_models import (
 )
 from ..models import DiscardPack, Metadata
 from .base import RepositoryMixinBase, chunks
-from .ownership import owned_by_number
+from .ownership import owned_by_number, owned_evidence
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping, Sequence
@@ -197,6 +197,13 @@ class JavlibraryDiffRepoMixin(RepositoryMixinBase):
                 session.add(row)
                 await session.flush()
             await session.commit()
+
+    async def javlibrary_owned_evidence(
+        self, metadata_ids: Collection[int], cloud_keys: Collection[str]
+    ) -> tuple[set[int], set[str]]:
+        """``owned_evidence`` 的仓库入口."""
+        async with self._session() as session:
+            return await owned_evidence(session, metadata_ids=metadata_ids, cloud_keys=cloud_keys)
 
     async def javlibrary_local_marks(self, folded: str) -> tuple[bool, bool]:
         """这一个番号 (``fold_key``) 本地现在的 (拥有, 看过)."""

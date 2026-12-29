@@ -233,18 +233,13 @@ class SyncExecutor:
             if await self._skip_recent_not_found(ledger.get(key)):
                 await self._repo.javlibrary_decision_finish(_ids(film_actions), DECISION_FAILED, NOT_FOUND)
                 continue
-            # 运行中用户可能在历史里清掉了 (= 取消), 清掉的不写
-            pending = {d.id for d in await self._repo.javlibrary_decisions([DECISION_PENDING])}
-            film_actions = [
-                replace(a, decision_ids=ids)
-                for a in film_actions
-                if (ids := tuple(i for i in a.decision_ids if i in pending))
-            ]
-            if not film_actions:
-                continue
             if self._progress is not None:
                 await self._progress(done, total, key)
             await self._sleep_between_films()
+            # 等待期间用户可能在历史里清掉了 (= 取消), 清掉的不写
+            film_actions = await self._still_pending(film_actions)
+            if not film_actions:
+                continue
             film_actions = await self._recheck_local(key, film_actions)
             if not film_actions:
                 continue
@@ -295,6 +290,13 @@ class SyncExecutor:
         await self._repo.javlibrary_decision_finish(already, DECISION_DONE, ALREADY)
         await self._repo.javlibrary_decision_finish(changed, DECISION_FAILED, LOCAL_CHANGED)
         return list(actions.values())
+
+    async def _still_pending(self, actions: list[Action]) -> list[Action]:
+        """只留决定还在待执行的动作; 合并过的几条里还有一条在就照做."""
+        pending = {d.id for d in await self._repo.javlibrary_decisions([DECISION_PENDING])}
+        return [
+            replace(a, decision_ids=ids) for a in actions if (ids := tuple(i for i in a.decision_ids if i in pending))
+        ]
 
     async def _recheck_local(self, key: str, actions: list[Action]) -> list[Action]:
         """写这一部前按番号重算本地拥有 / 看过: 一批要写很久, 开跑时成立的决定中途可能不再成立 (记失败, 不写)."""
@@ -379,11 +381,17 @@ class SyncExecutor:
             await self._sleep(WRITE_GAP_S)  # 刚请求过站点: 写入前再隔一会儿
         # ``current`` 只含已核对过的结果与「准备写」; 本次运行第一部的成功写入先记在 ``unverified``, 核对过再并入.
         unverified: list[Action] = []
+        written: list[Action] = []
         for index, action in enumerate(actions):
             if index:
                 await self._sleep(WRITE_GAP_S)
+            # 取编号、写入间隔都要等: 每次写之前再看一眼决定是否已取消
+            if not (live := await self._still_pending([action])):
+                continue
+            action = live[0]
             current = _set_pending(current, action.kind, action.add)
             await self._repo.javlibrary_ledger_save(current)
+            written.append(action)
             try:
                 await self._gateway.write(action.kind, ajax_id, add=action.add, video_code=current.video_code)
             except SyncStopped as stop:
@@ -411,8 +419,11 @@ class SyncExecutor:
             else:
                 unverified.append(action)
             logger.info("javlibrary sync write", number=key, kind=action.kind.value, add=action.add, result="ok")
+        if not written:
+            await self._repo.javlibrary_ledger_save(current)  # 站内编号已查到, 记下
+            return Outcome.SOFT
         if not self._verified:
-            await self._verify_first_write(key, actions, current)
+            await self._verify_first_write(key, written, current)
             self._verified = True
             for action in unverified:
                 current = _after_write(current, action.kind, action.add, self._now())

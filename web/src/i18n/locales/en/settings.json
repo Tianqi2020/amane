@@ -5032,6 +5032,7 @@
     "embySubmitted": "Emby playback read submitted",
     "embyOff": "No media server is enabled (Settings, Media server)",
     "counts": "Differences to review {{diffs}}, waiting to be written {{pending}}, wanted on the account {{wanted}}",
+    "countsRunning": "Pending {{pending}}, wanted on the account {{wanted}}",
     "neverRead": "The account has not been read yet: click \"Sync now\" or wait for the schedule, then differences are listed here",
     "readAt": "Account lists read at {{time}}",
     "writeLocked": {
