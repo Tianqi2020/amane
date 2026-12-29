@@ -189,7 +189,7 @@ async def test_summary_lists_batches_and_only_those_are_purged(client: AsyncClie
     root = safe_path / "lib"
     library_id = await _library(client, root)
     empty = await client.get(f"libraries/{library_id}/image-trash/summary")
-    assert empty.json() == {"batches": 0, "bytes": 0, "names": [], "listed_bytes": 0}
+    assert empty.json() == {"batches": 0, "bytes": 0, "names": [], "listed_bytes": 0, "root_missing": False}
     # 旧的「全部清空」写法不再认: 什么批次都没指定
     assert (await client.post(f"libraries/{library_id}/image-trash/purge", json={"all": True})).status_code == 422
 
@@ -271,3 +271,18 @@ async def test_summary_sizes_only_the_batches_one_purge_takes(
     summary = (await client.get(f"libraries/{library_id}/image-trash/summary")).json()
 
     assert summary["names"] == ["b1", "b2"] and 0 < summary["listed_bytes"] < summary["bytes"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_summary_reports_missing_library_root(client: AsyncClient, safe_path: Path) -> None:
+    """(fork) 片库目录打不开时摘要仍是 200 (设置页对每个库都取); 库不存在才 404."""
+    root = safe_path / "lib"
+    library_id = await _library(client, root)
+    root.rmdir()
+
+    resp = await client.get(f"libraries/{library_id}/image-trash/summary")
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"batches": 0, "bytes": 0, "names": [], "listed_bytes": 0, "root_missing": True}
+    assert (await client.get(f"libraries/{library_id + 99}/image-trash/summary")).status_code == 404
+    assert (await client.get(f"libraries/{library_id}/image-trash")).status_code == 404

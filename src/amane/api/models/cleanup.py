@@ -131,6 +131,8 @@ class ImageTrashSummaryResponse(BaseModel):
     """这些批次的名字; 清空时原样传回, 只清确认框里列出过的."""
     listed_bytes: int
     """名单里一次清得掉的那部分 (超过清理接口的批次上限时只算前面那些) 的占用."""
+    root_missing: bool = False
+    """片库目录现在打不开, 上面的数量与占用没有统计 (全为 0, 不代表回收站是空的)."""
 
 
 class TrashPurgeRequest(BaseModel):
