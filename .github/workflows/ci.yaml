@@ -15,6 +15,9 @@ on:
       - "docs/**"
       - "LICENSE"
       - ".gitignore"
+  # (fork) 每天 UTC 07:23 在 main 上跑一次 Windows 测试: main 的推送不跑 Windows, 这一轮兜底. 不放整点: GitHub 整点负载高, 定时运行可能延迟或被丢掉.
+  schedule:
+    - cron: "23 7 * * *"
   pull_request:
     # (fork) 不限制 base 分支: 叠加 PR (base 不是 main) 也要跑 CI, 好有检查结果.
     branches: ["**"]
@@ -25,8 +28,9 @@ on:
       - ".gitignore"
 
 # 同一分支 (含 main) 与同一 PR 只保留最新一次运行: 连续推送或连续合并多个 PR 时, 旧运行直接取消.
+# (fork) 夜间运行单独一组: 不被 main 的推送取消, 也不取消它们.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
   cancel-in-progress: true
 
 env:
@@ -37,6 +41,7 @@ jobs:
   # (fork) 静态检查拆成 Python 与前端两路同时跑: 合在一起时 pyright 单线程 4 分钟加前端检查 3 分钟是串行的.
   static-python:
     name: just ci-static-python
+    if: github.event_name != 'schedule'  # (fork) 夜间只跑 Windows 测试
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -69,6 +74,7 @@ jobs:
 
   static-web:
     name: just ci-static-web
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -107,7 +113,7 @@ jobs:
     name: just ci-test (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: changes
     # 只改 web/ (或 APP、CLI) 时 Python 测试无关, 跳过.
-    if: needs.changes.outputs.python == 'true'
+    if: needs.changes.outputs.python == 'true' && github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -201,8 +207,8 @@ jobs:
             coverage_html/
             coverage.xml
 
-  # Windows 测试只在 PR、integ/* 分支的手动运行 (或手动运行时选 windows=yes) 上跑, 见 changes 任务的「Windows tests?」一步:
-  # 其余分支只跑 Linux, 合入前在集成分支或 PR 上补跑 Windows. main 上的推送不跑: 进 main 的都先在 PR 上跑过 Windows.
+  # Windows 测试只在 PR、integ/* 分支的手动运行 (或手动运行时选 windows=yes) 与每天夜里的 main 上跑, 见 changes 任务的「Windows tests?」一步:
+  # 其余分支只跑 Linux, 合入前在集成分支或 PR 上补跑 Windows. main 上的推送不跑: 进 main 的都先在 PR 上跑过 Windows, 夜间那轮兜底.
   windows:
     name: just ci-windows (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: changes
@@ -294,7 +300,7 @@ jobs:
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
-      # (fork) Windows 测试跑不跑: PR 一律跑; 手动运行按 windows 输入, auto 时只有 integ/* 分支跑; main / develop 的推送不跑.
+      # (fork) Windows 测试跑不跑: PR 与夜间定时一律跑; 手动运行按 windows 输入, auto 时只有 integ/* 分支跑; main / develop 的推送不跑.
       - name: Windows tests?
         id: windows
         env:
@@ -303,7 +309,7 @@ jobs:
           WANT: ${{ inputs.windows || 'auto' }}
         run: |
           case "$EVENT" in
-            pull_request) run=true ;;
+            pull_request | schedule) run=true ;;
             workflow_dispatch)
               case "$WANT" in
                 yes) run=true ;;
@@ -318,7 +324,7 @@ jobs:
   android:
     name: Android app compile + unit test
     needs: changes
-    if: needs.changes.outputs.changed == 'true'
+    if: needs.changes.outputs.changed == 'true' && github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

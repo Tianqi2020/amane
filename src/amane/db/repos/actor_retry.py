@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Mapping
 from datetime import datetime
 
-from sqlalchemy import String, cast, func, or_
+from sqlalchemy import String, cast, func, literal_column, or_
 from sqlalchemy import delete as sql_delete
+from sqlalchemy import select as sa_select
 from sqlalchemy import update as sql_update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import col, select
 
 from ...enums import ActorField
 from ..models import Actor, ActorSiteRetry, Task, TaskStatus, TaskType
-from .base import RepositoryMixinBase, acquire_write_lock
+from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 _INSERT_CHUNK = 500
 
@@ -40,19 +42,17 @@ class ActorRetryRepoMixin(RepositoryMixinBase):
 
     async def never_fetched_pairs(self, pairs: Iterable[tuple[int, str]]) -> set[tuple[int, str]]:
         """给出的 (演员, 站) 里, 演员仍在、而 ``raw`` 还没有该站快照 (连「查无此人」的空快照都没有) 的."""
-        by_site: dict[str, set[int]] = {}
-        for actor_id, site in pairs:
-            by_site.setdefault(site, set()).add(actor_id)
-        missing: set[tuple[int, str]] = set()
+        wanted = set(pairs)
+        # 每个演员的 raw 只解析一次: 取顶层键 (值为 null 的键也算有), 站在 Python 里比.
+        site_keys = literal_column("(SELECT json_group_array(key) FROM json_each(actors.raw))")
+        keys: dict[int, set[str]] = {}
         async with self._session() as session:
-            for site, ids in by_site.items():
-                rows = await session.exec(
-                    select(Actor.id)
-                    .where(func.json_type(col(Actor.raw), f'$."{site}"').is_(None))
-                    .where(col(Actor.id).in_(ids))
-                )
-                missing |= {(int(i), site) for i in rows.all() if i is not None}
-        return missing
+            for batch in chunks(sorted({actor_id for actor_id, _ in wanted})):
+                stmt = sa_select(col(Actor.id), site_keys).where(col(Actor.id).in_(batch))
+                for actor_id, names in (await (await session.connection()).execute(stmt)).all():
+                    if actor_id is not None:
+                        keys[actor_id] = set(json.loads(names))
+        return {(actor_id, site) for actor_id, site in wanted if actor_id in keys and site not in keys[actor_id]}
 
     async def note_actor_sites_never_fetched(self, failed_at: Mapping[tuple[int, str], datetime]) -> None:
         """请求失败又没有旧快照可标 ``_stale`` 的 (演员, 站) → 失败时刻: 各记一行 0 次. 已有的行不动 (次数与时刻由重试调度管)."""

@@ -8,7 +8,7 @@ from typing import Any, NamedTuple, Unpack, cast
 
 import structlog
 from pydantic import ValidationError
-from sqlalchemy import ColumnElement, func, or_, text, update
+from sqlalchemy import ColumnElement, func, literal_column, or_, text, update
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy import select as sa_select  # (fork)
 from sqlalchemy.orm.attributes import flag_modified
@@ -19,7 +19,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ... import failures  # (fork)
 from ...aggregate.content_retype import retyped  # (fork)
 from ...aggregate.maker_composite import MakerLexicon  # (fork)
-from ...aggregate.rating import compute_rating, score_counts_from_raw
+from ...aggregate.rating import compute_rating, score_counts_from_raw, valid_score_count
 from ...aggregate.series_gate import SeriesCensus  # (fork)
 from ...aggregate.stale import (
     IDENTITY_MARK,
@@ -289,8 +289,13 @@ _ORDERED_MAPPING_COLUMNS: frozenset[str] = frozenset({"extrafanart_urls", "score
 
 def _locked_fields_of(meta: Metadata) -> set[MetadataField]:
     """库内锁定集合; 非法存量值忽略."""
+    return _valid_locked_fields(meta.locked_fields)
+
+
+def _valid_locked_fields(names: Iterable[str] | None) -> set[MetadataField]:
+    """(fork) 存量锁定字段名里合法的那些."""
     locked: set[MetadataField] = set()
-    for name in meta.locked_fields or []:
+    for name in names or []:
         try:
             locked.add(MetadataField(name))
         except ValueError:
@@ -383,6 +388,15 @@ def _derive_rating(meta: Metadata, cfg: RatingConfig) -> float | None:
 
 #: 全库重算每批行数, 每批各占一次写锁.
 _RATING_BATCH_SIZE = 500
+
+#: (fork) ``{站: raw 里该站的 score_count}``, 只取 ``scores`` 里的站 (``compute_rating`` 只查这些), 不读整个 raw.
+#: 路径里的站键先转义反斜杠再转义双引号, 否则取不到值 (或 bad JSON path).
+#: 用 ``->`` 而非 ``->>``: 保留 JSON 类型, 布尔与字符串不会变成数.
+_SCORE_COUNTS_SQL = (
+    r"""(SELECT json_group_object(s.key, metadata.raw -> ('$."' || replace(replace(s.key, '\', '\\'), '"', '\"') """
+    """|| '".score_count')) """
+    "FROM json_each(metadata.scores) s)"
+)
 
 
 def _without_user_rating(fields: MetadataFields) -> MetadataFields:
@@ -1643,19 +1657,30 @@ class MetadataRepoMixin(RepositoryMixinBase):
         while True:
             async with self._write_session() as session:
                 await acquire_write_lock(session)
-                result = await session.exec(
-                    select(Metadata)
+                stmt = (
+                    sa_select(  # (fork) 只取算分要的列, 整行带 raw 读出太慢
+                        col(Metadata.id),
+                        col(Metadata.scores),
+                        col(Metadata.locked_fields),
+                        col(Metadata.rating),
+                        literal_column(_SCORE_COUNTS_SQL),
+                    )
                     .where(col(Metadata.id) > last_id)
                     .order_by(col(Metadata.id))
                     .limit(_RATING_BATCH_SIZE)
                 )
-                batch = result.all()
-                for meta in batch:
-                    assert meta.id is not None
-                    last_id = meta.id
-                    rating = _derive_rating(meta, cfg)
-                    if rating != meta.rating:
-                        await session.exec(update(Metadata).where(col(Metadata.id) == meta.id).values(rating=rating))
+                batch = (await (await session.connection()).execute(stmt)).all()
+                for film_id, scores, locked_fields, old_rating, counts_json in batch:
+                    last_id = film_id
+                    counts = json.loads(counts_json) if counts_json else {}
+                    rating = compute_rating(
+                        scores or {},
+                        {site: valid_score_count(value) for site, value in counts.items()},
+                        cfg,
+                        locked=MetadataField.SCORE in _valid_locked_fields(locked_fields),
+                    )
+                    if rating != old_rating:
+                        await session.exec(update(Metadata).where(col(Metadata.id) == film_id).values(rating=rating))
                         changed += 1
                 await session.commit()
             if len(batch) < _RATING_BATCH_SIZE:

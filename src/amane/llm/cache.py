@@ -277,6 +277,14 @@ class TranslationCache:
         await conn.commit()
         return now
 
+    async def legacy_label_pending(self) -> bool:
+        """(fork) ``label_legacy_models`` 还有没有事做 (口径同它开头的两个提前返回); 调用方据此决定要不要先查刮削来历."""
+        if self._conn is None and not Path(self._db_path).is_file():
+            return False
+        conn = await self._ensure()
+        async with conn.execute("SELECT 1 FROM meta WHERE key=?", (LEGACY_MODEL_KEY,)) as cur:
+            return await cur.fetchone() is None
+
     async def label_legacy_models(self, models: Collection[str]) -> int:
         """把迁移来的旧行 (``model=''``) 标成刮削来历里记的模型: 只在全库只有一个模型时标 (依据 ``inferred_provenance``), 不唯一保持
         ``unknown``. 只跑一次 (结果记在 ``meta.legacy_model_labelled``); 返回标注的行数."""
