@@ -344,6 +344,7 @@ def build_network_stack(
         plugin_manager=plugin_manager,
         plugin_configs=hot.plugins,
         nfo_tag_rules=[hot.nfo.tags, NfoConfig().tags],
+        catalog_mono_cids=(lambda n: repo.catalog_mono_content_ids(n)) if repo is not None else None,  # (fork)
         minnano_reuse=(  # (fork)
             MinnanoReuse(repo, days=hot.scraping.minnano_film_page_reuse_days)
             if repo is not None and hot.scraping.minnano_film_page_reuse_days > 0

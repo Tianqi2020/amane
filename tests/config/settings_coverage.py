@@ -281,6 +281,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "scraping.site_config.*.merge_variant_stills": (  # (fork) 上游 PR #921
         "tests/crawlers/test_dmm_variant_stills.py::test_fetch_appends_each_volume_cover_and_stills_after_the_main_stills",
     ),
+    "scraping.site_config.*.search_miss_cid_probes": (  # (fork)
+        "tests/crawlers/test_dmm.py::test_search_miss_probes_are_limited_by_the_site_setting",
+    ),
     # --- 代理池 (fork) ---
     "network.proxy_exits.*.url": (
         f"{_PROXY_POOL}::TestWebClientIntegration::test_pool_replaces_site_proxy_and_use_proxy_false_bypasses_it",

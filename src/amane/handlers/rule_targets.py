@@ -30,7 +30,7 @@ from ..aggregate.cast_ruling import named_in, writing_key
 from ..aggregate.costar_gate import COMPLETE_CAST_SITES, weakly_supported
 from ..aggregate.edition_decision import evidence_snapshots, snapshot_kinds
 from ..aggregate.engine import ARCHIVE_RESCUE_SITES, EDITION_COVER_SITES
-from ..aggregate.identity import NO_POSITIVE_DIMENSION, is_legacy_mark
+from ..aggregate.identity import NO_POSITIVE_DIMENSION, build_views, disc_date_relaxed, is_legacy_mark
 from ..aggregate.latest_stage_name import may_have_newer_name
 from ..aggregate.media_urls import is_bare_host
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
@@ -327,6 +327,32 @@ async def _mgstage_films(repo: Repository, lineage: LineageStore, sources: Sourc
         async for metadata_id, _tags, raw in repo.iter_live_raws()
         if any(key.split(":", 1)[0] in MGS_RUNTIME_SITES for key in raw)
     }
+
+
+async def _disc_before_streaming_films(
+    repo: Repository, lineage: LineageStore, sources: SourcesStore | None
+) -> set[int]:
+    """快照里有「只有实体发售日的站」比「只有配信日的站」早 180 天以上的片: 只有它们的日期核对结论会变."""
+    found: set[int] = set()
+    async for metadata_id, _tags, raw in repo.iter_live_raws():
+        items: list[tuple[str, MediaMetadata | None]] = []
+        for key, snapshot in raw.items():
+            try:
+                items.append((key.split(":", 1)[0], MediaMetadata(**snapshot)))
+            except TypeError, ValueError:
+                continue
+        if disc_date_relaxed(build_views(items)):
+            found.add(metadata_id)
+    return found
+
+
+async def _catalog_dvd_missed(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """DMM 最近一次没搜到、系列清单里有它的 DVD 商品编号的片: 现在能按编号直接开详情页, 补抓会有结果."""
+    if sources is None:
+        raise RuntimeError("来源库未就绪, 规则重跑留到下次")  # 抛出 = 登记不记完成
+    listed = await repo.catalog_mono_numbers()
+    missed = {number.upper() for _, number in await sources.latest_missed("dmm")}
+    return await _films_numbered(repo, missed & listed)
 
 
 async def _noted_results(lineage: LineageStore, note: str) -> set[int]:
@@ -710,6 +736,8 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "unmask-school-restore": _unmask_school_films,
     "nfo-tags-unused": _nfo_sourced_tags,
     "mgstage-version-a08": _mgstage_films,
+    "disc-before-streaming": _disc_before_streaming_films,
+    "dmm-catalog-dvd-cid": _catalog_dvd_missed,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,

@@ -191,7 +191,8 @@ class SeriesKindClassifier:
         self, rows: list[SeriesCatalogWork], source: SeriesCatalogSource | None, *, dry_run: bool
     ) -> None:
         """(fork) 按作品编号从官方资料库更新清单资料 (``crawlers/series_facts.py``): 片长以官方为准, 发售日与演员只补空的,
-        另记实体发售日. ``rows`` 就地更新, 判种类用的就是新值."""
+        另记实体发售日 (以这次算出的为准, 算不出就清掉: 它只是镜像原始行的推导值, 没有手工填写; 镜像里认不出这部作品时不动).
+        ``rows`` 就地更新, 判种类用的就是新值."""
         if source is None:
             return
         by_id = {row.id: row for row in rows if row.id is not None}
@@ -203,7 +204,7 @@ class SeriesKindClassifier:
                 continue
             new = (
                 row.release or fact.release,
-                fact.official_release or row.official_release,
+                fact.official_release,
                 row.actors or fact.actors,
                 fact.runtime_mins or row.runtime_mins,
             )
