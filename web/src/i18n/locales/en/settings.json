@@ -3669,6 +3669,10 @@
         "label": "Also restore makers' own masks",
         "description": "Also restore words the maker itself masks (チ○ポ, マ○コ, ...; the maker site masks them too)"
       },
+      "min_confidence": {
+        "label": "Confidence threshold for model answers",
+        "description": "The model scores every candidate: exactly one at or above this value is filled, two or more go to review, and if none reaches it the highest is filled (a tie for highest goes to review)"
+      },
       "tags": {
         "label": "Restore deleted sensitive genres",
         "description": "DMM's Japanese genres no longer list rape, gangbang, molester, training, hypnosis and drunk (r18dev keeps only English names). Add them back when the maker site, DMM's own genres or archive sites give them; the evidence (which sources, how strong) is kept in the restore record, so ones given by a single archive site can be withdrawn by source later"

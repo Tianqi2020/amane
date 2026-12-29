@@ -2004,22 +2004,24 @@ class TestScrapeUnmask:
 
     @pytest.mark.asyncio(loop_scope="function")
     @pytest.mark.parametrize(
-        ("confidence", "title", "pending", "method"),
-        [(0.9, "痴漢電車で女子校生と", 0, "llm"), (0.5, "痴漢電車で女子●生と", 1, None)],
+        ("scores", "title", "pending", "method"),
+        [
+            ({"校": 0.9}, "痴漢電車で女子校生と", 0, "llm"),
+            ({"中": 0.1, "校": 0.5}, "痴漢電車で女子校生と", 0, "llm"),
+            ({"校": 0.9, "高": 0.9}, "痴漢電車で女子●生と", 1, None),
+        ],
     )
     async def test_llm_adjudicates_ambiguous_masks(
-        self, repo: Repository, resource_store, confidence: float, title: str, pending: int, method: str | None
+        self, repo: Repository, resource_store, scores: dict[str, float], title: str, pending: int, method: str | None
     ):
-        """规则与证据定不下的「女子●生」(中/校/高) 问大模型: 把握度达门槛才采用, 记 method=llm、把握度与理由; 否则仍待审."""
+        """规则与证据定不下的「女子●生」(中/校/高) 问大模型: 按各候选的把握度定 (``unmask_llm.pick``), 记 method=llm、把握度与理由; 两个以上达门槛仍待审."""
 
         class _Asker:
             asked = 0
 
-            async def adjudicate_unmask(self, number, title, questions):
+            async def adjudicate_unmask(self, number, title, questions, asked_with=()):
                 _Asker.asked += 1
-                return {
-                    q.id: UnmaskRuling(id=q.id, choice="校", confidence=confidence, reason="制服") for q in questions
-                }
+                return {q.id: UnmaskRuling(id=q.id, scores=scores, reason="制服") for q in questions}
 
             async def adjudicate(self, number, conflicts):
                 return {}
@@ -2042,7 +2044,7 @@ class TestScrapeUnmask:
         last = row.spans[-1]
         assert last["method"] == method
         if method:
-            assert last["confidence"] == confidence and "制服" in last["reason"]
+            assert last["confidence"] == scores["校"] and "制服" in last["reason"]
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_filled_mask_stays_when_the_rules_stop_filling_it(
@@ -2077,9 +2079,9 @@ class TestScrapeUnmask:
         class _Asker:
             asked = 0
 
-            async def adjudicate_unmask(self, number, title, questions):
+            async def adjudicate_unmask(self, number, title, questions, asked_with=()):
                 _Asker.asked += 1
-                return {q.id: UnmaskRuling(id=q.id, choice="校", confidence=0.9, reason="制服") for q in questions}
+                return {q.id: UnmaskRuling(id=q.id, scores={"校": 0.9}, reason="制服") for q in questions}
 
             async def adjudicate(self, number, conflicts):
                 return {}
@@ -2110,7 +2112,7 @@ class TestScrapeUnmask:
         from amane.llm.offline import OfflineGate, offline_gate
 
         class _Down:
-            async def adjudicate_unmask(self, number, title, questions):
+            async def adjudicate_unmask(self, number, title, questions, asked_with=()):
                 raise RuntimeError("down")
 
             async def adjudicate(self, number, conflicts):

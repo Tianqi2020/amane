@@ -40,9 +40,11 @@ from ..aggregate.unmask import (
     UNRECOGNIZED_UNKNOWN,
     UNSEEN_REASON,
     Lexicon,
+    UnmaskSpan,
     load_lexicon,
     new_rules_touch,
 )
+from ..aggregate.unmask_llm import askable
 from ..config import HotSettings
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.actor.avbase_credits import label_alias
@@ -294,6 +296,20 @@ async def _unmask_review_films(repo: Repository, lineage: LineageStore, sources:
     切开打码段、新增的词、跨段填词能对上的打码处的片."""
     rows = await repo.list_unmask_originals()
     return await asyncio.to_thread(_unmask_changed, rows, load_lexicon())
+
+
+def _askable_films(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]]) -> set[int]:
+    return {
+        metadata_id
+        for metadata_id, _original, spans in rows
+        if any(askable(UnmaskSpan.model_validate(span)) for span in spans)
+    }
+
+
+async def _unmask_scored_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """现行打码还原记录里有要问模型的待审处的片 (按各候选把握度重新定; 已填的处只有更高的把握度才换, 不用挑)."""
+    rows = await repo.list_unmask_originals()
+    return await asyncio.to_thread(_askable_films, rows)
 
 
 def _school_kept(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]]) -> set[int]:
@@ -734,6 +750,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "unmask-review": _unmask_review_films,
     "costar-own-rows": _open_costar_films,
     "unmask-school-restore": _unmask_school_films,
+    "unmask-option-scores": _unmask_scored_films,
     "nfo-tags-unused": _nfo_sourced_tags,
     "mgstage-version-a08": _mgstage_films,
     "disc-before-streaming": _disc_before_streaming_films,

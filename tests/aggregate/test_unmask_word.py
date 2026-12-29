@@ -88,10 +88,14 @@ class _Asker:
         self.per_film: list[Sequence[UnmaskQuestion]] = []
 
     async def adjudicate_unmask(
-        self, number: str, title: str, questions: Sequence[UnmaskQuestion]
+        self,
+        number: str,
+        title: str,
+        questions: Sequence[UnmaskQuestion],
+        asked_with: Sequence[UnmaskQuestion] = (),
     ) -> dict[int, UnmaskRuling] | None:
         self.per_film.append(questions)
-        return {q.id: UnmaskRuling(id=q.id, choice=q.options[-1], confidence=0.99) for q in questions}
+        return {q.id: UnmaskRuling(id=q.id, scores={q.options[-1]: 0.99}) for q in questions}
 
 
 @pytest.mark.asyncio
