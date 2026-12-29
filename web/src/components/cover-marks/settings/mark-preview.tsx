@@ -27,17 +27,39 @@ interface Drag {
   over: CoverMarkPosition | null;
 }
 
+/** 共用一行的几个不会同时出现: 一行只摆一个, 优先正在改的. */
+function onePerSlot(
+  marks: readonly ResolvedMark[],
+  current: CoverMarkKey,
+  usual: (mark: ResolvedMark) => boolean,
+): Set<CoverMarkKey> {
+  const picked = new Map<string, ResolvedMark>();
+  const rank = (mark: ResolvedMark) => (mark.key === current ? 2 : usual(mark) ? 1 : 0);
+  for (const mark of marks) {
+    const slot = `${mark.style.position}/${mark.def.slot ?? mark.def.id}`;
+    const other = picked.get(slot);
+    if (other === undefined || rank(mark) > rank(other)) picked.set(slot, mark);
+  }
+  return new Set([...picked.values()].map((mark) => mark.key));
+}
+
 export function MarkPreview({
   surface,
   marks,
+  usual,
+  onlyUsual,
   current,
   image,
   onPick,
   onMove,
 }: {
   surface: CoverSurface;
-  /** 预览里要显示的标记, 已排好先后. */
+  /** 设置里显示的全部标记, 已排好先后. */
   marks: readonly ResolvedMark[];
+  /** 平常一部有的标记. */
+  usual: readonly string[];
+  /** 只摆平常一部的 (和正在改的). */
+  onlyUsual: boolean;
   current: CoverMarkKey;
   image: string | undefined;
   onPick: (key: CoverMarkKey) => void;
@@ -91,34 +113,42 @@ export function MarkPreview({
   };
 
   const label = (mark: ResolvedMark) => t(`marks.${mark.key}.sample`);
+  const isUsual = (mark: ResolvedMark) => usual.includes(mark.def.id);
+  const shown = onePerSlot(
+    marks.filter((mark) => !onlyUsual || mark.key === current || isUsual(mark)),
+    current,
+    isUsual,
+  );
   return (
     <SampleCover surface={surface} image={image}>
       <CoverMarkBands
         marks={marks}
-        render={(mark) => (
-          <CoverMarkChip
-            key={mark.key}
-            inert
-            mark={mark}
-            content={{ label: label(mark) }}
-            className={classes.handle}
-            role="button"
-            tabIndex={0}
-            aria-label={t(`marks.${mark.key}.name`)}
-            aria-pressed={mark.key === current}
-            data-current={mark.key === current || undefined}
-            data-dragging={(drag?.moving && drag.mark.key === mark.key) || undefined}
-            onPointerDown={start(mark)}
-            onPointerMove={move}
-            onPointerUp={drop}
-            onPointerCancel={() => setDrag(null)}
-            onKeyDown={(event) => {
-              if (event.key !== "Enter" && event.key !== " ") return;
-              event.preventDefault();
-              onPick(mark.key);
-            }}
-          />
-        )}
+        render={(mark) =>
+          !shown.has(mark.key) ? null : (
+            <CoverMarkChip
+              key={mark.key}
+              inert
+              mark={mark}
+              content={{ label: label(mark) }}
+              className={classes.handle}
+              role="button"
+              tabIndex={0}
+              aria-label={t(`marks.${mark.key}.name`)}
+              aria-pressed={mark.key === current}
+              data-current={mark.key === current || undefined}
+              data-dragging={(drag?.moving && drag.mark.key === mark.key) || undefined}
+              onPointerDown={start(mark)}
+              onPointerMove={move}
+              onPointerUp={drop}
+              onPointerCancel={() => setDrag(null)}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" && event.key !== " ") return;
+                event.preventDefault();
+                onPick(mark.key);
+              }}
+            />
+          )
+        }
       />
       {drag?.moving && (
         <>

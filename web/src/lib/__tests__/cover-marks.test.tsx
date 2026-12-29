@@ -12,6 +12,7 @@ import {
   resetMark,
   setMark,
   shiftMark,
+  slotsAround,
 } from "@/lib/cover-marks/edit";
 import {
   COVER_MARKS,
@@ -118,39 +119,36 @@ describe("改一个标记", () => {
 });
 
 describe("位置与先后", () => {
-  const top = ["missing", "source_none", "discarded", "vr", "score", "my_score"];
+  const top = ["score", "completeness", "discarded", "vr"];
+  const column = (overrides: CoverMarkStyle[]) =>
+    slotsAround(overrides, "movie.vr", "dark").slots.map((slot) => slot.id);
 
-  it("默认先后就是登记的先后", () => {
-    expect(at([], "movie", "top_right")).toEqual(top);
+  it("默认一个角从外到里: 先本位置, 再靠里的位置; 互斥的共用一行", () => {
+    expect(column([])).toEqual(top);
+    expect(at([], "movie", "top_right")).toEqual(["score", "my_score"]);
+    expect(at([], "movie", "top_right_2")).toEqual(["missing", "source_none", "discarded", "vr"]);
   });
 
   it("移到别处排在最后, 移回来回到原来的位置, 不留记录", () => {
-    const moved = moveMark([], "movie.vr", "top_left", "dark");
-    expect(at(moved, "movie", "top_left").at(-1)).toBe("vr");
-    expect(at(moved, "movie", "top_right")).not.toContain("vr");
-    const back = moveMark(moved, "movie.vr", "top_right", "dark");
-    expect(back).toEqual([]);
-    expect(moveMark([], "movie.vr", "bottom_right_2", "dark")[0]).toMatchObject({
-      position: "bottom_right_2",
-      order: 10,
+    const moved = moveMark([], "movie.subtitle", "top_left", "dark");
+    expect(at(moved, "movie", "top_left").at(-1)).toBe("subtitle");
+    expect(moveMark(moved, "movie.subtitle", "bottom_left_2", "dark")).toEqual([]);
+    expect(moveMark([], "movie.vr", "bottom_left_2", "dark")[0]).toMatchObject({
+      position: "bottom_left_2",
+      order: 150,
     });
   });
 
   it.each<[string, CoverMarkKey, -1 | 1, string[] | null]>([
-    ["往前", "movie.source_none", -1, ["source_none", "missing", ...top.slice(2)]],
-    ["往后", "movie.missing", 1, ["source_none", "missing", ...top.slice(2)]],
-    [
-      "插到中间",
-      "movie.vr",
-      -1,
-      ["missing", "source_none", "vr", "discarded", "score", "my_score"],
-    ],
-    ["移到最后", "movie.score", 1, [...top.slice(0, 4), "my_score", "score"]],
-    ["已在最前", "movie.missing", -1, null],
-    ["已在最后", "movie.my_score", 1, null],
+    ["往前", "movie.vr", -1, ["score", "completeness", "vr", "discarded"]],
+    ["往后", "movie.discarded", 1, ["score", "completeness", "vr", "discarded"]],
+    ["跨到外侧一组", "movie.missing", -1, ["completeness", "score", "discarded", "vr"]],
+    ["跨到靠里一组", "movie.my_score", 1, ["completeness", "score", "discarded", "vr"]],
+    ["已在最前", "movie.score", -1, null],
+    ["已在最后", "movie.vr", 1, null],
   ])("%s", (_name, key, step, expected) => {
     const next = shiftMark([], key, step, "dark");
-    expect(next && at(next, "movie", "top_right")).toEqual(expected);
+    expect(next && column(next)).toEqual(expected);
   });
 
   it("来回挪很多次先后仍分得清", () => {
@@ -159,8 +157,39 @@ describe("位置与先后", () => {
       marks = shiftMark(marks, "movie.vr", i % 2 === 0 ? -1 : 1, "dark") ?? marks;
       marks = shiftMark(marks, "movie.discarded", i % 2 === 0 ? 1 : -1, "dark") ?? marks;
     }
-    const orders = marksAt(marks, "movie", "top_right", "dark").map((mark) => mark.order);
+    expect([...column(marks)].sort()).toEqual([...top].sort());
+    const orders = slotsAround(marks, "movie.vr", "dark").slots.map(
+      (slot) => `${slot.position}/${slot.marks[0].order}`,
+    );
     expect(new Set(orders).size).toBe(orders.length);
+  });
+});
+
+describe("旧设置", () => {
+  const positionOf = (overrides: CoverMarkStyle[], key: CoverMarkKey) =>
+    resolveMarks(key.startsWith("movie") ? "movie" : "work", overrides, "dark").find(
+      (mark) => mark.key === key,
+    )?.style.position;
+
+  it.each<[CoverMarkKey, string, string]>([
+    ["movie.vr", "top_right", "top_right_2"],
+    ["movie.compilation", "top_left_2", "bottom_right_2"],
+    ["work.edition", "top_left", "top_right"],
+  ])("%s: 只记了先后的按以前的角放, 只改过样子的用新默认", (id, legacy, current) => {
+    expect(positionOf([{ id, order: 5 }], id)).toBe(legacy);
+    expect(positionOf([{ id, size: 14 }], id)).toBe(current);
+    expect(positionOf([{ id, position: "bottom_left", order: 5 }], id)).toBe("bottom_left");
+  });
+
+  it("旧记录再改样子时把位置写明; 挪回默认位置后整条还原", () => {
+    const next = setMark([{ id: "movie.vr", order: 5 }], "movie.vr", { size: 14 }, "dark");
+    expect(next).toEqual([{ id: "movie.vr", order: 5, size: 14, position: "top_right" }]);
+    expect(moveMark([{ id: "movie.vr", order: 5 }], "movie.vr", "top_right_2", "dark")).toEqual([]);
+  });
+
+  it("改过先后、位置正好是默认的也写明位置, 不会被当成旧记录", () => {
+    const next = shiftMark([], "movie.vr", -1, "dark") ?? [];
+    expect(next).toEqual([{ id: "movie.vr", order: 80, position: "top_right_2" }]);
   });
 });
 
@@ -243,5 +272,58 @@ describe("封面上的标记", () => {
     show("work", { download_links: { label: "有链接", onClick, testId: "links" } });
     fireEvent.click(screen.getByTestId("links"));
     expect(onClick).toHaveBeenCalledOnce();
+  });
+});
+
+describe("固定的行", () => {
+  const slots = () =>
+    [...document.querySelectorAll<HTMLElement>("[data-cover-slot]")].map(
+      (el) => `${el.dataset.coverSlot}:${el.style.height}`,
+    );
+  const rowOf = (key: string) => {
+    const mark = document.querySelector(`[data-cover-mark="${key}"]`);
+    const slot = mark?.closest("[data-cover-slot]");
+    const row = slot?.parentElement;
+    const band = row?.parentElement;
+    if (!slot || !row || !band) return null;
+    return `${[...band.children].indexOf(row)}/${[...row.children].indexOf(slot)}`;
+  };
+
+  it("缺别的标记时, 行数、行高和所在行都不变", () => {
+    show("movie", {
+      censored: { label: "有码" },
+      uncensored: { label: "无码" },
+      score: { label: "8" },
+      discarded: { label: "弃置" },
+      vr: { label: "VR" },
+      release: { label: "2024-01" },
+      compilation: { label: "合集" },
+    });
+    const full = slots();
+    const keys = ["movie.uncensored", "movie.vr", "movie.compilation"];
+    const places = keys.map(rowOf);
+    cleanup();
+    show("movie", {
+      uncensored: { label: "无码" },
+      vr: { label: "VR" },
+      compilation: { label: "合集" },
+    });
+    expect(slots()).toEqual(full);
+    expect(keys.map(rowOf)).toEqual(places);
+  });
+
+  it("互斥的几个落在同一行; 不显示的不占行, 改了字号行高跟着变", () => {
+    show("movie", { my_score: { label: "9" } });
+    const mine = rowOf("movie.my_score");
+    cleanup();
+    show("movie", { score: { label: "8" } });
+    expect(rowOf("movie.score")).toBe(mine);
+    cleanup();
+    show("movie", { vr: { label: "VR" } }, [
+      { id: "movie.discarded", visible: false },
+      { id: "movie.vr", size: 20 },
+    ]);
+    expect(slots()).not.toContainEqual(expect.stringMatching(/^discarded:/));
+    expect(slots()).toContain("vr:1.875rem");
   });
 });

@@ -1,4 +1,4 @@
-/* (fork) 封面标记: 上下各一条横带, 每条两行, 每行左右各一格. */
+/* (fork) 封面标记: 上下各一条横带, 每行左右各一格, 一格是一个固定高度的标记位. */
 .band {
   position: absolute;
   inset-inline: 6px;
@@ -14,31 +14,30 @@
   top: 6px;
 }
 
-/* 贴底的一行永远在最下, 上面的行有内容才出现. */
+/* 第一行贴底, 往上叠. */
 .bottom {
   bottom: 6px;
   flex-direction: column-reverse;
 }
 
-/* 左格至少容得下最宽的一枚, 右格让出其余宽度并在自己里面换行: 两格绝不交叠. */
+/* 左格至少容得下它的标记, 右格让出其余宽度并省略: 两格绝不交叠. */
 .row {
   display: grid;
   grid-template-columns: minmax(min-content, 1fr) minmax(0, max-content);
   gap: 4px;
+  align-items: start;
 }
 
+.bottom .row {
+  align-items: end;
+}
+
+/* 行高由标记的字号定 (见 lib/cover-marks/slots.ts), 没内容时也占着. */
 .cell {
   display: flex;
-  flex-wrap: wrap;
   gap: 4px;
   min-width: 0;
-  align-items: flex-start;
-  align-content: flex-start;
-}
-
-.bottom .cell {
-  align-items: flex-end;
-  align-content: flex-end;
+  align-items: center;
 }
 
 .end {
@@ -48,8 +47,8 @@
 .mark {
   display: inline-flex;
   align-items: center;
-  /* 放不下时整枚换行, 不压缩自身; 单独一枚仍比格子宽时省略. */
-  flex-shrink: 0;
+  /* 右格放不下时省略. */
+  min-width: 0;
   max-width: 100%;
   overflow: hidden;
   border-radius: var(--mantine-radius-xl);
@@ -58,6 +57,7 @@
 }
 
 .left .mark {
+  flex-shrink: 0;
   max-width: none;
 }
 

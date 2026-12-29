@@ -90,7 +90,11 @@ function resolveMark(
   const base = defaultStyle(def, scheme, override?.background);
   const style: MarkStyle = {
     visible: override?.visible ?? base.visible,
-    position: override?.position ?? base.position,
+    // 只记了先后、没记位置的旧设置, 那个先后是在以前的默认位置里排的.
+    position:
+      override?.position ??
+      (override?.order != null ? def.legacyPosition : undefined) ??
+      base.position,
     // 没有图标的标记只能显示文字.
     content: def.icon ? (override?.content ?? base.content) : "text",
     size: override?.size ?? base.size,
