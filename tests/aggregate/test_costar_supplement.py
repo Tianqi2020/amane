@@ -1274,7 +1274,7 @@ async def test_two_single_source_names_for_one_seat_are_held(
         return {n: ("profiled", frozenset()) for n in ids_by_name}
 
     known = await _run(crawlers, [AVB, SGW], check_costar_identity=profiled)  # 演员库认得的人另有依据, 照旧补入
-    assert _costars(known) == {name: ("adopted", "profile_backed") for name in (C, D)}
+    assert _costars(known) == dict.fromkeys((C, D), ("adopted", "profile_backed"))
 
 
 def test_contested_seats_needs_two_groups_and_no_room() -> None:
