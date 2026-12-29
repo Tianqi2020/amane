@@ -50,7 +50,7 @@ from ..aggregate.identity import NO_POSITIVE_DIMENSION, build_views, disc_date_r
 from ..aggregate.latest_stage_name import may_have_newer_name, name_usage, overlapping_periods
 from ..aggregate.media_urls import is_bare_host
 from ..aggregate.name_strength import is_generic_name
-from ..aggregate.rescue import MIN_COSTAR_GROUPS
+from ..aggregate.rescue import MIN_COSTAR_GROUPS, CostarReason
 from ..aggregate.series_gate import not_a_series_reason
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..aggregate.stale import IDENTITY_MARK, STALE_MARK, retry_decision
@@ -71,7 +71,7 @@ from ..crawlers.editions import EditionKind
 from ..crawlers.models import FilmActor, MediaMetadata
 from ..crawlers.parsing import fold_number
 from ..db.actor_person import locked_fields_of
-from ..db.models import ActorFieldReviewStatus
+from ..db.models import ActorFieldReviewStatus, CostarStatus
 from ..db.repos.actor_field_reviews import NAME_OVERLAP_FIELD
 from ..enums import ActorField, ActorGender, MetadataField, SiteName
 from ..lineage.first_layer import held_in_current
@@ -461,6 +461,22 @@ async def _unmask_school_films(repo: Repository, lineage: LineageStore, sources:
 async def _single_source_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """(fork) 有单一来源待审的共演、或有人只凭单一来源加资料 / 作品表补进名单的片."""
     return await repo.single_source_judged_film_ids()
+
+
+async def _wiki_listed_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork) 有人按「素人百科列了她」补进名单的片."""
+    rows, _total = await repo.list_costar_rows(status=CostarStatus.ADOPTED, offset=0, limit=1_000_000)
+    return {row.record.metadata_id for row in rows if row.record.reason == CostarReason.WIKI_LISTED}
+
+
+async def _two_group_single_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork) 有两位以上只有一个站点组列了的共演、且不是同一个站点组的片."""
+    rows, _total = await repo.list_costar_rows(status=None, offset=0, limit=1_000_000)
+    groups: dict[int, list[str]] = {}
+    for row in rows:
+        if len(row.record.groups or []) == 1:
+            groups.setdefault(row.record.metadata_id, []).append(row.record.groups[0])
+    return {metadata_id for metadata_id, found in groups.items() if len(set(found)) > 1}
 
 
 async def _mgstage_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
@@ -1436,6 +1452,8 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "dmm-catalog-dvd-cid": _catalog_dvd_missed,
     "costar-given-full": _given_cast_films,
     "costar-cast-notes": _noted_page_costar_films,
+    "cast-wiki-listed-verified": _wiki_listed_films,
+    "cast-same-seat": _two_group_single_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,

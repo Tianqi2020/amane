@@ -1255,12 +1255,15 @@ class CostarReason(StrEnum):
     TITLE_NAMED = "title_named"
     """(fork) ``ADOPTED``: 只有一个站点组列了、官方名单没列她, 但片名直接写了她的名字 (清单 B-26 的「别的证据」)."""
     WIKI_LISTED = "wiki_listed"
-    """(fork) ``ADOPTED``: 官方名单只是素人百科名单的一部分, 多出来的人按素人百科取 (清单 R-02), 没有疑点与反证."""
+    """(fork) ``ADOPTED``: 官方名单只是素人百科名单的一部分, 多出来的人按素人百科取 (清单 R-02), 没有疑点与反证.
+    库里查不到的人还要署名带来源的人物编号 (只有名字不算确认是真人)."""
     ERA_MISMATCH = "era_mismatch"
     """(fork) ``PENDING``: 单一来源署名, 演员库里有她, 但本片发行日与她已知作品的年代对不上 (``single_source.off_era``)."""
     SINGLE_SOURCE_NO_CONFLICT = "single_source_no_conflict"
     """(fork) 名单为空、现有兜底链都查过、只有一个来源给了他 (演员库里也没确认), 没有任何冲突: 采用 (用户 12-27「如果没有更多的信息源,
     也没有冲突的, 那就应该判定」). 只由 ``engine._screen_single_source_cast`` 给出."""
+    SAME_SEAT = "same_seat"
+    """(fork) ``PENDING``: 两个站点组各自单独写了一个名字、互不出现在对方名单里, 名单人数装不下两位 (``single_source.contested_seats``)."""
     SHORT_NAME = "short_name"
     """(fork) 只有一个站点组列了、名字很短 (只有假名且不超过 3 字, 或只有一个单名): 演员库按名字只命中一个实体也可能是素人同名, 不直接补."""
 
@@ -1351,7 +1354,8 @@ def judge_costar(
     (fork) ``official_listed``: 本片有官方名单 (``single_source.has_official_list``). 没有官方名单时, 名单不空也按「单一来源没有冲突就采用」
     (用户 12-27): ``UNKNOWN`` 同样补, 但短名照旧待审. 有官方名单而它没列这个人时要另有证据 (清单 B-26), ``UNKNOWN`` 仍待审.
     ``doubt``: 可能是曾用名 / 认错了人 (``single_source.single_source_doubt``); ``off_era``: 年代对不上. 单一来源且身份核对没有确认本片时按它们待审.
-    ``backing``: 官方名单没列她时片名 / 素人百科给的别的证据 (``single_source.other_evidence``), 库里查不到的人凭它补.
+    ``backing``: 官方名单没列她时片名 / 素人百科给的别的证据 (``single_source.other_evidence``). 库里查不到的人: 片名写了她 (``TITLE_NAMED``)
+    就补; 素人百科列了她 (``WIKI_LISTED``) 时署名还要带来源的人物编号 (``FilmActor.source_person_id``), 否则待审.
     """
     if approved:
         return CostarStatus.ADOPTED, CostarReason.APPROVED
@@ -1393,6 +1397,10 @@ def judge_costar(
         if known:
             return CostarStatus.ADOPTED, CostarReason.PROFILE_BACKED
         by_backing = backing if official_listed and not empty_cast else None
+        # (fork) 官方名单没列、库里认不出的人, 只有名字的素人百科名单不足以确认是真人女演员 (清单 R-02 / B-25, 用户 12-28 B-12):
+        # 要身份核对过 (上面的 ``known``) 或署名带来源的人物编号
+        if by_backing is CostarReason.WIKI_LISTED and extra.actor.source_person_id is None:
+            return CostarStatus.PENDING, CostarReason.SINGLE_SOURCE
         return CostarStatus.ADOPTED, by_backing or CostarReason.SINGLE_SOURCE_NO_CONFLICT
     return CostarStatus.PENDING, CostarReason.SINGLE_SOURCE
 

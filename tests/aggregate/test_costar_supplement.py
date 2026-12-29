@@ -9,7 +9,13 @@ from amane.aggregate.actor_identity import identity_key
 from amane.aggregate.actor_merge import ActorEntity, ExtraCostar, find_extra_costars
 from amane.aggregate.engine import asked_rescue_sites
 from amane.aggregate.rescue import CostarIdentity, CostarReason, CostarStatus, judge_costar
-from amane.aggregate.single_source import off_era, official_names_by_source, other_evidence, single_source_doubt
+from amane.aggregate.single_source import (
+    contested_seats,
+    off_era,
+    official_names_by_source,
+    other_evidence,
+    single_source_doubt,
+)
 from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
 from amane.enums import ActorGender, MetadataField
 from tests.aggregate.test_engine import MockCrawler
@@ -128,8 +134,19 @@ class TestPureFunctions:
         assert other_evidence(["エレナ"], ["愛原エレナ"], [], official, titles, same) is None
         assert other_evidence(["さくら"], listed, [], official, ["新人 さくら デビュー"], same) is None  # 只有名
         one = ExtraCostar(FilmActor(name="愛原エレナ"), {"sougouwiki_film": "愛原エレナ"}, ("sougouwiki",))
+        # 库里认不出、只有名字: 不足以确认是真人女演员
+        held = (CostarStatus.PENDING, CostarReason.SINGLE_SOURCE)
+        assert judge_costar(one, backing=CostarReason.WIKI_LISTED) == held
+        # 身份核对过, 或署名带来源的人物编号
+        known = (CostarStatus.ADOPTED, CostarReason.PROFILE_BACKED)
+        assert judge_costar(one, CostarIdentity.PROFILED, backing=CostarReason.WIKI_LISTED) == known
+        linked = ExtraCostar(
+            FilmActor(name="愛原エレナ", source_person_id="1"), {"sougouwiki_film": "愛原エレナ"}, ("sougouwiki",)
+        )
         adopted = (CostarStatus.ADOPTED, CostarReason.WIKI_LISTED)
-        assert judge_costar(one, backing=CostarReason.WIKI_LISTED) == adopted
+        assert judge_costar(linked, backing=CostarReason.WIKI_LISTED) == adopted
+        titled = (CostarStatus.ADOPTED, CostarReason.TITLE_NAMED)
+        assert judge_costar(one, backing=CostarReason.TITLE_NAMED) == titled
         renamed = (CostarStatus.PENDING, CostarReason.POSSIBLE_RENAME)
         assert judge_costar(one, backing=CostarReason.WIKI_LISTED, doubt=CostarReason.POSSIBLE_RENAME) == renamed
 
@@ -333,8 +350,8 @@ class TestEngine:
             SGW: MockCrawler(_film(actors=_f(A, B, C, D))),
         }
         result = await _run(crawlers)
-        assert _names(result) == [A, B, C, D]  # 官方名单只是素人百科名单的一部分, D 按素人百科取 (R-02)
-        assert _costars(result) == {C: ("adopted", None), D: ("adopted", "wiki_listed")}
+        assert _names(result) == [A, B, C]  # D 库里认不出, 只有素人百科写了名字: 待审
+        assert _costars(result) == {C: ("adopted", None), D: ("pending", "single_source")}
         assert set(result.actor_sources[C]) == {DB, AVB, SGW}
         assert result.rescue_fields[str(MetadataField.ACTORS)] == [AVB, SGW]
 
@@ -731,8 +748,8 @@ class TestGatingAndSettings:
             SGW: MockCrawler(_film(actors=stale)),
         }
         result = await _run(crawlers, [SGW], costar_narrow=False)
-        assert _names(result) == [A, B, C, D]  # DMM 只列了素人百科名单的一部分 (R-02)
-        assert _costars(result) == {C: ("adopted", "wiki_listed"), D: ("adopted", "wiki_listed")}
+        assert _names(result) == [A, B]  # 库里认不出的人只有素人百科写了名字: 清洗后的名字进待审
+        assert _costars(result) == {C: ("pending", "single_source"), D: ("pending", "single_source")}
         # 第一层 raw 保留来源原样 (清洗只作用在聚合用的那份), 清洗记第二层
         assert [a["name"] for a in result.raw[SGW]["actors"]] == [a.name for a in stale]
         assert f"cast_cleaned:{SGW}" in result.field_notes["actors"]
@@ -1186,8 +1203,8 @@ class TestNamedRescueSites:
                 rescue_fields={SGW: [MetadataField.ACTORS, MetadataField.EXTRAFANART]},
             )
         assert len(sgw.fetch_calls) == 1
-        assert _names(result) == ([A, B, C] if named else [A, B])  # 核对到了就按素人百科取 (R-02)
-        assert (C in _costars(result)) is bool(named)
+        assert _names(result) == [A, B]  # C 库里认不出, 只有素人百科写了名字: 核对到了记待审
+        assert _costars(result).get(C) == (("pending", "single_source") if named else None)
 
 
 @pytest.mark.asyncio
@@ -1222,3 +1239,51 @@ async def test_the_seat_of_a_split_name_is_not_dropped_for_its_era(
     result = await _run(crawlers, load_actor_identity=lookup, check_costar_identity=profiled, split_pairs=pairs)
     assert _costars(result)[new] == expected
     assert (new in _names(result)) is (expected[0] == "adopted")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        # 两个站点组各写一个不同的名字, 各自的名单都是 3 人: 只有一个座位
+        ([A, B, C], [A, B, D], {C: ("pending", "same_seat"), D: ("pending", "same_seat")}),
+        # 只有一个站点组补人
+        (
+            [A, B, C, D],
+            [A, B],
+            {C: ("adopted", "single_source_no_conflict"), D: ("adopted", "single_source_no_conflict")},
+        ),
+    ],
+    ids=["two_names_for_one_seat", "one_source_adds_both"],
+)
+async def test_two_single_source_names_for_one_seat_are_held(
+    first: list[str], second: list[str], expected: dict[str, tuple[str, str]]
+) -> None:
+    async def unknown(ids_by_name):
+        return {n: ("unknown", frozenset()) for n in ids_by_name}
+
+    crawlers = {
+        "javlibrary": MockCrawler(_film(actors=[A, B])),
+        AVB: MockCrawler(_film(actors=_f(*first))),
+        SGW: MockCrawler(_film(actors=_f(*second))),
+    }
+    result = await _run(crawlers, [AVB, SGW], check_costar_identity=unknown)
+    assert _costars(result) == expected
+
+    async def profiled(ids_by_name):
+        return {n: ("profiled", frozenset()) for n in ids_by_name}
+
+    known = await _run(crawlers, [AVB, SGW], check_costar_identity=profiled)  # 演员库认得的人另有依据, 照旧补入
+    assert _costars(known) == dict.fromkeys((C, D), ("adopted", "profile_backed"))
+
+
+def test_contested_seats_needs_two_groups_and_no_room() -> None:
+    def same(a: str, b: str) -> bool:
+        return a == b
+
+    two = [(["丙"], ("avbase",)), (["丁"], ("sougouwiki",))]
+    lists = [["甲", "丙"], ["甲", "丁"]]
+    assert contested_seats(two, lists, 3, 2, same) == {0, 1}
+    assert contested_seats(two, lists, 3, 3, same) == set()  # 片名人数装得下两位
+    assert contested_seats(two, [["甲", "丙", "丁"]], 3, 2, same) == set()  # 有名单并列写出两人
+    assert contested_seats([two[0], (["丁"], ("avbase",))], lists, 3, 2, same) == set()  # 同一个站点组
