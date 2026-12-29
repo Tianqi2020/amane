@@ -81,6 +81,7 @@ from ..db.models import (
 )
 from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..media.cover_watermark import clean_first  # (fork)
+from ..media.still_choice import OTHER_EDITION_MARK  # (fork)
 from ..net.anon_wall import SKIP_DETAILS_ALL as SKIP_DETAILS
 from ..net.errors import (
     BROWSER_PAUSED_DETAIL,  # (fork, Q229)
@@ -607,6 +608,11 @@ async def aggregate(
     for key in _rescue_keys(state):
         if key in raw:
             raw[key][RESCUE_MARK] = True
+    # (fork) 版次与文件不同的剧照组打标记: 挑整套剧照 (``still_choice``) 时排到最后
+    if state.edition is not None:
+        for key in state.edition.demoted:
+            if key in raw and raw[key].get("extrafanart"):
+                raw[key][OTHER_EDITION_MARK] = True
 
     apply_special_edition_tag(
         state.result,
@@ -3835,6 +3841,9 @@ def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None
         extrafanart,
         other_product=set(state.demoted),
         other_edition=state.edition.demoted if state.edition is not None else (),
+    )
+    state.result.stills_other_edition = sorted(  # (fork)
+        k for k in state.result.extrafanart_urls if state.edition is not None and k in state.edition.demoted
     )
 
     scores: list[SourcedScore] = []

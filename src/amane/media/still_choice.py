@@ -1,5 +1,7 @@
 """(fork) 从各来源组里挑一套剧照. 刮削与整理经 ``ResourceStore.acquire_extrafanart`` 走同一套.
 
+- 版次与文件不同的组 (``other_edition``, 同 ``aggregate/stills_order``) 一律最后: 同版次的官方组、其余来源都一张大图也下不到时
+  才用它们 (在它们中间照下面同样的规则挑). 不然官方站的 AI 重制版整套会盖过非官方站的原版整套.
 - 官方组优先 (发行方、它的镜像、核对品番的片商官网与商城). 官方组之间先比能下到的张数, 再比大小, 再按给定顺序:
   另一官方组列出的张数比现在选中的实际下到的多, 就去试它; 张数可能相同而对方的长边已知大 20% 以上的也试.
   超时、限流不算下架, 所以没下齐的组挡不住别的组.
@@ -26,9 +28,22 @@ from .images import probe_oriented_size
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-__all__ = ["SMALL_SAMPLE_SIDE", "is_fragment", "is_official", "needs_better", "pick_still_set", "with_whole_sets"]
+__all__ = [
+    "OTHER_EDITION_MARK",
+    "SMALL_SAMPLE_SIDE",
+    "is_fragment",
+    "is_official",
+    "needs_better",
+    "other_edition_keys",
+    "pick_still_set",
+    "with_whole_sets",
+]
 
 logger = structlog.get_logger()
+
+OTHER_EDITION_MARK = "_stills_other_edition"
+"""库里 ``raw`` 快照上的内部标记: 这个站的剧照版次与文件不同 (聚合时的判定, 同 ``aggregate/stills_order`` 的 ``other_edition``);
+刮削、整理与图片体检挑整套剧照时据此把它排到最后."""
 
 FRAGMENT_MAX = 2
 """一组只列这么多张以内、而别的组是整套时, 它只是片段."""
@@ -51,6 +66,11 @@ def is_official(key: str) -> bool:
     return _site(key) in OFFICIAL_ACTOR_SITES
 
 
+def other_edition_keys(raw: Mapping[str, object] | None) -> set[str]:
+    """``raw`` 里带 ``OTHER_EDITION_MARK`` 的站键."""
+    return {k for k, v in (raw or {}).items() if isinstance(v, Mapping) and v.get(OTHER_EDITION_MARK)}
+
+
 def listed(urls: Sequence[str]) -> list[str]:
     """这一组算张数的地址: 去重, 去掉封面图."""
     return [u for u in dict.fromkeys(urls) if not _COVER.search(u.split("?", 1)[0])]
@@ -69,8 +89,11 @@ def with_whole_sets(urls_by_site: dict[str, list[str]], priority: list[str]) -> 
     return [*priority, *(k for k, v in urls_by_site.items() if k not in priority and len(listed(v)) >= WHOLE_SET_MIN)]
 
 
-def needs_better(urls_by_site: Mapping[str, Sequence[str]], have: Collection[str]) -> bool:
+def needs_better(
+    urls_by_site: Mapping[str, Sequence[str]], have: Collection[str], other_edition: Collection[str] = ()
+) -> bool:
     """本机已有的 (``have``) 是否还够不上一套: 有官方组时看官方组里下到最多的够不够官方组列出的最多张数."""
+    urls_by_site = {k: v for k, v in urls_by_site.items() if k not in other_edition} or urls_by_site
     pool = {k: v for k, v in urls_by_site.items() if v and is_official(k)}
     if not pool or all(is_fragment(v, urls_by_site) for v in pool.values()):
         pool = {k: v for k, v in urls_by_site.items() if v}
@@ -109,8 +132,28 @@ async def pick_still_set(
     priority: Sequence[str],
     download: Callable[[str, list[str]], Awaitable[tuple[list[Path], bool]]],
     known_path: Callable[[str], Awaitable[Path | None]],
+    *,
+    other_edition: Collection[str] = (),
 ) -> tuple[str | None, list[Path]]:
-    """``download(组, 地址)`` 下一组, 返回 ``(下到的文件, 是否一张不缺)``; ``known_path`` 查本机已有的图. 返回选中的组与文件."""
+    """``download(组, 地址)`` 下一组, 返回 ``(下到的文件, 是否一张不缺)``; ``known_path`` 查本机已有的图. 返回选中的组与文件.
+    ``other_edition`` 是版次与文件不同的组."""
+    own = {k: v for k, v in urls_by_site.items() if k not in other_edition}
+    best = await _pick(own, [k for k in priority if k in own], download, known_path)
+    later = {k: v for k, v in urls_by_site.items() if k in other_edition}
+    if later and (best is None or not best.count):
+        other = await _pick(later, [k for k in priority if k in later], download, known_path)
+        if other is not None and other.beats(best):
+            logger.info("stills of another edition used, none from the file's edition", site=other.key)
+            best = other
+    return (best.key, best.paths) if best is not None else (None, [])
+
+
+async def _pick(
+    urls_by_site: Mapping[str, Sequence[str]],
+    priority: Sequence[str],
+    download: Callable[[str, list[str]], Awaitable[tuple[list[Path], bool]]],
+    known_path: Callable[[str], Awaitable[Path | None]],
+) -> _Got | None:
     keys = [k for k in priority if urls_by_site.get(k)]
     official = [k for k in keys if is_official(k)]
     others = sorted((k for k in keys if not is_official(k)), key=lambda k: _site(k) == "javdb")
@@ -162,4 +205,4 @@ async def pick_still_set(
                     "stills taken from a fallback site, official sites tried", site=fallback.key, tried=official
                 )
             best = fallback
-    return (best.key, best.paths) if best is not None else (None, [])
+    return best

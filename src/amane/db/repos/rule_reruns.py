@@ -240,6 +240,26 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                     groups = [thumbs or [], posters or [], trailers or [], *(stills or {}).values()]
                     yield metadata_id, [url for group in groups for url in group]
 
+    async def iter_cover_urls(self) -> AsyncIterator[tuple[int, list[str]]]:
+        """(fork) 没弃置影片的封面网址 (含备选): (id, 网址), 按 id 分批读."""
+        last = 0
+        while True:
+            async with self._session() as session:
+                rows = (
+                    await session.exec(
+                        select(col(Metadata.id), col(Metadata.thumb_urls))
+                        .where(col(Metadata.id) > last, col(Metadata.discarded_at).is_(None))
+                        .order_by(col(Metadata.id))
+                        .limit(500)
+                    )
+                ).all()
+            if not rows:
+                return
+            last = rows[-1][0] or last
+            for metadata_id, thumbs in rows:
+                if metadata_id is not None:
+                    yield metadata_id, list(thumbs or [])
+
     async def iter_identity_marked_raws(self) -> AsyncIterator[tuple[int, dict]]:
         """来源快照里带 ``_identity`` 标记、没弃置的影片 (id, raw), 按 id 分批读; 只按文本粗筛, 标记的内容由调用方细看."""
         last = 0

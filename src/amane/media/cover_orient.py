@@ -15,13 +15,15 @@
   首张本来就是合用的封套时不重排, 排在后面的横幅仍留在列表里, 不影响封面.
 - 高清大图排同档最前 (``hd_first``): 高清图床 (DMM 的 aws、DUGA) 上长边大于同档 DMM 普通图、且不小于同档原来排第一那张的,
   排到同一档的最前面 (换上的图不能比现在用的小). 只比尺寸: 不论原来排第一的那张来自哪个站.
+  高清图换掉现在排第一的那张之前要确认是同一张图: 宽高比相近, 缩图逐块比对一致 (高清的那张有时只是封底, 或是另一张封面);
+  现在排第一的是小得不能当封面的竖图 (``is_small_portrait``) 时不比.
   档之间的先后不变 (只有 16:9 是高清、DMM 普通图有 DVD 封套时仍用 DVD 封套, 见 ``HD_BEATS_DVD_TIER``).
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING
@@ -29,6 +31,7 @@ from urllib.parse import urlsplit
 
 from ..crawlers.sites.dmm_cdn import PICS_CDN
 from .cover_check import JACKET_RATIO_MAX
+from .duga_cover import same_shape
 from .images import probe_oriented_size
 from .resource_store import META_PLACEHOLDER, RESOURCE_URL_PREFIX, internal_url_hash
 
@@ -146,12 +149,15 @@ def hd_first(
     *,
     excluded: Collection[str] = (),
     normal_long: Mapping[Tier, int] | None = None,
+    same_picture: Callable[[str, str], bool] | None = None,
 ) -> list[str]:
     """每一档里把高清大图 (见 ``HD_HOSTS``) 排到该档最前, 其余保持原顺序; 各档占的位置不变, 尺寸未知的不动.
 
     提前的图长边还要不小于这一档原来排第一的那张 (``excluded`` 与宣传横幅不算「第一张」).
 
-    ``excluded`` 里的不提前; ``normal_long`` 补上没进候选表的 DMM 普通图的长边 (入口丢掉的 147x200 预览图)."""
+    ``excluded`` 里的不提前; ``normal_long`` 补上没进候选表的 DMM 普通图的长边 (入口丢掉的 147x200 预览图).
+
+    高清图要换掉现在排第一的那张时还要宽高比相近, ``same_picture(现用, 高清)`` 给定时也要为真."""
     normal = _normal_long_sides(urls, sizes)
     for tier, long_side in (normal_long or {}).items():
         normal[tier] = max(normal.get(tier, 0), long_side)
@@ -160,8 +166,9 @@ def hd_first(
     for tier in normal:
         slots = [i for i, t in enumerate(tiers) if t is tier]
         members = [urls[i] for i in slots]
-        current = next(
-            (s for u in members if u not in excluded and (s := sizes.get(u)) and not is_promo_banner(u, s)), None
+        front, current = next(
+            ((u, s) for u in members if u not in excluded and (s := sizes.get(u)) and not is_promo_banner(u, s)),
+            (None, None),
         )
         floor = max(current) if current else 0  # 现在排第一的那张: 换上的不能比它小
         hd = [
@@ -172,10 +179,20 @@ def hd_first(
             and (size := sizes.get(u)) is not None
             and max(size) > normal[tier]
             and max(size) >= floor
+            and _same_image(front, current, u, size, same_picture)
         ]
         for i, url in zip(slots, [*hd, *(u for u in members if u not in hd)], strict=True):
             out[i] = url
     return out
+
+
+def _same_image(
+    front: str | None, current: Size | None, url: str, size: Size, same_picture: Callable[[str, str], bool] | None
+) -> bool:
+    """高清图 ``url`` 能不能换掉现在排第一的 ``front``."""
+    if front is None or current is None or url == front or is_small_portrait(current):
+        return True
+    return same_shape(size, current) and (same_picture is None or same_picture(front, url))
 
 
 def _hd_wide_over_dvd(urls: Sequence[str], sizes: Mapping[str, Size | None], excluded: Collection[str]) -> Lift | None:

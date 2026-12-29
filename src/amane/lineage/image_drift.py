@@ -20,7 +20,8 @@ from typing import TYPE_CHECKING, Any
 
 from ..aggregate.media_urls import is_bare_host
 from ..enums import MetadataField
-from ..media.duga_cover import COMPARE_VERSION, cover_identity
+from ..media.cover_orient import is_dmm_normal, is_hd_host
+from ..media.duga_cover import COMPARE_NOTES, COMPARE_VERSION, RULE_SENSITIVE_RESULTS, cover_identity
 from . import append_only as ao
 
 if TYPE_CHECKING:
@@ -51,6 +52,13 @@ COVER_CHECK_COLUMNS = (
 )
 COVER_CHECK_INDEXES = (f"CREATE INDEX IF NOT EXISTS ix_{COVER_CHECKS}_number ON {COVER_CHECKS}(number, variant)",)
 
+HD_CHECKS = "hd_cover_checks"
+HD_CHECK_COLUMNS = (
+    "metadata_id INTEGER, number TEXT NOT NULL, variant TEXT NOT NULL DEFAULT '', task_id INTEGER, "
+    "hd_digest TEXT NOT NULL"
+)
+HD_CHECK_INDEXES = (f"CREATE INDEX IF NOT EXISTS ix_{HD_CHECKS}_number ON {HD_CHECKS}(number, variant)",)
+
 
 @dataclass(frozen=True)
 class Materialized:
@@ -60,6 +68,10 @@ class Materialized:
     outputs: str
     covers: str | None = None
     """最近一次拿 DUGA 封面比对时的输入 (``covers_digest``); 没比过为 ``None``."""
+    covers_rule_sensitive: bool = False
+    """现行封面的比对结论里有随比对规则可能改变的 (``duga_cover.RULE_SENSITIVE_RESULTS``)."""
+    hd: str | None = None
+    """最近一次做过高清大图取舍时的输入 (``hd_digest``); 没做过为 ``None``."""
 
 
 def _remote(url: str) -> bool:
@@ -87,24 +99,43 @@ def _digest(value: Any) -> str:
 
 def inputs_digest(candidate: AggregatedMetadata) -> str:
     """物化的输入: 聚合给的封面 / 海报 / 预告片 / 剧照候选与降级站海报 (``poster_fallback``), 物化前算 (探测封面之前)."""
-    return _digest(
-        [
-            list(candidate.thumb_urls or []),
-            list(candidate.poster_urls or []),
-            list(candidate.trailer_urls or []),
-            [[site, list(urls)] for site, urls in (candidate.extrafanart_urls or {}).items()],
-            list(candidate.poster_fallback),
-        ]
-    )
+    value: list[Any] = [
+        list(candidate.thumb_urls or []),
+        list(candidate.poster_urls or []),
+        list(candidate.trailer_urls or []),
+        [[site, list(urls)] for site, urls in (candidate.extrafanart_urls or {}).items()],
+        list(candidate.poster_fallback),
+    ]
+    if candidate.stills_other_edition:  # 版次不同的剧照组要让位: 以前的记录没有这一项, 照现行候选重新核对一次
+        value.append(list(candidate.stills_other_edition))
+    return _digest(value)
 
 
 def covers_digest(candidate: AggregatedMetadata) -> str:
     """拿 DUGA / 版次官网封面与挑出的封面比对时的输入: 比对规则版本、封面候选与这两类封面 (及官网海报).
     与别的图片候选分开算, 它们变了不必重比. 没有版次官网封面时与只有 DUGA 时的值相同."""
-    value: list[Any] = [COMPARE_VERSION, list(candidate.thumb_urls or []), list(candidate.duga_covers)]
+    return _covers_digest(candidate, COMPARE_VERSION)
+
+
+def _covers_digest(candidate: AggregatedMetadata, version: int | None) -> str:
+    """``version`` 是比对规则版本; ``None`` 是还没有版本号时记下的写法."""
+    value: list[Any] = [list(candidate.thumb_urls or []), list(candidate.duga_covers)]
+    if version is not None:
+        value.insert(0, version)
     if candidate.edition_covers:
         value.append([[url, candidate.edition_posters.get(url)] for url in candidate.edition_covers])
     return _digest(value)
+
+
+def _made_under_older_rules(digest: str, candidate: AggregatedMetadata) -> bool:
+    """``digest`` 是同样的输入在旧版比对规则下记的."""
+    older: list[int | None] = [None, *range(2, COMPARE_VERSION)]
+    return any(digest == _covers_digest(candidate, version) for version in older)
+
+
+def hd_digest(candidate: AggregatedMetadata) -> str:
+    """高清大图取舍的输入: 封面候选里高清图床的地址."""
+    return _digest(sorted(url for url in candidate.thumb_urls or [] if is_hd_host(url)))
 
 
 def outputs_digest(meta: Metadata) -> str:
@@ -125,9 +156,16 @@ async def _has_table(conn: aiosqlite.Connection, table: str) -> bool:
 
 
 async def record_materialized(
-    store: LineageStore, meta: Metadata, inputs: str, *, task_id: int | None, covers: str | None = None
+    store: LineageStore,
+    meta: Metadata,
+    inputs: str,
+    *,
+    task_id: int | None,
+    covers: str | None = None,
+    hd: str | None = None,
 ) -> None:
-    """联网物化写库之后记一行; ``meta`` 是写库后的库值. ``covers`` 是这次比对过的 DUGA 封面 (``covers_digest``), 没比或没下到为 ``None``."""
+    """联网物化写库之后记一行; ``meta`` 是写库后的库值. ``covers`` 是这次比对过的 DUGA 封面 (``covers_digest``), 没比或没下到为 ``None``;
+    ``hd`` 同理是高清大图取舍 (``hd_digest``)."""
     conn = await store.connection()
     await ao.ensure_table(conn, MATERIALIZED, MATERIALIZED_COLUMNS, indexes=MATERIALIZED_INDEXES)
     await ao.append_rows(
@@ -148,6 +186,23 @@ async def record_materialized(
     )
     if covers is not None:
         await _record_covers(conn, meta, covers, task_id)
+    if hd is not None:
+        await ao.ensure_table(conn, HD_CHECKS, HD_CHECK_COLUMNS, indexes=HD_CHECK_INDEXES)
+        await ao.append_rows(
+            conn,
+            HD_CHECKS,
+            [
+                {
+                    "metadata_id": meta.id,
+                    "number": meta.number,
+                    "variant": meta.variant or "",
+                    "task_id": task_id,
+                    "hd_digest": hd,
+                }
+            ],
+            key_columns=("number", "variant"),
+            source="scrape",
+        )
 
 
 async def _record_covers(conn: aiosqlite.Connection, meta: Metadata, covers: str, task_id: int | None) -> None:
@@ -169,6 +224,25 @@ async def _record_covers(conn: aiosqlite.Connection, meta: Metadata, covers: str
     )
 
 
+async def _rule_sensitive(conn: aiosqlite.Connection, number: str, variant: str) -> bool:
+    """现行封面的取值记录里, 比对结论有没有随规则可能改变的."""
+    from .store import VALUES  # 延迟导入: store 经 recompute 反过来依赖本模块
+
+    if not await _has_table(conn, VALUES):
+        return False
+    async with conn.execute(
+        f"SELECT steps FROM {VALUES} WHERE superseded_by IS NULL AND number = ? AND variant = ? AND field = 'thumb_urls'",
+        (number, variant),
+    ) as cursor:
+        steps = [str(row[0] or "") for row in await cursor.fetchall()]
+    return any(
+        prefix.rstrip(":") + result in text
+        for text in steps
+        for prefix in COMPARE_NOTES
+        for result in RULE_SENSITIVE_RESULTS
+    )
+
+
 async def last_materialized(store: LineageStore | None, number: str, variant: str) -> Materialized | None:
     """这部片最近一次联网物化的记录; 没启用第二层、没建表 (只读打开时不建)、没有记录都是 ``None``."""
     if store is None:
@@ -182,10 +256,13 @@ async def last_materialized(store: LineageStore | None, number: str, variant: st
         return None
     row = rows[-1]
     checks = await ao.current_rows(conn, COVER_CHECKS, key) if await _has_table(conn, COVER_CHECKS) else []
+    hd_rows = await ao.current_rows(conn, HD_CHECKS, key) if await _has_table(conn, HD_CHECKS) else []
     return Materialized(
         inputs=str(row["inputs_digest"]),
         outputs=str(row["outputs_digest"]),
         covers=str(checks[-1]["covers_digest"]) if checks else None,
+        covers_rule_sensitive=await _rule_sensitive(conn, number, variant),
+        hd=str(hd_rows[-1]["hd_digest"]) if hd_rows else None,
     )
 
 
@@ -202,7 +279,8 @@ def image_drift(
     的第一张在不在候选首组里. 候选为空的不算 (离线算不出候选, 不等于现值不对); 锁着的字段 (``locked``, 用户选定过的图) 不动.
     ``materialized`` (``last_materialized``) 的输入与结果都和这次的候选、库值相同时整个不算: 上次就是按这些候选物化出的这些图.
     有 DUGA / 版次官网封面 (``duga_covers`` / ``edition_covers``) 而还没拿它们与现在的封面候选比过 (``Materialized.covers``) 时封面算差异:
-    能不能换上要下载比对才知道. 正在用的就是 DUGA 图、又没有版次官网封面时只在留有比对记录、且记录对不上时算 (重比可能换回原封面);
+    能不能换上要下载比对才知道. 结论与比对规则无关的旧记录 (没换上是因为不够大、取不到) 只是规则版本变了不算没比过.
+    高清图床的候选没做过取舍 (``Materialized.hd``) 时同理. 正在用的就是 DUGA 图、又没有版次官网封面时只在留有比对记录、且记录对不上时算 (重比可能换回原封面);
     没比对过的维持现状.
     例外是只有图床根地址的网址: 图片字段里任一项是它就算 (备用的也算, 候选为空也算, ``candidate`` 为 ``None``); 锁着的仍不动.
     """
@@ -218,9 +296,25 @@ def image_drift(
         and current_cover is not None
         and (compared is not None or not on_extra or candidate.edition_covers)
         and compared != covers_digest(candidate)
+        and not (
+            compared is not None
+            and materialized is not None
+            and not materialized.covers_rule_sensitive
+            and _made_under_older_rules(compared, candidate)
+        )
+    )
+    # 高清大图 (``cover_orient.hd_first``) 还没拿现在的候选取舍过: 能不能换上要下载比对才知道
+    hd_covers = [u for u in candidate.thumb_urls or [] if is_hd_host(u) and u != current_cover]
+    hd_untried = bool(
+        hd_covers
+        and thumbs not in locked
+        and current_cover is not None
+        and any(map(is_dmm_normal, candidate.thumb_urls))
+        and (materialized is None or materialized.hd != hd_digest(candidate))
     )
     if (
         not untried
+        and not hd_untried
         and materialized is not None
         and materialized.inputs == inputs_digest(candidate)
         and materialized.outputs == outputs_digest(stored)
@@ -230,6 +324,8 @@ def image_drift(
     if untried:
         against = cover_identity(candidate.thumb_urls) if on_extra else extra_covers[0]
         out[thumbs] = {"stored": current_cover, "candidate": against}
+    elif hd_untried:
+        out[thumbs] = {"stored": current_cover, "candidate": hd_covers[0]}
     for field in LIST_FIELDS:
         name = str(field)
         if name in locked or name in out:

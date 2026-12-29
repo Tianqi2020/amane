@@ -152,6 +152,7 @@ from ..lineage.first_layer import FirstLayer, match_first_layer  # (fork)
 from ..lineage.guard import lineage_write
 from ..lineage.image_drift import (
     covers_digest,
+    hd_digest,
     image_drift,
     inputs_digest,
     last_materialized,
@@ -209,6 +210,7 @@ from ..media.resource_store import (
     track_local_failures,  # (fork)
     unscaled_size,
 )
+from ..media.still_choice import other_edition_keys  # (fork)
 from ..net.errors import FailureReason
 from ..net.site_session import backfill_share_scope  # (fork)
 from ..observability import current
@@ -1414,6 +1416,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         local_failures: list[str] = track_local_failures()  # (fork) 单张写盘 / 写库没写成的
         cover_missing = False  # (fork) 写库后据此记「封面没下到」
         covers_checked: str | None = None  # (fork) 这次比对过的 DUGA 封面
+        hd_checked_input: str | None = None  # (fork) 这次做过取舍的高清大图
         image_inputs: str | None = None  # (fork) 这次物化的输入 (聚合给的候选), 物化成功写库后记进第二层
         # (Q235) 用缓存重刮 (use_cache 含 metadata, 含按部分重刮) 时, 本地已有同网址的完好图片直接复用, 不再对每张图发 HEAD 核对远端;
         # 只有网址变了 / 文件缺失 / 损坏 / 用户要求强制刷新 (use_cache 不含 metadata) 才请求.
@@ -1425,6 +1428,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if web_client is not None and scope.images and not payload.offline:  # (fork) 离线采用不联网: 图片保持库里现值
             covers_input = covers_digest(result.metadata)  # (fork)
             image_inputs = inputs_digest(result.metadata)  # (fork) 探测封面、兜底回合加进来的不算输入: 离线算不出它们
+            hd_input = hd_digest(result.metadata)  # (fork)
             await self._add_dvd_cover(result, payload.number, web_client, locked_now)
             try:
                 # 封面字段锁着 (用户选定过) 时库里那张才是封面: 用它来裁海报、核对, 不用这次刮到的主图 (可能就是被换掉的错图).
@@ -1491,6 +1495,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                             edition_covers=result.metadata.edition_covers,
                             edition_posters=result.metadata.edition_posters,
                             javdb_preview=javdb_preview(self._factory, result),  # (fork)
+                            stills_other_edition=other_edition_keys(result.raw),  # (fork)
                         )
 
                 materialized = await materialize(materialize_thumbs)
@@ -1601,6 +1606,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     and any(map(is_duga, thumb_out[:1]))
                 ):
                     covers_checked = covers_input  # (fork) 首选候选本来就是 DUGA 图, 无从比: 记下, 免得一直算没比过
+                if materialized.hd_compared:
+                    hd_checked_input = hd_input  # (fork)
                 self._note_materialized_origins(result.metadata, materialized.origins)
                 images_materialized = True
                 cover_missing = materialized.cover_missing
@@ -1778,7 +1785,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             untranslated=unwritten,
         )
         if images_materialized and not image_incomplete and image_inputs is not None:  # (fork)
-            await self._record_materialized(meta, image_inputs, covers_checked)
+            await self._record_materialized(meta, image_inputs, covers_checked, hd_checked_input)
         if image_inputs is not None and result.metadata.duga_covers and covers_checked is None:  # (fork)
             await defer_offer(self._resource_store.data_dir, meta.id)
         self._check_layer_hashes(source_hashes, meta, payload.number, first_layer)
@@ -4069,13 +4076,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         return [*old, *(r.restored for r in records if r.field == MetadataField.PLOT)]
 
     @staticmethod
-    async def _record_materialized(meta: Metadata, inputs: str, covers: str | None) -> None:
+    async def _record_materialized(meta: Metadata, inputs: str, covers: str | None, hd: str | None) -> None:
         """(fork) 第二层: 联网物化的输入与写进库的图片 (``lineage/image_drift.py``). 写失败只记 warning, 不挡刮削 (之后重算按图片现值判)."""
         store = lineage_runtime.get_store()
         if store is None:
             return
         try:
-            await record_materialized(store, meta, inputs, task_id=get_task_id(), covers=covers)
+            await record_materialized(store, meta, inputs, task_id=get_task_id(), covers=covers, hd=hd)
         except Exception:
             current().warning("image materialization record failed", number=meta.number, exc_info=True)
 

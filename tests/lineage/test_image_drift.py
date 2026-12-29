@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -10,6 +13,7 @@ from amane.aggregate.models import AggregatedMetadata
 from amane.db.models import Metadata
 from amane.lineage.image_drift import (
     Materialized,
+    hd_digest,
     image_drift,
     inputs_digest,
     last_materialized,
@@ -195,3 +199,32 @@ def test_bare_host_url_drifts_even_when_the_materialization_record_matches_nothi
     record = Materialized(inputs=inputs_digest(candidate), outputs=outputs_digest(stored))
     assert image_drift(stored, candidate, materialized=record) == {}
     assert list(image_drift(stored, candidate)) == ["extrafanart_urls"]
+
+
+HD = "https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/x00001/x00001pl.jpg"
+PICS = "https://pics.dmm.co.jp/digital/video/x00001/x00001pl.jpg"
+
+
+def test_hd_candidates_drift_until_they_were_weighed() -> None:
+    stored = Metadata(number="X-1", thumb_urls=[PICS])
+    candidate = AggregatedMetadata(number="X-1", thumb_urls=[PICS, HD])
+    record = Materialized(inputs=inputs_digest(candidate), outputs=outputs_digest(stored))
+    assert image_drift(stored, candidate, materialized=record) == {"thumb_urls": {"stored": PICS, "candidate": HD}}
+    done = replace(record, hd=hd_digest(candidate))
+    assert image_drift(stored, candidate, materialized=done) == {}
+    assert image_drift(stored, candidate, ("thumb_urls",), materialized=record) == {}
+
+
+@pytest.mark.parametrize(("sensitive", "drifts"), [(False, False), (True, True)])
+def test_old_comparison_records_count_unless_the_rules_could_change_them(sensitive: bool, drifts: bool) -> None:
+    duga = "https://pic.duga.jp/unsecure/maker/0001/noauth/jacket.jpg"
+    stored = Metadata(number="X-1", thumb_urls=[PICS])
+    candidate = AggregatedMetadata(number="X-1", thumb_urls=[PICS], duga_covers=[duga])
+    before = json.dumps([[PICS], [duga]], ensure_ascii=False).encode()
+    record = Materialized(
+        inputs="old",
+        outputs=outputs_digest(stored),
+        covers=hashlib.sha256(before).hexdigest(),
+        covers_rule_sensitive=sensitive,
+    )
+    assert ("thumb_urls" in image_drift(stored, candidate, materialized=record)) is drifts

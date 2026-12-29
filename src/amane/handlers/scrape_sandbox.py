@@ -25,6 +25,7 @@ from ..aggregate.rescue import RESCUE_MARK
 from ..aggregate.stale import CONSENSUS_MARK, IDENTITY_MARK, STALE_MARK
 from ..aggregate.unmask import FieldUnmask, UnmaskStatus
 from ..llm.offline import OfflineGate
+from ..media.still_choice import OTHER_EDITION_MARK
 from .models import PlotOutcome
 
 if TYPE_CHECKING:
@@ -46,7 +47,14 @@ __all__ = [
     "sandbox",
 ]
 
-MARK_KEYS: tuple[str, ...] = (STALE_MARK, IDENTITY_MARK, CONSENSUS_MARK, RESCUE_MARK, "_restored_from")
+MARK_KEYS: tuple[str, ...] = (
+    STALE_MARK,
+    IDENTITY_MARK,
+    CONSENSUS_MARK,
+    RESCUE_MARK,
+    OTHER_EDITION_MARK,
+    "_restored_from",
+)
 """库里 ``raw`` 的快照上的内部标记: 来源库的快照内容里没有它们 (入库时去掉), 重算时从 ``metadata.raw`` 叠加回来, 用户的放行 / 排除判断仍然生效."""
 
 READ_PREFIXES: tuple[str, ...] = ("get_", "list_", "has_", "count_", "find_", "load_")
