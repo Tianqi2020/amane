@@ -25,6 +25,7 @@ from ..aggregate.actor_avatar import (  # (fork)
 from ..aggregate.actor_conflict_settle import user_decided  # (fork)
 from ..aggregate.actor_dup import normalize_id  # (fork) wikidata 按编号查人
 from ..aggregate.actor_fill_only import apply_fill_only  # (fork)
+from ..aggregate.actor_id_vote import settle_provider_ids  # (fork)
 from ..aggregate.actor_identity import (
     BIRTHDAY_CONTRADICTION_YEARS,
     PAGE_MIXED,
@@ -1182,6 +1183,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             existing_aliases=existing_aliases,
         )
         merged = merge_actor_scrape_result(site_agg, current_agg)
+        merged = settle_provider_ids(merged, site_agg, current_agg)  # (fork) 编号按来源组计票
         # AUTO 写入: 锁定字段保留库内值; 下载与任务结果同以过滤后集合为准, 不为注定丢弃的新图下载.
         merged = filter_locked_person_data(merged, locked=locked_fields_of(actor), current=actor_to_aggregated(actor))
         restored = await self._repo.restored_actor_values(payload.actor_id)

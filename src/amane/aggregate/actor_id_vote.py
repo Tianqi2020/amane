@@ -1,0 +1,70 @@
+"""(fork) 外部编号写回: 各采用页给的值不同时按独立来源组计票, 不再是「资料来源顺序里排前面的先占」.
+
+同一个编号的不同写法 (整条网址 / 裸编号 / 大小写) 按 ``actor_dup.normalize_id`` 算一个值. 得票多的胜; 平票时保留库里现值.
+胜出值与库里现值是同一个编号时保留库里原来的字符串 (不为改格式而改); 新写入的按项目现有写法存 (见 ``stored_form``).
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from .actor_dup import normalize_id
+from .actor_identity import source_group
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from .actor import AggregatedActor
+
+__all__ = ["pick_provider_id", "settle_provider_ids", "stored_form"]
+
+_BARE_KEYS = frozenset({"wikidata", "imdb", "tmdb", "twitter", "instagram"})
+"""库里按裸编号 / 用户名存的键. 别的键照页面原样 (minnano 项目里存整条网址; iafd 等的网址最后一段不是编号)."""
+
+_STASH_BOXES = frozenset({"javstash", "stashdb"})
+"""编号计票里算一个来源: 两个 stash-box 库互相照抄外部链接 (开发库里两边都给的编号九成七相同), 当两票会压过另一组的正确值."""
+
+
+def _id_group(site: str) -> str:
+    return "stashbox" if site in _STASH_BOXES else source_group(site)
+
+
+def stored_form(key: str, raw: str) -> str:
+    """新写入库的字符串: ``_BARE_KEYS`` 从网址里取出编号, 大小写照页面原样 (wikidata 的 ``Q`` 大写)."""
+    text = raw.strip()
+    norm = normalize_id(key, text)
+    if key not in _BARE_KEYS or norm is None:
+        return text
+    if key == "wikidata" and norm.startswith("q"):
+        return norm.upper()
+    path = text.split("?", 1)[0].split("#", 1)[0]
+    at = path.casefold().rfind(norm)
+    return path[at : at + len(norm)] if at >= 0 else text
+
+
+def pick_provider_id(key: str, claims: Mapping[str, str], stored: str | None) -> str | None:
+    """``claims`` 是 站点 -> 该站给的值, 按资料来源顺序. 没有一个读得出编号时给 ``None`` (调用方照旧处理)."""
+    groups: dict[str, set[str]] = {}
+    first: dict[str, str] = {}
+    for site, raw in claims.items():
+        if (norm := normalize_id(key, raw)) is None:
+            continue
+        groups.setdefault(norm, set()).add(_id_group(site))
+        first.setdefault(norm, raw)
+    if not groups:
+        return None
+    kept = normalize_id(key, stored)
+    best = max(len(g) for g in groups.values())
+    top = [norm for norm, g in groups.items() if len(g) == best]
+    if stored is not None and kept is not None and (kept in top or len(top) > 1):
+        return stored
+    return stored_form(key, first[top[0]])
+
+
+def settle_provider_ids(merged: AggregatedActor, fetched: AggregatedActor, current: AggregatedActor) -> AggregatedActor:
+    """按 ``fetched.id_claims`` (本次各采用页给的值) 与 ``current`` (库内现值) 定 ``merged.provider_ids``; 只动本次有页面给值的键."""
+    ids = dict(merged.provider_ids)
+    for key, claims in fetched.id_claims.items():
+        if key in fetched.provider_ids and (value := pick_provider_id(key, claims, current.provider_ids.get(key))):
+            ids[key] = value
+    return merged.model_copy(update={"provider_ids": ids})
