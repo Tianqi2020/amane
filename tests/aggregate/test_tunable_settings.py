@@ -71,3 +71,15 @@ def test_series_near_settings(chars: int, share: float, like: bool) -> None:
     series = "架空の長いシリーズ名のテストです甲"
     title = "架空の長いシリーズ名のためしです甲 その後"
     assert SeriesCensus().needs_series_page(series, "AAA-001", [title]) is like
+
+
+def test_thresholds_changed_on_a_prepared_index_take_effect() -> None:
+    index = _cut_index()  # 进程内共享的同一个索引: 只改设置、没有新页
+    _actor(recut_prefix_ratio=0.8, recut_prefix_min_samples=5, reissue_prefix_min_works=1000)
+    assert index.reissue("ZZC-100") is not None
+    _actor(recut_prefix_ratio=0.8, recut_prefix_min_samples=6, reissue_prefix_min_works=1000)
+    assert index.reissue("ZZC-100") is None
+    _actor(recut_prefix_min_samples=1000, reissue_prefix_ratio=0.5, reissue_prefix_min_works=4)
+    assert index.reissue("ZZC-101") is not None
+    _actor(recut_prefix_min_samples=1000, reissue_prefix_ratio=0.9, reissue_prefix_min_works=4)
+    assert index.reissue("ZZC-101") is None

@@ -398,7 +398,7 @@ def _apply_name_links(
 
     名字 X 与展示名的联系数: 同一页同时列着两个名字的独立来源组每组算 1, 影片名单里的官方署名「甲（乙）」算 1,
     影片里一个来源写 X、另一个来源写展示名算 1. 够 ``IdentityRules.name_link_min`` (设置 ``actor_scraping.identity_name_link_min``) 算联系够.
-    展示名或 X 是通用名时联系不算 (与锚点、``_full_name_linked`` 同一口径).
+    展示名是通用名时没有名字算联系够 (反证那一条仍照原始联系数判); X 是通用名时既不算联系够、也不按反证处置.
 
     - 联系够: 照用; 列着 X 的页面 (列不列展示名都一样), 影片侧候选 (``FilmRefs.cast_candidates``) 也作数:
       X 是她的名字已另有依据, 不是循环自证.

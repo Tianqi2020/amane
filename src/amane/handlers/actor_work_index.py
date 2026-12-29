@@ -53,12 +53,22 @@ async def work_index_problem() -> str | None:
     store = sources_runtime.get_store()
     if store is None:
         return "来源库没有接上 (set_store 没设)"
-    pages = store.pages
-    if pages is None:
+    if store.pages is None:
         return "详情页原文库没有接上"
-    # 编号取最大值: 只探库打得开, 不取任何行
+    return await store_problem(store)
+
+
+async def store_problem(store: SourcesStore) -> str | None:
+    """这个来源库 (与配套的原文库, 接了的话) 打不开或读不到的原因; 读得到时 ``None``."""
+    try:
+        await store.connection()
+    except (DatabaseUnavailable, sqlite3.Error) as error:
+        return f"sources.db 打不开: {error}"
+    if (pages := store.pages) is None:
+        return None
+    # 编号取最大值: 只探查询走得通, 不取任何行
     if await store.pages_after(subject_kind="actor", site_key=SiteName.AVBASE.value, after=2**63 - 1) is None:
-        return "sources.db 打不开"
+        return "sources.db 读不到"
     try:
         await pages.get("")
     except (DatabaseUnavailable, sqlite3.Error) as error:
@@ -135,8 +145,12 @@ def _parsed(rows: Iterable[tuple[str, str]]) -> dict[str, date]:
 
 async def _read_pages(cache: _Cache, store: SourcesStore) -> None:
     pages = store.pages
+    if pages is None:
+        return
     rows = await store.pages_after(subject_kind="actor", site_key=SiteName.AVBASE.value, after=cache.last_snapshot)
-    if pages is None or not rows:
+    if rows is None:
+        logger.warning("work index pages unreadable, kept what was read before")
+    if not rows:
         return
     read: set[str] = set()
     newest = cache.last_snapshot

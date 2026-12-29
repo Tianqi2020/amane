@@ -33,15 +33,18 @@ from amane.lineage.rule_changes import RULE_CHANGES, RuleChange, processed_befor
 from amane.lineage.rule_reruns import mark_rerun, rerun_rule_ids
 from amane.lineage.store import TRANSLATIONS, VALUES
 from amane.media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
+from amane.sources.pages import RawPageStore
+from amane.sources.store import SourcesStore
 
 from .test_facet_rule_rerun import _run_actors
 from .test_recompute import _first_scrape, layers
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from amane.db.repository import Repository
     from amane.lineage.store import LineageStore
     from amane.media import ResourceStore
-    from amane.sources.store import SourcesStore
 
 __all__ = ["layers"]
 
@@ -888,3 +891,23 @@ async def test_sourced_from_matches_any_item_of_a_multi_source_value(repo: Repos
     found = await repo.metadata_ids_sourced_from("local_nfo")
     assert found == {ids[f"ZZT-95{i}"] for i in range(1, 6)}
     assert await repo.metadata_ids_sourced_from("local_nfo", "tags") == set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broken", ["sources.db", "raw-pages.db"])
+@pytest.mark.parametrize("rule", ["lineage-sources", "rerun-gaps"])
+async def test_film_rules_are_not_picked_when_a_source_database_is_unopenable(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore], tmp_path: Path, broken: str, rule: str
+) -> None:
+    lineage, _ = layers
+    folder = tmp_path / "broken"
+    folder.mkdir()
+    (folder / broken).write_bytes(b"not a database " * 100)
+    pages = RawPageStore(folder / "raw-pages.db")
+    store = SourcesStore(folder / "sources.db", pages)
+    try:
+        with pytest.raises(RuntimeError, match=broken):  # 抛出 = 登记不记完成
+            await movie_targets([rule], repo, lineage, store)
+    finally:
+        await store.close()
+        await pages.close()

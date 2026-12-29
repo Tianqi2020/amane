@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from compression import zstd
@@ -755,7 +756,7 @@ class SourcesStore:
         return None
 
     async def pages_after(self, *, subject_kind: str, site_key: str, after: int) -> list[tuple[int, str, str]] | None:
-        """(fork) 编号大于 ``after`` 的当前快照里存着正文的详情页 ``(快照编号, 对象键, 正文哈希)``, 同一对象新的在前; 库不可用时 ``None``."""
+        """(fork) 编号大于 ``after`` 的当前快照里存着正文的详情页 ``(快照编号, 对象键, 正文哈希)``, 同一对象新的在前; 库不可用或读不到 (锁住、IO 错误等) 时 ``None``."""
         if self._pages is None:
             return None
         try:
@@ -768,7 +769,7 @@ class SourcesStore:
                 (subject_kind, site_key, after),
             ) as cur:
                 return [(int(r[0]), str(r[1]), str(r[2])) for r in await cur.fetchall()]
-        except DatabaseUnavailable:
+        except DatabaseUnavailable, sqlite3.Error:
             return None
 
     async def subjects_with_stored_page(self, *, subject_kind: str, site_key: str) -> set[str] | None:
