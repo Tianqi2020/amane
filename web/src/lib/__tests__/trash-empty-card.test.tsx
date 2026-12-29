@@ -127,6 +127,31 @@ describe("设置页: 清空回收站", () => {
     await press(screen.getByText(i18n.t("common:actions.cancel")));
   });
 
+  it("片库目录打不开: 说明打不开, 不写成回收站是空的, 清空按钮禁用", async () => {
+    apiClient.setConfig({
+      baseUrl: "http://localhost",
+      fetch: (async (input: Request | string) => {
+        const req = input instanceof Request ? input : new Request(input);
+        if (new URL(req.url).pathname === "/api/libraries") {
+          return json({ items: [{ id: 3, name: "样例库" }] });
+        }
+        return json({ batches: 0, bytes: 0, listed_bytes: 0, names: [], root_missing: true });
+      }) as typeof fetch,
+    });
+    await i18n.changeLanguage("zh-CN");
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MantineProvider>
+          <TrashEmptyCard />
+        </MantineProvider>
+      </QueryClientProvider>,
+    );
+    await screen.findByText(i18n.t("settings:trashEmpty.rootMissing"));
+    expect(screen.queryByText(i18n.t("settings:trashEmpty.empty"))).toBeNull();
+    const button = screen.getByRole("button", { name: i18n.t("settings:trashEmpty.button") });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("点清空时重新统计失败: 给提示, 不弹确认框也不清", async () => {
     const purged = serve(false, 0, true);
     await press(await open());

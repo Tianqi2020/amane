@@ -4902,6 +4902,7 @@
     "loadFailed": "回收目录读不出",
     "recountFailed": "「{{name}}」的回收站重新统计失败, 这次什么都没删",
     "empty": "回收站是空的",
+    "rootMissing": "片库目录现在打不开",
     "summary": "{{batches}} 批, {{size}}",
     "button": "清空",
     "confirmTitle": "清空「{{name}}」的回收站",

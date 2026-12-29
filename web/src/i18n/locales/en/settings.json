@@ -4902,6 +4902,7 @@
     "loadFailed": "The trash folder cannot be read",
     "recountFailed": "Could not recount the trash of “{{name}}”; nothing was deleted",
     "empty": "Trash is empty",
+    "rootMissing": "The library folder cannot be opened right now",
     "summary": "Batches: {{batches}}, {{size}}",
     "button": "Empty",
     "confirmTitle": "Empty the trash of “{{name}}”",

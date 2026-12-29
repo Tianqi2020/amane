@@ -134,9 +134,11 @@ function TrashRow({ library }: { library: LibraryResponse }) {
             ? t("trashEmpty.loadFailed")
             : summary.data == null
               ? t("trashEmpty.counting")
-              : batches === 0
-                ? t("trashEmpty.empty")
-                : t("trashEmpty.summary", { batches, size })}
+              : summary.data.root_missing
+                ? t("trashEmpty.rootMissing")
+                : batches === 0
+                  ? t("trashEmpty.empty")
+                  : t("trashEmpty.summary", { batches, size })}
         </Text>
       </Stack>
       <Button
