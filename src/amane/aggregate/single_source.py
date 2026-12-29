@@ -16,14 +16,9 @@ from .cast_ruling import writing_key
 from .given_name import given_only
 from .name_strength import is_generic_name
 from .rescue import CostarReason
+from .tunables import actor_settings
 
 __all__ = ["off_era", "official_names_by_source", "other_evidence", "single_source_doubt"]
-
-ERA_BEFORE_DAYS = 365
-"""本片比她已知最早作品早这么多天以上算年代对不上 (我们定的门槛)."""
-
-ERA_AFTER_DAYS = 5 * 365
-"""本片比她已知最晚作品晚这么多天以上 (中间没有已知作品) 算年代对不上 (我们定的门槛)."""
 
 _WIKI_SITE = "sougouwiki_film"
 
@@ -75,7 +70,8 @@ def single_source_doubt(
 
 
 def off_era(entity: ActorEntity | None, release: str | None) -> bool:
-    """演员库里有这个人 (唯一命中), 本片发行日比她已知最早作品早一年以上, 或比已知最晚作品晚五年以上 (已知日期见 ``get_actor_work_spans``). 缺日期不判."""
+    """演员库里有这个人 (唯一命中), 本片发行日比她已知最早作品早 ``actor_scraping.off_era_before_days`` 天以上, 或比已知最晚作品晚
+    ``off_era_after_days`` 天以上 (中间没有已知作品; 门槛是我们定的). 已知日期见 ``get_actor_work_spans``; 缺日期不判."""
     if entity is None or entity.ambiguous or not entity.ids or not release:
         return False
     try:
@@ -84,9 +80,10 @@ def off_era(entity: ActorEntity | None, release: str | None) -> bool:
         last = date.fromisoformat(entity.last_work) if entity.last_work else None
     except ValueError:
         return False
-    if first is not None and first - day > timedelta(days=ERA_BEFORE_DAYS):
+    cfg = actor_settings()
+    if first is not None and first - day > timedelta(days=cfg.off_era_before_days):
         return True
-    return last is not None and day - last > timedelta(days=ERA_AFTER_DAYS)
+    return last is not None and day - last > timedelta(days=cfg.off_era_after_days)
 
 
 def other_evidence(

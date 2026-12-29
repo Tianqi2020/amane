@@ -30,6 +30,7 @@ async def test_changed_minnano_overviews(
     actor.raw = {"minnano": {"name": "山田花子", "overview": stored, "source_url": _URL}}
     await repo.save_actor(actor, aliases=[])
     monkeypatch.setattr(rule_targets, "stored_minnano_page", AsyncMock(return_value=page))
+    monkeypatch.setattr(rule_targets.sources_runtime, "get_store", lambda: object())
 
     found = await rule_targets.actor_targets(["actor-minnano-overview-keep"], repo, [actor.id])
 
@@ -101,3 +102,86 @@ async def test_shared_alias_page_targets(repo: Repository) -> None:
     actor.raw = {**raw, "minnano": {"name": "架空なごみ", "aliases": ["架空叶菜", "別野花"]}}
     await repo.save_actor(actor, aliases=[])
     assert await rule_targets.actor_targets(rule, repo, [actor.id]) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_thin_overview_in_use_needs_no_stored_page(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    await repo.upsert_metadata(number="TH-1", actors=["山田花子"])
+    actors, _ = await repo.list_facets(FacetKind.ACTOR)
+    actor = await repo.get_actor(actors[0].id or 0)
+    assert actor is not None and actor.id is not None
+    actor.overview, actor.field_sources = "血液型A型。", {"overview": "minnano"}
+    await repo.save_actor(actor, aliases=[])
+    monkeypatch.setattr(rule_targets.sources_runtime, "get_store", lambda: object())
+    monkeypatch.setattr(rule_targets, "stored_minnano_page", AsyncMock(return_value=None))
+    rule = ["actor-minnano-overview-keep"]
+    assert await rule_targets.actor_targets(rule, repo, [actor.id]) == [actor.id]
+    monkeypatch.setattr(rule_targets.sources_runtime, "get_store", lambda: None)
+    with pytest.raises(RuntimeError):
+        await rule_targets.actor_targets(rule, repo, [actor.id])
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_new_year_birthday_of_an_unadopted_page_is_ignored(repo: Repository) -> None:
+    await repo.upsert_metadata(number="NY-2", actors=["山田花子"])
+    actors, _ = await repo.list_facets(FacetKind.ACTOR)
+    actor = await repo.get_actor(actors[0].id or 0)
+    assert actor is not None and actor.id is not None
+    actor.raw = {"tmdb": {"birthday": "1995-01-01"}, "minnano": {"birthday": "1995-01-01"}}
+    await repo.save_actor(actor, aliases=[])
+    rule = ["actor-lone-new-year-birthday"]
+    assert await rule_targets.actor_targets(rule, repo, [actor.id]) == []
+    await repo.replace_actor_identity_records(
+        actor.id, [ActorIdentityDraft("minnano", "foreign", "foreign", 0, 3, "", {}, None)]
+    )
+    assert await rule_targets.actor_targets(rule, repo, [actor.id]) == [actor.id]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_birthday_a_day_apart_counts_as_one_value_for_the_second_source(repo: Repository) -> None:
+    await repo.upsert_metadata(number="BL-2", actors=["山田花子"])
+    actors, _ = await repo.list_facets(FacetKind.ACTOR)
+    actor = await repo.get_actor(actors[0].id or 0)
+    assert actor is not None and actor.id is not None
+    actor.birthday = "1990-05-06"
+    actor.raw = {"minnano": {"birthday": "1995-03-03"}, "stashdb": {"birthday": "1995-03-04"}}
+    await repo.save_actor(actor, aliases=[])
+    assert await rule_targets.actor_targets(["actor-birthday-low-tier-second"], repo, [actor.id]) == [actor.id]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_folded_cast_numbers_match_the_candidates(repo: Repository) -> None:
+    await repo.upsert_metadata(number="ABC-123", actors=["甲野花子"], raw={"javdb": {"actors": [{"name": "乙野桃子"}]}})
+    actors, _ = await repo.list_facets(FacetKind.ACTOR)
+    actor_id = actors[0].id or 0
+    detail = {"cast_name": "乙野桃子", "cast_matched_numbers": ["abc123"]}
+    await repo.replace_actor_identity_records(
+        actor_id, [ActorIdentityDraft("avbase", "confirmed", "accepted", 1, 0, "", detail, None)]
+    )
+    assert await rule_targets.actor_targets(["actor-cast-candidates-no-nfo"], repo, [actor_id]) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_actor_without_adopted_pages_but_a_candidate_name_is_picked(repo: Repository) -> None:
+    await repo.upsert_metadata(number="CN-1", actors=["甲野花子"], raw={"javdb": {"actors": [{"name": "乙野桃子"}]}})
+    actors, _ = await repo.list_facets(FacetKind.ACTOR)
+    actor = await repo.get_actor(actors[0].id or 0)
+    assert actor is not None and actor.id is not None
+    actor.raw = {"avbase": {"name": "甲野花子", "aliases": ["乙野桃子"]}}
+    await repo.save_actor(actor, aliases=[])
+    assert await rule_targets.actor_targets(["actor-cast-evidence"], repo, [actor.id]) == [actor.id]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_identity_rule_targets_of_this_round(repo: Repository) -> None:
+    await repo.upsert_metadata(number="RV-1", actors=["ひかり"])
+    actors, _ = await repo.list_facets(FacetKind.ACTOR)
+    actor_id = actors[0].id or 0
+    drafts = [
+        ActorIdentityDraft("javdb", "none", "held", 0, 3, "", {"claim_held": True}, None),
+        ActorIdentityDraft("minnano", "none", "accepted", 0, 3, "另有共同名字「舞園花」", {"zero_overlap": True}, None),
+        ActorIdentityDraft("avbase", "confirmed", "accepted", 1, 0, "", {"cast_name": "乙野桃子"}, None),
+    ]
+    await repo.replace_actor_identity_records(actor_id, drafts)
+    for rule in ("actor-claim-former-name", "actor-alias-shared-zero-overlap", "actor-name-link-limits"):
+        assert await rule_targets.actor_targets([rule], repo, [actor_id]) == [actor_id], rule

@@ -711,6 +711,42 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
         affected_only=True,
     ),
+    RuleChange(
+        id="actor-claim-former-name",
+        title="同一外部页别人也采用着时, 写着自己旧艺名的页面照用",
+        effective_at=datetime(2026, 12, 29, 10, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
+    RuleChange(
+        id="actor-alias-shared-zero-overlap",
+        title="作品与库里影片零重合的页不因别名相同参加计票",
+        effective_at=datetime(2026, 12, 29, 11, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
+    RuleChange(
+        id="actor-name-link-limits",
+        title="通用展示名与零重合的页面不走名字联系",
+        effective_at=datetime(2026, 12, 29, 11, 1, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
+    RuleChange(
+        id="actor-linked-cast-counter",
+        title="只有名字的出演名单不算「两个人」的反证",
+        effective_at=datetime(2026, 12, 29, 11, 2, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
 )
 
 

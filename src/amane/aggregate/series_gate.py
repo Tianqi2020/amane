@@ -41,6 +41,7 @@ from ..crawlers.editions import ProductKey
 from ..utils.language import is_romanized
 from ..utils.name_key import match_key
 from .actor_merge import OFFICIAL_ACTOR_SITES, site_group
+from .tunables import scraping_settings
 from .unmask import wildcard_either
 
 __all__ = [
@@ -341,19 +342,18 @@ def number_prefix(number: str) -> str:
 
 
 _number_prefix = number_prefix
-_NEAR_MIN = 12
-_NEAR_SHARE = 0.75
-"""片名样: 系列名至少 ``_NEAR_MIN`` 个字, 且其中 ``_NEAR_SHARE`` 以上按顺序出现在某个片名里 (首部片名换了几个字当系列名)."""
 
 
 def _title_like(key: str, title_key: str) -> bool:
-    """系列名是片名的整句或一段, 或几乎一样."""
+    """系列名是片名的整句或一段, 或几乎一样: 系列名至少 ``scraping.series_near_min_chars`` 个字, 且其中 ``series_near_share``
+    以上按顺序出现在片名里 (首部片名换了几个字当系列名)."""
     if key in title_key:
         return True
-    if len(key) < _NEAR_MIN:
+    cfg = scraping_settings()
+    if len(key) < cfg.series_near_min_chars:
         return False
     blocks = SequenceMatcher(None, key, title_key, autojunk=False).get_matching_blocks()
-    return sum(b.size for b in blocks if b.size > 1) >= len(key) * _NEAR_SHARE
+    return sum(b.size for b in blocks if b.size > 1) >= len(key) * cfg.series_near_share
 
 
 def add_series_works(films: dict[str, dict[str, tuple[str, ...]]], series_key: str, works: Iterable[object]) -> None:

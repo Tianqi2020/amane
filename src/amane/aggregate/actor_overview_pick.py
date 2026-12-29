@@ -14,6 +14,7 @@ import re
 from typing import TYPE_CHECKING
 
 from ..enums import SiteName
+from .tunables import actor_settings
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -38,8 +39,6 @@ _SENTENCE_END = re.compile(
     r"(?:[。！？!?…][）)」』]*|た|いる|ある|なる|する|です|ます|である|だった|ない)(?:[（(][^（）()]*[）)])?$"
 )
 """成句: 以句末标点或谓语结尾 (后面可带括号注记). 名词结尾的是小标题、罗列 (「2024年2月配信開始作品で…復活」)."""
-_ENOUGH_SENTENCES = 3
-_PARAGRAPH_LENGTH = 80
 
 
 def is_thin_overview(text: str | None) -> bool:
@@ -51,12 +50,12 @@ def is_thin_overview(text: str | None) -> bool:
         if _EXPERIENCE.search(piece) and _AS_SENTENCE.search(piece) and _SENTENCE_END.search(piece.strip()):
             return False
         whole += piece.endswith("。")
-    return whole < _ENOUGH_SENTENCES
+    return whole < actor_settings().overview_min_sentences
 
 
 def is_paragraph(text: str | None) -> bool:
     """有成段内容."""
-    return len((text or "").strip()) >= _PARAGRAPH_LENGTH
+    return len((text or "").strip()) >= actor_settings().overview_paragraph_chars
 
 
 def skip_thin_minnano(out: AggregatedActor, kept: Mapping[str, ActorMetadata], sites: Sequence[str]) -> None:

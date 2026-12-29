@@ -5,6 +5,8 @@ from __future__ import annotations
 import pytest
 
 from amane.aggregate.actor_identity import FilmRefs, SiteStatus, identity_key, resolve_site_results
+from amane.aggregate.actor_identity_rules import IdentityRules
+from amane.config.manager import ActorScrapingConfig
 from amane.crawlers.actor import ActorMetadata
 
 _DISPLAY, _OTHER = "甲野花子", "乙野桃子"
@@ -16,6 +18,11 @@ def _resolve(pages: dict[str, ActorMetadata], refs: FilmRefs):
 
 def _page(name: str, *aliases: str) -> ActorMetadata:
     return ActorMetadata(name=name, aliases=list(aliases), film_numbers=["AAA-001"])
+
+
+def _bare(name: str, *aliases: str) -> ActorMetadata:
+    """没有作品列表的页面 (零重合的页不走名字联系)."""
+    return ActorMetadata(name=name, aliases=list(aliases))
 
 
 _APART = FilmRefs(frozenset({"aaa001"}), together_names=frozenset({identity_key(_OTHER)}))
@@ -55,11 +62,29 @@ def test_names_are_left_alone(pages: dict[str, ActorMetadata], refs: FilmRefs) -
 
 
 def test_linked_name_counts_the_film_side_candidates() -> None:
-    """两组互列: 作品表零重合的页面凭影片侧候选照用 (旧 NFO 里才只剩这一格的那种)."""
+    """两组互列: 没有作品列表的页面凭影片侧候选照用."""
+    refs = FilmRefs(frozenset({"zzz001"}), cast_candidates=((identity_key(_OTHER), ("ZZZ-001",)),))
+    resolution = _resolve({"javdb": _bare(_OTHER, _DISPLAY), "avbase": _bare(_DISPLAY, _OTHER)}, refs)
+
+    assert resolution.assessments["javdb"].detail["cast_name"] == _OTHER
+
+
+def test_pages_with_zero_overlap_do_not_use_name_links() -> None:
+    """(fork) 作品表与库里影片零重合的页: 不算联系来源, 也不凭联系认影片侧候选."""
     refs = FilmRefs(frozenset({"zzz001"}), cast_candidates=((identity_key(_OTHER), ("ZZZ-001",)),))
     resolution = _resolve({"javdb": _page(_OTHER, _DISPLAY), "avbase": _page(_DISPLAY, _OTHER)}, refs)
 
-    assert resolution.assessments["javdb"].detail["cast_name"] == _OTHER
+    assert "cast_name" not in resolution.assessments["javdb"].detail
+
+
+def test_generic_display_name_has_no_name_links() -> None:
+    """(fork) 展示名是通用名时名字联系不算: 主名另一个、别名里有展示名、作品零重合的页不采用."""
+    other = identity_key(_OTHER)
+    refs = FilmRefs(frozenset({"zzz001"}), cast_candidates=((other, ("ZZZ-001",)),))
+    pages = {"javdb": _page(_OTHER, "ひかり"), "minnano": _page(_OTHER, "ひかり")}
+    resolution = resolve_site_results(pages, refs, display_name="ひかり", order=list(pages))
+
+    assert not resolution.kept
 
 
 @pytest.mark.parametrize(
@@ -70,9 +95,19 @@ def test_linked_name_counts_the_film_side_candidates() -> None:
 def test_linked_headline_in_the_film_cast_proves_the_page(together: frozenset[str], proven: bool) -> None:
     """页面列着展示名, 主名与展示名联系够又写在本片网上名单里 (名单里没认出的名字不止一个也算)."""
     refs = FilmRefs(frozenset({"zzz001"}), cast_listed=((identity_key(_OTHER), ("ZZZ-001",)),), together_names=together)
-    resolution = _resolve({"javdb": _page(_OTHER, _DISPLAY), "avbase": _page(_OTHER, _DISPLAY)}, refs)
+    resolution = _resolve({"javdb": _bare(_OTHER, _DISPLAY), "avbase": _bare(_OTHER, _DISPLAY)}, refs)
 
     assert (resolution.assessments["javdb"].detail.get("cast_name") == _OTHER) is proven
+
+
+@pytest.mark.parametrize(("need", "proven"), [(2, True), (3, False)])
+def test_name_link_min_setting(need: int, proven: bool) -> None:
+    refs = FilmRefs(frozenset({"zzz001"}), cast_candidates=((identity_key(_OTHER), ("ZZZ-001",)),))
+    pages = {"javdb": _bare(_OTHER, _DISPLAY), "avbase": _bare(_DISPLAY, _OTHER)}
+    rules = IdentityRules.from_config(ActorScrapingConfig(identity_name_link_min=need))
+    resolution = resolve_site_results(pages, refs, display_name=_DISPLAY, order=list(pages), rules=rules)
+
+    assert ("cast_name" in resolution.assessments["javdb"].detail) is proven
 
 
 def test_page_headed_by_the_display_name_only_loses_the_doubted_alias() -> None:

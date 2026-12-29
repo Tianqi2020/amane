@@ -734,6 +734,25 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/handlers/test_actor_fill_gate.py::test_wiki_is_skipped_when_two_sources_agree_and_asked_by_hand",
         "tests/handlers/test_actor_fill_gate.py::test_wiki_is_asked_when_a_field_is_still_empty_or_mode_is_always",
     ),
+    "actor_scraping.identity_name_link_min": ("tests/aggregate/test_actor_name_links.py::test_name_link_min_setting",),
+    "actor_scraping.off_era_before_days": ("tests/aggregate/test_tunable_settings.py::test_off_era_days",),
+    "actor_scraping.off_era_after_days": ("tests/aggregate/test_tunable_settings.py::test_off_era_days",),
+    "actor_scraping.overview_min_sentences": (
+        "tests/aggregate/test_tunable_settings.py::test_overview_min_sentences_and_paragraph_chars",
+    ),
+    "actor_scraping.overview_paragraph_chars": (
+        "tests/aggregate/test_tunable_settings.py::test_overview_min_sentences_and_paragraph_chars",
+    ),
+    "actor_scraping.recut_prefix_ratio": ("tests/aggregate/test_tunable_settings.py::test_recut_prefix_settings",),
+    "actor_scraping.recut_prefix_min_samples": (
+        "tests/aggregate/test_tunable_settings.py::test_recut_prefix_settings",
+    ),
+    "actor_scraping.reissue_prefix_ratio": ("tests/aggregate/test_tunable_settings.py::test_reissue_prefix_settings",),
+    "actor_scraping.reissue_prefix_min_works": (
+        "tests/aggregate/test_tunable_settings.py::test_reissue_prefix_settings",
+    ),
+    "scraping.series_near_min_chars": ("tests/aggregate/test_tunable_settings.py::test_series_near_settings",),
+    "scraping.series_near_share": ("tests/aggregate/test_tunable_settings.py::test_series_near_settings",),
     "actor_scraping.repost_gap_days": (
         "tests/aggregate/test_stage_name_usage.py::test_repost_gap_days_decides_whether_an_earlier_date_counts",
     ),

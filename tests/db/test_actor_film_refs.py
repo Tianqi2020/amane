@@ -191,7 +191,7 @@ async def test_kana_spelling_of_the_display_name_needs_no_second_source(repo: Re
 
 async def test_names_listed_apart_and_official_credits_are_recorded(repo: Repository) -> None:
     """(fork) 网上名单里与展示名并列的名字、「甲（乙）」署名; 旧 NFO 里的不记, 被排除的同片影片照样算."""
-    await repo.upsert_metadata("AAA-001", actors=["甲野花子", "乙野桃子"], raw={"javdb": _cast("甲野花子", "乙野桃子")})
+    await repo.upsert_metadata("AAA-001", actors=["甲野花子", "乙野桃子"], raw={"dmm": _cast("甲野花子", "乙野桃子")})
     await repo.upsert_metadata("AAA-002", actors=["甲野花子"], raw={"r18dev:jp": _cast("甲野花子（丙野旧名）")})
     await repo.upsert_metadata("AAA-003", actors=["甲野花子"], raw={"local_nfo": _cast("甲野花子", "丁野春子")})
     ids = await _ids(repo)
@@ -204,12 +204,13 @@ async def test_names_listed_apart_and_official_credits_are_recorded(repo: Reposi
 @pytest.mark.parametrize(
     ("title", "names"),
     [
+        pytest.param("普通片", ["甲野花子", "乙野桃子"], id="普通片"),
         pytest.param("総集編 ベスト", ["甲野花子", "乙野桃子"], id="合集片名"),
         pytest.param("普通片", ["甲野花子", "乙野桃子", *(f"群演{i}子" for i in range(6))], id="人数多"),
     ],
 )
 async def test_bulk_casts_do_not_count_as_listed_apart(repo: Repository, title: str, names: list[str]) -> None:
-    """(fork) 合集、人数多的片里名字并列说明不了是两个人."""
+    """(fork, 清单 B-12) 只有名字的名单里并列不算反证, 人多与否一样."""
     await repo.upsert_metadata("AAA-001", title=title, actors=["甲野花子", "乙野桃子"], raw={"javdb": _cast(*names)})
     ids = await _ids(repo)
     refs = await repo.get_actor_film_refs(ids["甲野花子"], [ids["乙野桃子"]])
@@ -232,7 +233,7 @@ async def test_bulk_casts_do_not_count_as_listed_apart(repo: Repository, title: 
 async def test_bulk_casts_with_actor_links_still_count_as_listed_apart(
     repo: Repository, title: str, site: str, person_ids: bool, counted: bool
 ) -> None:
-    """(fork, 用户 12-28) 合集和大名单里, 带演员链接 / 站内编号的名字点进去看得出是谁, 照常算反证; 只有名字的不算."""
+    """(fork, 用户 12-28) 合集和大名单里也一样, 带演员链接 / 站内编号的名字点进去看得出是谁, 照常算反证; 只有名字的不算."""
     names = ["甲野花子", "乙野桃子", *(f"群演{i}子" for i in range(6))]
     cast: dict[str, object] = {
         "actors": [{"name": n, **({"source_person_id": str(i)} if person_ids else {})} for i, n in enumerate(names)]
@@ -242,7 +243,7 @@ async def test_bulk_casts_with_actor_links_still_count_as_listed_apart(
     ids = await _ids(repo)
     refs = await repo.get_actor_film_refs(ids["甲野花子"], [ids["乙野桃子"]])
     assert (identity_key("乙野桃子") in refs.together_names) is counted
-    assert (identity_key("乙野桃子") in await repo.unlinked_bulk_costars(ids["甲野花子"])) is not counted
+    assert (identity_key("乙野桃子") in await repo.unlinked_costars(ids["甲野花子"])) is not counted
 
 
 async def test_the_same_person_id_is_not_counter_evidence(repo: Repository) -> None:

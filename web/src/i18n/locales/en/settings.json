@@ -255,6 +255,14 @@
         "label": "Crop Poster",
         "description": "Auto-crop a poster from the cover image, censored and uncensored only"
       },
+      "series_near_min_chars": {
+        "label": "Title-like series: minimum length",
+        "description": "A series name is compared with film titles for near-matches only when it has at least this many characters"
+      },
+      "series_near_share": {
+        "label": "Title-like series: matching share",
+        "description": "A series name is treated as a film title when at least this share of it appears in order within one title"
+      },
       "keep_existing_images": {
         "label": "Keep existing images",
         "description": "When organizing, leave existing cover, poster, trailer and stills at the library path untouched; only fill in missing ones. When off, replaced files are moved into .amane_trash in the library and can be restored from \"Replaced images trash\""
@@ -3115,6 +3123,30 @@
         "label": "Rate-limit queue limit (seconds)",
         "description": "Total queue time after which the site is deferred to the follow-up (used only when deferring is on)"
       },
+      "overview_min_sentences": {
+        "label": "Minimum sentences for a biography",
+        "description": "A minnano biography without a career sentence counts as too thin when it has fewer sentences ending in a full stop than this"
+      },
+      "overview_paragraph_chars": {
+        "label": "Minimum characters for a paragraph",
+        "description": "A biography with at least this many characters (trimmed) is a full paragraph and is preferred over a thin minnano biography"
+      },
+      "recut_prefix_ratio": {
+        "label": "Re-release: recut prefix share",
+        "description": "When at least this share of a number prefix's traceable inclusions are cut from older works, untraceable works of that prefix also count as re-releases"
+      },
+      "recut_prefix_min_samples": {
+        "label": "Re-release: minimum recut samples",
+        "description": "The share above applies only with at least this many traceable inclusions"
+      },
+      "reissue_prefix_ratio": {
+        "label": "Re-release: share that voids a prefix",
+        "description": "When at least this share of a prefix's works are recognised re-releases, the rest of the prefix is not used as evidence either"
+      },
+      "reissue_prefix_min_works": {
+        "label": "Re-release: minimum recognised works",
+        "description": "The share above applies only with at least this many recognised re-releases"
+      },
       "repost_gap_days": {
         "label": "Re-listing threshold (days)",
         "description": "When deciding an actor's current name: if another source gives a release date at least this many days earlier for the same number with a matching title, the work counts on the earliest date (the later one is a re-listing)"
@@ -3206,6 +3238,18 @@
       "identity_anonymous_patterns": {
         "label": "Anonymous name patterns",
         "description": "Names matching these regexes (e.g. N・Yさん) are not identifiable: no profile scraping, no merging"
+      },
+      "identity_name_link_min": {
+        "label": "Name links required",
+        "description": "A name on a page other than the display name is trusted only when it is linked to the display name in at least this many places (independent source groups listing both, official parenthesised credits, alternating film credits). Links do not count when either name is generic or the page's works match no film in the library"
+      },
+      "off_era_before_days": {
+        "label": "Off-era: days before first work",
+        "description": "Single-source credit: a release this many days or more before the actor's earliest known work is held for review"
+      },
+      "off_era_after_days": {
+        "label": "Off-era: days after last work",
+        "description": "Single-source credit: a release this many days or more after the actor's latest known work is held for review"
       },
       "identity_official_extra_min_groups": {
         "label": "Source groups needed to keep a non-official cast name",

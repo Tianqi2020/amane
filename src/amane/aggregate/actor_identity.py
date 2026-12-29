@@ -15,7 +15,7 @@
    **影片侧证据** (``FilmRefs.cast_hits``): 库里这位演员的影片, 网上来源的出演名单里只剩一个对不上这位演员 / 同片别的演员的名字, 页面主名或别名对上它,
    也算作品佐证 (``CONFIRMED``), 作品表不全、库里只有几部影片时的补充; 先于零重合的 ``FOREIGN`` 判定.
    (fork) 旧 NFO 不算; 一部片要一个来源写这个名字、另一个来源写展示名才算 (全网只写这个名字是循环自证). 名字与展示名的联系
-   够 ``MIN_NAME_LINKS`` 处时, 列着两个名字的页面不受这两条限制; 不够又有反证 (同一部片的名单把两人并列) 时页面不用、名字不写进别名
+   够 ``IdentityRules.name_link_min`` 处时, 列着两个名字的页面不受这两条限制; 不够又有反证 (同一部片的名单把两人并列) 时页面不用、名字不写进别名
    (``_apply_name_links``; 主名是 X 的页面因此也改了「单凭年份差不否定有全名互证的页」的适用范围: 互证只有一处又有反证的不再照用).
 2. **生日与身材只做辅助**: 改名后公称生日常常跟着改, 不用它们判人; 只在多个来源冲突时参与取值.
    (fork) 例外: 没有作品证据、名字只靠别的页面列成别名连上的页面, 生日 (月日) 与身材都对不上的是同艺名的另一个人 (``_apply_namesake_body``).
@@ -280,7 +280,7 @@ class FilmRefs:
     cast_listed: tuple[tuple[str, tuple[str, ...]], ...] = ()
     """(fork) 本实体影片的网上名单里写着、又不是同片别的演员的名字; 只给资料页主名用 (``_apply_name_links``)."""
     together_names: frozenset[str] = frozenset()
-    """(fork) 某部片的某个网上出演名单里与展示名作为两个人并列过的名字 (比对键): 反证 (``_counter_evidence``)."""
+    """(fork) 某部片的某个带演员链接的网上出演名单 (清单 B-12) 里与展示名作为两个人并列过的名字 (比对键): 反证 (``_counter_evidence``)."""
     official_names: frozenset[str] = frozenset()
     """(fork) 网上出演名单的署名「甲（乙）」里与展示名写在同一格的名字 (比对键)."""
     unproven: frozenset[str] = frozenset()
@@ -367,10 +367,6 @@ def _dated_title_matches(meta: ActorMetadata, refs: FilmRefs) -> list[str]:
 
 _MATCHED_SAMPLE = 20
 
-MIN_NAME_LINKS = 2
-"""(fork) 名字 X 与展示名的「联系」够这么多才照用 (``_apply_name_links``): 同一页同时列着两个名字的独立来源组每组算 1,
-影片名单里的官方署名「甲（乙）」算 1, 影片里一个来源写 X、另一个来源写展示名算 1."""
-
 
 @dataclass(frozen=True)
 class NameLinks:
@@ -396,10 +392,16 @@ def _apply_name_links(
     refs: FilmRefs | Mapping[str, FilmRefs],
     display_name: str,
     adopted: Collection[str],
+    rules: IdentityRules | None = None,
 ) -> NameLinks:
     """(fork) 按「联系」处置页面上展示名以外的名字 X (短名与通用名不管):
 
-    - 联系 >= ``MIN_NAME_LINKS``: 照用; 列着 X 的页面 (列不列展示名都一样), 影片侧候选 (``FilmRefs.cast_candidates``) 也作数:
+    名字 X 与展示名的联系数: 同一页同时列着两个名字的独立来源组每组算 1, 影片名单里的官方署名「甲（乙）」算 1,
+    影片里一个来源写 X、另一个来源写展示名算 1. 够 ``IdentityRules.name_link_min`` (设置 ``actor_scraping.identity_name_link_min``) 算联系够.
+    展示名或 X 是通用名时联系不算 (与锚点、``_full_name_linked`` 同一口径); 作品表与库里影片零重合的页也不走名字联系
+    (不算来源, 也不拿联系认回影片侧佐证).
+
+    - 联系够: 照用; 列着 X 的页面 (列不列展示名都一样), 影片侧候选 (``FilmRefs.cast_candidates``) 也作数:
       X 是她的名字已另有依据, 不是循环自证.
     - 联系不够且有反证 (``_counter_evidence``): 主名 / 现名是 X 的页面不用, X 不写进别名、不作影片侧佐证; 主名是展示名、只在别名里
       列着 X 的页面照用. 人工确认过的页面不动. 这一条先于「单凭年份差不否定有全名互证的页」(用户 12-22).
@@ -417,21 +419,31 @@ def _apply_name_links(
     by_site = {s: refs if isinstance(refs, FilmRefs) else refs.get(s, FilmRefs()) for s in present}
     every = list(by_site.values())
     names = {key: n for keys in pages.values() for key, n in keys.items() if key != display}
+    need = (rules or IdentityRules()).name_link_min
+    unmatched = {  # 不看影片侧佐证: 佐证正是名字联系要给的
+        site
+        for site, meta in present.items()
+        if assess_film_overlap(meta, dataclasses.replace(by_site[site], cast_hits=()), rules).detail.get(ZERO_OVERLAP)
+    }
     links: dict[str, int] = {}
     for key in names:
         groups = {
             source_group(site)
             for site, keys in listing.items()
-            if key in keys and site not in PASSIVE_SITES and site not in NAME_KEYED_SITES
+            if key in keys and site not in PASSIVE_SITES and site not in NAME_KEYED_SITES and site not in unmatched
         }
         official = any(key in r.official_names for r in every)
         alternating = any(key in dict(r.cast_hits) for r in every)
         links[key] = len(groups) + official + alternating
-    linked = {key for key, count in links.items() if count >= MIN_NAME_LINKS}
+    linked = (
+        set()
+        if is_generic_name(display_name)
+        else {key for key, count in links.items() if count >= need and not is_generic_name(names[key])}
+    )
     doubted = {
         key
         for key, count in links.items()
-        if count < MIN_NAME_LINKS
+        if count < need
         and _long_alias(names[key])
         and not is_generic_name(names[key])
         and _counter_evidence(key, every)
@@ -442,12 +454,13 @@ def _apply_name_links(
     rejected: dict[str, str] = {}
     for site, own in by_site.items():
         hits = {k: v for k, v in own.cast_hits if k not in doubted}
-        hits |= {k: v for k, v in own.cast_candidates if k in linked and k in pages.get(site, ())}
+        if site not in unmatched:
+            hits |= {k: v for k, v in own.cast_candidates if k in linked and k in pages.get(site, ())}
         out[site] = dataclasses.replace(own, cast_hits=tuple(sorted(hits.items())))
         meta = present[site]
         headline = {identity_key(n) for n in (meta.name, meta.current_name) if n}
         # (fork) 页面同时列着展示名, 它的主名与展示名联系够、没被并列成两个人, 又写在本片网上名单里: 这部片算本页的作品佐证
-        if site in listing:
+        if site in listing and site not in unmatched:
             proven = {key for key in headline & linked if not any(key in r.together_names for r in every)}
             hits |= {k: v for k, v in own.cast_listed if k in proven}
             out[site] = dataclasses.replace(own, cast_hits=tuple(sorted(hits.items())))
@@ -1550,7 +1563,7 @@ def resolve_site_results(
     rules = rules or IdentityRules()
     female_only = rules.female_only_sites
     present = {site: meta for site, meta in results.items() if meta is not None}
-    links = _apply_name_links(present, refs, display_name, adopted_sites)  # (fork)
+    links = _apply_name_links(present, refs, display_name, adopted_sites, rules)  # (fork)
     refs = links.refs
     for site, meta in present.items():
         site_refs = refs if isinstance(refs, FilmRefs) else refs.get(site, FilmRefs())
@@ -1965,7 +1978,7 @@ def _shared_alias_page(
     display_keys: set[str],
 ) -> tuple[str, str] | None:
     """(fork) ``site`` 页的别名里有本人名 (全名), 又和另一个独立来源组的核对通过页面另有一个共同的全名 (不是本人名): 返回 (那一站, 名字).
-    ``site`` 有作品反证的不算. 主名是通用名 (罗马字等) 的不算: 认不出是她的哪个名字 (stashdb 这类罗马字页数值常不准)."""
+    ``site`` 有作品反证, 或作品表与库里影片零重合 (``ZERO_OVERLAP``; 另有已采用页面时作品对不上不采用) 的不算. 主名是通用名 (罗马字等) 的不算: 认不出是她的哪个名字 (stashdb 这类罗马字页数值常不准)."""
 
     def full_names(names: Sequence[str | None]) -> dict[str, str]:
         return {identity_key(n): n for n in names if n and not (is_weak_name(n) or is_generic_name(n))}
@@ -1974,7 +1987,8 @@ def _shared_alias_page(
     own = full_names((meta.name, meta.current_name, *meta.aliases))
     if not meta.name or is_generic_name(meta.name):
         return None
-    if res.assessments[site].counter or not full_names(meta.aliases).keys() & display_keys:
+    mine = res.assessments[site]
+    if mine.counter or mine.detail.get(ZERO_OVERLAP) or not full_names(meta.aliases).keys() & display_keys:
         return None
     for other, page in sorted(usable.items()):
         if other == site or evidence.get(other) is not Evidence.CONFIRMED or source_group(other) == source_group(site):

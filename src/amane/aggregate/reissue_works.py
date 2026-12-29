@@ -6,8 +6,8 @@
 - a: avbase 收录关系: 被严格更早的作品收录, 或收录了比自己早 ``REISSUE_DAYS`` 天以上的作品. 被收录 / 收录的作品的日期依次用:
   关系条目自带 -> 索引里的发行日期 -> 分段作品的母作品 (作品号后多两位数字或一个字母). 同一天的收录关系记「查不到」.
 - b: 仍查不到时按同一番号前缀、相同位数的编号推断先后 (编号小的不晚于编号大的); 两侧相邻的日期对不上时取较晚的那个当上限.
-- c: 仍「查不到」时, 同前缀里查得明的收录关系 ``CUT_RATIO`` 以上是切自旧作 (至少 ``CUT_SAMPLES`` 例), 按再版算.
-- d: 同前缀里上面认出的再版占 ``PREFIX_SHARE`` 以上 (认出的至少 ``PREFIX_REISSUES`` 部), 这个前缀其余作品也不作依据.
+- c: 仍「查不到」时, 同前缀里查得明的收录关系 ``actor_scraping.recut_prefix_ratio`` 以上是切自旧作 (至少 ``recut_prefix_min_samples`` 例), 按再版算.
+- d: 同前缀里上面认出的再版占 ``reissue_prefix_ratio`` 以上 (认出的至少 ``reissue_prefix_min_works`` 部), 这个前缀其余作品也不作依据.
 - f: 来源写了母片 (``parents``), 母片的日期各处都查不到、也不在任何已收的作品表里: 按切自母片算. 比它晚的合集收了它并署着她时会列在她的演员页上,
   这样的母片只能是更早的. 母片的发售日先按范围夹一次 (``_source_range``: 资料页作品表写着的本号日期, 否则同前缀两侧已知日期的
   编号): 两侧都晚于子片的不算母片, 范围早于子片、夹在两边或两侧对不上的照上面的推断. 除外 (分不出哪边是母片): 母片前缀查得明的关系里比子片晚的居多 (合集前缀); 两个前缀互有收录 (母片前缀的作品
@@ -35,13 +35,10 @@ from ..crawlers.actor.avbase_credits import REISSUE_DAYS, WorkRecord
 from ..crawlers.editions import has_reissue_mark
 from ..crawlers.parsing import fold_number
 from ..utils.film_page_date import same_title
+from .tunables import actor_settings
 
-__all__ = ["CUT_RATIO", "CUT_SAMPLES", "PREFIX_REISSUES", "PREFIX_SHARE", "WorkIndex", "WorkRecord"]
+__all__ = ["WorkIndex", "WorkRecord"]
 
-CUT_RATIO = 0.9
-CUT_SAMPLES = 5
-PREFIX_SHARE = 0.5
-PREFIX_REISSUES = 10
 
 _SERIES = re.compile(r"^(?P<prefix>.+?)-(?P<digits>\d+)$")
 _DIGEST_MARK = re.compile(r"ダイジェスト|総集編|総集篇|傑作選|名場面")
@@ -196,8 +193,17 @@ class WorkIndex:
             reissued[prefix] += verdict is True
             if (entry.record.parents or entry.record.children) and verdict is not None:
                 related[prefix].append(verdict)
-        self._cut = {p for p, v in related.items() if len(v) >= CUT_SAMPLES and sum(v) >= CUT_RATIO * len(v)}
-        self._reissue_prefix = {p for p, n in reissued.items() if n >= PREFIX_REISSUES and n >= PREFIX_SHARE * total[p]}
+        cfg = actor_settings()
+        self._cut = {
+            p
+            for p, v in related.items()
+            if len(v) >= cfg.recut_prefix_min_samples and sum(v) >= cfg.recut_prefix_ratio * len(v)
+        }
+        self._reissue_prefix = {
+            p
+            for p, n in reissued.items()
+            if n >= cfg.reissue_prefix_min_works and n >= cfg.reissue_prefix_ratio * total[p]
+        }
         compiling = self._compiling_prefixes()
         listed = {
             (child[0], parent[0])
