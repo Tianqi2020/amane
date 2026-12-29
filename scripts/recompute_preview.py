@@ -276,8 +276,8 @@ def _prepare_child(job: Mapping[str, Any]) -> None:
     if not Path(amane.__file__).resolve().is_relative_to(Path(job["src"]).resolve()):
         raise RuntimeError(f"导入的不是指定的代码: {amane.__file__}")
     config = Path(job["config"])
-    manager.ColdSettings.config_path = property(lambda self: config)  # type: ignore[method-assign, assignment]
-    manager.ConfigManager._write_toml = staticmethod(lambda path, data: None)  # type: ignore[method-assign]
+    manager.ColdSettings.config_path = property(lambda self: config)  # ty: ignore[invalid-assignment]
+    manager.ConfigManager._write_toml = staticmethod(lambda path, data: None)  # ty: ignore[invalid-assignment]
     manager.ConfigManager._persist = lambda self, hot: None  # type: ignore[method-assign]
     me = psutil.Process()
     me.nice(psutil.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 10)
@@ -332,9 +332,9 @@ async def _child(job: Mapping[str, Any]) -> Any:
 
         return engine
 
-    recompute_worker.build_handlers = keep_handlers
-    recompute_worker._read_only_engine = writable_engine
-    recompute_worker.LineageStore = lambda path, read_only=False: LineageStore(path)  # type: ignore[assignment, misc]
+    recompute_worker.build_handlers = keep_handlers  # ty: ignore[invalid-assignment]
+    recompute_worker._read_only_engine = writable_engine  # ty: ignore[invalid-assignment]
+    recompute_worker.LineageStore = lambda path, read_only=False: LineageStore(path)  # ty: ignore[invalid-assignment]
     async with recompute_worker.worker_runtime(Path(job["data_dir"])) as runtime:
         lineage = lineage_runtime.get_store()
         assert lineage is not None
@@ -434,7 +434,7 @@ async def _movies(job: Mapping[str, Any], runtime: Any, lineage: Any) -> dict[st
         }
         return result
 
-    store_api.compare = watch
+    store_api.compare = watch  # ty: ignore[invalid-assignment]
     ids = job["ids"]
     payload = RecomputePayload(
         scope="metadata_ids" if job["narrowed"] else "all",
