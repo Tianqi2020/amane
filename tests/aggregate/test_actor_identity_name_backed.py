@@ -238,3 +238,18 @@ def test_conflict_thresholds_are_configurable() -> None:
     )
     assert body_contradiction("xslist", pages["xslist"], pages, IdentityRules())
     assert not body_contradiction("xslist", pages["xslist"], pages, loose)
+
+
+def test_a_body_held_page_is_still_closed_when_its_films_rule_her_out() -> None:
+    results = _short(birthday="1993-02-15")
+    page = results["xslist"]
+    assert page is not None
+    results["xslist"] = page.model_copy(
+        update={"film_numbers": [f"OTH-{i:03d}" for i in range(1, 9)], "films_complete": True}
+    )
+    minnano = results["minnano"]
+    assert minnano is not None
+    results["minnano"] = minnano.model_copy(update={"film_numbers": ["LIB-001", "LIB-002", "LIB-003"]})
+    res = _resolve(results, "はな")
+    assert res.status["xslist"] is SiteStatus.HELD
+    assert "xslist" in res.closures

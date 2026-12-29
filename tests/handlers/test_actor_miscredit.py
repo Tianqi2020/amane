@@ -7,7 +7,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from amane.aggregate.actor_identity import FilmRefs, SiteStatus, identity_key, resolve_site_results
+from amane.aggregate.actor_identity import (
+    FilmRefs,
+    PageClaim,
+    SiteStatus,
+    build_film_refs,
+    identity_key,
+    resolve_site_results,
+)
 from amane.config import ActorScrapingConfig, HotSettings
 from amane.crawlers.actor import ActorFetcher, ActorMetadata
 from amane.db.models import FacetDedupSource, FacetDedupStatus, FacetKind
@@ -476,3 +483,39 @@ async def test_a_page_both_hold_is_no_evidence_and_waits_for_the_pending_merge(r
     # 页面主名是另一位采用页写着的名字: 本演员先不用, 另一位照用
     assert await blocked_by_rival(repo, hers, other.id, "javdb", shared)
     assert not await blocked_by_rival(repo, other, hers.id, "javdb", shared)
+
+
+@pytest.mark.asyncio
+async def test_a_shared_page_belongs_to_the_side_named_by_its_aliases(repo: Repository) -> None:
+    """页面主名 (汉字写法) 两边都对不上时, 按页面别名里的非通用名认."""
+    hers, other = await _borrowed_setup(repo, {"javlibrary": [_HERS]})
+    shared = _page("架空別名", aliases=(_THEIRS,), ident="mixed")
+    theirs = {**_own_pages(_OTHER, "b", ("ZZT-002",)), "avbase": _page(_THEIRS, ident="b-avbase"), "javdb": shared}
+    await _pages_of(repo, other, theirs)
+    hers = await _pages_of(repo, hers, {**_own_pages(_HERS, "a", ("ZZT-001",)), "javdb": shared})
+    other = await _actor(repo, _OTHER)
+    assert hers.id is not None and other.id is not None
+    draft = FacetGroupDraft(
+        kind=FacetKind.ACTOR,
+        names=[_HERS, _OTHER],
+        suggested_canonical=_HERS,
+        reason="x",
+        source=FacetDedupSource.SITE_ID,
+    )
+    assert await repo.add_pending_facet_dedup(draft) is not None
+    assert await blocked_by_rival(repo, hers, other.id, "javdb", shared)
+    assert not await blocked_by_rival(repo, other, hers.id, "javdb", shared)
+
+
+def test_a_blocked_shared_page_confirms_nothing_and_proposes_the_merge() -> None:
+    films = tuple(f"ZZT-0{i:02d}" for i in range(1, 9))
+    pages: dict[str, ActorMetadata | None] = {
+        "javdb": _page(_THEIRS, aliases=(_HERS,), films=films, ident="mixed"),
+        "avwiki_perfect": _page(_HERS, films=films[1:], ident="a-avwiki"),
+    }
+    refs = build_film_refs([("ZZT-001", ["t"], "2020-01-01")])
+    claims = {"javdb": [PageClaim(7, _THEIRS, True, blocks=True)]}
+    res = resolve_site_results(pages, refs, display_name=_HERS, order=("javdb", "avwiki_perfect"), page_claims=claims)
+    assert res.status["javdb"] is SiteStatus.HELD
+    assert res.assessments["avwiki_perfect"].detail.get("cross_site_with") is None
+    assert [(site, claim.actor_id) for site, claim in res.same_person_claims] == [("javdb", 7)]

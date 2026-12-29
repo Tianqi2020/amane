@@ -156,9 +156,10 @@ def _snapshots(actor: Actor) -> dict[str, ActorMetadata]:
 
 
 async def blocked_by_rival(repo: Repository, actor: Actor, rival_id: int, site: str, meta: ActorMetadata) -> bool:
-    """两人都收着这一页、而两人的合并审核还没结: 页面主名只是对方的名字时返回 ``True`` (本演员这一页先不用, 等审核结案).
+    """两人都收着这一页、而两人的合并审核还没结: 页面写的只是对方的名字时返回 ``True`` (本演员这一页先不用, 等审核结案).
 
-    名字只认展示名和各自独有的采用页上写的 (共有的这一页不能证明自己是谁的); 两边都没有时, 看页面列着谁的完整展示名."""
+    名字只认展示名和各自独有的采用页上写的 (共有的这一页不能证明自己是谁的). 先比页面主名; 两边都对不上再加上页面别名里
+    的非通用名 (汉字与假名写法不做读音等同); 还都对不上时, 看页面列着谁的完整展示名."""
     rival = await repo.get_actor(rival_id)
     if rival is None:
         return False
@@ -168,19 +169,25 @@ async def blocked_by_rival(repo: Repository, actor: Actor, rival_id: int, site: 
     if not any({actor.name, rival.name} <= set(row.names) for row in rows):
         return False
     main = _main_keys(meta)
+    listed = main | {
+        key for n in meta.aliases if not (is_weak_name(n) or is_generic_name(n)) and (key := identity_key(n))
+    }
 
-    async def owns(who: Actor, other: Actor) -> bool:
+    async def names_of(who: Actor, other: Actor) -> set[str]:
         theirs = _snapshots(other)
         keys = {identity_key(who.name)}
         for name, (page, _) in (await accepted_pages(repo, who)).items():
             if not _same_page(name, page, theirs.get(name)) and not (name == site and _same_page(name, page, meta)):
                 keys |= _page_keys(page)
-        return bool(main & keys)
+        return keys
 
     def listed_in_full(who: Actor) -> bool:
         return not (is_weak_name(who.name) or is_generic_name(who.name)) and identity_key(who.name) in _page_keys(meta)
 
-    mine, hers = await owns(actor, rival), await owns(rival, actor)
+    own, theirs = await names_of(actor, rival), await names_of(rival, actor)
+    mine, hers = bool(main & own), bool(main & theirs)
+    if not mine and not hers:
+        mine, hers = bool(listed & own), bool(listed & theirs)
     if not mine and not hers:
         mine, hers = listed_in_full(actor), listed_in_full(rival)
     return hers and not mine

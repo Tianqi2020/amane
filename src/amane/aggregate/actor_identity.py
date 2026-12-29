@@ -106,6 +106,7 @@ __all__ = [
     "NUMERIC_TOLERANCE",
     "OFFICIAL_RANK_MAX",
     "PAGE_MIXED",
+    "RIVAL_PAGE",
     "SINGLE_SOURCE_REVIEW_FIELDS",
     "THIN_ZERO_OVERLAP",
     "TIEBREAK_FIELDS",
@@ -1299,6 +1300,8 @@ FILL_ONLY = "fill_only"
 """(fork) 身份记录 detail 的键: 生日作证认回来的页面 (``_birthday_backed_by``): 只填空; 定艺名时能作「也记着这个名字」的依据, 不算主名的一票."""
 BODY_HELD = "body_held"
 """(fork) 身份记录 detail 的键: 短名零重合页因一项身体冲突转待审; 这一行要留给人看, 程序不结案."""
+RIVAL_PAGE = "rival_page"
+"""(fork) 身份记录 detail 的键: 合并审核未结的两人共有页, 判给对方 (本演员的网址、这一页带来的头像一并撤)."""
 CHECKED_ID_KEYS: tuple[str, ...] = ("minnano", "wikidata", "imdb")
 """(fork) 罗马字主名页拿来对照她已采用页的编号: 一致算依据, 不一致算反证. twitter / instagram 一人常有几个号, 不在内."""
 NAME_BACKED = "name_backed"
@@ -1347,14 +1350,6 @@ def _apply_page_claims(
         rivals = [(o.confirmed, bool(page_key) and identity_key(o.name) == page_key) for o in others]
         mine = (evidence[site] is Evidence.CONFIRMED, named)  # 别的认领者看到的本演员: 只认展示名
         former = page_key in proven_keys and not any(theirs for _, theirs in rivals)
-        if blocking := [o.name for o in others if o.blocks]:
-            res.status[site] = SiteStatus.HELD
-            res.reasons[site] = (
-                f"同一外部页库里的 {'、'.join(blocking)} 也收着, 页面主名是她的名字, 两人的合并审核未结: 等审核结案"
-            )
-            res.assessments[site] = dataclasses.replace(res.assessments[site], detail={**detail, CLAIM_HELD: True})
-            held.add(site)
-            continue
         if former or _keeps_page(mine, rivals):
             if any(_keeps_page(rival, [mine, *rivals[:i], *rivals[i + 1 :]]) for i, rival in enumerate(rivals)):
                 detail[SHARED_PAGE] = True
@@ -1620,10 +1615,28 @@ def resolve_site_results(
         res.assessments[site] = Assessment(
             Evidence.NONE, listed=a.listed, reason=a.reason, detail={**detail, "doubted_name": name}
         )
+    rival_pages = {  # (fork) 合并审核未结、判给对方的共有页: 同样要在认名字、当锚、跨站放行之前去掉
+        site: others
+        for site, others in (page_claims or {}).items()
+        if site in present and site not in adopted_sites and site not in borrowed and any(o.blocks for o in others)
+    }
+    for site, others in rival_pages.items():
+        a = res.assessments[site]
+        detail = {
+            k: v for k, v in a.detail.items() if k not in ("cast_name", "cast_matched_numbers", "matched_numbers")
+        }
+        res.assessments[site] = Assessment(
+            Evidence.NONE,
+            listed=a.listed,
+            reason=a.reason,
+            detail={**detail, "page_claims": sorted(o.actor_id for o in others), CLAIM_HELD: True, RIVAL_PAGE: True},
+        )
     _mark_predebut_pages(res, present, display_name)
     res.verified_names = _verify_by_direct_pages(res, present, refs, display_name, rules)
     display_keys = {key for key in (identity_key(display_name),) if key} if display_name else set()
-    _release_by_cross_site_numbers(present, res.assessments, display_keys)
+    _release_by_cross_site_numbers(
+        {s: m for s, m in present.items() if s not in rival_pages}, res.assessments, display_keys
+    )
     from .actor_unverified import apply_chain, settle_unadopted  # (fork) 该模块反过来用本模块
 
     apply_chain(res, present, refs, display_name, compilations, placeholders)  # (fork) 经她核对通过的页面能证明是她的
@@ -1641,6 +1654,17 @@ def resolve_site_results(
         res.reasons[site] = (
             f"页面主名「{present[site].name}」是库里「{other}」的名字, 写本人展示名的来源比写它的多: 这一页是那一位的, 不用"
         )
+    listed_too = [  # (fork) 判给那一位的页面也列着本演员的展示名: 两人可能是同一人, 只提审不合并
+        (site, PageClaim(0, other, False))
+        for site, other in borrowed.items()
+        if display_keys & _identity_keys(present[site])
+    ]
+    for site, others in rival_pages.items():
+        names = "、".join(sorted({o.name for o in others if o.blocks}))
+        res.status[site] = SiteStatus.HELD
+        res.reasons[site] = f"同一外部页库里的 {names} 也收着, 页面列的是她的名字, 两人的合并审核未结: 等审核结案"
+        if display_keys & _identity_keys(present[site]):
+            listed_too.extend((site, o) for o in others if o.blocks)
     for site, name in links.rejected.items():  # (fork)
         res.status[site] = SiteStatus.UNUSED
         res.reasons[site] = (
@@ -1676,6 +1700,8 @@ def resolve_site_results(
                 mixed_held.add(site)
     proven_keys = {identity_key(n) for n in res.verified_names}
     claim_held = _apply_page_claims(res, present, evidence, display_keys, page_claims or {}, proven_keys)
+    claim_held |= set(rival_pages)
+    res.same_person_claims = (*res.same_person_claims, *listed_too)
     if external_female is not None:
         res.female_evidence, res.gender_basis = external_female
     for site in blind_sites:

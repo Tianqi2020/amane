@@ -261,6 +261,15 @@ def not_adopted(
     return NO_EVIDENCE, f"没有证据能证明是她, 不采用. {why}"
 
 
+def rules_out(meta: ActorMetadata, verified: Mapping[str, ActorMetadata], refs: FilmRefs) -> bool:
+    """页面作品表盖得住她的出道时间, 和库里及核对通过页面的作品一部都不同 (``not_adopted`` 的这一条依据)."""
+    theirs = set(refs.numbers)
+    for page in verified.values():
+        theirs |= {fold_number(n) for n in page.film_numbers if n}
+    numbers = {fold_number(n) for n in meta.film_numbers if n}
+    return not numbers & theirs and comparable_films(meta, verified, refs) >= MIN_COMPARABLE
+
+
 def evidence_digest(meta: ActorMetadata, verified: Mapping[str, ActorMetadata], refs: FilmRefs) -> str:
     """结案时依据的指纹: 页面快照与作品表、核对通过页面的作品表、库里影片. 任一变了, 结案行按新的结论改写."""
     payload = [
@@ -397,9 +406,11 @@ def settle_unadopted(
     for site in sorted(sites):
         meta = present.get(site)
         detail = res.assessments[site].detail if site in res.assessments else {}
-        if meta is None or detail.get("chain_weak") or detail.get(PAGE_MIXED) or detail.get(BODY_HELD):
+        if meta is None or detail.get("chain_weak") or detail.get(PAGE_MIXED):
             continue  # 作品有重合但不够认定、或混了别人作品的页面: 留给人看
         site_refs = refs if isinstance(refs, FilmRefs) else refs.get(site, FilmRefs())
         others = {s: m for s, m in verified.items() if s != site}
+        if detail.get(BODY_HELD) and not rules_out(meta, others, site_refs):
+            continue  # 身体冲突转待审的页: 作品表排除不了她的才留给人看
         resolution, reason = not_adopted(meta, others, site_refs, res.reasons.get(site, ""))
         res.closures[site] = (resolution, reason, evidence_digest(meta, others, site_refs))

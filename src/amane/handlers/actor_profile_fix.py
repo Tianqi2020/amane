@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from ..aggregate.actor_basis import basis_key
 from ..aggregate.actor_conflict_settle import user_decided
 from ..aggregate.actor_dup import normalize_id
-from ..aggregate.actor_identity import PAGE_ID_OWNER, Evidence, Resolution, SiteStatus
+from ..aggregate.actor_identity import PAGE_ID_OWNER, RIVAL_PAGE, Evidence, Resolution, SiteStatus
 from ..aggregate.actor_profile_fix import PROFILE_KEYS, unfit_value
 from ..aggregate.page_claims import identity_ids, identity_key_of
 from ..crawlers.actor import ActorMetadata
@@ -106,6 +106,30 @@ async def fix_profile(
 
     rejected = {site for site, status in resolution.status.items() if status in _REJECTED}
     accepted = [results.get(site) for site, status in resolution.status.items() if status is SiteStatus.ACCEPTED]
+    # (fork) 合并审核未结、判给对方的共有页: 网址与只出自它的头像也撤
+    disputed = {site for site, a in resolution.assessments.items() if a.detail.get(RIVAL_PAGE)}
+    rejected |= disputed
+    theirs = {u for s in disputed if (page := results.get(s)) is not None for u in page.image_urls}
+    theirs -= {u for meta in accepted if meta is not None for u in meta.image_urls}
+    if (
+        theirs & set(merged.image_urls)
+        and ActorField.IMAGE_URLS not in locked
+        and list(actor.image_urls or []) not in restored.fields.get("image_urls", [])
+    ):
+        kept_images = [u for u in merged.image_urls if u not in theirs]
+        update["image_urls"] = kept_images
+        if actor.id is not None and theirs & set(actor.image_urls or []):
+            drafts.append(
+                ActorCorrectionDraft(
+                    kind="field",
+                    actor_id=actor.id,
+                    target="image_urls",
+                    new_value=kept_images,
+                    reason="合并审核未结的共有页判给另一位: 这一页的头像撤下",
+                    evidence={},
+                    sync_source=False,
+                )
+            )
     urls = dict(merged.source_urls)
     for site, url in merged.source_urls.items():
         if site in rejected and (site, url) not in restored.source_urls:
