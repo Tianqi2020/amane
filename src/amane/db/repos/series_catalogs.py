@@ -2,6 +2,7 @@
 
 import asyncio
 import heapq
+import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -342,6 +343,20 @@ class UnresolvedSeries:
 def _shrunk(before: int, kept: int) -> bool:
     """(fork) 这次一览里原有作品不到一半 (且少了不止一部)."""
     return before - kept >= 2 and kept * 2 < before
+
+
+_COVER_FOLDER = re.compile(r"/mono/movie/adult/([a-z0-9_]+)/", re.IGNORECASE)
+
+
+def _cover_folder_cid(cover_url: str, listed: str) -> str | None:
+    """(fork) 封面文件夹名里的 DVD 商品编号: 与清单编号 ``listed`` 不同、数字相同、不是租赁编号时返回它 (小写)."""
+    if (found := _COVER_FOLDER.search(cover_url)) is None:
+        return None
+    folder = found[1].lower()
+    parts, other = parse_cid(folder), parse_cid(listed)
+    if folder == listed or parts is None or other is None or parts.digits != other.digits or parts.suffix.endswith("r"):
+        return None
+    return folder
 
 
 def _listings(row: SeriesCatalogWork) -> dict[str, bool]:
@@ -1203,10 +1218,19 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
         """(fork) 系列清单里有上述 DVD 商品编号的番号 (规则登记挑要重刮的片用)."""
         return set(await self._catalog_mono())
 
-    async def _catalog_mono(self, number: str | None = None) -> dict[str, list[str]]:
+    async def catalog_mono_cover_numbers(self) -> set[str]:
+        """(fork) 封面文件夹里的编号与清单商品编号不同的番号 (规则登记挑要补取的片用)."""
+        covers: set[str] = set()
+        await self._catalog_mono(covers=covers)
+        return covers
+
+    async def _catalog_mono(self, number: str | None = None, *, covers: set[str] | None = None) -> dict[str, list[str]]:
         """番号 → DVD 商品编号 (小写). 只认本体 (``ORIGINAL``) 行; 版本 / 合集等行不用. 是不是 DVD 商品看封面地址
         (``/mono/movie/adult/``: 配信柜台的行给的是配信编号, 租赁 DVD 的封面不带 ``adult``), 后缀以 ``r`` 结尾的 (租赁编号) 也不认:
-        有的行封面是出售版的、编号却是租赁的 (``164sbnr054r``)."""
+        有的行封面是出售版的、编号却是租赁的 (``164sbnr054r``).
+
+        封面文件夹名 (``/mono/movie/adult/<编号>/``) 与清单编号不同时它排在前面 (BAZX-238 清单给 ``bazx238``, 文件夹是 ``bazx238so``,
+        前者的详情页 404); 只认数字相同、不以 ``r`` 结尾的. ``covers`` 给出时收有这种编号的番号."""
         async with self._session() as session:
             stmt = select(SeriesCatalogWork).where(col(SeriesCatalogWork.kind) == SeriesWorkKind.ORIGINAL)
             if number is not None:
@@ -1221,8 +1245,13 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 and not ((parts := parse_cid(row.content_id)) is not None and parts.suffix.endswith("r"))
             ):
                 cids = found.setdefault(row.number.upper(), [])
-                if row.content_id.lower() not in cids:
-                    cids.append(row.content_id.lower())
+                listed = row.content_id.lower()
+                folder = _cover_folder_cid(row.cover_url or "", listed)
+                if folder is not None and covers is not None:
+                    covers.add(row.number.upper())
+                for cid in (folder, listed):
+                    if cid is not None and cid not in cids:
+                        cids.append(cid)
         return found
 
     async def save_series_work_traits(self, updates: Sequence[WorkTraitsUpdate]) -> None:

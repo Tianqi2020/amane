@@ -169,9 +169,11 @@ from .identity import (
     NO_POSITIVE_CONFLICT_BASIS,  # (fork)
     NO_POSITIVE_DIMENSION,
     OVERRIDE_DECISIONS,
+    PREFIX_MAKER_BASIS,
     RESCUE_UNVERIFIED_DIMENSION,
     USER_WITNESS_BASIS,
     WITNESS_BASIS,
+    WITNESS_SITE,
     DurationRelation,
     FileWitness,
     Relation,
@@ -213,7 +215,7 @@ from .on_demand_gate import (  # (fork) 按需站请求闸门
     provisional_rescue_fill,
 )
 from .pinned import fetch_pinned, pinned_cache_plan, pinned_url, protect_pinned  # (fork)
-from .reconcile import NFO_NEVER_FIELDS, NFO_ONLINE_EMPTY_FIELDS
+from .reconcile import NFO_NEVER_FIELDS, NFO_ONLINE_EMPTY_FIELDS, base_site
 from .reference_cast import unbacked_reference_names  # (fork)
 from .release_dates import REVIEW_GAP_DAYS, DateSource, ReleaseReview, pick_dates
 from .release_dates import source_of as date_source_of
@@ -4193,6 +4195,52 @@ def _rescue_conflict_marked(snapshot: Mapping[str, Any]) -> bool:
 _RESCUE_MARK_REASONS = frozenset({str(RescueReason.UNSURE), str(RescueReason.NO_REFERENCE)})
 
 
+#: (fork) 由站与站之间两两比出「不同片」得出的标记依据 (没写 = 普通核对). 别的依据 (用户手改、旧 NFO 证人、文件片长、错片组、没有正面一致等)
+#: 光凭两两比对复算不出, 一律照旧算数.
+_PAIRWISE_BASES = frozenset({None, "", "confirmed_anchor", "duration_closer", "group_majority", PREFIX_MAKER_BASIS})
+
+
+def void_rule_marks(raw: Mapping[str, Any]) -> frozenset[str]:
+    """(fork) ``raw`` 里被规则改动作废的主站排除 / 搁置标记 (返回快照键): 当初因与 ``conflicts_with`` 各站判为不同片而打, 按现行
+    ``compare_views`` 用库里的快照 (去掉标记) 重比, 一个都不再判为不同片.
+
+    兜底站与兜底核对打的 (``rescue_*``)、大模型缩窄的、``_PAIRWISE_BASES`` 之外依据的、冲突对象里有旧 NFO 证人的标记不算; 冲突对象的快照缺一个就比不了, 照旧算数."""
+    candidates: dict[str, list[str]] = {}
+    for key, snap in raw.items():
+        mark = snap.get(IDENTITY_MARK) if isinstance(snap, Mapping) else None
+        if not isinstance(mark, Mapping) or mark.get("state") not in ("excluded", "held"):
+            continue
+        conflicts = mark.get("conflicts_with")
+        if (
+            isinstance(conflicts, list)
+            and conflicts
+            and WITNESS_SITE not in conflicts
+            and base_site(key) not in RESCUE_SOURCE_IDS
+            and mark.get("basis") in _PAIRWISE_BASES
+            and mark.get("reason") != NARROWED_REASON
+            and mark.get("reason") not in {str(reason) for reason in RescueReason}
+        ):
+            candidates[key] = conflicts
+    if not candidates:
+        return frozenset()
+    items: list[tuple[str, MediaMetadata | None]] = []
+    for key, snap in raw.items():
+        if not isinstance(snap, Mapping):
+            continue
+        try:
+            meta = MediaMetadata(**{k: v for k, v in snap.items() if k != IDENTITY_MARK})
+        except TypeError, ValueError:
+            continue
+        items.append((base_site(key), _normalize_source_text(meta, key)))
+    views = {view.site: view for view in build_views(items)}
+    return frozenset(
+        key
+        for key, conflicts in candidates.items()
+        if (mine := views.get(base_site(key))) is not None
+        and all(o in views and compare_views(views[o], mine).relation is not Relation.DIFFERENT for o in conflicts)
+    )
+
+
 def _nfo_witness_marked(snapshot: Mapping[str, Any]) -> bool:
     """(fork) 排除 / 搁置标记是以前用旧 NFO 当证人判出来的 (``is_nfo_witness_mark``, 已作废)."""
     mark = snapshot.get(IDENTITY_MARK)
@@ -4424,6 +4472,7 @@ async def _fetch_one(
 
     captured: list[CapturedPage] = []
     searched: list[CapturedPage] = []
+    notes: list[str] = []  # (fork) 来源对这次取回的备注
     started_at = time.monotonic()
     clear_exit()  # (fork) 之后 ``last_exit`` 只认这次取回发出的请求
 
@@ -4439,6 +4488,7 @@ async def _fetch_one(
                     pages=[*searched, *captured] if outcome == "miss" else list(captured),
                     duration_ms=round((time.monotonic() - started_at) * 1000),
                     http_status=http_status,
+                    note="; ".join(notes) or None,  # (fork)
                     exit=last_exit(),  # (fork)
                 )
             )
@@ -4465,6 +4515,7 @@ async def _fetch_one(
                 finally:
                     captured.extend(collector.pages)
                     searched.extend(collector.search.pages)
+                    notes.extend(collector.notes)  # (fork)
         except SourceError as exc:
             if failures is not None:
                 failures[node.cache_key] = exc.reason

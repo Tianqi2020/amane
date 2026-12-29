@@ -13,12 +13,13 @@ from parsel import Selector
 
 from amane.config import SiteConfig
 from amane.crawlers.editions import EditionKind, EditionProduct
-from amane.crawlers.http import HttpClient, RequestError
+from amane.crawlers.http import HttpClient, RequestError, collect_details
 from amane.crawlers.models import FileDuration, MediaMetadata, SearchHint, SearchQuery
 from amane.crawlers.same_number import undecided_scope
 from amane.crawlers.sites import dmm_api, dmm_editions
 from amane.crawlers.sites.dmm import DmmCrawler, _dmm_release_date, _extrafanart_urls, _mono_url, _strip_cid_prefix
 from amane.crawlers.sites.dmm_cdn import image_candidates, poster_candidates
+from amane.net.errors import FailureKind, RequestFailure
 
 
 @pytest.mark.parametrize(
@@ -1754,6 +1755,43 @@ async def test_search_miss_probes_are_limited_by_the_site_setting(probes: int | 
     crawler = DmmCrawler(client, config, catalog_mono_cids=AsyncMock(return_value=cids))
     assert await crawler.fetch(SearchQuery("START-331")) is None
     assert _mono_page_requests(client) == [_mono_url(cid) for cid in cids[:tried]]
+
+
+@pytest.mark.asyncio
+async def test_direct_dvd_page_probes_are_recorded() -> None:
+    client = _listed_client()
+
+    async def get_html(url: str, **_: object) -> str:
+        if "/search/" in url:
+            return "<html>検索結果なし</html>"
+        raise RequestError(url, RequestFailure(kind=FailureKind.HTTP_STATUS, status=404, message="HTTP 404"))
+
+    client.get_html.side_effect = get_html
+    crawler = DmmCrawler(client, catalog_mono_cids=AsyncMock(return_value=["1zzz001"]))
+    with collect_details() as collector:
+        assert await crawler.fetch(SearchQuery("START-331")) is None
+    assert [(page.url, page.http_status, page.body) for page in collector.pages] == [(_mono_url("1zzz001"), 404, b"")]
+    assert collector.notes == ["按编号直接开通販页 cid=1zzz001: HTTP 404"]
+
+
+@pytest.mark.asyncio
+async def test_successful_direct_dvd_page_keeps_the_search_pages() -> None:
+    client = _listed_client()
+    crawler = DmmCrawler(client, catalog_mono_cids=AsyncMock(return_value=["1start331"]))
+    with collect_details() as collector:
+        collector.search(
+            method="GET",
+            url="https://www.dmm.co.jp/search/",
+            final_url=None,
+            http_status=200,
+            content_type="text/html",
+            body=b"<html></html>",
+            rendered=False,
+        )
+        assert await crawler.fetch(SearchQuery("START-331")) is not None
+    assert [page.url for page in collector.pages] == ["https://www.dmm.co.jp/search/"]
+    assert collector.search.pages == []
+    assert collector.notes == ["按编号直接开通販页 cid=1start331: 取到"]
 
 
 @pytest.mark.asyncio

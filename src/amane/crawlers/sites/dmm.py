@@ -40,7 +40,7 @@ from ..editions import (
     parse_day,
 )
 from ..hint import actors_match, hint_conflict, hint_matches, release_years, year_gap
-from ..http import RequestError, capture_detail
+from ..http import RequestError, capture_detail, keep_search_pages, record_direct_page
 from ..models import (
     FetchOptions,
     FileDuration,
@@ -803,14 +803,20 @@ class DmmCrawler(Crawler):
                 page = await self._scrape_cached(url, options, cache)
             except Exception as exc:
                 self.logger.info("mirror mono page unavailable", number=number, url=url, error=str(exc))
+                record_direct_page(url, f"按编号直接开通販页 cid={cid}", exc)  # (fork)
                 if query.file_duration is not None:
                     partial.missed(partial.EDITION, exc)
                 continue
             if isinstance(page, MediaMetadata) and page.title:
                 self.logger.info("search miss, mono page from r18 mirror", number=number, url=url)
+                record_direct_page(url, f"按编号直接开通販页 cid={cid}: 取到")  # (fork)
                 urls.append(url)
                 if query.file_duration is None:
                     break
+            else:
+                record_direct_page(url, f"按编号直接开通販页 cid={cid}: 页面打开了, 没有作品资料")  # (fork)
+        if urls:
+            keep_search_pages()  # (fork) 取到时检索页也随快照留存
         return urls
 
     async def _listed_mono_cids(self, number: str) -> list[str]:
