@@ -26,7 +26,7 @@ from ..db.repository import Repository
 from ..enums import ActorField, SiteName
 from ..parsing.actor_name import split_actor_aliases, year_marked_base
 from ..utils.name_key import match_key
-from .actor_work_index import work_index
+from .actor_work_index import names_unjudgeable, work_index
 from .nfo_follow import follow_nfo
 
 logger = structlog.get_logger()
@@ -60,6 +60,8 @@ async def _used_later(repo: Repository, actor_id: int, decision: OfficialName) -
     actor = await repo.get_actor(actor_id)
     if actor is None:
         return False
+    if await names_unjudgeable(actor_id=actor_id):
+        return True  # 分不出哪个署名最新: 当作别的名字更晚, 不改
     index = await work_index(repo)
     wanted = match_key(decision.name)
     until = datetime.now(tz=UTC).date().isoformat()

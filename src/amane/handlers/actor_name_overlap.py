@@ -13,7 +13,7 @@ from ..db.models import ActorFieldReviewKind
 from ..db.repos.actor_field_reviews import NAME_OVERLAP_FIELD, ActorFieldReviewDraft
 from ..db.repository import Repository
 from ..enums import ActorField, SiteName
-from .actor_work_index import work_index
+from .actor_work_index import names_unjudgeable, work_index
 
 __all__ = ["overlap_draft", "record_name_overlap"]
 
@@ -35,7 +35,9 @@ def overlap_draft(periods: list[NamePeriod], display: str) -> ActorFieldReviewDr
 
 
 async def record_name_overlap(repo: Repository, actor_id: int, sougouwiki: ActorMetadata | None) -> None:
-    """按库里现状记 / 撤这位演员的重叠待审. 别名被锁 (用户定过名字) 的不提."""
+    """按库里现状记 / 撤这位演员的重叠待审. 别名被锁 (用户定过名字) 的不提. 作品索引读不到时原样不动."""
+    if await names_unjudgeable(actor_id=actor_id):
+        return
     actor = await repo.get_actor(actor_id)
     if actor is None:
         return

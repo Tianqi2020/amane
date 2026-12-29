@@ -386,3 +386,19 @@ def javdb_always_requested(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     yield
     monkeypatch.undo()
     HotSettings.model_rebuild(force=True)
+
+
+@pytest.fixture(autouse=True)
+def _work_index_readable(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:  # (fork)
+    """多数用例不接来源库: 当作索引读得到 (生产里没接会保持现名). 接了库的照常查; ``work_index_guard`` 标记的用例不改."""
+    if request.node.get_closest_marker("work_index_guard") is not None:
+        return
+    from amane.handlers import actor_work_index
+    from amane.sources import runtime as sources_runtime
+
+    real = actor_work_index.work_index_problem
+
+    async def problem() -> str | None:
+        return None if sources_runtime.get_store() is None else await real()
+
+    monkeypatch.setattr(actor_work_index, "work_index_problem", problem)

@@ -136,6 +136,7 @@ faulthandler_timeout = 600
 markers = [
     "real_fsync: 用真实的 os.fsync (默认测试里 fsync 不刷盘, 见 tests/conftest.py)",
     "placeholder_size: 测试按真实设置判「疑似占位图」的大小规则 (默认测试里这条被关掉, 见 tests/conftest.py)",
+    "work_index_guard: 来源库没接时按生产行为保持现名 (默认测试里当作读得到, 见 tests/conftest.py)",
 ]
 
 [tool.coverage.run]

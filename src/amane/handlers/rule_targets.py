@@ -87,7 +87,7 @@ from .actor_cast_namesake import NamesakeVote, lookalike_ids, miscredit_merge, n
 from .actor_kept_birthday import page_birthdays  # (fork)
 from .actor_stage_name import StageNameUpdater
 from .actor_stored_credit import refresh_stored_credit
-from .actor_work_index import work_index
+from .actor_work_index import names_unjudgeable, work_index
 from .conflict_rules import load_actor_identity
 from .orphan_restore import restore_complete_orphan_actors
 from .translate_terms import film_terms
@@ -900,7 +900,10 @@ async def _signed_dmm_id_pages(repo: Repository, actor_ids: Sequence[int]) -> se
 async def _name_usage_changed(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     """(fork) 按现行定现名规则算出来与现状可能不同的演员: 会改名、单人作品上几个名字的使用时间重叠 (提审核或放过), 或挂着重叠待审.
 
-    逐位用存着的 avbase 原页和 sougouwiki 快照算一遍 (与重跑时的输入同一口径). 没有原页、单人作品上又可能署过别的名字的算不了, 保留."""
+    逐位用存着的 avbase 原页和 sougouwiki 快照算一遍 (与重跑时的输入同一口径). 没有原页、单人作品上又可能署过别的名字的算不了, 保留.
+    作品索引读不到时全部保留 (重跑时各自保持现名)."""
+    if await names_unjudgeable(rule="actor-name-usage"):
+        return set(actor_ids)
     index = await work_index(repo)
     updater = StageNameUpdater(repo, HotSettings())
     unsure = await _other_solo_names(repo, actor_ids)

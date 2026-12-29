@@ -24,6 +24,7 @@ from ..crawlers.actor.sites.avbase import records_from_page
 from ..db.repository import Repository
 from ..enums import SiteName
 from ..sources import runtime as sources_runtime
+from ..sources.safeopen import DatabaseUnavailable
 from ..sources.store import SourcesStore
 
 __all__ = ["work_index"]
@@ -43,6 +44,34 @@ class _Cache:
 
 
 _CACHES: dict[str, _Cache] = {}
+
+
+async def work_index_problem() -> str | None:
+    """作品索引读不到 avbase 作品页的原因; 读得到时 ``None``. 读不到时索引里没有收录关系, 再版过滤等于没开.
+
+    只认来源库 / 原文库没接上或打不开: 库里一页都没有和「本来还没刮到任何 avbase 页」分不开, 不算."""
+    store = sources_runtime.get_store()
+    if store is None:
+        return "来源库没有接上 (set_store 没设)"
+    pages = store.pages
+    if pages is None:
+        return "详情页原文库没有接上"
+    # 编号取最大值: 只探库打得开, 不取任何行
+    if await store.pages_after(subject_kind="actor", site_key=SiteName.AVBASE.value, after=2**63 - 1) is None:
+        return "sources.db 打不开"
+    try:
+        await pages.get("")
+    except (DatabaseUnavailable, sqlite3.Error) as error:
+        return f"raw-pages.db 打不开: {error}"
+    return None
+
+
+async def names_unjudgeable(**context: object) -> bool:
+    """判现名 / 重叠前先问: ``True`` 时调用方保持现名、不动重叠审核 (这里记警告日志写明原因)."""
+    if (reason := await work_index_problem()) is None:
+        return False
+    logger.warning("work index unreadable, actor name kept", reason=reason, **context)
+    return True
 
 
 async def work_index(repo: Repository) -> WorkIndex:
@@ -108,12 +137,14 @@ async def _read_pages(cache: _Cache, store: SourcesStore) -> None:
     if pages is None or not rows:
         return
     read: set[str] = set()
+    newest = cache.last_snapshot
     for snapshot_id, subject, sha in rows:
-        cache.last_snapshot = max(cache.last_snapshot, snapshot_id)
+        newest = max(newest, snapshot_id)
         if subject in read or (body := await pages.get(sha)) is None:
             continue
         read.add(subject)
         cache.index.add(await asyncio.to_thread(records_from_page, body.decode("utf-8", errors="replace")))
+    cache.last_snapshot = newest  # 整批读完才前进: 中途出错的下次重读
 
 
 def _day(release: str | None) -> date | None:
