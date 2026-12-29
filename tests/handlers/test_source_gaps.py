@@ -160,9 +160,9 @@ async def test_classify_states(repo: Repository, store: SourcesStore) -> None:
 @pytest.mark.parametrize(
     ("number", "runtime", "listed"),
     [
-        ("259LUXU-001", 120, True),  # MGS 番号, 文件片长与已取到的片长对不上
-        ("259LUXU-001", 61, False),  # 对得上: 引擎不请存档站
-        ("ABC-123", 120, False),  # 不归 MGS
+        ("ABC-123", 120, True),  # MGS 前缀的番号, 文件片长与已取到的片长对不上
+        ("ABC-123", 61, False),  # 对得上: 引擎不请存档站
+        ("VDD-001", 120, False),  # 不归 MGS
     ],
 )
 async def test_archive_of_mgs_is_listed_only_when_the_engine_would_ask_it(
@@ -170,6 +170,7 @@ async def test_archive_of_mgs_is_listed_only_when_the_engine_would_ask_it(
 ) -> None:
     """(Q295) 点了名但引擎一定跳过的 ``wayback_mgstage`` 不列为候选."""
     meta = await _film(repo, number, raw={"dmm": {"title": "t", "runtime": runtime}})
+    assert meta.id is not None
     for media in await repo.get_media_by_metadata_id(meta.id):
         assert media.id is not None
         await repo.update_media_file(media.id, duration=3600.0)
@@ -178,7 +179,6 @@ async def test_archive_of_mgs_is_listed_only_when_the_engine_would_ask_it(
         required=(CompletenessItem.PLOT,),
         rescue_routes={ContentType.CENSORED: ["wayback_mgstage"]},
     )
-    assert meta.id is not None
     summary = await scan_source_gaps(repo, hot, store=store, ids=[meta.id], now=_NOW, dry_run=True)
     sites = {s.site for s in summary.films[meta.id].gaps[CompletenessItem.PLOT].sites}
     assert ("wayback_mgstage" in sites) is listed
