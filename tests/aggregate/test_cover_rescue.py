@@ -10,7 +10,7 @@ from collections import defaultdict
 import pytest
 
 from amane.aggregate import aggregate
-from amane.aggregate.cover_rescue import COVER_GONE_TRIGGER, cover_sources, rescue_cover
+from amane.aggregate.cover_rescue import COVER_GONE_TRIGGER, PORTRAIT_ONLY, cover_sources, rescue_cover
 from amane.aggregate.identity import Dimension, build_views
 from amane.aggregate.models import AggregateResult
 from amane.aggregate.rescue import RESCUE_MARK, RescueReason, judge_rescue
@@ -242,3 +242,38 @@ async def test_stored_only_site_reads_its_snapshot_without_request(
     assert result.metadata.thumb_urls == [COVER, GONE]
     assert result.raw[JPTT][RESCUE_MARK] is True
     assert [r["status"] for r in reports] == ["accepted"]
+
+
+@pytest.mark.parametrize(
+    ("answers", "winner"),
+    [
+        ({"avwiki": PORTRAIT_ONLY, JPTT: True}, JPTT),  # 后面的站有横版封套: 用它
+        ({"avwiki": PORTRAIT_ONLY, JPTT: False}, "avwiki"),  # 都没有: 用第一个给出大竖图的
+        ({"avwiki": PORTRAIT_ONLY, JPTT: PORTRAIT_ONLY}, "avwiki"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_portrait_only_source_is_used_when_no_jacket_turns_up(
+    answers: dict[str, bool | str], winner: str
+) -> None:
+    result = await _result()
+
+    async def retry(key: str, urls: list[str]) -> bool | str:
+        return answers[key]
+
+    outcome = await rescue_cover(
+        SearchQuery(NUMBER),
+        {
+            "avwiki": MockCrawler(_film(thumb_urls=[OTHER])),
+            JPTT: MockCrawler(_cover_only(["試験花子"])),
+        },  # type: ignore[dict-item]
+        result,
+        sites=["avwiki", JPTT],
+        attempted=[GONE],
+        retry=retry,
+    )
+
+    assert outcome.winner == winner
+    assert result.rescue_accepted == [winner]
+    won = OTHER if winner == "avwiki" else COVER
+    assert result.metadata.thumb_urls == [won, GONE]

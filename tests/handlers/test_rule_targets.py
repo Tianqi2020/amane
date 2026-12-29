@@ -229,6 +229,20 @@ async def test_only_films_with_bare_host_images_are_recomputed(
 
 
 @pytest.mark.asyncio
+async def test_only_films_with_neither_jacket_nor_poster_but_a_listed_cover_are_recomputed(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    lineage, sources = layers
+    raw: dict[str, dict[str, object]] = {"javtrailers": {"thumb_urls": ["https://img.invalid/a.jpg"]}}
+    found = await repo.upsert_metadata(number="ZZT-811", raw=raw)
+    await repo.upsert_metadata(number="ZZT-812", raw=raw, poster_urls=["https://img.invalid/a.jpg"])
+    await repo.upsert_metadata(number="ZZT-813", raw=raw, thumb_urls=["https://img.invalid/a.jpg"])
+    await repo.upsert_metadata(number="ZZT-814", raw={"javtrailers": {"thumb_urls": []}})
+
+    assert await movie_targets(["portrait-cover-rescue"], repo, lineage, sources) == {found.id}
+
+
+@pytest.mark.asyncio
 async def test_only_films_with_mgstage_pages_are_recomputed_for_the_mgstage_version(
     repo: Repository, layers: tuple[LineageStore, SourcesStore]
 ) -> None:

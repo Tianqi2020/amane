@@ -141,32 +141,44 @@ class _Factory:
 
 
 class _CoverWeb:
-    """DMM 封面 302 到占位图, 其余地址下到 800x535 的图; 记下请求过的地址."""
+    """DMM 封面 302 到占位图, 其余地址下到 800x535 的图; 记下请求过的地址.
+
+    ``sizes``: 网址 -> 改下这个尺寸的图 (优先于上面两条)."""
 
     exit_router = None
 
-    def __init__(self) -> None:
+    def __init__(self, sizes: dict[str, tuple[int, int]] | None = None) -> None:
         self.requested: list[str] = []
+        self.sizes = sizes or {}
 
     async def download(self, url: str, dest: Path, *, reject_final_url: Any = None, **_kw: Any) -> bool:
         self.requested.append(url)
-        if "dmm.co.jp" in url:
+        if "dmm.co.jp" in url and url not in self.sizes:
             assert reject_final_url is not None and reject_final_url(PLACEHOLDER)
             return False
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(noise_png(800, 535))
+        dest.write_bytes(noise_png(*self.sizes.get(url, (800, 535))))
         return True
 
     async def head(self, url: str, **_kw: Any) -> Any:
         return None
 
 
-async def _scrape(repo: Repository, store: ResourceStore, jptt: MockCrawler, web: _CoverWeb, **payload: Any) -> Any:
-    factory = _Factory({"dmm": MockCrawler(_film(thumb_urls=[GONE])), "javbus": MockCrawler(_film()), JPTT: jptt})
+async def _scrape(
+    repo: Repository,
+    store: ResourceStore,
+    jptt: MockCrawler,
+    web: _CoverWeb,
+    *,
+    main_thumb: str = GONE,
+    kinds: tuple[DownloadableResource, ...] = (DownloadableResource.thumb,),
+    **payload: Any,
+) -> Any:
+    factory = _Factory({"dmm": MockCrawler(_film(thumb_urls=[main_thumb])), "javbus": MockCrawler(_film()), JPTT: jptt})
     hot = HotSettings(
         nfo_import=NfoImportConfig(auto_on_scrape=False),
         scraping=ScrapingConfig(
-            download_resources=[DownloadableResource.thumb],
+            download_resources=list(kinds),
             content_routes={ContentType.CENSORED: ["dmm", "javbus"]},
             rescue_routes={ContentType.CENSORED: [JPTT]},
         ),
@@ -279,3 +291,47 @@ async def test_known_misses_are_not_asked_again(known: set[str] | None, asked: l
     )
 
     assert jptt.fetch_calls == asked
+
+
+SMALL = "https://front.example.test/pics/cover/1.jpg"
+_PORTRAIT_KINDS = (DownloadableResource.thumb, DownloadableResource.poster)
+_PORTRAIT_SIZES = {SMALL: (423, 600), COVER: (850, 1200)}
+
+
+@pytest.mark.parametrize(
+    "rescrape", [None, {"only_sites": ["javbus"]}, {"parts": {ScrapePart.images}, "use_cache": {CacheKind.metadata}}]
+)
+@pytest.mark.asyncio
+async def test_large_portrait_from_rescue_becomes_the_poster(
+    repo: Repository, resource_store: ResourceStore, rescrape: dict[str, Any] | None
+) -> None:
+    """整部片只有竖图: 首轮只有小竖图, 兜底站给的大竖图留作海报, 封套仍空; 之后限定范围的重刮不弄丢."""
+    jptt = MockCrawler(_cover_only(["試験花子"]))
+    kwargs: dict[str, Any] = {"main_thumb": SMALL, "kinds": _PORTRAIT_KINDS}
+
+    outcome = await _scrape(repo, resource_store, jptt, _CoverWeb(_PORTRAIT_SIZES), **kwargs)
+    if rescrape is not None:
+        outcome = await _scrape(repo, resource_store, jptt, _CoverWeb(_PORTRAIT_SIZES), **kwargs, **rescrape)
+
+    assert outcome.success
+    meta = await repo.get_metadata_by_number(NUMBER, "")
+    assert meta is not None
+    assert meta.thumb_urls == []
+    assert meta.poster_urls[:1] == [COVER]
+    assert meta.raw[JPTT][RESCUE_MARK] is True
+    assert outcome.result is not None
+    report = next(r for r in outcome.result.rescue_report if r.key == JPTT)
+    assert report.status == "accepted"
+
+
+@pytest.mark.asyncio
+async def test_small_portrait_from_rescue_is_not_used(repo: Repository, resource_store: ResourceStore) -> None:
+    jptt = MockCrawler(_cover_only(["試験花子"]))
+    web = _CoverWeb({SMALL: (423, 600), COVER: (423, 600)})
+
+    outcome = await _scrape(repo, resource_store, jptt, web, main_thumb=SMALL, kinds=_PORTRAIT_KINDS)
+
+    assert outcome.success
+    meta = await repo.get_metadata_by_number(NUMBER, "")
+    assert meta is not None
+    assert meta.thumb_urls == [] and meta.poster_urls == []
