@@ -173,6 +173,8 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("cast-page-seat", "2026-12-28T20:30:00Z", "", "出演名单: 只在本人资料页一个独立来源出现、页面写的共演者之外那个位置影片各来源一致写的是别人时不添, 以前这样添上的拿下待审"),
     ("disc-before-streaming", "2026-12-29T01:30:00Z", "", "身份核对: 只有实体发售日的站比只有配信日的站早时, 日期记中性 (VDD-002 的 DVD 页不再被整份排除)"),
     ("dmm-catalog-dvd-cid", "2026-12-29T01:30:00Z", "", "DMM 检索查不到时按系列清单给的 DVD 商品编号直接开详情页"),
+    ("costar-given-full", "2026-12-29T18:00:00Z", "", "只写名的署名与全名名单一个名字都不共有时, 库里快照的两个独立完整演员表仍触发核对换全名"),
+    ("costar-cast-notes", "2026-12-29T18:00:00Z", "", "素人百科页的共演者名单去掉「出演順」等说明, 「・」连写拆成单人, 已记下的这类待审行重判"),
 )
 # fmt: on
 
@@ -269,6 +271,8 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "mgstage-version-a08",
         "disc-before-streaming",
         "dmm-catalog-dvd-cid",
+        "costar-given-full",
+        "costar-cast-notes",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.

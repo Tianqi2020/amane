@@ -13,6 +13,7 @@ from ...aggregate.actor_identity import FILL_ONLY
 from ...aggregate.actor_merge import costar_pieces
 from ...aggregate.rescue import ESTABLISHED_MIN_FILMS, CostarReason
 from ...crawlers.actor.film_numbers import expand_listed_numbers  # (fork)
+from ...crawlers.cast_names import stored_cast_names  # (fork)
 from ...crawlers.parsing import NumberMatch, fold_number, number_match
 from ...enums import ActorGender, SiteName
 from ...parsing.actor_name import split_actor_aliases
@@ -848,10 +849,12 @@ class CostarsRepoMixin(RepositoryMixinBase):
                     {name for _, studio in works if studio for name in (studio, *spellings.get(studio, ()))}
                 )
                 costars = [
-                    str(name)
+                    name
                     for site, written in sorted(entries[actor_id])
                     if site in sites
-                    for name in (((actor.raw or {}).get(site) or {}).get("film_costars") or {}).get(written, [])
+                    for name in stored_cast_names(
+                        str(n) for n in (((actor.raw or {}).get(site) or {}).get("film_costars") or {}).get(written, [])
+                    )
                 ]
                 gap = _era_gap(release, others)
                 shared = tuple(dict.fromkeys(costars))
@@ -916,7 +919,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
                         (),
                         (),
                     )
-                    for name in mentioned.get(written, [])
+                    for name in stored_cast_names(str(n) for n in mentioned.get(written, []))
                 )
             # (fork) 另一部片条目里的人 (页面主人与同条目的出演者): 末项写明哪一条, 只给收尾裁定认「另一部片的人」, 不当候选
             for actor_id, site, written, entry in sorted(elsewhere):
@@ -927,7 +930,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 where = f"{owner.name} 的 {site} 页 {written} 那一条是另一部片 ({entry.strip()})"
                 people = [(owner.name, (owner.name, *aliases.all()))]
                 listed = (((owner.raw or {}).get(site) or {}).get("film_costars") or {}).get(written, [])
-                people += [(str(name), (str(name),)) for name in listed]
+                people += [(name, (name,)) for name in stored_cast_names(str(n) for n in listed)]
                 out.extend(
                     (name, (), names, False, "", (), (), 0, "", False, where, (), False, (), "", "", (), ())
                     for name, names in people

@@ -44,10 +44,12 @@ from ..aggregate.cast_ruling import named_in, writing_key
 from ..aggregate.costar_gate import COMPLETE_CAST_SITES, weakly_supported
 from ..aggregate.edition_decision import evidence_snapshots, snapshot_kinds
 from ..aggregate.engine import ARCHIVE_RESCUE_SITES, EDITION_COVER_SITES
+from ..aggregate.given_name import given_only
 from ..aggregate.identity import NO_POSITIVE_DIMENSION, build_views, disc_date_relaxed, is_legacy_mark
 from ..aggregate.latest_stage_name import may_have_newer_name, name_usage, overlapping_periods
 from ..aggregate.media_urls import is_bare_host
 from ..aggregate.name_strength import is_generic_name
+from ..aggregate.rescue import MIN_COSTAR_GROUPS
 from ..aggregate.series_gate import not_a_series_reason
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..aggregate.stale import IDENTITY_MARK, STALE_MARK, retry_decision
@@ -181,6 +183,42 @@ async def _open_costar_films(repo: Repository, lineage: LineageStore, sources: S
         ):
             found.add(metadata_id)
     return found
+
+
+async def _given_cast_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q290) 库里名单还是只写名的署名、快照的完整演员表来源又凑得出两个独立站点组全名名单的片.
+
+    库里已经是全名的不挑: 新规则只是让它保持原样, 没有要改的值."""
+    found: set[int] = set()
+    async for metadata_id, _tags, raw in repo.iter_live_raws():
+        short: list[list[str]] = []
+        full: dict[str, set[int]] = {}  # 站点组 -> 给过的全名名单人数
+        for key, snap in raw.items():
+            site = key.split(":", 1)[0]
+            if site in NON_INDEPENDENT_SITES or not isinstance(snap, Mapping):
+                continue
+            names = [
+                str(a["name"])
+                for a in snap.get("actors") or []
+                if isinstance(a, Mapping) and a.get("name") and a.get("gender") != ActorGender.MALE
+            ]
+            if not names:
+                continue
+            if given_only(names):
+                short.append(names)
+            elif site in COMPLETE_CAST_SITES:
+                full.setdefault(site_group(site), set()).add(len(names))
+        if not any(sum(len(names) in sizes for sizes in full.values()) >= MIN_COSTAR_GROUPS for names in short):
+            continue
+        meta = await repo.get_metadata(metadata_id)
+        if meta is not None and given_only(meta.actors):
+            found.add(metadata_id)
+    return found
+
+
+async def _noted_page_costar_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q310) 待审共演里有素人百科页带来的说明文字或连写名字的片."""
+    return await repo.films_with_noted_page_costars()
 
 
 async def _mention_changed(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
@@ -1375,6 +1413,8 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "cast-page-seat": _single_page_films,
     "disc-before-streaming": _disc_before_streaming_films,
     "dmm-catalog-dvd-cid": _catalog_dvd_missed,
+    "costar-given-full": _given_cast_films,
+    "costar-cast-notes": _noted_page_costar_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,

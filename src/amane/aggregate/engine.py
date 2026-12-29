@@ -4897,7 +4897,10 @@ async def _collect_rescue(
                     [n for n in names if n in COMPLETE_CAST_SITES and n not in state.on_demand_sites],
                 )
                 await _load_names_identity(load_actor_identity, state, [actors for _, actors in stored])
-                costar_gap = stored_gap = _stored_costar_gap(graph, state, stored)
+                # (fork, Q290) 只写名的署名与全名名单一个名字都不共有, 上面的比对当它是另一部片; 库里快照凑得出换全名就同样要请这些站核一次
+                costar_gap = stored_gap = _stored_costar_gap(graph, state, stored) or (
+                    upgrade_given_cast(state.result.actors, stored, state.actor_identity) is not None
+                )
         approved_missing = bool(state.costar_supplement and state.approved_costars and _approved_missing(graph, state))
     except Exception:
         # 共演核实出错只影响共演: 当作没有缺口, 第三段按别的触发原因照常进行.

@@ -259,7 +259,7 @@ async def test_another_film_entry_people_and_open_costar_queries(repo: Repositor
         film_costars=costars,
     )
     rows = await repo.get_film_page_people("XQ-900")
-    assert {row[0] for row in rows if row[10]} == {"山川三奈", *costars["XQ-900"]}
+    assert {row[0] for row in rows if row[10]} == {"山川三奈", "森野四葉", "甲野花子", "乙川桜"}  # 角色标签读出时拆开
     assert await repo.actors_with_outdated_own_rows([owner]) == {owner}
     assert await repo.open_costar_film_ids() == set()
     assert await repo.films_with_unasked_pending_costars() == []
@@ -396,3 +396,18 @@ async def test_kept_but_unmatched_person_still_counts_as_added_by_her_page(repo:
     assert await repo.page_added_costar_names(meta.id) == ["山川三奈"]
     [record] = await repo.list_costar_records(meta.id)
     assert record.basis == "演员页条目日期 没有"
+
+
+@pytest.mark.asyncio
+async def test_noted_page_costars_are_read_as_single_people(repo: Repository) -> None:
+    """(Q310) 演员快照里早先解析写下的说明文字与连写, 读出来时清洗; 挑选范围只含已经记下这类待审行的片."""
+    meta = await repo.upsert_metadata(number="XQ-950")
+    other = await repo.upsert_metadata(number="XQ-951")
+    assert meta.id is not None and other.id is not None
+    await _actor(repo, "青空一花", {"sougouwiki": ["XQ-950"]}, film_costars={"XQ-950": ["山川三奈・森野四葉　出演順"]})
+    rows = await repo.get_film_page_people("XQ-950")
+    assert [row[0] for row in rows] == ["青空一花", "山川三奈", "森野四葉"]
+    entry = {"status": "pending", "reason": "single_source", "sources": ["sougouwiki"], "groups": [], "written": {}}
+    await repo.replace_costar_records(meta.id, [{**entry, "name": "山川三奈　出演順"}])
+    await repo.replace_costar_records(other.id, [{**entry, "name": "森野四葉"}])
+    assert await repo.films_with_noted_page_costars() == {meta.id}
