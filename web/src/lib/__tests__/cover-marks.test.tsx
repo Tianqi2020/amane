@@ -312,6 +312,18 @@ describe("固定的行", () => {
     expect(keys.map(rowOf)).toEqual(places);
   });
 
+  it.each([
+    ["movie.censored", "movie.uncensored"],
+    ["movie.cracked", "movie.leaked"],
+  ] as const)("%s 与 %s 共用一行", (first, second) => {
+    const one = (key: string) => show("movie", { [key.slice("movie.".length)]: { label: key } });
+    one(first);
+    const row = rowOf(first);
+    cleanup();
+    one(second);
+    expect(rowOf(second)).toBe(row);
+  });
+
   it("互斥的几个落在同一行; 不显示的不占行, 改了字号行高跟着变", () => {
     show("movie", { my_score: { label: "9" } });
     const mine = rowOf("movie.my_score");
