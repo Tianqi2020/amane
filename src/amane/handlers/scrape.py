@@ -47,6 +47,7 @@ from ..aggregate.engine import (
     FEMALE_UNKNOWN_NOTE,
     ON_DEMAND_NOT_TRIGGERED,
     RoutedCrawler,  # (fork)
+    void_rule_marks,
 )
 from ..aggregate.identity import (
     WitnessDecision,
@@ -3053,10 +3054,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 重判后不再被它挡回. 旧 NFO 与网上的站一起判的 (27ID-009 的 javdb) 站与站之间的冲突仍在, 照旧计入. 见 ``_voided_witness_marks``.
         # 兜底站的没记依据的旧格式标记 (``is_legacy_mark``) 同样不计入, 否则标题 / 发行日一取自该站就整部退回, 永远清不掉.
         # 主站 (javdb / dmm / mgstage 等) 的旧格式标记照旧挡: 它们的排除可能是对的 (27ID-009 的形状).
+        # (fork) 规则改动后与冲突各站都不再判为不同片的主站标记 (``void_rule_marks``, VDD-002 的 dmm) 同样作废, 不计入保险.
+        void = void_rule_marks(old_raw)
         marked = {
             key.split(":", 1)[0]: snap[IDENTITY_MARK]
             for key, snap in old_raw.items()
-            if isinstance(snap, Mapping)
+            if key not in void
+            and isinstance(snap, Mapping)
             and isinstance(snap.get(IDENTITY_MARK), Mapping)
             and snap[IDENTITY_MARK].get("state") in ("excluded", "held")
             and not is_nfo_witness_mark(snap[IDENTITY_MARK])

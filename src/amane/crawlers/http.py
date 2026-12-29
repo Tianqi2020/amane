@@ -34,7 +34,7 @@ import structlog
 from ..account_keys import split_account_key  # (fork) 多账号
 from ..connections.log import TRIGGER_PAGE, connection_log
 from ..enums import BrowserBackendName, BrowserMode
-from ..net.anon_wall import anon_walls
+from ..net.anon_wall import SKIP_DETAILS_ALL, anon_walls
 from ..net.challenge import ChallengeMemory, cookie_signature, pause_bypass
 from ..net.connectivity import ConnectivityOutcome, probe_get
 from ..net.cookie_import import expired_names, registered_domain
@@ -169,6 +169,8 @@ class DetailCollector(PageCapture):
     """``collect_details()`` 的收集器: ``pages`` 是详情阶段的页面, ``search`` 是搜索阶段的页面."""
 
     search: SearchTrace = field(default_factory=SearchTrace)
+    notes: list[str] = field(default_factory=list)
+    """(fork) 来源对这次取回的备注, 没拿到快照时记到第一层 ``fetch_attempts.note``."""
 
 
 _capture_ctx: ContextVar[PageCapture | None] = ContextVar("page_capture", default=None)
@@ -272,6 +274,46 @@ def replay_captured(pages: Iterable[CapturedPage], *, reused: str) -> list[Captu
         if replayed is not None:
             out.append(replayed)
     return out
+
+
+def record_direct_page(url: str, note: str, error: Exception | None = None) -> None:
+    """(fork) 不经检索、按编号直接开详情页的结果记进调用方的收集器 (没有就什么都不做): ``note`` 记到尝试上. 请求失败的应答不经过
+    page sink, 这里补一条没有正文的页面记录 (网址、状态码); 没发出请求的 (熔断 / 停用 / 预算) 不记."""
+    capture = _capture_ctx.get()
+    if not isinstance(capture, DetailCollector):
+        return
+    if error is None:
+        capture.notes.append(note)
+        return
+    status: int | None = None
+    if isinstance(error, SourceError):
+        if error.detail in SKIP_DETAILS_ALL:
+            return
+        status = error.http_status
+    capture.notes.append(f"{note}: {f'HTTP {status}' if status is not None else type(error).__name__}")
+    if all(page.url != url for page in capture.pages):
+        capture.pages.append(
+            CapturedPage(
+                method="GET",
+                url=url,
+                final_url=None,
+                http_status=status,
+                content_type=None,
+                fetched_at=datetime.now(UTC),
+                rendered=False,
+                truncated=False,
+                body=b"",
+                exit=exit_for(url),
+            )
+        )
+
+
+def keep_search_pages() -> None:
+    """(fork) 检索页并进详情页 (排在前面): 命中时检索页本来会丢掉, 检索没结果、按编号直接开页取到的要留着看得出来历."""
+    capture = _capture_ctx.get()
+    if isinstance(capture, DetailCollector):
+        capture.pages[:0] = capture.search.pages
+        capture.search.pages.clear()
 
 
 def discard_captured(pages: Iterable[CapturedPage]) -> None:

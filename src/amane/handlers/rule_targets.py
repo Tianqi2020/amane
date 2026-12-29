@@ -29,7 +29,7 @@ from ..aggregate.cast_counter import MIN_NAME_PART
 from ..aggregate.cast_ruling import named_in, writing_key
 from ..aggregate.costar_gate import COMPLETE_CAST_SITES, weakly_supported
 from ..aggregate.edition_decision import evidence_snapshots, snapshot_kinds
-from ..aggregate.engine import ARCHIVE_RESCUE_SITES, EDITION_COVER_SITES
+from ..aggregate.engine import ARCHIVE_RESCUE_SITES, EDITION_COVER_SITES, void_rule_marks
 from ..aggregate.identity import NO_POSITIVE_DIMENSION, build_views, disc_date_relaxed, is_legacy_mark
 from ..aggregate.latest_stage_name import may_have_newer_name
 from ..aggregate.media_urls import is_bare_host
@@ -351,6 +351,20 @@ async def _catalog_dvd_missed(repo: Repository, lineage: LineageStore, sources: 
     if sources is None:
         raise RuntimeError("来源库未就绪, 规则重跑留到下次")  # 抛出 = 登记不记完成
     listed = await repo.catalog_mono_numbers()
+    missed = {number.upper() for _, number in await sources.latest_missed("dmm")}
+    return await _films_numbered(repo, missed & listed)
+
+
+async def _void_marked_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """有主站排除 / 搁置标记按现行规则已不再判为不同片的片."""
+    return {metadata_id async for metadata_id, _tags, raw in repo.iter_live_raws() if void_rule_marks(raw)}
+
+
+async def _catalog_cover_missed(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """DMM 最近一次没搜到、系列清单封面文件夹编号与商品编号不同的片."""
+    if sources is None:
+        raise RuntimeError("来源库未就绪, 规则重跑留到下次")  # 抛出 = 登记不记完成
+    listed = await repo.catalog_mono_cover_numbers()
     missed = {number.upper() for _, number in await sources.latest_missed("dmm")}
     return await _films_numbered(repo, missed & listed)
 
@@ -738,6 +752,8 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "mgstage-version-a08": _mgstage_films,
     "disc-before-streaming": _disc_before_streaming_films,
     "dmm-catalog-dvd-cid": _catalog_dvd_missed,
+    "rejudge-void-stale-marks": _void_marked_films,
+    "dmm-catalog-cover-cid": _catalog_cover_missed,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,
