@@ -4204,7 +4204,7 @@ def void_rule_marks(raw: Mapping[str, Any]) -> frozenset[str]:
     """(fork) ``raw`` 里被规则改动作废的主站排除 / 搁置标记 (返回快照键): 当初因与 ``conflicts_with`` 各站判为不同片而打, 按现行
     ``compare_views`` 用库里的快照 (去掉标记) 重比, 一个都不再判为不同片.
 
-    兜底站与兜底核对打的 (``rescue_*``)、大模型缩窄的、``_PAIRWISE_BASES`` 之外依据的、冲突对象里有旧 NFO 证人的标记不算; 冲突对象的快照缺一个就比不了, 照旧算数."""
+    没记理由的旧格式标记 (主站的照旧挡, 见 ``is_legacy_mark``)、兜底站与兜底核对打的 (``rescue_*``)、大模型缩窄的、``_PAIRWISE_BASES`` 之外依据的、冲突对象里有旧 NFO 证人的标记不算; 冲突对象的快照缺一个就比不了, 照旧算数."""
     candidates: dict[str, list[str]] = {}
     for key, snap in raw.items():
         mark = snap.get(IDENTITY_MARK) if isinstance(snap, Mapping) else None
@@ -4215,6 +4215,7 @@ def void_rule_marks(raw: Mapping[str, Any]) -> frozenset[str]:
             isinstance(conflicts, list)
             and conflicts
             and WITNESS_SITE not in conflicts
+            and not is_legacy_mark(mark)
             and base_site(key) not in RESCUE_SOURCE_IDS
             and mark.get("basis") in _PAIRWISE_BASES
             and mark.get("reason") != NARROWED_REASON
