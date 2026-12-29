@@ -272,12 +272,13 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
         return found
 
     async def split_partner_ids(self, actor_id: int) -> set[int]:
-        """和这位由同一次拆分 (没撤销) 分开的另一方."""
+        """和这位分开的另一方: 同一次拆分, 或撤回合并建回的 (都没撤销)."""
         async with self._session() as session:
             rows = (
                 await session.exec(
                     select(ActorCorrection).where(
-                        col(ActorCorrection.kind) == SPLIT_KIND, col(ActorCorrection.reverted_at).is_(None)
+                        col(ActorCorrection.kind).in_([SPLIT_KIND, UNMERGE_KIND]),
+                        col(ActorCorrection.reverted_at).is_(None),
                     )
                 )
             ).all()

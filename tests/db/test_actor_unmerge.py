@@ -9,6 +9,7 @@ from sqlmodel import col, select
 
 from amane.aggregate.merge_evidence import misfiled, name_keys, separate_official_entries
 from amane.config import HotSettings
+from amane.crawlers.actor import ActorMetadata
 from amane.db.library_version import library_version
 from amane.db.models import (
     Actor,
@@ -25,6 +26,7 @@ from amane.db.models import (
 from amane.db.repo_types import FacetGroupDraft, UndoConflictError
 from amane.db.repos.actor_unmerge import MergeReversal, MergeStuck
 from amane.enums import SiteName
+from amane.handlers.actor_avatar import borrowed_image_owner
 from amane.handlers.actor_scrape import ActorScrapePayload
 from amane.handlers.actor_stage_name import StageNameUpdater
 from amane.handlers.nfo_field_sync import nfo_sync_payload
@@ -179,6 +181,11 @@ async def test_merge_built_on_misfiled_films_is_reversed(repo: Repository) -> No
     assert isinstance(done, MergeReversal) and done.restored_id == gone_id
     assert await _numbers(repo, gone_id) == ["GG-001"]
     assert await _numbers(repo, keep_id) == ["KK-001", "WW-001", "WW-002", "WW-003"]
+    # 建回的那一位拿到的是留下那一位的图片文件: 别名里还写着对方的名字也判别人的
+    restored_actor = await repo.get_actor(gone_id)
+    assert restored_actor is not None
+    page = ActorMetadata(name=GONE, content_path=f"Content/x/{KEEP}.jpg")
+    assert await borrowed_image_owner(repo, restored_actor, page, aliases=[KEEP]) == KEEP
     keep, gone = await repo.get_actor(keep_id), await repo.get_actor(gone_id)
     assert keep is not None and gone is not None
     assert "wikipedia" not in keep.raw and keep.overview is None and keep.birthday == "1992-12-14"
