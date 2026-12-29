@@ -295,6 +295,7 @@ class CostarEntry(BaseModel):
             "reference_only",
             "ts_signal",
             "short_name",
+            "same_seat",
             "count_mismatch",
             "official_count_matched",
             "possible_rename",
