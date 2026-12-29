@@ -225,16 +225,20 @@ async def _record_covers(conn: aiosqlite.Connection, meta: Metadata, covers: str
 
 
 async def _rule_sensitive(conn: aiosqlite.Connection, number: str, variant: str) -> bool:
-    """现行封面的取值记录里, 比对结论有没有随规则可能改变的."""
+    """现行封面的取值记录里, 比对结论有没有随规则可能改变的.
+
+    只在有比对记录时用: 比对留痕随这些行的 ``steps`` 保存, 行里一条比对留痕都没有 (改写时没带过来) 就当可能受影响."""
     from .store import VALUES  # 延迟导入: store 经 recompute 反过来依赖本模块
 
     if not await _has_table(conn, VALUES):
-        return False
+        return True
     async with conn.execute(
         f"SELECT steps FROM {VALUES} WHERE superseded_by IS NULL AND number = ? AND variant = ? AND field = 'thumb_urls'",
         (number, variant),
     ) as cursor:
         steps = [str(row[0] or "") for row in await cursor.fetchall()]
+    if not any(prefix in text for text in steps for prefix in COMPARE_NOTES):
+        return True
     return any(
         prefix.rstrip(":") + result in text
         for text in steps
@@ -261,7 +265,7 @@ async def last_materialized(store: LineageStore | None, number: str, variant: st
         inputs=str(row["inputs_digest"]),
         outputs=str(row["outputs_digest"]),
         covers=str(checks[-1]["covers_digest"]) if checks else None,
-        covers_rule_sensitive=await _rule_sensitive(conn, number, variant),
+        covers_rule_sensitive=bool(checks) and await _rule_sensitive(conn, number, variant),
         hd=str(hd_rows[-1]["hd_digest"]) if hd_rows else None,
     )
 

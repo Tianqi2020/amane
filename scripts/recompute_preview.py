@@ -279,6 +279,8 @@ def _prepare_child(job: Mapping[str, Any]) -> None:
     manager.ColdSettings.config_path = property(lambda self: config)  # ty: ignore[invalid-assignment]
     manager.ConfigManager._write_toml = staticmethod(lambda path, data: None)  # ty: ignore[invalid-assignment]
     manager.ConfigManager._persist = lambda self, hot: None  # type: ignore[method-assign]
+    # 回滚只改内存: 原实现按原字节写回 (或删掉) 配置文件
+    manager.ConfigManager.restore = lambda self, snapshot: self._set_hot(snapshot.hot)  # type: ignore[method-assign]
     me = psutil.Process()
     me.nice(psutil.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 10)
     setup_logging("ERROR")

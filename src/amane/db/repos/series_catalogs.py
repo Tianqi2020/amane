@@ -1229,8 +1229,8 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
         (``/mono/movie/adult/``: 配信柜台的行给的是配信编号, 租赁 DVD 的封面不带 ``adult``), 后缀以 ``r`` 结尾的 (租赁编号) 也不认:
         有的行封面是出售版的、编号却是租赁的 (``164sbnr054r``).
 
-        封面文件夹名 (``/mono/movie/adult/<编号>/``) 与清单编号不同时它排在前面 (BAZX-238 清单给 ``bazx238``, 文件夹是 ``bazx238so``,
-        前者的详情页 404); 只认数字相同、不以 ``r`` 结尾的. ``covers`` 给出时收有这种编号的番号."""
+        封面文件夹名 (``/mono/movie/adult/<编号>/``) 与清单编号不同时用它替换清单编号 (BAZX-238 清单给 ``bazx238``, 文件夹是
+        ``bazx238so``, 前者的详情页 404), 不两个都给, 免得占掉 ``search_miss_cid_probes`` 的名额; 只认数字相同、不以 ``r`` 结尾的. ``covers`` 给出时收有这种编号的番号."""
         async with self._session() as session:
             stmt = select(SeriesCatalogWork).where(col(SeriesCatalogWork.kind) == SeriesWorkKind.ORIGINAL)
             if number is not None:
@@ -1249,9 +1249,8 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 folder = _cover_folder_cid(row.cover_url or "", listed)
                 if folder is not None and covers is not None:
                     covers.add(row.number.upper())
-                for cid in (folder, listed):
-                    if cid is not None and cid not in cids:
-                        cids.append(cid)
+                if (cid := folder or listed) not in cids:
+                    cids.append(cid)
         return found
 
     async def save_series_work_traits(self, updates: Sequence[WorkTraitsUpdate]) -> None:

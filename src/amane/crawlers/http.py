@@ -171,6 +171,8 @@ class DetailCollector(PageCapture):
     search: SearchTrace = field(default_factory=SearchTrace)
     notes: list[str] = field(default_factory=list)
     """(fork) 来源对这次取回的备注, 没拿到快照时记到第一层 ``fetch_attempts.note``."""
+    probe_errors: list[tuple[int | None, str]] = field(default_factory=list)
+    """(fork) 直接开详情页时请求没成的 ``(状态码, 失败原因)``, 不含 404: 有它时这次取回不能记成「没有这部片」."""
 
 
 _capture_ctx: ContextVar[PageCapture | None] = ContextVar("page_capture", default=None)
@@ -286,10 +288,14 @@ def record_direct_page(url: str, note: str, error: Exception | None = None) -> N
         capture.notes.append(note)
         return
     status: int | None = None
+    reason = type(error).__name__
     if isinstance(error, SourceError):
         if error.detail in SKIP_DETAILS_ALL:
             return
         status = error.http_status
+        reason = str(error.reason)
+    if status != 404 and reason != FailureReason.NOT_FOUND:
+        capture.probe_errors.append((status, reason if status is None else str(FailureReason.HTTP_ERROR)))
     capture.notes.append(f"{note}: {f'HTTP {status}' if status is not None else type(error).__name__}")
     if all(page.url != url for page in capture.pages):
         capture.pages.append(

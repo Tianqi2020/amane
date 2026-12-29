@@ -4483,10 +4483,16 @@ async def _fetch_one(
     captured: list[CapturedPage] = []
     searched: list[CapturedPage] = []
     notes: list[str] = []  # (fork) 来源对这次取回的备注
+    probe_errors: list[tuple[int | None, str]] = []  # (fork) 直接开详情页没请求成的
     started_at = time.monotonic()
     clear_exit()  # (fork) 之后 ``last_exit`` 只认这次取回发出的请求
 
     def _attempt(outcome: str, reason: str | None = None, http_status: int | None = None) -> None:
+        # (fork) 有一个直接开页的候选没请求成: 不能记成「没有这部片」 (否则有效期内不再去问)
+        missed = outcome == "miss"
+        if missed and probe_errors:
+            outcome = "error"
+            http_status, reason = next((p for p in probe_errors if p[0] is not None), probe_errors[0])
         if attempts is not None:
             attempts.append(
                 FetchAttempt(
@@ -4495,7 +4501,7 @@ async def _fetch_one(
                     fetched_at=datetime.now(UTC),
                     reason=reason,
                     # 没找到时连搜索阶段的请求 (网址、状态码、页面) 一并记, 事后能分清「下架」与「搜索串错了」; 命中时不存搜索页.
-                    pages=[*searched, *captured] if outcome == "miss" else list(captured),
+                    pages=[*searched, *captured] if missed else list(captured),
                     duration_ms=round((time.monotonic() - started_at) * 1000),
                     http_status=http_status,
                     note="; ".join(notes) or None,  # (fork)
@@ -4526,6 +4532,7 @@ async def _fetch_one(
                     captured.extend(collector.pages)
                     searched.extend(collector.search.pages)
                     notes.extend(collector.notes)  # (fork)
+                    probe_errors.extend(collector.probe_errors)
         except SourceError as exc:
             if failures is not None:
                 failures[node.cache_key] = exc.reason

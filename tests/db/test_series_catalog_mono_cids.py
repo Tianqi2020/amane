@@ -39,7 +39,7 @@ async def test_only_original_dvd_rows_are_used(repo: Repository) -> None:
 
 
 @pytest.mark.asyncio
-async def test_cover_folder_cid_goes_first(repo: Repository) -> None:
+async def test_cover_folder_cid_replaces_listed(repo: Repository) -> None:
     def cover(folder: str) -> str:
         return f"https://pics.dmm.co.jp/mono/movie/adult/{folder}/{folder}pl.jpg"
 
@@ -53,7 +53,7 @@ async def test_cover_folder_cid_goes_first(repo: Repository) -> None:
             SeriesWork(number="BAZX-241", content_id="bazx241", cover_url=cover("bazx999")),
         ],
     )
-    assert await repo.catalog_mono_content_ids("BAZX-238") == ["bazx238so", "bazx238"]
+    assert await repo.catalog_mono_content_ids("BAZX-238") == ["bazx238so"]
     for number in ("BAZX-239", "BAZX-240", "BAZX-241"):
         assert await repo.catalog_mono_content_ids(number) == [number.replace("-", "").lower()]
     assert await repo.catalog_mono_cover_numbers() == {"BAZX-238"}

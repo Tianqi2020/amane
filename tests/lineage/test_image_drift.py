@@ -20,7 +20,9 @@ from amane.lineage.image_drift import (
     outputs_digest,
     record_materialized,
 )
+from amane.lineage.recorder import record_scrape
 from amane.lineage.store import LineageStore
+from tests.lineage.test_recorder_trace import _meta, _raw, _result
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -228,3 +230,42 @@ def test_old_comparison_records_count_unless_the_rules_could_change_them(sensiti
         covers_rule_sensitive=sensitive,
     )
     assert ("thumb_urls" in image_drift(stored, candidate, materialized=record)) is drifts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("note", "kept", "sensitive"),
+    [
+        ("duga_cover:used:1000x672:vs:800x538:ab", True, True),  # 离线重算沿用取值行: 比对留痕还在
+        ("duga_cover:rejected:not_larger:800x536:vs:800x538:ab", True, False),
+        ("duga_cover:rejected:not_larger:800x536:vs:800x538:ab", False, True),  # 改写时没带过来: 当可能受影响
+    ],
+)
+async def test_offline_recompute_keeps_the_comparison_trace(
+    tmp_path: Path, note: str, kept: bool, sensitive: bool
+) -> None:
+    """规则版本改了之后要不要重比看现行封面行 ``steps`` 里的比对留痕; 离线采用改写这一行 (不联网、没有新留痕) 时它得还在."""
+    store = LineageStore(tmp_path / "lineage.db")
+    meta = _meta(_raw(), field_sources={})
+    meta.thumb_urls = [PICS]
+
+    async def record(result: Any, **kwargs: Any) -> None:
+        await record_scrape(
+            store,
+            meta=meta,
+            result=result,
+            snapshots=meta.raw,
+            task_id=1,
+            media_file_id=None,
+            file_duration=None,
+            **kwargs,
+        )
+
+    try:
+        await record(_result(field_notes={"thumb_urls": [note]}))
+        await record_materialized(store, meta, "inputs", task_id=1, covers="digest")
+        await record(_result(), keep_fields=["thumb_urls"] if kept else [])
+        found = await last_materialized(store, meta.number, "")
+        assert found is not None and found.covers_rule_sensitive is sensitive
+    finally:
+        await store.close()

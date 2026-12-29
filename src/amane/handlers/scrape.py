@@ -211,7 +211,6 @@ from ..media.resource_store import (
     track_local_failures,  # (fork)
     unscaled_size,
 )
-from ..media.still_choice import other_edition_keys  # (fork)
 from ..net.errors import FailureReason
 from ..net.site_session import backfill_share_scope  # (fork)
 from ..observability import current
@@ -1496,7 +1495,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                             edition_covers=result.metadata.edition_covers,
                             edition_posters=result.metadata.edition_posters,
                             javdb_preview=javdb_preview(self._factory, result),  # (fork)
-                            stills_other_edition=other_edition_keys(result.raw),  # (fork)
+                            stills_other_edition=result.metadata.stills_other_edition,  # (fork) 与 inputs_digest 同一份
                         )
 
                 materialized = await materialize(materialize_thumbs)

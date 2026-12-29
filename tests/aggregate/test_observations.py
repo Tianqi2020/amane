@@ -6,7 +6,7 @@ import pytest
 
 from amane.aggregate import build_graph, execute_graph
 from amane.aggregate.engine import _normalize_source_text, aggregate, title_noise_patterns
-from amane.crawlers.http import capture_detail, capture_response
+from amane.crawlers.http import capture_detail, capture_response, record_direct_page
 from amane.crawlers.models import FilmActor, MediaMetadata, SearchHint, SearchQuery
 from amane.net.errors import FailureReason, SourceError
 from amane.utils.text import strip_number_prefix
@@ -376,3 +376,34 @@ async def test_http_site_without_any_page_is_listed_and_warned() -> None:
     for obs in present.observations:
         only_present.add_observation(obs)
     assert only_missing.pages_missing_sites == [K1] and only_present.pages_missing_sites == []
+
+
+class _ProbingCrawler:
+    """检索没结果, 再按编号直接开两页 (像 DMM 的通販页兜底), 最后答复「没有」."""
+
+    def __init__(self, *errors: Exception) -> None:
+        self._errors = errors
+
+    async def fetch(self, query, options=None):
+        for index, error in enumerate(self._errors):
+            record_direct_page(f"https://x.test/mono/{index}", "直接开页", error)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("errors", "expected"),
+    [
+        ([SourceError(FailureReason.NOT_FOUND, http_status=404)], ("miss", None, None)),
+        (
+            [SourceError(FailureReason.SERVER_ERROR, http_status=503), SourceError(FailureReason.NOT_FOUND)],
+            ("error", "http_error", 503),
+        ),
+        ([SourceError(FailureReason.TIMEOUT), SourceError(FailureReason.NOT_FOUND)], ("error", "timeout", None)),
+        ([TimeoutError()], ("error", "TimeoutError", None)),
+    ],
+)
+async def test_failed_direct_probe_is_not_a_miss(errors: list[Exception], expected: tuple) -> None:
+    """任一直开候选没请求成 (非 404 / 没有状态码) 就不能记成没有这部片, 不管后面的候选怎么答."""
+    state = await execute_graph(_graph(DB), {K1: _ProbingCrawler(*errors)}, SearchQuery("X"))
+    (att,) = state.attempts
+    assert (att.outcome, att.reason, att.http_status) == expected
