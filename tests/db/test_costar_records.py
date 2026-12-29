@@ -10,6 +10,7 @@ from alembic import command
 from sqlalchemy import create_engine, inspect, text
 from sqlmodel import select
 
+from amane.config import HotSettings
 from amane.db.models import Actor, ActorIdentityRecord, CostarStatus
 from amane.enums import ActorGender
 from tests.helpers import alembic_config
@@ -217,6 +218,11 @@ async def test_identity_check_ignores_a_number_listed_only_after_the_film(repo: 
         actor_id = actor.id
     verdicts = await repo.costar_identity_check({"老演员": {actor_id}}, "NOW-002", exclude_metadata_id=cur.id)
     assert verdicts["老演员"][1] == frozenset()
+    # 余量按设置: 调到比相差的还大就照样算
+    settings = HotSettings().actor_scraping.model_copy(update={"costar_oldest_margin_days": 3650})
+    repo.set_actor_rules(lambda: settings)
+    verdicts = await repo.costar_identity_check({"老演员": {actor_id}}, "NOW-002", exclude_metadata_id=cur.id)
+    assert verdicts["老演员"][1] == frozenset({"javdb"})
 
 
 @pytest.mark.parametrize(

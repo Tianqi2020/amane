@@ -140,6 +140,7 @@ async def restore_complete_orphan_actors(repo: Repository) -> OrphanRestoreOutco
             continue
         names = [str(row["name"]) for row in keep]
         reason: str | None = None
+        back: list[str] = []
         if len(keep) != len(rows):
             reason = "同一条记录里还有按新口径也该清的演员, 只能整条放回"
         else:
@@ -152,12 +153,20 @@ async def restore_complete_orphan_actors(repo: Repository) -> OrphanRestoreOutco
             except RestoreBlocked as exc:
                 reason = str(exc)
             else:
-                if result is None or result.missing:
-                    reason = "; ".join(str(m["reason"]) for m in result.missing) if result else "记录不在了"
+                if result is None:
+                    reason = "记录不在了"
+                elif result.missing:  # 只放回了一部分: 演员本身回来没有逐个看
+                    reason = "; ".join(str(m["reason"]) for m in result.missing)
+                    back = [a.name for a in await repo.get_actors_by_names(names) if a.name in names]
+                    logger.warning("orphan record partly restored", record_id=record.id, restored=back, missing=reason)
+                else:
+                    back = names
         if reason is None:
-            outcome.restored += names
-            logger.info("orphan actor restored", record_id=record.id, names=names)
-        else:
-            outcome.kept_out += [(name, reason) for name in names]
-            logger.info("orphan actor not restored", record_id=record.id, names=names, reason=reason)
+            back = names
+        if back:
+            outcome.restored += back
+            logger.info("orphan actor restored", record_id=record.id, names=back)
+        if gone := [name for name in names if name not in back]:
+            outcome.kept_out += [(name, reason or "没放回") for name in gone]
+            logger.info("orphan actor not restored", record_id=record.id, names=gone, reason=reason)
     return outcome

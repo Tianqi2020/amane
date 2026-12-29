@@ -690,6 +690,7 @@ class AppRuntime:
         self.repo.set_actor_scrape_gate(lambda: self.config.hot.actor_scraping.auto_scrape)
         self.repo.set_performer_flag_gate(lambda: self.config.hot.performer_flag.enabled)  # (fork)
         self.repo.set_repost_gap(lambda: self.config.hot.actor_scraping.repost_gap_days)  # (fork)
+        self.repo.set_actor_rules(lambda: self.config.hot.actor_scraping)  # (fork)
         self.repo.set_performer_flag_pending(self.config.cold.data_dir / PENDING_FILENAME)  # (fork)
         backfill_run.configure(self.config.cold.data_dir)  # (fork) 读回上次没停的缺项补问
         self._bind_semantic_bridge()

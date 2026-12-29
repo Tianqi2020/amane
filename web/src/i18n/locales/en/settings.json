@@ -3115,6 +3115,18 @@
         "label": "Rate-limit queue limit (seconds)",
         "description": "Total queue time after which the site is deferred to the follow-up (used only when deferring is on)"
       },
+      "retry_exhausted_days": {
+        "label": "Retry interval after failures (days)",
+        "description": "When requests for an actor on a site keep failing and the quick retries (1 hour / 6 hours) are used up, try again every this many days"
+      },
+      "misfiled_merge_min_films": {
+        "label": "Misfiled-merge threshold (films)",
+        "description": "An automatic actor merge is treated as unfounded when fewer than this many of the overlapping works it relied on have sources naming the merged-away actor"
+      },
+      "costar_oldest_margin_days": {
+        "label": "Co-star work list margin (days)",
+        "description": "When verifying co-stars: if the film was released this many days or more before the oldest work in the actor's list, the same number in that list is not this film (time-ordered sites only)"
+      },
       "repost_gap_days": {
         "label": "Re-listing threshold (days)",
         "description": "When deciding an actor's current name: if another source gives a release date at least this many days earlier for the same number with a matching title, the work counts on the earliest date (the later one is a re-listing)"

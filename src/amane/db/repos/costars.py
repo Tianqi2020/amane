@@ -77,14 +77,15 @@ PROFILED_MIN_FILMS = 2
 _PROFILE_COLUMNS = ("birthday", "birthplace", "height", "bust", "waist", "hip", "cup", "overview", "tagline")
 
 
-def _all_listed_later(site: str, snapshot: object, release: str | None) -> bool:
-    """(fork) 作品表只记番号不记日期, 同番号可能是别家的另一部片: 本片发行日比表里最早的作品还早一个月以上时, 表里那个番号不会是本片.
+def _all_listed_later(site: str, snapshot: object, release: str | None, margin_days: int) -> bool:
+    """(fork) 作品表只记番号不记日期, 同番号可能是别家的另一部片: 本片发行日比表里最早的作品还早 ``margin_days`` 天以上
+    (设置 ``actor_scraping.costar_oldest_margin_days``) 时, 表里那个番号不会是本片.
     只对按时间分页的站 (``TIME_ORDERED_FILM_SITES``) 用; 没有发行日 / 最早日期时不判."""
     oldest = snapshot.get("films_oldest") if isinstance(snapshot, Mapping) else None
     if site not in TIME_ORDERED_FILM_SITES or not release or not isinstance(oldest, str):
         return False
     try:
-        return date.fromisoformat(oldest[:10]) - date.fromisoformat(release) > timedelta(days=31)
+        return date.fromisoformat(oldest[:10]) - date.fromisoformat(release) > timedelta(days=margin_days)
     except ValueError:
         return False
 
@@ -988,6 +989,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 profiled.update(i for i, n in counts.items() if n >= PROFILED_MIN_FILMS)
                 established.update(i for i, n in counts.items() if n >= ESTABLISHED_MIN_FILMS and i in with_profile)
         release, library_dates = await self._costar_release_context(number, exclude_metadata_id, ids, raws, records)
+        margin = self.actor_rules().costar_oldest_margin_days  # (fork)
         out: dict[str, tuple[str, frozenset[str]]] = {}
         for name, found in ids_by_name.items():
             recs = [r for i in found for r in records.get(i, ())]
@@ -1000,7 +1002,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 r.site
                 for r in usable
                 if folded in {fold_number(n) for n in _listed(raws.get(r.actor_id, {}).get(r.site))}
-                and not _all_listed_later(r.site, raws.get(r.actor_id, {}).get(r.site), release)
+                and not _all_listed_later(r.site, raws.get(r.actor_id, {}).get(r.site), release, margin)
             )
             contradicted = (
                 bool(accepted)

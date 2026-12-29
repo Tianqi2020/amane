@@ -1,7 +1,7 @@
 """(fork) 共演记录带判定依据
 
 Revision ID: a5e0c7b93d14
-Revises: b7c3a91f5d20
+Revises: a4d1c7e9b260
 Create Date: 2026-12-27 00:00:00
 
 只加一列, 不改任何旧行 (旧行的 ``basis`` 留空).

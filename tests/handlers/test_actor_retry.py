@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 from sqlmodel import col, select
 
-from amane.config import HotSettings
+from amane.config import ActorScrapingConfig, HotSettings
 from amane.db.models import Task, TaskType
 from amane.handlers import actor_retry
 from amane.handlers.actor_retry import (
@@ -254,3 +254,12 @@ async def test_round_size_follows_the_total_rate_of_surfshark_nodes(
     monkeypatch.setattr(actor_retry, "sync_new_profile_sites", no_backfill)
     hot = HotSettings.model_validate({"network": {"surfshark": surfshark}})
     assert await ActorRetryScheduler(repo, lambda: hot).tick() == expected
+
+
+async def test_exhausted_retry_interval_is_a_setting(repo: Repository) -> None:
+    actor_id = await _actor(repo, "甲", {"javdb": _stale("timeout", 5)})
+    for _ in range(MAX_RETRIES):
+        await repo.mark_actor_sites_retried([(actor_id, "javdb")], now=NOW - timedelta(days=3))
+    assert await schedule_actor_retries(repo, HotSettings(), now=NOW) == 0  # 默认 7 天
+    hot = HotSettings(actor_scraping=ActorScrapingConfig(retry_exhausted_days=2))
+    assert await schedule_actor_retries(repo, hot, now=NOW) == 1

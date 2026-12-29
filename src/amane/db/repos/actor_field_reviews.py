@@ -60,7 +60,7 @@ NAME_OVERLAP_FIELD = "name:overlap"
 """(fork) 「几个名字的使用时间重叠」的待审行 (清单 B-07): 只由定现名那条路写 (``handlers/actor_name_overlap.py``)."""
 
 UNMERGE_REVIEW_PREFIX = "identity:unmerge:"
-"""(fork) 「自动合并依据不成立, 但撤回会动用户认过的页面」的待审行, 后面是被并的名字: 只由撤回合并那条路写, 结案的是用户."""
+"""(fork) 「自动合并依据不成立, 但没有自动撤回 (撤回会动用户认过的页面, 或撤不了)」的待审行, 后面是被并的名字: 只由撤回合并那条路写, 结案的是用户."""
 
 _OWN_PATH_FIELDS = frozenset({SPLIT_REVIEW_FIELD, NAME_OVERLAP_FIELD})
 """(fork) 不随演员刮削的待审整组替换结案的行."""

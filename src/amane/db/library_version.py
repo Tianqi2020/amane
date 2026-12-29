@@ -45,5 +45,7 @@ def _bulk(state: ORMExecuteState) -> None:
 @event.listens_for(Session, "after_commit")
 def _committed(session: Session) -> None:
     global _version
+    if session.in_nested_transaction():  # 释放保存点也派发这个事件: 那时还没提交, 标记留给外层
+        return
     if session.info.pop(_DIRTY, False):
         _version += 1
