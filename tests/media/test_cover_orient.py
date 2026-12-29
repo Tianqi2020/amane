@@ -297,16 +297,19 @@ class _PictureClient(FakeClient):
     async def download(self, url: str, dest: Path, **kwargs) -> bool:
         ok = await super().download(url, dest, **kwargs)
         if ok and url in self._sizes:
-            _picture(1 if url in self.other else 0).resize(self._sizes[url]).save(dest, quality=92)
+            picture = _picture()
+        if url in self.other:
+            picture = picture.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        picture.resize(self._sizes[url]).save(dest, quality=92)
         return ok
 
 
-def _picture(seed: int) -> Image.Image:
+def _picture() -> Image.Image:
     base = Image.new("RGB", (1600, 1076), (200, 190, 180))
     draw = ImageDraw.Draw(base)
     for i in range(12):
         for j in range(8):
-            tone = (i * 37 + j * 91 + seed * 53) % 200
+            tone = (i * 37 + j * 91) % 200
             draw.rectangle((i * 133, j * 134, i * 133 + 110, j * 134 + 112), fill=(tone, 255 - tone, (tone * 3) % 255))
             draw.line((i * 133, j * 134, i * 133 + 110, j * 134 + 112), fill="white", width=14)
     return base
@@ -489,14 +492,16 @@ async def test_pipeline_prefers_hd_poster(resource_store: ResourceStore, tmp_pat
 def test_hd_first_only_swaps_in_the_same_picture() -> None:
     pics, aws = f"{_PICS}/abc00001pl.jpg", f"{_AWS}/abc00001pl.jpg"
     sizes = {pics: JACKET, aws: (2184, 1638)}  # 只有封底的那张是 4:3
-    assert hd_first([pics, aws], sizes) == [pics, aws]
-    assert hd_first([pics, aws], {**sizes, aws: HD_J}) == [aws, pics]
-    assert hd_first([pics, aws], {**sizes, aws: HD_J}, same_picture=lambda *_: False) == [pics, aws]
+    assert hd_first([pics, aws], sizes, same_picture=lambda *_: False) == [pics, aws]
+    assert hd_first([pics, aws], sizes, same_picture=lambda *_: True) == [aws, pics]
+    # 现用的不是标准封套 (4:3) 时不比: 高清的那张可能才是完整封套
+    loose = {pics: (800, 600), aws: HD_J}
+    assert hd_first([pics, aws], loose, same_picture=lambda *_: False) == [aws, pics]
 
 
 @pytest.mark.parametrize(
     ("size", "other", "swapped"),
-    [(HD_J, False, True), (HD_J, True, False), ((2184, 1638), False, False)],
+    [(HD_J, False, True), (HD_J, True, False), ((2184, 1638), True, False)],
 )
 @pytest.mark.asyncio
 async def test_pipeline_swaps_only_for_the_same_picture(

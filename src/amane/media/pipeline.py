@@ -42,7 +42,7 @@ from .cover_ratio import (  # (fork) 来源取舍
     short_hash,
 )
 from .cover_watermark import clean_first, is_watermarked_url  # (fork) 封面水印
-from .duga_cover import EDITION_NOTE, clearly_larger, compare_covers, larger_cover, same_shape  # (fork)
+from .duga_cover import EDITION_NOTE, clearly_larger, larger_cover, same_front, same_shape  # (fork)
 from .images import (
     CropRotation,
     allows_poster_crop,
@@ -189,7 +189,7 @@ async def _hd_candidates_first(
     unsettled: list[str] | None = None,
 ) -> list[str]:
     """(fork) 挑图之前把高清大图排到同档最前 (``cover_orient.hd_first``). 要比尺寸, 高清图与 DMM 普通图先下下来;
-    高清图本来就排首位、或没有可比的普通图时不为此下载. 高清图换掉现用图之前要比对是同一张 (``compare_covers``).
+    高清图本来就排首位、或没有可比的普通图时不为此下载. 现用图是标准封套时换掉它之前要比对正面是同一幅画 (``same_front``).
     一时没下到的高清图记进 ``unsettled`` (这次不算比过)."""
     if not any(is_hd_host(u) for u in urls[1:]) or not (normal_long or any(map(is_dmm_normal, urls))):
         return urls
@@ -205,10 +205,7 @@ async def _hd_candidates_first(
     files = {url: store.full_path(row) for url, row in (await store.rows_for(urls)).items()}
 
     def same_picture(current: str, candidate: str) -> bool:
-        if current not in files or candidate not in files:
-            return False
-        result = compare_covers(files[current], files[candidate])
-        return result is not None and result.same
+        return current in files and candidate in files and same_front(files[current], files[candidate])
 
     return await asyncio.to_thread(
         hd_first, urls, sizes, excluded=excluded, normal_long=normal_long, same_picture=same_picture
