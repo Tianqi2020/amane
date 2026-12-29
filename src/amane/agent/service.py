@@ -41,8 +41,7 @@ class AgentService:
     executor: QueryExecutor = field(init=False)
     agent: Agent[AgentDeps, str | DeferredToolRequests] | None = field(init=False, default=None)
     naming_model: Model | None = field(init=False, default=None)
-    tool_registry: dict[str, ToolSpec] = field(init=False)
-    """外部接入的工具目录. 与配置无关, 因此只在构造时建一次, 不随 ``rebuild`` 重建."""
+    _tool_registry: dict[str, ToolSpec] | None = field(init=False, default=None, repr=False)
     bridge: AgentRuntimeBridge = field(default_factory=AgentRuntimeBridge)
     _stores: OrderedDict[int, SessionStore] = field(default_factory=OrderedDict)
     """内存中的会话存储, 按最近使用排序 (队首最久未用); 容量与存活时间取 ``history_max_sessions`` / ``history_ttl_s``."""
@@ -55,8 +54,14 @@ class AgentService:
     def __post_init__(self) -> None:
         self.sandbox = ReadonlySqlSandbox(self.db_path)
         self.executor = QueryExecutor(self.sandbox, self.cache)
-        self.tool_registry = build_registry()
         self.rebuild(self.config)
+
+    @property
+    def tool_registry(self) -> dict[str, ToolSpec]:
+        """外部接入的工具目录. 与配置无关, 不随 ``rebuild`` 重建; (fork) 第一次用到时才建 (装配要几十毫秒, 不拖启动)."""
+        if self._tool_registry is None:
+            self._tool_registry = build_registry()
+        return self._tool_registry
 
     def rebuild(self, config: AgentConfig) -> None:
         self.config = config
