@@ -34,7 +34,7 @@ from ..aggregate.actor_merge import (
     OFFICIAL_ACTOR_SITES,
     site_group,
 )
-from ..aggregate.actor_overview_pick import is_thin_overview
+from ..aggregate.actor_overview_pick import has_facts, is_thin_overview
 from ..aggregate.actor_second_evidence import trusted_snapshots
 from ..aggregate.actor_unverified import ChainKind, other_owner_birthday, unbacked_generic_chain
 from ..aggregate.birthday_precision import lone_new_year, table_from_entries
@@ -632,6 +632,25 @@ async def _changed_minnano_overviews(repo: Repository, actor_ids: Sequence[int])
         if not isinstance(snapshot, dict):
             continue
         if (page := await stored_minnano_page(actor.id, actor.raw)) is None:
+            continue
+        now = parse_minnano_overview(Selector(text=page))
+        if normalize_long_text(now) != normalize_long_text(snapshot.get("overview")):
+            found.add(actor.id)
+    return found
+
+
+async def _factless_minnano_overviews(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 正用着 minnano 简介的演员里, 这段简介不含经历事实, 或 minnano 页现在取出的文字与库里快照记的不同的."""
+    await _require_work_index()
+    found: set[int] = set()
+    for actor in await repo.get_actors(actor_ids):
+        if actor.id is None or actor.field_sources.get("overview") != SiteName.MINNANO.value:
+            continue
+        if not has_facts(actor.overview):
+            found.add(actor.id)
+            continue
+        snapshot = (actor.raw or {}).get(SiteName.MINNANO.value)
+        if not isinstance(snapshot, dict) or (page := await stored_minnano_page(actor.id, actor.raw)) is None:
             continue
         now = parse_minnano_overview(Selector(text=page))
         if normalize_long_text(now) != normalize_long_text(snapshot.get("overview")):
@@ -1459,6 +1478,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-alias-shared-zero-overlap": _zero_overlap_shared_alias_pages,
     "actor-name-link-limits": _limited_name_link_pages,
     "actor-linked-cast-counter": _unlinked_bulk_names,
+    "actor-minnano-overview-facts": _factless_minnano_overviews,
 }
 
 

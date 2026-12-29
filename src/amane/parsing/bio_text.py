@@ -128,20 +128,29 @@ _NOT_HER_BIRTHDAY = re.compile(
 )
 """开头一句自己在解释日期来历的 (旧名时期的资料、各处记载不一) 不动."""
 _SEGMENT = re.compile(r"[^。\n]*(?:。|\n+|$)")
+_PLACEHOLDER_MONTH_DAYS = frozenset({(11, 30), (1, 1)})
+"""只知道年份时各站常填的月日."""
+_PARTIAL_ADOPTED = re.compile(r"\d{4}(?:-00-00|-\d\d-00)?")
+# 开头一句里括号内的「名字: 日期生まれ」
+_NAMED_BIRTH = re.compile(rf"(?P<lead>\s*[:：]\s*){_ANY_DATE}(?:{_BIRTH_SUFFIX})(?=\s*[）)])")
 
 
 def drop_other_birthday(text: str | None, adopted: str | None) -> str | None:
-    """简介里写的完整生日与采用的完整生日 ``adopted`` 矛盾时去掉那个日期 (用户 2026-12-28 同意); 只有年份、年月的不动.
+    """简介里写的完整生日与采用的完整生日 ``adopted`` 矛盾时去掉那个日期 (用户 2026-12-28 同意). 采用值只到年份或年月时, 只去掉月日是
+    占位写法 (11-30、01-01) 的.
 
     只认说本人生日的写法: 开头一句里单独列出的, 与单独成句 / 成行的「生年月日: …」「…生まれ」. 正文叙述里的日期不动
     (旧名时期自报的生日、宠物的生日、出道日)."""
-    ours = _FULL.fullmatch((adopted or "").strip())
-    if not text or ours is None or "00" in ours.groups()[1:]:
+    value = (adopted or "").strip()
+    ours = _FULL.fullmatch(value)
+    partial = ours is None or "00" in ours.groups()[1:]
+    if not text or (partial and not _PARTIAL_ADOPTED.fullmatch(value)):
         return text
-    mine = tuple(int(g) for g in ours.groups())
+    mine = None if partial else tuple(int(g) for g in ours.groups())  # type: ignore[union-attr]
 
     def other(found: re.Match[str]) -> bool:
-        return (int(found["y"]), int(found["m"]), int(found["d"])) != mine
+        day = (int(found["y"]), int(found["m"]), int(found["d"]))
+        return day[1:] in _PLACEHOLDER_MONTH_DAYS if mine is None else day != mine
 
     def listed(found: re.Match[str]) -> str:
         marked = found["label"] or found["suffix"] or found["dash"]
@@ -155,6 +164,8 @@ def drop_other_birthday(text: str | None, adopted: str | None) -> str | None:
             segments[index] = ""
     if segments and segments[0] and not _NOT_HER_BIRTHDAY.search(segments[0]):
         segments[0] = _LISTED_BIRTH.sub(listed, segments[0])
+        if partial:
+            segments[0] = _NAMED_BIRTH.sub(lambda m: "" if other(m) else m[0], segments[0])
     out = "".join(segments)
     if out == text:
         return text

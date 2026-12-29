@@ -757,6 +757,16 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         affected_only=True,
         reparse=("avbase",),
     ),
+    RuleChange(
+        id="actor-minnano-overview-facts",
+        title="不成介绍的 minnano 文字 (宣传、标签、名字日期、身体备注、评论) 不当简介",
+        effective_at=datetime(2026, 12, 29, 15, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+        note="按留存的演员页原文重新取简介, 不联网",
+    ),
 )
 
 
