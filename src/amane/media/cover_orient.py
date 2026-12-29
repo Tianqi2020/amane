@@ -15,8 +15,8 @@
   首张本来就是合用的封套时不重排, 排在后面的横幅仍留在列表里, 不影响封面.
 - 高清大图排同档最前 (``hd_first``): 高清图床 (DMM 的 aws、DUGA) 上长边大于同档 DMM 普通图、且不小于同档原来排第一那张的,
   排到同一档的最前面 (换上的图不能比现在用的小). 只比尺寸: 不论原来排第一的那张来自哪个站.
-  高清图换掉现在排第一的那张之前要确认是同一张图: 宽高比相近, 缩图逐块比对一致 (高清的那张有时只是封底, 或是另一张封面);
-  现在排第一的是小得不能当封面的竖图 (``is_small_portrait``) 时不比.
+  现在排第一的是标准 DVD 封套 (宽高比与 ``STANDARD_JACKET`` 相近) 时, 高清图的正面要与它是同一幅画才换
+  (``duga_cover.same_front``; 高清的那张有时只是封底, 或是另一幅封面). 现用的本来就不是标准封套时照旧只比尺寸.
   档之间的先后不变 (只有 16:9 是高清、DMM 普通图有 DVD 封套时仍用 DVD 封套, 见 ``HD_BEATS_DVD_TIER``).
 """
 
@@ -63,6 +63,9 @@ HD_HOSTS = ("awsimgsrc.dmm.co.jp", "pic.duga.jp")
 HD_BEATS_DVD_TIER = False
 """(fork) 只有 16:9 是高清大图、而 DVD 封套只有普通尺寸时谁当封套: ``False`` = DVD 封套 (现在的默认), ``True`` = 高清 16:9.
 这个取舍只在 ``arrange_cover`` 里读这一处."""
+
+STANDARD_JACKET = (800, 538)
+"""(fork) 标准 DVD 封套的尺寸, ``hd_first`` 按它的宽高比认现用图是不是「背面 + 书脊 + 正面」的完整封套."""
 
 Size = tuple[int, int]
 
@@ -157,7 +160,7 @@ def hd_first(
 
     ``excluded`` 里的不提前; ``normal_long`` 补上没进候选表的 DMM 普通图的长边 (入口丢掉的 147x200 预览图).
 
-    高清图要换掉现在排第一的那张时还要宽高比相近, ``same_picture(现用, 高清)`` 给定时也要为真."""
+    现在排第一的是标准封套时, 换上的高清图还要让 ``same_picture(现用, 高清)`` 为真 (不给时不比)."""
     normal = _normal_long_sides(urls, sizes)
     for tier, long_side in (normal_long or {}).items():
         normal[tier] = max(normal.get(tier, 0), long_side)
@@ -179,7 +182,7 @@ def hd_first(
             and (size := sizes.get(u)) is not None
             and max(size) > normal[tier]
             and max(size) >= floor
-            and _same_image(front, current, u, size, same_picture)
+            and _same_image(front, current, u, same_picture)
         ]
         for i, url in zip(slots, [*hd, *(u for u in members if u not in hd)], strict=True):
             out[i] = url
@@ -187,12 +190,12 @@ def hd_first(
 
 
 def _same_image(
-    front: str | None, current: Size | None, url: str, size: Size, same_picture: Callable[[str, str], bool] | None
+    front: str | None, current: Size | None, url: str, same_picture: Callable[[str, str], bool] | None
 ) -> bool:
     """高清图 ``url`` 能不能换掉现在排第一的 ``front``."""
-    if front is None or current is None or url == front or is_small_portrait(current):
+    if same_picture is None or front is None or current is None or url == front:
         return True
-    return same_shape(size, current) and (same_picture is None or same_picture(front, url))
+    return not same_shape(current, STANDARD_JACKET) or same_picture(front, url)
 
 
 def _hd_wide_over_dvd(urls: Sequence[str], sizes: Mapping[str, Size | None], excluded: Collection[str]) -> Lift | None:
