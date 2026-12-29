@@ -179,6 +179,7 @@ async def test_cast_hits_need_an_online_source_writing_the_display_name(
     assert refs.cast_hits == (expected if counted else ())
     nfo_only = any(site.startswith("local_nfo") and name == "乙野桃子" for site, name in casts.items())
     assert refs.cast_candidates == (() if nfo_only else expected)
+    assert refs.cast_listed == (() if nfo_only else expected)
 
 
 async def test_kana_spelling_of_the_display_name_needs_no_second_source(repo: Repository) -> None:

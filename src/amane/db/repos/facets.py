@@ -221,6 +221,7 @@ class _CastEvidence(NamedTuple):
     candidates: tuple[tuple[str, tuple[str, ...]], ...] = ()
     together: frozenset[str] = frozenset()
     official: frozenset[str] = frozenset()
+    listed: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 def _bulk_cast_film(title: str | None, raw: Mapping[str, Any] | None) -> bool:
@@ -925,6 +926,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
             excluded_ids=tuple(excluded),
             cast_hits=evidence.hits,
             cast_candidates=evidence.candidates,
+            cast_listed=evidence.listed,
             together_names=evidence.together,
             official_names=evidence.official,
             solo_dates=solo.dates,
@@ -992,6 +994,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
         hits: dict[str, set[str]] = {}
         candidates: dict[str, set[str]] = {}  # (fork)
         together: set[str] = set()  # (fork)
+        web_listed: dict[str, set[str]] = {}  # (fork)
         official: set[str] = set()  # (fork)
         for film_id, raw, title in (
             await session.exec(select(Metadata.id, Metadata.raw, Metadata.title).where(col(Metadata.id).in_(film_ids)))
@@ -1028,6 +1031,9 @@ class FacetsRepoMixin(RepositoryMixinBase):
                         together |= listed - own
                 if int(film_id) not in by_id:
                     continue
+                if site != SiteName.LOCAL_NFO.value:  # (fork) 不限名单人数; 同片别的演员的名字不算
+                    for other_name in listed - known:
+                        web_listed.setdefault(other_name, set()).add(by_id[int(film_id)])
                 left = listed - known
                 if set_aside and (writes_her or left - set_aside):  # (fork)
                     left -= set_aside
@@ -1048,6 +1054,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
             _sorted_hits(candidates),
             frozenset(together),
             frozenset(official),
+            _sorted_hits(web_listed),
         )
 
     @staticmethod

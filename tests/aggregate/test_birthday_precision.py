@@ -263,12 +263,12 @@ async def test_load_table_respects_detect_switch_manual_and_refresh(repo: Reposi
 @pytest.mark.parametrize(
     ("given", "winner"),
     [
-        ({"tmdb": "1995-01-01"}, None),  # 单一来源的 1 月 1 日不采用
-        ({"tmdb": "1995-01-01", "wikipedia": "1995-01-01"}, None),  # 同一来源组不算第二个来源
+        ({"tmdb": "1995-01-01"}, "1995-00-00"),  # 单一来源的 1 月 1 日只算到年份
+        ({"tmdb": "1995-01-01", "wikipedia": "1995-01-01"}, "1995-00-00"),  # 同一来源组不算第二个来源
         ({"tmdb": "1995-01-01", "av_league": "1995-01-01"}, "1995-01-01"),
         ({"tmdb": "1995-01-01", "av_league": "1996-05-06"}, "1996-05-06"),
         ({"tmdb": "1995-03-01"}, "1995-03-01"),
-        ({"minnano": "1971-01-01", "javdatabase": "1970-12-31"}, None),  # 常早一天的站写的前一天
+        ({"minnano": "1971-01-01", "javdatabase": "1970-12-31"}, "1971-00-00"),  # 常早一天的站写的前一天
     ],
 )
 def test_lone_new_year_is_not_a_full_date(given: dict[str, str], winner: str | None) -> None:
@@ -298,3 +298,19 @@ def test_low_tier_is_not_a_second_source_for_a_far_new_birthday(sites: tuple[str
     )["birthday"]
     assert vote.single_source is review
     assert vote.winner == (None if review else "1995-03-03")
+
+
+def test_tied_figures_prefer_the_higher_tier_and_counts_still_come_first() -> None:
+    def hip(**values: int) -> object:
+        results = {site: ActorMetadata(name="演员木", hip=value) for site, value in values.items()}
+        return vote_fields(
+            results,
+            dict.fromkeys(results, Evidence.NONE),
+            order=list(results),
+            fields=["hip"],
+            preferred={"wikipedia"},
+            tiers=DEFAULT_BIRTHDAY_TIERS,
+        )["hip"].winner
+
+    assert hip(wikipedia=82, minnano=94) == 94
+    assert hip(wikipedia=82, xslist=82, minnano=94) == 82

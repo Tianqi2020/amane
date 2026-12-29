@@ -25,6 +25,7 @@ from ..aggregate.actor_identity import (
     is_unnamed_page,
     second_source_tier,
     source_group,
+    tier_rank,
 )
 from ..aggregate.actor_merge import (
     ACTOR_MIN_INDEPENDENT_SOURCES,
@@ -81,7 +82,7 @@ from ..utils.text import normalize_long_text
 from .actor_alias_clean import stored_minnano_page
 from .actor_borrowed_name import DECLINE_PREFIX, PAGE_ONLY_MARKER, co_listed_films, stored_borrowed
 from .actor_cast_namesake import NamesakeVote, lookalike_ids, miscredit_merge, namesake_votes
-from .actor_kept_birthday import page_birthdays  # (fork)
+from .actor_kept_birthday import page_birthdays, page_snapshots  # (fork)
 from .actor_stage_name import StageNameUpdater
 from .actor_stored_credit import refresh_stored_credit
 from .actor_work_index import work_index
@@ -993,6 +994,52 @@ async def _weakly_seconded_birthdays(repo: Repository, actor_ids: Sequence[int])
     return found
 
 
+async def _page_name_cast_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 还没核对通过、列着展示名的资料页, 它的主名写在本片的网上出演名单里的."""
+    wanted = set(actor_ids)
+    records = [r for r in await repo.list_actor_identity_records() if r.actor_id in wanted]
+    unproven: dict[int, set[str]] = {}
+    for row in records:
+        if row.evidence != Evidence.CONFIRMED:
+            unproven.setdefault(row.actor_id, set()).add(row.site)
+    found: set[int] = set()
+    for actor in await repo.get_actors(sorted(unproven)):
+        display = identity_key(actor.name)
+        headlines: set[str] = set()
+        for site in unproven.get(actor.id or 0, ()):
+            page = (actor.raw or {}).get(site)
+            if not isinstance(page, dict):
+                continue
+            aliases = page.get("aliases")
+            names = [page.get("name"), page.get("current_name"), *(aliases if isinstance(aliases, list) else [])]
+            keys = {identity_key(n) for n in names if isinstance(n, str)}
+            if display in keys:
+                headlines |= {identity_key(n) for n in names[:2] if isinstance(n, str)} - {display, ""}
+        if actor.id is None or not headlines:
+            continue
+        refs = await repo.get_actor_film_refs(actor.id)
+        if headlines & dict(refs.cast_listed).keys() - refs.together_names:
+            found.add(actor.id)
+    return found
+
+
+async def _lower_tier_figures(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 库里的身高三围为空, 或只有比别的取值档次低的站写着."""
+    found: set[int] = set()
+    for actor in await repo.get_actors(actor_ids):
+        pages = page_snapshots(actor.raw).items()
+        for name in ("bust", "waist", "hip"):
+            given = [(site, page[name]) for site, page in pages if page.get(name)]
+            kept = getattr(actor, name)
+            if actor.id is None or len({value for _, value in given}) < 2:
+                continue
+            best = min(tier_rank(DEFAULT_BIRTHDAY_TIERS, site) for site, _ in given)
+            ranks = [tier_rank(DEFAULT_BIRTHDAY_TIERS, site) for site, value in given if value == kept]
+            if not ranks or min(ranks) > best:
+                found.add(actor.id)
+    return found
+
+
 async def _page_only_declines(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     """(fork) 在只凭「各立一页」记的「不是同一人」里、网上名单没有并列两人的演员."""
     found: set[int] = set()
@@ -1169,6 +1216,8 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-lone-new-year-birthday": _lone_new_year_birthdays,
     "actor-cast-candidates-no-nfo": _cast_candidate_pages,
     "actor-birthday-low-tier-second": _weakly_seconded_birthdays,
+    "actor-cast-page-name-evidence": _page_name_cast_pages,
+    "actor-scalar-tie-tier": _lower_tier_figures,
 }
 
 

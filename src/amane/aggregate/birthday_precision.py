@@ -40,6 +40,7 @@ __all__ = [
     "demote_value",
     "detect_placeholders",
     "lone_new_year",
+    "new_year_reduced",
     "table_from_entries",
 ]
 
@@ -128,7 +129,7 @@ def lone_new_year(birthdays: Mapping[str, str | None], group_of: Callable[[str],
     """(fork, 要求清单 B-11 / R-01) 只有一个独立来源写的 ``YYYY-01-01``: 站点 -> 该值.
 
     1 月 1 日是只知道年份时的占位写法, 样本小的站靠按站统计判不出来 (tmdb). 单一来源允许采用的前提是不是占位, 所以它单独写着时
-    不当完整生日; 另一个独立来源写着同一天时照常. 常早一天的站 (``EARLY_DAY_SITES``) 写的它前一天是同一个占位."""
+    只算到年份 (``new_year_reduced``); 另一个独立来源写着同一天时照常. 常早一天的站 (``EARLY_DAY_SITES``) 写的它前一天是同一个占位."""
     groups: dict[str, set[str]] = defaultdict(set)
     for site, value in birthdays.items():
         if value and date_precision(value) == "day" and value[5:10] == "01-01":
@@ -140,6 +141,14 @@ def lone_new_year(birthdays: Mapping[str, str | None], group_of: Callable[[str],
         if writers <= EARLY_DAY_SITES:
             lone |= dict.fromkeys(writers, eve)
     return lone
+
+
+def new_year_reduced(value: str) -> str:
+    """(fork) ``lone_new_year`` 判出的值降到只有年份; 早一天的写法 (12-31) 取它后一天的年份."""
+    day = date.fromisoformat(value)
+    if (day.month, day.day) != (1, 1):
+        day += timedelta(days=1)
+    return f"{day.year:04d}-00-00"
 
 
 def _expected_md_share(month_day: str) -> float:

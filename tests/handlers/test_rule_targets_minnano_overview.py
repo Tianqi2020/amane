@@ -76,3 +76,19 @@ async def test_weakly_seconded_birthday_targets(repo: Repository) -> None:
     actor.raw = {"minnano": {"birthday": "1995-03-03"}, "av_league": {"birthday": "1995-03-03"}}
     await repo.save_actor(actor, aliases=[])
     assert await rule_targets.actor_targets(rule, repo, [actor.id]) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_lower_tier_figure_targets(repo: Repository) -> None:
+    await repo.upsert_metadata(number="TF-1", actors=["山田花子"])
+    actors, _ = await repo.list_facets(FacetKind.ACTOR)
+    actor = await repo.get_actor(actors[0].id or 0)
+    assert actor is not None and actor.id is not None
+    rule = ["actor-scalar-tie-tier"]
+    actor.hip = 82
+    actor.raw = {"wikipedia": {"hip": 82}, "minnano": {"hip": 94}}
+    await repo.save_actor(actor, aliases=[])
+    assert await rule_targets.actor_targets(rule, repo, [actor.id]) == [actor.id]
+    actor.hip = 94
+    await repo.save_actor(actor, aliases=[])
+    assert await rule_targets.actor_targets(rule, repo, [actor.id]) == []

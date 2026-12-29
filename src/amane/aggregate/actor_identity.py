@@ -74,7 +74,7 @@ from .actor_identity_rules import (
 )
 from .actor_overview_pick import prefer_wiki_overview, skip_thin_minnano  # (fork)
 from .actor_profile_fix import PROFILE_KEYS, sane_profile
-from .birthday_precision import PlaceholderTable, lone_new_year
+from .birthday_precision import PlaceholderTable, lone_new_year, new_year_reduced
 from .birthday_slip import (  # (fork)
     SLIP_DAYS,
     agreeing_sites,
@@ -277,6 +277,8 @@ class FilmRefs:
     页面主名或别名对上这个名字时就是作品佐证 (``assess_film_overlap``): 站点作品表不全、库里只有几部片也能核对."""
     cast_candidates: tuple[tuple[str, tuple[str, ...]], ...] = ()
     """(fork) 不要求别的来源写展示名的影片侧名字 (含 ``cast_hits``, 同样不含旧 NFO); 资料页列着的名字「联系」够数时用."""
+    cast_listed: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    """(fork) 本实体影片的网上名单里写着、又不是同片别的演员的名字; 只给资料页主名用 (``_apply_name_links``)."""
     together_names: frozenset[str] = frozenset()
     """(fork) 某部片的某个网上出演名单里与展示名作为两个人并列过的名字 (比对键): 反证 (``_counter_evidence``)."""
     official_names: frozenset[str] = frozenset()
@@ -444,6 +446,11 @@ def _apply_name_links(
         out[site] = dataclasses.replace(own, cast_hits=tuple(sorted(hits.items())))
         meta = present[site]
         headline = {identity_key(n) for n in (meta.name, meta.current_name) if n}
+        # (fork) 页面同时列着展示名, 它的主名与展示名联系够、没被并列成两个人, 又写在本片网上名单里: 这部片算本页的作品佐证
+        if site in listing:
+            proven = {key for key in headline & linked if not any(key in r.together_names for r in every)}
+            hits |= {k: v for k, v in own.cast_listed if k in proven}
+            out[site] = dataclasses.replace(own, cast_hits=tuple(sorted(hits.items())))
         if site in adopted:
             continue
         if hit := sorted(doubted & headline):
@@ -651,7 +658,7 @@ class FieldVote:
     alt_years: tuple[tuple[str, tuple[str, ...]], ...] = ()
     """生日: 与胜者月日相同、只差年份的其它取值及给出它们的站点 (默认年份取档次高的来源; 另一个年份留在第二层, 标明来源)."""
     tiebreak: str = ""
-    """非空表示票数打平后按规则定了胜者 (``priority``: 资料来源顺序; (fork) ``backing``: 作品核对通过的来源支持更多, 只有生日), 这时 ``conflict`` 为假、``winner`` 有值;
+    """非空表示票数打平后按规则定了胜者 (``priority``: 资料来源顺序; (fork) ``backing``: 作品核对通过的来源支持更多, 只有生日; ``tier``: 来源档次更高, 身高三围), 这时 ``conflict`` 为假、``winner`` 有值;
     调用方要记一条已结案的记录供改判."""
 
     whole_set: tuple[str, ...] = ()
@@ -664,6 +671,8 @@ class FieldVote:
         """(fork) 打平后怎样定的, 写进结案记录."""
         if self.tiebreak == "backing":
             return f"同档的独立来源票数相同, 取作品核对通过的来源支持更多的 {self.winner_site} 的值"
+        if self.tiebreak == "tier":
+            return f"独立来源票数相同, 取来源档次更高的 {self.winner_site} 的值"
         if self.kept_filled:
             return f"独立来源票数相同, 分不出哪个错, 留库里现值 ({self.winner_site} 也这样写)"
         return f"独立来源票数相同, 按资料来源顺序取 {self.winner_site} 的值"
@@ -955,6 +964,21 @@ def vote_fields(
         if backing:  # (fork)
             most = max(named[i] for i in backed)
             top, counted = [i for i in backed if named[i] == most], by_group
+        by_tier: list[int] = []  # (fork) 靠来源档次分出胜负的那一批平票取值
+        # (fork, 清单 B-14) 标量字段同票同佐证时先比来源档次, 再看页面主名; 库内值在平票里时照原规则保护它
+        if (
+            name not in TIERED_FIELDS
+            and tiers is not None
+            and len(level) > 1
+            and not any(LIBRARY_SITE in sites_of[i] for i in level)
+        ):
+            ranks = {i: min(tier_rank(tiers, s) for s in sites_of[i]) for i in level}
+            best_level = [i for i in level if ranks[i] == min(ranks.values())]
+            if len(best_level) < len(level):
+                most = max(named[i] for i in best_level)
+                narrowed = [i for i in best_level if named[i] == most]
+                if narrowed != top:  # 原规则也取同一个时不另记
+                    top, by_tier = narrowed, level
         if library_value is not None and len(top) < len(_top_clusters(score, confirmed, None)):
             # 库内值也在平票顶上时, 页面主名不当平票依据 (它不是作品佐证, 不该让单一新来源盖过库内值)
             library_top = _top_clusters(score, confirmed, None)
@@ -965,6 +989,9 @@ def vote_fields(
             # 库内值在胜出的一簇里: 保留库内值, 沿用它原来的来源 (调用方不写)
             first = LIBRARY_SITE if LIBRARY_SITE in sites_of[win] else sites_of[win][0]
             votes[name] = FieldVote(name, reps[win], False, candidates, first)
+            if by_tier:  # (fork) 记结案行供改判, 人工定过的不被覆盖
+                tied = tuple(str(reps[i]) for i in by_tier)
+                votes[name] = dataclasses.replace(votes[name], tied=tied, tiebreak="tier")
             if backing:  # (fork)
                 tied = tuple(str(reps[i]) for i in level)
                 votes[name] = dataclasses.replace(votes[name], tied=tied, tiebreak="backing")
@@ -2503,14 +2530,17 @@ def _demote_birthdays(
     库内的完整生日 (多源核对 / 人工审定采用过的) 若与某个站本次给出、且被判为占位的原值相同, 同样降精度: 它是靠几个抄占位的站「一致」采用的,
     不能当确切日期. 降精度的站记进 ``res.birthday_demoted`` (站点 -> (原值, 降精度后的值)); 没有占位表时原样返回."""
     voting = dict(usable)
-    # (fork) 单一来源的 1 月 1 日不计票 (库内值由 ``actor_kept_birthday`` 降到只剩年份)
-    # ``written`` (fork): 各页面上写的生日, 不计票的页 (弱页面、被动站) 写着同一天也算另一个来源
-    for site in lone_new_year(written or {s: m.birthday for s, m in usable.items()}, source_group):
-        if site in usable:
-            voting[site] = usable[site].model_copy(update={"birthday": None})
-    if not placeholders:
-        return voting, library
     demoted_values: dict[str, str] = {}
+    # (fork) 单一来源的 1 月 1 日与占位一样只算到年份
+    # ``written`` (fork): 各页面上写的生日, 不计票的页 (弱页面、被动站) 写着同一天也算另一个来源
+    for site, value in lone_new_year(written or {s: m.birthday for s, m in usable.items()}, source_group).items():
+        if site in usable and usable[site].birthday == value:
+            reduced = new_year_reduced(value)
+            voting[site] = usable[site].model_copy(update={"birthday": reduced})
+            res.birthday_demoted[site] = (value, reduced)
+            demoted_values[value] = reduced
+    if not placeholders:
+        return voting, _demoted_library(library, demoted_values)
     for site, meta in voting.items():
         value = meta.birthday
         if not value:
@@ -2530,10 +2560,17 @@ def _demote_birthdays(
         voting[site] = usable[site].model_copy(update={"birthday": reduced})
         res.birthday_demoted[site] = (value, reduced)
         demoted_values.setdefault(value, reduced)
+    return voting, _demoted_library(library, demoted_values)
+
+
+def _demoted_library(
+    library: Mapping[str, LibraryValue] | None, demoted_values: Mapping[str, str]
+) -> Mapping[str, LibraryValue] | None:
+    """(fork) 库内生日与本次降了精度的原值相同时一起降."""
     lib = (library or {}).get("birthday")
-    if lib is not None and str(lib.value) in demoted_values:
-        library = {**(library or {}), "birthday": LibraryValue(demoted_values[str(lib.value)], lib.origin)}
-    return voting, library
+    if lib is None or str(lib.value) not in demoted_values:
+        return library
+    return {**(library or {}), "birthday": LibraryValue(demoted_values[str(lib.value)], lib.origin)}
 
 
 _LATIN_TOKEN_RE = re.compile(r"[a-z0-9]+")

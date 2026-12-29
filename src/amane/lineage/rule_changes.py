@@ -680,6 +680,24 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
         affected_only=True,
     ),
+    RuleChange(
+        id="actor-cast-page-name-evidence",
+        title="资料页主名写在本片网上出演名单里算作品佐证",
+        effective_at=datetime(2026, 12, 29, 2, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
+    RuleChange(
+        id="actor-scalar-tie-tier",
+        title="身高三围平票先比来源档次",
+        effective_at=datetime(2026, 12, 29, 2, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
 )
 
 

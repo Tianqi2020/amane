@@ -62,6 +62,19 @@ def test_linked_name_counts_the_film_side_candidates() -> None:
     assert resolution.assessments["javdb"].detail["cast_name"] == _OTHER
 
 
+@pytest.mark.parametrize(
+    ("together", "proven"),
+    [(frozenset(), True), (frozenset({identity_key(_OTHER)}), False)],
+    ids=["写在本片名单里", "名单里并列过两人"],
+)
+def test_linked_headline_in_the_film_cast_proves_the_page(together: frozenset[str], proven: bool) -> None:
+    """页面列着展示名, 主名与展示名联系够又写在本片网上名单里 (名单里没认出的名字不止一个也算)."""
+    refs = FilmRefs(frozenset({"zzz001"}), cast_listed=((identity_key(_OTHER), ("ZZZ-001",)),), together_names=together)
+    resolution = _resolve({"javdb": _page(_OTHER, _DISPLAY), "avbase": _page(_OTHER, _DISPLAY)}, refs)
+
+    assert (resolution.assessments["javdb"].detail.get("cast_name") == _OTHER) is proven
+
+
 def test_page_headed_by_the_display_name_only_loses_the_doubted_alias() -> None:
     """主名是展示名、只在别名里列着存疑名字的页面照用, 只是那个名字不写进别名."""
     resolution = _resolve({"minnano": _page(_DISPLAY, _OTHER)}, _APART)
