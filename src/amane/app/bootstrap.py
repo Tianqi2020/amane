@@ -208,6 +208,8 @@ async def label_legacy_translations(repo: Repository, cache: TranslationCache) -
     不唯一就保持 ``unknown``. 只跑一次; 失败只记日志, 不挡启动."""
     try:
         with failures.startup("legacy_translation_label", "启动时给旧译文缓存标模型没做成"):
+            if not await cache.legacy_label_pending():
+                return  # (fork) 标过了就不查刮削来历 (那一步每次启动要半秒)
             models = await repo.translate_stage_models()
             labelled = await cache.label_legacy_models(models)
     except Exception:

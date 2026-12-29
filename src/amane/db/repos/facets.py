@@ -5,7 +5,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Unpack, cast
 
-from sqlalchemy import String, asc, func, or_
+from sqlalchemy import String, asc, func, or_, text
 from sqlalchemy import cast as sa_cast
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy.exc import IntegrityError
@@ -501,23 +501,27 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 if now.replace(tzinfo=None) - at.replace(tzinfo=None) <= failed_retry_after:
                     blocked.add(failed_id)
             rows = (
-                await session.exec(
-                    select(Actor.id, Actor.raw, Actor.name, Actor.last_scraped_at).order_by(col(Actor.id))
-                )
+                await session.exec(select(Actor.id, Actor.name, Actor.last_scraped_at).order_by(col(Actor.id)))
             ).all()
-        return [
-            int(i)
-            for i, raw, name, scraped_at in rows
-            if i is not None
-            and i not in blocked
-            and not (  # (fork) 任务记录清掉了, 但近期刮过
-                i not in last_failure
-                and scraped_at is not None
-                and now.replace(tzinfo=None) - scraped_at.replace(tzinfo=None) < scraped_within
-            )
-            and all(site == "sougouwiki" for site in raw or {})
-            and not is_placeholder(name)  # (Q236) 占位名 (``-`` 等) 不是人, 不排
-        ]
+            candidates = [
+                int(i)
+                for i, name, scraped_at in rows
+                if i is not None
+                and i not in blocked
+                and not (  # (fork) 任务记录清掉了, 但近期刮过
+                    i not in last_failure
+                    and scraped_at is not None
+                    and now.replace(tzinfo=None) - scraped_at.replace(tzinfo=None) < scraped_within
+                )
+                and not is_placeholder(name)  # (Q236) 占位名 (``-`` 等) 不是人, 不排
+            ]
+            # (fork) 快照在库里判, 不把全部演员的 raw 读进来; 只查过了上面条件的.
+            no_profile = text("NOT EXISTS (SELECT 1 FROM json_each(actors.raw) WHERE key != 'sougouwiki')")
+            found: set[int] = set()
+            for batch in chunks(candidates):
+                ids = await session.exec(select(Actor.id).where(col(Actor.id).in_(batch), no_profile))
+                found.update(int(i) for i in ids.all() if i is not None)
+        return [i for i in candidates if i in found]
 
     async def get_actors(self, actor_ids: Sequence[int]) -> list[Actor]:
         """按 ID 保序批量查; 不存在的 id 不出现."""
