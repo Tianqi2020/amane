@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 from ...aggregate.actor_conflict_settle import MEASUREMENTS, SETTLED_FIELDS, Settled, settle_conflict, user_decided
 from ...aggregate.actor_identity import (
+    BODY_HELD,
     CLAIM_HELD,
     FILL_ONLY,
     LIBRARY_SITE,
@@ -354,6 +355,8 @@ class ActorFieldRejudger(RowRejudger):
         if record is not None and record.status in ("accepted", "foreign"):
             done = "核对通过" if record.status == "accepted" else "判定不是她"
             return RejudgeOutcome.WITHDRAW, f"{site} 页面现在已{done}: {record.reason}", {}
+        if record is not None and (record.detail or {}).get(BODY_HELD):
+            return RejudgeOutcome.KEEP, f"{record.reason}: 留给人工", {}
         try:
             meta = ActorMetadata.model_validate(snapshot)
         except ValueError:

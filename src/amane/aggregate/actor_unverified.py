@@ -35,6 +35,7 @@ from ..utils.jp_variants import to_standard
 from ..utils.name_key import match_key
 from .actor_dup import normalize_id
 from .actor_identity import (
+    BODY_HELD,
     PAGE_ID_OWNER,
     PAGE_MIXED,
     Assessment,
@@ -396,7 +397,7 @@ def settle_unadopted(
     for site in sorted(sites):
         meta = present.get(site)
         detail = res.assessments[site].detail if site in res.assessments else {}
-        if meta is None or detail.get("chain_weak") or detail.get(PAGE_MIXED):
+        if meta is None or detail.get("chain_weak") or detail.get(PAGE_MIXED) or detail.get(BODY_HELD):
             continue  # 作品有重合但不够认定、或混了别人作品的页面: 留给人看
         site_refs = refs if isinstance(refs, FilmRefs) else refs.get(site, FilmRefs())
         others = {s: m for s, m in verified.items() if s != site}

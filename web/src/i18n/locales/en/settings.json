@@ -3243,6 +3243,10 @@
         "label": "Official-cast conflict share that marks a page as another person",
         "description": "Among the page's films that have a complete official cast list in the library, a page is judged another person when the share whose official cast lists a different actor exceeds this (and at least 2 films); zero overlap alone is not a conflict"
       },
+      "identity_short_name_min_films": {
+        "label": "Films needed to judge a short-name page",
+        "description": "With fewer library films than this, a short-name page with no shared films is not judged another person or held for birthday or height conflicts"
+      },
       "identity_birth_year_conflict": {
         "label": "Birth year gap counted as a conflict",
         "description": "A page whose birth year differs by this many years from the value two or more independent sources agree on is in conflict"

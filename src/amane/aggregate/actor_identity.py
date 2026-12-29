@@ -92,6 +92,7 @@ from .name_strength import is_generic_name, is_weak_name
 __all__ = [
     "BIRTHDAY_NEAR_DAYS",
     "BIRTHDAY_TIER_NAMES",
+    "BODY_HELD",
     "CLAIM_HELD",
     "DEFAULT_BIRTHDAY_TIERS",
     "DEFAULT_HEIGHT_GAP_CM",
@@ -1294,6 +1295,8 @@ ZERO_OVERLAP = "zero_overlap"
 """(fork) 身份记录 detail 的键: 页面作品表与库里该演员的影片零重合 (没判 ``FOREIGN``): 跨站作品号放行时与 ``FOREIGN`` 同一口径 (``_release_by_cross_site_numbers``)."""
 FILL_ONLY = "fill_only"
 """(fork) 身份记录 detail 的键: 生日作证认回来的页面 (``_birthday_backed_by``): 只填空; 定艺名时能作「也记着这个名字」的依据, 不算主名的一票."""
+BODY_HELD = "body_held"
+"""(fork) 身份记录 detail 的键: 短名零重合页因一项身体冲突转待审; 这一行要留给人看, 程序不结案."""
 CHECKED_ID_KEYS: tuple[str, ...] = ("minnano", "wikidata", "imdb")
 """(fork) 罗马字主名页拿来对照她已采用页的编号: 一致算依据, 不一致算反证. twitter / instagram 一人常有几个号, 不在内."""
 NAME_BACKED = "name_backed"
@@ -1687,7 +1690,7 @@ def resolve_site_results(
     _apply_occupation(res, present, display_name)
     _apply_alias_only_contradiction(res, present)
     _apply_namesake_page(res, present, display_name, refs)
-    body_held = _apply_short_name_body(res, present, rules)  # (fork)
+    body_held = _apply_short_name_body(res, present, rules, refs, display_keys)  # (fork)
     known = {identity_key(n): origin for n, origin in (known_names or {}).items() if identity_key(n)}
     stored_known = known
     # 站点记录过的已有别名, 只有记录它的站里有「锚」(作品核对通过或页面主名就是展示名, 且本次页面仍列着这个别名;
@@ -2080,11 +2083,18 @@ def _birthday_backed_by(
 
 
 def body_contradiction(
-    site: str, meta: ActorMetadata, others: Mapping[str, ActorMetadata], rules: IdentityRules
+    site: str,
+    meta: ActorMetadata,
+    others: Mapping[str, ActorMetadata],
+    rules: IdentityRules,
+    carriers: Mapping[str, ActorMetadata] | None = None,
 ) -> str:
     """(fork) 页面的生日年份或身高, 与两个以上独立来源组一致给出的值冲突 (差到 ``rules.birth_year_conflict`` 年 /
-    ``rules.height_conflict_cm`` 厘米), 而且别的独立来源里没有一个和页面一致: 返回冲突说明, 没有返回空串."""
+    ``rules.height_conflict_cm`` 厘米), 而且别的独立来源里没有一个和页面一致: 返回冲突说明, 没有返回空串.
+
+    ``carriers``: 已采用的页面; 页面的值本身已由另一来源组的其中一页给出时 (生日差不到两天, 有的站常早一天; 身高相同) 那一项不算冲突."""
     group = witness_group(site)
+    carried = [page for other, page in (carriers or {}).items() if witness_group(other) != group]
     found: list[str] = []
     fields = (
         ("生日年份", rules.birth_year_conflict, lambda m: _year(m.birthday)),
@@ -2093,6 +2103,14 @@ def body_contradiction(
     for label, limit, read in fields:
         mine = read(meta)
         if not mine:
+            continue
+        if label == "身高":
+            given = any(page.height == mine for page in carried)
+        else:
+            given = any(
+                (apart := days_apart(meta.birthday, page.birthday)) is not None and apart <= 1 for page in carried
+            )
+        if given:
             continue
         theirs: dict[str, set[int]] = {}
         for other, page in others.items():
@@ -2110,19 +2128,36 @@ def body_contradiction(
     return ", ".join(found)
 
 
-def _apply_short_name_body(res: Resolution, present: Mapping[str, ActorMetadata], rules: IdentityRules) -> set[str]:
+def _apply_short_name_body(
+    res: Resolution,
+    present: Mapping[str, ActorMetadata],
+    rules: IdentityRules,
+    refs: FilmRefs | Mapping[str, FilmRefs],
+    display_keys: set[str],
+) -> set[str]:
     """(fork) 零重合、主名是短名或通用名的页面, 名字本身认不出人: 生日年份和身高都与多来源一致值冲突的是同名的别人,
-    只有一项冲突的待核对. 返回转待核对的站."""
+    只有一项冲突的待核对. 库里她的影片少于 ``rules.short_name_min_films`` 部时零重合说明不了什么, 不判. 返回转待核对的站."""
     open_pages = {s: m for s, m in present.items() if s not in res.status}
     backers = {s: m for s, m in open_pages.items() if s not in PASSIVE_SITES}  # 资料被动的站不参与凑一致值
-    hits: dict[str, str] = {}
+    suspects: dict[str, ActorMetadata] = {}
     for site, meta in open_pages.items():
         a = res.assessments[site]
         if a.evidence is not Evidence.NONE or not a.detail.get(ZERO_OVERLAP) or not meta.name:
             continue
         if not (is_generic_name(meta.name) or is_weak_name(meta.name)):
             continue
-        if why := body_contradiction(site, meta, backers, rules):
+        films = refs if isinstance(refs, FilmRefs) else refs.get(site, FilmRefs())
+        if len(films.numbers) >= rules.short_name_min_films:
+            suspects[site] = meta
+    carriers = {  # 经作品核对或主名就是展示名的页
+        s: m
+        for s, m in open_pages.items()
+        if s not in suspects
+        and (res.assessments[s].evidence is Evidence.CONFIRMED or (m.name and identity_key(m.name) in display_keys))
+    }
+    hits: dict[str, str] = {}
+    for site, meta in suspects.items():
+        if why := body_contradiction(site, meta, backers, rules, carriers):
             hits[site] = why
     held: set[str] = set()
     for site, why in hits.items():
@@ -2132,6 +2167,8 @@ def _apply_short_name_body(res: Resolution, present: Mapping[str, ActorMetadata]
         else:
             res.status[site] = SiteStatus.HELD
             res.reasons[site] = f"{reason}: 待核对"
+            a = res.assessments[site]
+            res.assessments[site] = dataclasses.replace(a, detail={**a.detail, BODY_HELD: True})
             held.add(site)
     return held
 

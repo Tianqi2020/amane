@@ -3687,6 +3687,12 @@ class ActorScrapingConfig(SettingsModel):
             "冲突片数占可核对片数超过这个比例、且冲突不少于 2 部时, 判页面「不是同一人」(零重合本身不算冲突, 不进审核); 页面已有作品重合却冲突超过这个比例的, 是页面混了别人的作品, 按页面主名归属处置"
         ),
     )
+    identity_short_name_min_films: int = Field(
+        default=2,
+        ge=1,
+        le=50,
+        description="(fork) 库里她的影片少于这么多部时, 短名零重合页面不按生日身高冲突判别人或待审 (片太少, 零重合说明不了什么)",
+    )
     identity_birth_year_conflict: int = Field(
         default=1,
         ge=1,
