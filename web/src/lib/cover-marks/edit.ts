@@ -8,6 +8,7 @@ import {
   type ResolvedMark,
   resolveMarks,
 } from "./resolve";
+import { cornerOf, cornerSlots, type MarkSlot } from "./slots";
 
 export type MarkPatch = Partial<MarkStyle> & { order?: number };
 
@@ -48,7 +49,11 @@ function compact(
     if (value != null && value !== base[field]) kept[field] = value;
   }
   // 先后只在挪过时才有: 换了位置要记, 留在原位置时记的就是用户排的先后.
-  if (entry.order != null) kept.order = entry.order;
+  if (entry.order != null) {
+    kept.order = entry.order;
+    // 换过默认位置的标记: 带先后的记录必须写明位置, 否则会被当成旧设置放回以前的角.
+    if (mark.def.legacyPosition) kept.position = entry.position ?? mark.style.position;
+  }
   return Object.keys(kept).length === 0 ? null : { ...kept, id: entry.id };
 }
 
@@ -99,29 +104,44 @@ export function marksAt(
   return resolveMarks(surface, overrides, scheme).filter((m) => m.style.position === position);
 }
 
-/** 在同一位置里往前 (-1) 或往后 (1) 挪一位, 只改这一个标记; 已在头尾时返回 null. */
+/** 这个标记所在的角里的行 (含不显示的), 以及它在第几行. */
+export function slotsAround(
+  overrides: MarkOverrides,
+  key: CoverMarkKey,
+  scheme: ColorScheme,
+): { slots: MarkSlot[]; at: number } {
+  const mark = find(overrides, key, scheme);
+  const marks = resolveMarks(surfaceOf(key), overrides, scheme);
+  const slots = cornerSlots(marks, cornerOf(mark.style.position));
+  return { slots, at: slots.findIndex((slot) => slot.marks.some((item) => item.key === key)) };
+}
+
+/** 在角里往外 (-1) 或往里 (1) 挪一行, 共用一行的一起挪; 已在头尾时返回 null. */
 export function shiftMark(
   overrides: MarkOverrides,
   key: CoverMarkKey,
   step: -1 | 1,
   scheme: ColorScheme,
 ): CoverMarkStyle[] | null {
-  const mark = find(overrides, key, scheme);
-  const peers = marksAt(overrides, surfaceOf(key), mark.style.position, scheme);
-  const at = peers.findIndex((item) => item.key === key) + step;
-  const others = peers.filter((item) => item.key !== key);
-  if (at < 0 || at > others.length) return null;
-  const before = others[at - 1];
-  const after = others[at];
+  const { slots, at } = slotsAround(overrides, key, scheme);
+  const mine = slots[at];
+  const target = slots[at + step];
+  if (target === undefined) return null;
+  // 排到那一行的另一侧; 那一行在另一个位置时一起换过去.
+  const peers = slots.filter((slot) => slot !== mine && slot.position === target.position);
+  const next = peers.indexOf(target) + (step > 0 ? 1 : 0);
+  const before = peers[next - 1]?.marks[0];
+  const after = peers[next]?.marks[0];
   const order =
     before && after
       ? (before.order + after.order) / 2
       : before
         ? before.order + 10
-        : after
-          ? after.order - 10
-          : mark.order;
-  return setMark(overrides, key, { order }, scheme);
+        : (after?.order ?? 20) - 10;
+  return mine.marks.reduce<CoverMarkStyle[]>(
+    (list, mark) => setMark(list, mark.key, { position: target.position, order }, scheme),
+    [...overrides],
+  );
 }
 
 /** 把一组样子用到这种封面的全部标记上. */

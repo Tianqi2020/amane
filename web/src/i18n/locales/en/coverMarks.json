@@ -32,7 +32,7 @@
     "show": "Show on covers",
     "earlier": "Earlier",
     "later": "Later",
-    "orderHint": "Order among badges in the same place",
+    "orderHint": "Order from the edge inward within one corner; every badge keeps its own line, even when others are absent",
     "same": "Use this size and font for every badge here",
     "reset": "Reset this badge"
   },

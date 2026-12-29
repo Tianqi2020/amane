@@ -4330,13 +4330,13 @@
             "label": "Position",
             "options": {
               "top_left": "Top left",
-              "top_left_2": "Top left, second row",
+              "top_left_2": "Top left, inner",
               "top_right": "Top right",
-              "top_right_2": "Top right, second row",
+              "top_right_2": "Top right, inner",
               "bottom_left": "Bottom left",
-              "bottom_left_2": "Bottom left, second row",
+              "bottom_left_2": "Bottom left, inner",
               "bottom_right": "Bottom right",
-              "bottom_right_2": "Bottom right, second row"
+              "bottom_right_2": "Bottom right, inner"
             }
           },
           "order": {

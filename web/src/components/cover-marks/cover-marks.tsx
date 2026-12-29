@@ -1,14 +1,9 @@
 // (fork) 封面上的标记: 卡片只给内容, 显示与否、位置、先后和样子都按登记表与用户设置.
 import type { ReactNode } from "react";
-import type { CoverMarkPosition } from "@/client/types.gen";
 import { useCoverMarks } from "@/hooks/use-cover-marks";
-import {
-  BOTTOM_POSITIONS,
-  type CoverMarkId,
-  type CoverSurface,
-  TOP_POSITIONS,
-} from "@/lib/cover-marks/registry";
+import { type CoverMarkId, type CoverSurface, CORNERS } from "@/lib/cover-marks/registry";
 import type { ResolvedMark } from "@/lib/cover-marks/resolve";
+import { cornerSlots, type MarkSlot, slotHeight } from "@/lib/cover-marks/slots";
 import { CoverMarkChip, type MarkContent } from "./cover-mark-chip";
 import classes from "./cover-marks.module.css";
 
@@ -22,19 +17,22 @@ export type CoverMarkContents<S extends CoverSurface> = {
 export function CoverMarks<S extends CoverSurface>({
   surface,
   marks,
-  topLeftInset = 0,
+  topInset = 0,
 }: {
   surface: S;
   marks: CoverMarkContents<S>;
-  /** 左上角让出的高度: 选择模式的勾选框或删除按钮在那里, 标记排到它下面. */
-  topLeftInset?: number;
+  /** 上方让出的高度: 选择模式的勾选框在左上角. 整墙卡片要一起给, 否则位置对不齐. */
+  topInset?: number;
 }) {
   const resolved = useCoverMarks(surface);
   const contents: Partial<Record<string, MarkContent | null | false>> = marks;
+  // 没内容的标记也要占着它的行, 所以按设置里显示的全部标记排.
+  const shown = resolved.filter((mark) => mark.style.visible);
+  if (!shown.some((mark) => contents[mark.def.id])) return null;
   return (
     <CoverMarkBands
-      marks={resolved.filter((mark) => mark.style.visible && contents[mark.def.id])}
-      topLeftInset={topLeftInset}
+      marks={shown}
+      topInset={topInset}
       render={(mark) => {
         const content = contents[mark.def.id];
         return content ? <CoverMarkChip key={mark.key} mark={mark} content={content} /> : null;
@@ -43,63 +41,45 @@ export function CoverMarks<S extends CoverSurface>({
   );
 }
 
-/** 把排好先后的标记放进八个位置; 设置页的预览共用. */
+/** 把排好先后的标记放进四个角的固定行; 设置页的预览共用. */
 export function CoverMarkBands({
   marks,
   render,
-  topLeftInset = 0,
+  topInset = 0,
 }: {
+  /** 要留位置的全部标记; 这张封面上没有的, `render` 给 null. */
   marks: readonly ResolvedMark[];
   render: (mark: ResolvedMark) => ReactNode;
-  topLeftInset?: number;
+  topInset?: number;
 }) {
   if (marks.length === 0) return null;
-  const at = (position: CoverMarkPosition) =>
-    marks.filter((mark) => mark.style.position === position);
-  // 每条横带两行, 从外到内; 空行不占地方.
-  const rows = (
-    pairs: readonly (readonly [left: CoverMarkPosition, right: CoverMarkPosition])[],
-    inset: number,
-  ) =>
-    pairs
-      .map(([left, right]) => ({ id: left, left: at(left), right: at(right) }))
-      .filter((row) => row.left.length + row.right.length > 0)
-      .map((row, index) => (
-        <div key={row.id} className={classes.row}>
-          <div
-            className={`${classes.cell} ${classes.left}`}
-            style={
-              index === 0 && inset > 0
-                ? { paddingBlockStart: row.left.length > 0 ? inset : 0, minWidth: inset }
-                : undefined
-            }
-          >
-            {row.left.map(render)}
-          </div>
-          <div className={`${classes.cell} ${classes.end}`}>{row.right.map(render)}</div>
-        </div>
-      ));
-  const [topLeft, topRight, topLeft2, topRight2] = TOP_POSITIONS;
-  const [bottomLeft2, bottomRight2, bottomLeft, bottomRight] = BOTTOM_POSITIONS;
+  const cell = (slot: MarkSlot | undefined, end: boolean) => (
+    <div
+      className={`${classes.cell} ${end ? classes.end : classes.left}`}
+      style={slot && { height: slotHeight(slot) }}
+      data-cover-slot={slot?.id}
+    >
+      {slot?.marks.map(render)}
+    </div>
+  );
+  // 左右同一行放进一个网格行, 横向不会交叠.
+  const rows = (left: MarkSlot[], right: MarkSlot[]) =>
+    Array.from({ length: Math.max(left.length, right.length) }, (_, index) => (
+      <div key={index} className={classes.row}>
+        {cell(left[index], false)}
+        {cell(right[index], true)}
+      </div>
+    ));
   return (
     <>
-      <div className={`${classes.band} ${classes.top}`}>
-        {rows(
-          [
-            [topLeft, topRight],
-            [topLeft2, topRight2],
-          ],
-          topLeftInset,
-        )}
+      <div
+        className={`${classes.band} ${classes.top}`}
+        style={topInset > 0 ? { marginTop: topInset } : undefined}
+      >
+        {rows(cornerSlots(marks, CORNERS.top_left), cornerSlots(marks, CORNERS.top_right))}
       </div>
       <div className={`${classes.band} ${classes.bottom}`}>
-        {rows(
-          [
-            [bottomLeft, bottomRight],
-            [bottomLeft2, bottomRight2],
-          ],
-          0,
-        )}
+        {rows(cornerSlots(marks, CORNERS.bottom_left), cornerSlots(marks, CORNERS.bottom_right))}
       </div>
     </>
   );
