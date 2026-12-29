@@ -467,6 +467,16 @@ async def _wiki_listed_films(repo: Repository, lineage: LineageStore, sources: S
     return {row.record.metadata_id for row in rows if row.record.reason == CostarReason.WIKI_LISTED}
 
 
+async def _two_group_single_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork) 有两位以上只有一个站点组列了的共演、且不是同一个站点组的片."""
+    rows, _total = await repo.list_costar_rows(status=None, offset=0, limit=1_000_000)
+    groups: dict[int, list[str]] = {}
+    for row in rows:
+        if len(row.record.groups or []) == 1:
+            groups.setdefault(row.record.metadata_id, []).append(row.record.groups[0])
+    return {metadata_id for metadata_id, found in groups.items() if len(set(found)) > 1}
+
+
 async def _mgstage_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """有 MGSTAGE 页快照 (含网页存档) 的片: 只有它们可能是 MGSTAGE 版本."""
     return {
@@ -1422,6 +1432,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "costar-given-full": _given_cast_films,
     "costar-cast-notes": _noted_page_costar_films,
     "cast-wiki-listed-verified": _wiki_listed_films,
+    "cast-same-seat": _two_group_single_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,

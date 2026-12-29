@@ -1262,6 +1262,8 @@ class CostarReason(StrEnum):
     SINGLE_SOURCE_NO_CONFLICT = "single_source_no_conflict"
     """(fork) 名单为空、现有兜底链都查过、只有一个来源给了他 (演员库里也没确认), 没有任何冲突: 采用 (用户 12-27「如果没有更多的信息源,
     也没有冲突的, 那就应该判定」). 只由 ``engine._screen_single_source_cast`` 给出."""
+    SAME_SEAT = "same_seat"
+    """(fork) ``PENDING``: 两个站点组各自单独写了一个名字、互不出现在对方名单里, 名单人数装不下两位 (``single_source.contested_seats``)."""
     SHORT_NAME = "short_name"
     """(fork) 只有一个站点组列了、名字很短 (只有假名且不超过 3 字, 或只有一个单名): 演员库按名字只命中一个实体也可能是素人同名, 不直接补."""
 

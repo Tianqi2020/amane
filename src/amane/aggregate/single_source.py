@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import date, timedelta
+from itertools import combinations
 
 from .actor_merge import ActorEntity, is_role_name
 from .cast_counter import may_be_same_name
@@ -18,7 +19,7 @@ from .name_strength import is_generic_name
 from .rescue import CostarReason
 from .tunables import actor_settings
 
-__all__ = ["off_era", "official_names_by_source", "other_evidence", "single_source_doubt"]
+__all__ = ["contested_seats", "off_era", "official_names_by_source", "other_evidence", "single_source_doubt"]
 
 _WIKI_SITE = "sougouwiki_film"
 
@@ -115,3 +116,27 @@ def other_evidence(
         if credited and all(any(same(c, n) for n in names) for c in credited):
             return CostarReason.WIKI_LISTED
     return None
+
+
+def contested_seats(
+    candidates: Sequence[tuple[Collection[str], Collection[str]]],
+    lists: Sequence[Sequence[str]],
+    heads: int,
+    seats: int,
+    same: Callable[[str, str], bool],
+) -> set[int]:
+    """可能同一座位的单一来源补入 (``candidates``: 各人的写法与站点组), 返回下标.
+
+    两个人来自不同的站点组、没有一份名单把两人都写上, 而补入后名单人数 ``heads`` 多于座位数 ``seats`` (片名人数; 没写时是人数最多
+    的那一份来源名单): 是两站给同一个座位写了不同的名字, 算冲突, 两人都不补. 人数装得下时不算."""
+    if heads <= seats:
+        return set()
+    listed = [
+        {i for i, (written, _) in enumerate(candidates) if any(same(w, n) for w in written for n in names)}
+        for names in lists
+    ]
+    out: set[int] = set()
+    for i, j in combinations(range(len(candidates)), 2):
+        if set(candidates[i][1]).isdisjoint(candidates[j][1]) and not any(i in on and j in on for on in listed):
+            out |= {i, j}
+    return out

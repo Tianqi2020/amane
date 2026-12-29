@@ -9,7 +9,13 @@ from amane.aggregate.actor_identity import identity_key
 from amane.aggregate.actor_merge import ActorEntity, ExtraCostar, find_extra_costars
 from amane.aggregate.engine import asked_rescue_sites
 from amane.aggregate.rescue import CostarIdentity, CostarReason, CostarStatus, judge_costar
-from amane.aggregate.single_source import off_era, official_names_by_source, other_evidence, single_source_doubt
+from amane.aggregate.single_source import (
+    contested_seats,
+    off_era,
+    official_names_by_source,
+    other_evidence,
+    single_source_doubt,
+)
 from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
 from amane.enums import ActorGender, MetadataField
 from tests.aggregate.test_engine import MockCrawler
@@ -1233,3 +1239,51 @@ async def test_the_seat_of_a_split_name_is_not_dropped_for_its_era(
     result = await _run(crawlers, load_actor_identity=lookup, check_costar_identity=profiled, split_pairs=pairs)
     assert _costars(result)[new] == expected
     assert (new in _names(result)) is (expected[0] == "adopted")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        # 两个站点组各写一个不同的名字, 各自的名单都是 3 人: 只有一个座位
+        ([A, B, C], [A, B, D], {C: ("pending", "same_seat"), D: ("pending", "same_seat")}),
+        # 只有一个站点组补人
+        (
+            [A, B, C, D],
+            [A, B],
+            {C: ("adopted", "single_source_no_conflict"), D: ("adopted", "single_source_no_conflict")},
+        ),
+    ],
+    ids=["two_names_for_one_seat", "one_source_adds_both"],
+)
+async def test_two_single_source_names_for_one_seat_are_held(
+    first: list[str], second: list[str], expected: dict[str, tuple[str, str]]
+) -> None:
+    async def unknown(ids_by_name):
+        return {n: ("unknown", frozenset()) for n in ids_by_name}
+
+    crawlers = {
+        "javlibrary": MockCrawler(_film(actors=[A, B])),
+        AVB: MockCrawler(_film(actors=_f(*first))),
+        SGW: MockCrawler(_film(actors=_f(*second))),
+    }
+    result = await _run(crawlers, [AVB, SGW], check_costar_identity=unknown)
+    assert _costars(result) == expected
+
+    async def profiled(ids_by_name):
+        return {n: ("profiled", frozenset()) for n in ids_by_name}
+
+    known = await _run(crawlers, [AVB, SGW], check_costar_identity=profiled)  # 演员库认得的人另有依据, 照旧补入
+    assert _costars(known) == {name: ("adopted", "profile_backed") for name in (C, D)}
+
+
+def test_contested_seats_needs_two_groups_and_no_room() -> None:
+    def same(a: str, b: str) -> bool:
+        return a == b
+
+    two = [(["丙"], ("avbase",)), (["丁"], ("sougouwiki",))]
+    lists = [["甲", "丙"], ["甲", "丁"]]
+    assert contested_seats(two, lists, 3, 2, same) == {0, 1}
+    assert contested_seats(two, lists, 3, 3, same) == set()  # 片名人数装得下两位
+    assert contested_seats(two, [["甲", "丙", "丁"]], 3, 2, same) == set()  # 有名单并列写出两人
+    assert contested_seats([two[0], (["丁"], ("avbase",))], lists, 3, 2, same) == set()  # 同一个站点组
