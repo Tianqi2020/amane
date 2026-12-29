@@ -64,6 +64,13 @@ def test_other_marks_still_block(mark: dict[str, Any]) -> None:
     assert _guard(raw)
 
 
+def test_main_mark_without_a_reason_still_blocks() -> None:
+    raw = _snapshots()
+    del raw["dmm"]["_identity"]["reason"], raw["dmm"]["_identity"]["basis"]
+    assert void_rule_marks(raw) == frozenset()
+    assert _guard(raw)
+
+
 def test_another_film_with_the_same_number_still_blocks() -> None:
     raw = _snapshots(runtime=45)
     raw["dmm"].update(title="別の作品のまったく違う題名です", actors=[{"name": "別の女優"}])
