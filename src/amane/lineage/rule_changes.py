@@ -731,7 +731,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
     ),
     RuleChange(
         id="actor-name-link-limits",
-        title="通用展示名与零重合的页面不走名字联系",
+        title="通用展示名不走名字联系",
         effective_at=datetime(2026, 12, 29, 11, 1, tzinfo=UTC),
         commit="",
         subject="actor",

@@ -1127,19 +1127,14 @@ async def _zero_overlap_shared_alias_pages(repo: Repository, actor_ids: Sequence
 
 
 async def _limited_name_link_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
-    """(fork) 采用着靠影片名单里的名字核对通过、而名字联系现在可能不算的: 展示名是通用名, 或页面列了作品却一部都没对上."""
+    """(fork) 采用着靠影片名单里的名字核对通过、展示名是通用名的: 名字联系现在不算."""
     wanted = set(actor_ids)
-    relied: dict[int, bool] = {}
-    for r in await repo.list_actor_identity_records():
-        detail = r.detail or {}
-        if r.actor_id in wanted and r.status == SiteStatus.ACCEPTED and detail.get("cast_name"):
-            zero = r.listed_films > 0 and not detail.get("matched_numbers")
-            relied[r.actor_id] = relied.get(r.actor_id, False) or zero
-    return {
-        a.id
-        for a in await repo.get_actors(sorted(relied))
-        if a.id is not None and (relied[a.id] or is_generic_name(a.name))
+    relied = {
+        r.actor_id
+        for r in await repo.list_actor_identity_records()
+        if r.actor_id in wanted and r.status == SiteStatus.ACCEPTED and (r.detail or {}).get("cast_name")
     }
+    return {a.id for a in await repo.get_actors(sorted(relied)) if a.id is not None and is_generic_name(a.name)}
 
 
 async def _page_name_cast_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:

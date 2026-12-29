@@ -398,8 +398,7 @@ def _apply_name_links(
 
     名字 X 与展示名的联系数: 同一页同时列着两个名字的独立来源组每组算 1, 影片名单里的官方署名「甲（乙）」算 1,
     影片里一个来源写 X、另一个来源写展示名算 1. 够 ``IdentityRules.name_link_min`` (设置 ``actor_scraping.identity_name_link_min``) 算联系够.
-    展示名或 X 是通用名时联系不算 (与锚点、``_full_name_linked`` 同一口径); 作品表与库里影片零重合的页也不走名字联系
-    (不算来源, 也不拿联系认回影片侧佐证).
+    展示名或 X 是通用名时联系不算 (与锚点、``_full_name_linked`` 同一口径).
 
     - 联系够: 照用; 列着 X 的页面 (列不列展示名都一样), 影片侧候选 (``FilmRefs.cast_candidates``) 也作数:
       X 是她的名字已另有依据, 不是循环自证.
@@ -420,17 +419,12 @@ def _apply_name_links(
     every = list(by_site.values())
     names = {key: n for keys in pages.values() for key, n in keys.items() if key != display}
     need = (rules or IdentityRules()).name_link_min
-    unmatched = {  # 不看影片侧佐证: 佐证正是名字联系要给的
-        site
-        for site, meta in present.items()
-        if assess_film_overlap(meta, dataclasses.replace(by_site[site], cast_hits=()), rules).detail.get(ZERO_OVERLAP)
-    }
     links: dict[str, int] = {}
     for key in names:
         groups = {
             source_group(site)
             for site, keys in listing.items()
-            if key in keys and site not in PASSIVE_SITES and site not in NAME_KEYED_SITES and site not in unmatched
+            if key in keys and site not in PASSIVE_SITES and site not in NAME_KEYED_SITES
         }
         official = any(key in r.official_names for r in every)
         alternating = any(key in dict(r.cast_hits) for r in every)
@@ -454,13 +448,12 @@ def _apply_name_links(
     rejected: dict[str, str] = {}
     for site, own in by_site.items():
         hits = {k: v for k, v in own.cast_hits if k not in doubted}
-        if site not in unmatched:
-            hits |= {k: v for k, v in own.cast_candidates if k in linked and k in pages.get(site, ())}
+        hits |= {k: v for k, v in own.cast_candidates if k in linked and k in pages.get(site, ())}
         out[site] = dataclasses.replace(own, cast_hits=tuple(sorted(hits.items())))
         meta = present[site]
         headline = {identity_key(n) for n in (meta.name, meta.current_name) if n}
         # (fork) 页面同时列着展示名, 它的主名与展示名联系够、没被并列成两个人, 又写在本片网上名单里: 这部片算本页的作品佐证
-        if site in listing and site not in unmatched:
+        if site in listing:
             proven = {key for key in headline & linked if not any(key in r.together_names for r in every)}
             hits |= {k: v for k, v in own.cast_listed if k in proven}
             out[site] = dataclasses.replace(own, cast_hits=tuple(sorted(hits.items())))
