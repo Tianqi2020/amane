@@ -162,6 +162,11 @@ function SpanRow({
           {span.reason ? ` ${span.reason}` : ""}
         </Text>
       )}
+      {span.model_reason && span.status !== "applied" && (
+        <Text size="xs" c="dimmed">
+          {t("unmask.modelReason", { reason: span.model_reason })}
+        </Text>
+      )}
       {known != null && (
         <UnmaskScores
           scores={Object.fromEntries(options.map((option) => [option, known[option] ?? null]))}

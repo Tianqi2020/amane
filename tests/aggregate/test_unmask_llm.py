@@ -17,7 +17,6 @@ from amane.aggregate.unmask_llm import (
     build_user_prompt,
     cached_rulings,
     parse_rulings,
-    parse_single_choice,
     pick,
     resolve_with_llm,
 )
@@ -36,11 +35,7 @@ class _Asker:
         self.calls: list[Sequence[UnmaskQuestion]] = []
 
     async def adjudicate_unmask(
-        self,
-        number: str,
-        title: str,
-        questions: Sequence[UnmaskQuestion],
-        asked_with: Sequence[UnmaskQuestion] = (),
+        self, number: str, title: str, questions: Sequence[UnmaskQuestion]
     ) -> dict[int, UnmaskRuling] | None:
         self.calls.append(questions)
         if self.fail:
@@ -81,9 +76,17 @@ def test_prompt_is_data_and_hides_legacy_guess() -> None:
     [
         (None, None),
         ("没有 json", None),
-        ('{"rulings": [{"id": 1, "scores": {"校": 0.9, "高": 0.2}, "reason": "r"}]}', {"校": 0.9, "高": 0.2}),
-        ('<think>x</think>{"rulings": [{"id": 1, "scores": {"别的": 0.9}}]}', {}),  # 不在候选里
-        ('{"rulings": [{"id": 1, "scores": {"校": 0.5, "别的": 0.9}}]}', {"校": 0.5}),
+        (
+            '{"rulings": [{"id": 1, "scores": {"中": 0.1, "校": 0.9, "高": 0.2}, "reason": "r"}]}',
+            {"中": 0.1, "校": 0.9, "高": 0.2},
+        ),
+        ('<think>x</think>{"rulings": [{"id": 1, "scores": {"别的": 0.9}}]}', "missing"),  # 只给候选外的字打分
+        ('{"rulings": [{"id": 1, "scores": {"中": 0.1}}]}', "missing"),  # 缺候选的分: 按没答
+        ('{"rulings": [{"id": 1, "scores": {}}]}', "missing"),
+        (
+            '{"rulings": [{"id": 1, "scores": {"中": 0.1, "校": 0.5, "高": 0, "别的": 0.9}}]}',
+            {"中": 0.1, "校": 0.5, "高": 0, "别的": 0.9},
+        ),
         ('{"rulings": [{"id": 1, "choice": "校", "confidence": 0.9}]}', None),  # 旧格式不收
         ('{"rulings": [{"id": 1, "scores": {"校": 1.5}}]}', None),
         ('{"rulings": [{"id": 9, "scores": {"校": 0.9}}]}', "missing"),  # 题号不存在被忽略
@@ -100,12 +103,32 @@ def test_parse_rulings(text: str | None, expected: object) -> None:
         assert parsed is not None and parsed[1].scores == expected
 
 
-def test_parse_single_choice_keeps_only_the_chosen_score() -> None:
-    questions = build_questions([_record("女子●生")])
-    got = parse_single_choice('{"rulings": [{"id": 1, "choice": "校", "confidence": 0.55}]}', questions)
-    assert got[1].scores == {"校": 0.55}
-    assert parse_single_choice('{"rulings": [{"id": 1, "choice": null, "confidence": 0.2}]}', questions) == {}
-    assert parse_single_choice('{"rulings": [{"id": 1, "choice": "别的", "confidence": 0.9}]}', questions) == {}
+def test_high_score_outside_the_options_goes_to_review() -> None:
+    assert pick({"校": 0.3, "高": 0.1, "别的": 0.9}, 0.8, ["校", "高"]) is None
+    assert pick({"校": 0.3, "高": 0.1, "别的": 0.5}, 0.8, ["校", "高"]) == ("校", 0.3)
+    record = _record("女子●生")
+    ruling = UnmaskRuling(id=1, scores={"中": 0.1, "校": 0.3, "高": 0.2, "别": 0.9}, reason="应是别的字")
+    [done] = apply_rulings([record], build_questions([record]), {1: ruling}, 0.8)
+    [span] = done.spans
+    assert span.status is UnmaskStatus.REVIEW and span.model_reason == "应是别的字"
+    assert span.reason == record.spans[0].reason  # 规则的待审理由不动
+    # 重刮沿用存下的分数与理由, 仍待审.
+    kept = cached_rulings([record], build_questions([record]), [done])
+    assert kept[1].reason == "应是别的字"
+    assert apply_rulings([record], build_questions([record]), kept, 0.8) == [done]
+
+
+@pytest.mark.asyncio
+async def test_unanswered_question_stays_pending_and_counts_as_failed() -> None:
+    class _Silent:
+        async def adjudicate_unmask(
+            self, number: str, title: str, questions: Sequence[UnmaskQuestion]
+        ) -> dict[int, UnmaskRuling] | None:
+            return {}
+
+    record = _record("女子●生")
+    [out], stats = await resolve_with_llm(_Silent(), "N-1", "片名", [record], 0.8)
+    assert out == record and (stats.asked, stats.adopted, stats.failed) == (1, 0, 1)
 
 
 @pytest.mark.parametrize(
