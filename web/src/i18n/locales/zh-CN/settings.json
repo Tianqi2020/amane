@@ -255,6 +255,14 @@
         "label": "裁切海报",
         "description": "从封面自动裁切生成海报, 仅有码与无码生效"
       },
+      "series_near_min_chars": {
+        "label": "片名样系列名的最少字数",
+        "description": "判系列名是不是某个片名改了几个字时, 系列名至少这么多字才比"
+      },
+      "series_near_share": {
+        "label": "片名样系列名的重合比例",
+        "description": "系列名里这么大比例以上的字按顺序出现在某个片名里, 就判成片名而不是系列"
+      },
       "keep_existing_images": {
         "label": "保留已有图片",
         "description": "整理时库路径上已有的封面、海报、预告片与剧照不覆盖, 只补缺失的. 关闭时被替换的旧文件挪进库内 .amane_trash, 可在「旧图片回收站」还原"
@@ -399,6 +407,7 @@
             "javdatabase": "JAV Database",
             "javdb": "javdb",
             "javlibrary": "javlibrary",
+            "javten": "JAVten",
             "javtrailers": "JavTrailers",
             "jptt": "JPTT",
             "kin8": "kin8",
@@ -465,6 +474,7 @@
               "javdatabase": "JAV Database",
               "javdb": "javdb",
               "javlibrary": "javlibrary",
+              "javten": "JAVten",
               "javtrailers": "JavTrailers",
               "jptt": "JPTT",
               "kin8": "kin8",
@@ -558,6 +568,7 @@
             "javdatabase": "JAV Database",
             "javdb": "javdb",
             "javlibrary": "javlibrary",
+            "javten": "JAVten",
             "javtrailers": "JavTrailers",
             "jptt": "JPTT",
             "kin8": "kin8",
@@ -624,6 +635,7 @@
               "javdatabase": "JAV Database",
               "javdb": "javdb",
               "javlibrary": "javlibrary",
+              "javten": "JAVten",
               "javtrailers": "JavTrailers",
               "jptt": "JPTT",
               "kin8": "kin8",
@@ -724,6 +736,7 @@
           "javdatabase": "JAV Database",
           "javdb": "javdb",
           "javlibrary": "javlibrary",
+          "javten": "JAVten",
           "javtrailers": "JavTrailers",
           "jptt": "JPTT",
           "kin8": "kin8",
@@ -1046,6 +1059,7 @@
             "javdatabase": "JAV Database",
             "javdb": "javdb",
             "javlibrary": "javlibrary",
+            "javten": "JAVten",
             "javtrailers": "JavTrailers",
             "jptt": "JPTT",
             "kin8": "kin8",
@@ -1112,6 +1126,7 @@
               "javdatabase": "JAV Database",
               "javdb": "javdb",
               "javlibrary": "javlibrary",
+              "javten": "JAVten",
               "javtrailers": "JavTrailers",
               "jptt": "JPTT",
               "kin8": "kin8",
@@ -1193,6 +1208,7 @@
             "javdatabase": "JAV Database",
             "javdb": "javdb",
             "javlibrary": "javlibrary",
+            "javten": "JAVten",
             "javtrailers": "JavTrailers",
             "jptt": "JPTT",
             "kin8": "kin8",
@@ -1259,6 +1275,7 @@
               "javdatabase": "JAV Database",
               "javdb": "javdb",
               "javlibrary": "javlibrary",
+              "javten": "JAVten",
               "javtrailers": "JavTrailers",
               "jptt": "JPTT",
               "kin8": "kin8",
@@ -1376,6 +1393,7 @@
             "javdatabase": "JAV Database",
             "javdb": "javdb",
             "javlibrary": "javlibrary",
+            "javten": "JAVten",
             "javtrailers": "JavTrailers",
             "jptt": "JPTT",
             "kin8": "kin8",
@@ -1442,6 +1460,7 @@
               "javdatabase": "JAV Database",
               "javdb": "javdb",
               "javlibrary": "javlibrary",
+              "javten": "JAVten",
               "javtrailers": "JavTrailers",
               "jptt": "JPTT",
               "kin8": "kin8",
@@ -1483,6 +1502,14 @@
           }
         }
       },
+      "javten_solver_only_kept": {
+        "label": "JAVten 只用 Solver（内部记录）",
+        "description": "内部记录, 界面不显示: 用户自己把 JAVten 设成只用 Solver 后置位, 加载时不再当成旧默认改掉"
+      },
+      "image_fallback_retry_days": {
+        "label": "坏图换候选重试间隔 (天)",
+        "description": "在用的图坏了、后面的候选还没下到时会排一次只重做图片的任务; 隔这么多天还没换成就再排一次 (当时可能只是一时下不到)"
+      },
       "rescue_routes_seen": {
         "label": "已见过的默认兜底来源（内部记录）",
         "description": "内部记录, 界面不显示: 用户见过的默认兜底来源, 用来判断新增的默认站是否并入已保存的兜底路由",
@@ -1523,6 +1550,7 @@
             "javdatabase": "JAV Database",
             "javdb": "javdb",
             "javlibrary": "javlibrary",
+            "javten": "JAVten",
             "javtrailers": "JavTrailers",
             "jptt": "JPTT",
             "kin8": "kin8",
@@ -1589,6 +1617,7 @@
               "javdatabase": "JAV Database",
               "javdb": "javdb",
               "javlibrary": "javlibrary",
+              "javten": "JAVten",
               "javtrailers": "JavTrailers",
               "jptt": "JPTT",
               "kin8": "kin8",
@@ -1670,6 +1699,7 @@
             "javdatabase": "JAV Database",
             "javdb": "javdb",
             "javlibrary": "javlibrary",
+            "javten": "JAVten",
             "javtrailers": "JavTrailers",
             "jptt": "JPTT",
             "kin8": "kin8",
@@ -1736,6 +1766,7 @@
               "javdatabase": "JAV Database",
               "javdb": "javdb",
               "javlibrary": "javlibrary",
+              "javten": "JAVten",
               "javtrailers": "JavTrailers",
               "jptt": "JPTT",
               "kin8": "kin8",
@@ -1902,6 +1933,26 @@
         "label": "备份已有 NFO",
         "description": "覆盖前把已有 NFO 改名为 .nfo.bak (每个只备份一次), 可在媒体文件列表勾选后一键还原"
       },
+      "version_folders": {
+        "label": "片源文件夹的版本",
+        "description": "这个文件夹里进来、还没有本程序 NFO 的文件按这里定版本 (查重用). 文件名写的版本和这里不一致时暂不整理, 由你确认",
+        "$": {
+          "path": {
+            "label": "文件夹",
+            "description": "完整路径, 与媒体库里填的写法一致; 子文件夹随它, 更深的规则优先"
+          },
+          "version": {
+            "label": "版本",
+            "description": "破解包含 AI 破解",
+            "options": {
+              "normal": "普通",
+              "uncensored": "无码",
+              "cracked": "破解",
+              "leaked": "流出"
+            }
+          }
+        }
+      },
       "gate_disabled_kinds": {
         "label": "整理前确认里不再挡落盘的类别",
         "description": "默认留空: 所有类别的待审项都会挡住整理 (以后新增的类别也默认挡). 影片还有未关掉类别的待审项时暂不整理: 不移动视频、不写 NFO、不动图片, 留在原处, 到审核页「落盘前确认」处理后自动放行. 勾选的类别不再挡落盘 (待审项仍会记录). 「演员身份未核实」与「演员字段待审」只作提示 (整理不写演员的身高、三围、生日等字段), 不论是否勾选都不挡落盘. 变性 / 伪娘类演员标记只是标记, 不挡落盘",
@@ -2057,7 +2108,11 @@
         },
         "failure_pause_minutes": {
           "label": "失败暂停时长(分钟)",
-          "description": "暂停期间该网站取页直接失败、不发请求, 影片记进兜底站失败表, 恢复后自动补抓; 到期放一个请求试探, 又失败则时长翻倍 (最多 8 倍); 0 关闭"
+          "description": "暂停期间该网站取页直接失败、不发请求, 影片记进兜底站失败表, 恢复后自动补抓; 到期放一个请求试探, 又失败则时长翻倍 (最长见「失败暂停上限」); 0 关闭"
+        },
+        "failure_pause_max_minutes": {
+          "label": "失败暂停上限(分钟)",
+          "description": "暂停时长翻倍最长到这么多分钟; 上面的起始时长设得比它还大时, 一直按起始值"
         },
         "solver_reuse_proxy": {
           "label": "复用直连代理",
@@ -2072,7 +2127,11 @@
           },
           "sites": {
             "label": "使用的站点",
-            "description": "哪些站点用角落小窗过验证 (站点标识, 如 javlibrary); 默认只有 JavLibrary"
+            "description": "哪些站点用角落小窗过验证 (站点标识, 如 javlibrary); 默认 JavLibrary 与 JAVten. 只走 Solver 的来源 (如 xslist) 不用角落小窗, 列了也不开窗"
+          },
+          "sites_seen": {
+            "label": "已见过的默认站点（内部记录）",
+            "description": "内部记录, 界面不显示: 用户见过的默认站点, 用来判断新增的默认站点是否并入已保存的名单"
           },
           "anchor": {
             "label": "窗口位置",
@@ -3088,6 +3147,50 @@
         "label": "限速排队上限 (秒)",
         "description": "累计排队满这么多秒就先放一边稍后补抓 (「限速排队过久先放一边」开着时才用)"
       },
+      "overview_min_sentences": {
+        "label": "简介成文的最少句数",
+        "description": "minnano 简介里没有经历句时, 以句号结尾的句子不到这么多句就算不成介绍"
+      },
+      "overview_paragraph_chars": {
+        "label": "简介成段的最少字数",
+        "description": "简介去掉首尾空白后达到这么多字算有成段内容; 不成介绍的 minnano 简介优先换成成段的别站简介"
+      },
+      "recut_prefix_ratio": {
+        "label": "认再版: 切自旧作的前缀占比",
+        "description": "同番号前缀里查得明的收录关系这么大比例以上是切自旧作时, 查不到母片的作品也按再版算"
+      },
+      "recut_prefix_min_samples": {
+        "label": "认再版: 切自旧作的最少例数",
+        "description": "上一项至少要有这么多例查得明的收录关系才作数"
+      },
+      "reissue_prefix_ratio": {
+        "label": "认再版: 整个前缀的再版占比",
+        "description": "同番号前缀里认出的再版占这么大比例以上时, 这个前缀其余作品也不作依据"
+      },
+      "reissue_prefix_min_works": {
+        "label": "认再版: 整个前缀的最少再版数",
+        "description": "上一项认出的再版至少要有这么多部才作数"
+      },
+      "retry_exhausted_days": {
+        "label": "失败站点的长间隔重试天数",
+        "description": "演员某个站请求一直失败、密排的次数 (1 小时 / 6 小时) 用完后, 每隔这么多天再试一次"
+      },
+      "misfiled_merge_min_films": {
+        "label": "错挂合并的认定部数",
+        "description": "撤回靠错挂的片做成的自动合并: 合并依据的重合作品里, 来源署着被并那一位的不到这么多部, 才算依据不成立"
+      },
+      "costar_oldest_margin_days": {
+        "label": "共演作品表的日期余量 (天)",
+        "description": "核对共演时, 本片发行日比演员作品表里最早的作品还早这么多天以上, 表里的同番号不算本片 (只对按时间分页的站)"
+      },
+      "repost_gap_days": {
+        "label": "重新上架的认定天数",
+        "description": "定演员现名时: 同一番号、片名对得上的作品, 别的来源写的发行日期早这么多天以上, 就按最早的日期算这部作品的使用时间 (晚的是重新上架)"
+      },
+      "name_period_gap_days": {
+        "label": "名字连续在用的间隔天数",
+        "description": "定演员现名时: 同一名字相邻两部单人作品相隔这么多天以内算连续在用, 更久之后又署上的另算一段; 两个名字的时间段有交集就不改名、进待审"
+      },
       "cache_max_age_days": {
         "label": "演员快照的缓存有效天数",
         "description": "演员刮削复用已存的站点快照 (缓存含 metadata 时): 快照取得时间超过这么多天就对这个站重新请求, 没超过就直接用; 0 = 不看时间。取得时间缺失按已过期算。站点答过「没有」的演员在这么多天内不再问, 启动时刚刮过的也不重排（0 时按 30 天）"
@@ -3175,6 +3278,18 @@
       "identity_anonymous_patterns": {
         "label": "匿名占位名正则",
         "description": "命中的名字 (如「N・Yさん」「Aさん」) 不是可识别的名字: 不刮资料、不参与合并"
+      },
+      "identity_name_link_min": {
+        "label": "名字联系所需处数",
+        "description": "页面上展示名以外的名字, 与展示名的联系 (同页列名的独立来源组、官方署名括号、影片交替署名) 够这么多处才照用; 展示名或该名字是通用名时联系不算"
+      },
+      "off_era_before_days": {
+        "label": "年代对不上: 早于最早作品 (天)",
+        "description": "单一来源署名: 本片发行日比她已知最早作品早这么多天以上算年代对不上, 进待审"
+      },
+      "off_era_after_days": {
+        "label": "年代对不上: 晚于最晚作品 (天)",
+        "description": "单一来源署名: 本片发行日比她已知最晚作品晚这么多天以上算年代对不上, 进待审"
       },
       "identity_official_extra_min_groups": {
         "label": "官方没有的演员保留所需来源组数",
@@ -3715,6 +3830,7 @@
           "javdatabase": "JAV Database",
           "javdb": "javdb",
           "javlibrary": "javlibrary",
+          "javten": "JAVten",
           "javtrailers": "JavTrailers",
           "jptt": "JPTT",
           "kin8": "kin8",
@@ -3781,6 +3897,7 @@
             "javdatabase": "JAV Database",
             "javdb": "javdb",
             "javlibrary": "javlibrary",
+            "javten": "JAVten",
             "javtrailers": "JavTrailers",
             "jptt": "JPTT",
             "kin8": "kin8",
@@ -4436,6 +4553,7 @@
                 "javdb": "javdb",
                 "javlibrary": "javlibrary",
                 "javstash": "javstash",
+                "javten": "JAVten",
                 "javtrailers": "JavTrailers",
                 "jptt": "JPTT",
                 "kin8": "kin8",
@@ -4783,6 +4901,23 @@
         "description": "同时用几个处理器线程, 越多越快, 也越占处理器"
       }
     }
+  },
+  "trashEmpty": {
+    "title": "清空回收站",
+    "hint": "回收站里是整理替换下来的旧图片、整理后清出的旧文件和删除任务挪进来的内容. 清空是永久删除, 不能撤销; 要找回单个文件, 先到「数据 › 回收站」还原.",
+    "noLibrary": "还没有媒体库",
+    "counting": "正在统计",
+    "loadFailed": "回收目录读不出",
+    "recountFailed": "「{{name}}」的回收站重新统计失败, 这次什么都没删",
+    "empty": "回收站是空的",
+    "summary": "{{batches}} 批, {{size}}",
+    "button": "清空",
+    "confirmTitle": "清空「{{name}}」的回收站",
+    "confirmMessage": "将永久删除 {{batches}} 批内容 (共 {{size}}), 不能撤销.",
+    "done": "已清空「{{name}}」的回收站: {{batches}} 批, {{size}}",
+    "partial": "「{{name}}」清掉 {{batches}} 批 ({{size}}), 有 {{failed}} 批没清掉: {{reason}}",
+    "busy": "这个媒体库有整理或删除任务在跑, 这次什么都没删, 等任务结束再清空",
+    "kept": "另有 {{kept}} 批不在刚才列出的名单里, 没有清."
   },
   "testMode": {
     "cardTitle": "测试模式记录",

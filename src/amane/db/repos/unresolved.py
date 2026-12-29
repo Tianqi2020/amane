@@ -27,6 +27,7 @@ from ...aggregate.actor_identity import snapshot_fingerprint
 from ...aggregate.actor_unverified import AUTO_UNVERIFIED  # (fork)
 from ...crawlers.actor import ActorMetadata
 from ...enum_text import enum_text, field_text  # (fork)
+from ..alias_films import ALIAS_REVIEW_PREFIX  # (fork)
 from ..models import (
     Actor,
     ActorFieldReview,
@@ -146,6 +147,8 @@ class UnresolvedItem:
     """挂在实体上的待审: 演员 / 片商等的名字."""
     split: bool = False
     """(fork) 「可能混了两个人」: 操作是拆开 / 就是一个人."""
+    alias_review: bool = False
+    """(fork) 按别名认的片: 操作是保留 / 不是她的."""
     key: str = ""
     """按内容定的身份 (放行快照用): 不依赖审核行 id, 重刮 / 重新扫描换了行也认得出是同一个问题; 内容变了 (候选、取值变了) 就是新问题."""
 
@@ -609,6 +612,7 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
                 col(Metadata.publisher),
                 col(Metadata.release),
                 col(Metadata.actors),
+                col(Metadata.content_type),
             ).where(col(Metadata.id).in_(select(col(MediaFile.metadata_id)).where(*waiting)))
             films = {row.id: cast("Metadata", row) for row in (await session.exec(film_stmt)).all()}
             count_stmt = (
@@ -821,6 +825,7 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
                                     subject=name,
                                     key=f"{row.actor_id}|{row.field}|{row.kind.value}|{fingerprint}",
                                     split=row.field == SPLIT_REVIEW_FIELD,  # (fork)
+                                    alias_review=row.field.startswith(ALIAS_REVIEW_PREFIX),  # (fork)
                                 )
                             )
             if UnresolvedKind.ACTOR_UNSCRAPED in wanted:

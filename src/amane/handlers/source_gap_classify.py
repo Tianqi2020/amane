@@ -70,7 +70,8 @@ NOSOURCE = "nosource"
 PARTIAL = "partial"
 
 SITE_FAILED = frozenset({"failed", "not_sent", "url_failed"})
-_NO_SUCH_FILM = frozenset({"not_found", "no_usable_metadata", "crawler_unavailable"})
+_NO_SUCH_FILM = frozenset({"not_found", "no_usable_metadata"})
+"""站点记成失败、其实是答复了「没有这部片」的原因. ``crawler_unavailable`` (站没配好, 如没配过盾服务) 不在里面: 请求没发出去, 归暂时失败."""
 _OK_OUTCOMES = frozenset({"ok", "redownloaded", "content_unchanged", "restored"})
 _REJECTED = frozenset({"placeholder_rejected", "suspect_rejected", "not_image", "size_mismatch", "archive_missing"})
 _GONE_STATUSES = frozenset({404, 410})

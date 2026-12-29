@@ -101,6 +101,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/net/test_browser.py::test_pool_pauses_scope_after_consecutive_failures_and_probes_after_expiry",
         "tests/net/test_browser.py::test_pool_pause_doubles_when_probe_fails_and_zero_disables",
     ),
+    "network.browser.failure_pause_max_minutes": ("tests/net/test_browser.py::test_pool_pause_cap_is_a_setting",),
     # (fork) 角落小窗过盾 (net/corner_window.py)
     "network.browser.corner_window.enabled": (
         "tests/net/test_corner_window.py::test_enabled_setting_switches_corner_on_and_off",
@@ -166,6 +167,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     },
     "scraping.placeholder_min_ratio": (
         "tests/media/test_placeholders_pipeline.py::test_min_ratio_setting_decides_adoption",
+    ),
+    "scraping.image_fallback_retry_days": (
+        "tests/media/test_image_fallback.py::test_a_record_past_its_lifetime_is_queued_again",
     ),
     "scraping.extrafanart_archive_fallback": (
         "tests/media/test_archive_still.py::test_switch_off_never_touches_archive",
@@ -407,6 +411,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/handlers/test_unresolved_organize.py::test_gate_kind_removed_lets_file_through",
         "tests/handlers/test_unresolved_organize.py::test_unresolved_holds_file",
     ),
+    "nfo.version_folders": ("tests/organize/test_duplicates.py::test_version_folders_setting",),
     "nfo.lockdata": (
         f"{_NFO_WRITE}::test_write_nfo_defaults_keep_kodi_layout",
         f"{_NFO_WRITE}::test_write_nfo_emby_options",
@@ -734,6 +739,40 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "actor_scraping.fill_only_mode": (
         "tests/handlers/test_actor_fill_gate.py::test_wiki_is_skipped_when_two_sources_agree_and_asked_by_hand",
         "tests/handlers/test_actor_fill_gate.py::test_wiki_is_asked_when_a_field_is_still_empty_or_mode_is_always",
+    ),
+    "actor_scraping.identity_name_link_min": ("tests/aggregate/test_actor_name_links.py::test_name_link_min_setting",),
+    "actor_scraping.off_era_before_days": ("tests/aggregate/test_tunable_settings.py::test_off_era_days",),
+    "actor_scraping.off_era_after_days": ("tests/aggregate/test_tunable_settings.py::test_off_era_days",),
+    "actor_scraping.overview_min_sentences": (
+        "tests/aggregate/test_tunable_settings.py::test_overview_min_sentences_and_paragraph_chars",
+    ),
+    "actor_scraping.overview_paragraph_chars": (
+        "tests/aggregate/test_tunable_settings.py::test_overview_min_sentences_and_paragraph_chars",
+    ),
+    "actor_scraping.recut_prefix_ratio": ("tests/aggregate/test_tunable_settings.py::test_recut_prefix_settings",),
+    "actor_scraping.recut_prefix_min_samples": (
+        "tests/aggregate/test_tunable_settings.py::test_recut_prefix_settings",
+    ),
+    "actor_scraping.reissue_prefix_ratio": ("tests/aggregate/test_tunable_settings.py::test_reissue_prefix_settings",),
+    "actor_scraping.reissue_prefix_min_works": (
+        "tests/aggregate/test_tunable_settings.py::test_reissue_prefix_settings",
+    ),
+    "scraping.series_near_min_chars": ("tests/aggregate/test_tunable_settings.py::test_series_near_settings",),
+    "scraping.series_near_share": ("tests/aggregate/test_tunable_settings.py::test_series_near_settings",),
+    "actor_scraping.repost_gap_days": (
+        "tests/aggregate/test_stage_name_usage.py::test_repost_gap_days_decides_whether_an_earlier_date_counts",
+    ),
+    "actor_scraping.name_period_gap_days": (
+        "tests/aggregate/test_stage_name_usage.py::test_name_period_gap_days_decides_whether_a_name_stayed_in_use",
+    ),
+    "actor_scraping.retry_exhausted_days": (
+        "tests/handlers/test_actor_retry.py::test_exhausted_retry_interval_is_a_setting",
+    ),
+    "actor_scraping.misfiled_merge_min_films": (
+        "tests/db/test_actor_unmerge.py::test_misfiled_merge_film_threshold_is_a_setting",
+    ),
+    "actor_scraping.costar_oldest_margin_days": (
+        "tests/db/test_costar_records.py::test_identity_check_ignores_a_number_listed_only_after_the_film",
     ),
     "actor_scraping.cache_max_age_days": (
         "tests/handlers/test_actor_identity_recheck.py::test_fresh_cached_snapshot_is_reused",
@@ -1076,6 +1115,8 @@ EXEMPT: dict[str, str] = {
     "facet_dedup.llm_auto_merge_kinds": "已停用 (界面隐藏, 只为兼容旧设置): 大模型分出的组一律进审核页, 改它没有行为差别 (tests/handlers/test_facet_dedup.py 有断言).",
     "actor_scraping.identity_min_foreign_films": "已停用 (界面隐藏, 只为兼容旧设置): 现按官方出演者名单的冲突比例判, 这个部数没有读取点.",
     "facet_dedup.llm_auto_merge_kinds_seen": "内部记录 (界面隐藏): 用户见过的默认自动合并分类, 只决定新增默认分类是否并入已落盘的 llm_auto_merge_kinds; 行为见 tests/config/test_new_default_merge.py.",
+    "network.browser.corner_window.sites_seen": "内部记录 (界面隐藏): 用户见过的默认来源, 只决定新增默认来源是否并入已落盘的 sites; 行为见 tests/crawlers/test_javten.py.",
+    "scraping.javten_solver_only_kept": "内部记录 (界面隐藏): 用户自己选过 javten 只用 solver, 只决定升级迁移是否跳过; 行为见 tests/crawlers/test_javten.py.",
     "scraping.rescue_routes_seen": "内部记录 (界面隐藏): 用户见过的默认兜底站, 只决定新增默认站是否并入已落盘的 rescue_routes; 行为见 tests/config/test_rescue_routes_seen.py.",
     "network.max_clients": "连接池容量, 只影响并发连接数上限, 不改变任何请求的结果; 界面隐藏, 仅供 config.toml 调优.",
     "sr.tile": "超分工具的分块大小, 只影响显存占用与速度; 实测不改变输出画质 (无接缝).",

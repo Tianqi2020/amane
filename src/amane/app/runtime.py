@@ -15,6 +15,7 @@ import structlog
 
 from .. import failures  # (fork)
 from ..account_keys import split_account_key  # (fork) 多账号
+from ..aggregate import tunables  # (fork)
 from ..aggregate.reconcile import FieldValue
 from ..cloud115.jobs.service import JobService  # (fork)
 from ..cloud115.repack.service import RepackService  # (fork)
@@ -109,6 +110,7 @@ from ..net.anon_wall import anon_walls
 from ..net.backends import (  # (fork)
     clearance_download_sites,
     fresh_session_scopes,
+    loopback_proxy_skip_scopes,
     persisted_clearance_scopes,
     solver_warmup_urls,
 )
@@ -194,6 +196,14 @@ class NetworkStack:
     browser: BrowserPool
     sessions: SessionStore
     exit_health: ExitHealth  # (fork) 代理池的冷却记录, 会话级
+
+
+def bind_hot_readers(repo: Repository, config: ConfigManager) -> None:
+    """(fork) 规则判定要读的设置接到仓库与纯函数模块上 (每次现读热配置). 启动时排规则重跑、起 worker 之前就要挂好."""
+    repo.set_repost_gap(lambda: config.hot.actor_scraping.repost_gap_days)
+    repo.set_period_gap(lambda: config.hot.actor_scraping.name_period_gap_days)
+    repo.set_actor_rules(lambda: config.hot.actor_scraping)
+    tunables.bind(lambda: config.hot)  # 纯函数模块里的可调数值
 
 
 def build_network_stack(
@@ -318,8 +328,10 @@ def build_network_stack(
             challenge_reprobe_s=hot.network.browser.challenge_reprobe_minutes * 60.0,
             failure_pause_threshold=hot.network.browser.failure_pause_threshold,  # (fork, Q229)
             failure_pause_s=hot.network.browser.failure_pause_minutes * 60.0,  # (fork, Q229)
+            failure_pause_max_s=hot.network.browser.failure_pause_max_minutes * 60.0,  # (fork)
             corner=corner,
             solver_fresh_session_scopes=fresh_session_scopes(),  # (fork)
+            solver_loopback_proxy_skip_scopes=loopback_proxy_skip_scopes(),  # (fork)
             solver_warmup_urls=solver_warmup_urls(),  # (fork)
             clearance_store=ClearanceStore(data_dir / CLEARANCE_FILE, persisted_clearance_scopes())  # (fork)
             if data_dir is not None
@@ -687,6 +699,7 @@ class AppRuntime:
         # 新建演员 (审核重试、手动改演员等) 也排演员刮削; 每次现读热配置, 开关与影片刮削后继同一个.
         self.repo.set_actor_scrape_gate(lambda: self.config.hot.actor_scraping.auto_scrape)
         self.repo.set_performer_flag_gate(lambda: self.config.hot.performer_flag.enabled)  # (fork)
+        bind_hot_readers(self.repo, self.config)  # (fork) 启动时 bootstrap 已挂过一次
         self.repo.set_performer_flag_pending(self.config.cold.data_dir / PENDING_FILENAME)  # (fork)
         backfill_run.configure(self.config.cold.data_dir)  # (fork) 读回上次没停的缺项补问
         self._bind_semantic_bridge()

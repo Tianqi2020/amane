@@ -113,6 +113,31 @@ def test_javdb_actor_page_lists_numbers() -> None:
     assert meta.films_oldest == "2026-10-14" and meta.films_complete is False
 
 
+def test_javdb_entries_keep_date_and_title() -> None:
+    meta = parse_javdb_actor_detail(_JAVDB, page_url="https://javdb.com/actors/zKKN7", base_url="https://javdb.com")
+    assert meta is not None
+    assert meta.film_entries == {"MKMP-782": "2027-01-13 t1", "MIZD-579": "2026-10-14 t2"}
+    html = (FIXTURES / "javdb_actor.html").read_text(encoding="utf-8")
+    real = parse_javdb_actor_detail(html, page_url="https://javdb.com/actors/zKKN7", base_url="https://javdb.com")
+    assert real is not None and set(real.film_entries) == set(real.film_numbers)
+    day, _, title = real.film_entries["MKMP-782"].partition(" ")
+    assert day == "2027-01-13" and title.startswith("全てを受け入れ")
+
+
+def test_avbase_entries_keep_date_and_title() -> None:
+    day = "Fri Mar 05 2027 09:00:00 GMT+0900 (Japan Standard Time)"
+    works = [
+        {"work_id": "umd-1043", "min_date": day, "title": "【VR】作品のなまえ"},
+        {"work_id": "A-1", "min_date": "bad", "title": ""},
+        # 页面上同一番号两部完全无关的片: 分不出哪条是本片, 不记
+        {"work_id": "B-2", "min_date": day, "title": "温泉旅館でふたりきりの夜"},
+        {"work_id": "B-2", "min_date": day, "title": "放課後の図書室で秘密の特訓"},
+    ]
+    meta = build_metadata({"primary": {"name": "X"}}, url="u", works=works, total=4)
+    assert meta is not None and meta.film_numbers == ["UMD-1043", "A-1", "B-2"]
+    assert meta.film_entries == {"UMD-1043": "2027-03-05 作品のなまえ"}
+
+
 _MINNANO = """
 <html><head><link rel="canonical" href="https://www.minnano-av.com/actress245138.html"></head><body>
 <div class="act-profile"><h2>沙月恵奈 （さつきえな / Satsuki Ena）</h2></div>

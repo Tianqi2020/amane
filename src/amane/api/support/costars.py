@@ -16,6 +16,7 @@ def costar_item(row: CostarRecord, *, number: str | None = None, title: str | No
             "sources": list(row.sources),
             "groups": list(row.groups),
             "written": dict(row.written),
+            "basis": row.basis,
             "updated_at": row.updated_at,
         }
     )

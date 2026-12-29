@@ -76,6 +76,7 @@ HUMAN_ONLY: Final[frozenset[tuple[str, str]]] = frozenset(
             "/reviews/actor-field/{review_id}/resolve",
             "/reviews/actor-field/{review_id}/adopt",
             "/reviews/actor-field/{review_id}/split",
+            "/reviews/actor-field/{review_id}/reject",
             "/reviews/images/groups/{metadata_id}/resolve",
             "/reviews/images/{review_id}/resolve",
             "/reviews/unresolved/release",
@@ -130,6 +131,8 @@ HUMAN_ONLY: Final[frozenset[tuple[str, str]]] = frozenset(
             "/cloud115/apply",
             "/cloud115/batches/{batch}/undo",
             "/cloud115/repack/originals/{original_id}/undo",
+            # 清空回收站: 永久删除
+            "/libraries/{library_id}/image-trash/purge",
         ),
         *_routes("DELETE", "/media/{media_id}", "/libraries/{library_id}"),
         # 影片与文件
@@ -399,7 +402,6 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
                 "POST",
                 "/libraries/{library_id}/cleanup/selection",
                 "/libraries/{library_id}/image-trash/restore",
-                "/libraries/{library_id}/image-trash/purge",
                 "/libraries/{library_id}/legacy-cleanup/preview",
                 "/media/batch/nfo-backups",
                 "/media/batch/restore-nfo",

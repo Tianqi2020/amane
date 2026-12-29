@@ -12,6 +12,7 @@ import { ConnectionNavDot } from "@/components/connections/connection-alert"; //
 import { CoverMarksPage } from "@/components/cover-marks/settings/cover-marks-page"; // (fork)
 import { ForumCard } from "@/components/forum/forum-card"; // (fork)
 import { CompilationCard } from "@/components/compilation/compilation-card"; // (fork)
+import { TrashEmptyCard } from "@/components/library/trash-empty-card"; // (fork)
 import { SoundCard } from "@/components/compilation/sound-card"; // (fork)
 import { PerformerFlagCard } from "@/components/metadata/performer-flag-card";
 import { LlmServiceCard } from "@/components/llm-service/llm-service-card";
@@ -46,6 +47,7 @@ const SECTION_CARDS: Record<string, () => ReactNode> = {
   compilation: () => <CompilationCard />, // (fork)
   forum: () => <ForumCard />, // (fork)
   name_zh: () => <NameZhCard />, // (fork)
+  trash: () => <TrashEmptyCard />, // (fork) 清空回收站
 };
 
 /** (fork) 挂在具名块上的卡片, 键是登记表里的块标题. */

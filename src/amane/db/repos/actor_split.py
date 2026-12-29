@@ -12,19 +12,23 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import delete as sqla_delete
+from sqlalchemy import func
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.actor_basis import basis_key
 from ...aggregate.actor_dup import normalize_id
-from ...aggregate.actor_identity import fold_number, identity_key
+from ...aggregate.actor_identity import fold_number, identity_key, source_group
+from ...aggregate.actor_merge import NON_INDEPENDENT_SITES
 from ...aggregate.actor_site_ids import credit_parts, person_credits
-from ...aggregate.actor_split import SplitFilm, SplitPage, SplitPlan, plan_split
+from ...aggregate.actor_split import SplitFilm, SplitPage, SplitPlan, page_mark, plan_split
+from ...aggregate.stale import current_sources
 from ...enums import ActorField
 from ...lineage.guard import lineage_entry, note_changes
 from ..actor_film_index import actor_film_index
-from ..actor_lookup import CREATED_ACTORS_KEY
+from ..actor_lookup import CREATED_ACTORS_KEY, resolve_actor_by_name
 from ..actor_person import locked_fields_of
+from ..alias_films import ALIAS_FILMS_KIND, ALIAS_REVIEW_PREFIX
 from ..models import (
     Actor,
     ActorAlias,
@@ -44,7 +48,13 @@ from ..models import (
 from ..raw_archive import archive_raw_changes
 from ..removal_log import record_entity
 from ..repo_types import FacetChange, FacetRename, MetadataFacetChange
-from .actor_field_reviews import SPLIT_REVIEW_FIELD, ActorCorrectionDraft, ActorFieldReviewsRepoMixin
+from .actor_field_reviews import (
+    NO_LONGER_CONFLICT,
+    SPLIT_REVIEW_FIELD,
+    ActorCorrectionDraft,
+    ActorFieldReviewsRepoMixin,
+)
+from .actor_unmerge import UNMERGE_KIND
 from .base import acquire_write_lock
 
 __all__ = ["SPLIT_KIND", "SPLIT_REVIEW_FIELD", "ActorSplitRepoMixin", "revert_split_in_session"]
@@ -54,7 +64,7 @@ _SCALARS = ("birthday", "birthplace", "height", "bust", "waist", "hip", "cup", "
 _SAVED = (*_SCALARS, "image_urls", "raw", "source_urls", "provider_ids", "field_sources")
 
 
-def _page(site: str, payload: object) -> SplitPage | None:
+def _page(site: str, payload: object, *, adopted: bool = True) -> SplitPage | None:
     if not isinstance(payload, dict):
         return None
     ids = payload.get("provider_ids") or {}
@@ -67,7 +77,23 @@ def _page(site: str, payload: object) -> SplitPage | None:
         fanza=normalize_id("fanza", ids.get("fanza")) or "",
         films=frozenset(fold_number(str(n)) for n in payload.get("film_numbers") or []),
         birth_year=int(born[:4]) if born[:4].isdigit() and born[:4] != "0000" else None,
+        adopted=adopted,
     )
+
+
+def _written(raw: dict[str, Any] | None) -> tuple[tuple[str, str], ...]:
+    """网上各来源 (``NON_INDEPENDENT_SITES`` 不算) 写着的 ``(来源组, 名字比对键)``."""
+    found: set[tuple[str, str]] = set()
+    for site, snapshot in current_sources(raw).items():
+        base = site.split(":", 1)[0]
+        actors = snapshot.get("actors") if isinstance(snapshot, dict) else None
+        if base in NON_INDEPENDENT_SITES or not isinstance(actors, list):
+            continue
+        group = source_group(base.removesuffix("_film"))
+        for item in actors:
+            if isinstance(item, dict) and isinstance(name := item.get("name"), str):
+                found.update((group, k) for part in credit_parts(name) if (k := identity_key(part)))
+    return tuple(sorted(found))
 
 
 async def _split_films(session: AsyncSession, actor: Actor) -> list[SplitFilm]:
@@ -88,9 +114,23 @@ async def _split_films(session: AsyncSession, actor: Actor) -> list[SplitFilm]:
     costars: dict[int, set[str]] = {}
     for metadata_id, name in others:
         costars.setdefault(int(metadata_id), set()).add(name)
+    # (fork) 按别名认、还在待审的片 (是不是她的没定): 不计编号、不参与分片, 免得连人带编号拆走
+    doubted: set[str] = set()
+    for candidates in (
+        await session.exec(
+            select(ActorFieldReview.candidates).where(
+                col(ActorFieldReview.actor_id) == actor.id,
+                col(ActorFieldReview.field).startswith(ALIAS_REVIEW_PREFIX),
+                col(ActorFieldReview.status) == ActorFieldReviewStatus.PENDING,
+            )
+        )
+    ).all():
+        doubted.update(fold_number(n) for numbers in candidates.values() for n in numbers)
     out: list[SplitFilm] = []
     for film in films:
         assert film.id is not None
+        if fold_number(film.number) in doubted:
+            continue
         found = {
             (pid, name)
             for _site, name, pid in person_credits(film.raw)
@@ -103,9 +143,34 @@ async def _split_films(session: AsyncSession, actor: Actor) -> list[SplitFilm]:
                 release=str(film.release or "") or None,
                 credits=tuple(sorted(found)),
                 locked="actors" in (film.locked_fields or []) or "actors" in (film.user_locked_fields or []),
+                written=() if found else _written(film.raw),
             )
         )
     return out
+
+
+async def _mixed_marks(session: AsyncSession, actor_id: int) -> list[dict[str, Any]]:
+    rows = (
+        await session.exec(
+            select(ActorCorrection).where(
+                col(ActorCorrection.kind).in_([SPLIT_KIND, UNMERGE_KIND]), col(ActorCorrection.reverted_at).is_(None)
+            )
+        )
+    ).all()
+    return [
+        mark
+        for r in rows
+        if r.actor_id == actor_id
+        or (r.kind == SPLIT_KIND and isinstance(r.new_value, dict) and r.new_value.get("actor_id") == actor_id)
+        for mark in (r.evidence or {}).get("mixed_pages", [])
+    ]
+
+
+def _revert_change(old: str, new: str, metadata_ids: Collection[int]) -> FacetChange:
+    return FacetChange(
+        renames=[FacetRename(kind=FacetKind.ACTOR, old=old, new=new)],
+        changes=[MetadataFacetChange(metadata_id=i, before=[old], after=[new]) for i in metadata_ids],
+    )
 
 
 def new_split_batch(actor_id: int) -> str:
@@ -186,6 +251,111 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
             applied_by="actor_scrape.shared_id",
         )
 
+    async def actors_with_two_official_ids(self, actor_ids: Collection[int]) -> set[int]:
+        """``actor_ids`` 里名下影片署名带着两个以上官方女优编号的 (与 ``plan_actor_split`` 同一口径)."""
+        found: set[int] = set()
+        async with self._session() as session:
+            # (fork) 记录的署名编号只有一个的不可能有两个, 不用读她的全部影片; 一个都没记的照旧逐片看
+            single = set(
+                (
+                    await session.exec(
+                        select(ActorSiteId.actor_id)
+                        .group_by(col(ActorSiteId.actor_id))
+                        .having(func.count(col(ActorSiteId.site_person_id).distinct()) == 1)
+                    )
+                ).all()
+            )
+            for actor_id in (i for i in actor_ids if i not in single):
+                actor = await session.get(Actor, actor_id)
+                if actor is not None and len({p for f in await _split_films(session, actor) for p, _ in f.credits}) > 1:
+                    found.add(actor_id)
+        return found
+
+    async def films_of_split_actors(self) -> set[int]:
+        """拆分过 (没撤销) 的两位名下的影片: 署名要按现在的演员条目重算."""
+        async with self._session() as session:
+            rows = (
+                await session.exec(
+                    select(ActorCorrection).where(
+                        col(ActorCorrection.kind) == SPLIT_KIND, col(ActorCorrection.reverted_at).is_(None)
+                    )
+                )
+            ).all()
+            people = {r.actor_id for r in rows}
+            people |= {int(r.new_value["actor_id"]) for r in rows if isinstance(r.new_value, dict)}
+            stmt = select(MetadataActor.metadata_id).where(col(MetadataActor.actor_id).in_(sorted(people)))
+            return {int(i) for i in (await session.exec(stmt)).all()}
+
+    async def mixed_actor_pages(self, actor_id: int) -> list[dict[str, Any]]:
+        """拆分时认定混了两个人的资料页 (``page_mark``): 拆开的两位都不再采用; 撤销拆分后失效.
+        撤回合并时撤下的对方资料页 (``actor_unmerge``) 同样不再采用."""
+        async with self._session() as session:
+            return await _mixed_marks(session, actor_id)
+
+    async def get_blocked_mixed_credits(self, metadata_id: int | None) -> dict[str, frozenset[str]]:
+        """这部片上不能只凭混页署名来认的名字: 身份比对键 → 混页所在的站. 只列两种: 库里没有这个名字的演员 (不凭它新建);
+        片上已挂着那次拆分的某一位, 而这个名字指向没挂在片上的人 (不凭它添人)."""
+        async with self._session() as session:
+            rows = (
+                await session.exec(
+                    select(ActorCorrection).where(
+                        col(ActorCorrection.kind).in_([SPLIT_KIND, UNMERGE_KIND]),
+                        col(ActorCorrection.reverted_at).is_(None),
+                    )
+                )
+            ).all()
+            marked = [r for r in rows if (r.evidence or {}).get("mixed_pages")]
+            if not marked:
+                return {}
+            linked: set[int] = set()
+            if metadata_id is not None:
+                stmt = select(MetadataActor.actor_id).where(col(MetadataActor.metadata_id) == metadata_id)
+                linked = set((await session.exec(stmt)).all())
+            out: dict[str, frozenset[str]] = {}
+            for row in marked:
+                new = row.new_value.get("actor_id") if isinstance(row.new_value, dict) else None
+                on_a_half = row.kind == SPLIT_KIND and bool(linked & {row.actor_id, new})
+                for mark in (row.evidence or {}).get("mixed_pages", []):
+                    key, site = str(mark.get("name") or ""), str(mark.get("site") or "")
+                    if not key or not site or key.startswith("~"):  # 纯罗马字的键反查不了演员, 不挡
+                        continue
+                    found = await resolve_actor_by_name(session, key, by_key=True, create=False)
+                    if found is None or (on_a_half and found.id not in linked):
+                        out[key] = out.get(key, frozenset()) | {site}
+            return out
+
+    async def get_split_pairs(self, metadata_id: int | None) -> list[tuple[frozenset[str], frozenset[str]]]:
+        """这部片挂着其中一位的拆分 (没撤销的): (原条目, 新条目) 各自名字与别名的身份比对键."""
+        if metadata_id is None:
+            return []
+        async with self._session() as session:
+            rows = (
+                await session.exec(
+                    select(ActorCorrection).where(
+                        col(ActorCorrection.kind) == SPLIT_KIND, col(ActorCorrection.reverted_at).is_(None)
+                    )
+                )
+            ).all()
+            if not rows:
+                return []
+            stmt = select(MetadataActor.actor_id).where(col(MetadataActor.metadata_id) == metadata_id)
+            linked = set((await session.exec(stmt)).all())
+
+            async def keys(actor_id: int) -> frozenset[str]:
+                actor = await session.get(Actor, actor_id)
+                if actor is None:
+                    return frozenset()
+                aliases = await session.exec(select(ActorAlias.name).where(col(ActorAlias.actor_id) == actor_id))
+                return frozenset(k for n in (actor.name, *aliases.all()) if (k := identity_key(n)))
+
+            out: list[tuple[frozenset[str], frozenset[str]]] = []
+            for row in rows:
+                new = row.new_value.get("actor_id") if isinstance(row.new_value, dict) else None
+                if new is not None and linked & {row.actor_id, new}:
+                    old, moved = await keys(row.actor_id), await keys(int(new))
+                    out.append((old - moved, moved - old))  # 两位都有的写法 (多为罗马字键) 认不出是谁
+            return out
+
     async def get_actor_row(self, actor_id: int) -> Actor | None:
         async with self._session() as session:
             return await session.get(Actor, actor_id)
@@ -221,7 +391,21 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
             films = await _split_films(session, actor)
             if len({pid for f in films for pid, _ in f.credits}) < 2:
                 return SplitPlan("none", "名下署名只有一个官方编号")
-            pages = [p for site, raw in (actor.raw or {}).items() if (p := _page(site, raw)) is not None]
+            unused = set(
+                (
+                    await session.exec(
+                        select(ActorIdentityRecord.site).where(
+                            col(ActorIdentityRecord.actor_id) == actor_id,
+                            col(ActorIdentityRecord.status) != "accepted",
+                        )
+                    )
+                ).all()
+            )
+            pages = [
+                p
+                for site, raw in (actor.raw or {}).items()
+                if (p := _page(site, raw, adopted=site not in unused)) is not None
+            ]
             taken = (await session.exec(select(Actor.name).where(col(Actor.id) != actor_id))).all()
             return plan_split(actor.name, films, pages, taken_names=taken, forced=forced)
 
@@ -283,20 +467,24 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
 
             new_aliases: list[str] = []
             for row in aliases:
-                if identity_key(row.name) in plan.move_names:
-                    if identity_key(row.name) != identity_key(new.name):
+                key = identity_key(row.name)
+                if key in plan.move_names or key in plan.drop_names:
+                    # 只有混页给过的 (drop_names) 两边都不记; 其余跟着分出去那一位
+                    if key in plan.move_names and key != identity_key(new.name):
                         new_aliases.append(row.name)
                     await session.delete(row)
-            # 分出去那一位署名用过原名: 记进别名, 以后按编号和括号写法认她
-            new_aliases.append(actor.name)
+            # 分出去那一位署名用过原名才记进别名, 以后按编号和括号写法认她
+            if plan.move_used_shown:
+                new_aliases.append(actor.name)
             for position, name in enumerate(dict.fromkeys(new_aliases)):
                 session.add(ActorAlias(actor_id=new.id, name=name, position=position))
 
-            # 原条目里出自分走页面的值撤掉, 之后用剩下的快照重算
-            kept_raw = {s: v for s, v in (actor.raw or {}).items() if s not in plan.move_sites}
+            # 原条目里出自分走页面与混页的值撤掉, 之后用剩下的快照重算
+            gone = {*plan.move_sites, *plan.drop_sites}
+            kept_raw = {s: v for s, v in (actor.raw or {}).items() if s not in gone}
             sources = dict(actor.field_sources or {})
             for key in (*_SCALARS, "image_urls"):
-                if sources.get(key) in plan.move_sites and ActorField(key) not in locked_fields_of(actor):
+                if sources.get(key) in gone and ActorField(key) not in locked_fields_of(actor):
                     setattr(actor, key, [] if key == "image_urls" else None)
                     sources.pop(key, None)
                     sources.pop(basis_key(key), None)
@@ -309,14 +497,17 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
                     for s, v in (actor.raw or {}).items()
                     if isinstance(v, dict) and normalize_id(key, (v.get("provider_ids") or {}).get(key)) == norm
                 }
-                if given and given <= set(plan.move_sites):
-                    new_ids[key] = ids.pop(key)
+                if given and given <= gone:
+                    value = ids.pop(key)
+                    if given & set(plan.move_sites):
+                        new_ids[key] = value
             if normalize_id("fanza", ids.get("fanza")) == plan.move_id:
                 ids.pop("fanza")
             new_ids["fanza"] = plan.move_id
-            removed_ids = list(new_ids.keys() & set(saved["provider_ids"] or {}))
+            had = set(saved["provider_ids"] or {})
+            removed_ids = sorted((new_ids.keys() | (had - ids.keys())) & had)
             actor.raw = kept_raw
-            actor.source_urls = {s: v for s, v in (actor.source_urls or {}).items() if s not in plan.move_sites}
+            actor.source_urls = {s: v for s, v in (actor.source_urls or {}).items() if s not in gone}
             actor.provider_ids = ids
             actor.field_sources = sources
             actor.updated_at = datetime.now(UTC)
@@ -326,7 +517,7 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
             await session.exec(
                 sqla_delete(ActorIdentityRecord).where(
                     col(ActorIdentityRecord.actor_id) == actor_id,
-                    col(ActorIdentityRecord.site).in_(list(plan.move_sites)),
+                    col(ActorIdentityRecord.site).in_(sorted(gone)),
                 )
             )
 
@@ -375,7 +566,16 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
                     },
                     new_value={"actor_id": new.id, "person_id": plan.move_id},
                     reason=plan.reason,
-                    evidence={**plan.evidence, "review_id": review.id, "sites": list(plan.move_sites)},
+                    evidence={
+                        **plan.evidence,
+                        "review_id": review.id,
+                        "sites": sorted(gone),  # 撤销时按这些站放回
+                        "mixed_pages": [
+                            page_mark(s, v)
+                            for s, v in (saved["raw"] or {}).items()
+                            if s in plan.drop_sites and isinstance(v, dict)
+                        ],
+                    },
                     applied_by=applied_by,
                 )
             )
@@ -389,7 +589,7 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
                 await session.exec(
                     select(ActorCorrection).where(
                         col(ActorCorrection.batch_id) == batch_id,
-                        col(ActorCorrection.kind) == SPLIT_KIND,
+                        col(ActorCorrection.kind).in_([SPLIT_KIND, ALIAS_FILMS_KIND]),  # (fork)
                         col(ActorCorrection.reverted_at).is_(None),
                     )
                 )
@@ -400,13 +600,11 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
             new = await session.get(Actor, row.new_value.get("actor_id"))
             if actor is None or new is None:
                 return None
+            if row.kind == ALIAS_FILMS_KIND:  # 只改回挪过的那几部, 那一位别的片不动
+                moved = [int(item["id"]) for item in (row.old_value or {}).get("films", [])]
+                return _revert_change(new.name, actor.name, moved)
             films = await session.exec(select(MetadataActor.metadata_id).where(col(MetadataActor.actor_id) == new.id))
-            return FacetChange(
-                renames=[FacetRename(kind=FacetKind.ACTOR, old=new.name, new=actor.name)],
-                changes=[
-                    MetadataFacetChange(metadata_id=i, before=[new.name], after=[actor.name]) for i in films.all()
-                ],
-            )
+            return _revert_change(new.name, actor.name, [int(i) for i in films.all()])
 
     async def save_actor_split_review(self, actor_id: int, plan: SplitPlan) -> None:
         """拆不了但像两个人: 记一行演员待审 (不开的话重刮会清掉, 每次刮削后重记)."""
@@ -422,7 +620,11 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
                 )
             ).first()
             if row is not None and row.status is ActorFieldReviewStatus.RESOLVED:
-                return
+                if row.resolution != NO_LONGER_CONFLICT:
+                    return
+                row.status = ActorFieldReviewStatus.PENDING  # 程序结过、现在又像两个人: 重开
+                row.resolution = None
+                row.resolved_at = None
             row = row or ActorFieldReview(
                 actor_id=actor_id,
                 field=SPLIT_REVIEW_FIELD,
@@ -433,6 +635,24 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
             row.reason = f"名下有两个以上官方女优编号, 可能混了两个人, 不自动拆: {plan.reason}"
             row.updated_at = datetime.now(UTC)
             session.add(row)
+            await session.commit()
+
+    async def close_actor_split_review(self, actor_id: int, why: str) -> None:
+        """拆开了、或按规则认定是同一人: 还挂着的待审行由程序结案 (写重审日志, 可撤销; 撤销过的不再结)."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            row = (
+                await session.exec(
+                    select(ActorFieldReview).where(
+                        col(ActorFieldReview.actor_id) == actor_id,
+                        col(ActorFieldReview.field) == SPLIT_REVIEW_FIELD,
+                        col(ActorFieldReview.status) == ActorFieldReviewStatus.PENDING,
+                    )
+                )
+            ).first()
+            if row is None:
+                return
+            await self._close_gone(session, row, why=why)
             await session.commit()
 
 

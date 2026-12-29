@@ -122,11 +122,22 @@ class ImageTrashRestoreRequest(BaseModel):
     items: list[RestoreItem] = Field(min_length=1, max_length=IMAGE_TRASH_LIST_LIMIT)
 
 
+class ImageTrashSummaryResponse(BaseModel):
+    """(fork) 回收站里现有的批次数与占用."""
+
+    batches: int
+    bytes: int
+    names: list[str]
+    """这些批次的名字; 清空时原样传回, 只清确认框里列出过的."""
+    listed_bytes: int
+    """名单里一次清得掉的那部分 (超过清理接口的批次上限时只算前面那些) 的占用."""
+
+
 class TrashPurgeRequest(BaseModel):
     """永久清理回收站里的批次: 指定批次名, 或按设置清理到期 / 超容量的删除批次."""
 
     batches: list[str] = Field(default_factory=list, max_length=IMAGE_TRASH_LIST_LIMIT)
-    """要永久清理的批次名 (取自列表接口)."""
+    """要永久清理的批次名 (取自列表或占用接口)."""
     expired: bool = False
     """按「回收站」设置 (保留天数、容量上限) 清理删除批次."""
 
@@ -136,6 +147,8 @@ class TrashPurgeResponse(BaseModel):
     """清理掉的批次数."""
     bytes: int
     failed: list[str]
+    kept: int = 0
+    """(fork) 按批次名清理时, 回收站里没列在请求里、因此没动的批次数."""
 
 
 class ImageTrashRestoreResponse(BaseModel):

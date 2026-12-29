@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from amane.library import BATCH_MANIFEST_NAME, TRASH_DIRNAME
+from amane.library import BATCH_MANIFEST_NAME, TRASH_DIRNAME, trash_janitor
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -184,6 +184,33 @@ async def test_purge_image_trash(client: AsyncClient, safe_path: Path) -> None:
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_summary_lists_batches_and_only_those_are_purged(client: AsyncClient, safe_path: Path) -> None:
+    """(fork) 设置页「清空回收站」: 先报批次名与占用; 只清传回来的批次, 之后新进来的不动并报个数."""
+    root = safe_path / "lib"
+    library_id = await _library(client, root)
+    empty = await client.get(f"libraries/{library_id}/image-trash/summary")
+    assert empty.json() == {"batches": 0, "bytes": 0, "names": [], "listed_bytes": 0}
+    # 旧的「全部清空」写法不再认: 什么批次都没指定
+    assert (await client.post(f"libraries/{library_id}/image-trash/purge", json={"all": True})).status_code == 422
+
+    _batch(root, "b1", **{"A/thumb.jpg": b"old"})
+    _batch(root, "b2", **{"A/poster.jpg": b"oldp"})
+    (root / TRASH_DIRNAME / "legacy").mkdir()
+    summary = (await client.get(f"libraries/{library_id}/image-trash/summary")).json()
+    assert summary["names"] == ["b1", "b2"] and summary["batches"] == 2 and summary["bytes"] >= 7
+    assert summary["listed_bytes"] == summary["bytes"]  # 两批都在一次清得掉的范围里
+    _batch(root, "b3", **{"A/later.jpg": b"new"})  # 确认框打开之后才进来的
+
+    resp = await client.post(f"libraries/{library_id}/image-trash/purge", json={"batches": summary["names"]})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"batches": 2, "bytes": summary["bytes"], "failed": [], "kept": 1}
+    assert not (root / TRASH_DIRNAME / "b1").exists() and not (root / TRASH_DIRNAME / "b2").exists()
+    assert (root / TRASH_DIRNAME / "b3" / "A" / "later.jpg").exists()
+    assert (root / TRASH_DIRNAME / "legacy").is_dir()
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_purge_image_trash_expired_uses_settings(client: AsyncClient, safe_path: Path) -> None:
     """expired=true 按「回收站」设置 (默认保留 30 天) 清理到期的删除批次, 其余类型的批次不动."""
     root = safe_path / "lib"
@@ -229,3 +256,18 @@ async def test_purge_image_trash_conflicts_with_running_library_task(
 
     assert resp.status_code == 409
     assert (root / TRASH_DIRNAME / "b1" / "A" / "thumb.jpg").exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_summary_sizes_only_the_batches_one_purge_takes(
+    client: AsyncClient, safe_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = safe_path / "lib"
+    library_id = await _library(client, root)
+    _batch(root, "b1", **{"A/thumb.jpg": b"old"})
+    _batch(root, "b2", **{"A/poster.jpg": b"oldp"})
+    monkeypatch.setattr(trash_janitor, "IMAGE_TRASH_LIST_LIMIT", 1)
+
+    summary = (await client.get(f"libraries/{library_id}/image-trash/summary")).json()
+
+    assert summary["names"] == ["b1", "b2"] and 0 < summary["listed_bytes"] < summary["bytes"]

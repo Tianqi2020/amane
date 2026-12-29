@@ -927,11 +927,14 @@ def _probe_moves(moved: list[list[str]]) -> tuple[set[str], list[str]]:
     return going, absent
 
 
-async def restore(session: AsyncSession, record_id: int, *, chunked: bool = False) -> RestoreResult | None:
+async def restore(
+    session: AsyncSession, record_id: int, *, chunked: bool = False, keep_marked: bool = True
+) -> RestoreResult | None:
     """在调用方的写事务里放回并提交; 记录不存在返回 None, 不能恢复抛 ``RestoreBlocked``. 放回过的不重复做.
 
     ``chunked``: 事务占写锁超过 ``HOLD_SECONDS`` 就带着进度提交一次再接着放 (调用方全程持程序内的写锁, 程序里别的写入
     排队等). 中途出错或断电, 记录停在「没恢复完」, 再点一次接着做.
+    (fork) ``keep_marked``: 放回空条目时记下名字、以后不再当空条目清 (用户自己放回的); 程序按规则放回时为假.
     """
     record = await session.get(UndoRecord, record_id)
     if record is None:
@@ -984,7 +987,7 @@ async def restore(session: AsyncSession, record_id: int, *, chunked: bool = Fals
         async def finish_part() -> None:
             nonlocal finished
             await session.flush()
-            await finish_restore(session, record, result, result.inserted[finished:])
+            await finish_restore(session, record, result, result.inserted[finished:], keep_marked=keep_marked)
             finished = len(result.inserted)
 
         held = time.monotonic()

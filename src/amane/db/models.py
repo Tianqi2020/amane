@@ -1408,6 +1408,7 @@ RULE_REVIEW_EDITION = "版次待定"
 RULE_REVIEW_MALE = "男演员待审"
 RULE_REVIEW_LEGACY_ONLY = "旧 NFO 演员待审"
 RULE_REVIEW_SERIES_FIRST = "补认第一部待审"
+RULE_REVIEW_SERIES_LETTER = "单字母系列名待审"
 """(fork) 聚合规则直接转人工的待审行 (没有旧 NFO 也建; ``reason`` 以 ``规则: <标记>`` 开头, 重刮时只替换这类行)."""
 
 
@@ -1574,6 +1575,8 @@ class CostarRecord(SQLModel, table=True):
     """给出他的站点组 (独立来源数 = 组数; dmm 与 r18dev 同组)."""
     written: dict[str, str] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
     """来源键 -> 该来源里的写法."""
+    basis: str | None = None
+    """(fork) 判定依据的文字说明, 待审页显示给人看; 没有的留空."""
     code_version: str = Field(default="", sa_column_kwargs={"server_default": ""})
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)

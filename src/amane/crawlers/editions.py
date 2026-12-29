@@ -577,6 +577,13 @@ _REMASTER_MARK = re.compile(
 )
 _REISSUE_MARK = re.compile(r"再販|再版|廉価版|復刻|アンコール版|ベスト版|【[^】]*アウトレット[^】]*】")
 """「アウトレット」只认【】括号里的商品标注 (DMM / 駿河屋的写法); 正文里的「アウトレットモール」等不当再版标记."""
+
+
+def has_reissue_mark(title: str) -> bool:
+    """(fork) 标题带再版标记 (``_REISSUE_MARK``)."""
+    return _REISSUE_MARK.search(_nfkc(title)) is not None
+
+
 _PACKAGING_MARK = re.compile(
     r"[+＋]\s*通販限定特典(?:付き?)?|通販限定特典付き?|特典(?:DVD|ディスク)?付き?|生写真付き?|【(?:FANZA|DMM)限定】|【数量限定】"
 )

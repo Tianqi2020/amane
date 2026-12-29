@@ -3,7 +3,7 @@
 import json
 import re
 from collections import Counter
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from typing import Any
 
 from pydantic_core import to_jsonable_python
@@ -13,8 +13,10 @@ from sqlalchemy.sql.functions import count
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ...aggregate.actor_dup import SITE_KEYS, ActorDupInput
+from ...aggregate.actor_dup import SITE_KEYS, ActorDupInput, normalize_id
+from ...aggregate.actor_site_ids import signed_person_ids
 from ...enum_text import enum_text  # (fork)
+from ...reviews.rejudge.rows import capture  # (fork)
 from ...undo import recording  # (fork)
 from ...utils.name_key import match_key
 from ..actor_recheck import note_partner_recheck, pending_partner_ids
@@ -93,6 +95,7 @@ from .facet_merge_rows import (
     restore_source_rows,
 )
 from .merge_record import MERGE_KIND  # (fork)
+from .official_records import official_conflict  # (fork)
 from .review_record import reviewing  # (fork)
 from .series_namesakes import is_named  # (fork)
 from .tag_translations import follow_translation_rows  # (fork)
@@ -882,6 +885,48 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             out.setdefault(str(site), set()).add(str(pid))
         return out
 
+    async def get_actor_dmm_ids(self, actor_id: int) -> frozenset[str]:
+        """(fork) ``list_actor_dmm_ids`` 的单人版."""
+        return (await self.list_actor_dmm_ids([actor_id])).get(actor_id, frozenset())
+
+    async def list_actor_dmm_ids(self, actor_ids: Collection[int] | None = None) -> dict[int, frozenset[str]]:
+        """(fork) 演员 id -> 能当身份证据的 DMM 女优编号 (``actor_ids`` 为 ``None`` = 全库).
+
+        ``dmm`` 来源记下的全部, 加上 r18dev 在她的影片里**以她的展示名**署名给的 (两边是同一套编号, 取并集; 用户 12-27).
+        以别的名字署名的 r18dev 编号不算: 那个署名可能是别人, 当年只是归到了她名下 (``actor_site_ids`` 不记署名原文, 要看影片快照).
+        并集里有两个以上编号 = 名下混了人或官方重复登记, 要唯一编号的地方一个都不用."""
+        found: dict[int, set[str]] = {}
+        batches: list[list[int] | None] = [None] if actor_ids is None else [list(b) for b in chunks(list(actor_ids))]
+        keys = ("r18dev", "r18dev:jp", "r18dev:en", "r18dev:zh_cn")
+        async with self._session() as session:
+            for batch in batches:
+                stmt = select(col(ActorSiteId.actor_id), col(ActorSiteId.site), col(ActorSiteId.site_person_id))
+                if batch is not None:
+                    stmt = stmt.where(col(ActorSiteId.actor_id).in_(batch))
+                mirrored: set[int] = set()
+                for actor_id, site, pid in (await session.exec(stmt)).all():
+                    if site == "r18dev":
+                        mirrored.add(int(actor_id))
+                    elif site == "dmm" and (value := normalize_id("dmm", str(pid))):
+                        found.setdefault(int(actor_id), set()).add(value)
+                for some in chunks(sorted(mirrored)):
+                    films = (
+                        select(
+                            col(MetadataActor.actor_id),
+                            col(Actor.name),
+                            *(func.json_extract(col(Metadata.raw), f'$."{key}"') for key in keys),
+                        )
+                        .join(MetadataActor, col(MetadataActor.actor_id) == col(Actor.id))
+                        .join(Metadata, col(Metadata.id) == col(MetadataActor.metadata_id))
+                        .where(col(Actor.id).in_(some), col(Metadata.discarded_at).is_(None))
+                    )
+                    for actor_id, name, *snapshots in (await session.exec(films)).all():
+                        raw = {k: d for k, v in zip(keys, snapshots, strict=True) if (d := _json_dict(v)) is not None}
+                        for pid in signed_person_ids(raw, str(name)):
+                            if value := normalize_id("dmm", pid):
+                                found.setdefault(int(actor_id), set()).add(value)
+        return {actor_id: frozenset(ids) for actor_id, ids in found.items()}
+
     async def list_actor_dup_inputs(self) -> list[ActorDupInput]:
         """全部演员实体里「同一人重复」核对要用的材料 (Q185): 各站给的站点 id、页面名与别名、头像来源、生日、别名、影片 id、锁定字段.
 
@@ -975,18 +1020,17 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 await session.exec(select(col(MetadataActor.actor_id), col(MetadataActor.metadata_id)))
             ).all():
                 films.setdefault(int(actor_id), set()).add(int(metadata_id))
-        film_site_ids = await self.list_actor_site_ids()
+        dmm_ids = await self.list_actor_dmm_ids()
         display = {int(i): str(n) for i, n, *_ in people if i is not None}
         mixed: dict[int, dict[str, tuple[str, ...]]] = {}
-        for actor_id, by_site in film_site_ids.items():
-            # DMM 署名里的女优编号算一个站 (``dmm``): 只有一个编号才计票 (同站两个编号 = 实体里混了同名的两个人, 不计票); 页面名取实体自己的展示名.
-            # 只认 DMM 自己署名的编号: r18dev 的编号体系对应未逐一核对, 不顶替.
-            ids = by_site.get("dmm")
+        for actor_id, ids in dmm_ids.items():
+            # DMM 署名里的女优编号算一个站 (``dmm``): 只有一个编号才计票 (两个编号 = 实体里混了同名的两个人, 不计票); 页面名取实体自己的展示名.
+            # 哪些编号算见 ``list_actor_dmm_ids`` (r18dev 的只认以展示名署名的).
             name = display.get(actor_id)
-            if ids and len(ids) == 1 and name:
+            if len(ids) == 1 and name:
                 site_ids.setdefault(actor_id, {})["dmm"] = {"dmm": next(iter(ids))}
                 page.setdefault(actor_id, {})["dmm"] = name
-            elif ids and len(ids) > 1 and name:
+            elif len(ids) > 1 and name:
                 mixed.setdefault(actor_id, {})["dmm"] = tuple(sorted(ids))  # 同名分人: 不计票, 但要在待审里看得到
         out: list[ActorDupInput] = []
         for actor_id, name, birthday, provider_ids in people:
@@ -1420,6 +1464,65 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             await session.commit()
             return len(rows)
 
+    async def list_program_declines(self, name: str | None, prefix: str, marker: str) -> list[tuple[int, list[str]]]:
+        """(fork) 含 ``name`` 的、程序记的「不是同一个」演员行 ``(id, 名字组)``: 理由以 ``prefix`` 开头且第一段含 ``marker``.
+        ``name`` 给 ``None`` 时全部取出 (批量挑人时一次读完)."""
+        async with self._session() as session:
+            stmt = select(FacetDedupReview.id, FacetDedupReview.names, FacetDedupReview.reason).where(
+                col(FacetDedupReview.kind) == FacetKind.ACTOR,
+                col(FacetDedupReview.status) == FacetDedupStatus.REJECTED,
+                col(FacetDedupReview.reason).startswith(prefix),
+            )
+            return [
+                (int(row_id), list(names))
+                for row_id, names, reason in (await session.exec(stmt)).all()
+                if row_id is not None and (name is None or name in names) and marker in reason.split(" | ", 1)[0]
+            ]
+
+    async def withdraw_program_decline(self, review_id: int, reason: str) -> bool:
+        """(fork) 程序记的「不是同一个」改记撤回 (``reason`` 写在原因前面): 查重以后可以再提出.
+
+        记一条重审日志, 可撤销; 用户撤销过的不再改."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            row = await session.get(FacetDedupReview, review_id)
+            if row is None or row.status is not FacetDedupStatus.REJECTED:
+                return False
+            undone = await session.exec(
+                select(ReviewRejudgeLog.id).where(
+                    col(ReviewRejudgeLog.row_table) == "facet_dedup_reviews",
+                    col(ReviewRejudgeLog.row_id) == review_id,
+                    col(ReviewRejudgeLog.outcome) == "withdraw",
+                    col(ReviewRejudgeLog.undone_at).is_not(None),
+                )
+            )
+            if undone.first() is not None:
+                return False
+            columns = ("status", "reason", "decided_at")
+            before = capture(row, columns)
+            row.status = FacetDedupStatus.WITHDRAWN
+            row.reason = f"{reason} | {row.reason}"
+            row.decided_at = _utcnow()
+            session.add(row)
+            session.add(
+                ReviewRejudgeLog(
+                    kind="facet_dedup",
+                    row_table="facet_dedup_reviews",
+                    row_id=review_id,
+                    outcome="withdraw",
+                    reason=reason,
+                    before=before,
+                    after=capture(row, columns),
+                )
+            )
+            await session.commit()
+            return True
+
+    async def two_official_records(self, names: Sequence[str]) -> str | None:
+        """(fork) 这些演员里有两条官方记录 (DMM 女优编号不同且资料站各有条目) 时返回说明."""
+        async with self._session() as session:
+            return await official_conflict(session, names)
+
     async def merge_facet_group(
         self,
         kind: FacetKind,
@@ -1439,7 +1542,21 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
         ``canonical`` 是现有实体 (不论在不在 ``names`` 里) 时并入它; 是新名字时, 组内影片最多 (打平取 id 最小)
         的实体改成这个名字, 其余并入. 不存在的名字跳过; 组里现存的实体不足以合并 (已被别处合并掉) 或审核行
         不存在时返回 ``None``, 什么都不写. 按审核行 id 合并时在写锁内再确认它仍是待审, 不是则抛 ``ValueError``.
+
+        (fork) 自动合并 (记成 ``auto_merged``) 两条官方记录的演员一律不做, 只进待审, 返回 ``None``; 用户手工合并不拦.
         """
+        outcome = status if isinstance(review, int) else review[1]
+        if (
+            kind == FacetKind.ACTOR
+            and outcome is FacetDedupStatus.AUTO_MERGED
+            and (why := await self.two_official_records([*names, canonical]))
+        ):
+            if not isinstance(review, int):  # 按行合并的本来就在待审
+                draft = review[0]
+                await self.add_pending_facet_dedup(
+                    draft.model_copy(update={"reason": f"{draft.reason}; {why}: 不自动合并, 需要人工确认"})
+                )
+            return None
         async with self._write_session() as session:
             await acquire_write_lock(session)
             existing: FacetDedupReview | None = None
@@ -1605,7 +1722,12 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             await session.commit()
 
     async def undo_facet_group(
-        self, review_id: int, *, rejudge_log_id: int | None = None, reopen: bool = False
+        self,
+        review_id: int,
+        *,
+        rejudge_log_id: int | None = None,
+        reopen: bool = False,
+        then: Callable[[AsyncSession, MergeRecord, FacetDedupReview], Awaitable[None]] | None = None,
     ) -> FacetUndo | None:
         """撤销一次合并: 还原合并写下的别名规则, 把名字仍是标准名的影片改回旧值. 不存在返回 None.
 
@@ -1613,6 +1735,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
         影片分类按合并前的整行放回 (编号、收藏); 演员: 并掉的实体按名字重新建出来 (连同原来的别名), 有存档的合并 (``archive_actors``) 另按存档还原主实体被改的字段、
         并掉的演员的整行与级联删除的关联行.
         自填新名时, 爬取侧分类不把标准名实体改回旧名 (它可能已被别的影片用上), 旧名实体新建, 标准名实体在没人用时才删.
+        (fork) ``then``: 还原完、提交前在同一事务里接着改 (程序撤回合并用, ``repos/actor_unmerge.py``).
         """
         async with self._write_session() as session:
             await acquire_write_lock(session)
@@ -1691,6 +1814,9 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 review.decided_canonical = None
                 review.affected = {}
                 await _undo_rejudge_merge_logs(session, review_id, rejudge_log_id)
+            if then is not None:  # (fork)
+                await session.flush()
+                await then(session, record, review)
             session.add(review)
             await session.commit()
             await session.refresh(review)

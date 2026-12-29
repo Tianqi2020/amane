@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     from sqlalchemy.sql.elements import ColumnElement
     from sqlmodel.ext.asyncio.session import AsyncSession
 
-    from ...config.manager import RatingConfig
+    from ...config.manager import ActorScrapingConfig, RatingConfig
     from ..embeddings import EmbeddingStore
     from ..repository import MediaChangeHook
 
@@ -75,6 +75,16 @@ class RepositoryMixinBase:
     _actor_scrape_gate: Callable[[], bool] | None
     # (fork) 「变性/伪娘类演员标记」是否启用的读取 (运行时挂接); None 时改别名不排重算.
     _performer_flag_gate: Callable[[], bool] | None
+    # (fork) 演员判定规则里能调的数值的读取 (运行时挂接到 ``actor_scraping``); None 时用默认值.
+    _actor_rules: Callable[[], ActorScrapingConfig] | None
+
+    def actor_rules(self) -> ActorScrapingConfig:  # (fork)
+        """现读热配置的 ``actor_scraping`` 段; 没挂接 (测试、脚本) 时是默认值."""
+        if self._actor_rules is not None:
+            return self._actor_rules()
+        from ...config.manager import ActorScrapingConfig
+
+        return ActorScrapingConfig()
 
     def _session(self) -> AsyncSession:
         raise NotImplementedError

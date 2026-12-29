@@ -14,7 +14,8 @@ DMM / MGS 只列一部分而素人百科更全时取百科). **不收或去掉�
 
 用户采纳过的、带变性者标记的不动; 只有 JavLibrary 列的维持 ``reference_only`` 待审. 结案是把共演记录记成 ``withdrawn``, 不删行, 可在待审里
 采纳翻案; 来源没变重刮不再挂待审. 影片来源都没列、演员页作品表有本片的人, 没有反证就补进名单 (``actor_pages``, 一个页面也算; 只写名的先待审; 补完超过片名人数的
-全部记 ``count_mismatch`` 待审). 自动补还要: 那一页的身份记录核对过 (``accepted`` 且 ``confirmed``, 否则 ``page_unverified``), 且没有反证
+全部记 ``count_mismatch`` 待审). 页面上这条认不认得是本片看日期、时期和片商 (``aggregate/page_film.py``); 认不得的不自动补 (``page_unmatched``),
+已在名单里的不自动撤下、另记待审 (``page_unmatched_listed``). 自动补还要: 那一页的身份记录核对过 (``accepted`` 且 ``confirmed``, 否则 ``page_unverified``), 且没有反证
 (``aggregate/cast_counter.py``, 否则 ``page_counter``). 官方只写名换成全名时, 全名只有 javbus 写着、资料页也没有的不结案.
 """
 
@@ -44,6 +45,8 @@ from .actor_merge import (
 )
 from .cast_counter import MIN_NAME_PART, may_be_same_name
 from .given_name import is_given_name
+from .page_film import PageFilmFacts, judge_page_film
+from .rescue import REFERENCE_ONLY_GROUPS
 
 _WIKI_GROUP = "sougouwiki_film"
 _CORROBORATORS = ("avwiki", "avbase")
@@ -111,6 +114,15 @@ class PagePerson:
     listed: bool = False
     """库里这部的名单上已有她, 当初只凭资料页补进: 页面身份仍核对得过、仍列着本片,
     又没查明是错的 (另一部片 / 官方名单齐全 / 早于出道) 就留着."""
+    dates: tuple[str, ...] = ()
+    """``sites`` 的页面上本片那一条写的日期."""
+    works_from: str = ""
+    works_to: str = ""
+    """她库里其它作品 (不含本番号) 发售日的最早与最晚."""
+    studios: tuple[str, ...] = ()
+    """这些作品的片商, 含指到同一片商的全部写法."""
+    kin: tuple[str, ...] = ()
+    """别名或站点编号和她重合的另外几位演员."""
 
 
 @dataclass
@@ -251,6 +263,21 @@ def _agreed(
         if any(not film.has(n, members) and len(film.groups(n)) >= 2 for n in names):
             return ()
     return tuple(members)
+
+
+def _seats_taken(
+    film: _Film, person: PagePerson, lists: Mapping[str, list[str]], raw: Mapping[str, Sequence[str]]
+) -> tuple[str, ...]:
+    """(fork, Q296) 她要占的位置已经有主时返回影片各来源一致写的那批人, 否则为空. 三条同时成立: 列她的只有本人资料页这一个独立来源;
+    影片各来源一致写着一批人; 她页面上本片那一条写的共演者全在这批人里、且正好比它少一位 (页面把其中一位换成了她). 页面没写共演者、
+    或写的人数对不上时说明不了占的是谁的位置 (主演之外的配角), 不算."""
+    if len({source_group(site) for site in person.sites}) != 1:
+        return ()
+    agreed = _agreed(film, lists, raw, skip=REFERENCE_ONLY_GROUPS)
+    others = film.people([n for n in person.costars if not film.has(n, [person.name, *person.names])])
+    if not others or len(others) != len(film.people(agreed)) - 1 or not all(film.has(n, agreed) for n in others):
+        return ()
+    return agreed
 
 
 def _official_complete(film: _Film, listed: Sequence[str], stated: int | None) -> bool:
@@ -598,6 +625,28 @@ def _counter_evidence(
     return out
 
 
+def _film_check(film: _Film, person: PagePerson, facts: PageFilmFacts, listed: Sequence[str]) -> tuple[bool, str]:
+    """页面上这条认不认得是本片 (``aggregate/page_film.py``). 换了名字: 名或读音对得上名单里某位, 或别名 / 站点编号重合."""
+    others = [n for n in listed if not film.same(n, person.name)]
+    spellings = _spellings(film, person.name)
+    renamed = {
+        name
+        for name in others
+        if not _born_apart(film, person, name)
+        and may_be_same_name(person.name, spellings, name, _spellings(film, name), writing_key)
+    }
+    renamed.update(n for n in person.kin if film.has(n, others))
+    return judge_page_film(
+        facts,
+        page_dates=person.dates,
+        same_work=person.same_work,
+        works_from=person.works_from,
+        works_to=person.works_to,
+        works_studios=person.studios,
+        renamed=renamed,
+    )
+
+
 def _as_newcomer(person: PagePerson, film: _Film, approved: Collection[str]) -> PagePerson | None:
     """作为名单外的人可用的依据: 没重读过的页面不算; 一处都不剩时 ``None`` (用户采纳过的照旧)."""
     if not person.unread or person.listed or film.has(person.name, list(approved)):
@@ -624,10 +673,12 @@ def rule_cast(
     other_film: Collection[str] = (),
     elsewhere: Sequence[tuple[str, str]] = (),
     excluded_lists: Sequence[tuple[Sequence[str], str]] = (),
+    facts: PageFilmFacts | None = None,
 ) -> CastRuling:
     """规则见模块说明. ``actors`` / ``sources`` 只含非男演员; ``raw_names`` 是各来源没清洗过的署名 (读「ほか」备注);
     ``other_film`` 是同番号、被身份判定排除的来源站; ``elsewhere`` 是另一部同番号片里的人 ``(名字, 哪里写的)`` (另一部片的资料页条目、
     被排除来源的名单): 资料页来的候选在其中、她页面没有同日同名的本片、本片影片来源也没人列她时结案, 不进待审.
+    ``facts`` 是本片的发售日与片商 (``aggregate/page_film.py``); 不给时不核对页面条目是不是本片.
     ``excluded_lists`` 是被排除来源的名单 (一个来源一项), 与现名单有共同的人的那一份不算另一部片."""
     film = _Film(actors, sources, entries, identity, approved, pages)
     result = CastRuling(entries=[dict(e) for e in entries])
@@ -856,6 +907,9 @@ def rule_cast(
             doubts[person.name] = why
             add(person.name, person.sites, "actor_pages")
             return
+        pend(person, reason, why)
+
+    def pend(person: PagePerson, reason: str, why: str) -> None:
         entry = _entry(film, person.name, "pending", reason)
         entry["basis"] = f"本人资料页列了本片的站: {'、'.join(sorted(person.sites))}; {why}"
         groups = list(dict.fromkeys(map(source_group, person.sites)))
@@ -882,17 +936,39 @@ def rule_cast(
         elif is_given_name(person.name):  # 只写名 (演员页可能挂错人): 交人工
             entry = _entry(film, person.name, "pending", "short_name")
             result.entries.append({**entry, "sources": list(person.sites), "groups": groups})
-        elif against := [
-            *_counter_evidence(film, person, on_list, other_film, "" if person.name in vouched else crowded),
-            *([f"这个番号还有另一部片 ({shared}), 她的页面没写日期与片名"] if shared and not person.same_work else []),
-        ]:
-            hold(person, "page_counter", "反证: " + "; ".join(against))
-        elif not person.confirmed:
-            hold(
-                person, "page_unverified", "这些页的身份没核对过 (没有作品 / 编号 / 署名佐证, 或佐证只有本片), 不自动补"
+        elif agreed := _seats_taken(film, person, lists, raw_names):  # (fork, Q296)
+            pend(
+                person,
+                "page_counter",
+                f"反证: 列她的只有她本人的资料页 (一个独立来源), 页面上的共演者之外那个位置影片各来源一致写的是别人: {'、'.join(agreed)}",
             )
         else:
-            joining.append(person)
+            against = [
+                *_counter_evidence(film, person, on_list, other_film, "" if person.name in vouched else crowded),
+                *(
+                    [f"这个番号还有另一部片 ({shared}), 她的页面没写日期与片名"]
+                    if shared and not person.same_work
+                    else []
+                ),
+            ]
+            matched, evidence = (True, "") if facts is None else _film_check(film, person, facts, on_list)
+            note = "" if matched else f"; 认不出页面这条是不是本片: {evidence}"
+            if not matched and person.listed and person.confirmed:
+                # 不自动撤下: 留在名单里, 待审里让用户定
+                add(person.name, person.sites, "actor_pages")
+                pend(person, "page_unmatched_listed", f"已在名单里, 没自动撤下{note}")
+            elif against:
+                hold(person, "page_counter", "反证: " + "; ".join(against) + note)
+            elif not person.confirmed:
+                hold(
+                    person,
+                    "page_unverified",
+                    "这些页的身份没核对过 (没有作品 / 编号 / 署名佐证, 或佐证只有本片), 不自动补" + note,
+                )
+            elif not matched:
+                pend(person, "page_unmatched", evidence)
+            else:
+                joining.append(person)
     # 补完超过片名写明的人数: 分不出哪一位是多的, 全部转人工, 一位都不直接写进名单
     total = len(film.people(listed)) + len(joining)
     for person in joining:

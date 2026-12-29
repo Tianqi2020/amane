@@ -4,12 +4,19 @@
 按类名登记, 不导入那些类型: 这样配置、审核、任务哪一层都能用, 不会循环导入.
 """
 
+import re
 from collections.abc import Mapping
 from enum import StrEnum
 
 _TEXT: dict[str, Mapping[str, str]] = {
     "DuplicateVersion": {"normal": "普通版", "uncensored": "无码", "cracked": "破解", "leaked": "流出"},
-    "VersionSource": {"nfo": "按 NFO 判", "filename": "按文件名判", "content_type": "按条目类型判", "none": "未标记"},
+    "VersionSource": {
+        "nfo": "按 NFO 判",
+        "folder": "按片源文件夹判",
+        "filename": "按文件名判",
+        "content_type": "按条目类型判",
+        "none": "未标记",
+    },
     "ActorGender": {"female": "女", "male": "男", "unknown": "未知", "virtual": "虚拟人物"},
     "ActorField": {
         "gender": "性别",
@@ -145,6 +152,12 @@ def field_text(value: str) -> str:
     """审核行里的字段名: 演员字段、影片字段, 或 ``source:<站点>`` (疑似错人)."""
     if value.startswith("source:"):
         return f"来源 {value.removeprefix('source:')}"
+    if value.startswith("alias:"):  # (fork) 按别名认的片定不下是不是她的
+        return f"别名「{re.sub(r'#\d+$', '', value.removeprefix('alias:'))}」署名的片"
+    if value == "name:overlap":  # (fork) ``actor_field_reviews.NAME_OVERLAP_FIELD``
+        return "现名 (没改名, 要人看)"
+    if value.startswith("identity:unmerge:"):  # (fork) ``actor_field_reviews.UNMERGE_REVIEW_PREFIX``
+        return f"要不要撤回与「{value.removeprefix('identity:unmerge:')}」的合并"
     return _TEXT["ActorField"].get(value) or _TEXT["MetadataField"].get(value) or value
 
 

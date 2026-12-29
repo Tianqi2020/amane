@@ -134,7 +134,8 @@ def _sync_directory(directory: Path) -> None:
 def write_archive(directory: Path, name: str, body: dict[str, Any]) -> int:
     """写临时文件再换名, 返回压缩后的字节数."""
     path = directory / name
-    with failures.watch("undo_archive", "撤销留档写不进, 这次什么都没改", threshold=1):
+    message = "撤销留档写不进, 要留档的改动这次没做 (写片时只是不清空条目, 影片照常写入)"
+    with failures.watch("undo_archive", message, threshold=1):
         try:
             raw = json.dumps(body, ensure_ascii=False, default=_encode).encode("utf-8")
             # 带校验和: 中间坏一个字节时解压直接报错, 不会把乱码当旧值放回

@@ -76,6 +76,7 @@ READ_METHODS: frozenset[str] = frozenset(
         "approved_costar_names",
         "revoked_costar_names",
         "costar_identity_check",
+        "costar_split_names",  # (fork)
         "copy_duration",
         "unresolved_rescue_failures",
         "live_metadata_ids",

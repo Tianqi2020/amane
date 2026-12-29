@@ -250,6 +250,8 @@ _MOSAIC_DIR_TOKENS: dict[str, Mosaic] = {
         ("破解", Mosaic.CRACKED),
         ("leaked", Mosaic.LEAKED),
         ("流出", Mosaic.LEAKED),
+        ("无码流出", Mosaic.LEAKED),
+        ("無碼流出", Mosaic.LEAKED),
     )
 }
 MOSAIC_VALUES: tuple[Mosaic, ...] = tuple(Mosaic)
@@ -750,6 +752,23 @@ def file_phase_from_path(path: str | Path) -> FilePhase:
     )
 
 
+def effective_mosaic(mosaic: Mosaic | None, content_type: ContentType | None) -> Mosaic | None:
+    """(fork) 有码番号上只标了「无码」(没写流出) 的按破解: 无码只指番号本来无码. 与查重的版本口径一致."""
+    if mosaic is Mosaic.UNCENSORED and content_type is ContentType.CENSORED:
+        return Mosaic.CRACKED
+    return mosaic
+
+
+def media_file_info(
+    path: str | Path, *, has_subtitle: bool, mosaic: Mosaic | None, content_type: ContentType | None
+) -> FileInfo:
+    """(fork) 已入库文件的解析结果: 马赛克标记取库里记的 (``MediaFile.mosaic``), 不从当时的路径解析.
+
+    整理按模板改名后路径里不再带版本标记, 只看路径会在重写角标 / NFO 时把版本丢掉.
+    """
+    return replace(parse_file_info(path, has_subtitle=has_subtitle), mosaic=effective_mosaic(mosaic, content_type))
+
+
 def shows_uncensored(mosaic: Mosaic | None, content_type: ContentType | None) -> bool:
     """无码: 条目类型为无码 (HEYZO 等不必带文件名无码标记), 或这一份文件带无码标记.
 
@@ -785,9 +804,12 @@ def max_definition(values: Iterable[str | None]) -> str | None:
 
 
 def summarize_file_phases(phases: Iterable[FilePhase], content_type: ContentType) -> FilePhaseSummary:
-    """``content_type`` 是条目类型: 有码取类型为有码, 无码取类型为无码或任一文件带无码标记; 其余按「任一文件具备」聚合."""
+    """``content_type`` 是条目类型: 有码取类型为有码, 无码取类型为无码或任一文件带无码标记; 其余按「任一文件具备」聚合.
+
+    (fork) 各文件的标记取生效值 (``effective_mosaic``): 有码条目上的无码标记算破解.
+    """
     items = list(phases)
-    mosaic_present = {phase["mosaic"] for phase in items if phase["mosaic"] is not None}
+    mosaic_present = {m for phase in items if (m := effective_mosaic(phase["mosaic"], content_type)) is not None}
     return FilePhaseSummary(
         has_subtitle=any(phase["has_subtitle"] for phase in items),
         censored=content_type is ContentType.CENSORED,

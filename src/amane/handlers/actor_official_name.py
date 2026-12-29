@@ -11,17 +11,22 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from datetime import UTC, datetime
 
 import structlog
 
+from ..aggregate.actor_second_evidence import trusted_snapshots
+from ..aggregate.latest_stage_name import name_usage
 from ..aggregate.official_cast import FilmOfficialView, OfficialName, decide_official_name
+from ..crawlers.parsing import fold_number
 from ..db.actor_person import locked_fields_of
 from ..db.models import FacetDedupSource, FacetKind
 from ..db.repo_types import FacetGroupDraft
 from ..db.repository import Repository
-from ..enums import ActorField
+from ..enums import ActorField, SiteName
 from ..parsing.actor_name import split_actor_aliases, year_marked_base
 from ..utils.name_key import match_key
+from .actor_work_index import names_unjudgeable, work_index
 from .nfo_follow import follow_nfo
 
 logger = structlog.get_logger()
@@ -32,7 +37,7 @@ __all__ = ["drop_year_marker", "official_name_of", "official_spelling", "unify_o
 async def official_name_of(repo: Repository, actor_id: int, *, min_films: int = 2) -> OfficialName | None:
     """官方出演者栏给这位演员的现名 (规则见 ``decide_official_name``); 没有或与展示名写法相同时为 ``None``."""
     name, aliases, views = await repo.get_actor_official_views(actor_id)
-    known_ids = (await repo.get_actor_site_ids(actor_id)).get("dmm", set())
+    known_ids = await repo.get_actor_dmm_ids(actor_id)
     return decide_official_name(name, aliases, views, min_films=min_films, known_ids=known_ids)
 
 
@@ -50,6 +55,40 @@ def official_spelling(current: str, views: Iterable[FilmOfficialView]) -> Offici
     return OfficialName(name, None, tuple(films), "spelling_variant")
 
 
+async def _used_later(repo: Repository, actor_id: int, decision: OfficialName) -> bool:
+    """(fork, 清单 B-07) 别的名字在更晚的作品上署过: 官方署名不是最近一部的署名, 不能拿它把现名改回旧名 (再版、预售不算)."""
+    actor = await repo.get_actor(actor_id)
+    if actor is None:
+        return False
+    if await names_unjudgeable(actor_id=actor_id):
+        return True  # 分不出哪个署名最新: 当作别的名字更晚, 不改
+    index = await work_index(repo)
+    wanted = match_key(decision.name)
+    until = datetime.now(tz=UTC).date().isoformat()
+    films = {fold_number(number) for number in decision.films}
+    ours = max(
+        (
+            str(release)[:10]
+            for number, release, _, _ in await repo.get_library_works()
+            if release and fold_number(number) in films and index.reissue(number) is None
+        ),
+        default="",
+    )
+    records = await repo.list_actor_identity_records(actor_id)
+    snapshots = trusted_snapshots(actor.raw, {r.site: r.status for r in records})
+    snapshots.pop(str(SiteName.SOUGOUWIKI), None)
+    credits = await repo.get_actor_name_credits(actor_id)
+    periods = name_usage(snapshots, None, actor.name, credits, index)
+    others = [p.last for p in periods if match_key(p.name) != wanted]
+    others += [
+        c.release.isoformat()
+        for c in credits
+        if c.name and match_key(c.name) != wanted and index.reissue(c.number) is None
+    ]
+    latest = max((day for day in others if day <= until), default="")
+    return latest > ours
+
+
 async def unify_official_name(
     repo: Repository, actor_id: int, *, min_films: int = 2, sync_nfo: bool = False, enabled: bool = False
 ) -> OfficialName | None:
@@ -62,6 +101,9 @@ async def unify_official_name(
     if decision is None:  # (fork) 只差字形的用官方写法
         decision = official_spelling(name, (await repo.get_actor_official_views(actor_id))[2])
     if decision is None or await repo.facet_name_pinned(FacetKind.ACTOR, name):
+        return None
+    if match_key(decision.name) != match_key(name) and await _used_later(repo, actor_id, decision):
+        logger.info("official name skipped: not the latest credit", actor_id=actor_id, old=name, new=decision.name)
         return None
     # 用户驳回过、或合并后又撤销的「旧名 + 新名」: 不再改回去 (与 ``add_pending_facet_dedup`` 同一口径)
     wanted = frozenset({name, decision.name})

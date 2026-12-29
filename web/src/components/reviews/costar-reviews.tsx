@@ -365,6 +365,11 @@ export function CostarReviews({ film }: { film?: number }) {
                   <Text size="sm">
                     {item.reason != null ? t(`costars.reason.${item.reason}`) : "—"}
                   </Text>
+                  {item.basis != null && (
+                    <Text size="xs" c="dimmed">
+                      {item.basis}
+                    </Text>
+                  )}
                 </Table.Td>
                 <Table.Td>{actions(item)}</Table.Td>
               </Table.Tr>

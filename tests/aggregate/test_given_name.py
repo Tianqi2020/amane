@@ -244,3 +244,27 @@ class TestCrossEntityUpgrade:
         same = ActorEntity(ids=frozenset({3242}), established=True)
         assert self._upgrade(same, same) == [self.FULL]
         assert self._upgrade(ActorEntity(ids=frozenset({2666}), established=True), ActorEntity()) == [self.FULL]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [
+        pytest.param([FULL], [FULL], id="两站快照一致: 换全名"),
+        pytest.param([GIVEN], [GIVEN], id="快照也只写名: 不动"),
+    ],
+)
+async def test_stored_full_cast_lists_sharing_no_name_still_replace_a_given_credit(
+    stored: list[str], expected: list[str]
+) -> None:
+    """(Q290) 前两段两组都只写名、与全名名单一个名字都不共有: 库里快照的两个完整演员表来源照样请来核对."""
+    crawlers = {
+        DMM: MockCrawler(_dmm(GIVEN)),
+        DB: MockCrawler(None),
+        BUS: MockCrawler(_film(actors=_f(GIVEN))),
+        AVB: MockCrawler(_film(actors=_f(*stored))),
+        SGW: MockCrawler(_film(actors=_f(*stored))),
+    }
+    snapshots = {site: _film(actors=_f(*stored)).model_dump(mode="json") for site in (AVB, SGW)}
+    result = await _run(crawlers, [AVB, SGW], cache=snapshots)
+    assert _names(result) == expected

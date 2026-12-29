@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import date
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
 
+from amane.aggregate.film_name_credits import NameCredit
 from amane.aggregate.official_cast import OfficialName
 from amane.config import HotSettings
 from amane.db.models import FacetKind
@@ -24,12 +26,37 @@ class _Repo:
     def __init__(self, declined: list[frozenset[str]]) -> None:
         self.declined = declined
         self.renamed: list[str] = []
+        self.credits: list[NameCredit] = []
 
     async def get_actor(self, actor_id: int) -> Any:
-        return SimpleNamespace(id=actor_id, name="旧名字", locked_fields=[])
+        return SimpleNamespace(id=actor_id, name="旧名字", locked_fields=[], raw={})
 
     async def get_actor_official_views(self, actor_id: int) -> tuple[str, list[str], list[Any]]:
         return "旧名字", [], []
+
+    async def get_actor_dmm_ids(self, actor_id: int) -> frozenset[str]:
+        return frozenset()
+
+    async def get_actor_name_credits(self, actor_id: int) -> list[NameCredit]:
+        return self.credits
+
+    async def get_library_works(self) -> list[tuple[str, str | None, str | None, str | None]]:
+        return [("AAA-001", "2013-05-01", "作品", None), ("AAA-002", "2013-06-01", "作品", None)]
+
+    def period_gap_days(self) -> int | None:
+        return None
+
+    def repost_gap_days(self) -> int | None:
+        return None
+
+    async def get_catalog_releases(self) -> list[tuple[str, str, str]]:
+        return []
+
+    async def get_film_entry_releases(self) -> list[tuple[str, str, str]]:
+        return []
+
+    async def list_actor_identity_records(self, actor_id: int) -> list[Any]:
+        return []
 
     async def get_actor_site_ids(self, actor_id: int) -> dict[str, set[str]]:
         return {}
@@ -70,6 +97,14 @@ async def test_auto_rename_follows_nfo(monkeypatch: pytest.MonkeyPatch, sync_nfo
     repo = cast("Any", _Repo([]))
     await unify_official_name(repo, 1, sync_nfo=sync_nfo, enabled=True)
     follow.assert_awaited_once_with(repo, "change", sync_nfo=sync_nfo, enabled=True)
+
+
+async def test_official_name_older_than_a_later_credit_is_not_used() -> None:
+    """官方署名只在它就是最近一部的署名时才生效 (清单 B-07): 2013 年的官方署名改不回更早的名字."""
+    repo = _Repo([])
+    repo.credits = [NameCredit("BBB-001", date(2022, 4, 1), "旧名字", solo=True)]
+    assert await unify_official_name(cast("Any", repo), 1) is None
+    assert repo.renamed == []
 
 
 async def test_undone_rename_is_not_redone_on_next_scrape() -> None:

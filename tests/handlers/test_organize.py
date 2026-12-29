@@ -19,6 +19,7 @@ from amane.handlers.models import ORGANIZE_CONFLICT_LIMIT
 from amane.library import DeleteOutcome, InventoryStore, LibraryScan, scan_inventory
 from amane.media import apply_cover_watermarks_from_info
 from amane.observability.models import OrganizeConflict, OrganizeConflictReason
+from amane.parsing import Mosaic, version_folders
 from tests.helpers import requires_symlink
 
 if TYPE_CHECKING:
@@ -554,6 +555,99 @@ async def test_organize_stamps_uncensored_from_entry_type(
             pixel = painted.convert("RGB").getpixel((20, 20))
         assert isinstance(pixel, tuple)
         assert (pixel[0] > 180 and pixel[2] < 80) is stamped
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("version", "mosaic", "stored"),
+    # 有码番号放在标「无码」的文件夹: 角标与路径模板按破解, 文件上记原始的「无码」(读的时候换算).
+    [
+        ("cracked", Mosaic.CRACKED, Mosaic.CRACKED),
+        ("leaked", Mosaic.LEAKED, Mosaic.LEAKED),
+        ("uncensored", Mosaic.CRACKED, Mosaic.UNCENSORED),
+        ("normal", None, None),
+    ],
+)
+async def test_organize_stamps_the_source_folder_version(
+    repo: Repository,
+    resource_store: ResourceStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    version: str,
+    mosaic: Mosaic | None,
+    stored: Mosaic | None,
+) -> None:
+    """片源文件夹定了版本而文件名没有标记时, 整理时角标按文件夹定的版本打."""
+    monkeypatch.setattr(version_folders, "_folders", ())
+    lib_root = tmp_path / "lib"
+    src_dir = lib_root / "incoming"
+    src_dir.mkdir(parents=True)
+    src = src_dir / "MIDV-123.mp4"
+    src.write_bytes(b"video")
+    version_folders.register_version_folders([(str(src_dir), version)])
+
+    lib = await repo.create_library(name="t", path=str(lib_root), write_nfo=False, video_template="{number}.{ext}")
+    assert lib.id is not None
+    meta = await repo.upsert_metadata(number="MIDV-123", thumb_urls=["https://s/t.jpg"])
+    assert meta.id is not None
+    media = await repo.create_media_file(
+        lib.id, path=str(src), number="MIDV-123", status=MediaFileStatus.SCRAPED, metadata_id=meta.id
+    )
+    assert media.id is not None
+
+    config = HotSettings(watermark=WatermarkConfig(enabled=True, scale=0.2, targets=list(WatermarkTarget)))
+    with patch(
+        "amane.handlers.file.apply_cover_watermarks_from_info", wraps=apply_cover_watermarks_from_info
+    ) as watermark:
+        org = OrganizeHandler(
+            repo, config, resource_store, web_client=cast("WebClient", _FakeImageClient()), watermark_dir=tmp_path
+        )
+        result = await org.handle(OrganizePayload(library_id=lib.id, path=str(src_dir)))
+    assert result.result is not None
+    assert (result.result.organized, result.result.failed) == (1, 0)
+    assert watermark.call_args_list
+    assert {call.args[1].mosaic for call in watermark.call_args_list} == {mosaic}
+    moved = await repo.get_media_file(media.id)
+    assert moved is not None and moved.mosaic is stored
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("number", "mosaic"), [("MIDV-123", Mosaic.CRACKED), ("HEYZO-1234", Mosaic.UNCENSORED)], ids=["有码", "无码"]
+)
+async def test_organize_uncensored_in_the_file_name(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, number: str, mosaic: Mosaic
+) -> None:
+    """文件名写「无码」: 有码番号角标按破解, 无码番号仍是无码; 文件上记的是原始标记 (读的时候换算)."""
+    lib_root = tmp_path / "lib"
+    src_dir = lib_root / "incoming"
+    src_dir.mkdir(parents=True)
+    src = src_dir / f"{number}-无码.mp4"
+    src.write_bytes(b"video")
+
+    lib = await repo.create_library(name="t", path=str(lib_root), write_nfo=False, video_template="{number}.{ext}")
+    assert lib.id is not None
+    meta = await repo.upsert_metadata(number=number, thumb_urls=["https://s/t.jpg"])
+    assert meta.id is not None
+    media = await repo.create_media_file(
+        lib.id, path=str(src), number=number, status=MediaFileStatus.SCRAPED, metadata_id=meta.id
+    )
+    assert media.id is not None
+
+    config = HotSettings(watermark=WatermarkConfig(enabled=True, scale=0.2, targets=list(WatermarkTarget)))
+    with patch(
+        "amane.handlers.file.apply_cover_watermarks_from_info", wraps=apply_cover_watermarks_from_info
+    ) as watermark:
+        org = OrganizeHandler(
+            repo, config, resource_store, web_client=cast("WebClient", _FakeImageClient()), watermark_dir=tmp_path
+        )
+        result = await org.handle(OrganizePayload(library_id=lib.id, path=str(src_dir)))
+    assert result.result is not None
+    assert (result.result.organized, result.result.failed) == (1, 0)
+    assert watermark.call_args_list
+    assert {call.args[1].mosaic for call in watermark.call_args_list} == {mosaic}
+    moved = await repo.get_media_file(media.id)
+    assert moved is not None and moved.mosaic is Mosaic.UNCENSORED
 
 
 @pytest.mark.asyncio(loop_scope="function")

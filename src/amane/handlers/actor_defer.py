@@ -4,7 +4,8 @@
 
 - ``fetch_with_queue_cap``: 在一个站的取回外面设排队上限. 取回里的排队时间由 ``QueueClock`` 记 (限速许可 / 并发名额, 见
   ``net/http.py``); 累计排队满 ``cap`` 秒就取消这次取回并抛 ``SourceError(detail=QUEUE_CAP_DETAIL)``, 由 ``actor_scrape._fetch_site``
-  当作没发请求 (第一层不记尝试) 的失败. 排队期间让出工作位与此无关 (任何任务的请求全在排队都会让位, 见 ``concurrency/net_activity``).
+  当作没发请求 (第一层不记尝试) 的失败. 搜索已经命中、下一步就是详情页的请求除外 (Q230): 爬虫用 ``QueueClock.allow``
+  放宽上限 (javdb 为两个请求间隔), 同一个任务里取完, 否则搜索那次请求白发、要靠补抓才拿到结果. 排队期间让出工作位与此无关 (任何任务的请求全在排队都会让位, 见 ``concurrency/net_activity``).
 - ``deferred_followups``: 被放一边的站 (旧快照照常退回, 补抓仍要排), 各排一个补抓任务 (``ActorScrapePayload.no_defer``): 完整的演员刮削, 其它站
   命中库里的快照不再请求, 只有这个站真的请求, 且不设排队上限. 优先级比新任务低, 不挤占新演员.
 
@@ -46,7 +47,8 @@ async def fetch_with_queue_cap[T](
     *,
     poll: float = _POLL_SECONDS,
 ) -> T:
-    """在 ``clock`` 绑定的上下文里跑 ``fetch``; 累计排队满 ``cap`` 秒 (``None`` = 不限) 就取消并抛 ``QUEUE_CAP_DETAIL``."""
+    """在 ``clock`` 绑定的上下文里跑 ``fetch``; 累计排队满 ``cap`` 秒 (``None`` = 不限; ``clock.allowed`` 更大时按它) 就取消并抛
+    ``QUEUE_CAP_DETAIL``."""
     with bind_queue_clock(clock):
         task = asyncio.ensure_future(fetch())
     try:
@@ -54,7 +56,7 @@ async def fetch_with_queue_cap[T](
             done, _ = await asyncio.wait({task}, timeout=poll)
             if done:
                 return task.result()
-            if cap is not None and clock.waited() >= cap:
+            if cap is not None and clock.waited() >= max(cap, clock.allowed):
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
                 raise SourceError(FailureReason.RATE_LIMITED, detail=QUEUE_CAP_DETAIL)

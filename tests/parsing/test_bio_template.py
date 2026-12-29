@@ -36,3 +36,21 @@ def test_drop_empty_bio(text: str | None, kept: bool) -> None:
     expected = text if kept else None
     assert drop_empty_bio(text) == expected
     assert ActorMetadata(name="山田花子", overview=text).overview == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ("月見伊織. 156cm / 35 - 25 - 35. 1995-08-29", False),
+        ("生年月日：2001年12月4日\n\n身長とサイズ：T145 B83(Eカップ) W56 H83", False),
+        ("１９９３年３月１６日と明記されている。", True),
+        ("2015年8月29日にデビュー。", True),
+        (
+            "藤咲 紫（ふじさき ゆかり）は、日本のAV女優。リンクス所属。\n\nサイズ：T:161 B:87 W:58 H:90cm（Fカップ）",
+            True,
+        ),
+        ("緒方みずき", True),
+    ],
+)
+def test_drop_figures_only(text: str, kept: bool) -> None:
+    assert drop_empty_bio(text) == (text if kept else None)

@@ -46,6 +46,7 @@ __all__ = [
     "looks_like_person_name",
     "parse_cast_name",
     "split_role_labels",
+    "stored_cast_names",
 ]
 
 _ROSTER: ContextVar[Mapping[str, frozenset[int]]] = ContextVar("amane_cast_roster", default=MappingProxyType({}))
@@ -75,6 +76,11 @@ _WIKI_LINK = re.compile(r"\[([^\[\]]+)\]")
 _EDITOR_NOTE = re.compile(r"\s*※.*$", re.DOTALL)
 """以「※」开头的编辑备注 (※順不同、※敬称略) 一直到结尾: 不是名字的一部分."""
 _COUNT = re.compile(r"[0-9０-９一二三四五六七八九十]+人目")
+_ORDER_NOTE = re.compile(r"[\s　]*[（(]?出演順(?:[A-Za-zＡ-Ｚａ-ｚ]+)?[）)]?")
+"""(fork, Q310) 素人百科在名单后面附的「出演順」(后面还可能跟 FIX / X): 说的是名单顺序, 不是名字的一部分."""
+_APPEARS_TAIL = re.compile(r"(?:(?<=[^\s　]{2})(?:も)?出演|[+＋]総集編出演者)$")
+"""(fork, Q310) 「某某出演」「某某も出演」结尾的说明."""
+_UNCONFIRMED = re.compile(r"出演者?要確認")
 _TAIL = re.compile(r"\s*(?:ほか|他)\s*(?:計?\s*[0-9０-９]+\s*[名人]|多数)$|ほか$")
 # 结尾单独一个「他」不删: 可能是名字的一部分; 只有「他N名」「他多数」「ほか」才是备注
 _SEPARATORS = "・･、，,／/"
@@ -302,9 +308,12 @@ def parse_cast_name(raw: str, known: Iterable[str] = ()) -> list[CastName]:
     """
     names = _Names(_ROSTER.get(), frozenset(match_key(n) for n in known))
     # wiki 链接残留的方括号 (``[[本田瞳]`` ``柏木こなつ]]``): 里面就是名字
-    text, dropped = _resolve_brackets(_unwrap_wiki_link(_EDITOR_NOTE.sub("", raw).strip()), names)
+    if _UNCONFIRMED.search(raw):
+        return []
+    noted = _ORDER_NOTE.sub("", _EDITOR_NOTE.sub("", raw)).strip()
+    text, dropped = _resolve_brackets(_unwrap_wiki_link(noted), names)
     text = _COUNT.sub("", text).strip()
-    text = _strip_stray_brackets(_TAIL.sub("", text).strip(" \t　/／、,・･"))
+    text = _strip_stray_brackets(_APPEARS_TAIL.sub("", _TAIL.sub("", text).strip()).strip(" \t　/／、,・･"))
     out: list[CastName] = []
     for name in _split_dot(text, names):
         name = name.strip()
@@ -323,6 +332,14 @@ def clean_cast_names(raw: str, known: Iterable[str] = ()) -> list[str]:
             "cast name brackets dropped", raw=raw, names=[item.name for item in parsed], dropped=list(parsed[0].dropped)
         )
     return [item.name for item in parsed]
+
+
+def stored_cast_names(values: Iterable[str]) -> list[str]:
+    """(fork, Q310) 快照里早先版本的解析写下的名单 (演员资料页的 ``film_costars``, 演员快照不重新解析) 按现行口径再清洗一遍:
+    角色标签拆开、备注去掉、「・」连写按名单拆; 已干净的原样."""
+    listed = list(values)
+    parts = [p for value in listed for p in split_outside_brackets(split_role_labels(value), _SLASH) if p.strip()]
+    return list(dict.fromkeys(name for part in parts for name in clean_cast_names(part, known=parts)))
 
 
 def has_cast_note(raw: str, known: Iterable[str] = ()) -> bool:

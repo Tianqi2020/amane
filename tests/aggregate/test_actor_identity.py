@@ -36,6 +36,7 @@ from amane.aggregate.actor_identity import (
 from amane.aggregate.actor_identity_rules import IdentityRules
 from amane.aggregate.birthday_precision import PlaceholderTable
 from amane.crawlers.actor import ActorMetadata
+from amane.crawlers.parsing import fold_number
 
 ORDER = ["minnano", "avbase", "wikipedia", "javdb", "sougouwiki"]
 
@@ -564,9 +565,9 @@ class TestTsubomiMismatchedPage:
         """Q181: 展示名只在页面别名里、没有作品证据: 取值一致与否 (生日、身高、三围) 都不能替代作品证据, 整条不用、记待审."""
         res = self._held_status(page, other)
         if other and page.film_titles:
-            # 有作品表、窗口外 / 标题比对不出: 只有标题的站不判不是同一人, 没有别的信息 -> 不用也不审
-            assert res.status["minnano"] in (SiteStatus.UNUSED, SiteStatus.FOREIGN)
-            assert res.unvouched_sites == frozenset()
+            # (用户 12-27) 只给标题、窗口内零重合: 不判不是同一人, 只进待审
+            assert res.status["minnano"] is SiteStatus.HELD
+            assert res.unvouched_sites == frozenset({"minnano"})
         elif other:
             # 新规则: 没有作品表可对照、另有别的信息来源: 不用, 也不进审核
             assert res.status["minnano"] is SiteStatus.UNUSED
@@ -787,14 +788,14 @@ class TestTsubomiMismatchedPage:
         results: dict[str, ActorMetadata | None] = {
             "minnano": ActorMetadata(name="桃谷りり", birthday="1995-07-29"),
             "javdb": ActorMetadata(name="桃谷りり", birthday="1995-07-29"),
-            "gfriends": ActorMetadata(name="アンナ", birthday="1990-01-01"),
+            "gfriends": ActorMetadata(name="アンナ", birthday="1990-03-01"),
         }
         resolution = resolve_site_results(
             results, LIBRARY, display_name="アンナ", order=["minnano", "javdb", "gfriends"]
         )
         vote = resolution.votes["birthday"]
         assert not vote.conflict
-        assert vote.winner == "1990-01-01"
+        assert vote.winner == "1990-03-01"
 
     def test_unanchored_pages_agreeing_on_someone_else_are_all_held(self):
         """Q181 アンナ: 三个站都给了 桃谷りり 的页面 (互相一致), 都没有作品证据: 互相不能佐证, 都不用; 叫库里名字的站照常采用."""
@@ -1012,7 +1013,7 @@ class TestJavdatabaseBirthdayConflict:
     def test_library_wins_leaves_value_to_library(self) -> None:
         """库内值一方胜 (库内值与 minnano 一致, 两票胜): 不写生日, 库内值与来源都不动."""
         results: dict[str, ActorMetadata | None] = {
-            "minnano": ActorMetadata(name="X", birthday="1990-01-01"),
+            "minnano": ActorMetadata(name="X", birthday="1990-03-01"),
             "javdatabase": ActorMetadata(name="X", birthday="1992-02-02"),
         }
         res = resolve_site_results(
@@ -1020,9 +1021,9 @@ class TestJavdatabaseBirthdayConflict:
             FilmRefs(),
             display_name="X",
             order=self.ORDER_JDB,
-            library={"birthday": LibraryValue("1990-01-01", "manual")},
+            library={"birthday": LibraryValue("1990-03-01", "manual")},
         )
-        assert res.votes["birthday"].winner == "1990-01-01" and res.votes["birthday"].winner_site == "库内"
+        assert res.votes["birthday"].winner == "1990-03-01" and res.votes["birthday"].winner_site == "库内"
         merged = merge_actor_checked(results, res, profile_sites=self.ORDER_JDB, image_sites=[])
         assert merged.birthday is None and "birthday" not in merged.field_sources  # 库内值保留, 来源也不动
 
@@ -1030,52 +1031,52 @@ class TestJavdatabaseBirthdayConflict:
         """库内值的来源站本次又给出了这个字段的值 (同来源组也算): 库内值不多算一票; 该站没给这个字段时仍算."""
         again: dict[str, ActorMetadata | None] = {
             "avbase": ActorMetadata(name="X", birthday="1992-02-02"),
-            "minnano": ActorMetadata(name="X", birthday="1990-01-01"),
+            "minnano": ActorMetadata(name="X", birthday="1990-03-01"),
         }
-        lib = {"birthday": LibraryValue("1990-01-01", "avbase")}
+        lib = {"birthday": LibraryValue("1990-03-01", "avbase")}
         res = resolve_site_results(again, FilmRefs(), display_name="X", order=["minnano", "avbase"], library=lib)
         assert (
-            res.votes["birthday"].tiebreak == "priority" and res.votes["birthday"].winner == "1990-01-01"
+            res.votes["birthday"].tiebreak == "priority" and res.votes["birthday"].winner == "1990-03-01"
         )  # minnano 先
         silent: dict[str, ActorMetadata | None] = {
             "avbase": ActorMetadata(name="X", hip=90),
-            "minnano": ActorMetadata(name="X", birthday="1990-01-01"),
+            "minnano": ActorMetadata(name="X", birthday="1990-03-01"),
         }
         res2 = resolve_site_results(silent, FilmRefs(), display_name="X", order=["minnano", "avbase"], library=lib)
-        assert res2.votes["birthday"].candidates == {"1990-01-01": ("minnano", "库内")}
+        assert res2.votes["birthday"].candidates == {"1990-03-01": ("minnano", "库内")}
 
     def test_page_name_tiebreak_is_ignored_only_when_the_library_value_is_in_the_tie(self) -> None:
         res_in = resolve_site_results(
-            {"javdatabase": ActorMetadata(name="X", birthday="1999-01-01")},
+            {"javdatabase": ActorMetadata(name="X", birthday="1999-03-01")},
             FilmRefs(),
             display_name="X",
             order=self.ORDER_JDB,
-            library={"birthday": LibraryValue("1980-01-01", "manual")},
+            library={"birthday": LibraryValue("1980-03-01", "manual")},
         )
         assert res_in.votes["birthday"].conflict  # 库内值在平票里: 页面主名不让单一新来源胜
         res_out = resolve_site_results(
             {
-                "minnano": ActorMetadata(name="X", birthday="1990-01-01"),
-                "javdatabase": ActorMetadata(name="Z", birthday="1999-01-01"),
+                "minnano": ActorMetadata(name="X", birthday="1990-03-01"),
+                "javdatabase": ActorMetadata(name="Z", birthday="1999-03-01"),
             },
             FilmRefs(),
             display_name="X",
             order=self.ORDER_JDB,
-            library={"birthday": LibraryValue("1980-01-01", "manual"), "hip": LibraryValue(80, "manual")},
+            library={"birthday": LibraryValue("1980-03-01", "manual"), "hip": LibraryValue(80, "manual")},
         )
         vote = res_out.votes["birthday"]  # 三方各一票 (库内也在顶上): 冲突
         assert vote.conflict
         agreed = resolve_site_results(
             {
-                "minnano": ActorMetadata(name="X", birthday="1990-01-01"),
-                "javdatabase": ActorMetadata(name="X", birthday="1999-01-01"),
+                "minnano": ActorMetadata(name="X", birthday="1990-03-01"),
+                "javdatabase": ActorMetadata(name="X", birthday="1999-03-01"),
             },
             FilmRefs(),
             display_name="X",
             order=self.ORDER_JDB,
-            library={"birthday": LibraryValue("1990-01-01", "manual")},
+            library={"birthday": LibraryValue("1990-03-01", "manual")},
         )
-        assert agreed.votes["birthday"].winner == "1990-01-01"  # 库内值与 minnano 一致, 两票胜
+        assert agreed.votes["birthday"].winner == "1990-03-01"  # 库内值与 minnano 一致, 两票胜
 
     def test_two_sources_tie_without_library_uses_source_order(self) -> None:
         results = self._results("1999-04-10", "2001-05-25")
@@ -1303,6 +1304,25 @@ class TestPageClaims:
             assert "桜あやめ" in resolution.reasons["javdb"]
             if "没有作品证据" in resolution.reasons["javdb"]:
                 assert ("主名就是她的展示名" in resolution.reasons["javdb"]) is (page.name == display)
+
+
+class TestClaimAfterRename:
+    """(fork) 改了展示名: 仍写着旧艺名、而旧艺名经直接作品核对的页面, 不因同名搜到它的另一位而丢."""
+
+    @pytest.mark.parametrize(("other", "accepted"), [("柚木别人", True), ("旧艺名子", False)])
+    def test_former_name_page(self, other: str, accepted: bool) -> None:
+        films = ["AAA-001", "AAA-002", "AAA-003"]
+        resolution = resolve_site_results(
+            {
+                "minnano": ActorMetadata(name="旧艺名子", film_numbers=films),
+                "xslist": ActorMetadata(name="旧艺名子", film_numbers=["ZZZ-009"]),
+            },
+            LIBRARY,
+            display_name="新艺名子",
+            order=["minnano", "xslist"],
+            page_claims={"xslist": [PageClaim(7, other, False)]},
+        )
+        assert (resolution.status["xslist"] is SiteStatus.ACCEPTED) is accepted
 
 
 class TestMixedPage:
@@ -1629,6 +1649,33 @@ def test_old_name_page_is_taken_to_fill_gaps_when_the_birthday_is_backed(
         assert both.overview == "别站简介"  # 只填空的页排在前面也不挤掉别站的值
 
 
+@pytest.mark.parametrize(
+    ("aliases", "day", "backer", "headline", "shared"),
+    [
+        pytest.param(["天月叶菜", "舞園花"], _DAY, "av_league", "架空なごみ", True, id="shared-alias"),
+        pytest.param(["天月叶菜", "別野花"], _DAY, "av_league", "架空なごみ", False, id="nothing-shared"),
+        pytest.param(["舞園花"], _DAY, "av_league", "架空なごみ", False, id="own-name-not-listed"),
+        pytest.param(["天月叶菜", "舞園花"], "1994-06-20", "av_league", "架空なごみ", False, id="other-birthday"),
+        pytest.param(["天月叶菜", "舞園花"], _DAY, "avbase", "架空なごみ", False, id="same-group"),
+        pytest.param(["天月叶菜", "舞園花"], _DAY, "av_league", "Kakuu Nagomi", False, id="latin-headline"),
+    ],
+)
+def test_page_with_another_spelling_as_headline_votes_when_an_alias_is_shared(
+    aliases: list[str], day: str, backer: str, headline: str, shared: bool
+) -> None:
+    """(fork) 主名别的页面没这么写: 别名里有本人名、另有别名与核对通过的页面相同、生日一致的页照常采用并参加计票."""
+    results = {
+        backer: ActorMetadata(name="天月叶菜", aliases=["舞園花"], birthday=_DAY, film_numbers=["AAA-001", "AAA-002"]),
+        "wikipedia": ActorMetadata(name=headline, aliases=aliases, birthday=day, height=170),
+    }
+    res = resolve_site_results(results, LIBRARY, display_name="天月叶菜", order=["wikipedia", backer])
+
+    assert ("共同名字「舞園花」" in res.reasons.get("wikipedia", "")) is shared
+    if shared:
+        assert res.status["wikipedia"] is SiteStatus.ACCEPTED and not res.fill_only_sites
+        assert res.votes["height"].winner_site == "wikipedia"
+
+
 _NAMESAKE_ORDER = ["minnano", "wikipedia", "javstash"]
 
 
@@ -1800,3 +1847,38 @@ def test_a_set_only_one_source_writes_is_not_taken() -> None:
     res = resolve_site_results(results, LIBRARY, display_name="天月叶菜", order=list(sets))
 
     assert not any(vote.whole_set for vote in res.votes.values())
+
+
+def test_zero_overlap_page_does_not_vote_on_a_shared_alias() -> None:
+    """(fork) 另有已采用页面时作品对不上不采用: 别名与核对通过的页面相同、生日一致也一样."""
+    library = FilmRefs(frozenset(fold_number(f"AAA-00{i}") for i in range(1, 7)))
+    results = {
+        "minnano": ActorMetadata(name="天月叶菜", aliases=["舞園花"], birthday=_DAY, film_numbers=["AAA-001"]),
+        "javdb": ActorMetadata(
+            name="架空なごみ",
+            aliases=["天月叶菜", "舞園花"],
+            birthday=_DAY,
+            film_numbers=["ZZZ-001", "ZZZ-002", "ZZZ-003", "ZZZ-004"],
+        ),
+    }
+    res = resolve_site_results(results, library, display_name="天月叶菜", order=["minnano", "javdb"])
+
+    assert res.status["javdb"] is not SiteStatus.ACCEPTED
+
+
+def test_title_only_page_outside_its_window_still_votes_on_a_shared_alias() -> None:
+    """(fork) 只给标题、没有可对照番号的页 (3097 那种: minnano 主名另一种写法) 不算零重合."""
+    library = FilmRefs(frozenset({"hunta158"}), dates=("2016-06-07",))
+    results = {
+        "avbase": ActorMetadata(name="天月叶菜", aliases=["舞園花"], birthday=_DAY, film_numbers=["HUNTA-158"]),
+        "minnano": ActorMetadata(
+            name="架空なごみ",
+            aliases=["天月叶菜", "舞園花"],
+            birthday=_DAY,
+            film_titles=["別の片名甲", "別の片名乙"],
+            films_oldest="2016-06-19",
+        ),
+    }
+    res = resolve_site_results(results, library, display_name="天月叶菜", order=["avbase", "minnano"])
+
+    assert res.status["minnano"] is SiteStatus.ACCEPTED

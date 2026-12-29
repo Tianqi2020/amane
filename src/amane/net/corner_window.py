@@ -103,9 +103,12 @@ class CornerWindowSettings:
 
     @classmethod
     def from_config(cls, config: CornerWindowConfig) -> CornerWindowSettings:
+        from .backends import solver_only_sources  # 延迟导入: 那边要读爬虫注册表
+
         return cls(
             enabled=config.enabled,
-            sites=frozenset(config.sites),
+            # 只走过盾服务的来源不归小窗管: 保存过的设置里仍列着也一样 (后台取页与「打开验证窗口」都不开窗)
+            sites=frozenset(config.sites) - solver_only_sources(),
             corner=CornerSpec(config.width, config.height, config.anchor),
             timeout_s=float(config.timeout_seconds),
             idle_minutes=config.idle_minutes,

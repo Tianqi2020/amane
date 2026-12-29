@@ -1,0 +1,37 @@
+"""(fork) 纯函数模块里可在设置里调的数值 (清单 E-21).
+
+运行时与重算子进程用 ``bind`` 挂上热配置, 每次现读; 没挂时 (单独调用纯函数) 用设置的默认值."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from functools import cache
+
+from ..config.manager import ActorScrapingConfig, HotSettings, ScrapingConfig
+
+__all__ = ["actor_settings", "bind", "scraping_settings"]
+
+_source: Callable[[], HotSettings] | None = None
+
+
+def bind(source: Callable[[], HotSettings] | None) -> None:
+    global _source
+    _source = source
+
+
+@cache
+def _default_actor() -> ActorScrapingConfig:
+    return ActorScrapingConfig()
+
+
+@cache
+def _default_scraping() -> ScrapingConfig:
+    return ScrapingConfig()
+
+
+def actor_settings() -> ActorScrapingConfig:
+    return _default_actor() if _source is None else _source().actor_scraping
+
+
+def scraping_settings() -> ScrapingConfig:
+    return _default_scraping() if _source is None else _source().scraping

@@ -5,9 +5,11 @@ from __future__ import annotations
 import pytest
 
 from amane.aggregate import aggregate
+from amane.aggregate.actor_identity import identity_key
 from amane.aggregate.actor_merge import ActorEntity, ExtraCostar, find_extra_costars
 from amane.aggregate.engine import asked_rescue_sites
 from amane.aggregate.rescue import CostarIdentity, CostarReason, CostarStatus, judge_costar
+from amane.aggregate.single_source import off_era, official_names_by_source, other_evidence, single_source_doubt
 from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
 from amane.enums import ActorGender, MetadataField
 from tests.aggregate.test_engine import MockCrawler
@@ -55,6 +57,100 @@ class TestPureFunctions:
         assert judge_costar(amb) == (CostarStatus.ADOPTED, CostarReason.IDENTITY_AMBIGUOUS)
         amb_one = ExtraCostar(FilmActor(name=C), {"javdb": C}, ("javdb",), ambiguous=True)
         assert judge_costar(amb_one) == (CostarStatus.PENDING, CostarReason.IDENTITY_AMBIGUOUS)
+
+    def test_empty_cast_adopts_an_unconfirmed_name_without_a_conflict(self) -> None:
+        one = ExtraCostar(FilmActor(name="RICA"), {"javdb": "RICA"}, ("javdb",))
+        adopted = (CostarStatus.ADOPTED, CostarReason.SINGLE_SOURCE_NO_CONFLICT)
+        assert judge_costar(one, empty_cast=True) == adopted
+        assert judge_costar(one) == (CostarStatus.PENDING, CostarReason.SINGLE_SOURCE)  # 名单不空时照旧
+        assert judge_costar(one, CostarIdentity.PROFILED, empty_cast=True) == (
+            CostarStatus.ADOPTED,
+            CostarReason.PROFILE_BACKED,
+        )
+        assert judge_costar(one, CostarIdentity.SUSPECT, empty_cast=True) == (
+            CostarStatus.PENDING,
+            CostarReason.IDENTITY_SUSPECT,
+        )
+        held = (CostarStatus.PENDING, CostarReason.TS_SIGNAL)
+        assert judge_costar(one, empty_cast=True, ts_signal=True) == held
+        assert judge_costar(one, empty_cast=True, ts_film=True) == held
+        mirror = ExtraCostar(FilmActor(name=C), {"javlibrary": C}, ("javlibrary",))
+        assert judge_costar(mirror, empty_cast=True) == (CostarStatus.PENDING, CostarReason.REFERENCE_ONLY)
+
+    def test_without_an_official_list_a_single_source_without_conflict_is_adopted(self) -> None:
+        """清单 B-23 (用户 12-27): 没有官方名单时单一来源没有冲突就采用; 有官方名单时照旧要另有证据 (B-26)."""
+        one = ExtraCostar(FilmActor(name="山川三奈"), {"avbase": "山川三奈"}, ("avbase",))
+        adopted = (CostarStatus.ADOPTED, CostarReason.SINGLE_SOURCE_NO_CONFLICT)
+        assert judge_costar(one, official_listed=False) == adopted
+        assert judge_costar(one) == (CostarStatus.PENDING, CostarReason.SINGLE_SOURCE)
+        renamed = (CostarStatus.PENDING, CostarReason.POSSIBLE_RENAME)
+        assert judge_costar(one, official_listed=False, doubt=CostarReason.POSSIBLE_RENAME) == renamed
+        assert (
+            judge_costar(one, CostarIdentity.PROFILED, official_listed=False, doubt=CostarReason.POSSIBLE_RENAME)
+            == renamed
+        )
+        # 身份核对确认 (作品表里有本片) 压过名字上的疑点
+        assert judge_costar(
+            one, CostarIdentity.CONFIRMED, official_listed=False, doubt=CostarReason.POSSIBLE_RENAME
+        ) == (CostarStatus.ADOPTED, CostarReason.PROFILE_BACKED)
+        short = ExtraCostar(FilmActor(name="RICA"), {"avbase": "RICA"}, ("avbase",))
+        assert judge_costar(short, official_listed=False) == (CostarStatus.PENDING, CostarReason.SINGLE_SOURCE)
+
+    def test_era_mismatch(self) -> None:
+        """单一来源署名, 库里有她但年代对不上 (早一年以上 / 晚五年以上且中间没有作品) 进待审; 缺日期、查不到、同名多人不判."""
+        entity = ActorEntity(ids=frozenset({1}), first_work="2015-06-01", last_work="2016-03-01")
+        assert off_era(entity, "2014-05-01")
+        assert not off_era(entity, "2014-07-01")
+        assert off_era(entity, "2021-04-01")
+        assert not off_era(entity, "2021-02-01")
+        assert not off_era(entity, None)
+        assert not off_era(ActorEntity(ids=frozenset({1})), "2000-01-01")
+        assert not off_era(ActorEntity(ambiguous=True, first_work="2015-06-01"), "2000-01-01")
+        one = ExtraCostar(FilmActor(name="山川三奈"), {"avbase": "山川三奈"}, ("avbase",))
+        held = (CostarStatus.PENDING, CostarReason.ERA_MISMATCH)
+        assert judge_costar(one, CostarIdentity.PROFILED, off_era=True) == held
+        assert judge_costar(one, CostarIdentity.CONFIRMED, off_era=True)[0] is CostarStatus.ADOPTED
+
+    def test_title_or_wiki_counts_as_other_evidence(self) -> None:
+        """清单 B-26: 官方名单没列她时, 片名写了她的名字、或素人百科列了她且官方名单只是其中一部分 (R-02), 算别的证据."""
+
+        def same(a: str, b: str) -> bool:
+            return a == b
+
+        official = {"dmm": ["石倉えいみ"]}
+        wiki = [("dmm", ["石倉えいみ"]), ("sougouwiki_film", ["石倉えいみ", "愛原エレナ"])]
+        listed = ["石倉えいみ"]
+        assert other_evidence(["愛原エレナ"], listed, wiki, official, [], same) is CostarReason.WIKI_LISTED
+        partial = {"dmm": ["石倉えいみ", "山川三奈"]}
+        assert other_evidence(["愛原エレナ"], listed, wiki, partial, [], same) is None
+        titles = ["共演 愛原エレナ スペシャル"]
+        assert other_evidence(["愛原エレナ"], listed, [], official, titles, same) is CostarReason.TITLE_NAMED
+        assert other_evidence(["エレナ"], ["愛原エレナ"], [], official, titles, same) is None
+        assert other_evidence(["さくら"], listed, [], official, ["新人 さくら デビュー"], same) is None  # 只有名
+        one = ExtraCostar(FilmActor(name="愛原エレナ"), {"sougouwiki_film": "愛原エレナ"}, ("sougouwiki",))
+        adopted = (CostarStatus.ADOPTED, CostarReason.WIKI_LISTED)
+        assert judge_costar(one, backing=CostarReason.WIKI_LISTED) == adopted
+        renamed = (CostarStatus.PENDING, CostarReason.POSSIBLE_RENAME)
+        assert judge_costar(one, backing=CostarReason.WIKI_LISTED, doubt=CostarReason.POSSIBLE_RENAME) == renamed
+
+    def test_single_source_doubts(self) -> None:
+        def same(a: str, b: str) -> bool:
+            return a == b
+
+        listed = ["佐藤まゆみ"]
+        assert single_source_doubt("鈴木まゆみ", listed, [["佐藤まゆみ"], ["鈴木まゆみ"]], {}, same) is (
+            CostarReason.POSSIBLE_RENAME
+        )
+        # 有一份来源把两个人并列写出: 是两个人
+        assert single_source_doubt("鈴木まゆみ", listed, [["佐藤まゆみ", "鈴木まゆみ"]], {}, same) is None
+        assert single_source_doubt("山川三奈", listed, [["佐藤まゆみ"], ["山川三奈"]], {}, same) is None
+        noted = "栄川乃亜　エキストラ：真島かおる"
+        assert single_source_doubt(noted, [], [[noted]], {}, same) is CostarReason.SINGLE_SOURCE
+
+    def test_given_only_official_credits_are_not_an_official_list(self) -> None:
+        sites = frozenset({"dmm"})
+        assert official_names_by_source([("dmm:jp", ["りか"]), ("avbase", ["山川三奈"])], sites) == {}
+        assert official_names_by_source([("dmm:jp", ["山川三奈"])], sites) == {"dmm:jp": ["山川三奈"]}
 
     def test_single_source_is_adopted_when_the_actor_library_has_a_real_profile(self) -> None:
         """用户 12-19: 共演只有一个站列出, 演员库里不是占位、别的来源没把她写成另一个人 -> 补进名单并记依据; 占位 / 有冲突才进待审; 官方没列不算反证."""
@@ -237,8 +333,8 @@ class TestEngine:
             SGW: MockCrawler(_film(actors=_f(A, B, C, D))),
         }
         result = await _run(crawlers)
-        assert _names(result) == [A, B, C]
-        assert _costars(result) == {C: ("adopted", None), D: ("pending", "single_source")}
+        assert _names(result) == [A, B, C, D]  # 官方名单只是素人百科名单的一部分, D 按素人百科取 (R-02)
+        assert _costars(result) == {C: ("adopted", None), D: ("adopted", "wiki_listed")}
         assert set(result.actor_sources[C]) == {DB, AVB, SGW}
         assert result.rescue_fields[str(MetadataField.ACTORS)] == [AVB, SGW]
 
@@ -635,8 +731,8 @@ class TestGatingAndSettings:
             SGW: MockCrawler(_film(actors=stale)),
         }
         result = await _run(crawlers, [SGW], costar_narrow=False)
-        assert _names(result) == [A, B]
-        assert _costars(result) == {C: ("pending", "single_source"), D: ("pending", "single_source")}
+        assert _names(result) == [A, B, C, D]  # DMM 只列了素人百科名单的一部分 (R-02)
+        assert _costars(result) == {C: ("adopted", "wiki_listed"), D: ("adopted", "wiki_listed")}
         # 第一层 raw 保留来源原样 (清洗只作用在聚合用的那份), 清洗记第二层
         assert [a["name"] for a in result.raw[SGW]["actors"]] == [a.name for a in stale]
         assert f"cast_cleaned:{SGW}" in result.field_notes["actors"]
@@ -787,7 +883,11 @@ class TestRescueFilledList:
                 id="同一站的演员页不独立, 按单一来源补入",
             ),
             pytest.param(
-                "unknown", "", [A, B], {C: ("pending", "single_source")}, id="没有别的证据: 待审, 不再无声消失"
+                "unknown",
+                "",
+                [A, B, C],
+                {C: ("adopted", "single_source_no_conflict")},
+                id="没有官方名单、没有冲突: 写入",
             ),
         ],
     )
@@ -800,11 +900,22 @@ class TestRescueFilledList:
         assert result.rescue_fields["actors"][:2] == [AVB, SGW]
 
     @pytest.mark.asyncio
-    async def test_a_single_rescue_list_is_still_adopted_whole_without_a_costar_round(self) -> None:
+    @pytest.mark.parametrize(
+        ("verdict", "names", "status"),
+        [
+            pytest.param("profiled", [A, C, B], ("adopted", "profile_backed"), id="能确认存在: 整份写入并记依据"),
+            pytest.param("unknown", [A, C, B], ("adopted", "single_source_no_conflict"), id="没确认但没冲突: 写入"),
+            pytest.param("suspect", [], ("pending", "identity_suspect"), id="有反证: 待审"),
+        ],
+    )
+    async def test_a_single_rescue_list_is_adopted_unless_something_contradicts(
+        self, verdict: str, names: list[str], status: tuple[str, str]
+    ) -> None:
+        """清单 R-01: 名单为空时单个兜底站的名单, 没有冲突就写入并记依据."""
         crawlers = {**self._crawlers(), SGW: MockCrawler(None)}
-        result = await _run(crawlers, check_costar_identity=self._identity("unknown", ""))
-        assert _names(result) == [A, C, B]
-        assert result.costars == []
+        result = await _run(crawlers, check_costar_identity=self._identity(verdict, ""))
+        assert _names(result) == names
+        assert _costars(result) == dict.fromkeys([A, B, C], status)
 
 
 class TestNotesAreNotAliases:
@@ -1075,5 +1186,39 @@ class TestNamedRescueSites:
                 rescue_fields={SGW: [MetadataField.ACTORS, MetadataField.EXTRAFANART]},
             )
         assert len(sgw.fetch_calls) == 1
-        assert _names(result) == [A, B]
+        assert _names(result) == ([A, B, C] if named else [A, B])  # 核对到了就按素人百科取 (R-02)
         assert (C in _costars(result)) is bool(named)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("paired", "also_listed", "expected"),
+    [
+        (False, False, ("pending", "era_mismatch")),
+        (True, False, ("adopted", "profile_backed")),
+        (True, True, ("pending", "era_mismatch")),
+    ],
+    ids=["unrelated", "seat_of_the_split", "other_half_is_listed_too"],
+)
+async def test_the_seat_of_a_split_name_is_not_dropped_for_its_era(
+    paired: bool, also_listed: bool, expected: tuple[str, str]
+) -> None:
+    """CLUB-319: 片子原来凭这个名字挂在混着两个人的条目上; 拆开后新条目库里只有一部晚得多的片, 不能凭年代把她去掉.
+    各来源还写着另一位时与这个位置无关, 照旧按年代进待审."""
+    old, new = "涼花くるみ", "涼南佳奈"
+    sgw = [A, B, new, *([old] if also_listed else [])]
+    crawlers = {
+        DMM: MockCrawler(_dmm(A, B)),
+        SGW: MockCrawler(_film(actors=_f(*sgw))),
+    }
+
+    async def lookup(names):
+        return {n: ActorEntity(ids=frozenset({9}), first_work="2020-03-01") for n in names if n == new}
+
+    async def profiled(ids_by_name):
+        return {n: ("profiled" if n == new else "unknown", frozenset()) for n in ids_by_name}
+
+    pairs = ((frozenset({identity_key(old)}), frozenset({identity_key(new)})),) if paired else ()
+    result = await _run(crawlers, load_actor_identity=lookup, check_costar_identity=profiled, split_pairs=pairs)
+    assert _costars(result)[new] == expected
+    assert (new in _names(result)) is (expected[0] == "adopted")

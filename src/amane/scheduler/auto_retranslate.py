@@ -87,9 +87,9 @@ class AutoRetranslate:
             self._actor_tries[actor_id] = (count + 1, now)
             ids.append(actor_id)
         for start in range(0, len(ids), OVERVIEW_TRANSLATE_MAX_IDS):
-            # retried=1: 从靠后的问法起, 结果不如现有译文时保留现有的
+            # retried=1: 从靠后的问法起, 结果不如现有译文时保留现有的. 只重做简介, 译好的一句话介绍不动
             payload = ActorOverviewTranslatePayload(
-                actor_ids=ids[start : start + OVERVIEW_TRANSLATE_MAX_IDS], force=True, retried=1
+                actor_ids=ids[start : start + OVERVIEW_TRANSLATE_MAX_IDS], force=True, keep_taglines=True, retried=1
             )
             await self._repo.create_task(TaskType.ACTOR_OVERVIEW_TRANSLATE, payload, priority=RETRY_PRIORITY)
         if ids:

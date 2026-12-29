@@ -4,10 +4,10 @@ from collections.abc import Collection, Mapping
 from typing import Any
 
 from sqlalchemy import bindparam, func, text
-from sqlalchemy import delete as sqla_delete
 from sqlalchemy import select as sa_select
 from sqlmodel import col, select
 
+from ...undo import staged  # (fork)
 from ...utils.name_key import match_key
 from ..facet_names import FilmRef, RuleDiff, SitedName, SnapshotBrandId, diff_rules, evidence_identity
 from ..facet_rules import BRAND_ID_KEYS, PRIMARY_NAME_SITES, RuleEntry
@@ -32,7 +32,7 @@ from .facet_dedup_reviews import SNAPSHOT_LIVE_SQL, _snapshot_match_sql
 from .facet_helpers import SCALAR_FACETS, _get_or_create_named
 from .facet_locks import FACET_LOCK_COLUMN, user_locked_facets  # (fork)
 from .manual_rules import redirect_through_manual  # (fork)
-from .orphans import scan_orphans
+from .orphans import OrphanKindScan, prune_recorded, scan_orphans
 
 NAME_KINDS = (FacetKind.STUDIO, FacetKind.PUBLISHER)
 
@@ -594,15 +594,19 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
         wanted = set(names)
         if not wanted:
             return []
-        spec = SCALAR_FACETS[kind]
-        async with self._write_session() as session:
+        async with self._write_session() as session, staged(session) as records:
             await acquire_write_lock(session)
             [scan] = await scan_orphans(session, [kind])
             hits = [item for item in scan.items if item.name in wanted]
-            for chunk in chunks([item.id for item in hits]):
-                await session.exec(sqla_delete(spec.entity).where(col(spec.entity.id).in_(chunk)))
-            await session.commit()
-        return [item.name for item in hits]
+            done = await prune_recorded(
+                session,
+                [OrphanKindScan(kind=kind, items=hits)],
+                records,
+                context="名字同步时清掉",
+                withdraw_reviews=False,
+            )
+            await records.commit()
+        return [item.name for item in hits] if done else []
 
     async def replace_auto_rules(
         self, kind: FacetKind, desired: Mapping[str, tuple[str, dict[str, Any]]], *, task_id: int | None = None

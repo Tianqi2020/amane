@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 
 from ...db.models import FacetKind, ImageReviewKind, ImageReviewResolution, ImageReviewStatus, UnresolvedKind
 from ...handlers.organize_preflight import OrganizeGate
+from ...organize.duplicates import DuplicateVersion
 
 
 class UnresolvedItemResponse(BaseModel):
@@ -17,6 +18,8 @@ class UnresolvedItemResponse(BaseModel):
     subject: str | None = None
     split: bool = False
     """(fork) 演员「可能混了两个人」的待审: 操作是拆开 / 就是一个人."""
+    alias_review: bool = False
+    """(fork) 演员按别名认的片的待审: 操作是保留 / 不是她的."""
     after_release: bool = False
     """放行之后才出现的未决项 (不在放行快照里), 有它整理就照样被搁置."""
 
@@ -56,6 +59,10 @@ class UnresolvedGateHit(BaseModel):
     folder: str | None = None
     series: str | None = None
     detail: str = ""
+    version: DuplicateVersion | None = None
+    """``version_mismatch``: 片源文件夹定的版本."""
+    name_version: DuplicateVersion | None = None
+    """``version_mismatch``: 文件名写的版本."""
 
 
 class UnresolvedNonBlocking(BaseModel):

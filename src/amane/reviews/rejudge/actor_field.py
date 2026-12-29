@@ -40,15 +40,18 @@ from ...aggregate.actor_identity import (
 )
 from ...aggregate.actor_unverified import COMPILATION_ACTORS, chain_evidence, evidence_digest, not_adopted
 from ...aggregate.actor_vote import STORED_SITE
-from ...aggregate.birthday_precision import PlaceholderTable
+from ...aggregate.birthday_precision import PlaceholderTable, lone_new_year, new_year_reduced
 from ...aggregate.birthday_slip import slipped_placeholders
 from ...crawlers.actor import ActorMetadata
 from ...db.actor_person import locked_fields_of
+from ...db.alias_films import ALIAS_REVIEW_PREFIX
 from ...db.models import ActorFieldReview, ActorFieldReviewKind, ActorFieldReviewStatus
 from ...db.repos.actor_field_reviews import (
     AUTO_MAJORITY,
     AUTO_PRIORITY,
+    NAME_OVERLAP_FIELD,
     SPLIT_REVIEW_FIELD,
+    UNMERGE_REVIEW_PREFIX,
     ActorCorrectionDraft,
     ActorFieldReviewDraft,
     apply_corrections_in_session,
@@ -89,6 +92,12 @@ def vote_for_candidates(
     results: dict[str, ActorMetadata] = {}
     demoted: dict[str, str] = {}
     lowered: dict[str, tuple[str, str]] = {}
+    lone: Mapping[str, str] = {}
+    if field == "birthday":  # (fork) 单一来源的 1 月 1 日只算到年份
+        lone = lone_new_year(
+            {s: value for value, sites in candidates.items() for s in sites if s not in (LIBRARY_SITE, STORED_SITE)},
+            source_group,
+        )
     for value, sites in candidates.items():
         try:
             parsed: str | int = int(value) if field in _NUMERIC_FIELDS else value
@@ -98,7 +107,11 @@ def vote_for_candidates(
             if site in (LIBRARY_SITE, STORED_SITE):
                 continue
             site_value = parsed
-            if field == "birthday" and placeholders and isinstance(parsed, str):
+            if site in lone and isinstance(parsed, str) and lone[site] == parsed:
+                site_value = new_year_reduced(parsed)
+                demoted[parsed] = site_value
+                lowered[site] = (parsed, site_value)
+            elif field == "birthday" and placeholders and isinstance(parsed, str):
                 site_value = placeholders.demote(site, parsed) or parsed
                 if site_value != parsed:
                     demoted[parsed] = site_value
@@ -158,6 +171,12 @@ class ActorFieldRejudger(RowRejudger):
             outcome, reason, detail = RejudgeOutcome.KEEP, "站点结果仍在, 离线无法重判取值", {}
             if actor is None:
                 reason = "演员已不存在"
+            elif row.field.startswith(ALIAS_REVIEW_PREFIX):  # (fork) 按别名认的片: 要人定, 或等资料刮削改认后结案
+                reason = "这几部片是不是她的要人定"
+            elif row.field == NAME_OVERLAP_FIELD:  # (fork)
+                reason = "现名要人定: 几个名字的使用时间重叠, 或新名像回到旧名 / 与现名写法相近"
+            elif row.field.startswith(UNMERGE_REVIEW_PREFIX):  # (fork)
+                reason = "要不要撤回这次合并要人定 (没有自动撤回的原因见待审行)"
             else:
                 if row.kind is ActorFieldReviewKind.CONFLICT:
                     restored = await self._repo.restored_actor_values(row.actor_id)
@@ -306,6 +325,8 @@ class ActorFieldRejudger(RowRejudger):
                 if placeholders and meta.birthday and (lowered := placeholders.demote(site, meta.birthday)):
                     meta = meta.model_copy(update={"birthday": lowered})
                 metas[site] = meta
+        for site, value in lone_new_year({s: m.birthday for s, m in metas.items()}, source_group).items():  # (fork)
+            metas[site] = metas[site].model_copy(update={"birthday": new_year_reduced(value)})
         evidence = {r.site: Evidence(r.evidence) for r in records if r.evidence}
         return settle_conflict(
             row.field,

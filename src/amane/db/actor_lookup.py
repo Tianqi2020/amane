@@ -59,6 +59,8 @@ def _forget_created_actors(session: Session, previous_transaction: SessionTransa
 @event.listens_for(Session, "after_rollback")
 def _forget_created_actors_on_db_rollback(session: Session) -> None:
     """真正的数据库回滚之后同样作废 (与 ``after_soft_rollback`` 互为保险)."""
+    if session.in_nested_transaction():  # (fork) 退回保存点也派发这个事件, 外层事务仍有效
+        return
     session.info.pop(CREATED_ACTORS_KEY, None)
     session.info.pop(RELINK_NAMES_KEY, None)
     session.info.pop(IDENTITY_RECHECK_KEY, None)

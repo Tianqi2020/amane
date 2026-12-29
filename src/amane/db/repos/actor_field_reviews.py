@@ -19,6 +19,7 @@ from ..actor_page_index import TITLES, actor_page_index
 from ..actor_person import locked_fields_of
 from ..actor_recheck import in_recheck_scope, note_partner_recheck, pending_partner_ids
 from ..actor_trust_models import ActorTrustedSite
+from ..alias_films import ALIAS_FILMS_KIND, ALIAS_REVIEW_PREFIX
 from ..models import (
     Actor,
     ActorAlias,
@@ -53,7 +54,16 @@ NO_LONGER_CONFLICT = "auto_no_conflict"
 """(fork) ``resolution``: 重算后不再有冲突, 行留着只结案."""
 
 SPLIT_REVIEW_FIELD = "identity:split"
-"""(fork) 「名下可能混了两个人」的待审行: 只由拆分那条路写, 只能由用户结案."""
+"""(fork) 「名下可能混了两个人」的待审行: 只由拆分那条路写; 结案的是用户, 或拆分那条路自己 (拆开了、按规则认定是同一人)."""
+
+NAME_OVERLAP_FIELD = "name:overlap"
+"""(fork) 「几个名字的使用时间重叠」的待审行 (清单 B-07): 只由定现名那条路写 (``handlers/actor_name_overlap.py``)."""
+
+UNMERGE_REVIEW_PREFIX = "identity:unmerge:"
+"""(fork) 「自动合并依据不成立, 但没有自动撤回 (撤回会动用户认过的页面, 或撤不了)」的待审行, 后面是被并的名字: 只由撤回合并那条路写, 结案的是用户."""
+
+_OWN_PATH_FIELDS = frozenset({SPLIT_REVIEW_FIELD, NAME_OVERLAP_FIELD})
+"""(fork) 不随演员刮削的待审整组替换结案的行."""
 
 _CLOSE_COLUMNS = ("status", "resolution", "fingerprint", "reason", "resolved_at", "updated_at")
 
@@ -214,7 +224,7 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return await _close_undone(session, review_id, fingerprint)
 
-    async def _close_gone(self, session: AsyncSession, row: ActorFieldReview) -> None:
+    async def _close_gone(self, session: AsyncSession, row: ActorFieldReview, *, why: str = "重算后不再有冲突") -> None:
         """(fork) 本次结论里没有这一项: 不删行, 结案并记日志 (可撤销; 撤销过的不再自动结)."""
         assert row.id is not None
         if await _close_undone(session, row.id, row.fingerprint):
@@ -223,7 +233,7 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
         now = _utcnow()
         row.status = ActorFieldReviewStatus.RESOLVED
         row.resolution = NO_LONGER_CONFLICT
-        row.reason = f"重算后不再有冲突 ({now:%Y-%m-%d %H:%M} UTC); 原理由: {row.reason}"
+        row.reason = f"{why} ({now:%Y-%m-%d %H:%M} UTC); 原理由: {row.reason}"
         row.resolved_at = row.updated_at = now
         session.add(row)
         session.add(
@@ -249,7 +259,10 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
             wanted = {draft.field for draft in drafts}
             for row in rows:
                 stale = row.status is ActorFieldReviewStatus.PENDING or row.resolution in AUTO_UNVERIFIED  # (fork)
-                if stale and row.field not in wanted and row.field != SPLIT_REVIEW_FIELD:
+                standing = row.field in _OWN_PATH_FIELDS or row.field.startswith(  # (fork)
+                    (ALIAS_REVIEW_PREFIX, UNMERGE_REVIEW_PREFIX)
+                )
+                if stale and row.field not in wanted and not standing:
                     await self._close_gone(session, row)
             for draft in drafts:
                 row = by_field.get(draft.field)
@@ -311,6 +324,44 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                     )
             await session.commit()
             return sum(1 for draft in drafts if not draft.resolution)
+
+    async def save_actor_name_overlap_review(self, actor_id: int, draft: ActorFieldReviewDraft | None) -> None:
+        """(fork) 记 / 撤「名字使用时间重叠」的待审行. ``draft`` 为 ``None``: 现在不重叠了, 待审行结案. 用户结过、名字组没变的不重开."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            row = (
+                await session.exec(
+                    select(ActorFieldReview).where(
+                        col(ActorFieldReview.actor_id) == actor_id, col(ActorFieldReview.field) == NAME_OVERLAP_FIELD
+                    )
+                )
+            ).first()
+            if draft is None:
+                if row is not None and row.status is ActorFieldReviewStatus.PENDING:
+                    await self._close_gone(session, row)
+                    await session.commit()
+                return
+            fingerprint = draft_fingerprint(draft)
+            if (
+                row is not None
+                and row.status is ActorFieldReviewStatus.RESOLVED
+                and row.resolution != NO_LONGER_CONFLICT
+                and row.fingerprint == fingerprint
+            ):
+                return
+            row = row or ActorFieldReview(
+                actor_id=actor_id, field=draft.field, kind=draft.kind, status=ActorFieldReviewStatus.PENDING
+            )
+            row.status = ActorFieldReviewStatus.PENDING
+            row.resolution = None
+            row.resolved_at = None
+            row.fingerprint = fingerprint
+            row.candidates = draft.candidates
+            row.kept_value = draft.kept_value
+            row.reason = draft.reason
+            row.updated_at = _utcnow()
+            session.add(row)
+            await session.commit()
 
     async def list_actor_field_reviews(
         self, *, status: ActorFieldReviewStatus | None = None, actor_id: int | None = None
@@ -651,6 +702,26 @@ async def revert_corrections_in_session(
                 continue
             if kept:
                 result.skipped.append(f"{label} 拆分后改过或锁定的没有放回: {', '.join(kept)}")
+        elif row.kind == "unmerge":  # (fork) 撤回合并时撤下的资料页: 放回, 还原即解除「不再采用」
+            from .actor_unmerge import revert_unmerge_in_session
+
+            if kept := await revert_unmerge_in_session(session, row, actor):
+                result.skipped.append(f"{label} 撤下后改过或锁定的没有放回: {', '.join(kept)}")
+        elif row.kind == "relink":  # (fork) 撤别名后改挂的片挂回原处
+            from .actor_unmerge import revert_relink_in_session
+
+            if why := await revert_relink_in_session(session, row, actor):
+                result.skipped.append(f"{label} {why}")
+                continue
+        elif row.kind == ALIAS_FILMS_KIND:  # (fork)
+            from .alias_reassign import revert_alias_films_in_session
+
+            why, missed = await revert_alias_films_in_session(session, row, actor)
+            if why:
+                result.skipped.append(f"{label} {why}")
+                continue
+            if missed:
+                result.skipped.append(f"{label} 改认到的那位名下已经没有、没放回: {', '.join(missed)}")
         elif row.kind == "alias":
             name = str(row.old_value)
             taken = (

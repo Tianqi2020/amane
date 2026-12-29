@@ -130,8 +130,11 @@ def _outcome(site: str, reason: FailureReason | None, kind: SiteOutcomeKind = Si
     [
         ([], [], {}, set()),
         ([_outcome("dmm", None, SiteOutcomeKind.OK)], [], {}, set()),
-        # 站里没有这部片、来源没装: 答复过; 没有原因的失败 = 站点给了空结果
-        ([_outcome("dmm", FailureReason.NOT_FOUND), _outcome("x", FailureReason.CRAWLER_UNAVAILABLE)], [], {}, set()),
+        # 站里没有这部片: 答复过; 没有原因的失败 = 站点给了空结果
+        ([_outcome("dmm", FailureReason.NOT_FOUND)], [], {}, set()),
+        # 站没配好 (请求没发出去): 不算答复过
+        ([_outcome("x", FailureReason.CRAWLER_UNAVAILABLE)], [], {}, {"x"}),
+        ([], [{"site": "avbase", "status": "failed", "reason": "crawler_unavailable"}], {}, {"avbase"}),
         ([_outcome("dmm", None)], [], {}, set()),
         ([_outcome("r18dev:zh_cn", FailureReason.TIMEOUT)], [], {}, {"r18dev"}),
         ([_outcome("javdb", FailureReason.LOGIN_REQUIRED)], [], {}, {"javdb"}),

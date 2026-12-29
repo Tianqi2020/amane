@@ -9,10 +9,10 @@ from amane.parsing.file_info import ContentType
 from amane.plugins.models import SourceTrait
 
 
-def test_profile_is_a_plot_only_rescue_source() -> None:
+def test_profile_is_a_plot_and_empty_cast_rescue_source() -> None:
     profile = Jav321Crawler.profile()
     assert SourceTrait.RESCUE in profile.traits
-    assert profile.rescue_fields == frozenset({MetadataField.PLOT})
+    assert profile.rescue_fields == frozenset({MetadataField.PLOT, MetadataField.ACTORS})
 
 
 @pytest.mark.parametrize("content_type", list(ContentType))

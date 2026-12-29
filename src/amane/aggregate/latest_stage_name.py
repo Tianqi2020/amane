@@ -2,6 +2,13 @@
 
 依次 (``decide_current_name``):
 
+0. (用户 12-27, 清单 B-07) 各个名字在单人作品 (含素人; 合集、多人作品、再版 (``reissue_works``) 不算; 还没发行的预售只用来判重叠) 上的使用时间
+   (``name_usage``): 不重叠就取最新的那个名字; 有重叠就不改名, 交人审核 (可能把几个人并成了一个);
+   但重叠只由一部单独作品造成、最新的仍是现名时放过, 保持现名不提审核 (用户 12-28, ``lone_overlap_work``). 不看 avbase 有没有给出 ``current_name``, 不看生日.
+   要改的名字像旧名重现时保持现名并提现名待审 (``_held_back``, ``CurrentName.doubt``). 现名以外的名字只有一部单人作品、片名里它紧跟在职务或部门词后面时不算 (``_is_role_name``).
+   只算展示名与别的来源组页面也记着的全名 (只有 avbase 署过的一次性化名、通用名不算). 单人作品取 avbase 演员页 (``solo_credits``) 与库里影片.
+   同一名字相邻两部相隔 ``actor_scraping.name_period_gap_days`` 天 (默认 ``PERIOD_GAP_DAYS``) 以内算同一段; 隔得更久是又用回来, 另算一段. 两个名字的段有交集即重叠.
+   没有单人作品可看, 或展示名一部单人作品都没有 (比不出先后) 时, 按下面各条.
 1. avbase 演员页原创单体作品最新一部的署名 (``crawlers/actor/avbase_credits.py``, 结果在 avbase 快照的
    ``current_name`` / ``current_name_basis``), 且这个名字另有一个与 avbase 不同来源组 (``source_group``) 的资料站页面
    (主名 / 现名 / 别名) 或这次的 sougouwiki 结果也记着: 「这个署名是这位演员」只有 avbase 一站说时不采用
@@ -40,6 +47,7 @@
 
 第 4、5、7 条与作品表这一关以当前展示名为输入, 不会来回翻 (第 2 条改到新名后仍停在新名), 但换了展示名后护栏的结论会变, 一遍不一定到头: ``settle_current_name`` 拿定出的名字
 当展示名接着算, 到不动为止 (至多 ``MAX_SETTLE_ROUNDS`` 遍, 还在变就记警告、保留原名).
+按新名再算出现使用时间重叠的, 不改名, 提现名待审.
 
 只凭生日认回来的旧名页面 (``fill_only``) 照样作依据 (第 1 条的核对、第 3、6 条), 但不算「别站主名」的一票: 它的主名本来就可能是旧名.
 
@@ -48,14 +56,18 @@
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from functools import partial
 
 import structlog
 
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.actor.avbase_credits import label_alias, parallel_names
+from ..crawlers.parsing import fold_number
 from ..enums import SiteName
 from ..parsing.actor_name import year_marked_base
 from ..utils.jp_variants import to_standard
@@ -65,14 +77,20 @@ from .content_retype import is_amateur_label
 from .film_name_credits import NameCredit, newest_credit
 from .identity import norm_person_name
 from .name_strength import is_generic_name
+from .reissue_works import WorkIndex
 
 __all__ = [
     "AMATEUR_MAKER_WORDS",
     "MAX_SETTLE_ROUNDS",
+    "PERIOD_GAP_DAYS",
     "SOUGOUWIKI_BASIS",
     "CurrentName",
+    "NamePeriod",
     "decide_current_name",
+    "lone_overlap_work",
     "may_have_newer_name",
+    "name_usage",
+    "overlapping_periods",
     "settle_current_name",
 ]
 
@@ -109,11 +127,270 @@ AMATEUR_MAKER_WORDS = (
 """片商名含这些的是素人片: 给职业演员起一次性化名, 第 2 条里不算改署."""
 
 
+PERIOD_GAP_DAYS = 365
+"""第 0 条: 同一名字相邻两部单人作品相隔这么多天以内算连续在用; 更久之后又署上的另算一段."""
+
+
+_ROLE_WORDS = r"(?:(?:制作|製作|宣伝|営業|総務|人事|経理)部|社員|課|係)[\s・:：]*"
+"""第 0 条: 片名里后面直接接人名的职务 / 部门词."""
+
+
 @dataclass(frozen=True)
 class CurrentName:
     name: str
     basis: str
     """依据, 写进改名 / 合并的审核记录."""
+    doubt: str = ""
+    """非空: 本来要改名但拿不准, ``name`` 是保持的现名; 由 ``handlers/actor_name_overlap.py`` 按它提现名待审."""
+    other: str = ""
+    """``doubt`` 说的另一个名字."""
+
+
+@dataclass(frozen=True)
+class NamePeriod:
+    """一个名字连续在用的一段 (按单人作品)."""
+
+    name: str
+    first: str
+    first_number: str
+    last: str
+    last_number: str
+    numbers: tuple[str, ...] = ()
+
+    def describe(self) -> str:
+        if self.first_number == self.last_number:
+            return f"「{self.name}」{self.first} ({self.first_number})"
+        return f"「{self.name}」{self.first} ({self.first_number}) 至 {self.last} ({self.last_number})"
+
+
+def name_usage(
+    snapshots: Mapping[str, ActorMetadata],
+    sougouwiki: ActorMetadata | None,
+    display: str = "",
+    credits: Sequence[NameCredit] = (),
+    works_index: WorkIndex | None = None,
+    today: date | None = None,
+    presales: bool = False,
+    without: str = "",
+) -> list[NamePeriod]:
+    """第 0 条: 各个名字在单人作品上的使用时间段, 按开始日期排; 参数同 ``decide_current_name``.
+
+    ``presales``: 把还没发行的预售也算上. 预售说明这个名字还在用, 只用来判重叠; 定最新的名字时不算.
+    ``without``: 当这部作品不存在 (``lone_overlap_work`` 用)."""
+    avbase = snapshots.get(str(SiteName.AVBASE))
+    found: list[tuple[str, str, str]] = []  # (名字, 日期, 番号)
+    released = {fold_number(film.number): film.release.isoformat() for film in credits}
+    if avbase is not None:
+        found.extend(
+            (name, day, number)
+            for name, listed in avbase.solo_credits.items()
+            for day, number, *parents in listed
+            # 收录它的作品在库里、发售得不比它晚: 从那部切出来的再版, 署名是那部当时的
+            if not any(released.get(fold_number(p), "9999") < day for p in parents)
+        )
+    found.extend((film.name, film.release.isoformat(), film.number) for film in credits if film.solo and film.name)
+    if works_index is not None:
+        # 重新上架的旧片按最早的发行日期算
+        found = [(name, _first_day(works_index, number, day), number) for name, day, number in found]
+        # 切片本身不算; 母片只查得到日期的, 署名按母片的日期算
+        found.extend(
+            (name, source[1].isoformat(), source[0])
+            for name, _, number in list(found)
+            if works_index.reissue(number) is not None and (source := works_index.source_work(number)) is not None
+        )
+    until = "9999" if presales else (today or datetime.now(tz=UTC).date()).isoformat()
+    found = [
+        item
+        for item in found
+        if item[1] <= until and item[2] != without and (works_index is None or works_index.reissue(item[2]) is None)
+    ]
+    shown = _usage_key(display)
+    known: dict[str, bool] = {}
+    works: defaultdict[str, set[tuple[str, str]]] = defaultdict(set)
+    written: dict[str, tuple[str, str]] = {}  # 比对键 -> (最近一次署的日期, 写法)
+    for name, day, number in found:
+        key = _usage_key(name)
+        if key not in known:
+            known[key] = key == shown or (
+                not is_generic_name(name) and _vouching_site(name, snapshots, sougouwiki) is not None
+            )
+        if not known[key]:
+            continue
+        works[key].add((day, number))
+        written[key] = max(written.get(key, ("", "")), (day, year_marked_base(name) or name))
+    gap = works_index.period_gap_days if works_index is not None else PERIOD_GAP_DAYS
+    periods: list[NamePeriod] = []
+    for key, listed in works.items():
+        if key != shown and works_index is not None and len(listed) == 1:
+            ((_, number),) = listed
+            if _is_role_name(written[key][1], works_index.title(number)):
+                continue  # 唯一一部单人作品的片名把它写成职务名, 不作新名依据
+        run: list[tuple[str, str]] = []
+        for day, number in sorted(listed):
+            if run and (date.fromisoformat(day) - date.fromisoformat(run[-1][0])).days > gap:
+                periods.append(_period(written[key][1], run))
+                run = []
+            run.append((day, number))
+        periods.append(_period(written[key][1], run))
+    return sorted(periods, key=lambda p: (p.first, p.last, p.name))
+
+
+def _first_day(works_index: WorkIndex, number: str, day: str) -> str:
+    return works_index.first_released(number, date.fromisoformat(day)).isoformat()
+
+
+def _is_role_name(name: str, title: str) -> bool:
+    """片名里 ``name`` 紧跟在职务或部门词后面 (「制作部 ○○」): 是给出演者安的员工名, 不是艺名."""
+    return re.search(_ROLE_WORDS + re.escape(name), title) is not None
+
+
+def _period(name: str, run: Sequence[tuple[str, str]]) -> NamePeriod:
+    return NamePeriod(name, *run[0], *run[-1], tuple(number for _, number in run))
+
+
+def overlapping_periods(periods: Sequence[NamePeriod]) -> list[tuple[NamePeriod, NamePeriod]]:
+    """时间有交集的两段 (不同的名字)."""
+    return [
+        (a, b)
+        for i, a in enumerate(periods)
+        for b in periods[i + 1 :]
+        if _usage_key(a.name) != _usage_key(b.name) and a.first <= b.last and b.first <= a.last
+    ]
+
+
+def lone_overlap_work(
+    snapshots: Mapping[str, ActorMetadata],
+    sougouwiki: ActorMetadata | None,
+    display: str,
+    credits: Sequence[NameCredit] = (),
+    works_index: WorkIndex | None = None,
+) -> str | None:
+    """重叠只由一部单独作品造成时返回它的番号 (用户 12-28: 放过, 不进审核, 保持现名), 否则 ``None``. 参数同 ``name_usage``.
+
+    要同时成立: 最新一段的名字是现名; 有重叠; 不在最新段里的作品中, 去掉它就没有任何重叠的只有唯一一部, 而它单独成一段."""
+    usage = partial(name_usage, snapshots, sougouwiki, display, credits, works_index)
+    everything, current = usage(presales=True), usage()
+    pairs = overlapping_periods(everything)
+    if not pairs or not current:
+        return None
+    newest = max(current, key=lambda p: p.last)
+    if _usage_key(newest.name) != _usage_key(display):
+        return None
+    numbers = {n for pair in pairs for p in pair for n in p.numbers} - set(newest.numbers)
+    fixes = [n for n in numbers if not overlapping_periods(usage(presales=True, without=n))]
+    if len(fixes) != 1 or not any(p.numbers == (fixes[0],) for p in everything):
+        return None
+    return fixes[0]
+
+
+def _usage_key(name: str) -> str:
+    return _reading_key(year_marked_base(name) or name)
+
+
+def _latest_in_use(
+    periods: Sequence[NamePeriod],
+    display: str,
+    snapshots: Mapping[str, ActorMetadata],
+    sougouwiki: ActorMetadata | None,
+    credits: Sequence[NameCredit],
+    works_index: WorkIndex | None,
+) -> CurrentName | None:
+    """第 0 条的结论 (``periods`` 已知互不重叠): 最新的名字; 没有单人作品, 或展示名一部都没有 (比不出先后) 时 ``None``."""
+    if not periods:
+        return None
+    newest = max(periods, key=lambda p: p.last)
+    shown, key = _usage_key(display), _usage_key(newest.name)
+    if shown and key != shown and not any(_usage_key(p.name) == shown for p in periods):
+        return None
+    if (
+        shown
+        and key != shown
+        and (held := _held_back(newest, display, snapshots, sougouwiki, credits, works_index)) is not None
+    ):
+        logger.info("actor stage name held back", display=display, newest=newest.name, reason=held)
+        mine = max((p for p in periods if _usage_key(p.name) == shown), key=lambda p: p.last)
+        doubt = (
+            f"{held}. 「{newest.name}」最近的单人作品 {newest.last} ({newest.last_number}), "
+            f"现名「{display}」最近的单人作品 {mine.last} ({mine.last_number})"
+        )
+        return CurrentName(display, held, doubt, newest.name)
+    earlier = "; ".join(p.describe() for p in periods if p != newest)
+    basis = f"单人作品 (含素人) 上各名字的使用时间不重叠, 最新的是 {newest.describe()}"
+    return CurrentName(display if key == shown else newest.name, f"{basis}; 此前: {earlier}" if earlier else basis)
+
+
+def _held_back(
+    newest: NamePeriod,
+    display: str,
+    snapshots: Mapping[str, ActorMetadata],
+    sougouwiki: ActorMetadata | None,
+    credits: Sequence[NameCredit],
+    works_index: WorkIndex | None,
+) -> str | None:
+    """第 0 条改名前的两道保护: 新名最近这一段只有一家片商, 而它是回到旧名, 或与现名写法相近. 返回保持现名的理由."""
+    if works_index is None:
+        return None
+    # 没写片商的作品按番号前缀算一家
+    makers = {works_index.maker(n) or n.rpartition("-")[0] or n for n in newest.numbers}
+    if len(makers) != 1:
+        return None
+    where = f"「{newest.name}」最近一段 ({newest.first} 至 {newest.last}) 只有 {next(iter(makers))} 一家片商"
+    older = _older_than(newest.name, display, snapshots, sougouwiki, credits, works_index)
+    if older:
+        return f"保持现名「{display}」: {where}, {older}, 像旧片或片商沿用旧名, 不是改名"
+    if _spelled_alike(newest.name, display):
+        return f"保持现名「{display}」: {where}, 与现名写法相近, 不当改名"
+    return None
+
+
+def _spelled_alike(first: str, second: str) -> bool:
+    """两个名字开头或结尾有两个字以上相同."""
+    a, b = _usage_key(first), _usage_key(second)
+    return len(a) > 2 and len(b) > 2 and (a[:2] == b[:2] or a[-2:] == b[-2:])
+
+
+def _older_than(
+    name: str,
+    display: str,
+    snapshots: Mapping[str, ActorMetadata],
+    sougouwiki: ActorMetadata | None,
+    credits: Sequence[NameCredit],
+    works_index: WorkIndex,
+) -> str:
+    """``name`` 比现名 ``display`` 更早用过的依据; 没有时空串. DMM 编号只用来决定要不要保护."""
+    new, old = _usage_key(name), _usage_key(display)
+    avbase = snapshots.get(str(SiteName.AVBASE))
+    first: dict[str, str] = {}
+    dated = [(film.name, film.release.isoformat(), film.number) for film in credits if film.name]
+    if avbase is not None:
+        # 两张表的行不一样长: 单人作品 [日期, 番号, ...母作品], 原创作品 [日期, 片商, 番号]
+        dated.extend((c, day, number) for c, listed in avbase.solo_credits.items() for day, number, *_ in listed)
+        dated.extend((c, day, number) for c, listed in avbase.original_credits.items() for day, _, number in listed)
+        ids = {_usage_key(n): int(i) for n, i in avbase.name_ids.items() if i.isdigit()}
+        if new in ids and old in ids and ids[new] < ids[old]:
+            return f"它的 DMM 女优编号 ({ids[new]}) 比现名 ({ids[old]}) 早"
+    for credited, written, number in dated:
+        key, day = _usage_key(credited), _first_day(works_index, number, written)
+        first[key] = min(first.get(key, day), day)
+    if new in first and old in first and first[new] < first[old]:
+        return f"它在 {first[new]} 就署过, 早于现名最早的 {first[old]}"
+    pages = [*snapshots.items(), *([(str(SiteName.SOUGOUWIKI), sougouwiki)] if sougouwiki is not None else [])]
+    for site, meta in pages:
+        if _renamed_to(meta.overview or "", display, name):
+            return f"{site} 的简介写着后来改名「{display}」"
+    return ""
+
+
+def _renamed_to(overview: str, display: str, other: str) -> bool:
+    """简介提到 ``other``, 之后写着改名为 ``display`` (之后没再写改名为 ``other``)."""
+
+    def said(name: str) -> int:
+        """最后一处「改名为 ``name``」的位置; 没有时 -1."""
+        pattern = f"「{re.escape(name)}」に(?:再)?改名|改名(?:为|為)[「“]?{re.escape(name)}"
+        return max((m.start() for m in re.finditer(pattern, overview)), default=-1)
+
+    renamed = said(display)
+    return 0 <= overview.find(other) < renamed and said(other) < renamed
 
 
 def settle_current_name(
@@ -123,11 +400,23 @@ def settle_current_name(
     official_names: Sequence[str] = (),
     credits: Sequence[NameCredit] = (),
     fill_only: Collection[str] = (),
+    works_index: WorkIndex | None = None,
 ) -> CurrentName | None:
-    """``decide_current_name`` 算到名字不动为止, 返回停下来的名字与改到它时的依据; 到上限还在变返回 ``None`` (不改名). 参数同它."""
+    """``decide_current_name`` 算到名字不动为止, 返回停下来的名字与改到它时的依据; 到上限还在变返回 ``None`` (不改名). 参数同它.
+
+    改到新名后再算出现使用时间重叠时不改名: 返回现名, ``doubt`` 写明两个名字与重叠的时间段."""
     name, result = display, None
     for _ in range(MAX_SETTLE_ROUNDS):
-        step = decide_current_name(snapshots, sougouwiki, name, official_names, credits, fill_only)
+        step = decide_current_name(snapshots, sougouwiki, name, official_names, credits, fill_only, works_index)
+        if step is None and result is not None and display:
+            periods = name_usage(snapshots, sougouwiki, name, credits, works_index, presales=True)
+            pairs = overlapping_periods(periods)
+            if pairs and lone_overlap_work(snapshots, sougouwiki, name, credits, works_index) is None:
+                why = "; ".join(f"{a.describe()} 与 {b.describe()} 重叠" for a, b in pairs)
+                doubt = (
+                    f"按单人作品要从「{display}」改成「{name}」, 但按新名再算几个名字的使用时间重叠, 没有改名: {why}"
+                )
+                return CurrentName(display, doubt, doubt, name)
         if step is None or (result is not None and _same_name(step.name, name)):
             return result
         if _same_name(step.name, name):
@@ -151,11 +440,20 @@ def decide_current_name(
     official_names: Sequence[str] = (),
     credits: Sequence[NameCredit] = (),
     fill_only: Collection[str] = (),
+    works_index: WorkIndex | None = None,
 ) -> CurrentName | None:
     """按模块说明的顺序定最新艺名; ``snapshots``: 可信的站点快照 (站 -> 快照, 不含 sougouwiki), ``sougouwiki``: 这次的 sougouwiki 结果.
 
     ``display`` / ``official_names``: 当前展示名与官方出演者栏给这位演员署过的名字 (含括号里的写法), 用于第 3、6 条的两道护栏; ``display`` 为空不查.
     ``credits``: 库里影片对她的署名 (第 4、5 条); ``fill_only``: 不算主名票数的站."""
+    if overlapping_periods(name_usage(snapshots, sougouwiki, display, credits, works_index, presales=True)):
+        lone = lone_overlap_work(snapshots, sougouwiki, display, credits, works_index)
+        if lone is None:
+            return None  # 第 0 条: 时间重叠, 不改名, 由 ``handlers/actor_name_overlap.py`` 提待审
+        return CurrentName(display, f"使用时间重叠只由一部单独作品 ({lone}) 造成, 最新的仍是现名, 保持现名")
+    periods = name_usage(snapshots, sougouwiki, display, credits, works_index)
+    if (in_use := _latest_in_use(periods, display, snapshots, sougouwiki, credits, works_index)) is not None:
+        return in_use
     avbase = snapshots.get(str(SiteName.AVBASE))
     denied = label_alias(avbase.current_name_basis) if avbase is not None else ""
     mains = _main_names(snapshots, sougouwiki, fill_only)

@@ -12,7 +12,8 @@ from sqlmodel import col, update
 
 from amane.config import ActorScrapingConfig, HotSettings, MediaServerConfig
 from amane.crawlers.actor import ActorFetcher, ActorMetadata
-from amane.db.models import Actor, FacetKind, TaskType
+from amane.db.actor_overview import source_hash
+from amane.db.models import Actor, ActorTaglineTranslation, FacetKind, OverviewTranslationStatus, TaskType
 from amane.enums import ActorGender, SiteName
 from amane.handlers.actor_refresh import ActorRefreshPayload, queue_actor_refresh, snapshot_unchanged
 from amane.handlers.actor_scrape import ActorScrapeHandler
@@ -53,7 +54,7 @@ def hot() -> HotSettings:
 
 def _profile(overview: str = "bio", aliases: list[str] | None = None) -> ActorMetadata:
     return ActorMetadata(
-        name="Alice", overview=overview, birthday="1990-01-01", aliases=aliases or ["ありす"], fetched_at="2026-01-01"
+        name="Alice", overview=overview, birthday="1990-03-01", aliases=aliases or ["ありす"], fetched_at="2026-01-01"
     )
 
 
@@ -202,7 +203,7 @@ async def test_taken_down_site_keeps_last_version(repo: Repository, hot: HotSett
     after = await repo.get_actor(actor_id)
     assert after is not None
     assert after.overview == "bio"
-    assert after.birthday == "1990-01-01"
+    assert after.birthday == "1990-03-01"
     assert after.image_urls == ["https://img.example/b.jpg"]
     kept = {k: v for k, v in after.raw["minnano"].items() if k != "_stale"}
     assert kept == {k: v for k, v in before.raw["minnano"].items() if k != "_stale"}
@@ -354,3 +355,54 @@ async def test_offline_recompute_queues_offline_scrapes_for_every_actor(repo: Re
     ]
     assert count == 2 and sorted(p.actor_id for p in payloads) == sorted([with_work, orphan])
     assert all(p.offline and p.no_organize and not p.only_changed for p in payloads)
+
+
+@pytest.mark.parametrize(
+    ("stored", "kept"),
+    [
+        pytest.param("RIMA", None, id="only-a-name"),
+        pytest.param("2014", None, id="only-a-year"),
+        pytest.param("2017–", None, id="open-year-range"),
+        pytest.param("日本のAV女優", "日本のAV女優", id="introduction"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_recompute_drops_a_stored_tagline_that_is_only_a_name_and_its_translation(
+    repo: Repository, hot: HotSettings, stored: str, kept: str | None
+) -> None:
+    """(fork) 库里以前写进去的只有名字或年份的一句话介绍, 重算时清掉 (来源快照不动), 它的译文记录一起删."""
+    actor_id = await _actor(repo)
+    handler = _handler(repo, hot, _Crawler(_profile()), _Crawler(_avatar()))
+    await _first_scrape(handler, actor_id)
+    async with repo._write_session() as session:
+        await session.exec(update(Actor).where(col(Actor.id) == actor_id).values(tagline=stored))
+        await session.commit()
+    await repo.save_tagline_translation(
+        ActorTaglineTranslation(
+            source_hash=source_hash(stored), source_text=stored, status=OverviewTranslationStatus.FAILED
+        )
+    )
+
+    result = await handler.handle(ActorScrapePayload(actor_id=actor_id, offline=True, no_organize=True))
+
+    actor = await repo.get_actor(actor_id)
+    assert result.success and actor is not None
+    assert actor.tagline == kept
+    assert bool(await repo.tagline_translations([stored])) is (kept is not None)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_translation_of_a_tagline_someone_else_still_uses_is_kept(repo: Repository) -> None:
+    other = await _actor(repo, "Other")
+    async with repo._write_session() as session:
+        await session.exec(update(Actor).where(col(Actor.id) == other).values(tagline="RIMA"))
+        await session.commit()
+    await repo.save_tagline_translation(
+        ActorTaglineTranslation(
+            source_hash=source_hash("RIMA"), source_text="RIMA", status=OverviewTranslationStatus.SKIPPED
+        )
+    )
+
+    await repo.drop_unused_tagline_translation("RIMA")
+
+    assert await repo.tagline_translations(["RIMA"])

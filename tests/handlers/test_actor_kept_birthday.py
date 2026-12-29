@@ -58,6 +58,16 @@ _TABLE = PlaceholderTable(
         ("1994-00-00", {"birthday": "javstash"}, {"javstash": _DAY}, [], "1994-00-00"),
         ("不是日期", {"birthday": "javstash"}, {"javstash": "不是日期"}, [], "不是日期"),
         (None, {}, {"javstash": _DAY}, [], None),
+        ("1995-01-01", {"birthday": "tmdb"}, {"tmdb": "1995-01-01"}, [], "1995-00-00"),
+        ("1995-01-01", {"birthday": "tmdb"}, {"tmdb": "1995-01-01", "av_league": "1995-01-01"}, [], "1995-01-01"),
+        ("1995-01-01", {"birthday": "manual"}, {"tmdb": "1995-01-01"}, [], "1995-01-01"),
+        (
+            "1970-12-31",
+            {"birthday": "javdatabase"},
+            {"javdatabase": "1970-12-31", "minnano": "1971-01-01"},
+            [],
+            "1971-00-00",
+        ),
     ],
     ids=[
         "只有占位站给出",
@@ -76,6 +86,10 @@ _TABLE = PlaceholderTable(
         "已经只有年份",
         "读不出的写法",
         "没有生日",
+        "单一来源的 1 月 1 日",
+        "两个来源的 1 月 1 日",
+        "手填的 1 月 1 日",
+        "早一天的 1 月 1 日",
     ],
 )
 def test_kept_birthday(

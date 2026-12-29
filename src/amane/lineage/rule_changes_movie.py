@@ -157,8 +157,20 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("unmask-review", "2026-12-26T18:30:00Z", "", "打码还原: 与 × * 紧挨的 ● 单独判; 词表补词、长汉字词可跨两段; 单一候选但全库没见过的也问模型; 没有能填的词的 ● 按类别保留, 认不出的进审核 (涉及学段、年龄的一律保留, 「幼」不再按词表填)"),
     ("costar-own-rows", "2026-12-26T21:00:00Z", "", "共演: 资料页只认写着页面主人的行、角色标签拆开、同番号另一部片的人结案; 与主群硬冲突且标题无关的来源排除; MGS 特典版片长按普通版加特典对; 待审共演缺完整演员表来源的片补问一次"),
     ("unmask-school-restore", "2026-12-27T05:00:00Z", "", "打码还原: 涉及学段、年龄或长相的字与别的词一样按依据还原 (来源明文 → 词表唯一 → 同片证据 → 大模型 → 审核, 清单 A-33), 「幼」也按词表填; 撤回 unmask-review 里一律保留打码的那部分"),
+    ("lineage-resync", "2026-12-27T08:00:00Z", "", "来源记录: 只在来源库有快照的站给的链接认得出来源了; 第二层里找不到原始快照、或链接来源不明的行重记 (只补记录, 不改影片的值)"),
+    ("page-entry-films", "2026-12-27T08:00:00Z", "", "资料页补人: 页面条目日期等于某个来源写的发售日就认; 对不上或没有日期时, 时期和片商都和她其它作品对得上、又不是名单里某人换名才认; 认不得的进待审写明依据, 已在名单里的不自动撤下"),
+    (
+        "actor-split-films",
+        "2026-12-27T08:30:00Z",
+        "",
+        "拆开混人的演员后, 两边名下的片按现在的条目重算署名",
+    ),
+    ("links-restore", "2026-12-27T10:00:00Z", "", "来源链接: 联网刮削把只在来源库有快照的站给的链接与站内编号删掉了的, 补回来"),
+    ("cast-b23", "2026-12-27T21:30:00Z", "", "出演名单: 只有一个来源给的人没有冲突就采用 (没有官方名单时, 演员库里查不到也算); 与名单里某人可能是同一人的另行待审; 资料站作品表最早日期晚于本片的不算本片证据"),
+    ("series-title-a21", "2026-12-27T22:00:00Z", "", "系列: 单字母系列名进待审; 第三方给的片名样系列名库里没有第二部时抓 javdb 系列页取证; 库里另一部片 (同片商 / 厂牌 / 番号前缀) 也在用就采用; 另一部片的片名带演员名等各不相同的, 不再当整句片名挡下 (清单 A-21)"),
     ("nfo-tags-unused", "2026-12-27T22:00:00Z", "", "旧 NFO 的标签一概不用 (清单 A-41), 含生成型标签和拼坏的 X·4P 拆出来的: 网上没有标签就留空, 库里取自旧 NFO 的标签撤下"),
     ("mgstage-version-a08", "2026-12-27T22:00:00Z", "", "MGSTAGE 版本 (文件时长只贴合 MGSTAGE 商品): 片名与导演先看 MGSTAGE、再片商官网, 发售日看 DMM / MGSTAGE (清单 A-08)"),
+    ("cast-page-seat", "2026-12-28T20:30:00Z", "", "出演名单: 只在本人资料页一个独立来源出现、页面写的共演者之外那个位置影片各来源一致写的是别人时不添, 以前这样添上的拿下待审"),
     ("disc-before-streaming", "2026-12-29T01:30:00Z", "", "身份核对: 只有实体发售日的站比只有配信日的站早时, 日期记中性 (VDD-002 的 DVD 页不再被整份排除)"),
     ("dmm-catalog-dvd-cid", "2026-12-29T01:30:00Z", "", "DMM 检索查不到时按系列清单给的 DVD 商品编号直接开详情页"),
     ("rejudge-void-stale-marks", "2026-12-29T06:00:00Z", "", "离线重判的保险不再认已被规则改动作废的主站排除标记 (与冲突各站现在都不判为不同片)"),
@@ -167,6 +179,8 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("cover-hd-first", "2026-12-29T06:00:00Z", "", "高清大图排同档最前; 现用的是标准 DVD 封套时, 正面不是同一幅画的高清图 (如只有封底) 不换; 首张是配信版而 DVD 封套正面不同时换回 DVD 封套; 与现用同一画面又不明显更大的不换网址; 高清候选都下载过的存量片重做图片"),
     ("cover-hd-first-download", "2026-12-29T06:00:00Z", "", "高清大图排同档最前 (接上条): 还有高清候选 (或配信版首张要比的 DVD 封套) 没下载过、要联网下载才知道换不换的存量片重做图片"),
     ("portrait-cover-rescue", "2026-12-29T18:00:00Z", "", "整部片只有竖版封面时, 补封面回合下到的大竖图留作海报 (封套仍空), 不再整份丢掉; 封套与海报都空、来源却给过封面的片重新补一次图片"),
+    ("costar-given-full", "2026-12-29T18:00:00Z", "", "只写名的署名与全名名单一个名字都不共有时, 库里快照的两个独立完整演员表仍触发核对换全名"),
+    ("costar-cast-notes", "2026-12-29T18:00:00Z", "", "素人百科页的共演者名单去掉「出演順」等说明, 「・」连写拆成单人, 已记下的这类待审行重判"),
 )
 # fmt: on
 
@@ -200,6 +214,7 @@ MOVIE_RULES_REFETCH: dict[str, tuple[str, ...]] = {
     "PR425-nagae-rental": ("nagae",),
     "wayback-snapshots": ("wayback_official", "wayback_dmm"),
     "weak-cast": ("sougouwiki_film", "avbase", "avwiki", "minnano_film", "avwiki_perfect"),
+    "series-title-a21": ("javdb",),
     "costar-own-rows": ("sougouwiki_film", "avbase", "avwiki", "minnano_film", "avwiki_perfect"),
     "dmm-catalog-dvd-cid": ("dmm",),
     "dmm-catalog-cover-cid": ("dmm",),
@@ -210,6 +225,10 @@ MOVIE_RULES_REFETCH: dict[str, tuple[str, ...]] = {
 
 MOVIE_RULES_REFETCH_DATED: frozenset[str] = frozenset({"PR425-nagae-rental"})
 """补取对象是实体发售日取自该站快照的片 (解析改了发售日口径、旧快照没存原文时用)."""
+
+MOVIE_RULES_REFETCH_SERIES: frozenset[str] = frozenset({"series-title-a21"})
+"""(fork) 补取对象是系列名缺第二部证据的片 (``handlers/rule_targets.series_evidence_films``): 只问给系列名的那个站, 爬虫按需抓系列页;
+单字母系列名的片离线重刮一次建待审."""
 
 MOVIE_RULES_REFETCH_WEAK: frozenset[str] = frozenset({"weak-cast"})
 """补取对象是名单支持不足、还没问过完整演员表来源的片 (``aggregate/costar_gate.weakly_supported``); 不强制重取, 两站一致就停."""
@@ -228,11 +247,15 @@ MOVIE_RULES_AFTER: dict[str, tuple[str, ...]] = {
     "rerun-gaps": ("actor-page-costars",),  # 要读补取回来的演员页共演者
     "film-page-date": ("actor-film-page-date",),  # 要读演员页补上的条目日期与片名
     "costar-own-rows": ("actor-page-own-rows",),
+    "actor-split-films": ("actor-split-rules",),  # 要等拆完
+    "page-entry-films": ("actor-page-film-entries",),  # 要读演员页补上的条目日期与片名
 }
 """影片登记 -> 要先重跑完的登记: 规则读演员重算的结果 (身份判定、别名), 自动重跑排在它们之后 (``handlers/facet_rule_rerun.py``)."""
 
 MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
     {
+        "cast-page-seat",
+        "actor-split-films",
         "PR425-cast2",
         "lineage-sources",
         "weak-cast",
@@ -249,6 +272,11 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "cast-mention-whole-name",
         "costar-own-rows",
         "unmask-school-restore",
+        "lineage-resync",
+        "links-restore",
+        "page-entry-films",
+        "cast-b23",
+        "series-title-a21",
         "nfo-tags-unused",
         "mgstage-version-a08",
         "disc-before-streaming",
@@ -259,6 +287,8 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "cover-hd-first",
         "cover-hd-first-download",
         "portrait-cover-rescue",
+        "costar-given-full",
+        "costar-cast-notes",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.

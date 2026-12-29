@@ -76,6 +76,7 @@ from ..enums import (
 from ..library.rar import password_matches_fingerprint
 from ..net.bsk import resolve_bsk_path
 from ..parsing import ContentType
+from ..parsing.version_folders import register_version_folders  # (fork) 片源文件夹的版本
 from ..plugins.models import PluginConfig
 from ..secret_scrub import register_secrets
 from ..sr import SrPreset
@@ -212,8 +213,9 @@ _DEFAULT_RESCUE_ROUTES: dict[ContentType, list[SiteName]] = {
         SiteName.AVWIKI_PERFECT,  # (fork) avwiki_perfect: 只补演员 (素人系品番), 追加在 javdatabase 之后
         SiteName.JAVTRAILERS,  # (fork) javtrailers: 日文标题 / 发售日 / 片长 / 演员 / 封面 / 剧照兜底, 追加在 avwiki_perfect 之后
         SiteName.SURUGAYA,  # (fork) surugaya: 标题 / 片商 / 发售日 / 演员 / 简介 / 竖版封面兜底 (要日本出口), 追加在 javtrailers 之后
-        SiteName.JAV321,  # (fork) jav321: 只补简介, 追加在 surugaya 之后
+        SiteName.JAV321,  # (fork) jav321: 补简介与缺演员时的演员, 追加在 surugaya 之后
         SiteName.JPTT,  # (fork) jptt: 只补封面 (各站封面都没下到时), 追加在 jav321 之后
+        SiteName.JAVTEN,  # (fork) javten: 只补演员, 追加在末尾
     ],
     # (fork) 素人 (``ContentType.AMATEUR``) 之前没有兜底链: 只放 avwiki_perfect (按厂牌页查 MGS 素人品番的女优).
     ContentType.AMATEUR: [SiteName.AVWIKI_PERFECT],
@@ -222,7 +224,9 @@ _DEFAULT_RESCUE_ROUTES: dict[ContentType, list[SiteName]] = {
 #: 本机制上线前的默认兜底来源 (= 当时的 ``_DEFAULT_RESCUE_ROUTES``). 配置文件里有 ``rescue_routes`` 而没有 ``rescue_routes_seen``
 #: 的旧文件按它认定「用户已见过的默认站」; 之后新增的默认站不要再改这份, 只改 ``_DEFAULT_RESCUE_ROUTES``.
 _LEGACY_SEEN_RESCUE_ROUTES: dict[ContentType, list[SiteName]] = {
-    ContentType.CENSORED: [s for s in _DEFAULT_RESCUE_ROUTES[ContentType.CENSORED] if s != SiteName.WAYBACK_MGSTAGE],
+    ContentType.CENSORED: [
+        s for s in _DEFAULT_RESCUE_ROUTES[ContentType.CENSORED] if s not in (SiteName.WAYBACK_MGSTAGE, SiteName.JAVTEN)
+    ],
     ContentType.AMATEUR: list(_DEFAULT_RESCUE_ROUTES[ContentType.AMATEUR]),
 }
 
@@ -1085,7 +1089,7 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     SiteName.JAVTRAILERS: {"use_proxy": False, "rate_limit": 0.2},
     # (fork) surugaya 要日本出口 (直连是 Cloudflare 质询): 不设 use_proxy / proxy, 与 dmm / mgstage 一样走全局代理, 用户在站点设置里填日本 HTTP 代理; 约每 6 秒一次.
     SiteName.SURUGAYA: {"rate_limit": 1 / 6},
-    # (fork) jav321 只当简介兜底 (第三段, 缺简介时才请求), 约每 5 秒一次; 一部片 2 次请求 (检索表单 + 详情页).
+    # (fork) jav321 只当兜底 (第三段, 缺简介或缺演员时才请求), 约每 5 秒一次; 一部片 2 次请求 (检索表单 + 详情页).
     SiteName.JAV321: {"rate_limit": 0.2},
     # (fork) jptt 直连可达 (无质询、无年龄确认、不用登录), 只在封面都没下到时请求, 一部片 1 次请求, 约每 5 秒一次.
     SiteName.JPTT: {"use_proxy": False, "rate_limit": 0.2},
@@ -1118,12 +1122,15 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
         "daily_limit": 0,
         "on_demand": True,
     },
+    # (fork) javten 整站过盾取页, 连接方式与节奏照 javlibrary (用户 12-27); 不设站点代理 (过盾服务不在本机).
+    # 限速依据: 站点层没核实 (照 javlibrary 定); 账号层不适用 (不登录); IP 层 Cloudflare 门槛没核实. 说明见 ``crawlers/sites/javten.py``.
+    SiteName.JAVTEN: {"rate_limit": 0.1, "jitter_seconds": 10, "max_concurrency": 1},
 }
 """个别站点的默认站点配置, 其余站点用 ``SiteConfig`` 的默认值."""
 
 _SITE_DEFAULTS_FILL_MISSING: frozenset[SiteName] = frozenset(
-    {SiteName.JAVDB, SiteName.JAVLIBRARY, SiteName.HMV, SiteName.XSLIST}
-)  # (fork) HMV 来源; xslist 只走过盾服务
+    {SiteName.JAVDB, SiteName.JAVLIBRARY, SiteName.HMV, SiteName.XSLIST, SiteName.JAVTEN}
+)  # (fork) HMV 来源; xslist 只走过盾服务; javten 节奏同 javlibrary
 """已有设置条目缺某键时, 这些站点用 ``_SITE_CONFIG_DEFAULTS`` 补上, 而不是退回 ``SiteConfig`` 的类默认值.
 
 保存时与类默认值相同的字段会被省略 (``exclude_defaults``), 所以「缺键」既可能是从没改过, 也可能是用户设成了旧默认值 (2.0);
@@ -1191,6 +1198,19 @@ class ScrapingConfig(SettingsModel):
     keep_existing_images: bool = Field(
         default=True,
         description="整理时库路径上已有的封面 / 海报 / 预告片 / 剧照不覆盖, 只补缺失的; 关闭时被替换的旧文件挪进库内 .amane_trash, 可在「旧图片回收站」还原",
+    )
+
+    series_near_min_chars: int = Field(  # (fork) 清单 E-21
+        default=12,
+        ge=1,
+        le=200,
+        description="判系列名是不是片名改了几个字: 系列名至少这么多字才比",
+    )
+    series_near_share: float = Field(  # (fork) 清单 E-21
+        default=0.75,
+        gt=0,
+        le=1,
+        description="判系列名是不是片名改了几个字: 系列名里这么大比例以上按顺序出现在某个片名里就算",
     )
 
     budget_retry_max_attempts: int = Field(
@@ -1494,6 +1514,11 @@ class ScrapingConfig(SettingsModel):
     )
     """含影片站与演员站."""
 
+    javten_solver_only_kept: bool = Field(default=False, json_schema_extra={"x-hidden": True})  # (fork)
+    """内部记录: 用户在 javten 改回默认连接方式之后自己选了「只用 solver」; 置位后加载时不再把它当旧默认去掉."""
+    image_fallback_retry_days: int = Field(default=30, ge=1, le=3650)  # (fork)
+    """坏图改下后面的候选: 同一组「坏的与没下过的网址」排过一次后, 隔这么多天还没换成就再排 (当时可能只是一时下不到)."""
+
     @field_validator("content_routes", mode="before")
     @classmethod
     def _complete_content_routes(cls, v: Any) -> Any:
@@ -1795,15 +1820,20 @@ def _require_browser_engine(
     return backend
 
 
+_DEFAULT_CORNER_SITES: tuple[str, ...] = ("javlibrary", "javten")
+"""(fork) 默认归角落小窗管的来源; javten 连接方式同 javlibrary (用户 12-27)."""
+
+
 class CornerWindowConfig(SettingsModel):
     """(fork) 「角落小窗」: 站点的 Cloudflare 验证后台过不去 (无头浏览器、solver 都被识破) 时, 程序在屏幕角落临时开一个小浏览器窗口 (不抢焦点、不激活),
     让验证自己通过, 拿到过盾凭证后关窗, 之后同一来源用凭证直连取页. 配了 solver 时先让 solver 过盾, solver 过不了才开窗 (过不了的来源 30 分钟内直接开窗).
-    只在 Windows 上生效, 窗口用该站「登录窗口」的同一份浏览器资料."""
+    只在 Windows 上生效, 窗口用该站「登录窗口」的同一份浏览器资料.
+    声明了 ``solver_only`` 的来源 (如 xslist) 只在远端过盾服务过验证, 不用角落小窗, 列进 ``sites`` 也不开窗."""
 
     enabled: bool = True
     """总开关; 关闭后 ``sites`` 里的来源照旧走 solver / 本地引擎."""
-    sites: list[str] = Field(default_factory=lambda: ["javlibrary"])
-    """哪些来源用角落小窗过盾 (来源名, 如 javlibrary)."""
+    sites: list[str] = Field(default_factory=lambda: list(_DEFAULT_CORNER_SITES))
+    """哪些来源用角落小窗过盾 (来源名, 如 javlibrary); 只走过盾服务的来源 (如 xslist) 列了也不用."""
     anchor: CornerAnchor = CornerAnchor.BOTTOM_RIGHT
     """窗口贴主屏工作区的哪个角."""
     width: int = Field(default=680, ge=360, le=1600)
@@ -1817,6 +1847,11 @@ class CornerWindowConfig(SettingsModel):
     confirm: bool = True
     """开窗前先问我: 后台刮削要开窗时不直接开, 页面顶部横幅提示, 点横幅上的「打开验证窗口」才开; 期间该站的影片记进兜底站失败表, 过了验证后自动补抓.
     关闭 = 需要时直接开窗. 「测试登录」等你自己点的检查不受影响, 照常直接开窗."""
+
+    sites_seen: list[str] = Field(
+        default_factory=lambda: list(_DEFAULT_CORNER_SITES), json_schema_extra={"x-hidden": True}
+    )
+    """内部记录: 用户见过的默认来源. 已落盘的 ``sites`` 只并入没见过的默认来源, 用户删过的不加回."""
 
     @field_validator("sites")
     @classmethod
@@ -1860,7 +1895,9 @@ class BrowserConfig(SettingsModel):
     """同一来源经浏览器 / solver 连续这么多次全部后端都没拿到可用页面后暂停该来源; 0 关闭."""
     corner_window: CornerWindowConfig = Field(default_factory=CornerWindowConfig)  # (fork)
     failure_pause_minutes: int = Field(default=30, ge=0, le=1440)  # (fork, Q229)
-    """暂停多久 (分钟); 到期放一个请求试探, 通了解除, 又失败则时间翻倍 (最多 8 倍). 暂停期间该来源的取页直接失败、不发请求, 影片记进兜底站失败表, 恢复后自动补抓; 0 关闭."""
+    """暂停多久 (分钟); 到期放一个请求试探, 通了解除, 又失败则时间翻倍 (最长见 ``failure_pause_max_minutes``). 暂停期间该来源的取页直接失败、不发请求, 影片记进兜底站失败表, 恢复后自动补抓; 0 关闭."""
+    failure_pause_max_minutes: int = Field(default=60, ge=1, le=1440)  # (fork)
+    """翻倍最长到多少分钟; 起始暂停 (``failure_pause_minutes``) 设得比它还大时, 一直按起始值."""
 
     @field_validator("backend", mode="before")
     @classmethod
@@ -2848,6 +2885,17 @@ type UnresolvedGateKind = Literal[
 """落盘前确认可以单独关掉的未决项类别, 取值同 ``UnresolvedKind``; 配置层不依赖数据库模型, 故用字面量 (测试核对两边一致)."""
 
 
+class VersionFolder(BaseModel):
+    """(fork) 一个片源文件夹是哪个版本, 子文件夹随它 (更深的规则优先)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(default="", min_length=1, description="文件夹的完整路径, 与媒体库里填的写法一致")
+    version: Literal["normal", "uncensored", "cracked", "leaked"] = Field(
+        default="normal", description="normal 普通 / uncensored 无码 / cracked 破解 (含 AI 破解) / leaked 流出"
+    )
+
+
 class NfoConfig(SettingsModel):
     """整理时写出的 NFO 内容. 默认值保持 Kodi 通用写法; 面向 Emby 时按需调整."""
 
@@ -2883,7 +2931,7 @@ class NfoConfig(SettingsModel):
     duplicate_check: bool = Field(
         default=True,
         description=(
-            "整理前检查库里 (所有媒体库) 是否已有同番号、同版本 (有码 / 无码 / 破解 / 流出, 分段相容) 的视频: "
+            "整理前检查库里 (所有媒体库) 是否已有同番号、同版本 (普通 / 无码 / 破解 / 流出, 分段相容) 的视频: "
             "有则暂不整理, 转入待处理, 由人工决定替换 / 保留旧的 / 两个都留"
         ),
     )
@@ -2893,6 +2941,13 @@ class NfoConfig(SettingsModel):
             "落盘前确认里不再挡落盘的待审类别 (默认空: 全部类别都挡, 以后新增的类别也默认挡). 影片有未关掉类别的待审项 "
             "(字段冲突、演员 / 片商 / 标签写法、打码还原、共演、封面、演员资料未刮削等) 时暂不整理: 不移动视频、不写 NFO、"
             "不动图片, 留在原处等人工处理, 处理完下次整理自动放行. 「演员身份未核实」(站点结果没有被采用) 与「演员字段待审」(身高、三围、生日等取值冲突; 整理不写这些字段; 推送演员资料时本来就不看这些待审行) 只作提示, 不论这里怎么选都不挡落盘. 改完这一项后, 到「落盘前确认」页点「重新整理已放行的片」, 把之前被挡住、现在放行的视频重新排进整理"
+        ),
+    )
+    version_folders: list[VersionFolder] = Field(
+        default_factory=list,
+        description=(
+            "(查重的版本) 片源文件夹各是哪个版本: 从这里进来、还没有本程序 NFO 的文件按它定. "
+            "文件名上写的版本和文件夹不一致时暂不整理, 由人工确认"
         ),
     )
     lockdata: bool = Field(
@@ -3765,6 +3820,85 @@ class ActorScrapingConfig(SettingsModel):
             "离线重算身份 (offline) 与手动选的强制刷新不受它影响. 它也是站点对某位演员答「没有」后不再问的期限和启动补排的间隔 (0 时按 30 天)"
         ),
     )
+    identity_name_link_min: int = Field(  # (fork) 清单 E-21
+        default=2,
+        ge=1,
+        le=20,
+        description="页面上展示名以外的名字, 与展示名的联系 (同页列名的独立来源组、官方署名括号、影片交替署名) 够这么多处才照用",
+    )
+    off_era_before_days: int = Field(  # (fork) 清单 E-21
+        default=365, ge=1, le=36500, description="单一来源署名: 本片比她已知最早作品早这么多天以上算年代对不上, 待审"
+    )
+    off_era_after_days: int = Field(  # (fork) 清单 E-21
+        default=1825, ge=1, le=36500, description="单一来源署名: 本片比她已知最晚作品晚这么多天以上算年代对不上, 待审"
+    )
+    overview_min_sentences: int = Field(  # (fork) 清单 E-21
+        default=3,
+        ge=1,
+        le=100,
+        description="minnano 简介没有经历句时, 以句号结尾的句子不到这么多句算不成介绍",
+    )
+    overview_paragraph_chars: int = Field(  # (fork) 清单 E-21
+        default=80, ge=1, le=2000, description="简介去掉首尾空白后达到这么多字算有成段内容"
+    )
+    recut_prefix_ratio: float = Field(  # (fork) 清单 E-21
+        default=0.9,
+        gt=0,
+        le=1,
+        description="认再版: 同番号前缀里查得明的收录关系这么大比例以上是切自旧作时, 查不到的作品也按再版算",
+    )
+    recut_prefix_min_samples: int = Field(  # (fork) 清单 E-21
+        default=5, ge=1, le=10000, description="认再版: 上一项至少要有这么多例查得明的收录关系才作数"
+    )
+    reissue_prefix_ratio: float = Field(  # (fork) 清单 E-21
+        default=0.5,
+        gt=0,
+        le=1,
+        description="认再版: 同番号前缀里认出的再版占这么大比例以上时, 这个前缀其余作品也不作依据",
+    )
+    reissue_prefix_min_works: int = Field(  # (fork) 清单 E-21
+        default=10, ge=1, le=10000, description="认再版: 上一项认出的再版至少要有这么多部才作数"
+    )
+    repost_gap_days: int = Field(  # (fork) 清单 E-21
+        default=200,
+        ge=1,
+        le=3650,
+        description=(
+            "定演员现名时认「重新上架」: 同一番号、片名对得上的作品, 别的来源写的发行日期早这么多天以上时, "
+            "按最早的那个日期算这部作品的使用时间"
+        ),
+    )
+    name_period_gap_days: int = Field(  # (fork) 清单 E-21
+        default=365,
+        ge=1,
+        le=3650,
+        description=(
+            "定演员现名时: 同一名字相邻两部单人作品相隔这么多天以内算连续在用; 更久之后又署上的另算一段. "
+            "两个名字的时间段有交集即重叠 (不改名, 进待审)"
+        ),
+    )
+    retry_exhausted_days: int = Field(  # (fork) 清单 E-21
+        default=7,
+        ge=1,
+        le=365,
+        description="演员某个站请求一直失败、密排的次数 (1 小时 / 6 小时) 用完后, 每隔这么多天再试一次",
+    )
+    misfiled_merge_min_films: int = Field(  # (fork) 清单 E-21
+        default=2,
+        ge=1,
+        le=100,
+        description=(
+            "撤回靠错挂的片做成的自动合并: 合并依据的重合作品里, 来源署着被并那一位的不到这么多部才算依据不成立"
+        ),
+    )
+    costar_oldest_margin_days: int = Field(  # (fork) 清单 E-21
+        default=31,
+        ge=0,
+        le=3650,
+        description=(
+            "核对共演时, 本片发行日比演员作品表里最早的作品还早这么多天以上, 表里的同番号不算本片 (只对按时间分页的站)"
+        ),
+    )
     download_images: bool = True
     auto_scrape: bool = True
     """影片刮削成功后自动入队该片演员的 ACTOR_SCRAPE; 已刮过的 Actor 跳过."""
@@ -3793,7 +3927,7 @@ class ActorScrapingConfig(SettingsModel):
         default=20,
         ge=1,
         le=600,
-        description="演员刮削里按账号限速的站累计排队满这么多秒就改为稍后补抓 (「先完成别的站」开着时才用)",
+        description="演员刮削里按账号限速的站累计排队满这么多秒就改为稍后补抓 (「先完成别的站」开着时才用; 搜到演员页后取详情页不受它限制)",
     )
 
     gfriends_repo: str = Field(
@@ -5243,6 +5377,7 @@ def _merge_new_defaults_on_load(data: dict[str, Any]) -> dict[str, Any]:
     scraping = data.get("scraping")
     if isinstance(scraping, dict):
         data["scraping"] = _merge_new_content_route_defaults(scraping)
+    _merge_javten_like_javlibrary(data)
     actor = data.get("actor_scraping")
     if isinstance(actor, dict):
         data["actor_scraping"] = _merge_new_list_defaults(
@@ -5262,6 +5397,36 @@ def _merge_new_defaults_on_load(data: dict[str, Any]) -> dict[str, Any]:
             _LEGACY_SEEN_LLM_AUTO_MERGE_KINDS,
         )
     return data
+
+
+_OLD_JAVTEN_BACKEND: list[str] = [str(BrowserBackendName.SOLVER)]
+"""(fork) javten 旧的默认后端链 (只用过盾服务)."""
+
+
+def _merge_javten_like_javlibrary(data: dict[str, Any]) -> None:
+    """(fork) javten 连接方式改回同 javlibrary (用户 12-27), 升级已落盘的设置:
+
+    - ``browser_backend`` 与旧默认完全一样 (只有 solver) 的去掉, 回到默认后端链; 别的取值是用户改的, 不动.
+      之后用户自己再选「只用 solver」时, 保存会记下 ``scraping.javten_solver_only_kept``, 不再去掉.
+    - 角落小窗名单里有 javlibrary、而用户没见过 javten 这个默认项时并入 javten.
+    """
+    scraping = data.get("scraping")
+    if isinstance(scraping, dict) and not scraping.get("javten_solver_only_kept"):
+        sites = scraping.get("site_config")
+        entry = sites.get(str(SiteName.JAVTEN)) if isinstance(sites, dict) else None
+        if isinstance(entry, dict) and entry.get("browser_backend") == _OLD_JAVTEN_BACKEND:
+            del entry["browser_backend"]
+    network = data.get("network")
+    browser = network.get("browser") if isinstance(network, dict) else None
+    corner = browser.get("corner_window") if isinstance(browser, dict) else None
+    if not isinstance(corner, dict) or not isinstance(corner.get("sites"), list):
+        return
+    seen = corner.get("sites_seen")
+    seen = list(seen) if isinstance(seen, list) else ["javlibrary"]
+    javten = str(SiteName.JAVTEN)
+    if javten not in seen and "javlibrary" in corner["sites"] and javten not in corner["sites"]:
+        corner["sites"] = [*corner["sites"], javten]
+    corner["sites_seen"] = list(dict.fromkeys([*seen, *_DEFAULT_CORNER_SITES]))
 
 
 _MAX_LENIENT_ROUNDS = 20
@@ -5479,6 +5644,7 @@ class ConfigManager:
         """换入当前配置, 并把其中的密钥值登记给日志兜底脱敏 (只读收集, 见 ``secret_scrub``)."""
         self._hot = hot
         register_secrets(hot.model_dump(mode="json"))
+        register_version_folders((rule.path, rule.version) for rule in hot.nfo.version_folders)  # (fork) 查重与整理用
 
     @property
     def cold(self) -> ColdSettings:
@@ -5594,6 +5760,13 @@ class ConfigManager:
         if isinstance(scraping_data, dict) and "rescue_routes" in scraping_data:
             # 路由落盘时 seen 必须一并落盘 (它等于当前默认时会被 exclude_defaults 略去, 之后新增默认站就分不清用户删过哪些)
             scraping_data["rescue_routes_seen"] = hot.model_dump(mode="json")["scraping"]["rescue_routes_seen"]
+        javten = hot.scraping.site_config.get(SiteName.JAVTEN)
+        if javten is not None and [str(b) for b in javten.browser_backend] == _OLD_JAVTEN_BACKEND:
+            # (fork) 用户现在自己选了只用 solver: 记下来, 下次加载不当成旧默认去掉
+            data.setdefault("scraping", {})["javten_solver_only_kept"] = True
+        corner = (data.get("network") or {}).get("browser", {}).get("corner_window")
+        if isinstance(corner, dict) and "sites" in corner:  # (fork) 名单落盘时「见过的默认项」一并落盘
+            corner["sites_seen"] = hot.network.browser.corner_window.sites_seen
         full = hot.model_dump(mode="json")
         # 同理: 列表 / 路由落盘时「已见过的默认项」一并落盘, 之后新增的默认项才分得清用户删过哪些
         for section, key, seen_key in (

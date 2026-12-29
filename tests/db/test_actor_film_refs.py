@@ -142,7 +142,8 @@ async def test_people_set_aside_for_review_stay_known(
     repo: Repository, linked: list[str], listed: tuple[str, ...], record: str | None, expected: list[str]
 ) -> None:
     """只有参考站列了、转待审的人不是「没认出来的名字」: 不因为她不在名单上, 同片的人就失去影片侧佐证."""
-    meta = await repo.upsert_metadata("AAA-001", actors=linked, raw={"javlibrary": _cast(*listed)})
+    raw = {"javlibrary": _cast(*listed), "javbus": _cast("甲野花子")}
+    meta = await repo.upsert_metadata("AAA-001", actors=linked, raw=raw)
     assert meta.id is not None
     if record is not None:
         entry = {"name": "乙野桃子", "status": record, "reason": "reference_only", "groups": ["javlibrary"]}
@@ -151,3 +152,104 @@ async def test_people_set_aside_for_review_stay_known(
         )
     refs = await repo.get_actor_film_refs((await _ids(repo))["甲野花子"])
     assert [key for key, _ in refs.cast_hits] == [identity_key(name) for name in expected]
+
+
+@pytest.mark.parametrize(
+    ("casts", "counted"),
+    [
+        pytest.param({"javdb": "乙野桃子"}, False, id="全网只写别名"),
+        pytest.param({"javdb": "乙野桃子", "javbus": "乙野桃子"}, False, id="两个来源都只写别名"),
+        pytest.param({"javdb": "乙野桃子", "javbus": "甲野花子"}, True, id="另一个来源写展示名"),
+        pytest.param({"javdb": "乙野桃子", "dmm": "甲野花子（乙野桃子）"}, True, id="另一个来源的署名括号里写着展示名"),
+        pytest.param({"r18dev:jp": "甲野花子", "r18dev:zh_cn": "乙野桃子"}, False, id="同一站两种语言不算另一个来源"),
+        pytest.param({"local_nfo": "乙野桃子", "javbus": "甲野花子"}, False, id="别名只在旧 NFO"),
+        pytest.param({"local_nfo:jp": "乙野桃子", "javbus": "甲野花子"}, False, id="带语言后缀的旧 NFO"),
+        pytest.param({"javdb": "乙野桃子", "local_nfo": "甲野花子"}, False, id="展示名只在旧 NFO"),
+    ],
+)
+async def test_cast_hits_need_an_online_source_writing_the_display_name(
+    repo: Repository, casts: dict[str, str], counted: bool
+) -> None:
+    """(fork) 影片侧佐证与候选都不算旧 NFO; 佐证还要一部片一个来源写别名、另一个来源写展示名, 候选不要求."""
+    await repo.upsert_metadata("BBB-001", actors=["甲野花子"])  # 只在旧 NFO 里的名字不新建实体, 先建好
+    raw = {site: _cast(name) for site, name in casts.items()}
+    await repo.upsert_metadata("AAA-001", actors=["甲野花子"], raw=raw)
+    refs = await repo.get_actor_film_refs((await _ids(repo))["甲野花子"])
+    expected = ((identity_key("乙野桃子"), ("AAA-001",)),)
+    assert refs.cast_hits == (expected if counted else ())
+    nfo_only = any(site.startswith("local_nfo") and name == "乙野桃子" for site, name in casts.items())
+    assert refs.cast_candidates == (() if nfo_only else expected)
+    assert refs.cast_listed == (() if nfo_only else expected)
+
+
+async def test_kana_spelling_of_the_display_name_needs_no_second_source(repo: Repository) -> None:
+    """(fork) 名单只差平 / 片假名地写着展示名: 就是她, 不要求另一个来源."""
+    await repo.upsert_metadata("AAA-001", actors=["甲野はなこ"], raw={"javdb": _cast("甲野ハナコ")})
+    refs = await repo.get_actor_film_refs((await _ids(repo))["甲野はなこ"])
+    assert refs.cast_hits == ((identity_key("甲野ハナコ"), ("AAA-001",)),)
+
+
+async def test_names_listed_apart_and_official_credits_are_recorded(repo: Repository) -> None:
+    """(fork) 网上名单里与展示名并列的名字、「甲（乙）」署名; 旧 NFO 里的不记, 被排除的同片影片照样算."""
+    await repo.upsert_metadata("AAA-001", actors=["甲野花子", "乙野桃子"], raw={"dmm": _cast("甲野花子", "乙野桃子")})
+    await repo.upsert_metadata("AAA-002", actors=["甲野花子"], raw={"r18dev:jp": _cast("甲野花子（丙野旧名）")})
+    await repo.upsert_metadata("AAA-003", actors=["甲野花子"], raw={"local_nfo": _cast("甲野花子", "丁野春子")})
+    ids = await _ids(repo)
+
+    refs = await repo.get_actor_film_refs(ids["甲野花子"], [ids["乙野桃子"]])
+    assert refs.together_names == {identity_key("乙野桃子")}
+    assert refs.official_names == {identity_key("丙野旧名")}
+
+
+@pytest.mark.parametrize(
+    ("title", "names"),
+    [
+        pytest.param("普通片", ["甲野花子", "乙野桃子"], id="普通片"),
+        pytest.param("総集編 ベスト", ["甲野花子", "乙野桃子"], id="合集片名"),
+        pytest.param("普通片", ["甲野花子", "乙野桃子", *(f"群演{i}子" for i in range(6))], id="人数多"),
+    ],
+)
+async def test_bulk_casts_do_not_count_as_listed_apart(repo: Repository, title: str, names: list[str]) -> None:
+    """(fork, 清单 B-12) 只有名字的名单里并列不算反证, 人多与否一样."""
+    await repo.upsert_metadata("AAA-001", title=title, actors=["甲野花子", "乙野桃子"], raw={"javdb": _cast(*names)})
+    ids = await _ids(repo)
+    refs = await repo.get_actor_film_refs(ids["甲野花子"], [ids["乙野桃子"]])
+    assert refs.together_names == frozenset()
+
+
+@pytest.mark.parametrize(
+    "title",
+    [pytest.param("総集編 ベスト", id="合集片名"), pytest.param("普通片", id="人数多")],
+)
+@pytest.mark.parametrize(
+    ("site", "person_ids", "counted"),
+    [
+        pytest.param("dmm", False, True, id="DMM名单带链接"),
+        pytest.param("mgstage", False, True, id="MGStage名单带链接"),
+        pytest.param("javstash", True, True, id="带站内演员编号"),
+        pytest.param("javdb", False, False, id="只有名字"),
+    ],
+)
+async def test_bulk_casts_with_actor_links_still_count_as_listed_apart(
+    repo: Repository, title: str, site: str, person_ids: bool, counted: bool
+) -> None:
+    """(fork, 用户 12-28) 合集和大名单里也一样, 带演员链接 / 站内编号的名字点进去看得出是谁, 照常算反证; 只有名字的不算."""
+    names = ["甲野花子", "乙野桃子", *(f"群演{i}子" for i in range(6))]
+    cast: dict[str, object] = {
+        "actors": [{"name": n, **({"source_person_id": str(i)} if person_ids else {})} for i, n in enumerate(names)]
+    }
+    await repo.upsert_metadata("AAA-001", title=title, actors=["甲野花子", "乙野桃子"], raw={site: cast})
+    await repo.upsert_metadata("AAA-002", actors=["甲野花子"], raw={"dmm": _cast("甲野花子")})  # 不与乙同片的一部
+    ids = await _ids(repo)
+    refs = await repo.get_actor_film_refs(ids["甲野花子"], [ids["乙野桃子"]])
+    assert (identity_key("乙野桃子") in refs.together_names) is counted
+    assert (identity_key("乙野桃子") in await repo.unlinked_costars(ids["甲野花子"])) is not counted
+
+
+async def test_the_same_person_id_is_not_counter_evidence(repo: Repository) -> None:
+    """(fork) 大名单里编号相同的两个写法是同一个人."""
+    cast: dict[str, object] = {"actors": [{"name": n, "source_person_id": "7"} for n in ("甲野花子", "乙野桃子")]}
+    await repo.upsert_metadata("AAA-001", title="総集編", actors=["甲野花子"], raw={"javstash": dict(cast)})
+    ids = await _ids(repo)
+    refs = await repo.get_actor_film_refs(ids["甲野花子"])
+    assert refs.together_names == frozenset()

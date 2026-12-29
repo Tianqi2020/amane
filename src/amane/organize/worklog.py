@@ -40,6 +40,7 @@ class WorkResult(StrEnum):
     IDENTITY = "身份待审"
     UNRESOLVED = "待审项待处理"
     SEGMENTS_PENDING = "分段待齐"
+    VERSION_MISMATCH = "版本待确认"
     TARGET_EXISTS = "目标已存在"
     UNSCRAPED = "未刮削跳过"
     RULE_SKIPPED = "规则跳过"
