@@ -240,6 +240,24 @@ async def test_only_films_with_mgstage_pages_are_recomputed_for_the_mgstage_vers
 
 
 @pytest.mark.asyncio
+async def test_only_reissue_pages_dropped_as_rescue_conflict_are_recomputed(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    lineage, sources = layers
+    title = "架空の風俗紀行 VOL.5"
+
+    def films(number: str, **page: object) -> dict[str, Any]:
+        main = {"number": number, "title": title, "release": "2019-07-05", "runtime": 249, "studio": "甲社"}
+        mark = {"state": "excluded", "reason": "rescue_conflict", "site": "javdb"}
+        reissue = {**main, "title": f"【期間限定販売】{title}", "release": "2021-04-09", "studio": "乙社"}
+        return {"dmm": main, "javbus": dict(main), "javdb": {**reissue, **page, "_identity": mark}}
+
+    found = await repo.upsert_metadata(number="ZZT-861", raw=films("ZZT-861"))
+    await repo.upsert_metadata(number="ZZT-862", raw=films("ZZT-862", runtime=120))  # 另一部片: 照旧排除
+    assert await movie_targets(["rescue-reissue-page"], repo, lineage, sources) == {found.id}
+
+
+@pytest.mark.asyncio
 async def test_only_films_with_marks_lacking_a_reason_are_recomputed(
     repo: Repository, layers: tuple[LineageStore, SourcesStore]
 ) -> None:

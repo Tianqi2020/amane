@@ -1035,6 +1035,14 @@ def reissue_of(view: SiteView, rivals: Sequence[SiteView]) -> bool:
     )
 
 
+def reissue_page_of_main(view: SiteView, main_views: Sequence[SiteView]) -> bool:
+    """(fork, Q316) 单个非权威站是不是主群那部片的再贩页: 与聚合时的口径完全相同 (``_candidate`` 判出「不同片」、再过 ``_reissue_pages``).
+    兜底身份核对 (``rescue.judge_rescue``) 用它, 与离线重算对同一份快照得出同一结论."""
+    anchors = {m.site for m in main_views if m.site in AUTHORITATIVE_SITES}
+    cand = _candidate(view, main_views, anchors) if anchors else None
+    return cand is not None and bool(_reissue_pages({view.site: cand}, {view.site: view}, main_views))
+
+
 def _reissue_pages(
     cands: Mapping[str, SiteExclusion], by_site: Mapping[str, SiteView], main_views: Sequence[SiteView]
 ) -> dict[str, SiteExclusion]:

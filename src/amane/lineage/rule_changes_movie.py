@@ -161,6 +161,7 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("mgstage-version-a08", "2026-12-27T22:00:00Z", "", "MGSTAGE 版本 (文件时长只贴合 MGSTAGE 商品): 片名与导演先看 MGSTAGE、再片商官网, 发售日看 DMM / MGSTAGE (清单 A-08)"),
     ("disc-before-streaming", "2026-12-29T01:30:00Z", "", "身份核对: 只有实体发售日的站比只有配信日的站早时, 日期记中性 (VDD-002 的 DVD 页不再被整份排除)"),
     ("dmm-catalog-dvd-cid", "2026-12-29T01:30:00Z", "", "DMM 检索查不到时按系列清单给的 DVD 商品编号直接开详情页"),
+    ("rescue-reissue-page", "2026-12-29T22:00:00Z", "", "兜底身份核对认同片的再贩页 (【期間限定販売】等), 与聚合时同一套判据: 链接与编号照用, 发售日不取 (URFD-005 的 javdb 页以前按日期冲突丢掉)"),
 )
 # fmt: on
 
@@ -243,6 +244,7 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "mgstage-version-a08",
         "disc-before-streaming",
         "dmm-catalog-dvd-cid",
+        "rescue-reissue-page",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.

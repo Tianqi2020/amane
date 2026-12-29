@@ -30,9 +30,17 @@ from ..aggregate.cast_ruling import named_in, writing_key
 from ..aggregate.costar_gate import COMPLETE_CAST_SITES, weakly_supported
 from ..aggregate.edition_decision import evidence_snapshots, snapshot_kinds
 from ..aggregate.engine import ARCHIVE_RESCUE_SITES, EDITION_COVER_SITES
-from ..aggregate.identity import NO_POSITIVE_DIMENSION, build_views, disc_date_relaxed, is_legacy_mark
+from ..aggregate.identity import (
+    NO_POSITIVE_DIMENSION,
+    build_views,
+    disc_date_relaxed,
+    is_legacy_mark,
+    judge_sites,
+    reissue_page_of_main,
+)
 from ..aggregate.latest_stage_name import may_have_newer_name
 from ..aggregate.media_urls import is_bare_host
+from ..aggregate.rescue import RescueReason
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..aggregate.stale import IDENTITY_MARK, retry_decision
 from ..aggregate.unmask import (
@@ -353,6 +361,33 @@ async def _catalog_dvd_missed(repo: Repository, lineage: LineageStore, sources: 
     listed = await repo.catalog_mono_numbers()
     missed = {number.upper() for _, number in await sources.latest_missed("dmm")}
     return await _films_numbered(repo, missed & listed)
+
+
+async def _rescue_reissue_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q316) 有快照按兜底日期冲突 (``rescue_conflict``) 排除着、而按现行兜底口径它是其余各站主群那部片再贩页 (``reissue_page_of_main``) 的片."""
+    found: set[int] = set()
+    async for metadata_id, raw in repo.iter_identity_marked_raws():
+        marked: set[str] = set()
+        items: list[tuple[str, MediaMetadata | None]] = []
+        for key, snapshot in raw.items():
+            site = key.split(":", 1)[0]
+            if site == SiteName.LOCAL_NFO or not isinstance(snapshot, Mapping):
+                continue
+            mark = snapshot.get(IDENTITY_MARK)
+            if isinstance(mark, Mapping) and mark.get("reason") == str(RescueReason.CONFLICT):
+                marked.add(site)
+            try:
+                items.append((site, MediaMetadata(**{k: v for k, v in snapshot.items() if k != IDENTITY_MARK})))
+            except TypeError, ValueError:
+                continue
+        views = build_views(items) if marked else []
+        for view in (v for v in views if v.site in marked):
+            others = [v for v in views if v.site != view.site]
+            judged = judge_sites(others)
+            main = [v for v in others if v.site in judged.main and v.site not in judged.reissue]
+            if reissue_page_of_main(view, main):
+                found.add(metadata_id)
+    return found
 
 
 async def _noted_results(lineage: LineageStore, note: str) -> set[int]:
@@ -738,6 +773,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "mgstage-version-a08": _mgstage_films,
     "disc-before-streaming": _disc_before_streaming_films,
     "dmm-catalog-dvd-cid": _catalog_dvd_missed,
+    "rescue-reissue-page": _rescue_reissue_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,
