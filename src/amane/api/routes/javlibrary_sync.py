@@ -189,13 +189,20 @@ async def javlibrary_diffs(
     # 只给当前页取片名与辅助信息
     page = await with_details(repo, found.local, rows[offset : offset + limit]) if found.local else []
     base = _base_url(config)
+    pending = await repo.javlibrary_decisions([DECISION_PENDING])
     return DiffListResponse(
         cloud_read_at=found.read_at,
         items=[_diff_item(row, base) for row in page],
         total=len(rows),
         counts=counts,
         actionable=actionable,
-        pending_total=len(await repo.javlibrary_decisions([DECISION_PENDING])),
+        pending_total=len(pending),
+        pending_writes=len(
+            {
+                (fold_key(d.number), CLOUD_WRITES.get((DiffCategory(d.category), DiffAction(d.action))) or d.id)
+                for d in pending
+            }
+        ),
         sync_all=AccountWriteCounts(**asdict(sync_all_writes(found.rows))),
     )
 

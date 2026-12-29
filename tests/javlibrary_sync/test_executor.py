@@ -1,7 +1,7 @@
 """同步执行器: 假站点 + 真实片库 (SQLite). 间隔用可注入的睡眠与随机数, 不真等."""
 
 import asyncio
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -117,14 +117,24 @@ class FakeGateway:
         finally:
             self.calls.append(("segment", "exit"))
 
-    async def write(self, kind: StateKind, ajax_id: str, *, add: bool, video_code: str | None = None) -> None:
+    async def write(
+        self,
+        kind: StateKind,
+        ajax_id: str,
+        *,
+        add: bool,
+        video_code: str | None = None,
+        confirm: Callable[[], Awaitable[bool]] | None = None,
+    ) -> bool:
+        if confirm is not None and not await confirm():
+            return False
         self.calls.append(("write", kind, ajax_id, add))
         error = self.fail_write(kind, ajax_id, add)
         if error is not None:
             raise error
         self.writes.append((kind, ajax_id, add))
         if self.ignore_writes:
-            return
+            return True
         for number, known in self.site.items():
             if known == ajax_id:
                 marks = self.state.setdefault(number, set())
@@ -132,6 +142,7 @@ class FakeGateway:
                     marks.add(kind)
                 else:
                     marks.discard(kind)
+        return True
 
 
 class Clock:
@@ -723,12 +734,19 @@ class LostReply(FakeGateway):
     applied = True
     error: BaseException = ItemFailed("timeout")
 
-    async def write(self, kind: StateKind, ajax_id: str, *, add: bool, video_code: str | None = None) -> None:
+    async def write(
+        self,
+        kind: StateKind,
+        ajax_id: str,
+        *,
+        add: bool,
+        video_code: str | None = None,
+        confirm: Callable[[], Awaitable[bool]] | None = None,
+    ) -> bool:
         if ajax_id not in self.lose:
-            await super().write(kind, ajax_id, add=add, video_code=video_code)
-            return
+            return await super().write(kind, ajax_id, add=add, video_code=video_code, confirm=confirm)
         if self.applied:
-            await super().write(kind, ajax_id, add=add, video_code=video_code)
+            await super().write(kind, ajax_id, add=add, video_code=video_code, confirm=confirm)
         raise self.error
 
 
@@ -910,19 +928,25 @@ async def _cancel_all(repo: Repository) -> None:
 
 
 async def test_a_decision_cancelled_during_the_wait_is_not_written(repo: Repository) -> None:
-    """两部之间要等十几秒: 这时在历史里清掉的决定, 醒来不写."""
-    await _film(repo, "AAA-001", ajax_id="11", watched=False)
-    await _decide(repo, "AAA-001", DiffCategory.OWNED_LOCAL_ONLY)
-    gateway = FakeGateway(site={"AAA-001": "11"})
+    """两部之间要等十几秒: 第一部写完后的等待里清掉第二部的决定, 第二部连站点都不查."""
+    for number, ajax_id in (("AAA-001", "11"), ("BBB-002", "22")):
+        await _film(repo, number, ajax_id=None, watched=False)
+        await _decide(repo, number, DiffCategory.OWNED_LOCAL_ONLY)
+    gateway = FakeGateway(site={"AAA-001": "11", "BBB-002": "22"})
+    between_films = float(_cfg().interval_max_s)
 
     class Cancelling(Clock):
         async def sleep(self, seconds: float) -> None:
-            await _cancel_all(repo)
+            if gateway.writes and seconds == between_films:
+                rows = await repo.javlibrary_decisions(["pending"])
+                await repo.javlibrary_decisions_delete([d.id for d in rows if d.number == "BBB-002"])
             await super().sleep(seconds)
 
-    await _executor(repo, gateway, Cancelling(), approve=False).run()
+    clock = Cancelling()
+    await _executor(repo, gateway, clock, approve=False).run()
 
-    assert gateway.writes == [] and _lookups(gateway) == []
+    assert between_films in clock.slept and gateway.writes == [(OWN, "11", True)]
+    assert all("BBB-002" not in call and _code("BBB-002") not in call for call in _lookups(gateway))
 
 
 async def test_a_decision_cancelled_right_before_the_write_is_not_written(repo: Repository) -> None:
@@ -938,3 +962,35 @@ async def test_a_decision_cancelled_right_before_the_write_is_not_written(repo: 
     report = await _executor(repo, gateway, Clock(), approve=False).run()
 
     assert _lookups(gateway) and gateway.writes == [] and (report.added, report.stopped) == (0, None)
+
+
+async def test_a_decision_cancelled_while_the_page_is_reopened_is_not_written(repo: Repository) -> None:
+    """网关写之前还要重开详情页 (排站点限速): 那时取消的不写, 账本不留「准备写」, 不算失败."""
+    await _film(repo, "AAA-001", ajax_id="11", code="javaaa001", watched=False)
+    await _decide(repo, "AAA-001", DiffCategory.OWNED_LOCAL_ONLY)
+
+    class Reopening(FakeGateway):
+        async def fetch_detail(self, video_code: str) -> DetailState:
+            await _cancel_all(repo)
+            return await super().fetch_detail(video_code)
+
+        async def write(
+            self,
+            kind: StateKind,
+            ajax_id: str,
+            *,
+            add: bool,
+            video_code: str | None = None,
+            confirm: Callable[[], Awaitable[bool]] | None = None,
+        ) -> bool:
+            assert video_code is not None
+            await self.fetch_detail(video_code)
+            return await super().write(kind, ajax_id, add=add, video_code=video_code, confirm=confirm)
+
+    gateway = Reopening(site={"AAA-001": "11"})
+    report = await _executor(repo, gateway, Clock(), approve=False).run()
+
+    assert _lookups(gateway) and gateway.writes == []
+    assert (report.added, report.failed, report.stopped) == (0, 0, None)
+    row = (await repo.javlibrary_ledger())["AAA-001"]
+    assert row.owned_pending is None and row.last_error is None

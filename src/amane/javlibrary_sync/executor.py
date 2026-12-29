@@ -25,6 +25,7 @@ import random
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
+from functools import partial
 from typing import TYPE_CHECKING, Protocol
 
 import structlog
@@ -298,6 +299,10 @@ class SyncExecutor:
             replace(a, decision_ids=ids) for a in actions if (ids := tuple(i for i in a.decision_ids if i in pending))
         ]
 
+    async def _is_pending(self, action: Action) -> bool:
+        """这部这种写入的决定还有没有一条在待执行."""
+        return bool(await self._still_pending([action]))
+
     async def _recheck_local(self, key: str, actions: list[Action]) -> list[Action]:
         """写这一部前按番号重算本地拥有 / 看过: 一批要写很久, 开跑时成立的决定中途可能不再成立 (记失败, 不写)."""
         owned, watched = await self._repo.javlibrary_local_marks(fold_key(key))
@@ -391,9 +396,14 @@ class SyncExecutor:
             action = live[0]
             current = _set_pending(current, action.kind, action.add)
             await self._repo.javlibrary_ledger_save(current)
-            written.append(action)
             try:
-                await self._gateway.write(action.kind, ajax_id, add=action.add, video_code=current.video_code)
+                sent = await self._gateway.write(
+                    action.kind,
+                    ajax_id,
+                    add=action.add,
+                    video_code=current.video_code,
+                    confirm=partial(self._is_pending, action),
+                )
             except SyncStopped as stop:
                 if stop.reason in _NOT_APPLIED_STOPS:
                     await self._repo.javlibrary_ledger_save(_set_pending(current, action.kind, None))
@@ -412,6 +422,11 @@ class SyncExecutor:
                     current = _after_write(current, done.kind, done.add, self._now())
                 await self._record_failure(current, failure.category, [action])
                 return Outcome.FAILED
+            if not sent:  # 网关发请求前发现已取消: 什么都没写, 不计失败
+                current = _set_pending(current, action.kind, None)
+                await self._repo.javlibrary_ledger_save(current)
+                continue
+            written.append(action)
             if self._verified:
                 current = _after_write(current, action.kind, action.add, self._now())
                 await self._repo.javlibrary_ledger_save(current)

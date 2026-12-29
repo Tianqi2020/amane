@@ -5173,7 +5173,8 @@
         "site_error": "Rejected by the site (code {{code}})",
         "http": "Request failed (HTTP {{code}})",
         "other": "Failed ({{code}})"
-      }
+      },
+      "clearHint": "If the same write for a title was approved more than once, clear all of them or it is still written."
     },
     "pending": {
       "show": "Show",

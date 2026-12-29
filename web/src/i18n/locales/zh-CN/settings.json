@@ -5143,10 +5143,11 @@
         "site_error": "站点拒绝 (代码 {{code}})",
         "http": "请求失败 (HTTP {{code}})",
         "other": "失败 ({{code}})"
-      }
+      },
+      "clearHint": "同一部的同一种写入批准过多次时, 要全部清掉才不会写。"
     },
     "pending": {
-      "count": "已批准、等同步写账号: {{count}} 条",
+      "count": "已批准、等同步写账号: {{count}} 项",
       "show": "查看",
       "hide": "收起",
       "cancel": "取消",

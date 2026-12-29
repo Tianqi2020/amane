@@ -146,6 +146,9 @@ export function HistoryModal({
             {t("javlibrarySync.history.clearAll")}
           </Button>
         </Group>
+        <Text size="xs" c="dimmed">
+          {t("javlibrarySync.history.clearHint")}
+        </Text>
         {groups.length === 0 && (
           <Text size="sm" c="dimmed">
             {t("javlibrarySync.history.empty")}

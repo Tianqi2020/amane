@@ -98,6 +98,7 @@ async def test_diffs_decisions_history_and_clearing(client: AsyncClient, repo: R
         "wanted_remove": 0,
     }
     assert body["actionable"] == body["counts"]
+    assert (body["pending_total"], body["pending_writes"]) == (0, 0)
     paged = (await client.get("javlibrary-sync/diffs", params={"limit": 1, "offset": 1})).json()
     assert paged["total"] == 2 and [i["number"] for i in paged["items"]] == ["CLD-002"]
     first = body["items"][0]

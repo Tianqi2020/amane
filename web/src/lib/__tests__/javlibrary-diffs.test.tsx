@@ -20,6 +20,7 @@ vi.mock("@/client/@tanstack/react-query.gen", async (original) => ({
       cloud_read_at: state.readAt,
       total: state.readAt ? 1 : 0,
       pending_total: 0,
+      pending_writes: 0,
       actionable: {
         owned_cloud_only: state.readAt ? 1 : 0,
         ...state.extra,

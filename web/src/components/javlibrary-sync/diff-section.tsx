@@ -277,7 +277,7 @@ export function DiffSection() {
           </Text>
         )
       )}
-      <PendingSection total={data?.pending_total ?? 0} onChanged={refresh} />
+      <PendingSection total={data?.pending_writes ?? 0} onChanged={refresh} />
       <EnumToggle<CategoryFilter>
         options={["all", ...DIFF_CATEGORIES]}
         value={category}

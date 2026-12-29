@@ -80,6 +80,7 @@ class DiffListResponse(BaseModel):
     counts: dict[DiffCategory, int] = Field(description="各类的条数")
     actionable: dict[DiffCategory, int] = Field(description="各类里批量决定会作用到的条数 (不含忽略过的)")
     pending_total: int = Field(description="已决定、等同步任务写账号的条数")
+    pending_writes: int = Field(description="其中要做的写入数: 同一部的同一种写入合成一个 (待执行区块按它列行)")
     sync_all: AccountWriteCounts = Field(description="对全部差异选「本地同步到账号」会改什么 (确认框用)")
 
 
