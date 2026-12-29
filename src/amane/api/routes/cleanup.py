@@ -305,7 +305,7 @@ async def get_image_trash_summary(library_id: int, repo: RepoDep) -> ImageTrashS
         usage = await trash_usage(root)
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"回收目录读不出: {exc.strerror or type(exc).__name__}") from exc
-    return ImageTrashSummaryResponse(batches=len(usage.names), bytes=usage.bytes)
+    return ImageTrashSummaryResponse(batches=len(usage.names), bytes=usage.bytes, names=usage.names)
 
 
 @router.post("/{library_id}/image-trash/restore")
@@ -338,20 +338,21 @@ async def purge_image_trash(
 ) -> TrashPurgeResponse:
     """永久清理回收站里的批次 (不可撤销, 写清理记录). 与同库的整理 / 删除任务互斥: 任务持锁时返回 409.
 
-    (fork) 界面入口在设置页的「回收站」块 (``all``); 回收站面板只做恢复. 只认本人 (``api/human_only.py``).
+    (fork) 界面入口在设置页的「回收站」块: 只清确认框里列出、随请求传来的批次名, 之后新进回收站的不动, 个数记在 ``kept``.
+    回收站面板只做恢复. 只认本人 (``api/human_only.py``).
     """
-    if not req.batches and not req.expired and not req.all:
+    if not req.batches and not req.expired:
         raise HTTPException(status_code=422, detail="没有指定要清理的批次")
     root = await _library_root(repo, library_id)
     lock = await runtime.library_locks.get(library_id)
     if lock.locked():
         raise HTTPException(status_code=409, detail="该库有整理或删除任务正在执行, 请稍后重试")
     async with lock:
-        names = req.batches
-        if req.all:  # (fork) 持锁后再列: 清的就是此刻回收站里的全部
-            names = (await trash_usage(root)).names
-        summary = await purge_batches(root, names, reason="手动清理") if names or req.all else None
-        if req.expired and not req.all:
+        kept = 0
+        if req.batches:  # (fork) 持锁后数: 没列在请求里的一个不动, 只报个数
+            kept = len(set((await trash_usage(root)).names) - set(req.batches))
+        summary = await purge_batches(root, req.batches, reason="手动清理") if req.batches else None
+        if req.expired:
             settings = config.hot.trash
             expired = await purge_expired(
                 root,
@@ -366,4 +367,4 @@ async def purge_image_trash(
                 summary.failed += expired.failed
     assert summary is not None
     logger.info("trash purged by request", library_id=library_id, batches=summary.batches, bytes=summary.bytes)
-    return TrashPurgeResponse(batches=summary.batches, bytes=summary.bytes, failed=summary.failed)
+    return TrashPurgeResponse(batches=summary.batches, bytes=summary.bytes, failed=summary.failed, kept=kept)

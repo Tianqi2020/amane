@@ -1486,6 +1486,14 @@
           }
         }
       },
+      "javten_solver_only_kept": {
+        "label": "JAVten solver only (internal)",
+        "description": "Internal record, hidden: set once the user chooses solver only for JAVten, so loading no longer treats it as the old default"
+      },
+      "image_fallback_retry_days": {
+        "label": "Broken image retry interval (days)",
+        "description": "When the image in use is broken and later candidates have not been downloaded, an images-only task is queued; if it is still not replaced after this many days it is queued again (the failure may have been temporary)"
+      },
       "rescue_routes_seen": {
         "label": "Seen default rescue sources (internal)",
         "description": "Internal record, hidden: default rescue sources the user has already seen, used to decide whether newly added defaults join a saved rescue route",
@@ -2084,7 +2092,11 @@
         },
         "failure_pause_minutes": {
           "label": "Failure Pause (minutes)",
-          "description": "While paused, fetches for the site fail immediately without sending requests; the film is recorded as a failed rescue site and retried automatically after recovery. After expiry one probe is let through; another failure doubles the pause (up to 60 minutes); 0 disables"
+          "description": "While paused, fetches for the site fail immediately without sending requests; the film is recorded as a failed rescue site and retried automatically after recovery. After expiry one probe is let through; another failure doubles the pause (up to the Failure Pause Cap); 0 disables"
+        },
+        "failure_pause_max_minutes": {
+          "label": "Failure Pause Cap (minutes)",
+          "description": "The doubled pause never exceeds this many minutes; if the starting pause above is longer than this, the starting value is used throughout"
         },
         "solver_reuse_proxy": {
           "label": "Reuse Proxy",
@@ -2099,7 +2111,11 @@
           },
           "sites": {
             "label": "Sites",
-            "description": "Sites that use the corner window (site ids such as javlibrary); JavLibrary by default. Sources that only use the solver (such as xslist) never use it, even when listed"
+            "description": "Sites that use the corner window (site ids such as javlibrary); JavLibrary and JAVten by default. Sources that only use the solver (such as xslist) never use it, even when listed"
+          },
+          "sites_seen": {
+            "label": "Seen default sites (internal)",
+            "description": "Internal record, hidden: default sites the user has already seen, used to decide whether newly added defaults join a saved list"
           },
           "anchor": {
             "label": "Window Position",
@@ -4831,7 +4847,8 @@
     "confirmMessage": "This permanently removes {{batches}} batch(es), {{size}} in total. It cannot be undone.",
     "done": "Emptied the trash of “{{name}}”: {{batches}} batch(es), {{size}}",
     "partial": "“{{name}}”: removed {{batches}} batch(es) ({{size}}), {{failed}} could not be removed: {{reason}}",
-    "busy": "An organize or delete task is running for this library. Nothing was removed; try again when it finishes"
+    "busy": "An organize or delete task is running for this library. Nothing was removed; try again when it finishes",
+    "kept": "{{kept}} batch(es) not on the confirmed list were kept."
   },
   "testMode": {
     "cardTitle": "Test mode records",

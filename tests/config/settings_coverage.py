@@ -101,6 +101,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/net/test_browser.py::test_pool_pauses_scope_after_consecutive_failures_and_probes_after_expiry",
         "tests/net/test_browser.py::test_pool_pause_doubles_when_probe_fails_and_zero_disables",
     ),
+    "network.browser.failure_pause_max_minutes": ("tests/net/test_browser.py::test_pool_pause_cap_is_a_setting",),
     # (fork) 角落小窗过盾 (net/corner_window.py)
     "network.browser.corner_window.enabled": (
         "tests/net/test_corner_window.py::test_enabled_setting_switches_corner_on_and_off",
@@ -166,6 +167,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     },
     "scraping.placeholder_min_ratio": (
         "tests/media/test_placeholders_pipeline.py::test_min_ratio_setting_decides_adoption",
+    ),
+    "scraping.image_fallback_retry_days": (
+        "tests/media/test_image_fallback.py::test_a_record_past_its_lifetime_is_queued_again",
     ),
     "scraping.extrafanart_archive_fallback": (
         "tests/media/test_archive_still.py::test_switch_off_never_touches_archive",
@@ -1078,6 +1082,8 @@ EXEMPT: dict[str, str] = {
     "facet_dedup.llm_auto_merge_kinds": "已停用 (界面隐藏, 只为兼容旧设置): 大模型分出的组一律进审核页, 改它没有行为差别 (tests/handlers/test_facet_dedup.py 有断言).",
     "actor_scraping.identity_min_foreign_films": "已停用 (界面隐藏, 只为兼容旧设置): 现按官方出演者名单的冲突比例判, 这个部数没有读取点.",
     "facet_dedup.llm_auto_merge_kinds_seen": "内部记录 (界面隐藏): 用户见过的默认自动合并分类, 只决定新增默认分类是否并入已落盘的 llm_auto_merge_kinds; 行为见 tests/config/test_new_default_merge.py.",
+    "network.browser.corner_window.sites_seen": "内部记录 (界面隐藏): 用户见过的默认来源, 只决定新增默认来源是否并入已落盘的 sites; 行为见 tests/crawlers/test_javten.py.",
+    "scraping.javten_solver_only_kept": "内部记录 (界面隐藏): 用户自己选过 javten 只用 solver, 只决定升级迁移是否跳过; 行为见 tests/crawlers/test_javten.py.",
     "scraping.rescue_routes_seen": "内部记录 (界面隐藏): 用户见过的默认兜底站, 只决定新增默认站是否并入已落盘的 rescue_routes; 行为见 tests/config/test_rescue_routes_seen.py.",
     "network.max_clients": "连接池容量, 只影响并发连接数上限, 不改变任何请求的结果; 界面隐藏, 仅供 config.toml 调优.",
     "sr.tile": "超分工具的分块大小, 只影响显存占用与速度; 实测不改变输出画质 (无接缝).",

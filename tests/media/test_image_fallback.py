@@ -86,7 +86,7 @@ async def test_broken_first_cover_is_queued_and_the_next_candidate_downloaded(
     await _row(resource_store, A, broken=True)
     await repo.upsert_metadata("ZZZ-001", thumb_urls=[A, B, C])
 
-    assert await queue_image_fallbacks(repo, resource_store, KINDS) == 1
+    assert await queue_image_fallbacks(repo, resource_store, KINDS, retry_days=30) == 1
     assert await _queued(repo) == ["ZZZ-001"]
 
     client = _Client(truncated=(A,))
@@ -110,13 +110,13 @@ async def test_same_candidates_are_queued_once(stores: tuple[Repository, Resourc
     repo, resource_store = stores
     await _row(resource_store, A, broken=True)
     await repo.upsert_metadata("ZZZ-001", thumb_urls=[A, B])
-    assert await queue_image_fallbacks(repo, resource_store, KINDS) == 1
+    assert await queue_image_fallbacks(repo, resource_store, KINDS, retry_days=30) == 1
     task = await repo.claim_next_task()
     assert task is not None and task.id is not None
     assert await repo.complete_task(task.id)
-    assert await queue_image_fallbacks(repo, resource_store, KINDS) == 0
+    assert await queue_image_fallbacks(repo, resource_store, KINDS, retry_days=30) == 0
     await repo.upsert_metadata("ZZZ-001", thumb_urls=[A, B, C])  # 来了新候选: 再排
-    assert await queue_image_fallbacks(repo, resource_store, KINDS) == 1
+    assert await queue_image_fallbacks(repo, resource_store, KINDS, retry_days=30) == 1
 
 
 @pytest.mark.asyncio
@@ -131,7 +131,7 @@ async def test_only_items_with_something_left_to_try_are_queued(stores: tuple[Re
     await repo.upsert_metadata("STILLS-1", thumb_urls=[C], extrafanart_urls={"x": [A], "y": [B]})
     await repo.upsert_metadata("OFF-1", trailer_urls=[A, B])  # 没开预告片下载
 
-    await queue_image_fallbacks(repo, resource_store, KINDS)
+    await queue_image_fallbacks(repo, resource_store, KINDS, retry_days=30)
 
     assert await _queued(repo) == ["POSTER-1", "STILLS-1"]
 
@@ -179,7 +179,7 @@ async def test_every_affected_film_is_queued_at_once(stores: tuple[Repository, R
     for index in range(205):
         await repo.upsert_metadata(f"ZZZ-{index:03d}", thumb_urls=[A, B])
 
-    assert await queue_image_fallbacks(repo, resource_store, KINDS) == 205
+    assert await queue_image_fallbacks(repo, resource_store, KINDS, retry_days=30) == 205
 
 
 @pytest.mark.asyncio
@@ -189,8 +189,29 @@ async def test_films_whose_redo_would_ask_javdb_are_left_alone(stores: tuple[Rep
     javdb = "https://c0.jdbstatic.com/covers/zz/zzzz.jpg"
     await _row(resource_store, A, broken=True)
     await repo.upsert_metadata("ZZZ-001", thumb_urls=[A, javdb])
-    assert await queue_image_fallbacks(repo, resource_store, KINDS) == 0
+    assert await queue_image_fallbacks(repo, resource_store, KINDS, retry_days=30) == 0
     assert await _queued(repo) == []
 
     await _row(resource_store, javdb)
-    assert await queue_image_fallbacks(repo, resource_store, KINDS) == 1
+    assert await queue_image_fallbacks(repo, resource_store, KINDS, retry_days=30) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_record_past_its_lifetime_is_queued_again(stores: tuple[Repository, ResourceStore]) -> None:
+    """一时下不到 (任务出错、排队被清空) 的不是永远不排: 过了有效期再排一次."""
+    repo, resource_store = stores
+    await _row(resource_store, A, broken=True)
+    await repo.upsert_metadata("ZZZ-001", thumb_urls=[A, B])
+
+    async def run(now: float, days: int = 30) -> int:
+        queued = await queue_image_fallbacks(repo, resource_store, KINDS, retry_days=days, now=now)
+        while (task := await repo.claim_next_task()) is not None and task.id is not None:
+            assert await repo.fail_task(task.id, "503")
+        return queued
+
+    day = 86400.0
+    assert await run(1000 * day) == 1
+    assert await run(1029 * day) == 0
+    assert await run(1031 * day) == 1
+    assert await run(1032 * day) == 0  # 重排后从这次起重新计时
+    assert await run(1035 * day, days=3) == 1

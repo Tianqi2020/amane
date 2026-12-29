@@ -18,9 +18,9 @@ globalThis.ResizeObserver ??= class {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
-function serve(busy = false) {
+function serve(busy = false, kept = 0) {
   const purged: unknown[] = [];
-  let batches = 2;
+  let names = ["20260101-delete", "20260102-organize"];
   apiClient.setConfig({
     baseUrl: "http://localhost",
     fetch: (async (input: Request | string) => {
@@ -28,12 +28,13 @@ function serve(busy = false) {
       const path = new URL(req.url).pathname;
       if (path === "/api/libraries") return json({ items: [{ id: 3, name: "样例库" }] });
       if (path === "/api/libraries/3/image-trash/summary")
-        return json({ batches, bytes: batches * 1024 });
+        return json({ batches: names.length, bytes: names.length * 1024, names });
       if (path === "/api/libraries/3/image-trash/purge") {
         purged.push(await req.json());
         if (busy) return json({ detail: "该库有整理或删除任务正在执行, 请稍后重试" }, 409);
-        batches = 0;
-        return json({ batches: 2, bytes: 2048, failed: [] });
+        const count = names.length;
+        names = [];
+        return json({ batches: count, bytes: count * 1024, failed: [], kept });
       }
       return json({});
     }) as typeof fetch,
@@ -75,7 +76,7 @@ describe("设置页: 清空回收站", () => {
     cleanup();
   });
 
-  it("确认框写明永久删除; 取消不清, 确认才清全部批次", async () => {
+  it("确认框写明永久删除并列出批次; 取消不清, 确认才清列出的批次", async () => {
     const purged = serve();
     const button = await open();
     await press(button);
@@ -86,9 +87,21 @@ describe("设置页: 清空回收站", () => {
     await press(button);
     await screen.findByText(/永久删除 2 批内容/);
     await press(confirmButton());
-    await waitFor(() => expect(purged).toEqual([{ all: true }]));
+    await waitFor(() =>
+      expect(purged).toEqual([{ batches: ["20260101-delete", "20260102-organize"] }]),
+    );
     await screen.findByText(/已清空「样例库」的回收站/);
     await screen.findByText(i18n.t("settings:trashEmpty.empty"));
+  });
+
+  it("没列在名单里的批次没清时在结果里说明", async () => {
+    serve(false, 1);
+    await press(await open());
+    await screen.findByText("20260101-delete");
+    await press(confirmButton());
+    await screen.findByText(
+      new RegExp(i18n.t("settings:trashEmpty.kept", { kept: 1 }).slice(0, 8)),
+    );
   });
 
   it("整理或删除任务在跑 (409): 说明什么都没删", async () => {

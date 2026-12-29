@@ -116,7 +116,7 @@ async def test_e2e_mode_only_admits_automated_browsers(script: AsyncClient, monk
         ("POST", "cloud115/apply", {}),
         ("POST", "cloud115/batches/x/undo", {}),
         ("POST", "cloud115/repack/originals/1/undo", {}),
-        ("POST", "libraries/1/image-trash/purge", {"all": True}),
+        ("POST", "libraries/1/image-trash/purge", {"batches": ["b1"]}),
     ],
 )
 async def test_settings_task_types_organize_and_tools_are_refused(

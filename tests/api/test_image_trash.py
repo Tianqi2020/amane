@@ -184,26 +184,28 @@ async def test_purge_image_trash(client: AsyncClient, safe_path: Path) -> None:
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_summary_and_purge_all(client: AsyncClient, safe_path: Path) -> None:
-    """(fork) 设置页「清空回收站」: 先报批次数与占用, ``all`` 清掉全部带清单的批次, 其余内容不动."""
+async def test_summary_lists_batches_and_only_those_are_purged(client: AsyncClient, safe_path: Path) -> None:
+    """(fork) 设置页「清空回收站」: 先报批次名与占用; 只清传回来的批次, 之后新进来的不动并报个数."""
     root = safe_path / "lib"
     library_id = await _library(client, root)
     empty = await client.get(f"libraries/{library_id}/image-trash/summary")
-    assert empty.json() == {"batches": 0, "bytes": 0}
-    nothing = await client.post(f"libraries/{library_id}/image-trash/purge", json={"all": True})
-    assert nothing.status_code == 200 and nothing.json() == {"batches": 0, "bytes": 0, "failed": []}
+    assert empty.json() == {"batches": 0, "bytes": 0, "names": []}
+    # 旧的「全部清空」写法不再认: 什么批次都没指定
+    assert (await client.post(f"libraries/{library_id}/image-trash/purge", json={"all": True})).status_code == 422
 
     _batch(root, "b1", **{"A/thumb.jpg": b"old"})
     _batch(root, "b2", **{"A/poster.jpg": b"oldp"})
     (root / TRASH_DIRNAME / "legacy").mkdir()
     summary = (await client.get(f"libraries/{library_id}/image-trash/summary")).json()
-    assert summary["batches"] == 2 and summary["bytes"] >= 7
+    assert summary["names"] == ["b1", "b2"] and summary["batches"] == 2 and summary["bytes"] >= 7
+    _batch(root, "b3", **{"A/later.jpg": b"new"})  # 确认框打开之后才进来的
 
-    resp = await client.post(f"libraries/{library_id}/image-trash/purge", json={"all": True})
+    resp = await client.post(f"libraries/{library_id}/image-trash/purge", json={"batches": summary["names"]})
 
     assert resp.status_code == 200, resp.text
-    assert resp.json() == {"batches": 2, "bytes": summary["bytes"], "failed": []}
+    assert resp.json() == {"batches": 2, "bytes": summary["bytes"], "failed": [], "kept": 1}
     assert not (root / TRASH_DIRNAME / "b1").exists() and not (root / TRASH_DIRNAME / "b2").exists()
+    assert (root / TRASH_DIRNAME / "b3" / "A" / "later.jpg").exists()
     assert (root / TRASH_DIRNAME / "legacy").is_dir()
 
 

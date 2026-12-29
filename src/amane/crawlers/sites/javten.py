@@ -1,7 +1,8 @@
 """(fork) JAVten (javten.com) 日文 JAV 分区: 兜底来源 (第三段), 只补出演者.
 
-整站在 Cloudflare 后面, 人机验证只交给远端的过盾服务 (``solver_only``, 默认后端也只有 solver): 不用本机浏览器引擎,
-不进角落小窗, 不退回直连.
+整站在 Cloudflare 后面, 连接方式同 javlibrary (用户 12-27): ``needs_browser``, 走默认浏览器后端链, 并和它一样归角落小窗管
+(``network.browser.corner_window.sites``). 先走远端过盾服务; 远端没过或连不上, 在告警栏问要不要开本机小窗 (``corner_window.confirm``);
+没人点时这次按推迟返回, 影片记进兜底站失败表稍后补抓, 任务照常往下走.
 
 页面结构的依据 (网页存档 2026 年的快照, 没有对着实时页面核对):
 
@@ -10,10 +11,18 @@
   有值时按链接文字取 (未核对).
 - 列表页的条目是卡片, 详情页链接指向同样的地址.
 - 搜索: 页面表单 ``POST /ja/jav/search/post`` (带 CSRF 令牌, 过盾通道发不了); 这里直接 ``GET /ja/jav/search?kw=``,
-  是按本站另一分区存档里的 ``/en/search?kw=`` 推出来的, **有码区的搜索页没有存档, 未核实**. 「没有结果」页同样没有存档.
+  是按本站另一分区存档里的 ``/en/search?kw=`` 推出来的, **有码区的搜索页没有存档, 没核实**. 上线后用 amane 随快照存下的页面
+  校正. 「没有结果」页同样没有存档.
   只有一条命中时直接落到详情页 (公开爬虫在 FC2 分区的观察) 也按 canonical 处理.
 - 列表里都是别的番号时, 只有页面回显了检索词 (标题、大标题或搜索框) 才算搜索结果页、记「站内没有」; 检索页 404、落到首页
   带推荐卡片之类都按认不出处理.
+
+限速 (默认值见 ``config/manager.py`` 的 ``_SITE_CONFIG_DEFAULTS``) 各层的依据:
+
+- 站点层: 本站自己的访问限制**没核实**; 现用节奏 (约每 10 到 20 秒一次、同时 1 个) 是照 javlibrary 定的, 不是实测.
+- 账号层: 不适用, 本爬虫不登录、不带账号 (本模块没有声明登录表单).
+- IP 层: Cloudflare 按出口 IP 的门槛**没核实**; 请求从过盾服务 (或角落小窗所在本机) 的出口发出, 与经同一出口访问的其他站分开计数
+  (限速按来源算), 是否在 Cloudflare 那边叠加**没核实**.
 
 认不出的页面一律按暂时失败抛出并记日志, 原页随快照存进第一层, 以后按它校正解析. 身份核对 (番号 / 标题 / 发售日 / 片长) 走第三段现有规则.
 """
@@ -36,6 +45,7 @@ from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..parsing import is_same_number
 
 SEARCH_PATH = "/ja/jav/search?kw="
+"""检索地址是推出来的, **没核实** (见模块说明); 上线后用 amane 存下的页面校正."""
 
 _DETAIL_PATH = re.compile(r"^/(?:(?P<lang>[a-z]{2})/)?jav/video/(?P<inner>\d+)/(?P<slug>[^/]+)/?$", re.IGNORECASE)
 _DETAIL_PAGE_KEEP = 8
@@ -120,7 +130,6 @@ class JavtenCrawler(Crawler):
             name=SiteName.JAVTEN,
             base_url="https://javten.com",
             needs_browser=True,
-            solver_only=True,
             traits=frozenset({SourceTrait.RESCUE}),
             rescue_fields=frozenset({MetadataField.ACTORS}),
         )

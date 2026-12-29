@@ -5,7 +5,8 @@
 
 - 对象: 没弃置的影片里, 开着下载且没锁定的封面 / 海报 / 预告片首个网址对应的资源行不可用, 或首组剧照里有这样的行;
   并且其余候选里还有没下过的, 或 (封面 / 海报 / 预告片) 已经下到可用的、只差换到首位;
-- 同一组「坏的与没下过的网址」只排一次 (记在数据目录 ``image_fallback.json``): 剩下的也都下不到时不会天天重排;
+- 同一组「坏的与没下过的网址」排过后记在数据目录 ``image_fallback.json`` (指纹与排任务的时间), 有效期内
+  (``scraping.image_fallback_retry_days``) 不重排; 过期还没换成就再排: 当时可能只是一时下不到 (503、超时、任务出错、排队被清空);
 - 和存量补下 (``image_upkeep``) 一样不碰 javdb: 重做会向 javdb 发请求的片不排, 也不记下 (javdb 的图别处下到后再查);
 - 不设部数上限, 查到的一次排完; 有正常优先级的刮削在排队或运行时照常排 (优先级低, 排在它们后面).
 
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from collections.abc import Collection, Mapping
 from typing import TYPE_CHECKING
 
@@ -77,29 +79,44 @@ def _signature(urls: list[str]) -> str:
     return hashlib.sha1(json.dumps(sorted(set(urls))).encode(), usedforsecurity=False).hexdigest()
 
 
-def _load(path: Path) -> dict[str, str]:
+def _load(path: Path) -> dict[str, tuple[str, float]]:
+    """条目 → (网址指纹, 排任务的时间); 读不出或写法不认识的当没排过."""
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except OSError, ValueError:
         return {}
-    return {str(k): str(v) for k, v in raw.items()} if isinstance(raw, dict) else {}
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        str(k): (str(v[0]), float(v[1]))
+        for k, v in raw.items()
+        if isinstance(v, list) and len(v) == 2 and isinstance(v[1], int | float)
+    }
 
 
-def _save(path: Path, state: dict[str, str]) -> None:
+def _save(path: Path, state: dict[str, tuple[str, float]]) -> None:
     tmp = path.with_name(f"{path.name}.tmp")
     tmp.write_text(json.dumps(state), encoding="utf-8")
     tmp.replace(path)
 
 
-async def queue_image_fallbacks(repo: Repository, store: ResourceStore, kinds: Collection[DownloadableResource]) -> int:
-    """查一遍并排任务; 返回排了几部."""
+async def queue_image_fallbacks(
+    repo: Repository,
+    store: ResourceStore,
+    kinds: Collection[DownloadableResource],
+    *,
+    retry_days: int,
+    now: float | None = None,
+) -> int:
+    """查一遍并排任务; 返回排了几部. 记录超过 ``retry_days`` 天的再排一次."""
+    now = time.time() if now is None else now
     ids = await repo.metadata_ids_with_marked_images()
     path = store.data_dir / STATE_FILE
     done = _load(path)
     active = (TaskStatus.QUEUED, TaskStatus.RUNNING)
     waiting = await repo.list_tasks(statuses=active, task_types=(TaskType.SCRAPE,), limit=10_000) if ids else []
     queued = {(t.payload.get("number"), t.payload.get("variant") or "") for t in waiting}
-    state: dict[str, str] = {}
+    state: dict[str, tuple[str, float]] = {}
     payloads: list[ScrapePayload] = []
     for metadata_id in ids:
         key = str(metadata_id)
@@ -108,12 +125,13 @@ async def queue_image_fallbacks(repo: Repository, store: ResourceStore, kinds: C
         if meta is None or not urls:
             continue
         mark = _signature(urls)
-        if done.get(key) == mark:
-            state[key] = mark
+        previous = done.get(key)
+        if previous is not None and previous[0] == mark and now - previous[1] < retry_days * 86400:
+            state[key] = previous
         elif await would_fetch_javdb(meta, store):
             continue
         elif (meta.number, meta.variant or "") not in queued:
-            state[key] = mark
+            state[key] = (mark, now)
             payloads.append(
                 ScrapePayload(
                     number=meta.number,
@@ -126,6 +144,6 @@ async def queue_image_fallbacks(repo: Repository, store: ResourceStore, kinds: C
     if payloads:
         await repo.create_tasks(TaskType.SCRAPE, payloads, priority=_PRIORITY)
         logger.info("broken image fallback queued", films=len(payloads), numbers=[p.number for p in payloads][:50])
-    if state != done:
+    if state != done:  # 元组经 JSON 存成两项的列表
         _save(path, state)
     return len(payloads)

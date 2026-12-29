@@ -111,3 +111,14 @@ def test_saved_real_series_page_lists_the_other_films() -> None:
     name = "一ヶ月間の禁欲の果てに彼女の親友と僕が浮気SEXだけに没頭した彼女不在の2日間。"
     assert works["SSIS-367"] == f"{name} 小島みなみ"
     assert sum(title.startswith(name) for title in works.values()) == 4  # SSIS-001 是另一写法, SSNI-689 是别的片名
+
+
+@pytest.mark.asyncio
+async def test_series_page_address_keeps_its_own_query() -> None:
+    client = _Client()
+    await _crawler(client)._series_works("/series/Ab12?f=download")
+    await _crawler(client)._series_works("/series/Ab12?locale=en")
+    assert client.urls == [
+        "https://javdb.com/series/Ab12?f=download&locale=zh",
+        "https://javdb.com/series/Ab12?locale=en",
+    ]

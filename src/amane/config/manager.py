@@ -1122,14 +1122,9 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
         "daily_limit": 0,
         "on_demand": True,
     },
-    # (fork) javten 整站过盾取页, 节奏照 javlibrary; 不设站点代理 (过盾服务不在本机).
-    # 与 xslist 一样只走过盾服务, 人机验证不在本机浏览器过.
-    SiteName.JAVTEN: {
-        "rate_limit": 0.1,
-        "jitter_seconds": 10,
-        "max_concurrency": 1,
-        "browser_backend": [BrowserBackendName.SOLVER],
-    },
+    # (fork) javten 整站过盾取页, 连接方式与节奏照 javlibrary (用户 12-27); 不设站点代理 (过盾服务不在本机).
+    # 限速依据: 站点层没核实 (照 javlibrary 定); 账号层不适用 (不登录); IP 层 Cloudflare 门槛没核实. 说明见 ``crawlers/sites/javten.py``.
+    SiteName.JAVTEN: {"rate_limit": 0.1, "jitter_seconds": 10, "max_concurrency": 1},
 }
 """个别站点的默认站点配置, 其余站点用 ``SiteConfig`` 的默认值."""
 
@@ -1497,6 +1492,11 @@ class ScrapingConfig(SettingsModel):
     )
     """含影片站与演员站."""
 
+    javten_solver_only_kept: bool = Field(default=False, json_schema_extra={"x-hidden": True})  # (fork)
+    """内部记录: 用户在 javten 改回默认连接方式之后自己选了「只用 solver」; 置位后加载时不再把它当旧默认去掉."""
+    image_fallback_retry_days: int = Field(default=30, ge=1, le=3650)  # (fork)
+    """坏图改下后面的候选: 同一组「坏的与没下过的网址」排过一次后, 隔这么多天还没换成就再排 (当时可能只是一时下不到)."""
+
     @field_validator("content_routes", mode="before")
     @classmethod
     def _complete_content_routes(cls, v: Any) -> Any:
@@ -1798,6 +1798,10 @@ def _require_browser_engine(
     return backend
 
 
+_DEFAULT_CORNER_SITES: tuple[str, ...] = ("javlibrary", "javten")
+"""(fork) 默认归角落小窗管的来源; javten 连接方式同 javlibrary (用户 12-27)."""
+
+
 class CornerWindowConfig(SettingsModel):
     """(fork) 「角落小窗」: 站点的 Cloudflare 验证后台过不去 (无头浏览器、solver 都被识破) 时, 程序在屏幕角落临时开一个小浏览器窗口 (不抢焦点、不激活),
     让验证自己通过, 拿到过盾凭证后关窗, 之后同一来源用凭证直连取页. 配了 solver 时先让 solver 过盾, solver 过不了才开窗 (过不了的来源 30 分钟内直接开窗).
@@ -1806,7 +1810,7 @@ class CornerWindowConfig(SettingsModel):
 
     enabled: bool = True
     """总开关; 关闭后 ``sites`` 里的来源照旧走 solver / 本地引擎."""
-    sites: list[str] = Field(default_factory=lambda: ["javlibrary"])
+    sites: list[str] = Field(default_factory=lambda: list(_DEFAULT_CORNER_SITES))
     """哪些来源用角落小窗过盾 (来源名, 如 javlibrary); 只走过盾服务的来源 (如 xslist) 列了也不用."""
     anchor: CornerAnchor = CornerAnchor.BOTTOM_RIGHT
     """窗口贴主屏工作区的哪个角."""
@@ -1821,6 +1825,11 @@ class CornerWindowConfig(SettingsModel):
     confirm: bool = True
     """开窗前先问我: 后台刮削要开窗时不直接开, 页面顶部横幅提示, 点横幅上的「打开验证窗口」才开; 期间该站的影片记进兜底站失败表, 过了验证后自动补抓.
     关闭 = 需要时直接开窗. 「测试登录」等你自己点的检查不受影响, 照常直接开窗."""
+
+    sites_seen: list[str] = Field(
+        default_factory=lambda: list(_DEFAULT_CORNER_SITES), json_schema_extra={"x-hidden": True}
+    )
+    """内部记录: 用户见过的默认来源. 已落盘的 ``sites`` 只并入没见过的默认来源, 用户删过的不加回."""
 
     @field_validator("sites")
     @classmethod
@@ -1864,7 +1873,9 @@ class BrowserConfig(SettingsModel):
     """同一来源经浏览器 / solver 连续这么多次全部后端都没拿到可用页面后暂停该来源; 0 关闭."""
     corner_window: CornerWindowConfig = Field(default_factory=CornerWindowConfig)  # (fork)
     failure_pause_minutes: int = Field(default=30, ge=0, le=1440)  # (fork, Q229)
-    """暂停多久 (分钟); 到期放一个请求试探, 通了解除, 又失败则时间翻倍 (最长 60 分钟; 本项设得更长时按本项). 暂停期间该来源的取页直接失败、不发请求, 影片记进兜底站失败表, 恢复后自动补抓; 0 关闭."""
+    """暂停多久 (分钟); 到期放一个请求试探, 通了解除, 又失败则时间翻倍 (最长见 ``failure_pause_max_minutes``). 暂停期间该来源的取页直接失败、不发请求, 影片记进兜底站失败表, 恢复后自动补抓; 0 关闭."""
+    failure_pause_max_minutes: int = Field(default=60, ge=1, le=1440)  # (fork)
+    """翻倍最长到多少分钟; 起始暂停 (``failure_pause_minutes``) 设得比它还大时, 一直按起始值."""
 
     @field_validator("backend", mode="before")
     @classmethod
@@ -5274,6 +5285,7 @@ def _merge_new_defaults_on_load(data: dict[str, Any]) -> dict[str, Any]:
     scraping = data.get("scraping")
     if isinstance(scraping, dict):
         data["scraping"] = _merge_new_content_route_defaults(scraping)
+    _merge_javten_like_javlibrary(data)
     actor = data.get("actor_scraping")
     if isinstance(actor, dict):
         data["actor_scraping"] = _merge_new_list_defaults(
@@ -5293,6 +5305,36 @@ def _merge_new_defaults_on_load(data: dict[str, Any]) -> dict[str, Any]:
             _LEGACY_SEEN_LLM_AUTO_MERGE_KINDS,
         )
     return data
+
+
+_OLD_JAVTEN_BACKEND: list[str] = [str(BrowserBackendName.SOLVER)]
+"""(fork) javten 旧的默认后端链 (只用过盾服务)."""
+
+
+def _merge_javten_like_javlibrary(data: dict[str, Any]) -> None:
+    """(fork) javten 连接方式改回同 javlibrary (用户 12-27), 升级已落盘的设置:
+
+    - ``browser_backend`` 与旧默认完全一样 (只有 solver) 的去掉, 回到默认后端链; 别的取值是用户改的, 不动.
+      之后用户自己再选「只用 solver」时, 保存会记下 ``scraping.javten_solver_only_kept``, 不再去掉.
+    - 角落小窗名单里有 javlibrary、而用户没见过 javten 这个默认项时并入 javten.
+    """
+    scraping = data.get("scraping")
+    if isinstance(scraping, dict) and not scraping.get("javten_solver_only_kept"):
+        sites = scraping.get("site_config")
+        entry = sites.get(str(SiteName.JAVTEN)) if isinstance(sites, dict) else None
+        if isinstance(entry, dict) and entry.get("browser_backend") == _OLD_JAVTEN_BACKEND:
+            del entry["browser_backend"]
+    network = data.get("network")
+    browser = network.get("browser") if isinstance(network, dict) else None
+    corner = browser.get("corner_window") if isinstance(browser, dict) else None
+    if not isinstance(corner, dict) or not isinstance(corner.get("sites"), list):
+        return
+    seen = corner.get("sites_seen")
+    seen = list(seen) if isinstance(seen, list) else ["javlibrary"]
+    javten = str(SiteName.JAVTEN)
+    if javten not in seen and "javlibrary" in corner["sites"] and javten not in corner["sites"]:
+        corner["sites"] = [*corner["sites"], javten]
+    corner["sites_seen"] = list(dict.fromkeys([*seen, *_DEFAULT_CORNER_SITES]))
 
 
 _MAX_LENIENT_ROUNDS = 20
@@ -5626,6 +5668,13 @@ class ConfigManager:
         if isinstance(scraping_data, dict) and "rescue_routes" in scraping_data:
             # 路由落盘时 seen 必须一并落盘 (它等于当前默认时会被 exclude_defaults 略去, 之后新增默认站就分不清用户删过哪些)
             scraping_data["rescue_routes_seen"] = hot.model_dump(mode="json")["scraping"]["rescue_routes_seen"]
+        javten = hot.scraping.site_config.get(SiteName.JAVTEN)
+        if javten is not None and [str(b) for b in javten.browser_backend] == _OLD_JAVTEN_BACKEND:
+            # (fork) 用户现在自己选了只用 solver: 记下来, 下次加载不当成旧默认去掉
+            data.setdefault("scraping", {})["javten_solver_only_kept"] = True
+        corner = (data.get("network") or {}).get("browser", {}).get("corner_window")
+        if isinstance(corner, dict) and "sites" in corner:  # (fork) 名单落盘时「见过的默认项」一并落盘
+            corner["sites_seen"] = hot.network.browser.corner_window.sites_seen
         full = hot.model_dump(mode="json")
         # 同理: 列表 / 路由落盘时「已见过的默认项」一并落盘, 之后新增的默认项才分得清用户删过哪些
         for section, key, seen_key in (
