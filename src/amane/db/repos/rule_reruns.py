@@ -200,6 +200,22 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                 if metadata_id is not None and raw:
                     yield metadata_id, tags or [], raw
 
+    async def coverless_raws(self) -> list[tuple[int, dict]]:
+        """(fork) 封套与海报都空、没弃置的影片 (id, raw)."""
+        async with self._session() as session:
+            rows = (
+                await session.exec(
+                    select(col(Metadata.id), col(Metadata.raw))
+                    .where(
+                        col(Metadata.discarded_at).is_(None),
+                        func.json_array_length(func.coalesce(col(Metadata.thumb_urls), "[]")) == 0,
+                        func.json_array_length(func.coalesce(col(Metadata.poster_urls), "[]")) == 0,
+                    )
+                    .order_by(col(Metadata.id))
+                )
+            ).all()
+        return [(metadata_id, raw or {}) for metadata_id, raw in rows if metadata_id is not None]
+
     async def metadata_ids_sourced_from(self, site: str, field: str | None = None) -> set[int]:
         """没弃置、``field`` (不给: 任一字段) 的取值来源记为 ``site`` (含带语言后缀的键, 含逗号分隔的多来源里任一项) 的影片 id."""
         clause = text(

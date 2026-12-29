@@ -311,6 +311,15 @@ async def _bare_host_images(repo: Repository, lineage: LineageStore, sources: So
     return {metadata_id async for metadata_id, urls in repo.iter_image_urls() if any(map(is_bare_host, urls))}
 
 
+async def _coverless_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """封套与海报都空、来源快照里却有封面网址的片: 整部片只有竖图的, 补封面回合现在保留大竖图作海报."""
+    return {
+        metadata_id
+        for metadata_id, raw in await repo.coverless_raws()
+        if any(isinstance(snap, Mapping) and snap.get("thumb_urls") for snap in raw.values())
+    }
+
+
 async def _legacy_marked_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """有快照带没记理由的旧身份标记 (``identity.is_legacy_mark``) 的片."""
     return {
@@ -820,6 +829,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "stills-other-edition": _mixed_edition_stills,
     "cover-hd-first": _hd_cover_films,
     "cover-hd-first-download": _hd_cover_download_films,
+    "portrait-cover-rescue": _coverless_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,

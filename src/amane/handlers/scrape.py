@@ -1583,6 +1583,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         rematerialize=materialize,
                         record_sources=lambda c: self._record_sources(c, payload, variant),
                         known_missing=missing,  # (fork)
+                        first_posters=materialized.poster_urls,  # (fork)
                     )
                 )
                 source_hashes = {**source_hashes, **cover_round.hashes}

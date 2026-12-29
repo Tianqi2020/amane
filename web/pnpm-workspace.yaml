@@ -4,3 +4,6 @@ allowBuilds:
   core-js: false
   msw: true
 minimumReleaseAge: 1440
+# worktree 本地设置（tools\wt-deps.ps1 加的，skip-worktree，不提交）
+nodeLinker: hoisted
+packageImportMethod: copy
