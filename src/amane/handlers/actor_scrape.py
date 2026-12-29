@@ -372,7 +372,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             for field in ("solo_credits", "original_credits", "credited_names"):
                 if any(identity_key(str(name)) == key for name in page.get(field) or ()):
                     return True
-        return any(identity_key(film.name) == key for film in await self._repo.get_actor_name_credits(other.id))
+        return any(identity_key(film.name or "") == key for film in await self._repo.get_actor_name_credits(other.id))
 
     async def _has_profile_snapshot(self, actor_id: int) -> bool:
         """库里有 sougouwiki 以外的站点快照 (``is_actor_scraped``): 只有艺名核对快照的演员没按档案处理过, 在线补刮还要排他."""
