@@ -89,7 +89,7 @@ def lost_refs(detail: Mapping[str, Any], changed: Collection[str], sites: Mappin
 def lost_fields(detail: Mapping[str, Any], changed: Collection[str]) -> list[str]:
     """会改的字段 (``changed``) 里库里有值、算出来是空的; 差异明细 (``{字段: {stored, candidate}}``) 还含锁定字段, 采用不改, 不算.
 
-    (fork) 规则闸门明确拒绝造成的变空 (明细带 ``gate_rejected``)、和库里值来自旧快照而重新解析后来源不再给的 (``reparsed_out``) 不算,
+    (fork) 规则闸门明确拒绝造成的变空 (明细带 ``gate_rejected``)、和库里值来自旧快照而重新解析后来源不再给的 (``reparsed_out``)、库里值取自旧 NFO 现在撤下的 (``nfo_dropped``) 不算,
     但只在标题 / 片商 / 发行日 / 片长都不变时: 它们也要变的留给人审 (27ID-009)."""
     same_film = FILM_FIELDS.isdisjoint(changed)
     return sorted(
@@ -99,7 +99,7 @@ def lost_fields(detail: Mapping[str, Any], changed: Collection[str]) -> list[str
         and isinstance(diff, Mapping)
         and not _empty(diff.get("stored"))
         and _empty(diff.get("candidate"))
-        and not (same_film and (diff.get("gate_rejected") or diff.get("reparsed_out")))
+        and not (same_film and (diff.get("gate_rejected") or diff.get("reparsed_out") or diff.get("nfo_dropped")))
     )
 
 

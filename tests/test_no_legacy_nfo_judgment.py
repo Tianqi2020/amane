@@ -54,6 +54,9 @@ KEY_USERS: dict[str, str] = {
     "handlers/preferred_content_id.py": "排除: 数认过身份的网上来源时不算旧 NFO",
     "handlers/online_check.py": "被排除: 列能给某一项的站时不含旧 NFO",
     "handlers/source_gap_detail.py": "被排除: 列问过的站时不含旧 NFO",
+    "handlers/source_gap_classify.py": "排除: 取自旧 NFO 的简介仍按缺判, 旧 NFO 快照不算网上给过值 (清单 A-16 / A-17, 网上一给就换)",
+    "handlers/source_gaps.py": "排除: 旧 NFO 兜底的简介不算「找到了」",
+    "db/repos/source_gaps.py": "兜底: 挑出简介取自旧 NFO 的片, 好让网上来源照常补问 (不读旧 NFO 的值)",
     "handlers/legacy_nfo.py": "兜底: 网上没有值时取旧 NFO 的值 (fill_missing)",
     "handlers/scrape.py": "兜底 + 导入记录: 兜底入口与 local_nfo 快照的存取",
     "handlers/sources_backfill.py": "导入记录: 补存量的 local_nfo 快照",
@@ -107,6 +110,7 @@ KEY_USERS: dict[str, str] = {
     "reviews/rejudge/identity.py": "排除: 身份重审不看旧 NFO",
     "sources/pages_check.py": "排除: 来源页检查跳过旧 NFO",
     "utils/script_lang.py": "排除: 文字语种判断跳过旧 NFO 来源",
+    "handlers/rule_targets.py": "撤下: 只挑出库里取自旧 NFO 的标签 (清单 A-41), 重算时不再保持",
 }
 
 # 三、带旧 NFO 导入的任务标志 (legacy_nfo / read_nfo_files): 只是把「要不要读文件」传下去、记下来

@@ -43,7 +43,7 @@ from ..aggregate.cast_ruling import named_in, writing_key
 from ..aggregate.costar_gate import COMPLETE_CAST_SITES, weakly_supported
 from ..aggregate.edition_decision import evidence_snapshots, snapshot_kinds
 from ..aggregate.engine import ARCHIVE_RESCUE_SITES, EDITION_COVER_SITES
-from ..aggregate.identity import NO_POSITIVE_DIMENSION, is_legacy_mark
+from ..aggregate.identity import NO_POSITIVE_DIMENSION, build_views, disc_date_relaxed, is_legacy_mark
 from ..aggregate.latest_stage_name import may_have_newer_name, name_usage, overlapping_periods
 from ..aggregate.media_urls import is_bare_host
 from ..aggregate.series_gate import not_a_series_reason
@@ -75,6 +75,7 @@ from ..lineage.translation_link import made_from_voided_text
 from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
 from ..parsing.bio_template import figures_only  # (fork)
 from ..parsing.bio_text import not_intro_tagline
+from ..parsing.duration import MGS_RUNTIME_SITES
 from ..sources.reparse_actor import OLD_FILM_LIST_CAP
 from ..utils.dates import date_precision
 from ..utils.name_key import match_key
@@ -326,6 +327,11 @@ async def _edition_cover_films(repo: Repository, lineage: LineageStore, sources:
     }
 
 
+async def _nfo_sourced_tags(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """库里的标签取自旧 NFO 的片 (旧 NFO 的标签现在一概不用, 这些值要撤下)."""
+    return await repo.metadata_ids_sourced_from(str(SiteName.LOCAL_NFO), str(MetadataField.TAGS))
+
+
 async def _bare_host_images(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """图片字段里有只有图床根地址的网址的片."""
     return {metadata_id async for metadata_id, urls in repo.iter_image_urls() if any(map(is_bare_host, urls))}
@@ -406,6 +412,41 @@ async def _unmask_school_films(repo: Repository, lineage: LineageStore, sources:
 async def _single_source_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """(fork) 有单一来源待审的共演、或有人只凭单一来源加资料 / 作品表补进名单的片."""
     return await repo.single_source_judged_film_ids()
+
+
+async def _mgstage_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """有 MGSTAGE 页快照 (含网页存档) 的片: 只有它们可能是 MGSTAGE 版本."""
+    return {
+        metadata_id
+        async for metadata_id, _tags, raw in repo.iter_live_raws()
+        if any(key.split(":", 1)[0] in MGS_RUNTIME_SITES for key in raw)
+    }
+
+
+async def _disc_before_streaming_films(
+    repo: Repository, lineage: LineageStore, sources: SourcesStore | None
+) -> set[int]:
+    """快照里有「只有实体发售日的站」比「只有配信日的站」早 180 天以上的片: 只有它们的日期核对结论会变."""
+    found: set[int] = set()
+    async for metadata_id, _tags, raw in repo.iter_live_raws():
+        items: list[tuple[str, MediaMetadata | None]] = []
+        for key, snapshot in raw.items():
+            try:
+                items.append((key.split(":", 1)[0], MediaMetadata(**snapshot)))
+            except TypeError, ValueError:
+                continue
+        if disc_date_relaxed(build_views(items)):
+            found.add(metadata_id)
+    return found
+
+
+async def _catalog_dvd_missed(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """DMM 最近一次没搜到、系列清单里有它的 DVD 商品编号的片: 现在能按编号直接开详情页, 补抓会有结果."""
+    if sources is None:
+        raise RuntimeError("来源库未就绪, 规则重跑留到下次")  # 抛出 = 登记不记完成
+    listed = await repo.catalog_mono_numbers()
+    missed = {number.upper() for _, number in await sources.latest_missed("dmm")}
+    return await _films_numbered(repo, missed & listed)
 
 
 async def _noted_results(lineage: LineageStore, note: str) -> set[int]:
@@ -1180,6 +1221,10 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "page-entry-films": _page_entry_films,
     "cast-b23": _single_source_films,
     "series-title-a21": _shared_series_films,
+    "nfo-tags-unused": _nfo_sourced_tags,
+    "mgstage-version-a08": _mgstage_films,
+    "disc-before-streaming": _disc_before_streaming_films,
+    "dmm-catalog-dvd-cid": _catalog_dvd_missed,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,

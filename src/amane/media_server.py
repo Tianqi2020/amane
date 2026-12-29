@@ -204,6 +204,7 @@ class MediaServerClient:
             raise MediaServerError("media_server.url 未配置")
         self._base = config.url.rstrip("/")
         self._api_key = config.api_key or ""
+        self._playback_page_size = config.playback_page_size  # (fork)
         self._client = client or AsyncClient(
             timeout=Timeout(_TIMEOUT_S), verify=config.verify_tls, follow_redirects=True
         )
@@ -300,19 +301,60 @@ class MediaServerClient:
         """连通性与密钥检查 (状态页用): 取一次服务器信息; 连不上抛 ``MediaServerError``, 密钥被拒抛 ``MediaServerAuthError``."""
         await self._get_json("/System/Info", {})
 
+    # --- (fork) 播放记录 (只读, 只用 GET) ---
+
+    async def list_user_ids(self) -> list[str]:
+        """全部用户的 id."""
+        payload = await self._get_payload("/Users", {})
+        if not isinstance(payload, list):
+            raise MediaServerError("用户列表响应不是数组")
+        return [item["Id"] for item in payload if isinstance(item, dict) and isinstance(item.get("Id"), str)]
+
+    async def list_user_videos(self, user_id: str) -> list[dict[str, Any]]:
+        """这个用户看到的全部影片条目 (带路径与播放数据); 读不全抛 ``MediaServerError``."""
+        items: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        offset = 0
+        while True:
+            payload = await self._get_json(
+                f"/Users/{user_id}/Items",
+                {
+                    "Recursive": "true",
+                    "IncludeItemTypes": "Movie,Video",
+                    "Fields": "Path,UserData,UserDataPlayCount,UserDataLastPlayedDate",
+                    "StartIndex": offset,
+                    "Limit": self._playback_page_size,
+                },
+            )
+            page = payload.get("Items")
+            total = payload.get("TotalRecordCount")
+            if not isinstance(page, list) or not isinstance(total, int):
+                raise MediaServerError("影片条目响应缺少 Items / TotalRecordCount")
+            fresh = [i for i in page if isinstance(i, dict) and isinstance(i.get("Id"), str) and i["Id"] not in seen]
+            seen.update(i["Id"] for i in fresh)
+            items.extend(fresh)
+            offset += len(page)
+            if offset >= total:
+                return items
+            if not fresh:
+                raise MediaServerError("影片条目分页不完整")
+
     async def _get_json(self, path: str, params: Mapping[str, str | int]) -> dict[str, Any]:
+        payload = await self._get_payload(path, params)
+        if not isinstance(payload, dict):
+            raise MediaServerError("响应不是对象")
+        return payload
+
+    async def _get_payload(self, path: str, params: Mapping[str, str | int]) -> Any:
         try:
             response = await self._client.get(self._base + path, params=dict(params), headers=self._headers())
         except _TRANSPORT_ERRORS as exc:
             raise MediaServerError(f"连接失败: {exc} (检查 media_server.url)") from exc
         self._raise_for_status(response.status_code, response.text)
         try:
-            payload = response.json()
+            return response.json()
         except ValueError as exc:
             raise MediaServerError(f"响应不是 JSON (HTTP {response.status_code})") from exc
-        if not isinstance(payload, dict):
-            raise MediaServerError("响应不是对象")
-        return payload
 
     async def _post_json(self, path: str, payload: Mapping[str, object]) -> None:
         await self._post(path, json=dict(payload))

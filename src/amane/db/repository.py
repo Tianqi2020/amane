@@ -40,6 +40,7 @@ class Repository(
     repos.DuplicateReviewsRepoMixin,
     repos.FacetNamesRepoMixin,
     repos.FacetsRepoMixin,
+    repos.LockedPendingRepoMixin,  # (fork)
     repos.FeedsRepoMixin,
     repos.GenresRepoMixin,
     repos.GenreChangesRepoMixin,  # (fork)
@@ -56,6 +57,7 @@ class Repository(
     repos.ActorRetryRepoMixin,  # (fork)
     repos.ActorSiteBackfillRepoMixin,  # (fork)
     repos.JavlibrarySyncRepoMixin,  # (fork)
+    repos.JavlibraryDiffRepoMixin,  # (fork)
     repos.DownloadsRepoMixin,  # (fork)
     repos.ForumRepoMixin,  # (fork)
     repos.PerformerFlagsRepoMixin,  # (fork)

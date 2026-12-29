@@ -26,6 +26,8 @@ class Jav321Crawler(Crawler):
 
         详情地址是站内 content id, 不能由番号拼出. 站点的模糊检索会把相近番号重定向到别的详情页,
         因此必须按详情页的 品番 确认, 不能直接采用重定向结果.
+
+        (fork) 这一步不转浏览器 / 过盾: 浏览器渲染只支持 GET, 检索只有 POST 表单. 被质询时 ``post_html`` 按取页失败抛出 (可重试).
         """
         text = await self.client.post_html(
             f"{self.base_url}/search",

@@ -4,8 +4,10 @@ import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { SeriesCatalogItem } from "@/client/types.gen";
+import { CoverMosaic, MOSAIC_SIZE } from "@/components/media/cover-mosaic";
 import { SeriesCounts } from "@/components/series/series-counts";
 import { SERIES_COVER_RATIO, SeriesWorkCover } from "@/components/series/series-work-cover";
+import { useSeriesMosaic } from "@/hooks/use-series-mosaic";
 import { useFromHere } from "@/lib/origin";
 
 type SeriesTab = "overview" | "subscriptions" | "new";
@@ -46,16 +48,26 @@ function PosterLink({
 
 export function SeriesPosterGrid({ items, tab }: { items: SeriesCatalogItem[]; tab: SeriesTab }) {
   const { t } = useTranslation("seriesGaps");
+  const mosaic = useSeriesMosaic();
   return (
     <SimpleGrid cols={{ base: 1, xs: 2, sm: 3, lg: 4, xl: 5 }} spacing="md" verticalSpacing="md">
       {items.map((item) => {
         const name = item.series.map((s) => s.name).join(" / ") || item.name;
-        const [cover, ...alternates] = item.covers ?? [];
+        // 片库里有这个系列的影片时用最新发行的 (满 4 部可拼 2x2), 没有才用清单的代表作候选.
+        const latest = item.latest_covers ?? [];
+        // 代表作候选接在后面当备用图: 头一张加载失败时不至于只剩占位.
+        const candidates = item.covers ?? [];
+        const [cover, ...alternates] = latest.length > 0 ? [latest[0], ...candidates] : candidates;
+        const tiles = latest.flatMap((work) => work.library_cover_url ?? []);
         return (
           <Card key={item.id} withBorder padding="xs" radius="md">
             <Card.Section>
               <PosterLink item={item} tab={tab}>
-                {cover ? (
+                {mosaic && tiles.length >= MOSAIC_SIZE ? (
+                  <AspectRatio ratio={SERIES_COVER_RATIO}>
+                    <CoverMosaic urls={tiles} label={name} />
+                  </AspectRatio>
+                ) : cover ? (
                   <SeriesWorkCover work={cover} alternates={alternates} readOnly />
                 ) : (
                   <AspectRatio ratio={SERIES_COVER_RATIO}>

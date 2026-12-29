@@ -24,6 +24,8 @@ from amane.media.cover_orient import (
     placeholder_urls,
     poster_crop_origin,
 )
+from amane.media.pipeline import _hd_candidates_first
+from amane.media.placeholders import size_policy_from_config
 from amane.net.http import WebClient
 from amane.parsing import ContentType
 
@@ -334,6 +336,23 @@ async def test_known_placeholder_leaves_cover_with_portraits(resource_store: Res
 
 
 @pytest.mark.asyncio
+async def test_pipeline_rejected_candidate_does_not_fill_empty_cover(
+    resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """补查重刮时库里快照带着 javdb 封面: 下到发现带水印而不采用, 不能因为取不到尺寸就顶进空出来的封套."""
+    stamped = "https://c0.jdbstatic.com/covers/ab/abcde.jpg"
+    monkeypatch.setattr("amane.media.resource_store.carries_stamp", lambda _path: (True, 0.9))
+    sizes = {"https://s/dmm.jpg": BIG, "https://s/bus.jpg": PORTRAIT, stamped: JACKET}
+    for _ in range(2):  # 第二次沿用拒收记录, 不再下载
+        out = await _materialize(resource_store, tmp_path, [], list(sizes), sizes)
+        assert out.thumb_urls == []
+        assert out.cover_missing
+        assert out.poster_urls == ["https://s/dmm.jpg"]
+    assert resource_store.not_adopted(stamped)
+    assert not resource_store.not_adopted("https://s/never.jpg")
+
+
+@pytest.mark.asyncio
 async def test_pipeline_uses_landscape_behind_portrait(resource_store: ResourceStore, tmp_path: Path) -> None:
     sizes = {"https://s/p.jpg": BIG, "https://s/w.jpg": (840, 472)}
     out = await _materialize(resource_store, tmp_path, ["https://s/p.jpg"], list(sizes), sizes)
@@ -473,6 +492,25 @@ def test_hd_first_never_swaps_in_a_smaller_image() -> None:
     assert hd_first([other, pics, aws], {**sizes, other: (2184, 1468)}) == [aws, other, pics]
     # 首张本来就不提前 (降级 / 带水印) 时不拿它当现用图
     assert hd_first([other, pics, aws], sizes, excluded={other}) == [aws, other, pics]
+
+
+@pytest.mark.parametrize("excluded", [True, False])
+@pytest.mark.asyncio
+async def test_hd_pass_does_not_fetch_an_excluded_first_cover(resource_store: ResourceStore, excluded: bool) -> None:
+    first = "https://img.example.test/a.jpg"
+    urls = [first, f"{_PICS}/abc00001pl.jpg", f"{_AWS}/abc00001pl.jpg"]
+    client = FakeClient({first: JACKET, urls[1]: JACKET, urls[2]: HD_J})
+
+    await _hd_candidates_first(
+        urls,
+        resource_store,
+        cast("WebClient", client),
+        kind="cover",
+        size_policy=size_policy_from_config(HotSettings().scraping),
+        excluded={first} if excluded else set(),
+    )
+
+    assert set(client.downloaded) == set(urls[1:] if excluded else urls)
 
 
 @pytest.mark.asyncio

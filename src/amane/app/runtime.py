@@ -139,6 +139,7 @@ from ..semantic import SemanticService
 from ..sources import RawPageStore, SourcesStore
 from ..sources.purge import SourcesPurger
 from .alerts import AlertBoard, corner_pending_listener, refresh_dependency_alerts
+from .data_usage_last import LastResources  # (fork)
 from .task_log_usage import TaskLogUsageCache  # (fork)
 
 if TYPE_CHECKING:
@@ -345,6 +346,7 @@ def build_network_stack(
         plugin_manager=plugin_manager,
         plugin_configs=hot.plugins,
         nfo_tag_rules=[hot.nfo.tags, NfoConfig().tags],
+        catalog_mono_cids=(lambda n: repo.catalog_mono_content_ids(n)) if repo is not None else None,  # (fork)
         minnano_reuse=(  # (fork)
             MinnanoReuse(repo, days=hot.scraping.minnano_film_page_reuse_days)
             if repo is not None and hot.scraping.minnano_film_page_reuse_days > 0
@@ -585,6 +587,8 @@ class AppRuntime:
     inventory_store: InventoryStore = field(default_factory=InventoryStore)
     data_usage_scans: dict[tuple[bool, DataUsagePart | None], SharedScan] = field(default_factory=dict, repr=False)
     """(fork) 数据管理页进行中的扫描, 键是 ``(include_libraries, part)`` (``app/data_usage/scan.py::shared_data_usage``)."""
+    data_usage_last: LastResources = field(default_factory=LastResources, repr=False)
+    """(fork) 数据占用页资源那一块的上一次结果."""
     task_log_usage: TaskLogUsageCache = field(default_factory=TaskLogUsageCache, repr=False)
     """(fork) 数据管理页记住的已结束任务日志大小."""
     legacy_cleanup_store: LegacyCleanupStore = field(default_factory=LegacyCleanupStore)

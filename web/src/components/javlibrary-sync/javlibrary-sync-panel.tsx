@@ -2,6 +2,7 @@ import { Alert, Center, Loader, Stack, Text } from "@mantine/core";
 import { IconAlertCircle } from "@tabler/icons-react";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import { DiffSection } from "@/components/javlibrary-sync/diff-section";
 import { JavlibrarySyncCard } from "@/components/javlibrary-sync/javlibrary-sync-card";
 import { resolveSchema } from "@/components/schema-form/schema";
 import { SchemaForm } from "@/components/schema-form/schema-form";
@@ -13,7 +14,7 @@ import { extractErrorMessage, extractFieldErrors } from "@/lib/api-error";
 export const JAVLIBRARY_SYNC_PAGE_ID = "javlibrary_sync";
 
 /**
- * 「下载」页「JavLibrary 同步」分页的内容: 顶部面板 (总开关、删掉的片、立即同步、状态),
+ * 「下载」页「JavLibrary 同步」分页的内容: 顶部面板 (总开关、立即同步、状态) 与差异列表,
  * 下面是 `javlibrary_sync` 这一节的设置字段.
  * 字段块直接取设置页登记表 (settings-layout) 解析出的同一页, 用同一个 SchemaForm 与保存接口,
  * 所以字段、说明文字与「高级」分组和以前在设置页里完全一样; 只是不再占设置页的位置.
@@ -49,6 +50,7 @@ export function JavlibrarySyncPanel() {
         {t("sections.javlibrary_sync")}
       </Text>
       <JavlibrarySyncCard />
+      <DiffSection />
       {(schemaLoading || valuesLoading) && (
         <Center py="md">
           <Loader size="sm" />

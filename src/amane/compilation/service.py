@@ -57,6 +57,8 @@ class RecomputeStats:
     kinds: dict[str, int]
     links: int
     tags_changed: int
+    locked_skipped: int = 0
+    """(fork) 标签被用户锁挡下没改的影片数."""
 
 
 def compilation_tag(film: CompilationFilm) -> str | None:
@@ -92,13 +94,14 @@ async def recompute(
 ) -> RecomputeStats:
     """判定期间用户又改了收录关系就按新的再算一遍, 不让整批替换盖掉刚做的修改."""
     changed: set[int] = set()
+    locked: set[int] = set()  # (fork)
     while True:
         edits = await repo.compilation_edits()
         judgment = await asyncio.to_thread(judge, library.films, works, edits, sounds, unchecked)
         before = {film.metadata_id: film for film in await repo.all_movie_compilations()}
         after = {film.metadata_id: film for film in judgment.films}
         # 标签先于结果写入: 中断后重跑仍能由旧结果知道「合集」是不是之前加的
-        applied = await _write_tags(repo, library, before, after)
+        applied = await _write_tags(repo, library, before, after, locked)
         await repo.replace_compilations(judgment)
         for change in applied:
             changed.add(change.metadata_id)
@@ -110,6 +113,7 @@ async def recompute(
         kinds=dict(Counter(film.kind.value for film in judgment.films)),
         links=len(judgment.links),
         tags_changed=len(changed),
+        locked_skipped=len(locked),
     )
 
 
@@ -124,7 +128,11 @@ async def edit_link(repo: Repository, metadata_id: int, source: str, keep: bool 
 
 
 async def _write_tags(
-    repo: Repository, library: Library, before: Mapping[int, CompilationFilm], after: Mapping[int, CompilationFilm]
+    repo: Repository,
+    library: Library,
+    before: Mapping[int, CompilationFilm],
+    after: Mapping[int, CompilationFilm],
+    locked: set[int] | None = None,
 ) -> list[MetadataFacetChange]:
     changes: list[MetadataFacetChange] = []
     for film in library.films:
@@ -132,7 +140,7 @@ async def _write_tags(
         tags = _new_tags(film, current.tags, before.get(film.id), after.get(film.id))
         if tags != current.tags and not current.locked:
             changes.append(MetadataFacetChange(metadata_id=film.id, before=list(tags), after=list(current.tags)))
-    return await repo.set_film_tags(changes, source=TaskType.COMPILATION_SYNC.value)
+    return await repo.set_film_tags(changes, source=TaskType.COMPILATION_SYNC.value, skipped=locked)
 
 
 def _new_tags(

@@ -12,6 +12,7 @@ from amane.api import middleware
 from amane.api.routes import API_PREFIX
 from amane.db.repository import Repository
 from tests.api.test_auth import TOKEN, make_token_app
+from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
 _UI = {"Origin": "http://test"}
 _APPROVAL = "go ahead and add it"
@@ -104,6 +105,8 @@ async def test_callbacks_and_read_only_tools_are_not_logged(client: AsyncClient)
 async def test_a_raising_request_does_not_wait_for_a_stuck_log_write(
     app: FastAPI, client: AsyncClient, repo: Repository, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # 应用的第一个写请求要现建全部路由 (本机约 1 秒, CI 带覆盖率并行时更久), 先发掉, 不算进下面的时限
+    assert (await client.post("tasks/worker/resume")).status_code == 200
     release = asyncio.Event()
 
     async def stuck(_row: object) -> None:
@@ -117,6 +120,7 @@ async def test_a_raising_request_does_not_wait_for_a_stuck_log_write(
     monkeypatch.setattr(middleware, "_FAILED_LOG_WAIT", 0.05)
     transport = ASGITransport(app=app, raise_app_exceptions=False)
     async with AsyncClient(transport=transport, base_url=f"http://test{API_PREFIX}/", headers=_UI) as quiet:
-        resp = await asyncio.wait_for(quiet.post("tasks/worker/pause"), timeout=5)
+        # ``release`` 之前写库永远写不完, 能返回就说明没等它; 时限只防挂死
+        resp = await asyncio.wait_for(quiet.post("tasks/worker/pause"), timeout=LOAD_TOLERANT_TIMEOUT)
     release.set()
     assert resp.status_code == 500

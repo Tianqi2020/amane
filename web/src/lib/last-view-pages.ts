@@ -31,6 +31,7 @@ export const REMEMBERED_PAGES: Readonly<Record<string, PageRule>> = {
       series_order: "sort",
       tab: "tab",
       favorite: "filter",
+      wanted: "filter",
       actor_id: "filter",
       director_id: "filter",
       tag_id: "filter",

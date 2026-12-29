@@ -50,6 +50,25 @@ describe("暂时找不到", () => {
     expect(screen.getByText("sourceGaps.state.partial")).toBeTruthy();
   });
 
+  it("这里没有要再试的时 (上限 0) 不显示已再试次数", async () => {
+    await mount(<SourceGapPanel metadataId={1} />, {
+      items: [
+        {
+          item: "trailer",
+          state: "failed",
+          max_auto_retries: 0,
+          auto_retries: 0,
+          unasked: [],
+          resources: [],
+          sites: [],
+          urls: [],
+        },
+      ],
+    });
+    expect(await screen.findByText("sourceGaps.state.failed")).toBeTruthy();
+    expect(screen.queryByText(/sourceGaps\.retries/)).toBeNull();
+  });
+
   it("完整度全是「有」时不请求逐项记录", async () => {
     let requests = 0;
     await mount(

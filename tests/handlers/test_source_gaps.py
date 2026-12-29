@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 import pytest_asyncio
@@ -14,7 +14,7 @@ from amane.config.manager import CompletenessConfig
 from amane.db.completeness import CompletenessState, evaluate
 from amane.db.models import TaskStatus
 from amane.enums import CompletenessItem, TaskType
-from amane.handlers import backfill_run
+from amane.handlers import backfill_run, source_gaps
 from amane.handlers.source_gap_classify import (
     FAILED,
     NOSOURCE,
@@ -23,12 +23,15 @@ from amane.handlers.source_gap_classify import (
     FilmFacts,
     ItemGap,
     SiteResult,
+    UrlResult,
     classify,
 )
 from amane.handlers.source_gaps import (
     MAX_TIMER_RETRIES,
-    _failed_targets,
     _merge_row,
+    address_held_until,
+    failed_due_at,
+    failed_targets,
     queue_source_gap_retries,
     retry_all,
     scan_source_gaps,
@@ -151,6 +154,34 @@ async def test_classify_states(repo: Repository, store: SourcesStore) -> None:
         attempts=[FetchAttempt(key="javbus", outcome="error", fetched_at=_NOW, reason="network")],
     )
     assert await judge() in (NOSOURCE, FAILED)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("number", "runtime", "listed"),
+    [
+        ("ABC-123", 120, True),  # MGS 前缀的番号, 文件片长与已取到的片长对不上
+        ("ABC-123", 61, False),  # 对得上: 引擎不请存档站
+        ("VDD-001", 120, False),  # 不归 MGS
+    ],
+)
+async def test_archive_of_mgs_is_listed_only_when_the_engine_would_ask_it(
+    repo: Repository, store: SourcesStore, number: str, runtime: int, listed: bool
+) -> None:
+    """(Q295) 点了名但引擎一定跳过的 ``wayback_mgstage`` 不列为候选."""
+    meta = await _film(repo, number, raw={"dmm": {"title": "t", "runtime": runtime}})
+    assert meta.id is not None
+    for media in await repo.get_media_by_metadata_id(meta.id):
+        assert media.id is not None
+        await repo.update_media_file(media.id, duration=3600.0)
+    hot = _hot(
+        ("dmm",),
+        required=(CompletenessItem.PLOT,),
+        rescue_routes={ContentType.CENSORED: ["wayback_mgstage"]},
+    )
+    summary = await scan_source_gaps(repo, hot, store=store, ids=[meta.id], now=_NOW, dry_run=True)
+    sites = {s.site for s in summary.films[meta.id].gaps[CompletenessItem.PLOT].sites}
+    assert ("wayback_mgstage" in sites) is listed
 
 
 @pytest.mark.asyncio
@@ -318,6 +349,90 @@ async def test_challenged_site_is_not_counted(repo: Repository, store: SourcesSt
     assert row is not None and (row.failed_retries, row.last_retry_at) == (0, None)
 
 
+def _waiting_row() -> Any:
+    from amane.db.source_gap_models import SourceGap
+
+    return SourceGap(metadata_id=1, item=str(_ACTORS), state="waiting", classified_at=_NOW)
+
+
+class _History:
+    def __init__(self, histories: dict[str, list[dict[str, Any]]]) -> None:
+        self._histories = histories
+
+    async def resource_fetch_history(self, url: str) -> list[dict[str, Any]]:
+        return self._histories.get(url, [])
+
+
+def _unreachable(at: datetime) -> dict[str, Any]:
+    return {
+        "outcome": "http_error",
+        "http_status": None,
+        "detail": {"download": "failed"},
+        "fetched_at": at.isoformat(),
+    }
+
+
+@pytest.mark.asyncio
+async def test_address_hold_delays_a_download_only_retry() -> None:
+    urls = ["https://a.test/1.jpg", "https://a.test/2.jpg"]
+    gap = ItemGap(CompletenessItem.THUMB, FAILED, urls=[UrlResult(u, "transient", "error", at=_NOW) for u in urls])
+    # 连不上 7 天内反复过几轮的地址, 放行时刻晚于 1 小时这一档
+    long_wait = [_unreachable(_NOW - timedelta(days=n)) for n in (30, 20, 10, 0)]
+    held = await address_held_until(cast("SourcesStore", _History(dict.fromkeys(urls, long_wait))), gap, _NOW)
+    assert held is not None and held > _NOW + timedelta(hours=1)
+    assert failed_due_at(_waiting_row(), gap, held=held) == held
+    # 有一个地址现在就能取: 不推迟
+    one_free = cast("SourcesStore", _History({urls[0]: long_wait}))
+    assert await address_held_until(one_free, gap, _NOW) is None
+    assert failed_due_at(_waiting_row(), gap) == _NOW + timedelta(hours=1)
+    # 预告片不走图片的再试间隔
+    trailer = ItemGap(CompletenessItem.TRAILER, FAILED, urls=gap.urls)
+    assert (
+        await address_held_until(cast("SourcesStore", _History(dict.fromkeys(urls, long_wait))), trailer, _NOW) is None
+    )
+
+
+def test_due_time_only_counts_what_is_retried_here() -> None:
+    gap = ItemGap(
+        _ACTORS,
+        FAILED,
+        sites=[SiteResult("dmm", "failed", _NOW), SiteResult("javdb", "failed", _NOW + _DAY)],
+        considered=[["dmm", ""], ["javdb", ""]],
+    )
+    hour = timedelta(hours=1)
+    assert failed_due_at(_waiting_row(), gap, rescue={"javdb"}) == _NOW + hour
+    assert failed_due_at(_waiting_row(), gap) == _NOW + _DAY + hour
+    assert failed_due_at(_waiting_row(), gap, rescue={"dmm", "javdb"}) is None
+
+
+@pytest.mark.parametrize(
+    ("row_keys", "image_limit", "queued"),
+    [({"dmm"}, 20, 0), (set(), 20, 1), (set(), 0, 0)],
+    ids=["nothing_to_record", "download_only_row", "image_limit"],
+)
+@pytest.mark.asyncio
+async def test_no_download_task_while_the_sites_are_paused(
+    repo: Repository,
+    store: SourcesStore,
+    monkeypatch: pytest.MonkeyPatch,
+    row_keys: set[str],
+    image_limit: int,
+    queued: int,
+) -> None:
+    await _film(repo, raw={"javbus": {"title": "t", "actors": []}})
+    await _failed(store, "dmm", _NOW)
+    monkeypatch.setattr(source_gaps.SiteAllowance, "take", lambda self, site: False)
+    monkeypatch.setattr(
+        source_gaps,
+        "_plan_retry",
+        lambda film, now, asked: source_gaps.RetryPlan(
+            "timer", sites={"dmm"}, rows={str(_ACTORS): set(row_keys)}, redownload=True
+        ),
+    )
+
+    assert await queue_source_gap_retries(repo, _hot(), now=_NOW, image_limit=image_limit) == queued
+
+
 def test_dead_address_counts_as_no_source() -> None:
     from amane.db.models import Metadata
 
@@ -344,4 +459,66 @@ def test_temporary_failure_targets() -> None:
         considered=[["dmm", ""], ["javdb", ""], ["javbus", ""]],
     )
     # 有兜底失败记录的站归兜底补抓; 地址下载暂时失败的只重下, 不重问站
-    assert _failed_targets(gap, {"javdb"}) == ({"dmm"}, True)
+    assert failed_targets(gap, {"javdb"}) == ({"dmm"}, True)
+
+
+_PLOT = CompletenessItem.PLOT
+
+
+async def _nfo_plot_film(repo: Repository, number: str = "ABC-123") -> Metadata:
+    return await _film(
+        repo, number, plot="旧简介", field_sources={"plot": "local_nfo"}, raw={"local_nfo": {"plot": "旧简介"}}
+    )
+
+
+@pytest.mark.asyncio
+async def test_plot_from_legacy_nfo_is_asked_online(repo: Repository, store: SourcesStore) -> None:
+    meta = await _nfo_plot_film(repo)
+    await _film(repo, "ABC-124", plot="网上简介", field_sources={"plot": "dmm"})
+    assert meta.id is not None
+    hot = _hot(required=(_PLOT,))
+    assert await queue_source_gap_retries(repo, hot, now=_NOW) == 1
+    (task,) = await _tasks(repo)
+    assert task["number"] == "ABC-123" and task["only_sites"] == ["dmm"] and task["no_organize"] is True
+    row = await _row(repo, meta, _PLOT)
+    assert row is not None and row.state == PARTIAL and row.last_retry_cause == "new_source"
+    # 完整度口径不变: 旧 NFO 兜底的简介照旧算「有」
+    assert evaluate(meta)[_PLOT] is CompletenessState.PRESENT
+    assert meta.id not in await repo.list_metadata_ids(missing_items=[_PLOT])
+    await repo.fail_queued_tasks(error="结束")
+    # 答复了「没有」且还在有效期内: 不再问
+    await _answered(store, "dmm", at=_NOW)
+    assert await queue_source_gap_retries(repo, hot, now=_NOW + _DAY) == 0
+    row = await _row(repo, meta, _PLOT)
+    assert row is not None and row.state == NOSOURCE
+
+
+@pytest.mark.asyncio
+async def test_plot_from_legacy_nfo_respects_a_valid_miss(repo: Repository, store: SourcesStore) -> None:
+    await _nfo_plot_film(repo)
+    await _answered(store, "dmm")
+    assert await queue_source_gap_retries(repo, _hot(required=(_PLOT,)), now=_NOW) == 0
+    assert await _tasks(repo) == []
+
+
+@pytest.mark.asyncio
+async def test_plot_from_legacy_nfo_voided_miss_is_asked_again(repo: Repository, store: SourcesStore) -> None:
+    await _nfo_plot_film(repo)
+    await _answered(store, "dmm", at=datetime(2026, 12, 1, tzinfo=UTC))
+    assert await queue_source_gap_retries(repo, _hot(required=(_PLOT,)), now=_NOW) == 1
+
+
+@pytest.mark.asyncio
+async def test_online_plot_closes_the_legacy_nfo_row(repo: Repository, store: SourcesStore) -> None:
+    meta = await _nfo_plot_film(repo)
+    hot = _hot(required=(_PLOT,))
+    await scan_source_gaps(repo, hot, store=store, now=_NOW)
+    await repo.upsert_metadata(
+        number="ABC-123",
+        plot="网上简介",
+        field_sources={"plot": "dmm"},
+        raw={"local_nfo": {"plot": "旧简介"}, "dmm": {"plot": "网上简介"}},
+    )
+    await scan_source_gaps(repo, hot, store=store, now=_NOW + _DAY)
+    row = await _row(repo, meta, _PLOT)
+    assert row is not None and row.state == "found" and row.resolved_by == "dmm"

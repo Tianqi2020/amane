@@ -87,6 +87,7 @@ import { metaListDefaults } from "@/lib/nav-defaults";
 import { toneColor } from "@/lib/ui-colors";
 import { useUIStore } from "@/stores/ui";
 import { FavoriteToggle } from "@/components/library-shelf/favorite-toggle"; // (fork)
+import { WantedToggle } from "@/components/library-shelf/wanted-toggle"; // (fork)
 import { LibrarySeriesPage } from "@/components/library-shelf/library-series-page"; // (fork)
 import { LibraryTabs } from "@/components/library-shelf/library-tabs"; // (fork)
 import classes from "./meta.module.css";
@@ -233,6 +234,7 @@ function MetaIndexPage() {
     compilation_level: compilation.level ?? undefined, // (fork)
     plot_translation: plotTranslation ?? undefined,
     favorite: search.favorite, // (fork) 收藏按钮
+    wanted: search.wanted, // (fork) 想要按钮
     ...filters,
     match_any: search.match_any,
     ...(search.saved_query_id != null ? { saved_query_id: search.saved_query_id } : {}),
@@ -576,6 +578,14 @@ function MetaIndexPage() {
             onChange={(next) =>
               void navigate({
                 search: (prev) => ({ ...prev, favorite: next ? true : undefined, page: 1 }),
+              })
+            }
+          />
+          <WantedToggle
+            active={search.wanted === true}
+            onChange={(next) =>
+              void navigate({
+                search: (prev) => ({ ...prev, wanted: next ? true : undefined, page: 1 }),
               })
             }
           />

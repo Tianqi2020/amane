@@ -52,6 +52,7 @@ import { getMetadataSchema } from "@/client/sdk.gen";
 import type { MetadataField, MetadataResponse } from "@/client/types.gen";
 import { FacetBadge } from "@/components/media/facet-badge";
 import { FavoriteStarButton } from "@/components/media/favorite-star";
+import { WantedButton } from "@/components/media/wanted-button"; // (fork)
 import { LockChip, LockToggle, type LockProps } from "@/components/media/field-lock";
 import { UserTagActions } from "@/components/media/user-tag-add";
 import { UserRatingInput } from "@/components/media/user-rating-input";
@@ -655,6 +656,7 @@ function TitleDetailPage() {
                 })
               }
             />
+            <WantedButton item={item} />
           </Group>
         }
         actions={

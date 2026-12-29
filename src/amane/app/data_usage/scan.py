@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from ...media.resource_store import ResourceRef
+    from ..data_usage_last import LastResources
     from ..runtime import AppRuntime
     from ..task_log_usage import TaskLogUsageCache
 
@@ -298,8 +299,24 @@ async def shared_data_usage(
                 del scans[wanted]
 
 
+def previous_resources(runtime: AppRuntime) -> DataUsageResponse | None:
+    """(fork) 上一次的资源那一块, 带统计时间; 数是旧的, 条目一律不可清. 还没统计过时为 ``None``."""
+    last = runtime.data_usage_last.response
+    if last is None:
+        return None
+    return last.model_copy(
+        update={
+            "items": [item.model_copy(update={"clearable": False}) for item in last.items],
+            "running_tasks": runtime.running_task_count,
+        }
+    )
+
+
 def forget_scans(runtime: AppRuntime) -> None:
-    """(fork) 清除动过数据: 之后来的请求不再接清除之前开始的扫描 (在等的请求照常拿到结果)."""
+    """(fork) 清除动过数据: 之后来的请求不再接清除之前开始的扫描 (在等的请求照常拿到结果), 上一次的结果也不再给."""
+    last: LastResources | None = getattr(runtime, "data_usage_last", None)
+    if last is not None:
+        last.forget()
     scans: dict[tuple[bool, DataUsagePart | None], SharedScan] | None = getattr(runtime, "data_usage_scans", None)
     if scans:
         scans.clear()
@@ -342,6 +359,8 @@ async def scan_data_usage(
     part: DataUsagePart | None = None,
     library_timeout: float = LIBRARY_SCAN_TIMEOUT,
 ) -> DataUsageResponse:
+    last = runtime.data_usage_last
+    generation = last.generation
     cold = runtime.config.cold
     data_dir = cold.data_dir
     log_dir = cold.log_dir
@@ -410,10 +429,13 @@ async def scan_data_usage(
         for lib_items, where in scanned:
             items.extend(lib_items)
             locations.append(where)
-    return DataUsageResponse(
+    response = DataUsageResponse(
         items=items,
         locations=locations,
         libraries_included=include_libraries,
         running_tasks=runtime.running_task_count,
         item_order=small.order if part is DataUsagePart.SMALL else None,
     )
+    if part is DataUsagePart.RESOURCES and last.generation == generation:
+        last.response = response.model_copy(update={"measured_at": datetime.now(UTC)})
+    return response

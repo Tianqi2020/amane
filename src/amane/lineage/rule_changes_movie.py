@@ -46,7 +46,7 @@ _HANDLERS_OTHER = (
     r"discard\w*|delete|duplicates|scan_duplicates|scan_invalid|duration_review|file|file_marks\w*|forum_search|javlibrary_\w+|legacy_cleanup|"
     r"name_localize|nfo_field_sync|nfo_follow|series_classify|series_mask_naming|series_official_names|series_overlap|nfo_rating|nfo_tag_repair|outputs_\w+|performer_flag_sync|compilation_sync|poster_upscale|upscale|semantic|test_mode|"
     r"unresolved|untouched_context|video_info_backfill|sources_backfill|sources_pages_check|rule_rerun|recompute_pool|review_\w+|"
-    r"cooldown_retry|budget_retry|rescue_\w+|lineage_backfill|source_gap\w*|javdb_preview|archive_gap|birthday_placeholders|organize_\w+|multi_version|op_recovery"
+    r"cooldown_retry|budget_retry|retry_steps|rescue_\w+|lineage_backfill|source_gap\w*|javdb_preview|archive_gap|birthday_placeholders|organize_\w+|multi_version|op_recovery"
 )
 MOVIE_RULE_EXCLUDES: tuple[str, ...] = (
     r"_series\.py$",
@@ -168,6 +168,10 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("links-restore", "2026-12-27T10:00:00Z", "", "来源链接: 联网刮削把只在来源库有快照的站给的链接与站内编号删掉了的, 补回来"),
     ("cast-b23", "2026-12-27T21:30:00Z", "", "出演名单: 只有一个来源给的人没有冲突就采用 (没有官方名单时, 演员库里查不到也算); 与名单里某人可能是同一人的另行待审; 资料站作品表最早日期晚于本片的不算本片证据"),
     ("series-title-a21", "2026-12-27T22:00:00Z", "", "系列: 单字母系列名进待审; 第三方给的片名样系列名库里没有第二部时抓 javdb 系列页取证; 库里另一部片 (同片商 / 厂牌 / 番号前缀) 也在用就采用; 另一部片的片名带演员名等各不相同的, 不再当整句片名挡下 (清单 A-21)"),
+    ("nfo-tags-unused", "2026-12-27T22:00:00Z", "", "旧 NFO 的标签一概不用 (清单 A-41), 含生成型标签和拼坏的 X·4P 拆出来的: 网上没有标签就留空, 库里取自旧 NFO 的标签撤下"),
+    ("mgstage-version-a08", "2026-12-27T22:00:00Z", "", "MGSTAGE 版本 (文件时长只贴合 MGSTAGE 商品): 片名与导演先看 MGSTAGE、再片商官网, 发售日看 DMM / MGSTAGE (清单 A-08)"),
+    ("disc-before-streaming", "2026-12-29T01:30:00Z", "", "身份核对: 只有实体发售日的站比只有配信日的站早时, 日期记中性 (VDD-002 的 DVD 页不再被整份排除)"),
+    ("dmm-catalog-dvd-cid", "2026-12-29T01:30:00Z", "", "DMM 检索查不到时按系列清单给的 DVD 商品编号直接开详情页"),
 )
 # fmt: on
 
@@ -203,9 +207,10 @@ MOVIE_RULES_REFETCH: dict[str, tuple[str, ...]] = {
     "weak-cast": ("sougouwiki_film", "avbase", "avwiki", "minnano_film", "avwiki_perfect"),
     "series-title-a21": ("javdb",),
     "costar-own-rows": ("sougouwiki_film", "avbase", "avwiki", "minnano_film", "avwiki_perfect"),
+    "dmm-catalog-dvd-cid": ("dmm",),
 }
 """影片登记 -> 重算与采用做完后联网补取一次的来源 (``handlers/facet_rule_rerun.py``): 默认只给因「没取到它的名单」进了共演待审的片各排一次,
-存档站只给取到过网页却记成「没有」的片排; 列在 ``MOVIE_RULES_REFETCH_DATED`` 里的按日期挑."""
+存档站只给取到过网页却记成「没有」的片排; 列在 ``MOVIE_RULES_REFETCH_DATED`` 里的按日期挑, 列在 ``MOVIE_RULES_REFETCH_TARGETED`` 里的只取 ``handlers/rule_targets.py`` 挑中的片."""
 
 MOVIE_RULES_REFETCH_DATED: frozenset[str] = frozenset({"PR425-nagae-rental"})
 """补取对象是实体发售日取自该站快照的片 (解析改了发售日口径、旧快照没存原文时用)."""
@@ -216,6 +221,9 @@ MOVIE_RULES_REFETCH_SERIES: frozenset[str] = frozenset({"series-title-a21"})
 
 MOVIE_RULES_REFETCH_WEAK: frozenset[str] = frozenset({"weak-cast"})
 """补取对象是名单支持不足、还没问过完整演员表来源的片 (``aggregate/costar_gate.weakly_supported``); 不强制重取, 两站一致就停."""
+
+MOVIE_RULES_REFETCH_TARGETED: frozenset[str] = frozenset({"dmm-catalog-dvd-cid"})
+"""(fork) 补取对象就是 ``handlers/rule_targets.py`` 为这条登记挑中的片 (``RuleChange.refetch_targeted``)."""
 
 MOVIE_RULES_REFETCH_PENDING: frozenset[str] = frozenset({"costar-own-rows"})
 """(fork) ``MOVIE_RULES_REFETCH`` 里对象按「有待审共演、完整演员表来源没问全」挑的 (``RuleChange.refetch_pending``)."""
@@ -255,6 +263,10 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "page-entry-films",
         "cast-b23",
         "series-title-a21",
+        "nfo-tags-unused",
+        "mgstage-version-a08",
+        "disc-before-streaming",
+        "dmm-catalog-dvd-cid",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.

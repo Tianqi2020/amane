@@ -12,7 +12,9 @@ import pytest_asyncio
 from sqlmodel import col, select
 
 from amane.config import HotSettings
+from amane.db.locked_skip_models import FacetLockedSkip
 from amane.db.models import FacetKind, FacetRuleChange, Task, TaskStatus, TaskType
+from amane.enums import MetadataField
 from amane.handlers import FacetNamesSyncHandler, FacetNamesSyncPayload
 from amane.lineage import runtime as lineage_runtime
 from amane.lineage.store import LineageStore
@@ -333,3 +335,47 @@ async def test_revert_rules_puts_a_changed_rule_back_and_leaves_rules_changed_si
 
     assert (deleted, restored, recreated, untouched) == ([], ["x"], [], ["y"])
     assert await _rules(repo, FacetKind.STUDIO) == {"x": ("A", "r18dev"), "y": ("C", "r18dev")}
+
+
+async def test_locked_films_are_counted_apart_and_can_be_forced_back(
+    repo: Repository, tmp_path: Path, lineage: LineageStore
+) -> None:
+    """(fork, A-18) 同步之后用户锁住片商的片: 撤回不改它, 单独计数, 记进「锁住未改」."""
+    handler, _ = await _setup(repo, tmp_path)
+    sync_id, _result, ok, _err = await _task(repo, handler)
+    assert ok
+    film = await repo.get_metadata_by_number("MAX-2")
+    assert film is not None and film.id is not None
+    await repo.set_metadata_locks(film.id, [MetadataField.STUDIO])
+
+    _id, done, ok, error = await _task(repo, handler, revert_task_id=sync_id)
+
+    assert ok, error
+    assert done.revert is not None
+    studio = done.revert.studio
+    assert (studio.films_restored, studio.films_locked, studio.films_changed_since) == (3, 1, 0)
+    assert [item.number for item in studio.locked_items] == ["MAX-2"]
+    [(number, change)] = await repo.list_locked_pending(FacetKind.STUDIO)
+    assert (number, change.before, change.after) == ("MAX-2", ["Max A"], ["マックスエー"])
+
+
+async def test_failed_backup_leaves_no_locked_record(
+    repo: Repository, tmp_path: Path, lineage: LineageStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork, A-18) 撤回时备份失败: 什么都没改, 被锁挡下的记录也不留."""
+    handler, _ = await _setup(repo, tmp_path)
+    sync_id, _result, ok, _err = await _task(repo, handler)
+    assert ok
+    film = await repo.get_metadata_by_number("MAX-2")
+    assert film is not None and film.id is not None
+    await repo.set_metadata_locks(film.id, [MetadataField.STUDIO])
+
+    async def broken() -> bool:
+        return False
+
+    monkeypatch.setattr(handler, "_backup", broken)
+    _id, _done, ok, _error = await _task(repo, handler, revert_task_id=sync_id)
+
+    assert not ok
+    async with repo._session() as session:
+        assert (await session.exec(select(FacetLockedSkip))).all() == []

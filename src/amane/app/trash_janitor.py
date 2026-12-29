@@ -2,6 +2,7 @@
 
 同一个定时循环还负责第一层来源库的维护事 (``run_sources_once``): 回收包超过 ``trash.retention_days`` 后真正删除,
 超过 24 小时没提交的清理残留 ``.part`` 删除, 以及 ``sources.auto_purge`` 打开时的保留期清理 (每天最多一次);
+(fork) ``sources.miss_page_retention_days`` 不为 0 时清被顶掉的旧「搜不到」搜索页 (每天最多一次);
 以及按 ``logging`` 的保留设置清理日志目录 (``run_logs_once``, 见 ``observability/log_retention.py``).
 """
 
@@ -140,10 +141,13 @@ class TrashJanitor:
                 await purger.cleanup_stale_parts()
         except Exception:
             logger.warning("sources purge stale part cleanup failed", exc_info=True)
+        # (fork) 旧搜索页先清: 它自己接住异常, 一般清理读记录时抛错也不连累它
+        await purger.run_auto_miss_pages(retention_days=hot.sources.miss_page_retention_days)
         await purger.run_auto(
             enabled=hot.sources.auto_purge,
             retention_days=hot.sources.retention_days,
             scope=hot.sources.purge_scope,
+            miss_page_days=hot.sources.miss_page_retention_days,  # (fork)
         )
 
     async def run_once(self) -> dict[int, PurgeSummary]:

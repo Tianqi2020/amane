@@ -424,6 +424,7 @@
     "viewAll": "查看全部（{{count}}）",
     "searchPlaceholder": "搜索分类名称…",
     "count": "{{count}} 部",
+    "countOfTotal": "{{count}}/{{total}} 部",
     "inactiveSeries": "未成系列",
     "inactiveSeriesHint": "1 部, 未成系列: 本库有第 2 部才算系列 (NFO 才写系列)",
     "kinds": {
@@ -912,6 +913,18 @@
     "openReviews": "去审核页「分类重名」查看",
     "settingsHint": "自动合并、合并后同步 NFO 等选项"
   },
+  "lockedPending": {
+    "open": "锁住未改 {{total}}",
+    "title": "锁住而没有统一写法的影片",
+    "intro": "这些影片的字段被你锁住, 改名、合并、别名和去重没有改它们. 勾选后确认才会强行改; 锁保持不变.",
+    "all": "全选",
+    "number": "番号",
+    "before": "现在",
+    "after": "改成",
+    "removed": "(去掉)",
+    "apply": "强行改 {{total}} 处",
+    "done": "改了 {{changed}} 处, {{skipped}} 处因值已变化没有改"
+  },
   "facetNames": {
     "open": "片商 / 厂牌名",
     "title": "统一片商 / 厂牌名",
@@ -948,7 +961,7 @@
     "none": "还没有结果, 先点「预览」",
     "unavailable": "r18dev 本地库没有配置, 没有可对照的牌子",
     "unmappedEmpty": "库里在用的名字都认得出来",
-    "unmappedIntro": "以下 {{total}} 个名字在 r18dev 里没有对应、对应不唯一, 或按片 (逐片按番号查牌子) 也认不回, 保持原名:",
+    "unmappedIntro": "以下 {{total}} 个名字在 r18dev 里没有对应、对应不唯一, 或按片 (逐片按番号查牌子) 也认不回而保持原名; 或该用英文名却没有可用的英文名而保持日文:",
     "name": "名字",
     "films": "影片数",
     "reason": "原因",
@@ -962,7 +975,9 @@
       "split": "认到牌子的片已按片改 (片指向多个牌子, 或认到的片不够多、不写名字级规则), 仍剩认不到的",
       "by_film_conflict": "已有的按片规则遇到指向别的牌子的片, 规则保留、片没动, 待人看",
       "owner_mismatch": "片在 r18dev 里指向的牌子不是这个名字所属的牌子, 不猜",
-      "reverted_skip": "所属牌子的同步被撤回过, 不动规则、不改名, 清掉「撤销过」标记后才重新处理"
+      "reverted_skip": "所属牌子的同步被撤回过, 不动规则、不改名, 清掉「撤销过」标记后才重新处理",
+      "no_en_name": "r18dev 没给这个牌子英文名, 保持日文",
+      "en_name_taken": "英文名和别的 r18dev 牌子相同, 分不清, 保持日文"
     },
     "byFilm": "按片: 共 {{films}} 部, 认到牌子 {{resolved}} 部, r18dev 没有 {{notInR18}} 部, 没牌子编号 {{noBrand}} 部",
     "byFilmBrand": "{{name}} {{films}} 部{{skipped}}",
@@ -1077,7 +1092,8 @@
       "reset": "恢复默认",
       "saved": "已保存, 库里 {{count}} 部影片的标签随之改名.",
       "savedNoRename": "已保存.",
-      "note": "显示名优先级: 译名表里手动定的译名 > 这里改的 > 内置改写 > JavLibrary 原名. 改名后库里已有的对应标签随之改名 (只改库, 不写 NFO)."
+      "note": "显示名优先级: 译名表里手动定的译名 > 这里改的 > 内置改写 > JavLibrary 原名. 改名后库里已有的对应标签随之改名 (只改库, 不写 NFO).",
+      "lockedSkipped": "{{total}} 部影片的标签被锁住没有改, 见标签分类页的「锁住未改」."
     },
     "changes": {
       "empty": "还没有改动",
@@ -1298,7 +1314,8 @@
     "noSeries": "没有系列",
     "noFavoriteSeries": "还没有收藏的系列。在系列行或系列页点星标即可收藏。",
     "noFavoriteMovies": "还没有收藏的影片。在影片页点星标即可收藏。",
-    "noFavoriteActors": "还没有收藏的演员。在演员页点星标即可收藏。"
+    "noFavoriteActors": "还没有收藏的演员。在演员页点星标即可收藏。",
+    "wantedToggle": "想要"
   },
   "detailTabs": {
     "sources": "收录",
@@ -1384,5 +1401,10 @@
       "file": "本地文件",
       "archive": "网页存档"
     }
+  },
+  "wanted": {
+    "add": "想要",
+    "remove": "取消想要",
+    "owned": "已拥有"
   }
 }

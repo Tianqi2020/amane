@@ -273,15 +273,16 @@ class DownloadsRepoMixin(RepositoryMixinBase):
             async with self._session() as session:
                 metas = (
                     await session.exec(
+                        # 用排序规则比大小写, 不套 upper(): 套函数用不上索引
                         select(Metadata.number, Metadata.title).where(
-                            func.upper(col(Metadata.number)).in_(chunk), col(Metadata.title).is_not(None)
+                            col(Metadata.number).collate("NOCASE").in_(chunk), col(Metadata.title).is_not(None)
                         )
                     )
                 ).all()
                 works = (
                     await session.exec(
                         select(SeriesCatalogWork.number, SeriesCatalogWork.title).where(
-                            func.upper(col(SeriesCatalogWork.number)).in_(chunk),
+                            col(SeriesCatalogWork.number).in_(chunk),  # 清单番号存的就是大写
                             col(SeriesCatalogWork.title).is_not(None),
                         )
                     )

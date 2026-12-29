@@ -1,7 +1,7 @@
 """同步执行器: 假站点 + 真实片库 (SQLite). 间隔用可注入的睡眠与随机数, 不真等."""
 
 import asyncio
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -13,9 +13,12 @@ from amane.config import JavlibrarySyncConfig
 from amane.db.discard import DiscardRecord
 from amane.db.repos import LedgerEntry
 from amane.db.repository import Repository
+from amane.javlibrary_sync.codes import fold_key
+from amane.javlibrary_sync.diffs import DiffAction, DiffCategory
 from amane.javlibrary_sync.errors import ItemFailed, StopReason, SyncStopped
 from amane.javlibrary_sync.executor import (
-    DELETE_SPIKE_MIN,
+    ALREADY,
+    LOCAL_CHANGED,
     MAX_CONSECUTIVE_FAILURES,
     NOT_FOUND,
     NOT_FOUND_RETRY,
@@ -114,14 +117,24 @@ class FakeGateway:
         finally:
             self.calls.append(("segment", "exit"))
 
-    async def write(self, kind: StateKind, ajax_id: str, *, add: bool, video_code: str | None = None) -> None:
+    async def write(
+        self,
+        kind: StateKind,
+        ajax_id: str,
+        *,
+        add: bool,
+        video_code: str | None = None,
+        confirm: Callable[[], Awaitable[bool]] | None = None,
+    ) -> bool:
+        if confirm is not None and not await confirm():
+            return False
         self.calls.append(("write", kind, ajax_id, add))
         error = self.fail_write(kind, ajax_id, add)
         if error is not None:
             raise error
         self.writes.append((kind, ajax_id, add))
         if self.ignore_writes:
-            return
+            return True
         for number, known in self.site.items():
             if known == ajax_id:
                 marks = self.state.setdefault(number, set())
@@ -129,6 +142,7 @@ class FakeGateway:
                     marks.add(kind)
                 else:
                     marks.discard(kind)
+        return True
 
 
 class Clock:
@@ -150,22 +164,49 @@ def _cfg(**kw: Any) -> JavlibrarySyncConfig:
     return JavlibrarySyncConfig(enabled=True, **kw)
 
 
+async def _decide(
+    repo: Repository, number: str, category: DiffCategory, action: DiffAction = DiffAction.TO_CLOUD
+) -> None:
+    """记一条用户批准的、待执行的决定."""
+    await repo.javlibrary_decisions_add("test", [(number, category.value, action.value, "pending")], datetime.now(UTC))
+
+
+async def _approve_local(repo: Repository, *, watched: bool) -> None:
+    """模拟用户把「本地有、账号没标」全部选成「本地同步到账号」."""
+    pending = {(fold_key(d.number), d.category) for d in await repo.javlibrary_decisions(["pending"])}
+    seen = {fold_key(m.number) for m in await repo.watch_marks()}
+    for number, film in sorted((await repo.javlibrary_library_view()).films.items()):
+        wanted = [DiffCategory.OWNED_LOCAL_ONLY] if film.owned else []
+        if watched and fold_key(number) in seen:
+            wanted.append(DiffCategory.WATCHED_LOCAL_ONLY)
+        for category in wanted:
+            if (fold_key(number), category.value) not in pending:
+                await _decide(repo, number, category)
+
+
+class Approving(SyncExecutor):
+    approve = True
+    approve_watched = True
+
+    async def run(self) -> Any:
+        if self.approve:
+            await _approve_local(self._repo, watched=self.approve_watched)
+        return await super().run()
+
+
 def _executor(
-    repo: Repository, gateway: FakeGateway, clock: Clock, cfg: JavlibrarySyncConfig | None = None, **kw: Any
+    repo: Repository,
+    gateway: FakeGateway,
+    clock: Clock,
+    cfg: JavlibrarySyncConfig | None = None,
+    *,
+    approve: bool = True,
+    approve_watched: bool = True,
+    **kw: Any,
 ) -> SyncExecutor:
-    async def everything_played() -> Any:
-        """默认当作库里每部片都播放过 (看过了只按播放状态加): 不关心播放的用例照旧看「拥有 + 看过」; 播放相关的用例传 ``played_numbers``."""
-        return (await repo.javlibrary_library_view()).films.keys()
-
-    kw.setdefault("played_numbers", everything_played)
-    return SyncExecutor(repo, gateway, cfg or _cfg(), sleep=clock.sleep, uniform=clock.uniform, **kw)  # type: ignore[arg-type]
-
-
-def _evidence(*numbers: str) -> Callable[[], Any]:
-    async def read() -> set[str]:
-        return set(numbers)
-
-    return read
+    executor = Approving(repo, gateway, cfg or _cfg(), sleep=clock.sleep, uniform=clock.uniform, **kw)  # type: ignore[arg-type]
+    executor.approve, executor.approve_watched = approve, approve_watched
+    return executor
 
 
 async def _film(
@@ -175,6 +216,8 @@ async def _film(
     code: str | None = None,
     ajax_id: str | None = None,
     page_number: str | None = None,
+    video: bool = True,
+    watched: bool = True,
 ) -> int:
     """片库里加一部片; 有 ``ajax_id`` 时 raw 快照里带上它与页面番号 (默认就是这个番号)."""
     snapshot: dict[str, Any] = {}
@@ -185,6 +228,10 @@ async def _film(
         snapshot["number"] = page_number or number
     meta = await repo.upsert_metadata(number, raw={"javlibrary": snapshot} if snapshot else {})
     assert meta.id is not None
+    if video:
+        await repo.create_media_file(1, path=f"/lib/{number}.mp4", number=number, metadata_id=meta.id)
+    if watched:
+        await repo.watch_marks_set_javlibrary([number])
     return meta.id
 
 
@@ -197,53 +244,65 @@ def _lookups(gateway: FakeGateway) -> list[tuple[Any, ...]]:
     return [c for c in gateway.calls if c[0] in ("detail", "search")]
 
 
-async def test_library_films_are_marked_discarded_keep_watched_and_wanted_is_stored(repo: Repository) -> None:
+async def test_nothing_is_written_without_a_decision_and_the_account_is_stored(repo: Repository) -> None:
     await _film(repo, "AAA-001", ajax_id="11")
-    discarded = await _film(repo, "BBB-002", ajax_id="22")
-    await _discard(repo, discarded)
-    await _film(repo, "CCC-003", ajax_id="33")
-    gateway = FakeGateway(
-        site={"AAA-001": "11", "BBB-002": "22", "CCC-003": "33"},
-        owned=["BBB-002", "CCC-003"],
-        watched=["BBB-002", "CCC-003"],
-        wanted=["WWW-009"],
-    )
+    gateway = FakeGateway(site={"AAA-001": "11"}, owned=["BBB-002"], watched=["BBB-002"], wanted=["WWW-009"])
 
-    report = await _executor(repo, gateway, Clock()).run()
+    report = await _executor(repo, gateway, Clock(), _cfg(include_deleted=True), approve=False).run()
 
-    assert report.stopped is None
-    # AAA 两个都缺: 加两个; BBB 弃置: 仍是拥有, 看过了不撤 (只加不减); CCC 已是目标: 不写
-    assert sorted(gateway.writes, key=lambda w: (w[1], w[0].value)) == [(OWN, "11", True), (WATCH, "11", True)]
-    assert (report.added, report.removed, report.failed) == (2, 0, 0)
-    assert (report.planned_add, report.planned_remove) == (2, 0)
-    assert (report.owned_listed, report.watched_listed, report.wanted_listed) == (2, 2, 1)
-    ledger = await repo.javlibrary_ledger()
-    assert (ledger["AAA-001"].owned, ledger["AAA-001"].watched) == (True, True)
-    assert "BBB-002" not in ledger
-    assert ledger["AAA-001"].page_number == "AAA-001"
-    assert "CCC-003" not in ledger  # 本来就是目标状态: 没写过, 不入账本
+    assert report.stopped is None and gateway.writes == []
+    assert (report.planned_add, report.planned_remove) == (0, 0)
+    assert (report.owned_listed, report.watched_listed, report.wanted_listed) == (1, 1, 1)
+    rows = {r.number: (r.owned, r.watched, r.wanted) for r in await repo.javlibrary_remote_rows()}
+    assert rows == {"BBB-002": (True, True, False), "WWW-009": (False, False, True)}
+    assert await repo.javlibrary_remote_read_at() is not None
     wanted, total = await repo.javlibrary_wanted_list(limit=10)
     assert total == 1 and wanted[0].number == "WWW-009"
-    assert report.ajax_sources == {"snapshot": 1}
 
 
-async def test_watched_is_only_added_for_played_films_and_never_removed(repo: Repository) -> None:
-    """看过了只按播放状态加、不撤 (用户 12-18): 没播放的片 (含只有资料、弃置) 只标拥有, 账号上已有的看过了不动."""
+async def test_approved_writes_go_out_and_finish_the_decisions(repo: Repository) -> None:
     await _film(repo, "AAA-001", ajax_id="11")
-    await _film(repo, "BBB-002", ajax_id="22")
-    gateway = FakeGateway(site={"AAA-001": "11", "BBB-002": "22"}, watched=["BBB-002"])
+    gateway = FakeGateway(site={"AAA-001": "11", "BBB-002": "22"}, owned=["BBB-002"])
+    await _decide(repo, "BBB-002", DiffCategory.OWNED_CLOUD_ONLY)
 
-    async def played() -> set[str]:
-        return {"AAA-001"}
-
-    report = await _executor(repo, gateway, Clock(), played_numbers=played).run()
+    report = await _executor(repo, gateway, Clock()).run()
 
     assert sorted(gateway.writes, key=lambda w: (w[1], w[0].value)) == [
         (OWN, "11", True),
         (WATCH, "11", True),
-        (OWN, "22", True),
+        (OWN, "22", False),
     ]
-    assert report.removed == 0
+    assert (report.added, report.removed, report.failed) == (2, 1, 0)
+    assert {d.status for d in await repo.javlibrary_decisions()} == {"done"}
+    rows = {r.number: (r.owned, r.watched) for r in await repo.javlibrary_remote_rows()}
+    assert rows == {"AAA-001": (True, True), "BBB-002": (False, False)}
+    assert report.ajax_sources["snapshot"] == 1
+
+
+async def test_decisions_already_true_or_no_longer_holding_are_not_written(repo: Repository) -> None:
+    await _film(repo, "AAA-001", ajax_id="11")  # 账号已经标了
+    await _film(repo, "BBB-002", ajax_id="22")  # 批准撤拥有之后片又回来了
+    gateway = FakeGateway(site={"AAA-001": "11", "BBB-002": "22"}, owned=["AAA-001", "BBB-002"])
+    await _decide(repo, "AAA-001", DiffCategory.OWNED_LOCAL_ONLY)
+    await _decide(repo, "BBB-002", DiffCategory.OWNED_CLOUD_ONLY)
+
+    report = await _executor(repo, gateway, Clock(), approve=False).run()
+
+    assert gateway.writes == [] and report.planned_add == 0 and report.planned_remove == 0
+    outcomes = {d.number: (d.status, d.error) for d in await repo.javlibrary_decisions()}
+    assert outcomes == {"AAA-001": ("done", ALREADY), "BBB-002": ("failed", LOCAL_CHANGED)}
+
+
+async def test_watched_is_refreshed_after_the_lists_are_read(repo: Repository) -> None:
+    calls: list[str] = []
+
+    async def refresh() -> Any:
+        calls.append("emby")
+        return None
+
+    await _executor(repo, FakeGateway(), Clock(), refresh_watched=refresh).run()
+
+    assert calls == ["emby"]
 
 
 async def test_each_film_resolves_and_writes_inside_one_segment(repo: Repository) -> None:
@@ -572,132 +631,6 @@ async def test_soft_failures_neither_add_to_nor_reset_the_hard_failure_streak(re
     assert report.failures == {"http_500": MAX_CONSECUTIVE_FAILURES, NOT_FOUND: 1}
 
 
-@pytest.mark.parametrize(
-    ("include_deleted", "removes", "pending", "ledger_kept"),
-    [(True, True, 0, False), (False, False, 0, True), (None, False, 1, True)],
-    ids=["include", "exclude", "undecided"],
-)
-async def test_deleted_films_follow_the_setting(
-    repo: Repository, include_deleted: bool | None, removes: bool, pending: int, ledger_kept: bool
-) -> None:
-    await repo.javlibrary_ledger_save(
-        LedgerEntry(number="DEL-001", ajax_id="9", page_number="DEL-001", owned=True, watched=True)
-    )
-    gateway = FakeGateway(site={"DEL-001": "9"}, owned=["DEL-001"], watched=["DEL-001"])
-
-    report = await _executor(
-        repo, gateway, Clock(), _cfg(include_deleted=include_deleted), deleted_numbers=_evidence("DEL-001")
-    ).run()
-
-    assert report.deleted_pending == pending
-    assert bool(gateway.writes) is removes
-    if removes:
-        assert sorted(gateway.writes) == [(OWN, "9", False)]  # 删掉的片只撤「拥有」, 看过了不撤 (只加不减)
-    assert ("DEL-001" in await repo.javlibrary_ledger()) is ledger_kept
-
-
-async def test_deleted_film_without_archive_evidence_is_left_alone(repo: Repository) -> None:
-    await repo.javlibrary_ledger_save(LedgerEntry(number="DEL-001", ajax_id="9", page_number="DEL-001", owned=True))
-    gateway = FakeGateway(site={"DEL-001": "9"}, owned=["DEL-001"])
-
-    report = await _executor(repo, gateway, Clock(), _cfg(include_deleted=True), deleted_numbers=_evidence()).run()
-
-    assert gateway.writes == [] and report.planned_remove == 0
-    assert "DEL-001" in await repo.javlibrary_ledger()
-
-
-async def test_deleted_film_only_undoes_the_mark_the_ledger_says_we_set(repo: Repository) -> None:
-    await repo.javlibrary_ledger_save(
-        LedgerEntry(number="DEL-001", ajax_id="9", page_number="DEL-001", owned=True, watched=None)
-    )
-    gateway = FakeGateway(site={"DEL-001": "9"}, owned=["DEL-001"], watched=["DEL-001"])  # 看过了是用户自己标的
-
-    await _executor(repo, gateway, Clock(), _cfg(include_deleted=True), deleted_numbers=_evidence("DEL-001")).run()
-
-    assert gateway.writes == [(OWN, "9", False)]
-    assert gateway.state["DEL-001"] == {WATCH}
-
-
-async def test_stale_ledger_rows_of_deleted_films_with_clean_account_are_dropped(repo: Repository) -> None:
-    await repo.javlibrary_ledger_save(LedgerEntry(number="OLD-001", ajax_id="9", page_number="OLD-001", owned=True))
-    await repo.javlibrary_ledger_save(LedgerEntry(number="KEEP-002", ajax_id="8", page_number="KEEP-002", owned=True))
-    gateway = FakeGateway(site={"KEEP-002": "8"}, owned=["KEEP-002"])  # OLD-001 在账号上已没有标记
-
-    await _executor(repo, gateway, Clock(), deleted_numbers=_evidence("OLD-001")).run()
-
-    assert set(await repo.javlibrary_ledger()) == {"KEEP-002"}
-
-
-async def _deleted_batch(repo: Repository, count: int, *, confirmed: bool = False) -> FakeGateway:
-    """账本里记着 ``count`` 部删掉的片 (两项都标过), 账号上也都还标着."""
-    numbers = [f"DEL-{i:03d}" for i in range(count)]
-    for index, number in enumerate(numbers):
-        await repo.javlibrary_ledger_save(
-            LedgerEntry(
-                number=number,
-                ajax_id=str(index),
-                page_number=number,
-                owned=True,
-                watched=True,
-                delete_confirmed=confirmed,
-            )
-        )
-    return FakeGateway(site={n: str(i) for i, n in enumerate(numbers)}, owned=numbers, watched=numbers)
-
-
-def _all_deleted(count: int) -> Callable[[], Any]:
-    return _evidence(*(f"DEL-{i:03d}" for i in range(count)))
-
-
-async def test_delete_spike_stops_before_undoing_a_large_batch(repo: Repository) -> None:
-    count = DELETE_SPIKE_MIN + 1
-    gateway = await _deleted_batch(repo, count)
-    await _film(repo, "NEW-001", ajax_id="500")
-    gateway.site["NEW-001"] = "500"
-
-    report = await _executor(
-        repo, gateway, Clock(), _cfg(include_deleted=True), deleted_numbers=_all_deleted(count)
-    ).run()
-
-    assert report.stopped is StopReason.DELETE_SPIKE and report.delete_spike == count
-    assert {w[1] for w in gateway.writes} == {"500"}  # 正常的新增照做, 删除一条没动
-    assert len(await repo.javlibrary_ledger()) == count + 1
-
-
-async def test_delete_batch_at_the_limit_is_not_a_spike(repo: Repository) -> None:
-    gateway = await _deleted_batch(repo, DELETE_SPIKE_MIN)
-
-    report = await _executor(
-        repo, gateway, Clock(), _cfg(include_deleted=True), deleted_numbers=_all_deleted(DELETE_SPIKE_MIN)
-    ).run()
-
-    assert report.stopped is None and report.removed == DELETE_SPIKE_MIN
-
-
-async def test_confirmed_spike_batch_goes_through(repo: Repository) -> None:
-    count = DELETE_SPIKE_MIN + 5
-    gateway = await _deleted_batch(repo, count, confirmed=True)
-
-    report = await _executor(
-        repo, gateway, Clock(), _cfg(include_deleted=True), deleted_numbers=_all_deleted(count)
-    ).run()
-
-    assert report.stopped is None and report.removed == count
-
-
-async def test_delete_spike_limit_grows_with_the_ledger(repo: Repository) -> None:
-    """账本很大时阈值是账本行数的 5%: 600 行的账本里撤 25 部 (< 30) 不算异常."""
-    for index in range(575):
-        await repo.javlibrary_ledger_save(
-            LedgerEntry(number=f"KEEP-{index:03d}", ajax_id="1", page_number=f"KEEP-{index:03d}")
-        )
-    gateway = await _deleted_batch(repo, 25)
-
-    report = await _executor(repo, gateway, Clock(), _cfg(include_deleted=True), deleted_numbers=_all_deleted(25)).run()
-
-    assert report.stopped is None and report.removed == 25
-
-
 async def test_first_write_of_a_run_is_verified_against_the_detail_page(repo: Repository) -> None:
     await _film(repo, "AAA-001", ajax_id="11")
     await _film(repo, "BBB-002", ajax_id="22")
@@ -724,13 +657,11 @@ async def test_verification_happens_once_per_run(repo: Repository) -> None:
 
 
 async def test_verification_of_removal_requires_the_button_to_be_off(repo: Repository) -> None:
-    await repo.javlibrary_ledger_save(LedgerEntry(number="DEL-001", ajax_id="9", page_number="DEL-001", owned=True))
+    await _decide(repo, "DEL-001", DiffCategory.OWNED_CLOUD_ONLY)
     gateway = FakeGateway(site={"DEL-001": "9"}, owned=["DEL-001"])
     gateway.ignore_writes = True
 
-    report = await _executor(
-        repo, gateway, Clock(), _cfg(include_deleted=True), deleted_numbers=_evidence("DEL-001")
-    ).run()
+    report = await _executor(repo, gateway, Clock()).run()
 
     assert report.stopped is StopReason.WRITE_UNVERIFIED
 
@@ -803,23 +734,25 @@ class LostReply(FakeGateway):
     applied = True
     error: BaseException = ItemFailed("timeout")
 
-    async def write(self, kind: StateKind, ajax_id: str, *, add: bool, video_code: str | None = None) -> None:
+    async def write(
+        self,
+        kind: StateKind,
+        ajax_id: str,
+        *,
+        add: bool,
+        video_code: str | None = None,
+        confirm: Callable[[], Awaitable[bool]] | None = None,
+    ) -> bool:
         if ajax_id not in self.lose:
-            await super().write(kind, ajax_id, add=add, video_code=video_code)
-            return
+            return await super().write(kind, ajax_id, add=add, video_code=video_code, confirm=confirm)
         if self.applied:
-            await super().write(kind, ajax_id, add=add, video_code=video_code)
+            await super().write(kind, ajax_id, add=add, video_code=video_code, confirm=confirm)
         raise self.error
-
-
-async def _nothing_played() -> set[str]:
-    return set()
 
 
 async def _sync(repo: Repository, gateway: FakeGateway, **kw: Any) -> None:
     """只看「拥有」的一次同步."""
-    kw.setdefault("played_numbers", _nothing_played)
-    await _executor(repo, gateway, Clock(), _cfg(include_deleted=True), **kw).run()
+    await _executor(repo, gateway, Clock(), approve_watched=False, **kw).run()
 
 
 @pytest.mark.parametrize(
@@ -854,20 +787,7 @@ async def test_a_write_that_took_effect_without_a_reply_is_recorded_next_run(
     assert row.owned is True and row.owned_pending is None
     assert row.synced_at is not None and row.last_error is None
     assert [w for w in gateway.writes if w[1] == lost] == [(OWN, lost, True)]  # 没有重复写
-
-    await _sync(repo, gateway, deleted_numbers=_evidence(number))  # 影片记录还在: 不算删除
     assert gateway.state[number] == {OWN}
-
-
-async def test_a_recovered_add_is_undone_when_the_film_is_deleted(repo: Repository) -> None:
-    await repo.javlibrary_ledger_save(
-        LedgerEntry(number="DEL-001", ajax_id="9", page_number="DEL-001", owned_pending=True)
-    )
-    gateway = FakeGateway(site={"DEL-001": "9"}, owned=["DEL-001"])  # 上次写成了, 之后片删了
-
-    await _sync(repo, gateway, deleted_numbers=_evidence("DEL-001"))
-
-    assert gateway.writes == [(OWN, "9", False)]
 
 
 async def test_a_removal_that_took_effect_without_a_reply_is_recorded_next_run(repo: Repository) -> None:
@@ -876,18 +796,19 @@ async def test_a_removal_that_took_effect_without_a_reply_is_recorded_next_run(r
     )
     gateway = LostReply(site={"DEL-001": "9"}, owned=["DEL-001"], watched=["DEL-001"])
     gateway.lose = frozenset({"9"})
+    await _decide(repo, "DEL-001", DiffCategory.OWNED_CLOUD_ONLY)
 
-    await _sync(repo, gateway, deleted_numbers=_evidence("DEL-001"))
+    await _sync(repo, gateway)
     assert (await repo.javlibrary_ledger())["DEL-001"].owned_pending is False
     gateway.state["DEL-001"] = {WATCH}
-    await _sync(repo, gateway, deleted_numbers=_evidence("DEL-001"))
+    await _sync(repo, gateway)
 
     row = (await repo.javlibrary_ledger())["DEL-001"]
     assert (row.owned, row.owned_pending) == (False, None)
     gateway.state["DEL-001"].add(OWN)  # 之后用户自己又标上
     gateway.lose = frozenset()
     gateway.writes.clear()
-    await _sync(repo, gateway, deleted_numbers=_evidence("DEL-001"))
+    await _sync(repo, gateway)
     assert gateway.writes == []
 
 
@@ -969,3 +890,107 @@ async def test_a_successful_write_leaves_nothing_pending(repo: Repository) -> No
 
     for row in (await repo.javlibrary_ledger()).values():
         assert (row.owned, row.watched, row.owned_pending, row.watched_pending) == (True, True, None, None)
+
+
+async def test_the_same_write_approved_twice_goes_out_once(repo: Repository) -> None:
+    """本地拥有、账号没标、账号想要的片落在两类里, 两类都批准 (或同一条提交了两次): 只写一次, 决定一起记完成."""
+    await _film(repo, "AAA-001", ajax_id="11", watched=False)
+    gateway = FakeGateway(site={"AAA-001": "11"}, wanted=["AAA-001"])
+    for category in (DiffCategory.OWNED_LOCAL_ONLY, DiffCategory.WANTED_CLOUD_OWNED, DiffCategory.OWNED_LOCAL_ONLY):
+        await _decide(repo, "AAA-001", category)
+
+    report = await _executor(repo, gateway, Clock(), approve=False).run()
+
+    assert gateway.writes == [(OWN, "11", True)] and (report.planned_add, report.added) == (1, 1)
+    assert [d.status for d in await repo.javlibrary_decisions()] == ["done"] * 3
+
+
+async def test_local_state_is_checked_again_before_each_film(repo: Repository) -> None:
+    """运行中途本地变成拥有 (下载回来了): 那部撤拥有的决定不写, 记 local_changed."""
+    await _film(repo, "AAA-001", ajax_id="11", watched=False)
+    gateway = FakeGateway(site={"AAA-001": "11", "BBB-002": "22"}, owned=["BBB-002"])
+    await _decide(repo, "AAA-001", DiffCategory.OWNED_LOCAL_ONLY)
+    await _decide(repo, "BBB-002", DiffCategory.OWNED_CLOUD_ONLY)
+
+    async def arrives(done: int, total: int, key: str) -> None:
+        if key == "BBB-002":
+            await _film(repo, "BBB-002", ajax_id="22", watched=False)
+
+    report = await _executor(repo, gateway, Clock(), approve=False, progress=arrives).run()
+
+    assert gateway.writes == [(OWN, "11", True)] and report.removed == 0
+    outcomes = {d.number: (d.status, d.error) for d in await repo.javlibrary_decisions()}
+    assert outcomes == {"AAA-001": ("done", None), "BBB-002": ("failed", LOCAL_CHANGED)}
+
+
+async def _cancel_all(repo: Repository) -> None:
+    await repo.javlibrary_decisions_delete([d.id for d in await repo.javlibrary_decisions(["pending"])])
+
+
+async def test_a_decision_cancelled_during_the_wait_is_not_written(repo: Repository) -> None:
+    """两部之间要等十几秒: 第一部写完后的等待里清掉第二部的决定, 第二部连站点都不查."""
+    for number, ajax_id in (("AAA-001", "11"), ("BBB-002", "22")):
+        await _film(repo, number, ajax_id=None, watched=False)
+        await _decide(repo, number, DiffCategory.OWNED_LOCAL_ONLY)
+    gateway = FakeGateway(site={"AAA-001": "11", "BBB-002": "22"})
+    between_films = float(_cfg().interval_max_s)
+
+    class Cancelling(Clock):
+        async def sleep(self, seconds: float) -> None:
+            if gateway.writes and seconds == between_films:
+                rows = await repo.javlibrary_decisions(["pending"])
+                await repo.javlibrary_decisions_delete([d.id for d in rows if d.number == "BBB-002"])
+            await super().sleep(seconds)
+
+    clock = Cancelling()
+    await _executor(repo, gateway, clock, approve=False).run()
+
+    assert between_films in clock.slept and gateway.writes == [(OWN, "11", True)]
+    assert all("BBB-002" not in call and _code("BBB-002") not in call for call in _lookups(gateway))
+
+
+async def test_a_decision_cancelled_right_before_the_write_is_not_written(repo: Repository) -> None:
+    await _film(repo, "AAA-001", ajax_id=None, watched=False)
+    await _decide(repo, "AAA-001", DiffCategory.OWNED_LOCAL_ONLY)
+
+    class Cancelling(FakeGateway):
+        async def search(self, number: str) -> SearchHit:
+            await _cancel_all(repo)
+            return await super().search(number)
+
+    gateway = Cancelling(site={"AAA-001": "11"})
+    report = await _executor(repo, gateway, Clock(), approve=False).run()
+
+    assert _lookups(gateway) and gateway.writes == [] and (report.added, report.stopped) == (0, None)
+
+
+async def test_a_decision_cancelled_while_the_page_is_reopened_is_not_written(repo: Repository) -> None:
+    """网关写之前还要重开详情页 (排站点限速): 那时取消的不写, 账本不留「准备写」, 不算失败."""
+    await _film(repo, "AAA-001", ajax_id="11", code="javaaa001", watched=False)
+    await _decide(repo, "AAA-001", DiffCategory.OWNED_LOCAL_ONLY)
+
+    class Reopening(FakeGateway):
+        async def fetch_detail(self, video_code: str) -> DetailState:
+            await _cancel_all(repo)
+            return await super().fetch_detail(video_code)
+
+        async def write(
+            self,
+            kind: StateKind,
+            ajax_id: str,
+            *,
+            add: bool,
+            video_code: str | None = None,
+            confirm: Callable[[], Awaitable[bool]] | None = None,
+        ) -> bool:
+            assert video_code is not None
+            await self.fetch_detail(video_code)
+            return await super().write(kind, ajax_id, add=add, video_code=video_code, confirm=confirm)
+
+    gateway = Reopening(site={"AAA-001": "11"})
+    report = await _executor(repo, gateway, Clock(), approve=False).run()
+
+    assert _lookups(gateway) and gateway.writes == []
+    assert (report.added, report.failed, report.stopped) == (0, 0, None)
+    row = (await repo.javlibrary_ledger())["AAA-001"]
+    assert row.owned_pending is None and row.last_error is None

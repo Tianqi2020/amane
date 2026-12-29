@@ -465,6 +465,13 @@ async def test_official_facts_override_runtime_and_fill_blanks(repo: Repository)
     assert (work.release, work.official_release) == ("2024-02-20", "2011-03-01")
     assert (work.runtime_mins, work.actors) == (137, ["甲野花子"])
 
+    # (fork, Q297) 这次算不出实体发售日: 以前存的 (取错版本行的) 旧值清掉
+    assert work.id is not None
+    source.work_facts.return_value = [WorkFact(work.id, "2011-02-19", None, [], None)]
+    await SeriesKindClassifier(repo).classify([catalog_id], source, use_llm=False)
+    work = await _work(repo, catalog_id, "FCT-001")
+    assert (work.release, work.official_release, work.runtime_mins) == ("2024-02-20", None, 137)
+
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_failed_trait_query_leaves_the_catalog_untouched(repo: Repository) -> None:

@@ -30,6 +30,7 @@ import {
   nextOffsetPageParam,
 } from "@/lib/infinite-list";
 import { fetchAllFilms } from "@/lib/media/fetch-films";
+import { useSeriesCountText } from "@/lib/series-count";
 
 const CHUNK = 30;
 
@@ -54,6 +55,8 @@ export function FacetDetailView({
 }: FacetDetailViewProps) {
   const { t } = useTranslation(["metadata", "common"]);
 
+  const countText = useSeriesCountText();
+
   const id = Number(facetId);
   const validId = Number.isInteger(id) && id > 0;
   const validKind = isOneOf(CATALOG_FACET_KINDS, rawKind);
@@ -66,7 +69,12 @@ export function FacetDetailView({
   });
   const { data, isLoading, hasNextPage, isFetchingNextPage, fetchNextPage } = useInfiniteQuery({
     ...listMetadataInfiniteOptions({
-      query: { limit: CHUNK, [param]: id },
+      // (fork) 系列页按发行日排 (新的在前), 与下面「全部作品」的顺序一致; 别的分类沿用接口默认.
+      query: {
+        limit: CHUNK,
+        [param]: id,
+        ...(kind === "series" && { sort_by: "release" as const }),
+      },
     }),
     enabled: validKind && validId,
     initialPageParam: 0,
@@ -139,7 +147,7 @@ export function FacetDetailView({
         }
         count={
           facet && !isUserTag
-            ? t("browse.count", { count: facet.count }) +
+            ? countText(facet.count, facet.series_owned, facet.series_total) +
               (facet.inactive ? ` · ${t("browse.inactiveSeries")}` : "")
             : undefined
         }

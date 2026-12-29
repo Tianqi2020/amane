@@ -15,6 +15,10 @@ class FacetResponse(BaseModel):
     count: int
     #: 不支持收藏的分类恒为假.
     is_favorite: bool
+    #: (fork) 仅系列: 补全页上的正片总数 (「N/X 部」的 X); 没有补全数据时为空. 只在列表与单项读取时给.
+    series_total: int | None = None
+    #: (fork) 仅系列: X 里拥有的部数 (「N/X 部」的 N, 限定版与正片合算 1); 与 ``series_total`` 同时给或同时为空.
+    series_owned: int | None = None
     #: (fork, 12-21 系列门槛) 仅系列: 还没激活 (本库只有 1 部, 「1 部, 未成系列」); 别的分类恒为假.
     inactive: bool = False
     #: (fork) 仅演员搜索: 展示名对不上搜索词时, 是靠哪个别名或中文名找到的.
@@ -118,6 +122,36 @@ class FacetMergeRequest(BaseModel):
     reorganize: bool = Field(default=False, description="同步 NFO 后按模板整理受影响的文件 (会挪动文件夹)")
 
 
+class LockedPendingItem(BaseModel):
+    """(fork) 用户锁住而统一写法没改的一部片."""
+
+    metadata_id: int
+    number: str
+    before: list[str] = Field(description="库里现值 (标量分类至多一个元素)")
+    after: list[str] = Field(description="统一写法会改成的值")
+
+
+class LockedPendingResponse(BaseModel):
+    items: list[LockedPendingItem]
+
+
+class LockedPendingChange(BaseModel):
+    """用户确认的一处: 原样带回清单里看到的改前改后."""
+
+    metadata_id: int
+    before: list[str]
+    after: list[str]
+
+
+class LockedPendingApplyRequest(BaseModel):
+    items: list[LockedPendingChange] = Field(min_length=1, max_length=10000)
+
+
+class LockedPendingApplyResponse(BaseModel):
+    changed: int
+    skipped: int = Field(description="确认之后值已经变了、没有改的处数")
+
+
 class FacetRuleResponse(BaseModel):
     id: int
     kind: str
@@ -176,6 +210,8 @@ class UnmappedFacetName(BaseModel):
         "by_film_conflict",
         "owner_mismatch",
         "reverted_skip",
+        "no_en_name",
+        "en_name_taken",
     ] = Field(
         description=(
             "none: r18dev 里没有这个名字; multiple: 对应多个牌子, 对应关系不唯一; "
@@ -186,7 +222,9 @@ class UnmappedFacetName(BaseModel):
             "split: 认到牌子的片已按片改了 (片指向多个牌子, 或认到的片太少不写名字级规则), 仍剩认不到的片; "
             "by_film_conflict: 已有按片规则的来源名又出现在库里, 却有片指向别的牌子, 规则保留、片不动; "
             "owner_mismatch: 名字本身属于某些 r18dev 牌子, 片在 r18dev 里指向的却是别的牌子 (不是这个名字的拥有者), 不猜、不改; "
-            "reverted_skip: 所属牌子的同步被撤回过, 不动规则、不改名, 清掉「撤销过」标记后才重新处理"
+            "reverted_skip: 所属牌子的同步被撤回过, 不动规则、不改名, 清掉「撤销过」标记后才重新处理; "
+            "no_en_name: 认得出牌子但 r18dev 没有英文名, 保持日文; "
+            "en_name_taken: 认得出牌子但英文名和别的牌子撞了, 保持日文"
         )
     )
     by_film: UnmappedByFilm | None = Field(

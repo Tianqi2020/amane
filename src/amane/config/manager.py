@@ -163,6 +163,8 @@ _SITES_WITH_LOGIN_FORM: list[Any] = [
 _SITES_WITH_LANGUAGES: list[Any] = [SiteName.WIKIPEDIA, SiteName.TMDB]  # (fork) TMDB 按同一顺序取简介
 # (fork) 上游 PR #921 同名常量: 番号分卷有独立剧照的站点.
 _SITES_WITH_VARIANT_STILLS: list[Any] = [SiteName.DMM]
+# (fork) 检索没有结果时直接打开通販页的站点.
+_SITES_WITH_MONO_PROBES: list[Any] = [SiteName.DMM]
 # 片商专属站: 只有番号前缀匹配才查, 其余站点不展示这组设置.
 _SITES_WITH_NUMBER_ROUTING: list[Any] = [
     SiteName.GIGA,
@@ -968,6 +970,15 @@ class SiteConfig(SettingsModel):
         description="合并同番号分卷 (正片编号加一个字母, 如 1sgki00013a) 的封面与剧照: 正片页只放一部分剧照时能补全; 每个分卷多一次请求",
     )
     """(fork) 见 ``crawlers/sites/dmm_variant_stills.py``. 按文件片长换成某一卷时不合并别的卷."""
+
+    search_miss_cid_probes: int = Field(  # (fork)
+        default=2,
+        ge=1,
+        le=10,
+        json_schema_extra={"x-visible-keys": _SITES_WITH_MONO_PROBES},
+        description="检索查不到时按系列清单与 r18 镜像给的 DVD 商品编号直接打开详情页: 没有文件片长时最多试几个 (有文件片长时候选全部打开, 按片长挑)",
+    )
+    """(fork) 见 ``DmmCrawler._mirror_mono_fallback``."""
 
     max_concurrency: int | None = Field(
         default=None,
@@ -2510,6 +2521,16 @@ class SourcesConfig(SettingsModel):
         ),
     )
 
+    miss_page_retention_days: int = Field(  # (fork)
+        default=30,
+        ge=0,
+        le=3650,
+        description=(
+            "「搜不到」时存下的搜索页保留天数: 超过它、且之后同一网址又有一次「搜不到」的自动清掉 (每天一次, 与上面的自动清理开关无关, "
+            "可在回收包里还原); 最新的一份不清. 0 = 不单独设, 跟上面的保留天数走, 也不单独自动清"
+        ),
+    )
+
     @model_validator(mode="before")
     @classmethod
     def _migrate_retention_months(cls, data: Any) -> Any:
@@ -3466,6 +3487,10 @@ class MediaServerConfig(SettingsModel):
         json_schema_extra={"x-secret": True, "x-secret-bound-to": "url"},
     )
     verify_tls: bool = Field(default=True, description="校验 HTTPS 证书; 自签名证书可关闭")
+    # (fork) 读播放记录的分页
+    playback_page_size: int = Field(
+        default=500, ge=20, le=2000, description="读 Emby 播放记录时一次请求多少个影片条目; 服务器吃力或超时时调小"
+    )
     # (fork) 整理时带走 Emby 缩略图轨
     carry_bif: bool = Field(
         default=False,
@@ -4012,8 +4037,12 @@ class AccessConfig(SettingsModel):
 
 
 class SeriesShelfConfig(SettingsModel):
-    """(fork) 片库「系列」页签海报模式: 每个系列一行, 放不下时左右翻. 只由前端读取."""
+    """(fork) 系列的显示: 片库「系列」页签海报模式 (每个系列一行, 放不下时左右翻) 与系列封面. 只由前端读取."""
 
+    mosaic_cover: bool = Field(
+        default=True,
+        description="系列封面用最新 4 部拼成 2x2 (分类页与系列补全的海报); 不足 4 部或关闭时显示最新一部",
+    )
     edge_hover_flip: bool = Field(
         default=False,
         description="鼠标停在一行最左或最右那部影片上一段时间后自动往前 / 往后翻; 关闭时只有两边的箭头区能翻",
@@ -4213,7 +4242,7 @@ class SeriesCatalogConfig(SettingsModel):
 
 
 class JavlibrarySyncConfig(SettingsModel):
-    """(fork) JavLibrary 状态同步: 把片库里的片标成账号上的「已拥有」「看过了」, 并读取「我想要」清单."""
+    """(fork) JavLibrary 状态同步: 读账号的三份清单, 与本地对出差异, 按用户的决定写账号."""
 
     enabled: bool = Field(
         default=False,
@@ -4222,11 +4251,8 @@ class JavlibrarySyncConfig(SettingsModel):
     )
     include_deleted: bool | None = Field(
         default=None,
-        json_schema_extra={"x-hidden": True},  # 在「JavLibrary 同步」面板里用专门的选择控件改, 不进通用表单
-        description=(
-            "片库里删掉 (彻底不在库里, 不是弃置) 的片: 真 = 撤掉账号上我们标过的「已拥有」「看过了」; 假 = 不动. "
-            "未决定 (空) 时同步不处理删除, 只在结果里报待决定的数量"
-        ),
+        json_schema_extra={"x-hidden": True},
+        description="已停用 (账号写入改为逐条审批差异, 用户 12-28); 保留只为读旧配置",
     )
     interval_min_s: int = Field(default=15, ge=5, le=3600, description="写入时每部片之间间隔的下限 (秒, 随机取值)")
     interval_max_s: int = Field(default=30, ge=5, le=3600, description="写入时每部片之间间隔的上限 (秒, 随机取值)")

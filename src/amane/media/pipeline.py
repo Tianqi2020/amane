@@ -189,8 +189,10 @@ async def _hd_candidates_first(
     高清图本来就排首位、或没有可比的普通图时不为此下载."""
     if not any(is_hd_host(u) for u in urls[1:]) or not (normal_long or any(map(is_dmm_normal, urls))):
         return urls
-    # 首张是现在用的图, 一并下下来比大小; 别的来源只看缓存里已有的尺寸
-    for url in dict.fromkeys([urls[0], *(u for u in urls if is_hd_host(u) or is_dmm_normal(u))]):
+    # 首张是现在用的图, 一并下下来比大小; 它本来就不提前 (降级 / 带水印) 时不当门槛, 不为此下载.
+    # 别的来源只看缓存里已有的尺寸. (宣传横幅要下到尺寸才认得出, 照下.)
+    front = [] if urls[0] in excluded else urls[:1]
+    for url in dict.fromkeys([*front, *(u for u in urls if is_hd_host(u) or is_dmm_normal(u))]):
         await store.acquire(url, client, recheck_hours=None, kind=kind, size_policy=size_policy)
     return hd_first(urls, await cached_sizes(store, urls), excluded=excluded, normal_long=normal_long)
 
@@ -1049,7 +1051,9 @@ async def _materialize_images(
                 | set(fallback_poster_urls)
                 | {u for u in result_poster_urls if poster_sources.get(u, "").split(":", 1)[0] in demoted}
                 | {u for u in result_poster_urls if is_watermarked_url(u)},
-                placeholders=await placeholder_urls(store, ordered_thumbs),
+                # 占位图, 以及没有本地文件且判定不采用的 (首次下载就拒收的没有资源行, 占位标记查不到)
+                placeholders=await placeholder_urls(store, ordered_thumbs)
+                | {u for u in ordered_thumbs if sizes.get(u) is None and store.not_adopted(u)},
             )
             ordered_thumbs, no_cover = arranged.thumbs, arranged.no_cover
             if arranged.posters is not None and posters_open:

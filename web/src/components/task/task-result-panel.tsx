@@ -443,6 +443,13 @@ export function FacetNamesSyncCounts({
                   ownerMismatch: part.unmapped_owner_mismatch ?? 0,
                 })}
               </Badge>
+              {(part.kept_japanese ?? 0) > 0 && (
+                <Badge variant="light" color="yellow">
+                  {t("result.facetNamesSync.keptJapanese", {
+                    value: part.kept_japanese,
+                  })}
+                </Badge>
+              )}
               {(part.by_film_rules ?? 0) > 0 && (
                 <Badge variant="light" color="teal">
                   {t("result.facetNamesSync.byFilmRules", {
@@ -880,6 +887,7 @@ function FacetNamesRevertCounts({
         const part = result[kind];
         if (!part) return null;
         const changedSince = part.changed_since_items ?? [];
+        const lockedItems = part.locked_items ?? [];
         return (
           <Stack key={kind} gap={4}>
             <Group gap="xs">
@@ -893,6 +901,11 @@ function FacetNamesRevertCounts({
                   changedSince: part.films_changed_since ?? 0,
                 })}
               </Badge>
+              {(part.films_locked ?? 0) > 0 && (
+                <Badge variant="light" color="yellow">
+                  {t("result.facetNamesSync.revertLocked", { value: part.films_locked ?? 0 })}
+                </Badge>
+              )}
               <Badge variant="light" color="blue">
                 {t("result.facetNamesSync.revertRules", {
                   deleted: (part.rules_deleted ?? []).length,
@@ -923,6 +936,18 @@ function FacetNamesRevertCounts({
                 {item.number}: {item.current} → {item.restored_to}
               </Text>
             ))}
+            {lockedItems.length > 0 && (
+              <Stack gap={2}>
+                <Text size="xs" c="orange">
+                  {t("result.facetNamesSync.revertLockedList")}
+                </Text>
+                {lockedItems.map((item) => (
+                  <Text key={`${item.number}:${item.written}`} size="xs" c="orange">
+                    {item.number}: {item.current} → {item.restored_to}
+                  </Text>
+                ))}
+              </Stack>
+            )}
             {changedSince.length > 0 && (
               <Stack gap={2}>
                 <Text size="xs" c="orange">
@@ -1042,6 +1067,11 @@ function CompilationSyncCounts({
           tags: result.tags_changed ?? 0,
         })}
       </Text>
+      {(result.locked_skipped ?? 0) > 0 && (
+        <Text size="sm" c="dimmed">
+          {t("result.lockedSkipped", { value: result.locked_skipped ?? 0 })}
+        </Text>
+      )}
       <Text size="xs" c="dimmed">
         {t("result.compilationSync.lookup", {
           requests: result.requests ?? 0,
@@ -1113,6 +1143,20 @@ function JavlibrarySyncCounts({
       </Text>
     );
   }
+  const emby = result.emby_status != null && (
+    <Text size="xs" c={result.emby_status === "ok" ? "dimmed" : "red"}>
+      {t(`result.javlibrarySync.emby.${result.emby_status}` as never, {
+        watched: result.emby_watched ?? 0,
+        unrecognized: result.emby_unrecognized ?? 0,
+        removed: result.emby_removed ?? 0,
+        kept: result.emby_kept ?? 0,
+        defaultValue: result.emby_status,
+      })}
+    </Text>
+  );
+  if (result.emby_only) {
+    return <Stack gap={4}>{emby}</Stack>;
+  }
   const failures = Object.entries(result.failures ?? {})
     .map(([category, count]) => `${javlibraryFailureLabel(t as never, category)} ${count}`)
     .join(", ");
@@ -1122,13 +1166,6 @@ function JavlibrarySyncCounts({
         <Text size="sm" c={result.stopped === "budget_exhausted" ? "dimmed" : "red"}>
           {t(`result.javlibrarySync.stopped.${result.stopped}` as never, {
             defaultValue: result.stopped,
-          })}
-        </Text>
-      )}
-      {(result.deleted_pending ?? 0) > 0 && (
-        <Text size="sm" c="orange">
-          {t("result.javlibrarySync.deletedPending", {
-            count: result.deleted_pending,
           })}
         </Text>
       )}
@@ -1158,6 +1195,7 @@ function JavlibrarySyncCounts({
           removed: result.wanted_removed ?? 0,
         })}
       </Text>
+      {emby}
       {failures && (
         <Text size="xs" c="red">
           {t("result.javlibrarySync.failures", { value: failures })}
@@ -2012,6 +2050,11 @@ export function GenreCanonicalizeCounts({
           {t("result.genreCanonicalize.split", { value: result.split ?? 0 })}
         </Badge>
       )}
+      {(result.locked_skipped ?? 0) > 0 && (
+        <Badge variant="light" color="yellow">
+          {t("result.lockedSkipped", { value: result.locked_skipped ?? 0 })}
+        </Badge>
+      )}
       {(result.translation_failed ?? 0) > 0 && (
         <Badge variant="light" color="red">
           {t("result.genreCanonicalize.translationFailed", {
@@ -2057,6 +2100,11 @@ function NfoTagRepairCounts({
           value: result.glued_split ?? 0,
         })}
       </Badge>
+      {(result.locked_skipped ?? 0) > 0 && (
+        <Badge variant="light" color="yellow">
+          {t("result.lockedSkipped", { value: result.locked_skipped ?? 0 })}
+        </Badge>
+      )}
       <Badge variant="light" color="gray">
         {t("result.nfoTagRepair.tagsDeleted", {
           value: result.tags_deleted ?? 0,
@@ -2144,6 +2192,11 @@ function TagTranslationRepairCounts({
           value: result.films_deduped ?? 0,
         })}
       </Badge>
+      {(result.locked_skipped ?? 0) > 0 && (
+        <Badge variant="light" color="yellow">
+          {t("result.lockedSkipped", { value: result.locked_skipped ?? 0 })}
+        </Badge>
+      )}
       {ambiguous > 0 && (
         <Badge variant="light" color="yellow">
           {t("result.tagRepair.ambiguous", { value: ambiguous })}
@@ -2223,6 +2276,11 @@ function TagTranslateLeftoverCounts({
             {t(`result.tagLeftover.${key}`, { value })}
           </Badge>
         ))}
+        {(result.locked_skipped ?? 0) > 0 && (
+          <Badge variant="light" color="yellow">
+            {t("result.lockedSkipped", { value: result.locked_skipped ?? 0 })}
+          </Badge>
+        )}
       </Group>
       {result.nfo_sync_disabled && (
         <Text size="xs" c="yellow">

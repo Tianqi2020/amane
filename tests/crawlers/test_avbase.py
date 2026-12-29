@@ -99,8 +99,8 @@ async def test_unknown_number_is_not_found_not_an_unusable_result() -> None:
 #
 # ``fixtures/avbase/`` 是 2026-12-15 直连 (无代理) 用 curl 现取的真实页面 (Chrome UA, 请求间隔 >= 6 秒, gzip 保存, 未改动):
 # ``search_zmen022`` = ``/works?q=ZMEN-022``; ``work_zmen022`` = ``/works/zmen:ZMEN-022`` (duga 商品 ``zmen-0022``, 剧照 10 张);
-# ``work_stsk020`` = ``/works/STSK-020`` (duga 商品 ``shirouto39-0020``, 审计里首张 404, 核不回本番号);
-# ``work_ncac116`` = ``/works/NCAC-116`` (duga 商品 ``shinseiki-0098``, duga 自己的编号, 核不回本番号).
+# ``work_stsk020`` = ``/works/STSK-020`` (duga 商品 ``shirouto39-0020``, 审计里首张 404, 编号核不回本番号);
+# ``work_ncac116`` = ``/works/NCAC-116`` (duga 商品 ``shinseiki-0098``, duga 自己的编号, 编号核不回本番号; 两页都靠同页商品的内容旁证认下).
 # ---------------------------------------------------------------------------------------------------------------------
 
 FIXTURES = Path(__file__).parent / "fixtures" / "avbase"
@@ -132,16 +132,23 @@ def test_duga_stills_with_matching_product_id() -> None:
     assert "verified_stills" in meta.model_dump()
 
 
-@pytest.mark.parametrize("name", ["work_stsk020", "work_ncac116"])
-def test_duga_product_not_matching_number_is_dropped(name: str) -> None:
-    """duga 商品编号核不回本番号 (STSK-020 → shirouto39-0020, NCAC-116 → shinseiki-0098): 不产出; 同页 DMM 商品的剧照也剔除."""
-    work = _work(name)
-    assert any(p.get("source") == "duga" and p.get("sample_image_urls") for p in work["products"])
-    meta = build_metadata(work, url="https://www.avbase.net/works/x")
+@pytest.mark.parametrize(
+    ("name", "number", "shop_id"),
+    [("work_stsk020", "STSK-020", "shirouto39/0020"), ("work_ncac116", "NCAC-116", "shinseiki/0098")],
+)
+def test_duga_own_id_corroborated_by_matching_product(name: str, number: str, shop_id: str) -> None:
+    """duga 自家编号核不回本番号, 但与同页番号核得上的商品内容一致: 认下它的剧照 (下不到时回合按首张探测整站放弃)."""
+    meta = build_metadata(_work(name), url=f"https://www.avbase.net/works/{number}")
     assert meta is not None
-    assert meta.verified_stills == []
-    assert "verified_stills" not in meta.model_dump()  # 空时不写进快照 (旧快照哈希不变)
-    assert meta.actors or name == "work_ncac116"  # 演员照常 (常规兜底只用它补演员)
+    assert len(meta.verified_stills) == 10
+    assert all(u.startswith(f"https://pic.duga.jp/unsecure/{shop_id}/cap/") for u in meta.verified_stills)
+
+
+@pytest.mark.parametrize("name", ["work_stsk020", "work_ncac116"])
+def test_duga_own_id_without_matching_product_is_dropped(name: str) -> None:
+    """只剩 duga 商品、没有番号核得上的商品旁证: 不产出."""
+    products = [p for p in _work(name)["products"] if p.get("source") == "duga"]
+    assert products and verified_stills(products, name.removeprefix("work_").upper()) == []
 
 
 def test_dmm_stills_are_never_produced() -> None:
@@ -224,3 +231,44 @@ def test_extrafanart_keeps_upstream_semantics(name: str) -> None:
     meta = build_metadata(work, url="https://www.avbase.net/works/x")
     assert meta is not None
     assert meta.extrafanart == _build_images(products)[2]
+
+
+def _shop(source: str, product_id: str, title: str, *, volume: str = "120", samples: bool = False) -> dict:
+    """(fork) 一件商城商品 (剧照兜底的内容旁证用例)."""
+    urls = [{"s": "", "l": f"https://pic.duga.jp/unsecure/maker/{product_id}/cap/0001.jpg"}] if samples else []
+    return {
+        "source": source,
+        "product_id": product_id,
+        "title": title,
+        "maker": {"name": "テスト社"},
+        "label": {"name": "label（レーベル）"},
+        "iteminfo": {"volume": volume},
+        "sample_image_urls": urls,
+    }
+
+
+@pytest.mark.parametrize(
+    ("anchor", "duga", "accepted"),
+    [
+        # DUGA 用自家编号: 标题 (只差打码字)、片商、时长都对得上
+        (("fanza", "h_123tst116", "山の〇景 その2"), ("maker-0098", "山の風景 その2", "121"), True),
+        (("mgstage", "300TST-116", "山の風景 その2"), ("maker-0098", "山の風景 その2", "120"), True),
+        # 版本标记写在括号里, 不能去掉再比
+        (("fanza", "h_123tst116", "山の風景 その2"), ("maker-0098", "【リマスター版】山の風景 その2", "120"), False),
+        (("fanza", "h_123tst116", "山の風景 その2"), ("maker-0098", "山の風景 その3", "120"), False),
+        (("fanza", "h_123tst116", "山の風景 その2"), ("maker-0098", "山の風景 その2", "60"), False),
+        (("fanza", "h_123tst116", "山の風景 その2"), ("maker-0098", "山の風景 その2", ""), False),
+        # 没有番号核得上的商品可以旁证
+        (("fanza", "h_123tst999", "山の風景 その2"), ("maker-0098", "山の風景 その2", "120"), False),
+        # 字母段就是番号字母段而数字不同: 另一个品番
+        (("fanza", "h_123tst116", "山の風景 その2"), ("tst-0117", "山の風景 その2", "120"), False),
+    ],
+)
+def test_duga_stills_corroborated_by_content(
+    anchor: tuple[str, str, str], duga: tuple[str, str, str], accepted: bool
+) -> None:
+    """(fork) 编号核不上的 DUGA 商品, 与番号核得上的商品内容一致才认它的剧照."""
+    product_id, title, volume = duga
+    products = [_shop(*anchor), _shop("duga", product_id, title, volume=volume, samples=True)]
+    expected = [f"https://pic.duga.jp/unsecure/maker/{product_id}/cap/0001.jpg"] if accepted else []
+    assert verified_stills(products, "TST-116") == expected

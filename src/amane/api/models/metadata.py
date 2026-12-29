@@ -91,6 +91,10 @@ class MetadataListItem(BaseModel):
     三态: 只有列表与详情查询会填它, 单条写接口原样回条目而不查标签, 因此留空表示「本次响应不为
     收藏态背书」, 与「明确未收藏」的 false 区分开. 客户端写后一律重取列表, 不按响应回填.
     """
+    is_wanted: bool | None = None  # (fork)
+    """想要 (下载列表里进行中); 三态同 ``is_favorite``."""
+    is_owned: bool | None = None  # (fork)
+    """拥有 (有在库视频, 或 115 上有视频 / 压缩包); 三态同 ``is_favorite``."""
     discarded_at: datetime | None = None
     """弃置时刻; 非空即弃置状态 (视频已移出媒体库, 只留元数据与预告片)."""
     missing: list[CompletenessItem] = []

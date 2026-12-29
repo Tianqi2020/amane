@@ -1,5 +1,6 @@
 import re
 import time
+from pathlib import PurePosixPath
 from typing import Any
 from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit, urlunsplit
 
@@ -106,14 +107,44 @@ _PREVIEW_LINK_SECONDS = 600.0
 _PREVIEW_LINKS_KEPT = 200
 
 
-def preview_video_url(data: Any) -> str | None:
-    """(fork) 从接口的 JSON 里找视频地址: 任意层级的第一个 ``.mp4`` / ``.m3u8`` 字符串. 登录后的返回格式没见过, 所以不认固定字段."""
+def preview_video_url(data: Any, base_url: str = "") -> str | None:
+    """(fork) 从接口的 JSON 里找视频地址: 任意层级的第一个 ``.mp4`` / ``.m3u8`` 字符串. 登录后的返回格式没见过, 所以不认固定字段.
+    完整地址与协议相对地址直接认; ``/`` 开头的站内路径按 ``base_url`` 拼."""
     if isinstance(data, str):
         url = f"https:{data}" if data.startswith("//") else data
-        path = urlsplit(url).path.lower()
-        return url if url.startswith(("https://", "http://")) and path.endswith((".mp4", ".m3u8")) else None
+        if not urlsplit(url).path.lower().endswith((".mp4", ".m3u8")):
+            return None
+        if url.startswith("/") and base_url:
+            return urljoin(base_url, url)
+        return url if url.startswith(("https://", "http://")) else None
     values = data.values() if isinstance(data, dict) else data if isinstance(data, list) else ()
-    return next((found for value in values if (found := preview_video_url(value))), None)
+    return next((found for value in values if (found := preview_video_url(value, base_url))), None)
+
+
+def _url_value(data: Any) -> tuple[bool, Any]:
+    """(fork) 任意层级第一个 ``url`` 键的值: ``(有没有, 值)``."""
+    if isinstance(data, dict) and "url" in data:
+        return True, data["url"]
+    values = data.values() if isinstance(data, dict) else data if isinstance(data, list) else ()
+    return next((found for value in values if (found := _url_value(value))[0]), (False, None))
+
+
+def _url_shape(value: Any) -> str:
+    """(fork) 认不出的地址值长什么样, 供日志排查. 不带原值: 路径与查询串可能含签名."""
+    if not isinstance(value, str):
+        return type(value).__name__
+    try:
+        parts = urlsplit(value)
+        host = parts.hostname or "none"
+    except ValueError:
+        return f"str unparsable len={len(value)}"
+    suffix = PurePosixPath(parts.path).suffix.lower()
+    if len(suffix) > 8:
+        suffix = ".other"
+    return (
+        f"str scheme={parts.scheme or 'none'} host={host} ext={suffix or 'none'} "
+        f"query={'yes' if parts.query else 'no'} len={len(value)}"
+    )
 
 
 class JavDBCrawler(Crawler):
@@ -354,12 +385,14 @@ class JavDBCrawler(Crawler):
             raise
         except ValueError:
             return None, "not_json"
-        if found := preview_video_url(data):
+        if found := preview_video_url(data, self.base_url):
             return found, ""
         if isinstance(data, dict) and data.get("login_required"):
             return None, "login_required"
         keys = ",".join(sorted(map(str, data))) if isinstance(data, dict) else type(data).__name__
-        return None, f"unrecognized: {keys}"[:120]
+        present, value = _url_value(data)
+        shape = f" (url: {_url_shape(value)})" if present else ""
+        return None, f"unrecognized: {keys[:40]}{shape}"[:160]
 
     async def _series_works(self, path: str) -> list[list[str]]:
         """(fork, 清单 A-21) 系列页第一页列出的作品 ``[番号, 片名]``; 条目结构同搜索页. 取不到只记日志 (详情页照常用, 下次刮削再试)."""

@@ -56,6 +56,8 @@ class Library:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.unlink(missing_ok=True)
         with closing(sqlite3.connect(path)) as conn:
+            conn.execute("PRAGMA journal_mode=MEMORY")  # (fork) 造测试库不落盘: Windows CI 上每次提交刷盘几十毫秒
+            conn.execute("PRAGMA synchronous=OFF")
             conn.execute("CREATE TABLE metadata (id INTEGER, number TEXT, title TEXT)")
             conn.executemany("INSERT INTO metadata VALUES (?, ?, 't')", [(i, f"N-{i}") for i in films])
             conn.execute("CREATE TABLE actors (id INTEGER, name TEXT, overview TEXT)")

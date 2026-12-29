@@ -30,6 +30,7 @@ from ..task_ids import since_task
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .facet_dedup_reviews import SNAPSHOT_LIVE_SQL, _snapshot_match_sql
 from .facet_helpers import SCALAR_FACETS, _get_or_create_named
+from .facet_locks import FACET_LOCK_COLUMN, user_locked_facets  # (fork)
 from .manual_rules import redirect_through_manual  # (fork)
 from .orphans import OrphanKindScan, prune_recorded, scan_orphans
 
@@ -557,7 +558,7 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
         return out
 
     async def set_film_scalar_name(self, kind: FacetKind, metadata_id: int, old: str, new: str) -> bool:
-        """把一部片的片商 / 发行商从 ``old`` 改成 ``new`` (显示名的实体没有就建); 片的值已不是 ``old`` (被别处改了) 时什么也不做返回 ``False``.
+        """把一部片的片商 / 发行商从 ``old`` 改成 ``new`` (显示名的实体没有就建); 片的值已不是 ``old`` (被别处改了) 或字段被用户锁住时什么也不做返回 ``False``.
 
         只改这一部片的真值列; 要在 ``lineage_write`` 范围里调用 (守卫据此留前后值). 旧名字的实体不动, 由调用方决定要不要清理.
         """
@@ -572,12 +573,20 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
                 return True  # 已经是新名 (备份期间被别处改成了一样的): 算完成, 不再写
             if getattr(meta, str(kind)) != old:
                 return False
+            if str(kind) in (await user_locked_facets(session, [metadata_id])).get(metadata_id, ()):  # (fork) A-18
+                return False
             setattr(meta, str(kind), new)
             meta.updated_at = _utcnow()
             session.add(meta)
             await _get_or_create_named(session, spec.entity, new)
             await session.commit()
         return True
+
+    async def user_locked_films(self, kind: FacetKind, metadata_ids: Collection[int]) -> set[int]:
+        """(fork) 这些影片里, 用户锁住了这一分类字段的."""
+        async with self._session() as session:
+            locked = await user_locked_facets(session, metadata_ids)
+        return {metadata_id for metadata_id, fields in locked.items() if FACET_LOCK_COLUMN[kind] in fields}
 
     async def delete_unused_scalar_entities(self, kind: FacetKind, names: Collection[str]) -> list[str]:
         """这些名字的实体里没有影片在用、用户也没动过 (没收藏、不在分类规则与查重记录里: 与孤儿清理同一套判定) 的删掉, 返回删掉的名字."""

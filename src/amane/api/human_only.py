@@ -104,6 +104,7 @@ HUMAN_ONLY: Final[frozenset[tuple[str, str]]] = frozenset(
         *_routes("POST", "/genres/changes/{change_id}/revert"),
         *_routes("PATCH", "/tag-translations/{translation_id}", "/facets/{kind}/{facet_id}"),
         *_routes("POST", "/facets/{kind}/batch", "/facets/{kind}/merge", "/facets/{kind}/rules/batch/delete"),
+        *_routes("POST", "/facets/{kind}/locked-pending/apply"),  # (fork) 强改用户锁住的字段
         # 演员
         *_routes("PATCH", "/actors/{actor_id}"),
         *_routes("PUT", "/actors/{actor_id}/locks"),
@@ -143,8 +144,8 @@ HUMAN_ONLY: Final[frozenset[tuple[str, str]]] = frozenset(
             "/series-catalogs/works/{work_id}/kind",
             "/series-catalogs/{catalog_id}/formats",
             "/series-catalogs/{catalog_id}/sources",
-            "/javlibrary-sync/include-deleted",
         ),
+        *_routes("DELETE", "/javlibrary-sync/decisions/history"),  # (fork)
         *_routes(
             "DELETE",
             "/metadata/{metadata_id}",
@@ -169,7 +170,7 @@ HUMAN_ONLY: Final[frozenset[tuple[str, str]]] = frozenset(
             "/cloud115/repack/originals/retry",
             "/cloud115/repack/originals/ignore",
             "/cloud115/jobs/{job_id}/accept",
-            "/javlibrary-sync/confirm-deletes",
+            "/javlibrary-sync/decisions",  # (fork) 差异决定: 人工判定
         ),
         # 应用内智能体的对话回合: 用户在界面里叫它改
         *_routes("POST", "/agent/sessions/{session_id}/agui"),
@@ -320,6 +321,7 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
                 "/community-cast/actors/{actor_id}/discover",
                 "/community-cast/actresses/{actress_id}/works/refresh",
                 "/javlibrary-sync/run",
+                "/javlibrary-sync/emby-watched",
                 "/performer-flag/sync",
                 "/outputs/check",
                 "/outputs/stale-check",

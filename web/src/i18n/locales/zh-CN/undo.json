@@ -108,7 +108,8 @@
     "transcode_jobs": "转码任务",
     "unmask_decisions": "打码还原决定",
     "unmask_records": "打码还原记录",
-    "files": "文件"
+    "files": "文件",
+    "facet_locked_skips": "锁住挡下的改动"
   },
   "fieldChanges": {
     "title": "字段改动",
@@ -509,7 +510,9 @@
     "wait_until": "等到",
     "wanted": "想要",
     "write_nfo": "写 NFO",
-    "written": "已写入"
+    "written": "已写入",
+    "added": "换成的名字",
+    "nfo_renames": "要同步进 NFO 的改动"
   },
   "values": {
     "SCRAPE": "刮削",
@@ -556,7 +559,7 @@
     "ACTOR_OVERVIEW_TRANSLATE": "翻译演员简介",
     "REVIEW_REJUDGE": "重审待审行",
     "JAVLIBRARY_SYNC": "同步 JavLibrary 账号",
-    "JAVLIBRARY_WANT": "把加入下载的片写进 JavLibrary「我想要」",
+    "JAVLIBRARY_WANT": "把下载列表的加进与撤掉写到 JavLibrary「我想要」",
     "FORUM_SEARCH": "论坛搜索与下载",
     "CLOUD115_SCAN": "盘点 115 网盘",
     "CLOUD115_APPLY": "整理 115 网盘",

@@ -9,6 +9,7 @@ from amane.aggregate.identity import (
     Relation,
     build_views,
     compare_views,
+    disc_date_relaxed,
     judge_new_sites,
     judge_sites,
     protected_first_site,
@@ -499,3 +500,37 @@ def test_authority_with_three_agreeing_dimensions_and_one_conflict_is_corroborat
     assert corroborated(PairComparison("a", "b", (D.ACTORS, D.DATE), (D.RUNTIME,)))
     assert not corroborated(PairComparison("a", "b", (D.DATE, D.RUNTIME), (D.ACTORS,)))  # 撞尾号的另一部片
     assert not corroborated(PairComparison("a", "b", (D.DATE, D.RUNTIME, D.TITLE), (D.ACTORS, D.MAKER)))
+
+
+@pytest.mark.parametrize(
+    ("disc", "stream", "conflict"),
+    [
+        # (fork, Q297, VDD-002) 只有 DVD 发售日对只有配信日, DVD 更早: 日期记中性
+        ({"release_physical": "2006-07-05"}, {"release_digital": "2007-03-21"}, False),
+        # 反过来 (实体日晚于配信日) 照记冲突
+        ({"release_physical": "2008-07-05"}, {"release_digital": "2007-03-21"}, True),
+        # 站点没声明种类的 release 不算实体发售日
+        ({"release": "2006-07-05"}, {"release_digital": "2007-03-21"}, True),
+        # 实体日与配信日同一天的站不算「只有配信日」
+        ({"release_physical": "2006-07-05"}, {"release_digital": "2007-03-21", "release_physical": "2007-03-21"}, True),
+    ],
+)
+def test_disc_date_before_streaming_date_is_neutral(
+    disc: dict[str, str], stream: dict[str, str], conflict: bool
+) -> None:
+    views = build_views([("dmm", _meta("VDD-002", **disc)), ("r18dev", _meta("VDD-002", **stream))])
+    for a, b in (views, views[::-1]):
+        assert (Dimension.DATE in compare_views(a, b).conflict) is conflict
+        assert Dimension.DATE not in compare_views(a, b).agree
+
+
+def test_reused_number_from_another_maker_keeps_the_date_conflict() -> None:
+    """(BUG-023) 旧片只有 DVD 发售日、新片只有配信日、片商不同: 是同号复用的另一部片, 日期照记冲突, 仍判不同片."""
+    old = _meta("VDD-002", release_physical="2006-07-05", studio="ヴィ", runtime=90)
+    new = _meta("VDD-002", release_digital="2019-03-21", studio="ムーディーズ", runtime=180)
+    views = build_views([("dmm", old), ("r18dev", new)])
+    for a, b in (views, views[::-1]):
+        pair = compare_views(a, b)
+        assert Dimension.DATE in pair.conflict
+        assert pair.relation is Relation.DIFFERENT
+    assert not disc_date_relaxed(views)

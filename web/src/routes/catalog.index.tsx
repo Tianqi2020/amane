@@ -10,6 +10,7 @@ import { FacetFavoriteMark } from "@/components/media/facet-favorite-star";
 import { CATALOG_FACET_KINDS, FAVORITE_FACET_KINDS } from "@/lib/exhaustive-maps";
 import { FACET_KIND_ICON } from "@/lib/facets";
 import { ShownName } from "@/components/localized-names/shown-name"; // (fork)
+import { countRatio } from "@/lib/series-count";
 
 export const Route = createFileRoute("/catalog/")({ component: CatalogIndexPage });
 
@@ -40,7 +41,7 @@ function FacetChip({ kind, facet }: { kind: CatalogKind; facet: FacetResponse })
         )}
         <ShownName kind={kind} name={facet.name} /> {/* (fork) 名称中文版 */}
         <Text span c="dimmed" size="xs" ml={4}>
-          ({facet.count})
+          ({countRatio(facet.count, facet.series_owned, facet.series_total)})
         </Text>
       </Badge>
     </Link>

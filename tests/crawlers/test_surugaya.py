@@ -177,9 +177,13 @@ class TestParseSearch:
         assert items[3].annotated and items[3].brand.startswith("S1(")
         assert items[2].rental and items[4].rental
 
-    @pytest.mark.parametrize("name", ["ZZZZ-999_search_inStock_cat307", "RCTD-072_search_NO_COOKIE_hidden_19"])
-    def test_zero_hits_is_an_empty_list(self, name: str) -> None:
-        assert parse_search(_page(name)) == []
+    def test_zero_hits_is_an_empty_list(self) -> None:
+        assert parse_search(_page("ZZZZ-999_search_inStock_cat307")) == []
+
+    def test_hidden_adult_items_are_a_failure_not_zero_hits(self) -> None:
+        with pytest.raises(SourceError) as caught:  # (fork) 年龄 cookie 没生效
+            parse_search(_page("RCTD-072_search_NO_COOKIE_hidden_19"))
+        assert caught.value.reason is FailureReason.AGE_VERIFICATION
 
     def test_not_a_search_page_is_none(self) -> None:
         assert parse_search("<html><body>hello</body></html>") is None

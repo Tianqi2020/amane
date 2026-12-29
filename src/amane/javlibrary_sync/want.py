@@ -256,6 +256,8 @@ class WantExecutor:
             target = JL_REMOVED if not active else JL_PENDING_ADD  # 撤的过程中被重新加入: 想要没了, 重新写
             self.report.removed += 1
         updated = await self._repo.download_update(row.number, now, expect_jl={JL_WRITING}, jl_state=target, **common)
+        if not outcome.missing:  # 账号快照跟着这次看到 / 写成的状态走 (差异比对用)
+            await self._repo.javlibrary_remote_set(row.number, video_code=outcome.code, wanted=adding)
         logger.info("javlibrary want settled", number=row.number, add=adding, state=target, written=outcome.wrote)
         if updated is not None and target == JL_REMOVED:
             await self._repo.javlibrary_wanted_drop([row.number])

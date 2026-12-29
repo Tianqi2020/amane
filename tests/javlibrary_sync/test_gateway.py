@@ -176,6 +176,43 @@ async def test_write_status_handling(result: FormPostResult, outcome: StopReason
         assert failed.value.category == outcome
 
 
+@pytest.mark.parametrize(
+    ("answers", "posts", "sent"),
+    [([False], 0, False), ([True, False], 1, False), ([True, True], 2, None)],
+    ids=["cancelled-after-reopening", "cancelled-before-retry", "retried"],
+)
+async def test_write_asks_before_every_post(answers: list[bool], posts: int, sent: bool | None) -> None:
+    """每个写请求前都问一次 (含业务拒绝后的重试); 答否就不发."""
+    client = FakeClient()
+    client.pages[f"{BASE}/cn/?v=javmembxy4"] = load_fixture("detail.html")
+    client.post_result = FormPostResult(200, '{"ERROR": -2}')
+    asked = list(answers)
+
+    async def confirm() -> bool:
+        return asked.pop(0)
+
+    write = _gateway(client).write(StateKind.OWNED, "585446", add=True, video_code="javmembxy4", confirm=confirm)
+    if sent is None:
+        with pytest.raises(ItemFailed):
+            await write
+    else:
+        assert await write is sent
+
+    assert len(client.posts) == posts and asked == []
+
+
+async def test_write_sends_nothing_when_the_confirmation_fails() -> None:
+    client = FakeClient()
+
+    async def broken() -> bool:
+        raise RuntimeError("db")
+
+    with pytest.raises(RuntimeError):
+        await _gateway(client).write(StateKind.OWNED, "1", add=True, confirm=broken)
+
+    assert client.posts == []
+
+
 async def test_solver_missing_stops_with_clear_reason() -> None:
     client = FakeClient()
     client.post_result = SourceError(FailureReason.CRAWLER_UNAVAILABLE, detail="solver not configured")

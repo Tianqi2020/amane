@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import delete, func, tuple_
 from sqlmodel import col, select
 
-from ...enums import CompletenessItem
+from ...enums import CompletenessItem, MetadataField, SiteName
 from ..models import Metadata, Resource, metadata_not_discarded
 from ..source_gap_models import SourceGap
 from .base import RepositoryMixinBase, chunks
@@ -39,6 +39,17 @@ class SourceGapsRepoMixin(RepositoryMixinBase):
             if row.kind == "dead_urls" and row.state in DEAD_URL_STATES and row.item in known:
                 out.setdefault(row.metadata_id, set()).add(CompletenessItem(row.item))
         return {k: frozenset(v) for k, v in out.items()}
+
+    async def nfo_plot_metadata_ids(self) -> list[int]:
+        """简介取自旧 NFO 的片 (``field_sources``), 不含弃置的."""
+        source = func.json_extract(col(Metadata.field_sources), f"$.{MetadataField.PLOT}")
+        async with self._session() as session:
+            rows = await session.exec(
+                select(col(Metadata.id)).where(
+                    source.startswith(str(SiteName.LOCAL_NFO), autoescape=True), metadata_not_discarded()
+                )
+            )
+            return [i for i in rows.all() if i is not None]
 
     async def placeholder_resource_keys(self, keys: Collection[str]) -> set[str]:
         """``keys`` 里资源表有行、且被认成占位图的."""
