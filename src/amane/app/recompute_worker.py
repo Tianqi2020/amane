@@ -86,6 +86,7 @@ async def worker_runtime(data_dir: Path) -> AsyncGenerator[WorkerRuntime]:
     repo = Repository(engine, write_lock=write_lock, rating_config=lambda: config.hot.rating)
     rules_cache.disable(engine)  # (fork) 规则由父进程写, 这里的监听看不到
     repo.set_repost_gap(lambda: config.hot.actor_scraping.repost_gap_days)  # (fork)
+    repo.set_period_gap(lambda: config.hot.actor_scraping.name_period_gap_days)  # (fork)
     r18_db = build_r18_db(hot.r18)
     plugin_manager = PluginManager.discover(cold.data_dir)
     stack = build_network_stack(

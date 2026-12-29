@@ -711,6 +711,16 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
         affected_only=True,
     ),
+    RuleChange(
+        id="actor-name-doubt",
+        title="现名拿不准 (像回到旧名、写法相近、改名后时间重叠) 时不改名、进待审; 原创作品按作品号认重新上架",
+        effective_at=datetime(2026, 12, 29, 14, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+        reparse=("avbase",),
+    ),
 )
 
 

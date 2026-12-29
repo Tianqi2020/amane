@@ -174,7 +174,7 @@ class ActorFieldRejudger(RowRejudger):
             elif row.field.startswith(ALIAS_REVIEW_PREFIX):  # (fork) 按别名认的片: 要人定, 或等资料刮削改认后结案
                 reason = "这几部片是不是她的要人定"
             elif row.field == NAME_OVERLAP_FIELD:  # (fork)
-                reason = "几个名字的使用时间重叠要人定: 是不是把几个人并成了一个"
+                reason = "现名要人定: 几个名字的使用时间重叠, 或新名像回到旧名 / 与现名写法相近"
             elif row.field.startswith(UNMERGE_REVIEW_PREFIX):  # (fork)
                 reason = "要不要撤回这次合并要人定: 撤回会动您认过的页面"
             else:

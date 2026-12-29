@@ -5,9 +5,9 @@
 0. (用户 12-27, 清单 B-07) 各个名字在单人作品 (含素人; 合集、多人作品、再版 (``reissue_works``) 不算; 还没发行的预售只用来判重叠) 上的使用时间
    (``name_usage``): 不重叠就取最新的那个名字; 有重叠就不改名, 交人审核 (可能把几个人并成了一个);
    但重叠只由一部单独作品造成、最新的仍是现名时放过, 保持现名不提审核 (用户 12-28, ``lone_overlap_work``). 不看 avbase 有没有给出 ``current_name``, 不看生日.
-   要改的名字像旧名重现时保持现名 (``_held_back``). 现名以外的名字只有一部单人作品、片名里它紧跟在职务或部门词后面时不算 (``_is_role_name``).
+   要改的名字像旧名重现时保持现名并提现名待审 (``_held_back``, ``CurrentName.doubt``). 现名以外的名字只有一部单人作品、片名里它紧跟在职务或部门词后面时不算 (``_is_role_name``).
    只算展示名与别的来源组页面也记着的全名 (只有 avbase 署过的一次性化名、通用名不算). 单人作品取 avbase 演员页 (``solo_credits``) 与库里影片.
-   同一名字相邻两部相隔 ``PERIOD_GAP_DAYS`` 天以内算同一段; 隔得更久是又用回来, 另算一段. 两个名字的段有交集即重叠.
+   同一名字相邻两部相隔 ``actor_scraping.name_period_gap_days`` 天 (默认 ``PERIOD_GAP_DAYS``) 以内算同一段; 隔得更久是又用回来, 另算一段. 两个名字的段有交集即重叠.
    没有单人作品可看, 或展示名一部单人作品都没有 (比不出先后) 时, 按下面各条.
 1. avbase 演员页原创单体作品最新一部的署名 (``crawlers/actor/avbase_credits.py``, 结果在 avbase 快照的
    ``current_name`` / ``current_name_basis``), 且这个名字另有一个与 avbase 不同来源组 (``source_group``) 的资料站页面
@@ -47,6 +47,7 @@
 
 第 4、5、7 条与作品表这一关以当前展示名为输入, 不会来回翻 (第 2 条改到新名后仍停在新名), 但换了展示名后护栏的结论会变, 一遍不一定到头: ``settle_current_name`` 拿定出的名字
 当展示名接着算, 到不动为止 (至多 ``MAX_SETTLE_ROUNDS`` 遍, 还在变就记警告、保留原名).
+按新名再算出现使用时间重叠的, 不改名, 提现名待审.
 
 只凭生日认回来的旧名页面 (``fill_only``) 照样作依据 (第 1 条的核对、第 3、6 条), 但不算「别站主名」的一票: 它的主名本来就可能是旧名.
 
@@ -139,6 +140,10 @@ class CurrentName:
     name: str
     basis: str
     """依据, 写进改名 / 合并的审核记录."""
+    doubt: str = ""
+    """非空: 本来要改名但拿不准, ``name`` 是保持的现名; 由 ``handlers/actor_name_overlap.py`` 按它提现名待审."""
+    other: str = ""
+    """``doubt`` 说的另一个名字."""
 
 
 @dataclass(frozen=True)
@@ -213,6 +218,7 @@ def name_usage(
             continue
         works[key].add((day, number))
         written[key] = max(written.get(key, ("", "")), (day, year_marked_base(name) or name))
+    gap = works_index.period_gap_days if works_index is not None else PERIOD_GAP_DAYS
     periods: list[NamePeriod] = []
     for key, listed in works.items():
         if key != shown and works_index is not None and len(listed) == 1:
@@ -221,7 +227,7 @@ def name_usage(
                 continue  # 唯一一部单人作品的片名把它写成职务名, 不作新名依据
         run: list[tuple[str, str]] = []
         for day, number in sorted(listed):
-            if run and (date.fromisoformat(day) - date.fromisoformat(run[-1][0])).days > PERIOD_GAP_DAYS:
+            if run and (date.fromisoformat(day) - date.fromisoformat(run[-1][0])).days > gap:
                 periods.append(_period(written[key][1], run))
                 run = []
             run.append((day, number))
@@ -302,7 +308,12 @@ def _latest_in_use(
         and (held := _held_back(newest, display, snapshots, sougouwiki, credits, works_index)) is not None
     ):
         logger.info("actor stage name held back", display=display, newest=newest.name, reason=held)
-        return CurrentName(display, held)
+        mine = max((p for p in periods if _usage_key(p.name) == shown), key=lambda p: p.last)
+        doubt = (
+            f"{held}. 「{newest.name}」最近的单人作品 {newest.last} ({newest.last_number}), "
+            f"现名「{display}」最近的单人作品 {mine.last} ({mine.last_number})"
+        )
+        return CurrentName(display, held, doubt, newest.name)
     earlier = "; ".join(p.describe() for p in periods if p != newest)
     basis = f"单人作品 (含素人) 上各名字的使用时间不重叠, 最新的是 {newest.describe()}"
     return CurrentName(display if key == shown else newest.name, f"{basis}; 此前: {earlier}" if earlier else basis)
@@ -352,8 +363,9 @@ def _older_than(
     first: dict[str, str] = {}
     dated = [(film.name, film.release.isoformat(), film.number) for film in credits if film.name]
     if avbase is not None:
-        for table in (avbase.solo_credits, avbase.original_credits):
-            dated.extend((credited, item[0], item[1]) for credited, listed in table.items() for item in listed)
+        # 两张表的行不一样长: 单人作品 [日期, 番号, ...母作品], 原创作品 [日期, 片商, 番号]
+        dated.extend((c, day, number) for c, listed in avbase.solo_credits.items() for day, number, *_ in listed)
+        dated.extend((c, day, number) for c, listed in avbase.original_credits.items() for day, _, number in listed)
         ids = {_usage_key(n): int(i) for n, i in avbase.name_ids.items() if i.isdigit()}
         if new in ids and old in ids and ids[new] < ids[old]:
             return f"它的 DMM 女优编号 ({ids[new]}) 比现名 ({ids[old]}) 早"
@@ -390,10 +402,21 @@ def settle_current_name(
     fill_only: Collection[str] = (),
     works_index: WorkIndex | None = None,
 ) -> CurrentName | None:
-    """``decide_current_name`` 算到名字不动为止, 返回停下来的名字与改到它时的依据; 到上限还在变返回 ``None`` (不改名). 参数同它."""
+    """``decide_current_name`` 算到名字不动为止, 返回停下来的名字与改到它时的依据; 到上限还在变返回 ``None`` (不改名). 参数同它.
+
+    改到新名后再算出现使用时间重叠时不改名: 返回现名, ``doubt`` 写明两个名字与重叠的时间段."""
     name, result = display, None
     for _ in range(MAX_SETTLE_ROUNDS):
         step = decide_current_name(snapshots, sougouwiki, name, official_names, credits, fill_only, works_index)
+        if step is None and result is not None and display:
+            periods = name_usage(snapshots, sougouwiki, name, credits, works_index, presales=True)
+            pairs = overlapping_periods(periods)
+            if pairs and lone_overlap_work(snapshots, sougouwiki, name, credits, works_index) is None:
+                why = "; ".join(f"{a.describe()} 与 {b.describe()} 重叠" for a, b in pairs)
+                doubt = (
+                    f"按单人作品要从「{display}」改成「{name}」, 但按新名再算几个名字的使用时间重叠, 没有改名: {why}"
+                )
+                return CurrentName(display, doubt, doubt, name)
         if step is None or (result is not None and _same_name(step.name, name)):
             return result
         if _same_name(step.name, name):

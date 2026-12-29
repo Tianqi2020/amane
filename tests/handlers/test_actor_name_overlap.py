@@ -109,7 +109,15 @@ async def test_without_a_source_store_no_review_is_added_or_closed(repo: Reposit
     assert not await repo.list_actor_field_reviews(actor_id=actor_id)
     [warned] = [e for e in logs if e["log_level"] == "warning"]
     assert "set_store" in warned["reason"] and warned["actor_id"] == actor_id
-    assert await actor_targets(["actor-name-usage"], repo, [actor_id]) == [actor_id]
+
+
+@pytest.mark.work_index_guard
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rule", ["actor-name-usage", "actor-name-doubt"])
+async def test_rule_targets_are_not_picked_without_a_source_store(repo: Repository, rule: str) -> None:
+    actor_id = await _actor(repo, BOTH)
+    with pytest.raises(RuntimeError, match="来源库未就绪"):  # 抛出 = 登记不记完成, 下次再挑
+        await actor_targets([rule], repo, [actor_id])
 
 
 @pytest.mark.work_index_guard
@@ -152,3 +160,27 @@ async def _source_store(folder: Path) -> AsyncIterator[None]:
         sources_runtime.set_store(previous)
         await store.close()
         await pages.close()
+
+
+@pytest.mark.asyncio
+async def test_a_name_held_back_gets_a_review(repo: Repository, tmp_path: Path) -> None:
+    similar = "架空旧子"  # 与 OLD 开头两个字相同
+    solo = {OLD: [["2024-01-01", "ZZA-001"]], similar: [["2026-01-01", "ZZA-002"], ["2026-02-01", "ZZA-003"]]}
+    actor_id = await _actor(repo, solo)
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    actor.raw = {"avbase": {"name": OLD, "solo_credits": solo}, "minnano": {"name": OLD, "aliases": [similar]}}
+    await repo.save_actor(actor)
+
+    await record_name_overlap(repo, actor_id, None)
+
+    [row] = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert row.field == NAME_OVERLAP_FIELD and row.status is ActorFieldReviewStatus.PENDING
+    assert "写法相近" in row.reason and similar in row.reason
+    assert "ZZA-003" in row.reason and "ZZA-001" in row.reason
+    assert await actor_targets(["actor-name-doubt"], repo, [actor_id]) == [actor_id]
+
+    await repo.resolve_actor_field_review(row.id or 0)
+    await record_name_overlap(repo, actor_id, None)
+    [row] = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert row.status is ActorFieldReviewStatus.RESOLVED

@@ -81,13 +81,14 @@ from ..sources.reparse_actor import OLD_FILM_LIST_CAP
 from ..utils.dates import date_precision
 from ..utils.name_key import match_key
 from ..utils.text import normalize_long_text
+from . import actor_work_index
 from .actor_alias_clean import stored_minnano_page
 from .actor_borrowed_name import DECLINE_PREFIX, PAGE_ONLY_MARKER, co_listed_films, stored_borrowed
 from .actor_cast_namesake import NamesakeVote, lookalike_ids, miscredit_merge, namesake_votes
 from .actor_kept_birthday import page_birthdays  # (fork)
 from .actor_stage_name import StageNameUpdater
 from .actor_stored_credit import refresh_stored_credit
-from .actor_work_index import names_unjudgeable, work_index
+from .actor_work_index import work_index
 from .conflict_rules import load_actor_identity
 from .orphan_restore import restore_complete_orphan_actors
 from .translate_terms import film_terms
@@ -897,13 +898,35 @@ async def _signed_dmm_id_pages(repo: Repository, actor_ids: Sequence[int]) -> se
     return found
 
 
+async def _require_work_index() -> None:
+    """(fork) 作品索引读不到时不挑人: 挑了也都保持现名, 规则却记成跑过. 抛出 = 登记不记完成, 下次再跑."""
+    if (reason := await actor_work_index.work_index_problem()) is not None:
+        raise RuntimeError(f"来源库未就绪, 规则重跑留到下次 ({reason})")
+
+
+async def _name_doubt_changed(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 受「现名拿不准进待审」与原创作品按作品号取日期两处改动影响的演员: 按现行规则会提现名待审 (``CurrentName.doubt``) 或会改名的."""
+    await _require_work_index()
+    updater = StageNameUpdater(repo, HotSettings())
+    found: set[int] = set()
+    for actor in await repo.get_actors(sorted(set(actor_ids))):
+        if actor.id is None:
+            continue
+        raw = dict(actor.raw or {})
+        if (page := await _stored_name_page(actor.id, raw.get(str(SiteName.AVBASE)))) is not None:
+            raw[str(SiteName.AVBASE)] = page
+        sougouwiki = _stored_snapshot(raw.get(str(SiteName.SOUGOUWIKI)))
+        current = await updater.latest_name(actor.model_copy(update={"raw": raw}), sougouwiki)
+        if current is not None and (current.doubt or match_key(current.name) != match_key(actor.name)):
+            found.add(actor.id)
+    return found
+
+
 async def _name_usage_changed(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     """(fork) 按现行定现名规则算出来与现状可能不同的演员: 会改名、单人作品上几个名字的使用时间重叠 (提审核或放过), 或挂着重叠待审.
 
-    逐位用存着的 avbase 原页和 sougouwiki 快照算一遍 (与重跑时的输入同一口径). 没有原页、单人作品上又可能署过别的名字的算不了, 保留.
-    作品索引读不到时全部保留 (重跑时各自保持现名)."""
-    if await names_unjudgeable(rule="actor-name-usage"):
-        return set(actor_ids)
+    逐位用存着的 avbase 原页和 sougouwiki 快照算一遍 (与重跑时的输入同一口径). 没有原页、单人作品上又可能署过别的名字的算不了, 保留."""
+    await _require_work_index()
     index = await work_index(repo)
     updater = StageNameUpdater(repo, HotSettings())
     unsure = await _other_solo_names(repo, actor_ids)
@@ -1308,6 +1331,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-name-tagline": _non_intro_taglines,
     "actor-minnano-overview-keep": _changed_minnano_overviews,
     "actor-name-usage": _name_usage_changed,
+    "actor-name-doubt": _name_doubt_changed,
     "actor-bulk-cast-links": _unlinked_bulk_names,
     "actor-overview-figures-only": _figures_only_overviews,
     "actor-lone-new-year-birthday": _lone_new_year_birthdays,

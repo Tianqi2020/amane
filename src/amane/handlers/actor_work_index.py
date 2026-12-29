@@ -96,6 +96,8 @@ async def work_index(repo: Repository) -> WorkIndex:
             await _read_compilation_dates(cache, Path(store.path).with_name(COMPILATION_DB_NAME))
     if (days := repo.repost_gap_days()) is not None:  # 现读, 改设置立即生效
         cache.index.repost_days = days
+    if (days := repo.period_gap_days()) is not None:
+        cache.index.period_gap_days = days
     return cache.index
 
 
