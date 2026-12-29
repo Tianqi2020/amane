@@ -15,6 +15,7 @@ import {
   shiftMark,
   slotsAround,
 } from "@/lib/cover-marks/edit";
+import { fitMarks, MIN_FONT_PX } from "@/lib/cover-marks/fit";
 import {
   COVER_MARKS,
   COVER_SURFACES,
@@ -198,13 +199,14 @@ function show<S extends CoverSurface>(
   surface: S,
   marks: CoverMarkContents<S>,
   overrides: CoverMarkStyle[] = [],
+  topInset = 0,
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   client.setQueryData(getConfigQueryKey(), { ui: { cover_marks: overrides } });
   return render(
     <QueryClientProvider client={client}>
       <MantineProvider>
-        <CoverMarks surface={surface} marks={marks} />
+        <CoverMarks surface={surface} marks={marks} topInset={topInset} />
       </MantineProvider>
     </QueryClientProvider>,
   );
@@ -448,5 +450,77 @@ describe("改共用的行", () => {
     show("movie", { censored: { label: "有码" }, uncensored: { label: "无码" } }, split);
     expect(rows()).toHaveLength(full);
     expect(rows()).toContainEqual(["movie.uncensored"]);
+  });
+});
+
+describe("矮封面上缩小", () => {
+  // 默认的影片标记: 右上 4 行、右下 3 行, 行高 18px; 不缩小时两条带共要 150px.
+  const top = { left: 2, right: 4, heights: [18, 18, 18, 18] };
+  const bottom = { left: 3, right: 3, heights: [18, 18, 18] };
+  const fit = (height: number, inset = 0) => fitMarks({ height, inset, minFont: 12, top, bottom });
+  const min = MIN_FONT_PX / 12;
+
+  it.each([
+    ["还没量到高度", 0, 0, 1],
+    ["够高", 162, 0, 1],
+    ["矮一些: 按比例缩", 132, 0, 120 / 150],
+    ["选择模式让出的 26px 也算进去", 162, 26, 124 / 150],
+    ["手机两列的横版卡: 缩完仍全排得下", 109, 0, 97 / 150],
+  ])("%s", (_name, height, inset, scale) => {
+    expect(fit(height, inset)).toEqual({ scale, gap: 4, top: 4, bottom: 3 });
+  });
+
+  it("缩到最小还差一点时先收窄行距, 一行不少", () => {
+    // 行高合计 126px, 6 处行距各 1px.
+    expect(fit(100)).toEqual({ scale: 88 / 132, gap: 1, top: 4, bottom: 3 });
+  });
+
+  it("收窄行距也放不下时字号停在下限, 从最靠里的行去掉", () => {
+    const result = fit(109, 26);
+    expect(result).toEqual({ scale: min, gap: 1, top: 3, bottom: 3 });
+    // 剩下的确实放得下: 上下各三行 56px, 中间 1px.
+    expect(113 * result.scale).toBeLessThanOrEqual(109 - 12 - 26);
+  });
+
+  it("只有同一列的会相撞: 左右各占一头时不用缩", () => {
+    const result = fitMarks({
+      height: 100,
+      inset: 0,
+      minFont: 12,
+      top: { left: 4, right: 0, heights: [18, 18, 18, 18] },
+      bottom: { left: 0, right: 3, heights: [18, 18, 18] },
+    });
+    expect(result.scale).toBe(1);
+  });
+
+  it("用户把字号设得比下限还小时不缩字", () => {
+    const small = fitMarks({ height: 40, inset: 0, minFont: 7, top, bottom });
+    expect(small.scale).toBe(1);
+    expect(small.top + small.bottom).toBeLessThan(7);
+  });
+});
+
+describe("缩小接到页面上", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("按量到的封面高度缩两条带; 选择模式让出的高度不跟着缩", () => {
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(132);
+    const scaleOf = (topInset: number) => {
+      show("movie", { censored: { label: "有码" } }, [], topInset);
+      const frame = document.querySelector<HTMLElement>("[data-cover-scale]");
+      const [top, bottom] = [...(frame?.children ?? [])] as HTMLElement[];
+      const scale = Number(frame?.dataset.coverScale);
+      // jsdom 把缩放值保留到六位小数.
+      for (const band of [top, bottom]) {
+        expect(Number(/^scale\((.+)\)$/.exec(band.style.transform)?.[1])).toBeCloseTo(scale, 5);
+      }
+      expect(top.style.marginTop).toBe(topInset ? `${topInset}px` : "");
+      cleanup();
+      return scale;
+    };
+    const plain = scaleOf(0);
+    expect(plain).toBeGreaterThan(0);
+    expect(plain).toBeLessThan(1);
+    expect(scaleOf(26)).toBeLessThan(plain);
   });
 });

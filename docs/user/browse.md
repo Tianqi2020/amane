@@ -25,7 +25,7 @@
 ![片库列表视图](../assets/screenshots/meta-list.webp#only-light){ loading=lazy }
 ![片库列表视图](../assets/screenshots/meta-list-dark.webp#only-dark){ loading=lazy }
 
-海报卡片的封面标记默认位置 (每个标记固定占一行, 别的标记有没有都不挪, 没有的地方空着):
+海报卡片的封面标记默认位置 (每个标记固定占一行, 别的标记有没有都不挪, 没有的地方空着; 封面矮到上下会相撞时标记整体缩小, 缩到最小、行距收窄后仍放不下时最靠里的行不显示):
 
 - 左上角, 从上到下: 有码或无码, 破解或流出.
 - 右上角, 从上到下: 评分, 缺少的必需项, 弃置, VR.
