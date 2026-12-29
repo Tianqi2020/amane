@@ -558,7 +558,7 @@
     "ACTOR_OVERVIEW_TRANSLATE": "Translate actor bios",
     "REVIEW_REJUDGE": "Re-judge pending reviews",
     "JAVLIBRARY_SYNC": "Sync JavLibrary account",
-    "JAVLIBRARY_WANT": "Write queued downloads to JavLibrary Wanted",
+    "JAVLIBRARY_WANT": "Write download-list adds and removals to JavLibrary Wanted",
     "FORUM_SEARCH": "Forum search and download",
     "CLOUD115_SCAN": "Inventory 115 drive",
     "CLOUD115_APPLY": "Organize 115 drive",
