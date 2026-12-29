@@ -239,13 +239,37 @@ async def _edition_cover_films(repo: Repository, lineage: LineageStore, sources:
     }
 
 
-async def _hd_cover_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
-    """封面候选里同时有高清图床与 DMM 普通图的片: 高清大图取舍 (``cover_orient.hd_first``) 会动它们."""
-    return {
-        metadata_id
+async def split_hd_cover_films(repo: Repository) -> tuple[set[int], set[int]]:
+    """封面候选里同时有高清图床与 DMM 普通图的片 (高清大图取舍 ``cover_orient.hd_first`` 会动它们), 分两组:
+    (高清候选都下载过、离线就能判的, 还有高清候选没下过、重跑时要联网下载才知道的).
+
+    缓存里已有一部分高清图的算第二组: 常见的是只下过小尺寸的那张, 大的那张没下过 (现用是片商官网封面的片).
+    现用封面 (首个网址) 已经是高清图、另外的高清候选还没下过的不挑: 高清图之间不改先后, 下了也换不掉.
+    现用是高清图而高清候选都下过的照挑 (正面与 DMM 普通图不是同一幅的会换回普通图)."""
+    films = [
+        (metadata_id, [url for url in urls if url.startswith("http")])
         async for metadata_id, urls in repo.iter_cover_urls()
         if any(map(is_hd_host, urls)) and any(map(is_dmm_normal, urls))
-    }
+    ]
+    cached = await repo.cached_resource_urls([url for _, urls in films for url in urls if is_hd_host(url)])
+    offline: set[int] = set()
+    download: set[int] = set()
+    for metadata_id, urls in films:
+        if all(url in cached for url in urls if is_hd_host(url)):
+            offline.add(metadata_id)
+        elif not is_hd_host(urls[0]):
+            download.add(metadata_id)
+    return offline, download
+
+
+async def _hd_cover_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """高清候选都下载过的那一组 (``split_hd_cover_films``)."""
+    return (await split_hd_cover_films(repo))[0]
+
+
+async def _hd_cover_download_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """要联网下载高清候选才知道换不换的那一组: 单独一条登记, 不跑这一组就去掉那条登记."""
+    return (await split_hd_cover_films(repo))[1]
 
 
 def _has_mixed_edition_stills(raw: Mapping[str, object]) -> bool:
@@ -784,6 +808,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "dmm-catalog-cover-cid": _catalog_cover_missed,
     "stills-other-edition": _mixed_edition_stills,
     "cover-hd-first": _hd_cover_films,
+    "cover-hd-first-download": _hd_cover_download_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,

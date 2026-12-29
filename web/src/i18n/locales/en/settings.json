@@ -325,7 +325,7 @@
       },
       "cover_ratio_tolerance": {
         "label": "Cover ratio tolerance",
-        "description": "When a cover comes from a source ranked ahead of DMM, fall back to the next source if its aspect ratio differs from the DMM cover by more than this fraction (0.03 = 3%). Without a comparable DMM cover it is compared with the standard jacket range. Images whose size cannot be read are not used"
+        "description": "When a cover comes from a source ranked ahead of DMM, fall back to the next source if its aspect ratio differs from the DMM cover by more than this fraction (0.03 = 3%). Without a comparable DMM cover it is compared with the standard jacket range. Images whose size cannot be read are not used. The same tolerance decides whether the current cover is a standard jacket before an HD replacement"
       },
       "poster_ratio_tolerance": {
         "label": "Source poster ratio tolerance",
@@ -337,7 +337,7 @@
       },
       "poster_ratio": {
         "label": "Poster Crop Ratio",
-        "description": "Width-to-height ratio for cropping the poster from the cover"
+        "description": "Width-to-height ratio for cropping the poster from the cover; also used to take the front side when comparing before an HD cover replacement"
       },
       "jpeg_quality": {
         "label": "JPEG Quality",

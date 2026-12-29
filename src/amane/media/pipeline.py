@@ -185,6 +185,8 @@ async def _hd_candidates_first(
     kind: ResourceKind,
     size_policy: SizePolicy,
     excluded: Collection[str],
+    front_ratio: float,
+    jacket_tolerance: float,
     normal_long: Mapping[Tier, int] | None = None,
     unsettled: list[str] | None = None,
 ) -> list[str]:
@@ -205,10 +207,20 @@ async def _hd_candidates_first(
     files = {url: store.full_path(row) for url, row in (await store.rows_for(urls)).items()}
 
     def same_picture(current: str, candidate: str) -> bool:
-        return current in files and candidate in files and same_front(files[current], files[candidate])
+        return (
+            current in files
+            and candidate in files
+            and same_front(files[current], files[candidate], front_ratio=front_ratio)
+        )
 
     return await asyncio.to_thread(
-        hd_first, urls, sizes, excluded=excluded, normal_long=normal_long, same_picture=same_picture
+        hd_first,
+        urls,
+        sizes,
+        excluded=excluded,
+        normal_long=normal_long,
+        same_picture=same_picture,
+        jacket_tolerance=jacket_tolerance,
     )
 
 
@@ -645,6 +657,8 @@ async def _materialize_images(
             kind="cover",
             size_policy=policy,
             excluded=not_promotable(thumb_urls, ratio_gate.thumb_sources if ratio_gate is not None else {}),
+            front_ratio=config.scraping.poster_ratio,
+            jacket_tolerance=config.scraping.cover_ratio_tolerance,
             unsettled=hd_unsettled,
         )
     if pinned_posters is None and DownloadableResource.poster in kinds:
@@ -655,6 +669,8 @@ async def _materialize_images(
             kind="poster",
             size_policy=policy,
             excluded=not_promotable(poster_urls, ratio_gate.poster_sources if ratio_gate is not None else {}),
+            front_ratio=config.scraping.poster_ratio,
+            jacket_tolerance=config.scraping.cover_ratio_tolerance,
             normal_long={Tier.PORTRAIT: 200} if had_preview else None,
         )
     thumb_candidates = thumb_urls[:1] if pinned_thumbs is not None else thumb_urls

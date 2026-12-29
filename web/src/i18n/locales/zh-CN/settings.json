@@ -325,7 +325,7 @@
       },
       "cover_ratio_tolerance": {
         "label": "来源封面比例容差",
-        "description": "封面的来源排在 DMM 前面时, 宽高比与 DMM 封面相差超过此比例 (如 0.03 即 3%) 就改用后面的来源; DMM 没有可比的封面时与夹页标准范围比。读不到尺寸时不采用"
+        "description": "封面的来源排在 DMM 前面时, 宽高比与 DMM 封面相差超过此比例 (如 0.03 即 3%) 就改用后面的来源; DMM 没有可比的封面时与夹页标准范围比。读不到尺寸时不采用。换高清封面前认现用图是不是标准封套也用这个容差"
       },
       "poster_ratio_tolerance": {
         "label": "来源海报比例容差",
@@ -337,7 +337,7 @@
       },
       "poster_ratio": {
         "label": "海报裁切比例",
-        "description": "从封面裁切海报的宽高比"
+        "description": "从封面裁切海报的宽高比; 换高清封面前比对正面时也按它取正面"
       },
       "jpeg_quality": {
         "label": "JPEG 质量",

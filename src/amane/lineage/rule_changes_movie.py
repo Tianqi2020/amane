@@ -164,7 +164,8 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("rejudge-void-stale-marks", "2026-12-29T06:00:00Z", "", "离线重判的保险不再认已被规则改动作废的主站排除标记 (与冲突各站现在都不判为不同片)"),
     ("dmm-catalog-cover-cid", "2026-12-29T06:00:00Z", "", "系列清单封面文件夹里的 DVD 编号与商品编号不同时先开封面文件夹的"),
     ("stills-other-edition", "2026-12-29T06:00:00Z", "", "剧照: 版次与文件不同的组 (如 AI 重制版) 排到最后, 不再因为是官方站整套就盖过同版次的其它来源; 这样的片重做图片"),
-    ("cover-hd-first", "2026-12-29T06:00:00Z", "", "高清大图排同档最前; 现用的是标准 DVD 封套时, 正面不是同一幅画的高清图 (如只有封底) 不换; 有高清候选的存量片重做图片"),
+    ("cover-hd-first", "2026-12-29T06:00:00Z", "", "高清大图排同档最前; 现用的是标准 DVD 封套时, 正面不是同一幅画的高清图 (如只有封底) 不换; 高清候选都下载过的存量片重做图片"),
+    ("cover-hd-first-download", "2026-12-29T06:00:00Z", "", "高清大图排同档最前 (接上条): 还有高清候选没下载过、要联网下载才知道换不换的存量片重做图片"),
 )
 # fmt: on
 
@@ -252,6 +253,7 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "dmm-catalog-cover-cid",
         "stills-other-edition",
         "cover-hd-first",
+        "cover-hd-first-download",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.

@@ -564,6 +564,8 @@ async def test_hd_pass_does_not_fetch_an_excluded_first_cover(resource_store: Re
         kind="cover",
         size_policy=size_policy_from_config(HotSettings().scraping),
         excluded={first} if excluded else set(),
+        front_ratio=HotSettings().scraping.poster_ratio,
+        jacket_tolerance=HotSettings().scraping.cover_ratio_tolerance,
     )
 
     assert set(client.downloaded) == set(urls[1:] if excluded else urls)

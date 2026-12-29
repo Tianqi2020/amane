@@ -19,7 +19,16 @@ from amane.aggregate.unmask import (
     UnmaskSpan,
     UnmaskStatus,
 )
-from amane.db.models import Actor, ActorIdentityRecord, CostarRecord, CostarStatus, Metadata, MetadataActor, TaskType
+from amane.db.models import (
+    Actor,
+    ActorIdentityRecord,
+    CostarRecord,
+    CostarStatus,
+    Metadata,
+    MetadataActor,
+    Resource,
+    TaskType,
+)
 from amane.db.repos import ActorIdentityDraft
 from amane.enums import MetadataField
 from amane.handlers.facet_rule_rerun import ACTOR_RERUN_SOURCE, REFETCH_SOURCE, FacetRuleRerun, _ActorStep
@@ -827,3 +836,33 @@ async def test_sourced_from_matches_any_item_of_a_multi_source_value(repo: Repos
     found = await repo.metadata_ids_sourced_from("local_nfo")
     assert found == {ids[f"ZZT-95{i}"] for i in range(1, 6)}
     assert await repo.metadata_ids_sourced_from("local_nfo", "tags") == set()
+
+
+@pytest.mark.asyncio
+async def test_hd_cover_films_are_split_by_whether_a_candidate_is_already_cached(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """高清候选都下过的归一组; 还有没下过的归另一组; 现用已是高清图、别的高清候选没下过的两组都不进 (下了也换不掉)."""
+    lineage, sources = layers
+    pics = "https://pics.dmm.co.jp/mono/movie/zzt/zztpl.jpg"
+    aws = "https://awsimgsrc.dmm.co.jp/pics_dig/mono/movie/{}/pl.jpg"
+    other = "https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/{}/pl.jpg"
+
+    async def film(number: str, *urls: str, cached: Sequence[str] = ()) -> int:
+        meta = await repo.upsert_metadata(number=number, thumb_urls=list(urls))
+        assert meta.id is not None
+        async with repo._write_session() as session:
+            session.add_all(Resource(url=url, file_path=f"{number}/{i}.jpg") for i, url in enumerate(cached))
+            await session.commit()
+        return meta.id
+
+    cached = await film("ZZT-851", pics, aws.format("a"), cached=[aws.format("a")])
+    missing = await film("ZZT-852", pics, aws.format("b"))
+    revert = await film("ZZT-853", aws.format("c"), pics, cached=[aws.format("c")])
+    await film("ZZT-854", aws.format("d"), pics, other.format("d"), cached=[aws.format("d")])
+    await film("ZZT-855", pics)  # 没有高清候选
+    await film("ZZT-856", aws.format("e"))  # 没有 DMM 普通图
+    partly = await film("ZZT-857", pics, aws.format("f"), other.format("f"), cached=[aws.format("f")])
+
+    assert await movie_targets(["cover-hd-first"], repo, lineage, sources) == {cached, revert}
+    assert await movie_targets(["cover-hd-first-download"], repo, lineage, sources) == {missing, partly}

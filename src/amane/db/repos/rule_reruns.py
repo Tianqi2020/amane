@@ -34,6 +34,7 @@ from ..models import (
     CostarStatus,
     Metadata,
     MetadataActor,
+    Resource,
     Task,
     TaskGroup,
     TaskGroupKind,
@@ -259,6 +260,15 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             for metadata_id, thumbs in rows:
                 if metadata_id is not None:
                     yield metadata_id, list(thumbs or [])
+
+    async def cached_resource_urls(self, urls: Collection[str]) -> set[str]:
+        """(fork) 这些网址里资源缓存已有文件的."""
+        found: set[str] = set()
+        for batch in chunks(list(dict.fromkeys(urls))):
+            async with self._session() as session:
+                stmt = select(Resource.url).where(col(Resource.url).in_(batch), col(Resource.file_path).is_not(None))
+                found.update(str(url) for url in (await session.exec(stmt)).all())
+        return found
 
     async def iter_identity_marked_raws(self) -> AsyncIterator[tuple[int, dict]]:
         """来源快照里带 ``_identity`` 标记、没弃置的影片 (id, raw), 按 id 分批读; 只按文本粗筛, 标记的内容由调用方细看."""

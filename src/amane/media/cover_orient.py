@@ -153,6 +153,7 @@ def hd_first(
     excluded: Collection[str] = (),
     normal_long: Mapping[Tier, int] | None = None,
     same_picture: Callable[[str, str], bool] | None = None,
+    jacket_tolerance: float = 0.03,
 ) -> list[str]:
     """每一档里把高清大图 (见 ``HD_HOSTS``) 排到该档最前, 其余保持原顺序; 各档占的位置不变, 尺寸未知的不动.
 
@@ -160,7 +161,7 @@ def hd_first(
 
     ``excluded`` 里的不提前; ``normal_long`` 补上没进候选表的 DMM 普通图的长边 (入口丢掉的 147x200 预览图).
 
-    现在排第一的是标准封套时, 换上的高清图还要让 ``same_picture(现用, 高清)`` 为真 (不给时不比)."""
+    现在排第一的是标准封套 (宽高比与 ``STANDARD_JACKET`` 相差不超过 ``jacket_tolerance``, 即设置 ``cover_ratio_tolerance``) 时, 换上的高清图还要让 ``same_picture(现用, 高清)`` 为真 (不给时不比)."""
     normal = _normal_long_sides(urls, sizes)
     for tier, long_side in (normal_long or {}).items():
         normal[tier] = max(normal.get(tier, 0), long_side)
@@ -182,7 +183,7 @@ def hd_first(
             and (size := sizes.get(u)) is not None
             and max(size) > normal[tier]
             and max(size) >= floor
-            and _same_image(front, current, u, same_picture)
+            and _same_image(front, current, u, same_picture, jacket_tolerance)
         ]
         for i, url in zip(slots, [*hd, *(u for u in members if u not in hd)], strict=True):
             out[i] = url
@@ -190,12 +191,16 @@ def hd_first(
 
 
 def _same_image(
-    front: str | None, current: Size | None, url: str, same_picture: Callable[[str, str], bool] | None
+    front: str | None,
+    current: Size | None,
+    url: str,
+    same_picture: Callable[[str, str], bool] | None,
+    jacket_tolerance: float,
 ) -> bool:
     """高清图 ``url`` 能不能换掉现在排第一的 ``front``."""
     if same_picture is None or front is None or current is None or url == front:
         return True
-    return not same_shape(current, STANDARD_JACKET) or same_picture(front, url)
+    return not same_shape(current, STANDARD_JACKET, tolerance=jacket_tolerance) or same_picture(front, url)
 
 
 def _hd_wide_over_dvd(urls: Sequence[str], sizes: Mapping[str, Size | None], excluded: Collection[str]) -> Lift | None:
