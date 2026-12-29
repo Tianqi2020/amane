@@ -7,7 +7,7 @@ from collections.abc import Sequence
 
 import pytest
 
-from amane.aggregate.unmask import FieldUnmask, UnmaskMethod, UnmaskOptions, UnmaskStatus, unmask_text
+from amane.aggregate.unmask import FieldUnmask, UnmaskMethod, UnmaskOptions, UnmaskStatus, shown_scores, unmask_text
 from amane.aggregate.unmask_llm import (
     UnmaskQuestion,
     UnmaskRuling,
@@ -21,6 +21,7 @@ from amane.aggregate.unmask_llm import (
     pick,
     resolve_with_llm,
 )
+from amane.aggregate.unmask_word import keep_filled
 from amane.enums import MetadataField
 
 
@@ -140,7 +141,8 @@ def _held_record(confidence: float) -> FieldUnmask:
         ({"高": 0.7}, "高", 0.7),  # 更高: 换
         ({"高": 0.6}, "校", 0.6),  # 一样高: 不动
         ({"高": 0.5, "中": 0.2}, "校", 0.6),  # 更低: 不动
-        ({"高": 0.9, "中": 0.9}, "校", 0.6),  # 这次判不出: 不动
+        ({"高": 0.7, "中": 0.7}, "校", 0.6),  # 最高分并列但没到门槛: 不动
+        ({}, "校", 0.6),  # 这次没给分: 不动
     ],
 )
 def test_filled_span_changes_only_for_a_higher_confidence(
@@ -151,6 +153,32 @@ def test_filled_span_changes_only_for_a_higher_confidence(
     [done] = apply_rulings([fresh], build_questions([fresh]), {1: UnmaskRuling(id=1, scores=scores)}, 0.8, held=[held])
     [span] = done.spans
     assert (span.fill, span.confidence, done.restored) == (fill, confidence, f"女子{fill}生")
+
+
+@pytest.mark.parametrize("scores", [{"高": 0.9, "中": 0.9}, {"校": 0.95, "高": 0.8}])
+def test_filled_span_goes_back_to_review_when_two_candidates_reach_the_threshold(scores: dict[str, float]) -> None:
+    held = _held_record(0.9)
+    fresh = _record("女子●生")
+    [done] = apply_rulings([fresh], build_questions([fresh]), {1: UnmaskRuling(id=1, scores=scores)}, 0.8, held=[held])
+    [span] = done.spans
+    assert done.restored == "女子●生" and span.status is UnmaskStatus.REVIEW
+    assert span.fill is None and span.method is None and span.scores == scores
+
+
+def test_scores_are_kept_on_the_record_and_shown_per_candidate() -> None:
+    record = _record("女子●生")
+    questions = build_questions([record])
+    [done] = apply_rulings([record], questions, {1: UnmaskRuling(id=1, scores={"校": 0.86, "高": 0.1})}, 0.8)
+    assert shown_scores(done.spans[0]) == {"中": None, "校": 0.86, "高": 0.1}
+    # 旧记录没存分数: 只有填上的那个字有分; 模型没判过的处不列.
+    old = done.spans[0].model_copy(update={"scores": {}})
+    assert shown_scores(old) == {"中": None, "校": 0.86, "高": None}
+    assert shown_scores(record.spans[0]) == {}
+    # 待审处的分数: 同一份记录离线重审时不丢.
+    [pending] = apply_rulings([record], questions, {1: UnmaskRuling(id=1, scores={"校": 0.9, "高": 0.9})}, 0.8)
+    [again] = keep_filled([record], [pending], {})
+    assert again.spans[0].scores == {"校": 0.9, "高": 0.9}
+    assert cached_rulings([record], questions, [pending])[1].scores == {"校": 0.9, "高": 0.9}
 
 
 @pytest.mark.asyncio
