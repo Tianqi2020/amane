@@ -29,6 +29,7 @@ from ..aggregate.actor_identity import (
     is_unnamed_page,
     second_source_tier,
     source_group,
+    witness_group,
 )
 from ..aggregate.actor_identity_rules import IdentityRules
 from ..aggregate.actor_merge import (
@@ -1303,7 +1304,7 @@ async def _latin_backed_pages(repo: Repository, actor_ids: Sequence[int]) -> set
 def _could_back(site: str, page: ActorMetadata, pages: Mapping[str, ActorMetadata], display: str) -> bool:
     if not page.name or has_han_or_kana(page.name):
         return False
-    others = [(s, p) for s, p in pages.items() if source_group(s) != source_group(site)]
+    others = [(s, p) for s, p in pages.items() if witness_group(s) != witness_group(site)]
     day = (page.birthday or "")[:10]
     same_day = [(s, p) for s, p in others if day and (p.birthday or "")[:10] == day]
     if display in {identity_key(n) for n in (page.name, *page.aliases) if n}:

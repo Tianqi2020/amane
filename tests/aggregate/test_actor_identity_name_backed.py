@@ -40,6 +40,7 @@ def _named(birthday: str = "1994-03-27", **stash: Any) -> dict[str, ActorMetadat
             height=160,
             provider_ids={"minnano": "https://www.minnano-av.com/actress5.html"},
         ),
+        "avbase": _page("星野花子", birthday="1994-03-27", height=160),
         "javstash": _page("星野花子", birthday="1994-03-27", height=160),
         "stashdb": _page("Hanako Hoshino", **page),
     }
@@ -76,6 +77,16 @@ def test_latin_page_is_used_when_its_minnano_id_points_to_an_adopted_page() -> N
 def test_latin_page_needs_both_and_no_counter(stash: dict[str, Any]) -> None:
     res = _resolve(_named(**stash), "星野花子")
     assert res.status["stashdb"] is not SiteStatus.ACCEPTED
+
+
+@pytest.mark.parametrize("stash", [{}, {"birthday": "", "provider_ids": {"javstash": "j1"}}])
+def test_the_same_stash_box_data_cannot_back_itself(stash: dict[str, Any]) -> None:
+    page = {"aliases": ["星野花子"], "birthday": "1994-03-27", **stash}
+    results: dict[str, ActorMetadata | None] = {
+        "javstash": _page("星野花子", birthday="1994-03-27", provider_ids={"javstash": "j1"}),
+        "stashdb": _page("Hanako Hoshino", **page),
+    }
+    assert _resolve(results, "星野花子").status["stashdb"] is not SiteStatus.ACCEPTED
 
 
 def test_latin_page_of_a_short_display_name_is_not_backed() -> None:

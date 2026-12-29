@@ -136,6 +136,7 @@ __all__ = [
     "source_group",
     "stored_values",
     "vote_fields",
+    "witness_group",
 ]
 
 MIN_FOREIGN_FILMS = 3
@@ -250,6 +251,19 @@ class SiteStatus(StrEnum):
 
 def source_group(site: str) -> str:
     return INDEPENDENCE_GROUPS.get(str(site), str(site))
+
+
+SAME_DATA_GROUPS: Mapping[str, str] = {
+    # (fork) javstash 与 stashdb 是同一套 stash-box 数据: 实测两站给的外部编号 97.6% 相同, 编号计票已算一票, 互相不能作证.
+    # 别的同源站 (抄 minnano 的几个、维基系) 已在 ``INDEPENDENCE_GROUPS``; avwiki 不是演员资料站, theporndb 是另一个库.
+    "javstash": "stashbox",
+    "stashdb": "stashbox",
+}
+
+
+def witness_group(site: str) -> str:
+    """(fork) 作证用的来源组: 在 ``source_group`` 之上再把同一套数据的站并成一组 (``SAME_DATA_GROUPS``). 只用于「谁能给这一页作证」, 不改计票."""
+    return SAME_DATA_GROUPS.get(str(site), source_group(site))
 
 
 @dataclass(frozen=True)
@@ -2047,7 +2061,7 @@ def body_contradiction(
 ) -> str:
     """(fork) 页面的生日年份或身高, 与两个以上独立来源组一致给出的值冲突 (差到 ``rules.birth_year_conflict`` 年 /
     ``rules.height_conflict_cm`` 厘米), 而且别的独立来源里没有一个和页面一致: 返回冲突说明, 没有返回空串."""
-    group = source_group(site)
+    group = witness_group(site)
     found: list[str] = []
     fields = (
         ("生日年份", rules.birth_year_conflict, lambda m: _year(m.birthday)),
@@ -2059,8 +2073,8 @@ def body_contradiction(
             continue
         theirs: dict[str, set[int]] = {}
         for other, page in others.items():
-            if source_group(other) != group and (value := read(page)):
-                theirs.setdefault(source_group(other), set()).add(value)
+            if witness_group(other) != group and (value := read(page)):
+                theirs.setdefault(witness_group(other), set()).add(value)
         backers = Counter(value for values in theirs.values() for value in values)
         if any(abs(value - mine) < limit for value in backers):
             continue
@@ -2120,8 +2134,8 @@ def _latin_page_backing(
         return ""
     if body_contradiction(site, meta, {s: m for s, m in usable.items() if s != site}, rules):
         return ""
-    group = source_group(site)
-    backers = {s: m for s, m in sorted(vouchers.items()) if s != site and source_group(s) != group}
+    group = witness_group(site)
+    backers = {s: m for s, m in sorted(vouchers.items()) if s != site and witness_group(s) != group}
     day = meta.birthday or ""
     same_day = (
         next((s for s, m in backers.items() if (m.birthday or "")[:10] == day[:10]), "")
