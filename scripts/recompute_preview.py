@@ -363,6 +363,10 @@ async def _child(job: Mapping[str, Any]) -> Any:
     recompute_worker.build_handlers = keep_handlers  # ty: ignore[invalid-assignment]
     recompute_worker._read_only_engine = writable_engine  # ty: ignore[invalid-assignment]
     recompute_worker.LineageStore = lambda path, read_only=False: LineageStore(path)  # ty: ignore[invalid-assignment]
+    # 被比的代码带新迁移时, 副本先升到这份代码的版本 (只改副本, 不备份); 已是最新的不动
+    from amane.db.sqlite_migrate import upgrade_sqlite_database
+
+    upgrade_sqlite_database(Path(job["data_dir"]) / "amane.db", backup=False)
     async with recompute_worker.worker_runtime(Path(job["data_dir"])) as runtime:
         lineage = lineage_runtime.get_store()
         assert lineage is not None
