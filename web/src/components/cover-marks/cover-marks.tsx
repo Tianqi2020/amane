@@ -62,7 +62,7 @@ export function CoverMarkBands({
       {slot?.marks.map(render)}
     </div>
   );
-  // 左右同一行放进一个网格行, 横向不会交叠.
+  // 左右放进同一行, 横向不会交叠.
   const rows = (left: MarkSlot[], right: MarkSlot[]) =>
     Array.from({ length: Math.max(left.length, right.length) }, (_, index) => (
       <div key={index} className={classes.row}>

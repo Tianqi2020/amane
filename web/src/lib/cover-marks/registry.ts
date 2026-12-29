@@ -5,7 +5,7 @@
  * 再由卡片把内容交给 `components/cover-marks/cover-marks.tsx`. 位置、样子与用户的设置都不用管.
  * 每个标记在自己的角里固定占一行 (`lib/cover-marks/slots.ts`), 别的标记有没有都不挪. 不会同时出现的几个写同一个
  * `slot` 共用一行 (万一同时出现, 就在那一行里并排). 一个角里先排 `<角>` 的、再排 `<角>_2` 的, 同一位置里默认按登记的先后.
- * id 存进用户设置 (`ui.cover_marks`), 定了就不要改名; 换默认位置时写上 `legacyPosition`, 旧设置才认得原来的角.
+ * id 存进用户设置 (`ui.cover_marks`), 定了就不要改名; `slot` 名 (行名) 也存进用户设置, 定了同样不要改. 换默认位置时写上 `legacyPosition`, 旧设置才认得原来的角.
  */
 import {
   IconAlertTriangle,
