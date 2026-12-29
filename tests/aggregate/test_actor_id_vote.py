@@ -60,6 +60,17 @@ def test_settle_after_merge() -> None:
     assert merged.provider_ids == {"twitter": "aya8tachibana", "gfriends": "甲", "tmdb": "5", "javdb": "Ab1"}
 
 
+def test_name_only_pages_back_the_stored_value() -> None:
+    """只凭名字采用的页不写编号, 但现值仍由它们给出时算它们的票."""
+    key, stored = "instagram", "https://www.instagram.com/shaka_yui"
+    claims = {"wikipedia": "shirasaka_yui"}
+    name_only = {"javstash": stored, "stashdb": stored}
+    assert pick_provider_id(key, claims, stored) == "shirasaka_yui"
+    assert pick_provider_id(key, claims, stored, {**claims, **name_only}) == stored
+    # 名字页给的别的值不算数, 现值没有任何采用页给出时照换
+    assert pick_provider_id(key, claims, stored, {**claims, "javstash": "third"}) == "shirasaka_yui"
+
+
 @pytest.mark.asyncio(loop_scope="function")
 async def test_split_page_id_targets(repo: Repository) -> None:
     await repo.upsert_metadata(number="ID-1", actors=["山田花子"])

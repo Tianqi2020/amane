@@ -14,6 +14,7 @@ from .actor_identity import source_group
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from ..crawlers.actor import ActorMetadata
     from .actor import AggregatedActor
 
 __all__ = ["pick_provider_id", "settle_provider_ids", "stored_form"]
@@ -42,8 +43,14 @@ def stored_form(key: str, raw: str) -> str:
     return path[at : at + len(norm)] if at >= 0 else text
 
 
-def pick_provider_id(key: str, claims: Mapping[str, str], stored: str | None) -> str | None:
-    """``claims`` 是 站点 -> 该站给的值, 按资料来源顺序. 没有一个读得出编号时给 ``None`` (调用方照旧处理)."""
+def pick_provider_id(
+    key: str, claims: Mapping[str, str], stored: str | None, backing: Mapping[str, str] | None = None
+) -> str | None:
+    """``claims`` 是 站点 -> 该站给的值, 按资料来源顺序. 没有一个读得出编号时给 ``None`` (调用方照旧处理).
+
+    ``backing`` 是全部采用页给的值, 含只凭名字采用、不写编号的页面 (``actor_identity.weak_sites``): 它们只给库里现值记票,
+    不让别的值进库.
+    """
     groups: dict[str, set[str]] = {}
     first: dict[str, str] = {}
     for site, raw in claims.items():
@@ -54,6 +61,10 @@ def pick_provider_id(key: str, claims: Mapping[str, str], stored: str | None) ->
     if not groups:
         return None
     kept = normalize_id(key, stored)
+    if kept is not None:
+        for site, raw in (backing or {}).items():
+            if normalize_id(key, raw) == kept:
+                groups.setdefault(kept, set()).add(_id_group(site))
     best = max(len(g) for g in groups.values())
     top = [norm for norm, g in groups.items() if len(g) == best]
     if stored is not None and kept is not None and (kept in top or len(top) > 1):
@@ -61,10 +72,23 @@ def pick_provider_id(key: str, claims: Mapping[str, str], stored: str | None) ->
     return stored_form(key, first[top[0]])
 
 
-def settle_provider_ids(merged: AggregatedActor, fetched: AggregatedActor, current: AggregatedActor) -> AggregatedActor:
-    """按 ``fetched.id_claims`` (本次各采用页给的值) 与 ``current`` (库内现值) 定 ``merged.provider_ids``; 只动本次有页面给值的键."""
+def settle_provider_ids(
+    merged: AggregatedActor,
+    fetched: AggregatedActor,
+    current: AggregatedActor,
+    adopted: Mapping[str, ActorMetadata | None] | None = None,
+) -> AggregatedActor:
+    """按 ``fetched.id_claims`` (本次可写编号的页给的值) 与 ``current`` (库内现值) 定 ``merged.provider_ids``; 只动本次有页面给值的键.
+
+    ``adopted`` 是本次全部采用页 (``Resolution.kept``).
+    """
     ids = dict(merged.provider_ids)
     for key, claims in fetched.id_claims.items():
-        if key in fetched.provider_ids and (value := pick_provider_id(key, claims, current.provider_ids.get(key))):
+        if key not in fetched.provider_ids:
+            continue
+        backing = {
+            site: meta.provider_ids[key] for site, meta in (adopted or {}).items() if meta and key in meta.provider_ids
+        }
+        if value := pick_provider_id(key, claims, current.provider_ids.get(key), backing):
             ids[key] = value
     return merged.model_copy(update={"provider_ids": ids})

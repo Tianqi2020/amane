@@ -636,3 +636,26 @@ async def test_stashbox_images_are_fetched_only_without_another_avatar(
     assert [call.args[0] for call in store.acquire.await_args_list] == expected
     actor = await repo.get_actor(actor_id)
     assert actor is not None and actor.image_urls == urls
+
+
+async def test_name_only_pages_keep_backing_the_stored_id(repo: Repository) -> None:
+    """(fork) javstash / stashdb 只凭名字采用 (编号不写), 现值由它们给出: 核对过作品的页给了别的账号也不换."""
+    numbers = ["AAA-001", "AAA-002", "AAA-003"]
+    actor_id = await _actor_with_films(repo, "白坂有以", numbers)
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    actor.provider_ids = {"twitter": "stored_one"}
+    await repo.save_actor(actor)
+    confirmed = ActorMetadata(
+        name="白坂有以",
+        film_numbers=numbers,
+        films_complete=True,
+        films_oldest="2019-01-01",
+        provider_ids={"twitter": "new_one"},
+    )
+    name_only = ActorMetadata(name="白坂有以", provider_ids={"twitter": "https://x.com/stored_one"})
+    await _scrape(
+        repo, actor_id, {SiteName.MINNANO: confirmed, SiteName.JAVSTASH: name_only, SiteName.STASHDB: name_only}
+    )
+    after = await repo.get_actor(actor_id)
+    assert after is not None and after.provider_ids["twitter"] == "stored_one"
