@@ -552,3 +552,14 @@ def test_agreed_cast_still_takes_two_independent_pages_and_sources_that_write_he
     split = {"dmm": _FOUR[:3], "avbase": _FOUR}
     open_cast = _rule(list(_FOUR), split, pages=[_page("椎名五月", ("avwiki_perfect",))])
     assert [a.name for a, _ in open_cast.added] == ["椎名五月"]
+
+
+def test_page_that_names_someone_already_listed_is_not_a_newcomer() -> None:
+    """演员库里某位采用了别人的资料页: 页面自己的名字已在本片名单上, 说的是名单上那位, 不提新人."""
+    sources = {"javdb": ["愛野ひなた"], "javlibrary": ["愛野ひなた"]}
+    own = _page("ひなた", ("javdb",), page_names=("愛野日向", "愛野ひなた"))
+    assert _by_name(_rule(["愛野ひなた"], sources, pages=[own])) == {}
+    other = _page("ひなた", ("javdb",), page_names=("日向みなみ",))
+    assert _by_name(_rule(["愛野ひなた"], sources, pages=[other])) == {"ひなた": ("pending", "short_name")}
+    kept = _page("ひなた", ("javdb",), page_names=("愛野ひなた",), listed=True)  # 库里本片已有她: 不因这一条撤下
+    assert "ひなた" in _by_name(_rule(["愛野ひなた"], sources, pages=[kept]))

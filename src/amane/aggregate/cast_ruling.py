@@ -123,6 +123,8 @@ class PagePerson:
     """这些作品的片商, 含指到同一片商的全部写法."""
     kin: tuple[str, ...] = ()
     """别名或站点编号和她重合的另外几位演员."""
+    page_names: tuple[str, ...] = ()
+    """``sites`` 的演员页自己写的主名与别名."""
 
 
 @dataclass
@@ -922,6 +924,11 @@ def rule_cast(
         if any(film.has(n, listed) or film.groups(n) or film.has(n, list(suppressed)) for n in names):
             continue
         if any(film.has(n, [p.name for p in joining]) for n in names):
+            continue
+        # 页面自己写的名字已在本片名单上: 列本片的这一页说的是名单上那位 (演员库里她采用了别人的页), 不是新人.
+        # 库里本片已有她的 (``listed``) 不在此列: 这一条只管提新人, 不撤人
+        known = person.listed or film.has(person.name, list(approved))
+        if not known and any(film.has(n, listed) for n in person.page_names):
             continue
         if film.has(person.name, list(approved)):  # 用户在待审里采纳过
             add(person.name, person.sites, "approved")
