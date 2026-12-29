@@ -15,6 +15,7 @@ from amane.aggregate.actor_identity import (
     resolve_site_results,
 )
 from amane.aggregate.actor_identity_rules import IdentityRules
+from amane.aggregate.birthday_precision import table_from_entries
 from amane.config import ActorScrapingConfig
 from amane.crawlers.actor import ActorMetadata
 from amane.enums import SiteName
@@ -87,6 +88,51 @@ def test_the_same_stash_box_data_cannot_back_itself(stash: dict[str, Any]) -> No
         "stashdb": _page("Hanako Hoshino", **page),
     }
     assert _resolve(results, "星野花子").status["stashdb"] is not SiteStatus.ACCEPTED
+
+
+def test_placeholder_birthday_is_not_the_same_day() -> None:
+    table = table_from_entries((), ["minnano:11-30"])
+    results = _named("1994-11-30")
+    for site in ("minnano", "avbase", "javstash"):
+        page = results[site]
+        assert page is not None
+        results[site] = page.model_copy(update={"birthday": "1994-11-30"})
+    assert _resolve(results, "星野花子").status["stashdb"] is SiteStatus.ACCEPTED
+    assert _resolve(results, "星野花子", placeholders=table).status["stashdb"] is not SiteStatus.ACCEPTED
+
+
+@pytest.mark.parametrize(
+    ("key", "theirs", "mine"),
+    [
+        ("minnano", "https://www.minnano-av.com/actress5.html", "https://www.minnano-av.com/actress9.html"),
+        ("imdb", "nm1", "nm2"),
+    ],
+)
+def test_a_different_id_than_an_adopted_page_is_counter_evidence(key: str, theirs: str, mine: str) -> None:
+    results = _named(provider_ids={key: mine})
+    page = results["minnano"]
+    assert page is not None
+    results["minnano"] = page.model_copy(update={"provider_ids": {key: theirs}})
+    assert _resolve(results, "星野花子").status["stashdb"] is not SiteStatus.ACCEPTED
+
+
+def test_backed_latin_page_writes_only_its_own_id() -> None:
+    results = _named(provider_ids={"stashdb": "u1", "freeones": "https://www.freeones.com/x", "imdb": "nm1"})
+    merged = merge_actor_checked(
+        results, _resolve(results, "星野花子"), profile_sites=[SiteName(s) for s in _ORDER], image_sites=[]
+    )
+    assert merged.provider_ids["stashdb"] == "u1"
+    assert not {"freeones", "imdb"} & merged.provider_ids.keys()
+
+
+def test_a_passive_site_alone_does_not_excuse_a_body_conflict() -> None:
+    pages = {
+        "stashdb": _page("Hanako", birthday="1992-10-10"),
+        "minnano": _page("星野花子", birthday="1995-10-01"),
+        "avbase": _page("星野花子", birthday="1995-10-01"),
+        "xslist": _page("星野花子", birthday="1992-10-09"),
+    }
+    assert body_contradiction("stashdb", pages["stashdb"], pages, IdentityRules())
 
 
 def test_latin_page_of_a_short_display_name_is_not_backed() -> None:

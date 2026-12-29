@@ -41,7 +41,7 @@ from ..aggregate.actor_merge import (
 from ..aggregate.actor_overview_pick import is_thin_overview
 from ..aggregate.actor_second_evidence import trusted_snapshots
 from ..aggregate.actor_unverified import ChainKind, other_owner_birthday, unbacked_generic_chain
-from ..aggregate.birthday_precision import lone_new_year, table_from_entries
+from ..aggregate.birthday_precision import PlaceholderTable, lone_new_year, table_from_entries
 from ..aggregate.birthday_slip import EARLY_DAY_SITES, SLIP_DAYS, days_apart
 from ..aggregate.cast_counter import MIN_NAME_PART
 from ..aggregate.cast_ruling import named_in, writing_key
@@ -1280,6 +1280,8 @@ async def _latin_backed_pages(repo: Repository, actor_ids: Sequence[int]) -> set
     for r in await repo.list_actor_identity_records():
         if r.actor_id in wanted:
             records.setdefault(r.actor_id, {})[r.site] = (r.status, r.detail or {})
+    entries, _ = await repo.list_birthday_placeholders()
+    table = table_from_entries([e for e in entries if e.kind != "none"])
     found: set[int] = set()
     for actor in await repo.get_actors(sorted(records)):
         mine = records.get(actor.id or 0, {})
@@ -1295,18 +1297,24 @@ async def _latin_backed_pages(repo: Repository, actor_ids: Sequence[int]) -> set
                     or site in by_cast
                     or mine[site][1].get("cross_site_with") in by_cast
                 )
-                and _could_back(site, page, pages, display)
+                and _could_back(site, page, pages, display, table)
             ):
                 found.add(actor.id)
     return found
 
 
-def _could_back(site: str, page: ActorMetadata, pages: Mapping[str, ActorMetadata], display: str) -> bool:
+def _could_back(
+    site: str, page: ActorMetadata, pages: Mapping[str, ActorMetadata], display: str, table: PlaceholderTable
+) -> bool:
     if not page.name or has_han_or_kana(page.name):
         return False
     others = [(s, p) for s, p in pages.items() if witness_group(s) != witness_group(site)]
     day = (page.birthday or "")[:10]
-    same_day = [(s, p) for s, p in others if day and (p.birthday or "")[:10] == day]
+    same_day = [
+        (s, p)
+        for s, p in others
+        if day and (p.birthday or "")[:10] == day and not (table.unwitnessed(site, day) or table.unwitnessed(s, day))
+    ]
     if display in {identity_key(n) for n in (page.name, *page.aliases) if n}:
         return bool(same_day) or any(key in pages and key != site for key in page.provider_ids)
     films = {fold_number(n) for n in page.film_numbers if n}
