@@ -131,7 +131,13 @@ def _review_rows(films: dict[str, _Film], existing: MediaFile) -> list[SQLModel]
     duplicate_file, duplicate = _file(films["duplicates"])
     identity_file, _ = _file(films["identity"])
     span = UnmaskSpan(
-        start=1, end=2, masked="●", context=_MASKED_TITLE, status=UnmaskStatus.REVIEW, options=["眠", "淫"]
+        start=1,
+        end=2,
+        masked="●",
+        context=_MASKED_TITLE,
+        status=UnmaskStatus.REVIEW,
+        options=["眠", "淫"],
+        scores={"眠": 0.86, "淫": 0.83},
     )
     return [
         NfoFieldReview(

@@ -8,7 +8,15 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query
 
 from ...aggregate.reconcile import base_site
-from ...aggregate.unmask import SourceGrade, UnmaskMethod, UnmaskSpan, UnmaskStatus, is_plain_fill, original_sha256
+from ...aggregate.unmask import (
+    SourceGrade,
+    UnmaskMethod,
+    UnmaskSpan,
+    UnmaskStatus,
+    is_plain_fill,
+    original_sha256,
+    shown_scores,
+)
 from ...aggregate.unmask_tags import TagRestoreItem
 from ...aggregate.unmask_word import WordDecision, fill_for, word_key
 from ...db.models import Metadata, SortOrder, UnmaskDecision, UnmaskRecord
@@ -207,9 +215,12 @@ def _group_items(
         for row, span in members:
             state = _state(span)
             fill = span.fill if span.status is UnmaskStatus.APPLIED else None
+            scores = shown_scores(span)
             film = films.get((row.metadata_id, state, fill))
             if film is not None:
                 film.count += 1
+                if scores:
+                    film.scores.append(scores)
                 continue
             films[row.metadata_id, state, fill] = UnmaskGroupFilm(
                 metadata_id=row.metadata_id,
@@ -218,6 +229,7 @@ def _group_items(
                 state=state,
                 fill=fill,
                 title=row.title,
+                scores=[scores] if scores else [],
             )
         decision = (
             word_decisions.get(key.removeprefix(WORD_GROUP_PREFIX)) if key.startswith(WORD_GROUP_PREFIX) else None

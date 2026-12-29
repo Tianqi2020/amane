@@ -2105,6 +2105,43 @@ class TestScrapeUnmask:
         assert last["method"] == "llm" and last["confidence"] == 0.9 and "制服" in last["reason"]
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_llm_filled_mask_returns_to_review_when_rejudged_with_two_high_scores(
+        self, repo: Repository, resource_store
+    ):
+        """(fork) 模型填好的处, 强制重新裁决时两个候选都达到门槛: 退回打码进待审并记下各候选的分, 之后重刮不再填回去."""
+
+        class _Asker:
+            def __init__(self) -> None:
+                self.scores: dict[str, float] = {"校": 0.9}
+
+            async def adjudicate_unmask(self, number, title, questions, asked_with=()):
+                return {q.id: UnmaskRuling(id=q.id, scores=self.scores) for q in questions}
+
+            async def adjudicate(self, number, conflicts):
+                return {}
+
+        asker = _Asker()
+        h = ScrapeHandler(
+            repo=repo,
+            factory=FakeFactory({"javdb": _MaskedCrawler()}),
+            resource_store=resource_store,
+            pipeline_config=HotSettings(),
+            adjudicator=asker,
+        )
+        media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
+        payload = ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED)
+        await h.handle(payload)
+        asker.scores = {"校": 0.9, "高": 0.9}
+        for step in (payload.model_copy(update={"readjudicate": True}), payload):
+            await h.handle(step)
+            meta = await repo.get_metadata_by_number("MIDV-123")
+            assert meta is not None and meta.id is not None
+            assert meta.title == "痴漢電車で女子●生と"
+            [row] = [r for r in await repo.list_unmask_records(meta.id) if r.field is MetadataField.TITLE]
+            assert row.pending == 1 and row.spans[-1]["fill"] is None
+            assert row.spans[-1]["scores"] == {"校": 0.9, "高": 0.9}
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_failed_adjudication_request_still_counts_as_needing_the_model(
         self, repo: Repository, resource_store
     ):

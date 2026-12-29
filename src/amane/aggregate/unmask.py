@@ -212,11 +212,21 @@ class UnmaskSpan(BaseModel):
     """按词表补字时, 这个打码样式在 r18dev 全库标题里出现的部数."""
     confidence: float | None = None
     """大模型裁决时的把握度."""
+    scores: dict[str, float] = Field(default_factory=dict)
+    """(fork) 大模型给各候选打的把握度 (候选 → 分), 填上或进待审都记; 没打分的候选不在里面. 旧记录为空."""
     reason: str = ""
     words: list[str] = Field(default_factory=list)
     """(fork) 候选写法各自补成的整词 (与 ``options`` 一一对应, 只在词表定不下而待审时有): 全库同一打码的键, 见 ``unmask_word.word_key``."""
     by_word: bool = False
     """(fork) 这一处按全库同一打码的判定 (人工或大模型) 定的, 不是这部片单独定的."""
+
+
+def shown_scores(span: UnmaskSpan) -> dict[str, float | None]:
+    """(fork) 给人看的各候选分数 (没打分的为 None); 模型没判过这一处时为空. 旧记录只有填上的那个字有分."""
+    known = span.scores
+    if not known and span.method is UnmaskMethod.LLM and span.fill is not None and span.confidence is not None:
+        known = {span.fill: span.confidence}
+    return {option: known.get(option) for option in span.options} if known else {}
 
 
 class FieldUnmask(BaseModel):

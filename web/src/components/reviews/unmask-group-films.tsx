@@ -36,6 +36,23 @@ export function unmaskFilmBlocks(group: UnmaskGroup): UnmaskFilmBlock[] {
   }).filter((block) => block.films.length > 0);
 }
 
+/** 一处各候选的模型打分, 如「校 86% · 学 83% · 中 无分」. */
+export function UnmaskScores({ scores }: { scores: Record<string, number | null> }) {
+  const { t } = useTranslation("nfoReviews");
+  const list = Object.entries(scores)
+    .map(([option, score]) =>
+      score == null
+        ? t("unmask.noScore", { option })
+        : t("unmask.scoreItem", { option, percent: Math.round(score * 100) }),
+    )
+    .join(" · ");
+  return (
+    <Text size="xs" c="dimmed">
+      {t("unmask.scores", { list })}
+    </Text>
+  );
+}
+
 /** 番号后面的说明: 已判过的写「幼（大模型）」, 定为不填的写「保留打码（单独定）」; 同一部有几处时写处数. */
 function FilmNote({ film }: { film: UnmaskGroupFilm }) {
   const { t } = useTranslation("nfoReviews");
@@ -56,6 +73,9 @@ function FilmNote({ film }: { film: UnmaskGroupFilm }) {
           {t("unmask.groups.count", { count: spans })}
         </Text>
       )}
+      {(film.scores ?? []).map((scores, index) => (
+        <UnmaskScores key={index} scores={scores} />
+      ))}
     </>
   );
 }

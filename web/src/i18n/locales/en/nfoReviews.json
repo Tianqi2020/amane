@@ -473,6 +473,9 @@
     },
     "sources": "Sources: {{list}}",
     "word": "Word: {{word}}",
+    "scores": "Model scores: {{list}}",
+    "scoreItem": "{{option}} {{percent}}%",
+    "noScore": "{{option}} no score",
     "seen": "This mask pattern appears in {{num}} r18dev titles",
     "actions": {
       "fill": "Fill “{{fill}}”",

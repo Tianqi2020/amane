@@ -469,6 +469,9 @@
     },
     "sources": "来源: {{list}}",
     "word": "词: {{word}}",
+    "scores": "模型打分: {{list}}",
+    "scoreItem": "{{option}} {{percent}}%",
+    "noScore": "{{option}} 无分",
     "seen": "r18dev 全库 {{num}} 部出现过这个打码样式",
     "actions": {
       "fill": "填「{{fill}}」",

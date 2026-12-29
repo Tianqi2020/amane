@@ -7,7 +7,9 @@
 - 模型给每个候选各打一个把握度, 按 ``pick`` 定 (用户 12-29): 恰好一个达到门槛 (``unmask.min_confidence``) 填它; 一个都没达到填最高的,
   不设下限; 两个以上达到门槛、或最高分并列, 进待审. 打分的字必须在候选里. 采用的记 ``method=llm``、把握度与理由, 审核页能看到,
   人工判定 (第二层) 优先于它, 用户可以改判.
-- 已经按模型答案填好的处又判到时 (候选变了、强制重新裁决), 新的最高把握度比现在填的高才换.
+- 已经按模型答案填好的处又判到时 (候选变了、强制重新裁决): 两个以上达到门槛 → 退回打码、进待审 (用户 12-29); 否则新的最高把握度
+  比现在填的高才换. 只限模型填的, 人工判定与用户改过的不动.
+- 各候选的分数记在 ``UnmaskSpan.scores`` (填上或进待审都记), 审核页列出.
 - 旧格式的留存 (只有一个 ``choice`` + ``confidence``, 提示词 ``SINGLE_CHOICE_PROMPT``) 当作「只有那个候选有分」套同一规则, 不重问;
   当时答 null 的没有分, 照新格式问.
 """
@@ -286,7 +288,7 @@ def apply_rulings(
 ) -> list[FieldUnmask]:
     """按 ``pick`` 把答案套进记录: 那一处改为已还原 (``method=llm``), 还原后的值同步改; 其余原样. 返回新记录 (不改入参).
 
-    ``held`` 是填着模型答案的现有记录: 同一处只有新答案的把握度更高才换, 否则保持原来那一处."""
+    ``held`` 是填着模型答案的现有记录: 新答案里两个以上达到门槛时那一处退回待审; 否则只有把握度更高才换, 不更高就保持原来那一处."""
     by_key = {(q.field, q.start, q.masked): q for q in questions}
     old = _held(held)
     out: list[FieldUnmask] = []
@@ -301,11 +303,14 @@ def apply_rulings(
                 picked = None
             before = old.get((record.field, record.original, span.start, span.masked))
             higher = picked is not None and before is not None and picked[1] > (before.confidence or 0)
-            if before is not None and before.fill is not None and not higher:
+            several = ruling is not None and sum(score >= min_confidence for score in ruling.scores.values()) >= 2
+            if before is not None and before.fill is not None and not higher and not several:
                 restored = restored[: before.start] + before.fill + restored[before.end :]
                 spans.append(before)
                 continue
             if picked is None or ruling is None:
+                if ruling is not None and ruling.scores:
+                    span = span.model_copy(update={"scores": dict(ruling.scores)})
                 spans.append(span)
                 continue
             fill, confidence = picked
@@ -317,6 +322,7 @@ def apply_rulings(
                         "fill": fill,
                         "method": UnmaskMethod.LLM,
                         "confidence": confidence,
+                        "scores": dict(ruling.scores),
                         "suggestion": None,
                         "reason": f"大模型裁决: {ruling.reason}".strip(": ") if ruling.reason else "大模型裁决",
                     }
@@ -331,7 +337,8 @@ def cached_rulings(
 ) -> dict[int, UnmaskRuling]:
     """上一次 (库里当前的还原记录) 已由大模型定过的处: 同字段、原文完全相同、同一处打码, 且当时选的字仍在这次的候选里时直接沿用.
 
-    原文或候选变了就不沿用 (重新问); 这样重刮不再每次重问、结果也不会来回变."""
+    原文或候选变了就不沿用 (重新问); 这样重刮不再每次重问、结果也不会来回变. 模型打过分、判成待审的处同样沿用存下的分数
+    (否则会退到旧格式留存, 把退回待审的处又填回去)."""
     by_field = {p.field: p for p in prior}
     originals = {record.field: record.original for record in records}
     out: dict[int, UnmaskRuling] = {}
@@ -340,6 +347,15 @@ def cached_rulings(
         if old is None or old.original != originals.get(question.field):
             continue
         for span in old.spans:
+            if (
+                span.start == question.start
+                and span.masked == question.masked
+                and span.status is UnmaskStatus.REVIEW
+                and span.scores
+                and tuple(span.options) == question.options
+            ):
+                out[question.id] = UnmaskRuling(id=question.id, scores=dict(span.scores))
+                break
             if (
                 span.start == question.start
                 and span.masked == question.masked
@@ -399,7 +415,7 @@ async def resolve_with_llm(
 
     ``prior`` 是库里这部当前的还原记录: 原文与候选没变的处沿用上次大模型的答案, 不再问 (``stats.cached`` 计数).
     ``fresh`` 是沿用库里填字之前这次按规则判出的记录: 据此把填着模型答案的处按现在的候选再判 (``reopen_held``).
-    ``reask`` (强制重新裁决) 时不沿用, 全部重问. 已填的处只有把握度更高才换."""
+    ``reask`` (强制重新裁决) 时不沿用, 全部重问. 已填的处怎么换、怎么退回见 ``apply_rulings``."""
     stats = LlmUnmaskStats()
     base = reopen_held(records, fresh)
     questions = build_questions(base)
@@ -422,6 +438,9 @@ async def resolve_with_llm(
         rulings.update(answered)
     out = apply_rulings(base, questions, rulings, min_confidence, held=records)
     stats.adopted = sum(
-        1 for a, b in zip(records, out, strict=True) for x, y in zip(a.spans, b.spans, strict=True) if x != y
+        1
+        for a, b in zip(records, out, strict=True)
+        for x, y in zip(a.spans, b.spans, strict=True)
+        if (x.status, x.fill) != (y.status, y.fill)
     )
     return out, stats
