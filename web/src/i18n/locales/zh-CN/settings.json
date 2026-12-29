@@ -3243,6 +3243,14 @@
         "label": "页面作品与官方名单冲突多少比例就判不是同一人",
         "description": "页面作品表里库里有完整官方名单的影片中, 官方名单列的是别的演员的片数超过这个比例 (且不少于 2 部) 就判「不是同一人」; 零重合本身不算冲突"
       },
+      "identity_birth_year_conflict": {
+        "label": "生日年份差几年算冲突",
+        "description": "页面生日年份与两个以上独立来源一致的年份差到这么多年, 就算冲突"
+      },
+      "identity_height_conflict_cm": {
+        "label": "身高差几厘米算冲突",
+        "description": "页面身高与两个以上独立来源一致的身高差到这么多厘米, 就算冲突"
+      },
       "identity_female_only_sites": {
         "label": "只收女演员的资料站",
         "description": "性别未知的演员, 这些站用作品对上了身份, 就据此判为女性并记下依据"

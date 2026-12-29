@@ -785,6 +785,24 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
         affected_only=True,
     ),
+    RuleChange(
+        id="actor-latin-page-backing",
+        title="罗马字主名的资料页另有两条独立依据时照用",
+        effective_at=datetime(2026, 12, 29, 15, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
+    RuleChange(
+        id="actor-short-name-body",
+        title="零重合的短名页与多来源一致的生日年份、身高冲突时不照用",
+        effective_at=datetime(2026, 12, 29, 15, 1, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
 )
 
 

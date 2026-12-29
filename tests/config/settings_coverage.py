@@ -683,6 +683,12 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "actor_scraping.identity_foreign_conflict_ratio": (
         "tests/aggregate/test_actor_identity_rules.py::test_official_conflict_ratio_decides_foreign_and_is_configurable",
     ),
+    "actor_scraping.identity_birth_year_conflict": (
+        "tests/aggregate/test_actor_identity_name_backed.py::test_conflict_thresholds_are_configurable",
+    ),
+    "actor_scraping.identity_height_conflict_cm": (
+        "tests/aggregate/test_actor_identity_name_backed.py::test_conflict_thresholds_are_configurable",
+    ),
     "actor_scraping.identity_female_only_sites": (
         "tests/aggregate/test_actor_identity_rules.py::test_female_only_sites_setting_controls_female_evidence",
     ),

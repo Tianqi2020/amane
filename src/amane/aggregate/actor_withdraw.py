@@ -172,8 +172,11 @@ def plan_withdrawal(
     provider_ids: Mapping[str, str] | None = None,
     blocked_aliases: Collection[str] = (),
     archived_ids: Mapping[str, Mapping[str, str]] | None = None,
+    unproven: Collection[str] = (),
 ) -> WithdrawPlan:
     """回撤计划.
+
+    ``unproven``: (fork) 只因依据不够判不用、没有反证的站 (``Resolution.lacking_sites``): 字段值与编号不撤, 别名照旧.
 
     ``untrusted``: 判定为整条不用的站 -> 处置 (本次核对结论, 本次不在场的站取上次的判定记录); 用户认定可信的站不在其中.
     ``display_shared``: 展示名是多人共用的短名 (``alias_is_shared``), HELD / UNCHECKED 的站要它为真才撤别名 (字段不看).
@@ -207,7 +210,7 @@ def plan_withdrawal(
 
     for fname in WITHDRAW_FIELDS:
         site = field_sources.get(fname)
-        if site is None or site not in untrusted:  # (fork) 字段不受别名那套收窄 (见模块说明)
+        if site is None or site not in untrusted or site in unproven:  # (fork) 字段不受别名那套收窄 (见模块说明)
             continue
         old = values.get(fname)
         # 不比库里现值与这一页快照: 简介 / 出身地是译文, 头像是物化后的本地地址, 与快照原文本来就对不上; 值出自这个站
@@ -222,7 +225,14 @@ def plan_withdrawal(
         plan.fields.append(FieldWithdrawal(fname, old, site, value, new_site))
     # 外部编号只在有整条不用的站时才撤 (弱页面只影响别名, 不触发编号回撤: 编号来自站点快照以外的来源很常见)
     plan.provider_ids = (
-        _provider_id_withdrawals(provider_ids or {}, untrusted, snapshots, kept, archived_ids or {})
+        _provider_id_withdrawals(
+            provider_ids or {},
+            {site: status for site, status in untrusted.items() if site not in unproven},
+            snapshots,
+            kept,
+            archived_ids or {},
+            unproven,
+        )
         if untrusted
         else []
     )
@@ -245,6 +255,7 @@ def _provider_id_withdrawals(
     snapshots: Mapping[str, ActorMetadata],
     kept: Mapping[str, ActorMetadata],
     archived: Mapping[str, Mapping[str, str]],
+    unproven: Collection[str] = (),
 ) -> list[ProviderIdWithdrawal]:
     """(fork) 外部编号按归一后的值认出处: 给过它的快照全是整条不用的站, 被采用的站没有一个给同一个值 -> 撤.
     现存快照都没给过的: 归档的旧快照给过 (``archived``) 才是站点写进来的残留, 有被采用的来源时清掉; 归档也没有的 (手填、来历不明) 不动."""
@@ -257,7 +268,7 @@ def _provider_id_withdrawals(
         if any(normalize_id(key, meta.provider_ids.get(key)) == norm for meta in kept.values()):
             continue
         if not sites:
-            if kept and (site := archived.get(key, {}).get(norm)):
+            if kept and (site := archived.get(key, {}).get(norm)) and site not in unproven:
                 out.append(ProviderIdWithdrawal(key, value, (site,)))
             continue
         if not sites <= untrusted.keys():
