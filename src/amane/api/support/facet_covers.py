@@ -14,6 +14,12 @@ FACET_LIST_MAX: Final = 100_000
 async def facet_covers(repo: Repository, kind: FacetKind, facet_ids: Sequence[int]) -> list[FacetCoverResponse]:
     covers = await repo.facet_covers(kind, facet_ids)
     return [
-        FacetCoverResponse(facet_id=facet_id, metadata_id=c.metadata_id, number=c.number, poster_url=c.poster_url)
+        FacetCoverResponse(
+            facet_id=facet_id,
+            metadata_id=c.metadata_id,
+            number=c.number,
+            poster_url=c.poster_url,
+            mosaic_urls=list(c.mosaic_urls),
+        )
         for facet_id, c in covers.items()
     ]

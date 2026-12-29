@@ -1,8 +1,10 @@
-import { Box, Group, Loader, Portal, Text } from "@mantine/core";
+import { Box, Group, Loader, Portal, Text, useMatches } from "@mantine/core";
 import { useDisclosure, useHotkeys } from "@mantine/hooks";
 import {
   IconChevronLeft,
   IconChevronRight,
+  IconChevronsLeft,
+  IconChevronsRight,
   IconZoomIn,
   IconZoomOut,
   IconX,
@@ -29,11 +31,31 @@ const SWIPE_MIN_DISTANCE_PX = 48;
 /** 滑动结束后这段时间内的 click 视为该次滑动带来的, 不当作点击遮罩关闭. */
 const SWIPE_CLICK_SUPPRESS_MS = 500;
 
-interface FanartLightboxProps {
+/** (fork) 能整组切换的一部作品; ``images`` 至少一张, 第一张是封面. */
+export interface LightboxWork {
+  /** 作品番号, 也是显示在顶上的名字. */
+  number: string;
   images: string[];
+}
+
+interface FanartLightboxProps {
+  images?: string[];
   initialIndex?: number;
   onClose: () => void;
+  /**
+   * (fork) 作品组: 给了就按作品看图 (忽略 ``images``), 左右各两个按钮 —— 靠图的一对翻当前作品的图,
+   * 靠屏幕边的一对换作品 (首尾循环).
+   */
+  works?: { items: LightboxWork[]; initialNumber: string };
 }
+
+const NO_IMAGES: string[] = [];
+
+/** 作品组的按钮位置: 宽屏在两侧中间, 靠图与靠边之间隔开; 窄屏放到底部, 不挡图. */
+const GROUP_BUTTON = {
+  wide: { outer: 12, inner: 88 },
+  narrow: { outer: 8, inner: 68 },
+} as const;
 
 /** 按钮按下时不让它拿走焦点 (否则点完再按方向键会出焦点框); 键盘 Tab 到按钮仍有焦点框. */
 const keepFocus = (e: MouseEvent) => e.preventDefault();
@@ -45,7 +67,19 @@ export const NO_SELECTION_CLASS = "amane-no-selection";
  * 全屏看图: 点图本身没有反应, 点图外 (翻页与关闭按钮除外) 关闭; 方向键 / 按钮 / 横向滑动翻页, 首尾循环.
  * 原尺寸查看由顶栏按钮切换.
  */
-export function FanartLightbox({ images, initialIndex = 0, onClose }: FanartLightboxProps) {
+export function FanartLightbox({
+  images: plainImages = NO_IMAGES,
+  initialIndex = 0,
+  onClose,
+  works,
+}: FanartLightboxProps) {
+  const [workNumber, setWorkNumber] = useState(works?.initialNumber);
+  const narrow = useMatches({ base: true, sm: false });
+  // 列表刷新后当前作品可能不在了, 退回第一部.
+  const workAt = Math.max(works?.items.findIndex((w) => w.number === workNumber) ?? 0, 0);
+  const work = works?.items[workAt];
+  const images = work?.images ?? plainImages;
+  const workCount = works?.items.length ?? 0;
   // Portal 的内容晚一拍才挂上, 所以用回调 ref 在节点出现时取焦点.
   const rootRef = useCallback((node: HTMLDivElement | null) => {
     node?.focus({ preventScroll: true });
@@ -76,6 +110,14 @@ export function FanartLightbox({ images, initialIndex = 0, onClose }: FanartLigh
     },
     [images.length],
   );
+
+  // 换作品从它的第一张 (封面) 看起.
+  const goWork = (step: number) => {
+    if (!works || workCount < 2) return;
+    const next = works.items[(workAt + step + workCount) % workCount];
+    setWorkNumber(next?.number);
+    setIndex(0);
+  };
 
   // 刚结束的滑动不算点击: 横向拖动之后浏览器可能仍补一次 click.
   const justSwiped = () => Date.now() - swipeHandledAtRef.current < SWIPE_CLICK_SUPPRESS_MS;
@@ -158,31 +200,67 @@ export function FanartLightbox({ images, initialIndex = 0, onClose }: FanartLigh
     };
   }, [opener]);
 
-  // 上下键在原尺寸下留给滚动.
+  // 上下键在原尺寸下留给滚动. 有作品组时上下键与翻页键换作品.
+  const vertical = (step: number) => () => {
+    if (zoomed) return;
+    if (works) goWork(step);
+    else goTo(step);
+  };
   useHotkeys([
     ["ArrowLeft", () => goTo(-1)],
     ["ArrowRight", () => goTo(1)],
-    [
-      "ArrowUp",
-      () => {
-        if (!zoomed) goTo(-1);
-      },
-    ],
-    [
-      "ArrowDown",
-      () => {
-        if (!zoomed) goTo(1);
-      },
-    ],
+    ["ArrowUp", vertical(-1)],
+    ["ArrowDown", vertical(1)],
+    ...(works
+      ? ([
+          ["PageUp", vertical(-1)],
+          ["PageDown", vertical(1)],
+        ] satisfies Array<[string, () => void]>)
+      : []),
   ]);
 
   if (images.length === 0 || !src) return null;
 
   const multi = images.length > 1;
-  // 与下方适应窗口的上限 (90% 视口) 同一口径: 原图比它大才有放大的意义.
-  const canZoom =
-    resolution != null &&
-    (resolution.w > window.innerWidth * 0.9 || resolution.h > window.innerHeight * 0.9);
+  // 有作品组时给两侧 (窄屏是底部) 的按钮让出位置.
+  const fitWidth = works && !narrow ? "calc(100vw - 288px)" : "90vw";
+  const fitHeight =
+    works && narrow ? "calc(var(--amane-vh) - 160px)" : "calc(var(--amane-vh) * 0.9)";
+  // 与下方适应窗口的上限同一口径: 原图比它大才有放大的意义.
+  const maxFitWidth = works && !narrow ? window.innerWidth - 288 : window.innerWidth * 0.9;
+  const maxFitHeight = works && narrow ? window.innerHeight - 160 : window.innerHeight * 0.9;
+  const canZoom = resolution != null && (resolution.w > maxFitWidth || resolution.h > maxFitHeight);
+
+  const groupButton = (
+    side: "left" | "right",
+    place: "outer" | "inner",
+    label: string,
+    step: () => void,
+    icon: ReactNode,
+  ) => {
+    const offset = GROUP_BUTTON[narrow ? "narrow" : "wide"][place];
+    return (
+      <HintedActionIcon
+        label={label}
+        variant="subtle"
+        color="gray"
+        size="xl"
+        pos="absolute"
+        style={{
+          zIndex: 1,
+          [side]: offset,
+          ...(narrow ? { bottom: 16 } : { top: "50%", transform: "translateY(-50%)" }),
+        }}
+        onMouseDown={keepFocus}
+        onClick={(e) => {
+          e.stopPropagation();
+          step();
+        }}
+      >
+        {icon}
+      </HintedActionIcon>
+    );
+  };
 
   // Portal 出 Modal: 打开态带 transform, 会把 position:fixed 的包含块收成弹窗,
   // 大图被 overflow 裁切. 高于 Overlay(400) / Affix, 低于 max.
@@ -245,10 +323,17 @@ export function FanartLightbox({ images, initialIndex = 0, onClose }: FanartLigh
           style={{ transform: "translateX(-50%)", zIndex: 1 }}
           wrap="nowrap"
         >
+          {work && (
+            <Text size="sm" c="gray.3" ff="monospace">
+              {work.number}
+            </Text>
+          )}
           <Text size="sm" c="dimmed">
-            {index + 1} / {images.length}
+            {work
+              ? t("lightbox.position", { index: index + 1, total: images.length })
+              : `${index + 1} / ${images.length}`}
           </Text>
-          {resolution && (
+          {resolution && !(work && narrow) && (
             <Text size="sm" c="gray.5">
               {resolution.w} × {resolution.h}
             </Text>
@@ -270,7 +355,44 @@ export function FanartLightbox({ images, initialIndex = 0, onClose }: FanartLigh
           )}
         </Group>
 
-        {multi && (
+        {works && workCount > 1 && (
+          <>
+            {groupButton(
+              "left",
+              "outer",
+              t("lightbox.prevWork"),
+              () => goWork(-1),
+              <IconChevronsLeft size={28} />,
+            )}
+            {groupButton(
+              "right",
+              "outer",
+              t("lightbox.nextWork"),
+              () => goWork(1),
+              <IconChevronsRight size={28} />,
+            )}
+          </>
+        )}
+        {works && multi && (
+          <>
+            {groupButton(
+              "left",
+              "inner",
+              t("lightbox.prevStill"),
+              () => goTo(-1),
+              <IconChevronLeft size={28} />,
+            )}
+            {groupButton(
+              "right",
+              "inner",
+              t("lightbox.nextStill"),
+              () => goTo(1),
+              <IconChevronRight size={28} />,
+            )}
+          </>
+        )}
+
+        {!works && multi && (
           <HintedActionIcon
             label={t("actions.previous")}
             variant="subtle"
@@ -290,7 +412,7 @@ export function FanartLightbox({ images, initialIndex = 0, onClose }: FanartLigh
           </HintedActionIcon>
         )}
 
-        {multi && (
+        {!works && multi && (
           <HintedActionIcon
             label={t("actions.next")}
             variant="subtle"
@@ -350,8 +472,8 @@ export function FanartLightbox({ images, initialIndex = 0, onClose }: FanartLigh
               ...(zoomed
                 ? { margin: "auto", flexShrink: 0 }
                 : {
-                    maxHeight: "calc(var(--amane-vh) * 0.9)",
-                    maxWidth: "90vw",
+                    maxHeight: fitHeight,
+                    maxWidth: fitWidth,
                     objectFit: "contain",
                   }),
               pointerEvents: "auto",

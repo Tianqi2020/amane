@@ -16,6 +16,7 @@ import { useIdSelection } from "@/hooks/use-id-selection";
 import { type PageChange } from "@/hooks/use-page-in-range";
 import { fetchAllFilms } from "@/lib/media/fetch-films";
 import { shelfReleaseRange } from "@/lib/series-shelf";
+import { countRatio } from "@/lib/series-count";
 
 export function SeriesShelfTable({
   selectionScope,
@@ -144,7 +145,7 @@ export function SeriesShelfTable({
                 </Link>
               </Table.Td>
               <Table.Td ta="right" ff="monospace">
-                {row.count}
+                {countRatio(row.count, row.owned_works, row.total_works)}
               </Table.Td>
               <Table.Td visibleFrom="md">
                 {row.studio ? <ShownName kind="studio" name={row.studio} /> : null}

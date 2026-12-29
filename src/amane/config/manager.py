@@ -3455,6 +3455,10 @@ class MediaServerConfig(SettingsModel):
         json_schema_extra={"x-secret": True, "x-secret-bound-to": "url"},
     )
     verify_tls: bool = Field(default=True, description="校验 HTTPS 证书; 自签名证书可关闭")
+    # (fork) 读播放记录的分页
+    playback_page_size: int = Field(
+        default=500, ge=20, le=2000, description="读 Emby 播放记录时一次请求多少个影片条目; 服务器吃力或超时时调小"
+    )
     # (fork) 整理时带走 Emby 缩略图轨
     carry_bif: bool = Field(
         default=False,
@@ -4001,8 +4005,12 @@ class AccessConfig(SettingsModel):
 
 
 class SeriesShelfConfig(SettingsModel):
-    """(fork) 片库「系列」页签海报模式: 每个系列一行, 放不下时左右翻. 只由前端读取."""
+    """(fork) 系列的显示: 片库「系列」页签海报模式 (每个系列一行, 放不下时左右翻) 与系列封面. 只由前端读取."""
 
+    mosaic_cover: bool = Field(
+        default=True,
+        description="系列封面用最新 4 部拼成 2x2 (分类页与系列补全的海报); 不足 4 部或关闭时显示最新一部",
+    )
     edge_hover_flip: bool = Field(
         default=False,
         description="鼠标停在一行最左或最右那部影片上一段时间后自动往前 / 往后翻; 关闭时只有两边的箭头区能翻",
@@ -4202,7 +4210,7 @@ class SeriesCatalogConfig(SettingsModel):
 
 
 class JavlibrarySyncConfig(SettingsModel):
-    """(fork) JavLibrary 状态同步: 把片库里的片标成账号上的「已拥有」「看过了」, 并读取「我想要」清单."""
+    """(fork) JavLibrary 状态同步: 读账号的三份清单, 与本地对出差异, 按用户的决定写账号."""
 
     enabled: bool = Field(
         default=False,
@@ -4211,11 +4219,8 @@ class JavlibrarySyncConfig(SettingsModel):
     )
     include_deleted: bool | None = Field(
         default=None,
-        json_schema_extra={"x-hidden": True},  # 在「JavLibrary 同步」面板里用专门的选择控件改, 不进通用表单
-        description=(
-            "片库里删掉 (彻底不在库里, 不是弃置) 的片: 真 = 撤掉账号上我们标过的「已拥有」「看过了」; 假 = 不动. "
-            "未决定 (空) 时同步不处理删除, 只在结果里报待决定的数量"
-        ),
+        json_schema_extra={"x-hidden": True},
+        description="已停用 (账号写入改为逐条审批差异, 用户 12-28); 保留只为读旧配置",
     )
     interval_min_s: int = Field(default=15, ge=5, le=3600, description="写入时每部片之间间隔的下限 (秒, 随机取值)")
     interval_max_s: int = Field(default=30, ge=5, le=3600, description="写入时每部片之间间隔的上限 (秒, 随机取值)")

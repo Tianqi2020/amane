@@ -9,11 +9,12 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import and_, case, delete, func, or_
 from sqlmodel import col, select
 
-from ...javlibrary_sync.codes import number_key, video_code_from_url
+from ...javlibrary_sync.codes import fold_key, number_key, video_code_from_url
 from ...javlibrary_sync.plan import LibraryFilm
 from ..javlibrary_sync_models import JavlibrarySyncEntry, JavlibraryWantedEntry
 from ..models import Metadata
 from .base import RepositoryMixinBase, chunks
+from .ownership import owned_evidence
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable
@@ -97,10 +98,12 @@ class JavlibrarySyncRepoMixin(RepositoryMixinBase):
         films: dict[str, LibraryFilm] = {}
         ajax_ids: dict[str, str] = {}
         page_numbers: dict[str, str] = {}
+        async with self._session() as session:
+            with_video, on_cloud = await owned_evidence(session)
         after = 0
         while True:
             async with self._session() as session:
-                # sqlmodel 的 select 只有 4 列以内的重载, 这里 5 列, 故按序列展开
+                # sqlmodel 的 select 只有 4 列以内的重载, 这里 7 列, 故按序列展开
                 columns = (
                     col(Metadata.id),
                     col(Metadata.number),
@@ -108,13 +111,14 @@ class JavlibrarySyncRepoMixin(RepositoryMixinBase):
                     _JAVLIBRARY_SOURCE_URL,
                     _JAVLIBRARY_AJAX_ID,
                     _JAVLIBRARY_NUMBER,
+                    col(Metadata.title),
                 )
                 stmt = select(*columns).where(col(Metadata.id) > after).order_by(col(Metadata.id)).limit(_PAGE)  # type: ignore[call-overload]  # ty: ignore[no-matching-overload]
                 rows = (await session.exec(stmt)).all()
             if not rows:
                 break
             after = rows[-1][0]
-            for metadata_id, number, discarded_at, source_url, ajax_id, page_number in rows:
+            for metadata_id, number, discarded_at, source_url, ajax_id, page_number, title in rows:
                 key = number_key(number)
                 code = video_code_from_url(source_url) if isinstance(source_url, str) else None
                 old = films.get(key)
@@ -125,6 +129,9 @@ class JavlibrarySyncRepoMixin(RepositoryMixinBase):
                     discarded=discarded if old is None else (old.discarded and discarded),
                     video_code=code or (old.video_code if old else None),
                     metadata_id=old.metadata_id if old is not None and old.metadata_id is not None else metadata_id,
+                    has_video=metadata_id in with_video or (old is not None and old.has_video),
+                    on_cloud115=fold_key(key) in on_cloud,
+                    title=(old.title if old is not None else None) or title,
                 )
                 if (
                     isinstance(ajax_id, str)
@@ -160,35 +167,6 @@ class JavlibrarySyncRepoMixin(RepositoryMixinBase):
             row.updated_at = datetime.now(UTC)
             session.add(row)
             await session.commit()
-
-    async def javlibrary_ledger_confirm_deletes(self, numbers: Collection[str]) -> int:
-        """把这些番号的账本行标成「用户已确认撤掉标记」 (删除刹车放行); 返回改动的行数."""
-        keys = sorted(set(numbers))
-        changed = 0
-        async with self._write_session() as session:
-            for chunk in chunks(keys):
-                for row in (
-                    await session.exec(select(JavlibrarySyncEntry).where(col(JavlibrarySyncEntry.number).in_(chunk)))
-                ).all():
-                    if not row.delete_confirmed:
-                        row.delete_confirmed = True
-                        session.add(row)
-                        changed += 1
-            await session.commit()
-        return changed
-
-    async def javlibrary_ledger_drop(self, numbers: Collection[str]) -> int:
-        """账本里删掉这些番号 (已撤干净的删掉的片)."""
-        keys = sorted(set(numbers))
-        removed = 0
-        async with self._write_session() as session:
-            for chunk in chunks(keys):
-                result = await session.exec(
-                    delete(JavlibrarySyncEntry).where(col(JavlibrarySyncEntry.number).in_(chunk))
-                )  # type: ignore[call-overload]
-                removed += result.rowcount or 0
-            await session.commit()
-        return removed
 
     async def javlibrary_wanted_replace(self, entries: Iterable[tuple[str, str]]) -> tuple[int, int]:
         """想要清单整体对账: ``entries`` 是 ``(番号, 站内编号)``. 新的加入 (记首次看到时间), 已有的更新站内编号与最后看到时间,

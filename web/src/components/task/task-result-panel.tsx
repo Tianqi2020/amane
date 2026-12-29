@@ -1143,6 +1143,20 @@ function JavlibrarySyncCounts({
       </Text>
     );
   }
+  const emby = result.emby_status != null && (
+    <Text size="xs" c={result.emby_status === "ok" ? "dimmed" : "red"}>
+      {t(`result.javlibrarySync.emby.${result.emby_status}` as never, {
+        watched: result.emby_watched ?? 0,
+        unrecognized: result.emby_unrecognized ?? 0,
+        removed: result.emby_removed ?? 0,
+        kept: result.emby_kept ?? 0,
+        defaultValue: result.emby_status,
+      })}
+    </Text>
+  );
+  if (result.emby_only) {
+    return <Stack gap={4}>{emby}</Stack>;
+  }
   const failures = Object.entries(result.failures ?? {})
     .map(([category, count]) => `${javlibraryFailureLabel(t as never, category)} ${count}`)
     .join(", ");
@@ -1152,13 +1166,6 @@ function JavlibrarySyncCounts({
         <Text size="sm" c={result.stopped === "budget_exhausted" ? "dimmed" : "red"}>
           {t(`result.javlibrarySync.stopped.${result.stopped}` as never, {
             defaultValue: result.stopped,
-          })}
-        </Text>
-      )}
-      {(result.deleted_pending ?? 0) > 0 && (
-        <Text size="sm" c="orange">
-          {t("result.javlibrarySync.deletedPending", {
-            count: result.deleted_pending,
           })}
         </Text>
       )}
@@ -1188,6 +1195,7 @@ function JavlibrarySyncCounts({
           removed: result.wanted_removed ?? 0,
         })}
       </Text>
+      {emby}
       {failures && (
         <Text size="xs" c="red">
           {t("result.javlibrarySync.failures", { value: failures })}

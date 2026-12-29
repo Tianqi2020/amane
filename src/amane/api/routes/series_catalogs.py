@@ -128,7 +128,11 @@ def _sources(view: CatalogView) -> SeriesCatalogSources:
     )
 
 
-def _summary_item(summary: SeriesCatalogSummary, covers: list[SeriesCatalogCover] | None = None) -> SeriesCatalogItem:
+def _summary_item(
+    summary: SeriesCatalogSummary,
+    covers: list[SeriesCatalogCover] | None = None,
+    latest: list[SeriesCatalogCover] | None = None,
+) -> SeriesCatalogItem:
     catalog = summary.catalog
     assert catalog.id is not None
     return SeriesCatalogItem(
@@ -144,6 +148,7 @@ def _summary_item(summary: SeriesCatalogSummary, covers: list[SeriesCatalogCover
         subscribed=catalog.subscribed_at is not None,
         subscribed_at=catalog.subscribed_at,
         covers=covers or [],
+        latest_covers=latest or [],
         formats=_formats(summary.view),
         sources=_sources(summary.view),
         mgstage_series=catalog.mgstage_series,
@@ -176,6 +181,30 @@ async def _page_covers(
                     still_urls=image["still_urls"],
                 )
             )
+    return out
+
+
+async def _page_latest(repo: RepoDep, page: list[SeriesCatalogSummary]) -> dict[int, list[SeriesCatalogCover]]:
+    """(fork) 当前页各清单关联的本地系列在片库里最新发行的至多 4 部 (一张清单挂几个系列时合起来排)."""
+    films = await repo.latest_series_films([s.name for summary in page for s in summary.series])
+    out: dict[int, list[SeriesCatalogCover]] = {}
+    for summary in page:
+        found = [film for s in summary.series for film in films.get(s.name, [])]
+        if summary.catalog.id is None or not found:
+            continue
+        found.sort(key=lambda film: (film.release or "", film.metadata_id), reverse=True)
+        out[summary.catalog.id] = [
+            SeriesCatalogCover(
+                number=film.number,
+                cover_url=None,
+                library_cover_url=film.cover_url,
+                library_still_urls=list(film.still_urls),
+                image_status="pending",
+                cover_local=None,
+                still_urls=[],
+            )
+            for film in found[:4]
+        ]
     return out
 
 
@@ -317,9 +346,12 @@ async def list_series_catalogs(
     matched = sort_summaries([s for s in summaries if matches_summary(s, query)], query)
     page = matched[offset : offset + limit]
     covers = await _page_covers(repo, images, page)
+    latest = await _page_latest(repo, page)  # (fork)
     return SeriesCatalogListResponse(
         items=[
-            _summary_item(summary, covers.get(summary.catalog.id) if summary.catalog.id is not None else None)
+            _summary_item(summary, covers.get(summary.catalog.id), latest.get(summary.catalog.id))
+            if summary.catalog.id is not None
+            else _summary_item(summary)
             for summary in page
         ],
         total=len(matched),

@@ -140,7 +140,15 @@ class SyncGateway(Protocol):
 
     async def search(self, number: str) -> SearchHit: ...
 
-    async def write(self, kind: StateKind, ajax_id: str, *, add: bool, video_code: str | None = None) -> None: ...
+    async def write(
+        self,
+        kind: StateKind,
+        ajax_id: str,
+        *,
+        add: bool,
+        video_code: str | None = None,
+        confirm: Callable[[], Awaitable[bool]] | None = None,
+    ) -> bool: ...
 
     def film_segment(self) -> AbstractAsyncContextManager[None]:
         """一部片的独占段: 段内别的 JavLibrary 请求不会插进来; 段内取到的详情页可被这部片的各次写入复用."""
@@ -249,14 +257,24 @@ class HttpGateway:
             finally:
                 _SEGMENT.reset(token)
 
-    async def write(self, kind: StateKind, ajax_id: str, *, add: bool, video_code: str | None = None) -> None:
+    async def write(
+        self,
+        kind: StateKind,
+        ajax_id: str,
+        *,
+        add: bool,
+        video_code: str | None = None,
+        confirm: Callable[[], Awaitable[bool]] | None = None,
+    ) -> bool:
         """写入一个状态. 在独占段 (``film_segment``) 里完成: 段内别的 JavLibrary 请求 (刮削、检索、列表) 不会插进来,
         写入用的是段内最近打开的那一页上的 ``ajax_id`` (不复用早先取到的).
 
         依据是用户在浏览器上的观察 (同账号先开页面 A 再开页面 B, A 上的按钮就点不了), 没法在本机实测站点行为.
         调用方已在同一个段里打开过这部片的详情页时 (解析 ``ajax_id`` 那一步) 直接复用那一页, 同一部片的几次写入也共用它, 不再每个写入重开;
         站点按业务拒绝 (``ERROR`` 不是成功值) 时重新打开详情页再写一次, 只重试一次; 仍失败按 ``ItemFailed`` 记, 不当成功.
-        没给 ``video_code`` (账本里没有站内编号) 时只写、不重开页面."""
+        没给 ``video_code`` (账本里没有站内编号) 时只写、不重开页面.
+
+        ``confirm`` 在每个写请求发出前调用 (重开页面要排站点限速, 含重试那次): 返回假就不发, 本方法返回假; 写成返回真."""
         if not FAVORITE_TYPE_VERIFIED:
             raise SyncStopped(StopReason.PARAMS_UNVERIFIED)
         async with self.film_segment():
@@ -268,13 +286,16 @@ class HttpGateway:
                         current = page.ajax_id  # 段内刚打开过这一页: 复用
                     else:
                         current = await self._fresh_ajax_id(video_code, fallback=current)
+                if confirm is not None and not await confirm():
+                    return False
                 try:
                     await self._post_write(kind, current, add=add)
-                    return
+                    return True
                 except ItemFailed as failure:
                     if attempt == 2 or video_code is None or not failure.category.startswith("site_error_"):
                         raise
                     logger.info("javlibrary write retry after reopening page", category=failure.category)
+        raise AssertionError("unreachable")
 
     async def _fresh_ajax_id(self, video_code: str, *, fallback: str) -> str:
         """刚打开这部片的详情页, 取页面上的 ``ajax_id``; 与传入的不同时以页面为准 (站点把写入绑在最近打开的页面上)."""

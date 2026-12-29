@@ -43,7 +43,7 @@
     "community_cast": "FC2 社区记载",
     "name_zh": "名称中文版",
     "series_catalog": "系列补全下图",
-    "series_shelf": "片库系列行",
+    "series_shelf": "系列显示",
     "dependencies": "检查与更新",
     "undo": "修改记录",
     "transcode": "转码"
@@ -211,7 +211,7 @@
     "community_cast": "演员页「FC2 作品 (社区记载)」一块的显示方式. 这些记载来自网友维护的资料站, 只用于参考, 不写进影片信息和 NFO",
     "name_zh": "演员、系列、片商、厂牌 (可选片名) 的中文版, 只用于显示和写 NFO",
     "access": "哪些设备能打开本服务. 本机永远可以; 局域网里的手机、平板、别的电脑须在下面的网段里, 不在的打开页面、调用接口都会被拒绝. 用别的设备访问时, 地址写本机的局域网 IP 加端口 (例如 http://192.168.1.20:5173). API 口令没开时 (开发版默认不开), 网段里的任何设备都能打开并修改设置",
-    "series_shelf": "片库「系列」页签海报模式里, 一行放不下时左右翻. 鼠标停在两边的箭头区上立即翻, 不用等; 下面是停在一行最左或最右那部影片上的自动翻",
+    "series_shelf": "系列封面与片库「系列」页签. 页签的海报模式里, 一行放不下时左右翻. 鼠标停在两边的箭头区上立即翻, 不用等; 下面是停在一行最左或最右那部影片上的自动翻",
     "undo": "删除影片、媒体库、演员资料、评论、订阅源等之前会留一份, 在「日志与数据 › 修改记录」里恢复. 这里定保留多久"
   },
   "config": {
@@ -1825,6 +1825,10 @@
       "carry_bif": {
         "label": "整理时带走缩略图轨",
         "description": "整理时把 Emby 生成的进度条缩略图 (视频名-320-10.bif 一类) 随视频带走, 按视频的新名改名. 关闭时它留在源目录, Emby 会对新位置重新读视频生成"
+      },
+      "playback_page_size": {
+        "label": "读播放记录每页条数",
+        "description": "读 Emby 播放记录时一次请求多少个影片条目; 服务器吃力或超时时调小"
       }
     },
     "nfo": {
@@ -3865,7 +3869,7 @@
       },
       "include_deleted": {
         "label": "片库里删掉的片",
-        "description": "包括 / 不包括 / 未决定 (在上方面板里改)"
+        "description": "已停用"
       },
       "interval_min_s": {
         "label": "写入间隔下限 (秒)",
@@ -4645,6 +4649,10 @@
       }
     },
     "series_shelf": {
+      "mosaic_cover": {
+        "label": "系列封面拼成 2×2",
+        "description": "系列封面用最新发行的 4 部拼成 2×2 (分类页与系列补全的海报). 片库里不足 4 部或关闭时显示最新一部"
+      },
       "edge_hover_flip": {
         "label": "停在两端影片上自动翻",
         "description": "鼠标停在一行最左或最右那部影片上一段时间后自动往前 / 往后翻. 默认关闭, 免得想看那部片时被翻走"
@@ -4995,24 +5003,19 @@
       "label": "启用 JavLibrary 同步",
       "description": "关闭时不读也不写 JavLibrary, 定时同步也不跑"
     },
-    "undecided": {
-      "title": "请决定删掉的片怎么处理",
-      "body": "片库里已有 {{count}} 部片被删除. 请在下面选择要不要把它们在账号上的标记撤掉; 选定之前同步不处理删除"
-    },
-    "includeDeleted": {
-      "label": "片库里删掉的片",
-      "description": "指彻底删除 (不是弃置) 的片: 包括 = 撤掉我们标过的「已拥有」「看过了」; 不包括 = 账号上保持原样",
-      "include": "包括",
-      "exclude": "不包括"
-    },
     "runNow": "立即同步",
     "running": "同步中...",
     "submitted": "已提交 JavLibrary 同步",
-    "summary": "待办: 要加 {{add}}, 要撤 {{remove}}; 想要清单 {{wanted}} 部",
-    "deletedTotal": "片库里删掉的片: {{count}} 部",
+    "readEmby": "从 Emby 读播放记录",
+    "embySubmitted": "已提交读取 Emby 播放记录",
+    "embyOff": "没有启用媒体服务器 (设置「媒体服务器」)",
+    "counts": "待处理差异 {{diffs}}, 待执行 {{pending}}, 账号想要 {{wanted}} 部",
+    "countsRunning": "待执行 {{pending}}, 账号想要 {{wanted}} 部",
+    "neverRead": "还没读过账号: 点「立即同步」或等定时同步, 之后这里列出差异",
+    "readAt": "账号清单读取于 {{time}}",
     "writeLocked": {
       "title": "写入暂不可用",
-      "body": "写接口参数待实测核对: 现在只读清单、存想要清单、算待办, 不会写入账号"
+      "body": "写接口参数待实测核对: 现在只读清单、列差异, 不会写入账号"
     },
     "testMode": {
       "title": "测试模式开着",
@@ -5021,13 +5024,135 @@
     "alert": {
       "title": "上次同步被拦下"
     },
-    "deleteSpike": {
-      "title": "要撤的「删掉的片」数量异常",
-      "body": "这次要撤标记的删掉的片有 {{count}} 部, 超过了安全上限 (20 部或账本的 5%). 确认无误后点「确认这一批」, 下次同步才会处理",
-      "confirm": "确认这一批"
-    },
     "lastRun": "上次: {{status}}, 加 {{added}}, 撤 {{removed}}, 失败 {{failed}}",
-    "lastFailed": "上次失败: {{error}}"
+    "lastFailed": "上次失败: {{error}}",
+    "lastEmby": "上次读 Emby: {{watched}} 部有观看记录, {{unrecognized}} 个条目认不出番号, 清掉 {{removed}} 部",
+    "lastEmbyFailed": "上次读 Emby 失败",
+    "diffs": {
+      "title": "账号与本地的差异",
+      "hint": "这里只列不一致, 不会自动写。账号那一侧以最后一次读到的清单为准",
+      "all": "全部",
+      "empty": "没有待处理的差异",
+      "includeSkipped": "显示忽略过的",
+      "skipped": "忽略过",
+      "export": "导出 CSV",
+      "history": "决定历史",
+      "columns": {
+        "number": "番号",
+        "category": "类别",
+        "title": "片名",
+        "local": "本地",
+        "cloud": "账号",
+        "notes": "辅助信息"
+      },
+      "category": {
+        "owned_local_only": "本地拥有, 账号没标",
+        "owned_cloud_only": "账号拥有, 本地没有",
+        "watched_local_only": "本地看过, 账号没标",
+        "watched_cloud_only": "账号看过, 本地没有",
+        "wanted_cloud_only": "账号想要, 本地没加",
+        "wanted_local_only": "本地想要, 账号没标",
+        "wanted_cloud_owned": "账号想要, 本地已拥有"
+      },
+      "marks": {
+        "owned": "拥有",
+        "watched": "看过",
+        "wanted": "想要",
+        "none": "无"
+      },
+      "note": {
+        "metadata_only": "只有资料",
+        "discarded": "已弃置",
+        "pack_uploaded": "弃置包已传 115",
+        "deleted_marked": "删过的片",
+        "ledger_written": "本软件标过"
+      },
+      "selectPage": "选中本页",
+      "selectRow": "选中 {{number}}",
+      "selected": "已选 {{count}} 条",
+      "scope": {
+        "label": "作用范围",
+        "selected": "所选",
+        "category": "本类全部",
+        "all": "全部差异"
+      },
+      "action": {
+        "to_cloud": "本地同步到账号",
+        "to_local": "账号同步到本地",
+        "want": "加进本地想要",
+        "ignore": "忽略",
+        "choose": "处理账号拥有..."
+      },
+      "choose": {
+        "title": "账号标了拥有, 本地没有",
+        "body": "选一种处理方式, 作用于上面选定的范围",
+        "to_cloud": "撤掉账号上的拥有标记 (不加想要)",
+        "want": "加进本地想要并预先刮削 (账号的拥有不动)",
+        "ignore": "跳过 (以后不再问, 可在决定历史里清掉)",
+        "confirm": "确定"
+      },
+      "done": "已记下 {{recorded}} 条, 其中 {{pending}} 条等同步时写账号",
+      "notApplicable": "{{count}} 条用不上这个动作, 没有记录",
+      "confirm": {
+        "submit": "确认提交",
+        "toCloudTitle": "把全部差异同步到账号?",
+        "accountAdd": "账号上将加上: 拥有 {{owned}} 部、看过 {{watched}} 部、想要 {{wanted}} 部",
+        "accountRemove": "账号上将撤掉: 看过 {{watched}} 部、想要 {{wanted}} 部",
+        "toCloudNote": "账号上的「已拥有」不会撤; 部数按现在列出的差异算",
+        "toLocalTitle": "把账号同步到本地?",
+        "cancelRequests": "取消下载请求 {{total}} 条",
+        "addRequests": "加下载请求 {{total}} 条并预先刮削",
+        "markWatched": "本地记为看过 {{total}} 部",
+        "unmarkOwned": "撤掉账号上的「拥有」{{total}} 条",
+        "wantOwned": "加下载请求 {{total}} 条并预先刮削 (账号的拥有不动)",
+        "skip": "跳过 {{total}} 条, 以后不再问"
+      },
+      "skippedHint": "在历史里清除后会重新列出"
+    },
+    "history": {
+      "title": "决定历史",
+      "hint": "清掉记录后下次会再问; 清掉待执行的等于取消。已经做过的动作不会回退",
+      "group": {
+        "movie": "按影片",
+        "batch": "按批次",
+        "day": "按天"
+      },
+      "status": {
+        "pending": "待执行",
+        "done": "已执行",
+        "failed": "没写成",
+        "skipped": "已忽略"
+      },
+      "onlyPending": "只看待执行",
+      "empty": "没有记录",
+      "selectGroup": "选中 {{key}}",
+      "groupCount": "{{count}} 条",
+      "clearSelected": "清除所选",
+      "selectAll": "全部",
+      "clearAll": "全部清除",
+      "cleared": "已清除 {{count}} 条",
+      "error": {
+        "already": "账号上已经是这样, 不用写",
+        "local_changed": "批准后本地情况变了, 没有写",
+        "no_request": "下载请求已不在或正在写账号, 没有执行",
+        "not_found": "站点上没找到这部",
+        "no_ajax_id": "取不到写接口编号",
+        "number_mismatch": "站点页面的番号对不上",
+        "page_unrecognized": "站点页面认不出",
+        "parse_error": "应答解析不了",
+        "site_error": "站点拒绝 (代码 {{code}})",
+        "http": "请求失败 (HTTP {{code}})",
+        "other": "失败 ({{code}})"
+      },
+      "clearHint": "同一部的同一种写入批准过多次时, 要全部清掉才不会写。"
+    },
+    "pending": {
+      "count": "已批准、等同步写账号: {{count}} 项",
+      "show": "查看",
+      "hide": "收起",
+      "cancel": "取消",
+      "cancelOne": "取消 {{number}}"
+    }
   },
   "transcodeProfile": {
     "missing": "没有叫「{{name}}」的档位了 (改名或删掉了), 请另选一个"

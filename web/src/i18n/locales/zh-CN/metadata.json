@@ -424,6 +424,7 @@
     "viewAll": "查看全部（{{count}}）",
     "searchPlaceholder": "搜索分类名称…",
     "count": "{{count}} 部",
+    "countOfTotal": "{{count}}/{{total}} 部",
     "inactiveSeries": "未成系列",
     "inactiveSeriesHint": "1 部, 未成系列: 本库有第 2 部才算系列 (NFO 才写系列)",
     "kinds": {
@@ -1313,7 +1314,8 @@
     "noSeries": "没有系列",
     "noFavoriteSeries": "还没有收藏的系列。在系列行或系列页点星标即可收藏。",
     "noFavoriteMovies": "还没有收藏的影片。在影片页点星标即可收藏。",
-    "noFavoriteActors": "还没有收藏的演员。在演员页点星标即可收藏。"
+    "noFavoriteActors": "还没有收藏的演员。在演员页点星标即可收藏。",
+    "wantedToggle": "想要"
   },
   "detailTabs": {
     "sources": "收录",
@@ -1399,5 +1401,10 @@
       "file": "本地文件",
       "archive": "网页存档"
     }
+  },
+  "wanted": {
+    "add": "想要",
+    "remove": "取消想要",
+    "owned": "已拥有"
   }
 }

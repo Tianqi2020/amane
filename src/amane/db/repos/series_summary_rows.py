@@ -28,6 +28,8 @@ class SummaryWork(NamedTuple):
     kind_version: int
     in_source: bool
     is_new: bool
+    kind_of: str | None
+    """原片番号 (找得到时)."""
 
 
 SUMMARY_COLUMNS: tuple[Any, ...] = tuple(col(getattr(SeriesCatalogWork, name)) for name in SummaryWork._fields)
@@ -48,4 +50,5 @@ def summary_work(work: SeriesCatalogWork) -> SummaryWork:
         kind_version=work.kind_version,
         in_source=work.in_source,
         is_new=work.is_new,
+        kind_of=work.kind_of,
     )

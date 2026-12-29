@@ -15,7 +15,7 @@ import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { notificationColor } from "@/lib/ui-colors";
 
-type AddSource = "series" | "alerts" | "meta" | "list";
+type AddSource = "series" | "alerts" | "meta" | "list" | "wanted";
 
 /** 下载相关的请求变了, 系列页 (作品卡与新片)、下载列表、影片详情与论坛状态都要重读. */
 export function invalidateDownloadQueries(queryClient: ReturnType<typeof useQueryClient>): void {
@@ -25,6 +25,9 @@ export function invalidateDownloadQueries(queryClient: ReturnType<typeof useQuer
     queryKey: [{ _id: "getDownloadByNumber" }],
   });
   void queryClient.invalidateQueries({ queryKey: [{ _id: "forumStatus" }] });
+  // (fork) 片库里的「想要」状态跟着下载列表走
+  void queryClient.invalidateQueries({ queryKey: [{ _id: "listMetadata" }] });
+  void queryClient.invalidateQueries({ queryKey: [{ _id: "getMetadata" }] });
   void queryClient.invalidateQueries({
     queryKey: [{ _id: "listForumTracking" }],
   });

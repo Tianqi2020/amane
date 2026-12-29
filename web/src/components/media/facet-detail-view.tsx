@@ -30,6 +30,7 @@ import {
   nextOffsetPageParam,
 } from "@/lib/infinite-list";
 import { fetchAllFilms } from "@/lib/media/fetch-films";
+import { useSeriesCountText } from "@/lib/series-count";
 
 const CHUNK = 30;
 
@@ -53,6 +54,8 @@ export function FacetDetailView({
   from,
 }: FacetDetailViewProps) {
   const { t } = useTranslation(["metadata", "common"]);
+
+  const countText = useSeriesCountText();
 
   const id = Number(facetId);
   const validId = Number.isInteger(id) && id > 0;
@@ -144,7 +147,7 @@ export function FacetDetailView({
         }
         count={
           facet && !isUserTag
-            ? t("browse.count", { count: facet.count }) +
+            ? countText(facet.count, facet.series_owned, facet.series_total) +
               (facet.inactive ? ` · ${t("browse.inactiveSeries")}` : "")
             : undefined
         }
