@@ -31,6 +31,7 @@ from .recycle import (
     tree_size,
 )
 from .rules import TRASH_DIRNAME
+from .trash import IMAGE_TRASH_LIST_LIMIT  # (fork)
 
 logger = structlog.get_logger()
 
@@ -182,13 +183,18 @@ class TrashUsage:
 
     names: list[str] = field(default_factory=list)
     bytes: int = 0
+    listed_bytes: int = 0
+    """名单前 ``IMAGE_TRASH_LIST_LIMIT`` 批 (一次清得掉的) 的占用."""
 
 
 @in_thread
 def trash_usage(library_root: Path) -> TrashUsage:
     """(fork) 全部批次的名字与占用 (不受列表接口的文件条数上限影响); 回收目录读不出时抛 ``OSError``."""
     batches = _manual_batches(library_root)
-    return TrashUsage(names=[b.name for b in batches], bytes=sum(tree_size(b) for b in batches))
+    sizes = [tree_size(b) for b in batches]
+    return TrashUsage(
+        names=[b.name for b in batches], bytes=sum(sizes), listed_bytes=sum(sizes[:IMAGE_TRASH_LIST_LIMIT])
+    )
 
 
 @write_in_thread

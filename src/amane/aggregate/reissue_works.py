@@ -66,6 +66,7 @@ class WorkIndex:
         self._verdicts: dict[str, bool | None] = {}
         self._cut: set[str] = set()
         self._reissue_prefix: set[str] = set()
+        self._thresholds: tuple[float, int, float, int] | None = None  # 上次算结论用的四个设置值
         self._external: dict[str, date] = {}
         self._external_solo: set[str] = set()
         self._external_series: dict[str, tuple[str, int, int]] = {}
@@ -177,9 +178,18 @@ class WorkIndex:
         return None
 
     def _prepare(self) -> None:
-        if not self._stale:
+        cfg = actor_settings()
+        thresholds = (
+            cfg.recut_prefix_ratio,
+            cfg.recut_prefix_min_samples,
+            cfg.reissue_prefix_ratio,
+            cfg.reissue_prefix_min_works,
+        )
+        # 索引进程内共享: 作品没变、只改了设置时也要重算
+        if not self._stale and thresholds == self._thresholds:
             return
         self._stale = False
+        self._thresholds = thresholds
         self._build_series()
         self._verdicts = {key: self._verdict(entry) for key, entry in self._works.items()}
         related: defaultdict[str, list[bool]] = defaultdict(list)
@@ -194,7 +204,6 @@ class WorkIndex:
             reissued[prefix] += verdict is True
             if (entry.record.parents or entry.record.children) and verdict is not None:
                 related[prefix].append(verdict)
-        cfg = actor_settings()
         self._cut = {
             p
             for p, v in related.items()

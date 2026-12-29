@@ -79,7 +79,6 @@ from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
 from ..parsing.bio_template import figures_only  # (fork)
 from ..parsing.bio_text import not_intro_tagline
 from ..parsing.duration import MGS_RUNTIME_SITES
-from ..sources import runtime as sources_runtime
 from ..sources.reparse_actor import OLD_FILM_LIST_CAP
 from ..utils.dates import date_precision
 from ..utils.name_key import match_key
@@ -206,10 +205,18 @@ async def _mention_changed(repo: Repository, lineage: LineageStore, sources: Sou
     return found
 
 
+async def _require_sources(sources: SourcesStore | None) -> SourcesStore:
+    """(fork) 来源库 (含原文库) 没接上或读不到时不挑片. 抛出 = 登记不记完成, 下次再跑."""
+    if sources is None:
+        raise RuntimeError("来源库未就绪, 规则重跑留到下次")
+    if (reason := await actor_work_index.store_problem(sources)) is not None:
+        raise RuntimeError(f"来源库未就绪, 规则重跑留到下次 ({reason})")
+    return sources
+
+
 async def _unmatched_records(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """第二层现行取值记的快照在来源库里找不到的, 与海报没认出来源的片."""
-    if sources is None:
-        raise RuntimeError("来源库未就绪, 规则重跑留到下次")  # 抛出 = 登记不记完成
+    sources = await _require_sources(sources)
     known = await sources.movie_snapshot_hashes()
     conn = await lineage.connection()
     async with conn.execute(
@@ -226,8 +233,7 @@ async def _unmatched_records(repo: Repository, lineage: LineageStore, sources: S
 
 async def _unrecorded_origins(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """第二层现行取值记的快照在来源库里找不到的, 与链接 / 站内编号没认出来源的片."""
-    if sources is None:
-        raise RuntimeError("来源库未就绪, 规则重跑留到下次")  # 抛出 = 登记不记完成
+    sources = await _require_sources(sources)
     known = await sources.movie_snapshot_hashes()
     conn = await lineage.connection()
     async with conn.execute(
@@ -244,8 +250,7 @@ async def _unrecorded_origins(repo: Repository, lineage: LineageStore, sources: 
 
 async def _lost_links(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """第二层记过、影片现值里没了的链接 / 站内编号, 而那个站只在来源库有快照 (``raw`` 里没有) 且现行快照仍给着它的片."""
-    if sources is None:
-        raise RuntimeError("来源库未就绪, 规则重跑留到下次")  # 抛出 = 登记不记完成
+    sources = await _require_sources(sources)
     conn = await lineage.connection()
     async with conn.execute(
         f"SELECT DISTINCT number, variant, field, item_group, value FROM {VALUES} "
@@ -354,8 +359,7 @@ async def _legacy_marked_films(repo: Repository, lineage: LineageStore, sources:
 async def _rerun_gap_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """素人百科现行快照存了两页以上原页的片 (重新解析要合并), 与现行重算结果还是「有差异」的片 (自动采用条件改了),
     与演员页作品表列了、名单里没有或只凭资料页补进那位演员的片 (演员页共演者补取过)."""
-    if sources is None:
-        raise RuntimeError("来源库未就绪, 规则重跑留到下次")
+    sources = await _require_sources(sources)
     pages = await sources.multi_page_movie_snapshots("sougouwiki_film")
     merged = {metadata_id for metadata_id, _ in pages if metadata_id is not None}
     merged |= await _films_numbered(repo, {number for metadata_id, number in pages if metadata_id is None})
@@ -452,8 +456,7 @@ async def _disc_before_streaming_films(
 
 async def _catalog_dvd_missed(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """DMM 最近一次没搜到、系列清单里有它的 DVD 商品编号的片: 现在能按编号直接开详情页, 补抓会有结果."""
-    if sources is None:
-        raise RuntimeError("来源库未就绪, 规则重跑留到下次")  # 抛出 = 登记不记完成
+    sources = await _require_sources(sources)
     listed = await repo.catalog_mono_numbers()
     missed = {number.upper() for _, number in await sources.latest_missed("dmm")}
     return await _films_numbered(repo, missed & listed)
@@ -578,8 +581,7 @@ async def _held_pages_with_works(repo: Repository, actor_ids: Sequence[int]) -> 
 
 async def _changed_minnano_overviews(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     """(fork) 留存的 minnano 演员页按现行规则取出的简介与库里快照记的不同的; 或库里正用着不成介绍的 minnano 简介的."""
-    if sources_runtime.get_store() is None:
-        raise RuntimeError("来源库未就绪, 规则重跑留到下次")  # 抛出 = 登记不记完成
+    await _require_work_index()
     found: set[int] = set()
     for actor in await repo.get_actors(actor_ids):
         if actor.id is None:

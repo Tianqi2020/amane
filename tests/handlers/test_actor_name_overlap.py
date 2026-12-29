@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import sqlite3
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -184,3 +185,27 @@ async def test_a_name_held_back_gets_a_review(repo: Repository, tmp_path: Path) 
     await record_name_overlap(repo, actor_id, None)
     [row] = await repo.list_actor_field_reviews(actor_id=actor_id)
     assert row.status is ActorFieldReviewStatus.RESOLVED
+
+
+@pytest.mark.work_index_guard
+@pytest.mark.asyncio
+async def test_a_locked_source_query_keeps_the_review_and_the_name(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    actor_id = await _actor(repo, BOTH)
+    async with _source_store(tmp_path):
+        store = sources_runtime.get_store()
+        assert store is not None
+        conn = await store.connection()
+
+        def locked(*_: object, **__: object) -> None:
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(conn, "execute", locked)
+        assert "sources.db" in (await work_index_problem() or "")
+        await record_name_overlap(repo, actor_id, None)
+        actor = await repo.get_actor(actor_id)
+        assert actor is not None
+        assert await StageNameUpdater(repo, HotSettings()).latest_name(actor, None) is None
+        monkeypatch.undo()
+    assert not await repo.list_actor_field_reviews(actor_id=actor_id)

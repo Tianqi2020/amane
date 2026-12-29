@@ -156,6 +156,7 @@ from .resume import restart_unfinished, snapshot_unfinished, summarize_unfinishe
 from .runtime import (
     AppRuntime,
     LiveHotSource,
+    bind_hot_readers,
     build_handlers,
     build_network_stack,
     build_r18_db,
@@ -435,6 +436,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     embeddings = EmbeddingStore(cold.data_dir / "embeddings.db")
     write_lock = asyncio.Lock()
     repo = Repository(engine, embeddings=embeddings, write_lock=write_lock, rating_config=lambda: config.hot.rating)
+    bind_hot_readers(repo, config)  # (fork) 早于排规则重跑与起 worker
 
     # 会话级只读引擎, 不纳入 Alembic; dsn 变更经 _rebuild() 重建
     r18_db = build_r18_db(hot.r18)

@@ -3273,7 +3273,7 @@
       },
       "identity_name_link_min": {
         "label": "Name links required",
-        "description": "A name on a page other than the display name is trusted only when it is linked to the display name in at least this many places (independent source groups listing both, official parenthesised credits, alternating film credits). Links do not count when either name is generic or the page's works match no film in the library"
+        "description": "A name on a page other than the display name is trusted only when it is linked to the display name in at least this many places (independent source groups listing both, official parenthesised credits, alternating film credits). Links do not count when either name is generic"
       },
       "off_era_before_days": {
         "label": "Off-era: days before first work",
@@ -4900,6 +4900,7 @@
     "noLibrary": "No libraries yet",
     "counting": "Counting",
     "loadFailed": "The trash folder cannot be read",
+    "recountFailed": "Could not recount the trash of “{{name}}”; nothing was deleted",
     "empty": "Trash is empty",
     "summary": "Batches: {{batches}}, {{size}}",
     "button": "Empty",

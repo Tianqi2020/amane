@@ -129,6 +129,8 @@ class ImageTrashSummaryResponse(BaseModel):
     bytes: int
     names: list[str]
     """这些批次的名字; 清空时原样传回, 只清确认框里列出过的."""
+    listed_bytes: int
+    """名单里一次清得掉的那部分 (超过清理接口的批次上限时只算前面那些) 的占用."""
 
 
 class TrashPurgeRequest(BaseModel):

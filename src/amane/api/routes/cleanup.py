@@ -305,7 +305,9 @@ async def get_image_trash_summary(library_id: int, repo: RepoDep) -> ImageTrashS
         usage = await trash_usage(root)
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"回收目录读不出: {exc.strerror or type(exc).__name__}") from exc
-    return ImageTrashSummaryResponse(batches=len(usage.names), bytes=usage.bytes, names=usage.names)
+    return ImageTrashSummaryResponse(
+        batches=len(usage.names), bytes=usage.bytes, names=usage.names, listed_bytes=usage.listed_bytes
+    )
 
 
 @router.post("/{library_id}/image-trash/restore")

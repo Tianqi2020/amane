@@ -18,8 +18,9 @@ globalThis.ResizeObserver ??= class {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
-function serve(busy = false, kept = 0) {
+function serve(busy = false, kept = 0, flaky = false, listed?: number) {
   const purged: unknown[] = [];
+  let served = 0;
   let names = ["20260101-delete", "20260102-organize"];
   apiClient.setConfig({
     baseUrl: "http://localhost",
@@ -27,8 +28,15 @@ function serve(busy = false, kept = 0) {
       const req = input instanceof Request ? input : new Request(input);
       const path = new URL(req.url).pathname;
       if (path === "/api/libraries") return json({ items: [{ id: 3, name: "样例库" }] });
-      if (path === "/api/libraries/3/image-trash/summary")
-        return json({ batches: names.length, bytes: names.length * 1024, names });
+      if (path === "/api/libraries/3/image-trash/summary") {
+        if (flaky && served++ > 0) return json({ detail: "回收目录读不出" }, 500);
+        return json({
+          batches: names.length,
+          bytes: names.length * 1024,
+          listed_bytes: listed ?? names.length * 1024,
+          names,
+        });
+      }
       if (path === "/api/libraries/3/image-trash/purge") {
         purged.push(await req.json());
         if (busy) return json({ detail: "该库有整理或删除任务正在执行, 请稍后重试" }, 409);
@@ -111,4 +119,23 @@ describe("设置页: 清空回收站", () => {
     await press(confirmButton());
     await screen.findByText(i18n.t("settings:trashEmpty.busy"));
   });
+
+  it("确认框的大小只算这次清得掉的批次", async () => {
+    serve(false, 0, false, 512);
+    await press(await open());
+    expect((await screen.findByText(/永久删除 2 批内容/)).textContent).toContain("512");
+    await press(screen.getByText(i18n.t("common:actions.cancel")));
+  });
+
+  it("点清空时重新统计失败: 给提示, 不弹确认框也不清", async () => {
+    const purged = serve(false, 0, true);
+    await press(await open());
+    await screen.findByText(
+      i18n.t("settings:trashEmpty.recountFailed", { name: "样例库" }),
+      undefined,
+      { timeout: 10_000 },
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(purged).toEqual([]);
+  }, 15_000);
 });

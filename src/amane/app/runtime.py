@@ -198,6 +198,14 @@ class NetworkStack:
     exit_health: ExitHealth  # (fork) 代理池的冷却记录, 会话级
 
 
+def bind_hot_readers(repo: Repository, config: ConfigManager) -> None:
+    """(fork) 规则判定要读的设置接到仓库与纯函数模块上 (每次现读热配置). 启动时排规则重跑、起 worker 之前就要挂好."""
+    repo.set_repost_gap(lambda: config.hot.actor_scraping.repost_gap_days)
+    repo.set_period_gap(lambda: config.hot.actor_scraping.name_period_gap_days)
+    repo.set_actor_rules(lambda: config.hot.actor_scraping)
+    tunables.bind(lambda: config.hot)  # 纯函数模块里的可调数值
+
+
 def build_network_stack(
     hot: HotSettings,
     r18_db: R18Database | None = None,
@@ -691,10 +699,7 @@ class AppRuntime:
         # 新建演员 (审核重试、手动改演员等) 也排演员刮削; 每次现读热配置, 开关与影片刮削后继同一个.
         self.repo.set_actor_scrape_gate(lambda: self.config.hot.actor_scraping.auto_scrape)
         self.repo.set_performer_flag_gate(lambda: self.config.hot.performer_flag.enabled)  # (fork)
-        self.repo.set_repost_gap(lambda: self.config.hot.actor_scraping.repost_gap_days)  # (fork)
-        self.repo.set_period_gap(lambda: self.config.hot.actor_scraping.name_period_gap_days)  # (fork)
-        tunables.bind(lambda: self.config.hot)  # (fork) 纯函数模块里的可调数值
-        self.repo.set_actor_rules(lambda: self.config.hot.actor_scraping)  # (fork)
+        bind_hot_readers(self.repo, self.config)  # (fork) 启动时 bootstrap 已挂过一次
         self.repo.set_performer_flag_pending(self.config.cold.data_dir / PENDING_FILENAME)  # (fork)
         backfill_run.configure(self.config.cold.data_dir)  # (fork) 读回上次没停的缺项补问
         self._bind_semantic_bridge()

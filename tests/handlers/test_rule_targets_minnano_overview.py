@@ -30,7 +30,7 @@ async def test_changed_minnano_overviews(
     actor.raw = {"minnano": {"name": "山田花子", "overview": stored, "source_url": _URL}}
     await repo.save_actor(actor, aliases=[])
     monkeypatch.setattr(rule_targets, "stored_minnano_page", AsyncMock(return_value=page))
-    monkeypatch.setattr(rule_targets.sources_runtime, "get_store", lambda: object())
+    monkeypatch.setattr(rule_targets.actor_work_index, "work_index_problem", AsyncMock(return_value=None))
 
     found = await rule_targets.actor_targets(["actor-minnano-overview-keep"], repo, [actor.id])
 
@@ -112,11 +112,12 @@ async def test_thin_overview_in_use_needs_no_stored_page(repo: Repository, monke
     assert actor is not None and actor.id is not None
     actor.overview, actor.field_sources = "血液型A型。", {"overview": "minnano"}
     await repo.save_actor(actor, aliases=[])
-    monkeypatch.setattr(rule_targets.sources_runtime, "get_store", lambda: object())
+    monkeypatch.setattr(rule_targets.actor_work_index, "work_index_problem", AsyncMock(return_value=None))
     monkeypatch.setattr(rule_targets, "stored_minnano_page", AsyncMock(return_value=None))
     rule = ["actor-minnano-overview-keep"]
     assert await rule_targets.actor_targets(rule, repo, [actor.id]) == [actor.id]
-    monkeypatch.setattr(rule_targets.sources_runtime, "get_store", lambda: None)
+    broken = AsyncMock(return_value="sources.db 打不开")
+    monkeypatch.setattr(rule_targets.actor_work_index, "work_index_problem", broken)
     with pytest.raises(RuntimeError):
         await rule_targets.actor_targets(rule, repo, [actor.id])
 

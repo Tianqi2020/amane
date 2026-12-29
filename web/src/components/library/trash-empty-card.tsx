@@ -90,7 +90,14 @@ function TrashRow({ library }: { library: LibraryResponse }) {
   async function empty() {
     // 页面上的数字可能是缓存的: 弹确认框前重新统计, 列出的批次就是要清的全部
     const fresh = await summary.refetch();
-    if (fresh.isError || fresh.data == null || fresh.data.names.length === 0) return;
+    if (fresh.isError || fresh.data == null) {
+      notifications.show({
+        color: notificationColor("error"),
+        message: t("trashEmpty.recountFailed", { name: library.name }),
+      });
+      return;
+    }
+    if (fresh.data.names.length === 0) return;
     const names = fresh.data.names.slice(0, PURGE_LIMIT);
     const ok = await confirm({
       title: t("trashEmpty.confirmTitle", { name: library.name }),
@@ -99,7 +106,7 @@ function TrashRow({ library }: { library: LibraryResponse }) {
           <Text size="sm">
             {t("trashEmpty.confirmMessage", {
               batches: names.length,
-              size: formatFileSize(fresh.data.bytes),
+              size: formatFileSize(fresh.data.listed_bytes),
             })}
           </Text>
           <ScrollArea.Autosize mah={200}>
