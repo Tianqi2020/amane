@@ -1271,6 +1271,13 @@ class ScrapingConfig(SettingsModel):
     """来源海报 (不是裁切出来的) 的宽高比相对 DMM 海报的允许差, 用法同 ``cover_ratio_tolerance``; 比封面宽一点, 因为海报尺寸小、取整误差大.
     DMM 的海报是小图 (高度低于 ``cover_ratio.MIN_REFERENCE_HEIGHT``) 时不作参照, 改与 ``poster_ratio`` 比."""
 
+    stills_same_picture_distance: int = Field(default=10, ge=0, le=32)  # (fork) 版次不同的剧照组
+    """版次与文件不同的剧照组与同版次的组比画面: 两张图感知哈希 (64 位) 的汉明距离不超过它算同一画面, 同一批画面就不让位.
+    实测同一画面换尺寸不超过 3, AI 重制版与原版在 17 以上. 本机缓存里两组都有图才比, 见 ``media/still_choice.py``."""
+
+    stills_compare_count: int = Field(default=3, ge=1, le=10)  # (fork)
+    """上面的比对拿版次不同那组的前几张."""
+
     poster_crop_skip_ratio: float = Field(default=0.9, ge=0.5, le=1.0)
     """海报裁剪跳过阈值. 当 poster 候选高度已达 thumb 高度的此比例以上时, 视为候选够用, 不再从 thumb 裁剪
     (裁剪有错位风险, 非必要不做). 默认 0.9."""

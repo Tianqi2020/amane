@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..aggregate.media_urls import is_bare_host
 from ..enums import MetadataField
-from ..media.cover_orient import is_dmm_normal, is_hd_host
+from ..media.cover_orient import is_dmm_digital, is_dmm_dvd, is_dmm_normal, is_hd_host
 from ..media.duga_cover import COMPARE_NOTES, COMPARE_VERSION, RULE_SENSITIVE_RESULTS, cover_identity
 from . import append_only as ao
 
@@ -108,6 +108,7 @@ def inputs_digest(candidate: AggregatedMetadata) -> str:
     ]
     if candidate.stills_other_edition:  # 版次不同的剧照组要让位: 以前的记录没有这一项, 照现行候选重新核对一次
         value.append(list(candidate.stills_other_edition))
+        value.append(list(candidate.stills_redrawn))
     return _digest(value)
 
 
@@ -276,6 +277,7 @@ def image_drift(
     locked: Collection[str] = (),
     *,
     materialized: Materialized | None = None,
+    settled_hd: Collection[str] = (),
 ) -> dict[str, dict[str, Any]]:
     """图片字段 -> ``{stored, candidate}``: 库里的现值已不在当前候选里的字段.
 
@@ -284,7 +286,9 @@ def image_drift(
     ``materialized`` (``last_materialized``) 的输入与结果都和这次的候选、库值相同时整个不算: 上次就是按这些候选物化出的这些图.
     有 DUGA / 版次官网封面 (``duga_covers`` / ``edition_covers``) 而还没拿它们与现在的封面候选比过 (``Materialized.covers``) 时封面算差异:
     能不能换上要下载比对才知道. 结论与比对规则无关的旧记录 (没换上是因为不够大、取不到) 只是规则版本变了不算没比过.
-    高清图床的候选没做过取舍 (``Materialized.hd``) 时同理. 正在用的就是 DUGA 图、又没有版次官网封面时只在留有比对记录、且记录对不上时算 (重比可能换回原封面);
+    高清图床的候选 (现用是配信版时连同 DMM DVD 商品图) 没做过取舍 (``Materialized.hd``) 时同理; ``settled_hd``
+    (``cover_orient.settled_hd_covers``: 缓存里就能断定不会换的) 不算. 只因为它而没短路、物化记录的输入输出又都对得上时只报封面.
+    正在用的就是 DUGA 图、又没有版次官网封面时只在留有比对记录、且记录对不上时算 (重比可能换回原封面);
     没比对过的维持现状.
     例外是只有图床根地址的网址: 图片字段里任一项是它就算 (备用的也算, 候选为空也算, ``candidate`` 为 ``None``); 锁着的仍不动.
     """
@@ -308,21 +312,26 @@ def image_drift(
         )
     )
     # 高清大图 (``cover_orient.hd_first``) 还没拿现在的候选取舍过: 能不能换上要下载比对才知道
-    hd_covers = [u for u in candidate.thumb_urls or [] if is_hd_host(u) and u != current_cover]
+    hd_covers: list[str] = []
+    if current_cover is not None:
+        has_normal = any(map(is_dmm_normal, candidate.thumb_urls or []))
+        digital = is_dmm_digital(current_cover)
+        hd_covers = [
+            u
+            for u in candidate.thumb_urls or []
+            if u != current_cover
+            and u not in settled_hd
+            and ((has_normal and is_hd_host(u)) or (digital and is_dmm_dvd(u)))
+        ]
     hd_untried = bool(
-        hd_covers
-        and thumbs not in locked
-        and current_cover is not None
-        and any(map(is_dmm_normal, candidate.thumb_urls))
-        and (materialized is None or materialized.hd != hd_digest(candidate))
+        hd_covers and thumbs not in locked and (materialized is None or materialized.hd != hd_digest(candidate))
     )
-    if (
-        not untried
-        and not hd_untried
-        and materialized is not None
+    matched = (
+        materialized is not None
         and materialized.inputs == inputs_digest(candidate)
         and materialized.outputs == outputs_digest(stored)
-    ):
+    )
+    if matched and not untried and not hd_untried:
         return {}
     out: dict[str, dict[str, Any]] = {}
     if untried:
@@ -330,6 +339,8 @@ def image_drift(
         out[thumbs] = {"stored": current_cover, "candidate": against}
     elif hd_untried:
         out[thumbs] = {"stored": current_cover, "candidate": hd_covers[0]}
+    if matched and hd_untried:  # 上次就是按这些候选物化出的: 别的图不会变
+        return out
     for field in LIST_FIELDS:
         name = str(field)
         if name in locked or name in out:

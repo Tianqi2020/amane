@@ -81,7 +81,7 @@ from ..db.models import (
 )
 from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..media.cover_watermark import clean_first  # (fork)
-from ..media.still_choice import OTHER_EDITION_MARK  # (fork)
+from ..media.still_choice import OTHER_EDITION_MARK, REDRAWN_EDITION  # (fork)
 from ..net.anon_wall import SKIP_DETAILS_ALL as SKIP_DETAILS
 from ..net.errors import (
     BROWSER_PAUSED_DETAIL,  # (fork, Q229)
@@ -610,11 +610,12 @@ async def aggregate(
     for key in _rescue_keys(state):
         if key in raw:
             raw[key][RESCUE_MARK] = True
-    # (fork) 版次与文件不同的剧照组打标记: 挑整套剧照 (``still_choice``) 时排到最后
+    # (fork) 版次与文件不同的剧照组打标记: 挑整套剧照 (``still_choice``) 时画面不同的排到最后
     if state.edition is not None:
+        redrawn = _redrawn_keys(state.edition)
         for key in state.edition.demoted:
             if key in raw and raw[key].get("extrafanart"):
-                raw[key][OTHER_EDITION_MARK] = True
+                raw[key][OTHER_EDITION_MARK] = REDRAWN_EDITION if key in redrawn else True
 
     apply_special_edition_tag(
         state.result,
@@ -3825,6 +3826,11 @@ def _collect_edition_covers(graph: FetchGraph, state: ExecutionState) -> None:
                 result.item_sources.setdefault("poster_urls", {}).setdefault(poster, key)
 
 
+def _redrawn_keys(edition: EditionDecision) -> set[str]:
+    """(fork) 版次不同的快照里画面会改的: 它或文件的版次是重制版. 特典版、分割版、再版等是同一套画面."""
+    return {key for key in edition.demoted if EditionKind.REMASTER in (edition.kinds.get(key), edition.target)}
+
+
 def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None:
     """按各字段站点顺序拼接已抓结果. 空值与未返回的站跳过, 不改变相对顺序."""
     _refresh_editions(state)
@@ -3839,14 +3845,16 @@ def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None
         data = fetched.get(ck)
         if data is not None and data.extrafanart and ck not in state.image_barred:
             extrafanart[ck] = data.extrafanart
-    state.result.extrafanart_urls = order_stills(  # (fork)
+    redrawn = _redrawn_keys(state.edition) if state.edition is not None else set()  # (fork)
+    state.result.extrafanart_urls = order_stills(  # (fork) 画面不改的版次照原顺序, 画面是否相同下载时比
         extrafanart,
         other_product=set(state.demoted),
-        other_edition=state.edition.demoted if state.edition is not None else (),
+        other_edition=redrawn,
     )
     state.result.stills_other_edition = sorted(  # (fork)
         k for k in state.result.extrafanart_urls if state.edition is not None and k in state.edition.demoted
     )
+    state.result.stills_redrawn = sorted(k for k in state.result.stills_other_edition if k in redrawn)  # (fork)
 
     scores: list[SourcedScore] = []
     for node in graph.field_chains[MetadataField.SCORE]:

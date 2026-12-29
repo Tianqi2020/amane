@@ -180,6 +180,8 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "scraping.poster_ratio": (f"{_BEHAVIOR_NEW}::test_poster_ratio_sets_cropped_width",),
     "scraping.cover_ratio_tolerance": ("tests/media/test_cover_ratio.py::test_cover_tolerance_decides",),
     "scraping.poster_ratio_tolerance": ("tests/media/test_cover_ratio.py::test_poster_tolerance_decides",),
+    "scraping.stills_same_picture_distance": ("tests/media/test_stills_edition.py::test_distance_setting_decides",),
+    "scraping.stills_compare_count": ("tests/media/test_stills_edition.py::test_compare_count_setting_decides",),
     "scraping.poster_crop_skip_ratio": (
         f"{_BEHAVIOR_NEW}::test_poster_crop_skip_ratio_decides_whether_candidate_is_used",
     ),

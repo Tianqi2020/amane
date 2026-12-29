@@ -331,6 +331,14 @@
         "label": "Source poster ratio tolerance",
         "description": "Fall back to the next source if a (non-cropped) source poster differs from the DMM poster by more than this fraction in aspect ratio. When the DMM poster is too small to serve as a reference, it is compared with the poster crop ratio. Images whose size cannot be read are not used"
       },
+      "stills_same_picture_distance": {
+        "label": "Stills edition match distance",
+        "description": "Whether a stills set from another edition is put last: images whose perceptual hashes (64-bit) differ by no more than this count as the same picture, and a set showing the same pictures is not demoted. Resized copies are usually within 3; AI remasters differ by 17 or more"
+      },
+      "stills_compare_count": {
+        "label": "Stills edition sample size",
+        "description": "How many leading images of the other-edition set are compared; more than half must be found in a same-edition set"
+      },
       "poster_crop_skip_ratio": {
         "label": "Poster crop skip threshold",
         "description": "Skip cropping when the existing poster's height exceeds this fraction of the cover height"

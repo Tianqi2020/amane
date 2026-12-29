@@ -138,7 +138,9 @@ class AggregatedMetadata:
     duga_covers: list[str] = field(default_factory=list)
     """(fork) 快照里的 DUGA 封面地址 (``media/duga_cover``, 刮削处理器填): 不进 ``thumb_urls`` 候选, 物化时与挑出的封面是同一张且更大才换上."""
     stills_other_edition: list[str] = field(default_factory=list)
-    """(fork) ``extrafanart_urls`` 里版次与文件不同的站键: 挑整套剧照时最后才用."""
+    """(fork) ``extrafanart_urls`` 里版次与文件不同的站键: 挑整套剧照时画面不同的最后才用."""
+    stills_redrawn: list[str] = field(default_factory=list)
+    """(fork) 上面里画面会改的版次 (重制版): 缓存里比不了画面时也让位."""
     edition_covers: list[str] = field(default_factory=list)
     """(fork) 只因版次与文件不同而降级的片商官网快照的封面 (字段链顺序): 不进 ``thumb_urls`` 候选, 物化时与挑出的封面是同一张且更大才换上."""
     edition_posters: dict[str, str] = field(default_factory=dict)

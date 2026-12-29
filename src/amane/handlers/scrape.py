@@ -186,7 +186,7 @@ from ..llm.translation_log import TranslationEvent, mark_stored, translation_log
 from ..llm.translator import LLMTranslator, PriorTranslation, asking_from, prior_translations, rejection_reason
 from ..media import MaterializedImages, RatioGate, materialize_images
 from ..media.cover_hash import CoverFacts
-from ..media.cover_orient import poster_crop_origin
+from ..media.cover_orient import poster_crop_origin, settled_hd_covers
 from ..media.dmm_dvd_cover import (
     PROBED_SOURCE,
     DvdCoverMemory,
@@ -499,6 +499,12 @@ _RULE_REVIEW_FIELDS = frozenset(
 
 _FETCHED: dict[int, dict[str, dict[str, Any]]] = {}
 """(fork) 任务 id → 这次真请求到的快照; 只在因旧值归档写不进而失败时留到重来 (处理器会随设置重建, 故放模块级; 重启丢失即重新请求)."""
+
+
+def _current_cover(prior: Metadata | None) -> str | None:
+    """(fork) 库里现用的封面首张; 本地资源 (手动导入、裁切) 与没有的返回 ``None``."""
+    first = next(iter((prior.thumb_urls if prior is not None else None) or []), None)
+    return first if first is not None and first.startswith(("http://", "https://")) else None
 
 
 class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
@@ -1496,6 +1502,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                             edition_posters=result.metadata.edition_posters,
                             javdb_preview=javdb_preview(self._factory, result),  # (fork)
                             stills_other_edition=result.metadata.stills_other_edition,  # (fork) 与 inputs_digest 同一份
+                            stills_redrawn=result.metadata.stills_redrawn,  # (fork)
+                            # (fork) 现用封面: 新挑的是同一画面、又不明显更大就不换
+                            current_cover=_current_cover(prior),
                         )
 
                 materialized = await materialize(materialize_thumbs)
@@ -1636,6 +1645,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 result.metadata,
                 set(prior.locked_fields or []),
                 materialized=await self._last_materialized(prior),
+                settled_hd=await self.settled_covers(prior, result.metadata),
             )
             if payload.offline and scope.images and prior is not None
             else {}
@@ -4088,6 +4098,19 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             await record_materialized(store, meta, inputs, task_id=get_task_id(), covers=covers, hd=hd)
         except Exception:
             current().warning("image materialization record failed", number=meta.number, exc_info=True)
+
+    async def settled_covers(self, prior: Metadata, candidate: AggregatedMetadata) -> set[str]:
+        """(fork) 缓存里就能断定不会换掉现用封面的候选 (``cover_orient.settled_hd_covers``); 出错当没有."""
+        try:
+            return await settled_hd_covers(
+                self._resource_store,
+                _current_cover(prior),
+                candidate.thumb_urls or [],
+                front_ratio=self._hot().scraping.poster_ratio,
+            )
+        except Exception:
+            current().warning("cached cover check failed", number=prior.number, exc_info=True)
+            return set()
 
     @staticmethod
     async def _last_materialized(prior: Metadata) -> Materialized | None:

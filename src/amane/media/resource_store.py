@@ -74,6 +74,7 @@ from .rejections import (  # (fork) 拒收记录
     placeholder_retry_days,
     retry_requested,
 )
+from .still_choice import EditionCompare  # (fork)
 from .stills_round import (  # (fork) 下架片剧照兜底
     VERDICT_STAMPED,
     VERDICT_TRANSIENT,
@@ -2415,7 +2416,8 @@ class ResourceStore:
         size_policy: SizePolicy | None = None,
         archive_fallback: bool = False,
         report: ExtrafanartReport | None = None,
-        other_edition: Collection[str] = (),  # (fork) 版次与文件不同的站, 最后才用
+        other_edition: Collection[str] = (),  # (fork) 版次与文件不同的站, 画面不同时最后才用
+        edition_compare: EditionCompare | None = None,  # (fork) 让不让位的判法
     ) -> list[Path]:
         """按站点顺序逐站下载, 第一个下齐的站胜出; 都不齐时取下到张数最多的站 ((fork), 见 ``stills_round.acquire_still_set``).
 
@@ -2434,6 +2436,7 @@ class ResourceStore:
             report=report,
             concurrency=EXTRAFANART_CONCURRENCY,
             other_edition=other_edition,
+            edition_compare=edition_compare,
         )
         if paths:
             return paths

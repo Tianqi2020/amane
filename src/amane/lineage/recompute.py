@@ -414,6 +414,7 @@ def compare(
     facet_preview: Mapping[str, Any] | None = None,
     legacy_review_fields: Sequence[str] = (),
     materialized: Materialized | None = None,
+    settled_hd: Collection[str] = (),
     stored_unmask: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
     stale_costar_names: Sequence[str] = (),
     costar_changes: Sequence[str] = (),
@@ -452,7 +453,9 @@ def compare(
         result.changed.append(name)
         if spelling:
             result.spelling_only.append(name)
-    for name, diff in image_drift(stored, outcome.metadata, locked_now, materialized=materialized).items():  # (fork)
+    for name, diff in image_drift(
+        stored, outcome.metadata, locked_now, materialized=materialized, settled_hd=settled_hd
+    ).items():  # (fork)
         result.detail[name] = diff
         result.changed.append(name)
     typed = retyped(stored.content_type, stored.number, getattr(outcome, "written_raw", None))  # (fork)

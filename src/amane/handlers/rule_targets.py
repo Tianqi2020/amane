@@ -52,7 +52,7 @@ from ..enums import ActorGender, MetadataField, SiteName
 from ..lineage.recompute import RESULTS, differs_movie_ids
 from ..lineage.store import TRANSLATIONS, VALUES
 from ..lineage.translation_link import made_from_voided_text
-from ..media.cover_orient import is_dmm_normal, is_hd_host
+from ..media.cover_orient import digital_over_dvd_possible, is_dmm_dvd, is_dmm_normal, is_hd_host
 from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
 from ..parsing.duration import MGS_RUNTIME_SITES
 from ..sources.reparse_actor import OLD_FILM_LIST_CAP
@@ -245,19 +245,30 @@ async def split_hd_cover_films(repo: Repository) -> tuple[set[int], set[int]]:
 
     缓存里已有一部分高清图的算第二组: 常见的是只下过小尺寸的那张, 大的那张没下过 (现用是片商官网封面的片).
     现用封面 (首个网址) 已经是高清图、另外的高清候选还没下过的不挑: 高清图之间不改先后, 下了也换不掉.
-    现用是高清图而高清候选都下过的照挑 (正面与 DMM 普通图不是同一幅的会换回普通图)."""
+    现用是高清图而高清候选都下过的照挑 (正面与 DMM 普通图不是同一幅的会换回普通图).
+    现用是配信版、候选里有 DMM DVD 商品图的也挑 (正面不同的换回 DVD 封套), DVD 图没下过的归第二组."""
     films = [
         (metadata_id, [url for url in urls if url.startswith("http")])
         async for metadata_id, urls in repo.iter_cover_urls()
-        if any(map(is_hd_host, urls)) and any(map(is_dmm_normal, urls))
+        if (any(map(is_hd_host, urls)) and any(map(is_dmm_normal, urls))) or any(map(is_dmm_dvd, urls))
     ]
-    cached = await repo.cached_resource_urls([url for _, urls in films for url in urls if is_hd_host(url)])
+    films = [
+        (metadata_id, urls)
+        for metadata_id, urls in films
+        if (any(map(is_hd_host, urls)) and any(map(is_dmm_normal, urls))) or digital_over_dvd_possible(urls)
+    ]
+
+    def needed(urls: list[str]) -> list[str]:
+        dvd = digital_over_dvd_possible(urls)
+        return [u for u in urls if is_hd_host(u) or (dvd and is_dmm_dvd(u))]
+
+    cached = await repo.cached_resource_urls([url for _, urls in films for url in needed(urls)])
     offline: set[int] = set()
     download: set[int] = set()
     for metadata_id, urls in films:
-        if all(url in cached for url in urls if is_hd_host(url)):
+        if all(url in cached for url in needed(urls)):
             offline.add(metadata_id)
-        elif not is_hd_host(urls[0]):
+        elif not is_hd_host(urls[0]) or digital_over_dvd_possible(urls):
             download.add(metadata_id)
     return offline, download
 
