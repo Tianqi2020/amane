@@ -3,6 +3,7 @@
 - gfriends 只凭名字找图. 查到图的那个名字是通用名 (只有名没有姓、罗马字、库里另有别人叫这个名字) 时, 要有别的资料页写了这个名字、
   且页面作品与库里她的影片对得上才用; 同一张图另一位演员也在用、而他是凭全名查到的, 通用名这一方不用.
   两份档案互相写着对方的名字 (多半是同一人, 归演员合并) 不算「别人」.
+- gfriends 的索引把一个人的各个名字指到同一个图片文件: 实际给的文件名是库里另一位演员的展示名时, 这张图是那一位的 (见 ``gfriends_file_name``).
 - 占位图网址、横图 (场景图) 不当头像; 短边太小的排在最后, 只在没有别的时候用.
 - xslist 的头像在质询后面, 取它要过盾: 只在别的站已下到的头像里没有长边够 ``XSLIST_BELOW_LONG_SIDE`` 的时候才取;
   取到且比别的都大才排到最前, 否则排在别的站后面.
@@ -11,10 +12,11 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from ..crawlers.actor.film_numbers import expand_listed_numbers
 from ..media.images import probe_oriented_size
@@ -33,6 +35,7 @@ __all__ = [
     "ImageHolder",
     "NamedPage",
     "bad_avatar",
+    "gfriends_file_name",
     "gfriends_usable",
     "is_xslist_image",
     "order_avatars",
@@ -67,6 +70,15 @@ class ImageHolder:
 
 def _keys(names: Iterable[str]) -> set[str]:
     return {key for name in names if name and (key := match_key(name))}
+
+
+_FILE_VARIANT = re.compile(r"^AI-Fix-|[-_ ]*[(（]?\d+[)）]?$")
+
+
+def gfriends_file_name(path_or_url: str) -> str:
+    """gfriends 实际给的图片文件名写的名字 (去掉扩展名、``AI-Fix-`` 前缀与序号)."""
+    stem = unquote(path_or_url).split("?", 1)[0].rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    return _FILE_VARIANT.sub("", stem).strip()
 
 
 def _number_key(number: str) -> str:

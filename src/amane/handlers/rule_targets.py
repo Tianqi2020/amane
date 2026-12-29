@@ -88,6 +88,7 @@ from ..utils.name_key import match_key
 from ..utils.text import normalize_long_text
 from . import actor_work_index
 from .actor_alias_clean import stored_minnano_page
+from .actor_avatar import borrowed_image_owner
 from .actor_borrowed_name import DECLINE_PREFIX, PAGE_ONLY_MARKER, co_listed_films, stored_borrowed
 from .actor_cast_namesake import NamesakeVote, lookalike_ids, miscredit_merge, namesake_votes
 from .actor_kept_birthday import page_birthdays  # (fork)
@@ -1521,6 +1522,30 @@ async def actor_targets(rule_ids: Collection[str], repo: Repository, actor_ids: 
     for rule_id in rule_ids:
         found |= await ACTOR_TARGETS[rule_id](repo, actor_ids)
     return [i for i in actor_ids if i in found]
+
+
+async def _unadopted_page_links(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 来源网址里有没采用的页的、gfriends 图片文件名是另一位演员的, 与有依据不成立的合并待撤回的 (撤回时补改挂漏掉的片)."""
+    unadopted: dict[int, set[str]] = {}
+    for row in await repo.list_actor_identity_records():
+        if row.status and row.status != SiteStatus.ACCEPTED:
+            unadopted.setdefault(row.actor_id, set()).add(row.site)
+    found = await _misfiled_merge_targets(repo, actor_ids)
+    for actor in await repo.get_actors(sorted(actor_ids)):
+        assert actor.id is not None
+        linked = unadopted.get(actor.id, set()) & set(actor.source_urls or {})
+        if linked and linked - await repo.trusted_actor_sites(actor.id):
+            found.add(actor.id)
+            continue
+        page = _stored_snapshot((actor.raw or {}).get(SiteName.GFRIENDS))
+        if page is not None and await borrowed_image_owner(
+            repo, actor, page, aliases=await repo.get_actor_aliases(actor.id)
+        ):
+            found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-adopted-page-links"] = _unadopted_page_links
 
 
 async def _no_rescrape(repo: Repository, actor_ids: Sequence[int]) -> set[int]:

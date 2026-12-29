@@ -9,6 +9,7 @@ from sqlmodel import col, select
 
 from amane.aggregate.merge_evidence import misfiled, name_keys, separate_official_entries
 from amane.config import HotSettings
+from amane.crawlers.actor import ActorMetadata
 from amane.db.library_version import library_version
 from amane.db.models import (
     Actor,
@@ -25,10 +26,12 @@ from amane.db.models import (
 from amane.db.repo_types import FacetGroupDraft, UndoConflictError
 from amane.db.repos.actor_unmerge import MergeReversal, MergeStuck
 from amane.enums import SiteName
+from amane.handlers.actor_avatar import borrowed_image_owner
 from amane.handlers.actor_scrape import ActorScrapePayload
 from amane.handlers.actor_stage_name import StageNameUpdater
 from amane.handlers.nfo_field_sync import nfo_sync_payload
 from amane.handlers.rule_targets import ACTOR_TARGETS
+from amane.lineage.guard import lineage_write
 from tests.handlers.test_actor_identity_recheck import _Crawler, _Factory, _hot, _run
 
 if TYPE_CHECKING:
@@ -61,7 +64,9 @@ async def _add(repo: Repository, actor: Actor, films: list[tuple[str, dict[str, 
         return actor.id
 
 
-async def _seed(repo: Repository, *, wrong: bool = True) -> tuple[int, int, int]:
+async def _seed(
+    repo: Repository, *, wrong: bool = True, extra: list[tuple[str, dict[str, Any]]] | None = None
+) -> tuple[int, int, int]:
     """并好的现场: ``GONE`` 名下 3 部其实署 ``KEEP`` 的片 (``wrong=False`` 时署她自己), 合并后又刮进了她的资料页."""
     listed = ["WW-001", "WW-002", "WW-003"]
     wiki = {"name": GONE, "provider_ids": {"fanza": "22", "twitter": "onomai"}}
@@ -81,7 +86,7 @@ async def _seed(repo: Repository, *, wrong: bool = True) -> tuple[int, int, int]
         overview="她的简介",
     )
     written = KEEP if wrong else GONE
-    films = [(n, _cast(written)) for n in listed] + [("GG-001", _cast(GONE, pid="22"))]
+    films = [(n, _cast(written)) for n in listed] + [("GG-001", _cast(GONE, pid="22")), *(extra or [])]
     gone_id = await _add(repo, gone, films)
     draft = FacetGroupDraft(
         kind=FacetKind.ACTOR,
@@ -176,6 +181,11 @@ async def test_merge_built_on_misfiled_films_is_reversed(repo: Repository) -> No
     assert isinstance(done, MergeReversal) and done.restored_id == gone_id
     assert await _numbers(repo, gone_id) == ["GG-001"]
     assert await _numbers(repo, keep_id) == ["KK-001", "WW-001", "WW-002", "WW-003"]
+    # 建回的那一位拿到的是留下那一位的图片文件: 别名里还写着对方的名字也判别人的
+    restored_actor = await repo.get_actor(gone_id)
+    assert restored_actor is not None
+    page = ActorMetadata(name=GONE, content_path=f"Content/x/{KEEP}.jpg")
+    assert await borrowed_image_owner(repo, restored_actor, page, aliases=[KEEP]) == KEEP
     keep, gone = await repo.get_actor(keep_id), await repo.get_actor(gone_id)
     assert keep is not None and gone is not None
     assert "wikipedia" not in keep.raw and keep.overview is None and keep.birthday == "1992-12-14"
@@ -200,6 +210,26 @@ async def test_merge_built_on_misfiled_films_is_reversed(repo: Repository) -> No
     assert await repo.get_actor(gone_id) is not None
     check = await StageNameUpdater(repo, HotSettings()).pair_check(keep_id, gone_id)
     assert any("DMM 女优编号不同" in h for h in check.hard)
+
+
+@pytest.mark.asyncio
+async def test_reversal_moves_back_films_whose_cast_changed_after_the_merge(repo: Repository) -> None:
+    """合并后重刮过的片名单与合并当时不一样, 撤销改不回; 两个独立来源组署对方的改挂回去, 只有一个的不动."""
+    hers = {"name": GONE}
+    both = {"javbus": {"actors": [hers]}, "javdb": {"actors": [hers]}}
+    keep_id, gone_id, review_id = await _seed(
+        repo, extra=[("GG-002", both), ("GG-003", {"javbus": {"actors": [hers]}})]
+    )
+    async with lineage_write("test"), repo._write_session() as session:
+        for film in (await session.exec(select(Metadata).where(col(Metadata.number).in_(["GG-002", "GG-003"])))).all():
+            film.actors = [*film.actors, "共演"]
+            session.add(film)
+        await session.commit()
+
+    assert isinstance(await repo.reverse_misfiled_merge(review_id, "依据"), MergeReversal)
+
+    assert await _numbers(repo, gone_id) == ["GG-001", "GG-002"]
+    assert "GG-003" in await _numbers(repo, keep_id)
 
 
 @pytest.mark.asyncio

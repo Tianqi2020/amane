@@ -26,7 +26,13 @@ from ...aggregate.actor_dup import normalize_id
 from ...aggregate.actor_identity import fold_number, identity_key
 from ...aggregate.actor_site_ids import person_credits
 from ...aggregate.actor_split import is_mixed_page, page_mark
-from ...aggregate.merge_evidence import misfiled, name_keys, separate_official_entries, written_names
+from ...aggregate.merge_evidence import (
+    misfiled,
+    name_keys,
+    separate_official_entries,
+    written_groups,
+    written_names,
+)
 from ...enums import ActorField
 from ...lineage.guard import lineage_entry, note_changes
 from ...utils.name_key import match_key
@@ -585,6 +591,17 @@ class ActorUnmergeRepoMixin(FacetDedupReviewsRepoMixin):
             marks, removed = await _strip_source_data(session, record, entry, target)
             own = name_keys([source.name, *await _aliases(session, source.id)])
             theirs = name_keys([target.name, *await _aliases(session, target.id)]) - own
+            # 合并撤销只改回名单与当时一模一样的片, 之后重刮过 (座次 / 名单变了) 的漏在这边: 合并前是对方的、
+            # 现在至少两个独立来源组署对方、没有来源署保留那一位的, 改挂回对方
+            mine = {c.metadata_id for c in record.changes if source.name in c.before}
+            for film in await _films_of(session, target.id):
+                if (
+                    film.id in mine
+                    and not _locked_cast(film)
+                    and len(written_groups(film.raw, own)) >= 2
+                    and not written_groups(film.raw, theirs)
+                ):
+                    await _move_film(session, film, target, source, {target.name})
             back: list[int] = []
             for film in await _films_of(session, source.id):
                 if not _locked_cast(film) and misfiled(film.raw, own, theirs):
