@@ -3687,6 +3687,18 @@ class ActorScrapingConfig(SettingsModel):
             "冲突片数占可核对片数超过这个比例、且冲突不少于 2 部时, 判页面「不是同一人」(零重合本身不算冲突, 不进审核); 页面已有作品重合却冲突超过这个比例的, 是页面混了别人的作品, 按页面主名归属处置"
         ),
     )
+    identity_birth_year_conflict: int = Field(
+        default=1,
+        ge=1,
+        le=20,
+        description="(fork) 资料站页面的生日年份与两个以上独立来源一致的年份差到这么多年算冲突 (短名零重合页面与罗马字主名页面用)",
+    )
+    identity_height_conflict_cm: int = Field(
+        default=4,
+        ge=1,
+        le=30,
+        description="(fork) 资料站页面的身高与两个以上独立来源一致的身高差到这么多厘米算冲突 (用处同上)",
+    )
     identity_female_only_sites: list[str] = Field(
         default_factory=lambda: ["javdatabase", "avwiki_perfect", "sougouwiki", "gfriends", "av_league", "minnano"],
         description="只收录女演员的资料站: 性别未知的演员, 这些站用作品对上了身份, 就据此判为女性并记下依据",

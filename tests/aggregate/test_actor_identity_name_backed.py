@@ -1,0 +1,133 @@
+"""(fork) 罗马字主名页另有两条独立依据时照用; 零重合短名页与多来源一致的生日身高冲突时不照用."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from amane.aggregate.actor_identity import (
+    NAME_BACKED,
+    SiteStatus,
+    body_contradiction,
+    build_film_refs,
+    merge_actor_checked,
+    resolve_site_results,
+)
+from amane.aggregate.actor_identity_rules import IdentityRules
+from amane.config import ActorScrapingConfig
+from amane.crawlers.actor import ActorMetadata
+from amane.enums import SiteName
+
+_ORDER = ["minnano", "avbase", "javstash", "stashdb", "javdatabase", "xslist"]
+
+
+def _page(name: str, **values: Any) -> ActorMetadata:
+    return ActorMetadata(name=name, **values)
+
+
+def _resolve(results: dict[str, ActorMetadata | None], display: str, **kwargs: Any):
+    refs = build_film_refs([("LIB-001", ["t"], "2020-01-01")])
+    return resolve_site_results(results, refs, display_name=display, order=_ORDER, **kwargs)
+
+
+def _named(birthday: str = "1994-03-27", **stash: Any) -> dict[str, ActorMetadata | None]:
+    page = {"aliases": ["星野花子"], "birthday": birthday, "height": 160, **stash}
+    return {
+        "minnano": _page(
+            "星野花子",
+            birthday="1994-03-27",
+            height=160,
+            provider_ids={"minnano": "https://www.minnano-av.com/actress5.html"},
+        ),
+        "javstash": _page("星野花子", birthday="1994-03-27", height=160),
+        "stashdb": _page("Hanako Hoshino", **page),
+    }
+
+
+def test_latin_page_is_used_when_its_japanese_name_and_birthday_agree() -> None:
+    res = _resolve(_named(provider_ids={"stashdb": "u1", "imdb": "nm1"}), "星野花子")
+    assert res.status["stashdb"] is SiteStatus.ACCEPTED
+    assert res.assessments["stashdb"].detail[NAME_BACKED]
+    assert "stashdb" in res.fill_only_sites  # 不参加计票
+    results = _named(provider_ids={"stashdb": "u1"}, aliases=["星野花子", "はな"])
+    merged = merge_actor_checked(
+        results, _resolve(results, "星野花子"), profile_sites=[SiteName(s) for s in _ORDER], image_sites=[]
+    )
+    assert "はな" not in merged.aliases
+    assert merged.provider_ids["stashdb"] == "u1"
+
+
+def test_latin_page_is_used_when_its_minnano_id_points_to_an_adopted_page() -> None:
+    res = _resolve(_named("", provider_ids={"minnano": "https://www.minnano-av.com/actress5.html"}), "星野花子")
+    assert res.status["stashdb"] is SiteStatus.ACCEPTED
+
+
+@pytest.mark.parametrize(
+    "stash",
+    [
+        {"birthday": ""},  # 只有名字
+        {"birthday": "", "provider_ids": {"minnano": "https://www.minnano-av.com/actress9.html"}},  # 编号指向别的页
+        {"birthday": "1990-01-02"},  # 生日对不上
+        {"height": 175},  # 身高与两组一致值冲突
+        {"aliases": ["別の名前"]},  # 页上没有展示名
+    ],
+)
+def test_latin_page_needs_both_and_no_counter(stash: dict[str, Any]) -> None:
+    res = _resolve(_named(**stash), "星野花子")
+    assert res.status["stashdb"] is not SiteStatus.ACCEPTED
+
+
+def test_latin_page_of_a_short_display_name_is_not_backed() -> None:
+    results: dict[str, ActorMetadata | None] = {
+        "minnano": _page("はな", birthday="1994-03-27"),
+        "stashdb": _page("Hana", aliases=["はな"], birthday="1994-03-27"),
+    }
+    assert _resolve(results, "はな").status["stashdb"] is not SiteStatus.ACCEPTED
+
+
+def test_latin_page_without_a_japanese_name_needs_birthday_and_shared_works() -> None:
+    works = ["AB-001", "AB-002", "AB-003", "AB-004"]
+
+    def run(numbers: list[str], birthday: str) -> SiteStatus:
+        results: dict[str, ActorMetadata | None] = {
+            "avbase": _page("夏野花子", birthday="1995-08-30", film_numbers=works),
+            "javdatabase": _page("Hanako Natsuno", birthday=birthday, film_numbers=numbers),
+        }
+        res = _resolve(results, "夏野花子", known_names={"Hanako Natsuno": frozenset()})
+        return res.status["javdatabase"]
+
+    assert run(works[:3], "1995-08-30") is SiteStatus.ACCEPTED
+    assert run(works[:2], "1995-08-30") is not SiteStatus.ACCEPTED
+    assert run(works[:3], "1995-09-30") is not SiteStatus.ACCEPTED
+
+
+def _short(**xslist: Any) -> dict[str, ActorMetadata | None]:  # xslist 是资料被动的站, 自己也要受查
+    return {
+        "minnano": _page("はな", birthday="1990-03-06", height=157),
+        "javstash": _page("はな", birthday="1990-03-06", height=157),
+        "xslist": _page("はな", film_numbers=["ZZ-999"], **xslist),
+    }
+
+
+@pytest.mark.parametrize(
+    ("xslist", "status"),
+    [
+        ({"birthday": "1993-02-15", "height": 163}, SiteStatus.FOREIGN),
+        ({"birthday": "1993-02-15", "height": 157}, SiteStatus.HELD),
+        ({"birthday": "1990-03-06", "height": 163}, SiteStatus.HELD),
+        ({"birthday": "1990-09-09", "height": 159}, SiteStatus.ACCEPTED),
+    ],
+)
+def test_zero_overlap_short_name_page_against_agreeing_sources(xslist: dict[str, Any], status: SiteStatus) -> None:
+    assert _resolve(_short(**xslist), "はな").status["xslist"] is status
+
+
+def test_conflict_thresholds_are_configurable() -> None:
+    results = _short(birthday="1993-02-15", height=163)
+    pages = {s: m for s, m in results.items() if m is not None}
+    loose = IdentityRules.from_config(
+        ActorScrapingConfig(identity_birth_year_conflict=5, identity_height_conflict_cm=10)
+    )
+    assert body_contradiction("xslist", pages["xslist"], pages, IdentityRules())
+    assert not body_contradiction("xslist", pages["xslist"], pages, loose)
