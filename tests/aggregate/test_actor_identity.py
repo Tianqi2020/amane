@@ -36,6 +36,7 @@ from amane.aggregate.actor_identity import (
 from amane.aggregate.actor_identity_rules import IdentityRules
 from amane.aggregate.birthday_precision import PlaceholderTable
 from amane.crawlers.actor import ActorMetadata
+from amane.crawlers.parsing import fold_number
 
 ORDER = ["minnano", "avbase", "wikipedia", "javdb", "sougouwiki"]
 
@@ -1846,3 +1847,38 @@ def test_a_set_only_one_source_writes_is_not_taken() -> None:
     res = resolve_site_results(results, LIBRARY, display_name="天月叶菜", order=list(sets))
 
     assert not any(vote.whole_set for vote in res.votes.values())
+
+
+def test_zero_overlap_page_does_not_vote_on_a_shared_alias() -> None:
+    """(fork) 另有已采用页面时作品对不上不采用: 别名与核对通过的页面相同、生日一致也一样."""
+    library = FilmRefs(frozenset(fold_number(f"AAA-00{i}") for i in range(1, 7)))
+    results = {
+        "minnano": ActorMetadata(name="天月叶菜", aliases=["舞園花"], birthday=_DAY, film_numbers=["AAA-001"]),
+        "javdb": ActorMetadata(
+            name="架空なごみ",
+            aliases=["天月叶菜", "舞園花"],
+            birthday=_DAY,
+            film_numbers=["ZZZ-001", "ZZZ-002", "ZZZ-003", "ZZZ-004"],
+        ),
+    }
+    res = resolve_site_results(results, library, display_name="天月叶菜", order=["minnano", "javdb"])
+
+    assert res.status["javdb"] is not SiteStatus.ACCEPTED
+
+
+def test_title_only_page_outside_its_window_still_votes_on_a_shared_alias() -> None:
+    """(fork) 只给标题、没有可对照番号的页 (3097 那种: minnano 主名另一种写法) 不算零重合."""
+    library = FilmRefs(frozenset({"hunta158"}), dates=("2016-06-07",))
+    results = {
+        "avbase": ActorMetadata(name="天月叶菜", aliases=["舞園花"], birthday=_DAY, film_numbers=["HUNTA-158"]),
+        "minnano": ActorMetadata(
+            name="架空なごみ",
+            aliases=["天月叶菜", "舞園花"],
+            birthday=_DAY,
+            film_titles=["別の片名甲", "別の片名乙"],
+            films_oldest="2016-06-19",
+        ),
+    }
+    res = resolve_site_results(results, library, display_name="天月叶菜", order=["avbase", "minnano"])
+
+    assert res.status["minnano"] is SiteStatus.ACCEPTED

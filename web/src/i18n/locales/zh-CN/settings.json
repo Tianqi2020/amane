@@ -255,6 +255,14 @@
         "label": "裁切海报",
         "description": "从封面自动裁切生成海报, 仅有码与无码生效"
       },
+      "series_near_min_chars": {
+        "label": "片名样系列名的最少字数",
+        "description": "判系列名是不是某个片名改了几个字时, 系列名至少这么多字才比"
+      },
+      "series_near_share": {
+        "label": "片名样系列名的重合比例",
+        "description": "系列名里这么大比例以上的字按顺序出现在某个片名里, 就判成片名而不是系列"
+      },
       "keep_existing_images": {
         "label": "保留已有图片",
         "description": "整理时库路径上已有的封面、海报、预告片与剧照不覆盖, 只补缺失的. 关闭时被替换的旧文件挪进库内 .amane_trash, 可在「旧图片回收站」还原"
@@ -3115,6 +3123,30 @@
         "label": "限速排队上限 (秒)",
         "description": "累计排队满这么多秒就先放一边稍后补抓 (「限速排队过久先放一边」开着时才用)"
       },
+      "overview_min_sentences": {
+        "label": "简介成文的最少句数",
+        "description": "minnano 简介里没有经历句时, 以句号结尾的句子不到这么多句就算不成介绍"
+      },
+      "overview_paragraph_chars": {
+        "label": "简介成段的最少字数",
+        "description": "简介去掉首尾空白后达到这么多字算有成段内容; 不成介绍的 minnano 简介优先换成成段的别站简介"
+      },
+      "recut_prefix_ratio": {
+        "label": "认再版: 切自旧作的前缀占比",
+        "description": "同番号前缀里查得明的收录关系这么大比例以上是切自旧作时, 查不到母片的作品也按再版算"
+      },
+      "recut_prefix_min_samples": {
+        "label": "认再版: 切自旧作的最少例数",
+        "description": "上一项至少要有这么多例查得明的收录关系才作数"
+      },
+      "reissue_prefix_ratio": {
+        "label": "认再版: 整个前缀的再版占比",
+        "description": "同番号前缀里认出的再版占这么大比例以上时, 这个前缀其余作品也不作依据"
+      },
+      "reissue_prefix_min_works": {
+        "label": "认再版: 整个前缀的最少再版数",
+        "description": "上一项认出的再版至少要有这么多部才作数"
+      },
       "repost_gap_days": {
         "label": "重新上架的认定天数",
         "description": "定演员现名时: 同一番号、片名对得上的作品, 别的来源写的发行日期早这么多天以上, 就按最早的日期算这部作品的使用时间 (晚的是重新上架)"
@@ -3210,6 +3242,18 @@
       "identity_anonymous_patterns": {
         "label": "匿名占位名正则",
         "description": "命中的名字 (如「N・Yさん」「Aさん」) 不是可识别的名字: 不刮资料、不参与合并"
+      },
+      "identity_name_link_min": {
+        "label": "名字联系所需处数",
+        "description": "页面上展示名以外的名字, 与展示名的联系 (同页列名的独立来源组、官方署名括号、影片交替署名) 够这么多处才照用; 展示名或该名字是通用名、页面作品与库里影片零重合时联系不算"
+      },
+      "off_era_before_days": {
+        "label": "年代对不上: 早于最早作品 (天)",
+        "description": "单一来源署名: 本片发行日比她已知最早作品早这么多天以上算年代对不上, 进待审"
+      },
+      "off_era_after_days": {
+        "label": "年代对不上: 晚于最晚作品 (天)",
+        "description": "单一来源署名: 本片发行日比她已知最晚作品晚这么多天以上算年代对不上, 进待审"
       },
       "identity_official_extra_min_groups": {
         "label": "官方没有的演员保留所需来源组数",

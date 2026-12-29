@@ -1205,6 +1205,19 @@ class ScrapingConfig(SettingsModel):
         description="整理时库路径上已有的封面 / 海报 / 预告片 / 剧照不覆盖, 只补缺失的; 关闭时被替换的旧文件挪进库内 .amane_trash, 可在「旧图片回收站」还原",
     )
 
+    series_near_min_chars: int = Field(  # (fork) 清单 E-21
+        default=12,
+        ge=1,
+        le=200,
+        description="判系列名是不是片名改了几个字: 系列名至少这么多字才比",
+    )
+    series_near_share: float = Field(  # (fork) 清单 E-21
+        default=0.75,
+        gt=0,
+        le=1,
+        description="判系列名是不是片名改了几个字: 系列名里这么大比例以上按顺序出现在某个片名里就算",
+    )
+
     budget_retry_max_attempts: int = Field(
         default=5,
         ge=1,
@@ -3786,6 +3799,45 @@ class ActorScrapingConfig(SettingsModel):
             "没有就看快照自带的取得时间, 都没有按过期算. 0 = 不看时间 (只要有快照就复用, 旧行为). "
             "离线重算身份 (offline) 与手动选的强制刷新不受它影响. 它也是站点对某位演员答「没有」后不再问的期限和启动补排的间隔 (0 时按 30 天)"
         ),
+    )
+    identity_name_link_min: int = Field(  # (fork) 清单 E-21
+        default=2,
+        ge=1,
+        le=20,
+        description="页面上展示名以外的名字, 与展示名的联系 (同页列名的独立来源组、官方署名括号、影片交替署名) 够这么多处才照用",
+    )
+    off_era_before_days: int = Field(  # (fork) 清单 E-21
+        default=365, ge=1, le=36500, description="单一来源署名: 本片比她已知最早作品早这么多天以上算年代对不上, 待审"
+    )
+    off_era_after_days: int = Field(  # (fork) 清单 E-21
+        default=1825, ge=1, le=36500, description="单一来源署名: 本片比她已知最晚作品晚这么多天以上算年代对不上, 待审"
+    )
+    overview_min_sentences: int = Field(  # (fork) 清单 E-21
+        default=3,
+        ge=1,
+        le=100,
+        description="minnano 简介没有经历句时, 以句号结尾的句子不到这么多句算不成介绍",
+    )
+    overview_paragraph_chars: int = Field(  # (fork) 清单 E-21
+        default=80, ge=1, le=2000, description="简介去掉首尾空白后达到这么多字算有成段内容"
+    )
+    recut_prefix_ratio: float = Field(  # (fork) 清单 E-21
+        default=0.9,
+        gt=0,
+        le=1,
+        description="认再版: 同番号前缀里查得明的收录关系这么大比例以上是切自旧作时, 查不到的作品也按再版算",
+    )
+    recut_prefix_min_samples: int = Field(  # (fork) 清单 E-21
+        default=5, ge=1, le=10000, description="认再版: 上一项至少要有这么多例查得明的收录关系才作数"
+    )
+    reissue_prefix_ratio: float = Field(  # (fork) 清单 E-21
+        default=0.5,
+        gt=0,
+        le=1,
+        description="认再版: 同番号前缀里认出的再版占这么大比例以上时, 这个前缀其余作品也不作依据",
+    )
+    reissue_prefix_min_works: int = Field(  # (fork) 清单 E-21
+        default=10, ge=1, le=10000, description="认再版: 上一项认出的再版至少要有这么多部才作数"
     )
     repost_gap_days: int = Field(  # (fork) 清单 E-21
         default=200,

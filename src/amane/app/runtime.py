@@ -15,6 +15,7 @@ import structlog
 
 from .. import failures  # (fork)
 from ..account_keys import split_account_key  # (fork) 多账号
+from ..aggregate import tunables  # (fork)
 from ..aggregate.reconcile import FieldValue
 from ..cloud115.jobs.service import JobService  # (fork)
 from ..cloud115.repack.service import RepackService  # (fork)
@@ -691,6 +692,7 @@ class AppRuntime:
         self.repo.set_performer_flag_gate(lambda: self.config.hot.performer_flag.enabled)  # (fork)
         self.repo.set_repost_gap(lambda: self.config.hot.actor_scraping.repost_gap_days)  # (fork)
         self.repo.set_period_gap(lambda: self.config.hot.actor_scraping.name_period_gap_days)  # (fork)
+        tunables.bind(lambda: self.config.hot)  # (fork) 纯函数模块里的可调数值
         self.repo.set_performer_flag_pending(self.config.cold.data_dir / PENDING_FILENAME)  # (fork)
         backfill_run.configure(self.config.cold.data_dir)  # (fork) 读回上次没停的缺项补问
         self._bind_semantic_bridge()

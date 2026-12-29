@@ -30,10 +30,8 @@ from ...aggregate.actor_merge import (
     site_group,
 )
 from ...aggregate.actor_second_evidence import PairCast
-from ...aggregate.actor_unverified import COMPILATION_ACTORS  # (fork)
 from ...aggregate.rescue import ESTABLISHED_MIN_FILMS, REFERENCE_ONLY_GROUPS, CostarReason
 from ...aggregate.stale import current_sources
-from ...crawlers.actor.avbase_credits import is_compilation_title  # (fork)
 from ...crawlers.parsing import fold_number
 from ...enums import ActorField, ActorGender, SiteName
 from ...parsing.actor_name import split_actor_aliases
@@ -250,18 +248,6 @@ def _linked_costars(site: str, entries: Sequence[object], own: Collection[str]) 
     if not listed_her:
         return set()
     return {key for key, person_id in others if not person_id or person_id not in mine_ids}
-
-
-def _bulk_cast_film(title: str | None, raw: Mapping[str, Any] | None) -> bool:
-    """(fork) 合集 (片名带总集编 / 精选等字样) 或人数多的片: 某个来源的出演名单有 ``COMPILATION_ACTORS`` 人以上
-    (门槛是我们定的, 与认资料页作品表里的合集同一个数). 这种片里只有名字、没有演员链接的名单, 名字排在一起说明不了是两个人."""
-    if is_compilation_title(title):
-        return True
-    return any(
-        isinstance(entries := snapshot.get("actors") if isinstance(snapshot, Mapping) else None, list)
-        and len(entries) >= COMPILATION_ACTORS
-        for snapshot in current_sources(dict(raw or {})).values()
-    )
 
 
 def _sorted_hits(hits: Mapping[str, Collection[str]]) -> tuple[tuple[str, tuple[str, ...]], ...]:
@@ -1029,7 +1015,6 @@ class FacetsRepoMixin(RepositoryMixinBase):
         ).all():
             if film_id is None:
                 continue
-            bulk = _bulk_cast_film(title, raw)  # (fork) 合集 / 人数多的片: 名字排在一起说明不了是两个人
             known = own.union(*(other_keys.get(other, set()) for other in linked.get(int(film_id), ())))
             set_aside = reference_only.get(int(film_id), frozenset())  # (fork)
             alone: list[tuple[str, str]] = []  # (fork) (来源组, 名单里唯一没认出的名字), 只记网上来源
@@ -1055,8 +1040,8 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 site = source.split(":", 1)[0]
                 if site != SiteName.LOCAL_NFO.value:  # (fork)
                     official |= credited
-                    if writes_her:  # (fork) 大名单 / 合集只认带演员链接的名字
-                        together |= _linked_costars(site, entries, own) if bulk else listed - own
+                    if writes_her:  # (fork) 反证只认带演员链接的名单 (清单 B-12), 人多与否一样
+                        together |= _linked_costars(site, entries, own)
                 if int(film_id) not in by_id:
                     continue
                 if site != SiteName.LOCAL_NFO.value:  # (fork) 不限名单人数; 同片别的演员的名字不算
@@ -1085,22 +1070,21 @@ class FacetsRepoMixin(RepositoryMixinBase):
             _sorted_hits(web_listed),
         )
 
-    async def unlinked_bulk_costars(self, actor_id: int) -> set[str]:
-        """(fork) 只在合集 / 大名单的无链接名单里与她并列的名字 (身份比对键): 这些并列不算反证. 供规则重算挑对象."""
+    async def unlinked_costars(self, actor_id: int) -> set[str]:
+        """(fork) 只在无链接的名单 (只有名字) 里与她并列的名字 (身份比对键): 这些并列不算反证. 供规则重算挑对象."""
         async with self._session() as session:
             display = (await session.exec(select(Actor.name).where(col(Actor.id) == actor_id))).all()
             own = {key for name in display if (key := identity_key(name))}
             films = (
                 await session.exec(
-                    select(Metadata.raw, Metadata.title)
+                    select(Metadata.raw)
                     .join(MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id))
                     .where(col(MetadataActor.actor_id) == actor_id)
                 )
             ).all()
         dropped: set[str] = set()
         counted: set[str] = set()
-        for raw, title in films:
-            bulk = _bulk_cast_film(title, raw)
+        for raw in films:
             for source, snapshot in current_sources(raw).items():
                 site = source.split(":", 1)[0]
                 entries = snapshot.get("actors") if isinstance(snapshot, Mapping) else None
@@ -1113,12 +1097,9 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 } - {""}
                 if not listed & own:
                     continue
-                if bulk:
-                    linked = _linked_costars(site, entries, own)
-                    counted |= linked
-                    dropped |= listed - own - linked
-                else:
-                    counted |= listed - own
+                linked = _linked_costars(site, entries, own)
+                counted |= linked
+                dropped |= listed - own - linked
         return dropped - counted
 
     @staticmethod

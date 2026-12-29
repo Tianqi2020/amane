@@ -5,6 +5,8 @@ from __future__ import annotations
 import pytest
 
 from amane.aggregate.actor_identity import FilmRefs, SiteStatus, identity_key, resolve_site_results
+from amane.aggregate.actor_identity_rules import IdentityRules
+from amane.config.manager import ActorScrapingConfig
 from amane.crawlers.actor import ActorMetadata
 
 _DISPLAY, _OTHER = "甲野花子", "乙野桃子"
@@ -62,6 +64,16 @@ def test_linked_name_counts_the_film_side_candidates() -> None:
     assert resolution.assessments["javdb"].detail["cast_name"] == _OTHER
 
 
+def test_generic_display_name_has_no_name_links() -> None:
+    """(fork) 展示名是通用名时名字联系不算: 主名另一个、别名里有展示名的页不采用."""
+    other = identity_key(_OTHER)
+    refs = FilmRefs(frozenset({"zzz001"}), cast_candidates=((other, ("ZZZ-001",)),))
+    pages = {"javdb": _page(_OTHER, "ひかり"), "minnano": _page(_OTHER, "ひかり")}
+    resolution = resolve_site_results(pages, refs, display_name="ひかり", order=list(pages))
+
+    assert not resolution.kept
+
+
 @pytest.mark.parametrize(
     ("together", "proven"),
     [(frozenset(), True), (frozenset({identity_key(_OTHER)}), False)],
@@ -73,6 +85,16 @@ def test_linked_headline_in_the_film_cast_proves_the_page(together: frozenset[st
     resolution = _resolve({"javdb": _page(_OTHER, _DISPLAY), "avbase": _page(_OTHER, _DISPLAY)}, refs)
 
     assert (resolution.assessments["javdb"].detail.get("cast_name") == _OTHER) is proven
+
+
+@pytest.mark.parametrize(("need", "proven"), [(2, True), (3, False)])
+def test_name_link_min_setting(need: int, proven: bool) -> None:
+    refs = FilmRefs(frozenset({"zzz001"}), cast_candidates=((identity_key(_OTHER), ("ZZZ-001",)),))
+    pages = {"javdb": _page(_OTHER, _DISPLAY), "avbase": _page(_DISPLAY, _OTHER)}
+    rules = IdentityRules.from_config(ActorScrapingConfig(identity_name_link_min=need))
+    resolution = resolve_site_results(pages, refs, display_name=_DISPLAY, order=list(pages), rules=rules)
+
+    assert ("cast_name" in resolution.assessments["javdb"].detail) is proven
 
 
 def test_page_headed_by_the_display_name_only_loses_the_doubted_alias() -> None:

@@ -99,6 +99,8 @@ class IdentityRules:
     anonymous_patterns: tuple[str, ...] = DEFAULT_ANONYMOUS_PATTERNS
     official_extra_min_groups: int = 2
     """库里有、官方名单没有的演员, 至少被这么多个非官方独立来源组列出才保留."""
+    name_link_min: int = 2
+    """(fork) 页面上展示名以外的名字与展示名的联系够这么多处才照用 (``actor_identity._apply_name_links``)."""
 
     @classmethod
     def from_config(cls, cfg: ActorScrapingConfig) -> IdentityRules:
@@ -112,6 +114,7 @@ class IdentityRules:
             virtual_keyword_min_films=cfg.identity_virtual_keyword_min_films,
             anonymous_patterns=tuple(cfg.identity_anonymous_patterns),
             official_extra_min_groups=cfg.identity_official_extra_min_groups,
+            name_link_min=cfg.identity_name_link_min,
         )
 
 

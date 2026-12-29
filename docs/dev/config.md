@@ -201,6 +201,17 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 | `actor_scraping.cache_max_age_days` | 30 | 演员刮削按站复用库里快照 (`use_cache` 含 `metadata`) 的最长天数 (用户 12-16 定): 快照超过它就只对这个站重新请求 (请求不到仍退回旧快照并标 `_stale`), 没超过就复用. 快照时间: 第一层 `sources.db` 当前快照的 `snapshots.fetched_at` 优先, 没有取 `raw[站].fetched_at`, 都没有按过期. 0 = 不看时间. 它也是演员「没有」的期限和启动补排的间隔, 0 时这两项按 30 天. 已带失败 / 身份标记的快照仍按原规则 (`retry_decision`) 处理, 与它无关. 与 `scraping.minnano_film_page_reuse_days` 是两件事: 本项管演员刮削是否重抓某站快照; 后者管影片来源 `minnano_film` 能不能拿库里已留存的 minnano 演员页原文当「这位演员没有这部片」的依据, 只读已有页面、不触发演员刮削, 两者默认都是 30 天但各管各的 (演员快照过期重抓后, 留存页的观测时刻随之更新, 后者自然跟着新). 离线重算身份 (`ActorScrapePayload.offline`) 完全不联网, 也不看这个设置 |
 | `actor_scraping.repost_gap_days` | 200 | 定演员现名时认「重新上架」(1 ~ 3650): 同一番号、片名对得上的作品, 别的来源 (片库、系列目录、总集编来源库、身份核对已采用的资料页作品表) 的发行日期早这么多天以上时, 按最早日期算使用时间 (`aggregate/reissue_works.py::first_released`). 现读, 改动即时生效; 已写进演员档案的现名要重跑演员刮削或查重才更新 |
 | `actor_scraping.name_period_gap_days` | 365 | 定演员现名时 (1 ~ 3650): 同一名字相邻两部单人作品相隔这么多天以内算连续在用, 更久之后又署上的另算一段; 不同名字的时间段有交集即重叠, 不改名、进待审 (`aggregate/latest_stage_name.py::name_usage`). 现读, 改动即时生效; 已写进演员档案的现名要重跑演员刮削或查重才更新 |
+| `actor_scraping.identity_name_link_min` | 2 | 页面上展示名以外的名字与展示名的联系够这么多处才照用 (1 ~ 20; `aggregate/actor_identity.py::_apply_name_links`). 改动对之后的刮削 / 重算生效 |
+| `actor_scraping.off_era_before_days` | 365 | 单一来源署名: 本片比她已知最早作品早这么多天以上算年代对不上 (`aggregate/single_source.py::off_era`). 现读 |
+| `actor_scraping.off_era_after_days` | 1825 | 同上, 比已知最晚作品晚这么多天以上. 现读 |
+| `actor_scraping.overview_min_sentences` | 3 | minnano 简介没有经历句时, 成句 (句号结尾) 不到这么多算不成介绍 (`aggregate/actor_overview_pick.py`). 现读 |
+| `actor_scraping.overview_paragraph_chars` | 80 | 简介达到这么多字算有成段内容. 现读 |
+| `actor_scraping.recut_prefix_ratio` | 0.9 | 认再版: 同前缀查得明的收录关系这么大比例是切自旧作时按再版算 (`aggregate/reissue_works.py`). 现读 |
+| `actor_scraping.recut_prefix_min_samples` | 5 | 上一项的最少例数. 现读 |
+| `actor_scraping.reissue_prefix_ratio` | 0.5 | 认再版: 同前缀认出的再版占这么大比例时整个前缀不作依据. 现读 |
+| `actor_scraping.reissue_prefix_min_works` | 10 | 上一项的最少再版部数. 现读 |
+| `scraping.series_near_min_chars` | 12 | 判系列名是不是片名改了几个字时的最少字数 (`aggregate/series_gate.py`). 现读 |
+| `scraping.series_near_share` | 0.75 | 系列名按顺序出现在某个片名里的比例达到它就判成片名. 现读 |
 | `actor_scraping.withdraw_untrusted` | 开 | 不可信来源站的别名 / 字段不写入演员 |
 | `actor_scraping.fill_only_mode` | `on_demand` | 只填空来源 avwiki_perfect (与 sougouwiki 同在 seesaawiki.jp, 主机门串行) 先不请求; 其它站和库里合起来生日 / 身高 / 三围 / 罩杯仍有空、其它站取值矛盾 (生日不同、数值差超容差)、某个字段只有一个独立来源给值 (交叉核对)、手动重刮 (`ask_javdb`) 或补抓任务时才请求; 旧快照照常参与. `always` = 每次请求 (`handlers/actor_fill_gate.py`) |
 | `actor_scraping.javdb_mode` | `on_demand` | javdb 只在其它站没命中 / 缺头像 (gfriends、minnano、avbase 都没给) / 用户手动重刮 (`ask_javdb`) / 补抓任务时请求; `always` = 每次请求. 启动时撤掉队列里不满足前两条的补抓任务 (`handlers/actor_javdb_gate.py`). 另有空闲补抓 (受缺项补问开关 `scraping.online_backfill` 管, 关掉后排着的也不发请求): 开关开着、没有正常优先级 (不低于 -1) 的刮削在排队或运行时, 每 10 分钟给缺 javdb / avwiki_perfect 快照的演员排只问这些站的刮削 (优先级 -4, 在途最多 20 条, javdb 每小时预算最多用一半, 每位演员每站只排一次, 答过「没有」与在失败重试里的不排; `actor_site_backfill.queue_actor_idle_backfill`) |
