@@ -181,6 +181,7 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("portrait-cover-rescue", "2026-12-29T18:00:00Z", "", "整部片只有竖版封面时, 补封面回合下到的大竖图留作海报 (封套仍空), 不再整份丢掉; 封套与海报都空、来源却给过封面的片重新补一次图片"),
     ("costar-given-full", "2026-12-29T18:00:00Z", "", "只写名的署名与全名名单一个名字都不共有时, 库里快照的两个独立完整演员表仍触发核对换全名"),
     ("costar-cast-notes", "2026-12-29T18:00:00Z", "", "素人百科页的共演者名单去掉「出演順」等说明, 「・」连写拆成单人, 已记下的这类待审行重判"),
+    ("rescue-reissue-page", "2026-12-29T22:00:00Z", "", "兜底身份核对认同片的再贩页 (【期間限定販売】等), 与聚合时同一套判据: 链接与编号照用, 发售日不取 (URFD-005 的 javdb 页以前按日期冲突丢掉)"),
 )
 # fmt: on
 
@@ -289,6 +290,7 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "portrait-cover-rescue",
         "costar-given-full",
         "costar-cast-notes",
+        "rescue-reissue-page",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.

@@ -22,6 +22,7 @@ from amane.aggregate.engine import (
     _excluded_cast,
     _judge_phase,
     _reopen_exclusions,
+    asked_rescue_sites,
     build_graph,
     execute_graph,
 )
@@ -37,7 +38,7 @@ from amane.aggregate.identity import (
     judge_sites,
     titles_identical,
 )
-from amane.aggregate.rescue import RescueExclusion, RescueReason
+from amane.aggregate.rescue import RescueExclusion, RescueReason, judge_rescue
 from amane.crawlers.models import FileDuration, MediaMetadata, SearchQuery
 from tests.aggregate.test_engine import MockCrawler
 
@@ -535,6 +536,67 @@ def test_aggregator_other_film_with_other_title_is_still_excluded() -> None:
     )
     j = judge_sites(build_views(list(results.items())))
     assert "javdb" in j.excluded and "javdb" not in j.reissue
+
+
+# --- (Q316) 兜底身份核对与聚合时同一套再贩页判据 ---
+
+
+def _urfd005_main_refs(results: dict[str, MediaMetadata]) -> list:
+    return build_views([(k, results[k]) for k in ("dmm", "r18dev", "javbus")])
+
+
+def test_rescue_check_accepts_the_same_reissue_page_without_its_dates() -> None:
+    results = _urfd005()
+    verdict = judge_rescue("javdb", results["javdb"], _urfd005_main_refs(results))
+    assert "javdb" in judge_sites(build_views([(k, results[k]) for k in ("dmm", "r18dev", "javbus", "javdb")])).reissue
+    assert verdict.accepted and verdict.reissue and verdict.withhold_dates
+
+
+def test_rescue_check_withholds_dates_of_reissue_page_with_earlier_date() -> None:
+    results = _urfd005()
+    results["javdb"] = results["javdb"].model_copy(update={"release": "2017-01-05"})
+    verdict = judge_rescue("javdb", results["javdb"], _urfd005_main_refs(results))
+    assert verdict.accepted and verdict.reissue and verdict.withhold_dates
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"title": "まったく別の作品タイトルです"},  # 另一部片
+        {"runtime": 120},  # 片长对不上
+        {"number": "459URFD-005"},  # 番号前缀不同
+    ],
+)
+def test_rescue_check_still_discards_real_conflicts(change: dict[str, object]) -> None:
+    results = _urfd005()
+    results["javdb"] = results["javdb"].model_copy(update=change)
+    verdict = judge_rescue("javdb", results["javdb"], _urfd005_main_refs(results))
+    assert not verdict.accepted and not verdict.reissue
+    assert verdict.reason is RescueReason.CONFLICT
+
+
+def test_rescue_check_without_authoritative_reference_is_unchanged() -> None:
+    results = _urfd005()
+    refs = build_views([(k, results[k]) for k in ("javbus",)])
+    assert not judge_rescue("javdb", results["javdb"], refs).accepted
+
+
+@pytest.mark.asyncio
+async def test_engine_on_demand_reissue_page_keeps_link_but_not_its_date() -> None:
+    data = _urfd005()
+    del data["prestige"]
+    order = ["dmm", "r18dev", "javbus", "javdb"]
+    with asked_rescue_sites(["javdb"]):  # 点名: 按需站这次一定请求, 走第三段的兜底身份核对
+        state = await execute_graph(
+            build_graph(_priority(order), {}),
+            {site: MockCrawler(meta) for site, meta in data.items()},
+            SearchQuery("URFD-005"),
+            rescue_sites=["javdb"],
+            on_demand_sites=frozenset({"javdb"}),
+        )
+    assert "javdb" not in {key.split(":")[0] for key in state.excluded}
+    assert any(key.split(":")[0] == "javdb" for key in state.reissue)
+    assert state.result.release == "2019-07-05"
 
 
 def test_second_phase_aggregator_reissue_page_is_reissue() -> None:

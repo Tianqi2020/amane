@@ -175,6 +175,7 @@ from .identity import (
     NO_POSITIVE_DIMENSION,
     OVERRIDE_DECISIONS,
     PREFIX_MAKER_BASIS,
+    REISSUE_BASIS,
     RESCUE_UNVERIFIED_DIMENSION,
     USER_WITNESS_BASIS,
     WITNESS_BASIS,
@@ -5334,6 +5335,11 @@ async def _collect_rescue(
                 )
                 continue
             state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.UNUSED, basis=verdict.basis())
+            if verdict.reissue:  # (fork, Q316) 与聚合时的再贩页同一处置: 版次按再版 (商品级字段让位)
+                entry = verdict.to_exclusion()
+                entry.basis = REISSUE_BASIS
+                entry.cache_keys.append(key)
+                state.reissue[key] = entry
             # 写的是本片后来的发行日 (再发 / 再上架): 照样采用, 但发售日 / 配信日不取它 (同再贩页)
             no_dates = frozenset({MetadataField.RELEASE}) if verdict.withhold_dates else frozenset()
             state.rescue_candidates.append(

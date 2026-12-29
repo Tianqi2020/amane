@@ -54,6 +54,7 @@ from .identity import (
     duration_relation,
     norm_person_name,
     parse_date,
+    reissue_page_of_main,
     title_leads,
 )
 from .models import AggregatedMetadata
@@ -264,6 +265,8 @@ class RescueVerdict:
     """与兜底结果冲突、但被多数一致的参照压过的参照站 (``_majority_excludes``: 冲突方的独立站点组少于一致方, 或相等而冲突方没有权威锚)."""
     withhold_dates: bool = False
     """兜底结果写的是本片后来的发行日 (``LATER_RELEASE``): 采用, 但发售日 / 配信日不取它 (同再贩页)."""
+    reissue: bool = False
+    """(fork, Q316) 兜底结果是参照那部片的再贩页 (``identity.reissue_page_of_main``): 采用、不取发售日, 版次按再版 (同聚合时的再贩页)."""
 
     def basis(self) -> dict[str, Any]:
         """判定依据里值得留痕的部分 (任务结果的兜底站报告与日志用); 没有就是空字典."""
@@ -279,6 +282,8 @@ class RescueVerdict:
             out["discounted"] = list(self.discounted)
         if self.supported_by:
             out["supported_by"] = list(self.supported_by)
+        if self.reissue:
+            out["reissue"] = True
         return out
 
     def to_exclusion(self) -> RescueExclusion:
@@ -597,6 +602,22 @@ def judge_rescue(
     }
     discounted = tuple(ref.site for ref, _ in all_pairs if ref.site in outliers)
     references = [ref for ref in references if ref.site not in outliers]
+    if reissue_page_of_main(views[0], references):
+        # (fork, Q316) 同一部片的再贩页 (【期間限定販売】等): 与聚合时 / 离线重算的 ``reissue_of`` 同一套判据, 不按日期冲突丢弃, 发售日不取它.
+        return RescueVerdict(
+            site,
+            accepted=True,
+            reason=None,
+            agree=agree,
+            conflict=conflict,
+            references=ref_sites,
+            conflicts_with=tuple(ref.site for ref, pair in pairs if pair.conflict),
+            comparisons=comparisons,
+            discounted=discounted,
+            softened=softened,
+            withhold_dates=True,
+            reissue=True,
+        )
     soft: tuple[Dimension, ...] = ()
     if conflict == (Dimension.ACTORS,):
         # 只有演员不一致: 其余维度 (日期 / 片长 / 标题 / 片商) 有足够多项正面一致时不排除, 演员名单只是旁证 (HUNTA-010: 参照只列了一个人; 素人 / 官方短名).
