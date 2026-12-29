@@ -9,6 +9,7 @@ from amane.db.models import Actor, ActorAlias, FacetKind
 from amane.db.repository import Repository
 from amane.enums import ActorGender
 from amane.handlers.orphan_restore import compare_identity, restore_complete_orphan_actors
+from amane.undo.restore import RestoreResult
 
 
 async def _add(repo: Repository, *rows: object) -> None:
@@ -104,3 +105,22 @@ def test_partial_birthdays_only_tell_apart_on_known_parts() -> None:
     same_year = compare_identity({**pages, "birthday": "1990-00-00"}, {**other, "birthday": "1990-01-02"})
     other_year = compare_identity({**pages, "birthday": "1967-00-00"}, {**other, "birthday": "1990-01-02"})
     assert (same_year[0], other_year[0]) == (None, False)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_partly_restored_record_reports_who_is_back(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    await _add(repo, _actor("山瀬美紀"))
+    with monkeypatch.context() as old:
+        old.setattr("amane.db.repos.orphans._has_complete_profile", lambda row: False)
+        await repo.delete_orphan_facets([FacetKind.ACTOR])
+    real = repo.restore_undo
+
+    async def partly(record_id: int, **kwargs: Any) -> RestoreResult | None:
+        result = await real(record_id, **kwargs)
+        assert result is not None
+        result.missing.append({"table": "actor_aliases", "id": 1, "reason": "别名被占用"})
+        return result
+
+    monkeypatch.setattr(repo, "restore_undo", partly)
+    outcome = await restore_complete_orphan_actors(repo)
+    assert outcome.restored == ["山瀬美紀"] and outcome.kept_out == []

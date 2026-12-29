@@ -9,10 +9,12 @@ from sqlmodel import col, select
 
 from amane.aggregate.merge_evidence import misfiled, name_keys, separate_official_entries
 from amane.config import HotSettings
+from amane.db.library_version import library_version
 from amane.db.models import (
     Actor,
     ActorAlias,
     ActorCorrection,
+    ActorFieldReview,
     FacetDedupReview,
     FacetDedupSource,
     FacetDedupStatus,
@@ -20,7 +22,8 @@ from amane.db.models import (
     Metadata,
     MetadataActor,
 )
-from amane.db.repo_types import FacetGroupDraft
+from amane.db.repo_types import FacetGroupDraft, UndoConflictError
+from amane.db.repos.actor_unmerge import MergeReversal, MergeStuck
 from amane.enums import SiteName
 from amane.handlers.actor_scrape import ActorScrapePayload
 from amane.handlers.actor_stage_name import StageNameUpdater
@@ -170,7 +173,7 @@ async def test_merge_built_on_misfiled_films_is_reversed(repo: Repository) -> No
     assert (found, name) == (review_id, GONE)
 
     done = await repo.reverse_misfiled_merge(review_id, why)
-    assert done is not None and done.restored_id == gone_id
+    assert isinstance(done, MergeReversal) and done.restored_id == gone_id
     assert await _numbers(repo, gone_id) == ["GG-001"]
     assert await _numbers(repo, keep_id) == ["KK-001", "WW-001", "WW-002", "WW-003"]
     keep, gone = await repo.get_actor(keep_id), await repo.get_actor(gone_id)
@@ -232,3 +235,88 @@ async def test_films_under_a_withdrawn_alias_are_relinked(repo: Repository) -> N
     async with repo._session() as session:
         film = (await session.exec(select(Metadata).where(col(Metadata.number) == "WW-001"))).one()
     assert film.actors == [KEEP]
+
+
+async def _unmerge_reviews(repo: Repository) -> list[ActorFieldReview]:
+    async with repo._session() as session:
+        return list((await session.exec(select(ActorFieldReview))).all())
+
+
+@pytest.mark.asyncio
+async def test_merge_that_cannot_be_undone_is_asked_once(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    keep_id, _, review_id = await _seed(repo)
+    calls: list[int] = []
+
+    async def conflict(found: int, **_kwargs: Any) -> None:
+        calls.append(found)
+        raise UndoConflictError("规则又改过")
+
+    monkeypatch.setattr(repo, "undo_facet_group", conflict)
+    factory = _Factory({"avbase": _Crawler(None)})
+    for _ in range(2):
+        await _run(repo, factory, _hot(SiteName.AVBASE), ActorScrapePayload(actor_id=keep_id))
+    assert calls == [review_id]  # 第二次刮不再重试
+    [row] = await _unmerge_reviews(repo)
+    assert row.actor_id == keep_id and row.field == f"identity:unmerge:{GONE}" and "规则又改过" in row.reason
+    assert await repo.misfiled_merges(keep_id) == []
+    done = await repo.reverse_misfiled_merge(review_id, "依据")
+    assert isinstance(done, MergeStuck) and len(await _unmerge_reviews(repo)) == 1
+
+
+@pytest.mark.asyncio
+async def test_missing_canonical_name_after_undo_is_not_an_assertion_error(repo: Repository) -> None:
+    keep_id, gone_id, review_id = await _seed(repo)
+    async with repo._write_session() as session:  # 合并时带改名: 撤销后现在的标准名不再存在
+        review = await session.get(FacetDedupReview, review_id)
+        assert review is not None
+        review.affected = {**review.affected, "renamed_from": "旧名"}
+        session.add(review)
+        await session.commit()
+    done = await repo.reverse_misfiled_merge(review_id, "依据")
+    assert isinstance(done, MergeStuck) and KEEP in done.reason
+    keep = await repo.get_actor(keep_id)
+    assert keep is not None and keep.name == KEEP and await repo.get_actor(gone_id) is None  # 整个事务回滚
+    [row] = await _unmerge_reviews(repo)
+    assert row.actor_id == keep_id and row.field == f"identity:unmerge:{GONE}"
+
+
+@pytest.mark.asyncio
+async def test_reversal_keeps_hand_typed_ids(repo: Repository) -> None:
+    keep_id, _, review_id = await _seed(repo)
+    async with repo._write_session() as session:
+        session.add(
+            ActorCorrection(
+                batch_id="manual",
+                actor_id=keep_id,
+                kind="manual_id",
+                target="twitter",
+                old_value={"value": None},
+                new_value={"value": "onomai"},
+                reason="用户手工写的外部编号",
+                applied_by="manual",
+            )
+        )
+        await session.commit()
+    assert isinstance(await repo.reverse_misfiled_merge(review_id, "依据"), MergeReversal)
+    keep = await repo.get_actor(keep_id)
+    assert keep is not None and keep.provider_ids.get("twitter") == "onomai" and "fanza" not in keep.provider_ids
+
+
+@pytest.mark.asyncio
+async def test_misfiled_merge_film_threshold_is_a_setting(repo: Repository) -> None:
+    keep_id, _, _ = await _seed(repo)  # 三部重合作品都是挂错的
+    assert await repo.misfiled_merges(keep_id)
+    settings = HotSettings().actor_scraping.model_copy(update={"misfiled_merge_min_films": 4})
+    repo.set_actor_rules(lambda: settings)
+    assert await repo.misfiled_merges(keep_id) == []
+
+
+@pytest.mark.asyncio
+async def test_releasing_a_savepoint_does_not_bump_the_library_version(repo: Repository) -> None:
+    async with repo._write_session() as session:
+        before = library_version()
+        async with session.begin_nested():
+            session.add(Metadata(number="SAVE-001"))
+        assert library_version() == before  # 释放保存点时还没提交
+        await session.commit()
+    assert library_version() == before + 1

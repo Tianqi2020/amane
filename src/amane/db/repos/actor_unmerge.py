@@ -51,6 +51,7 @@ from ..models import (
 )
 from ..repo_types import ActorSourceArchive, FacetChange, FacetRename, MergeRecord, MetadataFacetChange
 from .actor_field_reviews import RESTORED_BY_TRUST_KEY, UNMERGE_REVIEW_PREFIX
+from .actor_protections import MANUAL_ID_KIND, manual_ids_of
 from .base import acquire_write_lock
 from .facet_dedup_reviews import FacetDedupReviewsRepoMixin
 from .official_records import DMM_SITES
@@ -58,7 +59,7 @@ from .official_records import DMM_SITES
 if TYPE_CHECKING:
     from ..repository import Repository
 
-__all__ = ["RELINK_KIND", "UNMERGE_KIND", "ActorUnmergeRepoMixin", "MergeReversal"]
+__all__ = ["RELINK_KIND", "UNMERGE_KIND", "ActorUnmergeRepoMixin", "MergeReversal", "MergeStuck"]
 
 RELINK_KIND = "relink"
 """``actor_corrections``: 撤别名后一部片改挂到别人名下 (``target`` 番号); 还原即挂回原处, 之后不再自动改挂."""
@@ -90,6 +91,18 @@ class MergeReversal:
     """影片署名从保留那一位改回建回那一位 (NFO 跟改用)."""
     moved_back: tuple[int, ...]
     """建回后因来源只署保留那一位而改挂回来的影片."""
+
+
+@dataclass(frozen=True)
+class MergeStuck:
+    """依据不成立、程序却撤不了的自动合并 (已提一条待审交用户)."""
+
+    review_id: int
+    reason: str
+
+
+class _CannotUndo(ValueError):
+    """撤回途中发现状态对不上 (整个事务回滚)."""
 
 
 async def _aliases(session: AsyncSession, actor_id: int) -> list[str]:
@@ -125,6 +138,29 @@ async def _move_film(
     session.add(film)
     await note_changes(session, {film.id: None}, {film.id: {"actors": after}}, {film.id: {"actors": before}})
     return position, there
+
+
+async def _file_unmerge_review(session: AsyncSession, target_id: int, name: str, sites: list[str], reason: str) -> None:
+    """提一条 ``identity:unmerge:<被并的名字>`` 待审并提交; 这条已经提过 (不论结没结) 就不动."""
+    field = UNMERGE_REVIEW_PREFIX + name
+    asked = await session.exec(
+        select(ActorFieldReview.id).where(
+            col(ActorFieldReview.actor_id) == target_id, col(ActorFieldReview.field) == field
+        )
+    )
+    if asked.first() is not None:
+        return
+    session.add(
+        ActorFieldReview(
+            actor_id=target_id,
+            field=field,
+            kind=ActorFieldReviewKind.CONFLICT,
+            status=ActorFieldReviewStatus.PENDING,
+            candidates={name: sites},
+            reason=reason,
+        )
+    )
+    await session.commit()
 
 
 def _renamed(old: str, new: str, changes: list[MetadataFacetChange]) -> FacetChange:
@@ -277,12 +313,23 @@ async def _strip_source_data(
 
     ids = dict(target.provider_ids or {})
     old_ids = before.get("provider_ids") or {}
+    manual = manual_ids_of(
+        (
+            await session.exec(
+                select(ActorCorrection).where(
+                    col(ActorCorrection.actor_id) == target.id, col(ActorCorrection.kind) == MANUAL_ID_KIND
+                )
+            )
+        ).all()
+    )
     # 对方的编号: 合并前她行里记的, 加上撤下的页面给的 (合并后重刮才写进来的)
     foreign_pages = [entry.row, *(theirs[site] for site in gone)]
     for key, value in list(ids.items()):
         norm = normalize_id(key, value)
         given = {normalize_id(key, (page.get("provider_ids") or {}).get(key)) for page in foreign_pages}
         if norm is None or norm not in given or norm == normalize_id(key, old_ids.get(key)):
+            continue
+        if norm == normalize_id(key, manual.get(key)):  # 用户手填的编号不动
             continue
         if any(
             isinstance(page, dict) and normalize_id(key, (page.get("provider_ids") or {}).get(key)) == norm
@@ -438,32 +485,44 @@ class ActorUnmergeRepoMixin(FacetDedupReviewsRepoMixin):
             theirs = sorted(sites & (vouched | set(trusted.all())))
             if not theirs:
                 return False
-            name = str(entry.row.get("name") or "")
-            field = UNMERGE_REVIEW_PREFIX + name
-            asked = await session.exec(
-                select(ActorFieldReview.id).where(
-                    col(ActorFieldReview.actor_id) == target.id, col(ActorFieldReview.field) == field
-                )
+            await _file_unmerge_review(
+                session,
+                target.id,
+                str(entry.row.get("name") or ""),
+                theirs,
+                f"这次自动合并依据不成立 ({why}), 但撤回会撤下您采用过或认定可信的页面, 没有自动撤回. "
+                "点保留即维持合并; 要撤回请到分类查重记录里撤销这次合并",
             )
-            if asked.first() is None:
-                session.add(
-                    ActorFieldReview(
-                        actor_id=target.id,
-                        field=field,
-                        kind=ActorFieldReviewKind.CONFLICT,
-                        status=ActorFieldReviewStatus.PENDING,
-                        candidates={name: theirs},
-                        reason=(
-                            f"这次自动合并依据不成立 ({why}), 但撤回会撤下您采用过或认定可信的页面, 没有自动撤回. "
-                            "点保留即维持合并; 要撤回请到分类查重记录里撤销这次合并"
-                        ),
-                    )
-                )
-                await session.commit()
             return True
 
-    async def misfiled_merges(self, actor_id: int, *, min_films: int = 2) -> list[tuple[int, str, str]]:
-        """并进这位的自动合并里依据不成立的: ``(审核行 id, 被并的名字, 依据)``. 只读."""
+    async def _ask_stuck(self, review_id: int, why: str, cause: str) -> None:
+        """依据不成立却撤不了时提一条待审: 之后刮这位不再每次重试. 合并已不是自动合并状态 (别处撤过、改过) 时不提."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            review = await session.get(FacetDedupReview, review_id)
+            if review is None or review.status is not FacetDedupStatus.AUTO_MERGED:
+                return
+            record = MergeRecord.model_validate(review.affected)
+            if record.actor_archive is None or len(record.actor_archive.sources) != 1:
+                return
+            target = await _actor_named(session, record.canonical)
+            if target is None or target.id is None:
+                return
+            await _file_unmerge_review(
+                session,
+                target.id,
+                str(record.actor_archive.sources[0].row.get("name") or ""),
+                [],
+                f"这次自动合并依据不成立 ({why}), 但程序撤不了: {cause}. "
+                "点保留即维持合并; 要撤回请到分类查重记录里撤销 (有更晚的合并时先撤那一次)",
+            )
+
+    async def misfiled_merges(self, actor_id: int, *, min_films: int | None = None) -> list[tuple[int, str, str]]:
+        """并进这位的自动合并里依据不成立的: ``(审核行 id, 被并的名字, 依据)``. 只读.
+
+        ``min_films`` 默认取设置 ``actor_scraping.misfiled_merge_min_films``."""
+        if min_films is None:
+            min_films = self.actor_rules().misfiled_merge_min_films
         async with self._session() as session:
             actor = await session.get(Actor, actor_id)
             if actor is None or ActorField.ALIASES in locked_fields_of(actor):
@@ -507,8 +566,9 @@ class ActorUnmergeRepoMixin(FacetDedupReviewsRepoMixin):
             return out
 
     @lineage_entry("actor_split")
-    async def reverse_misfiled_merge(self, review_id: int, why: str) -> MergeReversal | None:
-        """撤回一次依据不成立的自动合并 (见模块说明); 撤不了 (状态变了、之后又被并走) 返回 ``None``."""
+    async def reverse_misfiled_merge(self, review_id: int, why: str) -> MergeReversal | MergeStuck | None:
+        """撤回一次依据不成立的自动合并 (见模块说明). 撤不了 (规则又改过、之后又被并走、标准名对不上) 时提一条待审, 返回 ``MergeStuck``;
+        要先问用户的、记录已不在的返回 ``None``."""
         found: dict[str, Any] = {}
         if await self._ask_before_unmerge(review_id, why):
             return None
@@ -518,7 +578,10 @@ class ActorUnmergeRepoMixin(FacetDedupReviewsRepoMixin):
             entry = record.actor_archive.sources[0]
             target = await _actor_named(session, record.canonical)
             source = await _actor_named(session, str(entry.row.get("name")))
-            assert target is not None and target.id is not None and source is not None and source.id is not None
+            if target is None or source is None:  # 如合并时带改名, 撤销后标准名不再存在
+                missing = record.canonical if target is None else str(entry.row.get("name"))
+                raise _CannotUndo(f"撤销后找不到「{missing}」")
+            assert target.id is not None and source.id is not None
             marks, removed = await _strip_source_data(session, record, entry, target)
             own = name_keys([source.name, *await _aliases(session, source.id)])
             theirs = name_keys([target.name, *await _aliases(session, target.id)]) - own
@@ -560,8 +623,9 @@ class ActorUnmergeRepoMixin(FacetDedupReviewsRepoMixin):
 
         try:
             undone = await self.undo_facet_group(review_id, then=settle)
-        except ValueError:
-            return None
+        except ValueError as exc:
+            await self._ask_stuck(review_id, why, str(exc))
+            return MergeStuck(review_id, str(exc))
         if undone is None or not found:
             return None
         return MergeReversal(review_id, found["restored_id"], found["change"], found["back"])

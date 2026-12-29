@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncEngine
 
-    from ..config.manager import RatingConfig
+    from ..config.manager import ActorScrapingConfig, RatingConfig
     from .embeddings import EmbeddingStore
 
 logger = structlog.get_logger()
@@ -122,6 +122,7 @@ class Repository(
         self._performer_flag_gate: Callable[[], bool] | None = None  # (fork)
         self._repost_gap: Callable[[], int] | None = None  # (fork)
         self._period_gap: Callable[[], int] | None = None  # (fork)
+        self._actor_rules: Callable[[], ActorScrapingConfig] | None = None  # (fork)
         self._performer_flag_pending: Path | None = None  # (fork)
 
     @property
@@ -139,6 +140,10 @@ class Repository(
     def set_performer_flag_gate(self, gate: Callable[[], bool] | None) -> None:  # (fork)
         """演员别名变动后是否排「变性/伪娘类标记重算」的开关读取; 运行时挂接, 每次现读热配置."""
         self._performer_flag_gate = gate
+
+    def set_actor_rules(self, read: Callable[[], ActorScrapingConfig] | None) -> None:  # (fork)
+        """``actor_scraping`` 段读取 (``actor_rules``); 运行时挂接, 每次现读热配置."""
+        self._actor_rules = read
 
     def set_repost_gap(self, read: Callable[[], int] | None) -> None:  # (fork)
         """认重新上架的天数 (``actor_scraping.repost_gap_days``) 读取; 运行时挂接, 每次现读热配置."""

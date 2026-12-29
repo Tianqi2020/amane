@@ -522,3 +522,19 @@ async def test_online_plot_closes_the_legacy_nfo_row(repo: Repository, store: So
     await scan_source_gaps(repo, hot, store=store, now=_NOW + _DAY)
     row = await _row(repo, meta, _PLOT)
     assert row is not None and row.state == "found" and row.resolved_by == "dmm"
+
+
+@pytest.mark.asyncio
+async def test_an_unconfigured_site_is_a_failure_not_a_missing_film(repo: Repository, store: SourcesStore) -> None:
+    meta = await _film(repo)
+    await _answered(store, "dmm")
+    await store.record_observations(
+        subject_kind="movie",
+        subject_key="ABC-123",
+        observations=[],
+        attempts=[FetchAttempt(key="javbus", outcome="error", fetched_at=_NOW, reason="crawler_unavailable")],
+    )
+    answers = (await load_movie_answers(store, ["ABC-123"])).get("ABC-123", {})
+    facts = FilmFacts(meta, answers=answers, fetches={}, usable=set(), placeholders=set(), check=None, rescue={})
+    gap = classify(facts, _hot(("dmm", "javbus")), downloaded=(), backfill=False, now=_NOW)[_ACTORS]
+    assert gap.state == FAILED and {s.site: s.outcome for s in gap.sites}["javbus"] == "failed"

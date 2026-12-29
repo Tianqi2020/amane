@@ -262,9 +262,12 @@ class RescueBackoffScheduler:
         """查一次: 队列暂停 / 正忙时不排, 否则排到期的补抓; 返回排了几个."""
         if self._worker_paused():
             return 0
-        await queue_actor_idle_backfill(  # (fork) 不受下面的排队上限约束: 低优先级的影片批次排着也算空闲
-            self._repo, self._get_hot(), store=sources_runtime.get_store(), sessions=self._get_sessions()
-        )
+        try:  # (fork) 出错不挡后面的兜底重试、缺项补查与补抓
+            await queue_actor_idle_backfill(  # 不受下面的排队上限约束: 低优先级的影片批次排着也算空闲
+                self._repo, self._get_hot(), store=sources_runtime.get_store(), sessions=self._get_sessions()
+            )
+        except Exception:
+            logger.warning("actor idle backfill failed", exc_info=True)
         if await self._repo.count_tasks([TaskStatus.QUEUED], [TaskType.SCRAPE]) > BUSY_QUEUED:
             return 0
         await resolve_never_asked(self._repo, self._get_hot())  # (fork) 设置中途改了也能跟上

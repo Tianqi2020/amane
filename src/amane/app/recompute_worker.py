@@ -89,6 +89,7 @@ async def worker_runtime(data_dir: Path) -> AsyncGenerator[WorkerRuntime]:
     repo.set_repost_gap(lambda: config.hot.actor_scraping.repost_gap_days)  # (fork)
     repo.set_period_gap(lambda: config.hot.actor_scraping.name_period_gap_days)  # (fork)
     tunables.bind(lambda: config.hot)  # (fork)
+    repo.set_actor_rules(lambda: config.hot.actor_scraping)  # (fork)
     r18_db = build_r18_db(hot.r18)
     plugin_manager = PluginManager.discover(cold.data_dir)
     stack = build_network_stack(

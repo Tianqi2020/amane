@@ -17,6 +17,7 @@ from amane.db.models import (
     ActorAlias,
     ActorCorrection,
     ActorFieldReview,
+    ActorFieldReviewStatus,
     ActorIdentityRecord,
     ActorSiteId,
     FacetDedupReview,
@@ -161,8 +162,10 @@ async def test_reassign_review_and_revert(repo: Repository) -> None:
     [plan] = await repo.plan_alias_reassign(actor_id)
     assert set(plan.move) == {films["BB-001"], films["CC-001"]}
     assert not plan.review
-    target = await repo.apply_alias_reassign(plan)
-    assert target is not None
+    done = await repo.apply_alias_reassign(plan)
+    assert done is not None
+    target, moved = done
+    assert set(moved) == set(plan.move)
     assert await _cast(repo, films["BB-001"]) == ["乙野さと"]
     assert await _cast(repo, films["CC-001"]) == ["乙野さと"]
     assert await _cast(repo, films["AA-001"]) == ["甲野花"]
@@ -293,8 +296,7 @@ async def test_write_path_records_review_and_no_apart_row(repo: Repository) -> N
 async def test_revert_merges_ids_reports_missing_and_withdraws_apart_row(repo: Repository) -> None:
     actor_id, films = await _seed(repo, (("BB-001", "22"), ("CC-001", "22")))
     [plan] = await repo.plan_alias_reassign(actor_id)
-    target = await repo.apply_alias_reassign(plan)
-    assert target is not None
+    assert await repo.apply_alias_reassign(plan) is not None
     async with repo._write_session() as session:
         row = (await session.exec(select(FacetDedupReview))).one()
         assert row.reason.startswith(DECLINE_PREFIX)
@@ -370,3 +372,120 @@ async def test_film_waiting_for_review_does_not_split_her(repo: Repository) -> N
     assert await repo.actors_with_two_official_ids([actor_id]) == set()
     split = await repo.plan_actor_split(actor_id)
     assert split.action == "none", split.reason
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resolution", ["kept", "rejected"])
+async def test_a_stale_plan_leaves_the_users_decision_alone(repo: Repository, resolution: str) -> None:
+    actor_id, films = await _seed(repo, (("AA-001", None), ("CC-001", None)))
+    [plan] = await repo.plan_alias_reassign(actor_id)
+    await repo.apply_alias_reassign(plan)
+    async with repo._write_session() as session:  # 计划算完之后用户结了案
+        review = (await session.exec(select(ActorFieldReview))).one()
+        review.status = ActorFieldReviewStatus.RESOLVED
+        review.resolution = resolution
+        session.add(review)
+        await session.commit()
+    assert await repo.apply_alias_reassign(plan) is None
+    async with repo._session() as session:
+        row = (await session.exec(select(ActorFieldReview))).one()
+    assert (row.status, row.resolution) == (ActorFieldReviewStatus.RESOLVED, resolution)
+    assert await _cast(repo, films["CC-001"]) == ["甲野花"]
+
+
+@pytest.mark.asyncio
+async def test_only_films_actually_moved_are_reported(repo: Repository) -> None:
+    actor_id, films = await _seed(repo, (("BB-001", "22"), ("CC-001", "22")))
+    [plan] = await repo.plan_alias_reassign(actor_id)
+    async with repo._write_session() as session:  # 计划算完之后有一部已经不在她名下
+        link = (
+            await session.exec(select(MetadataActor).where(col(MetadataActor.metadata_id) == films["CC-001"]))
+        ).one()
+        await session.delete(link)
+        await session.commit()
+    done = await repo.apply_alias_reassign(plan)
+    assert done is not None and done[1] == (films["BB-001"],)
+
+
+async def _add_film(repo: Repository, actor_id: int, number: str, pid: str | None) -> int:
+    async with repo._write_session() as session:
+        film = Metadata(number=number, actors=["甲野花"], raw=_raw("乙野さと", pid), release="2020-01-01")
+        session.add(film)
+        await session.flush()
+        assert film.id is not None
+        session.add(MetadataActor(metadata_id=film.id, actor_id=actor_id, position=0))
+        await session.commit()
+        return film.id
+
+
+async def _reviews(repo: Repository) -> dict[str, tuple[ActorFieldReviewStatus, list[str]]]:
+    async with repo._session() as session:
+        rows = (await session.exec(select(ActorFieldReview))).all()
+    return {r.field: (r.status, r.candidates["乙野さと"]) for r in rows}
+
+
+@pytest.mark.asyncio
+async def test_only_new_films_are_asked_again_after_kept(repo: Repository) -> None:
+    actor_id, films = await _seed(repo, (("AA-001", None), ("CC-001", None)))
+    [plan] = await repo.plan_alias_reassign(actor_id)
+    await repo.apply_alias_reassign(plan)
+    async with repo._session() as session:
+        first = (await session.exec(select(ActorFieldReview))).one()
+    assert first.id is not None
+    await repo.resolve_actor_field_review(first.id)
+    films["DD-001"] = await _add_film(repo, actor_id, "DD-001", None)
+    for found in await repo.plan_alias_reassign(actor_id):
+        assert films["CC-001"] not in {*found.move, *found.review}
+        await repo.apply_alias_reassign(found)
+    reviews = await _reviews(repo)
+    assert reviews["alias:乙野さと"] == (ActorFieldReviewStatus.RESOLVED, ["CC-001"])
+    assert reviews["alias:乙野さと#2"] == (ActorFieldReviewStatus.PENDING, ["DD-001"])
+    assert await _cast(repo, films["DD-001"]) == ["甲野花"]
+    # 第二条也能判「不是她的」, 第三批新片再开第三条
+    async with repo._session() as session:
+        second = (
+            await session.exec(select(ActorFieldReview).where(col(ActorFieldReview.field) == "alias:乙野さと#2"))
+        ).one()
+    assert second.id is not None
+    await repo.reject_alias_review(second.id, new_alias_batch(actor_id))
+    assert await _cast(repo, films["DD-001"]) == ["乙野さと"]
+
+
+@pytest.mark.asyncio
+async def test_new_film_with_another_id_is_asked_not_moved(repo: Repository) -> None:
+    actor_id, films = await _seed(repo, (("AA-001", None), ("CC-001", None)))
+    [plan] = await repo.plan_alias_reassign(actor_id)
+    await repo.apply_alias_reassign(plan)
+    async with repo._session() as session:
+        first = (await session.exec(select(ActorFieldReview))).one()
+    assert first.id is not None
+    await repo.resolve_actor_field_review(first.id)
+    films["BB-001"] = await _add_film(repo, actor_id, "BB-001", "22")  # 带另一个官方编号: 没判过时会直接挪
+    async with repo._session() as session:
+        holder = await session.get(Actor, actor_id)
+        new, old = await session.get(Metadata, films["BB-001"]), await session.get(Metadata, films["CC-001"])
+        assert holder is not None and new is not None and old is not None
+        assert await alias_owner(session, new, "乙野さと", holder) == (holder, None)
+        assert await alias_owner(session, old, "乙野さと", holder) == (holder, None)
+    for found in await repo.plan_alias_reassign(actor_id):
+        assert not found.move
+        await repo.apply_alias_reassign(found)
+    assert (await _reviews(repo))["alias:乙野さと#2"] == (ActorFieldReviewStatus.PENDING, ["BB-001"])
+    assert await _cast(repo, films["BB-001"]) == ["甲野花"]
+
+
+@pytest.mark.asyncio
+async def test_sure_new_film_moves_after_rejected(repo: Repository) -> None:
+    actor_id, films = await _seed(repo, (("AA-001", None), ("CC-001", None)))
+    [plan] = await repo.plan_alias_reassign(actor_id)
+    await repo.apply_alias_reassign(plan)
+    async with repo._session() as session:
+        first = (await session.exec(select(ActorFieldReview))).one()
+    assert first.id is not None
+    await repo.reject_alias_review(first.id, new_alias_batch(actor_id))
+    films["DD-001"] = await _add_film(repo, actor_id, "DD-001", None)
+    for found in await repo.plan_alias_reassign(actor_id):
+        assert set(found.move) == {films["DD-001"]} and not found.review
+        await repo.apply_alias_reassign(found)
+    assert await _cast(repo, films["DD-001"]) == ["乙野さと"]
+    assert await _reviews(repo) == {"alias:乙野さと": (ActorFieldReviewStatus.RESOLVED, ["CC-001"])}

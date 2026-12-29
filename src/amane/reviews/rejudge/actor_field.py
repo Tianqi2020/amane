@@ -176,7 +176,7 @@ class ActorFieldRejudger(RowRejudger):
             elif row.field == NAME_OVERLAP_FIELD:  # (fork)
                 reason = "现名要人定: 几个名字的使用时间重叠, 或新名像回到旧名 / 与现名写法相近"
             elif row.field.startswith(UNMERGE_REVIEW_PREFIX):  # (fork)
-                reason = "要不要撤回这次合并要人定: 撤回会动您认过的页面"
+                reason = "要不要撤回这次合并要人定 (没有自动撤回的原因见待审行)"
             else:
                 if row.kind is ActorFieldReviewKind.CONFLICT:
                     restored = await self._repo.restored_actor_values(row.actor_id)

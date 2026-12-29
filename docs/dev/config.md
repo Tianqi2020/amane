@@ -212,6 +212,9 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 | `actor_scraping.reissue_prefix_min_works` | 10 | 上一项的最少再版部数. 现读 |
 | `scraping.series_near_min_chars` | 12 | 判系列名是不是片名改了几个字时的最少字数 (`aggregate/series_gate.py`). 现读 |
 | `scraping.series_near_share` | 0.75 | 系列名按顺序出现在某个片名里的比例达到它就判成片名. 现读 |
+| `actor_scraping.retry_exhausted_days` | 7 | 演员某个站请求一直失败时 (1 ~ 365): 按 1 / 6 小时密排的次数用完后, 每隔这么多天再排一次 (`handlers/actor_retry.py`). 现读, 改动即时生效 |
+| `actor_scraping.misfiled_merge_min_films` | 2 | 撤回靠错挂的片做成的自动合并 (1 ~ 100): 合并依据的重合作品里来源署着被并那一位的不到这么多部才算依据不成立 (`db/repos/actor_unmerge.py::misfiled_merges`). 改动对之后的演员刮削生效 |
+| `actor_scraping.costar_oldest_margin_days` | 31 | 核对共演时 (0 ~ 3650), 本片发行日比演员作品表里最早的作品还早这么多天以上, 表里的同番号不算本片 (只对按时间分页的站, `db/repos/costars.py::_all_listed_later`). 改动对之后的刮削与共演重审生效 |
 | `actor_scraping.withdraw_untrusted` | 开 | 不可信来源站的别名 / 字段不写入演员 |
 | `actor_scraping.fill_only_mode` | `on_demand` | 只填空来源 avwiki_perfect (与 sougouwiki 同在 seesaawiki.jp, 主机门串行) 先不请求; 其它站和库里合起来生日 / 身高 / 三围 / 罩杯仍有空、其它站取值矛盾 (生日不同、数值差超容差)、某个字段只有一个独立来源给值 (交叉核对)、手动重刮 (`ask_javdb`) 或补抓任务时才请求; 旧快照照常参与. `always` = 每次请求 (`handlers/actor_fill_gate.py`) |
 | `actor_scraping.javdb_mode` | `on_demand` | javdb 只在其它站没命中 / 缺头像 (gfriends、minnano、avbase 都没给) / 用户手动重刮 (`ask_javdb`) / 补抓任务时请求; `always` = 每次请求. 启动时撤掉队列里不满足前两条的补抓任务 (`handlers/actor_javdb_gate.py`). 另有空闲补抓 (受缺项补问开关 `scraping.online_backfill` 管, 关掉后排着的也不发请求): 开关开着、没有正常优先级 (不低于 -1) 的刮削在排队或运行时, 每 10 分钟给缺 javdb / avwiki_perfect 快照的演员排只问这些站的刮削 (优先级 -4, 在途最多 20 条, javdb 每小时预算最多用一半, 每位演员每站只排一次, 答过「没有」与在失败重试里的不排; `actor_site_backfill.queue_actor_idle_backfill`) |

@@ -759,6 +759,15 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "actor_scraping.name_period_gap_days": (
         "tests/aggregate/test_stage_name_usage.py::test_name_period_gap_days_decides_whether_a_name_stayed_in_use",
     ),
+    "actor_scraping.retry_exhausted_days": (
+        "tests/handlers/test_actor_retry.py::test_exhausted_retry_interval_is_a_setting",
+    ),
+    "actor_scraping.misfiled_merge_min_films": (
+        "tests/db/test_actor_unmerge.py::test_misfiled_merge_film_threshold_is_a_setting",
+    ),
+    "actor_scraping.costar_oldest_margin_days": (
+        "tests/db/test_costar_records.py::test_identity_check_ignores_a_number_listed_only_after_the_film",
+    ),
     "actor_scraping.cache_max_age_days": (
         "tests/handlers/test_actor_identity_recheck.py::test_fresh_cached_snapshot_is_reused",
         "tests/handlers/test_actor_identity_recheck.py::test_snapshot_older_than_the_limit_is_refetched",

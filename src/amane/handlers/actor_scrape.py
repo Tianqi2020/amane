@@ -112,6 +112,7 @@ from ..db.models import (
 from ..db.repo_types import FacetChange, FacetGroupDraft, FacetRename, MetadataFacetChange
 from ..db.repos import ActorFieldReviewDraft, ActorIdentityDraft
 from ..db.repos.actor_field_reviews import AUTO_MAJORITY, AUTO_PRIORITY, draft_fingerprint, is_manual_resolution
+from ..db.repos.actor_unmerge import MergeStuck  # (fork)
 from ..db.repos.facet_helpers import gender_source_label
 from ..enum_text import enum_text  # (fork)
 from ..enums import LIBRARY_SITE, ActorField, ActorGender, MetadataField, SiteName
@@ -433,8 +434,12 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         """(fork) 靠错挂的片并进这位的两条官方记录由程序撤回 (``repos/actor_unmerge.py``); 返回建回的条目. 失败不挡刮削."""
         restored: list[int] = []
         try:
-            for review_id, name, why in await self._repo.misfiled_merges(payload.actor_id):
+            min_films = self._config.actor_scraping.misfiled_merge_min_films
+            for review_id, name, why in await self._repo.misfiled_merges(payload.actor_id, min_films=min_films):
                 done = await self._repo.reverse_misfiled_merge(review_id, why)
+                if isinstance(done, MergeStuck):
+                    current().warning("actor merge cannot be reversed", review_id=review_id, reason=done.reason)
+                    continue
                 if done is None:
                     continue
                 restored.append(done.restored_id)
@@ -500,14 +505,15 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 if page is not None:  # 旧快照解析时没留别名适用范围: 用第一层原文补认
                     await self._repo.set_actor_alias_scopes(holder_id, minnano_alias_scopes(page))
             for plan in await self._repo.plan_alias_reassign(payload.actor_id):
-                target = await self._repo.apply_alias_reassign(plan)
-                if target is None:
+                done = await self._repo.apply_alias_reassign(plan)
+                if done is None:
                     continue
+                target, moved = done
                 current().warning(
                     "films reassigned from an alias holder",
                     holder_actor_id=plan.holder_id,
                     target_actor_id=target,
-                    films=len(plan.move),
+                    films=len(moved),
                 )
                 await follow_nfo(
                     self._repo,
@@ -515,7 +521,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                         renames=[FacetRename(kind=FacetKind.ACTOR, old=plan.holder_name, new=plan.alias)],
                         changes=[
                             MetadataFacetChange(metadata_id=i, before=[plan.holder_name], after=[plan.alias])
-                            for i in plan.move
+                            for i in moved
                         ],
                     ),
                     sync_nfo=payload.sync_nfo,

@@ -3857,6 +3857,28 @@ class ActorScrapingConfig(SettingsModel):
             "两个名字的时间段有交集即重叠 (不改名, 进待审)"
         ),
     )
+    retry_exhausted_days: int = Field(  # (fork) 清单 E-21
+        default=7,
+        ge=1,
+        le=365,
+        description="演员某个站请求一直失败、密排的次数 (1 小时 / 6 小时) 用完后, 每隔这么多天再试一次",
+    )
+    misfiled_merge_min_films: int = Field(  # (fork) 清单 E-21
+        default=2,
+        ge=1,
+        le=100,
+        description=(
+            "撤回靠错挂的片做成的自动合并: 合并依据的重合作品里, 来源署着被并那一位的不到这么多部才算依据不成立"
+        ),
+    )
+    costar_oldest_margin_days: int = Field(  # (fork) 清单 E-21
+        default=31,
+        ge=0,
+        le=3650,
+        description=(
+            "核对共演时, 本片发行日比演员作品表里最早的作品还早这么多天以上, 表里的同番号不算本片 (只对按时间分页的站)"
+        ),
+    )
     download_images: bool = True
     auto_scrape: bool = True
     """影片刮削成功后自动入队该片演员的 ACTOR_SCRAPE; 已刮过的 Actor 跳过."""
