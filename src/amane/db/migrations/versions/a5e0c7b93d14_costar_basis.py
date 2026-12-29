@@ -15,7 +15,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "a5e0c7b93d14"
-down_revision: str | None = "a1f6c2d9e4b8"
+down_revision: str | None = "a4d1c7e9b260"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

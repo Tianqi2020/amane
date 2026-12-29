@@ -658,7 +658,7 @@ class FieldVote:
     alt_years: tuple[tuple[str, tuple[str, ...]], ...] = ()
     """生日: 与胜者月日相同、只差年份的其它取值及给出它们的站点 (默认年份取档次高的来源; 另一个年份留在第二层, 标明来源)."""
     tiebreak: str = ""
-    """非空表示票数打平后按规则定了胜者 (``priority``: 资料来源顺序; (fork) ``backing``: 作品核对通过的来源支持更多, 只有生日; ``tier``: 来源档次更高, 身高三围), 这时 ``conflict`` 为假、``winner`` 有值;
+    """非空表示票数打平后按规则定了胜者 (``priority``: 资料来源顺序; (fork) ``backing``: 作品核对通过的来源支持更多, 只有生日), 这时 ``conflict`` 为假、``winner`` 有值;
     调用方要记一条已结案的记录供改判."""
 
     whole_set: tuple[str, ...] = ()
@@ -671,8 +671,6 @@ class FieldVote:
         """(fork) 打平后怎样定的, 写进结案记录."""
         if self.tiebreak == "backing":
             return f"同档的独立来源票数相同, 取作品核对通过的来源支持更多的 {self.winner_site} 的值"
-        if self.tiebreak == "tier":
-            return f"独立来源票数相同, 取来源档次更高的 {self.winner_site} 的值"
         if self.kept_filled:
             return f"独立来源票数相同, 分不出哪个错, 留库里现值 ({self.winner_site} 也这样写)"
         return f"独立来源票数相同, 按资料来源顺序取 {self.winner_site} 的值"
@@ -964,21 +962,6 @@ def vote_fields(
         if backing:  # (fork)
             most = max(named[i] for i in backed)
             top, counted = [i for i in backed if named[i] == most], by_group
-        by_tier: list[int] = []  # (fork) 靠来源档次分出胜负的那一批平票取值
-        # (fork, 清单 B-14) 标量字段同票同佐证时先比来源档次, 再看页面主名; 库内值在平票里时照原规则保护它
-        if (
-            name not in TIERED_FIELDS
-            and tiers is not None
-            and len(level) > 1
-            and not any(LIBRARY_SITE in sites_of[i] for i in level)
-        ):
-            ranks = {i: min(tier_rank(tiers, s) for s in sites_of[i]) for i in level}
-            best_level = [i for i in level if ranks[i] == min(ranks.values())]
-            if len(best_level) < len(level):
-                most = max(named[i] for i in best_level)
-                narrowed = [i for i in best_level if named[i] == most]
-                if narrowed != top:  # 原规则也取同一个时不另记
-                    top, by_tier = narrowed, level
         if library_value is not None and len(top) < len(_top_clusters(score, confirmed, None)):
             # 库内值也在平票顶上时, 页面主名不当平票依据 (它不是作品佐证, 不该让单一新来源盖过库内值)
             library_top = _top_clusters(score, confirmed, None)
@@ -989,9 +972,6 @@ def vote_fields(
             # 库内值在胜出的一簇里: 保留库内值, 沿用它原来的来源 (调用方不写)
             first = LIBRARY_SITE if LIBRARY_SITE in sites_of[win] else sites_of[win][0]
             votes[name] = FieldVote(name, reps[win], False, candidates, first)
-            if by_tier:  # (fork) 记结案行供改判, 人工定过的不被覆盖
-                tied = tuple(str(reps[i]) for i in by_tier)
-                votes[name] = dataclasses.replace(votes[name], tied=tied, tiebreak="tier")
             if backing:  # (fork)
                 tied = tuple(str(reps[i]) for i in level)
                 votes[name] = dataclasses.replace(votes[name], tied=tied, tiebreak="backing")
@@ -1810,6 +1790,15 @@ def resolve_site_results(
         ):  # (fork) 单一来源、不是占位、没有冲突: 留在计票里, 依据记在身份记录 (用户 12-18 #9)
             res.reasons[site] = f"页面主名不是这个演员, {named}; {why}"
             continue
+        if (  # (fork) 主名只是写法不同 (别的页面没这么写) 的本人页: 别名里有本人名, 另有别名与核对通过的页面相同
+            a.window < MIN_TITLE_ONLY_REVIEW_FILMS
+            and (proof := _shared_alias_page(site, res, usable, evidence, display_keys))
+            and (backer := _birthday_backed_by(site, res, usable, anchored, placeholders))
+        ):
+            res.reasons[site] = (
+                f"页面别名里有本人名, 与核对通过的 {proof[0]} 页另有共同名字「{proof[1]}」, 生日与 {backer} 一致"
+            )
+            continue
         if (
             a.window < MIN_TITLE_ONLY_REVIEW_FILMS  # 标题窗口内零重合的只进审核, 不靠生日放行
             and key in stored_known  # 通用名别名也算: 还要生日一致; 页面不必列新艺名
@@ -1960,6 +1949,34 @@ def _settle_measurement_set(
             whole_set=tuple(sites),
             candidates={str(value): tuple(sites), **vote.candidates},
         )
+
+
+def _shared_alias_page(
+    site: str,
+    res: Resolution,
+    usable: Mapping[str, ActorMetadata],
+    evidence: Mapping[str, Evidence],
+    display_keys: set[str],
+) -> tuple[str, str] | None:
+    """(fork) ``site`` 页的别名里有本人名 (全名), 又和另一个独立来源组的核对通过页面另有一个共同的全名 (不是本人名): 返回 (那一站, 名字).
+    ``site`` 有作品反证的不算."""
+
+    def full_names(names: Sequence[str | None]) -> dict[str, str]:
+        return {identity_key(n): n for n in names if n and not (is_weak_name(n) or is_generic_name(n))}
+
+    meta = usable[site]
+    own = full_names((meta.name, meta.current_name, *meta.aliases))
+    if res.assessments[site].counter or not full_names(meta.aliases).keys() & display_keys:
+        return None
+    for other, page in sorted(usable.items()):
+        if other == site or evidence.get(other) is not Evidence.CONFIRMED or source_group(other) == source_group(site):
+            continue
+        if res.assessments[other].detail.get(PAGE_MIXED):
+            continue
+        theirs = full_names((page.name, page.current_name, *page.aliases))
+        if shared := sorted(own.keys() & theirs.keys() - display_keys - {""}):
+            return other, own[shared[0]]
+    return None
 
 
 def _birthday_backed_by(

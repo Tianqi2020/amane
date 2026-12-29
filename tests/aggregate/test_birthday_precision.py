@@ -298,19 +298,3 @@ def test_low_tier_is_not_a_second_source_for_a_far_new_birthday(sites: tuple[str
     )["birthday"]
     assert vote.single_source is review
     assert vote.winner == (None if review else "1995-03-03")
-
-
-def test_tied_figures_prefer_the_higher_tier_and_counts_still_come_first() -> None:
-    def hip(**values: int) -> object:
-        results = {site: ActorMetadata(name="演员木", hip=value) for site, value in values.items()}
-        return vote_fields(
-            results,
-            dict.fromkeys(results, Evidence.NONE),
-            order=list(results),
-            fields=["hip"],
-            preferred={"wikipedia"},
-            tiers=DEFAULT_BIRTHDAY_TIERS,
-        )["hip"].winner
-
-    assert hip(wikipedia=82, minnano=94) == 94
-    assert hip(wikipedia=82, xslist=82, minnano=94) == 82

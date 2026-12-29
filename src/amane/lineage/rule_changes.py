@@ -694,9 +694,9 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         affected_only=True,
     ),
     RuleChange(
-        id="actor-scalar-tie-tier",
-        title="身高三围平票先比来源档次",
-        effective_at=datetime(2026, 12, 29, 2, 0, tzinfo=UTC),
+        id="actor-alias-shared-name",
+        title="别名里有本人名、另有别名与核对通过页面相同的资料页参加计票",
+        effective_at=datetime(2026, 12, 29, 9, 0, tzinfo=UTC),
         commit="",
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,

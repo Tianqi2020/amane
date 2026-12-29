@@ -857,6 +857,7 @@ async def test_only_actors_with_a_held_page_that_lists_works_are_rerun_for_the_s
     assert await ACTOR_TARGETS["actor-sole-source-profile"](repo, ids) == {ids[0]}
 
 
+@pytest.mark.asyncio
 async def test_nfo_sourced_tags_are_the_only_ones_recomputed(
     repo: Repository, layers: tuple[LineageStore, SourcesStore]
 ) -> None:

@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from amane.db.models import FacetKind
+from amane.db.repos import ActorIdentityDraft
 from amane.db.repository import Repository
 from amane.handlers import rule_targets
 
@@ -79,16 +80,24 @@ async def test_weakly_seconded_birthday_targets(repo: Repository) -> None:
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_lower_tier_figure_targets(repo: Repository) -> None:
-    await repo.upsert_metadata(number="TF-1", actors=["山田花子"])
+async def test_shared_alias_page_targets(repo: Repository) -> None:
+    raw: dict[str, object] = {
+        "avbase": {"name": "架空叶菜", "aliases": ["舞園花"]},
+        "minnano": {"name": "架空なごみ", "aliases": ["架空叶菜", "舞園花"]},
+    }
+    await repo.upsert_metadata(number="BL-9", actors=["架空叶菜"])
     actors, _ = await repo.list_facets(FacetKind.ACTOR)
     actor = await repo.get_actor(actors[0].id or 0)
     assert actor is not None and actor.id is not None
-    rule = ["actor-scalar-tie-tier"]
-    actor.hip = 82
-    actor.raw = {"wikipedia": {"hip": 82}, "minnano": {"hip": 94}}
+    actor.raw = raw
     await repo.save_actor(actor, aliases=[])
+    rule = ["actor-alias-shared-name"]
+    drafts = [
+        ActorIdentityDraft("avbase", "confirmed", "accepted", 2, 2, "", {}, None),
+        ActorIdentityDraft("minnano", "none", "accepted", 0, 0, "", {"fill_only": True}, None),
+    ]
+    await repo.replace_actor_identity_records(actor.id, drafts)
     assert await rule_targets.actor_targets(rule, repo, [actor.id]) == [actor.id]
-    actor.hip = 94
+    actor.raw = {**raw, "minnano": {"name": "架空なごみ", "aliases": ["架空叶菜", "別野花"]}}
     await repo.save_actor(actor, aliases=[])
     assert await rule_targets.actor_targets(rule, repo, [actor.id]) == []

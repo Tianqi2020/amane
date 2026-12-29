@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 from parsel import Selector
 
 from ..aggregate.actor_identity import (
+    FILL_ONLY,
     PAGE_MIXED,
     PASSIVE_SITES,
     ZERO_OVERLAP,
@@ -25,7 +26,6 @@ from ..aggregate.actor_identity import (
     is_unnamed_page,
     second_source_tier,
     source_group,
-    tier_rank,
 )
 from ..aggregate.actor_merge import (
     ACTOR_MIN_INDEPENDENT_SOURCES,
@@ -83,7 +83,7 @@ from ..utils.text import normalize_long_text
 from .actor_alias_clean import stored_minnano_page
 from .actor_borrowed_name import DECLINE_PREFIX, PAGE_ONLY_MARKER, co_listed_films, stored_borrowed
 from .actor_cast_namesake import NamesakeVote, lookalike_ids, miscredit_merge, namesake_votes
-from .actor_kept_birthday import page_birthdays, page_snapshots  # (fork)
+from .actor_kept_birthday import page_birthdays  # (fork)
 from .actor_stage_name import StageNameUpdater
 from .actor_stored_credit import refresh_stored_credit
 from .actor_work_index import work_index
@@ -1064,19 +1064,34 @@ async def _page_name_cast_pages(repo: Repository, actor_ids: Sequence[int]) -> s
     return found
 
 
-async def _lower_tier_figures(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
-    """(fork) 库里的身高三围为空, 或只有比别的取值档次低的站写着."""
+async def _shared_alias_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 有「只填空 / 没采用」的资料页, 页面主名不是展示名、别名里有展示名, 又和核对通过的页面另有一个共同名字的."""
+    wanted = set(actor_ids)
+    records = [r for r in await repo.list_actor_identity_records() if r.actor_id in wanted]
+    confirmed: dict[int, set[str]] = {}
+    unused: dict[int, set[str]] = {}
+    for row in records:
+        if row.evidence == Evidence.CONFIRMED:
+            confirmed.setdefault(row.actor_id, set()).add(row.site)
+        elif (row.detail or {}).get(FILL_ONLY) or row.status in (SiteStatus.HELD, SiteStatus.UNUSED):
+            unused.setdefault(row.actor_id, set()).add(row.site)
     found: set[int] = set()
-    for actor in await repo.get_actors(actor_ids):
-        pages = page_snapshots(actor.raw).items()
-        for name in ("bust", "waist", "hip"):
-            given = [(site, page[name]) for site, page in pages if page.get(name)]
-            kept = getattr(actor, name)
-            if actor.id is None or len({value for _, value in given}) < 2:
-                continue
-            best = min(tier_rank(DEFAULT_BIRTHDAY_TIERS, site) for site, _ in given)
-            ranks = [tier_rank(DEFAULT_BIRTHDAY_TIERS, site) for site, value in given if value == kept]
-            if not ranks or min(ranks) > best:
+    for actor in await repo.get_actors(sorted(confirmed.keys() & unused.keys())):
+        display = identity_key(actor.name)
+
+        def keys(site: str, raw: Mapping[str, object]) -> list[str]:
+            page = raw.get(site)
+            if not isinstance(page, dict):
+                return []
+            aliases = page.get("aliases")
+            names = [page.get("name"), page.get("current_name"), *(aliases if isinstance(aliases, list) else [])]
+            return [identity_key(n) if isinstance(n, str) else "" for n in names]
+
+        raw = actor.raw or {}
+        theirs = {k for site in confirmed.get(actor.id or 0, ()) for k in keys(site, raw)} - {display, ""}
+        for site in unused.get(actor.id or 0, ()):
+            own = keys(site, raw)
+            if actor.id is not None and own[:1] != [display] and display in own[2:] and theirs.intersection(own):
                 found.add(actor.id)
     return found
 
@@ -1262,7 +1277,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-cast-candidates-no-nfo": _cast_candidate_pages,
     "actor-birthday-low-tier-second": _weakly_seconded_birthdays,
     "actor-cast-page-name-evidence": _page_name_cast_pages,
-    "actor-scalar-tie-tier": _lower_tier_figures,
+    "actor-alias-shared-name": _shared_alias_pages,
 }
 
 

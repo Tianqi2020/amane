@@ -1629,6 +1629,32 @@ def test_old_name_page_is_taken_to_fill_gaps_when_the_birthday_is_backed(
         assert both.overview == "别站简介"  # 只填空的页排在前面也不挤掉别站的值
 
 
+@pytest.mark.parametrize(
+    ("aliases", "day", "backer", "shared"),
+    [
+        pytest.param(["天月叶菜", "舞園花"], _DAY, "av_league", True, id="shared-alias"),
+        pytest.param(["天月叶菜", "別野花"], _DAY, "av_league", False, id="nothing-shared"),
+        pytest.param(["舞園花"], _DAY, "av_league", False, id="own-name-not-listed"),
+        pytest.param(["天月叶菜", "舞園花"], "1994-06-20", "av_league", False, id="other-birthday"),
+        pytest.param(["天月叶菜", "舞園花"], _DAY, "avbase", False, id="same-group"),
+    ],
+)
+def test_page_with_another_spelling_as_headline_votes_when_an_alias_is_shared(
+    aliases: list[str], day: str, backer: str, shared: bool
+) -> None:
+    """(fork) 主名别的页面没这么写: 别名里有本人名、另有别名与核对通过的页面相同、生日一致的页照常采用并参加计票."""
+    results = {
+        backer: ActorMetadata(name="天月叶菜", aliases=["舞園花"], birthday=_DAY, film_numbers=["AAA-001", "AAA-002"]),
+        "wikipedia": ActorMetadata(name="架空なごみ", aliases=aliases, birthday=day, height=170),
+    }
+    res = resolve_site_results(results, LIBRARY, display_name="天月叶菜", order=["wikipedia", backer])
+
+    assert ("共同名字「舞園花」" in res.reasons.get("wikipedia", "")) is shared
+    if shared:
+        assert res.status["wikipedia"] is SiteStatus.ACCEPTED and not res.fill_only_sites
+        assert res.votes["height"].winner_site == "wikipedia"
+
+
 _NAMESAKE_ORDER = ["minnano", "wikipedia", "javstash"]
 
 
