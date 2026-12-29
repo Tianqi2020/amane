@@ -23,6 +23,7 @@ from ..aggregate.actor_identity import (
     Evidence,
     SiteStatus,
     backed_birthdays,
+    drop_lone_stash_box,
     group_birthday_conflict,
     identity_key,
     is_other_birthday,
@@ -1523,8 +1524,10 @@ async def _one_off_names_and_level_figures(repo: Repository, actor_ids: Sequence
         for site, snapshot in raw.items():
             if (meta := _stored_snapshot(snapshot)) is not None:
                 pages[site] = meta
-        if group_birthday_conflict(pages) is not None or holds_level_figure(
-            {f: getattr(actor, f) for f in VOTE_FIELDS}, raw
+        if (
+            drop_lone_stash_box(pages) != pages
+            or group_birthday_conflict(pages) is not None
+            or holds_level_figure({f: getattr(actor, f) for f in VOTE_FIELDS}, raw)
         ):
             found.add(actor.id)
             continue

@@ -24,6 +24,7 @@ from amane.aggregate.actor_identity import (
     assess_film_overlap,
     build_film_refs,
     cast_list_keys,
+    drop_lone_stash_box,
     group_birthday_conflict,
     identity_key,
     known_name_origins,
@@ -1908,3 +1909,19 @@ def test_group_birthday_conflict_needs_no_outside_support() -> None:
     assert found is not None
     assert found[0] == {"1994-03-13": ("wikipedia",), "1994-11-17": ("wikipedia", "tmdb")}
     assert group_birthday_conflict({**pages, "minnano": ActorMetadata(name="甲", birthday="1994-11-17")}) is None
+
+
+def test_stash_box_cup_and_bust_do_not_fill_alone() -> None:
+    stash = {"stashdb": ActorMetadata(name="甲", cup="C", bust=33), "javstash": ActorMetadata(name="甲", bust=84)}
+    alone = drop_lone_stash_box(stash)
+    assert alone["stashdb"].cup is None and alone["stashdb"].bust is None and alone["javstash"].bust is None
+    assert stash["stashdb"].cup == "C"
+    backed = drop_lone_stash_box({**stash, "minnano": ActorMetadata(name="甲", cup="E")})
+    assert backed["stashdb"].cup == "C" and backed["javstash"].bust is None
+    res = resolve_site_results(
+        {"javdb": ActorMetadata(name="甲"), "stashdb": ActorMetadata(name="甲", cup="C")},
+        FilmRefs(),
+        display_name="甲",
+        order=["javdb", "stashdb"],
+    )
+    assert "cup" not in res.votes

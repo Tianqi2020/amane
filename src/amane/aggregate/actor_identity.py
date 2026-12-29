@@ -123,6 +123,7 @@ __all__ = [
     "backed_birthdays",
     "build_film_refs",
     "cast_list_keys",
+    "drop_lone_stash_box",
     "group_birthday_conflict",
     "identity_key",
     "is_other_birthday",
@@ -1839,6 +1840,7 @@ def resolve_site_results(
         for site, meta in voting.items()
     }
     voting = {site: sane_profile(meta) for site, meta in voting.items()}  # (fork) 英寸三围、不是地名的出身地
+    voting = drop_lone_stash_box(voting)  # (fork)
     res.votes = vote_fields(
         voting,
         evidence,
@@ -1939,6 +1941,21 @@ def _hold_group_birthday(
         if origin and source_group(origin) != "wikipedia":
             return  # 现值记着别的来源组: 有独立支持
     votes["birthday"] = FieldVote("birthday", None, True, found[0], settled=found[1])
+
+
+STASH_BOX_SITES: frozenset[str] = frozenset({"stashdb", "javstash"})
+"""(fork) stash-box 系: 罩杯常比日本来源小一两个字母, 胸围有的给的是胸罩下围, 不单独填空."""
+
+
+def drop_lone_stash_box(metas: Mapping[str, ActorMetadata]) -> dict[str, ActorMetadata]:
+    """(fork) 罩杯 / 胸围只有 stash-box 系给值时去掉这个值; 别的来源给了值时它照常参与计票. 不改入参."""
+    out = dict(metas)
+    for name in ("cup", "bust"):
+        if any(getattr(m, name) not in (None, "") for site, m in out.items() if site not in STASH_BOX_SITES):
+            continue
+        for site in STASH_BOX_SITES & out.keys():
+            out[site] = out[site].model_copy(update={name: None})
+    return out
 
 
 def _keep_filled_ties(votes: dict[str, FieldVote], filled: Mapping[str, object]) -> None:
@@ -2947,13 +2964,14 @@ def merge_actor_checked(
                     out.field_sources[basis_key(name)] = encode_basis(
                         KIND_MULTI, vote.winner_site, vote.winner, vote.groups
                     )
+    cups = drop_lone_stash_box(kept)  # (fork) 罩杯按胸围换站时同样不取单独的 stash-box 值
     bust = resolution.votes.get("bust")
     if bust is not None and bust.whole_set:  # (fork) 整套的罩杯在写这一整套的站里取
-        pick_set_cup(out, kept, bust.whole_set, group_of=source_group)
+        pick_set_cup(out, cups, bust.whole_set, group_of=source_group)
     else:
         pair_cup_with_bust(  # (fork)
             out,
-            kept,
+            cups,
             sites_profile,
             bust=bust.winner if bust is not None and not bust.conflict else stored_bust,
             tolerance=NUMERIC_TOLERANCE["bust"],
