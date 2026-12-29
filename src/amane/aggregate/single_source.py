@@ -98,7 +98,8 @@ def other_evidence(
 
     - 片名直接写了她的完整名字 (名单里更长的名字先从片名里拿掉, 免得撞上别人名字的一部分; 三个字以上才算; 只有名的短假名、
       罗马字等通用名不算, 与清单 B-11「完整名字才算对上」同一口径 ``is_generic_name``);
-    - 素人百科列了她, 而官方名单的人全在素人百科名单里 (官方只列了一部分, 清单 R-02)."""
+    - 素人百科列了她, 而官方名单的人全在素人百科名单里 (官方只列了一部分, 清单 R-02). 这一条只说明名单怎么对得上, 不说明她是
+      真人女演员: 库里查不到的人能不能凭它补, 由 ``rescue.judge_costar`` 另看."""
     joined = ["".join(title.split()) for title in titles]
     for other in sorted(("".join(name.split()) for name in listed), key=len, reverse=True):
         if other:

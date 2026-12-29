@@ -128,8 +128,19 @@ class TestPureFunctions:
         assert other_evidence(["エレナ"], ["愛原エレナ"], [], official, titles, same) is None
         assert other_evidence(["さくら"], listed, [], official, ["新人 さくら デビュー"], same) is None  # 只有名
         one = ExtraCostar(FilmActor(name="愛原エレナ"), {"sougouwiki_film": "愛原エレナ"}, ("sougouwiki",))
+        # 库里认不出、只有名字: 不足以确认是真人女演员
+        held = (CostarStatus.PENDING, CostarReason.SINGLE_SOURCE)
+        assert judge_costar(one, backing=CostarReason.WIKI_LISTED) == held
+        # 身份核对过, 或署名带来源的人物编号
+        known = (CostarStatus.ADOPTED, CostarReason.PROFILE_BACKED)
+        assert judge_costar(one, CostarIdentity.PROFILED, backing=CostarReason.WIKI_LISTED) == known
+        linked = ExtraCostar(
+            FilmActor(name="愛原エレナ", source_person_id="1"), {"sougouwiki_film": "愛原エレナ"}, ("sougouwiki",)
+        )
         adopted = (CostarStatus.ADOPTED, CostarReason.WIKI_LISTED)
-        assert judge_costar(one, backing=CostarReason.WIKI_LISTED) == adopted
+        assert judge_costar(linked, backing=CostarReason.WIKI_LISTED) == adopted
+        titled = (CostarStatus.ADOPTED, CostarReason.TITLE_NAMED)
+        assert judge_costar(one, backing=CostarReason.TITLE_NAMED) == titled
         renamed = (CostarStatus.PENDING, CostarReason.POSSIBLE_RENAME)
         assert judge_costar(one, backing=CostarReason.WIKI_LISTED, doubt=CostarReason.POSSIBLE_RENAME) == renamed
 
@@ -333,8 +344,8 @@ class TestEngine:
             SGW: MockCrawler(_film(actors=_f(A, B, C, D))),
         }
         result = await _run(crawlers)
-        assert _names(result) == [A, B, C, D]  # 官方名单只是素人百科名单的一部分, D 按素人百科取 (R-02)
-        assert _costars(result) == {C: ("adopted", None), D: ("adopted", "wiki_listed")}
+        assert _names(result) == [A, B, C]  # D 库里认不出, 只有素人百科写了名字: 待审
+        assert _costars(result) == {C: ("adopted", None), D: ("pending", "single_source")}
         assert set(result.actor_sources[C]) == {DB, AVB, SGW}
         assert result.rescue_fields[str(MetadataField.ACTORS)] == [AVB, SGW]
 
@@ -731,8 +742,8 @@ class TestGatingAndSettings:
             SGW: MockCrawler(_film(actors=stale)),
         }
         result = await _run(crawlers, [SGW], costar_narrow=False)
-        assert _names(result) == [A, B, C, D]  # DMM 只列了素人百科名单的一部分 (R-02)
-        assert _costars(result) == {C: ("adopted", "wiki_listed"), D: ("adopted", "wiki_listed")}
+        assert _names(result) == [A, B]  # 库里认不出的人只有素人百科写了名字: 清洗后的名字进待审
+        assert _costars(result) == {C: ("pending", "single_source"), D: ("pending", "single_source")}
         # 第一层 raw 保留来源原样 (清洗只作用在聚合用的那份), 清洗记第二层
         assert [a["name"] for a in result.raw[SGW]["actors"]] == [a.name for a in stale]
         assert f"cast_cleaned:{SGW}" in result.field_notes["actors"]
@@ -1186,8 +1197,8 @@ class TestNamedRescueSites:
                 rescue_fields={SGW: [MetadataField.ACTORS, MetadataField.EXTRAFANART]},
             )
         assert len(sgw.fetch_calls) == 1
-        assert _names(result) == ([A, B, C] if named else [A, B])  # 核对到了就按素人百科取 (R-02)
-        assert (C in _costars(result)) is bool(named)
+        assert _names(result) == [A, B]  # C 库里认不出, 只有素人百科写了名字: 核对到了记待审
+        assert _costars(result).get(C) == (("pending", "single_source") if named else None)
 
 
 @pytest.mark.asyncio
