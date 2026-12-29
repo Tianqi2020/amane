@@ -118,7 +118,7 @@ async def test_actor_scrape_prefers_fetched_values_and_fills_empty(repo: Reposit
                 birthday="2000-03-01",
                 height=160,
                 aliases=["ありす"],
-                overview="from minnano",
+                overview="デビュー from minnano",
             )
         }
     )
@@ -137,7 +137,7 @@ async def test_actor_scrape_prefers_fetched_values_and_fills_empty(repo: Reposit
     assert saved is not None
     assert saved.birthday == "2000-03-01"
     assert saved.height == 160
-    assert saved.overview == "from minnano"
+    assert saved.overview == "デビュー from minnano"
     assert saved.name == "Alice"
     assert await repo.get_actor_aliases(actor_id) == ["ありす"]
     assert saved.image_urls == ["https://img.example/a.jpg"]
@@ -174,7 +174,7 @@ async def test_actor_scrape_skips_locked_aliases(repo: Repository, hot: HotSetti
     await repo.set_actor_locks(actor_id, [ActorField.ALIASES])
 
     minnano = _FakeActorCrawler(
-        {"FrozenAlias": ActorMetadata(name="FrozenAlias", aliases=["站点别名"], overview="bio")}
+        {"FrozenAlias": ActorMetadata(name="FrozenAlias", aliases=["站点别名"], overview="デビュー bio")}
     )
     factory = _FakeFactory({"minnano": minnano, "gfriends": _FakeActorCrawler({})})
     handler = ActorScrapeHandler(repo, factory, AsyncMock(), hot, web_client=None)
@@ -183,7 +183,7 @@ async def test_actor_scrape_skips_locked_aliases(repo: Repository, hot: HotSetti
     assert result.success
     saved = await repo.get_actor(actor_id)
     assert saved is not None
-    assert saved.overview == "bio"  # 锁定别名不影响其余字段写回
+    assert saved.overview == "デビュー bio"  # 锁定别名不影响其余字段写回
     # #354 的回归点: 站点别名与既有别名行都不写回.
     assert await repo.get_actor_aliases(actor_id) == ["手填别名"]
 
@@ -334,7 +334,7 @@ async def test_actor_scrape_reuses_raw_when_metadata_cache_enabled(repo: Reposit
             "name": "Cached",
             "birthday": "1991-02-03",
             "height": 155,
-            "overview": "from raw",
+            "overview": "デビュー from raw",
         },
         "gfriends": {
             "name": "Cached",
@@ -358,7 +358,7 @@ async def test_actor_scrape_reuses_raw_when_metadata_cache_enabled(repo: Reposit
     assert saved is not None
     assert saved.birthday == "1991-02-03"
     assert saved.height == 155
-    assert saved.overview == "from raw"
+    assert saved.overview == "デビュー from raw"
     assert saved.image_urls == ["https://img.example/cached.jpg"]
 
 
@@ -375,7 +375,9 @@ async def test_actor_scrape_bypasses_raw_when_use_cache_empty(repo: Repository, 
     }
     await repo.save_actor(actor)
 
-    minnano = _FakeActorCrawler({"Forced": ActorMetadata(name="Forced", birthday="2001-03-01", overview="fresh")})
+    minnano = _FakeActorCrawler(
+        {"Forced": ActorMetadata(name="Forced", birthday="2001-03-01", overview="デビュー fresh")}
+    )
     gfriends = _FakeActorCrawler({"Forced": ActorMetadata(name="Forced", image_urls=["https://img.example/new.jpg"])})
     factory = _FakeFactory({"minnano": minnano, "gfriends": gfriends})
     handler = ActorScrapeHandler(repo, factory, AsyncMock(), hot, web_client=None)
@@ -387,10 +389,10 @@ async def test_actor_scrape_bypasses_raw_when_use_cache_empty(repo: Repository, 
     saved = await repo.get_actor(actor_id)
     assert saved is not None
     assert saved.birthday == "2001-03-01"
-    assert saved.overview == "fresh"
+    assert saved.overview == "デビュー fresh"
     assert saved.image_urls == ["https://img.example/new.jpg"]
     assert saved.raw["minnano"]["birthday"] == "2001-03-01"
-    assert saved.raw["minnano"]["overview"] == "fresh"
+    assert saved.raw["minnano"]["overview"] == "デビュー fresh"
     # 本次没查的站: 旧快照原样保留, 只多一个「旧数据」标记.
     assert saved.raw["wikipedia"] == {"name": "Forced", "overview": "kept", "_stale": saved.raw["wikipedia"]["_stale"]}
     assert saved.raw["wikipedia"]["_stale"]["reason"] == "not_fetched"

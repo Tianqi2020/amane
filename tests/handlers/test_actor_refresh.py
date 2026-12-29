@@ -52,7 +52,7 @@ def hot() -> HotSettings:
     return cfg
 
 
-def _profile(overview: str = "bio", aliases: list[str] | None = None) -> ActorMetadata:
+def _profile(overview: str = "デビュー bio", aliases: list[str] | None = None) -> ActorMetadata:
     return ActorMetadata(
         name="Alice", overview=overview, birthday="1990-03-01", aliases=aliases or ["ありす"], fetched_at="2026-01-01"
     )
@@ -170,7 +170,7 @@ async def test_changed_site_only_updates_that_site(repo: Repository, hot: HotSet
     await _first_scrape(handler, actor_id)
     before = await repo.get_actor(actor_id)
     assert before is not None
-    minnano.hit = _profile(overview="新简介")
+    minnano.hit = _profile(overview="デビュー 新简介")
 
     result = await handler.handle(_check(actor_id))
 
@@ -179,8 +179,8 @@ async def test_changed_site_only_updates_that_site(repo: Repository, hot: HotSet
     assert result.followups  # 有变化照常推送
     after = await repo.get_actor(actor_id)
     assert after is not None
-    assert after.overview == "新简介"
-    assert after.raw["minnano"]["overview"] == "新简介"
+    assert after.overview == "デビュー 新简介"
+    assert after.raw["minnano"]["overview"] == "デビュー 新简介"
     assert after.raw["gfriends"] == before.raw["gfriends"]  # 没变的站快照原样不动
 
 
@@ -202,7 +202,7 @@ async def test_taken_down_site_keeps_last_version(repo: Repository, hot: HotSett
     assert "minnano" in result.result.stale_sites
     after = await repo.get_actor(actor_id)
     assert after is not None
-    assert after.overview == "bio"
+    assert after.overview == "デビュー bio"
     assert after.birthday == "1990-03-01"
     assert after.image_urls == ["https://img.example/b.jpg"]
     kept = {k: v for k, v in after.raw["minnano"].items() if k != "_stale"}
@@ -266,8 +266,8 @@ async def test_stale_snapshot_that_is_fetched_again_counts_as_changed(repo: Repo
     ("fresh", "expected"),
     [
         (_profile().model_copy(update={"fetched_at": "2030-01-01", "identity_unchecked": True}), True),
-        (_profile(aliases=["ありす"]).model_copy(update={"overview": " bio "}), True),
-        (_profile().model_copy(update={"overview": "ｂｉｏ"}), True),
+        (_profile(aliases=["ありす"]).model_copy(update={"overview": " デビュー bio "}), True),
+        (_profile().model_copy(update={"overview": "デビュー ｂｉｏ"}), True),
         (_profile(overview="other"), False),
         (_profile(aliases=["ありす", "アリス"]), False),
         (_profile().model_copy(update={"height": 160}), False),
