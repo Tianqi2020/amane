@@ -700,7 +700,7 @@
     "samples": "{{outcome}} samples ({{num}} total, up to 20 shown)",
     "reducesBlockers": "Fewer organize-blocking conditions will remain for these films",
     "rescrape": "{{films}} films need a re-scrape ({{num}} pending rows): queue cached re-scrapes (missing sites go online, the re-scrape may call the LLM for translation, no organizing)",
-    "syncNfo": "Sync NFO after merging (writes to the library folder)",
+    "syncNfo": "Sync NFO after merging (writes to the library folder; no effect when NFO sync is off in settings)",
     "submitted": "Submitted, processing in the background",
     "stale": "The estimate was out of date and has been refreshed",
     "done": "Re-judge done: auto-handled {{auto}}, withdrawn {{withdraw}}, reason rewritten {{retag}}, skipped {{skipped}}",

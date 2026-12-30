@@ -683,7 +683,7 @@
     "samples": "{{outcome}}样例 (共 {{num}} 条, 最多显示 20 条)",
     "reducesBlockers": "这些片的挡落盘条件将减少",
     "rescrape": "需重刮 {{films}} 部影片 ({{num}} 条待审): 排带缓存的重刮 (缺的站会联网, 重刮可能调用大模型翻译, 不整理)",
-    "syncNfo": "合并后同步 NFO (会写库目录)",
+    "syncNfo": "合并后同步 NFO (会写库目录; 设置里关了 NFO 同步时不生效)",
     "submitted": "已提交后台处理",
     "stale": "预估已过期, 已重新预估",
     "done": "重审完成: 自动处理 {{auto}}, 撤回 {{withdraw}}, 改写理由 {{retag}}, 跳过 {{skipped}}",

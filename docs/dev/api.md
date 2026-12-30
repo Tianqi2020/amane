@@ -99,10 +99,10 @@ OpenAPI 列出参数, 不表达组合语义:
 
 ## 标记与人工判定类写接口 (fork)
 
-`api/human_only.py` 是 app 级依赖, 按匹配到的路由模板查表. `HUMAN_ONLY` 列出的接口 (各类待审决定及撤销、分类与演员与影片资料的手工修改和删除、设置、任务类型的挡住与放行、新建与删除媒体库、删除媒体文件、测试模式提交、换片与换回、115 整理执行与撤销、撤销换包、确认删除钥匙没导出的旧文件、清理数据占用、从 115 撤销弃置、弃置钥匙的退役与删除、备份的确认与移除封存) 只接受两种请求: 界面请求; 同时带 `X-Amane-Operator` (名字) 与 `X-Amane-Approval` (URL 编码的 UTF-8 用户同意原话, 去掉控制字符后 4～500 字) 的脚本请求. 其余返回 403. 放行脚本时原话写入 `operation_log.approval`. CLI 的 `--operator` 与 `--approval` 发出这两个请求头.
+`api/human_only.py` 是 app 级依赖, 按匹配到的路由模板查表. `HUMAN_ONLY` 列出的接口 (各类待审决定及撤销、分类与演员与影片资料的手工修改和删除、设置、任务类型的挡住与放行、新建与删除媒体库、删除媒体文件、测试模式提交、换片与换回、115 整理执行与撤销、撤销换包、确认删除钥匙没导出的旧文件、清理数据占用、从 115 撤销弃置、弃置钥匙的退役与删除、备份的确认与移除封存、批量改写 NFO 与海报、补写弃置片 movie.nfo、测试模式撤回与清残留) 只接受两种请求: 界面请求; 同时带 `X-Amane-Operator` (名字) 与 `X-Amane-Approval` (URL 编码的 UTF-8 用户同意原话, 去掉控制字符后 4～500 字) 的脚本请求. 其余返回 403. 放行脚本时原话写入 `operation_log.approval`. CLI 的 `--operator` 与 `--approval` 发出这两个请求头.
 
 - 取决于请求内容的接口由路由调用 `require_approval`:
-  - 整理、删除、清理旧版产物任务 (`GUARDED_TASK_TYPES`): `POST /tasks` 与 `/tasks/batch/submit` 提交; `/tasks/batch` 重试; `/tasks/{id}/redo-failed` 重做.
+  - 会改写片库或 115 文件的任务类型 (`GUARDED_TASK_TYPES`: 整理、删除、清理旧版产物、弃置与撤销弃置、弃置片 movie.nfo、测试撤回、NFO 同步、文件标记、换片、115 整理): `POST /tasks` 与 `/tasks/batch/submit` 提交; `/tasks/batch` 重试; `/tasks/{id}/redo-failed` 重做.
   - `/tasks/resume` 在有未完成整理任务时选择重新提交; `/provenance/redo` 的 `nfo_write` 步骤; `/reviews/unresolved/requeue-organize` 的真排 (预演不限).
   - `PATCH /libraries/{id}` 改扫描路径、自动整理、整理与纠错去向、移动方式或任一命名模板 (`touches_library_guard`).
   - `POST /tools/{name}` 的 `submit_task`、`retry_task`、`update_library` 按工具 schema 校验后的入参, 口径同上.

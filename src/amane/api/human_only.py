@@ -31,9 +31,21 @@ REFUSAL: Final = (
 TOOL_ROUTE: Final = ("POST", "/api/tools/{name}")
 """工具派发: 按工具名判定 (``HUMAN_ONLY_TOOLS``)."""
 GUARDED_TASK_TYPES: Final[frozenset[TaskType]] = frozenset(
-    {TaskType.ORGANIZE, TaskType.DELETE, TaskType.LEGACY_CLEANUP}
+    {
+        TaskType.ORGANIZE,
+        TaskType.DELETE,
+        TaskType.LEGACY_CLEANUP,
+        TaskType.DISCARD,
+        TaskType.DISCARD_RESTORE,
+        TaskType.DISCARD_MOVIE_NFO,
+        TaskType.TEST_MODE_UNDO,
+        TaskType.NFO_FIELD_SYNC,
+        TaskType.FILE_MARKS,
+        TaskType.TRANSCODE_REPLACE,
+        TaskType.CLOUD115_APPLY,
+    }
 )
-"""会挪动或删除片库文件的任务类型: 提交、重试、重做都只认本人."""
+"""会改写、挪动或删除片库与 115 上文件的任务类型: 提交、重试、重做都只认本人."""
 _LIBRARY_GUARDED_FIELDS: Final = frozenset(
     {
         "path",
@@ -138,6 +150,13 @@ HUMAN_ONLY: Final[frozenset[tuple[str, str]]] = frozenset(
             "/discard/keys/{key_id}/retire",
             "/data-usage/backups/confirm",
             "/data-usage/backups/sealed/remove",
+            # 改写或永久删片库里的文件: NFO 与海报批量改写、补写弃置片的 movie.nfo、测试模式撤回与清残留
+            "/media/batch/restore-nfo",
+            "/media/batch/update-file-marks",
+            "/media/batch/update-nfo-rating",
+            "/metadata/discard/movie-nfo/backfill",
+            "/test-mode/undo",
+            "/test-mode/clear-residues",
             # 清空回收站: 永久删除
             "/libraries/{library_id}/image-trash/purge",
         ),
@@ -304,7 +323,6 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
                 "/online-backfill/nosource/rescan",
                 "/metadata/{metadata_id}/source-gaps/retry",
                 "/metadata/batch/scrape",
-                "/metadata/discard/movie-nfo/backfill",
                 "/metadata/discard/data-pack/backfill",
                 "/metadata/{metadata_id}/discard/restore-internal",
                 "/nfo-reviews/readjudicate",
@@ -411,11 +429,6 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
                 "/libraries/{library_id}/image-trash/restore",
                 "/libraries/{library_id}/legacy-cleanup/preview",
                 "/media/batch/nfo-backups",
-                "/media/batch/restore-nfo",
-                "/media/batch/update-file-marks",
-                "/media/batch/update-nfo-rating",
-                "/test-mode/undo",
-                "/test-mode/clear-residues",
                 "/webhooks/clouddrive",
             ),
             *_routes("PATCH", "/libraries/{library_id}"),

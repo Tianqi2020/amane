@@ -9,7 +9,15 @@ from fastapi.routing import iter_route_contexts
 from httpx2 import AsyncClient
 
 from amane.agent.external import build_registry
-from amane.api.human_only import E2E_ENV, HUMAN_ONLY, HUMAN_ONLY_TOOLS, REFUSAL, SCRIPT_ALLOWED, SCRIPT_TOOLS
+from amane.api.human_only import (
+    E2E_ENV,
+    GUARDED_TASK_TYPES,
+    HUMAN_ONLY,
+    HUMAN_ONLY_TOOLS,
+    REFUSAL,
+    SCRIPT_ALLOWED,
+    SCRIPT_TOOLS,
+)
 from amane.db.models import TaskType
 from amane.db.repository import Repository
 
@@ -154,7 +162,7 @@ async def test_other_writes_stay_open_to_scripts(script: AsyncClient, repo: Repo
 
 
 @pytest.mark.asyncio(loop_scope="function")
-@pytest.mark.parametrize("task_type", [TaskType.ORGANIZE, TaskType.DELETE, TaskType.LEGACY_CLEANUP])
+@pytest.mark.parametrize("task_type", sorted(GUARDED_TASK_TYPES))
 @pytest.mark.parametrize("as_sent", [int, str, float])  # ``"12"`` / ``12.0`` 过得了工具 schema, 一样要挡
 async def test_retrying_guarded_tasks_through_the_tool(
     script: AsyncClient, repo: Repository, stop_worker: None, task_type: TaskType, as_sent: type
@@ -214,6 +222,12 @@ _DATA_DESTROYING = [
     ("DELETE", "discard/keys/no-such-key", None),
     ("POST", "data-usage/backups/confirm", {}),
     ("POST", "data-usage/backups/sealed/remove", {}),
+    ("POST", "media/batch/restore-nfo", {}),
+    ("POST", "media/batch/update-file-marks", {}),
+    ("POST", "media/batch/update-nfo-rating", {}),
+    ("POST", "metadata/discard/movie-nfo/backfill", {}),
+    ("POST", "test-mode/undo", {}),
+    ("POST", "test-mode/clear-residues", {}),
 ]
 
 
