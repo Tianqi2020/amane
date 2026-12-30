@@ -70,6 +70,7 @@ async def test_kin_is_the_same_as_scanning_once_per_provider_id(repo: Repository
             assert actor.id is not None
             session.add_all([ActorAlias(actor_id=actor.id, name=a) for a in aliases])
             session.add_all([ActorSiteId(actor_id=actor.id, site=s, site_person_id=p, name=name) for s, p in site_ids])
+        await session.commit()
 
     async with repo._session() as session:
         actors = list((await session.exec(select(Actor).order_by(col(Actor.id)))).all())
