@@ -239,7 +239,7 @@ class SoundService:
             LibraryFilm(
                 id=row.id,
                 number=row.number,
-                title=row.title or "",
+                title=row.judging_title,
                 release=row.release,
                 runtime=row.runtime,
                 studio=row.studio or "",
