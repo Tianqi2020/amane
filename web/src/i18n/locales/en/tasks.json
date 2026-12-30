@@ -1675,9 +1675,13 @@
     "message": "Held: {{types}} (queued tasks of these types are not picked up; running ones are unaffected)",
     "release": "Release",
     "confirmTitle": "Release held tasks?",
-    "confirmCounts": "Queued tasks: {{lines}}.",
-    "confirmOrganize_one": "This will start organizing {{count}} queued task, which moves/renames files in your libraries.",
-    "confirmOrganize_other": "This will start organizing {{count}} queued tasks, which moves/renames files in your libraries."
+    "confirmOrganize_one": "This will start organizing {{count}} queued task, and newly submitted organize tasks will also start right away. Organizing moves/renames files in your libraries (on a NAS, that changes files on the NAS).",
+    "confirmOrganize_other": "This will start organizing {{count}} queued tasks, and newly submitted organize tasks will also start right away. Organizing moves/renames files in your libraries (on a NAS, that changes files on the NAS).",
+    "releaseOrganize": "Release organize",
+    "pick": "Tick the types to release; unticked ones stay held.",
+    "typeRow": "{{type}} ({{count}} queued)",
+    "organizeHint": "Organizing moves/renames files in your libraries (on a NAS, that changes files on the NAS), so it can only be released on its own.",
+    "released": "Released: {{types}}"
   },
   "rescueFailed": {
     "badge": "Fallback site failed",

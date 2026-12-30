@@ -1570,8 +1570,12 @@
     "message": "已挡住：{{types}}（排队中的不会被认领, 已在运行的不受影响）",
     "release": "放行",
     "confirmTitle": "放行被挡住的任务？",
-    "confirmOrganize": "将开始整理 {{count}} 个排队任务, 会移动/改名库内的文件。",
-    "confirmCounts": "排队任务数：{{lines}}。"
+    "confirmOrganize": "将开始整理 {{count}} 个排队任务, 之后新提交的整理也会直接开始；整理会移动/改名库内的文件（库在 NAS 上就是改 NAS 上的文件）。",
+    "releaseOrganize": "放行整理",
+    "pick": "勾选要放行的类型, 没勾的继续挡着。",
+    "typeRow": "{{type}}（排队 {{count}} 个）",
+    "organizeHint": "整理会移动/改名库内的文件（库在 NAS 上就是改 NAS 上的文件）, 只能单独放行。",
+    "released": "已放行：{{types}}"
   },
   "rescueFailed": {
     "badge": "兜底站失败",
