@@ -20,7 +20,7 @@ import type {
   CookieStatus,
   LoginWindowResponse,
 } from "@/client/types.gen";
-import { extractErrorMessage } from "@/lib/api-error";
+import { extractErrorCode, extractErrorMessage } from "@/lib/api-error";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { FormModal } from "@/components/common/form-modal";
 import { notificationColor, toneColor } from "@/lib/ui-colors";
@@ -159,9 +159,10 @@ export function SiteCookiePanel({ site, account }: { site: string; account?: str
     onSuccess: onLoginResponse,
     onError: (err) => {
       const message = extractErrorMessage(err, t("siteCookie.login.startFailed"));
+      const suspended = extractErrorCode(err) === "account_suspended"; // (fork)
       const known = message.includes("missing_credentials")
         ? t("siteCookie.login.missingCredentials")
-        : message.includes("account_suspended")
+        : suspended || message.includes("account_suspended")
           ? t("siteCookie.login.suspended")
           : message.includes("unknown_exit")
             ? t("siteCookie.login.unknownExit")

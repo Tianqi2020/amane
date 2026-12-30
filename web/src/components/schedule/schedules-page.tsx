@@ -130,6 +130,18 @@ export function SchedulesPage() {
         color: toneColor("danger"),
       }),
   });
+  // (fork) 清理会删缺文件的记录和没人引用的资源文件: 立即执行先问.
+  async function runNow(scheduleId: number, taskType: string) {
+    if (taskType === "cleanup") {
+      const ok = await confirm({
+        title: t("actions.trigger"),
+        message: t("actions.triggerCleanupConfirm"),
+        confirmLabel: t("actions.trigger"),
+      });
+      if (!ok) return;
+    }
+    triggerMutation.mutate({ path: { schedule_id: scheduleId } });
+  }
 
   function openCreate(source?: ScheduleResponse) {
     setName(source?.name ? t("common:copyName", { name: source.name }) : "");
@@ -247,7 +259,7 @@ export function SchedulesPage() {
                   variant="light"
                   label={t("actions.trigger")}
                   loading={triggerMutation.isPending}
-                  onClick={() => triggerMutation.mutate({ path: { schedule_id: schedule.id } })}
+                  onClick={() => void runNow(schedule.id, schedule.task_type)}
                 >
                   <IconClockPlay size={16} />
                 </HintedActionIcon>

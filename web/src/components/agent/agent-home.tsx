@@ -1292,8 +1292,15 @@ function SessionsPanel({
                     confirmLabel: t("common:actions.delete"),
                   });
                   if (!ok) return;
-                  removeSession.mutate({ path: { session_id: session.id } });
-                  if (session.id === currentId) onSelect(-1);
+                  // (fork) 删成功了才切走.
+                  removeSession.mutate(
+                    { path: { session_id: session.id } },
+                    {
+                      onSuccess: () => {
+                        if (session.id === currentId) onSelect(-1);
+                      },
+                    },
+                  );
                 })();
               }}
             />

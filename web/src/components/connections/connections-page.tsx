@@ -12,7 +12,7 @@ import {
 import type { ConnectionItem, ConnectionsResponse } from "@/client/types.gen";
 import { useConnections } from "@/hooks/use-connections";
 import { QueryError } from "@/components/common/query-error";
-import { extractErrorMessage } from "@/lib/api-error";
+import { extractErrorCode, extractErrorMessage } from "@/lib/api-error";
 import { notificationColor } from "@/lib/ui-colors";
 import { levelColor, type ConnectionLevel } from "./connection-format";
 import { type ConnectionActions, ConnectionRow, type ConnectionColumns } from "./connection-row";
@@ -171,7 +171,9 @@ export function ConnectionsPage({
   const loginErrorMessage = (err: unknown): string => {
     const message = extractErrorMessage(err, t("toast.loginFailed"));
     if (message.includes("missing_credentials")) return t("toast.missingCredentials");
-    if (message.includes("account_suspended")) return t("toast.suspended");
+    // (fork) 账号停用的错误体只有 code.
+    if (extractErrorCode(err) === "account_suspended" || message.includes("account_suspended"))
+      return t("toast.suspended");
     if (message.includes("browser_busy")) return t("toast.browserBusy");
     if (message.includes("unknown_exit")) return t("toast.unknownExit"); // (fork)
     return message;

@@ -15,6 +15,7 @@ import {
 } from "@/client/@tanstack/react-query.gen";
 import type { ForumLastRun, LoginStatus, LoginWindowResponse } from "@/client/types.gen";
 import { SettingsLink } from "@/components/common/settings-link";
+import { confirm } from "@/lib/confirm";
 import { extractErrorMessage } from "@/lib/api-error";
 import { notificationColor, toneColor, type StatusTone } from "@/lib/ui-colors";
 
@@ -181,7 +182,17 @@ export function ForumCard() {
           size="xs"
           loading={run.isPending}
           disabled={data === undefined || !data.enabled || data.running}
-          onClick={() => run.mutate({})}
+          onClick={() => {
+            // (fork) 下载计入论坛账号每日次数: 先问.
+            void confirm({
+              title: t("forum:card.run.button"),
+              message: t("forum:card.run.confirm"),
+              confirmLabel: t("forum:card.run.button"),
+              danger: false,
+            }).then((ok) => {
+              if (ok) run.mutate({});
+            });
+          }}
         >
           {data?.running ? t("forum:card.run.running") : t("forum:card.run.button")}
         </Button>
