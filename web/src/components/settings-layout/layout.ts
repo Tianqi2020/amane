@@ -100,7 +100,7 @@ export const SETTINGS_LAYOUT = [
           {
             section: "llm",
             title: "llmAccount",
-            fields: ["api_type", "base_url", "api_key", "model", "english_model"],
+            fields: ["api_type", "base_url", "api_key", "model", "english_model", "fallback_model"],
           },
           {
             section: "agent",
@@ -110,7 +110,7 @@ export const SETTINGS_LAYOUT = [
           {
             section: "nfo_import",
             title: "rulingAccount",
-            fields: ["provider", "api_type", "base_url", "api_key", "model"],
+            fields: ["provider", "api_type", "base_url", "api_key", "model", "fallback_model"],
           },
           {
             section: "media_server",
@@ -670,9 +670,10 @@ export const SETTINGS_LAYOUT = [
           {
             section: "nfo_import",
             title: "ruling",
-            fields: ["min_confidence", "rate_limit"],
-            advanced: ["rate_limit"],
+            fields: ["min_confidence", "rate_limit", "fallback_skip_minutes"],
+            advanced: ["rate_limit", "fallback_skip_minutes"],
           },
+          { section: "nfo_import", title: "taskModels", fields: ["task_models"] },
           { section: "reviews" },
         ],
       },

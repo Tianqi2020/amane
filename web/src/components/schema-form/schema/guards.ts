@@ -72,6 +72,11 @@ export function isModelPicker(schema: JSONSchemaObject): schema is TextJSONSchem
   return isText(schema) && schema["x-widget"] === "ModelPicker";
 }
 
+/** (fork) 各项大模型任务用的模型 (x-widget: "TaskModelTable"): 任务 -> 覆盖项的字典, 行是固定的 */
+export function isTaskModelTable(schema: JSONSchemaObject): schema is ObjectJSONSchema {
+  return schema.type === "object" && schema["x-widget"] === "TaskModelTable";
+}
+
 /** (fork) 代理池的出口选择器 (x-widget: "ProxyExitPicker"): 有序的出口名列表, 选项来自已保存的 network.proxy_exits */
 export function isProxyExitPicker(schema: JSONSchemaObject): schema is ArrayJSONSchema {
   return schema.type === "array" && schema["x-widget"] === "ProxyExitPicker";
