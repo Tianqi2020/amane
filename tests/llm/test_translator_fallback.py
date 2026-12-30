@@ -21,7 +21,7 @@ from amane.llm.translator import Backup, LLMTranslator, answering_models, asking
 T, F = Language.ZH_CN, MetadataField.TITLE
 TEXT = "Hello World, this is a rather long English title about nothing"
 REFUSAL = "抱歉，我无法翻译这段内容。"
-GOOD = "你好, 世界"
+GOOD = "你好, 世界, 这是一个相当长却什么也没说的英文标题"
 
 Reply = str | Exception | ModelResponse
 
