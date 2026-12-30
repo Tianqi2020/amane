@@ -821,7 +821,7 @@ class LineageStore:
         async with conn.execute(
             f"SELECT field, input_sha256, output, model, model_basis, translated_at FROM {TRANSLATIONS}"
             " WHERE number = ? AND variant = ? AND superseded_by IS NULL AND input_sha256 IS NOT NULL AND output IS NOT NULL"
-            " ORDER BY id",
+            " ORDER BY +id",  # ``+id``: 走番号索引, 同 ``append_only._select``
             (number, variant),
         ) as cur:
             cols = [d[0] for d in cur.description]

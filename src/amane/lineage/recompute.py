@@ -67,6 +67,8 @@ RUN_INDEXES = (f"CREATE INDEX IF NOT EXISTS ix_{RUNS}_run ON {RUNS}(run_id)",)
 RESULT_INDEXES = (
     f"CREATE INDEX IF NOT EXISTS ix_{RESULTS}_run ON {RESULTS}(run_id, status)",
     f"CREATE INDEX IF NOT EXISTS ix_{RESULTS}_movie ON {RESULTS}(metadata_id)",
+    # 按番号查 (删除弃置片数据时按 番号+版本 逐部删): 没有它每部片扫一次整表
+    f"CREATE INDEX IF NOT EXISTS ix_{RESULTS}_number ON {RESULTS}(number, variant)",
 )
 
 Status = Literal["same", "differs", "needs_model", "failed", "no_online_source"]
