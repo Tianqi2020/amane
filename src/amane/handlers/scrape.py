@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 import structlog
 from structlog.contextvars import bind_contextvars
 
-from .. import failures, task_issues
+from .. import failures, operator_context, task_issues
 from ..aggregate import (
     ALL_FIELDS,
     SCALAR_FIELDS,
@@ -40,6 +40,7 @@ from ..aggregate.actor_merge import (
 )
 from ..aggregate.actor_site_ids import actor_site_id_entries
 from ..aggregate.barred import barred_fields, conflict_barred, withdrawn_images, withdrawn_links  # (fork)
+from ..aggregate.cast_explain import annotate_from_result  # (fork, Q336)
 from ..aggregate.content_retype import retyped  # (fork)
 from ..aggregate.costar_gate import unasked_cast_sites  # (fork)
 from ..aggregate.engine import (
@@ -150,6 +151,17 @@ from ..db.repos.unmask import decisions_by_field
 from ..db.siblings import match_sibling, year_of
 from ..enums import ActorGender, DownloadableResource, Language, MetadataField, SiteName
 from ..lineage import runtime as lineage_runtime
+from ..lineage.cast_changes import (  # (fork, Q336)
+    CastChange,
+    CastMember,
+    CastTrigger,
+    CastWrite,
+    ChangeKind,
+    CoverageGap,
+    Reason,
+    TriggerKind,
+    diff_cast,
+)
 from ..lineage.first_layer import FirstLayer, held_in_current, match_first_layer  # (fork)
 from ..lineage.guard import lineage_write
 from ..lineage.image_drift import (
@@ -163,8 +175,9 @@ from ..lineage.image_drift import (
 from ..lineage.recompute import keep_for_model
 from ..lineage.recompute_settle import settle_adopted  # (fork)
 from ..lineage.recorder import BARRED_STATES, record_scrape, settings_fingerprint, site_state
-from ..lineage.store import TRANSLATIONS
+from ..lineage.store import TRANSLATIONS, LineageStore
 from ..lineage.translation_link import made_from_voided_text  # (fork)
+from ..lineage.trigger import trigger_for_task  # (fork, Q336)
 from ..llm import offline
 from ..llm.cache import BASIS_RANK, BASIS_UNKNOWN, basis_rank
 from ..llm.failures import (
@@ -514,6 +527,68 @@ def _current_stills(prior: Metadata | None) -> list[str]:
         if remote := [u for u in urls if u.startswith(("http://", "https://"))]:
             return remote
     return []
+
+
+_PAGE_HELD_REASONS = frozenset(  # (fork, Q336) 资料页类的待审原因: 要取反证缺口记下来
+    str(reason)
+    for reason in (
+        CostarReason.PAGE_UNVERIFIED,
+        CostarReason.PAGE_COUNTER,
+        CostarReason.PAGE_UNMATCHED,
+        CostarReason.PAGE_UNMATCHED_LISTED,
+    )
+)
+
+
+def _costar_summary(entry: Mapping[str, Any], gaps: Mapping[str, Sequence[CoverageGap]]) -> str:
+    """(fork, Q336) 共演条目的一句依据摘要 (只给还没有依据的新条目 / 状态变了的条目)."""
+    name = str(entry.get("name"))
+    parts: list[str] = []
+    if sources := [str(s) for s in entry.get("sources") or ()]:
+        spelled = dict.fromkeys(str(n) for n in (entry.get("written") or {}).values() if n and str(n) != name)
+        note = f" (写作「{'、'.join(spelled)}」)" if spelled else ""
+        parts.append(f"来源 {'、'.join(sources)} 列出{note}")
+    if reason := entry.get("reason"):
+        parts.append(f"判定原因 {reason}")
+    for gap in gaps.get(name, ()):
+        text = (
+            f"反证: {gap.site} 资料页作品表 ({gap.low} 至 {gap.high}, {gap.listed_count} 部) "
+            f"覆盖本片发行日 {gap.release} 却没有本片"
+        )
+        if gap.neighbors:
+            text += f", 相邻的 {'、'.join(gap.neighbors)} 在表里"
+        parts.append(text)
+    return f"程序记录: {'; '.join(parts)}" if parts else ""
+
+
+@dataclasses.dataclass
+class _CastRecord:
+    """(fork, Q336) 一次写库的演员表记录上下文."""
+
+    summaries: dict[str, str]
+    write: CastWrite = dataclasses.field(default_factory=lambda: CastWrite(after=()))
+    unexplained: list[str] = dataclasses.field(default_factory=list)
+
+    def recording(
+        self, annotate: Callable[[Sequence[CastChange]], Sequence[CastChange]]
+    ) -> Callable[[Sequence[CastChange]], Sequence[CastChange]]:
+        """解释之后记下对不上原因的人 (解释器抛异常时全部算, 第二层照 ``unexplained`` 写)."""
+
+        def run(changes: Sequence[CastChange]) -> Sequence[CastChange]:
+            try:
+                out = annotate(changes)
+            except Exception:
+                self.unexplained.extend(c.person for c in changes)
+                raise
+            self.unexplained.extend(c.person for c in out if c.reason is Reason.UNEXPLAINED)
+            return out
+
+        return run
+
+    def warnings(self) -> list[str]:
+        if not self.unexplained:
+            return []
+        return [f"演员表改动有对不上原因的 (unexplained): {'、'.join(dict.fromkeys(self.unexplained))}"]
 
 
 class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
@@ -1412,6 +1487,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 agreed_cast=[list(names) for names in result.agreed_cast],  # (fork)
                 costars=[dict(e) for e in result.costars],  # (fork)
                 costar_record=costar_on,  # (fork)
+                aggregate_result=result,  # (fork, Q336)
+                approved_costars=list(approved_costars),  # (fork, Q336)
+                revoked_costars=list(suppressed_costars),  # (fork, Q336)
                 same_number=same_number_states(
                     sb.raw, current_undecided(), current_refetch_deferred(), current_refetch_hints()
                 ),
@@ -1768,6 +1846,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         image_kept -= keep_back.fields
         model_kept_links = model_kept_links and not keep_back.links
         await self._keep_unread_links(result, prior, incoming_raw, payload.number)  # (fork)
+        cast_before = await self._cast_before(payload.number, variant)  # (fork, Q336)
         async with lineage_write("scrape", manual_record=True):
             meta = await self._repo.upsert_metadata(
                 number=payload.number,
@@ -1819,6 +1898,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         assert meta.id is not None
         await attach_scope_metadata(meta.id)
         first_layer = await self._first_layer(meta)  # (fork) 复用的快照沿用第一层原来的哈希
+        cast_record = await self._cast_record(  # (fork, Q336)
+            meta, result, payload, cast_before, approved=approved_costars, revoked=suppressed_costars
+        )
         await self._record_lineage(
             meta,
             result,
@@ -1830,6 +1912,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             kept_links=model_kept_links,
             no_translator=translator is None,
             untranslated=unwritten,
+            cast=cast_record.write if cast_record is not None else None,  # (fork, Q336)
         )
         if images_materialized and not image_incomplete and image_inputs is not None:  # (fork)
             await self._record_materialized(meta, image_inputs, covers_checked, hd_checked_input)
@@ -1844,7 +1927,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         ):
             held_names = [r.name for r in await self._repo.list_costar_records(meta.id)]
             entity_ids = await self._repo.actor_ids_by_name([*held_names, *(str(e["name"]) for e in result.costars)])
-            await self._repo.replace_costar_records(meta.id, result.costars, entity_ids)
+            await self._repo.replace_costar_records(
+                meta.id,
+                result.costars,
+                entity_ids,
+                summaries=cast_record.summaries if cast_record is not None else None,  # (fork, Q336)
+                trigger=cast_record.write.trigger if cast_record is not None else None,  # (fork, Q336)
+            )
         # 封面核对 (落盘前确认): 各站封面差别太大 / 只有低清图 / 与已有本地图片不同, 记成封面待审. 封面字段锁着 (含用户选定过) 不核对.
         if (
             web_client is not None
@@ -2145,7 +2234,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 translation_ran=translator is not None and bool(translate_hot.llm.translate_fields),
                 translation_failures=translation_failures,
                 plot_outcome=plot_result,
-                warnings=list(result.warnings),
+                warnings=[*result.warnings, *(cast_record.warnings() if cast_record is not None else [])],
                 actor_sources={name: list(keys) for name, keys in result.actor_sources.items()},
                 duration_check_failed=not duration_checked,
                 excluded_sources=[ExcludedSource.model_validate(item) for item in result.excluded_sources],
@@ -2304,6 +2393,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         no_translator: bool = False,
         untranslated: Collection[str] = (),
         first_layer: FirstLayer | None = None,
+        cast: CastWrite | None = None,
     ) -> None:
         """第二层: 写这次刮削的判定、逐站结论与每个库值的来源. 写失败只记 error, 不挡刮削, 指针不更新 (自检会列出这部片)."""
         store = lineage_runtime.get_store()
@@ -2333,10 +2423,90 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 keep_translations=no_translator,
                 keep_translation_fields=untranslated,
                 first_layer=first_layer,
+                cast=cast,
             )
             await self._repo.set_lineage_judgment(meta.id, judgment_id)
         except Exception:
             current().error("lineage record failed", metadata_id=meta.id, exc_info=True)
+
+    async def _cast_before(self, number: str, variant: str) -> list[CastMember] | None:
+        """(fork, Q336) 写库前的演员名单 (连着的演员 id); 读不了返回 ``None`` (第二层改用现行的演员行)."""
+        if lineage_runtime.get_store() is None:
+            return None
+        try:
+            prior = await self._repo.get_metadata_by_number(number, variant)
+            if prior is None or prior.id is None:
+                return []
+            return [CastMember(*item) for item in await self._repo.get_movie_cast_members(prior.id)]
+        except Exception:
+            current().warning("cast before unreadable", number=number, exc_info=True)
+            return None
+
+    async def _cast_record(
+        self,
+        meta: Metadata,
+        result: AggregateResult,
+        payload: ScrapePayload,
+        before: list[CastMember] | None,
+        *,
+        approved: Sequence[str],
+        revoked: Sequence[str],
+    ) -> _CastRecord | None:
+        """(fork, Q336) 这次写库要交给第二层的演员表上下文与新共演条目的依据摘要. 出错只记, 不挡刮削."""
+        store = lineage_runtime.get_store()
+        if store is None or meta.id is None:
+            return None
+        try:
+            after = [CastMember(*item) for item in await self._repo.get_movie_cast_members(meta.id)]
+            ids_by_name: dict[str, set[int]] = {}
+            for change in diff_cast(before or [], after):
+                if change.change is ChangeKind.REMOVED and change.actor_id is not None:
+                    ids_by_name.setdefault(change.person, set()).add(change.actor_id)
+            held = [
+                str(e["name"])
+                for e in result.costars
+                if e.get("status") == str(CostarStatus.PENDING) and e.get("reason") in _PAGE_HELD_REASONS
+            ]
+            if held:
+                for name, actor_id in (await self._repo.actor_ids_by_name(held)).items():
+                    ids_by_name.setdefault(name, set()).add(actor_id)
+            gaps: dict[str, tuple[CoverageGap, ...]] = {}
+            if ids_by_name:
+                gaps = await self._repo.costar_coverage_gaps(ids_by_name, meta.number, exclude_metadata_id=meta.id)
+            record = _CastRecord(summaries={str(e["name"]): _costar_summary(e, gaps) for e in result.costars})
+            record.write = CastWrite(
+                after=after,
+                before=before,
+                annotate=record.recording(
+                    partial(
+                        annotate_from_result,
+                        result=result,
+                        counter=gaps,
+                        adopted=tuple(approved),
+                        revoked=tuple(revoked),
+                    )
+                ),
+                trigger=await self._cast_trigger(store, payload),
+            )
+            return record
+        except Exception as exc:
+            current().error("cast change context failed", metadata_id=meta.id, exc_info=True)
+            failures.lost("cast_changes", "演员表改动记录没写进第二层", exc)
+            return None
+
+    async def _cast_trigger(self, store: LineageStore, payload: ScrapePayload) -> CastTrigger:
+        """(fork, Q336)"""
+        task_id = get_task_id()
+        try:
+            return await trigger_for_task(self._repo, store, task_id, adopt_run_id=payload.adopt_run_id)
+        except Exception:
+            current().warning("cast change trigger unavailable", exc_info=True)
+            return CastTrigger(
+                kind=TriggerKind.ADOPT if payload.offline else TriggerKind.SCRAPE,
+                task_id=task_id,
+                run_id=payload.adopt_run_id,
+                operator=operator_context.or_current("manual"),
+            )
 
     async def _bound_file(self, number: str, variant: str) -> MediaFile | None:
         """条目 (番号 + variant) 已绑定的文件里第一个能读到副本时长的; 没有条目 / 没绑文件 / 都读不到时长取第一个文件.

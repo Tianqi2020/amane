@@ -203,6 +203,7 @@ async def test_adopt_followups_take_this_runs_differs_and_hold_the_ones_that_los
     assert first.task_type is TaskType.SCRAPE and first.priority == ADOPT_PRIORITY
     assert first.payload["offline"] is True and first.payload["no_organize"] is True
     assert first.payload["number"] == "AAA-001"
+    assert first.payload["adopt_run_id"] == "r1"  # (fork, Q336)
 
 
 @pytest.mark.asyncio
