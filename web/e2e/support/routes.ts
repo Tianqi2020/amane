@@ -57,6 +57,7 @@ export const PAGE_URLS: Record<string, string[]> = {
     "/data?tab=recompute",
     "/data?tab=logs",
     "/data?tab=history",
+    "/data?tab=history&view=cast", // (fork, Q336) 演员表改动视图
   ],
   "/feeds": ["/feeds"],
   "/feeds/sources": ["/feeds/sources"],
