@@ -15,6 +15,7 @@ from ...enum_text import site_state_text  # (fork)
 from ...enums import MetadataField
 from ...handlers import LineageBackfillPayload, ScrapePayload
 from ...lineage import append_only as ao
+from ...lineage import cast_changes as cc
 from ...lineage.first_layer import snapshot_sha  # (fork)
 from ...lineage.recorder import BARRED_STATES, site_state
 from ...lineage.rule_changes import rule_change_statuses
@@ -28,6 +29,8 @@ from ...scheduler.interactive import interactive_priority
 from ...sources import runtime as sources_runtime  # (fork)
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.lineage import (
+    CastChangesQuery,
+    CastChangesResponse,
     GapState,
     LineageBackfillResponse,
     LineageChooseSourceRequest,
@@ -48,6 +51,7 @@ from ..models.lineage import (
     SiteGapsRescrapeRequest,
     SiteGapsResponse,
 )
+from ..support.cast_changes import cast_change_items
 
 logger = structlog.get_logger()
 
@@ -297,6 +301,7 @@ async def lineage_movie(metadata_id: int, repo: RepoDep, runtime: RuntimeDep) ->
                 basis=verdict["basis"] if verdict else None,
                 locked=bool(row["locked"]),
                 judged_at=judgment["created_at"] if judgment else row["created_at"],
+                supporters=_supporters(row) if row["field"] == "actors" else [],
             )
         )
     raw = meta.raw or {}
@@ -349,7 +354,64 @@ async def lineage_movie(metadata_id: int, repo: RepoDep, runtime: RuntimeDep) ->
         fields=fields,
         issues=issues,
         disagreements=disagreements,
+        cast_changes=await cast_change_items(conn, await cc.list_for_movie(conn, metadata_id)),
     )
+
+
+def _supporters(row: dict[str, Any]) -> list[str]:
+    value = _loads(row.get("derived_from"))
+    return [str(v) for v in value] if isinstance(value, list) else []
+
+
+async def _titles(repo: Repository, rows: list[cc.CastChangeRow]) -> dict[int, str | None]:
+    ids = [r.change.metadata_id for r in rows if r.change.metadata_id is not None]
+    return {m.id: m.title for m in await repo.get_metadata_by_ids(ids) if m.id is not None}
+
+
+async def _cast_page(
+    repo: Repository, runtime: RuntimeDep, flt: cc.CastChangeFilter, page: int, page_size: int
+) -> CastChangesResponse:
+    store = runtime.lineage_store
+    if store is None:
+        raise HTTPException(status_code=503, detail="lineage store unavailable")
+    conn = await store.connection()
+    rows, total = await cc.list_all(conn, flt, page=page, page_size=page_size)
+    items = await cast_change_items(conn, rows, titles=await _titles(repo, rows))
+    return CastChangesResponse(items=items, total=total, page=page, page_size=page_size)
+
+
+@router.get("/actor/{actor_id}/cast-changes")
+async def lineage_actor_cast_changes(
+    actor_id: int,
+    repo: RepoDep,
+    runtime: RuntimeDep,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=500)] = 50,
+) -> CastChangesResponse:
+    """演员详情「作品表改动」: 她被加进 / 删出 / 改名 / 改连接的片 (含改连接走掉的), 按发生时间降序; 只读."""
+    return await _cast_page(repo, runtime, cc.CastChangeFilter(actor_id=actor_id), page, page_size)
+
+
+@router.get("/cast-changes")
+async def lineage_cast_changes(
+    query: Annotated[CastChangesQuery, Query()], repo: RepoDep, runtime: RuntimeDep
+) -> CastChangesResponse:
+    """全库的演员表改动 (修改记录页「演员表改动」), 按发生时间降序分页; 各项筛选取交集; 只读."""
+    reasons = [str(r) for r in query.reasons]
+    if query.unexplained_only:
+        unexplained = str(cc.Reason.UNEXPLAINED)
+        if reasons and unexplained not in reasons:  # 交集为空
+            return CastChangesResponse(items=[], total=0, page=query.page, page_size=query.page_size)
+        reasons = [unexplained]
+    flt = cc.CastChangeFilter(
+        reasons=tuple(reasons),
+        certainties=tuple(str(c) for c in query.certainties),
+        changes=tuple(str(c) for c in query.changes),
+        since=query.since,
+        until=query.until,
+        current_only=query.current_only,
+    )
+    return await _cast_page(repo, runtime, flt, query.page, query.page_size)
 
 
 @dataclass(frozen=True)

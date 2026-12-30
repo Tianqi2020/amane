@@ -20,6 +20,7 @@ import { z } from "zod";
 import { type ReactNode, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { PerformerFlagNotice } from "@/components/media/performer-flag-hint";
+import { ActorCastChanges } from "@/components/lineage/cast-changes-table";
 import {
   batchActorsMutation,
   batchFacetsMutation,
@@ -427,6 +428,7 @@ function ActorDetailPage() {
       ) : null}
 
       {actor && <ActorIdentityPanel actorId={id} />}
+      {actor && <ActorCastChanges key={id} actorId={id} />}
 
       <Group gap="sm" align="center" wrap="wrap" style={{ minWidth: 0 }}>
         <Divider

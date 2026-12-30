@@ -96,6 +96,31 @@ function unmaskReviewSpans(value: unknown): UnmaskReviewSpan[] {
   return out;
 }
 
+interface CastPreview {
+  change: string;
+  person: string;
+  reason: string;
+  reason_text: string;
+}
+
+/** (fork) 演员差异里的改动原因预览 (后端放在 \`\`detail.actors.cast_changes\`\`); 格式不对的项跳过. */
+function castPreview(value: unknown): CastPreview[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item: unknown) => {
+    if (typeof item !== "object" || item === null) return [];
+    const { change, person, reason, reason_text } = item as Record<string, unknown>;
+    if (typeof change !== "string" || typeof person !== "string") return [];
+    return [
+      {
+        change,
+        person,
+        reason: typeof reason === "string" ? reason : "",
+        reason_text: typeof reason_text === "string" ? reason_text : "",
+      },
+    ];
+  });
+}
+
 function ResultDetail({ metadataId }: { metadataId: number }) {
   const { t } = useTranslation("lineage");
   const fieldLabel = useFieldLabel();
@@ -115,6 +140,13 @@ function ResultDetail({ metadataId }: { metadataId: number }) {
             <b>{fieldLabel(name)}</b>: {show(diff.stored)} → {show(diff.candidate)}
             {(data.spelling_only ?? []).includes(name) ? ` (${t("recompute.spellingOnly")})` : ""}
           </Text>
+          {castPreview(diff.cast_changes).map((c) => (
+            <Text key={`${c.change}-${c.person}`} size="xs" c="dimmed">
+              {t(`cast.change.${c.change}`, { defaultValue: c.change })} {c.person}:{" "}
+              {t(`cast.reason.${c.reason}`, { defaultValue: c.reason })}
+              {c.reason_text ? ` (${c.reason_text})` : ""}
+            </Text>
+          ))}
           {unmaskReviewSpans(diff.unmask_review).map((span, i) => (
             <Text key={i} size="xs" c={toneColor("warning")}>
               {t("recompute.unmaskReview", {
