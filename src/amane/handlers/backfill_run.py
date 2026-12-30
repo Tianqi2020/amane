@@ -53,19 +53,22 @@ def load() -> BackfillRun | None:
 
 
 def start(daily_share: int | None) -> None:
+    """先写文件再改内存: 写不下去时抛出, 进行状态保持原样."""
     global _run
-    _run = BackfillRun(daily_share)
+    run = BackfillRun(daily_share)
     if _path is not None:
         temp = _path.with_suffix(".tmp")
-        temp.write_text(json.dumps(asdict(_run)), "utf-8")
+        temp.write_text(json.dumps(asdict(run)), "utf-8")
         temp.replace(_path)
+    _run = run
 
 
 def stop() -> None:
+    """先删文件再改内存: 删不掉时抛出, 仍是进行中 (与重启后读回的一致)."""
     global _run
-    _run = None
     if _path is not None:
         _path.unlink(missing_ok=True)
+    _run = None
 
 
 def active(hot: HotSettings) -> bool:

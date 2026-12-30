@@ -20,12 +20,14 @@ from amane.crawlers.actor.sites.av_league_names import ListedPage, NameList
 from amane.crawlers.actor.sites.theporndb import ThePornDBActorCrawler
 from amane.crawlers.actor.sites.wikidata import WikidataActorCrawler
 from amane.crawlers.actor.sites.wikipedia import WikipediaActorCrawler
+from amane.crawlers.base import Crawler, CrawlerProfile
 from amane.crawlers.http import HttpClient
-from amane.crawlers.models import FileDuration, MediaMetadata, SearchQuery
+from amane.crawlers.models import FetchOptions, FileDuration, MediaMetadata, SearchQuery
 from amane.crawlers.r18dev import importer as importer_module
 from amane.crawlers.r18dev.importer import R18Importer
 from amane.crawlers.sites.javbus import JavBusCrawler
 from amane.crawlers.sites.waap import WaapCrawler
+from amane.enums import SiteName
 from amane.net.errors import SourceError
 from amane.net.http import HostPace, RateLimiters, WebClient
 from amane.net.proxy_pool import ExitHealth, ExitRouter, _PlanBuilder
@@ -392,3 +394,42 @@ async def test_the_password_of_an_existing_readonly_role_is_updated(
     admin = _Admin(privileged)
     await _importer(monkeypatch, admin)._ensure_readonly_role(admin)
     assert any('PASSWORD "FAKE-NEW-PW"' in s and s.startswith("ALTER ROLE") for s in admin.statements) is altered
+
+
+# --- 只差补零的同号条目 ---
+
+
+class _Padded(Crawler):
+    """详情页自报 ``DVAJ-0033``, 入参是 ``DVAJ-033``."""
+
+    picks_by_file_evidence = True
+
+    @classmethod
+    def profile(cls) -> CrawlerProfile:
+        return CrawlerProfile(name=SiteName.JAVBUS, base_url="https://padded.test", reuse_known_url=True)
+
+    async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
+        raise AssertionError("记下的地址番号只差补零, 不该再检索")
+
+    async def _search_all(self, query: SearchQuery, options: FetchOptions | None = None) -> list[str] | None:
+        return ["https://padded.test/a", "https://padded.test/b"]
+
+    async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
+        return MediaMetadata(number="DVAJ-0033", title=url, source_url=url)
+
+
+@pytest.mark.asyncio
+async def test_a_known_url_with_a_zero_padded_number_is_reused() -> None:
+    """Q390 同一套番号比较."""
+    options = FetchOptions(known_url="https://padded.test/a")
+    result = await _Padded(HttpClient(AsyncMock())).fetch(SearchQuery(number="DVAJ-033"), options)
+    assert result is not None and result.title == "https://padded.test/a"
+
+
+@pytest.mark.asyncio
+async def test_same_number_entries_that_differ_in_zero_padding_are_compared() -> None:
+    query = SearchQuery(
+        number="DVAJ-033", file_duration=FileDuration(seconds=7200, tolerance_percent=3, tolerance_minutes=3)
+    )
+    result = await _Padded(HttpClient(AsyncMock())).fetch(query)
+    assert result is not None and result.number == "DVAJ-0033"

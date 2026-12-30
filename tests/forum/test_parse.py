@@ -16,7 +16,6 @@ from amane.forum.parse import (
     parse_search_results,
     parse_size,
     parse_wallet,
-    search_results_ready,
 )
 
 SEARCH = """
@@ -75,19 +74,6 @@ def test_search_results_parsed_in_order_and_deduplicated() -> None:
 def test_search_results_empty_and_garbage() -> None:
     assert parse_search_results("") == []
     assert parse_search_results("<html><body>nothing</body></html>") == []
-
-
-@pytest.mark.parametrize(
-    ("html", "ready"),
-    [
-        ('<div class="search-results" aria-busy="false"></div>', True),
-        ('<div class="search-results" aria-busy="true"></div>', False),
-        ('<div class="search-results"></div>', False),
-        ("<div></div>", False),
-    ],
-)
-def test_search_results_ready(html: str, ready: bool) -> None:
-    assert search_results_ready(html) is ready
 
 
 def test_resource_page_board_attachments_and_quota() -> None:

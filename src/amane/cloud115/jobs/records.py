@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from ...config import HotSettings
     from ...db.cloud115_models import Cloud115Job
     from ...db.repository import Repository
+    from ...transcode.turn import CompanionLocator
     from ..budget import SpaceBudget
     from ..classify import Classifier
     from ..cloud_download.board import CloudTaskBoard
@@ -137,6 +138,8 @@ class JobPlan(BaseModel):
     """内容核实过; 假的弃置后上传到「未核实」."""
     task_id: int | None = None
     """包取回来以后提交的撤销任务."""
+    restore_after: int | None = None
+    """提交撤销任务前记下的意图: 那时本片最大的撤销任务号 (没有为 0). 续跑时比它新的就是这件事交的."""
     staged: list[str] = Field(default_factory=list)
     """(fork) 取回: 与 ``files`` 同序, 各自在临时文件夹里的来源. 放到一半被挡住时凭它接着放."""
     blocked_since: datetime | None = None
@@ -171,6 +174,8 @@ class JobContext:
     disk: asyncio.Lock
     """解压、搬大文件一次一件, 免得几件一起抢硬盘."""
     read_headers: HeaderReader
+    companion_targets: CompanionLocator
+    """片库里一部片的附属文件各在哪."""
     sleep: Callable[[float], Awaitable[None]]
 
 

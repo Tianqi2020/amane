@@ -97,3 +97,52 @@ describe("模型名输入框", () => {
     expect(screen.queryByText(/当前接口类型不认识这种写法/)).not.toBeNull();
   });
 });
+
+function FallbackHarness({ section }: { section: Section & { fallback_model: string } }) {
+  const form = useForm({ defaultValues: { section } });
+  return (
+    <MantineProvider env="test">
+      <ModelField
+        name="section.fallback_model"
+        schema={{ type: "string", "x-widget": "ModelPicker", "x-fallback-of": "model" }}
+        label="备用型号"
+        form={form}
+        i18nPath="section.fallback_model"
+        i18nPrefix="settings:fields"
+      />
+      <form.Subscribe selector={(s) => JSON.stringify(s.values)}>
+        {(json) => <output>{json}</output>}
+      </form.Subscribe>
+    </MantineProvider>
+  );
+}
+
+const claude = { provider: "claude_cli", api_type: "anthropic", model: "claude-opus-5-6" };
+
+describe("备用型号输入框", () => {
+  it("下拉多「同档上一版」「不用备用」「上一版」; 选不用备用存空串", () => {
+    render(<FallbackHarness section={{ ...claude, fallback_model: "auto" }} />);
+    expect(screen.queryByText(/改用同一档的上一版/)).not.toBeNull();
+    const input = screen.getByLabelText<HTMLInputElement>("备用型号");
+    fireEvent.click(input);
+    expect(screen.getAllByRole("option")).toHaveLength(10);
+    fireEvent.click(screen.getByRole("option", { name: /不用备用/ }));
+    expect(input.value).toBe("");
+    expect(values()).toContain('"fallback_model":""');
+    expect(screen.queryByText(/不换型号/)).not.toBeNull();
+  });
+
+  it("写得和主用一样: 提示不会换", () => {
+    render(<FallbackHarness section={{ ...claude, fallback_model: " Claude-Opus-5-6 " }} />);
+    expect(screen.queryByText("和主用相同, 不会换")).not.toBeNull();
+  });
+
+  it("主用不是 Claude: 只有自动与不用两项, 说明自动等于不用", () => {
+    render(
+      <FallbackHarness section={{ api_type: "chat", model: "sakura", fallback_model: "auto" }} />,
+    );
+    expect(screen.queryByText(/自动等于不用备用/)).not.toBeNull();
+    fireEvent.click(screen.getByLabelText("备用型号"));
+    expect(screen.getAllByRole("option")).toHaveLength(2);
+  });
+});

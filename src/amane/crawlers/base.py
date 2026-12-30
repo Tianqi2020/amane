@@ -25,7 +25,7 @@ from .hint import release_years
 from .http import HttpClient, capture_detail, page_rewinder
 from .login_form import LoginForm
 from .login_probe import LoginProbe
-from .parsing import select_number_index
+from .parsing import is_listed_number
 from .same_number import (
     Candidate,
     hint_supports,
@@ -381,7 +381,7 @@ class Crawler(ABC):
                     if exc.reason is FailureReason.NOT_FOUND:
                         continue
                     raise
-            if page is not None and select_number_index([page.number], query.number) is not None:
+            if page is not None and is_listed_number(page.number, query.number):
                 pages[url] = page
         if not pages:
             self.logger.warning("scrape failed", number=query.number, url=urls[0])
@@ -435,7 +435,7 @@ class Crawler(ABC):
                     capture.pages.clear()  # 弃用的旧地址不是这部片的原文
                     return None
                 raise
-            if result is None or select_number_index([result.number], query.number) is None:
+            if result is None or not is_listed_number(result.number, query.number):
                 self.logger.info("known detail url mismatch, falling back to search", number=query.number, url=known)
                 capture.pages.clear()
                 return None

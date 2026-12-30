@@ -1,5 +1,5 @@
-import { expect, test } from "./support/fixtures";
-import { settle, sweepViewControls } from "./support/page";
+import { test } from "./support/fixtures";
+import { expectPageLoaded, settle, sweepViewControls } from "./support/page";
 import { PAGE_URLS } from "./support/routes";
 
 /** 刚装好、一部影片都没有: 每个不指向具体条目的页面都能打开、能切换视图, 不报错也不空白. */
@@ -14,7 +14,7 @@ for (const url of URLS) {
   test(`空库打开 ${url}`, async ({ page, issues }) => {
     await page.goto(url);
     await settle(page);
-    await expect(page.locator("main")).not.toBeEmpty();
+    await expectPageLoaded(page, issues, url);
     await sweepViewControls(page, issues);
   });
 }

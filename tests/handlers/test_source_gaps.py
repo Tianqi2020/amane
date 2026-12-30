@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
@@ -538,3 +539,23 @@ async def test_an_unconfigured_site_is_a_failure_not_a_missing_film(repo: Reposi
     facts = FilmFacts(meta, answers=answers, fetches={}, usable=set(), placeholders=set(), check=None, rescue={})
     gap = classify(facts, _hot(("dmm", "javbus")), downloaded=(), backfill=False, now=_NOW)[_ACTORS]
     assert gap.state == FAILED and {s.site: s.outcome for s in gap.sites}["javbus"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_scan_yields_between_films(
+    repo: Repository, store: SourcesStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(Q354) 全库盘点的归类是纯 CPU: 部与部之间要让出事件循环, 否则上万部时接口几十秒没有应答."""
+    for n in range(5):
+        await _film(repo, f"ABC-{n:03d}")
+    order: list[str] = []
+    real = source_gaps.classify
+
+    def classify_and_note(*args: Any, **kwargs: Any) -> Any:
+        order.append("film")
+        asyncio.get_running_loop().call_soon(order.append, "loop")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(source_gaps, "classify", classify_and_note)
+    await scan_source_gaps(repo, _hot(), store=store, now=_NOW)
+    assert order == ["film", "loop"] * 5

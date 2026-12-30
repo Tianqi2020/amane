@@ -14,7 +14,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 import structlog
 
@@ -30,14 +30,17 @@ from ..library.rules import is_in_reserved_dir, is_work_file
 from ..observability.recorder import get_task_id
 from ..organize.path_templates import normalize_link_template
 from .records import plan_of, turn_of
-from .replace import CannotReplace, NotYet, Replacer, _busy, _id, _there, _write, replaceable
+from .replace import CannotReplace, NotYet, Replacer, _id, _there, replaceable
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Collection, Sequence
+
     from ..config import HotSettings
-    from ..db.models import Library, MediaFile
+    from ..db.models import Library, MediaFile, Metadata
     from ..db.repository import Repository
     from ..db.transcode_models import ReplaceRule, TranscodeJob
     from ..handlers._common import LibraryTaskLocks
+    from ..handlers.file import CompanionTargets
     from ..media import ResourceStore
     from ..net.http import WebClient
 
@@ -95,6 +98,30 @@ def _in_library(job: TranscodeJob) -> bool:
     return stage in ABANDONABLE and (job.replaced_at is not None or plan_of(job).swap is not None)
 
 
+type CompanionLocator = Callable[
+    [Repository, MediaFile, Metadata, Library, Sequence[Path] | None], Awaitable[CompanionTargets]
+]
+"""``handlers.file.companion_targets``. 处理器依赖本模块, 所以由调用方传入."""
+
+
+class CompanionWriter(Protocol):
+    """``handlers.file.write_companions``. 处理器依赖本模块, 所以由调用方传入."""
+
+    def __call__(
+        self,
+        repo: Repository,
+        media_file_id: int,
+        config: HotSettings,
+        resource_store: ResourceStore,
+        *,
+        web_client: WebClient | None = None,
+        safe_dirs: Sequence[Path] | None = (),
+        watermark_dir: Path | None = None,
+        mediainfo: bool = False,
+        saved: Collection[Path] = (),
+    ) -> Awaitable[str | None]: ...
+
+
 class Turner:
     """用户点了替换 / 换回以后做的事."""
 
@@ -107,6 +134,8 @@ class Turner:
         hot: HotSettings,
         replaced: Path,
         rule: ReplaceRule,
+        write_companions: CompanionWriter,
+        companion_targets: CompanionLocator,
         resource_store: ResourceStore | None,
         web_client: WebClient | None = None,
         safe_dirs: list[Path] | None = None,
@@ -118,6 +147,8 @@ class Turner:
         self._hot = hot
         self._replaced = replaced
         self._rule = rule
+        self._write_companions = write_companions
+        self._companion_targets = companion_targets
         self._store = resource_store
         self._web = web_client
         self._safe_dirs = safe_dirs
@@ -266,13 +297,15 @@ class Turner:
         """片库里现在归这一件存的."""
         video = Path(media.path)
         theirs = await self._siblings(job, media)
-        listed = await library_files(self._repo, media, library, self._safe_dirs)
+        listed = await library_files(
+            self._repo, media, library, self._safe_dirs, companion_targets=self._companion_targets
+        )
         return [item for item in listed if item[1] == video or (item[0], item[2], item[3]) not in theirs]
 
     async def _save_old(self, job: TranscodeJob) -> TranscodeJob:
         media, library = await self._film(job)
         film = media.id or 0
-        if _busy(film):
+        if self._replacer.board.busy(film):
             raise CannotReplace("这部片上一次的读写还没停下 (盘没有响应), 稍后再试")
         folder = await self._folder(job, media)
         job = await self._reload(job)
@@ -324,9 +357,9 @@ class Turner:
             fsops.part_path(local).unlink(missing_ok=True)
             fsops.staged_copy(source, local, on_chunk=step, digest=digest)
 
-        await _write(film, copy, patience=_PATIENCE_S)
+        await self._replacer.board.write(film, copy, patience=_PATIENCE_S)
         wanted = digest.hexdigest().upper()
-        if (await _write(film, partial(sha1_of, local), patience=_PATIENCE_S)).upper() != wanted:
+        if (await self._replacer.board.write(film, partial(sha1_of, local), patience=_PATIENCE_S)).upper() != wanted:
             raise CannotReplace(f"存到本机以后再读一遍, 内容和片库里的不一样: {local}")
         return wanted
 
@@ -353,8 +386,6 @@ class Turner:
 
     async def _write_new(self, job: TranscodeJob) -> str:
         """在影片现在的位置写新刮削内容. 返回附带说明."""
-        from ..handlers.file import write_companions  # 处理器依赖本模块
-
         media, library = await self._film(job)
         if self._store is None:
             raise CannotReplace("没有图片缓存, 写不了刮削内容")
@@ -376,7 +407,7 @@ class Turner:
                 await self._repo.change_transcode_turn(_id(job), frm=(TurnStage.SWAPPED,), writing=True, owed=False)
             names = [item.name for item in turn.files]
             names += [name for name, _, _ in await self._siblings(job, media)]
-            skipped = await write_companions(
+            skipped = await self._write_companions(
                 self._repo,
                 media.id or 0,
                 self._hot,
@@ -391,7 +422,9 @@ class Turner:
             own = {item.name for item in turn.files if not item.gone}
             listed = {
                 name: (name, size, mtime_ns)
-                for name, path, size, mtime_ns in await library_files(self._repo, media, library, self._safe_dirs)
+                for name, path, size, mtime_ns in await library_files(
+                    self._repo, media, library, self._safe_dirs, companion_targets=self._companion_targets
+                )
                 if path != Path(media.path)
             }
             theirs: set[str] = set()
@@ -593,7 +626,9 @@ class Turner:
                 handed.append((name, size, mtime_ns))
                 continue
             target = Path(os.path.normpath(video.parent / name))
-            await _write(media.id or 0, partial(_remove_as_written, target, size, mtime_ns, root), patience=_PATIENCE_S)
+            await self._replacer.board.write(
+                media.id or 0, partial(_remove_as_written, target, size, mtime_ns, root), patience=_PATIENCE_S
+            )
         if handed:
             other = others[0]
             merged = {entry[0]: entry for entry in [*handed, *turn_of(other).written]}
@@ -617,7 +652,7 @@ class Turner:
                 raise _wait_for(*found)
             for item in others:
                 target = Path(os.path.normpath(folder / item.name))
-                await _write(media.id or 0, partial(_put, item, target, root), patience=_PATIENCE_S)
+                await self._replacer.board.write(media.id or 0, partial(_put, item, target, root), patience=_PATIENCE_S)
             await self._remove_new(job, media, root)
             await self._drop_saved(turn, videos=False)
             await self._repo.change_transcode_turn(
@@ -668,10 +703,15 @@ def _wait_for(job: TranscodeJob, film: MediaFile) -> NotYet:
     )
 
 
-async def library_files(repo: Repository, media: MediaFile, library: Library, safe_dirs: list[Path] | None) -> _Listed:
+async def library_files(
+    repo: Repository,
+    media: MediaFile,
+    library: Library,
+    safe_dirs: list[Path] | None,
+    *,
+    companion_targets: CompanionLocator,
+) -> _Listed:
     """片库里这部片的影片与附属文件."""
-    from ..handlers.file import companion_targets  # 处理器依赖本模块
-
     video = Path(media.path)
     folder, root = video.parent, Path(library.root_for(media.path))
     registered = await repo.list_media_files_under(media.library_id, str(folder))

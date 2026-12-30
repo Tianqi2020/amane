@@ -6,6 +6,8 @@
 
 downgrade: NFO / ONLINE 的 resolution 改回 CONFIRMED, 去掉 raw 快照里 ``_identity`` 的 ``released`` 标记 (只删标记, 不动数据),
 再删两列.
+删列用 SQLite 原生 ``DROP COLUMN``, 不用 batch 整表重建: 重建靠反射, 会丢掉 ``ix_metadata_number`` 的
+``COLLATE NOCASE`` 和 ``ix_metadata_updated_at_id`` 的 ``DESC`` (fork).
 
 Revision ID: e1f4a9c7b3d2
 Revises: 666eb4005246
@@ -49,7 +51,5 @@ def downgrade() -> None:
                 sa.text("UPDATE metadata SET raw = :raw WHERE id = :id"),
                 {"raw": json.dumps(data, ensure_ascii=False), "id": row_id},
             )
-    with op.batch_alter_table("identity_reviews") as batch_op:
-        batch_op.drop_column("prev_state")
-    with op.batch_alter_table("metadata") as batch_op:
-        batch_op.drop_column("lineage_judgment_id")
+    op.drop_column("identity_reviews", "prev_state")
+    op.drop_column("metadata", "lineage_judgment_id")
