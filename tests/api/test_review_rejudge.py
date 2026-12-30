@@ -311,7 +311,7 @@ async def test_film_undo_skips_entries_undone_meanwhile(
     handler = ReviewRejudgeHandler(repo, HotSettings())
     task = await repo.get_task(done.json()["task_id"])
     assert task is not None
-    await handler.handle(task.id, ReviewRejudgePayload.model_validate(task.payload))
+    await handler.handle(ReviewRejudgePayload.model_validate(task.payload))
     rows, _ = await repo.page_image_reviews()
     film = next(r.review.metadata_id for r in rows if r.review.id == review_id)
     listing = repo.list_rejudge_log

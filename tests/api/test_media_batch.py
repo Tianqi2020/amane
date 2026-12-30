@@ -259,11 +259,14 @@ class TestRestoreNfoReadsUnderLock:
         read = seed_library.list_media_files
         moved: list[bool] = []
 
+        media_id = media.id
+        assert media_id is not None
+
         async def read_then_move(*args: Any, **kwargs: Any) -> Any:
             rows = await read(*args, **kwargs)
             if not moved:
                 moved.append(True)
-                await seed_library.update_media_file(media.id, path=str(new_dir / "ABC-001.mp4"))
+                await seed_library.update_media_file(media_id, path=str(new_dir / "ABC-001.mp4"))
             return rows
 
         monkeypatch.setattr(seed_library, "list_media_files", read_then_move)

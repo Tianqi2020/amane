@@ -730,7 +730,8 @@ async def test_merge_reads_raw_under_the_write_lock(
 ):
     """(fork) 合并按写入那一刻的 raw 取值; 那时影片没了回 404."""
     meta = await repo.upsert_metadata(number="ABC-001", title="old", raw={"dmm": {"title": "before"}})
-    assert meta.id is not None
+    metadata_id = meta.id
+    assert metadata_id is not None
     original = repo.update_metadata
     meanwhile = []
 
@@ -739,12 +740,12 @@ async def test_merge_reads_raw_under_the_write_lock(
         return await original(metadata_id, **kwargs)
 
     monkeypatch.setattr(repo, "update_metadata", racing)
-    meanwhile.append(lambda: original(meta.id, raw={"dmm": {"title": "after"}}))
+    meanwhile.append(lambda: original(metadata_id, raw={"dmm": {"title": "after"}}))
     resp = await client.post(f"metadata/{meta.id}/merge", json={"selections": {"title": "dmm"}})
     assert resp.status_code == 200, resp.text
     assert resp.json()["title"] == "after"
 
-    meanwhile.append(lambda: repo.delete_metadata(meta.id))
+    meanwhile.append(lambda: repo.delete_metadata(metadata_id))
     gone = await client.post(f"metadata/{meta.id}/merge", json={"selections": {"title": "dmm"}})
     assert gone.status_code == 404
 
@@ -753,7 +754,8 @@ async def test_merge_reads_raw_under_the_write_lock(
 async def test_discard_busy_check_has_no_cap(repo: Repository, stop_worker: None):
     """(fork) 排队的弃置任务超过 1000 条时, 最早那条也要看到."""
     await repo.create_task(task_type=TaskType.DISCARD, payload={"metadata_id": 1})
-    await repo.create_tasks(TaskType.DISCARD, [{"metadata_id": 2}] * 1000)
+    others: list[dict[str, object]] = [{"metadata_id": 2} for _ in range(1000)]
+    await repo.create_tasks(TaskType.DISCARD, others)
     with pytest.raises(HTTPException) as caught:
         await metadata_route._refuse_if_discard_busy(repo, {1})
     assert caught.value.status_code == 409
