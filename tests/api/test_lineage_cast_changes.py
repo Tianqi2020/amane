@@ -125,7 +125,16 @@ async def test_three_endpoints_filters_and_pages(repo: Repository, client: Async
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_costar_basis_falls_back_to_lineage(repo: Repository, client: AsyncClient, app: FastAPI) -> None:
+async def test_costar_basis_falls_back_to_lineage(
+    repo: Repository, client: AsyncClient, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 只测接口补读: 准备数据时不让仓库层自动记共演状态行 (那条路径由 tests/db/test_costar_transitions.py 测)
+    from amane.lineage import runtime as lineage_runtime
+
+    async def _no_record(changes: Any) -> None:
+        return None
+
+    monkeypatch.setattr(lineage_runtime, "record_cast_changes", _no_record)
     film = await _film(repo, "ABC-123")
     entry = {"status": "adopted", "reason": None, "sources": ["javdb"], "groups": ["javdb"], "written": {}}
     await repo.replace_costar_records(film, [{**entry, "name": "甲"}, {**entry, "name": "乙", "basis": "库里写的"}])
