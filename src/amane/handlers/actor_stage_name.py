@@ -270,7 +270,12 @@ class StageNameUpdater:
                         if merged is not None:
                             final = current
                             outcome.merged += 1
-                            outcome.actor_id = holder.id
+                            # (fork) 本演员影片更多时留下的是本演员那一行 (改名), 不一定是 ``holder``: 按标准名查现存的 id
+                            [survivor] = await self._repo.get_actors_by_names([current])
+                            assert survivor.id is not None
+                            outcome.actor_id = survivor.id
+                            if not page_ids.isdisjoint((actor_id, holder.id)):  # 页面那位合并后的 id 仍算页面那位
+                                page_ids.add(survivor.id)
                             await self._follow_nfo(merged.change, sync_nfo)
                     else:
                         await self._add_pending(outcome, [actor.name, holder.name], conflict)
@@ -286,7 +291,9 @@ class StageNameUpdater:
                 if self._declined([final, other.name], declined):
                     continue
                 evidence = await self._evidence(other.id, page_ids, listed, self._title_names(meta))
-                check = await self.pair_check(actor_id, other.id)
+                # (fork) 本演员可能已并进别人、原 id 那一行删掉了: 硬反证要对现存的那一条查
+                assert outcome.actor_id is not None
+                check = await self.pair_check(outcome.actor_id, other.id)
                 conflict = [*check.hard, *([] if check.second.strong else unbacked)]
                 if conflict:  # 有冲突 (性别不同 / 名单分开列): 不自动合并, 提待审交人工 (连接可靠时才提)
                     # (fork) 通用名搜到、又没有她的片的页面多半是同名的另一个人: 不提
