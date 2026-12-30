@@ -44,9 +44,13 @@ class ReviewSuggestionBatchList(BaseModel):
 class ReviewSuggestionBatchConfirmRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
 
-    ids: list[int] | None = Field(default=None, description="只处理其中仍是建议批量确认项的待审行; 不给为整批")
+    ids: list[int] = Field(
+        min_length=1, description="只处理这些 (用户看到的清单项) 里仍是建议批量确认项的待审行, 之后新出的建议不动"
+    )
 
 
 class ReviewSuggestionBatchConfirmResponse(BaseModel):
     done: list[int]
     failed: dict[int, str]
+    skipped: list[int] = Field(default_factory=list)
+    """(fork) 请求里点名但没处理的待审行 id: 已处理过或不再是建议批量确认项."""

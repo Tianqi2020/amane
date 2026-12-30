@@ -213,16 +213,19 @@ class ReviewSuggestService:
             ),
         )
 
-    async def confirm(self, kind: ReviewSuggestionKind, ids: Sequence[int] | None) -> ConfirmResult:
+    async def confirm(self, kind: ReviewSuggestionKind, ids: Sequence[int]) -> ConfirmResult:
         result = ConfirmResult()
-        items = [i for i in await self.suggested(kind) if i.applies and (ids is None or i.ref_id in set(ids))]
+        wanted = dict.fromkeys(ids)
+        items = [i for i in await self.suggested(kind) if i.applies and i.ref_id in wanted]
+        found = {i.ref_id for i in items}
+        result.skipped = [i for i in wanted if i not in found]
         for item in items:
             try:
                 if kind is ReviewSuggestionKind.COSTAR:
                     status = CostarStatus.ADOPTED if item.choice == "adopt" else CostarStatus.REVOKED
-                    row = await self._repo.set_costar_decision(item.ref_id, status)
+                    row = await self._repo.set_costar_decision(item.ref_id, status, pending_only=True)
                     if row is None:
-                        result.failed[item.ref_id] = "记录已不存在"
+                        result.failed[item.ref_id] = "记录已处理过或已不存在"
                         continue
                 elif item.choice == "same":
                     review = await self._repo.adopt_actor_source(item.ref_id)

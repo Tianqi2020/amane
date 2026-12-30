@@ -516,6 +516,7 @@
       "keepAll": "Keep masked",
       "filmState": "{{fill}} ({{state}})",
       "done": "Handled {{spans}} spots ({{records}} records)",
+      "doneSkipped": "{{skipped}} changed after you looked and were left alone.",
       "title_one": "Grouped by word ({{count}})",
       "title_other": "Grouped by word ({{count}})",
       "count_one": "{{count}} spot",
@@ -743,6 +744,8 @@
     "unavailable": "No LLM configured, cannot make suggestions",
     "asked": "Asked {{asked}}, {{suggested}} suggestions, {{failed}} failed requests",
     "done": "{{done}} done, {{failed}} could not be done (left pending)",
+    "skipped": "{{skipped}} were no longer suggested and were left alone.",
+    "confirmRest": "{{rest}} more are not included; click again afterwards.",
     "confirmTitle": "Confirm suggestions in batch",
     "confirm": "Confirm all",
     "confirmMessage": {

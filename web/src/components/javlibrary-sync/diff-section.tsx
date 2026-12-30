@@ -99,7 +99,11 @@ export function DiffSection() {
       setChoosing(false);
       refresh();
     },
-    onError,
+    onError: (err) => {
+      onError(err);
+      // 409: 清单变了, 重取让用户看新的.
+      refresh();
+    },
   });
   const exportCsv = useMutation({
     mutationFn: async () => {
@@ -167,8 +171,10 @@ export function DiffSection() {
       return;
     }
     const whole = only ?? (scope === "category" ? filter : undefined);
+    // 带上看到的那份清单版本: 之后清单变了后端回 409, 不动没看过的.
+    const seen = data?.snapshots[whole ?? "all"];
     decide.mutate({
-      body: { action, ...(whole !== undefined ? { category: whole } : { all: true }) },
+      body: { action, seen, ...(whole !== undefined ? { category: whole } : { all: true }) },
     });
   };
   /** 当前作用范围里这一类会被批量决定作用到几条. */

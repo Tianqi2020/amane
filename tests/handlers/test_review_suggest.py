@@ -153,7 +153,7 @@ async def test_actor_source_only_other_is_executed_by_the_batch(repo: Repository
     service = ReviewSuggestService(repo, None, 0.8)
     [item] = await service.suggested(SOURCE)
     assert item.choice == "other" and item.applies
-    assert (await service.confirm(SOURCE, None)).done == [item.ref_id]
+    assert (await service.confirm(SOURCE, [item.ref_id])).done == [item.ref_id]
     [row] = await repo.list_actor_field_reviews(actor_id=other_id)
     assert row.status is ActorFieldReviewStatus.RESOLVED
 
@@ -165,7 +165,7 @@ async def test_actor_source_only_other_is_executed_by_the_batch(repo: Repository
     await ReviewSuggestService(repo, FakeAsker("same", 0.95), 0.8).ask(SOURCE, 10)
     [only_same] = await service.suggested(SOURCE)
     assert only_same.choice == "same" and only_same.applies
-    assert (await service.confirm(SOURCE, None)).done == [only_same.ref_id]
+    assert (await service.confirm(SOURCE, [only_same.ref_id])).done == [only_same.ref_id]
     [row] = await repo.list_actor_field_reviews(actor_id=same_id)
     assert row.status is ActorFieldReviewStatus.RESOLVED and row.resolution == "adopted"
     [record] = await repo.list_actor_identity_records(same_id)

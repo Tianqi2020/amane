@@ -2,7 +2,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ...aggregate.unmask import UnmaskSpan
 from ...aggregate.unmask_tags import TagRestoreItem
@@ -110,6 +110,13 @@ class UnmaskGroupFilmState(StrEnum):
     """这部片单独定的 (只改这一处 / 勾选的几部): 「这一组全部」不改它."""
 
 
+class UnmaskSpanRef(BaseModel):
+    """(fork) 打码处的标识: 哪条还原记录的哪个起点."""
+
+    record_id: int
+    start: int
+
+
 class UnmaskGroupFilm(BaseModel):
     metadata_id: int
     number: str
@@ -120,6 +127,8 @@ class UnmaskGroupFilm(BaseModel):
     title: str | None = None
     count: int = 1
     """这部片里这样定的处数."""
+    spans: list[UnmaskSpanRef] = Field(default_factory=list)
+    """(fork) 这样定的每一处, 整组判定时带回."""
     scores: list[dict[str, float | None]] = Field(default_factory=list)
     """(fork) 模型打过分的每一处各一项: 候选 → 分 (没打分的为空)."""
 
@@ -161,6 +170,8 @@ class UnmaskGroupListResponse(BaseModel):
 
 
 class UnmaskGroupResolveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
+
     key: str
     action: UnmaskDecisionAction | None
     """``fill`` 填同一个字 / ``keep_masked`` 保留打码 / 空 = 撤销 (回到自动判定)."""
@@ -172,6 +183,9 @@ class UnmaskGroupResolveRequest(BaseModel):
     ``state``: 只改现在是 ``state`` 这样定的处 (写单部判定), 同一部片里别的处不动."""
     state: UnmaskGroupFilmState | None = None
     metadata_ids: list[int] = Field(default_factory=list, max_length=500)
+    spans: list[UnmaskSpanRef] = Field(default_factory=list)
+    """(fork) 用户看到的那几处 (``films[].spans``): 只处理这些, 之后新进的不动. 整词组的 ``all`` 写的是全库判定
+    (本来就管以后新进的), 不用给; 别的情况必填."""
     note: str | None = Field(default=None, max_length=500)
     rescrape: bool = True
 
@@ -198,3 +212,5 @@ class UnmaskGroupResolveResponse(BaseModel):
     """处理的处数."""
     failed: dict[int, str]
     """没处理成的记录 id -> 原因."""
+    skipped: int = 0
+    """(fork) 请求里点名但没处理的处数: 已被重刮换掉, 或已经不是原来那一块."""

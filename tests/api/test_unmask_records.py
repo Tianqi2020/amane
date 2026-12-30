@@ -236,10 +236,16 @@ async def test_groups_collect_the_same_masked_word_across_films_and_resolve_in_o
     done = (
         await client.post(
             "unmask-records/groups/resolve",
-            json={"key": school["key"], "action": "fill", "fill": "校", "rescrape": False},
+            json={
+                "key": school["key"],
+                "action": "fill",
+                "fill": "校",
+                "rescrape": False,
+                "spans": [span for film in school["films"] for span in film["spans"]],
+            },
         )
     ).json()
-    assert done == {"records": 2, "spans": 2, "failed": {}}
+    assert done == {"records": 2, "spans": 2, "failed": {}, "skipped": 0}
     for metadata_id in (first, second.id):
         decisions = await repo.list_unmask_decisions(metadata_id)
         assert [(d.masked, d.fill, d.action) for d in decisions] == [("●", "校", UnmaskDecisionAction.FILL)]
@@ -330,6 +336,43 @@ async def test_word_group_splits_a_film_by_how_each_spot_was_decided(client: Asy
     assert sum(f["count"] for f in group["films"]) == group["count"]
 
 
+async def _listed_spans(client: AsyncClient, state: str | None = None) -> list[dict[str, int]]:
+    """(fork) 清单里现在列出的处 (可只取某一块), 整组判定时带回."""
+    groups = (await client.get("unmask-records/groups", params={"include_decided": True})).json()["items"]
+    return [
+        span
+        for group in groups
+        for film in group["films"]
+        if state is None or (film["state"] or "pending") == state
+        for span in film["spans"]
+    ]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_group_resolve_leaves_spots_that_appeared_after_listing(client: AsyncClient, repo: Repository) -> None:
+    """(fork) 清单打开之后新进的同组影片, 整块处理不带上它."""
+    ids = await _word_films(repo)
+    seen = await _listed_spans(client, "pending")
+    late = await repo.upsert_metadata(
+        "WRD-009", title=TITLE, raw={"dmm": {"title": TITLE}}, field_sources={"title": "dmm"}
+    )
+    assert late.id is not None
+    await repo.record_unmask(late.id, [_word_title()])
+    body = {
+        "key": "word:女子校生/女子高生",
+        "action": "fill",
+        "fill": "校",
+        "scope": "state",
+        "state": "pending",
+        "rescrape": False,
+    }
+    assert (await client.post("unmask-records/groups/resolve", json=body)).status_code == 422
+    done = (await client.post("unmask-records/groups/resolve", json=body | {"spans": seen})).json()
+    assert (done["records"], done["skipped"]) == (1, 0)
+    assert await repo.list_unmask_decisions(late.id) == []
+    assert await repo.list_unmask_decisions(ids["WRD-001"]) != []
+
+
 @pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize(
     ("state", "number"),
@@ -341,8 +384,9 @@ async def test_word_group_scope_state_only_touches_that_block(
     """(fork) 只改某一块: 只给现在这样定的处写单部判定, 别的块与全库判定不动."""
     ids = await _word_films(repo)
     body = {"key": "word:女子校生/女子高生", "action": "fill", "fill": "校", "scope": "state", "state": state}
+    body["spans"] = await _listed_spans(client)
     done = (await client.post("unmask-records/groups/resolve", json=body | {"rescrape": False})).json()
-    assert done == {"records": 1, "spans": 1, "failed": {}}
+    assert done == {"records": 1, "spans": 1, "failed": {}, "skipped": 0}
     decided = {n: [(d.action, d.fill) for d in await repo.list_unmask_decisions(i)] for n, i in ids.items()}
     assert decided == {n: [(UnmaskDecisionAction.FILL, "校")] if n == number else [] for n in ids}
     # 还没重刮完就归到「单独定过」, 整组再定也不会改它
@@ -374,17 +418,22 @@ async def test_word_group_scope_state_leaves_other_spots_of_the_same_film(
     record = FieldUnmask(field=MetadataField.TITLE, original=text, restored=text, spans=[waiting, by_llm])
     await repo.record_unmask(meta.id, [record])
     body = {"key": "word:女子校生/女子高生", "scope": "state", "rescrape": False}
+    pending = await _listed_spans(client, "pending")
     done = await client.post(
-        "unmask-records/groups/resolve", json=body | {"action": "fill", "fill": "校", "state": "pending"}
+        "unmask-records/groups/resolve",
+        json=body | {"action": "fill", "fill": "校", "state": "pending", "spans": pending},
     )
-    assert done.json() == {"records": 1, "spans": 1, "failed": {}}
+    assert done.json() == {"records": 1, "spans": 1, "failed": {}, "skipped": 0}
     assert [(d.start, d.fill) for d in await repo.list_unmask_decisions(meta.id)] == [(2, "校")]
 
     # 按判定重新生成以后, 那一处归到「单独定过」
     manual = waiting.model_copy(update={"status": UnmaskStatus.APPLIED, "fill": "校", "method": UnmaskMethod.MANUAL})
     await repo.record_unmask(meta.id, [record.model_copy(update={"spans": [manual, by_llm]})])
-    revoked = await client.post("unmask-records/groups/resolve", json=body | {"action": None, "state": "film_manual"})
-    assert revoked.json() == {"records": 1, "spans": 1, "failed": {}}
+    manual_spans = await _listed_spans(client, "film_manual")
+    revoked = await client.post(
+        "unmask-records/groups/resolve", json=body | {"action": None, "state": "film_manual", "spans": manual_spans}
+    )
+    assert revoked.json() == {"records": 1, "spans": 1, "failed": {}, "skipped": 0}
     assert await repo.list_unmask_decisions(meta.id) == []
 
 
@@ -397,7 +446,7 @@ async def test_word_group_scopes_all_and_chosen_films(client: AsyncClient, repo:
     done = (
         await client.post("unmask-records/groups/resolve", json={"key": key, "action": "fill", "fill": "高"})
     ).json()
-    assert done == {"records": 3, "spans": 3, "failed": {}}  # WRD-004 单独定过, 不排
+    assert done == {"records": 3, "spans": 3, "failed": {}, "skipped": 0}  # WRD-004 单独定过, 不排
     assert {k: (d.action, d.word) for k, d in (await repo.list_unmask_word_decisions()).items()} == {
         "女子校生/女子高生": (UnmaskDecisionAction.FILL, "女子高生")
     }
@@ -424,11 +473,12 @@ async def test_word_group_scopes_all_and_chosen_films(client: AsyncClient, repo:
                 "action": "keep_masked",
                 "scope": "films",
                 "metadata_ids": [ids["WRD-002"]],
+                "spans": await _listed_spans(client),
                 "rescrape": False,
             },
         )
     ).json()
-    assert chosen == {"records": 1, "spans": 1, "failed": {}}
+    assert (chosen["records"], chosen["spans"], chosen["failed"]) == (1, 1, {})
     assert [(d.action, d.fill) for d in await repo.list_unmask_decisions(ids["WRD-002"])] == [
         (UnmaskDecisionAction.KEEP_MASKED, None)
     ]

@@ -375,6 +375,14 @@ export function UnmaskGroupRow({
         scope: scope === "all" || scope === "films" ? scope : "state",
         state: scope === "all" || scope === "films" ? null : scope,
         metadata_ids: scope === "films" ? chosen : [],
+        // 只带此刻列出的处: 之后新进的不会被这一下带上.
+        spans: group.films
+          .filter((film) =>
+            scope === "films"
+              ? chosen.includes(film.metadata_id)
+              : scope === "all" || (film.state ?? "pending") === scope,
+          )
+          .flatMap((film) => film.spans ?? []),
       },
       // 勾选只管这一次: 留着的话, 再勾别的片时会把刚定的一起改掉.
       () => setChosen([]),
@@ -471,11 +479,18 @@ function UnmaskGroups() {
   );
   const resolve = useMutation({
     ...resolveUnmaskGroupMutation(),
-    onSuccess: (res) =>
+    onSuccess: (res) => {
+      const skipped = res.skipped ?? 0;
       notifications.show({
-        message: t("unmask.groups.done", { spans: res.spans, records: res.records }),
-        color: Object.keys(res.failed).length > 0 ? "yellow" : "teal",
-      }),
+        message: [
+          t("unmask.groups.done", { spans: res.spans, records: res.records }),
+          skipped > 0 ? t("unmask.groups.doneSkipped", { skipped }) : null,
+        ]
+          .filter(Boolean)
+          .join(" "),
+        color: skipped > 0 || Object.keys(res.failed).length > 0 ? "yellow" : "teal",
+      });
+    },
     onError: (err) =>
       notifications.show({
         message: extractErrorMessage(err, t("common:toast.operationFailed")),

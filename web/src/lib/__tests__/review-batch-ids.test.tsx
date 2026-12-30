@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { client as apiClient } from "@/client/client.gen";
 import { CostarGroups } from "@/components/reviews/costar-reviews";
 import { BatchConfirmButton } from "@/components/reviews/facet-dedup-reviews";
+import { ReviewSuggestButtons } from "@/components/reviews/review-suggest-buttons";
 import { confirm } from "@/lib/confirm";
 import { renderAt } from "./route-harness";
 
@@ -69,5 +70,22 @@ describe("批量处理只带列出来的条目", () => {
     await show(<BatchConfirmButton />);
     await click("facetDedup.batch.button");
     expect(posts).toEqual([{ ids: [5, 6] }]);
+  });
+
+  it("建议批量确认只带清单里会执行的 id", async () => {
+    serve(
+      {
+        threshold: 0.8,
+        total: 1,
+        items: [
+          { ref_id: 7, applies: true },
+          { ref_id: 8, applies: false },
+        ],
+      },
+      { done: [7], failed: {}, skipped: [] },
+    );
+    await show(<ReviewSuggestButtons kind="costar" part="confirm" onChanged={() => {}} />);
+    await click("reviewSuggest.button");
+    expect(posts).toEqual([{ ids: [7] }]);
   });
 });

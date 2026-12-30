@@ -111,11 +111,18 @@ async def test_diffs_decisions_history_and_clearing(client: AsyncClient, repo: R
     assert exported.content.startswith(b"\xef\xbb\xbf") and "CLD-001" in exported.text
 
     assert (await client.post("javlibrary-sync/decisions", json={"action": "ignore"})).status_code == 422
-    result = (await client.post("javlibrary-sync/decisions", json={"action": "to_cloud", "all": True})).json()
+    everything = {"action": "to_cloud", "all": True}
+    assert (await client.post("javlibrary-sync/decisions", json=everything)).status_code == 422
+    result = (
+        await client.post("javlibrary-sync/decisions", json=everything | {"seen": body["snapshots"]["all"]})
+    ).json()
     # 「全部同步到账号」撤看过, 但不带上「账号拥有、本地没有」的那条
     assert (result["recorded"], result["pending"], result["not_applicable"]) == (1, 1, 1)
+    seen = (await client.get("javlibrary-sync/diffs")).json()["snapshots"]["owned_cloud_only"]
     ignored = (
-        await client.post("javlibrary-sync/decisions", json={"action": "ignore", "category": "owned_cloud_only"})
+        await client.post(
+            "javlibrary-sync/decisions", json={"action": "ignore", "category": "owned_cloud_only", "seen": seen}
+        )
     ).json()
     assert ignored["recorded"] == 1
     after = (await client.get("javlibrary-sync/diffs")).json()
@@ -138,6 +145,24 @@ async def test_diffs_decisions_history_and_clearing(client: AsyncClient, repo: R
     cleared = await client.request("DELETE", "javlibrary-sync/decisions/history", json={"all": True})
     assert cleared.json() == {"removed": 1}
     assert (await client.get("javlibrary-sync/diffs")).json()["total"] == 2  # 清掉待执行的 = 取消
+
+
+async def test_bulk_decision_refused_when_the_list_changed(client: AsyncClient, repo: Repository) -> None:
+    """(fork) 整类 / 全部只处理看过的那份: 之后账号里多了一条, 什么都不做."""
+    await _account(repo)
+    seen = (await client.get("javlibrary-sync/diffs")).json()["snapshots"]
+    await repo.javlibrary_remote_replace(
+        [
+            RemoteRow("CLD-001", "javcld001", owned=True),
+            RemoteRow("CLD-002", "javcld002", watched=True),
+            RemoteRow("CLD-003", "javcld003", watched=True),
+        ]
+    )
+    for scope, key in (({"all": True}, "all"), ({"category": "watched_cloud_only"}, "watched_cloud_only")):
+        got = await client.post("javlibrary-sync/decisions", json={"action": "ignore", "seen": seen[key]} | scope)
+        assert got.status_code == 409
+    after = (await client.get("javlibrary-sync/diffs")).json()
+    assert after["total"] == 3 and after["pending_total"] == 0
 
 
 async def test_wanted_filter_and_flags_on_metadata(client: AsyncClient, repo: Repository, stop_worker: None) -> None:

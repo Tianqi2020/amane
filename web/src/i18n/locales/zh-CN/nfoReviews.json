@@ -512,6 +512,7 @@
       "keepAll": "保留打码",
       "filmState": "{{fill}}（{{state}}）",
       "done": "已处理 {{spans}} 处 ({{records}} 条记录)",
+      "doneSkipped": "{{skipped}} 处在你看过之后变了, 没动.",
       "decidedWord": "全库: {{word}}",
       "decidedKeep": "全库: 保留打码",
       "block": {
@@ -720,6 +721,8 @@
     "unavailable": "没有配置大模型, 无法出建议",
     "asked": "问了 {{asked}} 条, 给出建议 {{suggested}} 条, {{failed}} 条请求失败",
     "done": "已处理 {{done}} 条, {{failed}} 条没能处理 (留在待审)",
+    "skipped": "{{skipped}} 条已不在建议清单里, 没动",
+    "confirmRest": "另有 {{rest}} 条不在本次范围, 确认完可再点一次.",
     "confirmTitle": "批量确认建议",
     "confirm": "全部确认",
     "confirmMessage": {
