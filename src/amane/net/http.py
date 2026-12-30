@@ -37,6 +37,7 @@ from .proxied_egress import ensure_allowed as ensure_site_egress  # (fork) 经�
 from .proxied_egress import resolves_remotely  # (fork)
 from .rate_headers import RateHeaderTracker, parse_retry_after
 from .recording import emit_response, get_bound_http_recorder, note_exit, skip_body_recording  # (fork) note_exit
+from .remote_json import response_json  # (fork) 远程 JSON 不经 orjson
 from .site_session import ACCOUNT_SUSPENDED_DETAIL, last_send_seq, response_set_cookies
 
 if TYPE_CHECKING:
@@ -1345,7 +1346,7 @@ class WebClient:
         )
         emit_response("GET", url, resp)
         try:
-            return resp.json()
+            return response_json(resp)  # (fork)
         except Exception as e:
             raise RequestError(
                 url, RequestFailure(kind=FailureKind.UNEXPECTED, message=f"JSON parse error: {e}")
@@ -1409,7 +1410,7 @@ class WebClient:
         )
         emit_response("POST", url, resp)
         try:
-            return resp.json()
+            return response_json(resp)  # (fork)
         except Exception as e:
             raise RequestError(
                 url, RequestFailure(kind=FailureKind.UNEXPECTED, message=f"JSON parse error: {e}")

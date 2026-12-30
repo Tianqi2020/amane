@@ -3,6 +3,10 @@
 Revision ID: c3d8f95d2198
 Revises: 099436e749d6
 Create Date: 2026-08-29 19:16:25.527088
+
+(fork) downgrade 把升级时的机械改写改回去: ``{mosaic?}`` / ``{def?}`` 改回旧占位符, 去掉 ``[-{sub?}]``,
+分集组 ``[..{cd?}..]`` 移回 ``cd_suffix_template`` (没有分集组则为空串, 即关闭). 升级后没改过的模板逐字还原;
+升级后手工写进的其它新语法 (可选组、``{名|k=v}``) 旧版本没有对应写法, 原样保留, 退回后需要手工改.
 """
 
 import re
@@ -79,3 +83,28 @@ def upgrade() -> None:
 def downgrade() -> None:
     with op.batch_alter_table("libraries") as batch_op:
         batch_op.add_column(sa.Column("cd_suffix_template", sa.String(), server_default="-CD{cd}", nullable=False))
+    _restore_templates()  # (fork)
+
+
+def _restore_placeholders(value: str) -> str:
+    """(fork) ``_rename_placeholders`` 的逆."""
+    return value.replace("{mosaic?}", "{mosaic}").replace("{def?}", "{definition}")
+
+
+def _restore_templates() -> None:
+    """(fork) 按升级时的改写反向还原模板与分集后缀."""
+    conn = op.get_bind()
+    rows = conn.execute(text(f"SELECT id, {', '.join(_TEMPLATE_COLUMNS)} FROM libraries")).mappings().all()
+    for row in rows:
+        video = (row["video_template"] or "").replace("[-{sub?}]", "")
+        suffix = ""
+        group = re.search(r"\[((?:[^\[\]{}]*)\{cd\?\}(?:[^\[\]{}]*))\]", video)
+        if group is not None:
+            suffix = group.group(1).replace("{cd?}", "{cd}")
+            video = video[: group.start()] + video[group.end() :]
+        updates: dict[str, str] = {"video_template": _restore_placeholders(video), "cd_suffix_template": suffix}
+        for column in _TEMPLATE_COLUMNS:
+            if column != "video_template" and row[column] is not None:
+                updates[column] = _restore_placeholders(row[column])
+        assignments = ", ".join(f"{key} = :{key}" for key in updates)
+        conn.execute(text(f"UPDATE libraries SET {assignments} WHERE id = :id"), {**updates, "id": row["id"]})

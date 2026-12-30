@@ -37,7 +37,8 @@ export const PAGE_URLS: Record<string, string[]> = {
   "/actors": ["/actors"],
   "/actors/$actorId": ["/actors/{actor:演员 A}"],
   "/catalog": ["/catalog"],
-  "/catalog/$kind": ["actor", "director", "tag", "studio", "publisher", "series", "user_tag"].map(
+  // 演员不在分类页里 (CATALOG_FACET_KINDS), 它的列表页是 "/actors".
+  "/catalog/$kind": ["director", "tag", "studio", "publisher", "series", "user_tag"].map(
     (kind) => `/catalog/${kind}`,
   ),
   "/catalog/$kind/$facetId": [

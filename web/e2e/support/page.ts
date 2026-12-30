@@ -1,4 +1,4 @@
-import type { Locator, Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 import type { PageIssues } from "./fixtures";
 
@@ -10,6 +10,24 @@ const ACTION_TIMEOUT_MS = 3_000;
 export async function settle(page: Page): Promise<void> {
   await page.waitForLoadState("domcontentloaded");
   await page.waitForLoadState("networkidle", { timeout: SETTLE_TIMEOUT_MS }).catch(() => undefined);
+}
+
+/** 页面或其中一块取数失败时的文字: 通用的「加载失败」提示框、各功能自己的「…加载失败」、整页兜底界面. */
+const LOAD_FAILED = /加载失败|页面发生错误/;
+
+export async function expectNoLoadFailure(page: Page): Promise<void> {
+  await expect(page.locator("main").getByText(LOAD_FAILED), "页面显示加载失败").toHaveCount(0);
+}
+
+/**
+ * 页面自己的内容已经出来且没有加载失败. 只看「正文有字」不够: 全局提醒横幅和「加载失败」提示框也是字.
+ * 每个页面都有标题或页签; 再等接口都返回, 之后出不出「加载失败」才算定了.
+ */
+export async function expectPageLoaded(page: Page, issues: PageIssues, url: string): Promise<void> {
+  const own = page.locator("main").locator("h1, h2, h3, h4, [role=tablist]");
+  await expect(own.filter({ visible: true }).first(), `页面内容没出来: ${url}`).toBeVisible();
+  await expect.poll(() => issues.pendingRequests(), `接口一直没返回: ${url}`).toEqual([]);
+  await expectNoLoadFailure(page);
 }
 
 /** 片库列表视图里每一行的番号 (按页面上的先后). */
@@ -58,6 +76,7 @@ async function eachControl(
     issues.during(`${kind}「${await labelOf(item)}」`);
     await act(item);
     await settle(page);
+    await expectNoLoadFailure(page);
     if (new URL(page.url()).pathname !== home) {
       await page.goBack();
       await settle(page);
@@ -99,6 +118,7 @@ export async function sweepViewControls(page: Page, issues: PageIssues): Promise
     if (next === undefined) break;
     await next.click({ timeout: ACTION_TIMEOUT_MS });
     await settle(page);
+    await expectNoLoadFailure(page);
     count.tabs += 1;
     if (new URL(page.url()).pathname !== home) {
       // 有的页签是另一个地址 (如助理的「查询预设」), 那一页有它自己的测试: 看到打开了就退回来.

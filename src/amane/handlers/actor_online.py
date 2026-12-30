@@ -5,14 +5,15 @@
 - **括号旧名**: 网上写成 ``新名（旧名）`` 的, 括号里是人名 (不是读音、年龄 / 「仮名」之类注记) 就保留这个写法交给写库层
   (``facet_helpers.resolve_actor_names``: 展示名取括号外, 旧名并入该演员的别名, 走现有别名 / 身份机制, 不另造一套); 括号里不是人名的在这里去掉.
 - **各站写法不一**: 同一个人各站写法不同 (身份已认定是同一人: 演员库实体、别名、站点把两个写法写在同一条目里) 时, 取各站点组里
-  最多的写法. 同一站点组 (dmm 与 r18dev 一组) 只算一票; 旧 NFO 不计票; 平票或当前写法不在各站原写法里 (已被演员库换成规范名) 时不动.
+  最多的写法. 同一站点组 (dmm 与 r18dev 一组) 只算一票; 旧 NFO 不计票. 当前写法在别处写在括号里 (是旧名) 时换成现名;
+  平票, 或没有任何站点这样写过、也不是旧名 (已被演员库换成规范名) 时不动.
 
 (fork, 2026-12-19) 这里不再产生任何「裁决」: 旧 NFO 里只有它写过的人不留 (``conflict_rules`` 不再有筛选), 只有一个站点组写过、没进合并名单的人由共演补充
 (``actor_merge.find_extra_costars``, 按站点组数核实, 旧 NFO 不算来源) 接手.
 """
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from ..aggregate.actor_merge import (
@@ -138,15 +139,13 @@ def _vote_writing(
     person: str,
     lists: Mapping[str, Sequence[str]],
     same,
-    olds_from: Sequence[str] = (),
+    olds: Collection[str] = (),
 ) -> tuple[str, dict[str, int]] | None:
     """这个人 (括号外的名字) 在各站点组原写法里的票数: (得票最多的写法, 写法 -> 票数); 没有站点写过时 None.
 
     每个站点组一票: 组内第一个同一人的条目的括号外写法. 平票取最先出现 (来源顺序) 的写法."""
     counts: dict[str, int] = {}
     seen_groups: set[str] = set()
-    # 在任何来源 (含网上名单这一条) 里写在括号里的名字是旧名 / 别名: 现艺名是括号外的那个 (用户 12-16 定署名用现艺名), 旧名不参与竞选.
-    olds = {k for entry in (*olds_from, *(e for names in lists.values() for e in names)) for k in _old_keys(entry)}
     for key, names in lists.items():
         if base_site(key) in NON_INDEPENDENT_SITES:
             continue
@@ -211,13 +210,18 @@ async def online_only_decision(
     # 各站写法取多数
     rewritten: dict[str, str] = {}
     result: list[str] = []
+    # 在任何来源 (含网上名单这一条) 里写在括号里的名字是旧名 / 别名: 现艺名是括号外的那个 (用户 12-16 定署名用现艺名), 旧名不参与竞选.
+    entries = [*tidy, *(e for names in lists.values() for e in names)]
+    olds = {k for entry in entries for k in _old_keys(entry)}
+    written = {split_actor_aliases(normalize_actor_name(e))[0] for names in lists.values() for e in names}
     for entry in tidy:
         head = split_actor_aliases(normalize_actor_name(entry))[0]
-        voted = _vote_writing(head, lists, matcher.same, tidy)
+        voted = _vote_writing(head, lists, matcher.same, olds)
         if voted is not None:
             best, counts = voted
-            # 当前写法不在票里 (别处把它写在括号里 = 旧名, 或没有站点这样写过): 直接采用得票最多的现名写法.
-            if best != head and (head not in counts or counts[best] > counts[head]):
+            # 当前写法不在票里: 是旧名, 或站点写过 (组内没轮到它计票) 时采用得票最多的写法; 没有站点这样写过的是演员库的规范名, 不动.
+            replaceable = match_key(head) in olds or head in written
+            if best != head and (counts[best] > counts[head] if head in counts else replaceable):
                 tail = entry[len(head) :] if entry.startswith(head) else ""
                 taken = {split_actor_aliases(normalize_actor_name(e))[0] for e in tidy}
                 if best not in taken and match_key(best):

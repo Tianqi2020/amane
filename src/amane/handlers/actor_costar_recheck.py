@@ -1,7 +1,7 @@
 """(fork) 演员刮削结束后重判挂着该演员名字的待审共演 (第六批 D 路).
 
 单一来源的共演待审 (``single_source``) 常在等「演员页作品表里有本片」这条证据 (``judge_costar`` 的 ``confirmed_by``): 演员刮完之后证据才有,
-但此前没有环节会重判, 只能等人工或整片重刮. 这里在演员刮削结束时, 只看名字对应这个演员的待审行 (一次查全部待审行, 行数是几百量级),
+但此前没有环节会重判, 只能等人工或整片重刮. 这里在演员刮削结束时, 只看名字对应这个演员的待审行 (分页读完全部待审行),
 用重审同一套离线判定 (``CostarRejudger``: 只读库里的名单、演员库与演员页作品表, 不联网); 现行规则会把他补进名单的, 给那部片排一次带缓存的重刮
 (补名单是写影片数据, 只能由刮削路径做; 不整理). 判成撤回 / 改写原因的不动, 仍由用户在审核页「重审」处理.
 """
@@ -29,7 +29,12 @@ async def recheck_costars_for_actor(repo: Repository, hot: HotSettings, actor_id
     from ..reviews.rejudge.costar import CostarRejudger
     from ..reviews.rejudge.service import rescrape_payload_for
 
-    rows, _ = await repo.list_costar_rows(status=CostarStatus.PENDING, offset=0, limit=_PAGE)
+    rows, total = await repo.list_costar_rows(status=CostarStatus.PENDING, offset=0, limit=_PAGE)
+    while len(rows) < total:
+        page, _ = await repo.list_costar_rows(status=CostarStatus.PENDING, offset=len(rows), limit=_PAGE)
+        if not page:
+            break
+        rows += page
     by_name = await repo.actor_ids_by_name({r.record.name for r in rows}) if rows else {}
     mine = [r.record for r in rows if by_name.get(r.record.name) == actor_id]
     verdicts = await CostarRejudger(repo, hot).judge_rows(mine) if mine else []

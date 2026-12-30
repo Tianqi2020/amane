@@ -1179,3 +1179,10 @@ def test_unknown_birthday_tier_keys_are_removed_from_the_file_at_startup(tmp_pat
     cold.config_path.write_text('[actor_scraping.birthday_source_tiers]\ngone_site = "official"\n', encoding="utf-8")
     ConfigManager.with_cold(cold)
     assert "gone_site" not in cold.config_path.read_text(encoding="utf-8")
+
+
+def test_xslist_default_interval_is_three_seconds() -> None:
+    """(fork, Q372) xslist 默认约 3 秒一次; 用户已存的值照用."""
+    assert HotSettings().scraping.site_config[SiteName.XSLIST].rate_limit == 0.34
+    stored = HotSettings.load_lenient({"scraping": {"site_config": {"xslist": {"rate_limit": 0.2}}}})
+    assert stored.scraping.site_config[SiteName.XSLIST].rate_limit == 0.2

@@ -201,7 +201,7 @@ async def _source_changed(
     detail: str, repo: RepoDep, review: DuplicateReview, media: MediaFile | None, other: MediaFile | None
 ) -> JSONResponse:
     assert review.id is not None
-    resolved = await repo.resolve_duplicate(review.id, DuplicateResolution.SOURCE_CHANGED)
+    resolved = await repo.resolve_duplicate(review.id, DuplicateResolution.SOURCE_CHANGED, only_pending=True)
     return await _conflict(detail, repo, resolved or review, media, other)
 
 

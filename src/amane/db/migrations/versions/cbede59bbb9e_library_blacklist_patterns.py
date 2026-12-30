@@ -1,7 +1,7 @@
 """library blacklist patterns
 
 Revision ID: cbede59bbb9e
-Revises: 5abbb79b1ae6
+Revises: fd00ba796b91
 Create Date: 2026-08-26 19:18:39.419735
 """
 
