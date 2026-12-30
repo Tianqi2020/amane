@@ -174,7 +174,11 @@ async def _select(
     sql = f"SELECT * FROM {_ident(table)}"
     if conditions:
         sql += " WHERE " + " AND ".join(conditions)
-    sql += f" ORDER BY {_ident(order_by)}"
+    # 按 id 出序时写成 ``+id`` (值和顺序不变): 库里没有统计信息, 写 ``id`` 时 SQLite 为省一次排序会改走
+    # ``ix_<表>_current(superseded_by)``, 等于扫全部现行行再过滤番号; ``+`` 让它改用番号等条件列的索引.
+    # 没有 ``where`` 时保持原样: 没有别的索引可选, 加了只会让整表读取多排一次序.
+    plus = "+" if order_by == "id" and clause else ""
+    sql += f" ORDER BY {plus}{_ident(order_by)}"
     if limit is not None:
         sql += f" LIMIT {int(limit)}"
     conn.row_factory = aiosqlite.Row
