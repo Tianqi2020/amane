@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 def _insert(conn: Connection, table: str, **values: object) -> None:
     columns = conn.execute(text(f"PRAGMA table_info({table})")).all()
-    row = {
+    row: dict[str, object] = {
         c[1]: (0 if any(t in c[2].upper() for t in ("INT", "FLOAT", "BOOL")) else "{}")
         for c in columns
         if c[3] and c[4] is None and not c[5]
