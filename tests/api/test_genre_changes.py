@@ -55,7 +55,7 @@ async def test_reverting_an_overwritten_mapping_is_refused(client: AsyncClient, 
     assert (await client.put("genres/mappings", json=body)).status_code == 204
     [first] = (await client.get("genres/changes")).json()
     assert (
-        await client.put("genres/mappings", json={"source_name": "编出来的写法", "action": "drop"})
+        await client.put("genres/mappings", json={"source_name": "编出来的写法", "action": "attr"})
     ).status_code == 204
 
     assert (await client.post(f"genres/changes/{first['id']}/revert")).status_code == 409
