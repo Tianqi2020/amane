@@ -155,6 +155,8 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 | 数据库备份按库分层保留并在后台清理, 新备份先写 `.part` 并做完整性检查 (`db/backup_retention.py`, `db/backup_check.py`, `db/backup_new.py`, `db/backup_judge.py`, `db/backup_state.py`, `db/backup_trash.py`, `db/backup_files.py`, `app/backup_janitor.py`, `api/routes/backups.py`; 接入点 `db/sqlite_migrate.py::backup_sqlite_database` 末尾一处、`app/bootstrap.py`、`app/data_usage/clear.py`) | 做完备份按修改时间只留最新 5 份 (`prune_migrate_backups`, 函数与测试保留, 不再调用) | [database.md](database.md) |
 | 视频转码 (`src/amane/transcode/`, `api/routes/transcode.py`, `web/src/components/transcode/`, 设置 section `transcode`, `TaskType.TRANSCODE_REPLACE`; 接入点 `app/bootstrap.py`、`app/runtime.py`、`sr/gpu_guard.py::_NON_LLM_TASKS`) | 无对应设计; 上游改 `media_files` 的字段、任务互斥表或显存判断时受影响 | [transcode.md](transcode.md) |
 | 合集识别 (`src/amane/compilation/`, `api/routes/compilations.py`, `web/src/components/compilation/`, 设置 section `compilation`, `TaskType.COMPILATION_SYNC`; 接入点 `app/bootstrap.py`、`app/runtime.py`、`handlers/scrape.py` 的种类标签、`handlers/file.py::OrganizeHandler` 的整理去向、`localized_names/nfo.py::nfo_view`、影片列表的筛选与角标) | 无对应设计; 上游改整理去向或影片列表接口时受影响 | [compilation.md](compilation.md) |
+| r18 导入 (`crawlers/r18dev/importer.py`; Q373 / Q374): 失败或取消时删临时库, 换名改为「旧库改名让位 → 临时库改正式名 → 删旧库」并可改回, 已有只读角色写入设置里的密码 (带超级用户 / 建角色 / 建库权限的不改) | 临时库只在 schema 校验失败时删; 先 DROP 旧库再 RENAME; 已有角色不改密码 | [crawlers.md](crawlers.md) |
+| 限速与取数 (Q374): wikipedia 发往 www.wikidata.org 的请求经主机门 (`WikipediaActorCrawler._wikidata_json`); theporndb 演员与 stash-box 的 GraphQL errors 记为来源失败; 同号条目里没有片长吻合的时超过 `SAME_NUMBER_PROBE_LIMIT` 接着抓 | wikipedia 直接请求; errors 当未命中; 只抓前几个 | [crawlers.md](crawlers.md) |
 
 新增偏离时在本表登记一行, 并在对应文档里写明例外条款.
 

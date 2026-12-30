@@ -36,6 +36,7 @@ from .errors import FailureKind, FailureReason, RequestFailure
 from .exit_errors import ExitsUnavailable
 from .http import _DOMAIN_KEY_PREFIX
 from .limiter_book import LIMITER_BOOK_KEY, LimiterBook
+from .original_route import note_exit_use
 from .site_session import bound_session
 
 if TYPE_CHECKING:
@@ -742,6 +743,18 @@ class ExitLease:
             seconds = health.cool(spec, host, None, ladder=BLOCK_LADDER, cap=BLOCK_LADDER[-1], note=note)
             logger.warning("proxy exit account blocked", exit=self.name, host=host, pause_s=seconds, reason=note)
 
+    def rest_alone(self, seconds: float) -> bool:
+        """(fork, Q374) 只让这个出口休息 (正文里认出的人机验证页); 没有别的 IP 可用、指定出口或账号 / 粘性计划时不动, 返回假."""
+        if self.pinned or self.plan.sticky or self.plan.accounts:
+            return False
+        plan, health = self.router.plan_for(self.host), self.router.health
+        if plan is None or not any(
+            o.group != self.spec.group and health.available_in(o, self.host) <= 0 for o in plan.exits
+        ):
+            return False
+        health.cool(self.spec, self.host, seconds, note="challenge")
+        return True
+
     def release(self) -> None:
         if not self._released:
             self._released = True
@@ -1029,7 +1042,9 @@ class ExitRouter:
         self._occupy(spec)
         if host in EXIT_SINGLE_FLIGHT_HOSTS:  # (fork)
             self._host_busy[(host, spec.group)] = self._host_busy.get((host, spec.group), 0) + 1
-        return ExitLease(self, plan, spec, host, pinned=pinned)
+        lease = ExitLease(self, plan, spec, host, pinned=pinned)
+        note_exit_use(lease)  # (fork, Q374)
+        return lease
 
     def _occupy(self, spec: ExitSpec) -> None:
         use = self._use.setdefault(spec.key, _ExitUse())
