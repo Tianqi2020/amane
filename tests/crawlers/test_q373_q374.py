@@ -24,7 +24,8 @@ from amane.crawlers.http import HttpClient
 from amane.crawlers.models import FileDuration, MediaMetadata, SearchQuery
 from amane.crawlers.r18dev import importer as importer_module
 from amane.crawlers.r18dev.importer import R18Importer
-from amane.crawlers.sites.javbus import JavbusCrawler
+from amane.crawlers.sites.javbus import JavBusCrawler
+from amane.crawlers.sites.waap import WaapCrawler
 from amane.net.errors import SourceError
 from amane.net.http import RateLimiters, WebClient
 from amane.net.proxy_pool import ExitHealth, ExitRouter
@@ -166,6 +167,26 @@ async def test_wikipedia_and_wikidata_share_the_host_interval(monkeypatch: pytes
     assert min(b - a for a, b in itertools.pairwise(sent)) >= 0.09, sent
 
 
+@pytest.mark.asyncio
+async def test_waap_requests_go_through_the_host_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Q391: 间隔按站点设置, 与同主机其它请求共用门."""
+    monkeypatch.setattr(host_gate, "INTERVAL_SCALE", 1.0)
+    used: list[float] = []
+
+    async def run(_self: object, interval: float, call: Any, **_: object) -> Any:
+        used.append(interval)
+        return await call()
+
+    monkeypatch.setattr(archive.ArchiveGate, "run", run)
+    web = AsyncMock()
+    web.get_text.return_value = (Path(__file__).parent / "fixtures" / "waap" / "search_ecb173.html").read_text(
+        encoding="utf-8"
+    )
+    crawler = WaapCrawler(HttpClient(web=web), SiteConfig(rate_limit=0.25))
+    assert await crawler.fetch(SearchQuery(number="ECB-999")) is None
+    assert used == [4.0]
+
+
 # --- 同号多条目 ---
 
 
@@ -179,7 +200,7 @@ async def test_the_matching_entry_after_the_fourth_is_compared() -> None:
         fifth = url == urls[4]
         return MediaMetadata(number="ABC-001", runtime=200 if fifth else 90, studio="甲" if fifth else "乙", title=url)
 
-    crawler = JavbusCrawler(HttpClient(web=AsyncMock()))
+    crawler = JavBusCrawler(HttpClient(web=AsyncMock()))
     crawler._scrape_hit = scrape  # type: ignore[method-assign]
     query = SearchQuery(number="ABC-001", file_duration=FileDuration(200 * 60, 5, 3))
     result = await crawler._fetch_by_evidence(urls, query, None)
