@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Collection, Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
@@ -32,6 +32,9 @@ from .product import product_key_of_snapshot
 from .rows import expand, value_row
 from .store import TRANSLATIONS, VALUES, VERDICTS, LineageStore, dumps, payload_sha256, value_hash
 from .translation_link import carried_by, successor_row
+
+if TYPE_CHECKING:
+    from .cast_changes import CastWrite
 
 logger = structlog.get_logger()
 
@@ -528,8 +531,11 @@ async def record_scrape(
     keep_translations: bool = False,
     keep_translation_fields: Collection[str] = (),
     first_layer: FirstLayer | None = None,
+    cast: CastWrite | None = None,
 ) -> int:
     """写一次刮削的第二层记录, 返回判定 id (调用方据此更新 ``metadata.lineage_judgment_id``).
+
+    ``cast`` (fork, Q336): 演员表写入上下文 (刮削处理器建, S3), 原样交给 ``LineageStore.record_judgment`` (S1 在那里算前后差).
 
     ``keep_fields``: 按部分重刮里范围外、保持库里现值的字段 (``MetadataField`` 的名字, 第二层的字段名按 ``KEPT_LINEAGE_FIELDS`` 换算);
     ``keep_links`` 为真时外部 ID 与来源网址也算. 它们的取值行沿用上一条判定 (值没变的行原样带上来源与原始网址),
@@ -629,6 +635,7 @@ async def record_scrape(
             *map(str, keep_fields),
             *(str(f) for f in TRANSLATED_FIELDS if keep_translations),
         ],
+        cast=cast,
     )
     # 字段分歧清单 (只记录, 不改值).
     await store.record_disagreements(

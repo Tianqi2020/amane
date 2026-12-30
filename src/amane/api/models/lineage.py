@@ -4,6 +4,17 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from ...lineage.cast_changes import (
+    Certainty,
+    ChangeKind,
+    HighBasis,
+    LowBasis,
+    Reason,
+    ReviewVerdict,
+    Track,
+    TriggerKind,
+)
+
 
 class LineageTraceRequest(BaseModel):
     """可以组合的条件 (取交集); 都不给时返回当前所有字段取值 (受 ``limit`` 限制)."""
@@ -206,3 +217,151 @@ class RuleChangeItem(BaseModel):
 
 class RuleChangesResponse(BaseModel):
     items: list[RuleChangeItem]
+
+
+# (fork, Q336) 演员表改动的依据记录 (``lineage.cast_changes``). 只读接口用; 路由与转换由 S5 接 (``api/routes/lineage.py``).
+
+
+class CastSiteListingItem(BaseModel):
+    """一个影片来源列了她."""
+
+    site: str
+    group: str | None = None
+    written: str
+    person_id: str | None = None
+    url: str | None = None
+    fetched_at: str | None = None
+
+
+class CastPageListingItem(BaseModel):
+    """她本人的一张资料页列了本片."""
+
+    site: str
+    actor_id: int | None = None
+    person_id: str | None = None
+    url: str | None = None
+    fetched_at: str | None = None
+    verdict: str | None = None
+
+
+class CastCoverageGapItem(BaseModel):
+    """一条反证: 覆盖本片发行日的资料页作品表里没有本片."""
+
+    rule: str
+    site: str
+    actor_id: int | None = None
+    person_id: str | None = None
+    url: str | None = None
+    low: str | None = None
+    low_basis: LowBasis | None = None
+    high: str | None = None
+    high_basis: HighBasis | None = None
+    """覆盖期上限取的是哪一个 (快照内容取回日 / 身份记录的快照取回日 / 判定日 / 库里最晚作品)."""
+    release: str | None = None
+    listed_count: int = 0
+    neighbors: list[str] = Field(default_factory=list)
+
+
+class CastCostarTransitionItem(BaseModel):
+    record_id: int | None = None
+    status_before: str | None = None
+    status_after: str | None = None
+    reason_before: str | None = None
+    reason_after: str | None = None
+    basis: str | None = None
+
+
+class CastTriggerItem(BaseModel):
+    kind: TriggerKind
+    task_id: int | None = None
+    root_task_id: int | None = None
+    task_type: str | None = None
+    run_id: str | None = None
+    rule_change_ids: list[str] = Field(default_factory=list)
+    operator: str | None = None
+    approval: str | None = None
+    refs: dict[str, Any] = Field(default_factory=dict)
+
+
+class ChangeReviewItem(BaseModel):
+    """线程审核清单的一条结论 (不是用户决定; ``reviewer`` 是线程名)."""
+
+    rule_change_id: str | None = None
+    field: str
+    person: str | None = None
+    before_value: str | None = None
+    after_value: str | None = None
+    verdict: ReviewVerdict
+    reason: str
+    reviewer: str
+    review_file: str
+    reviewed_at: str | None = None
+
+
+class CastChangeItem(BaseModel):
+    """一部片上一个人的一次演员表变动 (影片详情、演员详情、修改记录总表共用)."""
+
+    id: int
+    occurred_at: str
+    """变动发生的时间 (UTC ISO); 只知道区间时是上限."""
+    occurred_after: str | None = None
+    """只知道区间时的下限."""
+    created_at: str
+    """这一行写进第二层的时间 (补记行晚于 ``occurred_at``)."""
+    current: bool
+    """是不是这个人在这条轨道上的当前行 (「现在为什么在 / 不在」)."""
+    metadata_id: int | None
+    number: str
+    variant: str
+    title: str | None = None
+    """影片标题 (演员页、总表带; 影片详情为空)."""
+    judgment_id: int | None = None
+    task_id: int | None = None
+    person: str
+    person_key: str
+    actor_id: int | None = None
+    person_before: str | None = None
+    actor_id_before: int | None = None
+    change: ChangeKind
+    track: Track
+    before_list: list[str]
+    after_list: list[str]
+    reason: Reason
+    reason_text: str
+    signal: str | None = None
+    listings: list[CastSiteListingItem] = Field(default_factory=list)
+    pages: list[CastPageListingItem] = Field(default_factory=list)
+    counter: list[CastCoverageGapItem] = Field(default_factory=list)
+    costar: CastCostarTransitionItem | None = None
+    triggered_by: CastTriggerItem | None = None
+    certainty: Certainty
+    """``recorded`` 记录 / ``reconstructed`` 补记推断 / ``unknown`` 依据未留存."""
+    evidence_from: list[str] = Field(default_factory=list)
+    searched: list[str] = Field(default_factory=list)
+    source: str
+    decided_by: str | None = None
+    note: str | None = None
+    reviews: list[ChangeReviewItem] = Field(default_factory=list)
+    """对应规则登记 (``triggered_by.rule_change_ids``) 下这部片的线程审核结论."""
+
+
+class CastChangesResponse(BaseModel):
+    items: list[CastChangeItem]
+    total: int
+    page: int
+    page_size: int
+
+
+class CastChangesQuery(BaseModel):
+    """总表 (``GET /api/lineage/cast-changes``) 的筛选; 各项取交集, 空的不筛."""
+
+    reasons: list[Reason] = Field(default_factory=list)
+    certainties: list[Certainty] = Field(default_factory=list)
+    changes: list[ChangeKind] = Field(default_factory=list)
+    unexplained_only: bool = False
+    """只看 ``reason=unexplained`` (等同 ``reasons=[unexplained]``)."""
+    current_only: bool = False
+    since: str | None = None
+    until: str | None = None
+    page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=50, ge=1, le=500)

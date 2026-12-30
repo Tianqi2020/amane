@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+from typing import Any
+
 import structlog
 
 from .. import failures, operator_context
 from ..observability import get_task_id
-from .guard import Scope
+from .cast_changes import CastChange, CastNote, Reason
+from .guard import Scope, current_scope
 from .rows import expand, value_row
 from .store import LineageStore, dumps
 
@@ -63,3 +67,32 @@ async def flush_scope(sc: Scope) -> None:
     except Exception as exc:
         logger.error("lineage record failed", origin=sc.origin, exc_info=True)
         failures.lost("lineage_record", "字段改动记录没写进第二层", exc)  # (fork)
+
+
+def annotate_cast(
+    number: str | None = None,
+    variant: str = "",
+    *,
+    reason: Reason | str | None = None,
+    refs: Mapping[str, Any] | None = None,
+    renames: Mapping[str, str] | None = None,
+) -> None:
+    """(fork, Q336) ``lineage_entry`` 仓库函数在范围里补上演员表改动的原因与引用 (``actor_corrections.id``、旧名 → 新名、拆分计划编号...),
+    ``flush_scope`` 算演员表前后差时用 (S1 接上; 在那之前只记不用, 不改现有行为). ``number`` 为 None 时对范围里所有片.
+    同一片多次调用: ``reason`` 以后一次给的为准, ``refs`` / ``renames`` 合并. 不在范围里时什么也不做."""
+    sc = current_scope()
+    if sc is None:
+        return
+    key = ("*", "") if number is None else (number, variant or "")
+    note = sc.cast_notes.setdefault(key, CastNote())
+    if reason is not None:
+        note.reason = str(reason)
+    note.refs.update(refs or {})
+    note.renames.update(renames or {})
+
+
+async def record_cast_changes(changes: Sequence[CastChange]) -> None:
+    """(fork, Q336) 范围外的演员表改动 (共演记录状态变化等) 写进 ``cast_changes``: 写失败只记 error, 不挡业务.
+
+    S1 实现 (经 ``LineageStore`` 带锁的写法调 ``cast_changes.record_cast_changes``); 在那之前是空操作, 调用方 (S3) 可以先接上."""
+    del changes

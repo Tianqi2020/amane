@@ -179,6 +179,9 @@ class ScrapePayload(BaseModel):
     """(fork) 补问给没设每天上限的登录站定的每天请求份额 (站 -> 真正发出的请求数, 用完当预算用完); 只属于补问, 不改站点设置."""
     translation_retry: int = Field(default=0, ge=0, exclude_if=lambda v: not v)
     """(fork) 这是简介译文不合格后的第几次重译 (``handlers/translation_retry.py`` 排的); 0 = 不是, 不序列化."""
+    adopt_run_id: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    """(fork, Q336) 离线采用来自哪次离线重算 (``recompute_runs.run_id``): ``rule_rerun.adopt_payload`` 与 ``POST /api/recompute/adopt`` 填,
+    演员表改动记录 (``cast_changes.triggered_by``) 据此记运行编号与规则登记. 为空不序列化, 旧载荷照常加载."""
 
 
 def build_feed_scrape_payload(feed: Feed, number: str) -> ScrapePayload:
@@ -897,9 +900,36 @@ class SourceGapScanResult(BaseModel):
     partial: dict[str, int] = Field(default_factory=dict, description="问过的都没有但还有站没问过, 按资料项")
 
 
+LineageBackfillStep = Literal["group_sha", "translations", "cast"]
+"""(fork, Q336) 第二层补记的步骤: 按组字段快照哈希 / 存量译文 / 演员表改动依据 (``lineage/cast_backfill.py``)."""
+
+
 class LineageBackfillPayload(BaseModel):
     """第二层补记: 补正按组字段来源行的快照哈希, 并给存量译文补记翻译记录. 只读主库与 ``translations.db``, 只写 ``lineage.db``; 可重跑 (幂等).
-    只经 `POST /api/lineage/backfill` 提交."""
+    只经 `POST /api/lineage/backfill` 提交 (fork, Q336: 以及启动时自动排一次的演员表改动补记)."""
+
+    steps: list[LineageBackfillStep] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """(fork, Q336) 只跑这几步; 空 = 全部 (旧载荷照常加载). 演员表改动补记不受「译文缓存为空时提前结束」影响."""
+
+
+class CastBackfillSummary(BaseModel):
+    """(fork, Q336) 演员表改动补记的计数 (``lineage_repairs`` 里 ``cast_changes_backfill_v1`` 一行也记这一份)."""
+
+    films_scanned: int = 0
+    batches: int = 0
+    """比过的相邻两批名单数."""
+    rows_written: int = 0
+    rows_skipped: int = 0
+    """``event_key`` 已有而跳过的 (重跑、与实时写重叠)."""
+    by_certainty: dict[str, int] = Field(default_factory=dict)
+    by_reason: dict[str, int] = Field(default_factory=dict)
+    backups_read: list[str] = Field(default_factory=list)
+    """读过的主库备份 (文件名, 不含路径)."""
+    backups_skipped: list[str] = Field(default_factory=list)
+    """读不了而跳过的备份 (``文件名: 原因``)."""
+    last_metadata_id: int | None = None
+    """分页位置 (中断后从这里接着跑)."""
+    done: bool = False
 
 
 class LineageBackfillResult(BaseModel):
@@ -915,6 +945,8 @@ class LineageBackfillResult(BaseModel):
     """库里有值但缓存里找不到同样输出的字段数 (原文本来就是中文、手改、缓存已清等)."""
     already_recorded: int = 0
     """已经有当前译文记录而跳过的字段数."""
+    cast: CastBackfillSummary | None = None
+    """(fork, Q336) 演员表改动补记; 这次没跑这一步为空."""
 
 
 class SourcesBackfillResult(BaseModel):

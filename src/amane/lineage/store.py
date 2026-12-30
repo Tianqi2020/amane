@@ -19,7 +19,7 @@ import json
 import sqlite3
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import aiosqlite
 import structlog
@@ -29,6 +29,9 @@ from ..build_info import code_version
 from ..db import raw_archive
 from . import append_only as ao
 from .recompute import RESULT_COLUMNS, RESULT_INDEXES, RESULTS, RUN_COLUMNS, RUN_INDEXES, RUNS
+
+if TYPE_CHECKING:
+    from .cast_changes import CastWrite
 
 logger = structlog.get_logger()
 
@@ -246,9 +249,13 @@ class LineageStore:
         note: str | None = None,
         translations: Sequence[Mapping[str, Any]] = (),
         keep_translation_fields: Collection[str] = (),
+        cast: CastWrite | None = None,
     ) -> int:
         """一次判定连同逐站结论、字段取值与译文记录一起写 (一个事务, 任一步失败整体回滚); 同一部片原先当前的判定与字段取值被取代.
-        译文记录 (``translation_records``) 按字段取代: 这次没有译文的字段, 旧的译文记录也标为被取代 (``keep_translation_fields`` 里范围外保持原值的字段除外). 返回判定 id."""
+        译文记录 (``translation_records``) 按字段取代: 这次没有译文的字段, 旧的译文记录也标为被取代 (``keep_translation_fields`` 里范围外保持原值的字段除外). 返回判定 id.
+
+        ``cast`` (fork, Q336): 演员表写入上下文 (``lineage.cast_changes.CastWrite``); 同一事务里算前后差写 ``cast_changes``. S1 实现, 现在先收下不用."""
+        del cast  # TODO(S1, Q336): 演员表前后差
         conn = await self.connection()
         number, variant = str(judgment["number"]), str(judgment.get("variant") or "")
         # 逐站结论与字段取值带上判定的条目 id (Q154: 原先只有判定表有, 两张子表全空).

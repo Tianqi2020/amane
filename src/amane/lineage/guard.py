@@ -16,13 +16,16 @@ import functools
 from collections import Counter
 from collections.abc import AsyncGenerator, Callable, Coroutine, Generator
 from dataclasses import dataclass, field
-from typing import Any, ParamSpec, TypeVar
+from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
 
 import structlog
 from sqlalchemy import event, inspect
 from sqlalchemy.orm import ORMExecuteState, Session
 
 from . import fields as lineage_fields
+
+if TYPE_CHECKING:
+    from .cast_changes import CastNote
 
 logger = structlog.get_logger()
 
@@ -52,6 +55,8 @@ class Scope:
     #: (number, variant) -> {字段: 来源说明 (``origin`` / ``source_key`` / ``payload_sha256`` / ``steps``)}: 入口自己知道值来自哪里时用
     #: (例如用户在详情页给字段换了来源站), 覆盖默认的「入口名」来源.
     overrides: dict[tuple[str, str], dict[str, dict[str, Any]]] = field(default_factory=dict)
+    #: (fork, Q336) (number, variant) -> 演员表改动的补充 (``runtime.annotate_cast``); ``("*", "")`` 对范围里所有片. ``flush_scope`` 算前后差时用.
+    cast_notes: dict[tuple[str, str], CastNote] = field(default_factory=dict)
 
 
 _scope: contextvars.ContextVar[Scope | None] = contextvars.ContextVar("lineage_scope", default=None)
