@@ -28,6 +28,7 @@ from urllib.parse import unquote, urlencode, urlsplit
 
 import structlog
 from curl_cffi import CurlError
+from curl_cffi.requests import AsyncSession
 
 from ..enums import BrowserBackendName
 from ..secret_scrub import redact_proxy
@@ -47,6 +48,7 @@ from .errors import (
 )
 from .recording import skip_body_recording
 from .remote_json import response_json  # (fork) 远程 JSON 不经 orjson
+from .site_session import SKIP_DETAILS
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
@@ -254,14 +256,12 @@ async def _curl_clearance_fetch(
     url: str, user_agent: str, cookies: Mapping[str, str], impersonate: str, proxy: str | None, timeout_s: float
 ) -> tuple[int, str, str | None]:
     """返回 (状态码, 正文, Retry-After 头原文)."""
-    from curl_cffi.requests import AsyncSession
-
     async with AsyncSession() as session:
         resp = await session.get(
             url,
             headers={"User-Agent": user_agent},
             cookies=dict(cookies),
-            impersonate=impersonate,  # type: ignore[arg-type]
+            impersonate=impersonate,  # type: ignore[arg-type]  # 运行时取的指纹名, curl_cffi 标注是字面量联合
             proxy=proxy,
             timeout=timeout_s,
             allow_redirects=True,
@@ -281,15 +281,13 @@ async def _curl_clearance_post(
     headers: Mapping[str, str],
 ) -> tuple[int, str]:
     """用 solver 过盾得到的 UA / cookie 直连发表单 POST; 返回 (状态码, 正文)."""
-    from curl_cffi.requests import AsyncSession
-
     async with AsyncSession() as session:
         resp = await session.post(
             url,
             headers={"User-Agent": user_agent, **headers},
             data=body,
             cookies=dict(cookies),
-            impersonate=impersonate,  # type: ignore[arg-type]
+            impersonate=impersonate,  # type: ignore[arg-type]  # 运行时取的指纹名, curl_cffi 标注是字面量联合
             proxy=proxy,
             timeout=timeout_s,
             allow_redirects=False,
@@ -826,6 +824,13 @@ class BrowserPool:
             scope=scope,  # (fork) JavLibrary 状态同步
         )
 
+    def _use_paid_permit(self) -> bool:
+        """(fork) 当前 ``WebClient`` 上调用方取过的许可还能不能顶这一次请求 (测试替身没有这个方法时能)."""
+        from .http import WebClient  # 函数内导入: ``http`` 经代理池回到本模块所在的导入链, 顶层导入会成环
+
+        web = self._web
+        return web.use_paid_permit() if isinstance(web, WebClient) else True
+
     async def _call_backend(
         self,
         name: BrowserBackendName,
@@ -850,6 +855,13 @@ class BrowserPool:
                 timeout=timeout,
                 network_idle_timeout=network_idle_timeout,
                 proxy=proxy,
+            )
+        except SourceError as exc:  # (fork) Q412: 账号停用 / 预算用完是「跳过」, 不当引擎出错
+            if exc.detail in SKIP_DETAILS:
+                raise
+            logger.error("browser backend raised", scope=scope, backend=str(name), error=str(exc))
+            return None, RequestFailure(
+                kind=FailureKind.UNEXPECTED, message=f"browser backend error: {type(exc).__name__}: {exc}"
             )
         except Exception as exc:
             logger.error("browser backend raised", scope=scope, backend=str(name), error=str(exc))
@@ -909,6 +921,7 @@ class BrowserPool:
                     reuse_proxy=self._solver_reuse_proxy,
                     # 直连复用与 WebClient 共用同一套按 host 限速; 取当前实例, 热重建后随 rebind_web_client 更新.
                     acquire=lambda url: self._web.acquire(url),
+                    covered=self._use_paid_permit,  # (fork)
                     clearance_store=self._clearance_store,  # (fork)
                     fresh_session_scopes=self._solver_fresh_session_scopes,  # (fork)
                     warmup_urls=self._solver_warmup_urls,  # (fork)
@@ -1015,6 +1028,7 @@ class _LocalBackend(ABC):
         self._contexts: dict[str, tuple[str | None, _ContextLike]] = {}
         self._semaphore = asyncio.Semaphore(_MAX_CONCURRENCY)
         self._launch_lock = asyncio.Lock()
+        self._context_lock = asyncio.Lock()  # (fork) Q412: 同一来源并发首个请求只建一个 context
         self._active = 0
         self._idle_gen = 0
         self._idle_task: asyncio.Task[None] | None = None
@@ -1188,12 +1202,13 @@ class _LocalBackend(ABC):
 
     async def _context(self, scope: str, proxy: str | None) -> _ContextLike:
         """来源的 context; 站点代理与创建时不同则关闭旧 context 重建 (``None`` 沿用浏览器启动时的全局代理)."""
-        cached = self._contexts.get(scope)
-        if cached is not None and cached[0] == proxy:
-            return cached[1]
-        browser = await self._ensure_browser()
-        context = await browser.new_context(proxy=playwright_proxy(proxy) if proxy else None)
-        self._contexts[scope] = (proxy, context)
+        async with self._context_lock:  # (fork) Q412
+            cached = self._contexts.get(scope)
+            if cached is not None and cached[0] == proxy:
+                return cached[1]
+            browser = await self._ensure_browser()
+            context = await browser.new_context(proxy=playwright_proxy(proxy) if proxy else None)
+            self._contexts[scope] = (proxy, context)
         if cached is not None:
             try:
                 await cached[1].close()
@@ -1311,6 +1326,7 @@ class SolverBackend:
         clearance_poster: Callable[..., Awaitable[tuple[int, str]]]
         | None = None,  # (fork) 直连 POST 的发送函数 (测试替身)
         acquire: Callable[[str], Awaitable[None]] | None = None,
+        covered: Callable[[], bool] | None = None,  # (fork) 见 ``WebClient.use_paid_permit``
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         monotonic: Callable[[], float] = time.monotonic,
         clearance_store: ClearanceStore | None = None,  # (fork) 打开了跨重启保留的来源见它; 其余来源只在内存
@@ -1329,6 +1345,7 @@ class SolverBackend:
         self._stale_sessions: dict[str, str] = {}  # (fork) 还没销毁成功的旧会话名 -> 来源
         self._clearance_poster = clearance_poster or _curl_clearance_post  # (fork) JavLibrary 状态同步
         self._acquire = acquire
+        self._covered = covered
         self._sleep = sleep
         self._reuse_clearance = reuse_clearance
         self._reuse_proxy = reuse_proxy or None
@@ -1425,8 +1442,18 @@ class SolverBackend:
             proxy and scope in self._loopback_proxy_skip_scopes and _is_loopback(proxy) and not _is_loopback(self._url)
         ):
             proxy = None
+        first = [True]  # (fork) Q412: 本页第一个站点请求算在调用方已取的许可上, 之后每个请求各取一个
+
+        async def take() -> None:
+            if first[0]:
+                first[0] = False
+                if self._covered is None or self._covered():
+                    return
+            if self._acquire is not None:
+                await self._acquire(url)
+
         tried = self._clearances.get(scope)  # 本请求已试过的 clearance (没有则为 None)
-        reused, _ = await self._try_reuse_clearance(url, scope, effective, cookies, proxy, prepaid=True)
+        reused, _ = await self._try_reuse_clearance(url, scope, effective, cookies, proxy, take=take)
         if reused is not None:
             logger.info("solver clearance reused", scope=scope)  # (fork) 正常日志: 看得出每页是直连复用还是过盾
             return reused, None
@@ -1448,8 +1475,10 @@ class SolverBackend:
                 if current is not None and current is not tried:
                     # 排队期间别的请求已记下 / 刷新 clearance (含首批并发时原本没有的): 再试一次复用 (仅一次, 不循环),
                     # 免得一窝蜂都去打 solver.
-                    # 这是额外的站点请求 (调用方的许可已用于第一次直连), 须自己取许可; 持有信号量时不睡 429 等待.
-                    reused, _ = await self._try_reuse_clearance(url, scope, effective, cookies, proxy, retry_429=False)
+                    # 持有信号量时不睡 429 等待.
+                    reused, _ = await self._try_reuse_clearance(
+                        url, scope, effective, cookies, proxy, take=take, retry_429=False
+                    )
                     if reused is not None:
                         logger.info("solver clearance reused", scope=scope, after_queue=True)  # (fork)
                         return reused, None
@@ -1463,7 +1492,7 @@ class SolverBackend:
                     held = False
                 failed = True  # (fork) 被取消或抛错也按失败隔开
                 try:
-                    html, failure = await self._fetch_via_solver(url, scope, session, effective, cookies, proxy)
+                    html, failure = await self._fetch_via_solver(url, scope, session, effective, cookies, proxy, take)
                     failed = _unusable_page(html, failure) is not None
                 finally:
                     if fresh:  # (fork)
@@ -1486,6 +1515,7 @@ class SolverBackend:
         effective: float,
         cookies: Mapping[str, str] | None,
         proxy: str | None,
+        take: Callable[[], Awaitable[None]],
     ) -> BrowserPageResult:
         """(fork) 送 solver 取页. 声明了 warmup 页且手里没有 clearance 的来源: 先让 solver 打开那一页过盾, 再直连取 ``url``.
 
@@ -1500,17 +1530,19 @@ class SolverBackend:
             and not self._reuse_disabled(scope)
             and scope not in self._clearances  # 还在的 clearance 只是这一页直连取不到 (404 等): 直接送 solver
         ):
-            html, failure = await self._fetch(warmup, scope, session, effective, None, proxy)
+            html, failure = await self._fetch(warmup, scope, session, effective, None, proxy, take)
             why = _unusable_page(html, failure)
             ok = failure is None and why is None
             logger.info("solver warmup", scope=scope, result="ok" if ok else "failed")
             if not ok:
                 return None, failure or RequestFailure(kind=FailureKind.UNEXPECTED, message=f"solver warmup: {why}")
-            reused, _ = await self._try_reuse_clearance(url, scope, effective, cookies, proxy, retry_429=False)
+            reused, _ = await self._try_reuse_clearance(
+                url, scope, effective, cookies, proxy, take=take, retry_429=False
+            )
             if reused is not None:
                 logger.info("solver clearance reused", scope=scope, after_warmup=True)
                 return reused, None
-        return await self._fetch(url, scope, session, effective, cookies, proxy)
+        return await self._fetch(url, scope, session, effective, cookies, proxy, take)
 
     async def _space_out(self, scope: str) -> None:
         """(fork) 本来源上一次 solver 取页失败不足 ``_SOLVER_REVERIFY_INTERVAL_S`` 就等够; 记作排队时间."""
@@ -1568,7 +1600,9 @@ class SolverBackend:
         effective: float,
         cookies: Mapping[str, str] | None,
         proxy: str | None,
+        take: Callable[[], Awaitable[None]],
     ) -> BrowserPageResult:
+        await take()  # (fork) Q412: solver 浏览器向站点发的请求也占限速许可
         try:
             data = await self._request_get(url, session, effective, cookies, proxy)
         except RequestError as exc:
@@ -1605,7 +1639,9 @@ class SolverBackend:
         if cookies and classify_block(html) is FailureReason.AGE_VERIFICATION:
             # solver 的 ``request.get`` 不转发请求里的 cookie (12-15 实测): 带年龄确认 cookie 的站 (minnano 的 ``age_verified``) 第一次经 solver
             # 取到的是年龄确认页. 过盾后 clearance 已记下, 马上用它连同 cookie 直连重取一次 (之后的请求本来就走直连复用), 不把确认页当结果返回.
-            again, _ = await self._try_reuse_clearance(url, scope, effective, cookies, proxy, retry_429=False)
+            again, _ = await self._try_reuse_clearance(
+                url, scope, effective, cookies, proxy, take=take, retry_429=False
+            )
             if again is not None:
                 logger.debug("solver age gate page replaced by direct fetch with cookies", scope=scope)
                 return again, None
@@ -1659,6 +1695,7 @@ class SolverBackend:
             "Referer": f"{origin}/",
         }
         timeout_s = min(timeout_ms / 1000, _CLEARANCE_TIMEOUT_CAP_S)
+        opened = False  # (fork) Q412: 开首页用掉了调用方的许可
         for attempt in range(2):
             clearance = (
                 self._clearances.get(scope) if self._reuse_clearance and not self._reuse_disabled(scope) else None
@@ -1666,6 +1703,7 @@ class SolverBackend:
             if clearance is None and self._reuse_clearance and not self._reuse_disabled(scope):
                 # 没有可复用的 clearance: 让 solver 打开站点首页过盾 (顺带记下 cf_clearance / UA), 登录 cookie 不经 solver.
                 await self.get_page(f"{origin}/", scope=scope, timeout=timeout_ms, proxy=proxy)
+                opened = True
                 clearance = self._clearances.get(scope)
             impersonate = clearance_impersonate(clearance.user_agent) if clearance is not None else None
             if clearance is None or impersonate is None or not host:
@@ -1674,7 +1712,7 @@ class SolverBackend:
             # solver 过盾得到的 cf_clearance / __cf_bm 绑定它的 UA 与出口, 调用方导入的同名 cookie 不得覆盖.
             for name, value in cookies.items():
                 merged.setdefault(name, value)
-            if self._acquire is not None and attempt > 0:
+            if self._acquire is not None and (attempt > 0 or opened):
                 await self._acquire(url)
             try:
                 status, text = await self._clearance_poster(
@@ -1782,15 +1820,14 @@ class SolverBackend:
         extra_cookies: Mapping[str, str] | None,
         proxy: str | None,
         *,
-        prepaid: bool = False,
+        take: Callable[[], Awaitable[None]],
         retry_429: bool = True,
     ) -> tuple[str | None, _Clearance | None]:
         """用上次过盾的 cookie / UA 直连取页; 返回 (正文, 失败的 clearance).
 
         正文为 None 表示未命中 / 失效 (调用方改走 solver); 第二项非 None 时是刚判定失效的那条记录.
         直连不占 solver 并发信号量与 scope 锁: 它不经过 solver 的浏览器标签.
-        ``prepaid``: 调用方 (``HttpClient._render``) 已为本次请求取过限速许可, 第一次直连不再取; 之后额外的站点请求
-        (429 重试) 照常取. ``retry_429=False`` 时遇 429 不等待重试, 直接回退 (用于占着全局信号量的场合).
+        ``take``: (fork) 发站点请求前取限速许可 (见 ``get_page``: 本页第一个请求算在调用方已取的许可上). ``retry_429=False`` 时遇 429 不等待重试, 直接回退 (用于占着全局信号量的场合).
         """
         clearance = self._clearances.get(scope) if self._reuse_clearance and not self._reuse_disabled(scope) else None
         host = urlsplit(url).hostname
@@ -1809,10 +1846,10 @@ class SolverBackend:
         status = 0
         text = ""
         for attempt in range(2):
+            # 直连不经 WebClient.request, 须自己按 host 取限速许可 (与 WebClient 同一个 RateLimiters).
+            # (fork) 放在 try 外: 逐请求闸门不放行 (停用 / 预算) 不是 clearance 失效.
+            await take()
             try:
-                # 直连不经 WebClient.request, 须自己按 host 取限速许可 (与 WebClient 同一个 RateLimiters).
-                if self._acquire is not None and not (prepaid and attempt == 0):
-                    await self._acquire(url)
                 status, text, retry_after = _normalize_fetch(
                     await self._clearance_fetcher(
                         url, clearance.user_agent, cookies, impersonate, reuse_proxy, timeout_s
@@ -2000,7 +2037,7 @@ class SolverBackend:
                 max_attempts=1,
                 ok_statuses=_SOLVER_ENVELOPE_STATUSES,
             )
-        status = int(getattr(resp, "status_code", 200))
+        status = int(resp.status_code)
         try:
             data = response_json(resp)  # (fork)
         except Exception as exc:

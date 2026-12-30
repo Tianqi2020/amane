@@ -14,6 +14,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from urllib.parse import urljoin
+from urllib.request import getproxies_environment
 from uuid import uuid4
 
 import aiofiles
@@ -29,6 +30,7 @@ from .. import (
 )
 from ..concurrency.net_activity import current_activity, net_waiting  # (fork) 任务层让位
 from ..concurrency.priority import PrioritySemaphore  # (fork) 限速门前按任务优先级排队
+from ..utils.replace import write_via_unique_tmp  # (fork)
 from .egress import EgressPolicy, ensure_http_scheme
 from .errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError, classify_block
 from .exit_errors import ExitsUnavailable, curl_failure_message  # (fork) 代理池
@@ -161,7 +163,7 @@ def remote_info(resp: Response, fallback_url: str, *, head: bool = False) -> Rem
     """
     length: int | None = None
     encoding = (resp.headers.get("Content-Encoding") or "").strip().lower()
-    status = getattr(resp, "status_code", None)
+    status = resp.status_code
     if encoding in ("", "identity") and not (isinstance(status, int) and status >= 400):
         try:
             length = int(resp.headers.get("Content-Length") or "")
@@ -357,7 +359,7 @@ class _FingerprintPicker:
                 if fp in valid and isinstance(at, int | float) and now - at < self.REJECT_TTL
             }
             if rejected:
-                self._rejected[host] = rejected  # type: ignore[assignment]
+                self._rejected[host] = rejected  # type: ignore[assignment]  # 键是从 valid 里筛出的指纹名, 类型检查看不出
 
     def _save(self) -> None:
         if self._path is None:
@@ -365,10 +367,7 @@ class _FingerprintPicker:
         hosts = set(self._ok) | set(self._rejected)
         data = {h: {"ok": self._ok.get(h), "rejected": dict(self._rejected.get(h, {}))} for h in sorted(hosts)}
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self._path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-            tmp.replace(self._path)
+            write_via_unique_tmp(self._path, json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8"))  # (fork)
         except OSError:
             logger.warning("fingerprint state not saved", path=str(self._path))
 
@@ -609,7 +608,7 @@ _CURLE_PEER_FAILED_VERIFICATION = CurlECode.PEER_FAILED_VERIFICATION
 
 
 def _is_tls_verify_error(error: CurlError) -> bool:
-    return getattr(error, "code", None) == _CURLE_PEER_FAILED_VERIFICATION
+    return error.code == _CURLE_PEER_FAILED_VERIFICATION
 
 
 class WebClient:
@@ -703,6 +702,16 @@ class WebClient:
         finally:
             _PAID_PERMIT.reset(token)
 
+    def use_paid_permit(self) -> bool:
+        """(fork) 一个不经 ``acquire`` 的站点请求 (浏览器 / solver) 要算在外层许可上: 有免付位就用掉.
+
+        返回假 = 外层许可已经被别的请求用掉, 调用方要自己取; 不在 ``paid_permit`` 块里时返回真."""
+        cell = _PAID_PERMIT.get()
+        if cell is None:
+            return True
+        unused, cell[0] = cell[0], False
+        return unused
+
     async def acquire(self, url: str) -> None:
         """按 host 取得限速许可. 供不经 ``request`` 的通道 (浏览器渲染 / solver) 复用同一限速."""
         cell = _PAID_PERMIT.get()
@@ -752,6 +761,24 @@ class WebClient:
             domains=self._site_domains,
             proxied=lambda host: self._resolved_by_proxy(host, use_proxy),
         )
+
+    async def _ensure_connected(self, egress: EgressPolicy, url: str, resp: Response, *, use_proxy: bool) -> None:
+        """(fork) 没经任何代理发出的应答, 复查 curl 实际连上的地址 (见 ``EgressPolicy.ensure_connected``).
+        经代理时应答里记的是代理的地址, 不查."""
+        if not isinstance(resp, Response) or not resp.primary_ip or getproxies_environment():
+            return
+        host = httpx.URL(url).host
+        if self.clearance_gate is not None and self.clearance_gate.handles(host):
+            return  # 过盾直连用的是过盾记录里的出口, 可能是代理
+        if use_proxy:
+            plan = self.exit_router.plan_for(host) if self.exit_router is not None else None
+            if any(spec.proxy for spec in plan.exits) if plan is not None else self._proxy_for(host):
+                return
+        try:
+            egress.ensure_connected(url, resp.primary_ip)
+        except RequestError:
+            await self._close(resp)
+            raise
 
     def _resolved_by_proxy(self, host: str, use_proxy: bool) -> bool:  # (fork) 见 ``net/proxied_egress.py``
         """这个 host 的请求一定经由代理解析主机名的代理发出: 在代理池里时池中每个出口都是, 否则站点级 / 全局代理是."""
@@ -867,6 +894,7 @@ class WebClient:
                 fail_fast_statuses=fail_fast_statuses,
                 rotate_on_block=rotate_on_block,  # (fork)
             )
+            await self._ensure_connected(egress, current_url, resp, use_proxy=use_proxy)  # (fork)
             location = resp.headers.get("Location") if resp.status_code in _REDIRECT_STATUSES else None
             if not location:
                 return resp
@@ -1419,7 +1447,7 @@ class WebClient:
     async def head_info(
         self, url: str, *, use_proxy: bool = True, egress: EgressPolicy | None = None
     ) -> RemoteInfo | None:
-        """HEAD 探测远端的 ``RemoteInfo``; 只有网络层失败 (连接 / 超时 / 出站被拒) 返回 ``None``, 不重试
+        """HEAD 探测远端的 ``RemoteInfo``; 只有网络层失败 (连接 / 超时 / 出站被拒) 或逐请求闸门不放行 (账号停用 / 预算) 返回 ``None``, 不重试
         (同主机连续 3 次 405 后 6 小时内不再发, 交回 ``skipped=True`` 的 405 结果).
 
         4xx / 5xx (含 405 不支持 HEAD、404 / 410 已下架、403) 不当失败: 不走通用失败路径 (不记 ERROR、不因 403 / 406
@@ -1446,6 +1474,9 @@ class WebClient:
             )
         except RequestError as e:
             logger.info("head probe failed", url=url, status=e.failure.status if e.failure else None, error=e.message)
+            return None
+        except _SkippedRequest as e:  # (fork) Q412: 账号停用 / 预算用完, 请求没发出, 按取不到处理
+            logger.info("head probe skipped", url=url, reason=e.reason, detail=e.detail)
             return None
         try:
             info = remote_info(resp, url, head=True)
@@ -1655,6 +1686,9 @@ class WebClient:
                 if failure_out is not None and e.failure is not None and e.failure.permanent:
                     failure_out.append(FAILURE_PERMANENT)
                 return None
+            except _SkippedRequest as e:  # (fork) Q412: 账号停用 / 预算用完, 请求没发出, 按下载失败 (瞬时) 返回
+                logger.info("download skipped", url=url, reason=e.reason, detail=e.detail)
+                return None
 
             interrupted: CurlError | None = None
             try:
@@ -1666,7 +1700,7 @@ class WebClient:
                         final = urljoin(url, location) if location else (str(resp.url) if resp.url else url)
                         if reject_final_url(final):
                             return None
-                negotiated = getattr(resp, "http_version", None)
+                negotiated = resp.http_version
                 partial = resp.status_code == 206
                 if resuming and partial:
                     resumed_at, total = _content_range(resp)

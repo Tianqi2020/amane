@@ -11,20 +11,13 @@ from collections.abc import Mapping
 from copy import copy
 from typing import Any, Literal
 
-from ..enums import SiteName
+from ..enums import SITES_WITHOUT_EXIT_SCOPE, SiteName
 
 PROXY_EXITS_PATH = "/network.proxy_exits.*.url"
 """代理池出口的地址: 站点 cookie 与 api_token 经池出口发出时同样会被它截获, 绑定它们 (见 ``net/proxy_pool.py``)."""
 _EXIT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 RESERVED_EXIT_NAMES = frozenset({"direct", "global"})
 """出口名的保留字: 站点的 ``proxy_exits`` 里 ``direct`` 是直连, ``global`` 是 ``network.proxy``, ``@pool`` 是池里全部可用出口."""
-SITES_WITHOUT_EXIT_SCOPE: tuple[SiteName, ...] = (
-    SiteName.JAVDB,
-    SiteName.JAVLIBRARY,
-    SiteName.JAVSTASH,
-    SiteName.STASHDB,
-)
-"""账号站 (请求预算与停用按账号算): 只能整站一个限速, 不允许按出口各限一份. stash-box 两站按 API key 限每分钟 60 次, 分到多个出口会超."""
 SITES_WITH_EXIT_SCOPE: list[Any] = [s for s in SiteName if s not in SITES_WITHOUT_EXIT_SCOPE]
 
 NodeSite = Literal["av_league", "archive", "minnano"]

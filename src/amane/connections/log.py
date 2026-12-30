@@ -9,7 +9,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import json
 import threading
 import time
@@ -21,6 +20,7 @@ from typing import Any
 import structlog
 
 from .. import failures  # (fork)
+from ..utils.replace import write_via_unique_tmp  # (fork)
 
 logger = structlog.get_logger()
 
@@ -55,6 +55,7 @@ class Observation:
 class ConnectionLog:
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._write_lock = threading.Lock()  # (fork) Q412: 取快照与落盘作一段, 旧快照不会后落盘
         self._latest: dict[str, Observation] = {}
         self._last_logged_in: dict[str, float] = {}
         self._history: dict[str, deque[Observation]] = {}
@@ -163,25 +164,21 @@ class ConnectionLog:
             self._had_cookie |= had
 
     def _save(self) -> None:
-        with self._lock:
-            path = self._path
-            if path is None:
-                return
-            payload = {
-                "latest": {k: _dump(v) for k, v in self._latest.items()},
-                "history": {k: [_dump(x) for x in v] for k, v in self._history.items()},
-                "last_ok_at": dict(self._last_logged_in),
-                "had_cookie": sorted(self._had_cookie),
-            }
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(payload), encoding="utf-8")
-            tmp.replace(path)
-        except OSError as exc:
-            logger.warning("connection status not saved", error=type(exc).__name__)
-            with contextlib.suppress(OSError):
-                path.with_suffix(".tmp").unlink()
+        with self._write_lock:  # (fork) Q412
+            with self._lock:
+                path = self._path
+                if path is None:
+                    return
+                payload = {
+                    "latest": {k: _dump(v) for k, v in self._latest.items()},
+                    "history": {k: [_dump(x) for x in v] for k, v in self._history.items()},
+                    "last_ok_at": dict(self._last_logged_in),
+                    "had_cookie": sorted(self._had_cookie),
+                }
+            try:
+                write_via_unique_tmp(path, json.dumps(payload).encode("utf-8"))
+            except OSError as exc:
+                logger.warning("connection status not saved", error=type(exc).__name__)
 
 
 def _dump(obs: Observation) -> dict[str, object]:

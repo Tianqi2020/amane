@@ -122,10 +122,12 @@ class AnonWallRegistry:
         return True
 
     def note_clear(self, site: str) -> None:
-        """搜索页取回了正常内容: 连续计数清零; 暂停中的探测成功则恢复."""
+        """搜索页取回了正常内容: 连续计数清零; 暂停中的探测成功则恢复.
+
+        冷却还没到期时不解除: 这时回来的正常页面是暂停前就发出的请求, 不是探测."""
         with self._lock:
             state = self._sites.get(site)
-            if state is None:
+            if state is None or (state.paused_until is not None and self._now() < state.paused_until):
                 return
             recovered = state.paused_until is not None
             state.streak = 0

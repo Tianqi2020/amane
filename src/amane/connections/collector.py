@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, cast
 
 import structlog
 
+from .. import failures  # (fork)
 from ..crawlers.r18dev_version import mirror_version
 from ..forum.hub import TARGET_KEY
 from ..media_server import MediaServerAuthError, MediaServerClient, MediaServerError
@@ -285,11 +286,15 @@ async def _r18_item(runtime: AppRuntime, config: ConfigManager, force: bool) -> 
     async def probe() -> tuple[bool, str | None]:
         if db is None:
             return False, None
-        with contextlib.suppress(Exception):
+        try:
             version = await mirror_version(db, config.cold.data_dir)
-            stamp = version.imported_at.isoformat(timespec="seconds") if version.imported_at else None
-            return version.fingerprint is not None, stamp
-        return False, None
+        except Exception as exc:  # (fork) Q413: 状态页照常显示不可用, 但要往外说
+            failures.note("r18_probe", "r18.dev 本地库状态读不出", exc)
+            logger.warning("r18 mirror probe failed", exc_info=True)
+            return False, None
+        failures.ok("r18_probe")
+        stamp = version.imported_at.isoformat(timespec="seconds") if version.imported_at else None
+        return version.fingerprint is not None, stamp
 
     reachable, imported_at = await _cached("r18", force, probe)
     verdict = judge_r18(enabled=db is not None, reachable=reachable, imported=imported_at is not None)

@@ -50,6 +50,7 @@ from amane.sources.purge import (
     SourcesPurger,
     cutoff_for,
 )
+from amane.sources.safeopen import DatabaseUnavailable
 from amane.sources.store import SCHEMA_VERSION
 
 NOW = datetime(2026, 12, 12, 1, 0, tzinfo=UTC)
@@ -566,6 +567,18 @@ async def test_auto_purge_runs_at_most_once_a_day_and_only_when_enabled(env: Env
     assert await fresh.run_auto(enabled=True, **kw) is None
     env.clock = datetime.now(UTC) + timedelta(days=2)
     assert await env.purger.run_auto(enabled=True, **kw) is not None  # 过了一天又能跑 (这次没有可清的)
+
+
+@pytest.mark.asyncio
+async def test_auto_purge_only_logs_when_the_library_cannot_be_opened(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken() -> None:
+        raise DatabaseUnavailable("\u6253\u4e0d\u5f00")
+
+    monkeypatch.setattr(env.purger._store, "connection", broken)
+
+    assert await env.purger.run_auto(enabled=True, retention_days=183, scope=SourcesPurgeScope.SUPERSEDED_ONLY) is None
 
 
 @pytest.mark.asyncio

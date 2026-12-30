@@ -161,6 +161,7 @@ def configured_engine_backends(hot: HotSettings) -> frozenset[BrowserBackendName
     才走默认顺序 (含两个引擎); 其余站 ``auto`` 且没指定后端的, 只在遇到挑战时才可能用到, 不算.
     (fork) 声明 ``solver_only`` 的来源不计任何本机引擎.
     """
+    # 函数内导入: 爬虫注册表与各爬虫依赖 net 层, 顶层导入会成环
     from ..crawlers import registry
     from ..crawlers.actor.registry import actor_registry
     from ..enums import BrowserMode
@@ -195,6 +196,7 @@ def missing_browser_packages(hot: HotSettings) -> list[str]:
 
 def persisted_clearance_scopes() -> frozenset[str]:
     """(fork) 声明 ``persist_clearance`` 的来源: 它们过盾拿到的 clearance 跨重启保留 (``net.clearance_store``)."""
+    # 函数内导入: 爬虫注册表与各爬虫依赖 net 层, 顶层导入会成环
     from ..crawlers import registry
     from ..crawlers.actor.registry import actor_registry
 
@@ -204,6 +206,7 @@ def persisted_clearance_scopes() -> frozenset[str]:
 
 def clearance_download_sites() -> dict[str, tuple[str, str]]:
     """(fork) 声明 ``clearance_downloads`` 的来源: 主机 -> (来源, 过盾页)."""
+    # 函数内导入: 爬虫注册表与各爬虫依赖 net 层, 顶层导入会成环
     from ..crawlers import registry
     from ..crawlers.actor.registry import actor_registry
 
@@ -218,6 +221,7 @@ def clearance_download_sites() -> dict[str, tuple[str, str]]:
 
 def loopback_proxy_skip_scopes() -> frozenset[str]:
     """(fork) 声明 ``solver_skips_loopback_proxy`` 的来源."""
+    # 函数内导入: 爬虫注册表与各爬虫依赖 net 层, 顶层导入会成环
     from ..crawlers import registry
 
     classes = [registry.get(site) for site in registry.sites()]
@@ -228,6 +232,7 @@ def loopback_proxy_skip_scopes() -> frozenset[str]:
 
 def fresh_session_scopes() -> frozenset[str]:
     """(fork) 声明 ``solver_fresh_session`` 的来源: solver 取页失败后换新名字的会话, 隔一会儿才重试."""
+    # 函数内导入: 爬虫注册表与各爬虫依赖 net 层, 顶层导入会成环
     from ..crawlers import registry
     from ..crawlers.actor.registry import actor_registry
 
@@ -239,6 +244,7 @@ def fresh_session_scopes() -> frozenset[str]:
 
 def solver_only_sources() -> frozenset[str]:
     """(fork) 声明 ``solver_only`` 的来源: 过验证只走过盾服务."""
+    # 函数内导入: 爬虫注册表与各爬虫依赖 net 层, 顶层导入会成环
     from ..crawlers import registry
     from ..crawlers.actor.registry import actor_registry
 
@@ -248,6 +254,7 @@ def solver_only_sources() -> frozenset[str]:
 
 def solver_warmup_urls() -> dict[str, str]:
     """(fork) 声明 ``solver_warmup_url`` 的来源 -> 先送 solver 过盾的那一页."""
+    # 函数内导入: 爬虫注册表与各爬虫依赖 net 层, 顶层导入会成环
     from ..crawlers import registry
     from ..crawlers.actor.registry import actor_registry
 

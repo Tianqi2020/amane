@@ -32,6 +32,7 @@ from curl_cffi import CurlError
 from ..account_keys import SITES_WITH_ACCOUNTS, account_key, split_account_key
 from ..concurrency.priority import PrioritySemaphore
 from ..crawlers.queue_clock import queue_wait, queued_semaphore
+from ..enums import SITES_WITHOUT_EXIT_SCOPE
 from .errors import FailureKind, FailureReason, RequestFailure
 from .exit_errors import ExitsUnavailable
 from .http import _DOMAIN_KEY_PREFIX
@@ -901,13 +902,6 @@ class ExitRouter:
     def _moved(self, key: str, spec: ExitSpec) -> bool:
         return self._current_exits.get(key, spec.key) != spec.key
 
-    def exit_names(self) -> list[str]:
-        """全部出现过的出口名 (去重, 保序)."""
-        names: dict[str, None] = {}
-        for plan in self._plans.values():
-            names.update(dict.fromkeys(spec.name for spec in plan.exits))
-        return list(names)
-
     # -- 分配 --
 
     async def begin(self, host: str | None, *, after: ExitLease | None = None) -> ExitLease | None:
@@ -1201,9 +1195,7 @@ class ExitRouter:
         )
 
 
-_ACCOUNT_SITES = frozenset(
-    {"javdb", "javlibrary", "javstash", "stashdb"}
-)  # 同 ``config/proxy_exits.py::SITES_WITHOUT_EXIT_SCOPE``
+_ACCOUNT_SITES: frozenset[str] = frozenset(SITES_WITHOUT_EXIT_SCOPE)  # (fork) 账号站名单只写一份 (``enums``)
 """构建时再强制一次 (设置校验已拒绝): 账号站的限速只能整站一份, 出口必须粘性 (登录态绑定 IP)."""
 
 

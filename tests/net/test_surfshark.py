@@ -13,6 +13,7 @@ import pytest
 
 from amane.net.proxy_pool import ExitHealth
 from amane.net.surfshark import (
+    LIST_RETRY_S,
     NodeCatalog,
     ServerListError,
     SurfsharkNode,
@@ -149,11 +150,16 @@ class TestCatalog:
     @pytest.mark.parametrize("reply", [b"<html>", b"[]", ServerListError("取不到")], ids=["格式变了", "空", "取不到"])
     async def test_old_list_is_kept_when_refresh_fails(self, tmp_path: Path, reply: bytes | ServerListError) -> None:
         path = tmp_path / "servers.json"
-        catalog = NodeCatalog(path, _Replies(_list_of("us-bos"), reply, _list_of("us-nyc")))
+        now = [0.0]
+        catalog = NodeCatalog(path, _Replies(_list_of("us-bos"), reply, _list_of("us-nyc")), clock=lambda: now[0])
         await catalog.nodes()
         _make_old(path)
         assert [n.code for n in await catalog.nodes()] == ["us-bos"]
         assert catalog.problem
+        # 重试间隔内直接用旧缓存, 不再下载
+        now[0] += LIST_RETRY_S - 1
+        assert [n.code for n in await catalog.nodes()] == ["us-bos"]
+        now[0] += 1
         assert [n.code for n in await catalog.nodes()] == ["us-nyc"]
         assert catalog.problem is None
 
