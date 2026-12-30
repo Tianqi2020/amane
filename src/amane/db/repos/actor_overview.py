@@ -100,12 +100,13 @@ class ActorOverviewRepoMixin(RepositoryMixinBase):
         """演员简介的翻译状态 (列表、筛选与详情同一口径, 见 ``overview_status``); 没有简介的不出现. ``None`` = 全部演员."""
         async with self._session() as session:
             stmt = select(Actor.id, Actor.overview).where(col(Actor.overview).is_not(None), col(Actor.overview) != "")
+            queries = [stmt]
             if actor_ids is not None:
                 ids = unique_ids(actor_ids)
                 if not ids:
                     return {}
-                stmt = stmt.where(col(Actor.id).in_(ids))
-            actors = [(int(i), o) for i, o in (await session.exec(stmt)).all() if i is not None]
+                queries = [stmt.where(col(Actor.id).in_(chunk)) for chunk in chunks(ids)]
+            actors = [(int(i), o) for q in queries for i, o in (await session.exec(q)).all() if i is not None]
             by_actor = await self._overview_rows(session, [a[0] for a in actors])
         out: dict[int, OverviewTranslationStatus | Literal["pending"]] = {}
         for actor_id, overview in actors:
@@ -140,13 +141,14 @@ class ActorOverviewRepoMixin(RepositoryMixinBase):
                 .exists()
             )
             stmt = stmt.where(~matching)
+        queries = [stmt]
         if actor_ids is not None:
             ids = unique_ids(actor_ids)
             if not ids:
                 return []
-            stmt = stmt.where(col(Actor.id).in_(ids))
+            queries = [stmt.where(col(Actor.id).in_(chunk)) for chunk in chunks(ids)]
         async with self._session() as session:
-            candidates = sorted(int(i) for i in (await session.exec(stmt)).all() if i is not None)
+            candidates = sorted(int(i) for q in queries for i in (await session.exec(q)).all() if i is not None)
             out: list[int] = []
             for part in chunks(candidates):
                 actors = (await session.exec(select(Actor).where(col(Actor.id).in_(part)))).all()

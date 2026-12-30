@@ -405,7 +405,7 @@ class ActorIdentityEvidenceRepoMixin(FacetDedupReviewsRepoMixin):
                 rows = (
                     await session.exec(
                         select(Metadata.number, Metadata.title, Metadata.raw).where(
-                            col(Metadata.number).in_(wanted[start : start + 400])
+                            col(Metadata.number).collate("NOCASE").in_(wanted[start : start + 400])
                         )
                     )
                 ).all()
@@ -463,6 +463,9 @@ class ActorIdentityEvidenceRepoMixin(FacetDedupReviewsRepoMixin):
     ) -> dict[str, dict[int, set[str]]]:
         """影片 -> 可能就是官方所列那一位的别的演员 (片上挂着的, 或展示名的比对键就在署名里的) 与她们的名字 (展示名加自己站点快照里的名字)."""
         out: dict[str, set[int]] = {number: set() for number, _ in films}
+        asked: dict[str, list[str]] = {}  # (fork) 番号忽略大小写: 折叠写法 -> 传入的写法
+        for number in out:
+            asked.setdefault(number.casefold(), []).append(number)
         wanted = sorted({key for _, credited in films for key in credited})
         async with self._session() as session:
             for chunk in chunks(sorted(out)):
@@ -470,10 +473,11 @@ class ActorIdentityEvidenceRepoMixin(FacetDedupReviewsRepoMixin):
                     await session.exec(
                         select(Metadata.number, MetadataActor.actor_id)
                         .join(MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id))
-                        .where(col(Metadata.number).in_(chunk))
+                        .where(col(Metadata.number).collate("NOCASE").in_(chunk))
                     )
                 ).all():
-                    out[str(number)].add(int(other))
+                    for written in asked.get(str(number).casefold(), ()):
+                        out[written].add(int(other))
             by_name: dict[str, set[int]] = {}
             for chunk in chunks(wanted):
                 for owner, key in (

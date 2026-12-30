@@ -57,6 +57,7 @@ from ..models import (
     Metadata,
     MetadataActor,
     SortOrder,
+    metadata_number_predicate,
 )
 from ..repo_types import _utcnow
 from ..review_sort import CostarSortField, order_clauses
@@ -173,6 +174,23 @@ def _listed(snapshot: object) -> list[str]:
     """(fork) 演员快照作品表的番号, 「错号（正号）」拆成两个 (与 ``ActorMetadata.film_numbers`` 校验同一口径); 没有快照时为空."""
     numbers = snapshot.get("film_numbers") if isinstance(snapshot, Mapping) else None
     return expand_listed_numbers(n for n in numbers if isinstance(n, str)) if isinstance(numbers, list) else []
+
+
+_PLAIN_NUMBER = re.compile(r"(\d*[a-z]+)(\d+)")
+
+
+def _stored_spellings(numbers: Sequence[str]) -> list[str]:
+    """(fork) 资料页抄下来的番号在库里可能的写法: 原样、去掉短横线和空格、字母段与数字段之间补一根短横线 (大小写交给 NOCASE).
+
+    只用来走番号索引取候选; 是不是同一个番号由调用方按 ``fold_number`` 再比.
+    """
+    out: list[str] = []
+    for number in numbers:
+        folded = fold_number(number)
+        out += [number, folded]
+        if match := _PLAIN_NUMBER.fullmatch(folded):
+            out.append(f"{match[1]}-{match[2]}")
+    return list(dict.fromkeys(out))
 
 
 def actor_has_profile(actor: Actor) -> bool:
@@ -903,7 +921,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
         wanted = set(names)
         async with self._session() as session:
             persons: dict[str, set[str]] = {}
-            for raw in (await session.exec(select(Metadata.raw).where(Metadata.number == number))).all():
+            for raw in (await session.exec(select(Metadata.raw).where(metadata_number_predicate(number)))).all():
                 for snap in (raw or {}).values():
                     for item in snap.get("actors") or [] if isinstance(snap, Mapping) else []:
                         if not (pid := item.get("source_person_id")):
@@ -997,7 +1015,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             listings = await actor_film_index(session).listings(session, number)
             stmt = select(col(Metadata.release), col(Metadata.title), col(Metadata.external_ids)).where(
-                col(Metadata.number) == number
+                metadata_number_predicate(number)
             )
             film = (await session.exec(stmt)).first()
             release, title, external = film or (None, None, None)
@@ -1069,13 +1087,17 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 dated = select(col(Metadata.id), col(Metadata.release)).join(
                     MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id)
                 )
-                dated = dated.where(col(MetadataActor.actor_id) == actor_id, col(Metadata.number) != number)
+                dated = dated.where(
+                    col(MetadataActor.actor_id) == actor_id, col(Metadata.number).collate("NOCASE") != number
+                )
                 others = [str(day) for film, day in (await session.exec(dated)).all() if day and film not in added]
                 works = (
                     await session.exec(
                         select(col(Metadata.release), col(Metadata.studio))
                         .join(MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id))
-                        .where(col(MetadataActor.actor_id) == actor_id, col(Metadata.number) != number)
+                        .where(
+                            col(MetadataActor.actor_id) == actor_id, col(Metadata.number).collate("NOCASE") != number
+                        )
                     )
                 ).all()
                 released = sorted(str(day)[:10] for day, _ in works if day)
@@ -1350,7 +1372,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
             if exclude_metadata_id is not None:
                 row = (await session.exec(select(Metadata.release).where(Metadata.id == exclude_metadata_id))).first()
             else:
-                row = (await session.exec(select(Metadata.release).where(Metadata.number == number))).first()
+                row = (await session.exec(select(Metadata.release).where(metadata_number_predicate(number)))).first()
             release = str(row)[:10] if row else None
             if release is None:
                 return None, library
@@ -1359,15 +1381,19 @@ class CostarsRepoMixin(RepositoryMixinBase):
                     if rec.status != "accepted":
                         continue
                     numbers = _listed(raws.get(actor_id, {}).get(rec.site))
+                    folded = {fold_number(n) for n in numbers}
                     dates: list[str] = []
-                    for batch in chunks(numbers):
-                        dates += [
-                            str(r)[:10]
-                            for r in (
-                                await session.exec(select(Metadata.release).where(col(Metadata.number).in_(batch)))
-                            ).all()
-                            if r
-                        ]
+                    seen: set[int] = set()  # (fork) 同一部片的几种写法可能分在两批里
+                    for batch in chunks(_stored_spellings(numbers)):
+                        found = await session.exec(
+                            select(Metadata.id, Metadata.number, Metadata.release).where(
+                                col(Metadata.number).collate("NOCASE").in_(batch)
+                            )
+                        )
+                        for film_id, stored, day in found.all():
+                            if day and film_id is not None and film_id not in seen and fold_number(stored) in folded:
+                                seen.add(film_id)
+                                dates.append(str(day)[:10])
                     library[(actor_id, rec.site)] = dates
         return release, library
 
