@@ -6,7 +6,7 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from ...db.models import FacetKind, FacetRuleChange, GenreMapping
-from ...db.repo_types import MetadataFacetChange
+from ...db.repo_types import MetadataFacetChange, UndoConflictError
 from ...db.repos.genre_changes import LOG_MAPPING, LOG_NAME, LOG_TRANSLATION, mapping_row  # (fork)
 from ...enums import GenreMappingAction, GenreMappingOrigin, Language
 from ...handlers.genre_canon import GenreCanonService, genre_display_name, tag_target
@@ -407,30 +407,40 @@ async def list_genre_changes(repo: RepoDep, limit: Annotated[int, Query(ge=1, le
 
 @router.post("/changes/{change_id}/revert", status_code=204)
 async def revert_genre_change(change_id: int, repo: RepoDep, config: ConfigDep, request: Request) -> None:
-    """(fork) 按记录写回改动前的值 (撤销本身也记一条). 影片标签由重算收敛."""
+    """(fork) 按记录写回改动前的值 (撤销本身也记一条). 影片标签由重算收敛.
+
+    现值已经不是那次改动之后的值时回 409, 不盖掉后来的修改."""
     row = await repo.get_genre_change(change_id)
     if row is None:
         raise HTTPException(status_code=404, detail="记录不存在")
     item = _change_item(row)
     actor = request_actor(request)
     if item.log == LOG_NAME:
+        now = (await repo.list_genre_name_overrides()).get(item.source_name)
+        after = item.after or {}
+        if (now or (None, None)) != (after.get("zh_cn"), after.get("zh_tw")):
+            raise _conflict("这个类别的显示名之后又被改过, 没有撤回")
         old = item.before or {}
         await _rename(repo, config, item.source_name, old.get("zh_cn"), old.get("zh_tw"), actor)
         return
     if item.log == LOG_TRANSLATION:
-        assert item.before is not None and item.after is not None
-        restored = await repo.restore_tag_translation(
-            item.before["id"], item.before["translated"], item.before["manual"]
-        )
+        if item.before is None or item.after is None:
+            raise _conflict("这条记录不全, 撤不了")
+        try:
+            restored = await repo.restore_tag_translation(
+                item.before["id"], item.before["translated"], item.before["manual"], expect=item.after["translated"]
+            )
+        except UndoConflictError as exc:
+            raise _conflict(str(exc)) from exc
         if restored is not None and restored.facet is not None:  # (fork) 撤销改名后 NFO 跟着改回
             await submit_change_sync(repo, config, FacetKind.TAG, restored.facet)
         await repo.record_genre_change(LOG_TRANSLATION, actor, item.source_name, item.after, item.before)
         return
     image = item.before or item.after
-    assert image is not None
-    key = image["match_key"]
-    current = (await repo.get_genre_mappings([key])).get(key)
-    await repo.restore_genre_mapping(key, item.before)
-    await repo.record_genre_change(
-        LOG_MAPPING, actor, item.source_name, mapping_row(current) if current else None, item.before
-    )
+    if image is None:
+        raise _conflict("这条记录不全, 撤不了")
+    try:
+        previous = await repo.restore_genre_mapping(image["match_key"], item.before, expect=item.after)
+    except UndoConflictError as exc:
+        raise _conflict(str(exc)) from exc
+    await repo.record_genre_change(LOG_MAPPING, actor, item.source_name, previous, item.before)

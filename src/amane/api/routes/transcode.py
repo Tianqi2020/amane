@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Awaitable
 from dataclasses import replace
-from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
@@ -413,18 +412,13 @@ async def transcode_restore(req: TranscodeIds, repo: RepoDep, config: ConfigDep)
 async def _queue(payload: TranscodeReplacePayload, repo: Repository, config: ConfigDep) -> TranscodeReplaceQueued:
     if not config.hot.transcode.replaced_folder:
         raise HTTPException(status_code=409, detail="还没设置换下来的旧文件放在哪")
-    task = await repo.create_task(
-        TaskType.TRANSCODE_REPLACE,
+    task = await repo.create_transcode_replace_task(
         payload,
-        priority=interactive_priority(config.hot, TaskType.TRANSCODE_REPLACE),
+        interactive_priority(config.hot, TaskType.TRANSCODE_REPLACE),
+        job_ids=payload.job_ids,
+        restore=payload.restore,
     )
     assert task.id is not None
-    for job_id in payload.job_ids:
-        job = await repo.transcode_job(job_id)
-        if job is not None and turn_of(job).stage is not None:  # 接着做: 问题清掉, 要传的重新排
-            await repo.change_transcode_turn(job_id, frm=None, task_id=task.id, tries=0, problem="")
-            if not payload.restore:  # 换回不重新排传输
-                await repo.change_transcode_turn(job_id, frm=None, moved_at=datetime.now(UTC))
     return TranscodeReplaceQueued(task_id=task.id)
 
 

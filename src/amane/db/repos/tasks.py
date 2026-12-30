@@ -1421,6 +1421,32 @@ class TasksRepoMixin(RepositoryMixinBase):
         self._notify_groups([group])
         return task
 
+    async def create_task_unless_same_active(
+        self,
+        task_type: TaskType,
+        payload: dict[str, object] | BaseModel,
+        *,
+        same: Collection[str],
+        priority: int = 0,
+    ) -> Task:
+        """(fork) 同类型任务里已有 ``same`` 这些载荷键的值都相同的排队 / 运行中任务就返回它, 否则新建. 查与建在同一个写事务里."""
+        data = _payload_dict(payload)
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            active = await session.exec(
+                select(Task)
+                .where(col(Task.type) == task_type, col(Task.status).in_(_ACTIVE_STATUSES))
+                .order_by(col(Task.id))
+            )
+            for existing in active:
+                if all(existing.payload.get(key) == data.get(key) for key in same):
+                    return existing
+            group = await _resolve_group_id(session, None)
+            (task,) = await _insert_tasks(session, [_PendingTask(task_type, data, priority, None, group)])
+            await session.commit()
+        self._notify_groups([group])
+        return task
+
     async def queue_outputs_stale_check(self, metadata_ids: Collection[int] | None = None) -> Task | None:
         """(fork) 自动排一次 NFO 过期检查 (``metadata_ids`` 为 ``None`` = 全部), 归「系统任务」组; 返回排上的那条, 已有排队中的全量检查时返回 ``None``.
 
