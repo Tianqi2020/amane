@@ -173,7 +173,9 @@ async def test_same_number_film_split_off_later_keeps_the_first_films_snapshots(
     assert other.id is not None
     for crawler in factory.crawlers.values():
         if crawler.meta is not None:
-            crawler.meta = crawler.meta.model_copy(update={"title": "另一部的标题"})
+            # 发行年份要与 variant 给的线索一致, 否则按「与线索对不上」只记尝试
+            update = {"title": "另一部的标题", "release": "2009-06-01", "release_digital": None, "release_physical": None}
+            crawler.meta = crawler.meta.model_copy(update=update)
     await scrape(variant="2009")
 
     kept = await sources.current_movie_raw(first.id, NUMBER, by_number=False)
