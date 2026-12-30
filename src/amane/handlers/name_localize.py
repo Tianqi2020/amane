@@ -20,6 +20,8 @@ import structlog
 from ..db.localized_name_models import LocalizedName, LocalizedNameStatus, NameOrigin
 from ..enums import Language, MetadataField, NameKind
 from ..llm.failures import classify_exception, collect_failures
+from ..llm.fallback import collect_fallbacks  # (fork)
+from ..llm.translator import answering_models, translating_for  # (fork)
 from ..localized_names.generate import check_machine_output, decide, recognized_for_actor
 from ..localized_names.records import record_changes, record_removed
 from ..localized_names.rules import to_variant
@@ -140,17 +142,20 @@ class NameLocalizeHandler(TaskHandler[NameLocalizePayload, NameLocalizeResult]):
             return TaskResult(success=True, result=result)
         deadline = self._clock() + 60 * (payload.max_minutes or cfg.machine_minutes)
         progress = _Progress(total=sum(len(items) for items in pending.values()))
-        for kind, items in pending.items():
-            queue = [item for item in items if not _skip_failed(item[1], payload)]
-            processed = await self._machine_kind(
-                kind, queue, translator, target, deadline, max(1, hot.llm.max_concurrency), result, progress
-            )
-            if processed < len(queue):
-                result.stopped_early = True
-                result.kinds[kind].pending_machine += len(queue) - processed
-                for later in list(pending)[list(pending).index(kind) + 1 :]:
-                    result.kinds[later].pending_machine += len(pending[later])
-                break
+        with collect_fallbacks() as fallbacks:  # (fork)
+            for kind, items in pending.items():
+                queue = [item for item in items if not _skip_failed(item[1], payload)]
+                processed = await self._machine_kind(
+                    kind, queue, translator, target, deadline, max(1, hot.llm.max_concurrency), result, progress
+                )
+                if processed < len(queue):
+                    result.stopped_early = True
+                    result.kinds[kind].pending_machine += len(queue) - processed
+                    for later in list(pending)[list(pending).index(kind) + 1 :]:
+                        result.kinds[later].pending_machine += len(pending[later])
+                    break
+        if fallbacks.switched:  # (fork)
+            result.note = "; ".join(part for part in (result.note, fallbacks.summary()) if part)
         logger.info("name localize done", kinds={k: v.model_dump() for k, v in result.kinds.items()})
         return TaskResult(success=True, result=result)
 
@@ -271,10 +276,11 @@ class NameLocalizeHandler(TaskHandler[NameLocalizePayload, NameLocalizeResult]):
         output: str | None = None
         error: str | None = None
         kind_seen: str | None = None  # (fork) 翻译器记下的失败类别: 没拿到译文时用它当原因, 不记成「empty」
+        model = ""  # (fork) 备用型号作答时它的型号名
         for attempt in (1, 2):
             # 第二次跳过缓存: 第一次的坏译文已按相同键写进缓存.
             try:
-                with collect_failures() as recorder:
+                with collect_failures() as recorder, answering_models() as backups, translating_for(text[:40]):
                     if kind is NameKind.TITLE:
                         output = await translator.translate(text, target, field, use_cache=attempt == 1)
                     else:
@@ -283,6 +289,7 @@ class NameLocalizeHandler(TaskHandler[NameLocalizePayload, NameLocalizeResult]):
                 logger.warning("name translation raised", kind=kind, text=text, error=str(exc))
                 output, error = None, str(classify_exception(exc)[0])
                 break
+            model = backups[-1] if backups else ""  # (fork)
             value, error = check_machine_output(kind, text, output, target)
             if recorder.failures:
                 kind_seen = str(recorder.failures[-1].kind)
@@ -297,7 +304,10 @@ class NameLocalizeHandler(TaskHandler[NameLocalizePayload, NameLocalizeResult]):
                     value=value,
                     origin=NameOrigin.MACHINE,
                     status=LocalizedNameStatus.OK,
-                    evidence={"model": translator.model_name, "prompt": _digest(translator.name_prompt(target, field))},
+                    evidence={
+                        "model": model or translator.model_name,  # (fork)
+                        "prompt": _digest(translator.name_prompt(target, field)),
+                    },
                     attempts=attempts,
                 )
         return LocalizedName(
@@ -308,7 +318,11 @@ class NameLocalizeHandler(TaskHandler[NameLocalizePayload, NameLocalizeResult]):
             value=None,
             origin=NameOrigin.MACHINE,
             status=LocalizedNameStatus.FAILED,
-            evidence={"model": translator.model_name, "error": error or "empty", "output": (output or "")[:200]},
+            evidence={
+                "model": model or translator.model_name,  # (fork)
+                "error": error or "empty",
+                "output": (output or "")[:200],
+            },
             attempts=attempts,
         )
 

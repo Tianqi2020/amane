@@ -151,6 +151,7 @@ class LineageBackfillHandler(TaskHandler[LineageBackfillPayload, LineageBackfill
                     "cache_hit": 1,
                     "translated_at": chosen.translated_at,
                     "retry_strategy": chosen.retry_strategy,
+                    "fallback_from": chosen.fallback_from,
                 }
             )
         if not rows:

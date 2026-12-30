@@ -9,6 +9,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import ValidationError
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from amane import task_outcome
 from amane.config import ActorScrapingConfig, HotSettings, MediaServerConfig
@@ -26,6 +28,7 @@ from amane.handlers.actor_overview_translate import (
 )
 from amane.handlers.models import ActorScrapePayload
 from amane.llm.failures import TranslationFailureKind, record_failure
+from amane.llm.translator import Backup, LLMTranslator
 from amane.scheduler.worker import DEFAULT_TYPE_CONCURRENCY
 
 if TYPE_CHECKING:
@@ -1112,3 +1115,32 @@ async def test_mending_japanese_sentence_failure_only_fails_that_actor(repo: Rep
     row = await _row(repo, bad)
     assert row is not None and row.status is OverviewTranslationStatus.FAILED and row.error_kind
     assert await _stored(repo, bad) == bad_text  # 原文不动
+
+
+@pytest.mark.asyncio
+async def test_names_still_altered_after_retry_are_asked_of_the_backup(repo: Repository) -> None:
+    """(fork) 主用两次都没保住名字: 备用型号再译一次, 记实际作答的型号, 任务结果写明换过."""
+    actor_id = await _names_setup(repo)
+    calls: list[str] = []
+
+    def model(name: str, output: str) -> FunctionModel:
+        def respond(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+            calls.append(name)
+            return ModelResponse(parts=[TextPart(output)])
+
+        return FunctionModel(respond, model_name=name)
+
+    translator = LLMTranslator(
+        model("main", "水谷蔚是玛当劳专属女优。曾与斋藤麻里奈合作。千叶县出身。"),
+        rate_limit=1000,
+        backup=Backup(model("spare", "⟦T1⟧是Madonna的专属女优。曾与⟦T2⟧合作。千叶县出身。"), "spare"),
+    )
+
+    handler = ActorOverviewTranslateHandler(repo, _hot(), translator)
+    res = await handler.handle(ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+
+    assert res.result is not None and (res.result.translated, res.result.failed) == (1, 0)
+    assert calls == ["main", "main", "spare"]
+    row = await _row(repo, actor_id)
+    assert row is not None and row.model == "spare"
+    assert res.result.note == "改用备用型号 1 次（成功 1 次）"

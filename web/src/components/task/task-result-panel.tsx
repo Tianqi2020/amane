@@ -2237,6 +2237,11 @@ function ActorOverviewTranslateCounts({
           </Badge>
         ))}
       </Group>
+      {result.note && (
+        <Text size="xs" c="dimmed">
+          {result.note}
+        </Text>
+      )}
       {failures.map((line) => (
         <Text key={line} size="xs" c="yellow">
           {translationFailureLine(t as unknown as (key: string) => string, line)}

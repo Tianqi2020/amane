@@ -2517,6 +2517,8 @@ class ActorOverviewTranslateResult(BaseModel):
     """简介为空 / 被锁定 / 处理中被改动而没处理的演员数."""
     failures: list[str] = Field(default_factory=list)
     """失败明细 (演员: 原因), 有上限."""
+    note: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    """(fork) 换过备用型号时写明次数."""
 
 
 # --- PERFORMER FLAG SYNC (fork) ---

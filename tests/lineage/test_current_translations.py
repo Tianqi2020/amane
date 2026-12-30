@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,25 @@ async def test_current_translations_returns_the_films_current_rows_only(tmp_path
     assert [(r["field"], r["input_sha256"], r["output"]) for r in got] == [("plot", "abc", "译文")]
     assert [r["model_basis"] for r in got] == ["observed"]  # 译文等级: 原文没变时按它决定缓存译文能不能覆盖库里的
     assert await store.current_translations("NONE-000", "") == []
+    await store.close()
+
+
+@pytest.mark.asyncio
+async def test_fallback_from_is_added_to_an_older_database(tmp_path: Path) -> None:
+    """(fork) 旧库没有 ``fallback_from`` 列: 打开时补上, 旧行为空."""
+    path = tmp_path / "lineage.db"
+    row = {"input_sha256": "a", "output": "译文", "model": "spare"}
+    store = LineageStore(path)
+    await store.record_translations("AAA-001", "", "plot", [row], source="test")
+    await store.close()
+    conn = sqlite3.connect(path)
+    conn.execute("ALTER TABLE translation_records DROP COLUMN fallback_from")
+    conn.commit()
+    conn.close()
+    store = LineageStore(path)
+    assert [r["fallback_from"] for r in await store.current_translations("AAA-001", "")] == [None]
+    await store.record_translations("AAA-001", "", "plot", [{**row, "fallback_from": "main"}], source="test")
+    assert [r["fallback_from"] for r in await store.current_translations("AAA-001", "")] == ["main"]
     await store.close()
 
 

@@ -10,6 +10,8 @@
 
 每行另记译文时间 (``translated_at``)、模型依据 (``model_basis``: ``observed`` 本次调用 / ``remembered`` 回写 / ``inferred_provenance``
 按刮削来历推断的旧行 / ``unknown``) 与重问策略. ``meta`` 表记一次性的动作 (旧行标注模型).
+备用型号答出的行另在 ``translation_fallbacks`` 表记当时的主用型号 (``fallback_from``); 不给 ``translations`` 加列:
+旧版代码按列集合认表, 多一列会被它改名另建, 退回旧版就整库重译.
 
 会话级: 单连接经 aiosqlite 内部串行化, 不随 HotSettings 热重载重建.
 """
@@ -69,6 +71,18 @@ CREATE TABLE {name} (
 )
 """
 _META = "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+_FALLBACKS = """
+CREATE TABLE IF NOT EXISTS translation_fallbacks (
+    text_hash     TEXT NOT NULL,
+    target        TEXT NOT NULL,
+    field         TEXT NOT NULL,
+    prompt_hash   TEXT NOT NULL,
+    model         TEXT NOT NULL,
+    fallback_from TEXT NOT NULL,
+    PRIMARY KEY (text_hash, target, field, prompt_hash, model)
+)
+"""
+_JOINED = "translations LEFT JOIN translation_fallbacks USING (text_hash, target, field, prompt_hash, model)"
 
 _PURGE_GARBLED = "DELETE FROM translations WHERE instr(translation, char(65533)) > 0"
 
@@ -84,6 +98,8 @@ class CachedTranslation:
     translated_at: str | None
     model: str
     model_basis: str | None
+    fallback_from: str | None = None
+    """(fork) ``model`` 是备用型号时, 当时的主用型号."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +112,7 @@ class CacheRow:
     translated_at: str | None
     target: str
     retry_strategy: str | None
+    fallback_from: str | None = None
 
 
 class TranslationCache:
@@ -182,6 +199,7 @@ class TranslationCache:
             await conn.execute(_TABLE_V2.format(name="translations"))
         await cls._recover_old_v2_tables(conn)
         await conn.execute(_META)
+        await conn.execute(_FALLBACKS)  # (fork)
         if version != SCHEMA_VERSION:
             await conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
@@ -212,24 +230,24 @@ class TranslationCache:
         """只按同模型命中;"""
         conn = await self._ensure()
         async with conn.execute(
-            "SELECT translation, translated_at, model, model_basis FROM translations"
+            f"SELECT translation, translated_at, model, model_basis, fallback_from FROM {_JOINED}"
             " WHERE text_hash=? AND target=? AND field=? AND prompt_hash=? AND model=?",
             (self._hash(text), target, field, self._hash(system_prompt), model),
         ) as cur:
             row = await cur.fetchone()
-        return CachedTranslation(row[0], row[1], row[2], row[3]) if row else None
+        return CachedTranslation(row[0], row[1], row[2], row[3], row[4]) if row else None
 
     async def candidates(self, text: str, target: Language, field: MetadataField) -> list[CachedTranslation]:
         """译文是否有效只看「原文 + 目标语言 (+ 字段)」: 同一原文在任何提示词 / 模型下留下的译文都是候选, 新的在前 (译文时间空的排最后).
         提示词与模型只是表里的记录, 不参与命中判断; 调用方按质量检查逐条取第一条合格的."""
         conn = await self._ensure()
         async with conn.execute(
-            "SELECT translation, translated_at, model, model_basis FROM translations"
+            f"SELECT translation, translated_at, model, model_basis, fallback_from FROM {_JOINED}"
             " WHERE text_hash=? AND target=? AND field=?"
-            " ORDER BY translated_at IS NULL, translated_at DESC, rowid DESC",
+            " ORDER BY translated_at IS NULL, translated_at DESC, translations.rowid DESC",
             (self._hash(text), target, field),
         ) as cur:
-            return [CachedTranslation(r[0], r[1], r[2], r[3]) async for r in cur]
+            return [CachedTranslation(r[0], r[1], r[2], r[3], r[4]) async for r in cur]
 
     async def asked_at(
         self, text: str, target: Language, field: MetadataField, model: str, system_prompts: Sequence[str]
@@ -254,6 +272,7 @@ class TranslationCache:
         *,
         model_basis: str = BASIS_OBSERVED,
         retry_strategy: str | None = None,
+        fallback_from: str | None = None,
     ) -> datetime:
         """写入 (同键覆盖), 译文时间记当前; 返回这个时间."""
         conn = await self._ensure()
@@ -274,6 +293,19 @@ class TranslationCache:
                 retry_strategy,
             ),
         )
+        key = (self._hash(text), target, field, self._hash(system_prompt), model)  # (fork)
+        if fallback_from is None:
+            await conn.execute(
+                "DELETE FROM translation_fallbacks"
+                " WHERE text_hash=? AND target=? AND field=? AND prompt_hash=? AND model=?",
+                key,
+            )
+        else:
+            await conn.execute(
+                "INSERT OR REPLACE INTO translation_fallbacks"
+                " (text_hash, target, field, prompt_hash, model, fallback_from) VALUES (?, ?, ?, ?, ?, ?)",
+                (*key, fallback_from),
+            )
         await conn.commit()
         return now
 
@@ -313,8 +345,8 @@ class TranslationCache:
         """某字段的全部行 (第二层补记用)."""
         conn = await self._ensure()
         async with conn.execute(
-            "SELECT translation, text_hash, prompt_hash, model, model_basis, translated_at, target, retry_strategy"
-            " FROM translations WHERE field=?",
+            "SELECT translation, text_hash, prompt_hash, model, model_basis, translated_at, target, retry_strategy,"
+            f" fallback_from FROM {_JOINED} WHERE field=?",
             (field,),
         ) as cur:
             return [CacheRow(*row) async for row in cur]
@@ -334,6 +366,7 @@ class TranslationCache:
         conn = await self._ensure()
         cur = await conn.execute("DELETE FROM translations")
         removed = max(0, cur.rowcount)
+        await conn.execute("DELETE FROM translation_fallbacks")  # (fork)
         await conn.commit()
         # VACUUM 不能在事务内; WAL 模式下还要截断日志文件, 否则空间不会还给磁盘.
         await conn.execute("VACUUM")

@@ -27,6 +27,7 @@ from ..db.actor_overview import OverviewSource, display_overview, overview_sourc
 from ..db.models import ActorOverviewTranslation, ActorTaglineTranslation, OverviewTranslationStatus, TaskType
 from ..enums import Language, MetadataField
 from ..llm.failures import TranslationFailureKind, classify_exception, collect_failures
+from ..llm.fallback import collect_fallbacks  # (fork)
 from ..llm.protocol import OverviewTranslator
 from ..llm.stand_in import assign_roles, playing
 from ..llm.term_guard import protect, unromanized_glossary
@@ -41,7 +42,11 @@ from ..llm.translation_check import (
 )
 from ..llm.translator import (
     LATEST_STRATEGY,
+    LLMTranslator,
+    answering_models,
+    asking_backup,
     asking_from,
+    translating_for,
 )
 from ..parsing.bio_text import intro_tagline
 from ..utils import zhconv
@@ -201,8 +206,10 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                 done += 1
                 await self.report_progress(done, len(ids), f"actor {actor_id}")
 
-        await _all_or_cancel([one(actor_id) for actor_id in ids])
-        tagline_failed = await self._taglines(payload, force=force and not payload.keep_taglines)
+        with collect_fallbacks() as fallbacks:  # (fork)
+            await _all_or_cancel([one(actor_id) for actor_id in ids])
+            tagline_failed = await self._taglines(payload, force=force and not payload.keep_taglines)
+        result.note = fallbacks.summary() or None
         changed.sort()
         logger.info(
             "actor overview translate done",
@@ -290,7 +297,7 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
             return record
         record.attempts, record.model = 1, translator.model_name
         kind: TranslationFailureKind | None = None  # (fork) 超时等记实际原因
-        with collect_failures() as recorder:
+        with collect_failures() as recorder, answering_models() as backups, translating_for(text[:40]):
             try:
                 raw = await translator.translate_overview(text, target, use_cache=use_cache)
             except Exception as exc:
@@ -303,6 +310,8 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                 kind = kind or (recorder.failures[-1].kind if recorder.failures else None)
             record.error_kind = str(kind or TranslationFailureKind.INVALID_OUTPUT)
             return record
+        if backups:  # (fork) 记实际作答的型号
+            record.model = backups[-1]
         record.translated_text = cleaned
         record.error_kind = issue_summary(check_translation(cleaned, text, target))
         return record
@@ -518,9 +527,13 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
 
         翻译抛错时只把这一位记为失败 (以后照常再试), 不往外抛: 抛出去会取消同批其它演员."""
         mended = record.translated_text or text
+        model = translator.model_name  # (fork) 实际作答的型号: 有一句是备用译的就记备用
         for sentence in japanese_sentences(text):
             try:
-                translated = await translator.translate_overview(sentence, target)
+                with answering_models() as backups:
+                    translated = await translator.translate_overview(sentence, target)
+                if backups:
+                    model = backups[-1]
             except Exception as exc:
                 logger.warning("actor overview mending raised", actor_id=record.actor_id, error=str(exc))
                 kind, record.error_status_code = classify_exception(exc)
@@ -535,7 +548,7 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         if mended != (record.translated_text or text):
             record.status = OverviewTranslationStatus.OK
             record.translated_text = mended
-            record.model = translator.model_name
+            record.model = model
 
     @staticmethod
     def _finish_without_llm(record: ActorOverviewTranslation, text: str, lang: str | None, target: Language) -> None:
@@ -570,7 +583,7 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         required, aliases, glossary = terms
         guarded = protect(source.text, required, aliases, droppable=opening_readings(source.text))
         roles = assign_roles(guarded.terms, (*required, *aliases))
-        with collect_failures() as recorder:
+        with collect_failures() as recorder, answering_models() as backups, translating_for(actor_name):
             for attempt in (1, 2):
                 # 第二次跳过缓存: 第一次的坏译文已按相同键写进缓存. 原因以最后一次为准.
                 error_kind = None
@@ -596,6 +609,34 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                     break
                 error_kind = str(TranslationFailureKind.NAMES_ALTERED)
                 logger.info("actor overview translation altered names", actor=actor_name, attempt=attempt)
+            # (fork) 主用两次都没保住名字: 备用型号再译一次 (请求与第一次逐字相同)
+            if (
+                not translated
+                and error_kind == str(TranslationFailureKind.NAMES_ALTERED)
+                and isinstance(translator, LLMTranslator)
+                and translator.has_backup(guarded.text)
+            ):
+                logger.info("actor overview altered names, asking backup model", actor=actor_name)
+                try:
+                    with asking_backup(), playing(roles, 0):
+                        raw = await translator.translate_overview(
+                            guarded.text, target, use_cache=False, glossary=glossary
+                        )
+                except Exception as exc:
+                    logger.warning("actor overview translation raised", actor=actor_name, error=str(exc))
+                    raw = None
+                if raw:
+                    cleaned = chinese_variant(raw.strip(), target) if target in _ZH_LOCALE else raw.strip()
+                    restored = guarded.restore(cleaned)
+                    if (
+                        cleaned != guarded.text
+                        and not still_source_language(cleaned, lang)
+                        and restored is not None
+                        and not guarded.missing(restored)
+                    ):
+                        translated, error_kind = restored, None
+        if backups:  # (fork) 记实际作答的型号
+            record.model = backups[-1]
         if translated:
             if unromanized := unromanized_glossary(translated, glossary):
                 logger.warning(
