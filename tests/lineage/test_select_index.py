@@ -4,6 +4,7 @@ from collections.abc import AsyncGenerator, Mapping
 from pathlib import Path
 from typing import Any
 
+import aiosqlite
 import pytest
 import pytest_asyncio
 
@@ -58,7 +59,7 @@ async def _traced(store: LineageStore, table: str, where: Mapping[str, Any], cur
     seen: list[str] = []
     await conn.set_trace_callback(seen.append)
     rows = await (ao.current_rows if current else ao.history_rows)(conn, table, where)
-    await conn.set_trace_callback(None)
+    await conn.set_trace_callback(lambda _sql: None)
     [sql] = [s for s in seen if s.startswith("SELECT * FROM")]
     return sql, rows
 
@@ -83,6 +84,7 @@ async def test_current_rows_by_number_use_the_number_index(store: LineageStore, 
 @pytest.mark.asyncio
 async def test_rows_and_order_are_the_same_as_plain_order_by_id(store: LineageStore, table: str, current: bool) -> None:
     conn = await store.connection()
+    conn.row_factory = aiosqlite.Row
     wheres: list[dict[str, Any]] = [{"number": n, "variant": v} for n in NUMBERS for v in ("", "U")]
     for where in [*wheres, {"number": "AAA-001"}, {}]:
         clause = " AND ".join([*(f"{k} = ?" for k in where), *(["superseded_by IS NULL"] if current else [])])
