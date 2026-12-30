@@ -179,3 +179,26 @@ async def test_fewer_than_four_films_keeps_the_latest_one(repo: Repository) -> N
     cover = (await repo.facet_covers(FacetKind.SERIES, [series_id]))[series_id]
 
     assert (cover.number, cover.mosaic_urls) == ("M-2022", ())
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rental_with_shifted_hyphen_is_not_a_second_film(repo: Repository) -> None:
+    """(fork) Q476: 租赁版番号只差短横线位置, 不另算一部, 补全页也不把它列成「缺」的正片."""
+    title = "温泉旅館で過ごす特別な二日間の記録"
+    await repo.upsert_metadata("T28-523", series="甲")
+    catalog_id = await _link(repo, "甲", "100")
+    works = [
+        SeriesWork(number="T28-523", content_id="55t2800523", title=title, release="2026-01-31"),
+        SeriesWork(number="T-28523", content_id="55t28523r", title=title, release="2026-01-26"),
+    ]
+    await repo.apply_series_works(catalog_id, works)
+    await _add_video(repo, "T28-523")
+
+    series_id = await _series_id(repo, "甲")
+
+    assert (await repo.series_catalog_progress([series_id]))[series_id] == SeriesProgress(owned=1, total=1)
+    [summary] = [s for s in await repo.list_series_catalog_summaries() if s.catalog.id == catalog_id]
+    assert summary.total == 1
+    detail = await repo.get_series_catalog_detail(catalog_id)
+    assert detail is not None
+    assert {row.work.number: row.limited for row in detail.works} == {"T28-523": False, "T-28523": True}
