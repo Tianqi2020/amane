@@ -6,7 +6,7 @@
 
 盘没有响应时: 只看的操作限时放下. 写盘在单独的守护线程里: 复制、算 SHA-1、移走旧文件按有没有进展判断;
 改名与改库不打断, 等得太久就让它带着库锁在后台做完. 任务被取消 (用户取消、程序关闭) 时最多等几秒.
-放下时 ``plan.swap`` 保持原样; 线程停下之前同一部片不能再换 (``_busy``).
+放下时 ``plan.swap`` 保持原样; 线程停下之前同一部片不能再换 (``ReplaceBoard.busy``).
 """
 
 from __future__ import annotations
@@ -55,12 +55,6 @@ _COPY_PATIENCE_S = 600.0
 _COMMIT_PATIENCE_S = 600.0
 """改名与改库这几步最多等多久; 过了让它在后台自己做完, 任务接着做下一部."""
 
-_RUNNING: dict[int, list[Callable[[], bool]]] = {}
-"""媒体文件 id → 还在读写它的线程与收尾, 各是「停了没有」."""
-
-_LEFT: dict[asyncio.Lock, asyncio.Future[Any]] = {}
-"""库锁 → 放下不等、还拿着它的改名. 同一个库里后面的几部直接说换不了, 不排队等锁."""
-
 
 class CannotReplace(Exception):
     """换不了, 旧文件没有动 (或已经退回). 说明给用户看."""
@@ -75,62 +69,74 @@ class NotYet(CannotReplace):
         """挡着的那一碟 (碟号与文件名), 给 ``Turner.hold`` 写问题用."""
 
 
-def _busy(film: int) -> bool:
-    if left := [done for done in _RUNNING.get(film, ()) if not done()]:
-        _RUNNING[film] = left
-        return True
-    _RUNNING.pop(film, None)
-    return False
-
-
-async def _write[R](
-    film: int,
-    fn: Callable[[threading.Event, Callable[[], None]], R],
-    *,
-    patience: float | None = None,
-    leave: float | None = None,
-) -> R:
-    """在守护线程里读写; 线程返回之前这部片算忙着."""
-    returned = threading.Event()
-    _RUNNING.setdefault(film, []).append(returned.is_set)
-
-    def run(stop: threading.Event, step: Callable[[], None]) -> R:
-        try:
-            return fn(stop, step)
-        finally:
-            returned.set()
-
-    return await progressing(run, patience=patience, leave=_LEAVE_S if leave is None else leave)
-
-
 def _report(done: asyncio.Future[Any]) -> None:
     """放下以后出的错没有人接."""
     if not done.cancelled() and (error := done.exception()) is not None:
         logger.warning("replacing step failed", error=str(error))
 
 
-async def _finish[R](film: int, work: Awaitable[R], *, lock: asyncio.Lock | None = None) -> R:
-    """动片库里文件的步骤不让取消打断; 取消后最多等 ``_LEAVE_S``, 没做完的留它自己继续, 这部片算忙着.
+class ReplaceBoard:
+    """换文件时还没停下的读写, 跨任务记着: 整个应用一份, 由 ``TranscodeReplaceHandler`` 的构造参数传入."""
 
-    ``lock``: 交给这一步的库锁, 它真正结束才放开; 这时最多等 ``_COMMIT_PATIENCE_S``, 过了抛 ``CannotReplace``.
-    """
-    task = asyncio.ensure_future(work)
-    _RUNNING.setdefault(film, []).append(task.done)
-    task.add_done_callback(_report)
-    if lock is not None:
-        task.add_done_callback(lambda _: lock.release())
-    try:
-        done, _ = await asyncio.wait({task}, timeout=None if lock is None else _COMMIT_PATIENCE_S)
-    except asyncio.CancelledError:
-        await asyncio.wait({task}, timeout=_LEAVE_S)
-        if lock is not None and not task.done():
-            _LEFT[lock] = task
-        raise
-    if not done:
-        assert lock is not None
-        _LEFT[lock] = task
-        raise CannotReplace("盘没有响应: 换文件的最后几步还在后台, 盘恢复以后会自己做完, 之后再点一次")
-    return task.result()
+    def __init__(self) -> None:
+        self._running: dict[int, list[Callable[[], bool]]] = {}
+        """媒体文件 id → 还在读写它的线程与收尾, 各是「停了没有」."""
+        self.left: dict[asyncio.Lock, asyncio.Future[Any]] = {}
+        """库锁 → 放下不等、还拿着它的改名. 同一个库里后面的几部直接说换不了, 不排队等锁."""
+
+    def busy(self, film: int) -> bool:
+        if left := [done for done in self._running.get(film, ()) if not done()]:
+            self._running[film] = left
+            return True
+        self._running.pop(film, None)
+        return False
+
+    def track(self, film: int, done: Callable[[], bool]) -> None:
+        """这部片又有一件在读写; ``done()`` 为真之前算忙着."""
+        self._running.setdefault(film, []).append(done)
+
+    async def write[R](
+        self,
+        film: int,
+        fn: Callable[[threading.Event, Callable[[], None]], R],
+        *,
+        patience: float | None = None,
+        leave: float | None = None,
+    ) -> R:
+        """在守护线程里读写; 线程返回之前这部片算忙着."""
+        returned = threading.Event()
+        self.track(film, returned.is_set)
+
+        def run(stop: threading.Event, step: Callable[[], None]) -> R:
+            try:
+                return fn(stop, step)
+            finally:
+                returned.set()
+
+        return await progressing(run, patience=patience, leave=_LEAVE_S if leave is None else leave)
+
+    async def finish[R](self, film: int, work: Awaitable[R], *, lock: asyncio.Lock | None = None) -> R:
+        """动片库里文件的步骤不让取消打断; 取消后最多等 ``_LEAVE_S``, 没做完的留它自己继续, 这部片算忙着.
+
+        ``lock``: 交给这一步的库锁, 它真正结束才放开; 这时最多等 ``_COMMIT_PATIENCE_S``, 过了抛 ``CannotReplace``.
+        """
+        task = asyncio.ensure_future(work)
+        self.track(film, task.done)
+        task.add_done_callback(_report)
+        if lock is not None:
+            task.add_done_callback(lambda _: lock.release())
+        try:
+            done, _ = await asyncio.wait({task}, timeout=None if lock is None else _COMMIT_PATIENCE_S)
+        except asyncio.CancelledError:
+            await asyncio.wait({task}, timeout=_LEAVE_S)
+            if lock is not None and not task.done():
+                self.left[lock] = task
+            raise
+        if not done:
+            assert lock is not None
+            self.left[lock] = task
+            raise CannotReplace("盘没有响应: 换文件的最后几步还在后台, 盘恢复以后会自己做完, 之后再点一次")
+        return task.result()
 
 
 class _Held:
@@ -142,12 +148,15 @@ class _Held:
 
 
 class Replacer:
-    def __init__(self, repo: Repository, locks: LibraryTaskLocks, keep: Path, rule: ReplaceRule) -> None:
+    def __init__(
+        self, repo: Repository, locks: LibraryTaskLocks, keep: Path, rule: ReplaceRule, *, board: ReplaceBoard
+    ) -> None:
         """``keep``: 换下来的旧文件放在哪个文件夹下; ``rule``: 哪些结论能换进片库."""
         self._rule = rule
         self._repo = repo
         self._locks = locks
         self._keep = keep
+        self.board = board
 
     async def replace(self, job: TranscodeJob) -> TranscodeJob:
         """换不了抛 ``CannotReplace``."""
@@ -163,16 +172,16 @@ class Replacer:
         if media is None or library is None:
             raise CannotReplace("片库里已经没有这个文件")
         film = media.id or 0
-        if _busy(film):
+        if self.board.busy(film):
             raise CannotReplace("这部片上一次的读写还没停下 (盘没有响应), 稍后再试")
         root = Path(library.root_for(media.path))
         try:
             swap = plan_of(job).swap
             if swap is not None and swap.back is (job.replaced_at is None):  # 上次已经换好, 只差把换出来的移走
-                job = await _finish(film, self._put_away(job, media, root, swap))
+                job = await self.board.finish(film, self._put_away(job, media, root, swap))
             if back is (job.replaced_at is not None):
                 lock = await self._locks.get(media.library_id)
-                if (left := _LEFT.get(lock)) is not None and not left.done():
+                if (left := self.board.left.get(lock)) is not None and not left.done():
                     raise CannotReplace("这个库里上一部片换文件的最后几步还没做完 (盘没有响应), 稍后再试")
                 await lock.acquire()
                 held = _Held(lock)
@@ -183,7 +192,7 @@ class Replacer:
                     if not held.handed:
                         lock.release()
                 if (swap := plan_of(job).swap) is not None:
-                    job = await _finish(film, self._put_away(job, media, root, swap))
+                    job = await self.board.finish(film, self._put_away(job, media, root, swap))
         except Stalled as exc:
             raise CannotReplace(str(exc)) from exc
         except OSError as exc:
@@ -239,18 +248,18 @@ class Replacer:
             try:
                 await self._bring(film, source, sha1, Path(swap.fresh))
             except BaseException:
-                if not _busy(film):  # 还在写的不删, 记录留着
+                if not self.board.busy(film):  # 还在写的不删, 记录留着
                     await self._give_up(job, film, root, swap)
                 raise
         # 从这里起动片库里的文件, 不让取消打断
         commit = self._commit(job, media, root, swap)
         held.handed = True
-        return await _finish(film, commit, lock=held.lock)
+        return await self.board.finish(film, commit, lock=held.lock)
 
     async def _give_up(self, job: TranscodeJob, film: int, root: Path, swap: Swap) -> None:
         """换进来的还没就位就停下了: 清掉记录. 取消已经发生过, 因此这里自己限时, 不能让关闭等着没有响应的盘."""
         task = asyncio.create_task(self._forget(job, film, root, swap))
-        _RUNNING.setdefault(film, []).append(task.done)
+        self.board.track(film, task.done)
         task.add_done_callback(lambda done: done.cancelled() or done.exception())
         if (await asyncio.wait({task}, timeout=_LEAVE_S))[0] and not isinstance(task.exception(), Stalled | None):
             task.result()
@@ -264,9 +273,9 @@ class Replacer:
             fsops.staged_copy(source, fresh, on_chunk=step)
 
         try:
-            wanted = expected or await _write(film, partial(sha1_of, source), patience=_COPY_PATIENCE_S)
-            await _write(film, copy, patience=_COPY_PATIENCE_S)
-            sha1 = await _write(film, partial(sha1_of, fresh), patience=_COPY_PATIENCE_S)
+            wanted = expected or await self.board.write(film, partial(sha1_of, source), patience=_COPY_PATIENCE_S)
+            await self.board.write(film, copy, patience=_COPY_PATIENCE_S)
+            sha1 = await self.board.write(film, partial(sha1_of, fresh), patience=_COPY_PATIENCE_S)
         except OSError as exc:
             raise CannotReplace(f"复制到片库时出错: {exc}") from exc
         if sha1.upper() != wanted.upper():
@@ -293,7 +302,7 @@ class Replacer:
 
         async with get_watch_suspension().suspend([str(old.parent)]):
             try:
-                await _write(film, rename, leave=0)
+                await self.board.write(film, rename, leave=0)
                 await self._update(media, final, size)
                 now = None if swap.back else datetime.now(UTC)
                 changed = await self._repo.change_transcode_job(_id(job), replaced_at=now)
@@ -302,7 +311,7 @@ class Replacer:
             except Exception as exc:
                 logger.exception("replacing failed, putting the library file back", job=job.id)
                 try:
-                    await _write(film, undo, leave=0)
+                    await self.board.write(film, undo, leave=0)
                 except OSError as stuck:
                     raise CannotReplace(
                         f"没有换成, 片库里原来的文件也没能改回原名, 现在是 {aside}. 能读写以后再点一次会接着做完: {stuck}"
@@ -372,9 +381,9 @@ class Replacer:
             def drop(stop: threading.Event, step: Callable[[], None]) -> None:
                 _drop_kept(plan.kept, now, _size_of(job, swap), stop, step)
 
-            await _write(film, leave, patience=_COPY_PATIENCE_S, leave=0)
+            await self.board.write(film, leave, patience=_COPY_PATIENCE_S, leave=0)
             if swap.back:
-                await _write(film, drop, patience=_COPY_PATIENCE_S, leave=0)
+                await self.board.write(film, drop, patience=_COPY_PATIENCE_S, leave=0)
         except (OSError, Stalled) as exc:
             logger.warning("replaced file not moved away", job=job.id, media=media.id, error=str(exc))
             raise CannotReplace(
@@ -420,7 +429,7 @@ class Replacer:
                     path.unlink(missing_ok=True)
 
         try:
-            await _write(film, clear, patience=_FORGET_S, leave=0)
+            await self.board.write(film, clear, patience=_FORGET_S, leave=0)
         except OSError as exc:
             logger.warning("half copied file not removed", job=job.id, error=str(exc))
             return

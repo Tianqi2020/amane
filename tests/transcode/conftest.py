@@ -12,7 +12,6 @@ import pytest
 from amane.concurrency import detached
 from amane.llm import local_turn
 from amane.llm.local_turn import LocalModelTurn
-from amane.transcode import replace
 from amane.transcode.encoder import Tools
 
 if TYPE_CHECKING:
@@ -88,7 +87,6 @@ def hang() -> Iterator[threading.Event]:
     release.set()
     timer.cancel()
     detached._ABANDONED.clear()
-    replace._RUNNING.clear()
 
 
 def stuck_stat(monkeypatch: pytest.MonkeyPatch, target: Path, release: threading.Event) -> None:

@@ -35,6 +35,8 @@ _NEEDED = (DiscardPackKind.VIDEO, DiscardPackKind.INTERNAL)
 
 async def fetch_packs(job: Cloud115Job, ctx: JobContext) -> None:
     assert job.id is not None and job.metadata_id is not None
+    if await _already_submitted(job, ctx):
+        return
     await _ready(job, ctx)
     missing = await _missing(job, ctx)
     root = Path(ctx.hot.discard.archive_root)
@@ -60,6 +62,8 @@ async def fetch_packs(job: Cloud115Job, ctx: JobContext) -> None:
         )
         await ctx.repo.cloud115_change_job(job.id, plan=plan.model_dump(mode="json"))
     await _ready(job, ctx)
+    plan.restore_after = max(await _restore_tasks(job, ctx), default=0)
+    await ctx.repo.cloud115_change_job(job.id, plan=plan.model_dump(mode="json"))
     task = await ctx.repo.create_task(
         TaskType.DISCARD_RESTORE,
         DiscardRestorePayload(metadata_id=job.metadata_id),
@@ -67,6 +71,29 @@ async def fetch_packs(job: Cloud115Job, ctx: JobContext) -> None:
     )
     plan.task_id = task.id
     await ctx.repo.cloud115_change_job(job.id, plan=plan.model_dump(mode="json"))
+
+
+async def _restore_tasks(job: Cloud115Job, ctx: JobContext) -> list[int]:
+    """本片的撤销弃置任务号."""
+    tasks = await ctx.repo.find_tasks(statuses=None, task_types=[TaskType.DISCARD_RESTORE])
+    return [task.id for task in tasks if task.id is not None and task.payload.get("metadata_id") == job.metadata_id]
+
+
+async def _already_submitted(job: Cloud115Job, ctx: JobContext) -> bool:
+    """上一次交了撤销任务、没记下任务号就断了: 认回那一个, 这件事照交过算 (任务做没做成看它自己).
+
+    撤销任务做完以后影片不再是弃置状态, 所以要在 ``_ready`` 之前认.
+    """
+    assert job.id is not None
+    plan = plan_of(job)
+    if plan.restore_after is None:
+        return False
+    newer = [task_id for task_id in await _restore_tasks(job, ctx) if task_id > plan.restore_after]
+    if not newer:
+        return False
+    plan.task_id = max(newer)
+    await ctx.repo.cloud115_change_job(job.id, plan=plan.model_dump(mode="json"))
+    return True
 
 
 async def _ready(job: Cloud115Job, ctx: JobContext) -> None:

@@ -55,7 +55,7 @@ from ..handlers.actor_site_backfill import (
 from ..handlers.discard_keys import backfill_discard_key_ids
 from ..handlers.duration_review import check_durations, restore_held_organize
 from ..handlers.facet_rule_rerun import FacetRuleRerun  # (fork)
-from ..handlers.file import reconcile_organize_intents
+from ..handlers.file import companion_targets, reconcile_organize_intents
 from ..handlers.genre_canon import tag_target  # (fork)
 from ..handlers.genre_manual_audit import settle_manual_genre_mappings  # (fork)
 from ..handlers.op_recovery import offline_count, recover_interrupted_ops
@@ -573,7 +573,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     forum_hub = ForumHub(cold.data_dir, alerts=alerts)  # (fork)
     surfshark_nodes = node_catalog(exit_health, cold.data_dir)  # (fork)
     cloud115_hub = ConnectionHub(lambda: config.hot, cold.data_dir, repo=repo, catalog=surfshark_nodes)  # (fork)
-    cloud115_jobs = JobService(repo, lambda: config.hot, cold.data_dir, cloud115_hub, alerts=alerts)  # (fork)
+    cloud115_jobs = JobService(  # (fork)
+        repo, lambda: config.hot, cold.data_dir, cloud115_hub, companion_targets=companion_targets, alerts=alerts
+    )
     transcode = TranscodeService(repo, lambda: config.hot, cold.data_dir, alerts=alerts)  # (fork)
     sound = SoundService(repo, lambda: config.hot, cold.data_dir)  # (fork) 合集识别的声纹
     cloud115_repack = RepackService(  # (fork)

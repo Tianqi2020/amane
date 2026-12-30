@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
@@ -17,15 +16,15 @@ import structlog
 from ... import task_issues  # (fork)
 from ...db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobProblem, Cloud115OpReason
 from ..api import ROOT_ID, Cloud115Error, LoginLost, Rejected, Throttled, Unreachable
-from ..apply import Applier, StepRefused
+from ..apply import StepRefused
 from ..classify import Cloud115Category, same_film
 from ..cloud_download.api import VERIFY_CODE, AddOutcome, CloudTaskStatus
 from ..cloud_download.links import content_key, film_link_sets
-from ..guard import read_only
 from ..scan import child_path, ensure_folder, list_all
 from .copies import cloud_row
 from .local import film_folder
-from .records import CloudFile, CloudProgress, JobPlan, JobTrouble, JobWaits, batch_of, plan_of
+from .records import CloudFile, CloudProgress, JobPlan, JobTrouble, JobWaits, plan_of
+from .sending import job_applier
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -308,17 +307,7 @@ class _CloudDownload:
         if not junk:
             return
         ctx = self._ctx
-        applier = Applier(
-            self._api,
-            self._repo,
-            ctx.classifier,
-            batch=batch_of(self._job_id),
-            scan_id=ctx.scan_id,
-            scope=ctx.scope,
-            step_limit=None,
-            page_size=ctx.hot.cloud115.page_size,
-            read_only=partial(read_only, ctx.hot.cloud115),
-        )
+        applier = job_applier(ctx, self._api, self._repo, self._job_id)
         try:
             async with ctx.connection.remote:
                 await applier.retire(junk, Cloud115OpReason.JUNK)
