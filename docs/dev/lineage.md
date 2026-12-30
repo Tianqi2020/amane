@@ -100,7 +100,7 @@
   - `GET /api/lineage/actor/{actor_id}/cast-changes`: 这位演员的片 (含改连接走掉的), 降序分页.
   - `GET /api/lineage/cast-changes`: 全库, 按 `reasons` / `certainties` / `changes` / `unexplained_only` / `current_only` / `since` / `until` 筛选, 分页.
   - 共演记录 (`CostarItem`) 带 `evidence` (这个人当前行) 与 `history` (状态变化); 库里 `basis` 为空时接口退回读这里的摘要, 不改主库.
-- **界面**: 影片详情「来源与记录」(每个演员「N 个来源」, 「演员表改动记录」)、演员详情「作品表改动」、待处理「共演补充」的「依据」「历史」、`/data?tab=history&view=cast`、离线重算差异里的原因预览 (读 `detail.actors.cast_changes`).
+- **界面**: 影片详情「来源与记录」(每个演员「N 个来源」, 「演员表改动记录」)、演员详情「作品表改动」、待处理「共演补充」的「依据」「历史」、`/data?tab=history&view=cast`、离线重算结果里的原因预览 (`GET /api/recompute/results/{metadata_id}` 的 `cast_changes`).
 
 ## 缓存与可疑站
 

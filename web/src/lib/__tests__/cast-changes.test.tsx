@@ -8,6 +8,7 @@ import {
   CastChangesPanel,
   CastChangesTable,
 } from "@/components/lineage/cast-changes-table";
+import { ResultDetail } from "@/components/lineage/recompute-panel";
 import { CostarEvidence } from "@/components/reviews/costar-evidence";
 import i18n from "@/i18n";
 import { renderAt } from "./route-harness";
@@ -135,5 +136,24 @@ describe("演员表改动记录", () => {
     document.body.innerHTML = "";
     await show(<CostarEvidence item={{ ...item, evidence: null, history: [] }} />);
     expect(screen.queryByText("依据")).toBeNull();
+  });
+
+  it("重算结果里写出采用后演员表的变动与原因", async () => {
+    serve({
+      metadata_id: 3,
+      detail: {},
+      cast_changes: [
+        {
+          change: "removed",
+          person: "架空甲",
+          reason: "page_counter",
+          reason_text: "架空说明",
+          basis: { counter: [{ site: "avbase", low: "2020-01-01", high: "2026-01-01" }] },
+        },
+      ],
+    });
+    await show(<ResultDetail metadataId={3} />);
+    await waitFor(() => expect(screen.getByText("架空甲: 有反证")).toBeTruthy());
+    expect(screen.getByText(/架空说明 · 反证 1: avbase 2020-01-01 ~ 2026-01-01/)).toBeTruthy();
   });
 });

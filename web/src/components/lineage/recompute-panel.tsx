@@ -27,11 +27,13 @@ import {
   recomputeStartMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type {
+  CastPreviewItem,
   RecomputeResultItem,
   RecomputeResultSortField,
   RecomputeRunItem,
 } from "@/client/types.gen";
 import { EmptyState } from "@/components/common/empty-state";
+import { ChangeBadge } from "@/components/lineage/cast-changes-table";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { ListPagination } from "@/components/common/list-pagination";
 import { SelectionBar } from "@/components/common/selection-bar";
@@ -96,32 +98,45 @@ function unmaskReviewSpans(value: unknown): UnmaskReviewSpan[] {
   return out;
 }
 
-interface CastPreview {
-  change: string;
-  person: string;
-  reason: string;
-  reason_text: string;
-}
-
-/** (fork) 演员差异里的改动原因预览 (后端放在 \`\`detail.actors.cast_changes\`\`); 格式不对的项跳过. */
-function castPreview(value: unknown): CastPreview[] {
-  if (!Array.isArray(value)) return [];
-  return value.flatMap((item: unknown) => {
-    if (typeof item !== "object" || item === null) return [];
-    const { change, person, reason, reason_text } = item as Record<string, unknown>;
-    if (typeof change !== "string" || typeof person !== "string") return [];
-    return [
-      {
-        change,
-        person,
-        reason: typeof reason === "string" ? reason : "",
-        reason_text: typeof reason_text === "string" ? reason_text : "",
-      },
-    ];
+/** (fork) 采用后演员表会怎么变、为什么, 依据只写站名与反证区间. */
+function CastPreview({ items }: { items: CastPreviewItem[] }) {
+  const { t } = useTranslation("lineage");
+  return items.map((item) => {
+    const listings = item.basis?.listings ?? [];
+    const pages = item.basis?.pages ?? [];
+    const counter = item.basis?.counter ?? [];
+    return (
+      <Stack key={`${item.change}-${item.person}`} gap={0}>
+        <Group gap={4}>
+          <ChangeBadge change={item.change} />
+          <Text size="xs">
+            {item.person_before ? `${item.person_before} → ` : ""}
+            {item.person}: {t(`cast.reason.${item.reason}`)}
+          </Text>
+        </Group>
+        <Text size="xs" c="dimmed" style={{ wordBreak: "break-all" }}>
+          {[
+            item.reason_text,
+            listings.length > 0 &&
+              `${t("cast.evidence.listings", { n: listings.length })}: ${listings
+                .map((l) => `${l.site} ${l.written}`)
+                .join(", ")}`,
+            pages.length > 0 &&
+              `${t("cast.evidence.pages", { n: pages.length })}: ${pages.map((p) => p.site).join(", ")}`,
+            counter.length > 0 &&
+              `${t("cast.evidence.counter", { n: counter.length })}: ${counter
+                .map((c) => `${c.site} ${c.low ?? "?"} ~ ${c.high ?? "?"}`)
+                .join(", ")}`,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </Text>
+      </Stack>
+    );
   });
 }
 
-function ResultDetail({ metadataId }: { metadataId: number }) {
+export function ResultDetail({ metadataId }: { metadataId: number }) {
   const { t } = useTranslation("lineage");
   const fieldLabel = useFieldLabel();
   const { data } = useQuery(recomputeGetResultOptions({ path: { metadata_id: metadataId } }));
@@ -140,13 +155,6 @@ function ResultDetail({ metadataId }: { metadataId: number }) {
             <b>{fieldLabel(name)}</b>: {show(diff.stored)} → {show(diff.candidate)}
             {(data.spelling_only ?? []).includes(name) ? ` (${t("recompute.spellingOnly")})` : ""}
           </Text>
-          {castPreview(diff.cast_changes).map((c) => (
-            <Text key={`${c.change}-${c.person}`} size="xs" c="dimmed">
-              {t(`cast.change.${c.change}`, { defaultValue: c.change })} {c.person}:{" "}
-              {t(`cast.reason.${c.reason}`, { defaultValue: c.reason })}
-              {c.reason_text ? ` (${c.reason_text})` : ""}
-            </Text>
-          ))}
           {unmaskReviewSpans(diff.unmask_review).map((span, i) => (
             <Text key={i} size="xs" c={toneColor("warning")}>
               {t("recompute.unmaskReview", {
@@ -157,6 +165,7 @@ function ResultDetail({ metadataId }: { metadataId: number }) {
           ))}
         </Stack>
       ))}
+      <CastPreview items={data.cast_changes ?? []} />
       {(data.needs_model ?? []).length > 0 && (
         <Text size="xs" c="dimmed">
           {t("recompute.needsModelSteps", {

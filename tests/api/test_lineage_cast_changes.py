@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from amane.api.models.recompute import RecomputeResultDetail
 from amane.lineage import append_only as ao
 from amane.lineage import cast_changes as cc
 from amane.lineage.store import VALUES
@@ -181,3 +182,29 @@ async def test_actor_rows_list_supporting_sites(repo: Repository, client: AsyncC
     rows = (await client.get(f"lineage/movie/{film}")).json()["fields"]
     supporters = {r["field"]: r["supporters"] for r in rows}
     assert (supporters["actors"], supporters["rating"]) == (["javdb", "avbase"], [])
+
+
+def test_recompute_detail_accepts_cast_preview() -> None:
+    preview = {
+        "change": "removed",
+        "person": "甲",
+        "person_before": None,
+        "actor_id": None,
+        "reason": "page_counter",
+        "reason_text": "有反证",
+        "basis": {
+            "listings": [{"site": "javdb", "written": "甲"}],
+            "pages": [{"site": "minnano", "url": None}],
+            "counter": [{"site": "avbase", "low": None, "high": None, "release": None, "neighbors": ["ABC-122"]}],
+        },
+    }
+    row = {
+        "run_id": "r",
+        "metadata_id": 1,
+        "number": "ABC-123",
+        "status": "differs",
+        "created_at": "2026-12-30T00:00:00+00:00",
+    }
+    detail = RecomputeResultDetail.model_validate({**row, "cast_changes": [preview]})
+    assert detail.cast_changes[0].basis.counter[0].neighbors == ["ABC-122"]
+    assert RecomputeResultDetail.model_validate(row).cast_changes == []
