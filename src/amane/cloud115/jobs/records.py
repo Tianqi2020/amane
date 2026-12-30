@@ -109,6 +109,10 @@ class CloudProgress(BaseModel):
     """115 的任务."""
     ours: list[str] = Field(default_factory=list)
     """其中我们交的; 之前就有的不去取消."""
+    maybe: list[str] = Field(default_factory=list)
+    """(fork) 115 说已有, 可能是我们上次交的、也可能是用户原来就有的: 从不自动撤, 放弃时告诉用户."""
+    sent: str | None = None
+    """(fork) 交链接的请求发出去了、还不知道结果的那一组的 ``key``."""
     percent: float = 0.0
     changed_at: datetime | None = None
     """进度上次变化的时间."""

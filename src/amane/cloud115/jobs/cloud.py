@@ -150,10 +150,14 @@ class _CloudDownload:
         return fresh
 
     async def _submit(self) -> None:
-        """交下一组. 上次交完没来得及记下的, 115 会说已有同一个任务, 接着用, 也算我们交的."""
+        """交下一组. 115 说已有同一个任务的接着用, 但不算我们交的, 从不自动撤.
+
+        我们只认 115 明说新收下的和以前做完的件里记着的. 上次请求发出去了却没记下结果的, 这次回「已有」的
+        记进 ``maybe``, 放弃时告诉用户自己确认.
+        """
         links = await self._next()
         await self._check_limits(links)
-        repeated = self._state.current == links.key
+        repeated = self._state.sent == links.key
         self._folder = film_path(self._ctx.hot.cloud115.cloud_folder, self._job)
         await self._save(
             current=links.key,
@@ -187,10 +191,16 @@ class _CloudDownload:
 
     async def _send(self, links: LinkSet, folder_id: str, repeated: bool) -> tuple[list[AddedLink], list[str | None]]:
         """交给 115 并记下任务."""
-        added = self._replied = await self._cloud.add(links.urls, folder_id)
+        before = self._state.sent
+        await self._save(sent=links.key)  # 先记下再发: 程序中途没了也知道这一组可能到了 115
+        try:
+            added = self._replied = await self._cloud.add(links.urls, folder_id)
+        except Rejected, LoginLost, Throttled:  # 115 明说没收下
+            await self._save(sent=before)
+            raise
         self._ctx.board.forget()
         if any(link.code == VERIFY_CODE for link in added):
-            await self._save(current=None)
+            await self._save(current=None, sent=before)
             raise Throttled("115 要先验证账号: 到 115 网页上手动加一次云下载, 按提示验证", code=VERIFY_CODE)
         hashes = [link.info_hash for link in added]
         if any(value is None for value in hashes):
@@ -200,9 +210,16 @@ class _CloudDownload:
         ours = [
             value
             for value, link in zip(hashes, added, strict=True)
-            if link.outcome is AddOutcome.ADDED or repeated or value in earlier
+            if link.outcome is AddOutcome.ADDED or value in earlier
+        ]
+        maybe = [
+            value
+            for value, link in zip(hashes, added, strict=True)
+            if value and repeated and link.outcome is AddOutcome.EXISTS and value not in earlier
         ]
         await self._save(
+            sent=None,
+            maybe=list(dict.fromkeys([*self._state.maybe, *maybe])),
             hashes=[value for value in hashes if value],
             ours=[value for value in ours if value],
             percent=0.0,
@@ -271,7 +288,9 @@ class _CloudDownload:
 
     async def _drop_tasks(self) -> None:
         await _cancel(self._cloud, self._state.ours, self._ctx.board)
-        await self._save(hashes=[], ours=[])
+        if self._state.maybe:
+            _tell_maybe(self._job, self._state.maybe)
+        await self._save(hashes=[], ours=[], maybe=[])
 
     async def _give_up(self, reason: str) -> None:
         """这一组不要了: 取消任务, 已经下到的文件留着."""
@@ -425,13 +444,32 @@ def _tell_uncanceled(job: Cloud115Job, reason: str) -> None:
     )
 
 
+def _tell_maybe(job: Cloud115Job, info_hashes: Sequence[str]) -> str:
+    """(fork) 放弃时认不准是谁交的任务: 不撤, 进告警栏让用户自己定. 返回给这一件记的话."""
+    reason = (
+        f"115 上的离线任务 {', '.join(info_hashes)} 可能是上次交的, 也可能是你原来就有的, 没撤. "
+        "请到 115 自己确认要不要删"
+    )
+    logger.warning("cloud115 task of unknown owner left on 115", job=job.id, number=job.number, reason=reason)
+    failures.item(
+        "cloud115_maybe",
+        job.id,
+        "{n} 件云下载, 115 上有认不准是谁交的离线任务",
+        f"{job.number}: {reason}",
+        hint="请到 115 网页的云下载里自己确认要不要删",
+    )
+    return reason
+
+
 async def drop_canceled(repo: Repository, connection: Connection, board: CloudTaskBoard) -> None:
     """用户取消了的, 把我们交给 115 的任务也取消. 已经下到的文件留着. 撤不掉的原因记在这一件上并告警."""
     for job in await repo.cloud115_unfinished_cancels():
         assert job.id is not None
         plan = plan_of(job)
         reasons: list[str] = []
+        maybe: list[str] = []
         if plan.cloud is not None:
+            maybe = plan.cloud.maybe
             if plan.cloud.uncanceled:
                 reasons.append(plan.cloud.uncanceled)
             try:
@@ -442,10 +480,12 @@ async def drop_canceled(repo: Repository, connection: Connection, board: CloudTa
                 raise
             if left:
                 reasons.append(failures.reason_of(f"115 拒绝撤掉离线任务 ({refused}): {', '.join(left)}"))
-            plan.cloud = plan.cloud.model_copy(update={"hashes": [], "ours": [], "uncanceled": ""})
+            plan.cloud = plan.cloud.model_copy(update={"hashes": [], "ours": [], "maybe": [], "uncanceled": ""})
+        if reasons:
+            _tell_uncanceled(job, "; ".join(reasons))
+        if maybe:
+            reasons.append(_tell_maybe(job, maybe))
         detail = "; ".join(reasons) or None
-        if detail is not None:
-            _tell_uncanceled(job, detail)
         await repo.cloud115_change_job(job.id, plan=plan.model_dump(mode="json"), problem=None, detail=detail)
 
 

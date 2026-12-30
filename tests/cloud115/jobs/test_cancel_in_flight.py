@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncGenerator, Sequence
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -15,12 +16,14 @@ from amane.cloud115.classify import match_key
 from amane.cloud115.cloud_download.api import AddedLink, AddOutcome
 from amane.cloud115.cloud_download.board import CloudTaskBoard
 from amane.cloud115.cloud_download.links import content_key
+from amane.cloud115.jobs import cloud as cloud_jobs
 from amane.cloud115.jobs.cloud import _CloudDownload, _see_through, drop_canceled
 from amane.cloud115.jobs.records import CloudProgress, JobPlan, plan_of
 from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobProblem, Cloud115JobStatus
 from amane.enums import ForumSource
 from tests.cloud115.jobs.bench import JobBench
 from tests.cloud115.jobs.links import ed2k, magnet
+from tests.cloud115.jobs.test_cloud import _rush
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
 
@@ -290,6 +293,86 @@ async def test_an_error_while_tidying_up_does_not_stop_all_transfers(
 
     assert row.status == Cloud115JobStatus.CANCELED
     assert (await bench.repo.cloud115_job_state()).stopped is None
+
+
+# --- 认不准是谁交的 ---
+
+
+@pytest.mark.parametrize("end", ["cancel", "stall"])
+@pytest.mark.parametrize("first", ["folder", "refused", "reply_lost", "reply_lost_ours"])
+async def test_a_task_of_unknown_owner_is_never_canceled(
+    bench: JobBench, alerts: AlertBoard, monkeypatch: pytest.MonkeyPatch, first: str, end: str
+) -> None:
+    """第一次没成 (建文件夹被拒 / 115 明说不收 / 应答丢了), 重交时 115 说已有: 取消或一天没进度都不撤它.
+
+    请求可能真的到了 115 的 (应答丢了) 要告诉用户; 根本没交出去的, 那个任务只能是他原来的, 不打扰.
+    """
+    link = magnet("unknown")
+    key = content_key(link)
+    if first != "reply_lost_ours":
+        await _already_on_115(bench, link, ours_before=False)
+    bench.links.slow.add(key)
+    failed: list[str] = []
+    real_add = bench.links.add
+
+    async def add(urls: Sequence[str], folder_id: str) -> Any:
+        if failed:
+            return await real_add(urls, folder_id)
+        failed.append(first)
+        if first == "refused":
+            raise Rejected("不收")
+        await real_add(urls, folder_id)
+        raise Unreachable("timed out")
+
+    if first == "folder":
+        real_folder = cloud_jobs.cloud_folder
+
+        async def folder_refused_once(ctx: Any, path: str) -> str:
+            if failed:
+                return await real_folder(ctx, path)
+            failed.append(first)
+            raise Rejected("建不了")
+
+        monkeypatch.setattr(cloud_jobs, "cloud_folder", folder_refused_once)
+    else:
+        monkeypatch.setattr(bench.links, "add", add)
+    await bench.post("ABC-123", "ABC-123", (ForumSource.MAGNET, link))
+    await bench.scan()
+    job = await bench.queue_download("ABC-123")
+    assert job.id is not None
+    if first.startswith("reply_lost"):
+        bench.service.start()
+        async with asyncio.timeout(20):
+            while not bench.service.offline:
+                await asyncio.sleep(0.01)
+        await bench.service.resume()
+    else:
+        assert (await bench.settled(job)).status == Cloud115JobStatus.PROBLEM
+        assert await bench.service.retry(job.id)
+    row = await bench.settled(job)
+    lost = first.startswith("reply_lost")
+    assert row.status == Cloud115JobStatus.WAITING
+    cloud = _progress(row)
+    assert (cloud.hashes, cloud.ours, cloud.maybe) == ([key], [], [key] if lost else [])
+
+    if end == "cancel":
+        assert await bench.service.cancel(job.id)
+        async with asyncio.timeout(20):
+            while (row := await bench.repo.cloud115_job(job.id)) is not None and row.problem is not None:
+                await asyncio.sleep(0.01)
+    else:
+        row = await _rush(bench, row, changed_at=datetime.now(UTC) - timedelta(hours=25))
+        assert row.problem == Cloud115JobProblem.LINKS_FAILED
+
+    assert row is not None and _progress(row).maybe == []
+    assert bench.links.canceled == [] and key in bench.links.tasks
+    told = "".join(a.params.get("details", "") for a in alerts.items() if a.key == "background_failure:cloud115_maybe")
+    if lost:
+        assert "ABC-123" in told and key in told
+        if end == "cancel":
+            assert row.detail is not None and "请到 115 自己确认" in row.detail
+    else:
+        assert told == ""
 
 
 # --- drop_canceled ---
