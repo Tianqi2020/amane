@@ -49,6 +49,7 @@ from .fallback import (
 from .latest_model import ModelCatalog, PreviousClaudeModel
 from .model import build_model
 from .rulings import CallSignature, RulingStore, redact_url
+from .shared_slots import PaceKey
 from .transport import llm_http_client
 
 logger = structlog.get_logger()
@@ -126,7 +127,7 @@ class HttpSide:
         model: Model,
         limiter: AsyncLimiter,
         *,
-        stage: str,
+        stage: PaceKey,
         name: str = "",
         signature: CallSignature | None = None,
         local_service: bool = False,
@@ -412,7 +413,7 @@ class ModelRouter:
         config: NfoImportConfig,
         task: LlmTask,
         *,
-        stage: str,
+        stage: PaceKey,
         proxy: str | None = None,
         timeout: float = 180.0,
         limiter: AsyncLimiter | None = None,
@@ -426,7 +427,7 @@ class ModelRouter:
         limiter = limiter or AsyncLimiter(1, 1 / config.rate_limit)
         return self._http_route(config, task, settings, stage=stage, proxy=proxy, timeout=timeout, limiter=limiter)
 
-    def _cli_route(self, config: NfoImportConfig, task: LlmTask, settings: TaskSettings, *, stage: str) -> TaskRoute:
+    def _cli_route(self, config: NfoImportConfig, task: LlmTask, settings: TaskSettings, *, stage: PaceKey) -> TaskRoute:
         client = self.client(config)
 
         async def plan() -> BackupPlan | None:
@@ -491,7 +492,7 @@ class ModelRouter:
         task: LlmTask,
         settings: TaskSettings,
         *,
-        stage: str,
+        stage: PaceKey,
         proxy: str | None,
         timeout: float,
         limiter: AsyncLimiter,
