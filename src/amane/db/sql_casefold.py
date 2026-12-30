@@ -20,7 +20,9 @@ def _register_sql_function(dbapi_conn: Any, _record: Any) -> None:
 
 
 def folded(column: Any, needle: str) -> ColumnElement[str]:
-    """``column`` 折成能和 ``needle`` (已 ``casefold``) 比的写法. ``needle`` 是纯 ASCII 时用内置 ``lower``, 不逐行回调 Python."""
+    """``column`` 折成能和 ``needle`` (已 ``casefold``) 比的写法. ``needle`` 是纯 ASCII 时用内置 ``lower``, 不逐行回调 Python.
+
+    两种写法只在列本身是 ASCII 时等价: ß、ﬁ、开尔文符号这类字符 ``casefold`` 会折成 ASCII, ``lower`` 不会."""
     if needle.isascii():
         return func.lower(column)
     return func.amane_casefold(column, type_=String)

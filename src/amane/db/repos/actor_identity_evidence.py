@@ -29,6 +29,7 @@ from ..performer_flag_models import ActorPerformerFlag
 from .base import chunks
 from .facet_dedup_reviews import FacetDedupReviewsRepoMixin
 from .facets import FacetsRepoMixin
+from .ownership import library_numbers
 
 _FILMS = 300
 """最多读演员最近这么多部影片的快照."""
@@ -399,17 +400,17 @@ class ActorIdentityEvidenceRepoMixin(FacetDedupReviewsRepoMixin):
             )
             own_names = [actor.name, *stored_aliases, *page_names]
             own = {key for n in own_names if n and (key := identity_key(str(n)))}
-            wanted = sorted({n for n in numbers if n} | folded)
-            films: list[tuple[str, Any, Any]] = []
-            for start in range(0, len(wanted), 400):
-                rows = (
-                    await session.exec(
-                        select(Metadata.number, Metadata.title, Metadata.raw).where(
-                            col(Metadata.number).collate("NOCASE").in_(wanted[start : start + 400])
-                        )
+            by_fold = await library_numbers(session)
+            wanted = sorted({n for key in folded for n in by_fold.get(key, ())})
+            found: dict[int | None, tuple[str, Any, Any]] = {}  # 按影片 id: 只差大小写的写法可能分在两批里
+            for part in chunks(wanted):
+                rows = await session.exec(
+                    select(Metadata.id, Metadata.number, Metadata.title, Metadata.raw).where(
+                        col(Metadata.number).collate("NOCASE").in_(part)
                     )
-                ).all()
-                films.extend((str(n), t, raw) for n, t, raw in rows if fold_number(str(n)) in folded)
+                )
+                found.update((film_id, (str(n), t, raw)) for film_id, n, t, raw in rows.all())
+            films = list(found.values())
         checkable = 0
         candidates: list[tuple[str, frozenset[str]]] = []
         for number, title, raw in films:

@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 import pytest
 from sqlmodel import col, select
 
+from amane.api.routes import unresolved_reviews
 from amane.db.models import (
     Actor,
     ActorFieldReview,
@@ -13,6 +14,7 @@ from amane.db.models import (
     ActorFieldReviewStatus,
     ImageReviewKind,
     ImageReviewResolution,
+    ImageReviewStatus,
     Library,
     MediaFileStatus,
     NfoFieldReview,
@@ -731,3 +733,30 @@ async def test_group_keep_actions_follow_the_local_differs_rule(client: AsyncCli
     rows = (await repo.page_image_reviews(metadata_id=meta.id))[0]
     assert {r.review.resolution for r in rows} == {ImageReviewResolution.KEEP_LOCAL, ImageReviewResolution.KEPT}
     assert (await client.get("reviews/images/groups")).json()["total"] == 0
+
+
+@pytest.mark.parametrize("by_group", [False, True], ids=["单条", "整组"])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_review_changed_while_applying_is_a_conflict(
+    client: AsyncClient, repo: Repository, monkeypatch: pytest.MonkeyPatch, by_group: bool
+) -> None:
+    """(fork) 认领之后这一行被别处改了状态: 报 409 (不是 404), 不盖掉别处的状态."""
+    meta = await repo.upsert_metadata(number="IMG-409", thumb_urls=["http://a/1.jpg"])
+    assert meta.id is not None
+    candidates = [{"url": "http://b/2.jpg", "site": "b", "role": "other"}]
+    await repo.replace_image_reviews(
+        meta.id,
+        [ImageFinding(ImageReviewKind.LOW_RESOLUTION, "低清", candidates)],
+        checked=[ImageReviewKind.LOW_RESOLUTION],
+    )
+    review_id = (await client.get("reviews/images")).json()["items"][0]["id"]
+
+    async def apply(*_: object) -> None:
+        await repo.reopen_image_review(review_id)  # 别处把它退回了待审
+
+    monkeypatch.setattr(unresolved_reviews, "_apply_chosen_cover", apply)
+    path = f"reviews/images/groups/{meta.id}/resolve" if by_group else f"reviews/images/{review_id}/resolve"
+    resp = await client.post(path, json={"action": "choose", "url": "http://b/2.jpg"})
+    assert resp.status_code == 409
+    row = await repo.get_image_review(review_id)
+    assert row is not None and row.status is ImageReviewStatus.PENDING

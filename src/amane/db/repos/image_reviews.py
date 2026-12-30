@@ -23,6 +23,10 @@ class ImageAlreadyResolved(Exception):
     """封面待审已经被处理过."""
 
 
+class ImageReviewChanged(Exception):
+    """(fork) 认领之后、结案之前, 这一行被别处改了状态 (放回修改记录、撤销重审)."""
+
+
 @dataclass(frozen=True)
 class ImageFinding:
     """一次封面检查发现的问题."""
@@ -267,12 +271,15 @@ class ImageReviewsRepoMixin(RepositoryMixinBase):
             return row
 
     async def finish_image_review(self, review_id: int) -> ImageReview | None:
-        """选定封面的最后一步: 处理中的结案 (``CHOSEN``), 同一部片其余待审一并结案 (``SUPERSEDED``, 记 ``superseded_by``)."""
+        """选定封面的最后一步: 处理中的结案 (``CHOSEN``), 同一部片其余待审一并结案 (``SUPERSEDED``, 记 ``superseded_by``).
+        行没了返回 ``None``; 已经不是处理中抛 ``ImageReviewChanged``."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
             row = await session.get(ImageReview, review_id)
-            if row is None or row.status is not ImageReviewStatus.PROCESSING:
+            if row is None:
                 return None
+            if row.status is not ImageReviewStatus.PROCESSING:
+                raise ImageReviewChanged(review_id)
             now = _utcnow()
             row.status = ImageReviewStatus.RESOLVED
             row.resolution = ImageReviewResolution.CHOSEN

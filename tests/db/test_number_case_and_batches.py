@@ -11,7 +11,7 @@ from sqlalchemy import event
 
 from amane.db.cloud115_models import Cloud115File, Cloud115Original
 from amane.db.models import FacetKind
-from amane.db.repos import costars, facet_helpers, facets
+from amane.db.repos import facet_helpers, facets
 from amane.db.repos.cloud115 import FileQuery
 from amane.db.repos.cloud115_originals import OriginalQuery
 from amane.db.repos.facet_locks import user_locked_facets
@@ -64,10 +64,24 @@ async def test_release_context_reads_page_spellings(repo: Repository, written: s
     assert library == {(1, "minnano"): ["2020-01-02"]}
 
 
-def test_stored_spellings() -> None:
-    assert "24id-17" in costars._stored_spellings(["24ID17"])
-    # 下划线不当短横线: 010115_001 与 010115-001 是两部片
-    assert costars._stored_spellings(["010115_001"]) == ["010115_001"]
+@pytest.mark.parametrize(
+    ("stored", "written", "found"),
+    [
+        ("T28-569", "T-28569", True),  # 短横线位置不同
+        ("QBD-093", "QBD093", True),
+        ("24ID-17", "24id 17", True),
+        ("010115_001", "010115-001", False),  # 下划线不当短横线, 是两部片
+    ],
+)
+async def test_release_context_matches_like_fold_number(
+    repo: Repository, stored: str, written: str, found: bool
+) -> None:
+    await repo.upsert_metadata(stored, release="2019-08-23")
+    await repo.upsert_metadata("XYZ-001", release="2021-03-04")
+    record: Any = type("Record", (), {"status": "accepted", "site": "javdb"})()
+    raws = {1: {"javdb": {"film_numbers": [written]}}}
+    _, library = await repo._costar_release_context("XYZ-001", None, [1], raws, {1: [record]})
+    assert library == {(1, "javdb"): ["2019-08-23"] if found else []}
 
 
 async def test_search_folds_fullwidth_letters(repo: Repository) -> None:

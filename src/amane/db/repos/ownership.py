@@ -8,6 +8,7 @@ from sqlalchemy import func, or_
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ...crawlers.parsing import fold_number
 from ..cloud115_models import Cloud115File
 from ..models import MediaFile, Metadata
 from ..sql_casefold import folded as folded_sql  # (fork)
@@ -52,6 +53,15 @@ async def owned_evidence(
     for stmt in cloud_stmts:
         on_cloud.update(k for k in (await session.exec(stmt)).all() if k)
     return with_video, on_cloud
+
+
+async def library_numbers(session: AsyncSession) -> dict[str, list[str]]:
+    """库里的番号按 ``fold_number`` 归组 (折叠后的串 -> 库里的写法). 页面抄来的番号要和这里比:
+    短横线位置可能和库里不同, 拿写法去查索引拼不全. 只读番号一列, 一次调用读一次."""
+    out: dict[str, list[str]] = {}
+    for number in (await session.exec(select(col(Metadata.number)))).all():
+        out.setdefault(fold_number(number), []).append(number)
+    return out
 
 
 async def owned_by_number(session: AsyncSession, folded: str) -> bool:

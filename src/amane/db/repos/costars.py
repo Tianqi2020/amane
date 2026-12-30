@@ -65,6 +65,7 @@ from .actor_merge_memory import split_away_names  # (fork)
 from .actor_page_claims import not_fill_only
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .orphans import prune_recorded, scan_orphans
+from .ownership import library_numbers
 
 logger = structlog.get_logger()
 
@@ -174,23 +175,6 @@ def _listed(snapshot: object) -> list[str]:
     """(fork) 演员快照作品表的番号, 「错号（正号）」拆成两个 (与 ``ActorMetadata.film_numbers`` 校验同一口径); 没有快照时为空."""
     numbers = snapshot.get("film_numbers") if isinstance(snapshot, Mapping) else None
     return expand_listed_numbers(n for n in numbers if isinstance(n, str)) if isinstance(numbers, list) else []
-
-
-_PLAIN_NUMBER = re.compile(r"(\d*[a-z]+)(\d+)")
-
-
-def _stored_spellings(numbers: Sequence[str]) -> list[str]:
-    """(fork) 资料页抄下来的番号在库里可能的写法: 原样、去掉短横线和空格、字母段与数字段之间补一根短横线 (大小写交给 NOCASE).
-
-    只用来走番号索引取候选; 是不是同一个番号由调用方按 ``fold_number`` 再比.
-    """
-    out: list[str] = []
-    for number in numbers:
-        folded = fold_number(number)
-        out += [number, folded]
-        if match := _PLAIN_NUMBER.fullmatch(folded):
-            out.append(f"{match[1]}-{match[2]}")
-    return list(dict.fromkeys(out))
 
 
 def actor_has_profile(actor: Actor) -> bool:
@@ -1415,22 +1399,25 @@ class CostarsRepoMixin(RepositoryMixinBase):
             release = str(row)[:10] if row else None
             if release is None:
                 return None, library
+            by_fold: dict[str, list[str]] | None = None
             for actor_id in ids:
                 for rec in records.get(actor_id, ()):
                     if rec.status != "accepted":
                         continue
-                    numbers = _listed(raws.get(actor_id, {}).get(rec.site))
-                    folded = {fold_number(n) for n in numbers}
+                    folded = {fold_number(n) for n in _listed(raws.get(actor_id, {}).get(rec.site))}
+                    if by_fold is None:
+                        by_fold = await library_numbers(session)
+                    stored = list(dict.fromkeys(n for key in folded for n in by_fold.get(key, ())))
                     dates: list[str] = []
-                    seen: set[int] = set()  # (fork) 同一部片的几种写法可能分在两批里
-                    for batch in chunks(_stored_spellings(numbers)):
+                    seen: set[int] = set()  # (fork) 只差大小写的几种写法可能分在两批里
+                    for batch in chunks(stored):
                         found = await session.exec(
-                            select(Metadata.id, Metadata.number, Metadata.release).where(
+                            select(Metadata.id, Metadata.release).where(
                                 col(Metadata.number).collate("NOCASE").in_(batch)
                             )
                         )
-                        for film_id, stored, day in found.all():
-                            if day and film_id is not None and film_id not in seen and fold_number(stored) in folded:
+                        for film_id, day in found.all():
+                            if day and film_id is not None and film_id not in seen:
                                 seen.add(film_id)
                                 dates.append(str(day)[:10])
                     library[(actor_id, rec.site)] = dates

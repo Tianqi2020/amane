@@ -1,6 +1,7 @@
+import contextlib
 import json
 import unicodedata
-from collections.abc import AsyncIterator, Callable, Collection, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Collection, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple, Unpack, cast
@@ -689,17 +690,17 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 index.setdefault(key, set()).add(name)
         aware_male: dict[str, int] = {}
         aware_female: set[str] = set()
-        async for _number, raw in self._films_mentioning(
-            {p for n in rest for p in (n, *split_actor_aliases(n)[0:1], *split_actor_aliases(n)[1])}
-        ):
-            for site, label, gender in film_gender_labels(raw):
-                if site.split(":", 1)[0] not in GENDER_AWARE_SITES:
-                    continue
-                for name in {n for key in name_keys(label) for n in index.get(key, ())}:
-                    if gender == ActorGender.MALE:
-                        aware_male[name] = aware_male.get(name, 0) + 1
-                    elif gender == ActorGender.FEMALE:
-                        aware_female.add(name)
+        terms = {p for n in rest for p in (n, *split_actor_aliases(n)[0:1], *split_actor_aliases(n)[1])}
+        async with contextlib.aclosing(self._films_mentioning(terms)) as films:
+            async for _number, raw in films:
+                for site, label, gender in film_gender_labels(raw):
+                    if site.split(":", 1)[0] not in GENDER_AWARE_SITES:
+                        continue
+                    for name in {n for key in name_keys(label) for n in index.get(key, ())}:
+                        if gender == ActorGender.MALE:
+                            aware_male[name] = aware_male.get(name, 0) + 1
+                        elif gender == ActorGender.FEMALE:
+                            aware_female.add(name)
         return males | {n for n in rest if aware_male.get(n) and n not in aware_female}
 
     async def get_films_actor_genders(self, metas: Sequence[Metadata]) -> dict[int, dict[str, ActorGender]]:
@@ -799,15 +800,16 @@ class FacetsRepoMixin(RepositoryMixinBase):
             for key in (k for n in names for k in name_keys(n)):
                 index.setdefault(key, set()).add(name)
         terms = {t for names in names_of.values() for t in names}
-        async for number, raw in self._films_mentioning(terms):
-            for site, label, gender in film_gender_labels(raw):
-                if gender == ActorGender.MALE and not male:
-                    continue
-                for name in {n for key in name_keys(label) for n in index.get(key, ())}:
-                    target = evidence[name].male if gender == ActorGender.MALE else evidence[name].female
-                    target.add(f"{site}@{number}")
+        async with contextlib.aclosing(self._films_mentioning(terms)) as films:
+            async for number, raw in films:
+                for site, label, gender in film_gender_labels(raw):
+                    if gender == ActorGender.MALE and not male:
+                        continue
+                    for name in {n for key in name_keys(label) for n in index.get(key, ())}:
+                        target = evidence[name].male if gender == ActorGender.MALE else evidence[name].female
+                        target.add(f"{site}@{number}")
 
-    async def _films_mentioning(self, terms: Collection[str]) -> AsyncIterator[tuple[str, Mapping[str, object]]]:
+    async def _films_mentioning(self, terms: Collection[str]) -> AsyncGenerator[tuple[str, Mapping[str, object]]]:
         """站点快照可能提到这些名字的影片 (番号, raw).
 
         先按子串粗筛 (库里的 JSON 有 ``\\uXXXX`` 转义与原文两种写法, 都试), 写法太多时整库读出.

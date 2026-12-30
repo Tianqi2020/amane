@@ -9,22 +9,24 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, update
 from sqlmodel import select
 
 from amane.db.cloud115_models import Cloud115File
 from amane.db.models import (
     Actor,
     DiscardPack,
+    ImageReview,
     ImageReviewKind,
     ImageReviewResolution,
     ImageReviewStatus,
+    Metadata,
     TaskGroup,
     TaskGroupKind,
     TaskGroupStatus,
     TaskType,
 )
-from amane.db.repos import ImageFinding, post_batch_dedup
+from amane.db.repos import ImageFinding, ImageReviewChanged, post_batch_dedup
 from amane.db.repos import undo as undo_repo
 from amane.db.repos.ownership import owned_by_number
 from amane.db.repos.series_actor_hints import _film_listings
@@ -38,8 +40,9 @@ if TYPE_CHECKING:
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
 
-#: 超过 SQLite 单条语句的绑定变量上限 (32766)
+#: 超过下面固定的绑定变量上限
 _MANY = list(range(1, 40_001))
+_VARIABLE_LIMIT = 999
 _WIDE = "ＡＢＣ-123"
 
 
@@ -65,7 +68,16 @@ async def _add(repo: Repository, *rows: Any) -> None:
     ],
 )
 async def test_more_ids_than_sqlite_can_bind(repo: Repository, call: Callable[[Repository], Awaitable[object]]) -> None:
-    assert not await call(repo)
+    def cap(dbapi_conn: Any, *_: Any) -> None:  # 上限随 SQLite 编译参数不同, 固定下来
+        dbapi_conn.run_async(
+            lambda conn: conn._execute(conn._conn.setlimit, sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, _VARIABLE_LIMIT)
+        )
+
+    event.listen(repo._engine.sync_engine, "checkout", cap)
+    try:
+        assert not await call(repo)
+    finally:
+        event.remove(repo._engine.sync_engine, "checkout", cap)
 
 
 async def test_fullwidth_numbers_fold_the_same_on_both_sides(repo: Repository) -> None:
@@ -246,5 +258,59 @@ async def test_reopening_a_cover_review_leaves_later_decisions_alone(repo: Repos
         mismatch: (ImageReviewStatus.RESOLVED, ImageReviewResolution.KEPT),
     }
     # 已经退回待审的行, 迟到的结案不算数
-    await repo.finish_image_review(ids[low])
+    with pytest.raises(ImageReviewChanged):
+        await repo.finish_image_review(ids[low])
     assert (await _image_states(repo))[low] == (ImageReviewStatus.PENDING, None)
+
+
+async def test_healing_group_status_back_to_active(repo: Repository) -> None:
+    group = await repo.create_task_group(TaskGroupKind.BATCH_SUBMIT, "", {})
+    assert group.id is not None
+    await repo.create_tasks(TaskType.SCRAPE, [ScrapePayload(number="A-1")], group_id=group.id)
+    async with repo._write_session() as session:
+        await session.exec(update(TaskGroup).values(status=TaskGroupStatus.FINISHED))
+        await session.commit()
+    await repo._heal_group_status({group.id: True})
+    async with repo._session() as session:
+        row = await session.get(TaskGroup, group.id)
+        assert row is not None and row.status == TaskGroupStatus.ACTIVE
+
+
+async def test_backfill_page_spans_several_batches(repo: Repository) -> None:
+    films = [Metadata(number=f"BF-{i:04}") for i in range(1200)]
+    await _add(repo, *films)
+    async with repo._session() as session:
+        ids = sorted((await session.exec(select(Metadata.id))).all())
+    wanted = [i for i in ids[::-1] if i is not None and i % 2 == 0]
+    after = ids[10] or 0
+    rows = await repo.list_backfill_metadata(after, 550, wanted)
+    assert [r.id for r in rows] == sorted(i for i in wanted if i > after)[:550]
+
+
+async def test_rejudge_rows_filters_across_batches(repo: Repository) -> None:
+    films = [Metadata(number=f"RJ-{i:04}") for i in range(700)]
+    await _add(repo, *films)
+    async with repo._session() as session:
+        films_ids = [i for i in (await session.exec(select(Metadata.id))).all() if i is not None]
+    kind = ImageReviewKind.LOW_RESOLUTION
+    await _add(repo, *[ImageReview(metadata_id=i, kind=kind, status=ImageReviewStatus.PENDING) for i in films_ids])
+    async with repo._session() as session:
+        rows = (await session.exec(select(ImageReview.id, ImageReview.metadata_id))).all()
+    half = set(films_ids[::2])
+    got = await repo.rejudge_rows("image_reviews", ids=[r[0] or 0 for r in rows][::-1], metadata_ids=list(half))
+    assert [r.id for r in got] == sorted(i or 0 for i, film in rows if film in half)
+
+
+@pytest.mark.parametrize("second_done", [True, False], ids=["锁里做完", "仍做不完"])
+async def test_checkpoint_is_redone_under_the_write_lock(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch, second_done: bool
+) -> None:
+    locked: list[bool] = []
+
+    async def flush(_session: Any) -> bool:
+        locked.append(repo._write_lock.locked())
+        return second_done and len(locked) == 2
+
+    monkeypatch.setattr(undo_repo, "_flush_to_disk", flush)
+    await repo._make_durable()
+    assert locked == [False, True]

@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+import structlog
 from sqlalchemy import func, or_
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -39,6 +40,9 @@ from .review_record import reviewing
 
 if TYPE_CHECKING:
     from ..repository import Repository
+
+
+logger = structlog.get_logger()
 
 
 @dataclass(frozen=True, slots=True)
@@ -263,8 +267,17 @@ class UndoRepoMixin(RepositoryMixinBase):
         try:
             await asyncio.to_thread(backup_translations, translations_db, staging)
             await self._record_translation_backup(staging)
+            await self._make_durable()  # 之后就清缓存了: 记录要先落盘
         finally:
             staging.unlink(missing_ok=True)
+
+    async def _make_durable(self) -> None:
+        async with self._session() as session:
+            if await _flush_to_disk(session):
+                return
+        async with self._write_session() as session:  # 被别的连接挡住没做完: 占住写锁再做一次
+            if not await _flush_to_disk(session):
+                logger.warning("undo record not flushed to disk, checkpoint busy")
 
     async def _record_translation_backup(self, staging: Path) -> None:
         async with (
@@ -278,7 +291,6 @@ class UndoRepoMixin(RepositoryMixinBase):
             directory = undo_dir(session)
             rec.payload["backup"] = rec.side_path.relative_to(directory).as_posix()
             await rec.commit()
-            await _flush_to_disk(session)  # 之后就清缓存了: 记录要先落盘
 
     async def import_legacy_orphan_archives(self) -> int:
         """启动时把上一版空条目清理的 jsonl 留档转成撤销记录 (见 ``undo.legacy``)."""
@@ -346,11 +358,7 @@ class UndoRepoMixin(RepositoryMixinBase):
             rec.committed = True
             await session.commit()
             directory = undo_dir(session)
-        async with self._session() as session:
-            flushed = await _flush_to_disk(session)  # 之后就挪文件了: 记录要先落盘
-        if not flushed:  # 被别的连接挡住没做完: 占住写锁再做一次
-            async with self._write_session() as session:
-                await _flush_to_disk(session)
+        await self._make_durable()  # 之后就挪文件了: 记录要先落盘
         if record is None:
             return []
         return await asyncio.to_thread(move_files, data_dir, files_dir(directory, record.file), moves)
