@@ -20,6 +20,7 @@ import sys
 from typing import TYPE_CHECKING, Any, cast
 
 import structlog
+from camoufox.async_api import AsyncCamoufox
 
 from ..enums import ForumWindowMode
 from ..net.browser import playwright_proxy
@@ -126,8 +127,6 @@ def camoufox_options(profile_dir: Path, options: ForumLaunchOptions, *, display:
 def launch_camoufox(
     profile_dir: Path, options: ForumLaunchOptions, corner: CornerSpec = DEFAULT_CORNER
 ) -> AbstractAsyncContextManager[Any]:
-    from camoufox.async_api import AsyncCamoufox
-
     if options.window_mode is not ForumWindowMode.HEADLESS:
         position, size = startup_window(options.window_mode, corner=corner)
         write_window_position(profile_dir, position=position, size=size)

@@ -541,18 +541,27 @@ class Transcoder:
             raise TranscodeTrouble(TranscodeProblem.LOW_QUALITY, f"整部转完后的画质分是 {got}, 试转时是 {wanted}")
         return await self._save(job, plan.model_copy(update={"result": facts, "scores": scores}))
 
-    async def _place_subtitles(self, source: Path, target: Path) -> list[Path]:
-        """原档旁边的外挂字幕先放过去, 已有的不覆盖. 原档的文件夹可能在网络盘上."""
+    async def _place_subtitles(self, job: TranscodeJob, source: Path, target: Path) -> tuple[TranscodeJob, list[Path]]:
+        """原档旁边的外挂字幕先放过去, 已有的不覆盖. 原档的文件夹可能在网络盘上.
+
+        每一个复制之前先记进 ``plan.extras``: 复制完、成片没放好就断了的, 重做时凭它认回是本件放的.
+        """
         await asyncio.to_thread(_prepare, target)
         extras: list[Path] = []
         for path in await within(partial(_subtitles, source), path=source):
             copy = target.with_name(path.name)
+            recorded = str(copy) in plan_of(job).extras
             if copy.exists():  # 原来就有的不覆盖, 也不算本件的
+                if recorded and await asyncio.to_thread(_size, copy) == await asyncio.to_thread(_size, path):
+                    extras.append(copy)  # 上一次放到一半的
                 continue
+            if not recorded:
+                plan = plan_of(job)
+                job = await self._save(job, plan.model_copy(update={"extras": [*plan.extras, str(copy)]}))
             part = copy.with_name(f".{copy.name}.{self._token}{PART_SUFFIX}")
             await progressing(partial(_copy, path, copy, part), patience=_READ_PATIENCE_S, path=path)
             extras.append(copy)
-        return extras
+        return job, extras
 
     def _window(self, facts: MediaFacts) -> int:
         return max(round(float(facts.video.fps) * self.window_s), 1)
@@ -567,7 +576,7 @@ class Transcoder:
         self.progress.enter(Stage.PLACING)
         sha1 = await progressing(partial(sha1_of, joined), patience=_READ_PATIENCE_S, path=joined)
         size = (await asyncio.to_thread(joined.stat)).st_size
-        extras = await self._place_subtitles(source.path, target)
+        job, extras = await self._place_subtitles(job, source.path, target)
         sizes = {str(path): (await asyncio.to_thread(path.stat)).st_size for path in extras}
         await asyncio.to_thread(_flush, joined)
         await asyncio.to_thread(fsops.staged_move, joined, target)

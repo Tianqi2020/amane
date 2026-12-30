@@ -57,6 +57,7 @@ _AGAIN = timedelta(minutes=30)
 """盘没有响应的一件过多久再做."""
 _MAX_HANGS = 3
 """程序连续卡死这么多次 (盘有回应) 就记为有问题, 不再自己重来."""
+_CANCELABLE = tuple(s for s in TranscodeStatus if s not in (TranscodeStatus.DONE, TranscodeStatus.CANCELED))
 _ALERT = "transcode_stopped"
 """告警的类别与键: ``params = {"reason": TranscodeStop, "detail": 说明}``."""
 
@@ -225,16 +226,19 @@ class TranscodeService:
     async def cancel(self, job_id: int) -> bool:
         """不做了, 删掉做了一半的临时文件. 已经结束的返回假."""
         row = await self._repo.transcode_job(job_id)
-        if row is None or row.status in (TranscodeStatus.DONE, TranscodeStatus.CANCELED):
+        if row is None or row.status not in _CANCELABLE:
             return False
-        await self._repo.change_transcode_job(
+        canceled = await self._repo.move_transcode_job(
             job_id,
+            frm=_CANCELABLE,
             status=TranscodeStatus.CANCELED,
             problem=None,
             detail=None,
             wait_until=None,
             finished_at=datetime.now(UTC),
         )
+        if canceled is None:  # 读出状态以后刚好做完了
+            return False
         if self._job_id == job_id:
             await self._halt()
         await self._drop_files(job_id)
@@ -474,10 +478,20 @@ class TranscodeService:
         return True
 
     async def _run(self, job: TranscodeJob, tools: Tools, output: Path) -> None:
-        """做一件并记下结果. 影响全部的问题原样抛出, 这一件下次接着做."""
+        """做一件并记下结果. 影响全部的问题原样抛出, 这一件下次接着做.
+
+        改状态只在状态没被别处改过时写: 挑中以后、做的途中点了取消的, 不开始, 也不改回去.
+        """
         assert job.id is not None
-        job_id, change = job.id, self._repo.change_transcode_job
-        job = await change(job_id, status=TranscodeStatus.WORKING, problem=None, detail=None, wait_until=None)
+        job_id = job.id
+        started = await self._repo.move_transcode_job(
+            job_id, frm=(job.status,), status=TranscodeStatus.WORKING, problem=None, detail=None, wait_until=None
+        )
+        if started is None:
+            return
+        job = started
+        move = partial(self._repo.move_transcode_job, job_id, frm=(TranscodeStatus.WORKING,))
+        ended: TranscodeJob | None
         work = output / WORK_FOLDER / str(job_id)
         transcoder = self._make_transcoder(
             repo=self._repo,
@@ -492,20 +506,19 @@ class TranscodeService:
             job = await transcoder.run(job)
             outcome = await compare(job, transcoder)
         except Hung as exc:
-            job = await self._hung(job_id, tools, work, exc)
+            ended = await self._hung(job_id, tools, work, exc)
         except Stalled as exc:  # 编好的各段与原档都留着
-            job = await self._later(job_id, exc)
+            ended = await self._later(job_id, exc)
         except TranscodeTrouble as exc:
             if exc.problem is TranscodeProblem.ENCODE_FAILED:
                 await self._encoder_works(tools)
             await self._clear(work)
-            job = await change(job_id, status=TranscodeStatus.PROBLEM, problem=exc.problem, detail=exc.detail)
+            ended = await move(status=TranscodeStatus.PROBLEM, problem=exc.problem, detail=exc.detail)
             logger.info("transcode has a problem", job=job_id, problem=exc.problem.value)
         else:
             await self._clear(work)
             plan = plan_of(job).model_copy(update={"compare": outcome.compared})
-            job = await change(
-                job_id,
+            ended = await move(
                 status=TranscodeStatus.DONE,
                 step=TranscodeStep.FINISHED,
                 plan=plan.model_dump(mode="json"),
@@ -514,19 +527,21 @@ class TranscodeService:
                 finished_at=datetime.now(UTC),
             )
             logger.info("transcode done", job=job_id, verdict=outcome.verdict.value)
-        await self.intake.release(job)
+        if ended is not None:  # 空 = 已经取消, ``cancel`` 那边收拾
+            await self.intake.release(ended)
 
-    async def _later(self, job_id: int, exc: Stalled) -> TranscodeJob:
+    async def _later(self, job_id: int, exc: Stalled) -> TranscodeJob | None:
         logger.warning("transcode waits for an unresponsive drive or program", job=job_id, reason=str(exc))
-        return await self._repo.change_transcode_job(
+        return await self._repo.move_transcode_job(
             job_id,
+            frm=(TranscodeStatus.WORKING,),
             status=TranscodeStatus.WAITING,
             problem=TranscodeProblem.NO_RESPONSE,
             detail=str(exc),
             wait_until=datetime.now(UTC) + _AGAIN,
         )
 
-    async def _hung(self, job_id: int, tools: Tools, work: Path, exc: Hung) -> TranscodeJob:
+    async def _hung(self, job_id: int, tools: Tools, work: Path, exc: Hung) -> TranscodeJob | None:
         """程序卡死: 过一会再做; 连续几次以后记为有问题, 免得一直重来、每次多留一个进程."""
         row = await self._repo.transcode_job(job_id)
         assert row is not None
@@ -539,8 +554,12 @@ class TranscodeService:
         await self._encoder_works(tools)  # 显卡整个不能用时全部停下, 不算这一件的问题
         if row.step != TranscodeStep.PLACED:
             await self._clear(work)
-        return await self._repo.change_transcode_job(
-            job_id, status=TranscodeStatus.PROBLEM, problem=TranscodeProblem.ENCODE_FAILED, detail=str(exc)
+        return await self._repo.move_transcode_job(
+            job_id,
+            frm=(TranscodeStatus.WORKING,),
+            status=TranscodeStatus.PROBLEM,
+            problem=TranscodeProblem.ENCODE_FAILED,
+            detail=str(exc),
         )
 
     async def _sweep_work(self) -> None:

@@ -20,6 +20,7 @@ from amane.cloud115.transfer.courier import TransferSlots
 from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobStatus
 from amane.db.discard import DiscardRecord
 from amane.db.repos.forum import LinkRow, ResourceRow
+from amane.handlers.file import companion_targets
 
 from ..fake import FakeCloud115
 from ..repack.bench import CONFIG, DiskCourier, headers
@@ -61,6 +62,7 @@ class JobBench:
             lambda: self.hot,
             self.data_dir,
             self.hub,
+            companion_targets=companion_targets,
             alerts=self.alerts,
             workers=workers,
             read_headers=headers,
