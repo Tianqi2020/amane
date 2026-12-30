@@ -58,7 +58,7 @@ def build_task_ops_capability() -> Capability[AgentDeps]:
             return {"error": str(exc.detail)}
         except ValueError as exc:
             return {"error": str(exc)}
-        if refused := _gate(ctx, task_type, tool="submit_task", detail=f"提交任务: {enum_text(task_type)}"):
+        if refused := _gate(ctx, task_type, tool="submit_task", detail=f"提交任务: {task_type.value}"):
             return refused
         task = await ctx.deps.repo.create_task(task_type=task_type, payload=payload)
         assert task.id is not None
@@ -97,7 +97,7 @@ def build_task_ops_capability() -> Capability[AgentDeps]:
             return {"error": f"task {task_id} 不存在"}
         if task.status != TaskStatus.FAILED:
             return {"error": "仅失败任务可重试"}
-        detail = f"重试任务 id={task_id}: {enum_text(task.type)}"
+        detail = f"重试任务 id={task_id}: {task.type.value}"
         if refused := _gate(ctx, task.type, tool="retry_task", detail=detail):
             return refused
         # (fork) 重试不带整理, 同页面上的「重试」.

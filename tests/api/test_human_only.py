@@ -18,7 +18,7 @@ from amane.api.human_only import (
     SCRIPT_ALLOWED,
     SCRIPT_TOOLS,
 )
-from amane.db.models import TaskType
+from amane.db.models import RESULT_REDO_KEY, TaskType
 from amane.db.repository import Repository
 
 _WRITES = {"POST", "PUT", "PATCH", "DELETE"}
@@ -175,6 +175,26 @@ async def test_retrying_guarded_tasks_through_the_tool(
     resp = await script.post("tasks/batch", json={"action": "retry", "type": [task_type], "status": ["failed"]})
     assert resp.status_code == 403, resp.text
     assert len(await repo.list_tasks()) == 1
+    body = {"args": {"task_id": as_sent(task.id), "confirm": True}}
+    resp = await script.post("tools/retry_task", json=body, headers=_APPROVED)
+    assert resp.status_code == 200, resp.text
+    assert len(await repo.list_tasks()) == 2
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("task_type", [TaskType.ORGANIZE, TaskType.NFO_FIELD_SYNC])
+async def test_redoing_guarded_tasks_needs_the_user(
+    script: AsyncClient, repo: Repository, stop_worker: None, task_type: TaskType
+) -> None:
+    task = await repo.create_task(task_type, {"library_id": 1})
+    assert task.id is not None
+    assert await repo.claim_next_task() is not None
+    await repo.complete_task_with_followups(task.id, {RESULT_REDO_KEY: {"library_id": 1}}, [])
+    resp = await script.post(f"tasks/{task.id}/redo-failed")
+    assert resp.status_code == 403 and resp.json()["detail"] == REFUSAL
+    assert len(await repo.list_tasks()) == 1
+    resp = await script.post(f"tasks/{task.id}/redo-failed", headers=_APPROVED)
+    assert resp.status_code == 202, resp.text
 
 
 @pytest.mark.asyncio(loop_scope="function")

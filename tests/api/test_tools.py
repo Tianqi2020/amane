@@ -263,6 +263,8 @@ def test_every_gated_tool_needs_confirm() -> None:
         gated.update(re.findall(r'tool="(\w+)",', source.read_text(encoding="utf-8")))
     gated -= {"sql_explore", "sql_deliver", "semantic_search"}  # 慢查询闸门, 只读
     gated -= {"batch_feed_items"}  # 只有 delete 动作要确认, 上面单独测
+    # 按请求内容另判: 重试 / 提交看任务类型 (needs_confirm), 建库与改整理设置在外部通道要带用户同意原话
+    gated -= {"submit_task", "retry_task", "create_library", "update_library"}
     assert gated, "匹配写法变了"
     assert gated <= external_guard.ALWAYS_CONFIRM
 

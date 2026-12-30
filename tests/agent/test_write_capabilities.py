@@ -268,14 +268,12 @@ async def test_task_submit_cancel_retry(write_deps: AgentDeps) -> None:
     assert new_task.payload == task.payload
 
 
-_ORGANIZE = {"type": "organize", "library_id": 1}
-
-
 @pytest.mark.asyncio
-async def test_the_assistant_never_queues_organize(write_deps: AgentDeps) -> None:
+async def test_the_assistant_never_queues_organize(write_deps: AgentDeps, tmp_path: Path) -> None:
+    lib = await write_deps.repo.create_library(name="L-org", path=str(tmp_path))
     ops = build_task_ops_capability()
     ctx = ToolCallContext(write_deps, tool_call_id="tc-org", tool_call_approved=True)
-    out = await tool_fn(ops, "submit_task")(ctx, submission=_ORGANIZE)
+    out = await tool_fn(ops, "submit_task")(ctx, submission={"type": "organize", "library_id": lib.id})
     assert out == {"error": "整理只能由用户本人在软件里发起"}
     failed = await write_deps.repo.create_task(task_type=TaskType.ORGANIZE, payload={"library_id": 1})
     assert failed.id is not None
