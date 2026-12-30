@@ -518,6 +518,7 @@ async def test_delete_reverify_missing_target_is_changed(repo: Repository, tmp_p
         target.unlink()
     else:
         shutil.rmtree(target)
+    (lib_root / "keep.txt").write_bytes(b"x")  # 库文件夹是空的时不认「已不在」
 
     result = await DeleteHandler(repo, store, HotSettings()).handle(
         DeletePayload(library_id=lib.id, inventory_id=inventory_id)

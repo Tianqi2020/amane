@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import time
 from collections.abc import Generator
 from contextlib import contextmanager, suppress
@@ -103,16 +104,51 @@ class RejectionLedger:
         self._items: dict[str, Rejection] = {}
         self._dirty = False
         self._handle: asyncio.TimerHandle | None = None
+        self._unread = False
+        """盘上有记录但还没读进来: 读进来 (或另存) 之前不覆盖它."""
+        self._forgotten: set[str] = set()
         self._load()
 
     def _load(self) -> None:
+        """把盘上的记录并进内存 (内存里较新的不动). 内容坏了的原文件另存一份 ``.bad``; 一时读不到的留着, 落盘前再读."""
+        self._unread = False
         try:
             raw = json.loads(self._path.read_text(encoding="utf-8"))
-            self._items = {url: Rejection(**item) for url, item in raw.items()}
+            if not isinstance(raw, dict):
+                raise TypeError(f"expected an object, got {type(raw).__name__}")
         except FileNotFoundError:
             return
-        except (OSError, ValueError, TypeError, AttributeError) as e:
+        except OSError as e:
             logger.warning("cannot read image rejections", error=f"{type(e).__name__}: {e}")
+            self._unread = True
+            return
+        except (ValueError, TypeError) as e:
+            logger.warning("cannot read image rejections", error=f"{type(e).__name__}: {e}")
+            self._set_aside()
+            return
+        bad = 0
+        for url, item in raw.items():
+            try:
+                record = Rejection(**item)
+            except TypeError:
+                bad += 1
+                continue
+            if url not in self._forgotten:
+                self._items.setdefault(url, record)
+        if bad:
+            logger.warning("bad image rejection entries skipped", count=bad)
+            self._set_aside()
+
+    def _set_aside(self) -> None:
+        """坏文件复制一份留底; 复制不成就不覆盖原文件."""
+        backup = self._path.with_name(f"{_FILE}.{time.time_ns()}.bad")
+        try:
+            shutil.copyfile(self._path, backup)
+        except OSError as e:
+            logger.warning("cannot keep a copy of image rejections", error=f"{type(e).__name__}: {e}")
+            self._unread = True
+            return
+        logger.warning("image rejections copied aside", backup=str(backup))
 
     def lookup(self, url: str) -> Rejection | None:
         """仍然有效的拒收记录; 过期或规则版本不同返回 ``None``."""
@@ -138,7 +174,9 @@ class RejectionLedger:
         self._changed()
 
     def forget(self, url: str) -> None:
-        if self._items.pop(url, None) is not None:
+        if self._unread:  # 盘上那份里可能有它: 记下, 读进来时丢掉并落盘
+            self._forgotten.add(url)
+        if self._items.pop(url, None) is not None or self._unread:
             self._changed()
 
     def _changed(self) -> None:
@@ -158,11 +196,15 @@ class RejectionLedger:
             self._handle = None
         if not self._dirty:
             return
-        self._dirty = False
+        if self._unread:
+            self._load()
+            if self._unread:
+                return
         tmp = self._path.with_name(f"{_FILE}.{os.getpid()}.tmp")
         try:
             tmp.write_text(json.dumps({u: asdict(r) for u, r in self._items.items()}), encoding="utf-8")
             tmp.replace(self._path)
+            self._dirty = False  # 写成了才清: 没写成的下次改动或退出时再写
         except OSError as e:
             logger.warning("cannot save image rejections", error=f"{type(e).__name__}: {e}")
             with suppress(OSError):

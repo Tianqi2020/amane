@@ -25,7 +25,7 @@ from ..utils.path import existing_disk_path, path_is_under, resolved_path
 from ..utils.settle import write_in_thread
 from . import fsops
 from .journal import get_journal
-from .presence import confirm_missing
+from .presence import RootState, confirm_missing
 from .recycle import RecycleBatch, in_store, is_reparse, read_manifest, remove_batch, store_refusal, tree_size
 from .rules import RESERVED_DIRNAMES, TRASH_DIRNAME, UNDO_DIRNAME
 
@@ -120,8 +120,11 @@ def delete_target(path: Path, *, library_root: Path, batch: RecycleBatch | None 
     disk_path = existing_disk_path(path, follow_symlinks=False)
     if disk_path is None:
         # (fork) 调用方据「已不在」删库内记录, 网络盘断开时不能报成不在.
-        if not confirm_missing.sync({0: str(path)}, str(library_root)).absent:
+        report = confirm_missing.sync({0: str(path)}, str(library_root))
+        if not report.absent:
             return DeleteOutcome(status="failed", error=f"读不到, 无法确认是否存在: {path}")
+        if report.root is RootState.EMPTY:  # (fork) 挂载点没挂上时也是一个空目录
+            return DeleteOutcome(status="failed", error=f"库文件夹是空的 (可能盘没挂上), 无法确认是否已删: {path}")
         return DeleteOutcome(status="changed")
 
     refusal = _refuse_reason(disk_path, library_root=library_root)
