@@ -1046,5 +1046,6 @@ async def test_pause_by_script_is_recorded_as_system(client: AsyncClient):
     """(fork) 没写 ``by`` 时按请求来源认: 带操作者名的脚本记 system."""
     paused = await client.post("tasks/worker/pause", headers={"X-Amane-Operator": "sync-script"})
     assert paused.json()["paused_by"] == "system"
+    await client.post("tasks/worker/resume")  # 暂停中再按保留最早那次的人
     assert (await client.post("tasks/worker/pause")).json()["paused_by"] == "user"
     await client.post("tasks/worker/resume")
