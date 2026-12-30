@@ -42,7 +42,7 @@ async def _connection(store: LineageStore) -> aiosqlite.Connection:
 
 
 async def first_seen_times(store: LineageStore) -> dict[str, datetime]:
-    """登记编号 -> 这个库第一次见到它的时刻 (UTC). 只读, 第二层还没建时为空."""
+    """登记编号 -> 这个库第一次见到它的时刻 (UTC). 不写记录 (表没建时会建表), 第二层库还没建时为空."""
     if not Path(store.path).exists():
         return {}
     out: dict[str, datetime] = {}

@@ -36,7 +36,8 @@ _MEMBERS: tuple[type, ...] = (
 
 
 def _encode(index: int, row_id: int) -> int:
-    assert 0 < row_id < _STRIDE, f"行 id {row_id} 超出组合编码范围"
+    if not 0 < row_id < _STRIDE:  # 不用 assert: ``python -O`` 会去掉, 越界值会落进下一个子类别的编码区间
+        raise ValueError(f"行 id {row_id} 超出组合编码范围")
     return index * _STRIDE + row_id
 
 
@@ -82,7 +83,7 @@ class UnresolvedRejudger:
             out.extend(
                 dataclasses.replace(
                     v,
-                    row_id=index * _STRIDE + v.row_id,
+                    row_id=_encode(index, v.row_id),
                     subject=f"[{member.kind.value}] {v.subject}",
                     detail={**v.detail, "member": index},
                 )

@@ -722,6 +722,8 @@ def candidate_digest(cmp: Comparison) -> str:
         body["_stale_costars"] = cmp.stale_costars
     if cmp.costar_changes:  # (fork)
         body["_costar_changes"] = cmp.costar_changes
+    if cmp.stale_hashes:  # (fork)
+        body["_stale_hashes"] = cmp.stale_hashes
     text = json.dumps(body, ensure_ascii=False, default=str, sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
