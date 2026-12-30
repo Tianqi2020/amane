@@ -2142,6 +2142,12 @@ class TasksRepoMixin(RepositoryMixinBase):
                 found.update(int(value) for value in (await session.exec(stmt)).all())
         return found
 
+    async def list_task_ids(self, statuses: Iterable[TaskStatus]) -> set[int]:  # (fork)
+        """这些状态的任务 id, 只取这一列 (排队几万条时整行连载荷读进来太费内存)."""
+        async with self._session() as session:
+            rows = await session.exec(select(Task.id).where(col(Task.status).in_(list(statuses))))
+            return {task_id for task_id in rows.all() if task_id is not None}
+
     async def list_tasks(
         self,
         statuses: Iterable[TaskStatus] | None = None,

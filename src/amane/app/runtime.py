@@ -645,9 +645,9 @@ class AppRuntime:
     review_retry: ReviewRetryService | None = None
     """审核页「重试」的执行与进度; 首次使用时由 ``get_review_retry`` 创建 (接口层与冷却后自动重裁共用这一个)."""
     rescue_backoff: RescueBackoffScheduler | None = None
+    """兜底失败按退避自动重试 (``handlers/rescue_backoff.py``); 启动编排里挂上, 关闭时停."""
     budget_retry: BudgetRetryScheduler | None = None
     """请求预算用完被跳过的站, 预算恢复后自动补抓 (``handlers/budget_retry.py``)."""
-    """兜底失败按退避自动重试 (``handlers/rescue_backoff.py``); 启动编排里挂上, 关闭时停."""
     actor_retry: ActorRetryScheduler | None = None
     """演员站点请求失败后按理由定期重排 (``handlers/actor_retry.py``); 启动编排里挂上, 关闭时停."""
     translation_guard: TranslationServiceGuard | None = None

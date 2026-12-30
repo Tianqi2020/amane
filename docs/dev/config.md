@@ -66,7 +66,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 所有配置子模型继承 `SettingsModel` (`extra="forbid"`): PATCH 里任意层级的未知键、`llm.field_prompts` 的非翻译字段键、`llm.translate_fields` 的非翻译字段取值都以 422 拒绝, 不允许静默忽略. 新增子模型必须继承它, 不得直接继承 `BaseModel`.
 
-磁盘上的配置 (`config.toml`、任务记录的 `config.hot.json`) 经 `HotSettings.load_lenient` 加载: 校验严格度与 PATCH 相同, 只把「未知键」「不在枚举内的字典键」与 `_LENIENT_LIST_PATHS` 登记的列表项这三类错误改为剔除后重试, 每项记一条 warning (`config key removed on load`); 其它校验错误照常抛出. 删除或改名字段时不必保留兼容字段, 旧文件里的键在加载时被剔除, 下次保存后从文件消失. 迁移改写键名的 `model_validator(mode="before")` 照常保留, 它先于剔除生效.
+磁盘上的配置 (`config.toml`、任务记录的 `config.hot.json`) 经 `HotSettings.load_lenient` 加载: 校验严格度与 PATCH 相同, 只把「未知键」「不在枚举内的字典键」与 `_LENIENT_LIST_PATHS` 登记的列表项这三类错误改为剔除后重试, 每项记一条 warning (`config key removed on load`); (fork) 另剔除 `ui.cover_marks` 的非法取值 (`id` 不对的整项删), 把不存在的 `transcode.profile` 换成第一个档位 (记 `unknown transcode profile replaced on load`); 其它校验错误照常抛出. 删除或改名字段时不必保留兼容字段, 旧文件里的键在加载时被剔除, 下次保存后从文件消失. 迁移改写键名的 `model_validator(mode="before")` 照常保留, 它先于剔除生效.
 
 `PATCH /api/config` 的顺序: `preview` 校验, 插件与路径校验, `ConfigManager.snapshot`, `update` 落盘, `apply_rebuild`. 重建抛错时 `restore` 按原字节写回文件并恢复内存配置, 再以回退后的配置重建一次, 响应 422. 重建失败不得留下已落盘的新配置, 否则下次启动同样失败.
 
@@ -190,7 +190,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 ## `backup` (Hot, fork)
 
-数据库备份的保留规则: `enabled` (每日备份与自动清理的开关, 默认开; 不管手动清理)、`keep_last` (默认 3)、`keep_days` (4)、`keep_weeks` (3)、`max_total_gb` (20, 0 = 不限; 不含回收文件夹). 各项含义与取值范围见 `config/manager.py::BackupConfig`, 规则见 [database.md](database.md). 执行时现读, 改设置不需要 rebuild.
+数据库备份: (fork) 现在只增不删 (`auto_cleanup` 默认关且不在界面上, 手动清理也不做; 打开它之后下面的保留项才起作用, 它们同样不在界面上). `enabled` (每日备份的开关, 默认开; 关着时自动清理也跳过)、`keep_last` (默认 3)、`keep_days` (4)、`keep_weeks` (3)、`max_total_gb` (20, 0 = 不限; 不含回收文件夹). 各项含义与取值范围见 `config/manager.py::BackupConfig`, 规则见 [database.md](database.md). 执行时现读, 改设置不需要 rebuild.
 
 ## 大模型备用型号与按任务覆盖 (Hot, fork)
 

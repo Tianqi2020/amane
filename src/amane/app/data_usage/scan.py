@@ -55,7 +55,6 @@ LIBRARY_SCAN_TIMEOUT = 30.0
 """单个媒体库的扫描时限 (秒); 库在 NAS 上且不可达时不拖住整个接口."""
 
 _ACTIVE_STATUSES = (TaskStatus.QUEUED, TaskStatus.RUNNING)
-_TASK_LIST_LIMIT = 1_000_000
 
 
 def make_item(
@@ -86,8 +85,7 @@ def make_item(
 
 async def active_task_ids(runtime: AppRuntime) -> set[int]:
     """排队中与执行中的任务 id: 它们的日志目录不动."""
-    tasks = await runtime.repo.list_tasks(statuses=_ACTIVE_STATUSES, limit=_TASK_LIST_LIMIT)
-    return {task.id for task in tasks if task.id is not None}
+    return await runtime.repo.list_task_ids(_ACTIVE_STATUSES)
 
 
 @in_thread

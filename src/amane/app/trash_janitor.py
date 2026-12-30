@@ -34,7 +34,6 @@ FIRST_RUN_DELAY_SECONDS = 120.0
 RUN_INTERVAL_SECONDS = 6 * 3600.0
 _BYTES_PER_GB = 1024**3
 _ACTIVE_STATUSES = [TaskStatus.QUEUED, TaskStatus.RUNNING]
-_ACTIVE_LIMIT = 1_000_000
 
 
 class TrashJanitor:
@@ -90,8 +89,7 @@ class TrashJanitor:
 
     async def run_logs_once(self) -> log_retention.RetentionOutcome:
         """按日志保留设置清理一轮; 排队中与执行中任务的日志目录不动."""
-        tasks = await self._repo.list_tasks(statuses=_ACTIVE_STATUSES, limit=_ACTIVE_LIMIT)
-        active = {task.id for task in tasks if task.id is not None}
+        active = await self._repo.list_task_ids(_ACTIVE_STATUSES)  # (fork) 只取 id
         tasks_dir = self._config.cold.log_dir / log_retention.TASKS_DIRNAME
         converted = await asyncio.to_thread(shared_config.convert, tasks_dir, active)  # (fork) 先转换再保留清理
         if self._forget_task_logs is not None:  # (fork)

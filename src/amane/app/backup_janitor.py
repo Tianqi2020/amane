@@ -117,8 +117,11 @@ async def run_daily_backup(config: ConfigManager, repo: Repository, alerts: Aler
     """做一次当天的备份 (不到时间、没变化、任务在跑都跳过); 失败告警, 下一轮再试. 磁盘不足的提醒不看开关."""
     try:
         await report_backup_disk(config, alerts)
-    except Exception:  # 提醒算不出来不能耽误备份
+    except Exception as exc:  # 提醒算不出来不能耽误备份
         logger.warning("backup disk check failed", exc_info=True)
+        failures.note("backup_disk_check", "备份占用磁盘的提醒没算出来", exc, threshold=1)
+    else:
+        failures.ok("backup_disk_check")
     if not config.hot.backup.enabled:
         alerts.clear("daily_backup")
         failures.ok("daily_backup_space")
@@ -158,8 +161,11 @@ async def run_backup_cleanup_daily(
         if daily is not None:
             try:
                 await daily()
-            except Exception:  # 循环停了就再也不备份、不清理, 到重启为止
+            except Exception as exc:  # 循环停了就再也不备份、不清理, 到重启为止
                 logger.error("daily database backup check failed", exc_info=True)
+                failures.note("daily_backup_check", "每日备份检查出错", exc, threshold=1)
+            else:
+                failures.ok("daily_backup_check")
         if upkeep is not None:
             await upkeep()  # 它自己接住各步的异常
         if waited >= RUN_INTERVAL_SECONDS:

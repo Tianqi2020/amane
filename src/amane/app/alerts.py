@@ -85,10 +85,6 @@ class AlertBoard:
         self._changed()
         return True
 
-    def clear_prefix(self, prefix: str) -> None:
-        for key in [k for k in self._alerts if k.startswith(prefix)]:
-            self.clear(key)
-
     def items(self) -> list[SystemAlert]:
         return sorted(self._alerts.values(), key=lambda a: (a.severity != "error", a.since, a.key))
 
