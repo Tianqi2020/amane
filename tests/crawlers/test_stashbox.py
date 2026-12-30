@@ -16,7 +16,7 @@ from structlog.testing import capture_logs
 from amane.config import SiteConfig
 from amane.config.manager import _DEFAULT_CONTENT_ROUTES, _SITE_CONFIG_DEFAULTS
 from amane.config.proxy_exits import SITES_WITHOUT_EXIT_SCOPE
-from amane.connections.log import KEY_OK, connection_log
+from amane.connections.log import connection_log
 from amane.crawlers.http import HttpClient
 from amane.crawlers.models import FileDuration, FilmActor, SearchQuery
 from amane.crawlers.sites.stashbox import (
@@ -489,13 +489,13 @@ async def test_bad_payloads_are_misses(payload: object, mock_web_client: AsyncMo
 async def test_graphql_errors_are_source_failures(payload: object, mock_web_client: AsyncMock) -> None:
     """(fork) errors 可能是鉴权失败或限流: 是来源失败, 不是「站里没有」, 也不算密钥被接受."""
     mock_web_client.post_json.return_value = payload
+    connection_log().reset()  # 进程级记录, 别的用例可能记过 javstash
 
     with pytest.raises(SourceError) as excinfo:
         await _javstash(mock_web_client).fetch(SearchQuery(number="X-1"))
 
     assert excinfo.value.reason is FailureReason.API_ERROR
-    latest = connection_log().latest("javstash")
-    assert latest is None or latest.state != KEY_OK
+    assert connection_log().latest("javstash") is None
 
 
 # --- 同号多部 ---
