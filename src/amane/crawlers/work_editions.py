@@ -24,6 +24,7 @@ from functools import lru_cache
 from types import MappingProxyType
 
 from .editions import SPECIAL_SUFFIXES, EditionKind, cid_format_kind, special_title
+from .parsing import fold_number
 from .work_number import canonical_number, limited_edition_numbers
 
 #: 前缀 tk / dk / k9 只在去掉后厂牌至少两个字母时才当前缀 (``TKI-005`` 的厂牌是 TKI, 不是 TK + I).
@@ -126,10 +127,6 @@ def _rental_base(row: CatalogEntry) -> str | None:
     return f"{rental['label'].upper()}-{int(rental['digits']):03d}" if rental is not None else None
 
 
-def _dashless(number: str) -> str:
-    return number.strip().upper().replace("-", "")
-
-
 def _is_rental_cid(row: CatalogEntry) -> bool:
     return cid_format_kind(row.content_id or "") is EditionKind.RENTAL
 
@@ -141,7 +138,7 @@ def _hyphen_twin(row: CatalogEntry, regular: Mapping[str, list[CatalogEntry]]) -
     mine, number = title_key(row.title), canonical_number(row.number)
     if len(mine) < _MIN_TITLE_KEY:
         return None
-    for other in regular.get(_dashless(row.number), []):
+    for other in regular.get(fold_number(row.number), []):
         if canonical_number(other.number) != number and title_key(other.title) == mine:
             return canonical_number(other.number)
     return None
@@ -229,10 +226,10 @@ def classify_editions(entries: Iterable[CatalogEntry]) -> dict[str, Edition]:
         if parts is not None and not parts[2]:
             plain.setdefault(parts[1], []).append((parts[0], row))
     labels = {label for group in plain.values() for label, _ in group}
-    regular: dict[str, list[CatalogEntry]] = {}  # (fork) 非租赁作品, 按去掉短横线的番号
+    regular: dict[str, list[CatalogEntry]] = {}  # (fork) 非租赁作品, 按折叠后的番号 (``fold_number``)
     for row in rows:
         if not _is_rental_cid(row):
-            regular.setdefault(_dashless(row.number), []).append(row)
+            regular.setdefault(fold_number(row.number), []).append(row)
     for row in rows:
         number = canonical_number(row.number)
         base = rentals.get(number)
