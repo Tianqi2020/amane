@@ -371,7 +371,12 @@ describe("改动 115 的单部与搬动按钮先问", () => {
       /discard\.upload/,
       "/upload",
     ],
-    ["单部云下载", () => <DownloadCloud item={film(idle)} />, /cloudDownload\.action/, "/cloud"],
+    [
+      "单部云下载",
+      () => <DownloadCloud item={{ number: "ABC-001", ...idle } as unknown as DownloadItem} />,
+      /cloudDownload\.action/,
+      "/cloud",
+    ],
   ])("%s", async (_name, element, name, path) => {
     await open(element());
     await click(await button(name));

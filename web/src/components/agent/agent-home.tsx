@@ -1081,6 +1081,7 @@ function Composer({
   onThinkingChange: (value: ThinkingValue | null) => void;
   thinkingDisabled: boolean;
 }) {
+  const { t } = useTranslation("common"); // (fork)
   const running = useAuiState((state) => state.thread.isRunning);
 
   return (

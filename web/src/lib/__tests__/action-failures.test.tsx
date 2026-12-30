@@ -75,6 +75,8 @@ const table = () => (
     total={1}
     page={1}
     selectionScope="s"
+    sortBy={undefined}
+    order={undefined}
     onPageChange={() => {}}
     onSort={() => {}}
   />
