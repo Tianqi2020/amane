@@ -1557,6 +1557,8 @@
     "continueHint": "Keep running the remaining queued tasks",
     "restart": "Start over",
     "restartHint": "Cancel these tasks and re-scrape every film that has not been organized, without the old web cache (translation cache is kept). Films already organized are left alone",
+    "restartTitle": "Start over the unfinished tasks?",
+    "restartMessage": "Cancels the unfinished tasks from last time (scrape: {{scrape}}, organize: {{organize}}, refresh: {{refresh}}) and submits them again (actor scrapes are left alone). Films are re-scraped without the old web cache (translation cache is kept), field reviews from the last run are cleared and locks without user evidence are unlocked. Organize tasks are resubmitted and will move/rename library files unless the organize type is held. This cannot be undone.",
     "discard": "Discard all",
     "discardTitle": "Discard all unfinished tasks?",
     "discardMessage": "All unfinished scrape, organize, actor scrape and refresh tasks will be cancelled and will not run automatically (other task types are left alone). Files already organized are not affected.",

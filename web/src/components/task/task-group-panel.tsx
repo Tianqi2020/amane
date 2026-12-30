@@ -98,7 +98,7 @@ function PhaseBadge({ label, counts }: { label: string; counts: TaskGroupCounts 
 const RETRANSLATE_FETCH_CONCURRENCY = 4;
 
 function GroupTasks({ group }: { group: TaskGroupItem }) {
-  const { t } = useTranslation("tasks");
+  const { t } = useTranslation(["tasks", "common"]);
   const queryClient = useQueryClient();
   const progressByTask = useProgressStore((s) => s.byTask);
   const [page, setPage] = useState(1);
@@ -161,6 +161,17 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
       notifications.show({ message: extractErrorMessage(err, t("listLoadFailed")), color: "red" }),
   });
   const [collecting, setCollecting] = useState(false);
+
+  // (fork) 与列表视图一样, 删任务记录先确认.
+  async function handleDeleteTask(taskId: number) {
+    const ok = await confirm({
+      title: t("confirm.deleteTitle"),
+      message: t("confirm.deleteMessage"),
+      confirmLabel: t("common:actions.delete"),
+    });
+    if (!ok) return;
+    batchMutation.mutate({ body: { action: "delete", task_ids: [taskId] } });
+  }
 
   /** 重试本组里翻译失败的影片: 取出失败的刮削任务载荷, 确认件数后按原文件重新提交 (只复用缓存的站点快照, 失败的译文不在缓存里所以会重译). */
   async function retranslateFailed() {
@@ -307,8 +318,7 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
             batchMutation.mutate({ body: { action: "cancel", task_ids: [taskId] } }),
           onRetry: (taskId) =>
             batchMutation.mutate({ body: { action: "retry", task_ids: [taskId] } }),
-          onDelete: (taskId) =>
-            batchMutation.mutate({ body: { action: "delete", task_ids: [taskId] } }),
+          onDelete: (taskId) => void handleDeleteTask(taskId),
           pending: batchMutation.isPending,
         }}
       />
