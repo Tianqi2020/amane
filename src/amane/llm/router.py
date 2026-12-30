@@ -427,7 +427,9 @@ class ModelRouter:
         limiter = limiter or AsyncLimiter(1, 1 / config.rate_limit)
         return self._http_route(config, task, settings, stage=stage, proxy=proxy, timeout=timeout, limiter=limiter)
 
-    def _cli_route(self, config: NfoImportConfig, task: LlmTask, settings: TaskSettings, *, stage: PaceKey) -> TaskRoute:
+    def _cli_route(
+        self, config: NfoImportConfig, task: LlmTask, settings: TaskSettings, *, stage: PaceKey
+    ) -> TaskRoute:
         client = self.client(config)
 
         async def plan() -> BackupPlan | None:

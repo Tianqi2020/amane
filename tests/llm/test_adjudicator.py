@@ -166,6 +166,8 @@ async def test_adjudicate_unmask_one_request_and_failure() -> None:
     model, requests = _capture('{"rulings": [{"id": 1, "scores": {"中": 0, "校": 0.9, "高": 0.1}, "reason": "r"}]}')
     got = await LLMAdjudicator(model, rate_limit=100).adjudicate_unmask("ABC-123", "片名", questions)
     assert got is not None and got[1].scores == {"中": 0, "校": 0.9, "高": 0.1}
+    # (fork) 作答的型号随答案带出 (接口答复里的 model_name).
+    assert got[1].model == model.model_name
     [(system, user)] = requests
     assert "还原" in system and "ABC-123" in user and "女子●生" in user
 

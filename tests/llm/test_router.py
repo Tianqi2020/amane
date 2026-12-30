@@ -241,17 +241,21 @@ def _questions(ids: Sequence[int]) -> list[UnmaskQuestion]:
 
 @pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize(
-    ("backup", "expected"),
-    [(_unmask_answer(1, 2), {1, 2}), (RuntimeError("down"), {1})],
+    ("backup", "answered_by"),
+    [
+        (_unmask_answer(1, 2), {1: "model-b", 2: "model-b"}),  # 备用答全: 用备用的
+        (_unmask_answer(2), {1: "model-a", 2: "model-b"}),  # 各答一半: 各记各的型号
+        (RuntimeError("down"), {1: "model-a"}),
+    ],
 )
 async def test_unmask_incomplete_asks_backup_for_the_whole_batch(
-    monkeypatch: pytest.MonkeyPatch, backup: str | Exception, expected: set[int]
+    monkeypatch: pytest.MonkeyPatch, backup: str | Exception, answered_by: dict[int, str]
 ) -> None:
     calls = _scripted(monkeypatch, model_a=_unmask_answer(1), model_b=backup)
     adjudicator = build_adjudicator(_api_config())
     assert adjudicator is not None
     got = await adjudicator.adjudicate_unmask("ABC-123", "片名", _questions([1, 2]))
-    assert got is not None and set(got) == expected
+    assert got is not None and {i: ruling.model for i, ruling in got.items()} == answered_by
     assert [model for model, _ in calls] == ["model-a", "model-b"]
     assert calls[0][1] == calls[1][1]
 

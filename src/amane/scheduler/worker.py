@@ -209,6 +209,9 @@ LOOP_RESTART_DELAY = 1.0
 LOOP_RESTART_MAX_DELAY = 60.0
 
 
+_RETRY_PROMISE = "稍后自动只重做这几项"  # (fork) 排不上时按这句改写结果
+
+
 class AsyncWorker:
     """任务执行循环, 以 ``is_main`` 标志控制是否认领.
 
@@ -750,6 +753,24 @@ class AsyncWorker:
             await self._settle(lambda: self._repo.fail_task(task_id, error=error, result=result))
         return error
 
+    async def _retry_not_queued(self, task: Task, plan: RetryPlan, error: Exception) -> None:
+        """(fork) 自动重试没排上: 告警, 并把结果里「稍后自动只重做」那句改掉."""
+        assert task.id is not None
+        task_id = task.id
+        failures.item(
+            "partial_retry_lost",
+            task_id,
+            "有 {n} 个任务的自动重试没排上",
+            f"任务 #{task_id} ({plan.reason}): {failures.reason_of(error)}",
+            hint="到任务页打开这个任务, 点「重做失败项」",
+        )
+        try:
+            await self._settle(
+                lambda: self._repo.reword_task_warnings(task_id, _RETRY_PROMISE, "自动重试没排上, 请手动重做失败项")
+            )
+        except Exception:
+            logger.warning("rewording retry warning failed", task_id=task_id, exc_info=True)
+
     async def _queue_partial_retry(self, task: Task, plan: RetryPlan, done: int) -> None:
         """(fork) 任务做完了但有一部分没做成: 排一个只重做那部分的后继."""
         assert task.id is not None and plan.payload is not None
@@ -759,10 +780,16 @@ class AsyncWorker:
         note = (
             f"{plan.reason}, 约 {(not_before - now) / 60:.0f} 分钟后自动再试 (第 {done + 1}/{len(RETRY_DELAYS_S)} 次)"
         )
+        parent_id, payload = task.id, plan.payload
         try:
-            await self._repo.create_retry_task(task.id, plan.payload, count=done + 1, not_before=not_before, note=note)
-        except Exception:
+            await self._settle(
+                lambda: self._repo.create_retry_task(
+                    parent_id, payload, count=done + 1, not_before=not_before, note=note
+                )
+            )
+        except Exception as e:
             logger.warning("queueing partial retry failed", task_id=task.id, exc_info=True)
+            await self._retry_not_queued(task, plan, e)
 
     def _partial_retry(self, task: Task, result: TaskResult[Any]) -> tuple[RetryPlan | None, int]:
         """(fork) 成功结果里要重做的部分: ``(要排的办法, 已试次数)``; 同时在结果里记「完成但有问题」."""
@@ -780,7 +807,7 @@ class AsyncWorker:
         too_far = plan.not_before is not None and plan.not_before - time.time() > RETRY_MAX_WAIT_S
         exhausted = done >= len(RETRY_DELAYS_S) or too_far  # 要等太久的也到此为止, 不长期占着排队
         if not exhausted:
-            then = "稍后自动只重做这几项"
+            then = _RETRY_PROMISE
         elif too_far:
             then = "一直连不上, 暂不自动再试, 可以手动重做"
         else:
@@ -930,7 +957,7 @@ class AsyncWorker:
             try:
                 try:
                     result = await task_issues.run_collecting(handler, typed_payload)  # (fork)
-                    result = task_outcome.apply(  # (fork) 全部没做成记失败, 部分没做成记「完成但有问题」
+                    result = task_outcome.judge(  # (fork) 全部没做成记失败, 部分没做成记「完成但有问题」
                         task.type,
                         task.payload or {},
                         result,

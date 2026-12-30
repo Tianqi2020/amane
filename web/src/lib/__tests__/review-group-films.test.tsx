@@ -2,11 +2,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { UnmaskGroup } from "@/client/types.gen";
+import type { UnmaskGroup, UnmaskRecordItem, UnmaskSpan } from "@/client/types.gen";
 import { OrganizeGates } from "@/components/reviews/organize-gates";
 import { ExpandableFilms } from "@/components/reviews/expandable-films";
 import { UnmaskScores } from "@/components/reviews/unmask-group-films";
-import { UnmaskGroupRow } from "@/components/reviews/unmask-reviews";
+import { SpanRow, UnmaskGroupRow } from "@/components/reviews/unmask-reviews";
 import i18n from "@/i18n";
 import { renderAt } from "./route-harness";
 
@@ -195,5 +195,39 @@ describe("模型打分", () => {
   it("逐个列出候选与分数, 没打分的写无分", async () => {
     await show(<UnmaskScores scores={{ 校: 0.86, 学: 0.83, 中: null }} />);
     expect(screen.getByText("模型打分: 校 86% · 学 83% · 中 无分")).toBeTruthy();
+  });
+});
+
+describe("打码处的打分型号", () => {
+  const span: UnmaskSpan = {
+    start: 2,
+    end: 3,
+    masked: "●",
+    context: "女子●生",
+    status: "review",
+    options: ["中", "高"],
+  };
+  const record: UnmaskRecordItem = {
+    id: 1,
+    metadata_id: 1,
+    number: "ABC-001",
+    title: null,
+    field: "title",
+    original: "女子●生",
+    restored: "女子●生",
+    pending: 1,
+    created_at: "2026-01-01T00:00:00Z",
+  };
+  const row = (value: UnmaskSpan) =>
+    show(<SpanRow record={record} span={value} decide={() => {}} busy={false} />);
+
+  it("记了型号的处写出来", async () => {
+    await row({ ...span, model: "claude-opus-5-5" });
+    expect(screen.getByText("打分型号: claude-opus-5-5")).toBeTruthy();
+  });
+
+  it("没记的不显示", async () => {
+    await row(span);
+    expect(screen.queryByText(/打分型号/)).toBeNull();
   });
 });

@@ -14,6 +14,7 @@ import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
@@ -49,7 +50,7 @@ from ..enums import FAILURE_REASON_PREFIX, MetadataField
 from ..utils.refusal import ENGLISH_REFUSAL
 from . import offline
 from .claude_cli import ClaudeCliClient
-from .fallback import AnswerCheck, Failure, FailureCause, classify_error
+from .fallback import AnswerCheck, Attempt, Failure, FailureCause, classify_error
 from .router import (
     CliSide,
     HttpSide,
@@ -61,7 +62,7 @@ from .router import (
     task_settings,
     usable,
 )
-from .rulings import CallSignature, RulingRecord, RulingStore, current_scope, current_task_id
+from .rulings import CallSignature, KeptRuling, RulingRecord, RulingStore, current_scope, current_task_id
 
 logger = structlog.get_logger()
 
@@ -320,6 +321,18 @@ def _field_names(group: Sequence[FieldComparison]) -> list[str]:
     return [str(c.field) for c in group]
 
 
+@dataclass(frozen=True)
+class _Asked:
+    """``_ask_kept`` 的结果."""
+
+    text: str | None
+    failure: Failure | None = None
+    model: str = ""
+    """``text`` 由哪个型号作答."""
+    primary: tuple[str, str] | None = None
+    """问过备用时主用那次的 (正文, 型号); 主用没有正文时为 None."""
+
+
 class _BaseAdjudicator:
     """提示词与解析共用; 子类只决定怎么发请求 (``_side``).
 
@@ -366,7 +379,7 @@ class _BaseAdjudicator:
             return True
         return False
 
-    async def _kept(self, route: TaskRoute, system: str, user: str, number: str, kind: str) -> str | None:
+    async def _kept(self, route: TaskRoute, system: str, user: str, number: str, kind: str) -> KeptRuling | None:
         """留存里现成的答复: 主用的优先, 没有再找备用型号的."""
         store, signature = self._store, route.primary.signature or self._signature
         if store is None or signature is None:
@@ -379,7 +392,7 @@ class _BaseAdjudicator:
                 kept = kept or await store.get_same_line(wanted, system, user)
                 if kept is not None:
                     logger.info("adjudicator reused kept ruling", number=number, kind=kind, ruling_id=kept.id)
-                    return kept.response
+                    return kept
         except Exception:
             logger.warning("llm ruling lookup failed", number=number, exc_info=True)
         return None
@@ -395,38 +408,31 @@ class _BaseAdjudicator:
         kind: str,
         check: AnswerCheck,
         switch: Callable[[FailureCause], bool] | None = None,
-        usable_primary: Callable[[str], bool] | None = None,
-    ) -> tuple[str | None, Failure | None]:
-        """带留存的请求, 返回 (正文, 失败原因): 同键已有答复且不强制重问时直接返回它; 否则调用模型, ``check`` 认可的答复
-        追加留存. ``usable_primary``: 备用也没答好时, 主用那次的正文还能用就用它.
-        """
+    ) -> _Asked:
+        """带留存的请求: 同键已有答复且不强制重问时直接返回它; 否则调用模型, ``check`` 认可的答复追加留存."""
         route = self._routes[task]
         scope = current_scope()
         _last_failure.set("")
         if scope is None or not scope.force:
             kept = await self._kept(route, system, user, number, kind)
             if kept is not None:
-                return kept, None
+                return _Asked(kept.response, model=kept.model)
         if self._offline_blocked(fields):
-            return None, Failure.of(FailureCause.OFFLINE)  # 留存里没有: 离线重算不问模型 (已记「需要模型」)
+            return _Asked(None, Failure.of(FailureCause.OFFLINE))  # 留存里没有: 离线重算不问模型 (已记「需要模型」)
         routed = await route.ask(number, system, user, check, switch=switch)
         answer = routed.answer
-        text = answer.text
-        if (
-            answer.failure is not None
-            and routed.backup is not None
-            and usable_primary is not None
-            and routed.primary.text is not None
-            and usable_primary(routed.primary.text)
-        ):
-            text = routed.primary.text
-        if text is None and answer.failure is not None:
+        if answer.text is None and answer.failure is not None:
             _last_failure.set(answer.failure.label)
         new_id = None
         if answer.failure is None and answer.text is not None:
             new_id = await self._keep(route, routed, system, user, number=number, fields=fields, kind=kind)
         await route.log(routed, number, ruling_id=new_id)
-        return text, answer.failure
+        signature = route.primary.signature or self._signature
+        answered = _answered_by(answer, routed.signature if routed.backup is not None else signature)
+        primary = None
+        if routed.backup is not None and routed.primary.text is not None:
+            primary = (routed.primary.text, _answered_by(routed.primary, signature))
+        return _Asked(answer.text, answer.failure, answered, primary)
 
     async def _keep(
         self,
@@ -481,7 +487,7 @@ class _BaseAdjudicator:
         group: Sequence[FieldComparison],
         switch: Callable[[FailureCause], bool] | None = None,
     ) -> tuple[str | None, Failure | None]:
-        return await self._ask_kept(
+        asked = await self._ask_kept(
             number,
             SYSTEM_PROMPT,
             build_user_prompt(number, group),
@@ -491,6 +497,7 @@ class _BaseAdjudicator:
             check=lambda t: _fields_check(t, group),
             switch=switch,
         )
+        return asked.text, asked.failure
 
     async def _split(
         self,
@@ -537,7 +544,8 @@ class _BaseAdjudicator:
     ) -> dict[int, UnmaskRuling] | None:
         """打码还原的裁决 (``aggregate/unmask_llm.py``): 每题给各候选打分; 请求失败或答复不是约定的 JSON 返回 None.
 
-        有题没打分时同一批原样问备用型号; 备用答全就用备用的, 没答全仍用主用答出的那些.
+        有题没打分时同一批原样问备用型号; 备用答全就用备用的, 没答全时主用答过的题用主用的, 其余用备用答出的.
+        每条 ruling 的 ``model`` 是实际答这一题的型号.
         """
         if not questions:
             return {}
@@ -548,7 +556,7 @@ class _BaseAdjudicator:
                 return _unusable(text)
             return None if len(parsed) == len(questions) else FailureCause.INCOMPLETE
 
-        text, _ = await self._ask_kept(
+        asked = await self._ask_kept(
             number,
             UNMASK_SYSTEM_PROMPT,
             build_unmask_prompt(number, title, questions),
@@ -556,9 +564,14 @@ class _BaseAdjudicator:
             fields=["unmask"],
             kind="unmask",
             check=check,  # (fork) 有题没答全的答复不留存, 下次重问
-            usable_primary=lambda t: bool(parse_unmask_rulings(t, questions)),
         )
-        return parse_unmask_rulings(text, questions)
+        answered = _unmask_by(asked.text, questions, asked.model)
+        if asked.failure is None or asked.primary is None:
+            return answered
+        first = _unmask_by(asked.primary[0], questions, asked.primary[1])
+        if first is None:
+            return answered
+        return {**(answered or {}), **first}
 
     async def suggest_reviews(
         self, kind: ReviewSuggestionKind, questions: Sequence[SuggestQuestion]
@@ -570,7 +583,7 @@ class _BaseAdjudicator:
         def check(text: str) -> FailureCause | None:
             return None if parse_review_rulings(text, kind, questions) is not None else _unusable(text)
 
-        text, _ = await self._ask_kept(
+        asked = await self._ask_kept(
             f"review:{kind}",
             review_system_prompt(kind),
             build_review_prompt(kind, questions),
@@ -579,7 +592,20 @@ class _BaseAdjudicator:
             kind="review_suggest",
             check=check,
         )
-        return parse_review_rulings(text, kind, questions)
+        return parse_review_rulings(asked.text, kind, questions)
+
+
+def _answered_by(attempt: Attempt, signature: CallSignature | None) -> str:
+    """(fork) 实际作答的型号; 读不到时记请求时的型号名."""
+    return attempt.model or (signature.model.partition("/")[2] if signature is not None else "")
+
+
+def _unmask_by(text: str | None, questions: Sequence[UnmaskQuestion], model: str) -> dict[int, UnmaskRuling] | None:
+    """解析打码答复, 各条记上作答的型号."""
+    rulings = parse_unmask_rulings(text, questions)
+    if rulings is None:
+        return None
+    return {i: ruling.model_copy(update={"model": model}) for i, ruling in rulings.items()}
 
 
 def _unusable(text: str) -> FailureCause:

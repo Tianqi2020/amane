@@ -5,7 +5,7 @@
 (12-20 用户定: 模型不存在等条件满足后自动重试, 与简介自动重译 ``scheduler/auto_retranslate.py`` 同一思路).
 
 - 只看待审 (``pending``) 行: 人判过的 (已合并 / 已驳回 / 已撤销) 不碰, 重判由完整的查重任务做 (它本来就只追加 / 替换待审, 不覆盖人判过的);
-- 条件: 大模型已启用且配好 (没配就还是进待审等人), 同一分类没有排队 / 运行中的查重; 翻译后端的闸 (连不上 / 模型不在列表) 合着时也等 (同一台服务);
+- 条件: 大模型已启用且配好 (没配就还是进待审等人), 同一分类没有排队 / 运行中的查重; 翻译后端的闸 (连不上 / 模型不在列表) 只在查重的模型和翻译是同一个服务时才跟着等;
 - 退避: 同一分类第 n 次重试后至少等 ``BACKOFF_BASE_SECONDS * 2**(n-1)`` 秒, 最多 ``MAX_ATTEMPTS`` 次 (次数与时间存盘, 重启不清零; 这一类没有模型失败的待审行了才清零), 之后留给人工.
 """
 
@@ -14,18 +14,20 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Callable
+from urllib.parse import urlsplit
 
 import structlog
 
 from .. import failures  # (fork)
-from ..config import HotSettings
+from ..config import HotSettings, NfoLlmProvider
 from ..config.manager import LlmTask
-from ..db.models import FacetDedupStatus, FacetKind, TaskStatus, TaskType
+from ..db.models import FacetKind, TaskStatus, TaskType
 from ..db.repository import Repository
 from ..handlers.facet_dedup import MODEL_FAILED_REASON
 from ..handlers.models import FacetDedupKind, FacetDedupPayload
-from ..llm.availability import translation_gate
-from ..llm.router import usable
+from ..llm.availability import Pause, translation_gate
+from ..llm.local_service import local_endpoint  # (fork)
+from ..llm.router import task_settings, usable
 from .retry_counts import RetryCounts, RetryState
 
 logger = structlog.get_logger()
@@ -42,7 +44,14 @@ KINDS: tuple[FacetDedupKind, ...] = (
     FacetKind.TAG,
     FacetKind.DIRECTOR,
 )
-_PAGE = 500
+
+
+def _same_server(a: str, b: str) -> bool:  # (fork)
+    """两个接口地址是不是同一个服务: 本机地址只看端口, 别的看主机与端口."""
+    local_a, local_b = local_endpoint(a), local_endpoint(b)
+    if local_a is not None or local_b is not None:
+        return local_a is not None and local_b is not None and local_a.port == local_b.port
+    return urlsplit(a.strip()).netloc.lower() == urlsplit(b.strip()).netloc.lower()
 
 
 class AutoDedupRetry:
@@ -62,13 +71,22 @@ class AutoDedupRetry:
     def model_configured(self) -> bool:
         return usable(self._get_hot().nfo_import, LlmTask.FACET_DEDUP)
 
+    def waits_for_translation_backend(self) -> bool:  # (fork)
+        """翻译后端在等条件, 且查重用的模型就是那个服务上的."""
+        reason = translation_gate().reason
+        if reason is None:
+            return False
+        hot = self._get_hot()
+        nfo = hot.nfo_import
+        dedup = task_settings(nfo, LlmTask.FACET_DEDUP)  # 查重可以单独选方式与型号
+        if dedup.provider is NfoLlmProvider.CLAUDE_CLI or not _same_server(nfo.base_url, hot.llm.base_url):
+            return False
+        return reason is Pause.SERVICE_DOWN or dedup.model == hot.llm.model  # 缺的是翻译的那个模型
+
     async def _failed_kinds(self) -> list[FacetDedupKind]:
         out: list[FacetDedupKind] = []
         for kind in KINDS:
-            rows, _ = await self._repo.list_facet_dedup_reviews(
-                statuses=[FacetDedupStatus.PENDING], kind=kind, limit=_PAGE
-            )
-            if any(MODEL_FAILED_REASON in (row.reason or "") for row in rows):
+            if await self._repo.has_pending_facet_dedup_review(kind, MODEL_FAILED_REASON):  # (fork) 查全部待审
                 out.append(kind)
             else:
                 self._counts.clear(f"dedup:{kind}")  # 这一类没有失败的了: 下次再失败重新计数
@@ -76,7 +94,7 @@ class AutoDedupRetry:
 
     async def tick(self) -> int:
         """排一轮重判, 返回排了几个任务."""
-        if not self.model_configured() or translation_gate().reason is not None:
+        if not self.model_configured() or self.waits_for_translation_backend():
             return 0
         queued = 0
         for kind in await self._failed_kinds():

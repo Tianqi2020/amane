@@ -136,7 +136,9 @@ def _keep_scores(records: Sequence[FieldUnmask], prior: Sequence[FieldUnmask]) -
         for i, span in enumerate(record.spans):
             old = scored.get((record.field, record.original, span.start, span.masked, tuple(span.options)))
             if old is not None and not span.scores and span.status is UnmaskStatus.REVIEW:
-                choose[i] = span.model_copy(update={"scores": dict(old.scores), "model_reason": old.model_reason})
+                choose[i] = span.model_copy(
+                    update={"scores": dict(old.scores), "model_reason": old.model_reason, "model": old.model}
+                )
         out.append(_decide(record, choose))
     return out
 
