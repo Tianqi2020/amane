@@ -25,7 +25,7 @@ from ...aggregate.actor_site_ids import credit_parts, person_credits
 from ...aggregate.actor_split import SplitFilm, SplitPage, SplitPlan, page_mark, plan_split
 from ...aggregate.stale import current_sources
 from ...enums import ActorField
-from ...lineage.guard import lineage_entry, note_changes
+from ...lineage.guard import annotate_cast_films, lineage_entry, note_changes
 from ..actor_film_index import actor_film_index
 from ..actor_lookup import CREATED_ACTORS_KEY, resolve_actor_by_name
 from ..actor_person import locked_fields_of
@@ -567,34 +567,46 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
             )
             session.add(review)
             await session.flush()
-            session.add(
-                ActorCorrection(
-                    batch_id=batch_id or new_split_batch(actor_id),
-                    actor_id=actor_id,
-                    kind=SPLIT_KIND,
-                    target=new.name,
-                    old_value={
-                        "actor": saved,
-                        "aliases": saved_aliases,
-                        "films": films,
-                        "ids": moved_ids,
-                        "removed_ids": removed_ids,
-                    },
-                    new_value={"actor_id": new.id, "person_id": plan.move_id},
-                    reason=plan.reason,
-                    evidence={
-                        **plan.evidence,
-                        "review_id": review.id,
-                        "sites": sorted(gone),  # 撤销时按这些站放回
-                        "mixed_pages": [
-                            page_mark(s, v)
-                            for s, v in (saved["raw"] or {}).items()
-                            if s in plan.drop_sites and isinstance(v, dict)
-                        ],
-                    },
-                    applied_by=applied_by,
-                )
+            correction = ActorCorrection(
+                batch_id=batch_id or new_split_batch(actor_id),
+                actor_id=actor_id,
+                kind=SPLIT_KIND,
+                target=new.name,
+                old_value={
+                    "actor": saved,
+                    "aliases": saved_aliases,
+                    "films": films,
+                    "ids": moved_ids,
+                    "removed_ids": removed_ids,
+                },
+                new_value={"actor_id": new.id, "person_id": plan.move_id},
+                reason=plan.reason,
+                evidence={
+                    **plan.evidence,
+                    "review_id": review.id,
+                    "sites": sorted(gone),  # 撤销时按这些站放回
+                    "mixed_pages": [
+                        page_mark(s, v)
+                        for s, v in (saved["raw"] or {}).items()
+                        if s in plan.drop_sites and isinstance(v, dict)
+                    ],
+                },
+                applied_by=applied_by,
             )
+            session.add(correction)
+            await session.flush()
+            note = {  # (fork, Q336)
+                "renames": dict.fromkeys(old_names - {new.name}, new.name),
+                "refs": {
+                    "actor_id": actor_id,
+                    "new_actor_id": new.id,
+                    "old_name": actor.name,
+                    "new_name": new.name,
+                    "split_plan": {"keep_id": plan.keep_id, "move_id": plan.move_id},
+                    "actor_correction_id": correction.id,
+                },
+            }
+            await annotate_cast_films(session, {int(item["id"]): note for item in films})
             await session.commit()
             return new.id
 
@@ -738,6 +750,17 @@ async def revert_split_in_session(
         },
     }
     links = (await session.exec(select(MetadataActor).where(col(MetadataActor.actor_id) == new.id))).all()
+    note = {  # (fork, Q336)
+        "renames": {new.name: actor.name},
+        "refs": {
+            "actor_id": actor.id,
+            "new_actor_id": new.id,
+            "old_name": new.name,
+            "new_name": actor.name,
+            "actor_correction_id": row.id,
+        },
+    }
+    await annotate_cast_films(session, {int(link.metadata_id): note for link in links})
     for link in links:
         metadata_id = int(link.metadata_id)
         film = await session.get(Metadata, metadata_id)

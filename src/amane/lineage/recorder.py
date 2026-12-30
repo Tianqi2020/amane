@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Collection, Mapping, Sequence
+from json import loads
 from typing import TYPE_CHECKING, Any
 
 import structlog
@@ -27,6 +28,7 @@ from ..db import raw_archive
 from ..enums import MetadataField
 from ..utils.text import decode_entities, normalize_long_text, strip_promo_boilerplate
 from . import fields as lineage_fields
+from .cast_changes import CastMember
 from .first_layer import FirstLayer, snapshot_stills
 from .product import product_key_of_snapshot
 from .rows import expand, value_row
@@ -167,6 +169,8 @@ def build_values(
     inherit: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
     translated: Mapping[tuple[str, str], str] | None = None,
     first_layer: FirstLayer | None = None,
+    cast_supporters: Mapping[str, Sequence[str]] | None = None,
+    cast_before: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
     """库里当前每个值的来源行 (列表字段逐项一行).
 
@@ -177,7 +181,10 @@ def build_values(
     ``translated`` ((字段, 值) -> ``translated:<模型>:<提示词前 12 位>``): 值正是这次某条译文的输出时, 步骤里的 ``processed`` 换成它.
 
     ``inherit`` (字段 -> 上一条判定里该字段的取值行) 给按部分重刮用: 范围外的字段这次没动, 值没变的行沿用上一条判定记的来源、
-    快照哈希、步骤与原始网址 (``resource_url``), 不按这次聚合的结果重新认定."""
+    快照哈希、步骤与原始网址 (``resource_url``), 不按这次聚合的结果重新认定.
+
+    (fork, Q336) ``cast_supporters`` (演员写法 -> 列了她的来源键): 新写的演员行 ``derived_from`` 写全部支持站 (``value_hash`` 不变);
+    ``cast_before``: 改前名单, 与现在不同时记在演员行第一行的 ``before_value`` (同 ``flush_scope``)."""
     item_sources = item_sources or {}
     first_layer = first_layer or FirstLayer()
     inherit = inherit or {}
@@ -314,6 +321,8 @@ def build_values(
             lookup = snap_key or row_source
             snap = snapshots.get(lookup) if lookup else None
             original = (item_origins.get(item) or known_url) if isinstance(item, str) else None
+            if name == "actors" and cast_supporters and isinstance(item, str) and cast_supporters.get(item):
+                supporters = list(cast_supporters[item])  # (fork, Q336)
             rows.append(
                 value_row(
                     name,
@@ -330,6 +339,10 @@ def build_values(
                     **({"resource_url": original, "raw_value_hash": value_hash(original)} if original else {}),
                 )
             )
+    if cast_before is not None and list(cast_before) != list(getattr(meta, "actors", None) or []):  # (fork, Q336)
+        for row in rows:
+            if row["field"] == "actors" and row["item_index"] == 0:
+                row["before_value"] = dumps(list(cast_before))
     # 综合评分是派生值: 记它由哪些行算出.
     for row in rows:
         if row["field"] == "rating":
@@ -414,6 +427,22 @@ def build_verdicts(
         for site in sorted(set(skips) - present)
     )
     return out
+
+
+def _cast_supporters(result: Any) -> dict[str, tuple[str, ...]]:
+    """(fork, Q336) 名单里每个写法的全部支持站: ``AggregateResult.cast_evidence``; 结果对象没有它时为空 (照原来的写法记)."""
+    evidence = getattr(result, "cast_evidence", None) or {}
+    return {str(name): tuple(item.supporters) for name, item in evidence.items() if item.supporters}
+
+
+async def _cast_before(store: LineageStore, meta: Any, cast: CastWrite | None) -> list[str] | None:
+    """(fork, Q336) 改前名单: 调用方给的, 否则这部片现行的演员取值行; 都没有返回 None."""
+    if cast is not None and cast.before is not None:
+        return [member.name if isinstance(member, CastMember) else str(member) for member in cast.before]
+    rows = await store.rows(VALUES, {"number": meta.number, "variant": meta.variant or "", "field": "actors"})
+    if not rows:
+        return None
+    return [loads(row["value"]) for row in sorted(rows, key=lambda r: (r["item_index"], r["id"]))]
 
 
 def _skips_of(result: Any) -> dict[str, str]:
@@ -606,6 +635,8 @@ async def record_scrape(
         inherit=inherit,
         translated=translation_marks(translations),
         first_layer=first_layer,
+        cast_supporters=_cast_supporters(result),  # (fork, Q336)
+        cast_before=await _cast_before(store, meta, cast),
     )
     # (fork) 这次没有新译文、但落库简介就是现行译文记录 (清理过的) 时: 记录保留或写接替记录, 不因没有译文事件而断掉.
     translation_rows = build_translation_rows(translations, meta, field_sources, snapshots, task_id=task_id)

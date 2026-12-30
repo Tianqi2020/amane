@@ -35,7 +35,7 @@ from ...aggregate.merge_evidence import (
     written_names,
 )
 from ...enums import ActorField
-from ...lineage.guard import lineage_entry, note_changes
+from ...lineage.guard import annotate_cast_films, lineage_entry, note_changes
 from ...utils.name_key import match_key
 from ..actor_person import locked_fields_of
 from ..actor_recheck import note_partner_recheck
@@ -144,6 +144,20 @@ async def _move_film(
     film.actors = after
     session.add(film)
     await note_changes(session, {film.id: None}, {film.id: {"actors": after}}, {film.id: {"actors": before}})
+    await annotate_cast_films(  # (fork, Q336)
+        session,
+        {
+            film.id: {
+                "renames": {n: target.name for n in before if n in old_names},
+                "refs": {
+                    "actor_id": source.id,
+                    "new_actor_id": target.id,
+                    "old_name": source.name,
+                    "new_name": target.name,
+                },
+            }
+        },
+    )
     return position, there
 
 
@@ -462,6 +476,22 @@ async def revert_relink_in_session(session: AsyncSession, row: ActorCorrection, 
     film.actors = after
     session.add(film)
     await note_changes(session, {film.id: None}, {film.id: {"actors": after}}, {film.id: {"actors": before}})
+    await annotate_cast_films(  # (fork, Q336) 改挂回去: 原因是改连接, 不是拆分
+        session,
+        {
+            film.id: {
+                "reason": "relink",
+                "renames": {owner.name: actor.name},
+                "refs": {
+                    "actor_id": owner.id,
+                    "new_actor_id": actor.id,
+                    "old_name": owner.name,
+                    "new_name": actor.name,
+                    "actor_correction_id": row.id,
+                },
+            }
+        },
+    )
     note_partner_recheck(session, [owner.id])
     return None
 
@@ -726,6 +756,8 @@ class ActorUnmergeRepoMixin(FacetDedupReviewsRepoMixin):
                 seat = await _move_film(session, film, actor, owner, {actor.name})
                 if seat is None:
                     continue
+                assert film.id is not None
+                await annotate_cast_films(session, {film.id: {"reason": "relink"}})  # (fork, Q336)
                 note_partner_recheck(session, [owner.id])
                 assert film.id is not None and owner.id is not None
                 after = list(film.actors or [])

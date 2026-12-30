@@ -15,7 +15,7 @@ from starlette.responses import JSONResponse
 
 from ..db.operation_log_models import OperationLog  # (fork)
 from ..db.task_group_context import as_user_request  # (fork)
-from ..operator_context import as_operator, classify  # (fork)
+from ..operator_context import approval_text, as_operator, classify, declared_name  # (fork)
 from ..secret_scrub import is_secret_key
 from .client_access import remote_client_host  # (fork)
 from .human_only import READ_ONLY_TOOLS  # (fork)
@@ -133,7 +133,10 @@ class UserRequestMiddleware:
         if scope["type"] != "http" or scope["method"] in ("GET", "HEAD", "OPTIONS"):
             await self.app(scope, receive, send)
             return
-        with as_user_request(), as_operator(classify(Headers(raw=list(scope.get("headers", ()))))):
+        headers = Headers(raw=list(scope.get("headers", ())))
+        # (fork, Q336) 同意原话只在同时报了名字时记 (同 ``api/human_only.py``)
+        approval = approval_text(headers) if declared_name(headers) is not None else None
+        with as_user_request(), as_operator(classify(headers), approval):
             await self.app(scope, receive, send)
 
 

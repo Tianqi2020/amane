@@ -14,7 +14,7 @@ import contextlib
 import contextvars
 import functools
 from collections import Counter
-from collections.abc import AsyncGenerator, Callable, Coroutine, Generator
+from collections.abc import AsyncGenerator, Callable, Coroutine, Generator, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
 
@@ -57,6 +57,8 @@ class Scope:
     overrides: dict[tuple[str, str], dict[str, dict[str, Any]]] = field(default_factory=dict)
     #: (fork, Q336) (number, variant) -> 演员表改动的补充 (``runtime.annotate_cast``); ``("*", "")`` 对范围里所有片. ``flush_scope`` 算前后差时用.
     cast_notes: dict[tuple[str, str], CastNote] = field(default_factory=dict)
+    #: (fork, Q336) (number, variant) -> 影片 id: 演员表改动记录按它取代与查询; 还没做过身份判定的片第二层里查不到 id.
+    film_ids: dict[tuple[str, str], int] = field(default_factory=dict)
 
 
 _scope: contextvars.ContextVar[Scope | None] = contextvars.ContextVar("lineage_scope", default=None)
@@ -192,6 +194,7 @@ def _on_flush_row(_mapper: Any, _connection: Any, target: Any) -> None:
         _violation(f"orm:{','.join(sorted(changed))}")
         return
     key = (target.number, target.variant or "")
+    sc.film_ids[key] = target.id
     sc.changes.setdefault(key, {}).update(changed)
     sc.before.setdefault(key, {}).update(
         {k: v for k, v in _before_values(target, changed).items() if k not in sc.before.get(key, {})}
@@ -206,6 +209,13 @@ def _on_insert_row(_mapper: Any, _connection: Any, target: Any) -> None:
     values = {name: getattr(target, name) for name in _WATCHED if getattr(target, name, None) not in (None, "", [], {})}
     if values:
         sc.changes.setdefault((target.number, target.variant or ""), {}).update(values)
+
+
+def _on_inserted_row(_mapper: Any, _connection: Any, target: Any) -> None:
+    """(fork, Q336) 新建条目的 id 插入后才有."""
+    sc = _scope.get()
+    if sc is not None:
+        sc.film_ids[(target.number, target.variant or "")] = target.id
 
 
 def _on_orm_execute(state: ORMExecuteState) -> None:
@@ -242,6 +252,7 @@ def install() -> None:
 
     event.listen(Metadata, "before_insert", _on_insert_row)
     event.listen(Metadata, "before_update", _on_flush_row)
+    event.listen(Metadata, "after_insert", _on_inserted_row)  # (fork, Q336)
     event.listen(Session, "do_orm_execute", _on_orm_execute)
     _installed = True
 
@@ -262,10 +273,39 @@ async def note_changes(session: Any, ids: Any, values: Any, before: Any = None) 
         changed = values.get(metadata_id)
         if changed:
             key = (number, variant or "")
+            sc.film_ids[key] = metadata_id
             sc.changes.setdefault(key, {}).update(changed)
             sc.noted.update(changed)
             if before and before.get(metadata_id):
                 sc.before.setdefault(key, {}).update({k: v for k, v in before[metadata_id].items() if k in changed})
+
+
+def paired_renames(before: Any, after: Any) -> dict[str, str]:
+    """(fork, Q336) 长度相同的两份名单里逐位换掉的写法 (旧 → 新); 长度不同时配不准, 返回空."""
+    old, new = list(before or []), list(after or [])
+    if len(old) != len(new):
+        return {}
+    return {b: a for b, a in zip(old, new, strict=True) if b != a and b not in new and a not in old}
+
+
+async def annotate_cast_films(session: Any, notes: Mapping[int, Mapping[str, Any]]) -> None:
+    """(fork, Q336) 仓库函数按影片 id 给演员表改动补原因与引用 (``{metadata_id: annotate_cast 的关键字参数}``); 不在范围内什么也不做.
+    仓库层只认得本模块 (``lineage.runtime`` 会绕回仓库层), 所以在这里查番号再转给 ``runtime.annotate_cast``."""
+    from sqlmodel import col, select
+
+    from amane.db.models import Metadata
+
+    from . import runtime
+
+    if _scope.get() is None or not notes:
+        return
+    ids = sorted(notes)
+    for start in range(0, len(ids), 500):
+        rows = await session.exec(
+            select(Metadata.id, Metadata.number, Metadata.variant).where(col(Metadata.id).in_(ids[start : start + 500]))
+        )
+        for metadata_id, number, variant in rows.all():
+            runtime.annotate_cast(number, variant or "", **notes[metadata_id])
 
 
 async def note_scalar_rewrite(session: Any, column: str, names: Any, new_value: Any, skip_ids: Any = ()) -> None:
