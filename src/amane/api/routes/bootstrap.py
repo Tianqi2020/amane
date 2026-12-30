@@ -11,6 +11,7 @@ from fastapi.responses import PlainTextResponse
 
 router = APIRouter(tags=["agent-guide"])
 
+# (fork, Q350) 阶段一第 2 步不指向上游的下载地址: 本版本改过代码, 上游程序会绕过合并审查. 同步上游时保留.
 AGENT_GUIDE = """# 接入 Amane
 
 你在帮用户用命令行管理一个 Amane 实例 (影片元数据管理服务).
@@ -24,10 +25,9 @@ CLI 可管理多个实例, 每个实例是一份 profile, 存在 CLI 配置文�
 
 1. 运行 `amane --version`, 已安装则跳到第 4 步.
 
-2. 按本机系统与架构从 GitHub Releases 取 amane-{os}-{arch} 并校验 SHA256SUMS:
-   https://github.com/sqzw-x/amane/releases/latest/download/amane-{os}-{arch}
-   只有 linux/darwin 的 amd64 与 arm64, 以及 Windows amd64 (加 .exe), 其余组合没有产物.
-   用 curl/wget 下载, 不要用浏览器: macOS 下浏览器会加隔离属性, 导致无法运行.
+2. 这是改过的版本, 请合并上游后自己打包: 不要从上游 sqzw-x/amane 下载 CLI, 那个程序不含本版本的改动.
+   向用户说明, 请用户提供自己打包的程序 (在本版本的源码根目录运行 `just cli-build`, 产物在 cli/dist/,
+   Windows 为 amane.exe); 拿不到就停下来等用户.
    chmod +x (Windows 无需), 放到第 3 步确定的位置.
 
 3. 就安装位置征求同意, 建议 PATH 内的路径, 例如 ~/.local/bin/amane

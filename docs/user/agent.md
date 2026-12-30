@@ -142,7 +142,7 @@ amane doctor --profile <名字>                      # 自检: 实例可达性�
 amane skill install                                 # 生成 skill 文件, 不连接实例
 ```
 
-CLI 的其它命令: `catalog` (工具索引)、`call` (调用工具)、`wait` (等待任务结束)、`schema` (库结构摘要)、`api` (只读 GET 请求)、`config list` / `config delete` (管理 profile)、`upgrade` (自我更新). 完整用法见 `amane --help`.
+CLI 的其它命令: `catalog` (工具索引)、`call` (调用工具)、`wait` (等待任务结束)、`schema` (库结构摘要)、`api` (只读 GET 请求)、`config list` / `config delete` (管理 profile)、`upgrade` (本版本已关闭, 只提示合并上游后自己打包). 完整用法见 `amane --help`.
 
 ### Token 配置 {#cli-token}
 
