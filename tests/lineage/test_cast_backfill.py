@@ -22,6 +22,7 @@ from amane.enums import TaskType
 from amane.handlers import LineageBackfillPayload
 from amane.lineage import cast_backfill as backfill
 from amane.lineage import cast_changes as cc
+from amane.lineage.cast_backfill_worker import Hooks
 from amane.lineage.store import LineageStore
 
 
@@ -45,7 +46,7 @@ def _snapshot(snapshot_id: int, site: str, names: Sequence[str] = (), films: Seq
 
 class FakeReader:
     def __init__(self) -> None:
-        self.backups = [SimpleNamespace(name="amane.db.one.bak")]
+        self.backups: list[Any] = [SimpleNamespace(name="amane.db.one.bak")]
         self.skipped: list[Any] = []
         self.tasks: dict[int, Any] = {}
         self.movies: dict[str, list[Any]] = {}
@@ -92,8 +93,8 @@ def _annotate(changes: Sequence[cc.CastChange], signals: CastSignals) -> list[cc
     return out
 
 
-def _hooks() -> backfill.Hooks:
-    return backfill.Hooks(
+def _hooks() -> Hooks:
+    return Hooks(
         annotate=_annotate,
         resolve_trigger=lambda task_id, **_: cc.CastTrigger(kind=cc.TriggerKind.SCRAPE, task_id=task_id),
         origin_trigger=lambda origin, **kw: cc.CastTrigger(kind=cc.TriggerKind.MANUAL, refs={"origin": origin}),
@@ -238,10 +239,7 @@ async def test_costar_history_and_old_record_summary(lineage: LineageStore, repo
 
 
 @pytest.mark.asyncio
-async def test_startup_queues_once_only_when_needed(
-    lineage: LineageStore, repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(backfill, "reader_available", lambda: True)
+async def test_startup_queues_once_only_when_needed(lineage: LineageStore, repo: Repository, tmp_path: Path) -> None:
     path = tmp_path / "lineage.db"
     await lineage.connection()
     await backfill.queue_cast_backfill(repo, path)  # 还没有演员行
@@ -254,3 +252,32 @@ async def test_startup_queues_once_only_when_needed(
     assert LineageBackfillPayload.model_validate(tasks[0].payload).steps == ["cast"]
     await backfill.CastBackfill(tmp_path, reader_factory=lambda _: FakeReader(), hooks=_hooks()).run(path)
     assert not await backfill.backfill_needed(path)
+
+
+@pytest.mark.asyncio
+async def test_with_the_real_reader_the_task_result_comes_from_a_backup(
+    lineage: LineageStore, repo: Repository, tmp_path: Path
+) -> None:
+    meta = await repo.upsert_metadata("EEE-005", actors=["甲子", "乙子"])
+    assert meta.id is not None
+    task = await repo.create_task(TaskType.SCRAPE, {})
+    assert task.id is not None
+    with closing(sqlite3.connect(tmp_path / "amane.db")) as conn:
+        result = {"costars": [{"name": "乙子", "status": "adopted", "reason": "profile_backed"}]}
+        conn.execute("UPDATE tasks SET result = ? WHERE id = ?", (json.dumps(result, ensure_ascii=False), task.id))
+        conn.commit()
+        backup = tmp_path / "amane.db.pre-clean-21000101T0000Z.bak"
+        with closing(sqlite3.connect(backup)) as copy:
+            conn.backup(copy)
+            copy.execute("PRAGMA journal_mode=DELETE")
+        conn.execute("DELETE FROM tasks")
+        conn.commit()
+    await _scrape(lineage, meta.id, "EEE-005", 0, ["甲子"])
+    await _scrape(lineage, meta.id, "EEE-005", task.id, ["甲子", "乙子"])
+
+    summary = await backfill.CastBackfill(tmp_path, hooks=_hooks()).run(tmp_path / "lineage.db")
+
+    (row,) = await _rows(lineage, meta.id)
+    assert row.person == "乙子" and row.certainty is cc.Certainty.RECORDED
+    assert f"task_result:{task.id}@{backup.name}" in row.evidence_from
+    assert summary.backups_read == [backup.name]
