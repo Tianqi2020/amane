@@ -161,6 +161,7 @@ from .runtime import (
     build_handlers,
     build_network_stack,
     build_r18_db,
+    data_pack_rehold,
     make_cookie_persister,
     unavailable_sites_of,
 )
@@ -611,6 +612,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         forum=forum_hub,
         recompute_worker=worker_main,  # (fork) 离线重算的多进程分片
         cloud115_repack=cloud115_repack,  # (fork)
+        rehold_data_pack=data_pack_rehold(config),  # (fork)
     )
 
     # 上次若被强杀 (开发版重启脚本), 会留下永远 RUNNING 的行; 须在 worker 认领前清扫.

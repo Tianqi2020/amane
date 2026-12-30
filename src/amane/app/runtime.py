@@ -934,7 +934,7 @@ class AppRuntime:
                 forum=self.forum,
                 recompute_worker=self.recompute_worker,  # (fork)
                 cloud115_repack=self.cloud115_repack,  # (fork)
-                rehold_data_pack=lambda: _hold_task_type(self.config, TaskType.DISCARD_DATA_PACK),  # (fork)
+                rehold_data_pack=data_pack_rehold(self.config),  # (fork)
             ),
             concurrency=hot.worker.concurrency,
             external_active=self._retiring_active_count,
@@ -1280,6 +1280,11 @@ def _hold_task_type(config: ConfigManager, task_type: TaskType) -> None:
     held = list(config.hot.worker.held_types)
     if task_type not in held:
         config.update({"worker": {"held_types": [str(t) for t in [*held, task_type]]}})
+
+
+def data_pack_rehold(config: ConfigManager) -> Callable[[], None]:
+    """(fork) ``build_handlers`` 的 ``rehold_data_pack``: 启动与热重建都用它, 补写 .data 放行一次只管一个任务."""
+    return partial(_hold_task_type, config, TaskType.DISCARD_DATA_PACK)
 
 
 def build_handlers(
