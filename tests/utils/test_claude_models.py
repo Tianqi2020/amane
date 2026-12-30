@@ -2,7 +2,15 @@
 
 import pytest
 
-from amane.utils.claude_models import latest_line, model_line
+from amane.utils.claude_models import (
+    CLAUDE_LINES,
+    KNOWN_VERSIONS,
+    latest_line,
+    model_line,
+    previous_line,
+    previous_version,
+    version_of,
+)
 
 
 @pytest.mark.parametrize(
@@ -45,3 +53,45 @@ def test_latest_line(name: str, expected: str | None) -> None:
 )
 def test_model_line(name: str, expected: str) -> None:
     assert model_line(name) == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("claude-opus-previous", "opus"),
+        (" Claude-Sonnet-Previous ", "sonnet"),
+        ("claude-opus-latest", None),
+        ("claude-opus-5-5", None),
+        ("", None),
+    ],
+)
+def test_previous_line(name: str, expected: str | None) -> None:
+    assert previous_line(name) == expected
+
+
+@pytest.mark.parametrize(
+    ("current", "ids", "expected"),
+    [
+        ("claude-opus-5-6", KNOWN_VERSIONS["opus"], "claude-opus-5-5"),
+        ("claude-opus-5-5", KNOWN_VERSIONS["opus"], "claude-opus-5"),
+        ("claude-opus-5", KNOWN_VERSIONS["opus"], "claude-opus-4-8"),
+        ("claude-opus-5-7", KNOWN_VERSIONS["opus"], "claude-opus-5-6"),
+        ("claude-opus-4-8", KNOWN_VERSIONS["opus"], None),
+        ("claude-haiku-5-5", KNOWN_VERSIONS["haiku"], None),
+        (
+            "claude-opus-5-6",
+            ["claude-opus-5-5-20260101", "claude-opus-5-5", "claude-opus-5-5-fast", "claude-sonnet-5-5"],
+            "claude-opus-5-5",
+        ),
+        ("claude-opus-5-6-20260301", ["claude-opus-5-6", "claude-opus-5-5-20260101"], "claude-opus-5-5-20260101"),
+        ("claude-opus-latest", KNOWN_VERSIONS["opus"], None),
+        ("sakura", KNOWN_VERSIONS["opus"], None),
+    ],
+)
+def test_previous_version(current: str, ids: list[str], expected: str | None) -> None:
+    assert previous_version(current, ids) == expected
+
+
+def test_known_versions_cover_every_line() -> None:
+    assert set(KNOWN_VERSIONS) == set(CLAUDE_LINES)
+    assert all(version_of(name) is not None for names in KNOWN_VERSIONS.values() for name in names)

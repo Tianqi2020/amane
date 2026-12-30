@@ -12,8 +12,15 @@ from pydantic_ai.models.anthropic import AnthropicModel
 from amane.enums import ApiType
 from amane.llm import build_model
 from amane.llm.claude_cli import ClaudeCliClient
-from amane.llm.latest_model import KNOWN_LATEST, LatestClaudeModel, newest_of
-from amane.utils.claude_models import CLAUDE_LINES
+from amane.llm.latest_model import (
+    KNOWN_LATEST,
+    LatestClaudeModel,
+    ModelCatalog,
+    NoPreviousModelError,
+    PreviousClaudeModel,
+    newest_of,
+)
+from amane.utils.claude_models import CLAUDE_LINES, KNOWN_VERSIONS
 
 _ENDPOINT = "https://api.example"
 
@@ -133,3 +140,66 @@ def test_only_anthropic_endpoints_get_the_resolver() -> None:
 def test_cli_gets_its_own_alias(model: str, expected: str | None) -> None:
     args = ClaudeCliClient(model=model)._args("claude", "sys")
     assert (args[args.index("--model") + 1] if "--model" in args else None) == expected
+
+
+@pytest.mark.parametrize("line", CLAUDE_LINES)
+def test_known_latest_is_the_newest_known_version(line: str) -> None:
+    assert newest_of(line, KNOWN_VERSIONS[line]) == KNOWN_LATEST[line]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("listing", "of", "expected"),
+    [
+        (lambda: _listing("claude-opus-5-6", "claude-opus-6-1", "claude-opus-5-5"), None, "claude-opus-5-6"),
+        (
+            lambda: _listing("claude-opus-5-6", "claude-opus-5-5-20260101", "claude-opus-5-5-fast"),
+            None,
+            "claude-opus-5-5-20260101",
+        ),
+        (lambda: _listing("claude-opus-5-6", "claude-opus-5"), "claude-opus-5-6", "claude-opus-5"),
+        (lambda: httpx2.Response(404, json={}), None, "claude-opus-5-5"),
+        (lambda: _listing("other-model"), "claude-opus-5-5", "claude-opus-5"),
+    ],
+    ids=["列表里的上一版", "带日期的, 不算 fast", "比指定型号旧", "查不到列表用已知版本", "列表里没有这一档"],
+)
+async def test_previous_model(listing: Callable[[], httpx2.Response], of: str | None, expected: str) -> None:
+    server = _Server(listing)
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(server)) as client:
+        built = build_model(
+            ApiType.ANTHROPIC,
+            base_url=_ENDPOINT,
+            api_key="k",
+            model="claude-opus-previous",
+            http_client=client,
+            previous_of=of,
+        )
+        await model_request(built, [ModelRequest(parts=[UserPromptPart("hi")])], model_settings={"max_tokens": 64})
+    assert server.models == [expected]
+
+
+@pytest.mark.asyncio
+async def test_no_previous_model_sends_nothing() -> None:
+    server = _Server(lambda: _listing("claude-haiku-5-5"))
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(server)) as client:
+        built = build_model(
+            ApiType.ANTHROPIC, base_url=_ENDPOINT, api_key="k", model="claude-haiku-previous", http_client=client
+        )
+        assert isinstance(built, PreviousClaudeModel)
+        assert await built.resolve() is None
+        with pytest.raises(NoPreviousModelError):
+            await model_request(built, [ModelRequest(parts=[UserPromptPart("hi")])])
+    assert server.models == []
+
+
+@pytest.mark.asyncio
+async def test_latest_and_previous_share_one_listing() -> None:
+    server = _Server(lambda: _listing("claude-opus-6", "claude-opus-5-6"))
+    catalog = ModelCatalog()
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(server)) as client:
+        for name in ("claude-opus-latest", "claude-opus-previous"):
+            built = build_model(
+                ApiType.ANTHROPIC, base_url=_ENDPOINT, api_key="k", model=name, http_client=client, catalog=catalog
+            )
+            await model_request(built, [ModelRequest(parts=[UserPromptPart("hi")])], model_settings={"max_tokens": 64})
+    assert (server.models, server.lookups) == (["claude-opus-6", "claude-opus-5-6"], 1)
