@@ -46,6 +46,7 @@ from .errors import (
     classify_block,
 )
 from .recording import skip_body_recording
+from .remote_json import response_json  # (fork) 远程 JSON 不经 orjson
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
@@ -2001,7 +2002,7 @@ class SolverBackend:
             )
         status = int(getattr(resp, "status_code", 200))
         try:
-            data = resp.json()
+            data = response_json(resp)  # (fork)
         except Exception as exc:
             if status >= 400:
                 raise self._status_error(status) from exc

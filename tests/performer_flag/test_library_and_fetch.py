@@ -1,4 +1,5 @@
 import asyncio
+import json
 import time
 from collections.abc import Callable
 from typing import Any
@@ -95,11 +96,8 @@ class FakeResponse:
         self._value = value
 
     @property
-    def content(self) -> bytes:
-        return self._value
-
-    def json(self) -> Any:
-        return self._value
+    def content(self) -> bytes:  # (fork) 页面给原始字节, JSON 给对象
+        return self._value if isinstance(self._value, bytes) else json.dumps(self._value).encode()
 
 
 class FakeClient:
