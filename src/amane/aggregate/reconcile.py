@@ -265,7 +265,7 @@ def reconcile(
         ):
             out.append(compare_field(name, None, None, evidence))
             continue
-        if name in EVIDENCE_FILL_FIELDS and online_value is None and nfo_value is not None and evidence:
+        if name in EVIDENCE_FILL_FIELDS and online_value is None and evidence:  # (fork) 旧 NFO 有没有值不决定补不补
             allowed = (fill_sites or {}).get(str(name), ())
             site = next((key for key in allowed if key in evidence), None)
             found = evidence[site] if site is not None else None
