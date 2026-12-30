@@ -366,7 +366,7 @@ async def test_outside_source_folders_keeps_the_stored_mark(
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_review_handled_during_check_is_not_reported_as_duplicate(
-    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """(fork, Q415) 查重算完、用户先处理: 不整理, 不记「重复」冲突, 整理记录如实写; 审核行保持用户的处理."""
     lib_id, root = await _library(repo, tmp_path)
@@ -387,7 +387,7 @@ async def test_review_handled_during_check_is_not_reported_as_duplicate(
         return [old]
 
     monkeypatch.setattr(duplicate_handlers, "find_duplicates", found_then_user_resolves)
-    result = await _run(repo, ResourceStore(tmp_path / "resources", repo), lib_id, new_id)
+    result = await _run(repo, resource_store, lib_id, new_id)
 
     assert not result.conflicts
     assert new_video.exists()
