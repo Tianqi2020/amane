@@ -15,6 +15,7 @@ from dataclasses import field as dc_field
 from typing import Any
 
 from . import append_only as ao
+from . import cast_changes as cc
 from . import fields as lineage_fields
 from .rows import expand
 from .store import VALUES, VERDICTS, LineageStore, value_hash
@@ -221,6 +222,21 @@ class SelfCheckIssue:
     detail: str = ""
 
 
+async def _latest_cast_lists(conn: Any) -> dict[tuple[str, str], list[str]]:
+    """(fork, Q336) ``(番号, 版本)`` → 名单轨道上发生得最晚那一行的改后名单; 表还没建时为空."""
+    async with conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (cc.CAST_CHANGES,)) as cur:
+        if await cur.fetchone() is None:
+            return {}
+    out: dict[tuple[str, str], list[str]] = {}
+    async with conn.execute(
+        f"SELECT number, variant, after_list FROM {cc.CAST_CHANGES} WHERE track = ? ORDER BY occurred_at, id",
+        (str(cc.Track.CAST),),
+    ) as cur:
+        for number, variant, after_list in await cur.fetchall():
+            out[(str(number), str(variant or ""))] = json.loads(after_list)
+    return out
+
+
 async def selfcheck(
     store: LineageStore,
     current: Iterable[Mapping[str, Any]],
@@ -232,6 +248,8 @@ async def selfcheck(
 
     列出: 没有指针 / 指针不是当前判定 / 某字段有值却没有当前记录 / 记录里的值与库里不一致 / 值来自被排除、定不下、存疑的站;
     给了 ``snapshot_hashes`` (来源库里有的影片快照哈希) 时还列出记的快照在来源库找不到的字段.
+    (fork, Q336) 另有两类演员表改动记录的问题: ``cast_change_missing`` (现行演员表与这部片名单轨道最近一行的 ``after_list`` 对不上,
+    即漏记; 只比有 ``cast_changes`` 行的片, 补记之前的旧片不报) 与 ``unexplained`` (原因对不上任何信号的行数, 一条汇总).
     """
     conn = await store.connection()
     issues: list[SelfCheckIssue] = []
@@ -243,8 +261,17 @@ async def selfcheck(
         (r["judgment_id"], r["site_key"]): r["verdict"] for r in await ao.current_rows(conn, VERDICTS)
     }
 
+    latest = await _latest_cast_lists(conn)  # (fork, Q336)
+    if count := (await cc.count_by_reason(conn)).get(str(cc.Reason.UNEXPLAINED), 0):
+        issues.append(SelfCheckIssue("*", "", "unexplained", "actors", f"{count} 条演员表改动没有对上任何原因"))
+
     for meta in current:
         number, variant = str(meta["number"]), str(meta.get("variant") or "")
+        recorded = latest.get((number, variant))
+        if recorded is not None and "actors" in meta and sorted(recorded) != sorted(meta.get("actors") or []):
+            issues.append(
+                SelfCheckIssue(number, variant, "cast_change_missing", "actors", "演员表与最近一条改动记录对不上")
+            )
         judgment = judgments.get((number, variant))
         pointer = meta.get("lineage_judgment_id")
         if judgment is None or pointer is None:
