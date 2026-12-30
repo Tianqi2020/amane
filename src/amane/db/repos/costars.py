@@ -13,7 +13,7 @@ from ...aggregate.actor_identity import FILL_ONLY
 from ...aggregate.actor_merge import costar_pieces
 from ...aggregate.rescue import ESTABLISHED_MIN_FILMS, CostarReason
 from ...crawlers.actor.film_numbers import expand_listed_numbers  # (fork)
-from ...crawlers.cast_names import notes_more_people, stored_cast_names  # (fork)
+from ...crawlers.cast_names import stored_cast_names  # (fork)
 from ...crawlers.parsing import NumberMatch, fold_number, number_match
 from ...enums import ActorGender, SiteName
 from ...parsing.actor_name import split_actor_aliases
@@ -341,13 +341,12 @@ type FilmPageRow = tuple[
     tuple[str, ...],
     tuple[str, ...],
     tuple[str, ...],
-    bool,
 ]
 """(fork) 依次是 ``cast_ruling.PagePerson`` 的各项: 展示名, 站, 展示名与别名, 早于出道, 谁的页面写她共演 (只有线索行非空), 身份核对过的站,
 她页面上本片条目写的共演者, 本片比她库里别的片晚了多少年 (不到
 ``ERA_GAP_YEARS`` 记 0), 生日, 她页面上有没有发行日与片名都和本片一致的作品; 第 11 项非空 = 另一部同番号片里的人 (哪一条), 页面还没按现行解析重读过的站,
 本片名单上是不是已有她 (只凭资料页补进的), 本片条目写的日期, 她库里其它作品最早与最晚的发售日, 这些作品的片商 (含全部写法), 别名或站点编号
-和她重合的演员, 列本片的那几页自己写的主名与别名, 本片条目是否写明还有别人."""
+和她重合的演员, 列本片的那几页自己写的主名与别名."""
 
 
 def _own_page_names(raw: Mapping[str, Any] | None, sites: Collection[str]) -> tuple[str, ...]:
@@ -860,12 +859,14 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 studios = sorted(
                     {name for _, studio in works if studio for name in (studio, *spellings.get(studio, ()))}
                 )
-                listed_texts = [
-                    [str(n) for n in (((actor.raw or {}).get(site) or {}).get("film_costars") or {}).get(written, [])]
+                costars = [
+                    name
                     for site, written in sorted(entries[actor_id])
                     if site in sites
+                    for name in stored_cast_names(
+                        str(n) for n in (((actor.raw or {}).get(site) or {}).get("film_costars") or {}).get(written, [])
+                    )
                 ]
-                costars = [name for texts in listed_texts for name in stored_cast_names(texts)]
                 gap = _era_gap(release, others)
                 shared = tuple(dict.fromkeys(costars))
                 born = actor.birthday or ""
@@ -895,7 +896,6 @@ class CostarsRepoMixin(RepositoryMixinBase):
                         tuple(studios),
                         await _kin(session, actor, names),
                         _own_page_names(actor.raw, sites),
-                        any(notes_more_people(texts) for texts in listed_texts),  # (fork, Q324)
                     )
                 )
             # (fork) 素人百科页条目写的共演者: 只是线索, 多一个「谁的页面写的」
@@ -931,7 +931,6 @@ class CostarsRepoMixin(RepositoryMixinBase):
                         (),
                         (),
                         (),
-                        False,
                     )
                     for name in stored_cast_names(str(n) for n in mentioned.get(written, []))
                 )
@@ -946,7 +945,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 listed = (((owner.raw or {}).get(site) or {}).get("film_costars") or {}).get(written, [])
                 people += [(name, (name,)) for name in stored_cast_names(str(n) for n in listed)]
                 out.extend(
-                    (name, (), names, False, "", (), (), 0, "", False, where, (), False, (), "", "", (), (), (), False)
+                    (name, (), names, False, "", (), (), 0, "", False, where, (), False, (), "", "", (), (), ())
                     for name, names in people
                 )
             return out

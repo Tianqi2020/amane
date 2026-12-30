@@ -17,7 +17,7 @@ DMM / MGS 只列一部分而素人百科更全时取百科). **不收或去掉�
 全部记 ``count_mismatch`` 待审). 页面上这条认不认得是本片看日期、时期和片商 (``aggregate/page_film.py``); 认不得的不自动补 (``page_unmatched``),
 已在名单里的不自动撤下、另记待审 (``page_unmatched_listed``). 自动补还要: 那一页的身份记录核对过 (``accepted`` 且 ``confirmed``, 否则 ``page_unverified``), 且没有反证
 (``aggregate/cast_counter.py``, 否则 ``page_counter``). 条目点到了名单上的人、却漏了名单上多源一致的人又另列了影片来源和本人资料页都没有本片的人,
-也算反证 (``_entry_mismatch``, Q324), 以前这样补进的拿下待审. 官方只写名换成全名时, 全名只有 javbus 写着、资料页也没有的不结案.
+也算反证 (``_entry_mismatch``, Q324; 条目写了「ほか」也一样), 以前这样补进的拿下待审. 官方只写名换成全名时, 全名只有 javbus 写着、资料页也没有的不结案.
 """
 
 from __future__ import annotations
@@ -126,8 +126,6 @@ class PagePerson:
     """别名或站点编号和她重合的另外几位演员."""
     page_names: tuple[str, ...] = ()
     """``sites`` 的演员页自己写的主名与别名."""
-    costars_more: bool = False
-    """她页面上本片那一条写明还有别人 (「ほか」「計N名」「N組N名」这类说明): 漏人是正常的."""
 
 
 @dataclass
@@ -295,10 +293,11 @@ def _entry_mismatch(
     trust_official: bool,
 ) -> str:
     """(fork, Q324) 她页面上本片那一条与影片来源两头对不上时返回反证说明, 否则为空. 几条同时成立: 列她的只有本人资料页这一个独立来源;
-    条目没写还有别人; 条目点到了名单上的人; 条目漏了名单上多源一致的人 (官方名单列的, 或 javlibrary、javbus 之外两个以上独立站点组列的);
+    条目点到了名单上的人; 条目漏了名单上多源一致的人 (官方名单列的, 或 javlibrary、javbus 之外两个以上独立站点组列的);
     又另列了影片来源原名单 (含男优) 与各人资料页都没有本片的人. 漏的与另列的可能是同一人换名的两边都不算.
+    条目写了「ほか」「計N名」也照样算漏人 (存下的名单里说明已洗掉, 看不出来), 要漏人与另列无据两条同时成立才算.
     ``trust_official`` 为假 (官方署名查无其人) 时官方单独列的不算多源一致."""
-    if person.costars_more or len({source_group(site) for site in person.sites}) != 1:
+    if len({source_group(site) for site in person.sites}) != 1:
         return ""
     others = [n for n in person.costars if not film.has(n, [person.name, *person.names])]
     if not others or not any(_mentions(film, others, n) for n in listed):

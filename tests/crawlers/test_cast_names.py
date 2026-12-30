@@ -17,7 +17,6 @@ from amane.crawlers.cast_names import (
     cast_roster_scope,
     clean_cast_names,
     has_cast_note,
-    notes_more_people,
     split_role_labels,
     stored_cast_names,
 )
@@ -397,18 +396,3 @@ def test_actor_page_recognises_its_owner_behind_a_group_prefix() -> None:
     assert film_costars_of(parsed.works, parsed.names) == {"TST-760": ["宇佐美なな", "篠宮ゆり", "阿部乃みく"]}
     stored = ["1組目宇佐美なな", "篠宮ゆり", "阿部乃みく", "2組目かなでゆき", "ほか計2組8名"]
     assert stored_cast_names(stored) == ["宇佐美なな", "篠宮ゆり", "阿部乃みく", "かなでゆき"]
-
-
-@pytest.mark.parametrize(
-    ("values", "more"),
-    [
-        (["山川三奈", "ほか計2組8名"], True),
-        (["山川三奈　他3名"], True),
-        (["山川三奈ほか"], True),
-        (["山川三奈", "他多数"], True),
-        (["山川三奈", "海野他人"], False),
-        (["山川三奈", "海野二葉"], False),
-    ],
-)
-def test_notes_more_people(values: list[str], more: bool) -> None:
-    assert notes_more_people(values) is more

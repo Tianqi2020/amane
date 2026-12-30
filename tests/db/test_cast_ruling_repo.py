@@ -411,17 +411,3 @@ async def test_noted_page_costars_are_read_as_single_people(repo: Repository) ->
     await repo.replace_costar_records(meta.id, [{**entry, "name": "山川三奈　出演順"}])
     await repo.replace_costar_records(other.id, [{**entry, "name": "森野四葉"}])
     assert await repo.films_with_noted_page_costars() == {meta.id}
-
-
-@pytest.mark.asyncio
-async def test_page_entry_saying_there_are_more_people_is_reported(repo: Repository) -> None:
-    """(fork, Q324) 条目写明还有别人: 按清洗前的原文认."""
-    for name, number, costars in (
-        ("山川三奈", "XQ-960", ["海野二葉／森野四葉　ほか計8名"]),
-        ("青空一花", "XQ-961", ["海野二葉", "森野四葉"]),
-    ):
-        await repo.upsert_metadata(number=number)
-        await _actor(repo, name, {"sougouwiki": [number]}, film_costars={number: costars})
-    for number, more in (("XQ-960", True), ("XQ-961", False)):
-        person = PagePerson(*(await repo.get_film_page_people(number))[0])
-        assert person.costars_more is more and person.costars == ("海野二葉", "森野四葉")

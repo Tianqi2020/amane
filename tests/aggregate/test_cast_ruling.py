@@ -1,5 +1,7 @@
 """(fork) 出演名单与共演待审的收尾裁定 (``aggregate/cast_ruling.py``). 名字全是编的."""
 
+from dataclasses import astuple
+
 import pytest
 
 from amane.aggregate.actor_merge import ActorEntity
@@ -614,10 +616,6 @@ def test_omitting_a_person_only_one_group_writes_is_fine(who: tuple[str, ...]):
     assert _added(_rule(list(_FIVE), sources, pages=[_six()])) == ["白石六花"]
 
 
-def test_entry_that_says_there_are_more_people_may_omit():
-    assert _added(_rule(list(_FIVE), _FIVE_SOURCES, pages=[_six(costars_more=True)])) == ["白石六花"]
-
-
 def test_short_name_in_the_entry_is_paired_with_the_omitted_person():
     person = _six(costars=(*_FIVE[:4], "美玲"))
     assert _added(_rule(list(_FIVE), _FIVE_SOURCES, pages=[person])) == ["白石六花"]
@@ -635,17 +633,55 @@ def test_no_overlap_stays_with_the_existing_evidence():
     assert "与现名单没有一个相同" in basis and "两头" not in basis and "漏了影片" not in basis
 
 
-@pytest.mark.parametrize("trusted", [False, True])
-def test_official_only_name_counts_only_when_the_credit_is_trusted(trusted: bool):
-    """官方署名被判查无其人换成真人名单时, 官方单独列的人不算多源一致."""
-    credit = "青空一花" if trusted else "はな"
+def test_official_only_name_counts_when_the_credit_is_trusted():
     real = ["海野二葉", "山川三奈"]
-    listed = [credit, *real] if trusted else [credit]
-    sources = {"dmm": [credit], "avwiki": list(real), "avbase": list(real)}
+    sources = {"dmm": ["青空一花"], "avwiki": list(real), "avbase": list(real)}
     person = _page("白石六花", ("avwiki_perfect",), costars=(*real, "月島七海"))
-    pages = [person] if trusted else [person, _page(real[0], ("javdb",)), _page(real[1], ("sougouwiki",))]
-    result = _rule(listed, sources, pages=pages)
-    assert ("白石六花" in _added(result)) is not trusted
+    result = _rule(["青空一花", *real], sources, pages=[person])
+    assert not result.added
+    assert "青空一花 (官方名单)" in next(e["basis"] for e in result.entries if e["name"] == "白石六花")
+
+
+def test_official_only_name_does_not_count_once_the_credit_is_unknown():
+    """官方署名查无其人、名单里有用户采纳过的不自动换人 (署名都还在名单上): 官方单独列的不算多源一致,
+    条目点到了署名「はな」、漏了署名「ゆり」不算漏人."""
+    real = ["海野二葉", "山川三奈"]
+    sources = {"dmm": ["はな", "ゆり"], "avwiki": list(real), "avbase": list(real)}
+    person = _page("白石六花", ("avwiki_perfect",), costars=("はな", *real, "月島七海"))
+    pages = [person, _page(real[0], ("javdb",)), _page(real[1], ("sougouwiki",))]
+    result = _rule(["はな", "ゆり"], sources, pages=pages, approved={"はな"})
+    assert not result.removed
+    assert _added(result) == ["白石六花"]
+
+
+@pytest.mark.asyncio
+async def test_engine_looks_up_the_names_in_the_page_entry():
+    """条目里写的是名单上那位的旧名: 引擎要拿它问演员库, 认出是同一人, 不当成漏人加另列."""
+    from amane.aggregate import aggregate
+    from amane.crawlers.models import SearchQuery
+    from tests.aggregate.test_engine import MockCrawler
+    from tests.aggregate.test_rescue import NUMBER, _film, _priority
+
+    old = "旧名五花"
+    ids = {name: ActorEntity(ids=frozenset({i}), candidates=frozenset({i})) for i, name in enumerate(_FIVE)}
+    ids[old] = ids[_FIVE[-1]]
+
+    async def lookup(names):  # type: ignore[no-untyped-def]
+        return {n: ids[n] for n in names if n in ids}
+
+    async def cast_pages():  # type: ignore[no-untyped-def]
+        return [astuple(_six(costars=(*_FIVE[:4], old), same_work=True))]
+
+    sites = ["javdb", "avbase", "avwiki"]
+    result = await aggregate(
+        SearchQuery(NUMBER),
+        {site: MockCrawler(_film(actors=list(_FIVE))) for site in sites},
+        _priority(sites),
+        load_actor_identity=lookup,
+        load_cast_pages=cast_pages,
+        costar_record=True,
+    )
+    assert [a.name for a in result.metadata.actors] == [*_FIVE, "白石六花"]
 
 
 def test_page_that_names_someone_already_listed_is_not_a_newcomer() -> None:
