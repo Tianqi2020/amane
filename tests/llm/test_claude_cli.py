@@ -17,7 +17,7 @@ from amane.config import NfoImportConfig, NfoLlmProvider
 from amane.db.models import FacetKind
 from amane.enums import QUOTA_COOLDOWN_FAILURE, QUOTA_EXHAUSTED_FAILURE, MetadataField
 from amane.llm import claude_cli, offline
-from amane.llm import facet_dedup as facet_dedup_llm
+from amane.llm import router as router_llm
 from amane.llm.adjudicator import (
     Choice,
     ClaudeCliAdjudicator,
@@ -425,8 +425,8 @@ def test_build_facet_grouper_provider_switch(monkeypatch: pytest.MonkeyPatch) ->
     def no_http(*args: Any, **kwargs: Any) -> Any:
         raise AssertionError("claude_cli 方式不应构造 HTTP 模型")
 
-    monkeypatch.setattr(facet_dedup_llm, "build_model", no_http)
-    monkeypatch.setattr(facet_dedup_llm, "llm_http_client", no_http)
+    monkeypatch.setattr(router_llm, "build_model", no_http)
+    monkeypatch.setattr(router_llm, "llm_http_client", no_http)
     # 配了 api_key 也不走 API.
     cli = NfoImportConfig(llm_enabled=True, provider=NfoLlmProvider.CLAUDE_CLI, api_key="k")
     assert isinstance(build_facet_grouper(cli), ClaudeCliFacetGrouper)
