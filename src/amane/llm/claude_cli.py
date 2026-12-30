@@ -129,13 +129,19 @@ _WRAPPER_SUFFIXES = frozenset({".cmd", ".bat"}) if sys.platform == "win32" else 
 _KILL_TIMEOUT = 20.0
 
 
-def _run_tree(args: list[str], *, input: bytes, timeout: float, **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+def _run_tree(
+    args: list[str], *, input: bytes, timeout: float, cwd: Path, env: dict[str, str], creationflags: int, **_: Any
+) -> subprocess.CompletedProcess[bytes]:
     """(fork) 同 ``subprocess.run(capture_output=True)``, 但超时杀掉整棵进程树: 只杀直接子进程时,
     孙进程还占着输出管道, 调用要等它自己退出才返回."""
-    kwargs.pop("capture_output", None)
-    kwargs.pop("check", None)
     with subprocess.Popen(
-        args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs
+        args,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=cwd,
+        env=env,
+        creationflags=creationflags,
     ) as proc:
         try:
             stdout, stderr = proc.communicate(input, timeout=timeout)
