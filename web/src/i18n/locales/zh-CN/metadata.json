@@ -887,7 +887,7 @@
     "confirmRestorePlan": "将放回 {{restore}} 部 (从压缩包解压并放回原位置, 压缩包本身保留); 另有 {{clear}} 部压缩包已不在原位置, 只清除弃置状态 (不会恢复视频文件). {{away}}跳过 {{skipped}} 部 (未弃置、压缩包只缺一部分、无法访问压缩包位置、已有任务等). {{list}}",
     "nothingToRestore": "没有可撤销的影片 (跳过 {{count}} 部)",
     "clearList": "只清状态的番号: {{numbers}}{{more}}",
-    "clearListMore": "，另 {{count}} 部",
+    "clearListMore": ", 另 {{count}} 部",
     "chunkFailed": "第 {{batch}}/{{batches}} 批失败: {{reason}}. 前面已提交 {{done}} 部, 重试时已入队的会自动跳过.",
     "selectMode": "多选",
     "selectModeExit": "退出多选",

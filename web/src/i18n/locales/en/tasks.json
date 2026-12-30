@@ -1681,7 +1681,8 @@
     "confirmOrganize_other": "This will start organizing {{count}} queued tasks, and newly submitted organize tasks will also start right away. Organizing moves/renames files in your libraries (on a NAS, that changes files on the NAS).",
     "releaseOrganize": "Release organize",
     "pick": "Tick the types to release; unticked ones stay held.",
-    "typeRow": "{{type}} ({{count}} queued)",
+    "typeRow_one": "{{type}} ({{count}} queued)",
+    "typeRow_other": "{{type}} ({{count}} queued)",
     "organizeHint": "Organizing moves/renames files in your libraries (on a NAS, that changes files on the NAS), so it can only be released on its own.",
     "released": "Released: {{types}}"
   },
