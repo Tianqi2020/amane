@@ -2195,6 +2195,12 @@ class LoggingConfig(SettingsModel):
     """同时保存图片正文 (image/*); 对失败任务的抓包同样生效."""
     debug_capture_videos: bool = False
     """同时保存视频正文 (video/*、mp4 / m3u8 分片等); 对失败任务的抓包同样生效."""
+    capture_body_max_mb: int = Field(  # (fork)
+        default=256,
+        ge=1,
+        le=10240,
+        description="每个任务在内存里留存的 HTTP 响应正文上限 (MB); 超过后丢掉最早的正文, 只留元信息并标明",
+    )
     retention_days: int = Field(
         default=7,
         ge=1,

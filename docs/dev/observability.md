@@ -80,6 +80,8 @@ Feed 失败记在源的 `last_error`, 不写入站点 outcome 表.
 | `summary.json` / `manifest.json` | `finalize` |
 | 图片 `get_bytes` / `download` | 只记 meta |
 
+`logging.capture_body_max_mb` (默认 256) 是每个任务在内存里留存的 HTTP 正文上限: 超过时丢掉最早的正文, 元信息保留并在 `body_note` 标明 (fork).
+
 `logging.debug_capture` 位于 `logging` 段; Worker 对所有任务类型在 `finalize` 时读取该开关, 不是刮削专属.
 
 ### 脱敏

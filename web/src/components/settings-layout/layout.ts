@@ -736,7 +736,7 @@ export const SETTINGS_LAYOUT = [
           { section: "backup" },
           {
             section: "logging",
-            advanced: ["debug_modules", "debug_capture_images", "debug_capture_videos"],
+            advanced: ["debug_modules", "debug_capture_images", "debug_capture_videos", "capture_body_max_mb"],
           },
         ],
       },
