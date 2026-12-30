@@ -9,6 +9,7 @@ import pytest
 from amane.aggregate.actor_identity import (
     Evidence,
     FilmRefs,
+    PageClaim,
     Resolution,
     SiteStatus,
     build_film_refs,
@@ -146,3 +147,52 @@ def test_adopted_page_keeps_another_main_name() -> None:
         adopted_sites=["javdatabase"],
     )
     assert resolution.status["javdatabase"] is SiteStatus.ACCEPTED
+
+
+@pytest.mark.parametrize(("shared", "listed", "accepted"), [(3, True, True), (2, True, False), (3, False, False)])
+def test_works_shared_with_a_verified_page_keep_the_page(shared: int, listed: bool, accepted: bool) -> None:
+    """她的影片名单写过页面主名, 页面作品表又和她核对通过的页面有几部相同: 认得出是本人; 名单没写过的可能是同音的另一位."""
+    works = [f"BBB-00{i}" for i in range(1, shared + 1)]
+    hers = HERS.model_copy(update={"film_numbers": ["AAA-001", *works]})
+    page = PAGE.model_copy(update={"birthday": None, "film_numbers": works})
+    pages = {"javdatabase": page, "avbase": hers}  # javdatabase 与 minnano 算同一来源组, 这里用另一组的站
+    names = ((identity_key("華野美久"), ("AAA-001",)),) if listed else ()
+    refs = dataclasses.replace(LIBRARY, cast_listed=names)
+    resolution = resolve_site_results(pages, refs, display_name="花野みく", order=list(pages))
+    assert (resolution.status["javdatabase"] is SiteStatus.ACCEPTED) is accepted
+
+
+@pytest.mark.parametrize(("birthday", "disproved"), [("1982-02-21", True), ("1992-02-21", False)])
+def test_held_page_with_a_far_birthday_and_another_name_is_disproved(birthday: str, disproved: bool) -> None:
+    """待审的页: 生日差很多年且名字也不是她的才算反证."""
+    hers = {
+        site: ActorMetadata(name="花野みく", birthday="1993-08-20", film_numbers=["AAA-001"])
+        for site in ("minnano", "stashdb")  # avbase 与 wikipedia 算同一来源组
+    }
+    pages = {**hers, "wikipedia": ActorMetadata(name="みお", birthday=birthday)}
+    claims = {"wikipedia": [PageClaim(actor_id=9, name="別の人", confirmed=False)]}
+    resolution = resolve_site_results(pages, LIBRARY, display_name="花野みく", order=list(pages), page_claims=claims)
+    assert resolution.status["wikipedia"] is SiteStatus.HELD
+    assert ("wikipedia" in resolution.disproved_held) is disproved
+
+
+@pytest.mark.parametrize("twin", [True, False])
+def test_a_lone_id_gap_is_not_counter_evidence(twin: bool) -> None:
+    """只差一个编号, 名字在她有作品证据的页上 (或另一页链着同一编号): 不算反证, 同编号的页照用."""
+    link = "https://www.minnano-av.com/actress2.html"
+    hers = ActorMetadata(
+        name="花野みく",
+        aliases=["華野美久"],
+        film_numbers=["AAA-001"],
+        provider_ids={"minnano": "https://www.minnano-av.com/actress1.html"},
+    )
+    pages = {
+        "minnano": hers,
+        "stashdb": ActorMetadata(name="Mao Asaki", aliases=["花野みく", "華野美久"], provider_ids={"minnano": link}),
+    }
+    if twin:
+        pages["javstash"] = ActorMetadata(name="華野美久", provider_ids={"minnano": link})
+    resolution = resolve_site_results(pages, LIBRARY, display_name="花野みく", order=list(pages))
+    assert resolution.status["stashdb"] is not SiteStatus.UNUSED or "stashdb" in resolution.lacking_sites
+    if twin:
+        assert resolution.status["javstash"] is SiteStatus.ACCEPTED

@@ -414,6 +414,7 @@
       "reference_only": "Listed only by JavLibrary, whose cast column is reference only; another site must list her too",
       "ts_signal": "Trans (TS) signal: not added automatically, please confirm",
       "possible_rename": "Listed by a fallback site, but the head count matches the list: possibly another name of someone already listed, please confirm",
+      "same_seat": "Two sources each name a different person for what looks like the same place in the cast; please confirm",
       "count_mismatch": "Listed by one source only, and adding her would not match the headcount in the title; please confirm",
       "official_count_matched": "Not in the official cast, whose size equals the headcount in the title, so she was not added; please confirm",
       "short_name": "Very short name (common among amateurs), one source only: please confirm",

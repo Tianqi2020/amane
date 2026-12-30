@@ -45,6 +45,8 @@ class AggregatedActor(BaseModel):
     tagline: str | None = None
     image_urls: list[str] = Field(default_factory=list)
     provider_ids: dict[str, str] = Field(default_factory=dict)
+    id_claims: dict[str, dict[str, str]] = Field(default_factory=dict, exclude=True)
+    """(fork) 本次聚合里 键 -> 站点 -> 该站给的编号, 写回时计票用 (``actor_id_vote.py``); 不落库."""
     source_urls: dict[str, str] = Field(default_factory=dict)
     field_sources: dict[str, str] = Field(default_factory=dict)
     raw: dict[str, dict[str, object]] = Field(default_factory=dict)
@@ -96,6 +98,7 @@ def merge_actor_metadata(
         if meta.provider_ids:
             for k, v in meta.provider_ids.items():
                 out.provider_ids.setdefault(k, v)
+                out.id_claims.setdefault(k, {})[str(site)] = v  # (fork)
         if meta.source_url:
             out.source_urls.setdefault(site, meta.source_url)
 

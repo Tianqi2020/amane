@@ -24,6 +24,9 @@ from amane.aggregate.actor_identity import (
     assess_film_overlap,
     build_film_refs,
     cast_list_keys,
+    drop_lone_stash_box,
+    group_birthday_conflict,
+    group_birthday_holds,
     identity_key,
     known_name_origins,
     listed_apart,
@@ -326,6 +329,20 @@ class TestIndependentVotes:
         for filled, winner in ((54, 54), (58, 58), (70, 58), (None, 58)):
             vote = _resolve(results, LIBRARY, name="X", filled={"waist": filled}).votes["waist"]
             assert vote.winner == winner and vote.kept_filled is (filled == 54)
+
+    @pytest.mark.parametrize(("filled", "winner"), [(83, 83), (88, 88), (None, 88), (95, 88)])
+    def test_body_figure_backed_by_as_many_groups_keeps_the_filled_value(self, filled: int | None, winner: int):
+        """(fork) 两边独立来源组数相同: 靠档次等分出的胜者不顶掉库里现值; 现值哪边都不是时照现行规则."""
+        sides = {"88": ("avbase", "xslist"), "83": ("minnano", "av_league")}
+        votes = {"bust": actor_identity.FieldVote("bust", 88, False, sides, "avbase")}
+        actor_identity._keep_filled_ties(votes, {"bust": filled})
+        assert votes["bust"].winner == winner
+
+    def test_body_figure_backed_by_more_groups_still_replaces_the_filled_value(self):
+        sides = {"88": ("avbase", "xslist"), "83": ("minnano",)}
+        votes = {"bust": actor_identity.FieldVote("bust", 88, False, sides, "avbase")}
+        actor_identity._keep_filled_ties(votes, {"bust": 83})
+        assert votes["bust"].winner == 88
 
     def test_far_apart_body_data_tie_keeps_the_set_already_filled(self):
         """(fork) 差得多的平票照样留现值, 不拼出两边各取一项的三围."""
@@ -1882,3 +1899,53 @@ def test_title_only_page_outside_its_window_still_votes_on_a_shared_alias() -> N
     res = resolve_site_results(results, library, display_name="天月叶菜", order=["avbase", "minnano"])
 
     assert res.status["minnano"] is SiteStatus.ACCEPTED
+
+
+def test_group_birthday_conflict_needs_no_outside_support() -> None:
+    pages = {
+        "wikipedia": ActorMetadata(
+            name="甲", birthday="1994-03-13", birthday_from="wikidata", overview="甲（こう、1994年11月17日- ）は"
+        ),
+        "tmdb": ActorMetadata(name="甲", birthday="1994-11-17"),
+    }
+    found = group_birthday_conflict(pages)
+    assert found is not None
+    assert found[0] == {"1994-03-13": ("wikipedia",), "1994-11-17": ("wikipedia", "tmdb")}
+    assert "1994-03-13 (Wikidata P569)" in found[1] and "维基正文首句" in found[1]
+    wiki = ("wikipedia", None)
+    assert group_birthday_holds(found[0], "1994-03-13", wiki[0], wiki[1])
+    assert not group_birthday_holds(found[0], "1994-03-13", "minnano", None)
+    assert not group_birthday_holds(found[0], "1990-01-01", "wikipedia", None)
+    consistent = ActorMetadata(name="甲", birthday="1988-09-15", overview="甲（こう、1988年9月15日- ）は")
+    passive = ActorMetadata(name="乙", birthday="1988-03-22")
+    assert group_birthday_conflict({"wikipedia": consistent, "tmdb": passive}) is None
+    assert group_birthday_conflict({**pages, "minnano": ActorMetadata(name="甲", birthday="1994-11-17")}) is None
+
+
+def test_stash_box_cup_and_bust_do_not_fill_alone() -> None:
+    stash = {"stashdb": ActorMetadata(name="甲", cup="C", bust=33), "javstash": ActorMetadata(name="甲", bust=84)}
+    alone = drop_lone_stash_box(stash)
+    assert alone["stashdb"].cup is None and alone["stashdb"].bust is None and alone["javstash"].bust is None
+    assert stash["stashdb"].cup == "C"
+    backed = drop_lone_stash_box({**stash, "minnano": ActorMetadata(name="甲", cup="E")})
+    assert backed["stashdb"].cup == "C" and backed["javstash"].bust is None
+    res = resolve_site_results(
+        {"javdb": ActorMetadata(name="甲"), "stashdb": ActorMetadata(name="甲", cup="C")},
+        FilmRefs(),
+        display_name="甲",
+        order=["javdb", "stashdb"],
+    )
+    assert "cup" not in res.votes
+
+
+def test_lone_stash_box_cup_is_not_merged() -> None:
+    for cup, extra in ((None, {}), ("C", {"minnano": ActorMetadata(name="甲", cup="E")})):
+        results: dict[str, ActorMetadata | None] = {
+            "javdb": ActorMetadata(name="甲"),
+            "stashdb": ActorMetadata(name="甲", cup="C"),
+            **extra,
+        }
+        order = ["javdb", "stashdb", *extra]
+        res = resolve_site_results(results, FilmRefs(), display_name="甲", order=order)
+        merged = merge_actor_checked(results, res, profile_sites=order, image_sites=[])
+        assert "stashdb" in merged.raw and merged.cup == cup

@@ -2012,7 +2012,7 @@ class TestActorLocks:
             "last_scraped_at",
             "data_exhausted_at",
         }
-        non_person = {"provider_ids", "source_urls", "field_sources", "raw"}
+        non_person = {"provider_ids", "id_claims", "source_urls", "field_sources", "raw"}
         # 别名真值在 actor_aliases 行, 不在 Actor 列上, 单独补回.
         assert set(ActorField) == (set(Actor.model_fields) - identity - non_person) | {ActorField.ALIASES}
         assert set(ActorField) == set(get_type_hints(ActorPersonFields)) - non_person

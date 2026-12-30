@@ -181,6 +181,9 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("portrait-cover-rescue", "2026-12-29T18:00:00Z", "", "整部片只有竖版封面时, 补封面回合下到的大竖图留作海报 (封套仍空), 不再整份丢掉; 封套与海报都空、来源却给过封面的片重新补一次图片"),
     ("costar-given-full", "2026-12-29T18:00:00Z", "", "只写名的署名与全名名单一个名字都不共有时, 库里快照的两个独立完整演员表仍触发核对换全名"),
     ("costar-cast-notes", "2026-12-29T18:00:00Z", "", "素人百科页的共演者名单去掉「出演順」等说明, 「・」连写拆成单人, 已记下的这类待审行重判"),
+    ("cast-wiki-listed-verified", "2026-12-29T19:00:00Z", "", "出演名单: 官方名单没列、演员库里认不出的人, 不再只凭素人百科只写名字的名单补入, 转待审"),
+    ("cast-same-seat", "2026-12-29T19:30:00Z", "", "出演名单: 两个来源各写一个不同的名字、名单人数装不下两位时, 两人都转待审 (可能同一座位)"),
+    ("cast-romaji-credit", "2026-12-29T21:00:00Z", "", "出演名单: 官方只写罗马字单名、库里认不出是谁的, 照用有页的名单, 不新建演员; 以前没结过案的单名记待审, 已结案且来源与写法没变的照旧结案"),
     ("rescue-reissue-page", "2026-12-29T22:00:00Z", "", "兜底身份核对认同片的再贩页 (【期間限定販売】等), 与聚合时同一套判据: 链接与编号照用, 发售日不取 (URFD-005 的 javdb 页以前按日期冲突丢掉)"),
     ("unmask-option-scores", "2026-12-29T22:00:00Z", "", "打码还原: 模型给每个候选打把握度; 恰好一个达到门槛 (默认 0.8) 填它, 两个以上或最高分并列进待审, 都没达到填最高的"),
 )
@@ -291,6 +294,9 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "portrait-cover-rescue",
         "costar-given-full",
         "costar-cast-notes",
+        "cast-wiki-listed-verified",
+        "cast-same-seat",
+        "cast-romaji-credit",
         "rescue-reissue-page",
         "unmask-option-scores",
     }

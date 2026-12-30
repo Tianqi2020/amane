@@ -504,3 +504,28 @@ async def test_fill_only_page_is_not_a_vote(repo: Repository) -> None:
 
     actor = await repo.get_actor(actor_id)
     assert actor is not None and actor.birthday == "1980-03-01"
+
+
+@pytest.mark.parametrize(
+    ("candidates", "outcome"),
+    [
+        pytest.param(
+            {"1994-03-13": ["wikipedia"], "1994-11-17": ["tmdb"]}, {"keep": 1}, id="胜出值出自维基条目: 留给人工"
+        ),
+        pytest.param(
+            {"1990-05-05": ["minnano", "av_league"], "1994-03-13": ["wikipedia"]},
+            {"auto": 1},
+            id="胜出值出自别的组: 照常重判",
+        ),
+    ],
+)
+async def test_contradicting_wiki_entry_only_holds_a_winner_from_the_wiki_group(
+    repo: Repository, candidates: dict[str, list[str]], outcome: dict[str, int]
+) -> None:
+    raw = _raw("minnano", "av_league", "tmdb")
+    raw["wikipedia"] = {"name": "x", "birthday": "1994-03-13", "overview": "x（えっくす、1994年11月17日- ）は"}
+    actor_id = await _actor(repo, f"维基{len(candidates['1994-03-13'])}{min(candidates)}", raw=raw)
+    await repo.replace_actor_field_reviews(
+        actor_id, [ActorFieldReviewDraft("birthday", ActorFieldReviewKind.CONFLICT, candidates, None, "冲突")]
+    )
+    assert _nz((await preview(repo, RejudgeKind.ACTOR_FIELD)).counts) == outcome

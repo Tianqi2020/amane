@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import TYPE_CHECKING
+from urllib.parse import unquote, urlsplit
 
 from ..aggregate.actor_basis import basis_key
 from ..aggregate.actor_conflict_settle import user_decided
 from ..aggregate.actor_dup import normalize_id
-from ..aggregate.actor_identity import PAGE_ID_OWNER, Evidence, Resolution, SiteStatus
+from ..aggregate.actor_identity import PAGE_ID_OWNER, RIVAL_PAGE, Evidence, Resolution, SiteStatus
 from ..aggregate.actor_profile_fix import PROFILE_KEYS, unfit_value
 from ..aggregate.page_claims import identity_ids, identity_key_of
 from ..crawlers.actor import ActorMetadata
@@ -20,6 +21,7 @@ from ..db.repos.actor_field_reviews import ActorCorrectionDraft
 from ..enums import ActorField
 from ..observability import current
 from ..utils.name_key import match_key
+from .actor_withdraw import page_disproved
 
 if TYPE_CHECKING:
     from ..aggregate.actor import AggregatedActor
@@ -28,11 +30,32 @@ if TYPE_CHECKING:
 
 __all__ = ["fix_profile"]
 
-_REJECTED = (SiteStatus.FOREIGN, SiteStatus.SUSPECT)
-
 
 def _page_id(meta: ActorMetadata | None, key: str) -> str | None:
     return normalize_id(key, meta.provider_ids.get(key)) if meta is not None else None
+
+
+def _url_path(url: str) -> str:
+    parts = urlsplit(url)
+    return f"{unquote(parts.path).rstrip('/')}?{parts.query}".casefold()
+
+
+def _same_page(url: str, meta: ActorMetadata | None) -> bool:
+    """库里存的网址和这次判定的是不是同一页 (按路径与查询串, 镜像换域名不算两页)."""
+    return meta is None or not meta.source_url or _url_path(url) == _url_path(meta.source_url)
+
+
+def _entry_twins(results: Mapping[str, ActorMetadata | None], others: set[str]) -> set[str]:
+    """(fork) wikipedia 页和 wikidata 页指向同一个条目时 (wikidata / fanza / tmdb 编号相同), 一页判为别人的另一页也是."""
+    pair = ("wikipedia", "wikidata")
+    first, second = (results.get(site) for site in pair)
+    if first is None or second is None or not others.intersection(pair):
+        return set()
+    same = any(
+        _page_id(first, key) is not None and _page_id(first, key) == _page_id(second, key)
+        for key in ("wikidata", "fanza", "tmdb")
+    )
+    return set(pair) if same else set()
 
 
 def _snapshot(page: object) -> ActorMetadata | None:
@@ -59,8 +82,15 @@ async def fix_profile(
     resolution: Resolution,
     results: Mapping[str, ActorMetadata | None],
     restored: RestoredValues,
+    *,
+    fill_only: Collection[str] = (),
+    keep_image_sites: set[str] | None = None,
 ) -> AggregatedActor:
-    """返回改过的合并结果; 用户锁定、手填、还原过的值不动. 从她身上撤掉的库内值记纠正行 (可按批次还原)."""
+    """返回改过的合并结果; 用户锁定、手填、还原过的值不动. 从她身上撤掉的库内值记纠正行 (可按批次还原).
+
+    库里已有的头像跟来源网址走: 只填空的页 (``fill_only``)、没采用但网址照留的页, 它们的图这次没进结果的按原来的相对位置放回
+    (不新加); 判为别人的、撤网址的、撤头像的页的图不放回. ``keep_image_sites`` 收下网址照留的未采用站: 头像来源记着它们时
+    不该再整份回退 (``actor_withdraw``)."""
     locked = locked_fields_of(actor)
     values = merged.model_dump()
     sources = dict(merged.field_sources)
@@ -104,15 +134,66 @@ async def fix_profile(
             sources.pop(f"{field}#basis", None)
             removed("field", field, getattr(actor, field), "不像三围 / 地名")
 
-    rejected = {site for site, status in resolution.status.items() if status in _REJECTED}
-    accepted = [results.get(site) for site, status in resolution.status.items() if status is SiteStatus.ACCEPTED]
+    # 来源网址只新写采用的页; 库里原有的跟编号走: 判为别人的那一页才撤, 只是依据不够、待审的照留 (用户认定可信、还原过的除外)
+    trusted = await repo.trusted_actor_sites(actor.id) if actor.id is not None else set()
+    unadopted = {site for site, status in resolution.status.items() if status is not SiteStatus.ACCEPTED} - trusted
+    # (fork) 合并审核未结、判给对方的共有页: 网址与只出自它的头像也撤
+    disputed = {site for site, a in resolution.assessments.items() if a.detail.get(RIVAL_PAGE)}
+    others = {site for site in unadopted if page_disproved(resolution, site)}
+    for site in unadopted - others:  # 待审的页, 另一位演员有作品证据且采用着同一页: 是那一位的
+        old = (actor.source_urls or {}).get(site)
+        held = resolution.status[site] is SiteStatus.HELD
+        if held and old and actor.id is not None and await repo.confirmed_page_owner(actor.id, site, old):
+            others.add(site)
+    others |= _entry_twins(results, others) & unadopted
+    others |= disputed & unadopted  # (fork) 合并审核未结、判给对方的共有页
     urls = dict(merged.source_urls)
-    for site, url in merged.source_urls.items():
-        if site in rejected and (site, url) not in restored.source_urls:
-            del urls[site]
-    for site, url in (actor.source_urls or {}).items():
-        if site in rejected and site not in urls:
-            removed("source_url", site, url, "这一页判为别人的")
+    for site in sorted(unadopted):
+        new, old = urls.get(site), (actor.source_urls or {}).get(site)
+        if new is not None and (site, new) in restored.source_urls:
+            continue
+        if old is None:
+            urls.pop(site, None)
+        elif site in others and (site, old) not in restored.source_urls and _same_page(old, results.get(site)):
+            urls.pop(site, None)
+            why = "合并审核未结的共有页归对方, 等审核结案" if site in disputed else "这一页判为别人的"
+            removed("source_url", site, old, why)
+        else:
+            urls[site] = old  # 依据不够, 或库里存的是另一页: 原值不动
+
+    # (fork) 头像跟网址走. 合并审核未结的共有页只出自它的图撤; 判为别人的页的图不放回
+    def images_of(sites: Collection[str]) -> set[str]:
+        return {u for s in sites if (page := results.get(s)) is not None for u in page.image_urls}
+
+    accepted = {site for site, status in resolution.status.items() if status is SiteStatus.ACCEPTED}
+    theirs = images_of(disputed) - images_of(accepted)
+    revoked = images_of(others) - images_of(accepted)
+    linked = {s for s in resolution.status.keys() - accepted - others - disputed if s in urls}
+    have = list(actor.image_urls or [])
+    images = list(merged.image_urls)
+    if ActorField.IMAGE_URLS not in locked and have not in restored.fields.get("image_urls", []):
+        retain = images_of(linked | (set(fill_only) & accepted - disputed)) - theirs - revoked
+        # 有图要留时, 判为别人的图逐张撤 (不靠整份回退, 那会连留下的一起清掉)
+        strip = theirs | revoked if retain.intersection(have) else theirs
+        images = _put_back([u for u in images if u not in strip], have, retain)
+        if images != list(merged.image_urls):
+            update["image_urls"] = images
+        if actor.id is not None and strip & set(have):
+            why = "合并审核未结的共有页判给另一位" if theirs & set(have) else "判为别人的页面"
+            drafts.append(
+                ActorCorrectionDraft(
+                    kind="field",
+                    actor_id=actor.id,
+                    target="image_urls",
+                    new_value=images,
+                    reason=f"{why}: 这一页的头像撤下",
+                    evidence={},
+                    sync_source=False,
+                )
+            )
+    _image_source(sources, images, results, locked)  # 按最终列表: 记着的站还有图留下就不改
+    if keep_image_sites is not None and not (theirs | revoked).intersection(images):
+        keep_image_sites.update(linked)
     ids = dict(merged.provider_ids)
     disowned = await _disowned_ids(repo, actor, resolution, results)  # (fork)
     for key, value in list(ids.items()):
@@ -124,19 +205,60 @@ async def fix_profile(
             if (actor.provider_ids or {}).get(key) == value:
                 removed("provider_id", key, value, "编号是另一个人的页面")
             continue
-        if any(_page_id(results.get(s), key) == norm for s in rejected) and not any(
-            _page_id(meta, key) == norm for meta in accepted
+        if any(_page_id(results.get(s), key) == norm for s in others) and not any(
+            _page_id(meta, key) == norm for site, meta in results.items() if site not in others
         ):
             del ids[key]
             if (actor.provider_ids or {}).get(key) == value:
                 removed("provider_id", key, value, "编号来自判为别人的页面")
     for key in await _one_owner(repo, actor, ids, resolution, results, restored):
         removed("provider_id", key, (actor.provider_ids or {}).get(key), "同一个外部编号只能属于一位")
+    if actor.id is not None:  # 以前撤过、这次又写回的网址与编号: 那条撤销记录作废
+        await repo.supersede_removals(actor.id, urls, ids)
     if drafts:
         await repo.apply_actor_corrections(
             f"profile-fix-{actor.id}-{uuid.uuid4().hex[:8]}", drafts, applied_by="actor_scrape.profile_fix"
         )
     return merged.model_copy(update={**update, "field_sources": sources, "source_urls": urls, "provider_ids": ids})
+
+
+def _put_back(images: list[str], library: list[str], retain: Collection[str]) -> list[str]:
+    """(fork) ``library`` 里要留的图放回 ``images``: 插在库里排它前面且仍在的最近一张之后; 没有就插在排它后面且仍在的最近一张之前;
+    前后都没有才放末尾. 没有新图时库里的次序与显示的头像不变, 有新图时原来排在新图后面的位置不变 (新图仍在前)."""
+    out = list(images)
+    for i, url in enumerate(library):
+        if url not in retain or url in out:
+            continue
+        before = next((p for p in reversed(library[:i]) if p in out), None)
+        if before is not None:
+            at = out.index(before) + 1
+        else:
+            after = next((p for p in library[i + 1 :] if p in out), None)
+            at = len(out) if after is None else out.index(after)
+        out.insert(at, url)
+    return out
+
+
+def _image_source(
+    sources: dict[str, str],
+    images: object,
+    results: Mapping[str, ActorMetadata | None],
+    locked: Collection[ActorField],
+) -> None:
+    """(fork) 头像的来源记号跟着最后留下的图走: 一张都没留就去掉; 记着的站这次的图一张也没留下, 改记第一张图出自的站 (找不到就去掉).
+    手填、锁定的不动."""
+    origin = sources.get("image_urls")
+    if not origin or origin.split(":", 1)[0] == "manual" or ActorField.IMAGE_URLS in locked:
+        return
+    kept = [u for u in images if isinstance(u, str)] if isinstance(images, list) else []
+    page = results.get(origin)
+    if kept and (page is None or set(page.image_urls) & set(kept)):
+        return
+    owner = next((str(s) for u in kept for s, m in results.items() if m is not None and u in m.image_urls), None)
+    if owner is None:
+        sources.pop("image_urls", None)
+    else:
+        sources["image_urls"] = owner
 
 
 async def _disowned_ids(

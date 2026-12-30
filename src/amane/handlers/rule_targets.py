@@ -13,31 +13,41 @@ from typing import TYPE_CHECKING
 
 from parsel import Selector
 
+from ..aggregate.actor_dup import normalize_id
 from ..aggregate.actor_identity import (
     CLAIM_HELD,
+    CROSS_SITE_MIN_COMMON,
     FILL_ONLY,
     PAGE_MIXED,
     PASSIVE_SITES,
+    VOTE_FIELDS,
     ZERO_OVERLAP,
     Evidence,
     SiteStatus,
     backed_birthdays,
+    body_contradiction,
+    drop_lone_stash_box,
+    group_birthday_conflict,
     identity_key,
     is_other_birthday,
     is_unnamed_page,
     second_source_tier,
     source_group,
+    witness_group,
 )
+from ..aggregate.actor_identity_rules import IdentityRules
 from ..aggregate.actor_merge import (
     ACTOR_MIN_INDEPENDENT_SOURCES,
     NON_INDEPENDENT_SITES,
     OFFICIAL_ACTOR_SITES,
     site_group,
 )
-from ..aggregate.actor_overview_pick import is_thin_overview
-from ..aggregate.actor_second_evidence import trusted_snapshots
+from ..aggregate.actor_overview_pick import has_facts, is_thin_overview
+from ..aggregate.actor_pair_settle import page_ref, pages_listing_both
+from ..aggregate.actor_second_evidence import Side, trusted_snapshots
 from ..aggregate.actor_unverified import ChainKind, other_owner_birthday, unbacked_generic_chain
-from ..aggregate.birthday_precision import lone_new_year, table_from_entries
+from ..aggregate.actor_vote import holds_level_figure  # (fork)
+from ..aggregate.birthday_precision import PlaceholderTable, lone_new_year, table_from_entries
 from ..aggregate.birthday_slip import EARLY_DAY_SITES, SLIP_DAYS, days_apart
 from ..aggregate.cast_counter import MIN_NAME_PART
 from ..aggregate.cast_ruling import named_in, writing_key
@@ -53,10 +63,16 @@ from ..aggregate.identity import (
     judge_sites,
     reissue_page_of_main,
 )
-from ..aggregate.latest_stage_name import may_have_newer_name, name_usage, overlapping_periods
+from ..aggregate.latest_stage_name import (
+    LATER_MARK,
+    ONE_OFF_MARK,
+    may_have_newer_name,
+    name_usage,
+    overlapping_periods,
+)
 from ..aggregate.media_urls import is_bare_host
-from ..aggregate.name_strength import is_generic_name
-from ..aggregate.rescue import MIN_COSTAR_GROUPS, RescueReason
+from ..aggregate.name_strength import is_generic_name, is_short_kana, is_weak_name
+from ..aggregate.rescue import MIN_COSTAR_GROUPS, CostarReason, RescueReason
 from ..aggregate.series_gate import not_a_series_reason
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..aggregate.stale import IDENTITY_MARK, STALE_MARK, retry_decision
@@ -79,7 +95,7 @@ from ..crawlers.editions import EditionKind
 from ..crawlers.models import FilmActor, MediaMetadata
 from ..crawlers.parsing import fold_number
 from ..db.actor_person import locked_fields_of
-from ..db.models import ActorFieldReviewStatus
+from ..db.models import ActorFieldReviewStatus, CostarStatus
 from ..db.repos.actor_field_reviews import NAME_OVERLAP_FIELD
 from ..enums import ActorField, ActorGender, MetadataField, SiteName
 from ..lineage.first_layer import held_in_current
@@ -93,10 +109,11 @@ from ..parsing.bio_text import not_intro_tagline
 from ..parsing.duration import MGS_RUNTIME_SITES
 from ..sources.reparse_actor import OLD_FILM_LIST_CAP
 from ..utils.dates import date_precision
-from ..utils.name_key import match_key
+from ..utils.name_key import has_han_or_kana, match_key
 from ..utils.text import normalize_long_text
 from . import actor_work_index
 from .actor_alias_clean import stored_minnano_page
+from .actor_avatar import borrowed_image_owner
 from .actor_borrowed_name import DECLINE_PREFIX, PAGE_ONLY_MARKER, co_listed_films, stored_borrowed
 from .actor_cast_namesake import NamesakeVote, lookalike_ids, miscredit_merge, namesake_votes
 from .actor_kept_birthday import page_birthdays  # (fork)
@@ -556,6 +573,34 @@ async def _single_source_films(repo: Repository, lineage: LineageStore, sources:
     return await repo.single_source_judged_film_ids()
 
 
+async def _wiki_listed_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork) 有人按「素人百科列了她」补进名单的片."""
+    rows, _total = await repo.list_costar_rows(status=CostarStatus.ADOPTED, offset=0, limit=1_000_000)
+    return {row.record.metadata_id for row in rows if row.record.reason == CostarReason.WIKI_LISTED}
+
+
+async def _two_group_single_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork) 有两位以上只有一个站点组列了的共演、且不是同一个站点组的片."""
+    rows, _total = await repo.list_costar_rows(status=None, offset=0, limit=1_000_000)
+    groups: dict[int, list[str]] = {}
+    for row in rows:
+        if len(row.record.groups or []) == 1:
+            groups.setdefault(row.record.metadata_id, []).append(row.record.groups[0])
+    return {metadata_id for metadata_id, found in groups.items() if len(set(found)) > 1}
+
+
+async def _romaji_credit_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork) 有罗马字单名的署名被换掉 (结案) 过的片: 重算时名单仍不能换回单名. 已结案的行本身不改 (``db.repos.costars._kept_rows``)."""
+    rows, _total = await repo.list_costar_rows(status=CostarStatus.WITHDRAWN, offset=0, limit=1_000_000)
+    return {
+        row.record.metadata_id
+        for row in rows
+        if row.record.reason == CostarReason.UNVERIFIED_CREDIT
+        and row.record.name.isascii()
+        and len(row.record.name.split()) == 1
+    }
+
+
 async def _mgstage_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """有 MGSTAGE 页快照 (含网页存档) 的片: 只有它们可能是 MGSTAGE 版本."""
     return {
@@ -768,6 +813,25 @@ async def _changed_minnano_overviews(repo: Repository, actor_ids: Sequence[int])
         if not isinstance(snapshot, dict):
             continue
         if (page := await stored_minnano_page(actor.id, actor.raw)) is None:
+            continue
+        now = parse_minnano_overview(Selector(text=page))
+        if normalize_long_text(now) != normalize_long_text(snapshot.get("overview")):
+            found.add(actor.id)
+    return found
+
+
+async def _factless_minnano_overviews(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 正用着 minnano 简介的演员里, 这段简介不含经历事实, 或 minnano 页现在取出的文字与库里快照记的不同的."""
+    await _require_work_index()
+    found: set[int] = set()
+    for actor in await repo.get_actors(actor_ids):
+        if actor.id is None or actor.field_sources.get("overview") != SiteName.MINNANO.value:
+            continue
+        if not has_facts(actor.overview):
+            found.add(actor.id)
+            continue
+        snapshot = (actor.raw or {}).get(SiteName.MINNANO.value)
+        if not isinstance(snapshot, dict) or (page := await stored_minnano_page(actor.id, actor.raw)) is None:
             continue
         now = parse_minnano_overview(Selector(text=page))
         if normalize_long_text(now) != normalize_long_text(snapshot.get("overview")):
@@ -1404,6 +1468,140 @@ async def _shared_alias_pages(repo: Repository, actor_ids: Sequence[int]) -> set
     return found
 
 
+async def _latin_backed_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 有够得上两条依据的罗马字主名资料页 (页上有展示名且生日或编号对得上别的页; 或生日一致、作品号与展示名页重合),
+    而且这一页现在没采用, 或是靠影片名单名字认的 (含经这样的页跨站认的; 旧 NFO 不再作依据后会掉)."""
+    wanted = set(actor_ids)
+    records: dict[int, dict[str, tuple[str, Mapping[str, object]]]] = {}
+    for r in await repo.list_actor_identity_records():
+        if r.actor_id in wanted:
+            records.setdefault(r.actor_id, {})[r.site] = (r.status, r.detail or {})
+    entries, _ = await repo.list_birthday_placeholders()
+    table = table_from_entries([e for e in entries if e.kind != "none"])
+    found: set[int] = set()
+    for actor in await repo.get_actors(sorted(records)):
+        mine = records.get(actor.id or 0, {})
+        by_cast = {site for site, (_, detail) in mine.items() if detail.get("cast_name")}
+        pages = {s: p for s, snap in (actor.raw or {}).items() if (p := _stored_snapshot(snap)) is not None}
+        display = identity_key(actor.name)
+        for site, page in pages.items():
+            if (
+                actor.id is not None
+                and site in mine
+                and (
+                    mine[site][0] != SiteStatus.ACCEPTED
+                    or site in by_cast
+                    or mine[site][1].get("cross_site_with") in by_cast
+                )
+                and _could_back(site, page, pages, display, table)
+            ):
+                found.add(actor.id)
+    return found
+
+
+def _could_back(
+    site: str, page: ActorMetadata, pages: Mapping[str, ActorMetadata], display: str, table: PlaceholderTable
+) -> bool:
+    if not page.name or has_han_or_kana(page.name):
+        return False
+    others = [(s, p) for s, p in pages.items() if witness_group(s) != witness_group(site)]
+    day = (page.birthday or "")[:10]
+    same_day = [
+        (s, p)
+        for s, p in others
+        if day and (p.birthday or "")[:10] == day and not (table.unwitnessed(site, day) or table.unwitnessed(s, day))
+    ]
+    if display in {identity_key(n) for n in (page.name, *page.aliases) if n}:
+        return bool(same_day) or any(key in pages and key != site for key in page.provider_ids)
+    films = {fold_number(n) for n in page.film_numbers if n}
+    return bool(same_day) and any(
+        p.name
+        and identity_key(p.name) == display
+        and len(films & {fold_number(n) for n in p.film_numbers if n}) >= CROSS_SITE_MIN_COMMON
+        for _, p in others
+    )
+
+
+async def _short_name_body_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 采用着的零重合短名页, 生日年份或身高与多来源一致值冲突的."""
+    wanted = set(actor_ids)
+    records: dict[int, dict[str, tuple[str, Mapping[str, object]]]] = {}
+    for r in await repo.list_actor_identity_records():
+        if r.actor_id in wanted:
+            records.setdefault(r.actor_id, {})[r.site] = (r.status, r.detail or {})
+    rules = IdentityRules.from_config(actor_settings())
+    found: set[int] = set()
+    for actor in await repo.get_actors(sorted(records)):
+        mine = records.get(actor.id or 0, {})
+        pages: dict[str, ActorMetadata] = {}
+        for site, snapshot in (actor.raw or {}).items():
+            if mine.get(site, ("", {}))[0] == SiteStatus.ACCEPTED and (page := _stored_snapshot(snapshot)) is not None:
+                pages[site] = page
+        for site, page in pages.items():
+            name = page.name or ""
+            if (
+                actor.id is not None
+                and mine[site][1].get(ZERO_OVERLAP)
+                and name
+                and (is_generic_name(name) or is_weak_name(name))
+                and body_contradiction(site, page, pages, rules)
+            ):
+                found.add(actor.id)
+    return found
+
+
+async def _shared_page_actors(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 采用着的页面记着库里别人也收着 (``page_claims``) 的演员."""
+    wanted = set(actor_ids)
+    return {
+        r.actor_id
+        for r in await repo.list_actor_identity_records()
+        if r.actor_id in wanted and r.status == SiteStatus.ACCEPTED and (r.detail or {}).get("page_claims")
+    }
+
+
+async def _same_page_pairs(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 和库里另一位手里是同一页、页上列着两人的展示名、一方采用着的演员 (``pages_listing_both``; 两位都挑).
+    弱名只按名字本身判 (不查多人共用), 多挑几位无妨."""
+    statuses: dict[int, dict[str, str]] = {}
+    fill: dict[int, set[str]] = {}
+    for r in await repo.list_actor_identity_records():
+        statuses.setdefault(r.actor_id, {})[r.site] = r.status
+        if (r.detail or {}).get(FILL_ONLY):
+            fill.setdefault(r.actor_id, set()).add(r.site)
+    sides: dict[int, Side] = {}
+    held: dict[int, dict[str, ActorMetadata]] = {}
+    pages: dict[tuple[str, str], set[int]] = {}
+    for actor in await repo.get_actors(sorted(statuses)):
+        if actor.id is None:
+            continue
+        own = statuses[actor.id]
+        sides[actor.id] = Side(actor.name, trusted_snapshots(actor.raw, own, fill.get(actor.id, set())))
+        held[actor.id] = {}
+        for site, payload in (actor.raw or {}).items():
+            if own.get(site) == SiteStatus.FOREIGN or not isinstance(payload, dict):
+                continue
+            try:
+                meta = ActorMetadata.model_validate(payload)
+            except ValueError:
+                continue
+            held[actor.id][site] = meta
+            if ref := page_ref(site, meta):
+                pages.setdefault((site, ref), set()).add(actor.id)
+    wanted, found = set(actor_ids), set()
+    for ids in pages.values():
+        if len(ids) < 2 or not ids & wanted:
+            continue
+        ordered = sorted(ids)
+        for i, a in enumerate(ordered):
+            for b in ordered[i + 1 :]:
+                names = (sides[a].name, sides[b].name)
+                weak = [n for n in names if is_weak_name(n) or is_short_kana(n)]
+                if pages_listing_both(sides[a], sides[b], (held[a], held[b]), weak_names=weak):
+                    found |= {a, b} & wanted
+    return found
+
+
 async def _page_only_declines(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     """(fork) 在只凭「各立一页」记的「不是同一人」里、网上名单没有并列两人的演员."""
     found: set[int] = set()
@@ -1558,6 +1756,9 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "portrait-cover-rescue": _coverless_films,
     "costar-given-full": _given_cast_films,
     "costar-cast-notes": _noted_page_costar_films,
+    "cast-wiki-listed-verified": _wiki_listed_films,
+    "cast-same-seat": _two_group_single_films,
+    "cast-romaji-credit": _romaji_credit_films,
     "rescue-reissue-page": _rescue_reissue_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
@@ -1603,7 +1804,32 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-alias-shared-zero-overlap": _zero_overlap_shared_alias_pages,
     "actor-name-link-limits": _limited_name_link_pages,
     "actor-linked-cast-counter": _unlinked_bulk_names,
+    "actor-minnano-overview-facts": _factless_minnano_overviews,
+    "actor-latin-page-backing": _latin_backed_pages,
+    "actor-short-name-body": _short_name_body_pages,
+    "actor-shared-page": _shared_page_actors,
+    "actor-same-page-pair": _same_page_pairs,
 }
+
+
+async def _split_page_ids(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 某个外部编号上, 库里现值与各采用页给的值归一后不全相同的演员."""
+    found: set[int] = set()
+    async for actor, pages in _used_pages(repo, actor_ids):
+        claimed: dict[str, set[str]] = {}
+        for page in pages.values():
+            ids = page.get("provider_ids")
+            for key, raw in ids.items() if isinstance(ids, dict) else ():
+                if (norm := normalize_id(key, raw)) is not None:
+                    claimed.setdefault(key, set()).add(norm)
+        for key, values in claimed.items():
+            kept = normalize_id(key, (actor.provider_ids or {}).get(key))
+            if len(values | ({kept} if kept is not None else set())) > 1 and actor.id is not None:
+                found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-id-vote"] = _split_page_ids
 
 
 async def movie_targets(
@@ -1626,6 +1852,30 @@ async def actor_targets(rule_ids: Collection[str], repo: Repository, actor_ids: 
     return [i for i in actor_ids if i in found]
 
 
+async def _unadopted_page_links(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 来源网址里有没采用的页的、gfriends 图片文件名是另一位演员的, 与有依据不成立的合并待撤回的 (撤回时补改挂漏掉的片)."""
+    unadopted: dict[int, set[str]] = {}
+    for row in await repo.list_actor_identity_records():
+        if row.status and row.status != SiteStatus.ACCEPTED:
+            unadopted.setdefault(row.actor_id, set()).add(row.site)
+    found = await _misfiled_merge_targets(repo, actor_ids)
+    for actor in await repo.get_actors(sorted(actor_ids)):
+        assert actor.id is not None
+        linked = unadopted.get(actor.id, set()) & set(actor.source_urls or {})
+        if linked and linked - await repo.trusted_actor_sites(actor.id):
+            found.add(actor.id)
+            continue
+        page = _stored_snapshot((actor.raw or {}).get(SiteName.GFRIENDS))
+        if page is not None and await borrowed_image_owner(
+            repo, actor, page, aliases=await repo.get_actor_aliases(actor.id)
+        ):
+            found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-adopted-page-links"] = _unadopted_page_links
+
+
 async def _no_rescrape(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     """(fork) 只做一次性动作 (``ACTOR_ACTIONS``), 没有要重算的演员."""
     return set()
@@ -1637,3 +1887,65 @@ ACTOR_ACTIONS: dict[str, Callable[[Repository], Awaitable[object]]] = {
     "actor-orphan-restore": restore_complete_orphan_actors,
 }
 """(fork) 演员登记里挑人重算之前先做的动作; 可以重复执行 (做过的自己跳过)."""
+
+
+async def _one_off_names_and_level_figures(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 受这几处改动影响的演员: 新名只署过一次、按现名之后的原创保持现名的; 库里身高三围是独立来源组数打平一方的; 身高三围生日还挂着待审的."""
+    await _require_work_index()
+    updater = StageNameUpdater(repo, HotSettings())
+    wanted = set(actor_ids)
+    found = {
+        row.actor_id
+        for row in await repo.list_actor_field_reviews(status=ActorFieldReviewStatus.PENDING)
+        if row.field in VOTE_FIELDS and row.actor_id in wanted
+    }
+    unsure = await _other_solo_names(repo, actor_ids)
+    for actor in await repo.get_actors(actor_ids):
+        if actor.id is None or actor.id in found:
+            continue
+        raw = dict(actor.raw or {})
+        pages: dict[str, ActorMetadata] = {}
+        for site, snapshot in raw.items():
+            if (meta := _stored_snapshot(snapshot)) is not None:
+                pages[site] = meta
+        if (
+            drop_lone_stash_box(pages) != pages
+            or group_birthday_conflict(pages) is not None
+            or holds_level_figure({f: getattr(actor, f) for f in VOTE_FIELDS}, raw)
+        ):
+            found.add(actor.id)
+            continue
+        if actor.id not in unsure:
+            continue
+        if (page := await _stored_name_page(actor.id, raw.get(str(SiteName.AVBASE)))) is None:
+            continue
+        raw[str(SiteName.AVBASE)] = page
+        sougouwiki = _stored_snapshot(raw.get(str(SiteName.SOUGOUWIKI)))
+        current = await updater.latest_name(actor.model_copy(update={"raw": raw}), sougouwiki)
+        if current is not None and (ONE_OFF_MARK in current.basis or LATER_MARK in current.basis):
+            found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-one-off-name"] = _one_off_names_and_level_figures
+
+
+async def _followed_avatars(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 库里的头像里有只填空页、或没采用但网址还留着的页的图的演员."""
+    fill = {str(SiteName.JAVDATABASE), str(SiteName.AVWIKI_PERFECT)}
+    found: set[int] = set()
+    for actor in await repo.get_actors(actor_ids):
+        assert actor.id is not None
+        sites = {site for site in actor.raw or {} if site in fill}
+        for row in await repo.list_actor_identity_records(actor.id):
+            unadopted = row.status != SiteStatus.ACCEPTED and row.site in (actor.source_urls or {})
+            if unadopted or (row.detail or {}).get(FILL_ONLY):
+                sites.add(row.site)
+        for site in sites:
+            page = _stored_snapshot((actor.raw or {}).get(site))
+            if page is not None and set(page.image_urls) & set(actor.image_urls or []):
+                found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-avatar-follows-link"] = _followed_avatars

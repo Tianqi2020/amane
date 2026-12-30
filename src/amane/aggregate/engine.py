@@ -278,6 +278,7 @@ from .series_gate import (
     series_candidates,
 )
 from .single_source import (  # (fork) 单一来源的人怎么判
+    contested_seats,
     off_era,
     official_names_by_source,
     other_evidence,
@@ -5840,6 +5841,42 @@ def _adds_no_person(extra: ExtraCostar, state: ExecutionState) -> bool:
     return bool(mine) and any(_sole_entities([item.name], state.actor_identity) & mine for item in state.result.actors)
 
 
+def _same_seat_extras(
+    state: ExecutionState,
+    stated: int | None,
+    sources: Sequence[tuple[SourceKey, Sequence[FilmActor]]],
+    judged: Sequence[tuple[ExtraCostar, CostarStatus, CostarReason | None, Seat | None]],
+    verdicts: Sequence[SeatVerdict],
+    same: Callable[[str, str], bool],
+) -> set[int]:
+    """(fork) 本批要补入的单一来源候选里可能同一座位的 (``single_source.contested_seats``), 返回在 ``judged`` 里的下标.
+    只看除了这份名单外没有别的依据的人: 演员库认得 (有资料 / 作品)、演员页作品列表有本片、片名写了她、用户采纳过的另有依据, 不在其内."""
+    kept = [
+        (index, extra, reason, seat)
+        for index, ((extra, status, reason, seat), verdict) in enumerate(zip(judged, verdicts, strict=True))
+        if status is CostarStatus.ADOPTED and verdict is SeatVerdict.KEEP and not (seat and seat.same_person)
+    ]
+    unsure = [
+        (index, extra)
+        for index, extra, reason, _ in kept
+        if len(extra.groups) < MIN_COSTAR_GROUPS
+        and reason in (CostarReason.SINGLE_SOURCE_NO_CONFLICT, CostarReason.WIKI_LISTED)
+    ]
+    if len(unsure) < 2:
+        return set()
+    lists = [non_male_actors(actors) for key, actors in sources if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES]
+    identity = state.actor_identity
+    heads = _head_count([*non_male_actors(state.result.actors), *(extra.actor for _, extra, _, _ in kept)], identity)
+    found = contested_seats(
+        [([extra.actor.name, *extra.written.values()], extra.groups) for _, extra in unsure],
+        [[a.name for a in actors] for actors in lists],
+        heads,
+        stated if stated is not None else max((_head_count(actors, identity) for actors in lists), default=0),
+        same,
+    )
+    return {unsure[i][0] for i in found}
+
+
 def _head_count(actors: Sequence[FilmActor], identity: Mapping[str, ActorEntity]) -> int:
     """(fork) 名单人数: 演员库里命中同一个实体的几种写法算一人 (落库按实体挂人)."""
     seen: set[int] = set()
@@ -6149,8 +6186,12 @@ async def _supplement_costars(
             stage="supplement",
         )
     held = iter(headcount[len(on_list) :])
-    for extra, status, reason, seat in judged:
-        verdict = next(held) if seat is not None else SeatVerdict.KEEP
+    verdicts_by_row = [next(held) if seat is not None else SeatVerdict.KEEP for *_, seat in judged]
+    shared = _same_seat_extras(state, stated, sources, judged, verdicts_by_row, matcher.same)  # (fork)
+    for index, ((extra, status, reason, _seat), verdict) in enumerate(zip(judged, verdicts_by_row, strict=True)):
+        if index in shared:
+            state.costars.append(costar_entry(extra, CostarStatus.PENDING, CostarReason.SAME_SEAT))
+            continue
         if verdict is not SeatVerdict.KEEP:
             why = CostarReason(verdict.value)
             current().info(

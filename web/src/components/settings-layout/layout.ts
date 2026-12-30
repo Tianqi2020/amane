@@ -354,6 +354,9 @@ export const SETTINGS_LAYOUT = [
             title: "actorIdentity",
             fields: [
               "identity_foreign_conflict_ratio",
+              "identity_short_name_min_films",
+              "identity_birth_year_conflict",
+              "identity_height_conflict_cm",
               "identity_female_only_sites",
               "identity_ts_genres",
               "identity_virtual_genres",

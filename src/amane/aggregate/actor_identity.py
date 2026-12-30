@@ -36,11 +36,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import hashlib
 import json
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
@@ -91,6 +93,7 @@ from .name_strength import is_generic_name, is_weak_name
 __all__ = [
     "BIRTHDAY_NEAR_DAYS",
     "BIRTHDAY_TIER_NAMES",
+    "BODY_HELD",
     "CLAIM_HELD",
     "DEFAULT_BIRTHDAY_TIERS",
     "DEFAULT_HEIGHT_GAP_CM",
@@ -104,6 +107,7 @@ __all__ = [
     "NUMERIC_TOLERANCE",
     "OFFICIAL_RANK_MAX",
     "PAGE_MIXED",
+    "RIVAL_PAGE",
     "SINGLE_SOURCE_REVIEW_FIELDS",
     "THIN_ZERO_OVERLAP",
     "TIEBREAK_FIELDS",
@@ -120,8 +124,12 @@ __all__ = [
     "SiteStatus",
     "assess_film_overlap",
     "backed_birthdays",
+    "body_contradiction",
     "build_film_refs",
     "cast_list_keys",
+    "drop_lone_stash_box",
+    "group_birthday_conflict",
+    "group_birthday_holds",
     "identity_key",
     "is_other_birthday",
     "is_unnamed_page",
@@ -134,6 +142,7 @@ __all__ = [
     "source_group",
     "stored_values",
     "vote_fields",
+    "witness_group",
 ]
 
 MIN_FOREIGN_FILMS = 3
@@ -248,6 +257,19 @@ class SiteStatus(StrEnum):
 
 def source_group(site: str) -> str:
     return INDEPENDENCE_GROUPS.get(str(site), str(site))
+
+
+SAME_DATA_GROUPS: Mapping[str, str] = {
+    # (fork) javstash 与 stashdb 是同一套 stash-box 数据: 实测两站给的外部编号 97.6% 相同, 编号计票已算一票, 互相不能作证.
+    # 别的同源站 (抄 minnano 的几个、维基系) 已在 ``INDEPENDENCE_GROUPS``; avwiki 不是演员资料站, theporndb 是另一个库.
+    "javstash": "stashbox",
+    "stashdb": "stashbox",
+}
+
+
+def witness_group(site: str) -> str:
+    """(fork) 作证用的来源组: 在 ``source_group`` 之上再把同一套数据的站并成一组 (``SAME_DATA_GROUPS``). 只用于「谁能给这一页作证」, 不改计票."""
+    return SAME_DATA_GROUPS.get(str(site), source_group(site))
 
 
 @dataclass(frozen=True)
@@ -1219,6 +1241,10 @@ class Resolution:
     """(fork, 用户 12-22) 混了别人早年作品的页面 (``_mark_predebut_pages``) 独家列的名字: 库里的照撤."""
     far_birthday_sites: frozenset[str] = frozenset()
     """(fork, 用户 12-22) 生日与更强来源差很多、但有作品或全名互证而照用的页面: 生日不参与计票."""
+    disproved_held: frozenset[str] = frozenset()
+    """(fork) 待审而生日与她采用的页差很多年、身高或名字也对不上的站: 是反证."""
+    lacking_sites: frozenset[str] = frozenset()
+    """(fork) 只因依据不够判不用的站 (``UNUSED``, 没有反证; 待审的照旧): 库里出自它们的字段值与编号不回撤."""
     fill_only_sites: frozenset[str] = frozenset()
     """(fork) 页面主名是已知别名、生日与核对通过的页面一致的站 (``_birthday_backed_by``): 采用, 只填空, 不计票."""
     far_birthday_names: frozenset[str] = frozenset()
@@ -1260,9 +1286,15 @@ class PageClaim:
     name: str
     confirmed: bool
     """她对这一页有作品证据 (身份记录 ``evidence=confirmed``)."""
+    blocks: bool = False
+    """两人的合并审核未结, 页面主名是她的名字、不是本演员的 (``actor_borrowed_name.blocked_by_rival``)."""
+    profile_match: bool = False
+    """(fork) 页面的完整生日 (及两边都有时的身高) 与她的资料一样."""
 
 
 CLAIM_HELD = "claim_held"
+CLAIM_EVIDENCED = "claim_evidenced"
+"""(fork) 身份记录 detail 的键: 同一外部页的认领者里有身份证据的那几位."""
 COSTAR_OVERLAP = "costar_overlap"
 """(fork, 用户 12-21) 身份记录 detail 的键: 与页面重合、却不能证明身份的影片 (``FilmRefs.unproven``: 多人片里页面那位是另一格), 不算作品重合."""
 SHARED_PAGE = "shared_page"
@@ -1276,6 +1308,15 @@ ZERO_OVERLAP = "zero_overlap"
 """(fork) 身份记录 detail 的键: 页面作品表与库里该演员的影片零重合 (没判 ``FOREIGN``): 跨站作品号放行时与 ``FOREIGN`` 同一口径 (``_release_by_cross_site_numbers``)."""
 FILL_ONLY = "fill_only"
 """(fork) 身份记录 detail 的键: 生日作证认回来的页面 (``_birthday_backed_by``): 只填空; 定艺名时能作「也记着这个名字」的依据, 不算主名的一票."""
+BODY_HELD = "body_held"
+"""(fork) 身份记录 detail 的键: 短名零重合页因一项身体冲突转待审; 这一行要留给人看, 程序不结案."""
+RIVAL_PAGE = "rival_page"
+"""(fork) 身份记录 detail 的键: 合并审核未结的两人共有页, 判给对方 (本演员的网址、这一页带来的头像一并撤)."""
+CHECKED_ID_KEYS: tuple[str, ...] = ("minnano", "wikidata", "imdb")
+"""(fork) 罗马字主名页拿来对照她已采用页的编号: 一致算依据, 不一致算反证. twitter / instagram 一人常有几个号, 不在内."""
+NAME_BACKED = "name_backed"
+"""(fork) 身份记录 detail 的键: 罗马字主名、另有两条独立依据认回来的页面 (``_latin_page_backing``): 采用但只填空
+(不参加计票, 页上的名字不写进别名; 已写进库的编号不再回撤)."""
 PAGE_MIXED = "page_mixed"
 """(fork) 身份记录 detail 的键: 作品有重合, 但官方出演者名单冲突超过比例 (``IdentityRules.foreign_conflict_ratio``) 且不少于 ``foreign_min_conflicts`` 部:
 页面的作品表混了别人的作品. 页面主名不是展示名 / 可信别名时转 ``HELD`` (``_apply_page_mixed``), 是的话照常采用."""
@@ -1324,10 +1365,13 @@ def _apply_page_claims(
                 detail[SHARED_PAGE] = True
             res.assessments[site] = dataclasses.replace(res.assessments[site], detail=detail)
             continue
-        strong = [o.name for o in others if o.confirmed or identity_key(o.name) == identity_key(meta.name or "")]
+        # (fork) 页面主名是通用名时, 名字相同不算证据
+        strong = [
+            o.name for o in others if o.confirmed or o.profile_match or (page_key and identity_key(o.name) == page_key)
+        ]
         res.status[site] = SiteStatus.HELD
         res.reasons[site] = (
-            f"同一外部页库里的 {names} 也采用着"
+            f"同一外部页库里的 {names} 名下也有这一页的快照"
             + (f" ({'、'.join(strong)} 有身份证据)" if strong else "")
             + (
                 f", 页面主名是 {'、'.join(owner)} 的展示名、不是本演员的 (作品表可能混了两个人): 不用"
@@ -1337,6 +1381,8 @@ def _apply_page_claims(
                 else ", 本演员对这一页没有作品证据, 页面主名也不是她的展示名: 不用"
             )
         )
+        if strong:  # (fork) 别人对这一页有身份证据: 是反证 (``handlers/actor_withdraw.page_disproved``)
+            detail[CLAIM_EVIDENCED] = sorted(o.actor_id for o in others if o.name in strong)
         res.assessments[site] = dataclasses.replace(res.assessments[site], detail={**detail, CLAIM_HELD: True})
         held.add(site)
     res.same_person_claims = tuple(same_person)
@@ -1584,10 +1630,28 @@ def resolve_site_results(
         res.assessments[site] = Assessment(
             Evidence.NONE, listed=a.listed, reason=a.reason, detail={**detail, "doubted_name": name}
         )
+    rival_pages = {  # (fork) 合并审核未结、判给对方的共有页: 同样要在认名字、当锚、跨站放行之前去掉
+        site: others
+        for site, others in (page_claims or {}).items()
+        if site in present and site not in adopted_sites and site not in borrowed and any(o.blocks for o in others)
+    }
+    for site, others in rival_pages.items():
+        a = res.assessments[site]
+        detail = {
+            k: v for k, v in a.detail.items() if k not in ("cast_name", "cast_matched_numbers", "matched_numbers")
+        }
+        res.assessments[site] = Assessment(
+            Evidence.NONE,
+            listed=a.listed,
+            reason=a.reason,
+            detail={**detail, "page_claims": sorted(o.actor_id for o in others), CLAIM_HELD: True, RIVAL_PAGE: True},
+        )
     _mark_predebut_pages(res, present, display_name)
     res.verified_names = _verify_by_direct_pages(res, present, refs, display_name, rules)
     display_keys = {key for key in (identity_key(display_name),) if key} if display_name else set()
-    _release_by_cross_site_numbers(present, res.assessments, display_keys)
+    _release_by_cross_site_numbers(
+        {s: m for s, m in present.items() if s not in rival_pages}, res.assessments, display_keys
+    )
     from .actor_unverified import apply_chain, settle_unadopted  # (fork) 该模块反过来用本模块
 
     apply_chain(res, present, refs, display_name, compilations, placeholders)  # (fork) 经她核对通过的页面能证明是她的
@@ -1605,6 +1669,17 @@ def resolve_site_results(
         res.reasons[site] = (
             f"页面主名「{present[site].name}」是库里「{other}」的名字, 写本人展示名的来源比写它的多: 这一页是那一位的, 不用"
         )
+    listed_too = [  # (fork) 判给那一位的页面也列着本演员的展示名: 两人可能是同一人, 只提审不合并
+        (site, PageClaim(0, other, False))
+        for site, other in borrowed.items()
+        if display_keys & _identity_keys(present[site])
+    ]
+    for site, others in rival_pages.items():
+        names = "、".join(sorted({o.name for o in others if o.blocks}))
+        res.status[site] = SiteStatus.HELD
+        res.reasons[site] = f"同一外部页库里的 {names} 也收着, 页面列的是她的名字, 两人的合并审核未结: 等审核结案"
+        if display_keys & _identity_keys(present[site]):
+            listed_too.extend((site, o) for o in others if o.blocks)
     for site, name in links.rejected.items():  # (fork)
         res.status[site] = SiteStatus.UNUSED
         res.reasons[site] = (
@@ -1640,6 +1715,8 @@ def resolve_site_results(
                 mixed_held.add(site)
     proven_keys = {identity_key(n) for n in res.verified_names}
     claim_held = _apply_page_claims(res, present, evidence, display_keys, page_claims or {}, proven_keys)
+    claim_held |= set(rival_pages)
+    res.same_person_claims = (*res.same_person_claims, *listed_too)
     if external_female is not None:
         res.female_evidence, res.gender_basis = external_female
     for site in blind_sites:
@@ -1664,6 +1741,7 @@ def resolve_site_results(
     _apply_occupation(res, present, display_name)
     _apply_alias_only_contradiction(res, present)
     _apply_namesake_page(res, present, display_name, refs)
+    body_held = _apply_short_name_body(res, present, rules, refs, display_keys)  # (fork)
     known = {identity_key(n): origin for n, origin in (known_names or {}).items() if identity_key(n)}
     stored_known = known
     # 站点记录过的已有别名, 只有记录它的站里有「锚」(作品核对通过或页面主名就是展示名, 且本次页面仍列着这个别名;
@@ -1769,6 +1847,21 @@ def resolve_site_results(
     unvouched: set[str] = set()
     removed_sites: set[str] = set()
     fill_only: set[str] = set()
+    lacking: set[str] = set()
+
+    def disproved(site: str, meta: ActorMetadata) -> bool:
+        """(fork) 这一页有没有反证 (作品对不上, 一页两人, 生日相差远, 身体冲突, 编号冲突); 没有的只是依据不够."""
+        a = res.assessments[site]
+        others = {s: m for s, m in usable.items() if s != site}
+        return bool(
+            a.counter
+            or a.detail.get(PAGE_MIXED)
+            or "身高" in body_contradiction(site, meta, others, rules)
+            # 只看生日不算反证: 差够年数、名字也不是她的才算
+            or (_far_birth_year(site, meta, others, rules) and identity_key(meta.name or "") not in display_keys)
+            or (_id_conflict(site, meta, anchored) and not _id_gap_excused(site, meta, res, usable, anchored))
+        )
+
     for site, meta in usable.items():
         # 没有主名的页面 (现有爬虫都给主名, 只在替身数据里见到) 无从按名字判断, 照旧不拦.
         if site in anchored or not meta.name:
@@ -1781,6 +1874,15 @@ def resolve_site_results(
             continue
         a = res.assessments[site]
         named_linked = _alias_supported(site, meta, display_keys, known)
+        if named_linked and (  # (fork) 罗马字主名页另有两条独立依据
+            backing := _latin_page_backing(
+                site, res, usable, vouchers, display_name, display_keys, rules, anchored, placeholders
+            )
+        ):
+            res.reasons[site] = f"页面主名是罗马字; {backing}; 只填空"
+            res.assessments[site] = dataclasses.replace(a, detail={**a.detail, NAME_BACKED: True, FILL_ONLY: True})
+            fill_only.add(site)  # 罗马字页的数值常不准: 不参加计票, 不改已有的值
+            continue
         named = "展示名只出现在页面别名里" if named_linked else "页面名字里没有展示名"
         full_linked = _full_name_linked(site, meta, display_keys, known)  # (fork, 用户 12-27) 短名 / 罗马字对上不算
         if named_linked and not full_linked:
@@ -1828,7 +1930,10 @@ def resolve_site_results(
             res.reasons[site] = f"页面主名不是这个演员, {named}, 没有作品证据; {why}"
             unvouched.add(site)
         removed_sites.add(site)
-    res.unvouched_sites = frozenset(unvouched | claim_held | mixed_held)
+        if res.status[site] is SiteStatus.UNUSED and not disproved(site, meta):
+            lacking.add(site)
+    res.unvouched_sites = frozenset(unvouched | claim_held | mixed_held | body_held)
+    res.lacking_sites = frozenset(lacking)
     res.fill_only_sites = frozenset(fill_only)
     usable = {site: meta for site, meta in usable.items() if site not in removed_sites}
     voting = {site: meta for site, meta in voting.items() if site not in removed_sites | fill_only}
@@ -1837,6 +1942,7 @@ def resolve_site_results(
         for site, meta in voting.items()
     }
     voting = {site: sane_profile(meta) for site, meta in voting.items()}  # (fork) 英寸三围、不是地名的出身地
+    voting = drop_lone_stash_box(voting)  # (fork)
     res.votes = vote_fields(
         voting,
         evidence,
@@ -1862,19 +1968,139 @@ def resolve_site_results(
         tiers=tiers,
         filled=filled,
     )  # (fork)
+    if "birthday" not in decided:  # (fork)
+        _hold_group_birthday(res.votes, usable, res.birthday_demoted, current)
     _settle_measurement_set(res.votes, voting, evidence, current, decided, order)  # (fork)
     for site in usable:
         res.status[site] = SiteStatus.ACCEPTED
     res.kept = usable
+    res.disproved_held = frozenset(
+        site
+        for site, status in res.status.items()
+        if status is SiteStatus.HELD
+        and (meta := present.get(site)) is not None
+        and _far_birth_year(site, meta, usable, rules)
+        and (
+            identity_key(meta.name or "") not in display_keys
+            or "身高" in body_contradiction(site, meta, usable, rules or IdentityRules())
+        )
+    )
     settle_unadopted(res, present, refs)  # (fork) 没采用的页面按规则结案
     return res
 
 
+_WIKI_LEAD_BIRTHDAY = re.compile(
+    r"[（(][^（()）]{0,60}?((?:19|20)\d\d)年(?:（[^）]*）)?\s*(\d{1,2})月(\d{1,2})日\s*[-‐–—－〜~]"
+)
+"""(fork) 日文维基首句「（かな、1994年11月17日- ）」里的生日."""
+
+
+_WIKIPEDIA_BIRTHDAY_FROM: dict[str | None, str] = {"wikidata": "Wikidata P569", "infobox": "维基信息框"}
+"""(fork) 维基百科快照的 ``birthday_from`` -> 待审说明里的出处叫法."""
+
+
+def group_birthday_conflict(
+    metas: Mapping[str, ActorMetadata], ignored: Collection[str] = ()
+) -> tuple[dict[str, tuple[str, ...]], str] | None:
+    """(fork) 维基条目本身 (结构化字段、正文首句、wikidata) 的完整生日自相矛盾, 别的独立来源组又一个都不支持时, 返回 ``(各值 -> 出处, 说明)``.
+
+    同组的 ``PASSIVE_SITES`` (tmdb) 与 avbase 不参与判矛盾; tmdb 写着其中某个值时只列进出处. ``ignored`` 是生日按占位写法
+    降了精度的站. 错开一天的算同一个生日."""
+    entry: list[tuple[str, str, date, str]] = []  # (站, 出处叫法, 日, 原值)
+    listed: list[tuple[str, str, date, str]] = []
+    others: list[date] = []
+    for site, meta in metas.items():
+        if site in ignored:
+            continue
+        origin = _WIKIPEDIA_BIRTHDAY_FROM.get(meta.birthday_from, "Wikidata P569 或信息框 (快照没记是哪一处)")
+        found = [({"wikipedia": origin, "wikidata": "Wikidata P569"}.get(site, site), str(meta.birthday or ""))]
+        if site == "wikipedia" and (lead := _WIKI_LEAD_BIRTHDAY.search((meta.overview or "")[:250])):
+            found.append(("维基正文首句", f"{lead[1]}-{int(lead[2]):02d}-{int(lead[3]):02d}"))
+        for label, value in found:
+            if date_precision(value) != "day" or len(value) < 10:
+                continue
+            with contextlib.suppress(ValueError):
+                item = (site, label, date.fromisoformat(value[:10]), value)
+                if source_group(site) != "wikipedia":
+                    others.append(item[2])
+                elif site in _WIKI_ENTRY_PAGES:
+                    entry.append(item)
+                elif site in PASSIVE_SITES:
+                    listed.append(item)
+    if all(abs((a[2] - b[2]).days) <= 1 for a in entry for b in entry):
+        return None
+    if any(abs((day - other).days) <= 1 for _, _, day, _ in entry for other in others):
+        return None
+    days = {value: day for _, _, day, value in entry}
+    all_items = entry + [item for item in listed if item[3] in days]
+    values = {value: tuple(dict.fromkeys(site for site, _, _, v in all_items if v == value)) for value in days}
+    note = "维基条目自己的生日前后不一, 没有别的独立来源支持任一值, 不自动取: " + "; ".join(
+        f"{value} ({'、'.join(label for _, label, _, v in all_items if v == value)})" for value in days
+    )
+    return values, note
+
+
+_WIKI_ENTRY_PAGES: frozenset[str] = frozenset({"wikipedia", "wikidata"})
+"""(fork) 页面就是维基条目本身的站: 生日矛盾只在它们之间比."""
+
+
+_WIKI_ENTRY_SITES: frozenset[str] = frozenset({"wikipedia", "wikidata", "tmdb"})
+"""(fork) 生日直接出自维基条目的站 (avbase 同组但页面是它自己整理的, 由它定的值不受这条影响)."""
+
+
+def group_birthday_holds(
+    values: Collection[str], winner: object, winner_site: str | None, kept: LibraryValue | None
+) -> bool:
+    """(fork) 胜出的值要不要因为维基条目自相矛盾 (``values``) 压下来: 它是那几个值之一, 而且出自维基这组."""
+    if str(winner) not in values or winner_site not in _WIKI_ENTRY_SITES | {LIBRARY_SITE}:
+        return False
+    if winner_site == LIBRARY_SITE and kept is not None:
+        origin = kept.origin.partition(":")[0]
+        return not origin or source_group(origin) == "wikipedia"  # 现值记着别的来源组: 有独立支持
+    return True
+
+
+def _hold_group_birthday(
+    votes: dict[str, FieldVote],
+    metas: Mapping[str, ActorMetadata],
+    ignored: Collection[str],
+    current: Mapping[str, LibraryValue],
+) -> None:
+    """(fork) ``group_birthday_conflict`` 命中、胜出的又是维基条目里那几个值之一时改成冲突: 保留库里现值 (空就空), 转待审."""
+    vote, found = votes.get("birthday"), group_birthday_conflict(metas, ignored)
+    if found is None or vote is None or vote.conflict:
+        return
+    if not group_birthday_holds(found[0], vote.winner, vote.winner_site, current.get("birthday")):
+        return
+    votes["birthday"] = FieldVote("birthday", None, True, found[0], settled=found[1])
+
+
+STASH_BOX_SITES: frozenset[str] = frozenset({"stashdb", "javstash"})
+"""(fork) stash-box 系: 罩杯常比日本来源小一两个字母, 胸围有的给的是胸罩下围, 不单独填空."""
+
+
+def drop_lone_stash_box(metas: Mapping[str, ActorMetadata]) -> dict[str, ActorMetadata]:
+    """(fork) 罩杯 / 胸围只有 stash-box 系给值时去掉这个值; 别的来源给了值时它照常参与计票. 不改入参."""
+    out = dict(metas)
+    for name in ("cup", "bust"):
+        if any(getattr(m, name) not in (None, "") for site, m in out.items() if site not in STASH_BOX_SITES):
+            continue
+        for site in STASH_BOX_SITES & out.keys():
+            out[site] = out[site].model_copy(update={name: None})
+    return out
+
+
 def _keep_filled_ties(votes: dict[str, FieldVote], filled: Mapping[str, object]) -> None:
-    """(fork) 身高三围打平、只按站点顺序取值时, 库里现值 (``filled``) 就是打平的一方则留着: 分不出哪个错, 不换."""
+    """(fork) 身高三围打平时库里现值 (``filled``) 就是打平的一方则留着: 分不出哪个错, 不换. 打平指只按站点顺序取值, 或给现值与给胜者的
+    独立来源组数同为最多 (靠来源档次等分出的胜负不算数)."""
     for name in ("height", *_MEASUREMENT_SET):
         vote, value = votes.get(name), filled.get(name)
-        if vote is None or value is None or vote.tiebreak != "priority" or str(value) not in vote.tied:
+        if vote is None or value is None or vote.conflict or str(value) not in vote.candidates:
+            continue
+        groups = {v: len({source_group(s) for s in sites if s != LIBRARY_SITE}) for v, sites in vote.candidates.items()}
+        most = max(groups.values())
+        level = groups[str(value)] == most and sum(n == most for n in groups.values()) > 1
+        if not level and (vote.tiebreak != "priority" or str(value) not in vote.tied):
             continue
         if str(value) != str(vote.winner):
             site = vote.candidates[str(value)][0]
@@ -2027,6 +2253,228 @@ def _birthday_backed_by(
             far.add(source_group(other))
     same.pop(source_group(site), None)
     return "" if not same or len(far) > len(same) else min(same.values())
+
+
+def body_contradiction(
+    site: str,
+    meta: ActorMetadata,
+    others: Mapping[str, ActorMetadata],
+    rules: IdentityRules,
+    carriers: Mapping[str, ActorMetadata] | None = None,
+) -> str:
+    """(fork) 页面的生日年份或身高, 与两个以上独立来源组一致给出的值冲突 (差到 ``rules.birth_year_conflict`` 年 /
+    ``rules.height_conflict_cm`` 厘米), 而且别的独立来源里没有一个和页面一致: 返回冲突说明, 没有返回空串.
+
+    ``carriers``: 已采用的页面; 页面的值本身已由另一来源组的其中一页给出时 (生日差不到两天, 有的站常早一天; 身高相同) 那一项不算冲突."""
+    group = witness_group(site)
+    carried = [page for other, page in (carriers or {}).items() if witness_group(other) != group]
+    found: list[str] = []
+    fields = (
+        ("生日年份", rules.birth_year_conflict, lambda m: _year(m.birthday)),
+        ("身高", rules.height_conflict_cm, lambda m: m.height),
+    )
+    for label, limit, read in fields:
+        mine = read(meta)
+        if not mine:
+            continue
+        if label == "身高":
+            given = any(page.height == mine for page in carried)
+        else:
+            given = any(
+                (apart := days_apart(meta.birthday, page.birthday)) is not None and apart <= 1 for page in carried
+            )
+        if given:
+            continue
+        theirs: dict[str, set[int]] = {}
+        for other, page in others.items():
+            if witness_group(other) != group and (value := read(page)):
+                theirs.setdefault(witness_group(other), set()).add(value)
+        backers = Counter(value for values in theirs.values() for value in values)
+        if any(  # 放过冲突: 资料被动的站一家和页面一致不算
+            (value := read(page)) and abs(value - mine) < limit
+            for other, page in others.items()
+            if other not in PASSIVE_SITES and witness_group(other) != group
+        ):
+            continue
+        if agreed := sorted(value for value, n in backers.items() if n >= 2):
+            found.append(f"{label} {mine} 对 {'/'.join(str(v) for v in agreed)}")
+    return ", ".join(found)
+
+
+def _apply_short_name_body(
+    res: Resolution,
+    present: Mapping[str, ActorMetadata],
+    rules: IdentityRules,
+    refs: FilmRefs | Mapping[str, FilmRefs],
+    display_keys: set[str],
+) -> set[str]:
+    """(fork) 零重合、主名是短名或通用名的页面, 名字本身认不出人: 生日年份和身高都与多来源一致值冲突的是同名的别人,
+    只有一项冲突的待核对. 库里她的影片少于 ``rules.short_name_min_films`` 部时零重合说明不了什么, 不判. 返回转待核对的站."""
+    open_pages = {s: m for s, m in present.items() if s not in res.status}
+    backers = {s: m for s, m in open_pages.items() if s not in PASSIVE_SITES}  # 资料被动的站不参与凑一致值
+    suspects: dict[str, ActorMetadata] = {}
+    for site, meta in open_pages.items():
+        a = res.assessments[site]
+        if a.evidence is not Evidence.NONE or not a.detail.get(ZERO_OVERLAP) or not meta.name:
+            continue
+        if not (is_generic_name(meta.name) or is_weak_name(meta.name)):
+            continue
+        films = refs if isinstance(refs, FilmRefs) else refs.get(site, FilmRefs())
+        if len(films.numbers) >= rules.short_name_min_films:
+            suspects[site] = meta
+    carriers = {  # 经作品核对或主名就是展示名的页
+        s: m
+        for s, m in open_pages.items()
+        if s not in suspects
+        and (res.assessments[s].evidence is Evidence.CONFIRMED or (m.name and identity_key(m.name) in display_keys))
+    }
+    hits: dict[str, str] = {}
+    for site, meta in suspects.items():
+        if why := body_contradiction(site, meta, backers, rules, carriers):
+            hits[site] = why
+    held: set[str] = set()
+    for site, why in hits.items():
+        reason = f"作品零重合, 短名同名的人多, 又与多个独立来源冲突 ({why})"
+        if ", " in why:
+            _mark_foreign(res, site, f"{reason}: 不是同一人")
+        else:
+            res.status[site] = SiteStatus.HELD
+            res.reasons[site] = f"{reason}: 待核对"
+            a = res.assessments[site]
+            res.assessments[site] = dataclasses.replace(a, detail={**a.detail, BODY_HELD: True})
+            held.add(site)
+    return held
+
+
+def _far_birth_year(
+    site: str, meta: ActorMetadata, others: Mapping[str, ActorMetadata], rules: IdentityRules | None
+) -> bool:
+    """(fork) 页面生日年份与她别的页面一致给出的年份差 ``BIRTHDAY_CONTRADICTION_YEARS`` 年以上."""
+    strict = dataclasses.replace(rules or IdentityRules(), birth_year_conflict=BIRTHDAY_CONTRADICTION_YEARS)
+    return "生日年份" in body_contradiction(site, meta, others, strict)
+
+
+def _id_gap_excused(
+    site: str,
+    meta: ActorMetadata,
+    res: Resolution,
+    present: Mapping[str, ActorMetadata],
+    anchored: Mapping[str, ActorMetadata],
+) -> bool:
+    """(fork, 用户 12-27: 编号不能是唯一标准) 页面只差一项外部编号时, 页面主名或别名出现在她有作品证据的页上, 或她名下另一页也链着
+    同一个编号: 这一项不算反证."""
+    from .actor_dup import normalize_id
+
+    differ = _differing_ids(site, meta, anchored)
+    if len(differ) != 1:
+        return False
+    key = differ[0]
+    value = normalize_id(key, meta.provider_ids.get(key))
+    if any(normalize_id(key, m.provider_ids.get(key)) == value for s, m in present.items() if s != site):
+        return True
+    mine = {identity_key(n) for n in (meta.name, *meta.aliases) if n and not is_generic_name(n)} - {""}
+    return any(
+        other != site
+        and other not in res.status
+        and res.assessments[other].evidence is Evidence.CONFIRMED
+        and mine & _identity_keys(page)
+        for other, page in present.items()
+    )
+
+
+def _id_conflict(site: str, meta: ActorMetadata, anchored: Mapping[str, ActorMetadata]) -> str:
+    """(fork) 页面的编号 (``CHECKED_ID_KEYS``) 与另一来源组的已采用页同一键全都不同: 返回该键, 没有返回空串."""
+    differ = _differing_ids(site, meta, anchored)
+    return differ[0] if differ else ""
+
+
+def _differing_ids(site: str, meta: ActorMetadata, anchored: Mapping[str, ActorMetadata]) -> list[str]:
+    """(fork) 对不上的编号键. minnano 或 wikidata 有一个对得上时, 单是 imdb 不同不算 (imdb 常有重复条目)."""
+    from .actor_dup import normalize_id  # (fork) 该模块反过来用本模块
+
+    group = witness_group(site)
+    agreed: set[str] = set()
+    differ: list[str] = []
+    for key in CHECKED_ID_KEYS:
+        if (mine := normalize_id(key, meta.provider_ids.get(key))) is None:
+            continue
+        theirs = {
+            value
+            for s, m in anchored.items()
+            if s != site and witness_group(s) != group and (value := normalize_id(key, m.provider_ids.get(key)))
+        }
+        if mine in theirs:
+            agreed.add(key)
+        elif theirs:
+            differ.append(key)
+    if differ == ["imdb"] and agreed & {"minnano", "wikidata"}:
+        return []
+    return differ
+
+
+def _latin_page_backing(
+    site: str,
+    res: Resolution,
+    usable: Mapping[str, ActorMetadata],
+    vouchers: Mapping[str, ActorMetadata],
+    display_name: str,
+    display_keys: set[str],
+    rules: IdentityRules,
+    anchored: Mapping[str, ActorMetadata],
+    placeholders: PlaceholderTable | None,
+) -> str:
+    """(fork) 罗马字主名的页面 (主名是通用名, 别名不能替它作证) 另要两条独立依据才照用, 返回依据 (没有是空串):
+
+    - 页上的名字与展示名同键 (展示名不是通用名), 再加: 生日与另一来源组的采用页同一天, 或页上给的编号指向她已采用的页;
+    - 或 生日同一天, 且作品表与另一来源组里主名就是展示名的页重合 ``CROSS_SITE_MIN_COMMON`` 部以上.
+
+    占位写法的日期不算「同一天」. 有作品反证、生日或身高与多来源一致值冲突、编号 (``CHECKED_ID_KEYS``) 与她已采用页不同的不算."""
+    from .actor_dup import normalize_id  # (fork) 该模块反过来用本模块
+
+    meta = usable[site]
+    a = res.assessments[site]
+    if not meta.name or has_han_or_kana(meta.name) or a.counter or a.detail.get(PAGE_MIXED):
+        return ""
+    if site in res.far_birthday_sites or not display_name or is_generic_name(display_name):
+        return ""
+    if body_contradiction(site, meta, {s: m for s, m in usable.items() if s != site}, rules):
+        return ""
+    group = witness_group(site)
+    backers = {s: m for s, m in sorted(vouchers.items()) if s != site and witness_group(s) != group}
+    if _id_conflict(site, meta, anchored):
+        return ""
+
+    def witnessed(name: str, value: str) -> bool:
+        return days_apart(value, value) is not None and not (
+            placeholders is not None and placeholders.unwitnessed(name, value)
+        )
+
+    day = (meta.birthday or "")[:10]
+    same_day = (
+        next(
+            (s for s, m in backers.items() if (m.birthday or "")[:10] == day and witnessed(s, day)),
+            "",
+        )
+        if witnessed(site, day)
+        else ""
+    )
+    if _identity_keys(meta) & display_keys:
+        if same_day:
+            return f"页上的名字就是展示名, 生日与 {same_day} 一致"
+        for key, raw in sorted(meta.provider_ids.items()):
+            if (mine := normalize_id(key, raw)) is None:
+                continue
+            if key in backers and normalize_id(key, backers[key].provider_ids.get(key)) == mine:
+                return f"页上的名字就是展示名, 页上给的 {key} 编号指向她已采用的页"
+    if same_day and meta.film_numbers:
+        mine_films = {fold_number(n) for n in meta.film_numbers if n}
+        for other, page in backers.items():
+            if not page.name or identity_key(page.name) not in display_keys:
+                continue
+            common = len(mine_films & {fold_number(n) for n in page.film_numbers if n})
+            if common >= CROSS_SITE_MIN_COMMON:
+                return f"生日与 {same_day} 一致, 作品号与 {other} 重合 {common} 部"
+    return ""
 
 
 def _unsettled_verdict(
@@ -2346,7 +2794,12 @@ def _apply_misfiled_pages(
             birthdays=checked,
             is_placeholder=lambda s, day: placeholders is not None and placeholders.unwitnessed(s, day),  # (fork)
             group_of=source_group,
-            own_film=res.assessments[site].common > 0 and not films.excluded_ids,
+            own_film=(
+                res.assessments[site].common > 0
+                # 她的影片名单写过页面主名, 页面作品表又和她核对通过的页面重合: 同样认得出是本人
+                or (bool(own.keys() & dict(films.cast_listed).keys()) and _shares_verified_works(site, res, present))
+            )
+            and not films.excluded_ids,
         )
         if why is not None:
             res.status[site] = SiteStatus.UNUSED
@@ -2355,6 +2808,20 @@ def _apply_misfiled_pages(
             res.assessments[site] = dataclasses.replace(
                 a, evidence=Evidence.NONE, detail={**a.detail, "misfiled_page": meta.name}
             )
+
+
+def _shares_verified_works(site: str, res: Resolution, present: Mapping[str, ActorMetadata]) -> bool:
+    """(fork) 页面作品表与另一来源组里核对通过、不按名字归页的页面重合 ``CROSS_SITE_MIN_COMMON`` 部以上: 认得出是本人的作品表."""
+    mine = {fold_number(n) for n in present[site].film_numbers if n}
+    return any(
+        other not in res.status
+        and other not in NAME_KEYED_SITES
+        and other not in PASSIVE_SITES
+        and source_group(other) != source_group(site)
+        and res.assessments[other].evidence is Evidence.CONFIRMED
+        and len(mine & {fold_number(n) for n in page.film_numbers if n}) >= CROSS_SITE_MIN_COMMON
+        for other, page in present.items()
+    )
 
 
 def _apply_two_people_pages(
@@ -2840,6 +3307,11 @@ def merge_actor_checked(
         kept[site] = kept[site].model_copy(update={"birthday": None, "provider_ids": {}})
     for site, meta in kept.items():  # (fork)
         kept[site] = sane_profile(meta)
+    for site in kept:  # (fork) 罗马字只填空页只新写本站编号: 页上的第三方链接常是同名的别人; 库里已有的不受影响
+        a = resolution.assessments.get(site)
+        if a is not None and a.detail.get(NAME_BACKED):
+            own = {k: v for k, v in kept[site].provider_ids.items() if k == site}
+            kept[site] = kept[site].model_copy(update={"provider_ids": own})
     fill = resolution.fill_only_sites  # (fork) 只填空的页排最后: 正常来源的值 (和新图) 先到
     sites_profile = sorted((s for s in profile_sites if s in kept), key=lambda s: s in fill)
     sites_image = [s for s in image_sites if s in kept and not (s in fill and s in sites_profile)]
@@ -2870,24 +3342,32 @@ def merge_actor_checked(
                     out.field_sources[basis_key(name)] = encode_basis(
                         KIND_MULTI, vote.winner_site, vote.winner, vote.groups
                     )
+    cups = drop_lone_stash_box(kept)  # (fork) 罩杯按胸围换站时同样不取单独的 stash-box 值
     bust = resolution.votes.get("bust")
     if bust is not None and bust.whole_set:  # (fork) 整套的罩杯在写这一整套的站里取
-        pick_set_cup(out, kept, bust.whole_set, group_of=source_group)
+        pick_set_cup(out, cups, bust.whole_set, group_of=source_group)
     else:
         pair_cup_with_bust(  # (fork)
             out,
-            kept,
+            cups,
             sites_profile,
             bust=bust.winner if bust is not None and not bust.conflict else stored_bust,
             tolerance=NUMERIC_TOLERANCE["bust"],
             group_of=source_group,
         )
 
+    # (fork) 罩杯不计票, 上面按来源顺序取到的单独 stash-box 值在这里清掉 (库里已存的值不动)
+    if (source := out.field_sources.get("cup")) in STASH_BOX_SITES and cups[source].cup is None:
+        out.cup = None
+        out.field_sources.pop("cup")
     aliases: list[str] = []
     # (fork, 用户 12-21 第 2 轮) 采用的页面的名字照写 (名字规则采用的页面给的读音、旧名多半只有它有, 不要求第二个来源组印证);
     # 生日与强来源差 5 年以上的页面的主名是另一个人的名字, 别的页面列着也不写 (她已证实名字的写法除外)
     for site in sites_profile:
         meta = kept[site]
+        a = resolution.assessments.get(site)
+        if a is not None and a.detail.get(NAME_BACKED):
+            continue  # (fork) 罗马字页认回来只为编号与资料空位, 不往别名里添 (页上的别名常混着单个名字)
         for alias in [*clean_actor_aliases(meta.name or ""), *meta.aliases]:
             if alias in aliases or far_birthday_name(alias, resolution):
                 continue

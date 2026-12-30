@@ -25,6 +25,7 @@ from ..aggregate.actor_avatar import (  # (fork)
 from ..aggregate.actor_conflict_settle import user_decided  # (fork)
 from ..aggregate.actor_dup import normalize_id  # (fork) wikidata 按编号查人
 from ..aggregate.actor_fill_only import apply_fill_only  # (fork)
+from ..aggregate.actor_id_vote import settle_provider_ids  # (fork)
 from ..aggregate.actor_identity import (
     BIRTHDAY_CONTRADICTION_YEARS,
     PAGE_MIXED,
@@ -67,6 +68,7 @@ from ..aggregate.actor_split import SplitPlan, is_mixed_page
 from ..aggregate.actor_unverified import COMPILATION_ACTORS  # (fork)
 from ..aggregate.actor_vote import (
     minority_conflicts,
+    still_opposed,
 )  # (fork)
 from ..aggregate.actor_withdraw import WithdrawPlan  # (fork)
 from ..aggregate.alias_hygiene import clean_site_aliases
@@ -159,9 +161,10 @@ from .actor_alias_clean import (  # (fork)
     stored_minnano_page,
     stored_minnano_work_titles,
 )
-from .actor_avatar import pick_avatars  # (fork)
+from .actor_avatar import pick_avatars, reject_borrowed_image  # (fork)
 from .actor_borrowed_name import (  # (fork)
     DECLINE_PREFIX,
+    blocked_by_rival,  # (fork)
     borrowed_pages,
     decline_basis,
     reopen_page_only_declines,
@@ -192,7 +195,7 @@ from .actor_site_backfill import (  # (fork)
 )
 from .actor_stage_name import StageNameUpdater, is_actor_scraped
 from .actor_stored_credit import refresh_stored_credit  # (fork)
-from .actor_withdraw import WithdrawOutcome, untrusted_sites_of, withdraw_untrusted  # (fork)
+from .actor_withdraw import WithdrawOutcome, page_disproved, untrusted_sites_of, withdraw_untrusted  # (fork)
 from .birthday_placeholders import load_placeholder_table  # (fork)
 from .cast_roster import CastRosterCache  # (fork)
 from .models import ActorPushPayload, ActorScrapePayload, ActorScrapeResult, CacheKind
@@ -230,6 +233,18 @@ def _not_configured(crawler: object | None) -> str | None:
         return None
     reason = check()
     return reason if isinstance(reason, str) else None
+
+
+def _same_profile(page: ActorMetadata, actor: Actor | None, aliases: Sequence[str]) -> bool:
+    """(fork) 页面资料和她逐项吻合: 身高不冲突, 且完整生日一样, 或页面列着她的另一个名字 (主名与通用名不算)."""
+    if actor is None or (page.height and actor.height and page.height != actor.height):
+        return False
+    day = str(page.birthday or "")
+    if len(day) == 10 and "-00" not in day and str(actor.birthday or "") == day:
+        return True
+    main = identity_key(page.name or "")
+    listed = {identity_key(n) for n in page.aliases if n and not is_generic_name(n)} - {"", main}
+    return bool(listed & {identity_key(n) for n in aliases})
 
 
 class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
@@ -327,6 +342,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         verified = resolution.verified_names if resolution is not None else ()
         strong = resolution.strong_birth_year if resolution is not None else None
         others: set[str] = set()
+        former: set[str] = set()  # (fork) 别的演员署过作品的旧名, 本演员没收着的
+        own = {identity_key(a) for a in await self._repo.get_actor_aliases(actor.id or 0)}
         far: list[str] = []
         for alias in dict.fromkeys(aliases):
             key = identity_key(alias)
@@ -336,7 +353,11 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 far.append(alias)
                 continue
             for other in await self._repo.find_actors_like_name(alias, exclude_id=actor.id):
-                if other.id == actor.id or identity_key(other.name) != key:
+                if other.id == actor.id or other.id is None:
+                    continue
+                if identity_key(other.name) != key:
+                    if key not in own and await self._former_name_of(other, key):
+                        former.add(key)
                     continue
                 if not is_generic_name(other.name):
                     others.add(key)
@@ -347,12 +368,25 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 ):
                     far.append(alias)  # 通用名正好是另一位的展示名, 两人生日差 5 年以上: 是那一位的名字
                     break
-        kept, dropped = clean_site_aliases(actor.name, [a for a in aliases if a not in far], others)
+        kept, dropped = clean_site_aliases(actor.name, [a for a in aliases if a not in far], others, former)
         dropped += [(name, "far_birthday") for name in far]
         if dropped:
             rec.info("site aliases filtered", dropped=[{"name": n, "reason": r} for n, r in dropped])
         # 只有别人的名字交给回撤; 重复写法 / 与展示名同键 / 含系列词的只是这次不重复写, 库里已有的不撤
         return kept, [name for name, reason in dropped if reason in ("other_actor_display_name", "far_birthday")]
+
+    async def _former_name_of(self, other: Actor, key: str) -> bool:
+        """(fork) ``key`` 是 ``other`` 的旧名: 她收着这个别名, 且署着它出过作品 (avbase 作品表或库里影片署名).
+        只是别名相同、两边都没在作品上署过的不算 (同名写法照记, 查重靠它认出通用的短名与并错的页)."""
+        assert other.id is not None
+        if not any(identity_key(a) == key for a in await self._repo.get_actor_aliases(other.id)):
+            return False
+        page = (other.raw or {}).get(str(SiteName.AVBASE))
+        if isinstance(page, Mapping):
+            for field in ("solo_credits", "original_credits", "credited_names"):
+                if any(identity_key(str(name)) == key for name in page.get(field) or ()):
+                    return True
+        return any(identity_key(film.name or "") == key for film in await self._repo.get_actor_name_credits(other.id))
 
     async def _has_profile_snapshot(self, actor_id: int) -> bool:
         """库里有 sougouwiki 以外的站点快照 (``is_actor_scraped``): 只有艺名核对快照的演员没按档案处理过, 在线补刮还要排他."""
@@ -1150,6 +1184,13 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             filled={name: getattr(actor, name, None) for name in VOTE_FIELDS},
         )
         await self._honor_manual_reviews(payload.actor_id, resolution)
+        await reject_borrowed_image(  # (fork) gfriends 给的文件名是另一位演员
+            self._repo,
+            actor,
+            by_site.get(SiteName.GFRIENDS),
+            resolution,
+            kept_sites={*adopted_sites, *await self._repo.trusted_actor_sites(payload.actor_id)},
+        )
         # (fork) 库内值对平票的保护 (Q207) 在 ``vote_fields(library=)`` 里按「库内一票」算 (只有多源核对或人工审定采用的值才算);
         # 单一来源改生日 (差一年以上) 由 ``vote_fields(stored=)`` 转人工审
         # 本次结果优先写回, 空位由库内值兜底.
@@ -1182,6 +1223,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             existing_aliases=existing_aliases,
         )
         merged = merge_actor_scrape_result(site_agg, current_agg)
+        merged = settle_provider_ids(merged, site_agg, current_agg, resolution.kept)  # (fork) 编号按来源组计票
         # AUTO 写入: 锁定字段保留库内值; 下载与任务结果同以过滤后集合为准, 不为注定丢弃的新图下载.
         merged = filter_locked_person_data(merged, locked=locked_fields_of(actor), current=actor_to_aggregated(actor))
         restored = await self._repo.restored_actor_values(payload.actor_id)
@@ -1287,7 +1329,17 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             ),
         )
         stale_now = stale_sites(merged.raw, stamp.isoformat())
-        merged = await fix_profile(self._repo, actor, merged, resolution, by_site, restored)  # (fork)
+        keep_image_sites: set[str] = set()
+        merged = await fix_profile(  # (fork)
+            self._repo,
+            actor,
+            merged,
+            resolution,
+            by_site,
+            restored,
+            fill_only=fill_only_sites,
+            keep_image_sites=keep_image_sites,
+        )
         old_tagline = actor.tagline  # (fork)
         apply_aggregated_to_actor(actor, merged)
         # 别名行整表替换为「既有行 + 站点名」并集 (去重/去展示名/锁判定在行写入层).
@@ -1358,6 +1410,11 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 ),
                 snapshots={**stored, **{site: meta for site, meta in by_site.items() if meta is not None}},
                 kept=resolution.kept,
+                unproven=resolution.lacking_sites,
+                keep_id_sites={  # 待审没有反证、库里网址照留的站: 编号跟网址走
+                    s for s in resolution.held if s in (saved.source_urls or {}) and not page_disproved(resolution, s)
+                },
+                keep_image_sites=keep_image_sites,
                 order=[str(s) for s in profile_sites],
                 blocked_aliases=[*blocked_aliases, *resolution.predebut_names, *resolution.borrowed_names],
             )
@@ -1583,7 +1640,12 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             return claim
         other_refs = await self._repo.get_actor_film_refs(claim.actor_id)
         evidence = assess_film_overlap(meta, other_refs).evidence
-        return None if evidence is Evidence.FOREIGN else replace(claim, confirmed=evidence is Evidence.CONFIRMED)
+        if evidence is Evidence.FOREIGN:
+            return None
+        aliases = await self._repo.get_actor_aliases(claim.actor_id)
+        return replace(
+            claim, confirmed=evidence is Evidence.CONFIRMED, profile_match=_same_profile(meta, other, aliases)
+        )
 
     async def _resolve_identity(
         self,
@@ -1642,6 +1704,13 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             site: [live for claim in found if (live := await self._live_claim(site, claim)) is not None]
             for site, found in claims.items()
         }
+        if claims and (subject := await self._repo.get_actor(actor_id)) is not None:  # (fork) 合并审核未结的共有页
+            for site, found in claims.items():
+                if (meta := results.get(site)) is not None:
+                    claims[site] = [
+                        replace(c, blocks=await blocked_by_rival(self._repo, subject, c.actor_id, site, meta))
+                        for c in found
+                    ]
         cast_pages: dict[str, tuple[str, list[str]]] = {}
         verified_works: set[str] = set()
         for site, meta in results.items():
@@ -1739,6 +1808,27 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 resolution.votes[vote.field] = FieldVote(vote.field, None, True, vote.candidates)
                 current().info("actor tiebreak skipped: user resolved", actor_id=actor_id, field=vote.field)
 
+    async def _still_opposed(
+        self, actor_id: int, actor: Actor, resolution: Resolution, drafted: Collection[str]
+    ) -> list[ActorFieldReviewDraft]:
+        """(fork) 本次没有结论的字段待审行: 保留的值仍被别的独立来源组反对时继续留着待审, 不结成「不再冲突」."""
+        drafts: list[ActorFieldReviewDraft] = []
+        for row in await self._repo.list_actor_field_reviews(actor_id=actor_id, status=ActorFieldReviewStatus.PENDING):
+            if row.field not in VOTE_FIELDS or row.field in drafted:
+                continue
+            kept = _scalar_of(getattr(actor, row.field, None))
+            if found := still_opposed(row.field, kept, row.candidates, actor.raw or {}, resolution):
+                drafts.append(
+                    ActorFieldReviewDraft(
+                        field=row.field,
+                        kind=ActorFieldReviewKind.CONFLICT,
+                        candidates=found,
+                        kept_value=kept,
+                        reason=f"保留的 {kept} 仍有别的独立来源给出不同取值 (本次没有参与计票), 保留库内原值待核对",
+                    )
+                )
+        return drafts
+
     async def _save_field_reviews(
         self, actor_id: int, actor: Actor, resolution: Resolution, snapshot_times: Mapping[str, str | None]
     ) -> None:
@@ -1820,6 +1910,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 self._config.actor_scraping.height_review_gap_cm,
             )
         )
+        drafts.extend(await self._still_opposed(actor_id, actor, resolution, {d.field for d in drafts}))  # (fork)
         drafts = _one_draft_per_field(drafts)
         drafts.extend(
             ActorFieldReviewDraft(

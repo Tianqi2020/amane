@@ -299,8 +299,16 @@ async def get_image_trash(library_id: int, repo: RepoDep) -> ImageTrashListing:
 
 @router.get("/{library_id}/image-trash/summary")
 async def get_image_trash_summary(library_id: int, repo: RepoDep) -> ImageTrashSummaryResponse:
-    """(fork) 回收站里全部批次的数量与占用, 设置页「清空回收站」用."""
-    root = await _library_root(repo, library_id)
+    """(fork) 回收站里全部批次的数量与占用, 设置页「清空回收站」用.
+
+    片库目录打不开 (网盘没挂上 / 断线) 时不报错, 返回 ``root_missing``: 设置页对每个库都取这份摘要.
+    """
+    library = await repo.get_library(library_id)
+    if library is None:
+        raise HTTPException(status_code=404, detail="Library not found")
+    root = Path(library.path)
+    if not await path_is_dir(root):
+        return ImageTrashSummaryResponse(batches=0, bytes=0, names=[], listed_bytes=0, root_missing=True)
     try:
         usage = await trash_usage(root)
     except OSError as exc:

@@ -7,11 +7,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import date
 
 from ..enums import LIBRARY_SITE
-from .actor_identity import OFFICIAL_RANK_MAX, FieldVote, Resolution, tier_rank
+from .actor_identity import (
+    OFFICIAL_RANK_MAX,
+    FieldVote,
+    Resolution,
+    SiteStatus,
+    source_group,
+    tier_rank,
+)
 
 STORED_SITE = "库内现值"
 """待审行候选里代表「库内现值」的假站点名 (不是真来源: 重审计票时要跳过)."""
@@ -78,3 +85,47 @@ def _as_int(value: str) -> int | None:
         return int(value)
     except ValueError:
         return None
+
+
+def still_opposed(
+    field: str,
+    kept: object,
+    candidates: Mapping[str, Sequence[str]],
+    raw: Mapping[str, object],
+    resolution: Resolution,
+) -> dict[str, list[str]]:
+    """(fork) 待审行这次算不出冲突 (例如反对方的生日不参与计票) 时, 保留的值 ``kept`` 是不是仍被别的独立来源组反对.
+
+    只看待审行 ``candidates`` 里列过、这次仍采用、快照现在仍写着原取值的站. 是: 返回新的候选 (取值 -> 站); 否: 空."""
+    if kept is None:
+        return {}
+    mine = str(kept)
+    precise = mine.removesuffix("-00").removesuffix("-00")  # 只到年 / 年月的值与同年 (月) 的完整日期不算反对
+    found: dict[str, list[str]] = {}
+    for listed, sites in candidates.items():
+        for site in sites:
+            meta = raw.get(site)
+            if not isinstance(meta, Mapping) or resolution.status.get(site) is not SiteStatus.ACCEPTED:
+                continue
+            value = str(meta.get(field))
+            if value[:10] != listed[:10] or (site in resolution.birthday_demoted and field == "birthday"):
+                continue
+            found.setdefault(mine if value.startswith(precise) else listed, []).append(site)
+    backing = {source_group(site) for site in found.get(mine, ())}
+    if all(source_group(site) in backing for value, sites in found.items() if value != mine for site in sites):
+        return {}
+    found.setdefault(mine, []).append(LIBRARY_SITE)
+    return found
+
+
+def holds_level_figure(current: Mapping[str, object], raw: Mapping[str, object]) -> bool:
+    """(fork) 库里某项身高三围与别的取值被一样多的独立来源组写着 (``actor_identity._keep_filled_ties`` 会留现值的情形). ``raw``: 站 -> 快照."""
+    for field in ("height", "bust", "waist", "hip"):
+        groups: dict[object, set[str]] = {}
+        for site, meta in raw.items():
+            if isinstance(meta, Mapping) and (value := meta.get(field)) not in (None, ""):
+                groups.setdefault(value, set()).add(source_group(site))
+        mine = len(groups.get(current.get(field), ()))
+        if mine and mine == max(map(len, groups.values())) and sum(len(g) == mine for g in groups.values()) > 1:
+            return True
+    return False

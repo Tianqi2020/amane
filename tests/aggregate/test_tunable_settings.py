@@ -36,7 +36,7 @@ def test_off_era_days() -> None:
 
 
 def test_overview_min_sentences_and_paragraph_chars() -> None:
-    text = "趣味は料理。好きな色は白。"
+    text = "出身は東京。名義は本名。"
     _actor(overview_min_sentences=2, overview_paragraph_chars=10)
     assert not is_thin_overview(text) and is_paragraph(text)
     _actor(overview_min_sentences=3, overview_paragraph_chars=50)

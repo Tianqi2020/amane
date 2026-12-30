@@ -16,11 +16,12 @@
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from ...aggregate.actor_conflict_settle import MEASUREMENTS, SETTLED_FIELDS, Settled, settle_conflict, user_decided
 from ...aggregate.actor_identity import (
+    BODY_HELD,
     CLAIM_HELD,
     FILL_ONLY,
     LIBRARY_SITE,
@@ -32,13 +33,21 @@ from ...aggregate.actor_identity import (
     apply_year_only_rule,
     assess_film_overlap,
     fold_number,
+    group_birthday_conflict,
+    group_birthday_holds,
     identity_key,
     library_values,
     source_group,
     stored_values,
     vote_fields,
 )
-from ...aggregate.actor_unverified import COMPILATION_ACTORS, chain_evidence, evidence_digest, not_adopted
+from ...aggregate.actor_unverified import (
+    COMPILATION_ACTORS,
+    chain_evidence,
+    closing_reason,
+    evidence_digest,
+    rules_out,
+)
 from ...aggregate.actor_vote import STORED_SITE
 from ...aggregate.birthday_precision import PlaceholderTable, lone_new_year, new_year_reduced
 from ...aggregate.birthday_slip import slipped_placeholders
@@ -215,6 +224,14 @@ class ActorFieldRejudger(RowRejudger):
             return RejudgeOutcome.WITHDRAW, "给出候选取值的站点快照都已不在演员资料里", {}
         if row.field in locked_fields_of(actor):
             return RejudgeOutcome.WITHDRAW, "这个字段已被人工锁定, 以锁定值为准", {}
+        contradiction = (  # (fork) 胜出值出自维基这组时留给人工, 下面两处自动结案前各看一次
+            self._group_contradiction(raw, records, placeholders) if row.field == "birthday" else None
+        )
+        held = (
+            RejudgeOutcome.KEEP,
+            "胜出的值出自维基条目, 而条目自己的生日前后不一, 没有别的独立来源支持, 只能人工定",
+            {},
+        )
         confirmed = frozenset(r.site for r in records if r.evidence == Evidence.CONFIRMED.value)
         fill = {r.site for r in records if (r.detail or {}).get(FILL_ONLY)}  # (fork) 只填空的页不投票
         candidates = {
@@ -246,6 +263,10 @@ class ActorFieldRejudger(RowRejudger):
                 row, actor, records, order, stored or library, library is not None, placeholders, decided
             )
             if settled is not None:
+                if contradiction and group_birthday_holds(
+                    contradiction, settled.winner, settled.winner_site, stored or library
+                ):
+                    return held
                 kept = settled.winner_site == LIBRARY_SITE
                 return (
                     RejudgeOutcome.AUTO,
@@ -281,6 +302,8 @@ class ActorFieldRejudger(RowRejudger):
                 else "各方独立来源票数仍相同",
                 {},
             )
+        if contradiction and group_birthday_holds(contradiction, vote.winner, vote.winner_site, stored or library):
+            return held  # (fork)
         resolution = AUTO_PRIORITY if vote.tiebreak else AUTO_MAJORITY
         kept_library = vote.winner_site == LIBRARY_SITE
         how = (
@@ -300,6 +323,22 @@ class ActorFieldRejudger(RowRejudger):
             "actor_id": row.actor_id,
         }
         return RejudgeOutcome.AUTO, f"{how}, 采用 {vote.winner}", detail
+
+    @staticmethod
+    def _group_contradiction(
+        raw: Mapping[str, Any], records: Sequence[Any], placeholders: PlaceholderTable | None
+    ) -> Collection[str] | None:
+        unused = {r.site for r in records if r.status and r.status != "accepted"}
+        metas: dict[str, ActorMetadata] = {}
+        for site, snapshot in raw.items():
+            if site in unused or not isinstance(snapshot, dict):
+                continue
+            with contextlib.suppress(ValueError):
+                meta = ActorMetadata.model_validate(snapshot)
+                if not (placeholders and meta.birthday and placeholders.demote(site, meta.birthday)):
+                    metas[site] = meta
+        found = group_birthday_conflict(metas)
+        return found[0] if found else None
 
     def _settle(
         self,
@@ -389,7 +428,11 @@ class ActorFieldRejudger(RowRejudger):
                 f"{why}: 有证据了, 按缓存重算一次演员资料采用",
                 {"recheck_actor": row.actor_id},
             )
-        resolution, reason = not_adopted(meta, verified, refs, record.reason if record else row.reason)
+        if record is not None and (record.detail or {}).get(BODY_HELD) and not rules_out(meta, verified, refs):
+            return RejudgeOutcome.KEEP, f"{record.reason}: 留给人工", {}
+        resolution, reason = closing_reason(
+            meta, verified, refs, record.reason if record else row.reason, (record.detail or {}) if record else {}
+        )
         base = draft_fingerprint(ActorFieldReviewDraft(row.field, row.kind, row.candidates, None, ""))
         fingerprint = f"{base}+{evidence_digest(meta, verified, refs)}"
         assert row.id is not None

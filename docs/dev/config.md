@@ -201,6 +201,9 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 | `actor_scraping.cache_max_age_days` | 30 | 演员刮削按站复用库里快照 (`use_cache` 含 `metadata`) 的最长天数 (用户 12-16 定): 快照超过它就只对这个站重新请求 (请求不到仍退回旧快照并标 `_stale`), 没超过就复用. 快照时间: 第一层 `sources.db` 当前快照的 `snapshots.fetched_at` 优先, 没有取 `raw[站].fetched_at`, 都没有按过期. 0 = 不看时间. 它也是演员「没有」的期限和启动补排的间隔, 0 时这两项按 30 天. 已带失败 / 身份标记的快照仍按原规则 (`retry_decision`) 处理, 与它无关. 与 `scraping.minnano_film_page_reuse_days` 是两件事: 本项管演员刮削是否重抓某站快照; 后者管影片来源 `minnano_film` 能不能拿库里已留存的 minnano 演员页原文当「这位演员没有这部片」的依据, 只读已有页面、不触发演员刮削, 两者默认都是 30 天但各管各的 (演员快照过期重抓后, 留存页的观测时刻随之更新, 后者自然跟着新). 离线重算身份 (`ActorScrapePayload.offline`) 完全不联网, 也不看这个设置 |
 | `actor_scraping.repost_gap_days` | 200 | 定演员现名时认「重新上架」(1 ~ 3650): 同一番号、片名对得上的作品, 别的来源 (片库、系列目录、总集编来源库、身份核对已采用的资料页作品表) 的发行日期早这么多天以上时, 按最早日期算使用时间 (`aggregate/reissue_works.py::first_released`). 现读, 改动即时生效; 已写进演员档案的现名要重跑演员刮削或查重才更新 |
 | `actor_scraping.name_period_gap_days` | 365 | 定演员现名时 (1 ~ 3650): 同一名字相邻两部单人作品相隔这么多天以内算连续在用, 更久之后又署上的另算一段; 不同名字的时间段有交集即重叠, 不改名、进待审 (`aggregate/latest_stage_name.py::name_usage`). 现读, 改动即时生效; 已写进演员档案的现名要重跑演员刮削或查重才更新 |
+| `actor_scraping.identity_short_name_min_films` | 2 | 库里她的影片少于这么多部时, 短名零重合页面不按生日身高冲突判别人或待审 |
+| `actor_scraping.identity_birth_year_conflict` | 1 | 页面生日年份与两个以上独立来源一致的年份差到这么多年算冲突 (1 ~ 20): 用于零重合的短名页与罗马字主名页 (`aggregate/actor_identity.py::_body_contradiction`). 改动对之后的刮削 / 重算生效 |
+| `actor_scraping.identity_height_conflict_cm` | 4 | 同上, 身高差到这么多厘米算冲突 (1 ~ 30) |
 | `actor_scraping.identity_name_link_min` | 2 | 页面上展示名以外的名字与展示名的联系够这么多处才照用 (1 ~ 20; `aggregate/actor_identity.py::_apply_name_links`). 改动对之后的刮削 / 重算生效 |
 | `actor_scraping.off_era_before_days` | 365 | 单一来源署名: 本片比她已知最早作品早这么多天以上算年代对不上 (`aggregate/single_source.py::off_era`). 现读 |
 | `actor_scraping.off_era_after_days` | 1825 | 同上, 比已知最晚作品晚这么多天以上. 现读 |

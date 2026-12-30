@@ -154,6 +154,9 @@ class CostarRejudger(RowRejudger):
         if row.reason in _PAGE_REASONS:
             # (fork) 资料页补人被拦下的: 重审看不到反证, 不按 ``judge_costar`` 改判 (否则会排重刮、又转回待审); 资料或名单变了重刮时引擎重判
             return RejudgeOutcome.KEEP, "只凭演员资料页、没过补入条件的, 重刮时重判", None
+        if row.reason == CostarReason.SAME_SEAT:
+            # (fork) 可能同一座位要两个人一起看, 重审只凭这一行定不了: 不按 ``judge_costar`` 改判, 名单变了重刮时引擎会重判
+            return RejudgeOutcome.KEEP, "两个来源给同一座位写了不同的名字, 名单变了重刮时会重判", None
         if row.reason in _HEADCOUNT_REASONS:
             # (fork) 片名人数 / 官方名单的人数核对拦下的: 补不补看名单人数与官方名单, 重审拿不到官方名单是否完整, 不按 ``judge_costar``
             # 判「会补进名单」(否则演员刮完复查会给影片排重刮, 重刮后又转回待审, 每刮一次演员就空转一次); 名单变了重刮时引擎会重判.

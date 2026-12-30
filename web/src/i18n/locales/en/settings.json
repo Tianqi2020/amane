@@ -3251,6 +3251,18 @@
         "label": "Official-cast conflict share that marks a page as another person",
         "description": "Among the page's films that have a complete official cast list in the library, a page is judged another person when the share whose official cast lists a different actor exceeds this (and at least 2 films); zero overlap alone is not a conflict"
       },
+      "identity_short_name_min_films": {
+        "label": "Films needed to judge a short-name page",
+        "description": "With fewer library films than this, a short-name page with no shared films is not judged another person or held for birthday or height conflicts"
+      },
+      "identity_birth_year_conflict": {
+        "label": "Birth year gap counted as a conflict",
+        "description": "A page whose birth year differs by this many years from the value two or more independent sources agree on is in conflict"
+      },
+      "identity_height_conflict_cm": {
+        "label": "Height gap (cm) counted as a conflict",
+        "description": "A page whose height differs by this many centimetres from the value two or more independent sources agree on is in conflict"
+      },
       "identity_female_only_sites": {
         "label": "Female-only profile sites",
         "description": "For actors of unknown gender, a work-verified match on these sites marks them female and records the basis"
@@ -4917,6 +4929,7 @@
     "loadFailed": "The trash folder cannot be read",
     "recountFailed": "Could not recount the trash of “{{name}}”; nothing was deleted",
     "empty": "Trash is empty",
+    "rootMissing": "The library folder cannot be opened right now",
     "summary": "Batches: {{batches}}, {{size}}",
     "button": "Empty",
     "confirmTitle": "Empty the trash of “{{name}}”",
