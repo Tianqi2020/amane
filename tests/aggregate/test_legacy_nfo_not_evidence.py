@@ -7,11 +7,15 @@ import pytest
 from amane.aggregate.actor_identity import known_name_origins
 from amane.aggregate.edition_decision import EditionDecision, EditionFacts
 from amane.aggregate.engine import _corroborated_directors, _refresh_editions
+from amane.aggregate.maker_composite import normalize_makers, siblings_from_raw
+from amane.aggregate.media_urls import _result_ids
+from amane.aggregate.models import AggregatedMetadata
+from amane.aggregate.reconcile import reconcile
 from amane.aggregate.release_dates import source_of
 from amane.crawlers.actor import ActorMetadata
 from amane.crawlers.editions import EditionKind
 from amane.crawlers.models import MediaMetadata
-from amane.enums import SiteName
+from amane.enums import MetadataField, SiteName
 from tests.aggregate.test_actors_superset import _run
 
 
@@ -109,3 +113,24 @@ async def test_old_nfo_alone_still_gives_the_cast() -> None:
     """对照: 网上一个名单都没有时行为照旧."""
     res = await _run(["javbus", "local_nfo"], {"javbus": None, "local_nfo": ["甲子"]})
     assert [a.name for a in res.metadata.actors] == ["甲子"]
+
+
+def test_old_nfo_maker_is_not_a_sibling() -> None:
+    raw = {"local_nfo": {"studio": "甲社"}, "dmm": {"studio": "甲社/乙社"}}
+    assert siblings_from_raw(raw) == siblings_from_raw({"dmm": raw["dmm"]})
+    views = {"local_nfo": _snap(studio="甲社"), "dmm": _snap(studio="甲社/乙社")}
+    assert normalize_makers(views).siblings == normalize_makers({"dmm": views["dmm"]}).siblings
+
+
+def test_old_nfo_number_is_not_a_known_id() -> None:
+    result = AggregatedMetadata(number="ABC-001")
+    nfo = MediaMetadata(number="XYZ-999")
+    assert _result_ids(result, {"local_nfo": nfo}, "ABC-001") == _result_ids(result, {}, "ABC-001")
+
+
+@pytest.mark.parametrize("nfo_studio", [None, "别的社"])
+def test_evidence_fill_does_not_depend_on_the_old_nfo_value(nfo_studio: str | None) -> None:
+    nfo, online = _snap(studio=nfo_studio), AggregatedMetadata(number="X-1", title="タイトル")
+    out = reconcile(nfo, online, {"dmm": _snap(studio="甲社")}, fill_sites={"studio": ["dmm"]})
+    studio = next(item for item in out if item.field is MetadataField.STUDIO)
+    assert (studio.online, studio.online_source) == ("甲社", "dmm")
