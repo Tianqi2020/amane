@@ -196,9 +196,11 @@ const MetaTableRow = memo(function MetaTableRow({
               </Group>
             ) : field === "title" && item.compilation != null ? ( // (fork) 番号列放不下合集标记
               <Group gap={6} wrap="nowrap">
-                <Text size="sm" truncate title={value || undefined}>
-                  {value}
-                </Text>
+                <Tooltip label={value} disabled={!value}>
+                  <Text size="sm" truncate>
+                    {value}
+                  </Text>
+                </Tooltip>
                 <CompilationInlineBadge info={item.compilation} />
               </Group>
             ) : (

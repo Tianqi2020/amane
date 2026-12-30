@@ -16,6 +16,7 @@ import {
   submitTaskMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { FilmRuleSortField, UnmappedFacetName } from "@/client/types.gen";
+import { ListPagination } from "@/components/common/list-pagination";
 import { QueryError } from "@/components/common/query-error";
 import { SettingsLink } from "@/components/common/settings-link";
 import { SortableTh } from "@/components/common/sortable-th";
@@ -369,18 +370,18 @@ function FilmRulesTab({ panelKind }: { panelKind: NameKind }) {
   const { t } = useTranslation("metadata");
   // 默认跟随面板当前类别 (从片商面板打开就先看片商); 面板换类别时整个组件按 key 重建.
   const [kind, setKind] = useState<string>(panelKind);
-  const [page, setPage] = useState(0);
+  const [page, setPage] = useState(1);
   // 弹窗里服务端分页的表: 排序状态在组件内, 同时交给接口; 改排序回第 1 页
   const sort = useLocalSort("facet.filmRules", FILM_RULE_SORT_FIELDS);
   const onSort = (field: (typeof FILM_RULE_SORT_FIELDS)[number]) => {
     sort.onSort(field);
-    setPage(0);
+    setPage(1);
   };
   const query = useQuery({
     ...listFilmRulesOptions({
       query: {
         kind: kind === "all" ? undefined : (kind as NameKind),
-        offset: page * FILM_RULES_PAGE,
+        offset: (page - 1) * FILM_RULES_PAGE,
         limit: FILM_RULES_PAGE,
         sort: sort.sortBy,
         order: sort.order,
@@ -405,7 +406,7 @@ function FilmRulesTab({ panelKind }: { panelKind: NameKind }) {
         value={kind}
         onChange={(value) => {
           setKind(value ?? "all");
-          setPage(0);
+          setPage(1);
         }}
         allowDeselect={false}
         w={200}
@@ -486,27 +487,7 @@ function FilmRulesTab({ panelKind }: { panelKind: NameKind }) {
           </Table>
         </Table.ScrollContainer>
       )}
-      <Group gap="xs">
-        <Button
-          size="compact-xs"
-          variant="default"
-          disabled={page === 0}
-          onClick={() => setPage(page - 1)}
-        >
-          {t("facetNames.filmRules.prev")}
-        </Button>
-        <Text size="xs" c="dimmed">
-          {page + 1} / {pages}
-        </Text>
-        <Button
-          size="compact-xs"
-          variant="default"
-          disabled={page + 1 >= pages}
-          onClick={() => setPage(page + 1)}
-        >
-          {t("facetNames.filmRules.next")}
-        </Button>
-      </Group>
+      <ListPagination totalPages={pages} page={page} onChange={setPage} />
     </Stack>
   );
 }

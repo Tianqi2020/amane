@@ -141,7 +141,8 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
                 skipped: res.skipped_permanent,
               })
             : t(`batch.${action}`, { count: res.affected ?? 0 }),
-        color: "blue",
+        // (fork) 做完了用完成色, 只是排上队 (重试) 用已提交色.
+        color: notificationColor(action === "retry" ? "submitted" : "success"),
       });
       invalidateTaskQueries(queryClient);
       invalidateTaskGroupQueries(queryClient);

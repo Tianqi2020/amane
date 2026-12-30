@@ -210,18 +210,22 @@ function PackLine({ label, pack }: { label: string; pack?: DiscardPackStatus | n
       <Text size="xs" c="dimmed">
         {label}
       </Text>
-      <Text size="xs" ff="monospace" truncate="end" title={pack.path}>
-        {name}
-      </Text>
+      <Tooltip label={pack.path}>
+        <Text size="xs" ff="monospace" truncate="end">
+          {name}
+        </Text>
+      </Tooltip>
       <Text size="xs" c="dimmed">
         {pack.encrypted
           ? t("discard.pack.encrypted", { key: pack.key_id ?? "?" })
           : t("discard.pack.plain")}
       </Text>
       {pack.found_path && (
-        <Text size="xs" c="dimmed" truncate="end" title={pack.found_path}>
-          {t("discard.pack.foundAt", { path: pack.found_path })}
-        </Text>
+        <Tooltip label={pack.found_path}>
+          <Text size="xs" c="dimmed" truncate="end">
+            {t("discard.pack.foundAt", { path: pack.found_path })}
+          </Text>
+        </Tooltip>
       )}
       {pack.remote_path != null && (
         <Tooltip label={pack.remote_path}>

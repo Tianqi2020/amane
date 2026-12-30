@@ -1031,9 +1031,7 @@
       "source": "Source name",
       "target": "Display name",
       "task": "Sync task",
-      "time": "Written at",
-      "prev": "Previous",
-      "next": "Next"
+      "time": "Written at"
     },
     "syncIntro": "One brand (by r18dev maker_id / label_id, not by spelling) gets one name in the library: studios use the r18dev English name, labels the Japanese name, a manually added Chinese name wins. When the wanted spelling is taken by another brand the next free spelling is used; two brands that are one company's digital / retail id sets (enough dvd_id overlap) are merged into one. Names that do not match are looked up film by film by number in r18dev: a name-level rule is written only when at least 2 films (and at least half) resolve to the same brand; otherwise each film takes its own brand's name, and films that cannot be resolved keep their name. Only the database is changed; no NFO is written and nothing is organized. Preview first; the database is backed up before a run.",
     "preview": "Preview",
