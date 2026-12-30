@@ -1,5 +1,5 @@
 import { expect, test } from "./support/fixtures";
-import { settle, sweepViewControls } from "./support/page";
+import { expectPageLoaded, settle, sweepViewControls } from "./support/page";
 import { PAGE_URLS, resolveUrl, routePatterns } from "./support/routes";
 
 /**
@@ -27,7 +27,7 @@ for (const url of Object.values(PAGE_URLS).flat()) {
   test(`打开 ${url}`, async ({ page, issues, manifest }) => {
     await page.goto(resolveUrl(url, manifest));
     await settle(page);
-    await expect(page.locator("main")).toBeVisible();
+    await expectPageLoaded(page, issues, url);
     const count = await sweepViewControls(page, issues);
     const summary = `页签 ${count.tabs} · 分段 ${count.segments} · 菜单 ${count.menus} · 选择框 ${count.selects} · 导航 ${count.navs}`;
     test.info().annotations.push({ type: "控件", description: summary });

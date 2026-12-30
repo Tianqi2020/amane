@@ -788,6 +788,16 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             total = (await session.exec(total_stmt)).one()
             return list(rows), int(total)
 
+    async def has_pending_facet_dedup_review(self, kind: FacetKind, reason_part: str) -> bool:  # (fork)
+        """这一类有没有理由里含 ``reason_part`` 的待审行 (查全部, 不受分页限制)."""
+        async with self._session() as session:
+            stmt = select(col(FacetDedupReview.id)).where(
+                col(FacetDedupReview.status) == FacetDedupStatus.PENDING,
+                col(FacetDedupReview.kind) == kind,
+                col(FacetDedupReview.reason).contains(reason_part, autoescape=True),
+            )
+            return (await session.exec(stmt.limit(1))).first() is not None
+
     async def record_actor_site_ids(self, entries: Sequence[tuple[str, str, str]]) -> int:
         """影片刮削时来源署名带的女优站点编号 ``(展示名, 站, 编号)`` 记到演员实体上; 返回新增条数.
 

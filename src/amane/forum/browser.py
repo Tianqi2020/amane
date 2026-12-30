@@ -16,7 +16,7 @@ import re
 import sys
 import time
 from contextlib import AsyncExitStack
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import quote, urlparse
 
 import structlog
@@ -55,6 +55,17 @@ if TYPE_CHECKING:
     from .hub import ForumHub
 
 logger = structlog.get_logger()
+
+
+class _NavigationResponse(Protocol):
+    """Playwright ``Response`` 里这里用到的部分."""
+
+    @property
+    def status(self) -> int: ...
+
+    @property
+    def headers(self) -> dict[str, str]: ...
+
 
 CHALLENGE_WAIT_S = 60.0
 RELAUNCH_ATTEMPTS = 3
@@ -219,13 +230,10 @@ class ForumBrowser:
             raise ForumStopped(StopReason.LOGIN_REQUIRED)
         return page
 
-    def _remember_response(self, response: Any) -> None:
-        """记下导航响应的状态码与 ``Retry-After`` (识别搜索冷却用); 读不到就当没有."""
-        status = getattr(response, "status", None)
-        self._last_status = status if isinstance(status, int) else None
-        headers = getattr(response, "headers", None)
-        value = headers.get("retry-after") if isinstance(headers, dict) else None
-        self._last_retry_after = value if isinstance(value, str) else None
+    def _remember_response(self, response: _NavigationResponse | None) -> None:
+        """记下导航响应的状态码与 ``Retry-After`` (识别搜索冷却用); 没有响应 (同页跳转) 就当没有."""
+        self._last_status = response.status if response is not None else None
+        self._last_retry_after = response.headers.get("retry-after") if response is not None else None
 
     async def _relaunch(self) -> Any:
         """放行过之后又遇到验证页 (站方的通行状态约 30 分钟过期): 不把窗口挪回角落 (那会在用户眼前弹窗), 而是在适合启动的时候关掉浏览器、
@@ -475,20 +483,23 @@ class ForumBrowser:
         )
         if await self._verify_button(page, selector, resource_id) != "free":
             raise ItemFailed("quota_unknown")  # 静态解析说免费、实时按钮不是: 判断不了, 不点 (不记付费终态)
+        clicked = False
         try:
             async with page.expect_download(timeout=DOWNLOAD_TIMEOUT_MS) as pending:
                 await page.click(selector)  # 只点一次
+                clicked = True
             download = await pending.value
             name = safe_filename(download.suggested_filename or "", fallback=safe_filename(attachment.filename))
             target = dest_dir / name
             await download.save_as(str(target))
+            saved_bytes = target.stat().st_size
         except Exception as exc:
             if type(exc).__name__ == _TARGET_CLOSED:
                 raise ForumStopped(StopReason.BROWSER_UNAVAILABLE) from exc
             dialog = await _dismiss_dialog(page)
             logger.warning("forum download failed", error_class=type(exc).__name__, dialog_appeared=dialog)
-            raise ItemFailed("download_failed") from exc
-        if target.stat().st_size > MAX_ATTACHMENT_BYTES:
+            raise ItemFailed("download_failed", clicked=clicked) from exc
+        if saved_bytes > MAX_ATTACHMENT_BYTES:
             target.unlink(missing_ok=True)
             return Downloaded(parsed, None, rejected="attachment_too_large", charged=True)  # 已下载已扣次数; 终态
         return Downloaded(parsed, target)

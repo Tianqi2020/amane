@@ -27,7 +27,9 @@ if TYPE_CHECKING:
 REAL_RAR = shutil.which("rar") or (
     r"C:\Program Files\WinRAR\Rar.exe" if Path(r"C:\Program Files\WinRAR\Rar.exe").is_file() else None
 )
-needs_rar = pytest.mark.skipif(REAL_RAR is None, reason="本机没有 rar")
+needs_rar = pytest.mark.skipif(
+    REAL_RAR is None, reason="没有 rar: CI 不装 rar (收费软件); 在装了 WinRAR 7.12+ 的本机跑"
+)
 SECRET_NAME = "OLD-007 only inside.mp4"
 
 

@@ -423,6 +423,20 @@ class TestBlocked:
         session.replies[BB] = [ACTOR_PAGE]
         assert await crawler.fetch("葵つかさ") is None and session.proxies[-1] == BB  # 主机门不按原线路的时间冷却
 
+    async def test_challenge_page_on_the_original_route_rests_only_that_ip(self, rig: Rig) -> None:
+        """(fork, Q374) 原线路回质询页 (200): 只让这个出口休息, 主机门不冷却, 节点照常."""
+        challenge = _StubResponse(content=b"<title>One moment, please...</title>")
+        session = ByProxy({GLOBAL: [challenge], AA: [ACTOR_PAGE] * 3, BB: [ACTOR_PAGE] * 3})
+        client = await rig.client(session)
+        crawler = AvLeagueActorCrawler(HttpClient(web=client))
+        with pytest.raises(SourceError):
+            await crawler._get(URL)
+        assert session.proxies == [GLOBAL]
+        assert host_gate.gate_for(HttpClient(web=client), HOST).cooldown_remaining() == 0
+        rig.clock.now += 1
+        assert await crawler._get(URL) is not None
+        assert session.proxies[-1] in {AA, BB}
+
     @pytest.mark.parametrize("pooled", [False, True], ids=["一个原线路", "两个原线路"])
     @pytest.mark.parametrize(
         ("reply", "refusals", "cooled"),

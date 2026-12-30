@@ -17,7 +17,9 @@
   不决定写出什么.
 - ``nfo_import.auto_on_scrape``: 决定本次是否进入旧 NFO 导入, 步骤一旦记录, 它必然已生效.
 - 裁决用的大模型 (``nfo_import.*`` 其余各项): 旧 NFO 只在网上没有值时兜底, 不问大模型; 别处的裁决答复有留存
-  (``llm/rulings.py``), 换型号不改变已有结果, 要重判走审核页「重试」.
+  (``llm/rulings.py``), 换型号不改变已有结果, 要重判走审核页「重试」. (fork) 备用型号 ``fallback_model``、``fallback_skip_minutes``
+  与按任务覆盖 ``task_models`` 同样在内.
+- (fork) 翻译的备用型号 ``llm.fallback_model``: 只在主模型拒答或出错时用, 译文缓存不因换模型失效, 实际用的型号逐条记在译文记录里.
 
 「设置已更改」只回答用户改没改过会影响结果的设置, 以下差别不算 (``affecting_keys``): 程序升级新增的设置仍是默认值,
 程序删掉的设置, 离开了 ``STAGE_RULES`` 的设置, 同一档 Claude 型号之间的版本升级.

@@ -94,6 +94,11 @@ def _line_of(model: str) -> tuple[str, str]:
     return method, model_line(name)
 
 
+def _answered_by(resolved: object, model: str) -> str:
+    """(fork) 实际作答的型号; 没记下时取请求时的型号名 (``claude_cli/claude-opus-5-5`` 的后半)."""
+    return str(resolved) if resolved else model.partition("/")[2]
+
+
 def redact_url(url: str) -> str:
     """去掉地址里的用户名密码、查询串与片段, 只留 scheme://host[:port]/path, 用于明文落库."""
     if not url:
@@ -153,6 +158,8 @@ async def attach_scope_metadata(metadata_id: int) -> None:
 class KeptRuling:
     id: int
     response: str
+    model: str = ""
+    """(fork) 当初作答的型号; 没记下实际型号的是那次请求的型号名."""
 
 
 @dataclass(frozen=True)
@@ -198,24 +205,29 @@ class RulingStore:
         """同键里没被取代的那条 (多条时取最新)."""
         conn = await self._ensure()
         async with conn.execute(
-            "SELECT id, response FROM rulings WHERE key=? AND superseded_by IS NULL ORDER BY id DESC LIMIT 1", (key,)
+            "SELECT id, response, model_resolved, model FROM rulings"
+            " WHERE key=? AND superseded_by IS NULL ORDER BY id DESC LIMIT 1",
+            (key,),
         ) as cur:
             row = await cur.fetchone()
-        return KeptRuling(id=int(row[0]), response=str(row[1])) if row else None
+        if row is None:
+            return None
+        return KeptRuling(id=int(row[0]), response=str(row[1]), model=_answered_by(row[2], str(row[3])))
 
     async def get_same_line(self, signature: CallSignature, system: str, user: str) -> KeptRuling | None:
         """同样的提示词与参数, 由同一档的另一个型号留下的答复 (取最新). 只在 ``get_current`` 没有时问."""
         conn = await self._ensure()
         wanted = _line_of(signature.model)
         async with conn.execute(
-            "SELECT id, response, model, key FROM rulings WHERE user_hash=? AND superseded_by IS NULL ORDER BY id DESC",
+            "SELECT id, response, model, key, model_resolved FROM rulings"
+            " WHERE user_hash=? AND superseded_by IS NULL ORDER BY id DESC",
             (_sha256(user),),
         ) as cur:
             async for row in cur:
                 model = str(row[2])
                 # 除型号外都相同 (含只以摘要进键的接口凭据): 换回那条的型号算出来就是那条的键.
                 if _line_of(model) == wanted and replace(signature, model=model).key(system, user) == row[3]:
-                    return KeptRuling(id=int(row[0]), response=str(row[1]))
+                    return KeptRuling(id=int(row[0]), response=str(row[1]), model=_answered_by(row[4], model))
         return None
 
     async def append(self, record: RulingRecord) -> int:

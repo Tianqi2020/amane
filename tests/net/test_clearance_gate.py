@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
@@ -46,11 +47,7 @@ JPEG = b"\xff\xd8fake-image\xff\xd9"
 
 class _Envelope(_StubResponse):
     def __init__(self, payload: dict[str, Any]) -> None:
-        super().__init__()
-        self._payload = payload
-
-    def json(self) -> dict[str, Any]:
-        return self._payload
+        super().__init__(content=json.dumps(payload).encode())  # (fork) JSON 经 response_json 从字节解析
 
 
 class _Upstream:

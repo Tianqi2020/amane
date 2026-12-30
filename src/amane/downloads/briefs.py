@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, cast
 
+from ..api.models.downloads import DownloadBrief
 from ..db.models import TaskStatus, TaskType
 from ..db.repos.downloads import STATUS_ACTIVE
 from ..forum.codes import number_key
@@ -13,10 +14,11 @@ from .states import describe
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-    from ..api.models.downloads import DownloadBrief, DownloadKind, DownloadStatus, JlWantState
+    from ..api.models.downloads import DownloadKind, DownloadStatus, JlWantState
     from ..config import ForumConfig
     from ..db.repos import DownloadRow, LibraryInfo
     from ..db.repository import Repository
+    from .states import DownloadView
 
 
 async def forum_task_running(repo: Repository) -> bool:
@@ -25,9 +27,7 @@ async def forum_task_running(repo: Repository) -> bool:
     )
 
 
-def to_brief(row: DownloadRow, view) -> DownloadBrief:  # type: ignore[no-untyped-def]
-    from ..api.models.downloads import DownloadBrief
-
+def to_brief(row: DownloadRow, view: DownloadView | None) -> DownloadBrief:
     active = row.status == STATUS_ACTIVE
     return DownloadBrief(
         status=cast("DownloadStatus", row.status),

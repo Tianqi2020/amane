@@ -30,6 +30,7 @@ from ..crawlers.r18dev import R18Database
 from ..crawlers.r18dev.readings import R18ReadingSource
 from ..crawlers.solver_gate import SolverClearanceGate  # (fork)
 from ..db.models import TaskType
+from ..downloads.service import DownloadService  # (fork)
 from ..enums import MetadataField, SiteName
 from ..forum.hub import ForumHub  # (fork)
 from ..handlers import (
@@ -93,6 +94,7 @@ from ..handlers.facet_rule_rerun import FacetRuleRerun  # (fork)
 from ..handlers.performer_flag_sync import PENDING_FILENAME  # (fork)
 from ..handlers.recompute_pool import WorkerEntry  # (fork)
 from ..handlers.series_cover_rescue import SeriesCoverRescue  # (fork)
+from ..javlibrary_sync.evidence import DeletedArchive  # (fork)
 from ..library import InventoryStore
 from ..library.journal import get_journal
 from ..lineage.cast_backfill import CastBackfill  # (fork)
@@ -140,6 +142,7 @@ from ..scheduler.worker import MAIN_LOOP_STOP_TIMEOUT, REQUEUE_ON_SHUTDOWN, Asyn
 from ..semantic import SemanticService
 from ..sources import RawPageStore, SourcesStore
 from ..sources.purge import SourcesPurger
+from ..transcode.replace import ReplaceBoard  # (fork)
 from .alerts import AlertBoard, corner_pending_listener, refresh_dependency_alerts
 from .data_usage_last import LastResources  # (fork)
 from .task_log_usage import TaskLogUsageCache  # (fork)
@@ -595,6 +598,8 @@ class AppRuntime:
     playback_factory: PlaybackFactory | None = None
     playback_state: PlaybackState = field(default_factory=PlaybackState)
     library_locks: LibraryTaskLocks = field(default_factory=LibraryTaskLocks)
+    replace_board: ReplaceBoard = field(default_factory=ReplaceBoard)
+    """(fork) 视频转码: 换文件时还没停下的读写, 处理器重建也不丢."""
     inventory_store: InventoryStore = field(default_factory=InventoryStore)
     data_usage_scans: dict[tuple[bool, DataUsagePart | None], SharedScan] = field(default_factory=dict, repr=False)
     """(fork) 数据管理页进行中的扫描, 键是 ``(include_libraries, part)`` (``app/data_usage/scan.py::shared_data_usage``)."""
@@ -602,6 +607,8 @@ class AppRuntime:
     """(fork) 数据占用页资源那一块的上一次结果."""
     task_log_usage: TaskLogUsageCache = field(default_factory=TaskLogUsageCache, repr=False)
     """(fork) 数据管理页记住的已结束任务日志大小."""
+    deleted_archive: DeletedArchive = field(default_factory=DeletedArchive)
+    """(fork) JavLibrary 差异页读删除归档的缓存 (``javlibrary_sync/evidence.py``)."""
     legacy_cleanup_store: LegacyCleanupStore = field(default_factory=LegacyCleanupStore)
     """清除旧文件的预览存放 (进程内存): 接口产出预览, 任务按标识取用."""
     semantic: SemanticService | None = None
@@ -924,6 +931,7 @@ class AppRuntime:
                 self.config.cold.data_dir,
                 self.plugin_manager,
                 library_locks=self.library_locks,
+                replace_board=self.replace_board,  # (fork)
                 inventory_store=self.inventory_store,
                 legacy_cleanup_store=self.legacy_cleanup_store,
                 semantic=self.semantic,
@@ -1296,6 +1304,7 @@ def build_handlers(
     *,
     semantic: SemanticService,
     library_locks: LibraryTaskLocks | None = None,
+    replace_board: ReplaceBoard | None = None,  # (fork)
     inventory_store: InventoryStore | None = None,
     legacy_cleanup_store: LegacyCleanupStore | None = None,
     hot_source: HotSource | None = None,
@@ -1504,6 +1513,7 @@ def build_handlers(
             repo,
             hot,
             library_locks=library_locks,
+            replace_board=replace_board,
             hot_source=hot_source,
             resource_store=resource_store,
             safe_dirs=list(safe_dirs) if safe_dirs is not None else None,
@@ -1515,8 +1525,11 @@ def build_handlers(
             forum,
             data_dir=state_dir if state_dir is not None else Path("./data"),
             hot_source=hot_source,
+            reconcile=DownloadService(
+                repo, lambda: (hot_source.hot() if hot_source is not None else hot).forum
+            ).reconcile,
         ),
-        TaskType.TAG_TRANSLATION_REPAIR: TagTranslationRepairHandler(repo, hot),
+        TaskType.TAG_TRANSLATION_REPAIR: TagTranslationRepairHandler(repo, hot, data_dir=state_dir),
         TaskType.NFO_TAG_REPAIR: NfoTagRepairHandler(repo, hot),
         TaskType.GENRE_CANONICALIZE: GenreCanonicalizeHandler(
             repo,

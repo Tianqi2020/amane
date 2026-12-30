@@ -115,7 +115,8 @@ async def sync_nhpedia(
                 continue
             await store.upsert_actors([parsed.actor])
             await store.replace_works(ListSource.NHPEDIA, parsed.works, scope_actors=[parsed.actor.key])
-            await store.mark_page(ListSource.NHPEDIA, page, "actor")
+            target = parsed.actor.key if parsed.actor.key != page else None
+            await store.mark_page(ListSource.NHPEDIA, page, "actor", target=target)
             report.nhpedia_fetched += 1
         report.nhpedia_pending = len(await store.pages_to_fetch(ListSource.NHPEDIA, 100000, stale_before=stale))
     except SyncStopped as exc:

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..db.models import TaskStatus, TaskType
+from ..handlers.models import ScrapePayload
 from ..parsing.file_info import infer_content_type
 
 if TYPE_CHECKING:
@@ -24,8 +25,6 @@ _ACTIVE = (TaskStatus.QUEUED, TaskStatus.RUNNING)
 
 async def queue_prescrape(repo: Repository, numbers: Sequence[str]) -> int:
     """返回新排的任务数. 已有资料、或同番号的刮削在排队 / 运行的不重复排."""
-    from ..handlers.models import ScrapePayload  # 放这里: handlers 包反过来导入 downloads.service, 顶层导入会成环
-
     missing = [n for n in numbers if not await repo.list_metadata_by_number(n)]
     if not missing:
         return 0

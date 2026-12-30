@@ -395,6 +395,8 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
             self._finish_without_llm(record, source.text, lang, target)
             if lang == "zh" and target in _ZH_LOCALE:
                 await self._mend_japanese(record, source.text, translator, target)
+                if record.status is OverviewTranslationStatus.FAILED:  # (fork)
+                    self._note(result, actor.name, str(record.error_kind))
         else:
             terms = await self._terms(actor_id, actor.name, source.text, known)
             with asking_from(retried):  # (fork) 排队再试的换问法
@@ -512,10 +514,20 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
     async def _mend_japanese(
         self, record: ActorOverviewTranslation, text: str, translator: OverviewTranslator, target: Language
     ) -> None:
-        """(fork) 中文简介里整句没译的日文单独翻译后换回去 (原文不动, 换好的整篇存第二层)."""
+        """(fork) 中文简介里整句没译的日文单独翻译后换回去 (原文不动, 换好的整篇存第二层).
+
+        翻译抛错时只把这一位记为失败 (以后照常再试), 不往外抛: 抛出去会取消同批其它演员."""
         mended = record.translated_text or text
         for sentence in japanese_sentences(text):
-            translated = await translator.translate_overview(sentence, target)
+            try:
+                translated = await translator.translate_overview(sentence, target)
+            except Exception as exc:
+                logger.warning("actor overview mending raised", actor_id=record.actor_id, error=str(exc))
+                kind, record.error_status_code = classify_exception(exc)
+                record.status = OverviewTranslationStatus.FAILED
+                record.translated_text, record.error_kind = None, str(kind)
+                record.model, record.attempts = translator.model_name, 1
+                return
             if translated and not still_source_language(translated, "ja"):
                 mended = mended.replace(chinese_variant(sentence, target), translated.strip()).replace(
                     sentence, translated.strip()

@@ -34,7 +34,7 @@
 
 - **`url_contains` 子串匹配**: 多条都命中时**第一条生效**, 更具体的模式放前面; 同一 URL 上不同 GraphQL 操作再用 `body_contains` (匹配 POST JSON 正文).
 - **`live` 不能替代 mock**: `@pytest.mark.live` 在 CI 跳过, 回归必须可重复.
-- **Wikipedia 演员页**必须 `get_text`, 不能用 `get_html` (引用里的「年齢認証」会误判拦截).
+- **Wikipedia 演员页**用 `get_html(..., age_check=False)` 取: 要关掉年龄确认判定 (引用里的「年齢認証」会误判拦截), 同时保留质询页转浏览器 / 过盾.
 
 许多站点长期 CF / DNS / 关站, 不能为「测得到」而编造 fixture; 采集失败则 skip, 并在 TOML 注释里记下当时用的方法.
 

@@ -43,9 +43,7 @@ class _Response:
     def __init__(self, status: int, body: dict[str, Any]) -> None:
         self.status_code = status
         self.text = json.dumps(body)
-
-    def json(self) -> Any:
-        return json.loads(self.text)
+        self.content = self.text.encode()
 
 
 class _Refusing(_Web):

@@ -443,8 +443,7 @@ async def test_unreadable_listing_says_the_page_is_not_recognized(store: ListSto
 
         async def request(self, method: str, url: str, **_: Any) -> Any:
             class Response:
-                def json(self) -> Any:
-                    raise ValueError("not json")
+                content = b"not json"
 
             return Response()
 

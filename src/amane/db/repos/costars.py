@@ -361,8 +361,49 @@ async def _studio_spellings(session: AsyncSession) -> dict[str, list[str]]:
     return out
 
 
-async def _kin(session: AsyncSession, actor: Actor, names: Collection[str]) -> tuple[str, ...]:
-    """(fork) 别名或站点编号和她重合的另外几位演员 (展示名)."""
+def _provider_pairs(actor: Actor) -> list[tuple[str, str]]:
+    """(fork) 能认人的 ``provider_ids``: (站, 编号), 不含拿名字当编号的站与空值."""
+    return [
+        (site, person)
+        for site, person in (actor.provider_ids or {}).items()
+        if site not in _NAME_KEYED_PROVIDERS and person
+    ]
+
+
+async def _provider_kin(session: AsyncSession, actors: Iterable[Actor]) -> dict[tuple[str, str], set[int]]:
+    """(fork) 这些演员的 ``provider_ids`` 各自还记在哪几位演员身上: (站, 编号) -> 演员 id (含本人).
+
+    整批只扫一次 ``actors`` 表 (``json_extract`` 没有索引), 不按每个编号各扫一次."""
+    wanted: dict[str, set[str]] = {}
+    for actor in actors:
+        for site, person in _provider_pairs(actor):
+            wanted.setdefault(site, set()).add(person)
+    if not wanted:
+        return {}
+    stmt = select(col(Actor.id), col(Actor.provider_ids)).where(
+        or_(
+            *(
+                func.json_extract(col(Actor.provider_ids), f'$."{site}"').in_(list(persons))
+                for site, persons in wanted.items()
+            )
+        )
+    )
+    out: dict[tuple[str, str], set[int]] = {}
+    for actor_id, ids in (await session.exec(stmt)).all():
+        for site, persons in wanted.items():
+            person = (ids or {}).get(site)
+            if isinstance(person, str | int | float) and person in persons and actor_id is not None:
+                out.setdefault((site, person), set()).add(actor_id)
+    return out
+
+
+async def _kin(
+    session: AsyncSession,
+    actor: Actor,
+    names: Collection[str],
+    provider_kin: Mapping[tuple[str, str], Collection[int]],
+) -> tuple[str, ...]:
+    """(fork) 别名或站点编号和她重合的另外几位演员 (展示名). ``provider_kin`` 是 ``_provider_kin`` 的结果 (要含她)."""
     found: set[int] = set()
     stmt = select(col(ActorSiteId.site), col(ActorSiteId.site_person_id)).where(col(ActorSiteId.actor_id) == actor.id)
     for site, person in (await session.exec(stmt)).all():
@@ -370,11 +411,8 @@ async def _kin(session: AsyncSession, actor: Actor, names: Collection[str]) -> t
             col(ActorSiteId.site) == site, col(ActorSiteId.site_person_id) == person
         )
         found.update((await session.exec(same)).all())
-    for site, person in (actor.provider_ids or {}).items():
-        if site in _NAME_KEYED_PROVIDERS or not person:
-            continue
-        same = select(col(Actor.id)).where(func.json_extract(col(Actor.provider_ids), f'$."{site}"') == person)
-        found.update(i for i in (await session.exec(same)).all() if i is not None)
+    for pair in _provider_pairs(actor):
+        found.update(provider_kin.get(pair, ()))
     for batch in chunks(list(names)):
         found.update(
             (await session.exec(select(col(ActorAlias.actor_id)).where(col(ActorAlias.name).in_(batch)))).all()
@@ -1048,6 +1086,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 for record in (await session.exec(stmt)).all():
                     accepted.setdefault(record.actor_id, {})[record.site] = record
             spellings = await _studio_spellings(session) if found else {}
+            provider_kin = await _provider_kin(session, (actors[i] for i in sorted(found)))
             out: list[FilmPageRow] = []
             for actor_id in sorted(found):
                 actor = actors[actor_id]
@@ -1117,7 +1156,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
                         released[0] if released else "",
                         released[-1] if released else "",
                         tuple(studios),
-                        await _kin(session, actor, names),
+                        await _kin(session, actor, names, provider_kin),
                         _own_page_names(actor.raw, sites),
                     )
                 )

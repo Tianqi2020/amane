@@ -56,6 +56,7 @@ async def test_stashbox_key_outcomes_are_recorded() -> None:
     web = AsyncMock()
     web.post_json.return_value = {"errors": [{"message": "rate limit"}], "data": None}
     api = StashBoxClient(HttpClient(web=web), endpoint="https://x.test/graphql", api_key="K", user="u", site="stashdb")
+    connection_log().reset()  # 进程级记录
     with pytest.raises(SourceError):
         await api.query_scenes({})
     assert connection_log().latest("stashdb") is None  # (fork) 带 errors 的应答不算密钥被接受

@@ -31,7 +31,7 @@ from amane.crawlers.stashbox.client import PERFORMERS_QUERY, SCENES_QUERY
 from amane.crawlers.stashbox.models import Appearance
 from amane.enums import ActorGender, SiteName
 from amane.net.connectivity import ConnectivityOutcome, ConnectivityStatus, SkipReason
-from amane.net.errors import FailureReason, SourceError
+from amane.net.errors import SourceError
 from amane.net.proxy_pool import _ACCOUNT_SITES, _takes_default_exits
 from amane.parsing import ContentType
 from amane.version import get_version
@@ -461,41 +461,24 @@ async def test_filters_deleted_and_mismatched_code(
 @pytest.mark.parametrize(
     "payload",
     [
+        {"errors": [{"message": "boom"}], "data": None},
+        {"errors": [{"message": "boom"}], "data": {"queryScenes": {"count": 1, "scenes": [_scene("a", code="X-1")]}}},
         {"data": None},
         {"data": {"queryScenes": {"count": 1, "scenes": [{"id": ["not", "a", "string"]}]}}},
         "<html>gateway</html>",
         [],
     ],
-    ids=["data 为空", "结构不符", "非 JSON 对象", "列表"],
+    ids=["errors 无 data", "errors 带 data 也不用", "data 为空", "结构不符", "非 JSON 对象", "列表"],
 )
-async def test_bad_payloads_are_misses(payload: object, mock_web_client: AsyncMock) -> None:
-    mock_web_client.post_json.return_value = payload
-
-    with capture_logs() as logs:
-        assert await _javstash(mock_web_client).fetch(SearchQuery(number="X-1")) is None
-
-    assert [e for e in logs if e["log_level"] == "warning"], "未命中的原因必须记 warning"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "payload",
-    [
-        {"errors": [{"message": "boom"}], "data": None},
-        {"errors": [{"message": "boom"}], "data": {"queryScenes": {"count": 1, "scenes": [_scene("a", code="X-1")]}}},
-    ],
-    ids=["errors 无 data", "errors 带 data 也不用"],
-)
-async def test_graphql_errors_are_source_failures(payload: object, mock_web_client: AsyncMock) -> None:
-    """(fork) errors 可能是鉴权失败或限流: 是来源失败, 不是「站里没有」, 也不算密钥被接受."""
+async def test_graphql_errors_and_bad_payloads_are_failures(payload: object, mock_web_client: AsyncMock) -> None:
     mock_web_client.post_json.return_value = payload
     connection_log().reset()  # 进程级记录, 别的用例可能记过 javstash
 
-    with pytest.raises(SourceError) as excinfo:
+    with capture_logs() as logs, pytest.raises(SourceError):  # (fork, Q374) 接口出错不是「站内没有」
         await _javstash(mock_web_client).fetch(SearchQuery(number="X-1"))
 
-    assert excinfo.value.reason is FailureReason.API_ERROR
-    assert connection_log().latest("javstash") is None
+    assert [e for e in logs if e["log_level"] == "warning"], "失败的原因必须记 warning"
+    assert connection_log().latest("javstash") is None  # (fork) 这样的应答不算密钥被接受
 
 
 # --- 同号多部 ---

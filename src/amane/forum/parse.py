@@ -78,7 +78,7 @@ class Attachment:
     filename: str
     size_text: str | None = None
     quota_free: bool = False
-    """要点的那个下载按钮 (``.file-get button``, 恰好 1 个) 写「按次數下載」且附件块没有任何付费证据. 判断不了时一律是 ``False`` (不点)."""
+    """要点的那个下载按钮 (``.file-get button``, 恰好 1 个) 写「按次數下載」, 文件信息行没有付费字样, 整块文字里没有「N 點下載」. 判断不了时一律是 ``False`` (不点)."""
     paid_evidence: bool = False
     """要点的按钮本身写着要付费 (点数价格 / 「N 點下載」/「原價」「積分」「購買」等). 证据只出现在文件信息行或整块文字里的不算 (降为判断不了)."""
     no_permission: bool = False
@@ -209,12 +209,6 @@ def has_logout_marker(html: str) -> bool:
     return any(marker in text for marker in LOGOUT_MARKERS)
 
 
-def search_results_ready(html: str) -> bool:
-    """搜索结果容器存在且不在加载中 (``aria-busy`` 为 false)."""
-    container = Selector(text=html).css("div.search-results")
-    return bool(container) and container[0].attrib.get("aria-busy") == "false"
-
-
 def parse_search_results(html: str) -> list[SearchHit]:
     """搜索结果 → ``(帖子 id, 板块 id, 板块名, 完整标题)``, 按页面顺序、帖子 id 去重."""
     page = Selector(text=html)
@@ -284,7 +278,8 @@ def button_verdict(text: str) -> str:
 def classify_attachment(article: Selector) -> tuple[bool, bool, bool]:
     """一个附件块 → ``(额度免费, 按钮写着付费, 按钮写着没权限)``. 钱: 只看真正要点的按钮; 价目表里的「額度免費」不能当依据.
 
-    文件信息行或整块文字里的付费字样只让附件「不算免费」, 不算明确付费 (终态): 判断不了.
+    文件信息行里的付费字样 (``PAID_WORDS``、「N 點下載」) 或整块文字里的「N 點下載」只让附件「不算免费」, 不算明确付费 (终态): 判断不了.
+    整块文字不查 ``PAID_WORDS``: 价目表里给别的身份看的「原價」不算.
     """
     buttons = [_text(button) for button in article.css(".file-get button")]
     verdicts = [button_verdict(text) for text in buttons]

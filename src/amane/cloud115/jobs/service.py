@@ -51,6 +51,7 @@ if TYPE_CHECKING:
     from ...config import HotSettings
     from ...db.repos.cloud115_jobs import UnsentFilm
     from ...db.repository import Repository
+    from ...transcode.turn import CompanionLocator
     from ..connection import ConnectionHub, Lease
     from ..rar_headers import HeaderReader
     from ..transfer.courier import Courier
@@ -124,7 +125,7 @@ class _Running:
 
 def _skipping(cloud: CloudProgress | None) -> dict[str, object]:
     """不要现在这组链接的云下载."""
-    changed = (cloud or CloudProgress()).model_copy(update={"skip": True, "accepted": False})
+    changed = (cloud or CloudProgress()).model_copy(update={"skip": True, "accepted": False, "uncanceled": ""})
     return JobPlan(cloud=changed).model_dump(mode="json")
 
 
@@ -136,6 +137,7 @@ class JobService:
         data_dir: Path,
         hub: ConnectionHub,
         *,
+        companion_targets: CompanionLocator,
         alerts: AlertBoard | None = None,
         workers: Mapping[Cloud115JobKind, JobWorker] = WORKERS,
         read_headers: HeaderReader = read_rar,
@@ -147,6 +149,7 @@ class JobService:
         self._hot = hot
         self._data_dir = data_dir
         self._hub = hub
+        self._companion_targets = companion_targets
         self._alerts = alerts
         self._workers = workers
         self._read_headers = read_headers
@@ -521,6 +524,7 @@ class JobService:
                         disk=disk,
                         board=self._board,
                         read_headers=self._read_headers,
+                        companion_targets=self._companion_targets,
                         sleep=self._sleep,
                     )
                     self._running[job.id] = _Running(asyncio.create_task(self._run_job(job, ctx)), courier, job.kind)
