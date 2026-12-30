@@ -198,7 +198,26 @@ class TestTokenAuth:
         assert token
         assert path.read_text(encoding="utf-8") == token
         assert [(log["event"], log["log_level"]) for log in logs] == [("empty token file, regenerating", "warning")]
+        assert token not in repr(logs)
         assert resolve(None, tmp_path) == token
+
+    def test_env_token_leaves_empty_file_alone(self, tmp_path: Path) -> None:
+        """(fork) 设了环境变量时用它, 不读也不改空文件."""
+        path = tmp_path / "token"
+        path.write_text("", encoding="utf-8")
+        assert resolve_api_token(TOKEN, tmp_path) == TOKEN
+        assert path.read_text(encoding="utf-8") == ""
+
+    def test_unwritable_token_file_says_why(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """(fork) 空文件写不回时仍然不放开鉴权, 错误里写明原因."""
+        (tmp_path / "token").write_text("", encoding="utf-8")
+
+        def deny(*_: object, **__: object) -> int:
+            raise PermissionError(13, "Permission denied")
+
+        monkeypatch.setattr("pathlib.Path.write_text", deny)
+        with pytest.raises(RuntimeError, match=r"无法写入 token 文件.*AMANE_TOKEN"):
+            resolve_api_token(None, tmp_path)
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_auto_mode_persists_token(self, tmp_path: Path):

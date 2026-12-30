@@ -19,7 +19,7 @@ API 鉴权是冷配置: 中间件在请求路径上, 不能在进程内 rebuild 
 - **未设置 (auto, 默认)**: 启动时生成随机 token 并持久化到 `data_dir/token` (0600, 重启复用). 除 `middleware.py::_TOKEN_EXEMPT` 登记的路径外, `/api/*` 需 `Authorization: Bearer` 或中间件下发的 HttpOnly SameSite=Lax cookie; 浏览器侧全部经由 cookie, token 不落 localStorage, 不出现在 URL 与访问日志. 启动日志打印 token, 容器从 `docker logs` 取.
 - **`AMANE_TOKEN=off`**: 显式关闭, 仅当反代已实现等价鉴权时使用.
 - **`AMANE_TOKEN=<value>`**: 显式 token.
-- (fork) `data_dir/token` 或 `data_dir/image_token` 为空 (或只有空白) 时按没有文件处理: 重新生成并记警告. 关闭鉴权只能用 `off`.
+- (fork) `data_dir/token` 或 `data_dir/image_token` 为空 (或只有空白) 时按没有文件处理: 重新生成并记警告. 关闭鉴权只能用 `off`. token 文件写不进去时启动失败, 错误里写明文件路径和处理办法.
 
 信任边界: 持有 token 即视为用户本人, `safe_dirs` 只作纵深防御, 同机能读 `data_dir/token` 视为已信任. `AMANE_SAFE_DIRS=ALLOW_ALL` 关闭路径边界 (桌面壳默认); Docker 与无哨兵时仍按目录名单约束. 桌面 argv 取得 token 的方式见 [desktop.md](desktop.md).
 
@@ -122,6 +122,8 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 ## `media_server` (Hot)
 
 单服务器, `url` 与 `api_key` 齐备才启用; Emby 与 Jellyfin 接口同源, 不区分类型. 客户端不读 `network.proxy`, 单请求超时固定 30s; `api_key` 与其他密钥一样进 secrets 脱敏. 配置变更经 `_rebuild()` 重建 handler 后对新任务生效, 运行中的推送继续使用旧客户端.
+
+(fork) 重定向到与 `url` 不同的协议、主机或端口时直接报错, 不向新地址发请求 (密钥与写入内容都不发); 例外只有同一主机 `http` 80 升到 `https` 443.
 
 - **`playback_page_size`** (默认 500, 范围 20–2000): 读 Emby 播放记录时一次请求多少个影片条目; 服务器吃力或超时时调小.
 

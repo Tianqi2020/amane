@@ -270,32 +270,87 @@ async def test_playback_page_size_setting(setting: dict[str, int], sent: str) ->
     assert limits == [sent]
 
 
-@pytest.mark.parametrize(
-    ("location", "keeps_key"),
-    [
-        ("http://media.local:8096/moved", True),
-        ("/moved", True),
-        ("http://other.local:8096/moved", False),
-        ("http://media.local:9000/moved", False),
-        ("https://media.local:8096/moved", False),
-    ],
-)
-@pytest.mark.asyncio(loop_scope="function")
-async def test_redirect_off_origin_drops_api_key_header(location: str, keeps_key: bool) -> None:
-    """(fork) 跨协议 / 主机 / 端口的重定向不带密钥头; 同源照带."""
+_SAME = "http://media.local:8096"
+_PLAIN = "http://media.local"
+_TLS = "https://media.local"
+
+
+def _redirecting(base: str, *locations: str, status: int = 307) -> tuple[MediaServerClient, list[httpx2.Request]]:
+    """依次返回 ``locations`` 里的重定向, 之后返回 200; 第二项是实际发出去的请求."""
     seen: list[httpx2.Request] = []
 
     def handler(request: httpx2.Request) -> httpx2.Response:
         seen.append(request)
-        if len(seen) == 1:
-            return httpx2.Response(307, headers={"Location": location})
+        if len(seen) <= len(locations):
+            return httpx2.Response(status, headers={"Location": locations[len(seen) - 1]})
         return httpx2.Response(200, json={})
 
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler), follow_redirects=True)
-    async with MediaServerClient(_CONFIG, client=client) as server:
+    return MediaServerClient(MediaServerConfig(url=base, api_key="secret"), client=client), seen
+
+
+@pytest.mark.parametrize(
+    ("base", "locations"),
+    [
+        (_SAME, ("/moved",)),
+        (_SAME, (f"{_SAME}/moved",)),
+        (_PLAIN, (f"{_TLS}/moved",)),
+        (_PLAIN, (f"{_TLS}/moved", "/again")),
+        (_PLAIN, (f"{_TLS}/moved", f"{_PLAIN}/back")),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_redirect_within_server_keeps_api_key(base: str, locations: tuple[str, ...]) -> None:
+    """(fork) 同源与默认端口的 HTTP 升 HTTPS 照常跟随, 带着 ``X-Emby-Token``."""
+    server, seen = _redirecting(base, *locations)
+    async with server:
         await server.ping()
 
-    first, second = seen
-    assert first.headers["X-Emby-Token"] == "secret"
-    assert ("X-Emby-Token" in second.headers) is keeps_key
-    assert ("Authorization" in second.headers) is keeps_key
+    assert len(seen) == len(locations) + 1
+    assert all(request.headers["X-Emby-Token"] == "secret" for request in seen)
+
+
+@pytest.mark.parametrize(
+    ("base", "locations", "sent"),
+    [
+        (_SAME, ("http://other.local:8096/moved",), 1),
+        (_SAME, ("http://media.local:9000/moved",), 1),
+        (_SAME, ("https://media.local:8096/moved",), 1),
+        (_PLAIN, ("https://media.local:8443/moved",), 1),
+        (_PLAIN, ("https://other.local/moved",), 1),
+        (_TLS, (f"{_PLAIN}/moved",), 1),
+        (_SAME, ("http://other.local/moved", f"{_SAME}/back"), 1),
+        (_SAME, ("/moved", "http://other.local/moved"), 2),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_redirect_off_origin_is_refused(base: str, locations: tuple[str, ...], sent: int) -> None:
+    """(fork) 跨协议 / 主机 / 端口的重定向报错, 那个地址一个请求也收不到."""
+    server, seen = _redirecting(base, *locations)
+    async with server:
+        with pytest.raises(MediaServerError, match="请改成重定向后的地址") as info:
+            await server.ping()
+
+    assert [str(request.url).startswith(f"{base}/") for request in seen] == [True] * sent
+    assert "secret" not in str(info.value)
+    assert "/moved" not in str(info.value)
+
+
+@pytest.mark.parametrize("status", [307, 308])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_redirected_upload_is_not_sent_elsewhere(status: int) -> None:
+    """(fork) 307/308 保留正文, 跨源时不能发出去."""
+    server, seen = _redirecting(_SAME, "http://other.local/upload", status=status)
+    async with server:
+        with pytest.raises(MediaServerError, match=r"http://other\.local:80,"):
+            await server.upload_primary_image("p1", b"jpeg", content_type="image/jpeg")
+
+    assert [request.url.host for request in seen] == ["media.local"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_url_without_scheme_still_reports_connection_failure() -> None:
+    """(fork) 重定向检查不能让缺协议的地址抛出别的异常."""
+    async with MediaServerClient(MediaServerConfig(url="media.local", api_key="secret")) as server:
+        with pytest.raises(MediaServerError, match="连接失败"):
+            await server.ping()
