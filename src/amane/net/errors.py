@@ -87,6 +87,18 @@ class SendWithdrawn(Exception):
     """(fork) 写请求发出前的最后一次核对返回假 (用户取消了): 这次没有发."""
 
 
+_UNSENT_MARKS = frozenset({"exits_cooling", "exits_down", "cooldown", "queue_timeout"})
+"""(fork) 程序自己拦下、请求没发出的几种 ``SourceError.detail``."""
+
+
+def attempt_marks(detail: str | None, http_status: int | None) -> tuple[int | None, str | None]:
+    """(fork, Q487) 记进第一层 ``fetch_attempts`` 的 (状态码, 备注): 没发出的不记状态码 (``exits_cooling`` 在内存里是 429),
+    备注写 ``unsent: <原因>``; 质询页是真应答, 保留状态码并记 ``challenge_page``. 这样能和站点真回的 429 分开."""
+    if detail in _UNSENT_MARKS:
+        return None, f"unsent: {detail}"
+    return http_status, detail if detail == "challenge_page" else None
+
+
 class SourceError(Exception):
     """由 invoke_source 写入站点 outcome, 不视为整任务崩溃."""
 
