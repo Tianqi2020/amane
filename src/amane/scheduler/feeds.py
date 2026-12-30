@@ -12,7 +12,7 @@ import structlog
 
 from .. import failures  # (fork)
 from ..db.feed_keywords import item_matches_ignore_keywords
-from ..db.models import TaskGroupKind, TaskType
+from ..db.repos.feeds import NewFeedItem
 from ..handlers.models import build_feed_scrape_payload
 from ..net.errors import FailureReason, RequestError
 from ..net.http import WebClient
@@ -119,7 +119,14 @@ class FeedService:
         for feed in due:
             if feed.id is None:
                 continue
-            await self.poll_one(feed.id)
+            # (fork) 逐源跑: 一个源处理出错不挡后面的
+            try:
+                await self.poll_one(feed.id)
+            except Exception as exc:
+                logger.exception("feed poll failed", feed_id=feed.id)
+                failures.note(f"feed_poll:{feed.id}", f"订阅源「{feed.name or feed.id}」一直处理出错", exc)
+            else:
+                failures.ok(f"feed_poll:{feed.id}")
 
     async def poll_one(self, feed_id: int) -> None:
         lock = await self._feed_lock(feed_id)
@@ -242,10 +249,9 @@ class FeedService:
                 seen_numbers.add(number)
                 enqueue_numbers[entry.item_key] = number
 
-        for entry, number in reversed(new_entries):
-            await self._repo.create_feed_item(
-                feed_id,
-                entry.item_key,
+        items = [
+            NewFeedItem(
+                item_key=entry.item_key,
                 title=entry.title or None,
                 link=entry.link,
                 description=entry.description,
@@ -255,21 +261,17 @@ class FeedService:
                 # 已入队的条目无需再阅读, 直接记为已读, 免得未读角标被自动流程产生的条目撑满.
                 read=entry.item_key in enqueue_numbers,
             )
-
-        if enqueue_numbers:
-            # 订阅源每次检查一个定时分组 (没有新条目要入队时不建空组).
-            group = await self._repo.create_task_group(
-                TaskGroupKind.SCHEDULE,
-                feed.name,
-                {"source": "feed_check", "feed_id": feed_id, "enqueued": len(enqueue_numbers)},
+            for entry, number in reversed(new_entries)
+        ]
+        if items:
+            # (fork) 条目与任务同一事务 (订阅源每次检查一个定时分组): 入队失败时条目不留, 下一次拉取重来.
+            await self._repo.create_feed_items_and_enqueue(
+                feed_id,
+                items,
+                group_title=feed.name,
+                payloads=[build_feed_scrape_payload(feed, number) for number in enqueue_numbers.values()],
+                priority=_SCRAPE_PRIORITY,
             )
-            for number in enqueue_numbers.values():
-                await self._repo.create_task(
-                    task_type=TaskType.SCRAPE,
-                    payload=build_feed_scrape_payload(feed, number),
-                    priority=_SCRAPE_PRIORITY,
-                    group_id=group.id,
-                )
 
         await self._repo.backfill_feed_item_snapshots(
             feed_id, descriptions=description_backfill, published_at=published_backfill
