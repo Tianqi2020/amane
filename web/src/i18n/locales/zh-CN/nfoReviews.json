@@ -352,7 +352,9 @@
       "confirmTitle": "批量确认建议",
       "confirmMessage": "把大模型把握度不低于 {{threshold}}% 的 {{total}} 组按各自的建议名合并. 每组都写入记录, 可在「已处理」里单独撤销.",
       "confirm": "全部合并",
-      "done": "已合并 {{merged}} 组, {{failed}} 组没能合并 (留在待审)"
+      "done": "已合并 {{merged}} 组, {{failed}} 组没能合并 (留在待审)",
+      "skipped": "{{skipped}} 组已不是建议确认项, 没动",
+      "confirmRest": "另有 {{rest}} 组不在本次范围, 合并完可再点一次."
     }
   },
   "retry": {
@@ -441,7 +443,8 @@
       "count": "{{num}} 部",
       "adoptAll": "全部采纳",
       "revokeAll": "全部驳回",
-      "done": "已处理 {{num}} 条"
+      "done": "已处理 {{num}} 条",
+      "doneSkipped": "已处理 {{num}} 条, {{skipped}} 条已不是待审, 没动"
     }
   },
   "unmask": {

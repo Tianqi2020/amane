@@ -312,6 +312,8 @@ class TaskCancelBy(StrEnum):  # (fork)
 
 
 class TaskBatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422: 漏掉 task_ids 不能变成「全部任务」
+
     action: TaskBatchAction
     task_ids: list[int] | None = Field(default=None, min_length=1, max_length=1000)
     """按 ID 操作; 与 status/type 互斥."""
@@ -319,8 +321,8 @@ class TaskBatchRequest(BaseModel):
     """与列表查询同形; 未传则不限. 与 task_ids 互斥."""
     type: list[TaskType] | None = Field(default=None, min_length=1)
     """与列表查询同形; 未传则不限. 与 task_ids 互斥."""
-    by: TaskCancelBy = TaskCancelBy.USER  # (fork)
-    """仅 cancel: 谁取消的. ``user`` (默认) 记「已由用户取消」; ``system`` 记「已由系统取消（reason）」. Claude 线程 / 脚本取消必须传 ``system``."""
+    by: TaskCancelBy | None = None  # (fork)
+    """仅 cancel: 谁取消的. ``user`` 记「已由用户取消」; ``system`` 记「已由系统取消（reason）」. 不传时按请求头判: 界面请求算 ``user``, 其余算 ``system``."""
     reason: str | None = Field(default=None, max_length=100)  # (fork)
     """仅 cancel 且 ``by=system``: 取消原因 (短文本), 写进错误文案."""
     group_id: int | None = None  # (fork)
@@ -330,6 +332,8 @@ class TaskBatchRequest(BaseModel):
 
     @model_validator(mode="after")
     def _exclusive_scope(self) -> Self:
+        if self.task_ids is None and self.status is None and self.type is None and self.group_id is None:  # (fork)
+            raise ValueError("要指定范围: task_ids, 或 status / type / group_id; 什么都不给不按「全部任务」执行")
         if self.task_ids is not None and (self.status is not None or self.type is not None):
             raise ValueError("指定了任务就不能再按状态或类型筛选")
         if self.task_ids is not None and self.group_id is not None:  # (fork)
@@ -486,10 +490,14 @@ class ScrapeRequest(BaseModel):
                     refetch_images=ScrapePart.images in self.parts,  # (fork)
                 )
             parsed = parse_file_info(media.path)
-            assert parsed.number is not None
+            # (fork) 库里这个文件的番号优先 (用户可经 PATCH /media 改过), 没有才用文件名解析出的.
+            number = (media.number or "").strip() or (parsed.number or "").strip()
+            if not number:
+                raise HTTPException(status_code=422, detail=f"媒体文件 {self.media_id} 认不出番号, 请填番号后再刮削")
+            renumbered = number.casefold() != (parsed.number or "").casefold()
             return ScrapePayload(
-                number=parsed.number,
-                content_type=self.content_type or parsed.content_type,
+                number=number,
+                content_type=self.content_type or (infer_content_type(number) if renumbered else parsed.content_type),
                 media_file_id=self.media_id,
                 use_cache=self.use_cache,
                 legacy_nfo=self.legacy_nfo,

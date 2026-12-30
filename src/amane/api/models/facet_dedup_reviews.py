@@ -123,14 +123,16 @@ class FacetDedupBatchSuggestions(BaseModel):
     threshold: float
     total: int
     items: list[FacetDedupReviewItem]
-    """前 200 组 (全部 ``total`` 组都会被一键确认处理)."""
+    """前 200 组; 一键确认只处理请求里点名的组, 界面点名的就是这里列出的."""
 
 
 class FacetDedupBatchConfirmRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
 
     kind: FacetKind | None = Field(default=None, description="只处理这一类; 空表示全部分类")
-    ids: list[int] | None = Field(default=None, description="只确认这几组 (须是当前的建议批量确认项); 空表示全部")
+    ids: list[int] = Field(
+        min_length=1, description="只确认这几组 (用户看到的建议批量确认项); 仍是建议批量确认项的才合并, 之后新进的不动"
+    )
     reorganize: bool = Field(default=False, description="同 merge: 同步 NFO 后按模板整理 (会挪动文件夹)")
 
 
@@ -139,4 +141,6 @@ class FacetDedupBatchConfirmResponse(BaseModel):
     """已按建议名合并的审核行 id (每一行都可用 undo 单独撤销)."""
     failed: dict[int, str]
     """没有合并的审核行 id -> 原因 (名字已变、VR 固定写法冲突等), 留在待审里."""
+    skipped: list[int] = Field(default_factory=list)
+    """(fork) 请求里点名但没处理的审核行 id: 已处理过或不再是建议批量确认项."""
     sync_task_ids: list[int]

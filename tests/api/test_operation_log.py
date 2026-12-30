@@ -70,9 +70,12 @@ async def test_failed_log_write_does_not_block_the_request(
     async def broken(_row: object) -> None:
         raise RuntimeError("disk full")
 
+    lost: list[str] = []
     monkeypatch.setattr(repo, "add_operation", broken)
+    monkeypatch.setattr(middleware.failures, "lost", lambda key, _title, _error: lost.append(key))
     await _keep(client, "写法甲", _UI)
     assert await _kept(repo) == {"写法甲": "ui"}
+    assert lost == ["operation_log"]  # (fork, Q404) 进告警栏, 不只写日志
 
 
 @pytest.mark.asyncio(loop_scope="function")

@@ -118,7 +118,7 @@ export function useFacetDedupPendingCount(): number {
 const SORT_FIELDS = ["kind", "names", "verdict"] as const satisfies readonly FacetDedupSortField[];
 
 /** 建议批量确认: 大模型给过建议名、把握度达到门槛的待审组, 一键按建议名合并整批 (每组仍可单独撤销). */
-function BatchConfirmButton() {
+export function BatchConfirmButton() {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
   const { data } = useQuery(getBatchSuggestionsOptions());
@@ -126,9 +126,15 @@ function BatchConfirmButton() {
     ...batchConfirmMutation(),
     onSuccess: (res) => {
       const failed = Object.keys(res.failed).length;
+      const skipped = res.skipped?.length ?? 0;
       notifications.show({
-        message: t("facetDedup.batch.done", { merged: res.merged.length, failed }),
-        color: failed > 0 ? "yellow" : "teal",
+        message: [
+          t("facetDedup.batch.done", { merged: res.merged.length, failed }),
+          skipped > 0 ? t("facetDedup.batch.skipped", { skipped }) : null,
+        ]
+          .filter(Boolean)
+          .join(" "),
+        color: failed > 0 || skipped > 0 ? "yellow" : "teal",
       });
     },
     onError: (err) =>
@@ -144,16 +150,24 @@ function BatchConfirmButton() {
   const total = data?.total ?? 0;
   if (total === 0) return null;
   async function onClick() {
+    // 点按钮时列出的这几组; 之后新进的、超出清单上限的都不带上.
+    const ids = (data?.items ?? []).map((item) => item.id);
+    const rest = total - ids.length;
     const ok = await confirm({
       title: t("facetDedup.batch.confirmTitle"),
-      message: t("facetDedup.batch.confirmMessage", {
-        total,
-        threshold: Math.round((data?.threshold ?? 0.9) * 100),
-      }),
+      message: [
+        t("facetDedup.batch.confirmMessage", {
+          total: ids.length,
+          threshold: Math.round((data?.threshold ?? 0.9) * 100),
+        }),
+        rest > 0 ? t("facetDedup.batch.confirmRest", { rest }) : null,
+      ]
+        .filter(Boolean)
+        .join(" "),
       confirmLabel: t("facetDedup.batch.confirm"),
       danger: false,
     });
-    if (ok) run.mutate({ body: {} });
+    if (ok) run.mutate({ body: { ids } });
   }
   return (
     <Button size="sm" variant="light" loading={run.isPending} onClick={() => void onClick()}>

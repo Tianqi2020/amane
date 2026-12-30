@@ -7,6 +7,7 @@ from weakref import WeakKeyDictionary
 import structlog
 from fastapi import APIRouter, HTTPException, Query
 
+from ... import failures  # (fork)
 from ...db.models import FacetDedupReview, FacetDedupSource, FacetDedupStatus, FacetKind, SortOrder
 from ...db.repo_types import BATCH_HOLD_KEY, FacetGroupDraft
 from ...db.repos.facet_dedup_reviews import FILM_LIST_LIMIT
@@ -76,11 +77,11 @@ def _item(review: FacetDedupReview, name_info: dict[str, FacetNameBrief] | None 
 BRIEF_TTL_SECONDS = 300.0
 BRIEF_CACHE_MAX = 4096
 WITH_SOURCES_MAX_LIMIT = 50
+"""带来源概要的列表一页最多这么多项."""
 BRIEF_FILMS = 5
 """列表里每个写法直接列出的影片数 (其余点开「来源」看, 可要求显示全部)."""
 SOURCES_FILMS_MAX = 500
 """来源明细一次最多返回的影片数."""
-"""带来源概要的列表一页最多这么多项."""
 
 _BRIEF_CACHES: WeakKeyDictionary[object, dict[tuple[FacetKind, str, int], tuple[float, FacetNameBrief]]] = (
     WeakKeyDictionary()
@@ -163,6 +164,7 @@ async def list_facet_dedup_reviews(
     return FacetDedupReviewListResponse(items=items, total=total)
 
 
+_BATCH_FAILURE_KEY = "facet_dedup_batch_confirm"
 BATCH_LIST_LIMIT = 200
 BATCH_SCAN_PAGE = 200
 
@@ -217,11 +219,13 @@ async def batch_confirm(
 ) -> FacetDedupBatchConfirmResponse:
     """把「建议批量确认」里的组按各自的建议名一次合并 (逐组走与 ``/merge`` 相同的路径, 同样排 NFO 同步、每组可单独撤销).
 
-    ``ids`` 给出时只处理其中仍是建议批量确认项的组; 某一组失败 (名字已变等) 不影响别的组, 记进 ``failed`` 留在待审里."""
-    rows = await _batch_suggested(repo, config, req.kind)
-    if req.ids is not None:
-        wanted = set(req.ids)
-        rows = [r for r in rows if r.id in wanted]
+    只处理 ``ids`` 里仍是建议批量确认项的组 (合并时写锁内再核对仍是待审), 其余记进 ``skipped``;
+    某一组失败 (名字已变等) 不影响别的组, 记进 ``failed``."""
+    wanted = dict.fromkeys(req.ids)
+    rows = [r for r in await _batch_suggested(repo, config, req.kind) if r.id in wanted]
+    found = {r.id for r in rows}
+    skipped = [i for i in wanted if i not in found]
+    broken = False
     merged: list[int] = []
     failed: dict[int, str] = {}
     sync_ids: list[int] = []
@@ -237,10 +241,25 @@ async def batch_confirm(
         except HTTPException as exc:
             failed[row.id] = str(exc.detail)
             continue
+        except Exception as exc:
+            # (fork) 每组单独提交: 中途抛错也要把已合并的报回去. 出错这一组可能已经合并、只是 NFO 同步没排上.
+            logger.error("facet dedup batch confirm failed", review_id=row.id, exc_info=True)
+            failures.note(
+                _BATCH_FAILURE_KEY,
+                "批量确认分类重名出错",
+                exc,
+                threshold=1,
+                hint="请到分类重名里核对这几组是否已合并、NFO 是否已同步",
+            )
+            broken = True
+            failed[row.id] = f"合并时出错 ({type(exc).__name__}), 请刷新核对这一组是否已合并、NFO 是否已同步"
+            continue
         merged.append(row.id)
         sync_ids.extend(result.sync_task_ids)
-    logger.info("facet dedup batch confirmed", merged=len(merged), failed=len(failed))
-    return FacetDedupBatchConfirmResponse(merged=merged, failed=failed, sync_task_ids=sync_ids)
+    if merged and not broken:
+        failures.ok(_BATCH_FAILURE_KEY)
+    logger.info("facet dedup batch confirmed", merged=len(merged), failed=len(failed), skipped=len(skipped))
+    return FacetDedupBatchConfirmResponse(merged=merged, failed=failed, skipped=skipped, sync_task_ids=sync_ids)
 
 
 @router.get("/{review_id}/sources")

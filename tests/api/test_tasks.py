@@ -139,8 +139,12 @@ class TestSubmitTask:
         assert forced_override.json()["payload"]["content_type"] == "western"
         blank = await client.post("tasks", json={"type": "scrape", "media_id": media.id, "number": "   "})
         assert blank.status_code == 202
-        assert blank.json()["payload"]["number"] == "MD-0123"
-        assert blank.json()["payload"]["content_type"] == "hentai"
+        assert blank.json()["payload"]["number"] == "MIDV-123"  # (fork) 库里改过的番号优先于文件名
+        assert blank.json()["payload"]["content_type"] == "censored"
+        unnamed = await seed_library.create_media_file(library_id=1, path="/media/【中字】.mp4")
+        assert unnamed.id is not None
+        refused = await client.post("tasks", json={"type": "scrape", "media_id": unnamed.id})
+        assert refused.status_code == 422
         missing = await client.post("tasks", json={"type": "scrape", "media_id": 9999, "number": "MIDV-123"})
         assert missing.status_code == 404
         assert (await client.post("tasks", json={"type": "scrape", "number": "   "})).status_code == 422
@@ -511,6 +515,37 @@ class TestBatchTasks:
         assert (
             await client.post("tasks/batch", json={"action": "cancel", "task_ids": [1], "by": "bot"})
         ).status_code == 422
+
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"action": "cancel"},
+            {"action": "cancel", "taskids": [1]},
+            {"action": "cancel", "task_id": [1]},
+            {"action": "cancel", "task_ids": []},
+            {"action": "cancel", "task_ids": None},
+            {"action": "cancel", "status": ["queued"], "task_Ids": [1]},
+        ],
+    )
+    async def test_batch_without_a_valid_scope_touches_nothing(  # (fork, Q404)
+        self, client: AsyncClient, repo: Repository, stop_worker: None, body: dict
+    ):
+        queued = await repo.create_task(task_type=TaskType.CLEANUP, payload={})
+        assert queued.id is not None
+        assert (await client.post("tasks/batch", json=body)).status_code == 422
+        assert (await repo.get_task(queued.id)).status == "queued"  # type: ignore[union-attr]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_batch_cancel_from_a_script_is_not_recorded_as_the_user(  # (fork, Q404)
+        self, client: AsyncClient, repo: Repository, stop_worker: None
+    ):
+        queued = await repo.create_task(task_type=TaskType.CLEANUP, payload={})
+        assert queued.id is not None
+        body = {"action": "cancel", "task_ids": [queued.id]}
+        resp = await client.post("tasks/batch", json=body, headers={"X-Amane-Operator": "sync-script"})
+        assert resp.json()["affected"] == 1
+        assert (await repo.get_task(queued.id)).error == "已由系统取消"  # type: ignore[union-attr]
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_retry_markers_exposed_and_stripped(  # (fork)

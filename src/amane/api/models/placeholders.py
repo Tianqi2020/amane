@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class SuspectedPlaceholder(BaseModel):
@@ -43,6 +43,8 @@ class PlaceholderVerdictResponse(BaseModel):
 
 
 class PlaceholderScanRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
+
     mark: bool = Field(default=False, description="为真才打标记 / 记进待审清单; 默认只出清单")
 
 

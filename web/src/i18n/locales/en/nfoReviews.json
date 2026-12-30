@@ -356,7 +356,9 @@
       "confirmTitle": "Confirm suggested merges",
       "confirmMessage": "Merge {{total}} groups the model is at least {{threshold}}% sure about, each under its suggested name. Every merge is recorded and can be undone one by one from Processed.",
       "confirm": "Merge all",
-      "done": "Merged {{merged}} groups, {{failed}} could not be merged (left pending)"
+      "done": "Merged {{merged}} groups, {{failed}} could not be merged (left pending)",
+      "skipped": "{{skipped}} groups were no longer suggested and were left alone.",
+      "confirmRest": "{{rest}} more groups are not included; click again afterwards."
     }
   },
   "retry": {
@@ -445,7 +447,8 @@
       "count": "{{num}} films",
       "adoptAll": "Adopt all",
       "revokeAll": "Revoke all",
-      "done": "Handled {{num}} records"
+      "done": "Handled {{num}} records",
+      "doneSkipped": "Handled {{num}} records; {{skipped}} were no longer pending and were left alone"
     }
   },
   "unmask": {

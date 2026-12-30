@@ -13,6 +13,7 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse
 
+from .. import failures  # (fork)
 from ..db.operation_log_models import OperationLog  # (fork)
 from ..db.task_group_context import as_user_request  # (fork)
 from ..operator_context import approval_text, as_operator, classify, declared_name  # (fork)
@@ -204,8 +205,9 @@ class OperationLogMiddleware:
                 approval=scope.get("state", {}).get("amane_approval"),
             )
             await scope["app"].state.runtime.repo.add_operation(row)
-        except Exception:
+        except Exception as exc:
             logger.error("operation log write failed", method=scope["method"], path=scope["path"], exc_info=True)
+            failures.lost("operation_log", "修改记录没写进库", exc)
 
 
 class CORSPolicyMiddleware:

@@ -2,7 +2,7 @@
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ...handlers import RecomputePayload
 from ...lineage.cast_changes import ChangeKind, Reason
@@ -149,6 +149,8 @@ class RecomputeResultDetail(RecomputeResultItem):
 
 
 class RecomputeAdoptRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
+
     metadata_ids: list[int] = Field(min_length=1, max_length=2000)
     digests: dict[int, str] | None = Field(
         default=None,

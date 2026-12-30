@@ -551,6 +551,7 @@ async def batch_tasks(
             group_id=None if by_ids else req.group_id,
         ):
             require_approval(request)
+    by = req.by or (TaskCancelBy.USER if classify(request.headers) == UI else TaskCancelBy.SYSTEM)  # (fork)
     result = await execute_task_batch(
         action=req.action,
         repo=repo,
@@ -559,7 +560,7 @@ async def batch_tasks(
         task_ids=req.task_ids,
         statuses=req.status,
         task_types=req.type,
-        cancel_error=system_cancel_error(req.reason) if req.by == TaskCancelBy.SYSTEM else TASK_CANCEL_ERROR,  # (fork)
+        cancel_error=system_cancel_error(req.reason) if by == TaskCancelBy.SYSTEM else TASK_CANCEL_ERROR,  # (fork)
         group_id=req.group_id,  # (fork)
         include_descendants=req.include_descendants,  # (fork)
     )
