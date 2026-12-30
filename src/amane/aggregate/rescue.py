@@ -1182,7 +1182,7 @@ def consensus_actors(
     if len(strong) == 1:
         # (fork) 佐证站只给这份名单里的人加来源, 不缩小也不扩大名单
         key, actors = strong[0]
-        adopted = [
+        adopted: list[tuple[FilmActor, tuple[str, ...]]] = [
             (
                 a,
                 (
