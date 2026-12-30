@@ -20,7 +20,7 @@ from ..aggregate.reconcile import FieldValue
 from ..cloud115.jobs.service import JobService  # (fork)
 from ..cloud115.repack.service import RepackService  # (fork)
 from ..concurrency.single_run import SingleRun  # (fork)
-from ..config import NfoConfig, NfoLlmProvider, R18Config, RatingConfig, VideoInfoConfig
+from ..config import NfoConfig, R18Config, RatingConfig, VideoInfoConfig
 from ..crawlers import actor_registry, registry
 from ..crawlers.base import CrawlerProfile
 from ..crawlers.factory import CrawlerFactory
@@ -99,11 +99,12 @@ from ..library.journal import get_journal
 from ..lineage.cast_backfill import CastBackfill  # (fork)
 from ..lineage.store import LineageStore
 from ..llm import TranslationCache, TranslationCoalescer, build_translator
-from ..llm.adjudicator import ClaudeCliAdjudicator, build_adjudicator
+from ..llm.adjudicator import ClaudeCliAdjudicator, LLMAdjudicator, build_adjudicator
 from ..llm.availability import translation_gate
 from ..llm.claude_cli import build_cli_client
 from ..llm.facet_dedup import build_facet_grouper
 from ..llm.genre_judge import build_genre_judge
+from ..llm.router import ModelRouter, uses_cli
 from ..llm.rulings import RulingStore
 from ..llm.series_kind import build_series_kind_judge
 from ..media.series_catalog_cache import SERIES_CATALOG_DIRNAME, SeriesCatalogImageCache
@@ -743,7 +744,9 @@ class AppRuntime:
     def current_cooldown_until(self) -> datetime | None:
         """当前 Claude CLI 裁决器的额度冷却结束时刻 (没有 CLI 裁决器或没在冷却时为 None)."""
         adjudicator = self.current_adjudicator()
-        return adjudicator.client.cooldown_until if isinstance(adjudicator, ClaudeCliAdjudicator) else None
+        if isinstance(adjudicator, ClaudeCliAdjudicator | LLMAdjudicator):
+            return adjudicator.cooldown_until  # (fork) 统一走接口而单项任务走本机 CLI 时也要看冷却
+        return None
 
     def get_review_retry(self) -> ReviewRetryService:
         """审核页「重试」用的服务 (首次使用时创建, 之后复用同一个: 忙碌标记与进度按整个应用算)."""
@@ -1331,9 +1334,11 @@ def build_handlers(
         legacy_cleanup_store = LegacyCleanupStore()
     # 裁决与分类查重共用一个 CLI 客户端: 信号量 (cli_max_concurrency) 与限额冷却都按整个应用算.
     nfo = hot.nfo_import
-    cli_client = build_cli_client(nfo) if nfo.llm_enabled and nfo.provider is NfoLlmProvider.CLAUDE_CLI else None
+    cli_client = build_cli_client(nfo) if uses_cli(nfo) else None
+    # (fork) 各项大模型任务按自己的方式与型号发请求; 见过的型号、刚确认不可用的型号在路由里共用.
+    models = ModelRouter(store=ruling_store, cli_client=cli_client)
     series_kinds = SeriesKindClassifier(
-        repo, build_series_kind_judge(hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client)
+        repo, build_series_kind_judge(hot.nfo_import, proxy=hot.network.proxy, router=models)
     )  # (fork) 系列刷新与补日文标题共用
     handlers: dict[TaskType, TaskHandler[Any, Any]] = {
         TaskType.REFRESH: RefreshHandler(
@@ -1351,9 +1356,7 @@ def build_handlers(
             web_client,
             translator,
             plugin_manager.descriptors() if plugin_manager is not None else None,
-            adjudicator=build_adjudicator(
-                hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client, store=ruling_store
-            ),
+            adjudicator=build_adjudicator(hot.nfo_import, proxy=hot.network.proxy, store=ruling_store, router=models),
             hot_source=hot_source,
         ),
         TaskType.ACTOR_SCRAPE: ActorScrapeHandler(
@@ -1460,7 +1463,7 @@ def build_handlers(
         TaskType.FACET_DEDUP: FacetDedupHandler(
             repo,
             hot,
-            grouper=build_facet_grouper(hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client),
+            grouper=build_facet_grouper(hot.nfo_import, proxy=hot.network.proxy, router=models),
             actor_factory=factory,
             reading_source=R18ReadingSource(factory.r18_db),
         ),
@@ -1536,7 +1539,7 @@ def build_handlers(
             state_dir=state_dir,
             # 每次任务按当时的设置现建判定器 (改设置立即生效), 用完关闭它的连接.
             judge_factory=lambda current: build_genre_judge(
-                current.nfo_import, proxy=current.network.proxy, cli_client=cli_client
+                current.nfo_import, proxy=current.network.proxy, router=models
             ),
         ),
         TaskType.TAG_TRANSLATE_LEFTOVER: TagTranslateLeftoverHandler(repo, hot, translator, data_dir=state_dir),

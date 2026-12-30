@@ -428,6 +428,19 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     ),
     "nfo_import.llm_enabled": ("tests/llm/test_claude_cli.py::test_build_adjudicator_provider_switch",),
     "nfo_import.provider": ("tests/llm/test_claude_cli.py::test_build_adjudicator_provider_switch",),
+    "nfo_import.fallback_model": ("tests/llm/test_router.py::test_unmask_incomplete_asks_backup_for_the_whole_batch",),
+    "nfo_import.task_models.*.provider": (
+        "tests/llm/test_router.py::test_task_override_falls_back_to_the_shared_settings",
+    ),
+    "nfo_import.task_models.*.model": (
+        "tests/llm/test_router.py::test_task_override_falls_back_to_the_shared_settings",
+    ),
+    "nfo_import.task_models.*.fallback_model": (
+        "tests/llm/test_router.py::test_task_override_falls_back_to_the_shared_settings",
+    ),
+    "nfo_import.fallback_skip_minutes": (
+        "tests/llm/test_router.py::test_missing_model_is_skipped_for_the_configured_minutes",
+    ),
     # --- 分类查重 ---
     "facet_dedup.min_confidence": (f"{_FACET_DEDUP}::test_llm_group_follows_confidence_and_switch",),
     "facet_dedup.auto_merge": (f"{_FACET_DEDUP}::test_llm_group_follows_confidence_and_switch",),
@@ -1151,12 +1164,7 @@ EXEMPT: dict[str, str] = {
     "library_defaults.nfo_template": "只预填新建库表单, 后端不读; 行为由 library.nfo_template 承担.",
     "library_defaults.trailer_template": "只预填新建库表单, 后端不读; 行为由 library.trailer_template 承担.",
     "library_defaults.subtitle_template": "只预填新建库表单, 后端不读; 行为由 library.subtitle_template 承担.",
-    "nfo_import.fallback_model": "(fork, Q352) 本分支只加设置字段与界面, 读取它的调用路径在同一批的另一路实现; 合进集成分支时改登记到 BEHAVIOR.",
-    "nfo_import.fallback_skip_minutes": "(fork, Q352) 本分支只加设置字段与界面, 读取它的调用路径在同一批的另一路实现; 合进集成分支时改登记到 BEHAVIOR.",
-    "nfo_import.task_models.*.provider": "(fork, Q352) 本分支只加设置字段与界面, 读取它的调用路径在同一批的另一路实现; 合进集成分支时改登记到 BEHAVIOR.",
-    "nfo_import.task_models.*.model": "(fork, Q352) 本分支只加设置字段与界面, 读取它的调用路径在同一批的另一路实现; 合进集成分支时改登记到 BEHAVIOR.",
-    "nfo_import.task_models.*.fallback_model": "(fork, Q352) 本分支只加设置字段与界面, 读取它的调用路径在同一批的另一路实现; 合进集成分支时改登记到 BEHAVIOR.",
-    "llm.fallback_model": "(fork, Q352) 本分支只加设置字段与界面, 读取它的调用路径在同一批的另一路实现; 合进集成分支时改登记到 BEHAVIOR.",
+    "llm.fallback_model": "(fork, Q352) 翻译器读它的路径还没做 (E 包), 做完改登记到 BEHAVIOR.",
 }
 
 PENDING: dict[str, str] = {

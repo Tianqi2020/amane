@@ -19,12 +19,13 @@ import structlog
 
 from .. import failures  # (fork)
 from ..config import HotSettings
+from ..config.manager import LlmTask
 from ..db.models import FacetDedupStatus, FacetKind, TaskStatus, TaskType
 from ..db.repository import Repository
 from ..handlers.facet_dedup import MODEL_FAILED_REASON
 from ..handlers.models import FacetDedupKind, FacetDedupPayload
 from ..llm.availability import translation_gate
-from ..llm.facet_dedup import NfoLlmProvider
+from ..llm.router import usable
 from .retry_counts import RetryCounts, RetryState
 
 logger = structlog.get_logger()
@@ -59,10 +60,7 @@ class AutoDedupRetry:
         self._counts = counts or RetryCounts()
 
     def model_configured(self) -> bool:
-        cfg = self._get_hot().nfo_import
-        if not cfg.llm_enabled:
-            return False
-        return cfg.provider is NfoLlmProvider.CLAUDE_CLI or bool(cfg.api_key)
+        return usable(self._get_hot().nfo_import, LlmTask.FACET_DEDUP)
 
     async def _failed_kinds(self) -> list[FacetDedupKind]:
         out: list[FacetDedupKind] = []

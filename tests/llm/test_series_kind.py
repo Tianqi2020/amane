@@ -9,6 +9,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from amane.config import NfoImportConfig, NfoLlmProvider
 from amane.db.models import SeriesWorkKind
 from amane.llm import offline
+from amane.llm.claude_cli import CliAnswer
 from amane.llm.series_kind import (
     ClaudeCliSeriesKindJudge,
     KindQuestion,
@@ -163,9 +164,9 @@ class _Client:
         self.text = text
         self.asked: list[tuple[str, str, str]] = []
 
-    async def ask(self, label: str, system: str, user: str) -> str | None:
+    async def ask_answer(self, label: str, system: str, user: str) -> CliAnswer:
         self.asked.append((label, system, user))
-        return self.text
+        return CliAnswer(self.text, failure="" if self.text is not None else "超时")
 
 
 @pytest.mark.asyncio(loop_scope="function")
