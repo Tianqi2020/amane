@@ -35,7 +35,7 @@
 
 ## 任务与重算
 
-`PERFORMER_FLAG_SYNC` (`handlers/performer_flag_sync.py`): 同步已启用的来源, 完成后另排一条 `PERFORMER_FLAG_RECOMPUTE` (本任务不算标记). 入口: `POST /api/performer-flag/sync` (设置页「立即同步」, 已有同类任务时 409)、`performer_flag/auto.py` 的后台循环 (`auto_sync` 开着时按 `sync_interval_days` 到期入队; NHpedia 还有没取过的页就隔一天再取一批; 上次同步没做完 (`partial` / `failed`) 也隔一天再来). 被挡时一条都没拿到记 `failed`, 不更新上次成功时间; 拿到一部分记 `partial`. av-somurie 的分类接口第 1 页回 400 / 404、回的不是列表、或给出的演员少于库里现有的一半时, 这个来源整个不做 (不翻文章、不动游标、不标移除), 记 `failed` 并记进任务问题, 其它来源照常; 全量对账重新见到的出处少于已登记的一半时不标移除, 记 `partial`, 下次再对账.
+`PERFORMER_FLAG_SYNC` (`handlers/performer_flag_sync.py`): 同步已启用的来源, 完成后另排一条 `PERFORMER_FLAG_RECOMPUTE` (本任务不算标记). 入口: `POST /api/performer-flag/sync` (设置页「立即同步」, 已有同类任务时 409)、`performer_flag/auto.py` 的后台循环 (`auto_sync` 开着时按 `sync_interval_days` 到期入队; NHpedia 还有没取过的页就隔一天再取一批; 上次同步没做完 (`partial` / `failed`) 也隔一天再来). 被挡时一条都没拿到记 `failed`, 不更新上次成功时间; 拿到一部分记 `partial`. av-somurie 的分类接口第 1 页回 400 / 404、回的不是列表、或给出的演员少于库里现有的 `av_somurie_min_kept_ratio` (默认一半) 时, 这个来源整个不做 (不翻文章、不动游标、不标移除), 记 `failed` 并记进任务问题, 其它来源照常; 全量对账重新见到的出处少于已登记的同一比例时不标移除, 记 `partial`, 下次再对账.
 
 `PERFORMER_FLAG_RECOMPUTE`: 只用已存的名单重算 (一律全量, 局部重算会与全量结果来回跳). 影片 / 演员刮削保存后与改演员别名后只在数据目录记一个「待重算」标记文件 (`performer-flag-pending`; 写失败只记 warning, 不让改别名的事务回滚); `performer_flag/auto.py` 的循环每分钟看一次, 有标记且距上次排重算已过 `recompute_min_interval_minutes` 才排一条 (优先级 -2, 放零散任务组; 已有排队中的就不另建). 排队时不清标记: 重算任务拿到重算锁、读数据之前才认领 (清) 标记, 失败或被取消时写回, 排队中被取消 / 跳过的任务不会吞掉变动. 功能从关变开时记一次标记. 重算锁按事件循环各一把, 同步后的重算与刮削后的重算不会交错. 功能关闭时已排队的重算标「已跳过」不算失败, 标记留着.
 
@@ -46,4 +46,4 @@
 - 列表 / 详情的影片与演员响应带 `performer_flag` (级别、类别、依据; 不提示的不带).
 - 片库筛选: `performer_flag=confirmed|suspected|name_only|any` (any = 有提示的确认 + 疑似 + 会提示的只同名; 只选类别不选等级时同样只要会提示的; 按筛选查询时不提示的「只同名」片卡也带标记与依据) 与 `performer_category=` (可重复; 三类各自精确匹配, `crossdress_any` 兜底项同时命中伪娘 / 女装男性, `unknown` 命中类别未知). 过滤在 `performer_flag/filters.py`, 经 `db/repos/metadata.py::_metadata_filter_conditions` 的一个子查询接入.
 - 界面类别名一律中文 (变性人 / 伪娘 / 女装男性 / 伪娘或女装男性 / 类别未知); 来源上的日文原文放在依据里. 提示组件 `web/src/components/media/performer-flag-hint.tsx`.
-- 设置 `performer_flag` (启用 / 来源开关 / 定时同步 / 同步间隔 / NHpedia 每批页数与复查间隔).
+- 设置 `performer_flag` (启用 / 来源开关 / 定时同步 / 同步间隔 / NHpedia 每批页数与复查间隔 / av-somurie 缩水门槛).

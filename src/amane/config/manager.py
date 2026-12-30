@@ -4210,6 +4210,15 @@ class PerformerFlagConfig(SettingsModel):
     )
     av_somurie: bool = Field(default=True, description="使用 av-somurie 的演员名单与出演作品 (WordPress 公开接口)")
     nhpedia: bool = Field(default=True, description="使用 NHpedia 的演员名单、别名与作品 (逐个演员页, 分批取)")
+    av_somurie_min_kept_ratio: float = Field(
+        default=0.5,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "av-somurie 这次拿到的演员分类数、全量对账重新见到的已登记出处数, 低于库里现有的这个比例时当作接口异常, "
+            "不据此标移除; 0 = 只挡一个都没拿到"
+        ),
+    )
     auto_sync: bool = Field(
         default=True, description="按「同步间隔」自动同步名单来源; 关闭后只在手动点「立即同步」时同步"
     )

@@ -3646,6 +3646,10 @@
         "label": "使用 NHpedia",
         "description": "取 NHpedia 的演员名单、别名与作品 (逐个演员页, 分批取)"
       },
+      "av_somurie_min_kept_ratio": {
+        "label": "av-somurie 缩水门槛",
+        "description": "这次拿到的演员分类数、全量对账重新见到的作品出处数低于库里现有的这个比例时, 当作接口异常, 不标移除; 0 = 只挡一个都没拿到. 站点确实删了很多时调低"
+      },
       "auto_sync": {
         "label": "定时同步",
         "description": "按「同步间隔」自动同步名单来源; 关闭后只在手动点「立即同步」时同步"

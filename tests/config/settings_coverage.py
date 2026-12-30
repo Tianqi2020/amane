@@ -637,6 +637,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "transcode.upload_replaced": (
         "tests/cloud115/jobs/test_transcoded_upload.py::test_queues_itself_once_for_each_replacement",
     ),
+    "performer_flag.av_somurie_min_kept_ratio": (
+        "tests/performer_flag/test_sync_and_handler.py::test_min_kept_ratio_setting_moves_both_guards",
+    ),
     "performer_flag.auto_sync": (
         "tests/performer_flag/test_sync_and_handler.py::test_auto_tick_respects_switches_and_does_not_double_queue",
     ),

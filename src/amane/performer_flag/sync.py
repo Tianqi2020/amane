@@ -26,9 +26,6 @@ FULL_RECONCILE_EVERY = 8
 """av-somurie 增量同步拿不到「文章被删」: 每隔这么多次同步做一次全量对账 (忽略 ``modified_after``, 没再出现的出处标移除)."""
 _MIN_LISTED_RATIO = 0.5
 """NHpedia 首页索引条数低于已登记页数的这个比例时当作取页异常, 不据此把页面标成消失."""
-_MIN_KEPT_RATIO = 0.5
-"""av-somurie 这次拿到的演员分类数、全量对账重新见到的已登记出处数, 低于库里现有的这个比例时当作接口异常, 不据此标移除.
-待进设置 (``performer_flag``)."""
 
 
 @dataclass
@@ -57,20 +54,21 @@ def _report_av_somurie_problem(report: SyncReport, reason: str, url: str) -> Non
     task_issues.warn("同步演员名单", "av-somurie", reason)
 
 
-async def _fetch_categories(fetcher: Fetcher, store: ListStore) -> av_somurie.SomCategories:
+async def _fetch_categories(fetcher: Fetcher, store: ListStore, min_kept_ratio: float) -> av_somurie.SomCategories:
     cats = av_somurie.parse_categories(await av_somurie.fetch_all_categories(fetcher))
     known, _ = await store.counts(ListSource.AV_SOMURIE)
-    if not cats.actors or len(cats.actors) < known * _MIN_KEPT_RATIO:
+    if not cats.actors or len(cats.actors) < known * min_kept_ratio:
         reason = f"分类接口只给出 {len(cats.actors)} 个演员 (库里已有 {known} 个)"
         raise av_somurie.CategoriesUnavailable(av_somurie.categories_url(1), reason)
     return cats
 
 
-async def sync_av_somurie(fetcher: Fetcher, store: ListStore, report: SyncReport) -> None:
+async def sync_av_somurie(fetcher: Fetcher, store: ListStore, report: SyncReport, *, min_kept_ratio: float) -> None:
+    """``min_kept_ratio``: 设置 ``performer_flag.av_somurie_min_kept_ratio``, 这次拿到的少于库里现有的这个比例时不标移除."""
     run = await store.start_run(ListSource.AV_SOMURIE, "sync", None)
     status = "done"
     try:
-        cats = await _fetch_categories(fetcher, store)
+        cats = await _fetch_categories(fetcher, store, min_kept_ratio)
         await store.upsert_actors(cats.actors)
         report.av_somurie_actors = len(cats.actors)
         await store.retire_missing_actors(ListSource.AV_SOMURIE, [a.key for a in cats.actors])
@@ -91,7 +89,7 @@ async def sync_av_somurie(fetcher: Fetcher, store: ListStore, report: SyncReport
             await store.set_state(ListSource.AV_SOMURIE, _MODIFIED_KEY, result.newest_modified)
         if result.complete and reconcile:
             kept = len(known_refs & seen_refs)
-            if known_refs and (not kept or kept < len(known_refs) * _MIN_KEPT_RATIO):
+            if known_refs and (not kept or kept < len(known_refs) * min_kept_ratio):
                 # 不清零计数: 下次同步还做全量对账
                 status = "partial"
                 reason = f"全量对账只见到 {kept} / {len(known_refs)} 个已登记的出处, 没有标移除"
