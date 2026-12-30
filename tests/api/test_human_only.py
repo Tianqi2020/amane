@@ -208,6 +208,7 @@ async def test_other_library_settings_stay_open_to_scripts(script: AsyncClient, 
 
 _DATA_DESTROYING = [
     ("POST", "data-usage/clear", {"keys": ["data_dir/image_cache"], "confirm_lossy": True}),
+    ("POST", "data-usage/clear", {"keys": ["data_dir/undo_records"], "confirm_lossy": True}),
     ("POST", "cloud115/jobs/undiscard", {"metadata_ids": [1]}),
     ("POST", "discard/keys/no-such-key/retire", {"all": True, "confirm": 1}),
     ("DELETE", "discard/keys/no-such-key", None),
