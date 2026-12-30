@@ -194,6 +194,36 @@ async def test_stale_rule_row_dropped(repo: Repository, lineage: LineageStore, d
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("table", [{"涼森れむ": "凉森铃梦"}, {}], ids=["machine_ok", "machine_failed"])
+async def test_recognized_survives_missing_source(
+    repo: Repository, lineage: LineageStore, data_dir: Path, table: dict[str, str]
+) -> None:
+    """公认来源这一轮缺席 (维基快照没有): 公认中文名不变, 不送机翻, 不被机翻结果覆盖或清空."""
+    await _seed(repo)
+    kept = LocalizedName(
+        kind=NameKind.ACTOR,
+        source_key="",
+        source_text="涼森れむ",
+        target=ZH,
+        value="凉森玲梦",
+        origin=NameOrigin.RECOGNIZED,
+        status=LocalizedNameStatus.OK,
+        evidence={"sources": {"mdcx": ["凉森玲梦"], "wiki": ["凉森玲梦"]}},
+    )
+    await repo.save_localized_names([kept])
+    translator = FakeTranslator(table)
+    result = await _handler(repo, _hot(), translator, data_dir).handle(
+        NameLocalizePayload(kinds=[NameKind.ACTOR], machine=True)
+    )
+    assert result.success
+    assert "涼森れむ" not in [text for text, _, _ in translator.calls]
+    actors = await _values(repo, NameKind.ACTOR)
+    assert actors["涼森れむ"] == ("凉森玲梦", NameOrigin.RECOGNIZED, LocalizedNameStatus.OK)
+    conn = await lineage.connection()
+    assert await ao.history_rows(conn, LOCALIZED_NAMES, {"kind": "actor", "source_text": "涼森れむ"}) == []
+
+
+@pytest.mark.asyncio
 async def test_manual_wins_and_survives_target_switch(repo: Repository, lineage: LineageStore, data_dir: Path) -> None:
     await _seed(repo)
     manual = LocalizedName(
