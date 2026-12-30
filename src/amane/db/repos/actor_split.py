@@ -18,6 +18,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.actor_basis import basis_key
 from ...aggregate.actor_dup import normalize_id
+from ...aggregate.actor_id_vote import stored_form
 from ...aggregate.actor_identity import fold_number, identity_key, source_group
 from ...aggregate.actor_merge import NON_INDEPENDENT_SITES
 from ...aggregate.actor_site_ids import credit_parts, person_credits
@@ -518,6 +519,7 @@ class ActorSplitRepoMixin(ActorFieldReviewsRepoMixin):
             if normalize_id("fanza", ids.get("fanza")) == plan.move_id:
                 ids.pop("fanza")
             new_ids["fanza"] = plan.move_id
+            new_ids = {key: stored_form(key, value) for key, value in new_ids.items()}
             had = set(saved["provider_ids"] or {})
             removed_ids = sorted((new_ids.keys() | (had - ids.keys())) & had)
             actor.raw = kept_raw

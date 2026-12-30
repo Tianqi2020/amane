@@ -1241,6 +1241,8 @@ class Resolution:
     """(fork, 用户 12-22) 混了别人早年作品的页面 (``_mark_predebut_pages``) 独家列的名字: 库里的照撤."""
     far_birthday_sites: frozenset[str] = frozenset()
     """(fork, 用户 12-22) 生日与更强来源差很多、但有作品或全名互证而照用的页面: 生日不参与计票."""
+    disproved_held: frozenset[str] = frozenset()
+    """(fork) 待审而生日与她采用的页差很多年、身高或名字也对不上的站: 是反证."""
     lacking_sites: frozenset[str] = frozenset()
     """(fork) 只因依据不够判不用的站 (``UNUSED``, 没有反证; 待审的照旧): 库里出自它们的字段值与编号不回撤."""
     fill_only_sites: frozenset[str] = frozenset()
@@ -1286,9 +1288,13 @@ class PageClaim:
     """她对这一页有作品证据 (身份记录 ``evidence=confirmed``)."""
     blocks: bool = False
     """两人的合并审核未结, 页面主名是她的名字、不是本演员的 (``actor_borrowed_name.blocked_by_rival``)."""
+    profile_match: bool = False
+    """(fork) 页面的完整生日 (及两边都有时的身高) 与她的资料一样."""
 
 
 CLAIM_HELD = "claim_held"
+CLAIM_EVIDENCED = "claim_evidenced"
+"""(fork) 身份记录 detail 的键: 同一外部页的认领者里有身份证据的那几位."""
 COSTAR_OVERLAP = "costar_overlap"
 """(fork, 用户 12-21) 身份记录 detail 的键: 与页面重合、却不能证明身份的影片 (``FilmRefs.unproven``: 多人片里页面那位是另一格), 不算作品重合."""
 SHARED_PAGE = "shared_page"
@@ -1359,10 +1365,13 @@ def _apply_page_claims(
                 detail[SHARED_PAGE] = True
             res.assessments[site] = dataclasses.replace(res.assessments[site], detail=detail)
             continue
-        strong = [o.name for o in others if o.confirmed or identity_key(o.name) == identity_key(meta.name or "")]
+        # (fork) 页面主名是通用名时, 名字相同不算证据
+        strong = [
+            o.name for o in others if o.confirmed or o.profile_match or (page_key and identity_key(o.name) == page_key)
+        ]
         res.status[site] = SiteStatus.HELD
         res.reasons[site] = (
-            f"同一外部页库里的 {names} 也采用着"
+            f"同一外部页库里的 {names} 名下也有这一页的快照"
             + (f" ({'、'.join(strong)} 有身份证据)" if strong else "")
             + (
                 f", 页面主名是 {'、'.join(owner)} 的展示名、不是本演员的 (作品表可能混了两个人): 不用"
@@ -1372,6 +1381,8 @@ def _apply_page_claims(
                 else ", 本演员对这一页没有作品证据, 页面主名也不是她的展示名: 不用"
             )
         )
+        if strong:  # (fork) 别人对这一页有身份证据: 是反证 (``handlers/actor_withdraw.page_disproved``)
+            detail[CLAIM_EVIDENCED] = sorted(o.actor_id for o in others if o.name in strong)
         res.assessments[site] = dataclasses.replace(res.assessments[site], detail={**detail, CLAIM_HELD: True})
         held.add(site)
     res.same_person_claims = tuple(same_person)
@@ -1845,9 +1856,10 @@ def resolve_site_results(
         return bool(
             a.counter
             or a.detail.get(PAGE_MIXED)
-            or site in res.far_birthday_sites
-            or body_contradiction(site, meta, others, rules)
-            or _id_conflict(site, meta, anchored)
+            or "身高" in body_contradiction(site, meta, others, rules)
+            # 只看生日不算反证: 差够年数、名字也不是她的才算
+            or (_far_birth_year(site, meta, others, rules) and identity_key(meta.name or "") not in display_keys)
+            or (_id_conflict(site, meta, anchored) and not _id_gap_excused(site, meta, res, usable, anchored))
         )
 
     for site, meta in usable.items():
@@ -1962,6 +1974,17 @@ def resolve_site_results(
     for site in usable:
         res.status[site] = SiteStatus.ACCEPTED
     res.kept = usable
+    res.disproved_held = frozenset(
+        site
+        for site, status in res.status.items()
+        if status is SiteStatus.HELD
+        and (meta := present.get(site)) is not None
+        and _far_birth_year(site, meta, usable, rules)
+        and (
+            identity_key(meta.name or "") not in display_keys
+            or "身高" in body_contradiction(site, meta, usable, rules or IdentityRules())
+        )
+    )
     settle_unadopted(res, present, refs)  # (fork) 没采用的页面按规则结案
     return res
 
@@ -2323,9 +2346,50 @@ def _apply_short_name_body(
     return held
 
 
+def _far_birth_year(
+    site: str, meta: ActorMetadata, others: Mapping[str, ActorMetadata], rules: IdentityRules | None
+) -> bool:
+    """(fork) 页面生日年份与她别的页面一致给出的年份差 ``BIRTHDAY_CONTRADICTION_YEARS`` 年以上."""
+    strict = dataclasses.replace(rules or IdentityRules(), birth_year_conflict=BIRTHDAY_CONTRADICTION_YEARS)
+    return "生日年份" in body_contradiction(site, meta, others, strict)
+
+
+def _id_gap_excused(
+    site: str,
+    meta: ActorMetadata,
+    res: Resolution,
+    present: Mapping[str, ActorMetadata],
+    anchored: Mapping[str, ActorMetadata],
+) -> bool:
+    """(fork, 用户 12-27: 编号不能是唯一标准) 页面只差一项外部编号时, 页面主名或别名出现在她有作品证据的页上, 或她名下另一页也链着
+    同一个编号: 这一项不算反证."""
+    from .actor_dup import normalize_id
+
+    differ = _differing_ids(site, meta, anchored)
+    if len(differ) != 1:
+        return False
+    key = differ[0]
+    value = normalize_id(key, meta.provider_ids.get(key))
+    if any(normalize_id(key, m.provider_ids.get(key)) == value for s, m in present.items() if s != site):
+        return True
+    mine = {identity_key(n) for n in (meta.name, *meta.aliases) if n and not is_generic_name(n)} - {""}
+    return any(
+        other != site
+        and other not in res.status
+        and res.assessments[other].evidence is Evidence.CONFIRMED
+        and mine & _identity_keys(page)
+        for other, page in present.items()
+    )
+
+
 def _id_conflict(site: str, meta: ActorMetadata, anchored: Mapping[str, ActorMetadata]) -> str:
-    """(fork) 页面的编号 (``CHECKED_ID_KEYS``) 与另一来源组的已采用页同一键全都不同: 返回该键, 没有返回空串.
-    minnano 或 wikidata 有一个对得上时, 单是 imdb 不同不算 (imdb 常有重复条目)."""
+    """(fork) 页面的编号 (``CHECKED_ID_KEYS``) 与另一来源组的已采用页同一键全都不同: 返回该键, 没有返回空串."""
+    differ = _differing_ids(site, meta, anchored)
+    return differ[0] if differ else ""
+
+
+def _differing_ids(site: str, meta: ActorMetadata, anchored: Mapping[str, ActorMetadata]) -> list[str]:
+    """(fork) 对不上的编号键. minnano 或 wikidata 有一个对得上时, 单是 imdb 不同不算 (imdb 常有重复条目)."""
     from .actor_dup import normalize_id  # (fork) 该模块反过来用本模块
 
     group = witness_group(site)
@@ -2344,8 +2408,8 @@ def _id_conflict(site: str, meta: ActorMetadata, anchored: Mapping[str, ActorMet
         elif theirs:
             differ.append(key)
     if differ == ["imdb"] and agreed & {"minnano", "wikidata"}:
-        return ""
-    return differ[0] if differ else ""
+        return []
+    return differ
 
 
 def _latin_page_backing(
@@ -2730,7 +2794,12 @@ def _apply_misfiled_pages(
             birthdays=checked,
             is_placeholder=lambda s, day: placeholders is not None and placeholders.unwitnessed(s, day),  # (fork)
             group_of=source_group,
-            own_film=res.assessments[site].common > 0 and not films.excluded_ids,
+            own_film=(
+                res.assessments[site].common > 0
+                # 她的影片名单写过页面主名, 页面作品表又和她核对通过的页面重合: 同样认得出是本人
+                or (bool(own.keys() & dict(films.cast_listed).keys()) and _shares_verified_works(site, res, present))
+            )
+            and not films.excluded_ids,
         )
         if why is not None:
             res.status[site] = SiteStatus.UNUSED
@@ -2739,6 +2808,20 @@ def _apply_misfiled_pages(
             res.assessments[site] = dataclasses.replace(
                 a, evidence=Evidence.NONE, detail={**a.detail, "misfiled_page": meta.name}
             )
+
+
+def _shares_verified_works(site: str, res: Resolution, present: Mapping[str, ActorMetadata]) -> bool:
+    """(fork) 页面作品表与另一来源组里核对通过、不按名字归页的页面重合 ``CROSS_SITE_MIN_COMMON`` 部以上: 认得出是本人的作品表."""
+    mine = {fold_number(n) for n in present[site].film_numbers if n}
+    return any(
+        other not in res.status
+        and other not in NAME_KEYED_SITES
+        and other not in PASSIVE_SITES
+        and source_group(other) != source_group(site)
+        and res.assessments[other].evidence is Evidence.CONFIRMED
+        and len(mine & {fold_number(n) for n in page.film_numbers if n}) >= CROSS_SITE_MIN_COMMON
+        for other, page in present.items()
+    )
 
 
 def _apply_two_people_pages(

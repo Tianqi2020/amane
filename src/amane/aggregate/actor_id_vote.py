@@ -91,4 +91,7 @@ def settle_provider_ids(
         }
         if value := pick_provider_id(key, claims, current.provider_ids.get(key), backing):
             ids[key] = value
+    for key, value in ids.items():  # 不经计票新写入的 (别的路径带进来的页面原值) 同样按现有写法存
+        if value != current.provider_ids.get(key):
+            ids[key] = stored_form(key, value)
     return merged.model_copy(update={"provider_ids": ids})

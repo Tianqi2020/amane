@@ -5,10 +5,14 @@ import dataclasses
 import pytest
 from sqlmodel import select
 
+from amane.aggregate.actor import AggregatedActor
 from amane.aggregate.actor_dup import normalize_id
 from amane.aggregate.actor_identity import (
     RIVAL_PAGE,
+    Assessment,
+    Evidence,
     PageClaim,
+    Resolution,
     SiteStatus,
     build_film_refs,
     merge_actor_checked,
@@ -300,3 +304,91 @@ async def test_rival_page_avatar_and_link_are_withdrawn_with_records(
     reasons = {(r.kind, r.target): r.reason for r in rows}
     assert reasons[("source_url", "javdb")] == "合并审核未结的共有页归对方, 等审核结案"
     assert ("field", "image_urls") in reasons
+
+
+@pytest.mark.parametrize(
+    ("status", "lacking", "stored", "kept"),
+    [
+        pytest.param(SiteStatus.FOREIGN, False, "https://a.example/p/1", False, id="判为别人"),
+        pytest.param(SiteStatus.UNUSED, False, "https://a.example/p/1", False, id="有反证的不用"),
+        pytest.param(SiteStatus.UNUSED, True, "https://a.example/p/1", True, id="依据不够"),
+        pytest.param(SiteStatus.HELD, False, "https://a.example/p/1", True, id="待审没有反证"),
+        pytest.param(SiteStatus.FOREIGN, False, "https://a.example/p/other", True, id="库里存的是另一页"),
+        pytest.param(SiteStatus.FOREIGN, False, None, False, id="库里没有的不新写"),
+    ],
+)
+async def test_stored_link_follows_the_verdict_on_that_page(
+    repo: Repository, status: SiteStatus, lacking: bool, stored: str | None, kept: bool
+) -> None:
+    async with repo._write_session() as session:
+        mine = Actor(name="架空庚子", source_urls={"stashdb": stored} if stored else {}, provider_ids={"stashdb": "1"})
+        session.add(mine)
+        await session.commit()
+    page = ActorMetadata(name="別の名", source_url="https://a.example/p/1", provider_ids={"stashdb": "1"})
+    resolution = Resolution(status={"stashdb": status}, lacking_sites=frozenset({"stashdb"} if lacking else ()))
+    merged = AggregatedActor(source_urls={"stashdb": "https://a.example/p/1"}, provider_ids={"stashdb": "1"})
+    fixed = await fix_profile(repo, mine, merged, resolution, {"stashdb": page}, RestoredValues())
+    assert fixed.source_urls.get("stashdb") == (stored if kept else None)
+    others = status is SiteStatus.FOREIGN or (status is SiteStatus.UNUSED and not lacking)
+    assert ("stashdb" in fixed.provider_ids) is not others
+
+
+@pytest.mark.parametrize(
+    ("detail", "disproved"),
+    [
+        pytest.param({"claim_evidenced": [9]}, True, id="另一位有身份证据"),
+        pytest.param({"claim_held": True}, False, id="定不了是谁的"),
+        pytest.param({"generic_chain": "甲"}, False, id="通用名链只是认不出"),
+    ],
+)
+async def test_held_page_is_withdrawn_only_with_counter_evidence(
+    repo: Repository, detail: dict[str, object], disproved: bool
+) -> None:
+    async with repo._write_session() as session:
+        mine = Actor(name="架空辛子", source_urls={"avbase": "https://a.example/p/1"})
+        session.add(mine)
+        await session.commit()
+    resolution = Resolution(status={"avbase": SiteStatus.HELD})
+    resolution.assessments["avbase"] = Assessment(Evidence.NONE, detail=detail)
+    fixed = await fix_profile(repo, mine, AggregatedActor(), resolution, {}, RestoredValues())
+    assert ("avbase" in fixed.source_urls) is not disproved
+    if disproved:  # 之后又写回: 撤销记录作废, 不当成用户还原
+        assert mine.id is not None
+        await repo.supersede_removals(mine.id, {"avbase": "https://a.example/p/1"}, {})
+        async with repo._session() as session:
+            [row] = (await session.exec(select(ActorCorrection))).all()
+        assert row.reverted_at is not None
+        assert (await repo.restored_actor_values(mine.id)).source_urls == set()
+
+
+async def test_held_page_another_actor_proved_is_withdrawn(repo: Repository) -> None:
+    url = "https://wiki.example/x"
+    async with repo._write_session() as session:
+        other = Actor(name="架空壬子", source_urls={"sougouwiki": url})
+        mine = Actor(name="架空癸子", source_urls={"sougouwiki": url})
+        session.add_all([other, mine])
+        await session.commit()
+        assert other.id is not None
+        session.add(ActorIdentityRecord(actor_id=other.id, site="sougouwiki", evidence="confirmed", status="accepted"))
+        await session.commit()
+    resolution = Resolution(status={"sougouwiki": SiteStatus.HELD})
+    fixed = await fix_profile(repo, mine, AggregatedActor(), resolution, {}, RestoredValues())
+    assert "sougouwiki" not in fixed.source_urls
+
+
+@pytest.mark.parametrize(("qid", "kept"), [("Q1", False), ("Q2", True)])
+async def test_pages_of_the_same_entry_share_the_verdict(repo: Repository, qid: str, kept: bool) -> None:
+    async with repo._write_session() as session:
+        mine = Actor(name="架空子子", source_urls={"wikidata": "https://d.example/Q"})
+        session.add(mine)
+        await session.commit()
+    pages = {
+        "wikipedia": ActorMetadata(name="別名", provider_ids={"wikidata": "Q1"}),
+        "wikidata": ActorMetadata(name="別名", source_url="https://d.example/Q", provider_ids={"wikidata": qid}),
+    }
+    resolution = Resolution(
+        status={"wikipedia": SiteStatus.FOREIGN, "wikidata": SiteStatus.UNUSED},
+        lacking_sites=frozenset({"wikidata"}),
+    )
+    fixed = await fix_profile(repo, mine, AggregatedActor(), resolution, pages, RestoredValues())
+    assert ("wikidata" in fixed.source_urls) is kept

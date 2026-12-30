@@ -195,7 +195,7 @@ from .actor_site_backfill import (  # (fork)
 )
 from .actor_stage_name import StageNameUpdater, is_actor_scraped
 from .actor_stored_credit import refresh_stored_credit  # (fork)
-from .actor_withdraw import WithdrawOutcome, untrusted_sites_of, withdraw_untrusted  # (fork)
+from .actor_withdraw import WithdrawOutcome, page_disproved, untrusted_sites_of, withdraw_untrusted  # (fork)
 from .birthday_placeholders import load_placeholder_table  # (fork)
 from .cast_roster import CastRosterCache  # (fork)
 from .models import ActorPushPayload, ActorScrapePayload, ActorScrapeResult, CacheKind
@@ -233,6 +233,18 @@ def _not_configured(crawler: object | None) -> str | None:
         return None
     reason = check()
     return reason if isinstance(reason, str) else None
+
+
+def _same_profile(page: ActorMetadata, actor: Actor | None, aliases: Sequence[str]) -> bool:
+    """(fork) 页面资料和她逐项吻合: 身高不冲突, 且完整生日一样, 或页面列着她的另一个名字 (主名与通用名不算)."""
+    if actor is None or (page.height and actor.height and page.height != actor.height):
+        return False
+    day = str(page.birthday or "")
+    if len(day) == 10 and "-00" not in day and str(actor.birthday or "") == day:
+        return True
+    main = identity_key(page.name or "")
+    listed = {identity_key(n) for n in page.aliases if n and not is_generic_name(n)} - {"", main}
+    return bool(listed & {identity_key(n) for n in aliases})
 
 
 class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
@@ -1389,6 +1401,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 snapshots={**stored, **{site: meta for site, meta in by_site.items() if meta is not None}},
                 kept=resolution.kept,
                 unproven=resolution.lacking_sites,
+                keep_id_sites={  # 待审没有反证、库里网址照留的站: 编号跟网址走
+                    s for s in resolution.held if s in (saved.source_urls or {}) and not page_disproved(resolution, s)
+                },
                 order=[str(s) for s in profile_sites],
                 blocked_aliases=[*blocked_aliases, *resolution.predebut_names, *resolution.borrowed_names],
             )
@@ -1614,7 +1629,12 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             return claim
         other_refs = await self._repo.get_actor_film_refs(claim.actor_id)
         evidence = assess_film_overlap(meta, other_refs).evidence
-        return None if evidence is Evidence.FOREIGN else replace(claim, confirmed=evidence is Evidence.CONFIRMED)
+        if evidence is Evidence.FOREIGN:
+            return None
+        aliases = await self._repo.get_actor_aliases(claim.actor_id)
+        return replace(
+            claim, confirmed=evidence is Evidence.CONFIRMED, profile_match=_same_profile(meta, other, aliases)
+        )
 
     async def _resolve_identity(
         self,

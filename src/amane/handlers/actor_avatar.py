@@ -37,13 +37,13 @@ async def borrowed_image_owner(
     key, mine = match_key(file_name), match_key(actor.name)
     if not key or key == mine:
         return None
-    others = [
-        other
-        for other in await repo.lookup_actors_by_name(file_name)
-        if other.id is not None and other.id != actor.id and match_key(other.name) == key
-    ]
-    if not others:
-        return None
+    found = [o for o in await repo.lookup_actors_by_name(file_name) if o.id is not None and o.id != actor.id]
+    others = [other for other in found if match_key(other.name) == key]
+    if not others:  # 另一位的别名: 她采用着同一张图, 本人的名字和别名里没有它
+        if key in {match_key(a) for a in aliases}:
+            return None
+        url = page.source_url
+        return next((o.name for o in found if url and (o.source_urls or {}).get(SiteName.GFRIENDS.value) == url), None)
     partners = await repo.split_partner_ids(actor.id)
     listed = key in {match_key(a) for a in aliases} or is_given_only(file_name) or is_generic_name(file_name)
     for other in others:

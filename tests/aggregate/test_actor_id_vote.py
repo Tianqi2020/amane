@@ -4,6 +4,7 @@ import pytest
 
 from amane.aggregate.actor import AggregatedActor, merge_actor_metadata, merge_actor_scrape_result
 from amane.aggregate.actor_id_vote import pick_provider_id, settle_provider_ids, stored_form
+from amane.aggregate.actor_withdraw import plan_withdrawal
 from amane.crawlers.actor import ActorMetadata
 from amane.db.models import FacetKind
 from amane.db.repository import Repository
@@ -85,3 +86,28 @@ async def test_split_page_id_targets(repo: Repository) -> None:
     actor.raw = {**actor.raw, "wikipedia": {"provider_ids": {"twitter": "mizuki_an"}}}
     await repo.save_actor(actor, aliases=[])
     assert await rule_targets.actor_targets(rule, repo, [actor.id]) == [actor.id]
+
+
+def test_ids_written_without_a_vote_use_the_stored_form() -> None:
+    merged = AggregatedActor(provider_ids={"wikidata": "https://www.wikidata.org/wiki/Q123"})
+    out = settle_provider_ids(merged, AggregatedActor(), AggregatedActor())
+    assert out.provider_ids == {"wikidata": "Q123"}
+
+
+@pytest.mark.parametrize(("keep", "withdrawn"), [((), ["tmdb"]), (("wikipedia",), [])])
+def test_ids_of_a_spared_page_are_not_withdrawn(keep: tuple[str, ...], withdrawn: list[str]) -> None:
+    plan = plan_withdrawal(
+        display_name="甲",
+        aliases=[],
+        field_sources={},
+        values={},
+        untrusted={"wikipedia": "held"},
+        snapshots={"wikipedia": ActorMetadata(name="乙", provider_ids={"tmdb": "123"})},
+        kept={},
+        order=[],
+        locked=frozenset(),
+        display_shared=False,
+        provider_ids={"tmdb": "123"},
+        keep_id_sites=keep,
+    )
+    assert [w.key for w in plan.provider_ids] == withdrawn

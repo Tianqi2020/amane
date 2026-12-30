@@ -173,10 +173,13 @@ def plan_withdrawal(
     blocked_aliases: Collection[str] = (),
     archived_ids: Mapping[str, Mapping[str, str]] | None = None,
     unproven: Collection[str] = (),
+    keep_id_sites: Collection[str] = (),
 ) -> WithdrawPlan:
     """回撤计划.
 
     ``unproven``: (fork) 只因依据不够判不用、没有反证的站 (``Resolution.lacking_sites``): 字段值与编号不撤, 别名照旧.
+
+    ``keep_id_sites``: (fork) 待审、没有反证、库里网址照留的站: 只是编号不撤 (编号跟网址走).
 
     ``untrusted``: 判定为整条不用的站 -> 处置 (本次核对结论, 本次不在场的站取上次的判定记录); 用户认定可信的站不在其中.
     ``display_shared``: 展示名是多人共用的短名 (``alias_is_shared``), HELD / UNCHECKED 的站要它为真才撤别名 (字段不看).
@@ -224,14 +227,15 @@ def plan_withdrawal(
             value = old.value if isinstance(old, ActorGender) else ActorGender.UNKNOWN.value
         plan.fields.append(FieldWithdrawal(fname, old, site, value, new_site))
     # 外部编号只在有整条不用的站时才撤 (弱页面只影响别名, 不触发编号回撤: 编号来自站点快照以外的来源很常见)
+    spared = {*unproven, *keep_id_sites}
     plan.provider_ids = (
         _provider_id_withdrawals(
             provider_ids or {},
-            {site: status for site, status in untrusted.items() if site not in unproven},
+            {site: status for site, status in untrusted.items() if site not in spared},
             snapshots,
             kept,
             archived_ids or {},
-            unproven,
+            spared,
         )
         if untrusted
         else []
