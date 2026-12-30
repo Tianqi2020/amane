@@ -296,7 +296,9 @@ function ReasonCell({ item }: { item: ConnectivityItemResponse }) {
       ? tTasks(`reason.${item.reason}`)
       : item.skip_reason != null
         ? t(SKIP_LABEL_KEY[item.skip_reason])
-        : null;
+        : item.status === "not_found" // (fork)
+          ? t("notFoundHint")
+          : null;
   const httpStatus = item.http_status != null ? `HTTP ${item.http_status}` : null;
 
   return (

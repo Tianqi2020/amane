@@ -28,6 +28,8 @@ class ConnectivityStatus(StrEnum):
     OK = "ok"
     FAILED = "failed"
     SKIPPED = "skipped"
+    NOT_FOUND = "not_found"
+    """(fork) 站点回了「没有这页」(404 / 410): 连得上, 只是探测地址没有内容, 不算网络不通."""
 
 
 class SkipReason(StrEnum):
@@ -73,7 +75,7 @@ class ConnectivityOutcome(BaseModel):
 
     @model_validator(mode="after")
     def _reason_matches_status(self) -> Self:
-        """原因字段只在对应状态出现: 失败必有 ``reason``, 未探测必有 ``skip_reason``, 其余两者皆空."""
+        """原因字段只在对应状态出现: 失败必有 ``reason``, 未探测必有 ``skip_reason``, 其余两者皆空 (fork: 含 ``NOT_FOUND``)."""
         if (self.reason is not None) != (self.status is ConnectivityStatus.FAILED):
             raise ValueError("reason must be set exactly when status is FAILED")
         if (self.skip_reason is not None) != (self.status is ConnectivityStatus.SKIPPED):
@@ -93,6 +95,9 @@ class ConnectivityOutcome(BaseModel):
         http_status: int | None = None,
         detail: str | None = None,
     ) -> Self:
+        # (fork) 带 HTTP 状态码的「未找到」是站点的应答, 单列为 NOT_FOUND
+        if reason is FailureReason.NOT_FOUND and http_status is not None:
+            return cls(status=ConnectivityStatus.NOT_FOUND, url=url, http_status=http_status, detail=detail)
         return cls(status=ConnectivityStatus.FAILED, url=url, http_status=http_status, reason=reason, detail=detail)
 
     @classmethod

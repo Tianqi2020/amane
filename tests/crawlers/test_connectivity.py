@@ -245,7 +245,7 @@ async def test_probe_get_outcome(
 
 # 探测只透传 RequestError 上的原因与状态码; 原因映射本身见 tests/net/test_errors.py.
 _FAILURE_CASES: list[tuple[RequestFailure, FailureReason, int | None]] = [
-    (RequestFailure(kind=FailureKind.HTTP_STATUS, status=404, message="HTTP 404"), FailureReason.NOT_FOUND, 404),
+    (RequestFailure(kind=FailureKind.HTTP_STATUS, status=500, message="HTTP 500"), FailureReason.SERVER_ERROR, 500),
     (RequestFailure(kind=FailureKind.CURL, message="curl error"), FailureReason.NETWORK, None),
 ]
 
@@ -260,6 +260,18 @@ async def test_probe_get_forwards_request_failure(
     outcome = await probe_get(cast("WebClient", web), _URL)
 
     assert (outcome.status, outcome.reason, outcome.http_status) == (ConnectivityStatus.FAILED, reason, http_status)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("status", [404, 410])
+async def test_probe_get_counts_a_missing_page_as_reachable(status: int) -> None:
+    """(fork, Q450) 站点回了「没有这页」= 连得上, 不算不可访问."""
+    failure = RequestFailure(kind=FailureKind.HTTP_STATUS, status=status, message=f"HTTP {status}")
+    web = _FakeWeb({_URL: RequestError(_URL, failure)})
+
+    outcome = await probe_get(cast("WebClient", web), _URL)
+
+    assert (outcome.status, outcome.reason, outcome.http_status) == (ConnectivityStatus.NOT_FOUND, None, status)
 
 
 @pytest.mark.asyncio(loop_scope="function")

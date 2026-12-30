@@ -146,7 +146,7 @@ mgstage 的 `459TEN-019` (DIEGO) 与 DMM 配信 `h_859ten00019` 不是同一部�
 
 ## 连通性探测
 
-`Crawler.check_connectivity` / `ActorCrawler.check_connectivity` 是「网络检测」页的逐来源探测点, 缺省 GET `base_url` 并带上已合并的 cookies 与 headers, 与刮削同用一条 HTTP 通道 (代理 / 指纹 / 限速 / 同源 Referer), 判定复用 `net/errors.py` 的拦截分类. **入口不是 `base_url`、或失效域名仍回 200 跳转壳的来源必须覆盖它**: 前者否则误报不可达 (入口 404 / 是 API 端点), 后者否则误报可达; 缺凭据的来源返回 `SKIPPED` 并给出 `SkipReason`. 探测是单次尝试 (重试只会把同一个结论拖长), 编排与端点见 [api.md](api.md) 的 `/network/check`.
+`Crawler.check_connectivity` / `ActorCrawler.check_connectivity` 是「网络检测」页的逐来源探测点, 缺省 GET `base_url` 并带上已合并的 cookies 与 headers, 与刮削同用一条 HTTP 通道 (代理 / 指纹 / 限速 / 同源 Referer), 判定复用 `net/errors.py` 的拦截分类. **入口不是 `base_url`、或失效域名仍回 200 跳转壳的来源必须覆盖它**: 前者否则误报不可达 (入口 404 / 是 API 端点), 后者否则误报可达; 缺凭据的来源返回 `SKIPPED` 并给出 `SkipReason`. (fork) 站点回 404 / 410 记 `not_found` 状态 (黄色「页面不存在」, 算连得上, 只说明探测地址没有这页), 不记 `failed`. 探测是单次尝试 (重试只会把同一个结论拖长), 编排与端点见 [api.md](api.md) 的 `/network/check`.
 
 **详情页截取**: `crawlers/http.py::capture_detail` 在详情阶段按 ContextVar 记下文本类应答 (不含请求头与 Cookie), `Crawler.fetch` 包住 `_scrape`, 搜索阶段不进详情页; 调用方用 `collect_details` 在 `fetch` 外取页面, 它的 `search` 收搜索阶段的请求 (`capture_detail` 之外, 至多 `MAX_SEARCH_PAGES` 份). 引擎只在 outcome 为 `miss` 时把它们并进 `fetch_attempts` 的页面 (经 `page_fetches.attempt_id` 关联), 命中不存; 据此分清「已下架」与「搜索串错了」. (fork) 按编号直接开 DVD 页 (DMM 检索查不到时) 用 `record_direct_page` 记: 请求失败的补一条没有正文的页面记录 (网址、状态码), 结果写进这次尝试的 `fetch_attempts.note`; 其中状态码是 404 以外的 4xx / 5xx 时尝试按来源库的通行口径记成 `http_error` 而不是 `miss`. 直接开页取到时 `keep_search_pages` 把检索页一并随快照留存. 重写 `fetch` 的爬虫必须自己调 `capture_detail` (`tests/crawlers/test_page_capture.py` 合同测试). 页面存入 `sources/pages.py::RawPageStore`.
 

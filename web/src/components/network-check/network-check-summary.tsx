@@ -52,8 +52,10 @@ export function NetworkCheckSummary({
   const reducedMotion = useReducedMotion();
   // 分子分母都只取真正探测过的来源: skipped 不是「不可访问」, 计入分母会把可用的来源报成不可用.
   // 一个都没探测到时不给比例 — 显示 0% 会把「没探」说成「全不可用」.
-  const probed = counts.ok + counts.failed;
-  const ratio = probed === 0 ? null : Math.round((counts.ok / probed) * 100);
+  // (fork) 「页面不存在」是站点回了应答, 算可访问.
+  const reachable = counts.ok + counts.not_found;
+  const probed = reachable + counts.failed;
+  const ratio = probed === 0 ? null : Math.round((reachable / probed) * 100);
   // 环与中心比例同一口径 (只画探测过的来源), 否则会出现「100% 可访问」旁边挂着一段灰色弧; 未探测的
   // 个数由右侧数字块与「共 N 个来源」表达. 传 0 的段会留下 0 长度的曲线, 因此只画有来源的状态.
   const sections = SUMMARY_STATUSES.filter(
