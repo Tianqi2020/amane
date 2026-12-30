@@ -169,7 +169,7 @@ export function SeriesAlertsTab() {
             variant="light"
             leftSection={<IconCheck size={14} />}
             loading={markSeen.isPending}
-            onClick={() => markSeen.mutate({ body: {} })}
+            onClick={() => markSeen.mutate({ body: { work_ids: items.map((item) => item.id) } })}
           >
             {t("alerts.markAllRead")}
           </Button>

@@ -211,7 +211,11 @@ async def test_retry_and_accept(desk: Desk) -> None:
     assert row is not None and (row.status, row.accepted) == (Cloud115OriginalStatus.PENDING, ["duration_mismatch"])
     assert other is not None and (other.status, other.accepted) == (Cloud115OriginalStatus.PROBLEM, [])
 
-    changed = await desk.client.post(f"{URL}/originals/retry", json={"problem": "bad_archive"})
+    status = (await desk.client.get(f"{URL}/status")).json()
+    stale = await desk.client.post(f"{URL}/originals/retry", json={"problem": "bad_archive", "seen": "old"})
+    assert stale.status_code == 409
+    seen = status["problems_seen"]["bad_archive"]
+    changed = await desk.client.post(f"{URL}/originals/retry", json={"problem": "bad_archive", "seen": seen})
     assert changed.json() == {"changed": 1}
     assert (await desk.client.post(f"{URL}/originals/retry", json={"ids": [9999]})).json() == {"changed": 0}
 

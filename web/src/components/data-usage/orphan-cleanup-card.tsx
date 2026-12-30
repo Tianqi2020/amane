@@ -78,7 +78,7 @@ export function OrphanCleanupCard({ busy }: { busy: boolean }) {
       message: t("orphans.confirmBody", { total: found, lines }),
       confirmLabel: t("orphans.delete"),
     });
-    if (ok) remove.mutate({ body: { dry_run: false, kinds: chosen } });
+    if (ok) remove.mutate({ body: { dry_run: false, kinds: chosen, seen: report.seen } });
   }
 
   const error = scan.error ?? remove.error;

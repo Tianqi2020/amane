@@ -58,6 +58,7 @@ class Cloud115JobsStatus(BaseModel):
     upload_rate: float
     unsent_films: int = Field(description="还有包没传到 115 的弃置影片")
     unsent_size: int
+    unsent_seen: str = Field(default="", description="(fork) 没传的清单版本, 全部上传时带回")
     upload_discards: bool = Field(description="弃置后自动上传")
     fetch_folder: str = Field(description="取回的影片放在本机哪里; 空 = 还没设置")
     cloud_folder: str = Field(description="云下载存到 115 的哪个文件夹")
@@ -75,8 +76,9 @@ class Cloud115UploadRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
 
     metadata_ids: list[int] | None = Field(
-        default=None, max_length=MAX_JOB_IDS, description="上传这些弃置影片的包; 不传 = 全部没传过的"
+        default=None, max_length=MAX_JOB_IDS, description="上传这些弃置影片的包; 不传 = 全部没传过的, 要带 seen"
     )
+    seen: str | None = Field(default=None, description="(fork) 全部上传时必填: ``status.unsent_seen``")
 
 
 class Cloud115UndiscardRequest(BaseModel):
@@ -147,3 +149,12 @@ class Cloud115LeftBehind(BaseModel):
     films: int
     size: int
     places: list[str] = Field(description="原来在哪几个文件夹里")
+    seen: str = Field(default="", description="(fork) 这份清单的版本, 搬的时候带回")
+
+
+class Cloud115LeftBehindMove(BaseModel):
+    """(fork) 只搬用户看到的那一批."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    seen: str

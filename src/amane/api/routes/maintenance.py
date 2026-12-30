@@ -10,15 +10,18 @@ from ...db.models import FacetKind
 from ...db.repos import ORPHAN_KINDS, OrphanCleanupBusy, OrphanKindScan
 from ...db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
 from ...handlers.actor_retry import retrying_sites  # (fork)
-from ...handlers.rescue_failures import revert_filled_elsewhere  # (fork)
+from ...handlers.rescue_failures import FILLED_ELSEWHERE, revert_filled_elsewhere  # (fork)
 from ..deps import ConfigDep, RepoDep
 from ..models.maintenance import (
     OrphanCleanupRequest,
     OrphanCleanupResponse,
     OrphanItem,
     OrphanKindReport,
+    RescueFilledListResponse,
+    RescueFilledRevertRequest,
     RescueFilledRevertResponse,
 )
+from ..support.seen import digest, require_seen
 
 logger = structlog.get_logger()
 
@@ -41,6 +44,10 @@ def _report(scan: OrphanKindScan, *, deleted: bool) -> OrphanKindReport:
     )
 
 
+def _orphan_keys(scans: list[OrphanKindScan]) -> list[str]:
+    return [f"{scan.kind.value}:{item.id}" for scan in scans for item in scan.items]
+
+
 @router.post("/orphans")
 async def cleanup_orphans(
     repo: RepoDep, config: ConfigDep, req: Annotated[OrphanCleanupRequest | None, Body()] = None
@@ -58,7 +65,14 @@ async def cleanup_orphans(
     sites = retrying_sites(config.hot)  # (fork)
     if req.dry_run:
         scans = await repo.find_orphan_facets(kinds, retry_sites=sites)
-        return OrphanCleanupResponse(dry_run=True, kinds=[_report(scan, deleted=False) for scan in scans])
+        return OrphanCleanupResponse(
+            dry_run=True,
+            kinds=[_report(scan, deleted=False) for scan in scans],
+            seen=digest(_orphan_keys(scans)),
+        )
+
+    # (fork) 只删预演时看到的那一批
+    require_seen(req.seen, _orphan_keys(await repo.find_orphan_facets(kinds, retry_sites=sites)))
 
     if await repo.has_active_tasks():
         raise HTTPException(status_code=409, detail=BUSY_DETAIL)
@@ -76,7 +90,9 @@ async def cleanup_orphans(
     if backup is None:
         raise HTTPException(status_code=500, detail="数据库备份失败 (库文件不存在或为空), 未删除任何东西")
     try:
-        scans = await repo.delete_orphan_facets(kinds, retry_sites=sites)  # (fork) 删之前记进修改记录, 写不进就回滚
+        scans = await repo.delete_orphan_facets(  # (fork) 删之前记进修改记录, 写不进就回滚
+            kinds, retry_sites=sites, expect=lambda found: require_seen(req.seen, _orphan_keys(found))
+        )
     except OrphanCleanupBusy as exc:
         raise HTTPException(status_code=409, detail=BUSY_DETAIL) from exc
     except OSError as exc:
@@ -96,8 +112,16 @@ async def cleanup_orphans(
     )
 
 
+@router.get("/rescue-filled")
+async def list_rescue_filled(repo: RepoDep) -> RescueFilledListResponse:  # (fork)
+    ids = await repo.rescue_failure_ids_resolved_by(FILLED_ELSEWHERE)
+    return RescueFilledListResponse(count=len(ids), seen=digest(ids))
+
+
 @router.post("/rescue-filled/revert")
-async def revert_rescue_filled(repo: RepoDep) -> RescueFilledRevertResponse:  # (fork)
+async def revert_rescue_filled(req: RescueFilledRevertRequest, repo: RepoDep) -> RescueFilledRevertResponse:  # (fork)
     """撤销「兜底失败行自动结案」: ``resolved_by=filled_elsewhere`` 的行恢复成未解决 (``scraping.rescue_resolve_filled`` 仍开着时
     下次启动或下次刮削写库后会再结案, 要长期保留先关掉这个设置)."""
-    return RescueFilledRevertResponse(reopened=await revert_filled_elsewhere(repo))
+    ids = await repo.rescue_failure_ids_resolved_by(FILLED_ELSEWHERE)
+    require_seen(req.seen, ids)
+    return RescueFilledRevertResponse(reopened=await revert_filled_elsewhere(repo, ids))

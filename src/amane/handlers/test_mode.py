@@ -111,6 +111,8 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
                 await stack.enter_async_context(await self._locks.get(lib_id))
             locked = set(wanted)
             entries = journal.effective_entries()
+            if payload.through_seq is not None and any(e.seq > payload.through_seq for e in entries):  # (fork)
+                raise RuntimeError("确认之后账本里又有了新记录, 没有撤回任何东西; 请看过再点撤回")
             # 上次撤回中途中断时已处理完的条目: 不再动手, 只在收尾时从账本里去掉; 但配对判断要看整张账本.
             resolved: set[int] = {e.seq for e in entries if e.undone}
             entries_todo = [e for e in entries if not e.undone]

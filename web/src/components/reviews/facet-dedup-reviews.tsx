@@ -331,7 +331,7 @@ export function FacetDedupReviews() {
         reorganize: checked,
         // 前面已经单独确认过「未核实」, 后端对这类建议要求带上它.
         confirm_unverified: item.unverified_site != null,
-        ...(all ? {} : { names }),
+        names,
       },
     });
   }

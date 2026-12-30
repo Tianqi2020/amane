@@ -63,7 +63,9 @@ async def test_delete_backs_up_first_and_reports_scan(
     client: AsyncClient, repo: Repository, stop_worker: None, app
 ) -> None:
     await _add_tags(repo, "孤一")
-    done = await client.post("maintenance/orphans", json={"dry_run": False, "kinds": ["tag"]})
+    listed = (await client.post("maintenance/orphans", json={"kinds": ["tag"]})).json()
+    assert (await client.post("maintenance/orphans", json={"dry_run": False, "kinds": ["tag"]})).status_code == 422
+    done = await client.post("maintenance/orphans", json={"dry_run": False, "kinds": ["tag"], "seen": listed["seen"]})
     assert done.status_code == 200
     body = done.json()
     assert body["deleted_total"] == 1
@@ -96,7 +98,8 @@ async def test_backup_failure_prevents_delete(
         raise OSError("disk full")
 
     monkeypatch.setattr(maintenance, "backup_sqlite_database", boom)
-    resp = await client.post("maintenance/orphans", json={"dry_run": False})
+    seen = (await client.post("maintenance/orphans")).json()["seen"]
+    resp = await client.post("maintenance/orphans", json={"dry_run": False, "seen": seen})
     assert resp.status_code == 500
     assert _by_kind((await client.post("maintenance/orphans")).json())["tag"]["total"] == 1
 
@@ -126,3 +129,16 @@ async def test_temporarily_blocked_site_still_counts_as_awaiting_retry(
         anon_walls().configure(3, 30)
     assert resp.status_code == 200
     assert resp.json()["kinds"][0]["total"] == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_delete_refused_when_the_preview_is_stale(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    """(fork) 预演之后又多了孤儿: 什么都不删."""
+    await _add_tags(repo, "孤一")
+    seen = (await client.post("maintenance/orphans", json={"kinds": ["tag"]})).json()["seen"]
+    await _add_tags(repo, "孤二")
+    got = await client.post("maintenance/orphans", json={"dry_run": False, "kinds": ["tag"], "seen": seen})
+    assert got.status_code == 409
+    assert _by_kind((await client.post("maintenance/orphans")).json())["tag"]["total"] == 2

@@ -17,6 +17,10 @@ import { useAppMutation } from "@/hooks/use-app-mutation";
 import { useSystemAlerts } from "@/hooks/use-system-alerts";
 import { isRecord } from "@/lib/utils";
 
+/** (fork) 写盘恢复告警上列出的记录, 「知道了」「再试一次」带回. */
+const seenTokens = (alert: SystemAlertResponse, key: "seen_kept" | "seen_offline") =>
+  (alert.params[key] ?? "").split(",").filter(Boolean);
+
 /**
  * 全局告警栏: 只扫描的库里的同番号提醒、站点登录失效 (已熔断、刮削暂停) 与设置里用到的可选依赖缺失, 每页顶部显示.
  * 文案按告警的 code 本地化; 「重试」只是解除熔断, 之后的刮削重新发请求.
@@ -100,9 +104,13 @@ export function SystemAlertsBanner() {
               }
               opening={openWindow.isPending}
               onOpenWindow={(site) => openWindow.mutate({ path: { site } })}
-              onDismiss={() => dismissOps.mutate({})}
+              onDismiss={() =>
+                dismissOps.mutate({ body: { tokens: seenTokens(alert, "seen_kept") } })
+              }
               retryingOps={retryOps.isPending}
-              onRetryOps={() => retryOps.mutate({})}
+              onRetryOps={() =>
+                retryOps.mutate({ body: { tokens: seenTokens(alert, "seen_offline") } })
+              }
               onSettings={() =>
                 void navigate({
                   to: "/settings",

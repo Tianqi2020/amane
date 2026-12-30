@@ -37,6 +37,7 @@ export function TransfersCard({ status }: { status: Cloud115JobsStatus }) {
   });
   const paused = status.phase === "paused";
   const askUpload = () => {
+    const seen = status.unsent_seen;
     void confirm({
       title: t("transfers.upload"),
       message: t("transfers.uploadConfirm", {
@@ -46,7 +47,7 @@ export function TransfersCard({ status }: { status: Cloud115JobsStatus }) {
       confirmLabel: t("transfers.upload"),
       danger: false,
     }).then((ok) => {
-      if (ok) upload.mutate({ body: {} });
+      if (ok) upload.mutate({ body: { seen } });
     });
   };
   return (
@@ -130,7 +131,7 @@ export function TransfersCard({ status }: { status: Cloud115JobsStatus }) {
           left={left.data}
           message="fetchFolder.staying"
           moving={relocate.isPending}
-          onMove={() => relocate.mutate({})}
+          onMove={() => relocate.mutate({ body: { seen: left.data?.seen ?? "" } })}
         />
         <Group gap="xs">
           <Text size="sm" style={{ overflowWrap: "anywhere" }}>
@@ -144,7 +145,7 @@ export function TransfersCard({ status }: { status: Cloud115JobsStatus }) {
           left={cloudLeft.data}
           message="cloudFolder.staying"
           moving={moveCloud.isPending}
-          onMove={() => moveCloud.mutate({})}
+          onMove={() => moveCloud.mutate({ body: { seen: cloudLeft.data?.seen ?? "" } })}
         />
       </Stack>
       {choosing === "fetch" && (

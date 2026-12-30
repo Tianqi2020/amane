@@ -37,6 +37,7 @@ from ..models.cloud115_repack import (
     Cloud115RepackStatus,
     Cloud115TransferCheck,
 )
+from ..support.seen import digest, require_seen
 from .cloud115 import require_idle, submit
 
 if TYPE_CHECKING:
@@ -138,6 +139,10 @@ async def cloud115_repack_status(repo: RepoDep, config: ConfigDep, service: Serv
         counts=totals.counts,
         sizes=totals.sizes,
         problems=await repo.cloud115_original_problems(),
+        problems_seen={  # (fork)
+            problem: digest(await repo.cloud115_problem_original_ids(problem))
+            for problem in await repo.cloud115_original_problems()
+        },
         check=_check(service.check),
     )
 
@@ -235,9 +240,11 @@ async def cloud115_repack_retry(
     req: Cloud115OriginalRetry, repo: RepoDep, service: ServiceDep
 ) -> Cloud115OriginalsChanged:
     """有问题的、不再管的放回去再做; ``accept`` 时这个问题不再拦."""
-    changed = await repo.cloud115_retry_originals(
-        req.ids, problem=req.problem, acceptable=ACCEPTABLE if req.accept else ()
-    )
+    ids = req.ids
+    if req.problem is not None:  # (fork) 只处理看到的那一批
+        ids = await repo.cloud115_problem_original_ids(req.problem)
+        require_seen(req.seen, ids)
+    changed = await repo.cloud115_retry_originals(ids, acceptable=ACCEPTABLE if req.accept else ())
     service.touch()
     return Cloud115OriginalsChanged(changed=changed)
 

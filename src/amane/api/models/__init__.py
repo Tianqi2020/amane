@@ -234,10 +234,12 @@ from .tasks import (
     VideoInfoBackfillSubmission,
 )
 from .test_mode import (
+    TestModeClearResiduesRequest,
     TestModeClearResiduesResponse,
     TestModeCommitResponse,
     TestModeLibraryCount,
     TestModeResidue,
+    TestModeSeenRequest,
     TestModeStatusResponse,
     TestModeUndoResponse,
 )
@@ -452,10 +454,12 @@ __all__ = [
     "TaskSubmission",
     "TaskWorkerHoldRequest",
     "TaskWorkerResponse",
+    "TestModeClearResiduesRequest",
     "TestModeClearResiduesResponse",
     "TestModeCommitResponse",
     "TestModeLibraryCount",
     "TestModeResidue",
+    "TestModeSeenRequest",
     "TestModeStatusResponse",
     "TestModeUndoResponse",
     "UnmappedByFilm",

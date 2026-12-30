@@ -11,6 +11,7 @@ import {
   revertWithdrawBatchMutation,
   undoAutoRuleMutation,
 } from "@/client/@tanstack/react-query.gen";
+import { listRescueFilled, previewAutoRuleUndo } from "@/client/sdk.gen";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 
@@ -68,10 +69,18 @@ export function AutoReverts() {
           <Menu.Item
             key={rule}
             onClick={async () => {
+              // 撤销只动此刻数到的这一批.
+              const listed = await previewAutoRuleUndo({
+                query: { rule },
+                throwOnError: true,
+              }).catch((error: unknown) => void toast.onError(error));
+              if (!listed?.data) return;
+              const { verdicts, rows, seen } = listed.data;
               const title = t("auto.placeholdersTitle", { rule: t(`auto.rules.${rule}`) });
               const label = t("auto.placeholdersAction");
-              if (await ask(title, t("auto.placeholdersConfirm"), label)) {
-                placeholders.mutate({ body: { rule } });
+              const body = `${t("auto.placeholdersConfirm")} ${t("auto.placeholdersCount", { verdicts, rows })}`;
+              if (await ask(title, body, label)) {
+                placeholders.mutate({ body: { rule, seen } });
               }
             }}
           >
@@ -81,8 +90,14 @@ export function AutoReverts() {
         <Menu.Divider />
         <Menu.Item
           onClick={async () => {
-            if (await ask(t("auto.rescue"), t("auto.rescueConfirm"), t("restore"))) {
-              rescue.mutate({});
+            const listed = await listRescueFilled({ throwOnError: true }).catch(
+              (error: unknown) => void toast.onError(error),
+            );
+            if (!listed?.data) return;
+            const { count, seen } = listed.data;
+            const body = `${t("auto.rescueConfirm")} ${t("auto.rescueCount", { value: count })}`;
+            if (await ask(t("auto.rescue"), body, t("restore"))) {
+              rescue.mutate({ body: { seen } });
             }
           }}
         >

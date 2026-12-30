@@ -348,6 +348,6 @@ async def resolve_filled_elsewhere(
         return 0
 
 
-async def revert_filled_elsewhere(repo: Repository) -> int:
+async def revert_filled_elsewhere(repo: Repository, ids: Collection[int] | None = None) -> int:
     """撤销: ``resolved_by='filled_elsewhere'`` 的行恢复成未解决."""
-    return await repo.reopen_rescue_failures(FILLED_ELSEWHERE)
+    return await repo.reopen_rescue_failures(FILLED_ELSEWHERE, ids)

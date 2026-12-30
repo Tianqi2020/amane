@@ -16,6 +16,7 @@ import structlog
 
 from ..account_keys import split_account_key  # (fork) 多账号
 from ..events import Event, EventType
+from ..library import op_intents
 from ..net.backends import BROWSER_EXTRA_FIX, missing_browser_packages
 
 if TYPE_CHECKING:
@@ -201,4 +202,9 @@ def raise_recovery_alert(board: AlertBoard, report: RecoveryReport, *, offline: 
             kept=str(len(report.kept)),
             offline=str(offline),
             detail="; ".join(lines[:10]),
+            # (fork) 「知道了」「再试一次」带回, 之后记录变了就不做
+            seen_kept=",".join(
+                sorted(r["token"] for r in op_intents.pending() if r.get("kept") and not r.get("offline"))
+            ),
+            seen_offline=",".join(sorted(r["token"] for r in op_intents.pending() if r.get("offline"))),
         )

@@ -80,7 +80,7 @@ describe("字段改动", () => {
 
 describe("撤销自动处理", () => {
   it("确认按钮写的是要做的动作", async () => {
-    serve({});
+    serve({ "/api/maintenance/rescue-filled": { count: 2, seen: "v1" } });
     await mount(<AutoReverts />);
     fireEvent.click(screen.getByRole("button", { name: "撤销自动处理" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "恢复已自动关闭的失败记录" }));

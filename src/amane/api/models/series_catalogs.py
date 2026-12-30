@@ -255,7 +255,7 @@ class SeriesSeenRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
 
     catalog_ids: list[int] | None = Field(
-        default=None, min_length=1, description="要标为已看的清单; 与 work_ids 都不给表示全部"
+        default=None, min_length=1, description="要标为已看的清单; 与 work_ids 二选一"
     )
     work_ids: list[int] | None = Field(default=None, min_length=1, description="要标为已看的作品 id (见新片提醒的 id)")
 

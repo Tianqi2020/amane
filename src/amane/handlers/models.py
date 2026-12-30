@@ -652,9 +652,12 @@ class LegacyCleanupResult(BaseModel):
 
 
 class TestModeUndoPayload(BaseModel):
-    """留空: 撤回范围是账本里的全部条目, 只经 `POST /test-mode/undo` 提交."""
+    """撤回范围是账本里的全部条目, 只经 `POST /test-mode/undo` 提交."""
 
     __test__ = False
+
+    through_seq: int | None = None
+    """(fork) 用户确认时账本到第几条; 开始撤回时账本里有更新的就不撤 (等用户看过再点). 空 = 旧任务, 不核."""
 
 
 class UndoReportItem(BaseModel):

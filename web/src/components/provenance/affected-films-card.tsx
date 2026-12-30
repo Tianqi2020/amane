@@ -151,7 +151,7 @@ export function AffectedFilmsCard({ focus }: AffectedFilmsCardProps) {
     if (!stage) return;
     redo.mutate({
       body: allStale
-        ? { stage, all_stale: true }
+        ? { stage, all_stale: true, seen: stale.data?.seen }
         : { stage, metadata_ids: [...selected].toSorted((a, b) => a - b) },
     });
   };

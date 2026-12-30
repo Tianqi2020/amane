@@ -147,7 +147,10 @@ async def test_uploads_only_what_is_discarded_and_unsent(desk: Desk) -> None:
     assert (chosen.status_code, chosen.json()) == (202, {"changed": 1})
     assert [(job["number"], job["metadata_id"]) for job in await desk.jobs()] == [("ABC-001", waiting)]
 
-    assert (await desk.client.post(f"{URL}/upload", json={})).json() == {"changed": 2}
+    assert (await desk.client.post(f"{URL}/upload", json={})).status_code == 422
+    assert (await desk.client.post(f"{URL}/upload", json={"seen": "old"})).status_code == 409
+    seen = (await desk.client.get(f"{URL}/status")).json()["unsent_seen"]
+    assert (await desk.client.post(f"{URL}/upload", json={"seen": seen})).json() == {"changed": 2}
     assert {job["metadata_id"] for job in await desk.jobs()} == {waiting, other}  # 排着的不重复排
     assert [job["number"] for job in await desk.jobs(metadata_id=str(other))] == ["ABC-002"]
 
@@ -246,7 +249,9 @@ async def test_left_behind_and_relocate(desk: Desk) -> None:
     assert left == {"folder": str(desk.home / "取回"), "films": 2, "size": 10, "places": [str(old)]}
     stay = (await desk.client.get(f"{URL}/left-behind", params={"folder": str(old)})).json()
     assert (stay["folder"], stay["films"], stay["places"]) == (str(old), 0, [])
-    assert (await desk.client.post(f"{URL}/relocate")).json() == {"changed": 2}
+    assert (await desk.client.post(f"{URL}/relocate", json={"seen": "old"})).status_code == 409
+    seen = (await desk.client.get(f"{URL}/left-behind")).json()["seen"]
+    assert (await desk.client.post(f"{URL}/relocate", json={"seen": seen})).json() == {"changed": 2}
     assert {(job["kind"], job["number"]) for job in await desk.jobs(status="pending")} == {
         ("relocate", "ABC-001"),
         ("relocate", "ABC-002"),
@@ -348,7 +353,9 @@ async def test_cloud_films_can_follow_a_new_folder(desk: Desk) -> None:
     assert left == {"folder": "/云下载/Amane", "films": 1, "size": 5, "places": ["/旧"]}
     stay = (await desk.client.get(f"{URL}/cloud-left-behind", params={"folder": "旧/"})).json()
     assert (stay["folder"], stay["films"]) == ("/旧", 0)
-    assert (await desk.client.post(f"{URL}/cloud-move")).json() == {"changed": 1}
+    assert (await desk.client.post(f"{URL}/cloud-move", json={"seen": "old"})).status_code == 409
+    seen = (await desk.client.get(f"{URL}/cloud-left-behind")).json()["seen"]
+    assert (await desk.client.post(f"{URL}/cloud-move", json={"seen": seen})).json() == {"changed": 1}
     assert [job["kind"] for job in await desk.jobs(status="pending")] == ["cloud_move"]
 
 

@@ -271,7 +271,11 @@ export function Cloud115OriginalsTab() {
                   size="xs"
                   variant="light"
                   disabled={actions.retry.isPending}
-                  onClick={() => actions.retry.mutate({ body: { problem } })}
+                  onClick={() =>
+                    actions.retry.mutate({
+                      body: { problem, seen: status.data.problems_seen?.[problem] },
+                    })
+                  }
                 >
                   {t("repack.retryAll", { count: status.data.problems[problem] ?? 0 })}
                 </Button>
