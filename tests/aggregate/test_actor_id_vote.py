@@ -72,6 +72,12 @@ def test_name_only_pages_back_the_stored_value() -> None:
     assert pick_provider_id(key, claims, stored, {**claims, "javstash": "third"}) == "shirasaka_yui"
 
 
+def test_name_only_page_gives_no_vote_when_its_group_claimed_another_value() -> None:
+    """同一来源组核对通过的页给了别的值时, 该组的名字页不再给现值记票."""
+    claims = {"wikipedia": "Q1"}
+    assert pick_provider_id("wikidata", claims, "Q2", {**claims, "wikidata": "Q2"}) == "Q1"
+
+
 @pytest.mark.asyncio(loop_scope="function")
 async def test_split_page_id_targets(repo: Repository) -> None:
     await repo.upsert_metadata(number="ID-1", actors=["山田花子"])

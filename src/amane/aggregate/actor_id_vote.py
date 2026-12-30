@@ -49,7 +49,7 @@ def pick_provider_id(
     """``claims`` 是 站点 -> 该站给的值, 按资料来源顺序. 没有一个读得出编号时给 ``None`` (调用方照旧处理).
 
     ``backing`` 是全部采用页给的值, 含只凭名字采用、不写编号的页面 (``actor_identity.weak_sites``): 它们只给库里现值记票,
-    不让别的值进库.
+    不让别的值进库. 所在来源组已经由核对通过的页给了别的值时, 名字页这一票也不算 (同组不能两头记票).
     """
     groups: dict[str, set[str]] = {}
     first: dict[str, str] = {}
@@ -62,8 +62,9 @@ def pick_provider_id(
         return None
     kept = normalize_id(key, stored)
     if kept is not None:
+        spoken = set().union(*groups.values())
         for site, raw in (backing or {}).items():
-            if normalize_id(key, raw) == kept:
+            if normalize_id(key, raw) == kept and _id_group(site) not in spoken:
                 groups.setdefault(kept, set()).add(_id_group(site))
     best = max(len(g) for g in groups.values())
     top = [norm for norm, g in groups.items() if len(g) == best]
