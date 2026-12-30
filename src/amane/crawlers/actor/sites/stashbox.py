@@ -119,8 +119,6 @@ class StashBoxActorCrawler(ActorCrawler):
             page = await api.query_performers(
                 {"names": name.strip(), "page": page_number, "per_page": PER_PAGE, "sort": "NAME", "direction": "ASC"}
             )
-            if page is None:
-                return None
             matched = exact_matches(page.performers, name)
             if len(matched) == 1:
                 return to_metadata(matched[0], own_key=str(self.name), host=urlsplit(self.base_url).netloc)

@@ -30,10 +30,18 @@ from ...base import CrawlerProfile
 from ...host_gate import paced
 from ..base import ActorCrawler, known_site_ids
 from ..models import ActorMetadata
-from .wikipedia import _P21_GENDER, _label_aliases, _prefer_label, _provider_ids, name_labels
+from .wikipedia import (
+    _P21_GENDER,
+    WIKIDATA_HOST,
+    WIKIDATA_MIN_INTERVAL,
+    _label_aliases,
+    _prefer_label,
+    _provider_ids,
+    name_labels,
+)
 
-HOST = "www.wikidata.org"
-MIN_INTERVAL = 1.0
+HOST = WIKIDATA_HOST
+MIN_INTERVAL = WIKIDATA_MIN_INTERVAL
 """同一主机相邻请求的最小间隔 (秒)."""
 
 FANZA_PROPERTY = "P9781"
