@@ -1,7 +1,8 @@
+# (fork)
 """浏览器后端: 协议、按顺序切换、按来源会话复用与失败映射.
 
 ``HttpClient`` 的渲染路径经 ``BrowserClient`` 协议调用; 本地引擎与外部 solver 服务可互换.
-``BrowserPool`` 按配置的顺序逐个尝试后端: 前一个失败 (超时、挑战未过、引擎出错) 就换下一个,
+``BrowserPool`` 按配置的顺序逐个尝试后端: 前一个失败 (超时、挑战未过、引擎出错) 就换下一个, (fork)
 并按来源记住上次成功的后端, 下次从它开始.
 站点代理 (``SiteConfig.proxy``) 经 ``get_page(proxy=...)`` 逐请求传入: 本地引擎按来源 context 设置, solver 写入请求体
 与会话创建命令, bsk 驱动用户自己的浏览器, 不接受代理. 未传时本地引擎沿用启动时的全局代理, solver 沿用服务自身配置.
@@ -88,6 +89,7 @@ def _queued(semaphore: asyncio.Semaphore) -> AbstractAsyncContextManager[None]:
 BrowserPageResult = tuple[str | None, RequestFailure | None]
 
 
+# (fork)
 @dataclass(frozen=True, slots=True)
 class FormPostResult:
     """经 solver 提交表单的结果: 站点自己的 HTTP 状态与应答正文 (solver 本身出错不在这里, 抛 ``RequestError``)."""
@@ -103,6 +105,7 @@ _CHALLENGE_POLL_S = 1.0
 _IDLE_TIMEOUT_S = 600.0
 # 同一后端的并发页数上限. 限速由 RateLimiters 承担, 这里只约束浏览器资源.
 _MAX_CONCURRENCY = 2
+# (fork)
 _SOLVER_DEFAULT_CONCURRENCY = 2
 # solver 的 HTTP 调用在服务端等待挑战之外留出的余量 (秒), 以及会话建立 / 销毁的调用时限.
 _SOLVER_HTTP_SLACK_S = 10.0
@@ -336,12 +339,14 @@ class BrowserBackend(Protocol):
         wait_for: str | None = None,
         timeout: float | None = None,
         network_idle_timeout: float | None = None,
+        # (fork)
         proxy: str | None = None,
     ) -> BrowserPageResult: ...
 
     async def close(self) -> None: ...
 
 
+# (fork)
 DEFAULT_BACKEND_ORDER: tuple[BrowserBackendName, ...] = (
     BrowserBackendName.SOLVER,
     BrowserBackendName.PATCHRIGHT,
@@ -365,6 +370,7 @@ class BrowserClient(Protocol):
         url: str,
         *,
         scope: str,
+        # (fork)
         backend: Sequence[BrowserBackendName] | None = None,
         cookies: Mapping[str, str] | None = None,
         headers: Mapping[str, str] | None = None,
@@ -396,9 +402,10 @@ class _PauseState:
 
 
 class BrowserPool:
+    # (fork)
     """按配置解析并缓存后端实例; 引擎惰性启动, 空列表不产生任何实例.
 
-    后端是有顺序的列表, 逐个尝试直到拿到可用正文. 顺序的解析: 全局列表非空则所有网站用全局;
+    后端是有顺序的列表, 逐个尝试直到拿到可用正文. 顺序的解析: 全局列表非空则所有网站用全局; (fork)
     全局为空用网站自己的列表; 网站也没设用 ``DEFAULT_BACKEND_ORDER``. 不用浏览器由网站的 ``use_browser=off`` 表达.
     solver 经注入的 HTTP 通道出站, 因此复用本实例的调用方在热重建后须调用 ``rebind_web_client``.
     """
@@ -406,6 +413,7 @@ class BrowserPool:
     def __init__(
         self,
         *,
+        # (fork)
         default_backends: Sequence[BrowserBackendName],
         solver_url: str,
         proxy: str | None,
@@ -449,6 +457,7 @@ class BrowserPool:
         self._timeout_ms = timeout_ms
         self._bsk_path = bsk_path
         self._instances: dict[BrowserBackendName, BrowserBackend] = {}
+        # (fork)
         # 来源 → 上次拿到可用正文的后端; 下次从它开始, 不必每次从头试一遍失败的后端.
         self._preferred: dict[str, BrowserBackendName] = {}
         self.challenged_scopes = ChallengeMemory(reprobe_s=challenge_reprobe_s)
@@ -811,14 +820,17 @@ class BrowserPool:
                 detail="solver not configured (network.browser.solver_url): form POST needs a solver",
             )
         if self._closed:
+            # (fork)
             raise RequestError(url, RequestFailure(kind=FailureKind.UNEXPECTED, message="browser pool closed"))
         backend = self._instance(BrowserBackendName.SOLVER)
         if not isinstance(backend, SolverBackend):
             raise SourceError(FailureReason.CRAWLER_UNAVAILABLE, url=url, detail="solver backend unavailable")
         return await backend.post_form(
             url,
+            # (fork)
             data=data,
             cookies=cookies,
+            # (fork)
             timeout=timeout if timeout is not None else self._timeout_ms,
             proxy=proxy,
             scope=scope,  # (fork) JavLibrary 状态同步
@@ -909,6 +921,7 @@ class BrowserPool:
                 return CamoufoxBackend(proxy=self._proxy, default_timeout=self._timeout_ms)
             case BrowserBackendName.BSK:
                 if self._proxy:
+                    # (fork)
                     logger.warning("bsk backend ignores global proxy", proxy=redact_proxy(self._proxy))
                 return BskBackend(bsk_path=self._bsk_path, default_timeout=self._timeout_ms)
             case BrowserBackendName.SOLVER:
@@ -932,6 +945,7 @@ class BrowserPool:
 
     async def close(self) -> None:
         self._closed = True
+        # (fork)
         if self._corner is not None:
             await self._corner.close()
         instances = list(self._instances.values())
@@ -1002,12 +1016,14 @@ class _ContextLike(Protocol):
 
     async def new_page(self) -> _PageLike: ...
 
+    # (fork)
     async def close(self) -> None: ...
 
 
 class _BrowserLike(Protocol):
     """``_LocalBackend`` 使用的浏览器能力: 按来源创建独立 context."""
 
+    # (fork)
     async def new_context(self, *, proxy: PlaywrightProxy | None = None) -> _ContextLike: ...
 
 
@@ -1024,6 +1040,7 @@ class _LocalBackend(ABC):
         self._idle_timeout = idle_timeout
         self._stack: AsyncExitStack | None = None
         self._browser: _BrowserLike | None = None
+        # (fork)
         # 来源 -> (创建 context 时的站点代理, context); 站点代理变化时重建该来源的 context.
         self._contexts: dict[str, tuple[str | None, _ContextLike]] = {}
         self._semaphore = asyncio.Semaphore(_MAX_CONCURRENCY)
@@ -1048,6 +1065,7 @@ class _LocalBackend(ABC):
         wait_for: str | None = None,
         timeout: float | None = None,
         network_idle_timeout: float | None = None,
+        # (fork)
         proxy: str | None = None,
     ) -> BrowserPageResult:
         effective = timeout if timeout is not None else self._default_timeout
@@ -1063,6 +1081,7 @@ class _LocalBackend(ABC):
                     wait_for=wait_for,
                     timeout=effective,
                     network_idle_timeout=network_idle_timeout,
+                    # (fork)
                     proxy=proxy,
                 )
         finally:
@@ -1078,10 +1097,12 @@ class _LocalBackend(ABC):
         wait_for: str | None,
         timeout: float,
         network_idle_timeout: float | None,
+        # (fork)
         proxy: str | None,
     ) -> BrowserPageResult:
         page: _PageLike | None = None
         try:
+            # (fork)
             context = await self._context(scope, proxy)
             # 引擎启动 (含 camoufox 首次下载) 不计入单次渲染时限.
             deadline = time.monotonic() + timeout / 1000
@@ -1099,6 +1120,7 @@ class _LocalBackend(ABC):
                 content = await self._idle_content(page, content, network_idle_timeout, deadline)
             if wait_for is not None:
                 remaining = max(1.0, (deadline - time.monotonic()) * 1000)
+                # (fork)
                 try:
                     await page.wait_for_selector(wait_for, timeout=remaining)
                 except Exception as exc:
@@ -1207,6 +1229,7 @@ class _LocalBackend(ABC):
             if cached is not None and cached[0] == proxy:
                 return cached[1]
             browser = await self._ensure_browser()
+            # (fork)
             context = await browser.new_context(proxy=playwright_proxy(proxy) if proxy else None)
             self._contexts[scope] = (proxy, context)
         if cached is not None:
@@ -1263,6 +1286,7 @@ class PatchrightBackend(_LocalBackend):
             channel="chrome",
             headless=os.getenv("AMANE_SHOW_BROWSER") is None,
             args=["--disable-blink-features=AutomationControlled"],
+            # (fork)
             proxy=playwright_proxy(self._proxy) if self._proxy else None,
         )
         stack.push_async_callback(browser.close)
@@ -1275,6 +1299,7 @@ class _CamoufoxOptions(TypedDict):
     headless: bool
     humanize: bool
     locale: str
+    # (fork)
     proxy: NotRequired[PlaywrightProxy]
 
 
@@ -1291,6 +1316,7 @@ class CamoufoxBackend(_LocalBackend):
             "locale": "ja-JP",
         }
         if self._proxy:
+            # (fork)
             options["proxy"] = playwright_proxy(self._proxy)
         browser = await stack.enter_async_context(AsyncCamoufox(**options))
         # 未启用 persistent_context, 返回值必为 Browser.
@@ -1300,9 +1326,10 @@ class CamoufoxBackend(_LocalBackend):
 
 
 class SolverBackend:
+    # (fork)
     """FlareSolverr 兼容服务: HTML 取自 ``solution.response``, 会话按来源复用且同会话串行.
 
-    页面渲染只用 ``request.get`` (表单提交见 ``post_form``, ``request.post``, 不用会话); 请求头与选择器等待由 solver 自行决定,
+    页面渲染只用 ``request.get`` (表单提交见 ``post_form``, ``request.post``, 不用会话); 请求头与选择器等待由 solver 自行决定, (fork)
     因此 ``headers`` / ``wait_for`` 不参与转发 (本地后端支持).
 
     服务拒绝建会话时 (不支持会话命令, 如 trawl 1.x; 或会话数已满, 如 trawl 2.x 默认 4 个),
@@ -1366,6 +1393,7 @@ class SolverBackend:
         self._url = url.rstrip("/")
         self._default_timeout = default_timeout
         self._sessions: set[str] = set()
+        # (fork)
         # 会话创建时的站点代理; 代理变化后旧会话的出口不再对应, 须销毁重建.
         self._session_proxy: dict[str, str | None] = {}
         # 服务拒绝建会话的来源: 之后不带会话请求, 也不再尝试建会话.
@@ -1433,6 +1461,7 @@ class SolverBackend:
         wait_for: str | None = None,
         timeout: float | None = None,
         network_idle_timeout: float | None = None,
+        # (fork)
         proxy: str | None = None,
     ) -> BrowserPageResult:
         if wait_for is not None or network_idle_timeout is not None:
@@ -1715,6 +1744,7 @@ class SolverBackend:
             if self._acquire is not None and (attempt > 0 or opened):
                 await self._acquire(url)
             try:
+                # (fork)
                 status, text = await self._clearance_poster(
                     url, clearance.user_agent, merged, impersonate, proxy or self._reuse_proxy, timeout_s, body, headers
                 )
@@ -1946,6 +1976,7 @@ class SolverBackend:
         return lock
 
     async def _request_get(
+        # (fork)
         self,
         url: str,
         session: str | None,
@@ -1953,6 +1984,7 @@ class SolverBackend:
         cookies: Mapping[str, str] | None,
         proxy: str | None,
     ) -> dict[str, Any]:
+        # (fork)
         payload: dict[str, Any] = {"cmd": "request.get", "url": url, "maxTimeout": int(timeout_ms)}
         if session is not None:
             payload["session"] = session
@@ -1962,6 +1994,7 @@ class SolverBackend:
             payload["cookies"] = [{"name": name, "value": value} for name, value in cookies.items()]
         return await self._post(payload, timeout_s=timeout_ms / 1000 + _SOLVER_HTTP_SLACK_S)
 
+    # (fork)
     async def _ensure_session(self, scope: str, proxy: str | None) -> str | None:
         """返回请求要带的会话名; 服务拒绝建会话时返回 None, 本次请求不带会话.
 
@@ -1980,6 +2013,7 @@ class SolverBackend:
             if self._closed:
                 raise self._closed_error()
             if scope in self._sessions:
+                # (fork)
                 if self._session_proxy.get(scope) == proxy:
                     return self._session_name(scope)
                 await self._retire_session(scope)
@@ -1994,6 +2028,7 @@ class SolverBackend:
             message = _solver_message(data)
             # 同名会话已存在同样可用, 不视为失败.
             if not _solver_ok(data) and not _is_existing_session(message):
+                # (fork)
                 if status in _SOLVER_NO_SESSION_STATUSES:
                     logger.warning(
                         "solver does not support sessions; requesting without session from now on",
@@ -2012,9 +2047,11 @@ class SolverBackend:
                 return None
             if self._closed:
                 # close 的销毁快照可能错过本次创建; 立即回收, 不写回 _sessions.
+                # (fork)
                 await self._destroy_session(scope, name)
                 raise self._closed_error()
             self._sessions.add(scope)
+            # (fork)
             self._session_proxy[scope] = proxy
             return name
 
@@ -2022,6 +2059,7 @@ class SolverBackend:
         return RequestError(self._url, RequestFailure(kind=FailureKind.UNEXPECTED, message="solver backend closed"))
 
     async def _post(self, payload: dict[str, Any], *, timeout_s: float) -> dict[str, Any]:
+        # (fork)
         return (await self._post_status(payload, timeout_s=timeout_s))[1]
 
     async def _post_status(self, payload: dict[str, Any], *, timeout_s: float) -> tuple[int, dict[str, Any]]:
@@ -2029,6 +2067,7 @@ class SolverBackend:
         # solver 响应内嵌目标页 HTML, 只记 meta 避免任务记录膨胀.
         with skip_body_recording():
             resp = await web.request(
+                # (fork)
                 "POST",
                 f"{self._url}/v1",
                 json=payload,
@@ -2048,11 +2087,13 @@ class SolverBackend:
                 RequestFailure(kind=FailureKind.UNEXPECTED, message=f"solver response is not JSON: {exc}"),
             ) from exc
         if not isinstance(data, dict):
+            # (fork)
             if status >= 400:
                 raise self._status_error(status)
             raise RequestError(
                 self._url, RequestFailure(kind=FailureKind.UNEXPECTED, message="solver response is not an object")
             )
+        # (fork)
         return status, data
 
     def _status_error(self, status: int) -> RequestError:
@@ -2062,6 +2103,7 @@ class SolverBackend:
 
     async def close(self) -> None:
         self._closed = True
+        # (fork)
         sessions = [(scope, self._session_name(scope)) for scope in self._sessions]
         self._sessions.clear()
         self._session_proxy.clear()
@@ -2072,6 +2114,7 @@ class SolverBackend:
             self._destroy_stale_sessions(),  # (fork)
         )
 
+    # (fork)
     async def _destroy_session(self, scope: str, name: str) -> bool:
         """销毁名为 ``name`` 的会话, 返回远端是否确实没有它了; 失败只记日志, 不抛出."""
         fresh = scope in self._fresh_session_scopes

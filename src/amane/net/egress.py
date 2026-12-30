@@ -47,6 +47,7 @@ _INTERNAL_NETWORKS = (
 _NAT64_PREFIX = ip_network("64:ff9b::/96")
 
 
+# (fork)
 def _rejected(url: str, message: str, *, detail: str = "URL 不受支持", permanent: bool = True) -> EgressRejected:
     return EgressRejected(url, message, detail=detail, permanent=permanent)
 
@@ -104,6 +105,7 @@ def _looks_numeric(host: str) -> bool:
     return bool(host) and all(ch.isdigit() or ch == "." for ch in host)
 
 
+# (fork)
 def is_canonical_ip(host: str) -> bool:
     try:
         ip_address(host)
@@ -136,6 +138,7 @@ class EgressPolicy:
             raise _rejected(url, "URL 缺少主机名")
         # curl 自己解析数值主机: 0177.0.0.1 是八进制、2130706433 是十进制, 与 getaddrinfo 的解释不同,
         # 只按解析结果判定会漏掉这些写法. 因此数值形态必须是规范写法.
+        # (fork)
         if _looks_numeric(host) and not is_canonical_ip(host):
             raise _rejected(url, f"非规范的数值主机: {host}")
         try:
@@ -156,4 +159,5 @@ class EgressPolicy:
         dns_answer = not is_canonical_ip(host)
         for address in addresses:
             if is_internal_address(address):
+                # (fork)
                 raise _rejected(url, f"地址指向内网: {address}", detail="不支持内网地址", permanent=not dns_answer)

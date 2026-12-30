@@ -17,6 +17,7 @@ from ..enums import BrowserBackendName
 from ..secret_scrub import redact_text, redact_url
 from .bsk import probe_bsk
 
+# (fork)
 if TYPE_CHECKING:
     from ..config import HotSettings
 
@@ -25,6 +26,7 @@ logger = structlog.get_logger()
 # solver 只做协议握手, 不渲染页面: 起浏览器要几十秒, 且真实抓取已有来源连通性检查.
 _SOLVER_PROBE_TIMEOUT_S = 1.5
 # 本地引擎的模块名; 缺失即当前分发不含该引擎, 与 ``config.manager._require_browser_engine`` 同源.
+# (fork)
 MODULE_BACKENDS: dict[BrowserBackendName, str] = {
     BrowserBackendName.PATCHRIGHT: "patchright",
     BrowserBackendName.CAMOUFOX: "camoufox",
@@ -72,12 +74,13 @@ async def probe_solver(
     timeout_s: float = _SOLVER_PROBE_TIMEOUT_S,
     transport: httpx2.AsyncBaseTransport | None = None,
 ) -> BackendProbe:
+    # (fork)
     """对 ``/v1`` 发一次 ``sessions.list``: 确认对端是 FlareSolverr 兼容服务.
 
     只做端口探测会把「别的服务占了这个端口」误判为可用; 真渲染一次又要起浏览器,
     代价和语义都不适合放在环境自检里. ``transport`` 仅测试注入用.
 
-    不支持会话命令的兼容服务 (如 trawl 1.x) 会回一个 ``status: error`` 的 FlareSolverr 信封 (常带 4xx):
+    不支持会话命令的兼容服务 (如 trawl 1.x) 会回一个 ``status: error`` 的 FlareSolverr 信封 (常带 4xx): (fork)
     信封形状本身足以确认协议, 判为可用; 后端随后改用不带会话的请求.
     """
     endpoint = f"{url.rstrip('/')}/v1"
@@ -86,6 +89,7 @@ async def probe_solver(
             response = await client.post(endpoint, json={"cmd": "sessions.list"})
     except Exception as exc:
         return BackendProbe(
+            # (fork)
             backend=BrowserBackendName.SOLVER,
             available=False,
             detail=redact_text(f"无法连接 solver: {type(exc).__name__}: {exc}"),
@@ -93,6 +97,7 @@ async def probe_solver(
     try:
         payload = response.json()
     except ValueError:
+        # (fork)
         payload = None
     if response.status_code >= 400 and not _is_envelope(payload):
         return BackendProbe(
@@ -102,6 +107,7 @@ async def probe_solver(
         return BackendProbe(backend=BrowserBackendName.SOLVER, available=False, detail="solver 应答不是 JSON")
     if not isinstance(payload, dict):
         return BackendProbe(backend=BrowserBackendName.SOLVER, available=False, detail="solver 应答不是对象")
+    # (fork)
     if payload.get("status") != "ok" and _is_envelope(payload):
         return BackendProbe(
             backend=BrowserBackendName.SOLVER,
@@ -110,8 +116,10 @@ async def probe_solver(
         )
     if payload.get("status") != "ok":
         message = payload.get("message")
+        # (fork)
         detail = redact_text(message) if isinstance(message, str) and message else "solver 应答不是 ok"
         return BackendProbe(backend=BrowserBackendName.SOLVER, available=False, detail=detail)
+    # (fork)
     return BackendProbe(backend=BrowserBackendName.SOLVER, available=True, detail=redact_url(endpoint))
 
 
@@ -126,6 +134,7 @@ def _is_envelope(payload: object) -> bool:
 
 async def probe_backends(*, solver_url: str, bsk_path: str | None = None) -> tuple[BackendProbe, ...]:
     """按固定顺序探测全部后端; ``off`` 不是可缺的后端, 不出现在结果里."""
+    # (fork)
     probes = [_module_probe(backend, module) for backend, module in MODULE_BACKENDS.items()]
     status = await probe_bsk(bsk_path)
     probes.append(
