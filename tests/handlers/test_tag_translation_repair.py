@@ -571,6 +571,22 @@ async def test_repair_backs_up_the_database_before_deleting_rules(repo: Reposito
     with closing(sqlite3.connect(result.result.backup)) as backup:
         saved = backup.execute("select source_name from facet_rules order by source_name").fetchall()
     assert sorted(row[0] for row in saved) == ["不伦", "学园"]
+    # 修改记录里有这次删除, 放回后规则还在; 手建的那条不在记录里也没动过.
+    [record] = [r for r in (await repo.list_undo_records())[0] if r.kind == "rule_delete"]
+    await repo.restore_undo(record.id or 0)
+    assert await _rules(repo) == [("不伦", "不倫"), ("学园", "学園")]
+
+
+async def test_deleting_non_target_rules_never_touches_rules_the_user_made(repo: Repository) -> None:
+    """(fork) db 层这一处自己就跳过手建规则; 没有可删的就不记撤销记录."""
+    async with repo._write_session() as session:
+        session.add(FacetRule(kind=FacetKind.TAG, source_name="不伦", action=FacetRuleAction.ALIAS, target_name="不倫"))
+        await session.commit()
+
+    assert await repo.delete_non_target_tag_alias_rules(Language.ZH_CN) == []
+
+    assert await _rules(repo) == [("不伦", "不倫")]
+    assert (await repo.list_undo_records())[0] == []
 
 
 async def test_repair_changes_nothing_when_the_backup_cannot_be_made(repo: Repository) -> None:
