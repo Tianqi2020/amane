@@ -33,7 +33,7 @@ from ..db.repos.downloads import (
 from ..db.repos.javlibrary_diff import DECISION_DONE, DECISION_FAILED, DECISION_PENDING, DECISION_SKIPPED
 from .codes import fold_key, number_key
 from .diffs import ALLOWED, CLOUD_WRITES, DiffAction, DiffCategory, DiffSubject, Marks, categories
-from .evidence import deleted_numbers
+from .evidence import DeletedArchive
 from .plan import StateKind
 
 if TYPE_CHECKING:
@@ -133,7 +133,13 @@ def _decided(decisions: Sequence[DecisionRow]) -> _Decided:
     return _Decided(frozenset(pending), frozenset(skipped), frozenset(wanted))
 
 
-async def review(repo: Repository, *, include_skipped: bool = False, details: bool = True) -> Review:
+async def review(
+    repo: Repository,
+    *,
+    include_skipped: bool = False,
+    details: bool = True,
+    archive: DeletedArchive | None = None,
+) -> Review:
     """当前的差异 (按类别、番号排序). 待执行的不列; 忽略过的只在 ``include_skipped`` 时列出并标记.
 
     ``details`` 为假时不取片名与辅助信息 (只要条数或先分页的调用方, 之后对要显示的行调 ``with_details``)."""
@@ -201,16 +207,18 @@ async def review(repo: Repository, *, include_skipped: bool = False, details: bo
         )
     result = Review(read_at=read_at, rows=rows, local=local)
     if details:
-        result.rows = await with_details(repo, local, rows)
+        result.rows = await with_details(repo, local, rows, archive=archive)
     return result
 
 
-async def with_details(repo: Repository, local: LocalState, rows: Sequence[DiffRow]) -> list[DiffRow]:
+async def with_details(
+    repo: Repository, local: LocalState, rows: Sequence[DiffRow], *, archive: DeletedArchive | None = None
+) -> list[DiffRow]:
     """给这些行补片名与辅助信息."""
     if not rows:
         return []
     folded = [fold_key(row.number) for row in rows]
-    notes = await _Notes.load(repo, local, folded)
+    notes = await _Notes.load(repo, local, folded, archive or DeletedArchive())
     titles = await repo.download_titles([row.number for row in rows])
     out: list[DiffRow] = []
     for key, row in zip(folded, rows, strict=True):
@@ -229,13 +237,13 @@ class _Notes:
     deleted: set[str]
 
     @classmethod
-    async def load(cls, repo: Repository, local: LocalState, keys: Collection[str]) -> _Notes:
+    async def load(cls, repo: Repository, local: LocalState, keys: Collection[str], archive: DeletedArchive) -> _Notes:
         ledger = await repo.javlibrary_ledger()
         owned = {fold_key(k) for k, row in ledger.items() if row.owned}
         written = {fold_key(k) for k, row in ledger.items() if row.owned is not None or row.watched is not None}
         # 删除归档只在确有「账本里标过已拥有、片库里没了」的候选时才读
         candidates = any(k in owned and k not in local.films for k in keys)
-        deleted = {fold_key(n) for n in await asyncio.to_thread(deleted_numbers)} if candidates else set()
+        deleted = {fold_key(n) for n in await asyncio.to_thread(archive.numbers)} if candidates else set()
         packs = {fold_key(n) for n in await repo.javlibrary_uploaded_pack_numbers()}
         return cls(local, packs, owned, written, deleted)
 
