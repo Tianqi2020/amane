@@ -15,7 +15,6 @@ from PIL import Image
 from structlog.testing import capture_logs
 
 from amane.config import HotSettings
-from amane.enums import DownloadableResource
 from amane.handlers import DeleteHandler
 from amane.library import InventoryStore, delete_target, fsops
 from amane.media import ResourceStore, derived_locator, manual_crop_image, materialize_images, nfo_backup
@@ -84,12 +83,9 @@ async def test_scrape_crop_leaves_the_event_loop_free(
     monkeypatch.setattr(pipeline_mod, "crop_poster", _off_loop(crop_poster, seen))
     settings = HotSettings()
     out = await materialize_images(
-        "ABC-001",
+        [],
         ["https://s/thumb.jpg"],
         [],
-        [],
-        [],
-        [DownloadableResource.thumb, DownloadableResource.poster],
         resource_store,
         cast("WebClient", _Client()),
         settings,
