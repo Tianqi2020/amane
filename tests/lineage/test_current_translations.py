@@ -43,8 +43,8 @@ async def test_fallback_from_is_added_to_an_older_database(tmp_path: Path) -> No
     conn.close()
     store = LineageStore(path)
     assert [r["fallback_from"] for r in await store.current_translations("AAA-001", "")] == [None]
-    await store.record_translations("AAA-001", "", "plot", [{**row, "fallback_from": "main"}], source="test")
-    assert [r["fallback_from"] for r in await store.current_translations("AAA-001", "")] == ["main"]
+    await store.record_translations("AAA-001", "", "title", [{**row, "fallback_from": "main"}], source="test")
+    assert [r["fallback_from"] for r in await store.current_translations("AAA-001", "")] == [None, "main"]
     await store.close()
 
 
