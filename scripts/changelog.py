@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """从 CHANGELOG.md 抽出某个版本的 ``##`` 节, 作为 GitHub Release 正文.
 
+正式版缺节即失败. 预发布版本 (``1.0.0-rc1`` / ``1.0.0rc1``) 依次回退到: 自己的节、``1.0.0`` 节、
+``Unreleased`` 节、一句占位正文.
+
 用法::
 
     uv run python scripts/changelog.py extract 0.5.0
@@ -17,9 +20,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CHANGELOG = ROOT / "CHANGELOG.md"
 
-# ``## v0.5.0`` / ``## [0.5.0] - 2026-08-27`` / ``## 0.5.0``
+# ``## v0.5.0`` / ``## [0.5.0] - 2026-08-27`` / ``## 0.5.0`` / ``## v0.5.0-rc1``
 _H2 = re.compile(r"^##[ \t]+(\S.*?)\s*$")
-_VERSION_TITLE = re.compile(r"^\[?v?(\d+\.\d+\.\d+)\]?(?:\s+.*)?$", re.IGNORECASE)
+_PRE_SUFFIX = r"-?(?:alpha|beta|rc|a|b)\.?\d*"
+_VERSION_TITLE = re.compile(rf"^\[?v?(\d+\.\d+\.\d+(?:{_PRE_SUFFIX})?)\]?(?:\s+.*)?$", re.IGNORECASE)
+_PRERELEASE = re.compile(rf"^(\d+\.\d+\.\d+){_PRE_SUFFIX}$", re.IGNORECASE)
+_UNRELEASED_TITLE = re.compile(r"^\[?(?:unreleased|未发布)\]?(?:\s+.*)?$", re.IGNORECASE)
 
 
 class ChangelogError(Exception):
@@ -65,19 +71,45 @@ def split_h2_sections(text: str) -> list[tuple[str, str]]:
     return sections
 
 
+def _body_of(section: str) -> str | None:
+    """整节 (去首尾空白); 只有标题行时返回 None."""
+    stripped = section.strip()
+    rest = stripped.split("\n", 1)
+    if len(rest) < 2 or not rest[1].strip():
+        return None
+    return stripped + "\n"
+
+
+def _version_key(version: str) -> str:
+    """让 ``1.0.0-rc1`` / ``1.0.0-rc.1`` / ``1.0.0RC1`` 视为同一版本."""
+    return re.sub(r"[-.]?(?=[a-z])|(?<=[a-z])\.", "", version.lower())
+
+
 def extract_section(text: str, version: str) -> str:
     want = normalize_version(version)
     if not want:
         raise ChangelogError("版本号为空")
-    for title, section in split_h2_sections(text):
-        if heading_version(title) != want:
+    sections = split_h2_sections(text)
+    pre = _PRERELEASE.match(want)
+    for title, section in sections:
+        found = heading_version(title)
+        if found is None or _version_key(found) != _version_key(want):
             continue
-        stripped = section.strip()
-        rest = stripped.split("\n", 1)
-        if len(rest) < 2 or not rest[1].strip():
+        body = _body_of(section)
+        if body is not None:
+            return body
+        if pre is None:
             raise ChangelogError(f"CHANGELOG 中 v{want} 节为空")
-        return stripped + "\n"
-    raise ChangelogError(f"CHANGELOG 中没有 v{want} 节")
+    if pre is None:
+        raise ChangelogError(f"CHANGELOG 中没有 v{want} 节")
+    base = pre.group(1)
+    fallbacks = [s for t, s in sections if heading_version(t) == base]
+    fallbacks += [s for t, s in sections if _UNRELEASED_TITLE.match(t)]
+    for section in fallbacks:
+        body = _body_of(section)
+        if body is not None:
+            return body
+    return f"## v{want}\n\n预发布版本, CHANGELOG 暂无对应内容.\n"
 
 
 def extract_file(path: Path, version: str) -> str:
