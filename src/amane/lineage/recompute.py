@@ -23,8 +23,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+import structlog
+
+from .. import failures  # (fork, Q336)
 from ..aggregate.actor_merge import OFFICIAL_ACTOR_SITES
 from ..aggregate.barred import withdrawal_detail, withdrawn_images
+from ..aggregate.cast_explain import annotate_from_result  # (fork, Q336)
 from ..aggregate.content_retype import retyped
 from ..aggregate.identity import NO_POSITIVE_DIMENSION, is_legacy_mark
 from ..aggregate.rating import compute_rating, score_counts_from_raw
@@ -35,6 +39,7 @@ from ..enums import MetadataField
 from ..utils.name_key import match_key
 from ..utils.text import normalize_long_text
 from . import append_only as ao
+from .cast_changes import CastChange, CastMember, CoverageGap, diff_cast  # (fork, Q336)
 from .image_drift import Materialized, image_drift
 
 if TYPE_CHECKING:
@@ -43,6 +48,8 @@ if TYPE_CHECKING:
     from ..db.review_sort import RecomputeResultSortField
     from ..handlers.scrape_sandbox import SandboxOutcome
     from .store import LineageStore
+
+logger = structlog.get_logger()
 
 RUNS = "recompute_runs"
 RESULTS = "recompute_results"
@@ -252,6 +259,8 @@ class Comparison:
     stale_costars: list[str] = field(default_factory=list)
     """库里还留着的待审共演行里括号不配对的名字 (旧规则拆开的括号残段): 影片字段没变也要采用, 写库刮削整组替换共演记录才会换掉它们 (并清掉只靠它们保护的空演员)."""
     costar_changes: list[str] = field(default_factory=list)
+    cast_changes: list[dict[str, Any]] = field(default_factory=list)
+    """(fork, Q336) 采用后演员表会怎么变、各是什么原因 (只是预览, 不参与状态与候选哈希)."""
     """(fork) 待审的共演与库里不同 (``+名字|原因`` / ``-名字|原因``): 影片字段没变也要采用, 写库刮削整组替换共演记录才会更新. 演员字段锁着或要模型时不比."""
 
 
@@ -404,6 +413,60 @@ def _unmask_changes(
     }
 
 
+def cast_preview(
+    stored: Metadata,
+    outcome: SandboxOutcome,
+    before: Sequence[CastMember | str],
+    names: Sequence[str],
+    gaps: Mapping[str, Sequence[CoverageGap]] | None = None,
+) -> list[dict[str, Any]]:
+    """(fork, Q336) 库里名单换成候选名单时逐人的变动与原因 (精简 JSON). 解释出错只记, 返回空表, 不挡重算."""
+    try:
+        result = outcome.aggregate_result
+        if result is None:
+            return []
+        changes = diff_cast(
+            before,
+            list(names),
+            metadata_id=stored.id,
+            number=stored.number,
+            variant=stored.variant or "",
+        )
+        if not changes:
+            return []
+        explained = annotate_from_result(
+            changes,
+            result=result,
+            counter=gaps,
+            adopted=tuple(outcome.approved_costars),
+            revoked=tuple(outcome.revoked_costars),
+        )
+        return [_preview_item(change) for change in explained]
+    except Exception as exc:
+        logger.error("cast change preview failed", metadata_id=stored.id, exc_info=True)
+        failures.lost("cast_changes", "演员表改动预览没算出来", exc)
+        return []
+
+
+def _preview_item(change: CastChange) -> dict[str, Any]:
+    return {
+        "change": str(change.change),
+        "person": change.person,
+        "person_before": change.person_before,
+        "actor_id": change.actor_id,
+        "reason": str(change.reason),
+        "reason_text": change.reason_text,
+        "basis": {
+            "listings": [{"site": i.site, "written": i.written} for i in change.listings],
+            "pages": [{"site": i.site, "url": i.url} for i in change.pages],
+            "counter": [
+                {"site": g.site, "low": g.low, "high": g.high, "release": g.release, "neighbors": list(g.neighbors)}
+                for g in change.counter
+            ],
+        },
+    }
+
+
 def compare(
     stored: Metadata,
     outcome: SandboxOutcome,
@@ -420,6 +483,8 @@ def compare(
     costar_changes: Sequence[str] = (),
     stale_hashes: Collection[str] = (),
     reparsed_sites: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
+    cast_before: Sequence[CastMember] | None = None,
+    cast_gaps: Mapping[str, Sequence[CoverageGap]] | None = None,
 ) -> Comparison:
     """库里当前值 vs 沙盒算出的值. 状态: ``differs`` (有可采用的差异; 值没变但来源从旧 NFO 或被挡的站改成别的站、或有按新规则要结案的旧 NFO 判定行, 也算) >
     ``needs_model`` (只剩要模型才能算的) > ``same``."""
@@ -515,6 +580,10 @@ def compare(
         result.status = "differs"
     elif labels:
         result.status = "needs_model"
+    if "actors" in result.changed:  # (fork, Q336)
+        result.cast_changes = cast_preview(
+            stored, outcome, cast_before or list(stored.actors), want["actors"], cast_gaps
+        )
     return result
 
 
@@ -703,6 +772,8 @@ def result_row(
         )
         else {}
     )
+    if cmp is not None and cmp.status == "differs" and cmp.cast_changes:  # (fork, Q336)
+        extra = {**extra, "cast_changes": cmp.cast_changes}
     if agreed_cast and fields:  # (fork) 两个独立站点组一致的完整演员表, 自动采用据此撤下单一来源补入的人
         extra = {**extra, "agreed_cast": [list(names) for names in agreed_cast]}
     return {
@@ -819,6 +890,7 @@ def _decode(row: dict[str, Any], *, with_detail: bool) -> dict[str, Any]:
         out["stale_costars"] = unpacked.get("stale_costars", [])
         out["stale_hashes"] = unpacked.get("stale_hashes", [])  # (fork)
         out["costar_changes"] = unpacked.get("costar_changes", [])  # (fork)
+        out["cast_changes"] = unpacked.get("cast_changes", [])  # (fork, Q336)
     return out
 
 
