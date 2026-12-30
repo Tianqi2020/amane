@@ -384,8 +384,8 @@ async def test_word_group_scope_state_only_touches_that_block(
     """(fork) 只改某一块: 只给现在这样定的处写单部判定, 别的块与全库判定不动."""
     ids = await _word_films(repo)
     body = {"key": "word:女子校生/女子高生", "action": "fill", "fill": "校", "scope": "state", "state": state}
-    body["spans"] = await _listed_spans(client)
-    done = (await client.post("unmask-records/groups/resolve", json=body | {"rescrape": False})).json()
+    sent = body | {"rescrape": False, "spans": await _listed_spans(client)}
+    done = (await client.post("unmask-records/groups/resolve", json=sent)).json()
     assert done == {"records": 1, "spans": 1, "failed": {}, "skipped": 0}
     decided = {n: [(d.action, d.fill) for d in await repo.list_unmask_decisions(i)] for n, i in ids.items()}
     assert decided == {n: [(UnmaskDecisionAction.FILL, "校")] if n == number else [] for n in ids}
