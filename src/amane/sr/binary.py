@@ -1,5 +1,6 @@
 """缓存在 ``{data_dir}/tools/{tool}/{平台}-{架构}/``. 首次 ensure_binary() 时从 GitHub Release 下载."""
 
+import hashlib
 import os
 import platform
 import shutil
@@ -13,7 +14,7 @@ import httpx2 as httpx
 import structlog
 
 from ..dependencies.replacements import WAIFU2X  # (fork)
-from .tool import SrTool, get_download_url, get_tool_meta, normalize_arch
+from .tool import SrTool, get_download_sha256, get_download_url, get_tool_meta, normalize_arch
 
 logger = structlog.get_logger()
 
@@ -80,11 +81,17 @@ async def _download_binary(tool: SrTool, dest_dir: Path, client: httpx.AsyncClie
     with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tmp:
         tmp_path = Path(tmp.name)
         try:
+            digest = hashlib.sha256()  # (fork)
             async with client.stream("GET", download_url) as stream:
                 stream.raise_for_status()
                 async for chunk in stream.aiter_bytes(chunk_size=8192):
                     tmp.write(chunk)
+                    digest.update(chunk)
+            # (fork) 解出来的程序会被执行: 和固定版本的摘要对不上就不用
+            if (expected := get_download_sha256(download_url)) and digest.hexdigest() != expected:
+                raise RuntimeError(f"下载包的 SHA-256 不符, 已丢弃: {download_url}")
         except BaseException:
+            tmp.close()  # (fork) Windows 上开着的文件删不掉
             tmp_path.unlink(missing_ok=True)
             raise
 

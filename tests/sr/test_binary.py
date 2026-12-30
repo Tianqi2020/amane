@@ -1,14 +1,18 @@
 """binary 模块测试 - 下载包选择, 路径生成, 可用性检查."""
 
+import io
 import platform
 import stat
 import sys
+import zipfile
 from pathlib import Path
 
+import httpx2 as httpx
 import pytest
 
 from amane.sr import SrTool, get_binary_path, get_download_url, is_binary_available
-from amane.sr.tool import ANY_ARCH, get_tool_meta
+from amane.sr.binary import ensure_binary
+from amane.sr.tool import ANY_ARCH, get_download_sha256, get_tool_meta
 
 
 class TestGetDownloadUrl:
@@ -114,3 +118,22 @@ class TestFindCommonPrefix:
         from amane.sr.binary import _find_common_prefix
 
         assert _find_common_prefix([]) is None
+
+
+@pytest.mark.asyncio
+async def test_tampered_download_is_not_unpacked(tmp_path: Path) -> None:
+    """下载到的包与固定版本的摘要不符: 报错, 不解压."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        zf.writestr("waifu2x/waifu2x-ncnn-vulkan", "not the real one")
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=buffer.getvalue()))
+    async with httpx.AsyncClient(transport=transport) as client:
+        with pytest.raises(RuntimeError, match="SHA-256"):
+            await ensure_binary(SrTool.WAIFU2X, tmp_path, client)
+    assert not get_binary_path(SrTool.WAIFU2X, tmp_path).parent.exists()
+
+
+@pytest.mark.parametrize("target", ["darwin", "linux", "win32"])
+def test_waifu2x_packages_have_a_digest(target: str) -> None:
+    for url in get_tool_meta(SrTool.WAIFU2X).download_urls[target].values():
+        assert get_download_sha256(url)
