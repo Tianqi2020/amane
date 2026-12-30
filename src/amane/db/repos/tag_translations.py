@@ -22,6 +22,7 @@ from ..models import (
     FacetKind,
     FacetRule,
     FacetRuleAction,
+    FacetRuleOrigin,
     Metadata,
     MetadataTag,
     SortOrder,
@@ -197,23 +198,40 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
             )
             return [(row_id, translated) for row_id, translated in rows.all() if row_id is not None]
 
+    @staticmethod
+    async def _non_target_tag_alias_rules(session: AsyncSession, target: Language) -> list[FacetRule]:
+        """「源是目标字形、目标不是」的标签别名规则 (含假名的目标也不算), 不分来路."""
+        rules = await session.exec(
+            select(FacetRule).where(FacetRule.kind == FacetKind.TAG, FacetRule.action == FacetRuleAction.ALIAS)
+        )
+        return [
+            rule
+            for rule in rules.all()
+            if is_target_glyph(rule.source_name, target) and not is_target_glyph(rule.target_name or "", target)
+        ]
+
+    async def list_non_target_tag_alias_rules(self, target: Language) -> list[tuple[str, str, FacetRuleOrigin]]:
+        """只读: 同上口径的规则 (源, 目标, 来路)."""
+        async with self._session() as session:
+            return [
+                (rule.source_name, rule.target_name or "", rule.origin)
+                for rule in await self._non_target_tag_alias_rules(session, target)
+            ]
+
     async def delete_non_target_tag_alias_rules(self, target: Language) -> list[tuple[str, str]]:
-        """删掉「源是目标字形、目标不是」的标签别名规则 (含假名的目标也不算), 返回删掉的 (源, 目标).
+        """删掉「源是目标字形、目标不是」的自动标签别名规则, 返回删掉的 (源, 目标).
 
         这类规则会把已经转好的目标字形标签改回日文字形或含假名的写法. 规则与译名行无关, 可重复执行.
+        用户手建的 (``origin=MANUAL``) 一律不删.
         """
         async with self._write_session() as session:
             await acquire_write_lock(session)
             deleted: list[tuple[str, str]] = []
-            for rule in (
-                await session.exec(
-                    select(FacetRule).where(FacetRule.kind == FacetKind.TAG, FacetRule.action == FacetRuleAction.ALIAS)
-                )
-            ).all():
-                rule_target = rule.target_name or ""
-                if is_target_glyph(rule.source_name, target) and not is_target_glyph(rule_target, target):
-                    await session.delete(rule)
-                    deleted.append((rule.source_name, rule_target))
+            for rule in await self._non_target_tag_alias_rules(session, target):
+                if rule.origin == FacetRuleOrigin.MANUAL:
+                    continue
+                await session.delete(rule)
+                deleted.append((rule.source_name, rule.target_name or ""))
             await session.commit()
             return deleted
 

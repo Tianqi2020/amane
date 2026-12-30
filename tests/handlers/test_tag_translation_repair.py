@@ -2,13 +2,26 @@
 
 from __future__ import annotations
 
+import sqlite3
+from contextlib import closing
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlalchemy import text
 
 from amane.config import HotSettings
-from amane.db.models import FacetKind, FacetRule, FacetRuleAction, Metadata, MetadataTag, Tag, TagTranslation, TaskType
+from amane.db.models import (
+    FacetKind,
+    FacetRule,
+    FacetRuleAction,
+    FacetRuleOrigin,
+    Metadata,
+    MetadataTag,
+    Tag,
+    TagTranslation,
+    TaskType,
+)
 from amane.enums import Language
 from amane.handlers import NfoFieldSyncPayload, TagTranslationRepairHandler, TagTranslationRepairPayload
 from amane.utils.glyphs import to_target_glyphs
@@ -86,6 +99,17 @@ async def _seed_tags(repo: Repository, spec: dict[str, int], raw: dict[str, list
         await session.commit()
 
 
+def _auto_rule(source: str, target: str) -> FacetRule:
+    """程序生成的标签别名规则 (不是用户手建的)."""
+    return FacetRule(
+        kind=FacetKind.TAG,
+        source_name=source,
+        action=FacetRuleAction.ALIAS,
+        target_name=target,
+        origin=FacetRuleOrigin.R18DEV,
+    )
+
+
 async def _scalar(repo: Repository, sql: str) -> int:
     async with repo._session() as session:
         return int((await session.exec(text(sql))).scalar_one())  # type: ignore[call-overload]
@@ -95,7 +119,7 @@ async def _tag_names(repo: Repository) -> list[str]:
     return [i.name for i in await repo.list_facet_dedup_entities(FacetKind.TAG)]
 
 
-async def test_repair_clears_the_ledger_checks_and_is_idempotent(repo: Repository) -> None:
+async def test_repair_clears_the_ledger_checks_and_is_idempotent(repo: Repository, tmp_path: Path) -> None:
     tags: dict[str, int] = {}
     for jp, zh in [*SAME_KEY[:9], *SHINJITAI]:
         tags[jp] = 3
@@ -115,7 +139,7 @@ async def test_repair_clears_the_ledger_checks_and_is_idempotent(repo: Repositor
         session.add(
             TagTranslation(source="手动", source_key="手动", translated="自定", target_lang=Language.ZH_CN, manual=True)
         )
-        session.add(FacetRule(kind=FacetKind.TAG, source_name="不伦", action=FacetRuleAction.ALIAS, target_name="不倫"))
+        session.add(_auto_rule("不伦", "不倫"))
         session.add(FacetRule(kind=FacetKind.TAG, source_name="甲", action=FacetRuleAction.ALIAS, target_name="乙"))
         await session.commit()
     # 前置: 台账判据都不为 0.
@@ -123,7 +147,7 @@ async def test_repair_clears_the_ledger_checks_and_is_idempotent(repo: Repositor
         repo,
         "select count(*) from (select match_key from tags group by match_key having count(*) > 1)",
     )
-    handler = TagTranslationRepairHandler(repo, _zh_hot())
+    handler = TagTranslationRepairHandler(repo, _zh_hot(), data_dir=tmp_path)
 
     first = await handler.handle(TagTranslationRepairPayload())
 
@@ -267,16 +291,14 @@ async def test_repair_skips_a_wrong_name_that_is_another_deleted_rows_source(rep
     assert await _tag_names(repo) == ["拘束"]
 
 
-async def test_repair_survives_a_stale_alias_rule_and_clears_c23(repo: Repository) -> None:
+async def test_repair_survives_a_stale_alias_rule_and_clears_c23(repo: Repository, tmp_path: Path) -> None:
     """残留「时间停止 → 時間停止」规则: 不让改名被改回, 不因唯一约束崩, 同键组清零."""
     await _seed_tags(repo, {"時間停止": 3, "时间停止": 1})
     async with repo._write_session() as session:
-        session.add(
-            FacetRule(kind=FacetKind.TAG, source_name="时间停止", action=FacetRuleAction.ALIAS, target_name="時間停止")
-        )
+        session.add(_auto_rule("时间停止", "時間停止"))
         await session.commit()
 
-    result = await TagTranslationRepairHandler(repo, _zh_hot()).handle(TagTranslationRepairPayload())
+    result = await TagTranslationRepairHandler(repo, _zh_hot(), data_dir=tmp_path).handle(TagTranslationRepairPayload())
 
     assert result.success and result.result is not None and result.result.alias_rules_deleted == 1
     assert await _tag_names(repo) == ["时间停止"]
@@ -436,15 +458,15 @@ async def test_repair_sync_is_submitted_before_a_later_step_fails(
     assert len(payloads[0].metadata_ids) == 2
 
 
-async def test_repair_adds_no_alias_rules_and_lists_the_deleted_ones(repo: Repository) -> None:
+async def test_repair_adds_no_alias_rules_and_lists_the_deleted_ones(repo: Repository, tmp_path: Path) -> None:
     await _seed_tags(repo, {"不倫": 2, "ふぇち": 1, "学園": 1, "学园": 1})
     await _add_rows(repo, [("ふぇち", "恋物癖")])
     async with repo._write_session() as session:
-        session.add(FacetRule(kind=FacetKind.TAG, source_name="不伦", action=FacetRuleAction.ALIAS, target_name="不倫"))
+        session.add(_auto_rule("不伦", "不倫"))
         session.add(FacetRule(kind=FacetKind.TAG, source_name="甲", action=FacetRuleAction.ALIAS, target_name="乙"))
         await session.commit()
 
-    result = await TagTranslationRepairHandler(repo, _zh_hot()).handle(TagTranslationRepairPayload())
+    result = await TagTranslationRepairHandler(repo, _zh_hot(), data_dir=tmp_path).handle(TagTranslationRepairPayload())
 
     assert result.result is not None and result.result.deleted_alias_rules == ["不伦 → 不倫"]
     assert sorted(await _tag_names(repo)) == ["不伦", "学园", "恋物癖"]
@@ -511,3 +533,54 @@ async def test_repair_keeps_only_the_translation_when_a_film_has_both(
 
     assert second.result is not None and second.result.films_deduped == 0
     assert await _film_tags(repo) == tags
+
+
+async def _rules(repo: Repository) -> list[tuple[str, str | None]]:
+    return sorted((r.source_name, r.target_name) for r in await repo.list_facet_rules(FacetKind.TAG))
+
+
+async def test_repair_never_deletes_rules_the_user_made(repo: Repository) -> None:
+    """(fork) 手建规则即使指向非中文字形也保留, 只列在结果里; 没有要删的就不备份."""
+    await _seed_tags(repo, {"不倫": 2})
+    async with repo._write_session() as session:
+        session.add(FacetRule(kind=FacetKind.TAG, source_name="不伦", action=FacetRuleAction.ALIAS, target_name="不倫"))
+        await session.commit()
+
+    result = await TagTranslationRepairHandler(repo, _zh_hot()).handle(TagTranslationRepairPayload())
+
+    assert result.success and result.result is not None
+    assert result.result.alias_rules_deleted == 0 and result.result.deleted_alias_rules == []
+    assert result.result.kept_manual_alias_rules == ["不伦 → 不倫"]
+    assert result.result.backup is None
+    assert await _rules(repo) == [("不伦", "不倫")]
+    assert await _tag_names(repo) == ["不倫"]  # 手建规则生效, 标签不改走
+
+
+async def test_repair_backs_up_the_database_before_deleting_rules(repo: Repository, tmp_path: Path) -> None:
+    async with repo._write_session() as session:
+        session.add(_auto_rule("不伦", "不倫"))
+        session.add(FacetRule(kind=FacetKind.TAG, source_name="学园", action=FacetRuleAction.ALIAS, target_name="学園"))
+        await session.commit()
+
+    handler = TagTranslationRepairHandler(repo, _zh_hot(), data_dir=tmp_path)
+    result = await handler.handle(TagTranslationRepairPayload())
+
+    assert result.success and result.result is not None and result.result.backup is not None
+    assert result.result.deleted_alias_rules == ["不伦 → 不倫"]
+    assert await _rules(repo) == [("学园", "学園")]
+    with closing(sqlite3.connect(result.result.backup)) as backup:
+        saved = backup.execute("select source_name from facet_rules order by source_name").fetchall()
+    assert sorted(row[0] for row in saved) == ["不伦", "学园"]
+
+
+async def test_repair_changes_nothing_when_the_backup_cannot_be_made(repo: Repository) -> None:
+    await _seed_tags(repo, {"不倫": 2})
+    async with repo._write_session() as session:
+        session.add(_auto_rule("不伦", "不倫"))
+        await session.commit()
+
+    result = await TagTranslationRepairHandler(repo, _zh_hot()).handle(TagTranslationRepairPayload())
+
+    assert result.success is False and result.error
+    assert await _rules(repo) == [("不伦", "不倫")]
+    assert await _tag_names(repo) == ["不倫"]
