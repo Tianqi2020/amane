@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures
 from ..db.models import TaskType
 from ..db.task_group_context import as_system_origin
 from ..handlers.compilation_sync import LAST_FULL, PENDING, SIGNATURE
@@ -68,7 +69,8 @@ class CompilationAuto:
         await asyncio.sleep(FIRST_DELAY)
         while True:
             try:
-                task_id = await self.tick()
+                with failures.watch("compilation_auto", "合集识别的定时检查一直出错"):  # (fork)
+                    task_id = await self.tick()
             except Exception:
                 logger.warning("compilation auto sync check failed", exc_info=True)
             else:

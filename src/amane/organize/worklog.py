@@ -70,11 +70,18 @@ _PENDING_LOCK = threading.Lock()
 """(fork) 各库的写入在不同线程里, 排队文件是共用的: 读出改写整段加锁, 免得丢行."""
 
 
-def _read_pending(pending: Path) -> list[dict[str, Any]]:
+_WAITING: dict[Path, Counter[str]] = {}
+"""(fork) 各排队文件里每个目录排了几行: 只读一次盘, 之后跟着写入改 (不用每写一行读整份)."""
+
+
+def _load_pending(pending: Path) -> list[dict[str, Any]] | None:
+    """排队的行; 读不出返回 None."""
     try:
         lines = pending.read_text(encoding="utf-8").splitlines()
-    except OSError:
+    except FileNotFoundError:
         return []
+    except OSError:
+        return None
     out: list[dict[str, Any]] = []
     for line in lines:
         try:
@@ -84,11 +91,28 @@ def _read_pending(pending: Path) -> list[dict[str, Any]]:
     return out
 
 
-def _queue(pending: Path, directory: Path, row: Sequence[str]) -> int:
+def _read_pending(pending: Path) -> list[dict[str, Any]]:
+    return _load_pending(pending) or []
+
+
+def _waiting(pending: Path) -> Counter[str]:
+    if (counts := _WAITING.get(pending)) is None:
+        items = _load_pending(pending)
+        if items is None:  # 这次读不出: 不记, 下次再读
+            return Counter()
+        counts = _WAITING[pending] = Counter(item["directory"] for item in items)
+    return counts
+
+
+def _queue(pending: Path, directory: Path, *rows: Sequence[str]) -> int:
+    """追加排队, 返回这个目录现在排了几行."""
+    counts = _waiting(pending)
     pending.parent.mkdir(parents=True, exist_ok=True)
     with pending.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps({"directory": str(directory), "row": list(row)}, ensure_ascii=False) + "\n")
-    return sum(item["directory"] == str(directory) for item in _read_pending(pending))
+        for row in rows:
+            handle.write(json.dumps({"directory": str(directory), "row": list(row)}, ensure_ascii=False) + "\n")
+    counts[str(directory)] += len(rows)
+    return counts[str(directory)]
 
 
 def pending_has(data_dir: Path | None, directory: Path, *needles: str) -> bool:
@@ -123,14 +147,18 @@ def _append_locked(
     if not _writable(target, directory, safe_dirs):
         logger.warning("organize worklog outside safe dirs", path=str(target))
         return
-    queued = _read_pending(pending) if pending is not None else []
-    mine = [item["row"] for item in queued if item["directory"] == str(directory)]
+    queued: list[dict[str, Any]] = []
+    mine: list[list[str]] = []
     try:
+        if pending is not None and _waiting(pending)[str(directory)]:
+            _write_rows(target, [])  # (fork) 先看写不写得进, 写不进就不用读排队文件
+            queued = _read_pending(pending)
+            mine = [item["row"] for item in queued if item["directory"] == str(directory)]
         _write_rows(target, [*mine, *rows])
     except OSError as exc:
         if pending is None:
             raise
-        waiting = [_queue(pending, directory, row) for row in rows][-1]
+        waiting = _queue(pending, directory, *rows)
         logger.warning("organize worklog row queued", path=str(target), waiting=waiting, error=str(exc))
         return
     if mine and pending is not None:
@@ -138,6 +166,7 @@ def _append_locked(
         temp = pending.with_suffix(".tmp")
         temp.write_text("".join(json.dumps(i, ensure_ascii=False) + "\n" for i in rest), encoding="utf-8")
         temp.replace(pending)
+        _waiting(pending).pop(str(directory), None)
         logger.info("organize worklog queued rows written", path=str(target), rows=len(mine))
 
 

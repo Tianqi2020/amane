@@ -5,7 +5,7 @@
 
 - 带视频名 / 番号前缀的 (``{名}.nfo``、``{名}-poster.jpg``、``{名}-trailer.mp4``、``{名}-320-10.bif`` ...) 只属于这部片;
 - 无前缀的 (``poster.jpg``、``trailer.mp4``、``movie.nfo``、``extrafanart\\``、``.actors\\``) 只有目录里按番号归并后
-  仅这一部片时才算, 否则跳过并报告 (判定复用 ``legacy_assets.sole_title``);
+  仅这一部片时才算, 否则跳过并报告 (判定复用 ``legacy_assets.is_sole``);
 - 任何一部片当前成品的路径、视频、字幕、保留目录、工作文件、符号链接、修改时间晚于整理时刻的文件永远不动.
 
 执行经 ``library/trash.py`` 挪进源库的 ``.amane_trash`` (可还原, 测试模式可撤回); 旧 NFO 挪走前先在数据目录留底.
@@ -35,9 +35,10 @@ from .legacy_assets import (
     IMAGE_EXTENSIONS,
     SUBTITLE_EXTENSIONS,
     TRAILER_EXTENSIONS,
-    sole_title,
+    is_sole,
     subtitle_title_key,
     title_key,
+    title_keys_of,
     video_extension_set,
 )
 
@@ -99,7 +100,7 @@ class LegacySkipReason(StrEnum):
     OTHER_VERSION_PRESENT = "other_version_present"
     """同一部片的其他版本或分段还在源目录里: 它们还在用这些旧文件."""
     OTHER_VERSION_UNKNOWN = "other_version_unknown"
-    """(fork) 源目录或其中的视频读不出, 没法确认有没有别的版本: 这部片整个不清除."""
+    """(fork) 源目录、其中的视频或路径某一级读不出, 没法确认有没有别的版本: 这部片整个不清除."""
     LIBRARY_MISSING = "library_missing"
     # 文件级
     SUBTITLE_LEFT = "subtitle_left"
@@ -268,7 +269,7 @@ def _chain_problem(path: Path, root: Path) -> LegacySkipReason | None:
     """``path`` (库内的目录或文件) 的真实位置是否仍在库根里, 且从库根到它的每一级都不是链接.
 
     字面路径在库内、真实路径在库外只可能来自路径中的目录链接; 链接指回库内时字面路径与真实路径不同, 回收后
-    还原不到原处, 同样不碰.
+    还原不到原处, 同样不碰. (fork) 某一级读不出时返回 ``OTHER_VERSION_UNKNOWN``: 没查成不是「没有链接」.
     """
     if not path_is_under(path, root):
         return LegacySkipReason.OUTSIDE_LIBRARY
@@ -279,8 +280,9 @@ def _chain_problem(path: Path, root: Path) -> LegacySkipReason | None:
         current = current / part
         try:
             st = current.lstat()
-        except OSError:
-            return None
+        except OSError as exc:
+            logger.warning("legacy cleanup: path level unreadable", path=str(current), error=str(exc))
+            return LegacySkipReason.OTHER_VERSION_UNKNOWN
         if _is_link(current, st):
             return LegacySkipReason.LINK_IN_PATH
     return None
@@ -366,15 +368,6 @@ def plan_film(inputs: FilmInputs) -> FilmPlan:
     at_root = path_key(directory) == path_key(root)
     in_dest_dir = path_key(inputs.dest_video.parent) == path_key(directory)
     dest_stem = inputs.dest_video.stem.lower()
-    sole: bool | None = None
-
-    def bare_allowed() -> bool:
-        nonlocal sole
-        if sole is None:
-            sole = sole_title(
-                directory, inputs.source_video, inputs.video_extensions, inputs.known_titles, tuple(sub_exts)
-            )
-        return sole
 
     try:
         entries = _scan(directory)
@@ -382,6 +375,14 @@ def plan_film(inputs: FilmInputs) -> FilmPlan:
         plan.film_skip = LegacySkipReason.SOURCE_DIR_MISSING
         plan.film_skip_detail = str(exc)
         return plan
+    # (fork) 「只有本片」用同一次读出的目录项算: 再读一次读不出会变成空目录.
+    try:
+        keys = title_keys_of(entries, inputs.video_extensions, tuple(sub_exts))
+    except OSError as exc:
+        plan.film_skip = LegacySkipReason.OTHER_VERSION_UNKNOWN
+        plan.film_skip_detail = str(exc)
+        return plan
+    sole = is_sole(keys, inputs.source_video, inputs.known_titles)
     for entry in entries:
         path = Path(entry.path)
         name = entry.name
@@ -411,7 +412,7 @@ def plan_film(inputs: FilmInputs) -> FilmPlan:
                 continue
             if at_root:
                 plan.skips.append(SkippedItem(LegacySkipReason.LIBRARY_ROOT, path))
-            elif not bare_allowed():
+            elif not sole:
                 plan.skips.append(SkippedItem(LegacySkipReason.SHARED_DIR, path))
             else:
                 _walk_files(path, dir_kind, mtime_limit, plan.files, plan.skips)
@@ -432,7 +433,7 @@ def plan_film(inputs: FilmInputs) -> FilmPlan:
             continue
         if not prefixed and at_root:
             plan.skips.append(SkippedItem(LegacySkipReason.LIBRARY_ROOT, path))
-        elif not prefixed and not bare_allowed():
+        elif not prefixed and not sole:
             plan.skips.append(SkippedItem(LegacySkipReason.SHARED_DIR, path))
         elif st.st_mtime > mtime_limit:
             plan.skips.append(SkippedItem(LegacySkipReason.NEWER, path))
@@ -520,7 +521,10 @@ def _unchanged(item: LegacyFile, library_root: Path) -> str | None:
     path = item.path
     if not path_is_under(path, library_root):
         return "不在库内"
-    if _chain_problem(path.parent, library_root) is not None:
+    chain = _chain_problem(path.parent, library_root)
+    if chain is LegacySkipReason.OTHER_VERSION_UNKNOWN:  # (fork)
+        return "上级目录读不出"
+    if chain is not None:
         return "路径经过目录链接或已在库外"
     if any(part in RESERVED_DIRNAMES for part in path.relative_to(library_root).parts):
         return "位于保留目录"

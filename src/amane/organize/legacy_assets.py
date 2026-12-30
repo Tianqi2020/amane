@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -199,26 +200,43 @@ def title_keys(
     """目录里出现过的片 (按番号归并后的名字): 现有视频, 以及旧刮削留下的痕迹 -- ``X.nfo``、带前缀的
     ``X-poster`` / ``-thumb`` / ``-fanart`` / ``-trailer``、字幕 ``X.srt`` / ``X.zh.srt``. 视频被移走后
     痕迹还在, 所以后一部片不会因为目录里只剩自己而认领共用文件. 读不了目录时返回空集合."""
+    try:
+        with os.scandir(directory) as entries:
+            return title_keys_of(entries, video_extensions, subtitle_extensions)
+    except OSError:
+        return frozenset()
+
+
+def title_keys_of(
+    entries: Iterable[os.DirEntry[str]],
+    video_extensions: Iterable[str] = (),
+    subtitle_extensions: Iterable[str] = (),
+) -> frozenset[str]:
+    """(fork) ``title_keys`` 的判定部分, 吃已经读出的目录项; 某一项读不出抛 ``OSError`` (不当作它不存在)."""
     exts = video_extension_set(video_extensions)
     sub_exts = {_dotted(e) for e in subtitle_extensions} | set(SUBTITLE_EXTENSIONS)
     keys: set[str] = set()
-    try:
-        for entry in directory.iterdir():
-            if not entry.is_file():
-                continue
-            stem, suffix = entry.stem, entry.suffix.lower()
-            sidecar = _SIDECAR_SUFFIX_RE.match(stem)
-            if sidecar is not None:
-                keys.add(_title_key(sidecar.group(1)))
-            elif suffix in sub_exts:
-                keys.add(_title_key(_subtitle_title_stem(stem)))
-            elif suffix == ".nfo" and stem.lower() in _GENERIC_NFO_STEMS:
-                continue
-            elif (suffix == ".nfo" or suffix in exts) and stem.lower() != "trailer":  # 无前缀 trailer.mp4 不是另一部片
-                keys.add(_title_key(stem))
-    except OSError:
-        return frozenset()
+    for entry in entries:
+        if not entry.is_file():
+            continue
+        name = Path(entry.name)
+        stem, suffix = name.stem, name.suffix.lower()
+        sidecar = _SIDECAR_SUFFIX_RE.match(stem)
+        if sidecar is not None:
+            keys.add(_title_key(sidecar.group(1)))
+        elif suffix in sub_exts:
+            keys.add(_title_key(_subtitle_title_stem(stem)))
+        elif suffix == ".nfo" and stem.lower() in _GENERIC_NFO_STEMS:
+            continue
+        elif (suffix == ".nfo" or suffix in exts) and stem.lower() != "trailer":  # 无前缀 trailer.mp4 不是另一部片
+            keys.add(_title_key(stem))
     return frozenset(keys)
+
+
+def is_sole(keys: frozenset[str], video: Path, known: frozenset[str] = frozenset()) -> bool:
+    """(fork) 目录里的片 (``keys`` 加上任务开始时的快照 ``known``) 是否只有 ``video`` 这一部."""
+    own = {_title_key(video.stem)}
+    return keys | known | own == own
 
 
 def sole_title(
@@ -229,16 +247,16 @@ def sole_title(
     subtitle_extensions: Iterable[str] = (),
 ) -> bool:
     """目录里的片 (现有视频 + 旧刮削痕迹 + 任务开始时的快照 ``known``) 按番号归并后只有 ``video`` 这一部.
-    读不了目录时按「不止一部」处理 (不认领共用文件)."""
+    读不了目录时按「不止一部」处理 (不认领共用文件), 并记下原因."""
     if not directory.is_dir():
         return False
     try:
-        next(directory.iterdir(), None)
-    except OSError:
+        with os.scandir(directory) as entries:  # (fork) 只读一次: 两次读之间盘断开不能变成「只有本片」
+            keys = title_keys_of(entries, video_extensions, subtitle_extensions)
+    except OSError as exc:
+        task_issues.warn("认领共用的旧文件 (目录读不出, 这次没认领)", directory.name, exc)
         return False
-    return (title_keys(directory, video_extensions, subtitle_extensions) | known | {_title_key(video.stem)}) == {
-        _title_key(video.stem)
-    }
+    return is_sole(keys, video, known)
 
 
 def _names_title(path: Path, video: Path, metadata: Metadata) -> bool:
@@ -295,7 +313,10 @@ def find_legacy_assets(
                 source_library, metadata, video, safe_dirs=None, actor_genders=actor_genders
             )
         except Exception as exc:  # 模板渲染失败只丢掉模板这一路, 常见命名照常找
-            logger.warning("source library templates unusable for legacy assets", error=str(exc))
+            logger.warning(
+                "source library templates unusable for legacy assets", number=metadata.number, error=str(exc)
+            )
+            task_issues.warn("找旧图 (源库模板用不了, 只按常见文件名找)", metadata.number or video.name, exc)  # (fork)
 
     # 字幕扩展名: 调用方给的 (整理任务取库设置) 或源库的设置, 再并上内置清单.
     if subtitle_extensions is None:

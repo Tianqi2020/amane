@@ -732,3 +732,34 @@ def test_unreadable_source_blocks_the_whole_film(tmp_path: Path, monkeypatch: py
     again = plan_film(_inputs(root, d, stem="AARM-165-C"))
     assert again.film_skip is LegacySkipReason.OTHER_VERSION_UNKNOWN
     assert again.files == []
+
+
+def test_plan_skips_the_film_when_an_entry_cannot_be_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork, Q421) 目录项读不出时不当作「只有本片」."""
+    root = tmp_path / "lib"
+    d = _legacy_folder(root)
+
+    def broken(*_args: object) -> object:
+        raise PermissionError("offline")
+
+    monkeypatch.setattr("amane.organize.legacy_cleanup.title_keys_of", broken)
+    plan = plan_film(_inputs(root, d))
+    assert plan.film_skip is LegacySkipReason.OTHER_VERSION_UNKNOWN
+    assert plan.files == []
+
+
+def test_plan_skips_the_film_when_a_parent_cannot_be_checked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork, Q421) 上级某一级 lstat 失败: 没查成不是「没有链接」."""
+    root = tmp_path / "lib"
+    d = _legacy_folder(root)
+    real = Path.lstat
+
+    def lstat(self: Path) -> os.stat_result:
+        if self == root / "src":
+            raise PermissionError("offline")
+        return real(self)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    plan = plan_film(_inputs(root, d))
+    assert plan.film_skip is LegacySkipReason.OTHER_VERSION_UNKNOWN
+    assert plan.files == []

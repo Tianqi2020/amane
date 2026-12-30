@@ -80,6 +80,7 @@ from ..organize import (
     PlaceOutcome,
     ResolvedPaths,
     SubtitleConflict,
+    SubtitleFailure,
     TargetState,
     discover_subtitles,
     execute_organize,
@@ -299,6 +300,28 @@ def _worklog_has(root: Path, *needles: str) -> bool:
     return any(all(n in line for n in needles) for line in text.splitlines())
 
 
+def _report_subtitles(
+    number: str | None,
+    sources: Sequence[Path],
+    conflicts: Sequence[SubtitleConflict],
+    failed: Sequence[SubtitleFailure],
+) -> None:
+    """(fork) 没搬成的字幕记进任务结果的「完成但有问题」与告警栏; 这次搬成的把先前的告警撤掉."""
+    for item in failed:
+        task_issues.warn("字幕没搬成 (视频已整理)", f"{number or ''} {item.source.name}".strip(), item.error)
+        failures.item(
+            "organize_subtitle",
+            item.source,
+            "整理时 {n} 个字幕没搬成",
+            f"{item.source.name}: {item.error} ({item.source.parent})",
+            hint="视频已整理, 字幕还在原处; 排除原因后手动挪到视频旁",
+        )
+    unplaced = {item.source for item in (*conflicts, *failed)}
+    for source in sources:
+        if source not in unplaced:
+            failures.item_ok("organize_subtitle", source)
+
+
 async def _note_intent_problem(
     intent: OrganizeIntent,
     safe_dirs: Sequence[Path] | None,
@@ -389,6 +412,7 @@ async def _carry_over_subtitles(
             if path_key(shifted.video.parent) == path_key(Path(media.path).parent):
                 paths = shifted
         mode = MoveMode(intent.move_mode) if intent.move_mode else MoveMode.MOVE
+        failed: list[SubtitleFailure] = []  # (fork)
         conflicts = await place_subtitles(
             sources,
             video_source=source,
@@ -401,6 +425,7 @@ async def _carry_over_subtitles(
             link_dir=paths.link.parent if paths.link is not None else None,
             link_name=paths.link.stem if paths.link is not None else None,
             actor_genders=actor_genders,
+            failed=failed,
         )
     except Exception as exc:
         logger.warning("organize intent: carrying over subtitles failed", media_file_id=media.id, error=str(exc))
@@ -414,6 +439,19 @@ async def _carry_over_subtitles(
             data_dir=data_dir,
         )
         return
+    # (fork) 上次已经搬过去、源还在 (复制 / 链接方式) 的不算出错.
+    failed = [item for item in failed if not await _subtitle_already_placed(item.source, item.target, mode)]
+    _report_subtitles(media.number, sources, conflicts, failed)
+    for item in failed:
+        await _note_intent_problem(
+            intent,
+            safe_dirs,
+            media.number,
+            f"字幕没搬成: {item.source} -> {item.target}: {item.error}",
+            source_library=source_library,
+            always=True,
+            data_dir=data_dir,
+        )
     for conflict in conflicts:
         if await _subtitle_already_placed(conflict.source, conflict.target, mode):
             continue
@@ -782,11 +820,16 @@ async def reconcile_organize_intents(
     )
 
 
-def _organized_note(dest_name: str, legacy_resources: Sequence[str]) -> str:
-    """工作记录「说明」列: 去向库, 以及线上没有可用资源时改用了源目录旧资源."""
+def _organized_note(
+    dest_name: str, legacy_resources: Sequence[str], subtitle_failures: Sequence[SubtitleFailure] = ()
+) -> str:
+    """工作记录「说明」列: 去向库, 线上没有可用资源时改用了源目录旧资源, (fork) 没搬成的字幕."""
     notes = [f"到 {dest_name}"] if dest_name else []
     if legacy_resources:
         notes.append("线上无可用资源, 用了源目录旧资源: " + "、".join(legacy_resources))
+    if subtitle_failures:  # (fork)
+        names = "、".join(item.source.name for item in subtitle_failures)
+        notes.append(f"部分完成: 字幕没搬成 {len(subtitle_failures)} 个 ({names})")
     return "; ".join(notes)
 
 
@@ -798,6 +841,7 @@ class FileOperationsResult:
     conflict_target: Path | None = None
     """CONFLICT 时被占用的目标路径."""
     subtitle_conflicts: list[SubtitleConflict] = field(default_factory=list)
+    subtitle_failures: list[SubtitleFailure] = field(default_factory=list)  # (fork) 落盘出错的字幕
     error: str | None = None
     legacy_resources: list[str] = field(default_factory=list)
     """线上没有可用资源、改用源目录旧文件的资源类别 (thumb / poster / fanart / trailer / extrafanart)."""
@@ -1168,6 +1212,7 @@ async def execute_file_operations(
         return FileOperationsResult(outcome=PlaceOutcome.CONFLICT, conflict_target=org_result.dest)
 
     subtitle_conflicts: list[SubtitleConflict] = []
+    subtitle_failures: list[SubtitleFailure] = []  # (fork)
     nfo_extra_backup = False
     nfo_error: str | None = None  # (fork) NFO 没写成: 这个文件记失败, 视频 / 字幕照常处理
     try:
@@ -1228,7 +1273,9 @@ async def execute_file_operations(
                 link_dir=paths.link.parent if paths.link is not None else None,
                 link_name=paths.link.stem if paths.link is not None else None,
                 actor_genders=actor_genders,
+                failed=subtitle_failures,
             )
+            _report_subtitles(metadata.number, subtitles, subtitle_conflicts, subtitle_failures)  # (fork)
 
         # (fork) 整理时带走 Emby 缩略图轨: 跟着视频的新名走; 没带走的留在源目录, 由 Emby 重新生成.
         if org_result.outcome is PlaceOutcome.PLACED and org_result.dest and bif_sources:
@@ -1256,6 +1303,7 @@ async def execute_file_operations(
             outcome=PlaceOutcome.PLACED,
             dest=org_result.dest,
             subtitle_conflicts=subtitle_conflicts,
+            subtitle_failures=subtitle_failures,
             legacy_resources=legacy_used,
             nfo_extra_backup=nfo_extra_backup,
         )
@@ -2855,7 +2903,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                             number=_metadata.number,
                             source=_path,
                             dest=result.dest,
-                            note=_organized_note(_dest_name, result.legacy_resources)
+                            note=_organized_note(_dest_name, result.legacy_resources, result.subtitle_failures)
                             if placed
                             else (result.error or ""),
                         )
@@ -2925,6 +2973,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                             organized_note = _organized_note(
                                 dest_library.name if dest_library is not None else "",
                                 fop_result.legacy_resources,
+                                fop_result.subtitle_failures,
                             )
                             if file_hot.legacy_cleanup.enabled and file_hot.legacy_cleanup.after_organize:
                                 try:

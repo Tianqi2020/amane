@@ -1141,6 +1141,10 @@ class _FieldClipCase(NamedTuple):
 
 
 FIELD_CLIP_CASES: tuple[_FieldClipCase, ...] = (
+    # (fork) 系列 / 片商 / 厂牌同样按字节截
+    _FieldClipCase("series-clips", "{series}", {"series": _JP_90}, _CLIPPED_JP),
+    _FieldClipCase("studio-clips", "{studio}", {"studio": _JP_90}, _CLIPPED_JP),
+    _FieldClipCase("publisher-clips", "{publisher}", {"publisher": _JP_90}, _CLIPPED_JP),
     _FieldClipCase(
         "title-cjk-over-clips",
         "{title}",

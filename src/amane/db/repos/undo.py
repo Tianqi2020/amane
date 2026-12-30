@@ -27,7 +27,7 @@ from ...undo import (
     undo_dir,
 )
 from ...undo.legacy import import_orphan_archives
-from ...undo.restore import YIELD_SECONDS
+from ...undo.restore import YIELD_SECONDS, return_files
 from ...undo.rows import select_rows
 from ...undo.store import ArchiveBroken
 from ...undo.translations import KIND, backup_translations
@@ -113,6 +113,8 @@ def _damaged(directory: Path, row: UndoRecord, decode: bool) -> bool:
 
 
 class UndoRepoMixin(RepositoryMixinBase):
+    _undo_files: asyncio.Lock | None = None  # (fork) 放回撤销记录时搬文件用, 第一次用时建
+
     async def list_undo_records(
         self,
         *,
@@ -172,10 +174,16 @@ class UndoRepoMixin(RepositoryMixinBase):
             return None
         if record.kind == MERGE_KIND:
             return await self._restore_merge(record)
-        # 程序内的写锁全程持着 (别的写入排队等); 大批量时分批提交, 别的进程也写得进库
-        async with self._write_session() as session:
-            await acquire_write_lock(session)
-            result = await restore(session, record_id, chunked=True, keep_marked=keep_marked)
+        # (fork) 同时只放回一条: 搬文件在写锁外, 两次点击不能交错着搬
+        if self._undo_files is None:
+            self._undo_files = asyncio.Lock()
+        async with self._undo_files:
+            # (fork) 文件先搬回来: 网络盘没响应时不占写锁
+            files = await return_files(self._session, self._write_session, record_id)
+            # 程序内的写锁全程持着 (别的写入排队等); 大批量时分批提交, 别的进程也写得进库
+            async with self._write_session() as session:
+                await acquire_write_lock(session)
+                result = await restore(session, record_id, chunked=True, keep_marked=keep_marked, files=files)
         if result is not None:
             for table, row, _ in result.inserted:
                 if table == "metadata":

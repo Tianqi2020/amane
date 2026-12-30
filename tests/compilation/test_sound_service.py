@@ -11,6 +11,8 @@ import numpy as np
 import pytest
 import pytest_asyncio
 
+from amane import failures
+from amane.app.alerts import AlertBoard
 from amane.compilation.avbase import AvbaseWork, WorkRef
 from amane.compilation.kinds import LinkLevel, SoundPhase, SoundScope
 from amane.compilation.numbers import number_key
@@ -26,6 +28,7 @@ from amane.db.transcode_models import TranscodeJob, TranscodeOrigin, TranscodeSt
 from amane.dependencies.programs import ProgramError
 from amane.handlers.compilation_sync import CompilationSyncHandler, CompilationSyncPayload
 from amane.transcode.process import ToolFailed
+from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
 from .voices import print_of, voice
 
@@ -339,3 +342,30 @@ async def test_runs_in_the_background_and_stops_cleanly(desk: Desk) -> None:
     finally:
         await asyncio.wait_for(service.aclose(), 10)
     assert taken == ["BEST-100"]
+
+
+async def test_a_step_that_keeps_failing_reaches_the_alert_board(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork, Q422) 比对连着出错进告警栏, 做成一轮自动撤掉."""
+    board = AlertBoard()
+    failures.bind(board)
+    broken = [True]
+
+    async def step() -> bool:
+        if broken[0]:
+            raise OSError("sound db locked")
+        return False
+
+    monkeypatch.setattr(desk.service, "step", step)
+    desk.service.start()
+    try:
+        async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
+            while not board.items():
+                await asyncio.sleep(0.01)
+        assert [a.key for a in board.items()] == ["background_failure:compilation_sound"]
+        broken[0] = False
+        async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
+            while board.items():
+                await asyncio.sleep(0.01)
+    finally:
+        await desk.service.aclose()
+        failures.bind(None)

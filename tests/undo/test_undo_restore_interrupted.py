@@ -1,5 +1,6 @@
 """(fork) 撤销与恢复中途被打断、重刮之后再撤销."""
 
+import asyncio
 import contextlib
 import importlib
 import json
@@ -512,3 +513,33 @@ async def test_restore_looks_at_files_off_the_event_loop(
 
     assert not result.missing
     assert not on_loop
+
+
+@pytest.mark.parametrize("probe", ["_probe_moves", "move_back", "why_absent"])
+async def test_a_hung_drive_does_not_block_other_writes(
+    repo: Repository, tmp_path, monkeypatch: pytest.MonkeyPatch, probe: str
+) -> None:
+    """(fork, Q421) 恢复时看 / 搬文件卡住 (网络盘没响应), 别的写入照常进行."""
+    *_, video, record = await _deleted_file(repo, tmp_path, recorded=4)
+    loop = asyncio.get_running_loop()
+    hung, release = asyncio.Event(), threading.Event()
+    real = getattr(R, probe)
+
+    def slow(*args: Any) -> Any:
+        loop.call_soon_threadsafe(hung.set)
+        release.wait(30)
+        return real(*args)
+
+    monkeypatch.setattr(R, probe, slow)
+    restoring = asyncio.create_task(_restore(repo, record))
+    try:
+        await asyncio.wait_for(hung.wait(), 10)
+        await asyncio.wait_for(repo.upsert_metadata("TST-002"), 10)
+        assert not restoring.done()
+    finally:
+        release.set()
+    result = await restoring
+
+    assert not result.missing
+    assert video.is_file()
+    assert await _sql(repo, "select count(*) from media_files") == [(1,)]
