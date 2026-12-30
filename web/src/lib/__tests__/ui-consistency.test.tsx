@@ -50,7 +50,7 @@ describe("界面一致", () => {
   it("补译简介的确认不是危险操作", async () => {
     await i18n.changeLanguage("zh-CN");
     serve(() => ({ numbers: ["ABC-001"], submitted: 0 }));
-    await show(<RetranslatePlotButton ids={[1]} />);
+    await show(<RetranslatePlotButton resolveIds={() => [1]} label="补译" />);
     await act(async () => screen.getByRole("button").click());
     await waitFor(() =>
       expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ danger: false })),
