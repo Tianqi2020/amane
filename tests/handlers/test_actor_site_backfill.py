@@ -401,6 +401,7 @@ async def test_idle_backfill_asks_the_on_demand_sites_once_at_lowest_priority(re
 async def test_idle_backfill_requests_count_against_the_daily_share(repo: Repository) -> None:
     """发起人填了每天份额时, 空闲补抓的任务带上它: javdb 的请求计进补问份额并受它限制."""
     actor = await _actor(repo, "甲", {"minnano": {"name": "甲"}})
+    backfill_run.configure(None)  # 进程级存盘路径: 别的用例起过应用会留着它已删掉的数据目录
     backfill_run.start(40)
     try:
         assert await queue_actor_idle_backfill(repo, _idle_hot()) == 1
