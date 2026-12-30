@@ -12,6 +12,7 @@ import re
 from typing import Any
 
 from amane.enums import ActorGender, SiteName
+from amane.net.errors import FailureReason, SourceError  # (fork)
 from amane.plugins.models import SourceCapability
 
 from ...base import CrawlerProfile
@@ -94,8 +95,6 @@ class ThePornDBActorCrawler(ActorCrawler):
 
         headers = {"Authorization": f"Bearer {token}"}
         payload = await self._gql(_SEARCH_QUERY, {"term": name}, headers)
-        if payload is None:
-            return None
         results = payload.get("searchPerformer") or []
         if not isinstance(results, list):
             return None
@@ -130,18 +129,21 @@ class ThePornDBActorCrawler(ActorCrawler):
             if not merge_id:
                 return None
             payload = await self._gql(_FIND_QUERY, {"id": merge_id}, headers)
-            found = payload.get("findPerformer") if payload is not None else None
+            found = payload.get("findPerformer")
             current = found if isinstance(found, dict) else None
         return None
 
-    async def _gql(self, query: str, variables: dict[str, Any], headers: dict[str, str]) -> dict[str, Any] | None:
+    async def _gql(self, query: str, variables: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
         data = await self.client.post_json(
             self.base_url, json={"query": query, "variables": variables}, headers=headers
         )
-        if not isinstance(data, dict):
-            return None
-        payload = data.get("data")
-        return payload if isinstance(payload, dict) else None
+        # (fork, Q374) GraphQL errors / 没有 data 是失败, 不是「站内没有」
+        payload = data.get("data") if isinstance(data, dict) else None
+        errors = data.get("errors") if isinstance(data, dict) else None
+        if errors or not isinstance(payload, dict):
+            self.logger.warning("graphql errors", errors=len(errors) if isinstance(errors, list) else 0)
+            raise SourceError(FailureReason.API_ERROR, detail="graphql errors")
+        return payload
 
 
 def pick_performer(results: list[Any], name: str) -> dict[str, Any] | None:

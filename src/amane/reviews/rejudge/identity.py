@@ -42,6 +42,7 @@ from ...db.models import (
     IdentityReview,
     IdentityReviewKind,
     IdentityReviewStatus,
+    Metadata,
 )
 from ...db.repo_types import _utcnow
 from ...db.repos.identity_reviews import IdentityReviewsRepoMixin, _recheck_passed, mgs_probe_fresh
@@ -111,7 +112,7 @@ class IdentityRejudger(RowRejudger):
             meta = await self._repo.get_metadata(row.metadata_id)
             number = meta.number if meta is not None else str(row.metadata_id)
             if row.kind is IdentityReviewKind.DURATION:
-                outcome, reason, detail = await self._judge_duration(row)
+                outcome, reason, detail = await self._judge_duration(row, meta)
             else:
                 outcome, reason, detail = await self._judge_nfo(row)
             out.append(
@@ -129,7 +130,9 @@ class IdentityRejudger(RowRejudger):
 
     # --- 片长 ---
 
-    async def _judge_duration(self, row: IdentityReview) -> tuple[RejudgeOutcome, str, dict[str, Any]]:
+    async def _judge_duration(
+        self, row: IdentityReview, source: Metadata | None
+    ) -> tuple[RejudgeOutcome, str, dict[str, Any]]:
         media = await self._repo.get_media_file(row.media_file_id)
         if media is None or media.metadata_id is None:
             return RejudgeOutcome.WITHDRAW, "文件已不存在或不再挂影片, 这条片长待审已无对象", {}
@@ -153,8 +156,7 @@ class IdentityRejudger(RowRejudger):
         )
         if mismatch is None:
             return RejudgeOutcome.WITHDRAW, f"按现行容差, 文件总时长与标称片长 {facts.runtime} 分钟相符", {}
-        site_map = await self._site_runtime_map(row.metadata_id)
-        source = await self._repo.get_metadata(row.metadata_id)  # (fork)
+        site_map = IdentityReviewsRepoMixin._site_runtime_map(source.raw) if source is not None else {}
         hits, context = IdentityReviewsRepoMixin._mgs_edition_hits(
             site_map,
             source.raw if source is not None else {},
@@ -175,10 +177,9 @@ class IdentityRejudger(RowRejudger):
                 f"文件总时长与{matched}: MGS 配信版 (可能含特典), 不算片长不符",
                 {"context": context, "matched_site": site},
             )
-        meta = await self._repo.get_metadata(row.metadata_id)
         if (
-            meta is not None
-            and mgs_detail_url(meta.number) is not None
+            source is not None
+            and mgs_detail_url(source.number) is not None
             and not mgs_runtime_sites_present(site_map)
             and not mgs_probe_fresh(row.differences)
         ):
@@ -194,7 +195,7 @@ class IdentityRejudger(RowRejudger):
         if row.reason == mismatch.reason and plain == expected and noted:
             return RejudgeOutcome.KEEP, mismatch.reason, {}
         gap = explain_duration_gap(
-            await self._site_runtimes(row.metadata_id),
+            list(site_map.values()),
             mismatch.total_seconds,
             percent=cfg.duration_tolerance_percent,
             minutes=cfg.duration_tolerance_minutes,
@@ -212,13 +213,6 @@ class IdentityRejudger(RowRejudger):
                 ],
             },
         )
-
-    async def _site_runtime_map(self, metadata_id: int) -> dict[str, int | None]:
-        meta = await self._repo.get_metadata(metadata_id)
-        return IdentityReviewsRepoMixin._site_runtime_map(meta.raw) if meta is not None else {}
-
-    async def _site_runtimes(self, metadata_id: int) -> list[int | None]:
-        return list((await self._site_runtime_map(metadata_id)).values())
 
     # --- 旧 NFO / 站级 ---
 
@@ -256,6 +250,7 @@ class IdentityRejudger(RowRejudger):
         raw = vote_sources(meta.raw)  # 保留带 _identity 的快照: 被点名的站恰好带着这个标记
         items: list[tuple[str, MediaMetadata]] = []
         seen: set[str] = set()
+        unreadable: set[str] = set()  # (fork)
         for key, snapshot in raw.items():
             site = key.split(":", 1)[0]
             if (
@@ -270,8 +265,16 @@ class IdentityRejudger(RowRejudger):
                     (site, MediaMetadata.model_validate({k: v for k, v in snapshot.items() if not k.startswith("_")}))
                 )
             except ValueError:
+                logger.warning("identity rejudge: snapshot unreadable", metadata_id=meta.id, site=key, exc_info=True)
+                unreadable.add(site)
                 continue
             seen.add(site)
+        if broken := [site for site in doubted if site not in seen and site in unreadable]:
+            return (
+                RejudgeOutcome.NEEDS_RESCRAPE,
+                f"{'、'.join(broken)} 的快照读不出来 (解析失败), 要重刮拿到新的才能重判",
+                {"unreadable_snapshots": broken},
+            )
         missing = [site for site in doubted if site not in seen]
         if missing:
             return (

@@ -14,8 +14,11 @@ from amane.config import HotSettings
 from amane.db.models import ActorFieldReviewKind, ActorFieldReviewStatus, TaskType
 from amane.db.repos.actor_field_reviews import ActorFieldReviewDraft, ActorIdentityDraft
 from amane.enums import ActorField
+from amane.reviews.rejudge import service
 from amane.reviews.rejudge.actor_field import ActorFieldRejudger, vote_for_candidates
-from amane.reviews.rejudge.protocol import RejudgeKind, RejudgeOutcome
+from amane.reviews.rejudge.frozen import run_frozen
+from amane.reviews.rejudge.protocol import RejudgeContext, RejudgeKind, RejudgeOutcome, RejudgeScope
+from amane.reviews.rejudge.registry import build_rejudger
 
 from .helpers import assert_no_forbidden_tasks, outcome_of, preview, run
 
@@ -253,6 +256,23 @@ async def test_unverified_site_with_new_overlap_needs_rescrape(repo: Repository)
     assert after["source:javdb"].status is ActorFieldReviewStatus.PENDING
     (task,) = await repo.list_tasks(task_types=[TaskType.ACTOR_SCRAPE], limit=10)
     assert task.payload["offline"] is True and task.payload["actor_id"] == actor_id
+
+
+async def test_frozen_run_queues_offline_actor_recompute(repo: Repository) -> None:
+    """冻结范围执行 (默认设置) 同样给「有证据了」的演员排离线重算."""
+    actor_id = await _actor(repo, "丁冻", raw={"javdb": {"name": "别人", "film_numbers": ["RJ-丁冻"]}})
+    await repo.replace_actor_field_reviews(
+        actor_id, [ActorFieldReviewDraft("source:javdb", ActorFieldReviewKind.UNVERIFIED, {}, None, "未核实")]
+    )
+    hot = HotSettings()
+    rejudger = build_rejudger(RejudgeKind.ACTOR_FIELD, repo, hot)
+    assert rejudger is not None
+    p = await service.preview(rejudger, RejudgeScope())
+    assert _nz(p.counts) == {"needs_rescrape": 1}
+    await run_frozen(rejudger, RejudgeContext(repo=repo, hot=hot, task_id=None), p.frozen_rows)
+    (task,) = await repo.list_tasks(task_types=[TaskType.ACTOR_SCRAPE], limit=10)
+    assert task.payload["offline"] is True and task.payload["actor_id"] == actor_id
+    await assert_no_forbidden_tasks(repo)
 
 
 async def _birthday_row(

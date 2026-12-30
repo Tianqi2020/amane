@@ -23,7 +23,7 @@ from ..concurrency.priority import task_priority
 from ..config.proxy_exits import NODE_SITE_SOURCES, NodeSite
 from ..crawlers.queue_clock import queue_wait
 from .limiter_book import LIMITER_BOOK_KEY, LimiterBook
-from .original_route import note_node_use, original_only, original_route
+from .original_route import note_exit_use, note_node_use, original_only, original_route
 from .proxy_pool import (
     ALL_COOLING_WAIT_MAX,
     BLOCK_LADDER,
@@ -318,6 +318,7 @@ class NodeExitRouter(ExitRouter):
         own = replace(plan, scope="exit", sticky=False) if spec.node is not None else found.base
         lease = NodeLease(self, own, spec, host, pinned=pinned, node_host=found, line=self._line)
         note_node_use(lease if spec.node is not None else None)
+        note_exit_use(lease)  # (fork, Q374)
         return lease
 
     def pause_site(self, host: str, retry_after: float | None, *, exit_name: str, reason: str) -> None:
