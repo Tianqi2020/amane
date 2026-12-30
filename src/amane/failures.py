@@ -114,6 +114,12 @@ def ok(key: str) -> None:
         _board.clear(f"{CODE_BACKGROUND_FAILURE}:{key}")
 
 
+def notice(code: str, **params: str) -> None:
+    """文案在界面按 ``code`` 本地化的一次性提示; 键沿用本模块前缀, 「知道了」照样撤得掉."""
+    if _board is not None:
+        _board.raise_alert(f"{CODE_BACKGROUND_FAILURE}:{code}", code, "warning", **params)
+
+
 def item(group: str, ident: object, title: str, detail: str, *, hint: str) -> None:
     """同一类、每个对象一件的事合成一条: ``title`` 里的 ``{n}`` 是件数, 明细点开看."""
     entries = _items.setdefault(group, {})

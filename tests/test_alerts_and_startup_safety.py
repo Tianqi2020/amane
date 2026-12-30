@@ -10,6 +10,7 @@ import pytest
 
 from amane import failures
 from amane.app.alerts import AlertBoard
+from amane.config.manager import HotSettings
 from amane.db.models import TaskStatus, TaskType
 from amane.media import image_upkeep
 from amane.scheduler.revive import revive_transient_failed
@@ -36,7 +37,7 @@ async def test_startup_does_not_requeue_organize(repo: Repository, board: AlertB
         assert task.id is not None
         await repo.fail_task(task.id, "database is locked")
 
-    assert await revive_transient_failed(repo, (TaskType.ORGANIZE, TaskType.REFRESH)) == 1
+    assert await revive_transient_failed(repo, (TaskType.ORGANIZE, TaskType.REFRESH), HotSettings()) == 1
 
     status = {t.type: t.status for t in await repo.list_tasks()}
     assert status == {TaskType.ORGANIZE: TaskStatus.FAILED, TaskType.REFRESH: TaskStatus.QUEUED}
@@ -50,9 +51,60 @@ async def test_startup_does_not_requeue_an_old_cloud115_apply(repo: Repository, 
     assert task.id is not None
     await repo.fail_task(task.id, "database is locked")
 
-    assert await revive_transient_failed(repo, (TaskType.CLOUD115_APPLY,)) == 0
+    assert await revive_transient_failed(repo, (TaskType.CLOUD115_APPLY,), HotSettings()) == 0
 
     assert [t.status for t in await repo.list_tasks()] == [TaskStatus.FAILED]
+
+
+@pytest.mark.parametrize(
+    ("task_type", "payload"),
+    [
+        (TaskType.TRANSCODE_REPLACE, {}),
+        (TaskType.NFO_FIELD_SYNC, {}),
+        (TaskType.NFO_TAG_REPAIR, {}),
+        (TaskType.DISCARD_MOVIE_NFO, {}),
+        (TaskType.DISCARD_DATA_PACK, {}),
+        (TaskType.FACET_DEDUP, {"sync_nfo": True}),
+        (TaskType.ACTOR_SCRAPE, {"actor_id": 1, "sync_nfo": True}),
+        (TaskType.ACTOR_DUP_MERGE, {"sync_nfo": True}),
+        (TaskType.REVIEW_REJUDGE, {"sync_nfo": True}),
+        (TaskType.REFRESH, {"library_id": 1}),
+    ],
+)
+@pytest.mark.asyncio
+async def test_startup_does_not_requeue_tasks_that_write_the_library(
+    repo: Repository, board: AlertBoard, task_type: TaskType, payload: dict[str, Any]
+) -> None:
+    hot = HotSettings()
+    hot.facet_dedup.sync_nfo = True
+    hot.file_marks.auto_update = True
+    task = await repo.create_task(task_type, payload)
+    assert task.id is not None
+    await repo.fail_task(task.id, "database is locked")
+
+    assert await revive_transient_failed(repo, (task_type,), hot) == 0
+
+    assert [t.status for t in await repo.list_tasks()] == [TaskStatus.FAILED]
+    [alert] = board.items()
+    assert (alert.code, alert.params) == ("revive_skipped_writes", {"value": "1"})
+    assert failures.dismiss(alert.key)
+    assert board.items() == []
+
+
+@pytest.mark.asyncio
+async def test_startup_requeues_tasks_that_only_write_the_database(repo: Repository, board: AlertBoard) -> None:
+    hot = HotSettings()
+    hot.facet_dedup.sync_nfo = True
+    hot.file_marks.auto_update = False
+    types = (TaskType.FACET_DEDUP, TaskType.ACTOR_SCRAPE, TaskType.REFRESH)
+    for task_type, payload in zip(types, ({}, {"actor_id": 1}, {"library_id": 1}), strict=True):
+        task = await repo.create_task(task_type, payload)
+        assert task.id is not None
+        await repo.fail_task(task.id, "database is locked")
+
+    assert await revive_transient_failed(repo, types, hot) == 3
+
+    assert board.items() == []
 
 
 def test_dismiss_clears_one_alert_and_its_count(board: AlertBoard) -> None:
