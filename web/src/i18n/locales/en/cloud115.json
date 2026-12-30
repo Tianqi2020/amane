@@ -559,6 +559,7 @@
       "no_folder": "The local folder is not set or not usable",
       "no_password": "No archive password is set",
       "pack_missing": "Pack not found",
+      "nothing_to_fetch": "Nothing to fetch",
       "pack_changed": "The pack differs from the record",
       "bad_archive": "Cannot be unpacked, or the content does not match",
       "wrong_password": "No password opens it",

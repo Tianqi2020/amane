@@ -352,6 +352,8 @@ class Cloud115JobProblem(StrEnum):
     """能交的链接都试过了, 115 都没下成."""
     NO_QUOTA = "no_quota"
     """这个月的云下载配额用完了."""
+    NOTHING_TO_FETCH = "nothing_to_fetch"
+    """撤销弃置要用的包都在本机, 没有要从 115 取回的."""
 
 
 class Cloud115Job(SQLModel, table=True):

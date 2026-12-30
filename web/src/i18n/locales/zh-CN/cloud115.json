@@ -521,6 +521,7 @@
       "no_folder": "本机文件夹没设置或不能用",
       "no_password": "没有设置压缩包的密码",
       "pack_missing": "找不到包",
+      "nothing_to_fetch": "没有要取回的包",
       "pack_changed": "包和登记的不一样",
       "bad_archive": "解不开或内容核对不上",
       "wrong_password": "密码打不开",
