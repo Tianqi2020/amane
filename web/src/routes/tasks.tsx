@@ -50,7 +50,7 @@ import {
   pauseTaskWorkerMutation,
   resumeTaskWorkerMutation,
 } from "@/client/@tanstack/react-query.gen";
-import { batchSubmitTasks } from "@/client/sdk.gen";
+import { batchSubmitTasks, batchTaskScope } from "@/client/sdk.gen";
 import type { TaskBatchAction, TaskStatus, TaskType } from "@/client/types.gen";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { ListToolbar } from "@/components/common/list-toolbar";
@@ -630,9 +630,18 @@ function TasksPage() {
     message: string,
     confirmLabel: string,
   ) {
+    // 点按钮时符合条件的任务: 之后新进的不在这一批里.
+    const listed = await batchTaskScope({ query: { action, ...body }, throwOnError: true }).catch(
+      (err: unknown) =>
+        void notifications.show({
+          message: extractErrorMessage(err, t("common:toast.operationFailed")),
+          color: "red",
+        }),
+    );
+    if (!listed?.data) return;
     const ok = await confirm({ title, message, confirmLabel });
     if (!ok) return;
-    batchMutation.mutate({ body: { action, ...body } });
+    batchMutation.mutate({ body: { action, ...body, seen_ids: listed.data.ids } });
   }
 
   function toggleStatus(status: TaskStatus) {

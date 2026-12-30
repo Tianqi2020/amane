@@ -35,6 +35,12 @@ async def _finished(repo: Repository, task_type: TaskType, group_id: int | None 
     return task.id
 
 
+async def _listed(client: AsyncClient, action: str, status: str) -> list[int]:
+    """(fork) 按筛选批量前先取当时的任务."""
+    got = await client.get("tasks/batch/scope", params={"action": action, "status": status})
+    return got.json()["ids"]
+
+
 async def test_group_clear_keeps_scrape_tasks_and_says_so(
     client: AsyncClient, repo: Repository, stop_worker: None
 ) -> None:
@@ -73,7 +79,12 @@ async def test_batch_delete_by_filter_keeps_scrape(client: AsyncClient, repo: Re
     scrape = await _finished(repo, TaskType.SCRAPE)
     other = await _finished(repo, TaskType.CLEANUP)
 
-    res = (await client.post("tasks/batch", json={"action": "delete", "status": ["done"]})).json()
+    res = (
+        await client.post(
+            "tasks/batch",
+            json={"action": "delete", "status": ["done"], "seen_ids": await _listed(client, "delete", "done")},
+        )
+    ).json()
 
     assert res["affected"] == 1
     assert res["skipped_retained"] == 1
@@ -117,7 +128,12 @@ async def test_batch_parent_kept_for_retained_child_is_not_reported_as_failed(
 ) -> None:
     """父任务因后续刮削任务被保留而留下时, 原因不能写成「后续有失败」."""
     parent, child = await _parent_with_done_scrape_child(repo)
-    res = (await client.post("tasks/batch", json={"action": "delete", "status": ["done"]})).json()
+    res = (
+        await client.post(
+            "tasks/batch",
+            json={"action": "delete", "status": ["done"], "seen_ids": await _listed(client, "delete", "done")},
+        )
+    ).json()
     assert res["affected"] == 0
     assert res["skipped_retained"] == 1
     assert res["skipped_failed_descendants"] == 0
@@ -134,7 +150,12 @@ async def test_batch_parent_with_failed_child_still_reported_as_failed(
     async with repo._write_session() as session:
         await session.exec(update(Task).where(col(Task.id) == child).values(status=TaskStatus.FAILED, error="boom"))
         await session.commit()
-    res = (await client.post("tasks/batch", json={"action": "delete", "status": ["done"]})).json()
+    res = (
+        await client.post(
+            "tasks/batch",
+            json={"action": "delete", "status": ["done"], "seen_ids": await _listed(client, "delete", "done")},
+        )
+    ).json()
     assert res["skipped_failed_descendants"] == 1
     assert res["skipped_other_descendants"] == 0
     assert await repo.get_task(parent) is not None
@@ -180,7 +201,12 @@ async def test_batch_delete_clears_scrape_and_backfill_after_backfill_done(
     backfill = await _backfill(repo, "done")
     later = await _finished(repo, TaskType.SCRAPE)  # 回填之后才完成的也清: 它已实时写进来源库
 
-    res = (await client.post("tasks/batch", json={"action": "delete", "status": ["done"]})).json()
+    res = (
+        await client.post(
+            "tasks/batch",
+            json={"action": "delete", "status": ["done"], "seen_ids": await _listed(client, "delete", "done")},
+        )
+    ).json()
 
     assert res["affected"] == 5
     assert res["skipped_retained"] == 0
@@ -316,7 +342,12 @@ async def test_only_scrapes_started_before_sources_went_live_are_kept(
         res = (await client.post("task-groups/clear", json={"group_ids": [gid]})).json()
         assert res["deleted_tasks"] == len(cleared)
     else:
-        res = (await client.post("tasks/batch", json={"action": "delete", "status": ["done"]})).json()
+        res = (
+            await client.post(
+                "tasks/batch",
+                json={"action": "delete", "status": ["done"], "seen_ids": await _listed(client, "delete", "done")},
+            )
+        ).json()
         assert res["affected"] == len(cleared)
     assert res["skipped_retained"] == len(kept)
     assert res["note"] == RETAINED_TASK_NOTE
@@ -332,7 +363,12 @@ async def test_backfill_done_clears_scrapes_from_before_sources_went_live(
     old = await _finished_at(repo, TaskType.SCRAPE, live_sources - timedelta(days=3))
     backfill = await _backfill(repo, "done")
 
-    res = (await client.post("tasks/batch", json={"action": "delete", "status": ["done"]})).json()
+    res = (
+        await client.post(
+            "tasks/batch",
+            json={"action": "delete", "status": ["done"], "seen_ids": await _listed(client, "delete", "done")},
+        )
+    ).json()
 
     assert res["affected"] == 2
     assert res["skipped_retained"] == 0
@@ -350,7 +386,12 @@ async def test_deleting_backfill_record_keeps_pre_live_scrapes_again(
     first = (await client.post("tasks/batch", json=body)).json()
     assert first["affected"] == 1
 
-    res = (await client.post("tasks/batch", json={"action": "delete", "status": ["done"]})).json()
+    res = (
+        await client.post(
+            "tasks/batch",
+            json={"action": "delete", "status": ["done"], "seen_ids": await _listed(client, "delete", "done")},
+        )
+    ).json()
 
     assert res["affected"] == 0
     assert res["skipped_retained"] == 1
@@ -365,7 +406,12 @@ async def test_batch_delete_note_mentions_queued_followups(
     await repo.claim_next_task()
     await repo.complete_task_with_followups(parent.id or 0, None, [("k", TaskType.CLEANUP, {}, 0)])
 
-    res = (await client.post("tasks/batch", json={"action": "delete", "status": ["done"]})).json()
+    res = (
+        await client.post(
+            "tasks/batch",
+            json={"action": "delete", "status": ["done"], "seen_ids": await _listed(client, "delete", "done")},
+        )
+    ).json()
 
     assert res["skipped_pending_descendants"] == 1
     assert "排队中" in res["note"] and "跟进任务" in res["note"]

@@ -11,7 +11,7 @@ import pytest
 from pydantic import BaseModel
 
 from amane.api.models.tasks import TaskResultPayload
-from amane.db.models import TaskType
+from amane.db.models import TaskStatus, TaskType
 from amane.enums import DownloadableResource
 from amane.handlers import models as handler_models
 from amane.observability.recorder import task_dir_for
@@ -22,6 +22,12 @@ if TYPE_CHECKING:
     from httpx2 import AsyncClient
 
     from amane.db.repository import Repository
+
+
+async def _listed(client: AsyncClient, action: str, status: str) -> list[int]:
+    """(fork) 按筛选批量前先取当时的任务."""
+    got = await client.get("tasks/batch/scope", params={"action": action, "status": status})
+    return got.json()["ids"]
 
 
 class TestListTasks:
@@ -509,7 +515,15 @@ class TestBatchTasks:
         assert resp.json()["affected"] == 1
         assert (await repo.get_task(b.id)).error == "已由系统取消"  # type: ignore[union-attr]
         # 按筛选批量取消同样生效; by=user 显式传也照旧.
-        resp = await client.post("tasks/batch", json={"action": "cancel", "status": ["queued"], "by": "user"})
+        resp = await client.post(
+            "tasks/batch",
+            json={
+                "action": "cancel",
+                "status": ["queued"],
+                "by": "user",
+                "seen_ids": await _listed(client, "cancel", "queued"),
+            },
+        )
         assert resp.json()["affected"] == 1
         assert (await repo.get_task(c.id)).error == "已由用户取消"  # type: ignore[union-attr]
         assert (
@@ -585,7 +599,10 @@ class TestBatchTasks:
         assert item["pending_descendants"] == 1
         assert item["failed_descendants"] == 0
 
-        cleared = await client.post("tasks/batch", json={"action": "delete", "status": ["done"]})
+        cleared = await client.post(
+            "tasks/batch",
+            json={"action": "delete", "status": ["done"], "seen_ids": await _listed(client, "delete", "done")},
+        )
         body = cleared.json()
         assert body["affected"] == 0
         assert body["skipped"] == 1
@@ -1054,3 +1071,20 @@ class TestRetranslate:
         empty = await client.post("tasks/retranslate", json={"metadata_ids": []})
         assert empty.status_code == 200
         assert empty.json()["matched"] == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_filter_batch_leaves_tasks_that_arrived_after_listing(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    """(fork) 按筛选批量只动看到的那一批; 不带 seen_ids 不执行."""
+    first = await repo.create_task(TaskType.SCRAPE, {"number": "SEE-001"})
+    assert first.id is not None
+    seen = await _listed(client, "cancel", "queued")
+    later = await repo.create_task(TaskType.SCRAPE, {"number": "SEE-002"})
+    assert later.id is not None
+    body = {"action": "cancel", "status": ["queued"]}
+    assert (await client.post("tasks/batch", json=body)).status_code == 422
+    assert (await client.post("tasks/batch", json=body | {"seen_ids": seen})).json()["affected"] == 1
+    task = await repo.get_task(later.id)
+    assert task is not None and task.status is TaskStatus.QUEUED
