@@ -32,9 +32,7 @@ ALWAYS_WRITES = frozenset(
         TaskType.DISCARD_DATA_PACK,  # 在压缩包旁写 .data 包
     }
 )
-SYNCS_NFO = frozenset(
-    {TaskType.ACTOR_SCRAPE, TaskType.FACET_DEDUP, TaskType.ACTOR_DUP_MERGE, TaskType.REVIEW_REJUDGE}
-)
+SYNCS_NFO = frozenset({TaskType.ACTOR_SCRAPE, TaskType.FACET_DEDUP, TaskType.ACTOR_DUP_MERGE, TaskType.REVIEW_REJUDGE})
 """载荷带 ``sync_nfo`` (用户发起的) 且设置 ``facet_dedup.sync_nfo`` 开着时, 改名 / 合并后会排 ``NFO_FIELD_SYNC``."""
 
 
