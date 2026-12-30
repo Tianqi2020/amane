@@ -41,7 +41,7 @@ def _replay(conn: sa.engine.Connection) -> tuple[dict[tuple[int, str], dict[str,
     health: dict[str, dict[str, Any]] = {}
     rows = conn.execute(
         sa.text(
-            "SELECT id, finished_at, result FROM tasks WHERE type = 'SCRAPE' AND status = 'DONE' "
+            "SELECT id, COALESCE(finished_at, created_at), result FROM tasks WHERE type = 'SCRAPE' AND status = 'DONE' "
             "AND json_extract(result, '$.rescue_report') IS NOT NULL ORDER BY id"
         )
     )
