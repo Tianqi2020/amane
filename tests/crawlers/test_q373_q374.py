@@ -77,6 +77,16 @@ async def test_a_stored_list_with_an_empty_page_fetches_that_page_again(tmp_path
 # --- AV-LEAGUE 质询页 ---
 
 
+class _Page(_StubResponse):
+    """``get_text`` 要读 ``.text``."""
+
+    encoding = "utf-8"
+
+    @property
+    def text(self) -> str:
+        return self.content.decode(self.encoding)
+
+
 class _Exits:
     """按出口给应答: ``challenged`` 里的出口回质询页."""
 
@@ -89,7 +99,7 @@ class _Exits:
         self.sent.append(proxy)
         if self.challenged is None:
             self.challenged = {proxy}
-        return _StubResponse(content=_CHALLENGE if proxy in self.challenged else _REAL)
+        return _Page(content=_CHALLENGE if proxy in self.challenged else _REAL)
 
 
 @pytest.mark.asyncio
@@ -148,10 +158,12 @@ async def test_seesaawiki_interval_constant_is_the_one_in_force(monkeypatch: pyt
 async def test_wikipedia_and_wikidata_share_the_host_interval(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(host_gate, "INTERVAL_SCALE", 0.1)
     sent: list[float] = []
+    urls: list[str] = []
 
     async def get_json(url: str, **_: object) -> dict[str, Any]:
         if "//www.wikidata.org/" in url:
             sent.append(time.monotonic())
+            urls.append(url)
         return {"search": [], "query": {"search": []}}
 
     web = AsyncMock()
@@ -163,7 +175,8 @@ async def test_wikipedia_and_wikidata_share_the_host_interval(monkeypatch: pytes
         await WikidataActorCrawler(client).fetch("葵つかさ")
 
     await asyncio.gather(by_id(), WikipediaActorCrawler(client, SiteConfig()).fetch("葵つかさ"))
-    assert len(sent) >= 3
+    by_id_requests = [u for u in urls if "haswbstatement" in u]
+    assert by_id_requests and len(urls) > len(by_id_requests), urls  # 两个来源各发过
     assert min(b - a for a, b in itertools.pairwise(sent)) >= 0.09, sent
 
 
