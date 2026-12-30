@@ -57,7 +57,8 @@ class CastTrail:
                 )
             )
             for metadata_id, number, variant, actors in rows.all():
-                out[metadata_id] = (number, variant or "", list(actors or []))
+                if metadata_id is not None:
+                    out[metadata_id] = (number, variant or "", list(actors or []))
         return out
 
     async def open_part(self, mapped: Mapping[tuple[str, Any], Any], inserted: Sequence[tuple[str, Any, Any]]) -> None:
