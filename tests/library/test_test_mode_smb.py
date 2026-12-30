@@ -20,7 +20,9 @@ from tests.helpers import tree_snapshot
 
 SMB_ROOT = os.environ.get("AMANE_SMB_TEST_ROOT")
 
-pytestmark = pytest.mark.skipif(not SMB_ROOT, reason="未设置 AMANE_SMB_TEST_ROOT")
+pytestmark = pytest.mark.skipif(
+    not SMB_ROOT, reason="未设置 AMANE_SMB_TEST_ROOT (要可写的 SMB 目录; CI 只在 Windows 上设)"
+)
 
 
 def _undo_all(journal: ChangeJournal) -> list[UndoStatus]:

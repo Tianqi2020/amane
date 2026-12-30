@@ -45,7 +45,7 @@ def _mock_ensure_binary(tool: SrTool):
 def _require_binary(tool: SrTool):
     """如果没有二进制则跳过测试."""
     if _find_binary(tool) is None:
-        pytest.skip(f"{tool} 二进制未找到 (SR/ 目录)")
+        pytest.skip(f"{tool} 二进制未找到 (SR/ 目录); 超分要带 Vulkan 的显卡, CI 机器没有, 在有显卡的本机跑")
 
 
 @pytest.mark.asyncio
