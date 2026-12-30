@@ -241,7 +241,7 @@ async def append_rows(
         clause, params = _where(dict(zip(key_columns, key_values, strict=True)))
         await conn.execute(
             f"UPDATE {_ident(table)} SET superseded_at = ?, superseded_by = ? "
-            f"WHERE +id < ? AND superseded_by IS NULL AND {clause}",  # ``+id``: 同 ``_select``, 写 ``id <`` 会走 current 索引
+            f"WHERE id < ? AND superseded_by IS NULL AND {clause}",
             [stamp, new_id, new_id, *params],
         )
     if commit:
