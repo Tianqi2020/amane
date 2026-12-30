@@ -220,7 +220,7 @@ def trigger_for_origin(
         kind=kind,
         task_id=task_id,
         operator=operator,
-        approval=approval,
+        approval=approval or operator_context.current_approval(),
         refs={**(refs or {}), "origin": origin},
     )
 
