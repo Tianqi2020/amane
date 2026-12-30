@@ -153,6 +153,7 @@ from .cast_count import (  # (fork) 片名人数核对
     official_list_is_complete,
     stated_cast_size,
 )
+from .cast_evidence import build_cast_evidence  # (fork, Q336)
 from .cast_ruling import PagePerson, rule_cast  # (fork) 出演名单收尾裁定
 from .costar_gate import (  # (fork) 共演缺口触发的第三段少走一次
     COMPLETE_CAST_SITES,
@@ -701,6 +702,7 @@ async def aggregate(
         rescue_notes=list(state.rescue_notes),
         rescue_fields={k: list(v) for k, v in state.rescue_field_sources.items()},
         costars=_all_costars(state),
+        cast_evidence=build_cast_evidence(state),  # (fork, Q336)
         agreed_cast=[list(names) for names in state.agreed_cast],  # (fork)
     )
 
@@ -795,6 +797,7 @@ async def _rule_cast(
             current().warning("cast pages unavailable", error=str(error))
     elsewhere = [(n, p.elsewhere) for p in pages if p.elsewhere for n in (p.name, *p.names)]
     pages = [p for p in pages if not p.elsewhere]
+    state.cast_pages = pages  # (fork, Q336) 演员表改动的依据记录用
     males = [a for a in state.result.actors if a.gender is ActorGender.MALE]
     listed = [a for a in state.result.actors if a.gender is not ActorGender.MALE]
     await _load_names_identity(
@@ -1166,6 +1169,8 @@ class ExecutionState:
     official_held: list[str] = _f(default_factory=list)
     """(fork) 主合并后按片名人数与完整官方名单转待审的名字 (``_hold_merged_by_official_count``): 待审行在 ``held_costars``;
     找共演缺口与补入候选时不再列他们 (结果不会变, 不为他们请求第三段). ``_resolve_actors`` 每次重算."""
+    cast_pages: list[PagePerson] = _f(default_factory=list)
+    """(fork, Q336) 收尾裁定读到的资料页列了本片的人 (没裁定就没读, 为空)."""
     ruled_costars: list[dict[str, Any]] | None = None
     """(fork) 收尾裁定 (``_rule_cast``) 之后的共演记录; 没裁定过为 ``None``."""
 
