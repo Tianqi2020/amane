@@ -1430,3 +1430,22 @@ async def test_last_method_holds_dates_of_the_flawed_sentence_only() -> None:
     assert result == "她是温泉旅馆的招牌店员。从8月1日起举办特别活动。"
     assert recorder.failures == []
     assert sum("看板娘" in user for user in seen) == 3  # 现有提示词、极简提示词、逐句的第一句各一次
+
+
+@pytest.mark.asyncio
+async def test_reused_translation_records_the_model_that_made_it(cache):
+    """缓存命中与沿用第二层: 翻译记录记实际出译文的模型, 不是当前型号."""
+    import hashlib
+
+    from amane.llm.translator import PriorTranslation, prior_translations
+
+    await cache.put("Hello world", Language.ZH_CN, MetadataField.TITLE, "旧提示词", "旧译文", "model-a")
+    model, calls = _recording_model("新译文")
+    translator = _translator(model, cache)
+    key = ("title", hashlib.sha256(b"Hello again").hexdigest())
+    with translation_log() as events, prior_translations({key: PriorTranslation("库里的译文", "model-b", None)}):
+        assert await translator.translate("Hello world", Language.ZH_CN, MetadataField.TITLE) == "旧译文"
+        assert await translator.translate("Hello again", Language.ZH_CN, MetadataField.TITLE) == "库里的译文"
+    assert [event.model for event in events] == ["model-a", "model-b"]
+    assert not calls
+    await cache.close()

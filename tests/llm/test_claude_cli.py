@@ -26,6 +26,7 @@ from amane.llm.adjudicator import (
 )
 from amane.llm.claude_cli import ClaudeCliClient, parse_reset_time, parse_result
 from amane.llm.facet_dedup import ClaudeCliFacetGrouper, DedupItem, LLMFacetGrouper, build_facet_grouper
+from amane.llm.failures import collect_failures
 from amane.llm.shared_slots import SharedModelSlots
 
 F = MetadataField
@@ -418,7 +419,9 @@ async def test_facet_grouper_uses_cli(fake_run: Any, tmp_path: Any) -> None:
 async def test_facet_grouper_failure_returns_none(fake_run: Any, tmp_path: Any) -> None:
     fake_run(_done(b"", 1, b"boom"))
     grouper = ClaudeCliFacetGrouper(_client(tmp_path))
-    assert await grouper.group(FacetKind.STUDIO, [DedupItem("A社", 3), DedupItem("Ａ社", 1)], []) is None
+    with collect_failures() as recorder:
+        assert await grouper.group(FacetKind.STUDIO, [DedupItem("A社", 3), DedupItem("Ａ社", 1)], []) is None
+    assert len(recorder.failures) == 1
 
 
 def test_build_facet_grouper_provider_switch(monkeypatch: pytest.MonkeyPatch) -> None:

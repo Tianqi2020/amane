@@ -90,7 +90,9 @@ class SessionStore:
         self._wake.set()
 
     def write_meta(self, meta: dict[str, Any]) -> None:
-        self._meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp = self._meta_path.with_suffix(".json.tmp")  # (fork) 写一半被杀不能毁掉原文件
+        tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(self._meta_path)
 
     def read_meta(self) -> dict[str, Any]:
         if not self._meta_path.is_file():

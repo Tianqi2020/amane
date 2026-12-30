@@ -20,8 +20,10 @@ from pydantic_ai.models import Model
 
 from ..config import NfoImportConfig, NfoLlmProvider
 from ..db.models import SeriesWorkKind
+from ..enums import MetadataField
 from . import offline
 from .claude_cli import ClaudeCliClient, build_cli_client
+from .failures import classify_exception, record_failure
 from .model import build_model
 from .transport import llm_http_client
 
@@ -217,6 +219,7 @@ class LLMSeriesKindJudge:
                 response = await model_request(self._model, messages)
             except Exception as e:
                 logger.warning("series kind request failed", error=str(e))
+                record_failure(MetadataField.SERIES, *classify_exception(e))  # (fork) 连不上时任务结束后自动再试
                 return None
         return parse_rulings(response.text, questions)
 

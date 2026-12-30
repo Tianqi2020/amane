@@ -21,8 +21,8 @@ from ..config import NfoImportConfig, NfoLlmProvider
 from ..db.models import FacetKind
 from ..enums import MetadataField
 from . import offline
-from .claude_cli import ClaudeCliClient, build_cli_client
-from .failures import classify_exception, record_failure
+from .claude_cli import CLI_CANNOT_RUN, CLI_TIMEOUT, ClaudeCliClient, build_cli_client
+from .failures import TranslationFailureKind, classify_exception, record_failure
 from .model import build_model
 from .transport import llm_http_client
 
@@ -214,6 +214,12 @@ class LLMFacetGrouper:
         return parse_groups(response.text, [item.name for item in items])
 
 
+_CLI_FAILURES = {
+    CLI_TIMEOUT: TranslationFailureKind.TIMEOUT,
+    CLI_CANNOT_RUN: TranslationFailureKind.UNREACHABLE,
+}  # (fork)
+
+
 class ClaudeCliFacetGrouper:
     """经本机 Claude Code (订阅登录) 分组; 并发上限与冷却由 ``ClaudeCliClient`` 负责, 失败或冷却中返回 ``None``."""
 
@@ -224,8 +230,10 @@ class ClaudeCliFacetGrouper:
         self, kind: FacetKind, items: Sequence[DedupItem], hints: Sequence[Sequence[str]]
     ) -> list[FacetGroup] | None:
         offline.check("facet_dedup")
-        text = await self._client.ask(f"facet:{kind}", _system_prompt(kind), build_user_prompt(items, hints))
-        return parse_groups(text, [item.name for item in items])
+        answer = await self._client.ask_answer(f"facet:{kind}", _system_prompt(kind), build_user_prompt(items, hints))
+        if answer.text is None:  # (fork) 和接口方式一样记下失败; 超时与起不来的任务结束后自动再试
+            record_failure(MetadataField.TAGS, _CLI_FAILURES.get(answer.failure, TranslationFailureKind.OTHER))
+        return parse_groups(answer.text, [item.name for item in items])
 
 
 def build_facet_grouper(

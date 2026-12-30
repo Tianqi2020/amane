@@ -137,3 +137,19 @@ def test_turn_killed_midway_is_marked_interrupted_on_reopen(tmp_path: Path, runn
     kinds = [row.type for row in reopened.ui_events()]
     assert kinds == (["user_message", "interrupted", "approvals"] if running else ["user_message"])
     assert not reopened.turn_running
+
+
+def test_interrupted_meta_write_keeps_the_session_readable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = SessionStore(tmp_path / "meta")
+    store.write_meta({"title": "原来的"})
+    write_text = Path.write_text
+
+    def killed(path: Path, data: str, encoding: str | None = None) -> int:
+        write_text(path, data[: len(data) // 2], encoding=encoding)
+        raise OSError("killed")
+
+    monkeypatch.setattr(Path, "write_text", killed)
+    with pytest.raises(OSError, match="killed"):
+        store.write_meta({"title": "新的标题"})
+    monkeypatch.undo()
+    assert SessionStore(tmp_path / "meta").read_meta()["title"] == "原来的"

@@ -113,7 +113,7 @@ def _is_simplified(ch: str) -> bool:
 def _in_jis(ch: str) -> bool:
     """日文字符集 (cp932: JIS X 0208 加 NEC / IBM 扩展) 里有这个字: 日文名里可能出现, 不能凭它判成简体 / 繁体.
 
-    不用 cp932: 它收了开、关、养、圣、宁 等日文实际不用的简体字.
+    开、关、养、圣、宁 这些日文不用的简体字 cp932 编不出, 仍算简体证据.
     """
     try:
         ch.encode("cp932")

@@ -107,7 +107,7 @@ class Ollama(ManagedProgram):
 
     async def busy(self) -> str | None:
         running = (await self._manager.impact()).running
-        return f"有 {running} 个任务正在用翻译, 等它们做完再更新" if running else None
+        return f"有 {running} 个任务正在用翻译, 等它们做完再更新或退回" if running else None
 
     async def trial(self, path: Path, report: Report) -> None:
         """在另一个端口启动新版, 确认能启动、看得到翻译模型. 不载入模型, 不影响正在运行的服务."""

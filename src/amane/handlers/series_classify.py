@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import task_issues  # (fork)
 from ..crawlers.series import SeriesLookupError  # (fork)
 from ..crawlers.series_facts import WorkFact, WorkKey
 from ..crawlers.series_kinds import (
@@ -314,6 +315,7 @@ class SeriesKindClassifier:
                 report.asked += len(batch)
                 answer = await self._judge.judge(batch)
                 if answer is None:
+                    task_issues.warn("请模型判定系列类型", f"{len(batch)} 部作品", "模型没有给出可用的答复")  # (fork)
                     continue
                 by_number = {q.number: q for q in batch}
                 for ruling in answer:

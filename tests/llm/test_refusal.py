@@ -79,3 +79,12 @@ def test_dialogue_is_not_a_refusal(text: str) -> None:
 
 def test_source_about_translating_is_not_a_refusal() -> None:
     assert not is_translation_refusal("对不起，我不能翻译。", "ごめんなさい、私には翻訳できません。")
+
+
+@pytest.mark.parametrize(
+    "opening", ["I can't believe it", "I won't forget that night", "I'm sorry, but the last train left"]
+)
+def test_long_english_text_with_a_refusal_like_opening_is_not_a_refusal(opening: str) -> None:
+    body = " She met her husband's boss again at the inn and could not look away." * 8
+    assert not is_translation_refusal(f"{opening}.{body}")
+    assert not is_translation_refusal(f"{opening}. He left. She stayed. They met again. It was late.")

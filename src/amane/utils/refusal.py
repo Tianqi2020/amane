@@ -26,6 +26,9 @@ _ENGLISH = re.compile(r"^(?:抱歉\s*[，,]\s*)?(?:" + ENGLISH_REFUSAL + ")")
 
 _MAX_CHARS = 240
 _MAX_SENTENCES = 4
+_MAX_ENGLISH_CHARS = 2 * _MAX_CHARS
+"""英文同样几句话约占两倍字符."""
+_ENGLISH_SENTENCE_END = re.compile(r"(?:[.!?](?=\s|$)|\n)+")
 _THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
 _DECORATION = " \t\r\n*_#>"
 _QUOTES = ("「", "『", "“", '"', "‘")
@@ -73,8 +76,9 @@ def is_translation_refusal(text: str | None, source: str = "") -> bool:
     answer = _THINK.sub("", text).strip(_DECORATION)
     if not answer or answer.startswith(_QUOTES):
         return False
-    if _ENGLISH.match(answer):
-        return True
+    if _ENGLISH.match(answer):  # 开头像拒答的长段正文不算
+        sentences = [s for s in _ENGLISH_SENTENCE_END.split(answer) if s.strip()]
+        return len(answer) <= _MAX_ENGLISH_CHARS and len(sentences) <= _MAX_SENTENCES
     if len(answer) > _MAX_CHARS or len([s for s in _SENTENCE_END.split(answer) if s.strip()]) > _MAX_SENTENCES:
         return False
     if _SOURCE_ABOUT_TRANSLATING.search(source):

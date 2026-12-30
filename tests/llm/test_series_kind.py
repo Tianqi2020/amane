@@ -9,6 +9,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from amane.config import NfoImportConfig, NfoLlmProvider
 from amane.db.models import SeriesWorkKind
 from amane.llm import offline
+from amane.llm.failures import TranslationFailureKind, collect_failures
 from amane.llm.series_kind import (
     ClaudeCliSeriesKindJudge,
     KindQuestion,
@@ -189,3 +190,13 @@ def test_undecided_kind_is_parsed_as_none() -> None:
     q = _q("A-1")
     out = parse_rulings(_answer({"number": "A-1", "kind": "undecided", "confidence": 0.3, "reason": "缺演员"}), [q])
     assert out is not None and [(r.number, r.kind, r.reason) for r in out] == [("A-1", None, "缺演员")]
+
+
+@pytest.mark.asyncio
+async def test_failed_request_is_recorded() -> None:
+    def refuse(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise ConnectionError("refused")
+
+    with collect_failures() as recorder:
+        assert await LLMSeriesKindJudge(FunctionModel(refuse)).judge([_q("AAA-001")]) is None
+    assert [event.kind for event in recorder.failures] == [TranslationFailureKind.UNREACHABLE]

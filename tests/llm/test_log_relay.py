@@ -3,6 +3,8 @@
 import io
 from typing import TYPE_CHECKING
 
+import pytest
+
 from amane.llm.log_relay import noise, relay
 
 if TYPE_CHECKING:
@@ -26,3 +28,19 @@ def test_drops_only_successful_status_polls(tmp_path: Path) -> None:
     log = tmp_path / "t.log"
     relay(io.BytesIO(ps + failed + chat), log)
     assert log.read_bytes() == failed + chat
+
+
+def test_failed_write_closes_the_handle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    opened: list[io.BytesIO] = []
+
+    class _Full(io.BytesIO):
+        def write(self, data: object) -> int:
+            raise OSError("disk full")
+
+    def open_full(path: Path, mode: str) -> io.BytesIO:
+        opened.append(_Full())
+        return opened[-1]
+
+    monkeypatch.setattr(type(tmp_path), "open", open_full)
+    relay(io.BytesIO(b"a\nb\n"), tmp_path / "t.log")
+    assert len(opened) == 2 and all(handle.closed for handle in opened)
