@@ -8,6 +8,8 @@ from sqlmodel import select
 from amane.aggregate.actor import AggregatedActor
 from amane.aggregate.actor_dup import normalize_id
 from amane.aggregate.actor_identity import (
+    Assessment,
+    Evidence,
     Resolution,
     SiteStatus,
     build_film_refs,
@@ -281,3 +283,46 @@ async def test_stored_link_follows_the_verdict_on_that_page(
     assert fixed.source_urls.get("stashdb") == (stored if kept else None)
     others = status is SiteStatus.FOREIGN or (status is SiteStatus.UNUSED and not lacking)
     assert ("stashdb" in fixed.provider_ids) is not others
+
+
+@pytest.mark.parametrize(
+    ("detail", "disproved"),
+    [
+        pytest.param({"claim_evidenced": [9]}, True, id="另一位有身份证据"),
+        pytest.param({"claim_held": True}, False, id="定不了是谁的"),
+        pytest.param({"generic_chain": "甲"}, False, id="通用名链只是认不出"),
+    ],
+)
+async def test_held_page_is_withdrawn_only_with_counter_evidence(
+    repo: Repository, detail: dict[str, object], disproved: bool
+) -> None:
+    async with repo._write_session() as session:
+        mine = Actor(name="架空辛子", source_urls={"avbase": "https://a.example/p/1"})
+        session.add(mine)
+        await session.commit()
+    resolution = Resolution(status={"avbase": SiteStatus.HELD})
+    resolution.assessments["avbase"] = Assessment(Evidence.NONE, detail=detail)
+    fixed = await fix_profile(repo, mine, AggregatedActor(), resolution, {}, RestoredValues())
+    assert ("avbase" in fixed.source_urls) is not disproved
+    if disproved:  # 之后又写回: 撤销记录作废, 不当成用户还原
+        assert mine.id is not None
+        await repo.supersede_url_removals(mine.id, {"avbase": "https://a.example/p/1"})
+        async with repo._session() as session:
+            [row] = (await session.exec(select(ActorCorrection))).all()
+        assert row.reverted_at is not None
+        assert (await repo.restored_actor_values(mine.id)).source_urls == set()
+
+
+async def test_held_page_another_actor_proved_is_withdrawn(repo: Repository) -> None:
+    url = "https://wiki.example/x"
+    async with repo._write_session() as session:
+        other = Actor(name="架空壬子", source_urls={"sougouwiki": url})
+        mine = Actor(name="架空癸子", source_urls={"sougouwiki": url})
+        session.add_all([other, mine])
+        await session.commit()
+        assert other.id is not None
+        session.add(ActorIdentityRecord(actor_id=other.id, site="sougouwiki", evidence="confirmed", status="accepted"))
+        await session.commit()
+    resolution = Resolution(status={"sougouwiki": SiteStatus.HELD})
+    fixed = await fix_profile(repo, mine, AggregatedActor(), resolution, {}, RestoredValues())
+    assert "sougouwiki" not in fixed.source_urls

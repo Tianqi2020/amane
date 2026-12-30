@@ -118,6 +118,11 @@ async def fix_profile(
     trusted = await repo.trusted_actor_sites(actor.id) if actor.id is not None else set()
     unadopted = {site for site, status in resolution.status.items() if status is not SiteStatus.ACCEPTED} - trusted
     others = {site for site in unadopted if page_disproved(resolution, site)}
+    for site in unadopted - others:  # 待审的页, 另一位演员有作品证据且采用着同一页: 是那一位的
+        old = (actor.source_urls or {}).get(site)
+        held = resolution.status[site] is SiteStatus.HELD
+        if held and old and actor.id is not None and await repo.confirmed_page_owner(actor.id, site, old):
+            others.add(site)
     urls = dict(merged.source_urls)
     for site in sorted(unadopted):
         new, old = urls.get(site), (actor.source_urls or {}).get(site)
@@ -149,6 +154,8 @@ async def fix_profile(
                 removed("provider_id", key, value, "编号来自判为别人的页面")
     for key in await _one_owner(repo, actor, ids, resolution, results, restored):
         removed("provider_id", key, (actor.provider_ids or {}).get(key), "同一个外部编号只能属于一位")
+    if actor.id is not None:  # 以前撤过、这次又写回的网址: 那条撤销记录作废
+        await repo.supersede_url_removals(actor.id, urls)
     if drafts:
         await repo.apply_actor_corrections(
             f"profile-fix-{actor.id}-{uuid.uuid4().hex[:8]}", drafts, applied_by="actor_scrape.profile_fix"

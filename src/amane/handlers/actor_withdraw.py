@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from ..aggregate.actor_dup import normalize_id
-from ..aggregate.actor_identity import PAGE_MIXED, PriorVerdict, Resolution, SiteStatus, identity_key
+from ..aggregate.actor_identity import CLAIM_EVIDENCED, PAGE_MIXED, PriorVerdict, Resolution, SiteStatus, identity_key
 from ..aggregate.actor_unverified import GENERIC_CHAIN
 from ..aggregate.actor_withdraw import (
     POSITIVE_EVIDENCE_STATUSES,
@@ -67,11 +67,13 @@ def page_disproved(resolution: Resolution, site: str) -> bool:
     status = resolution.status.get(site)
     if status is None or status is SiteStatus.ACCEPTED:
         return False
-    if status in (SiteStatus.FOREIGN, SiteStatus.SUSPECT) or site in resolution.far_birthday_sites:
+    if status in (SiteStatus.FOREIGN, SiteStatus.SUSPECT) or site in resolution.disproved_held:
         return True
     assessment = resolution.assessments.get(site)
     if assessment is not None and (
-        assessment.counter or any(k in assessment.detail for k in (*WRONG_PAGE_DETAILS, PAGE_MIXED))
+        assessment.counter
+        # 通用名链 (``GENERIC_CHAIN``) 只是认不出, 不算反证
+        or any(k in assessment.detail for k in (*WRONG_PAGE_DETAILS, PAGE_MIXED, CLAIM_EVIDENCED) if k != GENERIC_CHAIN)
     ):
         return True
     return status is SiteStatus.UNUSED and site not in resolution.lacking_sites

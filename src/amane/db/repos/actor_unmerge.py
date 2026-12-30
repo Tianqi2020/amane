@@ -23,6 +23,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.actor_basis import basis_key
 from ...aggregate.actor_dup import normalize_id
+from ...aggregate.actor_id_vote import stored_form
 from ...aggregate.actor_identity import fold_number, identity_key
 from ...aggregate.actor_site_ids import person_credits
 from ...aggregate.actor_split import is_mixed_page, page_mark
@@ -345,7 +346,7 @@ async def _strip_source_data(
             continue
         removed["ids"][key] = {"value": value, "left": old_ids.get(key)}
         if key in old_ids:
-            ids[key] = old_ids[key]
+            ids[key] = removed["ids"][key]["left"] = stored_form(key, old_ids[key])
         else:
             ids.pop(key)
 

@@ -9,6 +9,7 @@ import pytest
 from amane.aggregate.actor_identity import (
     Evidence,
     FilmRefs,
+    PageClaim,
     Resolution,
     SiteStatus,
     build_film_refs,
@@ -159,3 +160,35 @@ def test_works_shared_with_a_verified_page_keep_the_page(shared: int, listed: bo
     refs = dataclasses.replace(LIBRARY, cast_listed=names)
     resolution = resolve_site_results(pages, refs, display_name="花野みく", order=list(pages))
     assert (resolution.status["javdatabase"] is SiteStatus.ACCEPTED) is accepted
+
+
+@pytest.mark.parametrize(("birthday", "disproved"), [("1982-02-21", True), ("1992-02-21", False)])
+def test_held_page_with_a_far_birthday_and_another_name_is_disproved(birthday: str, disproved: bool) -> None:
+    """待审的页: 生日差很多年且名字也不是她的才算反证."""
+    hers = {
+        site: ActorMetadata(name="花野みく", birthday="1993-08-20", film_numbers=["AAA-001"])
+        for site in ("minnano", "stashdb")  # avbase 与 wikipedia 算同一来源组
+    }
+    pages = {**hers, "wikipedia": ActorMetadata(name="みお", birthday=birthday)}
+    claims = {"wikipedia": [PageClaim(actor_id=9, name="別の人", confirmed=False)]}
+    resolution = resolve_site_results(pages, LIBRARY, display_name="花野みく", order=list(pages), page_claims=claims)
+    assert resolution.status["wikipedia"] is SiteStatus.HELD
+    assert ("wikipedia" in resolution.disproved_held) is disproved
+
+
+@pytest.mark.parametrize(("page_id", "used"), [("2", False), ("1", True)])
+def test_pages_linking_the_same_conflicting_id_are_treated_alike(page_id: str, used: bool) -> None:
+    link = f"https://www.minnano-av.com/actress{page_id}.html"
+    hers = ActorMetadata(
+        name="花野みく",
+        aliases=["華野美久"],
+        film_numbers=["AAA-001"],
+        provider_ids={"minnano": "https://www.minnano-av.com/actress1.html"},
+    )
+    pages = {
+        "minnano": hers,
+        "stashdb": ActorMetadata(name="Mao Asaki", aliases=["花野みく"], provider_ids={"minnano": link}),
+        "javstash": ActorMetadata(name="華野美久", provider_ids={"minnano": link}),
+    }
+    resolution = resolve_site_results(pages, LIBRARY, display_name="花野みく", order=list(pages))
+    assert (resolution.status["javstash"] is SiteStatus.ACCEPTED) is used

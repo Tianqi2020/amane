@@ -176,6 +176,8 @@ def _coerce_correction_value(target: str, value: object) -> object:
 
 
 RESTORED_BY_TRUST_KEY = "restored_by_trust"
+REWRITTEN_KEY = "rewritten"
+"""(fork) ``evidence`` 里的记号: 这条撤销记录因为程序后来又写回同一个值而作废, 不是用户还原."""
 """(fork, 审查第 5 轮) ``ActorCorrection.evidence`` 里的键: 这条是认定某站可信时连带还原的 (值是站名), 取消认定后不再算用户还原."""
 
 
@@ -429,6 +431,45 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                 record.detail = {k: v for k, v in record.detail.items() if k != IDENTITY_INPUTS_KEY}
         return records
 
+    async def confirmed_page_owner(self, actor_id: int, site: str, url: str) -> bool:
+        """(fork) 另一位演员对这个网址的页有作品证据且采用着."""
+        stmt = (
+            select(Actor.source_urls)
+            .join(ActorIdentityRecord, col(ActorIdentityRecord.actor_id) == col(Actor.id))
+            .where(
+                col(Actor.id) != actor_id,
+                col(ActorIdentityRecord.site) == site,
+                col(ActorIdentityRecord.status) == "accepted",
+                col(ActorIdentityRecord.evidence) == "confirmed",
+            )
+        )
+        async with self._session() as session:
+            return any((urls or {}).get(site) == url for urls in (await session.exec(stmt)).all())
+
+    async def supersede_url_removals(self, actor_id: int, urls: Mapping[str, str]) -> None:
+        """(fork) 撤过的来源网址又写回来了: 把那条撤销记录标成已撤回 (``REWRITTEN_KEY``: 不当作用户还原过的值)."""
+        stmt = select(ActorCorrection).where(
+            col(ActorCorrection.actor_id) == actor_id,
+            col(ActorCorrection.kind) == "source_url",
+            col(ActorCorrection.reverted_at).is_(None),
+        )
+        async with self._session() as session:
+            rows = (await session.exec(stmt)).all()
+        stale = [
+            row.id
+            for row in rows
+            if isinstance(row.old_value, dict) and urls.get(row.target) == row.old_value.get("value")
+        ]
+        if not stale:
+            return
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            for row in (await session.exec(select(ActorCorrection).where(col(ActorCorrection.id).in_(stale)))).all():
+                row.reverted_at = _utcnow()
+                row.evidence = {**(row.evidence or {}), REWRITTEN_KEY: True}
+                session.add(row)
+            await session.commit()
+
     async def apply_actor_corrections(
         self, batch_id: str, drafts: Sequence[ActorCorrectionDraft], *, applied_by: str
     ) -> ActorCorrectionResult:
@@ -461,6 +502,8 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
             )
             out = RestoredValues(manual_ids=manual_ids_of(found))
             for row in found:
+                if row.evidence.get(REWRITTEN_KEY):
+                    continue
                 by_trust = row.evidence.get(RESTORED_BY_TRUST_KEY)
                 if by_trust is not None and by_trust not in trusted:
                     continue
