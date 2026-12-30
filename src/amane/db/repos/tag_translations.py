@@ -12,7 +12,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ...aggregate.stale import current_sources
 from ...enums import Language
 from ...parsing import is_protected_vr_spelling
-from ...undo import Staged, recording, staged  # (fork)
+from ...undo import BATCH_SIZE, Staged, new_batch, recording, staged  # (fork)
 from ...utils.glyphs import is_target_glyph
 from ...utils.language import has_kana  # (fork)
 from ...utils.name_key import match_key
@@ -22,6 +22,7 @@ from ..models import (
     FacetKind,
     FacetRule,
     FacetRuleAction,
+    FacetRuleOrigin,
     Metadata,
     MetadataTag,
     SortOrder,
@@ -197,24 +198,57 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
             )
             return [(row_id, translated) for row_id, translated in rows.all() if row_id is not None]
 
+    @staticmethod
+    async def _non_target_tag_alias_rules(session: AsyncSession, target: Language) -> list[FacetRule]:
+        """「源是目标字形、目标不是」的标签别名规则 (含假名的目标也不算), 不分来路."""
+        rules = await session.exec(
+            select(FacetRule).where(FacetRule.kind == FacetKind.TAG, FacetRule.action == FacetRuleAction.ALIAS)
+        )
+        return [
+            rule
+            for rule in rules.all()
+            if is_target_glyph(rule.source_name, target) and not is_target_glyph(rule.target_name or "", target)
+        ]
+
+    async def list_non_target_tag_alias_rules(self, target: Language) -> list[tuple[str, str, FacetRuleOrigin]]:
+        """只读: 同上口径的规则 (源, 目标, 来路)."""
+        async with self._session() as session:
+            return [
+                (rule.source_name, rule.target_name or "", rule.origin)
+                for rule in await self._non_target_tag_alias_rules(session, target)
+            ]
+
     async def delete_non_target_tag_alias_rules(self, target: Language) -> list[tuple[str, str]]:
-        """删掉「源是目标字形、目标不是」的标签别名规则 (含假名的目标也不算), 返回删掉的 (源, 目标).
+        """删掉「源是目标字形、目标不是」的自动标签别名规则, 返回删掉的 (源, 目标).
 
         这类规则会把已经转好的目标字形标签改回日文字形或含假名的写法. 规则与译名行无关, 可重复执行.
+        用户手建的 (``origin=MANUAL``) 一律不删; 删掉的记一条撤销记录, 可在修改记录里放回.
         """
-        async with self._write_session() as session:
+        async with self._write_session() as session, staged(session) as records:
             await acquire_write_lock(session)
-            deleted: list[tuple[str, str]] = []
-            for rule in (
-                await session.exec(
-                    select(FacetRule).where(FacetRule.kind == FacetKind.TAG, FacetRule.action == FacetRuleAction.ALIAS)
+            rules = [
+                rule
+                for rule in await self._non_target_tag_alias_rules(session, target)
+                if rule.origin != FacetRuleOrigin.MANUAL
+            ]
+            if not rules:
+                return []
+            batch = new_batch() if len(rules) > BATCH_SIZE else None
+            for start in range(0, len(rules), BATCH_SIZE):
+                part = rules[start : start + BATCH_SIZE]
+                entry = records.new(
+                    kind="rule_delete",
+                    title=f"标签译名修复删除标签规则 {len(part)} 条 ({'、'.join(r.source_name for r in part[:3])})",
+                    action="delete",
+                    entity="facet_rules",
+                    batch=batch,
                 )
-            ).all():
-                rule_target = rule.target_name or ""
-                if is_target_glyph(rule.source_name, target) and not is_target_glyph(rule_target, target):
+                await entry.capture("facet_rules", [rule.id for rule in part])
+                for rule in part:
                     await session.delete(rule)
-                    deleted.append((rule.source_name, rule_target))
-            await session.commit()
+                await entry.stage()
+            deleted = [(rule.source_name, rule.target_name or "") for rule in rules]
+            await records.commit()
             return deleted
 
     async def tag_alias_target(self, name: str) -> str | None:
