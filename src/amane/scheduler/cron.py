@@ -158,9 +158,22 @@ class CronScheduler:
         new_next_run = next_run_after(schedule.cron, schedule.cron_local, now, self._tz)
         with bound_contextvars(schedule_id=schedule.id, schedule_name=schedule.name, task_type=schedule.task_type):
             logger.info("schedule triggered", payload=schedule.payload)
-            await self._execute_task(schedule.id, schedule.task_type, schedule.payload, schedule.name or "")
+            # (fork) 先写下次时间再建任务: 反过来时写失败 (库忙 / 进程被杀) 会为同一个到点再建一次
+            await self._repo.update_schedule(schedule.id, next_run=new_next_run)
+            try:
+                await self._execute_task(schedule.id, schedule.task_type, schedule.payload, schedule.name or "")
+            except Exception:
+                await self._restore_next_run(schedule.id, next_run)  # (fork) 没建成: 下一轮再试
+                raise
 
-        await self._repo.update_schedule(schedule.id, last_run=now, next_run=new_next_run)
+        await self._repo.update_schedule(schedule.id, last_run=now)
+
+    async def _restore_next_run(self, schedule_id: int, next_run: datetime) -> None:
+        """(fork) 任务没建成时把到点时间写回去; 写不回去只记日志, 让建任务的原异常往外抛."""
+        try:
+            await self._repo.update_schedule(schedule_id, next_run=next_run)
+        except Exception:
+            logger.exception("restoring schedule next_run failed", schedule_id=schedule_id)
 
     async def _execute_task(self, schedule_id: int, task_type: RoutineType, payload: dict, title: str = "") -> None:
         # 每次运行一组: 例行任务派生的后继都归这组.
