@@ -3,6 +3,7 @@
 删什么: ``snapshots`` 里 ``subject_kind=movie`` 且 ``metadata_id`` 是这部片的, 或番号是它、``metadata_id`` 为空、库里又没有同号
 别版本的; 这些快照的 ``snapshot_seen`` / ``page_fetches``; 这部片的 ``fetch_attempts``; 主体是它、网址别处不再引用的
 ``resource_fetches``; 原文库里不再被任何行引用的页面. 第二层还在引用的快照 (别的片用着)、演员页、清理记录都不删.
+留下的行里 ``superseded_by`` 指着被删快照的, 删时一并接好 (``_relink``), 不留指向不存在行的链.
 """
 
 from __future__ import annotations
@@ -13,6 +14,8 @@ import json
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
+
+import structlog
 
 from ..db import raw_archive
 from ..media.resource_store import RESOURCE_URL_PREFIX, ResourceStore
@@ -25,6 +28,8 @@ if TYPE_CHECKING:
     import aiosqlite
 
     from .store import SourcesStore
+
+logger = structlog.get_logger(__name__)
 
 
 class BackupFailed(RuntimeError):
@@ -103,6 +108,51 @@ def _not_after(row: dict[str, Any], before: Mapping[int, str], film_id: int) -> 
         return _aware(str(row["created_at"])) < _aware(cutoff)
     except ValueError:
         return False  # 时间读不出来: 不删
+
+
+async def _relink(
+    conn: aiosqlite.Connection, doomed: Mapping[int, Mapping[str, Any]], owners: Mapping[str, int]
+) -> int:
+    """删快照前接好取代链 (不提交): 返回改了指针的行数.
+
+    指着被删行的留下行: 沿链找到第一个还在的行就改指它. 链一直到底都被删了的: 同键同归属另有当前行就指它;
+    链尾是别的片的行 (当初不该被它取代) 就改回当前行; 是本片自己的, 记 ``superseded_by = 0`` (被取代为空).
+    ``owners``: 没记归属的行按番号算给哪部片 (只含没有同号别版本的番号).
+    """
+    stale: list[dict[str, Any]] = []
+    for chunk in _chunks(list(doomed)):
+        sql = f"SELECT * FROM {SNAPSHOTS} WHERE superseded_by IN ({_marks(len(chunk))})"
+        stale += [r for r in await _select(conn, sql, chunk) if int(r["id"]) not in doomed]
+
+    def owner(row: Mapping[str, Any]) -> int | None:
+        if row["metadata_id"] is not None or row["subject_kind"] != "movie":
+            return row["metadata_id"]
+        return owners.get(str(row["subject_key"]))
+
+    changed = 0
+    for row in sorted(stale, key=lambda r: int(r["id"]), reverse=True):  # 新的先定, 同一归属只复活一行
+        target: int | None = int(row["superseded_by"])
+        last: Mapping[str, Any] = row
+        while target is not None and target in doomed:
+            last = doomed[target]
+            target = None if last["superseded_by"] is None else int(last["superseded_by"])
+        if target is None:
+            sql = (
+                f"SELECT * FROM {SNAPSHOTS} WHERE subject_kind = ? AND subject_key = ? AND site_key = ? "
+                "AND detail_url IS ? AND superseded_by IS NULL AND id <> ?"
+            )
+            key = [row[c] for c in ("subject_kind", "subject_key", "site_key", "detail_url", "id")]
+            live = [r for r in await _select(conn, sql, key) if int(r["id"]) not in doomed and owner(r) == owner(row)]
+            if live:
+                target = int(live[-1]["id"])
+            elif owner(row) == owner(last):
+                target = 0
+        await conn.execute(
+            f"UPDATE {SNAPSHOTS} SET superseded_by = ?, superseded_at = ? WHERE id = ?",
+            [target, None if target is None else row["superseded_at"], row["id"]],
+        )
+        changed += 1
+    return changed
 
 
 async def delete_film_sources(
@@ -223,6 +273,7 @@ async def delete_film_sources(
         await keep(undo_rows)
     async with store.write_lock:
         try:
+            relinked = await _relink(conn, snapshots, owners)
             await delete_by_ids(
                 conn,
                 (
@@ -237,6 +288,8 @@ async def delete_film_sources(
         except BaseException:
             await conn.rollback()
             raise
+        if relinked:
+            logger.info("sources snapshot chain relinked", rows=relinked)
         if orphan and pages is not None:  # 备份期间又被别处引用的不删
             await pages.delete(sorted(set(orphan) & set(await orphaned())))
     return len(backup)

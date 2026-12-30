@@ -5,7 +5,8 @@
 ``source`` / ``decided_by`` / ``note``):
 
 - ``snapshots``: 站点快照观测. 逻辑键 ``(subject_kind, subject_key, site_key, detail_url)`` (``detail_url`` 为空按空串), 同键新内容追加并取代旧行;
-  同一番号的兄弟条目 (同站、不同详情页) 因此不会互相取代. 键里的 ``detail_url`` 是 ``normalize_detail_url`` 规范化之后的网址
+  同一番号的兄弟条目 (同站、不同详情页) 因此不会互相取代. (fork) 影片快照的键另按归属 (``metadata_id``) 分开:
+  同号的两部片即使抓到同一详情页、内容不同, 也各留各的当前行; 没记归属的当前行 (早期写入) 仍被带归属的新内容取代. 键里的 ``detail_url`` 是 ``normalize_detail_url`` 规范化之后的网址
   (只删 ``i3_*`` / ``utm_*`` / ``dmmref`` / ``fbclid`` / ``gclid`` 等跟踪参数与 ``#fragment``, 协议与主机转小写, 其余字节与参数顺序原样保留),
   实时写入与回填共用; **原始网址在 ``page_fetches.url``** (快照正文的 ``source_url`` 是引擎规范化之后的网址, 旧 NFO ``local_nfo`` 例外:
   ``source_url`` 是原网址, 不规范化; 它的页面是 NFO 文件本身 (``origin_kind=file``)). ``payload`` 是 zstd 压缩的规范 JSON (去掉顶层 ``_`` 标记键, 与 ``payload_sha256`` 同口径).
@@ -1288,7 +1289,7 @@ class SourcesStore:
         async with self._lock:
             # 原文放进原文库也在锁内: 保留期清理持同一把锁删孤儿原文, 不会在「刚存好、行还没写」的空档里把它删掉.
             # 内容没变 (哈希与同键当前行相同, 只会写 snapshot_seen) 的观测不存正文, 只记页面元信息与正文哈希 (原文库不因反复刷新而增长).
-            unchanged = await self._unchanged_ids(conn, usable, encoded, base)
+            unchanged = await self._unchanged_ids(conn, usable, encoded, base, metadata_id)
             page_shas: dict[int, list[str | None]] = {}
             stored_shas: dict[int, list[str | None]] = {}
             for o in (*usable, *empties):
@@ -1302,7 +1303,7 @@ class SourcesStore:
                     kept_shas = stored_shas[id(obs)]
                     detail_url = normalize_detail_url(obs.detail_url)
                     key = {**base, "site_key": obs.key, "detail_url": detail_url}
-                    current = await ao.current_rows(conn, SNAPSHOTS, key)
+                    current, replaced = await self._current_of_owner(conn, key, metadata_id)  # (fork)
                     present = [s for s in kept_shas if s]  # 真存进原文库的; 只记元信息的不在其中
                     if current and (current[0]["payload_sha256"] == sha or _same_but_check_note(current[0], obs)):
                         sha = str(current[0]["payload_sha256"])  # (fork) 同一份内容记原来的哈希
@@ -1344,11 +1345,14 @@ class SourcesStore:
                                 "duration_ms": obs.duration_ms,
                                 "http_status": _last_status(obs.pages),
                             },
-                            key=key,
                             source=source,
                             decided_by=decided_by,
                             note=note,
                             commit=False,
+                        )
+                        await conn.executemany(  # (fork) 只取代同一归属的行 (见 ``_current_of_owner``)
+                            f"UPDATE {SNAPSHOTS} SET superseded_at = ?, superseded_by = ? WHERE id = ?",
+                            [(ao.now_iso(), snapshot_id, old_id) for old_id in replaced],
                         )
                         await write_pages(obs.pages, shas, kept_shas, snapshot_id=snapshot_id)
                     hashes[obs.key] = sha
@@ -1390,6 +1394,7 @@ class SourcesStore:
         usable: Sequence[SiteObservation],
         encoded: Sequence[tuple[str, bytes]],
         base: Mapping[str, str],
+        metadata_id: int | None,
     ) -> set[int]:
         """这一批里「内容没变、且原文库里已经有这份内容的正文」的观测 (``id(obs)``): 写进去的只会是 ``snapshot_seen``, 不再存正文.
 
@@ -1401,7 +1406,9 @@ class SourcesStore:
         for obs, (sha, _blob) in zip(usable, encoded, strict=True):
             key = (obs.key, normalize_detail_url(obs.detail_url))
             if key not in latest:
-                rows = await ao.current_rows(conn, SNAPSHOTS, {**base, "site_key": key[0], "detail_url": key[1]})
+                rows, _ = await self._current_of_owner(
+                    conn, {**base, "site_key": key[0], "detail_url": key[1]}, metadata_id
+                )
                 latest[key] = (
                     (rows[0]["payload_sha256"], await self._has_stored_body(conn, rows[0])) if rows else ("", False)
                 )
@@ -1411,6 +1418,25 @@ class SourcesStore:
                 out.add(id(obs))
             latest[key] = (sha, (has_body if prev_sha == sha else False) or carries_body)
         return out
+
+    @staticmethod
+    async def _current_of_owner(
+        conn: aiosqlite.Connection, key: Mapping[str, str], metadata_id: int | None
+    ) -> tuple[list[dict[str, Any]], list[int]]:
+        """(fork) 同键当前行里, 这次写入该拿来比内容的行, 与内容变了时该取代的行 id.
+
+        影片快照按归属分开: 同号的另一部片 (``metadata_id`` 不同) 的行既不比也不取代. 没记归属的行算在谁名下都行:
+        本片还没有自己的行时拿它比, 内容变了一起取代. 这次写入没带 ``metadata_id`` 时只取代没归属的行
+        (没有没归属的行时仍与现有行比内容, 相同只记 seen). 演员快照不分归属.
+        """
+        rows = await ao.current_rows(conn, SNAPSHOTS, key)
+        if key["subject_kind"] != "movie":
+            return rows, [int(r["id"]) for r in rows]
+        unowned = [r for r in rows if r["metadata_id"] is None]
+        if metadata_id is None:
+            return unowned or rows, [int(r["id"]) for r in unowned]
+        own = [r for r in rows if r["metadata_id"] == metadata_id]
+        return own or unowned, [int(r["id"]) for r in (*own, *unowned)]
 
     @staticmethod
     async def _page_already_recorded(

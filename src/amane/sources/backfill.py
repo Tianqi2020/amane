@@ -263,28 +263,37 @@ async def write_snapshots(store: SourcesStore, items: Sequence[BackfillItem]) ->
     if not items:
         return counts
     encoded = await asyncio.to_thread(_encode_items, items)
-    groups: dict[tuple[str, str, str, str], list[tuple[BackfillItem, str, bytes, str]]] = {}
+    groups: dict[tuple[str, str, str, str, int | None], list[tuple[BackfillItem, str, bytes, str]]] = {}
     for item, packed in zip(items, encoded, strict=True):
         if packed is None:
             counts.empty += 1
             continue
         sha, blob, csha = packed
-        key = (item.subject_kind, item.subject_key, item.site_key, normalize_detail_url(item.detail_url))
+        owner = item.metadata_id if item.subject_kind == "movie" else None  # (fork) 同号两部片各成各的链
+        key = (item.subject_kind, item.subject_key, item.site_key, normalize_detail_url(item.detail_url), owner)
         groups.setdefault(key, []).append((item, sha, blob, csha))
     conn = await store.connection()
     async with store.write_lock:
         try:
             touched: list[int] = []
-            for (kind, subject, site, detail_url), members in groups.items():
+            for (kind, subject, site, detail_url, owner), members in groups.items():
                 where = {"subject_kind": kind, "subject_key": subject, "site_key": site, "detail_url": detail_url}
                 existing = await ao.history_rows(conn, SNAPSHOTS, where)
+                if owner is not None:  # (fork) 别的片的行不参与去重与接链
+                    existing = [r for r in existing if r["metadata_id"] in (owner, None)]
                 # 去重按「比较用哈希」: 已有行的正文解出来按同一口径算 (只差跟踪参数的 source_url 算同一份)
                 existing_c = {
                     int(r["id"]): raw_archive.comparable_sha256(decode_payload(r["payload"])) for r in existing
                 }
                 seen = {(existing_c[int(r["id"])], r["time_basis"]) for r in existing}
                 known_shas = set(existing_c.values())
-                current = next((r for r in existing if r["superseded_by"] is None), None)
+                live = [r for r in existing if r["superseded_by"] is None]
+                if kind == "movie":  # (fork) 自己名下的优先; 没归属的回填项只接没归属的当前行
+                    live = sorted(
+                        (r for r in live if owner is not None or r["metadata_id"] is None),
+                        key=lambda r: r["metadata_id"] is None,
+                    )
+                current = live[0] if live else None
                 current_c = existing_c[int(current["id"])] if current is not None else None
                 fresh: list[tuple[BackfillItem, str, bytes]] = []
                 for item, sha, blob, csha in sorted(members, key=lambda m: (not m[0].archived, _utc(m[0].fetched_at))):

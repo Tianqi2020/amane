@@ -18,6 +18,8 @@ from amane.lineage.store import payload_sha256
 from amane.net.urls import normalize_detail_url
 from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore, decode_payload
 from amane.sources import store as store_module
+from amane.sources.backfill import BackfillItem, write_snapshots
+from amane.sources.film_delete import delete_film_sources
 from amane.sources.store import SCHEMA_VERSION, StoreClosedError, is_empty_snapshot, is_sources_file, redact_url
 
 NOW = datetime(2026, 12, 12, 1, 0, tzinfo=UTC)
@@ -821,4 +823,100 @@ async def test_attempt_note_wins_over_batch_note(stores) -> None:
     await _record(store, attempts=attempts, note="整批")
     rows = await _all(store, "fetch_attempts")
     assert {r["site_key"]: r["note"] for r in rows} == {"javdb": "单条", "javbus": "整批"}
+    await store.close()
+
+
+async def _raw_title(store: SourcesStore, film_id: int) -> str | None:
+    raw = await store.current_movie_raw(film_id, "AAA-001", by_number=False)
+    return raw["dmm"]["title"] if "dmm" in raw else None
+
+
+async def _dangling(store: SourcesStore) -> list[int]:
+    rows = await _all(store, "snapshots")
+    ids = {r["id"] for r in rows}
+    return [r["id"] for r in rows if r["superseded_by"] and r["superseded_by"] not in ids]
+
+
+@pytest.fixture
+def archive(tmp_path: Path):
+    raw_archive.set_archive_dir(tmp_path / "archive")  # 没设归档目录时删片按「备份失败」拒删
+    yield
+    raw_archive.set_archive_dir(None)
+
+
+async def _delete_film(store: SourcesStore, film_id: int) -> None:
+    await delete_film_sources(
+        store, [(film_id, "AAA-001")], numbers_with_siblings=("AAA-001",), urls_still_used=(), lineage_shas=()
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second_title", ["乙", "甲"])
+@pytest.mark.usefixtures("archive")
+async def test_same_number_films_on_one_page_each_keep_their_own_snapshot(stores, second_title: str) -> None:
+    store, _ = stores
+    await _record(store, [_obs(title="甲")], metadata_id=1)
+    await _record(store, [_obs(title=second_title)], metadata_id=2)
+    assert await _raw_title(store, 1) == "甲"
+    assert await _raw_title(store, 2) == second_title
+    await _record(store, [_obs(title="甲改")], metadata_id=1)  # 各自的链各自取代
+    assert await _raw_title(store, 1) == "甲改"
+    assert await _raw_title(store, 2) == second_title
+    await _delete_film(store, 2)
+    assert await _raw_title(store, 1) == "甲改"
+    assert await _dangling(store) == []
+    await store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("archive")
+async def test_owned_content_replaces_unowned_row_and_delete_brings_it_back(stores) -> None:
+    store, _ = stores
+    await _record(store, [_obs(title="旧")])
+    await _record(store, [_obs(title="新")], metadata_id=2)
+    old, new = await _all(store, "snapshots")
+    assert old["superseded_by"] == new["id"]
+    await _delete_film(store, 2)
+    (row,) = await _all(store, "snapshots")
+    assert row["id"] == old["id"] and row["superseded_by"] is None and row["superseded_at"] is None
+    await store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("archive")
+async def test_delete_restores_rows_an_older_version_let_a_sibling_supersede(stores) -> None:
+    store, _ = stores
+    await _record(store, [_obs(title="甲")], metadata_id=1)
+    await _record(store, [_obs(title="乙")], metadata_id=2)
+    first, second = await _all(store, "snapshots")
+    conn = await store.connection()
+    await conn.execute(
+        "UPDATE snapshots SET superseded_by = ?, superseded_at = ? WHERE id = ?",
+        [second["id"], second["created_at"], first["id"]],
+    )
+    await conn.commit()
+    await _delete_film(store, 2)
+    assert await _raw_title(store, 1) == "甲"
+    assert await _dangling(store) == []
+    await store.close()
+
+
+@pytest.mark.asyncio
+async def test_backfill_keeps_same_number_films_apart(stores) -> None:
+    store, _ = stores
+    items = [
+        BackfillItem(
+            subject_kind="movie",
+            subject_key="AAA-001",
+            site_key="dmm",
+            payload={"number": "AAA-001", "title": title},
+            detail_url="https://x.test/d/1",
+            fetched_at=NOW,
+            time_basis="task",
+            metadata_id=film_id,
+        )
+        for film_id, title in ((1, "甲"), (2, "乙"))
+    ]
+    await write_snapshots(store, items)
+    assert [await _raw_title(store, 1), await _raw_title(store, 2)] == ["甲", "乙"]
     await store.close()
