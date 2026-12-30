@@ -134,6 +134,31 @@ def exit_key(name: str, proxy: str | None) -> str:
     return f"{name}-{hashlib.sha1(proxy.encode(), usedforsecurity=False).hexdigest()[:8]}"
 
 
+def _proxy_address(url: str) -> str:
+    """(fork) 代理的「协议 + 主机 + 端口」; 账号密码不参与. ``localhost`` 与 ``127.0.0.1`` 是同一台."""
+    parts = urlsplit(url if "://" in url else f"http://{url}")
+    host = (parts.hostname or "").lower()
+    return f"{parts.scheme.lower()}://{'127.0.0.1' if host == 'localhost' else host}:{parts.port}"
+
+
+def _shared_groups(network: NetworkConfig) -> dict[str, str]:
+    """(fork) 代理地址 → 池里给这个地址显式填的出口分组 (几个都填了取先列的)."""
+    shared: dict[str, str] = {}
+    for cfg in network.proxy_exits.values():
+        if cfg.enabled and cfg.egress_group:
+            shared.setdefault(_proxy_address(cfg.url), f"g:{cfg.egress_group}")
+    return shared
+
+
+def _address_group(proxy: str | None, shared: Mapping[str, str]) -> str:
+    """(fork, Q485) 没填出口分组时按实际代理地址归组: 同一个地址起几个名字 (含全局代理、站点专用代理) 是同一个公网 IP,
+    限速与冷却合并计算. 没有代理就是直连."""
+    if not proxy:
+        return EXIT_DIRECT
+    address = _proxy_address(proxy)
+    return shared.get(address) or f"a:{hashlib.sha1(address.encode(), usedforsecurity=False).hexdigest()[:8]}"
+
+
 # ---- 健康状态 ----
 
 
@@ -1281,10 +1306,11 @@ def _merge_direct_and_default(
 def _known_exits(network: NetworkConfig) -> tuple[dict[str, ExitSpec], ExitSpec, ExitSpec]:
     """(池里启用的出口, 直连, 全局代理)."""
     named: dict[str, ExitSpec] = {}
+    shared = _shared_groups(network)  # (fork)
     for name, cfg in network.proxy_exits.items():
         if not cfg.enabled:
             continue
-        group = f"g:{cfg.egress_group}" if cfg.egress_group else exit_key(name, cfg.url)
+        group = f"g:{cfg.egress_group}" if cfg.egress_group else _address_group(cfg.url, shared)  # (fork)
         named[name] = ExitSpec(
             name=name,
             proxy=cfg.url,
@@ -1295,7 +1321,11 @@ def _known_exits(network: NetworkConfig) -> tuple[dict[str, ExitSpec], ExitSpec,
         )
     direct = DIRECT_EXIT
     global_key = exit_key(EXIT_GLOBAL, network.proxy)
-    return named, direct, ExitSpec(EXIT_GLOBAL, network.proxy, "unknown", global_key, global_key)
+    return (
+        named,
+        direct,
+        ExitSpec(EXIT_GLOBAL, network.proxy, "unknown", _address_group(network.proxy, shared), global_key),
+    )
 
 
 def _chosen_exits(
@@ -1385,8 +1415,8 @@ def _primary_account_exit(
             return spec
     if proxy == network.proxy:
         return global_spec
-    key = exit_key(EXIT_SITE, proxy)
-    return ExitSpec(EXIT_SITE, proxy, "unknown", key, key)
+    group = _address_group(proxy, _shared_groups(network))  # (fork)
+    return ExitSpec(EXIT_SITE, proxy, "unknown", group, exit_key(EXIT_SITE, proxy))
 
 
 def _account_plan(

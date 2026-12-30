@@ -10,7 +10,7 @@ import structlog.testing
 from curl_cffi import CurlError
 
 from amane.app.runtime import build_network_stack
-from amane.config import HotSettings, SiteConfig
+from amane.config import HotSettings, NetworkConfig, SiteConfig
 from amane.crawlers import host_gate
 from amane.crawlers.http import HttpClient
 from amane.net import proxy_pool
@@ -29,6 +29,7 @@ from amane.net.proxy_pool import (
     ExitRouter,
     ExitSpec,
     SitePlan,
+    _known_exits,
     _takes_default_exits,
     exit_key,
     pin_exit,
@@ -208,6 +209,27 @@ class TestPlanExpansion:
         assert plan is not None
         groups = {s.name: s.group for s in plan.exits}
         assert groups["a"] == groups["b"] != groups["c"]
+
+    def test_same_proxy_address_is_one_exit_group(self) -> None:
+        """(fork, Q485) 没填分组时按协议 + 主机 + 端口归组; 账号密码不同不分开, 显式分组优先."""
+        network = NetworkConfig.model_validate(
+            {
+                "proxy": "http://127.0.0.1:1001",
+                "proxy_exits": {
+                    "same": {"url": "http://localhost:1001"},
+                    "user": {"url": "http://u:FAKE-PW-1@127.0.0.1:1001"},
+                    "other_port": {"url": "http://127.0.0.1:1002"},
+                    "apart": {"url": "http://127.0.0.1:1001", "egress_group": "x"},
+                },
+            }
+        )
+
+        named, direct, global_spec = _known_exits(network)
+
+        assert named["apart"].group == "g:x"
+        assert named["same"].group == named["user"].group == global_spec.group == "g:x"
+        assert named["other_port"].group not in ("g:x", direct.group)
+        assert len({s.key for s in [*named.values(), global_spec]}) == 5
 
 
 class TestExitHealth:

@@ -2233,7 +2233,7 @@
           },
           "egress_group": {
             "label": "Exit group",
-            "description": "Exits with the same public IP share a group name; their rate limits and cooldowns are counted together. Empty = independent"
+            "description": "Exits with the same public IP share a group name; their rate limits and cooldowns are counted together. Empty = grouped by proxy address (scheme, host, port)"
           }
         }
       },

@@ -710,7 +710,7 @@ class ProxyExit(SettingsModel):
     egress_group: str = Field(
         default="",
         max_length=32,
-        description="出口分组: 公网 IP 相同的出口填同一个组名, 它们的限速与冷却合并计算; 留空 = 各自独立",
+        description="出口分组: 公网 IP 相同的出口填同一个组名, 它们的限速与冷却合并计算; 留空 = 按代理地址 (协议、主机、端口) 归组",
     )
 
     @field_validator("url")
