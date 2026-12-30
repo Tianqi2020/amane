@@ -6,6 +6,17 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { client as apiClient } from "@/client/client.gen";
+import { useFilmSelection } from "@/hooks/use-film-selection";
+import { SeriesShelfRows } from "@/components/library-shelf/series-shelf-rows";
+import { RecomputePanel, ResultDetail } from "@/components/lineage/recompute-panel";
+import { NameZhCard } from "@/components/localized-names/name-zh-card";
+import { RootsSidebar } from "@/components/path-picker/roots-sidebar";
+import { AffectedFilmsCard } from "@/components/provenance/affected-films-card";
+import { ProxyExitStatusCard } from "@/components/proxy-exits/proxy-exit-status-card";
+import { SchedulesPage } from "@/components/schedule/schedules-page";
+import { SeriesAlertsTab } from "@/components/series/series-alerts-tab";
+import { SeriesSubscriptionsTab } from "@/components/series/series-subscriptions-tab";
+import { SeriesWorksSection } from "@/components/series/series-works-section";
 import { ActorIdentityPanel } from "@/components/media/actor-identity-panel";
 import { FanartLightbox } from "@/components/media/fanart-lightbox";
 import { verdictColor } from "@/components/metadata/lineage-labels";
@@ -77,6 +88,65 @@ describe("读取失败时给出错误和重试, 不整块消失", () => {
     await show(<ActorIdentityPanel actorId={1} />);
     expect(await screen.findByText("boom")).toBeTruthy();
     expect(screen.queryByText(i18n.t("metadata:actors.identity.trust"))).toBeNull();
+  });
+});
+
+const SHELF_ROW = {
+  id: 1,
+  name: "系列甲",
+  count: 3,
+  is_favorite: false,
+  owned_works: null,
+  total_works: null,
+  studio: null,
+};
+
+function ShelfRows() {
+  const selection = useFilmSelection("scope");
+  return (
+    <SeriesShelfRows
+      rows={[SHELF_ROW as never]} // 只给行里用到的字段
+      loading={false}
+      emptyMessage="空"
+      edge={{ enabled: false, seconds: 3 }}
+      selection={selection}
+    />
+  );
+}
+
+describe("出错不当成「没有数据」", () => {
+  it.each([
+    { name: "系列行", node: <ShelfRows />, empty: null },
+    { name: "重算运行记录", node: <RecomputePanel />, empty: "lineage:recompute.noRuns" },
+    { name: "重算明细", node: <ResultDetail metadataId={1} />, empty: null },
+    { name: "中文名覆盖率", node: <NameZhCard />, empty: null },
+    { name: "代理出口", node: <ProxyExitStatusCard />, empty: "settings:proxyExits.status.empty" },
+    { name: "定时任务", node: <SchedulesPage />, empty: "schedules:empty" },
+    { name: "新片", node: <SeriesAlertsTab />, empty: "seriesGaps:alerts.empty" },
+    { name: "订阅清单", node: <SeriesSubscriptionsTab />, empty: "seriesGaps:subscriptions.empty" },
+    {
+      name: "系列作品清单",
+      node: <SeriesWorksSection catalogId={1} />,
+      empty: "seriesGaps:section.noCatalog",
+    },
+    { name: "盘符", node: <RootsSidebar currentPath="/" onNavigate={() => {}} />, empty: null },
+    { name: "受影响的片", node: <AffectedFilmsCard />, empty: null },
+  ])("$name", async ({ node, empty }) => {
+    serve(/./, () => ({}));
+    await show(node);
+    expect((await screen.findAllByText("boom")).length).toBeGreaterThan(0);
+    expect(
+      screen.getAllByRole("button", { name: i18n.t("common:actions.retry") }).length,
+    ).toBeGreaterThan(0);
+    if (empty !== null) expect(screen.queryByText(t(empty))).toBeNull();
+  });
+
+  it("重算结果读不到时不显示「没有符合条件的结果」", async () => {
+    const run = { run_id: "r1", scope: "all", state: "done", created_at: "2026-01-01T00:00:00Z" };
+    serve(/results/, () => ({ items: [run] }));
+    await show(<RecomputePanel />);
+    expect(await screen.findByText("boom")).toBeTruthy();
+    expect(screen.queryByText(t("lineage:recompute.noResults"))).toBeNull();
   });
 });
 

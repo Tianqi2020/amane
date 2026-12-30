@@ -50,6 +50,7 @@ import type {
   WorkFormat,
   WorkSource,
 } from "@/client/types.gen";
+import { QueryError } from "@/components/common/query-error";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { type DownloadBadgeProps, useDownloadMark } from "@/components/downloads/download-badge";
 import { DownloadButton } from "@/components/downloads/download-button";
@@ -622,7 +623,8 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
     ...getSeriesCatalogOptions({ path: { catalog_id: catalogIdProp ?? 0 } }),
     enabled: catalogIdProp !== null,
   });
-  const { data, isLoading } = seriesId !== null ? bySeries : byCatalog;
+  const catalogQuery = seriesId !== null ? bySeries : byCatalog;
+  const { data, isLoading } = catalogQuery;
   const catalog = data?.catalog ?? null;
   const showLimited = useUIStore((state) => state.seriesShowLimited);
   const setShowLimited = useUIStore((state) => state.setSeriesShowLimited);
@@ -973,7 +975,10 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
       )}
 
       {isLoading && <Loader size="sm" />}
-      {!isLoading && catalog == null && (
+      {catalogQuery.isError && (
+        <QueryError error={catalogQuery.error} onRetry={() => void catalogQuery.refetch()} />
+      )}
+      {!isLoading && !catalogQuery.isError && catalog == null && (
         <Text size="sm" c="dimmed">
           {data?.unresolved_reason
             ? t("section.unresolved", { reason: data.unresolved_reason })
