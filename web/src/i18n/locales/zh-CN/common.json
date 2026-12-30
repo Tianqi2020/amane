@@ -303,7 +303,7 @@
   },
   "systemAlerts": {
     "reviveSkippedWrites": {
-      "title": "有 {{value}} 个任务以前因一时故障失败，没有自动重做",
+      "title": "有 {{value}} 个任务以前因一时故障失败, 没有自动重做",
       "body": "要做请到「任务」页对这些任务点「重试」"
     },
     "backgroundFailure": {

@@ -84,7 +84,9 @@ async def test_startup_does_not_requeue_tasks_that_write_the_library(
 
     assert await revive_transient_failed(repo, (task_type,), hot) == 0
 
-    assert [t.status for t in await repo.list_tasks()] == [TaskStatus.FAILED]
+    # 按任务本身看: 改库的几类另排了只读的过期检查 (``NFO_LAG_TYPES``)
+    left = await repo.get_task(task.id)
+    assert left is not None and left.status == TaskStatus.FAILED
     [alert] = board.items()
     assert (alert.code, alert.params) == ("revive_skipped_writes", {"value": "1"})
     assert failures.dismiss(alert.key)
@@ -97,7 +99,8 @@ async def test_startup_requeues_tasks_that_only_write_the_database(repo: Reposit
     hot.facet_dedup.sync_nfo = True
     hot.file_marks.auto_update = False
     types = (TaskType.FACET_DEDUP, TaskType.ACTOR_SCRAPE, TaskType.REFRESH)
-    for task_type, payload in zip(types, ({}, {"actor_id": 1}, {"library_id": 1}), strict=True):
+    payloads: list[dict[str, object]] = [{}, {"actor_id": 1}, {"library_id": 1}]
+    for task_type, payload in zip(types, payloads, strict=True):
         task = await repo.create_task(task_type, payload)
         assert task.id is not None
         await repo.fail_task(task.id, "database is locked")
