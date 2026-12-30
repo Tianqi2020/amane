@@ -57,13 +57,14 @@ from typing import TYPE_CHECKING, Any
 import aiosqlite
 import structlog
 
-from .. import failures
+from .. import failures, task_issues
 from ..db import raw_archive
 from ..lineage import append_only as ao
 from ..net.errors import FailureReason
 from ..net.urls import normalize_detail_url, redact_stored_url
+from ..store_backup import backup_if_outdated
 from .pages import sha256_hex
-from .safeopen import DatabaseUnavailable, OpenBackoff, open_guarded
+from .safeopen import DatabaseTooNew, DatabaseUnavailable, OpenBackoff, open_guarded, too_new
 
 if TYPE_CHECKING:
     from ..aggregate.models import FetchAttempt, SiteObservation
@@ -209,6 +210,12 @@ def _last_status(pages: Sequence[CapturedPage]) -> int | None:
     return next((p.http_status for p in reversed(pages) if p.http_status is not None), None)
 
 
+def _fail_task_if_too_new(exc: BaseException) -> None:
+    """(fork) 库比程序新时第一层写入全丢: 正在跑的任务记失败, 不能当作做成了."""
+    if isinstance(exc, DatabaseTooNew):
+        task_issues.fail(f"第一层抓取记录没存下: {exc}")
+
+
 class StoreClosedError(RuntimeError):
     """来源库已关闭后又被读写."""
 
@@ -283,12 +290,13 @@ class SourcesStore:
     async def _open(self) -> aiosqlite.Connection:
         conn = await open_guarded(self._db_path, SOURCES_DB_NAME, _KNOWN_TABLES)
         try:
-            await conn.execute("PRAGMA journal_mode=WAL")
             async with conn.execute("PRAGMA user_version") as cur:
                 row = await cur.fetchone()
             version = int(row[0]) if row else 0
             if version > SCHEMA_VERSION:
-                raise RuntimeError(f"{SOURCES_DB_NAME} 的表结构版本 {version} 比本程序认识的新")
+                raise too_new(SOURCES_DB_NAME, version, SCHEMA_VERSION)
+            await asyncio.to_thread(backup_if_outdated, self._db_path, SCHEMA_VERSION)  # (fork) 做不成就不升级
+            await conn.execute("PRAGMA journal_mode=WAL")
             await self._create_tables(conn)
             if 0 < version < 2:
                 await self._migrate_1_to_2(conn)
@@ -585,6 +593,7 @@ class SourcesStore:
             async with self._lock:
                 return await self._append_resource_fetch(conn, row)
         except DatabaseUnavailable as exc:
+            _fail_task_if_too_new(exc)
             failures.lost("resource_fetch", _FETCH_LOST, exc)  # (fork)
             return None
         except Exception as exc:
@@ -1111,6 +1120,7 @@ class SourcesStore:
             except DatabaseUnavailable as exc:
                 # 原文库打不开 (坏库 / 冷却中): 降级. 页面只记元信息, 正文哈希记空 (库里没有这份正文), 快照照写, 并记一条 error
                 logger.error("raw pages store unavailable: snapshots written without page bodies", error=str(exc))
+                _fail_task_if_too_new(exc)  # (fork)
                 failures.lost("raw_pages", "原文库打不开, 页面正文没存", exc, count=len(usable))  # (fork)
                 return [None] * len(pages), [None] * len(pages)
             shas = [next(stored) if (not p.truncated and p.body) else None for p in pages]
@@ -1166,6 +1176,7 @@ class SourcesStore:
                     sites=[o.key for o in observations],
                     exc_info=True,
                 )
+            _fail_task_if_too_new(exc)  # (fork)
             failures.lost("sources_record", "来源库写不进, 站点快照没存下", exc)  # (fork)
             if on_error is not None:
                 on_error(exc)

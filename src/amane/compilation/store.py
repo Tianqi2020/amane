@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 from collections.abc import Mapping, Sequence
@@ -15,6 +16,7 @@ from pathlib import Path
 
 import aiosqlite
 
+from ..store_backup import backup_if_columns_missing
 from .avbase import AvbaseWork, WorkRef
 
 __all__ = ["ARCHIVE_CURSOR", "COMPILATION_DB_NAME", "CompilationStore", "now_iso", "read_release_dates"]
@@ -60,6 +62,8 @@ class CompilationStore:
     async def _db(self) -> aiosqlite.Connection:
         if self._conn is None:
             self._path.parent.mkdir(parents=True, exist_ok=True)
+            # (fork) 下面要补列: 先备份, 做不成就不打开
+            await asyncio.to_thread(backup_if_columns_missing, self._path, {"avbase_works": ("covers",)})
             conn = await aiosqlite.connect(self._path)
             await conn.execute("PRAGMA journal_mode=WAL")
             for statement in _SCHEMA:

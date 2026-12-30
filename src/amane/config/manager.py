@@ -2478,7 +2478,21 @@ class BackupConfig(SettingsModel):
     """(fork) 数据库备份: 每天做一次; 分层保留与自动清理 (``db/backup_retention``) 暂停用."""
 
     enabled: bool = Field(
-        default=True, description="每天自动备份主库. 目前只增不删, 旧备份要自己移走 (数据目录的 backups 子目录)"
+        default=True,
+        description="每天自动备份主库和不大的其它库. 主库的备份只增不删, 旧备份要自己移走 (数据目录的 backups 子目录)",
+    )
+    daily_other_max_gb: float = Field(
+        default=2,
+        ge=0,
+        le=1_000_000,
+        allow_inf_nan=False,
+        description="主库以外的库 (sources.db 等) 不超过这么大 (GB) 才每天备份, 更大的只在升级结构前备份. 0 表示都不做每日备份",
+    )
+    daily_other_keep: int = Field(
+        default=3,
+        ge=0,
+        le=100,
+        description="主库以外每个库留最近几份每日备份, 更早的每日备份直接删 (升级前备份不删). 0 表示不删",
     )
     auto_cleanup: bool = Field(
         default=False,
