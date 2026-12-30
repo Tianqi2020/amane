@@ -43,6 +43,7 @@ import type {
   TaskGroupItem,
   TaskGroupStatus,
 } from "@/client/types.gen";
+import { QueryError } from "@/components/common/query-error";
 import { TaskTree } from "@/components/task/task-tree";
 import { GroupCancelDialog } from "@/components/task/group-cancel-dialog"; // (fork)
 import { FilmCancelBar, useFilmSelection } from "@/components/task/group-film-selection"; // (fork)
@@ -114,7 +115,7 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
     setPage(1);
     films.setSelected(new Set());
   };
-  const { data, isLoading } = useQuery(
+  const tasksQuery = useQuery(
     listTaskGroupTasksOptions({
       path: { group_id: group.id },
       query: {
@@ -127,6 +128,7 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
       },
     }),
   );
+  const { data, isLoading } = tasksQuery;
   const batchMutation = useMutation({
     ...batchTasksMutation(),
     onSuccess: (res, vars) => {
@@ -145,7 +147,10 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
       invalidateTaskGroupQueries(queryClient);
     },
     onError: (err) =>
-      notifications.show({ message: extractErrorMessage(err, t("listLoadFailed")), color: "red" }),
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      }),
   });
   const retranslateMutation = useMutation({
     ...batchSubmitTasksMutation(),
@@ -158,7 +163,10 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
       invalidateTaskGroupQueries(queryClient);
     },
     onError: (err) =>
-      notifications.show({ message: extractErrorMessage(err, t("listLoadFailed")), color: "red" }),
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      }),
   });
   const [collecting, setCollecting] = useState(false);
 
@@ -322,7 +330,10 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
           pending: batchMutation.isPending,
         }}
       />
-      {!isLoading && total === 0 && <EmptyState message={t("empty")} />}
+      {tasksQuery.isError && (
+        <QueryError error={tasksQuery.error} onRetry={() => void tasksQuery.refetch()} />
+      )}
+      {!isLoading && !tasksQuery.isError && total === 0 && <EmptyState message={t("empty")} />}
       <ListPagination totalPages={pages} page={page} onChange={setPage} />
     </Stack>
   );

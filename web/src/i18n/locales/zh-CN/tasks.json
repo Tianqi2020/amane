@@ -355,7 +355,16 @@
       "groupsSkipped": "有 {{num}} 组因预估之后判定变了整组跳过, 需要重新预估再做",
       "previewOnly": "预估 (只读, 没有写库), 共 {{total}} 行",
       "undo": "撤销本次重审 ({{num}})",
-      "undoHint": "把这次重审改动的待审行全部还原, 从新到旧逐条撤销"
+      "undoHint": "把这次重审改动的待审行全部还原, 从新到旧逐条撤销",
+      "outcome": {
+        "auto": "自动处理",
+        "withdraw": "撤回",
+        "retag": "改写理由",
+        "keep": "保持不动",
+        "needs_rescrape": "需要重刮",
+        "needs_model": "需要模型",
+        "skipped": "跳过"
+      }
     },
     "posterUpscale": {
       "stopped": "到时停止, 剩 {{value}}",
@@ -771,7 +780,19 @@
       "failed": "失败 {{value}}",
       "duration": "用时 {{value}} 秒",
       "incomplete": "没有算完, 可用同一个运行编号续跑",
-      "blocked": "沙盒跳过的写操作: {{list}}"
+      "blocked": "沙盒跳过的写操作: {{list}}",
+      "blockedName": {
+        "record_sources": "记录来源",
+        "mark_raw_stale": "标记快照过期",
+        "note_translation_health": "记翻译状态",
+        "release_stale_locks": "解开过期的锁",
+        "materialize_images": "下载图片",
+        "upsert_metadata": "写影片资料",
+        "lineage_record": "记来源追溯",
+        "followups": "派生后续任务",
+        "identity_review": "提身份审核",
+        "genre_canon_record": "记类别映射"
+      }
     },
     "outputsCheck": {
       "scanned": "核对 {{value}} 个文件",
@@ -854,7 +875,29 @@
       "truncated": "只列出了前 500 条, 其余只计数.",
       "internalWritten": "缓存包 {{value}}"
     },
-    "lockedSkipped": "因锁跳过 {{value}}"
+    "lockedSkipped": "因锁跳过 {{value}}",
+    "forumFailure": {
+      "navigation_failed": "打开页面失败",
+      "page_content_failed": "读页面内容失败",
+      "member_check_failed": "会员状态查不到",
+      "wallet_unparsed": "会员页认不出",
+      "search_timeout": "搜索超时",
+      "search_cooldown": "搜索冷却中",
+      "no_attachment": "帖子里没有附件",
+      "quota_unknown": "判断不了下载次数, 没有点下载",
+      "bad_attachment_id": "附件编号认不出",
+      "download_failed": "下载失败",
+      "unexpected_error": "意外错误, 详见日志",
+      "rejected": "附件被拒收",
+      "attachment_too_large": "附件超过大小上限",
+      "archive_too_large": "压缩包太大",
+      "archive_bad_archive": "压缩包损坏",
+      "archive_too_many_entries": "压缩包里文件太多",
+      "archive_unsupported": "不支持的附件类型",
+      "torrent_unparsable": "种子解析不了",
+      "read_failed": "读下载文件失败",
+      "archive_error": "解压出错"
+    }
   },
   "status": {
     "queued": "排队中",

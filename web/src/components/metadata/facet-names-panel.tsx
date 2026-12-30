@@ -16,6 +16,7 @@ import {
   submitTaskMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { FilmRuleSortField, UnmappedFacetName } from "@/client/types.gen";
+import { QueryError } from "@/components/common/query-error";
 import { SettingsLink } from "@/components/common/settings-link";
 import { SortableTh } from "@/components/common/sortable-th";
 import { FacetNamesSyncCounts } from "@/components/task/task-result-panel";
@@ -331,7 +332,7 @@ function RevertTab() {
             <Text size="sm">
               {t("facetNames.revert.markerItem", {
                 id: marker.task_id ?? "-",
-                kind: marker.kind,
+                kind: t(`facetNames.filmRules.${marker.kind}`, { defaultValue: marker.kind }),
                 names: marker.name_count,
               })}
             </Text>
@@ -411,6 +412,8 @@ function FilmRulesTab({ panelKind }: { panelKind: NameKind }) {
       />
       {query.isPending ? (
         <Loader size="sm" />
+      ) : query.isError && data === undefined ? (
+        <QueryError error={query.error} onRetry={() => void query.refetch()} />
       ) : (data?.items ?? []).length === 0 ? (
         <Text size="sm" c="dimmed">
           {t("facetNames.filmRules.empty")}
@@ -528,6 +531,9 @@ function UnmappedTab({ kind }: { kind: NameKind }) {
   const items = useSortedRows(query.data?.items ?? [], accessors, sort.sortBy, sort.order);
   if (query.isPending) return <Loader size="sm" />;
   const data = query.data;
+  if (query.isError && !data) {
+    return <QueryError error={query.error} onRetry={() => void query.refetch()} />;
+  }
   if (!data?.available) {
     return (
       <Text size="sm" c="dimmed">

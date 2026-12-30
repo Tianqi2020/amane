@@ -5506,7 +5506,9 @@
       "label": "Master key",
       "file": "Choose file",
       "note": "Generate and keep the master key in Vaultwarden; the app does not store it."
-    }
+    },
+    "readFailed": "Could not read the file: {{reason}}",
+    "readFailedUnknown": "the file is unreadable"
   },
   "modelField": {
     "latest": "Latest {{line}}",

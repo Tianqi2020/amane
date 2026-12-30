@@ -420,7 +420,16 @@
       "undo": "Undo this rejudge ({{num}})",
       "undoHint": "Restore every review row this rejudge changed, newest first",
       "stale": "Estimate out of date, nothing done",
-      "staleWritten": "Estimate out of date; {{value}} rows were done before it stopped"
+      "staleWritten": "Estimate out of date; {{value}} rows were done before it stopped",
+      "outcome": {
+        "auto": "resolve automatically",
+        "withdraw": "withdraw",
+        "retag": "rewrite reason",
+        "keep": "keep",
+        "needs_rescrape": "needs rescrape",
+        "needs_model": "needs model",
+        "skipped": "skipped"
+      }
     },
     "posterUpscale": {
       "stopped": "Stopped, {{value}} left",
@@ -845,7 +854,19 @@
       "failed": "Failed {{value}}",
       "duration": "{{value}}s",
       "incomplete": "Not finished; resume with the same run id",
-      "blocked": "Writes skipped in sandbox: {{list}}"
+      "blocked": "Writes skipped in sandbox: {{list}}",
+      "blockedName": {
+        "record_sources": "record sources",
+        "mark_raw_stale": "mark snapshots stale",
+        "note_translation_health": "record translation health",
+        "release_stale_locks": "release stale locks",
+        "materialize_images": "download images",
+        "upsert_metadata": "write film data",
+        "lineage_record": "record lineage",
+        "followups": "follow-up tasks",
+        "identity_review": "open identity review",
+        "genre_canon_record": "record genre mapping"
+      }
     },
     "outputsCheck": {
       "scanned": "{{value}} files checked",
@@ -929,7 +950,29 @@
       "truncated": "Only the first 500 are listed; the rest are counted.",
       "internalWritten": "Cache packs {{value}}"
     },
-    "lockedSkipped": "Skipped (locked) {{value}}"
+    "lockedSkipped": "Skipped (locked) {{value}}",
+    "forumFailure": {
+      "navigation_failed": "page did not open",
+      "page_content_failed": "page content unreadable",
+      "member_check_failed": "membership check failed",
+      "wallet_unparsed": "member page not recognised",
+      "search_timeout": "search timed out",
+      "search_cooldown": "search cooling down",
+      "no_attachment": "post has no attachment",
+      "quota_unknown": "download quota unknown, not clicked",
+      "bad_attachment_id": "attachment id not recognised",
+      "download_failed": "download failed",
+      "unexpected_error": "unexpected error, see logs",
+      "rejected": "attachment rejected",
+      "attachment_too_large": "attachment too large",
+      "archive_too_large": "archive too large",
+      "archive_bad_archive": "corrupt archive",
+      "archive_too_many_entries": "too many files in archive",
+      "archive_unsupported": "unsupported attachment type",
+      "torrent_unparsable": "torrent not parsable",
+      "read_failed": "could not read the downloaded file",
+      "archive_error": "extraction error"
+    }
   },
   "status": {
     "queued": "Queued",
@@ -1681,10 +1724,10 @@
     "confirmOrganize_other": "This will start organizing {{count}} queued tasks, and newly submitted organize tasks will also start right away. Organizing moves/renames files in your libraries (on a NAS, that changes files on the NAS).",
     "releaseOrganize": "Release organize",
     "pick": "Tick the types to release; unticked ones stay held.",
-    "typeRow_one": "{{type}} ({{count}} queued)",
-    "typeRow_other": "{{type}} ({{count}} queued)",
     "organizeHint": "Organizing moves/renames files in your libraries (on a NAS, that changes files on the NAS), so it can only be released on its own.",
-    "released": "Released: {{types}}"
+    "released": "Released: {{types}}",
+    "typeRow_one": "{{type}} ({{count}} queued)",
+    "typeRow_other": "{{type}} ({{count}} queued)"
   },
   "rescueFailed": {
     "badge": "Fallback site failed",

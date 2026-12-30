@@ -400,7 +400,17 @@ export function MetaTable({
     [queryClient],
   );
 
-  const scrapeOne = useMutation(submitTaskMutation());
+  // (fork) 行内重新刮削: 成功失败都要说.
+  const scrapeOne = useMutation({
+    ...submitTaskMutation(),
+    onSuccess: () =>
+      notifications.show({ message: t("common:toast.scrapeStarted"), color: "blue" }),
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      }),
+  });
   const sitesPicker = useScrapeSitesPicker();
   const pickSites = sitesPicker.pick;
   const deleteOne = useMutation({

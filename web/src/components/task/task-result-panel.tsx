@@ -49,7 +49,7 @@ import { FailedRejudgeUndo } from "@/components/reviews/failed-rejudge-undo"; //
 import { useUndoRejudgeTask } from "@/components/reviews/use-rejudge";
 import { assertNever } from "@/lib/exhaustive";
 import { toneColor } from "@/lib/ui-colors";
-import { javlibraryFailureLabel } from "@/lib/javlibrary-failure";
+import { forumFailureLabel, javlibraryFailureLabel } from "@/lib/javlibrary-failure";
 import { SITE_OUTCOME_KINDS } from "@/lib/exhaustive-maps";
 import type { TaskResult } from "@/lib/task/display";
 import { OriginLink } from "@/components/common/origin-link";
@@ -1273,7 +1273,7 @@ function ForumSearchCounts({ result }: { result: Extract<TaskResult, { type: "fo
     );
   }
   const failures = Object.entries(result.failures ?? {})
-    .map(([category, count]) => `${category} ${count}`)
+    .map(([category, count]) => `${forumFailureLabel(t as never, category)} ${count}`) // 类型同下面 JavLibrary 那处
     .join(", ");
   return (
     <Stack gap={4}>
@@ -1602,7 +1602,10 @@ function LineageBackfillCounts({
 
 function RecomputeCounts({ result }: { result: Extract<TaskResult, { type: "recompute" }> }) {
   const { t } = useTranslation("tasks");
-  const blocked = Object.keys(result.blocked_side_effects ?? {});
+  // (fork) 内部写操作名换成说明, 并带上各自的片数.
+  const blocked = Object.entries(result.blocked_side_effects ?? {}).map(
+    ([name, n]) => `${t(`result.recompute.blockedName.${name}`, { defaultValue: name })} ${n}`,
+  );
   return (
     <Stack gap={4}>
       {result.affected_only && (
@@ -1733,10 +1736,13 @@ function OutputsStaleCheckCounts({
 }: {
   result: Extract<TaskResult, { type: "outputs_stale_check" }>;
 }) {
-  const { t } = useTranslation("tasks");
+  const { t } = useTranslation(["tasks", "dataUsage"]);
   const counts = result.counts ?? {};
   const problems = result.problems ?? [];
   const fields = Object.entries(result.by_field ?? {});
+  // (fork) 字段名、状态与影片详情「已写到 NAS」用同一套文案.
+  const fieldName = (name: string) =>
+    t(`dataUsage:outputs.stale.fields.${name}`, { defaultValue: name });
   return (
     <Stack gap={4}>
       <Group gap="xs">
@@ -1763,13 +1769,15 @@ function OutputsStaleCheckCounts({
       {fields.length > 0 && (
         <Text size="xs">
           {t("result.outputsStaleCheck.byField", {
-            list: fields.map(([name, n]) => `${name} ${n}`).join(", "),
+            list: fields.map(([name, n]) => `${fieldName(name)} ${n}`).join(", "),
           })}
         </Text>
       )}
       {problems.slice(0, 20).map((p) => (
         <Text key={p.id} size="xs" style={{ wordBreak: "break-all" }}>
-          {p.number ?? p.path}: {(p.changed_fields ?? []).join(", ") || p.status}
+          {p.number ?? p.path}:{" "}
+          {(p.changed_fields ?? []).map(fieldName).join(", ") ||
+            t(`dataUsage:outputs.stale.status.${p.status}`, { defaultValue: p.status })}
         </Text>
       ))}
       {result.truncated ? (
@@ -2350,7 +2358,7 @@ function ReviewRejudgeCounts({
           .filter(([, n]) => n > 0)
           .map(([name, n]) => (
             <Badge key={name} variant="light" color="gray">
-              {name} {n}
+              {t(`result.reviewRejudge.outcome.${name}`, { defaultValue: name })} {n}
             </Badge>
           ))}
       </Group>

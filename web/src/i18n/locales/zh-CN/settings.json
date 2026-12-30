@@ -5475,7 +5475,9 @@
       "label": "主密钥",
       "file": "选择文件",
       "note": "主密钥请在 Vaultwarden 生成并保存, 程序不保留."
-    }
+    },
+    "readFailed": "读取文件失败: {{reason}}",
+    "readFailedUnknown": "文件读不出来"
   },
   "modelField": {
     "latest": "最新 {{line}}",

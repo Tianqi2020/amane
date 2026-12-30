@@ -57,6 +57,7 @@
     "basesConflict": "类别依据 (几个来源不一致)",
     "evidence": {
       "dmmCategory": "DMM 原始类目: {{name}}",
+      "dmmCategoryNamed": "DMM 原始类目: {{name}}（{{category}}）",
       "sourceWork": "{{source}} 登记了 {{actor}} 出演 {{number}} ({{by}})",
       "by": {
         "name": "署名对得上",
@@ -844,7 +845,9 @@
       "action": "从缓存包还原",
       "done": "已还原"
     },
-    "confirmClearAway": "压缩包在 115 上, 本机没有. 只清除弃置状态不会恢复视频文件, 115 上的包留着. 继续?"
+    "confirmClearAway": "压缩包在 115 上, 本机没有. 只清除弃置状态不会恢复视频文件, 115 上的包留着. 继续?",
+    "watchLost": "查询任务进度连续出错, 已停止跟进（{{reason}}）。结果请到任务页查看。",
+    "watchTimeout": "任务还没结束, 已停止跟进。结果请到任务页查看。"
   },
   "retranslate": {
     "selected": "补译简介",
@@ -954,7 +957,7 @@
     "preview": "预览",
     "run": "执行",
     "runTitle": "同步片商 / 厂牌名",
-    "runBody": "预演结果: 规则 新增 {{added}} / 改 {{changed}} / 删 {{removed}} (其中按片写的 {{byFilm}}); 库里改名 {{renamed}}、并入 {{merged}}, 按片改名的影片 {{filmChanges}} 部、逐片结论预计写 {{filmRules}} 条 (按同一集合预算的预计条数, 真跑可能比预演多; 共改动影片 {{films}} 部). 会改规则表 (只动自动规则), 并把库里写法不同的片商 / 厂牌改名或并入显示名. 不写 NFO. 执行前会先备份数据库. 继续吗?",
+    "runBody": "预演结果: 规则 新增 {{added}} / 改 {{changed}} / 删 {{removed}} (其中按片写的 {{byFilm}}); 库里改名 {{renamed}}、并入 {{merged}}, 按片改名的影片 {{filmChanges}} 部、逐片结论预计写 {{filmRules}} 条 (按同一集合预算的预计条数, 真跑可能比预演多; 共改动影片 {{films}} 部). 会改规则表 (只动自动规则), 并把库里写法不同的片商 / 厂牌改名或并入显示名. 不写 NFO. 执行前会先备份数据库. 以上数字来自上次预演, 执行时按当时的库重新计算, 期间有改动的话结果会不同。继续吗?",
     "previewFirst": "先点「预览」, 看过结果才能执行 (执行过之后要重新预览)",
     "submitted": "已提交任务",
     "running": "进行中…",
@@ -1401,6 +1404,16 @@
       "reuse": "复用留存页",
       "file": "本地文件",
       "archive": "网页存档"
+    },
+    "resourceStatus": {
+      "unasked": "还没问过",
+      "ok": "有",
+      "transient": "暂时失败",
+      "dead": "没有"
+    },
+    "resourceName": {
+      "wayback_stills": "网页存档剧照",
+      "wayback_trailer": "网页存档预告片"
     }
   },
   "wanted": {

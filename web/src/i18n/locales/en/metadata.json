@@ -57,6 +57,7 @@
     "basesConflict": "Category basis (sources disagree)",
     "evidence": {
       "dmmCategory": "DMM original category: {{name}}",
+      "dmmCategoryNamed": "DMM original category: {{name}} ({{category}})",
       "sourceWork": "{{source}} lists {{actor}} in {{number}} ({{by}})",
       "by": {
         "name": "credit matches",
@@ -906,7 +907,9 @@
       "action": "Restore from cache pack",
       "done": "Restored"
     },
-    "confirmClearAway": "The packs are on 115, not on this computer. Clearing the state does not bring the video back; the packs on 115 stay. Continue?"
+    "confirmClearAway": "The packs are on 115, not on this computer. Clearing the state does not bring the video back; the packs on 115 stay. Continue?",
+    "watchLost": "Checking task progress kept failing, so it is no longer being followed ({{reason}}). See the Tasks page for the result.",
+    "watchTimeout": "The task has not finished and is no longer being followed. See the Tasks page for the result."
   },
   "retranslate": {
     "selected": "Re-translate synopsis",
@@ -1036,7 +1039,7 @@
     "preview": "Preview",
     "run": "Run",
     "runTitle": "Sync studio / label names",
-    "runBody": "Preview: rules +{{added}} / ~{{changed}} / -{{removed}}; of which per-film rules {{byFilm}}; library renames {{renamed}}, merges {{merged}}, films renamed one by one {{filmChanges}}, per-film conclusions to write about {{filmRules}} rows (an estimate from the same set, a real run can write more; {{films}} films changed in all). This updates the rule table (automatic rules only) and renames or merges library studios / labels spelled differently into the display name. No NFO is written. The database is backed up first. Continue?",
+    "runBody": "Preview: rules +{{added}} / ~{{changed}} / -{{removed}}; of which per-film rules {{byFilm}}; library renames {{renamed}}, merges {{merged}}, films renamed one by one {{filmChanges}}, per-film conclusions to write about {{filmRules}} rows (an estimate from the same set, a real run can write more; {{films}} films changed in all). This updates the rule table (automatic rules only) and renames or merges library studios / labels spelled differently into the display name. No NFO is written. The database is backed up first. These numbers come from the last preview; the run recalculates from the library as it is then, so the result differs if anything changed in between. Continue?",
     "previewFirst": "Click Preview first; Run is enabled once you have seen the preview (preview again after a run)",
     "submitted": "Task submitted",
     "running": "Running…",
@@ -1496,6 +1499,16 @@
       "reuse": "Stored page",
       "file": "Local file",
       "archive": "Web archive"
+    },
+    "resourceStatus": {
+      "unasked": "not asked yet",
+      "ok": "found",
+      "transient": "temporary failure",
+      "dead": "gone"
+    },
+    "resourceName": {
+      "wayback_stills": "Wayback stills",
+      "wayback_trailer": "Wayback trailer"
     }
   },
   "wanted": {

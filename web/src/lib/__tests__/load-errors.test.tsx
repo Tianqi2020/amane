@@ -1,0 +1,110 @@
+// (fork) Q442: 出错要说出来; 后端代号要译成文字.
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { Notifications } from "@mantine/notifications";
+import { MantineProvider } from "@mantine/core";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { client as apiClient } from "@/client/client.gen";
+import { ActorIdentityPanel } from "@/components/media/actor-identity-panel";
+import { FanartLightbox } from "@/components/media/fanart-lightbox";
+import { verdictColor } from "@/components/metadata/lineage-labels";
+import { OutputsPanel } from "@/components/metadata/outputs-panel";
+import { PinnedUrlsPanel } from "@/components/metadata/pinned-urls-panel";
+import i18n from "@/i18n";
+import { forumFailureLabel, javlibraryFailureLabel } from "@/lib/javlibrary-failure";
+import { toneColor } from "@/lib/ui-colors";
+import { renderAt } from "./route-harness";
+
+/** ``broken`` 命中的路径回 500, 其余回 ``body``. */
+function serve(broken: RegExp, body: (path: string) => unknown) {
+  apiClient.setConfig({
+    baseUrl: "http://localhost",
+    fetch: (async (input: Request | string) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const failed = broken.test(url.pathname);
+      return new Response(JSON.stringify(failed ? { detail: "boom" } : body(url.pathname)), {
+        status: failed ? 500 : 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch,
+  });
+}
+
+const client = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+const show = (node: ReactNode) =>
+  renderAt(
+    "/page",
+    <QueryClientProvider client={client()}>
+      {node}
+      <Notifications />
+    </QueryClientProvider>,
+  );
+
+beforeEach(async () => {
+  document.body.innerHTML = "";
+  await i18n.changeLanguage("zh-CN");
+});
+
+afterEach(cleanup);
+
+describe("读取失败时给出错误和重试, 不整块消失", () => {
+  it.each([
+    { name: "已写到 NAS", node: <OutputsPanel metadataId={1} /> },
+    { name: "指定网址", node: <PinnedUrlsPanel metadataId={1} /> },
+    { name: "身份核对", node: <ActorIdentityPanel actorId={1} /> },
+  ])("$name", async ({ node }) => {
+    serve(/./, () => ({}));
+    await show(node);
+    expect(await screen.findByText("boom")).toBeTruthy();
+    expect(screen.getByRole("button", { name: i18n.t("common:actions.retry") })).toBeTruthy();
+  });
+
+  it("采信名单读不到时不给「采信该站」", async () => {
+    const record = {
+      site: "wikipedia",
+      status: "unused",
+      source_url: null,
+      evidence: "none",
+      common_films: 0,
+      listed_films: 0,
+      reason: "说明",
+      detail: {},
+      assessed_at: "2026-01-01T00:00:00Z",
+    };
+    serve(/trusted/, () => ({ records: [record], reviews: [] }));
+    await show(<ActorIdentityPanel actorId={1} />);
+    expect(await screen.findByText("boom")).toBeTruthy();
+    expect(screen.queryByText(i18n.t("metadata:actors.identity.trust"))).toBeNull();
+  });
+});
+
+describe("看图层", () => {
+  it("大图加载失败显示「未找到图片」", async () => {
+    render(<FanartLightbox images={["/a.jpg"]} initialIndex={0} onClose={() => {}} />, {
+      wrapper: MantineProvider,
+    });
+    fireEvent.error(screen.getByRole("img"));
+    await waitFor(() => expect(screen.getByText(i18n.t("common:imageNotFound"))).toBeTruthy());
+  });
+});
+
+/** 与界面同样的取文案方式. 键是拼出来的, 强类型的键集合接不住. */
+const t = (key: string, options?: Record<string, unknown>) =>
+  String(i18n.t(key as never, options as never));
+
+describe("后端代号译成文字", () => {
+  it("判定颜色: 没采用的不和「采用」同色", () => {
+    expect(verdictColor("accepted")).toBe(toneColor("success"));
+    for (const verdict of ["failed", "skipped", "stale", "missing"]) {
+      expect(verdictColor(verdict)).not.toBe(toneColor("success"));
+    }
+  });
+
+  it("论坛失败类别", () => {
+    expect(forumFailureLabel(t, "unexpected_error")).toBe("意外错误, 详见日志");
+    expect(forumFailureLabel(t, "timeout")).toBe(javlibraryFailureLabel(t, "timeout"));
+    expect(forumFailureLabel(t, "brand_new_code")).toBe("brand_new_code");
+  });
+});
