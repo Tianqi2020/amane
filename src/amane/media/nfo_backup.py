@@ -200,7 +200,10 @@ def _choices(video_path: Path) -> _Choices | RestoreOutcome:
     extra_name = re.compile(re.escape(target.name) + r"\.(?:[0-9a-f]{12}|[0-9a-f]{16}|[0-9a-f]{64})\.bak")
     try:
         extras = [p for p in video_path.parent.iterdir() if extra_name.fullmatch(p.name) and p.is_file()]
-        times = _write_times(extras if first is None else [first, *extras])
+        listed = extras if first is None else [first, *extras]
+        current = _sha256(target)
+        same = {p for p in listed if current is not None and _sha256(p) == current}
+        times = _write_times(listed)  # 算完哈希再读时间: 这中间被删掉的不会被选中
     except FileNotFoundError, NotADirectoryError:
         return RestoreOutcome.NO_BACKUP
     except OSError:
@@ -210,8 +213,7 @@ def _choices(video_path: Path) -> _Choices | RestoreOutcome:
         backups.insert(0, first)
     if not backups:
         return RestoreOutcome.NO_BACKUP
-    current = _sha256(target)
-    different = [p for p in backups if current is None or _sha256(p) != current] or backups
+    different = [p for p in backups if p not in same] or backups
     previous = max(reversed(different), key=times.__getitem__)
     return _Choices(target=target, previous=previous, original=backups[0])
 
