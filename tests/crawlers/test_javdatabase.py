@@ -342,19 +342,22 @@ class TestNames:
 class TestActorFetch:
     @pytest.mark.asyncio
     async def test_hit_by_direct_slug(self) -> None:
-        url = f"{BASE}/idols/yua-mikami/"
-        web, requested = _web({url: _page("idol_yua-mikami")})
+        url, search = f"{BASE}/idols/yua-mikami/", f"{BASE}/?s=Yua%20Mikami"
+        web, requested = _web({url: _page("idol_yua-mikami"), search: _page("search_yua_mikami")})
         meta = await JavDatabaseActorCrawler(HttpClient(web=web)).fetch("Yua Mikami")
         assert meta is not None and meta.name == "三上悠亜" and meta.birthday == "1993-08-16"
-        assert requested == [url]
+        assert requested == [url, search]  # 直取命中后再查一次检索核同名
 
     @pytest.mark.asyncio
     async def test_family_name_first_order(self) -> None:
         first, second = f"{BASE}/idols/mikami-yua/", f"{BASE}/idols/yua-mikami/"
-        web, requested = _web({first: _error(first, 404), second: _page("idol_yua-mikami")})
+        search = f"{BASE}/?s=Mikami%20Yua"
+        web, requested = _web(
+            {first: _error(first, 404), second: _page("idol_yua-mikami"), search: _page("search_yua_mikami")}
+        )
         meta = await JavDatabaseActorCrawler(HttpClient(web=web)).fetch("Mikami Yua")
         assert meta is not None and meta.provider_ids == {"javdatabase": "yua-mikami"}
-        assert requested == [first, second]
+        assert requested == [first, second, search]
 
     @pytest.mark.asyncio
     async def test_japanese_name_sends_no_request(self) -> None:

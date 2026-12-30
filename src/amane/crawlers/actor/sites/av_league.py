@@ -246,6 +246,9 @@ class AvLeagueActorCrawler(ActorCrawler):
             # 过一阵再试 (到时按出口选择可能换到没被质询的出口); 不当「站内没有」.
             gate_for(self.client, HOST).cool_down(min(COOLDOWN_DEFAULT, COOLDOWN_MAX))
             raise SourceError(FailureReason.RATE_LIMITED, url=url, detail="challenge_page")
+        if text is not None and not _is_real_page(text):
+            # (fork) 认不出的 200 页 (维护页 / 改版页) 不当「站内没有」: 按暂时失败, 会再试 (口径同 minnano).
+            raise SourceError(FailureReason.EMPTY_RESPONSE, url=url, detail="unrecognized_page")
         return text
 
     async def _get_once(self, url: str) -> str | None:

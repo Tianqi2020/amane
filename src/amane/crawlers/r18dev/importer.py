@@ -12,6 +12,7 @@ import shutil
 import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
+from urllib.parse import urlsplit
 
 import structlog
 from sqlalchemy import text
@@ -73,7 +74,7 @@ class R18Importer:
 
         headers = s3_resp.headers
         return RemoteMeta(
-            filename=actual_url.split("/")[-1] or "r18.sql.gz",
+            filename=urlsplit(actual_url).path.split("/")[-1] or "r18.sql.gz",  # (fork) 不带查询串
             size=int(headers.get("content-length", 0) or 0),
             etag=(headers.get("etag", "") or "").strip('"') or None,
             file_url=actual_url,
@@ -146,7 +147,9 @@ class R18Importer:
             logger.info("r18 import complete", db=self.config.db_name)
             return True, "", meta
         except Exception as e:
-            logger.exception("r18 import failed", db=self.config.db_name, meta=meta)
+            logger.exception(
+                "r18 import failed", db=self.config.db_name, meta=meta and meta._asdict()
+            )  # (fork) 字典才过遮蔽
             return False, f"导入异常: {self._scrub(str(e))}", None
         finally:
             await admin_template.dispose()

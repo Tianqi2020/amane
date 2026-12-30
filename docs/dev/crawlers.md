@@ -175,6 +175,7 @@ mgstage 的 `459TEN-019` (DIEGO) 与 DMM 配信 `h_859ten00019` 不是同一部�
 - cid 与检索串: 由番号推 DMM / r18dev 的 cid 一律用 `crawlers/work_number.py::split_cid_number` 拆前缀与数字 (分隔符前的整段是前缀, 数字也算, 开头的纯数字门店码丢掉), 不要各写正则; 单用 `[a-z]+` 会把带数字的前缀截断.
 - 确认不了的结果视为该来源无此番号 / 无此演员, 不允许回退首条. 检索列表命中不构成确认: 重定向对爬虫不可见, 站点可能把入参转到相近番号的另一部, 因此跳转后的详情页须再按页面自报的番号 (`canonical`) 确认一次. 站点特例见 [content-routes.md](content-routes.md).
 - 未命中的记法: 站点明确回答「没有这个番号」(404 / 空结果) 是未命中, 返回 `None`; 只有取不到答复 (超时 / 5xx / 拦截页) 才是来源失败并冒泡 `SourceError`. 多候选逐个尝试时, 全部候选「不存在」不构成失败, 不得把最后一个 `RequestError` 当作来源结果抛出.
+- (fork) 认不出的 200 页 (维护页 / 改版页) 不算「没有」: av_league、sougouwiki、avwiki_perfect 的演员来源按 `empty_response` 失败, 会再试. javdatabase 演员页按 slug 直取命中后再查一次站内检索, 另有同名的别的 slug 时不采用.
 - 站点私有形态: 站内番号特有的前后缀只在来源内剥离, 不进入 `parsing.py` 的跨来源判等与 `number_variants`; 还原成番号后再交给 `number_match` / `select_number_index` 核对. 同一来源的检索与详情共用同一套还原与取舍规则, 否则详情产出的 `number` 与检索用的键会分叉.
 
 ## 来源自建索引
