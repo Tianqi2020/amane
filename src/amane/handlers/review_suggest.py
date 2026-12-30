@@ -58,6 +58,7 @@ class AskResult:
 class ConfirmResult:
     done: list[int] = field(default_factory=list)
     failed: dict[int, str] = field(default_factory=dict)
+    skipped: list[int] = field(default_factory=list)
 
 
 class ReviewSuggestService:
