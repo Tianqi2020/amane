@@ -26,6 +26,8 @@ from ..aggregate.actor_identity import (
     SiteStatus,
     backed_birthdays,
     body_contradiction,
+    drop_lone_stash_box,
+    group_birthday_conflict,
     identity_key,
     is_other_birthday,
     is_unnamed_page,
@@ -54,6 +56,7 @@ from ..aggregate.engine import ARCHIVE_RESCUE_SITES, EDITION_COVER_SITES
 from ..aggregate.given_name import given_only
 from ..aggregate.identity import NO_POSITIVE_DIMENSION, build_views, disc_date_relaxed, is_legacy_mark
 from ..aggregate.latest_stage_name import (
+    LATER_MARK,
     ONE_OFF_MARK,
     may_have_newer_name,
     name_usage,
@@ -1702,7 +1705,15 @@ async def _one_off_names_and_level_figures(repo: Repository, actor_ids: Sequence
         if actor.id is None or actor.id in found:
             continue
         raw = dict(actor.raw or {})
-        if holds_level_figure({f: getattr(actor, f) for f in VOTE_FIELDS}, raw):
+        pages: dict[str, ActorMetadata] = {}
+        for site, snapshot in raw.items():
+            if (meta := _stored_snapshot(snapshot)) is not None:
+                pages[site] = meta
+        if (
+            drop_lone_stash_box(pages) != pages
+            or group_birthday_conflict(pages) is not None
+            or holds_level_figure({f: getattr(actor, f) for f in VOTE_FIELDS}, raw)
+        ):
             found.add(actor.id)
             continue
         if actor.id not in unsure:
@@ -1712,7 +1723,7 @@ async def _one_off_names_and_level_figures(repo: Repository, actor_ids: Sequence
         raw[str(SiteName.AVBASE)] = page
         sougouwiki = _stored_snapshot(raw.get(str(SiteName.SOUGOUWIKI)))
         current = await updater.latest_name(actor.model_copy(update={"raw": raw}), sougouwiki)
-        if current is not None and ONE_OFF_MARK in current.basis:
+        if current is not None and (ONE_OFF_MARK in current.basis or LATER_MARK in current.basis):
             found.add(actor.id)
     return found
 

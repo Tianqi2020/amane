@@ -36,6 +36,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import hashlib
 import json
@@ -124,6 +125,9 @@ __all__ = [
     "body_contradiction",
     "build_film_refs",
     "cast_list_keys",
+    "drop_lone_stash_box",
+    "group_birthday_conflict",
+    "group_birthday_holds",
     "identity_key",
     "is_other_birthday",
     "is_unnamed_page",
@@ -1887,6 +1891,7 @@ def resolve_site_results(
         for site, meta in voting.items()
     }
     voting = {site: sane_profile(meta) for site, meta in voting.items()}  # (fork) 英寸三围、不是地名的出身地
+    voting = drop_lone_stash_box(voting)  # (fork)
     res.votes = vote_fields(
         voting,
         evidence,
@@ -1912,12 +1917,115 @@ def resolve_site_results(
         tiers=tiers,
         filled=filled,
     )  # (fork)
+    if "birthday" not in decided:  # (fork)
+        _hold_group_birthday(res.votes, usable, res.birthday_demoted, current)
     _settle_measurement_set(res.votes, voting, evidence, current, decided, order)  # (fork)
     for site in usable:
         res.status[site] = SiteStatus.ACCEPTED
     res.kept = usable
     settle_unadopted(res, present, refs)  # (fork) 没采用的页面按规则结案
     return res
+
+
+_WIKI_LEAD_BIRTHDAY = re.compile(
+    r"[（(][^（()）]{0,60}?((?:19|20)\d\d)年(?:（[^）]*）)?\s*(\d{1,2})月(\d{1,2})日\s*[-‐–—－〜~]"
+)
+"""(fork) 日文维基首句「（かな、1994年11月17日- ）」里的生日."""
+
+
+_WIKIPEDIA_BIRTHDAY_FROM: dict[str | None, str] = {"wikidata": "Wikidata P569", "infobox": "维基信息框"}
+"""(fork) 维基百科快照的 ``birthday_from`` -> 待审说明里的出处叫法."""
+
+
+def group_birthday_conflict(
+    metas: Mapping[str, ActorMetadata], ignored: Collection[str] = ()
+) -> tuple[dict[str, tuple[str, ...]], str] | None:
+    """(fork) 维基条目本身 (结构化字段、正文首句、wikidata) 的完整生日自相矛盾, 别的独立来源组又一个都不支持时, 返回 ``(各值 -> 出处, 说明)``.
+
+    同组的 ``PASSIVE_SITES`` (tmdb) 与 avbase 不参与判矛盾; tmdb 写着其中某个值时只列进出处. ``ignored`` 是生日按占位写法
+    降了精度的站. 错开一天的算同一个生日."""
+    entry: list[tuple[str, str, date, str]] = []  # (站, 出处叫法, 日, 原值)
+    listed: list[tuple[str, str, date, str]] = []
+    others: list[date] = []
+    for site, meta in metas.items():
+        if site in ignored:
+            continue
+        origin = _WIKIPEDIA_BIRTHDAY_FROM.get(meta.birthday_from, "Wikidata P569 或信息框 (快照没记是哪一处)")
+        found = [({"wikipedia": origin, "wikidata": "Wikidata P569"}.get(site, site), str(meta.birthday or ""))]
+        if site == "wikipedia" and (lead := _WIKI_LEAD_BIRTHDAY.search((meta.overview or "")[:250])):
+            found.append(("维基正文首句", f"{lead[1]}-{int(lead[2]):02d}-{int(lead[3]):02d}"))
+        for label, value in found:
+            if date_precision(value) != "day" or len(value) < 10:
+                continue
+            with contextlib.suppress(ValueError):
+                item = (site, label, date.fromisoformat(value[:10]), value)
+                if source_group(site) != "wikipedia":
+                    others.append(item[2])
+                elif site in _WIKI_ENTRY_PAGES:
+                    entry.append(item)
+                elif site in PASSIVE_SITES:
+                    listed.append(item)
+    if all(abs((a[2] - b[2]).days) <= 1 for a in entry for b in entry):
+        return None
+    if any(abs((day - other).days) <= 1 for _, _, day, _ in entry for other in others):
+        return None
+    days = {value: day for _, _, day, value in entry}
+    all_items = entry + [item for item in listed if item[3] in days]
+    values = {value: tuple(dict.fromkeys(site for site, _, _, v in all_items if v == value)) for value in days}
+    note = "维基条目自己的生日前后不一, 没有别的独立来源支持任一值, 不自动取: " + "; ".join(
+        f"{value} ({'、'.join(label for _, label, _, v in all_items if v == value)})" for value in days
+    )
+    return values, note
+
+
+_WIKI_ENTRY_PAGES: frozenset[str] = frozenset({"wikipedia", "wikidata"})
+"""(fork) 页面就是维基条目本身的站: 生日矛盾只在它们之间比."""
+
+
+_WIKI_ENTRY_SITES: frozenset[str] = frozenset({"wikipedia", "wikidata", "tmdb"})
+"""(fork) 生日直接出自维基条目的站 (avbase 同组但页面是它自己整理的, 由它定的值不受这条影响)."""
+
+
+def group_birthday_holds(
+    values: Collection[str], winner: object, winner_site: str | None, kept: LibraryValue | None
+) -> bool:
+    """(fork) 胜出的值要不要因为维基条目自相矛盾 (``values``) 压下来: 它是那几个值之一, 而且出自维基这组."""
+    if str(winner) not in values or winner_site not in _WIKI_ENTRY_SITES | {LIBRARY_SITE}:
+        return False
+    if winner_site == LIBRARY_SITE and kept is not None:
+        origin = kept.origin.partition(":")[0]
+        return not origin or source_group(origin) == "wikipedia"  # 现值记着别的来源组: 有独立支持
+    return True
+
+
+def _hold_group_birthday(
+    votes: dict[str, FieldVote],
+    metas: Mapping[str, ActorMetadata],
+    ignored: Collection[str],
+    current: Mapping[str, LibraryValue],
+) -> None:
+    """(fork) ``group_birthday_conflict`` 命中、胜出的又是维基条目里那几个值之一时改成冲突: 保留库里现值 (空就空), 转待审."""
+    vote, found = votes.get("birthday"), group_birthday_conflict(metas, ignored)
+    if found is None or vote is None or vote.conflict:
+        return
+    if not group_birthday_holds(found[0], vote.winner, vote.winner_site, current.get("birthday")):
+        return
+    votes["birthday"] = FieldVote("birthday", None, True, found[0], settled=found[1])
+
+
+STASH_BOX_SITES: frozenset[str] = frozenset({"stashdb", "javstash"})
+"""(fork) stash-box 系: 罩杯常比日本来源小一两个字母, 胸围有的给的是胸罩下围, 不单独填空."""
+
+
+def drop_lone_stash_box(metas: Mapping[str, ActorMetadata]) -> dict[str, ActorMetadata]:
+    """(fork) 罩杯 / 胸围只有 stash-box 系给值时去掉这个值; 别的来源给了值时它照常参与计票. 不改入参."""
+    out = dict(metas)
+    for name in ("cup", "bust"):
+        if any(getattr(m, name) not in (None, "") for site, m in out.items() if site not in STASH_BOX_SITES):
+            continue
+        for site in STASH_BOX_SITES & out.keys():
+            out[site] = out[site].model_copy(update={name: None})
+    return out
 
 
 def _keep_filled_ties(votes: dict[str, FieldVote], filled: Mapping[str, object]) -> None:
@@ -3078,19 +3186,24 @@ def merge_actor_checked(
                     out.field_sources[basis_key(name)] = encode_basis(
                         KIND_MULTI, vote.winner_site, vote.winner, vote.groups
                     )
+    cups = drop_lone_stash_box(kept)  # (fork) 罩杯按胸围换站时同样不取单独的 stash-box 值
     bust = resolution.votes.get("bust")
     if bust is not None and bust.whole_set:  # (fork) 整套的罩杯在写这一整套的站里取
-        pick_set_cup(out, kept, bust.whole_set, group_of=source_group)
+        pick_set_cup(out, cups, bust.whole_set, group_of=source_group)
     else:
         pair_cup_with_bust(  # (fork)
             out,
-            kept,
+            cups,
             sites_profile,
             bust=bust.winner if bust is not None and not bust.conflict else stored_bust,
             tolerance=NUMERIC_TOLERANCE["bust"],
             group_of=source_group,
         )
 
+    # (fork) 罩杯不计票, 上面按来源顺序取到的单独 stash-box 值在这里清掉 (库里已存的值不动)
+    if (source := out.field_sources.get("cup")) in STASH_BOX_SITES and cups[source].cup is None:
+        out.cup = None
+        out.field_sources.pop("cup")
     aliases: list[str] = []
     # (fork, 用户 12-21 第 2 轮) 采用的页面的名字照写 (名字规则采用的页面给的读音、旧名多半只有它有, 不要求第二个来源组印证);
     # 生日与强来源差 5 年以上的页面的主名是另一个人的名字, 别的页面列着也不写 (她已证实名字的写法除外)

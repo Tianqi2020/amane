@@ -364,6 +364,7 @@ class WikipediaActorCrawler(ActorCrawler):
         preferred = _prefer_label(labels)
         aliases = [a for a in _label_aliases(labels) if a != preferred]
         birthday = _claim_time(entity, "P569")
+        birthday_from = "wikidata" if birthday else None  # (fork)
         gender = _claim_gender(entity)
         image_url = _claim_commons_image(entity)
         provider_ids = _provider_ids(qid, entity)
@@ -381,7 +382,7 @@ class WikipediaActorCrawler(ActorCrawler):
             birthplace = page.birthplace
             figure = page.figure
             if not birthday:
-                birthday = page.birthday
+                birthday, birthday_from = page.birthday, "infobox" if page.birthday else None
 
         # 身高另有 Wikidata P2048; 信息框所在词条优先于实体声明.
         height = figure.height if figure.height is not None else _claim_quantity(entity, "P2048", unit=_CENTIMETRE)
@@ -405,6 +406,7 @@ class WikipediaActorCrawler(ActorCrawler):
             name_labels=name_labels(labels),  # (fork)
             gender=gender,
             birthday=birthday,
+            birthday_from=birthday_from,
             birthplace=birthplace,
             height=height,
             bust=figure.bust,

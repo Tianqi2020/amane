@@ -383,8 +383,8 @@ def test_a_cut_work_counts_on_the_date_of_its_solo_source() -> None:
         pytest.param(
             [["2024-04-26", "ZZA-009"], ["2024-08-01", "ZZA-010"]],
             [["2026-11-01", "甲", "ZZA-020"]],
-            NEW,
-            id="新名两个发行日",
+            OLD,
+            id="新名两个发行日, 现名的原创更晚: 提待审",
         ),
     ],
 )
@@ -394,7 +394,8 @@ def test_a_new_name_used_once_inside_the_current_names_originals_is_not_taken(
     pages = _pages({OLD: [["2022-04-01", "ZZA-001"]], NEW: new_works})
     pages["avbase"] = pages["avbase"].model_copy(update={"original_credits": {OLD: originals}})
     decided = settle_current_name(pages, None, OLD)
-    assert decided is not None and decided.name == name and not decided.doubt
+    assert decided is not None and decided.name == name
+    assert bool(decided.doubt) == (name == OLD and len({day for day, _ in new_works}) > 1)
 
 
 def test_a_pack_release_is_not_an_original_of_the_current_name() -> None:
@@ -445,3 +446,23 @@ def test_one_off_name_counts_originals_not_the_compilation_of_the_same_work() ->
     pages["avbase"] = ActorMetadata(name=mine, solo_credits=solo, original_credits=originals)
     two = settle_current_name(pages, None, mine, works_index=WorkIndex(collected))
     assert two is not None and two.name == other
+
+
+def test_original_under_the_current_name_after_the_new_name_keeps_it_for_review() -> None:
+    mine, other = "青木一花", "白石鈴"
+    solo = {
+        mine: [["2019-09-01", "ZZA-001"]],
+        other: [["2020-01-01", "ZZA-009"], ["2021-09-10", "ZZA-010"]],
+    }
+    for title, renamed in (("甲", False), ("甲 特別編集", True)):
+        pages = {
+            "avbase": ActorMetadata(
+                name=mine, solo_credits=solo, original_credits={mine: [["2026-05-23", "乙", "ZZB-399"]]}
+            ),
+            "minnano": ActorMetadata(name=mine, aliases=[other]),
+        }
+        index = WorkIndex([WorkRecord("ZZB-399", None, title)])
+        decided = settle_current_name(pages, None, mine, works_index=index)
+        assert decided is not None
+        assert decided.name == (other if renamed else mine)
+        assert renamed or "ZZB-399" in decided.doubt

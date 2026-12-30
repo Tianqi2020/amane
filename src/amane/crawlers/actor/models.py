@@ -20,6 +20,8 @@ class ActorMetadata(BaseModel):
     gender: ActorGender | None = None
     birthday: str | None = None
     birthplace: str | None = None
+    birthday_from: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    """(fork) 维基百科快照的生日取自哪里: ``wikidata`` (P569) 或 ``infobox`` (词条信息框); 只进 raw, 为空不写进快照 (旧快照没记)."""
     height: int | None = None
     bust: int | None = None
     waist: int | None = None

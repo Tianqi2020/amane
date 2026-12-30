@@ -28,6 +28,7 @@ from .actor_identity import (
     FieldVote,
     LibraryValue,
     _year_gap,
+    drop_lone_stash_box,
     second_source_tier,
     source_group,
     vote_fields,
@@ -205,7 +206,7 @@ def settle_conflict(
     """``decided``: 库里现值是用户定的, 不换. ``filled`` (fork): 库里现值, 三围票数打平时它是其中一方就留着.
     ``metas`` 是本人的各站页面 (没采用的不给), ``stored`` 是库里现值, ``verified`` 表示它经过多源核对或人工审定;
     定不了返回 ``None`` (留给人看)."""
-    metric = {site: sane_profile(meta) for site, meta in metas.items()}
+    metric = drop_lone_stash_box({site: sane_profile(meta) for site, meta in metas.items()})
     found: Settled | None = None
     if field == "birthday":
         found = _birthday(metric, evidence, stored, order, tiers, verified)
