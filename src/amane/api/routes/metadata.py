@@ -998,10 +998,15 @@ def _new_preset_reasons(presets: list[str], reasons: Sequence[str]) -> list[str]
     return list(dict.fromkeys(reason for reason in reasons if reason not in presets))
 
 
-async def _merge_preset_reasons(config: ConfigDep, runtime: RuntimeDep, presets: list[str], new: list[str]) -> None:
-    if new:
-        config.update({"discard": {"preset_reasons": [*presets, *new]}})
-        await runtime.apply_rebuild()
+async def _merge_preset_reasons(config: ConfigDep, runtime: RuntimeDep, new: list[str]) -> None:
+    """(fork) 把新原因并进预设. 和保存设置排同一把锁, 锁内重读, 不盖掉期间别处的改动; 只加原因不重建 worker."""
+    if not new:
+        return
+    async with config_lock(config):
+        presets = config.hot.discard.preset_reasons
+        if added := _new_preset_reasons(presets, new):
+            config.update({"discard": {"preset_reasons": [*presets, *added]}})
+    await runtime.apply_rebuild(skip_if_unchanged=True)
 
 
 async def _archive_checks(
@@ -1132,7 +1137,7 @@ async def discard_metadata(
     except _Refusal as exc:
         raise exc.as_http() from exc
     new_reasons = _new_preset_reasons(presets, req.reasons)
-    await _merge_preset_reasons(config, runtime, presets, new_reasons)
+    await _merge_preset_reasons(config, runtime, new_reasons)
     task = await repo.create_task(
         task_type=TaskType.DISCARD,
         payload=DiscardPayload(metadata_id=metadata_id, reasons=req.reasons, comment=req.comment),
@@ -1180,7 +1185,7 @@ async def discard_metadata_batch(
     if len(new_reasons) > _DISCARD_BATCH_MAX_NEW_REASONS:
         raise HTTPException(status_code=422, detail=f"一批最多加入 {_DISCARD_BATCH_MAX_NEW_REASONS} 个新的预设原因")
     if accepted:
-        await _merge_preset_reasons(config, runtime, presets, new_reasons)
+        await _merge_preset_reasons(config, runtime, new_reasons)
     task_ids, reused, group_id = await _submit_group(
         repo,
         TaskType.DISCARD,
