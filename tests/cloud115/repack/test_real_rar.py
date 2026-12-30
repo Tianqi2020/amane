@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 RAR = os.environ.get("AMANE_REAL_RAR", "")
 
 pytestmark = [
-    pytest.mark.skipif(not RAR, reason="未设置 AMANE_REAL_RAR"),
+    pytest.mark.skipif(not RAR, reason="未设置 AMANE_REAL_RAR: CI 不装 rar (收费软件); 在装了 WinRAR 7.12+ 的本机跑"),
     pytest.mark.asyncio,
 ]
 

@@ -19,7 +19,7 @@ async def test_offline_record_javdb_search_miss(tmp_path: Path):
     cases = Path(__file__).resolve().parents[1] / "crawlers" / "cases" / "javdb"
     empty = cases / "empty_search.html"
     if not empty.is_file():
-        pytest.skip("javdb empty_search.html fixture missing")
+        pytest.skip("没有私有爬虫夹具 javdb/empty_search.html (amane-testdata, fork 的 CI 没有部署密钥)")
 
     hot = HotSettings()
     for ct in hot.scraping.content_routes:

@@ -20,13 +20,14 @@ from amane.cloud115.transfer.courier import TransferSlots
 from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobStatus
 from amane.db.discard import DiscardRecord
 from amane.db.repos.forum import LinkRow, ResourceRow
+from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
 from ..fake import FakeCloud115
 from ..repack.bench import CONFIG, DiskCourier, headers
 from .links import FakeLinks
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Awaitable, Callable, Mapping
     from pathlib import Path
 
     from amane.cloud115.jobs.records import JobWorker
@@ -119,7 +120,7 @@ class JobBench:
     async def settled(self, job: Cloud115Job) -> Cloud115Job:
         assert job.id is not None
         self.service.start()
-        async with asyncio.timeout(30):
+        async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
             while True:
                 # 先看停没停再读这一件: 反过来时, 两次读取之间刚好做起来又停下, 拿到的还是没开始的样子
                 paused = (await self.repo.cloud115_job_state()).paused
@@ -151,7 +152,13 @@ class JobBench:
         return set(self.cloud.tree())
 
 
-async def until(check: Callable[[], object]) -> None:
-    async with asyncio.timeout(20):
-        while not check():
-            await asyncio.sleep(0.01)
+async def until(check: Callable[[], object], why: Callable[[], Awaitable[str]] | None = None) -> None:
+    """等到 ``check`` 成立. ``why``: 等不到时把它说的现状写进失败信息 (服务的日志测试里看不到)."""
+    try:
+        async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
+            while not check():
+                await asyncio.sleep(0.01)
+    except TimeoutError:
+        if why is None:
+            raise
+        raise AssertionError(f"{LOAD_TOLERANT_TIMEOUT} 秒没等到: {await why()}") from None

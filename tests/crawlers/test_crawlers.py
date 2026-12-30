@@ -57,7 +57,9 @@ from .driven import (
 CASES = discover_film_cases(lambda site: registry.get(site) is not None)
 
 if not CASES:
-    pytest.skip("no test cases found", allow_module_level=True)
+    pytest.skip(
+        "没有私有爬虫夹具 (amane-testdata → tests/crawlers/cases/, fork 的 CI 没有部署密钥)", allow_module_level=True
+    )
 
 
 @pytest.mark.parametrize("case_id,toml_path", CASES, ids=[c[0] for c in CASES])
