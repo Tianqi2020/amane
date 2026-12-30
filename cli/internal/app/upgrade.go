@@ -9,6 +9,10 @@ import (
 
 // cmdUpgrade 从 GitHub Releases 下载同平台产物, 校验后替换自身.
 func (r *runner) cmdUpgrade(ctx context.Context) error {
+	// (fork, Q350) 不下载上游程序, 见 upgrade_fork.go.
+	if !upstreamUpgradeEnabled {
+		return r.printForkUpgradeNotice()
+	}
 	exe, err := r.executablePath()
 	if err != nil {
 		return err
