@@ -27,8 +27,10 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from ..crawlers.models import MediaMetadata
 from ..net.errors import BROWSER_PAUSED_DETAIL
 from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
+from .identity import site_dims
 
 STALE_MARK = "_stale"
 IDENTITY_MARK = "_identity"
@@ -214,8 +216,6 @@ def release_identity_marks(
 
     默认不动被排除 (``excluded``) 的快照; ``include_excluded`` 时一并放行 (用户选「是网上那部」: 被文件证据排除的站也算支持方).
     """
-    from .identity import site_dims  # 延后导入: identity 不依赖本模块, 但这里只在放行时才需要
-
     targets = {
         key
         for key, snap in raw.items()
@@ -226,8 +226,6 @@ def release_identity_marks(
             or not (isinstance(snap.get(IDENTITY_MARK), Mapping) and snap[IDENTITY_MARK].get("state") == "excluded")
         )
     }
-    from ..crawlers.models import MediaMetadata
-
     items: list[tuple[str, MediaMetadata | None]] = []
     for key in sorted(targets):
         try:

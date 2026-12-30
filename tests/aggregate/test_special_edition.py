@@ -309,6 +309,22 @@ def test_special_edition_tag_obeys_the_tags_field_blacklist() -> None:
     assert apply_special_edition_tag(free, {"dmm": special}) is True
 
 
+def test_special_edition_by_engine_kinds_obeys_the_tags_field_blacklist() -> None:
+    """引擎判出的版次 (``kinds``) 同样受标签字段链约束: 来源站不在链上时不加."""
+    special = _film(_SP_TITLE, 164, "2024-08-06")
+    kinds = {"dmm": EditionKind.SPECIAL}
+
+    def fresh() -> AggregatedMetadata:
+        return AggregatedMetadata(number="SDDE-733", field_sources={"title": "dmm", "runtime": "dmm"})
+
+    banned = fresh()
+    assert apply_special_edition_tag(banned, {"dmm": special}, allowed_sites=["javbus"], kinds=kinds) is False
+    assert banned.tags == []
+    allowed = fresh()
+    assert apply_special_edition_tag(allowed, {"dmm": special}, allowed_sites=["dmm"], kinds=kinds) is True
+    assert SPECIAL_EDITION_TAG in allowed.tags
+
+
 @pytest.mark.asyncio
 async def test_concurrent_column_add_is_tolerated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """另一个连接刚把列加上 (ALTER 报 duplicate column name): 视为已达到目的; 别的错误照常抛."""

@@ -23,6 +23,7 @@ from typing import Any, NamedTuple
 from ..crawlers.models import FileDuration, MediaMetadata
 from ..crawlers.same_number import CLOSEST_MAX_MINUTES, RUNNER_UP_MIN_MINUTES, RUNNER_UP_RATIO, clearly_closer
 from ..enums import ActorGender, SiteName
+from ..lineage.product import product_key_of_url
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..utils.film_page_date import unrelated_titles  # (fork)
 from ..utils.name_key import match_key
@@ -324,8 +325,6 @@ def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteV
         if meta.title:
             acc["titles"].append(meta.title)
         if not acc["product"] and meta.source_url:
-            from ..lineage.product import product_key_of_url  # 延迟导入: lineage 包反过来依赖 aggregate
-
             acc["product"] = product_key_of_url(meta.source_url, meta.number) or ""
         if not acc["lead"] and (lead := _LEAD_DIGITS.match(meta.number or "")) is not None:
             acc["lead"] = lead.group(1)
@@ -1576,11 +1575,6 @@ class _WitnessPlan:
     sup: list[SiteView]
     opp: list[SiteView]
     pairs: dict[str, PairComparison]
-
-
-def user_basis(witness: FileWitness) -> SiteView | None:
-    """强度 USER 适用的比对视图: 只由用户手改锁定的字段组成 (旧 NFO 不参与, 见 ``build_file_witness``); 没有时 None."""
-    return witness.view
 
 
 def decision_basis(witness: FileWitness, decision: WitnessDecision | None) -> SiteView | None:

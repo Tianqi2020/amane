@@ -43,7 +43,7 @@
 
 ## 找不到商品的特典版
 
-文件比标称片长长 (超出容差), 且没有来源给出片长吻合的特典版商品时, 看有没有特典版证据 (`aggregate/special_edition.py::unfound_special_edition`): 文件名里的特典标记, 旧 NFO 的标题带特典标记或其商品编号带 `v` / `ex` / `sp` 后缀, 镜像里确有这部片的特典版商品 (`edition_candidates`). 有证据时刮削处理器把片长写成文件实测分钟数, `field_sources.runtime` 记 `file_measured`, 第二层来源记 `file`, 依据 (`file_measured:<依据>`) 经 `AggregateResult.field_notes` 写进该字段的 steps (界面的合并对话框有对应文案); 因为标称与实际一致, 不再进「片长不符」待审, 并记一条警告. 只是更长、没有证据的照旧进待审. 这种情形不加「特典版」标签 (没有商品可指).
+文件比标称片长长 (超出容差), 且没有来源给出片长吻合的特典版商品时, 看有没有特典版证据 (`aggregate/special_edition.py::unfound_special_edition`): 文件名里的特典标记, 或镜像里确有这部片的特典版商品 (`edition_candidates`). 有证据时刮削处理器把片长写成文件实测分钟数, `field_sources.runtime` 记 `file_measured`, 第二层来源记 `file`, 依据 (`file_measured:<依据>`) 经 `AggregateResult.field_notes` 写进该字段的 steps (界面的合并对话框有对应文案); 因为标称与实际一致, 不再进「片长不符」待审, 并记一条警告. 只是更长、没有证据的照旧进待审. 这种情形不加「特典版」标签 (没有商品可指).
 
 证据只看正常的来源快照: 旧 NFO 导入的、带降级 / 存疑 / 排除标记的、兜底来源的快照都不算; 镜像里的特典版候选要片长为空或与文件吻合; 身份存疑 (`held_sources` 非空或文件证据没有定论) 时不改片长. 片长核对 (`check_durations`) 只在刮削写库之后、按最终取值做 (`handlers/scrape.py` 里 `upsert_metadata` 与 `finalize_media_file` 之后的那一处调用), 版次选定与片长改写都在它之前; 复验时每秒轮询待审表, 重刮途中没有出现新的待审. 重刮前因旧的普通版标称片长留下的待审, 在这一轮写库后的核对里撤掉 (`test_rescrape_clears_the_stale_duration_review_in_one_step`).
 
