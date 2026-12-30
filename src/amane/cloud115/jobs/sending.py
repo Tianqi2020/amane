@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from functools import cached_property, partial
 from typing import TYPE_CHECKING
 
-from ...db.cloud115_models import Cloud115JobProblem, Cloud115OpReason
+from ...db.cloud115_models import Cloud115JobProblem, Cloud115OpKind, Cloud115OpReason
 from ...parsing import frame_rate_label
 from ..api import Cloud115Error, LoginLost, Throttled, Unreachable
 from ..apply import Applier, StepRefused
@@ -131,7 +131,15 @@ class Sender:
             if name is None:
                 where = "/".join(folders)
                 raise JobTrouble(Cloud115JobProblem.TARGET_TAKEN, f"115 的 {where} 里已有别的同名文件")
-            entry = await self._staging.put(pack.path, name, owner=f"j{self._job_id}", size=pack.size, sha1=pack.sha1)
+            ops = await self._repo.cloud115_ops(batch_of(self._job_id))
+            entry = await self._staging.put(
+                pack.path,
+                name,
+                owner=f"j{self._job_id}",
+                size=pack.size,
+                sha1=pack.sha1,
+                ours={op.file_id for op in ops if op.kind == Cloud115OpKind.RENAME},
+            )
             on_cloud = PackOnCloud(entry.id, name, pack.size, pack.sha1, datetime.now(UTC), self._job.number, pack.cd)
             async with self._remote:
                 staged = staged_row(on_cloud, await self._staging.folder_id(), ctx.scope.staging, entry.name)

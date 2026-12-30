@@ -61,6 +61,24 @@ async def test_the_second_service_keeps_the_first_services_staged_pack(tmp_path:
     assert {kept.id, other.id} <= set(fake.nodes) and kept.id != other.id and not fake.recycle
 
 
+async def test_a_pack_renamed_but_never_moved_is_replaced_only_by_its_own_task(tmp_path: Path) -> None:
+    """改回包名后没能移走, 重新打的包内容不同: 记录里是自己改过名的才删."""
+    fake = FakeCloud115()
+    scope = Scope.from_config(Cloud115Config(include_paths=["/片"]))
+    courier: Any = _Courier(fake)
+    staging = Staging(fake, courier, scope, 100, remote=asyncio.Lock())
+    left = fake.add("/Amane/打包暂存/x.rar", size=3, sha1="C" * 40)
+    pack = tmp_path / "a.rar"
+    pack.write_bytes(b"a" * 5)
+
+    await staging.put(pack, "x.rar", owner="r1", size=5, sha1="A" * 40)
+    assert left in fake.nodes and not fake.recycle
+
+    fake.nodes = {key: node for key, node in fake.nodes.items() if node.name != staged_name("x.rar", "r1")}
+    await staging.put(pack, "x.rar", owner="r1", size=5, sha1="A" * 40, ours={left})
+    assert left not in fake.nodes
+
+
 async def test_a_staged_name_stays_within_the_limit_of_115() -> None:
     name = staged_name("片" * 90 + ".rar", "r123456")
     assert len(name.encode()) <= MAX_NAME_BYTES and name.endswith(" ~r123456.rar")

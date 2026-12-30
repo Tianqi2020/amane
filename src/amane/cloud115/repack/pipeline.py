@@ -472,8 +472,12 @@ class Repacker:
     async def _upload(self, row: Cloud115Original, pack: Path) -> Cloud115Original:
         """传到暂存文件夹并核对大小与 SHA-1. 上次已经传完的不再传."""
         assert row.id is not None and row.pack_sha1 is not None and row.pack_size is not None
+        ops = await self._repo.cloud115_ops(batch_of(row.id))
+        renamed = {op.file_id for op in ops if op.kind == Cloud115OpKind.RENAME}
         with blamed(Cloud115OriginalProblem.BAD_UPLOAD):
-            entry = await self._staging.put(pack, pack.name, owner=f"r{row.id}", size=row.pack_size, sha1=row.pack_sha1)
+            entry = await self._staging.put(
+                pack, pack.name, owner=f"r{row.id}", size=row.pack_size, sha1=row.pack_sha1, ours=renamed
+            )
         now = datetime.now(UTC)
         await self._note_upload(pack, entry.id, f"{self._setup.scope.staging}/{entry.name}", row, now)
         return await self._repo.cloud115_change_original(

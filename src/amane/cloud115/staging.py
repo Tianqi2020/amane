@@ -1,7 +1,7 @@
 """归档文件夹里的「打包暂存」: 本机的包先传到这里, 核对过大小与 SHA-1 再移到影片的文件夹.
 
 重新打包和传输服务同时在跑, 会给同一部片起出同一个包名. 暂存里的名字因此带上是哪一件传的 (``staged_name``), 归位时改回包名;
-只有带着自己这个记号的文件会被删掉重传.
+只删自己传的: 带着自己这个记号的, 或记录里自己改过名 (改了名没能移走) 的.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from .scan import ensure_folder, list_all
 from .scope import STAGING
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Collection
     from pathlib import Path
 
     from .api import Cloud115Api
@@ -73,35 +73,39 @@ class Staging:
         async with self._remote:
             return await self.listed(file_id)
 
-    async def _uploaded(self, name: str, mine: str, size: int, sha1: str) -> Entry | None:
-        """叫 ``mine`` 的那一份; 没有时认叫 ``name``、内容一样的 (改了名还没移走就被打断). 别的同名文件不算."""
+    async def _uploaded(self, name: str, mine: str, size: int, sha1: str, ours: Collection[str]) -> Entry | None:
+        """叫 ``mine`` 的那一份; 没有时认改过名还没移走的: 叫 ``name`` 且内容一样, 或 id 在 ``ours`` 里. 别的同名文件不算."""
         async with self._remote:
             entries = await list_all(self._api, await self.folder_id(), self._page_size)
         if (own := next((entry for entry in entries if entry.name == mine), None)) is not None:
             return own
-        return next((e for e in entries if e.name == name and (e.size, e.sha1) == (size, sha1)), None)
+        named = [e for e in entries if e.name == name]
+        same = next((e for e in named if (e.size, e.sha1) == (size, sha1)), None)
+        return same or next((e for e in named if e.id in ours), None)
 
-    async def put(self, pack: Path, name: str, *, owner: str, size: int, sha1: str) -> Entry:
+    async def put(
+        self, pack: Path, name: str, *, owner: str, size: int, sha1: str, ours: Collection[str] = ()
+    ) -> Entry:
         """把要叫 ``name`` 的包传上去, 返回暂存里的那一项 (名字多半带着 ``owner``). 上次已经传完的不再传, 没传对的换掉.
 
-        只删 ``owner`` 自己传的. 几次都对不上抛 ``Rejected``.
+        只删 ``owner`` 自己传的; ``ours``: 它以前改过名的文件 id (操作记录里的). 几次都对不上抛 ``Rejected``.
         """
         mine = staged_name(name, owner)
-        entry = await self._uploaded(name, mine, size, sha1)
+        entry = await self._uploaded(name, mine, size, sha1, ours)
         for _ in range(_TRIES):
             if entry is not None and (entry.size, entry.sha1) == (size, sha1):
                 return entry
             async with self._remote:
-                if entry is not None:  # 走到这里的一定叫 ``mine``
+                if entry is not None:  # 走到这里的一定是自己传的
                     await self._api.delete(entry.id)
                 folder_id = await self.folder_id()
             await self._courier.upload(pack, folder_id=folder_id, name=mine, sha1=sha1)
-            entry = await self._uploaded(name, mine, size, sha1)
+            entry = await self._uploaded(name, mine, size, sha1, ours)
             for wait in _SETTLE_WAITS:
                 if entry is not None and entry.sha1:
                     break
                 await self._sleep(wait)
-                entry = await self._uploaded(name, mine, size, sha1)
+                entry = await self._uploaded(name, mine, size, sha1, ours)
         if entry is not None and (entry.size, entry.sha1) == (size, sha1):
             return entry
         raise Rejected("115 上的大小或 SHA-1 和本机的包不一致")
