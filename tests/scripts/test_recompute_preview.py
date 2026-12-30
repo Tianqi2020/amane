@@ -190,7 +190,7 @@ def test_base_copy_is_taken_before_the_branch_upgrades_the_data(
 ) -> None:
     """本分支带基线没有的迁移: 挑片升过 data 之后, 基线的副本仍是在用库的版本."""
     migrations = preview.REPO_ROOT / "src" / "amane" / "db" / "migrations"
-    in_use, newer = "a4d1c7e9b260", "a5e0c7b93d14"
+    in_use, newer = "a5e0c7b93d14", "b357e1c9a2f4"
     source = tmp_path / "source"
     _db_at(source / "amane.db", in_use)
     (source / "config.toml").write_text("", encoding="utf-8")

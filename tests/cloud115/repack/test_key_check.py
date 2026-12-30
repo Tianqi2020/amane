@@ -110,7 +110,7 @@ async def test_exporting_the_key_releases_the_old_file(bench: Bench) -> None:
 async def test_all_volumes_need_confirming(bench: Bench) -> None:
     content = archive({"ABC-001.mp4": VIDEO})
     bench.courier.put("/片/ABC-001.part1.rar", content)
-    bench.courier.put("/片/ABC-001.part2.rar", b"2")
+    bench.courier.put("/片/ABC-001.part2.rar", archive({}))
     await bench.scan()
     await bench.process(await bench.only())
 

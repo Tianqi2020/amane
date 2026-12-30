@@ -204,3 +204,28 @@ async def test_other_library_settings_stay_open_to_scripts(script: AsyncClient, 
     assert (await script.post("tools/update_library", json=body)).status_code == 200
     [after] = await repo.list_libraries()
     assert after.name == "再改名"
+
+
+_DATA_DESTROYING = [
+    ("POST", "data-usage/clear", {"keys": ["data_dir/image_cache"], "confirm_lossy": True}),
+    ("POST", "cloud115/jobs/undiscard", {"metadata_ids": [1]}),
+    ("POST", "discard/keys/no-such-key/retire", {"all": True, "confirm": 1}),
+    ("DELETE", "discard/keys/no-such-key", None),
+    ("POST", "data-usage/backups/confirm", {}),
+    ("POST", "data-usage/backups/sealed/remove", {}),
+]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(("method", "path", "body"), _DATA_DESTROYING)
+async def test_data_destroying_writes_need_the_user(
+    client: AsyncClient, method: str, path: str, body: dict[str, object] | None
+) -> None:
+    """脚本不带同意原话 403; 带上原话、或界面里点的, 过得了这道闸 (后面按各自的规则答复)."""
+    from_ui = await client.request(method, path, json=body)
+    assert from_ui.json() != {"detail": REFUSAL}
+    del client.headers["Origin"]
+    refused = await client.request(method, path, json=body, headers={"X-Amane-Operator": "sync-script"})
+    assert refused.status_code == 403 and refused.json()["detail"] == REFUSAL
+    approved = await client.request(method, path, json=body, headers=_APPROVED)
+    assert approved.status_code != 403
