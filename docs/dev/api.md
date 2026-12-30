@@ -103,6 +103,7 @@ OpenAPI 列出参数, 不表达组合语义:
 
 - 取决于请求内容的接口由路由调用 `require_approval`:
   - 会改写片库或 115 文件的任务类型 (`GUARDED_TASK_TYPES`: 整理、删除、清理旧版产物、弃置与撤销弃置、弃置片 movie.nfo、测试撤回、NFO 同步、文件标记、换片、115 整理): `POST /tasks` 与 `/tasks/batch/submit` 提交; `/tasks/batch` 重试; `/tasks/{id}/redo-failed` 重做.
+  - 内置助理对同一份类型名单: 提交与重试整理一律拒绝, 其余重试逐次要用户批准; 新建媒体库、改媒体库的路径与整理设置同样逐次批准. 外部通道的 `confirm` 名单也取自 `GUARDED_TASK_TYPES`.
   - `/tasks/resume` 在有未完成整理任务时选择重新提交; `/provenance/redo` 的 `nfo_write` 步骤; `/reviews/unresolved/requeue-organize` 的真排 (预演不限).
   - `PATCH /libraries/{id}` 改扫描路径、自动整理、整理与纠错去向、移动方式或任一命名模板 (`touches_library_guard`).
   - `POST /tools/{name}` 的 `submit_task`、`retry_task`、`update_library` 按工具 schema 校验后的入参, 口径同上.

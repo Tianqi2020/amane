@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from ..api.human_only import GUARDED_TASK_TYPES
 from .tools import AgentDeps
 
 CONFIRM_ARG = "confirm"
@@ -27,7 +28,7 @@ ALWAYS_CONFIRM = frozenset(
         "batch_delete_facet_rules",
     }
 )
-_DESTRUCTIVE_TASKS = frozenset({"organize", "cleanup", "upscale", "delete"})
+_DESTRUCTIVE_TASKS = frozenset(str(t) for t in GUARDED_TASK_TYPES) | {"cleanup", "upscale"}
 _DESTRUCTIVE_ROUTINES = frozenset({"cleanup", "upscale"})
 
 

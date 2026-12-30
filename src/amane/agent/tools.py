@@ -72,6 +72,10 @@ class AgentDeps:
     bridge: AgentRuntimeBridge = field(default_factory=AgentRuntimeBridge)
 
 
+EXTERNAL_CALL_ID = "external"
+"""外部通道派发时的 ``tool_call_id``: 它的审批按请求头判 (``api/routes/tools.py``), 不弹批准框."""
+
+
 def require_approval(
     ctx: RunContext[AgentDeps],
     *,
