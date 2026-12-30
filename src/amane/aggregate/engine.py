@@ -126,6 +126,7 @@ from .actor_merge import (
     UnsettledName,
     _Matcher,
     collapse_short_duplicates,
+    corroborate_only,
     costar_is_protected,
     costar_matcher,
     find_extra_costars,
@@ -171,6 +172,7 @@ from .edition_decision import UNDECIDED_NO_MATCH, EditionDecision, EditionFacts,
 from .edition_decision import decide as decide_edition
 from .identity import (
     AUTHORITATIVE_SITES,
+    DATE_AGREE_DAYS,
     FALLBACK_DIMENSION,
     NO_POSITIVE_CONFLICT_BASIS,  # (fork)
     NO_POSITIVE_DIMENSION,
@@ -225,7 +227,7 @@ from .page_film import PageFilmFacts  # (fork)
 from .pinned import fetch_pinned, pinned_cache_plan, pinned_url, protect_pinned  # (fork)
 from .reconcile import NFO_NEVER_FIELDS, NFO_ONLINE_EMPTY_FIELDS, base_site
 from .reference_cast import unbacked_reference_names  # (fork)
-from .release_dates import REVIEW_GAP_DAYS, DateSource, ReleaseReview, pick_dates
+from .release_dates import DateSource, ReleaseReview, pick_dates
 from .release_dates import source_of as date_source_of
 from .rescue import (
     EMPTY_CAST_ONLY_SITES,
@@ -1077,7 +1079,7 @@ class ExecutionState:
     edition: EditionDecision | None = None
     """(fork) 各快照的版次与商品级字段该取的版次 (``_refresh_editions`` 按已取到的快照重算)."""
     release_review: ReleaseReview | None = None
-    """(fork) 选定的发售日只有一个独立来源、却与别的来源相差一年以上 (``release_dates.pick_dates``): 待人工审."""
+    """(fork) 选定的发售日只有一个独立来源、别的来源与它分歧 (``release_dates.pick_dates``): 待人工审."""
     consensus_notes: dict[SourceKey, dict[str, Any]] = _f(default_factory=dict)
     """(fork) 跨站一致性核对对各站做的处置 (``stale.CONSENSUS_MARK`` 的内容), 写进快照的 ``_consensus`` 标记."""
     stale_fallback: set[SourceKey] = _f(default_factory=set)
@@ -3174,6 +3176,9 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
         state.unsettled_costars = []
         state.official_held = []
         return
+    if all(corroborate_only(key) for key, _ in screen.sources):  # (fork) 清单 A-39: 只有佐证站给了名单
+        _withhold_corroborate_only_cast(state, screen.sources, notes)
+        return
     # 只有一个来源列出的「多人共用的短名」(官方来源也一样) 不取用, 别的来源有名单就以它们为准; 留一条警告交人工 (用户 12-18「短名单站进待审」)
     usable_sources, held_short = hold_single_site_short_names(
         screen.sources, state.actor_identity, keep=state.approved_costars
@@ -3249,6 +3254,39 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
     state.actor_merge_warnings = merged.warnings
     if merged.added_by:
         current().debug("actors merged across sources", source=merged.source, added=merged.added_by)
+
+
+def _withhold_corroborate_only_cast(
+    state: ExecutionState, sources: Sequence[tuple[str, Sequence[FilmActor]]], notes: list[str]
+) -> None:
+    """(fork) 链上只有佐证站 (``corroborate_only``, 清单 A-39 的 HMV) 给了名单: 除用户采纳过的人外都不进名单, 记 ``reference_only`` 待审.
+    名单空了时连同演员的字段来源一起撤掉, 让兜底站去补."""
+    field = MetadataField.ACTORS
+    matcher = _Matcher(state.actor_identity)
+    key = sources[0][0]
+    listed = _dedupe_film_actors([item.model_copy() for _, actors in sources for item in actors])
+    kept = [a for a in listed if any(matcher.same(a.name, name) for name in state.approved_costars)]
+    held = [a for a in listed if a not in kept]
+    state.result.actors = kept
+    state.result.item_sources["actors"] = {a.name: key for a in kept}
+    if kept:
+        state.result.field_sources[field] = key
+    else:
+        state.result.field_sources.pop(field, None)
+    state.primary_actors = [a.name for a in kept]
+    state.primary_actor_source = key
+    state.actor_sources = {}
+    state.actor_merge_warnings = []
+    state.unsettled_costars = []
+    state.official_held = []
+    state.held_costars = [
+        costar_entry(_listed_extra(a, sources, matcher.same), CostarStatus.PENDING, CostarReason.REFERENCE_ONLY)
+        for a in held
+    ]
+    if notes:
+        state.field_notes[str(field)] = notes
+    else:
+        state.field_notes.pop(str(field), None)
 
 
 OFFICIAL_COUNT_HELD_WARNING = "official_count_held"
@@ -3746,7 +3784,7 @@ def _merged_release_review(
     earlier: ReleaseReview | None, store: ReleaseReview | None, chosen: tuple[str, str]
 ) -> ReleaseReview | None:
     """(fork) 发售日改用 DMM / MGSTAGE 的 ``chosen`` 后的待审: 原来按全部来源记下的 (``earlier``) 与只看这两家的 (``store``) 合起来,
-    留下和改用后的日期相差一年以上的来源 (含原来选中的那个)."""
+    留下和改用后的日期超出容差 (``DATE_AGREE_DAYS``) 的来源 (含原来选中的那个)."""
     if earlier is None:
         return None if store is None else dataclasses.replace(store, store_preferred=True)
     value, key = chosen
@@ -3755,13 +3793,13 @@ def _merged_release_review(
     others = {
         source: other
         for source, other in candidates.items()
-        if day is not None and (found := parse_date(other)) is not None and abs((found - day).days) >= REVIEW_GAP_DAYS
+        if day is not None and (found := parse_date(other)) is not None and abs((found - day).days) > DATE_AGREE_DAYS
     }
     return ReleaseReview(value, key, others, store_preferred=True) if others else None
 
 
 def _release_review_disagreements(state: ExecutionState) -> list[dict[str, Any]]:
-    """选定的日期只有一个独立来源、与别的来源相差一年以上: 记一条待人工审的分歧 (值照取)."""
+    """选定的日期只有一个独立来源、别的来源与它分歧: 记一条待人工审的分歧 (值照取)."""
     review = state.release_review
     if review is None:
         return []
@@ -3781,7 +3819,7 @@ def _release_review_disagreements(state: ExecutionState) -> list[dict[str, Any]]
 
 
 def _rule_reviews(state: ExecutionState) -> list[dict[str, Any]]:
-    """(fork) 规则转人工审的字段, 供刮削落成待审行 (没有旧 NFO 也建): 发售日单一来源与别处相差一年以上; 版次待定."""
+    """(fork) 规则转人工审的字段, 供刮削落成待审行 (没有旧 NFO 也建): 发售日单一来源与别处分歧; 版次待定."""
     out: list[dict[str, Any]] = []
     review = state.release_review
     if review is not None:
@@ -3803,7 +3841,7 @@ def _rule_reviews(state: ExecutionState) -> list[dict[str, Any]]:
                 "reason": (
                     f"{RULE_REASON_PREFIX} {RULE_REVIEW_RELEASE}: 取值来自 {chosen_site} 的 {review.chosen}, "
                     f"{'MGSTAGE 版本改用这一家的日期' if review.store_preferred else '只有它一个独立来源'}, "
-                    f"与别的来源相差一年以上: {'; '.join(gaps)}; 转人工审 (值照取)"
+                    f"别的来源与它不一致: {'; '.join(gaps)}; 转人工审 (值照取)"
                 ),
             }
         )

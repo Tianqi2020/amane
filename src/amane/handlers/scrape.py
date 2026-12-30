@@ -3834,12 +3834,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             return None
 
     async def _series_census(self) -> SeriesCensus | None:
-        """系列闸的库内佐证 (同一系列值出现在几个番号上等); 读取失败只记日志 (这时只凭本片各来源判断)."""
+        """系列闸的库内佐证 (同一系列值出现在几个番号上等); 读取失败只记日志, 返回空统计: 官方没给系列时第三方的核对不了, 不放行."""
         try:
             return await self._repo.series_census()
         except Exception:
-            current().warning("series census unavailable, series gate uses this film's sources only")
-            return None
+            current().warning("series census unavailable, third-party series cannot be verified")
+            return SeriesCensus()
 
     async def _load_rules(self, names: RuleQuery) -> RulesByKind | None:
         """按本次候选名取治理规则, 供聚合在取值前折叠分类字段.

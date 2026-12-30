@@ -30,7 +30,7 @@ from ...aggregate.actor_merge import (
     site_group,
 )
 from ...aggregate.actor_second_evidence import PairCast
-from ...aggregate.rescue import ESTABLISHED_MIN_FILMS, REFERENCE_ONLY_GROUPS, CostarReason
+from ...aggregate.rescue import ESTABLISHED_MIN_FILMS, NOT_ENOUGH_ALONE_GROUPS, CostarReason
 from ...aggregate.stale import current_sources
 from ...crawlers.parsing import fold_number
 from ...enums import ActorField, ActorGender, SiteName
@@ -1108,7 +1108,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
 
     @staticmethod
     async def _reference_only_keys(session: AsyncSession, film_ids: list[int]) -> dict[int, frozenset[str]]:
-        """(fork) 影片 -> 只有参考站 (``REFERENCE_ONLY_GROUPS``) 列了、没进名单的人的名字比对键: 待审的 ``reference_only``, 与用户撤回的."""
+        """(fork) 影片 -> 只有参考站或佐证站 (``NOT_ENOUGH_ALONE_GROUPS``) 列了、没进名单的人的名字比对键: 待审的 ``reference_only``, 与用户撤回的."""
         out: dict[int, set[str]] = {}
         stmt = select(CostarRecord).where(
             col(CostarRecord.metadata_id).in_(film_ids),
@@ -1119,7 +1119,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
             ),
         )
         for row in (await session.exec(stmt)).all():
-            if row.groups and set(row.groups) <= REFERENCE_ONLY_GROUPS:
+            if row.groups and set(row.groups) <= NOT_ENOUGH_ALONE_GROUPS:
                 keys = {key for text in (row.name, *row.written.values()) if (key := identity_key(text))}
                 out.setdefault(row.metadata_id, set()).update(keys)
         return {film_id: frozenset(keys) for film_id, keys in out.items()}
