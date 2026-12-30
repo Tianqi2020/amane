@@ -489,7 +489,7 @@ class R18Config(SettingsModel):
         default="r18dev_readonly",
         json_schema_extra={"x-secret": True, "x-secret-bound-to": "dsn", **_apply(ApplyTiming.NEXT_IMPORT)},
     )
-    """仅本机连接, 仍不应留默认值用于公网暴露的 PG. 导入不会修改已存在角色的密码: 只改这里会让读库连接失败, 直到数据库里的角色同步更新."""
+    """仅本机连接, 仍不应留默认值用于公网暴露的 PG. 下一次导入把它写进已存在的只读角色 (角色带超级用户 / 建角色 / 建库权限, 或就是 ``dsn`` 的登录用户时不改); 只改这里、还没再导入时读库连接会失败."""
 
     read_timeout: int = Field(default=30, ge=1, le=600, json_schema_extra=_apply(ApplyTiming.NEXT_IMPORT))
     """只读角色 statement_timeout (秒). 只在下一次导入时写入角色."""
@@ -1075,7 +1075,7 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     SiteName.MINNANO_FILM: {"rate_limit": 1 / 6},
     # (fork) javdatabase 直连可达 (无挑战页), 约每 5 秒一次 (与演员来源共用主机门).
     SiteName.JAVDATABASE: {"use_proxy": False, "rate_limit": 0.2},
-    # (fork) av_league 直连与日本 / 非日本代理出口都可达 (无质询、无年龄确认), 每 3 秒一次 (主机门同); 一位演员 2 次请求 (搜索 + 演员页).
+    # (fork) av_league 无质询、无年龄确认; 一位演员 2 次请求 (搜索 + 演员页).
     # (fork) av-league 搜索短时间请求太密会被站点封 IP (直连第一次请求就 429, 正文是站点自己的「ページを表示できません」页, 12-18): 与 javdb 一样慢
     # (约每 10 到 30 秒一次、同时 1 个), 走日本出口 (use_proxy; 站点或默认出口有配置时按出口算限速桶).
     SiteName.AV_LEAGUE: {"use_proxy": True, "rate_limit": 0.1, "jitter_seconds": 20, "max_concurrency": 1},
