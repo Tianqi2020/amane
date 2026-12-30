@@ -16,7 +16,7 @@
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from ...aggregate.actor_conflict_settle import MEASUREMENTS, SETTLED_FIELDS, Settled, settle_conflict, user_decided
@@ -33,6 +33,7 @@ from ...aggregate.actor_identity import (
     assess_film_overlap,
     fold_number,
     group_birthday_conflict,
+    group_birthday_holds,
     identity_key,
     library_values,
     source_group,
@@ -216,8 +217,14 @@ class ActorFieldRejudger(RowRejudger):
             return RejudgeOutcome.WITHDRAW, "给出候选取值的站点快照都已不在演员资料里", {}
         if row.field in locked_fields_of(actor):
             return RejudgeOutcome.WITHDRAW, "这个字段已被人工锁定, 以锁定值为准", {}
-        if row.field == "birthday" and self._group_contradiction(raw, records, placeholders):  # (fork)
-            return RejudgeOutcome.KEEP, "同一来源组里生日自相矛盾, 没有别的独立来源支持任一值, 只能人工定", {}
+        contradiction = (  # (fork) 胜出值出自维基这组时留给人工, 下面两处自动结案前各看一次
+            self._group_contradiction(raw, records, placeholders) if row.field == "birthday" else None
+        )
+        held = (
+            RejudgeOutcome.KEEP,
+            "胜出的值出自维基条目, 而条目自己的生日前后不一, 没有别的独立来源支持, 只能人工定",
+            {},
+        )
         confirmed = frozenset(r.site for r in records if r.evidence == Evidence.CONFIRMED.value)
         fill = {r.site for r in records if (r.detail or {}).get(FILL_ONLY)}  # (fork) 只填空的页不投票
         candidates = {
@@ -249,6 +256,10 @@ class ActorFieldRejudger(RowRejudger):
                 row, actor, records, order, stored or library, library is not None, placeholders, decided
             )
             if settled is not None:
+                if contradiction and group_birthday_holds(
+                    contradiction, settled.winner, settled.winner_site, stored or library
+                ):
+                    return held
                 kept = settled.winner_site == LIBRARY_SITE
                 return (
                     RejudgeOutcome.AUTO,
@@ -284,6 +295,8 @@ class ActorFieldRejudger(RowRejudger):
                 else "各方独立来源票数仍相同",
                 {},
             )
+        if contradiction and group_birthday_holds(contradiction, vote.winner, vote.winner_site, stored or library):
+            return held  # (fork)
         resolution = AUTO_PRIORITY if vote.tiebreak else AUTO_MAJORITY
         kept_library = vote.winner_site == LIBRARY_SITE
         how = (
@@ -307,7 +320,7 @@ class ActorFieldRejudger(RowRejudger):
     @staticmethod
     def _group_contradiction(
         raw: Mapping[str, Any], records: Sequence[Any], placeholders: PlaceholderTable | None
-    ) -> bool:
+    ) -> Collection[str] | None:
         unused = {r.site for r in records if r.status and r.status != "accepted"}
         metas: dict[str, ActorMetadata] = {}
         for site, snapshot in raw.items():
@@ -317,7 +330,8 @@ class ActorFieldRejudger(RowRejudger):
                 meta = ActorMetadata.model_validate(snapshot)
                 if not (placeholders and meta.birthday and placeholders.demote(site, meta.birthday)):
                     metas[site] = meta
-        return group_birthday_conflict(metas) is not None
+        found = group_birthday_conflict(metas)
+        return found[0] if found else None
 
     def _settle(
         self,

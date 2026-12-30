@@ -125,6 +125,7 @@ __all__ = [
     "cast_list_keys",
     "drop_lone_stash_box",
     "group_birthday_conflict",
+    "group_birthday_holds",
     "identity_key",
     "is_other_birthday",
     "is_unnamed_page",
@@ -1882,6 +1883,10 @@ _WIKI_LEAD_BIRTHDAY = re.compile(
 """(fork) 日文维基首句「（かな、1994年11月17日- ）」里的生日."""
 
 
+_WIKIPEDIA_BIRTHDAY_FROM: dict[str | None, str] = {"wikidata": "Wikidata P569", "infobox": "维基信息框"}
+"""(fork) 维基百科快照的 ``birthday_from`` -> 待审说明里的出处叫法."""
+
+
 def group_birthday_conflict(
     metas: Mapping[str, ActorMetadata], ignored: Collection[str] = ()
 ) -> tuple[dict[str, tuple[str, ...]], str] | None:
@@ -1895,9 +1900,10 @@ def group_birthday_conflict(
     for site, meta in metas.items():
         if site in ignored:
             continue
-        found = [("维基结构化字段" if site == "wikipedia" else site, str(meta.birthday or ""))]
+        origin = _WIKIPEDIA_BIRTHDAY_FROM.get(meta.birthday_from, "Wikidata P569 或信息框 (快照没记是哪一处)")
+        found = [({"wikipedia": origin, "wikidata": "Wikidata P569"}.get(site, site), str(meta.birthday or ""))]
         if site == "wikipedia" and (lead := _WIKI_LEAD_BIRTHDAY.search((meta.overview or "")[:250])):
-            found.append(("维基正文", f"{lead[1]}-{int(lead[2]):02d}-{int(lead[3]):02d}"))
+            found.append(("维基正文首句", f"{lead[1]}-{int(lead[2]):02d}-{int(lead[3]):02d}"))
         for label, value in found:
             if date_precision(value) != "day" or len(value) < 10:
                 continue
@@ -1930,6 +1936,18 @@ _WIKI_ENTRY_SITES: frozenset[str] = frozenset({"wikipedia", "wikidata", "tmdb"})
 """(fork) 生日直接出自维基条目的站 (avbase 同组但页面是它自己整理的, 由它定的值不受这条影响)."""
 
 
+def group_birthday_holds(
+    values: Collection[str], winner: object, winner_site: str | None, kept: LibraryValue | None
+) -> bool:
+    """(fork) 胜出的值要不要因为维基条目自相矛盾 (``values``) 压下来: 它是那几个值之一, 而且出自维基这组."""
+    if str(winner) not in values or winner_site not in _WIKI_ENTRY_SITES | {LIBRARY_SITE}:
+        return False
+    if winner_site == LIBRARY_SITE and kept is not None:
+        origin = kept.origin.partition(":")[0]
+        return not origin or source_group(origin) == "wikipedia"  # 现值记着别的来源组: 有独立支持
+    return True
+
+
 def _hold_group_birthday(
     votes: dict[str, FieldVote],
     metas: Mapping[str, ActorMetadata],
@@ -1938,15 +1956,10 @@ def _hold_group_birthday(
 ) -> None:
     """(fork) ``group_birthday_conflict`` 命中、胜出的又是维基条目里那几个值之一时改成冲突: 保留库里现值 (空就空), 转待审."""
     vote, found = votes.get("birthday"), group_birthday_conflict(metas, ignored)
-    if found is None or vote is None or vote.conflict or str(vote.winner) not in found[0]:
+    if found is None or vote is None or vote.conflict:
         return
-    if vote.winner_site not in _WIKI_ENTRY_SITES | {LIBRARY_SITE}:
+    if not group_birthday_holds(found[0], vote.winner, vote.winner_site, current.get("birthday")):
         return
-    kept = current.get("birthday")
-    if kept is not None and str(kept.value) in found[0]:
-        origin = kept.origin.partition(":")[0]
-        if origin and source_group(origin) != "wikipedia":
-            return  # 现值记着别的来源组: 有独立支持
     votes["birthday"] = FieldVote("birthday", None, True, found[0], settled=found[1])
 
 

@@ -26,6 +26,7 @@ from amane.aggregate.actor_identity import (
     cast_list_keys,
     drop_lone_stash_box,
     group_birthday_conflict,
+    group_birthday_holds,
     identity_key,
     known_name_origins,
     listed_apart,
@@ -1902,12 +1903,19 @@ def test_title_only_page_outside_its_window_still_votes_on_a_shared_alias() -> N
 
 def test_group_birthday_conflict_needs_no_outside_support() -> None:
     pages = {
-        "wikipedia": ActorMetadata(name="甲", birthday="1994-03-13", overview="甲（こう、1994年11月17日- ）は"),
+        "wikipedia": ActorMetadata(
+            name="甲", birthday="1994-03-13", birthday_from="wikidata", overview="甲（こう、1994年11月17日- ）は"
+        ),
         "tmdb": ActorMetadata(name="甲", birthday="1994-11-17"),
     }
     found = group_birthday_conflict(pages)
     assert found is not None
     assert found[0] == {"1994-03-13": ("wikipedia",), "1994-11-17": ("wikipedia", "tmdb")}
+    assert "1994-03-13 (Wikidata P569)" in found[1] and "维基正文首句" in found[1]
+    wiki = ("wikipedia", None)
+    assert group_birthday_holds(found[0], "1994-03-13", wiki[0], wiki[1])
+    assert not group_birthday_holds(found[0], "1994-03-13", "minnano", None)
+    assert not group_birthday_holds(found[0], "1990-01-01", "wikipedia", None)
     consistent = ActorMetadata(name="甲", birthday="1988-09-15", overview="甲（こう、1988年9月15日- ）は")
     passive = ActorMetadata(name="乙", birthday="1988-03-22")
     assert group_birthday_conflict({"wikipedia": consistent, "tmdb": passive}) is None
