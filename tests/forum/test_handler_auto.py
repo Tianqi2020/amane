@@ -12,6 +12,7 @@ import structlog
 from amane.config import ForumConfig, HotSettings
 from amane.db.models import TaskType
 from amane.db.repos import TrackingRow
+from amane.downloads.service import DownloadService
 from amane.forum.auto import ForumAuto, next_run_at
 from amane.forum.errors import StopReason
 from amane.forum.hub import ForumHub
@@ -42,8 +43,14 @@ def _handler(
     repo: Repository, tmp_path: Path, gateway: FakeGateway, *, enabled: bool = True
 ) -> tuple[ForumSearchHandler, ForumHub]:
     hub = ForumHub(tmp_path)
+    hot = _hot(enabled=enabled)
     handler = ForumSearchHandler(
-        repo, _hot(enabled=enabled), hub, data_dir=tmp_path, gateway_factory=lambda _cfg: gateway
+        repo,
+        hot,
+        hub,
+        data_dir=tmp_path,
+        gateway_factory=lambda _cfg: gateway,
+        reconcile=DownloadService(repo, lambda: hot.forum).reconcile,
     )
     return handler, hub
 
@@ -195,7 +202,14 @@ async def test_zero_daily_limit_skips_without_any_request(repo: Repository, tmp_
     hot = HotSettings()
     hot.forum = ForumConfig(enabled=True, **LENIENT, daily_limit_per_board=0)
     hub = ForumHub(tmp_path)
-    handler = ForumSearchHandler(repo, hot, hub, data_dir=tmp_path, gateway_factory=lambda _cfg: gateway)
+    handler = ForumSearchHandler(
+        repo,
+        hot,
+        hub,
+        data_dir=tmp_path,
+        gateway_factory=lambda _cfg: gateway,
+        reconcile=DownloadService(repo, lambda: hot.forum).reconcile,
+    )
     await _add(repo, "AAA-001")
     res = await handler.handle(ForumSearchPayload())
     assert res.success and res.result is not None and res.result.skipped

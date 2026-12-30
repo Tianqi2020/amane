@@ -23,14 +23,17 @@
 
 from __future__ import annotations
 
+import ctypes
 import functools
 import sys
 import threading
 import time
 from contextlib import asynccontextmanager
+from ctypes import wintypes
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
+import psutil
 import structlog
 
 from .. import failures  # (fork)
@@ -462,9 +465,6 @@ class Win32WindowOps:
     _enum_proc: Any
 
     def __init__(self, corner: CornerSpec = DEFAULT_CORNER) -> None:
-        import ctypes
-        from ctypes import wintypes
-
         self._corner = corner
         if sys.platform != "win32":  # 也让类型检查在非 Windows 上认得 WinDLL / WINFUNCTYPE
             raise OSError("Win32WindowOps 只在 Windows 上可用")
@@ -495,8 +495,6 @@ class Win32WindowOps:
         self._user32 = user32
 
     def browser_pids(self, profile_dir: Path) -> set[int]:
-        import psutil
-
         found: set[int] = set()
         for child in psutil.Process().children(recursive=True):
             try:
@@ -616,9 +614,6 @@ def primary_work_area() -> tuple[int, int, int, int] | None:
     """主显示器的工作区 ``(left, top, right, bottom)`` (``SPI_GETWORKAREA``, 去掉任务栏); 非 Windows 或读不到为 ``None``."""
     if sys.platform != "win32":
         return None
-    import ctypes
-    from ctypes import wintypes
-
     rect = wintypes.RECT()
     if not _work_area_user32().SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(rect), 0):
         return None
@@ -628,9 +623,6 @@ def primary_work_area() -> tuple[int, int, int, int] | None:
 @functools.cache
 def _work_area_user32() -> Any:
     """读工作区用的 user32 句柄 (只建一次: 守护被挪回角落前每轮都要读工作区, 不该每次都新建 ``WinDLL`` 并重设签名)."""
-    import ctypes
-    from ctypes import wintypes
-
     if sys.platform != "win32":  # 让类型检查在非 Windows 上认得 WinDLL
         raise OSError("只在 Windows 上可用")
     user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -639,11 +631,9 @@ def _work_area_user32() -> Any:
 
 
 def user_idle_seconds() -> float | None:
-    """距离用户上一次键盘 / 鼠标输入过了多少秒 (``GetLastInputInfo``); 非 Windows 或读不到为 ``None`` (调用方不据此拦任务)."""
+    """距离用户上一次键盘 / 鼠标输入过了多少秒 (``GetLastInputInfo``); 非 Windows 或读不到为 ``None`` (``launch_blocker`` 读不到时按 ``USER_ACTIVE`` 推迟启动)."""
     if sys.platform != "win32":
         return None
-    import ctypes
-    from ctypes import wintypes
 
     class LastInputInfo(ctypes.Structure):
         _fields_ = (("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD))
@@ -673,9 +663,6 @@ def desktop_state() -> DesktopState | None:
     """
     if sys.platform != "win32":
         return None
-    import ctypes
-    from ctypes import wintypes
-
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     user32.OpenInputDesktop.restype = wintypes.HANDLE
     user32.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]

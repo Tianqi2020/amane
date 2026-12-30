@@ -68,6 +68,8 @@ class Shelf:
     hot: HotSettings
     store: ResourceStore
     job_ids: list[int] = field(default_factory=list)
+    board: replace_module.ReplaceBoard = field(default_factory=replace_module.ReplaceBoard)
+    """换文件时没停下的读写; 换一个新的相当于程序重启."""
 
     async def job(self, **changes: object) -> TranscodeJob:
         values: dict[str, object] = {
@@ -89,7 +91,7 @@ class Shelf:
         return job
 
     async def replace(self, *jobs: TranscodeJob, restore: bool = False) -> TaskResult[TranscodeReplaceResult]:
-        handler = TranscodeReplaceHandler(self.repo, self.hot, resource_store=self.store)
+        handler = TranscodeReplaceHandler(self.repo, self.hot, resource_store=self.store, replace_board=self.board)
         return await handler.handle(TranscodeReplacePayload(job_ids=[job.id or 0 for job in jobs], restore=restore))
 
     async def registered(self) -> tuple[str, int | None, str | None, float | None]:
@@ -575,10 +577,10 @@ async def test_an_unresponsive_drive_leaves_the_replacement_unfinished(
     # 盘恢复, 放下的线程结束; 程序重启后内存里的记录没有了, 中途退出可能留下复制了一半的文件.
     hang.set()
     for _ in range(1000):
-        if not replace_module._busy(shelf.media.id or 0):
+        if not shelf.board.busy(shelf.media.id or 0):
             break
         await asyncio.sleep(0.01)
-    replace_module._RUNNING.clear()
+    shelf.board = replace_module.ReplaceBoard()
     monkeypatch.undo()
     if make_stuck is _stuck_copy:
         fsops.part_path(shelf.old.with_name(shelf.old.name + ".amane-new")).write_bytes(b"half")
@@ -689,7 +691,7 @@ class _Run:
     def __init__(self, shelf: Shelf) -> None:
         self.locks = LibraryTaskLocks()
         rule = ReplaceRule.of(shelf.hot.transcode)
-        self.replacer = replace_module.Replacer(shelf.repo, self.locks, shelf.keep, rule)
+        self.replacer = replace_module.Replacer(shelf.repo, self.locks, shelf.keep, rule, board=shelf.board)
 
     async def lock(self, shelf: Shelf) -> asyncio.Lock:
         return await self.locks.get(shelf.media.library_id)

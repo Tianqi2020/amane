@@ -91,3 +91,25 @@ async def test_list_paginates_newest_first(repo: Repository) -> None:
     rows, total = await repo.list_duplicate_reviews(offset=1, limit=1)
     assert total == 3
     assert [r.review.path for r in rows] == ["/2"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_resolve_only_pending_keeps_user_resolution(repo: Repository) -> None:
+    """(fork, Q380) 程序路径带 ``only_pending``: 用户已处理的审核不改成 ``SOURCE_CHANGED``."""
+    meta_id, (new, old) = await _seed(repo)
+    held = await repo.hold_duplicate(new, old, meta_id, "/a", "/b")
+    assert held.id is not None
+    chosen = await repo.resolve_duplicate(held.id, DuplicateResolution.KEEP_BOTH, [old])
+    assert chosen is not None
+
+    kept = await repo.resolve_duplicate(held.id, DuplicateResolution.SOURCE_CHANGED, only_pending=True)
+    assert kept is not None and kept.resolution is DuplicateResolution.KEEP_BOTH
+    stored = await repo.get_duplicate_review(held.id)
+    assert stored is not None
+    assert (stored.resolution, stored.approved_other_ids) == (DuplicateResolution.KEEP_BOTH, [old])
+    assert stored.updated_at == chosen.updated_at
+
+    again = await repo.hold_duplicate(new, old, meta_id, "/a", "/b")
+    assert again.id is not None
+    closed = await repo.resolve_duplicate(again.id, DuplicateResolution.SOURCE_CHANGED, only_pending=True)
+    assert closed is not None and closed.resolution is DuplicateResolution.SOURCE_CHANGED

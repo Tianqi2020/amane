@@ -940,3 +940,65 @@ async def test_a_converted_one_that_only_lacks_the_comparison_keeps_the_original
     )
     await bench.service.intake.release(job)
     assert source.exists() is kept
+
+
+# --- 取消与状态写入交错 ---
+
+
+async def test_a_cancel_just_before_it_starts_stays_canceled(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    """服务读完这一件、还没开始转时点了取消: 不开始转, 状态保持已取消."""
+    real = bench.repo.transcode_job
+    canceled = asyncio.Event()
+
+    async def read_then_cancel(job_id: int) -> TranscodeJob | None:
+        monkeypatch.setattr(bench.repo, "transcode_job", real)
+        row = await real(job_id)
+        assert await bench.service.cancel(job_id)
+        canceled.set()
+        return row  # 取消之前读到的
+
+    monkeypatch.setattr(bench.repo, "transcode_job", read_then_cancel)
+    [job] = await bench.add("AAA-001")
+    await canceled.wait()
+    bench.work.release.set()
+    await bench.looked()
+    assert (await bench.status(job)).status == TranscodeStatus.CANCELED
+    assert not bench.work.started.is_set() and bench.work.done == []
+    assert not local_model_turn().taken
+
+
+async def test_a_cancel_is_not_overwritten_by_the_result(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    """取消已经记下、还没停住时刚好转完: 状态保持已取消."""
+    [job] = await bench.add("AAA-001")
+    await bench.work.started.wait()
+    real = bench.service._halt
+
+    async def finishes_first() -> None:
+        monkeypatch.setattr(bench.service, "_halt", real)
+        task = bench.service._task
+        assert task is not None
+        bench.work.release.set()
+        await asyncio.wait({task})
+
+    monkeypatch.setattr(bench.service, "_halt", finishes_first)
+    assert await bench.service.cancel(job.id or 0)
+    await bench.looked()
+    assert (await bench.status(job)).status == TranscodeStatus.CANCELED
+
+
+async def test_a_finished_one_is_not_canceled_by_a_stale_read(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    """取消读到「转码中」以后这一件转完了: 取消不成, 状态保持完成."""
+    [job] = await bench.add("AAA-001")
+    await bench.work.started.wait()
+    real = bench.repo.transcode_job
+
+    async def read_then_finish(job_id: int) -> TranscodeJob | None:
+        monkeypatch.setattr(bench.repo, "transcode_job", real)
+        row = await real(job_id)
+        bench.work.release.set()
+        await bench.settled(job, TranscodeStatus.DONE)
+        return row
+
+    monkeypatch.setattr(bench.repo, "transcode_job", read_then_finish)
+    assert not await bench.service.cancel(job.id or 0)
+    assert (await bench.status(job)).status == TranscodeStatus.DONE

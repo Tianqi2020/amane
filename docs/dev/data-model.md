@@ -202,6 +202,14 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 - **重做**: `POST /api/provenance/redo` 按步骤为选中的影片 (或该步骤设置已过期的全部影片) 派发任务, 对应在 `api/support/provenance_redo.py`: `aggregate` 为不带缓存的刮削, `translate` 为只带 `metadata` 缓存的 `parts=[translation]` 刮削, `images` 为 `parts=[images]` 刮削 (两者都不请求来源站),  `legacy_nfo` 为带旧 NFO 导入的刮削 (取最早挂载的文件, 没有文件的影片跳过), `nfo_write` 为对库内文件的整理 (只含没有设整理去向的库的文件; 整理按库的当前路径模板落盘, 模板改过则文件移动). 整部刮削每次都重新记录聚合步骤; 按部分重刮只记范围内的步骤 (`translate` / `images` 的重做不更新聚合记录, 范围外步骤的旧记录原样留着). 去重: 同番号已有 QUEUED / RUNNING 的刮削且其缓存组合不弱于所需 (整步重做包含重译与图片) 才不重复派发, 不覆盖排队任务的载荷 (`submit_redo_scrapes`); 整理按文件判重 (`active_organize_file_ids`). 步骤没有真正执行 (例如翻译已关闭) 时, 重做刮削会删掉该步骤的旧记录, 该片不再算受影响, 也不会一直重做不掉.
 - **接口**: `GET /api/provenance/summary`、`GET /api/provenance/stale` 与 `POST /api/provenance/redo`, 见 [api.md](api.md).
 
+## 大模型裁决库与备用型号记录 (fork)
+
+`llm_rulings.db` 是独立 SQLite, 不写入主库、不经 Alembic, 属第二层 (项目处理结果): 只追加. `rulings` 表是裁决、打码还原、待审建议的答复留存, 复用规则见 `llm/rulings.py`. 备用型号 (设置见 [config.md](config.md)) 在各处这样记:
+
+- **`rulings`**: `model` 是作答者的调用身份, 备用答出的按备用自己的身份落键; `model_resolved` 是实际作答的型号; `fallback_from` (主用的调用身份, 只在备用作答时填) 与 `primary_failure` (主用那次的失败类别) 两列建表时补列.
+- **`llm_calls`** (同一个库): 每次走了备用的调用 (所有任务, 含翻译) 各一行; 分类查重、标签类别、系列种类的每次调用也各记一行 (别处没有记它们用的型号). 记时间、任务号、任务 (`LlmTask` 或 `translate:<字段>`)、番号或标签、主用设置名与实际型号、触发原因、拒答类别 (接口给了才有)、备用设置名与实际型号、结果、对应的 `rulings.id` (有就填). 不记提示词原文.
+- **翻译**: 译文缓存与 `translation_records` 的 `model` 记实际作答的型号, 两张表各有 `fallback_from` (主模型名, 备用作答时填).
+
 ## 第一层来源库的取代链
 
 `sources.db` 的 `snapshots.superseded_by` 指向取代它的新行. 清理 (purge) 把旧行打包移走后, 链上可能出现指向不存在的行的断头指针; 目前 src 里没有代码按 `superseded_by` 去取目标行. 以后做时间线时, 要能跳过不存在的目标行 (取不到就当链在此处结束), 不能把它当错误.

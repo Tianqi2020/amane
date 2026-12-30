@@ -132,7 +132,7 @@ async def duplicate_gate(repo: Repository, media_file: MediaFile, metadata: Meta
     if not duplicates:
         if review is not None and review.status is DuplicateReviewStatus.PENDING:
             assert review.id is not None
-            await repo.resolve_duplicate(review.id, DuplicateResolution.SOURCE_CHANGED)
+            await repo.resolve_duplicate(review.id, DuplicateResolution.SOURCE_CHANGED, only_pending=True)
         return None
     if (
         review is not None

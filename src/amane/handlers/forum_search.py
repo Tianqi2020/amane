@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from ..downloads.service import DownloadService
 from ..forum.browser import ForumBrowser
 from ..forum.errors import StopReason
 from ..forum.executor import ForumExecutor, ForumReport
@@ -18,7 +17,7 @@ from .models import ForumBoardQuota, ForumSearchPayload, ForumSearchResult
 from .protocol import TaskHandler, TaskResult
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
     from pathlib import Path
 
     from ..config import ForumConfig, HotSettings
@@ -89,6 +88,7 @@ class ForumSearchHandler(TaskHandler[ForumSearchPayload, ForumSearchResult]):
         hub: ForumHub | None,
         *,
         data_dir: Path,
+        reconcile: Callable[[], Awaitable[object]],
         hot_source: HotSource | None = None,
         gateway_factory: GatewayFactory | None = None,
     ) -> None:
@@ -97,6 +97,8 @@ class ForumSearchHandler(TaskHandler[ForumSearchPayload, ForumSearchResult]):
         self._hot = hot
         self._hub = hub
         self._data_dir = data_dir
+        self._reconcile = reconcile
+        """``downloads.service`` 的对账. 由调用方传入: 下载请求的预刮削要用处理器的载荷, 这里导入它会成环."""
         self._hot_source = hot_source
         self._gateway_factory = gateway_factory
         self._report: ForumReport | None = None
@@ -139,7 +141,7 @@ class ForumSearchHandler(TaskHandler[ForumSearchPayload, ForumSearchResult]):
             data_dir=self._data_dir,
             is_enabled=self._still_enabled,
             progress=self.report_progress,
-            reconcile=DownloadService(self._repo, lambda: self._current().forum).reconcile,
+            reconcile=self._reconcile,
         )
         self._report = executor.report
         try:

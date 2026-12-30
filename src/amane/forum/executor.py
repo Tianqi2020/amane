@@ -534,13 +534,17 @@ class ForumExecutor:
             )
         )
 
-    async def _ingest_body(self, number: str, hit: SearchHit, page: ResourcePage, text: str) -> None:
-        """没有附件区、链接写在第一楼正文里: 直接从正文文字抽链接入库 (没有下载物)."""
-        key = number_key(number)
-        found, password = extract_text(text)
-        links = [
-            LinkRow(key, hit.resource_id, link.source.value, link.value, link.extract_code, password) for link in found
-        ]
+    async def _save_ingested(
+        self,
+        key: str,
+        hit: SearchHit,
+        page: ResourcePage,
+        links: list[LinkRow],
+        *,
+        download_file: str | None = None,
+        error: str | None = None,
+    ) -> int:
+        """链接与帖子记为已下载, 返回新增的链接数."""
         added = await self._repo.forum_links_add(links)
         self.report.links += added
         await self._repo.forum_resource_save(
@@ -551,8 +555,20 @@ class ForumExecutor:
                 hit.board_name or page.board_name,
                 hit.title,
                 downloaded_at=self._now(),
+                download_file=download_file,
+                last_error=error,
             )
         )
+        return added
+
+    async def _ingest_body(self, number: str, hit: SearchHit, page: ResourcePage, text: str) -> None:
+        """没有附件区、链接写在第一楼正文里: 直接从正文文字抽链接入库 (没有下载物)."""
+        key = number_key(number)
+        found, password = extract_text(text)
+        links = [
+            LinkRow(key, hit.resource_id, link.source.value, link.value, link.extract_code, password) for link in found
+        ]
+        added = await self._save_ingested(key, hit, page, links)
         logger.info("forum body links ingested", number=key, resource=hit.resource_id, links=len(links), new=added)
 
     async def _ingest(self, number: str, hit: SearchHit, page: ResourcePage, path: Path) -> None:
@@ -583,20 +599,7 @@ class ForumExecutor:
             )
         if error is not None:
             self.report.fail(error)
-        added = await self._repo.forum_links_add(links)
-        self.report.links += added
-        await self._repo.forum_resource_save(
-            ResourceRow(
-                hit.resource_id,
-                key,
-                hit.board_id or page.board_id,
-                hit.board_name or page.board_name,
-                hit.title,
-                downloaded_at=self._now(),
-                download_file=relative,
-                last_error=error,
-            )
-        )
+        added = await self._save_ingested(key, hit, page, links, download_file=relative, error=error)
         logger.info("forum resource ingested", number=key, resource=hit.resource_id, links=len(links), new=added)
         if error is None:
             try:  # 入库之后才写标记 (写失败不能让入库失败)

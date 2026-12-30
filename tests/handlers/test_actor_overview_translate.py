@@ -1085,3 +1085,30 @@ async def test_own_kana_name_in_chinese_bio_is_not_translated(repo: Repository) 
     row = await _row(repo, actor_id)
     assert row is not None and row.source_lang == "zh" and row.status is not OverviewTranslationStatus.FAILED
     assert translator.calls == []
+
+
+@pytest.mark.asyncio
+async def test_mending_japanese_sentence_failure_only_fails_that_actor(repo: Repository) -> None:
+    """(fork, Q361) 补译中文简介里整句日文时翻译抛错: 只记这一位失败, 同批其它演员照常完成."""
+    bad_sentence = "彼女はとてもかわいいです。"
+    bad_text = f"她是一名演员。{bad_sentence}"
+    bad = await _actor(repo, "Bad", bad_text, url=WIKI_ZH)
+    good = await _actor(repo, "Good", JA)
+
+    class Raising(FakeTranslator):
+        async def translate_overview(
+            self, text: str, target: Language, *, use_cache: bool = True, glossary: Sequence[str] = ()
+        ) -> str | None:
+            if text == bad_sentence:
+                raise RuntimeError("boom")
+            return await super().translate_overview(text, target, use_cache=use_cache, glossary=glossary)
+
+    res = await _run(repo, Raising(), ActorOverviewTranslatePayload(actor_ids=[bad, good]))
+
+    assert res.success and res.result is not None
+    assert (res.result.translated, res.result.failed) == (1, 1)
+    assert any(line.startswith("Bad:") for line in res.result.failures)
+    assert await _shown(repo, good) == ZH
+    row = await _row(repo, bad)
+    assert row is not None and row.status is OverviewTranslationStatus.FAILED and row.error_kind
+    assert await _stored(repo, bad) == bad_text  # 原文不动
