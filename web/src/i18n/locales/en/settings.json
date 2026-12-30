@@ -5326,6 +5326,7 @@
       "groupCount_other": "{{count}} records",
       "error": {
         "already": "The account already matches; nothing to write",
+        "cancel_too_late": "Already sent when you cleared it; written to the account",
         "local_changed": "The library changed after approval; not written",
         "no_request": "The download request is gone or being written; nothing done",
         "not_found": "Not found on the site",

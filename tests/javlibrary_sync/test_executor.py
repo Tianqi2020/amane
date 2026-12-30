@@ -1089,3 +1089,34 @@ async def test_checking_for_cancellation_does_not_reread_all_decisions(
     report = await _executor(repo, gateway, Clock(), approve=False).run()
 
     assert report.added == 3 and reads == [3]
+
+
+# --- Q377 (G07-02): 决定清掉时写请求在通道里 ---
+
+
+async def test_a_write_that_went_out_after_the_cancel_stays_in_the_history(repo: Repository) -> None:
+    """``confirm`` 已经通过之后决定被清掉、写请求照样出去了: 决定历史里要有这次写入."""
+    await _film(repo, "AAA-001", ajax_id="11", watched=False)
+    await _decide(repo, "AAA-001", DiffCategory.OWNED_LOCAL_ONLY)
+
+    class Queued(FakeGateway):
+        async def write(
+            self,
+            kind: StateKind,
+            ajax_id: str,
+            *,
+            add: bool,
+            video_code: str | None = None,
+            confirm: Callable[[], Awaitable[bool]] | None = None,
+        ) -> bool:
+            if confirm is not None and not await confirm():
+                return False
+            await _cancel_all(repo)
+            return await super().write(kind, ajax_id, add=add, video_code=video_code)
+
+    gateway = Queued(site={"AAA-001": "11"})
+    await _executor(repo, gateway, Clock(), approve=False).run()
+
+    assert gateway.writes == [(OWN, "11", True)]
+    history = await repo.javlibrary_decisions()
+    assert [(d.number, d.status, d.error) for d in history] == [("AAA-001", "done", "cancel_too_late")]

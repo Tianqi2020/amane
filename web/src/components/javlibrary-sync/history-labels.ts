@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 /** 有说明文字的失败原因; 带状态码的 (``site_error_-1`` / ``http_500``) 按前缀认. */
 const KNOWN_ERRORS = [
   "already",
+  "cancel_too_late",
   "local_changed",
   "no_request",
   "not_found",
