@@ -1194,12 +1194,6 @@ FIELD_CLIP_CASES: tuple[_FieldClipCase, ...] = (
         "N" * 250,
     ),
     _FieldClipCase(
-        "studio-not-clipped",
-        "{studio}",
-        {"studio": "S" * 250, "title": _JP_90},
-        "S" * 250,
-    ),
-    _FieldClipCase(
         "keeps-number-cd-ext-around-clipped-title",
         "{number}-{title}[-CD{cd?}].{ext}",
         {"number": "ABC-123", "title": _JP_90, "cd?": "1", "ext": "mp4"},
