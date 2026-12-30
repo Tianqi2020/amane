@@ -1031,7 +1031,8 @@ def rule_cast(
             entry["basis"] = (
                 f"官方只写名 {entry['name']}, 名单里已是全名 {full}; 写全名的: {'、'.join(sorted(film.groups(full)))}"
             )
-    # 官方只写罗马字单名、库里认不出是谁的, 换上别人之后不结案: 是不是名单里某位定不下, 留给人看; 也不为它新建演员
+    # 官方只写罗马字单名、库里认不出是谁的, 不为它新建演员; 换上别人之后记待审: 是不是名单里某位定不下, 留给人看.
+    # 以前已结案、来源与写法没变的行写库时原样保留 (``db.repos.costars._kept_rows``): 只凭「库里认不出」不重开
     for entry in result.entries:
         name = str(entry["name"])
         if (entry["status"], entry["reason"]) == ("withdrawn", "unverified_credit") and _unknown_romaji_single(

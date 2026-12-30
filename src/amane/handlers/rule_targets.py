@@ -478,7 +478,7 @@ async def _two_group_single_films(repo: Repository, lineage: LineageStore, sourc
 
 
 async def _romaji_credit_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
-    """(fork) 有罗马字单名的署名被换掉 (结案) 过的片."""
+    """(fork) 有罗马字单名的署名被换掉 (结案) 过的片: 重算时名单仍不能换回单名. 已结案的行本身不改 (``db.repos.costars._kept_rows``)."""
     rows, _total = await repo.list_costar_rows(status=CostarStatus.WITHDRAWN, offset=0, limit=1_000_000)
     return {
         row.record.metadata_id
