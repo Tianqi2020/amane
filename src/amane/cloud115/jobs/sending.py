@@ -131,10 +131,10 @@ class Sender:
             if name is None:
                 where = "/".join(folders)
                 raise JobTrouble(Cloud115JobProblem.TARGET_TAKEN, f"115 的 {where} 里已有别的同名文件")
-            entry = await self._staging.put(pack.path, name, size=pack.size, sha1=pack.sha1)
+            entry = await self._staging.put(pack.path, name, owner=f"j{self._job_id}", size=pack.size, sha1=pack.sha1)
             on_cloud = PackOnCloud(entry.id, name, pack.size, pack.sha1, datetime.now(UTC), self._job.number, pack.cd)
             async with self._remote:
-                staged = staged_row(on_cloud, await self._staging.folder_id(), ctx.scope.staging)
+                staged = staged_row(on_cloud, await self._staging.folder_id(), ctx.scope.staging, entry.name)
                 step = MoveStep(Cloud115OpReason.UPLOAD, staged, self._job.number, folders, name)
                 parent_id = await applier.place(step, [])
         except StepRefused as exc:

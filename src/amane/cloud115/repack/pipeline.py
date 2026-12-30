@@ -430,7 +430,7 @@ class Repacker:
 
     async def _still_staged(self, row: Cloud115Original) -> bool:
         """上次传好的新包还在不在: 暂存文件夹里的可能被用户清掉过."""
-        entry = await self._staging.find(row.pack_name or "")
+        entry = await self._staging.entry(row.remote_id or "")
         return entry is not None and (entry.id, entry.size, entry.sha1) == (row.remote_id, row.pack_size, row.pack_sha1)
 
     async def _placed_path(self, row: Cloud115Original) -> str | None:
@@ -473,9 +473,9 @@ class Repacker:
         """传到暂存文件夹并核对大小与 SHA-1. 上次已经传完的不再传."""
         assert row.id is not None and row.pack_sha1 is not None and row.pack_size is not None
         with blamed(Cloud115OriginalProblem.BAD_UPLOAD):
-            entry = await self._staging.put(pack, pack.name, size=row.pack_size, sha1=row.pack_sha1)
+            entry = await self._staging.put(pack, pack.name, owner=f"r{row.id}", size=row.pack_size, sha1=row.pack_sha1)
         now = datetime.now(UTC)
-        await self._note_upload(pack, entry.id, f"{self._setup.scope.staging}/{pack.name}", row, now)
+        await self._note_upload(pack, entry.id, f"{self._setup.scope.staging}/{entry.name}", row, now)
         return await self._repo.cloud115_change_original(
             row.id, step=Cloud115OriginalStep.UPLOADED, remote_id=entry.id, uploaded_at=now
         )
@@ -524,8 +524,12 @@ class Repacker:
                 with blamed(Cloud115OriginalProblem.CHANGED):
                     if row.step == Cloud115OriginalStep.UPLOADED:
                         folders = await self._film_folders(row)
+                        staged = await self._staging.listed(row.remote_id or "")
                         fresh = staged_row(
-                            self._on_cloud(row), await self._staging.folder_id(), self._setup.scope.staging
+                            self._on_cloud(row),
+                            await self._staging.folder_id(),
+                            self._setup.scope.staging,
+                            staged.name if staged is not None else None,
                         )
                         step = MoveStep(Cloud115OpReason.REPACK, fresh, row.number, folders, row.pack_name)
                         parent_id = await applier.place(step, old)
