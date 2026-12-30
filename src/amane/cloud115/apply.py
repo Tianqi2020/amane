@@ -45,7 +45,7 @@ from .classify import derive, match_key
 from .guard import Allowance, allow
 from .plan import FILM_CATEGORIES, Cloud115PlanKind, DeleteStep
 from .scan import list_all, listed_entries
-from .settle import Drive, as_utc, settle
+from .settle import COPY_SHOWS_WITHIN, Drive, as_utc, settle
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Generator, Sequence
@@ -707,15 +707,27 @@ class Applier:
             entries = (await self._now(target_id)).by_id.values()
             return next((e for e in entries if e.id not in before and _same_content(e, row.size, row.sha1)), None)
 
+        answered = False
+
+        async def landed() -> Entry | None:
+            # 复制重发会多出一份「名字(1)」, 而新文件不一定马上列得到: 同续跑时的核实, 等满时间再看一次才重发.
+            if (entry := await find()) is not None:
+                return entry
+            await self._sleep(COPY_SHOWS_WITHIN.total_seconds() - WRITE_WAITS[0])
+            return await find()
+
         async def write() -> Entry:
-            await self._api.copy(row.id, target_id)
+            nonlocal answered
+            if not answered:  # 115 应过了、只是之后列目录没应答的, 不再发
+                await self._api.copy(row.id, target_id)
+                answered = True
             for wait in _COPY_SHOWS_WAITS:  # 115 的应答里没有新文件的 id
                 await self._sleep(wait)
                 if (entry := await find()) is not None:
                     return entry
             raise _Skip("复制以后目标文件夹里看不到新文件, 下次再核实")
 
-        return await self._sent(write, find)
+        return await self._sent(write, landed)
 
     async def _copy(self, step: MoveStep) -> None:
         """复制到 ``step`` 的位置并改成该叫的名字; 原件不动."""
