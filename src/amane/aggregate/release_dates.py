@@ -20,7 +20,7 @@ from datetime import date
 from ..crawlers.editions import EditionKind, image_cid, is_reissue_cid, late_enough_for_reissue, source_edition
 from ..crawlers.models import MediaMetadata
 from ..crawlers.site_roles import STUDIO_OFFICIAL_SITES
-from .actor_merge import site_group
+from .actor_merge import NON_INDEPENDENT_SITES, site_group
 from .identity import DATE_AGREE_DAYS, parse_date
 
 REISSUE_GAP_DAYS = 365
@@ -100,7 +100,9 @@ def is_reissue_snapshot(key: str, data: MediaMetadata) -> bool:
 
 
 def source_of(key: str, data: MediaMetadata) -> DateSource | None:
-    """把快照整理成 ``DateSource``; 没有任何日期返回 ``None``."""
+    """把快照整理成 ``DateSource``; 没有任何日期返回 ``None``. 旧 NFO (``local_nfo``) 不是来源: 不取值、不当对照, 一律 ``None``."""
+    if key.split(":", 1)[0] in NON_INDEPENDENT_SITES:
+        return None
     physical, digital = data.release_physical, data.release_digital
     reissue = data.release_reissue
     clue = False

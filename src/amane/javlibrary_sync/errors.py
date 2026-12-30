@@ -23,7 +23,7 @@ class StopReason(StrEnum):
     SOLVER_UNAVAILABLE = "solver_unavailable"
     """没配过盾服务 (写入只能经 solver) 或浏览器通道不可用."""
     PAGE_UNRECOGNIZED = "page_unrecognized"
-    """列表页认不出 (改版或被拦截页)."""
+    """列表页认不出 (改版或被拦截页), 或清单读不全 (某页没有条目、条数少于清单总数)."""
     TOO_MANY_FAILURES = "too_many_failures"
     """连续多部失败, 停下免得继续打扰站点."""
     PARAMS_UNVERIFIED = "params_unverified"

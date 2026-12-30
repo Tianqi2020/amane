@@ -172,7 +172,7 @@ def _film(row: CompilationFilmRow) -> LibraryFilm:
     return LibraryFilm(
         id=row.id,
         number=row.number,
-        title=_text(chosen.get("title")) or row.title or "",
+        title=_text(chosen.get("title")) or row.judging_title,
         release=row.release,
         runtime=row.runtime,
         studio=row.studio or "",

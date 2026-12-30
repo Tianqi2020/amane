@@ -51,7 +51,6 @@ def test_stale_main_mark_is_void() -> None:
     [
         {"basis": "user_witness", "reason": "user_witness"},
         {"basis": "file_duration", "reason": "file_duration"},
-        {"basis": None, "reason": "nfo_narrowed"},
         {"basis": None, "reason": "rescue_conflict"},
         {"basis": None, "reason": "source_conflict", "conflicts_with": ["r18dev", "file_witness"]},
         {"conflicts_with": ["r18dev", "javdb"]},
@@ -62,6 +61,11 @@ def test_other_marks_still_block(mark: dict[str, Any]) -> None:
     raw = _snapshots(**mark)
     assert void_rule_marks(raw) == frozenset()
     assert _guard(raw)
+
+
+def test_mark_left_by_the_old_nfo_narrowing_does_not_block() -> None:
+    """(fork) 旧 NFO 窄化打的标记不是站与站之间比出来的, 重判后不拿它挡回 (清单 A-16)."""
+    assert _guard(_snapshots(basis=None, reason="nfo_narrowed")) == []
 
 
 def test_main_mark_without_a_reason_still_blocks() -> None:

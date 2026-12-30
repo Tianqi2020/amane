@@ -130,7 +130,8 @@ async def relink_translation_records(repo: Repository, store: LineageStore) -> i
                 candidates.append((meta, rows))
         items = await asyncio.to_thread(_successors, candidates)
         if items:
-            linked += sum(await store.record_translation_batch(items, source="relink"))
+            # 写不进去的项返回 None (已记任务问题), 不计数.
+            linked += sum(n or 0 for n in await store.record_translation_batch(items, source="relink"))
     return linked
 
 

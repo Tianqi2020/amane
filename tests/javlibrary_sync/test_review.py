@@ -24,7 +24,7 @@ from amane.db.repos.downloads import (
 )
 from amane.downloads.service import DownloadService
 from amane.javlibrary_sync.diffs import DiffAction, DiffCategory
-from amane.javlibrary_sync.evidence import deleted_numbers
+from amane.javlibrary_sync.evidence import DeletedArchive
 from amane.javlibrary_sync.review import (
     NO_REQUEST,
     AccountWrites,
@@ -73,8 +73,8 @@ async def _cloud_file(repo: Repository, number: str) -> None:
         await session.commit()
 
 
-async def _categories(repo: Repository, **kw: bool) -> set[tuple[str, DiffCategory]]:
-    return {(row.number, row.category) for row in (await review(repo, **kw)).rows}
+async def _categories(repo: Repository, *, include_skipped: bool = False) -> set[tuple[str, DiffCategory]]:
+    return {(row.number, row.category) for row in (await review(repo, include_skipped=include_skipped)).rows}
 
 
 async def test_metadata_alone_is_not_owned(repo: Repository) -> None:
@@ -280,6 +280,7 @@ async def test_deleted_archive_is_reread_only_when_it_changes(tmp_path: Path, mo
         return json.dumps({"reason": REASON_FILM_DELETED, "subject": number}) + "\n"
 
     path.write_text(line("AAA-001"), encoding="utf-8")
+    deleted_numbers = DeletedArchive().numbers
     assert deleted_numbers(tmp_path) == {"AAA-001"}
     with monkeypatch.context() as patch:
         patch.setattr(type(path), "open", lambda *_a, **_k: pytest.fail("没变的归档不该重读"))

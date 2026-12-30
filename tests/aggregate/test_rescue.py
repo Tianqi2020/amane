@@ -596,8 +596,8 @@ class TestEngineThirdPhase:
             ({"basis": "user_witness", "conflicts_with": ["file_witness"], "dimensions": ["date"]}, None, True, False),
             # 不是离线重算 (只读快照重新合并) 照旧不重判.
             ({"reason": "rescue_conflict", "conflicts_with": [DB], "dimensions": ["actors"]}, None, False, False),
-            # 大模型窄化的排除重算不出来, 不动.
-            ({"reason": "nfo_narrowed", "conflicts_with": [], "dimensions": []}, None, True, False),
+            # (fork) 旧 NFO 窄化打的排除依据里掺了旧 NFO, 重判.
+            ({"reason": "nfo_narrowed", "conflicts_with": [], "dimensions": []}, None, True, True),
             # 去掉标记后 _stale 不让用 (线索对不上) 的也不动.
             (
                 {"reason": "rescue_conflict", "conflicts_with": [DB], "dimensions": ["date"]},

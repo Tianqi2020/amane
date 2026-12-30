@@ -5329,6 +5329,7 @@
       "cleared": "已清除 {{count}} 条",
       "error": {
         "already": "账号上已经是这样, 不用写",
+        "cancel_too_late": "清掉时写请求已经发出, 已写到账号",
         "local_changed": "批准后本地情况变了, 没有写",
         "no_request": "下载请求已不在或正在写账号, 没有执行",
         "not_found": "站点上没找到这部",

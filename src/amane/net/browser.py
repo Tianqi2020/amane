@@ -44,6 +44,7 @@ from .errors import (
     FailureReason,
     RequestError,
     RequestFailure,
+    SendWithdrawn,
     SourceError,
     classify_block,
 )
@@ -390,6 +391,7 @@ class BrowserClient(Protocol):
         timeout: float | None = None,
         proxy: str | None = None,
         scope: str | None = None,  # (fork) JavLibrary 状态同步: 直连 POST 复用 clearance 的站点范围
+        confirm: Callable[[], Awaitable[bool]] | None = None,  # (fork) 真正发出前核一次, 假则抛 ``SendWithdrawn``
     ) -> FormPostResult: ...
 
 
@@ -808,6 +810,7 @@ class BrowserPool:
         timeout: float | None = None,
         proxy: str | None = None,
         scope: str | None = None,  # (fork) JavLibrary 状态同步: 直连 POST 复用 clearance 的站点范围
+        confirm: Callable[[], Awaitable[bool]] | None = None,  # (fork) 真正发出前核一次, 假则抛 ``SendWithdrawn``
     ) -> FormPostResult:
         """经 solver 提交表单 (站点前有 Cloudflare 时直连 POST 会 403); 只有 solver 支持 POST, 本地浏览器后端不提供.
 
@@ -834,6 +837,7 @@ class BrowserPool:
             timeout=timeout if timeout is not None else self._timeout_ms,
             proxy=proxy,
             scope=scope,  # (fork) JavLibrary 状态同步
+            confirm=confirm,  # (fork)
         )
 
     def _use_paid_permit(self) -> bool:
@@ -1685,6 +1689,7 @@ class SolverBackend:
         timeout: float | None = None,
         proxy: str | None = None,
         scope: str | None = None,  # (fork) JavLibrary 状态同步: 直连 POST 复用 clearance 的站点范围
+        confirm: Callable[[], Awaitable[bool]] | None = None,  # (fork) 真正发出前核一次, 假则抛 ``SendWithdrawn``
     ) -> FormPostResult:
         """表单 (``application/x-www-form-urlencoded``) 发往站点, 返回站点自己的状态与正文 (含 4xx / 5xx, 由调用方按业务判定).
 
@@ -1699,9 +1704,9 @@ class SolverBackend:
         effective = timeout if timeout is not None else self._default_timeout
         if cookies:
             return await self._post_form_direct(
-                url, data, cookies, effective, proxy, scope or urlsplit(url).hostname or url
+                url, data, cookies, effective, proxy, scope or urlsplit(url).hostname or url, confirm
             )
-        return await self._post_form_via_solver(url, data, effective, proxy)
+        return await self._post_form_via_solver(url, data, effective, proxy, confirm)
 
     async def _post_form_direct(
         self,
@@ -1711,6 +1716,7 @@ class SolverBackend:
         timeout_ms: float,
         proxy: str | None,
         scope: str,
+        confirm: Callable[[], Awaitable[bool]] | None,
     ) -> FormPostResult:
         parts = urlsplit(url)
         host = parts.hostname
@@ -1743,6 +1749,8 @@ class SolverBackend:
                 merged.setdefault(name, value)
             if self._acquire is not None and (attempt > 0 or opened):
                 await self._acquire(url)
+            if confirm is not None and not await confirm():  # (fork) 过盾与限速都等完了, 发出前核一次
+                raise SendWithdrawn
             try:
                 # (fork)
                 status, text = await self._clearance_poster(
@@ -1775,7 +1783,12 @@ class SolverBackend:
         )
 
     async def _post_form_via_solver(
-        self, url: str, data: Mapping[str, str], effective: float, proxy: str | None
+        self,
+        url: str,
+        data: Mapping[str, str],
+        effective: float,
+        proxy: str | None,
+        confirm: Callable[[], Awaitable[bool]] | None,
     ) -> FormPostResult:
         """``request.post``: 不用会话, 不带 cookie."""
         payload: dict[str, Any] = {
@@ -1789,6 +1802,8 @@ class SolverBackend:
         if proxy:
             payload["proxy"] = solver_proxy(proxy)
         async with self._semaphore:
+            if confirm is not None and not await confirm():  # (fork)
+                raise SendWithdrawn
             result = await self._post(payload, timeout_s=effective / 1000 + _SOLVER_HTTP_SLACK_S)
         if not _solver_ok(result):
             raise RequestError(url, _solver_failure(_solver_message(result)))
