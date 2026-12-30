@@ -126,33 +126,52 @@ async def test_costar_noted_names_withdraw_or_need_rescrape(repo: Repository) ->
     await assert_no_forbidden_tasks(repo)
 
 
-async def test_costar_in_list_even_when_list_came_from_legacy_nfo_is_withdrawn(repo: Repository) -> None:
-    """第六批 D 路 (HUNT-978 的「鶴田かな」): 名单后来由旧 NFO 并进了她, 网上来源 (avbase) 也列了她 -> 补她进名单什么都不变, 撤回."""
-    meta = await repo.upsert_metadata("HU-1", actors=["鶴田かな", "乙"], field_sources={"actors": "local_nfo"})
+@pytest.mark.parametrize(
+    ("field_source", "groups", "withdrawn"),
+    [
+        ("local_nfo", ["avbase"], False),  # 名单只靠旧 NFO + 单一来源: 不撤回
+        ("local_nfo", ["avbase", "javbus"], True),  # 两个站点组都列了: 撤回
+        ("avbase", ["avbase"], True),  # 名单来自网上来源: 撤回
+    ],
+)
+async def test_costar_in_list_from_legacy_nfo_needs_two_web_groups_to_withdraw(
+    repo: Repository, field_source: str, groups: list[str], withdrawn: bool
+) -> None:
+    """旧 NFO 不作判定依据: 名单来自旧 NFO 时, 只有一个网上来源组列了的人不能因「已在名单里」撤回."""
+    meta = await repo.upsert_metadata("HU-1", actors=["鶴田かな", "乙"], field_sources={"actors": field_source})
     assert meta.id is not None
     await repo.replace_costar_records(
         meta.id,
         [
             {
-                "name": "鶴田かな",
+                "name": name,
                 "status": "pending",
                 "reason": "single_source",
-                "sources": ["avbase"],
-                "groups": ["avbase"],
-                "written": {"avbase": "鶴田かな"},
-            },
-            {  # 写法不同 (全角空格 / 半角) 但规范化后相同
-                "name": "乙　",
-                "status": "pending",
-                "reason": "single_source",
-                "sources": ["avbase"],
-                "groups": ["avbase"],
-                "written": {"avbase": "乙"},
-            },
+                "sources": groups,
+                "groups": groups,
+                "written": dict.fromkeys(groups, written),
+            }
+            # 第二条写法不同 (全角空格) 但规范化后相同
+            for name, written in (("鶴田かな", "鶴田かな"), ("乙　", "乙"))
         ],
     )
     p = await preview(repo, RejudgeKind.COSTAR)
-    assert p.counts["withdraw"] == 2
+    assert p.counts.get("withdraw", 0) == (2 if withdrawn else 0)
+
+
+@pytest.mark.parametrize(("field_source", "withdrawn"), [("local_nfo", False), ("avbase", True)])
+async def test_costar_same_entity_listed_by_legacy_nfo_alone_is_not_withdrawn(
+    repo: Repository, field_source: str, withdrawn: bool
+) -> None:
+    """名单里是他的另一个写法 (演员库同一实体), 名单只靠旧 NFO: 同样不撤回."""
+    meta = await repo.upsert_metadata("HU-1B", actors=["旧芸名花子"], field_sources={"actors": field_source})
+    assert meta.id is not None
+    [actor] = await repo.get_actors_by_names(["旧芸名花子"])
+    actor.aliases = ["新芸名桜子"]
+    await repo.save_actor(actor)
+    await repo.replace_costar_records(meta.id, [_entry("新芸名桜子", groups=["javbus"])])
+    p = await preview(repo, RejudgeKind.COSTAR)
+    assert p.counts.get("withdraw", 0) == (1 if withdrawn else 0)
 
 
 async def test_costar_only_from_legacy_nfo_is_not_evidence(repo: Repository) -> None:

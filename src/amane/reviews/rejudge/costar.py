@@ -2,7 +2,8 @@
 
 只用行里存的来源 / 站点组 / 写法、影片现在的演员名单、演员库与演员页作品列表 (``costar_identity_check``), 不联网:
 - 只有旧 NFO 给出他 (``sources`` 全是旧 NFO; 旧 NFO 不是可靠来源, 不当共演证据) -> 撤回;
-- 名字 (规范化后) 或演员库里对应的实体已在现在的演员名单里 (不论名单从哪来: 补他进名单什么都不会改变), 或演员库里他现在是男性 -> 撤回
+- 名字 (规范化后) 或演员库里对应的实体已在现在的演员名单里 (补他进名单什么都不会改变; 名单来自旧 NFO 时要两个以上站点组列了他,
+  单一来源的当名单里没有他, 走下面几条), 或演员库里他现在是男性 -> 撤回
   (``withdrawn``, 原因写在重审日志里, 行不删); 例外是同名异人的指认待审 (``identity_ambiguous``, 两个以上站点组列了或各站写法不同):
   人本来就在名单里, 问的是挂哪个实体, 见 ``_judge_entity_pick``;
 - (fork) 片名人数 / 官方名单的人数核对转出来的 (``count_mismatch`` / ``official_count_matched``)、可能是改名的 (``possible_rename``) -> 保持:
@@ -119,13 +120,21 @@ class CostarRejudger(RowRejudger):
         if row.sources and all(str(site).split(":", 1)[0] in NON_INDEPENDENT_SITES for site in row.sources):
             return RejudgeOutcome.WITHDRAW, "只有旧 NFO 给出他, 旧 NFO 不是可靠来源, 不作共演依据", None
         ids = await self._repo.actor_ids_by_name([row.name, *listed])
-        # 名单里已有他: 名字规范化后相同 (繁简 / 全半角 / 括号别名) 或演员库里对应同一个实体. 名单来源不论 (也含旧 NFO 导入并进来的):
-        # 补他进名单不会改变任何东西, 待审没有可定的事. 判定在聚合阶段 (名单还没并入旧 NFO 的人) 时记下的行, 之后名单变了才会留成这样.
+        # 名单里已有他: 名字规范化后相同 (繁简 / 全半角 / 括号别名) 或演员库里对应同一个实体. 名单来自旧 NFO 的, 要两个以上站点组列了他
+        # 才算数 (旧 NFO 不作判定依据, 单一来源不采用); 否则当名单里没有他, 走下面的分支. 判定在聚合阶段 (名单还没并入旧 NFO 的人) 时记下的行, 之后名单变了才会留成这样.
         mine = name_keys(row.name)
         in_list = row.name in listed or (bool(mine) and any(mine & name_keys(n) for n in listed))
         same_person = row.name in ids and any(ids.get(n) == ids[row.name] for n in listed)
         nfo_only = (meta.field_sources or {}).get("actors") == NFO_SOURCE
         via = "旧 NFO 导入并进名单的, 网上来源也列了他" if nfo_only else "名单来自网上来源"
+        if nfo_only and len(row.groups) < MIN_COSTAR_GROUPS:
+            # 旧 NFO 里的他本人不能当「已在名单里」, 也不能当名单里的另一个人参与后面的曾用名 / 认错人判断
+            listed = [
+                n
+                for n in listed
+                if not (n == row.name or mine & name_keys(n) or (row.name in ids and ids.get(n) == ids[row.name]))
+            ]
+            in_list = same_person = False
         if (
             in_list
             and row.reason == CostarReason.IDENTITY_AMBIGUOUS
