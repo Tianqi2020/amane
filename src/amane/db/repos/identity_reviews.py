@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Protocol
 
+import structlog
 from sqlalchemy import select as sa_select
 from sqlmodel import col, func, select
 
@@ -40,6 +41,8 @@ from ..repo_types import DurationFacts, DurationSyncResult, _utcnow
 from ..review_sort import IdentityReviewSortField, order_clauses
 from ..task_group_context import stamp_group
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
+
+logger = structlog.get_logger()
 
 
 def _identity_state(snapshot: Any) -> str | None:
@@ -341,11 +344,23 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
             return review
 
     async def clear_pending_identity(self, media_file_id: int, resolution: IdentityResolution) -> bool:
-        """该文件有待确认的身份审核时记为已处理, 返回是否有这样一条."""
+        """该文件有待确认的身份审核时记为已处理, 返回是否有这样一条.
+
+        程序路径: 写锁内复核仍是待确认, 读到之后、写入之前别处 (用户在审核页) 已处理的不改.
+        """
         review = await self.get_identity_review_by_media(media_file_id)
         if review is None or review.id is None or review.status is not IdentityReviewStatus.PENDING:
             return False
-        return await self.resolve_identity(review.id, resolution) is not None
+        try:
+            return await self.resolve_identity(review.id, resolution, only_pending=True) is not None
+        except IdentityAlreadyResolved:
+            logger.info(
+                "identity review already resolved elsewhere, left as is",
+                review_id=review.id,
+                media_file_id=media_file_id,
+                skipped_resolution=str(resolution),
+            )
+            return False
 
     async def list_identity_reviews(
         self,
