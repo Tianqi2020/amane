@@ -22,6 +22,7 @@ from pydantic_ai.models.function import (
 )
 from pydantic_ai.toolsets import AbstractToolset, FunctionToolset
 from pydantic_ai.ui.ag_ui import AGUIAdapter
+from structlog.testing import capture_logs
 
 from amane.agent.rows import (
     AguiEventRow,
@@ -42,6 +43,7 @@ from amane.agent.trace import SessionStore
 from amane.api.routes import agent_agui
 from amane.db.models import AgentSessionStatus, GenreMappingAction, GenreMappingOrigin
 from amane.db.repository import Repository
+from amane.secret_scrub import register_secrets
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -1038,3 +1040,28 @@ async def test_writes_made_in_a_turn_are_recorded_as_the_agent(
     )
     assert resp.status_code == 200, resp.text
     assert [r.operator for r in await repo.list_genre_mappings() if r.source_name == "写法甲"] == ["api:agent"]
+
+
+@pytest.mark.asyncio
+async def test_failed_turn_is_logged_with_secrets_masked(app: FastAPI, client: AsyncClient) -> None:
+    """模型服务把密钥回显在报错里: 日志、发给页面的事件与落盘记录都只见遮蔽后的文字, 且日志要有这一条."""
+    secret = "sk-test-RC1-0123456789abcdef"
+    service = await service_of(app, client)
+    session = await service.create_session(title="boom")
+    assert session.id is not None
+
+    async def boom(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        raise RuntimeError(f"401 Incorrect API key provided: {secret}")
+        yield ""
+
+    _install_agent(service, boom)
+    register_secrets({"llm": {"api_key": secret}})
+    with capture_logs() as logs:
+        events = await _run(client, session.id, [_user("在吗")])
+
+    assert any(event["type"] == "RUN_ERROR" for event in events), events
+    assert [entry["log_level"] for entry in logs if entry["event"] == "agent turn failed"] == ["warning"]
+    rows = "".join(row.model_dump_json() for row in service.store_for(session.id).read_events())
+    assert secret not in json.dumps(events, ensure_ascii=False)
+    assert secret not in rows
+    assert secret not in str(logs)

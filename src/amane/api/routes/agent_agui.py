@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+import structlog
 from ag_ui.core import (
     BaseEvent,
     InputContent,
@@ -74,9 +75,11 @@ from ...agent.trace import SessionStore
 from ...agent.usage import request_usage, turn_usage_from_run
 from ...db.models import AgentSessionStatus
 from ...llm.retry import retry_sink
+from ...secret_scrub import redact_text  # (fork)
 from ..deps import AgentDep, RepoDep, RuntimeDep
 from ..models.agent import AgentCancelResponse
 
+logger = structlog.get_logger()
 router = APIRouter(tags=["agent"])
 
 SSE_CONTENT_TYPE = "text/event-stream"
@@ -346,7 +349,7 @@ async def run_agent_agui(
 
         async def _on_retry(attempt: int, delay_s: float, reason: str) -> None:
             await store.append_row(
-                RetriedRow(type="retried", attempt=attempt, delay_ms=round(delay_s * 1000), reason=reason)
+                RetriedRow(type="retried", attempt=attempt, delay_ms=round(delay_s * 1000), reason=redact_text(reason))
             )
 
         async def consume() -> None:
@@ -370,6 +373,8 @@ async def run_agent_agui(
                         usage_limits=UNLIMITED_USAGE,
                         on_complete=on_complete,
                     ):
+                        if isinstance(event, RunErrorEvent):  # (fork) 模型服务的报错里可能回显密钥
+                            event.message = _failed_turn(session_id, event.message)
                         if isinstance(event, RunErrorEvent) and captured:
                             # 适配器把模型失败收成 RUN_ERROR 事件而不是抛出, 捕获列表此时已带着
                             # 这一轮的往返; 先入库, 下一轮才不会少掉用户那句提问
@@ -395,8 +400,9 @@ async def run_agent_agui(
                 except Exception as exc:
                     if captured:
                         store.save_messages(list(captured))
-                    await store.append_row(AguiEventRow(type="agui", event={"type": "RUN_ERROR", "message": str(exc)}))
-                    await store.append_row(error_row(str(exc)))
+                    message = _failed_turn(session_id, str(exc))  # (fork)
+                    await store.append_row(AguiEventRow(type="agui", event={"type": "RUN_ERROR", "message": message}))
+                    await store.append_row(error_row(message))
                     await store.append_row(no_approvals())
                     await runtime.repo.update_agent_session(session_id, status=AgentSessionStatus.ACTIVE)
                 finally:
@@ -409,6 +415,13 @@ async def run_agent_agui(
         service.abort_turn(session_id)
         raise
     return StreamingResponse(_follow_agui(store, start_seq), media_type=SSE_CONTENT_TYPE)
+
+
+def _failed_turn(session_id: int, error: str) -> str:
+    """(fork) 回合失败记一条日志; 返回遮掉密钥的错误文字, 给日志、页面和会话记录用."""
+    masked = redact_text(error)
+    logger.warning("agent turn failed", session_id=session_id, error=masked)
+    return masked
 
 
 @router.get(
