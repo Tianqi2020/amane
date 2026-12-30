@@ -1,4 +1,4 @@
-"""``append_only._select`` 按番号读现行行要走番号索引, 不走 ``ix_<表>_current`` (后者等于扫全部现行行); 取回的行与写 ``ORDER BY id`` 时相同. 现行译文查询同理."""
+"""``append_only._select`` 按番号读现行行要走番号索引, 不走 ``ix_<表>_current`` (后者等于扫全部现行行); 取回的行与写 ``ORDER BY id`` 时相同. 批量取代旧行的 ``UPDATE`` 与现行译文查询同理."""
 
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from pathlib import Path
@@ -104,6 +104,38 @@ async def _statements(store: LineageStore, prefix: str, action: Callable[[], Awa
     await action()
     await conn.set_trace_callback(lambda _sql: None)
     return [s for s in seen if s.startswith(prefix)]
+
+
+async def _dump(store: LineageStore, table: str) -> list[tuple[Any, ...]]:
+    conn = await store.connection()
+    async with conn.execute(f"SELECT id, superseded_by FROM {table} ORDER BY +id") as cur:
+        return [tuple(r) for r in await cur.fetchall()]
+
+
+@pytest.mark.parametrize("table", [VERDICTS, VALUES, TRANSLATIONS])
+@pytest.mark.asyncio
+async def test_batch_supersede_uses_the_number_index_and_hits_the_same_rows(store: LineageStore, table: str) -> None:
+    conn = await store.connection()
+    base = {"number": "BBB-002", "variant": "", "field": "f2", "site_key": "s2"}
+    judgment = (await ao.current_rows(conn, JUDGMENTS, {"number": "BBB-002", "variant": ""}))[0]["id"]
+    row = _filled(await _required(store, table), {**base, "judgment_id": judgment}, await _columns(store, table))
+    before = await _dump(store, table)
+    ids: list[int] = []
+
+    async def append() -> None:
+        ids.extend(await ao.append_rows(conn, table, [row, row], key_columns=("number", "variant")))
+
+    updates = await _statements(store, f"UPDATE {table}", append)
+    [update] = updates
+    plan = await _plan(store, update)
+    assert f"ix_{table}_number" in plan and f"ix_{table}_current" not in plan, plan
+    # 基准: 与写 ``id <`` 时的条件挑中的行相同
+    async with conn.execute(f"SELECT id FROM {table} WHERE number = 'BBB-002' AND variant = ''") as cur:
+        same_key = {int(r[0]) for r in await cur.fetchall()}
+    hit = {i for i, superseded in before if superseded is None and i in same_key and i < ids[0]}
+    assert hit
+    expected = [(i, ids[0] if i in hit else superseded) for i, superseded in before]
+    assert await _dump(store, table) == [*expected, *((i, None) for i in ids)]
 
 
 @pytest.mark.asyncio
