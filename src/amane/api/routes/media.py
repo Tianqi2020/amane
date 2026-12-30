@@ -259,11 +259,9 @@ async def batch_update_nfo_rating(
 async def batch_set_stereo_format(req: MediaBatchStereoFormatRequest, repo: RepoDep) -> MediaBatchStereoFormatResponse:
     """批量写入手动立体排布并重算有效分辨率; 不存在的 id 计入 missing."""
     result = MediaBatchStereoFormatResponse(updated=[], missing=[])
+    updated = await repo.set_media_stereo_format(req.ids, req.stereo_format)  # (fork) 一个写事务
     for media_id in dict.fromkeys(req.ids):
-        if await repo.update_media_file(media_id, stereo_format=req.stereo_format) is None:
-            result.missing.append(media_id)
-        else:
-            result.updated.append(media_id)
+        (result.updated if media_id in updated else result.missing).append(media_id)
     logger.info("media stereo format set", updated=len(result.updated), missing=len(result.missing))
     return result
 

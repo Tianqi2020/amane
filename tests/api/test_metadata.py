@@ -6,8 +6,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
+from fastapi import HTTPException
 from PIL import Image
 
+from amane.api.routes import metadata as metadata_route
 from amane.db.models import FacetKind, MediaFileStatus, Metadata, TaskType
 from amane.enums import ActorGender
 
@@ -720,3 +722,38 @@ async def test_detail_trailer_local_url(
     assert served.status_code == 200
     assert served.headers["content-type"] == "video/mp4"
     assert served.content == _MP4
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_merge_reads_raw_under_the_write_lock(
+    client: AsyncClient, repo: Repository, monkeypatch: pytest.MonkeyPatch
+):
+    """(fork) 合并按写入那一刻的 raw 取值; 那时影片没了回 404."""
+    meta = await repo.upsert_metadata(number="ABC-001", title="old", raw={"dmm": {"title": "before"}})
+    assert meta.id is not None
+    original = repo.update_metadata
+    meanwhile = []
+
+    async def racing(metadata_id: int, **kwargs):
+        await meanwhile.pop()()
+        return await original(metadata_id, **kwargs)
+
+    monkeypatch.setattr(repo, "update_metadata", racing)
+    meanwhile.append(lambda: original(meta.id, raw={"dmm": {"title": "after"}}))
+    resp = await client.post(f"metadata/{meta.id}/merge", json={"selections": {"title": "dmm"}})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["title"] == "after"
+
+    meanwhile.append(lambda: repo.delete_metadata(meta.id))
+    gone = await client.post(f"metadata/{meta.id}/merge", json={"selections": {"title": "dmm"}})
+    assert gone.status_code == 404
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_busy_check_has_no_cap(repo: Repository, stop_worker: None):
+    """(fork) 排队的弃置任务超过 1000 条时, 最早那条也要看到."""
+    await repo.create_task(task_type=TaskType.DISCARD, payload={"metadata_id": 1})
+    await repo.create_tasks(TaskType.DISCARD, [{"metadata_id": 2}] * 1000)
+    with pytest.raises(HTTPException) as caught:
+        await metadata_route._refuse_if_discard_busy(repo, {1})
+    assert caught.value.status_code == 409

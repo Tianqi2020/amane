@@ -158,10 +158,11 @@ def _item(job: TranscodeJob, metadata_id: int | None, rule: ReplaceRule, remind_
 
 
 async def _films(repo: Repository, jobs: list[TranscodeJob]) -> dict[tuple[str, str], int | None]:
+    entries = await repo.list_metadata_by_numbers([job.number for job in jobs if job.number is not None])  # (fork)
     found: dict[tuple[str, str], int | None] = {}
     for job in jobs:
-        if job.number is not None and (job.number, job.variant) not in found:
-            film = await repo.get_metadata_by_number(job.number, job.variant)
+        if job.number is not None:
+            film = next((m for m in entries.get(job.number, []) if m.variant == job.variant), None)
             found[job.number, job.variant] = film.id if film is not None else None
     return found
 

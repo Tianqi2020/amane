@@ -713,9 +713,7 @@ _DISCARD_BUSY_TYPES = (
 
 async def _refuse_if_discard_busy(repo: Repository, film_ids: set[int]) -> None:
     """(fork) 这些片有排队或运行中的弃置 / 撤销任务, 或有补写 / 测试撤回任务时 409: 删除和它们并发会丢数据."""
-    tasks = await repo.list_tasks(
-        statuses=(TaskStatus.QUEUED, TaskStatus.RUNNING), task_types=_DISCARD_BUSY_TYPES, limit=1000
-    )
+    tasks = await repo.find_tasks(statuses=(TaskStatus.QUEUED, TaskStatus.RUNNING), task_types=_DISCARD_BUSY_TYPES)
     for task in tasks:
         if task.type in (TaskType.DISCARD, TaskType.DISCARD_RESTORE):
             if (task.payload or {}).get("metadata_id") in film_ids:
@@ -904,7 +902,8 @@ async def crop_poster_from_thumb(
 
     # 写回 poster_urls
     updated = await repo.update_metadata(metadata_id, mode=WriteMode.MANUAL, poster_urls=[poster_url])
-    assert updated is not None
+    if updated is None:  # (fork) 处理期间影片被删
+        raise HTTPException(status_code=404, detail="影片不存在")
     logger.info(
         "poster cropped",
         metadata_id=metadata_id,
@@ -920,22 +919,20 @@ async def merge_metadata(metadata_id: int, req: MergeRequest, repo: RepoDep) -> 
     if not req.selections:
         raise HTTPException(status_code=400, detail="未提供选择项")
 
-    metadata = await repo.get_metadata(metadata_id)
-    if metadata is None:
-        raise HTTPException(status_code=404, detail="影片不存在")
-
-    # 按 selections 从 raw 合并字段
-    try:
-        updates = compute_merge_updates(metadata.raw, metadata.field_sources, req.selections)
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e)) from e
-
-    if not updates:
-        raise HTTPException(status_code=400, detail="没有有效的选择项")
+    def merged(metadata: Metadata) -> MetadataFields:
+        """(fork) 写锁内按现在的 raw 合并 selections."""
+        try:
+            updates = compute_merge_updates(metadata.raw, metadata.field_sources, req.selections)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e)) from e
+        if not updates:
+            raise HTTPException(status_code=400, detail="没有有效的选择项")
+        return cast("MetadataFields", updates)
 
     # 写回元数据
-    updated = await repo.update_metadata(metadata_id, mode=WriteMode.MANUAL, **cast("MetadataFields", updates))
-    assert updated is not None
+    updated = await repo.update_metadata(metadata_id, mode=WriteMode.MANUAL, derive=merged)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="影片不存在")
     logger.info("metadata merged", metadata_id=metadata_id, selections=req.selections)
     return to_resp(MetadataResponse, updated)
 

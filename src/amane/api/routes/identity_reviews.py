@@ -153,7 +153,12 @@ async def _record_decision(
     store = lineage_runtime.get_store()
     if store is not None:
         try:
-            with failures.watch("lineage_decision", "人工裁决没记进第二层历史"):
+            with failures.watch(  # (fork) 没有自动重试, 第一次就告警
+                "lineage_decision",
+                "人工裁决没记进第二层历史",
+                threshold=1,
+                hint="不会自动补记: 这次裁决已生效, 只是历史里缺这一条; 原因见日志",
+            ):
                 await store.record_user_decision(
                     metadata.number,
                     metadata.variant or "",

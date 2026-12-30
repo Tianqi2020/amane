@@ -248,9 +248,8 @@ async def reject_actor_field_review(review_id: int, repo: RepoDep, config: Confi
     """(fork) 按别名认的片待审选「不是她的」: 待审里的片挪给展示名是这个别名的那一位.
 
     返回纠正批次号, 可经 ``POST /actors/withdraw-batches/{batch_id}/revert`` 撤销 (不进「修改记录」; NFO 里的名字按设置跟着改回)."""
-    rows = await repo.list_actor_field_reviews(status=ActorFieldReviewStatus.PENDING)
-    review = next((r for r in rows if r.id == review_id), None)
-    if review is None:
+    review = await repo.get_actor_field_review(review_id)
+    if review is None or review.status is not ActorFieldReviewStatus.PENDING:
         raise HTTPException(status_code=404, detail="没有这条待审")
     batch_id = new_alias_batch(review.actor_id)
     try:
@@ -279,9 +278,8 @@ async def split_actor_field_review(review_id: int, repo: RepoDep, config: Config
     """(fork) 「可能混了两个人」的待审选「拆开」: 走现成的拆分, 两个条目各按缓存重算一次.
 
     返回纠正批次号, 可经 ``POST /actors/withdraw-batches/{batch_id}/revert`` 撤销 (不进「修改记录」; NFO 里的名字按设置跟着改回)."""
-    rows = await repo.list_actor_field_reviews(status=ActorFieldReviewStatus.PENDING)
-    review = next((r for r in rows if r.id == review_id and r.field == SPLIT_REVIEW_FIELD), None)
-    if review is None:
+    review = await repo.get_actor_field_review(review_id)
+    if review is None or review.status is not ActorFieldReviewStatus.PENDING or review.field != SPLIT_REVIEW_FIELD:
         raise HTTPException(status_code=404, detail="没有这条待定的拆分")
     plan = await repo.plan_actor_split(review.actor_id, forced=True)
     if plan.action != "split":
@@ -362,10 +360,8 @@ def _merge_candidates(rows: list[ImageReview]) -> list[ImageGroupCandidate]:
 async def _image_group(repo: Repository, group: ImageReviewGroupRows, *, pending: bool) -> ImageReviewGroup:
     undoable = False
     if not pending:
-        for row in group.rows:
-            if row.id is not None and row.resolution is ImageReviewResolution.CLEARED:
-                logs, _ = await repo.list_rejudge_log(kind="image", row_id=row.id, include_undone=False, limit=1)
-                undoable = undoable or bool(logs)
+        cleared = [r.id for r in group.rows if r.id is not None and r.resolution is ImageReviewResolution.CLEARED]
+        undoable = bool(cleared) and await repo.has_live_rejudge_log("image", cleared)  # (fork) 一组查一次
     return ImageReviewGroup(
         metadata_id=group.metadata_id,
         number=group.number,

@@ -18,7 +18,7 @@ from ..raw_archive import payload_sha256
 from ..repo_types import _utcnow
 from ..review_sort import UnmaskSortField, order_clauses
 from ..unmask_word_models import UnmaskWordDecision
-from .base import RepositoryMixinBase, acquire_write_lock
+from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 REVOKED = 0
 """``superseded_by`` 为 0: 这一处被撤销, 没有新判定 (与只追加底座 ``lineage.append_only`` 同一约定)."""
@@ -318,6 +318,20 @@ class UnmaskRepoMixin(RepositoryMixinBase):
                 .order_by(col(UnmaskDecision.field), col(UnmaskDecision.start), col(UnmaskDecision.id))
             )
             return list(rows.all())
+
+    async def list_unmask_decisions_many(self, metadata_ids: Sequence[int]) -> dict[int, list[UnmaskDecision]]:
+        """(fork) ``list_unmask_decisions`` 的批量版; 没有判定的片不在返回里."""
+        found: dict[int, list[UnmaskDecision]] = {}
+        async with self._session() as session:
+            for part in chunks(sorted(set(metadata_ids))):
+                rows = await session.exec(
+                    current_unmask_decisions()
+                    .where(col(UnmaskDecision.metadata_id).in_(part))
+                    .order_by(col(UnmaskDecision.field), col(UnmaskDecision.start), col(UnmaskDecision.id))
+                )
+                for row in rows:
+                    found.setdefault(row.metadata_id, []).append(row)
+        return found
 
     async def record_unmask_decisions(
         self, metadata_id: int, items: Sequence[UnmaskDecisionInput], *, decided_by: str = "user"

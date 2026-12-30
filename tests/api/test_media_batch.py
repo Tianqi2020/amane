@@ -272,3 +272,19 @@ class TestRestoreNfoReadsUnderLock:
         assert resp.status_code == 200, resp.text
         assert resp.json()["restored"] == [media.id]
         assert (new_dir / "ABC-001.nfo").read_text(encoding="utf-8") == "原件"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_batch_stereo_format_is_one_write(
+    client: AsyncClient, seed_library: Repository, monkeypatch: pytest.MonkeyPatch
+):
+    """(fork) 整批一个写事务, 不逐条开."""
+    media = await seed_library.create_media_file(library_id=1, path="/v/C-3.mp4")
+    assert media.id is not None
+
+    async def forbidden(*_: object, **__: object):
+        raise AssertionError("逐条写")
+
+    monkeypatch.setattr(seed_library, "update_media_file", forbidden)
+    resp = await client.post("media/batch/stereo-format", json={"ids": [media.id], "stereo_format": "FSBS"})
+    assert resp.json() == {"updated": [media.id], "missing": []}
