@@ -221,6 +221,7 @@ def _group_items(
                 film.count += 1
                 if scores:
                     film.scores.append(scores)
+                    film.score_models.append(span.model)
                 continue
             films[row.metadata_id, state, fill] = UnmaskGroupFilm(
                 metadata_id=row.metadata_id,
@@ -230,6 +231,7 @@ def _group_items(
                 fill=fill,
                 title=row.title,
                 scores=[scores] if scores else [],
+                score_models=[span.model] if scores else [],
             )
         decision = (
             word_decisions.get(key.removeprefix(WORD_GROUP_PREFIX)) if key.startswith(WORD_GROUP_PREFIX) else None

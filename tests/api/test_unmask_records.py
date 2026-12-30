@@ -493,3 +493,23 @@ async def test_groups_over_one_page_keep_order_and_content(client: AsyncClient, 
         assert {f["metadata_id"] for f in group["films"]} == set(ids)
     sources = (await client.get("unmask-records/tag-sources")).json()
     assert [(s["source"], s["titles"], s["categories"]) for s in sources["items"]] == [("javbus", 5, 5)]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_group_films_list_the_scoring_model_per_spot(client: AsyncClient, repo: Repository) -> None:
+    """(fork) 归组里每处打分带型号, 与 ``scores`` 一一对应; 旧记录没记的为空, 没打分的处两边都不列."""
+    records = {
+        "WRD-001": _word_title(scores={"校": 0.6, "高": 0.3}, model="claude-opus-5-5"),
+        "WRD-002": _word_title(scores={"校": 0.6, "高": 0.3}),
+        "WRD-003": _word_title(),
+    }
+    for number, record in records.items():
+        meta = await repo.upsert_metadata(number, title=TITLE)
+        assert meta.id is not None
+        await repo.record_unmask(meta.id, [record])
+    [group] = (await client.get("unmask-records/groups")).json()["items"]
+    assert [(f["number"], len(f["scores"]), f["score_models"]) for f in group["films"]] == [
+        ("WRD-001", 1, ["claude-opus-5-5"]),
+        ("WRD-002", 1, [""]),
+        ("WRD-003", 0, []),
+    ]
