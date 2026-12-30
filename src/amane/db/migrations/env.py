@@ -52,7 +52,8 @@ def run_migrations_online() -> None:
     """以在线模式运行迁移.
 
     SQLite 使用事务性 DDL (见 sqlite_migrate.enable_sqlite_transactional_ddl):
-    单次 revision 失败时 DDL 与 alembic_version 一并回滚.
+    整次升级 / 降级是一个事务 (没设 ``transaction_per_migration``): 链上任一 revision 失败, 本次已执行过的
+    revision 连同 DDL 与 alembic_version 一起回滚.
     """
     # 支持通过 config.attributes 传入已有连接 (应用启动时调用)
     connectable = config.attributes.get("connection")

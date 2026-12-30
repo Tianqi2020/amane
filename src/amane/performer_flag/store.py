@@ -39,7 +39,7 @@ _SCHEMA = (
     "CREATE INDEX IF NOT EXISTS ix_list_works_number ON list_works(number_key) WHERE removed_at IS NULL",
     """CREATE TABLE IF NOT EXISTS list_pages (
         source TEXT NOT NULL, page TEXT NOT NULL, display TEXT NOT NULL, status TEXT NOT NULL,
-        listed_at TEXT NOT NULL, fetched_at TEXT, PRIMARY KEY (source, page))""",
+        listed_at TEXT NOT NULL, fetched_at TEXT, target TEXT, PRIMARY KEY (source, page))""",
     "CREATE TABLE IF NOT EXISTS list_state (source TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (source, key))",
     """CREATE TABLE IF NOT EXISTS list_runs (
         id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, mode TEXT NOT NULL, started_at TEXT NOT NULL,
@@ -100,6 +100,9 @@ class ListStore:
             columns = {row["name"] for row in await (await conn.execute("PRAGMA table_info(list_actors)")).fetchall()}
             if "removed_at" not in columns:  # 旧库补列
                 await conn.execute("ALTER TABLE list_actors ADD COLUMN removed_at TEXT")
+            columns = {row["name"] for row in await (await conn.execute("PRAGMA table_info(list_pages)")).fetchall()}
+            if "target" not in columns:  # (fork) 旧库补列
+                await conn.execute("ALTER TABLE list_pages ADD COLUMN target TEXT")
             await conn.commit()
             self._conn = conn
         return self._conn
@@ -333,16 +336,22 @@ class ListStore:
         return new
 
     async def retire_unlisted_pages(self, source: ListSource, listed: Iterable[str]) -> int:
-        """索引里不再列出的页面标 ``gone``, 它对应的演员与作品标 ``removed_at``; 返回新标的页数. 调用方保证 ``listed`` 是完整索引."""
+        """索引里不再列出的页面标 ``gone``, 它对应的演员与作品标 ``removed_at``; 返回新标的页数. 调用方保证 ``listed`` 是完整索引.
+        跳转页的条目记在目标页名下 (``list_pages.target``): 一并标移除, 还有别的在列页面指着同一条目时保留."""
         db = await self._db()
         present = set(listed)
         rows = await (
-            await db.execute("SELECT page FROM list_pages WHERE source=? AND status != 'gone'", (source,))
+            await db.execute("SELECT page, target FROM list_pages WHERE source=? AND status != 'gone'", (source,))
         ).fetchall()
         gone = [row["page"] for row in rows if row["page"] not in present]
+        held = {key for row in rows if row["page"] in present for key in (row["page"], row["target"]) if key}
+        targets = [row["target"] for row in rows if row["page"] not in present and row["target"]]
         stamp = now_iso()
         for page in gone:
             await db.execute("UPDATE list_pages SET status='gone' WHERE source=? AND page=?", (source, page))
+        for page in dict.fromkeys([*gone, *targets]):
+            if page in held:
+                continue
             await db.execute(
                 "UPDATE list_actors SET removed_at=? WHERE source=? AND key=? AND removed_at IS NULL",
                 (stamp, source, page),
@@ -355,7 +364,7 @@ class ListStore:
         return len(gone)
 
     async def pages_to_fetch(self, source: ListSource, limit: int, *, stale_before: str) -> list[str]:
-        """还没取过的页面优先, 然后是取得时间早于 ``stale_before`` 的 (最旧的先); 不是演员页的 (``non_actor``) 取得后很久才重查."""
+        """还没取过的页面优先, 然后是取得时间早于 ``stale_before`` 的 (最旧的先); 不是演员页的 (``non_actor``) 按同一时限重查."""
         db = await self._db()
         rows = await (
             await db.execute(
@@ -366,10 +375,12 @@ class ListStore:
         ).fetchall()
         return [row["page"] for row in rows]
 
-    async def mark_page(self, source: ListSource, page: str, status: str) -> None:
+    async def mark_page(self, source: ListSource, page: str, status: str, *, target: str | None = None) -> None:
+        """``target``: 跳转页的条目实际记在哪个页名下 (没跳转为 ``None``)."""
         db = await self._db()
         await db.execute(
-            "UPDATE list_pages SET status=?, fetched_at=? WHERE source=? AND page=?", (status, now_iso(), source, page)
+            "UPDATE list_pages SET status=?, fetched_at=?, target=? WHERE source=? AND page=?",
+            (status, now_iso(), target, source, page),
         )
         await db.commit()
 

@@ -12,6 +12,8 @@ on:
 
 jobs:
   build:
+    # (fork) 实际 2.5～5 分钟, 冷缓存更久.
+    timeout-minutes: 15
     name: docker build + smoke
     runs-on: ubuntu-latest
     steps:

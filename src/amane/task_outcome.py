@@ -12,12 +12,16 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+import structlog
+
 from .enums import TaskType
 from .handlers.protocol import RetryPlan, TaskResult
 from .handlers.site_failures import UNSENT_DETAILS, unsent_text
 from .net.errors import FailureReason
 from .task_warnings import TaskWarning
 from .transient import NETWORK_SITE_REASONS, network_reason
+
+logger = structlog.get_logger()
 
 type Result = Mapping[str, Any]
 
@@ -280,3 +284,17 @@ def apply(
     result.warnings.append(TaskWarning(step="部分没做成", subject=f"{counts.failed} 项", reason=reason))
     result.retry = plan
     return result
+
+
+def judge(
+    task_type: TaskType, payload: dict, result: TaskResult[Any], *, network: str | None = None
+) -> TaskResult[Any]:
+    """``apply``, 判定本身出错时按处理器给的结果收尾: 活已经做完了, 不能记成崩溃、丢掉后继任务."""
+    try:
+        return apply(task_type, payload, result, network=network)
+    except Exception as exc:
+        logger.exception("judging task result failed", task_type=str(task_type))
+        result.warnings.append(
+            TaskWarning(step="结果核对", reason=f"没能判断有没有没做成的部分, 看任务日志 ({type(exc).__name__})")
+        )
+        return result

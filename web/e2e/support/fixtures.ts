@@ -1,9 +1,10 @@
 import path from "node:path";
 
-import { test as base, expect, type Page } from "@playwright/test";
+import { test as base, expect, type Page, type Request } from "@playwright/test";
 
 import { type Backend, startBackend } from "./backend";
 import { loadManifest, type Manifest } from "./manifest";
+import { expectNoLoadFailure } from "./page";
 
 /**
  * 首次打开时的界面偏好; 已有就不动, 否则测不出「刷新后仍记得」.
@@ -32,6 +33,7 @@ export class PageIssues {
   private readonly issues: string[] = [];
   private readonly allowed: AllowedHttp[] = [];
   private readonly allowedConsole: RegExp[] = [];
+  private readonly pending = new Set<Request>();
   private step = "打开页面";
 
   /** 记下接下来的操作, 之后出的错带上它, 失败信息里能看出是点了哪个控件. */
@@ -51,7 +53,22 @@ export class PageIssues {
     this.allowedConsole.push(pattern);
   }
 
+  /** 本测试是否声明过会有接口出错; 声明过的页面显示「加载失败」是应该的. */
+  expectsHttpErrors(): boolean {
+    return this.allowed.length > 0;
+  }
+
+  /** 发出去还没有结束的接口请求. */
+  pendingRequests(): string[] {
+    return [...this.pending].map((request) => new URL(request.url()).pathname);
+  }
+
   attach(page: Page): void {
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname.startsWith("/api/")) this.pending.add(request);
+    });
+    page.on("requestfinished", (request) => this.pending.delete(request));
+    page.on("requestfailed", (request) => this.pending.delete(request));
     page.on("pageerror", (error) => this.push(`未捕获异常: ${error.message}`));
     page.on("console", (message) => {
       if (message.type() !== "error") return;
@@ -136,6 +153,7 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
     await use(page);
     if (!page.isClosed()) {
       await expect(page.getByText(ERROR_BOUNDARY_TITLE), "页面进入了错误兜底界面").toHaveCount(0);
+      if (!issues.expectsHttpErrors()) await expectNoLoadFailure(page);
     }
     expect(issues.list(), "页面在测试过程中出错").toEqual([]);
   },

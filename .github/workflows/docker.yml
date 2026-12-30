@@ -10,6 +10,8 @@ env:
 
 jobs:
   publish:
+    # (fork) 本 fork 没跑过; 多架构构建要模拟 arm64, 比单架构的 5 分钟慢得多.
+    timeout-minutes: 60
     name: build and push
     runs-on: ubuntu-latest
     permissions:

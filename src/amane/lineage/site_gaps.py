@@ -31,6 +31,7 @@ from ..aggregate.stale import (
     stale_reason,
 )
 from ..rescue_permanent import is_permanent_row
+from .fields import ACCESS_SKIP_BASES
 from .store import JUDGMENTS, VERDICTS
 
 if TYPE_CHECKING:
@@ -115,7 +116,7 @@ async def _still_wanted(repo: Repository, metadata_id: int, wanted: Sequence[str
     return meta is not None and bool(empty_wanted_fields(meta, list(wanted)))
 
 
-SKIP_BASES = ("circuit_open", "account_suspended", "budget_exhausted")
+SKIP_BASES = ACCESS_SKIP_BASES
 """「没发请求」的跳过原因 (``circuit_skipped`` 缺口的依据)."""
 
 
@@ -136,8 +137,11 @@ async def list_site_gaps(
     from ..handlers.rescue_backoff import next_auto_retry_at  # 延迟导入: handlers 反过来用本模块
 
     lineage_failed = await _by_lineage(store, site, "v.verdict = 'failed'")
-    bases = ", ".join(f"'{b}'" for b in skip_bases if b in SKIP_BASES)  # 只收已知的几个常量, 不拼用户输入
-    lineage_circuit = await _by_lineage(store, site, f"v.verdict = 'skipped' AND v.basis IN ({bases})")
+    lineage_circuit: dict[tuple[str, str], str] = {}  # (fork) (番号, variant) -> 跳过的依据
+    for basis in SKIP_BASES:
+        if basis in skip_bases:
+            found = await _by_lineage(store, site, f"v.verdict = 'skipped' AND v.basis = '{basis}'")
+            lineage_circuit.update((key, basis) for key in found if key not in lineage_circuit)
     rescue_rows = {row.metadata_id: row for row in await repo.unresolved_rescue_failures(site)}
     out: list[SiteGap] = []
     offset = 0
@@ -182,8 +186,9 @@ async def list_site_gaps(
                 and not is_site_not_found(row["raw"], site)
             ):
                 gap, source = ("failed", "failed", None), "lineage"
-            if (row["number"], row["variant"] or "") in lineage_circuit and (gap is None or gap[0] == "missing"):
-                gap, source = ("circuit_skipped", "circuit_open", None), "lineage"
+            skipped = lineage_circuit.get((row["number"], row["variant"] or ""))
+            if skipped is not None and (gap is None or gap[0] == "missing"):
+                gap, source = ("circuit_skipped", skipped, None), "lineage"
             if gap is None or gap[0] not in states:
                 continue
             out.append(

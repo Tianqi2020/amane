@@ -2,7 +2,7 @@ import type { Page } from "@playwright/test";
 
 import { expect, test } from "./support/fixtures";
 import { shelfMovies, shelfPageLength } from "./support/manifest";
-import { settle, shownNumbers } from "./support/page";
+import { expectPageLoaded, settle, shownNumbers } from "./support/page";
 import { PAGE_URLS, resolveUrl } from "./support/routes";
 import { toSearch } from "./support/search";
 
@@ -23,18 +23,6 @@ const INVALID_PARAMS = /"path": \[/;
  */
 async function mainTextLength(page: Page): Promise<number> {
   return (await page.locator("main").innerText()).trim().length;
-}
-
-/**
- * 同上, 但不算实底提示框: 全局提醒横幅是这一种, 与页面内容无关, 页面整个空白时它们也能让正文「有字」.
- * 浅色提示框算数: 有的页面内容就是一条提示.
- */
-async function pageTextLength(page: Page): Promise<number> {
-  const main = page.locator("main");
-  let text = await main.innerText();
-  const banners = main.locator('[role="alert"][data-variant="filled"]');
-  for (const banner of await banners.allInnerTexts()) text = text.replace(banner, "");
-  return text.trim().length;
 }
 
 // 搜索词里的通配符、引号等都要按字面处理: 合成数据的番号与标题里没有这些字符, 因此都不该有结果.
@@ -132,7 +120,7 @@ for (const url of Object.values(PAGE_URLS).flat()) {
     await page.goto(`${target}${target.includes("?") ? "&" : "?"}${GARBAGE}`);
     await settle(page);
     await expect(page.locator("nav").getByRole("link", { name: "片库" })).toBeVisible();
-    await expect.poll(() => pageTextLength(page), `正文是空的: ${url}`).toBeGreaterThan(0);
+    await expectPageLoaded(page, issues, url);
   });
 }
 
@@ -216,10 +204,11 @@ for (const [name, url, status] of [
 }
 
 for (const url of Object.values(PAGE_URLS).flat()) {
-  test(`窄屏 390px 不横向溢出 ${url}`, async ({ page, manifest }) => {
+  test(`窄屏 390px 不横向溢出 ${url}`, async ({ page, manifest, issues }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(resolveUrl(url, manifest));
     await settle(page);
+    await expectPageLoaded(page, issues, url);
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
     );

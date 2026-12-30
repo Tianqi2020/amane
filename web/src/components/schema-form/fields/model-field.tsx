@@ -1,47 +1,30 @@
-import { Autocomplete, Group, Text } from "@mantine/core";
 import type { AnyFieldApi } from "@tanstack/react-form";
-import { useTranslation } from "react-i18next";
-import {
-  LATEST_CLAUDE_MODELS,
-  latestClaudeLine,
-  latestResolver,
-  type LatestResolver,
-} from "@/lib/claude-models";
+import { latestResolver, type LatestResolver } from "@/lib/claude-models";
 import type { FieldProps, TextJSONSchema } from "../schema";
 import { useFieldDomId } from "./dict-entry-form";
 import { FieldChrome } from "./field-chrome";
 import { fieldError } from "./field-error";
+import { ModelInput } from "./model-input";
 
 /**
  * (fork) 模型名 (x-widget: "ModelPicker"): 照旧可以填任意名字, 用 Claude 时另可从下拉里选「最新 Opus」等,
  * 之后出新型号不用再改设置. 同一段设置的 `api_type` / `provider` 决定有没有这些选项.
+ * 带 `x-fallback-of` 的是备用型号, 该扩展指向同一段里的主用型号字段.
  */
 export function ModelField({
   name,
+  schema,
   label,
   description,
   form,
   variant,
 }: FieldProps<TextJSONSchema>) {
-  const { t } = useTranslation("settings");
   const id = useFieldDomId(name);
   const section = name.slice(0, name.lastIndexOf("."));
+  const fallbackOf = schema["x-fallback-of"];
 
-  const noteFor = (value: string, resolver: LatestResolver) => {
-    const line = latestClaudeLine(value);
-    if (line === undefined) return null;
-    if (resolver === null) return { color: "yellow", text: t("modelField.unsupported") };
-    const text =
-      resolver === "claude_code"
-        ? t("modelField.byClaudeCode", { line })
-        : t("modelField.byApi", { line });
-    return { color: "dimmed", text };
-  };
-
-  const render = (field: AnyFieldApi, resolver: LatestResolver) => {
+  const render = (field: AnyFieldApi, resolver: LatestResolver, primary?: string) => {
     const raw: unknown = field.state.value;
-    const value = typeof raw === "string" ? raw : "";
-    const note = noteFor(value, resolver);
     return (
       <FieldChrome
         variant={variant}
@@ -50,31 +33,31 @@ export function ModelField({
         description={description}
         error={fieldError(field)}
       >
-        <Autocomplete
+        <ModelInput
           id={id}
-          value={value}
+          value={typeof raw === "string" ? raw : ""}
           onChange={(next) => field.handleChange(next)}
-          data={resolver === null ? [] : LATEST_CLAUDE_MODELS.map((m) => m.value)}
-          // 默认按输入框里的字过滤, 已填着具体型号时就一个选项都不剩.
-          filter={({ options }) => options}
-          renderOption={({ option }) => (
-            <Group gap="xs" wrap="nowrap">
-              <Text size="sm">
-                {t("modelField.latest", { line: latestClaudeLine(option.value) })}
-              </Text>
-              <Text size="xs" c="dimmed">
-                {option.value}
-              </Text>
-            </Group>
-          )}
-          comboboxProps={{ withinPortal: true }}
+          resolver={resolver}
+          fallbackOf={primary}
         />
-        {note && (
-          <Text size="xs" c={note.color} mt={4}>
-            {note.text}
-          </Text>
-        )}
       </FieldChrome>
+    );
+  };
+
+  const body = (resolver: LatestResolver) => {
+    const own = (primary?: string) => (
+      <form.Field name={name}>
+        {(field: AnyFieldApi) => render(field, resolver, primary)}
+      </form.Field>
+    );
+    if (fallbackOf === undefined) return own();
+    return (
+      <form.Field name={`${section}.${fallbackOf}`}>
+        {(primary: AnyFieldApi) => {
+          const value: unknown = primary.state.value;
+          return own(typeof value === "string" ? value : "");
+        }}
+      </form.Field>
     );
   };
 
@@ -83,13 +66,9 @@ export function ModelField({
     <form.Field name={`${section}.provider`}>
       {(provider: AnyFieldApi) => (
         <form.Field name={`${section}.api_type`}>
-          {(apiType: AnyFieldApi) => (
-            <form.Field name={name}>
-              {(field: AnyFieldApi) =>
-                render(field, latestResolver(provider.state.value, apiType.state.value))
-              }
-            </form.Field>
-          )}
+          {(apiType: AnyFieldApi) =>
+            body(latestResolver(provider.state.value, apiType.state.value))
+          }
         </form.Field>
       )}
     </form.Field>

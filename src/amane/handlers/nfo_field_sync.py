@@ -179,7 +179,8 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
                     else:
                         outcome = await self._patch_one(media, metadata.get(media.metadata_id or 0), library, renames)
                         self._count(result, outcome)
-                        if outcome not in (FileMarksNfoOutcome.CHANGED, FileMarksNfoOutcome.UNCHANGED):  # (fork)
+                        # (fork) 只有写不进的能重做成功: 链接模板库、没有 NFO、多份对不上的, 原样再跑还是一样.
+                        if outcome is FileMarksNfoOutcome.FAILED:
                             failed_ids.append(media.metadata_id or 0)
                     done += 1
                     await self.report_progress(done, len(files), f"{done}/{len(files)}")
@@ -189,7 +190,7 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
         again = None
         if ids := sorted({i for i in failed_ids if i}):  # (fork)
             retry_payload = payload.model_copy(update={"metadata_ids": ids}).model_dump(mode="json")
-            again = RetryPlan("NFO 找不到或写不进", retry_payload, len(ids), network=False)
+            again = RetryPlan("NFO 写不进", retry_payload, len(ids), network=False)
         return TaskResult(success=True, result=result, followups=followups, retry=again)
 
     @staticmethod

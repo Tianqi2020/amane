@@ -168,6 +168,8 @@ class UnmaskRejudger:
             return verdict(RejudgeOutcome.KEEP, "仍需人工: 规则、证据与大模型都定不了的打码处")
         if row.field is MetadataField.TAGS and row.lexicon_version != load_lexicon().version:
             return verdict(RejudgeOutcome.NEEDS_RESCRAPE, "词表已更新, 要重刮才会按新词表重算")
+        if meta is not None and row.field is not MetadataField.TAGS and not self._hot.unmask.enabled:
+            return verdict(RejudgeOutcome.KEEP, "打码还原没开启, 这次没有重判")
         return verdict(RejudgeOutcome.KEEP, "词表与判定依据没变, 离线无法重算")
 
     async def apply(self, verdict: RejudgeVerdict, ctx: RejudgeContext) -> ApplyResult:

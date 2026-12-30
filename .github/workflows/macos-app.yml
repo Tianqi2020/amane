@@ -15,6 +15,8 @@ env:
 
 jobs:
   macos-app:
+    # (fork) 本 fork 没跑过; 同类的 Windows 打包约 8 分钟.
+    timeout-minutes: 60
     name: Build Amane.app
     runs-on: macos-latest
     steps:

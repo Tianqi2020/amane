@@ -22,7 +22,7 @@ from ...javlibrary_sync.codes import fold_key
 from ...javlibrary_sync.diffs import ALLOWED, CLOUD_WRITES, DiffAction, DiffCategory, Marks
 from ...javlibrary_sync.review import DiffRow, decide, review, sync_all_writes, with_details
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
-from ..deps import ConfigDep, RepoDep
+from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.javlibrary_sync import (
     AccountWriteCounts,
     DecisionGroup,
@@ -171,6 +171,7 @@ def _diff_item(row: DiffRow, base: str) -> DiffItem:
 @router.get("/diffs")
 async def javlibrary_diffs(
     repo: RepoDep,
+    runtime: RuntimeDep,
     config: ConfigDep,
     category: DiffCategory | None = None,
     include_skipped: bool = False,
@@ -187,7 +188,11 @@ async def javlibrary_diffs(
             actionable[row.category] += 1
     rows = [r for r in found.rows if category is None or r.category is category]
     # 只给当前页取片名与辅助信息
-    page = await with_details(repo, found.local, rows[offset : offset + limit]) if found.local else []
+    page = (
+        await with_details(repo, found.local, rows[offset : offset + limit], archive=runtime.deleted_archive)
+        if found.local
+        else []
+    )
     base = _base_url(config)
     pending = await repo.javlibrary_decisions([DECISION_PENDING])
     return DiffListResponse(
@@ -219,10 +224,10 @@ def _csv_cell(text: str) -> str:
 
 @router.get("/diffs.csv", response_class=Response, responses={200: {"content": {"text/csv": {}}}})
 async def javlibrary_diffs_csv(
-    repo: RepoDep, category: DiffCategory | None = None, include_skipped: bool = False
+    repo: RepoDep, runtime: RuntimeDep, category: DiffCategory | None = None, include_skipped: bool = False
 ) -> Response:
     """差异列表导出 (UTF-8 带 BOM, 表格软件直接打开不乱码)."""
-    found = await review(repo, include_skipped=include_skipped)
+    found = await review(repo, include_skipped=include_skipped, archive=runtime.deleted_archive)
     out = io.StringIO()
     writer = csv.writer(out)
     writer.writerow(["番号", "类别", "本地状态", "账号状态", "片名", "站内编号", "辅助信息", "决定"])
