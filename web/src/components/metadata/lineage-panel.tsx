@@ -1,10 +1,13 @@
 import {
   Alert,
+  Anchor,
   Badge,
+  Box,
   Button,
   Card,
   Collapse,
   Group,
+  HoverCard,
   Stack,
   Table,
   Text,
@@ -19,8 +22,9 @@ import {
   lineageChooseSourceMutation,
   lineageMovieOptions,
 } from "@/client/@tanstack/react-query.gen";
-import type { LineageFieldSource } from "@/client/types.gen";
+import type { CastChangeItem, LineageFieldSource } from "@/client/types.gen";
 import { SortableTh } from "@/components/common/sortable-th";
+import { CastChangesTable, CastSection } from "@/components/lineage/cast-changes-table";
 import { useLocalSort, useSortedRows, type SortAccessors } from "@/lib/table-sort";
 import { BARRED_VERDICTS, useLineageLabels } from "./lineage-labels";
 
@@ -31,6 +35,46 @@ function shown(value: unknown): string {
 
 const PANEL_SORT_KEYS = ["field", "value", "source", "verdict"] as const;
 type PanelSortKey = (typeof PANEL_SORT_KEYS)[number];
+
+/** (fork) 演员行: 支持她的来源数, 悬停列站名、写法和链接 (写法与链接取自名单改动记录). */
+function Supporters({ row, changes }: { row: LineageFieldSource; changes: CastChangeItem[] }) {
+  const { t } = useTranslation("lineage");
+  // 改名 / 改连接的行不带来源清单: 取这个人最近一条带清单的名单行.
+  const listed = changes.findLast(
+    (c) => c.track === "cast" && c.person === row.value && (c.listings ?? []).length > 0,
+  );
+  const listings = listed?.listings ?? [];
+  const sites = [...new Set([...(row.supporters ?? []), ...listings.map((l) => l.site)])];
+  if (sites.length === 0) return null;
+  return (
+    <HoverCard position="bottom-start" withArrow shadow="md" width={320}>
+      <HoverCard.Target>
+        <Badge ml={6} size="sm" variant="light" color="gray" style={{ cursor: "default" }}>
+          {t("cast.supporters", { n: sites.length })}
+        </Badge>
+      </HoverCard.Target>
+      <HoverCard.Dropdown>
+        <Stack gap={4} style={{ wordBreak: "break-all" }}>
+          {sites.map((site) => {
+            const listing = listings.find((l) => l.site === site);
+            return (
+              <Text key={site} size="xs">
+                {listing?.url ? (
+                  <Anchor size="xs" href={listing.url} target="_blank" rel="noreferrer">
+                    {site}
+                  </Anchor>
+                ) : (
+                  site
+                )}
+                {listing ? ` ${listing.written}` : ""}
+              </Text>
+            );
+          })}
+        </Stack>
+      </HoverCard.Dropdown>
+    </HoverCard>
+  );
+}
 
 /** 影片详情「字段来源」: 每个字段、每张图的来源站、判定和依据; 悬停看依据. */
 export function LineagePanel({ metadataId }: { metadataId: number }) {
@@ -67,6 +111,7 @@ export function LineagePanel({ metadataId }: { metadataId: number }) {
     [labels],
   );
   const fields = useSortedRows(data?.fields ?? [], accessors, sort.sortBy, sort.order);
+  const castChanges = data?.cast_changes ?? [];
   const pick = (field: string, site: string, keepLocked: boolean) =>
     choose.mutate({
       path: { metadata_id: metadataId },
@@ -183,6 +228,7 @@ export function LineagePanel({ metadataId }: { metadataId: number }) {
                   </Table.Td>
                   <Table.Td style={{ maxWidth: 360, wordBreak: "break-all" }}>
                     {shown(row.value)}
+                    {row.field === "actors" && <Supporters row={row} changes={castChanges} />}
                   </Table.Td>
                   <Table.Td>
                     <Tooltip label={row.basis ?? t("panel.noBasis")} withArrow>
@@ -221,6 +267,13 @@ export function LineagePanel({ metadataId }: { metadataId: number }) {
           </Table>
         )}
       </Collapse>
+      {castChanges.length > 0 && (
+        <Box mt="md">
+          <CastSection title={t("cast.movieTitle", { n: castChanges.length })}>
+            <CastChangesTable items={castChanges.toReversed()} />
+          </CastSection>
+        </Box>
+      )}
     </Card>
   );
 }

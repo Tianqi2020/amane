@@ -114,7 +114,7 @@ from ..models import (
 from ..models.performer_flag import PerformerFlagInfo  # (fork)
 from ..support.compilations import compilation_badges  # (fork)
 from ..support.config_history import config_lock
-from ..support.costars import costar_item
+from ..support.costars import costar_item, lineage_changes
 from ..support.feature_tags import favorite_id_subquery, favorited_ids, intersect_id_subqueries
 from ..support.metadata_filters import MetadataFilters, parse_metadata_filters, require_known_definition
 from ..support.performer_flag import flag_info  # (fork)
@@ -1199,15 +1199,19 @@ async def discard_metadata_batch(
 
 
 @router.get("/{metadata_id}/costars")
-async def list_costars(metadata_id: int, repo: RepoDep) -> MetadataCostarsResponse:
+async def list_costars(metadata_id: int, repo: RepoDep, runtime: RuntimeDep) -> MetadataCostarsResponse:
     """名单不空时漏掉的共演的处置记录: 已补入 (至少两个独立来源列了, 或用户采纳)、待审 (只有一个来源 / 身份定不下)、已撤回."""
     if await repo.get_metadata(metadata_id) is None:
         raise HTTPException(status_code=404, detail="影片不存在")
-    return MetadataCostarsResponse(items=[costar_item(row) for row in await repo.list_costar_records(metadata_id)])
+    rows = await repo.list_costar_records(metadata_id)
+    changes = (await lineage_changes(runtime.lineage_store, [metadata_id])).get(metadata_id, ())  # (fork)
+    return MetadataCostarsResponse(items=[costar_item(row, changes=changes) for row in rows])
 
 
 @router.post("/{metadata_id}/costars/revoke")
-async def revoke_costar(metadata_id: int, req: MetadataCostarRevokeRequest, repo: RepoDep) -> MetadataCostarsResponse:
+async def revoke_costar(
+    metadata_id: int, req: MetadataCostarRevokeRequest, repo: RepoDep, runtime: RuntimeDep
+) -> MetadataCostarsResponse:
     """撤回一条共演记录 (已补入或待审): 之后的重刮不再补这个人, 也不再列为待审. 已写进名单的人要重刮一次才会去掉.
 
     (fork) 只给程序 / 脚本用 (界面在影片页按记录撤回, 走 records 接口), 界面没有入口.
@@ -1216,7 +1220,7 @@ async def revoke_costar(metadata_id: int, req: MetadataCostarRevokeRequest, repo
         raise HTTPException(status_code=404, detail="影片不存在")
     if not await repo.revoke_costar(metadata_id, req.name):
         raise HTTPException(status_code=404, detail="没有这条共演记录")
-    return await list_costars(metadata_id, repo)
+    return await list_costars(metadata_id, repo, runtime)
 
 
 async def _pack_status(

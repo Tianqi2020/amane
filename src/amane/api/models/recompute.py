@@ -5,6 +5,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from ...handlers import RecomputePayload
+from ...lineage.cast_changes import ChangeKind, Reason
 
 __all__ = [
     "RecomputeAdoptRequest",
@@ -72,7 +73,46 @@ class RecomputeResultsResponse(BaseModel):
     total: int
 
 
+class CastPreviewListing(BaseModel):
+    site: str
+    written: str
+
+
+class CastPreviewPage(BaseModel):
+    site: str
+    url: str | None = None
+
+
+class CastPreviewCounter(BaseModel):
+    site: str
+    low: str | None = None
+    high: str | None = None
+    release: str | None = None
+    neighbors: list[str] = Field(default_factory=list)
+
+
+class CastPreviewBasis(BaseModel):
+    listings: list[CastPreviewListing] = Field(default_factory=list)
+    pages: list[CastPreviewPage] = Field(default_factory=list)
+    counter: list[CastPreviewCounter] = Field(default_factory=list)
+
+
+class CastPreviewItem(BaseModel):
+    """(fork, Q336) 采用后演员表上一个人会怎么变、为什么 (``lineage.recompute.cast_preview``)."""
+
+    change: ChangeKind
+    person: str
+    person_before: str | None = None
+    actor_id: int | None = None
+    reason: Reason
+    reason_text: str = ""
+    basis: CastPreviewBasis = Field(default_factory=CastPreviewBasis)
+
+
 class RecomputeResultDetail(RecomputeResultItem):
+    cast_changes: list[CastPreviewItem] = Field(
+        default_factory=list, description="采用后演员表的变动与原因预览; 旧结果与演员没变的片为空"
+    )
     detail: dict[str, dict[str, Any]] = Field(default_factory=dict, description="字段 -> {stored, candidate}")
     sites: dict[str, dict[str, Any]] = Field(
         default_factory=dict,
