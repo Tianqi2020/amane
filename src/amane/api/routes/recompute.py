@@ -124,7 +124,7 @@ async def recompute_adopt(body: RecomputeAdoptRequest, repo: RepoDep, runtime: R
         if body.digests is not None and body.digests.get(metadata_id) != (result or {}).get("digest"):
             stale.append(metadata_id)
             continue
-        payloads.append(adopt_payload(meta))
+        payloads.append(adopt_payload(meta, (result or {}).get("run_id")))
     group = (
         await repo.create_task_group(
             TaskGroupKind.BATCH_SUBMIT, "", {"source": "recompute_adopt", "submissions": len(payloads)}

@@ -29,7 +29,7 @@ from ..media.still_choice import OTHER_EDITION_MARK
 from .models import PlotOutcome
 
 if TYPE_CHECKING:
-    from ..aggregate.models import AggregatedMetadata
+    from ..aggregate.models import AggregatedMetadata, AggregateResult
     from ..db.models import Metadata
     from ..db.repository import Repository
 
@@ -77,6 +77,7 @@ READ_METHODS: frozenset[str] = frozenset(
         "revoked_costar_names",
         "costar_identity_check",
         "costar_split_names",  # (fork)
+        "costar_coverage_gaps",  # (fork, Q336)
         "copy_duration",
         "unresolved_rescue_failures",
         "live_metadata_ids",
@@ -146,6 +147,12 @@ class SandboxOutcome:
     """(fork) 这次判出的共演记录 (``AggregateResult.costars``, 含收尾裁定的结论): 重算据此核对库里的待审共演还在不在待审."""
     costar_record: bool = False
     """(fork) 这次记了共演 (``costars`` 为空才说明真的没有)."""
+    aggregate_result: AggregateResult | None = None
+    """(fork, Q336) 这次聚合结果: 重算的演员表改动预览据此解释原因."""
+    approved_costars: list[str] = field(default_factory=list)
+    """(fork, Q336) 用户在待审里采纳过的名字."""
+    revoked_costars: list[str] = field(default_factory=list)
+    """(fork, Q336) 用户撤回过的名字."""
     plot_outcome: PlotOutcome | None = None
     """(fork) 简介译文合不合格 (同 ``ScrapeResult.plot_outcome``); 只读缓存的重算没问过模型, 为 ``None``."""
 

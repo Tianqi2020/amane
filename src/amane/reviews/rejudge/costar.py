@@ -37,12 +37,14 @@ from ...aggregate.stale import current_sources
 from ...crawlers.cast_names import cast_roster_scope, clean_cast_names, costar_display_name  # (fork)
 from ...crawlers.models import FilmActor
 from ...db.models import CostarRecord, CostarStatus
+from ...db.repos.costars import costar_change_trigger  # (fork, Q336)
 from ...handlers.cast_roster import CastRosterCache  # (fork)
 from ...handlers.conflict_rules import load_actor_identity  # (fork)
 from ...handlers.legacy_nfo import NFO_SOURCE
+from ...lineage.cast_changes import CostarTransition, Reason, TriggerKind  # (fork, Q336)
 from ...parsing.actor_name import has_unbalanced_brackets
 from .base import RowRejudger
-from .protocol import RejudgeKind, RejudgeOutcome, RejudgeVerdict
+from .protocol import ApplyResult, RejudgeContext, RejudgeKind, RejudgeOutcome, RejudgeVerdict
 
 ADOPT_REASON = "现行规则会把他补进名单, 要重刮才能写名单"
 
@@ -301,6 +303,32 @@ class CostarRejudger(RowRejudger):
             f"名字带备注或连写, 按缓存重算后会换成 {'、'.join(cleaned)} (缓存重算不请求站点; 带 only_sites 的重刮仍会去请求)",
             None,
         )
+
+    async def apply(self, verdict: RejudgeVerdict, ctx: RejudgeContext) -> ApplyResult:
+        """(fork, Q336) 重审撤回是状态变化: 落库后记进演员表改动 (改写原因不算)."""
+        before = (
+            await self._repo.get_costar_record(verdict.row_id) if verdict.outcome is RejudgeOutcome.WITHDRAW else None
+        )
+        result = await super().apply(verdict, ctx)
+        if not result.applied or before is None:
+            return result
+        after = await self._repo.get_costar_record(verdict.row_id)
+        if after is not None and after.status != before.status:
+            transition = CostarTransition(
+                record_id=after.id,
+                status_before=str(before.status),
+                status_after=str(after.status),
+                reason_before=before.reason,
+                reason_after=after.reason,
+                basis=after.basis,
+            )
+            await self._repo.note_costar_transitions(
+                [(after.metadata_id, after.name, transition)],
+                reason=Reason.COSTAR_RECOMPUTED,
+                trigger=costar_change_trigger("rejudge", TriggerKind.REJUDGE),
+                detail=verdict.reason,
+            )
+        return result
 
     def mutate_for(self, verdict: RejudgeVerdict) -> Callable[[CostarRecord], None]:
         from ...db.repo_types import _utcnow

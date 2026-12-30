@@ -43,14 +43,15 @@ ADOPT_PRIORITY = -1
 """自动采用排在用户手动提交的任务之后."""
 
 
-def adopt_payload(meta: Metadata) -> ScrapePayload:
-    """采用一部片的重算结果: 来源库快照、不请求、不调模型 (``offline``), 不整理."""
+def adopt_payload(meta: Metadata, run_id: str | None = None) -> ScrapePayload:
+    """采用一部片的重算结果: 来源库快照、不请求、不调模型 (``offline``), 不整理. ``run_id`` (Q336) 是来自哪次重算."""
     return ScrapePayload(
         number=meta.number,
         content_type=meta.content_type,
         variant=meta.variant or "",
         offline=True,
         no_organize=True,
+        adopt_run_id=run_id,
     )
 
 
@@ -232,7 +233,7 @@ async def adopt_followups(
             FollowupTask(
                 key=f"adopt:{metadata_id}",
                 task_type=TaskType.SCRAPE,
-                payload=adopt_payload(meta).model_dump(mode="json"),
+                payload=adopt_payload(meta, run_id).model_dump(mode="json"),
                 priority=ADOPT_PRIORITY,
             )
         )

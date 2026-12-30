@@ -22,10 +22,12 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from .. import failures  # (fork, Q336)
 from ..build_info import code_version
 from ..db.raw_archive import payload_sha256
 from ..lineage import recompute as store_api
 from ..lineage import runtime as lineage_runtime
+from ..lineage.cast_changes import CastMember, ChangeKind, diff_cast  # (fork, Q336)
 from ..lineage.first_layer import match_first_layer  # (fork)
 from ..lineage.image_drift import last_materialized
 from ..lineage.recorder import still_holders  # (fork)
@@ -46,7 +48,7 @@ from .scrape_sandbox import Sandbox, build_sandbox_raw, current_snapshots, sandb
 from .translation_retry import retry_followups  # (fork)
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Mapping, Sequence
     from pathlib import Path
 
     from ..config import RatingConfig
@@ -505,6 +507,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             # (fork) 上次联网物化的输入与结果: 候选与库里的图都没变时, 候选外的图 (探测 / 兜底补的) 不算差异
             materialized = await last_materialized(lineage_runtime.get_store(), number, variant)
             stored_unmask = {str(r.field): list(r.spans) for r in await self._repo.list_unmask_records(metadata_id)}
+            cast_before = await _cast_members_of(self._repo, metadata_id)  # (fork, Q336)
             cmp = store_api.compare(
                 meta,
                 sb.outcome,
@@ -520,6 +523,8 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 costar_changes=await _costar_changes_of(self._repo, metadata_id, sb.outcome),  # (fork)
                 stale_hashes=await _stale_hashes(self._repo, meta, sources),  # (fork)
                 reparsed_sites=reparsed,  # (fork)
+                cast_before=cast_before,  # (fork, Q336)
+                cast_gaps=await _cast_gaps_of(self._repo, meta, cast_before, facet_preview, candidate),
             )
             row = store_api.result_row(
                 run_id=run_id,
@@ -591,6 +596,39 @@ async def _costar_changes_of(repo: Any, metadata_id: int, outcome: Any) -> list[
     stale = [key for key, reason in (outcome.not_aggregated or {}).items() if str(reason).startswith("stale:")]
     unavailable = {str(site).split(":", 1)[0] for site in [*outcome.failed_sites, *stale]}
     return pending_costar_changes(rows, outcome.costars, entity_ids, unavailable)
+
+
+async def _cast_members_of(repo: Any, metadata_id: int) -> list[CastMember] | None:
+    """(fork, Q336) 库里名单带演员 id (重算预览用); 读不了返回 ``None``, 预览只按写法比."""
+    try:
+        return [CastMember(*item) for item in await repo.get_movie_cast_members(metadata_id)]
+    except Exception:
+        logger.warning("cast members unreadable", metadata_id=metadata_id, exc_info=True)
+        return None
+
+
+async def _cast_gaps_of(
+    repo: Any,
+    meta: Any,
+    before: Sequence[CastMember] | None,
+    facet_preview: Mapping[str, Any] | None,
+    candidate: Any,
+) -> dict[str, Any]:
+    """(fork, Q336) 库里名单上、候选名单里没有的人的反证缺口 (重算预览写进原因). 读不了只记, 不挡重算."""
+    try:
+        names = (facet_preview or {}).get("actors") or [a.name for a in candidate.actors]
+        gone = {
+            change.person: {change.actor_id}
+            for change in diff_cast(before or [], list(names))
+            if change.change is ChangeKind.REMOVED and change.actor_id is not None
+        }
+        if not gone:
+            return {}
+        return await repo.costar_coverage_gaps(gone, meta.number, exclude_metadata_id=meta.id)
+    except Exception as exc:
+        logger.warning("cast change preview gaps unreadable", metadata_id=meta.id, exc_info=True)
+        failures.lost("cast_changes", "演员表改动预览没算出来", exc)
+        return {}
 
 
 async def _pending_costars_of(repo: Any, metadata_id: int) -> list[str]:
