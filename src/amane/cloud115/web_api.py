@@ -19,6 +19,7 @@ import structlog
 from curl_cffi.requests import AsyncSession
 from curl_cffi.requests.exceptions import RequestException, Timeout
 
+from ..net.remote_json import response_json  # (fork) 远程 JSON 不经 orjson
 from . import retry_notice  # (fork)
 from .api import (
     ROOT_ID,
@@ -301,7 +302,7 @@ async def request_json(
     except RequestException as exc:
         raise offline(exc, url) from None
     try:
-        body: object = response.json()
+        body: object = response_json(response)
     except ValueError:
         body = None
     return check(body, status=response.status_code)

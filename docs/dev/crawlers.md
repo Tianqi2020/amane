@@ -195,6 +195,7 @@ mgstage 的 `459TEN-019` (DIEGO) 与 DMM 配信 `h_859ten00019` 不是同一部�
 
 - HTML 页用 `get_html`: `get_text` + `classify_block`, 命中拦截 / 空页抛出 `SourceError`.
 - JSON API 用 `get_json` / `post_json`, 不执行 HTML 启发式; `post_json` 载荷可以是 object 或 array (Yii 式 RPC).
+- (fork) curl_cffi 应答的 JSON 经 `net/remote_json.py::response_json` 用标准库解析, 不调 `Response.json()` (装了 orjson 时它走 `orjson.loads`, GHSA-8w9h-qcf8-jg86). 解不出一律抛 `json.JSONDecodeError`.
 - `download` / `ResourceStore.acquire` 失败即跳过, 不阻断调用方: 调用方 `except RequestError: return None` / 返回 `bool`, 不经由第二套错误通道. `ResourceStore.acquire` 另按重定向终址拒收上游改派的占位图 (DMM 的 `now_printing`), 由多 URL 试探回退.
 - `WebClient.download` 一律单连接流式: 整段一次 GET (限速器计一次), 边收边写同目录临时文件, 校验长度后原子改名, 失败不动 `dest`. 重定向终址取自这次 GET 的应答头 (`reject_final_url`), 不发 HEAD 探测. curl 读流异常 (`CurlError`, 同时是 `OSError` 子类, 须先于写盘 `OSError` 判定) 视为断流, 带 `If-Range` 用 `Range` 从已写处续传 (退避 1-2 秒, 次数有限); 上游忽略 `Range` (回 200)、应答带 `Content-Encoding`、续传总长与首次不符时不拼接: 前两者从头重下, 后者失败. 预告片与 r18 数据包传 `max_bytes` 上限.
 - 多 URL 试探可在子类 `except RequestError: continue`; 全部失败时抛出最后一次异常, 不允许静默忽略为裸 `None`.
