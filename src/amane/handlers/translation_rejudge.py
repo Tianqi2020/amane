@@ -186,13 +186,12 @@ async def _queue_films(repo: Repository, store: LineageStore, target: Language, 
     ids = sorted(i for i in await repo.live_metadata_ids() if i > after)
     queued = 0
     for batch in _batches(ids):
-        films: list[tuple[Metadata, list[tuple[str, str]]]] = []
-        for meta_id in batch:
-            meta = await repo.get_metadata(meta_id)
-            if meta is None or not meta.plot:
-                continue
-            records = await repo.list_unmask_records(meta_id)
-            films.append((meta, [(r.original, r.restored) for r in records if r.field == MetadataField.PLOT]))
+        metas = sorted((m for m in await repo.get_metadata_by_ids(batch) if m.plot), key=lambda m: m.id or 0)
+        unmasked = await repo.list_unmask_records_map([m.id for m in metas if m.id is not None])
+        films = [
+            (m, [(r.original, r.restored) for r in unmasked.get(m.id or 0, []) if r.field == MetadataField.PLOT])
+            for m in metas
+        ]
         payloads = await asyncio.to_thread(_bad_films, films, target)
         if payloads:
             await repo.create_tasks(TaskType.SCRAPE, payloads, priority=RETRY_PRIORITY)
@@ -223,12 +222,14 @@ async def _queue_actors(repo: Repository, store: LineageStore, target: Language,
     for batch in _batches(ids):
         bad: list[int] = []
         texts: list[_ActorText] = []
-        for actor_id in batch:
-            actor = await repo.get_actor(actor_id)
-            source = overview_source(actor) if actor is not None else None
-            if actor is None or source is None:
+        actors = await repo.get_actors(batch)
+        rows = await repo.live_overview_translations(actors)
+        aliases = await repo.get_actor_aliases_map(batch)
+        for actor in actors:
+            actor_id, source = actor.id, overview_source(actor)
+            if actor_id is None or source is None:
                 continue
-            row = (await repo.live_overview_translations([actor])).get(actor_id)
+            row = rows.get(actor_id)
             if row is None or row.source_hash != source_hash(actor.overview):
                 continue  # 还没译过的由下面的补译处理
             if row.status is OverviewTranslationStatus.OK:
@@ -238,7 +239,7 @@ async def _queue_actors(repo: Repository, store: LineageStore, target: Language,
             else:
                 bad.append(actor_id)  # 以前没译成的: 换了做法, 再试
                 continue
-            texts.append((actor_id, actor.name, await repo.get_actor_aliases(actor_id), source.text, shown))
+            texts.append((actor_id, actor.name, aliases.get(actor_id, []), source.text, shown))
         bad += await asyncio.to_thread(_bad_actors, texts, known, target)
         if bad:
             # 只重做简介: 合格的一句话介绍不动
