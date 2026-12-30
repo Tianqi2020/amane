@@ -344,7 +344,7 @@ async def _register_library_duplicates(repo: Repository, meta: Metadata) -> list
     for media in files:
         review = await repo.get_duplicate_review_by_media(media.id) if media.id is not None else None
         if review is not None and review.id is not None and review.status is DuplicateReviewStatus.PENDING:
-            await repo.resolve_duplicate(review.id, DuplicateResolution.SOURCE_CHANGED)
+            await repo.resolve_duplicate(review.id, DuplicateResolution.SOURCE_CHANGED, only_pending=True)
     return []
 
 
