@@ -1631,7 +1631,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         if evidence is Evidence.FOREIGN:
             return None
         aliases = await self._repo.get_actor_aliases(claim.actor_id)
-        return replace(claim, confirmed=evidence is Evidence.CONFIRMED, profile_match=_same_profile(meta, other, aliases))
+        return replace(
+            claim, confirmed=evidence is Evidence.CONFIRMED, profile_match=_same_profile(meta, other, aliases)
+        )
 
     async def _resolve_identity(
         self,
