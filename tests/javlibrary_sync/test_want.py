@@ -350,7 +350,7 @@ async def test_remove_interrupted_resumes_as_a_removal_and_never_rewrites_the_wa
     report = await _executor(repo, site, Clock()).run()
 
     assert site.writes == [("ABC-001", False)]  # 只撤页面仍想要的那部; 没有任何「加」
-    assert report.removed == 2 and report.added == 0
+    assert report.removed == 1 and report.added == 0  # 页面已撤掉的那部本次没写, 不计入撤掉
     assert (await _state(repo, "ABC-001")).jl_state == "removed"
     assert (await _state(repo, "ABC-002")).jl_state == "removed"
 

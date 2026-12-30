@@ -73,8 +73,8 @@ async def _cloud_file(repo: Repository, number: str) -> None:
         await session.commit()
 
 
-async def _categories(repo: Repository, **kw: bool) -> set[tuple[str, DiffCategory]]:
-    return {(row.number, row.category) for row in (await review(repo, **kw)).rows}
+async def _categories(repo: Repository, *, include_skipped: bool = False) -> set[tuple[str, DiffCategory]]:
+    return {(row.number, row.category) for row in (await review(repo, include_skipped=include_skipped)).rows}
 
 
 async def test_metadata_alone_is_not_owned(repo: Repository) -> None:
