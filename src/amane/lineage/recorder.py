@@ -250,9 +250,10 @@ def _attribute(
         declared = ctx.item_sources.get(name, {}).get(item) if isinstance(item, str) else None
         holders = [k for k in ctx.live if ctx.snapshots[k].get(name) == item]
         good = [k for k in holders if k in ctx.usable]
-        picked.source = declared or (good[0] if good else (holders[0] if holders else None))
-        if picked.source in states and states[picked.source] in BARRED_STATES:
-            picked.steps.append(f"barred:{states[picked.source]}")
+        holder = declared or (good[0] if good else (holders[0] if holders else None))
+        picked.source = holder
+        if holder is not None and holder in states and states[holder] in BARRED_STATES:
+            picked.steps.append(f"barred:{states[holder]}")
     elif (
         origin == "site" and name in lineage_fields.SCALAR_FIELDS and source is not None and source in ctx.snapshots
     ) and ctx.snapshots[source].get(name) != item:

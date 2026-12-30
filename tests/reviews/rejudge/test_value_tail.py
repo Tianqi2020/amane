@@ -62,7 +62,7 @@ async def test_unmask_keep_says_the_feature_is_off(repo: Repository) -> None:
         pending=1,
         lexicon_version="v",
     )
-    [verdict] = await UnmaskRejudger(repo, hot).judge_rows([row])
+    verdict = await UnmaskRejudger(repo, hot)._judge_row(row)
     assert verdict.outcome is RejudgeOutcome.KEEP
     assert verdict.reason == "打码还原没开启, 这次没有重判"
 
@@ -71,6 +71,8 @@ async def test_unmask_keep_says_the_feature_is_off(repo: Repository) -> None:
 async def test_facet_merge_error_on_a_pending_row_is_reported(
     repo: Repository, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    await repo.upsert_metadata("VT-004", studio="A")
+    await repo.upsert_metadata("VT-005", studio="B")  # 待审行要求名字对得上现状
     row = await repo.add_pending_facet_dedup(
         FacetGroupDraft(kind=FacetKind.STUDIO, names=["A", "B"], reason="x", source=FacetDedupSource.SITE_ID)
     )
