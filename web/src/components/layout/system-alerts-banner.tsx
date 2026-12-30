@@ -16,6 +16,7 @@ import { BackgroundFailureActions } from "@/components/layout/background-failure
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { useSystemAlerts } from "@/hooks/use-system-alerts";
 import { isRecord } from "@/lib/utils";
+import { confirm } from "@/lib/confirm";
 
 /**
  * 全局告警栏: 只扫描的库里的同番号提醒、站点登录失效 (已熔断、刮削暂停) 与设置里用到的可选依赖缺失, 每页顶部显示.
@@ -100,7 +101,15 @@ export function SystemAlertsBanner() {
               }
               opening={openWindow.isPending}
               onOpenWindow={(site) => openWindow.mutate({ path: { site } })}
-              onDismiss={() => dismissOps.mutate({})}
+              onDismiss={() => {
+                void confirm({
+                  title: t("systemAlerts.manualOpsRecovered.dismiss"),
+                  message: t("systemAlerts.manualOpsRecovered.dismissConfirm"),
+                  confirmLabel: t("systemAlerts.manualOpsRecovered.dismiss"),
+                }).then((ok) => {
+                  if (ok) dismissOps.mutate({});
+                });
+              }}
               retryingOps={retryOps.isPending}
               onRetryOps={() => retryOps.mutate({})}
               onSettings={() =>

@@ -5301,7 +5301,10 @@
         "markWatched": "本地记为看过 {{total}} 部",
         "unmarkOwned": "撤掉账号上的「拥有」{{total}} 条",
         "wantOwned": "加下载请求 {{total}} 条并预先刮削 (账号的拥有不动)",
-        "skip": "跳过 {{total}} 条, 以后不再问"
+        "skip": "跳过 {{total}} 条, 以后不再问",
+        "toCloudScopeTitle": "把这个范围的差异同步到账号?",
+        "toCloudScope": "将按本地状态写 JavLibrary 账号: {{total}} 条",
+        "toLocalScope": "同步到本地 {{total}} 条"
       },
       "skippedHint": "在历史里清除后会重新列出"
     },

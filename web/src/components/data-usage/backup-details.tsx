@@ -27,6 +27,7 @@ import type {
 import { FormModal } from "@/components/common/form-modal";
 import { QueryError } from "@/components/common/query-error";
 import { extractErrorMessage } from "@/lib/api-error";
+import { confirm } from "@/lib/confirm";
 import { toneColor } from "@/lib/ui-colors";
 import { formatFileSize } from "@/lib/utils";
 
@@ -279,6 +280,12 @@ function DismissLines({ warnings }: { warnings: BackupWarning[] }) {
     .filter((warning) => warning.code === "sealed_missing")
     .map((warning) => warning.target);
   const error = dismiss.error ?? dismissAll.error;
+  // 认了之后那个库恢复自动清理, 可能删掉它的旧备份: 先问.
+  const askForget = (title: string, message: string, go: () => void) => {
+    void confirm({ title, message, confirmLabel: title }).then((ok) => {
+      if (ok) go();
+    });
+  };
   return (
     <>
       {warnings
@@ -291,10 +298,19 @@ function DismissLines({ warnings }: { warnings: BackupWarning[] }) {
               style={{ flexShrink: 0 }}
               loading={dismiss.isPending}
               onClick={() => {
-                dismissAll.reset();
-                dismiss.mutate({
-                  body: { name: warning.code === "sealed" ? null : warning.target },
-                });
+                const go = () => {
+                  dismissAll.reset();
+                  dismiss.mutate({
+                    body: { name: warning.code === "sealed" ? null : warning.target },
+                  });
+                };
+                if (warning.code === "sealed") go();
+                else
+                  askForget(
+                    t("backups.sealed.forget"),
+                    t("backups.sealed.forgetConfirm", { name: warning.target }),
+                    go,
+                  );
               }}
             >
               {t(warning.code === "sealed" ? "backups.sealed.seen" : "backups.sealed.forget")}
@@ -312,10 +328,16 @@ function DismissLines({ warnings }: { warnings: BackupWarning[] }) {
             size="compact-xs"
             variant="light"
             loading={dismissAll.isPending}
-            onClick={() => {
-              dismiss.reset();
-              dismissAll.mutate({ body: { names: missing } });
-            }}
+            onClick={() =>
+              askForget(
+                t("backups.sealed.forgetAll", { value: missing.length }),
+                t("backups.sealed.forgetConfirm", { name: missing.join(", ") }),
+                () => {
+                  dismiss.reset();
+                  dismissAll.mutate({ body: { names: missing } });
+                },
+              )
+            }
           >
             {t("backups.sealed.forgetAll", { value: missing.length })}
           </Button>

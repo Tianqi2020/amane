@@ -195,7 +195,19 @@ export function DiffSection() {
       danger: false,
     });
   const syncToAccount = async () => {
-    if (scope !== "all") return submit("to_cloud");
+    if (scope !== "all") {
+      const total =
+        scope === "category"
+          ? countOf(filter as DiffCategory)
+          : [...selected.values()].filter((item) => item.category !== "owned_cloud_only").length;
+      const ok = await confirmed(
+        t("javlibrarySync.diffs.confirm.toCloudScopeTitle"),
+        [t("javlibrarySync.diffs.confirm.toCloudScope", { total })],
+        t("javlibrarySync.diffs.confirm.toCloudNote"),
+      );
+      if (ok) submit("to_cloud");
+      return;
+    }
     if (!data) return;
     const writes = data.sync_all;
     const ok = await confirmed(
@@ -216,7 +228,6 @@ export function DiffSection() {
     if (ok) submit("to_cloud");
   };
   const syncToLocal = async () => {
-    if (scope === "selected") return submit("to_local");
     const lines = (
       [
         ["wanted_local_only", "cancelRequests"],
@@ -227,6 +238,12 @@ export function DiffSection() {
       const count = countOf(name);
       return count > 0 ? [t(`javlibrarySync.diffs.confirm.${key}`, { total: count })] : [];
     });
+    // 只勾了别的类别时没有对应的分项行, 至少写明条数.
+    if (lines.length === 0) {
+      const total =
+        scope === "selected" ? selected.size : countOf(filter as DiffCategory);
+      lines.push(t("javlibrarySync.diffs.confirm.toLocalScope", { total }));
+    }
     if (await confirmed(t("javlibrarySync.diffs.confirm.toLocalTitle"), lines)) submit("to_local");
   };
   const submitChoice = async () => {

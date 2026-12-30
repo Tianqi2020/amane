@@ -5329,7 +5329,10 @@
         "markWatched": "Titles to mark as watched here: {{total}}",
         "unmarkOwned": "Owned marks to remove from the account: {{total}}",
         "wantOwned": "Download requests to add and pre-scrape (the account's owned mark is kept): {{total}}",
-        "skip": "Differences to skip and not ask about again: {{total}}"
+        "skip": "Differences to skip and not ask about again: {{total}}",
+        "toCloudScopeTitle": "Sync this selection to the account?",
+        "toCloudScope": "{{total}} entries will be written to the JavLibrary account from the local state",
+        "toLocalScope": "Sync {{total}} entries to local"
       },
       "skippedHint": "Listed again after clearing it in the history"
     },
