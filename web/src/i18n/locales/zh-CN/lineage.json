@@ -308,5 +308,24 @@
     "allCertainties": "全部可信度",
     "unexplainedOnly": "只看对不上信号的",
     "empty": "还没有演员表改动记录"
+  },
+  "durationRelation": {
+    "match": "一致",
+    "near": "略有出入",
+    "far": "相差大",
+    "none": "无法比较"
+  },
+  "issueKind": {
+    "barred_source": "值来自被判掉的来源",
+    "cast_bulk_unrecorded": "批量改演员表没有记录",
+    "cast_change_missing": "演员表与改动记录对不上",
+    "missing_snapshot": "来源库缺快照",
+    "no_judgment": "没有身份判定记录",
+    "no_source_record": "没有来源记录",
+    "recorded_but_empty": "有记录但库里为空",
+    "stale_pointer": "判定指针过时",
+    "unexplained": "改动找不到原因",
+    "unsourced": "找不到来源",
+    "value_mismatch": "值与来源记录对不上"
   }
 }

@@ -1,17 +1,4 @@
-import {
-  Alert,
-  Anchor,
-  Badge,
-  Button,
-  Center,
-  Group,
-  Loader,
-  Paper,
-  Stack,
-  Switch,
-  Text,
-  TextInput,
-} from "@mantine/core";
+import { Alert, Anchor, Badge, Button, Center, Group, Loader, Paper, Stack, Switch, Text, TextInput, Tooltip } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import {
   IconAlertCircle,
@@ -46,7 +33,7 @@ import { TabToolbar } from "@/components/common/tab-toolbar";
 import { extractErrorMessage } from "@/lib/api-error";
 import { copyText } from "@/lib/clipboard";
 import { FORUM_SOURCES } from "@/lib/exhaustive-maps";
-import { notificationColor } from "@/lib/ui-colors";
+import { notificationColor, toneColor } from "@/lib/ui-colors";
 import { useLocalPref } from "@/lib/ui-prefs";
 import { useUrlPage, useSearchUpdater, useRawSearchValue } from "@/lib/url-state";
 
@@ -264,7 +251,7 @@ function GroupCard({ group }: { group: ForumLinkGroup }) {
         <Group gap="xs" wrap="wrap">
           <Text fw={600}>{group.number}</Text>
           {group.has_subtitle && (
-            <Badge color="teal" variant="light">
+            <Badge color={toneColor("success")} variant="light">
               {t("links.hasSubtitle")}
             </Badge>
           )}
@@ -337,7 +324,7 @@ function LinkRow({ link }: { link: ForumLinkItem }) {
           </Badge>
         )}
         {link.volume && (
-          <Badge color="gray" variant="light" style={{ flexShrink: 0 }}>
+          <Badge color={toneColor("neutral")} variant="light" style={{ flexShrink: 0 }}>
             {t(link.volume.guessed ? "links.volumeGuessed" : "links.volume", {
               index: link.volume.index,
               total: link.volume.total,
@@ -345,12 +332,12 @@ function LinkRow({ link }: { link: ForumLinkItem }) {
           </Badge>
         )}
         {link.together ? (
-          <Badge color="gray" variant="light" style={{ flexShrink: 0 }}>
+          <Badge color={toneColor("neutral")} variant="light" style={{ flexShrink: 0 }}>
             {t("links.together", { n: link.together })}
           </Badge>
         ) : null}
         {link.volume?.missing?.length ? (
-          <Badge color="yellow" variant="light" style={{ flexShrink: 0 }}>
+          <Badge color={toneColor("warning")} variant="light" style={{ flexShrink: 0 }}>
             {t("links.volumeMissing", { volumes: link.volume.missing.join(", ") })}
           </Badge>
         ) : null}
@@ -374,14 +361,11 @@ function LinkRow({ link }: { link: ForumLinkItem }) {
         ) : isQr && link.decoded_url ? (
           <>
             {/* 解出的链接只当文本显示、可复制, 不做成可点的链接 (二维码内容来自外部, 不自动打开) */}
-            <Text
-              size="sm"
-              style={{ minWidth: 0, flex: 1 }}
-              truncate
-              title={t("links.qrDecodedLink")}
-            >
-              {link.decoded_url}
-            </Text>
+            <Tooltip label={t("links.qrDecodedLink")}>
+              <Text size="sm" style={{ minWidth: 0, flex: 1 }} truncate>
+                {link.decoded_url}
+              </Text>
+            </Tooltip>
             <CopyButton text={link.decoded_url} />
           </>
         ) : isQr ? (
@@ -405,16 +389,16 @@ function LinkRow({ link }: { link: ForumLinkItem }) {
             {t("links.alsoIn")}
           </Text>
           {alsoIn.map((post) => (
-            <Anchor
-              key={post.resource_id}
-              size="xs"
-              href={postHref(post.resource_id)}
-              target="_blank"
-              rel="noopener noreferrer"
-              title={t("links.openPostNamed", { title: post.title || post.resource_id })}
-            >
-              {post.board_name || post.title || post.resource_id}
-            </Anchor>
+            <Tooltip key={post.resource_id} label={t("links.openPostNamed", { title: post.title || post.resource_id })}>
+              <Anchor
+                size="xs"
+                href={postHref(post.resource_id)}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {post.board_name || post.title || post.resource_id}
+              </Anchor>
+            </Tooltip>
           ))}
         </Group>
       )}

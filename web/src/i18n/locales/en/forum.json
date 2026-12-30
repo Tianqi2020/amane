@@ -229,8 +229,9 @@
       "title": "Turn on the forum schedule?",
       "body": "The forum schedule is off. Once on, Start now searches immediately and the schedule searches once a day at the time below (misses are retried weekly).",
       "cronLabel": "Search time (cron, UTC)",
-      "cronHint": "Five-field cron in UTC; default 10 16 * * * = 00:10 Beijing time daily",
-      "confirm": "Turn on and continue"
+      "cronHint": "5-field cron, in UTC",
+      "confirm": "Turn on and continue",
+      "timeLabel": "Scheduled search time (local time)"
     }
   }
 }

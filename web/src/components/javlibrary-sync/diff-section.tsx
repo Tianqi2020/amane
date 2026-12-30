@@ -32,6 +32,7 @@ import { DIFF_CATEGORIES, markKeys } from "@/components/javlibrary-sync/marks";
 import { PendingSection } from "@/components/javlibrary-sync/pending-section";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
+import { toneColor } from "@/lib/ui-colors";
 
 const PAGE_SIZE = 50;
 
@@ -77,13 +78,13 @@ export function DiffSection() {
   const onError = (err: unknown) =>
     notifications.show({
       message: extractErrorMessage(err, t("common:toast.operationFailed")),
-      color: "red",
+      color: toneColor("danger"),
     });
   const decide = useMutation({
     ...decideDiffsMutation(),
     onSuccess: (result) => {
       notifications.show({
-        color: "blue",
+        color: toneColor("progress"),
         message: t("javlibrarySync.diffs.done", {
           recorded: result.recorded,
           pending: result.pending,
@@ -91,7 +92,7 @@ export function DiffSection() {
       });
       if (result.not_applicable > 0) {
         notifications.show({
-          color: "yellow",
+          color: toneColor("warning"),
           message: t("javlibrarySync.diffs.notApplicable", { count: result.not_applicable }),
         });
       }

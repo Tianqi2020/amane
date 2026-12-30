@@ -65,6 +65,7 @@ import { useUIStore } from "@/stores/ui";
 import { SeriesCounts } from "./series-counts";
 import { invalidateSeriesQueries } from "./series-queries";
 import { SeriesWorkCover, viewableImages } from "./series-work-cover";
+import { toneColor } from "@/lib/ui-colors";
 
 const STATUS_I18N_KEY = exhaustiveRecord<SeriesWorkStatus>()({
   owned: "status.owned",
@@ -487,7 +488,7 @@ function WorkCardView({
         {work.actors.length === 0 && hint && <ActorHintLine hint={hint} readOnly={readOnly} />}
         {/* (fork) 一览漏列、按影片自己的系列列出的, 与「来源已无」分开标 */}
         {!work.in_source && (
-          <Text size="xs" c={work.unlisted ? "dimmed" : "yellow"}>
+          <Text size="xs" c={work.unlisted ? "dimmed" : toneColor("warning")}>
             {t(work.unlisted ? "unlisted" : "notInSource")}
           </Text>
         )}
@@ -635,19 +636,19 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
   const onError = (err: unknown) =>
     notifications.show({
       message: extractErrorMessage(err, t("common:toast.operationFailed")),
-      color: "red",
+      color: toneColor("danger"),
     });
 
   const refresh = useMutation({
     ...submitTaskMutation(),
-    onSuccess: () => notifications.show({ message: t("refreshQueued"), color: "blue" }),
+    onSuccess: () => notifications.show({ message: t("refreshQueued"), color: toneColor("progress") }),
     onError,
   });
   const markSeen = useMutation({
     ...markSeriesWorksSeenMutation(),
     onSuccess: () => {
       invalidateSeriesQueries(queryClient);
-      notifications.show({ message: t("markSeenDone"), color: "teal" });
+      notifications.show({ message: t("markSeenDone"), color: toneColor("success") });
     },
     onError,
   });
@@ -659,7 +660,7 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
         message: vars.body.subscribed
           ? t("subscriptions.subscribedDone")
           : t("subscriptions.unsubscribedDone"),
-        color: "teal",
+        color: toneColor("success"),
       });
     },
     onError,
@@ -675,7 +676,7 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
             : vars.body.subscribed
               ? t("subscriptions.subscribedDone")
               : t("subscriptions.unsubscribedDone"),
-        color: "teal",
+        color: toneColor("success"),
       });
     },
     onError,
@@ -684,7 +685,7 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
     ...setSeriesWorkKindMutation(),
     onSuccess: () => {
       invalidateSeriesQueries(queryClient);
-      notifications.show({ message: t("kindMenu.done"), color: "teal" });
+      notifications.show({ message: t("kindMenu.done"), color: toneColor("success") });
     },
     onError,
   });
@@ -703,7 +704,7 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
     onSuccess: (res) =>
       notifications.show({
         message: t("section.scrapeQueued", { count: res.submitted }),
-        color: "blue",
+        color: toneColor("progress"),
       }),
     onError,
   });
@@ -803,7 +804,7 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
             <Button
               size="xs"
               variant="light"
-              color="yellow"
+              color={toneColor("warning")}
               leftSection={<IconCheck size={14} />}
               loading={markSeen.isPending}
               onClick={() => markSeen.mutate({ body: { catalog_ids: [catalog.id] } })}
@@ -825,7 +826,7 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
           <Button
             size="xs"
             variant={catalog?.subscribed ? "filled" : "light"}
-            color={catalog?.subscribed ? "yellow" : undefined}
+            color={catalog?.subscribed ? toneColor("warning") : undefined}
             autoContrast
             leftSection={catalog?.subscribed ? <IconBellCheck size={14} /> : <IconBell size={14} />}
             loading={subscription.isPending || subscribeByCatalog.isPending}
@@ -866,7 +867,7 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
       </Group>
 
       {catalog && (
-        <Text size="xs" c={catalog.error ? "red" : "dimmed"}>
+        <Text size="xs" c={catalog.error ? toneColor("danger") : "dimmed"}>
           {catalog.error
             ? t("section.refreshError", { reason: catalog.error })
             : catalog.refreshed_at

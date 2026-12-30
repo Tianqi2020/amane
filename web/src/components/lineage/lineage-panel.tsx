@@ -402,7 +402,10 @@ export function LineagePanel({
         />
         <Select
           label={t("filter.duration")}
-          data={DURATION_OPTIONS}
+          data={DURATION_OPTIONS.map((v) => ({
+            value: v,
+            label: t(`durationRelation.${v as "match"}`),
+          }))}
           value={duration}
           onChange={setDuration}
           clearable
@@ -471,7 +474,9 @@ export function LineagePanel({
                 <Table.Tr key={`${i.number}-${i.kind}-${i.field ?? ""}-${idx}`}>
                   <Table.Td>{i.number}</Table.Td>
                   <Table.Td>{i.field ?? "—"}</Table.Td>
-                  <Table.Td>{i.kind}</Table.Td>
+                  <Table.Td>
+                    {t(`issueKind.${i.kind as "unsourced"}`, { defaultValue: i.kind })}
+                  </Table.Td>
                   <Table.Td>{i.detail}</Table.Td>
                 </Table.Tr>
               ))}
@@ -563,7 +568,7 @@ export function LineagePanel({
                           {labels.verdict(r.verdict)}
                         </Badge>
                       )}
-                      {r.later_verdicts.length > 0 ? ` → ${r.later_verdicts.join("/")}` : ""}
+                      {r.later_verdicts.length > 0 ? ` → ${r.later_verdicts.map(labels.verdict).join("/")}` : ""}
                     </Table.Td>
                     <Table.Td>{r.judged_at}</Table.Td>
                   </Table.Tr>

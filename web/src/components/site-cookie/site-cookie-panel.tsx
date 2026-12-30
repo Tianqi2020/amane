@@ -23,14 +23,15 @@ import type {
 import { extractErrorMessage } from "@/lib/api-error";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { FormModal } from "@/components/common/form-modal";
+import { notificationColor, toneColor } from "@/lib/ui-colors";
 
 const COOKIE_IMPORT_MODES = ["replace", "merge"] as const;
 
 const STATUS_COLOR: Record<CookieStatus, string> = {
-  valid: "teal",
-  expiring_soon: "yellow",
-  expired: "red",
-  session: "gray",
+  valid: toneColor("success"),
+  expiring_soon: toneColor("warning"),
+  expired: toneColor("danger"),
+  session: toneColor("neutral"),
 };
 
 function formatExpiry(expires: number | null | undefined): string {
@@ -49,7 +50,7 @@ export function SiteCookiePanel({ site, account }: { site: string; account?: str
     () => (account == null ? { path: { site } } : { path: { site }, query: { account } }),
     [site, account],
   );
-  const { t } = useTranslation("settings");
+  const { t } = useTranslation(["settings", "common"]);
   const queryClient = useQueryClient();
   const [opened, setOpened] = useState(false);
   const [text, setText] = useState("");
@@ -76,7 +77,7 @@ export function SiteCookiePanel({ site, account }: { site: string; account?: str
     onError: (err) =>
       notifications.show({
         message: extractErrorMessage(err, t("siteCookie.importFailed")),
-        color: "red",
+        color: toneColor("danger"),
       }),
   });
 
@@ -90,7 +91,7 @@ export function SiteCookiePanel({ site, account }: { site: string; account?: str
             : message.includes("account_disabled")
               ? t("siteCookie.accountDisabled")
               : message)(extractErrorMessage(err, t("siteCookie.testFailed"))),
-        color: "red",
+        color: toneColor("danger"),
       }),
   });
   const test = testMutation.data;
@@ -98,25 +99,25 @@ export function SiteCookiePanel({ site, account }: { site: string; account?: str
   const testSummary = (() => {
     if (test == null) return null;
     if (test.state === "logged_in")
-      return { color: "teal", text: t("siteCookie.test.loggedIn", { marker: test.marker }) };
+      return { color: toneColor("success"), text: t("siteCookie.test.loggedIn", { marker: test.marker }) };
     if (test.state === "logged_out")
-      return { color: "red", text: t("siteCookie.test.loggedOut", { marker: test.marker }) };
+      return { color: toneColor("danger"), text: t("siteCookie.test.loggedOut", { marker: test.marker }) };
     switch (test.reason) {
       case "unsupported":
-        return { color: "gray", text: t("siteCookie.test.unsupported") };
+        return { color: toneColor("neutral"), text: t("siteCookie.test.unsupported") };
       case "no_cookie":
-        return { color: "yellow", text: t("siteCookie.test.noCookie") };
+        return { color: toneColor("warning"), text: t("siteCookie.test.noCookie") };
       case "suspended":
         return {
-          color: "red",
+          color: toneColor("danger"),
           text: t("siteCookie.test.suspended", { until: formatUntil(test.suspended_until) }),
         };
       case "blocked":
-        return { color: "yellow", text: t("siteCookie.test.blocked", { failure: test.failure }) };
+        return { color: toneColor("warning"), text: t("siteCookie.test.blocked", { failure: test.failure }) };
       case "network":
-        return { color: "yellow", text: t("siteCookie.test.network", { failure: test.failure }) };
+        return { color: toneColor("warning"), text: t("siteCookie.test.network", { failure: test.failure }) };
       default:
-        return { color: "yellow", text: t("siteCookie.test.noMarker") };
+        return { color: toneColor("warning"), text: t("siteCookie.test.noMarker") };
     }
   })();
 
@@ -153,30 +154,35 @@ export function SiteCookiePanel({ site, account }: { site: string; account?: str
           : message.includes("unknown_exit")
             ? t("siteCookie.login.unknownExit")
             : message;
-      notifications.show({ message: known, color: "red" });
+      notifications.show({ message: known, color: toneColor("danger") });
     },
   });
   const cancelLoginMutation = useMutation({
     ...cancelLoginWindowMutation(),
     onSuccess: onLoginResponse,
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: notificationColor("error"),
+      }),
   });
   const loginSummary = (() => {
     switch (login?.state) {
       case "running":
-        return { color: "blue", text: t("siteCookie.login.running") };
+        return { color: toneColor("progress"), text: t("siteCookie.login.running") };
       case "succeeded":
         return {
-          color: "teal",
+          color: toneColor("success"),
           text: t("siteCookie.login.succeeded", { names: (login.cookie_names ?? []).join(", ") }),
         };
       case "timeout":
-        return { color: "yellow", text: t("siteCookie.login.timeout") };
+        return { color: toneColor("warning"), text: t("siteCookie.login.timeout") };
       case "cancelled":
-        return { color: "gray", text: t("siteCookie.login.cancelled") };
+        return { color: toneColor("neutral"), text: t("siteCookie.login.cancelled") };
       case "failed": {
         const reason = login.reason ?? "";
         return {
-          color: "red",
+          color: toneColor("danger"),
           text: t("siteCookie.login.failed", {
             reason: t(`siteCookie.login.reason.${reason}`, { defaultValue: reason }),
           }),
@@ -232,12 +238,12 @@ export function SiteCookiePanel({ site, account }: { site: string; account?: str
         </Group>
       )}
       {expired.length > 0 && (
-        <Alert color="red" variant="light">
+        <Alert color={toneColor("danger")} variant="light">
           {t("siteCookie.expired", { names: expired.map((item) => item.name).join(", ") })}
         </Alert>
       )}
       {expired.length === 0 && expiring.length > 0 && (
-        <Alert color="yellow" variant="light">
+        <Alert color={toneColor("warning")} variant="light">
           {t("siteCookie.expiring", { names: expiring.map((item) => item.name).join(", ") })}
         </Alert>
       )}
@@ -329,7 +335,7 @@ export function SiteCookiePanel({ site, account }: { site: string; account?: str
             </Text>
           )}
           {result != null && result.suspended_until != null && (
-            <Text size="sm" c="red">
+            <Text size="sm" c={toneColor("danger")}>
               {t("siteCookie.suspendedNote", { until: formatUntil(result.suspended_until) })}
             </Text>
           )}

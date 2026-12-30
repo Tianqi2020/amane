@@ -95,6 +95,7 @@ import { formatDuration } from "@/lib/format-duration";
 import { downloadSavedQueryResult } from "@/lib/saved-query/download";
 import { TokenUsageBar, RequestUsageBar } from "@/components/agent/token-usage-bar";
 import { confirm } from "@/lib/confirm";
+import { notificationColor } from "@/lib/ui-colors";
 
 /** 非 null 且非数组的对象. 工具参数与回执的形状判定需要排除数组, 故不用 `lib/utils.ts::isRecord` (含数组). */
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -1096,7 +1097,10 @@ function Composer({
         onStop={() => {
           // 回合在服务端后台运行, 断开连接停不住它: 先让服务端终止, 再终止本地流.
           void cancelAguiTurn({ path: { session_id: sessionId } }).then(({ error }) => {
-            if (error) notifications.show({ color: "red", message: String(error) });
+            if (!error) return;
+            // (fork) 错误体是对象, String() 会显示成 [object Object].
+            const message = extractErrorMessage(error, t("common:toast.operationFailed"));
+            notifications.show({ color: notificationColor("error"), message });
           });
           runtime.thread.cancelRun();
         }}
@@ -1239,6 +1243,11 @@ function SessionsPanel({
   const renameSession = useMutation({
     ...updateAgentSessionMutation(),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: listAgentSessionsQueryKey() }),
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: notificationColor("error"),
+      }),
   });
 
   return (

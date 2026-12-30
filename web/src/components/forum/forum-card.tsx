@@ -65,7 +65,15 @@ export function ForumCard() {
     void queryClient.invalidateQueries({ queryKey: getForumLoginQueryKey() });
     void queryClient.invalidateQueries({ queryKey: listTasksQueryKey() });
   };
-  const cancel = useMutation({ ...cancelForumLoginMutation(), onSuccess: refresh });
+  const cancel = useMutation({
+    ...cancelForumLoginMutation(),
+    onSuccess: refresh,
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: notificationColor("error"),
+      }),
+  });
   const run = useMutation({
     ...runForumSearchMutation(),
     onSuccess: () => {
@@ -232,32 +240,32 @@ function LoginWindowNote({ window }: { window: LoginWindowResponse }) {
   switch (window.state) {
     case "running":
       return (
-        <Alert color="blue" variant="light">
+        <Alert color={toneColor("progress")} variant="light">
           {t("card.login.window.running")}
         </Alert>
       );
     case "succeeded":
       return (
-        <Alert color="teal" variant="light">
+        <Alert color={toneColor("success")} variant="light">
           {t("card.login.window.succeeded")}
         </Alert>
       );
     case "timeout":
       return (
-        <Alert color="yellow" variant="light">
+        <Alert color={toneColor("warning")} variant="light">
           {t("card.login.window.timeout")}
         </Alert>
       );
     case "cancelled":
       return (
-        <Alert color="gray" variant="light">
+        <Alert color={toneColor("neutral")} variant="light">
           {t("card.login.window.cancelled")}
         </Alert>
       );
     case "failed": {
       const reason = window.reason ?? "";
       return (
-        <Alert color="red" variant="light">
+        <Alert color={toneColor("danger")} variant="light">
           {t("card.login.window.failed", {
             reason: t(`card.login.reason.${reason}` as never, { defaultValue: reason }),
           })}

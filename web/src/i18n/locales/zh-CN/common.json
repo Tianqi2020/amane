@@ -245,7 +245,8 @@
     "tokenPlaceholder": "粘贴 Token",
     "serverSettings": "服务器设置",
     "invalidToken": "Token 无效, 请检查后重试",
-    "connectionFailed": "无法连接服务器, 请确认服务已启动"
+    "connectionFailed": "无法连接服务器, 请确认服务已启动",
+    "serverError": "服务器出错 ({{status}}), 请稍后再试"
   },
   "errorBoundary": {
     "crashed": "出错了",
@@ -394,6 +395,10 @@
     "backupDisk": {
       "title": "磁盘快满了",
       "body": "备份共 {{value}} 份 {{size}}, 占整个磁盘 {{percent}}%, 只剩 {{free}}. 暂不自动清理, 需要时请自己挪走旧备份. 备份在数据文件夹和它下面的 backups 子文件夹里."
+    },
+    "unknown": {
+      "title": "系统提示",
+      "body": "这条提示还没有说明 (代号 {{code}}), 详情见日志"
     }
   },
   "dictField": {

@@ -5,6 +5,7 @@ import { useLocation } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { SettingsLink } from "@/components/common/settings-link";
 import { featureOfPath, useHiddenFeatures } from "@/lib/feature-visibility";
+import { toneColor } from "@/lib/ui-colors";
 
 export function FeatureHiddenNotice() {
   const { t } = useTranslation("common");
@@ -13,7 +14,7 @@ export function FeatureHiddenNotice() {
   const feature = featureOfPath(pathname);
   if (feature == null || !hidden.has(feature)) return null;
   return (
-    <Alert color="gray" variant="light" icon={<IconEyeOff size={18} />} mb="md" data-feature-hidden>
+    <Alert color={toneColor("neutral")} variant="light" icon={<IconEyeOff size={18} />} mb="md" data-feature-hidden>
       <Group gap="xs" wrap="wrap">
         <Text size="sm">{t("featureHidden.notice")}</Text>
         <SettingsLink section="ui" variant="text" label={t("featureHidden.open")} />

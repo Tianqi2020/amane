@@ -13,6 +13,7 @@ import {
 } from "@/client/@tanstack/react-query.gen";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
+import { toneColor } from "@/lib/ui-colors";
 
 const RULES = ["calibrated", "same_as_other_site", "shared_url"] as const;
 
@@ -21,11 +22,11 @@ function useRevertToast() {
   const queryClient = useQueryClient();
   return {
     onSuccess: (message: string) => {
-      notifications.show({ message, color: "teal" });
+      notifications.show({ message, color: toneColor("success") });
       void queryClient.invalidateQueries();
     },
     onError: (error: unknown) =>
-      notifications.show({ message: extractErrorMessage(error, t("failed")), color: "red" }),
+      notifications.show({ message: extractErrorMessage(error, t("failed")), color: toneColor("danger") }),
   };
 }
 

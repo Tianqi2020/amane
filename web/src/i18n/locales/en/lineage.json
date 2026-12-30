@@ -312,5 +312,24 @@
     "allCertainties": "All certainties",
     "unexplainedOnly": "Unexplained only",
     "empty": "No cast list changes yet"
+  },
+  "durationRelation": {
+    "match": "match",
+    "near": "near",
+    "far": "far",
+    "none": "not comparable"
+  },
+  "issueKind": {
+    "barred_source": "value from a barred source",
+    "cast_bulk_unrecorded": "bulk cast change not recorded",
+    "cast_change_missing": "cast does not match change record",
+    "missing_snapshot": "snapshot missing",
+    "no_judgment": "no identity judgment",
+    "no_source_record": "no source record",
+    "recorded_but_empty": "recorded but empty",
+    "stale_pointer": "stale judgment pointer",
+    "unexplained": "unexplained change",
+    "unsourced": "no source found",
+    "value_mismatch": "value differs from source record"
   }
 }

@@ -256,7 +256,8 @@
     "tokenPlaceholder": "Paste token",
     "serverSettings": "Server settings",
     "invalidToken": "Invalid token. Please check and retry",
-    "connectionFailed": "Cannot reach the server. Make sure it is running"
+    "connectionFailed": "Cannot reach the server. Make sure it is running",
+    "serverError": "Server error ({{status}}), try again later"
   },
   "errorBoundary": {
     "crashed": "Something went wrong",
@@ -406,6 +407,10 @@
     "backupDisk": {
       "title": "The disk is almost full",
       "body": "{{value}} backups take {{size}} ({{percent}}% of the disk); {{free}} left. Automatic cleanup is paused, so move old backups away yourself when needed. Backups are in the data folder and its backups subfolder."
+    },
+    "unknown": {
+      "title": "System notice",
+      "body": "No description for this notice yet (code {{code}}); see the logs"
     }
   },
   "dictField": {

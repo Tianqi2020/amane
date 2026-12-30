@@ -196,6 +196,8 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
   if (alert.code === "cloud115_transfer_stopped") return t("systemAlerts.transferStopped.title");
   if (alert.code === "transcode_stopped") return t("systemAlerts.transcodeStopped.title"); // (fork)
   if (alert.code === "transcode_turn") return t("systemAlerts.transcodeTurn.title"); // (fork)
+  // (fork) 没登记的代号不能说成缺依赖.
+  if (alert.code !== "missing_dependency") return t("systemAlerts.unknown.title");
   return t("systemAlerts.missingDependency.title", {
     package: alert.params.package ?? "",
     fix: alert.params.fix ?? "",
@@ -296,6 +298,10 @@ function alertBody(t: CommonT, alert: SystemAlertResponse, language?: string): s
       count: Number(alert.params.count ?? 0),
       error: alert.params.error ?? "",
     });
+  }
+  // (fork)
+  if (alert.code !== "missing_dependency") {
+    return t("systemAlerts.unknown.body", { code: alert.code });
   }
   return t("systemAlerts.missingDependency.body", {
     package: alert.params.package ?? "",
