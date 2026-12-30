@@ -233,7 +233,12 @@ class _CloudDownload:
 
     async def _uncanceled(self, reason: str) -> None:
         """只记下: 告警由 ``drop_canceled`` 发, 换帖子和马上接着做的不算取消."""
-        await self._save(uncanceled=failures.reason_of(reason))
+        reason = failures.reason_of(reason)
+        # 换帖子会清掉记下的原因, 日志里要留一份
+        logger.warning(
+            "cloud115 task left uncanceled, may remain on 115", job=self._job_id, number=self._job.number, reason=reason
+        )
+        await self._save(uncanceled=reason)
 
     async def _earlier(self) -> set[str]:
         """这部片以前云下载时我们交过的任务."""

@@ -233,16 +233,18 @@ async def test_resuming_a_job_right_after_cancel_still_follows_every_link(
 async def test_stopping_during_a_submission_keeps_the_record(
     bench: JobBench, alerts: AlertBoard, monkeypatch: pytest.MonkeyPatch, how: str
 ) -> None:
-    """暂停或程序退出不是取消: 应答照样记下, 继续后不重交、不撤."""
-    link = magnet("stop")
+    """暂停或程序退出不是取消: 应答照样记下, 按旧记录算我们的不收窄, 继续后不重交、不撤."""
+    await _already_on_115(bench, _CD1, ours_before=True)
     held = Held(bench, monkeypatch)
-    await held.start((ForumSource.MAGNET, link))
+    await held.start((ForumSource.ED2K_115_VIDEO, _CD1), (ForumSource.ED2K_115_VIDEO, _CD2))
 
     stopping = bench.service.pause() if how == "pause" else bench.service.aclose()
     await held.reply_after(asyncio.create_task(stopping))
     row = await bench.repo.cloud115_job(held.job_id)
     assert row is not None
-    assert _progress(row).ours == _progress(row).hashes == [content_key(link)]
+    cloud = _progress(row)
+    assert sorted(cloud.ours) == sorted(cloud.hashes) == sorted([_K1, _K2])
+    assert cloud.uncanceled == ""
 
     if how == "pause":
         await bench.service.resume()
