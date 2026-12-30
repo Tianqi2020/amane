@@ -1280,6 +1280,8 @@ class PageClaim:
     name: str
     confirmed: bool
     """她对这一页有作品证据 (身份记录 ``evidence=confirmed``)."""
+    profile_match: bool = False
+    """(fork) 页面的完整生日 (及两边都有时的身高) 与她的资料一样."""
 
 
 CLAIM_HELD = "claim_held"
@@ -1351,10 +1353,13 @@ def _apply_page_claims(
                 detail[SHARED_PAGE] = True
             res.assessments[site] = dataclasses.replace(res.assessments[site], detail=detail)
             continue
-        strong = [o.name for o in others if o.confirmed or identity_key(o.name) == identity_key(meta.name or "")]
+        # (fork) 页面主名是通用名时, 名字相同不算证据
+        strong = [
+            o.name for o in others if o.confirmed or o.profile_match or (page_key and identity_key(o.name) == page_key)
+        ]
         res.status[site] = SiteStatus.HELD
         res.reasons[site] = (
-            f"同一外部页库里的 {names} 也采用着"
+            f"同一外部页库里的 {names} 名下也有这一页的快照"
             + (f" ({'、'.join(strong)} 有身份证据)" if strong else "")
             + (
                 f", 页面主名是 {'、'.join(owner)} 的展示名、不是本演员的 (作品表可能混了两个人): 不用"
@@ -1811,7 +1816,7 @@ def resolve_site_results(
             or "身高" in body_contradiction(site, meta, others, rules)
             # 只看生日不算反证: 差够年数、名字也不是她的才算
             or (_far_birth_year(site, meta, others, rules) and identity_key(meta.name or "") not in display_keys)
-            or _id_conflict(site, meta, anchored)
+            or (_id_conflict(site, meta, anchored) and not _id_gap_excused(site, meta, res, usable, anchored))
         )
 
     for site, meta in usable.items():
@@ -1884,21 +1889,6 @@ def resolve_site_results(
         removed_sites.add(site)
         if res.status[site] is SiteStatus.UNUSED and not disproved(site, meta):
             lacking.add(site)
-    # (fork) 链着同一个冲突编号的页同样处理 (没有作品证据的)
-    from .actor_dup import normalize_id
-
-    clashes = {
-        (key, normalize_id(key, usable[site].provider_ids.get(key)))
-        for site in removed_sites
-        if res.status[site] is SiteStatus.UNUSED and (key := _id_conflict(site, usable[site], anchored))
-    }
-    for site, meta in usable.items():
-        if site in removed_sites or site in adopted_sites or evidence[site] is Evidence.CONFIRMED:
-            continue
-        if hit := next((k for k, v in clashes if normalize_id(k, meta.provider_ids.get(k)) == v), None):
-            res.status[site] = SiteStatus.UNUSED
-            res.reasons[site] = f"页面链的 {hit} 编号与她采用的页不同 (链着同一编号的页已不用)"
-            removed_sites.add(site)
     res.unvouched_sites = frozenset(unvouched | claim_held | mixed_held | body_held)
     res.lacking_sites = frozenset(lacking)
     res.fill_only_sites = frozenset(fill_only)
@@ -2183,9 +2173,42 @@ def _far_birth_year(
     return "生日年份" in body_contradiction(site, meta, others, strict)
 
 
+def _id_gap_excused(
+    site: str,
+    meta: ActorMetadata,
+    res: Resolution,
+    present: Mapping[str, ActorMetadata],
+    anchored: Mapping[str, ActorMetadata],
+) -> bool:
+    """(fork, 用户 12-27: 编号不能是唯一标准) 页面只差一项外部编号时, 页面主名或别名出现在她有作品证据的页上, 或她名下另一页也链着
+    同一个编号: 这一项不算反证."""
+    from .actor_dup import normalize_id
+
+    differ = _differing_ids(site, meta, anchored)
+    if len(differ) != 1:
+        return False
+    key = differ[0]
+    value = normalize_id(key, meta.provider_ids.get(key))
+    if any(normalize_id(key, m.provider_ids.get(key)) == value for s, m in present.items() if s != site):
+        return True
+    mine = {identity_key(n) for n in (meta.name, *meta.aliases) if n and not is_generic_name(n)} - {""}
+    return any(
+        other != site
+        and other not in res.status
+        and res.assessments[other].evidence is Evidence.CONFIRMED
+        and mine & _identity_keys(page)
+        for other, page in present.items()
+    )
+
+
 def _id_conflict(site: str, meta: ActorMetadata, anchored: Mapping[str, ActorMetadata]) -> str:
-    """(fork) 页面的编号 (``CHECKED_ID_KEYS``) 与另一来源组的已采用页同一键全都不同: 返回该键, 没有返回空串.
-    minnano 或 wikidata 有一个对得上时, 单是 imdb 不同不算 (imdb 常有重复条目)."""
+    """(fork) 页面的编号 (``CHECKED_ID_KEYS``) 与另一来源组的已采用页同一键全都不同: 返回该键, 没有返回空串."""
+    differ = _differing_ids(site, meta, anchored)
+    return differ[0] if differ else ""
+
+
+def _differing_ids(site: str, meta: ActorMetadata, anchored: Mapping[str, ActorMetadata]) -> list[str]:
+    """(fork) 对不上的编号键. minnano 或 wikidata 有一个对得上时, 单是 imdb 不同不算 (imdb 常有重复条目)."""
     from .actor_dup import normalize_id  # (fork) 该模块反过来用本模块
 
     group = witness_group(site)
@@ -2204,8 +2227,8 @@ def _id_conflict(site: str, meta: ActorMetadata, anchored: Mapping[str, ActorMet
         elif theirs:
             differ.append(key)
     if differ == ["imdb"] and agreed & {"minnano", "wikidata"}:
-        return ""
-    return differ[0] if differ else ""
+        return []
+    return differ
 
 
 def _latin_page_backing(

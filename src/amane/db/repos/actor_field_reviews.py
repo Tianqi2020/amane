@@ -446,20 +446,25 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return any((urls or {}).get(site) == url for urls in (await session.exec(stmt)).all())
 
-    async def supersede_url_removals(self, actor_id: int, urls: Mapping[str, str]) -> None:
-        """(fork) 撤过的来源网址又写回来了: 把那条撤销记录标成已撤回 (``REWRITTEN_KEY``: 不当作用户还原过的值)."""
+    async def supersede_removals(self, actor_id: int, urls: Mapping[str, str], ids: Mapping[str, str]) -> None:
+        """(fork) 撤过的来源网址、外部编号又写回来了: 把那条撤销记录标成已撤回 (``REWRITTEN_KEY``: 不当作用户还原过的值)."""
+
+        def written(row: ActorCorrection) -> bool:
+            old = row.old_value.get("value") if isinstance(row.old_value, dict) else None
+            if old is None:
+                return False
+            if row.kind == "source_url":
+                return urls.get(row.target) == old
+            norm = normalize_id(row.target, old)
+            return norm is not None and normalize_id(row.target, ids.get(row.target)) == norm
+
         stmt = select(ActorCorrection).where(
             col(ActorCorrection.actor_id) == actor_id,
-            col(ActorCorrection.kind) == "source_url",
+            col(ActorCorrection.kind).in_(("source_url", "provider_id")),
             col(ActorCorrection.reverted_at).is_(None),
         )
         async with self._session() as session:
-            rows = (await session.exec(stmt)).all()
-        stale = [
-            row.id
-            for row in rows
-            if isinstance(row.old_value, dict) and urls.get(row.target) == row.old_value.get("value")
-        ]
+            stale = [row.id for row in (await session.exec(stmt)).all() if written(row)]
         if not stale:
             return
         async with self._write_session() as session:

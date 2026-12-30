@@ -234,6 +234,18 @@ def _not_configured(crawler: object | None) -> str | None:
     return reason if isinstance(reason, str) else None
 
 
+def _same_profile(page: ActorMetadata, actor: Actor | None, aliases: Sequence[str]) -> bool:
+    """(fork) 页面资料和她逐项吻合: 身高不冲突, 且完整生日一样, 或页面列着她的另一个名字 (主名与通用名不算)."""
+    if actor is None or (page.height and actor.height and page.height != actor.height):
+        return False
+    day = str(page.birthday or "")
+    if len(day) == 10 and "-00" not in day and str(actor.birthday or "") == day:
+        return True
+    main = identity_key(page.name or "")
+    listed = {identity_key(n) for n in page.aliases if n and not is_generic_name(n)} - {"", main}
+    return bool(listed & {identity_key(n) for n in aliases})
+
+
 class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
     """按 Actor 查找名顺序访问资料来源 / 头像来源, 以本次结果写回.
 
@@ -1616,7 +1628,10 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             return claim
         other_refs = await self._repo.get_actor_film_refs(claim.actor_id)
         evidence = assess_film_overlap(meta, other_refs).evidence
-        return None if evidence is Evidence.FOREIGN else replace(claim, confirmed=evidence is Evidence.CONFIRMED)
+        if evidence is Evidence.FOREIGN:
+            return None
+        aliases = await self._repo.get_actor_aliases(claim.actor_id)
+        return replace(claim, confirmed=evidence is Evidence.CONFIRMED, profile_match=_same_profile(meta, other, aliases))
 
     async def _resolve_identity(
         self,

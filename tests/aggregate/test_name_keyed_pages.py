@@ -176,9 +176,10 @@ def test_held_page_with_a_far_birthday_and_another_name_is_disproved(birthday: s
     assert ("wikipedia" in resolution.disproved_held) is disproved
 
 
-@pytest.mark.parametrize(("page_id", "used"), [("2", False), ("1", True)])
-def test_pages_linking_the_same_conflicting_id_are_treated_alike(page_id: str, used: bool) -> None:
-    link = f"https://www.minnano-av.com/actress{page_id}.html"
+@pytest.mark.parametrize("twin", [True, False])
+def test_a_lone_id_gap_is_not_counter_evidence(twin: bool) -> None:
+    """只差一个编号, 名字在她有作品证据的页上 (或另一页链着同一编号): 不算反证, 同编号的页照用."""
+    link = "https://www.minnano-av.com/actress2.html"
     hers = ActorMetadata(
         name="花野みく",
         aliases=["華野美久"],
@@ -187,8 +188,11 @@ def test_pages_linking_the_same_conflicting_id_are_treated_alike(page_id: str, u
     )
     pages = {
         "minnano": hers,
-        "stashdb": ActorMetadata(name="Mao Asaki", aliases=["花野みく"], provider_ids={"minnano": link}),
-        "javstash": ActorMetadata(name="華野美久", provider_ids={"minnano": link}),
+        "stashdb": ActorMetadata(name="Mao Asaki", aliases=["花野みく", "華野美久"], provider_ids={"minnano": link}),
     }
+    if twin:
+        pages["javstash"] = ActorMetadata(name="華野美久", provider_ids={"minnano": link})
     resolution = resolve_site_results(pages, LIBRARY, display_name="花野みく", order=list(pages))
-    assert (resolution.status["javstash"] is SiteStatus.ACCEPTED) is used
+    assert resolution.status["stashdb"] is not SiteStatus.UNUSED or "stashdb" in resolution.lacking_sites
+    if twin:
+        assert resolution.status["javstash"] is SiteStatus.ACCEPTED

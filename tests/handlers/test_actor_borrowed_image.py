@@ -11,6 +11,7 @@ from amane.aggregate.actor_avatar import gfriends_file_name
 from amane.config import ActorScrapingConfig, HotSettings
 from amane.crawlers.actor import ActorMetadata
 from amane.enums import SiteName
+from amane.handlers.actor_avatar import borrowed_image_owner
 from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.handlers.models import ActorScrapePayload
 from amane.handlers.rule_targets import ACTOR_TARGETS
@@ -84,3 +85,22 @@ async def test_borrowed_gfriends_image(repo: Repository, file_name: str, other_e
     assert ("gfriends" in saved.source_urls) is used
     records = {r.site: r.status for r in await repo.list_actor_identity_records(actor_id)}
     assert records["gfriends"] == ("accepted" if used else "foreign")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(("adopts", "borrowed"), [(True, True), (False, False)])
+async def test_gfriends_file_named_by_an_alias_of_another_actor(repo: Repository, adopts: bool, borrowed: bool) -> None:
+    """文件名是另一位的别名、那位采用着同一张图: 是那一位的."""
+    other = await _actor_id(repo, "架空里穂")
+    mine = await _actor_id(repo, "架空あかり")
+    await repo.add_actor_alias_row(other, "はるかみらい")
+    url = "https://example.test/blob/x.jpg"
+    if adopts:
+        actor = await repo.get_actor(other)
+        assert actor is not None
+        actor.source_urls = {"gfriends": url}
+        await repo.save_actor(actor)
+    me = await repo.get_actor(mine)
+    assert me is not None
+    page = ActorMetadata(name="架空あかり", source_url=url, content_path="Content/x/はるかみらい.jpg")
+    assert (await borrowed_image_owner(repo, me, page, aliases=[]) is not None) is borrowed

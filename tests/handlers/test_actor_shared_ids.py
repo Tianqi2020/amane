@@ -306,7 +306,7 @@ async def test_held_page_is_withdrawn_only_with_counter_evidence(
     assert ("avbase" in fixed.source_urls) is not disproved
     if disproved:  # 之后又写回: 撤销记录作废, 不当成用户还原
         assert mine.id is not None
-        await repo.supersede_url_removals(mine.id, {"avbase": "https://a.example/p/1"})
+        await repo.supersede_removals(mine.id, {"avbase": "https://a.example/p/1"}, {})
         async with repo._session() as session:
             [row] = (await session.exec(select(ActorCorrection))).all()
         assert row.reverted_at is not None
@@ -326,3 +326,21 @@ async def test_held_page_another_actor_proved_is_withdrawn(repo: Repository) -> 
     resolution = Resolution(status={"sougouwiki": SiteStatus.HELD})
     fixed = await fix_profile(repo, mine, AggregatedActor(), resolution, {}, RestoredValues())
     assert "sougouwiki" not in fixed.source_urls
+
+
+@pytest.mark.parametrize(("qid", "kept"), [("Q1", False), ("Q2", True)])
+async def test_pages_of_the_same_entry_share_the_verdict(repo: Repository, qid: str, kept: bool) -> None:
+    async with repo._write_session() as session:
+        mine = Actor(name="架空子子", source_urls={"wikidata": "https://d.example/Q"})
+        session.add(mine)
+        await session.commit()
+    pages = {
+        "wikipedia": ActorMetadata(name="別名", provider_ids={"wikidata": "Q1"}),
+        "wikidata": ActorMetadata(name="別名", source_url="https://d.example/Q", provider_ids={"wikidata": qid}),
+    }
+    resolution = Resolution(
+        status={"wikipedia": SiteStatus.FOREIGN, "wikidata": SiteStatus.UNUSED},
+        lacking_sites=frozenset({"wikidata"}),
+    )
+    fixed = await fix_profile(repo, mine, AggregatedActor(), resolution, pages, RestoredValues())
+    assert ("wikidata" in fixed.source_urls) is kept

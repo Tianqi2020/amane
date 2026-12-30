@@ -45,6 +45,19 @@ def _same_page(url: str, meta: ActorMetadata | None) -> bool:
     return meta is None or not meta.source_url or _url_path(url) == _url_path(meta.source_url)
 
 
+def _entry_twins(results: Mapping[str, ActorMetadata | None], others: set[str]) -> set[str]:
+    """(fork) wikipedia 页和 wikidata 页指向同一个条目时 (wikidata / fanza / tmdb 编号相同), 一页判为别人的另一页也是."""
+    pair = ("wikipedia", "wikidata")
+    first, second = (results.get(site) for site in pair)
+    if first is None or second is None or not others.intersection(pair):
+        return set()
+    same = any(
+        _page_id(first, key) is not None and _page_id(first, key) == _page_id(second, key)
+        for key in ("wikidata", "fanza", "tmdb")
+    )
+    return set(pair) if same else set()
+
+
 def _snapshot(page: object) -> ActorMetadata | None:
     if isinstance(page, ActorMetadata):
         return page
@@ -123,6 +136,7 @@ async def fix_profile(
         held = resolution.status[site] is SiteStatus.HELD
         if held and old and actor.id is not None and await repo.confirmed_page_owner(actor.id, site, old):
             others.add(site)
+    others |= _entry_twins(results, others) & unadopted
     urls = dict(merged.source_urls)
     for site in sorted(unadopted):
         new, old = urls.get(site), (actor.source_urls or {}).get(site)
@@ -154,8 +168,8 @@ async def fix_profile(
                 removed("provider_id", key, value, "编号来自判为别人的页面")
     for key in await _one_owner(repo, actor, ids, resolution, results, restored):
         removed("provider_id", key, (actor.provider_ids or {}).get(key), "同一个外部编号只能属于一位")
-    if actor.id is not None:  # 以前撤过、这次又写回的网址: 那条撤销记录作废
-        await repo.supersede_url_removals(actor.id, urls)
+    if actor.id is not None:  # 以前撤过、这次又写回的网址与编号: 那条撤销记录作废
+        await repo.supersede_removals(actor.id, urls, ids)
     if drafts:
         await repo.apply_actor_corrections(
             f"profile-fix-{actor.id}-{uuid.uuid4().hex[:8]}", drafts, applied_by="actor_scrape.profile_fix"
