@@ -844,7 +844,7 @@ async def test_trash_clear_list_timeout_setting(
     app.state.runtime.config.update({"trash": {"clear_list_timeout_seconds": seconds}})
 
     def slow(directory: Path) -> list[Path]:
-        time.sleep(2)
+        time.sleep(5)  # 远超时限: 事件循环一时被占住也分得出
         return list(directory.iterdir())
 
     monkeypatch.setattr("amane.app.data_usage.clear._list_children", slow)
@@ -867,7 +867,7 @@ async def test_trash_clear_entry_timeout_setting(
     app.state.runtime.config.update({"trash": {"clear_entry_timeout_seconds": seconds}})
 
     def slow(_path: Path, **_kwargs: object) -> DeleteOutcome:
-        time.sleep(2.5)
+        time.sleep(8)  # 没进展按检查次数累计, 事件循环被占住时比看钟慢, 留足余量
         return DeleteOutcome(status="deleted")
 
     monkeypatch.setattr("amane.app.data_usage.clear.delete_target", write_in_thread(slow))
@@ -1242,7 +1242,7 @@ async def test_log_retention_forgets_removed_and_half_removed_task_logs(
     config = SimpleNamespace(cold=SimpleNamespace(log_dir=tmp_path), hot=SimpleNamespace(logging=limits))
     forgotten: list[int] = []
     janitor = TrashJanitor(
-        cast("Any", SimpleNamespace(list_tasks=AsyncMock(return_value=[]))),
+        cast("Any", SimpleNamespace(list_task_ids=AsyncMock(return_value=set()))),
         cast("Any", config),
         cast("Any", None),
         forget_task_logs=forgotten.extend,
