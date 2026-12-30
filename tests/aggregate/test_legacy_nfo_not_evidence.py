@@ -151,3 +151,5 @@ def test_old_nfo_runtime_does_not_decide_the_edition() -> None:
 def test_file_that_matches_no_web_runtime(seconds: int, gap: int | None) -> None:
     snaps = {"dmm": _snap(runtime=135), "local_nfo": _snap(runtime=seconds)}
     assert conflicting_minutes(snaps, EditionFacts(seconds=seconds * 60)) == gap
+    # 引擎传进来的 ``state.usable`` 里没取到的站是 None
+    assert conflicting_minutes({**snaps, "javbus": None}, EditionFacts(seconds=seconds * 60)) == gap  # type: ignore[dict-item]
