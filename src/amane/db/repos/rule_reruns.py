@@ -201,6 +201,26 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                 if metadata_id is not None and raw:
                     yield metadata_id, tags or [], raw
 
+    async def iter_live_texts(self) -> AsyncIterator[tuple[int, str, str, dict]]:
+        """(fork) 没弃置的影片 (id, 标题, 简介, raw), 按 id 分批读."""
+        last = 0
+        while True:
+            async with self._session() as session:
+                rows = (
+                    await session.exec(
+                        select(col(Metadata.id), col(Metadata.title), col(Metadata.plot), col(Metadata.raw))
+                        .where(col(Metadata.id) > last, col(Metadata.discarded_at).is_(None))
+                        .order_by(col(Metadata.id))
+                        .limit(500)
+                    )
+                ).all()
+            if not rows:
+                return
+            last = rows[-1][0] or last
+            for metadata_id, title, plot, raw in rows:
+                if metadata_id is not None:
+                    yield metadata_id, title or "", plot or "", raw or {}
+
     async def coverless_raws(self) -> list[tuple[int, dict]]:
         """(fork) 封套与海报都空、没弃置的影片 (id, raw)."""
         async with self._session() as session:

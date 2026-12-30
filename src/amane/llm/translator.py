@@ -238,6 +238,11 @@ def _squash(text: str) -> str:
     return _NORMALIZE.sub("", text)
 
 
+def echoes_source(result: str, source: str) -> bool:
+    """(fork, Q480) 去掉空白与标点后和原文一样、且原文含假名: 模型把日文原样吐回. 多短都算."""
+    return KANA.search(source) is not None and _squash(result) == _squash(source)
+
+
 def invalid_translation_reason(
     result: str, source: str, system_prompt: str, target: Language | None = None
 ) -> str | None:
@@ -277,8 +282,17 @@ def _kana_kept(result: str, source: str) -> bool:
 def rejection_reason(
     result: str, source: str, system_prompt: str, target: Language | None, field: MetadataField
 ) -> str | None:
-    """(fork) 这份译文不能采用的原因: ``invalid_translation_reason``, 简介 (影片、演员) 另过译后检查里「必须重译」的那一档."""
+    """(fork) 这份译文不能采用的原因: ``invalid_translation_reason``, 简介 (影片、演员) 另过译后检查里「必须重译」的那一档.
+
+    标题与简介原样吐回带假名的原文也算没译 (``echoes_source``); 名字与标签允许保持原写法, 不按这条判."""
     reason = invalid_translation_reason(result, source, system_prompt, target)
+    if (
+        reason is None
+        and field in (MetadataField.TITLE, MetadataField.PLOT)
+        and target not in (None, Language.JP)
+        and echoes_source(result, source)
+    ):
+        reason = "untranslated"
     if reason is None and field is MetadataField.PLOT and target is not None:
         reason = blocking_reason(check_translation(result, source, target))
     return reason

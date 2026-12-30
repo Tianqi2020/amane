@@ -209,3 +209,28 @@ def test_build_translator_picks_the_backup(model: str, fallback: str, expected: 
     )
     assert translator is not None
     assert translator.has_backup(TEXT) is expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["義母さん", "あなたの", "隣に住む人妻の甘い罠"])
+async def test_short_japanese_echo_is_not_a_translation(tmp_path: Path, source: str) -> None:
+    """Q480: 带假名的短原文原样吐回 (只改标点空白也算): 换问法与备用, 都不行记失败, 不写缓存."""
+    cache = TranslationCache(tmp_path / "t.db")
+    translator, calls = _translator(f"{source}。", f"{source} ", cache=cache)
+    with collect_failures() as failures, translation_log() as log:
+        assert await translator.translate(source, T, F) is None
+    assert set(_asked(calls)) == {"main", "spare"}
+    assert [f.kind for f in failures.failures] == [K.INVALID_OUTPUT]
+    assert log == []
+    asked = len(calls)
+    assert await translator.translate(source, T, F) is None  # 没进缓存: 照样再问
+    assert len(calls) > asked
+    await cache.close()
+
+
+@pytest.mark.asyncio
+async def test_echo_without_kana_and_names_that_keep_kana_are_accepted() -> None:
+    translator, _ = _translator("完全版")
+    assert await translator.translate("完全版", T, F) == "完全版"
+    translator, _ = _translator("さくら")
+    assert await translator.translate("さくら", T, MetadataField.SERIES) == "さくら"

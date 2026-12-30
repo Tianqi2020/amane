@@ -102,6 +102,7 @@ from ..lineage.first_layer import held_in_current
 from ..lineage.recompute import RESULTS, differs_movie_ids
 from ..lineage.store import TRANSLATIONS, VALUES
 from ..lineage.translation_link import made_from_voided_text
+from ..llm.translator import echoes_source
 from ..media.cover_orient import digital_over_dvd_possible, is_dmm_dvd, is_dmm_normal, is_hd_host
 from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
 from ..parsing.bio_template import figures_only  # (fork)
@@ -110,7 +111,7 @@ from ..parsing.duration import MGS_RUNTIME_SITES
 from ..sources.reparse_actor import OLD_FILM_LIST_CAP
 from ..utils.dates import date_precision
 from ..utils.name_key import has_han_or_kana, match_key
-from ..utils.text import normalize_long_text
+from ..utils.text import normalize_long_text, strip_promo_boilerplate
 from . import actor_work_index
 from .actor_alias_clean import stored_minnano_page
 from .actor_avatar import borrowed_image_owner
@@ -739,6 +740,37 @@ async def _voided_plot_films(repo: Repository, lineage: LineageStore, sources: S
         if made_from_voided_text(meta.plot, text, olds, outputs, required, optional):
             found.add(metadata_id)
     return found
+
+
+async def _echoed_translation_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q480) 标题或简介是模型原样吐回的带假名原文的片.
+
+    两种依据: 现行译文记录的译文与送去的原文一字不差; 库里的简介 (标题只看有过标题译文记录的片, 不译标题的库里标题本来就是原文)
+    去掉空白与标点后与某站快照的原文一样."""
+    echoed: set[int] = set()
+    titled: set[int] = set()
+    for row in await lineage.rows(TRANSLATIONS):
+        field, metadata_id = str(row["field"]), row["metadata_id"]
+        if metadata_id is None or field not in (str(MetadataField.TITLE), str(MetadataField.PLOT)):
+            continue
+        if field == str(MetadataField.TITLE):
+            titled.add(int(metadata_id))
+        output = str(row["output"] or "")
+        if row["input_sha256"] == row["output_sha256"] and echoes_source(output, output):
+            echoed.add(int(metadata_id))
+    live: set[int] = set()
+    async for metadata_id, title, plot, raw in repo.iter_live_texts():
+        live.add(metadata_id)
+        values = [("plot", plot)] + ([("title", title)] if metadata_id in titled else [])
+        for key, value in values:
+            texts = (snap.get(key) for snap in raw.values() if isinstance(snap, Mapping))
+            if value and any(
+                echoes_source(value, text) or echoes_source(value, strip_promo_boilerplate(text) or "")
+                for text in texts
+                if isinstance(text, str)
+            ):
+                echoed.add(metadata_id)
+    return echoed & live
 
 
 _SPLIT_SLACK = 10
@@ -1761,6 +1793,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "cast-same-seat": _two_group_single_films,
     "cast-romaji-credit": _romaji_credit_films,
     "rescue-reissue-page": _rescue_reissue_films,
+    "translate-echo": _echoed_translation_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,
