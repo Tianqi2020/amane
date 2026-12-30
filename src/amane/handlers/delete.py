@@ -45,7 +45,7 @@ from .models import DeletePayload, DeleteResult
 from .protocol import TaskHandler, TaskResult
 
 if TYPE_CHECKING:
-    from ..config import HotSettings
+    from ..config import HotSettings, VideoInfoConfig
     from ..db.models import Library
     from ..db.repository import Repository
 
@@ -83,6 +83,9 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
         self._inventory_store = inventory_store
         self._config = config
         self._library_locks = library_locks if library_locks is not None else LibraryTaskLocks()
+
+    def _video_info(self) -> VideoInfoConfig | None:
+        return self._config.video_info if self._config is not None else None
 
     async def handle(self, payload: DeletePayload) -> TaskResult[DeleteResult]:
         inventory = self._inventory_store.get(payload.inventory_id)
@@ -194,7 +197,7 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
                 logger.warning("delete item failed", path=str(entry.path), error=outcome.error)
             await self.report_progress(i, total, entry.path.name)
 
-        indexed = await self._delete_index_rows(inventory.library_id, removed_paths, moved)
+        indexed = await delete_index_rows(self._repo, self._video_info(), inventory.library_id, removed_paths, moved)
         op_intents.done(token)
         pruned = 0
         if payload.prune_empty_dirs and removed_paths:
@@ -275,27 +278,32 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
         moved: Sequence[tuple[Path, Path]] = (),
     ) -> None:
         found = await confirm_missing({path: str(path) for path in paths}, str(library_root))
-        await self._delete_index_rows(library_id, found.absent, moved)
+        await delete_index_rows(self._repo, self._video_info(), library_id, found.absent, moved)
         if not found.unknown:
             op_intents.done(token)
 
-    async def _delete_index_rows(
-        self, library_id: int, targets: Sequence[Path], moved: Sequence[tuple[Path, Path]] = ()
-    ) -> int:
-        """按路径删除已删目标的索引行; 目录目标按前缀. 不触碰 Metadata."""
-        if not targets:
-            return 0
-        keys = _path_keys(targets, root=None)
-        removed: list[RemovedMediaFiles] = []
-        index = _MovedIndex(moved)  # (fork) 一次建好, 不让每个文件都从头扫一遍挪动清单
-        for media in await self._repo.list_media_files(library_id=library_id, limit=None):
-            if media.id is None:
-                continue
-            if _matches(media.path, exact=keys, subtrees=keys):
-                removed.append(await self._repo.delete_media_file(media.id, moved=index.of(media.path)))
-        # 删掉的行连带删了挂在上面的片长审核: 同一份副本剩下的分段 (没被删的) 重判, 否则门卡会放行.
-        await recheck_after_removal(self._repo, self._config.video_info if self._config is not None else None, removed)
-        return sum(gone.count for gone in removed)
+
+async def delete_index_rows(
+    repo: Repository,
+    video_info: VideoInfoConfig | None,
+    library_id: int,
+    targets: Sequence[Path],
+    moved: Sequence[tuple[Path, Path]] = (),
+) -> int:
+    """按路径删除已删目标的索引行; 目录目标按前缀. 不触碰 Metadata."""
+    if not targets:
+        return 0
+    keys = _path_keys(targets, root=None)
+    removed: list[RemovedMediaFiles] = []
+    index = _MovedIndex(moved)  # (fork) 一次建好, 不让每个文件都从头扫一遍挪动清单
+    for media in await repo.list_media_files(library_id=library_id, limit=None):
+        if media.id is None:
+            continue
+        if _matches(media.path, exact=keys, subtrees=keys):
+            removed.append(await repo.delete_media_file(media.id, moved=index.of(media.path)))
+    # 删掉的行连带删了挂在上面的片长审核: 同一份副本剩下的分段 (没被删的) 重判, 否则门卡会放行.
+    await recheck_after_removal(repo, video_info, removed)
+    return sum(gone.count for gone in removed)
 
 
 async def _delete_noting(

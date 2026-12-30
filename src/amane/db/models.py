@@ -508,6 +508,13 @@ class Task(SQLModel, table=True):
         Index("ix_tasks_group_status_finished", "group_id", "status", "finished_at"),
         # (fork) 任务列表默认按它倒序取一页; 没有它时每次把整张表连同结果列读一遍再排序
         Index("ix_tasks_created_at", text("created_at DESC")),
+        # (fork) 按番号查「已成功刮过的任务」(``list_site_ok_numbers``); 查询里的表达式与条件须与这里一致
+        Index(
+            "ix_tasks_scrape_done_number",
+            text("upper(json_extract(payload, '$.number'))"),
+            "finished_at",
+            sqlite_where=text("type = 'SCRAPE' AND status = 'DONE'"),
+        ),
     )
 
     id: int | None = Field(default=None, primary_key=True)

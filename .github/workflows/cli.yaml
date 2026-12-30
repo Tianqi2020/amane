@@ -25,6 +25,8 @@ concurrency:
 jobs:
   cli:
     name: Go check
+    # (fork) 实际不到 1 分钟.
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

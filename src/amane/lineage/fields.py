@@ -52,4 +52,8 @@ EXEMPT: dict[str, str] = {
     "updated_at": "时间戳",
 }
 
+ACCESS_SKIP_BASES = ("circuit_open", "account_suspended", "budget_exhausted")
+"""没发请求是因为站点访问被拦下的几种依据 (登录失效熔断 / 账号被停用 / 请求预算用完): 补抓清单把它们列为 ``circuit_skipped``.
+按需站没触发 (``on_demand_not_triggered``) 也记 ``skipped`` 但不是问题, 不在其内."""
+
 COVERAGE: dict[str, str] = {**dict.fromkeys(RECORDED, "recorded"), **{k: f"exempt: {v}" for k, v in EXEMPT.items()}}

@@ -270,7 +270,9 @@ def _real_rar() -> str | None:
     return None
 
 
-@pytest.mark.skipif(_real_rar() is None, reason="本机没有 rar 命令行程序")
+@pytest.mark.skipif(
+    _real_rar() is None, reason="没有 rar 命令行程序: CI 不装 rar (收费软件); 在装了 WinRAR 7.12+ 的本机跑"
+)
 @pytest.mark.parametrize("password", ["", "p w&1%"])
 def test_real_rar_round_trip(tmp_path: Path, password: str) -> None:
     exe = _real_rar()

@@ -20,42 +20,45 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger()
 
-_CACHE: dict[Path, tuple[tuple[int, int], frozenset[str]]] = {}
-"""归档文件 -> ((修改时间 ns, 大小), 里面删过的番号). 归档只追加, 没变就不重读."""
 
+class DeletedArchive:
+    """读删除归档, 记住每个文件上次读到的结果 (归档只追加, 没变就不重读). 运行时持有一个 (``AppRuntime.deleted_archive``)."""
 
-def deleted_numbers(archive_dir: Path | None = None) -> set[str]:
-    """归档里记过「删除影片」的规范化番号 (``number_key``). 同步读文件, 调用方放进线程里跑."""
-    directory = archive_dir if archive_dir is not None else get_archive_dir()
-    if directory is None or not directory.is_dir():
-        return set()
-    found: set[str] = set()
-    for path in sorted(directory.glob("raw-snapshots-*.jsonl")):
-        try:
-            found |= _numbers_in(path)
-        except OSError as exc:
-            task_issues.warn("读删除归档 (按没删过处理, 不撤账号标记)", path.name, exc)  # (fork)
-            logger.warning("javlibrary sync: archive unreadable", file=path.name, exc_info=True)
-    return found
+    def __init__(self) -> None:
+        self._cache: dict[Path, tuple[tuple[int, int], frozenset[str]]] = {}
+        """归档文件 -> ((修改时间 ns, 大小), 里面删过的番号)."""
 
-
-def _numbers_in(path: Path) -> frozenset[str]:
-    stat = path.stat()
-    stamp = (stat.st_mtime_ns, stat.st_size)
-    if (cached := _CACHE.get(path)) is not None and cached[0] == stamp:
-        return cached[1]
-    found: set[str] = set()
-    with path.open(encoding="utf-8", errors="replace") as handle:
-        for line in handle:
-            if REASON_FILM_DELETED not in line:
-                continue
+    def numbers(self, archive_dir: Path | None = None) -> set[str]:
+        """归档里记过「删除影片」的规范化番号 (``number_key``). 同步读文件, 调用方放进线程里跑."""
+        directory = archive_dir if archive_dir is not None else get_archive_dir()
+        if directory is None or not directory.is_dir():
+            return set()
+        found: set[str] = set()
+        for path in sorted(directory.glob("raw-snapshots-*.jsonl")):
             try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            subject = row.get("subject") if isinstance(row, dict) else None
-            if isinstance(row, dict) and row.get("reason") == REASON_FILM_DELETED and isinstance(subject, str):
-                found.add(number_key(subject))
-    result = frozenset(found)
-    _CACHE[path] = (stamp, result)
-    return result
+                found |= self._numbers_in(path)
+            except OSError as exc:
+                task_issues.warn("读删除归档 (按没删过处理, 不撤账号标记)", path.name, exc)  # (fork)
+                logger.warning("javlibrary sync: archive unreadable", file=path.name, exc_info=True)
+        return found
+
+    def _numbers_in(self, path: Path) -> frozenset[str]:
+        stat = path.stat()
+        stamp = (stat.st_mtime_ns, stat.st_size)
+        if (cached := self._cache.get(path)) is not None and cached[0] == stamp:
+            return cached[1]
+        found: set[str] = set()
+        with path.open(encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                if REASON_FILM_DELETED not in line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                subject = row.get("subject") if isinstance(row, dict) else None
+                if isinstance(row, dict) and row.get("reason") == REASON_FILM_DELETED and isinstance(subject, str):
+                    found.add(number_key(subject))
+        result = frozenset(found)
+        self._cache[path] = (stamp, result)
+        return result

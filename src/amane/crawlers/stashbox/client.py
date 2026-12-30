@@ -8,7 +8,7 @@ import structlog
 from pydantic import ValidationError
 
 from ...connections.log import KEY_OK, TRIGGER_REQUEST, connection_log, note_key_failure
-from ...net.errors import SourceError, parse_detail
+from ...net.errors import FailureReason, SourceError, parse_detail
 from ...version import get_version
 from ..http import HttpClient
 from .guard import validate_query
@@ -80,34 +80,30 @@ class StashBoxClient:
         connection_log().observe(self._site, TRIGGER_REQUEST, KEY_OK)  # 状态页: 密钥被接受
         return payload
 
-    async def query_scenes(self, scene_input: dict[str, object]) -> ScenesPage | None:
-        """应答含 GraphQL errors 或结构不符时记 warning 并返回 None (按未命中处理)."""
+    async def query_scenes(self, scene_input: dict[str, object]) -> ScenesPage:
+        """(fork, Q374) 应答含 GraphQL errors 或结构不符时记 warning 并抛 ``SourceError``: 接口出错不是「站内没有」."""
         payload = await self.execute(SCENES_QUERY, {"input": scene_input})
         try:
             envelope = ScenesEnvelope.model_validate(payload)
         except ValidationError as exc:
             self._logger.warning("scenes response unreadable", detail=parse_detail(exc))
-            return None
+            raise SourceError(FailureReason.PARSE_ERROR, detail="scenes response unreadable") from None
         if envelope.errors or envelope.data is None:
-            self._log_errors("queryScenes", envelope.errors)
-            return None
+            raise self._graphql_failure("queryScenes", envelope.errors)
         return envelope.data.queryScenes
 
-    async def query_performers(self, performer_input: dict[str, object]) -> PerformersPage | None:
+    async def query_performers(self, performer_input: dict[str, object]) -> PerformersPage:
         payload = await self.execute(PERFORMERS_QUERY, {"input": performer_input})
         try:
             envelope = PerformersEnvelope.model_validate(payload)
         except ValidationError as exc:
             self._logger.warning("performers response unreadable", detail=parse_detail(exc))
-            return None
+            raise SourceError(FailureReason.PARSE_ERROR, detail="performers response unreadable") from None
         if envelope.errors or envelope.data is None:
-            self._log_errors("queryPerformers", envelope.errors)
-            return None
+            raise self._graphql_failure("queryPerformers", envelope.errors)
         return envelope.data.queryPerformers
 
-    def _log_errors(self, root: str, errors: list[GraphQLError]) -> None:
-        self._logger.warning(
-            "graphql errors treated as miss",
-            root=root,
-            messages="; ".join(error.message for error in errors) or "no data",
-        )
+    def _graphql_failure(self, root: str, errors: list[GraphQLError]) -> SourceError:
+        messages = "; ".join(error.message for error in errors) or "no data"
+        self._logger.warning("graphql errors", root=root, messages=messages)
+        return SourceError(FailureReason.API_ERROR, detail=f"{root}: graphql errors")

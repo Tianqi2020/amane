@@ -3,7 +3,7 @@
 import asyncio
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -21,7 +21,7 @@ from ...db.models import (
     Metadata,
     Task,
 )
-from ...db.repos import DuplicateReviewRow
+from ...db.repos import DuplicateAlreadyResolved, DuplicateReviewRow
 from ...db.siblings import match_sibling, new_variant_label
 from ...handlers.duplicates import find_duplicates, finish_trash, trash_media_file
 from ...handlers.duration_review import recheck_after_removal
@@ -380,6 +380,7 @@ async def _resolve_locked(
     metadata = await repo.get_metadata(media.metadata_id) if media is not None and media.metadata_id else None
     if media is None or media.id is None or metadata is None or metadata.id is None:
         return await _source_changed("文件已不在库中", repo, review, media, other)
+    since = datetime.now(UTC)  # (fork)
     duplicates = await find_duplicates(repo, media, metadata)
     if not duplicates:
         return await _source_changed("已无重复", repo, review, media, other)
@@ -391,7 +392,11 @@ async def _resolve_locked(
         or metadata.id != review.metadata_id
         or review.media_file_id != media.id
     ):
-        refreshed = await repo.hold_duplicate(media.id, first.id, metadata.id, media.path, first.path)
+        try:
+            refreshed = await repo.hold_duplicate(media.id, first.id, metadata.id, media.path, first.path, since=since)
+        except DuplicateAlreadyResolved:  # (fork)
+            current = await repo.get_duplicate_review(review.id)
+            return await _conflict("该项已处理", repo, current or review, media, first)
         return await _conflict("情况已变化, 请重新确认", repo, refreshed, media, first)
     assert other.id is not None
     # 动手前核对留下的那一份还在磁盘上: 数据库里有行不等于文件还在 (被外部删除 / 挪走 / 盘离线),

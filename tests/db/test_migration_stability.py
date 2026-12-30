@@ -15,9 +15,9 @@ from tests.helpers import alembic_config
 
 _VERSIONS = Path(amane.db.migrations.__path__[0]) / "versions"
 
-#: 上游旧迁移已经引用应用代码 (改它们会和上游冲突), 不再增加; 两条比对键迁移只用 zhconv 的词表.
-_APP_IMPORTS = {
-    "05ee7dd4c06d": {"amane.db.models", "amane.enums", "amane.parsing"},
+#: 已知依赖现行代码的迁移 (清单与差别见 docs/dev/database.md), 名单不再增加. 上游文件不改, 改了同步时冲突.
+#: 上游, 依赖的函数 fork 改过: 旧库升级结果可能与上游不同.
+_UPSTREAM_CHANGED_BY_FORK = {
     "0980003004e2": {"amane.parsing"},
     "136fd7914700": {"amane.parsing"},
     "1ed95d44b077": {"amane.parsing"},
@@ -25,13 +25,20 @@ _APP_IMPORTS = {
     "6940e4cf8a80": {"amane.parsing"},
     "8dbd0fa0905e": {"amane.parsing"},
     "9054ebacea29": {"amane.parsing"},
-    "c1334030b9f1": {"amane.utils.path"},
-    "c5357be46fb2": {"amane.utils"},
-    "d7a41c9e5b28": {"amane.utils"},
     "dc04a8ae624e": {"amane.parsing"},
     "e06def65f72a": {"amane.parsing"},
     "ea2ffb776110": {"amane.parsing"},
+}
+#: 上游, 依赖现行代码但目前与上游结果一致.
+_UPSTREAM_SAME_RESULT = {
+    "05ee7dd4c06d": {"amane.db.models", "amane.enums", "amane.parsing"},
+    "c1334030b9f1": {"amane.utils.path"},
     "fba1fbdf3649": {"amane.utils.path"},
+}
+#: fork 的比对键迁移: 规则已是内置快照, 只用 zhconv 的简繁词表.
+_FORK_WORDLIST_ONLY = {
+    "c5357be46fb2": {"amane.utils"},
+    "d7a41c9e5b28": {"amane.utils"},
 }
 
 
@@ -47,7 +54,7 @@ def test_no_new_migration_imports_app_code() -> None:
                 continue
             if app := {m for m in modules if m.split(".")[0] == "amane"}:
                 found.setdefault(path.name.split("_")[0], set()).update(app)
-    assert found == _APP_IMPORTS
+    assert found == _UPSTREAM_CHANGED_BY_FORK | _UPSTREAM_SAME_RESULT | _FORK_WORDLIST_ONLY
 
 
 @pytest.fixture

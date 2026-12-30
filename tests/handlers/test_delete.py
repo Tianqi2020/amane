@@ -1029,8 +1029,6 @@ async def test_pairing_moved_files_does_not_rescan_the_list_for_every_file(monke
         return None
 
     monkeypatch.setattr(delete, "recheck_after_removal", nothing)
-    handler = object.__new__(delete.DeleteHandler)
-    handler._repo, handler._config = Repo(), None  # pyright: ignore[reportAttributeAccessIssue]
     moved = [
         (item, Path("/bin") / item.name)
         for i, p in enumerate(paths)
@@ -1045,7 +1043,7 @@ async def test_pairing_moved_files_does_not_rescan_the_list_for_every_file(monke
 
     with monkeypatch.context() as patched:
         patched.setattr(os.path, "normcase", counting)
-        await handler._delete_index_rows(1, paths, moved)
+        await delete.delete_index_rows(Repo(), None, 1, paths, moved)  # type: ignore[arg-type]
 
     assert [original.name for original, _ in paired[7]] == ["v7.mp4", "v7-poster.jpg", "v7.srt"]
     assert calls[0] < 40 * len(paths)
