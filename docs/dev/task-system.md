@@ -399,6 +399,8 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 **定时** (`Schedule`): 仅接受 `RoutineSubmission` (`cleanup` / `upscale` / `poster_upscale` / `r18_import` / `rescrape` / `semantic_index` / `series_refresh` / `actor_refresh`). 触发时由 `CronScheduler` 用对应 Payload 的 `model_validate` 入队 (`actor_refresh` 无独立任务类型: 直接为选中的演员排 `ACTOR_SCRAPE`, 载荷 `only_changed=true`, 见 `handlers/actor_refresh.py`; 核对模式下各站内容没变就不写演员也不排后继 (演员上次处理 `last_scraped_at` 早于 `lineage/rule_changes.py` 里最新的演员规则时照常重算), 请求不到的站退回库里旧快照, 比对口径见 `snapshot_unchanged`; 创建时请求不带 `enabled` 则后端默认 `false` (其它类型默认 `true`), 前端新建也显式传 false, 没有默认种子条目; (fork) `series_refresh` 同样默认不启用. (fork) `poster_upscale` 创建时两个时间窗字段都没给则默认 `02:00`-`08:00`, 前端新建表单预填, 显式给 `null` 为不限); `PATCH` 可修改 name / cron / enabled 与 `submission` (其 `type` 必须等于该计划的 `task_type`, 否则 422); 修改任务类型须删除后重建 (见 [api.md](api.md)).
 
+**(fork) 到点只建一次**: `CronScheduler` 先写 `next_run` 再建任务, 建不出来写回原值下一轮再试. 反过来时写 `next_run` 失败会为同一个到点重复建; 现在的代价是两步之间进程被杀会漏掉这一次.
+
 **cron 口径是持久化格式契约**: `Schedule.cron_local` 为真时 cron 字段按服务所在机器的本机时间 (含夏令时) 解释, 为假时按 UTC (迁移前的存量行). API 与智能体写入 cron 一律置真; 前端表达式不做时区换算, 仅对 `cron_local` 为假的行把 UTC 字段换算为本机墙钟用于显示与预填. 下次运行时间只经 `scheduler/cron.py::next_run_after` 计算, 路由、智能体与调度器共用 (结果恒晚于 now: 回拨重复的那一小时不重复触发, 春季跳过的时刻按跳变前偏移解析), `edit_updates` 统一「改 cron 或停用改启用时重算 `next_run`」; 停用的计划不触发, 重新启用不补跑停用期间的触发, 应用停机期间错过的一次在启动后补跑一次.
 
 ## ACTOR_SCRAPE

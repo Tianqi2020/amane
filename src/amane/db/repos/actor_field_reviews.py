@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING
 
+import structlog
 from sqlalchemy import or_
 from sqlmodel import col, select
 
@@ -38,6 +39,8 @@ from .base import RepositoryMixinBase, acquire_write_lock
 
 if TYPE_CHECKING:
     from sqlmodel.ext.asyncio.session import AsyncSession
+
+logger = structlog.get_logger()
 
 AUTO_MAJORITY = "auto_majority"
 """``ActorFieldReview.resolution``: 按独立来源票数严格多的一方自动定了 (重审执行时采用, 可在审核页改判)."""
@@ -470,6 +473,16 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
         async with self._write_session() as session:
             await acquire_write_lock(session)
             for row in (await session.exec(select(ActorCorrection).where(col(ActorCorrection.id).in_(stale)))).all():
+                # 写锁内复核: 读到之后、写入之前被还原过的记录 (用户的还原) 不能再标成「已写回」
+                if row.reverted_at is not None:
+                    logger.info(
+                        "actor correction reverted elsewhere, not marked as rewritten",
+                        actor_id=actor_id,
+                        correction_id=row.id,
+                        kind=row.kind,
+                        target=row.target,
+                    )
+                    continue
                 row.reverted_at = _utcnow()
                 row.evidence = {**(row.evidence or {}), REWRITTEN_KEY: True}
                 session.add(row)
