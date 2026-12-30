@@ -30,6 +30,8 @@ r18 库由项目导入 / 管理但 schema 不受我们控制, **不能纳入 Ale
 
 列表降序索引自带 rowid 升序, 可满足 `ORDER BY x DESC, id ASC`; 反向扫描仅需对并列行排序.
 
+(fork) `ix_tasks_scrape_done_number` 只收已完成的刮削任务, 键是大写番号与完成时间; 用它的查询 (`list_site_ok_numbers`) 须把 type / status 写成字面量、番号表达式写成同样的式子.
+
 `MediaFile.metadata_id` 的部分索引排除 `NULL`: 未关联文件不参与启动期统计, 避免片库筛选按每条元数据重复扫描媒体文件表.
 
 (fork) 按用户输入的文字做「包含」匹配一律用 `src/amane/db/search_pattern.py::contains_pattern` 配 `escape=LIKE_ESCAPE`, `%` 与 `_` 按字面匹配; 上游新加的 `ilike(f"%{…}%")` 合并时一并换掉.
