@@ -167,7 +167,13 @@ from .costar_gate import (  # (fork) 共演缺口触发的第三段少走一次
     weakly_supported,
 )
 from .disagreement import find_field_disagreements
-from .edition_decision import UNDECIDED_NO_MATCH, EditionDecision, EditionFacts, snapshot_kinds
+from .edition_decision import (
+    UNDECIDED_NO_MATCH,
+    EditionDecision,
+    EditionFacts,
+    evidence_snapshots,
+    snapshot_kinds,
+)
 from .edition_decision import decide as decide_edition
 from .identity import (
     AUTHORITATIVE_SITES,
@@ -372,10 +378,10 @@ ARCHIVE_RESCUE_SITES = frozenset({"wayback_dmm", "wayback_official", "wayback_mg
 """网页存档里的兜底站: 只因共演缺口触发时不请求."""
 
 RESCUE_TIMEOUT = 180.0
-RESCUE_QUEUE_MAX = 1200.0
-"""(fork) 取回截止时刻因门前 / solver 前排队最多延长这么多秒 (20 分钟); 超出按 ``queue_timeout`` 记报告. 排队时间不计入取回时限, 但不能无限顺延."""
 """第三段 (兜底来源) 每个站取回的时限 (秒), 从请求发起算起、**扣除在共享主机门 (存档门等) 前排队的时间**; 到时记警告, 已补的保留.
 排队本身另有上限 (``crawlers.archive.GATE_QUEUE_LIMIT``), 超了记 ``timeout`` / ``queue_timeout``."""
+RESCUE_QUEUE_MAX = 1200.0
+"""(fork) 取回截止时刻因门前 / solver 前排队最多延长这么多秒 (20 分钟); 超出按 ``queue_timeout`` 记报告. 排队时间不计入取回时限, 但不能无限顺延."""
 
 type SourceName = str | SiteName
 type FieldPriority = Mapping[MetadataField, Sequence[SourceName]]
@@ -1081,6 +1087,7 @@ class ExecutionState:
     consensus_notes: dict[SourceKey, dict[str, Any]] = _f(default_factory=dict)
     """(fork) 跨站一致性核对对各站做的处置 (``stale.CONSENSUS_MARK`` 的内容), 写进快照的 ``_consensus`` 标记."""
     stale_fallback: set[SourceKey] = _f(default_factory=set)
+    """本次重新请求失败、退回使用库里旧快照 (带 ``_stale`` 的失败类快照) 的节点; 库里保留旧快照并更新标记."""
     circuit_skipped: set[SourceKey] = _f(default_factory=set)
     """被登录熔断跳过的节点键: 没发请求, 不算失败, 但任务摘要里仍列出 (outcome ``login_required`` / ``circuit_open``)."""
     skip_reasons: dict[str, str] = _f(default_factory=dict)
@@ -1095,7 +1102,6 @@ class ExecutionState:
     """(fork) 离线重判时去掉旧 ``_identity`` 标记重新核对过的快照键 (``rejudge_identity_marks``), 进 ``AggregateResult.rejudged_keys``."""
     legacy_rejudged: dict[SourceKey, dict] = _f(default_factory=dict)
     """(fork) 没进聚合、单独重判过的旧格式标记快照 (``_rejudge_legacy_marks``): 键 -> 去掉标记或换上新标记的快照, 进 ``identity_raw``."""
-    """本次重新请求失败、退回使用库里旧快照 (带 ``_stale`` 的失败类快照) 的节点; 库里保留旧快照并更新标记."""
     clue_mismatch: set[SourceKey] = _f(default_factory=set)
     """结果与 hint (年份 / 片商 / 演员 / 标题线索) 对不上、按没找到处理的节点; 库里它们的旧快照保留并标 ``clue_mismatch``."""
     undecided: set[SourceKey] = _f(default_factory=set)
@@ -3036,7 +3042,8 @@ def _refresh_editions(state: ExecutionState) -> None:
     if not snapshots:
         state.edition = None
         return
-    state.edition = decide_edition(snapshots, state.edition_facts)
+    # (fork) 旧 NFO 的片长 / 标题 / 日期不参与版次判定 (清单 A-16): 有网上快照时只拿网上的判, 结果里没有它的键.
+    state.edition = decide_edition(evidence_snapshots(snapshots) or snapshots, state.edition_facts)
     _apply_reissue_pages(state.edition, state.reissue)
     facts = state.edition_facts
     if not facts.seconds and not facts.name and len(set(state.edition.kinds.values())) > 1:
@@ -3123,7 +3130,8 @@ _MALE_NOTES = (MALE_REMOVED_NOTE, MALE_DISPUTED_NOTE, MALE_UNCONFIRMED_NOTE, TRA
 
 def _male_screen(state: ExecutionState, sources: Sequence[tuple[str, Sequence[FilmActor]]]) -> MaleScreen:
     """男演员筛选 (主合并与兜底补演员共用同一套规则): 受保护标记与变性题材判断取自已取到的全部快照."""
-    snapshots = [data for data in state.usable.values() if data is not None]
+    # (fork) 旧 NFO 的标记 / 标题 / 标签不当判定依据; 网上一份快照都没有时才看它
+    snapshots = _web_snapshots(state) or [data for data in state.usable.values() if data is not None]
     return screen_male_actors(
         sources,
         state.actor_identity,
@@ -3147,6 +3155,8 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
         for node in _stale_last(chain, state)
         if (data := state.usable.get(node.cache_key)) is not None and data.actors
     ]
+    # (fork) 旧 NFO 不是判定依据 (清单 A-16): 网上来源给了名单时它不进合并 (不当主选、不当佐证、不挡换名); 只有它给名单时照旧兜底.
+    sources = [(k, a) for k, a in sources if k.split(":", 1)[0] not in NON_INDEPENDENT_SITES] or sources
     if not sources:
         return
     # 男演员一律不进片库名单 (用户 12-16 定): 先逐来源去掉男演员, 再在剩下的来源之间比较、挑名单 (只剩男演员的来源等于没有演员).
@@ -3530,17 +3540,25 @@ def _gender_sources(state: ExecutionState) -> dict[SourceKey, MediaMetadata | No
     """借性别用的来源结果: 前两段的来源, 加上第三段里**真的补了演员**的兜底来源.
 
     通过身份核对却没被采用的兜底结果不能决定任何人的性别 (同名不同人的站点把她标成男优, 会永久写进演员).
+    (fork) 网上有快照时不借旧 NFO 的性别 (旧 NFO 不是判定依据).
     """
     rescue = _rescue_keys(state)
     adopted = set(state.rescue_field_sources.get(str(MetadataField.ACTORS), ()))
-    return {key: data for key, data in state.usable.items() if key not in rescue or key in adopted}
+    found = {key: data for key, data in state.usable.items() if key not in rescue or key in adopted}
+    web = {
+        key: data
+        for key, data in found.items()
+        if data is not None and key.split(":", 1)[0] not in NON_INDEPENDENT_SITES
+    }
+    return web or found
 
 
 def _corroborated_directors(usable: Mapping[SourceKey, MediaMetadata | None]) -> frozenset[str]:
-    """(fork) 两个以上独立站点组 (``site_group``) 都给出的导演名 (按比对键): 与片商 / 系列同名也是真人 (溜池ゴロー、ヘンリー塚本)."""
+    """(fork) 两个以上独立站点组 (``site_group``) 都给出的导演名 (按比对键): 与片商 / 系列同名也是真人 (溜池ゴロー、ヘンリー塚本).
+    旧 NFO 不算一组."""
     groups: dict[str, set[str]] = {}
     for key, data in usable.items():
-        if data is None:
+        if data is None or key.split(":", 1)[0] in NON_INDEPENDENT_SITES:
             continue
         for name in data.directors:
             if name and name.strip():
