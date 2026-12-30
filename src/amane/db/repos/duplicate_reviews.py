@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+import structlog
 from sqlmodel import col, func, select
 
 from ...parsing import ContentType
@@ -16,6 +17,8 @@ from ..models import (
 from ..repo_types import _utcnow
 from ..task_group_context import stamp_group
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
+
+logger = structlog.get_logger()
 
 
 @dataclass(frozen=True)
@@ -122,13 +125,25 @@ class DuplicateReviewsRepoMixin(RepositoryMixinBase):
         *,
         path: str | None = None,
         other_path: str | None = None,
+        only_pending: bool = False,
     ) -> DuplicateReview | None:
-        """记为已处理, 路径快照按给定值更新. 不存在返回 None."""
+        """记为已处理, 路径快照按给定值更新. 不存在返回 None.
+
+        ``only_pending`` 给程序路径用: 写锁内复核仍是待确认, 别处 (用户在审核页) 已处理的不改, 返回现状.
+        """
         async with self._write_session() as session:
             await acquire_write_lock(session)
             review = await session.get(DuplicateReview, review_id)
             if review is None:
                 return None
+            if only_pending and review.status is not DuplicateReviewStatus.PENDING:
+                logger.info(
+                    "duplicate review already resolved elsewhere, left as is",
+                    review_id=review_id,
+                    current_resolution=str(review.resolution),
+                    skipped_resolution=str(resolution),
+                )
+                return review
             review.status = DuplicateReviewStatus.RESOLVED
             review.resolution = resolution
             review.approved_other_ids = approved_other_ids
