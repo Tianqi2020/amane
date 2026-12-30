@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from ..observability import current
+from .actor_merge import NON_INDEPENDENT_SITES
 
 if TYPE_CHECKING:
     from ..crawlers.models import MediaMetadata
@@ -75,8 +76,8 @@ def _result_ids(result: AggregatedMetadata, fetched: Mapping[str, MediaMetadata 
     images = [*result.thumb_urls, *result.poster_urls]
     for urls in result.extrafanart_urls.values():
         images.extend(urls)
-    for data in fetched.values():
-        if data is None:
+    for key, data in fetched.items():
+        if data is None or key.split(":", 1)[0] in NON_INDEPENDENT_SITES:  # (fork) 旧 NFO 的番号不当已知编号
             continue
         numbers.extend(filter(None, (data.number, data.external_id)))
         images.extend((*data.thumb_urls, *data.poster_urls, *data.extrafanart))

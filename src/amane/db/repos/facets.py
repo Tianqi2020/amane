@@ -1189,6 +1189,30 @@ class FacetsRepoMixin(RepositoryMixinBase):
                         keys.setdefault(owner, set()).update(page)
         return keys
 
+    async def get_actor_nfo_only_names(self, actor_id: int, names: Collection[str]) -> frozenset[str]:
+        """(fork) ``names`` 里只在她影片的旧 NFO (``local_nfo``) 出演名单里出现过、网上来源的名单都没写过的."""
+        keys = {name: identity_key(name) for name in names}
+        async with self._session() as session:
+            films = (
+                await session.exec(
+                    select(Metadata.raw)
+                    .join(MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id))
+                    .where(col(MetadataActor.actor_id) == actor_id)
+                )
+            ).all()
+        old: set[str] = set()
+        web: set[str] = set()
+        for raw in films:
+            for source, snapshot in (raw or {}).items():
+                entries = snapshot.get("actors") if isinstance(snapshot, Mapping) else None
+                if isinstance(entries, list):
+                    (old if source.split(":", 1)[0] == SiteName.LOCAL_NFO else web).update(
+                        identity_key(entry["name"])
+                        for entry in entries
+                        if isinstance(entry, Mapping) and isinstance(entry.get("name"), str)
+                    )
+        return frozenset(name for name, key in keys.items() if key in old and key not in web)
+
     async def get_actor_film_casts(self, actor_id: int) -> list[FilmCast]:
         """(fork, 用户 12-21 第 2 轮) 她的多人影片 (还挂着别的非男演员, 性别未定也算) 的出演情况, 供 ``unproven_films`` 判共演巧合.
         单体片不给 (单体片的重合照算). 同片别的演员的名字见 ``_costar_name_keys``; 出演名单取网上来源快照 (旧 NFO、过期与身份未放行的不算)."""
