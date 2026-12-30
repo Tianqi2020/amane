@@ -86,6 +86,10 @@ def decide(
         if recognized is not None and recognized.value != rule:
             evidence["recognized_other"] = recognized.sources
         return Decision(_draft(kind, text, target, rule, NameOrigin.RULE, evidence))
+    # (fork) 公认高于机翻: 这一轮缺来源 (对照表没下到、维基快照没有) 时保留已有的公认行, 不删也不送机翻
+    # (机翻结果不论成败都会写回这一行).
+    if existing is not None and existing.origin is NameOrigin.RECOGNIZED:
+        return Decision(None)
     if (
         existing is not None
         and existing.origin is NameOrigin.MACHINE
@@ -93,7 +97,7 @@ def decide(
         and not is_translation_refusal(existing.value, text)  # (fork) 写进去的拒答句重做
     ):
         return Decision(None)
-    # 公认的行不因这一轮缺来源 (对照表没下到) 而删; 字形行只由规则决定, 规则不再给值就删.
+    # 字形行只由规则决定, 规则不再给值就删.
     return Decision(
         None, needs_machine=machine_allowed, drop=existing is not None and existing.origin is NameOrigin.RULE
     )

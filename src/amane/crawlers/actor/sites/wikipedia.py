@@ -6,7 +6,7 @@ import math
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from parsel import Selector
 
@@ -18,6 +18,7 @@ from amane.utils.dates import normalize_calendar_date
 from amane.utils.glyphs import SHINJITAI_FOLD
 
 from ...base import CrawlerProfile
+from ...host_gate import paced  # (fork)
 from ...parsing import extract_text, is_same_name
 from ..base import ActorCrawler
 from ..known_person import current_person  # (fork)
@@ -36,6 +37,10 @@ from ..wiki_candidates import (  # (fork)
 
 if TYPE_CHECKING:
     from ....config import SiteConfig
+
+WIKIDATA_HOST = "www.wikidata.org"
+WIKIDATA_MIN_INTERVAL = 1.0
+"""(fork, Q374) 本来源与 ``wikidata`` 来源对同一主机相邻请求的最小间隔 (秒, 两者合计, 经主机门)."""
 
 # 拉丁短语子串大小写不敏感. 日语「女優」= 普通女演员, 单独匹配会带入非 AV 条目.
 _AV_KEYWORDS: tuple[str, ...] = (
@@ -248,7 +253,7 @@ class WikipediaActorCrawler(ActorCrawler):
         if not (qids := hits.other_ids()):
             return None
         try:
-            data = await self.client.get_json(entities_url(self.base_url, qids), cookies=self.cookies)
+            data = await self._wikidata_json(entities_url(self.base_url, qids))
         except SourceError:
             if spare is not None:
                 return None
@@ -278,6 +283,17 @@ class WikipediaActorCrawler(ActorCrawler):
     async def _scrape(self, url: str) -> ActorMetadata | None:
         raise NotImplementedError("WikipediaActorCrawler overrides fetch()")
 
+    async def _wikidata_json(self, url: str) -> Any:
+        """(fork, Q374) wikidata 的请求经主机门, 与 ``wikidata`` 来源合计不超过约定频率."""
+        if urlsplit(url).hostname != WIKIDATA_HOST:  # 用户改过站点地址
+            return await self.client.get_json(url, cookies=self.cookies)
+        return await paced(
+            self.client,
+            WIKIDATA_HOST,
+            WIKIDATA_MIN_INTERVAL,
+            lambda: self.client.get_json(url, cookies=self.cookies),
+        )
+
     async def _wikidata_search(self, name: str) -> WikidataHits:
         """逐语言 (``search_languages``) wbsearchentities; 描述命中 AV 关键词者按语言顺序去重, (fork) 没命中但名字完全相同的另列.
 
@@ -292,7 +308,7 @@ class WikipediaActorCrawler(ActorCrawler):
                 f"&language={lang}&uselang={lang}&limit={_SEARCH_CANDIDATE_LIMIT}&format=json"
             )
             try:
-                data = await self.client.get_json(url, cookies=self.cookies)
+                data = await self._wikidata_json(url)
             except SourceError as exc:
                 last_error = hits.error = exc
                 continue
@@ -315,7 +331,7 @@ class WikipediaActorCrawler(ActorCrawler):
 
     async def _entity_data(self, qid: str) -> dict[str, Any] | None:
         url = f"{self.base_url}/wiki/Special:EntityData/{qid}.json"
-        data = await self.client.get_json(url, cookies=self.cookies)
+        data = await self._wikidata_json(url)
         if not isinstance(data, dict):
             return None
         entities = data.get("entities")

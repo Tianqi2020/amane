@@ -181,7 +181,7 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
                             e for e in current if e.seq not in resolved and (e.effective or e.seq > max_seq)
                         ]
                     )
-                    sweep_undo_roots(processed)
+                    await settle_before_cancel(asyncio.to_thread(sweep_undo_roots, processed))  # (fork)
                 # (fork) 监控暂停期间做: 先把放回的弃置片登记回去, 免得被当成新文件
                 if self._discards is not None:
                     undone = [e for e in processed if e.seq in resolved]

@@ -387,7 +387,8 @@ def test_build_adjudicator_provider_switch() -> None:
 
 
 @pytest.mark.skipif(
-    not os.environ.get("AMANE_REAL_CLAUDE_CLI"), reason="set AMANE_REAL_CLAUDE_CLI=1 to call the real claude"
+    not os.environ.get("AMANE_REAL_CLAUDE_CLI"),
+    reason="真调 claude 要登录账号并产生用量, CI 不跑; 本机设 AMANE_REAL_CLAUDE_CLI=1",
 )
 @pytest.mark.asyncio(loop_scope="function")
 async def test_real_claude_cli_roundtrip(tmp_path: Any) -> None:

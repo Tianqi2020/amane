@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from .. import failures  # (fork)
 from ..concurrency.detached import Stalled
 from ..db.models import TaskStatus, TaskType, is_cancel_error
 from ..db.transcode_models import TurnStage
@@ -32,6 +33,7 @@ logger = structlog.get_logger()
 _EVERY_S = 15.0
 _MAX_TRIES = 5
 _ALERT = "transcode_turn"
+_ROUND_FAILURE = "transcode_follow"  # (fork)
 _UNFINISHED_BACK = "点了「换回」还没换完 (任务被中断、取消或没轮到): "
 
 
@@ -54,6 +56,7 @@ class Follower:
         self._hot = hot
         self._alerts = alerts
         self._task: asyncio.Task[None] | None = None
+        self._failed: dict[int, int] = {}  # (fork) 各件连续出错了几轮
 
     def start(self) -> None:
         self._task = asyncio.create_task(self._loop())
@@ -68,7 +71,8 @@ class Follower:
     async def _loop(self) -> None:
         while True:
             try:
-                await self.step()
+                with failures.watch(_ROUND_FAILURE, "自动接着做点过替换的件"):  # (fork)
+                    await self.step()
             except Exception:
                 logger.exception("following replacements failed")
             await asyncio.sleep(_EVERY_S)
@@ -79,9 +83,23 @@ class Follower:
                 await self._follow(job)
             except Stalled:
                 continue  # 过后再看
-            except Exception:
+            except Exception as exc:
                 logger.exception("following a replacement failed", job=job.id)
+                await self._count_failure(job, exc)
+            else:
+                if job.id is not None:
+                    self._failed.pop(job.id, None)
         await self._remind()
+
+    async def _count_failure(self, job: TranscodeJob, exc: Exception) -> None:
+        """(fork) 这一件连续出错满次数就记到它的问题上 (告警栏随之提示), 用户点「接着做」再来."""
+        assert job.id is not None
+        count = self._failed[job.id] = self._failed.get(job.id, 0) + 1
+        if count < failures.THRESHOLD:
+            return
+        del self._failed[job.id]
+        problem = f"连续 {count} 次自动接着做都出错: {failures.reason_of(exc)}. 处理好后点「接着做」"
+        await self._repo.change_transcode_turn(job.id, frm=None, problem=problem)
 
     async def _follow(self, job: TranscodeJob) -> None:
         turn = turn_of(job)

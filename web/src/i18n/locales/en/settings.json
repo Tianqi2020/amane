@@ -129,7 +129,8 @@
       "transcodeQuality": "Quality and size",
       "transcodeQueue": "What and when",
       "transcodeLoad": "Resources",
-      "compilationSound": "Audio fingerprints (for compilations)"
+      "compilationSound": "Audio fingerprints (for compilations)",
+      "taskModels": "Model per LLM task"
     },
     "blockNotes": {
       "sourceOrder": "Which sites each content type queries, and which site's value each field uses first.",
@@ -157,7 +158,8 @@
       "r18Account": "How to connect to the local r18.dev database.",
       "discardPasswords": "Passwords used to pack discarded films. One default is enough; the three archive types can each have their own. After a change, the key records below still show which key an existing archive uses.",
       "actorIdentity": "How to tell apart people with the same name, who is not a real performer, and what height gap needs a check.",
-      "transcodeQuality": "A few clips of each movie are tried first, and the smallest bitrate that reaches the target quality score (VMAF, out of 100) is used. The same bitrate looks very different from movie to movie, so the target is how far a movie may fall below its own best score, not a fixed bitrate. The requirements are kept as profiles; pick the one to use."
+      "transcodeQuality": "A few clips of each movie are tried first, and the smallest bitrate that reaches the target quality score (VMAF, out of 100) is used. The same bitrate looks very different from movie to movie, so the target is how far a movie may fall below its own best score, not a fixed bitrate. The requirements are kept as profiles; pick the one to use.",
+      "taskModels": "\"Shared\" uses the settings under Accounts & keys › LLM API for rulings; the API endpoint and key exist only there"
     },
     "advanced": "Advanced",
     "otherNote": "These settings are not assigned to a page yet (usually new in this version). They work and save as usual.",
@@ -2011,6 +2013,33 @@
         "label": "Model",
         "description": "Model used for adjudication by both request methods, and for facet deduplication. Pick \"Latest Opus\" etc. so new models need no change here"
       },
+      "fallback_model": {
+        "label": "Backup model",
+        "description": "When the main model refuses or fails, the same prompt is sent to this one once. Not used when the subscription quota runs out; work waits for the reset"
+      },
+      "fallback_skip_minutes": {
+        "label": "Skip unavailable main model (minutes)",
+        "description": "After the main model is reported missing or retired, go straight to the backup for this long; 0 = always try the main model first"
+      },
+      "task_models": {
+        "label": "Tasks",
+        "description": "Change only what should differ; leave the rest following the shared settings",
+        "$": {
+          "provider": {
+            "label": "Method",
+            "options": {
+              "api": "HTTP API",
+              "claude_cli": "Local Claude Code"
+            }
+          },
+          "model": {
+            "label": "Model"
+          },
+          "fallback_model": {
+            "label": "Backup model"
+          }
+        }
+      },
       "rate_limit": {
         "label": "Requests per second",
         "description": "Requests per second. Used when the method is API; facet dedup always uses this group of settings"
@@ -2778,6 +2807,10 @@
         "label": "Model for English source",
         "description": "Model used when the source text is romanized (English etc., no kana or kanji), on the same server; leave empty to use the model above. Japanese-only models often echo English text back"
       },
+      "fallback_model": {
+        "label": "Backup model",
+        "description": "Used when the model above refuses or fails, on the same server with the same key; also covers the model for English source. If the main model is not a Claude model, \"automatic\" means no backup"
+      },
       "rate_limit": {
         "label": "Max requests per second",
         "description": "Maximum translation requests per second"
@@ -2943,7 +2976,7 @@
       },
       "read_password": {
         "label": "Read-only Password",
-        "description": "Password of the read-only account. An import does not change the password of an existing account: changing only this breaks the query connection until the account in the database is updated"
+        "description": "Password of the read-only account. The next import writes it to this account (accounts with superuser, create-role or create-database rights are not changed); until then the query connection fails"
       },
       "read_timeout": {
         "label": "Query Timeout (s)",
@@ -5479,7 +5512,28 @@
     "latest": "Latest {{line}}",
     "byClaudeCode": "Always uses the newest {{line}}, chosen by the local Claude Code; update Claude Code when a new model comes out",
     "byApi": "Always uses the newest {{line}}; the Anthropic API is asked every 6 hours which model that is",
-    "unsupported": "The current API type does not understand this name: switch to the Anthropic API or enter an exact model name"
+    "unsupported": "The current API type does not understand this name: switch to the Anthropic API or enter an exact model name",
+    "previous": "Previous {{line}}",
+    "fallbackAuto": "Previous version of the same line (automatic)",
+    "fallbackNone": "No backup",
+    "noteAuto": "On refusal or error, the previous version of the same line is used (for example Opus 5.5 when the latest is Opus 5.6)",
+    "noteAutoOther": "The main model is not a Claude model, so automatic means no backup",
+    "notePrevious": "On refusal or error, the version before the latest {{line}} is used",
+    "noteNone": "The model is not switched; refusals and errors are handled as before",
+    "sameAsPrimary": "Same as the main model, so no switch will happen"
+  },
+  "taskModels": {
+    "customFallback": "Specific backup model",
+    "custom": "Specific model",
+    "followValue": "Shared: {{value}}",
+    "tasks": {
+      "fields": "Legacy NFO field rulings",
+      "unmask": "Unmasking censored words",
+      "review_suggest": "Co-star and actor source suggestions",
+      "facet_dedup": "Duplicate catalog names",
+      "genre": "Tag category rulings",
+      "series_kind": "Series kind rulings"
+    }
   },
   "accounts": {
     "others": "Other accounts & passwords",

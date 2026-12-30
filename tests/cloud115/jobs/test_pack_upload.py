@@ -202,7 +202,13 @@ async def test_offline_keeps_the_place(film: Film) -> None:
     film.bench.courier.fail["upload"] = [Unreachable("断了")]
     job = await film.bench.queue_upload(film.id)
     film.bench.service.start()
-    await until(lambda: film.bench.service.offline)
+
+    async def why() -> str:
+        row = await film.bench.repo.cloud115_job(job.id or 0)
+        assert row is not None
+        return f"{await film.bench.why()} job={row.status} problem={row.problem} detail={row.detail}"
+
+    await until(lambda: film.bench.service.offline, why)
     row = await film.bench.repo.cloud115_job(job.id or 0)
     assert row is not None and row.status == Cloud115JobStatus.WORKING
 

@@ -131,8 +131,10 @@ pythonpath = ["tests"]
 # (fork) 失败的测试留下的临时目录只留最新一轮; 通过的由插件 tests/pytest_tmp_cleanup.py 当场删 (别改用 tmp_path_retention_policy, 见 docs/dev/testing.md).
 tmp_path_retention_count = 1
 asyncio_mode = "strict"
-# 单个测试超过 10 分钟时打印所有线程调用栈 (不中止), 卡死时能看出是哪个测试、停在哪一行.
-faulthandler_timeout = 600
+# (fork) 单个测试超过 5 分钟 (CI 上最慢的正常用例约 1 分钟) 时打印所有线程调用栈并结束该进程.
+# 只打印栈看不出是哪个用例; 结束进程后 xdist 报 "worker crashed while running '<用例名>'", 换一个进程接着跑, 整轮记失败.
+faulthandler_timeout = 300
+faulthandler_exit_on_timeout = true
 markers = [
     "real_fsync: 用真实的 os.fsync (默认测试里 fsync 不刷盘, 见 tests/conftest.py)",
     "placeholder_size: 测试按真实设置判「疑似占位图」的大小规则 (默认测试里这条被关掉, 见 tests/conftest.py)",

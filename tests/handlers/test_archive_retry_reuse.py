@@ -7,7 +7,9 @@ import pytest
 from amane.crawlers.models import MediaMetadata
 from amane.db import raw_archive
 from amane.db.repository import Repository
+from amane.enums import TaskType
 from amane.handlers import ScrapeHandler, ScrapePayload
+from amane.handlers import scrape as scrape_mod
 from amane.media import ResourceStore
 from amane.observability.recorder import _task_id_ctx
 from amane.parsing import ContentType
@@ -54,3 +56,21 @@ async def test_retry_after_archive_failure_does_not_refetch(
     finally:
         raw_archive.set_archive_dir(None)
         _task_id_ctx.reset(token)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_snapshots_of_abandoned_tasks_are_dropped(
+    repo: Repository, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """重试用尽、排队时取消、手动重试换了任务 id: 留着等重来的快照不再有人用, 下一次刮削清掉."""
+    waiting = await repo.create_task(TaskType.SCRAPE, {"number": "ABC-001"})
+    failed = await repo.create_task(TaskType.SCRAPE, {"number": "ABC-002"})
+    assert waiting.id is not None and failed.id is not None
+    await repo.fail_task(failed.id, error="x")
+    held: dict[int, dict] = {waiting.id: {}, failed.id: {}, 999_999: {}}
+    monkeypatch.setattr(scrape_mod, "_FETCHED", held)
+    handler = ScrapeHandler(repo=repo, factory=_Factory({}), resource_store=resource_store, pipeline_config=_hot())
+
+    await handler._drop_abandoned_fetched(0)
+
+    assert list(held) == [waiting.id]

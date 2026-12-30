@@ -1,4 +1,4 @@
-"""就地超分低质图. 跳过判据是 ``meta`` 的 sr 标记且磁盘仍是记录的那份字节 (覆盖原文件, URL 不变).
+"""超分低质图: 成品另存, 原图不动, URL 不变. 已有有效成品 (或早先就地覆盖过) 的跳过.
 单个失败不阻断整批.
 """
 
@@ -120,9 +120,13 @@ class UpscaleHandler(TaskHandler[UpscalePayload, UpscaleResult]):
                 skipped += 1
                 continue
 
+            # (fork) 已有成品的在过显存守卫之前就跳过: 原图永远低于阈值, 守卫会卸模型或在显卡忙时停掉整批.
+            if self._store.is_upscaled(res) or self._store.is_legacy_upscaled(res):
+                skipped += 1
+                continue
+
             size = probe_size(full)
             file_bytes = full.stat().st_size if full.exists() else 0
-            # 超分处的判据是标记加盘上字节; 已超分的图尺寸已达阈值, 在此跳过.
             if not needs_upscale(
                 size,
                 file_bytes,

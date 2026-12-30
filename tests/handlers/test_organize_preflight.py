@@ -108,3 +108,25 @@ async def test_preflight_matches_what_organize_holds(
     )
     assert ran.result is not None
     assert {c.path for c in ran.result.conflicts} == {h.path for h in hits}
+
+
+async def test_missing_duplicate_rows_do_not_skip_the_other_gates(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """读库之间文件被并发删改, 查重缺行: 缺资料这道门照样要报."""
+    root = tmp_path / "lib"
+    lib = await repo.create_library(
+        name="lib", path=str(root), video_template="{actor}/{number}{ext}", write_nfo=False, copy_resources=[]
+    )
+    assert lib.id is not None
+    meta = await repo.upsert_metadata(number="AIAV-010")
+    assert meta.id is not None
+    ids = [await _file(repo, lib.id, root, f"{p}/AIAV-010.mp4", "AIAV-010", meta.id) for p in ("a", "b")]
+
+    async def gone(*_: object) -> tuple[list, list]:
+        return [], []
+
+    monkeypatch.setattr(repo, "preflight_duplicates", gone)
+    hits = await organize_preflight(repo, HotSettings(nfo=NfoConfig(duplicate_check=True)))
+
+    assert [(h.media_file_id, h.gate) for h in hits] == [(i, OrganizeGate.MISSING_FIELDS) for i in ids]

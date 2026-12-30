@@ -1012,3 +1012,18 @@ async def test_pending_rows_with_group_notes_are_recomputed(
     await repo.replace_costar_records(noted.id, [{**entry, "name": "ほか計2組8名"}])
     await repo.replace_costar_records(clean.id, [{**entry, "name": "名取美和子"}])
     assert await movie_targets(["costar-group-notes"], repo, lineage, sources) == {noted.id}
+
+
+@pytest.mark.asyncio
+async def test_catalog_cover_rule_waits_for_an_unreadable_source_store(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """原文库打不开时不挑片、不记完成 (和同类的 DVD 编号规则一样)."""
+    lineage, sources = layers
+
+    async def broken(_: SourcesStore) -> str:
+        return "raw-pages.db 打不开"
+
+    monkeypatch.setattr("amane.handlers.actor_work_index.store_problem", broken)
+    with pytest.raises(RuntimeError, match="来源库未就绪"):
+        await movie_targets(["dmm-catalog-cover-cid"], repo, lineage, sources)

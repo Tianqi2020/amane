@@ -1,7 +1,9 @@
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Unpack
 
+from pydantic import BaseModel
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy import func, or_
 from sqlalchemy import update as sqla_update
@@ -14,10 +16,34 @@ from ...parsing import ContentType
 from ...undo import recording  # (fork)
 from ...utils.collections import unique_ids
 from ..feed_keywords import item_matches_ignore_keywords
-from ..models import Feed, FeedItem, FeedItemReadState, FeedItemState, Metadata
+from ..models import (
+    Feed,
+    FeedItem,
+    FeedItemReadState,
+    FeedItemState,
+    Metadata,
+    TaskGroup,
+    TaskGroupKind,
+    TaskType,
+)
 from ..repo_types import FeedUpdates
 from ..search_pattern import LIKE_ESCAPE, contains_pattern  # (fork)
 from .base import RepositoryMixinBase
+from .tasks import _insert_tasks, _payload_dict, _PendingTask
+
+
+@dataclass(frozen=True)
+class NewFeedItem:  # (fork)
+    """一次拉取里新发现的条目; ``ignored`` / ``read`` 写入对应时间戳, 二者正交."""
+
+    item_key: str
+    title: str | None
+    link: str | None
+    description: str | None
+    number: str | None
+    published_at: datetime | None
+    ignored: bool
+    read: bool
 
 
 class FeedsRepoMixin(RepositoryMixinBase):
@@ -222,6 +248,55 @@ class FeedsRepoMixin(RepositoryMixinBase):
             await session.commit()
             await session.refresh(item)
             return item
+
+    async def create_feed_items_and_enqueue(  # (fork)
+        self,
+        feed_id: int,
+        items: Sequence[NewFeedItem],
+        *,
+        group_title: str,
+        payloads: Sequence[BaseModel],
+        priority: int,
+    ) -> None:
+        """写入新条目并为 ``payloads`` 建一组刮削任务, 同一事务: 任务建不出来时条目也不留, 下一次拉取重来.
+
+        条目按 ``items`` 的顺序写入. 没有要入队的不建空组.
+        """
+        group_id: int | None = None
+        async with self._write_session() as session:
+            connection = await session.connection()
+            await connection.exec_driver_sql("BEGIN IMMEDIATE")
+            now = datetime.now(UTC)
+            for item in items:
+                session.add(
+                    FeedItem(
+                        feed_id=feed_id,
+                        item_key=item.item_key,
+                        title=item.title,
+                        link=item.link,
+                        description=item.description,
+                        number=item.number,
+                        published_at=item.published_at,
+                        ignored_at=now if item.ignored else None,
+                        read_at=now if item.read else None,
+                    )
+                )
+            if payloads:
+                group = TaskGroup(
+                    kind=TaskGroupKind.SCHEDULE,
+                    title=group_title,
+                    params={"source": "feed_check", "feed_id": feed_id, "enqueued": len(payloads)},
+                )
+                session.add(group)
+                await session.flush()
+                group_id = group.id
+                await _insert_tasks(
+                    session,
+                    [_PendingTask(TaskType.SCRAPE, _payload_dict(p), priority, None, group_id) for p in payloads],
+                )
+            await session.commit()
+        if group_id is not None:
+            self._notify_groups([group_id])
 
     async def backfill_feed_item_snapshots(
         self,
