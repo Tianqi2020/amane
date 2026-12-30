@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import TYPE_CHECKING
 
 from ..aggregate.actor_basis import basis_key
 from ..aggregate.actor_conflict_settle import user_decided
 from ..aggregate.actor_dup import normalize_id
-from ..aggregate.actor_identity import PAGE_ID_OWNER, Evidence, Resolution, SiteStatus
+from ..aggregate.actor_identity import PAGE_ID_OWNER, RIVAL_PAGE, Evidence, Resolution, SiteStatus
 from ..aggregate.actor_profile_fix import PROFILE_KEYS, unfit_value
 from ..aggregate.page_claims import identity_ids, identity_key_of
 from ..crawlers.actor import ActorMetadata
@@ -109,13 +109,43 @@ async def fix_profile(
     # 来源网址只写采用的页: 这次核对判了别人 / 不用 / 待定的不写 (库里带过来的同样拿掉; 用户认定可信、还原过的除外)
     trusted = await repo.trusted_actor_sites(actor.id) if actor.id is not None else set()
     unadopted = {site for site, status in resolution.status.items() if status is not SiteStatus.ACCEPTED} - trusted
+    # (fork) 合并审核未结、判给对方的共有页: 网址与只出自它的头像也撤
+    disputed = {site for site, a in resolution.assessments.items() if a.detail.get(RIVAL_PAGE)}
+    rejected |= disputed
+    theirs = {u for s in disputed if (page := results.get(s)) is not None for u in page.image_urls}
+    theirs -= {u for meta in accepted if meta is not None for u in meta.image_urls}
+    if (
+        theirs & (set(merged.image_urls) | set(actor.image_urls or []))  # 合并结果里已经没有时库里那张也是这一页的
+        and ActorField.IMAGE_URLS not in locked
+        and list(actor.image_urls or []) not in restored.fields.get("image_urls", [])
+    ):
+        kept_images = [u for u in merged.image_urls if u not in theirs]
+        if theirs & set(merged.image_urls):
+            update["image_urls"] = kept_images
+        if actor.id is not None and theirs & set(actor.image_urls or []):
+            drafts.append(
+                ActorCorrectionDraft(
+                    kind="field",
+                    actor_id=actor.id,
+                    target="image_urls",
+                    new_value=kept_images,
+                    reason="合并审核未结的共有页判给另一位: 这一页的头像撤下",
+                    evidence={},
+                    sync_source=False,
+                )
+            )
+    _image_source(sources, update.get("image_urls", merged.image_urls), results, locked)
     urls = dict(merged.source_urls)
     for site, url in merged.source_urls.items():
         if site in unadopted and (site, url) not in restored.source_urls:
             del urls[site]
     for site, url in (actor.source_urls or {}).items():
         if site in unadopted and site not in urls:
-            removed("source_url", site, url, "这一页判为别人的" if site in rejected else "这一页没采用")
+            if site in disputed:
+                why = "合并审核未结的共有页归对方, 等审核结案"
+            else:
+                why = "这一页判为别人的" if site in rejected else "这一页没采用"
+            removed("source_url", site, url, why)
     ids = dict(merged.provider_ids)
     disowned = await _disowned_ids(repo, actor, resolution, results)  # (fork)
     for key, value in list(ids.items()):
@@ -140,6 +170,28 @@ async def fix_profile(
             f"profile-fix-{actor.id}-{uuid.uuid4().hex[:8]}", drafts, applied_by="actor_scrape.profile_fix"
         )
     return merged.model_copy(update={**update, "field_sources": sources, "source_urls": urls, "provider_ids": ids})
+
+
+def _image_source(
+    sources: dict[str, str],
+    images: object,
+    results: Mapping[str, ActorMetadata | None],
+    locked: Collection[ActorField],
+) -> None:
+    """(fork) 头像的来源记号跟着最后留下的图走: 一张都没留就去掉; 记着的站这次的图一张也没留下, 改记第一张图出自的站 (找不到就去掉).
+    手填、锁定的不动."""
+    origin = sources.get("image_urls")
+    if not origin or origin.split(":", 1)[0] == "manual" or ActorField.IMAGE_URLS in locked:
+        return
+    kept = [u for u in images if isinstance(u, str)] if isinstance(images, list) else []
+    page = results.get(origin)
+    if kept and (page is None or set(page.image_urls) & set(kept)):
+        return
+    owner = next((str(s) for u in kept for s, m in results.items() if m is not None and u in m.image_urls), None)
+    if owner is None:
+        sources.pop("image_urls", None)
+    else:
+        sources["image_urls"] = owner
 
 
 async def _disowned_ids(

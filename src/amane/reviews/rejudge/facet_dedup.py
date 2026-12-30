@@ -502,6 +502,11 @@ class FacetDedupRejudger(RowRejudger):
                     groups.setdefault(frozenset((a, b)), group)
         return _DupIndex(by_id, groups, updater)
 
+    async def _same_page(self, updater: StageNameUpdater, names: Sequence[str]) -> tuple[str, ...]:
+        """(fork) 两位在库的演员被站点列在同一页的站 (``PairCheck.same_page``); 不是正好两位时为空."""
+        ids = [a.id for a in await self._repo.get_actors_by_names(list(names)) if a.id is not None]
+        return (await updater.pair_check(ids[0], ids[1])).same_page if len(ids) == 2 else ()
+
     async def _judge_site_id(
         self, row: FacetDedupReview, index: _DupIndex, declined: Sequence[frozenset[str]]
     ) -> tuple[RejudgeOutcome, str, dict[str, Any]]:
@@ -515,6 +520,9 @@ class FacetDedupRejudger(RowRejudger):
             return miscredit
         wanted = [frozenset((a, b)) for i, a in enumerate(names) for b in names[i + 1 :]]
         group = next((index.groups[p] for p in wanted if p in index.groups), None)
+        if group is None and len(names) == 2 and (same := await self._same_page(index.updater, names)):
+            # (fork) 站点把两人列在同一页 (``ActorScrapeHandler._propose_same_person`` 提的): 与生成时同一口径
+            return RejudgeOutcome.KEEP, f"{'、'.join(same)} 的同一页仍列着两人的展示名, 仍交人工", {}
         if group is None:
             return (
                 RejudgeOutcome.WITHDRAW,

@@ -93,6 +93,7 @@ from .name_strength import is_generic_name, is_weak_name
 __all__ = [
     "BIRTHDAY_NEAR_DAYS",
     "BIRTHDAY_TIER_NAMES",
+    "BODY_HELD",
     "CLAIM_HELD",
     "DEFAULT_BIRTHDAY_TIERS",
     "DEFAULT_HEIGHT_GAP_CM",
@@ -106,6 +107,7 @@ __all__ = [
     "NUMERIC_TOLERANCE",
     "OFFICIAL_RANK_MAX",
     "PAGE_MIXED",
+    "RIVAL_PAGE",
     "SINGLE_SOURCE_REVIEW_FIELDS",
     "THIN_ZERO_OVERLAP",
     "TIEBREAK_FIELDS",
@@ -1282,6 +1284,8 @@ class PageClaim:
     name: str
     confirmed: bool
     """她对这一页有作品证据 (身份记录 ``evidence=confirmed``)."""
+    blocks: bool = False
+    """两人的合并审核未结, 页面主名是她的名字、不是本演员的 (``actor_borrowed_name.blocked_by_rival``)."""
 
 
 CLAIM_HELD = "claim_held"
@@ -1298,6 +1302,10 @@ ZERO_OVERLAP = "zero_overlap"
 """(fork) 身份记录 detail 的键: 页面作品表与库里该演员的影片零重合 (没判 ``FOREIGN``): 跨站作品号放行时与 ``FOREIGN`` 同一口径 (``_release_by_cross_site_numbers``)."""
 FILL_ONLY = "fill_only"
 """(fork) 身份记录 detail 的键: 生日作证认回来的页面 (``_birthday_backed_by``): 只填空; 定艺名时能作「也记着这个名字」的依据, 不算主名的一票."""
+BODY_HELD = "body_held"
+"""(fork) 身份记录 detail 的键: 短名零重合页因一项身体冲突转待审; 这一行要留给人看, 程序不结案."""
+RIVAL_PAGE = "rival_page"
+"""(fork) 身份记录 detail 的键: 合并审核未结的两人共有页, 判给对方 (本演员的网址、这一页带来的头像一并撤)."""
 CHECKED_ID_KEYS: tuple[str, ...] = ("minnano", "wikidata", "imdb")
 """(fork) 罗马字主名页拿来对照她已采用页的编号: 一致算依据, 不一致算反证. twitter / instagram 一人常有几个号, 不在内."""
 NAME_BACKED = "name_backed"
@@ -1611,10 +1619,28 @@ def resolve_site_results(
         res.assessments[site] = Assessment(
             Evidence.NONE, listed=a.listed, reason=a.reason, detail={**detail, "doubted_name": name}
         )
+    rival_pages = {  # (fork) 合并审核未结、判给对方的共有页: 同样要在认名字、当锚、跨站放行之前去掉
+        site: others
+        for site, others in (page_claims or {}).items()
+        if site in present and site not in adopted_sites and site not in borrowed and any(o.blocks for o in others)
+    }
+    for site, others in rival_pages.items():
+        a = res.assessments[site]
+        detail = {
+            k: v for k, v in a.detail.items() if k not in ("cast_name", "cast_matched_numbers", "matched_numbers")
+        }
+        res.assessments[site] = Assessment(
+            Evidence.NONE,
+            listed=a.listed,
+            reason=a.reason,
+            detail={**detail, "page_claims": sorted(o.actor_id for o in others), CLAIM_HELD: True, RIVAL_PAGE: True},
+        )
     _mark_predebut_pages(res, present, display_name)
     res.verified_names = _verify_by_direct_pages(res, present, refs, display_name, rules)
     display_keys = {key for key in (identity_key(display_name),) if key} if display_name else set()
-    _release_by_cross_site_numbers(present, res.assessments, display_keys)
+    _release_by_cross_site_numbers(
+        {s: m for s, m in present.items() if s not in rival_pages}, res.assessments, display_keys
+    )
     from .actor_unverified import apply_chain, settle_unadopted  # (fork) 该模块反过来用本模块
 
     apply_chain(res, present, refs, display_name, compilations, placeholders)  # (fork) 经她核对通过的页面能证明是她的
@@ -1632,6 +1658,17 @@ def resolve_site_results(
         res.reasons[site] = (
             f"页面主名「{present[site].name}」是库里「{other}」的名字, 写本人展示名的来源比写它的多: 这一页是那一位的, 不用"
         )
+    listed_too = [  # (fork) 判给那一位的页面也列着本演员的展示名: 两人可能是同一人, 只提审不合并
+        (site, PageClaim(0, other, False))
+        for site, other in borrowed.items()
+        if display_keys & _identity_keys(present[site])
+    ]
+    for site, others in rival_pages.items():
+        names = "、".join(sorted({o.name for o in others if o.blocks}))
+        res.status[site] = SiteStatus.HELD
+        res.reasons[site] = f"同一外部页库里的 {names} 也收着, 页面列的是她的名字, 两人的合并审核未结: 等审核结案"
+        if display_keys & _identity_keys(present[site]):
+            listed_too.extend((site, o) for o in others if o.blocks)
     for site, name in links.rejected.items():  # (fork)
         res.status[site] = SiteStatus.UNUSED
         res.reasons[site] = (
@@ -1667,6 +1704,8 @@ def resolve_site_results(
                 mixed_held.add(site)
     proven_keys = {identity_key(n) for n in res.verified_names}
     claim_held = _apply_page_claims(res, present, evidence, display_keys, page_claims or {}, proven_keys)
+    claim_held |= set(rival_pages)
+    res.same_person_claims = (*res.same_person_claims, *listed_too)
     if external_female is not None:
         res.female_evidence, res.gender_basis = external_female
     for site in blind_sites:
@@ -1691,7 +1730,7 @@ def resolve_site_results(
     _apply_occupation(res, present, display_name)
     _apply_alias_only_contradiction(res, present)
     _apply_namesake_page(res, present, display_name, refs)
-    body_held = _apply_short_name_body(res, present, rules)  # (fork)
+    body_held = _apply_short_name_body(res, present, rules, refs, display_keys)  # (fork)
     known = {identity_key(n): origin for n, origin in (known_names or {}).items() if identity_key(n)}
     stored_known = known
     # 站点记录过的已有别名, 只有记录它的站里有「锚」(作品核对通过或页面主名就是展示名, 且本次页面仍列着这个别名;
@@ -2194,11 +2233,18 @@ def _birthday_backed_by(
 
 
 def body_contradiction(
-    site: str, meta: ActorMetadata, others: Mapping[str, ActorMetadata], rules: IdentityRules
+    site: str,
+    meta: ActorMetadata,
+    others: Mapping[str, ActorMetadata],
+    rules: IdentityRules,
+    carriers: Mapping[str, ActorMetadata] | None = None,
 ) -> str:
     """(fork) 页面的生日年份或身高, 与两个以上独立来源组一致给出的值冲突 (差到 ``rules.birth_year_conflict`` 年 /
-    ``rules.height_conflict_cm`` 厘米), 而且别的独立来源里没有一个和页面一致: 返回冲突说明, 没有返回空串."""
+    ``rules.height_conflict_cm`` 厘米), 而且别的独立来源里没有一个和页面一致: 返回冲突说明, 没有返回空串.
+
+    ``carriers``: 已采用的页面; 页面的值本身已由另一来源组的其中一页给出时 (生日差不到两天, 有的站常早一天; 身高相同) 那一项不算冲突."""
     group = witness_group(site)
+    carried = [page for other, page in (carriers or {}).items() if witness_group(other) != group]
     found: list[str] = []
     fields = (
         ("生日年份", rules.birth_year_conflict, lambda m: _year(m.birthday)),
@@ -2207,6 +2253,14 @@ def body_contradiction(
     for label, limit, read in fields:
         mine = read(meta)
         if not mine:
+            continue
+        if label == "身高":
+            given = any(page.height == mine for page in carried)
+        else:
+            given = any(
+                (apart := days_apart(meta.birthday, page.birthday)) is not None and apart <= 1 for page in carried
+            )
+        if given:
             continue
         theirs: dict[str, set[int]] = {}
         for other, page in others.items():
@@ -2224,19 +2278,36 @@ def body_contradiction(
     return ", ".join(found)
 
 
-def _apply_short_name_body(res: Resolution, present: Mapping[str, ActorMetadata], rules: IdentityRules) -> set[str]:
+def _apply_short_name_body(
+    res: Resolution,
+    present: Mapping[str, ActorMetadata],
+    rules: IdentityRules,
+    refs: FilmRefs | Mapping[str, FilmRefs],
+    display_keys: set[str],
+) -> set[str]:
     """(fork) 零重合、主名是短名或通用名的页面, 名字本身认不出人: 生日年份和身高都与多来源一致值冲突的是同名的别人,
-    只有一项冲突的待核对. 返回转待核对的站."""
+    只有一项冲突的待核对. 库里她的影片少于 ``rules.short_name_min_films`` 部时零重合说明不了什么, 不判. 返回转待核对的站."""
     open_pages = {s: m for s, m in present.items() if s not in res.status}
     backers = {s: m for s, m in open_pages.items() if s not in PASSIVE_SITES}  # 资料被动的站不参与凑一致值
-    hits: dict[str, str] = {}
+    suspects: dict[str, ActorMetadata] = {}
     for site, meta in open_pages.items():
         a = res.assessments[site]
         if a.evidence is not Evidence.NONE or not a.detail.get(ZERO_OVERLAP) or not meta.name:
             continue
         if not (is_generic_name(meta.name) or is_weak_name(meta.name)):
             continue
-        if why := body_contradiction(site, meta, backers, rules):
+        films = refs if isinstance(refs, FilmRefs) else refs.get(site, FilmRefs())
+        if len(films.numbers) >= rules.short_name_min_films:
+            suspects[site] = meta
+    carriers = {  # 经作品核对或主名就是展示名的页
+        s: m
+        for s, m in open_pages.items()
+        if s not in suspects
+        and (res.assessments[s].evidence is Evidence.CONFIRMED or (m.name and identity_key(m.name) in display_keys))
+    }
+    hits: dict[str, str] = {}
+    for site, meta in suspects.items():
+        if why := body_contradiction(site, meta, backers, rules, carriers):
             hits[site] = why
     held: set[str] = set()
     for site, why in hits.items():
@@ -2246,6 +2317,8 @@ def _apply_short_name_body(res: Resolution, present: Mapping[str, ActorMetadata]
         else:
             res.status[site] = SiteStatus.HELD
             res.reasons[site] = f"{reason}: 待核对"
+            a = res.assessments[site]
+            res.assessments[site] = dataclasses.replace(a, detail={**a.detail, BODY_HELD: True})
             held.add(site)
     return held
 

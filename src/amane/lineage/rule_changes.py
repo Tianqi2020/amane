@@ -812,6 +812,24 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
         affected_only=True,
     ),
+    RuleChange(
+        id="actor-shared-page",
+        title="两人同时收着的资料页不作两人分合的依据, 合并审核未结时只给页面主名对得上的一方",
+        effective_at=datetime(2026, 12, 29, 15, 2, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
+    RuleChange(
+        id="actor-same-page-pair",
+        title="两人手里是同一页、页上列着两人的展示名、一方采用着: 别的站各立一页也提「可能同一人」待审 (只提审, 不合并)",
+        effective_at=datetime(2026, 12, 30, 1, 40, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
 )
 
 

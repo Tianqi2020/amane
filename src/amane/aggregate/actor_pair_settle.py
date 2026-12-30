@@ -2,7 +2,8 @@
 
 待审留给材料互相矛盾、程序定不下来的. 下面两种情形再看多少遍也看不出新东西, 不提待审, 已有的撤回:
 
-- **站点把两人分开**: 没有任何站把两人当成一个人 (同一个页面、把一方的片列进另一方的作品表、用另一方的名字作页面主名), 而至少
+- **站点把两人分开**: 没有任何站把两人当成一个人 (同一个页面、把一方的片列进另一方的作品表、用另一方的名字作页面主名; 两人手里
+  是同一页、页上列着两人的展示名、一方采用着它也算同一个页面, 见 ``pages_listing_both``), 而至少
   ``NOT_SAME_MIN_GROUPS`` 个独立站点组各有两人各自的页面 (sougouwiki 的页面也算), 并且满足其一: 再多一个站点组分开; 给两人各立一页的站在一方的页面上列着另一方的名字;
   列着两个名字的页面的作品表里有本人的片、没有对方的; 身高三围相差很大. 只差一个名字: 资料站的别名栏记的是用过的名字, 同名的两个人各自都用过它.
 - **只靠弱名连上**: 两边共同的名字全是只有名没有姓的写法、多人共用的别名, 或 (有站给两人各立一页、身材相差很大时) 比对键不足
@@ -13,17 +14,22 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from ..enums import SiteName
 from ..utils.name_key import match_key
-from .actor_dup import NOT_SAME_MIN_GROUPS
+from .actor_dup import NOT_SAME_MIN_GROUPS, normalize_id
 from .actor_identity import source_group
-from .actor_second_evidence import SecondEvidence
+from .actor_second_evidence import EXCLUDED_SITES, SPLIT_ID_KEYS, SecondEvidence, Side
+from .name_keyed_pages import NAME_KEYED_SITES
 from .name_strength import SHORT_NAME_MIN_KEY, is_given_only
 
-__all__ = ["PageList", "PairSide", "common_names", "settle_pair"]
+if TYPE_CHECKING:
+    from ..crawlers.actor import ActorMetadata
+
+__all__ = ["PageList", "PairSide", "common_names", "page_ref", "pages_listing_both", "settle_pair"]
 
 
 @dataclass(frozen=True)
@@ -78,6 +84,42 @@ def _wiki_apart(a: PairSide, b: PairSide, weak: Collection[str]) -> bool:
     return all(match_key(s.name) not in known or bool(p.films & s.films) for s, p in ((a, one), (b, two)))
 
 
+def page_ref(site: str, meta: ActorMetadata) -> str:
+    """同一个外部页的认法: 站点编号, 没有就看网址."""
+    key = SPLIT_ID_KEYS.get(site, site)
+    return normalize_id(key, meta.provider_ids.get(key)) or (meta.source_url or "").strip()
+
+
+def pages_listing_both(
+    a: Side,
+    b: Side,
+    held: tuple[Mapping[str, ActorMetadata], Mapping[str, ActorMetadata]],
+    *,
+    weak_names: Collection[str] = (),
+) -> list[str]:
+    """站点把两人列在同一页的站: 两人手里的快照是同一个外部页 (站点编号或网址相同), 页上 (主名、现名、别名) 列着两人的展示名,
+    至少一方采用着这一页 (``Side.snapshots``, 只填空的不算).
+
+    另一方没采用也算: 多半是这一页判给了对方 (``handlers/actor_borrowed_name.py`` 的 ``borrowed_pages``、合并审核未结的共有页),
+    这正是两人是不是同一人要人看的地方. ``held``: 两人手里的快照 (``Actor.raw``), 调用方先去掉作品比对判定不是本人的站;
+    展示名是弱名 (``weak_names``) 的、按罗马字归页的站不算."""
+    keys = {match_key(a.name), match_key(b.name)}
+    if "" in keys or len(keys) < 2 or keys & {match_key(n) for n in weak_names}:
+        return []
+    found: list[str] = []
+    for site in sorted(held[0].keys() & held[1].keys()):
+        if site in EXCLUDED_SITES or site in NAME_KEYED_SITES:
+            continue
+        adopted = a.snapshots.get(site) or b.snapshots.get(site)
+        one, two = held[0][site], held[1][site]
+        if adopted is None or not (ref := page_ref(site, one)) or ref != page_ref(site, two):
+            continue
+        names = {match_key(n) for n in (adopted.name, adopted.current_name, *adopted.aliases) if n}
+        if keys <= names:
+            found.append(site)
+    return found
+
+
 def settle_pair(
     a: PairSide,
     b: PairSide,
@@ -86,11 +128,13 @@ def settle_pair(
     shared: Collection[str] = (),
     far: Collection[str] = (),
     weak_names: Collection[str] = (),
+    same_page: Collection[str] = (),
 ) -> str | None:
     """不构成同一人证据的理由 (见模块说明); 定不下来返回 ``None``.
 
-    ``shared``: 两边共同的名字里多人共用的; ``far``: 差别很大的身高三围; ``weak_names``: 两人展示名里的弱名 (与 ``find_second_evidence`` 同一份)."""
-    if evidence.main_named or any(e.kind != "alias" for e in evidence.items):
+    ``shared``: 两边共同的名字里多人共用的; ``far``: 差别很大的身高三围; ``weak_names``: 两人展示名里的弱名 (与 ``find_second_evidence`` 同一份);
+    ``same_page``: 站点把两人列在同一页的站 (``pages_listing_both``): 有就定不下来, 交人工."""
+    if same_page or evidence.main_named or any(e.kind != "alias" for e in evidence.items):
         return None
     sites = evidence.apart_sites | ({str(SiteName.SOUGOUWIKI)} if _wiki_apart(a, b, weak_names) else set())
     apart = {source_group(site) for site in sites}

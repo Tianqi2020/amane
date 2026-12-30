@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 from ...aggregate.actor_conflict_settle import MEASUREMENTS, SETTLED_FIELDS, Settled, settle_conflict, user_decided
 from ...aggregate.actor_identity import (
+    BODY_HELD,
     CLAIM_HELD,
     FILL_ONLY,
     LIBRARY_SITE,
@@ -40,7 +41,13 @@ from ...aggregate.actor_identity import (
     stored_values,
     vote_fields,
 )
-from ...aggregate.actor_unverified import COMPILATION_ACTORS, chain_evidence, evidence_digest, not_adopted
+from ...aggregate.actor_unverified import (
+    COMPILATION_ACTORS,
+    chain_evidence,
+    closing_reason,
+    evidence_digest,
+    rules_out,
+)
 from ...aggregate.actor_vote import STORED_SITE
 from ...aggregate.birthday_precision import PlaceholderTable, lone_new_year, new_year_reduced
 from ...aggregate.birthday_slip import slipped_placeholders
@@ -421,7 +428,11 @@ class ActorFieldRejudger(RowRejudger):
                 f"{why}: 有证据了, 按缓存重算一次演员资料采用",
                 {"recheck_actor": row.actor_id},
             )
-        resolution, reason = not_adopted(meta, verified, refs, record.reason if record else row.reason)
+        if record is not None and (record.detail or {}).get(BODY_HELD) and not rules_out(meta, verified, refs):
+            return RejudgeOutcome.KEEP, f"{record.reason}: 留给人工", {}
+        resolution, reason = closing_reason(
+            meta, verified, refs, record.reason if record else row.reason, (record.detail or {}) if record else {}
+        )
         base = draft_fingerprint(ActorFieldReviewDraft(row.field, row.kind, row.candidates, None, ""))
         fingerprint = f"{base}+{evidence_digest(meta, verified, refs)}"
         assert row.id is not None

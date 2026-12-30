@@ -20,7 +20,7 @@ import structlog
 from ..aggregate.actor_dup import is_short_kana, is_weak_name, profile_evidence
 from ..aggregate.actor_identity import FILL_ONLY, SiteStatus  # (fork)
 from ..aggregate.actor_identity_rules import has_real_profile
-from ..aggregate.actor_pair_settle import PageList, PairSide, common_names, settle_pair  # (fork)
+from ..aggregate.actor_pair_settle import PageList, PairSide, common_names, pages_listing_both, settle_pair  # (fork)
 from ..aggregate.actor_second_evidence import (
     PairCast,
     SecondEvidence,
@@ -115,6 +115,10 @@ class PairCheck:
     """(fork) 库里的材料已说明这一对不构成同一人的证据 (``aggregate/actor_pair_settle.py``): 不提待审, 已有的重审时撤回."""
     listed_apart: str | None = None
     """(fork) ``hard`` 里「出演名单把两人分开列」那一条; 按来源组数另判同片的调用方把它排除."""
+    same_page: tuple[str, ...] = ()
+    """(fork) 站点把两人列在同一页的站 (``pages_listing_both``); 有就没有 ``settled``."""
+    apart_settled: str | None = None
+    """(fork) 不看 ``same_page`` 时的 ``settled``: 判这类共有页本身是谁的 (``actor_mixed_pages``) 用, 这一页不能给自己作证."""
 
     @property
     def note(self) -> str:
@@ -481,8 +485,21 @@ class StageNameUpdater:
         # (fork) 两条官方记录 (DMM 女优编号不同、资料站各有条目) 只进待审, 不自动合并
         if (two := await self._repo.two_official_records([first.name, second.name])) is not None:
             hard.append(two)
-        settled = await self._settled(first, second, side_a, side_b, evidence, weak, far)
-        return PairCheck(evidence, hard, settled, apart)
+        held = (await self._held_pages(first), await self._held_pages(second))
+        same = tuple(pages_listing_both(side_a, side_b, held, weak_names=weak))
+        settled, apart_settled = await self._settled(first, second, side_a, side_b, evidence, weak, far, same)
+        return PairCheck(evidence, hard, settled, apart, same_page=same, apart_settled=apart_settled)
+
+    async def _held_pages(self, actor: Actor) -> dict[str, ActorMetadata]:
+        """(fork) 她手里的站点快照 (``Actor.raw``), 作品比对判定不是她的 (``foreign``) 不算."""
+        assert actor.id is not None
+        foreign = {r.site for r in await self._repo.list_actor_identity_records(actor.id) if r.status == "foreign"}
+        found: dict[str, ActorMetadata] = {}
+        for site, payload in (actor.raw or {}).items():
+            if site not in foreign and isinstance(payload, dict):
+                with suppress(ValueError):  # 旧快照解析不出就当没有
+                    found[site] = ActorMetadata.model_validate(payload)
+        return found
 
     async def weak_names(self, first: str, second: str) -> list[str]:
         """(fork) 一对展示名里的弱名 (短假名 / 多人共用 / 太短或不含汉字假名)."""
@@ -505,12 +522,14 @@ class StageNameUpdater:
         evidence: SecondEvidence,
         weak: Collection[str],
         far: Collection[str],
-    ) -> str | None:
-        """(fork) 按库里已有的材料看这一对是不是不构成同一人的证据 (``settle_pair``)."""
+        same_page: Collection[str] = (),
+    ) -> tuple[str | None, str | None]:
+        """(fork) 按库里已有的材料看这一对是不是不构成同一人的证据 (``settle_pair``); 返回看 ``same_page`` 与不看它的两个结论."""
         a, b = await self._pair_side(first, side_a), await self._pair_side(second, side_b)
         pair = (a.name, b.name)
         shared = [n for n in common_names(a, b) if await alias_is_shared(self._repo, n, ignore=pair)]
-        return settle_pair(a, b, evidence, shared=shared, far=far, weak_names=weak)
+        apart = settle_pair(a, b, evidence, shared=shared, far=far, weak_names=weak)
+        return settle_pair(a, b, evidence, shared=shared, far=far, weak_names=weak, same_page=same_page), apart
 
     async def _pair_side(self, actor: Actor, side: Side) -> PairSide:
         assert actor.id is not None

@@ -7,7 +7,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from amane.aggregate.actor_identity import FilmRefs, SiteStatus, identity_key, resolve_site_results
+from amane.aggregate.actor_identity import (
+    FilmRefs,
+    PageClaim,
+    SiteStatus,
+    build_film_refs,
+    identity_key,
+    resolve_site_results,
+)
 from amane.config import ActorScrapingConfig, HotSettings
 from amane.crawlers.actor import ActorFetcher, ActorMetadata
 from amane.db.models import FacetDedupSource, FacetDedupStatus, FacetKind
@@ -16,6 +23,7 @@ from amane.db.repos import ActorIdentityDraft
 from amane.enums import ActorGender, SiteName
 from amane.handlers.actor_borrowed_name import (
     DECLINE_PREFIX,
+    blocked_by_rival,
     borrowed_pages,
     co_listed_films,
     decline_basis,
@@ -448,3 +456,123 @@ def test_dmm_id_rescues_only_pages_that_are_not_adopted(ids: tuple[str, ...], re
     resolution = resolve_site_results(results, dict.fromkeys(results, refs), display_name=_HERS, order=[*results])
     assert resolution.status["wikipedia"] is not SiteStatus.ACCEPTED
     assert _rescued_by_dmm_id(results, resolution, ids) == rescued
+
+
+@pytest.mark.asyncio
+async def test_a_page_both_hold_is_no_evidence_and_waits_for_the_pending_merge(repo: Repository) -> None:
+    hers, other = await _borrowed_setup(repo, {"javlibrary": [_HERS], "avwiki": [_THEIRS]})
+    shared = _page(_THEIRS, aliases=(_HERS,), films=("ZZT-001", "ZZT-002"), ident="mixed")
+    theirs = {**_own_pages(_OTHER, "b", ("ZZT-002",)), "avbase": _page(_THEIRS, films=("ZZT-002",), ident="b-avbase")}
+    await _pages_of(repo, other, {**theirs, "javdb": shared}, matched=("zzt002",))
+    await _pages_of(repo, hers, {**_own_pages(_HERS, "a", ("ZZT-001",)), "javdb": shared}, matched=("zzt001",))
+    hers, other = await _actor(repo, _HERS), await _actor(repo, _OTHER)
+    assert hers.id is not None and other.id is not None
+    await repo.save_actor(other, aliases=[_THEIRS])
+    other = await _actor(repo, _OTHER)
+    assert hers.id is not None and other.id is not None
+    assert await separate_people(repo, hers, other) is not None  # 共有页不能否定「两人各立一页」
+    assert not await blocked_by_rival(repo, hers, other.id, "javdb", shared)  # 没有待审的合并
+    draft = FacetGroupDraft(
+        kind=FacetKind.ACTOR,
+        names=[_HERS, _OTHER],
+        suggested_canonical=_HERS,
+        reason="x",
+        source=FacetDedupSource.SITE_ID,
+    )
+    assert await repo.add_pending_facet_dedup(draft) is not None
+    # 页面主名是另一位采用页写着的名字: 本演员先不用, 另一位照用
+    assert await blocked_by_rival(repo, hers, other.id, "javdb", shared)
+    assert not await blocked_by_rival(repo, other, hers.id, "javdb", shared)
+
+
+@pytest.mark.asyncio
+async def test_a_shared_page_belongs_to_the_side_named_by_its_aliases(repo: Repository) -> None:
+    """页面主名 (汉字写法) 两边都对不上时, 按页面别名里的非通用名认."""
+    hers, other = await _borrowed_setup(repo, {"javlibrary": [_HERS]})
+    shared = _page("架空別名", aliases=(_THEIRS,), ident="mixed")
+    theirs = {**_own_pages(_OTHER, "b", ("ZZT-002",)), "avbase": _page(_THEIRS, ident="b-avbase"), "javdb": shared}
+    await _pages_of(repo, other, theirs)
+    hers = await _pages_of(repo, hers, {**_own_pages(_HERS, "a", ("ZZT-001",)), "javdb": shared})
+    other = await _actor(repo, _OTHER)
+    assert hers.id is not None and other.id is not None
+    draft = FacetGroupDraft(
+        kind=FacetKind.ACTOR,
+        names=[_HERS, _OTHER],
+        suggested_canonical=_HERS,
+        reason="x",
+        source=FacetDedupSource.SITE_ID,
+    )
+    assert await repo.add_pending_facet_dedup(draft) is not None
+    assert await blocked_by_rival(repo, hers, other.id, "javdb", shared)
+    assert not await blocked_by_rival(repo, other, hers.id, "javdb", shared)
+
+
+def test_a_blocked_shared_page_confirms_nothing_and_proposes_the_merge() -> None:
+    films = tuple(f"ZZT-0{i:02d}" for i in range(1, 9))
+    pages: dict[str, ActorMetadata | None] = {
+        "javdb": _page(_THEIRS, aliases=(_HERS,), films=films, ident="mixed"),
+        "avwiki_perfect": _page(_HERS, films=films[1:], ident="a-avwiki"),
+    }
+    refs = build_film_refs([("ZZT-001", ["t"], "2020-01-01")])
+    claims = {"javdb": [PageClaim(7, _THEIRS, True, blocks=True)]}
+    res = resolve_site_results(pages, refs, display_name=_HERS, order=("javdb", "avwiki_perfect"), page_claims=claims)
+    assert res.status["javdb"] is SiteStatus.HELD
+    assert res.assessments["avwiki_perfect"].detail.get("cross_site_with") is None
+    assert [(site, claim.actor_id) for site, claim in res.same_person_claims] == [("javdb", 7)]
+
+
+def _split_pages(name: str, mark: str, films: tuple[str, ...]) -> dict[str, ActorMetadata]:
+    """三个独立来源组各一页, 带站点编号 (avbase、javstash) 或各自的网址 (sougouwiki)."""
+    ids = {"avbase": {"avbase": f"{mark}1"}, "javstash": {"javstash": f"{mark}-stash"}, "sougouwiki": {}}
+    return {
+        site: _page(name, films=films, ident=f"{mark}-{site}").model_copy(update={"provider_ids": pid})
+        for site, pid in ids.items()
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decided", [False, True])
+async def test_borrowed_page_listing_both_names_is_proposed_not_merged(repo: Repository, decided: bool) -> None:
+    """(fork) 判给另一位的页面也列着本人的展示名, 而三个来源组给两人各立一页: 提「可能同一人」待审, 不合并;
+    用户判过不是同一人的不再提. 重审也不因「各有各的页面」撤掉."""
+    from amane.reviews.rejudge.facet_dedup import FacetDedupRejudger
+    from amane.reviews.rejudge.protocol import RejudgeOutcome
+
+    await _film(repo, "ZZT-001", [_HERS], {"javlibrary": [_HERS], "avwiki": [_THEIRS]})
+    await repo.upsert_metadata("ZZT-002", actors=[_OTHER])
+    hers, other = await _actor(repo, _HERS), await _actor(repo, _OTHER)
+    assert hers.id is not None and other.id is not None
+    await repo.save_actor(other, aliases=[_THEIRS])
+    shared = _page(_THEIRS, aliases=(_OTHER, _HERS), films=("ZZT-002", "ZZT-009"), ident="mixed").model_copy(
+        update={"provider_ids": {"javdb": "Mm999"}}
+    )
+    theirs = _split_pages(_OTHER, "b", ("ZZT-002",))
+    theirs["avbase"] = theirs["avbase"].model_copy(update={"name": _THEIRS, "current_name": _OTHER})
+    await _pages_of(repo, await _actor(repo, _OTHER), {**theirs, "javdb": shared}, matched=("zzt002",))
+    mine = _split_pages(_HERS, "a", ("ZZT-001",))
+    await _pages_of(repo, hers, mine, matched=("zzt001",))
+    await repo.update_actor(hers.id, gender=ActorGender.FEMALE)
+    if decided:
+        row = await repo.add_pending_facet_dedup(
+            FacetGroupDraft(kind=FacetKind.ACTOR, names=[_HERS, _OTHER], reason="x", source=FacetDedupSource.SITE_ID)
+        )
+        assert row is not None and row.id is not None
+        await repo.reject_facet_dedup(row.id)
+    for _ in range(2):  # 再刮一遍结果不变
+        await _scrape(repo, hers.id, {**mine, "javdb": shared})
+        records = {r.site: r.status for r in await repo.list_actor_identity_records(hers.id)}
+        assert records["javdb"] == SiteStatus.UNUSED  # 这一页仍是那一位的
+        rows, _total = await repo.list_facet_dedup_reviews(kind=FacetKind.ACTOR)
+        assert [r.status for r in rows] == [FacetDedupStatus.REJECTED if decided else FacetDedupStatus.PENDING]
+        assert {a.name for a in await repo.get_actors_by_names([_HERS, _OTHER])} == {_HERS, _OTHER}
+    if decided:
+        return
+    [row] = rows
+    assert set(row.names) == {_HERS, _OTHER}
+    updater = StageNameUpdater(repo, HotSettings())
+    check = await updater.pair_check(hers.id, other.id)
+    assert check.same_page == ("javdb",) and check.settled is None
+    assert check.apart_settled is not None  # 不看这一页时三个来源组仍把两人分开 (判这一页是谁的照旧)
+    [verdict] = await FacetDedupRejudger(repo, HotSettings()).judge_rows([row])
+    assert verdict.outcome is RejudgeOutcome.KEEP, verdict.reason
+    assert await ACTOR_TARGETS["actor-same-page-pair"](repo, [hers.id, other.id]) == {hers.id, other.id}

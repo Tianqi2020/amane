@@ -88,6 +88,7 @@ class IdentityRules:
     """(fork, 用户 12-21) 页面作品表里库里有完整官方名单的影片 (可核对片) 中, 官方名单列的是别的演员的片数占比超过它, 就判页面不是同一人."""
     foreign_min_conflicts: int = 2
     """冲突片数至少这么多才判不是同一人 (只有 1 部冲突样本太小, 只记进身份记录)."""
+    short_name_min_films: int = 2
     birth_year_conflict: int = 1
     """(fork) 页面生日年份与多来源一致值差到这么多年算冲突 (``actor_identity._body_contradiction``)."""
     height_conflict_cm: int = 4
@@ -110,6 +111,7 @@ class IdentityRules:
     def from_config(cls, cfg: ActorScrapingConfig) -> IdentityRules:
         return cls(
             foreign_conflict_ratio=cfg.identity_foreign_conflict_ratio,
+            short_name_min_films=cfg.identity_short_name_min_films,
             birth_year_conflict=cfg.identity_birth_year_conflict,
             height_conflict_cm=cfg.identity_height_conflict_cm,
             female_only_sites=frozenset(cfg.identity_female_only_sites),

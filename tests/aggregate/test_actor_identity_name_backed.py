@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from amane.aggregate.actor_identity import (
+    BODY_HELD,
     NAME_BACKED,
     SiteStatus,
     body_contradiction,
@@ -28,8 +29,8 @@ def _page(name: str, **values: Any) -> ActorMetadata:
     return ActorMetadata(name=name, **values)
 
 
-def _resolve(results: dict[str, ActorMetadata | None], display: str, **kwargs: Any):
-    refs = build_film_refs([("LIB-001", ["t"], "2020-01-01")])
+def _resolve(results: dict[str, ActorMetadata | None], display: str, films: int = 2, **kwargs: Any):
+    refs = build_film_refs([(f"LIB-00{i}", ["t"], "2020-01-01") for i in range(1, films + 1)])
     return resolve_site_results(results, refs, display_name=display, order=_ORDER, **kwargs)
 
 
@@ -216,6 +217,19 @@ def test_zero_overlap_short_name_page_against_agreeing_sources(xslist: dict[str,
     assert _resolve(_short(**xslist), "はな").status["xslist"] is status
 
 
+def test_short_name_body_needs_films_and_an_unexplained_value() -> None:
+    results = _short(birthday="1993-02-15")
+    held = _resolve(results, "はな")
+    assert held.status["xslist"] is SiteStatus.HELD
+    assert held.assessments["xslist"].detail[BODY_HELD]
+    assert "xslist" not in held.closures  # 留给人看, 程序不结案
+    assert _resolve(results, "はな", films=1).status.get("xslist") is not SiteStatus.HELD
+    pages = {s: m for s, m in results.items() if m is not None}
+    carrier = {"javdb": _page("はな", birthday="1993-02-16")}  # 另一来源组的已采用页给着这个生日 (差一天)
+    assert body_contradiction("xslist", pages["xslist"], pages, IdentityRules())
+    assert not body_contradiction("xslist", pages["xslist"], pages, IdentityRules(), carrier)
+
+
 def test_conflict_thresholds_are_configurable() -> None:
     results = _short(birthday="1993-02-15", height=163)
     pages = {s: m for s, m in results.items() if m is not None}
@@ -224,3 +238,18 @@ def test_conflict_thresholds_are_configurable() -> None:
     )
     assert body_contradiction("xslist", pages["xslist"], pages, IdentityRules())
     assert not body_contradiction("xslist", pages["xslist"], pages, loose)
+
+
+def test_a_body_held_page_is_still_closed_when_its_films_rule_her_out() -> None:
+    results = _short(birthday="1993-02-15")
+    page = results["xslist"]
+    assert page is not None
+    results["xslist"] = page.model_copy(
+        update={"film_numbers": [f"OTH-{i:03d}" for i in range(1, 9)], "films_complete": True}
+    )
+    minnano = results["minnano"]
+    assert minnano is not None
+    results["minnano"] = minnano.model_copy(update={"film_numbers": ["LIB-001", "LIB-002", "LIB-003"]})
+    res = _resolve(results, "はな")
+    assert res.status["xslist"] is SiteStatus.HELD
+    assert "xslist" in res.closures
