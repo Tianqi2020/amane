@@ -443,3 +443,24 @@ async def test_avatar_off_without_repo_warns(resource_store: ResourceStore, _fak
 
     assert result.result is not None and result.result.upscaled == 1
     assert any(e["log_level"] == "warning" and "actor_avatar" in e["event"] for e in logs)
+
+
+@pytest.mark.asyncio
+async def test_already_upscaled_never_reaches_the_gpu_gate(
+    resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+):
+    """已有成品的图在过显存守卫之前就跳过: 守卫会卸模型, 显卡忙时还会停掉整批."""
+    await _seed_upscaled(resource_store, _URL, product_damaged=False)
+    waited: list[object] = []
+
+    class Gate:
+        async def wait(self, *args: object) -> str:
+            waited.append(args)
+            return "gpu_busy"
+
+    handler = UpscaleHandler(resource_store, _hot())
+    monkeypatch.setattr(handler, "_gate", Gate())
+    result = await handler.handle(UpscalePayload())
+
+    assert result.result is not None
+    assert (waited, result.result.skipped, result.result.stop_reason) == ([], 1, None)

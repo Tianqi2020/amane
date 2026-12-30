@@ -269,8 +269,8 @@ class CostarRejudger(RowRejudger):
         males = await self._repo.costar_male_names(list(names))
         if not males:
             return males
-        # 与刮削同一个函数, 标签 / 标题 / 演员标记取自全部现行快照 (meta.raw), 不只看 meta.tags / meta.title
-        snaps = [s for s in current_sources(getattr(meta, "raw", None)).values() if isinstance(s, Mapping)]
+        # 与刮削同一个函数, 标签 / 标题 / 演员标记取自现行网上来源快照 (旧 NFO 不作判定依据), 不只看 meta.tags / meta.title
+        snaps = self._web_snapshots(meta)
         marks = [m for s in snaps for m in (s.get("placeholder_values") or {}).get("actor_marks", [])]
         texts = [*(t for s in snaps for t in (s.get("tags") or [])), *(s.get("title") or "" for s in snaps)]
         identity = await load_actor_identity(self._repo, list(males))

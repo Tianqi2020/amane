@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -378,6 +379,7 @@ async def scan_source_gaps(
             meta = facts.meta
             assert meta.id is not None
             gaps = classify(facts, hot, downloaded=downloaded, backfill=backfill, now=stamp)
+            await asyncio.sleep(0)  # 归类是纯 CPU (一部几毫秒): 逐部让出事件循环, 全库盘点时接口照常应答
             old_rows = existing.get(meta.id, {})
             rows: dict[str, SourceGap] = {}
             for item, gap in gaps.items():

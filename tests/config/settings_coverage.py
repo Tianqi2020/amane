@@ -1151,6 +1151,12 @@ EXEMPT: dict[str, str] = {
     "library_defaults.nfo_template": "只预填新建库表单, 后端不读; 行为由 library.nfo_template 承担.",
     "library_defaults.trailer_template": "只预填新建库表单, 后端不读; 行为由 library.trailer_template 承担.",
     "library_defaults.subtitle_template": "只预填新建库表单, 后端不读; 行为由 library.subtitle_template 承担.",
+    "nfo_import.fallback_model": "(fork, Q352) 本分支只加设置字段与界面, 读取它的调用路径在同一批的另一路实现; 合进集成分支时改登记到 BEHAVIOR.",
+    "nfo_import.fallback_skip_minutes": "(fork, Q352) 本分支只加设置字段与界面, 读取它的调用路径在同一批的另一路实现; 合进集成分支时改登记到 BEHAVIOR.",
+    "nfo_import.task_models.*.provider": "(fork, Q352) 本分支只加设置字段与界面, 读取它的调用路径在同一批的另一路实现; 合进集成分支时改登记到 BEHAVIOR.",
+    "nfo_import.task_models.*.model": "(fork, Q352) 本分支只加设置字段与界面, 读取它的调用路径在同一批的另一路实现; 合进集成分支时改登记到 BEHAVIOR.",
+    "nfo_import.task_models.*.fallback_model": "(fork, Q352) 本分支只加设置字段与界面, 读取它的调用路径在同一批的另一路实现; 合进集成分支时改登记到 BEHAVIOR.",
+    "llm.fallback_model": "(fork, Q352) 本分支只加设置字段与界面, 读取它的调用路径在同一批的另一路实现; 合进集成分支时改登记到 BEHAVIOR.",
 }
 
 PENDING: dict[str, str] = {

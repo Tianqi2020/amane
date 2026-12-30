@@ -104,7 +104,7 @@ function decisionOf(
   return (decisions ?? []).find((d) => d.start === start && d.masked === masked);
 }
 
-function SpanRow({
+export function SpanRow({
   record,
   span,
   decide,
@@ -165,6 +165,11 @@ function SpanRow({
       {span.model_reason && span.status !== "applied" && (
         <Text size="xs" c="dimmed">
           {t("unmask.modelReason", { reason: span.model_reason })}
+        </Text>
+      )}
+      {span.model && (
+        <Text size="xs" c="dimmed">
+          {t("unmask.scoredBy", { model: span.model })}
         </Text>
       )}
       {known != null && (
