@@ -3545,7 +3545,7 @@ def _gender_sources(state: ExecutionState) -> dict[SourceKey, MediaMetadata | No
     rescue = _rescue_keys(state)
     adopted = set(state.rescue_field_sources.get(str(MetadataField.ACTORS), ()))
     found = {key: data for key, data in state.usable.items() if key not in rescue or key in adopted}
-    web = {
+    web: dict[SourceKey, MediaMetadata | None] = {
         key: data
         for key, data in found.items()
         if data is not None and key.split(":", 1)[0] not in NON_INDEPENDENT_SITES
