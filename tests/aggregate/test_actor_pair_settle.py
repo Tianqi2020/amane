@@ -6,8 +6,9 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from amane.aggregate.actor_pair_settle import PageList, PairSide, settle_pair
-from amane.aggregate.actor_second_evidence import Evidence2, SecondEvidence
+from amane.aggregate.actor_pair_settle import PageList, PairSide, pages_listing_both, settle_pair
+from amane.aggregate.actor_second_evidence import Evidence2, SecondEvidence, Side
+from amane.crawlers.actor import ActorMetadata
 from amane.utils.name_key import match_key
 
 if TYPE_CHECKING:
@@ -221,3 +222,44 @@ def test_sougouwiki_pages_count_as_one_more_site(
     for first, second in ((a, b), (b, a)):
         reason = settle_pair(first, second, evidence, weak_names=weak)
         assert (reason is not None and "sougouwiki 各有" in reason) is settled
+
+
+def _meta(name: str, *aliases: str, ident: str = "", url: str = "") -> ActorMetadata:
+    return ActorMetadata(
+        name=name, aliases=list(aliases), provider_ids={"javdb": ident} if ident else {}, source_url=url or None
+    )
+
+
+_BOTH_ON_IT = _meta("丙山みお", *_BOTH, ident="Mm1")
+
+
+@pytest.mark.parametrize(
+    ("mine", "theirs", "adopted_by", "weak", "found"),
+    [
+        pytest.param(_BOTH_ON_IT, _BOTH_ON_IT, "b", (), ["javdb"], id="one-side-adopts-the-page-listing-both"),
+        pytest.param(_BOTH_ON_IT, _BOTH_ON_IT, "a", (), ["javdb"], id="either-side"),
+        pytest.param(_BOTH_ON_IT, _BOTH_ON_IT, "", (), [], id="nobody-adopts-it"),
+        pytest.param(_BOTH_ON_IT, _meta("丙山みお", *_BOTH, ident="Mm2"), "b", (), [], id="two-pages"),
+        pytest.param(
+            _meta("丙山みお", *_BOTH, url="/p"), _meta("丙山みお", *_BOTH, url="/p"), "b", (), ["javdb"], id="same-url"
+        ),
+        pytest.param(_meta("丙山みお", "乙川花子", ident="Mm1"), _BOTH_ON_IT, "a", (), [], id="lists-one-name"),
+        pytest.param(_BOTH_ON_IT, _BOTH_ON_IT, "b", ("乙川花子",), [], id="weak-name"),
+    ],
+)
+def test_pages_listing_both(
+    mine: ActorMetadata, theirs: ActorMetadata, adopted_by: str, weak: Sequence[str], found: list[str]
+) -> None:
+    """(fork) 两人手里是同一页、页上列着两人的展示名、一方采用着: 站点把两人列在同一页."""
+    a = Side("甲野花子", {"javdb": mine} if adopted_by == "a" else {})
+    b = Side("乙川花子", {"javdb": theirs} if adopted_by == "b" else {})
+    assert pages_listing_both(a, b, ({"javdb": mine}, {"javdb": theirs}), weak_names=weak) == found
+    assert pages_listing_both(a, b, ({}, {"javdb": theirs}), weak_names=weak) == []  # 一方手里没有 (或判定不是她)
+
+
+def test_a_page_listing_both_keeps_the_pair_open() -> None:
+    """三个站点组各立一页也定不下来: 有站把两人列在同一页."""
+    a, b = _side("甲野花子", "乙川花子"), _side("乙川花子")
+    evidence = _evidence("minnano", "javdb", "wikipedia", items=[_ALIAS])
+    assert settle_pair(a, b, evidence) is not None
+    assert settle_pair(a, b, evidence, same_page=["javdb"]) is None

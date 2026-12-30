@@ -6,7 +6,14 @@ import pytest
 from sqlmodel import select
 
 from amane.aggregate.actor_dup import normalize_id
-from amane.aggregate.actor_identity import SiteStatus, build_film_refs, merge_actor_checked, resolve_site_results
+from amane.aggregate.actor_identity import (
+    RIVAL_PAGE,
+    PageClaim,
+    SiteStatus,
+    build_film_refs,
+    merge_actor_checked,
+    resolve_site_results,
+)
 from amane.crawlers.actor import ActorMetadata
 from amane.db import Repository
 from amane.db.models import Actor, ActorCorrection, ActorIdentityRecord
@@ -247,3 +254,49 @@ async def test_only_the_identity_id_of_someone_elses_page_is_dropped(repo: Repos
     merged = merge_actor_checked(pages, resolution, profile_sites=list(pages), image_sites=[])
     fixed = await fix_profile(repo, mine, merged, resolution, pages, RestoredValues())
     assert fixed.provider_ids.get("twitter") == "kakuu_x" and ("wikidata" in fixed.provider_ids) is kept
+
+
+@pytest.mark.parametrize(("left", "source"), [([], None), (["https://x.test/gf.jpg"], "gfriends")])
+async def test_rival_page_avatar_and_link_are_withdrawn_with_records(
+    repo: Repository, left: list[str], source: str | None
+) -> None:
+    """(fork) 合并审核未结、判给对方的共有页: 头像 (合并结果里已没有也一样) 与网址撤下都留修改记录, 理由照实写;
+    头像来源记号跟着留下的图走; 来源待审结案写「共有页归对方」."""
+    rival, gf = "https://x.test/rival.jpg", "https://x.test/gf.jpg"
+    async with repo._write_session() as session:
+        mine = Actor(
+            name="架空壬子",
+            image_urls=[gf, rival],
+            source_urls={"javdb": "https://example.test/mixed"},
+            field_sources={"image_urls": "javdb"},
+        )
+        session.add(mine)
+        await session.commit()
+    assert mine.id is not None
+    films = [f"ZZT-0{i:02d}" for i in range(1, 9)]
+    pages: dict[str, ActorMetadata | None] = {
+        "javdb": ActorMetadata(
+            name="架空別人",
+            aliases=["架空壬子"],
+            film_numbers=films,
+            image_urls=[rival],
+            source_url="https://example.test/mixed",
+        ),
+        "avwiki_perfect": ActorMetadata(name="架空壬子", film_numbers=films[1:], source_url="https://example.test/a"),
+        "gfriends": ActorMetadata(name="架空壬子", image_urls=[gf]),
+    }
+    refs = build_film_refs([("ZZT-001", ["t"], "2020-01-01")])
+    claims = {"javdb": [PageClaim(7, "架空別人", True, blocks=True)]}
+    resolution = resolve_site_results(pages, refs, display_name=mine.name, order=list(pages), page_claims=claims)
+    assert resolution.assessments["javdb"].detail.get(RIVAL_PAGE)
+    assert resolution.closures["javdb"][1].startswith("共有页归对方")
+    merged = merge_actor_checked(pages, resolution, profile_sites=list(pages), image_sites=[])
+    merged = merged.model_copy(update={"image_urls": left})  # 选头像之后留下的
+    fixed = await fix_profile(repo, mine, merged, resolution, pages, RestoredValues())
+    assert fixed.image_urls == left and "javdb" not in fixed.source_urls
+    assert fixed.field_sources.get("image_urls") == source
+    async with repo._session() as session:
+        rows = (await session.exec(select(ActorCorrection))).all()
+    reasons = {(r.kind, r.target): r.reason for r in rows}
+    assert reasons[("source_url", "javdb")] == "合并审核未结的共有页归对方, 等审核结案"
+    assert ("field", "image_urls") in reasons

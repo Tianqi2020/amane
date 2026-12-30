@@ -38,6 +38,7 @@ from .actor_identity import (
     BODY_HELD,
     PAGE_ID_OWNER,
     PAGE_MIXED,
+    RIVAL_PAGE,
     Assessment,
     Evidence,
     FilmRefs,
@@ -261,6 +262,19 @@ def not_adopted(
     return NO_EVIDENCE, f"没有证据能证明是她, 不采用. {why}"
 
 
+def closing_reason(
+    meta: ActorMetadata,
+    verified: Mapping[str, ActorMetadata],
+    refs: FilmRefs,
+    why: str,
+    detail: Mapping[str, object],
+) -> tuple[str, str]:
+    """来源待审结案的 ``(resolution, 依据)``: 合并审核未结、判给对方的共有页 (``RIVAL_PAGE``) 照实写「共有页归对方」, 别的按 ``not_adopted``."""
+    if detail.get(RIVAL_PAGE):
+        return NO_EVIDENCE, f"共有页归对方, 等合并审核结案, 这一页先不采用. {why}"
+    return not_adopted(meta, verified, refs, why)
+
+
 def rules_out(meta: ActorMetadata, verified: Mapping[str, ActorMetadata], refs: FilmRefs) -> bool:
     """页面作品表盖得住她的出道时间, 和库里及核对通过页面的作品一部都不同 (``not_adopted`` 的这一条依据)."""
     theirs = set(refs.numbers)
@@ -412,5 +426,5 @@ def settle_unadopted(
         others = {s: m for s, m in verified.items() if s != site}
         if detail.get(BODY_HELD) and not rules_out(meta, others, site_refs):
             continue  # 身体冲突转待审的页: 作品表排除不了她的才留给人看
-        resolution, reason = not_adopted(meta, others, site_refs, res.reasons.get(site, ""))
+        resolution, reason = closing_reason(meta, others, site_refs, res.reasons.get(site, ""), detail)
         res.closures[site] = (resolution, reason, evidence_digest(meta, others, site_refs))

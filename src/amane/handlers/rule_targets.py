@@ -39,7 +39,8 @@ from ..aggregate.actor_merge import (
     site_group,
 )
 from ..aggregate.actor_overview_pick import is_thin_overview
-from ..aggregate.actor_second_evidence import trusted_snapshots
+from ..aggregate.actor_pair_settle import page_ref, pages_listing_both
+from ..aggregate.actor_second_evidence import Side, trusted_snapshots
 from ..aggregate.actor_unverified import ChainKind, other_owner_birthday, unbacked_generic_chain
 from ..aggregate.birthday_precision import PlaceholderTable, lone_new_year, table_from_entries
 from ..aggregate.birthday_slip import EARLY_DAY_SITES, SLIP_DAYS, days_apart
@@ -52,7 +53,7 @@ from ..aggregate.given_name import given_only
 from ..aggregate.identity import NO_POSITIVE_DIMENSION, build_views, disc_date_relaxed, is_legacy_mark
 from ..aggregate.latest_stage_name import may_have_newer_name, name_usage, overlapping_periods
 from ..aggregate.media_urls import is_bare_host
-from ..aggregate.name_strength import is_generic_name, is_weak_name
+from ..aggregate.name_strength import is_generic_name, is_short_kana, is_weak_name
 from ..aggregate.rescue import MIN_COSTAR_GROUPS
 from ..aggregate.series_gate import not_a_series_reason
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
@@ -1364,6 +1365,48 @@ async def _shared_page_actors(repo: Repository, actor_ids: Sequence[int]) -> set
     }
 
 
+async def _same_page_pairs(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 和库里另一位手里是同一页、页上列着两人的展示名、一方采用着的演员 (``pages_listing_both``; 两位都挑).
+    弱名只按名字本身判 (不查多人共用), 多挑几位无妨."""
+    statuses: dict[int, dict[str, str]] = {}
+    fill: dict[int, set[str]] = {}
+    for r in await repo.list_actor_identity_records():
+        statuses.setdefault(r.actor_id, {})[r.site] = r.status
+        if (r.detail or {}).get(FILL_ONLY):
+            fill.setdefault(r.actor_id, set()).add(r.site)
+    sides: dict[int, Side] = {}
+    held: dict[int, dict[str, ActorMetadata]] = {}
+    pages: dict[tuple[str, str], set[int]] = {}
+    for actor in await repo.get_actors(sorted(statuses)):
+        if actor.id is None:
+            continue
+        own = statuses[actor.id]
+        sides[actor.id] = Side(actor.name, trusted_snapshots(actor.raw, own, fill.get(actor.id, set())))
+        held[actor.id] = {}
+        for site, payload in (actor.raw or {}).items():
+            if own.get(site) == SiteStatus.FOREIGN or not isinstance(payload, dict):
+                continue
+            try:
+                meta = ActorMetadata.model_validate(payload)
+            except ValueError:
+                continue
+            held[actor.id][site] = meta
+            if ref := page_ref(site, meta):
+                pages.setdefault((site, ref), set()).add(actor.id)
+    wanted, found = set(actor_ids), set()
+    for ids in pages.values():
+        if len(ids) < 2 or not ids & wanted:
+            continue
+        ordered = sorted(ids)
+        for i, a in enumerate(ordered):
+            for b in ordered[i + 1 :]:
+                names = (sides[a].name, sides[b].name)
+                weak = [n for n in names if is_weak_name(n) or is_short_kana(n)]
+                if pages_listing_both(sides[a], sides[b], (held[a], held[b]), weak_names=weak):
+                    found |= {a, b} & wanted
+    return found
+
+
 async def _page_only_declines(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
     """(fork) 在只凭「各立一页」记的「不是同一人」里、网上名单没有并列两人的演员."""
     found: set[int] = set()
@@ -1558,6 +1601,7 @@ ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int
     "actor-latin-page-backing": _latin_backed_pages,
     "actor-short-name-body": _short_name_body_pages,
     "actor-shared-page": _shared_page_actors,
+    "actor-same-page-pair": _same_page_pairs,
 }
 
 
