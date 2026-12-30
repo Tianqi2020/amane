@@ -1,7 +1,7 @@
 from datetime import datetime
 from enum import StrEnum
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ...db.models import FacetKind, ImageReviewKind, ImageReviewResolution, ImageReviewStatus, UnresolvedKind
 from ...handlers.organize_preflight import OrganizeGate
@@ -121,11 +121,22 @@ class UnresolvedUnreleaseResponse(BaseModel):
     metadata_id: int
 
 
+class UnresolvedRequeueRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
+
+    media_file_ids: list[int] | None = Field(
+        default=None,
+        description="真排时必填: 预演里数到的文件 (用户在确认框里看到的那一批), 之后才放行的不动",
+    )
+
+
 class UnresolvedRequeueResponse(BaseModel):
     queued_files: int
     """新排进整理队列的文件数 (已被排队中的整理覆盖的不算); ``dry_run`` 时是会排的文件数 (没扣除已在排队的)."""
     films: int = 0
     """涉及的影片数 (只在 ``dry_run`` 时给)."""
+    media_file_ids: list[int] = Field(default_factory=list)
+    """(fork) 会排的文件 (只在 ``dry_run`` 时给); 真排时原样带回."""
     dry_run: bool = False
     organize_held: bool
     """整理现在搁置着 (worker 暂停或 held_types 含 organize): 排进去的任务要到任务页放行才会跑."""

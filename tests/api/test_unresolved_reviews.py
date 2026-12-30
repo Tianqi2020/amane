@@ -26,7 +26,7 @@ from tests.helpers import NUMBER_ONLY_TEMPLATE
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from httpx2 import AsyncClient
+    from httpx2 import AsyncClient, Response
 
     from amane.db.repository import Repository
 
@@ -441,6 +441,38 @@ async def _queued_files(repo: Repository) -> list[int]:
     return sorted(i for t in tasks for i in t.payload["media_file_ids"])
 
 
+async def _requeue_seen(client: AsyncClient) -> Response:
+    """界面的两步: 预演, 再带着预演给出的文件真排; 预演为空时界面不再发请求, 这里带一个不存在的 id."""
+    preview = (await client.post("reviews/unresolved/requeue-organize")).json()
+    return await client.post(
+        "reviews/unresolved/requeue-organize",
+        params={"dry_run": "false", "confirm": "true"},
+        json={"media_file_ids": preview["media_file_ids"] or [0]},
+    )
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_requeue_leaves_files_released_after_preview(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    """预演之后才放行的片不在用户确认过的那一批里, 不排; 不带文件清单的真排返回 422."""
+    await client.post("tasks/worker/hold", json={"types": ["organize"]})
+    a, fa = await _blocked_film(repo, "SEEN-001")
+    b, fb = await _blocked_film(repo, "SEEN-002")
+    await _record_blocked_organize(repo, "/l/SEEN-001.mp4", "/l/SEEN-002.mp4")
+    await client.post("reviews/unresolved/release", json={"metadata_ids": [a]})
+    preview = (await client.post("reviews/unresolved/requeue-organize")).json()
+    assert preview["media_file_ids"] == [fa]
+    await client.post("reviews/unresolved/release", json={"metadata_ids": [b]})
+    real = {"dry_run": "false", "confirm": "true"}
+    assert (await client.post("reviews/unresolved/requeue-organize", params=real)).status_code == 422
+    r = await client.post(
+        "reviews/unresolved/requeue-organize", params=real, json={"media_file_ids": preview["media_file_ids"]}
+    )
+    assert r.json()["queued_files"] == 1
+    assert await _queued_files(repo) == [fa] and fb != fa
+
+
 @pytest.mark.asyncio(loop_scope="function")
 async def test_requeue_after_settings_change_and_manual_release(
     client: AsyncClient, repo: Repository, stop_worker: None
@@ -451,18 +483,18 @@ async def test_requeue_after_settings_change_and_manual_release(
     _, fb = await _blocked_film(repo, "REQ-002")
     assert fa is not None and fb is not None
     await _record_blocked_organize(repo, "/l/REQ-001.mp4", "/l/REQ-002.mp4")
-    r = await client.post("reviews/unresolved/requeue-organize", params={"dry_run": "false", "confirm": "true"})
+    r = await _requeue_seen(client)
     assert r.json()["queued_files"] == 0 and await _queued_files(repo) == []  # 都还挡着
     # 人工放行 a
     await client.post("reviews/unresolved/release", json={"metadata_ids": [a]})
-    r = await client.post("reviews/unresolved/requeue-organize", params={"dry_run": "false", "confirm": "true"})
+    r = await _requeue_seen(client)
     assert r.json()["queued_files"] == 1 and await _queued_files(repo) == [fa]
     assert (
-        await client.post("reviews/unresolved/requeue-organize", params={"dry_run": "false", "confirm": "true"})
+        await _requeue_seen(client)
     ).json()["queued_files"] == 0  # 去重
     # 改设置关掉「NFO 字段冲突」: b 也放行
     assert (await client.patch("config", json={"nfo": {"gate_disabled_kinds": ["nfo_field"]}})).status_code == 200
-    r = await client.post("reviews/unresolved/requeue-organize", params={"dry_run": "false", "confirm": "true"})
+    r = await _requeue_seen(client)
     assert r.json()["queued_files"] == 1 and await _queued_files(repo) == sorted([fa, fb])
 
 
@@ -474,13 +506,13 @@ async def test_requeue_reports_held_organize(client: AsyncClient, repo: Reposito
     await client.post("reviews/unresolved/release", json={"metadata_ids": [a]})
     await client.post("tasks/worker/hold", json={"types": ["organize"]})
     body = (
-        await client.post("reviews/unresolved/requeue-organize", params={"dry_run": "false", "confirm": "true"})
+        await _requeue_seen(client)
     ).json()
     assert body["queued_files"] == 1 and body["organize_held"] is True
     assert await _queued_files(repo) == [fa]
     await client.post("tasks/worker/release", json={"types": ["organize"]})
     assert (
-        await client.post("reviews/unresolved/requeue-organize", params={"dry_run": "false", "confirm": "true"})
+        await _requeue_seen(client)
     ).json()["organize_held"] is False
 
 
@@ -536,7 +568,7 @@ async def test_requeue_dry_run_only_counts(client: AsyncClient, repo: Repository
     assert (body["queued_files"], body["films"], body["dry_run"], body["organize_held"]) == (1, 1, True, True)
     assert await _queued_files(repo) == []  # 只数, 没排
     assert (
-        await client.post("reviews/unresolved/requeue-organize", params={"dry_run": "false", "confirm": "true"})
+        await _requeue_seen(client)
     ).json()["queued_files"] == 1
 
 

@@ -46,6 +46,16 @@ export function DiscardCloudActions({
       if (ok) undiscard.mutate(film);
     });
   };
+  const askUpload = () => {
+    void confirm({
+      title: t("discard.upload"),
+      message: t("discard.uploadConfirm"),
+      confirmLabel: t("discard.upload"),
+      danger: false,
+    }).then((ok) => {
+      if (ok) upload.mutate(film);
+    });
+  };
   if (!unsent && !away && jobs.length === 0) return null;
   return (
     <Stack gap="xs" data-testid="cloud115-discard">
@@ -69,7 +79,7 @@ export function DiscardCloudActions({
             leftSection={<IconCloudUpload size={14} />}
             loading={upload.isPending}
             disabled={jobs.length > 0}
-            onClick={() => upload.mutate(film)}
+            onClick={askUpload}
           >
             {t("discard.upload")}
           </Button>

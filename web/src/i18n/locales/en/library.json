@@ -15,7 +15,8 @@
       "records": "Invalid records",
       "files": "Invalid files and leftover folders"
     },
-    "toTrash": "Old images and files left after organizing are in Logs & data › Recycle bin"
+    "toTrash": "Old images and files left after organizing are in Logs & data › Recycle bin",
+    "removeConfirm": "Scan library “{{name}}” and delete the records of files that no longer exist on disk (folders that cannot be read are not counted). Files on disk are not touched."
   },
   "actionGroups": {
     "menuLabel": "More actions",

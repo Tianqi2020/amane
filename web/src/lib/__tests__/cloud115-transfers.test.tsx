@@ -356,6 +356,42 @@ describe("云下载", () => {
   });
 });
 
+describe("改动 115 的单部与搬动按钮先问", () => {
+  const idle = { transfer: null, on_cloud115: false, status: "active", state: "has_links" } as const;
+
+  it.each<[string, () => ReactElement, RegExp, string]>([
+    [
+      "单部上传",
+      () => (
+        <DiscardCloudActions metadataId={1} onRestoring={() => {}} unsent away={false} />
+      ),
+      /discard\.upload/,
+      "/upload",
+    ],
+    [
+      "单部云下载",
+      () => <DownloadCloud item={film(idle)} />,
+      /cloudDownload\.action/,
+      "/cloud",
+    ],
+  ])("%s", async (_name, element, name, path) => {
+    await open(element());
+    await click(await button(name));
+    expect(posts()).toHaveLength(0);
+    await click(await dialogButton(name));
+    await waitFor(() => expect(posts().map((call) => call.path)).toEqual([path]));
+  });
+
+  it("在 115 上搬动", async () => {
+    cloudLeft = { folder: "/新的", films: 2, size: 10, places: ["/旧"] };
+    await open(<Cloud115TransfersTab />);
+    await click(await button(/fetchFolder\.move/));
+    expect(posts()).toHaveLength(0);
+    await click(await dialogButton(/fetchFolder\.move/));
+    await waitFor(() => expect(posts().map((call) => call.path)).toEqual(["/cloud-move"]));
+  });
+});
+
 describe("弃置片与 115", () => {
   const panel = (props: { unsent: boolean; away: boolean }) => (
     <DiscardCloudActions metadataId={1} onRestoring={() => {}} {...props} />
