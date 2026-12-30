@@ -5,7 +5,7 @@
 
 - 取上一年的年间排行: 票数不再变化, 取的过程中先后不变; 没有票的演员也列在最后. 各年列出的演员相同 (12-24 实测), 只是排序不同;
 - 由正在查询的演员分头取, 直到取完; 取到的页随时保存, 被限速或重启之后只取剩下的;
-- 第一页认不出演员 (页面改版) 时 ``RETRY_S`` 内不再尝试, 照旧按名字搜索.
+- 某一页认不出演员 (页面改版等) 时 ``RETRY_S`` 内不再尝试, 名单取齐前照旧按名字搜索.
 """
 
 from __future__ import annotations
@@ -131,9 +131,10 @@ class NameList:
         return None
 
     def _add(self, record: NameRecord, page_no: int, page: ListedPage) -> None:
-        if page_no == 1 and not (page.cards and page.last):
+        # (fork, Q374) 任何一页认不出演员都不记下: 记成空页会让缺页的名单算作完整, 名单外的人都被当成站内没有
+        if not page.cards or (page_no == 1 and not page.last):
             self._retry_at = time.monotonic() + RETRY_S
-            logger.warning("av_league name list not recognized", year=record.year, retry_s=RETRY_S)
+            logger.warning("av_league name list not recognized", year=record.year, page=page_no, retry_s=RETRY_S)
             return
         record.pages[page_no] = page.cards
         record.last = max(record.last, page.last)
@@ -156,6 +157,8 @@ class NameList:
                 return
             if self._path is not None:
                 self._record = await asyncio.to_thread(_read, self._path)
+            if self._record is not None:  # (fork, Q374) 旧版本记下的空页重取
+                self._record.pages = {number: cards for number, cards in self._record.pages.items() if cards}
             if self._record is not None and self._record.complete:
                 self._index(self._record)
             self._loaded = True

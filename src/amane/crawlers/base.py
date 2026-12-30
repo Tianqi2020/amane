@@ -25,7 +25,7 @@ from .hint import release_years
 from .http import HttpClient, capture_detail, page_rewinder
 from .login_form import LoginForm
 from .login_probe import LoginProbe
-from .parsing import select_number_index
+from .parsing import is_listed_number
 from .same_number import (
     Candidate,
     hint_supports,
@@ -248,7 +248,7 @@ class Crawler(ABC):
     picks_by_file_evidence: ClassVar[bool] = False
     #: (fork) 数据来自本机镜像, 重新请求不走网络 (r18dev): 缓存模式下没按文件时长挑过的快照一律重新挑一次 (之后记号在, 不再重复).
     local_mirror: ClassVar[bool] = False
-    #: 同号有多个条目时最多抓几个详情页来比.
+    #: 同号有多个条目时抓几个详情页来比; (fork) 这几个里没有片长吻合的才接着往后抓.
     SAME_NUMBER_PROBE_LIMIT: ClassVar[int] = 4
 
     @classmethod
@@ -361,13 +361,16 @@ class Crawler(ABC):
     async def _fetch_by_evidence(
         self, urls: list[str], query: SearchQuery, options: FetchOptions | None
     ) -> MediaMetadata | None:
-        """同号有多个条目: 各抓详情页 (至多 ``SAME_NUMBER_PROBE_LIMIT`` 个), 按文件时长、文件名 / 目录名线索挑那一部.
+        """同号有多个条目: 各抓详情页 (``SAME_NUMBER_PROBE_LIMIT`` 个, 没有片长吻合的接着抓), 按文件时长、文件名 / 目录名线索挑那一部.
         挑不出 (不同的片、证据不够) 时登记同号未定并返回 ``None`` (这一来源这次不写入); 都是同一部片或无从比对时取站内排第一的."""
         assert query.file_duration is not None
         fd = query.file_duration
         pages: dict[str, MediaMetadata] = {}
         broken: BrokenDetailError | None = None  # (fork)
-        for url in urls[: self.SAME_NUMBER_PROBE_LIMIT]:
+        for index, url in enumerate(urls):
+            # (fork, Q374) 到上限时还没有片长与文件吻合的条目就接着抓: 对的那部可能排在后面
+            if index >= self.SAME_NUMBER_PROBE_LIMIT and any(fd.matches(p.runtime) is True for p in pages.values()):
+                break
             with capture_detail():
                 try:
                     page = await self._scrape_hit(url, options)
@@ -378,7 +381,7 @@ class Crawler(ABC):
                     if exc.reason is FailureReason.NOT_FOUND:
                         continue
                     raise
-            if page is not None and select_number_index([page.number], query.number) is not None:
+            if page is not None and is_listed_number(page.number, query.number):
                 pages[url] = page
         if not pages:
             self.logger.warning("scrape failed", number=query.number, url=urls[0])
@@ -432,7 +435,7 @@ class Crawler(ABC):
                     capture.pages.clear()  # 弃用的旧地址不是这部片的原文
                     return None
                 raise
-            if result is None or select_number_index([result.number], query.number) is None:
+            if result is None or not is_listed_number(result.number, query.number):
                 self.logger.info("known detail url mismatch, falling back to search", number=query.number, url=known)
                 capture.pages.clear()
                 return None

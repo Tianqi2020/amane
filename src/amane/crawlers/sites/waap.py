@@ -22,11 +22,15 @@ from parsel import Selector
 
 from ...enums import SiteName
 from ..base import Crawler, CrawlerProfile
+from ..host_gate import paced
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..number_prefix_data import WAAP_PREFIXES
 from ..parsing import extract_all_texts
 
 _ENCODING = "cp932"
+HOST = "www.waap.co.jp"
+DEFAULT_RATE = 2.0
+"""拿不到站点设置时的限速 (次/秒), 同 ``SiteConfig`` 类默认."""
 #: 查询番号 → (字母前缀, 数值); 站内 itemcode 的 ``1DT-`` 之类前缀不计.
 _NUMBER = re.compile(r"^([A-Za-z]+)[\s_-]*(\d+)$")
 _ITEMCODE = re.compile(r"^(?:\d+[A-Za-z]+-)?([A-Za-z]+)(\d+)$")
@@ -64,14 +68,17 @@ class WaapCrawler(Crawler):
             name=SiteName.WAAP, studio_official=True, base_url="https://www.waap.co.jp", number_prefixes=WAAP_PREFIXES
         )
 
+    async def _page(self, url: str) -> str:
+        """经主机门取页: 同一主机的请求串行, 间隔按站点设置的 ``rate_limit``."""
+        rate = (self.config.rate_limit if self.config else None) or DEFAULT_RATE
+        return await paced(self.client, HOST, 1 / rate, lambda: self.client.get_html(url, encoding=_ENCODING))
+
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         wanted = _identity(_NUMBER, query.number)
         if wanted is None:
             return None
         key = f"{wanted[0]}{wanted[1]:03d}"
-        text = await self.client.get_html(
-            f"{self.base_url}/work/search.php/{key}?key01={key}&key02=&onrls=new&limit=15&pg=1", encoding=_ENCODING
-        )
+        text = await self._page(f"{self.base_url}/work/search.php/{key}?key01={key}&key02=&onrls=new&limit=15&pg=1")
         html = Selector(text=text)
         for href in html.xpath('//*[@id="item_list_box"]//a/@href').getall():
             found = re.search(r"itemcode=([A-Za-z0-9-]+)", href)
@@ -81,7 +88,7 @@ class WaapCrawler(Crawler):
         return None
 
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
-        html = Selector(text=await self.client.get_html(url, encoding=_ENCODING))
+        html = Selector(text=await self._page(url))
 
         # 栏位: 每个 li 是「标签 ： 值」, 多值栏位的值是链接.
         fields: dict[str, tuple[str, list[str]]] = {}
