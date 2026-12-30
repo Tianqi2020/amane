@@ -82,8 +82,8 @@ async def _solve(path: Path, scope: str, **web: Any) -> None:
     await _solver(path, _Web(**web), _Fetcher()).get_page("https://example.org/a", scope=scope)
 
 
-def test_only_xslist_asks_to_keep_its_clearance() -> None:
-    assert persisted_clearance_scopes() == {"xslist"}
+def test_only_declared_sources_ask_to_keep_their_clearance() -> None:
+    assert persisted_clearance_scopes() == {"xslist", "surugaya"}
 
 
 @pytest.mark.asyncio

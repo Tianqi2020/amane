@@ -20,6 +20,8 @@ class ActorMetadata(BaseModel):
     gender: ActorGender | None = None
     birthday: str | None = None
     birthplace: str | None = None
+    birthday_from: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    """(fork) 维基百科快照的生日取自哪里: ``wikidata`` (P569) 或 ``infobox`` (词条信息框); 只进 raw, 为空不写进快照 (旧快照没记)."""
     height: int | None = None
     bust: int | None = None
     waist: int | None = None
@@ -44,6 +46,14 @@ class ActorMetadata(BaseModel):
     original_credits: dict[str, list[list[str]]] = Field(default_factory=dict, exclude_if=lambda v: not v)
     """(fork) 页面作品表里的每个署名 -> 它的原创作品 ``[日期, 片商, 作品号]`` (avbase, 见 ``avbase_credits.LatestCredit``); 只进 raw.
     为空时不写进快照."""
+    alias_scopes: dict[str, list[str]] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    """(fork) 别名 -> 页面写的适用范围 (minnano ``甲（某企划）`` 的括号): 这个别名只在那个片商 / 企划的片上用
+    (``aggregate/alias_scope.py``); 只进 raw, 为空不写进快照."""
+    solo_credits: dict[str, list[list[str]]] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    """(fork) 页面作品表里的每个署名 -> 它的单人作品 ``[日期, 作品号, 收录它的作品号...]`` (含素人, 不含合集与认得出的再版; avbase, 定现名用); 只进 raw.
+    为空时不写进快照."""
+    name_ids: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    """(fork) 页面列出的名字 -> 它的 DMM 女优编号 (avbase 名字表的链接, 定现名时认「回到旧名」用); 只进 raw. 为空时不写进快照."""
     film_numbers: list[str] = Field(default_factory=list)
     """来源页面列出的作品番号 (大写), 用于确认页面与库里的演员是同一人."""
     film_costars: dict[str, list[str]] = Field(default_factory=dict, exclude_if=lambda v: not v)

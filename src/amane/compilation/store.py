@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Mapping, Sequence
+from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -16,7 +17,7 @@ import aiosqlite
 
 from .avbase import AvbaseWork, WorkRef
 
-__all__ = ["ARCHIVE_CURSOR", "COMPILATION_DB_NAME", "CompilationStore", "now_iso"]
+__all__ = ["ARCHIVE_CURSOR", "COMPILATION_DB_NAME", "CompilationStore", "now_iso", "read_release_dates"]
 
 COMPILATION_DB_NAME = "compilations.db"
 ARCHIVE_CURSOR = "archive_cursor"
@@ -36,6 +37,13 @@ _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID",
 )
 _COLUMNS = "number, prefix, title, release, actors, children, parents, fetched_at, covers"
+
+
+def read_release_dates(path: Path) -> list[tuple[str, str, bool, str]]:
+    """(fork) 存着的作品的 ``(番号, 发行日期, 是否只有一位出演者, 片名)``, 只读打开 (认再版查母片日期用). 同步, 放进线程里调."""
+    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
+        rows = db.execute("SELECT number, release, actors, title FROM avbase_works WHERE release IS NOT NULL")
+        return [(number, release, len(json.loads(actors)) == 1, title) for number, release, actors, title in rows]
 
 
 def now_iso() -> str:

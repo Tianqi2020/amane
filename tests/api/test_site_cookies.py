@@ -347,6 +347,9 @@ class _FakeCorner:
         self.calls.append((scope, url))
         return self.result
 
+    async def close(self) -> None:
+        pass  # 关停时浏览器池会关它
+
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_open_corner_window_endpoint(client: HttpxClient, app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -379,6 +382,26 @@ async def test_open_corner_window_endpoint(client: HttpxClient, app: FastAPI, mo
     assert (await client.post("config/sites/javlibrary/corner-window/open")).status_code == 409
     monkeypatch.setattr(pool, "_corner", None)  # 没启用
     assert (await client.post("config/sites/javlibrary/corner-window/open")).status_code == 409
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_passing_the_window_requeues_films_that_waited_for_it(
+    client: HttpxClient, app: FastAPI, monkeypatch: pytest.MonkeyPatch, stop_worker: None
+) -> None:
+    """等确认期间这部片记进兜底站失败表; 在横幅上过了验证后马上只补抓这个站, 不整理."""
+    from amane.db.repos import RescueOutcome
+    from amane.enums import TaskType
+
+    runtime = app.state.runtime
+    repo = runtime.repo
+    movie = await repo.upsert_metadata(number="ABC-123")
+    waiting = RescueOutcome(site="javlibrary", status="failed", reason="browser_paused", wanted=("title",))
+    await repo.record_rescue_outcomes(movie.id or 0, None, [waiting], fault_threshold=99)
+    monkeypatch.setattr(runtime.browser, "_corner", _FakeCorner(("<html>ok</html>", None)))
+
+    assert (await client.post("config/sites/javlibrary/corner-window/open")).json()["passed"] is True
+    (task,) = await repo.find_tasks(task_types=[TaskType.SCRAPE])
+    assert task.payload["only_sites"] == ["javlibrary"] and task.payload["no_organize"] is True
 
 
 @pytest.mark.asyncio(loop_scope="function")

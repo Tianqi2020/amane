@@ -514,6 +514,20 @@ async def test_pool_solver_only_never_enters_corner_window() -> None:
 
 
 @pytest.mark.asyncio
+async def test_listed_solver_only_source_never_opens_a_window() -> None:
+    """保存过的设置里仍列着只走过盾服务的来源: 不归小窗管, 后台取页与「打开验证窗口」都不开窗."""
+    settings = CornerWindowSettings.from_config(CornerWindowConfig(sites=["xslist"], confirm=False))
+    launcher = _Launcher()
+    corner = _backend(launcher, settings=settings)
+    pool, _solver = _pool(corner, solver=_ChainBackend(SOLVER_BLOCKED))
+
+    assert not corner.handles("xslist")
+    assert await pool.open_corner_window("xslist", URL) is None
+    await pool.get_page(URL, scope="xslist")
+    assert launcher.calls == []
+
+
+@pytest.mark.asyncio
 async def test_pool_opens_corner_window_only_after_solver_fails() -> None:
     launcher = _Launcher()
     corner = _backend(launcher)
@@ -717,7 +731,7 @@ async def test_fetch_without_window_only_reuses_credential() -> None:
 def test_settings_from_config_maps_every_field() -> None:
     config = CornerWindowConfig(
         enabled=False,
-        sites=[" JavLibrary ", "javdb", "javdb"],
+        sites=[" JavLibrary ", "javdb", "javdb", "xslist"],  # xslist 只走过盾服务, 去掉
         anchor=CornerAnchor.TOP_LEFT,
         width=500,
         height=400,
@@ -735,7 +749,7 @@ def test_settings_from_config_maps_every_field() -> None:
         confirm=False,
     )
     defaults = CornerWindowSettings.from_config(CornerWindowConfig())
-    assert defaults.enabled and defaults.sites == frozenset({"javlibrary"})
+    assert defaults.enabled and defaults.sites == frozenset({"javlibrary", "javten"})
     assert defaults.confirm  # 默认开窗前先问
 
 
@@ -930,6 +944,57 @@ async def test_confirm_defers_background_window_and_raises_banner_once() -> None
     assert launcher.calls == []  # 不问就不开窗
     assert backend.pending_scopes() == ["javlibrary"]
     assert events == [("javlibrary", True)]  # 横幅只登记一次
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("solver_passes", "asked"), [(True, []), (False, [("javlibrary", True)])])
+async def test_default_order_is_remote_solver_then_ask_before_a_local_window(
+    solver_passes: bool, asked: list[tuple[str, bool]]
+) -> None:
+    """默认设置下 javlibrary: 远端过盾服务先试; 过了就不问; 没过才问要不要开本机小窗, 不等人点, 这次按推迟返回."""
+    await _assert_solver_then_ask("javlibrary", URL, solver_passes, asked)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("solver_passes", "asked"), [(True, []), (False, [("javten", True)])])
+async def test_javten_default_order_is_the_same_as_javlibrary(
+    solver_passes: bool, asked: list[tuple[str, bool]]
+) -> None:
+    """javten 连接方式同 javlibrary (用户 12-27): 同样先远端过盾, 没过才问, 无人点时按推迟返回."""
+    await _assert_solver_then_ask("javten", "https://javten.com/ja/jav/search?kw=ABC-123", solver_passes, asked)
+
+
+@pytest.mark.asyncio
+async def test_javten_asks_when_the_remote_solver_cannot_be_reached() -> None:
+    launcher = _Launcher()
+    events: list[tuple[str, bool]] = []
+    defaults = CornerWindowSettings.from_config(CornerWindowConfig())
+    corner = _backend(launcher, settings=defaults, on_pending=lambda site, pending: events.append((site, pending)))
+    solver = _ChainBackend((None, RequestFailure(kind=FailureKind.UNEXPECTED, message="connect refused")))
+    pool, _ = _pool(corner, solver=solver)
+
+    html, failure = await pool.get_page("https://javten.com/", scope="javten")
+
+    assert html is None and failure is not None and failure.message == BROWSER_PAUSED_DETAIL
+    assert launcher.calls == [] and events == [("javten", True)]
+
+
+async def _assert_solver_then_ask(site: str, url: str, solver_passes: bool, asked: list[tuple[str, bool]]) -> None:
+    launcher = _Launcher()
+    events: list[tuple[str, bool]] = []
+    defaults = CornerWindowSettings.from_config(CornerWindowConfig())
+    corner = _backend(launcher, settings=defaults, on_pending=lambda site, pending: events.append((site, pending)))
+    solver = _ChainBackend() if solver_passes else _ChainBackend(SOLVER_BLOCKED)
+    pool, _ = _pool(corner, solver=solver)
+
+    html, failure = await pool.get_page(url, scope=site)
+
+    assert solver.calls == 1 and launcher.calls == []
+    assert [event for event in events if event[1]] == asked
+    if solver_passes:
+        assert (html, failure) == (CHAIN_HTML, None)
+    else:
+        assert html is None and failure is not None and failure.message == BROWSER_PAUSED_DETAIL
 
 
 @pytest.mark.asyncio

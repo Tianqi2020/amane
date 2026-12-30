@@ -25,7 +25,12 @@ _FACET_TABLES = {
 
 
 async def finish_restore(
-    session: AsyncSession, record: UndoRecord, result: RestoreResult, inserted: list[tuple[str, dict[str, Any], bool]]
+    session: AsyncSession,
+    record: UndoRecord,
+    result: RestoreResult,
+    inserted: list[tuple[str, dict[str, Any], bool]],
+    *,
+    keep_marked: bool = True,
 ) -> None:
     """``inserted`` = 本批写回的行 (分批提交时每批收尾一次)."""
     from ..db.models import FacetKind, FacetRuleChange, Publisher, Series, Studio
@@ -38,7 +43,7 @@ async def finish_restore(
             for column, model in (("studio", Studio), ("publisher", Publisher), ("series", Series)):
                 if row.get(column):
                     await _get_or_create_named(session, model, row[column])
-        if record.kind == ORPHAN_KIND and root and table in _FACET_TABLES:
+        if keep_marked and record.kind == ORPHAN_KIND and root and table in _FACET_TABLES:
             session.add(  # 放回过的不再当空条目清
                 FacetRuleChange(
                     kind=FacetKind(_FACET_TABLES[table]),

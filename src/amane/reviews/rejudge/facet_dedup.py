@@ -15,7 +15,7 @@
   任一方靠影片侧证据采信的站点快照仍命中对方时, 连接按 ``StageNameUpdater.link_weakness`` 判: 有一条可靠就保持待审, 命中的全是多人共用别名 /
   短假名 -> 撤回; 找不到命中对方的快照时不离线判, 保持.
 - (fork) ``cast_name`` 与 ``site_id`` 待审里一位是影片名单写错一个字建出来的 (``actor_cast_namesake.miscredit_merge``) -> 自动合并;
-  ``cast_name`` 待审里各站给两人各立一页的 (``actor_borrowed_name.separate_people``) -> 记为不是同一人.
+  ``cast_name`` 待审里各站给两人各立一页 (``actor_borrowed_name.separate_people``) 且同片名单并列两人的 -> 记为不是同一人; 只有前者的撤回.
 - (fork) 单人片署名投票 (``actor_cast_namesake.pair_votes``): 现在仍有票的保持待审, 下一条的推断也不撤它; 凭票提的行 (``affected[NAMESAKE_KEY]``) 票没了、页面也连不上 -> 撤回.
 - (fork) 演员的待审按上面判为保持的, 再看库里材料是否已说明不构成同一人的证据 (``aggregate/actor_pair_settle.py``, 与提待审同一口径) -> 撤回.
 """
@@ -48,7 +48,7 @@ from ...db.repo_types import NAMESAKE_KEY, _utcnow
 from ...db.repos.facet_dedup_reviews import pending_evidence
 from ...enum_text import enum_text  # (fork)
 from ...enums import ActorField, SiteName
-from ...handlers.actor_borrowed_name import DECLINE_PREFIX, separate_people  # (fork)
+from ...handlers.actor_borrowed_name import DECLINE_PREFIX, co_listed_films, separate_people  # (fork)
 from ...handlers.actor_cast_namesake import describe_votes, miscredit_merge, namesake_merge, votes_between  # (fork)
 from ...handlers.actor_dup_refine import RefinedAction, conflicting_merges, demote, kept_by_votes, refine_group
 from ...handlers.actor_official_name import official_name_of  # (fork)
@@ -305,6 +305,13 @@ class FacetDedupRejudger(RowRejudger):
             return RejudgeOutcome.KEEP, f"{found}, 仍交人工", {}
         # (fork) 各站给两人各立一页; 单人片还有票的不走到这里
         if why := await separate_people(self._repo, first, second):
+            if not (films := await co_listed_films(self._repo, first, second)):
+                return (  # 撤回不算判过「不是同一个」: 以后有新证据可再提出
+                    RejudgeOutcome.WITHDRAW,
+                    f"证据不足, 可重开: {why}; 但没有同片并列的正面反证, 两条目照旧分开",
+                    {},
+                )
+            why = f"{why}; 网上出演名单把两人并列 ({'、'.join(films[:3])})"
             return RejudgeOutcome.AUTO, f"明确不是同一人: {why}", {"decline": True, "names": names}
         weak: list[str] = []
         for owner, other in ((first, second), (second, first)):
@@ -412,7 +419,7 @@ class FacetDedupRejudger(RowRejudger):
         assert owner.id is not None
         assert other.id is not None
         page_ids = await updater.page_entity_ids(meta)
-        evidence = await updater.evidence(other.id, page_ids, meta.film_numbers)
+        evidence = await updater.evidence(other.id, page_ids, meta.film_numbers, updater.title_names(meta))
         # 独立作品够多 (>= MIN_MERGE_FILMS) 时生成待审的路径本来就直接合并, 不看连接强弱; 这里同口径.
         need = updater.merge_min_films
         weak = await updater.link_weakness(other, meta, evidence, owner.name) if evidence < MIN_MERGE_FILMS else None
@@ -495,6 +502,11 @@ class FacetDedupRejudger(RowRejudger):
                     groups.setdefault(frozenset((a, b)), group)
         return _DupIndex(by_id, groups, updater)
 
+    async def _same_page(self, updater: StageNameUpdater, names: Sequence[str]) -> tuple[str, ...]:
+        """(fork) 两位在库的演员被站点列在同一页的站 (``PairCheck.same_page``); 不是正好两位时为空."""
+        ids = [a.id for a in await self._repo.get_actors_by_names(list(names)) if a.id is not None]
+        return (await updater.pair_check(ids[0], ids[1])).same_page if len(ids) == 2 else ()
+
     async def _judge_site_id(
         self, row: FacetDedupReview, index: _DupIndex, declined: Sequence[frozenset[str]]
     ) -> tuple[RejudgeOutcome, str, dict[str, Any]]:
@@ -508,6 +520,9 @@ class FacetDedupRejudger(RowRejudger):
             return miscredit
         wanted = [frozenset((a, b)) for i, a in enumerate(names) for b in names[i + 1 :]]
         group = next((index.groups[p] for p in wanted if p in index.groups), None)
+        if group is None and len(names) == 2 and (same := await self._same_page(index.updater, names)):
+            # (fork) 站点把两人列在同一页 (``ActorScrapeHandler._propose_same_person`` 提的): 与生成时同一口径
+            return RejudgeOutcome.KEEP, f"{'、'.join(same)} 的同一页仍列着两人的展示名, 仍交人工", {}
         if group is None:
             return (
                 RejudgeOutcome.WITHDRAW,

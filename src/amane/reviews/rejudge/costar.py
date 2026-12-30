@@ -16,8 +16,23 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from ...aggregate.actor_merge import NON_INDEPENDENT_SITES, ExtraCostar, costar_is_protected, is_trans_film, name_keys
+from ...aggregate.actor_merge import (
+    NON_INDEPENDENT_SITES,
+    OFFICIAL_ACTOR_SITES,
+    ExtraCostar,
+    costar_is_protected,
+    has_official_list,
+    is_trans_film,
+    live_official_lists,
+    name_keys,
+)
 from ...aggregate.rescue import MIN_COSTAR_GROUPS, CostarIdentity, CostarReason, judge_costar
+from ...aggregate.single_source import (  # (fork)
+    off_era,
+    official_names_by_source,
+    other_evidence,
+    single_source_doubt,
+)
 from ...aggregate.stale import current_sources
 from ...crawlers.cast_names import cast_roster_scope, clean_cast_names, costar_display_name  # (fork)
 from ...crawlers.models import FilmActor
@@ -33,7 +48,7 @@ ADOPT_REASON = "现行规则会把他补进名单, 要重刮才能写名单"
 
 UNBALANCED_REASON = "名字括号不配对, 是旧规则拆开的括号残段, 按缓存重算 (不联网) 后会接回"
 
-_PAGE_REASONS = (CostarReason.PAGE_UNVERIFIED, CostarReason.PAGE_COUNTER)
+_PAGE_REASONS = (CostarReason.PAGE_UNVERIFIED, CostarReason.PAGE_COUNTER, CostarReason.PAGE_UNMATCHED)
 _HEADCOUNT_REASONS = frozenset({CostarReason.COUNT_MISMATCH, CostarReason.OFFICIAL_COUNT_MATCHED})
 """(fork) 人数核对 (``aggregate/cast_count.py``) 转出来的待审: 重审不改判, 只做前面的撤回判断."""
 _HEADCOUNT_KEEP_REASON = "片名人数 / 官方名单的人数核对仍拦着, 名单人数变了重刮时会重判"
@@ -88,6 +103,8 @@ class CostarRejudger(RowRejudger):
             row.name
         ):  # (fork) 旧规则拆开的括号残段: 按缓存重算后接回「现名（旧名、旧名）」, 这行由整组替换换掉
             return RejudgeOutcome.NEEDS_RESCRAPE, UNBALANCED_REASON, None
+        if row.reason == CostarReason.PAGE_UNMATCHED_LISTED:  # (fork) 人在名单里, 问的是这部是不是她演的
+            return RejudgeOutcome.KEEP, "资料页补进、认不出页面条目是不是本片: 没自动撤下, 等人定", None
         listed = list(meta.actors or [])
         noted = await self._judge_noted_name(row, listed, meta)  # (fork) Q213 名字是编辑备注 / 连写
         if noted is not None:
@@ -137,6 +154,9 @@ class CostarRejudger(RowRejudger):
         if row.reason in _PAGE_REASONS:
             # (fork) 资料页补人被拦下的: 重审看不到反证, 不按 ``judge_costar`` 改判 (否则会排重刮、又转回待审); 资料或名单变了重刮时引擎重判
             return RejudgeOutcome.KEEP, "只凭演员资料页、没过补入条件的, 重刮时重判", None
+        if row.reason == CostarReason.SAME_SEAT:
+            # (fork) 可能同一座位要两个人一起看, 重审只凭这一行定不了: 不按 ``judge_costar`` 改判, 名单变了重刮时引擎会重判
+            return RejudgeOutcome.KEEP, "两个来源给同一座位写了不同的名字, 名单变了重刮时会重判", None
         if row.reason in _HEADCOUNT_REASONS:
             # (fork) 片名人数 / 官方名单的人数核对拦下的: 补不补看名单人数与官方名单, 重审拿不到官方名单是否完整, 不按 ``judge_costar``
             # 判「会补进名单」(否则演员刮完复查会给影片排重刮, 重刮后又转回待审, 每刮一次演员就空转一次); 名单变了重刮时引擎会重判.
@@ -154,12 +174,14 @@ class CostarRejudger(RowRejudger):
             groups=tuple(row.groups),
             ambiguous=row.reason == CostarReason.IDENTITY_AMBIGUOUS,
         )
+        context = await self._single_source_context(row, meta, listed, CostarIdentity(verdict))  # (fork)
         status, why = judge_costar(
             extra,
             CostarIdentity(verdict),
             confirmed_by=sites,
             ts_signal=await self._ts_signal(row, meta),
             ts_film=self._ts_film(meta),
+            **context,
         )
         if str(status) == CostarStatus.ADOPTED.value:  # 聚合模块自带一个同值枚举
             return RejudgeOutcome.NEEDS_RESCRAPE, ADOPT_REASON, None
@@ -184,6 +206,35 @@ class CostarRejudger(RowRejudger):
         if entity is None or not entity.ambiguous:
             return RejudgeOutcome.WITHDRAW, "演员库里这个名字现在只对应一个实体, 不用再指认", None
         return RejudgeOutcome.KEEP, "已在名单里, 名字在演员库对应多个实体, 挂哪个实体待人指认", None
+
+    async def _single_source_context(
+        self, row: CostarRecord, meta: Any, listed: Sequence[str], verdict: CostarIdentity
+    ) -> dict[str, Any]:
+        """(fork) 与刮削同一口径: 本片有没有官方名单, 这个单一来源的署名有没有认错人 / 曾用名的疑点 (清单 B-23)."""
+        keyed = [
+            (key, [str(a.get("name") if isinstance(a, Mapping) else a) for a in snap.get("actors") or []])
+            for key, snap in current_sources(getattr(meta, "raw", None)).items()
+            if isinstance(snap, Mapping) and key.split(":", 1)[0] != NFO_SOURCE
+        ]
+        titles = [str(snap["title"]) for snap in self._web_snapshots(meta) if snap.get("title")]
+
+        def same(a: str, b: str) -> bool:
+            return a == b or bool(name_keys(a) & name_keys(b))
+
+        live = live_official_lists(current_sources(getattr(meta, "raw", None)))
+        official = official_names_by_source(list(live.items()), OFFICIAL_ACTOR_SITES)
+        identity = await load_actor_identity(
+            self._repo, [row.name, *listed], exclude_metadata_id=row.metadata_id, number=meta.number
+        )
+        official_listed = has_official_list(official, listed, same)
+        doubt = single_source_doubt(row.name, listed, [names for _, names in keyed], identity, same)
+        release = str(meta.release) if meta.release else None
+        return {
+            "official_listed": official_listed,
+            "doubt": doubt if not official_listed or verdict is CostarIdentity.UNKNOWN else None,
+            "off_era": off_era(identity.get(row.name), release),
+            "backing": other_evidence(list(row.written.values()), listed, keyed, official, titles, same),
+        }
 
     @staticmethod
     def _web_snapshots(meta: Any) -> list[Mapping[str, Any]]:

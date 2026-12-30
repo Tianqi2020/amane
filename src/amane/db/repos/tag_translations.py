@@ -4,7 +4,7 @@ import re
 from collections.abc import Mapping, Sequence
 
 from sqlalchemy import delete as sqla_delete
-from sqlalchemy import func, or_
+from sqlalchemy import exists, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -12,7 +12,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ...aggregate.stale import current_sources
 from ...enums import Language
 from ...parsing import is_protected_vr_spelling
-from ...undo import recording  # (fork)
+from ...undo import Staged, recording, staged  # (fork)
 from ...utils.glyphs import is_target_glyph
 from ...utils.language import has_kana  # (fork)
 from ...utils.name_key import match_key
@@ -59,9 +59,24 @@ from .facet_rename_record import (  # (fork)
     roll_back,
 )
 from .facet_rename_record import snapshot as rename_snapshot  # (fork)
+from .orphans import OrphanEntity, OrphanKindScan, prune_recorded  # (fork)
 
 _KANA_OR_LATIN = re.compile(r"[぀-ヿ･-ﾟA-Za-z]")
 """平假名、片假名 (含半角片假名) 与拉丁字母, 比台账 C24 的判据多了半角片假名 (它们是合法的假名原文); 汉字也算 Unicode 字母, 不能用 ``has_letter`` 判断."""
+
+
+async def _drop_unlinked_tags(session: AsyncSession, records: Staged, names: Sequence[str]) -> int:
+    """(fork) ``names`` 里没有影片关联、也不是收藏的标签实体删掉并记进撤销记录; 不提交. 返回删除数."""
+    items: list[OrphanEntity] = []
+    linked = exists().where(col(MetadataTag.tag_id) == col(Tag.id))
+    for part in chunks(list(names)):
+        stmt = select(Tag).where(col(Tag.name).in_(part), col(Tag.is_favorite).is_not(True), ~linked)
+        items += [
+            OrphanEntity(id=tag.id, name=tag.name) for tag in (await session.exec(stmt)).all() if tag.id is not None
+        ]
+    scans = [OrphanKindScan(kind=FacetKind.TAG, items=items)]
+    done = await prune_recorded(session, scans, records, context="改标签时清掉", withdraw_reviews=False)
+    return len(items) if done else 0
 
 
 class TagTranslationsRepoMixin(RepositoryMixinBase):
@@ -300,11 +315,12 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
 
         真值已不等于 ``after`` 的影片不动. 被换掉的标签实体不再有影片关联、也不是收藏时随之删除.
         ``source`` 是做这次改动的任务类型 (或 ``manual``), 写进改前改后记录 (``db/raw_archive.py``).
+        (fork) 删掉的标签实体记进撤销记录.
 
         (fork) 用户锁住标签的影片不改, 改动记进「锁住未改」(``nfo_renames``: 影片 id → 这一步本来要同步进 NFO 的改动), 影片 id 放进
         ``skipped``.
         """
-        async with self._write_session() as session:
+        async with self._write_session() as session, staged(session) as records:
             await acquire_write_lock(session)
             locked = await user_locked_facets(session, [c.metadata_id for c in changes])  # (fork) A-18
             held = [c for c in changes if "tags" in locked.get(c.metadata_id, ())]
@@ -323,29 +339,16 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
             # 恢复的是 before: 这次的「改前」是 change.after, 「改后」是 change.before.
             await _record_tag_changes(session, applied, source=source, restore=True)
             replaced = {name for change in applied for name in change.after if name not in change.before}
-            for tag in (await session.exec(select(Tag).where(col(Tag.name).in_(sorted(replaced))))).all():
-                linked = (
-                    await session.exec(select(MetadataTag.metadata_id).where(MetadataTag.tag_id == tag.id))
-                ).first()
-                if linked is None and not tag.is_favorite:
-                    await session.delete(tag)
-            await session.commit()
+            await _drop_unlinked_tags(session, records, sorted(replaced))  # (fork)
+            await records.commit()
             return applied
 
     async def delete_unlinked_tags(self, names: Sequence[str]) -> int:
         """删掉 ``names`` 里没有影片关联、也不是收藏的标签实体, 返回删除数; 有关联或已收藏的不动."""
-        async with self._write_session() as session:
+        async with self._write_session() as session, staged(session) as records:  # (fork)
             await acquire_write_lock(session)
-            deleted = 0
-            for part in chunks(sorted(set(names))):
-                for tag in (await session.exec(select(Tag).where(col(Tag.name).in_(part)))).all():
-                    linked = (
-                        await session.exec(select(MetadataTag.metadata_id).where(MetadataTag.tag_id == tag.id))
-                    ).first()
-                    if linked is None and not tag.is_favorite:
-                        await session.delete(tag)
-                        deleted += 1
-            await session.commit()
+            deleted = await _drop_unlinked_tags(session, records, sorted(set(names)))
+            await records.commit()
             return deleted
 
     async def move_library_tag(

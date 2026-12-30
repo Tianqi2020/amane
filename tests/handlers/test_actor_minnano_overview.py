@@ -1,4 +1,4 @@
-"""(fork) minnano 的经历当简介: 旧快照按留存的演员页补, 维基词条优先; 页面不再给得出简介时撤回."""
+"""(fork) minnano 的区块当简介: 旧快照按留存的演员页补, 维基词条优先; 页面不再给得出简介时撤回."""
 
 from __future__ import annotations
 
@@ -59,7 +59,7 @@ class _Factory:
         ({"minnano": _MINNANO}, "<html>搜索结果</html>", None),
         ({"minnano": _MINNANO, "wikipedia": _WIKI}, _PAGE, ("日本のAV女優。", "wikipedia", _WIKI["source_url"])),
     ],
-    ids=["从留存页补", "没有留存页", "留存页里没有经历", "维基有词条时用维基的"],
+    ids=["从留存页补", "没有留存页", "留存页里没有简介", "维基有词条时用维基的"],
 )
 async def test_overview_of_a_cached_actor(
     repo: Repository,
@@ -106,7 +106,7 @@ async def test_overview_of_a_cached_actor(
         ("wikipedia", [], _PAGE.replace(_STORY, _COMMENT), False),
         ("minnano", [], None, False),
     ],
-    ids=["页面不再算有经历", "锁定的不动", "取自别的站的不动", "没有留存页时按快照"],
+    ids=["页面只剩评论", "锁定的不动", "取自别的站的不动", "没有留存页时按快照"],
 )
 async def test_stored_overview_the_page_no_longer_gives(
     repo: Repository,
@@ -116,7 +116,7 @@ async def test_stored_overview_the_page_no_longer_gives(
     page: str | None,
     cleared: bool,
 ) -> None:
-    """库里的简介取自 minnano, 同一页现在不算经历: 离线重算后清空, 原值留在纠正记录里可还原."""
+    """库里的简介取自 minnano, 同一页现在只剩评论: 离线重算后清空, 原值留在纠正记录里可还原."""
     await repo.upsert_metadata(number="MO-2", actors=[_NAME])
     [actor] = await repo.get_actors_by_names([_NAME])
     assert actor.id is not None

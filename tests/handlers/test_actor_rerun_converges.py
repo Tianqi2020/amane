@@ -141,7 +141,7 @@ async def test_costar_names_come_from_her_own_snapshots(repo: Repository) -> Non
     await repo.upsert_metadata(
         number="CS-3",
         actors=["甲野花子", "乙野桃子"],
-        raw={"javdb": {"actors": [{"name": "甲野花子"}, {"name": "丙野旧名"}]}},
+        raw={site: {"actors": [{"name": "甲野花子"}, {"name": "丙野旧名"}]} for site in ("javdb", "javbus")},
     )
     costar = await repo.get_actor(other)
     assert costar is not None
@@ -159,7 +159,11 @@ async def test_costar_alias_written_later_does_not_change_the_verdict(repo: Repo
     other = await _actor(repo, "月宮春子", "CA-12", gender=ActorGender.FEMALE)
     raw: dict[str, dict[str, object]] = {"javbus": {"actors": [{"name": "小川桃子"}, {"name": "月宮春子"}]}}
     await repo.upsert_metadata(number="CA-13", actors=["月島花子", "月宮春子"], raw=raw)
-    await repo.upsert_metadata(number="CA-14", actors=["月島花子"], raw={"javbus": {"actors": [{"name": "小川桃子"}]}})
+    apart: dict[str, dict[str, object]] = {
+        "javbus": {"actors": [{"name": "小川桃子"}]},
+        "javdb": {"actors": [{"name": "月島花子"}]},
+    }
+    await repo.upsert_metadata(number="CA-14", actors=["月島花子"], raw=apart)
     hot = _hot(SiteName.MINNANO)
     mine = ActorMetadata(name="小川桃子", aliases=["月島花子", "横田まり子"], film_numbers=["ZZ-9"])
     hers = ActorMetadata(name="月宮春子", aliases=["横田まり子"])

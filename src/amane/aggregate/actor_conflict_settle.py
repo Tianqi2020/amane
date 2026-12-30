@@ -28,6 +28,8 @@ from .actor_identity import (
     FieldVote,
     LibraryValue,
     _year_gap,
+    drop_lone_stash_box,
+    second_source_tier,
     source_group,
     vote_fields,
 )
@@ -129,7 +131,11 @@ def _birthday(
     site = vote.winner_site or ""
     if kept and _same_birthday(str(vote.winner), site, kept):
         return Settled(kept, LIBRARY_SITE, f"按来源档次与独立来源多数重投仍是库里的 {kept}: 保留")
-    backers = {source_group(s) for s, v in given.items() if v == str(vote.winner) and s != origin}
+    backers = {  # (fork, 清单 B-16) 低档来源不算第二个独立来源
+        source_group(s)
+        for s, v in given.items()
+        if v == str(vote.winner) and s != origin and second_source_tier(tiers, s)
+    }
     if kept and len(backers) < 2 and (gap := _year_gap(vote.winner, kept)) is not None and gap >= BIRTHDAY_NEAR_DAYS:
         return None  # (用户 12-16) 单一来源给出差一年以上的新生日: 一律转人工
     return Settled(vote.winner, site, f"按来源档次与独立来源多数重投, 采用 {vote.winner} ({site})")
@@ -200,7 +206,7 @@ def settle_conflict(
     """``decided``: 库里现值是用户定的, 不换. ``filled`` (fork): 库里现值, 三围票数打平时它是其中一方就留着.
     ``metas`` 是本人的各站页面 (没采用的不给), ``stored`` 是库里现值, ``verified`` 表示它经过多源核对或人工审定;
     定不了返回 ``None`` (留给人看)."""
-    metric = {site: sane_profile(meta) for site, meta in metas.items()}
+    metric = drop_lone_stash_box({site: sane_profile(meta) for site, meta in metas.items()})
     found: Settled | None = None
     if field == "birthday":
         found = _birthday(metric, evidence, stored, order, tiers, verified)

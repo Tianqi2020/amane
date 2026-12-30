@@ -22,6 +22,7 @@ from amane.net.browser import (
     SolverBackend,
     _Clearance,
     _Cookie,
+    _is_loopback,
     _is_timeout,
     _LocalBackend,
     clearance_impersonate,
@@ -1839,7 +1840,14 @@ async def test_solver_without_queue_clock_just_runs():
     assert await solver.get_page("https://a.example/1", scope="site-a") == ("<html>https://a.example/1</html>", None)
 
 
-def _paused_pool(monkeypatch: pytest.MonkeyPatch, backend: _ScriptedBackend, *, threshold: int = 3) -> BrowserPool:
+def _paused_pool(
+    monkeypatch: pytest.MonkeyPatch,
+    backend: _ScriptedBackend,
+    *,
+    threshold: int = 3,
+    start_s: float = 60.0,
+    max_s: float = 3600.0,
+) -> BrowserPool:
     pool = BrowserPool(
         default_backends=[_P],
         solver_url="http://solver.test:8191",
@@ -1847,10 +1855,32 @@ def _paused_pool(monkeypatch: pytest.MonkeyPatch, backend: _ScriptedBackend, *, 
         web_client=_FakeWeb([]),  # type: ignore[arg-type]
         timeout_ms=1000,
         failure_pause_threshold=threshold,
-        failure_pause_s=60.0,
+        failure_pause_s=start_s,
+        failure_pause_max_s=max_s,
     )
     _install(monkeypatch, pool, {_P: backend})
     return pool
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("start_s", "max_s", "expected"),
+    [(60.0, 300.0, [60.0, 120.0, 240.0, 300.0, 300.0]), (600.0, 300.0, [600.0] * 5)],
+    ids=["capped", "start_above_cap"],
+)
+async def test_pool_pause_cap_is_a_setting(
+    monkeypatch: pytest.MonkeyPatch, start_s: float, max_s: float, expected: list[float]
+):
+    """翻倍到上限为止; 起始暂停比上限还大时一直按起始值."""
+    now = [1000.0]
+    monkeypatch.setattr("amane.net.browser.time", types.SimpleNamespace(monotonic=lambda: now[0]))
+    pool = _paused_pool(monkeypatch, _ScriptedBackend([(None, _TIMEOUT)]), threshold=1, start_s=start_s, max_s=max_s)
+    seen: list[float | None] = []
+    for _ in expected:
+        await pool.get_page("https://a.example/", scope="a")
+        seen.append(pool.pause_remaining("a"))
+        now[0] += 3601
+    assert seen == expected
 
 
 @pytest.mark.asyncio
@@ -1897,6 +1927,10 @@ async def test_pool_pause_doubles_when_probe_fails_and_zero_disables(monkeypatch
     await pool.get_page("https://a.example/", scope="a")  # 试探失败
     assert backend.calls == 3
     assert pool.pause_remaining("a") == 120.0  # 翻倍
+    for _ in range(8):  # 按时长封顶 1 小时, 不按倍数
+        now[0] += 3601
+        await pool.get_page("https://a.example/", scope="a")
+    assert pool.pause_remaining("a") == 3600.0
 
     off = _paused_pool(monkeypatch, backend, threshold=0)
     before = backend.calls
@@ -2427,3 +2461,53 @@ async def test_solver_javlibrary_has_no_warmup() -> None:
     await solver.get_page("https://www.javlibrary.com/1", scope="javlibrary")
 
     assert _page_urls(web) == ["https://www.javlibrary.com/1"]
+
+
+# (fork) 远端 solver 够不着本机回环代理: 声明了的来源不传给它, 别的来源照旧.
+
+
+@pytest.mark.parametrize(
+    ("scope", "solver_url", "proxy", "sent"),
+    [
+        ("site-a", "http://solver.test:8191", "http://127.0.0.1:1080", None),
+        ("site-a", "http://solver.test:8191", "http://localhost:1080", None),
+        ("site-a", "http://127.0.0.1:8191", "http://127.0.0.1:1080", "http://127.0.0.1:1080"),
+        ("site-a", "http://solver.test:8191", "http://proxy.test:1080", "http://proxy.test:1080"),
+        ("site-b", "http://solver.test:8191", "http://127.0.0.1:1080", "http://127.0.0.1:1080"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_solver_loopback_proxy_skipped_only_for_declared_scopes(
+    scope: str, solver_url: str, proxy: str, sent: str | None
+):
+    web = _SolverWeb(_solver_responder)
+    solver = SolverBackend(
+        web_provider=lambda: web,  # type: ignore[arg-type]
+        url=solver_url,
+        default_timeout=1000,
+        loopback_proxy_skip_scopes=frozenset({"site-a"}),
+    )
+
+    await solver.get_page("https://a.example/1", scope=scope, proxy=proxy)
+
+    (create,) = [call for call in web.calls if call["cmd"] == "sessions.create"]
+    assert create.get("proxy", {}).get("url") == sent
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("http://localhost:8191", True),
+        ("LOCALHOST:8191", True),
+        ("http://127.0.0.1:8191", True),
+        ("socks5://127.8.0.3:1080", True),
+        ("http://[::1]:8191", True),
+        ("http://127.example.com:8191", False),
+        ("http://127.0.0.1.example.com", False),
+        ("http://0.0.0.0:8191", False),
+        ("http://solver.test:8191", False),
+        ("", False),
+    ],
+)
+def test_loopback_means_this_machine_only(url: str, expected: bool):
+    assert _is_loopback(url) is expected

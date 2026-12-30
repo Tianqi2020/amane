@@ -15,7 +15,9 @@ from .actor_retry import ActorRetryRepoMixin  # (fork)
 from .actor_site_backfill import ActorSiteBackfillRepoMixin  # (fork)
 from .actor_split import ActorSplitRepoMixin
 from .actor_trust import ActorTrustRepoMixin  # (fork)
+from .actor_unmerge import ActorUnmergeRepoMixin
 from .agent import AgentRepoMixin
+from .alias_reassign import AliasPlan, AliasReassignRepoMixin  # (fork)
 from .base import RepositoryMixinBase
 from .birthday_placeholders import BirthdayPlaceholdersRepoMixin  # (fork)
 from .budget_retry import BudgetRetryRepoMixin  # (fork)
@@ -66,6 +68,7 @@ from .orphans import (
     OrphanEntity,
     OrphanKindScan,
     OrphansRepoMixin,
+    RetrySites,
 )
 from .performer_flags import PerformerFlagsRepoMixin, StoredFlag  # (fork)
 from .pinned_urls import PinnedUrlsRepoMixin  # (fork)
@@ -127,7 +130,10 @@ __all__ = [
     "ActorSiteBackfillRepoMixin",  # (fork)
     "ActorSplitRepoMixin",  # (fork)
     "ActorTrustRepoMixin",  # (fork)
+    "ActorUnmergeRepoMixin",  # (fork)
     "AgentRepoMixin",
+    "AliasPlan",
+    "AliasReassignRepoMixin",
     "BackfillMetadataRow",
     "BackfillTaskRow",
     "BirthdayPlaceholdersRepoMixin",  # (fork)

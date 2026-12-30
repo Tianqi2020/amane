@@ -118,6 +118,7 @@ from ..crawlers.hint import can_distinguish
 from ..crawlers.models import FileDuration, FilmActor, MediaMetadata, SearchHint, SearchQuery
 from ..crawlers.r18dev.edition_cache import edition_rows_scope  # (fork) 一次刮削内共用镜像查询 (台账 Q179)
 from ..crawlers.same_number import Candidate, current_undecided, path_years, report_undecided, undecided_scope
+from ..crawlers.series_page import series_page_wanted, stored_series_works  # (fork)
 from ..crawlers.site_roles import RESCUE_SOURCE_IDS, builtin_descriptors
 from ..crawlers.sites.avwiki import alt_slug as avwiki_alt_slug  # (fork)
 from ..crawlers.sites.local_nfo import find_legacy_nfo, is_own_output, nfo_source_page, parse_nfo
@@ -148,7 +149,7 @@ from ..db.repos.unmask import decisions_by_field
 from ..db.siblings import match_sibling, year_of
 from ..enums import ActorGender, DownloadableResource, Language, MetadataField, SiteName
 from ..lineage import runtime as lineage_runtime
-from ..lineage.first_layer import FirstLayer, match_first_layer  # (fork)
+from ..lineage.first_layer import FirstLayer, held_in_current, match_first_layer  # (fork)
 from ..lineage.guard import lineage_write
 from ..lineage.image_drift import (
     covers_digest,
@@ -209,7 +210,7 @@ from ..media.resource_store import (
     track_local_failures,  # (fork)
     unscaled_size,
 )
-from ..net.errors import FailureReason
+from ..net.errors import FailureReason, SourceError
 from ..net.site_session import backfill_share_scope  # (fork)
 from ..observability import current
 from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
@@ -823,6 +824,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             checked = await self._repo.costar_identity_check(
                 ids_by_name, payload.number, exclude_metadata_id=costar_meta_id
             )
+            if costar_meta_id is not None:  # (fork) 拆分记录: 本片拆走过的那一位, 来源再写这个名字当身份存疑
+                for name in (await self._repo.costar_split_names(costar_meta_id)) & set(ids_by_name):
+                    checked[name] = (CostarIdentity.SUSPECT.value, frozenset())
             for name in await self._repo.costar_male_names(list(ids_by_name)):  # (fork) 别的影片里有明确男优证据的不收
                 checked[name] = (CostarIdentity.MALE.value, frozenset())
             return checked
@@ -930,8 +934,22 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         released = stored.release if stored is not None else None
         remembered = await remembered_misses(payload, released)  # (fork) 「查无」记忆
 
+        census = await self._series_census()  # (fork)
+        # (fork) 拆人认定的混页: 只凭它的署名, 不在拆开另一半的片上添人, 也不新建演员
+        mixed_credits = await self._repo.get_blocked_mixed_credits(stored.id if stored is not None else None)
+        split_pairs = await self._repo.get_split_pairs(stored.id if stored is not None else None)  # (fork)
+
+        def _wanted_page(found: SeriesCensus, number: str, series: str, title: str) -> bool:
+            return found.needs_series_page(series, number, [title])
+
+        wanted_page = None if census is None else partial(_wanted_page, census)
+        series_page_failed: dict[str, SourceError] = {}
+
         async def _aggregate(rejudge: bool, *, void_witness: bool = False) -> AggregateResult:
             with (
+                series_page_wanted(
+                    wanted_page, series_page_failed, stored_series_works(stored.raw if stored is not None else None)
+                ),  # (fork) 清单 A-21
                 cache_only_sites(
                     [str(name) for name in (*crawlers, *rescue_crawlers) if str(name) not in only] if limited else ()
                 ),
@@ -957,7 +975,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     deferred_sites=frozenset(name for name in crawlers if name in self._partial_sources),
                     load_rules=self._load_rules,
                     maker_lexicon=await self._maker_lexicon(),  # (fork)
-                    series_census=await self._series_census(),  # (fork)
+                    series_census=census,  # (fork)
+                    mixed_credits=mixed_credits,  # (fork)
+                    split_pairs=split_pairs,  # (fork)
                     rescue_sites=rescue_sites,
                     rescue_fields=aggregate_rescue_fields,
                     load_actor_identity=partial(
@@ -1714,6 +1734,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         adopt_kept -= keep_back.fields
         image_kept -= keep_back.fields
         model_kept_links = model_kept_links and not keep_back.links
+        await self._keep_unread_links(result, prior, incoming_raw, payload.number)  # (fork)
         async with lineage_write("scrape", manual_record=True):
             meta = await self._repo.upsert_metadata(
                 number=payload.number,
@@ -2026,7 +2047,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             )
         if sb is None:  # (fork) 「暂时找不到」只重判这一部
             await note_source_gaps(self._repo, self._hot(), meta)
-        found = site_failures.classify(current().site_outcomes(), skip=result.rescue_sources)  # (fork)
+        found = site_failures.classify(  # (fork) 系列页没取到的站同样算进单站重试
+            [*current().site_outcomes(), *site_failures.page_failures(series_page_failed)], skip=result.rescue_sources
+        )
         missing = (  # (fork) 图片来源给了地址、最终没下到: 记问题, 网络类的过一会只重做图片
             await image_missing.find_missing(
                 self._resource_store,
@@ -3136,7 +3159,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     @staticmethod
     def _drop_listed_costars(result: AggregateResult) -> None:
         """待审的共演里名字 (规范化后) 已在最终名单里的, 不记 (用户采纳 / 撤回过的行由记录表保留, 不受影响). 同名异人的指认待审
-        (``identity_ambiguous``: 人已在名单里, 问的是挂哪个实体) 照记."""
+        (``identity_ambiguous``: 人已在名单里, 问的是挂哪个实体) 与资料页补进、没自动撤下的 (``page_unmatched_listed``) 照记."""
         listed = [key for actor in result.metadata.actors for key in name_keys(actor.name)]
         if not listed or not result.costars:
             return
@@ -3147,7 +3170,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if not (
                 entry.get("status") == str(CostarStatus.PENDING)
                 and entry.get("reason")
-                not in (str(CostarReason.DUPLICATE_SUSPECT), str(CostarReason.IDENTITY_AMBIGUOUS))
+                not in (
+                    str(CostarReason.DUPLICATE_SUSPECT),
+                    str(CostarReason.IDENTITY_AMBIGUOUS),
+                    str(CostarReason.PAGE_UNMATCHED_LISTED),
+                )
                 and name_keys(entry["name"]) & known
             )
         ]
@@ -3445,6 +3472,44 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if source is not None:
                 metadata.item_sources.setdefault("poster_urls", {})[local] = source
 
+    async def _keep_unread_links(
+        self, result: AggregateResult, prior: Any, raw: Mapping[str, Any], number: str
+    ) -> None:
+        """只在来源库有快照、``raw`` 里没有的站, 联网刮削读不到它 (离线刮削与重算才读), 结果里没有它的链接与站内编号:
+        照库里现值保留, 不因为这次没读就删掉. 这次取到了它 (在 ``raw`` 里) 或身份判定挡下的不在其内."""
+        store = sources_runtime.get_store()
+        if store is None or prior is None or prior.id is None:
+            return
+        blocked = {
+            key
+            for entry in (*result.excluded_sources, *result.held_sources)
+            for key in (entry.get("site"), *(entry.get("cache_keys") or ()))
+        }
+        blocked |= {item.get("key") for item in result.rescue_report if item.get("status") == "discarded"}
+        missing = [
+            (name, key, value, target)
+            for name, stored, target in (
+                ("source_urls", prior.source_urls, result.metadata.source_urls),
+                ("external_ids", prior.external_ids, result.metadata.external_ids),
+            )
+            for key, value in (stored or {}).items()
+            if key not in target
+            and key not in raw
+            and key not in (prior.raw or {})
+            and not blocked & {key, key.split(":", 1)[0]}
+        ]
+        if not missing:
+            return
+        try:
+            by_number = len(await self._repo.list_metadata_by_number(number)) < 2
+            versions = await store.movie_snapshot_versions(prior.id, number, by_number=by_number)
+        except Exception:
+            current().warning("stored links unchecked, sources unreadable", number=number, exc_info=True)
+            return
+        for name, key, value, target in missing:
+            if held_in_current(versions, name, key, value):
+                target[key] = value
+
     @staticmethod
     def _carry_released(raw: dict[str, dict[str, Any]], prior: Any) -> dict[str, dict[str, Any]]:
         """库里记着 ``released`` 的站这次重新取到数据 (新快照整份取代旧的, 标记会丢) 且这次没有被排除 / 扣住:
@@ -3688,7 +3753,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     ) -> list[FollowupTask]:
         """(fork) 凭资料页补进名单的人, 资料页还没解析过条目日期与片名的: 按缺的站重新解析 (没存原页的请求一次).
         给 ``number`` 时, 列了本片、因页面没重读过而没被采用的资料页也排一次. 失败不阻断主流程."""
-        names = {str(entry["name"]) for entry in costars if entry.get("reason") == PAGE_ADDED}
+        # 认不出页面条目是不是本片的也补读: 补上日期才判得了
+        wanted = (PAGE_ADDED, CostarReason.PAGE_UNMATCHED, CostarReason.PAGE_UNMATCHED_LISTED)
+        names = {str(entry["name"]) for entry in costars if entry.get("reason") in wanted}
         if not names and not number:
             return []
         try:

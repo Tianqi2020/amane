@@ -57,7 +57,7 @@ async def pages_of_two_people(
                 continue
             check = await stage_names.pair_check(actor_id, other_id, pages=results)
             apart = {source_group(s) for s in check.second.apart_sites}
-            if check.settled is not None and len(apart) >= NOT_SAME_MIN_GROUPS:
+            if check.apart_settled is not None and len(apart) >= NOT_SAME_MIN_GROUPS:  # 这一页不能给自己作证
                 found[site] = other.name
                 break
     return found

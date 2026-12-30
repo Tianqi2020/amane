@@ -32,12 +32,14 @@ from ...library import (
     purge_expired,
     restore_from_trash,
     scan_trash,
+    trash_usage,  # (fork)
 )
 from ...utils.threads import path_is_dir
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.cleanup import (
     ImageTrashRestoreRequest,
     ImageTrashRestoreResponse,
+    ImageTrashSummaryResponse,  # (fork)
     InventoryNodePage,
     InventoryNodeResponse,
     InventorySummaryResponse,
@@ -295,6 +297,27 @@ async def get_image_trash(library_id: int, repo: RepoDep) -> ImageTrashListing:
     return await list_image_trash(await _library_root(repo, library_id))
 
 
+@router.get("/{library_id}/image-trash/summary")
+async def get_image_trash_summary(library_id: int, repo: RepoDep) -> ImageTrashSummaryResponse:
+    """(fork) 回收站里全部批次的数量与占用, 设置页「清空回收站」用.
+
+    片库目录打不开 (网盘没挂上 / 断线) 时不报错, 返回 ``root_missing``: 设置页对每个库都取这份摘要.
+    """
+    library = await repo.get_library(library_id)
+    if library is None:
+        raise HTTPException(status_code=404, detail="Library not found")
+    root = Path(library.path)
+    if not await path_is_dir(root):
+        return ImageTrashSummaryResponse(batches=0, bytes=0, names=[], listed_bytes=0, root_missing=True)
+    try:
+        usage = await trash_usage(root)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"回收目录读不出: {exc.strerror or type(exc).__name__}") from exc
+    return ImageTrashSummaryResponse(
+        batches=len(usage.names), bytes=usage.bytes, names=usage.names, listed_bytes=usage.listed_bytes
+    )
+
+
 @router.post("/{library_id}/image-trash/restore")
 async def restore_image_trash(
     library_id: int, req: ImageTrashRestoreRequest, repo: RepoDep, runtime: RuntimeDep
@@ -325,7 +348,8 @@ async def purge_image_trash(
 ) -> TrashPurgeResponse:
     """永久清理回收站里的批次 (不可撤销, 写清理记录). 与同库的整理 / 删除任务互斥: 任务持锁时返回 409.
 
-    (fork) 只给程序 / 脚本用 (界面的回收站面板只做恢复), 界面没有入口.
+    (fork) 界面入口在设置页的「回收站」块: 只清确认框里列出、随请求传来的批次名, 之后新进回收站的不动, 个数记在 ``kept``.
+    回收站面板只做恢复. 只认本人 (``api/human_only.py``).
     """
     if not req.batches and not req.expired:
         raise HTTPException(status_code=422, detail="没有指定要清理的批次")
@@ -334,6 +358,9 @@ async def purge_image_trash(
     if lock.locked():
         raise HTTPException(status_code=409, detail="该库有整理或删除任务正在执行, 请稍后重试")
     async with lock:
+        kept = 0
+        if req.batches:  # (fork) 持锁后数: 没列在请求里的一个不动, 只报个数
+            kept = len(set((await trash_usage(root)).names) - set(req.batches))
         summary = await purge_batches(root, req.batches, reason="手动清理") if req.batches else None
         if req.expired:
             settings = config.hot.trash
@@ -350,4 +377,4 @@ async def purge_image_trash(
                 summary.failed += expired.failed
     assert summary is not None
     logger.info("trash purged by request", library_id=library_id, batches=summary.batches, bytes=summary.bytes)
-    return TrashPurgeResponse(batches=summary.batches, bytes=summary.bytes, failed=summary.failed)
+    return TrashPurgeResponse(batches=summary.batches, bytes=summary.bytes, failed=summary.failed, kept=kept)

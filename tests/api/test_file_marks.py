@@ -305,6 +305,7 @@ PHASE_CASES: list[tuple[str, dict[str, Any], str, dict[str, Any]]] = [
     ("subtitle-in-name", {}, "ABC-123-C.mp4", {"subtitle": True}),
     ("cracked", {}, "ABC-123-U.mp4", {"mosaic": Mosaic.CRACKED}),
     ("leaked", {}, "ABC-123-流出.mp4", {"mosaic": Mosaic.LEAKED}),
+    ("uncensored-name-on-censored", {}, "ABC-123-无码.mp4", {"mosaic": Mosaic.CRACKED}),
     ("uncensored-cracked-subtitle", {}, "ABC-123-UC.mp4", {"mosaic": Mosaic.CRACKED, "subtitle": True}),
     ("definition-from-name", {}, "ABC-123-1080p.mp4", {"definition": "1080p"}),
     ("uncensored-content", {"content_type": ContentType.UNCENSORED}, "ABC-123.mp4", {}),
@@ -331,6 +332,23 @@ async def test_watermark_follows_file_phase(
     assert case.thumb.read_bytes() == expected
     plain = await _expected(runtime, THUMB_URL, tmp_path)
     assert (expected != plain) is (name != "plain")  # 有标记的和无标记的产物确实不同
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_watermark_uses_the_stored_version_when_the_name_has_no_mark(
+    client: AsyncClient,
+    runtime: AppRuntime,
+    make_case: Callable[..., Any],
+    tmp_path: Path,
+    seed_library: Repository,
+) -> None:
+    """(fork) 整理改名后文件名不带版本标记: 重写角标按库里记的版本打, 不丢."""
+    case = await make_case("ABC-123.mp4")
+    await seed_library.update_media_file(case.media_id, mosaic=Mosaic.CRACKED)
+
+    await _run(client, case.media_id)
+
+    assert case.thumb.read_bytes() == await _expected(runtime, THUMB_URL, tmp_path, mosaic=Mosaic.CRACKED)
 
 
 @pytest.mark.asyncio(loop_scope="function")

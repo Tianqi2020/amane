@@ -15,13 +15,19 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Mapping
 
 from ..crawlers.actor.models import ActorMetadata
+from ..enums import SiteName
 from ..utils.name_key import has_han_or_kana
 from .birthday_slip import agreeing_sites
 
-__all__ = ["NAME_KEYED_SITES", "misfiled_page"]
+__all__ = ["NAME_KEYED_SITES", "NOT_OWN_PAGE_SITES", "misfiled_page"]
 
 NAME_KEYED_SITES: frozenset[str] = frozenset({"javdatabase"})
 """人物编号就是名字罗马字的站: 编号相同不说明是同一个人, 编号不同也不说明是两个人."""
+
+NOT_OWN_PAGE_SITES: frozenset[str] = frozenset(
+    {*NAME_KEYED_SITES, SiteName.GFRIENDS.value, SiteName.AVWIKI_PERFECT.value}
+)
+"""不算「给一个人单立一页」的站: gfriends 的编号就是名字, javdatabase 按罗马字归页, avwiki_perfect 同样按名字."""
 
 
 def misfiled_page(

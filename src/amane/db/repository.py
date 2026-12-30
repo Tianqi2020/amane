@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncEngine
 
-    from ..config.manager import RatingConfig
+    from ..config.manager import ActorScrapingConfig, RatingConfig
     from .embeddings import EmbeddingStore
 
 logger = structlog.get_logger()
@@ -31,6 +31,8 @@ class MediaChangeHook(Protocol):
 class Repository(
     repos.ActorTrustRepoMixin,  # (fork) 须在它继承的 ActorFieldReviewsRepoMixin 之前
     repos.ActorSplitRepoMixin,  # (fork) 同上
+    repos.ActorUnmergeRepoMixin,  # (fork) 须在它继承的 FacetDedupReviewsRepoMixin 之前
+    repos.AliasReassignRepoMixin,  # (fork) 同上
     repos.InlineTasksRepoMixin,  # (fork) 须在 TasksRepoMixin 之前 (它的子类)
     repos.ActorFieldReviewsRepoMixin,
     repos.ActorOverviewRepoMixin,
@@ -118,6 +120,9 @@ class Repository(
         self._group_notifier: Callable[[list[int]], None] | None = None
         self._actor_scrape_gate: Callable[[], bool] | None = None
         self._performer_flag_gate: Callable[[], bool] | None = None  # (fork)
+        self._repost_gap: Callable[[], int] | None = None  # (fork)
+        self._period_gap: Callable[[], int] | None = None  # (fork)
+        self._actor_rules: Callable[[], ActorScrapingConfig] | None = None  # (fork)
         self._performer_flag_pending: Path | None = None  # (fork)
 
     @property
@@ -135,6 +140,25 @@ class Repository(
     def set_performer_flag_gate(self, gate: Callable[[], bool] | None) -> None:  # (fork)
         """演员别名变动后是否排「变性/伪娘类标记重算」的开关读取; 运行时挂接, 每次现读热配置."""
         self._performer_flag_gate = gate
+
+    def set_actor_rules(self, read: Callable[[], ActorScrapingConfig] | None) -> None:  # (fork)
+        """``actor_scraping`` 段读取 (``actor_rules``); 运行时挂接, 每次现读热配置."""
+        self._actor_rules = read
+
+    def set_repost_gap(self, read: Callable[[], int] | None) -> None:  # (fork)
+        """认重新上架的天数 (``actor_scraping.repost_gap_days``) 读取; 运行时挂接, 每次现读热配置."""
+        self._repost_gap = read
+
+    def repost_gap_days(self) -> int | None:  # (fork)
+        """没挂接 (测试、脚本) 时 ``None``, 用默认值."""
+        return None if self._repost_gap is None else self._repost_gap()
+
+    def set_period_gap(self, read: Callable[[], int] | None) -> None:  # (fork)
+        """名字算连续在用的天数 (``actor_scraping.name_period_gap_days``) 读取; 运行时挂接, 每次现读热配置."""
+        self._period_gap = read
+
+    def period_gap_days(self) -> int | None:  # (fork)
+        return None if self._period_gap is None else self._period_gap()
 
     def set_performer_flag_pending(self, path: Path | None) -> None:  # (fork)
         """「标记待重算」的标记文件位置 (运行时挂接, 在数据目录下); 没挂接 (测试) 时标记是空操作."""

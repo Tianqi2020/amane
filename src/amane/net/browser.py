@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import itertools
 import math
 import os
@@ -180,6 +181,15 @@ def playwright_proxy(proxy: str) -> PlaywrightProxy:
     if password is not None:
         options["password"] = password
     return options
+
+
+def _is_loopback(url: str) -> bool:
+    """(fork) 地址指向本机回环 (``localhost`` / ``127.x`` / ``::1``)."""
+    host = (urlsplit(url if "://" in url else f"//{url}").hostname or "").lower()
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:  # 主机名: 只认 localhost
+        return host == "localhost"
 
 
 def solver_proxy(proxy: str) -> dict[str, str]:
@@ -409,20 +419,24 @@ class BrowserPool:
         challenge_reprobe_s: float = 0.0,
         failure_pause_threshold: int = 0,
         failure_pause_s: float = 0.0,
+        failure_pause_max_s: float = 3600.0,  # (fork) 翻倍的上限; 起始值更大时按起始值
         corner: CornerWindowBackend | None = None,
         clearance_store: ClearanceStore | None = None,  # (fork) 见 ``net.clearance_store``
         solver_fresh_session_scopes: frozenset[str] = frozenset(),  # (fork) 见 ``CrawlerProfile.solver_fresh_session``
         solver_warmup_urls: Mapping[str, str] | None = None,  # (fork) 见 ``CrawlerProfile.solver_warmup_url``
+        solver_loopback_proxy_skip_scopes: frozenset[str] = frozenset(),  # (fork) 见 ``solver_skips_loopback_proxy``
     ) -> None:
         self._clearance_store = clearance_store
         self._solver_fresh_session_scopes = solver_fresh_session_scopes
         self._solver_warmup_urls = dict(solver_warmup_urls or {})
+        self._solver_loopback_proxy_skip_scopes = solver_loopback_proxy_skip_scopes
         self._corner = corner  # (fork) 角落小窗过盾 (见 ``net.corner_window``); 没有 = 不启用
         if corner is not None:
             # 直连复用与 WebClient 共用同一套按 host 限速; 取当前实例, 热重建后随 rebind_web_client 更新
             corner.set_acquire(lambda url: self._web.acquire(url))
         self._pause_threshold = failure_pause_threshold
         self._pause_s = failure_pause_s
+        self._pause_max_s = failure_pause_max_s
         self._pause_states: dict[str, _PauseState] = {}
         self._corner_solver_locks: dict[str, asyncio.Lock] = {}  # (fork) 来源 -> 先试 solver 的锁 (同来源一次只一个)
         self._corner_solver_skip_until: dict[str, float] = {}  # (fork) 来源 -> 到这个时刻 (monotonic) 前不先试 solver
@@ -527,7 +541,7 @@ class BrowserPool:
     # --- (fork, Q229) 按来源暂停: 全部后端连续失败几次后一段时间不再去试 ---
     # 过盾失败每次要等 solver + 两个本地引擎各自超时 (实测 1~3 分钟); 站点 / 出口被判死时整批影片都白等这一趟.
     # 连续失败 ``threshold`` 次 (全部后端都没拿到可用正文) 就暂停 ``pause_s`` 秒, 期间直接返回失败 (不发任何请求, 失败的影片照常记进
-    # 兜底站失败表, 站点恢复后自动补抓); 到期放一个请求试探, 通了解除, 又失败则暂停时间翻倍 (最多 8 倍).
+    # 兜底站失败表, 站点恢复后自动补抓); 到期放一个请求试探, 通了解除, 又失败则暂停时间翻倍 (最长见 failure_pause_max_minutes).
 
     def pause_remaining(self, scope: str) -> float:
         """该来源还要暂停多少秒; 没在暂停为 0."""
@@ -581,7 +595,7 @@ class BrowserPool:
         state.failures += 1
         if probe or state.failures >= self._pause_threshold:
             state.trips += 1
-            seconds = min(self._pause_s * 2 ** (state.trips - 1), self._pause_s * 8)
+            seconds = min(self._pause_s * 2 ** min(state.trips - 1, 16), max(self._pause_s, self._pause_max_s))
             state.until = time.monotonic() + seconds
             state.failures = 0
             logger.warning(
@@ -897,6 +911,7 @@ class BrowserPool:
                     clearance_store=self._clearance_store,  # (fork)
                     fresh_session_scopes=self._solver_fresh_session_scopes,  # (fork)
                     warmup_urls=self._solver_warmup_urls,  # (fork)
+                    loopback_proxy_skip_scopes=self._solver_loopback_proxy_skip_scopes,  # (fork)
                 )
             case _:
                 raise ValueError(f"unsupported browser backend: {name}")
@@ -1300,9 +1315,11 @@ class SolverBackend:
         clearance_store: ClearanceStore | None = None,  # (fork) 打开了跨重启保留的来源见它; 其余来源只在内存
         fresh_session_scopes: frozenset[str] = frozenset(),  # (fork) 失败后换会话、两次送 solver 隔开的来源
         warmup_urls: Mapping[str, str] | None = None,  # (fork) 来源 -> 先送 solver 过盾的那一页
+        loopback_proxy_skip_scopes: frozenset[str] = frozenset(),  # (fork) 回环站点代理不传给远端 solver 的来源
     ) -> None:
         self._monotonic = monotonic
         self._warmup_urls = dict(warmup_urls or {})
+        self._loopback_proxy_skip_scopes = loopback_proxy_skip_scopes
         self._fresh_session_scopes = fresh_session_scopes
         self._solver_failed_at: dict[
             str, float
@@ -1403,6 +1420,10 @@ class SolverBackend:
         if wait_for is not None or network_idle_timeout is not None:
             logger.debug("solver ignores wait_for and network idle timeout", scope=scope)
         effective = timeout if timeout is not None else self._default_timeout
+        if (  # (fork) 远端 solver 够不着本机回环代理: 过盾与复用都不带它, 两者同一出口
+            proxy and scope in self._loopback_proxy_skip_scopes and _is_loopback(proxy) and not _is_loopback(self._url)
+        ):
+            proxy = None
         tried = self._clearances.get(scope)  # 本请求已试过的 clearance (没有则为 None)
         reused, _ = await self._try_reuse_clearance(url, scope, effective, cookies, proxy, prepaid=True)
         if reused is not None:

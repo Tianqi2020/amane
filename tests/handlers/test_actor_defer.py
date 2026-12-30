@@ -11,8 +11,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from amane.config import ActorScrapingConfig, HotSettings
+from amane.concurrency.priority import task_priority
+from amane.config import ActorScrapingConfig, HotSettings, SiteConfig
 from amane.crawlers.actor import ActorCrawler, ActorFetcher, ActorMetadata
+from amane.crawlers.actor.sites.javdb import JavDBActorCrawler
 from amane.crawlers.queue_clock import QueueClock, queue_wait
 from amane.db.models import FacetKind, Task, TaskStatus, TaskType
 from amane.enums import ActorGender, SiteName
@@ -174,7 +176,7 @@ async def _run(
 
 
 def _crawlers(javdb: _Fake) -> tuple[dict[str, _Fake], _Fake]:
-    minnano = _Fake(ActorMetadata(name="Alice", birthday="2000-01-01", aliases=["ありす"]), work=0.05)
+    minnano = _Fake(ActorMetadata(name="Alice", birthday="2000-03-01", aliases=["ありす"]), work=0.05)
     gfriends = _Fake(ActorMetadata(name="Alice", image_urls=["https://img.example/a.jpg"]))
     return {"minnano": minnano, "javdb": javdb, "gfriends": gfriends}, minnano
 
@@ -200,7 +202,7 @@ async def test_javdb_queue_over_cap_finishes_others_then_followup_fills_javdb_fi
     assert detail["javdb"] == QUEUE_CAP_DETAIL
     saved = await repo.get_actor(actor_id)
     assert saved is not None
-    assert saved.birthday == "2000-01-01"  # 别的站的字段照写
+    assert saved.birthday == "2000-03-01"  # 别的站的字段照写
     assert "中文别名" not in await repo.get_actor_aliases(actor_id)
     assert [f.task_type for f in result.followups] == [TaskType.ACTOR_SCRAPE]
     follow_payload = ActorScrapePayload.model_validate(result.followups[0].payload)
@@ -363,7 +365,7 @@ async def test_followup_requests_only_deferred_sites_and_keeps_other_snapshots(
     """Q232: 补抓任务 (带 only_sites) 只请求被推迟的 javdb; 其它站有快照按快照参与, 没快照 (查无此人) 不请求、不改标记."""
     actor_id = await _actor(repo, "Alice")
     javdb = _Fake(ActorMetadata(name="Alice", aliases=["中文别名"], gender=ActorGender.FEMALE), queue=30.0)
-    minnano = _Fake(ActorMetadata(name="Alice", birthday="2000-01-01", aliases=["ありす"]))
+    minnano = _Fake(ActorMetadata(name="Alice", birthday="2000-03-01", aliases=["ありす"]))
     gfriends = _Fake(None)  # 查无此人: 没有可用快照
     crawlers = {"minnano": minnano, "javdb": javdb, "gfriends": gfriends}
     hot = _hot(defer_max_wait_seconds=1)
@@ -389,7 +391,7 @@ async def test_followup_requests_only_deferred_sites_and_keeps_other_snapshots(
         site: snap for site, snap in (after.raw or {}).items() if site != "javdb"
     } == raw_before  # 快照与 _stale 标记不变
     assert "中文别名" in await repo.get_actor_aliases(actor_id)
-    assert after.birthday == "2000-01-01"  # minnano 的旧快照仍参与合并
+    assert after.birthday == "2000-03-01"  # minnano 的旧快照仍参与合并
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -485,3 +487,59 @@ async def test_javdb_url_fallback_is_validated(repo: Repository, tmp_path: Path,
         )
     await _run(handler, ActorScrapePayload(actor_id=actor_id, no_defer=True), hot, tmp_path)
     assert javdb.searches == 2  # 没通过校验: 照常搜索, 不直接取页
+
+
+_JAVDB_SEARCH = '<div class="actor-box"><a href="/actors/AB12" title="Alice"><strong>Alice</strong></a></div>'
+_JAVDB_DETAIL = '<span class="actor-section-name">Alice</span>'
+
+
+class _QueuedJavdbClient:
+    """每个请求先在限速门前排 ``waits`` 里的下一个秒数."""
+
+    def __init__(self, *waits: float):
+        self._waits = list(waits)
+        self.urls: list[str] = []
+        self.priorities: list[int] = []
+
+    def login_circuit_open(self) -> bool:
+        return False
+
+    async def get_html(self, url: str, **_: object) -> str:
+        self.priorities.append(task_priority.get())
+        with queue_wait():
+            await asyncio.sleep(self._waits.pop(0))
+        self.urls.append(url)
+        return _JAVDB_SEARCH if "/search" in url else _JAVDB_DETAIL
+
+
+def _javdb(client: _QueuedJavdbClient) -> JavDBActorCrawler:
+    # 间隔 0.01 秒: 搜索命中后允许的排队时间约 5 秒
+    return JavDBActorCrawler(client=client, config=SiteConfig(rate_limit=100))  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_javdb_detail_after_search_hit_outlasts_queue_cap() -> None:
+    """Q230: 搜索命中后详情页排队超过上限也不放弃, 且排到同级任务前面; 之后优先级复原."""
+    client = _QueuedJavdbClient(0.0, 0.8)
+    meta = await fetch_with_queue_cap(lambda: _javdb(client).fetch("Alice"), QueueClock(), 0.2, poll=0.05)
+    assert meta is not None
+    assert meta.name == "Alice"
+    assert len(client.urls) == 2
+    assert client.priorities == [0, 1]
+    assert task_priority.get() == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("known", [False, True])
+async def test_javdb_queue_cap_still_applies_without_fresh_search_hit(known: bool) -> None:
+    """搜索请求本身、凭已知网址直接取页: 照排队上限放弃."""
+    client = _QueuedJavdbClient(30.0)
+    crawler = _javdb(client)
+
+    def fetch():
+        return crawler.fetch_known("https://javdb.com/actors/AB12") if known else crawler.fetch("Alice")
+
+    with pytest.raises(SourceError) as info:
+        await fetch_with_queue_cap(fetch, QueueClock(), 0.2, poll=0.05)
+    assert info.value.detail == QUEUE_CAP_DETAIL
+    assert client.urls == []

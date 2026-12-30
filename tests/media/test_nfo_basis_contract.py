@@ -176,7 +176,13 @@ async def test_render_settings_fingerprint_matches_what_changes_the_render(tmp_p
         assert await _render(tmp_path, _meta(), opts) == base_text, name
 
 
-EXPECTED_NOT_RENDER = {"backup_existing", "duplicate_check", "gate_disabled_kinds", "series_folder_check"}
+EXPECTED_NOT_RENDER = {
+    "backup_existing",
+    "duplicate_check",
+    "gate_disabled_kinds",
+    "series_folder_check",
+    "version_folders",
+}
 """只管整理 / 备份 / 查重流程、不改变写出内容的 NfoConfig 字段."""
 
 

@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from ..db.actor_overview import OverviewSource, display_overview, overview_source, source_hash
+from ..db.actor_overview import OverviewSource, display_overview, overview_source, source_hash, strip_annotations
 from ..db.models import ActorOverviewTranslation, ActorTaglineTranslation, OverviewTranslationStatus, TaskType
 from ..enums import Language, MetadataField
 from ..llm.failures import TranslationFailureKind, classify_exception, collect_failures
@@ -43,6 +43,7 @@ from ..llm.translator import (
     LATEST_STRATEGY,
     asking_from,
 )
+from ..parsing.bio_text import intro_tagline
 from ..utils import zhconv
 from ..utils.language import has_han, has_kana, is_romanized, needs_llm_translation
 from ..utils.refusal import is_translation_refusal
@@ -115,10 +116,15 @@ def chinese_variant(text: str, target: Language) -> str:
 
 
 def still_source_language(translated: str, lang: str) -> bool:
-    """译文是否仍像来源语言 (模型没翻): 日文看假名占比, 英文看有没有汉字; 译文里夹少量假名人名不算."""
+    """译文是否仍像来源语言 (模型没翻): 日文看假名占比, 英文看有没有汉字; 译文里夹少量假名人名不算.
+
+    (fork) 日文的占比不算括号注音与引号里的内容 (与 ``text_language`` 同口径): 作品名、读音照规矩保留原文. 整段都在里面的看全文."""
     if lang == "ja":
-        kana = sum(1 for ch in translated if has_kana(ch))
-        han = sum(1 for ch in translated if has_han(ch))
+        body = strip_annotations(translated)
+        if not any(has_han(ch) or has_kana(ch) for ch in body):
+            body = translated
+        kana = sum(1 for ch in body if has_kana(ch))
+        han = sum(1 for ch in body if has_han(ch))
         return kana + han > 0 and kana / (kana + han) > 0.3
     if lang == "en":
         return not has_han(translated) and not has_kana(translated)
@@ -196,7 +202,7 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                 await self.report_progress(done, len(ids), f"actor {actor_id}")
 
         await _all_or_cancel([one(actor_id) for actor_id in ids])
-        tagline_failed = await self._taglines(payload, force=force)
+        tagline_failed = await self._taglines(payload, force=force and not payload.keep_taglines)
         changed.sort()
         logger.info(
             "actor overview translate done",
@@ -209,7 +215,10 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         push_ids = sorted(set(payload.actor_ids) if payload.push_after else set(changed))
         followups = self._push_followups(hot, push_ids)
         if flawed and payload.retried < MAX_QUALITY_RETRIES:
-            retry = ActorOverviewTranslatePayload(actor_ids=sorted(flawed), force=True, retried=payload.retried + 1)
+            # 排队再试的是有毛病的简介: 一句话介绍不重译 (没译成的另有下面那条不 force 的)
+            retry = ActorOverviewTranslatePayload(
+                actor_ids=sorted(flawed), force=True, keep_taglines=True, retried=payload.retried + 1
+            )
             followups.append(
                 FollowupTask(
                     key=f"actor-overview-retry:{payload.retried + 1}:{min(flawed)}",
@@ -275,6 +284,9 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
             if converted == text:
                 return None
             record.translated_text = converted
+            return record
+        if intro_tagline(text) is None:  # (fork) 只是一个名字的不是介绍: 送去翻译, 模型会编出一段履历
+            record.status = OverviewTranslationStatus.SKIPPED
             return record
         record.attempts, record.model = 1, translator.model_name
         kind: TranslationFailureKind | None = None  # (fork) 超时等记实际原因

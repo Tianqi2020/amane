@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from ..crawlers.actor import ActorMetadata
 from ..enums import ActorGender, SiteName
 from ..parsing.alias_clean import clean_actor_aliases  # (fork)
+from ..parsing.bio_text import not_intro_tagline  # (fork)
 from .actor_basis import BASIS_SUFFIX, parse_basis  # (fork)
 
 if TYPE_CHECKING:
@@ -44,6 +45,8 @@ class AggregatedActor(BaseModel):
     tagline: str | None = None
     image_urls: list[str] = Field(default_factory=list)
     provider_ids: dict[str, str] = Field(default_factory=dict)
+    id_claims: dict[str, dict[str, str]] = Field(default_factory=dict, exclude=True)
+    """(fork) 本次聚合里 键 -> 站点 -> 该站给的编号, 写回时计票用 (``actor_id_vote.py``); 不落库."""
     source_urls: dict[str, str] = Field(default_factory=dict)
     field_sources: dict[str, str] = Field(default_factory=dict)
     raw: dict[str, dict[str, object]] = Field(default_factory=dict)
@@ -95,6 +98,7 @@ def merge_actor_metadata(
         if meta.provider_ids:
             for k, v in meta.provider_ids.items():
                 out.provider_ids.setdefault(k, v)
+                out.id_claims.setdefault(k, {})[str(site)] = v  # (fork)
         if meta.source_url:
             out.source_urls.setdefault(site, meta.source_url)
 
@@ -172,8 +176,12 @@ def merge_actor_scrape_result(fetched: AggregatedActor, current: AggregatedActor
 
     ``image_urls`` 同样以本次结果为准, 手工裁剪与编辑由 ``ActorField.IMAGE_URLS`` 锁保护;
     别名仍与库内并集 (别名行还承载影片名单解析与用户手改, 无来源标记), 收缩由别名的锁承担.
+    (fork) 一句话介绍只有名字或年份的不留: 来源给的在 ``ActorMetadata`` 校验时已挡掉, 这里清的是库里以前写进去、被兜底带回来的.
     """
     merged = merge_actor_rows_fill_empty(fetched.model_copy(deep=True), current)
+    if not_intro_tagline(merged.tagline):
+        merged.tagline = None
+        merged.field_sources.pop("tagline", None)
     if fetched.image_urls:
         merged.image_urls = list(fetched.image_urls)
     return merged

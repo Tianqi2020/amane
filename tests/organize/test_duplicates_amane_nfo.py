@@ -16,10 +16,10 @@ from amane.organize.duplicates import (
     are_duplicates,
     file_version,
     is_amane_nfo,
-    nfo_version,
+    nfo_mosaic,
     own_nfo_summary,
 )
-from amane.parsing import ContentType
+from amane.parsing import ContentType, Mosaic
 from amane.utils.path import path_key
 
 _BODY = "<movie><title>t</title><premiered>2021-03-04</premiered><tag>流出</tag></movie>"
@@ -47,7 +47,7 @@ def test_old_nfo_and_backup_are_not_read(tmp_path: Path, store: OutputsStore) ->
     (tmp_path / "ABC-123.nfo.bak").write_text(_BODY, encoding="utf-8")
     assert not is_amane_nfo(video.with_suffix(".nfo"))
     assert not is_amane_nfo(tmp_path / "ABC-123.nfo.bak")
-    assert nfo_version(video) is None
+    assert nfo_mosaic(video) is None
     assert (
         own_nfo_summary(MediaFile(id=1, path=str(video), path_key=path_key(video), library_id=1, metadata_id=1)) is None
     )
@@ -60,7 +60,7 @@ def test_mirror_marked_movie_nfo_counts_as_amane_written(tmp_path: Path, store: 
     folder.mkdir()
     video = _video(folder)
     (folder / "movie.nfo").write_text(f'<!-- amane-movie-nfo source="ABC-123.nfo" -->\n{_BODY}', encoding="utf-8")
-    assert nfo_version(video) is DuplicateVersion.LEAKED
+    assert nfo_mosaic(video) is Mosaic.LEAKED
 
 
 def test_old_nfo_does_not_hold_back_a_same_version_pair(tmp_path: Path, store: OutputsStore) -> None:
@@ -79,7 +79,7 @@ def test_nfo_recorded_in_the_output_list_counts_and_a_changed_file_does_not(
     nfo.write_text(_BODY, encoding="utf-8")
     record_write(nfo, kind="nfo", library_root=tmp_path)  # Amane 写出来的
     assert is_amane_nfo(nfo)
-    assert nfo_version(video) is DuplicateVersion.LEAKED
+    assert nfo_mosaic(video) is Mosaic.LEAKED
     media = MediaFile(id=1, path=str(video), path_key=path_key(video), library_id=1, metadata_id=1)
     assert file_version(media, ContentType.CENSORED) == FileVersion(DuplicateVersion.LEAKED, VersionSource.NFO)
     summary = own_nfo_summary(media)
@@ -87,4 +87,4 @@ def test_nfo_recorded_in_the_output_list_counts_and_a_changed_file_does_not(
     # 之后被别人改过 (内容哈希对不上): 不再算 Amane 写的
     nfo.write_text(_BODY.replace("流出", "破解"), encoding="utf-8")
     assert not is_amane_nfo(nfo)
-    assert nfo_version(video) is None
+    assert nfo_mosaic(video) is None

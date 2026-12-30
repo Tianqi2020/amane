@@ -2,10 +2,13 @@
 
 import asyncio
 import uuid
-from collections.abc import AsyncGenerator, Iterable, Mapping
+from collections.abc import AsyncGenerator, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager, suppress
 from typing import Any
 
+import structlog
+from sqlalchemy import event
+from sqlalchemy.orm import Session
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..db.undo_models import UndoRecord
@@ -13,6 +16,8 @@ from .rows import SLIM_COLUMNS, find_rows, pk_of, references, referencing, selec
 from .store import clean_value, new_name, undo_dir, write_archive
 
 __all__ = ["BATCH_SIZE", "Recorder", "new_batch", "recording", "referencing"]
+
+logger = structlog.get_logger()
 
 BATCH_SIZE = 200
 """批量操作每这么多个对象一条记录、一个写事务, 同一个批次号, 可整批放回."""
@@ -265,15 +270,44 @@ class Staged:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
         self._recorders: list[Recorder] = []
+        self._on_commit: list[Callable[[], None]] = []
+
+    def on_commit(self, callback: Callable[[], None]) -> None:
+        """事务提交成功后调一次; 回滚则不调."""
+        self._on_commit.append(callback)
+
+    def committed_by_session(self) -> None:
+        """``staged`` 挂在会话上: 不管事务由谁提交, 提交后这些记录的留档都保住."""
+        self.keep()
+        callbacks, self._on_commit = self._on_commit, []
+        for callback in callbacks:
+            try:
+                callback()
+            except Exception:  # 事务已经提交: 回调出错不能让写入报失败
+                logger.warning("after-commit callback failed", exc_info=True)
+
+    def mark(self) -> int:
+        """配 ``discard_since``: 保存点前记下位置."""
+        return len(self._recorders)
+
+    def discard_since(self, mark: int) -> None:
+        """保存点回滚后: 丢掉 ``mark`` 之后建的记录和留档."""
+        for recorder in self._recorders[mark:]:
+            recorder.discard()
+        del self._recorders[mark:]
 
     def new(self, **record: Any) -> Recorder:
         recorder = Recorder(self._session, UndoRecord(**record), None)
         self._recorders.append(recorder)
         return recorder
 
-    async def commit(self) -> None:
+    def keep(self) -> None:
+        """之后不再丢留档. 提交中途被取消时提交可能已经做完, 所以要在提交前调用."""
         for recorder in self._recorders:
             recorder.committed = True  # 同 ``Recorder.commit``; 真没提交成的留档由启动核对清掉
+
+    async def commit(self) -> None:
+        self.keep()
         await self._session.commit()
 
     def discard(self) -> None:
@@ -285,9 +319,17 @@ class Staged:
 @asynccontextmanager
 async def staged(session: AsyncSession) -> AsyncGenerator[Staged]:
     group = Staged(session)
+    target = session.sync_session
+
+    def committed(current: Session) -> None:
+        if not current.in_nested_transaction():  # 释放保存点也派发这个事件, 那时还没提交
+            group.committed_by_session()
+
+    event.listen(target, "after_commit", committed)
     try:
         yield group
     finally:
+        event.remove(target, "after_commit", committed)
         group.discard()
 
 

@@ -13,7 +13,13 @@ from parsel import Selector
 from amane.config import ActorScrapingConfig, HotSettings
 from amane.crawlers.actor import ActorFetcher, ActorMetadata
 from amane.crawlers.actor.sites.sougouwiki import parse_page
-from amane.crawlers.cast_names import cast_roster_scope, clean_cast_names, has_cast_note, split_role_labels
+from amane.crawlers.cast_names import (
+    cast_roster_scope,
+    clean_cast_names,
+    has_cast_note,
+    split_role_labels,
+    stored_cast_names,
+)
 from amane.db.models import FacetKind
 from amane.enums import ActorGender, SiteName
 from amane.handlers.actor_scrape import ActorScrapeHandler
@@ -314,3 +320,22 @@ def test_split_role_labels(raw: str, expected: str) -> None:
 def test_film_page_cast_cell_keeps_both_people_around_a_label() -> None:
     cell = Selector(text="<table><tr><td>甲野花子、妻：乙川桜</td></tr></table>").xpath("//td")[0]
     assert _cast_of(cell) == ("甲野花子", "乙川桜")
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("甲野花子　出演順", ["甲野花子"]),
+        ("甲野花子　出演順FIX", ["甲野花子"]),
+        ("甲野花子・乙川桜・丙山葵　出演順", ["甲野花子", "乙川桜", "丙山葵"]),
+        ("甲野花子・乙川桜・abc", ["甲野花子", "乙川桜", "abc"]),  # 拉丁艺名在库里
+        ("甲野花子　ゲスト出演：乙川桜", ["甲野花子", "乙川桜"]),
+        ("甲野花子出演", ["甲野花子"]),
+        ("甲野花子も出演", ["甲野花子"]),
+        ("甲野花子＋総集編出演者", ["甲野花子"]),
+        ("出演者要確認*1", []),
+    ],
+)
+def test_stored_page_cast_loses_notes_and_splits(raw: str, expected: list[str]) -> None:
+    with cast_roster_scope({match_key("abc")}):
+        assert stored_cast_names([raw]) == expected

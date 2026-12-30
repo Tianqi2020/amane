@@ -115,9 +115,9 @@ def test_summarize_file_phases_without_files(content_type: ContentType, censored
 
 
 def test_summarize_file_phases_uncensored_marker_on_censored_entry() -> None:
-    """有码番的无码标记副本: 条目有码, 无码由文件标记并进来."""
+    """有码番的无码标记副本: 条目有码, 这份按破解."""
     marked: FilePhase = {"mosaic": Mosaic.UNCENSORED, "has_subtitle": False, "definition": None}
     summary = summarize_file_phases((marked,), ContentType.CENSORED)
     assert summary.censored is True
-    assert summary.uncensored is True
-    assert summary.mosaics == (Mosaic.UNCENSORED,)
+    assert summary.uncensored is False
+    assert summary.mosaics == (Mosaic.CRACKED,)

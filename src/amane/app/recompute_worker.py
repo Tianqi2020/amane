@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
+from ..aggregate import tunables  # (fork)
 from ..concurrency.thread_switch import quick_thread_switch
 from ..config import ConfigManager, RatingConfig
 from ..db import rules_cache
@@ -85,6 +86,10 @@ async def worker_runtime(data_dir: Path) -> AsyncGenerator[WorkerRuntime]:
     write_lock = asyncio.Lock()
     repo = Repository(engine, write_lock=write_lock, rating_config=lambda: config.hot.rating)
     rules_cache.disable(engine)  # (fork) 规则由父进程写, 这里的监听看不到
+    repo.set_repost_gap(lambda: config.hot.actor_scraping.repost_gap_days)  # (fork)
+    repo.set_period_gap(lambda: config.hot.actor_scraping.name_period_gap_days)  # (fork)
+    tunables.bind(lambda: config.hot)  # (fork)
+    repo.set_actor_rules(lambda: config.hot.actor_scraping)  # (fork)
     r18_db = build_r18_db(hot.r18)
     plugin_manager = PluginManager.discover(cold.data_dir)
     stack = build_network_stack(

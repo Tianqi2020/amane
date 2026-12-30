@@ -77,6 +77,7 @@ from ..db.models import (
     RULE_REVIEW_MALE,
     RULE_REVIEW_RELEASE,
     RULE_REVIEW_SERIES_FIRST,
+    RULE_REVIEW_SERIES_LETTER,
     FacetKind,
 )
 from ..enums import ActorGender, Language, MetadataField, SiteName
@@ -105,6 +106,7 @@ from ..utils.text import (
     strip_title_noise,
 )
 from ..utils.trailer_quality import best_first, trailer_quality  # (fork)
+from .actor_identity import identity_key  # (fork)
 from .actor_merge import (
     ACTOR_MIN_INDEPENDENT_SOURCES,
     JAVLIBRARY_ACTOR_DISPLAY_CAP,
@@ -127,6 +129,7 @@ from .actor_merge import (
     costar_matcher,
     find_extra_costars,
     gender_key,
+    has_official_list,
     is_capped_javlibrary,
     is_trans_film,
     library_linked,
@@ -138,6 +141,7 @@ from .actor_merge import (
     settle_display_names,
     site_group,
 )
+from .actor_site_ids import credit_parts  # (fork)
 from .barred import NOT_CONFLICT  # (fork)
 from .cast_count import (  # (fork) 片名人数核对
     Seat,
@@ -212,12 +216,14 @@ from .on_demand_gate import (  # (fork) 按需站请求闸门
     fillable_trigger_fields,
     provisional_rescue_fill,
 )
+from .page_film import PageFilmFacts  # (fork)
 from .pinned import fetch_pinned, pinned_cache_plan, pinned_url, protect_pinned  # (fork)
 from .reconcile import NFO_NEVER_FIELDS, NFO_ONLINE_EMPTY_FIELDS
 from .reference_cast import unbacked_reference_names  # (fork)
 from .release_dates import REVIEW_GAP_DAYS, DateSource, ReleaseReview, pick_dates
 from .release_dates import source_of as date_source_of
 from .rescue import (
+    EMPTY_CAST_ONLY_SITES,
     MIN_COSTAR_GROUPS,
     RESCUE_MARK,
     SINGLE_SOURCE_ADOPTIONS,
@@ -266,6 +272,13 @@ from .series_gate import (
     number_prefix,
     parse_day,
     series_candidates,
+)
+from .single_source import (  # (fork) 单一来源的人怎么判
+    contested_seats,
+    off_era,
+    official_names_by_source,
+    other_evidence,
+    single_source_doubt,
 )
 from .special_edition import apply_special_edition_tag
 from .stale import (
@@ -474,6 +487,8 @@ async def aggregate(
     maker_lexicon: MakerLexicon | None = None,  # (fork) 片商 / 发行商复合写法拆分的库内佐证 (``maker_composite``)
     series_census: SeriesCensus | None = None,  # (fork) 系列闸的库内佐证 (``series_gate``)
     load_cast_pages: LoadCastPages | None = None,  # (fork) 资料页列了本片的演员 (``cast_ruling``)
+    mixed_credits: Mapping[str, frozenset[str]] | None = None,  # (fork) ``_without_mixed_credits``
+    split_pairs: Sequence[SplitPair] = (),  # (fork) ``_holds_split_seat`` / ``_restore_split_seats``
 ) -> AggregateResult:
     fl = field_language or {}
     snapshots = cache or {}
@@ -509,6 +524,8 @@ async def aggregate(
         costar_narrow=costar_narrow,  # (fork)
         maker_lexicon=maker_lexicon,
         series_census=series_census,
+        mixed_credits=mixed_credits,
+        split_pairs=split_pairs,  # (fork)
         load_cast_pages=load_cast_pages,  # (fork)
     )
 
@@ -799,6 +816,7 @@ async def _rule_cast(
         elsewhere=elsewhere,
         excluded_lists=excluded_cast,
         protected=lambda name: _costar_protected(state, ExtraCostar(FilmActor(name=name), {}, ()), film=False),
+        facts=_page_film_facts(state, snapshots),
     )
     state.ruled_costars = ruling.entries
     if ruling.removed:
@@ -816,6 +834,20 @@ async def _rule_cast(
             added=[item.name for item, _ in ruling.added],
             males=len(males),
         )
+
+
+def _page_film_facts(state: ExecutionState, snapshots: Mapping[str, MediaMetadata]) -> PageFilmFacts:
+    """(fork) 资料页条目要对的本片发售日与片商 (``aggregate/page_film.py``); 各来源写的每个日期都算."""
+    return PageFilmFacts(
+        release=state.result.release or "",
+        studio=state.result.studio or "",
+        dates=tuple(
+            (key, day)
+            for key, data in snapshots.items()
+            for day in (data.release, data.release_physical, data.release_digital)
+            if day
+        ),
+    )
 
 
 def _all_costars(state: ExecutionState) -> list[dict[str, Any]]:
@@ -980,6 +1012,8 @@ class ExecutionState:
     """演员名 → 演员库里按展示名 / 别名命中的实体 (id 与已知性别); 没有演员库的场合为空."""
     primary_actors: list[str] = _f(default_factory=list)
     """合并前主选来源的原始名单 (身份审核看「演员有没有交集」用它, 不用合并后的名单)."""
+    primary_actor_source: SourceKey | None = None
+    """(fork) 合并演员名单时的主选来源."""
     actor_sources: dict[str, list[str]] = _f(default_factory=dict)
     """合并时补入的人 → 给出他的来源."""
     actor_merge_warnings: list[str] = _f(default_factory=list)
@@ -1090,6 +1124,10 @@ class ExecutionState:
     只有演员字段被用户锁定时才不记, 不让多出来的人无声消失 (Q178)."""
     official_cast_min_groups: int = 0
     """官方出演者栏对影片演员名单的核对 (``official_cast.reconcile_official_cast``): 库里有、官方没有的演员至少被几个非官方独立来源组列出才保留; 0 = 不核对 (设置 ``identity_official_extra_min_groups``)."""
+    mixed_credits: Mapping[str, frozenset[str]] = _f(default_factory=dict)
+    """(fork) 本片不能只凭混页署名来认的名字: 身份比对键 → 那张混页所在的站 (``_without_mixed_credits``)."""
+    split_pairs: tuple[SplitPair, ...] = ()
+    """(fork) 本片挂着其中一位的拆人记录: 两位各自的身份比对键 (``_holds_split_seat`` / ``_restore_split_seats``)."""
     suppressed_costars: tuple[str, ...] = ()
     """用户撤回过的补入共演 (名字): 不再补, 也不再进待审."""
     approved_costars: tuple[str, ...] = ()
@@ -1123,7 +1161,10 @@ class ExecutionState:
     @property
     def usable(self) -> dict[SourceKey, MediaMetadata | None]:
         """取值用的结果视图: 被排除与 held 的节点记成空结果 (键仍在, 不会中断字段链)."""
-        return {key: (None if key in self.excluded or key in self.held else data) for key, data in self.fetched.items()}
+        views = {
+            key: (None if key in self.excluded or key in self.held else data) for key, data in self.fetched.items()
+        }
+        return _without_mixed_credits(views, self.mixed_credits)
 
     @property
     def demoted_keys(self) -> set[SourceKey]:
@@ -1138,6 +1179,83 @@ class ExecutionState:
     def __post_init__(self):
         if not self.result.number:
             self.result = AggregatedMetadata(number=self.number)
+
+
+SplitPair = tuple[frozenset[str], frozenset[str]]
+"""(fork) 拆开的两位各自的名字 (身份比对键)."""
+
+
+def _without_mixed_credits(
+    views: dict[SourceKey, MediaMetadata | None], mixed: Mapping[str, frozenset[str]]
+) -> dict[SourceKey, MediaMetadata | None]:
+    """(fork) 拆人时认定混了两个人的演员页, 它所在站的片页署这页的名字说明不了是谁: ``mixed`` 里的名字没有别的独立来源署过时,
+    各来源的演员名单都去掉它 (只改取值视图, 原始快照不动)."""
+    if not mixed:
+        return views
+    backed: set[str] = set()
+    for key, data in views.items():
+        site = key.split(":", 1)[0]
+        if data is None or site in NON_INDEPENDENT_SITES:
+            continue
+        backed.update(found for actor in data.actors if site not in mixed.get(found := _credit_key(actor.name), {site}))
+    gone = set(mixed) - backed
+    return {
+        key: data
+        if data is None or not any(_credit_key(a.name) in gone for a in data.actors)
+        else data.model_copy(update={"actors": [a for a in data.actors if _credit_key(a.name) not in gone]})
+        for key, data in views.items()
+    }
+
+
+def _credit_key(name: str) -> str:
+    return identity_key(credit_parts(name)[0]) if name else ""
+
+
+def _other_halves(state: ExecutionState, key: str) -> frozenset[str]:
+    """(fork) 本片上与 ``key`` 这个名字拆开的另一位的身份比对键; 与本片的拆分无关时为空."""
+    out: set[str] = set()
+    for first, second in state.split_pairs:
+        if key in first:
+            out |= second
+        elif key in second:
+            out |= first
+    return frozenset(out)
+
+
+def _holds_split_seat(state: ExecutionState, name: str, lists: Iterable[Sequence[str]]) -> bool:
+    """(fork) 本片挂着拆开的一位, 现在各来源只写另一位的名字、没有一份写她: 那个位置就是凭这个名字挂上的, 拆开后归这个名字的主人.
+    新条目在库里只有按官方编号搬过去的几部, 它们的年代代表不了这个人, 不能凭年代把人从名单上去掉."""
+    others = _other_halves(state, _credit_key(name))
+    return bool(others) and not any(_credit_key(n) in others for names in lists for n in names)
+
+
+def _restore_split_seats(state: ExecutionState) -> None:
+    """(fork) 名单来源署的混页名字不取 (``_without_mixed_credits``), 别的来源证实的另一位是补进来的, 排在末位: 放回这个来源原来写
+    那个名字的座次. 名单来源取合并时的主选 (名单按它的次序起头; 超集来源只补人), 没合并过的取名单字段的来源."""
+    if not state.split_pairs:
+        return
+    source = state.primary_actor_source or state.result.field_sources.get(MetadataField.ACTORS, "").split(",")[0]
+    data = state.fetched.get(source) if source else None
+    if source is None or data is None:
+        return
+    site = source.split(":", 1)[0]
+    listed = [a for a in data.actors if a.gender is not ActorGender.MALE]
+    written = {_credit_key(a.name) for a in listed}
+    for index, credit in enumerate(listed):
+        key = _credit_key(credit.name)
+        others = _other_halves(state, key)
+        actors = state.result.actors
+        if site not in state.mixed_credits.get(key, ()) or others & written:
+            continue
+        if any(_credit_key(a.name) == key for a in actors):
+            continue
+        found = next((a for a in actors if _credit_key(a.name) in others), None)
+        if found is None:
+            continue
+        rest = [a for a in actors if a is not found]
+        seats = [i for i, a in enumerate(rest) if a.gender is not ActorGender.MALE]
+        at = seats[index] if index < len(seats) else len(rest)
+        state.result.actors = [*rest[:at], found, *rest[at:]]
 
 
 _SEEN_GRAPHS: set[str] = set()
@@ -1193,6 +1311,8 @@ async def execute_graph(
     maker_lexicon: MakerLexicon | None = None,  # (fork)
     series_census: SeriesCensus | None = None,  # (fork)
     load_cast_pages: LoadCastPages | None = None,  # (fork)
+    mixed_credits: Mapping[str, frozenset[str]] | None = None,  # (fork)
+    split_pairs: Sequence[SplitPair] = (),  # (fork)
 ) -> ExecutionState:
     """两段并发请求; 段间给声明来源注入已定值单源字段与第一段已抓到的图片地址, 全部结束后按字段链拼接多源字段."""
     snapshots = db_cache or {}
@@ -1205,6 +1325,8 @@ async def execute_graph(
         series_census=series_census,
         costar_record=costar_record,
         suppressed_costars=tuple(suppressed_costars),
+        mixed_credits=mixed_credits or {},
+        split_pairs=tuple(split_pairs),
         official_cast_min_groups=official_cast_min_groups,
         approved_costars=tuple(approved_costars),
         witness=witness,
@@ -1320,6 +1442,7 @@ async def execute_graph(
     await _rule_cast(  # (fork) 出演名单与共演待审的收尾裁定
         state, load_actor_identity, load_cast_pages, other_film, _excluded_cast(state, snapshots, other_film)
     )
+    _restore_split_seats(state)  # (fork)
     _fill_foreign_only_plot(graph, state)  # (fork)
     title_chain = graph.field_chains.get(MetadataField.TITLE, [])
     _complete_truncated_title(title_chain, state, snapshots)  # (fork) 各段都取完了才比
@@ -2518,6 +2641,10 @@ def _series_gate_for(
         for key, data in fetched.items()
         if data is not None and (site := key.split(":", 1)[0]) != SiteName.LOCAL_NFO and site not in untrusted_sites
     ]
+    if census is not None:  # (清单 A-21) 这次刚抓到的系列页作品还不在库内统计里
+        census = census.with_works(
+            [(data.series, data.series_works) for data in web if data.series and data.series_works]
+        )
     gate = build_series_gate(
         series_candidates(keys, values),
         titles=titles,
@@ -3101,6 +3228,7 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
     }
     state.result.field_sources[field] = merged.source
     state.primary_actors = [item.name for item in merged.primary_actors]
+    state.primary_actor_source = merged.primary_source  # (fork)
     state.actor_sources = merged.added_by
     state.actor_merge_warnings = merged.warnings
     if merged.added_by:
@@ -3663,9 +3791,28 @@ def _rule_reviews(state: ExecutionState) -> list[dict[str, Any]]:
                 ),
             }
         )
-    if getattr(state, "series_pending", None) and not state.result.series:
+    candidates = getattr(state, "series_pending", None) or {}
+    first = {k: p for k, p in candidates.items() if p.points}
+    if candidates and not first and not state.result.series:
+        # (fork, 清单 A-21) 单字母系列名: 值不取, 转人工审.
+        key, pending = next(iter(candidates.items()))
+        site = key.split(":", 1)[0]
+        out.append(
+            {
+                "field": str(MetadataField.SERIES),
+                "tag": RULE_REVIEW_SERIES_LETTER,
+                "value": pending.value,
+                "alternative": "",
+                "evidence": {site: pending.value},
+                "reason": (
+                    f"{RULE_REASON_PREFIX} {RULE_REVIEW_SERIES_LETTER}: {site} 给了系列「{pending.value}」, 只有一个字母, "
+                    "多半是页面上别的角标 (没有取值). 选「网上」= 采用, 选「NFO」= 不采用"
+                ),
+            }
+        )
+    if first and not state.result.series:
         # (fork, 12-21 补认第一部) 第三方给了系列名、官方给过同名系列, 但本片与官方同名系列只有 1 项相似点: 值不取, 转人工审.
-        key, pending = next(iter(state.series_pending.items()))
+        key, pending = next(iter(first.items()))
         site = key.split(":", 1)[0]
         points = "、".join(pending.points)
         out.append(
@@ -4663,7 +4810,7 @@ async def _guarded_rescue(
     except Exception:
         current().exception("rescue phase failed", number=query.number, sites=names)
     try:
-        await _adopt_rescue(graph, state, load_rules, queried, rules, load_actor_identity)
+        await _adopt_rescue(graph, state, load_rules, queried, rules, load_actor_identity, check_costar_identity)
     except Exception:
         current().exception("rescue adoption failed", number=query.number, sites=names)
     try:
@@ -4751,7 +4898,10 @@ async def _collect_rescue(
                     [n for n in names if n in COMPLETE_CAST_SITES and n not in state.on_demand_sites],
                 )
                 await _load_names_identity(load_actor_identity, state, [actors for _, actors in stored])
-                costar_gap = stored_gap = _stored_costar_gap(graph, state, stored)
+                # (fork, Q290) 只写名的署名与全名名单一个名字都不共有, 上面的比对当它是另一部片; 库里快照凑得出换全名就同样要请这些站核一次
+                costar_gap = stored_gap = _stored_costar_gap(graph, state, stored) or (
+                    upgrade_given_cast(state.result.actors, stored, state.actor_identity) is not None
+                )
         approved_missing = bool(state.costar_supplement and state.approved_costars and _approved_missing(graph, state))
     except Exception:
         # 共演核实出错只影响共演: 当作没有缺口, 第三段按别的触发原因照常进行.
@@ -4851,6 +5001,8 @@ async def _collect_rescue(
         is_on_demand = node.site in on_demand
         stale_wanted = node.site in stale_sites
         wanted = allowed[node.site] & (base_empty if is_on_demand else empty)
+        if node.site in EMPTY_CAST_ONLY_SITES and MetadataField.ACTORS not in base_empty:  # (fork)
+            wanted = wanted - {MetadataField.ACTORS}
         if node.site == SiteName.WAYBACK_MGSTAGE:
             # (fork) 只在片长对不上时请求, 且只补片长 (快照里的其它字段只供身份核对).
             if not runtime_probe:
@@ -5607,6 +5759,42 @@ def _adds_no_person(extra: ExtraCostar, state: ExecutionState) -> bool:
     return bool(mine) and any(_sole_entities([item.name], state.actor_identity) & mine for item in state.result.actors)
 
 
+def _same_seat_extras(
+    state: ExecutionState,
+    stated: int | None,
+    sources: Sequence[tuple[SourceKey, Sequence[FilmActor]]],
+    judged: Sequence[tuple[ExtraCostar, CostarStatus, CostarReason | None, Seat | None]],
+    verdicts: Sequence[SeatVerdict],
+    same: Callable[[str, str], bool],
+) -> set[int]:
+    """(fork) 本批要补入的单一来源候选里可能同一座位的 (``single_source.contested_seats``), 返回在 ``judged`` 里的下标.
+    只看除了这份名单外没有别的依据的人: 演员库认得 (有资料 / 作品)、演员页作品列表有本片、片名写了她、用户采纳过的另有依据, 不在其内."""
+    kept = [
+        (index, extra, reason, seat)
+        for index, ((extra, status, reason, seat), verdict) in enumerate(zip(judged, verdicts, strict=True))
+        if status is CostarStatus.ADOPTED and verdict is SeatVerdict.KEEP and not (seat and seat.same_person)
+    ]
+    unsure = [
+        (index, extra)
+        for index, extra, reason, _ in kept
+        if len(extra.groups) < MIN_COSTAR_GROUPS
+        and reason in (CostarReason.SINGLE_SOURCE_NO_CONFLICT, CostarReason.WIKI_LISTED)
+    ]
+    if len(unsure) < 2:
+        return set()
+    lists = [non_male_actors(actors) for key, actors in sources if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES]
+    identity = state.actor_identity
+    heads = _head_count([*non_male_actors(state.result.actors), *(extra.actor for _, extra, _, _ in kept)], identity)
+    found = contested_seats(
+        [([extra.actor.name, *extra.written.values()], extra.groups) for _, extra in unsure],
+        [[a.name for a in actors] for actors in lists],
+        heads,
+        stated if stated is not None else max((_head_count(actors, identity) for actors in lists), default=0),
+        same,
+    )
+    return {unsure[i][0] for i in found}
+
+
 def _head_count(actors: Sequence[FilmActor], identity: Mapping[str, ActorEntity]) -> int:
     """(fork) 名单人数: 演员库里命中同一个实体的几种写法算一人 (落库按实体挂人)."""
     seen: set[int] = set()
@@ -5657,6 +5845,104 @@ def _log_headcount_mismatch(state: ExecutionState, stated: int | None, adopted: 
     current().info(
         "costar headcount mismatch kept", number=state.number, stated=stated, final=final, adopted=list(adopted)
     )
+
+
+def _strongest_identity(found: Collection[str]) -> CostarIdentity:
+    """一个人各种写法的身份核对结果合成一个: 确认 > 存疑 > 有作品的实体 > 有资料 > 查不到."""
+    for identity in (
+        CostarIdentity.CONFIRMED,
+        CostarIdentity.SUSPECT,
+        CostarIdentity.ESTABLISHED,
+        CostarIdentity.PROFILED,
+    ):
+        if str(identity) in found:
+            return identity
+    return CostarIdentity.UNKNOWN
+
+
+async def _screen_single_source_cast(
+    state: ExecutionState,
+    adopted: Sequence[tuple[FilmActor, tuple[SourceKey, ...]]],
+    check_costar_identity: CheckCostarIdentity | None,
+) -> list[tuple[FilmActor, tuple[SourceKey, ...]]]:
+    """(fork) 整份靠兜底补的名单里只有一个站点组给出的人 (清单 R-01 / B-25, 用户 12-27): 走到这里时现有兜底链已查过、没有别的来源,
+    没有冲突就写入并记依据; 有冲突 (片名人数超了 / 名字是几个人重名 / 演员库身份核对不通过或拆分过 / 变性信号 / 只有参考站) 记待审,
+    原因码写明是哪一种 (判定与共演补充同一套: ``judge_costar`` / ``cast_count.headcount_verdicts``). 别的来源给了不同的名单由
+    ``rescue.consensus_actors`` 处理. 身份核对跑不了时查不了冲突, 全部待审. 两个以上站点组给出的人照旧.
+    不记共演 (``costar_record`` 为假) 或调用方没给身份核对时不判."""
+    single = {item.name for item, keys in adopted if len({site_group(key) for key in keys}) < MIN_COSTAR_GROUPS}
+    if not single or not state.costar_record or check_costar_identity is None:
+        return list(adopted)
+    wanted = {
+        item.name: frozenset(entity.ids if (entity := state.actor_identity.get(item.name)) else ())
+        for item, _ in adopted
+        if item.name in single
+    }
+    checked = True
+    try:
+        verdicts = await check_costar_identity(wanted)
+    except Exception as error:
+        checked = False
+        current().warning("cast identity check failed, single-source names held", error=str(error))
+        verdicts = {}
+    matcher = _Matcher(state.actor_identity)
+    names = [item.name for item, _ in adopted]
+    by_source: dict[SourceKey, list[str]] = {}
+    for item, keys in adopted:
+        for key in keys:
+            by_source.setdefault(key, []).append(item.name)
+    judged: list[tuple[FilmActor, tuple[SourceKey, ...], ExtraCostar, CostarStatus, CostarReason | None]] = []
+    for item, keys in adopted:
+        entity = state.actor_identity.get(item.name)
+        extra = ExtraCostar(
+            actor=item.model_copy(),
+            written=dict.fromkeys(keys, item.name),
+            groups=tuple(dict.fromkeys(site_group(key) for key in keys)),
+            ambiguous=bool(entity and entity.ambiguous),
+        )
+        if item.name not in single:
+            judged.append((item, keys, extra, CostarStatus.ADOPTED, None))
+            continue
+        if any(matcher.same(item.name, name) for name in state.suppressed_costars):
+            continue  # 用户撤回过的不再补
+        verdict, sites = verdicts.get(item.name, (CostarIdentity.UNKNOWN, frozenset()))
+        approved = any(matcher.same(item.name, name) for name in state.approved_costars)
+        if str(verdict) == str(CostarIdentity.MALE):
+            if _costar_protected(state, extra):
+                judged.append((item, keys, extra, CostarStatus.PENDING, CostarReason.MALE_PROTECTED))
+            continue
+        status, reason = judge_costar(
+            extra,
+            _strongest_identity({str(verdict)}),
+            approved=approved,
+            confirmed_by=sites,
+            ts_signal=_costar_protected(state, extra, film=False),
+            ts_film=is_trans_film(_costar_texts(state)),
+            empty_cast=checked,
+            doubt=single_source_doubt(item.name, names, list(by_source.values()), state.actor_identity, matcher.same),
+            off_era=off_era(entity, state.result.release)
+            and not _holds_split_seat(state, item.name, by_source.values()),  # (fork)
+        )
+        judged.append((item, keys, extra, status, reason))
+    counts = headcount_verdicts(
+        _stated_headcount(state),
+        [
+            Seat(_seat_kind(status, reason), approved=reason is CostarReason.APPROVED)
+            if item.name in single
+            else Seat(SeatKind.FIRM)
+            for item, _, _, status, reason in judged
+        ],
+        official_complete=False,
+    )
+    out: list[tuple[FilmActor, tuple[SourceKey, ...]]] = []
+    for (item, keys, extra, status, reason), count in zip(judged, counts, strict=True):
+        if count is not SeatVerdict.KEEP:
+            status, reason = CostarStatus.PENDING, CostarReason(count.value)
+        if item.name in single:
+            state.costars.append(costar_entry(extra, status, reason))
+        if status is CostarStatus.ADOPTED:
+            out.append((item, keys))
+    return out
 
 
 async def _supplement_costars(
@@ -5727,6 +6013,15 @@ async def _supplement_costars(
     judged: list[tuple[ExtraCostar, CostarStatus, CostarReason | None, Seat | None]] = []
     stated = _stated_headcount(state)  # (fork) 片名里的出演人数
     official = _complete_official_lists(stated, sources)  # (fork) 非男人数与片名一致的官方名单 (完整的出演名单)
+    # (fork) 单一来源的人怎么判 (清单 B-23): 有没有官方名单, 各来源名单 (认两个人并列写出), 同番号另一部片写的人
+    lists = [(key, [a.name for a in non_male_actors(actors)]) for key, actors in sources]
+    lists = [(key, names) for key, names in lists if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES]
+    listed = [a.name for a in non_male_actors(state.result.actors)]
+    official_names = official_names_by_source(lists, OFFICIAL_ACTOR_SITES)
+    official_listed = has_official_list(official_names, listed, matcher.same)
+    titles = [data.title for data in _web_snapshots(state) if data.title]
+    excluded_sites = {key.split(":", 1)[0] for key in state.excluded}
+    other_cast = [n for names, _ in _excluded_cast(state, state.snapshots, excluded_sites) for n in names]
     for extra in extras:
         approved = any(matcher.same(extra.actor.name, name) for name in approved_names)
         via_rescue = any(key in by_key for key in extra.sources)
@@ -5746,18 +6041,16 @@ async def _supplement_costars(
             if via_rescue:
                 judged.append((extra, CostarStatus.PENDING, CostarReason.POSSIBLE_RENAME, None))
             continue
-        identity = (
-            CostarIdentity.CONFIRMED
-            if CostarIdentity.CONFIRMED in found
-            else CostarIdentity.SUSPECT
-            if CostarIdentity.SUSPECT in found
-            else CostarIdentity.ESTABLISHED
-            if CostarIdentity.ESTABLISHED in found
-            else CostarIdentity.PROFILED
-            if CostarIdentity.PROFILED in found
-            else CostarIdentity.UNKNOWN
-        )
+        identity = _strongest_identity(found)
         confirmed_by = {site for verdict, sites in results if verdict == CostarIdentity.CONFIRMED for site in sites}
+        if identity is CostarIdentity.CONFIRMED and any(matcher.same(extra.actor.name, n) for n in other_cast):
+            # (fork) 她也在同番号另一部片的名单里: 作品表只记番号, 证明不了列的是本片
+            identity, confirmed_by = CostarIdentity.UNKNOWN, set()
+        doubt = single_source_doubt(
+            extra.actor.name, listed, [names for _, names in lists], state.actor_identity, matcher.same
+        )
+        written = [extra.actor.name, *extra.written.values()]
+        backing = other_evidence(written, listed, lists, official_names, titles, matcher.same)
         status, reason = judge_costar(
             extra,
             identity,
@@ -5765,6 +6058,12 @@ async def _supplement_costars(
             confirmed_by=confirmed_by,
             ts_signal=_costar_protected(state, extra, film=False),
             ts_film=is_trans_film(_costar_texts(state)),
+            official_listed=official_listed,
+            # 有官方名单时名字上的疑点只挡库里查不到、凭片名 / 素人百科补的人
+            doubt=doubt if not official_listed or identity is CostarIdentity.UNKNOWN else None,
+            off_era=off_era(state.actor_identity.get(extra.actor.name), state.result.release)
+            and not _holds_split_seat(state, extra.actor.name, [names for _, names in lists]),  # (fork)
+            backing=backing,
         )
         seat = Seat(
             _seat_kind(status, reason),
@@ -5805,8 +6104,12 @@ async def _supplement_costars(
             stage="supplement",
         )
     held = iter(headcount[len(on_list) :])
-    for extra, status, reason, seat in judged:
-        verdict = next(held) if seat is not None else SeatVerdict.KEEP
+    verdicts_by_row = [next(held) if seat is not None else SeatVerdict.KEEP for *_, seat in judged]
+    shared = _same_seat_extras(state, stated, sources, judged, verdicts_by_row, matcher.same)  # (fork)
+    for index, ((extra, status, reason, _seat), verdict) in enumerate(zip(judged, verdicts_by_row, strict=True)):
+        if index in shared:
+            state.costars.append(costar_entry(extra, CostarStatus.PENDING, CostarReason.SAME_SEAT))
+            continue
         if verdict is not SeatVerdict.KEEP:
             why = CostarReason(verdict.value)
             current().info(
@@ -5934,13 +6237,14 @@ async def _adopt_rescue(
     queried: set[tuple[FacetKind, str]],
     rules: RulesByKind | None,
     load_actor_identity: LoadActorIdentity | None = None,
+    check_costar_identity: CheckCostarIdentity | None = None,  # (fork)
 ) -> None:
     """交叉验证后采用: 只补空字段, 记下每个补上的字段来自哪些来源 (``state.rescue_field_sources``).
 
     - 标量 (标题 / 日期 / 片商 / 发行商 / 系列 / 导演 / 时长 / 简介 / 标签): 给了值的来源数 n=1 采用并提示单一来源;
       n>=2 且一致采用第一个 (一致的来源都记下); n>=2 不一致取靠前的并记字段分歧.
     - 封面 / 缩略图 / 剧照: 整项为空才补, 取靠前第一个有的 (不做表决).
-    - 演员: 见 ``rescue.consensus_actors``.
+    - 演员: 见 ``rescue.consensus_actors``; (fork) 只有一个站点组给出的人再过 ``_screen_single_source_cast`` (清单 R-01 / B-25).
     """
     cands = state.rescue_candidates
     if not cands:
@@ -6010,7 +6314,8 @@ async def _adopt_rescue(
                 state.result.item_sources["actors"] = {}
                 state.actor_sources = {}
                 state.primary_actors = []
-            keys = _apply_rescue_actors(state, consensus.adopted)
+            chosen = await _screen_single_source_cast(state, consensus.adopted, check_costar_identity)  # (fork)
+            keys = _apply_rescue_actors(state, chosen)
             if stale_actors and not keys:
                 state.result.actors, source, items, state.actor_sources, state.primary_actors = saved
                 if source is not None:

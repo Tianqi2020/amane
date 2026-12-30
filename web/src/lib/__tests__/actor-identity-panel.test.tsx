@@ -83,4 +83,16 @@ describe("ActorIdentityPanel: 站名可点开该站页面", () => {
     );
     expect(hrefs("wikidata")).toEqual(["https://example.com/w", "https://example.com/w"]);
   });
+
+  it("没有自动撤回的合并显示理由与候选, 不显示内部字段名", async () => {
+    const field = "identity:unmerge:架空名";
+    serve({
+      records: [],
+      reviews: [{ ...review(field, { 架空名: ["minnano"] }), reason: "合并依据不成立" }],
+    });
+    await show();
+    await waitFor(() => expect(screen.getByText("合并依据不成立")).toBeTruthy());
+    expect(screen.getByText("架空名")).toBeTruthy();
+    expect(screen.queryByText(`${field}:`)).toBeNull();
+  });
 });

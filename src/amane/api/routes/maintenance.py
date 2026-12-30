@@ -9,6 +9,7 @@ from fastapi import APIRouter, Body, HTTPException
 from ...db.models import FacetKind
 from ...db.repos import ORPHAN_KINDS, OrphanCleanupBusy, OrphanKindScan
 from ...db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
+from ...handlers.actor_retry import retrying_sites  # (fork)
 from ...handlers.rescue_failures import revert_filled_elsewhere  # (fork)
 from ..deps import ConfigDep, RepoDep
 from ..models.maintenance import (
@@ -54,8 +55,9 @@ async def cleanup_orphans(
     kinds = list(req.kinds) if req.kinds is not None else list(ORPHAN_KINDS)
     if bad := [kind for kind in kinds if kind not in ORPHAN_KINDS]:
         raise HTTPException(status_code=422, detail=f"不支持的种类: {', '.join(str(k) for k in bad)}")
+    sites = retrying_sites(config.hot)  # (fork)
     if req.dry_run:
-        scans = await repo.find_orphan_facets(kinds)
+        scans = await repo.find_orphan_facets(kinds, retry_sites=sites)
         return OrphanCleanupResponse(dry_run=True, kinds=[_report(scan, deleted=False) for scan in scans])
 
     if await repo.has_active_tasks():
@@ -74,7 +76,7 @@ async def cleanup_orphans(
     if backup is None:
         raise HTTPException(status_code=500, detail="数据库备份失败 (库文件不存在或为空), 未删除任何东西")
     try:
-        scans = await repo.delete_orphan_facets(kinds)  # (fork) 删之前记进修改记录, 写不进就回滚
+        scans = await repo.delete_orphan_facets(kinds, retry_sites=sites)  # (fork) 删之前记进修改记录, 写不进就回滚
     except OrphanCleanupBusy as exc:
         raise HTTPException(status_code=409, detail=BUSY_DETAIL) from exc
     except OSError as exc:

@@ -16,8 +16,10 @@ from amane.handlers.identity import identity_gate
 from amane.handlers.organize_preflight import OrganizeGate, organize_preflight
 from amane.handlers.series_folder import current_mismatched_folder, series_folder_approved
 from amane.library.rules import is_in_reserved_dir
+from amane.organize.duplicates import file_version
 from amane.organize.misfit import is_misfit, is_series_entry
 from amane.organize.path_templates import missing_template_fields, single_library_series_template_error
+from amane.parsing import version_folders
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -43,6 +45,8 @@ async def _naive(repo: Repository, hot: HotSettings) -> set[tuple[OrganizeGate, 
             continue
         if await identity_gate(repo, media):
             out.add((OrganizeGate.IDENTITY, media.id))
+        if file_version(media, film.content_type, disk=False).conflict is not None:
+            out.add((OrganizeGate.VERSION_MISMATCH, media.id))
         if hot.nfo.duplicate_check:
             found = await find_duplicates(repo, media, film, disk=False, also_held=duplicate_held)
             review = await repo.get_duplicate_review_by_media(media.id)
@@ -71,8 +75,12 @@ async def _naive(repo: Repository, hot: HotSettings) -> set[tuple[OrganizeGate, 
     return out
 
 
-async def test_preflight_equals_the_unoptimized_walk(repo: Repository, tmp_path: Path) -> None:
+async def test_preflight_equals_the_unoptimized_walk(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     root = tmp_path / "lib"
+    monkeypatch.setattr(version_folders, "_folders", ())
+    version_folders.register_version_folders([(str(root / "v"), "cracked")])
     pending = await repo.create_library(name="pending", path=str(tmp_path / "pending"), video_template="{number}")
     single = await repo.create_library(
         name="single",
@@ -123,6 +131,7 @@ async def test_preflight_equals_the_unoptimized_walk(repo: Repository, tmp_path:
     await add(single.id, root, "c/AIAV-002 y.mp4", "AIAV-002")
     await add(single.id, root, "AIAV-003.mp4", "AIAV-003")
     await add(single.id, root, "AIAV-004.mp4", "AIAV-004")
+    await add(single.id, root, "v/AIAV-004-流出.mp4", "AIAV-004")  # 文件夹定的是破解, 文件名写流出
     pending_identity = await add(single.id, root, "AIAV-006.mp4", "AIAV-006")
     await add(single.id, root, "AIAV-007.mp4", "AIAV-007")
     await add(single.id, root, ".amane_trash/AIAV-007.mp4", "AIAV-007")

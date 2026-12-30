@@ -25,6 +25,7 @@ from ...db.repo_types import FacetChange, FacetRename, MetadataFacetChange, Writ
 from ...db.repos import ActorFieldAlreadyResolved, ImageAlreadyResolved, ImageReviewGroupRows, ImageReviewRow
 from ...db.repos.actor_field_reviews import SPLIT_REVIEW_FIELD  # (fork)
 from ...db.repos.actor_split import new_split_batch  # (fork)
+from ...db.repos.alias_reassign import new_alias_batch  # (fork)
 from ...db.repos.unresolved import ReleaseFilter, UnresolvedItem
 from ...db.repository import Repository
 from ...handlers.actor_organize_followup import count_organize_released, requeue_organize_released
@@ -122,6 +123,7 @@ async def list_unresolved(
                         ref_id=item.ref_id,
                         subject=item.subject,
                         split=item.split,  # (fork)
+                        alias_review=item.alias_review,  # (fork)
                         after_release=item_key_of(item) in new,
                     )
                     for item in items
@@ -239,6 +241,37 @@ async def adopt_actor_field_review(review_id: int, repo: RepoDep) -> ActorFieldR
         ),
     )
     return ActorFieldResolveResponse(id=review_id, status=row.status.value)
+
+
+@router.post("/actor-field/{review_id}/reject")
+async def reject_actor_field_review(review_id: int, repo: RepoDep, config: ConfigDep) -> ActorFieldResolveResponse:
+    """(fork) 按别名认的片待审选「不是她的」: 待审里的片挪给展示名是这个别名的那一位.
+
+    返回纠正批次号, 可经 ``POST /actors/withdraw-batches/{batch_id}/revert`` 撤销 (不进「修改记录」; NFO 里的名字按设置跟着改回)."""
+    rows = await repo.list_actor_field_reviews(status=ActorFieldReviewStatus.PENDING)
+    review = next((r for r in rows if r.id == review_id), None)
+    if review is None:
+        raise HTTPException(status_code=404, detail="没有这条待审")
+    batch_id = new_alias_batch(review.actor_id)
+    try:
+        done = await repo.reject_alias_review(review_id, batch_id)
+    except ActorFieldAlreadyResolved as e:
+        raise HTTPException(status_code=409, detail="这条演员字段待审已处理") from e
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    if done is None:
+        raise HTTPException(status_code=404, detail="没有这条待审")
+    plan, target = done
+    change = FacetChange(  # 挪走的影片 NFO 里的名字跟着改
+        renames=[FacetRename(kind=FacetKind.ACTOR, old=plan.holder_name, new=plan.alias)],
+        changes=[MetadataFacetChange(metadata_id=i, before=[plan.holder_name], after=[plan.alias]) for i in plan.move],
+    )
+    await follow_nfo(repo, change, sync_nfo=True, enabled=config.hot.facet_dedup.sync_nfo)
+    for actor_id in (review.actor_id, target):
+        await repo.create_task(
+            task_type=TaskType.ACTOR_SCRAPE, payload=ActorScrapePayload(actor_id=actor_id, offline=True)
+        )
+    return ActorFieldResolveResponse(id=review_id, status="resolved", batch_id=batch_id)
 
 
 @router.post("/actor-field/{review_id}/split")

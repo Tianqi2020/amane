@@ -9,6 +9,7 @@ import pytest
 
 from amane.aggregate import AggregatedActor, merge_actor_metadata, merge_actor_scrape_result
 from amane.aggregate.actor_fill_only import apply_fill_only
+from amane.aggregate.actor_overview_pick import has_facts, is_thin_overview, skip_thin_minnano
 from amane.crawlers.actor import ActorMetadata
 from amane.crawlers.actor.sites.avwiki_perfect import AvWikiPerfectActorCrawler
 from amane.crawlers.actor.sites.javdatabase import JavDatabaseActorCrawler
@@ -162,3 +163,113 @@ def test_lists_from_normal_source_unaffected() -> None:
     out = _run(results, current, fill={FILL}, existing_aliases=["既有"])
     assert out.aliases == ["N", "Shared"]
     assert out.image_urls == ["https://n/1.jpg"]
+
+
+_CHAIN_ONLY = "「旧名」[X]→(2021年4月10日)→「新名」[Y]"
+_PARAGRAPH = "これは別の来源の紹介文です。" * 8
+
+
+@pytest.mark.parametrize(
+    ("text", "thin"),
+    [
+        (None, True),
+        (_CHAIN_ONLY, True),
+        ("改名と所属\n" + _CHAIN_ONLY, True),
+        ("五反田「店名」在籍", True),
+        ("お尻にホクロがある。帝王切開の跡がある。", True),
+        ("2015年にAVデビュー。", False),
+        (_CHAIN_ONLY + "\n事務所を移籍して活動を続けている。", False),
+        ("アイドルグループの元メンバー。", False),
+        ("身長は高い。趣味は料理。特技は水泳。", True),  # 整句但不讲经历或身份
+        ("出身は東京。所属は不明。名義は本名。", False),
+        ("2024年2月配信開始作品でDAHLIA専属AV復活", True),  # 名词结尾的标题行
+        ("2019年にAVデビューした", False),
+        ("SODデビュー", True),
+        ("緒方みずき", True),
+        ("誕生日：５月３０日", True),
+    ],
+)
+def test_thin_overview(text: str | None, thin: bool) -> None:
+    assert is_thin_overview(text) is thin
+
+
+# 留存页里取出的文字: 不讲经历或身份的, 没有别的来源时不当简介
+_NOT_INTRO = [
+    "※下半身、特に腰回りにタトゥーの消去手術跡らしきもの散見。\n表AV「星谷瞳」名義分…デビュー作はタトゥー形跡なし。"
+    "\n裏AV「無名(FC2)」名義分…以降作品には全て形跡あり。",
+    "自身のツイッターによれば誕生日は２月４日。\nまた、作品内でのインタビューでは年齢が２１歳。\n従って、生年月日は１９９９年２月４日。",
+    "18歳で小遣い欲しさに無修正オマンコＳＥＸ撮影\n中出しＯＫの淫乱女子大生\n嬉しそうに笑顔で無修正ビデオ発売です",
+    "①",
+    "②栗田めい\n③栗田メイ",
+    "誕生日：１１月２３日",
+    "タレント時代「大野瑠衣」の生年月日はウィキペディアによれば\n（１）生年月日：１９８６年２月２４日",
+    "美少女系女優、美乳",
+    "FC2ライブ配信時代からアナル大好き",
+    "26歳、27歳、22歳\nいろいろ設定のある女優さん\n中出しが多い",
+]
+_INTRO = [
+    "「南詩乃」[Diaz Group]→(2022年5月10日)→「宇垣美奈」[Fun Star Promotion]",
+    "風俗：斉藤梨乃@渋谷デリヘル「ZX 東京店」",
+    "速水レイラ…東京・新大久保デリヘル「ウルトラプラチナム」\nプロフィール",
+    "2022年09月08日 女優名が【春菜あいり】から【菜月さな】へ変更になりました。",
+    "かすみひかりは、日本のAV女優。東京都出身。",
+    "「吉野里奈」[SUMMIT]→(2021年5月14日)→「宇佐美玲奈」[Bambi Promotion]\n2022年9月　X(twitter)にて引退表明。",
+    "２０１２年１月１３日、「川上奈々美」でＡＶデビュー。\n所属はＭＭＲ合同(マインズグループ)。",
+]
+
+
+@pytest.mark.parametrize(("text", "kept"), [(t, False) for t in _NOT_INTRO] + [(t, True) for t in _INTRO])
+def test_only_facts_stand_alone(text: str, kept: bool) -> None:
+    assert has_facts(text) is kept
+    results = {NORMAL: ActorMetadata(overview=text)}
+    out = merge_actor_metadata(results, profile_sites=list(results), image_sites=list(results))
+    skip_thin_minnano(out, {str(s): m for s, m in results.items()}, [str(s) for s in results])
+    assert (out.overview is not None) is kept
+    assert ("overview" in out.field_sources) is kept
+
+
+@pytest.mark.parametrize("text", _NOT_INTRO)
+def test_text_that_is_no_introduction_gives_way(text: str) -> None:
+    other = "星谷 瞳（ほしや ひとみ） は、日本のAV女優。プライムエージェンシー所属。"
+    results = {NORMAL: ActorMetadata(overview=text), FILL: ActorMetadata(overview=other)}
+    out = merge_actor_metadata(results, profile_sites=list(results), image_sites=list(results))
+    skip_thin_minnano(out, {str(s): m for s, m in results.items()}, [str(s) for s in results])
+    assert out.overview == other
+
+
+@pytest.mark.parametrize(
+    ("minnano", "other", "expected"),
+    [
+        (_CHAIN_ONLY, _PARAGRAPH, _PARAGRAPH),  # 让给有成段内容的
+        (_CHAIN_ONLY, "短い紹介。", "短い紹介。"),  # 短的也算有内容
+        ("SODデビュー", "及川莉央は、日本のAV女優。", "及川莉央は、日本のAV女優。"),
+        ("緒方みずき", "あずま鈴は、日本のAV女優。\n\nサイズ：T:157", "あずま鈴は、日本のAV女優。\n\nサイズ：T:157"),
+        ("2024年2月配信開始作品でDAHLIA専属AV復活", _PARAGRAPH, _PARAGRAPH),
+        (_CHAIN_ONLY, None, _CHAIN_ONLY),
+        ("お尻にホクロがある。", None, None),
+        ("2015年にAVデビュー。", _PARAGRAPH, "2015年にAVデビュー。"),
+    ],
+)
+def test_thin_minnano_gives_way(minnano: str, other: str | None, expected: str | None) -> None:
+    results = {NORMAL: ActorMetadata(overview=minnano), FILL: ActorMetadata(overview=other)}
+    sites = list(results)
+    out = merge_actor_metadata(results, profile_sites=sites, image_sites=sites)
+    skip_thin_minnano(out, {str(s): m for s, m in results.items()}, [str(s) for s in sites])
+    assert out.overview == expected
+
+
+@pytest.mark.parametrize(
+    ("stored", "offered", "replaced"),
+    [(_CHAIN_ONLY, _PARAGRAPH, True), (_CHAIN_ONLY, "短い紹介。", False), ("2015年にAVデビュー。", _PARAGRAPH, False)],
+)
+def test_fill_only_replaces_only_thin_stored_minnano(stored: str, offered: str, replaced: bool) -> None:
+    current = AggregatedActor(overview=stored, field_sources={"overview": str(NORMAL)})
+    fetched = AggregatedActor(overview=offered, field_sources={"overview": str(FILL)})
+    out = apply_fill_only(
+        fetched,
+        current,
+        kept={str(FILL): ActorMetadata(overview=offered)},
+        fill_only_sites={str(FILL)},
+        existing_aliases=[],
+    )
+    assert (out.overview == offered) is replaced

@@ -457,3 +457,89 @@ class TestEngineCrossVerification:
         assert result.metadata.plot == "先到的简介"
         by_site = {r["site"]: r["status"] for r in result.rescue_report}
         assert by_site[WB] == "accepted" and by_site[WBO] == "timeout" and by_site[AVB] == "timeout"
+
+
+class TestSingleSourceCast:
+    """(fork) 名单为空、只有一个兜底站给出的人 (清单 R-01 / B-25, 用户 12-27): 没有冲突就采用并记依据, 有冲突待审并写明哪一种."""
+
+    @staticmethod
+    async def _fill(
+        names: tuple[str, ...], verdict: str = "unknown", title: str | None = None, *, ambiguous: bool = False
+    ):
+        async def check(ids_by_name):
+            return {name: (verdict, frozenset()) for name in ids_by_name}
+
+        async def load(wanted):
+            return {n: ActorEntity(ambiguous=True, candidates=frozenset({1, 2})) for n in wanted if n in names}
+
+        kw: dict[str, object] = {"actors": _unknown(*names)}
+        main = _male_only_main()
+        if title is not None:
+            kw["title"] = title
+            main = {DMM: MockCrawler(None), DB: MockCrawler(_film(actors=[MALE], title=title))}
+        crawlers = {**main, WB: MockCrawler(_rescue(**kw))}
+        extra: dict[str, object] = {"load_actor_identity": load} if ambiguous else {}
+        return await _run(crawlers, [WB], check_costar_identity=check, **extra)
+
+    @staticmethod
+    def _entries(result) -> list[tuple[str, str, str | None]]:
+        return [(c["name"], c["status"], c["reason"]) for c in result.costars]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("name", "verdict", "reason"),
+        [
+            pytest.param("女優乙花子", "profiled", "profile_backed", id="有资料"),
+            pytest.param("女優乙花子", "unknown", "single_source_no_conflict", id="库里没确认不算冲突"),
+            pytest.param("RICA", "profiled", "profile_backed", id="短名只对应一位"),
+            pytest.param("RICA", "unknown", "single_source_no_conflict", id="短名库里没确认"),
+        ],
+    )
+    async def test_no_conflict_is_adopted_with_its_basis(self, name: str, verdict: str, reason: str) -> None:
+        result = await self._fill((name,), verdict)
+        assert [a.name for a in result.metadata.actors] == [name]
+        assert self._entries(result) == [(name, "adopted", reason)]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", ["女優乙花子", "RICA"])
+    async def test_a_name_shared_by_several_actors_waits(self, name: str) -> None:
+        result = await self._fill((name,), ambiguous=True)
+        assert result.metadata.actors == []
+        assert self._entries(result) == [(name, "pending", "identity_ambiguous")]
+
+    @pytest.mark.asyncio
+    async def test_recorded_counter_evidence_waits(self) -> None:
+        result = await self._fill(("女優乙花子",), "suspect")
+        assert result.metadata.actors == []
+        assert self._entries(result) == [("女優乙花子", "pending", "identity_suspect")]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("verdict", ["profiled", "unknown"])
+    async def test_headcount_in_the_title_must_match(self, verdict: str) -> None:
+        title = "美しい2人の共演作品スペシャル"
+        result = await self._fill(("女優乙花子", "女優丙花子", "女優丁花子"), verdict, title)
+        assert result.metadata.actors == []
+        assert {c["reason"] for c in result.costars} == {"count_mismatch"}
+
+    @pytest.mark.asyncio
+    async def test_conflicts_cannot_be_checked_so_the_name_waits(self) -> None:
+        async def check(ids_by_name):
+            raise RuntimeError("db busy")
+
+        crawlers = {**_male_only_main(), WB: MockCrawler(_rescue(actors=_unknown("女優乙花子")))}
+        result = await _run(crawlers, [WB], check_costar_identity=check)
+        assert result.metadata.actors == []
+        assert self._entries(result) == [("女優乙花子", "pending", "single_source")]
+
+
+@pytest.mark.asyncio
+async def test_empty_cast_only_site_is_not_asked_for_actors_when_a_woman_is_listed() -> None:
+    """(fork) jav321 抄自别处: 名单里已有女优时不向它要演员 (不参与共演缺口)."""
+    listed = {
+        DMM: MockCrawler(None),
+        DB: MockCrawler(_film(actors=[ACTRESS])),
+        "jav321": MockCrawler(_rescue(actors=_unknown("女優丙花子"))),
+    }
+    result = await _run(listed, ["jav321"], rescue_fields={"jav321": [MetadataField.ACTORS]})
+    assert [a.name for a in result.metadata.actors] == [ACTRESS]
+    assert "jav321" not in result.rescue_accepted

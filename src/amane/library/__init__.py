@@ -86,7 +86,7 @@ from .trash import (
     restore_from_trash,
     undo_trash,
 )
-from .trash_janitor import PurgeSummary, purge_batches, purge_expired
+from .trash_janitor import PurgeSummary, TrashUsage, purge_batches, purge_expired, trash_usage
 
 __all__ = [
     "BATCH_MANIFEST_NAME",
@@ -140,6 +140,7 @@ __all__ = [
     "TrashBatchListing",
     "TrashBatchManifest",
     "TrashEntry",
+    "TrashUsage",  # (fork)
     "UnwantedKind",
     "ancestor_dirs",
     "build_footprint",
@@ -167,6 +168,7 @@ __all__ = [
     "scan_inventory",
     "scan_trash",
     "to_local_path",
+    "trash_usage",  # (fork)
     "undo_trash",
     "validate_blacklist_pattern",
     "validate_min_file_size",

@@ -25,12 +25,17 @@ class CostarItem(BaseModel):
             "identity_suspect",
             "identity_confirmed",
             "profile_backed",
+            "single_source_no_conflict",
+            "title_named",
+            "wiki_listed",
+            "era_mismatch",
             "duplicate_suspect",
             "previously_listed",
             "male_protected",
             "reference_only",
             "ts_signal",
             "short_name",
+            "same_seat",
             "count_mismatch",
             "official_count_matched",
             "possible_rename",
@@ -42,6 +47,8 @@ class CostarItem(BaseModel):
             "actor_pages",
             "page_unverified",
             "page_counter",
+            "page_unmatched",
+            "page_unmatched_listed",
             "other_film",
             "list_backed",
             "mirror_unchecked",
@@ -53,6 +60,8 @@ class CostarItem(BaseModel):
     sources: list[str] = []
     groups: list[str] = []
     written: dict[str, str] = {}
+    basis: str | None = None
+    """(fork) 判定依据的文字说明."""
     updated_at: datetime
 
 

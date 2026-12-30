@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from ..aggregate.actor_dup import normalize_id
-from ..aggregate.actor_identity import PriorVerdict, Resolution, SiteStatus, identity_key
+from ..aggregate.actor_identity import CLAIM_EVIDENCED, PAGE_MIXED, PriorVerdict, Resolution, SiteStatus, identity_key
 from ..aggregate.actor_unverified import GENERIC_CHAIN
 from ..aggregate.actor_withdraw import (
     POSITIVE_EVIDENCE_STATUSES,
@@ -27,15 +27,24 @@ from ..crawlers.actor import ActorMetadata
 from ..db.actor_person import locked_fields_of
 from ..db.models import Actor
 from ..db.repos import ActorCorrectionDraft
+from ..enums import SiteName
 from ..observability import current
 from ..sources import runtime as sources_runtime
 from ..utils.language import has_han
 from .actor_stage_name import alias_is_shared
 
 if TYPE_CHECKING:
+    from ..db.repo_types import FacetChange
     from ..db.repository import Repository
 
-__all__ = ["APPLIED_BY", "WithdrawOutcome", "plan_actor_withdrawal", "untrusted_sites_of", "withdraw_untrusted"]
+__all__ = [
+    "APPLIED_BY",
+    "WithdrawOutcome",
+    "page_disproved",
+    "plan_actor_withdrawal",
+    "untrusted_sites_of",
+    "withdraw_untrusted",
+]
 
 APPLIED_BY = "actor_scrape.withdraw"
 
@@ -49,6 +58,25 @@ class WithdrawOutcome:
     plan: WithdrawPlan
     batch_id: str | None = None
     """写了纠正记录时的批次号 (按它可整批还原: ``POST /actors/withdraw-batches/{batch_id}/revert``)."""
+    relinked: tuple[FacetChange, ...] = ()
+    """因别名撤掉而改挂的影片 (NFO 跟改用)."""
+
+
+def page_disproved(resolution: Resolution, site: str) -> bool:
+    """(fork) 这次没采用的页有没有反证 (判为别人的页). 只是依据不够判不用 / 待审的为假: 库里原有的网址和编号不撤."""
+    status = resolution.status.get(site)
+    if status is None or status is SiteStatus.ACCEPTED:
+        return False
+    if status in (SiteStatus.FOREIGN, SiteStatus.SUSPECT) or site in resolution.disproved_held:
+        return True
+    assessment = resolution.assessments.get(site)
+    if assessment is not None and (
+        assessment.counter
+        # 通用名链 (``GENERIC_CHAIN``) 只是认不出, 不算反证
+        or any(k in assessment.detail for k in (*WRONG_PAGE_DETAILS, PAGE_MIXED, CLAIM_EVIDENCED) if k != GENERIC_CHAIN)
+    ):
+        return True
+    return status is SiteStatus.UNUSED and site not in resolution.lacking_sites
 
 
 def untrusted_sites_of(
@@ -89,6 +117,9 @@ async def plan_actor_withdrawal(
     kept: Mapping[str, ActorMetadata],
     order: Sequence[str],
     blocked_aliases: Collection[str] = (),
+    unproven: Collection[str] = (),
+    keep_id_sites: Collection[str] = (),
+    keep_image_sites: Collection[str] = (),
 ) -> WithdrawPlan:
     """只算计划不写库 (预演与执行共用同一条路径)."""
     if actor.id is None or (not untrusted and not blocked_aliases):
@@ -109,6 +140,9 @@ async def plan_actor_withdrawal(
         if n
     }
     blocked_aliases = [n for n in blocked_aliases if identity_key(n) not in vouched]
+    if (image_page := snapshots.get(SiteName.GFRIENDS)) is not None:
+        # gfriends 的页名是查图用的词, 不是页面列出的别名: 不能凭它认定某个别名出自这一页
+        snapshots = {**snapshots, SiteName.GFRIENDS: image_page.model_copy(update={"name": ""})}
     values = {name: getattr(actor, name) for name in ("birthday", "height", "bust", "waist", "hip", "cup")}
     values |= {name: getattr(actor, name) for name in ("birthplace", "overview", "tagline", "gender")}
     values["image_urls"] = list(actor.image_urls or [])  # (fork)
@@ -137,6 +171,9 @@ async def plan_actor_withdrawal(
         display_shared=await display_name_is_shared(repo, actor.name) if needs_shared else False,
         provider_ids=provider_ids,
         blocked_aliases=blocked_aliases,
+        unproven=unproven,
+        keep_id_sites=keep_id_sites,
+        keep_image_sites=keep_image_sites,
         archived_ids=await _archived_ids(actor.id, unsupported_ids(provider_ids, snapshots)),
     )
 
@@ -164,10 +201,22 @@ async def withdraw_untrusted(
     order: Sequence[str],
     batch_id: str | None = None,
     blocked_aliases: Collection[str] = (),
+    unproven: Collection[str] = (),
+    keep_id_sites: Collection[str] = (),
+    keep_image_sites: Collection[str] = (),
 ) -> WithdrawOutcome:
     """按计划回撤并返回计划与批次号 (空计划不写库); 被锁、已不在的项由仓库层跳过并记日志."""
     plan = await plan_actor_withdrawal(
-        repo, actor, untrusted=untrusted, snapshots=snapshots, kept=kept, order=order, blocked_aliases=blocked_aliases
+        repo,
+        actor,
+        untrusted=untrusted,
+        snapshots=snapshots,
+        kept=kept,
+        order=order,
+        blocked_aliases=blocked_aliases,
+        unproven=unproven,
+        keep_id_sites=keep_id_sites,
+        keep_image_sites=keep_image_sites,
     )
     if actor.id is None or not plan:
         return WithdrawOutcome(plan)
@@ -208,6 +257,14 @@ async def withdraw_untrusted(
         for item in plan.provider_ids
     ]
     result = await repo.apply_actor_corrections(batch, drafts, applied_by=APPLIED_BY)
+    relinked: list[FacetChange] = []
+    if result.done and plan.aliases:  # 只靠撤掉的名字挂在她名下的片重新认人
+        relinked = await repo.relink_films_of_withdrawn_aliases(
+            actor.id, [a.name for a in plan.aliases], batch_id=batch
+        )
+        if relinked:
+            films = [c.metadata_id for change in relinked for c in change.changes]
+            current().info("actor films relinked", actor_id=actor.id, films=films, batch=batch)
     current().info(
         "actor untrusted data withdrawn",
         actor_id=actor.id,
@@ -218,4 +275,4 @@ async def withdraw_untrusted(
         done=result.done,
         skipped=result.skipped,
     )
-    return WithdrawOutcome(plan, batch if result.done else None)
+    return WithdrawOutcome(plan, batch if result.done else None, tuple(relinked))

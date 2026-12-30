@@ -57,6 +57,8 @@ class NameCredit:
     """各来源一致的署名 (括号外的写法); 不一致、合集、人数多的为 ``None``."""
     replaced: tuple[tuple[str, str], ...] = ()
     """官方署名 ``新名（旧名）`` 给出的 ``(新名, 旧名)``."""
+    solo: bool = False
+    """单人作品: 各来源列出的非男优出演者都只有她一位, 片名不是合集."""
 
 
 @dataclass(frozen=True)
@@ -81,6 +83,7 @@ def film_credit(
     written: dict[str, str] = {}
     replaced: list[tuple[str, str]] = []
     crowded = is_compilation_title(title)
+    most = 0
     for key, snapshot in current_sources(raw).items():
         site = key.split(":", 1)[0]
         entries = snapshot.get("actors") if isinstance(snapshot, Mapping) else None
@@ -92,6 +95,7 @@ def film_credit(
             if isinstance(e, Mapping) and isinstance(e.get("name"), str) and e.get("gender") != ActorGender.MALE
         ]
         crowded = crowded or len(cast) > MAX_CREDIT_CAST
+        most = max(most, len(cast))
         for head, olds in cast:
             keys = {match_key(head), *(match_key(old) for old in olds)}
             if match_key(head) not in own or keys & set(others):
@@ -104,7 +108,8 @@ def film_credit(
     if not written:
         return None
     agreed = next(iter(written.values())) if len(written) == 1 and not crowded else None
-    return NameCredit(number, when, agreed, tuple(dict.fromkeys(replaced)))
+    solo = most == 1 and not is_compilation_title(title)
+    return NameCredit(number, when, agreed, tuple(dict.fromkeys(replaced)), solo)
 
 
 def newest_credit(

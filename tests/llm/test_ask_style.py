@@ -81,7 +81,7 @@ async def test_overviews_never_send_the_bare_text(
     for _ in range(3):
         assert await translator.translate_overview(SRC, ZH, use_cache=False) == GOOD
     assert [_kind(*call) for call in seen] == [OFFICIAL, CONFIGURED, OFFICIAL]
-    assert seen[1][0] == translator.overview_prompt(ZH)
+    assert seen[1][0] == translator.overview_prompt(ZH, placeholders=True)
 
 
 @pytest.mark.parametrize(

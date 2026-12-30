@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 from sqlmodel import col, delete, func, select
 
 from ...reviews.rejudge.rows import ROW_MODELS, capture, restore, snapshot_of
+from ...undo import staged  # (fork)
 from ..repo_types import _utcnow
 from ..review_rejudge_models import ReviewRejudgeLog, ReviewRejudgePreview
 from ..task_ids import since_task
@@ -23,12 +24,20 @@ def _as_utc(value: Any) -> Any:
 if TYPE_CHECKING:
     from sqlmodel.ext.asyncio.session import AsyncSession
 
+    from ...undo import Staged
     from ..models import Metadata
 
 
 class _MetadataFieldWriter(Protocol):
     async def _write_metadata_fields(
-        self, session: AsyncSession, metadata: Metadata, updates: Any, *, mode: Any, bypass_locks: bool = False
+        self,
+        session: AsyncSession,
+        metadata: Metadata,
+        updates: Any,
+        *,
+        mode: Any,
+        records: Staged,
+        bypass_locks: bool = False,
     ) -> Any: ...
 
 
@@ -366,7 +375,7 @@ class ReviewRejudgeRepoMixin(RepositoryMixinBase):
         from .metadata import WriteMode, _set_locks
 
         meta_id = 0
-        async with self._write_session() as session:
+        async with self._write_session() as session, staged(session) as records:  # (fork)
             await acquire_write_lock(session)
             entry = await session.get(ReviewRejudgeLog, log_id)
             if entry is None:
@@ -393,7 +402,9 @@ class ReviewRejudgeRepoMixin(RepositoryMixinBase):
                 sources[field] = follow["before_source"]
             updates = {**follow["before_updates"], "field_sources": sources}
             writer = cast("_MetadataFieldWriter", self)  # 仓库由各 mixin 拼成, 写字段的方法在 MetadataRepoMixin 上
-            await writer._write_metadata_fields(session, meta, updates, mode=WriteMode.AUTO, bypass_locks=True)
+            await writer._write_metadata_fields(
+                session, meta, updates, mode=WriteMode.AUTO, records=records, bypass_locks=True
+            )
             _set_locks(meta, follow.get("before_locks") or [])
             if "before_rating" in follow:  # 写字段会按新值重算综合评分: 记的旧评分原样写回
                 meta.rating = follow["before_rating"]
@@ -402,7 +413,7 @@ class ReviewRejudgeRepoMixin(RepositoryMixinBase):
             entry.undone_at = _utcnow()
             entry.undo_note = "已还原审核行与影片取值"
             session.add(entry)
-            await session.commit()
+            await records.commit()
             await session.refresh(entry)
         await self.notify_media_changed(meta_id)
         return entry
@@ -428,7 +439,7 @@ class ReviewRejudgeRepoMixin(RepositoryMixinBase):
         from .unmask import _rows
 
         meta_id = 0
-        async with self._write_session() as session:
+        async with self._write_session() as session, staged(session) as records:  # (fork)
             await acquire_write_lock(session)
             old = await session.get(UnmaskRecord, row_id)
             if old is None or old.superseded_at is not None or snapshot_of(old, columns) != snapshot:
@@ -446,7 +457,7 @@ class ReviewRejudgeRepoMixin(RepositoryMixinBase):
             before = capture(old, columns)
             writer = cast("_MetadataFieldWriter", self)
             await writer._write_metadata_fields(
-                session, meta, cast("Any", {field: record.restored}), mode=WriteMode.AUTO
+                session, meta, cast("Any", {field: record.restored}), mode=WriteMode.AUTO, records=records
             )
             now = _utcnow()
             old.superseded_at = now
@@ -483,7 +494,7 @@ class ReviewRejudgeRepoMixin(RepositoryMixinBase):
             session.add(log)
             await session.flush()
             log_id = log.id
-            await session.commit()
+            await records.commit()
         await self.notify_media_changed(meta_id)
         return log_id
 
@@ -496,7 +507,7 @@ class ReviewRejudgeRepoMixin(RepositoryMixinBase):
         from .metadata import WriteMode, _set_locks
 
         meta_id = 0
-        async with self._write_session() as session:
+        async with self._write_session() as session, staged(session) as records:  # (fork)
             await acquire_write_lock(session)
             entry = await session.get(ReviewRejudgeLog, log_id)
             if entry is None:
@@ -519,7 +530,12 @@ class ReviewRejudgeRepoMixin(RepositoryMixinBase):
             before_locks = list(meta.locked_fields or [])
             writer = cast("_MetadataFieldWriter", self)
             await writer._write_metadata_fields(
-                session, meta, cast("Any", {field: follow["before_value"]}), mode=WriteMode.AUTO, bypass_locks=True
+                session,
+                meta,
+                cast("Any", {field: follow["before_value"]}),
+                mode=WriteMode.AUTO,
+                records=records,
+                bypass_locks=True,
             )
             _set_locks(meta, before_locks)  # 程序改值不留锁
             if new is not None:
@@ -532,7 +548,7 @@ class ReviewRejudgeRepoMixin(RepositoryMixinBase):
             entry.undone_at = _utcnow()
             entry.undo_note = "已还原影片取值与还原记录"
             session.add(entry)
-            await session.commit()
+            await records.commit()
             await session.refresh(entry)
         await self.notify_media_changed(meta_id)
         return entry

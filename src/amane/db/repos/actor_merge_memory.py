@@ -61,12 +61,13 @@ async def merged_actor_names(session: AsyncSession, metadata_id: int | None) -> 
         if review_id in here:
             out.update(merged_names_of(here[review_id], metadata_id))
     out = {name: to for name, to in out.items() if name != to}
-    if out and (split := await _split_from(session, metadata_id)):  # 这部片后来从那一位名下拆走了: 当时的合并结论作废
+    # 这部片后来从那一位名下拆走了: 当时的合并结论作废
+    if out and (split := await split_away_names(session, metadata_id)):
         out = {name: canonical for name, canonical in out.items() if canonical not in split}
     return out
 
 
-async def _split_from(session: AsyncSession, metadata_id: int) -> set[str]:
+async def split_away_names(session: AsyncSession, metadata_id: int) -> set[str]:
     """这部片被拆分 (``repos/actor_split.py``, 未撤销) 移出过的演员展示名."""
     films = func.json_each(col(ActorCorrection.old_value), "$.films").table_valued("value")
     stmt = (

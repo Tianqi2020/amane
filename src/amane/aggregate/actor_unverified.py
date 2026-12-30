@@ -35,8 +35,10 @@ from ..utils.jp_variants import to_standard
 from ..utils.name_key import match_key
 from .actor_dup import normalize_id
 from .actor_identity import (
+    BODY_HELD,
     PAGE_ID_OWNER,
     PAGE_MIXED,
+    RIVAL_PAGE,
     Assessment,
     Evidence,
     FilmRefs,
@@ -260,6 +262,28 @@ def not_adopted(
     return NO_EVIDENCE, f"没有证据能证明是她, 不采用. {why}"
 
 
+def closing_reason(
+    meta: ActorMetadata,
+    verified: Mapping[str, ActorMetadata],
+    refs: FilmRefs,
+    why: str,
+    detail: Mapping[str, object],
+) -> tuple[str, str]:
+    """来源待审结案的 ``(resolution, 依据)``: 合并审核未结、判给对方的共有页 (``RIVAL_PAGE``) 照实写「共有页归对方」, 别的按 ``not_adopted``."""
+    if detail.get(RIVAL_PAGE):
+        return NO_EVIDENCE, f"共有页归对方, 等合并审核结案, 这一页先不采用. {why}"
+    return not_adopted(meta, verified, refs, why)
+
+
+def rules_out(meta: ActorMetadata, verified: Mapping[str, ActorMetadata], refs: FilmRefs) -> bool:
+    """页面作品表盖得住她的出道时间, 和库里及核对通过页面的作品一部都不同 (``not_adopted`` 的这一条依据)."""
+    theirs = set(refs.numbers)
+    for page in verified.values():
+        theirs |= {fold_number(n) for n in page.film_numbers if n}
+    numbers = {fold_number(n) for n in meta.film_numbers if n}
+    return not numbers & theirs and comparable_films(meta, verified, refs) >= MIN_COMPARABLE
+
+
 def evidence_digest(meta: ActorMetadata, verified: Mapping[str, ActorMetadata], refs: FilmRefs) -> str:
     """结案时依据的指纹: 页面快照与作品表、核对通过页面的作品表、库里影片. 任一变了, 结案行按新的结论改写."""
     payload = [
@@ -400,5 +424,7 @@ def settle_unadopted(
             continue  # 作品有重合但不够认定、或混了别人作品的页面: 留给人看
         site_refs = refs if isinstance(refs, FilmRefs) else refs.get(site, FilmRefs())
         others = {s: m for s, m in verified.items() if s != site}
-        resolution, reason = not_adopted(meta, others, site_refs, res.reasons.get(site, ""))
+        if detail.get(BODY_HELD) and not rules_out(meta, others, site_refs):
+            continue  # 身体冲突转待审的页: 作品表排除不了她的才留给人看
+        resolution, reason = closing_reason(meta, others, site_refs, res.reasons.get(site, ""), detail)
         res.closures[site] = (resolution, reason, evidence_digest(meta, others, site_refs))

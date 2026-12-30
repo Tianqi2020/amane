@@ -255,6 +255,14 @@
         "label": "Crop Poster",
         "description": "Auto-crop a poster from the cover image, censored and uncensored only"
       },
+      "series_near_min_chars": {
+        "label": "Title-like series: minimum length",
+        "description": "A series name is compared with film titles for near-matches only when it has at least this many characters"
+      },
+      "series_near_share": {
+        "label": "Title-like series: matching share",
+        "description": "A series name is treated as a film title when at least this share of it appears in order within one title"
+      },
       "keep_existing_images": {
         "label": "Keep existing images",
         "description": "When organizing, leave existing cover, poster, trailer and stills at the library path untouched; only fill in missing ones. When off, replaced files are moved into .amane_trash in the library and can be restored from \"Replaced images trash\""
@@ -391,6 +399,7 @@
             "javdatabase": "JAV Database",
             "javdb": "javdb",
             "javlibrary": "javlibrary",
+            "javten": "JAVten",
             "javtrailers": "JavTrailers",
             "jptt": "JPTT",
             "kin8": "kin8",
@@ -457,6 +466,7 @@
               "javdatabase": "JAV Database",
               "javdb": "javdb",
               "javlibrary": "javlibrary",
+              "javten": "JAVten",
               "javtrailers": "JavTrailers",
               "jptt": "JPTT",
               "kin8": "kin8",
@@ -550,6 +560,7 @@
             "javdatabase": "JAV Database",
             "javdb": "javdb",
             "javlibrary": "javlibrary",
+            "javten": "JAVten",
             "javtrailers": "JavTrailers",
             "jptt": "JPTT",
             "kin8": "kin8",
@@ -616,6 +627,7 @@
               "javdatabase": "JAV Database",
               "javdb": "javdb",
               "javlibrary": "javlibrary",
+              "javten": "JAVten",
               "javtrailers": "JavTrailers",
               "jptt": "JPTT",
               "kin8": "kin8",
@@ -716,6 +728,7 @@
           "javdatabase": "JAV Database",
           "javdb": "javdb",
           "javlibrary": "javlibrary",
+          "javten": "JAVten",
           "javtrailers": "JavTrailers",
           "jptt": "JPTT",
           "kin8": "kin8",
@@ -1038,6 +1051,7 @@
             "javdatabase": "JAV Database",
             "javdb": "javdb",
             "javlibrary": "javlibrary",
+            "javten": "JAVten",
             "javtrailers": "JavTrailers",
             "jptt": "JPTT",
             "kin8": "kin8",
@@ -1104,6 +1118,7 @@
               "javdatabase": "JAV Database",
               "javdb": "javdb",
               "javlibrary": "javlibrary",
+              "javten": "JAVten",
               "javtrailers": "JavTrailers",
               "jptt": "JPTT",
               "kin8": "kin8",
@@ -1185,6 +1200,7 @@
             "javdatabase": "JAV Database",
             "javdb": "javdb",
             "javlibrary": "javlibrary",
+            "javten": "JAVten",
             "javtrailers": "JavTrailers",
             "jptt": "JPTT",
             "kin8": "kin8",
@@ -1251,6 +1267,7 @@
               "javdatabase": "JAV Database",
               "javdb": "javdb",
               "javlibrary": "javlibrary",
+              "javten": "JAVten",
               "javtrailers": "JavTrailers",
               "jptt": "JPTT",
               "kin8": "kin8",
@@ -1368,6 +1385,7 @@
             "javdatabase": "JAV Database",
             "javdb": "javdb",
             "javlibrary": "javlibrary",
+            "javten": "JAVten",
             "javtrailers": "JavTrailers",
             "jptt": "JPTT",
             "kin8": "kin8",
@@ -1434,6 +1452,7 @@
               "javdatabase": "JAV Database",
               "javdb": "javdb",
               "javlibrary": "javlibrary",
+              "javten": "JAVten",
               "javtrailers": "JavTrailers",
               "jptt": "JPTT",
               "kin8": "kin8",
@@ -1475,6 +1494,14 @@
           }
         }
       },
+      "javten_solver_only_kept": {
+        "label": "JAVten solver only (internal)",
+        "description": "Internal record, hidden: set once the user chooses solver only for JAVten, so loading no longer treats it as the old default"
+      },
+      "image_fallback_retry_days": {
+        "label": "Broken image retry interval (days)",
+        "description": "When the image in use is broken and later candidates have not been downloaded, an images-only task is queued; if it is still not replaced after this many days it is queued again (the failure may have been temporary)"
+      },
       "rescue_routes_seen": {
         "label": "Seen default rescue sources (internal)",
         "description": "Internal record, hidden: default rescue sources the user has already seen, used to decide whether newly added defaults join a saved rescue route",
@@ -1515,6 +1542,7 @@
             "javdatabase": "JAV Database",
             "javdb": "javdb",
             "javlibrary": "javlibrary",
+            "javten": "JAVten",
             "javtrailers": "JavTrailers",
             "jptt": "JPTT",
             "kin8": "kin8",
@@ -1581,6 +1609,7 @@
               "javdatabase": "JAV Database",
               "javdb": "javdb",
               "javlibrary": "javlibrary",
+              "javten": "JAVten",
               "javtrailers": "JavTrailers",
               "jptt": "JPTT",
               "kin8": "kin8",
@@ -1662,6 +1691,7 @@
             "javdatabase": "JAV Database",
             "javdb": "javdb",
             "javlibrary": "javlibrary",
+            "javten": "JAVten",
             "javtrailers": "JavTrailers",
             "jptt": "JPTT",
             "kin8": "kin8",
@@ -1728,6 +1758,7 @@
               "javdatabase": "JAV Database",
               "javdb": "javdb",
               "javlibrary": "javlibrary",
+              "javten": "JAVten",
               "javtrailers": "JavTrailers",
               "jptt": "JPTT",
               "kin8": "kin8",
@@ -1894,6 +1925,26 @@
         "label": "Back up existing NFO",
         "description": "Rename an existing NFO to .nfo.bak before overwriting it (once per file); restore checked items from the media file list"
       },
+      "version_folders": {
+        "label": "Version of source folders",
+        "description": "Files from these folders that have no NFO written by this app get this version (used by the duplicate check). If the file name says otherwise, the file is not organized until you confirm",
+        "$": {
+          "path": {
+            "label": "Folder",
+            "description": "Full path, written the same way as in the library; applies to subfolders, deeper rules win"
+          },
+          "version": {
+            "label": "Version",
+            "description": "Cracked includes AI cracked",
+            "options": {
+              "normal": "Normal",
+              "uncensored": "Uncensored",
+              "cracked": "Cracked",
+              "leaked": "Leaked"
+            }
+          }
+        }
+      },
       "gate_disabled_kinds": {
         "label": "Categories that no longer block organizing",
         "description": "Empty by default: pending items of every category block organizing (categories added later block too). A film with pending items in a category that is not switched off is not organized: the video is not moved and no NFO or images are written, it stays in place until handled under Reviews > Pre-organize check. Selected categories no longer block (their items are still recorded). The \"Actor not verified\" and \"Actor field reviews\" kinds are hints only and never block, whether selected or not (organizing does not write actor height, measurements or birthday). The transgender / crossdresser actor flag is only a flag and never blocks",
@@ -2049,7 +2100,11 @@
         },
         "failure_pause_minutes": {
           "label": "Failure Pause (minutes)",
-          "description": "While paused, fetches for the site fail immediately without sending requests; the film is recorded as a failed rescue site and retried automatically after recovery. After expiry one probe is let through; another failure doubles the pause (up to 8x); 0 disables"
+          "description": "While paused, fetches for the site fail immediately without sending requests; the film is recorded as a failed rescue site and retried automatically after recovery. After expiry one probe is let through; another failure doubles the pause (up to the Failure Pause Cap); 0 disables"
+        },
+        "failure_pause_max_minutes": {
+          "label": "Failure Pause Cap (minutes)",
+          "description": "The doubled pause never exceeds this many minutes; if the starting pause above is longer than this, the starting value is used throughout"
         },
         "solver_reuse_proxy": {
           "label": "Reuse Proxy",
@@ -2064,7 +2119,11 @@
           },
           "sites": {
             "label": "Sites",
-            "description": "Sites that use the corner window (site ids such as javlibrary); JavLibrary by default"
+            "description": "Sites that use the corner window (site ids such as javlibrary); JavLibrary and JAVten by default. Sources that only use the solver (such as xslist) never use it, even when listed"
+          },
+          "sites_seen": {
+            "label": "Seen default sites (internal)",
+            "description": "Internal record, hidden: default sites the user has already seen, used to decide whether newly added defaults join a saved list"
           },
           "anchor": {
             "label": "Window Position",
@@ -3080,6 +3139,50 @@
         "label": "Rate-limit queue limit (seconds)",
         "description": "Total queue time after which the site is deferred to the follow-up (used only when deferring is on)"
       },
+      "overview_min_sentences": {
+        "label": "Minimum sentences for a biography",
+        "description": "A minnano biography without a career sentence counts as too thin when it has fewer sentences ending in a full stop than this"
+      },
+      "overview_paragraph_chars": {
+        "label": "Minimum characters for a paragraph",
+        "description": "A biography with at least this many characters (trimmed) is a full paragraph and is preferred over a thin minnano biography"
+      },
+      "recut_prefix_ratio": {
+        "label": "Re-release: recut prefix share",
+        "description": "When at least this share of a number prefix's traceable inclusions are cut from older works, untraceable works of that prefix also count as re-releases"
+      },
+      "recut_prefix_min_samples": {
+        "label": "Re-release: minimum recut samples",
+        "description": "The share above applies only with at least this many traceable inclusions"
+      },
+      "reissue_prefix_ratio": {
+        "label": "Re-release: share that voids a prefix",
+        "description": "When at least this share of a prefix's works are recognised re-releases, the rest of the prefix is not used as evidence either"
+      },
+      "reissue_prefix_min_works": {
+        "label": "Re-release: minimum recognised works",
+        "description": "The share above applies only with at least this many recognised re-releases"
+      },
+      "retry_exhausted_days": {
+        "label": "Retry interval after failures (days)",
+        "description": "When requests for an actor on a site keep failing and the quick retries (1 hour / 6 hours) are used up, try again every this many days"
+      },
+      "misfiled_merge_min_films": {
+        "label": "Misfiled-merge threshold (films)",
+        "description": "An automatic actor merge is treated as unfounded when fewer than this many of the overlapping works it relied on have sources naming the merged-away actor"
+      },
+      "costar_oldest_margin_days": {
+        "label": "Co-star work list margin (days)",
+        "description": "When verifying co-stars: if the film was released this many days or more before the oldest work in the actor's list, the same number in that list is not this film (time-ordered sites only)"
+      },
+      "repost_gap_days": {
+        "label": "Re-listing threshold (days)",
+        "description": "When deciding an actor's current name: if another source gives a release date at least this many days earlier for the same number with a matching title, the work counts on the earliest date (the later one is a re-listing)"
+      },
+      "name_period_gap_days": {
+        "label": "Name continuity gap (days)",
+        "description": "When deciding an actor's current name: two solo works under the same name at most this many days apart count as one continuous period; a later return starts a new one. Overlapping periods of different names keep the current name and open a review"
+      },
       "cache_max_age_days": {
         "label": "Actor snapshot cache max age (days)",
         "description": "When actor scraping reuses stored site snapshots (cache includes metadata): a snapshot older than this many days is re-requested for that site; younger ones are reused. 0 = ignore age. A snapshot without a fetched time counts as expired. A site that had nothing for an actor is not asked again within this period, and recently scraped actors are not re-queued at startup (30 days when 0)"
@@ -3140,6 +3243,18 @@
         "label": "Official-cast conflict share that marks a page as another person",
         "description": "Among the page's films that have a complete official cast list in the library, a page is judged another person when the share whose official cast lists a different actor exceeds this (and at least 2 films); zero overlap alone is not a conflict"
       },
+      "identity_short_name_min_films": {
+        "label": "Films needed to judge a short-name page",
+        "description": "With fewer library films than this, a short-name page with no shared films is not judged another person or held for birthday or height conflicts"
+      },
+      "identity_birth_year_conflict": {
+        "label": "Birth year gap counted as a conflict",
+        "description": "A page whose birth year differs by this many years from the value two or more independent sources agree on is in conflict"
+      },
+      "identity_height_conflict_cm": {
+        "label": "Height gap (cm) counted as a conflict",
+        "description": "A page whose height differs by this many centimetres from the value two or more independent sources agree on is in conflict"
+      },
       "identity_female_only_sites": {
         "label": "Female-only profile sites",
         "description": "For actors of unknown gender, a work-verified match on these sites marks them female and records the basis"
@@ -3167,6 +3282,18 @@
       "identity_anonymous_patterns": {
         "label": "Anonymous name patterns",
         "description": "Names matching these regexes (e.g. N・Yさん) are not identifiable: no profile scraping, no merging"
+      },
+      "identity_name_link_min": {
+        "label": "Name links required",
+        "description": "A name on a page other than the display name is trusted only when it is linked to the display name in at least this many places (independent source groups listing both, official parenthesised credits, alternating film credits). Links do not count when either name is generic"
+      },
+      "off_era_before_days": {
+        "label": "Off-era: days before first work",
+        "description": "Single-source credit: a release this many days or more before the actor's earliest known work is held for review"
+      },
+      "off_era_after_days": {
+        "label": "Off-era: days after last work",
+        "description": "Single-source credit: a release this many days or more after the actor's latest known work is held for review"
       },
       "identity_official_extra_min_groups": {
         "label": "Source groups needed to keep a non-official cast name",
@@ -3707,6 +3834,7 @@
           "javdatabase": "JAV Database",
           "javdb": "javdb",
           "javlibrary": "javlibrary",
+          "javten": "JAVten",
           "javtrailers": "JavTrailers",
           "jptt": "JPTT",
           "kin8": "kin8",
@@ -3773,6 +3901,7 @@
             "javdatabase": "JAV Database",
             "javdb": "javdb",
             "javlibrary": "javlibrary",
+            "javten": "JAVten",
             "javtrailers": "JavTrailers",
             "jptt": "JPTT",
             "kin8": "kin8",
@@ -4428,6 +4557,7 @@
                 "javdb": "javdb",
                 "javlibrary": "javlibrary",
                 "javstash": "javstash",
+                "javten": "JAVten",
                 "javtrailers": "JavTrailers",
                 "jptt": "JPTT",
                 "kin8": "kin8",
@@ -4775,6 +4905,24 @@
         "description": "CPU threads used at once. More is faster and uses more CPU"
       }
     }
+  },
+  "trashEmpty": {
+    "title": "Empty Trash",
+    "hint": "The trash holds old images replaced by organizing, legacy files cleared after organizing and items moved in by delete tasks. Emptying it deletes them permanently and cannot be undone; to get a single file back, restore it first under Data › Trash.",
+    "noLibrary": "No libraries yet",
+    "counting": "Counting",
+    "loadFailed": "The trash folder cannot be read",
+    "recountFailed": "Could not recount the trash of “{{name}}”; nothing was deleted",
+    "empty": "Trash is empty",
+    "rootMissing": "The library folder cannot be opened right now",
+    "summary": "Batches: {{batches}}, {{size}}",
+    "button": "Empty",
+    "confirmTitle": "Empty the trash of “{{name}}”",
+    "confirmMessage": "This permanently removes {{batches}} batch(es), {{size}} in total. It cannot be undone.",
+    "done": "Emptied the trash of “{{name}}”: {{batches}} batch(es), {{size}}",
+    "partial": "“{{name}}”: removed {{batches}} batch(es) ({{size}}), {{failed}} could not be removed: {{reason}}",
+    "busy": "An organize or delete task is running for this library. Nothing was removed; try again when it finishes",
+    "kept": "{{kept}} batch(es) not on the confirmed list were kept."
   },
   "testMode": {
     "cardTitle": "Test mode records",

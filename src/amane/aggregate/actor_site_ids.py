@@ -6,9 +6,11 @@
 
 from collections.abc import Collection, Iterator, Mapping, Sequence
 
-from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
+from ..parsing.actor_name import normalize_actor_name, split_actor_aliases, year_marked_base
+from ..utils.name_key import match_key
+from .stale import REASON_NOT_FETCHED, STALE_MARK, current_sources, is_identity_marked
 
-__all__ = ["actor_site_id_entries", "credit_parts", "person_credits", "person_ids_by_name"]
+__all__ = ["actor_site_id_entries", "credit_parts", "person_credits", "person_ids_by_name", "signed_person_ids"]
 
 _SITE_OF = {"dmm": "dmm", "r18dev": "r18dev"}
 
@@ -45,6 +47,30 @@ def person_ids_by_name(raw: object) -> dict[str, set[str]]:
         for part in credit_parts(name):
             out.setdefault(part, set()).add(pid)
     return out
+
+
+def _still_counts(snapshot: object) -> bool:
+    """最近一次只是没有再查 (留着的是上次真正取到的); 身份未放行的不算."""
+    if not isinstance(snapshot, Mapping) or is_identity_marked(snapshot):
+        return False
+    mark = snapshot.get(STALE_MARK)
+    return isinstance(mark, Mapping) and mark.get("reason") == REASON_NOT_FETCHED
+
+
+def signed_person_ids(raw: Mapping[str, object] | None, display_name: str, *, site: str = "r18dev") -> set[str]:
+    """(fork) 这部片里 ``site`` 以 ``display_name`` 署名 (含 ``甲（乙）`` 括号内的写法) 给过的编号; 过期与身份未放行的快照不算.
+
+    展示名末尾的年份括号 (``甲(2013)``) 不参与比对."""
+    wanted = match_key(year_marked_base(display_name) or display_name)
+    if not wanted:
+        return set()
+    usable = current_sources(raw)
+    usable |= {key: snapshot for key, snapshot in (raw or {}).items() if _still_counts(snapshot)}
+    return {
+        pid
+        for found_site, name, pid in person_credits(usable)
+        if found_site == site and any(match_key(part) == wanted for part in credit_parts(name))
+    }
 
 
 def _owner(name: str, cast: Mapping[str, Collection[str]]) -> str | None:

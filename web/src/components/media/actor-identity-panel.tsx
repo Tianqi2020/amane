@@ -18,6 +18,9 @@ import { extractErrorMessage } from "@/lib/api-error";
 
 /** 整个站点待核对 (不是某个字段) 的待审行, ``field`` 的前缀, 后面是站名. */
 const SOURCE_FIELD = "source:";
+const NAME_OVERLAP_FIELD = "name:overlap";
+/** (fork) 自动合并依据不成立但没有自动撤回的待审行, ``field`` 的前缀, 后面是被并的名字. */
+const UNMERGE_FIELD = "identity:unmerge:";
 
 /**
  * 演员各站点结果的身份核对判定与待审字段. 没被采用的站可点「采信该站」(认定它对这位演员可信:
@@ -111,23 +114,27 @@ export function ActorIdentityPanel({ actorId }: { actorId: number }) {
                 ? t("actors.identity.unverified")
                 : t("actors.identity.conflict")}
           </Badge>
-          {review.field.startsWith(SOURCE_FIELD) ? (
+          {review.field === NAME_OVERLAP_FIELD || review.field.startsWith(UNMERGE_FIELD) ? (
+            <Text size="sm">{review.reason}</Text>
+          ) : review.field.startsWith(SOURCE_FIELD) ? (
             <SourcePageBadge
               site={review.field.slice(SOURCE_FIELD.length)}
               url={pageUrls.get(review.field.slice(SOURCE_FIELD.length))}
               color="yellow"
             />
           ) : (
-            <Text size="sm">{review.field}:</Text>
+            <Text size="sm">{review.field.replace(/^(alias:.*)#\d+$/, "$1")}:</Text>
           )}
-          {Object.entries(review.candidates).map(([value, sites]) => (
-            <Group key={value} gap={4} wrap="wrap">
-              <Text size="sm">{value}</Text>
-              {sites.map((site) => (
-                <SourcePageBadge key={site} site={site} url={pageUrls.get(site)} color="yellow" />
-              ))}
-            </Group>
-          ))}
+          {Object.entries(review.field === NAME_OVERLAP_FIELD ? {} : review.candidates).map(
+            ([value, sites]) => (
+              <Group key={value} gap={4} wrap="wrap">
+                <Text size="sm">{value}</Text>
+                {sites.map((site) => (
+                  <SourcePageBadge key={site} site={site} url={pageUrls.get(site)} color="yellow" />
+                ))}
+              </Group>
+            ),
+          )}
         </Group>
       ))}
       {flagged.map((record) => {

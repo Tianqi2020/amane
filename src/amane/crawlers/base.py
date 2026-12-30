@@ -199,6 +199,8 @@ class CrawlerProfile:
     # (fork) 本站的图片等文件也在质询后面: 经 ``WebClient`` 发往 ``base_url`` 主机的请求一律带过盾记录、与取页面走同一路
     # (``net.clearance_gate``), 不经代理池出口.
     clearance_downloads: bool = False
+    # (fork) solver 不在本机时, 本机回环地址的站点代理不传给它 (它够不着), 让它用自己的出口, clearance 直连复用同样不走该代理; 本机引擎与直连请求照旧走站点代理.
+    solver_skips_loopback_proxy: bool = False
     # (fork) solver 这次没取到可用页面 (质询没过 / 空页 / solver 报错) 就销毁本站的 solver 会话、下次换新名字新建, 并且隔
     # ``net.browser._SOLVER_REVERIFY_INTERVAL_S`` 才再送 solver (成功后不等). 默认关: 会话一直复用, 不等.
     solver_fresh_session: bool = False

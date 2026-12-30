@@ -3,6 +3,7 @@
 - gfriends 只凭名字找图. 查到图的那个名字是通用名 (只有名没有姓、罗马字、库里另有别人叫这个名字) 时, 要有别的资料页写了这个名字、
   且页面作品与库里她的影片对得上才用; 同一张图另一位演员也在用、而他是凭全名查到的, 通用名这一方不用.
   两份档案互相写着对方的名字 (多半是同一人, 归演员合并) 不算「别人」.
+- gfriends 的索引把一个人的各个名字指到同一个图片文件: 实际给的文件名是库里另一位演员的展示名时, 这张图是那一位的 (见 ``gfriends_file_name``).
 - 占位图网址、横图 (场景图) 不当头像; 短边太小的排在最后, 只在没有别的时候用.
 - xslist 的头像在质询后面, 取它要过盾: 只在别的站已下到的头像里没有长边够 ``XSLIST_BELOW_LONG_SIDE`` 的时候才取;
   取到且比别的都大才排到最前, 否则排在别的站后面.
@@ -11,10 +12,11 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from ..crawlers.actor.film_numbers import expand_listed_numbers
 from ..media.images import probe_oriented_size
@@ -33,6 +35,7 @@ __all__ = [
     "ImageHolder",
     "NamedPage",
     "bad_avatar",
+    "gfriends_file_name",
     "gfriends_usable",
     "is_xslist_image",
     "order_avatars",
@@ -67,6 +70,15 @@ class ImageHolder:
 
 def _keys(names: Iterable[str]) -> set[str]:
     return {key for name in names if name and (key := match_key(name))}
+
+
+_FILE_VARIANT = re.compile(r"^AI-Fix-|[-_ ]*[(（]?\d+[)）]?$")
+
+
+def gfriends_file_name(path_or_url: str) -> str:
+    """gfriends 实际给的图片文件名写的名字 (去掉扩展名、``AI-Fix-`` 前缀与序号)."""
+    stem = unquote(path_or_url).split("?", 1)[0].rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    return _FILE_VARIANT.sub("", stem).strip()
 
 
 def _number_key(number: str) -> str:
@@ -146,8 +158,9 @@ def _best_other(sizes: Iterable[tuple[str, tuple[int, int] | None]]) -> int:
 
 
 async def xslist_wanted(urls: Sequence[str], store: ResourceStore) -> bool:
-    """这位演员还要不要去取 xslist 的头像."""
-    sizes = [(url, await _size(store, url)) for url in urls if not is_xslist_image(url)]
+    """这位演员还要不要去取 xslist 的头像. 下到了但认出是坏图 / 占位图的不算「已经有够大的」."""
+    bad = await store.unusable_urls(urls)
+    sizes = [(url, await _size(store, url)) for url in urls if url not in bad and not is_xslist_image(url)]
     return _best_other(sizes) < XSLIST_BELOW_LONG_SIDE
 
 
@@ -159,11 +172,13 @@ async def prune_xslist(urls: Sequence[str], store: ResourceStore) -> list[str]:
 
 
 async def order_avatars(urls: Sequence[str], store: ResourceStore) -> list[str]:
-    """去掉占位图与横图, 太小的排最后; 本地没有文件的 (量不出) 原位保留.
+    """去掉占位图与横图, 太小的排最后; 本地没有文件的 (量不出) 原位保留, 下到了但认出是坏图 / 占位图的排到最末.
 
     xslist 的图例外: 长边比别的站已下到的都大才排最前, 否则 (含没下到) 排在别的站后面; 别的站之间顺序不变.
     """
-    sizes = [(url, await _size(store, url)) for url in urls if not is_placeholder_url(url)]
+    bad = await store.unusable_urls(urls)
+    broken = [url for url in urls if url in bad and not is_placeholder_url(url)]
+    sizes = [(url, await _size(store, url)) for url in urls if url not in bad and not is_placeholder_url(url)]
     best = _best_other(sizes)
     first: list[str] = []
     kept: list[str] = []
@@ -180,4 +195,4 @@ async def order_avatars(urls: Sequence[str], store: ResourceStore) -> list[str]:
             first.append(url)
         else:
             behind.append(url)
-    return [*first, *kept, *behind, *small]
+    return [*first, *kept, *behind, *small, *broken]

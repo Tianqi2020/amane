@@ -163,6 +163,7 @@ def build_values(
     field_notes: Mapping[str, Sequence[str]] | None = None,
     inherit: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
     translated: Mapping[tuple[str, str], str] | None = None,
+    first_layer: FirstLayer | None = None,
 ) -> list[dict[str, Any]]:
     """库里当前每个值的来源行 (列表字段逐项一行).
 
@@ -175,6 +176,7 @@ def build_values(
     ``inherit`` (字段 -> 上一条判定里该字段的取值行) 给按部分重刮用: 范围外的字段这次没动, 值没变的行沿用上一条判定记的来源、
     快照哈希、步骤与原始网址 (``resource_url``), 不按这次聚合的结果重新认定."""
     item_sources = item_sources or {}
+    first_layer = first_layer or FirstLayer()
     inherit = inherit or {}
     item_origins = item_origins or {}
     locked = set(meta.locked_fields or [])
@@ -195,6 +197,12 @@ def build_values(
             known_url: str | None = None
             if kept_row is not None and name == "poster_urls" and kept_row.get("origin") == "unsourced":
                 known_url, kept_row = kept_row.get("resource_url"), None  # 当时没认出来源: 重新认一次
+            elif (
+                kept_row is not None
+                and kept_row.get("origin") == "unsourced"
+                and first_layer.link_holder(kept_row) is not None
+            ):
+                kept_row = None
             if kept_row is not None:
                 rows.append(
                     value_row(
@@ -292,6 +300,11 @@ def build_values(
                     source=row_source,
                     steps=[step for step in steps if step.startswith("barred:")],
                 )
+            held: str | None = None  # (fork) ``raw`` 里没有这个站: 链接认到第一层那一份上
+            if group and group not in snapshots and row_source is None:
+                held = first_layer.link_holder({"field": name, "item_group": group, "value": dumps(item)})
+                if held is not None:
+                    row_source = group.split(":", 1)[0]
             row_origin = "site" if row_source and origin == "unsourced" else origin
             if row_origin == "site" and not row_source:
                 row_origin = "unsourced"
@@ -307,7 +320,7 @@ def build_values(
                     task_id=task_id,
                     origin=row_origin,
                     source_key=row_source,
-                    payload_sha256=payload_sha256(snap) if isinstance(snap, Mapping) else None,
+                    payload_sha256=payload_sha256(snap) if isinstance(snap, Mapping) else held,
                     derived_from=dumps(supporters) if supporters else None,
                     steps=dumps(steps) if steps else None,
                     locked=1 if name in locked else 0,
@@ -586,6 +599,7 @@ async def record_scrape(
         field_notes=result.field_notes,
         inherit=inherit,
         translated=translation_marks(translations),
+        first_layer=first_layer,
     )
     # (fork) 这次没有新译文、但落库简介就是现行译文记录 (清理过的) 时: 记录保留或写接替记录, 不因没有译文事件而断掉.
     translation_rows = build_translation_rows(translations, meta, field_sources, snapshots, task_id=task_id)

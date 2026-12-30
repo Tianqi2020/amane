@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from amane.api.models import ActorOverviewTranslateSubmission
+from amane.api.support.task_resolve import resolve_submission
 from amane.config import HotSettings
 from amane.db.actor_overview import source_hash
 from amane.db.models import ActorOverviewTranslation, FacetKind, OverviewTranslationStatus, TaskType
@@ -142,6 +144,18 @@ async def test_translate_endpoint_is_idempotent(client: AsyncClient, repo: Repos
     assert first.json()["id"] == second.json()["id"]
     other = await client.post(f"actors/{actor_id}/translate-overview", params={"force_lang": "en"})
     assert other.status_code == 202 and other.json()["id"] != first.json()["id"]
+    queued = await repo.find_tasks(task_types=[TaskType.ACTOR_OVERVIEW_TRANSLATE])
+    # 用户自己点的重新翻译: 一句话介绍照旧一起重译
+    assert [task.payload["keep_taglines"] for task in queued] == [False, False]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_submitted_task_keeps_the_tagline_choice(repo: Repository) -> None:
+    submission = ActorOverviewTranslateSubmission(
+        type="actor_overview_translate", force=True, confirm_all=True, keep_taglines=True
+    )
+    _, payload = await resolve_submission(submission, repo)
+    assert isinstance(payload, ActorOverviewTranslatePayload) and payload.keep_taglines
 
 
 @pytest.mark.asyncio(loop_scope="function")

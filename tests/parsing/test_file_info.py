@@ -301,6 +301,7 @@ CASES: list[object] = [
     _Case("/media/LEAKED/MIDV-123.mp4", mosaic="leaked", number="MIDV-123"),
     _Case("/media/破解/MIDV-123.mp4", mosaic="cracked", number="MIDV-123"),
     _Case("/media/流出/MIDV-123.mp4", mosaic="leaked", number="MIDV-123"),
+    _Case("/media/无码流出/MIDV-123.mp4", mosaic="leaked", number="MIDV-123"),
     _Case("/media/[无码]/MIDV-123.mp4", mosaic="uncensored", number="MIDV-123"),
     _Case("/media/【破解】/MIDV-123.mp4", mosaic="cracked", number="MIDV-123"),
     # 文件名优先于目录

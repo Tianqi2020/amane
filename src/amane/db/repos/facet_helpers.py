@@ -38,6 +38,7 @@ from ..actor_lookup import (
     weak_alias_unbacked,
 )
 from ..actor_person import locked_fields_of, merge_person_fields_into_target
+from ..alias_films import alias_holders_by_name, alias_owner
 from ..facet_rules import (
     BRAND_ID_KEYS,
     PRIMARY_NAME_SITES,
@@ -2087,6 +2088,7 @@ async def clean_actor_names(
     heads = {split_actor_aliases(raw)[0] for raw in raw_names}
     credited = web_credits(meta.raw or {})
     person_ids = person_ids_by_name(meta.raw)  # (fork) 署名带的官方女优编号
+    alias_holders = await alias_holders_by_name(session, heads)  # (fork)
     for raw in raw_names:
         name, aliases = split_actor_aliases(raw)
         if not name or _is_blocked(actor_rules, name):
@@ -2119,6 +2121,15 @@ async def clean_actor_names(
                 actor = Actor(name=name)
                 session.add(actor)
                 await session.flush()
+        if name not in merged and name not in legacy_only:  # (fork) 别名带适用范围、或作品表反证 (``alias_owner``)
+            owner, excluded = await alias_owner(
+                session, meta, name, actor, co_names, holders=alias_holders, record_review=not dry_run
+            )
+            if excluded is not None and owner is None and not dry_run:
+                owner = Actor(name=name)
+                session.add(owner)
+                await session.flush()
+            actor = owner
         resolved.append((raw, name, aliases, actor))
     claims: dict[int | None, int] = {}
     for *_, actor in resolved:

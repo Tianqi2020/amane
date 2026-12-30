@@ -343,3 +343,27 @@ async def test_only_a_queued_task_that_would_ask_the_same_site_blocks_the_retry(
     await repo.fail_task(task.id or 0, "done")
     await repo.create_task(TaskType.SCRAPE, {"number": "SHKD-244", "only_sites": ["hmv"]})
     assert await schedule_backoff_retries(repo, _hot(), now=later) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_tick_goes_on_when_the_actor_idle_backfill_fails(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran: list[str] = []
+
+    def step(name: str) -> Any:
+        async def run(*_args: Any, **_kwargs: Any) -> int:
+            ran.append(name)
+            return 0
+
+        return run
+
+    async def broken(*_args: Any, **_kwargs: Any) -> int:
+        raise RuntimeError("boom")
+
+    module = "amane.handlers.rescue_backoff"
+    monkeypatch.setattr(f"{module}.queue_actor_idle_backfill", broken)
+    for name in ("schedule_backoff_retries", "queue_online_checks", "queue_actor_gap_backfill"):
+        monkeypatch.setattr(f"{module}.{name}", step(name))
+    assert await RescueBackoffScheduler(repo, _hot).tick() == 0
+    assert ran == ["schedule_backoff_retries", "queue_online_checks", "queue_actor_gap_backfill"]

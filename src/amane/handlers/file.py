@@ -87,7 +87,7 @@ from ..organize import (
     video_dest,
 )
 from ..organize.bif import discover_bif, place_bif  # (fork) 整理时带走 Emby 缩略图轨
-from ..organize.duplicates import nfo_version
+from ..organize.duplicates import DuplicateVersion, file_version, nfo_mosaic
 from ..organize.legacy_assets import LegacyAssets, LegacyContext, find_legacy_assets, snapshot_titles
 from ..organize.link import create_video_link
 from ..organize.misfit import is_misfit, is_series_entry
@@ -99,7 +99,15 @@ from ..organize.path_templates import (
     single_library_series_template_error,
 )
 from ..organize.worklog import OrganizeWorklog, RemainingFile, WorkResult, pending_has
-from ..parsing import ContentType, FileInfo, Mosaic, frame_rate_label, nfo_definition_label, parse_file_info
+from ..parsing import (
+    ContentType,
+    FileInfo,
+    Mosaic,
+    frame_rate_label,
+    media_file_info,
+    nfo_definition_label,
+)
+from ..parsing.version_folders import folder_version
 from ..sources.resource_context import resource_context, sites_from_raw
 from ..utils.path import is_descendant, nfc_path, path_is_under, path_key
 from ..utils.settle import settle_before_cancel, write_in_thread
@@ -345,7 +353,9 @@ async def _carry_over_subtitles(
             return
         target = dest_library if dest_library is not None else source_library
         # 与正常整理同口径: 按源路径解析文件信息, 分辨率取有效值; 模板里的 {def?} 等依赖它.
-        file_info = parse_file_info(str(source), has_subtitle=media.has_subtitle)
+        file_info = media_file_info(
+            str(source), has_subtitle=media.has_subtitle, mosaic=media.mosaic, content_type=metadata.content_type
+        )
         file_info = replace(file_info, definition=await sync_effective_definition(repo, media, is_vr=metadata.vr))
         actor_genders = await repo.get_film_actor_genders(metadata)
         paths = resolve_paths(
@@ -906,7 +916,10 @@ async def companion_targets(
 ) -> CompanionTargets:
     """影片现在的位置上附属文件各写到哪."""
     definition = await sync_effective_definition(repo, media, is_vr=metadata.vr)
-    file_info = replace(parse_file_info(media.path, has_subtitle=media.has_subtitle), definition=definition)
+    file_info = media_file_info(
+        media.path, has_subtitle=media.has_subtitle, mosaic=media.mosaic, content_type=metadata.content_type
+    )
+    file_info = replace(file_info, definition=definition)
     actor_genders = await repo.get_film_actor_genders(metadata)
 
     def resolve(video: Path) -> ResolvedPaths:
@@ -1335,7 +1348,14 @@ async def apply_file_operations(
     ext = Path(media_file.path).suffix.lstrip(".")
     # 分辨率取有效值 (实测优先, 回退文件名标记), {def?}、分辨率水印与 NFO 同口径.
     definition = await sync_effective_definition(repo, media_file, is_vr=metadata.vr)
-    file_info = replace(parse_file_info(media_file.path, has_subtitle=media_file.has_subtitle), definition=definition)
+    file_info = media_file_info(
+        media_file.path,
+        has_subtitle=media_file.has_subtitle,
+        mosaic=media_file.mosaic,
+        content_type=metadata.content_type,
+    )
+    file_info = replace(file_info, definition=definition)
+    file_info = await _with_folder_version(media_file, metadata.content_type, library.trailer_pattern, file_info)
     actor_genders = await repo.get_film_actor_genders(metadata)
     paths = resolve_paths(
         target_library,
@@ -1423,18 +1443,39 @@ async def apply_file_operations(
     return fop
 
 
-async def record_nfo_version_as_mosaic(repo: Repository, media: MediaFile, trailer_pattern: str | None) -> None:
-    """整理前把源 NFO 里标的版本 (流出 / 破解 / 无码) 记进 ``MediaFile.mosaic``.
+_VERSION_MOSAIC = {
+    DuplicateVersion.NORMAL: None,
+    DuplicateVersion.UNCENSORED: Mosaic.UNCENSORED,
+    DuplicateVersion.CRACKED: Mosaic.CRACKED,
+    DuplicateVersion.LEAKED: Mosaic.LEAKED,
+}
 
-    整理按模板改名, 文件名没有版本标记, 旧 NFO 又留在原目录; 版本只存在于 NFO 时, 不先记下来整理后查重就把它当普通版.
-    只在文件自己没有标记时写, 且必须在移动之前 (移动后读不到源 NFO); 提前写还有个好处: 之后中断也不会丢.
+
+async def _with_folder_version(
+    media: MediaFile, content_type: ContentType | None, trailer_pattern: str | None, file_info: FileInfo
+) -> FileInfo:
+    """(fork) 在标过版本的片源文件夹下的文件: 水印与路径模板按定下的版本 (NFO 优先于文件夹), 不按文件名或库里原记的标记."""
+    if folder_version(media.path) is None:
+        return file_info
+    version = await asyncio.to_thread(file_version, media, content_type, trailer_pattern)
+    return replace(file_info, mosaic=_VERSION_MOSAIC[version.version])
+
+
+async def record_nfo_version_as_mosaic(repo: Repository, media: MediaFile, trailer_pattern: str | None) -> None:
+    """整理前把片源文件夹下这份文件的版本记进 ``MediaFile.mosaic``: 与整理时用的同一来源 (``file_version``:
+    Amane 写的 NFO 优先, 没标的按片源文件夹的设置), 设为普通的清掉原记的标记.
+
+    整理按模板改名、移出片源文件夹, 版本不先记下来, 整理后查重就把它当普通版; 必须在移动之前 (移动后读不到源 NFO).
+    记的是原始标记, 不是换算后的值: 有码番号上的「无码」由读的一方套 ``effective_mosaic``, 条目类型改正后能跟着恢复.
+    不在片源文件夹下的文件不读盘, 库里记的标记保持原样.
     """
-    if media.id is None or media.mosaic is not None:
+    if media.id is None or (ruled := folder_version(media.path)) is None:
         return
-    version = await asyncio.to_thread(nfo_version, Path(media.path), trailer_pattern)
-    if version is None:
+    mosaic = await asyncio.to_thread(nfo_mosaic, Path(media.path), trailer_pattern)
+    if mosaic is None and ruled != DuplicateVersion.NORMAL:
+        mosaic = Mosaic(ruled)
+    if mosaic is media.mosaic:
         return
-    mosaic = Mosaic(version.value)
     await repo.update_media_file(media.id, mosaic=mosaic)
     media.mosaic = mosaic
 
@@ -2635,6 +2676,35 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                                 number=metadata.number,
                                 source=path_str,
                                 note="同一份副本还有分段没刮削, 刮完后自动补排; 也可手动整理",
+                            )
+                        await self.report_progress(i, total, file_path.name)
+                        continue
+
+                    version = await asyncio.to_thread(
+                        file_version, media_file, metadata.content_type, library.trailer_pattern
+                    )
+                    if version.conflict is not None:
+                        # 片源文件夹定的版本与文件名写的不一致: 不移动、不写 NFO, 等人工改文件名或文件夹设置.
+                        detail = (
+                            f"片源文件夹定的是{enum_text(version.version)}, 文件名写的是{enum_text(version.conflict)}"
+                        )
+                        conflicted += _record_conflicts(
+                            conflicts,
+                            [
+                                OrganizeConflict(
+                                    path=path_str,
+                                    target="",
+                                    reason=OrganizeConflictReason.version_mismatch,
+                                    detail=detail,
+                                )
+                            ],
+                        )
+                        if worklog is not None:
+                            await worklog.record(
+                                WorkResult.VERSION_MISMATCH,
+                                number=metadata.number,
+                                source=path_str,
+                                note=f"{detail}; 改文件名或文件夹设置后再整理",
                             )
                         await self.report_progress(i, total, file_path.name)
                         continue

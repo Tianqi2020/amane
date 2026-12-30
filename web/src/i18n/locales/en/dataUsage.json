@@ -413,7 +413,7 @@
   },
   "orphans": {
     "title": "Remove empty entries",
-    "hint": "Series, actors, directors, studios, publishers (labels) and tags with no film attached. Preview lists what would go without changing anything; Delete asks for confirmation first. Anything the user touched (favorites, alias rules, locked fields, person data, performer-flagged actors, ...) is kept and counted under Kept. The database is backed up first and deleted entries can be restored under Logs & data › Change history.",
+    "hint": "Series, actors, directors, studios, publishers (labels) and tags with no film attached. Preview lists what would go without changing anything; Delete asks for confirmation first. Anything the user touched (favorites, alias rules, locked fields, person data, performer-flagged actors, ...) is kept, as are actors with a complete profile (a non-placeholder photo, a birthday or body measurements, and at least one scrape) or still being scraped. Kept entries are counted by reason under Kept. The database is backed up first and deleted entries can be restored under Logs & data › Change history.",
     "kinds": {
       "series": "Series",
       "actor": "Actors",
@@ -436,7 +436,7 @@
       "kind": "Kind",
       "willDelete": "Will delete",
       "deleted": "Deleted",
-      "protected": "Kept (no film, but user-touched)",
+      "protected": "Kept (no film, not removed)",
       "names": "Names"
     },
     "protect": {
@@ -453,7 +453,9 @@
       "trusted_site": "Trusted site set",
       "pending_costar": "In pending co-star review",
       "manual_id": "Manual ID",
-      "restored": "Restored"
+      "restored": "Restored",
+      "complete_profile": "Complete profile",
+      "scrape_pending": "Still being scraped"
     },
     "history": "Removed entries can be restored under Logs & data › Change history"
   },

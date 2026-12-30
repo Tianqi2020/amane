@@ -2,6 +2,7 @@
 
 - ``strip_page_markup``: 页面取文字时带进来的样式代码与编辑链接;
 - ``intro_tagline``: 一句话介绍只有年份、罗马字名或另一个名字的, 不当介绍;
+- ``not_intro_tagline``: 库里留着的这类旧值清掉;
 - ``drop_conflicting_date``: 显示时去掉和本人档案矛盾的出生日期 (只去来源自己写的那一个).
 """
 
@@ -9,7 +10,7 @@ from __future__ import annotations
 
 import re
 
-__all__ = ["drop_conflicting_date", "intro_tagline", "strip_page_markup"]
+__all__ = ["drop_conflicting_date", "intro_tagline", "not_intro_tagline", "strip_page_markup"]
 
 _CSS_RULE = re.compile(
     r"(?:\.mw-parser-output|@media\b|(?<![\w.])[.#][A-Za-z][\w-]*(?=[^{}。\n]{0,400}\{\s*[a-z-]+\s*:))[^{}。\n]*\{[^{}]*\}"
@@ -44,6 +45,11 @@ def intro_tagline(value: str | None) -> str | None:
     if value is None or _ROLE_WORDS.search(value):
         return value
     return None
+
+
+def not_intro_tagline(value: str | None) -> bool:
+    """栏里有内容但不是介绍 (``intro_tagline``): 只有名字或年份 (``2014``、``2017–``)."""
+    return bool(value) and intro_tagline(value) is None
 
 
 _PARTIAL = re.compile(r"(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?")
@@ -100,3 +106,71 @@ def drop_conflicting_date(text: str | None, written: str | None, adopted: str | 
     out = re.sub(r"(^|\n)\s*[、，,。]\s*", r"\1", out)
     out = re.sub(r"(?<=\S)[ 　]+([）)])", r"\1", out)
     return out.strip()
+
+
+_FULL = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
+_ANY_DATE = (
+    rf"(?<!\d)(?P<y>(?:19|20)\d\d)\s*(?:年{_ERA_NOTE}\s*|(?P<sep>[-/.]))"
+    r"(?P<m>\d{1,2})\s*(?(sep)(?P=sep)|月\s*)(?P<d>\d{1,2})(?!\d)\s*日?"
+)
+_BIRTH_LABEL = r"(?:(?:生年月日|誕生日|出生日期|生日)\s*(?:は|[:：为為是])?|(?:出生|生)[于於])\s*"
+_BIRTH_SUFFIX = r"\s*(?:出生(?![于於在地])|生まれ|生(?![于於活まれ地年誕诞下]))"
+_BIRTH_DASH = r"\s*[-–—―~〜～−]+(?=\s*[）)、，,;；。]|\s*$)"
+# 开头一句里单独列出的: 括号里、逗号分号后或段首; 要带「生日」字样、「出生 / 生まれ」或表示在世的破折号
+_LISTED_BIRTH = re.compile(
+    rf"(?:\s*[、，,；;]\s*|(?<=[（(])|^)[她他]?(?P<label>{_BIRTH_LABEL})?{_ANY_DATE}"
+    rf"(?P<suffix>{_BIRTH_SUFFIX})?(?P<dash>{_BIRTH_DASH})?(?=\s*[）)、，,；;。]|\s*$)",
+    re.MULTILINE,
+)
+_LINE_BIRTH = re.compile(rf"[\s　]*[她他]?(?P<label>{_BIRTH_LABEL})?{_ANY_DATE}(?P<suffix>{_BIRTH_SUFFIX})?[\s　]*")
+_NOT_HER_BIRTHDAY = re.compile(
+    r"記載|记载|出典|実際|其实|实际|発表|公布|名義|名义|となって|としていた|当時|当时|訂正|更正"
+)
+"""开头一句自己在解释日期来历的 (旧名时期的资料、各处记载不一) 不动."""
+_SEGMENT = re.compile(r"[^。\n]*(?:。|\n+|$)")
+_PLACEHOLDER_MONTH_DAYS = frozenset({(11, 30), (1, 1)})
+"""只知道年份时各站常填的月日."""
+_PARTIAL_ADOPTED = re.compile(r"\d{4}(?:-00-00|-\d\d-00)?")
+# 开头一句里括号内的「名字: 日期生まれ」
+_NAMED_BIRTH = re.compile(rf"(?P<lead>\s*[:：]\s*){_ANY_DATE}(?:{_BIRTH_SUFFIX})(?=\s*[）)])")
+
+
+def drop_other_birthday(text: str | None, adopted: str | None) -> str | None:
+    """简介里写的完整生日与采用的完整生日 ``adopted`` 矛盾时去掉那个日期 (用户 2026-12-28 同意). 采用值只到年份或年月时, 只去掉月日是
+    占位写法 (11-30、01-01) 的.
+
+    只认说本人生日的写法: 开头一句里单独列出的, 与单独成句 / 成行的「生年月日: …」「…生まれ」. 正文叙述里的日期不动
+    (旧名时期自报的生日、宠物的生日、出道日)."""
+    value = (adopted or "").strip()
+    ours = _FULL.fullmatch(value)
+    partial = ours is None or "00" in ours.groups()[1:]
+    if not text or (partial and not _PARTIAL_ADOPTED.fullmatch(value)):
+        return text
+    mine = None if partial else tuple(int(g) for g in ours.groups())  # type: ignore[union-attr]
+
+    def other(found: re.Match[str]) -> bool:
+        day = (int(found["y"]), int(found["m"]), int(found["d"]))
+        return day[1:] in _PLACEHOLDER_MONTH_DAYS if mine is None else day != mine
+
+    def listed(found: re.Match[str]) -> str:
+        marked = found["label"] or found["suffix"] or found["dash"]
+        return "" if marked and other(found) else found[0]
+
+    segments = _SEGMENT.findall(text)
+    for index, segment in enumerate(segments):
+        body = segment.rstrip("。\n")
+        alone = _LINE_BIRTH.fullmatch(body)
+        if alone and (alone["label"] or alone["suffix"]) and other(alone):
+            segments[index] = ""
+    if segments and segments[0] and not _NOT_HER_BIRTHDAY.search(segments[0]):
+        segments[0] = _LISTED_BIRTH.sub(listed, segments[0])
+        if partial:
+            segments[0] = _NAMED_BIRTH.sub(lambda m: "" if other(m) else m[0], segments[0])
+    out = "".join(segments)
+    if out == text:
+        return text
+    out = re.sub(r"([（(])\s*[、，,；;]\s*", r"\1", out)
+    out = re.sub(r"\s*[、，,；;]\s*([）)])", r"\1", out)
+    out = re.sub(r"\s*[（(]\s*[）)]", "", out)
+    out = re.sub(r"(^|\n)\s*[、，,；;。]\s*", r"\1", out)
+    return re.sub(r"\n{3,}", "\n\n", out).strip() or None

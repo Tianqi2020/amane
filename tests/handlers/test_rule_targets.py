@@ -20,6 +20,7 @@ from amane.aggregate.unmask import (
     UnmaskStatus,
 )
 from amane.db.models import Actor, ActorIdentityRecord, CostarRecord, CostarStatus, Metadata, MetadataActor, TaskType
+from amane.db.repo_types import WriteMode
 from amane.db.repos import ActorIdentityDraft
 from amane.enums import MetadataField
 from amane.handlers.facet_rule_rerun import ACTOR_RERUN_SOURCE, REFETCH_SOURCE, FacetRuleRerun, _ActorStep
@@ -32,15 +33,18 @@ from amane.lineage.rule_changes import RULE_CHANGES, RuleChange, processed_befor
 from amane.lineage.rule_reruns import mark_rerun, rerun_rule_ids
 from amane.lineage.store import TRANSLATIONS, VALUES
 from amane.media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
+from amane.sources.pages import RawPageStore
+from amane.sources.store import SourcesStore
 
 from .test_facet_rule_rerun import _run_actors
 from .test_recompute import _first_scrape, layers
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from amane.db.repository import Repository
     from amane.lineage.store import LineageStore
     from amane.media import ResourceStore
-    from amane.sources.store import SourcesStore
 
 __all__ = ["layers"]
 
@@ -335,6 +339,16 @@ async def test_only_affected_actors_are_queued(repo: Repository, layers: tuple[L
     assert await queued(films, shared) == sorted(ids[:4])
     assert await queued(films, _actor_rule("A9", affected_only=False)) == sorted(ids)
     assert await repo.rerun_active([ACTOR_RERUN_SOURCE]) is False
+
+
+@pytest.mark.asyncio
+async def test_only_actors_whose_tagline_is_not_an_introduction_are_picked(repo: Repository) -> None:
+    ids = await _actors(repo, {}, {}, {}, {})
+    for actor_id, tagline in zip(ids, ["RIMA", "2014", "日本のAV女優"], strict=False):
+        await repo.update_actor(actor_id, tagline=tagline)
+    await repo.update_actor(ids[3], mode=WriteMode.MANUAL, tagline="MEW")  # 手填的锁着, 不挑
+
+    assert await actor_targets(["actor-name-tagline"], repo, ids) == ids[:2]
 
 
 @pytest.mark.asyncio
@@ -797,6 +811,56 @@ async def test_generic_names_chained_to_another_person_are_picked(repo: Reposito
 
 
 @pytest.mark.asyncio
+async def test_links_with_no_recorded_origin_are_recomputed(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """来源记录重记: 链接 / 站内编号来源不明的算, 快照找不到的也算, 都对得上的不算."""
+    lineage, sources = layers
+    metadata_id = await _first_scrape(repo, resource_store)
+    conn = await lineage.connection()
+    await conn.execute("UPDATE field_values SET origin = 'site' WHERE origin = 'unsourced'")
+    await conn.commit()
+    assert await movie_targets(["lineage-resync"], repo, lineage, sources) == set()
+
+    await conn.execute(  # 样本片没有详情页链接: 把一行现行取值改成来源不明的链接
+        "UPDATE field_values SET field = 'source_urls', item_group = 'wayback_official', origin = 'unsourced', "
+        "payload_sha256 = NULL WHERE id = (SELECT MAX(id) FROM field_values WHERE superseded_by IS NULL)"
+    )
+    await conn.commit()
+    assert await movie_targets(["lineage-resync"], repo, lineage, sources) == {metadata_id}
+
+
+@pytest.mark.asyncio
+async def test_actors_confirmed_by_film_side_evidence_are_picked(repo: Repository) -> None:
+    """(fork) 采用着的记录里有 ``cast_name`` 的重跑; 作品重合认下的与没采用的不算."""
+    ids = await _actors(repo, {}, {}, {})
+    cast: dict[str, object] = {"cast_name": "架空旧名"}
+    for actor_id, status, detail in zip(
+        ids,
+        ("accepted", "accepted", "foreign"),
+        (cast, dict[str, object](matched_numbers=["zzt900"]), cast),
+        strict=True,
+    ):
+        await repo.replace_actor_identity_records(
+            actor_id, [ActorIdentityDraft("minnano", "confirmed", status, 1, 0, "", detail, None)]
+        )
+    assert await ACTOR_TARGETS["actor-cast-evidence"](repo, ids) == {ids[0]}
+
+
+@pytest.mark.asyncio
+async def test_only_actors_with_a_held_page_that_lists_works_are_rerun_for_the_sole_source_rule(
+    repo: Repository,
+) -> None:
+    """(fork) 单一来源口径改了的只会改到还在待审、且页面列了作品的那些."""
+    ids = [await _actor_with_pages(repo, name, {}) for name in ("虚那甲", "虚那乙", "虚那丙")]
+    for actor_id, status, listed in zip(ids, ("held", "held", "accepted"), (3, 0, 3), strict=True):
+        await repo.replace_actor_identity_records(
+            actor_id, [ActorIdentityDraft("minnano", "none", status, 0, listed, "", {}, None)]
+        )
+    assert await ACTOR_TARGETS["actor-sole-source-profile"](repo, ids) == {ids[0]}
+
+
+@pytest.mark.asyncio
 async def test_nfo_sourced_tags_are_the_only_ones_recomputed(
     repo: Repository, layers: tuple[LineageStore, SourcesStore]
 ) -> None:
@@ -827,3 +891,37 @@ async def test_sourced_from_matches_any_item_of_a_multi_source_value(repo: Repos
     found = await repo.metadata_ids_sourced_from("local_nfo")
     assert found == {ids[f"ZZT-95{i}"] for i in range(1, 6)}
     assert await repo.metadata_ids_sourced_from("local_nfo", "tags") == set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broken", ["sources.db", "raw-pages.db"])
+@pytest.mark.parametrize("rule", ["lineage-sources", "rerun-gaps"])
+async def test_film_rules_are_not_picked_when_a_source_database_is_unopenable(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore], tmp_path: Path, broken: str, rule: str
+) -> None:
+    lineage, _ = layers
+    folder = tmp_path / "broken"
+    folder.mkdir()
+    (folder / broken).write_bytes(b"not a database " * 100)
+    pages = RawPageStore(folder / "raw-pages.db")
+    store = SourcesStore(folder / "sources.db", pages)
+    try:
+        with pytest.raises(RuntimeError, match=broken):  # 抛出 = 登记不记完成
+            await movie_targets([rule], repo, lineage, store)
+    finally:
+        await store.close()
+        await pages.close()
+
+
+@pytest.mark.asyncio
+async def test_only_given_credits_with_two_full_lists_are_recomputed(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    lineage, sources = layers
+    short = {"dmm": _cast("ほのか")}
+    two = {"avbase": _cast("辻井ほのか"), "sougouwiki_film": _cast("辻井ほのか")}
+    hit = await repo.upsert_metadata(number="ZZT-950", actors=["ほのか"], raw={**short, **two})
+    await repo.upsert_metadata(number="ZZT-951", actors=["ほのか"], raw={**short, "avbase": _cast("辻井ほのか")})
+    await repo.upsert_metadata(number="ZZT-952", actors=["ほのか"], raw={"dmm": _cast("辻井ほのか"), **two})
+    await repo.upsert_metadata(number="ZZT-953", actors=["辻井ほのか"], raw={**short, **two})
+    assert await movie_targets(["costar-given-full"], repo, lineage, sources) == {hit.id}

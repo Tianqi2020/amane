@@ -1,4 +1,4 @@
-"""重复影片的版本规则: 同条目 + 版本相同 (Amane 写的 NFO > 文件标记 > 条目类型) + 分段相容 + 不是同一物理文件.
+"""重复影片的版本规则: 同条目 + 版本相同 (Amane 写的 NFO > 片源文件夹设置 > 文件标记 > 条目类型) + 分段相容 + 不是同一物理文件.
 
 版本标记只读 Amane 自己写的 NFO (用户 2026-12-19 定): 本文件的多数用例用 ``amane_nfo`` 夹具把视频旁的 NFO 当成 Amane 写的;
 旧 NFO 与 ``.nfo.bak`` 不读的行为单独在文末用例里测, 不用夹具.
@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from amane.config.manager import ColdSettings, ConfigManager, HotSettings, NfoConfig, VersionFolder
 from amane.db.models import MediaFile
 from amane.organize import duplicates as duplicates_module
 from amane.organize.duplicates import (
@@ -20,9 +21,9 @@ from amane.organize.duplicates import (
     are_duplicates,
     compare_content,
     file_version,
-    nfo_version,
+    nfo_mosaic,
 )
-from amane.parsing import ContentType, Mosaic
+from amane.parsing import ContentType, Mosaic, file_phase_from_path, version_folders
 from amane.parsing.nfo_files import is_nfo_backup
 from amane.utils.path import path_key
 
@@ -76,6 +77,19 @@ def _mf(
             False,
         ),
         (_mf(1, "ABC-123.mp4"), _mf(2, "ABC-123.mkv", mosaic=Mosaic.UNCENSORED), ContentType.CENSORED, False),
+        # 有码条目上只写「无码」、没写流出的是破解.
+        (
+            _mf(1, "ABC-123.mp4", mosaic=Mosaic.CRACKED),
+            _mf(2, "ABC-123.mkv", mosaic=Mosaic.UNCENSORED),
+            ContentType.CENSORED,
+            True,
+        ),
+        (
+            _mf(1, "ABC-123.mp4", mosaic=Mosaic.LEAKED),
+            _mf(2, "ABC-123.mkv", mosaic=Mosaic.UNCENSORED),
+            ContentType.CENSORED,
+            False,
+        ),
         # 无码条目: 无标记文件与带无码标记的文件版本都是无码.
         (_mf(1, "ABC-123.mp4"), _mf(2, "ABC-123.mkv", mosaic=Mosaic.UNCENSORED), ContentType.UNCENSORED, True),
         # 有码与类型未知都是普通版.
@@ -130,32 +144,35 @@ def _write_nfo(path: Path, body: str) -> None:
 @pytest.mark.parametrize(
     ("body", "expected"),
     [
-        ("<tag>流出</tag>", DuplicateVersion.LEAKED),
-        ("<genre>Leaked</genre>", DuplicateVersion.LEAKED),
-        ("<tag> 破解 </tag>", DuplicateVersion.CRACKED),
-        ("<genre>CRACKED</genre>", DuplicateVersion.CRACKED),
-        ("<tag>无码</tag>", DuplicateVersion.UNCENSORED),
-        ("<tag>無碼</tag>", DuplicateVersion.UNCENSORED),
-        ("<genre>Uncensored</genre>", DuplicateVersion.UNCENSORED),
-        # 一项里或多项之间同时命中: 流出 > 破解 > 无码.
-        ("<tag>无码流出</tag>", DuplicateVersion.LEAKED),
-        ("<tag>无码破解</tag>", DuplicateVersion.CRACKED),
-        ("<tag>无码</tag><genre>破解</genre>", DuplicateVersion.CRACKED),
-        ("<tag>无码</tag><tag>破解</tag><tag>流出</tag>", DuplicateVersion.LEAKED),
+        ("<tag>流出</tag>", Mosaic.LEAKED),
+        ("<genre>Leaked</genre>", Mosaic.LEAKED),
+        ("<tag> 破解 </tag>", Mosaic.CRACKED),
+        ("<genre>CRACKED</genre>", Mosaic.CRACKED),
+        ("<tag>无码</tag>", Mosaic.UNCENSORED),
+        ("<tag>無碼</tag>", Mosaic.UNCENSORED),
+        ("<genre>Uncensored</genre>", Mosaic.UNCENSORED),
+        # 一项里或多项之间同时命中: 破解 > 流出 > 无码.
+        ("<tag>无码流出</tag>", Mosaic.LEAKED),
+        ("<tag>无码破解</tag>", Mosaic.CRACKED),
+        ("<tag>无码</tag><genre>破解</genre>", Mosaic.CRACKED),
+        ("<tag>无码</tag><tag>破解</tag><tag>流出</tag>", Mosaic.CRACKED),
+        ("<tag>破解流出</tag>", Mosaic.CRACKED),
+        # 「AI破解」标签是整部片的, 不当作这一份的马赛克标记.
+        ("<tag>AI破解</tag>", None),
         # 片商 / 发行商项不算, 写法宽松.
         ("<tag>片商: 无码工房</tag>", None),
         ("<tag>片商：Uncensored Studio</tag>", None),
         ("<tag>  发行商 ： 流出社</tag>", None),
-        ("<tag>片商: 无码工房</tag><tag>破解</tag>", DuplicateVersion.CRACKED),
+        ("<tag>片商: 无码工房</tag><tag>破解</tag>", Mosaic.CRACKED),
         # 只看 tag 与 genre.
         ("<title>流出</title><plot>无码</plot>", None),
         ("<tag>中文字幕</tag>", None),
     ],
 )
-def test_nfo_version_table(tmp_path: Path, body: str, expected: DuplicateVersion | None) -> None:
+def test_nfo_version_table(tmp_path: Path, body: str, expected: Mosaic | None) -> None:
     video = _video(tmp_path)
     _write_nfo(video.with_suffix(".nfo"), body)
-    assert nfo_version(video) is expected
+    assert nfo_mosaic(video) is expected
 
 
 def test_nfo_locating(tmp_path: Path) -> None:
@@ -164,12 +181,12 @@ def test_nfo_locating(tmp_path: Path) -> None:
     folder.mkdir()
     video = _video(folder)
     _write_nfo(folder / "movie.nfo", "<tag>流出</tag>")
-    assert nfo_version(video) is DuplicateVersion.LEAKED
+    assert nfo_mosaic(video) is Mosaic.LEAKED
     (folder / "ABC-123-trailer.mp4").write_bytes(b"t")
-    assert nfo_version(video, r"(?i)trailer") is DuplicateVersion.LEAKED
-    assert nfo_version(video) is None  # 预告片规则缺省时它算另一个视频
+    assert nfo_mosaic(video, r"(?i)trailer") is Mosaic.LEAKED
+    assert nfo_mosaic(video) is None  # 预告片规则缺省时它算另一个视频
     (folder / "ABC-123-2.mp4").write_bytes(b"v")
-    assert nfo_version(video, r"(?i)trailer") is None
+    assert nfo_mosaic(video, r"(?i)trailer") is None
 
 
 @pytest.mark.parametrize(
@@ -178,8 +195,8 @@ def test_nfo_locating(tmp_path: Path) -> None:
 def test_broken_nfo_does_not_raise(tmp_path: Path, raw: bytes) -> None:
     video = _video(tmp_path)
     video.with_suffix(".nfo").write_bytes(raw)
-    assert nfo_version(video) is None
-    assert nfo_version(tmp_path / "missing.mp4") is None
+    assert nfo_mosaic(video) is None
+    assert nfo_mosaic(tmp_path / "missing.mp4") is None
 
 
 def test_version_priority_and_source(tmp_path: Path) -> None:
@@ -419,7 +436,7 @@ def test_special_edition_does_not_change_version_or_priority(tmp_path: Path) -> 
     _write_nfo(video.with_suffix(".nfo"), "<tag>特典版</tag><tag>流出</tag>")
     found = file_version(media, ContentType.CENSORED)
     assert (found.version, found.source, found.special_edition) == (DuplicateVersion.LEAKED, VersionSource.NFO, True)
-    assert nfo_version(video) is DuplicateVersion.LEAKED
+    assert nfo_mosaic(video) is Mosaic.LEAKED
 
 
 @pytest.mark.parametrize(
@@ -539,3 +556,141 @@ def test_excluded_snapshots_are_not_references_but_do_give_the_other_films_year(
     # 两份文件 120 / 135: 只有 120 吻合参照 -> 内容比对判不同 (135 不是参照片长, 吻合一边不吻合另一边)
     diff = compare_content(120 * 60.0, 135 * 60.0, web_runtimes=web_runtimes_of(raw))
     assert ContentDifference.WEB_RUNTIME in diff.differences and diff.looks_different
+
+
+def _sourced(ident: int, path: str, *, metadata_id: int = 1, definition: str | None = None) -> MediaFile:
+    """来源文件夹里还没整理的文件: 版本标记按入库时同一条路径解析得出."""
+    return MediaFile(
+        id=ident,
+        path=path,
+        path_key=path_key(path),
+        library_id=1,
+        metadata_id=metadata_id,
+        mosaic=file_phase_from_path(path)["mosaic"],
+        definition=definition,
+    )
+
+
+@pytest.mark.parametrize(
+    ("folder", "version"),
+    [
+        ("普通", DuplicateVersion.NORMAL),
+        ("破解", DuplicateVersion.CRACKED),
+        ("流出", DuplicateVersion.LEAKED),
+        ("无码流出", DuplicateVersion.LEAKED),
+        ("[無碼流出]", DuplicateVersion.LEAKED),
+        ("无码", DuplicateVersion.CRACKED),
+    ],
+)
+def test_version_from_source_folder_name_without_project_nfo(folder: str, version: DuplicateVersion) -> None:
+    media = _sourced(1, f"/src/{folder}/ABC-123.mp4")
+    assert file_version(media, ContentType.CENSORED, disk=False).version is version
+    plain = _sourced(2, "/src/other/ABC-123.mp4")
+    assert are_duplicates(media, plain, ContentType.CENSORED, disk=False) is (version is DuplicateVersion.NORMAL)
+
+
+@pytest.mark.parametrize(
+    ("left_folder", "right_folder", "expected"),
+    [("a", "b", True), ("破解", "破解", True), ("无码流出", "b", False), ("破解", "无码流出", False)],
+)
+def test_resolution_is_a_separate_dimension(left_folder: str, right_folder: str, expected: bool) -> None:
+    """同版本的 4K 与 1080p 算重复; 不同版本的不因分辨率算重复."""
+    left = _sourced(1, f"/src/{left_folder}/ABC-123.mp4", definition="4K")
+    right = _sourced(2, f"/src/{right_folder}/ABC-123.mkv", definition="1080p")
+    assert are_duplicates(left, right, ContentType.CENSORED, disk=False) is expected
+
+
+def test_compilation_is_not_duplicate_of_normal_release() -> None:
+    """总集编 / 精选是另一个番号、另一个条目: 与普通版分辨率不同也不算重复."""
+    normal = _sourced(1, "/src/a/ABC-123.mp4", definition="1080p")
+    compilation = _sourced(2, "/src/a/ABCD-456.mp4", metadata_id=2, definition="4K")
+    assert not are_duplicates(normal, compilation, ContentType.CENSORED, disk=False)
+
+
+def test_four_versions() -> None:
+    assert [v.value for v in DuplicateVersion] == ["normal", "uncensored", "cracked", "leaked"]
+
+
+def test_ai_tag_of_the_film_is_not_a_file_mark(tmp_path: Path) -> None:
+    """「AI破解」标签写进整部片每一份的 NFO: 正常发行的那份不因此算破解. 文件名写着 AI破解 的是破解."""
+    video = _video(tmp_path)
+    _write_nfo(video.with_suffix(".nfo"), "<tag>AI破解</tag><tag>L2DX</tag>")
+    plain = _mf(1, "x.mp4")
+    plain.path = str(video)
+    assert file_version(plain, ContentType.CENSORED) == FileVersion(DuplicateVersion.NORMAL, VersionSource.NONE)
+    named = _sourced(2, "/src/a/ABC-123-AI破解.mp4")
+    assert file_version(named, ContentType.CENSORED, disk=False).version is DuplicateVersion.CRACKED
+
+
+@pytest.fixture
+def folders(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(version_folders, "_folders", ())
+    version_folders.register_version_folders(
+        [("/src/c", "cracked"), ("/src/l", "leaked"), ("/src/l/n", "normal"), ("/src/u", "uncensored")]
+    )
+
+
+@pytest.mark.parametrize(
+    ("path", "content_type", "version", "conflict"),
+    [
+        ("/src/c/ABC-123.mp4", ContentType.CENSORED, DuplicateVersion.CRACKED, None),
+        ("/src/c/x/ABC-123-AI破解.mp4", ContentType.CENSORED, DuplicateVersion.CRACKED, None),
+        ("/src/c/ABC-123-流出.mp4", ContentType.CENSORED, DuplicateVersion.CRACKED, DuplicateVersion.LEAKED),
+        ("/src/l/ABC-123.mp4", ContentType.CENSORED, DuplicateVersion.LEAKED, None),
+        ("/src/l/n/ABC-123.mp4", ContentType.CENSORED, DuplicateVersion.NORMAL, None),
+        ("/src/l/n/ABC-123-破解.mp4", ContentType.CENSORED, DuplicateVersion.NORMAL, DuplicateVersion.CRACKED),
+        # 文件夹名上的字让位给设置.
+        ("/src/c/流出/ABC-123.mp4", ContentType.CENSORED, DuplicateVersion.CRACKED, None),
+        ("/src/u/ABC-123-无码.mp4", ContentType.UNCENSORED, DuplicateVersion.UNCENSORED, None),
+        # 有码番号放在标「无码」的文件夹: 按破解.
+        ("/src/u/ABC-123.mp4", ContentType.CENSORED, DuplicateVersion.CRACKED, None),
+        ("/src/u/ABC-123-无码.mp4", ContentType.CENSORED, DuplicateVersion.CRACKED, None),
+        ("/src/u/ABC-123-流出.mp4", ContentType.CENSORED, DuplicateVersion.CRACKED, DuplicateVersion.LEAKED),
+    ],
+)
+@pytest.mark.usefixtures("folders")
+def test_source_folder_setting(
+    path: str, content_type: ContentType, version: DuplicateVersion, conflict: DuplicateVersion | None
+) -> None:
+    found = file_version(_sourced(1, path), content_type, disk=False)
+    assert (found.version, found.source, found.conflict) == (version, VersionSource.FOLDER, conflict)
+
+
+@pytest.mark.usefixtures("folders")
+def test_project_nfo_wins_over_folder_setting(tmp_path: Path) -> None:
+    video = _video(tmp_path)
+    version_folders.register_version_folders([(str(tmp_path), "cracked")])
+    _write_nfo(video.with_suffix(".nfo"), "<tag>流出</tag>")
+    media = _mf(1, "x.mp4")
+    media.path = str(video)
+    assert file_version(media, ContentType.CENSORED) == FileVersion(DuplicateVersion.LEAKED, VersionSource.NFO)
+
+
+def test_version_folders_setting(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """设置里给片源文件夹定的版本决定查重的版本; 改设置随之改变."""
+    monkeypatch.setattr(version_folders, "_folders", ())
+    media = _sourced(1, "/src/a/ABC-123.mp4")
+    seen: list[DuplicateVersion] = []
+    for version in ("cracked", "leaked"):
+        hot = HotSettings(nfo=NfoConfig(version_folders=[VersionFolder(path="/src/a", version=version)]))
+        ConfigManager(ColdSettings(data_dir=tmp_path), hot)
+        seen.append(file_version(media, ContentType.CENSORED, disk=False).version)
+    assert seen == [DuplicateVersion.CRACKED, DuplicateVersion.LEAKED]
+
+
+@pytest.mark.parametrize(
+    "content_type",
+    [ContentType.FC2, ContentType.WESTERN, ContentType.CHINESE, ContentType.AMATEUR, ContentType.HENTAI, None],
+)
+def test_uncensored_mark_is_uncensored_outside_censored(
+    content_type: ContentType | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """本来无码的类型与未绑定的文件标「无码」就是无码: 文件夹定无码、文件名写无码不算冲突."""
+    monkeypatch.setattr(version_folders, "_folders", ())
+    version_folders.register_version_folders([("/src/un", "uncensored")])
+    named = _mf(1, "ABC-1-无码.mp4", mosaic=Mosaic.UNCENSORED)
+    named.path = "/src/un/ABC-1-无码.mp4"
+    found = file_version(named, content_type, disk=False)
+    assert (found.version, found.conflict) == (DuplicateVersion.UNCENSORED, None)
+    elsewhere = _mf(2, "ABC-1-无码.mp4", mosaic=Mosaic.UNCENSORED)
+    assert file_version(elsewhere, content_type, disk=False).version is DuplicateVersion.UNCENSORED

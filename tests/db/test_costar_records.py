@@ -10,6 +10,10 @@ from alembic import command
 from sqlalchemy import create_engine, inspect, text
 from sqlmodel import select
 
+from amane.aggregate.actor_merge import ActorEntity
+from amane.aggregate.cast_ruling import PagePerson, rule_cast
+from amane.config import HotSettings
+from amane.crawlers.models import FilmActor
 from amane.db.models import Actor, ActorIdentityRecord, CostarStatus
 from amane.enums import ActorGender
 from tests.helpers import alembic_config
@@ -40,6 +44,37 @@ async def test_shared_alias_of_unrelated_people_is_ambiguous(repo: Repository) -
     ids, _, ambiguous = (await repo.actor_entities_with_ambiguity(["Shared"]))["Shared"]
     assert ids == frozenset() and ambiguous
     assert (await repo.actor_entities_by_names(["Shared"]))["Shared"][0] == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_romaji_single_credit_stays_closed_and_waits_on_a_new_film(repo: Repository) -> None:
+    """认不出的罗马字单名: 以前结过案的 (来源与写法没变) 不重开; 新片记待审; 两种都不为它新建演员."""
+    four = ["弥生みづき", "斎藤みなみ"]
+    sources = [("dmm", [FilmActor(name="MINAMI")]), ("avbase", [FilmActor(name=n) for n in four])]
+    spelled = {"弥生みづき": "Mizuki", "斎藤みなみ": "Minami"}
+    identity = {
+        n: ActorEntity(ids=frozenset({i}), established=True, identity_verified=True, known_names=(n, spelled[n]))
+        for i, n in enumerate(four, 1)
+    }
+    pages = [PagePerson(n, ("sougouwiki",), (n, spelled[n]), confirmed=("sougouwiki",)) for n in four]
+    ruled = rule_cast(
+        [FilmActor(name="MINAMI")], [], sources, {k: [a.name for a in v] for k, v in sources}, identity, pages=pages
+    )
+    pending = next(e for e in ruled.entries if e["name"] == "MINAMI")
+    assert (pending["status"], pending["reason"]) == ("pending", "short_name")
+
+    old = await repo.upsert_metadata(number="RM-1", actors=four)
+    new = await repo.upsert_metadata(number="RM-2", actors=four)
+    assert old.id is not None and new.id is not None
+    await repo.replace_costar_records(old.id, [{**pending, "status": "withdrawn", "reason": "unverified_credit"}])
+    for meta_id in (old.id, new.id):
+        await repo.replace_costar_records(meta_id, ruled.entries)
+    states = {
+        meta_id: {r.name: (r.status.value, r.reason) for r in await repo.list_costar_records(meta_id)}["MINAMI"]
+        for meta_id in (old.id, new.id)
+    }
+    assert states == {old.id: ("withdrawn", "unverified_credit"), new.id: ("pending", "short_name")}
+    assert await repo.actor_entities_by_names(["MINAMI"]) == {}
 
 
 @pytest.mark.asyncio
@@ -201,6 +236,27 @@ async def test_film_released_after_the_snapshot_is_not_counter_evidence(repo: Re
         repo, "2018-05-01", {"avbase": span}, {"avbase": {"fetched_at": "2015-01-01T00:00:00+00:00"}}
     )
     assert after != "unknown"
+
+
+@pytest.mark.asyncio
+async def test_identity_check_ignores_a_number_listed_only_after_the_film(repo: Repository) -> None:
+    """(fork) 作品表只记番号: 表里最早的作品都比本片晚, 那个番号是同号的另一部片, 不算本片证据."""
+    cur = await repo.upsert_metadata(number="NOW-002", release="2012-05-01", actors=["老演员"])
+    async with repo._write_session() as session:
+        actor = (await session.exec(select(Actor).where(Actor.name == "老演员"))).one()
+        assert actor.id
+        actor.raw = {"javdb": {"film_numbers": ["NOW-002"], "films_oldest": "2020-01-01"}}
+        session.add(actor)
+        session.add(ActorIdentityRecord(actor_id=actor.id, site="javdb", evidence="confirmed", status="accepted"))
+        await session.commit()
+        actor_id = actor.id
+    verdicts = await repo.costar_identity_check({"老演员": {actor_id}}, "NOW-002", exclude_metadata_id=cur.id)
+    assert verdicts["老演员"][1] == frozenset()
+    # 余量按设置: 调到比相差的还大就照样算
+    settings = HotSettings().actor_scraping.model_copy(update={"costar_oldest_margin_days": 3650})
+    repo.set_actor_rules(lambda: settings)
+    verdicts = await repo.costar_identity_check({"老演员": {actor_id}}, "NOW-002", exclude_metadata_id=cur.id)
+    assert verdicts["老演员"][1] == frozenset({"javdb"})
 
 
 @pytest.mark.parametrize(
@@ -464,3 +520,23 @@ def test_pending_costar_changes_compares_what_a_rewrite_would_leave() -> None:
     ]
     assert pending_costar_changes(rows, entries, None, {"javbus"}) == ["-甲野花子|page_counter"]
     assert pending_costar_changes(rows, entries) == ["-丙田泉|single_source", "-甲野花子|page_counter"]
+
+
+@pytest.mark.asyncio
+async def test_actor_work_spans_skip_this_film_and_nfo_lists(repo: Repository) -> None:
+    """(fork) 年代核对用的作品日期范围: 不含本片、旧 NFO 并进来的名单不算; 没有日期的不出现."""
+    cur = await repo.upsert_metadata(number="ERA-NEW", release="2026-01-01", actors=["年代花子"])
+    await repo.upsert_metadata(
+        number="ERA-1", release="2015-03-01", actors=["年代花子"], field_sources={"actors": "javdb"}
+    )
+    await repo.upsert_metadata(
+        number="ERA-2", release="2017-05-02", actors=["年代花子"], field_sources={"actors": "javdb"}
+    )
+    await repo.upsert_metadata(
+        number="ERA-3", release="2001-01-01", actors=["年代花子"], field_sources={"actors": "local_nfo"}
+    )
+    async with repo._session() as session:
+        actor = (await session.exec(select(Actor).where(Actor.name == "年代花子"))).one()
+    assert actor.id and cur.id
+    found = await repo.get_actor_work_spans([actor.id], exclude_metadata_id=cur.id, number="ERA-NEW")
+    assert found == {actor.id: ("2015-03-01", "2017-05-02")}

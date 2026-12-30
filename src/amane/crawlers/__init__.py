@@ -46,6 +46,7 @@ from .sites import (
     JavDBCrawler,
     JavLibraryCrawler,
     JavStashCrawler,  # (fork) stash-box 来源
+    JavtenCrawler,  # (fork) javten
     JavTrailersCrawler,  # (fork) javtrailers
     JpttCrawler,  # (fork) JPTT
     Kin8Crawler,
@@ -129,6 +130,7 @@ registry.register(JavStashCrawler)  # (fork) stash-box 来源 (追加在末尾)
 registry.register(StashDbCrawler)  # (fork) stash-box 来源 (追加在末尾)
 registry.register(SodSelectCrawler)  # (fork) SOD select 官网 (追加在末尾)
 registry.register(JpttCrawler)  # (fork) JPTT 只补封面的兜底来源 (追加在末尾)
+registry.register(JavtenCrawler)  # (fork) javten 兜底来源 (追加在末尾)
 
 # 演员站在 amane.crawlers.actor 导入时注册.
 
@@ -173,6 +175,7 @@ __all__ = [
     "JavLibraryCrawler",
     "JavStashCrawler",  # (fork) stash-box 来源
     "JavTrailersCrawler",  # (fork) javtrailers
+    "JavtenCrawler",  # (fork) javten
     "JpttCrawler",  # (fork) JPTT
     "Kin8Crawler",
     "Language",
