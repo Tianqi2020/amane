@@ -16,7 +16,7 @@ from ...aggregate.special_edition import COMPILATION_TAG, is_compilation
 from ...compilation.kinds import TAG_LEVELS, CompilationKind, LinkBasis, LinkLevel
 from ...compilation.models import USER_ONLY, CompilationFilm, Judgment, Link, UserEdit, summarize
 from ...compilation.numbers import number_key
-from ...enums import MetadataField
+from ...enums import MetadataField, SiteName
 from ..compilation_models import CompilationEdit, CompilationLink, MovieCompilation
 from ..models import Metadata, MetadataTag, Resource, Tag
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
@@ -41,6 +41,14 @@ class CompilationFilmRow:
     """标签由用户锁着."""
     field_sources: dict[str, str]
     raw: str | None
+
+    @property
+    def judging_title(self) -> str:
+        """(fork) 合集判定能用的库内片名: 来源是旧 NFO 的 (含它的译文) 不给 (清单 A-16)."""
+        source = self.field_sources.get("title", "")
+        if source.split(":", 1)[0] == SiteName.LOCAL_NFO:
+            return ""
+        return self.title or ""
 
 
 @dataclass(frozen=True, slots=True)

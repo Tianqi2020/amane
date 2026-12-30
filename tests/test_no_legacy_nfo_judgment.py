@@ -57,6 +57,7 @@ KEY_USERS: dict[str, str] = {
     "handlers/source_gap_classify.py": "排除: 取自旧 NFO 的简介仍按缺判, 旧 NFO 快照不算网上给过值 (清单 A-16 / A-17, 网上一给就换)",
     "handlers/source_gaps.py": "排除: 旧 NFO 兜底的简介不算「找到了」",
     "db/repos/source_gaps.py": "兜底: 挑出简介取自旧 NFO 的片, 好让网上来源照常补问 (不读旧 NFO 的值)",
+    "db/repos/compilations.py": "排除: 片名来源是旧 NFO 时合集判定不用库里的片名",
     "handlers/legacy_nfo.py": "兜底: 网上没有值时取旧 NFO 的值 (fill_missing)",
     "handlers/scrape.py": "兜底 + 导入记录: 兜底入口与 local_nfo 快照的存取",
     "handlers/sources_backfill.py": "导入记录: 补存量的 local_nfo 快照",

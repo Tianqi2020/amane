@@ -83,7 +83,6 @@ from ..aggregate.series_gate import SeriesCensus
 from ..aggregate.special_edition import apply_unfound_special_edition
 from ..aggregate.stale import (
     IDENTITY_MARK,
-    NARROWED_REASON,
     REASON_AMBIGUOUS,
     REASON_NFO_NOT_FOUND,
     StalePlan,
@@ -3401,8 +3400,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 new is None  # (fork) 不带标记的 = 旧格式标记重判放行, 按没标记看
                 and isinstance(mark, Mapping)
                 and is_identity_marked(snap)
-                and (not rejudged or mark.get("reason") == NARROWED_REASON or base_site(key) in RESCUE_SOURCE_IDS)
-            ):  # 重判开着时旧标记作废, 但大模型缩窄的排除与兜底站不重判, 仍挡在聚合外
+                and (not rejudged or base_site(key) in RESCUE_SOURCE_IDS)
+            ):  # 重判开着时旧标记作废, 但兜底站不重判, 仍挡在聚合外
                 out[key] = f"identity:{mark.get('state') or 'unknown'}"
             elif (reason := stale_reason(snap)) is not None:
                 out[key] = f"stale:{reason}"
