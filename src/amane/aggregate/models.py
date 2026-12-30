@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..crawlers.models import FilmActor
 from ..enums import SiteName
+from ..lineage.cast_changes import CastEvidence
 
 if TYPE_CHECKING:
     from ..crawlers.http import CapturedPage  # 运行时不导入: crawlers.http 经 config.manager 绕回 aggregate, 会成环
@@ -236,5 +237,7 @@ class AggregateResult:
     """名单之外的非男共演的处置 (``rescue.costar_entry``): ``name`` / ``status`` (已补入 / 待审) / ``reason`` / ``sources`` / ``groups`` / ``written``."""
     agreed_cast: list[list[str]] = field(default_factory=list)
     """(fork) 两个独立站点组一致的完整演员表 (非男, 各一份; ``costar_gate``)."""
+    cast_evidence: dict[str, CastEvidence] = field(default_factory=dict)
+    """(fork, Q336) 名字 → 各来源与资料页里列了她的证据 (``cast_evidence.build_cast_evidence``); 只用于演员表改动的依据记录, 不影响取值."""
     stills_context: StillsContext | None = None  # (fork) 下架片剧照兜底
     """聚合结束时第三段的身份核对参照, 供刮削下载完图片后的「只补剧照」回合沿用 (``stills_rescue``); 不入库."""
