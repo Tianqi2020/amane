@@ -77,7 +77,7 @@ def load_response_file(case_dir: Path, filename: str) -> str | dict[str, Any]:
     """加载响应文件 - .json 解析为 dict, 其他返回 str. 文件不存在则 skip."""
     path = case_dir / filename
     if not path.is_file():
-        pytest.skip("no test cases found")
+        pytest.skip("没有私有爬虫夹具 (amane-testdata → tests/crawlers/cases/, fork 的 CI 没有部署密钥)")
     text = path.read_text(encoding="utf-8")
     if filename.endswith(".json"):
         data: dict[str, Any] = json.loads(text)
@@ -96,7 +96,7 @@ def load_binary_response_file(case_dir: Path, filename: str) -> bytes:
     """加载二进制夹具; ``.gz`` 当场解压 (``get_bytes`` 的调用方拿到的是解压后的正文), 其余原样返回."""
     path = case_dir / filename
     if not path.is_file():
-        pytest.skip("no test cases found")
+        pytest.skip("没有私有爬虫夹具 (amane-testdata → tests/crawlers/cases/, fork 的 CI 没有部署密钥)")
     payload = path.read_bytes()
     return gzip.decompress(payload) if filename.endswith(".gz") else payload
 

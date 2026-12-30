@@ -120,7 +120,7 @@ ci-test: _ci-sync-python test-cov
 
 # (fork) CI 分片: 只跑 N 份里的第 I 份 (shard 写成 I/N, 分法见 tests/pytest_shard.py); 覆盖率数据留给 ci-coverage 合并后再查门槛
 ci-test-shard shard: _ci-sync-python fixtures
-    uv run pytest tests/ -n logical --dist worksteal --shard={{ shard }} --durations=20 --junitxml=junit.xml --cov=amane --cov-report= --cov-fail-under=0
+    uv run pytest tests/ -n logical --dist worksteal --shard={{ shard }} --durations=20 -rs --junitxml=junit.xml --cov=amane --cov-report= --cov-fail-under=0
 
 # (fork) 合并各分片的覆盖率 (数据文件在 coverage-data/), 出报告, 最后按 pyproject 的 fail_under 查门槛
 ci-coverage: _ci-sync-python
@@ -150,7 +150,7 @@ ci-windows:
 # (fork) Windows CI 分片, shard 写成 I/N
 ci-windows-shard shard:
     uv sync --frozen --all-extras --dev
-    uv run pytest tests/ -n logical --dist worksteal --shard={{ shard }} --durations=20 --junitxml=junit.xml
+    uv run pytest tests/ -n logical --dist worksteal --shard={{ shard }} --durations=20 -rs --junitxml=junit.xml
 
 deps: _deps-python _web-deps
 
