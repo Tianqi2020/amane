@@ -8,7 +8,7 @@ import structlog
 from pydantic import ValidationError
 
 from ...connections.log import KEY_OK, TRIGGER_REQUEST, connection_log, note_key_failure
-from ...net.errors import SourceError, parse_detail
+from ...net.errors import FailureReason, SourceError, parse_detail
 from ...version import get_version
 from ..http import HttpClient
 from .guard import validate_query
@@ -77,20 +77,21 @@ class StashBoxClient:
         except SourceError as exc:
             note_key_failure(self._site, exc)
             raise
-        connection_log().observe(self._site, TRIGGER_REQUEST, KEY_OK)  # 状态页: 密钥被接受
         return payload
 
     async def query_scenes(self, scene_input: dict[str, object]) -> ScenesPage | None:
-        """应答含 GraphQL errors 或结构不符时记 warning 并返回 None (按未命中处理)."""
+        """结构不符或没有 data 时记 warning 并返回 None (按未命中处理); (fork) 带 GraphQL errors 抛 ``API_ERROR``."""
         payload = await self.execute(SCENES_QUERY, {"input": scene_input})
         try:
             envelope = ScenesEnvelope.model_validate(payload)
         except ValidationError as exc:
             self._logger.warning("scenes response unreadable", detail=parse_detail(exc))
             return None
-        if envelope.errors or envelope.data is None:
-            self._log_errors("queryScenes", envelope.errors)
+        self._check_errors("queryScenes", envelope.errors)
+        if envelope.data is None:
+            self._logger.warning("scenes response without data")
             return None
+        connection_log().observe(self._site, TRIGGER_REQUEST, KEY_OK)  # 状态页: 密钥被接受
         return envelope.data.queryScenes
 
     async def query_performers(self, performer_input: dict[str, object]) -> PerformersPage | None:
@@ -100,14 +101,17 @@ class StashBoxClient:
         except ValidationError as exc:
             self._logger.warning("performers response unreadable", detail=parse_detail(exc))
             return None
-        if envelope.errors or envelope.data is None:
-            self._log_errors("queryPerformers", envelope.errors)
+        self._check_errors("queryPerformers", envelope.errors)
+        if envelope.data is None:
+            self._logger.warning("performers response without data")
             return None
+        connection_log().observe(self._site, TRIGGER_REQUEST, KEY_OK)  # 状态页: 密钥被接受
         return envelope.data.queryPerformers
 
-    def _log_errors(self, root: str, errors: list[GraphQLError]) -> None:
-        self._logger.warning(
-            "graphql errors treated as miss",
-            root=root,
-            messages="; ".join(error.message for error in errors) or "no data",
-        )
+    def _check_errors(self, root: str, errors: list[GraphQLError]) -> None:
+        """(fork) 应答带 errors (可能是鉴权失败或限流) 不是「站里没有」: 记 warning 并作为来源失败抛出."""
+        if not errors:
+            return
+        messages = "; ".join(error.message for error in errors)
+        self._logger.warning("graphql errors", root=root, messages=messages)
+        raise SourceError(FailureReason.API_ERROR, detail=messages[:200], url=self._endpoint)

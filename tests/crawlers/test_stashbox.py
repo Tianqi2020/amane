@@ -16,6 +16,7 @@ from structlog.testing import capture_logs
 from amane.config import SiteConfig
 from amane.config.manager import _DEFAULT_CONTENT_ROUTES, _SITE_CONFIG_DEFAULTS
 from amane.config.proxy_exits import SITES_WITHOUT_EXIT_SCOPE
+from amane.connections.log import KEY_OK, connection_log
 from amane.crawlers.http import HttpClient
 from amane.crawlers.models import FileDuration, FilmActor, SearchQuery
 from amane.crawlers.sites.stashbox import (
@@ -30,6 +31,7 @@ from amane.crawlers.stashbox.client import PERFORMERS_QUERY, SCENES_QUERY
 from amane.crawlers.stashbox.models import Appearance
 from amane.enums import ActorGender, SiteName
 from amane.net.connectivity import ConnectivityOutcome, ConnectivityStatus, SkipReason
+from amane.net.errors import FailureReason, SourceError
 from amane.net.proxy_pool import _ACCOUNT_SITES, _takes_default_exits
 from amane.parsing import ContentType
 from amane.version import get_version
@@ -459,22 +461,41 @@ async def test_filters_deleted_and_mismatched_code(
 @pytest.mark.parametrize(
     "payload",
     [
-        {"errors": [{"message": "boom"}], "data": None},
-        {"errors": [{"message": "boom"}], "data": {"queryScenes": {"count": 1, "scenes": [_scene("a", code="X-1")]}}},
         {"data": None},
         {"data": {"queryScenes": {"count": 1, "scenes": [{"id": ["not", "a", "string"]}]}}},
         "<html>gateway</html>",
         [],
     ],
-    ids=["errors 无 data", "errors 带 data 也不用", "data 为空", "结构不符", "非 JSON 对象", "列表"],
+    ids=["data 为空", "结构不符", "非 JSON 对象", "列表"],
 )
-async def test_graphql_errors_and_bad_payloads_are_misses(payload: object, mock_web_client: AsyncMock) -> None:
+async def test_bad_payloads_are_misses(payload: object, mock_web_client: AsyncMock) -> None:
     mock_web_client.post_json.return_value = payload
 
     with capture_logs() as logs:
         assert await _javstash(mock_web_client).fetch(SearchQuery(number="X-1")) is None
 
     assert [e for e in logs if e["log_level"] == "warning"], "未命中的原因必须记 warning"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"errors": [{"message": "boom"}], "data": None},
+        {"errors": [{"message": "boom"}], "data": {"queryScenes": {"count": 1, "scenes": [_scene("a", code="X-1")]}}},
+    ],
+    ids=["errors 无 data", "errors 带 data 也不用"],
+)
+async def test_graphql_errors_are_source_failures(payload: object, mock_web_client: AsyncMock) -> None:
+    """(fork) errors 可能是鉴权失败或限流: 是来源失败, 不是「站里没有」, 也不算密钥被接受."""
+    mock_web_client.post_json.return_value = payload
+
+    with pytest.raises(SourceError) as excinfo:
+        await _javstash(mock_web_client).fetch(SearchQuery(number="X-1"))
+
+    assert excinfo.value.reason is FailureReason.API_ERROR
+    latest = connection_log().latest("javstash")
+    assert latest is None or latest.state != KEY_OK
 
 
 # --- 同号多部 ---

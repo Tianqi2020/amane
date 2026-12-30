@@ -54,22 +54,26 @@ async def test_page_without_marker_records_nothing() -> None:
 @pytest.mark.asyncio
 async def test_stashbox_key_outcomes_are_recorded() -> None:
     web = AsyncMock()
-    web.post_json.return_value = {"data": {}}
+    web.post_json.return_value = {"errors": [{"message": "rate limit"}], "data": None}
     api = StashBoxClient(HttpClient(web=web), endpoint="https://x.test/graphql", api_key="K", user="u", site="stashdb")
-    query = "query Q($input: SceneQueryInput!) { queryScenes(input: $input) { count } }"
-    await api.execute(query, {"input": {}})
+    with pytest.raises(SourceError):
+        await api.query_scenes({})
+    assert connection_log().latest("stashdb") is None  # (fork) 带 errors 的应答不算密钥被接受
+
+    web.post_json.return_value = {"data": {"queryScenes": {"count": 0, "scenes": []}}}
+    await api.query_scenes({})
     latest = connection_log().latest("stashdb")
     assert latest is not None and latest.state == KEY_OK
 
     web.post_json.side_effect = SourceError(FailureReason.HTTP_ERROR, http_status=500)
     with pytest.raises(SourceError):
-        await api.execute(query, {"input": {}})
+        await api.query_scenes({})
     latest = connection_log().latest("stashdb")
     assert latest is not None and latest.state == KEY_OK  # 500 说明不了密钥有没有问题
 
     web.post_json.side_effect = SourceError(FailureReason.HTTP_ERROR, http_status=401)
     with pytest.raises(SourceError):
-        await api.execute(query, {"input": {}})
+        await api.query_scenes({})
     latest = connection_log().latest("stashdb")
     assert latest is not None and (latest.state, latest.detail) == (KEY_INVALID, "http_401")
 

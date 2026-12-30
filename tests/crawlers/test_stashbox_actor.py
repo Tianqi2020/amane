@@ -230,14 +230,13 @@ async def test_page_limit(first: dict[str, Any], expected_calls: int, mock_web_c
 @pytest.mark.parametrize(
     "payload",
     [
-        {"errors": [{"message": "boom"}], "data": None},
         {"data": None},
         {"data": {"queryPerformers": {"count": 1, "performers": [{"id": 7}]}}},
         "<html>gateway</html>",
     ],
-    ids=["errors", "data 为空", "结构不符", "非 JSON 对象"],
+    ids=["data 为空", "结构不符", "非 JSON 对象"],
 )
-async def test_graphql_errors_and_bad_payloads_are_misses(payload: object, mock_web_client: AsyncMock) -> None:
+async def test_bad_payloads_are_misses(payload: object, mock_web_client: AsyncMock) -> None:
     mock_web_client.post_json.return_value = payload
 
     with capture_logs() as logs:
