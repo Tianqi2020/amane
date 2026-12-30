@@ -213,7 +213,13 @@ export function BatchDiscardActions({ items, onSubmitted }: BatchDiscardActionsP
             ? ""
             : t("batchDiscard.clearList", {
                 numbers: shown,
-                more: Math.max(0, clearNumbers.length - CLEAR_LIST_LIMIT),
+                // (fork) 超出上限才写「另 N 部」; 直接传数字会拼在最后一个番号后面.
+                more:
+                  clearNumbers.length > CLEAR_LIST_LIMIT
+                    ? t("batchDiscard.clearListMore", {
+                        count: clearNumbers.length - CLEAR_LIST_LIMIT,
+                      })
+                    : "",
               }),
       }),
       confirmLabel: t("discard.restore"),

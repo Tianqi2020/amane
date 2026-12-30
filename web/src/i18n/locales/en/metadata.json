@@ -968,6 +968,8 @@
     "nothingToRestore_one": "Nothing to undo ({{count}} skipped)",
     "nothingToRestore_other": "Nothing to undo ({{count}} skipped)",
     "clearList": "Numbers that only get the state cleared: {{numbers}}{{more}}",
+    "clearListMore_one": " and {{count}} more",
+    "clearListMore_other": " and {{count}} more",
     "chunkFailed": "Batch {{batch}}/{{batches}} failed: {{reason}}. {{done}} film(s) were already submitted before it; retrying skips the ones already queued.",
     "selectSeriesNamed": "Select series \"{{name}}\"",
     "seriesFilmsLoading": "Loading the films of these series…",

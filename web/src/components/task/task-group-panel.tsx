@@ -539,7 +539,8 @@ export function TaskGroupPanel() {
   async function handleClear() {
     const ok = await confirm({
       title: t("groups.clearTitle"),
-      message: t("groups.clearMessage"),
+      // (fork) 勾了「含失败」后端连失败记录和日志一起删, 文案要跟着换.
+      message: t(includeFailed ? "groups.clearMessageIncludeFailed" : "groups.clearMessage"),
       confirmLabel: t("common:actions.delete"),
     });
     if (!ok) return;
