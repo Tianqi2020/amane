@@ -442,7 +442,7 @@ async def _queue_want_removal(repo: Repository, row: DiffRow, now: datetime) -> 
     key = _request_key(row)
     existing = await repo.download_get(key)
     if existing is None:
-        await repo.download_save(
+        return await repo.download_replace(
             DownloadRow(
                 number=number_key(key),
                 status=STATUS_CANCELED,
@@ -453,8 +453,8 @@ async def _queue_want_removal(repo: Repository, row: DiffRow, now: datetime) -> 
                 canceled_at=now,
             ),
             now,
+            None,
         )
-        return True
     if existing.jl_state == JL_WRITING:
         return False
     updated = await repo.download_update(

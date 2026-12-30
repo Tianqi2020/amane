@@ -268,6 +268,17 @@ class JavlibraryDiffRepoMixin(RepositoryMixinBase):
             rows = (await session.exec(stmt)).all()
         return [_decision(row) for row in rows]
 
+    async def javlibrary_decisions_pending(self, ids: Collection[int]) -> set[int]:
+        """``ids`` 里仍待执行的 (每次写入前查, 按主键查, 不读整张表)."""
+        found: set[int] = set()
+        async with self._session() as session:
+            for chunk in chunks(sorted(set(ids))):
+                stmt = select(JavlibraryDecision.id).where(
+                    col(JavlibraryDecision.id).in_(chunk), col(JavlibraryDecision.status) == DECISION_PENDING
+                )
+                found.update(i for i in (await session.exec(stmt)).all() if i is not None)
+        return found
+
     async def javlibrary_decision_finish(self, ids: Collection[int], status: str, error: str | None = None) -> None:
         """只改仍待执行的 (用户可能已经在历史里清掉)."""
         now = datetime.now(UTC)

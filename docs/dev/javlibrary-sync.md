@@ -40,7 +40,7 @@
 
 ## 读与写
 
-- 读: `mv_owned.php` / `mv_watched.php` / `mv_wanted.php`, 每页 20 条, 走 `HttpClient.get_html`, 翻页间隔 `list_interval_*`. 清单页是登录页时停 (`login_lost`). JavLibrary 没声明 `login_cookie_names`, 登录熔断对它不一定生效 (不去猜 cookie 名), 可靠的提示只有任务结果里的「登录已失效, 请点登录」; `release_login` / `trip_login_circuit` 的调用保留, 无害.
+- 读: `mv_owned.php` / `mv_watched.php` / `mv_wanted.php`, 每页 20 条, 走 `HttpClient.get_html`, 翻页间隔 `list_interval_*`. 读不全 (该有条目的页解析出 0 条, 或读到的条数少于页首的清单总数) 整个任务停 (`page_unrecognized`): 不存快照、不对账、不执行决定. 清单页是登录页时停 (`login_lost`). JavLibrary 没声明 `login_cookie_names`, 登录熔断对它不一定生效 (不去猜 cookie 名), 可靠的提示只有任务结果里的「登录已失效, 请点登录」; `release_login` / `trip_login_circuit` 的调用保留, 无害.
 - 写: `POST /ajax/ajax_cv_favoriteadd.php` / `ajax_cv_favoriteremove.php`, 表单 `type`、`targetid` (详情页脚本里的 `$ajaxid`). 站点有 Cloudflare, 必须经过滤服务. **带登录 cookie 的写请求由程序直连发** (12-15 协调者对真实账号写一次, 应答 `<html><head></head><body>{"ERROR":-1,"ID":""}</body></html>`, 账号没变; 用假 cookie 对公共回显站点实测, 12-15 实测经它发的写请求不带登录 cookie, 所以改成直连发; 读页面能带上登录态, 是因为 `get_page` 先走「复用 solver 的 cf_clearance 直连」, cookie 放在直连请求里). 因此 `SolverBackend.post_form` 带 cookie 时同样复用 clearance 直连 (curl_cffi, UA / TLS 指纹与 clearance 同族, 带 `X-Requested-With`、`Origin`、`Referer`): 没有 clearance 先让 solver 打开站点首页拿一个; 直连被拦 (403 / 503 / 挑战页) 作废后重新拿一次; 拿不到 (复用被关、熔断、过不了盾) 抛 `CRAWLER_UNAVAILABLE` (停止原因 `solver_unavailable`), 不会发出没有登录态的写请求. 不带 cookie 才用 `request.post` (不用会话). 服务端下发的 Set-Cookie 与读路径一致, 不回写会话. 12-15 已对真实账号验证通过 (见上), 入口 `HttpClient.post_form_via_solver` (返回前对非空正文跑 `classify_block`, 挑战页 / 封禁页抛 `SourceError`); 没配 `network.browser.solver_url` 报 `CRAWLER_UNAVAILABLE`.
 - 请求预算与刮削共用 (每小时 / 每天的站点上限, 经 `web.acquire`); 预算用完停在当前位置, 下次接着做.
 - 每部片写入前随机等 `interval_min_s`~`interval_max_s`, 同一部的两次写入间隔固定 3 秒. 一部片占一个主机独占段, 覆盖整部片 (取详情页和全部写入); 段内写入间隔会让同站的刮削等 6~12 秒, 这是站点要求写入紧跟自己打开的那一页. 连续 5 部失败即停 (只数 HTTP / 站点类错误; 「没找到」「站内编号取不到」「番号对不上」不计也不清零). 总开关每部片之间重读, 运行中被关掉就停 (`disabled`).
@@ -51,7 +51,7 @@
 
 **番号核对**: 写接口只认 id, id 对错片会写到别人身上. 所以除检索结果外, 每个来源的 id 都要连同「取到它的详情页上显示的番号」(`#video_id` 下的 `.text`) 一起用 `is_same_number` 口径 (`codes.fold_key`, 与 `crawlers.parsing.fold_number` 一致) 核对: 账本存 `page_number`, 快照取 `raw.javlibrary.number` (片库视图 SQL 与 `facets.py` 一样过滤 `_stale` 与非 released 的 `_identity`), 留存页面与按站内编号开的详情页直接读页面番号. 对不上或缺失就丢弃 (计入 `ajax_discarded`, 账本里的旧 id 会被替换) 并改走检索.
 
-**写后核对**: 每次运行第一部写完后重新打开详情页, 用 `DetailState` 核对对应按钮确实变了、番号也对, 不对停 (`write_unverified`); 核对前不记成「已写成」.
+**写后核对**: 每次运行第一部写完后重新打开详情页, 用 `DetailState` 核对对应按钮确实变了、番号也对, 不对停 (`write_unverified`); 核对前不记成「已写成」(第一部的后一个写入失败时, 前一个也先核对再记).
 
 **先记后写**: 每个写请求发出前, 账本先记「准备写」的值 (`owned_pending` / `watched_pending`). 成功 (第一部要核对过) 后写进 `owned` / `watched` 并清掉; 站点明确没执行的失败 (`site_error_*`、408 以外的 4xx、没取到写接口 id、登录失效、401 / 403、被拦、预算用完等) 当场清掉. 超时、5xx、认不出的应答、任务取消、进程被杀时不知道写没写成, 记录留着, 下次读完三份清单先核实: 账号已是准备写的值就认作我们写的 (补进账本, 删片时能撤), 否则丢掉, 要写的照常重写. 账本只认有「准备写」记录的标记, 用户自己在站点上点的不会认成我们写的 (账本现在只是辅助记录, 不决定写什么). 限度: 不知道结果、写请求实际没生效, 而用户在下次同步前自己点了同一个标记时, 分不出来.
 
@@ -74,4 +74,4 @@
 
 ## 加入下载的「我想要」写入
 
-「加入下载」(见 [downloads.md](downloads.md)) 同时把片写进账号的「我想要」: 任务 `JAVLIBRARY_WANT` (`javlibrary_sync/want.py`), 与 `JAVLIBRARY_SYNC` 互斥 (同一账号一次一个写入者, 不受同步总开关限制). 每部片先在站内检索 (账本里已有站内编号则直接取详情页), 写前核对页面番号与请求番号是同一部 (`is_same_number`), 页面本来就是「我想要」的记 `preexisting` 不写, 写完按需重开详情页核对. 取消下载、入库后撤想要 (不论是不是用户原本标的) 也走这条路径. 状态机 `download_requests.jl_state`: `pending_add` / `writing` (租约; 进入时记写入意图 `jl_intent`: 加 / 撤, 加的写请求发出前再记 `add_sent`; 进程中断或任务被取消遗留的按意图恢复: 撤回 `pending_remove`, 加且已发出的回 `pending_add` 并标 `add_resume`, 重写时页面已想要算我们写的、取消下载要撤) / `added` / `preexisting` / `pending_remove` / `removed` / `not_on_site` (进行中的请求隔 7 天复查) / `failed`. 站点级停止 (登录失效、被拦、预算用完、过盾不可用) 不计单部失败, 30 分钟后再来; 单部失败按 1 小时、6 小时、24 小时退避, 连续 5 次记 `failed`. 写入中途被取消 / 重新加入时, 写完按「当时的请求状态」改判. 测试模式开着时, 前端在「加入 / 取消下载」前先确认 (写外部账号不进测试模式记账), 任务结果与日志标注测试模式.
+「加入下载」(见 [downloads.md](downloads.md)) 同时把片写进账号的「我想要」: 任务 `JAVLIBRARY_WANT` (`javlibrary_sync/want.py`), 与 `JAVLIBRARY_SYNC` 互斥 (同一账号一次一个写入者, 不受同步总开关限制). 每部片先在站内检索 (账本里已有站内编号则直接取详情页), 写前核对页面番号与请求番号是同一部 (`is_same_number`), 页面本来就是「我想要」的记 `preexisting` 不写, 写完按需重开详情页核对. 取消下载、入库后撤想要 (不论是不是用户原本标的) 也走这条路径. 状态机 `download_requests.jl_state`: `pending_add` / `writing` (租约; 进入时记写入意图 `jl_intent`: 加 / 撤, 加的写请求发出前再记 `add_sent`; 进程中断或任务被取消遗留的按意图恢复: 撤回 `pending_remove`, 加且已发出的回 `pending_add` 并标 `add_resume`, 重写时页面已想要算我们写的、取消下载要撤) / `added` / `preexisting` / `pending_remove` / `removed` / `not_on_site` (进行中的请求隔 7 天复查) / `failed`. 站点级停止 (登录失效、被拦、预算用完、过盾不可用) 不计单部失败, 30 分钟后再来; 单部失败按 1 小时、6 小时、24 小时退避, 连续 5 次记 `failed`. 写入中途被取消 / 重新加入时, 写完按「当时的请求状态」改判; 没写成 (失败、站点级停止、任务取消、进程重启) 退回待办时同样按当时的请求状态: 已结束的请求不再写想要 (写请求可能已发出的改排撤), 撤到一半又加入的改排加; 每个写请求发出前再核一次请求状态. 加入 / 取消对请求行用条件写入, 期间状态变了就重读再算. 测试模式开着时, 前端在「加入 / 取消下载」前先确认 (写外部账号不进测试模式记账), 任务结果与日志标注测试模式.

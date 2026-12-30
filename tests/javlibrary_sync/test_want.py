@@ -1,5 +1,6 @@
 """「加入下载」的 JavLibrary 想要写入: 假站点 + 真实片库. 间隔用可注入的睡眠与随机数, 不真等."""
 
+import contextlib
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -7,9 +8,10 @@ from typing import Any
 
 import pytest
 
-from amane.config import JavlibrarySyncConfig
+from amane.config import ForumConfig, JavlibrarySyncConfig
 from amane.db.repos import DownloadRow
 from amane.db.repository import Repository
+from amane.downloads.service import DownloadService
 from amane.javlibrary_sync.errors import ItemFailed, StopReason, SyncStopped
 from amane.javlibrary_sync.gateway import HttpGateway
 from amane.javlibrary_sync.parse import DetailState, SearchHit
@@ -39,6 +41,7 @@ class FakeSite:
         self.stop_on_write: SyncStopped | None = None
         self.fail_detail: ItemFailed | None = None
         self.on_write: Any = None
+        self.on_detail: Any = None
 
     def _detail(self, number: str) -> DetailState:
         shown = "ZZZ-999" if number in self.wrong_page else number
@@ -49,19 +52,27 @@ class FakeSite:
         if self.fail_detail is not None:
             raise self.fail_detail
         number = next((n for n in self.films if _code(n) == video_code), None)
+        if self.on_detail is not None:
+            await self.on_detail(number)
         if number is None:
             raise ItemFailed("parse_error")
         return self._detail(number)
 
     async def search(self, number: str) -> SearchHit:
         self.calls.append(("search", number))
+        if self.on_detail is not None:
+            await self.on_detail(number)
         if number not in self.films:
             return SearchHit()
         return SearchHit(detail=self._detail(number))
 
-    async def write(self, kind: StateKind, ajax_id: str, *, add: bool, video_code: str | None = None) -> None:
+    async def write(
+        self, kind: StateKind, ajax_id: str, *, add: bool, video_code: str | None = None, confirm: Any = None
+    ) -> bool:
         assert kind is StateKind.WANTED
         number = ajax_id.removeprefix("aj-")
+        if confirm is not None and not await confirm():
+            return False
         self.calls.append(("write", number, add))
         if self.stop_on_write is not None:
             raise self.stop_on_write
@@ -70,6 +81,7 @@ class FakeSite:
         self.writes.append((number, add))
         if not self.ignore_writes:
             self.films[number] = add
+        return True
 
     @asynccontextmanager
     async def film_segment(self) -> AsyncGenerator[None]:
@@ -411,3 +423,143 @@ async def test_unrecognized_search_page_is_a_retryable_failure_not_missing_from_
     assert (row.jl_state, row.jl_error, row.jl_attempts) == ("pending_add", "page_unrecognized", 1)
     assert row.jl_next_at == NOW + ITEM_BACKOFF[0]
     assert (report.not_on_site, report.failures) == (0, {"page_unrecognized": 1})
+
+
+# --- Q355: 退回待办要看请求现在的状态, 整行不覆盖, 计数只数真写的 ---
+
+
+async def _cancel(repo: Repository, number: str) -> None:
+    await DownloadService(repo, ForumConfig, now=lambda: NOW).cancel([number])
+
+
+async def _readd(repo: Repository, number: str) -> None:
+    await DownloadService(repo, ForumConfig, now=lambda: NOW).add([number])
+
+
+@pytest.mark.parametrize("failure", [ItemFailed("timeout"), SyncStopped(StopReason.SITE_BLOCKED), RuntimeError("x")])
+async def test_add_canceled_before_the_write_is_not_queued_again(repo: Repository, failure: Exception) -> None:
+    await _pending(repo, "ABC-001")
+    site = FakeSite({"ABC-001": False})
+
+    async def cancel_then_fail(_: str) -> None:
+        await _cancel(repo, "ABC-001")
+        raise failure
+
+    site.on_detail = cancel_then_fail
+    with contextlib.suppress(RuntimeError):
+        await _executor(repo, site, Clock()).run()
+
+    row = await _state(repo, "ABC-001")
+    assert (row.status, row.jl_state) == ("canceled", "none")
+
+
+async def test_add_canceled_after_the_write_was_sent_queues_a_removal(repo: Repository) -> None:
+    await _pending(repo, "ABC-001")
+    site = FakeSite({"ABC-001": False})
+
+    async def cancel_then_stop(_: str) -> None:
+        await _cancel(repo, "ABC-001")
+        raise SyncStopped(StopReason.UNREACHABLE)
+
+    site.on_write = cancel_then_stop
+    await _executor(repo, site, Clock()).run()
+
+    row = await _state(repo, "ABC-001")
+    assert (row.status, row.jl_state, row.jl_intent) == ("canceled", "pending_remove", None)
+
+
+async def test_removal_readded_and_failed_goes_back_to_adding_as_ours(repo: Repository) -> None:
+    await _pending(repo, "ABC-001", "pending_remove", status="canceled")
+    site = FakeSite({"ABC-001": True})
+
+    async def readd_then_fail(_: str) -> None:
+        await _readd(repo, "ABC-001")
+        raise ItemFailed("timeout")
+
+    site.on_detail = readd_then_fail
+    await _executor(repo, site, Clock()).run()
+
+    row = await _state(repo, "ABC-001")
+    assert (row.status, row.jl_state, row.jl_intent) == ("active", "pending_add", "add_resume")
+    assert site.writes == []
+
+
+async def test_add_canceled_while_reading_the_page_is_never_written(repo: Repository) -> None:
+    await _pending(repo, "ABC-001")
+    site = FakeSite({"ABC-001": False})
+
+    async def cancel(_: str) -> None:
+        await _cancel(repo, "ABC-001")
+
+    site.on_detail = cancel
+    report = await _executor(repo, site, Clock()).run()
+
+    assert site.writes == [] and report.added == 0
+    row = await _state(repo, "ABC-001")
+    assert (row.status, row.jl_state) == ("canceled", "none")
+
+
+@pytest.mark.parametrize(
+    ("status", "intent", "expected"),
+    [
+        ("canceled", "add", ("none", None)),
+        ("canceled", "add_sent", ("pending_remove", None)),
+        ("active", "remove", ("pending_add", "add_resume")),
+    ],
+)
+async def test_restart_recovery_follows_the_current_request(
+    repo: Repository, status: str, intent: str, expected: tuple[str, str | None]
+) -> None:
+    await _pending(repo, "ABC-001", "writing", status=status, jl_intent=intent)
+
+    await repo.download_jl_reset_writing(NOW)
+
+    row = await _state(repo, "ABC-001")
+    assert (row.jl_state, row.jl_intent) == expected
+
+
+async def test_canceled_request_left_pending_add_is_never_written(repo: Repository) -> None:
+    await _pending(repo, "ABC-001", status="canceled")
+    site = FakeSite({"ABC-001": False})
+
+    await _executor(repo, site, Clock()).run()
+
+    assert site.writes == []
+
+
+async def test_cancel_landing_while_settling_still_queues_the_removal(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _pending(repo, "ABC-001")
+    site = FakeSite({"ABC-001": False})
+    original = repo.download_get
+    armed = False
+
+    async def get(number: str) -> DownloadRow | None:
+        nonlocal armed
+        row = await original(number)
+        if armed and site.writes:
+            armed = False
+            await _cancel(repo, number)
+        return row
+
+    async def arm(_: str) -> None:
+        nonlocal armed
+        armed = True
+
+    site.on_write = arm
+    monkeypatch.setattr(repo, "download_get", get)
+    await _executor(repo, site, Clock()).run()
+
+    row = await _state(repo, "ABC-001")
+    assert (row.status, row.jl_state) == ("canceled", "pending_remove")
+
+
+@pytest.mark.parametrize("films", [{"ABC-001": False}, {}])
+async def test_removal_that_wrote_nothing_is_not_counted(repo: Repository, films: dict[str, bool]) -> None:
+    await _pending(repo, "ABC-001", "pending_remove", status="canceled")
+
+    report = await _executor(repo, FakeSite(films), Clock()).run()
+
+    assert report.removed == 0
+    assert (await _state(repo, "ABC-001")).jl_state == "removed"
