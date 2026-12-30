@@ -164,6 +164,7 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
     return t("systemAlerts.backupCleanup.title"); // (fork)
   }
   if (alert.code === "database_backup_disk") return t("systemAlerts.backupDisk.title"); // (fork)
+  if (alert.code === "database_backup_daily") return t("systemAlerts.backupDaily.title"); // (fork)
   if (alert.code === "manual_ops_recovered") return t("systemAlerts.manualOpsRecovered.title"); // (fork)
   if (alert.code === "scan_only_duplicates") {
     return t("systemAlerts.scanOnlyDuplicates.title", {
@@ -242,6 +243,10 @@ function alertBody(t: CommonT, alert: SystemAlertResponse, language?: string): s
       percent: alert.params.percent ?? "",
       free: alert.params.free ?? "",
     });
+  }
+  if (alert.code === "database_backup_daily") {
+    // (fork)
+    return t("systemAlerts.backupDaily.body", { detail: alert.params.detail ?? "" });
   }
   if (alert.code === "database_backup_cleanup") {
     // (fork)
@@ -381,7 +386,11 @@ function AlertActions({
       </Button>
     );
   }
-  if (alert.code === "database_backup_cleanup" || alert.code === "database_backup_disk") {
+  if (
+    alert.code === "database_backup_cleanup" ||
+    alert.code === "database_backup_disk" ||
+    alert.code === "database_backup_daily"
+  ) {
     // (fork) 「占用与清理」是数据页的默认分页
     return (
       <Button

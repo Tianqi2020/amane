@@ -386,6 +386,10 @@
       "dismiss": "Got it",
       "retry": "Retry"
     },
+    "backupDaily": {
+      "title": "Daily database backup failed",
+      "body": "{{detail}}. It will be retried automatically."
+    },
     "backupCleanup": {
       "title": "Database backup cleanup needs attention",
       "body": "Items to look at: {{value}} ({{detail}}). Open Logs & data › Usage & cleanup to see what to do for each.",

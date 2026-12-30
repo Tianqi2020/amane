@@ -25,7 +25,7 @@ from ..db.backup_retention import (
 )
 from ..db.models import TaskStatus
 from ..db.sqlite_migrate import BackupSpaceError
-from .alerts import CODE_BACKUP_CLEANUP, CODE_BACKUP_DISK
+from .alerts import CODE_BACKUP_CLEANUP, CODE_BACKUP_DISK, CODE_DAILY_BACKUP
 
 logger = structlog.get_logger(__name__)
 
@@ -125,7 +125,7 @@ async def run_daily_backup(config: ConfigManager, repo: Repository, alerts: Aler
         return
     try:
         running = await repo.list_tasks(statuses=[TaskStatus.RUNNING], limit=1)
-        await asyncio.to_thread(daily_backup, config.cold.data_dir, busy=bool(running))
+        outcome = await asyncio.to_thread(daily_backup, config.cold.data_dir, busy=bool(running))
     except BackupSpaceError as exc:  # (fork) 没写任何东西, 下一轮只是再看一眼空间
         logger.warning("daily database backup skipped, not enough space")
         failures.note(
@@ -138,11 +138,10 @@ async def run_daily_backup(config: ConfigManager, repo: Repository, alerts: Aler
         return
     except Exception as exc:
         logger.error("daily database backup failed", exc_info=True)
-        alerts.raise_alert(
-            CODE_BACKUP_CLEANUP, "daily_backup", "error", reason="daily_failed", count="1", detail=str(exc)
-        )
+        alerts.raise_alert("daily_backup", CODE_DAILY_BACKUP, "error", detail=failures.reason_of(exc))
         return
-    alerts.clear("daily_backup")
+    if outcome != "busy":  # 有任务在跑而顺延: 上次的失败还没有被成功的一次盖过
+        alerts.clear("daily_backup")
     failures.ok("daily_backup_space")
 
 

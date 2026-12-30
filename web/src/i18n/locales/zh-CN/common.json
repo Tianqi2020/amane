@@ -375,6 +375,10 @@
       "dismiss": "知道了",
       "retry": "重试"
     },
+    "backupDaily": {
+      "title": "数据库每日备份失败",
+      "body": "{{detail}}. 下一轮会自动再试."
+    },
     "backupCleanup": {
       "title": "数据库备份清理需要处理",
       "body": "有 {{value}} 处提醒: {{detail}}. 到「日志与数据 › 占用与清理」看每一条怎么处理.",
