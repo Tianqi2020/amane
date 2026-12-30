@@ -27,7 +27,7 @@ from ....parsing.actor_name import split_outside_brackets  # (fork)
 from ....parsing.alias_clean import SECTION_LABELS, clean_actor_alias, has_section_label
 from ....utils.film_page_date import entry_head
 from ...base import CrawlerProfile
-from ...cast_names import clean_cast_names, split_role_labels  # (fork)
+from ...cast_names import HEADCOUNT_NOTE, clean_cast_names, split_role_labels  # (fork)
 from ...host_gate import SEESAAWIKI_HOST, SEESAAWIKI_INTERVAL, paced
 from ...http import capture_detail  # (fork)
 from ...parsing import fc2_number, is_same_name
@@ -46,7 +46,6 @@ _FC2_ENTRY_HEAD_RE = re.compile(r"^(\d{4}/\d{2}/\d{2})\s+FC2[\s_-]*(?:PPV[\s_-]*
 _CAST_HEAD_RE = re.compile(r"^出演者\s*[：:]")
 # (fork) 「共演：」「共演女優：」: 单独成行时是条目主人之外的出演线索; 接在出演者行后面时是同一行名单的一部分.
 _COSTAR_HEAD_RE = re.compile(r"^共演(?:女優)?\s*[：:]")
-_HEADCOUNT_NOTE_RE = re.compile(r"[\s　]*(?:ほか|他)?\s*(?:計|全)\s*[0-9０-９]+\s*[名人]")
 _COSTAR_INLINE_RE = re.compile(r"[\s　／/]*共演(?:女優)?\s*[：:]\s*")
 # 标题行末尾的站内导航链接: (レーベル一覧) (シリーズ一覧) 等.
 _NAV_LINKS_RE = re.compile(r"(?:\s*\([^()]*一覧\))+\s*$")
@@ -193,7 +192,7 @@ def _cast_of(lines: list[str]) -> list[str]:
 
 
 def _names_in(text: str) -> list[str]:
-    text = split_role_labels(_HEADCOUNT_NOTE_RE.sub("", text))  # (fork)
+    text = split_role_labels(HEADCOUNT_NOTE.sub("", text))  # (fork)
     names = [n for n in split_outside_brackets(text, _NAME_SPLIT_RE) if n.strip()]
     return [clean for name in names for clean in clean_cast_names(name, known=names)]
 

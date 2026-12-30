@@ -998,3 +998,17 @@ async def test_only_given_credits_with_two_full_lists_are_recomputed(
     await repo.upsert_metadata(number="ZZT-952", actors=["ほのか"], raw={"dmm": _cast("辻井ほのか"), **two})
     await repo.upsert_metadata(number="ZZT-953", actors=["辻井ほのか"], raw={**short, **two})
     assert await movie_targets(["costar-given-full"], repo, lineage, sources) == {hit.id}
+
+
+@pytest.mark.asyncio
+async def test_pending_rows_with_group_notes_are_recomputed(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    lineage, sources = layers
+    noted = await repo.upsert_metadata(number="ZZT-960")
+    clean = await repo.upsert_metadata(number="ZZT-961")
+    assert noted.id is not None and clean.id is not None
+    entry = {"status": "pending", "reason": "single_source", "sources": ["sougouwiki"], "groups": [], "written": {}}
+    await repo.replace_costar_records(noted.id, [{**entry, "name": "ほか計2組8名"}])
+    await repo.replace_costar_records(clean.id, [{**entry, "name": "名取美和子"}])
+    assert await movie_targets(["costar-group-notes"], repo, lineage, sources) == {noted.id}

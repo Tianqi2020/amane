@@ -244,7 +244,7 @@ async def _given_cast_films(repo: Repository, lineage: LineageStore, sources: So
 
 
 async def _noted_page_costar_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
-    """(fork, Q310) 待审共演里有素人百科页带来的说明文字或连写名字的片."""
+    """(fork, Q310 / Q323) 待审共演里有素人百科页带来的说明文字 (含组次、人数说明) 或连写名字的片."""
     return await repo.films_with_noted_page_costars()
 
 
@@ -1756,6 +1756,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "portrait-cover-rescue": _coverless_films,
     "costar-given-full": _given_cast_films,
     "costar-cast-notes": _noted_page_costar_films,
+    "costar-group-notes": _noted_page_costar_films,
     "cast-wiki-listed-verified": _wiki_listed_films,
     "cast-same-seat": _two_group_single_films,
     "cast-romaji-credit": _romaji_credit_films,

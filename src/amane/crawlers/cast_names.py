@@ -15,7 +15,8 @@ sougouwiki 的作品行里, 名字旁常带编辑备注: 「(3人目)」「2人�
   - 括号里只有 ``TS`` / ``ニューハーフ`` / ``男の娘`` 这几个性别标记的保留 (``れおな[TS]``), 其余字母 (``(OL)`` ``(AI)``) 按役名丢掉.
   DMM 系来源的「现名（旧名）」本来就是别名写法, 由 ``split_actor_aliases`` / ``costar_display_name`` 处理.
 - 「※順不同」「※敬称略」这类以「※」开头的编辑备注连同后面的文字去掉 (括号里只有役名的无名角色因此整个丢掉);
-- 「N人目」、结尾的「ほか」「ほか計N名」「ほかN人」「他N名」「他多数」去掉 (结尾单独一个「他」不删).
+- 「N人目」「N組目」(连同冒号; 后面只跟「妹」「新人」这类称呼的整段) 、人数说明「ほか計N組N名」「他N組N名」「計N組」「N組N名」「ほか総集編N名」「＋N名」(``HEADCOUNT_NOTE``,
+  数字全角半角、汉数字、「？」都算)、结尾的「ほか」「他多数」去掉 (结尾单独一个「他」不删).
 - 「・」「、」「／」连写: 拆开后**每一段**都对得上库里已有演员 / 这一片的名单, 或每一段都像完整的日本人名 (含汉字或平假名、至少 2 个字、没有字母数字、
   不是纯片假名) 才拆; 外国人名 (``ミア・カリファ``、``リリー・ハート``)、``A・Hさん``、``メロディー・雛・マークス`` 都不拆.
 - 去完什么都不剩、或只剩数字的丢掉.
@@ -38,6 +39,7 @@ from ..parsing.actor_name import split_outside_brackets
 from ..utils.name_key import match_key
 
 __all__ = [
+    "HEADCOUNT_NOTE",
     "CastName",
     "cast_roster_scope",
     "clean_cast_names",
@@ -75,7 +77,20 @@ _BRACKET_TAIL = re.compile(r"\s*[（(][^（()）]*[）)]$")
 _WIKI_LINK = re.compile(r"\[([^\[\]]+)\]")
 _EDITOR_NOTE = re.compile(r"\s*※.*$", re.DOTALL)
 """以「※」开头的编辑备注 (※順不同、※敬称略) 一直到结尾: 不是名字的一部分."""
-_COUNT = re.compile(r"[0-9０-９一二三四五六七八九十]+人目")
+_NUM = r"[0-9０-９一二三四五六七八九十百数?？]"
+_COUNT = re.compile(rf"{_NUM}+[人組]目\s*[：:]?")
+"""(fork, Q323) 名字前后的出场次序标记「N人目」「N組目」(「N組目：」)."""
+HEADCOUNT_NOTE = re.compile(
+    rf"[\s　]*(?:"
+    rf"(?:ほか|他)\s*(?:計\s*{_NUM}*\s*(?:組(?:\s*{_NUM}*\s*[名人])?|[名人])"
+    rf"|(?:総集編|作品集|エキストラ)\s*{_NUM}*\s*[名人]|(?:姉弟|姉妹|母娘|夫婦)?{_NUM}+\s*(?:組(?:\s*{_NUM}+\s*[名人])?|[名人]))"
+    rf"|[計全]\s*{_NUM}+\s*(?:組(?:\s*{_NUM}+\s*[名人])?|[名人])"
+    rf"|{_NUM}+\s*組\s*{_NUM}+\s*[名人]"
+    rf"|(?:本編\s*{_NUM}+\s*名)?[+＋]\s*(?:(?:総集編|作品集)\s*)?{_NUM}+\s*名"
+    rf")(?!の|{_NUM})"
+)
+"""(fork, Q323) 名单里附的人数说明 (「ほか計2組8名」「他3名」「計10組」「3組6名」「ほか総集編12名」「＋36名」): 不是名字; 出现在哪里都去掉.
+后面接「の」的是一句说明的一部分 (「他2名の乱交映像：名字」), 不在这里动, 由角色标签拆分处理."""
 _ORDER_NOTE = re.compile(r"[\s　]*[（(]?出演順(?:[A-Za-zＡ-Ｚａ-ｚ]+)?[）)]?")
 """(fork, Q310) 素人百科在名单后面附的「出演順」(后面还可能跟 FIX / X): 说的是名单顺序, 不是名字的一部分."""
 _APPEARS_TAIL = re.compile(r"(?:(?<=[^\s　]{2})(?:も)?出演|[+＋]総集編出演者)$")
@@ -109,6 +124,10 @@ _ROLE_WORDS = (
     "友人",
     "同期",
 )
+_ORDER_ROLE = re.compile(
+    rf"[\s　・、，,／/]*{_NUM}+[人組]目\s*[：:]?\s*(?:{'|'.join((*_ROLE_WORDS, '新人'))})(?=$|[\s　・、，,／/])"
+)
+"""(fork, Q323) 次序标记后面只是称呼 (「2組目妹」「2組目新人」): 整段不是名字."""
 _PERSON_CHARS = re.compile(r"^[\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fffー々]+$")
 _KANJI = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 _KATAKANA = re.compile(r"[\u30a1-\u30fa\u30fc]")
@@ -312,7 +331,7 @@ def parse_cast_name(raw: str, known: Iterable[str] = ()) -> list[CastName]:
         return []
     noted = _ORDER_NOTE.sub("", _EDITOR_NOTE.sub("", raw)).strip()
     text, dropped = _resolve_brackets(_unwrap_wiki_link(noted), names)
-    text = _COUNT.sub("", text).strip()
+    text = _COUNT.sub("", _ORDER_ROLE.sub("", HEADCOUNT_NOTE.sub("", text))).strip()
     text = _strip_stray_brackets(_APPEARS_TAIL.sub("", _TAIL.sub("", text).strip()).strip(" \t　/／、,・･"))
     out: list[CastName] = []
     for name in _split_dot(text, names):
@@ -337,7 +356,7 @@ def clean_cast_names(raw: str, known: Iterable[str] = ()) -> list[str]:
 def stored_cast_names(values: Iterable[str]) -> list[str]:
     """(fork, Q310) 快照里早先版本的解析写下的名单 (演员资料页的 ``film_costars``, 演员快照不重新解析) 按现行口径再清洗一遍:
     角色标签拆开、备注去掉、「・」连写按名单拆; 已干净的原样."""
-    listed = list(values)
+    listed = [HEADCOUNT_NOTE.sub("", value) for value in values]  # 先去人数说明: 否则带冒号的整段会被当成人数丢掉
     parts = [p for value in listed for p in split_outside_brackets(split_role_labels(value), _SLASH) if p.strip()]
     return list(dict.fromkeys(name for part in parts for name in clean_cast_names(part, known=parts)))
 
