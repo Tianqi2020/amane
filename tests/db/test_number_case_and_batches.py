@@ -103,6 +103,8 @@ async def test_search_folds_fullwidth_letters(repo: Repository) -> None:
         pytest.param(lambda repo: repo.relink_films_of_withdrawn_aliases(1, ["甲"]), id="撤别名后重认"),
         pytest.param(lambda repo: repo.set_actor_alias_scopes(1, {}), id="别名适用范围"),
         pytest.param(lambda repo: repo.switch_discard_pack(1, "/old", cast("Any", None)), id="换弃置包"),
+        pytest.param(lambda repo: repo.replace_actor_snapshot(1, "minnano", {}, {}), id="换演员快照"),
+        pytest.param(lambda repo: repo.undo_scrape_submission([1], {}), id="撤销刮削提交"),
     ],
 )
 async def test_read_modify_write_takes_the_write_lock_first(
