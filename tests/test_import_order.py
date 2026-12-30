@@ -24,6 +24,17 @@ import pytest
         "amane.compilation.service",
         "amane.lineage.recompute",
         "amane.server",
+        "amane.undo",
+        "amane.undo.capture",
+        "amane.undo.discard",
+        "amane.undo.finish",
+        "amane.undo.legacy",
+        "amane.undo.recycle",
+        "amane.undo.restore",
+        "amane.undo.rows",
+        "amane.undo.store",
+        "amane.undo.translations",
+        "amane.undo.trash_back",
     ],
 )
 def test_module_imports_first_in_a_fresh_interpreter(module: str) -> None:
