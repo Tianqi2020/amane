@@ -156,3 +156,23 @@ def test_files_that_decide_actor_values_are_actor_rule_files(path: str) -> None:
     root = Path(check.__file__).resolve().parent.parent
     assert (root / path).is_file()
     assert check.rule_files([path], *check.load_actor_paths(root)) == [path]
+
+
+def test_table_registry_counts_only_when_an_entry_is_added() -> None:
+    before = 'MOVIE_RULES = (("a", "2026-01-01T00:00:00Z", "", "旧说明"),)\nMOVIE_RULES_REFETCH = {"a": ("dmm",)}\n'
+    for unchanged in (
+        before,
+        before + "# 只加了注释\n",
+        before.replace("旧说明", "新说明"),
+        before + 'MOVIE_RULE_PATHS = ("src/x/",)\n',
+        before.replace('{"a": ("dmm",)}', "{}"),
+    ):
+        assert not check.registers_table_rule(before, unchanged)
+    for registered in (
+        before.replace("),)", '), ("b", "2026-02-01T00:00:00Z", "", "新规则"))', 1),
+        before.replace("2026-01-01", "2026-03-01"),
+        before.replace('("dmm",)', '("dmm", "javdb")'),
+    ):
+        assert check.registers_table_rule(before, registered)
+    assert check.registers_table_rule("", 'FACET_RULES = (("f", "2026-01-01T00:00:00Z", "", "x", ()),)\n')
+    assert not check.registers_table_rule("", "")
