@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from amane import task_issues
 from amane.config import HotSettings
 from amane.db.models import TaskType
 from amane.db.repository import Repository
@@ -311,16 +312,115 @@ async def test_removed_actors_and_pages_leave_the_judgement_but_keep_history(sto
 async def test_av_somurie_sync_retires_missing_posts_on_full_reconcile(store: ListStore) -> None:
     from amane.performer_flag.kinds import SourceWork
 
-    await sync_av_somurie(FakeFetcher(som_routes()), store, SyncReport())  # type: ignore[arg-type]
+    await sync_av_somurie(FakeFetcher(work_routes()), store, SyncReport())  # type: ignore[arg-type]
     await store.replace_works(
         ListSource.AV_SOMURIE, [SourceWork(ListSource.AV_SOMURIE, "1", "9999999", "gone:1", "g", "u")]
     )
     _, before = await store.counts(ListSource.AV_SOMURIE)
     await store.set_state(ListSource.AV_SOMURIE, "runs_since_full", "7")  # 下一次到全量对账
-    await sync_av_somurie(FakeFetcher(som_routes()), store, SyncReport())  # type: ignore[arg-type]
+    await sync_av_somurie(FakeFetcher(work_routes()), store, SyncReport())  # type: ignore[arg-type]
     _, after = await store.counts(ListSource.AV_SOMURIE)
     assert after == before - 1  # 被删的那篇 (本次全量没再出现) 标了移除
     assert await store.get_state(ListSource.AV_SOMURIE, "runs_since_full") == "0"
+
+
+CATEGORIES_URL = f"{av_somurie.BASE}/wp-json/wp/v2/categories?"
+POSTS_URL = f"{av_somurie.BASE}/wp-json/wp/v2/posts?"
+
+
+def work_routes() -> dict[str, Any]:
+    """分类用真实夹具; 文章自造, 每篇挂一个演员分类, 解析得出作品."""
+    cats = load_json("som_categories_p1.json.gz")
+    actors = sorted(av_somurie.parse_categories(cats).actor_ids)[:4]
+    posts = [
+        {
+            "id": 1000 + i,
+            "modified": f"2026-12-0{i + 1}T00:00:00",
+            "link": f"{av_somurie.BASE}/p/{i}",
+            "title": {"rendered": "t"},
+            "content": {"rendered": f"【ABC-00{i + 1}】"},
+            "categories": [actor],
+        }
+        for i, actor in enumerate(actors)
+    ]
+    return {CATEGORIES_URL: cats, POSTS_URL: posts}
+
+
+async def seeded_before_reconcile(store: ListStore) -> tuple[int, int]:
+    """先成功同步一次, 再把计数推到下一次做全量对账; 返回此时的 (演员数, 作品数)."""
+    await sync_av_somurie(FakeFetcher(work_routes()), store, SyncReport())  # type: ignore[arg-type]
+    await store.set_state(ListSource.AV_SOMURIE, "runs_since_full", "7")
+    before = await store.counts(ListSource.AV_SOMURIE)
+    assert before[0] > 50 and before[1] == 4
+    return before
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        PageMissing("u"),  # 第 1 页回 400 / 404
+        {"code": "rest_error"},  # 回的不是列表
+        [],  # 空表
+        load_json("som_categories_p1.json.gz")[:10],  # 比上次少得多
+    ],
+    ids=["http-400-404", "not-a-list", "empty", "shrunk"],
+)
+async def test_av_somurie_bad_categories_retire_nothing_and_fail_the_run(store: ListStore, answer: Any) -> None:
+    before = await seeded_before_reconcile(store)
+    cursor = await store.get_state(ListSource.AV_SOMURIE, "modified_after")
+
+    fetcher = FakeFetcher(work_routes() | {CATEGORIES_URL: answer})
+    report = SyncReport()
+    await sync_av_somurie(fetcher, store, report)  # type: ignore[arg-type]
+
+    assert await store.counts(ListSource.AV_SOMURIE) == before
+    assert (await store.last_runs(ListSource.AV_SOMURIE, 1))[0].status == "failed"
+    assert report.stopped is not None and report.stopped.startswith("av-somurie: ")
+    assert report.stopped_url is not None and report.stopped_url.startswith(CATEGORIES_URL)
+    assert not any(url.startswith(POSTS_URL) for url in fetcher.urls)  # 不往下翻文章, 游标不动
+    assert await store.get_state(ListSource.AV_SOMURIE, "modified_after") == cursor
+    assert await store.get_state(ListSource.AV_SOMURIE, "runs_since_full") == "7"
+
+
+@pytest.mark.parametrize("keep", [0, 1], ids=["no-posts", "shrunk"])
+async def test_av_somurie_reconcile_with_far_fewer_posts_retires_nothing(store: ListStore, keep: int) -> None:
+    before = await seeded_before_reconcile(store)
+    routes = work_routes()
+    routes[POSTS_URL] = routes[POSTS_URL][:keep]
+    report = SyncReport()
+    await sync_av_somurie(FakeFetcher(routes), store, report)  # type: ignore[arg-type]
+
+    assert await store.counts(ListSource.AV_SOMURIE) == before
+    assert (await store.last_runs(ListSource.AV_SOMURIE, 1))[0].status == "partial"
+    assert report.stopped is not None
+    assert await store.get_state(ListSource.AV_SOMURIE, "runs_since_full") == "8"  # 下次再对账
+
+
+async def test_fetch_all_categories_treats_a_later_missing_page_as_the_end() -> None:
+    class Paged:
+        async def json(self, url: str) -> Any:
+            if "&page=1&" in url:
+                return [{"id": i} for i in range(av_somurie.PER_PAGE)]
+            raise PageMissing(url)
+
+    rows = await av_somurie.fetch_all_categories(Paged())  # type: ignore[arg-type]
+    assert len(rows) == av_somurie.PER_PAGE
+
+
+async def test_handler_reports_bad_categories_as_a_task_issue(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fetcher = FakeFetcher(work_routes() | {CATEGORIES_URL: {"code": "rest_error"}})
+    monkeypatch.setattr("amane.handlers.performer_flag_sync.HttpClient", lambda **_: object())
+    monkeypatch.setattr("amane.handlers.performer_flag_sync.HostFetcher", lambda *_, **__: fetcher)
+    hot = HotSettings()
+    hot.performer_flag.nhpedia = False
+    handler = PerformerFlagSyncHandler(repo, hot, object(), data_dir=tmp_path)  # type: ignore[arg-type]
+    outcome = await task_issues.run_collecting(handler, PerformerFlagSyncPayload())
+
+    assert outcome.success and outcome.result is not None
+    assert outcome.result.stopped is not None and outcome.result.stopped.startswith("av-somurie: ")
+    assert [w.subject for w in outcome.warnings] == ["av-somurie"]
 
 
 async def test_unexpected_error_records_failed_run_not_success(store: ListStore) -> None:
