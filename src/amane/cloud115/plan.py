@@ -22,6 +22,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import sys
 from collections import Counter
 from dataclasses import dataclass, field, replace
@@ -103,6 +105,29 @@ class MoveStep:
         return "/" + "/".join((*self.folders, self.name))
 
 
+def step_key(step: DeleteStep | MoveStep) -> str:
+    """清单里这一项的指纹: 用户在预览里看到的是不是它 (提交时记下, 执行时只做记下的).
+
+    移动与复制不含文件现在的名字和位置: 做到一半被打断后, 改过名的同一项仍要认得出.
+    """
+    row = step.file
+    if isinstance(step, DeleteStep):
+        keeper = step.keeper.id if step.keeper is not None else None
+        parts = [step.kind.value, row.id, row.path, row.size, row.sha1, keeper, step.in_pack]
+    else:
+        parts = [step.kind.value, row.id, row.size, row.sha1, step.target_path, step.copy]
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()[:24]
+
+
+def unseen_steps[T: (DeleteStep, MoveStep)](steps: Iterable[T], seen: Collection[str]) -> tuple[list[T], list[T]]:
+    """(提交时看到过的, 之后才多出来的)."""
+    wanted: list[T] = []
+    extra: list[T] = []
+    for step in steps:
+        (wanted if step_key(step) in seen else extra).append(step)
+    return wanted, extra
+
+
 @dataclass(frozen=True, slots=True)
 class Blocked:
     """归档位置已有同名的别的文件, 这个不动."""
@@ -133,6 +158,22 @@ class Plan:
     def selected(self, kinds: Collection[Cloud115PlanKind]) -> tuple[list[DeleteStep], list[MoveStep]]:
         deletes = [s for s in self.deletes if s.kind in kinds and not s.kept]
         return deletes, [s for s in self.moves if s.kind in kinds]
+
+    def seen(self, kinds: Collection[Cloud115PlanKind]) -> list[str]:
+        """这几类每一项的指纹 (排好序)."""
+        deletes, moves = self.selected(kinds)
+        return sorted(step_key(step) for step in [*deletes, *moves])
+
+    def digests(self) -> dict[str, str]:
+        """每一类现在内容的摘要: 提交执行时带回来, 对不上说明看过以后清单变了."""
+        keys: dict[str, list[str]] = {}
+        for step in [*(s for s in self.deletes if not s.kept), *self.moves]:
+            keys.setdefault(step.kind.value, []).append(step_key(step))
+        return {kind: seen_digest(found) for kind, found in keys.items()}
+
+
+def seen_digest(keys: Iterable[str]) -> str:
+    return hashlib.sha256("\n".join(sorted(keys)).encode()).hexdigest()
 
 
 @dataclass(frozen=True, slots=True)

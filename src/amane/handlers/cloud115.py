@@ -21,7 +21,7 @@ from ..cloud115.classify import Classifier, derive
 from ..cloud115.guard import GuardedApi, read_only
 from ..cloud115.layout import ArchiveLayout, film_facts
 from ..cloud115.password_login import has_credentials, relogin
-from ..cloud115.plan import FILM_CATEGORIES, LocatedFile, MovedAway, Plan, build_plan, locate
+from ..cloud115.plan import FILM_CATEGORIES, LocatedFile, MovedAway, Plan, build_plan, locate, unseen_steps
 from ..cloud115.restore import moved_away
 from ..cloud115.rules import ensure_rules
 from ..cloud115.scan import Scanner, ScanReport
@@ -121,6 +121,8 @@ def _apply_result(report: ApplyReport, undo_batch: int | None) -> Cloud115ApplyR
         remaining=report.remaining,
         stopped=report.stopped.value if report.stopped is not None else None,
         problems=list(report.problems),
+        unseen=report.unseen,
+        unseen_paths=list(report.unseen_paths),
     )
 
 
@@ -250,6 +252,8 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
         cfg = self._ctx.cfg()
         if payload.undo_batch is None and payload.archive_mode != cfg.archive_mode:
             return TaskResult(False, error="提交这个任务以后归档方式改过 (或任务里没记), 没有执行: 请看过清单重新提交")
+        if payload.undo_batch is None and payload.seen is None:
+            return TaskResult(False, error="任务里没记提交时看到的清单, 没有执行: 请看过清单重新提交")
         classifier = Classifier.from_config(cfg)
         scope = Scope.from_config(cfg)
         inner = self._ctx.api_factory(session, cfg, self._ctx.data_dir)
@@ -282,6 +286,10 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
                     self._ctx.hot().compilation.folder_kinds,
                 )
                 deletes, moves = plan.selected(set(payload.kinds))
+                seen = set(payload.seen or ())
+                deletes, new_deletes = unseen_steps(deletes, seen)
+                moves, new_moves = unseen_steps(moves, seen)
+                applier.report.left_unseen([step.file.path for step in [*new_deletes, *new_moves]])
                 report = await applier.run(deletes, moves)
         finally:
             await api.close()

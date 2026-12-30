@@ -175,7 +175,7 @@ async def test_submit_requires_login_and_finished_scan(
     _fake_qr(monkeypatch, [Cloud115QrStatus.CONFIRMED])
     await client.get("cloud115/login/status", params={"uid": "u1", "time": 1, "sign": "s"})
 
-    assert (await client.post("cloud115/apply", json={"kinds": ["junk"]})).status_code == 409
+    assert (await client.post("cloud115/apply", json={"kinds": ["junk"], "seen": {"junk": ""}})).status_code == 409
     assert (await client.post("cloud115/apply", json={"kinds": []})).status_code == 422
     assert (await client.post("cloud115/batches/3/undo")).status_code == 404
 
@@ -214,7 +214,7 @@ async def test_scan_can_be_paused_abandoned_and_restarted(
     assert await scan_info() == {"scanning": False, "id": scan.id, "stopped": "paused", "finished_at": None}
     task = await repo.get_task(first)
     assert task is not None and task.status == TaskStatus.FAILED
-    assert (await client.post("cloud115/apply", json={"kinds": ["junk"]})).status_code == 409
+    assert (await client.post("cloud115/apply", json={"kinds": ["junk"], "seen": {"junk": ""}})).status_code == 409
     # 暂停后接着列的是同一次.
     assert (await client.post("cloud115/scan", json={})).status_code == 202
     assert (await repo.cloud115_open_scan()).id == scan.id
@@ -232,7 +232,7 @@ async def test_scan_can_be_paused_abandoned_and_restarted(
     info = await scan_info()
     assert (info["scanning"], info["id"], info["stopped"]) == (False, fresh.id, "abandoned")
     assert (await client.get("cloud115/status")).json()["last_finished_scan_at"] is None
-    assert (await client.post("cloud115/apply", json={"kinds": ["junk"]})).status_code == 409
+    assert (await client.post("cloud115/apply", json={"kinds": ["junk"], "seen": {"junk": ""}})).status_code == 409
     # 已经中止的再点暂停, 不会变回「没做完」.
     assert (await client.post("cloud115/scan/stop", json={})).status_code == 204
     assert (await scan_info())["stopped"] == "abandoned"
@@ -449,3 +449,44 @@ async def test_batches_are_paged(client: AsyncClient, repo: Repository) -> None:
     detail = (await client.get("cloud115/batches/1")).json()
     assert (detail["batch"], len(detail["ops"])) == (1, 1)
     assert (await client.get("cloud115/batches/9")).status_code == 404
+
+
+async def test_apply_takes_only_the_list_the_user_saw(
+    client: AsyncClient, repo: Repository, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeCloud115()
+    fake.add("/下载/SSIS-001/SSIS-001.mp4", size=10, sha1="A" * 40)
+    fake.add("/下载/SSIS-001/最新地址.url", size=1)
+    chosen = {
+        "include_paths": ["/下载"],
+        "trusted_paths": ["/下载"],
+        "junk_keyword_max_mb": 0,
+        "archive_mode": "move",
+    }
+    assert (await client.patch("config", json={"cloud115": chosen})).status_code == 200
+    await app.state.runtime.stop_workers(closing=False)
+    _fake_qr(monkeypatch, [Cloud115QrStatus.CONFIRMED])
+    await client.get("cloud115/login/status", params={"uid": "u1", "time": 1, "sign": "s"})
+    cfg = Cloud115Config.model_validate(chosen)
+
+    async def scan() -> None:
+        await Scanner(fake, repo, Classifier.from_config(cfg), scope=Scope.from_config(cfg), page_size=100).run()
+
+    await scan()
+    shown = (await client.get("cloud115/plan")).json()["digests"]
+    missing = await client.post("cloud115/apply", json={"kinds": ["junk"], "seen": {}})
+    assert (
+        missing.status_code == 422
+        and (await client.post("cloud115/apply", json={"kinds": ["junk"]})).status_code == 422
+    )
+
+    fake.add("/下载/SSIS-001/发布页.url", size=1)
+    await scan()
+    stale = await client.post("cloud115/apply", json={"kinds": ["junk"], "seen": shown})
+    assert stale.status_code == 409 and "看过清单" in stale.json()["detail"]
+
+    fresh = (await client.get("cloud115/plan")).json()["digests"]
+    submitted = await client.post("cloud115/apply", json={"kinds": ["junk"], "seen": fresh})
+    assert submitted.status_code == 202
+    task = await repo.get_task(submitted.json()["task_id"])
+    assert task is not None and len(task.payload["seen"]) == 2

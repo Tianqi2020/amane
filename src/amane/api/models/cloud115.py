@@ -139,6 +139,15 @@ class Cloud115ScanStopRequest(BaseModel):
 class Cloud115ApplyRequest(BaseModel):
     kinds: list[Cloud115PlanKind] = Field(min_length=1)
     until_done: bool = Field(default=False, description="一直做到清单做完, 不在每次的步数上限停下")
+    seen: dict[Cloud115PlanKind, str] = Field(
+        description="看到的清单: ``GET /plan`` 应答 ``digests`` 里所选各类的值. 清单和它对不上就 409"
+    )
+
+    @model_validator(mode="after")
+    def _seen_every_kind(self) -> Self:
+        if missing := [kind.value for kind in self.kinds if kind not in self.seen]:
+            raise ValueError(f"seen 里缺少要执行的类别: {', '.join(missing)}")
+        return self
 
 
 class Cloud115TaskSubmitted(BaseModel):
@@ -237,6 +246,9 @@ class Cloud115PlanPreview(BaseModel):
     items: list[Cloud115PlanItem]
     total: int = Field(description="当前这一类的项数 (分页用)")
     copying: bool = Field(default=False, description="现在按复制归档方式算的清单")
+    digests: dict[str, str] = Field(
+        default_factory=dict, description="各类现在内容的摘要; 执行时原样带回 (``POST /apply`` 的 ``seen``)"
+    )
 
 
 class Cloud115VersionChoice(BaseModel):

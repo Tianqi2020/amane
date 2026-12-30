@@ -93,10 +93,22 @@ class ApplyReport:
     """整批撤销没做的原因."""
     problems: list[str] = field(default_factory=list)
     """跳过与失败的说明 (最多 30 条)."""
+    unseen: int = 0
+    """提交时的清单里没有、现在多出来的项数: 一项也没做."""
+    unseen_paths: list[str] = field(default_factory=list)
+    """这些项的文件路径 (最多 30 条)."""
 
     def note(self, text: str) -> None:
         if len(self.problems) < _MAX_PROBLEMS:
             self.problems.append(text)
+
+    def left_unseen(self, paths: Sequence[str]) -> None:
+        """记下看过预览以后才多出来、所以没做的项."""
+        if not paths:
+            return
+        self.unseen = len(paths)
+        self.unseen_paths = list(paths[:_MAX_PROBLEMS])
+        self.note(f"看过清单以后又多出 {len(paths)} 项, 没有执行: 请重新看过清单再执行")
 
 
 class StepRefused(Exception):

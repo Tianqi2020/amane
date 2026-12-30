@@ -67,6 +67,11 @@ export function Cloud115ApplyCounts({ result }: { result: Cloud115ApplyResult })
           {t("result.moreProblems", { count: problems.length - MAX_PROBLEMS })}
         </Text>
       )}
+      {result.unseen_paths?.map((path) => (
+        <Text key={path} size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
+          {path}
+        </Text>
+      ))}
     </Stack>
   );
 }
