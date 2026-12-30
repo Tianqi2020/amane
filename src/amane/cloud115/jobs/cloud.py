@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -14,12 +16,18 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from ... import task_issues  # (fork)
-from ...db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobProblem, Cloud115OpReason
+from ... import failures, task_issues  # (fork)
+from ...db.cloud115_models import (
+    Cloud115Job,
+    Cloud115JobKind,
+    Cloud115JobProblem,
+    Cloud115JobStatus,
+    Cloud115OpReason,
+)
 from ..api import ROOT_ID, Cloud115Error, LoginLost, Rejected, Throttled, Unreachable
 from ..apply import Applier, StepRefused
 from ..classify import Cloud115Category, same_film
-from ..cloud_download.api import VERIFY_CODE, AddOutcome, CloudTaskStatus
+from ..cloud_download.api import VERIFY_CODE, AddOutcome, CloudTaskStatus, find_tasks
 from ..cloud_download.links import content_key, film_link_sets
 from ..guard import read_only
 from ..scan import child_path, ensure_folder, list_all
@@ -28,12 +36,12 @@ from .local import film_folder
 from .records import CloudFile, CloudProgress, JobPlan, JobTrouble, JobWaits, batch_of, plan_of
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Coroutine, Sequence
 
     from ...db.repos.cloud115 import FileRow
     from ...db.repository import Repository
     from ..api import Entry
-    from ..cloud_download.api import CloudDownloadApi, CloudTask
+    from ..cloud_download.api import AddedLink, CloudDownloadApi, CloudTask
     from ..cloud_download.board import CloudTaskBoard
     from ..cloud_download.links import LinkSet
     from ..connection import Connection
@@ -57,6 +65,20 @@ def _look_again(idle: timedelta) -> int:
     if idle < timedelta(minutes=10):
         return 1
     return 3 if idle < timedelta(hours=1) else 10
+
+
+async def _see_through[T](work: Coroutine[object, object, T] | asyncio.Task[T]) -> T:
+    """(fork) 做完 ``work`` 才让取消生效: 途中被取消也不打断它, 做完再抛 ``CancelledError``."""
+    task = work if isinstance(work, asyncio.Task) else asyncio.create_task(work)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        while not task.done():
+            with suppress(asyncio.CancelledError):
+                await asyncio.wait({task})
+        if not task.cancelled() and (error := task.exception()) is not None:
+            logger.warning("cloud115 work canceled midway failed", error=str(error))
+        raise
 
 
 def film_path(root: str, job: Cloud115Job) -> str:
@@ -93,6 +115,8 @@ class _CloudDownload:
         self._state = self._plan.cloud or CloudProgress()
         self._folder = self._state.folder or film_path(ctx.hot.cloud115.cloud_folder, job)
         """换过位置的话, 已经交了的仍在原处."""
+        self._replied: list[AddedLink] | None = None
+        """(fork) 这一次交链接 115 回的结果; 没回来为空."""
 
     async def run(self) -> None:
         if self._plan.cloud_files:  # 上次做完了, 没来得及记完成
@@ -141,7 +165,27 @@ class _CloudDownload:
         )
         async with self._ctx.connection.remote:
             folder_id = await cloud_folder(self._ctx, self._folder)
-        added = await self._cloud.add(links.urls, folder_id)
+        # (fork) 链接交出去以后要记下是哪个任务: 途中取消也等应答回来记完, 否则 115 上的任务没人撤
+        self._replied = None
+        sending = asyncio.create_task(self._send(links, folder_id, repeated))
+        try:
+            added, hashes = await _see_through(sending)
+        except asyncio.CancelledError:
+            await _see_through(self._canceled_while_sending(sending))
+            raise
+        if any(link.outcome is AddOutcome.NO_QUOTA for link in added):
+            await self._drop_tasks()
+            await self._save(current=None)
+            raise JobTrouble(Cloud115JobProblem.NO_QUOTA, "这个月的云下载配额用完了")
+        accepted = (AddOutcome.ADDED, AddOutcome.EXISTS)
+        refused = next((link for link in added if link.outcome not in accepted), None)
+        if refused is not None or None in hashes:
+            raise _NoFilm((refused.message if refused is not None else "") or "115 不收这个链接")
+        logger.info("cloud115 cloud download submitted", job=self._job_id, links=len(links.urls))
+
+    async def _send(self, links: LinkSet, folder_id: str, repeated: bool) -> tuple[list[AddedLink], list[str | None]]:
+        """交给 115 并记下任务."""
+        added = self._replied = await self._cloud.add(links.urls, folder_id)
         self._ctx.board.forget()
         if any(link.code == VERIFY_CODE for link in added):
             await self._save(current=None)
@@ -156,21 +200,37 @@ class _CloudDownload:
             for value, link in zip(hashes, added, strict=True)
             if link.outcome is AddOutcome.ADDED or repeated or value in earlier
         ]
-        accepted = (AddOutcome.ADDED, AddOutcome.EXISTS)
         await self._save(
             hashes=[value for value in hashes if value],
             ours=[value for value in ours if value],
             percent=0.0,
             changed_at=datetime.now(UTC),
         )
-        if any(link.outcome is AddOutcome.NO_QUOTA for link in added):
-            await self._drop_tasks()
-            await self._save(current=None)
-            raise JobTrouble(Cloud115JobProblem.NO_QUOTA, "这个月的云下载配额用完了")
-        refused = next((link for link in added if link.outcome not in accepted), None)
-        if refused is not None or None in hashes:
-            raise _NoFilm((refused.message if refused is not None else "") or "115 不收这个链接")
-        logger.info("cloud115 cloud download submitted", job=self._job_id, links=len(links.urls))
+        return added, hashes
+
+    async def _canceled_while_sending(self, sending: asyncio.Task[tuple[list[AddedLink], list[str | None]]]) -> None:
+        """(fork) 交链接途中这件被取消: 只留这一次 115 明说新收下的任务给 ``drop_canceled`` 撤.
+
+        不是取消 (暂停、盘点、程序退出) 的不动, 下次照记下的接着做.
+        """
+        row = await self._repo.cloud115_job(self._job_id)
+        if row is None or row.status != Cloud115JobStatus.CANCELED:
+            return
+        if self._replied is None:
+            error = None if sending.cancelled() else sending.exception()
+            if error is not None and not isinstance(error, (Rejected, LoginLost, Throttled)):
+                await self._uncanceled(f"交链接时没收到 115 的应答 ({error}), 115 上可能已经收下, 没撤")
+            return
+        new = [link.info_hash for link in self._replied if link.outcome is AddOutcome.ADDED and link.info_hash]
+        others = [value for value in self._state.ours if value not in new]
+        await self._save(hashes=new, ours=new)
+        if others:
+            await self._uncanceled(f"115 上本来就有的任务不是这一次交的, 没撤: {', '.join(others)}")
+
+    async def _uncanceled(self, reason: str) -> None:
+        reason = failures.reason_of(reason)
+        await self._save(uncanceled=reason)
+        _tell_uncanceled(self._job, reason)
 
     async def _earlier(self) -> set[str]:
         """这部片以前云下载时我们交过的任务."""
@@ -340,26 +400,56 @@ class _CloudDownload:
             await self._repo.cloud115_add_job(fetch_job(self._job, self._plan))
 
 
-async def _cancel(cloud: CloudDownloadApi, info_hashes: Sequence[str], board: CloudTaskBoard) -> None:
+async def _cancel(cloud: CloudDownloadApi, info_hashes: Sequence[str], board: CloudTaskBoard) -> Rejected | None:
+    """撤离线任务 (按任务编号). 115 拒绝时返回原因."""
     if not info_hashes:
-        return
+        return None
+    refused = None
     try:
         await cloud.cancel(info_hashes)
     except Rejected as exc:  # 多半是用户已经在 115 上删了
         task_issues.warn("取消 115 离线任务被拒 (可能还在下)", f"{len(info_hashes)} 个离线任务", exc)
         logger.warning("cloud115 cloud download cancel refused", error=str(exc))
+        refused = exc
     board.forget()
+    return refused
+
+
+def _tell_uncanceled(job: Cloud115Job, reason: str) -> None:
+    """(fork) 取消了但 115 上的离线任务可能还在: 进告警栏."""
+    logger.warning("cloud115 canceled job may leave a task", job=job.id, reason=reason)
+    failures.item(
+        "cloud115_cancel",
+        job.id,
+        "{n} 件取消了的云下载, 115 上可能还留着离线任务",
+        f"{job.number}: {reason}",
+        hint="到 115 网页的云下载里看, 不要的手动删",
+    )
 
 
 async def drop_canceled(repo: Repository, connection: Connection, board: CloudTaskBoard) -> None:
-    """用户取消了的, 把我们交给 115 的任务也取消. 已经下到的文件留着."""
+    """用户取消了的, 把我们交给 115 的任务也取消. 已经下到的文件留着. 撤不掉的原因记在这一件上."""
     for job in await repo.cloud115_unfinished_cancels():
         assert job.id is not None
         plan = plan_of(job)
+        detail = None
         if plan.cloud is not None:
-            await _cancel(connection.cloud, plan.cloud.ours, board)
-            plan.cloud = plan.cloud.model_copy(update={"hashes": [], "ours": []})
-        await repo.cloud115_change_job(job.id, plan=plan.model_dump(mode="json"), problem=None, detail=None)
+            ours = plan.cloud.ours
+            detail = plan.cloud.uncanceled or None
+            try:
+                refused = await _cancel(connection.cloud, ours, board)
+                # 被拒但列表里已经没有的是早就删了, 不算没撤掉
+                left = await find_tasks(connection.cloud, ours) if refused is not None else {}
+            except Cloud115Error as exc:  # 原因先记下, 留着下一轮再撤
+                await repo.cloud115_change_job(
+                    job.id, detail=f"115 上的离线任务还没撤掉, 之后再试: {failures.reason_of(exc)}"
+                )
+                raise
+            if left:
+                detail = failures.reason_of(f"115 拒绝撤掉离线任务 ({refused}): {', '.join(left)}")
+                _tell_uncanceled(job, detail)
+            plan.cloud = plan.cloud.model_copy(update={"hashes": [], "ours": [], "uncanceled": ""})
+        await repo.cloud115_change_job(job.id, plan=plan.model_dump(mode="json"), problem=None, detail=detail)
 
 
 def fetch_job(job: Cloud115Job, plan: JobPlan) -> Cloud115Job:

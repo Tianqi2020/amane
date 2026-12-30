@@ -124,7 +124,7 @@ class _Running:
 
 def _skipping(cloud: CloudProgress | None) -> dict[str, object]:
     """不要现在这组链接的云下载."""
-    changed = (cloud or CloudProgress()).model_copy(update={"skip": True, "accepted": False})
+    changed = (cloud or CloudProgress()).model_copy(update={"skip": True, "accepted": False, "uncanceled": ""})
     return JobPlan(cloud=changed).model_dump(mode="json")
 
 

@@ -109,7 +109,7 @@
 - 取回时记下每个视频的 SHA-1 与版本: 之后弃置或转码这部片时, 用它判断来源与是否核实过.
 - 换取回位置时只搬还没入库的影片 (`jobs/relocate.py`); 已入库的由整理移动.
 - 云下载 (`jobs/cloud.py`): 一次交一组链接 (`cloud_download/links.py`, 次序同论坛的链接清单), 没下成换下一组. 等 115 下载时停在 `WAITING` + `CLOUD_RUNNING`, 到点再看, 几部片合用一份任务列表 (`cloud_download/board.py`). 只取消我们自己交的任务; 换链接或取消都不删已经下到的文件.
-- 取消云下载分两步: 先标 `CANCELED` + `CLOUD_RUNNING`, 下一轮由 `drop_canceled` 到 115 上取消任务后清掉原因. 暂停时取消的等继续后处理.
+- 取消云下载分两步: 先标 `CANCELED` + `CLOUD_RUNNING`, 下一轮由 `drop_canceled` 到 115 上取消任务后清掉原因. 暂停时取消的等继续后处理. 取消时链接正在交出去的, 等应答回来记下任务再停, 只撤这一次 115 明说新收下的 (按任务编号); 应答没回来、115 上本来就有而没撤、115 拒绝撤且任务还在的, 原因记在这一件上并进告警栏.
 - 云下载的文件夹 (`cloud115.cloud_folder`) 不盘点、不整理 (`scope.py::Scope.covers`), 里面有什么只记在 `JobPlan.cloud_files`: 取回时用它代替索引, 换位置时用它找要搬的 (`jobs/cloud_move.py`).
 - 论坛的影片内容没有核实过, 取回后记 `verified=False`: 之后弃置时归到「未核实」.
 - 撤销弃置而包只在 115 上时, 由 `jobs/undiscard.py` 取回后提交 `DISCARD_RESTORE`. 包在不在本机由 `GET /metadata/{id}/discard/archives` 判断, 只在 115 上的不算丢失, 撤销接口对它返回 409.

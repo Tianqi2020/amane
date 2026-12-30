@@ -115,6 +115,8 @@ class CloudProgress(BaseModel):
     """用户要换一个帖子."""
     accepted: bool = False
     """番号对不上, 用户看过说照样要."""
+    uncanceled: str = ""
+    """(fork) 取消时有离线任务可能没撤掉的原因, 给用户看."""
 
 
 class JobPlan(BaseModel):

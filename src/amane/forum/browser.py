@@ -475,20 +475,23 @@ class ForumBrowser:
         )
         if await self._verify_button(page, selector, resource_id) != "free":
             raise ItemFailed("quota_unknown")  # 静态解析说免费、实时按钮不是: 判断不了, 不点 (不记付费终态)
+        clicked = False
         try:
             async with page.expect_download(timeout=DOWNLOAD_TIMEOUT_MS) as pending:
                 await page.click(selector)  # 只点一次
+                clicked = True
             download = await pending.value
             name = safe_filename(download.suggested_filename or "", fallback=safe_filename(attachment.filename))
             target = dest_dir / name
             await download.save_as(str(target))
+            saved_bytes = target.stat().st_size
         except Exception as exc:
             if type(exc).__name__ == _TARGET_CLOSED:
                 raise ForumStopped(StopReason.BROWSER_UNAVAILABLE) from exc
             dialog = await _dismiss_dialog(page)
             logger.warning("forum download failed", error_class=type(exc).__name__, dialog_appeared=dialog)
-            raise ItemFailed("download_failed") from exc
-        if target.stat().st_size > MAX_ATTACHMENT_BYTES:
+            raise ItemFailed("download_failed", clicked=clicked) from exc
+        if saved_bytes > MAX_ATTACHMENT_BYTES:
             target.unlink(missing_ok=True)
             return Downloaded(parsed, None, rejected="attachment_too_large", charged=True)  # 已下载已扣次数; 终态
         return Downloaded(parsed, target)
