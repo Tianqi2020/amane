@@ -148,7 +148,8 @@ class ActorOverviewRepoMixin(RepositoryMixinBase):
                 return []
             queries = [stmt.where(col(Actor.id).in_(chunk)) for chunk in chunks(ids)]
         async with self._session() as session:
-            candidates = sorted(int(i) for q in queries for i in (await session.exec(q)).all() if i is not None)
+            found = [i for q in queries for i in (await session.exec(q)).all()]
+            candidates = sorted(int(i) for i in found if i is not None)
             out: list[int] = []
             for part in chunks(candidates):
                 actors = (await session.exec(select(Actor).where(col(Actor.id).in_(part)))).all()
