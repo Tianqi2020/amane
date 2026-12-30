@@ -10,6 +10,7 @@
   人工判定 (第二层) 优先于它, 用户可以改判.
 - (用户 12-27, 清单 A-32) 题面里每一处给打码所在的整句, 打码两侧各不超过 250 字 (见 ``_context``); 同一句有几处打码时各处
   各出一题、各带一份整句. 这次问到并得到答复的处, 发出去的那段文字记在 ``UnmaskSpan.asked_context``, 沿用旧答案时跟着沿用.
+  作答的型号记在 ``UnmaskSpan.model``, 同样跟着沿用; 旧记录没记的留空, 不补. 备用型号答的与主用答的一样用.
 - 已经按模型答案填好的处又判到时 (候选变了、强制重新裁决): 两个以上达到门槛 → 退回打码、进待审 (用户 12-29); 否则新的最高把握度
   比现在填的高才换. 只限模型填的, 人工判定与用户改过的不动.
 - 各候选的分数与模型的理由记在 ``UnmaskSpan.scores`` / ``model_reason`` (填上或进待审都记), 审核页列出.
@@ -92,6 +93,8 @@ class UnmaskRuling(BaseModel):
     scores: dict[str, Confidence] = Field(default_factory=dict)
     """字 → 把握度. 解析出的答复必含全部候选, 可能带不在候选里的字."""
     reason: str = ""
+    model: str = ""
+    """作答的型号, 由发请求的一方填 (不从答复正文读); 不知道为空."""
 
 
 class _Scored(BaseModel):
@@ -355,7 +358,12 @@ def apply_rulings(
             if picked is None or ruling is None:
                 if ruling is not None and ruling.scores:
                     span = span.model_copy(
-                        update={"scores": dict(ruling.scores), "model_reason": ruling.reason, "asked_context": sent}
+                        update={
+                            "scores": dict(ruling.scores),
+                            "model_reason": ruling.reason,
+                            "asked_context": sent,
+                            "model": ruling.model,
+                        }
                     )
                 spans.append(span)
                 continue
@@ -371,6 +379,7 @@ def apply_rulings(
                         "scores": dict(ruling.scores),
                         "model_reason": ruling.reason,
                         "asked_context": sent,
+                        "model": ruling.model,
                         "suggestion": None,
                         "reason": f"大模型裁决: {ruling.reason}".strip(": ") if ruling.reason else "大模型裁决",
                     }
@@ -412,7 +421,9 @@ def cached_rulings(
                 and span.scores
                 and tuple(span.options) == question.options
             ):
-                out[question.id] = UnmaskRuling(id=question.id, scores=dict(span.scores), reason=span.model_reason)
+                out[question.id] = UnmaskRuling(
+                    id=question.id, scores=dict(span.scores), reason=span.model_reason, model=span.model
+                )
                 break
             if (
                 span.start == question.start
@@ -424,7 +435,9 @@ def cached_rulings(
                 and span.confidence is not None
             ):
                 reason = span.reason.removeprefix("大模型裁决").lstrip(": ")
-                out[question.id] = UnmaskRuling(id=question.id, scores={span.fill: span.confidence}, reason=reason)
+                out[question.id] = UnmaskRuling(
+                    id=question.id, scores={span.fill: span.confidence}, reason=reason, model=span.model
+                )
                 break
     return out
 

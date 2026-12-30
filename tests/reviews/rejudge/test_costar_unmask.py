@@ -461,6 +461,30 @@ async def test_pending_costar_male_but_protected_stays_pending(repo: Repository)
     assert {v.outcome for v in verdicts} == {RejudgeOutcome.RETAG}
 
 
+@pytest.mark.parametrize(
+    "snapshot",
+    [{"tags": ["ニューハーフ"], "title": "題"}, {"placeholder_values": {"actor_marks": ["大沢真司:TS"]}}],
+    ids=["tags", "actor_marks"],
+)
+async def test_pending_costar_male_is_not_protected_by_legacy_nfo_alone(
+    repo: Repository, snapshot: dict[str, object]
+) -> None:
+    """只有旧 NFO 带变性题材标签 / 演员标记时, 男优照常撤回: 旧 NFO 不作判定依据."""
+    from amane.config import HotSettings
+    from amane.reviews.rejudge.costar import CostarRejudger
+
+    meta_id, _, _ = await _recheck_setup(repo, "RQ-10", with_file=True, entry_name="大沢真司")
+    await repo.upsert_metadata("RQ-10", raw={"local_nfo": snapshot})
+    await repo.upsert_metadata(
+        "RQ-10M",
+        raw={"javdb": {"actors": [{"name": "女優Z", "gender": "female"}, {"name": "大沢真司", "gender": "male"}]}},
+    )
+    await repo.replace_costar_records(meta_id, [_entry("大沢真司", groups=["wayback_dmm"])])
+    rows = [r.record for r in (await repo.list_costar_rows(status=CostarStatus.PENDING, offset=0, limit=10))[0]]
+    verdicts = await CostarRejudger(repo, HotSettings()).judge_rows(rows)
+    assert [v.outcome for v in verdicts] == [RejudgeOutcome.WITHDRAW]
+
+
 async def test_noted_name_already_settled_after_cleaning_is_withdrawn(repo: Repository) -> None:
     """名字带 ほか計N名: 清洗后的人已在名单里 -> 直接撤回, 不再给 needs_rescrape (否则缓存重算后仍是同一结论, 循环)."""
     from amane.config import HotSettings

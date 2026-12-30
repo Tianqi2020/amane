@@ -64,7 +64,7 @@ from .login_probe import LoginProbe, LoginState, detect_login_state, detect_susp
 from .queue_clock import queue_wait  # (fork) 任务层让位: 等名额也是排队
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Callable, Generator, Iterable, Mapping, Sequence
+    from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Iterable, Mapping, Sequence
     from pathlib import Path
 
     from curl_cffi.requests import Response
@@ -989,12 +989,14 @@ class HttpClient:
         data: Mapping[str, str],
         cookies: Mapping[str, str] | None = None,
         timeout: float | None = None,
+        confirm: Callable[[], Awaitable[bool]] | None = None,  # (fork)
     ) -> FormPostResult:
         """表单 POST 经 solver 发出 (站点前有 Cloudflare, 直连 POST 会 403; ``post_html`` 只管直连).
 
         与渲染同一套名额与限速: 占本站并发名额、取限速许可 (同时计入请求预算, 预算用完或站点被停用时抛 ``SourceError``
         ``RATE_LIMITED`` / ``ACCOUNT_SUSPENDED``, 不发请求). 没配浏览器通道 / solver 抛 ``SourceError(CRAWLER_UNAVAILABLE)``.
         返回的是站点自己的状态与正文, 业务判定 (4xx / 登录页) 由调用方做.
+        ``confirm``: 名额、限速、过盾都等完、真正发出前调用; 返回假就不发, 抛 ``SendWithdrawn``.
         """
         if self._browser is None:
             raise SourceError(
@@ -1012,6 +1014,7 @@ class HttpClient:
                     scope=self._scope(
                         url
                     ),  # (fork) JavLibrary 状态同步: 带 cookie 的直连 POST 按站点范围复用 clearance
+                    confirm=confirm,  # (fork)
                 )
         # 空正文不判 (写接口成功时可能就是空应答); 有正文先过一遍拦截页判定 (挑战页 / 封禁 / 登录页等).
         reason = classify_block(result.body) if result.body else None

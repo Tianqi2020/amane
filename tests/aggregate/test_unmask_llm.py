@@ -376,3 +376,52 @@ async def test_sent_context_is_kept_on_the_record() -> None:
     # 请求失败: 没有得到答复, 不记.
     [failed], _ = await resolve_with_llm(_Asker("高", 0.95, fail=True), "N-1", "片名", [record], 0.8)
     assert failed.spans[0].asked_context == ""
+
+
+class _ModelAsker(_Asker):
+    """(fork) 答复带作答型号的提问方."""
+
+    def __init__(self, model: str, *, tie: bool = False, fail: bool = False) -> None:
+        super().__init__("高", 0.95, fail=fail)
+        self.model, self.tie = model, tie
+
+    async def adjudicate_unmask(
+        self, number: str, title: str, questions: Sequence[UnmaskQuestion]
+    ) -> dict[int, UnmaskRuling] | None:
+        got = await super().adjudicate_unmask(number, title, questions)
+        if got is None:
+            return None
+        both = {"中": 0.95, "高": 0.95}  # 两个候选都过门槛: 进待审
+        return {
+            i: r.model_copy(update={"model": self.model, "scores": both if self.tie else r.scores})
+            for i, r in got.items()
+        }
+
+
+@pytest.mark.asyncio
+async def test_answering_model_is_kept_per_span() -> None:
+    record = _record("女子●生と。")
+    # 旧记录 / 没问过的处不写这个字段.
+    assert "model" not in record.spans[0].model_dump(mode="json")
+    # 填上与进待审的处都记.
+    [done], _ = await resolve_with_llm(_ModelAsker("claude-opus-5-5"), "N-1", "片名", [record], 0.8)
+    assert done.spans[0].model_dump(mode="json")["model"] == "claude-opus-5-5"
+    [pending], _ = await resolve_with_llm(_ModelAsker("claude-opus-5-5", tie=True), "N-1", "片名", [record], 0.8)
+    assert pending.spans[0].status is UnmaskStatus.REVIEW and pending.spans[0].model == "claude-opus-5-5"
+    # 请求失败: 不记.
+    [failed], _ = await resolve_with_llm(_ModelAsker("claude-opus-5-5", fail=True), "N-1", "片名", [record], 0.8)
+    assert "model" not in failed.spans[0].model_dump(mode="json")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tie", [False, True])
+async def test_reused_answer_keeps_its_model(tie: bool) -> None:
+    record = _record("女子●生と。")
+    [prior], _ = await resolve_with_llm(_ModelAsker("claude-opus-5-5", tie=tie), "N-1", "片名", [record], 0.8)
+    quiet = _ModelAsker("claude-opus-5-6")
+    [again], stats = await resolve_with_llm(quiet, "N-1", "片名", [record], 0.8, [prior])
+    assert quiet.calls == [] and stats.cached == 1 and again.spans[0].model == "claude-opus-5-5"
+    # 旧记录没记型号: 沿用时留空, 不补.
+    old = prior.model_copy(update={"spans": [prior.spans[0].model_copy(update={"model": ""})]})
+    [kept], _ = await resolve_with_llm(quiet, "N-1", "片名", [record], 0.8, [old])
+    assert quiet.calls == [] and "model" not in kept.spans[0].model_dump(mode="json")

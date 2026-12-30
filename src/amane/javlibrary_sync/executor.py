@@ -32,7 +32,7 @@ import structlog
 
 from ..crawlers.parsing import is_same_number
 from ..db.repos import LedgerEntry, RemoteRow
-from ..db.repos.javlibrary_diff import DECISION_DONE, DECISION_FAILED, DECISION_PENDING
+from ..db.repos.javlibrary_diff import DECISION_DONE, DECISION_FAILED, DECISION_PENDING, DecisionRow
 from . import gateway as gateway_module
 from .codes import fold_key
 from .diffs import CLOUD_WRITES, DiffAction, DiffCategory
@@ -66,6 +66,8 @@ ALREADY = "already"
 """决定不用写: 账号上已经是目标状态."""
 LOCAL_CHANGED = "local_changed"
 """决定不再成立: 批准后本地情况变了 (如原本要撤「已拥有」的片下载回来了)."""
+CANCEL_TOO_LATE = "cancel_too_late"
+"""决定清掉时写请求已经发出: 写成了, 历史里补记."""
 _NOT_APPLIED_STOPS = frozenset(
     {
         StopReason.LOGIN_LOST,
@@ -157,6 +159,8 @@ class SyncExecutor:
         self._requests = 0
         self._verified = False
         """本次运行是否已核对过一次写入 (第一部写完后重开详情页看按钮变了没有)."""
+        self._decisions: dict[int, DecisionRow] = {}
+        """开跑时读到的待执行决定; 写请求发出后决定被清掉的, 按它补历史."""
         self._codes: dict[str, str] = {}
         """账号清单里读到的 折叠番号 (``fold_key``) → 站内编号 (免去搜索)."""
 
@@ -169,18 +173,23 @@ class SyncExecutor:
         self._requests += 1
 
     async def _read_list(self, kind: ListKind) -> list[ListEntry]:
+        """读全一份清单; 读不全 (该有条目的页解析出 0 条, 或条数少于页首的清单总数) 整个任务停, 不拿半份清单当快照."""
         cfg = self._cfg
         entries: list[ListEntry] = []
-        page, last = 1, 1
+        page, last, total = 1, 1, None
         while page <= last:
             await self._pace(cfg.list_interval_min_s, cfg.list_interval_max_s)
             got = await self._gateway.fetch_list(kind, page)
             if page == 1:
-                last = got.last_page
-            if not got.entries:
-                break
+                last, total = got.last_page, got.total
+            if not got.entries and (last > 1 or total):
+                logger.warning("javlibrary sync list incomplete", list=kind.value, page=page, read=len(entries))
+                raise SyncStopped(StopReason.PAGE_UNRECOGNIZED)
             entries.extend(got.entries)
             page += 1
+        if total is not None and len(entries) < total:
+            logger.warning("javlibrary sync list incomplete", list=kind.value, read=len(entries), total=total)
+            raise SyncStopped(StopReason.PAGE_UNRECOGNIZED)
         return entries
 
     # --- 总流程 ---
@@ -266,6 +275,7 @@ class SyncExecutor:
         decisions = await self._repo.javlibrary_decisions([DECISION_PENDING])
         if not decisions:
             return []
+        self._decisions = {d.id: d for d in decisions}
         local = await local_state(self._repo)
         actions: dict[tuple[str, StateKind, bool], Action] = {}
         already: list[int] = []
@@ -294,7 +304,7 @@ class SyncExecutor:
 
     async def _still_pending(self, actions: list[Action]) -> list[Action]:
         """只留决定还在待执行的动作; 合并过的几条里还有一条在就照做."""
-        pending = {d.id for d in await self._repo.javlibrary_decisions([DECISION_PENDING])}
+        pending = await self._repo.javlibrary_decisions_pending([i for a in actions for i in a.decision_ids])
         return [
             replace(a, decision_ids=ids) for a in actions if (ids := tuple(i for i in a.decision_ids if i in pending))
         ]
@@ -407,6 +417,8 @@ class SyncExecutor:
             except SyncStopped as stop:
                 if stop.reason in _NOT_APPLIED_STOPS:
                     await self._repo.javlibrary_ledger_save(_set_pending(current, action.kind, None))
+                else:  # 不知道写没写成
+                    await self._restore_deleted(action, DECISION_FAILED, stop.reason.value)
                 raise
             except ItemFailed as failure:
                 logger.warning(
@@ -418,8 +430,14 @@ class SyncExecutor:
                 )
                 if _not_applied(failure.category):
                     current = _set_pending(current, action.kind, None)
-                for done in unverified:
-                    current = _after_write(current, done.kind, done.add, self._now())
+                else:
+                    await self._restore_deleted(action, DECISION_FAILED, failure.category)
+                if unverified:  # 前面写的还没核对: 核对过才记「已写成」
+                    try:
+                        current = await self._confirm_writes(key, unverified, current)
+                    except SyncStopped:
+                        await self._record_failure(current, failure.category, [action])
+                        raise
                 await self._record_failure(current, failure.category, [action])
                 return Outcome.FAILED
             if not sent:  # 网关发请求前发现已取消: 什么都没写, 不计失败
@@ -438,14 +456,24 @@ class SyncExecutor:
             await self._repo.javlibrary_ledger_save(current)  # 站内编号已查到, 记下
             return Outcome.SOFT
         if not self._verified:
-            await self._verify_first_write(key, written, current)
-            self._verified = True
-            for action in unverified:
-                current = _after_write(current, action.kind, action.add, self._now())
-            await self._repo.javlibrary_ledger_save(current)
-            for action in unverified:
-                await self._written(current, action)
+            await self._confirm_writes(key, written, current)
         return Outcome.OK
+
+    async def _confirm_writes(self, key: str, actions: list[Action], row: LedgerEntry) -> LedgerEntry:
+        """本次运行第一部的写入: 重开详情页核对, 过了才记账本、计数、决定记完成. 返回更新后的账本行."""
+        try:
+            await self._verify_first_write(key, actions, row)
+        except SyncStopped as stop:
+            for action in actions:  # 请求发出去了、没核对上
+                await self._restore_deleted(action, DECISION_FAILED, stop.reason.value)
+            raise
+        self._verified = True
+        for action in actions:
+            row = _after_write(row, action.kind, action.add, self._now())
+        await self._repo.javlibrary_ledger_save(row)
+        for action in actions:
+            await self._written(row, action)
+        return row
 
     async def _written(self, row: LedgerEntry, action: Action) -> None:
         """一个写入已确认: 计数、账号快照跟上、决定记完成."""
@@ -460,6 +488,11 @@ class SyncExecutor:
             watched=action.add if action.kind is StateKind.WATCHED else None,
         )
         await self._repo.javlibrary_decision_finish(action.decision_ids, DECISION_DONE)
+        await self._restore_deleted(action, DECISION_DONE, CANCEL_TOO_LATE)
+
+    async def _restore_deleted(self, action: Action, status: str, error: str) -> None:
+        rows = [self._decisions[i] for i in action.decision_ids if i in self._decisions]
+        await self._repo.javlibrary_decision_restore(rows, status, error)
 
     async def _verify_first_write(self, key: str, actions: list[Action], row: LedgerEntry) -> None:
         """本次运行第一部写完后重开详情页, 对应按钮必须真的变成写入的状态; 否则立即停 (写接口参数或应答判定有问题)."""

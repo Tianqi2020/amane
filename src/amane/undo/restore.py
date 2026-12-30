@@ -974,6 +974,10 @@ async def restore(
         # 上次放回到一半时别名已经改过一些: 和那时留下的样子比, 不和记录写完时比
         await restorer.find_stale_aliases(entries, earlier.get("aliases", payload.get("aliases_after")))
         finished = 0
+        # (fork, Q336) 放回改了演员表要记进第二层; 在函数里导入, 避开 ``undo`` 与仓库层的环
+        from ..lineage.restore_trail import CastTrail
+
+        trail = CastTrail(session, entries, record_id=record_id, title=record.title)
 
         async def note() -> str:
             kept = {k: v for k, v in asdict(result).items() if k in ("restored", "missing", "skipped", "notes")}
@@ -1000,6 +1004,7 @@ async def restore(
             record.restored_note = await note()
             session.add(record)
             await recorder.commit()
+            await trail.close_part()
             await asyncio.sleep(YIELD_SECONDS)
             from ..db.repos.base import acquire_write_lock  # 放在这里: 顶层导入会和仓库层成环
 
@@ -1008,6 +1013,7 @@ async def restore(
             if recorder.record.id is not None:
                 await session.refresh(recorder.record)
             restorer.current.clear()
+            await trail.open_part(restorer.ids, result.inserted)
             held = time.monotonic()
 
         if moved := payload.get("moved"):  # 先把文件搬回来, 文件真的在了才放回库行
@@ -1025,6 +1031,7 @@ async def restore(
             restorer.unmoved = await asyncio.to_thread(move_back, moved)
             restorer.returned = (returned | going) - set(restorer.unmoved)
             result.missing += [{"table": "files", "id": p, "reason": r} for p, r in restorer.unmoved.items()]
+        await trail.open_part(restorer.ids, result.inserted)
         for saved in body.get("parents", []):
             await restorer.parent(saved)
         deleted = [e for e in entries if e["after"] is None]
@@ -1070,6 +1077,7 @@ async def restore(
             record.restored_note = json.dumps({**earlier, "returned": sorted(restorer.returned)}, ensure_ascii=False)
             session.add(record)
         new = await recorder.commit()
+        await trail.close_part()
         result.record_id = new.id if new is not None else None
     return result
 

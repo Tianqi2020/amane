@@ -46,9 +46,9 @@ class TraceQuery:
     product_mismatch: bool = False
     """来源站的商品编号与同一次判定里 dmm 的不一致."""
     ever_affected: bool = False
-    """包括已被取代的行, 且来源快照在写入时或之后任何一次判定里是被排除 / 定不下 / 存疑的: 查以前写进库、后来被判为另一部的值."""
+    """包括已被取代的行, 且来源快照在写入时或之后任何一次判定里是被排除 / 定不下的 (存疑不算): 查以前写进库、后来被判为另一部的值."""
     locked_barred: bool = False
-    """锁定的值, 来源站的当前判定是被排除 / 定不下 / 存疑."""
+    """锁定的值, 来源站在写入那次判定里是被排除 / 定不下的 (存疑不算)."""
     include_superseded: bool = False
     limit: int = 1000
 
@@ -246,7 +246,7 @@ async def selfcheck(
 ) -> list[SelfCheckIssue]:
     """库里每个当前值都必须有来源记录. ``current`` 是主库当前条目的 ``{number, variant, lineage_judgment_id, <值列>...}``.
 
-    列出: 没有指针 / 指针不是当前判定 / 某字段有值却没有当前记录 / 记录里的值与库里不一致 / 值来自被排除、定不下、存疑的站;
+    列出: 没有指针 / 指针不是当前判定 / 某字段有值却没有当前记录 / 记录里的值与库里不一致 / 值来自被排除、定不下的站 (存疑不算);
     给了 ``snapshot_hashes`` (来源库里有的影片快照哈希) 时还列出记的快照在来源库找不到的字段.
     (fork, Q336) 另有两类演员表改动记录的问题: ``cast_change_missing`` (现行演员表与这部片名单轨道最近一行的 ``after_list`` 对不上,
     即漏记; 只比有 ``cast_changes`` 行的片, 补记之前的旧片不报) 、``cast_bulk_unrecorded`` (批量语句改过演员表、没逐片记) 与 ``unexplained`` (原因对不上任何信号的行数, 一条汇总).

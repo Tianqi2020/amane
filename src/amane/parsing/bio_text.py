@@ -146,7 +146,7 @@ def drop_other_birthday(text: str | None, adopted: str | None) -> str | None:
     partial = ours is None or "00" in ours.groups()[1:]
     if not text or (partial and not _PARTIAL_ADOPTED.fullmatch(value)):
         return text
-    mine = None if partial else tuple(int(g) for g in ours.groups())  # type: ignore[union-attr]
+    mine = None if partial else tuple(int(g) for g in ours.groups())  # type: ignore[union-attr]  # partial 为假时 ours 必已匹配
 
     def other(found: re.Match[str]) -> bool:
         day = (int(found["y"]), int(found["m"]), int(found["d"]))

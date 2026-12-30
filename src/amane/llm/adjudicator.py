@@ -91,6 +91,8 @@ OFFLINE_FAILURE = "离线重算不调用模型"
 """失败类别: 离线重算的模型闸门没放行 (答复按失败处理, 不记成接口故障)."""
 
 _last_failure: ContextVar[str] = ContextVar("adjudicator_last_failure", default="")
+_last_model: ContextVar[str] = ContextVar("adjudicator_last_model", default="")
+"""(fork) 上一份拿到的答复由哪个型号作答 (打码还原逐处记型号用)."""
 
 
 def failure_reason() -> str:
@@ -345,6 +347,11 @@ class _BaseAdjudicator:
         self._store = store
         self._signature = signature
 
+    def _note_model(self, answered: str | None) -> None:
+        """(fork) 读不到实际作答的型号时记请求时的型号名."""
+        requested = self._signature.model.partition("/")[2] if self._signature is not None else ""
+        _last_model.set(answered or requested)
+
     async def _ask(self, number: str, system: str, user: str) -> str | None:
         """发一次请求取正文; 失败返回 None."""
         raise NotImplementedError
@@ -369,6 +376,7 @@ class _BaseAdjudicator:
         answer = await self._ask_answer(number, system, user)
         if answer.text is None:
             _last_failure.set(answer.failure)
+        self._note_model(answer.model)
         return answer.text
 
     async def _ask_kept(
@@ -396,6 +404,7 @@ class _BaseAdjudicator:
                 kept = None
             if kept is not None:
                 logger.info("adjudicator reused kept ruling", number=number, kind=kind, ruling_id=kept.id)
+                _last_model.set(kept.model)
                 return kept.response
         if self._offline_blocked(fields):
             return None  # 留存里没有: 离线重算不问模型 (已记「需要模型」)
@@ -403,6 +412,7 @@ class _BaseAdjudicator:
         text = answer.text
         if text is None:
             _last_failure.set(answer.failure)
+        self._note_model(answer.model)
         if text is None or not text.strip() or not accept(text):
             return text
         record = RulingRecord(
@@ -491,7 +501,10 @@ class _BaseAdjudicator:
             # (fork) 有题没答全的答复不留存, 下次重问
             accept=lambda t: len(parse_unmask_rulings(t, questions) or {}) == len(questions),
         )
-        return parse_unmask_rulings(text, questions)
+        rulings = parse_unmask_rulings(text, questions)
+        if rulings is None:
+            return None
+        return {i: ruling.model_copy(update={"model": _last_model.get()}) for i, ruling in rulings.items()}
 
     async def suggest_reviews(
         self, kind: ReviewSuggestionKind, questions: Sequence[SuggestQuestion]
@@ -545,7 +558,7 @@ class LLMAdjudicator(_BaseAdjudicator):
             except Exception as e:
                 logger.warning("adjudicator request failed", number=number, error=str(e))
                 return LlmAnswer(None, failure=_api_failure(e))
-        return LlmAnswer(response.text or None, failure="" if response.text else "空结果")
+        return LlmAnswer(response.text or None, response.model_name, failure="" if response.text else "空结果")
 
 
 class ClaudeCliAdjudicator(_BaseAdjudicator):

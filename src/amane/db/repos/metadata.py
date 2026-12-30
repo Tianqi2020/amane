@@ -2035,7 +2035,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             found: set[str] = set()
             for chunk in chunks(wanted):
-                stmt = select(Metadata.number).where(func.upper(col(Metadata.number)).in_(chunk))
+                # 走 ix_metadata_number
+                stmt = select(Metadata.number).where(col(Metadata.number).collate("NOCASE").in_(chunk))
                 found.update(n.upper() for n in (await session.exec(stmt)).all())
             return found
 

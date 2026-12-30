@@ -31,6 +31,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
 from ... import task_issues  # (fork)
+from ...lineage.guard import detached_scope  # (fork)
 from ...operator_context import current_operator  # (fork)
 from ...parsing.placeholder import is_placeholder
 from ...task_warnings import RESULT_KEY as WARNINGS_KEY  # (fork)
@@ -1127,7 +1128,8 @@ class TasksRepoMixin(RepositoryMixinBase):
                 return
             async with self._write_session() as session:
                 await acquire_write_lock(session)
-                relinked = await relink_unlinked_actor_films(session, candidates)
+                with detached_scope():  # (fork, Q336) 提交可能发生在刮削的范围里, 补挂到别的片要有自己的记录
+                    relinked = await relink_unlinked_actor_films(session, candidates)
                 session.info.pop(RELINK_NAMES_KEY, None)  # 补挂里新建的实体不再引出下一轮
                 await session.commit()
             if relinked:
@@ -1370,9 +1372,10 @@ class TasksRepoMixin(RepositoryMixinBase):
         if not wanted:
             return set()
         stamp = since.astimezone(UTC).replace(tzinfo=None) if since.tzinfo is not None else since
+        # type / status 写字面量、番号表达式与部分索引 ix_tasks_scrape_done_number 一字不差, 才用得上它 (绑定参数不行).
         stmt = text(
             "SELECT DISTINCT UPPER(json_extract(t.payload, '$.number')) FROM tasks t, json_each(t.result, '$.outcomes') o "
-            "WHERE t.type = :scrape AND t.status = :done AND t.finished_at > :since "
+            "WHERE t.type = 'SCRAPE' AND t.status = 'DONE' AND t.finished_at > :since "
             "AND UPPER(json_extract(t.payload, '$.number')) IN :numbers "
             "AND json_extract(o.value, '$.outcome') = 'ok' "
             "AND (json_extract(o.value, '$.site') = :site OR json_extract(o.value, '$.site') LIKE :site_prefix)"
@@ -1384,8 +1387,6 @@ class TasksRepoMixin(RepositoryMixinBase):
                 rows = await connection.execute(
                     stmt,
                     {
-                        "scrape": TaskType.SCRAPE.name,
-                        "done": TaskStatus.DONE.name,
                         "since": str(stamp),
                         "numbers": batch,
                         "site": site,
