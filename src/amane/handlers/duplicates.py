@@ -3,6 +3,7 @@
 import asyncio
 import os
 import unicodedata
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
@@ -10,6 +11,7 @@ from typing import TYPE_CHECKING, Protocol
 import structlog
 
 from ..db.models import DuplicateResolution, DuplicateReviewStatus, MediaFile, Metadata
+from ..db.repos import DuplicateAlreadyResolved
 from ..library import (
     MEDIA_EXTENSIONS,
     TrashBatch,
@@ -127,12 +129,13 @@ async def duplicate_gate(repo: Repository, media_file: MediaFile, metadata: Meta
     「两个都留」只对批准时的候选有效, 之后出现新的重复就重新拦下.
     """
     assert media_file.id is not None and metadata.id is not None
+    since = datetime.now(UTC)  # (fork) 查重要读盘, 期间用户可能在审核页处理掉这一条
     duplicates = await find_duplicates(repo, media_file, metadata)
     review = await repo.get_duplicate_review_by_media(media_file.id)
     if not duplicates:
         if review is not None and review.status is DuplicateReviewStatus.PENDING:
             assert review.id is not None
-            await repo.resolve_duplicate(review.id, DuplicateResolution.SOURCE_CHANGED)
+            await repo.resolve_duplicate(review.id, DuplicateResolution.SOURCE_CHANGED, only_pending=True)
         return None
     if (
         review is not None
@@ -143,7 +146,17 @@ async def duplicate_gate(repo: Repository, media_file: MediaFile, metadata: Meta
         return None
     first = duplicates[0]
     assert first.id is not None
-    await repo.hold_duplicate(media_file.id, first.id, metadata.id, media_file.path, first.path)
+    try:
+        await repo.hold_duplicate(media_file.id, first.id, metadata.id, media_file.path, first.path, since=since)
+    except DuplicateAlreadyResolved:
+        # (fork) 用户已处理: 审核行不动; 查重结果是处理前算的, 这一轮仍不整理, 除非批准并存覆盖了全部候选
+        current = await repo.get_duplicate_review_by_media(media_file.id)
+        if (
+            current is not None
+            and current.resolution is DuplicateResolution.KEEP_BOTH
+            and {d.id for d in duplicates} <= set(current.approved_other_ids or [])
+        ):
+            return None
     return first
 
 

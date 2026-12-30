@@ -647,8 +647,7 @@ async def _void_marked_films(repo: Repository, lineage: LineageStore, sources: S
 
 async def _catalog_cover_missed(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """DMM 最近一次没搜到、系列清单封面文件夹编号与商品编号不同的片."""
-    if sources is None:
-        raise RuntimeError("来源库未就绪, 规则重跑留到下次")  # 抛出 = 登记不记完成
+    sources = await _require_sources(sources)
     listed = await repo.catalog_mono_cover_numbers()
     missed = {number.upper() for _, number in await sources.latest_missed("dmm")}
     return await _films_numbered(repo, missed & listed)

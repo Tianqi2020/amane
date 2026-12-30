@@ -63,7 +63,7 @@ class FileInfo:
     content_type: ContentType
     prefix: str
     cd: int | None = None
-    #: 中字: 路径之外的输入 (库里的生效值 ``MediaFile.has_subtitle``), 不由文件名推出. 文件名里的「中字」「-C」不算.
+    #: (fork) 中字: 路径之外的输入 (库里的生效值 ``MediaFile.has_subtitle``), 不由文件名推出. 文件名里的「中字」「-C」不算.
     has_subtitle: bool = False
     mosaic: Mosaic | None = None
     definition: str | None = None
@@ -181,7 +181,7 @@ _WESTERN_NAMES: dict[str, str] = {
 }
 
 _CATALOG_NUMBER = re.compile(r"[A-Z]{2,}-\d{2,}[Z]?")
-_AMATEUR_NUMBER = re.compile(r"\d{2,}[A-Z]{2,}-\d{2,}[A-Z]?")
+_AMATEUR_NUMBER = re.compile(r"\d{2,}[A-Z]{2,}-\d{2,}[A-Z]?")  # (fork)
 #: 字母与数字同在前缀内的番号 (R18-292). 过宽回退会匹配其中的 18-292, 因此须在其之前按整段提取.
 _DIGIT_PREFIX_CATALOG = re.compile(r"[A-Z]{1,4}\d{1,4}-\d{2,4}[A-Z]?")
 _DMM_CONCAT = re.compile(r"([A-Z]{2,})00(\d{3})")
@@ -196,7 +196,7 @@ _ESCAPE_MARKERS = (
     "4K",
     "4KS",
     "8K",
-    "6K",
+    "6K",  # (fork)
     "5K",
     # 数字分辨率须逐个列出. 未被剥除时其数字片段会被番号规则当作番号
     # (120115_318-mura-1080p → MURA-1080). 匹配要求两侧为分隔符, 故 1080p60 不受影响.
@@ -233,7 +233,7 @@ _ESCAPE_MARKERS = (
 
 _ROOT_PARTS = frozenset({"/", ".", ""})
 _CD_DIR = re.compile(r"^(?:CD|PART)(\d{1,2})$", re.IGNORECASE)
-#: 结尾 ``-N`` 分集之后允许跟的标记 (中字 / 破解 / 分辨率), 与这些标记各自的识别规则同口径 (SIVR-514-1-U, FC2PPV-2903593-5-C).
+#: (fork) 结尾 ``-N`` 分集之后允许跟的标记 (中字 / 破解 / 分辨率), 与这些标记各自的识别规则同口径 (SIVR-514-1-U, FC2PPV-2903593-5-C).
 #: ``parsing/duration.py`` 按同一口径给多段副本分组.
 CD_MARKER_TAIL = r"(?:[-_.](?:U?C|U|LTX|RESTORED|CRACKED|LEAKED|UNCENSORED|\d{3,4}P|[2-8]K))*$"
 _TRAILING_CD = re.compile(rf"-([1-9]){CD_MARKER_TAIL}")
@@ -250,7 +250,7 @@ _MOSAIC_DIR_TOKENS: dict[str, Mosaic] = {
         ("破解", Mosaic.CRACKED),
         ("leaked", Mosaic.LEAKED),
         ("流出", Mosaic.LEAKED),
-        ("无码流出", Mosaic.LEAKED),
+        ("无码流出", Mosaic.LEAKED),  # (fork)
         ("無碼流出", Mosaic.LEAKED),
     )
 }
@@ -267,7 +267,7 @@ _DEFINITION_FPS_SUFFIX = r"(?:23|24|25|29|30|48|50|59|60|100|120|144|240)?"
 _DEFINITION_MARKERS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("8K", re.compile(rf"\b8K{_DEFINITION_FPS_SUFFIX}\b")),
     ("8K", re.compile(rf"\b4320P{_DEFINITION_FPS_SUFFIX}\b")),
-    ("6K", re.compile(rf"\b6K{_DEFINITION_FPS_SUFFIX}\b")),
+    ("6K", re.compile(rf"\b6K{_DEFINITION_FPS_SUFFIX}\b")),  # (fork)
     ("5K", re.compile(rf"\b5K{_DEFINITION_FPS_SUFFIX}\b")),
     ("4K", re.compile(rf"\b4K{_DEFINITION_FPS_SUFFIX}\b")),
     ("4K", re.compile(rf"\b2160P{_DEFINITION_FPS_SUFFIX}\b")),
@@ -294,7 +294,7 @@ def canonical_definition(value: str) -> str | None:
     return _DEFINITION_BY_CASEFOLD.get(value.casefold())
 
 
-_NFO_DEFINITION_LABELS: dict[str, str] = {
+_NFO_DEFINITION_LABELS: dict[str, str] = {  # (fork)
     "8K": "2160P",
     "6K": "2160P",
     "5K": "2160P",
@@ -456,7 +456,7 @@ def parse_file_info(
     path: str | Path | None = None,
     *,
     text: str | None = None,
-    has_subtitle: bool = False,
+    has_subtitle: bool = False,  # (fork)
     escape_strings: list[str] | None = None,
 ) -> FileInfo:
     """有路径则解析路径, 否则解析 ``text``. 两者至少要有一个.
@@ -477,7 +477,7 @@ def parse_file_info(
         p = Path(path)
         stem = p.stem
         dirs = _dir_names(p)
-        number, content_type = _identify_cached(stem.strip(), dirs, escape, fallback=True)
+        number, content_type = _identify_cached(stem.strip(), dirs, escape, fallback=True)  # (fork)
         content_type = _classify_from_path(stem, dirs) or content_type
         basename = stem.upper()
         cd = _detect_cd(basename)
@@ -488,7 +488,7 @@ def parse_file_info(
         # 文本: 只执行番号规则; 未命中则 number 为 None, 相位只依据该字符串.
         assert text is not None
         dirs = ()
-        number, content_type = _identify_cached(text, dirs, escape, fallback=False)
+        number, content_type = _identify_cached(text, dirs, escape, fallback=False)  # (fork)
         basename = Path(text).stem.upper()
         cd = _detect_cd(basename)
         mosaic = _detect_mosaic(basename)
@@ -497,7 +497,7 @@ def parse_file_info(
         content_type=content_type,
         prefix=_prefix(number) if number else "",
         cd=cd,
-        has_subtitle=has_subtitle,
+        has_subtitle=has_subtitle,  # (fork)
         mosaic=mosaic,
         definition=_detect_definition(basename),
     )
@@ -531,7 +531,7 @@ def subtitle_stem(name: str) -> str:
 
 
 def subtitle_suffix(video_name: str, subtitle_name: str) -> str:
-    """外挂字幕文件名里跟在视频主名之后的部分, 用来让字幕在视频改名后仍以新视频名开头.
+    """(fork) 外挂字幕文件名里跟在视频主名之后的部分, 用来让字幕在视频改名后仍以新视频名开头.
 
     ``XVSR-807.chs.srt`` 配 ``XVSR-807.mp4`` 得 ``.chs``, 同名字幕得空串; 比对不分大小写, 返回值保留字幕原写法.
     字幕主名不以视频主名开头 (按 ``subtitle_stem`` 的规则关联进来的其它写法) 时取首部标签之后的尾部标记
@@ -722,7 +722,7 @@ VR_TAGS = frozenset({"vr", "vr専用", "8kvr", "ハイクオリティvr", "vr専
 
 
 def is_vr_tag(tag: str) -> bool:
-    """这一个标签是不是 VR 的固定写法 (整体相等, 忽略大小写与首尾空白)."""
+    """(fork) 这一个标签是不是 VR 的固定写法 (整体相等, 忽略大小写与首尾空白)."""
     return tag.strip().casefold() in VR_TAGS
 
 
@@ -739,11 +739,11 @@ def is_vr(tags: Iterable[str]) -> bool:
 
     站点不给 VR 标签时判定为否: 漏标可接受, 误标不可接受. 读取侧 ``Metadata.vr`` 与列表筛选共用本函数与 ``VR_TAGS``.
     """
-    return any(is_vr_tag(tag) for tag in tags)
+    return any(is_vr_tag(tag) for tag in tags)  # (fork)
 
 
 def file_phase_from_path(path: str | Path) -> FilePhase:
-    """入库相位只取路径能给出的部分: 中字不在路径里 (文件名标记不算), 恒为假, 由 MediaFile 的外挂字幕列承载."""
+    """(fork) 入库相位只取路径能给出的部分: 中字不在路径里 (文件名标记不算), 恒为假, 由 MediaFile 的外挂字幕列承载."""
     info = parse_file_info(path)
     return FilePhase(
         mosaic=info.mosaic,
@@ -772,7 +772,7 @@ def media_file_info(
 def shows_uncensored(mosaic: Mosaic | None, content_type: ContentType | None) -> bool:
     """无码: 条目类型为无码 (HEYZO 等不必带文件名无码标记), 或这一份文件带无码标记.
 
-    ``content_type`` 为 None 时只看这一份文件 (未绑定条目的文件):
+    ``content_type`` 为 None 时只看这一份文件 (未绑定条目的文件).
     """
     return mosaic is Mosaic.UNCENSORED or content_type is ContentType.UNCENSORED
 
@@ -957,7 +957,7 @@ def _match(basename: str, escape_strings: list[str], *, generic: bool) -> tuple[
     if m := _DMM_CONCAT.search(c):
         number = f"{m[1]}-{m[2]}"
         return number, _type_of_catalog_id(number)
-    # 素人形态只在不晚于标准番号时采用: 标题里的「20FUCK 20発」经空格归一会拼成素人形态, 不能抢走开头的标准番号.
+    # (fork) 素人形态只在不晚于标准番号时采用: 标题里的「20FUCK 20発」经空格归一会拼成素人形态, 不能抢走开头的标准番号.
     catalog_match = _CATALOG_NUMBER.search(c)
     if (m := _AMATEUR_NUMBER.search(c)) and (catalog_match is None or m.start() <= catalog_match.start()):
         return m.group(), ContentType.AMATEUR
@@ -1086,7 +1086,7 @@ def _detect_cd(basename: str) -> int | None:
         return int(m[1])
     if m := re.search(r"-([AB])(?:\.|$)", basename):
         return ord(m[1]) - ord("A") + 1
-    m = _TRAILING_CD.search(basename)
+    m = _TRAILING_CD.search(basename)  # (fork)
     # 日期尾段的末段可以是单数字 (SIVR-514-2023-12-5), 不当作分集; 左侧仍是数字的 4 位子串不算日期 (010115_01-2).
     if m and not _DATE_TAIL.search(basename[: m.end(1)]):
         return int(m[1])

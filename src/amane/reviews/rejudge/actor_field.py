@@ -15,9 +15,10 @@
 
 from __future__ import annotations
 
-import contextlib
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
+
+import structlog
 
 from ...aggregate.actor_conflict_settle import MEASUREMENTS, SETTLED_FIELDS, Settled, settle_conflict, user_decided
 from ...aggregate.actor_identity import (
@@ -75,6 +76,17 @@ if TYPE_CHECKING:
 
 ACTOR_FIELD_WITHDRAWN = "rejudge_withdrawn"
 _NUMERIC_FIELDS = frozenset({"height", "bust", "waist", "hip"})
+
+logger = structlog.get_logger()
+
+
+def _parse_snapshot(site: str, snapshot: Mapping[str, Any]) -> ActorMetadata | None:
+    """(fork) 一个站的演员快照; 读不出来记 warning 后返回 ``None`` (这个站不参与本次判定)."""
+    try:
+        return ActorMetadata.model_validate(snapshot)
+    except ValueError as exc:  # 只记类型: 校验错误的文字带快照内容
+        logger.warning("actor field rejudge: snapshot unreadable", site=site, error=type(exc).__name__)
+        return None
 
 
 def vote_for_candidates(
@@ -333,10 +345,9 @@ class ActorFieldRejudger(RowRejudger):
         for site, snapshot in raw.items():
             if site in unused or not isinstance(snapshot, dict):
                 continue
-            with contextlib.suppress(ValueError):
-                meta = ActorMetadata.model_validate(snapshot)
-                if not (placeholders and meta.birthday and placeholders.demote(site, meta.birthday)):
-                    metas[site] = meta
+            meta = _parse_snapshot(site, snapshot)
+            if meta is not None and not (placeholders and meta.birthday and placeholders.demote(site, meta.birthday)):
+                metas[site] = meta
         found = group_birthday_conflict(metas)
         return found[0] if found else None
 
@@ -359,11 +370,12 @@ class ActorFieldRejudger(RowRejudger):
         for site, snapshot in (actor.raw or {}).items():
             if site in unused or not isinstance(snapshot, dict):
                 continue
-            with contextlib.suppress(ValueError):
-                meta = ActorMetadata.model_validate(snapshot)
-                if placeholders and meta.birthday and (lowered := placeholders.demote(site, meta.birthday)):
-                    meta = meta.model_copy(update={"birthday": lowered})
-                metas[site] = meta
+            meta = _parse_snapshot(site, snapshot)
+            if meta is None:
+                continue
+            if placeholders and meta.birthday and (lowered := placeholders.demote(site, meta.birthday)):
+                meta = meta.model_copy(update={"birthday": lowered})
+            metas[site] = meta
         for site, value in lone_new_year({s: m.birthday for s, m in metas.items()}, source_group).items():  # (fork)
             metas[site] = metas[site].model_copy(update={"birthday": new_year_reduced(value)})
         evidence = {r.site: Evidence(r.evidence) for r in records if r.evidence}
@@ -393,23 +405,30 @@ class ActorFieldRejudger(RowRejudger):
         if record is not None and record.status in ("accepted", "foreign"):
             done = "核对通过" if record.status == "accepted" else "判定不是她"
             return RejudgeOutcome.WITHDRAW, f"{site} 页面现在已{done}: {record.reason}", {}
-        try:
-            meta = ActorMetadata.model_validate(snapshot)
-        except ValueError:
+        meta = _parse_snapshot(site, snapshot)
+        if meta is None:
             return RejudgeOutcome.KEEP, "站点快照读不出来, 离线无法重判", {}
         verified: dict[str, ActorMetadata] = {}
         for other in records:
             page = (actor.raw or {}).get(other.site)
-            if other.status == "accepted" and other.evidence == Evidence.CONFIRMED.value and isinstance(page, dict):
-                with contextlib.suppress(ValueError):
-                    verified[other.site] = ActorMetadata.model_validate(page)
+            if (
+                other.status == "accepted"
+                and other.evidence == Evidence.CONFIRMED.value
+                and isinstance(page, dict)
+                and (parsed := _parse_snapshot(other.site, page))
+            ):
+                verified[other.site] = parsed
         refs = await self._repo.get_actor_film_refs(actor.id)
         adopted: dict[str, ActorMetadata] = {}
         for other in records:
             page = (actor.raw or {}).get(other.site)
-            if other.status == "accepted" and not (other.detail or {}).get(FILL_ONLY) and isinstance(page, dict):
-                with contextlib.suppress(ValueError):
-                    adopted[other.site] = ActorMetadata.model_validate(page)
+            if (
+                other.status == "accepted"
+                and not (other.detail or {}).get(FILL_ONLY)
+                and isinstance(page, dict)
+                and (parsed := _parse_snapshot(other.site, page))
+            ):
+                adopted[other.site] = parsed
         shared = await self._repo.films_listed_by_many(
             {fold_number(n) for n in meta.film_numbers if n}, actors=COMPILATION_ACTORS
         )

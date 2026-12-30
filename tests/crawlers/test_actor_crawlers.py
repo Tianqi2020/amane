@@ -18,7 +18,9 @@ from .driven import assert_expected, build_mock, call_step, discover_actor_cases
 CASES = discover_actor_cases(lambda site: actor_registry.get(site) is not None)
 
 if not CASES:
-    pytest.skip("no test cases found", allow_module_level=True)
+    pytest.skip(
+        "没有私有爬虫夹具 (amane-testdata → tests/crawlers/cases/, fork 的 CI 没有部署密钥)", allow_module_level=True
+    )
 
 
 def _site_config(section: dict) -> SiteConfig | None:

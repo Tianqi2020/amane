@@ -30,11 +30,6 @@ SKIPPED_IDS_LIMIT = 2000
 """结果里最多列出多少个被跳过的行 id."""
 
 
-def freeze_rows(verdicts: Sequence[RejudgeVerdict]) -> list[list[Any]]:
-    """预估判过的行: ``[行 id, 行版本, 判定结果]``."""
-    return [[v.row_id, v.snapshot, v.outcome.value] for v in verdicts]
-
-
 def _same(frozen: tuple[str, str], verdict: RejudgeVerdict) -> bool:
     return frozen == (verdict.snapshot, verdict.outcome.value)
 
@@ -87,6 +82,8 @@ async def run_frozen(
                         skipped_ids.append(row_id)
                 elif verdict.outcome is RejudgeOutcome.NEEDS_RESCRAPE and verdict.metadata_id is not None:
                     needs.add(verdict)
+                elif verdict.outcome is RejudgeOutcome.NEEDS_RESCRAPE and "recheck_actor" in verdict.detail:
+                    needs.actors[int(verdict.detail["recheck_actor"])] = None
             if on_progress is not None and (done % 20 == 0 or done == total):
                 await on_progress(done, total, f"已判 {done}/{total}")
     result.counts = dict(counter)
@@ -94,6 +91,7 @@ async def run_frozen(
     result.skipped_ids = skipped_ids[:SKIPPED_IDS_LIMIT]
     if skipped_ids:
         logger.info("review rejudge rows changed since preview, skipped", rows=len(skipped_ids))
+    await needs.submit_actors(ctx)
     if rescrape_needed and needs.sites:
         result.rescrape_metadata_ids, result.follow_up_task_ids = await needs.submit(ctx)
     return result

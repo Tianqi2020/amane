@@ -95,6 +95,8 @@ class LineageBackfillHandler(TaskHandler[LineageBackfillPayload, LineageBackfill
             for (_n, _v, _f, _r, note), written in zip(
                 batch, await store.record_translation_batch(batch, source="backfill"), strict=True
             ):
+                if written is None:  # (fork) 写不进去, 已记任务问题
+                    continue
                 if written == 0:
                     result.already_recorded += 1
                     continue

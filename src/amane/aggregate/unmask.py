@@ -224,6 +224,9 @@ class UnmaskSpan(BaseModel):
     asked_context: str = Field(default="", exclude_if=lambda value: not value)
     """(fork) 问大模型时实际发出的这一处的原文 (整句, 打码原样保留; 见 ``unmask_llm._context``). 空 = 没问过或记录早于此字段;
     空时不写进记录, 旧记录与同样的新结果仍能判为相同."""
+    model: str = Field(default="", exclude_if=lambda value: not value)
+    """(fork) 给这一处打分的大模型型号 (实际作答的; 读不到具体型号时是请求时的型号名). 空 = 没问过或记录早于此字段;
+    空时不写进记录."""
 
 
 def shown_scores(span: UnmaskSpan) -> dict[str, float | None]:

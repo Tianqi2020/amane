@@ -353,7 +353,7 @@ async def _register_library_duplicates(repo: Repository, meta: Metadata) -> list
     for media in files:
         review = await repo.get_duplicate_review_by_media(media.id) if media.id is not None else None
         if review is not None and review.id is not None and review.status is DuplicateReviewStatus.PENDING:
-            await repo.resolve_duplicate(review.id, DuplicateResolution.SOURCE_CHANGED)
+            await repo.resolve_duplicate(review.id, DuplicateResolution.SOURCE_CHANGED, only_pending=True)
     return []
 
 
@@ -729,6 +729,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             off = ScrapeResult(field_sources={}, failed_sites=[], skipped="backfill_off")
             return TaskResult(success=True, result=off)
         task_id = get_task_id() or 0
+        await self._drop_abandoned_fetched(task_id)  # (fork)
         try:
             # (fork) 缺项补问自己的每天份额; 用户要求重取图片时, 整个任务里取图都不沿用之前没取到的记录
             with backfill_share_scope(payload.daily_share), retry_scope(payload.refetch_images):
@@ -740,6 +741,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             raise
         _FETCHED.pop(task_id, None)
         return result
+
+    async def _drop_abandoned_fetched(self, current_task: int) -> None:
+        """(fork) 留着等重来的快照里, 任务已经不会再跑的 (重试用尽、排队时被取消、手动重试另起新任务) 清掉."""
+        for task_id in [key for key in _FETCHED if key != current_task]:
+            task = await self._store_repo.get_task(task_id)
+            if task is None or task.status not in (TaskStatus.QUEUED, TaskStatus.RUNNING):
+                _FETCHED.pop(task_id, None)
 
     async def _handle_scoped(self, payload: ScrapePayload) -> TaskResult[ScrapeResult]:
         # 裁决上下文: 留存的答复记上文件与任务, 写库后补条目 id; ``readjudicate`` 时不复用留存.

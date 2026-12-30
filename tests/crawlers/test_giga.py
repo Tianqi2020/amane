@@ -363,11 +363,11 @@ async def test_search_matches_zero_padded_number_for_unlisted_prefix(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_search_without_readable_numbers_keeps_first_card(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_search_without_readable_numbers_is_a_miss(monkeypatch: pytest.MonkeyPatch) -> None:
     crawler = GigaCrawler(client=HttpClient(web=AsyncMock()))
     page = _search_page(_card("/product/index.php?product_id=9", "no number here"))
     monkeypatch.setattr(crawler, "_get_html", AsyncMock(return_value=page))
-    assert await crawler._search(SearchQuery("THPA-17")) == "https://www.giga-web.jp/product/index.php?product_id=9"
+    assert await crawler._search(SearchQuery("THPA-17")) is None
 
 
 def _home_page(*cards: str) -> str:

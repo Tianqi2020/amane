@@ -302,6 +302,7 @@ ORIGIN_REASONS: Final[Mapping[str, tuple[Reason, TriggerKind]]] = {
     "choose_source": (Reason.CHOOSE_SOURCE, TriggerKind.MANUAL),
     "nfo_review": (Reason.NFO_REVIEW, TriggerKind.MANUAL),
     "merge_entries": (Reason.MERGE_ENTRIES, TriggerKind.MANUAL),
+    "undo_restore": (Reason.MANUAL, TriggerKind.MANUAL),
 }
 """``lineage_entry`` / ``lineage_write`` 的 ``origin`` → (默认原因码, 触发种类), ``flush_scope`` 路径用 (S1). 表里没有的 origin
 (如 ``upsert``) 记 ``unexplained`` / 触发 ``other``, ``signal`` 写 ``origin:<名字>``, 由自检计数暴露, 不猜. ``annotate_cast(reason=...)`` 给了原因时以它为准.

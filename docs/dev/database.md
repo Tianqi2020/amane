@@ -30,6 +30,8 @@ r18 库由项目导入 / 管理但 schema 不受我们控制, **不能纳入 Ale
 
 列表降序索引自带 rowid 升序, 可满足 `ORDER BY x DESC, id ASC`; 反向扫描仅需对并列行排序.
 
+(fork) `ix_tasks_scrape_done_number` 只收已完成的刮削任务, 键是大写番号与完成时间; 用它的查询 (`list_site_ok_numbers`) 须把 type / status 写成字面量、番号表达式写成同样的式子.
+
 `MediaFile.metadata_id` 的部分索引排除 `NULL`: 未关联文件不参与启动期统计, 避免片库筛选按每条元数据重复扫描媒体文件表.
 
 (fork) 按用户输入的文字做「包含」匹配一律用 `src/amane/db/search_pattern.py::contains_pattern` 配 `escape=LIKE_ESCAPE`, `%` 与 `_` 按字面匹配; 上游新加的 `ilike(f"%{…}%")` 合并时一并换掉.
@@ -57,10 +59,29 @@ r18 库由项目导入 / 管理但 schema 不受我们控制, **不能纳入 Ale
 1. **当前 revision 已是 head**: 什么都不做 (不备份、不升级).
 2. **库中 revision 不在脚本树内** (程序被回退): 不备份、不升级, 直接报错, 保留现有备份待手工恢复.
 3. **落后 head**: 先用 sqlite3 **online backup API** 写 `{db}.pre-migrate-{oldrev}-{utc}.bak` (含 WAL 一致快照; 保留规则见下文「备份保留」), 再升级.
-4. **迁移连接**单独 `autocommit=False` + Alembic `transactional_ddl=True`: 单次 revision 内 DDL 与 `alembic_version` 同事务, 失败则回滚, 避免「表已创建但版本未升」的半成品. 业务连接不修改事务模式, 仍只开 WAL + FK.
+4. **迁移连接**单独 `autocommit=False` + Alembic `transactional_ddl=True`: 整次升级 (链上全部 revision) 的 DDL 与 `alembic_version` 同一个事务 (没设 `transaction_per_migration`), 任一步失败全部回滚, 避免「表已创建但版本未升」的半成品. 业务连接不修改事务模式, 仍只开 WAL + FK.
 5. **统计刷新**: 迁移完成后在业务引擎的短连接上执行 `PRAGMA analysis_limit=2000` + `ANALYZE`, 补齐 `sqlite_stat1`; 不用 `PRAGMA optimize`: 它依据 btree 路径的粗糙行数估计判断是否重新分析, 阈值边缘的结论跨平台不一致. 否则规划器对等值谓词一律估 10 行, 多个谓词并存的查询会选错索引. 该连接把 `busy_timeout` 降到 1s, 写锁被占用时放弃刷新并记 warning, 不阻断启动.
 
 迁移内不允许文件系统 I/O 与其它无界等待: 整条链共用一个事务, 中止即整体回滚、重试仍从零开始, 而网盘挂载点上逐目录列举会把启动阻塞数分钟以上且没有可见进度. 需要遍历磁盘的回填由运行期承担 (如 `REFRESH` 库扫描). 迁移内也不允许中途 `commit()`: DDL 会随之提前落盘, 而 `alembic_version` 在 revision 返回后才推进, 失败后重跑报 `duplicate column name`.
+
+迁移不引用会变的应用代码 (`amane.*` 的解析、比对键、清洗规则、枚举): 要用的规则抄一份固定快照进迁移, 否则以后规则改了, 旧库重放的结果跟着变. 改比对键一类落库口径时另加数据迁移. `tests/db/test_migration_stability.py` 守着这一条, 名单里是改不动的上游旧迁移.
+
+**已知依赖现行代码的上游迁移** (13 条, 旧库升级时按升级那一刻的函数或枚举算出写入值). 只影响还没走过这些 revision 的旧库 (例如从上游版本换过来的库), 已经走过的库不变.
+
+其中 10 条依赖的函数 fork 改过, 同一份旧库结果可能与上游不同:
+
+| revision | 依赖 | 与上游的差别 |
+|----------|------|--------------|
+| `9054ebacea29` | `parse_file_info` / `infer_content_type` / `file_phase_from_path` | 「无码流出」目录下的文件 `mosaic` 写 `LEAKED` (上游为空) |
+| `e06def65f72a` | `parse_file_info` 的 `definition` | 文件名带 `6K` / `5K` 的写 `6K` / `5K` (上游为空) |
+| `1ed95d44b077`, `4e95bf93b0c6`, `0980003004e2` | `parse_file_info` | 当步写入值同上两行, 中文字幕标记 (`-C` / `-UC` / 「中文字幕」) 为假 (上游为真); 字幕列后来删掉, `mosaic` / `definition` 由上两条再写一遍 |
+| `8dbd0fa0905e`, `ea2ffb776110`, `136fd7914700`, `6940e4cf8a80`, `dc04a8ae624e` | `parse_file_info` (`dc04` 另有 `infer_content_type`) | 只重算各自挑中的行; 路径碰上改过的规则 (如放在「无码流出」目录) 时不同 |
+
+另 3 条依赖现行代码但目前没有差别: `05ee7dd4c06d` (枚举成员; fork 只给 `ActorGender` 加了值, 这一版之前的库里不会有), `c1334030b9f1` (`nfc_path`), `fba1fbdf3649` (`path_key`), 两个函数 fork 没改.
+
+不改这些迁移: 改上游的迁移文件, 以后每次同步都会冲突; 现在写进库的是 fork 现行规则的值, 与运行时扫描同一口径. 以后改这些函数时记得: 旧库重放的结果跟着变.
+
+fork 的 downgrade 要还原结构; 删了数据做不到的, 在文档字符串写明不可逆, 并在降级时报错、指向升级前备份.
 
 CLI (`uv run alembic …`) 使用同一套 `env.py` 事务性 DDL, 但**不会**自动备份 — 依赖启动路径或手工 backup. `env.py` 自行创建的引擎在 upgrade 结束后必须 `dispose()`, 否则同一进程内多次升级 (测试) 会留下未关闭的连接.
 
@@ -117,7 +138,9 @@ SQLite 不能直接存储 Python `datetime`, 迁移回填中的裸 `INSERT` 须�
 
 ## Batch Mode
 
-SQLite 不支持删列、改类型等 ALTER TABLE 操作, Alembic 通过 batch mode 重建整表绕过 (创建临时表 → 拷贝数据 → 删旧表 → 重命名). 代价是大表改动会卡 (全量拷贝), 当前规模可接受; 整次 revision 仍包在事务性 DDL 事务里, 失败应整体回滚.
+SQLite 不支持删列、改类型等 ALTER TABLE 操作, Alembic 通过 batch mode 重建整表绕过 (创建临时表 → 拷贝数据 → 删旧表 → 重命名). 代价是大表改动会卡 (全量拷贝), 当前规模可接受; 整次升级仍包在事务性 DDL 事务里, 失败应整体回滚.
+
+重建靠反射, 带 `COLLATE NOCASE` / `DESC` 的索引会丢: 只删一个普通列时用 `op.drop_column` (SQLite 原生 `DROP COLUMN`), 必须重建时在 batch 之后手补这些索引.
 
 ## StrEnum 列
 

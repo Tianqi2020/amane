@@ -9,7 +9,8 @@ from httpx import AsyncClient
 from amane.config import HotSettings
 from amane.db.models import RESULT_REDO_KEY, FacetKind, TaskType
 from amane.db.repo_types import FacetRename
-from amane.handlers import NfoFieldSyncHandler, NfoFieldSyncPayload
+from amane.handlers import NfoFieldSyncHandler, NfoFieldSyncPayload, nfo_field_sync
+from amane.media.nfo_marks import FileMarksNfoOutcome, FileMarksNfoResult
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -30,7 +31,9 @@ async def test_redo_failed_items_queues_only_the_failed_part(client: AsyncClient
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_redo_failed_items_never_organizes(client: AsyncClient, app: FastAPI, tmp_path: Path) -> None:
+async def test_redo_failed_items_never_organizes(
+    client: AsyncClient, app: FastAPI, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """改名时勾过「同时按模板整理」: 第一次照排, 「重做失败项」不再排 (整理只由用户本人发起)."""
     runtime = app.state.runtime
     runtime.worker.retire()
@@ -40,7 +43,12 @@ async def test_redo_failed_items_never_organizes(client: AsyncClient, app: FastA
     meta = await repo.upsert_metadata("NFS-050", studio="旧片商")
     video = tmp_path / "旧片商" / "NFS-050" / "NFS-050.mp4"
     video.parent.mkdir(parents=True)
-    video.write_bytes(b"v")  # 没有 NFO: 记为没做成
+    video.write_bytes(b"v")
+
+    async def unwritable(*_: object, **__: object) -> FileMarksNfoResult:
+        return FileMarksNfoResult(outcome=FileMarksNfoOutcome.FAILED, reason="写不进")
+
+    monkeypatch.setattr(nfo_field_sync, "patch_nfo_facet_renames", unwritable)
     await repo.create_media_file(library.id, path=str(video), metadata_id=meta.id, number="NFS-050")
     sync = NfoFieldSyncPayload(
         renames=[FacetRename(kind=FacetKind.STUDIO, old="旧片商", new="新片商")],

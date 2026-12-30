@@ -111,5 +111,5 @@ def successor_row(row: dict[str, object], stored: str) -> dict[str, object]:
     out: dict[str, object] = {k: row[k] for k in _ROW_KEYS if row.get(k) is not None}
     if carried_by(str(row.get("output") or ""), stored) != "same":
         out["output"] = stored
-        out.pop("output_sha256", None)
+        out["output_sha256"] = hashlib.sha256(stored.encode("utf-8")).hexdigest()
     return out
