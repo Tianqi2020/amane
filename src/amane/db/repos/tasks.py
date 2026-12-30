@@ -31,6 +31,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
 from ... import task_issues  # (fork)
+from ...lineage.guard import detached_scope  # (fork)
 from ...operator_context import current_operator  # (fork)
 from ...parsing.placeholder import is_placeholder
 from ...task_warnings import RESULT_KEY as WARNINGS_KEY  # (fork)
@@ -1126,7 +1127,8 @@ class TasksRepoMixin(RepositoryMixinBase):
                 return
             async with self._write_session() as session:
                 await acquire_write_lock(session)
-                relinked = await relink_unlinked_actor_films(session, candidates)
+                with detached_scope():  # (fork, Q336) 提交可能发生在刮削的范围里, 补挂到别的片要有自己的记录
+                    relinked = await relink_unlinked_actor_films(session, candidates)
                 session.info.pop(RELINK_NAMES_KEY, None)  # 补挂里新建的实体不再引出下一轮
                 await session.commit()
             if relinked:

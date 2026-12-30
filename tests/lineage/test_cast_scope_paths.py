@@ -177,6 +177,43 @@ async def test_link_only_relink_is_recorded(repo: Repository, store: LineageStor
     assert change.anchor.startswith("relink@")
 
 
+async def test_after_commit_relink_inside_a_scrape_scope_is_recorded(repo: Repository, store: LineageStore) -> None:
+    """刮削范围里建出演员, 提交钩子给别的片补挂: 那些片各有自己的记录."""
+    await repo.upsert_metadata(
+        "B-2",
+        actors=["丙", "旧名"],
+        raw={
+            "javdb": {"actors": [{"name": "丙", "gender": "female"}]},
+            "local_nfo": {"actors": [{"name": n, "gender": "female"} for n in ("丙", "旧名")]},
+        },
+    )
+    async with repo._write_session() as session:  # 「甲」还没有实体
+        film = Metadata(number="B-1", actors=["甲"])
+        session.add(film)
+        await session.commit()
+        first = film.id
+    second = await repo.get_metadata_by_number("B-2")
+    assert first is not None and second is not None and second.id is not None
+
+    async with lineage_write("scrape", manual_record=True):
+        await repo.upsert_metadata("N-1", actors=["甲"])
+        await repo.upsert_metadata("N-2", actors=["新名"])
+        [owner] = await repo.get_actors_by_names(["新名"])
+        assert owner.id is not None and await repo.add_actor_alias(owner.id, "旧名")
+
+    [linked] = await _rows(store, first)  # 名单没变, 只挂上了连接
+    assert (linked.change, linked.person, linked.reason) == (ChangeKind.RELINKED, "甲", Reason.RELINK)
+    assert linked.actor_id is not None and linked.source == "actor_relink"
+    renamed = (await _rows(store, second.id))[-1]  # 别名换成展示名
+    assert (renamed.person, renamed.person_before, renamed.reason) == ("新名", "旧名", Reason.RELINK)
+    conn = await store.connection()
+    cursor = await conn.execute(
+        "SELECT value, source FROM field_values WHERE number = 'B-2' AND field = 'actors' AND superseded_by IS NULL"
+    )
+    values = [tuple(row) for row in await cursor.fetchall()]  # 一人一行
+    assert ('"新名"', "actor_relink") in values and ('"旧名"', "upsert") not in values
+
+
 async def test_upsert_without_actors_records_nothing(repo: Repository, store: LineageStore) -> None:
     """查重审核「分别录入」新建的空条目: 没有演员, 不产生演员表改动."""
     meta = await repo.upsert_metadata("D-1", variant="2020")
