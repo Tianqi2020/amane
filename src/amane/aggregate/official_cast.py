@@ -29,6 +29,7 @@ from .actor_merge import (
     OFFICIAL_ACTOR_SITES,
     ActorEntity,
     _Matcher,
+    corroborate_only,
     gender_key,
     site_group,
 )
@@ -73,7 +74,7 @@ def hold_single_site_short_names(
 
     例外 (取用): 演员库里这个名字唯一对应一个实体、有资料且在库里出演不少于 ``ESTABLISHED_MIN_FILMS`` 部 (``ActorEntity.established``, 与共演判定同一口径,
     名字再短也不会是同名的另一个人); 别的独立站点组 (旧 NFO 不算, 同源的 dmm / r18dev 算一组) 也列了它; 用户采纳过的共演 (``keep``);
-    没有别的独立来源有名单 (没有可对照的, 全拿掉名单会空).
+    没有别的独立来源有名单 (没有可对照的, 全拿掉名单会空; 佐证站 ``corroborate_only`` 的名单不当主选, 不算有对照, 但它列了同一个短名仍算).
     库里命中多人的短名 (``ActorEntity.ambiguous``) 与只是资料不足的短名处理相同, 只是 ``HeldName.ambiguous`` 记下原因.
     被拿掉的名字返回给调用方记待审并留警告."""
     kept_keys = {gender_key(name) for name in keep}
@@ -92,7 +93,7 @@ def hold_single_site_short_names(
             for k, a in sources
             if site_group(k) != group and k.split(":", 1)[0] not in NON_INDEPENDENT_SITES and a
         ]
-        if not others:
+        if not any(not corroborate_only(k) for k, _ in others):  # (fork) 清单 A-39
             out.append((key, list(actors)))
             continue
         elsewhere = [item for _, a in others for item in a]

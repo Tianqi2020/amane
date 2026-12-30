@@ -104,13 +104,13 @@ def test_stale_snapshot_stays_behind_fresh_sites_in_the_mgstage_version_chain() 
 
 def test_store_date_keeps_the_review_recorded_from_all_sources() -> None:
     earlier = ReleaseReview("2015-05-01", "javbus", {"dmm": "2020-01-10"})
-    merged = _merged_release_review(earlier, None, ("2020-01-10", "dmm"))
+    merged = _merged_release_review(earlier, None, ("2020-01-10", "dmm"), ())
     assert merged == ReleaseReview("2020-01-10", "dmm", {"javbus": "2015-05-01"}, store_preferred=True)
 
     store = ReleaseReview("2020-01-10", "dmm", {"mgstage": "2017-01-01"})
-    merged = _merged_release_review(earlier, store, ("2020-01-10", "dmm"))
+    merged = _merged_release_review(earlier, store, ("2020-01-10", "dmm"), ())
     assert merged is not None
     assert merged.others == {"javbus": "2015-05-01", "mgstage": "2017-01-01"}
-    only_store = _merged_release_review(None, store, ("2020-01-10", "dmm"))
+    only_store = _merged_release_review(None, store, ("2020-01-10", "dmm"), ())
     assert only_store == ReleaseReview("2020-01-10", "dmm", {"mgstage": "2017-01-01"}, store_preferred=True)
-    assert _merged_release_review(None, None, ("2020-01-10", "dmm")) is None
+    assert _merged_release_review(None, None, ("2020-01-10", "dmm"), ()) is None

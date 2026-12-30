@@ -165,6 +165,8 @@ class SeriesCensus:
     """(12-21 补认第一部) (厂牌比对键, 番号前缀) -> 这个厂牌下这个前缀的发行范围: 判断满 999 后换的新前缀."""
     listed: Mapping[ProductKey, frozenset[str]] = field(default_factory=dict)
     """DMM 商品编号 -> 列有它的官方系列清单的系列比对键."""
+    unavailable: bool = False
+    """(fork) 库内统计这次读取失败 (其余都是空的): 第三方系列核对不了, 不取; 已有条目的系列保持库里现值 (不当成闸门拒绝)."""
 
     def with_works(self, works: Sequence[tuple[str, Sequence[Sequence[str]]]]) -> SeriesCensus:
         """加上本片这次抓到的系列页作品 (``(系列名, [[番号, 片名]])``; 库内统计里还没有). 没有就返回自身."""
@@ -538,7 +540,9 @@ def build_series_gate(
                 kept.append((key, value))
                 continue
             likeness = census.likeness(value, mine)
-            if likeness is None:
+            if census.unavailable:
+                gate.rejected[key] = "库里系列统计读取失败, 官方没给的系列这次核对不了, 不取"
+            elif likeness is None:
                 gate.rejected[key] = "官方没给系列, 库里别的片上与官方系列清单里都没有官方给过的同名系列, 不取"
             elif len(likeness.points) >= _ADOPT_POINTS:
                 kept.append((key, value))

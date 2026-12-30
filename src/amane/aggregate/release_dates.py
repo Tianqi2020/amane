@@ -234,23 +234,36 @@ def pick_dates(sources: Sequence[DateSource]) -> PickedDates:
     return picked
 
 
+def disagrees(sources: Sequence[DateSource], chosen: tuple[str, str], key: str, day: str) -> bool:
+    """来源 ``key`` 的日期 ``day`` 与选定的 ``chosen`` 算不算分歧: 同一口径超出 ``DATE_AGREE_DAYS`` 天, 或任一口径相差 ``REVIEW_GAP_DAYS`` 天以上."""
+    value, chosen_key = chosen
+    gap = _days(day, value)
+    if gap is None or _near(day, value):
+        return False
+    # 同一口径的日期: 选的是实体日就比实体日 (配信先行、碟晚出是常事), 否则比配信日与没声明种类的日期
+    entity = any(source.key == chosen_key and source.physical == value for source in sources)
+    comparable = [
+        date_
+        for source in sources
+        if source.key == key
+        for date_ in ((source.physical,) if entity else (source.digital, source.undeclared))
+    ]
+    return day in comparable or abs(gap) >= REVIEW_GAP_DAYS
+
+
 def _single_source_review(sources: Sequence[DateSource], chosen: tuple[str, str]) -> ReleaseReview | None:
     value, key = chosen
     group = site_group(key)
     supporters = set()
     others: dict[str, str] = {}
-    entity = any(source.key == key and source.physical == value for source in sources)
     for source in sources:
-        # 同一口径的日期: 选的是实体日就比实体日 (配信先行、碟晚出是常事), 否则比配信日与没声明种类的日期
-        comparable = (source.physical,) if entity else (source.digital, source.undeclared)
         for day in (source.physical, source.digital, source.undeclared):
             if not day:
                 continue
             if _near(day, value):
                 supporters.add(source.group)
                 continue
-            gap = _days(day, value)
-            if gap is not None and (day in comparable or abs(gap) >= REVIEW_GAP_DAYS):
+            if disagrees(sources, chosen, source.key, day):
                 others.setdefault(source.key, day)
     supporters.add(group)
     if len(supporters) >= MIN_INDEPENDENT_SITES or not others:

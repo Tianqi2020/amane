@@ -172,7 +172,6 @@ from .edition_decision import UNDECIDED_NO_MATCH, EditionDecision, EditionFacts,
 from .edition_decision import decide as decide_edition
 from .identity import (
     AUTHORITATIVE_SITES,
-    DATE_AGREE_DAYS,
     FALLBACK_DIMENSION,
     NO_POSITIVE_CONFLICT_BASIS,  # (fork)
     NO_POSITIVE_DIMENSION,
@@ -227,7 +226,7 @@ from .page_film import PageFilmFacts  # (fork)
 from .pinned import fetch_pinned, pinned_cache_plan, pinned_url, protect_pinned  # (fork)
 from .reconcile import NFO_NEVER_FIELDS, NFO_ONLINE_EMPTY_FIELDS, base_site
 from .reference_cast import unbacked_reference_names  # (fork)
-from .release_dates import DateSource, ReleaseReview, pick_dates
+from .release_dates import DateSource, ReleaseReview, disagrees, pick_dates
 from .release_dates import source_of as date_source_of
 from .rescue import (
     EMPTY_CAST_ONLY_SITES,
@@ -2717,6 +2716,8 @@ def _film_facts(number: str, web: Sequence[MediaMetadata], rules: RulesByKind | 
 
 GATE_REJECTED_NOTE = "gate_rejected"
 """``field_notes`` 的前缀 ``gate_rejected:<来源键>:<理由>``: 登记过的规则闸门 (系列闸) 明确拒绝了这个来源给的值."""
+CENSUS_UNAVAILABLE_NOTE = "census_unavailable"
+"""(fork) 同上的写法, 但库内系列统计读取失败 (``SeriesCensus.unavailable``): 不是规则明确拒绝, 离线重算不能据此自动清空."""
 
 
 def _reopen_rejected_series(
@@ -2827,7 +2828,11 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
                     data.series
                 ):  # (fork) 12-21: 闸门明确拒绝的写进字段笔记, 离线重算据此区分「闸门拒绝变空」与「来源没了」
                     notes = state.field_notes.setdefault(str(field), [])
-                    note = f"{GATE_REJECTED_NOTE}:{cache_key}:{series_gate.rejected[cache_key]}"
+                    census = state.series_census
+                    prefix = (
+                        CENSUS_UNAVAILABLE_NOTE if census is not None and census.unavailable else GATE_REJECTED_NOTE
+                    )
+                    note = f"{prefix}:{cache_key}:{series_gate.rejected[cache_key]}"
                     if note not in notes:
                         notes.append(note)
                 continue
@@ -3185,6 +3190,10 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
     )
     merged = merge_actor_lists(usable_sources, state.actor_identity)
     merged.warnings.extend(f"{SHORT_NAME_HELD_WARNING}:{held.name}" for held in held_short)
+    if not merged.actors and corroborate_only(merged.source):  # (fork) 清单 A-39: 别的来源没剩下能用的人
+        backing = [(key, actors) for key, actors in screen.sources if corroborate_only(key)]
+        _withhold_corroborate_only_cast(state, backing, notes, held_short)
+        return
     state.held_costars = [
         *(_held_costar_entry(held) for held in held_short),
         *(_replaced_costar_entry(item) for item in merged.replaced),
@@ -3257,10 +3266,13 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
 
 
 def _withhold_corroborate_only_cast(
-    state: ExecutionState, sources: Sequence[tuple[str, Sequence[FilmActor]]], notes: list[str]
+    state: ExecutionState,
+    sources: Sequence[tuple[str, Sequence[FilmActor]]],
+    notes: list[str],
+    held_short: Sequence[HeldName] = (),
 ) -> None:
-    """(fork) 链上只有佐证站 (``corroborate_only``, 清单 A-39 的 HMV) 给了名单: 除用户采纳过的人外都不进名单, 记 ``reference_only`` 待审.
-    名单空了时连同演员的字段来源一起撤掉, 让兜底站去补."""
+    """(fork) 只剩佐证站 (``corroborate_only``, 清单 A-39 的 HMV) 的名单可用: 除用户采纳过的人外都不进名单, 记 ``reference_only`` 待审.
+    名单空了时连同演员的字段来源一起撤掉, 让兜底站去补. ``held_short``: 别的来源里被拿掉的单站短名, 照记待审."""
     field = MetadataField.ACTORS
     matcher = _Matcher(state.actor_identity)
     key = sources[0][0]
@@ -3274,14 +3286,17 @@ def _withhold_corroborate_only_cast(
     else:
         state.result.field_sources.pop(field, None)
     state.primary_actors = [a.name for a in kept]
-    state.primary_actor_source = key
+    state.primary_actor_source = key if kept else None
     state.actor_sources = {}
-    state.actor_merge_warnings = []
+    state.actor_merge_warnings = [f"{SHORT_NAME_HELD_WARNING}:{item.name}" for item in held_short]
     state.unsettled_costars = []
     state.official_held = []
     state.held_costars = [
-        costar_entry(_listed_extra(a, sources, matcher.same), CostarStatus.PENDING, CostarReason.REFERENCE_ONLY)
-        for a in held
+        *(_held_costar_entry(item) for item in held_short),
+        *(
+            costar_entry(_listed_extra(a, sources, matcher.same), CostarStatus.PENDING, CostarReason.REFERENCE_ONLY)
+            for a in held
+        ),
     ]
     if notes:
         state.field_notes[str(field)] = notes
@@ -3777,24 +3792,22 @@ def _prefer_store_release(state: ExecutionState, sources: Sequence[DateSource]) 
         return
     state.result.release = chosen[0]
     state.result.field_sources[MetadataField.RELEASE] = chosen[1]
-    state.release_review = _merged_release_review(state.release_review, picked.review, chosen)
+    state.release_review = _merged_release_review(state.release_review, picked.review, chosen, sources)
 
 
 def _merged_release_review(
-    earlier: ReleaseReview | None, store: ReleaseReview | None, chosen: tuple[str, str]
+    earlier: ReleaseReview | None,
+    store: ReleaseReview | None,
+    chosen: tuple[str, str],
+    sources: Sequence[DateSource],
 ) -> ReleaseReview | None:
     """(fork) 发售日改用 DMM / MGSTAGE 的 ``chosen`` 后的待审: 原来按全部来源记下的 (``earlier``) 与只看这两家的 (``store``) 合起来,
-    留下和改用后的日期超出容差 (``DATE_AGREE_DAYS``) 的来源 (含原来选中的那个)."""
+    留下和改用后的日期有分歧的来源 (含原来选中的那个; 口径同 ``release_dates.disagrees``)."""
     if earlier is None:
         return None if store is None else dataclasses.replace(store, store_preferred=True)
     value, key = chosen
-    day = parse_date(value)
     candidates = {earlier.chosen_key: earlier.chosen} | earlier.others | (store.others if store is not None else {})
-    others = {
-        source: other
-        for source, other in candidates.items()
-        if day is not None and (found := parse_date(other)) is not None and abs((found - day).days) > DATE_AGREE_DAYS
-    }
+    others = {source: other for source, other in candidates.items() if disagrees(sources, (value, key), source, other)}
     return ReleaseReview(value, key, others, store_preferred=True) if others else None
 
 
