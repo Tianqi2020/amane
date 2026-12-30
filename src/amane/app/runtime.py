@@ -946,10 +946,10 @@ class AppRuntime:
             log_dir=self.config.cold.log_dir,
             get_hot=lambda: self.config.hot,
             on_groups_settled=settled_hooks(  # (fork) 先后与启动时相同 (app/bootstrap.py)
-                facet_rule_rerun.on_groups,
-                post_batch_dedup.on_groups,
-                OutputsStaleAuto(self.repo, facet_rule_rerun.underway).on_groups,
-                request_on_groups,  # 空条目清理
+                ("规则重跑", facet_rule_rerun.on_groups),
+                ("自动查重", post_batch_dedup.on_groups),
+                ("NFO 过期检查", OutputsStaleAuto(self.repo, facet_rule_rerun.underway).on_groups),
+                ("空条目清理", request_on_groups),
             ),
             on_groups_closing=post_batch_dedup.defer,  # (fork)
             extra_held_types=translation_gate().held_task_types,  # (fork) 翻译后端在等条件时纯翻译任务留队

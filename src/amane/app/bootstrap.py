@@ -750,10 +750,10 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         get_hot=lambda: config.hot,
         max_parked=hot.worker.effective_max_parked,  # (fork) 工作位软让位
         on_groups_settled=settled_hooks(
-            facet_rule_rerun.on_groups,
-            post_batch_dedup.on_groups,
-            outputs_stale_auto.on_groups,
-            request_on_groups,  # 空条目清理
+            ("规则重跑", facet_rule_rerun.on_groups),
+            ("自动查重", post_batch_dedup.on_groups),
+            ("NFO 过期检查", outputs_stale_auto.on_groups),
+            ("空条目清理", request_on_groups),
         ),  # (fork) 规则重跑往下走 (先于批量查重: 它刚排上的同类查重就不再排)、批量刮削后自动查重、过期检查
         on_groups_closing=post_batch_dedup.defer,  # (fork) 关闭时不再排任务, 只记下待查重的分组
         extra_held_types=translation_gate().held_task_types,  # (fork) 翻译后端在等条件时纯翻译任务留队
