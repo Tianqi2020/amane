@@ -21,7 +21,13 @@ from amane.cloud115.scan import Scanner
 from amane.cloud115.scope import Scope
 from amane.cloud115.session_store import save_session
 from amane.cloud115.transfer.check import CheckStep
-from amane.db.cloud115_models import Cloud115Op, Cloud115OriginalProblem, Cloud115OriginalStatus, Cloud115OriginalStep
+from amane.db.cloud115_models import (
+    Cloud115KeyHold,
+    Cloud115Op,
+    Cloud115OriginalProblem,
+    Cloud115OriginalStatus,
+    Cloud115OriginalStep,
+)
 from amane.db.models import TaskType
 
 from ..cloud115.fake import FakeCloud115
@@ -288,3 +294,33 @@ async def test_checked_pack_is_shown_as_checked(desk: Desk) -> None:
     )
     after = (await desk.client.get("cloud115/files", params={"number": "ABC-001"})).json()["items"]
     assert [item["checked"] for item in after] == [True]
+
+
+async def test_held_old_files_need_the_user(desk: Desk) -> None:
+    """钥匙没导出的旧文件: 清单里看得到; 脚本不带同意原话确认不了, 确认后记下谁和怎么确认的."""
+    row = await desk.row("ABC-001")
+    await desk.repo.cloud115_change_original(
+        row.id or 0,
+        status=Cloud115OriginalStatus.VERIFIED,
+        step=Cloud115OriginalStep.PLACED,
+        remote_id="new-pack",
+        key_id=KEY.id,
+    )
+    old = await desk.repo.cloud115_file(row.source_id)
+    assert old is not None and not await desk.repo.cloud115_key_cleared(old, "new-pack")
+
+    [item] = (await desk.client.get(f"{URL}/holds")).json()["items"]
+    assert (item["file_id"], item["path"], item["key_id"], item["background"]) == (old.id, old.path, KEY.id, True)
+
+    body = {"file_ids": [old.id]}
+    origin = desk.client.headers.pop("Origin")
+    refused = await desk.client.post(f"{URL}/holds/confirm", json=body, headers={"X-Amane-Operator": "script"})
+    assert refused.status_code == 403
+    desk.client.headers["Origin"] = origin
+
+    assert (await desk.client.post(f"{URL}/holds/confirm", json=body)).json() == {"changed": 1}
+    assert (await desk.client.get(f"{URL}/holds")).json()["items"] == []
+    async with desk.repo._session() as session:
+        record = await session.get(Cloud115KeyHold, (old.id, KEY.id))
+    assert record is not None and record.confirmed_at is not None
+    assert (record.confirmed_by, record.statement) == ("ui", "界面按钮「确认删除旧文件」")

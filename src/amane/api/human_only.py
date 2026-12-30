@@ -131,6 +131,7 @@ HUMAN_ONLY: Final[frozenset[tuple[str, str]]] = frozenset(
             "/cloud115/apply",
             "/cloud115/batches/{batch}/undo",
             "/cloud115/repack/originals/{original_id}/undo",
+            "/cloud115/repack/holds/confirm",
             # 清空回收站: 永久删除
             "/libraries/{library_id}/image-trash/purge",
         ),

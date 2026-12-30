@@ -24,6 +24,7 @@ SUFFIX = ".json.gz"
 KEEP_DAYS = 365
 
 WHOLE = [
+    "cloud115_key_holds",
     "libraries",
     "schedules",
     "feeds",

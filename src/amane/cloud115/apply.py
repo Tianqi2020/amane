@@ -620,15 +620,31 @@ class Applier:
             path = child_path(path, name)
         return folder_id
 
-    async def retire(self, old: Sequence[FileRow], reason: Cloud115OpReason) -> None:
-        """换包的后一半: 逐个删旧文件, 腾空的文件夹一并删. 已经不在的算删过 (中断后再来一次). 变了的不删, 抛 ``StepRefused``."""
+    async def retire(self, old: Sequence[FileRow], reason: Cloud115OpReason, *, pack: FileRow | None = None) -> bool:
+        """换包的后一半: 逐个删旧文件, 腾空的文件夹一并删. 已经不在的算删过 (中断后再来一次). 变了的不删, 抛 ``StepRefused``.
+
+        ``pack``: 换包时装着这些内容的新包. 它的钥匙没导出过、又有没确认过的, 一个都不删, 返回 ``False``.
+        """
         await self.reconcile(self.report.batch)
         with _refusals():
-            for row in old:
-                if row.id in (await self._listing(row.parent_id)).by_id:
-                    await self._delete(DeleteStep(reason, row))
+            present = [row for row in old if row.id in (await self._listing(row.parent_id)).by_id]
+            steps = [DeleteStep(reason, row, keeper=pack, in_pack=pack is not None) for row in present]
+            cleared = [await self._key_cleared(step) for step in steps]  # 全部记进待确认清单, 不只第一个
+            if not all(cleared):
+                return False
+            for step in steps:
+                await self._delete(step)
         with suppress(_Stop):  # 旧文件夹删不掉不要紧
             await self._remove_emptied()
+        return True
+
+    async def _key_cleared(self, step: DeleteStep) -> bool:
+        """删的是换进新包的原件时 (换包, 或清单里「装在新包里的副本」), 新包的钥匙要导出过或用户确认过."""
+        if not step.in_pack and step.kind != Cloud115OpReason.REPACK:
+            return True
+        if step.keeper is None:  # 不知道新包是哪个: 不删
+            raise _Skip("认不出装着它的新包, 没有删")
+        return await self._repo.cloud115_key_cleared(step.file, step.keeper.id)
 
     async def _delete(self, step: DeleteStep) -> None:
         row = step.file
@@ -639,6 +655,8 @@ class Applier:
             kept = (await self._listing(keeper.parent_id)).by_id.get(keeper.id)
             if kept is None or not kept.sha1 or (kept.size, kept.sha1) != (keeper.size, keeper.sha1):
                 raise _Skip(f"要留下的那一份 ({keeper.path}) 不在了或内容变了, 这份不删")
+        if not await self._key_cleared(step):
+            raise _Skip("解密钥匙还没导出, 没有删: 导出钥匙, 或在「原版核实」里确认删除后再整理")
         op = self._op(
             Cloud115OpKind.DELETE,
             Cloud115OpReason(step.kind.value),

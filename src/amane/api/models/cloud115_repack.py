@@ -122,3 +122,26 @@ class Cloud115OriginalNumber(BaseModel):
 
 class Cloud115OriginalsChanged(BaseModel):
     changed: int
+
+
+class Cloud115KeyHoldItem(BaseModel):
+    """一个钥匙没导出、留着没删的旧文件."""
+
+    file_id: str
+    number: str | None = None
+    name: str
+    path: str
+    size: int
+    key_id: str = Field(description="新包用的钥匙; 查不到时为空")
+    held_at: datetime
+    background: bool = Field(description="确认后由后台重新打包删; 否则要再执行一次整理")
+
+
+class Cloud115KeyHoldList(BaseModel):
+    items: list[Cloud115KeyHoldItem]
+
+
+class Cloud115KeyHoldConfirm(BaseModel):
+    """确认这些旧文件不等钥匙导出也删."""
+
+    file_ids: list[str] = Field(min_length=1, max_length=1000)

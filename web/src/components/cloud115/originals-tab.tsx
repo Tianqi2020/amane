@@ -55,6 +55,7 @@ import { notificationColor, toneColor, type StatusTone } from "@/lib/ui-colors";
 import { useRawSearchValue, useSearchUpdater, useUrlPage } from "@/lib/url-state";
 import { formatFileSize, partLabel } from "@/lib/utils";
 import { formatTime } from "./format";
+import { KeyHolds } from "./key-holds";
 import { notCompared, OriginalDetails, OriginalNumberModal, videoFacts } from "./original-details";
 import { QueryError } from "@/components/common/query-error";
 import { RepackCard } from "./repack-card";
@@ -139,6 +140,7 @@ export function Cloud115OriginalsTab() {
     // 开关那一块占高: 窗口矮时整页滚动, 不把表格压到看不见
     <Stack gap="md" style={{ height: "100%", minHeight: narrow ? "60rem" : "38rem" }}>
       <RepackCard status={status.data} />
+      <KeyHolds running={status.data.running} />
       <TabToolbar
         start={
           <>

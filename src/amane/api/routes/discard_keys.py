@@ -18,7 +18,7 @@ from ...enums import TaskType
 from ...handlers.discard_keys import pack_key_usage, packs_by_key
 from ...library.discard_export import ExportError, build_export, clean_master_key, read_export
 from ...library.rar import RarError
-from ..deps import ConfigDep, RepoDep
+from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.discard_keys import (
     DiscardKeyExportRequest,
     DiscardKeyImportRequest,
@@ -140,7 +140,9 @@ def _master_key(value: SecretStr) -> str:
 
 
 @router.post("/export", response_class=Response)
-async def export_discard_keys(req: DiscardKeyExportRequest, repo: RepoDep, config: ConfigDep) -> Response:
+async def export_discard_keys(
+    req: DiscardKeyExportRequest, repo: RepoDep, config: ConfigDep, runtime: RuntimeDep
+) -> Response:
     """钥匙表与包登记打成用主密钥加密的 rar 返回; 服务器上不留副本."""
     master = _master_key(req.master_key)
     discard = config.hot.discard
@@ -157,6 +159,8 @@ async def export_discard_keys(req: DiscardKeyExportRequest, repo: RepoDep, confi
     except RarError, OSError:
         raise HTTPException(status_code=409, detail="打包失败, 请检查 rar 程序设置") from None
     await repo.note_keys_exported([key.id for key in discard.keys])
+    if runtime.cloud115_repack is not None:  # 等着钥匙导出的旧文件可以删了
+        runtime.cloud115_repack.touch()
     name = f"amane-discard-keys-{datetime.now(UTC):%Y%m%d-%H%M%S}.rar"
     headers = {"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"}
     return Response(content=content, media_type="application/vnd.rar", headers=headers)

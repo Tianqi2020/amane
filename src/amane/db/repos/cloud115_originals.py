@@ -8,14 +8,18 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, TypedDict, Unpack
 
-from sqlalchemy import case, delete, func, literal, or_, true, update
+from sqlalchemy import and_, case, delete, func, literal, or_, true, update
 from sqlalchemy import select as sa_select
 from sqlalchemy.orm import aliased
 from sqlmodel import col, select
 
 from ..cloud115_models import (
     Cloud115File,
+    Cloud115KeyHold,
     Cloud115Mark,
+    Cloud115Op,
+    Cloud115OpKind,
+    Cloud115OpStatus,
     Cloud115Original,
     Cloud115OriginalProblem,
     Cloud115OriginalStatus,
@@ -31,6 +35,9 @@ if TYPE_CHECKING:
     from collections.abc import Collection, Mapping, Sequence
 
     from sqlalchemy import ColumnElement, Row
+    from sqlmodel.ext.asyncio.session import AsyncSession
+
+    from .cloud115 import FileRow
 
 _REPLACEABLE = (Cloud115OriginalStatus.PENDING, Cloud115OriginalStatus.PROBLEM)
 """还没动过 115 的行: 盘点后跟着索引更新, 旧文件不在了就删掉."""
@@ -174,9 +181,18 @@ _SYNC_COLUMNS = (
 """``_would_change`` 要看的列: 要比对的 (``_values``) 加上决定走哪个分支的."""
 
 
+def _pending_hold() -> ColumnElement[bool]:
+    """还等着用户确认的那些: 没确认, 钥匙也没导出过, 文件还在索引里."""
+    return and_(
+        col(Cloud115KeyHold.confirmed_at).is_(None),
+        col(Cloud115KeyHold.key_id).not_in(select(DiscardKeyExport.key_id)),
+        col(Cloud115KeyHold.file_id).in_(select(Cloud115File.id)),
+    )
+
+
 def _would_change(row: Row, seed: OriginalSeed | None) -> bool:
     """这一行同步时会不会被改或删; 分支与 ``cloud115_sync_originals`` 里写入的一一对应 (宁可多判, 不漏判)."""
-    if seed is not None and row.status in _FINISHED:
+    if seed is not None and row.status in _FINISHED:  # PLACED 的可能在等钥匙, 撤销过没有要在写的时候查
         return True
     if row.status not in _REPLACEABLE or row.step == Cloud115OriginalStep.PLACED:
         return False
@@ -243,6 +259,9 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
                 loaded.update({row.id: row for row in (await session.exec(stmt)).all()})
             for row_id, seed in changing:
                 row = loaded[row_id]
+                waiting = row.status in _FINISHED and row.step == Cloud115OriginalStep.PLACED  # 旧文件在等钥匙导出
+                if waiting and not await self._move_undone(session, row_id, row.remote_id):
+                    continue
                 if seed is not None and row.status in _FINISHED:  # 换包撤销过, 旧文件又回来了: 不自己再换一遍
                     row.status, row.step, row.detail = (
                         Cloud115OriginalStatus.IGNORED,
@@ -270,6 +289,21 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
                 session.add(row)
             await session.commit()
 
+    @staticmethod
+    async def _move_undone(session: AsyncSession, original_id: int, remote_id: str | None) -> bool:
+        """新包移到位的那一步是不是撤销过, 之后没有再移过."""
+        stmt = select(Cloud115Op.status).where(
+            col(Cloud115Op.batch) == -original_id,
+            col(Cloud115Op.kind) == Cloud115OpKind.MOVE,
+            col(Cloud115Op.file_id) == remote_id,
+        )
+        statuses = set((await session.exec(stmt)).all())
+        return Cloud115OpStatus.UNDONE in statuses and Cloud115OpStatus.DONE not in statuses
+
+    async def cloud115_swap_undone(self, original_id: int, remote_id: str) -> bool:
+        async with self._session() as session:
+            return await self._move_undone(session, original_id, remote_id)
+
     async def cloud115_original(self, original_id: int) -> Cloud115Original | None:
         async with self._session() as session:
             return await session.get(Cloud115Original, original_id)
@@ -277,18 +311,36 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
     async def cloud115_next_originals(
         self, limit: int, *, skip: Collection[int] = (), levels: Mapping[str, int] | None = None
     ) -> list[Cloud115Original]:
-        """接下来要做的: 做了一半的在前; 没打包的视频在最后, 已经在哪个新包里的到时候才认得出; 其余按来源的级别
-        (``levels``: 来源名 → 级别, 小的在前), 再按番号."""
+        """接下来要做的: 做了一半的和等着删旧文件的在前; 没打包的视频在最后, 已经在哪个新包里的到时候才认得出; 其余按来源的级别
+        (``levels``: 来源名 → 级别, 小的在前), 再按番号.
+
+        换好了、旧文件在等钥匙的 (``step`` 停在 ``PLACED``), 钥匙导出过或待确认的都确认了才回到这里."""
         level = case(levels, value=col(Cloud115Original.version), else_=len(levels)) if levels else literal(0)
         async with self._session() as session:
             stmt = (
                 select(Cloud115Original)
                 .where(
-                    col(Cloud115Original.status).in_((Cloud115OriginalStatus.WORKING, Cloud115OriginalStatus.PENDING)),
+                    or_(
+                        col(Cloud115Original.status).in_(
+                            (Cloud115OriginalStatus.WORKING, Cloud115OriginalStatus.PENDING)
+                        ),
+                        and_(
+                            col(Cloud115Original.status).in_(_FINISHED),
+                            col(Cloud115Original.step) == Cloud115OriginalStep.PLACED,
+                            or_(
+                                col(Cloud115Original.key_id).in_(select(DiscardKeyExport.key_id)),
+                                col(Cloud115Original.id).not_in(
+                                    select(Cloud115KeyHold.original_id).where(
+                                        col(Cloud115KeyHold.original_id).is_not(None), _pending_hold()
+                                    )
+                                ),
+                            ),
+                        ),
+                    ),
                     col(Cloud115Original.id).not_in(list(skip)),
                 )
                 .order_by(
-                    case((col(Cloud115Original.status) == Cloud115OriginalStatus.WORKING, 0), else_=1),
+                    case((col(Cloud115Original.status) == Cloud115OriginalStatus.PENDING, 1), else_=0),
                     case((col(Cloud115Original.packing) == _BARE, 1), else_=0),
                     level,
                     col(Cloud115Original.match_key),
@@ -567,6 +619,61 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
                 session.add(row)
                 await session.commit()
 
+    async def cloud115_key_cleared(self, file: FileRow, pack_id: str) -> bool:
+        """装着 ``file`` 内容的新包 ``pack_id`` 能不能算数, 让它删掉: 钥匙导出过, 或用户对这个文件确认过.
+
+        不能时记进待确认清单."""
+        async with self._write_session() as session:
+            original = (
+                await session.exec(select(Cloud115Original).where(col(Cloud115Original.remote_id) == pack_id))
+            ).first()
+            key_id = original.key_id if original is not None else None
+            if key_id is None:
+                stmt = select(DiscardPack.key_id).where(col(DiscardPack.remote_id) == pack_id)
+                key_id = (await session.exec(stmt)).first()
+            if key_id and await session.get(DiscardKeyExport, key_id) is not None:
+                return True
+            hold = await session.get(Cloud115KeyHold, (file.id, key_id or ""))
+            if hold is not None and (hold.size, hold.sha1) == (file.size, file.sha1):
+                if hold.confirmed_at is not None:
+                    return True
+            else:  # 没记过, 或内容变了: 以前的确认不算
+                hold = hold or Cloud115KeyHold(
+                    file_id=file.id, key_id=key_id or "", pack_id=pack_id, name="", path="", size=0
+                )
+                hold.confirmed_at = hold.confirmed_by = hold.statement = None
+            hold.pack_id = pack_id
+            hold.original_id = original.id if original is not None else None
+            hold.number = original.number if original is not None else file.effective_number
+            hold.name, hold.path, hold.size, hold.sha1 = file.name, file.path, file.size, file.sha1
+            session.add(hold)
+            await session.commit()
+            return False
+
+    async def cloud115_key_holds(self) -> list[Cloud115KeyHold]:
+        """待确认清单."""
+        async with self._session() as session:
+            stmt = (
+                select(Cloud115KeyHold)
+                .where(_pending_hold())
+                .order_by(col(Cloud115KeyHold.number), col(Cloud115KeyHold.path), col(Cloud115KeyHold.file_id))
+            )
+            return list((await session.exec(stmt)).all())
+
+    async def cloud115_confirm_holds(self, file_ids: Collection[str], *, by: str, statement: str) -> int:
+        """用户确认这些旧文件不等钥匙导出也删. 返回记下了几个."""
+        changed = 0
+        now = datetime.now(UTC)
+        async with self._write_session() as session:
+            for chunk in chunks(sorted(set(file_ids))):
+                stmt = select(Cloud115KeyHold).where(col(Cloud115KeyHold.file_id).in_(chunk), _pending_hold())
+                for hold in (await session.exec(stmt)).all():
+                    hold.confirmed_at, hold.confirmed_by, hold.statement = now, by, statement
+                    session.add(hold)
+                    changed += 1
+            await session.commit()
+        return changed
+
     async def note_keys_exported(self, key_ids: Collection[str]) -> None:
         async with self._write_session() as session:
             for key_id in key_ids:
@@ -580,6 +687,8 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
         *,
         status: Cloud115OriginalStatus,
         stays: Collection[str] = (),
+        step: Cloud115OriginalStep = Cloud115OriginalStep.SWAPPED,
+        detail: str | None = None,
     ) -> Cloud115Original:
         """换完以后一次写好: 索引里旧文件的行换成新包的行, 新包沿用这一份的来源与归档前的位置.
 
@@ -595,7 +704,7 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
             mark.version, mark.origin, mark.manual_number = row.version, row.origin, entry.manual_number
             mark.updated_at = datetime.now(UTC)
             session.add(mark)
-            row.status, row.step, row.problem, row.detail = status, Cloud115OriginalStep.SWAPPED, None, None
+            row.status, row.step, row.problem, row.detail = status, step, None, detail
             row.path, row.remote_id, row.updated_at = entry.path, entry.id, datetime.now(UTC)
             session.add(row)
             await session.commit()
