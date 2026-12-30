@@ -352,7 +352,7 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
                 col(Cloud115Original.problem) == problem,
                 col(Cloud115Original.status) == Cloud115OriginalStatus.PROBLEM,
             )
-            return list((await (await session.connection()).execute(stmt)).scalars().all())
+            return [int(value) for value in (await (await session.connection()).execute(stmt)).scalars().all()]
 
     async def cloud115_retry_originals(
         self,
