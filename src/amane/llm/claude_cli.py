@@ -20,6 +20,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import structlog
@@ -122,6 +123,34 @@ class CliAnswer:
 
 
 _BLOCK_MARKERS = ("safeguards flagged", "flagged this message", "usage policy")
+
+
+_WRAPPER_SUFFIXES = frozenset({".cmd", ".bat"}) if sys.platform == "win32" else frozenset()
+_KILL_TIMEOUT = 20.0
+
+
+def _run_tree(args: list[str], *, input: bytes, timeout: float, **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+    """(fork) 同 ``subprocess.run(capture_output=True)``, 但超时杀掉整棵进程树: 只杀直接子进程时,
+    孙进程还占着输出管道, 调用要等它自己退出才返回."""
+    kwargs.pop("capture_output", None)
+    kwargs.pop("check", None)
+    with subprocess.Popen(
+        args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs
+    ) as proc:
+        try:
+            stdout, stderr = proc.communicate(input, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            subprocess.run(
+                ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                capture_output=True,
+                timeout=_KILL_TIMEOUT,
+                creationflags=_CREATE_NO_WINDOW,
+                check=False,
+            )
+            proc.kill()
+            stdout, stderr = proc.communicate(timeout=_KILL_TIMEOUT)
+            raise subprocess.TimeoutExpired(args, timeout, output=stdout, stderr=stderr) from None
+    return subprocess.CompletedProcess(args, proc.returncode, stdout, stderr)
 
 
 def _partial_output(error: subprocess.TimeoutExpired) -> str:
@@ -326,7 +355,9 @@ class ClaudeCliClient:
         """在工作线程里跑一次; 不抛异常."""
         try:
             self._workdir.mkdir(parents=True, exist_ok=True)
-            proc = subprocess.run(
+            # (fork) .cmd / .bat 包装底下还有真正干活的进程, 超时要连它一起杀
+            run = _run_tree if Path(args[0]).suffix.lower() in _WRAPPER_SUFFIXES else subprocess.run
+            proc = run(
                 args,
                 input=user.encode("utf-8"),
                 capture_output=True,

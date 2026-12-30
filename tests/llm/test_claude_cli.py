@@ -4,9 +4,11 @@ import asyncio
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -754,3 +756,18 @@ def test_env_strips_model_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in names:
         monkeypatch.setenv(name, "claude-opus-5-5")
     assert not set(names) & set(ClaudeCliClient(model="m")._env())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 专有: .cmd 包装")
+def test_timeout_returns_promptly_when_claude_is_a_cmd_wrapper(tmp_path: Path) -> None:
+    """超时设 1 秒: 包装底下的进程 (占着输出管道) 一起杀掉, 不等它 12 秒后自己退出."""
+    sleeper = tmp_path / "sleeper.py"
+    sleeper.write_text("import time\ntime.sleep(12)\n", encoding="utf-8")
+    wrapper = tmp_path / "claude.cmd"
+    wrapper.write_text(f'@echo off\r\n"{sys.executable}" "{sleeper}"\r\n', encoding="mbcs")
+
+    begun = time.monotonic()
+    outcome = _client(tmp_path)._run([str(wrapper)], "user", 1.0)
+
+    assert outcome.error.startswith("timeout"), outcome
+    assert time.monotonic() - begun < 9
