@@ -736,5 +736,9 @@
   "emptyLlm": "没有大模型已判定的冲突",
   "emptyManual": "还没有处理过的冲突",
   "emptySuperseded": "没有历史记录",
-  "totalCount": "共 {{num}} 条"
+  "totalCount": "共 {{num}} 条",
+  "resolveConfirm": {
+    "title": "处理 {{number}} 的这条冲突?",
+    "message": "选定的值写进片库并锁定该字段. 所在媒体库开了自动整理时, 会接着排整理任务, 可能改名或移动文件."
+  }
 }

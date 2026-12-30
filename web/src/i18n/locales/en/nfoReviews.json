@@ -759,5 +759,9 @@
   "emptyLlm": "No conflicts decided by the LLM",
   "emptyManual": "No processed conflicts yet",
   "emptySuperseded": "No history",
-  "totalCount": "{{num}} total"
+  "totalCount": "{{num}} total",
+  "resolveConfirm": {
+    "title": "Resolve this conflict for {{number}}?",
+    "message": "The chosen value is written to the library and the field is locked. If the library has auto-organize on, an organize task is queued next and files may be renamed or moved."
+  }
 }
