@@ -35,7 +35,8 @@ function InvalidRecordsTab({ library }: { library: LibraryResponse }) {
       message: t("cleanupDialog.removeConfirm", { name: library.name }),
       confirmLabel: t("scan.modes.remove.label"),
     }).then((ok) => {
-      if (ok) mutation.mutate({ body: { type: "refresh", library_id: library.id, scan: ["remove"] } });
+      if (ok)
+        mutation.mutate({ body: { type: "refresh", library_id: library.id, scan: ["remove"] } });
     });
   };
   return (
@@ -43,11 +44,7 @@ function InvalidRecordsTab({ library }: { library: LibraryResponse }) {
       <Text size="sm" c="dimmed">
         {t("scan.modes.remove.desc")}
       </Text>
-      <Button
-        variant="light"
-        loading={mutation.isPending}
-        onClick={ask}
-      >
+      <Button variant="light" loading={mutation.isPending} onClick={ask}>
         {t("scan.modes.remove.label")}
       </Button>
     </Stack>

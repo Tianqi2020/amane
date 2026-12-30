@@ -145,7 +145,8 @@
     "filmFiles_one": "{{count}} file",
     "filmFiles_other": "{{count}} files",
     "loadMore": "Load more",
-    "moreReported": "{{count}} more are not listed"
+    "moreReported_one": "{{count}} more is not listed",
+    "moreReported_other": "{{count}} more are not listed"
   },
   "columns": {
     "number": "Number",
@@ -448,7 +449,8 @@
     "noiseHint": "Created by the OS or a sync tool; deleted along with the folder",
     "blocked": "{{count}} more folders were left out: unrecognized files",
     "showNoise": "Show system files",
-    "recordsMissing": "{{count}} records were already gone; nothing to delete for them"
+    "recordsMissing_one": "{{count}} record was already gone; nothing to delete for it",
+    "recordsMissing_other": "{{count}} records were already gone; nothing to delete for them"
   },
   "stereo": {
     "set": "Set 3D format",

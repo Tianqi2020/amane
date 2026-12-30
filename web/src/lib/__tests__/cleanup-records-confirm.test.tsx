@@ -46,7 +46,9 @@ describe("清理失效记录", () => {
     const confirmBox = async () =>
       within((await screen.findByText(message)).closest('[role="dialog"]') as HTMLElement);
     await click(screen.getByRole("button", { name: label }));
-    await click((await confirmBox()).getByRole("button", { name: i18n.t("common:actions.cancel") }));
+    await click(
+      (await confirmBox()).getByRole("button", { name: i18n.t("common:actions.cancel") }),
+    );
     expect(submitted).toEqual([]);
     await click(screen.getByRole("button", { name: label }));
     await click((await confirmBox()).getByRole("button", { name: label }));

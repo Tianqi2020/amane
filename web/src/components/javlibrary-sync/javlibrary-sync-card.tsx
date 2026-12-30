@@ -67,7 +67,10 @@ export function JavlibrarySyncCard() {
   const emby = useMutation({
     ...readEmbyWatchedMutation(),
     onSuccess: () => {
-      notifications.show({ color: toneColor("progress"), message: t("javlibrarySync.embySubmitted") });
+      notifications.show({
+        color: toneColor("progress"),
+        message: t("javlibrarySync.embySubmitted"),
+      });
       refresh();
     },
     onError,

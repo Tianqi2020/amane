@@ -64,7 +64,10 @@ export function SchedulesPage() {
   const createMutation = useMutation({
     ...createScheduleMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("common:toast.scheduleCreated"), color: toneColor("success") });
+      notifications.show({
+        message: t("common:toast.scheduleCreated"),
+        color: toneColor("success"),
+      });
       setCreateOpen(false);
       invalidate();
     },
@@ -77,7 +80,10 @@ export function SchedulesPage() {
   const updateMutation = useMutation({
     ...updateScheduleMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("common:toast.scheduleUpdated"), color: toneColor("success") });
+      notifications.show({
+        message: t("common:toast.scheduleUpdated"),
+        color: toneColor("success"),
+      });
       setEditing(null);
       invalidate();
     },
@@ -99,7 +105,10 @@ export function SchedulesPage() {
   const deleteMutation = useMutation({
     ...deleteScheduleMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("common:toast.scheduleDeleted"), color: toneColor("success") });
+      notifications.show({
+        message: t("common:toast.scheduleDeleted"),
+        color: toneColor("success"),
+      });
       invalidate();
     },
     onError: (err) =>
@@ -111,7 +120,10 @@ export function SchedulesPage() {
   const triggerMutation = useMutation({
     ...triggerScheduleMutation(),
     onSuccess: () =>
-      notifications.show({ message: t("common:toast.scheduleTriggered"), color: toneColor("progress") }),
+      notifications.show({
+        message: t("common:toast.scheduleTriggered"),
+        color: toneColor("progress"),
+      }),
     onError: (err) =>
       notifications.show({
         message: extractErrorMessage(err, t("common:toast.operationFailed")),

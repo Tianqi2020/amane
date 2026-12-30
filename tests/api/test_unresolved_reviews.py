@@ -491,9 +491,7 @@ async def test_requeue_after_settings_change_and_manual_release(
     await client.post("reviews/unresolved/release", json={"metadata_ids": [a]})
     r = await _requeue_seen(client)
     assert r.json()["queued_files"] == 1 and await _queued_files(repo) == [fa]
-    assert (
-        await _requeue_seen(client)
-    ).json()["queued_files"] == 0  # 去重
+    assert (await _requeue_seen(client)).json()["queued_files"] == 0  # 去重
     # 改设置关掉「NFO 字段冲突」: b 也放行
     assert (await client.patch("config", json={"nfo": {"gate_disabled_kinds": ["nfo_field"]}})).status_code == 200
     r = await _requeue_seen(client)
@@ -507,15 +505,11 @@ async def test_requeue_reports_held_organize(client: AsyncClient, repo: Reposito
     await _record_blocked_organize(repo, "/l/REQ-001.mp4")
     await client.post("reviews/unresolved/release", json={"metadata_ids": [a]})
     await client.post("tasks/worker/hold", json={"types": ["organize"]})
-    body = (
-        await _requeue_seen(client)
-    ).json()
+    body = (await _requeue_seen(client)).json()
     assert body["queued_files"] == 1 and body["organize_held"] is True
     assert await _queued_files(repo) == [fa]
     await client.post("tasks/worker/release", json={"types": ["organize"]})
-    assert (
-        await _requeue_seen(client)
-    ).json()["organize_held"] is False
+    assert (await _requeue_seen(client)).json()["organize_held"] is False
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -569,9 +563,7 @@ async def test_requeue_dry_run_only_counts(client: AsyncClient, repo: Repository
     body = (await client.post("reviews/unresolved/requeue-organize", params={"dry_run": "true"})).json()
     assert (body["queued_files"], body["films"], body["dry_run"], body["organize_held"]) == (1, 1, True, True)
     assert await _queued_files(repo) == []  # 只数, 没排
-    assert (
-        await _requeue_seen(client)
-    ).json()["queued_files"] == 1
+    assert (await _requeue_seen(client)).json()["queued_files"] == 1
 
 
 @pytest.mark.asyncio(loop_scope="function")

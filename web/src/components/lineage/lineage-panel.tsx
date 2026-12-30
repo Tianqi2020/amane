@@ -568,7 +568,9 @@ export function LineagePanel({
                           {labels.verdict(r.verdict)}
                         </Badge>
                       )}
-                      {r.later_verdicts.length > 0 ? ` → ${r.later_verdicts.map(labels.verdict).join("/")}` : ""}
+                      {r.later_verdicts.length > 0
+                        ? ` → ${r.later_verdicts.map(labels.verdict).join("/")}`
+                        : ""}
                     </Table.Td>
                     <Table.Td>{r.judged_at}</Table.Td>
                   </Table.Tr>

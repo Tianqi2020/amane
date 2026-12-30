@@ -99,9 +99,15 @@ export function SiteCookiePanel({ site, account }: { site: string; account?: str
   const testSummary = (() => {
     if (test == null) return null;
     if (test.state === "logged_in")
-      return { color: toneColor("success"), text: t("siteCookie.test.loggedIn", { marker: test.marker }) };
+      return {
+        color: toneColor("success"),
+        text: t("siteCookie.test.loggedIn", { marker: test.marker }),
+      };
     if (test.state === "logged_out")
-      return { color: toneColor("danger"), text: t("siteCookie.test.loggedOut", { marker: test.marker }) };
+      return {
+        color: toneColor("danger"),
+        text: t("siteCookie.test.loggedOut", { marker: test.marker }),
+      };
     switch (test.reason) {
       case "unsupported":
         return { color: toneColor("neutral"), text: t("siteCookie.test.unsupported") };
@@ -113,9 +119,15 @@ export function SiteCookiePanel({ site, account }: { site: string; account?: str
           text: t("siteCookie.test.suspended", { until: formatUntil(test.suspended_until) }),
         };
       case "blocked":
-        return { color: toneColor("warning"), text: t("siteCookie.test.blocked", { failure: test.failure }) };
+        return {
+          color: toneColor("warning"),
+          text: t("siteCookie.test.blocked", { failure: test.failure }),
+        };
       case "network":
-        return { color: toneColor("warning"), text: t("siteCookie.test.network", { failure: test.failure }) };
+        return {
+          color: toneColor("warning"),
+          text: t("siteCookie.test.network", { failure: test.failure }),
+        };
       default:
         return { color: toneColor("warning"), text: t("siteCookie.test.noMarker") };
     }

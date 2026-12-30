@@ -20,7 +20,9 @@ globalThis.ResizeObserver ??= class {
 const open = (element: ReactElement) =>
   renderAt(
     "/page",
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
       <MantineProvider>{element}</MantineProvider>
     </QueryClientProvider>,
   );

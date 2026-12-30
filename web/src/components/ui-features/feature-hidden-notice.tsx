@@ -14,7 +14,13 @@ export function FeatureHiddenNotice() {
   const feature = featureOfPath(pathname);
   if (feature == null || !hidden.has(feature)) return null;
   return (
-    <Alert color={toneColor("neutral")} variant="light" icon={<IconEyeOff size={18} />} mb="md" data-feature-hidden>
+    <Alert
+      color={toneColor("neutral")}
+      variant="light"
+      icon={<IconEyeOff size={18} />}
+      mb="md"
+      data-feature-hidden
+    >
       <Group gap="xs" wrap="wrap">
         <Text size="sm">{t("featureHidden.notice")}</Text>
         <SettingsLink section="ui" variant="text" label={t("featureHidden.open")} />

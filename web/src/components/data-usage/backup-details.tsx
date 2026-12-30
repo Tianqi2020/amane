@@ -301,8 +301,7 @@ function DismissLines({ warnings }: { warnings: BackupWarning[] }) {
               style={{ flexShrink: 0 }}
               loading={
                 dismiss.isPending &&
-                dismiss.variables?.body.name ===
-                  (warning.code === "sealed" ? null : warning.target)
+                dismiss.variables?.body.name === (warning.code === "sealed" ? null : warning.target)
               }
               onClick={() => {
                 const go = () => {

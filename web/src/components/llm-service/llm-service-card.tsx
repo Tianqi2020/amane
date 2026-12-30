@@ -91,7 +91,12 @@ export function LlmServiceCard() {
 
   if (!managed) {
     return (
-      <Alert variant="light" color={toneColor("neutral")} mb="md" icon={<IconAlertCircle size={18} />}>
+      <Alert
+        variant="light"
+        color={toneColor("neutral")}
+        mb="md"
+        icon={<IconAlertCircle size={18} />}
+      >
         {t("llmService.notManaged")}
         <LlmServiceDetect />
       </Alert>
@@ -100,14 +105,24 @@ export function LlmServiceCard() {
   if (isLoading) return <Loader size="sm" />;
   if (error || !data) {
     return (
-      <Alert color={toneColor("danger")} variant="light" mb="md" icon={<IconAlertCircle size={18} />}>
+      <Alert
+        color={toneColor("danger")}
+        variant="light"
+        mb="md"
+        icon={<IconAlertCircle size={18} />}
+      >
         {extractErrorMessage(error, t("llmService.loadError"))}
       </Alert>
     );
   }
   if (!data.local) {
     return (
-      <Alert color={toneColor("warning")} variant="light" mb="md" icon={<IconAlertCircle size={18} />}>
+      <Alert
+        color={toneColor("warning")}
+        variant="light"
+        mb="md"
+        icon={<IconAlertCircle size={18} />}
+      >
         {t("llmService.notLocal")}
       </Alert>
     );

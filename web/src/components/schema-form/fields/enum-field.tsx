@@ -19,6 +19,7 @@ export function EnumField({
   i18nPrefix,
   variant,
 }: FieldProps<EnumSchema>) {
+  const { t } = useTranslation("common"); // (fork)
   const id = useFieldDomId(name);
   const enumValues = schema.enum;
   const getOptionLabel = useEnumI18n(i18nPath, i18nPrefix);

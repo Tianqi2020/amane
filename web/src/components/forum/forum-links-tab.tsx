@@ -1,4 +1,18 @@
-import { Alert, Anchor, Badge, Button, Center, Group, Loader, Paper, Stack, Switch, Text, TextInput, Tooltip } from "@mantine/core";
+import {
+  Alert,
+  Anchor,
+  Badge,
+  Button,
+  Center,
+  Group,
+  Loader,
+  Paper,
+  Stack,
+  Switch,
+  Text,
+  TextInput,
+  Tooltip,
+} from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import {
   IconAlertCircle,
@@ -389,7 +403,10 @@ function LinkRow({ link }: { link: ForumLinkItem }) {
             {t("links.alsoIn")}
           </Text>
           {alsoIn.map((post) => (
-            <Tooltip key={post.resource_id} label={t("links.openPostNamed", { title: post.title || post.resource_id })}>
+            <Tooltip
+              key={post.resource_id}
+              label={t("links.openPostNamed", { title: post.title || post.resource_id })}
+            >
               <Anchor
                 size="xs"
                 href={postHref(post.resource_id)}

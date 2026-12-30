@@ -241,8 +241,7 @@ export function DiffSection() {
     });
     // 只勾了别的类别时没有对应的分项行, 至少写明条数.
     if (lines.length === 0) {
-      const total =
-        scope === "selected" ? selected.size : countOf(filter as DiffCategory);
+      const total = scope === "selected" ? selected.size : countOf(filter as DiffCategory);
       lines.push(t("javlibrarySync.diffs.confirm.toLocalScope", { total }));
     }
     if (await confirmed(t("javlibrarySync.diffs.confirm.toLocalTitle"), lines)) submit("to_local");

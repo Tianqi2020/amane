@@ -143,7 +143,8 @@
     "replaceUpload": "The old ones are uploaded to 115 and checked before the library is changed and new images, NFO and XML are written; the new ones are then uploaded too. Once both match, the files in the three local folders are deleted. You can interrupt at any time and continue later.",
     "replaceKeep": "They are checked before the library is changed and new images, NFO and XML are written. The old files stay on this computer only, neither uploaded nor deleted. You can interrupt at any time and continue later.",
     "abandon": "The library is not touched; only the copy saved on this computer is deleted. What is already on 115 stays",
-    "upload": "Pack and encrypt {{count}} new library files and upload them to 115"
+    "upload_one": "Pack and encrypt {{count}} new library file and upload it to 115",
+    "upload_other": "Pack and encrypt {{count}} new library files and upload them to 115"
   },
   "done": {
     "added_one": "{{count}} item queued",
@@ -208,7 +209,8 @@
     "empty": "No videos here",
     "noFresh": "No originals here that have never been queued",
     "move": "Move to originals folder",
-    "moveConfirm": "Move {{count}} fetched videos to {{folder}}"
+    "moveConfirm_one": "Move {{count}} fetched video to {{folder}}",
+    "moveConfirm_other": "Move {{count}} fetched videos to {{folder}}"
   },
   "replace": {
     "viewLabel": "Which items",

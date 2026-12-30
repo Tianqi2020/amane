@@ -26,7 +26,10 @@ function useRevertToast() {
       void queryClient.invalidateQueries();
     },
     onError: (error: unknown) =>
-      notifications.show({ message: extractErrorMessage(error, t("failed")), color: toneColor("danger") }),
+      notifications.show({
+        message: extractErrorMessage(error, t("failed")),
+        color: toneColor("danger"),
+      }),
   };
 }
 

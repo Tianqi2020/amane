@@ -641,7 +641,8 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
 
   const refresh = useMutation({
     ...submitTaskMutation(),
-    onSuccess: () => notifications.show({ message: t("refreshQueued"), color: toneColor("progress") }),
+    onSuccess: () =>
+      notifications.show({ message: t("refreshQueued"), color: toneColor("progress") }),
     onError,
   });
   const markSeen = useMutation({

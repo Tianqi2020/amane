@@ -397,8 +397,10 @@
     "undoConfirm": "The old files are restored from the 115 recycle bin and the new archive goes back to the staging folder. It is not replaced again unless you press Retry",
     "export": "Export table",
     "exportFailed": "Export failed",
-    "trialConfirm": "Do {{count}} first: download the originals, repack them encrypted and upload them back to 115; once verified, the old files on 115 go to the 115 recycle bin",
-    "startConfirm": "Process the remaining {{count}} one by one: download the original, repack it encrypted and upload it back to 115; once verified, the old file on 115 goes to the 115 recycle bin",
+    "trialConfirm_one": "Do {{count}} first: download the original, repack it encrypted and upload it back to 115; once verified, the old file on 115 goes to the 115 recycle bin",
+    "trialConfirm_other": "Do {{count}} first: download the originals, repack them encrypted and upload them back to 115; once verified, the old files on 115 go to the 115 recycle bin",
+    "startConfirm_one": "Process the remaining {{count}}: download the original, repack it encrypted and upload it back to 115; once verified, the old file on 115 goes to the 115 recycle bin",
+    "startConfirm_other": "Process the remaining {{count}} one by one: download the original, repack it encrypted and upload it back to 115; once verified, the old file on 115 goes to the 115 recycle bin",
     "retryAllConfirm": "Put every original with this problem back in the queue. While repacking runs (or once it is started) they are uploaded to 115 again, and after verification the old files go to the 115 recycle bin"
   },
   "batches": {
@@ -621,7 +623,8 @@
     "staying_one": "{{count}} cloud download ({{size}}) is still in {{places}} on 115",
     "staying_other": "{{count}} cloud downloads ({{size}}) are still in {{places}} on 115",
     "moveTitle": "Move on 115",
-    "moveConfirm": "Move {{count}} cloud-downloaded films to {{folder}} on 115. Nothing passes through this computer"
+    "moveConfirm_one": "Move {{count}} cloud-downloaded film to {{folder}} on 115. Nothing passes through this computer",
+    "moveConfirm_other": "Move {{count}} cloud-downloaded films to {{folder}} on 115. Nothing passes through this computer"
   },
   "cloudDownload": {
     "action": "Send to 115",
