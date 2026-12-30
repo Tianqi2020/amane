@@ -14,10 +14,12 @@ import pytest
 import pytest_asyncio
 
 from amane.crawlers.models import MediaMetadata
+from amane.db.models import MetadataActor
 from amane.handlers import ScrapeHandler, ScrapePayload
 from amane.handlers import scrape as scrape_module
 from amane.handlers.rule_rerun import adopt_payload
 from amane.handlers.scrape_sandbox import SandboxOutcome
+from amane.lineage import cast_changes as cc
 from amane.lineage import recompute as store_api
 from amane.lineage import runtime as lineage_runtime
 from amane.lineage.cast_changes import CastChange, CastMember, CastTrigger, CastWrite, ChangeKind, Reason, TriggerKind
@@ -150,6 +152,30 @@ async def test_cast_context_failure_does_not_fail_the_scrape(
     await _scrape(repo, resource_store, ["花子"])
     meta = await repo.get_metadata_by_number(NUMBER)
     assert meta is not None and meta.actors == ["花子"]
+
+
+@pytest.mark.asyncio
+async def test_scrape_records_a_link_only_change_as_relink(
+    repo: Repository, resource_store: ResourceStore, lineage: LineageStore
+) -> None:
+    """名单没变、这次刮削只是把演员重新挂上 (真实的记录与解释器)."""
+    await _scrape(repo, resource_store, ["花子", "桜"])
+    meta = await repo.get_metadata_by_number(NUMBER)
+    assert meta is not None and meta.id is not None
+    ids = dict(await repo.get_movie_cast_members(meta.id))
+    async with repo._write_session() as session:
+        link = await session.get(MetadataActor, (meta.id, ids["花子"]))
+        assert link is not None
+        await session.delete(link)
+        await session.commit()
+
+    second = await _scrape(repo, resource_store, ["花子", "桜"])
+
+    rows = [r.change for r in await cc.list_for_movie(await lineage.connection(), meta.id)]
+    [change] = [c for c in rows if c.change is ChangeKind.RELINKED]
+    assert (change.person, change.person_before, change.reason) == ("花子", "花子", Reason.RELINK)
+    assert (change.actor_id_before, change.actor_id) == (None, ids["花子"])
+    assert not [w for w in second.warnings if "unexplained" in w]
 
 
 def _outcome(result: Any) -> SandboxOutcome:

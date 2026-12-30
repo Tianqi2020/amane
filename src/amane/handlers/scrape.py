@@ -161,6 +161,7 @@ from ..lineage.cast_changes import (  # (fork, Q336)
     Reason,
     TriggerKind,
     diff_cast,
+    render_reason_text,
 )
 from ..lineage.first_layer import FirstLayer, held_in_current, match_first_layer  # (fork)
 from ..lineage.guard import lineage_write
@@ -559,6 +560,23 @@ def _costar_summary(entry: Mapping[str, Any], gaps: Mapping[str, Sequence[Covera
             text += f", 相邻的 {'、'.join(gap.neighbors)} 在表里"
         parts.append(text)
     return f"程序记录: {'; '.join(parts)}" if parts else ""
+
+
+def _relinks_explained(
+    annotate: Callable[[Sequence[CastChange]], Sequence[CastChange]],
+) -> Callable[[Sequence[CastChange]], Sequence[CastChange]]:
+    """(fork, Q336) 写法没变、只换了连着哪位演员的, 原因是改连接 (解释器按「加人」找来源, 说的不是这回事)."""
+
+    def run(changes: Sequence[CastChange]) -> Sequence[CastChange]:
+        out: list[CastChange] = []
+        for change in annotate(changes):
+            if change.change is ChangeKind.RELINKED and change.person == change.person_before:
+                text = render_reason_text(Reason.RELINK, person=change.person, detail="刮削时按名字重新对到演员")
+                change = dataclasses.replace(change, reason=Reason.RELINK, reason_text=text, signal=None)
+            out.append(change)
+        return out
+
+    return run
 
 
 @dataclasses.dataclass
@@ -2478,15 +2496,18 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 after=after,
                 before=before,
                 annotate=record.recording(
-                    partial(
-                        annotate_from_result,
-                        result=result,
-                        counter=gaps,
-                        adopted=tuple(approved),
-                        revoked=tuple(revoked),
+                    _relinks_explained(
+                        partial(
+                            annotate_from_result,
+                            result=result,
+                            counter=gaps,
+                            adopted=tuple(approved),
+                            revoked=tuple(revoked),
+                        )
                     )
                 ),
                 trigger=await self._cast_trigger(store, payload),
+                links_known=before is not None,  # 名单没变、只换了连着的演员也记
             )
             return record
         except Exception as exc:
