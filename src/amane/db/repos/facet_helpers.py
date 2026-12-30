@@ -22,7 +22,15 @@ from ...aggregate.actor_site_ids import person_ids_by_name
 from ...aggregate.given_name import web_credits  # (fork)
 from ...aggregate.maker_composite import parse_composite  # (fork)
 from ...enums import ActorField, ActorGender, Language
-from ...lineage.guard import lineage_entry, note_changes, note_scalar_rewrite
+from ...lineage.guard import (
+    annotate_cast_films,
+    lineage_entry,
+    lineage_write,
+    note_cast_links,
+    note_changes,
+    note_scalar_rewrite,
+    paired_renames,
+)
 from ...parsing import is_vr_tag, split_actor_aliases
 from ...utils.collections import unique_ids
 from ...utils.glyphs import is_target_glyph
@@ -857,6 +865,8 @@ async def _rebuild_link_projections(
     """
     if not rows or spec.build is None:
         return
+    films = [metadata_id for metadata_id, _names in rows] if spec.kind == FacetKind.ACTOR else []
+    await note_cast_links(session, films, before=True)  # (fork, Q336)
     ids_by_film = await _link_ids_by_film(session, spec, rows, alias_names=alias_names)
     for chunk in chunks([metadata_id for metadata_id, _names in rows]):
         await session.exec(sqla_delete(spec.link).where(col(spec.link.metadata_id).in_(chunk)))
@@ -866,6 +876,7 @@ async def _rebuild_link_projections(
         for position, entity_id in enumerate(ids_by_film[metadata_id])
     )
     await session.flush()
+    await note_cast_links(session, films, before=False)  # (fork, Q336)
 
 
 async def _align_link_positions(
@@ -883,6 +894,8 @@ async def _align_link_positions(
     """
     if not rows or spec.build is None or spec.link_position is None:
         return
+    films = [metadata_id for metadata_id, _names in rows] if spec.kind == FacetKind.ACTOR else []
+    await note_cast_links(session, films, before=True)  # (fork, Q336)
     desired = await _link_ids_by_film(session, spec, rows, alias_names=alias_names, exclude_ids=exclude_ids)
     actual: dict[int, list[tuple[int, int]]] = {}
     for chunk in chunks(list(desired)):
@@ -898,6 +911,7 @@ async def _align_link_positions(
         if sorted(actual.get(metadata_id, [])) != list(enumerate(entity_ids))
     ]
     if not rewrite:
+        await note_cast_links(session, films, before=False)  # (fork, Q336)
         return
     for chunk in chunks(rewrite):
         await session.exec(sqla_delete(spec.link).where(col(spec.link.metadata_id).in_(chunk)))
@@ -907,6 +921,7 @@ async def _align_link_positions(
         for position, entity_id in enumerate(desired[metadata_id])
     )
     await session.flush()
+    await note_cast_links(session, films, before=False)  # (fork, Q336)
 
 
 async def _ensure_scalar_entities(
@@ -1576,15 +1591,22 @@ async def _strip_names_from_link_metadata(session: AsyncSession, spec: _LinkFace
         (metadata_id, before, before.with_names(spec.kind, [n for n in before.names(spec.kind) if n not in names]))
         for metadata_id, before in loaded
     ]
-    await _write_facet_values(session, rewrites, _utcnow())
-    await session.exec(sqla_delete(spec.link).where(col(spec.link_fk).in_(entity_ids)))
-    await session.flush()
-    # 关联行已删, 剩下的 position 出现空位; 按最终真值下标补齐, 与其它写入路径保持同一形态.
-    # 只有这部片采纳过的名字可按别名挂 (要删的实体不算); 其余照旧按展示名精确找或新建.
-    rows = [(metadata_id, after.names(spec.kind)) for metadata_id, _before, after in rewrites]
-    await _align_link_positions(
-        session, spec, rows, alias_names=await _adopted_link_names(session, spec, rows), exclude_ids=entity_ids
-    )
+    films = [metadata_id for metadata_id, _before in loaded] if spec.kind == FacetKind.ACTOR else []
+    async with lineage_write("facet_rewrite"):  # (fork, Q336) 删演员分类: 原因不是改名; 范围到关联行改完为止
+        if spec.kind == FacetKind.ACTOR:
+            note = {"reason": "facet_delete", "refs": {"removed_names": sorted(names)}}
+            await annotate_cast_films(session, {metadata_id: note for metadata_id, _b, _a in rewrites})
+            await note_cast_links(session, films, before=True)
+        await _write_facet_values(session, rewrites, _utcnow())
+        await session.exec(sqla_delete(spec.link).where(col(spec.link_fk).in_(entity_ids)))
+        await session.flush()
+        # 关联行已删, 剩下的 position 出现空位; 按最终真值下标补齐, 与其它写入路径保持同一形态.
+        # 只有这部片采纳过的名字可按别名挂 (要删的实体不算); 其余照旧按展示名精确找或新建.
+        rows = [(metadata_id, after.names(spec.kind)) for metadata_id, _before, after in rewrites]
+        await _align_link_positions(
+            session, spec, rows, alias_names=await _adopted_link_names(session, spec, rows), exclude_ids=entity_ids
+        )
+        await note_cast_links(session, films, before=False)
 
 
 @lineage_entry("facet_delete", decided_by="user")
@@ -2228,6 +2250,7 @@ async def relink_unlinked_actor_films(session: AsyncSession, film_ids: Collectio
     spec = LINK_FACETS[FacetKind.ACTOR]
     changed: list[int] = []
     for chunk in chunks(ids):
+        await note_cast_links(session, chunk, before=True)  # (fork, Q336)
         for meta in (await session.exec(select(Metadata).where(col(Metadata.id).in_(chunk)))).all():
             if meta.id is None or "actors" in (meta.locked_fields or []) or not meta.actors:
                 continue
@@ -2259,6 +2282,16 @@ async def relink_unlinked_actor_films(session: AsyncSession, film_ids: Collectio
                         {meta.id: {"actors": list(meta.actors)}},
                         {meta.id: {"actors": before}},
                     )
+                    await annotate_cast_films(  # (fork, Q336)
+                        session,
+                        {
+                            meta.id: {
+                                "renames": paired_renames(before, meta.actors),
+                                "refs": {"actor_ids": desired},
+                            }
+                        },
+                    )
+    await note_cast_links(session, changed, before=False)  # (fork, Q336) 名单没变的补挂靠它记
     await session.flush()
     return changed
 
@@ -2273,6 +2306,7 @@ async def sync_metadata_facets(session: AsyncSession, meta: Metadata) -> None:
     assert meta.id is not None
     metadata_id = meta.id
 
+    await note_cast_links(session, [metadata_id], before=True)  # (fork, Q336)
     await session.exec(sqla_delete(MetadataActor).where(col(MetadataActor.metadata_id) == metadata_id))
     actor_spec, actor_rows = LINK_FACETS[FacetKind.ACTOR], [(metadata_id, list(meta.actors))]
     actor_ids = await _link_ids_by_film(
@@ -2280,6 +2314,7 @@ async def sync_metadata_facets(session: AsyncSession, meta: Metadata) -> None:
     )
     for position, actor_id in enumerate(actor_ids[metadata_id]):
         session.add(MetadataActor(metadata_id=metadata_id, actor_id=actor_id, position=position))
+    await note_cast_links(session, [metadata_id], before=False)  # (fork, Q336)
 
     await session.exec(sqla_delete(MetadataDirector).where(col(MetadataDirector.metadata_id) == metadata_id))
     for position, name in enumerate(normalize_names(meta.directors)):
@@ -2383,10 +2418,19 @@ async def _rewrite_renamed_metadata(
             needs_rebuild = not in_place if kind == spec.kind else before.names(kind) != after.names(kind)
             if needs_rebuild:
                 rebuild.setdefault(kind, []).append((metadata_id, after.names(kind)))
-    await _write_facet_values(session, rewrites, _utcnow())
-    for kind, rows in rebuild.items():
-        link = LINK_FACETS[kind]
-        await _rebuild_link_projections(session, link, rows, alias_names=await _adopted_link_names(session, link, rows))
+    films = [metadata_id for metadata_id, _ in loaded] if spec.kind == FacetKind.ACTOR else []
+    async with lineage_write("facet_rewrite"):  # (fork, Q336) 演员改名: 旧名 → 新名记进演员表改动
+        if spec.kind == FacetKind.ACTOR:
+            note = {"renames": {old_name: new_name}, "refs": {"old_name": old_name, "new_name": new_name}}
+            await annotate_cast_films(session, {metadata_id: note for metadata_id, _b, _a in rewrites})
+            await note_cast_links(session, films, before=True)
+        await _write_facet_values(session, rewrites, _utcnow())
+        for kind, rows in rebuild.items():
+            link = LINK_FACETS[kind]
+            await _rebuild_link_projections(
+                session, link, rows, alias_names=await _adopted_link_names(session, link, rows)
+            )
+        await note_cast_links(session, films, before=False)
     await _ensure_scalar_entities(session, rewrites)
     return rewrites
 
@@ -2507,6 +2551,7 @@ async def revert_rule_changes(session: AsyncSession, kind: FacetKind, changes: S
     await session.flush()
 
 
+@lineage_entry("facet_rewrite")  # (fork, Q336) 范围到关联行改完为止
 async def restore_facet_values(
     session: AsyncSession,
     kind: FacetKind,
@@ -2530,6 +2575,12 @@ async def restore_facet_values(
             continue
         rewrites.append((change.metadata_id, before_values, before_values.with_names(kind, change.before)))
         restored.append(change)
+    films = [c.metadata_id for c in restored] if kind == FacetKind.ACTOR else []
+    if kind == FacetKind.ACTOR:  # (fork, Q336) 撤销合并 / 改名: 改回的写法记成改名
+        await annotate_cast_films(
+            session, {c.metadata_id: {"renames": paired_renames(c.after, c.before)} for c in restored}
+        )
+        await note_cast_links(session, films, before=True)
     await _write_facet_values(session, rewrites, _utcnow())
     if kind in LINK_FACETS and LINK_FACETS[kind].build is not None:
         spec = LINK_FACETS[kind]
@@ -2540,6 +2591,7 @@ async def restore_facet_values(
             rows,
             alias_names=await _adopted_link_names(session, spec, rows) if adopt_aliases else None,
         )
+    await note_cast_links(session, films, before=False)
     await _ensure_scalar_entities(session, rewrites, carry=False)
     return restored
 
@@ -2649,6 +2701,24 @@ async def _merge_user_tag_facets(session: AsyncSession, target_id: int, source_i
     return await get_facet(session, FacetKind.USER_TAG, target_id)
 
 
+def _merge_cast_note(
+    before: Sequence[str], source_names: set[str], target_name: str, target_id: int, source_ids: set[int]
+) -> dict[str, Any]:
+    """(fork, Q336) 演员合并时一部片的演员表改动补充: 名单里本来两个写法都有的, 去掉的是重复写法; 只有源名的是改名."""
+    present = sorted(source_names.intersection(before))
+    note: dict[str, Any] = {
+        "renames": {} if target_name in before else dict.fromkeys(present, target_name),
+        "refs": {"actor_id": target_id, "merged_actor_ids": sorted(source_ids), "new_name": target_name},
+    }
+    if present:
+        note["refs"]["old_name"] = "、".join(present)
+    if target_name in before:
+        note["reason"] = "merged_duplicate"
+        note["refs"]["detail"] = target_name
+    return note
+
+
+@lineage_entry("facet_rewrite")  # (fork, Q336) 范围到关联行改完为止
 async def merge_link_facets(
     session: AsyncSession,
     spec: _LinkFacetSpec,
@@ -2668,6 +2738,11 @@ async def merge_link_facets(
     if target is None:
         return FacetChange()
     sources = await _load_named_sources(session, spec.entity, source_id_set, spec.label)
+    films: list[int] = []
+    if spec.kind == FacetKind.ACTOR:  # (fork, Q336) 别名与关联行搬走之前记下原来连着谁
+        linked = select(col(MetadataActor.metadata_id)).where(col(MetadataActor.actor_id).in_(sorted(source_id_set)))
+        films = [int(i) for i in (await session.exec(linked)).all()]
+        await note_cast_links(session, films, before=True)
     source_names = {source.name for source in sources}
     actor_sources = [source for source in sources if isinstance(source, Actor)]
     change = FacetChange(
@@ -2712,6 +2787,14 @@ async def merge_link_facets(
                 continue  # 本 kind 由批量 UPDATE OR IGNORE 去重后再校正 position
             if before.names(kind) != after.names(kind):
                 rebuild.setdefault(kind, []).append((metadata_id, after.names(kind)))
+    if spec.kind == FacetKind.ACTOR:  # (fork, Q336) 演员合并: 名单里的源名换成目标名
+        await annotate_cast_films(
+            session,
+            {
+                metadata_id: _merge_cast_note(before.actors, source_names, target.name, target_id, source_id_set)
+                for metadata_id, before, _after in rewrites
+            },
+        )
     await _write_facet_values(session, rewrites, _utcnow())
     await _move_links_to_target(session, spec, target_id, source_id_set)
     await _align_link_positions(
@@ -2723,6 +2806,7 @@ async def merge_link_facets(
     )
     for kind, rows in rebuild.items():
         await _rebuild_link_projections(session, LINK_FACETS[kind], rows)
+    await note_cast_links(session, films, before=False)
     await _ensure_scalar_entities(session, rewrites)
     if spec.kind == FacetKind.ACTOR:
         assert isinstance(target, Actor)

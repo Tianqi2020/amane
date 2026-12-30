@@ -17,7 +17,7 @@ from amane.crawlers.models import MediaMetadata
 from amane.enums import Language, MetadataField
 from amane.handlers import ScrapeHandler, ScrapePayload
 from amane.handlers.models import ScrapePart
-from amane.lineage import runtime
+from amane.lineage import recorder, runtime
 from amane.lineage.store import LineageStore
 from amane.lineage.trace import TraceQuery, selfcheck, trace
 from amane.net.http import PeekResult
@@ -607,3 +607,23 @@ async def test_partial_rescrape_keeps_out_of_scope_value_rows(
     )
     assert again.success, again.error
     assert poster_rows(await _rows(store)) == before
+
+
+@pytest.mark.asyncio
+async def test_actor_rows_list_every_supporting_site_without_changing_the_hash(
+    repo: Repository, resource_store: ResourceStore, store: LineageStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork, Q336) 演员行的 ``derived_from`` 写全部支持站 (``AggregateResult.cast_evidence``), ``value_hash`` 不变."""
+    metadata_id = await _scrape(repo, resource_store, _one_film({DMM: 147, BUS: 147, DB: 147}), minutes=147)
+    before = {r["value"]: r["value_hash"] for r in await _rows(store) if r["field"] == "actors"}
+    assert before
+    meta = await repo.get_metadata(metadata_id)
+    assert meta is not None
+    monkeypatch.setattr(recorder, "_cast_supporters", lambda _result: dict.fromkeys(meta.actors, (DMM, BUS, DB)))
+    data = _one_film({DMM: 147, BUS: 147, DB: 147})
+    handler = ScrapeHandler(repo=repo, factory=_Factory(data), resource_store=resource_store, pipeline_config=_config())
+    assert (await handler.handle(ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED))).success
+    rows = [r for r in await _rows(store) if r["field"] == "actors"]
+    assert {r["value"]: r["value_hash"] for r in rows} == before
+    for row in rows:
+        assert json.loads(row["derived_from"]) == [DMM, BUS, DB]

@@ -12,7 +12,7 @@ from typing import NamedTuple
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ...lineage.guard import lineage_entry
+from ...lineage.guard import annotate_cast_films, lineage_entry, paired_renames
 from ...undo import recording
 from ..facet_rules import RulesByKind, RulesBySource, facet_field_values, resolve_name
 from ..locked_skip_models import FacetLockedSkip
@@ -196,6 +196,10 @@ class LockedPendingRepoMixin(RepositoryMixinBase):
                     await rec.capture_rows(link_table, "metadata_id", list(todo))
                 current = await _load_facet_values_by_ids(session, list(todo))
                 rewrites = [(mid, current[mid], current[mid].with_names(kind, todo[mid].after)) for mid in todo]
+                if kind == FacetKind.ACTOR:  # (fork, Q336)
+                    await annotate_cast_films(
+                        session, {mid: {"renames": paired_renames(c.before, c.after)} for mid, c in todo.items()}
+                    )
                 await _write_facet_values(session, rewrites, _utcnow())
                 if kind in LINK_FACETS:
                     spec = LINK_FACETS[kind]

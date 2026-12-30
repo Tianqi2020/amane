@@ -3,6 +3,8 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from .lineage import CastChangeItem
+
 
 class CostarItem(BaseModel):
     """名单不空时漏掉的共演的一条处置记录 (第二层, 见 ``db.models.CostarRecord``)."""
@@ -61,8 +63,12 @@ class CostarItem(BaseModel):
     groups: list[str] = []
     written: dict[str, str] = {}
     basis: str | None = None
-    """(fork) 判定依据的文字说明."""
+    """(fork) 判定依据的文字说明; 库里为空时接口退回读第二层的依据记录 (不改主库)."""
     updated_at: datetime
+    evidence: CastChangeItem | None = None
+    """(fork, Q336) 这部片这个人当前行的依据 (来源、资料页、反证)."""
+    history: list[CastChangeItem] = []
+    """(fork, Q336) 共演记录状态变化 (``costar_status`` 行), 按发生时间升序."""
 
 
 class CostarListResponse(BaseModel):

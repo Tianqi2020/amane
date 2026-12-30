@@ -315,6 +315,11 @@ async def test_guide_is_public_and_constant(token_app: tuple[FastAPI, Path]) -> 
     assert TOKEN not in first.text
     assert str(data_dir) not in first.text, "公开端点不得泄露实例路径"
     assert "amane skill install" in first.text
+    # (fork, Q350) 只提示自己打包, 不给上游的下载地址.
+    assert "这是改过的版本, 请合并上游后自己打包" in first.text
+    assert "releases/latest/download" not in first.text
+    assert "https://github.com/sqzw-x/amane" not in first.text
+    assert "SHA256SUMS" not in first.text
 
 
 @pytest.mark.asyncio

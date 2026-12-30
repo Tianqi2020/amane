@@ -1,5 +1,7 @@
 """LINEAGE_BACKFILL: 第二层存量补记 (只读主库与 ``translations.db``, 只写 ``lineage.db``; 可取消、可重跑).
 
+步骤由 ``payload.steps`` 选 (空 = 全部). (fork, Q336) ``cast``: 演员表改动依据补记 (``lineage/cast_backfill.py``), 不受译文缓存为空影响.
+
 1. 按组字段 (``r18dev:jp`` 这类) 来源行漏写的快照哈希: 就地补回, 记进 ``lineage_repairs`` (见 ``LineageStore.repair_group_payload_sha``).
 2. 存量译文补记: 对每部片当前的标题 / 简介 / 标签, 在译文缓存里找输出完全相等的行, 找到就写一条 ``source='backfill'``、``cache_hit=1`` 的
    翻译记录 (输入哈希、提示词哈希、模型、依据、时间都取自缓存行; 旧行时间可能为空). 同一个输出对应多条缓存行时取译文时间最近的一条并在备注里写「多条候选」.
@@ -8,6 +10,7 @@
 from __future__ import annotations
 
 import hashlib
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import structlog
@@ -20,6 +23,7 @@ from .protocol import TaskHandler, TaskResult
 
 if TYPE_CHECKING:
     from ..db.repository import Repository
+    from ..lineage.cast_backfill import CastBackfill
     from ..llm.cache import CacheRow, TranslationCache
 
 logger = structlog.get_logger()
@@ -36,17 +40,27 @@ def _pick(candidates: list[CacheRow], model: str | None = None) -> CacheRow:
 
 
 class LineageBackfillHandler(TaskHandler[LineageBackfillPayload, LineageBackfillResult]):
-    def __init__(self, repo: Repository, cache: TranslationCache | None) -> None:
+    def __init__(self, repo: Repository, cache: TranslationCache | None, *, cast: CastBackfill | None = None) -> None:
         super().__init__(payload_t=LineageBackfillPayload, result_t=LineageBackfillResult)
         self._repo = repo
         self._cache = cache
+        self._cast = cast
 
     async def handle(self, payload: LineageBackfillPayload) -> TaskResult[LineageBackfillResult]:
         store = lineage_runtime.get_store()
         if store is None:
             return TaskResult(False, error="第二层记录库未启用")
+        steps = set(payload.steps) or {"group_sha", "translations", "cast"}
+        if "cast" in payload.steps and self._cast is None:
+            return TaskResult(False, error="没有数据目录, 演员表改动补记跑不了")
         result = LineageBackfillResult()
-        result.group_sha_filled = await store.repair_group_payload_sha()
+        if "group_sha" in steps:
+            result.group_sha_filled = await store.repair_group_payload_sha()
+        if "cast" in steps and self._cast is not None:
+            await store.connection()  # 第二层的表先建好
+            result.cast = await self._cast.run(Path(store.path), self._cast_progress)
+        if "translations" not in steps:
+            return TaskResult(True, result=result)
         await self.report_progress(0, 0, "translations")
         if self._cache is None:
             return TaskResult(True, result=result)
@@ -99,6 +113,9 @@ class LineageBackfillHandler(TaskHandler[LineageBackfillPayload, LineageBackfill
             unmatched=result.unmatched_fields,
         )
         return TaskResult(True, result=result)
+
+    async def _cast_progress(self, done: int, total: int) -> None:
+        await self.report_progress(done, total, "cast")
 
     @staticmethod
     def _field_rows(

@@ -79,6 +79,8 @@ def classify(headers: Mapping[str, str]) -> str:
 class _Request:
     operator: str
     active: bool = True
+    approval: str | None = None
+    """(fork, Q336) 脚本带的用户同意原话 (``approval_text``), 记进演员表改动记录."""
 
 
 @dataclass(slots=True)
@@ -107,10 +109,16 @@ def or_current(value: str) -> str:
     return f"task:{task.task_id}" if task is not None and task.active else UNKNOWN
 
 
+def current_approval() -> str | None:
+    """(fork, Q336) 正在处理的写请求带的用户同意原话; 别处返回 None."""
+    request = _request.get()
+    return request.approval if request is not None and request.active else None
+
+
 @contextmanager
-def as_operator(operator: str) -> Generator[None]:
+def as_operator(operator: str, approval: str | None = None) -> Generator[None]:
     """请求里建的后台任务会带走上下文, 所以请求结束时连它们手里的标记一起作废."""
-    request = _Request(operator)
+    request = _Request(operator, approval=approval)
     token = _request.set(request)
     try:
         yield

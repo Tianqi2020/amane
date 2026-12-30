@@ -32,7 +32,13 @@ from ...aggregate.stale import (
 from ...compilation.filters import CompilationFilter  # (fork)
 from ...config.manager import RatingConfig, RatingMode
 from ...enums import ActorGender, CompletenessItem, Language, MetadataField
-from ...lineage.guard import lineage_entry, note_source, set_decided_by
+from ...lineage.guard import (
+    annotate_cast_films,
+    lineage_entry,
+    lineage_write,
+    note_source,
+    set_decided_by,
+)
 from ...parsing import ContentType, Mosaic, infer_content_type
 from ...performer_flag.filters import PerformerFlagFilter  # (fork)
 from ...undo import BATCH_SIZE, Staged, new_batch, recording, staged  # (fork)
@@ -1567,15 +1573,22 @@ class MetadataRepoMixin(RepositoryMixinBase):
                     else:
                         sources[key] = site
                     fields["field_sources"] = sources
-                before = await self._write_metadata_fields(
-                    session,
-                    metadata,
-                    cast("MetadataFields", fields),
-                    mode=WriteMode.AUTO,
-                    records=records,
-                    actor_genders=actor_genders,
-                    bypass_locks=True,
-                )
+                async with lineage_write("write_fields"):  # (fork, Q336) 程序按旧 NFO 审核定值, 不是手改
+                    if "actors" in fields:
+                        note = {
+                            "reason": "nfo_review",
+                            "refs": {"program": "settle_nfo_review", "review_id": review_id},
+                        }
+                        await annotate_cast_films(session, {metadata_id: note})
+                    before = await self._write_metadata_fields(
+                        session,
+                        metadata,
+                        cast("MetadataFields", fields),
+                        mode=WriteMode.AUTO,
+                        records=records,
+                        actor_genders=actor_genders,
+                        bypass_locks=True,
+                    )
             # 程序按判定改值不是用户加锁: 锁定状态回到写入前 (写入时已被锁的仍锁着), ``unlock`` 为真时再解开该字段.
             _set_locks(metadata, [f for f in prior_locks if not (unlock and f == str(review.field))])
             session.add(metadata)

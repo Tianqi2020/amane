@@ -13,13 +13,14 @@ import { TRASH_VIEWS, TrashPanel } from "@/components/data-usage/trash-panel";
 import { APP_SHELL_MAIN_HEIGHT } from "@/components/layout/app-shell-metrics";
 import { OPERATOR_FILTERS, OperationLogPanel } from "@/components/undo/operation-log-panel";
 import { LogsPage } from "@/components/log/logs-page";
+import { CastChangesPanel } from "@/components/lineage/cast-changes-table";
 import { LineagePanel, lineageSearchSchema } from "@/components/lineage/lineage-panel";
 import { RecomputePanel } from "@/components/lineage/recompute-panel";
 import { AutoReverts } from "@/components/undo/auto-reverts";
 import { UNDO_STATES, UndoRecordsPanel } from "@/components/undo/undo-records-panel";
 
 const DATA_TABS = ["logs", "usage", "trash", "history", "lineage", "recompute"] as const;
-const HISTORY_VIEWS = ["records", "operations"] as const;
+const HISTORY_VIEWS = ["records", "operations", "cast"] as const;
 
 const dataSearchSchema = lineageSearchSchema.extend({
   tab: z.enum(DATA_TABS).catch("usage").default("usage"),
@@ -34,6 +35,10 @@ const dataSearchSchema = lineageSearchSchema.extend({
   by: z.enum(OPERATOR_FILTERS).optional().catch(undefined),
   from: z.string().optional().catch(undefined),
   to: z.string().optional().catch(undefined),
+  /** (fork) 修改记录分页「演员表改动」的筛选: 原因码、可信度、只看对不上信号的. */
+  reason: z.string().optional().catch(undefined),
+  certainty: z.enum(["recorded", "reconstructed", "unknown"]).optional().catch(undefined),
+  unexplained: z.coerce.number().int().optional().catch(undefined),
   page: z.coerce.number().int().positive().optional().catch(undefined),
 });
 
@@ -57,6 +62,9 @@ function DataPage() {
     by: _by,
     from: _from,
     to: _to,
+    reason: _reason,
+    certainty: _certainty,
+    unexplained: _unexplained,
     ...lineageSearch
   } = Route.useSearch();
   const { t: tUndo } = useTranslation("undo");
@@ -118,6 +126,8 @@ function DataPage() {
           />
           {view === "operations" ? (
             <OperationLogPanel />
+          ) : view === "cast" ? (
+            <CastChangesPanel />
           ) : (
             <UndoRecordsPanel end={<AutoReverts />} />
           )}

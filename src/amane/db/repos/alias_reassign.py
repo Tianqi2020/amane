@@ -13,7 +13,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.actor_identity import fold_number, identity_key
 from ...aggregate.alias_scope import Namesake, Verdict, judge
-from ...lineage.guard import lineage_entry, note_changes
+from ...lineage.guard import annotate_cast_films, lineage_entry, note_cast_links, note_changes
 from ...utils.name_key import match_key
 from ..actor_recheck import note_partner_recheck
 from ..alias_films import (
@@ -242,6 +242,7 @@ class AliasReassignRepoMixin(ActorFieldReviewsRepoMixin):
                 await session.flush()
             assert target.id is not None
             films: list[dict[str, Any]] = []
+            await note_cast_links(session, plan.move, before=True)  # (fork, Q336)
             for metadata_id in sorted(plan.move):
                 film = await session.get(Metadata, metadata_id)
                 link = (
@@ -274,6 +275,7 @@ class AliasReassignRepoMixin(ActorFieldReviewsRepoMixin):
                 await note_changes(
                     session, {metadata_id: None}, {metadata_id: {"actors": after}}, {metadata_id: {"actors": before}}
                 )
+            await note_cast_links(session, plan.move, before=False)  # (fork, Q336)
             moved_ids = []
             rows = (await session.exec(select(ActorSiteId).where(col(ActorSiteId.actor_id) == plan.holder_id))).all()
             taken = {
@@ -299,19 +301,31 @@ class AliasReassignRepoMixin(ActorFieldReviewsRepoMixin):
                     )
                 await session.delete(row)
             apart = await mark_apart(session, holder.name, target.name)
-            session.add(
-                ActorCorrection(
-                    batch_id=batch_id or new_alias_batch(plan.holder_id),
-                    actor_id=plan.holder_id,
-                    kind=ALIAS_FILMS_KIND,
-                    target=plan.alias,
-                    old_value={"films": films, "ids": moved_ids, "apart": apart},
-                    new_value={"actor_id": target.id},
-                    reason="; ".join(sorted(set(plan.move.values()))),
-                    evidence={"numbers": sorted(plan.numbers[i] for i in plan.move)},
-                    applied_by="actor_scrape.alias_reassign" if rejected_review is None else "user",
-                )
+            correction = ActorCorrection(
+                batch_id=batch_id or new_alias_batch(plan.holder_id),
+                actor_id=plan.holder_id,
+                kind=ALIAS_FILMS_KIND,
+                target=plan.alias,
+                old_value={"films": films, "ids": moved_ids, "apart": apart},
+                new_value={"actor_id": target.id},
+                reason="; ".join(sorted(set(plan.move.values()))),
+                evidence={"numbers": sorted(plan.numbers[i] for i in plan.move)},
+                applied_by="actor_scrape.alias_reassign" if rejected_review is None else "user",
             )
+            session.add(correction)
+            await session.flush()
+            note = {  # (fork, Q336)
+                "renames": {holder.name: target.name},
+                "refs": {
+                    "actor_id": plan.holder_id,
+                    "new_actor_id": target.id,
+                    "alias": plan.alias,
+                    "old_name": holder.name,
+                    "new_name": target.name,
+                    "actor_correction_id": correction.id,
+                },
+            }
+            await annotate_cast_films(session, {int(item["id"]): note for item in films})
             note_partner_recheck(session, [plan.holder_id])
             await session.commit()
             return target.id, tuple(item["id"] for item in films)
@@ -436,6 +450,19 @@ async def revert_alias_films_in_session(
     if target is None or target.id is None:
         return "改认到的条目已不在", []
     missed: list[str] = []
+    note = {  # (fork, Q336)
+        "renames": {target.name: actor.name},
+        "refs": {
+            "actor_id": target.id,
+            "new_actor_id": actor.id,
+            "old_name": target.name,
+            "new_name": actor.name,
+            "actor_correction_id": row.id,
+        },
+    }
+    await annotate_cast_films(session, {int(item["id"]): note for item in old.get("films", [])})
+    back_films = [int(item["id"]) for item in old.get("films", [])]
+    await note_cast_links(session, back_films, before=True)  # (fork, Q336)
     for item in old.get("films", []):
         metadata_id = int(item["id"])
         film = await session.get(Metadata, metadata_id)
@@ -472,6 +499,7 @@ async def revert_alias_films_in_session(
         await note_changes(
             session, {metadata_id: None}, {metadata_id: {"actors": after}}, {metadata_id: {"actors": before}}
         )
+    await note_cast_links(session, back_films, before=False)  # (fork, Q336)
     for item in old.get("ids", []):
         same = [col(ActorSiteId.site) == item["site"], col(ActorSiteId.site_person_id) == item["pid"]]
         # 改认前那一位已经有这个编号的, 她那一行不是改认写的, 留着

@@ -47,7 +47,7 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: "8.0.x"
+          dotnet-version: "10.0.x"
 
       - name: Setup MSVC
         uses: TheMrMilchmann/setup-msvc-dev@v4
@@ -64,32 +64,45 @@ jobs:
         id: zip
         shell: pwsh
         run: |
-          $tag = $env:GITHUB_REF_NAME
+          # 手动触发时 ref 名是分支名, 可能含 `/`, 不能进文件名与 artifact 名.
+          $tag = $env:GITHUB_REF_NAME -replace '/', '-'
           $zip = "dist/Amane-$tag-windows-x64.zip"
           if (-not (Test-Path dist/Amane/Amane.exe)) { throw "dist/Amane/Amane.exe missing" }
           if (-not (Test-Path dist/Amane/onedir/Amane.Server.exe)) { throw "onedir/Amane.Server.exe missing" }
           if (-not (Test-Path dist/Amane/web/dist/index.html)) { throw "web/dist/index.html missing" }
           Compress-Archive -Path dist/Amane -DestinationPath $zip
           "zip=$zip" | Add-Content $env:GITHUB_OUTPUT
+          "tag=$tag" | Add-Content $env:GITHUB_OUTPUT
           Get-Item $zip | Format-List FullName, Length
           Get-ChildItem dist/Amane -Recurse -Depth 2 | Select-Object FullName, Length
 
-      - name: Upload artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: Amane-windows-${{ github.ref_name }}
-          path: ${{ steps.zip.outputs.zip }}
-          if-no-files-found: error
+      # 只有纯 vX.Y.Z 是正式版; 带任何后缀的 tag (如 v1.0.0-rc1) 按预发布处理, 不会标为 latest.
+      - name: Release kind
+        id: kind
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then prerelease=false; else prerelease=true; fi
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
 
+      # 放在上传 artifact 之前: 发版要求不满足时不留下任何产物.
       - name: Release notes from CHANGELOG
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: uv run python scripts/changelog.py extract "$GITHUB_REF_NAME" > release-notes.md
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: Amane-windows-${{ steps.zip.outputs.tag }}
+          path: ${{ steps.zip.outputs.zip }}
+          if-no-files-found: error
 
       - name: Upload to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v3
         with:
           body_path: release-notes.md
+          prerelease: ${{ steps.kind.outputs.prerelease == 'true' }}
           files: ${{ steps.zip.outputs.zip }}
           fail_on_unmatched_files: true

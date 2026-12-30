@@ -730,7 +730,8 @@
   },
   "views": {
     "records": "改动记录",
-    "operations": "接口写请求"
+    "operations": "接口写请求",
+    "cast": "演员表改动"
   },
   "operations": {
     "total": "共 {{total}} 条",
