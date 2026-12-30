@@ -171,7 +171,10 @@ class _CloudDownload:
         try:
             added, hashes = await _see_through(sending)
         except asyncio.CancelledError:
-            await _see_through(self._canceled_while_sending(sending))
+            try:
+                await _see_through(self._canceled_while_sending(sending))
+            except Exception:  # 不能顶替掉取消: 否则这一件算出错, 整个传输跟着停下
+                logger.exception("cloud115 canceled submission not tidied", job=self._job_id)
             raise
         if any(link.outcome is AddOutcome.NO_QUOTA for link in added):
             await self._drop_tasks()
@@ -205,6 +208,7 @@ class _CloudDownload:
             ours=[value for value in ours if value],
             percent=0.0,
             changed_at=datetime.now(UTC),
+            uncanceled="",  # 上一次取消后又接着做的: 旧原因作废
         )
         return added, hashes
 
@@ -223,14 +227,14 @@ class _CloudDownload:
             return
         new = [link.info_hash for link in self._replied if link.outcome is AddOutcome.ADDED and link.info_hash]
         others = [value for value in self._state.ours if value not in new]
-        await self._save(hashes=new, ours=new)
+        # hashes 不动: 用户可能马上点「接着做」, 那时每一条链接都还要跟踪
+        await self._save(ours=new)
         if others:
             await self._uncanceled(f"115 上本来就有的任务不是这一次交的, 没撤: {', '.join(others)}")
 
     async def _uncanceled(self, reason: str) -> None:
-        reason = failures.reason_of(reason)
-        await self._save(uncanceled=reason)
-        _tell_uncanceled(self._job, reason)
+        """只记下: 告警由 ``drop_canceled`` 发, 换帖子和马上接着做的不算取消."""
+        await self._save(uncanceled=failures.reason_of(reason))
 
     async def _earlier(self) -> set[str]:
         """这部片以前云下载时我们交过的任务."""
@@ -428,28 +432,47 @@ def _tell_uncanceled(job: Cloud115Job, reason: str) -> None:
 
 
 async def drop_canceled(repo: Repository, connection: Connection, board: CloudTaskBoard) -> None:
-    """用户取消了的, 把我们交给 115 的任务也取消. 已经下到的文件留着. 撤不掉的原因记在这一件上."""
+    """用户取消了的, 把我们交给 115 的任务也取消. 已经下到的文件留着. 撤不掉的原因记在这一件上并告警."""
     for job in await repo.cloud115_unfinished_cancels():
         assert job.id is not None
         plan = plan_of(job)
-        detail = None
+        reasons: list[str] = []
         if plan.cloud is not None:
-            ours = plan.cloud.ours
-            detail = plan.cloud.uncanceled or None
+            if plan.cloud.uncanceled:
+                reasons.append(plan.cloud.uncanceled)
             try:
-                refused = await _cancel(connection.cloud, ours, board)
-                # 被拒但列表里已经没有的是早就删了, 不算没撤掉
-                left = await find_tasks(connection.cloud, ours) if refused is not None else {}
+                refused, left = await _cancel_ours(connection.cloud, plan.cloud.ours, board)
             except Cloud115Error as exc:  # 原因先记下, 留着下一轮再撤
-                await repo.cloud115_change_job(
-                    job.id, detail=f"115 上的离线任务还没撤掉, 之后再试: {failures.reason_of(exc)}"
-                )
+                reasons.append(f"115 上的离线任务还没撤掉, 之后再试: {failures.reason_of(exc)}")
+                await repo.cloud115_change_job(job.id, detail="; ".join(reasons))
                 raise
             if left:
-                detail = failures.reason_of(f"115 拒绝撤掉离线任务 ({refused}): {', '.join(left)}")
-                _tell_uncanceled(job, detail)
+                reasons.append(failures.reason_of(f"115 拒绝撤掉离线任务 ({refused}): {', '.join(left)}"))
             plan.cloud = plan.cloud.model_copy(update={"hashes": [], "ours": [], "uncanceled": ""})
+        detail = "; ".join(reasons) or None
+        if detail is not None:
+            _tell_uncanceled(job, detail)
         await repo.cloud115_change_job(job.id, plan=plan.model_dump(mode="json"), problem=None, detail=detail)
+
+
+async def _cancel_ours(
+    cloud: CloudDownloadApi, info_hashes: Sequence[str], board: CloudTaskBoard
+) -> tuple[Rejected | None, list[str]]:
+    """撤这些任务. 被拒时, 列表里还在的再撤一次 (可能是整批里有一个早没了才拒的). 返回拒绝原因与没撤掉的."""
+    refused = await _cancel(cloud, info_hashes, board)
+    left: list[str] = []
+    wanted = list(info_hashes)
+    for again in (True, False):
+        if refused is None:
+            return None, []
+        found = await find_tasks(cloud, wanted)  # 列表里没有的是早就删了, 不算没撤掉
+        left = [value for value in wanted if value in found]
+        if not left:
+            return None, []
+        if again:
+            refused = await _cancel(cloud, left, board)
+            wanted = left
+    return refused, left
 
 
 def fetch_job(job: Cloud115Job, plan: JobPlan) -> Cloud115Job:

@@ -1,96 +1,431 @@
 """115 云下载: 离线任务交出去、还没记下就取消."""
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import AsyncGenerator, Sequence
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import pytest_asyncio
 
-from amane.cloud115.api import Unreachable
+from amane import failures
+from amane.app.alerts import AlertBoard
+from amane.cloud115.api import LoginLost, Rejected, Throttled, Unreachable
+from amane.cloud115.classify import match_key
+from amane.cloud115.cloud_download.api import AddedLink, AddOutcome
+from amane.cloud115.cloud_download.board import CloudTaskBoard
 from amane.cloud115.cloud_download.links import content_key
-from amane.db.cloud115_models import Cloud115JobStatus
+from amane.cloud115.jobs.cloud import _CloudDownload, _see_through, drop_canceled
+from amane.cloud115.jobs.records import CloudProgress, JobPlan, plan_of
+from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobProblem, Cloud115JobStatus
 from amane.enums import ForumSource
 from tests.cloud115.jobs.bench import JobBench
-from tests.cloud115.jobs.links import magnet
+from tests.cloud115.jobs.links import ed2k, magnet
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
 
+_ALERT = "background_failure:cloud115_cancel"
+_CD1, _CD2 = ed2k("ABC-123-cd1.mp4"), ed2k("ABC-123-cd2.mp4")
+_K1, _K2 = content_key(_CD1), content_key(_CD2)
+
+
+@pytest_asyncio.fixture
+async def alerts(bench: JobBench) -> AsyncGenerator[AlertBoard]:
+    failures.bind(bench.alerts)
+    yield bench.alerts
+    failures.bind(None)
+
+
+def _told(alerts: AlertBoard) -> str:
+    return "".join(alert.params.get("details", "") for alert in alerts.items() if alert.key == _ALERT)
+
+
+class Held:
+    """第一次交链接: 115 处理完以后应答压着不回; ``error``: 放开时抛它 (``received`` = 115 收没收下)."""
+
+    def __init__(
+        self,
+        bench: JobBench,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        error: Exception | None = None,
+        received: bool = True,
+    ) -> None:
+        self.sent, self.reply = asyncio.Event(), asyncio.Event()
+        self.calls = 0
+        self.job_id = 0
+        self.task: asyncio.Task[None] | None = None
+        self.bench = bench
+        real = bench.links.add
+
+        async def add(urls: Sequence[str], folder_id: str) -> Any:
+            self.calls += 1
+            if self.calls > 1:
+                return await real(urls, folder_id)
+            answer = await real(urls, folder_id) if received else []
+            self.sent.set()
+            await self.reply.wait()
+            if error is not None:
+                raise error
+            return answer
+
+        monkeypatch.setattr(bench.links, "add", add)
+
+    async def start(self, *links: tuple[ForumSource, str]) -> None:
+        for _, url in links:
+            self.bench.links.slow.add(content_key(url))
+        await self.bench.post("ABC-123", "ABC-123", *links)
+        await self.bench.scan()
+        job = await self.bench.queue_download("ABC-123")
+        assert job.id is not None
+        self.job_id = job.id
+        self.bench.service.start()
+        async with asyncio.timeout(20):
+            await self.sent.wait()
+        self.task = self.bench.service._running[job.id].task
+
+    async def reply_after(self, action: asyncio.Task[Any]) -> Any:
+        """等取消真的送到这一件的任务上, 再放开应答."""
+        assert self.task is not None
+        async with asyncio.timeout(20):
+            while not self.task.cancelling():
+                await asyncio.sleep(0.01)
+            self.reply.set()
+            return await action
+
+    async def cancel(self) -> None:
+        assert await self.reply_after(asyncio.create_task(self.bench.service.cancel(self.job_id)))
+
+    async def dropped(self) -> Cloud115Job:
+        """等下一轮 ``drop_canceled`` 处理完."""
+        async with asyncio.timeout(20):
+            while True:
+                row = await self.bench.repo.cloud115_job(self.job_id)
+                assert row is not None
+                if row.problem is None:
+                    return row
+                await asyncio.sleep(0.01)
+
+
+async def _already_on_115(bench: JobBench, url: str, *, ours_before: bool) -> None:
+    """115 上早就有这个链接的任务; ``ours_before``: 以前做完的件记着是我们交的."""
+    await bench.links.add([url], bench.cloud.add("/我的/"))
+    bench.links.added.clear()
+    if not ours_before:
+        return
+    plan = JobPlan(cloud=CloudProgress(ours=[content_key(url)])).model_dump(mode="json")
+    done = await bench.repo.cloud115_add_job(
+        Cloud115Job(kind=Cloud115JobKind.CLOUD, number="ABC-123", match_key=match_key("ABC-123"), plan=plan)
+    )
+    assert done.id is not None
+    await bench.repo.cloud115_change_job(done.id, status=Cloud115JobStatus.DONE)
+
+
+def _progress(job: Cloud115Job) -> CloudProgress:
+    cloud = plan_of(job).cloud
+    assert cloud is not None
+    return cloud
+
 
 async def test_canceling_between_add_and_save_still_cancels_the_task_on_115(
-    bench: JobBench,
-    monkeypatch: pytest.MonkeyPatch,
+    bench: JobBench, alerts: AlertBoard, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     link = magnet("slow")
-    bench.links.slow.add(content_key(link))
-    await bench.post("ABC-123", "ABC-123", (ForumSource.MAGNET, link))
-    await bench.scan()
+    held = Held(bench, monkeypatch)
+    await held.start((ForumSource.MAGNET, link))
 
-    received, reply = asyncio.Event(), asyncio.Event()
-    real = bench.links.add
-
-    async def add(urls: Sequence[str], folder_id: str) -> Any:
-        answer = await real(urls, folder_id)  # 115 已经收下任务
-        received.set()
-        await reply.wait()  # 应答还在路上
-        return answer
-
-    monkeypatch.setattr(bench.links, "add", add)
-    job = await bench.queue_download("ABC-123")
-    assert job.id is not None
-    bench.service.start()
-    async with asyncio.timeout(20):
-        await received.wait()
-    assert content_key(link) in bench.links.tasks
-
-    cancel = asyncio.create_task(bench.service.cancel(job.id))
-    await asyncio.sleep(0.05)
-    reply.set()
-    async with asyncio.timeout(20):
-        assert await cancel
-        while True:  # 等下一轮 drop_canceled 处理完这一件 (problem 清空)
-            row = await bench.repo.cloud115_job(job.id)
-            assert row is not None
-            if row.problem is None:
-                break
-            await asyncio.sleep(0.01)
+    await held.cancel()
+    row = await held.dropped()
 
     assert row.status == Cloud115JobStatus.CANCELED
-    assert content_key(link) not in bench.links.tasks, f"115 上的离线任务还在; 取消过的: {bench.links.canceled}"
+    assert bench.links.canceled == [content_key(link)] and content_key(link) not in bench.links.tasks
+    assert row.detail is None and _told(alerts) == ""
 
 
-async def test_a_lost_reply_is_not_guessed_but_told(bench: JobBench, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_lost_reply_is_not_guessed_but_told(
+    bench: JobBench, alerts: AlertBoard, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """应答没回来就认不出是哪个任务: 不撤, 把原因记在这一件上."""
     link = magnet("lost")
-    bench.links.slow.add(content_key(link))
-    await bench.post("ABC-123", "ABC-123", (ForumSource.MAGNET, link))
-    await bench.scan()
+    held = Held(bench, monkeypatch, error=Unreachable("timed out"))
+    await held.start((ForumSource.MAGNET, link))
 
-    received, reply = asyncio.Event(), asyncio.Event()
-    real = bench.links.add
-
-    async def add(urls: Sequence[str], folder_id: str) -> Any:
-        await real(urls, folder_id)
-        received.set()
-        await reply.wait()
-        raise Unreachable("timed out")
-
-    monkeypatch.setattr(bench.links, "add", add)
-    job = await bench.queue_download("ABC-123")
-    assert job.id is not None
-    bench.service.start()
-    async with asyncio.timeout(20):
-        await received.wait()
-    cancel = asyncio.create_task(bench.service.cancel(job.id))
-    await asyncio.sleep(0.05)
-    reply.set()
-    async with asyncio.timeout(20):
-        assert await cancel
-        while True:
-            row = await bench.repo.cloud115_job(job.id)
-            assert row is not None
-            if row.problem is None:
-                break
-            await asyncio.sleep(0.01)
+    await held.cancel()
+    row = await held.dropped()
 
     assert bench.links.canceled == [] and content_key(link) in bench.links.tasks
     assert row.detail is not None and "没收到" in row.detail
+    assert "没收到" in _told(alerts)
+
+
+@pytest.mark.parametrize("error", [Rejected("不收"), LoginLost("掉线"), Throttled("太频繁")])
+async def test_a_refused_submission_has_nothing_to_drop(
+    bench: JobBench, alerts: AlertBoard, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    held = Held(bench, monkeypatch, error=error, received=False)
+    await held.start((ForumSource.MAGNET, magnet("no")))
+
+    await held.cancel()
+    row = await held.dropped()
+
+    assert (bench.links.canceled, row.detail, _told(alerts)) == ([], None, "")
+
+
+@pytest.mark.parametrize("ours_before", [True, False])
+async def test_only_what_115_newly_accepted_is_canceled(
+    bench: JobBench, alerts: AlertBoard, monkeypatch: pytest.MonkeyPatch, ours_before: bool
+) -> None:
+    """一组两条, 一条 115 上早就有: 只撤新收下的; 早就有而按旧记录算我们的, 要说一声."""
+    await _already_on_115(bench, _CD1, ours_before=ours_before)
+    held = Held(bench, monkeypatch)
+    await held.start((ForumSource.ED2K_115_VIDEO, _CD1), (ForumSource.ED2K_115_VIDEO, _CD2))
+
+    await held.cancel()
+    row = await held.dropped()
+
+    assert bench.links.canceled == [_K2] and _K1 in bench.links.tasks
+    if ours_before:
+        assert row.detail is not None and "本来就有" in row.detail and _K1 in row.detail
+        assert "本来就有" in _told(alerts)
+    else:
+        assert (row.detail, _told(alerts)) == (None, "")
+
+
+async def test_links_that_need_verification_still_drop_what_was_accepted(
+    bench: JobBench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bench.links.outcomes[_K2] = AddedLink("", AddOutcome.REFUSED, None, "验证账号", 911)
+    held = Held(bench, monkeypatch)
+    await held.start((ForumSource.ED2K_115_VIDEO, _CD1), (ForumSource.ED2K_115_VIDEO, _CD2))
+
+    await held.cancel()
+    await held.dropped()
+
+    assert bench.links.canceled == [_K1]
+
+
+async def test_resuming_a_job_right_after_cancel_still_follows_every_link(
+    bench: JobBench, alerts: AlertBoard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """取消后、撤任务那一轮之前点「接着做」: 两条链接都要接着跟踪."""
+
+    async def later(*_args: object) -> None:
+        return None
+
+    monkeypatch.setattr("amane.cloud115.jobs.service.drop_canceled", later)
+    await _already_on_115(bench, _CD1, ours_before=False)
+    held = Held(bench, monkeypatch)
+    await held.start((ForumSource.ED2K_115_VIDEO, _CD1), (ForumSource.ED2K_115_VIDEO, _CD2))
+    await held.cancel()
+
+    assert await bench.service.retry(held.job_id)
+    row = await bench.repo.cloud115_job(held.job_id)
+    assert row is not None
+    row = await bench.settled(row)
+
+    assert row.status == Cloud115JobStatus.WAITING
+    cloud = _progress(row)
+    assert sorted(cloud.hashes) == sorted([_K1, _K2]) and cloud.ours == [_K2]
+    assert (held.calls, bench.links.canceled, _told(alerts)) == (1, [], "")
+
+
+@pytest.mark.parametrize("how", ["pause", "close"])
+async def test_stopping_during_a_submission_keeps_the_record(
+    bench: JobBench, alerts: AlertBoard, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """暂停或程序退出不是取消: 应答照样记下, 继续后不重交、不撤."""
+    link = magnet("stop")
+    held = Held(bench, monkeypatch)
+    await held.start((ForumSource.MAGNET, link))
+
+    stopping = bench.service.pause() if how == "pause" else bench.service.aclose()
+    await held.reply_after(asyncio.create_task(stopping))
+    row = await bench.repo.cloud115_job(held.job_id)
+    assert row is not None
+    assert _progress(row).ours == _progress(row).hashes == [content_key(link)]
+
+    if how == "pause":
+        await bench.service.resume()
+    else:
+        bench.service = bench.make()
+    row = await bench.settled(row)
+
+    assert row.status == Cloud115JobStatus.WAITING
+    assert (held.calls, bench.links.canceled, _told(alerts)) == (1, [], "")
+
+
+@pytest.mark.parametrize("lost", [False, True])
+async def test_changing_post_during_a_submission_raises_no_cancel_alert(
+    bench: JobBench, alerts: AlertBoard, monkeypatch: pytest.MonkeyPatch, lost: bool
+) -> None:
+    first, second = magnet("first"), magnet("second")
+    held = Held(bench, monkeypatch, error=Unreachable("timed out") if lost else None)
+    bench.links.slow.add(content_key(second))
+    await held.start((ForumSource.MAGNET, first))
+    await bench.post("ABC-123", "ABC-123 720p", (ForumSource.MAGNET, second))
+
+    moved = await held.reply_after(asyncio.create_task(bench.service.another_post(held.job_id)))
+    assert moved is not None
+    row = await bench.settled(moved)
+
+    assert row.status == Cloud115JobStatus.WAITING
+    assert bench.links.canceled == ([] if lost else [content_key(first)])
+    assert _told(alerts) == ""
+
+
+async def test_an_error_while_tidying_up_does_not_stop_all_transfers(
+    bench: JobBench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken(*_args: object) -> None:
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(_CloudDownload, "_canceled_while_sending", broken)
+    held = Held(bench, monkeypatch)
+    await held.start((ForumSource.MAGNET, magnet("broken")))
+
+    await held.cancel()
+    row = await held.dropped()
+
+    assert row.status == Cloud115JobStatus.CANCELED
+    assert (await bench.repo.cloud115_job_state()).stopped is None
+
+
+# --- drop_canceled ---
+
+
+async def _canceled_job(bench: JobBench, *ours: str, uncanceled: str = "") -> int:
+    plan = JobPlan(cloud=CloudProgress(hashes=list(ours), ours=list(ours), uncanceled=uncanceled))
+    job = await bench.repo.cloud115_add_job(
+        Cloud115Job(
+            kind=Cloud115JobKind.CLOUD,
+            number="ABC-123",
+            match_key=match_key("ABC-123"),
+            plan=plan.model_dump(mode="json"),
+        )
+    )
+    assert job.id is not None
+    await bench.repo.cloud115_change_job(
+        job.id, status=Cloud115JobStatus.CANCELED, problem=Cloud115JobProblem.CLOUD_RUNNING
+    )
+    return job.id
+
+
+async def _drop(bench: JobBench, job_id: int) -> Cloud115Job:
+    connection: Any = SimpleNamespace(cloud=bench.links)
+    await drop_canceled(bench.repo, connection, CloudTaskBoard())
+    row = await bench.repo.cloud115_job(job_id)
+    assert row is not None
+    return row
+
+
+def _refusing(bench: JobBench, monkeypatch: pytest.MonkeyPatch, *errors: Exception) -> list[list[str]]:
+    """撤任务时依次抛 ``errors``, 抛完照常撤. 返回每次要撤的编号."""
+    asked: list[list[str]] = []
+    left = list(errors)
+    real = bench.links.cancel
+
+    async def cancel(info_hashes: Sequence[str]) -> None:
+        asked.append(list(info_hashes))
+        if left:
+            raise left.pop(0)
+        await real(info_hashes)
+
+    monkeypatch.setattr(bench.links, "cancel", cancel)
+    return asked
+
+
+async def test_an_unreachable_115_is_tried_again_next_round(
+    bench: JobBench, alerts: AlertBoard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await bench.links.add([_CD1], bench.cloud.add("/我的/"))
+    job_id = await _canceled_job(bench, _K1, uncanceled="旧原因")
+    _refusing(bench, monkeypatch, Unreachable("断网"))
+
+    with pytest.raises(Unreachable):
+        await _drop(bench, job_id)
+    row = await bench.repo.cloud115_job(job_id)
+    assert row is not None and row.detail is not None and "旧原因" in row.detail and "断网" in row.detail
+    assert row.problem == Cloud115JobProblem.CLOUD_RUNNING and _progress(row).ours == [_K1]
+
+    row = await _drop(bench, job_id)
+
+    assert (row.problem, row.detail, bench.links.canceled) == (None, "旧原因", [_K1])
+
+
+async def test_a_task_still_there_after_a_refusal_is_canceled_once_more(
+    bench: JobBench, alerts: AlertBoard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """整批里有一个早没了被拒: 还在的那个再撤一次."""
+    await bench.links.add([_CD1], bench.cloud.add("/我的/"))
+    job_id = await _canceled_job(bench, _K1, _K2)
+    asked = _refusing(bench, monkeypatch, Rejected("没有这个任务"))
+
+    row = await _drop(bench, job_id)
+
+    assert asked == [[_K1, _K2], [_K1]]
+    assert (row.problem, row.detail, _told(alerts)) == (None, None, "")
+    assert _K1 not in bench.links.tasks
+
+
+async def test_a_task_that_cannot_be_canceled_is_told_with_both_reasons(
+    bench: JobBench, alerts: AlertBoard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await bench.links.add([_CD1], bench.cloud.add("/我的/"))
+    job_id = await _canceled_job(bench, _K1, uncanceled="旧原因")
+    asked = _refusing(bench, monkeypatch, Rejected("不让撤"), Rejected("还是不让"))
+
+    row = await _drop(bench, job_id)
+
+    assert len(asked) == 2 and row.problem is None
+    assert row.detail is not None and "旧原因" in row.detail and "拒绝撤掉" in row.detail and _K1 in row.detail
+    assert "拒绝撤掉" in _told(alerts)
+
+
+async def test_a_task_already_gone_is_not_told(
+    bench: JobBench, alerts: AlertBoard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job_id = await _canceled_job(bench, _K1)
+    asked = _refusing(bench, monkeypatch, Rejected("没有这个任务"))
+
+    row = await _drop(bench, job_id)
+
+    assert (len(asked), row.problem, row.detail, _told(alerts)) == (1, None, None, "")
+
+
+# --- _see_through ---
+
+
+async def test_see_through_finishes_the_work_before_cancellation_takes_effect() -> None:
+    release, done = asyncio.Event(), []
+
+    async def work() -> None:
+        await release.wait()
+        done.append(True)
+
+    outer = asyncio.create_task(_see_through(work()))
+    for _ in range(2):  # 连着取消两次也一样
+        await asyncio.sleep(0.01)
+        outer.cancel()
+    await asyncio.sleep(0.01)
+    assert not outer.done()
+    release.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await outer
+    assert done == [True]
+
+
+async def test_see_through_still_raises_cancelled_when_the_work_fails() -> None:
+    release = asyncio.Event()
+
+    async def work() -> None:
+        await release.wait()
+        raise RuntimeError("boom")
+
+    outer = asyncio.create_task(_see_through(work()))
+    await asyncio.sleep(0.01)
+    outer.cancel()
+    release.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await outer
