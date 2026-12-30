@@ -1089,7 +1089,7 @@ async def test_costar_films_stay_excluded_after_merging_into_a_holder_outside_th
     for number in ("BOTH-1", "BOTH-2"):
         await repo.upsert_metadata(number, actors=["青木一花", "白石三咲"], release="2020-01-01")
     other_id = await _female(repo, "白石三咲")
-    meta = _meta(names=["青木一花", "白石三咲"], current=None, films=["OWN-1", "BOTH-1", "BOTH-2"])
+    meta = _meta(names=["青木一花", "白石三咲"], current=None, films=["OWN-1", "NEW-1", "NEW-2", "BOTH-1", "BOTH-2"])
     updater = StageNameUpdater(repo, _hot())
 
     async def latest(*_: object) -> CurrentName:
