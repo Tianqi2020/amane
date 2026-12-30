@@ -270,12 +270,7 @@ export function FacetDedupReviews() {
   });
   const busy = merge.isPending || reject.isPending || undo.isPending;
 
-  async function doMerge(
-    item: FacetDedupReviewItem,
-    canonical: string,
-    names: string[],
-    all: boolean,
-  ) {
+  async function doMerge(item: FacetDedupReviewItem, canonical: string, names: string[]) {
     // 只靠单个站的别名得出的建议: 先单独确认一次, 再走常规确认.
     if (item.unverified_site != null) {
       const sure = await confirm({
@@ -418,7 +413,7 @@ export function FacetDedupReviews() {
                   key={item.id}
                   item={item}
                   busy={busy}
-                  onMerge={(canonical, names, all) => void doMerge(item, canonical, names, all)}
+                  onMerge={(canonical, names) => void doMerge(item, canonical, names)}
                   onReject={() => reject.mutate({ path: { review_id: item.id } })}
                 />
               ) : (
@@ -514,7 +509,7 @@ function PendingRow({
 }: {
   item: FacetDedupReviewItem;
   busy: boolean;
-  onMerge: (canonical: string, names: string[], all: boolean) => void;
+  onMerge: (canonical: string, names: string[]) => void;
   onReject: () => void;
 }) {
   const { t } = useTranslation("nfoReviews");
@@ -652,7 +647,7 @@ function PendingRow({
             size="compact-xs"
             variant="light"
             disabled={busy || !canMerge}
-            onClick={() => onMerge(canonical, names, names.length === item.names.length)}
+            onClick={() => onMerge(canonical, names)}
           >
             {t("facetDedup.actions.merge")}
           </Button>
