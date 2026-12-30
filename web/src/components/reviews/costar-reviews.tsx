@@ -20,6 +20,7 @@ import { ListPagination } from "@/components/common/list-pagination";
 import { QueryError } from "@/components/common/query-error";
 import { SortableTh } from "@/components/common/sortable-th";
 import { ExpandableFilms } from "@/components/reviews/expandable-films";
+import { CostarEvidence } from "@/components/reviews/costar-evidence";
 import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { RejudgeNote } from "@/components/reviews/rejudge-note";
 import { ReviewSuggestButtons } from "@/components/reviews/review-suggest-buttons";
@@ -370,6 +371,7 @@ export function CostarReviews({ film }: { film?: number }) {
                       {item.basis}
                     </Text>
                   )}
+                  <CostarEvidence item={item} />
                 </Table.Td>
                 <Table.Td>{actions(item)}</Table.Td>
               </Table.Tr>

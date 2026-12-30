@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
 import pytest
 import pytest_asyncio
@@ -10,10 +11,14 @@ import pytest_asyncio
 from amane.db.repository import Repository
 from amane.enums import Language, MetadataField
 from amane.handlers import LineageBackfillHandler, LineageBackfillPayload
+from amane.handlers.models import CastBackfillSummary
 from amane.lineage import append_only as ao
 from amane.lineage import runtime as lineage_runtime
 from amane.lineage.store import JUDGMENTS, TRANSLATIONS, VALUES, VERDICTS, LineageStore
 from amane.llm.cache import TranslationCache
+
+if TYPE_CHECKING:
+    from amane.lineage.cast_backfill import CastBackfill
 
 ZH = Language.ZH_CN
 
@@ -172,3 +177,28 @@ async def test_candidate_from_the_provenance_model_wins_over_a_newer_one(
     (row,) = await ao.current_rows(conn, TRANSLATIONS, {"number": "AAA-001"})
     assert row["model"] == "model-a" and row["note"] == "多条候选"
     await cache.close()
+
+
+@pytest.mark.asyncio
+async def test_cast_step_runs_alone_and_is_not_skipped_without_a_translation_cache(
+    lineage: LineageStore, repo: Repository
+) -> None:
+    """(fork, Q336) ``steps`` 只跑指定的步骤; 演员表改动补记不受译文缓存为空影响."""
+    ran: list[str] = []
+
+    class FakeCast:
+        async def run(self, lineage_path: Path, progress: object = None) -> CastBackfillSummary:
+            ran.append(lineage_path.name)
+            return CastBackfillSummary(rows_written=2, done=True)
+
+    handler = LineageBackfillHandler(repo, None, cast=cast("CastBackfill", FakeCast()))
+    only = await handler.handle(LineageBackfillPayload(steps=["cast"]))
+    assert only.success and only.result is not None and only.result.cast is not None
+    assert only.result.cast.rows_written == 2 and only.result.group_sha_filled == 0
+    every = await handler.handle(LineageBackfillPayload())
+    assert every.result is not None and every.result.cast is not None and ran == ["lineage.db", "lineage.db"]
+    none = await handler.handle(LineageBackfillPayload(steps=["group_sha"]))
+    assert none.result is not None and none.result.cast is None
+
+    bare = await LineageBackfillHandler(repo, None).handle(LineageBackfillPayload(steps=["cast"]))
+    assert bare.success is False and bare.error

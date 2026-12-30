@@ -26,7 +26,6 @@ import structlog
 
 from .. import operator_context
 from .cast_changes import ORIGIN_REASONS, CastTrigger, TriggerKind
-from .recompute import RUNS
 
 if TYPE_CHECKING:
     from ..db.repository import Repository
@@ -230,6 +229,9 @@ async def load_runs(store: LineageStore, run_ids: Sequence[str]) -> dict[str, di
     wanted = sorted({run_id for run_id in run_ids if run_id})
     if not wanted or not Path(store.path).exists():
         return {}
+    # 在函数里导入: ``lineage.recompute`` 带进 ``aggregate`` → ``db.repos.costars`` → 本模块, 模块层导入会成环
+    from .recompute import RUNS
+
     out: dict[str, dict[str, Any]] = {}
     for run_id in wanted:
         for row in await store.rows(RUNS, {"run_id": run_id}):

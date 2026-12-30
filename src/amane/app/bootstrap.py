@@ -72,6 +72,7 @@ from ..library.outputs import OUTPUTS_DB_NAME, OutputsStore, film_number_reader,
 from ..library.rar import rar_warnings  # (fork)
 from ..library.recycle import configure_side_trash  # (fork)
 from ..lineage import runtime as lineage_runtime
+from ..lineage.cast_backfill import queue_cast_backfill  # (fork)
 from ..lineage.store import LINEAGE_DB_NAME, LineageStore
 from ..llm import TranslationCache, TranslationCoalescer
 from ..llm.availability import translation_gate
@@ -817,6 +818,11 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             await facet_rule_rerun.queue()
     except Exception:
         logger.error("rule rerun queue failed", exc_info=True)
+    try:  # (fork) Q336: 演员表改动依据的补记, 重启后自动排一次 (做完记在第二层 lineage_repairs)
+        with failures.startup("cast_backfill", "演员表改动依据的补记没排上"), as_system_origin():
+            await queue_cast_backfill(repo, cold.data_dir / LINEAGE_DB_NAME)
+    except Exception:
+        logger.warning("cast backfill queue failed", exc_info=True)
     try:  # (fork) 中字判定规则升版: 存量字幕只读重判一次 (平时只有用户扫描媒体库才重判)
         with failures.startup("subtitle_rejudge", "中字判定的存量重判没排上"), as_system_origin():
             await queue_subtitle_rejudge(repo)

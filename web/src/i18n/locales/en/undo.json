@@ -730,7 +730,8 @@
   },
   "views": {
     "records": "Changes",
-    "operations": "Write requests"
+    "operations": "Write requests",
+    "cast": "Cast changes"
   },
   "operations": {
     "total": "{{total}} in total",

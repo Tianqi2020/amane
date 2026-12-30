@@ -111,6 +111,8 @@ class LineageFieldSource(BaseModel):
     basis: str | None
     locked: bool
     judged_at: str
+    supporters: list[str] = Field(default_factory=list)
+    """(fork, Q336) 演员行: 支持这个值的全部来源键 (``derived_from``); 其它字段为空."""
 
 
 class LineageIssue(BaseModel):
@@ -134,15 +136,6 @@ class LineageDisagreement(BaseModel):
     values: dict[str, Any]
     candidate_sites: list[str]
     """多数那一边的站 (一键换源的候选)."""
-
-
-class LineageMovieResponse(BaseModel):
-    metadata_id: int
-    judgment: dict[str, Any] | None
-    verdicts: list[dict[str, Any]]
-    fields: list[LineageFieldSource]
-    issues: list[LineageIssue]
-    disagreements: list[LineageDisagreement]
 
 
 class LineageChooseSourceRequest(BaseModel):
@@ -343,6 +336,17 @@ class CastChangeItem(BaseModel):
     note: str | None = None
     reviews: list[ChangeReviewItem] = Field(default_factory=list)
     """对应规则登记 (``triggered_by.rule_change_ids``) 下这部片的线程审核结论."""
+
+
+class LineageMovieResponse(BaseModel):
+    metadata_id: int
+    judgment: dict[str, Any] | None
+    verdicts: list[dict[str, Any]]
+    fields: list[LineageFieldSource]
+    issues: list[LineageIssue]
+    disagreements: list[LineageDisagreement]
+    cast_changes: list[CastChangeItem] = Field(default_factory=list)
+    """(fork, Q336) 这部片的演员表改动记录, 按发生时间升序."""
 
 
 class CastChangesResponse(BaseModel):

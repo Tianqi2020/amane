@@ -95,6 +95,7 @@ from ..handlers.recompute_pool import WorkerEntry  # (fork)
 from ..handlers.series_cover_rescue import SeriesCoverRescue  # (fork)
 from ..library import InventoryStore
 from ..library.journal import get_journal
+from ..lineage.cast_backfill import CastBackfill  # (fork)
 from ..lineage.store import LineageStore
 from ..llm import TranslationCache, TranslationCoalescer, build_translator
 from ..llm.adjudicator import ClaudeCliAdjudicator, build_adjudicator
@@ -1404,7 +1405,9 @@ def build_handlers(
             hot_source=hot_source,
         ),
         TaskType.SOURCES_PAGES_CHECK: SourcesPagesCheckHandler(repo),  # (fork)
-        TaskType.LINEAGE_BACKFILL: LineageBackfillHandler(repo, translation_cache),  # (fork)
+        TaskType.LINEAGE_BACKFILL: LineageBackfillHandler(  # (fork)
+            repo, translation_cache, cast=CastBackfill(state_dir) if state_dir is not None else None
+        ),
         TaskType.SOURCE_GAP_SCAN: SourceGapScanHandler(repo, hot, hot_source),  # (fork) 「暂时找不到」盘点
         TaskType.OUTPUTS_CHECK: OutputsCheckHandler(repo),
         TaskType.OUTPUTS_STALE_CHECK: OutputsStaleCheckHandler(

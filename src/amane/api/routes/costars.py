@@ -8,7 +8,7 @@ from ...db.models import CostarStatus, SortOrder, TaskType
 from ...db.repository import Repository  # (fork)
 from ...db.review_sort import CostarSortField
 from ...handlers.rule_rerun import adopt_payload  # (fork)
-from ..deps import RepoDep
+from ..deps import RepoDep, RuntimeDep
 from ..models.costars import (
     CostarDecisionResponse,
     CostarGroup,
@@ -18,7 +18,7 @@ from ..models.costars import (
     CostarGroupListResponse,
     CostarListResponse,
 )
-from ..support.costars import costar_item
+from ..support.costars import costar_item, lineage_changes
 
 router = APIRouter(prefix="/costars", tags=["costars"])
 
@@ -26,6 +26,7 @@ router = APIRouter(prefix="/costars", tags=["costars"])
 @router.get("")
 async def list_costar_records(
     repo: RepoDep,
+    runtime: RuntimeDep,
     status: CostarStatus | None = None,
     metadata_id: int | None = None,
     offset: Annotated[int, Query(ge=0)] = 0,
@@ -36,8 +37,13 @@ async def list_costar_records(
     rows, total = await repo.list_costar_rows(
         status=status, offset=offset, limit=limit, metadata_id=metadata_id, sort=sort, order=order
     )
+    changes = await lineage_changes(runtime.lineage_store, [row.record.metadata_id for row in rows])  # (fork)
     return CostarListResponse(
-        items=[costar_item(row.record, number=row.number, title=row.title) for row in rows], total=total
+        items=[
+            costar_item(row.record, number=row.number, title=row.title, changes=changes.get(row.record.metadata_id, ()))
+            for row in rows
+        ],
+        total=total,
     )
 
 

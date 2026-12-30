@@ -87,6 +87,21 @@
 
 解析代码改了之后, 第一层快照可以用存着的原文重新解析出新快照 (旧的按取代链保留), 见 [recompute.md](recompute.md)「用存着的原文重新解析」.
 
+## 演员表改动的依据记录 (fork, Q336)
+
+程序 (或人) 改演员名单、改共演记录状态时, 把当时的理由追加进 `lineage.db`; 只描述, 不改名单、不改判定. 表结构、原因码、反证口径见 `lineage/cast_changes.py` 开头的说明.
+
+- **两张表**: `cast_changes` (一部片上一个人的一次变动一行: 加入 / 删出 / 改名 / 改连接 / 共演记录状态), `change_reviews` (线程审核清单导入的结论, 不是用户决定).
+- **取代键**: `(metadata_id, person_key, track)`, `track` 分名单 (`cast`) 与共演状态 (`costar`), 互不取代. 当前行 =「现在为什么在 / 不在」. 历史按 `occurred_at` 排, 不按 id (补记插在历史中间).
+- **可信度**: `recorded` 写入当时记下 / `reconstructed` 事后按快照推出 / `unknown` 依据未留存 (`searched` 写查过哪里).
+- **原因码**: `Reason`; `unexplained` 是有信号但对不上任何一条 (自检计数), `evidence_lost` 只由补记用. 中文一句话在 `reason_text`, 程序生成.
+- **接口** (全部只读):
+  - `GET /api/lineage/movie/{metadata_id}`: `cast_changes` (按发生时间升序); 演员字段行带 `supporters` (支持她的全部来源键).
+  - `GET /api/lineage/actor/{actor_id}/cast-changes`: 这位演员的片 (含改连接走掉的), 降序分页.
+  - `GET /api/lineage/cast-changes`: 全库, 按 `reasons` / `certainties` / `changes` / `unexplained_only` / `current_only` / `since` / `until` 筛选, 分页.
+  - 共演记录 (`CostarItem`) 带 `evidence` (这个人当前行) 与 `history` (状态变化); 库里 `basis` 为空时接口退回读这里的摘要, 不改主库.
+- **界面**: 影片详情「来源与记录」(每个演员「N 个来源」, 「演员表改动记录」)、演员详情「作品表改动」、待处理「共演补充」的「依据」「历史」、`/data?tab=history&view=cast`、离线重算结果里的原因预览 (`GET /api/recompute/results/{metadata_id}` 的 `cast_changes`).
+
 ## 缓存与可疑站
 
 快照带 `_identity` 标记 (`excluded` / `held` / `disputed` / `demoted` 的缓存模式都重新请求; 只有 `released` 的复用). 被排除、定不下、存疑的站提供的任何东西 (图片、预告片、评分、外部 ID、链接、剧照) 都不能进库值; 降级的站只在没有别的站有值时才作最后的来源.
