@@ -137,7 +137,7 @@ class HttpSide:
         self.signature = signature
         self._model = model
         self._limiter = limiter
-        self._stage = stage
+        self._stage: PaceKey = stage
         self._local_service = local_service
         self._sightings = sightings
 
