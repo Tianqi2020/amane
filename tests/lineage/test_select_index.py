@@ -1,4 +1,4 @@
-"""``append_only._select`` 按番号读现行行要走番号索引, 不走 ``ix_<表>_current`` (后者等于扫全部现行行); 取回的行与写 ``ORDER BY id`` 时相同. 现行译文查询同理."""
+"""``append_only._select`` 按番号读现行行要走番号索引, 不走 ``ix_<表>_current`` (后者等于扫全部现行行); 取回的行与写 ``ORDER BY id`` 时相同. 现行译文查询、按番号删重算结果同理."""
 
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from pathlib import Path
@@ -9,6 +9,7 @@ import pytest
 import pytest_asyncio
 
 from amane.lineage import append_only as ao
+from amane.lineage.recompute import RESULTS
 from amane.lineage.store import DISAGREEMENTS, JUDGMENTS, TRANSLATIONS, VALUES, VERDICTS, LineageStore
 
 NUMBERS = ("AAA-001", "BBB-002", "CCC-003")
@@ -123,3 +124,21 @@ async def test_current_translations_use_the_number_index_and_keep_the_order(stor
         names = [d[0] for d in cur.description]
         expected = [dict(zip(names, r, strict=True)) for r in await cur.fetchall()]
     assert got and got == expected
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_films_results_uses_the_number_index(store: LineageStore) -> None:
+    conn = await store.connection()
+    films = [(1, "AAA-001", ""), (2, "BBB-002", ""), (3, "BBB-002", "U")]
+    for metadata_id, number, variant in films:
+        values = {"run_id": "r", "metadata_id": metadata_id, "number": number, "variant": variant, "status": "same"}
+        await ao.append_row(conn, RESULTS, values)
+
+    async def delete() -> None:
+        await store.delete_film_records([films[1]])
+
+    [sql] = await _statements(store, f"DELETE FROM {RESULTS}", delete)
+    plan = await _plan(store, sql)
+    assert f"ix_{RESULTS}_number" in plan, plan
+    left = await ao.history_rows(conn, RESULTS)
+    assert [(r["metadata_id"], r["number"], r["variant"]) for r in left] == [films[0], films[2]]
