@@ -99,13 +99,24 @@ def test_native_encodings_match_curl_cffi() -> None:
         b'{"a": -Infinity}',
         b'{"a": "\\ud800"}',
         b'{"\\udc00": 1}',
-        b"[" * 100_000 + b"]" * 100_000,
         b"1" * 10_000,
     ],
 )
 def test_rejects_as_decode_error(body: bytes) -> None:
     with pytest.raises(json.JSONDecodeError):
         remote_json.loads(body)
+
+
+def test_too_deep_nesting_is_a_decode_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """几层算过深随平台的栈大小变, 这里直接让标准库报 ``RecursionError``."""
+
+    def too_deep(*_: object, **__: object) -> Any:
+        raise RecursionError("maximum recursion depth exceeded")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(remote_json.json, "loads", too_deep)
+        with pytest.raises(json.JSONDecodeError):
+            remote_json.loads(b"[]")
 
 
 def test_no_new_curl_cffi_json_calls() -> None:
