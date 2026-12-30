@@ -8,12 +8,15 @@
 
 默认只读: 数据库以 ``mode=ro`` 打开, 只在 ``--out-dir`` 下写 CSV. ``--apply`` 才写库, 只做三件事, 都可重复执行:
 删除来源已被判无效的别名 (``--include-suspect`` 时连疑似错人的一并删)、把生日与身材回退为独立来源的多数值 (锁定字段不动)、
-``--include-pairs`` 时删除同片共演判为错挂的别名. 别名被锁的演员不动别名. 请先停掉 amane 并备份数据库.
+``--include-pairs`` 时删除同片共演判为错挂的别名. 别名被锁的演员不动别名.
+
+写库 (``--apply`` / ``--revert``) 走 ``amane.db.script_writes``: 应用要先停掉, 要带 ``--operator`` 与 ``--approval`` (用户原话),
+写前自动备份到库旁的 ``backups/``, 写完记进修改记录.
 
 用法::
 
     uv run python scripts/audit_actor_identity.py --db <amane.db> --out-dir <目录>
-    uv run python scripts/audit_actor_identity.py --db <amane.db> --out-dir <目录> --apply [--include-suspect] [--include-pairs]
+    uv run python scripts/audit_actor_identity.py --db <amane.db> --out-dir <目录> --apply --operator <名字> --approval "<用户原话>" [--include-suspect] [--include-pairs]
 """
 
 import argparse
@@ -25,6 +28,7 @@ import sys
 import uuid
 from collections import Counter, defaultdict
 from collections.abc import Awaitable, Callable
+from contextlib import closing
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -48,6 +52,7 @@ from amane.crawlers.site_roles import ACTOR_PROFILE_SITES
 from amane.db import Repository
 from amane.db.engine import create_async_engine_from_path
 from amane.db.repos import ActorCorrectionDraft, ActorIdentityDraft
+from amane.db.script_writes import add_gate_arguments, gated_write, open_gate
 from amane.db.sqlite_migrate import needs_upgrade
 from amane.handlers.actor_stage_name import MIN_MERGE_FILMS
 from amane.utils.name_key import has_han_or_kana, match_key
@@ -461,7 +466,7 @@ def audit_alias_pairs(lib: Library, report: Report) -> None:
 
 def build_report(db: Path) -> Report:
     report = Report()
-    with sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True) as con:
+    with closing(sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)) as con:
         lib = load_library(con)
     order = [str(s) for s in ACTOR_PROFILE_SITES]
     for actor_id in sorted(lib.actors):
@@ -571,9 +576,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--include-pairs", action="store_true", help="--apply 时删除同片共演判为错挂的别名")
     parser.add_argument("--revert", action="store_true", help="还原一个批次的纠正 (须同时给 --batch)")
     parser.add_argument("--batch", help="--revert 要还原的批次号 (``--apply`` 结束时打印)")
+    add_gate_arguments(parser)  # (fork, Q468)
     args = parser.parse_args(argv)
     if args.revert and not args.batch:
         parser.error("--revert 需要 --batch")
+    gate = (  # (fork, Q468) 要写库的先过检查, 不满足时什么都不做
+        open_gate(args.db, script="audit_actor_identity", operator=args.operator, approval=args.approval)
+        if args.apply or args.revert
+        else None
+    )
     report = build_report(args.db)
     write_csv(args.out_dir / "actor_identity_audit.csv", _CSV_HEADER, report.rows)
     write_csv(args.out_dir / "actor_alias_pairs.csv", _PAIR_HEADER, report.pair_rows)
@@ -585,17 +596,19 @@ def main(argv: list[str] | None = None) -> int:
         print(f"别名对判定(按别名行 {sum(report.pair_verdicts.values())} 行).{key}: {count}")  # noqa: T201
     print(f"CSV: {args.out_dir / 'actor_identity_audit.csv'} ({len(report.rows)} 行)")  # noqa: T201
     print(f"CSV: {args.out_dir / 'actor_alias_pairs.csv'} ({len(report.pair_rows)} 行)")  # noqa: T201
-    if args.revert:
-        done, skipped = revert_corrections(args.db, args.batch)
+    if gate is not None and args.revert:
+        with gated_write(gate):
+            done, skipped = revert_corrections(args.db, args.batch)
         print(f"已还原 {done} 项 (批次 {args.batch}); 跳过 {len(skipped)} 项")  # noqa: T201
         for line in skipped:
             print(f"  跳过: {line}")  # noqa: T201
-    elif args.apply:
-        saved = save_identity_records(args.db, report.identity_rows)
-        print(f"身份判定记录 {saved} 条 (actor_identity_records)")  # noqa: T201
-        batch, counts, skipped = apply_fixes(
-            args.db, report.fixes, include_suspect=args.include_suspect, include_pairs=args.include_pairs
-        )
+    elif gate is not None:
+        with gated_write(gate):
+            saved = save_identity_records(args.db, report.identity_rows)
+            print(f"身份判定记录 {saved} 条 (actor_identity_records)")  # noqa: T201
+            batch, counts, skipped = apply_fixes(
+                args.db, report.fixes, include_suspect=args.include_suspect, include_pairs=args.include_pairs
+            )
         print(  # noqa: T201
             f"已写库: 批次 {batch}; 别名移出 {counts['别名']} 条、字段回退 {counts['字段']} 个 (计划), 实际完成 {counts['完成']} 项;"
             " 原值记在 actor_corrections, 可 --revert --batch 还原"

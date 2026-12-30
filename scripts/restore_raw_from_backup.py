@@ -12,12 +12,13 @@
 恢复的快照原样放回, 另加内部键 ``_restored_from`` (``backup`` 备份文件名、``backup_at`` 备份时间、``restored_at``);
 ``MediaMetadata`` 反序列化会忽略它. 已存在的站点从不覆盖. 写入走项目 repository 的 ``add_raw_snapshots``: 一个写事务里读后写, 只合并 ``raw`` 一列, 不重算综合评分、不刷新 ``updated_at``. 有排队 / 运行中的刮削任务时拒绝写库.
 
-默认只空跑: 只读打开两个库, 打印清单并在 ``--out-dir`` 写 CSV. ``--apply`` 才写库 (先停掉写库的任务并备份; 目标库须已迁移到最新版本).
+默认只空跑: 只读打开两个库, 打印清单并在 ``--out-dir`` 写 CSV. ``--apply`` 才写库, 走 ``amane.db.script_writes``: 应用要先停掉,
+要带 ``--operator`` 与 ``--approval`` (用户原话), 写前自动备份到库旁的 ``backups/``, 写完记进修改记录; 目标库须已迁移到最新版本.
 
 用法::
 
     uv run python scripts/restore_raw_from_backup.py --db <amane.db> --backup <备份.bak> --out-dir <目录>
-    uv run python scripts/restore_raw_from_backup.py --db <amane.db> --backup <备份.bak> --out-dir <目录> --apply [--sites javdb,dmm] [--include-excluded]
+    uv run python scripts/restore_raw_from_backup.py --db <amane.db> --backup <备份.bak> --out-dir <目录> --apply --operator <名字> --approval "<用户原话>" [--sites javdb,dmm] [--include-excluded]
 """
 
 import argparse
@@ -35,6 +36,7 @@ from typing import Any
 
 from amane.db import Repository
 from amane.db.engine import create_async_engine_from_path
+from amane.db.script_writes import add_gate_arguments, gated_write, open_gate
 from amane.db.sqlite_migrate import needs_upgrade
 
 RESTORED_MARK = "_restored_from"
@@ -228,7 +230,13 @@ def main(argv: list[str] | None = None) -> int:
         "--include-no-task", action="store_true", help="连现库没有备份之后刮削记录的 (无从判断是否被排除) 一并恢复"
     )
     parser.add_argument("--apply", action="store_true", help="真的写库 (默认只空跑)")
+    add_gate_arguments(parser)  # (fork, Q468)
     args = parser.parse_args(argv)
+    gate = None
+    if args.apply:  # (fork, Q468) 不满足写库条件时什么都不做
+        gate = open_gate(args.db, script="restore_raw_from_backup", operator=args.operator, approval=args.approval)
+        if (busy := active_scrapes(args.db)) > 0:
+            raise SystemExit(f"错误: 还有 {busy} 个排队 / 运行中的刮削任务; 等它们结束再恢复.")
     sites = {s.strip() for s in args.sites.split(",") if s.strip()} if args.sites else None
     candidates, bak_raw = find_candidates(args.db, args.backup, sites=sites)
     out_csv = args.out_dir / "restore_raw_candidates.csv"
@@ -244,10 +252,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {c.kind} {c.metadata_id} {c.number} {c.site} 任务{c.task_id} {c.reason}")  # noqa: T201
     print(f"CSV: {out_csv} ({len(candidates)} 行)")  # noqa: T201
     picks = selected(candidates, include_excluded=args.include_excluded, include_no_task=args.include_no_task)
-    if not args.apply:
+    if gate is None:
         print(f"空跑; 加 --apply 才写库 (将恢复 {len(picks)} 站次)")  # noqa: T201
         return 0
-    done, skipped = asyncio.run(apply_restore(args.db, args.backup, picks, bak_raw))
+    if not picks:
+        print("没有要放回的站, 没有写库")  # noqa: T201
+        return 0
+    with gated_write(gate):
+        done, skipped = asyncio.run(apply_restore(args.db, args.backup, picks, bak_raw))
     print(f"已放回 {done} 站次, 跳过 {len(skipped)}")  # noqa: T201
     for line in skipped:
         print(f"  跳过: {line}")  # noqa: T201

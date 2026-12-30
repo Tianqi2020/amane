@@ -3,8 +3,13 @@
 import sqlite3
 from pathlib import Path
 
+import pytest
+
 from amane.library.journal import ChangeJournal, JournalOp
 from scripts import backfill_mosaic
+
+from ..schema_template import copy_schema
+from .gate import GATE, connect
 
 
 def _setup(tmp_path: Path) -> tuple[Path, Path]:
@@ -57,3 +62,30 @@ def test_dry_run_then_apply_is_idempotent(tmp_path: Path) -> None:
     assert _marks(db) == {1: "LEAKED", 2: None, 3: None, 4: "UNCENSORED", 5: None}
     assert backfill_mosaic.plan(db, journal) == []  # 再跑没有可改的
     assert backfill_mosaic.apply(db, changes) == 0
+
+
+def test_cli_apply_needs_the_gate_then_backs_up_and_records(tmp_path: Path) -> None:
+    db = tmp_path / "amane.db"
+    copy_schema(db)
+    journal = tmp_path / "journal.jsonl"
+    args = ["--db", str(db), "--journal", str(journal), "--apply"]
+    for extra in ([], GATE[:2], GATE[2:]):
+        with pytest.raises(SystemExit):
+            backfill_mosaic.main([*args, *extra])
+    # 没有要改的行: 不备份、不记录
+    assert backfill_mosaic.main([*args, *GATE]) == 0
+    assert not (tmp_path / "backups").exists()
+    with connect(db) as con:
+        assert con.execute("SELECT count(*) FROM operation_log").fetchone() == (0,)
+
+
+def test_cli_apply_writes_through_the_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db = tmp_path / "amane.db"
+    copy_schema(db)
+    change = backfill_mosaic.Change(1, "/lib/a.mp4", "/old/a-leaked.mp4", backfill_mosaic.Mosaic.LEAKED, "filename")
+    monkeypatch.setattr(backfill_mosaic, "plan", lambda *_: [change])
+    assert backfill_mosaic.main(["--db", str(db), "--journal", str(tmp_path / "j"), "--apply", *GATE]) == 0
+    assert len(list((tmp_path / "backups").glob("amane.db.pre-migrate-script-*.bak"))) == 1
+    with connect(db) as con:
+        rows = con.execute("SELECT operator, path, status FROM operation_log").fetchall()
+    assert rows == [("api:测试", "scripts/backfill_mosaic.py", 200)]
