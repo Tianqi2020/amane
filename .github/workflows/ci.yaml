@@ -297,7 +297,10 @@ jobs:
         id: filter
         env:
           # PR 用 base 分支的提交; push 用推送前的提交 (新建分支时为全零, 那时一律跑).
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          # (fork) 手动运行没有这两个, 和 main 的分叉点比 (在 main 上手动运行时一律跑).
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || (github.ref_name != 'main' && 'origin/main') || '' }}
+        # (fork) APP 不用后端的接口描述或生成的客户端: 和服务端只约定 `/api/system/desktop`、cookie 与网页端的壳标记,
+        # 这个任务 (编译 + Kotlin 单测) 不碰服务端与网页端代码, 那两边的改动在这里查不出问题, 所以不列.
         run: |
           if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
