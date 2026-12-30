@@ -145,6 +145,43 @@ async def test_scrape_writes_sources_and_second_layer_hashes_resolve(
     assert {r["payload_sha256"] for r in values if r["payload_sha256"]} <= known
 
 
+@pytest.mark.asyncio
+async def test_same_number_film_split_off_later_keeps_the_first_films_snapshots(
+    repo: Repository,
+    resource_store: ResourceStore,
+    stores: tuple[SourcesStore, LineageStore],
+    javdb_always_requested: None,
+) -> None:
+    """(Q411) 走真实流程: 首刮时条目还没建; 之后拆出的同号片在同一页抓到别的内容, 两部各读各的."""
+    sources, _ = stores
+    data = {site: with_extras(yonaka(), site) for site in (DMM, BUS, DB)}
+    handler, factory, media = await _handler(repo, resource_store, data)
+
+    async def scrape(**kw: Any) -> None:
+        await handler.handle(
+            ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED, **kw)
+        )
+
+    await scrape()
+    first = await repo.get_metadata_by_number(NUMBER, "")
+    assert first is not None and first.id is not None
+    conn = await sources.connection()
+    assert {r["metadata_id"] for r in await ao.history_rows(conn, "snapshots")} == {first.id}
+    titles = {k: v["title"] for k, v in (await sources.current_movie_raw(first.id, NUMBER, by_number=False)).items()}
+
+    other = await repo.upsert_metadata(NUMBER, variant="2009", title="另一部")
+    assert other.id is not None
+    for crawler in factory.crawlers.values():
+        if crawler.meta is not None:
+            crawler.meta = crawler.meta.model_copy(update={"title": "另一部的标题"})
+    await scrape(variant="2009")
+
+    kept = await sources.current_movie_raw(first.id, NUMBER, by_number=False)
+    assert {k: v["title"] for k, v in kept.items()} == titles
+    theirs = await sources.current_movie_raw(other.id, NUMBER, by_number=False)
+    assert set(theirs) == set(titles) and {v["title"] for v in theirs.values()} == {"另一部的标题"}
+
+
 # ---------------------------------------------------------------- M2: 任务级观测收集器
 
 

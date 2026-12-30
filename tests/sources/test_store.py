@@ -21,6 +21,7 @@ from amane.sources import store as store_module
 from amane.sources.backfill import BackfillItem, write_snapshots
 from amane.sources.film_delete import delete_film_sources
 from amane.sources.store import SCHEMA_VERSION, StoreClosedError, is_empty_snapshot, is_sources_file, redact_url
+from amane.undo.discard import _insert_rows, encode_row
 
 NOW = datetime(2026, 12, 12, 1, 0, tzinfo=UTC)
 
@@ -844,9 +845,14 @@ def archive(tmp_path: Path):
     raw_archive.set_archive_dir(None)
 
 
-async def _delete_film(store: SourcesStore, film_id: int) -> None:
+async def _delete_film(store: SourcesStore, film_id: int, *, alive=(1,)) -> None:
     await delete_film_sources(
-        store, [(film_id, "AAA-001")], numbers_with_siblings=("AAA-001",), urls_still_used=(), lineage_shas=()
+        store,
+        [(film_id, "AAA-001")],
+        numbers_with_siblings=("AAA-001",),
+        urls_still_used=(),
+        lineage_shas=(),
+        films_alive=alive,
     )
 
 
@@ -870,7 +876,7 @@ async def test_same_number_films_on_one_page_each_keep_their_own_snapshot(stores
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("archive")
-async def test_owned_content_replaces_unowned_row_and_delete_brings_it_back(stores) -> None:
+async def test_owned_content_replaces_unowned_row_and_delete_leaves_it_replaced_by_nothing(stores) -> None:
     store, _ = stores
     await _record(store, [_obs(title="旧")])
     await _record(store, [_obs(title="新")], metadata_id=2)
@@ -878,7 +884,7 @@ async def test_owned_content_replaces_unowned_row_and_delete_brings_it_back(stor
     assert old["superseded_by"] == new["id"]
     await _delete_film(store, 2)
     (row,) = await _all(store, "snapshots")
-    assert row["id"] == old["id"] and row["superseded_by"] is None and row["superseded_at"] is None
+    assert row["id"] == old["id"] and row["superseded_by"] == 0 and row["superseded_at"] is not None
     await store.close()
 
 
@@ -919,4 +925,204 @@ async def test_backfill_keeps_same_number_films_apart(stores) -> None:
     ]
     await write_snapshots(store, items)
     assert [await _raw_title(store, 1), await _raw_title(store, 2)] == ["甲", "乙"]
+    await store.close()
+
+
+async def _rows(store: SourcesStore) -> list[tuple[int, int | None, int | None]]:
+    return [(r["id"], r["metadata_id"], r["superseded_by"]) for r in await _all(store, "snapshots")]
+
+
+async def _point(store: SourcesStore, row_id: int, by: int) -> None:
+    """造旧数据: 让 ``row_id`` 被 ``by`` 取代."""
+    conn = await store.connection()
+    await conn.execute("UPDATE snapshots SET superseded_by = ?, superseded_at = created_at WHERE id = ?", [by, row_id])
+    await conn.commit()
+
+
+async def _sha_of(store: SourcesStore, row_id: int) -> str:
+    return next(r["payload_sha256"] for r in await _all(store, "snapshots") if r["id"] == row_id)
+
+
+async def _delete(store: SourcesStore, films, *, lineage=(), alive=(), siblings=("AAA-001",), keep=None) -> None:
+    shas = {await _sha_of(store, row_id) for row_id in lineage}
+    await delete_film_sources(
+        store,
+        [(film, "AAA-001") for film in films],
+        numbers_with_siblings=siblings,
+        urls_still_used=(),
+        lineage_shas=shas,
+        films_alive=alive,
+        keep=keep,
+    )
+
+
+@pytest.mark.asyncio
+async def test_first_scrape_rows_are_claimed_once_the_film_exists(stores) -> None:
+    store, _ = stores
+    first: list[int] = []
+    await _record(store, [_obs(title="甲")], unowned=first, siblings=False)  # 条目还没建
+    await _record(store, [_obs(title="甲")], unowned=first, siblings=False)  # 又看到一次
+    await store.claim_movie_snapshots(1, first)
+    assert await _rows(store) == [(first[0], 1, None)]
+    await _record(store, [_obs(title="乙")], metadata_id=2, siblings=True)  # 拆出来的同号片
+    assert [await _raw_title(store, 1), await _raw_title(store, 2)] == ["甲", "乙"]
+    await store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("title", ["旧", "新"])
+async def test_sibling_write_leaves_unowned_rows_alone(stores, title: str) -> None:
+    store, _ = stores
+    await _record(store, [_obs(title="旧")])
+    await _record(store, [_obs(title=title)], metadata_id=2, siblings=True)
+    assert [(m, by) for _, m, by in await _rows(store)] == [(None, None), (2, None)]
+    assert await _raw_title(store, 2) == title
+    await store.close()
+
+
+@pytest.mark.asyncio
+async def test_sole_film_claims_the_unowned_row_it_sees_again(stores) -> None:
+    store, _ = stores
+    await _record(store, [_obs(title="甲")])
+    await _record(store, [_obs(title="甲")], metadata_id=1, siblings=False)
+    assert [(m, by) for _, m, by in await _rows(store)] == [(1, None)]
+    assert await _raw_title(store, 1) == "甲"
+    await store.close()
+
+
+@pytest.mark.asyncio
+async def test_write_without_film_id_only_compares_and_replaces_unowned_rows(stores) -> None:
+    store, _ = stores
+    await _record(store, [_obs(title="甲")], metadata_id=1)
+    await _record(store, [_obs(title="甲")])  # 内容与别的片相同也另起一行
+    await _record(store, [_obs(title="乙")])
+    first, second, third = await _rows(store)
+    assert first[1:] == (1, None) and second[1:] == (None, third[0]) and third[1:] == (None, None)
+    await store.close()
+
+
+@pytest.mark.asyncio
+async def test_unchanged_is_judged_against_the_films_own_row(stores) -> None:
+    store, _pages = stores
+    await _record(store, [_obs(title="甲", pages=[_page(b"<a>")])], metadata_id=1)
+    await _record(store, [_obs(title="乙", pages=[_page(b"<b>")])], metadata_id=2)
+    await _record(store, [_obs(title="甲", pages=[_page(b"<c>")])], metadata_id=2)  # 与别的片相同, 与自己的不同
+    last = (await _all(store, "snapshots"))[-1]
+    assert last["metadata_id"] == 2 and last["page_shas"] not in (None, "", "[]")
+    await store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("archive")
+async def test_delete_does_not_let_the_other_film_read_revived_rows(stores) -> None:
+    """S1: 删掉的片取代过的没归属行不改回当前."""
+    store, _ = stores
+    await _record(store, [dataclasses.replace(_obs(title="B二刮"), fetched_at=NOW)], metadata_id=2)
+    await _record(store, [dataclasses.replace(_obs(title="A首刮"), fetched_at=NOW.replace(month=12, day=20))])
+    await _record(store, [_obs(title="A二刮")], metadata_id=1)
+    await _delete(store, [1], alive=(2,))
+    raw = await store.current_movie_raw(2, "AAA-001", by_number=True)
+    assert raw["dmm"]["title"] == "B二刮"
+    assert await _dangling(store) == []
+    await store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("archive")
+async def test_deleting_several_films_revives_nothing_of_theirs(stores) -> None:
+    """S5: 一起删两部, 第 1 部留下的行不因第 2 部的行被删而改回当前."""
+    store, _ = stores
+    await _record(store, [_obs(title="甲")], metadata_id=1)
+    await _record(store, [_obs(title="乙")], metadata_id=2)
+    first, second = await _rows(store)
+    await _point(store, first[0], second[0])
+    await _delete(store, [1, 2], lineage=[first[0]], siblings=())
+    assert await _rows(store) == [(first[0], 1, 0)]
+    await store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("archive")
+async def test_delete_relinks_past_the_deleted_row_and_to_the_same_films_current_row(stores) -> None:
+    store, _ = stores
+    for title in ("一", "二", "三"):
+        await _record(store, [_obs(title=title)], metadata_id=1)
+    one, _two, three = await _rows(store)
+    # 只删中间那行: 第一行改指第三行 (用番号归属的方式让两端留下)
+    await _delete(store, [1], lineage=[one[0], three[0]], siblings=())
+    assert await _rows(store) == [(one[0], 1, three[0]), (three[0], 1, None)]
+    # 别的片的当前行被删, 本片另有当前行: 指向它
+    await _record(store, [_obs(title="别")], metadata_id=2)
+    other = (await _rows(store))[-1]
+    await _point(store, one[0], other[0])
+    await _delete(store, [2], alive=(1,))
+    assert await _rows(store) == [(one[0], 1, three[0]), (three[0], 1, None)]
+    await store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("archive")
+async def test_delete_revives_one_row_per_film_and_survives_a_loop(stores) -> None:
+    store, _ = stores
+    await _record(store, [_obs(title="一")], metadata_id=1)
+    await _record(store, [_obs(title="二")], metadata_id=1)
+    await _record(store, [_obs(title="别")], metadata_id=2)
+    one, two, other = await _rows(store)
+    await _point(store, one[0], other[0])
+    await _point(store, two[0], other[0])
+    await _delete(store, [2], alive=(1,))
+    assert await _rows(store) == [(one[0], 1, two[0]), (two[0], 1, None)]
+
+    await _record(store, [_obs(title="环甲")], metadata_id=3)
+    await _record(store, [_obs(title="环乙")], metadata_id=3)
+    a, b = (await _rows(store))[-2:]
+    await _point(store, b[0], a[0])
+    await _point(store, one[0], a[0])
+    await _delete(store, [3], alive=(1,))
+    assert await _dangling(store) == []
+    await store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("archive")
+async def test_undo_of_a_film_delete_puts_the_pointers_back(stores) -> None:
+    store, _ = stores
+    await _record(store, [_obs(title="甲")], metadata_id=1)
+    await _record(store, [_obs(title="甲改")], metadata_id=1)
+    before = await _rows(store)
+    kept: list = []
+
+    async def keep(found) -> None:
+        kept.extend(found)
+
+    await _delete(store, [1], lineage=[before[0][0]], siblings=(), keep=keep)
+    assert await _rows(store) == [(before[0][0], 1, 0)]
+    for path, tables in kept:
+        _insert_rows(str(path), {table: [encode_row(r) for r in rows] for table, rows in tables.items()})
+    assert await _rows(store) == before
+    await store.close()
+
+
+@pytest.mark.asyncio
+async def test_backfill_links_across_owned_and_unowned_rows(stores) -> None:
+    store, _ = stores
+
+    def item(title: str, film_id: int | None, month: int) -> BackfillItem:
+        return BackfillItem(
+            subject_kind="movie",
+            subject_key="AAA-001",
+            site_key="dmm",
+            payload={"number": "AAA-001", "title": title},
+            detail_url="https://x.test/d/1",
+            fetched_at=NOW.replace(month=month),
+            time_basis="task",
+            metadata_id=film_id,
+        )
+
+    await write_snapshots(store, [item("无归属旧", None, 1)])
+    await write_snapshots(store, [item("甲", 1, 2)])  # 更新的带归属项接到没归属的回填当前行上
+    old, new = await _rows(store)
+    assert old[2] == new[0] and new[1:] == (1, None)
+    await write_snapshots(store, [item("无归属新", None, 3)])  # 键里只剩别的片名下的当前行: 另起一行, 不取代它
+    assert (await _rows(store))[1:] == [new, (new[0] + 1, None, None)]
     await store.close()

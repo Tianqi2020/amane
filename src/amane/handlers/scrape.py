@@ -758,6 +758,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             return await self._handle(payload)
 
     async def _handle(self, payload: ScrapePayload) -> TaskResult[ScrapeResult]:
+        first_rows: list[int] = []  # (fork, Q411) 条目还没建时写下的来源库行, 建好后补归属
         bind_contextvars(number=payload.number)
         sb = (
             current_sandbox()
@@ -1174,7 +1175,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             # 兜底 / 旧 NFO 导入 / 试判途中出异常或被取消时, 已收集的观测与尝试也照写 (shield: 取消时写入不被打断).
             # 在进入第二层 lineage_write 的范围之前, 不进它的事务; 顺序仍是第一层 -> 第二层 -> 主库.
             if sb is None:
-                source_hashes = await asyncio.shield(self._record_sources(collector, payload, variant))
+                source_hashes = await asyncio.shield(self._record_sources(collector, payload, variant, first_rows))
             else:
                 source_hashes = {}
                 sb.block("record_sources")
@@ -1701,7 +1702,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         client=web_client,
                         metadata_id=prior.id if prior is not None else None,
                         task_id=get_task_id(),
-                        record_sources=lambda c: self._record_sources(c, payload, variant),
+                        record_sources=lambda c: self._record_sources(c, payload, variant, first_rows),
                         revalidate_remote=revalidate_images,
                         known_missing=missing,  # (fork)
                     ),
@@ -1720,7 +1721,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         on_demand=on_demand,
                         snapshots=round_snapshots,
                         rematerialize=materialize,
-                        record_sources=lambda c: self._record_sources(c, payload, variant),
+                        record_sources=lambda c: self._record_sources(c, payload, variant, first_rows),
                         known_missing=missing,  # (fork)
                         has_poster=await has_real_poster(self._resource_store, materialized.poster_urls),  # (fork)
                     )
@@ -1923,6 +1924,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         assert meta.id is not None
         await attach_scope_metadata(meta.id)
+        if (sources := sources_runtime.get_store()) is not None:  # (fork, Q411) 要在读第一层之前
+            await sources.claim_movie_snapshots(meta.id, first_rows)
         first_layer = await self._first_layer(meta)  # (fork) 复用的快照沿用第一层原来的哈希
         cast_record = await self._cast_record(  # (fork, Q336)
             meta, result, payload, cast_before, approved=approved_costars, revoked=suppressed_costars
@@ -2351,7 +2354,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         return db_data.model_copy(update={"raw": build_sandbox_raw(db_data.raw, rows).raw})
 
     async def _record_sources(
-        self, collector: ObservationCollector, payload: ScrapePayload, variant: str
+        self, collector: ObservationCollector, payload: ScrapePayload, variant: str, unowned: list[int]
     ) -> dict[str, str]:
         """第一层: 这次刮削真请求到的站点快照、详情页与失败尝试写进来源库. 写失败只记 error, 不挡刮削.
 
@@ -2366,8 +2369,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if store is None or not (collector.observations or collector.attempts):
             return {}
         try:
-            existing = await self._repo.get_metadata_by_number(payload.number, variant)
+            entries = await self._repo.list_metadata_by_number(payload.number)
+            existing = next((m for m in entries if m.variant == variant), None)
             return await store.record_observations(
+                siblings=any(m is not existing for m in entries),  # (fork, Q411)
+                unowned=unowned,
                 subject_kind="movie",
                 subject_key=payload.number,
                 observations=collector.observations,

@@ -5,8 +5,9 @@
 ``source`` / ``decided_by`` / ``note``):
 
 - ``snapshots``: 站点快照观测. 逻辑键 ``(subject_kind, subject_key, site_key, detail_url)`` (``detail_url`` 为空按空串), 同键新内容追加并取代旧行;
-  同一番号的兄弟条目 (同站、不同详情页) 因此不会互相取代. (fork) 影片快照的键另按归属 (``metadata_id``) 分开:
-  同号的两部片即使抓到同一详情页、内容不同, 也各留各的当前行; 没记归属的当前行 (早期写入) 仍被带归属的新内容取代. 键里的 ``detail_url`` 是 ``normalize_detail_url`` 规范化之后的网址
+  同一番号的兄弟条目 (同站、不同详情页) 因此不会互相取代. (fork) 影片快照的键另按归属 (``metadata_id``) 分开,
+  别的片名下的行不比也不取代. 没记归属的行: 番号还没有条目时首刮写的就是这种, 建好条目后按行补上归属 (``claim_movie_snapshots``);
+  番号只有这一部片时, 带归属的写入拿它比内容 (相同就认到本片名下, 不同就取代); 有同号片时不动它, 本片另起自己的行. 键里的 ``detail_url`` 是 ``normalize_detail_url`` 规范化之后的网址
   (只删 ``i3_*`` / ``utm_*`` / ``dmmref`` / ``fbclid`` / ``gclid`` 等跟踪参数与 ``#fragment``, 协议与主机转小写, 其余字节与参数顺序原样保留),
   实时写入与回填共用; **原始网址在 ``page_fetches.url``** (快照正文的 ``source_url`` 是引擎规范化之后的网址, 旧 NFO ``local_nfo`` 例外:
   ``source_url`` 是原网址, 不规范化; 它的页面是 NFO 文件本身 (``origin_kind=file``)). ``payload`` 是 zstd 压缩的规范 JSON (去掉顶层 ``_`` 标记键, 与 ``payload_sha256`` 同口径).
@@ -949,13 +950,20 @@ class SourcesStore:
         """(fork) 重新解析出来的影片快照 ``snapshot_id`` 取代掉的旧内容, 由近到远, 到第一份不是重新解析出来的为止."""
         conn = await self.connection()
         async with conn.execute(
-            f"SELECT s.id, s.superseded_by, s.source, s.payload FROM {SNAPSHOTS} w, {SNAPSHOTS} s "
+            f"SELECT s.id, s.superseded_by, s.source, s.payload, s.metadata_id, w.metadata_id FROM {SNAPSHOTS} w, {SNAPSHOTS} s "
             "WHERE w.id = ? AND s.subject_kind = 'movie' AND s.subject_key = w.subject_key AND s.site_key = w.site_key",
             [snapshot_id],
         ) as cur:
-            replaced = {
-                int(by): (int(rid), str(source or ""), blob) for rid, by, source, blob in await cur.fetchall() if by
-            }
+            # (fork) 一行可能取代了不止一行: 优先同归属的前驱, 其次没归属的
+            replaced: dict[int, tuple[int, str, bytes]] = {}
+            ranks: dict[int, int] = {}
+            for rid, by, source, blob, mid, own in await cur.fetchall():
+                if not by:
+                    continue
+                rank = 2 if mid == own else 1 if mid is None else 0
+                if rank >= ranks.get(int(by), 0):
+                    ranks[int(by)] = rank
+                    replaced[int(by)] = (int(rid), str(source or ""), blob)
         out: list[dict[str, Any]] = []
         while snapshot_id in replaced:
             snapshot_id, source, blob = replaced.pop(snapshot_id)
@@ -1135,6 +1143,8 @@ class SourcesStore:
         decided_by: str = "system",
         note: str | None = None,
         on_error: Callable[[Exception], None] | None = None,  # (fork) 写失败时告诉调用方 (回填按失败计)
+        siblings: bool | None = None,  # (fork)
+        unowned: list[int] | None = None,  # (fork)
     ) -> dict[str, str]:
         """一个对象 (一部片 / 一位演员) 的全部观测, 一个事务写完. 返回 ``{site_key: payload_sha256}`` (只含有快照的站).
 
@@ -1142,6 +1152,10 @@ class SourcesStore:
         - 空结果 (除番号外没有任何字段) 与 ``attempts`` (没找到 / 对不上 / 出错): 只写 ``fetch_attempts``, 不顶替.
         - 原文先放进原文库, 再写 ``page_fetches``.
         写失败记 error、计入告警并调 ``on_error``, 返回空字典, 不抛 (第一层是旁路, 不挡刮削).
+
+        (fork) ``siblings``: 番号有没有别的影片条目. ``True`` 只比、只取代本片名下的行; ``False`` (只有这一部) 内容相同的没归属行认到
+        本片名下; ``None`` (不知道) 照常比与取代没归属的行, 不认领. ``unowned``: 没带 ``metadata_id`` 时, 写下或又看到的没归属影片
+        快照行 id 追加进去 (提交成功后), 建好条目后交给 ``claim_movie_snapshots``.
         """
         if not observations and not attempts:
             return {}
@@ -1157,6 +1171,8 @@ class SourcesStore:
                 source=source,
                 decided_by=decided_by,
                 note=note,
+                siblings=siblings,
+                unowned=unowned,
             )
         except Exception as exc:
             if not isinstance(exc, DatabaseUnavailable):  # 打不开的库另有日志
@@ -1185,7 +1201,10 @@ class SourcesStore:
         source: str,
         decided_by: str,
         note: str | None = None,
+        siblings: bool | None = None,
+        unowned: list[int] | None = None,
     ) -> dict[str, str]:
+        written_unowned: list[int] = []  # (fork) 提交成功才交给调用方: 回滚后行 id 会被别的写入重用
         usable: list[SiteObservation] = []
         empties: list[SiteObservation] = []
         for obs in observations:
@@ -1289,7 +1308,7 @@ class SourcesStore:
         async with self._lock:
             # 原文放进原文库也在锁内: 保留期清理持同一把锁删孤儿原文, 不会在「刚存好、行还没写」的空档里把它删掉.
             # 内容没变 (哈希与同键当前行相同, 只会写 snapshot_seen) 的观测不存正文, 只记页面元信息与正文哈希 (原文库不因反复刷新而增长).
-            unchanged = await self._unchanged_ids(conn, usable, encoded, base, metadata_id)
+            unchanged = await self._unchanged_ids(conn, usable, encoded, base, metadata_id, siblings)
             page_shas: dict[int, list[str | None]] = {}
             stored_shas: dict[int, list[str | None]] = {}
             for o in (*usable, *empties):
@@ -1303,7 +1322,7 @@ class SourcesStore:
                     kept_shas = stored_shas[id(obs)]
                     detail_url = normalize_detail_url(obs.detail_url)
                     key = {**base, "site_key": obs.key, "detail_url": detail_url}
-                    current, replaced = await self._current_of_owner(conn, key, metadata_id)  # (fork)
+                    current, replaced = await self._current_of_owner(conn, key, metadata_id, siblings)  # (fork)
                     present = [s for s in kept_shas if s]  # 真存进原文库的; 只记元信息的不在其中
                     if current and (current[0]["payload_sha256"] == sha or _same_but_check_note(current[0], obs)):
                         sha = str(current[0]["payload_sha256"])  # (fork) 同一份内容记原来的哈希
@@ -1321,6 +1340,11 @@ class SourcesStore:
                             note=note,
                             commit=False,
                         )
+                        if subject_kind == "movie" and current[0]["metadata_id"] is None:  # (fork)
+                            if metadata_id is None:
+                                written_unowned.append(int(current[0]["id"]))
+                            elif siblings is False:  # 番号只有这一部片: 又看到同一份内容, 归属补上
+                                await self._claim(conn, metadata_id, [int(current[0]["id"])])
                         await write_pages(
                             obs.pages,
                             shas,
@@ -1354,6 +1378,8 @@ class SourcesStore:
                             f"UPDATE {SNAPSHOTS} SET superseded_at = ?, superseded_by = ? WHERE id = ?",
                             [(ao.now_iso(), snapshot_id, old_id) for old_id in replaced],
                         )
+                        if subject_kind == "movie" and metadata_id is None:  # (fork)
+                            written_unowned.append(snapshot_id)
                         await write_pages(obs.pages, shas, kept_shas, snapshot_id=snapshot_id)
                     hashes[obs.key] = sha
                 for obs in empties:
@@ -1386,7 +1412,37 @@ class SourcesStore:
             except BaseException:
                 await conn.rollback()
                 raise
+        if unowned is not None:
+            unowned.extend(written_unowned)
         return hashes
+
+    @staticmethod
+    async def _claim(conn: aiosqlite.Connection, metadata_id: int, ids: Sequence[int]) -> None:
+        """(fork) 给没归属的影片快照行补上归属 (不提交). 只填空着的归属, 正文、页面与取代链都不动."""
+        await conn.executemany(
+            f"UPDATE {SNAPSHOTS} SET metadata_id = ? WHERE id = ? AND metadata_id IS NULL AND subject_kind = 'movie'",
+            [(metadata_id, row_id) for row_id in ids],
+        )
+
+    async def claim_movie_snapshots(self, metadata_id: int, ids: Sequence[int]) -> None:
+        """(fork) 首刮时条目还没建, 来源库先写下了没归属的行: 建好条目后把这些行认到它名下 (``record_observations`` 的 ``unowned``).
+
+        写失败记 error、计入告警, 不抛.
+        """
+        if not ids:
+            return
+        try:
+            conn = await self.connection()
+            async with self._lock:
+                try:
+                    await self._claim(conn, metadata_id, ids)
+                    await conn.commit()
+                except BaseException:
+                    await conn.rollback()
+                    raise
+        except Exception as exc:
+            logger.error("sources snapshot claim failed", metadata_id=metadata_id, exc_info=True)
+            failures.lost("sources_record", "来源库写不进, 站点快照没记下归属", exc)
 
     async def _unchanged_ids(
         self,
@@ -1395,6 +1451,7 @@ class SourcesStore:
         encoded: Sequence[tuple[str, bytes]],
         base: Mapping[str, str],
         metadata_id: int | None,
+        siblings: bool | None,
     ) -> set[int]:
         """这一批里「内容没变、且原文库里已经有这份内容的正文」的观测 (``id(obs)``): 写进去的只会是 ``snapshot_seen``, 不再存正文.
 
@@ -1407,7 +1464,7 @@ class SourcesStore:
             key = (obs.key, normalize_detail_url(obs.detail_url))
             if key not in latest:
                 rows, _ = await self._current_of_owner(
-                    conn, {**base, "site_key": key[0], "detail_url": key[1]}, metadata_id
+                    conn, {**base, "site_key": key[0], "detail_url": key[1]}, metadata_id, siblings
                 )
                 latest[key] = (
                     (rows[0]["payload_sha256"], await self._has_stored_body(conn, rows[0])) if rows else ("", False)
@@ -1421,21 +1478,19 @@ class SourcesStore:
 
     @staticmethod
     async def _current_of_owner(
-        conn: aiosqlite.Connection, key: Mapping[str, str], metadata_id: int | None
+        conn: aiosqlite.Connection, key: Mapping[str, str], metadata_id: int | None, siblings: bool | None
     ) -> tuple[list[dict[str, Any]], list[int]]:
         """(fork) 同键当前行里, 这次写入该拿来比内容的行, 与内容变了时该取代的行 id.
 
-        影片快照按归属分开: 同号的另一部片 (``metadata_id`` 不同) 的行既不比也不取代. 没记归属的行算在谁名下都行:
-        本片还没有自己的行时拿它比, 内容变了一起取代. 这次写入没带 ``metadata_id`` 时只取代没归属的行
-        (没有没归属的行时仍与现有行比内容, 相同只记 seen). 演员快照不分归属.
+        影片快照按归属分开: 别的片名下的行既不比也不取代. 本片还没有自己的行时拿没归属的行比, 内容变了连它一起取代;
+        ``siblings`` 为真 (有同号片) 时没归属的行说不准是谁的, 带归属的写入不比也不取代它. 没带 ``metadata_id`` 的写入只看没归属的行.
+        演员快照不分归属.
         """
         rows = await ao.current_rows(conn, SNAPSHOTS, key)
         if key["subject_kind"] != "movie":
             return rows, [int(r["id"]) for r in rows]
-        unowned = [r for r in rows if r["metadata_id"] is None]
-        if metadata_id is None:
-            return unowned or rows, [int(r["id"]) for r in unowned]
-        own = [r for r in rows if r["metadata_id"] == metadata_id]
+        own = [] if metadata_id is None else [r for r in rows if r["metadata_id"] == metadata_id]
+        unowned = [] if siblings and metadata_id is not None else [r for r in rows if r["metadata_id"] is None]
         return own or unowned, [int(r["id"]) for r in (*own, *unowned)]
 
     @staticmethod
