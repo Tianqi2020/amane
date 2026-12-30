@@ -1884,13 +1884,18 @@ class MetadataRepoMixin(RepositoryMixinBase):
     async def sync_discard_packs(self) -> None:
         """(fork) 启动对账 (可重复跑): 按现有弃置记录把包登记补齐 (大小与 SHA-1 留空, 不读包); 打包中断留下、文件也不在的占位删掉.
         别的行从不删, 本机那份已移走 (上传后清掉) 的也留着."""
+        # 查盘放在写锁外 (文件可能在慢盘或网络盘上)
+        async with self._session() as session:
+            stmt = select(col(DiscardPack.id), col(DiscardPack.path)).where(col(DiscardPack.state) == "writing")
+            writing = list((await session.exec(stmt)).all())
+        missing = await asyncio.to_thread(lambda: {i for i, path in writing if not Path(path).is_file()})
         async with self._write_session() as session:
             await acquire_write_lock(session)
             for film in (await session.exec(select(Metadata).where(col(Metadata.discarded_at).is_not(None)))).all():
                 if record := _discard_record(film):
                     await _register_packs(session, film, record)
             for row in (await session.exec(select(DiscardPack).where(col(DiscardPack.state) == "writing"))).all():
-                if not await asyncio.to_thread(Path(row.path).is_file):
+                if row.id in missing:
                     await session.delete(row)
             await session.commit()
 
@@ -1930,13 +1935,16 @@ class MetadataRepoMixin(RepositoryMixinBase):
         """(fork) 用户确认这些包在 115 上已删除: 记退役时间, 不删行."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            result = await session.exec(
-                update(DiscardPack)
-                .where(col(DiscardPack.id).in_(list(ids)), col(DiscardPack.retired_at).is_(None))
-                .values(retired_at=_utcnow())
-            )
+            now, retired = _utcnow(), 0
+            for part in chunks(list(ids)):
+                result = await session.exec(
+                    update(DiscardPack)
+                    .where(col(DiscardPack.id).in_(part), col(DiscardPack.retired_at).is_(None))
+                    .values(retired_at=now)
+                )
+                retired += result.rowcount
             await session.commit()
-            return result.rowcount
+            return retired
 
     async def record_discard_pack_upload(
         self,

@@ -105,6 +105,7 @@ class ImageReviewsRepoMixin(RepositoryMixinBase):
                 row.resolution = None
                 row.resolved_at = None
                 row.chosen_url = None
+                row.superseded_by = None
                 row.note = ""
                 row.candidates = finding.candidates
                 row.fingerprint = fingerprint
@@ -270,7 +271,7 @@ class ImageReviewsRepoMixin(RepositoryMixinBase):
         async with self._write_session() as session:
             await acquire_write_lock(session)
             row = await session.get(ImageReview, review_id)
-            if row is None:
+            if row is None or row.status is not ImageReviewStatus.PROCESSING:
                 return None
             now = _utcnow()
             row.status = ImageReviewStatus.RESOLVED
@@ -307,9 +308,13 @@ class ImageReviewsRepoMixin(RepositoryMixinBase):
             if row is None:
                 return
             rows = [row]
-            rows += list(
-                (await session.exec(select(ImageReview).where(col(ImageReview.superseded_by) == review_id))).all()
+            # 只退仍是「随之结案」的: 重开过、后来另行结案的行上可能还留着旧的 ``superseded_by``
+            stmt = select(ImageReview).where(
+                col(ImageReview.superseded_by) == review_id,
+                col(ImageReview.resolution) == ImageReviewResolution.SUPERSEDED,
             )
+            rows += list((await session.exec(stmt)).all())
+            now = _utcnow()
             for item in rows:
                 item.status = ImageReviewStatus.PENDING
                 item.resolution = None
@@ -317,6 +322,7 @@ class ImageReviewsRepoMixin(RepositoryMixinBase):
                 item.resolved_at = None
                 item.superseded_by = None
                 item.note = ""
+                item.updated_at = now
                 session.add(item)
             await session.commit()
 

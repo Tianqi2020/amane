@@ -29,7 +29,7 @@ from ...undo import (
 from ...undo.legacy import import_orphan_archives
 from ...undo.restore import YIELD_SECONDS
 from ...undo.rows import select_rows
-from ...undo.store import ArchiveBroken
+from ...undo.store import ArchiveBroken, new_name
 from ...undo.translations import KIND, backup_translations
 from ..models import Metadata
 from ..undo_models import UndoRecord
@@ -91,10 +91,12 @@ def _drop_orphans(directory: Path, known: set[str], cutoff: float) -> int:
     return dropped
 
 
-async def _flush_to_disk(session: AsyncSession) -> None:
-    """主库是 WAL + ``synchronous=NORMAL``, 提交不强制落盘; 做一次检查点把刚提交的记录写实."""
-    await (await session.connection()).exec_driver_sql("PRAGMA wal_checkpoint(FULL)")
+async def _flush_to_disk(session: AsyncSession) -> bool:
+    """主库是 WAL + ``synchronous=NORMAL``, 提交不强制落盘; 做一次检查点把刚提交的记录写实. 返回检查点是否做完."""
+    result = await (await session.connection()).exec_driver_sql("PRAGMA wal_checkpoint(FULL)")
+    row = result.first()
     await session.commit()
+    return row is None or not row[0]
 
 
 def _damaged(directory: Path, row: UndoRecord, decode: bool) -> bool:
@@ -254,13 +256,25 @@ class UndoRepoMixin(RepositoryMixinBase):
         """清空译文缓存之前: 整库备一份并记一条. 备不成抛 ``UndoWriteError``, 调用方不清."""
         if not translations_db.is_file():
             return
+        async with self._session() as session:
+            directory = undo_dir(session)
+        # 整库备份放在写锁外; 名字照留档的起法, 中途退出留下的由清孤儿文件那一步收走
+        staging = directory / f"{new_name()}.db"
+        try:
+            await asyncio.to_thread(backup_translations, translations_db, staging)
+            await self._record_translation_backup(staging)
+        finally:
+            staging.unlink(missing_ok=True)
+
+    async def _record_translation_backup(self, staging: Path) -> None:
         async with (
             self._write_session() as session,
             recording(
                 session, kind=KIND, title="清空译文缓存", action="clear_translation_cache", entity="translations"
             ) as rec,
         ):
-            await asyncio.to_thread(backup_translations, translations_db, rec.side_path)
+            rec.side_path.parent.mkdir(parents=True, exist_ok=True)
+            staging.replace(rec.side_path)
             directory = undo_dir(session)
             rec.payload["backup"] = rec.side_path.relative_to(directory).as_posix()
             await rec.commit()
@@ -301,11 +315,16 @@ class UndoRepoMixin(RepositoryMixinBase):
         self, *, data_dir: Path, urls: list[str], files: list[Path], title: str, batch: str | None
     ) -> list[Path]:
         """要删的缓存: 资源行记进修改记录, 文件挪到记录旁边. 记录写成了才动文件. 返回挪不动 (被占着) 的文件."""
-        moves = [
-            {"from": path.relative_to(data_dir).as_posix(), "kept": f"{index}{path.suffix}"}
-            for index, path in enumerate(dict.fromkeys(files))
-            if path.is_file() and path.is_relative_to(data_dir)
-        ]
+
+        def scan() -> tuple[list[dict[str, str]], int]:
+            found = [
+                {"from": path.relative_to(data_dir).as_posix(), "kept": f"{index}{path.suffix}"}
+                for index, path in enumerate(dict.fromkeys(files))
+                if path.is_file() and path.is_relative_to(data_dir)
+            ]
+            return found, sum((data_dir / m["from"]).stat().st_size for m in found)
+
+        moves, size = await asyncio.to_thread(scan)  # 查盘放在写锁外
         if not urls and not moves:
             return []
         async with (
@@ -323,11 +342,15 @@ class UndoRepoMixin(RepositoryMixinBase):
                 rec.add({"t": "resources", "before": row, "after": None, "root": True})
             record = await rec.stage()
             if record is not None:
-                record.bytes += sum((data_dir / m["from"]).stat().st_size for m in moves)
+                record.bytes += size
             rec.committed = True
             await session.commit()
             directory = undo_dir(session)
-            await _flush_to_disk(session)  # 之后就挪文件了: 记录要先落盘
+        async with self._session() as session:
+            flushed = await _flush_to_disk(session)  # 之后就挪文件了: 记录要先落盘
+        if not flushed:  # 被别的连接挡住没做完: 占住写锁再做一次
+            async with self._write_session() as session:
+                await _flush_to_disk(session)
         if record is None:
             return []
         return await asyncio.to_thread(move_files, data_dir, files_dir(directory, record.file), moves)

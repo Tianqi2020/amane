@@ -10,6 +10,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..cloud115_models import Cloud115File
 from ..models import MediaFile, Metadata
+from ..sql_casefold import folded as folded_sql  # (fork)
 from .base import chunks
 
 __all__ = ["owned_by_number", "owned_evidence"]
@@ -55,7 +56,7 @@ async def owned_evidence(
 
 async def owned_by_number(session: AsyncSession, folded: str) -> bool:
     """这一个番号 (``fold_key``) 现在是否拥有; 口径同 ``owned_evidence``."""
-    number = func.replace(func.replace(func.lower(col(Metadata.number)), "-", ""), " ", "")
+    number = func.replace(func.replace(folded_sql(col(Metadata.number), folded), "-", ""), " ", "")
     ids = [i for i in (await session.exec(select(col(Metadata.id)).where(number == folded))).all() if i is not None]
     if not ids:
         return False
