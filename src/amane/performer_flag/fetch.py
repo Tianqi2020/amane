@@ -13,6 +13,7 @@ from ..crawlers.host_gate import paced
 from ..net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError
 from ..net.exit_errors import ExitsUnavailable
 from ..net.proxy_pool import DIRECT_EXIT, ExitRouter, pin_exit
+from ..net.remote_json import response_json  # (fork) 远程 JSON 不经 orjson
 
 if TYPE_CHECKING:
     from curl_cffi.requests import Response
@@ -129,7 +130,7 @@ class HostFetcher:
         # WP 的页码越界回 400 (rest_post_invalid_page_number), 当作没有下一页.
         resp: Response = await self._call(url, lambda: self._get(url), missing=frozenset({400, 404}))
         try:
-            return resp.json()
+            return response_json(resp)
         except ValueError as exc:
             raise SyncStopped(url, str(FailureReason.PARSE_ERROR)) from exc
 

@@ -9,6 +9,7 @@ from sqlalchemy import func, or_
 from sqlmodel import col, select
 
 from ... import failures
+from ...task_warnings import RESULT_KEY as WARNINGS_KEY
 from ...transient import MARKERS, RESULT_KEY
 from ..models import RESULT_REDO_KEY, RESULT_RETRIED_BY_KEY, Task, TaskLink, TaskStatus, TaskType
 from ..task_group_context import is_user_request
@@ -218,6 +219,34 @@ class TaskTransientRepoMixin(RepositoryMixinBase):
             announce_organize_dropped(task_id, payload)
         self._notify_groups(groups)
         return count
+
+    async def list_interrupted_tasks(self, markers: Collection[str], since: datetime) -> list[Task]:
+        """(fork) 错误以 ``markers`` 之一开头、``since`` 之后结束 (或没记结束时刻) 的失败任务, 新的在前."""
+        async with self._session() as session:
+            stmt = (
+                select(Task)
+                .where(
+                    col(Task.status) == TaskStatus.FAILED,
+                    col(Task.type).in_(list(TaskType)),
+                    or_(*(col(Task.error).startswith(marker, autoescape=True) for marker in markers)),
+                    or_(col(Task.finished_at).is_(None), col(Task.finished_at) >= since),
+                )
+                .order_by(col(Task.created_at).desc(), col(Task.id).desc())
+            )
+            return list((await session.exec(stmt)).all())
+
+    async def reword_task_warnings(self, task_id: int, old: str, new: str) -> None:
+        """(fork) 已落库的「完成但有问题」里把 ``old`` 换成 ``new``."""
+        async with self._write_session() as session:
+            connection = await session.connection()
+            await connection.exec_driver_sql("BEGIN IMMEDIATE")
+            task = await session.get(Task, task_id)
+            if task is None or not task.result or not (items := task.result.get(WARNINGS_KEY)):
+                return
+            reworded = [{**item, "reason": str(item.get("reason", "")).replace(old, new)} for item in items]
+            task.result = {**task.result, WARNINGS_KEY: reworded}
+            session.add(task)
+            await session.commit()
 
     async def done_again_later(self, tasks: Collection[Task]) -> set[int]:
         """(fork) ``tasks`` 里哪些之后又提交过同样的任务 (类型和载荷都相同) 并且做完了."""

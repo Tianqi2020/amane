@@ -16,8 +16,11 @@ from .cast_changes import (
     CastMember,
     CastNote,
     CastWrite,
+    ChangeKind,
     Reason,
     TriggerKind,
+    diff_cast,
+    match_key,
     render_reason_text,
 )
 from .guard import Scope, current_scope
@@ -54,7 +57,24 @@ def _cast_note(sc: Scope, number: str, variant: str) -> CastNote:
             merged.reason = note.reason or merged.reason
             merged.refs.update(note.refs)
             merged.renames.update(note.renames)
+            merged.actor_ids_before = note.actor_ids_before
+            merged.actor_ids = note.actor_ids
+            merged.names = note.names
     return merged
+
+
+def _members(names: Sequence[str], ids: Mapping[str, int] | None, other: Mapping[str, int] | None) -> list[CastMember]:
+    """写法 + 那一侧连着的演员. 写法对不上 (别名已经搬走) 而另一侧的那位在这一侧也挂着时, 认作同一位, 免得误记改连接."""
+    linked = set(ids.values()) if ids else set()
+    out: list[CastMember] = []
+    for name in names:
+        key = f"key:{match_key(name)}"
+        found = ids.get(name, ids.get(key)) if ids else None
+        if found is None and other:
+            elsewhere = other.get(name, other.get(key))
+            found = elsewhere if elsewhere in linked else None
+        out.append(CastMember(name, found))
+    return out
 
 
 def _scope_cast(
@@ -83,29 +103,51 @@ def _scope_cast(
         detail = f"{note.refs['old_name']} → {note.refs['new_name']}"
 
     def explain(changes: Sequence[CastChange]) -> list[CastChange]:
-        return [
-            replace(
-                change,
-                reason=reason,
-                signal=signal,
-                reason_text=render_reason_text(
-                    reason,
-                    person=change.person,
-                    person_before=change.person_before or change.person,
-                    decided_by=decided_by,
-                    detail=detail or signal,
-                ),
+        out: list[CastChange] = []
+        for change in changes:
+            why, raw = reason, signal
+            # 写法没变、只换了连到谁的, 原因是改连接 (调用方明确给了原因的不改)
+            if (
+                change.change == ChangeKind.RELINKED
+                and change.person == change.person_before
+                and not note.reason
+                and why in (Reason.ACTOR_RENAME, Reason.MANUAL, Reason.UNEXPLAINED)
+            ):
+                why, raw = Reason.RELINK, None
+            text = render_reason_text(
+                why,
+                person=change.person,
+                person_before=change.person_before or change.person,
+                decided_by=decided_by,
+                detail=detail or raw,
             )
-            for change in changes
-        ]
+            out.append(replace(change, reason=why, signal=raw, reason_text=text))
+        return out
 
+    old_names = [str(name) for name in before["actors"] or []] if "actors" in before else None
+    new_names = [str(name) for name in after or []]
     return CastWrite(
-        after=[CastMember(str(name)) for name in after or []],
-        before=[CastMember(str(name)) for name in before["actors"] or []] if "actors" in before else None,
+        after=_members(new_names, note.actor_ids, note.actor_ids_before),
+        before=None if old_names is None else _members(old_names, note.actor_ids_before, note.actor_ids),
         annotate=explain,
         trigger=trigger,
         renames=note.renames,
+        links_known=old_names is not None and note.actor_ids_before is not None and note.actor_ids is not None,
     )
+
+
+async def _flush_relinked(store: LineageStore, sc: Scope, decided_by: str) -> None:
+    """(fork, Q336) 名单写法没变、只改了演员连接的片 (补挂 / 改挂)."""
+    for key, note in sc.cast_notes.items():
+        if note.names is None or "actors" in sc.changes.get(key, {}):
+            continue
+        number, variant = key
+        cast = _scope_cast(sc, number, variant, {"actors": note.names}, note.names, decided_by)
+        if cast.before is None or not diff_cast(cast.before, cast.after, links_known=cast.links_known):
+            continue
+        await store.record_cast_links(
+            number, variant, cast, metadata_id=sc.film_ids.get(key), source=sc.origin, decided_by=decided_by
+        )
 
 
 async def flush_scope(sc: Scope) -> None:
@@ -146,7 +188,8 @@ async def flush_scope(sc: Scope) -> None:
                 cast=cast,
                 metadata_id=sc.film_ids.get((number, variant)),
             )
-        if sc.bulk:  # 批量语句改的演员字段没有逐片新值, 不记演员表改动 (自检 ``cast_change_missing`` 会列出)
+        await _flush_relinked(store, sc, decided_by)  # (fork, Q336)
+        if sc.bulk:  # 批量语句改的演员字段没有逐片新值, 不记演员表改动 (自检 ``cast_bulk_unrecorded`` 会列出)
             rows = [
                 value_row(name, index, group, item, origin=sc.origin, locked=0, task_id=get_task_id())
                 for name, value in sc.bulk.items()
@@ -167,10 +210,14 @@ def annotate_cast(
     reason: Reason | str | None = None,
     refs: Mapping[str, Any] | None = None,
     renames: Mapping[str, str] | None = None,
+    actor_ids_before: Mapping[str, int] | None = None,
+    actor_ids: Mapping[str, int] | None = None,
+    names: Sequence[str] | None = None,
 ) -> None:
     """(fork, Q336) ``lineage_entry`` 仓库函数在范围里补上演员表改动的原因与引用 (``actor_corrections.id``、旧名 → 新名、拆分计划编号...),
     ``flush_scope`` 算演员表前后差时用. ``number`` 为 None 时对范围里所有片.
-    同一片多次调用: ``reason`` 以后一次给的为准, ``refs`` / ``renames`` 合并. 不在范围里时什么也不做."""
+    同一片多次调用: ``reason`` 以后一次给的为准, ``refs`` / ``renames`` 合并; ``actor_ids_before`` 只认第一次 (改动之前),
+    ``actor_ids`` / ``names`` 以后一次为准. 不在范围里时什么也不做."""
     sc = current_scope()
     if sc is None:
         return
@@ -180,6 +227,12 @@ def annotate_cast(
         note.reason = str(reason)
     note.refs.update(refs or {})
     note.renames.update(renames or {})
+    if actor_ids_before is not None and note.actor_ids_before is None:
+        note.actor_ids_before = dict(actor_ids_before)
+    if actor_ids is not None:
+        note.actor_ids = dict(actor_ids)
+    if names is not None:
+        note.names = list(names)
 
 
 async def record_cast_changes(changes: Sequence[CastChange]) -> None:

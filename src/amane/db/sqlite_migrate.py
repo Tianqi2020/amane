@@ -223,7 +223,7 @@ def upgrade_sqlite_database(
     backup_keep: int = _DEFAULT_KEEP,
     connection: Connection | None = None,
 ) -> Path | None:
-    """落后 head 且 ``backup`` 时先做 WAL 安全备份. 单次 revision 失败须回滚 DDL 与 version.
+    """落后 head 且 ``backup`` 时先做 WAL 安全备份. 整次升级失败须回滚 DDL 与 version.
 
     库中 revision 不在脚本树内时抛 ``RuntimeError``, 不写备份.
     """

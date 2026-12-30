@@ -16,6 +16,7 @@ from structlog.testing import capture_logs
 
 from amane.config import HotSettings
 from amane.handlers import DeleteHandler
+from amane.handlers import delete as delete_handler
 from amane.library import InventoryStore, delete_target, fsops
 from amane.media import ResourceStore, derived_locator, manual_crop_image, materialize_images, nfo_backup
 from amane.media import pipeline as pipeline_mod
@@ -367,11 +368,11 @@ async def test_cancelled_delete_keeps_rows_under_an_empty_root(
     handler = DeleteHandler(repo, InventoryStore())
     dropped: list[list[Path]] = []
 
-    async def delete_rows(library_id: int, targets: list[Path], moved: object = ()) -> int:
+    async def delete_rows(repo: object, video_info: object, library_id: int, targets: list[Path], moved: object) -> int:
         dropped.append(list(targets))
         return 0
 
-    monkeypatch.setattr(handler, "_delete_index_rows", delete_rows)
+    monkeypatch.setattr(delete_handler, "delete_index_rows", delete_rows)
 
     await handler._drop_moved_rows(1, root, [root / "a.mkv"], None)
 

@@ -39,7 +39,7 @@ async def test_partial_retry_waits_for_the_backoff(
     plan = RetryPlan(
         "连不上", {"number": "PRW-001", "parts": ["images"]}, not_before=None if until is None else now + until
     )
-    worker = cast("Any", SimpleNamespace(_repo=repo))
+    worker = cast("Any", SimpleNamespace(_repo=repo, _settle=lambda write: write()))
     result: TaskResult[Any] = TaskResult(success=True, retry=plan)
 
     again, tried = AsyncWorker._partial_retry(worker, task, result)

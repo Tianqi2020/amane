@@ -231,3 +231,11 @@ def test_approval_is_bound_to_the_request() -> None:
     with operator_context.as_operator("api:t", "用户同意改名"):
         assert operator_context.current_approval() == "用户同意改名"
     assert operator_context.current_approval() is None
+
+
+def test_trigger_for_origin_picks_up_the_request_approval() -> None:
+    """共演待审的调用方只给操作人, 原话从请求上下文补."""
+    with operator_context.as_operator("api:t", "用户同意采纳"):
+        assert trigger_for_origin("costar_decision", operator="api:t").approval == "用户同意采纳"
+        assert trigger_for_origin("costar_decision", approval="另给的").approval == "另给的"
+    assert trigger_for_origin("costar_decision").approval is None

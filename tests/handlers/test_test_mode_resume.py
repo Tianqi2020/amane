@@ -154,3 +154,22 @@ async def test_undo_of_link_tree_entries_waits_for_library_locks(
     await asyncio.wait_for(task, timeout=10)
 
     assert not link.exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_undo_cleans_empty_dirs_off_the_event_loop(
+    repo: Repository, test_mode_journal: ChangeJournal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    on_loop: list[bool] = []
+
+    def sweep(_: object) -> None:
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
+
+    monkeypatch.setattr("amane.handlers.test_mode.sweep_undo_roots", sweep)
+    await _undo_handler(repo).handle(TestModeUndoPayload())
+
+    assert on_loop == [False]

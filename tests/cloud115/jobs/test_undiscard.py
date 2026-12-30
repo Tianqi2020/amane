@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import shutil
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -103,6 +104,40 @@ async def test_packs_still_here_are_not_downloaded(film: Film) -> None:
     assert (await _undiscard(film)).status == Cloud115JobStatus.DONE
 
     assert film.bench.courier.downloads == 1
+
+
+@pytest.mark.parametrize("outcome", ["done", "failed", "queued"])
+async def test_interrupted_after_submitting_keeps_the_one_task(
+    film: Film, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    """撤销任务交了、还没记下任务号就断了: 续跑后这一件记成功, 不再交第二个."""
+    await _uploaded(film)
+    repo = film.bench.repo
+    real = repo.cloud115_change_job
+    cut: list[bool] = []
+
+    async def cut_before_recording(job_id: int, **changes: Any) -> Cloud115Job:
+        if cut or not changes.get("plan", {}).get("task_id"):
+            return await real(job_id, **changes)
+        cut.append(True)
+        if outcome != "queued":
+            task = await repo.claim_next_task(only_types=[TaskType.DISCARD_RESTORE])
+            assert task is not None and task.id is not None
+            if outcome == "done":
+                assert (await _restore(film.case, film.store)).success is True
+                assert await repo.complete_task(task.id)
+            else:
+                assert await repo.fail_task(task.id, "中断")
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(repo, "cloud115_change_job", cut_before_recording)
+
+    job = await _undiscard(film)
+
+    assert cut
+    assert (job.status, job.problem) == (Cloud115JobStatus.DONE, None), job.detail
+    [task] = await repo.find_tasks(statuses=None, task_types=[TaskType.DISCARD_RESTORE])
+    assert job.plan["task_id"] == task.id
 
 
 async def test_missing_everywhere_and_refused(film: Film) -> None:

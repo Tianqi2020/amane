@@ -52,6 +52,8 @@ export interface AmaneBaseExtensions {
 export interface AmaneTextExtensions extends AmaneBaseExtensions {
   /** 多行文本框 (rows=8); 顶层字段与 dict 值共用同一控制符. */
   "x-long"?: boolean;
+  /** (fork) 备用型号 (x-widget: "ModelPicker"): 同一段设置里主用型号的字段名. */
+  "x-fallback-of"?: string;
 }
 
 /** 仅用于 x-widget: "PathPicker" 的 string 字段 */

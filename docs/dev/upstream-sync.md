@@ -155,6 +155,8 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 | 数据库备份按库分层保留并在后台清理, 新备份先写 `.part` 并做完整性检查 (`db/backup_retention.py`, `db/backup_check.py`, `db/backup_new.py`, `db/backup_judge.py`, `db/backup_state.py`, `db/backup_trash.py`, `db/backup_files.py`, `app/backup_janitor.py`, `api/routes/backups.py`; 接入点 `db/sqlite_migrate.py::backup_sqlite_database` 末尾一处、`app/bootstrap.py`、`app/data_usage/clear.py`) | 做完备份按修改时间只留最新 5 份 (`prune_migrate_backups`, 函数与测试保留, 不再调用) | [database.md](database.md) |
 | 视频转码 (`src/amane/transcode/`, `api/routes/transcode.py`, `web/src/components/transcode/`, 设置 section `transcode`, `TaskType.TRANSCODE_REPLACE`; 接入点 `app/bootstrap.py`、`app/runtime.py`、`sr/gpu_guard.py::_NON_LLM_TASKS`) | 无对应设计; 上游改 `media_files` 的字段、任务互斥表或显存判断时受影响 | [transcode.md](transcode.md) |
 | 合集识别 (`src/amane/compilation/`, `api/routes/compilations.py`, `web/src/components/compilation/`, 设置 section `compilation`, `TaskType.COMPILATION_SYNC`; 接入点 `app/bootstrap.py`、`app/runtime.py`、`handlers/scrape.py` 的种类标签、`handlers/file.py::OrganizeHandler` 的整理去向、`localized_names/nfo.py::nfo_view`、影片列表的筛选与角标) | 无对应设计; 上游改整理去向或影片列表接口时受影响 | [compilation.md](compilation.md) |
+| 命令行 `amane upgrade` 只提示「这是改过的版本, 请合并上游后自己打包」(`cli/internal/app/upgrade_fork.go` 的开关 `upstreamUpgradeEnabled`, 接入点在 `app/upgrade.go`; `doctor` 提示、帮助与 Skill 文本同改), 接入引导 `/api/agent-guide` 不给上游下载地址 (Q350); 软件里的版本检查照旧 | `amane upgrade` 与接入引导从上游 Releases 下载 CLI | [agent.md](agent.md) |
+| curl_cffi 应答的 JSON 一律用标准库解析 (`net/remote_json.py::response_json`; 接入点 `net/http.py::get_json` / `post_json`、`net/browser.py` 的 solver 应答、`performer_flag/fetch.py`、`cloud115/web_api.py::request_json`), 不调 `Response.json()`: 装了 orjson 时它走 `orjson.loads`, 其键名缓存跨请求共用且只比哈希 (GHSA-8w9h-qcf8-jg86, 无修复版). orjson 只由可选组 browser 带进来, 不是直接依赖. 出修复版并升级后可改回 | 直接调 `resp.json()`. 上游新增对 curl_cffi 应答的 `.json()` 时改用 `response_json` (`tests/net/test_remote_json.py` 会拦) | [crawlers.md](crawlers.md) |
 
 新增偏离时在本表登记一行, 并在对应文档里写明例外条款.
 
@@ -167,6 +169,6 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 - **不在上游文件里附带修改无关代码**: 不重排、不重命名、不重新格式化、不调整导入顺序. 上游文件的缺陷修复保持最小改动, 有条件时同时向上游提 Issue 或 PR.
 - **配置只增不改**: 新字段或新 section 按 [config.md](config.md) 增补; 不修改上游字段的名字、类型与默认值. 必须改变上游默认行为时, 新增开关并在 fork 的默认配置里打开.
 - **不删除上游文件或字段**: 不再使用的上游配置与代码保留到上游自己删除; 确需删除时在上节登记.
-- **迁移**: fork 迁移照常用 `alembic revision` 生成, 不修改上游迁移.
+- **迁移**: fork 迁移照常用 `alembic revision` 生成, 不修改上游迁移. 上游旧迁移调用现行解析函数的, fork 改了函数后旧库升级结果会与上游不同, 清单与差别见 [database.md](database.md) 的「迁移工作流」; 合并后的改动碰到 `parse_file_info`、`nfc_path`、`path_key` 时对照那张表.
 - **文档**: fork 专属的机制写入 fork 新增的文档或现有文档的独立段落, 不改写上游段落的原句; 例外条款写在上游规则所在的同一句或紧随其后.
 - **前端**: 新组件写入新文件; 上游组件只增加可选属性, 不传时行为与上游一致. i18n 键写入独立分组.

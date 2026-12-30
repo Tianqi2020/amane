@@ -161,6 +161,7 @@ from ..lineage.cast_changes import (  # (fork, Q336)
     Reason,
     TriggerKind,
     diff_cast,
+    render_reason_text,
 )
 from ..lineage.first_layer import FirstLayer, held_in_current, match_first_layer  # (fork)
 from ..lineage.guard import lineage_write
@@ -343,7 +344,7 @@ async def _register_library_duplicates(repo: Repository, meta: Metadata) -> list
     for media in files:
         review = await repo.get_duplicate_review_by_media(media.id) if media.id is not None else None
         if review is not None and review.id is not None and review.status is DuplicateReviewStatus.PENDING:
-            await repo.resolve_duplicate(review.id, DuplicateResolution.SOURCE_CHANGED)
+            await repo.resolve_duplicate(review.id, DuplicateResolution.SOURCE_CHANGED, only_pending=True)
     return []
 
 
@@ -561,6 +562,23 @@ def _costar_summary(entry: Mapping[str, Any], gaps: Mapping[str, Sequence[Covera
     return f"程序记录: {'; '.join(parts)}" if parts else ""
 
 
+def _relinks_explained(
+    annotate: Callable[[Sequence[CastChange]], Sequence[CastChange]],
+) -> Callable[[Sequence[CastChange]], Sequence[CastChange]]:
+    """(fork, Q336) 写法没变、只换了连着哪位演员的, 原因是改连接 (解释器按「加人」找来源, 说的不是这回事)."""
+
+    def run(changes: Sequence[CastChange]) -> Sequence[CastChange]:
+        out: list[CastChange] = []
+        for change in annotate(changes):
+            if change.change is ChangeKind.RELINKED and change.person == change.person_before:
+                text = render_reason_text(Reason.RELINK, person=change.person, detail="刮削时按名字重新对到演员")
+                change = dataclasses.replace(change, reason=Reason.RELINK, reason_text=text, signal=None)
+            out.append(change)
+        return out
+
+    return run
+
+
 @dataclasses.dataclass
 class _CastRecord:
     """(fork, Q336) 一次写库的演员表记录上下文."""
@@ -702,6 +720,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             off = ScrapeResult(field_sources={}, failed_sites=[], skipped="backfill_off")
             return TaskResult(success=True, result=off)
         task_id = get_task_id() or 0
+        await self._drop_abandoned_fetched(task_id)  # (fork)
         try:
             # (fork) 缺项补问自己的每天份额; 用户要求重取图片时, 整个任务里取图都不沿用之前没取到的记录
             with backfill_share_scope(payload.daily_share), retry_scope(payload.refetch_images):
@@ -713,6 +732,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             raise
         _FETCHED.pop(task_id, None)
         return result
+
+    async def _drop_abandoned_fetched(self, current_task: int) -> None:
+        """(fork) 留着等重来的快照里, 任务已经不会再跑的 (重试用尽、排队时被取消、手动重试另起新任务) 清掉."""
+        for task_id in [key for key in _FETCHED if key != current_task]:
+            task = await self._store_repo.get_task(task_id)
+            if task is None or task.status not in (TaskStatus.QUEUED, TaskStatus.RUNNING):
+                _FETCHED.pop(task_id, None)
 
     async def _handle_scoped(self, payload: ScrapePayload) -> TaskResult[ScrapeResult]:
         # 裁决上下文: 留存的答复记上文件与任务, 写库后补条目 id; ``readjudicate`` 时不复用留存.
@@ -2478,15 +2504,18 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 after=after,
                 before=before,
                 annotate=record.recording(
-                    partial(
-                        annotate_from_result,
-                        result=result,
-                        counter=gaps,
-                        adopted=tuple(approved),
-                        revoked=tuple(revoked),
+                    _relinks_explained(
+                        partial(
+                            annotate_from_result,
+                            result=result,
+                            counter=gaps,
+                            adopted=tuple(approved),
+                            revoked=tuple(revoked),
+                        )
                     )
                 ),
                 trigger=await self._cast_trigger(store, payload),
+                links_known=before is not None,  # 名单没变、只换了连着的演员也记
             )
             return record
         except Exception as exc:

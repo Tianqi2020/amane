@@ -368,7 +368,7 @@ async def test_films_with_an_approved_costar_keep_their_rows(repo: Repository) -
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_recovery_skips_films_with_a_queued_task_for_the_same_site(repo: Repository) -> None:
-    for number in ("ABP-001", "ABP-002", "ABP-003"):
+    for number in ("ABP-001", "ABP-002", "ABP-003", "ABP-004"):
         movie = await _movie(repo, number)
         await repo.record_rescue_outcomes(movie.id or 0, None, [_fail(wanted=("actors",))], fault_threshold=99)
     # 在跑的同号任务 (恢复补抓就是在这样的任务里调用的) 不算, 排着补别的站的也不算
@@ -377,9 +377,10 @@ async def test_recovery_skips_films_with_a_queued_task_for_the_same_site(repo: R
     assert running is not None and running.status == TaskStatus.RUNNING
     await repo.create_task(TaskType.SCRAPE, {"number": "abp-001", "only_sites": ["surugaya"]})
     await repo.create_task(TaskType.SCRAPE, {"number": "ABP-003", "only_sites": ["hmv"]})
+    await repo.create_task(TaskType.SCRAPE, {"number": "ABP-004"})  # 整片刮削也会问到这个站
     assert await schedule_recovered_retries(repo, _hot(), "surugaya") == 2
     retried = {r.metadata_id: r.retries for r in await repo.unresolved_rescue_failures("surugaya")}
-    assert sorted(retried.values()) == [0, 1, 1]
+    assert sorted(retried.values()) == [0, 0, 1, 1]
 
 
 @pytest.mark.parametrize(("site", "closed"), [("surugaya", True), ("avwiki", False)])

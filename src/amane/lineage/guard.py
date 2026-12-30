@@ -110,7 +110,7 @@ async def lineage_write(
     finally:
         _scope.reset(token)
     # 只有正常结束才写 (异常时事务多半回滚, 记录不该留下). 记录写失败不挡业务, 只留 error.
-    if not manual_record and (sc.changes or sc.bulk):
+    if not manual_record and (sc.changes or sc.bulk or sc.cast_notes):
         from . import runtime
 
         await runtime.flush_scope(sc)
@@ -278,6 +278,73 @@ async def note_changes(session: Any, ids: Any, values: Any, before: Any = None) 
             sc.noted.update(changed)
             if before and before.get(metadata_id):
                 sc.before.setdefault(key, {}).update({k: v for k, v in before[metadata_id].items() if k in changed})
+
+
+async def note_cast_links(session: Any, metadata_ids: Any, *, before: bool) -> None:
+    """(fork, Q336) 改演员关联行的函数在改之前、改之后各调一次: 记下这些片名单上每个写法连着哪位演员.
+
+    改前只认第一次 (后面的调用是在改了一半之后), 改后以最后一次为准. 不在范围内、或范围自己写完整记录 (刮削) 时什么也不做.
+    """
+    from sqlmodel import col, select
+
+    from amane.db.models import Actor, ActorAlias, Metadata, MetadataActor
+
+    from . import runtime
+    from .cast_changes import match_key
+
+    sc = _scope.get()
+    ids = sorted({int(i) for i in metadata_ids})
+    if sc is None or sc.manual_record or not ids:
+        return
+    for start in range(0, len(ids), 500):
+        chunk = ids[start : start + 500]
+        rows = await session.exec(
+            select(Metadata.id, Metadata.number, Metadata.variant, Metadata.actors).where(col(Metadata.id).in_(chunk))
+        )
+        films: dict[int, tuple[str, str, list[str]]] = {}
+        for metadata_id, number, variant, actors in rows.all():
+            note = sc.cast_notes.get((number, variant or ""))
+            if not before or note is None or note.actor_ids_before is None:
+                films[metadata_id] = (number, variant or "", list(actors or []))
+        if not films:
+            continue
+        linked: dict[int, list[tuple[int, str]]] = {}
+        stmt = (
+            select(MetadataActor.metadata_id, Actor.id, Actor.name)
+            .join(Actor, col(Actor.id) == col(MetadataActor.actor_id))
+            .where(col(MetadataActor.metadata_id).in_(list(films)))
+        )
+        for metadata_id, actor_id, name in (await session.exec(stmt)).all():
+            linked.setdefault(metadata_id, []).append((actor_id, name))
+        actor_ids = sorted({actor_id for found in linked.values() for actor_id, _name in found})
+        aliases: dict[int, list[str]] = {}
+        for offset in range(0, len(actor_ids), 500):
+            found = await session.exec(
+                select(ActorAlias.actor_id, ActorAlias.name).where(
+                    col(ActorAlias.actor_id).in_(actor_ids[offset : offset + 500])
+                )
+            )
+            for actor_id, name in found.all():
+                aliases.setdefault(actor_id, []).append(name)
+        for metadata_id, (number, variant, names) in films.items():
+            here = linked.get(metadata_id, [])
+            # 展示名优先于别名, 原样写法优先于比对键; 同一档里多位演员都叫它的不认
+            tiers: list[dict[str, set[int]]] = [{}, {}, {}, {}]
+            for actor_id, shown in here:
+                for tier, name in [(0, shown), *((1, alias) for alias in aliases.get(actor_id, []))]:
+                    tiers[tier].setdefault(name, set()).add(actor_id)
+                    if key := match_key(name):
+                        tiers[tier + 2].setdefault(f"key:{key}", set()).add(actor_id)
+            spelled: dict[str, int] = {}
+            for tier_map in tiers:
+                for name, owners in tier_map.items():
+                    if len(owners) == 1:
+                        spelled.setdefault(name, next(iter(owners)))
+            sc.film_ids[(number, variant)] = metadata_id
+            if before:
+                runtime.annotate_cast(number, variant, actor_ids_before=spelled)
+            else:
+                runtime.annotate_cast(number, variant, actor_ids=spelled, names=names)
 
 
 def paired_renames(before: Any, after: Any) -> dict[str, str]:
