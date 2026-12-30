@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from amane.aggregate.latest_stage_name import CurrentName
 from amane.config import ActorScrapingConfig, FacetDedupConfig, HotSettings
 from amane.crawlers.actor import ActorFetcher, ActorMetadata
 from amane.crawlers.block import FailureReason
@@ -991,3 +992,113 @@ async def test_film_credits_undo_a_rename_to_an_older_name(repo: Repository) -> 
         "单人作品 (含素人) 上各名字的使用时间不重叠, 最新的是 「花野新」2024-06-01 (NEW-001) 至 2025-01-01 (NEW-002); "
         "此前: 「花野旧」2020-01-01 (OLD-001)"
     ]
+
+
+async def _male(repo: Repository, actor_id: int) -> None:
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    actor.gender = ActorGender.MALE
+    await repo.save_actor(actor)
+
+
+async def _list_apart(repo: Repository, number: str, first: str, second: str) -> None:
+    """一部片的站点出演名单把 ``first`` 与 ``second`` 分开列."""
+    cast = [{"name": n, "gender": "female"} for n in (first, second)]
+    await repo.upsert_metadata(number, actors=[first, second], release="2020-01-01", raw={"dmm": {"actors": cast}})
+
+
+@pytest.mark.parametrize("contradiction", ["gender", "listed-apart"])
+@pytest.mark.asyncio
+async def test_hard_contradiction_is_checked_after_merging_into_the_holder(
+    repo: Repository, contradiction: str
+) -> None:
+    """(fork) 本演员先并进最新艺名那一位、原来那一行删掉后, 后面的艺名仍要和现存的那一位查硬反证."""
+    actor_id = await _actor(repo, "青木一花", ["OWN-1", "OWN-2"])
+    holder_id = await _actor(repo, "赤井二葉", ["NEW-1", "NEW-2"])
+    other_id = await _actor(repo, "白石三咲", ["OTH-1", "OTH-2"])
+    if contradiction == "gender":
+        await _male(repo, other_id)
+    else:
+        await _list_apart(repo, "BOTH-1", "赤井二葉", "白石三咲")
+    meta = _meta(
+        names=["青木一花", "赤井二葉", "白石三咲"],
+        current="赤井二葉",
+        films=["OWN-1", "OWN-2", "NEW-1", "NEW-2", "OTH-1", "OTH-2"],
+    )
+
+    outcome = await StageNameUpdater(repo, _hot()).apply(actor_id, meta)
+
+    assert await repo.get_actor(actor_id) is None
+    assert await _name(repo, other_id) == "白石三咲"
+    assert (outcome.actor_id, outcome.merged, outcome.pending) == (holder_id, 1, 1)
+    rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    [row] = rows
+    assert row.names == ["赤井二葉", "白石三咲"]
+    assert ("性别不同" if contradiction == "gender" else "名单把两人分开列") in row.reason
+
+
+@pytest.mark.asyncio
+async def test_hard_contradiction_is_checked_after_merging_into_a_title_name(repo: Repository) -> None:
+    """(fork) 标题里的艺名那一步把本演员并进对方 (对方的全名留下) 之后, 再下一个艺名同样查硬反证."""
+    actor_id = await _actor(repo, "Alice", ["OWN-1", "OWN-2"])
+    full_id = await _actor(repo, "有栖すず", ["NEW-1", "NEW-2"])
+    other_id = await _actor(repo, "白石三咲", ["OTH-1", "OTH-2"])
+    await _male(repo, other_id)
+    meta = _meta(
+        names=["有栖すず", "Alice", "白石三咲"],
+        current=None,
+        films=["OWN-1", "OWN-2", "NEW-1", "NEW-2", "OTH-1", "OTH-2"],
+    )
+
+    outcome = await StageNameUpdater(repo, _hot()).apply(actor_id, meta)
+
+    assert await repo.get_actor(actor_id) is None
+    assert await _name(repo, other_id) == "白石三咲"
+    assert (outcome.actor_id, outcome.merged, outcome.pending) == (full_id, 1, 1)
+
+
+@pytest.mark.asyncio
+async def test_outcome_keeps_the_actor_that_survives_the_holder_merge(repo: Repository) -> None:
+    """(fork) 最新艺名只靠别名连到另一位、本演员影片更多时, 留下的是本演员那一行: 之后的比对和返回的 id 都指它."""
+    actor_id = await _actor(repo, "青木一花", ["OWN-1", "OWN-2", "OWN-3"])
+    holder_id = await _actor(repo, "緑川四葉", ["NEW-1", "NEW-2"])
+    await repo.add_actor_alias(holder_id, "赤井二葉")
+    other_id = await _actor(repo, "白石三咲", ["OTH-1", "OTH-2"])
+    await _male(repo, other_id)
+    meta = _meta(
+        names=["青木一花", "赤井二葉", "緑川四葉", "白石三咲"],
+        current="赤井二葉",
+        films=["OWN-1", "OWN-2", "OWN-3", "NEW-1", "NEW-2", "OTH-1", "OTH-2"],
+    )
+
+    outcome = await StageNameUpdater(repo, _hot()).apply(actor_id, meta)
+
+    assert await _name(repo, actor_id) == "赤井二葉"
+    assert await repo.get_actor(holder_id) is None
+    assert await _name(repo, other_id) == "白石三咲"
+    assert outcome.actor_id == actor_id
+
+
+@pytest.mark.asyncio
+async def test_costar_films_stay_excluded_after_merging_into_a_holder_outside_the_titles(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork) 最新艺名不在页面标题里时, 本演员并过去以后, 与她共演的片仍不算对方的独立作品."""
+    actor_id = await _actor(repo, "青木一花", ["OWN-1"])
+    holder_id = await _actor(repo, "赤井二葉", ["NEW-1", "NEW-2"])
+    for number in ("BOTH-1", "BOTH-2"):
+        await repo.upsert_metadata(number, actors=["青木一花", "白石三咲"], release="2020-01-01")
+    other_id = await _female(repo, "白石三咲")
+    meta = _meta(names=["青木一花", "白石三咲"], current=None, films=["OWN-1", "BOTH-1", "BOTH-2"])
+    updater = StageNameUpdater(repo, _hot())
+
+    async def latest(*_: object) -> CurrentName:
+        return CurrentName("赤井二葉", "avbase 依据")
+
+    monkeypatch.setattr(updater, "latest_name", latest)
+
+    outcome = await updater.apply(actor_id, meta)
+
+    assert outcome.actor_id == holder_id
+    assert await _name(repo, other_id) == "白石三咲"
+    assert outcome.merged == 1
