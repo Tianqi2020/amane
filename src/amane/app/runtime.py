@@ -94,6 +94,7 @@ from ..handlers.facet_rule_rerun import FacetRuleRerun  # (fork)
 from ..handlers.performer_flag_sync import PENDING_FILENAME  # (fork)
 from ..handlers.recompute_pool import WorkerEntry  # (fork)
 from ..handlers.series_cover_rescue import SeriesCoverRescue  # (fork)
+from ..javlibrary_sync.evidence import DeletedArchive  # (fork)
 from ..library import InventoryStore
 from ..library.journal import get_journal
 from ..lineage.cast_backfill import CastBackfill  # (fork)
@@ -606,6 +607,8 @@ class AppRuntime:
     """(fork) 数据占用页资源那一块的上一次结果."""
     task_log_usage: TaskLogUsageCache = field(default_factory=TaskLogUsageCache, repr=False)
     """(fork) 数据管理页记住的已结束任务日志大小."""
+    deleted_archive: DeletedArchive = field(default_factory=DeletedArchive)
+    """(fork) JavLibrary 差异页读删除归档的缓存 (``javlibrary_sync/evidence.py``)."""
     legacy_cleanup_store: LegacyCleanupStore = field(default_factory=LegacyCleanupStore)
     """清除旧文件的预览存放 (进程内存): 接口产出预览, 任务按标识取用."""
     semantic: SemanticService | None = None
