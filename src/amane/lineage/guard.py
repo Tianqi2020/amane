@@ -79,14 +79,21 @@ def current_scope() -> Scope | None:
 
 
 @contextlib.contextmanager
-def detached_scope() -> Generator[None]:
-    """(fork, Q336) 暂时脱开外层范围: 里面的写库函数另开自己的范围并各自落记录.
-    给「外层范围里顺带改别的片」的提交后钩子用: 外层是刮削 (``manual_record``) 时改动记进它的范围就丢了."""
-    token = _scope.set(None)
+def use_scope(sc: Scope | None) -> Generator[None]:
+    """(fork, Q336) 在给定范围里跑一段 (范围由调用方自己持有、自己写记录)."""
+    token = _scope.set(sc)
     try:
         yield
     finally:
         _scope.reset(token)
+
+
+@contextlib.contextmanager
+def detached_scope() -> Generator[None]:
+    """(fork, Q336) 暂时脱开外层范围: 里面的写库函数另开自己的范围并各自落记录.
+    给「外层范围里顺带改别的片」的提交后钩子用: 外层是刮削 (``manual_record``) 时改动记进它的范围就丢了."""
+    with use_scope(None):
+        yield
 
 
 @contextlib.contextmanager
