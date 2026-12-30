@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import structlog
 
+from ...concurrency.detached import Stalled, progressing  # (fork)
 from ...db.backup_retention import get_cleanup_runner  # (fork)
 from ...handlers.file import collect_live_resource_refs
 from ...library.delete import DeleteTally, delete_target
@@ -42,12 +44,20 @@ from .scan import active_task_ids, forget_scans
 from .scope import classify_resource, data_dir_groups, log_files, task_log_dirs
 
 if TYPE_CHECKING:
+    import threading
+    from collections.abc import Callable
+
     from ..runtime import AppRuntime
 
 logger = structlog.get_logger()
 
 _ERROR_SAMPLE = 3
 """单条结果里最多带几条具体失败原因."""
+
+TRASH_LIST_TIMEOUT = 30.0
+"""(fork) 清库回收目录前列一遍目录最多等多少秒."""
+TRASH_ENTRY_PATIENCE = 600.0
+"""(fork) 清库回收目录时单独一项最多多少秒没做完就放下 (网络盘没有响应); 一批里可能有几万张图, 给得宽."""
 
 _RESOURCE_TYPES = frozenset(
     {DataUsageType.IMAGE_CACHE, DataUsageType.TRAILER_CACHE, DataUsageType.UNREFERENCED_RESOURCES}
@@ -147,12 +157,6 @@ def _clear_logs_sync(paths: list[Path], log_dir: Path) -> _Outcome:
         outcome.freed += size
         outcome.removed += 1
     return outcome
-
-
-@in_thread
-def _list_children(directory: Path) -> list[Path]:
-    with os.scandir(directory) as entries:
-        return sorted(Path(entry.path) for entry in entries)
 
 
 @in_thread
@@ -287,26 +291,57 @@ async def _clear_library_trash(runtime: AppRuntime, library_id: int) -> _Outcome
         return _Outcome(errors=["该库有整理或删除任务在运行, 请稍后再试"])
     async with lock:
         trash = root / TRASH_DIRNAME
+        # (fork) 网络盘没有响应时放下线程、放掉库锁; 列目录和删除都不占默认线程池.
         try:
-            children = await _list_children(trash)
+            children = await runtime.library_reads.read(
+                f"list:{trash}", partial(_list_children, trash), timeout=TRASH_LIST_TIMEOUT
+            )
         except FileNotFoundError:
             return _Outcome()
+        except Stalled:
+            return _Outcome(errors=["媒体库没有响应, 没有清, 请稍后再试"])
         except OSError as exc:
             return _Outcome(errors=[f"{type(exc).__name__}: {exc}"])
         tally = DeleteTally()
-        outcome = _Outcome()
-        for child in children:
-            if child.name == IGNORE_FILE_NAME:
-                continue  # 让媒体服务器跳过回收目录的标记, 清空后仍要保留
-            # 经库内删除执行单元: 边界复核、测试模式记账 (挪进 .amane_undo) 都由它负责.
-            result = await delete_target(child, library_root=root)
-            tally.record(result)
-            if result.status == "failed":
-                outcome.errors.append(f"{child.name}: {result.error}")
+        errors: list[str] = []
+        try:
+            await progressing(
+                partial(_delete_entries, children, root, tally, errors), patience=TRASH_ENTRY_PATIENCE, path=trash
+            )
+        except Stalled:
+            errors.insert(0, "媒体库没有响应, 已停下 (正在删的那一项之后可能还会删完), 请稍后重新统计")
+        outcome = _Outcome(errors=list(errors))
         outcome.freed = tally.freed_bytes
         outcome.removed = tally.deleted
         outcome.moved_to_undo = tally.deleted > 0 and get_journal().active
         return outcome
+
+
+def _list_children(directory: Path) -> list[Path]:
+    with os.scandir(directory) as entries:
+        return sorted(Path(entry.path) for entry in entries)
+
+
+def _delete_entries(
+    children: list[Path],
+    root: Path,
+    tally: DeleteTally,
+    errors: list[str],
+    stop: threading.Event,
+    step: Callable[[], None],
+) -> None:
+    """(fork) 在单独的线程里逐项删; 调用方放下以后做完手上这一项就停, 不再动别的."""
+    for child in children:
+        if stop.is_set():
+            return
+        if child.name == IGNORE_FILE_NAME:
+            continue  # 让媒体服务器跳过回收目录的标记, 清空后仍要保留
+        # 经库内删除执行单元: 边界复核、测试模式记账 (挪进 .amane_undo) 都由它负责.
+        result = delete_target.sync(child, library_root=root)
+        tally.record(result)
+        if result.status == "failed":
+            errors.append(f"{child.name}: {result.error}")
+        step()
 
 
 async def _clear_one(runtime: AppRuntime, parsed: ParsedKey) -> _Outcome:

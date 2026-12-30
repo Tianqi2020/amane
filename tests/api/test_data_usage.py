@@ -10,6 +10,7 @@ import os
 import shutil
 import sqlite3
 import sys
+import threading
 import time
 from contextlib import closing
 from dataclasses import dataclass
@@ -25,7 +26,7 @@ import pytest
 import pytest_asyncio
 from PIL import Image
 
-from amane.app.data_usage import scan_data_usage
+from amane.app.data_usage import clear_data_usage, scan_data_usage
 from amane.app.data_usage.fs import remove_entry, walk_usage
 from amane.app.runtime import AppRuntime
 from amane.app.trash_janitor import TrashJanitor
@@ -36,12 +37,14 @@ from amane.db.embeddings import EmbeddingKind, EmbeddingWrite
 from amane.db.models import TaskType
 from amane.enums import Language, MetadataField
 from amane.handlers.models import CleanupPayload
+from amane.library.delete import DeleteOutcome
 from amane.library.journal import get_journal
 from amane.library.rules import TRASH_DIRNAME, UNDO_DIRNAME
 from amane.media import ResourceStore
 from amane.net.http import WebClient
 from amane.observability import log_retention, shared_config
 from amane.sources import runtime as sources_runtime
+from amane.utils.settle import write_in_thread
 from tests.helpers import make_junction, requires_symlink
 
 if TYPE_CHECKING:
@@ -687,15 +690,57 @@ async def test_library_scan_timeout_is_per_library(
     root = safe_path / "slow"
     library_id = await _library(client, root)
 
-    async def never(_root: Path) -> None:
-        await asyncio.sleep(5)
+    release = threading.Event()
+    threads: list[str] = []
 
-    monkeypatch.setattr("amane.app.data_usage.scan._scan_library_sync", never)
-    body = await scan_data_usage(app.state.runtime, include_libraries=True, library_timeout=0.05)
+    def stuck(_root: Path) -> tuple[list[object], None]:
+        threads.append(threading.current_thread().name)
+        release.wait(10)
+        return [], None
 
-    item = next(i for i in body.items if i.key == f"library:{library_id}/library_trash")
-    assert item.error is not None and "超时" in item.error
-    assert any(i.key == "data_dir/database" for i in body.items)
+    monkeypatch.setattr("amane.app.data_usage.scan._scan_library_sync", stuck)
+    try:
+        for _ in range(2):
+            body = await scan_data_usage(app.state.runtime, include_libraries=True, library_timeout=0.05)
+            item = next(i for i in body.items if i.key == f"library:{library_id}/library_trash")
+            assert item.error is not None and "超时" in item.error
+            assert any(i.key == "data_dir/database" for i in body.items)
+    finally:
+        release.set()
+    # 同一路径只起一个线程, 而且不在默认线程池里 (默认池的线程名以 asyncio_ 开头).
+    assert len(threads) == 1 and not threads[0].startswith("asyncio")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_library_trash_clear_gives_up_on_a_dead_share_and_frees_the_lock(
+    app: FastAPI, client: AsyncClient, safe_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = safe_path / "dead"
+    library_id = await _library(client, root)
+    _write(root / TRASH_DIRNAME / "a" / "x.jpg", 10)
+    _write(root / TRASH_DIRNAME / "b" / "y.jpg", 10)
+    release = threading.Event()
+    touched: list[str] = []
+
+    def stuck(path: Path, **_kwargs: object) -> DeleteOutcome:
+        touched.append(path.name)
+        release.wait(10)
+        return DeleteOutcome(status="deleted")
+
+    monkeypatch.setattr("amane.app.data_usage.clear.delete_target", write_in_thread(stuck))
+    monkeypatch.setattr("amane.app.data_usage.clear.TRASH_ENTRY_PATIENCE", 0.3)
+    monkeypatch.setattr("amane.concurrency.detached._LEAVE_S", 0.1)
+    key = f"library:{library_id}/library_trash"
+    try:
+        response = await clear_data_usage(app.state.runtime, [key], confirm_lossy=True)
+        lock = await app.state.runtime.library_locks.get(library_id)
+        assert not lock.locked()
+    finally:
+        release.set()
+    [result] = response.results
+    assert result.status == "failed" and "没有响应" in (result.error or "")
+    await asyncio.sleep(0.5)
+    assert touched == ["a"]  # 放下以后不再动下一项
 
 
 @pytest.mark.asyncio(loop_scope="function")

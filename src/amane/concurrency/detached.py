@@ -13,12 +13,12 @@ import time
 from contextlib import suppress
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-__all__ = ["Stalled", "progressing", "start_detached", "within"]
+__all__ = ["SharedReads", "Stalled", "progressing", "start_detached", "within"]
 
 _THERE_S = 30.0
 """看一眼文件最多等多久: 硬盘从休眠里转起来、网络盘重连都在这以内."""
@@ -78,6 +78,31 @@ def start_detached[R](fn: Callable[[], R]) -> asyncio.Future[R]:
 
     threading.Thread(target=work, daemon=True).start()
     return future
+
+
+class SharedReads:
+    """同一个键同时只起一个读取线程: 等超时就放下, 下一次接着等它, 不再起新的.
+
+    给费时长 (整个目录数一遍) 的只读操作: ``within`` 超时会把整个盘记成没有响应, 这里只算这一项.
+    """
+
+    def __init__(self) -> None:
+        self._running: dict[str, asyncio.Future[Any]] = {}
+
+    async def read[R](self, key: str, fn: Callable[[], R], *, timeout: float) -> R:
+        """``timeout`` 秒没有返回抛 ``Stalled``; 线程照常执行到返回."""
+        work = self._running.get(key)
+        if work is None or work.done():
+            work = self._running[key] = start_detached(fn)
+            work.add_done_callback(_retrieve)
+        if not (await asyncio.wait({work}, timeout=timeout))[0]:
+            raise Stalled(Path(key))
+        return work.result()
+
+
+def _retrieve(work: asyncio.Future[Any]) -> None:
+    if not work.cancelled():
+        work.exception()  # 取走: 可能已经没有人在等
 
 
 def _drive(path: Path) -> str:

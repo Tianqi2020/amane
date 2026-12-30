@@ -19,6 +19,7 @@ from ..aggregate import tunables  # (fork)
 from ..aggregate.reconcile import FieldValue
 from ..cloud115.jobs.service import JobService  # (fork)
 from ..cloud115.repack.service import RepackService  # (fork)
+from ..concurrency.detached import SharedReads  # (fork)
 from ..concurrency.single_run import SingleRun  # (fork)
 from ..config import NfoConfig, NfoLlmProvider, R18Config, RatingConfig, VideoInfoConfig
 from ..crawlers import actor_registry, registry
@@ -606,6 +607,8 @@ class AppRuntime:
     """(fork) 数据占用页资源那一块的上一次结果."""
     task_log_usage: TaskLogUsageCache = field(default_factory=TaskLogUsageCache, repr=False)
     """(fork) 数据管理页记住的已结束任务日志大小."""
+    library_reads: SharedReads = field(default_factory=SharedReads, repr=False)
+    """(fork) 数据管理页读媒体库 (多半在网络盘上) 的线程: 超时放下, 同一路径不重复起."""
     legacy_cleanup_store: LegacyCleanupStore = field(default_factory=LegacyCleanupStore)
     """清除旧文件的预览存放 (进程内存): 接口产出预览, 任务按标识取用."""
     semantic: SemanticService | None = None

@@ -8,11 +8,13 @@ import stat
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import structlog
 
+from ...concurrency.detached import Stalled  # (fork)
 from ...db.models import Library, TaskStatus
 from ...handlers.file import collect_live_resource_refs
 from ...library.rules import TRASH_DIRNAME, UNDO_DIRNAME
@@ -38,6 +40,7 @@ from .scope import DISPLAY_NAMES, RESOURCES_DIRNAME, data_dir_groups, log_files,
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
+    from ...concurrency.detached import SharedReads  # (fork)
     from ...media.resource_store import ResourceRef
     from ..data_usage_last import LastResources
     from ..runtime import AppRuntime
@@ -210,7 +213,6 @@ def _scan_task_logs_sync(
     ]
 
 
-@in_thread
 def _scan_library_sync(root: Path) -> tuple[list[tuple[DataUsageType, Path, int, int]], int | None]:
     """库根下两个保留目录的占用与所在磁盘剩余空间; 库根读不开时抛 ``OSError``."""
     if not stat.S_ISDIR(root.stat().st_mode):
@@ -225,7 +227,9 @@ def _scan_library_sync(root: Path) -> tuple[list[tuple[DataUsageType, Path, int,
     return found, disk_free(root)
 
 
-async def _scan_library(lib: Library, timeout: float) -> tuple[list[DataUsageItem], DataUsageLocation]:
+async def _scan_library(
+    lib: Library, timeout: float, reads: SharedReads
+) -> tuple[list[DataUsageItem], DataUsageLocation]:
     assert lib.id is not None
     location = library_location(lib.id)
     root = Path(lib.path)
@@ -233,12 +237,13 @@ async def _scan_library(lib: Library, timeout: float) -> tuple[list[DataUsageIte
     items: list[DataUsageItem] = []
     free: int | None = None
     try:
-        found, free = await asyncio.wait_for(_scan_library_sync(root), timeout=timeout)
+        # (fork) 网络盘没有响应时线程停不下来: 单独的线程, 超时放下, 同一路径不重复起.
+        found, free = await reads.read(str(root), partial(_scan_library_sync, root), timeout=timeout)
         items = [
             make_item(location=location, label=lib.name, kind=kind, path=str(path), size=size, files=files)
             for kind, path, size, files in found
         ]
-    except TimeoutError:
+    except Stalled:
         error = f"扫描超时 ({timeout:g} 秒), 媒体库可能不可达"
     except OSError as exc:
         error = f"{type(exc).__name__}: {exc}"
@@ -425,7 +430,9 @@ async def scan_data_usage(
     ]
     if include_libraries:
         libraries = [lib for lib in await runtime.repo.list_libraries() if lib.id is not None]
-        scanned = await asyncio.gather(*(_scan_library(lib, library_timeout) for lib in libraries))
+        scanned = await asyncio.gather(
+            *(_scan_library(lib, library_timeout, runtime.library_reads) for lib in libraries)
+        )
         for lib_items, where in scanned:
             items.extend(lib_items)
             locations.append(where)
