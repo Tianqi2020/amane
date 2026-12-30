@@ -19,6 +19,7 @@ API 鉴权是冷配置: 中间件在请求路径上, 不能在进程内 rebuild 
 - **未设置 (auto, 默认)**: 启动时生成随机 token 并持久化到 `data_dir/token` (0600, 重启复用). 除 `middleware.py::_TOKEN_EXEMPT` 登记的路径外, `/api/*` 需 `Authorization: Bearer` 或中间件下发的 HttpOnly SameSite=Lax cookie; 浏览器侧全部经由 cookie, token 不落 localStorage, 不出现在 URL 与访问日志. 启动日志打印 token, 容器从 `docker logs` 取.
 - **`AMANE_TOKEN=off`**: 显式关闭, 仅当反代已实现等价鉴权时使用.
 - **`AMANE_TOKEN=<value>`**: 显式 token.
+- (fork) `data_dir/token` 或 `data_dir/image_token` 为空 (或只有空白) 时按没有文件处理: 重新生成并记警告. 关闭鉴权只能用 `off`.
 
 信任边界: 持有 token 即视为用户本人, `safe_dirs` 只作纵深防御, 同机能读 `data_dir/token` 视为已信任. `AMANE_SAFE_DIRS=ALLOW_ALL` 关闭路径边界 (桌面壳默认); Docker 与无哨兵时仍按目录名单约束. 桌面 argv 取得 token 的方式见 [desktop.md](desktop.md).
 

@@ -12,6 +12,7 @@ import tomli_w
 from httpx2 import ASGITransport, AsyncClient
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
+from structlog.testing import capture_logs
 
 from amane.api.app import create_app
 from amane.api.middleware import API_TOKEN_COOKIE
@@ -23,6 +24,7 @@ from tests.helpers import write_text
 from tests.schema_template import copy_schema
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from fastapi import FastAPI
@@ -181,6 +183,22 @@ class TestTokenAuth:
                 assert resp.status_code == 200
         finally:
             await ctx.__aexit__(None, None, None)
+
+    @pytest.mark.parametrize("content", ["", " \n"])
+    @pytest.mark.parametrize(("resolve", "name"), [(resolve_api_token, "token"), (resolve_image_token, "image_token")])
+    def test_empty_token_file_keeps_auth_on(
+        self, tmp_path: Path, resolve: Callable[[str | None, Path], str | None], name: str, content: str
+    ) -> None:
+        """(fork) 空 token 文件不关鉴权: 重新生成并记警告; ``off`` 仍然关闭."""
+        path = tmp_path / name
+        path.write_text(content, encoding="utf-8")
+        assert resolve("off", tmp_path) is None
+        with capture_logs() as logs:
+            token = resolve(None, tmp_path)
+        assert token
+        assert path.read_text(encoding="utf-8") == token
+        assert [(log["event"], log["log_level"]) for log in logs] == [("empty token file, regenerating", "warning")]
+        assert resolve(None, tmp_path) == token
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_auto_mode_persists_token(self, tmp_path: Path):

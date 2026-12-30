@@ -268,3 +268,34 @@ async def test_playback_page_size_setting(setting: dict[str, int], sent: str) ->
         assert await client.list_user_videos("u1") == []
 
     assert limits == [sent]
+
+
+@pytest.mark.parametrize(
+    ("location", "keeps_key"),
+    [
+        ("http://media.local:8096/moved", True),
+        ("/moved", True),
+        ("http://other.local:8096/moved", False),
+        ("http://media.local:9000/moved", False),
+        ("https://media.local:8096/moved", False),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_redirect_off_origin_drops_api_key_header(location: str, keeps_key: bool) -> None:
+    """(fork) 跨协议 / 主机 / 端口的重定向不带密钥头; 同源照带."""
+    seen: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        if len(seen) == 1:
+            return httpx2.Response(307, headers={"Location": location})
+        return httpx2.Response(200, json={})
+
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler), follow_redirects=True)
+    async with MediaServerClient(_CONFIG, client=client) as server:
+        await server.ping()
+
+    first, second = seen
+    assert first.headers["X-Emby-Token"] == "secret"
+    assert ("X-Emby-Token" in second.headers) is keeps_key
+    assert ("Authorization" in second.headers) is keeps_key

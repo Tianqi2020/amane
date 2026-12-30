@@ -14,7 +14,7 @@ from base64 import b64encode
 from typing import TYPE_CHECKING, Any, Protocol, Self
 
 import structlog
-from httpx2 import AsyncClient, HTTPError, InvalidURL, Timeout
+from httpx2 import URL, AsyncClient, HTTPError, InvalidURL, Request, Timeout
 from pydantic import BaseModel, Field
 
 if TYPE_CHECKING:
@@ -208,6 +208,15 @@ class MediaServerClient:
         self._client = client or AsyncClient(
             timeout=Timeout(_TIMEOUT_S), verify=config.verify_tls, follow_redirects=True
         )
+        self._client.event_hooks["request"].append(self._drop_key_off_origin)  # (fork)
+
+    async def _drop_key_off_origin(self, request: Request) -> None:
+        """(fork) 重定向离开配置的地址 (协议 / 主机 / 端口任一不同) 时不带 ``X-Emby-Token``.
+
+        httpx2 跨源只去掉 ``Authorization`` (同主机 HTTP 升 HTTPS 除外), 自定义头照带.
+        """
+        if request.url.origin != URL(self._base).origin:
+            request.headers.pop("X-Emby-Token", None)
 
     async def __aenter__(self) -> MediaServerClient:
         return self
