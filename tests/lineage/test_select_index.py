@@ -1,6 +1,6 @@
-"""``append_only._select`` 按番号读现行行要走番号索引, 不走 ``ix_<表>_current`` (后者等于扫全部现行行); 取回的行与写 ``ORDER BY id`` 时相同."""
+"""``append_only._select`` 按番号读现行行要走番号索引, 不走 ``ix_<表>_current`` (后者等于扫全部现行行); 取回的行与写 ``ORDER BY id`` 时相同. 现行译文查询同理."""
 
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -94,3 +94,32 @@ async def test_rows_and_order_are_the_same_as_plain_order_by_id(store: LineageSt
         assert expected, where
         got = await (ao.current_rows if current else ao.history_rows)(conn, table, where)
         assert got == expected, where
+
+
+async def _statements(store: LineageStore, prefix: str, action: Callable[[], Awaitable[object]]) -> list[str]:
+    """``action`` 实际执行的、以 ``prefix`` 开头的 SQL (带参数值)."""
+    conn = await store.connection()
+    seen: list[str] = []
+    await conn.set_trace_callback(seen.append)
+    await action()
+    await conn.set_trace_callback(lambda _sql: None)
+    return [s for s in seen if s.startswith(prefix)]
+
+
+@pytest.mark.asyncio
+async def test_current_translations_use_the_number_index_and_keep_the_order(store: LineageStore) -> None:
+    conn = await store.connection()
+    await conn.execute(f"UPDATE {TRANSLATIONS} SET input_sha256 = 'h' || id, output = 'o' || id WHERE id % 5 <> 0")
+    await conn.commit()
+    got: list[dict[str, Any]] = []
+
+    async def read() -> None:
+        got.extend(await store.current_translations("BBB-002", ""))
+
+    [sql] = await _statements(store, "SELECT field, input_sha256", read)
+    plan = await _plan(store, sql)
+    assert f"ix_{TRANSLATIONS}_number" in plan and f"ix_{TRANSLATIONS}_current" not in plan, plan
+    async with conn.execute(sql.replace("ORDER BY +id", "ORDER BY id")) as cur:
+        names = [d[0] for d in cur.description]
+        expected = [dict(zip(names, r, strict=True)) for r in await cur.fetchall()]
+    assert got and got == expected
