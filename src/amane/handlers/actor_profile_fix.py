@@ -82,8 +82,15 @@ async def fix_profile(
     resolution: Resolution,
     results: Mapping[str, ActorMetadata | None],
     restored: RestoredValues,
+    *,
+    fill_only: Collection[str] = (),
+    keep_image_sites: set[str] | None = None,
 ) -> AggregatedActor:
-    """返回改过的合并结果; 用户锁定、手填、还原过的值不动. 从她身上撤掉的库内值记纠正行 (可按批次还原)."""
+    """返回改过的合并结果; 用户锁定、手填、还原过的值不动. 从她身上撤掉的库内值记纠正行 (可按批次还原).
+
+    库里已有的头像跟来源网址走: 只填空的页 (``fill_only``)、没采用但网址照留的页, 它们的图这次没进结果的按原来的相对位置放回
+    (不新加); 判为别人的、撤网址的、撤头像的页的图不放回. ``keep_image_sites`` 收下网址照留的未采用站: 头像来源记着它们时
+    不该再整份回退 (``actor_withdraw``)."""
     locked = locked_fields_of(actor)
     values = merged.model_dump()
     sources = dict(merged.field_sources)
@@ -132,30 +139,6 @@ async def fix_profile(
     unadopted = {site for site, status in resolution.status.items() if status is not SiteStatus.ACCEPTED} - trusted
     # (fork) 合并审核未结、判给对方的共有页: 网址与只出自它的头像也撤
     disputed = {site for site, a in resolution.assessments.items() if a.detail.get(RIVAL_PAGE)}
-    accepted = [results.get(site) for site, status in resolution.status.items() if status is SiteStatus.ACCEPTED]
-    theirs = {u for s in disputed if (page := results.get(s)) is not None for u in page.image_urls}
-    theirs -= {u for meta in accepted if meta is not None for u in meta.image_urls}
-    if (
-        theirs & (set(merged.image_urls) | set(actor.image_urls or []))  # 合并结果里已经没有时库里那张也是这一页的
-        and ActorField.IMAGE_URLS not in locked
-        and list(actor.image_urls or []) not in restored.fields.get("image_urls", [])
-    ):
-        kept_images = [u for u in merged.image_urls if u not in theirs]
-        if theirs & set(merged.image_urls):
-            update["image_urls"] = kept_images
-        if actor.id is not None and theirs & set(actor.image_urls or []):
-            drafts.append(
-                ActorCorrectionDraft(
-                    kind="field",
-                    actor_id=actor.id,
-                    target="image_urls",
-                    new_value=kept_images,
-                    reason="合并审核未结的共有页判给另一位: 这一页的头像撤下",
-                    evidence={},
-                    sync_source=False,
-                )
-            )
-    _image_source(sources, update.get("image_urls", merged.image_urls), results, locked)
     others = {site for site in unadopted if page_disproved(resolution, site)}
     for site in unadopted - others:  # 待审的页, 另一位演员有作品证据且采用着同一页: 是那一位的
         old = (actor.source_urls or {}).get(site)
@@ -177,6 +160,40 @@ async def fix_profile(
             removed("source_url", site, old, why)
         else:
             urls[site] = old  # 依据不够, 或库里存的是另一页: 原值不动
+
+    # (fork) 头像跟网址走. 合并审核未结的共有页只出自它的图撤; 判为别人的页的图不放回
+    def images_of(sites: Collection[str]) -> set[str]:
+        return {u for s in sites if (page := results.get(s)) is not None for u in page.image_urls}
+
+    accepted = {site for site, status in resolution.status.items() if status is SiteStatus.ACCEPTED}
+    theirs = images_of(disputed) - images_of(accepted)
+    revoked = images_of(others) - images_of(accepted)
+    linked = {s for s in resolution.status.keys() - accepted - others - disputed if s in urls}
+    have = list(actor.image_urls or [])
+    images = list(merged.image_urls)
+    if ActorField.IMAGE_URLS not in locked and have not in restored.fields.get("image_urls", []):
+        retain = images_of(linked | (set(fill_only) & accepted - disputed)) - theirs - revoked
+        # 有图要留时, 判为别人的图逐张撤 (不靠整份回退, 那会连留下的一起清掉)
+        strip = theirs | revoked if retain.intersection(have) else theirs
+        images = _put_back([u for u in images if u not in strip], have, retain)
+        if images != list(merged.image_urls):
+            update["image_urls"] = images
+        if actor.id is not None and strip & set(have):
+            why = "合并审核未结的共有页判给另一位" if theirs & set(have) else "判为别人的页面"
+            drafts.append(
+                ActorCorrectionDraft(
+                    kind="field",
+                    actor_id=actor.id,
+                    target="image_urls",
+                    new_value=images,
+                    reason=f"{why}: 这一页的头像撤下",
+                    evidence={},
+                    sync_source=False,
+                )
+            )
+    _image_source(sources, images, results, locked)  # 按最终列表: 记着的站还有图留下就不改
+    if keep_image_sites is not None and not (theirs | revoked).intersection(images):
+        keep_image_sites.update(linked)
     ids = dict(merged.provider_ids)
     disowned = await _disowned_ids(repo, actor, resolution, results)  # (fork)
     for key, value in list(ids.items()):
@@ -203,6 +220,23 @@ async def fix_profile(
             f"profile-fix-{actor.id}-{uuid.uuid4().hex[:8]}", drafts, applied_by="actor_scrape.profile_fix"
         )
     return merged.model_copy(update={**update, "field_sources": sources, "source_urls": urls, "provider_ids": ids})
+
+
+def _put_back(images: list[str], library: list[str], retain: Collection[str]) -> list[str]:
+    """(fork) ``library`` 里要留的图放回 ``images``: 插在库里排它前面且仍在的最近一张之后; 没有就插在排它后面且仍在的最近一张之前;
+    前后都没有才放末尾. 没有新图时库里的次序与显示的头像不变, 有新图时原来排在新图后面的位置不变 (新图仍在前)."""
+    out = list(images)
+    for i, url in enumerate(library):
+        if url not in retain or url in out:
+            continue
+        before = next((p for p in reversed(library[:i]) if p in out), None)
+        if before is not None:
+            at = out.index(before) + 1
+        else:
+            after = next((p for p in library[i + 1 :] if p in out), None)
+            at = len(out) if after is None else out.index(after)
+        out.insert(at, url)
+    return out
 
 
 def _image_source(

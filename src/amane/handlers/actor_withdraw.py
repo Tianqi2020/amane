@@ -119,6 +119,7 @@ async def plan_actor_withdrawal(
     blocked_aliases: Collection[str] = (),
     unproven: Collection[str] = (),
     keep_id_sites: Collection[str] = (),
+    keep_image_sites: Collection[str] = (),
 ) -> WithdrawPlan:
     """只算计划不写库 (预演与执行共用同一条路径)."""
     if actor.id is None or (not untrusted and not blocked_aliases):
@@ -172,6 +173,7 @@ async def plan_actor_withdrawal(
         blocked_aliases=blocked_aliases,
         unproven=unproven,
         keep_id_sites=keep_id_sites,
+        keep_image_sites=keep_image_sites,
         archived_ids=await _archived_ids(actor.id, unsupported_ids(provider_ids, snapshots)),
     )
 
@@ -201,6 +203,7 @@ async def withdraw_untrusted(
     blocked_aliases: Collection[str] = (),
     unproven: Collection[str] = (),
     keep_id_sites: Collection[str] = (),
+    keep_image_sites: Collection[str] = (),
 ) -> WithdrawOutcome:
     """按计划回撤并返回计划与批次号 (空计划不写库); 被锁、已不在的项由仓库层跳过并记日志."""
     plan = await plan_actor_withdrawal(
@@ -213,6 +216,7 @@ async def withdraw_untrusted(
         blocked_aliases=blocked_aliases,
         unproven=unproven,
         keep_id_sites=keep_id_sites,
+        keep_image_sites=keep_image_sites,
     )
     if actor.id is None or not plan:
         return WithdrawOutcome(plan)

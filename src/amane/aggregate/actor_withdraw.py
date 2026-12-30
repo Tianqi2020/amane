@@ -174,10 +174,13 @@ def plan_withdrawal(
     archived_ids: Mapping[str, Mapping[str, str]] | None = None,
     unproven: Collection[str] = (),
     keep_id_sites: Collection[str] = (),
+    keep_image_sites: Collection[str] = (),
 ) -> WithdrawPlan:
     """回撤计划.
 
     ``unproven``: (fork) 只因依据不够判不用、没有反证的站 (``Resolution.lacking_sites``): 字段值与编号不撤, 别名照旧.
+
+    ``keep_image_sites``: (fork) 网址照留的未采用站: 头像来源记着它们的不整份回退 (头像跟网址走).
 
     ``keep_id_sites``: (fork) 待审、没有反证、库里网址照留的站: 只是编号不撤 (编号跟网址走).
 
@@ -214,6 +217,8 @@ def plan_withdrawal(
     for fname in WITHDRAW_FIELDS:
         site = field_sources.get(fname)
         if site is None or site not in untrusted or site in unproven:  # (fork) 字段不受别名那套收窄 (见模块说明)
+            continue
+        if fname == "image_urls" and site in keep_image_sites:  # (fork) 头像跟网址走
             continue
         old = values.get(fname)
         # 不比库里现值与这一页快照: 简介 / 出身地是译文, 头像是物化后的本地地址, 与快照原文本来就对不上; 值出自这个站

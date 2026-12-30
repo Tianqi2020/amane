@@ -1329,7 +1329,17 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             ),
         )
         stale_now = stale_sites(merged.raw, stamp.isoformat())
-        merged = await fix_profile(self._repo, actor, merged, resolution, by_site, restored)  # (fork)
+        keep_image_sites: set[str] = set()
+        merged = await fix_profile(  # (fork)
+            self._repo,
+            actor,
+            merged,
+            resolution,
+            by_site,
+            restored,
+            fill_only=fill_only_sites,
+            keep_image_sites=keep_image_sites,
+        )
         old_tagline = actor.tagline  # (fork)
         apply_aggregated_to_actor(actor, merged)
         # 别名行整表替换为「既有行 + 站点名」并集 (去重/去展示名/锁判定在行写入层).
@@ -1404,6 +1414,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 keep_id_sites={  # 待审没有反证、库里网址照留的站: 编号跟网址走
                     s for s in resolution.held if s in (saved.source_urls or {}) and not page_disproved(resolution, s)
                 },
+                keep_image_sites=keep_image_sites,
                 order=[str(s) for s in profile_sites],
                 blocked_aliases=[*blocked_aliases, *resolution.predebut_names, *resolution.borrowed_names],
             )

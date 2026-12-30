@@ -1784,3 +1784,24 @@ async def _one_off_names_and_level_figures(repo: Repository, actor_ids: Sequence
 
 
 ACTOR_TARGETS["actor-one-off-name"] = _one_off_names_and_level_figures
+
+
+async def _followed_avatars(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 库里的头像里有只填空页、或没采用但网址还留着的页的图的演员."""
+    fill = {str(SiteName.JAVDATABASE), str(SiteName.AVWIKI_PERFECT)}
+    found: set[int] = set()
+    for actor in await repo.get_actors(actor_ids):
+        assert actor.id is not None
+        sites = {site for site in actor.raw or {} if site in fill}
+        for row in await repo.list_actor_identity_records(actor.id):
+            unadopted = row.status != SiteStatus.ACCEPTED and row.site in (actor.source_urls or {})
+            if unadopted or (row.detail or {}).get(FILL_ONLY):
+                sites.add(row.site)
+        for site in sites:
+            page = _stored_snapshot((actor.raw or {}).get(site))
+            if page is not None and set(page.image_urls) & set(actor.image_urls or []):
+                found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-avatar-follows-link"] = _followed_avatars

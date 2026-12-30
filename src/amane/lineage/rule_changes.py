@@ -830,6 +830,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
         affected_only=True,
     ),
+    RuleChange(
+        id="actor-avatar-follows-link",
+        title="已在库里的头像跟网址走: 只填空页、依据不够但网址照留的页的图留着, 判为别人或撤网址的照撤",
+        effective_at=datetime(2026, 12, 30, 3, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
 )
 
 
