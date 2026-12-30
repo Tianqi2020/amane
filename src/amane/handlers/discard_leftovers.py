@@ -73,10 +73,14 @@ async def find_leftovers(
         for companion in (data_path_for(archive), internal_path_for(archive)):
             row = mine.get(str(companion))
             # 「待补还原」的 .internal 是那些缓存文件仅存的一份, 不动
-            if row is not None and row.state != "restore_pending" and os.path.lexists(companion):
+            if (
+                row is not None
+                and row.state != "restore_pending"
+                and await asyncio.to_thread(os.path.lexists, companion)
+            ):
                 found.stale.append(companion)
         row = mine.get(str(archive))
-        if row is None or not os.path.lexists(archive):
+        if row is None or not await asyncio.to_thread(os.path.lexists, archive):
             continue
         if await _same_content(config, row, archive, source.members):
             found.reuse[archive] = Packed(
@@ -100,7 +104,8 @@ async def _same_content(config: DiscardConfig, row: DiscardPack, archive: Path, 
         await check_pack(config, archive, key_id=row.key_id, password_id=row.password_id)
         sums = await pack_sums(config, archive, key_id=row.key_id, password_id=row.password_id)
         packed = {name: (entry.size, entry.sha1) for name, entry in sums.items() if name != MEDIA_NAME}
-        if {name: size for name, (size, _) in packed.items()} != {m.name: m.stat().st_size for m in members}:
+        sizes = await asyncio.to_thread(lambda: {m.name: m.stat().st_size for m in members})
+        if {name: size for name, (size, _) in packed.items()} != sizes:
             return False
         for member in members:
             if await asyncio.to_thread(sha1_of, member, threading.Event()) != packed[member.name][1]:
