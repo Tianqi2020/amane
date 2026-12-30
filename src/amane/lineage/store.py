@@ -191,6 +191,7 @@ async def _write_cast(
     decided_by: str,
     prior: Sequence[Mapping[str, Any]],
     new_ids: Sequence[int],
+    links_only: bool = False,
 ) -> None:
     """(fork, Q336) 在调用方的事务里算演员表前后差并写 ``cast_changes`` (不提交).
 
@@ -199,7 +200,13 @@ async def _write_cast(
     """
     before = cast.before if cast.before is not None else [cc.CastMember(name) for name in _cast_names(prior)]
     changes = cc.diff_cast(
-        before, cast.after, metadata_id=metadata_id, number=number, variant=variant, renames=cast.renames
+        before,
+        cast.after,
+        metadata_id=metadata_id,
+        number=number,
+        variant=variant,
+        renames=cast.renames,
+        links_known=cast.links_known,
     )
     if not changes:
         return
@@ -212,7 +219,10 @@ async def _write_cast(
     try:
         await conn.execute("SAVEPOINT cast_changes_write")
         try:
-            if new_ids:
+            if links_only:  # 只改了演员连接, 没有新的演员行可锚: 用时间, 同一人来回改挂不撞键
+                occurred = ao.now_iso()
+                anchor = f"relink@{occurred}"
+            elif new_ids:
                 first = min(new_ids)
                 async with conn.execute(f"SELECT created_at FROM {VALUES} WHERE id = ?", (first,)) as cur:
                     found = await cur.fetchone()
@@ -623,6 +633,36 @@ class LineageStore:
                     prior=prior,
                     new_ids=actor_ids,
                 )
+            await conn.commit()
+
+    async def record_cast_links(
+        self,
+        number: str,
+        variant: str,
+        cast: cc.CastWrite,
+        *,
+        metadata_id: int | None,
+        source: str,
+        decided_by: str = "system",
+    ) -> None:
+        """(fork, Q336) 只改了演员连接、名单写法没变: 不写字段取值行, 只记 ``cast_changes`` (沿用当前判定 id)."""
+        conn = await self.connection()
+        async with self._lock:
+            current = await ao.current_rows(conn, JUDGMENTS, {"number": number, "variant": variant})
+            await _write_cast(
+                conn,
+                cast,
+                metadata_id=metadata_id,
+                number=number,
+                variant=variant,
+                judgment_id=int(current[0]["id"]) if current else 0,
+                task_id=cast.trigger.task_id if cast.trigger else None,
+                source=source,
+                decided_by=decided_by,
+                prior=[],
+                new_ids=[],
+                links_only=True,
+            )
             await conn.commit()
 
     async def record_cast_changes(self, changes: Sequence[cc.CastChange]) -> cc.WriteOutcome:

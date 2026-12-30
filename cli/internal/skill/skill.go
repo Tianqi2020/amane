@@ -121,7 +121,8 @@ func renderMain(version string) string {
 
 	b.WriteString("\n## 开始前\n\n")
 	b.WriteString("先确认要操作哪份 profile: 运行 `amane config list`. 本机有多份而用户没说清时, 停下来问用户, 不要猜; 一份都没有时, 问清实例地址, 按「鉴权」一节让用户自己登录.\n")
-	b.WriteString("再运行 `amane upgrade`: 它比对 GitHub 上的最新版本, 已是最新时什么都不做. 失败时 (离线、GitHub 不可达等) 不要重试, 也不要停下来, 直接用当前版本继续.\n")
+	// (fork, Q350) upgrade 已关闭, 不让智能体去升级或从上游下载.
+	b.WriteString("这是改过的版本, 请合并上游后自己打包: 不要运行 `amane upgrade`, 也不要从上游下载 CLI, 直接用当前版本.\n")
 
 	b.WriteString("\n## 工作方式\n\n")
 	fmt.Fprintf(&b, "1. 先运行 `amane catalog%s` 取工具索引, 按名字选择工具, 不要自行猜测工具名. 索引只给一行签名, 足够选出工具.\n", pf)

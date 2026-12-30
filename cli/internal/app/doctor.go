@@ -165,7 +165,8 @@ func (r *runner) checkVersion(instance string) doctorCheck {
 	case !comparable:
 		return doctorCheck{Name: "版本", OK: true, Detail: fmt.Sprintf("CLI %s / 实例 %s, 无法比较", r.env.Version, instance)}
 	case cmp < 0:
-		return doctorCheck{Name: "版本", OK: true, Detail: fmt.Sprintf("CLI %s 比实例 %s 旧, 运行 amane upgrade", r.env.Version, instance)}
+		// (fork, Q350) upgrade 已关闭, 不再指向它.
+		return doctorCheck{Name: "版本", OK: true, Detail: fmt.Sprintf("CLI %s 比实例 %s 旧, 请用当前源码重新打包 (just cli-build)", r.env.Version, instance)}
 	default:
 		return doctorCheck{Name: "版本", OK: true, Detail: fmt.Sprintf("CLI %s / 实例 %s", r.env.Version, instance)}
 	}

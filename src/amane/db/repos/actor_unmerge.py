@@ -35,7 +35,7 @@ from ...aggregate.merge_evidence import (
     written_names,
 )
 from ...enums import ActorField
-from ...lineage.guard import annotate_cast_films, lineage_entry, note_changes
+from ...lineage.guard import annotate_cast_films, lineage_entry, note_cast_links, note_changes
 from ...utils.name_key import match_key
 from ..actor_person import locked_fields_of
 from ..actor_recheck import note_partner_recheck
@@ -135,6 +135,7 @@ async def _move_film(
     if link is None:
         return None
     position, there = link.position, any(row.actor_id == target.id for row in links)
+    await note_cast_links(session, [film.id], before=True)  # (fork, Q336)
     await session.delete(link)
     await session.flush()
     if not there:
@@ -158,6 +159,7 @@ async def _move_film(
             }
         },
     )
+    await note_cast_links(session, [film.id], before=False)  # (fork, Q336)
     return position, there
 
 
@@ -461,6 +463,7 @@ async def revert_relink_in_session(session: AsyncSession, row: ActorCorrection, 
     link = next((r for r in links if r.actor_id == owner.id), None)
     if link is None:
         return "影片已不在改挂到的那位名下"
+    await note_cast_links(session, [film.id], before=True)  # (fork, Q336)
     if not old.get("had"):
         await session.delete(link)
         await session.flush()
@@ -492,6 +495,7 @@ async def revert_relink_in_session(session: AsyncSession, row: ActorCorrection, 
             }
         },
     )
+    await note_cast_links(session, [film.id], before=False)  # (fork, Q336)
     note_partner_recheck(session, [owner.id])
     return None
 
