@@ -340,12 +340,23 @@ type FilmPageRow = tuple[
     str,
     tuple[str, ...],
     tuple[str, ...],
+    tuple[str, ...],
 ]
 """(fork) 依次是 ``cast_ruling.PagePerson`` 的各项: 展示名, 站, 展示名与别名, 早于出道, 谁的页面写她共演 (只有线索行非空), 身份核对过的站,
 她页面上本片条目写的共演者, 本片比她库里别的片晚了多少年 (不到
 ``ERA_GAP_YEARS`` 记 0), 生日, 她页面上有没有发行日与片名都和本片一致的作品; 第 11 项非空 = 另一部同番号片里的人 (哪一条), 页面还没按现行解析重读过的站,
 本片名单上是不是已有她 (只凭资料页补进的), 本片条目写的日期, 她库里其它作品最早与最晚的发售日, 这些作品的片商 (含全部写法), 别名或站点编号
-和她重合的演员."""
+和她重合的演员, 列本片的那几页自己写的主名与别名."""
+
+
+def _own_page_names(raw: Mapping[str, Any] | None, sites: Collection[str]) -> tuple[str, ...]:
+    """(fork) 这几个站的演员页自己写的主名与别名 (演员库的展示名与别名是并过的, 页面认错人时对不上页面本身)."""
+    found: list[str] = []
+    for site in sorted(sites):
+        page = (raw or {}).get(site)
+        if isinstance(page, Mapping):
+            found += [str(n) for n in (page.get("name"), *(page.get("aliases") or [])) if n]
+    return tuple(dict.fromkeys(found))
 
 
 class CostarsRepoMixin(RepositoryMixinBase):
@@ -884,6 +895,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
                         released[-1] if released else "",
                         tuple(studios),
                         await _kin(session, actor, names),
+                        _own_page_names(actor.raw, sites),
                     )
                 )
             # (fork) 素人百科页条目写的共演者: 只是线索, 多一个「谁的页面写的」
@@ -918,6 +930,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
                         "",
                         (),
                         (),
+                        (),
                     )
                     for name in stored_cast_names(str(n) for n in mentioned.get(written, []))
                 )
@@ -932,7 +945,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 listed = (((owner.raw or {}).get(site) or {}).get("film_costars") or {}).get(written, [])
                 people += [(name, (name,)) for name in stored_cast_names(str(n) for n in listed)]
                 out.extend(
-                    (name, (), names, False, "", (), (), 0, "", False, where, (), False, (), "", "", (), ())
+                    (name, (), names, False, "", (), (), 0, "", False, where, (), False, (), "", "", (), (), ())
                     for name, names in people
                 )
             return out

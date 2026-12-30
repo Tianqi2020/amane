@@ -490,6 +490,18 @@ async def _two_group_single_films(repo: Repository, lineage: LineageStore, sourc
     return {metadata_id for metadata_id, found in groups.items() if len(set(found)) > 1}
 
 
+async def _romaji_credit_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork) 有罗马字单名的署名被换掉 (结案) 过的片: 重算时名单仍不能换回单名. 已结案的行本身不改 (``db.repos.costars._kept_rows``)."""
+    rows, _total = await repo.list_costar_rows(status=CostarStatus.WITHDRAWN, offset=0, limit=1_000_000)
+    return {
+        row.record.metadata_id
+        for row in rows
+        if row.record.reason == CostarReason.UNVERIFIED_CREDIT
+        and row.record.name.isascii()
+        and len(row.record.name.split()) == 1
+    }
+
+
 async def _mgstage_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """有 MGSTAGE 页快照 (含网页存档) 的片: 只有它们可能是 MGSTAGE 版本."""
     return {
@@ -1547,6 +1559,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "costar-cast-notes": _noted_page_costar_films,
     "cast-wiki-listed-verified": _wiki_listed_films,
     "cast-same-seat": _two_group_single_films,
+    "cast-romaji-credit": _romaji_credit_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,

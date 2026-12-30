@@ -10,7 +10,10 @@ from alembic import command
 from sqlalchemy import create_engine, inspect, text
 from sqlmodel import select
 
+from amane.aggregate.actor_merge import ActorEntity
+from amane.aggregate.cast_ruling import PagePerson, rule_cast
 from amane.config import HotSettings
+from amane.crawlers.models import FilmActor
 from amane.db.models import Actor, ActorIdentityRecord, CostarStatus
 from amane.enums import ActorGender
 from tests.helpers import alembic_config
@@ -41,6 +44,37 @@ async def test_shared_alias_of_unrelated_people_is_ambiguous(repo: Repository) -
     ids, _, ambiguous = (await repo.actor_entities_with_ambiguity(["Shared"]))["Shared"]
     assert ids == frozenset() and ambiguous
     assert (await repo.actor_entities_by_names(["Shared"]))["Shared"][0] == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_romaji_single_credit_stays_closed_and_waits_on_a_new_film(repo: Repository) -> None:
+    """认不出的罗马字单名: 以前结过案的 (来源与写法没变) 不重开; 新片记待审; 两种都不为它新建演员."""
+    four = ["弥生みづき", "斎藤みなみ"]
+    sources = [("dmm", [FilmActor(name="MINAMI")]), ("avbase", [FilmActor(name=n) for n in four])]
+    spelled = {"弥生みづき": "Mizuki", "斎藤みなみ": "Minami"}
+    identity = {
+        n: ActorEntity(ids=frozenset({i}), established=True, identity_verified=True, known_names=(n, spelled[n]))
+        for i, n in enumerate(four, 1)
+    }
+    pages = [PagePerson(n, ("sougouwiki",), (n, spelled[n]), confirmed=("sougouwiki",)) for n in four]
+    ruled = rule_cast(
+        [FilmActor(name="MINAMI")], [], sources, {k: [a.name for a in v] for k, v in sources}, identity, pages=pages
+    )
+    pending = next(e for e in ruled.entries if e["name"] == "MINAMI")
+    assert (pending["status"], pending["reason"]) == ("pending", "short_name")
+
+    old = await repo.upsert_metadata(number="RM-1", actors=four)
+    new = await repo.upsert_metadata(number="RM-2", actors=four)
+    assert old.id is not None and new.id is not None
+    await repo.replace_costar_records(old.id, [{**pending, "status": "withdrawn", "reason": "unverified_credit"}])
+    for meta_id in (old.id, new.id):
+        await repo.replace_costar_records(meta_id, ruled.entries)
+    states = {
+        meta_id: {r.name: (r.status.value, r.reason) for r in await repo.list_costar_records(meta_id)}["MINAMI"]
+        for meta_id in (old.id, new.id)
+    }
+    assert states == {old.id: ("withdrawn", "unverified_credit"), new.id: ("pending", "short_name")}
+    assert await repo.actor_entities_by_names(["MINAMI"]) == {}
 
 
 @pytest.mark.asyncio
