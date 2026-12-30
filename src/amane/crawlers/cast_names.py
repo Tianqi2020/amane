@@ -46,6 +46,7 @@ __all__ = [
     "costar_display_name",
     "has_cast_note",
     "looks_like_person_name",
+    "notes_more_people",
     "parse_cast_name",
     "split_role_labels",
     "stored_cast_names",
@@ -359,6 +360,11 @@ def stored_cast_names(values: Iterable[str]) -> list[str]:
     listed = [HEADCOUNT_NOTE.sub("", value) for value in values]  # 先去人数说明: 否则带冒号的整段会被当成人数丢掉
     parts = [p for value in listed for p in split_outside_brackets(split_role_labels(value), _SLASH) if p.strip()]
     return list(dict.fromkeys(name for part in parts for name in clean_cast_names(part, known=parts)))
+
+
+def notes_more_people(values: Iterable[str]) -> bool:
+    """(fork, Q324) 名单原文是否写明还有别人 (「ほか」「他多数」「ほか計N名」「N組N名」这类说明); 要看清洗前的原文."""
+    return any(HEADCOUNT_NOTE.search(value) or _TAIL.search(value.strip()) for value in values)
 
 
 def has_cast_note(raw: str, known: Iterable[str] = ()) -> bool:

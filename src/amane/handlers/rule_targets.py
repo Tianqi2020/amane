@@ -611,7 +611,7 @@ async def _mgstage_films(repo: Repository, lineage: LineageStore, sources: Sourc
 
 
 async def _single_page_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
-    """(fork, Q296) 有人只凭本人资料页一个独立来源补进名单的片."""
+    """(fork, Q296 / Q324) 有人只凭本人资料页一个独立来源补进名单的片."""
     return await repo.single_page_added_film_ids()
 
 
@@ -1746,6 +1746,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "nfo-tags-unused": _nfo_sourced_tags,
     "mgstage-version-a08": _mgstage_films,
     "cast-page-seat": _single_page_films,
+    "cast-page-entry-mismatch": _single_page_films,
     "disc-before-streaming": _disc_before_streaming_films,
     "dmm-catalog-dvd-cid": _catalog_dvd_missed,
     "rejudge-void-stale-marks": _void_marked_films,

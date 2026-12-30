@@ -554,6 +554,100 @@ def test_agreed_cast_still_takes_two_independent_pages_and_sources_that_write_he
     assert [a.name for a, _ in open_cast.added] == ["椎名五月"]
 
 
+_FIVE = ["白雪一花", "若宮二葉", "及川三奈", "椎菜四季", "花澤美玲"]
+_NEW_NAMES = ["月島七海", "百田八重", "結城九美"]
+_FIVE_SOURCES = {
+    **dict.fromkeys(("javdb", "sougouwiki_film", "javstash", "javlibrary"), _FIVE[:4]),
+    **{key: list(_FIVE) for key in ("avwiki", "avbase")},
+}
+
+
+def _six(*, costars=(*_FIVE[:4], *_NEW_NAMES), sites=("avwiki_perfect",), **kwargs) -> PagePerson:
+    return _page("白石六花", sites, costars=tuple(costars), **kwargs)
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["newcomer", "added_before"])
+def test_page_entry_that_does_not_fit_the_film_on_both_sides_is_counter_evidence(listed: bool):
+    """(fork, Q324, PFES-035 形态) 条目漏了多源一致的第五人, 又另列了三个哪里都没有本片的人: 不添, 以前添上的也拿下."""
+    result = _rule(list(_FIVE), _FIVE_SOURCES, pages=[_six(listed=listed)])
+    assert not result.added
+    assert _by_name(result)["白石六花"] == ("pending", "page_counter")
+    basis = next(e["basis"] for e in result.entries if e["name"] == "白石六花")
+    for part in ("一个独立来源", "花澤美玲 (avbase、avwiki)", *_NEW_NAMES):
+        assert part in basis
+
+
+def _added(result) -> list[str]:
+    return [a.name for a, _ in result.added]
+
+
+def test_brief_entry_without_new_names_still_adds_her():
+    result = _rule(list(_FIVE), _FIVE_SOURCES, pages=[_six(costars=_FIVE[:2])])
+    assert _added(result) == ["白石六花"]
+    assert _by_name(result)["白石六花"] == ("adopted", "actor_pages")
+
+
+def test_supporting_cast_of_a_solo_listing_is_still_added():
+    """PFES-084 形态: 各来源只列主演, 配角的资料页互相写着对方, 还点到一位没有资料页的人."""
+    lead, rest = _FIVE[:1], ["海野二葉", "山川三奈", "黒木四季"]
+    sources: dict[str, list[str]] = dict.fromkeys(("dmm", "avbase", "avwiki"), lead)
+    pages = [_page(n, ("sougouwiki",), costars=(*lead, *(o for o in rest if o != n), "月島七海")) for n in rest]
+    assert sorted(_added(_rule(lead, sources, pages=pages))) == sorted(rest)
+
+
+def test_extra_people_with_their_own_pages_are_not_unexplained():
+    pages = [_six(), *(_page(n, ("sougouwiki",)) for n in _NEW_NAMES)]
+    assert "白石六花" in _added(_rule(list(_FIVE), _FIVE_SOURCES, pages=pages))
+
+
+def test_two_independent_pages_are_two_sources():
+    result = _rule(list(_FIVE), _FIVE_SOURCES, pages=[_six(sites=("avwiki_perfect", "javdb"))])
+    assert _added(result) == ["白石六花"]
+
+
+@pytest.mark.parametrize("who", [("avbase",), ("javlibrary", "javbus")])
+def test_omitting_a_person_only_one_group_writes_is_fine(who: tuple[str, ...]):
+    sources = {
+        **dict.fromkeys(("javdb", "sougouwiki_film", "javstash", "avwiki"), _FIVE[:4]),
+        **{key: list(_FIVE) for key in who},
+    }
+    assert _added(_rule(list(_FIVE), sources, pages=[_six()])) == ["白石六花"]
+
+
+def test_entry_that_says_there_are_more_people_may_omit():
+    assert _added(_rule(list(_FIVE), _FIVE_SOURCES, pages=[_six(costars_more=True)])) == ["白石六花"]
+
+
+def test_short_name_in_the_entry_is_paired_with_the_omitted_person():
+    person = _six(costars=(*_FIVE[:4], "美玲"))
+    assert _added(_rule(list(_FIVE), _FIVE_SOURCES, pages=[person])) == ["白石六花"]
+
+
+def test_male_actor_written_by_a_source_is_not_unexplained():
+    raw = {key: [*names, "山本男優"] if key == "javdb" else names for key, names in _FIVE_SOURCES.items()}
+    person = _six(costars=(*_FIVE[:4], "山本男優"))
+    assert _added(_rule(list(_FIVE), _FIVE_SOURCES, pages=[person], raw=raw)) == ["白石六花"]
+
+
+def test_no_overlap_stays_with_the_existing_evidence():
+    result = _rule(list(_FIVE), _FIVE_SOURCES, pages=[_six(costars=_NEW_NAMES)])
+    basis = next(e["basis"] for e in result.entries if e["name"] == "白石六花")
+    assert "与现名单没有一个相同" in basis and "两头" not in basis and "漏了影片" not in basis
+
+
+@pytest.mark.parametrize("trusted", [False, True])
+def test_official_only_name_counts_only_when_the_credit_is_trusted(trusted: bool):
+    """官方署名被判查无其人换成真人名单时, 官方单独列的人不算多源一致."""
+    credit = "青空一花" if trusted else "はな"
+    real = ["海野二葉", "山川三奈"]
+    listed = [credit, *real] if trusted else [credit]
+    sources = {"dmm": [credit], "avwiki": list(real), "avbase": list(real)}
+    person = _page("白石六花", ("avwiki_perfect",), costars=(*real, "月島七海"))
+    pages = [person] if trusted else [person, _page(real[0], ("javdb",)), _page(real[1], ("sougouwiki",))]
+    result = _rule(listed, sources, pages=pages)
+    assert ("白石六花" in _added(result)) is not trusted
+
+
 def test_page_that_names_someone_already_listed_is_not_a_newcomer() -> None:
     """演员库里某位采用了别人的资料页: 页面自己的名字已在本片名单上, 说的是名单上那位, 不提新人."""
     sources = {"javdb": ["愛野ひなた"], "javlibrary": ["愛野ひなた"]}

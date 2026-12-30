@@ -804,6 +804,7 @@ async def _rule_cast(
             listed,
             *(actors for _, actors in sources),
             [FilmActor(name=p.name) for p in pages],
+            [FilmActor(name=n) for p in pages for n in p.costars],  # (fork, Q324) 条目里的别名、旧名认成名单上那位
             [FilmActor(name=n) for n, _ in elsewhere],
             [FilmActor(name=n) for names, _ in excluded_cast for n in names],
         ],
