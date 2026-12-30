@@ -28,7 +28,8 @@
     "deleteSkippedOther_other": "Cleared {{count}}, skipped {{skipped}} (follow-ups are outside this clear, e.g. kept scrape tasks)",
     "deleteSkipped": "Cleared {{count}}, skipped {{skipped}} (follow-up tasks not finished yet)",
     "deleteSkipped_one": "Cleared {{count}}, skipped {{skipped}} (follow-up tasks not finished yet)",
-    "deleteSkipped_other": "Cleared {{count}}, skipped {{skipped}} (follow-up tasks not finished yet)"
+    "deleteSkipped_other": "Cleared {{count}}, skipped {{skipped}} (follow-up tasks not finished yet)",
+    "separator": "; "
   },
   "batchScrape": {
     "toggle": "Batch Scrape",
@@ -38,7 +39,8 @@
     "submit": "Submit {{count}} task(s)",
     "submit_one": "Submit {{count}} task",
     "submit_other": "Submit {{count}} tasks",
-    "templateDescription": "Write numbers in Liquid syntax; loops and filters are supported"
+    "templateDescription": "Write numbers in Liquid syntax; loops and filters are supported",
+    "previewFailed": "Template error: {{reason}}"
   },
   "childrenCount": "{{count}} subtasks",
   "childrenCount_one": "{{count}} subtask",

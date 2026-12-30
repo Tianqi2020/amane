@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listActorsInfiniteOptions, listActorsOptions } from "@/client/@tanstack/react-query.gen";
 import type { ActorGender, ActorSortField } from "@/client/types.gen";
+import { QueryError } from "@/components/common/query-error";
 import { BrowseFilterChip, BrowseFilterSummary } from "@/components/common/browse-filter-summary";
 import { BrowsePageShell } from "@/components/common/browse-page-shell";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
@@ -429,7 +430,12 @@ function ActorsIndexPage() {
           )}
         </BrowseFilterSummary>
       )}
-      {isList ? (
+      {/* (fork) 读取失败且没有可显示的内容: 给错误和重试, 不显示成空列表 */}
+      {isList && listQuery.isError && listQuery.data === undefined ? (
+        <QueryError error={listQuery.error} onRetry={() => void listQuery.refetch()} />
+      ) : !isList && gridQuery.isError && gridItems.length === 0 ? (
+        <QueryError error={gridQuery.error} onRetry={() => void gridQuery.refetch()} />
+      ) : isList ? (
         <ActorTable
           selectionScope={JSON.stringify(listQueryParams)}
           items={listItems}

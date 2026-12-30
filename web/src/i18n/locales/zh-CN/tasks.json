@@ -15,7 +15,8 @@
     "delete": "已删除 {{count}} 个",
     "deleteSkippedFailed": "已清 {{count}} 个, 跳过 {{skipped}} 个（后续任务有失败, 先处理或一起清除失败的任务）",
     "deleteSkippedOther": "已清 {{count}} 个, 跳过 {{skipped}} 个（后续任务不在本次清除范围内, 如保留的刮削任务）",
-    "deleteSkipped": "已清 {{count}} 个, 跳过 {{skipped}} 个（后续任务还没做完）"
+    "deleteSkipped": "已清 {{count}} 个, 跳过 {{skipped}} 个（后续任务还没做完）",
+    "separator": "；"
   },
   "batchScrape": {
     "toggle": "批量刮削",
@@ -23,7 +24,8 @@
     "previewLabel": "预览",
     "previewEmpty": "输入模板以预览结果",
     "submit": "提交 {{count}} 个任务",
-    "templateDescription": "用 Liquid 语法写番号; 支持循环与过滤器"
+    "templateDescription": "用 Liquid 语法写番号; 支持循环与过滤器",
+    "previewFailed": "模板有错: {{reason}}"
   },
   "childrenCount": "{{count}} 个子任务",
   "confirm": {

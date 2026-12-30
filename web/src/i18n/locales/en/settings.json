@@ -5096,7 +5096,8 @@
     "prompt": "These settings take effect after a restart: {{names}}.",
     "later": "These settings take effect after a restart: {{names}}. Please restart Amane manually.",
     "banner_one": "{{count}} setting takes effect after a restart: {{names}}",
-    "banner_other": "{{count}} settings take effect after a restart: {{names}}"
+    "banner_other": "{{count}} settings take effect after a restart: {{names}}",
+    "unknown": "Saved, but could not tell which settings need a restart. Check the restart notice at the top of the page."
   },
   "savedHint": {
     "tasks_one": "{{count}} task is running or queued. Its next steps use the new settings; steps already finished keep the old ones.",
@@ -5104,7 +5105,8 @@
     "affected_one": "{{count}} film affected; you can redo only: {{stages}}.",
     "affected_other": "{{count}} films affected; you can redo only: {{stages}}.",
     "separator": ", ",
-    "open": "View affected films"
+    "open": "View affected films",
+    "failed": "Saved, but could not read which films and tasks are affected."
   },
   "provenance": {
     "title": "Affected films",

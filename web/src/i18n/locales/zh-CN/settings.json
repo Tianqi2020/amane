@@ -5084,13 +5084,15 @@
     "restartNow": "现在重启",
     "manual": "请手动重启 Amane",
     "prompt": "刚保存的「{{names}}」要重启后才生效.",
-    "later": "「{{names}}」要重启后才生效, 请手动重启 Amane。"
+    "later": "「{{names}}」要重启后才生效, 请手动重启 Amane。",
+    "unknown": "已保存, 但读不到哪些设置要重启后生效。请看页面顶部的待重启提示。"
   },
   "savedHint": {
     "tasks": "当前有 {{count}} 个任务正在运行或排队. 运行中的任务接下来的步骤会使用新设置, 已经完成的步骤仍是旧设置.",
     "affected": "{{count}} 部片受影响, 可只重做: {{stages}}.",
     "separator": "、",
-    "open": "查看受影响的片"
+    "open": "查看受影响的片",
+    "failed": "已保存, 但读不到受影响的片和任务情况。"
   },
   "provenance": {
     "title": "受影响的片",
