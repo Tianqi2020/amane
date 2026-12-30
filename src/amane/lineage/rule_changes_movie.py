@@ -188,6 +188,7 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("unmask-option-scores", "2026-12-29T22:00:00Z", "", "打码还原: 模型给每个候选打把握度; 恰好一个达到门槛 (默认 0.8) 填它, 两个以上或最高分并列进待审, 都没达到填最高的"),
     ("costar-group-notes", "2026-12-30T10:00:00Z", "", "素人百科页共演者名单去掉「N組目」前缀与「ほか計N組N名」「他N名」这类人数说明 (页面主人带前缀也认得出), 已记下的这类待审行重判"),
     ("cast-page-entry-mismatch", "2026-12-30T11:00:00Z", "", "出演名单: 只在本人资料页一个独立来源出现、页面上本片那一条点到了名单上的人却漏了影片多个来源 (或官方名单) 都写的人、又另列了影片来源和本人资料页都没有本片的人时不添, 记待审写明; 以前这样添上的拿下待审"),
+    ("edition-file-conflict", "2026-12-30T23:00:00Z", "", "版次: 旧 NFO 的片长不参与; 文件片长与网上每个来源都对不上的不自动下版本结论, 记版次待审写明片长"),
 )
 # fmt: on
 
@@ -303,6 +304,7 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "unmask-option-scores",
         "costar-group-notes",
         "cast-page-entry-mismatch",
+        "edition-file-conflict",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.

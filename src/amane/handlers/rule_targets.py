@@ -52,7 +52,7 @@ from ..aggregate.birthday_slip import EARLY_DAY_SITES, SLIP_DAYS, days_apart
 from ..aggregate.cast_counter import MIN_NAME_PART
 from ..aggregate.cast_ruling import named_in, writing_key
 from ..aggregate.costar_gate import COMPLETE_CAST_SITES, weakly_supported
-from ..aggregate.edition_decision import evidence_snapshots, snapshot_kinds
+from ..aggregate.edition_decision import EditionFacts, conflicting_minutes, evidence_snapshots, snapshot_kinds
 from ..aggregate.engine import ARCHIVE_RESCUE_SITES, EDITION_COVER_SITES, void_rule_marks
 from ..aggregate.given_name import given_only
 from ..aggregate.identity import (
@@ -107,6 +107,8 @@ from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
 from ..parsing.bio_template import figures_only  # (fork)
 from ..parsing.bio_text import not_intro_tagline
 from ..parsing.duration import MGS_RUNTIME_SITES
+from ..release_version.detect import usable_snapshots
+from ..release_version.service import load_file_facts
 from ..sources.reparse_actor import OLD_FILM_LIST_CAP
 from ..utils.dates import date_precision
 from ..utils.name_key import has_han_or_kana, match_key
@@ -1718,6 +1720,17 @@ async def series_evidence_films(repo: Repository) -> list[tuple[str, ContentType
     return found
 
 
+async def _edition_conflict_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork) 文件片长与网上每个来源都对不上的片 (``conflicting_minutes``): 要记版次待审."""
+    found: set[int] = set()
+    async for metadata_id, _tags, raw in repo.iter_live_raws():
+        facts = await load_file_facts(repo, metadata_id)
+        edition = EditionFacts(seconds=facts.seconds, height=facts.height, name=facts.name)
+        if conflicting_minutes(usable_snapshots(raw), edition) is not None:
+            found.add(metadata_id)
+    return found
+
+
 MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]] = {
     "PR425-cast2": _costar_pages,
     "lineage-sources": _unmatched_records,
@@ -1746,6 +1759,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "mgstage-version-a08": _mgstage_films,
     "cast-page-seat": _single_page_films,
     "cast-page-entry-mismatch": _single_page_films,
+    "edition-file-conflict": _edition_conflict_films,
     "disc-before-streaming": _disc_before_streaming_films,
     "dmm-catalog-dvd-cid": _catalog_dvd_missed,
     "rejudge-void-stale-marks": _void_marked_films,

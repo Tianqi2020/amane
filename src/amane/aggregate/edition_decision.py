@@ -26,6 +26,7 @@ from ..crawlers.editions import (
     marker_kind,
     source_edition,
     special_marker,
+    tight_window,
     url_format_kind,
 )
 from ..crawlers.models import MediaMetadata
@@ -298,7 +299,9 @@ def decide(snapshots: Mapping[str, MediaMetadata], facts: EditionFacts | None = 
 
     没有文件事实 / 判不准 (有重制快照却分不出文件是原版还是重制) 时按普通版取并标 ``undecided``;
     没有重制快照、也没有别的版次可选时 (所有快照同一版次) 不降级任何快照.
+    旧 NFO 的快照不参与 (清单 A-16): 不给它版次, 它的片长也不能决定别的快照是什么版次.
     """
+    snapshots = evidence_snapshots(snapshots)
     decision = EditionDecision(kinds=snapshot_kinds(snapshots))
     present = set(decision.kinds.values())
     if len(present) <= 1:
@@ -348,6 +351,22 @@ def _matched_kind(hits: set[EditionKind]) -> EditionKind | None:
     if any(_same_product(k, EditionKind.STANDARD) for k in hits):
         return EditionKind.STANDARD
     return next(iter(hits)) if len(hits) == 1 else None
+
+
+FILE_CONFLICT_TEXT = "文件与各来源片长冲突"
+"""版次待审理由里认这一类的文字."""
+
+
+def conflicting_minutes(snapshots: Mapping[str, MediaMetadata], facts: EditionFacts | None) -> int | None:
+    """(fork) 文件片长与网上每一个来源的片长都不贴合 (``tight_window``) 时, 比最接近的那个长 (正) / 短 (负) 多少分钟; 有一个贴合、
+    或两边缺片长时返回 ``None``. 这种片不自动下版本结论, 转待审."""
+    runtimes = [d.runtime for d in evidence_snapshots(snapshots).values() if d.runtime]
+    if facts is None or not facts.seconds or not runtimes:
+        return None
+    minutes = facts.seconds / 60
+    if any(abs(minutes - runtime) <= tight_window(runtime) for runtime in runtimes):
+        return None
+    return round(min((minutes - runtime for runtime in runtimes), key=abs))
 
 
 def unmatched_minutes(snapshots: Mapping[str, MediaMetadata], facts: EditionFacts) -> int | None:

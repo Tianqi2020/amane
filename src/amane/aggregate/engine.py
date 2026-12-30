@@ -168,9 +168,11 @@ from .costar_gate import (  # (fork) 共演缺口触发的第三段少走一次
 )
 from .disagreement import find_field_disagreements
 from .edition_decision import (
+    FILE_CONFLICT_TEXT,
     UNDECIDED_NO_MATCH,
     EditionDecision,
     EditionFacts,
+    conflicting_minutes,
     evidence_snapshots,
     snapshot_kinds,
 )
@@ -3042,7 +3044,7 @@ def _refresh_editions(state: ExecutionState) -> None:
         state.edition = None
         return
     # (fork) 旧 NFO 的片长 / 标题 / 日期不参与版次判定 (清单 A-16): 有网上快照时只拿网上的判, 结果里没有它的键.
-    state.edition = decide_edition(evidence_snapshots(snapshots) or snapshots, state.edition_facts)
+    state.edition = decide_edition(snapshots, state.edition_facts)
     _apply_reissue_pages(state.edition, state.reissue)
     facts = state.edition_facts
     if not facts.seconds and not facts.name and len(set(state.edition.kinds.values())) > 1:
@@ -3892,7 +3894,7 @@ def _rule_reviews(state: ExecutionState) -> list[dict[str, Any]]:
             }
         )
     edition = state.edition
-    # (fork) 片长与各版本都对不上的没有可选的东西 (两个候选标题一样), 不进待审, 影片页给一条说明 (``unmatched_minutes``)
+    # (fork) 分不出原版与重制版的进待审; 文件片长与网上每个来源都对不上的 (``conflicting_minutes``) 也进待审, 写明片长.
     if edition is not None and edition.undecided and edition.undecided_reason != UNDECIDED_NO_MATCH:
         title_by_key = {
             key: (data.title or "") for key, data in state.usable.items() if data is not None and key in edition.kinds
@@ -3915,6 +3917,27 @@ def _rule_reviews(state: ExecutionState) -> list[dict[str, Any]]:
                 "alternative": title_by_key.get(remaster or "", "") or state.result.title,
                 "evidence": evidence,
                 "reason": f"{RULE_REASON_PREFIX} {RULE_REVIEW_EDITION}: {cause}; 各来源的版次: {kinds_text}",
+            }
+        )
+    elif (gap := conflicting_minutes(state.usable, state.edition_facts)) is not None:  # (fork)
+        runtimes = {
+            key: data.runtime
+            for key, data in evidence_snapshots(state.usable).items()
+            if data is not None and data.runtime
+        }
+        minutes = (state.edition_facts.seconds or 0) / 60
+        listed = ", ".join(f"{key} {value} 分" for key, value in runtimes.items())
+        out.append(
+            {
+                "field": str(MetadataField.TITLE),
+                "tag": RULE_REVIEW_EDITION,
+                "value": state.result.title,
+                "alternative": state.result.title,
+                "evidence": {key.split(":", 1)[0]: f"{value} 分" for key, value in runtimes.items()},
+                "reason": (
+                    f"{RULE_REASON_PREFIX} {RULE_REVIEW_EDITION}: {FILE_CONFLICT_TEXT}: 文件 {minutes:.0f} 分, "
+                    f"最接近的来源差 {gap:+d} 分 ({listed}); 没有自动下版本结论, 请确认文件是哪个版本"
+                ),
             }
         )
     return out

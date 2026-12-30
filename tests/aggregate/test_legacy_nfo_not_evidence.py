@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from amane.aggregate.actor_identity import known_name_origins
-from amane.aggregate.edition_decision import EditionDecision, EditionFacts
+from amane.aggregate.edition_decision import EditionDecision, EditionFacts, conflicting_minutes, decide
 from amane.aggregate.engine import _corroborated_directors, _refresh_editions
 from amane.aggregate.maker_composite import normalize_makers, siblings_from_raw
 from amane.aggregate.media_urls import _result_ids
@@ -134,3 +134,20 @@ def test_evidence_fill_does_not_depend_on_the_old_nfo_value(nfo_studio: str | No
     out = reconcile(nfo, online, {"dmm": _snap(studio="甲社")}, fill_sites={"studio": ["dmm"]})
     studio = next(item for item in out if item.field is MetadataField.STUDIO)
     assert (studio.online, studio.online_source) == ("甲社", "dmm")
+
+
+def test_old_nfo_runtime_does_not_decide_the_edition() -> None:
+    snaps = {
+        "dmm": _snap(title="作品 【特典版】", runtime=150),
+        "r18dev": _snap(runtime=135),
+        "local_nfo": _snap(runtime=148),
+    }
+    web = {key: data for key, data in snaps.items() if key != "local_nfo"}
+    facts = EditionFacts(seconds=148 * 60)
+    assert decide(snaps, facts) == decide(web, facts)
+
+
+@pytest.mark.parametrize(("seconds", "gap"), [(148, 13), (120, -15), (137, None)])
+def test_file_that_matches_no_web_runtime(seconds: int, gap: int | None) -> None:
+    snaps = {"dmm": _snap(runtime=135), "local_nfo": _snap(runtime=seconds)}
+    assert conflicting_minutes(snaps, EditionFacts(seconds=seconds * 60)) == gap

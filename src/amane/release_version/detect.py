@@ -15,7 +15,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..aggregate.edition_decision import EditionFacts, decide
+from ..aggregate.edition_decision import FILE_CONFLICT_TEXT, EditionFacts, conflicting_minutes, decide
 from ..config.manager import ReleaseService, ReleaseVersionCategory
 from ..crawlers.editions import EditionKind, tight_window
 from ..crawlers.models import MediaMetadata
@@ -161,7 +161,8 @@ def detect(
     snapshots = usable_snapshots(raw)
     if not snapshots:
         return Detection(basis="没有可用的来源数据")
-    decision = decide(snapshots, EditionFacts(seconds=file.seconds, height=file.height, name=file.name))
+    facts = EditionFacts(seconds=file.seconds, height=file.height, name=file.name)
+    decision = decide(snapshots, facts)
     every = [
         Product(
             key=key,
@@ -179,6 +180,13 @@ def detect(
     reference, how = None, ""
     if file_minutes is not None and any(_fits(p.runtime, file_minutes) for p in products):
         reference, how = file_minutes, f"文件 {file_minutes:.0f} 分"
+    elif file_minutes is not None and (gap := conflicting_minutes(snapshots, facts)) is not None:
+        # (fork) 文件与网上每个来源的片长都对不上: 不按影片片长代选版本, 等人确认.
+        return Detection(
+            products=every,
+            undecided=True,
+            basis=f"{FILE_CONFLICT_TEXT}: 文件 {file_minutes:.0f} 分, 最接近的来源差 {gap:+d} 分, 版次待定, 请手动选版本",
+        )
     elif runtime:
         reference = float(runtime)
         how = (
