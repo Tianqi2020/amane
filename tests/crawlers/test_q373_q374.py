@@ -27,8 +27,8 @@ from amane.crawlers.r18dev.importer import R18Importer
 from amane.crawlers.sites.javbus import JavBusCrawler
 from amane.crawlers.sites.waap import WaapCrawler
 from amane.net.errors import SourceError
-from amane.net.http import RateLimiters, WebClient
-from amane.net.proxy_pool import ExitHealth, ExitRouter
+from amane.net.http import HostPace, RateLimiters, WebClient
+from amane.net.proxy_pool import ExitHealth, ExitRouter, _PlanBuilder
 from tests.helpers import stub_web_session
 from tests.net.test_http import _StubResponse
 
@@ -185,6 +185,32 @@ async def test_waap_requests_go_through_the_host_gate(monkeypatch: pytest.Monkey
     crawler = WaapCrawler(HttpClient(web=web), SiteConfig(rate_limit=0.25))
     assert await crawler.fetch(SearchQuery(number="ECB-999")) is None
     assert used == [4.0]
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+def test_sites_sharing_a_host_take_the_slowest_setting_in_both_places(order: tuple[int, int]) -> None:
+    """Q412 (G03c-03): 整站限速器与出口池用同一条规则, 与遍历顺序无关."""
+    configs = [
+        ("fast", SiteConfig(rate_limit=2, max_concurrency=4)),
+        ("slow", SiteConfig(rate_limit=0.2, jitter_seconds=3, max_concurrency=1)),
+    ]
+    ordered = [configs[i] for i in order]
+    pace = HostPace()
+    builder = _PlanBuilder()
+    for name, cfg in ordered:
+        pace = pace.merged(cfg.rate_limit, cfg.jitter_seconds, cfg.max_concurrency)
+        builder.merge(name, [], "exit", False, cfg.rate_limit, cfg.jitter_seconds, cfg.max_concurrency)
+    plan = builder.build(5)
+    assert pace == HostPace(0.2, 3, 1)
+    assert (plan.rate, plan.jitter, plan.host_concurrency) == (0.2, 3, 1)
+
+    limiters = RateLimiters.from_config({}, dict(ordered), {name: ["https://shared.test"] for name, _ in ordered})
+    assert limiters.get("shared.test").base_interval == pytest.approx(5.0)
+
+
+def test_a_site_without_a_rate_does_not_override_one_that_has_it() -> None:
+    assert HostPace().merged(None, 0, 0).merged(0.5, 0, None).merged(None, 0, 3) == HostPace(0.5, 0, 3)
+    assert _PlanBuilder().build(5).rate == 5
 
 
 # --- 同号多条目 ---

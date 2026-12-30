@@ -418,6 +418,22 @@ class SpacedLimiter:
             self._next = now + self.base_interval + self._rng.uniform(0, self.jitter)
 
 
+class HostPace(NamedTuple):
+    """一个主机的限速取值; ``rate`` / ``concurrency`` 为 ``None`` 表示没有站点设过."""
+
+    rate: float | None = None
+    jitter: float = 0.0
+    concurrency: int | None = None
+
+    def merged(self, rate: float | None, jitter: float, concurrency: int | None) -> HostPace:
+        """(fork) 几个站共用一个主机时的唯一取值规则 (整站限速器与出口池都用它), 与站点遍历顺序无关:
+        速率取设过的里最慢的, 抖动跟最慢的那个站 (同速取大), 并发取设过的最小正数 (0 = 不限, 同留空)."""
+        paces = [(r, j) for r, j in ((self.rate, self.jitter), (rate, jitter)) if r is not None]
+        slowest, spread = min(paces, key=lambda p: (p[0], -p[1])) if paces else (None, max(self.jitter, jitter))
+        seats = [c for c in (self.concurrency, concurrency) if c]
+        return HostPace(slowest, spread, min(seats, default=None))
+
+
 class RateLimiters:
     """严格平滑限流, 完全无突发 (``SpacedLimiter``). (fork) ``book``: 会话级的限速桶, 给了就跨设置重建共用 (见 ``limiter_book.py``)."""
 
@@ -457,6 +473,7 @@ class RateLimiters:
         instance = cls(default_rate=default_rate, rng=rng, book=book)
 
         # site_config.rate_limit (低优先级)
+        paces: dict[str, HostPace] = {}
         for site_name, cfg in site_configs.items():
             if cfg.rate_limit is None and cfg.max_concurrency is None:
                 continue
@@ -466,10 +483,13 @@ class RateLimiters:
             for url in base_urls:
                 host = httpx.URL(url).host
                 if host:
-                    if cfg.rate_limit is not None:
-                        instance._limiters[host] = instance._new(host, cfg.rate_limit, cfg.jitter_seconds)
-                    if cfg.max_concurrency:  # 0 = 明确不限, 与留空一样不设上限
-                        instance.set_max_concurrency(host, cfg.max_concurrency)
+                    pace = paces.get(host, HostPace())
+                    paces[host] = pace.merged(cfg.rate_limit, cfg.jitter_seconds, cfg.max_concurrency)
+        for host, pace in paces.items():
+            if pace.rate is not None:
+                instance._limiters[host] = instance._new(host, pace.rate, pace.jitter)
+            if pace.concurrency:
+                instance.set_max_concurrency(host, pace.concurrency)
 
         # Plugin descriptors can provide a source-level default without being
         # forced into the core SiteConfig model.
