@@ -70,6 +70,8 @@ describe("展开列全", () => {
   });
 });
 
+const span = (record_id: number, start: number) => ({ record_id, start });
+
 const group: UnmaskGroup = {
   key: "word:犯さ/幼さ",
   masked: "●",
@@ -80,10 +82,25 @@ const group: UnmaskGroup = {
   count: 5,
   pending: 2,
   films: [
-    { ...film(1), record_id: 1, state: "llm", fill: "幼", title: "甲片", count: 2 },
-    { ...film(2), record_id: 2, state: "pending", title: "乙片" },
-    { ...film(3), record_id: 3, state: "film_manual", fill: null, title: "丙片" },
-    { ...film(3), record_id: 3, state: "pending", title: "丙片" },
+    {
+      ...film(1),
+      record_id: 1,
+      state: "llm",
+      fill: "幼",
+      title: "甲片",
+      count: 2,
+      spans: [span(1, 2), span(1, 9)],
+    },
+    { ...film(2), record_id: 2, state: "pending", title: "乙片", spans: [span(2, 2)] },
+    {
+      ...film(3),
+      record_id: 3,
+      state: "film_manual",
+      fill: null,
+      title: "丙片",
+      spans: [span(3, 2)],
+    },
+    { ...film(3), record_id: 3, state: "pending", title: "丙片", spans: [span(3, 9)] },
   ],
   sample_contexts: [],
 };
@@ -116,6 +133,7 @@ describe("打码处的一组影片", () => {
       scope: "state",
       state: "pending",
       metadata_ids: [],
+      spans: [span(2, 2), span(3, 9)],
     });
 
     pick("大模型判过的全部");
@@ -125,6 +143,7 @@ describe("打码处的一组影片", () => {
       scope: "state",
       state: "llm",
       metadata_ids: [],
+      spans: [span(1, 2), span(1, 9)],
     });
 
     pick("整组全部");
@@ -139,6 +158,7 @@ describe("打码处的一组影片", () => {
       scope: "all",
       state: null,
       metadata_ids: [],
+      spans: [span(1, 2), span(1, 9), span(2, 2), span(3, 2), span(3, 9)],
     });
   });
 
@@ -154,6 +174,7 @@ describe("打码处的一组影片", () => {
       scope: "state",
       state: "film_manual",
       metadata_ids: [],
+      spans: [span(3, 2)],
     });
   });
 
@@ -175,6 +196,7 @@ describe("打码处的一组影片", () => {
       scope: "films",
       state: null,
       metadata_ids: [3],
+      spans: [span(3, 2), span(3, 9)],
     });
     // 提交成功后清掉勾选, 下一次不会连带改到
     act(() => submitted.mock.lastCall?.[1]());
