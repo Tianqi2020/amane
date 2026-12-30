@@ -2705,6 +2705,16 @@ class LocalServiceConfig(SettingsModel):
         return value
 
 
+FALLBACK_AUTO = "auto"
+"""(fork) 备用型号的默认取值: 主用那一档的上一版; 主用不是 Claude 型号时等于不用备用."""
+
+
+def _normalize_fallback(value: str) -> str:
+    """(fork) 备用型号的写法: 去掉首尾空白, ``auto`` 不分大小写; 空串 = 不用备用, 其余当型号名原样保留."""
+    text = value.strip()
+    return FALLBACK_AUTO if text.lower() == FALLBACK_AUTO else text
+
+
 class LLMConfig(SettingsModel):
     """凭据放 Hot, 可在 UI 修改并热生效. 与 agent section 隔离."""
 
@@ -2735,6 +2745,14 @@ class LLMConfig(SettingsModel):
     english_model: str = Field(default="", json_schema_extra={"x-widget": "ModelPicker"})
     """(fork) 原文是罗马字 (英文等, 没有假名与汉字) 时改用的模型, 与 ``model`` 同一服务地址与密钥; 空 = 都用 ``model``.
     只会日译中的模型 (如 sakura, 模板把一切原文当日文) 遇到英文常原样吐回. 本机服务一次只装得下一个模型时, 换模型要先卸再装 (各数秒)."""
+    fallback_model: str = Field(
+        default=FALLBACK_AUTO, json_schema_extra={"x-widget": "ModelPicker", "x-fallback-of": "model"}
+    )
+    """(fork) 主模型拒答或出错时改用的备用型号, 与 ``model`` 同一服务地址与密钥; ``english_model`` 出问题时也按这一项.
+
+    ``auto`` = 同一档的上一版 (英文模型按它自己的档算; 不是 Claude 型号时等于不用备用); 空 = 不用备用;
+    也可写具体型号或 ``claude-<档>-previous``.
+    """
     rate_limit: float = Field(default=2.0, ge=0.1, le=100)
     """与站点限速隔离."""
 
@@ -2753,6 +2771,11 @@ class LLMConfig(SettingsModel):
     @classmethod
     def _dedupe_fields(cls, value: list[TranslatableField]) -> list[TranslatableField]:
         return list(dict.fromkeys(value))
+
+    @field_validator("fallback_model")
+    @classmethod
+    def _strip_fallback_model(cls, value: str) -> str:
+        return _normalize_fallback(value)
 
     @field_validator("system_prompt")
     @classmethod
@@ -3016,6 +3039,44 @@ class NfoLlmProvider(StrEnum):
     """调用本机已登录订阅的 Claude Code 无界面模式 (``claude -p``), 不需要 api_key."""
 
 
+class LlmTask(StrEnum):
+    """(fork) 用 ``nfo_import`` 那组大模型接口的后台任务; ``nfo_import.task_models`` 的键."""
+
+    FIELDS = "fields"
+    """旧 NFO 字段裁决."""
+    UNMASK = "unmask"
+    """打码还原."""
+    REVIEW_SUGGEST = "review_suggest"
+    """共演 / 演员资料来源的待审建议."""
+    FACET_DEDUP = "facet_dedup"
+    """分类重名查重."""
+    GENRE = "genre"
+    """标签类别判定."""
+    SERIES_KIND = "series_kind"
+    """系列种类判定."""
+
+
+class TaskModel(SettingsModel):
+    """(fork) 单项任务对统一设置 (``nfo_import``) 的覆盖; 各项缺省即跟随统一. API 地址与密钥只有统一那一份."""
+
+    provider: NfoLlmProvider | None = None
+    """``None`` = 跟随统一."""
+    model: str = ""
+    """空 = 跟随统一."""
+    fallback_model: str | None = None
+    """``None`` = 跟随统一; 空串 = 这项不用备用; 其余写法同 ``NfoImportConfig.fallback_model``."""
+
+    @field_validator("model")
+    @classmethod
+    def _strip_model(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("fallback_model")
+    @classmethod
+    def _strip_fallback_model(cls, value: str | None) -> str | None:
+        return None if value is None else _normalize_fallback(value)
+
+
 class NfoImportConfig(SettingsModel):
     """旧 NFO 导入与大模型裁决的设置; 凭据与翻译 (llm) 分开配置.
 
@@ -3036,6 +3097,23 @@ class NfoImportConfig(SettingsModel):
     base_url: str = Field(default="https://api.anthropic.com", json_schema_extra={"x-secret": "url"})
     model: str = Field(default="claude-opus-latest", json_schema_extra={"x-widget": "ModelPicker"})
     """``claude-<档>-latest`` 总是用这一档的最新型号 (``utils/claude_models.py``)."""
+    fallback_model: str = Field(
+        default=FALLBACK_AUTO, json_schema_extra={"x-widget": "ModelPicker", "x-fallback-of": "model"}
+    )
+    """(fork) 主用型号拒答或出错时改用的备用型号.
+
+    ``auto`` = 同一档的上一版 (主用不是 Claude 型号时等于不用备用); 空 = 不用备用; 也可写具体型号或 ``claude-<档>-previous``.
+    写得和主用一样时不换.
+    """
+    fallback_skip_minutes: int = Field(
+        default=30, ge=0, le=1440, description="主用型号不存在或下线后, 这么多分钟内直接用备用型号, 不再先问主用"
+    )
+    task_models: dict[LlmTask, TaskModel] = Field(
+        default_factory=dict,
+        description="各项大模型任务单独用的方式与型号; 没改的跟随统一设置",
+        json_schema_extra={"x-widget": "TaskModelTable"},
+    )
+    """(fork) 只记覆盖了的任务; 删掉某项时 PATCH 给 ``null``."""
     rate_limit: float = Field(default=2.0, ge=0.1, le=100)
     """与站点限速隔离."""
     min_confidence: float = Field(default=0.8, ge=0, le=1)
@@ -3064,6 +3142,11 @@ class NfoImportConfig(SettingsModel):
         description="claude 的工作目录, 须为空的专用目录; 留空为系统临时目录下的 amane-claude-cli",
         json_schema_extra=_visible_when("provider", [NfoLlmProvider.CLAUDE_CLI]),
     )
+
+    @field_validator("fallback_model")
+    @classmethod
+    def _strip_fallback_model(cls, value: str) -> str:
+        return _normalize_fallback(value)
 
     @field_validator("cli_path", "cli_workdir")
     @classmethod
