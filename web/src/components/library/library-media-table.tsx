@@ -648,9 +648,32 @@ export function LibraryMediaTable({
       confirmLabel: t("common:actions.delete"),
     });
     if (!ok) return;
-    await deleteMedia({ path: { media_id: mediaId } });
-    notifications.show({ message: t("common:toast.mediaDeleted"), color: "teal" });
+    try {
+      // (fork) 不带 throwOnError 时请求失败不抛错, 会照样报「已删除」.
+      await deleteMedia({ path: { media_id: mediaId }, throwOnError: true });
+      notifications.show({ message: t("common:toast.mediaDeleted"), color: "teal" });
+    } catch (err) {
+      showFailure(err);
+    }
     invalidate();
+  }
+
+  // (fork) 行内「刮削」: 请求失败如实提示.
+  async function handleScrapeOne(mediaId: number) {
+    try {
+      await submitTask({ body: { type: "scrape", media_id: mediaId }, throwOnError: true });
+      notifications.show({ message: t("common:toast.scrapeStarted"), color: "blue" });
+    } catch (err) {
+      showFailure(err);
+    }
+  }
+
+  // (fork)
+  function showFailure(err: unknown) {
+    notifications.show({
+      message: extractErrorMessage(err, t("common:toast.operationFailed")),
+      color: notificationColor("error"),
+    });
   }
 
   const totalPages = Math.max(1, Math.ceil(total / limit));
@@ -960,14 +983,7 @@ export function LibraryMediaTable({
                     <HintedActionIcon
                       variant="subtle"
                       label={t("actions.scrape")}
-                      onClick={() =>
-                        submitTask({ body: { type: "scrape", media_id: item.id } }).then(() =>
-                          notifications.show({
-                            message: t("common:toast.scrapeStarted"),
-                            color: "blue",
-                          }),
-                        )
-                      }
+                      onClick={() => void handleScrapeOne(item.id)}
                     >
                       <IconRefresh size={16} />
                     </HintedActionIcon>
@@ -1009,14 +1025,7 @@ export function LibraryMediaTable({
                       <Menu.Dropdown>
                         <Menu.Item
                           leftSection={<IconRefresh size={14} />}
-                          onClick={() =>
-                            submitTask({ body: { type: "scrape", media_id: item.id } }).then(() =>
-                              notifications.show({
-                                message: t("common:toast.scrapeStarted"),
-                                color: "blue",
-                              }),
-                            )
-                          }
+                          onClick={() => void handleScrapeOne(item.id)}
                         >
                           {t("actions.scrape")}
                         </Menu.Item>
