@@ -1541,7 +1541,7 @@ async def test_os_errors_while_packaging_become_purge_aborted_and_delete_nothing
     for target, name in (
         (tarfile, "open"),
         (purge_module, "_fsync_file"),
-        (purge_module, "_file_sha256"),
+        (purge_module, "file_sha256"),
         (Path, "mkdir"),
     ):
         with monkeypatch.context() as patch:
@@ -1559,7 +1559,7 @@ async def test_restore_hash_read_error_is_package_corrupt(env: Env, monkeypatch)
     def boom(*_a: Any, **_k: Any) -> str:
         raise OSError("read error")
 
-    monkeypatch.setattr(purge_module, "_file_sha256", boom)
+    monkeypatch.setattr(purge_module, "file_sha256", boom)
     with pytest.raises(PurgePackageCorrupt):
         await env.purger.restore(report.purge_id or 0)
 
