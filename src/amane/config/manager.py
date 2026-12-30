@@ -2079,7 +2079,7 @@ class WorkerConfig(SettingsModel):
 
     concurrency: int = Field(default=10, ge=1, le=64)
     poll_interval: float = Field(default=2.0, ge=0.1, le=10, json_schema_extra={"x-hidden": True})
-    start_interval: float = Field(default=0, ge=0, le=60)
+    start_interval: float = Field(default=2, ge=0, le=60)  # (fork, Q486) 用户 12-17 定 2 秒
     """认领并启动一个任务后, 等待此秒数再认领下一个; 0 表示不等. 用于错开同时起跑的任务, 避免瞬时峰值.
     离线刮削除外 (不联网, 不等也不计时)."""
 
