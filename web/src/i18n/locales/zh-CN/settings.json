@@ -3490,6 +3490,14 @@
       "max_gb": {
         "label": "容量上限 (GB)",
         "description": "每个媒体库的回收目录里删除内容的容量上限, 超过时从最旧的批次开始永久清理. 0 表示不按容量清理"
+      },
+      "clear_list_timeout_seconds": {
+        "label": "清空时列目录时限 (秒)",
+        "description": "在数据页清空媒体库回收目录时, 先列一遍目录最多等几秒; 超过就当网络盘没有响应, 这次不清"
+      },
+      "clear_entry_timeout_seconds": {
+        "label": "清空时单项时限 (秒)",
+        "description": "在数据页清空媒体库回收目录时, 单独一项最多几秒没删完就停下并放开这个库; 一批里可能有几万个文件, 不宜太短"
       }
     },
     "legacy_cleanup": {

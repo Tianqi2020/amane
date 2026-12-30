@@ -736,7 +736,7 @@ async def test_library_trash_clear_gives_up_on_a_dead_share_and_frees_the_lock(
         return DeleteOutcome(status="deleted")
 
     monkeypatch.setattr("amane.app.data_usage.clear.delete_target", write_in_thread(stuck))
-    monkeypatch.setattr("amane.app.data_usage.clear.TRASH_ENTRY_PATIENCE", 0.3)
+    app.state.runtime.config.update({"trash": {"clear_entry_timeout_seconds": 1}})
     monkeypatch.setattr("amane.concurrency.detached._LEAVE_S", 0.1)
     key = f"library:{library_id}/library_trash"
     try:
@@ -831,6 +831,53 @@ async def test_clear_rechecks_references_and_holds_claims(
     assert resp.status_code == 200
     assert await runtime.resource_store.get_by_url(STALE_URL) is not None
     assert held == [True, True] and not runtime.worker.claim_gate.held
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(("seconds", "status"), [(1, "failed"), (30, "cleared")])
+async def test_trash_clear_list_timeout_setting(
+    app: FastAPI, client: AsyncClient, safe_path: Path, monkeypatch: pytest.MonkeyPatch, seconds: int, status: str
+) -> None:
+    root = safe_path / "slowlist"
+    library_id = await _library(client, root)
+    _write(root / TRASH_DIRNAME / "a" / "x.jpg", 10)
+    app.state.runtime.config.update({"trash": {"clear_list_timeout_seconds": seconds}})
+
+    def slow(directory: Path) -> list[Path]:
+        time.sleep(2)
+        return list(directory.iterdir())
+
+    monkeypatch.setattr("amane.app.data_usage.clear._list_children", slow)
+    key = f"library:{library_id}/library_trash"
+    seen = DataSnapshot(trash_entries=[TrashSeenEntry(name="a", size_bytes=10, file_count=1)])
+
+    response = await clear_data_usage(app.state.runtime, [key], confirm_lossy=True, snapshots={key: seen})
+
+    assert response.results[0].status == status
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(("seconds", "status"), [(1, "failed"), (600, "cleared")])
+async def test_trash_clear_entry_timeout_setting(
+    app: FastAPI, client: AsyncClient, safe_path: Path, monkeypatch: pytest.MonkeyPatch, seconds: int, status: str
+) -> None:
+    root = safe_path / "slowdelete"
+    library_id = await _library(client, root)
+    _write(root / TRASH_DIRNAME / "a" / "x.jpg", 10)
+    app.state.runtime.config.update({"trash": {"clear_entry_timeout_seconds": seconds}})
+
+    def slow(_path: Path, **_kwargs: object) -> DeleteOutcome:
+        time.sleep(2.5)
+        return DeleteOutcome(status="deleted")
+
+    monkeypatch.setattr("amane.app.data_usage.clear.delete_target", write_in_thread(slow))
+    monkeypatch.setattr("amane.concurrency.detached._LEAVE_S", 0.1)  # 停下以后不再等它收尾
+    key = f"library:{library_id}/library_trash"
+    seen = DataSnapshot(trash_entries=[TrashSeenEntry(name="a", size_bytes=10, file_count=1)])
+
+    response = await clear_data_usage(app.state.runtime, [key], confirm_lossy=True, snapshots={key: seen})
+
+    assert response.results[0].status == status
 
 
 def test_remove_entry_refuses_paths_outside_root(tmp_path: Path) -> None:

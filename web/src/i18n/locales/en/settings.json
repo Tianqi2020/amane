@@ -3490,6 +3490,14 @@
       "max_gb": {
         "label": "Capacity limit (GB)",
         "description": "Per-library cap on deleted items in the trash; above it the oldest batches are purged for good. 0 disables capacity-based purging"
+      },
+      "clear_list_timeout_seconds": {
+        "label": "Empty: listing timeout (s)",
+        "description": "When emptying a library trash from the data page, how long to wait for the first directory listing; past that the share is treated as unresponsive and nothing is cleared"
+      },
+      "clear_entry_timeout_seconds": {
+        "label": "Empty: per-item timeout (s)",
+        "description": "When emptying a library trash from the data page, how long a single item may take before it stops and releases the library; one batch can hold tens of thousands of files, so keep it generous"
       }
     },
     "legacy_cleanup": {

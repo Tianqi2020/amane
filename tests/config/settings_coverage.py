@@ -942,6 +942,8 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "test_mode.enabled": ("tests/api/test_test_mode.py::test_config_switch_toggles_journal_and_status",),
     "trash.retention_days": ("tests/library/test_trash_janitor.py::test_janitor_retention_days_setting",),
     "trash.max_gb": ("tests/library/test_trash_janitor.py::test_janitor_max_gb_setting",),
+    "trash.clear_list_timeout_seconds": ("tests/api/test_data_usage.py::test_trash_clear_list_timeout_setting",),
+    "trash.clear_entry_timeout_seconds": ("tests/api/test_data_usage.py::test_trash_clear_entry_timeout_setting",),
     "undo.retention_days": (f"{_UNDO}_drives_cleanup",),
     "undo.max_gb": ("tests/undo/test_core.py::test_cleanup_drops_old_records_and_their_files",),
     "backup.auto_cleanup": ("tests/db/test_backup_off.py::test_forty_days_with_cleanup_off_keep_every_backup",),

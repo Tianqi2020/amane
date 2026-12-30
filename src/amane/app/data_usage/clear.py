@@ -56,10 +56,6 @@ logger = structlog.get_logger()
 _ERROR_SAMPLE = 3
 """单条结果里最多带几条具体失败原因."""
 
-TRASH_LIST_TIMEOUT = 30.0
-"""(fork) 清库回收目录前列一遍目录最多等多少秒."""
-TRASH_ENTRY_PATIENCE = 600.0
-"""(fork) 清库回收目录时单独一项最多多少秒没做完就放下 (网络盘没有响应); 一批里可能有几万张图, 给得宽."""
 
 _RESOURCE_TYPES = frozenset(
     {DataUsageType.IMAGE_CACHE, DataUsageType.TRAILER_CACHE, DataUsageType.UNREFERENCED_RESOURCES}
@@ -67,7 +63,7 @@ _RESOURCE_TYPES = frozenset(
 _SNAPSHOT_TYPES = frozenset({DataUsageType.LIBRARY_TRASH, DataUsageType.UNDO_RECORDS})
 """(fork) 清了找不回、且统计之后还会进新东西的条目: 清除请求要带统计时看到的内容."""
 _RECHECK_EVERY = 500
-"""(fork) 清资源时每删这么多行, 重新核一次引用."""
+"""(fork) 清资源时每删这么多行, 重新核一次引用. 内部批量大小, 不影响用户看得到的行为, 因此不做设置项."""
 _ACTIVE_LOG_NAMES = frozenset({"app.log", "request.log"})
 
 
@@ -305,10 +301,11 @@ async def _clear_library_trash(runtime: AppRuntime, library_id: int, snapshot: D
         return _Outcome(errors=["该库有整理或删除任务在运行, 请稍后再试"])
     async with lock:
         trash = root / TRASH_DIRNAME
+        limits = runtime.config.hot.trash
         # (fork) 网络盘没有响应时放下线程、放掉库锁; 列目录和删除都不占默认线程池.
         try:
             children = await runtime.library_reads.read(
-                f"list:{trash}", partial(_list_children, trash), timeout=TRASH_LIST_TIMEOUT
+                f"list:{trash}", partial(_list_children, trash), timeout=limits.clear_list_timeout_seconds
             )
         except FileNotFoundError:
             return _Outcome()
@@ -322,7 +319,9 @@ async def _clear_library_trash(runtime: AppRuntime, library_id: int, snapshot: D
         seen = {e.name: (e.size_bytes, e.file_count) for e in snapshot.trash_entries or []}
         try:
             await progressing(
-                partial(_delete_entries, children, root, seen, tally, errors), patience=TRASH_ENTRY_PATIENCE, path=trash
+                partial(_delete_entries, children, root, seen, tally, errors),
+                patience=limits.clear_entry_timeout_seconds,
+                path=trash,
             )
         except Stalled:
             errors.insert(0, "媒体库没有响应, 已停下 (正在删的那一项之后可能还会删完), 请稍后重新统计")
