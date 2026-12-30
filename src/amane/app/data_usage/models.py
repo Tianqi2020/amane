@@ -147,7 +147,7 @@ def item_key(location: str, kind: DataUsageType) -> str:
     return f"{location}/{kind.value}"
 
 
-class TrashEntry(BaseModel):
+class TrashSeenEntry(BaseModel):
     """(fork) 回收目录顶层的一项, 统计那一刻的样子."""
 
     name: str
@@ -166,7 +166,7 @@ class UndoWatermark(BaseModel):
 class DataSnapshot(BaseModel):
     """(fork) 用户在统计里看到的内容. 清库回收目录与撤销记录时原样带回, 只清它列出的."""
 
-    trash_entries: list[TrashEntry] | None = None
+    trash_entries: list[TrashSeenEntry] | None = None
     undo: UndoWatermark | None = None
 
 

@@ -28,7 +28,7 @@ from PIL import Image
 
 from amane.app.data_usage import clear_data_usage, scan_data_usage
 from amane.app.data_usage.fs import remove_entry, walk_usage
-from amane.app.data_usage.models import DataSnapshot, TrashEntry
+from amane.app.data_usage.models import DataSnapshot, TrashSeenEntry
 from amane.app.runtime import AppRuntime
 from amane.app.trash_janitor import TrashJanitor
 from amane.db import backup_retention, backup_trash
@@ -740,7 +740,9 @@ async def test_library_trash_clear_gives_up_on_a_dead_share_and_frees_the_lock(
     monkeypatch.setattr("amane.concurrency.detached._LEAVE_S", 0.1)
     key = f"library:{library_id}/library_trash"
     try:
-        seen = DataSnapshot(trash_entries=[TrashEntry(name=name, size_bytes=10, file_count=1) for name in ("a", "b")])
+        seen = DataSnapshot(
+            trash_entries=[TrashSeenEntry(name=name, size_bytes=10, file_count=1) for name in ("a", "b")]
+        )
         response = await clear_data_usage(app.state.runtime, [key], confirm_lossy=True, snapshots={key: seen})
         lock = await app.state.runtime.library_locks.get(library_id)
         assert not lock.locked()
