@@ -249,7 +249,7 @@ async def selfcheck(
     列出: 没有指针 / 指针不是当前判定 / 某字段有值却没有当前记录 / 记录里的值与库里不一致 / 值来自被排除、定不下、存疑的站;
     给了 ``snapshot_hashes`` (来源库里有的影片快照哈希) 时还列出记的快照在来源库找不到的字段.
     (fork, Q336) 另有两类演员表改动记录的问题: ``cast_change_missing`` (现行演员表与这部片名单轨道最近一行的 ``after_list`` 对不上,
-    即漏记; 只比有 ``cast_changes`` 行的片, 补记之前的旧片不报) 与 ``unexplained`` (原因对不上任何信号的行数, 一条汇总).
+    即漏记; 只比有 ``cast_changes`` 行的片, 补记之前的旧片不报) 、``cast_bulk_unrecorded`` (批量语句改过演员表、没逐片记) 与 ``unexplained`` (原因对不上任何信号的行数, 一条汇总).
     """
     conn = await store.connection()
     issues: list[SelfCheckIssue] = []
@@ -264,6 +264,11 @@ async def selfcheck(
     latest = await _latest_cast_lists(conn)  # (fork, Q336)
     if count := (await cc.count_by_reason(conn)).get(str(cc.Reason.UNEXPLAINED), 0):
         issues.append(SelfCheckIssue("*", "", "unexplained", "actors", f"{count} 条演员表改动没有对上任何原因"))
+
+    if ("*", "", "actors") in by_key:
+        issues.append(
+            SelfCheckIssue("*", "", "cast_bulk_unrecorded", "actors", "有批量语句改过演员表, 没有逐片记下改动")
+        )
 
     for meta in current:
         number, variant = str(meta["number"]), str(meta.get("variant") or "")
