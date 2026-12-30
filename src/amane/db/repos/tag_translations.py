@@ -200,14 +200,16 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
 
     @staticmethod
     async def _non_target_tag_alias_rules(session: AsyncSession, target: Language) -> list[FacetRule]:
-        """「源是目标字形、目标不是」的标签别名规则 (含假名的目标也不算), 不分来路."""
+        """「源是目标字形、目标不是」的标签别名规则 (含假名的目标也不算), 不分来路; 目标是 VR 固定写法的不算."""
         rules = await session.exec(
             select(FacetRule).where(FacetRule.kind == FacetKind.TAG, FacetRule.action == FacetRuleAction.ALIAS)
         )
         return [
             rule
             for rule in rules.all()
-            if is_target_glyph(rule.source_name, target) and not is_target_glyph(rule.target_name or "", target)
+            if is_target_glyph(rule.source_name, target)
+            and not is_target_glyph(rule.target_name or "", target)
+            and not is_protected_vr_spelling(rule.target_name or "")  # 指向 VR 写法的规则是认得出 VR 所必需的
         ]
 
     async def list_non_target_tag_alias_rules(self, target: Language) -> list[tuple[str, str, FacetRuleOrigin]]:
@@ -222,7 +224,8 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
         """删掉「源是目标字形、目标不是」的自动标签别名规则, 返回删掉的 (源, 目标).
 
         这类规则会把已经转好的目标字形标签改回日文字形或含假名的写法. 规则与译名行无关, 可重复执行.
-        用户手建的 (``origin=MANUAL``) 一律不删; 删掉的记一条撤销记录, 可在修改记录里放回.
+        来路记为手动的 (``origin=MANUAL``, 含用户手建和程序合并写下的, 分不出来) 一律不删; 删掉的记一条撤销记录,
+        可在修改记录里放回.
         """
         async with self._write_session() as session, staged(session) as records:
             await acquire_write_lock(session)
