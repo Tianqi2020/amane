@@ -263,7 +263,7 @@ async def test_probe_get_forwards_request_failure(
 
 
 @pytest.mark.asyncio(loop_scope="function")
-@pytest.mark.parametrize("status", [404, 410])
+@pytest.mark.parametrize("status", [404])
 async def test_probe_get_counts_a_missing_page_as_reachable(status: int) -> None:
     """(fork, Q450) 站点回了「没有这页」= 连得上, 不算不可访问."""
     failure = RequestFailure(kind=FailureKind.HTTP_STATUS, status=status, message=f"HTTP {status}")

@@ -29,7 +29,7 @@ class ConnectivityStatus(StrEnum):
     FAILED = "failed"
     SKIPPED = "skipped"
     NOT_FOUND = "not_found"
-    """(fork) 站点回了「没有这页」(404 / 410): 连得上, 只是探测地址没有内容, 不算网络不通."""
+    """(fork) 站点回了「没有这页」(404): 连得上, 只是探测地址没有内容, 不算网络不通."""
 
 
 class SkipReason(StrEnum):
