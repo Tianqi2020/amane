@@ -238,12 +238,24 @@ class UndoRepoMixin(RepositoryMixinBase):
         await self.mark_undo_restored(record.id or 0)
         return result
 
-    async def clear_undo(self) -> UndoCleanup:
-        """全部记录与留档删掉 (数据占用页, 用户确认过)."""
+    async def undo_watermark(self) -> tuple[int, datetime | None]:
+        """(fork) 现有记录里最大的 id 与最晚的时间; 没有记录为 ``(0, None)``."""
+        async with self._session() as session:
+            stmt = select(func.max(UndoRecord.id), func.max(UndoRecord.created_at))
+            through_id, through_at = (await session.exec(stmt)).one()
+        return through_id or 0, through_at
+
+    async def clear_undo(self, *, through_id: int, through_at: datetime | None) -> UndoCleanup:
+        """删掉记录与留档 (数据占用页, 用户确认过). (fork) 只删用户统计时就有的 (``undo_watermark``).
+
+        时间也要核: 删过最大号的记录后, 新记录可能复用那个号."""
+        if through_at is None:
+            return UndoCleanup(0, 0)
         async with self._write_session() as session:
             await acquire_write_lock(session)
             directory = undo_dir(session)
-            rows = list((await session.exec(select(UndoRecord))).all())
+            stmt = select(UndoRecord).where(col(UndoRecord.id) <= through_id, col(UndoRecord.created_at) <= through_at)
+            rows = list((await session.exec(stmt)).all())
             for row in rows:
                 await session.delete(row)
             await session.commit()

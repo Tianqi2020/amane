@@ -859,6 +859,7 @@ class AppRuntime:
         """
         hot = self.config.hot
         paused = self.worker.is_paused
+        claim_gate = self.worker.claim_gate  # (fork)
 
         # 日志级别即时生效, 无需重建
         self._apply_instant_settings()
@@ -964,6 +965,7 @@ class AppRuntime:
             unavailable_sites=self._unavailable_sites,  # (fork) 只补抓这些站的刮削任务留队等站点恢复
         )
         self.worker.set_paused(paused)
+        self.worker.claim_gate = claim_gate  # (fork) 正在清除数据时换上的 worker 一样不认领
         # 入队 / 取消等写入改变分组计数时, 经新 worker 的节流通知前端.
         self.repo.set_group_notifier(self.worker.notify_groups)
 

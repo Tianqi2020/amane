@@ -28,6 +28,7 @@ from PIL import Image
 
 from amane.app.data_usage import clear_data_usage, scan_data_usage
 from amane.app.data_usage.fs import remove_entry, walk_usage
+from amane.app.data_usage.models import DataSnapshot, TrashEntry
 from amane.app.runtime import AppRuntime
 from amane.app.trash_janitor import TrashJanitor
 from amane.db import backup_retention, backup_trash
@@ -36,6 +37,7 @@ from amane.db.backup_state import State
 from amane.db.embeddings import EmbeddingKind, EmbeddingWrite
 from amane.db.models import TaskType
 from amane.enums import Language, MetadataField
+from amane.handlers.file import collect_live_resource_refs
 from amane.handlers.models import CleanupPayload
 from amane.library.delete import DeleteOutcome
 from amane.library.journal import get_journal
@@ -49,8 +51,9 @@ from tests.helpers import make_junction, requires_symlink
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
-    from httpx2 import AsyncClient
+    from httpx2 import AsyncClient, Response
 
+    from amane.db.repository import Repository
     from amane.library.journal import ChangeJournal
 
 
@@ -589,6 +592,14 @@ async def test_clear_agent_sessions_removes_rows_and_directories(
     assert not store.root.exists()
 
 
+async def _clear_trash(client: AsyncClient, key: str) -> Response:
+    """像界面那样: 先统计, 清除时带回看到的内容."""
+    seen = _by_key((await client.get("data-usage", params={"include_libraries": "true"})).json())
+    return await client.post(
+        "data-usage/clear", json={"keys": [key], "confirm_lossy": True, "snapshots": {key: seen[key]["snapshot"]}}
+    )
+
+
 async def _library(client: AsyncClient, root: Path) -> int:
     root.mkdir(parents=True, exist_ok=True)
     created = await client.post("libraries", json={"path": str(root), "scan": False})
@@ -617,9 +628,7 @@ async def test_library_entries_need_opt_in_and_clear_trash(client: AsyncClient, 
     assert body["libraries_included"] is True
     assert any(loc["location"] == f"library:{library_id}" for loc in body["locations"])
 
-    resp = await client.post(
-        "data-usage/clear", json={"keys": [f"library:{library_id}/library_trash"], "confirm_lossy": True}
-    )
+    resp = await _clear_trash(client, f"library:{library_id}/library_trash")
 
     result = resp.json()["results"][0]
     assert (result["status"], result["freed_bytes"], result["removed"], result["moved_to_undo"]) == (
@@ -641,9 +650,7 @@ async def test_library_trash_clear_goes_through_fsops_in_test_mode(
     library_id = await _library(client, root)
     kept = _write(root / TRASH_DIRNAME / "batch" / "old.jpg", 64)
 
-    resp = await client.post(
-        "data-usage/clear", json={"keys": [f"library:{library_id}/library_trash"], "confirm_lossy": True}
-    )
+    resp = await _clear_trash(client, f"library:{library_id}/library_trash")
 
     result = resp.json()["results"][0]
     # 测试模式: 没有真删, 整个批次目录挪进 .amane_undo 并记账, 不释放空间.
@@ -676,8 +683,9 @@ async def test_unreachable_library_reports_error_per_item(client: AsyncClient, s
     bad_location = next(loc for loc in body["locations"] if loc["location"] == f"library:{bad_id}")
     assert bad_location["error"]
 
+    key = f"library:{bad_id}/library_trash"
     cleared = await client.post(
-        "data-usage/clear", json={"keys": [f"library:{bad_id}/library_trash"], "confirm_lossy": True}
+        "data-usage/clear", json={"keys": [key], "confirm_lossy": True, "snapshots": {key: {"trash_entries": []}}}
     )
     assert cleared.status_code == 200
     assert cleared.json()["results"][0]["status"] == "nothing"
@@ -732,7 +740,8 @@ async def test_library_trash_clear_gives_up_on_a_dead_share_and_frees_the_lock(
     monkeypatch.setattr("amane.concurrency.detached._LEAVE_S", 0.1)
     key = f"library:{library_id}/library_trash"
     try:
-        response = await clear_data_usage(app.state.runtime, [key], confirm_lossy=True)
+        seen = DataSnapshot(trash_entries=[TrashEntry(name=name, size_bytes=10, file_count=1) for name in ("a", "b")])
+        response = await clear_data_usage(app.state.runtime, [key], confirm_lossy=True, snapshots={key: seen})
         lock = await app.state.runtime.library_locks.get(library_id)
         assert not lock.locked()
     finally:
@@ -746,13 +755,80 @@ async def test_library_trash_clear_gives_up_on_a_dead_share_and_frees_the_lock(
 @pytest.mark.asyncio(loop_scope="function")
 async def test_unknown_library_key_reports_failure_not_crash(client: AsyncClient, world: World) -> None:
     resp = await client.post(
-        "data-usage/clear", json={"keys": ["library:999/library_trash", "log_dir/task_logs"], "confirm_lossy": True}
+        "data-usage/clear",
+        json={
+            "keys": ["library:999/library_trash", "log_dir/task_logs"],
+            "confirm_lossy": True,
+            "snapshots": {"library:999/library_trash": {"trash_entries": []}},
+        },
     )
 
     assert resp.status_code == 200
     results = {r["key"]: r for r in resp.json()["results"]}
     assert results["library:999/library_trash"]["status"] == "failed"
     assert results["log_dir/task_logs"]["status"] == "cleared"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_clear_keeps_what_arrived_after_the_scan(
+    app: FastAPI, client: AsyncClient, safe_path: Path, stop_worker: None
+) -> None:
+    root = safe_path / "late"
+    library_id = await _library(client, root)
+    trash = root / TRASH_DIRNAME
+    _write(trash / "old" / "a.jpg", 10)
+    _write(trash / "shared" / "a.jpg", 20)
+    repo = app.state.runtime.repo
+    await repo.record_unrestorable(kind="test", title="之前", action="a", entity="e", reason="r")
+    _write(app.state.runtime.config.cold.data_dir / "archive" / "undo" / "x" / "f.json.zst", 5)
+    keys = [f"library:{library_id}/library_trash", "data_dir/undo_records"]
+    seen = _by_key((await client.get("data-usage", params={"include_libraries": "true"})).json())
+    snapshots = {key: seen[key]["snapshot"] for key in keys}
+
+    # 统计之后: 新批次、共用批次里又进了东西、新的撤销记录.
+    _write(trash / "new" / "b.jpg", 30)
+    _write(trash / "shared" / "b.jpg", 40)
+    await repo.record_unrestorable(kind="test", title="之后", action="a", entity="e", reason="r")
+
+    without = await client.post("data-usage/clear", json={"keys": keys, "confirm_lossy": True})
+    assert without.status_code == 422 and "snapshots" in without.json()["detail"]
+    resp = await client.post("data-usage/clear", json={"keys": keys, "confirm_lossy": True, "snapshots": snapshots})
+
+    results = {r["key"]: r for r in resp.json()["results"]}
+    assert results[keys[0]]["status"] == "partial" and "shared" in results[keys[0]]["error"]
+    assert sorted(p.name for p in trash.iterdir() if p.name != ".ignore") == ["new", "shared"]
+    assert (trash / "shared" / "a.jpg").is_file()
+    records, total = await repo.list_undo_records(kind="test")
+    assert total == 1 and records[0].title == "之后"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_clear_rechecks_references_and_holds_claims(
+    app: FastAPI, client: AsyncClient, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime: AppRuntime = app.state.runtime
+    held: list[bool] = []
+    passes = 0
+
+    async def refs(repo: Repository) -> tuple[set[str], set[str]]:
+        """第一遍之后 STALE_URL 被引用上了."""
+        nonlocal passes
+        passes += 1
+        held.append(runtime.worker.claim_gate.held)
+        urls, hashes = await collect_live_resource_refs(repo)
+        return (urls | {STALE_URL} if passes > 1 else urls), hashes
+
+    monkeypatch.setattr("amane.app.data_usage.clear.collect_live_resource_refs", refs)
+    # world 留着一个执行中的任务, 清除要求空闲.
+    assert await runtime.repo.complete_task(world.running_task_id)
+
+    resp = await client.post(
+        "data-usage/clear", json={"keys": ["data_dir/unreferenced_resources"], "confirm_lossy": True}
+    )
+
+    assert resp.status_code == 200
+    assert await runtime.resource_store.get_by_url(STALE_URL) is not None
+    assert held == [True, True] and not runtime.worker.claim_gate.held
 
 
 def test_remove_entry_refuses_paths_outside_root(tmp_path: Path) -> None:

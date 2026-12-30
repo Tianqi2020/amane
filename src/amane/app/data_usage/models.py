@@ -147,6 +147,29 @@ def item_key(location: str, kind: DataUsageType) -> str:
     return f"{location}/{kind.value}"
 
 
+class TrashEntry(BaseModel):
+    """(fork) 回收目录顶层的一项, 统计那一刻的样子."""
+
+    name: str
+    size_bytes: int
+    file_count: int
+
+
+class UndoWatermark(BaseModel):
+    """(fork) 统计那一刻最新的撤销记录: 之后新增的不清."""
+
+    through_id: int
+    through_at: datetime | None = None
+    """没有记录时为空: 什么都不清."""
+
+
+class DataSnapshot(BaseModel):
+    """(fork) 用户在统计里看到的内容. 清库回收目录与撤销记录时原样带回, 只清它列出的."""
+
+    trash_entries: list[TrashEntry] | None = None
+    undo: UndoWatermark | None = None
+
+
 class DataUsageItem(BaseModel):
     key: str
     """稳定标识 ``{位置}/{类型}``, 清除接口按它指认条目."""
@@ -164,6 +187,8 @@ class DataUsageItem(BaseModel):
     needs_idle_worker: bool = False
     error: str | None = None
     """该条扫描失败 (媒体库不可达、超时等) 的原因; 不影响其它条目."""
+    snapshot: DataSnapshot | None = Field(default=None, exclude_if=lambda value: value is None)
+    """(fork) 库回收目录与撤销记录才有: 清除请求要带回."""
 
 
 class DataUsageLocation(BaseModel):
@@ -193,6 +218,8 @@ class DataClearRequest(BaseModel):
     keys: list[str]
     confirm_lossy: bool = False
     """含「清除后可能找不回」(``lossy``) 的条目时必须为真; 界面在用户勾选确认后传, 代理工具调接口同样受这条约束."""
+    snapshots: dict[str, DataSnapshot] = Field(default_factory=dict)
+    """(fork) 条目 key -> 统计结果里那一条的 ``snapshot``. 库回收目录与撤销记录必须带, 之后新增或变过的不清."""
 
 
 class DataClearStatus(StrEnum):

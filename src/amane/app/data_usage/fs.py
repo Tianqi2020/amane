@@ -62,6 +62,27 @@ def walk_usage(
     return size, files
 
 
+def child_usage(path: Path) -> tuple[int, int]:
+    """(fork) 目录里一项的 (字节数, 文件数); 链接与目录链接记 0 (不顺着数)."""
+    if path.is_symlink() or path.is_junction():
+        return (0, 0)
+    return walk_usage(path)
+
+
+def child_usages(directory: Path) -> list[tuple[str, int, int]]:
+    """(fork) 目录顶层每一项的 (名字, 字节数, 文件数). 目录读不开抛 ``OSError``; 单项读不出的不列."""
+    if directory.is_symlink():
+        return []
+    found: list[tuple[str, int, int]] = []
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            try:
+                found.append((entry.name, *child_usage(Path(entry.path))))
+            except OSError:
+                continue
+    return found
+
+
 def files_usage(paths: list[Path]) -> tuple[int, int]:
     """若干条目 (文件或目录) 合计的 (字节数, 文件数); 不存在的跳过."""
     size = 0

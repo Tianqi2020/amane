@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -23,7 +24,7 @@ from ...observability import shared_config  # (fork)
 from ...observability.log_retention import TASKS_DIRNAME  # (fork)
 from ...undo import UndoWriteError  # (fork)
 from ...utils.threads import in_thread
-from .fs import files_usage, remove_entry
+from .fs import child_usage, files_usage, remove_entry
 from .models import (
     DATA_LOCATION,
     DATA_TYPES,
@@ -35,6 +36,7 @@ from .models import (
     DataClearResponse,
     DataClearResult,
     DataClearStatus,
+    DataSnapshot,
     DataUsageBusy,
     DataUsageLevel,
     DataUsageRefusal,
@@ -62,6 +64,10 @@ TRASH_ENTRY_PATIENCE = 600.0
 _RESOURCE_TYPES = frozenset(
     {DataUsageType.IMAGE_CACHE, DataUsageType.TRAILER_CACHE, DataUsageType.UNREFERENCED_RESOURCES}
 )
+_SNAPSHOT_TYPES = frozenset({DataUsageType.LIBRARY_TRASH, DataUsageType.UNDO_RECORDS})
+"""(fork) 清了找不回、且统计之后还会进新东西的条目: 清除请求要带统计时看到的内容."""
+_RECHECK_EVERY = 500
+"""(fork) 清资源时每删这么多行, 重新核一次引用."""
 _ACTIVE_LOG_NAMES = frozenset({"app.log", "request.log"})
 
 
@@ -235,21 +241,29 @@ async def _clear_resources(runtime: AppRuntime, kind: DataUsageType) -> _Outcome
     # 测试模式开着或账本里还有可撤回记录时, 带落盘记录的行不动 (撤回后库里那份会消失, 本机文件是唯一的一份)
     skip, ledger_open = await sweep_test_mode_state(runtime.config.hot)
     protect = skip or ledger_open
-    urls = [
-        row.url
+    chosen = [
+        row
         for row in rows
         if classify_resource(row, live_urls, live_hashes) is kind
         and not (protect and (row.meta or {}).get(META_PLACED))
     ]
-    # 带落盘记录 / 重下历史的行只删本机文件、记录保留 (和整理清理同一套判断); 其余整行删.
-    purged = await runtime.resource_store.purge_urls(
-        urls, keep_provenance=True, protect_placed=protect, reason=f"data_page_clear:{kind.value}"
-    )
-    return _Outcome(
-        freed=purged.freed_bytes,
-        removed=purged.removed,
-        errors=[f"{url}: {reason}" for url, reason in purged.failed],
-    )
+    outcome = _Outcome()
+    for start in range(0, len(chosen), _RECHECK_EVERY):
+        # (fork) 删之前再核一次: 列行之后 (或上一批删的时候) 才被引用上的不删.
+        live_urls, live_hashes = await collect_live_resource_refs(runtime.repo)
+        urls = [
+            row.url
+            for row in chosen[start : start + _RECHECK_EVERY]
+            if classify_resource(row, live_urls, live_hashes) is kind
+        ]
+        # 带落盘记录 / 重下历史的行只删本机文件、记录保留 (和整理清理同一套判断); 其余整行删.
+        purged = await runtime.resource_store.purge_urls(
+            urls, keep_provenance=True, protect_placed=protect, reason=f"data_page_clear:{kind.value}"
+        )
+        outcome.freed += purged.freed_bytes
+        outcome.removed += purged.removed
+        outcome.errors.extend(f"{url}: {reason}" for url, reason in purged.failed)
+    return outcome
 
 
 async def _clear_task_logs(runtime: AppRuntime) -> _Outcome:
@@ -281,7 +295,7 @@ def _list_task_dirs(log_dir: Path) -> dict[int, Path]:
     return task_log_dirs(log_dir)
 
 
-async def _clear_library_trash(runtime: AppRuntime, library_id: int) -> _Outcome:
+async def _clear_library_trash(runtime: AppRuntime, library_id: int, snapshot: DataSnapshot) -> _Outcome:
     lib = await runtime.repo.get_library(library_id)
     if lib is None:
         return _Outcome(errors=["媒体库不存在"])
@@ -304,9 +318,11 @@ async def _clear_library_trash(runtime: AppRuntime, library_id: int) -> _Outcome
             return _Outcome(errors=[f"{type(exc).__name__}: {exc}"])
         tally = DeleteTally()
         errors: list[str] = []
+        # (fork) 只删用户统计时看到、之后没变过的项.
+        seen = {e.name: (e.size_bytes, e.file_count) for e in snapshot.trash_entries or []}
         try:
             await progressing(
-                partial(_delete_entries, children, root, tally, errors), patience=TRASH_ENTRY_PATIENCE, path=trash
+                partial(_delete_entries, children, root, seen, tally, errors), patience=TRASH_ENTRY_PATIENCE, path=trash
             )
         except Stalled:
             errors.insert(0, "媒体库没有响应, 已停下 (正在删的那一项之后可能还会删完), 请稍后重新统计")
@@ -325,6 +341,7 @@ def _list_children(directory: Path) -> list[Path]:
 def _delete_entries(
     children: list[Path],
     root: Path,
+    seen: dict[str, tuple[int, int]],
     tally: DeleteTally,
     errors: list[str],
     stop: threading.Event,
@@ -336,6 +353,19 @@ def _delete_entries(
             return
         if child.name == IGNORE_FILE_NAME:
             continue  # 让媒体服务器跳过回收目录的标记, 清空后仍要保留
+        if child.name not in seen:
+            continue  # 统计之后才进来的
+        try:
+            now = child_usage(child)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            errors.append(f"{child.name}: {exc}")
+            continue
+        if now != seen[child.name]:
+            errors.append(f"{child.name}: 统计之后有变化, 没有清, 请重新统计")
+            step()
+            continue
         # 经库内删除执行单元: 边界复核、测试模式记账 (挪进 .amane_undo) 都由它负责.
         result = delete_target.sync(child, library_root=root)
         tally.record(result)
@@ -344,7 +374,7 @@ def _delete_entries(
         step()
 
 
-async def _clear_one(runtime: AppRuntime, parsed: ParsedKey) -> _Outcome:
+async def _clear_one(runtime: AppRuntime, parsed: ParsedKey, snapshot: DataSnapshot) -> _Outcome:
     kind = parsed.kind
     if POLICIES[kind].needs_idle_worker and runtime.running_task_count > 0:
         return _Outcome(errors=["有任务开始执行, 已跳过"])
@@ -366,7 +396,10 @@ async def _clear_one(runtime: AppRuntime, parsed: ParsedKey) -> _Outcome:
         case DataUsageType.AGENT_SESSIONS:
             return await _clear_agent_sessions(runtime)
         case DataUsageType.UNDO_RECORDS:  # (fork)
-            done = await runtime.repo.clear_undo()
+            assert snapshot.undo is not None  # clear_data_usage 整批校验过
+            done = await runtime.repo.clear_undo(
+                through_id=snapshot.undo.through_id, through_at=snapshot.undo.through_at
+            )
             return _Outcome(freed=done.bytes, removed=done.records)
         case DataUsageType.IMAGE_CACHE | DataUsageType.TRAILER_CACHE | DataUsageType.UNREFERENCED_RESOURCES:
             return await _clear_resources(runtime, kind)
@@ -376,12 +409,18 @@ async def _clear_one(runtime: AppRuntime, parsed: ParsedKey) -> _Outcome:
         case DataUsageType.TASK_LOGS:
             return await _clear_task_logs(runtime)
         case DataUsageType.LIBRARY_TRASH if parsed.library_id is not None:
-            return await _clear_library_trash(runtime, parsed.library_id)
+            return await _clear_library_trash(runtime, parsed.library_id, snapshot)
     raise DataUsageRefusal(f"条目不可清除: {parsed.key}")
 
 
-async def clear_data_usage(runtime: AppRuntime, keys: list[str], *, confirm_lossy: bool = False) -> DataClearResponse:
-    """整批先校验 (未知、受保护、有任务在跑), 全部通过才开始删; 之后逐条执行, 单条失败不影响其它条."""
+async def clear_data_usage(
+    runtime: AppRuntime,
+    keys: list[str],
+    *,
+    confirm_lossy: bool = False,
+    snapshots: dict[str, DataSnapshot] | None = None,
+) -> DataClearResponse:
+    """整批先校验 (未知、受保护、缺统计时的内容、有任务在跑), 全部通过才开始删; 之后逐条执行, 单条失败不影响其它条."""
     parsed = [parse_key(key) for key in dict.fromkeys(keys)]
     if not parsed:
         raise DataUsageRefusal("没有选择要清除的条目")
@@ -391,15 +430,32 @@ async def clear_data_usage(runtime: AppRuntime, keys: list[str], *, confirm_loss
     lossy = [p.key for p in parsed if POLICIES[p.kind].level is DataUsageLevel.LOSSY]
     if lossy and not confirm_lossy:
         raise DataUsageRefusal(f"这些条目清除后可能找不回, 须明确确认 (confirm_lossy): {', '.join(lossy)}")
-    running = runtime.running_task_count
-    if running > 0 and any(POLICIES[p.kind].needs_idle_worker for p in parsed):
-        raise DataUsageBusy(f"有 {running} 个任务正在执行, 请先到任务页暂停队列并等进行中的任务结束")
+    seen = snapshots or {}
+    if missing := [p.key for p in parsed if p.kind in _SNAPSHOT_TYPES and not _has_snapshot(p, seen.get(p.key))]:
+        raise DataUsageRefusal(f"这些条目须带统计时看到的内容 (snapshots), 请重新统计后再清: {', '.join(missing)}")
+    idle = any(POLICIES[p.kind].needs_idle_worker for p in parsed)
+    # (fork) 要空闲的条目: 清的整个过程中不认领新任务 (查过「没有任务在跑」之后不能又开跑一个).
+    async with runtime.worker.claim_gate.hold() if idle else nullcontext():
+        running = runtime.running_task_count
+        if running > 0 and idle:
+            raise DataUsageBusy(f"有 {running} 个任务正在执行, 请先到任务页暂停队列并等进行中的任务结束")
+        return await _clear_all(runtime, parsed, seen)
 
+
+def _has_snapshot(parsed: ParsedKey, snapshot: DataSnapshot | None) -> bool:
+    if snapshot is None:
+        return False
+    if parsed.kind is DataUsageType.UNDO_RECORDS:
+        return snapshot.undo is not None
+    return snapshot.trash_entries is not None
+
+
+async def _clear_all(runtime: AppRuntime, parsed: list[ParsedKey], seen: dict[str, DataSnapshot]) -> DataClearResponse:
     results: list[DataClearResult] = []
     forget_scans(runtime)  # (fork)
     for item in parsed:
         try:
-            result = (await _clear_one(runtime, item)).result(item.key)
+            result = (await _clear_one(runtime, item, seen.get(item.key, DataSnapshot()))).result(item.key)
         except Exception as exc:
             logger.exception("data usage clear failed", key=item.key)
             result = DataClearResult(key=item.key, status=DataClearStatus.FAILED, error=f"{type(exc).__name__}: {exc}")

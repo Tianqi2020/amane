@@ -451,6 +451,56 @@ async def test_worker_pause_skips_claim(repo: Repository) -> None:
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_claim_gate_waits_for_inflight_claim_then_blocks_new_ones(repo: Repository) -> None:
+    handler = BlockingHandler()
+    worker = AsyncWorker(repo=repo, handlers={TaskType.SCRAPE: handler}, poll_interval=0.05)
+    claiming = asyncio.Event()
+    release_claim = asyncio.Event()
+    orig_claim = repo.claim_next_task
+
+    async def slow_claim() -> Task | None:
+        claiming.set()
+        await release_claim.wait()
+        return await orig_claim()
+
+    repo.claim_next_task = slow_claim  # type: ignore[method-assign]
+    first = await repo.create_task(TaskType.SCRAPE, payload={"number": "GATE-1"})
+    assert first.id is not None
+    worker.start()
+    await asyncio.wait_for(claiming.wait(), timeout=LOAD_TOLERANT_TIMEOUT)
+
+    entered = asyncio.Event()
+    leave = asyncio.Event()
+    active_on_entry: list[int] = []
+
+    async def holder() -> None:
+        async with worker.claim_gate.hold():
+            active_on_entry.append(worker.active_count)
+            entered.set()
+            await leave.wait()
+
+    holding = asyncio.create_task(holder())
+    await asyncio.sleep(0.05)
+    assert not entered.is_set(), "在途的认领还没结束, 不能算挡住了"
+    release_claim.set()
+    await asyncio.wait_for(entered.wait(), timeout=LOAD_TOLERANT_TIMEOUT)
+    assert active_on_entry == [1]
+
+    repo.claim_next_task = orig_claim  # type: ignore[method-assign]
+    second = await repo.create_task(TaskType.SCRAPE, payload={"number": "GATE-2"})
+    assert second.id is not None
+    await asyncio.sleep(0.2)
+    queued = await repo.get_task(second.id)
+    assert queued is not None and queued.status == TaskStatus.QUEUED
+
+    handler.release.set()
+    leave.set()
+    await holding
+    await recv(worker, 2)
+    await stop_worker(worker)
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_worker_completes_with_followups(repo: Repository) -> None:
     """Handler 返回 followups 时, worker 完成事务内创建子任务并写 TaskLink."""
 

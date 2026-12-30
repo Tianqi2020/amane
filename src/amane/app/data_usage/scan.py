@@ -21,17 +21,20 @@ from ...library.rules import TRASH_DIRNAME, UNDO_DIRNAME
 from ...observability import shared_config  # (fork)
 from ...observability.log_retention import RECENT_GUARD_SECONDS, TASKS_DIRNAME
 from ...utils.threads import in_thread
-from .fs import disk_free, files_usage, walk_usage
+from .fs import child_usages, disk_free, files_usage, walk_usage
 from .models import (
     DATA_LOCATION,
     LOG_LOCATION,
     POLICIES,
+    DataSnapshot,
     DataUsageItem,
     DataUsageLevel,
     DataUsageLocation,
     DataUsagePart,
     DataUsageResponse,
     DataUsageType,
+    TrashEntry,
+    UndoWatermark,
     item_key,
     library_location,
 )
@@ -213,17 +216,25 @@ def _scan_task_logs_sync(
     ]
 
 
-def _scan_library_sync(root: Path) -> tuple[list[tuple[DataUsageType, Path, int, int]], int | None]:
+def _scan_library_sync(
+    root: Path,
+) -> tuple[list[tuple[DataUsageType, Path, int, int, DataSnapshot | None]], int | None]:
     """库根下两个保留目录的占用与所在磁盘剩余空间; 库根读不开时抛 ``OSError``."""
     if not stat.S_ISDIR(root.stat().st_mode):
         raise NotADirectoryError(f"库路径不是目录: {root}")
-    found: list[tuple[DataUsageType, Path, int, int]] = []
+    found: list[tuple[DataUsageType, Path, int, int, DataSnapshot | None]] = []
     for name, kind in ((TRASH_DIRNAME, DataUsageType.LIBRARY_TRASH), (UNDO_DIRNAME, DataUsageType.LIBRARY_UNDO)):
         directory = root / name
         if not directory.is_dir():
             continue
-        size, files = walk_usage(directory, strict=True)
-        found.append((kind, directory, size, files))
+        if kind is DataUsageType.LIBRARY_TRASH:  # (fork) 逐项记下, 清除只清用户看到过的
+            entries = [TrashEntry(name=n, size_bytes=s, file_count=f) for n, s, f in child_usages(directory)]
+            size = sum(entry.size_bytes for entry in entries)
+            files = sum(entry.file_count for entry in entries)
+            found.append((kind, directory, size, files, DataSnapshot(trash_entries=entries)))
+        else:
+            size, files = walk_usage(directory, strict=True)
+            found.append((kind, directory, size, files, None))
     return found, disk_free(root)
 
 
@@ -240,8 +251,10 @@ async def _scan_library(
         # (fork) 网络盘没有响应时线程停不下来: 单独的线程, 超时放下, 同一路径不重复起.
         found, free = await reads.read(str(root), partial(_scan_library_sync, root), timeout=timeout)
         items = [
-            make_item(location=location, label=lib.name, kind=kind, path=str(path), size=size, files=files)
-            for kind, path, size, files in found
+            make_item(location=location, label=lib.name, kind=kind, path=str(path), size=size, files=files).model_copy(
+                update={"snapshot": snapshot}
+            )
+            for kind, path, size, files, snapshot in found
         ]
     except Stalled:
         error = f"扫描超时 ({timeout:g} 秒), 媒体库可能不可达"
@@ -371,9 +384,15 @@ async def scan_data_usage(
     log_dir = cold.log_dir
 
     async def scan_small() -> _PartScan:
+        # (fork) 先记最新的撤销记录再数文件: 数的途中新增的不在这次能清的范围里.
+        through_id, through_at = await runtime.repo.undo_watermark()
+        watermark = DataSnapshot(undo=UndoWatermark(through_id=through_id, through_at=through_at))
         (items, order), logs = await asyncio.gather(
             _scan_data_dir_sync(data_dir, series_catalog=False), _scan_app_logs_sync(log_dir)
         )
+        for item in items:
+            if item.type is DataUsageType.UNDO_RECORDS:  # (fork)
+                item.snapshot = watermark
         return _PartScan(data=items, logs=logs, order=order)
 
     async def scan_series_catalog() -> _PartScan:
