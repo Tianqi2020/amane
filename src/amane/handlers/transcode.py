@@ -12,8 +12,9 @@ from ..db.transcode_models import ReplaceRule
 from ..observability.recorder import get_task_id
 from ..transcode.folders import BadFolder, outside_libraries
 from ..transcode.records import plan_of, turn_of
-from ..transcode.replace import CannotReplace, NotYet, Replacer
+from ..transcode.replace import CannotReplace, NotYet, ReplaceBoard, Replacer
 from ..transcode.turn import Turner
+from . import file as companions
 from ._common import LibraryTaskLocks
 from .models import TranscodeReplacePayload, TranscodeReplaceResult
 from .protocol import TaskHandler, TaskResult
@@ -48,6 +49,7 @@ class TranscodeReplaceHandler(TaskHandler[TranscodeReplacePayload, TranscodeRepl
         hot: HotSettings,
         *,
         library_locks: LibraryTaskLocks | None = None,
+        replace_board: ReplaceBoard | None = None,
         hot_source: HotSource | None = None,
         resource_store: ResourceStore | None = None,
         web_client: WebClient | None = None,
@@ -63,6 +65,7 @@ class TranscodeReplaceHandler(TaskHandler[TranscodeReplacePayload, TranscodeRepl
         self._safe_dirs = safe_dirs
         self._watermarks = watermark_dir
         self._locks = library_locks if library_locks is not None else LibraryTaskLocks()
+        self._board = replace_board if replace_board is not None else ReplaceBoard()
         self._runs: dict[int, _Run] = {}
         """``id(payload)`` → 在跑的那一次: ``failure_result`` 收到的是同一个载荷对象."""
 
@@ -74,7 +77,7 @@ class TranscodeReplaceHandler(TaskHandler[TranscodeReplacePayload, TranscodeRepl
         try:
             keep = await outside_libraries(self._repo, hot.transcode.replaced_folder, "放换下来的旧文件")
             rule = ReplaceRule.of(hot.transcode)
-            replacer = Replacer(self._repo, self._locks, keep, rule)
+            replacer = Replacer(self._repo, self._locks, keep, rule, board=self._board)
             turner = Turner(
                 self._repo,
                 self._locks,
@@ -82,6 +85,8 @@ class TranscodeReplaceHandler(TaskHandler[TranscodeReplacePayload, TranscodeRepl
                 hot=hot,
                 replaced=keep,
                 rule=rule,
+                write_companions=companions.write_companions,
+                companion_targets=companions.companion_targets,
                 resource_store=self._store,
                 web_client=self._hot_source.web_client() if self._hot_source is not None else self._web,
                 safe_dirs=self._safe_dirs,

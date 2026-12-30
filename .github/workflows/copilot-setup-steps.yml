@@ -17,6 +17,8 @@ concurrency:
 jobs:
   # The job MUST be called 'copilot-setup-steps' to be recognized by GitHub Copilot Agent
   copilot-setup-steps:
+    # (fork) 本 fork 没跑过; 只装依赖.
+    timeout-minutes: 15
     name: Copilot Setup Steps
     runs-on: ubuntu-latest
 

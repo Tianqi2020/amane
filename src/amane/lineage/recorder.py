@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from json import loads
 from typing import TYPE_CHECKING, Any
 
@@ -51,9 +53,7 @@ _DEMOTED_FALLBACK_FIELDS = frozenset({"poster_urls", "thumb_urls", "trailer_urls
 
 CIRCUIT_BASIS = "circuit_open"
 """逐站结论 ``skipped`` 的依据: 站点登录失效熔断期间没发请求."""
-ACCESS_SKIP_BASES = ("circuit_open", "account_suspended", "budget_exhausted")
-"""没发请求是因为站点访问被拦下的几种依据 (登录失效熔断 / 账号被停用 / 请求预算用完): 补抓清单把它们列为 ``circuit_skipped``.
-按需站没触发 (``on_demand_not_triggered``) 也记 ``skipped`` 但不是问题, 不在其内."""
+ACCESS_SKIP_BASES = lineage_fields.ACCESS_SKIP_BASES
 
 
 _SKIPPABLE_STATES = frozenset({"accepted", "stale"})
@@ -157,6 +157,158 @@ def still_holders(snapshots: Mapping[str, Any], urls: Collection[Any]) -> list[s
     ]
 
 
+@dataclass(frozen=True, slots=True)
+class _ValueContext:
+    """(fork) ``build_values`` 一部片里各值共用的输入."""
+
+    snapshots: Mapping[str, Any]
+    states: Mapping[str, str]
+    usable: Sequence[str]
+    """能给值供值的快照键 (去掉排除 / 定不下 / 过期 / 缺失)."""
+    live: Sequence[str]
+    """没过期、没缺失的快照键 (含排除 / 定不下)."""
+    item_sources: Mapping[str, Mapping[str, str]]
+    item_origins: Mapping[str, str]
+    first_layer: FirstLayer
+
+
+@dataclass(slots=True)
+class _Attribution:
+    """(fork) 一个值认到的来源."""
+
+    source: str | None
+    snap_key: str | None = None
+    """按组记的字段 (``r18dev:jp``) 的快照键: 来源列保持站名, 哈希取这个组自己的快照."""
+    steps: list[str] = dataclass_field(default_factory=list)
+    supporters: list[str] = dataclass_field(default_factory=list)
+
+
+def _inherited_row(
+    name: str, row: Mapping[str, Any] | None, first_layer: FirstLayer
+) -> tuple[Mapping[str, Any] | None, str | None]:
+    """(要沿用的旧行, 旧行记的原始网址); 当时没认出来源、现在可能认得出的旧行不沿用."""
+    if row is None or row.get("origin") != "unsourced":
+        return row, None
+    if name == "poster_urls":
+        return None, row.get("resource_url")  # 当时没认出来源: 重新认一次
+    return (None, None) if first_layer.link_holder(row) is not None else (row, None)
+
+
+def _carried_row(
+    name: str,
+    index: int,
+    group: str | None,
+    item: Any,
+    kept_row: Mapping[str, Any],
+    *,
+    task_id: int | None,
+    locked: int,
+) -> dict[str, Any]:
+    """沿用上一条判定的来源信息 (锁定状态按当前的算, 不照抄旧行)."""
+    kept = (
+        "origin",
+        "source_key",
+        "payload_sha256",
+        "derived_from",
+        "steps",
+        "resource_url",
+        "raw_value_hash",
+    )
+    return value_row(
+        name,
+        index,
+        group,
+        item,
+        task_id=task_id,
+        locked=locked,
+        **{key: kept_row.get(key) for key in kept if kept_row.get(key) is not None},
+    )
+
+
+def _attribute(
+    ctx: _ValueContext,
+    name: str,
+    group: str | None,
+    item: Any,
+    source: str | None,
+    origin: str,
+    known_url: str | None,
+) -> _Attribution:
+    """按字段种类认出这个值出自哪个站."""
+    states = ctx.states
+    if name in ("scores", "external_ids", "source_urls", "extrafanart_urls") and group:
+        row_source = group.split(":", 1)[0] if group in ctx.snapshots else (group if group in states else source)
+        picked = _Attribution(row_source, snap_key=group if group in ctx.snapshots else None)
+        if group in states and states[group] in BARRED_STATES:
+            picked.steps.append(f"barred:{states[group]}")
+        return picked
+    if name in lineage_fields.LIST_FIELDS and origin in ("site", "unsourced"):
+        return _attribute_list_item(ctx, name, item, source, origin, known_url)
+    picked = _Attribution(source)
+    if name in ("release_physical", "release_digital") and origin == "unsourced":
+        # 这两个日期没有自己的 ``field_sources``: 引擎逐项记的来源优先, 否则按值在快照里找 (先没被禁用的站, 再被禁用的站).
+        declared = ctx.item_sources.get(name, {}).get(item) if isinstance(item, str) else None
+        holders = [k for k in ctx.live if ctx.snapshots[k].get(name) == item]
+        good = [k for k in holders if k in ctx.usable]
+        holder = declared or (good[0] if good else (holders[0] if holders else None))
+        picked.source = holder
+        if holder is not None and holder in states and states[holder] in BARRED_STATES:
+            picked.steps.append(f"barred:{states[holder]}")
+    elif (
+        origin == "site" and name in lineage_fields.SCALAR_FIELDS and source is not None and source in ctx.snapshots
+    ) and ctx.snapshots[source].get(name) != item:
+        picked.steps.append("processed")
+    return picked
+
+
+def _attribute_list_item(
+    ctx: _ValueContext,
+    name: str,
+    item: Any,
+    source: str | None,
+    origin: str,
+    known_url: str | None,
+) -> _Attribution:
+    """列表字段的一项: 引擎逐项记的来源优先, 否则在快照里按值找."""
+    states, snapshots, usable = ctx.states, ctx.snapshots, ctx.usable
+    picked = _Attribution(source)
+    declared = ctx.item_sources.get(name, {}).get(item) if isinstance(item, str) else None
+    if declared in SOURCES_WITHOUT_SNAPSHOT:  # (fork)
+        picked.source = declared
+        return picked
+    if declared is not None and declared in states:
+        picked.source = declared
+        if states[declared] in BARRED_STATES:
+            picked.steps.append(f"barred:{states[declared]}")
+        elif states[declared] == "demoted" and name in _DEMOTED_FALLBACK_FIELDS:
+            # 演员等作品字段照取值顺序取, 降级站排在前面也不算兜底; 只有商品字段才是最后的兜底.
+            picked.steps.append("demoted_fallback")  # 降级站 (另一个商品) 只作最后的兜底来源
+        return picked
+    supporters = [k for k in usable if item in _snapshot_items(name, snapshots[k])]
+    if source != NFO and source not in supporters:
+        # 字段取自网上的站而这一项在它的快照里按原样找不到 (演员名按演员库改成了展示名等): 旧 NFO 恰好写着同样的值
+        # 也不记成出自旧 NFO (它不是依据), 记在字段的来源站名下并标 processed.
+        supporters = [k for k in supporters if k != NFO]
+    picked.supporters = supporters
+    leaked = [k for k in ctx.live if k not in usable and item in _snapshot_items(name, snapshots[k])]
+    original_url = (ctx.item_origins.get(item) or known_url) if isinstance(item, str) else None
+    stills = still_holders(snapshots, (item, original_url)) if name == "poster_urls" and not supporters else []
+    if stills:
+        preferred = [k for k in stills if k in usable] or stills
+        picked.source = source if source in preferred else preferred[0]
+        picked.steps.append(
+            f"barred:{states[picked.source]}" if states[picked.source] in BARRED_STATES else POSTER_FROM_STILLS
+        )
+    elif supporters:
+        picked.source = supporters[0] if source not in supporters else source
+    elif leaked and not _rewritten_from_source(name, source, usable, snapshots):
+        picked.source = leaked[0]
+        picked.steps.append(f"barred:{states[leaked[0]]}")
+    elif origin == "site":
+        picked.steps.append("processed")
+    return picked
+
+
 def build_values(
     meta: Any,
     field_sources: Mapping[str, str],
@@ -185,14 +337,19 @@ def build_values(
 
     (fork, Q336) ``cast_supporters`` (演员写法 -> 列了她的来源键): 新写的演员行 ``derived_from`` 写全部支持站 (``value_hash`` 不变);
     ``cast_before``: 改前名单, 与现在不同时记在演员行第一行的 ``before_value`` (同 ``flush_scope``)."""
-    item_sources = item_sources or {}
     first_layer = first_layer or FirstLayer()
     inherit = inherit or {}
-    item_origins = item_origins or {}
     locked = set(meta.locked_fields or [])
     states = {key: site_state(snap) for key, snap in snapshots.items()}
-    usable = [key for key, st in states.items() if st not in BARRED_STATES and st not in ("stale", "missing")]
-    live = [key for key, st in states.items() if st not in ("stale", "missing")]
+    ctx = _ValueContext(
+        snapshots=snapshots,
+        states=states,
+        usable=[key for key, st in states.items() if st not in BARRED_STATES and st not in ("stale", "missing")],
+        live=[key for key, st in states.items() if st not in ("stale", "missing")],
+        item_sources=item_sources or {},
+        item_origins=item_origins or {},
+        first_layer=first_layer,
+    )
     rows: list[dict[str, Any]] = []
     for name in sorted(lineage_fields.RECORDED):
         value = getattr(meta, name, None)
@@ -202,102 +359,17 @@ def build_values(
         source = field_sources.get(name)
         origin = _origin_of(name, source, name in locked)
         inherited = {(r.get("item_index"), r.get("item_group"), r.get("value_hash")): r for r in inherit.get(name, ())}
+        is_locked = 1 if name in locked else 0
         for index, group, item in items:
-            kept_row = inherited.get((index, group, value_hash(item))) if name in inherit else None
-            known_url: str | None = None
-            if kept_row is not None and name == "poster_urls" and kept_row.get("origin") == "unsourced":
-                known_url, kept_row = kept_row.get("resource_url"), None  # 当时没认出来源: 重新认一次
-            elif (
-                kept_row is not None
-                and kept_row.get("origin") == "unsourced"
-                and first_layer.link_holder(kept_row) is not None
-            ):
-                kept_row = None
+            kept_row, known_url = _inherited_row(
+                name, inherited.get((index, group, value_hash(item))) if name in inherit else None, first_layer
+            )
             if kept_row is not None:
-                rows.append(
-                    value_row(
-                        name,
-                        index,
-                        group,
-                        item,
-                        task_id=task_id,
-                        locked=1 if name in locked else 0,  # 锁定状态按当前的算, 不照抄旧行
-                        **{
-                            key: kept_row.get(key)
-                            for key in (
-                                "origin",
-                                "source_key",
-                                "payload_sha256",
-                                "derived_from",
-                                "steps",
-                                "resource_url",
-                                "raw_value_hash",
-                            )
-                            if kept_row.get(key) is not None
-                        },
-                    )
-                )
+                rows.append(_carried_row(name, index, group, item, kept_row, task_id=task_id, locked=is_locked))
                 continue
-            row_source = source
-            snap_key = None  # 按组记的字段 (``r18dev:jp``) 的快照键: 来源列保持站名, 哈希取这个组自己的快照
-            steps: list[str] = list((field_notes or {}).get(name, ()))
-            supporters: list[str] = []
-            if name in ("scores", "external_ids", "source_urls", "extrafanart_urls") and group:
-                row_source = group.split(":", 1)[0] if group in snapshots else (group if group in states else source)
-                snap_key = group if group in snapshots else None
-                if group in states and states[group] in BARRED_STATES:
-                    steps.append(f"barred:{states[group]}")
-            elif name in lineage_fields.LIST_FIELDS and origin in ("site", "unsourced"):
-                declared = item_sources.get(name, {}).get(item) if isinstance(item, str) else None
-                if declared in SOURCES_WITHOUT_SNAPSHOT:  # (fork)
-                    row_source = declared
-                elif declared is not None and declared in states:
-                    row_source = declared
-                    if states[declared] in BARRED_STATES:
-                        steps.append(f"barred:{states[declared]}")
-                    elif states[declared] == "demoted" and name in _DEMOTED_FALLBACK_FIELDS:
-                        # 演员等作品字段照取值顺序取, 降级站排在前面也不算兜底; 只有商品字段才是最后的兜底.
-                        steps.append("demoted_fallback")  # 降级站 (另一个商品) 只作最后的兜底来源
-                else:
-                    supporters = [k for k in usable if item in _snapshot_items(name, snapshots[k])]
-                    if source != NFO and source not in supporters:
-                        # 字段取自网上的站而这一项在它的快照里按原样找不到 (演员名按演员库改成了展示名等): 旧 NFO 恰好写着同样的值
-                        # 也不记成出自旧 NFO (它不是依据), 记在字段的来源站名下并标 processed.
-                        supporters = [k for k in supporters if k != NFO]
-                    leaked = [k for k in live if k not in usable and item in _snapshot_items(name, snapshots[k])]
-                    original_url = (item_origins.get(item) or known_url) if isinstance(item, str) else None
-                    stills = (
-                        still_holders(snapshots, (item, original_url))
-                        if name == "poster_urls" and not supporters
-                        else []
-                    )
-                    if stills:
-                        preferred = [k for k in stills if k in usable] or stills
-                        row_source = source if source in preferred else preferred[0]
-                        steps.append(
-                            f"barred:{states[row_source]}"
-                            if states[row_source] in BARRED_STATES
-                            else POSTER_FROM_STILLS
-                        )
-                    elif supporters:
-                        row_source = supporters[0] if source not in supporters else source
-                    elif leaked and not _rewritten_from_source(name, source, usable, snapshots):
-                        row_source = leaked[0]
-                        steps.append(f"barred:{states[leaked[0]]}")
-                    elif origin == "site":
-                        steps.append("processed")
-            elif name in ("release_physical", "release_digital") and origin == "unsourced":
-                # 这两个日期没有自己的 ``field_sources``: 引擎逐项记的来源优先, 否则按值在快照里找 (先没被禁用的站, 再被禁用的站).
-                declared = item_sources.get(name, {}).get(item) if isinstance(item, str) else None
-                holders = [k for k in live if snapshots[k].get(name) == item]
-                good = [k for k in holders if k in usable]
-                row_source = declared or (good[0] if good else (holders[0] if holders else None))
-                if row_source in states and states[row_source] in BARRED_STATES:
-                    steps.append(f"barred:{states[row_source]}")
-            elif (
-                origin == "site" and name in lineage_fields.SCALAR_FIELDS and source is not None and source in snapshots
-            ) and snapshots[source].get(name) != item:
-                steps.append("processed")
+            picked = _attribute(ctx, name, group, item, source, origin, known_url)
+            steps = [*(field_notes or {}).get(name, ()), *picked.steps]
+            row_source, supporters = picked.source, picked.supporters
             mark = translated.get((name, item)) if translated and isinstance(item, str) else None
             if mark is not None:
                 steps = [step for step in steps if step != "processed"]
@@ -318,9 +390,9 @@ def build_values(
             row_origin = "site" if row_source and origin == "unsourced" else origin
             if row_origin == "site" and not row_source:
                 row_origin = "unsourced"
-            lookup = snap_key or row_source
+            lookup = picked.snap_key or row_source
             snap = snapshots.get(lookup) if lookup else None
-            original = (item_origins.get(item) or known_url) if isinstance(item, str) else None
+            original = (ctx.item_origins.get(item) or known_url) if isinstance(item, str) else None
             if name == "actors" and cast_supporters and isinstance(item, str) and cast_supporters.get(item):
                 supporters = list(cast_supporters[item])  # (fork, Q336)
             rows.append(
@@ -335,7 +407,7 @@ def build_values(
                     payload_sha256=payload_sha256(snap) if isinstance(snap, Mapping) else held,
                     derived_from=dumps(supporters) if supporters else None,
                     steps=dumps(steps) if steps else None,
-                    locked=1 if name in locked else 0,
+                    locked=is_locked,
                     **({"resource_url": original, "raw_value_hash": value_hash(original)} if original else {}),
                 )
             )

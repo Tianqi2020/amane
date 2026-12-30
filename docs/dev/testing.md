@@ -95,6 +95,20 @@ CI 的 Python 测试按文件分成几份, 每份一台机器同时跑: Linux 6 
 - **Windows 跑不跑**: PR 一律跑; 手动运行 (`gh workflow run CI --ref <分支>`) 默认只有 `integ/*` 分支跑, 别的分支要跑时加 `-f windows=yes`; main / develop 的推送不跑 (进 main 的都先在 PR 上跑过). 每天 UTC 07:23 定时在 main 上只跑一轮 Windows 测试兜底 (静态检查、Linux 测试、Android 不跑; 并发组带 `-nightly`, 不与 main 的推送互相取消).
 - **静态检查** 拆成 `ci-static-python` (lint、pyright 多线程、ty) 与 `ci-static-web` (生成、前端检查与单测、打包) 两个任务同时跑; 本地 `just ci-static` 仍是两者合起来.
 
+## CI 里跑不到的用例 (fork)
+
+下面这些在 Linux、Windows 两边 CI 都会跳过, 跳过理由写在各用例上. 改到相关代码时在满足条件的电脑上跑.
+
+| 用例 | 条件 | 为什么 CI 不跑 |
+|------|------|----------------|
+| 真 rar: `tests/library/test_rar.py`、`tests/media/test_packs.py`、`tests/api/test_discard_key_export.py`; `tests/cloud115/repack/test_real_rar.py` 另要 `AMANE_REAL_RAR` | WinRAR / rar 7.12+ (解档工具不够, 这些用例要建档) | rar 是收费软件 (免费试用 40 天) |
+| 超分 `tests/sr/test_run.py` | `SR/` 里有 waifu2x、realesrgan, 有 Vulkan 显卡 | CI 机器没有显卡 |
+| 爬虫夹具: `tests/crawlers/test_crawlers.py`、`test_actor_crawlers.py`、`test_giga.py` 与 `test_prestige.py` 的一部分、`tests/observability/test_runner.py` | `just fixtures` 能取到私有仓库 amane-testdata | fork 的 CI 没有部署密钥 |
+| `tests/llm/test_claude_cli.py` 的真调用 | `AMANE_REAL_CLAUDE_CLI=1` 与已登录的 claude | 要账号、产生用量 |
+| `tests/utils/test_script_lang.py` 的开发库名单 | `AMANE_DEV_NAMES_FIXTURE` 指向导出的名单 | 私有数据, 不进仓库 |
+
+转码与声纹用例要的 ffmpeg (带 libx265 与新版 VMAF) 由 CI 用 `scripts/ci_ffmpeg.py` 装; SMB 回环 (`tests/library/test_test_mode_smb.py`) 只在 Windows 上用本机管理共享跑.
+
 ## 测试排队 (全机名额)
 
 本机常有多个线程 / 子代理同时跑 pytest, 满核并行 (`-n logical` / `-n auto`) 会把大家一起拖慢并互相超时. 仓库内置插件 `tests/pytest_slot_queue.py`, 由根目录 `conftest.py` 的 `pytest_plugins` 加载, 所以 `pytest` / `uv run pytest` / `python -m pytest` / `just test` 在本仓库里都会生效, 不靠口头约定:

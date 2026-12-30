@@ -190,7 +190,7 @@ def test_base_copy_is_taken_before_the_branch_upgrades_the_data(
 ) -> None:
     """本分支带基线没有的迁移: 挑片升过 data 之后, 基线的副本仍是在用库的版本."""
     migrations = preview.REPO_ROOT / "src" / "amane" / "db" / "migrations"
-    in_use, newer = "a5e0c7b93d14", "b357e1c9a2f4"
+    in_use, newer = "b7e2f4a19c83", "b357e1c9a2f4"
     source = tmp_path / "source"
     _db_at(source / "amane.db", in_use)
     (source / "config.toml").write_text("", encoding="utf-8")
@@ -238,7 +238,7 @@ def test_a_database_newer_than_the_code_is_left_as_it_is(tmp_path: Path) -> None
     preview.upgrade_copy(tmp_path, src)
 
     assert _revision(tmp_path / "amane.db") == "ffffffffffff"
-    _db_at(tmp_path / "amane.db", "a5e0c7b93d14")
+    _db_at(tmp_path / "amane.db", "b7e2f4a19c83")
     assert not preview.db_newer_than(tmp_path, src)
 
 
@@ -280,7 +280,7 @@ def test_children_read_the_images_in_use_and_cannot_write_there(tmp_path: Path) 
     source, copy = tmp_path / "source", tmp_path / "copy"
     (source / "resources" / "ab").mkdir(parents=True)
     (source / "resources" / "ab" / "x.jpg").write_bytes(b"image")
-    _db_at(source / "amane.db", "a5e0c7b93d14")
+    _db_at(source / "amane.db", "b7e2f4a19c83")
     (copy / "resources").mkdir(parents=True)
 
     done = subprocess.run(

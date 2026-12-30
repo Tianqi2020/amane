@@ -193,14 +193,15 @@ async def organize_preflight(repo: Repository, hot: HotSettings) -> list[GateHit
         if hot.nfo.duplicate_check and film.id in rows.multi_file_films:
             # 内容比对要整行 (文件的实测时长、影片的站点快照)
             whole_file, whole_film = duplicates.files.get(media.id), checked_films.get(film.id)
-            if whole_file is None or whole_film is None:
-                continue
-            found = await find_duplicates(duplicates, whole_file, whole_film, disk=False, also_held=duplicate_held)
-            review = duplicates.reviews.get(media.id)
-            approved = set(review.approved_other_ids or []) if review and review.resolution == "keep_both" else set()
-            if found and not {f.id for f in found} <= approved:
-                duplicate_held.add(media.id)
-                hit(OrganizeGate.DUPLICATE, detail=found[0].path)
+            # (fork) 读库之间被并发删改时缺行: 只跳过查重, 下面的门照查
+            if whole_file is not None and whole_film is not None:
+                found = await find_duplicates(duplicates, whole_file, whole_film, disk=False, also_held=duplicate_held)
+                review = duplicates.reviews.get(media.id)
+                keep_both = review is not None and review.resolution == "keep_both"
+                approved = set(review.approved_other_ids or []) if review and keep_both else set()
+                if found and not {f.id for f in found} <= approved:
+                    duplicate_held.add(media.id)
+                    hit(OrganizeGate.DUPLICATE, detail=found[0].path)
 
         active = bool(film.series) and film.series.strip() in rows.active_series
         misfit_library = libraries.get(library.misfit_target_id or 0)

@@ -10,8 +10,8 @@ from pydantic_ai.providers.anthropic import AnthropicProvider
 from pydantic_ai.providers.openai import OpenAIProvider
 
 from ..enums import ApiType
-from ..utils.claude_models import latest_line  # (fork)
-from .latest_model import LatestClaudeModel  # (fork)
+from ..utils.claude_models import latest_line, previous_line  # (fork)
+from .latest_model import LatestClaudeModel, ModelCatalog, PreviousClaudeModel  # (fork)
 from .timeout_retry import NoTimeoutRetryAnthropic, NoTimeoutRetryOpenAI  # (fork)
 from .tolerant import TolerantChatModel, TolerantResponsesModel
 
@@ -34,6 +34,8 @@ def build_model(
     model: str,
     http_client: httpx2.AsyncClient | None = None,
     sdk_retries_timeouts: bool = True,
+    catalog: ModelCatalog | None = None,
+    previous_of: str | None = None,
 ) -> Model:
     """按 ``api_type`` 构造 ``Model``. ``base_url`` / ``api_key`` / ``model`` 原样交给 provider, 不做改写.
 
@@ -42,6 +44,8 @@ def build_model(
     不检查 ``api_key``: 为空时由 provider 回退环境变量.
 
     (fork) ``sdk_retries_timeouts`` 为假 (翻译路径, 需同时给 ``http_client`` 与 ``api_key``) 时超时不由 SDK 重试, 见 ``timeout_retry``.
+    (fork) 下面两个只对 ``ApiType.ANTHROPIC``: ``catalog`` 让「最新」与「上一版」共用型号列表; ``previous_of`` 是
+    ``claude-<档>-previous`` 要比它旧的那个型号 (主用写的是具体型号时), 不给时比该档最新版旧一版.
     """
 
     def openai_provider() -> OpenAIProvider:  # (fork)
@@ -67,5 +71,7 @@ def build_model(
                 client = NoTimeoutRetryAnthropic(api_key=api_key, base_url=base_url, http_client=http_client)
                 provider = AnthropicProvider(anthropic_client=client)
             if (line := latest_line(model)) is not None:  # (fork) claude-opus-latest 这类写法
-                return LatestClaudeModel(line, provider)
+                return LatestClaudeModel(line, provider, catalog)
+            if (line := previous_line(model)) is not None:  # (fork) 备用型号的「上一版」
+                return PreviousClaudeModel(line, provider, catalog, of=previous_of)
             return AnthropicModel(model, provider=provider)

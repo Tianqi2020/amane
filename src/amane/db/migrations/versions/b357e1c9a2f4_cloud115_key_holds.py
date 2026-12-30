@@ -1,7 +1,7 @@
 """(fork) 钥匙没导出而留着的旧文件, 与用户确认删除的记录
 
 Revision ID: b357e1c9a2f4
-Revises: a5e0c7b93d14
+Revises: b7e2f4a19c83
 Create Date: 2026-12-30 00:00:00
 
 只加一张表, 不改任何旧行.
@@ -15,7 +15,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "b357e1c9a2f4"
-down_revision: str | None = "a5e0c7b93d14"
+down_revision: str | None = "b7e2f4a19c83"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

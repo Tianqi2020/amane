@@ -80,6 +80,10 @@ class FailureReason(StrEnum):
     UNEXPECTED = "unexpected"
 
 
+class SendWithdrawn(Exception):
+    """(fork) 写请求发出前的最后一次核对返回假 (用户取消了): 这次没有发."""
+
+
 class SourceError(Exception):
     """由 invoke_source 写入站点 outcome, 不视为整任务崩溃."""
 

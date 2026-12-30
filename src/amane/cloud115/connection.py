@@ -263,7 +263,9 @@ class ConnectionHub:
             line = await stack.enter_async_context(self.line())
             connection = self._connect(session, hot.cloud115, self._data_dir, line.url if line is not None else None)
             stack.push_async_callback(connection.close)
-            connection.api = GuardedApi(connection.api, self._repo, lambda: self._hot().cloud115)  # 经它发的写请求过闸
+            connection.api = GuardedApi(
+                connection.api, self._repo, lambda: self._hot().cloud115
+            )  # 整理、归档、换包经这个接口的写请求过闸 (传输与云下载不经过)
             return _Open(connection, line, connection_settings(hot), stack.pop_all())
 
     async def _give_back(self, current: _Open) -> None:

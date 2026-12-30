@@ -168,7 +168,7 @@ def test_dev_library_actor_names_local_only() -> None:
     """开发库全部演员名 (仓库外的夹具, 环境变量 AMANE_DEV_NAMES_FIXTURE 指向; 没设就跳过): 没有简体, 日文站来源的多半标日."""
     path = os.environ.get("AMANE_DEV_NAMES_FIXTURE")
     if not path or not Path(path).is_file():
-        pytest.skip("AMANE_DEV_NAMES_FIXTURE 未设置或文件不存在")
+        pytest.skip("要开发库导出的演员名单 (私有数据, 不进仓库), CI 不跑; 本机设 AMANE_DEV_NAMES_FIXTURE")
     names: dict[str, list[str]] = json.loads(Path(path).read_text(encoding="utf-8"))
     japanese = [
         guess_name_script(name, sites, "actor").script

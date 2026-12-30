@@ -221,6 +221,12 @@ class UnmaskSpan(BaseModel):
     """(fork) 大模型打分时说的理由 (``reason`` 是规则的待审理由, 判定要用, 不能被它盖掉)."""
     by_word: bool = False
     """(fork) 这一处按全库同一打码的判定 (人工或大模型) 定的, 不是这部片单独定的."""
+    asked_context: str = Field(default="", exclude_if=lambda value: not value)
+    """(fork) 问大模型时实际发出的这一处的原文 (整句, 打码原样保留; 见 ``unmask_llm._context``). 空 = 没问过或记录早于此字段;
+    空时不写进记录, 旧记录与同样的新结果仍能判为相同."""
+    model: str = Field(default="", exclude_if=lambda value: not value)
+    """(fork) 给这一处打分的大模型型号 (实际作答的; 读不到具体型号时是请求时的型号名). 空 = 没问过或记录早于此字段;
+    空时不写进记录."""
 
 
 def shown_scores(span: UnmaskSpan) -> dict[str, float | None]:

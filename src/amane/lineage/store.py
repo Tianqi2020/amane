@@ -191,6 +191,7 @@ async def _write_cast(
     decided_by: str,
     prior: Sequence[Mapping[str, Any]],
     new_ids: Sequence[int],
+    links_only: bool = False,
 ) -> None:
     """(fork, Q336) 在调用方的事务里算演员表前后差并写 ``cast_changes`` (不提交).
 
@@ -199,7 +200,13 @@ async def _write_cast(
     """
     before = cast.before if cast.before is not None else [cc.CastMember(name) for name in _cast_names(prior)]
     changes = cc.diff_cast(
-        before, cast.after, metadata_id=metadata_id, number=number, variant=variant, renames=cast.renames
+        before,
+        cast.after,
+        metadata_id=metadata_id,
+        number=number,
+        variant=variant,
+        renames=cast.renames,
+        links_known=cast.links_known,
     )
     if not changes:
         return
@@ -212,7 +219,10 @@ async def _write_cast(
     try:
         await conn.execute("SAVEPOINT cast_changes_write")
         try:
-            if new_ids:
+            if links_only:  # 只改了演员连接, 没有新的演员行可锚: 用时间, 同一人来回改挂不撞键
+                occurred = ao.now_iso()
+                anchor = f"relink@{occurred}"
+            elif new_ids:
                 first = min(new_ids)
                 async with conn.execute(f"SELECT created_at FROM {VALUES} WHERE id = ?", (first,)) as cur:
                     found = await cur.fetchone()
@@ -442,7 +452,7 @@ class LineageStore:
         *,
         source: str,
         note: str | None = None,
-    ) -> int:
+    ) -> int | None:
         """存量补记: 一个字段的译文记录 (``record_translation_batch`` 的单条版本)."""
         return (await self.record_translation_batch([(number, variant, field, rows, note)], source=source))[0]
 
@@ -451,25 +461,31 @@ class LineageStore:
         items: Sequence[tuple[str, str, str, Sequence[Mapping[str, Any]], str | None]],
         *,
         source: str,
-    ) -> list[int]:
+    ) -> list[int | None]:
         """存量补记一批 ``(番号, variant, 字段, 译文记录, 备注)``, 一个事务提交 (一页一次, 不逐条提交); 译文记录挂在这部片当前判定下
         (没有判定记 0); 这个字段已有当前记录时不动. 返回每项写入的行数 (幂等: 已记录的为 0).
-        整批失败 (某一行写不进去) 时回滚, 退回逐项各自提交: 坏的那项记 error 并按 0 行跳过, 其余照写."""
+        整批失败 (某一行写不进去) 时回滚, 退回逐项各自提交: 坏的那项记 error 与任务问题、返回 ``None`` (与「已记录过」的 0 区分), 其余照写."""
+        written: list[int | None] = []
         try:
-            return await self._write_translation_items(items, source=source)
-        except Exception:
+            written.extend(await self._write_translation_items(items, source=source))
+            return written
+        except Exception as exc:
             if len(items) <= 1:
-                logger.exception("translation backfill item failed", items=len(items))
-                return [0] * len(items)
-        written: list[int] = []
+                return [self._translation_failed(item, exc) for item in items]
         for item in items:
             try:
                 written.extend(await self._write_translation_items([item], source=source))
             except Exception as exc:
-                logger.exception("translation backfill item failed", number=item[0], field=item[2])
-                task_issues.warn("补记译文来历", item[0], exc)  # (fork)
-                written.append(0)
+                written.append(self._translation_failed(item, exc))
         return written
+
+    @staticmethod
+    def _translation_failed(
+        item: tuple[str, str, str, Sequence[Mapping[str, Any]], str | None], exc: Exception
+    ) -> None:
+        """(fork) 一项译文记录写不进去: 记 error 与任务问题."""
+        logger.error("translation backfill item failed", number=item[0], field=item[2], exc_info=exc)
+        task_issues.warn("补记译文来历", item[0], exc)
 
     async def _write_translation_items(
         self,
@@ -581,49 +597,87 @@ class LineageStore:
         """
         conn = await self.connection()
         async with self._lock:
-            current = await ao.current_rows(conn, JUDGMENTS, {"number": number, "variant": variant})
-            judgment_id = int(current[0]["id"]) if current else 0
-            child = _child_of(current, number, variant)
-            prior = await _actor_rows(conn, number, variant) if cast is not None and "actors" in fields else []
-            actor_ids: list[int] = []
-            for name in fields:
-                batch = [
-                    {**child, **_drop_none(row), "judgment_id": judgment_id} for row in rows if row["field"] == name
-                ]
-                if batch:
-                    ids = await ao.append_rows(
+            try:
+                current = await ao.current_rows(conn, JUDGMENTS, {"number": number, "variant": variant})
+                judgment_id = int(current[0]["id"]) if current else 0
+                child = _child_of(current, number, variant)
+                prior = await _actor_rows(conn, number, variant) if cast is not None and "actors" in fields else []
+                actor_ids: list[int] = []
+                for name in fields:
+                    batch = [
+                        {**child, **_drop_none(row), "judgment_id": judgment_id} for row in rows if row["field"] == name
+                    ]
+                    if batch:
+                        ids = await ao.append_rows(
+                            conn,
+                            VALUES,
+                            batch,
+                            key_columns=("number", "variant", "field"),
+                            source=source,
+                            decided_by=decided_by,
+                            note=note,
+                            commit=False,
+                        )
+                        if name == "actors":
+                            actor_ids = ids
+                    else:
+                        await conn.execute(
+                            f"UPDATE {VALUES} SET superseded_at = ?, superseded_by = 0 "
+                            "WHERE number = ? AND variant = ? AND field = ? AND superseded_by IS NULL",
+                            (ao.now_iso(), number, variant, name),
+                        )
+                if cast is not None and "actors" in fields:  # (fork, Q336)
+                    await _write_cast(
                         conn,
-                        VALUES,
-                        batch,
-                        key_columns=("number", "variant", "field"),
+                        cast,
+                        metadata_id=metadata_id if metadata_id is not None else child.get("metadata_id"),
+                        number=number,
+                        variant=variant,
+                        judgment_id=judgment_id,
+                        task_id=cast.trigger.task_id if cast.trigger else None,
                         source=source,
                         decided_by=decided_by,
-                        note=note,
-                        commit=False,
+                        prior=prior,
+                        new_ids=actor_ids,
                     )
-                    if name == "actors":
-                        actor_ids = ids
-                else:
-                    await conn.execute(
-                        f"UPDATE {VALUES} SET superseded_at = ?, superseded_by = 0 "
-                        "WHERE number = ? AND variant = ? AND field = ? AND superseded_by IS NULL",
-                        (ao.now_iso(), number, variant, name),
-                    )
-            if cast is not None and "actors" in fields:  # (fork, Q336)
+                await conn.commit()
+            except Exception:
+                await conn.rollback()
+                raise
+
+    async def record_cast_links(
+        self,
+        number: str,
+        variant: str,
+        cast: cc.CastWrite,
+        *,
+        metadata_id: int | None,
+        source: str,
+        decided_by: str = "system",
+    ) -> None:
+        """(fork, Q336) 只改了演员连接、名单写法没变: 不写字段取值行, 只记 ``cast_changes`` (沿用当前判定 id)."""
+        conn = await self.connection()
+        async with self._lock:
+            try:
+                current = await ao.current_rows(conn, JUDGMENTS, {"number": number, "variant": variant})
                 await _write_cast(
                     conn,
                     cast,
-                    metadata_id=metadata_id if metadata_id is not None else child.get("metadata_id"),
+                    metadata_id=metadata_id,
                     number=number,
                     variant=variant,
-                    judgment_id=judgment_id,
+                    judgment_id=int(current[0]["id"]) if current else 0,
                     task_id=cast.trigger.task_id if cast.trigger else None,
                     source=source,
                     decided_by=decided_by,
-                    prior=prior,
-                    new_ids=actor_ids,
+                    prior=[],
+                    new_ids=[],
+                    links_only=True,
                 )
-            await conn.commit()
+                await conn.commit()
+            except Exception:
+                await conn.rollback()
+                raise
 
     async def record_cast_changes(self, changes: Sequence[cc.CastChange]) -> cc.WriteOutcome:
         """(fork, Q336) 名单写入之外的演员表改动 (共演记录状态变化等): 带锁追加, 一个事务."""
@@ -732,30 +786,34 @@ class LineageStore:
         """字段分歧清单: 这部片原先当前的分歧整体被这次取代 (这次没有分歧时旧的也标为被取代)."""
         conn = await self.connection()
         async with self._lock:
-            payload = [
-                {
-                    "metadata_id": metadata_id,
-                    "number": number,
-                    "variant": variant,
-                    "task_id": task_id,
-                    "field": row["field"],
-                    "chosen_source": row.get("chosen_source"),
-                    "majority": dumps(row.get("majority")),
-                    "values_by_site": dumps(row.get("values")),
-                }
-                for row in rows
-            ]
-            if payload:
-                await ao.append_rows(
-                    conn, DISAGREEMENTS, payload, key_columns=("number", "variant"), source=source, commit=False
-                )
-            else:
-                await conn.execute(
-                    f"UPDATE {DISAGREEMENTS} SET superseded_at = ?, superseded_by = 0 "
-                    "WHERE number = ? AND variant = ? AND superseded_by IS NULL",
-                    (ao.now_iso(), number, variant),
-                )
-            await conn.commit()
+            try:
+                payload = [
+                    {
+                        "metadata_id": metadata_id,
+                        "number": number,
+                        "variant": variant,
+                        "task_id": task_id,
+                        "field": row["field"],
+                        "chosen_source": row.get("chosen_source"),
+                        "majority": dumps(row.get("majority")),
+                        "values_by_site": dumps(row.get("values")),
+                    }
+                    for row in rows
+                ]
+                if payload:
+                    await ao.append_rows(
+                        conn, DISAGREEMENTS, payload, key_columns=("number", "variant"), source=source, commit=False
+                    )
+                else:
+                    await conn.execute(
+                        f"UPDATE {DISAGREEMENTS} SET superseded_at = ?, superseded_by = 0 "
+                        "WHERE number = ? AND variant = ? AND superseded_by IS NULL",
+                        (ao.now_iso(), number, variant),
+                    )
+                await conn.commit()
+            except Exception:
+                await conn.rollback()
+                raise
 
     async def current_translations(self, number: str, variant: str) -> list[dict[str, Any]]:
         """这部片现行的译文记录 (只读): 字段、输入哈希、输出、模型、译文时间. 判断「原文有没有变」用 (``model_basis`` 是译文等级), 见 ``llm/translator.py::prior_translations``."""
@@ -763,7 +821,7 @@ class LineageStore:
         async with conn.execute(
             f"SELECT field, input_sha256, output, model, model_basis, translated_at FROM {TRANSLATIONS}"
             " WHERE number = ? AND variant = ? AND superseded_by IS NULL AND input_sha256 IS NOT NULL AND output IS NOT NULL"
-            " ORDER BY id",
+            " ORDER BY +id",  # ``+id``: 走番号索引, 同 ``append_only._select``
             (number, variant),
         ) as cur:
             cols = [d[0] for d in cur.description]

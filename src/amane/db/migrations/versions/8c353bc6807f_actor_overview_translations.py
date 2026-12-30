@@ -8,6 +8,10 @@ Revises: 7192fb1c478c
 Create Date: 2026-12-10 12:00:00.000000
 """
 
+import hashlib
+import html
+import re
+import unicodedata
 from collections.abc import Sequence
 
 import sqlalchemy as sa
@@ -19,6 +23,32 @@ revision: str = "8c353bc6807f"
 down_revision: str | None = "7192fb1c478c"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
+
+_LINE_BREAK = re.compile(r"(?i)<br\s*/?>")
+_BLOCK_END = re.compile(r"(?i)</(?:p|div|li|h[1-6]|tr|td|section|article)\s*>")
+_TAG = re.compile(r"</?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^<>]*?)?/?>")
+_UNICODE_SPACES = re.compile("[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]")
+_BLANK_RUN = re.compile(r"\n{3,}")
+_ILLEGAL_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff\ufeff\ufffe\uffff]")
+_MISSING_TARGET = re.compile(
+    r"^[参參]数?數?所指定的目[标標][页頁]面不存在[^\n]*(?:\n+(?![^\n]*[。！？!?])[^\n，,、（）()]{1,30}(?=\n|\Z))*",
+    re.MULTILINE,
+)
+_FULLWIDTH_ENTITY = re.compile(r"[&＆][#＃][0-9０-９xXｘＸa-fA-Fａ-ｆＡ-Ｆ]+[;；]")
+
+
+def _overview_hash(value: str) -> str | None:
+    text = html.unescape(_FULLWIDTH_ENTITY.sub(lambda m: unicodedata.normalize("NFKC", m.group(0)), value))
+    text = _LINE_BREAK.sub("\n", text)
+    text = _BLOCK_END.sub("\n\n", text)
+    text = _TAG.sub("", text)
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = _UNICODE_SPACES.sub(" ", text)
+    text = _ILLEGAL_XML.sub("", text)
+    text = "\n".join(line.strip() for line in text.split("\n"))
+    text = _MISSING_TARGET.sub("", text)
+    text = _BLANK_RUN.sub("\n\n", text).strip()
+    return hashlib.sha256(text.encode()).hexdigest() if text else None
 
 
 def upgrade() -> None:
@@ -60,15 +90,16 @@ def upgrade() -> None:
 
 
 def _backfill_overview_hash() -> None:
-    """给现有演员回填 overview_hash (规整规则与 ``utils/text.py::overview_source_hash`` 一致), 分批提交."""
-    from amane.utils.text import overview_source_hash
+    """给现有演员回填 overview_hash. 分批逐行更新, 不中途提交 (整次升级一个事务).
 
+    规整规则是本文件内的固定快照 (取自 ``utils/text.py::overview_source_hash``), 以后规则再改, 旧库重放结果不变.
+    """
     conn = op.get_bind()
     actors = sa.table("actors", sa.column("id", sa.Integer), sa.column("overview", sa.Text), sa.column("overview_hash"))
     rows = conn.execute(sa.select(actors.c.id, actors.c.overview).where(actors.c.overview.is_not(None))).all()
     for start in range(0, len(rows), 500):
         for actor_id, overview in rows[start : start + 500]:
-            digest = overview_source_hash(overview)
+            digest = _overview_hash(overview)
             if digest:
                 conn.execute(sa.update(actors).where(actors.c.id == actor_id).values(overview_hash=digest))
 

@@ -246,3 +246,28 @@ async def test_confirmed_review_ignores_list_order(repo: Repository) -> None:
     assert first.id is not None
     await repo.resolve_identity(first.id, IdentityResolution.CONFIRMED)
     assert (await hold(["丙", "乙"])).status is IdentityReviewStatus.RESOLVED
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_clear_pending_keeps_choice_made_between_read_and_write(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork, Q380) 程序读到「待确认」之后用户在审核页处理了: 写锁内复核, 用户的选择与撤销依据不被盖掉."""
+    media_id, meta_id = await _seed(repo)
+    await _hold(repo, media_id, meta_id)
+    read = repo.get_identity_review_by_media
+    prev_state = {"status": "pending", "resolution": None, "released_sites": ["javdb"]}
+
+    async def read_then_user_clicks(media_file_id: int):
+        review = await read(media_file_id)
+        assert review is not None and review.id is not None
+        await repo.resolve_identity(review.id, IdentityResolution.ONLINE, only_pending=True, prev_state=prev_state)
+        return review
+
+    monkeypatch.setattr(repo, "get_identity_review_by_media", read_then_user_clicks)
+    assert await repo.clear_pending_identity(media_id, IdentityResolution.RECHECKED) is False
+    after = await read(media_id)
+    assert after is not None
+    assert (after.status, after.resolution) == (IdentityReviewStatus.RESOLVED, IdentityResolution.ONLINE)
+    assert after.prev_state == prev_state
+    assert after.verdict is IdentityVerdict.NO and after.prior_findings is None

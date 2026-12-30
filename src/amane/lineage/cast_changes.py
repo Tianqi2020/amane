@@ -302,6 +302,7 @@ ORIGIN_REASONS: Final[Mapping[str, tuple[Reason, TriggerKind]]] = {
     "choose_source": (Reason.CHOOSE_SOURCE, TriggerKind.MANUAL),
     "nfo_review": (Reason.NFO_REVIEW, TriggerKind.MANUAL),
     "merge_entries": (Reason.MERGE_ENTRIES, TriggerKind.MANUAL),
+    "undo_restore": (Reason.MANUAL, TriggerKind.MANUAL),
 }
 """``lineage_entry`` / ``lineage_write`` 的 ``origin`` → (默认原因码, 触发种类), ``flush_scope`` 路径用 (S1). 表里没有的 origin
 (如 ``upsert``) 记 ``unexplained`` / 触发 ``other``, ``signal`` 写 ``origin:<名字>``, 由自检计数暴露, 不猜. ``annotate_cast(reason=...)`` 给了原因时以它为准.
@@ -548,7 +549,13 @@ class CastNote:
     refs: dict[str, Any] = field(default_factory=dict)
     """进 ``CastTrigger.refs``."""
     renames: dict[str, str] = field(default_factory=dict)
-    """旧写法 → 新写法: ``diff_cast(renames=...)`` 据此把一删一加配成 ``renamed`` (``flush_scope`` 路径不知道演员 id)."""
+    """旧写法 → 新写法: ``diff_cast(renames=...)`` 据此把一删一加配成 ``renamed``."""
+    actor_ids_before: dict[str, int] | None = None
+    """改前连着的演员: 写法 → 演员 id (``guard.note_cast_links`` 取; 键含展示名、别名与 ``key:<match_key>``). None 表示没取过, 即不知道."""
+    actor_ids: dict[str, int] | None = None
+    """改后连着的演员, 键同上."""
+    names: list[str] | None = None
+    """改后的名单; 只改了演员连接、名单写法没变时, ``flush_scope`` 靠它记 ``relinked``."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -567,6 +574,8 @@ class CastWrite:
     trigger: CastTrigger | None = None
     certainty: Certainty = Certainty.RECORDED
     renames: Mapping[str, str] = field(default_factory=dict)
+    links_known: bool = False
+    """``before`` / ``after`` 的 ``actor_id`` 是从关联行取全了的: None 表示没挂演员 (见 ``diff_cast``)."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -752,6 +761,7 @@ def diff_cast(
     number: str = "",
     variant: str = "",
     renames: Mapping[str, str] | None = None,
+    links_known: bool = False,
 ) -> list[CastChange]:
     """改前 / 改后名单的逐人差异 (纯函数). 只填结构字段; 原因默认 ``unexplained``, 由解释器补. 名单只是顺序变了不记.
 
@@ -763,6 +773,7 @@ def diff_cast(
     4. ``match_key`` 相同 (全半角、大小写、简繁等).
 
     配上的一对: 两边 id 都已知且不同 → ``relinked``; 否则写法不同 → ``renamed``, 相同 → 没有变动 (一边 id 不知道不算变).
+    ``links_known``: 两边的演员 id 是从关联行取全了的, None 就是「没挂演员」; 写法相同而一边没挂、一边挂着也记 ``relinked`` (补挂 / 摘掉).
     没配上的: 改后有的 → ``added``, 改前有的 → ``removed``. 输出顺序: 按改后名单顺序给出加入 / 改名 / 改连接, 再按改前顺序给出删出.
     """
     old = _members(before)
@@ -800,10 +811,12 @@ def diff_cast(
             )
             continue
         prev = old[bi]
-        relinked = prev.actor_id is not None and member.actor_id is not None and prev.actor_id != member.actor_id
+        relinked = prev.actor_id != member.actor_id and (
+            (links_known and prev.name == member.name) or (prev.actor_id is not None and member.actor_id is not None)
+        )
         if not relinked and prev.name == member.name:
             continue
-        actor_id = member.actor_id if member.actor_id is not None else prev.actor_id
+        actor_id = member.actor_id if relinked or member.actor_id is not None else prev.actor_id
         out.append(
             CastChange(
                 **base,

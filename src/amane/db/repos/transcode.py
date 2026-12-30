@@ -184,10 +184,28 @@ class TranscodeRepoMixin(RepositoryMixinBase):
             return (await session.exec(stmt)).first()
 
     async def change_transcode_job(self, job_id: int, **changes: Unpack[TranscodeChanges]) -> TranscodeJob:
+        row = await self._change_transcode(job_id, None, changes)
+        assert row is not None
+        return row
+
+    async def move_transcode_job(
+        self, job_id: int, *, frm: Collection[TranscodeStatus], **changes: Unpack[TranscodeChanges]
+    ) -> TranscodeJob | None:
+        """现在的状态在 ``frm`` 里才改 (同一次写事务里读改写), 否则不改, 返回空.
+
+        取消与服务自己写状态会交错, 改 ``status`` 都走这里, 免得用读到的旧状态盖掉对方刚写的.
+        """
+        return await self._change_transcode(job_id, frm, changes)
+
+    async def _change_transcode(
+        self, job_id: int, frm: Collection[TranscodeStatus] | None, changes: TranscodeChanges
+    ) -> TranscodeJob | None:
         async with self._write_session() as session:
             row = await session.get(TranscodeJob, job_id)
             if row is None:
                 raise LookupError(f"没有这件转码 {job_id}")
+            if frm is not None and row.status not in frm:
+                return None
             merged = {**changes}
             if "plan" in changes:
                 plan = dict(changes["plan"])

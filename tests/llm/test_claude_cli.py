@@ -387,7 +387,8 @@ def test_build_adjudicator_provider_switch() -> None:
 
 
 @pytest.mark.skipif(
-    not os.environ.get("AMANE_REAL_CLAUDE_CLI"), reason="set AMANE_REAL_CLAUDE_CLI=1 to call the real claude"
+    not os.environ.get("AMANE_REAL_CLAUDE_CLI"),
+    reason="真调 claude 要登录账号并产生用量, CI 不跑; 本机设 AMANE_REAL_CLAUDE_CLI=1",
 )
 @pytest.mark.asyncio(loop_scope="function")
 async def test_real_claude_cli_roundtrip(tmp_path: Any) -> None:
@@ -630,3 +631,124 @@ async def test_timeout_logs_the_output_received_before_it(
         assert await _client(tmp_path).ask("A-1", "s", "u") == "ok"
     failed = next(e for e in logs if e["event"] == "claude cli attempt failed")
     assert failed.get("partial") == partial
+
+
+def _result(result: str = "ok", *, is_error: bool = False, **extra: Any) -> bytes:
+    obj = {"type": "result", "subtype": "success", "is_error": is_error, "result": result, **extra}
+    return json.dumps(obj, ensure_ascii=False).encode("utf-8")
+
+
+def _usage(model: str) -> dict[str, Any]:
+    return {model: {"outputTokens": 5}}
+
+
+def _option(call: dict[str, Any], name: str) -> str | None:
+    args = call["args"]
+    return args[args.index(name) + 1] if name in args else None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_model_is_given_per_call(fake_run: Any, tmp_path: Any) -> None:
+    fake = fake_run(_done(_stdout("ok")))
+    client = _client(tmp_path)
+    await client.ask("A-1", "s", "u", model="claude-opus-latest")
+    await client.ask("A-2", "s", "u", model="claude-opus-5-5")
+    await client.ask("A-3", "s", "u")
+    assert [_option(c, "--model") for c in fake.calls] == ["opus", "claude-opus-5-5", "sonnet"]
+    assert not any("--fallback-model" in c["args"] for c in fake.calls)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_asking_the_backup_is_a_fresh_identical_request(fake_run: Any, tmp_path: Any) -> None:
+    """(fork) 主用被拦后问备用: 新起进程, 命令行只有型号不同, 输入一字不差, 不续接会话."""
+    fake = fake_run(_done(_stdout(BLOCKED, is_error=True)), _done(_stdout("ok")))
+    client = _client(tmp_path)
+    assert (await client.ask_answer("A-1", "系统", "题面", model="claude-opus-5-6")).failure == "内容审核拦截"
+    assert await client.ask("A-1", "系统", "题面", model="claude-opus-5-5") == "ok"
+    first, second = fake.calls
+    assert [(a, b) for a, b in zip(first["args"], second["args"], strict=True) if a != b] == [
+        ("claude-opus-5-6", "claude-opus-5-5")
+    ]
+    assert first["input"] == second["input"] == "题面".encode()
+    assert not {"--resume", "--continue", "-r", "-c"} & set(second["args"])
+
+
+@pytest.mark.parametrize(
+    ("model", "backup", "expected"),
+    [
+        ("claude-opus-latest", "claude-opus-5-5", "claude-opus-5-5"),
+        ("claude-opus-5-5", "claude-opus-latest", "opus"),
+        ("claude-opus-latest", "opus", None),
+        ("claude-opus-5-5", "claude-opus-5-5", None),
+        ("claude-opus-5-5", None, None),
+        ("", "claude-opus-5-5", None),
+    ],
+)
+def test_fallback_model_is_passed_only_when_it_differs(model: str, backup: str | None, expected: str | None) -> None:
+    args = ClaudeCliClient(model=model)._args("claude", "sys", fallback_model=backup)
+    assert _option({"args": args}, "--fallback-model") == expected
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("model", "backup", "answered", "switched"),
+    [
+        ("claude-opus-latest", "claude-opus-5-5", "claude-opus-5-5", True),
+        ("claude-opus-latest", "claude-opus-5-5", "claude-opus-5-5-20260101", True),
+        ("claude-opus-latest", "claude-opus-5-5", "claude-opus-5-6", False),
+        ("claude-opus-5-5", "claude-opus-latest", "claude-opus-5-6", True),
+        ("claude-opus-5-5", "claude-opus-latest", "claude-opus-5-5[1m]", False),
+        ("claude-opus-latest", "claude-sonnet-latest", "claude-sonnet-5-6", True),
+        ("claude-opus-latest", None, "claude-opus-5-5", False),
+    ],
+)
+async def test_tells_when_claude_code_switched_by_itself(
+    fake_run: Any, tmp_path: Any, model: str, backup: str | None, answered: str, switched: bool
+) -> None:
+    fake_run(_done(_result(modelUsage=_usage(answered), stop_reason="end_turn")))
+    answer = await _client(tmp_path).ask_answer("A-1", "s", "u", model=model, fallback_model=backup)
+    assert (answer.model, answer.by_cli_fallback, answer.stop_reason) == (answered, switched, "end_turn")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("response", "category", "calls"),
+    [
+        (_done(_result("There's an issue with the selected model (x).", is_error=True), 1), "型号不可用", 1),
+        (_done(_result("API Error", is_error=True, api_error_status=404), 1), "型号不可用", 1),
+        (_done(_result("API Error: 529 overloaded_error", is_error=True), 1), "过载", 2),
+        (_done(_result("API Error: 429 rate_limit_error", is_error=True), 1), "接口限流", 2),
+        (_done(b"", 1, b"API Error: Connection error."), "连不上接口", 2),
+        (_done(_result("Please run /login", is_error=True), 1), "登录或密钥被拒", 2),
+        (_done(_result("API Error: 500", is_error=True, api_error_status=500), 1), "CLI 退出码 1", 2),
+        (_done(_result("", stop_reason="refusal")), "内容审核拦截", 1),
+    ],
+)
+async def test_failure_categories_and_same_model_retry(
+    fake_run: Any, tmp_path: Any, response: Any, category: str, calls: int
+) -> None:
+    fake = fake_run(response)
+    answer = await _client(tmp_path).ask_answer("A-1", "s", "u")
+    assert (answer.text, answer.failure, len(fake.calls)) == (None, category, calls)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_failed_result_still_reports_the_model(fake_run: Any, tmp_path: Any) -> None:
+    fake_run(_done(_result("boom", is_error=True, modelUsage=_usage("claude-opus-5-5")), 1))
+    answer = await _client(tmp_path).ask_answer(
+        "A-1", "s", "u", model="claude-opus-latest", fallback_model="claude-opus-5-5"
+    )
+    assert (answer.model, answer.by_cli_fallback) == ("claude-opus-5-5", True)
+
+
+def test_env_strips_model_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork) 从会话里重启的开发版带着默认型号变量; 带进子进程「最新」就会被改掉."""
+    names = (
+        "ANTHROPIC_DEFAULT_OPUS_MODEL",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL",
+        "ANTHROPIC_MODEL",
+        "ANTHROPIC_SMALL_FAST_MODEL",
+    )
+    for name in names:
+        monkeypatch.setenv(name, "claude-opus-5-5")
+    assert not set(names) & set(ClaudeCliClient(model="m")._env())

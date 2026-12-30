@@ -317,3 +317,111 @@ def test_config_minor_words_is_always_on() -> None:
     from amane.config.manager import UnmaskConfig
 
     assert UnmaskConfig(minor_words=False).minor_words is True
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("前の文。女子●生と。次の文", "女子●生と。"),
+        ("前の文！！女子●生と？次の文", "女子●生と？"),
+        ("一行目\n女子●生と\r\n三行目", "女子●生と"),
+        ("「帰る。」女子●生は「やめて！」と叫ぶ。終わり。", "女子●生は「やめて！」と叫ぶ。"),
+        ("Ver. 3.5 of Dr. J. K. Smith e.g. this 女子●生. Next one.", "Ver. 3.5 of Dr. J. K. Smith e.g. this 女子●生."),
+        ("First one. Vol. 2 女子●生 ep. two... Last", "Vol. 2 女子●生 ep. two..."),
+    ],
+)
+def test_prompt_window_is_the_whole_sentence(text: str, expected: str) -> None:
+    [question] = build_questions([_record(text)])
+    assert question.window == expected
+
+
+def test_prompt_window_is_not_capped_at_forty_characters() -> None:
+    sentence = "あ" * 248 + "女子●生" + "い" * 248
+    [question] = build_questions([_record(f"前。{sentence}。後")])
+    assert question.window == sentence + "。"
+
+
+def test_long_sentence_is_cut_to_the_limit_per_side() -> None:
+    # 没有标点和空格: 两侧都按 250 字硬切 (打码处「女子●生」的起点在打码字, 前后的「女子」「生」算在两侧里).
+    [plain] = build_questions([_record("あ" * 400 + "女子●生" + "い" * 400)])
+    left, right = plain.window.split("●")
+    assert (len(left), len(right)) == (250, 250)
+    assert left.endswith("あ女子") and right.startswith("生い")
+    # 限内靠边处有标点 / 空格: 停在那里.
+    text = "あ" * 100 + "、" + "か" * 230 + "女子●生" + "き" * 230 + "、" + "い" * 100
+    [soft] = build_questions([_record(text)])
+    assert soft.window == "か" * 230 + "女子●生" + "き" * 230 + "、"
+
+
+def test_each_span_gets_its_own_sentence() -> None:
+    record = _record("女子●生の話。別の女子●生と女子●生。")
+    windows = [q.window for q in build_questions([record])]
+    assert windows == ["女子●生の話。", "別の女子●生と女子●生。", "別の女子●生と女子●生。"]
+
+
+@pytest.mark.asyncio
+async def test_sent_context_is_kept_on_the_record() -> None:
+    record = _record("前の話。女子●生と。")
+    # 旧记录 / 没问过的处不写这个字段.
+    assert "asked_context" not in record.spans[0].model_dump(mode="json")
+    [done], _ = await resolve_with_llm(_Asker("高", 0.95), "N-1", "片名", [record], 0.8)
+    assert done.spans[0].asked_context == "女子●生と。"
+    assert done.spans[0].model_dump(mode="json")["asked_context"] == "女子●生と。"
+    # 沿用上次答案 (不再问): 文字跟着沿用.
+    [pending], _ = await resolve_with_llm(_Asker("高", 0.95), "N-1", "片名", [record], 0.99)
+    pending = pending.model_copy(update={"spans": [pending.spans[0].model_copy(update={"asked_context": "当时发的"})]})
+    quiet = _Asker("高", 0.95)
+    [again], stats = await resolve_with_llm(quiet, "N-1", "片名", [record], 0.99, [pending])
+    assert quiet.calls == [] and stats.cached == 1 and again.spans[0].asked_context == "当时发的"
+    # 请求失败: 没有得到答复, 不记.
+    [failed], _ = await resolve_with_llm(_Asker("高", 0.95, fail=True), "N-1", "片名", [record], 0.8)
+    assert failed.spans[0].asked_context == ""
+
+
+class _ModelAsker(_Asker):
+    """(fork) 答复带作答型号的提问方."""
+
+    def __init__(self, model: str, *, tie: bool = False, fail: bool = False) -> None:
+        super().__init__("高", 0.95, fail=fail)
+        self.model, self.tie = model, tie
+
+    async def adjudicate_unmask(
+        self, number: str, title: str, questions: Sequence[UnmaskQuestion]
+    ) -> dict[int, UnmaskRuling] | None:
+        got = await super().adjudicate_unmask(number, title, questions)
+        if got is None:
+            return None
+        both = {"中": 0.95, "高": 0.95}  # 两个候选都过门槛: 进待审
+        return {
+            i: r.model_copy(update={"model": self.model, "scores": both if self.tie else r.scores})
+            for i, r in got.items()
+        }
+
+
+@pytest.mark.asyncio
+async def test_answering_model_is_kept_per_span() -> None:
+    record = _record("女子●生と。")
+    # 旧记录 / 没问过的处不写这个字段.
+    assert "model" not in record.spans[0].model_dump(mode="json")
+    # 填上与进待审的处都记.
+    [done], _ = await resolve_with_llm(_ModelAsker("claude-opus-5-5"), "N-1", "片名", [record], 0.8)
+    assert done.spans[0].model_dump(mode="json")["model"] == "claude-opus-5-5"
+    [pending], _ = await resolve_with_llm(_ModelAsker("claude-opus-5-5", tie=True), "N-1", "片名", [record], 0.8)
+    assert pending.spans[0].status is UnmaskStatus.REVIEW and pending.spans[0].model == "claude-opus-5-5"
+    # 请求失败: 不记.
+    [failed], _ = await resolve_with_llm(_ModelAsker("claude-opus-5-5", fail=True), "N-1", "片名", [record], 0.8)
+    assert "model" not in failed.spans[0].model_dump(mode="json")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tie", [False, True])
+async def test_reused_answer_keeps_its_model(tie: bool) -> None:
+    record = _record("女子●生と。")
+    [prior], _ = await resolve_with_llm(_ModelAsker("claude-opus-5-5", tie=tie), "N-1", "片名", [record], 0.8)
+    quiet = _ModelAsker("claude-opus-5-6")
+    [again], stats = await resolve_with_llm(quiet, "N-1", "片名", [record], 0.8, [prior])
+    assert quiet.calls == [] and stats.cached == 1 and again.spans[0].model == "claude-opus-5-5"
+    # 旧记录没记型号: 沿用时留空, 不补.
+    old = prior.model_copy(update={"spans": [prior.spans[0].model_copy(update={"model": ""})]})
+    [kept], _ = await resolve_with_llm(quiet, "N-1", "片名", [record], 0.8, [old])
+    assert quiet.calls == [] and "model" not in kept.spans[0].model_dump(mode="json")

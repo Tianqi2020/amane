@@ -8,7 +8,6 @@ from sqlalchemy import Table, UniqueConstraint, text
 from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..db.actor_page_index import note_actor_rows
 from ..db.removal_log import record_row
 
 _IN_CHUNK = 500
@@ -143,6 +142,9 @@ async def find_row(session: AsyncSession, table: str, key: Mapping[str, Any]) ->
 def _written(session: AsyncSession, table: str, *ids: Any) -> None:
     """(fork) 这里的写入不经 ORM: 改到演员时登记, 提交后内存索引才会重读."""
     if table == "actors":
+        # 放在这里: 演员索引经 aggregate → media 走到仓库层, 顶层导入会和本包成环
+        from ..db.actor_page_index import note_actor_rows
+
         note_actor_rows(session, [i for i in ids if i is not None])
 
 

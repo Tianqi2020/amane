@@ -8,6 +8,9 @@
   不设下限; 两个以上达到门槛、或最高分并列, 进待审. 只填候选里的字; 不在候选里的字打分达到门槛 (模型认为候选里没有对的) 也进待审.
   没给全部候选打分的题按「没答」处理: 仍待审、答复不留存, 下次重问. 采用的记 ``method=llm``、把握度与理由, 审核页能看到,
   人工判定 (第二层) 优先于它, 用户可以改判.
+- (用户 12-27, 清单 A-32) 题面里每一处给打码所在的整句, 打码两侧各不超过 250 字 (见 ``_context``); 同一句有几处打码时各处
+  各出一题、各带一份整句. 这次问到并得到答复的处, 发出去的那段文字记在 ``UnmaskSpan.asked_context``, 沿用旧答案时跟着沿用.
+  作答的型号记在 ``UnmaskSpan.model``, 同样跟着沿用; 旧记录没记的留空, 不补. 备用型号答的与主用答的一样用.
 - 已经按模型答案填好的处又判到时 (候选变了、强制重新裁决): 两个以上达到门槛 → 退回打码、进待审 (用户 12-29); 否则新的最高把握度
   比现在填的高才换. 只限模型填的, 人工判定与用户改过的不动.
 - 各候选的分数与模型的理由记在 ``UnmaskSpan.scores`` / ``model_reason`` (填上或进待审都记), 审核页列出.
@@ -28,8 +31,42 @@ from ..enums import MetadataField
 from . import unmask_guards as guards
 from .unmask import UNSEEN_REASON, FieldUnmask, UnmaskMethod, UnmaskSpan, UnmaskStatus
 
-_WINDOW = 40
-"""题面里打码两侧各取几个字."""
+_SIDE_LIMIT = 250
+"""题面里打码两侧各最多几个字 (用户 12-27)."""
+
+_CUT_SEEK = 50
+"""超长截断时, 从截断处往里找标点 / 空格的字数; 找不到就按字数硬切."""
+
+_SENTENCE_END = re.compile(r"(?P<mark>[。｡！？!?.．]+)(?P<close>[」』】》〉）)\]］”’\"']*)|[\r\n\u2028\u2029]+")
+"""句末: 句号、问号、感叹号 (连同后面的右引号、右括号) 或换行. 英文句点另按 ``_period_ends`` 判."""
+
+_SOFT_BREAK = re.compile(r"[、，,；;：:・\s）)」』】》〉]")
+
+_ABBREVIATIONS = frozenset(
+    {
+        "mr",
+        "mrs",
+        "ms",
+        "dr",
+        "prof",
+        "sr",
+        "jr",
+        "st",
+        "mt",
+        "no",
+        "vol",
+        "vs",
+        "etc",
+        "inc",
+        "ltd",
+        "co",
+        "ft",
+        "feat",
+        "ver",
+        "ep",
+        "approx",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -42,7 +79,7 @@ class UnmaskQuestion:
     start: int
     masked: str
     window: str
-    """打码处前后的原文 (打码原样保留)."""
+    """打码所在整句的原文 (打码原样保留), 两侧各不超过 ``_SIDE_LIMIT`` 字."""
     options: tuple[str, ...]
 
 
@@ -56,6 +93,8 @@ class UnmaskRuling(BaseModel):
     scores: dict[str, Confidence] = Field(default_factory=dict)
     """字 → 把握度. 解析出的答复必含全部候选, 可能带不在候选里的字."""
     reason: str = ""
+    model: str = ""
+    """作答的型号, 由发请求的一方填 (不从答复正文读); 不知道为空."""
 
 
 class _Scored(BaseModel):
@@ -118,8 +157,52 @@ def _askable_in(record: FieldUnmask, span: UnmaskSpan) -> bool:
     return askable(span) and not all(_refused(record, span, option) for option in span.options)
 
 
+def _period_ends(text: str, mark_start: int, after: int) -> bool:
+    """英文句点算不算句末: 后面要是结尾, 或空白且下一个词不以小写字母或数字开头 (``Ver. 3``); 缩写 (``Mr.``、``Vol.``) 和单个字母 (``J. K.``) 不算."""
+    rest = text[after:]
+    if not rest:
+        return True
+    if not rest[0].isspace() or rest.lstrip()[:1].islower() or rest.lstrip()[:1].isdigit():
+        return False
+    word = re.search(r"[A-Za-z]+$", text[:mark_start])
+    return word is None or (len(word.group()) > 1 and word.group().lower() not in _ABBREVIATIONS)
+
+
+def _sentence_breaks(text: str) -> list[int]:
+    """各句结束处的下标 (句末标点归前一句)."""
+    out: list[int] = []
+    for match in _SENTENCE_END.finditer(text):
+        mark = match["mark"]
+        if mark is not None:
+            # 「やめて！」と…: 引语后接 と / って 的还是同一句.
+            if match["close"] and text[match.end() : match.end() + 1] in ("と", "っ"):
+                continue
+            if not mark.strip(".．") and not _period_ends(text, match.start(), match.end()):
+                continue
+        out.append(match.end())
+    return out
+
+
+def _context(text: str, begin: int, finish: int) -> str:
+    """``text[begin:finish]`` (一处打码) 所在的整句; 打码某一侧超过 ``_SIDE_LIMIT`` 字时截到限内, 尽量停在标点或空格处."""
+    breaks = _sentence_breaks(text)
+    head = max((i for i in breaks if i <= begin), default=0)
+    tail = min((i for i in breaks if i >= finish), default=len(text))
+    left = text[head:begin].lstrip()
+    right = text[finish:tail].rstrip()
+    if len(left) > _SIDE_LIMIT:
+        piece = left[-_SIDE_LIMIT - 1 :]  # 多带一个字: 限外那个字就是标点时不用再往里切
+        cut = _SOFT_BREAK.search(piece, 0, _CUT_SEEK)
+        left = piece[cut.end() :] if cut else piece[1:]
+    if len(right) > _SIDE_LIMIT:
+        piece = right[: _SIDE_LIMIT + 1]
+        cuts = [m.end() for m in _SOFT_BREAK.finditer(piece, len(piece) - _CUT_SEEK)]
+        right = piece[: min(cuts[-1], _SIDE_LIMIT) if cuts else _SIDE_LIMIT]
+    return left + text[begin:finish] + right
+
+
 def _window(record: FieldUnmask, span: UnmaskSpan) -> str:
-    """打码处前后的原文; 同一段里所有打码位一律还原成打码字本身 (旧 NFO 补过的字不给大模型当提示, 不论是这一处还是旁边的)."""
+    """打码所在整句的原文 (见 ``_context``); 同一段里所有打码位一律还原成打码字本身 (旧 NFO 补过的字不给大模型当提示, 不论是这一处还是旁边的)."""
     text = record.original
     for other in sorted(record.spans, key=lambda x: x.start, reverse=True):
         text = text[: other.start] + other.masked + text[other.end :]
@@ -127,7 +210,7 @@ def _window(record: FieldUnmask, span: UnmaskSpan) -> str:
     shift = sum(len(o.masked) - (o.end - o.start) for o in record.spans if o.start < span.start)
     begin = span.start + shift
     finish = begin + len(span.masked)
-    return text[max(0, begin - _WINDOW) : finish + _WINDOW]
+    return _context(text, begin, finish)
 
 
 def build_questions(records: Sequence[FieldUnmask]) -> list[UnmaskQuestion]:
@@ -246,10 +329,12 @@ def apply_rulings(
     rulings: Mapping[int, UnmaskRuling],
     min_confidence: float,
     held: Sequence[FieldUnmask] = (),
+    contexts: Mapping[int, str] | None = None,
 ) -> list[FieldUnmask]:
     """按 ``pick`` 把答案套进记录: 那一处改为已还原 (``method=llm``), 还原后的值同步改; 其余原样. 返回新记录 (不改入参).
 
-    ``held`` 是填着模型答案的现有记录: 新答案里两个以上达到门槛时那一处退回待审; 否则只有把握度更高才换, 不更高就保持原来那一处."""
+    ``held`` 是填着模型答案的现有记录: 新答案里两个以上达到门槛时那一处退回待审; 否则只有把握度更高才换, 不更高就保持原来那一处.
+    ``contexts`` 是题号 → 得出该答案时发给模型的文字, 记到套了这个答案的处上 (``asked_context``)."""
     by_key = {(q.field, q.start, q.masked): q for q in questions}
     old = _held(held)
     out: list[FieldUnmask] = []
@@ -269,9 +354,17 @@ def apply_rulings(
                 restored = restored[: before.start] + before.fill + restored[before.end :]
                 spans.append(before)
                 continue
+            sent = (contexts or {}).get(question.id, "") if question is not None else ""
             if picked is None or ruling is None:
                 if ruling is not None and ruling.scores:
-                    span = span.model_copy(update={"scores": dict(ruling.scores), "model_reason": ruling.reason})
+                    span = span.model_copy(
+                        update={
+                            "scores": dict(ruling.scores),
+                            "model_reason": ruling.reason,
+                            "asked_context": sent,
+                            "model": ruling.model,
+                        }
+                    )
                 spans.append(span)
                 continue
             fill, confidence = picked
@@ -285,6 +378,8 @@ def apply_rulings(
                         "confidence": confidence,
                         "scores": dict(ruling.scores),
                         "model_reason": ruling.reason,
+                        "asked_context": sent,
+                        "model": ruling.model,
                         "suggestion": None,
                         "reason": f"大模型裁决: {ruling.reason}".strip(": ") if ruling.reason else "大模型裁决",
                     }
@@ -292,6 +387,17 @@ def apply_rulings(
             )
         out.append(record.model_copy(update={"restored": restored, "spans": spans}))
     return out
+
+
+def _cached_contexts(
+    records: Sequence[FieldUnmask], questions: Sequence[UnmaskQuestion], prior: Sequence[FieldUnmask]
+) -> dict[int, str]:
+    """沿用的答案当初发给模型的文字 (旧记录没记的为空, 不补)."""
+    originals = {record.field: record.original for record in records}
+    sent = {
+        (old.field, old.original, span.start, span.masked): span.asked_context for old in prior for span in old.spans
+    }
+    return {q.id: sent.get((q.field, originals.get(q.field, ""), q.start, q.masked), "") for q in questions}
 
 
 def cached_rulings(
@@ -315,7 +421,9 @@ def cached_rulings(
                 and span.scores
                 and tuple(span.options) == question.options
             ):
-                out[question.id] = UnmaskRuling(id=question.id, scores=dict(span.scores), reason=span.model_reason)
+                out[question.id] = UnmaskRuling(
+                    id=question.id, scores=dict(span.scores), reason=span.model_reason, model=span.model
+                )
                 break
             if (
                 span.start == question.start
@@ -327,7 +435,9 @@ def cached_rulings(
                 and span.confidence is not None
             ):
                 reason = span.reason.removeprefix("大模型裁决").lstrip(": ")
-                out[question.id] = UnmaskRuling(id=question.id, scores={span.fill: span.confidence}, reason=reason)
+                out[question.id] = UnmaskRuling(
+                    id=question.id, scores={span.fill: span.confidence}, reason=reason, model=span.model
+                )
                 break
     return out
 
@@ -383,6 +493,7 @@ async def resolve_with_llm(
             title = after.restored
     rulings: dict[int, UnmaskRuling] = {} if reask else cached_rulings(base, questions, prior)
     stats.cached = len(rulings)
+    contexts = _cached_contexts(base, [q for q in questions if q.id in rulings], prior)
     to_ask = [q for q in questions if q.id not in rulings]
     for i in range(0, len(to_ask), _BATCH):
         batch = to_ask[i : i + _BATCH]
@@ -393,7 +504,8 @@ async def resolve_with_llm(
             continue
         stats.failed += sum(1 for q in batch if q.id not in answered)
         rulings.update(answered)
-    out = apply_rulings(base, questions, rulings, min_confidence, held=records)
+        contexts.update({q.id: q.window for q in batch if q.id in answered})
+    out = apply_rulings(base, questions, rulings, min_confidence, held=records, contexts=contexts)
     stats.adopted = sum(
         1
         for a, b in zip(records, out, strict=True)

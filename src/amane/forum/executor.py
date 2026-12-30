@@ -450,8 +450,13 @@ class ForumExecutor:
             return False
         dest = self._data_dir / DOWNLOADS_DIR / safe_dir_name(number) / safe_dir_name(hit.resource_id)
 
+        asked: tuple[str, str] | None = None  # 点下载前问过的板块 (id, 名称)
+
         def allow(page: ResourcePage) -> bool:
+            nonlocal asked
             board = board_id or page.board_id
+            if board:
+                asked = (board, hit.board_name or page.board_name or "")
             if page.remaining is not None and page.remaining <= 0:
                 if board:
                     pool = self._pool(board)
@@ -460,7 +465,13 @@ class ForumExecutor:
             return not self._exhausted(board)
 
         await self._pace()
-        downloaded = await self._gateway.download(hit.resource_id, dest, allow=allow)
+        try:
+            downloaded = await self._gateway.download(hit.resource_id, dest, allow=allow)
+        except ItemFailed as failure:
+            # 按钮点下去了、文件没保存成: 站方可能已扣, 按扣了计次
+            if failure.clicked and asked is not None:
+                self._count_use(*asked)
+            raise
         if downloaded.body_text is not None:
             await self._ingest_body(
                 number, hit, downloaded.page, downloaded.body_text
@@ -497,12 +508,15 @@ class ForumExecutor:
             return False
         board = board_id or downloaded.page.board_id
         if board:
-            pool = self._pool(board)
-            self._used[pool] = self._used.get(pool, 0) + 1
-            self._board_names.setdefault(board, hit.board_name or downloaded.page.board_name or "")
+            self._count_use(board, hit.board_name or downloaded.page.board_name or "")
         self.report.downloaded += 1
         await self._ingest(number, hit, downloaded.page, downloaded.path)
         return True
+
+    def _count_use(self, board_id: str, name: str) -> None:
+        pool = self._pool(board_id)
+        self._used[pool] = self._used.get(pool, 0) + 1
+        self._board_names.setdefault(board_id, name)
 
     async def _reject(self, number: str, hit: SearchHit, downloaded: Downloaded) -> None:
         """附件被拒收 (如超过大小上限): 终态. 记 ``downloaded_at`` 与原因, 以后不再下载; 已点下载的计入次数."""
@@ -534,13 +548,17 @@ class ForumExecutor:
             )
         )
 
-    async def _ingest_body(self, number: str, hit: SearchHit, page: ResourcePage, text: str) -> None:
-        """没有附件区、链接写在第一楼正文里: 直接从正文文字抽链接入库 (没有下载物)."""
-        key = number_key(number)
-        found, password = extract_text(text)
-        links = [
-            LinkRow(key, hit.resource_id, link.source.value, link.value, link.extract_code, password) for link in found
-        ]
+    async def _save_ingested(
+        self,
+        key: str,
+        hit: SearchHit,
+        page: ResourcePage,
+        links: list[LinkRow],
+        *,
+        download_file: str | None = None,
+        error: str | None = None,
+    ) -> int:
+        """链接与帖子记为已下载, 返回新增的链接数."""
         added = await self._repo.forum_links_add(links)
         self.report.links += added
         await self._repo.forum_resource_save(
@@ -551,8 +569,20 @@ class ForumExecutor:
                 hit.board_name or page.board_name,
                 hit.title,
                 downloaded_at=self._now(),
+                download_file=download_file,
+                last_error=error,
             )
         )
+        return added
+
+    async def _ingest_body(self, number: str, hit: SearchHit, page: ResourcePage, text: str) -> None:
+        """没有附件区、链接写在第一楼正文里: 直接从正文文字抽链接入库 (没有下载物)."""
+        key = number_key(number)
+        found, password = extract_text(text)
+        links = [
+            LinkRow(key, hit.resource_id, link.source.value, link.value, link.extract_code, password) for link in found
+        ]
+        added = await self._save_ingested(key, hit, page, links)
         logger.info("forum body links ingested", number=key, resource=hit.resource_id, links=len(links), new=added)
 
     async def _ingest(self, number: str, hit: SearchHit, page: ResourcePage, path: Path) -> None:
@@ -583,20 +613,7 @@ class ForumExecutor:
             )
         if error is not None:
             self.report.fail(error)
-        added = await self._repo.forum_links_add(links)
-        self.report.links += added
-        await self._repo.forum_resource_save(
-            ResourceRow(
-                hit.resource_id,
-                key,
-                hit.board_id or page.board_id,
-                hit.board_name or page.board_name,
-                hit.title,
-                downloaded_at=self._now(),
-                download_file=relative,
-                last_error=error,
-            )
-        )
+        added = await self._save_ingested(key, hit, page, links, download_file=relative, error=error)
         logger.info("forum resource ingested", number=key, resource=hit.resource_id, links=len(links), new=added)
         if error is None:
             try:  # 入库之后才写标记 (写失败不能让入库失败)

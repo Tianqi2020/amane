@@ -19,6 +19,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import structlog
+
+from ... import task_issues
 from ...aggregate.actor_merge import site_group
 from ...crawlers.editions import cid_edition_kind, image_cid, url_names_number
 from ...db.models import (
@@ -48,6 +51,8 @@ if TYPE_CHECKING:
 
     from ...db.repository import Repository
     from ...media.resource_store import ResourceStore
+
+logger = structlog.get_logger()
 
 ONLY_PLACEHOLDERS_NOTE = "其他站只有占位图, 没有可对照的封面"
 """封面对不上的待审里, 别的站的候选全是「没有图」占位图 (``media.placeholders.is_placeholder_url``): 没有可对照的封面, 撤回."""
@@ -208,7 +213,9 @@ async def lift_exclusions(meta: Metadata) -> set[str] | None:
             VALUES,
             {"metadata_id": meta.id, "variant": meta.variant or "", "field": str(MetadataField.THUMB_URLS)},
         )
-    except Exception:  # 第二层读失败不挡重审, 只是不提前
+    except Exception as exc:  # 第二层读失败不挡重审, 只是不提前
+        logger.warning("cover rejudge: lineage read failed, lift skipped", metadata_id=meta.id, exc_info=True)
+        task_issues.warn("封面重审读第二层记录", meta.number, exc)  # (fork)
         return None
     if not rows:
         return None

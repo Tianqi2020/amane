@@ -169,7 +169,7 @@ class TurnUpload:
             sent = await self._send_video(path, row.output_size, "new", self._source, keep_new, content)
             new = Archived(content=content, video=sent, extras=extras, digest=known)
         files: list[SavedFile] = []
-        listed = await library_files(self._repo, media, library, None)
+        listed = await library_files(self._repo, media, library, None, companion_targets=self._ctx.companion_targets)
         for name, path, size, mtime_ns in listed:
             if path != Path(media.path):
                 sha1 = await asyncio.to_thread(sha1_now, path)

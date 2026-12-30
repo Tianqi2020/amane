@@ -18,6 +18,7 @@ import {
   isPath,
   isProxyExitPicker,
   isSurfsharkNodePicker, // (fork)
+  isTaskModelTable, // (fork)
   isText,
   isTranscodeProfilePicker, // (fork)
 } from "../schema";
@@ -34,6 +35,7 @@ import { NumericField } from "./numeric-field";
 import { ObjectArrayField } from "./object-array-field";
 import { PathField } from "./path-field";
 import { SimpleArrayField } from "./simple-array-field";
+import { TaskModelTable } from "./task-model-table"; // (fork)
 import { TextField } from "./text-field";
 import { ProxyExitPicker } from "@/components/proxy-exits/proxy-exit-picker"; // (fork)
 import { SurfsharkNodePicker } from "@/components/proxy-exits/surfshark-node-picker"; // (fork)
@@ -132,6 +134,12 @@ function FieldRouterBody({
     // (fork) 模型名: 可选「最新 Opus」等
     devLog.info(TAG, `→ ModelField: ${name}`);
     return <ModelField schema={schema} {...basic} />;
+  }
+
+  if (isTaskModelTable(schema)) {
+    // (fork) 各项大模型任务用的模型
+    devLog.info(TAG, `→ TaskModelTable: ${name}`);
+    return <TaskModelTable schema={schema} {...basic} />;
   }
 
   if (isSurfsharkNodePicker(schema)) {
