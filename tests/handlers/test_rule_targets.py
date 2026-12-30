@@ -19,7 +19,16 @@ from amane.aggregate.unmask import (
     UnmaskSpan,
     UnmaskStatus,
 )
-from amane.db.models import Actor, ActorIdentityRecord, CostarRecord, CostarStatus, Metadata, MetadataActor, TaskType
+from amane.db.models import (
+    Actor,
+    ActorIdentityRecord,
+    CostarRecord,
+    CostarStatus,
+    Metadata,
+    MetadataActor,
+    Resource,
+    TaskType,
+)
 from amane.db.repo_types import WriteMode
 from amane.db.repos import ActorIdentityDraft
 from amane.enums import MetadataField
@@ -233,6 +242,20 @@ async def test_only_films_with_bare_host_images_are_recomputed(
 
 
 @pytest.mark.asyncio
+async def test_only_films_with_neither_jacket_nor_poster_but_a_listed_cover_are_recomputed(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    lineage, sources = layers
+    raw: dict[str, dict[str, object]] = {"javtrailers": {"thumb_urls": ["https://img.invalid/a.jpg"]}}
+    found = await repo.upsert_metadata(number="ZZT-811", raw=raw)
+    await repo.upsert_metadata(number="ZZT-812", raw=raw, poster_urls=["https://img.invalid/a.jpg"])
+    await repo.upsert_metadata(number="ZZT-813", raw=raw, thumb_urls=["https://img.invalid/a.jpg"])
+    await repo.upsert_metadata(number="ZZT-814", raw={"javtrailers": {"thumb_urls": []}})
+
+    assert await movie_targets(["portrait-cover-rescue"], repo, lineage, sources) == {found.id}
+
+
+@pytest.mark.asyncio
 async def test_only_films_with_mgstage_pages_are_recomputed_for_the_mgstage_version(
     repo: Repository, layers: tuple[LineageStore, SourcesStore]
 ) -> None:
@@ -241,6 +264,24 @@ async def test_only_films_with_mgstage_pages_are_recomputed_for_the_mgstage_vers
     archived = await repo.upsert_metadata(number="ZZT-852", raw={"wayback_mgstage": {"number": "ZZT-852"}})
     await repo.upsert_metadata(number="ZZT-853", raw={"dmm": {"number": "ZZT-853"}})
     assert await movie_targets(["mgstage-version-a08"], repo, lineage, sources) == {live.id, archived.id}
+
+
+@pytest.mark.asyncio
+async def test_only_reissue_pages_dropped_as_rescue_conflict_are_recomputed(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    lineage, sources = layers
+    title = "架空の風俗紀行 VOL.5"
+
+    def films(number: str, **page: object) -> dict[str, Any]:
+        main = {"number": number, "title": title, "release": "2019-07-05", "runtime": 249, "studio": "甲社"}
+        mark = {"state": "excluded", "reason": "rescue_conflict", "site": "javdb"}
+        reissue = {**main, "title": f"【期間限定販売】{title}", "release": "2021-04-09", "studio": "乙社"}
+        return {"dmm": main, "javbus": dict(main), "javdb": {**reissue, **page, "_identity": mark}}
+
+    found = await repo.upsert_metadata(number="ZZT-861", raw=films("ZZT-861"))
+    await repo.upsert_metadata(number="ZZT-862", raw=films("ZZT-862", runtime=120))  # 另一部片: 照旧排除
+    assert await movie_targets(["rescue-reissue-page"], repo, lineage, sources) == {found.id}
 
 
 @pytest.mark.asyncio
@@ -715,6 +756,8 @@ async def test_films_whose_masks_the_new_unmask_rules_judge_differently(
         ids.append(meta.id)
 
     assert await movie_targets(["unmask-review"], repo, lineage, sources) == set(ids[:6])
+    # 只挑有要问模型的待审处的片.
+    assert await movie_targets(["unmask-option-scores"], repo, lineage, sources) == {ids[9]}
 
 
 async def _discard(repo: Repository, metadata_id: int) -> None:
@@ -894,6 +937,36 @@ async def test_sourced_from_matches_any_item_of_a_multi_source_value(repo: Repos
 
 
 @pytest.mark.asyncio
+async def test_hd_cover_films_are_split_by_whether_a_candidate_is_already_cached(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """高清候选都下过的归一组; 还有没下过的归另一组; 现用已是高清图、别的高清候选没下过的两组都不进 (下了也换不掉)."""
+    lineage, sources = layers
+    pics = "https://pics.dmm.co.jp/mono/movie/zzt/zztpl.jpg"
+    aws = "https://awsimgsrc.dmm.co.jp/pics_dig/mono/movie/{}/pl.jpg"
+    other = "https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/{}/pl.jpg"
+
+    async def film(number: str, *urls: str, cached: Sequence[str] = ()) -> int:
+        meta = await repo.upsert_metadata(number=number, thumb_urls=list(urls))
+        assert meta.id is not None
+        async with repo._write_session() as session:
+            session.add_all(Resource(url=url, file_path=f"{number}/{i}.jpg") for i, url in enumerate(cached))
+            await session.commit()
+        return meta.id
+
+    cached = await film("ZZT-851", pics, aws.format("a"), cached=[aws.format("a")])
+    missing = await film("ZZT-852", pics, aws.format("b"))
+    revert = await film("ZZT-853", aws.format("c"), pics, cached=[aws.format("c")])
+    await film("ZZT-854", aws.format("d"), pics, other.format("d"), cached=[aws.format("d")])
+    await film("ZZT-855", pics)  # 没有高清候选
+    await film("ZZT-856", aws.format("e"))  # 没有 DMM 普通图
+    partly = await film("ZZT-857", pics, aws.format("f"), other.format("f"), cached=[aws.format("f")])
+
+    assert await movie_targets(["cover-hd-first"], repo, lineage, sources) == {cached, revert}
+    assert await movie_targets(["cover-hd-first-download"], repo, lineage, sources) == {missing, partly}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("broken", ["sources.db", "raw-pages.db"])
 @pytest.mark.parametrize("rule", ["lineage-sources", "rerun-gaps"])
 async def test_film_rules_are_not_picked_when_a_source_database_is_unopenable(
@@ -925,3 +998,17 @@ async def test_only_given_credits_with_two_full_lists_are_recomputed(
     await repo.upsert_metadata(number="ZZT-952", actors=["ほのか"], raw={"dmm": _cast("辻井ほのか"), **two})
     await repo.upsert_metadata(number="ZZT-953", actors=["辻井ほのか"], raw={**short, **two})
     assert await movie_targets(["costar-given-full"], repo, lineage, sources) == {hit.id}
+
+
+@pytest.mark.asyncio
+async def test_pending_rows_with_group_notes_are_recomputed(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    lineage, sources = layers
+    noted = await repo.upsert_metadata(number="ZZT-960")
+    clean = await repo.upsert_metadata(number="ZZT-961")
+    assert noted.id is not None and clean.id is not None
+    entry = {"status": "pending", "reason": "single_source", "sources": ["sougouwiki"], "groups": [], "written": {}}
+    await repo.replace_costar_records(noted.id, [{**entry, "name": "ほか計2組8名"}])
+    await repo.replace_costar_records(clean.id, [{**entry, "name": "名取美和子"}])
+    assert await movie_targets(["costar-group-notes"], repo, lineage, sources) == {noted.id}

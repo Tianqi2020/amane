@@ -7,7 +7,7 @@ from collections.abc import Sequence
 
 import pytest
 
-from amane.aggregate.unmask import FieldUnmask, UnmaskMethod, UnmaskOptions, UnmaskStatus, unmask_text
+from amane.aggregate.unmask import FieldUnmask, UnmaskMethod, UnmaskOptions, UnmaskStatus, shown_scores, unmask_text
 from amane.aggregate.unmask_llm import (
     UnmaskQuestion,
     UnmaskRuling,
@@ -17,8 +17,10 @@ from amane.aggregate.unmask_llm import (
     build_user_prompt,
     cached_rulings,
     parse_rulings,
+    pick,
     resolve_with_llm,
 )
+from amane.aggregate.unmask_word import keep_filled
 from amane.enums import MetadataField
 
 
@@ -39,7 +41,7 @@ class _Asker:
         if self.fail:
             return None
         return {
-            q.id: UnmaskRuling(id=q.id, choice=self.choice, confidence=self.confidence, reason="上下文")
+            q.id: UnmaskRuling(id=q.id, scores={self.choice: self.confidence} if self.choice else {}, reason="上下文")
             for q in questions
         }
 
@@ -74,10 +76,20 @@ def test_prompt_is_data_and_hides_legacy_guess() -> None:
     [
         (None, None),
         ("没有 json", None),
-        ('{"rulings": [{"id": 1, "choice": "校", "confidence": 0.9, "reason": "r"}]}', ("校", 0.9)),
-        ('<think>x</think>{"rulings": [{"id": 1, "choice": "别的", "confidence": 0.9}]}', (None, 0)),  # 不在候选里
-        ('{"rulings": [{"id": 1, "choice": null, "confidence": 0.2}]}', (None, 0.2)),
-        ('{"rulings": [{"id": 9, "choice": "校", "confidence": 0.9}]}', "missing"),  # 题号不存在被忽略
+        (
+            '{"rulings": [{"id": 1, "scores": {"中": 0.1, "校": 0.9, "高": 0.2}, "reason": "r"}]}',
+            {"中": 0.1, "校": 0.9, "高": 0.2},
+        ),
+        ('<think>x</think>{"rulings": [{"id": 1, "scores": {"别的": 0.9}}]}', "missing"),  # 只给候选外的字打分
+        ('{"rulings": [{"id": 1, "scores": {"中": 0.1}}]}', "missing"),  # 缺候选的分: 按没答
+        ('{"rulings": [{"id": 1, "scores": {}}]}', "missing"),
+        (
+            '{"rulings": [{"id": 1, "scores": {"中": 0.1, "校": 0.5, "高": 0, "别的": 0.9}}]}',
+            {"中": 0.1, "校": 0.5, "高": 0, "别的": 0.9},
+        ),
+        ('{"rulings": [{"id": 1, "choice": "校", "confidence": 0.9}]}', None),  # 旧格式不收
+        ('{"rulings": [{"id": 1, "scores": {"校": 1.5}}]}', None),
+        ('{"rulings": [{"id": 9, "scores": {"校": 0.9}}]}', "missing"),  # 题号不存在被忽略
     ],
 )
 def test_parse_rulings(text: str | None, expected: object) -> None:
@@ -88,22 +100,142 @@ def test_parse_rulings(text: str | None, expected: object) -> None:
     elif expected == "missing":
         assert parsed == {}
     else:
-        assert parsed is not None and (parsed[1].choice, parsed[1].confidence) == expected
+        assert parsed is not None and parsed[1].scores == expected
+
+
+def test_high_score_outside_the_options_goes_to_review() -> None:
+    assert pick({"校": 0.3, "高": 0.1, "别的": 0.9}, 0.8, ["校", "高"]) is None
+    assert pick({"校": 0.3, "高": 0.1, "别的": 0.5}, 0.8, ["校", "高"]) == ("校", 0.3)
+    record = _record("女子●生")
+    ruling = UnmaskRuling(id=1, scores={"中": 0.1, "校": 0.3, "高": 0.2, "别": 0.9}, reason="应是别的字")
+    [done] = apply_rulings([record], build_questions([record]), {1: ruling}, 0.8)
+    [span] = done.spans
+    assert span.status is UnmaskStatus.REVIEW and span.model_reason == "应是别的字"
+    assert span.reason == record.spans[0].reason  # 规则的待审理由不动
+    # 重刮沿用存下的分数与理由, 仍待审.
+    kept = cached_rulings([record], build_questions([record]), [done])
+    assert kept[1].reason == "应是别的字"
+    assert apply_rulings([record], build_questions([record]), kept, 0.8) == [done]
+
+
+@pytest.mark.asyncio
+async def test_unanswered_question_stays_pending_and_counts_as_failed() -> None:
+    class _Silent:
+        async def adjudicate_unmask(
+            self, number: str, title: str, questions: Sequence[UnmaskQuestion]
+        ) -> dict[int, UnmaskRuling] | None:
+            return {}
+
+    record = _record("女子●生")
+    [out], stats = await resolve_with_llm(_Silent(), "N-1", "片名", [record], 0.8)
+    assert out == record and (stats.asked, stats.adopted, stats.failed) == (1, 0, 1)
+
+
+@pytest.mark.parametrize(
+    ("scores", "expected"),
+    [
+        ({"中": 0.1, "校": 0.9, "高": 0.3}, ("校", 0.9)),  # 恰好一个达到门槛
+        ({"校": 0.8}, ("校", 0.8)),  # 等于门槛算达到
+        ({"中": 0.1, "校": 0.55, "高": 0.5}, ("校", 0.55)),  # 都没达到: 填最高
+        ({"校": 0.05}, ("校", 0.05)),  # 不设下限
+        ({"校": 0.95, "高": 0.85}, None),  # 两个以上达到: 待审
+        ({"校": 0.9, "高": 0.9}, None),
+        ({"中": 0.4, "校": 0.4, "高": 0.1}, None),  # 最高分并列: 待审
+        ({}, None),
+    ],
+)
+def test_pick(scores: dict[str, float], expected: tuple[str, float] | None) -> None:
+    assert pick(scores, 0.8) == expected
+
+
+def _held_record(confidence: float) -> FieldUnmask:
+    [done] = apply_rulings(
+        [_record("女子●生")],
+        build_questions([_record("女子●生")]),
+        {1: UnmaskRuling(id=1, scores={"校": confidence})},
+        0.8,
+    )
+    return done
+
+
+@pytest.mark.parametrize(
+    ("scores", "fill", "confidence"),
+    [
+        ({"高": 0.7}, "高", 0.7),  # 更高: 换
+        ({"高": 0.6}, "校", 0.6),  # 一样高: 不动
+        ({"高": 0.5, "中": 0.2}, "校", 0.6),  # 更低: 不动
+        ({"高": 0.7, "中": 0.7}, "校", 0.6),  # 最高分并列但没到门槛: 不动
+        ({}, "校", 0.6),  # 这次没给分: 不动
+    ],
+)
+def test_filled_span_changes_only_for_a_higher_confidence(
+    scores: dict[str, float], fill: str, confidence: float
+) -> None:
+    held = _held_record(0.6)
+    fresh = _record("女子●生")
+    [done] = apply_rulings([fresh], build_questions([fresh]), {1: UnmaskRuling(id=1, scores=scores)}, 0.8, held=[held])
+    [span] = done.spans
+    assert (span.fill, span.confidence, done.restored) == (fill, confidence, f"女子{fill}生")
+
+
+@pytest.mark.parametrize("scores", [{"高": 0.9, "中": 0.9}, {"校": 0.95, "高": 0.8}])
+def test_filled_span_goes_back_to_review_when_two_candidates_reach_the_threshold(scores: dict[str, float]) -> None:
+    held = _held_record(0.9)
+    fresh = _record("女子●生")
+    [done] = apply_rulings([fresh], build_questions([fresh]), {1: UnmaskRuling(id=1, scores=scores)}, 0.8, held=[held])
+    [span] = done.spans
+    assert done.restored == "女子●生" and span.status is UnmaskStatus.REVIEW
+    assert span.fill is None and span.method is None and span.scores == scores
+
+
+def test_scores_are_kept_on_the_record_and_shown_per_candidate() -> None:
+    record = _record("女子●生")
+    questions = build_questions([record])
+    [done] = apply_rulings([record], questions, {1: UnmaskRuling(id=1, scores={"校": 0.86, "高": 0.1})}, 0.8)
+    assert shown_scores(done.spans[0]) == {"中": None, "校": 0.86, "高": 0.1}
+    # 旧记录没存分数: 只有填上的那个字有分; 模型没判过的处不列.
+    old = done.spans[0].model_copy(update={"scores": {}})
+    assert shown_scores(old) == {"中": None, "校": 0.86, "高": None}
+    assert shown_scores(record.spans[0]) == {}
+    # 待审处的分数: 同一份记录离线重审时不丢.
+    [pending] = apply_rulings([record], questions, {1: UnmaskRuling(id=1, scores={"校": 0.9, "高": 0.9})}, 0.8)
+    [again] = keep_filled([record], [pending], {})
+    assert again.spans[0].scores == {"校": 0.9, "高": 0.9}
+    assert cached_rulings([record], questions, [pending])[1].scores == {"校": 0.9, "高": 0.9}
+
+
+@pytest.mark.asyncio
+async def test_resolve_rejudges_filled_span_when_candidates_change_or_forced() -> None:
+    held, fresh = _held_record(0.6), _record("女子●生")
+    # 候选与当时一样: 沿用, 不问.
+    asker = _Asker("高", 0.95)
+    [same], stats = await resolve_with_llm(asker, "N-1", "片名", [held], 0.8, [held], fresh=[fresh])
+    assert same.restored == "女子校生" and asker.calls == [] and (stats.cached, stats.adopted) == (1, 0)
+    # 强制重新裁决: 重问, 更高才换.
+    [done], stats = await resolve_with_llm(asker, "N-1", "片名", [held], 0.8, [held], fresh=[fresh], reask=True)
+    assert done.restored == "女子高生" and len(asker.calls) == 1 and stats.adopted == 1
+    [low], _ = await resolve_with_llm(_Asker("高", 0.3), "N-1", "片名", [held], 0.8, fresh=[fresh], reask=True)
+    assert low.restored == "女子校生"
+    # 候选变了: 重问; 请求失败保持原来填的.
+    old_options = held.model_copy(update={"spans": [held.spans[0].model_copy(update={"options": ["校", "高"]})]})
+    failing = _Asker("高", 0.95, fail=True)
+    [kept], stats = await resolve_with_llm(failing, "N-1", "片名", [old_options], 0.8, [old_options], fresh=[fresh])
+    assert kept.restored == "女子校生" and len(failing.calls) == 1 and stats.failed == 1
 
 
 def test_apply_rulings_respects_threshold_and_records_method() -> None:
     record = _record("女子●生")
     questions = build_questions([record])
-    [done] = apply_rulings(
-        [record], questions, {1: UnmaskRuling(id=1, choice="校", confidence=0.9, reason="制服")}, 0.8
-    )
+    [done] = apply_rulings([record], questions, {1: UnmaskRuling(id=1, scores={"校": 0.9}, reason="制服")}, 0.8)
     [span] = done.spans
     assert done.restored == "女子校生" and span.status is UnmaskStatus.APPLIED
     assert span.method is UnmaskMethod.LLM and span.fill == "校" and span.confidence == 0.9 and "制服" in span.reason
     assert record.restored == "女子●生"  # 入参不改
-    [low] = apply_rulings([record], questions, {1: UnmaskRuling(id=1, choice="校", confidence=0.5)}, 0.8)
-    assert low.restored == "女子●生" and low.spans[0].status is UnmaskStatus.REVIEW
-    [none] = apply_rulings([record], questions, {1: UnmaskRuling(id=1, choice=None, confidence=0.99)}, 0.8)
+    [low] = apply_rulings([record], questions, {1: UnmaskRuling(id=1, scores={"校": 0.5})}, 0.8)
+    assert low.restored == "女子校生" and low.spans[0].confidence == 0.5
+    [both] = apply_rulings([record], questions, {1: UnmaskRuling(id=1, scores={"校": 0.9, "高": 0.8})}, 0.8)
+    assert both.restored == "女子●生" and both.spans[0].status is UnmaskStatus.REVIEW
+    [none] = apply_rulings([record], questions, {1: UnmaskRuling(id=1)}, 0.8)
     assert none.spans[0].status is UnmaskStatus.REVIEW
 
 
@@ -165,7 +297,7 @@ def test_cached_rulings_reuse_only_same_original_and_candidate() -> None:
     )
     prior = record.model_copy(update={"spans": [*record.spans[:-1], llm_span]})
     got = cached_rulings([record], [question], [prior])
-    assert got[question.id].choice == "校" and got[question.id].reason == "制服"
+    assert got[question.id].scores == {"校": 0.9} and got[question.id].reason == "制服"
     # 原文变了 / 当时选的字不在这次候选里: 不沿用
     assert cached_rulings([record], [question], [prior.model_copy(update={"original": "别的"})]) == {}
     # 候选增加 (选的字仍在其中): 也要重新问

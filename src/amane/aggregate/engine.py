@@ -82,6 +82,7 @@ from ..db.models import (
 )
 from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..media.cover_watermark import clean_first  # (fork)
+from ..media.still_choice import OTHER_EDITION_MARK, REDRAWN_EDITION  # (fork)
 from ..net.anon_wall import SKIP_DETAILS_ALL as SKIP_DETAILS
 from ..net.errors import (
     BROWSER_PAUSED_DETAIL,  # (fork, Q229)
@@ -173,9 +174,12 @@ from .identity import (
     NO_POSITIVE_CONFLICT_BASIS,  # (fork)
     NO_POSITIVE_DIMENSION,
     OVERRIDE_DECISIONS,
+    PREFIX_MAKER_BASIS,
+    REISSUE_BASIS,
     RESCUE_UNVERIFIED_DIMENSION,
     USER_WITNESS_BASIS,
     WITNESS_BASIS,
+    WITNESS_SITE,
     DurationRelation,
     FileWitness,
     Relation,
@@ -218,7 +222,7 @@ from .on_demand_gate import (  # (fork) 按需站请求闸门
 )
 from .page_film import PageFilmFacts  # (fork)
 from .pinned import fetch_pinned, pinned_cache_plan, pinned_url, protect_pinned  # (fork)
-from .reconcile import NFO_NEVER_FIELDS, NFO_ONLINE_EMPTY_FIELDS
+from .reconcile import NFO_NEVER_FIELDS, NFO_ONLINE_EMPTY_FIELDS, base_site
 from .reference_cast import unbacked_reference_names  # (fork)
 from .release_dates import REVIEW_GAP_DAYS, DateSource, ReleaseReview, pick_dates
 from .release_dates import source_of as date_source_of
@@ -624,6 +628,12 @@ async def aggregate(
     for key in _rescue_keys(state):
         if key in raw:
             raw[key][RESCUE_MARK] = True
+    # (fork) 版次与文件不同的剧照组打标记: 挑整套剧照 (``still_choice``) 时画面不同的排到最后
+    if state.edition is not None:
+        redrawn = _redrawn_keys(state.edition)
+        for key in state.edition.demoted:
+            if key in raw and raw[key].get("extrafanart"):
+                raw[key][OTHER_EDITION_MARK] = REDRAWN_EDITION if key in redrawn else True
 
     apply_special_edition_tag(
         state.result,
@@ -794,6 +804,7 @@ async def _rule_cast(
             listed,
             *(actors for _, actors in sources),
             [FilmActor(name=p.name) for p in pages],
+            [FilmActor(name=n) for p in pages for n in p.costars],  # (fork, Q324) 条目里的别名、旧名认成名单上那位
             [FilmActor(name=n) for n, _ in elsewhere],
             [FilmActor(name=n) for names, _ in excluded_cast for n in names],
         ],
@@ -3964,6 +3975,11 @@ def _collect_edition_covers(graph: FetchGraph, state: ExecutionState) -> None:
                 result.item_sources.setdefault("poster_urls", {}).setdefault(poster, key)
 
 
+def _redrawn_keys(edition: EditionDecision) -> set[str]:
+    """(fork) 版次不同的快照里画面会改的: 它或文件的版次是重制版. 特典版、分割版、再版等是同一套画面."""
+    return {key for key in edition.demoted if EditionKind.REMASTER in (edition.kinds.get(key), edition.target)}
+
+
 def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None:
     """按各字段站点顺序拼接已抓结果. 空值与未返回的站跳过, 不改变相对顺序."""
     _refresh_editions(state)
@@ -3978,11 +3994,16 @@ def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None
         data = fetched.get(ck)
         if data is not None and data.extrafanart and ck not in state.image_barred:
             extrafanart[ck] = data.extrafanart
-    state.result.extrafanart_urls = order_stills(  # (fork)
+    redrawn = _redrawn_keys(state.edition) if state.edition is not None else set()  # (fork)
+    state.result.extrafanart_urls = order_stills(  # (fork) 画面不改的版次照原顺序, 画面是否相同下载时比
         extrafanart,
         other_product=set(state.demoted),
-        other_edition=state.edition.demoted if state.edition is not None else (),
+        other_edition=redrawn,
     )
+    state.result.stills_other_edition = sorted(  # (fork)
+        k for k in state.result.extrafanart_urls if state.edition is not None and k in state.edition.demoted
+    )
+    state.result.stills_redrawn = sorted(k for k in state.result.stills_other_edition if k in redrawn)  # (fork)
 
     scores: list[SourcedScore] = []
     for node in graph.field_chains[MetadataField.SCORE]:
@@ -4340,6 +4361,53 @@ def _rescue_conflict_marked(snapshot: Mapping[str, Any]) -> bool:
 _RESCUE_MARK_REASONS = frozenset({str(RescueReason.UNSURE), str(RescueReason.NO_REFERENCE)})
 
 
+#: (fork) 由站与站之间两两比出「不同片」得出的标记依据 (没写 = 普通核对). 别的依据 (用户手改、旧 NFO 证人、文件片长、错片组、没有正面一致等)
+#: 光凭两两比对复算不出, 一律照旧算数.
+_PAIRWISE_BASES = frozenset({None, "", "confirmed_anchor", "duration_closer", "group_majority", PREFIX_MAKER_BASIS})
+
+
+def void_rule_marks(raw: Mapping[str, Any]) -> frozenset[str]:
+    """(fork) ``raw`` 里被规则改动作废的主站排除 / 搁置标记 (返回快照键): 当初因与 ``conflicts_with`` 各站判为不同片而打, 按现行
+    ``compare_views`` 用库里的快照 (去掉标记) 重比, 一个都不再判为不同片.
+
+    没记理由的旧格式标记 (主站的照旧挡, 见 ``is_legacy_mark``)、兜底站与兜底核对打的 (``rescue_*``)、大模型缩窄的、``_PAIRWISE_BASES`` 之外依据的、冲突对象里有旧 NFO 证人的标记不算; 冲突对象的快照缺一个就比不了, 照旧算数."""
+    candidates: dict[str, list[str]] = {}
+    for key, snap in raw.items():
+        mark = snap.get(IDENTITY_MARK) if isinstance(snap, Mapping) else None
+        if not isinstance(mark, Mapping) or mark.get("state") not in ("excluded", "held"):
+            continue
+        conflicts = mark.get("conflicts_with")
+        if (
+            isinstance(conflicts, list)
+            and conflicts
+            and WITNESS_SITE not in conflicts
+            and not is_legacy_mark(mark)
+            and base_site(key) not in RESCUE_SOURCE_IDS
+            and mark.get("basis") in _PAIRWISE_BASES
+            and mark.get("reason") != NARROWED_REASON
+            and mark.get("reason") not in {str(reason) for reason in RescueReason}
+        ):
+            candidates[key] = conflicts
+    if not candidates:
+        return frozenset()
+    items: list[tuple[str, MediaMetadata | None]] = []
+    for key, snap in raw.items():
+        if not isinstance(snap, Mapping):
+            continue
+        try:
+            meta = MediaMetadata(**{k: v for k, v in snap.items() if k != IDENTITY_MARK})
+        except TypeError, ValueError:
+            continue
+        items.append((base_site(key), _normalize_source_text(meta, key)))
+    views = {view.site: view for view in build_views(items)}
+    return frozenset(
+        key
+        for key, conflicts in candidates.items()
+        if (mine := views.get(base_site(key))) is not None
+        and all(o in views and compare_views(views[o], mine).relation is not Relation.DIFFERENT for o in conflicts)
+    )
+
+
 def _nfo_witness_marked(snapshot: Mapping[str, Any]) -> bool:
     """(fork) 排除 / 搁置标记是以前用旧 NFO 当证人判出来的 (``is_nfo_witness_mark``, 已作废)."""
     mark = snapshot.get(IDENTITY_MARK)
@@ -4571,10 +4639,17 @@ async def _fetch_one(
 
     captured: list[CapturedPage] = []
     searched: list[CapturedPage] = []
+    notes: list[str] = []  # (fork) 来源对这次取回的备注
+    probe_errors: list[tuple[int | None, str]] = []  # (fork) 直接开详情页没请求成的
     started_at = time.monotonic()
     clear_exit()  # (fork) 之后 ``last_exit`` 只认这次取回发出的请求
 
     def _attempt(outcome: str, reason: str | None = None, http_status: int | None = None) -> None:
+        # (fork) 有一个直接开页的候选没请求成: 不能记成「没有这部片」 (否则有效期内不再去问)
+        missed = outcome == "miss"
+        if missed and probe_errors:
+            outcome = "error"
+            http_status, reason = next((p for p in probe_errors if p[0] is not None), probe_errors[0])
         if attempts is not None:
             attempts.append(
                 FetchAttempt(
@@ -4583,9 +4658,10 @@ async def _fetch_one(
                     fetched_at=datetime.now(UTC),
                     reason=reason,
                     # 没找到时连搜索阶段的请求 (网址、状态码、页面) 一并记, 事后能分清「下架」与「搜索串错了」; 命中时不存搜索页.
-                    pages=[*searched, *captured] if outcome == "miss" else list(captured),
+                    pages=[*searched, *captured] if missed else list(captured),
                     duration_ms=round((time.monotonic() - started_at) * 1000),
                     http_status=http_status,
+                    note="; ".join(notes) or None,  # (fork)
                     exit=last_exit(),  # (fork)
                 )
             )
@@ -4612,6 +4688,8 @@ async def _fetch_one(
                 finally:
                     captured.extend(collector.pages)
                     searched.extend(collector.search.pages)
+                    notes.extend(collector.notes)  # (fork)
+                    probe_errors.extend(collector.probe_errors)
         except SourceError as exc:
             if failures is not None:
                 failures[node.cache_key] = exc.reason
@@ -5259,6 +5337,11 @@ async def _collect_rescue(
                 )
                 continue
             state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.UNUSED, basis=verdict.basis())
+            if verdict.reissue:  # (fork, Q316) 与聚合时的再贩页同一处置: 版次按再版 (商品级字段让位)
+                entry = verdict.to_exclusion()
+                entry.basis = REISSUE_BASIS
+                entry.cache_keys.append(key)
+                state.reissue[key] = entry
             # 写的是本片后来的发行日 (再发 / 再上架): 照样采用, 但发售日 / 配信日不取它 (同再贩页)
             no_dates = frozenset({MetadataField.RELEASE}) if verdict.withhold_dates else frozenset()
             state.rescue_candidates.append(

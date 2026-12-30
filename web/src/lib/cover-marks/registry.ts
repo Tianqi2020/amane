@@ -3,7 +3,9 @@
  *
  * 加一个标记: 在下面对应的封面里加一条, 在 `coverMarks.json` 的 `marks.<封面>.<id>` 写名称 / 示例 / 说明 (两种语言),
  * 再由卡片把内容交给 `components/cover-marks/cover-marks.tsx`. 位置、样子与用户的设置都不用管.
- * 同一位置里默认按登记的先后排. id 存进用户设置 (`ui.cover_marks`), 定了就不要改名.
+ * 每个标记在自己的角里固定占一行 (`lib/cover-marks/slots.ts`), 别的标记有没有都不挪. 不会同时出现的几个写同一个
+ * `slot` 共用一行 (万一同时出现, 就在那一行里并排). 一个角里先排 `<角>` 的、再排 `<角>_2` 的, 同一位置里默认按登记的先后.
+ * id 存进用户设置 (`ui.cover_marks`), 定了就不要改名; `slot` 名 (行名) 也存进用户设置, 定了同样不要改. 换默认位置时写上 `legacyPosition`, 旧设置才认得原来的角.
  */
 import {
   IconAlertTriangle,
@@ -59,8 +61,14 @@ export interface CoverMarkDef {
   filled?: boolean;
   /** `badge`: 与徽标同样的留白. */
   shape: "chip" | "badge";
+  /** 同一位置里写同一个名字的共用一行: 只给不会同时出现的标记. */
+  slot?: string;
+  /** 以前的默认位置: 只记了先后、没记位置的旧设置按它放. */
+  legacyPosition?: CoverMarkPosition;
   defaults: MarkStyle;
 }
+
+type SlotOptions = Pick<CoverMarkDef, "slot" | "legacyPosition">;
 
 const CHIP: MarkStyle = {
   visible: true,
@@ -80,12 +88,19 @@ function chip<const Id extends string>(
   position: CoverMarkPosition,
   icon: TablerIcon | undefined,
   iconColor: ColorToken,
-  { filled, ...style }: Partial<MarkStyle> & { filled?: boolean } = {},
+  {
+    filled,
+    slot,
+    legacyPosition,
+    ...style
+  }: Partial<MarkStyle> & SlotOptions & { filled?: boolean } = {},
 ) {
   return {
     id,
     icon,
     filled,
+    slot,
+    legacyPosition,
     shape: "chip" as const,
     defaults: { ...CHIP, position, icon_color: iconColor, ...style },
   };
@@ -94,11 +109,18 @@ function chip<const Id extends string>(
 function badge<const Id extends string>(
   id: Id,
   color: ColorToken,
-  { icon, ...style }: Partial<MarkStyle> & { icon?: TablerIcon } = {},
+  {
+    icon,
+    slot,
+    legacyPosition,
+    ...style
+  }: Partial<MarkStyle> & SlotOptions & { icon?: TablerIcon } = {},
 ) {
   return {
     id,
     icon,
+    slot,
+    legacyPosition,
     shape: "badge" as const,
     defaults: { ...CHIP, size: 10, background: color, opacity: 100, ...style },
   };
@@ -109,42 +131,56 @@ const AUTO = { text_color: "auto", icon_color: "auto" } as const;
 
 export const COVER_MARKS = {
   movie: [
-    chip("censored", "top_left", IconBlur, "gray.4"),
-    chip("uncensored", "top_left", IconEye, "red.4"),
-    chip("cracked", "top_left", IconLockOpen, "grape.3"),
-    chip("leaked", "top_left", IconDroplet, "teal.3"),
-    chip("performer_flag", "top_left_2", IconAlertTriangle, "yellow.4"),
-    chip("compilation", "top_left_2", IconStack2, "violet.3"),
-    chip("missing", "top_right", IconAlertTriangle, "yellow.4"),
-    chip("source_none", "top_right", IconMinus, "gray.4"),
-    chip("discarded", "top_right", IconArchive, "orange.4"),
-    chip("vr", "top_right", IconView360, "violet.3"),
-    chip("score", "top_right", IconStar, "yellow.4", { filled: true }),
-    chip("my_score", "top_right", IconUserStar, "grape.3"),
+    chip("censored", "top_left", IconBlur, "gray.4", { slot: "mosaic" }),
+    chip("uncensored", "top_left", IconEye, "red.4", { slot: "mosaic" }),
+    chip("cracked", "top_left", IconLockOpen, "grape.3", { slot: "release_form" }),
+    chip("leaked", "top_left", IconDroplet, "teal.3", { slot: "release_form" }),
+    chip("performer_flag", "bottom_right_2", IconAlertTriangle, "yellow.4", {
+      legacyPosition: "top_left_2",
+    }),
+    chip("compilation", "bottom_right_2", IconStack2, "violet.3", {
+      legacyPosition: "top_left_2",
+    }),
+    chip("missing", "top_right_2", IconAlertTriangle, "yellow.4", {
+      slot: "completeness",
+      legacyPosition: "top_right",
+    }),
+    chip("source_none", "top_right_2", IconMinus, "gray.4", {
+      slot: "completeness",
+      legacyPosition: "top_right",
+    }),
+    chip("discarded", "top_right_2", IconArchive, "orange.4", { legacyPosition: "top_right" }),
+    chip("vr", "top_right_2", IconView360, "violet.3", { legacyPosition: "top_right" }),
+    chip("score", "top_right", IconStar, "yellow.4", { filled: true, slot: "rating" }),
+    chip("my_score", "top_right", IconUserStar, "grape.3", { slot: "rating" }),
     chip("subtitle", "bottom_left_2", IconSubtitles, "yellow.4"),
     chip("age", "bottom_left_2", IconUser, "grape.3"),
     chip("definition", "bottom_left", IconBadgeHd, "blue.4", { font: "mono" }),
     chip("release", "bottom_right", IconCalendar, "cyan.3", { font: "mono" }),
   ],
   actor: [
-    chip("female", "top_left", IconGenderFemale, "pink.3", { content: "icon" }),
-    chip("male", "top_left", IconGenderMale, "blue.3", { content: "icon" }),
+    chip("female", "top_left", IconGenderFemale, "pink.3", { content: "icon", slot: "gender" }),
+    chip("male", "top_left", IconGenderMale, "blue.3", { content: "icon", slot: "gender" }),
     chip("films", "top_right", IconMovie, "grape.3"),
     chip("overview_failed", "bottom_left", IconLanguageOff, "red.4"),
     chip("age", "bottom_right", IconCalendar, "cyan.3", { font: "mono" }),
   ],
   work: [
-    badge("discarded", "red.filled"),
-    badge("owned", "teal.filled"),
-    badge("metadata_only", "blue.filled"),
-    badge("missing", "red.filled"),
-    badge("edition", "grape.filled"),
-    badge("download_pending", "blue.filled", { ...AUTO, icon: IconClock }),
-    badge("download_links", "teal.filled", { ...AUTO, icon: IconLink }),
-    badge("download_not_found", "yellow.filled", { ...AUTO, icon: IconSearchOff }),
-    badge("download_again", "blue.filled", { ...AUTO, icon: IconRefresh }),
+    badge("discarded", "red.filled", { slot: "state" }),
+    badge("owned", "teal.filled", { slot: "state" }),
+    badge("metadata_only", "blue.filled", { slot: "state" }),
+    badge("missing", "red.filled", { slot: "state" }),
+    badge("edition", "grape.filled", { position: "top_right", legacyPosition: "top_left" }),
+    badge("download_pending", "blue.filled", { ...AUTO, icon: IconClock, slot: "download" }),
+    badge("download_links", "teal.filled", { ...AUTO, icon: IconLink, slot: "download" }),
+    badge("download_not_found", "yellow.filled", {
+      ...AUTO,
+      icon: IconSearchOff,
+      slot: "download",
+    }),
+    badge("download_again", "blue.filled", { ...AUTO, icon: IconRefresh, slot: "download" }),
     badge("new", "yellow.filled", AUTO),
-    badge("mgstage", "gray.filled"),
+    badge("mgstage", "gray.filled", { position: "top_right", legacyPosition: "top_left" }),
     badge("stills", "dark.filled", { position: "bottom_right" }),
   ],
   facet: [
@@ -183,6 +219,13 @@ export const TOP_POSITIONS = [
   "top_left_2",
   "top_right_2",
 ] as const satisfies readonly CoverMarkPosition[];
+/** 一个角从外到里的两个位置. */
+export const CORNERS = {
+  top_left: ["top_left", "top_left_2"],
+  top_right: ["top_right", "top_right_2"],
+  bottom_left: ["bottom_left", "bottom_left_2"],
+  bottom_right: ["bottom_right", "bottom_right_2"],
+} as const satisfies Record<string, readonly CoverMarkPosition[]>;
 export const BOTTOM_POSITIONS = [
   "bottom_left_2",
   "bottom_right_2",

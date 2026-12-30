@@ -34,7 +34,7 @@ from .cover_check import is_front_shape
 from .cover_watermark import is_watermarked_url
 from .images import probe_oriented_size
 from .resource_store import META_BROKEN, META_PLACEHOLDER, META_STAMP, RESOURCE_URL_PREFIX
-from .still_choice import needs_better
+from .still_choice import needs_better, other_edition_keys, redrawn_edition_keys
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -125,7 +125,9 @@ async def image_redo_reasons(
     wanted = [*trailers, *thumbs[:1], *official, *(u for urls in stills.values() for u in urls)]
     rows = await store.rows_for(wanted)
     reasons: list[str] = []
-    if DownloadableResource.extrafanart in kinds and needs_better(stills, rows):
+    if DownloadableResource.extrafanart in kinds and needs_better(
+        stills, rows, other_edition_keys(meta.raw), redrawn_edition_keys(meta.raw)
+    ):
         reasons.append("stills_incomplete")
     if DownloadableResource.trailer in kinds and trailers:
         known = _known_numbers(meta)

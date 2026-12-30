@@ -15,13 +15,16 @@
   首张本来就是合用的封套时不重排, 排在后面的横幅仍留在列表里, 不影响封面.
 - 高清大图排同档最前 (``hd_first``): 高清图床 (DMM 的 aws、DUGA) 上长边大于同档 DMM 普通图、且不小于同档原来排第一那张的,
   排到同一档的最前面 (换上的图不能比现在用的小). 只比尺寸: 不论原来排第一的那张来自哪个站.
+  现在排第一的是标准 DVD 封套 (宽高比与 ``STANDARD_JACKET`` 相近) 时, 高清图的正面要与它是同一幅画才换
+  (``duga_cover.same_front``; 高清的那张有时只是封底, 或是另一幅封面). 现用的本来就不是标准封套时照旧只比尺寸.
+  首张是 DMM 配信版封套 (``/digital/``) 而同档的 DMM DVD 封套 (``/mono/``) 正面都与它不同时, 换回最大的 DVD 封套 (DVD 封套优先).
   档之间的先后不变 (只有 16:9 是高清、DMM 普通图有 DVD 封套时仍用 DVD 封套, 见 ``HD_BEATS_DVD_TIER``).
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING
@@ -29,6 +32,8 @@ from urllib.parse import urlsplit
 
 from ..crawlers.sites.dmm_cdn import PICS_CDN
 from .cover_check import JACKET_RATIO_MAX
+from .cover_watermark import is_watermarked_url
+from .duga_cover import clearly_larger, same_front, same_shape
 from .images import probe_oriented_size
 from .resource_store import META_PLACEHOLDER, RESOURCE_URL_PREFIX, internal_url_hash
 
@@ -57,9 +62,13 @@ PROMO_BANNER_SIZE = (840, 472)
 HD_HOSTS = ("awsimgsrc.dmm.co.jp", "pic.duga.jp")
 """(fork) 给高清大图的图床. 是不是「高清大图」按尺寸比: 长边大于同档的 DMM 普通图 (pics.dmm.co.jp) 才算, 不认固定分辨率;
 同档没有 DMM 普通图时无从比, 保持原顺序."""
+DMM_IMAGE_HOSTS = ("awsimgsrc.dmm.co.jp", "pics.dmm.co.jp")
 HD_BEATS_DVD_TIER = False
 """(fork) 只有 16:9 是高清大图、而 DVD 封套只有普通尺寸时谁当封套: ``False`` = DVD 封套 (现在的默认), ``True`` = 高清 16:9.
 这个取舍只在 ``arrange_cover`` 里读这一处."""
+
+STANDARD_JACKET = (800, 538)
+"""(fork) 标准 DVD 封套的尺寸, ``hd_first`` 按它的宽高比认现用图是不是「背面 + 书脊 + 正面」的完整封套."""
 
 Size = tuple[int, int]
 
@@ -96,6 +105,10 @@ def is_wider_than_jacket(size: Size | None) -> bool:
     return size is not None and size[1] > 0 and size[0] / size[1] > DVD_JACKET_MAX
 
 
+HD_COMPARE_VERSION = 1
+"""高清图 / DVD 封套取舍规则的版本, 算进取舍记录的摘要 (``lineage/image_drift.hd_digest``). 改了判断就加一, 存量记录随之重比."""
+
+
 def is_promo_banner(url: str, size: Size | None) -> bool:
     parts = urlsplit(url)
     return parts.hostname == PROMO_BANNER_HOST and PROMO_BANNER_MARK in parts.path and size == PROMO_BANNER_SIZE
@@ -107,6 +120,26 @@ def is_hd_host(url: str) -> bool:
 
 def is_dmm_normal(url: str) -> bool:
     return url.startswith(f"{PICS_CDN}/")
+
+
+def _is_dmm_path(url: str, part: str) -> bool:
+    parts = urlsplit(url)
+    return (parts.hostname or "") in DMM_IMAGE_HOSTS and part in parts.path
+
+
+def is_dmm_digital(url: str) -> bool:
+    """DMM 配信版 (``/digital/``) 的图."""
+    return _is_dmm_path(url, "/digital/")
+
+
+def is_dmm_dvd(url: str) -> bool:
+    """DMM DVD 商品 (``/mono/``) 的图, 普通尺寸 (pics) 与高清 (aws) 都算."""
+    return _is_dmm_path(url, "/mono/")
+
+
+def digital_over_dvd_possible(urls: Sequence[str]) -> bool:
+    """首张是配信版图而候选里有 DVD 商品图 (``_dvd_over_digital`` 要比尺寸与正面)."""
+    return bool(urls) and is_dmm_digital(urls[0]) and any(map(is_dmm_dvd, urls[1:]))
 
 
 class Tier(StrEnum):
@@ -146,12 +179,16 @@ def hd_first(
     *,
     excluded: Collection[str] = (),
     normal_long: Mapping[Tier, int] | None = None,
+    same_picture: Callable[[str, str], bool] | None = None,
+    jacket_tolerance: float = 0.03,
 ) -> list[str]:
     """每一档里把高清大图 (见 ``HD_HOSTS``) 排到该档最前, 其余保持原顺序; 各档占的位置不变, 尺寸未知的不动.
 
     提前的图长边还要不小于这一档原来排第一的那张 (``excluded`` 与宣传横幅不算「第一张」).
 
-    ``excluded`` 里的不提前; ``normal_long`` 补上没进候选表的 DMM 普通图的长边 (入口丢掉的 147x200 预览图)."""
+    ``excluded`` 里的不提前; ``normal_long`` 补上没进候选表的 DMM 普通图的长边 (入口丢掉的 147x200 预览图).
+
+    现在排第一的是标准封套 (宽高比与 ``STANDARD_JACKET`` 相差不超过 ``jacket_tolerance``, 即设置 ``cover_ratio_tolerance``) 时, 换上的高清图还要让 ``same_picture(现用, 高清)`` 为真 (不给时不比)."""
     normal = _normal_long_sides(urls, sizes)
     for tier, long_side in (normal_long or {}).items():
         normal[tier] = max(normal.get(tier, 0), long_side)
@@ -160,8 +197,9 @@ def hd_first(
     for tier in normal:
         slots = [i for i, t in enumerate(tiers) if t is tier]
         members = [urls[i] for i in slots]
-        current = next(
-            (s for u in members if u not in excluded and (s := sizes.get(u)) and not is_promo_banner(u, s)), None
+        front, current = next(
+            ((u, s) for u in members if u not in excluded and (s := sizes.get(u)) and not is_promo_banner(u, s)),
+            (None, None),
         )
         floor = max(current) if current else 0  # 现在排第一的那张: 换上的不能比它小
         hd = [
@@ -172,10 +210,44 @@ def hd_first(
             and (size := sizes.get(u)) is not None
             and max(size) > normal[tier]
             and max(size) >= floor
+            and _same_image(front, current, u, same_picture, jacket_tolerance)
         ]
         for i, url in zip(slots, [*hd, *(u for u in members if u not in hd)], strict=True):
             out[i] = url
-    return out
+    return _dvd_over_digital(out, sizes, excluded, same_picture)
+
+
+def _dvd_over_digital(
+    urls: list[str],
+    sizes: Mapping[str, Size | None],
+    excluded: Collection[str],
+    same_picture: Callable[[str, str], bool] | None,
+) -> list[str]:
+    """(fork) DVD 封套优先于配信版: 首张是 DMM 配信版封套, 同档 DMM DVD 封套的正面都与它不是同一幅画时, 把最大的 DVD 封套
+    (一样大时高清的在前) 提到最前. 有一张正面相同的就不动 (配信版只是它的另一个尺寸)."""
+    if same_picture is None or not digital_over_dvd_possible(urls):
+        return urls
+    front = urls[0]
+    if front in excluded or tier_of(sizes.get(front)) is not Tier.JACKET:
+        return urls
+    dvd = [u for u in urls[1:] if is_dmm_dvd(u) and u not in excluded and tier_of(sizes.get(u)) is Tier.JACKET]
+    if not dvd or any(same_picture(front, u) for u in dvd):
+        return urls
+    best = max(dvd, key=lambda u: (max(sizes[u] or (0, 0)), is_hd_host(u)))
+    return [best, *(u for u in urls if u != best)]
+
+
+def _same_image(
+    front: str | None,
+    current: Size | None,
+    url: str,
+    same_picture: Callable[[str, str], bool] | None,
+    jacket_tolerance: float,
+) -> bool:
+    """高清图 ``url`` 能不能换掉现在排第一的 ``front``."""
+    if same_picture is None or front is None or current is None or url == front:
+        return True
+    return not same_shape(current, STANDARD_JACKET, tolerance=jacket_tolerance) or same_picture(front, url)
 
 
 def _hd_wide_over_dvd(urls: Sequence[str], sizes: Mapping[str, Size | None], excluded: Collection[str]) -> Lift | None:
@@ -252,6 +324,14 @@ def lift_landscape(
 
 def is_small_portrait(size: Size | None) -> bool:
     return orientation_of(size) is Orientation.PORTRAIT and size is not None and max(size) < PORTRAIT_MIN_LONG_SIDE
+
+
+async def has_real_poster(store: ResourceStore, posters: Sequence[str]) -> bool:
+    """(fork) 首张海报确实下到了 (缓存里读得出尺寸) 而且不是小竖图. 一时没下到的候选网址不算有海报."""
+    if not posters:
+        return False
+    size = (await cached_sizes(store, posters[:1]))[posters[0]]
+    return size is not None and not is_small_portrait(size)
 
 
 def pick_portrait(urls: Sequence[str], sizes: Mapping[str, Size | None], barred: Collection[str] = ()) -> str | None:
@@ -344,6 +424,76 @@ async def cached_sizes(store: ResourceStore, urls: Sequence[str]) -> dict[str, S
         if size is not None and (record := await store.get_by_url(url)) is not None:
             size = _before_upscale(record.meta, size)
         out[url] = size
+    return out
+
+
+async def settled_hd_covers(
+    store: ResourceStore, current: str | None, candidates: Sequence[str], *, front_ratio: float, tolerance: float
+) -> set[str]:
+    """(fork) 只看缓存就能断定不会换掉现用封面 ``current`` 的候选: 尺寸已知而不比同档 DMM 普通图大的高清图; 与现用同一画面
+    又不明显更大的高清图 (换上也会留用现用, ``pipeline._keep_current_cover``); 现用是配信版时,
+    正面与现用相同 (或不成 DVD 封套) 的 DVD 商品图. 缓存里判不了的不在其中. ``lineage/image_drift`` 据此不把它们算作「没取舍过」."""
+    sizes = await cached_sizes(store, [*candidates, *([current] if current else [])])
+    normal = _normal_long_sides(candidates, sizes)
+    all_normal_known = all(sizes.get(u) for u in candidates if is_dmm_normal(u))
+    settled: set[str] = set()
+    for url in candidates:
+        size = sizes.get(url)
+        if not is_hd_host(url) or size is None or (tier := tier_of(size)) is None:
+            continue
+        if (tier in normal and max(size) <= normal[tier]) or (tier not in normal and all_normal_known):
+            settled.add(url)
+    if current is not None:
+        settled |= await _kept_over(store, current, candidates, sizes, front_ratio=front_ratio, tolerance=tolerance)
+    if current is None or not is_dmm_digital(current):
+        return settled
+    dvd = [u for u in candidates if is_dmm_dvd(u)]
+    if not dvd:
+        return settled
+    jackets = [u for u in dvd if tier_of(sizes.get(u)) is Tier.JACKET]
+    keeps = all(sizes.get(u) for u in dvd)
+    if keeps and jackets:  # 有一张正面相同才算: 都不同的要换回 DVD 封套
+        front = await store.resolve(current)
+        keeps = False
+        for url in jackets:
+            path = await store.resolve(url)
+            if front and path and await asyncio.to_thread(same_front, front, path, front_ratio=front_ratio):
+                keeps = True
+                break
+    # 能换回 DVD 封套的: 即使尺寸不比普通图大也要取舍
+    return settled | set(dvd) if keeps else settled - set(dvd)
+
+
+async def _kept_over(
+    store: ResourceStore,
+    current: str,
+    candidates: Sequence[str],
+    sizes: Mapping[str, Size | None],
+    *,
+    front_ratio: float,
+    tolerance: float,
+) -> set[str]:
+    """(fork) 挑出来也会留用现用 ``current`` 的高清候选: 宽高比相近、不明显更大、正面同一幅画. 带水印与宣传横幅的现用图不留."""
+    size = sizes.get(current)
+    if size is None or is_promo_banner(current, size) or is_watermarked_url(current):
+        return set()
+    near = [
+        u
+        for u in candidates
+        if u != current
+        and is_hd_host(u)
+        and (other := sizes.get(u)) is not None
+        and not clearly_larger(other, size)
+        and same_shape(other, size, tolerance=tolerance)
+    ]
+    front = await store.resolve(current) if near else None
+    if front is None:
+        return set()
+    out: set[str] = set()
+    for url in near:
+        path = await store.resolve(url)
+        if path is not None and await asyncio.to_thread(same_front, front, path, front_ratio=front_ratio):
+            out.add(url)
     return out
 
 

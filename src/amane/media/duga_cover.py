@@ -45,6 +45,9 @@ RETRY_NOTE = "duga_cover:retry"
 EDITION_NOTE = "edition_cover"
 """版次官网封面的留痕前缀 (DUGA 的是 ``duga_cover``)."""
 
+RULE_SENSITIVE_RESULTS = (":used:", ":rejected:different_picture:", ":rejected:different_shape:")
+"""比对结论里可能随比对规则改变的几种 (留痕里的片段); 「不够大」「取不到」与规则无关."""
+
 COMPARE_NOTES = ("duga_cover:", f"{EDITION_NOTE}:")
 """比对过候选封面的留痕前缀."""
 
@@ -57,7 +60,8 @@ _SHRINK_OVER, _SHRINK_TO = 1200, 1000
 """较大那张宽过 ``_SHRINK_OVER`` 时先缩到 ``_SHRINK_TO`` 宽: 对齐用的仿射变换不抗锯齿, 大图直接缩下来混叠会被当成改过字."""
 
 COMPARE_VERSION = 2
-"""比对规则的版本, 算进比对记录的摘要 (``lineage/image_drift.covers_digest``). 改了判断就加一, 存量会重比."""
+"""比对规则的版本, 算进比对记录的摘要 (``lineage/image_drift.covers_digest``). 改了判断就加一; 存量里结论可能随规则改变的
+(``RULE_SENSITIVE_RESULTS``) 会重比, 其余照认旧记录."""
 
 MAX_BLOCK_DIFF = 18.0
 """对齐后逐小块比对 (条形码处不算), 差得最多的那一块不超过它, 而且没有改过字的地方 (``_rewritten``) 才算同一张图.
@@ -78,6 +82,10 @@ _MIN_TEXTURED = 40
 """有明暗变化的块少于这么多 (几乎是空白图) 时无从比较, 不算同一张. 实测的封面最少 322 块."""
 _MAX_RATIO_DIFF = 0.03
 """宽高比的相对差超过它是拉伸或裁过的, 不用."""
+_FRONT_SIZE = (24, 34)
+_SAME_FRONT = 0.9
+"""``same_front`` 的缩图尺寸与相关系数门槛. 实测 (2026-12-29 开发版已下载的图): 同一正面的都不低于 0.9
+(多数 0.98 以上), 只有封底或另一幅正面的不超过 0.8, 无关的两张不超过 0.5."""
 _BAR_WINDOW = (16, 36)
 """认条形码的窗 (沿条纹 x 跨条纹)."""
 _BAR_CONTRAST = 12.0
@@ -355,9 +363,29 @@ class CoverPick:
     size: tuple[int, int]
 
 
-def same_shape(size: tuple[int, int], reference: tuple[int, int]) -> bool:
+def same_shape(size: tuple[int, int], reference: tuple[int, int], *, tolerance: float = _MAX_RATIO_DIFF) -> bool:
     """宽高比相近 (不是拉伸或裁过的)."""
-    return abs(size[0] * reference[1] / (size[1] * reference[0]) - 1) <= _MAX_RATIO_DIFF
+    return abs(size[0] * reference[1] / (size[1] * reference[0]) - 1) <= tolerance
+
+
+def same_front(a: Path, b: Path, *, front_ratio: float) -> bool:
+    """两张封套的正面 (右侧, 宽为高的 ``front_ratio`` 倍, 即海报裁切比例 ``poster_ratio``) 是不是同一幅画: 只看大的构图, 条形码、价格、角标的差别不算;
+    读不出为假. 要求逐字一致的是 ``compare_covers``."""
+    try:
+        one, two = _front(a, front_ratio), _front(b, front_ratio)
+    except Exception as error:
+        logger.warning("cover not readable for comparison", current=str(a), candidate=str(b), error=str(error))
+        return False
+    return float((one * two).mean()) >= _SAME_FRONT
+
+
+def _front(path: Path, front_ratio: float) -> np.ndarray:
+    with Image.open(path) as image:
+        gray = image.convert("L")
+    width = min(gray.width, round(gray.height * front_ratio))
+    box = (gray.width - width, 0, gray.width, gray.height)
+    values = np.asarray(gray.crop(box).resize(_FRONT_SIZE, Image.Resampling.BOX), dtype=np.float64)
+    return (values - values.mean()) / (values.std() + 1e-6)
 
 
 def clearly_larger(size: tuple[int, int], reference: tuple[int, int]) -> bool:

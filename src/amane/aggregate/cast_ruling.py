@@ -16,7 +16,8 @@ DMM / MGS 只列一部分而素人百科更全时取百科). **不收或去掉�
 采纳翻案; 来源没变重刮不再挂待审. 影片来源都没列、演员页作品表有本片的人, 没有反证就补进名单 (``actor_pages``, 一个页面也算; 只写名的先待审; 补完超过片名人数的
 全部记 ``count_mismatch`` 待审). 页面上这条认不认得是本片看日期、时期和片商 (``aggregate/page_film.py``); 认不得的不自动补 (``page_unmatched``),
 已在名单里的不自动撤下、另记待审 (``page_unmatched_listed``). 自动补还要: 那一页的身份记录核对过 (``accepted`` 且 ``confirmed``, 否则 ``page_unverified``), 且没有反证
-(``aggregate/cast_counter.py``, 否则 ``page_counter``). 官方只写名换成全名时, 全名只有 javbus 写着、资料页也没有的不结案.
+(``aggregate/cast_counter.py``, 否则 ``page_counter``). 条目点到了名单上的人、却漏了名单上多源一致的人又另列了影片来源和本人资料页都没有本片的人,
+也算反证 (``_entry_mismatch``, Q324; 条目写了「ほか」也一样), 以前这样补进的拿下待审. 官方只写名换成全名时, 全名只有 javbus 写着、资料页也没有的不结案.
 """
 
 from __future__ import annotations
@@ -280,6 +281,63 @@ def _seats_taken(
     if not others or len(others) != len(film.people(agreed)) - 1 or not all(film.has(n, agreed) for n in others):
         return ()
     return agreed
+
+
+def _entry_mismatch(
+    film: _Film,
+    person: PagePerson,
+    listed: Sequence[str],
+    raw_names: Mapping[str, Sequence[str]],
+    pages: Sequence[PagePerson],
+    *,
+    trust_official: bool,
+) -> str:
+    """(fork, Q324) 她页面上本片那一条与影片来源两头对不上时返回反证说明, 否则为空. 几条同时成立: 列她的只有本人资料页这一个独立来源;
+    条目点到了名单上的人; 条目漏了名单上多源一致的人 (官方名单列的, 或 javlibrary、javbus 之外两个以上独立站点组列的);
+    又另列了影片来源原名单 (含男优) 与各人资料页都没有本片的人. 漏的与另列的可能是同一人换名的两边都不算.
+    条目写了「ほか」「計N名」也照样算漏人 (存下的名单里说明已洗掉, 看不出来), 要漏人与另列无据两条同时成立才算.
+    ``trust_official`` 为假 (官方署名查无其人) 时官方单独列的不算多源一致."""
+    if len({source_group(site) for site in person.sites}) != 1:
+        return ""
+    others = [n for n in person.costars if not film.has(n, [person.name, *person.names])]
+    if not others or not any(_mentions(film, others, n) for n in listed):
+        return ""  # 与名单零交集另有反证管
+
+    def independent(name: str) -> set[str]:
+        return film.groups(name) - REFERENCE_ONLY_GROUPS - MIRROR_GROUPS
+
+    omitted = [
+        n
+        for n in listed
+        if ((trust_official and film.official(n)) or len(independent(n)) >= 2)
+        and not film.has(n, others)
+        and not _mentions(film, others, n)
+    ]
+    written = [n for names in raw_names.values() for n in names]
+    paged = [p for p in pages if p is not person and not p.mentioned_by and set(p.sites) - set(p.unread)]
+    extras = [
+        n
+        for n in others
+        if not film.has(n, listed)
+        and not film.has(n, written)
+        and not any(film.has(n, [p.name, *p.names]) for p in paged)
+    ]
+
+    def alike(a: str, b: str) -> bool:
+        return bool(may_be_same_name(a, _spellings(film, a), b, _spellings(film, b), writing_key))
+
+    renamed = [(a, b) for a in omitted for b in extras if alike(a, b)]
+    omitted = [n for n in omitted if all(n != a for a, _ in renamed)]
+    extras = [n for n in extras if all(n != b for _, b in renamed)]
+    if not omitted or not extras:
+        return ""
+    missing = "、".join(
+        f"{n} ({'、'.join(sorted(film.groups(n))) if len(independent(n)) >= 2 else '官方名单'})" for n in omitted
+    )
+    return (
+        "列她的只有她本人的资料页 (一个独立来源), 页面上本片那一条漏了影片多个来源都写的 "
+        f"{missing}, 又另列了影片来源都没写、本人资料页也没列本片的 {'、'.join(extras)}"
+    )
 
 
 def _official_complete(film: _Film, listed: Sequence[str], stated: int | None) -> bool:
@@ -960,6 +1018,8 @@ def rule_cast(
                 "page_counter",
                 f"反证: 列她的只有她本人的资料页 (一个独立来源), 页面上的共演者之外那个位置影片各来源一致写的是别人: {'、'.join(agreed)}",
             )
+        elif gap := _entry_mismatch(film, person, on_list, raw_names, pages, trust_official=not real):  # (fork, Q324)
+            pend(person, "page_counter", f"反证: {gap}")
         else:
             against = [
                 *_counter_evidence(film, person, on_list, other_film, "" if person.name in vouched else crowded),

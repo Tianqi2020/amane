@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { UnmaskGroup } from "@/client/types.gen";
 import { OrganizeGates } from "@/components/reviews/organize-gates";
 import { ExpandableFilms } from "@/components/reviews/expandable-films";
+import { UnmaskScores } from "@/components/reviews/unmask-group-films";
 import { UnmaskGroupRow } from "@/components/reviews/unmask-reviews";
 import i18n from "@/i18n";
 import { renderAt } from "./route-harness";
@@ -187,5 +188,12 @@ describe("打码处的一组影片", () => {
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "填「幼さ」" }).disabled).toBe(
       true,
     );
+  });
+});
+
+describe("模型打分", () => {
+  it("逐个列出候选与分数, 没打分的写无分", async () => {
+    await show(<UnmaskScores scores={{ 校: 0.86, 学: 0.83, 中: null }} />);
+    expect(screen.getByText("模型打分: 校 86% · 学 83% · 中 无分")).toBeTruthy();
   });
 });

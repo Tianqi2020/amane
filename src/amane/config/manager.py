@@ -1277,17 +1277,26 @@ class ScrapingConfig(SettingsModel):
     """有码与无码挑选封面时按宽高比检查是否为封套扫描图, 不是则换下一个来源, 都不是则不自动裁切海报."""
 
     poster_ratio: float = Field(default=0.7, ge=0.3, le=1.0)
-    """海报裁剪宽高比 (w/h). 从封面右侧裁剪生成海报. 默认 0.7 (贴近常见 379x538 / 高清海报)."""
+    """海报裁剪宽高比 (w/h). 从封面右侧裁剪生成海报. 默认 0.7 (贴近常见 379x538 / 高清海报).
+    (fork) 高清封面换图前比「正面是不是同一幅画」时, 正面也按这个比例从右侧取 (``media/duga_cover.same_front``)."""
 
     # (fork) 来源取舍的两个容差
     cover_ratio_tolerance: float = Field(default=0.03, ge=0.0, le=0.3)
     """封面的来源排在 DMM 前面时, 它的宽高比与 DMM 封面宽高比允许的相对差 (``|a/b - 1|``), 超出就退回下一个来源.
     DMM 没有可比的封面时与夹页标准范围比 (``media/cover_check.py``). 读不出尺寸的图不采用. 判定与留痕见 ``media/cover_ratio.py``;
-    只对 ``verify_cover`` 开着且允许裁切海报的类型生效."""
+    只对 ``verify_cover`` 开着且允许裁切海报的类型生效.
+    (fork) 高清封面换图前认现用图是不是标准封套 (800x538) 也用这个容差 (``media/cover_orient.hd_first``), 这一项不看 ``verify_cover``."""
 
     poster_ratio_tolerance: float = Field(default=0.05, ge=0.0, le=0.3)
     """来源海报 (不是裁切出来的) 的宽高比相对 DMM 海报的允许差, 用法同 ``cover_ratio_tolerance``; 比封面宽一点, 因为海报尺寸小、取整误差大.
     DMM 的海报是小图 (高度低于 ``cover_ratio.MIN_REFERENCE_HEIGHT``) 时不作参照, 改与 ``poster_ratio`` 比."""
+
+    stills_same_picture_distance: int = Field(default=10, ge=0, le=32)  # (fork) 版次不同的剧照组
+    """版次与文件不同的剧照组与同版次的组比画面: 两张图感知哈希 (64 位) 的汉明距离不超过它算同一画面, 同一批画面就不让位.
+    实测同一画面换尺寸不超过 3, AI 重制版与原版在 17 以上. 本机缓存里两组都有图才比, 见 ``media/still_choice.py``."""
+
+    stills_compare_count: int = Field(default=3, ge=1, le=10)  # (fork)
+    """上面的比对拿版次不同那组的前几张."""
 
     poster_crop_skip_ratio: float = Field(default=0.9, ge=0.5, le=1.0)
     """海报裁剪跳过阈值. 当 poster 候选高度已达 thumb 高度的此比例以上时, 视为候选够用, 不再从 thumb 裁剪
@@ -3096,6 +3105,13 @@ class UnmaskConfig(SettingsModel):
     maker_masks: bool = Field(
         default=True,
         description="也还原片商自己的伏字 (チ○ポ、マ○コ 等, 片商官网同样打码)",
+        json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
+    )
+    min_confidence: float = Field(  # (fork)
+        default=0.8,
+        ge=0,
+        le=1,
+        description="问大模型时它给每个候选打把握度: 恰好一个达到这个值就填它, 两个以上达到则进待审, 一个都没达到填最高的 (并列进待审)",
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
     tags: bool = Field(

@@ -112,10 +112,15 @@ export const PosterCard = memo(function PosterCard({
               style={{ position: "absolute", top: 8, left: 8, zIndex: 2 }}
             />
           )}
-          {/* (fork) 弃置片卡片上直接删它的项目数据; 不跟着卡片链接跳转 */}
+          <AspectRatio ratio={imageRatio}>{media}</AspectRatio>
+          {/* (fork) 封面上的标记, 按「设置 › 封面标记」显示; 选择模式时整墙一起让开勾选框 */}
+          <CoverMarks surface="movie" marks={marks} topInset={selectable ? 26 : 0} />
+        </Box>
+        <Stack gap={4} p="xs" pos="relative">
+          {/* (fork) 弃置片卡片上直接删它的项目数据; 不跟着卡片链接跳转. 放在封面下面: 封面上是标记的固定位置 */}
           {item.discarded_at && !selectable && (
             <Box
-              style={{ position: "absolute", top: 8, left: 8, zIndex: 2 }}
+              style={{ position: "absolute", top: 6, right: 8 }}
               onClick={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
@@ -124,16 +129,13 @@ export const PosterCard = memo(function PosterCard({
               <DeleteDiscardedDataButton compact metadataId={item.id} number={item.number} />
             </Box>
           )}
-          <AspectRatio ratio={imageRatio}>{media}</AspectRatio>
-          {/* (fork) 封面上的标记, 按「设置 › 封面标记」显示; 左上角有勾选框或删除按钮时让开 */}
-          <CoverMarks
-            surface="movie"
-            marks={marks}
-            topLeftInset={selectable || item.discarded_at ? 26 : 0}
-          />
-        </Box>
-        <Stack gap={4} p="xs">
-          <Text size="sm" fw={600} ff="monospace" lineClamp={1}>
+          <Text
+            size="sm"
+            fw={600}
+            ff="monospace"
+            lineClamp={1}
+            pr={item.discarded_at && !selectable ? 28 : 0}
+          >
             {item.number}
           </Text>
           {/* (fork) 标题固定占两行、演员行没有也占位: 同一行卡片等高. */}

@@ -22,7 +22,9 @@ from .cover_orient import (  # (fork) 封面横竖
     Tier,
     arrange_cover,
     cached_sizes,
+    digital_over_dvd_possible,
     hd_first,
+    is_dmm_dvd,
     is_dmm_normal,
     is_hd_host,
     is_promo_banner,
@@ -42,7 +44,13 @@ from .cover_ratio import (  # (fork) 来源取舍
     short_hash,
 )
 from .cover_watermark import clean_first, is_watermarked_url  # (fork) 封面水印
-from .duga_cover import EDITION_NOTE, clearly_larger, larger_cover, same_shape  # (fork)
+from .duga_cover import (  # (fork)
+    EDITION_NOTE,
+    clearly_larger,
+    larger_cover,
+    same_front,
+    same_shape,
+)
 from .images import (
     CropRotation,
     allows_poster_crop,
@@ -67,7 +75,8 @@ from .poster_pick import (  # (fork) 海报小图下限 / 高清优先 / 4:3 封
 )
 from .rejections import retry_requested, retry_scope  # (fork)
 from .resource_store import RESOURCE_URL_PREFIX, VIDEO_KIND, internal_url_hash, is_user_import, unscaled_size
-from .stills_round import ExtrafanartReport, drop_stamped  # (fork) 下架片剧照兜底 + javdb 水印
+from .still_choice import EditionCompare  # (fork)
+from .stills_round import VERDICT_TRANSIENT, ExtrafanartReport, drop_stamped  # (fork) 下架片剧照兜底 + javdb 水印
 from .trailer_fallback import find_trailer, trailer_base  # (fork) 预告片备用来源
 
 if TYPE_CHECKING:
@@ -96,6 +105,8 @@ class MaterializedImages:
     """实际下到剧照的站排到最前的分组 (与海报的 ``_winner_first`` 同理: 显示与写 NFO 取首组); 没下载剧照或没有站下到时为 ``None``, 调用方保持原样."""
     extrafanart_report: ExtrafanartReport | None = None  # (fork) 下架片剧照兜底
     """这次剧照下载的逐张结果 (没下载剧照时为 ``None``); 刮削按 ``all_gone`` 决定要不要请求只补剧照的兜底来源."""
+    hd_compared: bool = False  # (fork)
+    """高清大图的取舍这次做完了 (下不到的高清图里没有一时失败的); 刮削据此记进第二层, 之后不再为此重做图片."""
     cover_missing: bool = False  # (fork) 封面兜底
     """要下封面、封面没锁定, 却一张也没下到 (候选全部失效 / 占位 / 带水印 / 下载失败, 或没有候选); 刮削据此跑只补封面的回合."""
 
@@ -183,18 +194,86 @@ async def _hd_candidates_first(
     kind: ResourceKind,
     size_policy: SizePolicy,
     excluded: Collection[str],
+    front_ratio: float,
+    jacket_tolerance: float,
     normal_long: Mapping[Tier, int] | None = None,
+    unsettled: list[str] | None = None,
 ) -> list[str]:
     """(fork) 挑图之前把高清大图排到同档最前 (``cover_orient.hd_first``). 要比尺寸, 高清图与 DMM 普通图先下下来;
-    高清图本来就排首位、或没有可比的普通图时不为此下载."""
-    if not any(is_hd_host(u) for u in urls[1:]) or not (normal_long or any(map(is_dmm_normal, urls))):
+    高清图本来就排首位、或没有可比的普通图时不为此下载. 现用图是标准封套时换掉它之前要比对正面是同一幅画 (``same_front``).
+    一时没下到的高清图记进 ``unsettled`` (这次不算比过); 作参照的 DMM 普通图 (没有 ``normal_long`` 兜底时) 一时没下到的也记;
+    要与 DVD 封套比时, 配信版首张与 DVD 封套 (含普通尺寸) 一时没下到的也记."""
+    hd_comparable = any(is_hd_host(u) for u in urls[1:]) and bool(normal_long or any(map(is_dmm_normal, urls)))
+    dvd_check = digital_over_dvd_possible(urls)  # (fork) 配信版首张与 DVD 封套比正面
+    if not hd_comparable and not dvd_check:
         return urls
     # 首张是现在用的图, 一并下下来比大小; 它本来就不提前 (降级 / 带水印) 时不当门槛, 不为此下载.
     # 别的来源只看缓存里已有的尺寸. (宣传横幅要下到尺寸才认得出, 照下.)
     front = [] if urls[0] in excluded else urls[:1]
-    for url in dict.fromkeys([*front, *(u for u in urls if is_hd_host(u) or is_dmm_normal(u))]):
-        await store.acquire(url, client, recheck_hours=None, kind=kind, size_policy=size_policy)
-    return hd_first(urls, await cached_sizes(store, urls), excluded=excluded, normal_long=normal_long)
+    for url in dict.fromkeys([*front, *(u for u in urls if is_hd_host(u) or is_dmm_normal(u) or is_dmm_dvd(u))]):
+        verdicts: list[str] = []
+        await store.acquire(url, client, recheck_hours=None, kind=kind, size_policy=size_policy, verdict_out=verdicts)
+        compared = (  # 缺了它比不成
+            is_hd_host(url)
+            or (hd_comparable and not normal_long and is_dmm_normal(url))
+            or (dvd_check and (url == urls[0] or is_dmm_dvd(url)))
+        )
+        if unsettled is not None and compared and VERDICT_TRANSIENT in verdicts:
+            unsettled.append(url)
+    sizes = await cached_sizes(store, urls)
+    files = {url: store.full_path(row) for url, row in (await store.rows_for(urls)).items()}
+
+    def same_picture(current: str, candidate: str) -> bool:
+        return (
+            current in files
+            and candidate in files
+            and same_front(files[current], files[candidate], front_ratio=front_ratio)
+        )
+
+    return await asyncio.to_thread(
+        hd_first,
+        urls,
+        sizes,
+        excluded=excluded,
+        normal_long=normal_long,
+        same_picture=same_picture,
+        jacket_tolerance=jacket_tolerance,
+    )
+
+
+async def _keep_current_cover(
+    current: str,
+    winner: tuple[str, Path],
+    store: ResourceStore,
+    client: WebClient,
+    *,
+    front_ratio: float,
+    tolerance: float,
+    recheck_hours: float | None,
+    size_policy: SizePolicy,
+    listed: bool,
+) -> Path | None:
+    """(fork) 现用封面 ``current`` 与新挑出的 ``winner`` 是同一画面 (宽高比相近、``duga_cover.same_front``: 背面打码、角标等小差别不算)、
+    而新的不明显更大 (``clearly_larger``) 时返回现用图的本地文件; 否则 ``None`` (照换).
+    ``listed`` 为假 (现用网址已掉出候选): 只认本地还在的文件, 不再向那个网址发请求."""
+    local = (
+        await store.acquire(current, client, recheck_hours=recheck_hours, kind="cover", size_policy=size_policy)
+        if listed
+        else await store.resolve(current)
+    )
+    if local is None:
+        return None
+    new_url, new_local = winner
+    size = await _sizes_unscaled(store, current, local)
+    new_size = await _sizes_unscaled(store, new_url, new_local)
+    if size is None or new_size is None or clearly_larger(new_size, size) or is_promo_banner(current, size):
+        return None
+    if not same_shape(new_size, size, tolerance=tolerance):
+        return None
+    if not await asyncio.to_thread(same_front, local, new_local, front_ratio=front_ratio):
+        return None
+    logger.info("current cover kept, same picture and not clearly smaller", kept=current, over=new_url, size=size)
+    return local
 
 
 async def _acquire_cover(
@@ -483,6 +562,10 @@ async def materialize_images(
     edition_covers: Sequence[str] = (),
     edition_posters: Mapping[str, str] | None = None,
     javdb_preview: Callable[[], Awaitable[str | None]] | None = None,  # (fork) javdb 预告按需取
+    stills_other_edition: Collection[str] = (),  # (fork) 版次与文件不同的剧照组 (``still_choice.other_edition_keys``)
+    stills_redrawn: Collection[str] | None = None,  # (fork) 其中画面会改的版次 (比不了画面时照样让位)
+    current_cover: str | None = None,  # (fork) 库里现用的封面首张: 同一画面又不明显更小就留用
+    current_stills: Sequence[str] = (),  # (fork) 库里现用那组剧照: 同一批画面又没有明显更好就留用
 ) -> MaterializedImages:
     """见 ``_materialize_images``. ``revalidate_remote`` 为假 (用缓存重刮, Q235) 时已下载的图不发 HEAD 核对远端, 本地有同网址的完好文件就直接复用. (fork) 预告片与剧照和封面 / 海报的挑选互不依赖, 开头就并行取:
     之前整条串行, 一部片约一半的时间在等预告片; 各主机的限速器照常约束 (不绕过), 剧照自身最多 ``EXTRAFANART_CONCURRENCY`` 张并发,
@@ -515,6 +598,13 @@ async def materialize_images(
             size_policy=policy,
             archive_fallback=config.scraping.extrafanart_archive_fallback,  # (fork) 下架片剧照存档兜底
             report=extrafanart_report,  # (fork) 下架片剧照兜底
+            other_edition=stills_other_edition,  # (fork)
+            edition_compare=EditionCompare(
+                redrawn=stills_redrawn,
+                distance=config.scraping.stills_same_picture_distance,
+                count=config.scraping.stills_compare_count,
+            ),
+            current=current_stills,  # (fork)
         )
 
     # 注意: 封面 / 海报挑选 (``_acquire_front`` 借用剧照首张当海报候选) 与剧照任务可能同时取同一网址; ``ResourceStore`` 按网址串行写入,
@@ -546,6 +636,7 @@ async def materialize_images(
                 duga_covers=duga_covers,  # (fork)
                 edition_covers=edition_covers,
                 edition_posters=edition_posters,
+                current_cover=current_cover,
             )
     except BaseException:
         background = [task for task in (trailer_task, fanart_task) if task is not None]
@@ -578,6 +669,7 @@ async def _materialize_images(
     duga_covers: Sequence[str] = (),
     edition_covers: Sequence[str] = (),
     edition_posters: Mapping[str, str] | None = None,
+    current_cover: str | None = None,  # (fork)
 ) -> MaterializedImages:
     """仅下载集合内的类型; 未选中的保留聚合 URL.
 
@@ -617,7 +709,10 @@ async def _materialize_images(
     def not_promotable(urls: list[str], sources: Mapping[str, str]) -> set[str]:
         return {u for u in urls if is_watermarked_url(u) or sources.get(u, "").split(":", 1)[0] in demoted_sites}
 
+    hd_unsettled: list[str] = []  # (fork) 一时没下到、这次比不成的封面
+    hd_checked = False
     if pinned_thumbs is None and (DownloadableResource.thumb in kinds or DownloadableResource.poster in kinds):
+        hd_checked = True
         thumb_urls = await _hd_candidates_first(
             thumb_urls,
             store,
@@ -625,6 +720,9 @@ async def _materialize_images(
             kind="cover",
             size_policy=policy,
             excluded=not_promotable(thumb_urls, ratio_gate.thumb_sources if ratio_gate is not None else {}),
+            front_ratio=config.scraping.poster_ratio,
+            jacket_tolerance=config.scraping.cover_ratio_tolerance,
+            unsettled=hd_unsettled,
         )
     if pinned_posters is None and DownloadableResource.poster in kinds:
         poster_urls = await _hd_candidates_first(
@@ -634,6 +732,8 @@ async def _materialize_images(
             kind="poster",
             size_policy=policy,
             excluded=not_promotable(poster_urls, ratio_gate.poster_sources if ratio_gate is not None else {}),
+            front_ratio=config.scraping.poster_ratio,
+            jacket_tolerance=config.scraping.cover_ratio_tolerance,
             normal_long={Tier.PORTRAIT: 200} if had_preview else None,
         )
     thumb_candidates = thumb_urls[:1] if pinned_thumbs is not None else thumb_urls
@@ -702,6 +802,33 @@ async def _materialize_images(
         thumb_src, thumb_local, thumb_kind = await acquire_thumb()
     # 封面不是封套扫描图时仍可当 fanart, 但从它右侧裁出的不是海报; 来源的海报候选多半也由它缩出.
     # 读不出的封面无从判断形状, 照旧走原流程 (裁切会自行失败降级).
+    # (fork) 库里现用的封面与新挑出的是同一画面、新的又不明显更大: 留用现用这张 (只换网址没有意义). 在比更大同图之前做,
+    # 之后 DUGA / 版次官网照常拿它比: 明显更大的同图仍会换上.
+    kept_current: str | None = None
+    if (
+        current_cover is not None
+        and pinned_thumbs is None
+        and thumb_winner is not None
+        and thumb_local is not None
+        and current_cover != thumb_winner
+        and current_cover
+        not in not_promotable([current_cover], ratio_gate.thumb_sources if ratio_gate is not None else {})
+    ):
+        kept = await _keep_current_cover(
+            current_cover,
+            (thumb_winner, thumb_local),
+            store,
+            client,
+            front_ratio=config.scraping.poster_ratio,
+            tolerance=config.scraping.cover_ratio_tolerance,
+            recheck_hours=recheck,
+            size_policy=policy,
+            listed=current_cover in (*thumb_urls, *edition_covers, *duga_covers),
+        )
+        if kept is not None:
+            thumb_urls = _winner_first(thumb_urls, thumb_winner, thumb_trace.rejected_urls)  # 新挑的紧跟在它后面
+            thumb_src = thumb_winner = kept_current = current_cover
+            thumb_local = kept
     cover_rejected = thumb_kind in (CoverKind.NOT_JACKET, CoverKind.JACKET_PADDED)  # (fork) 4:3 封套同样不直接裁切
     padded_cover = thumb_kind is CoverKind.JACKET_PADDED and thumb_local is not None and config.scraping.crop_poster
     low_pick: tuple[str, tuple[int, int] | None] | None = None  # (fork) 不够高又没得换时兜底用的小图, 没裁切时留痕
@@ -714,7 +841,7 @@ async def _materialize_images(
     # ``thumb_size`` 仍是原来那张的: 海报用来源的还是裁的, 取舍不因此改变.
     ratio_thumb = thumb_winner
     larger_notes: list[str] = []
-    edition_pick: str | None = None
+    edition_pick: str | None = kept_current if kept_current in edition_covers else None
     if (edition_covers or duga_covers) and pinned_thumbs is None and thumb_winner and thumb_local and thumb_size:
         current_size = thumb_size
         for note, covers in ((EDITION_NOTE, edition_covers), ("duga_cover", duga_covers)):
@@ -1103,6 +1230,7 @@ async def _materialize_images(
         extrafanart_urls=_stills_groups(extrafanart_urls, extrafanart_report),
         origins=origins,
         ratio_notes=ratio_notes,
+        hd_compared=hd_checked and not hd_unsettled,  # (fork)
         extrafanart_report=extrafanart_report,  # (fork) 下架片剧照兜底
         cover_missing=want_thumb and pinned_thumbs is None and (thumb_winner is None or no_cover),  # (fork) 封面兜底
     )

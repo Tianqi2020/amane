@@ -333,11 +333,19 @@
       },
       "cover_ratio_tolerance": {
         "label": "Cover ratio tolerance",
-        "description": "When a cover comes from a source ranked ahead of DMM, fall back to the next source if its aspect ratio differs from the DMM cover by more than this fraction (0.03 = 3%). Without a comparable DMM cover it is compared with the standard jacket range. Images whose size cannot be read are not used"
+        "description": "When a cover comes from a source ranked ahead of DMM, fall back to the next source if its aspect ratio differs from the DMM cover by more than this fraction (0.03 = 3%). Without a comparable DMM cover it is compared with the standard jacket range. Images whose size cannot be read are not used. The same tolerance decides whether the current cover is a standard jacket before an HD replacement"
       },
       "poster_ratio_tolerance": {
         "label": "Source poster ratio tolerance",
         "description": "Fall back to the next source if a (non-cropped) source poster differs from the DMM poster by more than this fraction in aspect ratio. When the DMM poster is too small to serve as a reference, it is compared with the poster crop ratio. Images whose size cannot be read are not used"
+      },
+      "stills_same_picture_distance": {
+        "label": "Stills edition match distance",
+        "description": "Whether a stills set from another edition is put last: images whose perceptual hashes (64-bit) differ by no more than this count as the same picture, and a set showing the same pictures is not demoted. Resized copies are usually within 3; AI remasters differ by 17 or more"
+      },
+      "stills_compare_count": {
+        "label": "Stills edition sample size",
+        "description": "How many leading images of the other-edition set are compared; more than half must be found in a same-edition set"
       },
       "poster_crop_skip_ratio": {
         "label": "Poster crop skip threshold",
@@ -345,7 +353,7 @@
       },
       "poster_ratio": {
         "label": "Poster Crop Ratio",
-        "description": "Width-to-height ratio for cropping the poster from the cover"
+        "description": "Width-to-height ratio for cropping the poster from the cover; also used to take the front side when comparing before an HD cover replacement"
       },
       "jpeg_quality": {
         "label": "JPEG Quality",
@@ -3796,6 +3804,10 @@
         "label": "Also restore makers' own masks",
         "description": "Also restore words the maker itself masks (チ○ポ, マ○コ, ...; the maker site masks them too)"
       },
+      "min_confidence": {
+        "label": "Confidence threshold for model answers",
+        "description": "The model scores every candidate: exactly one at or above this value is filled, two or more go to review, and if none reaches it the highest is filled (a tie for highest goes to review)"
+      },
       "tags": {
         "label": "Restore deleted sensitive genres",
         "description": "DMM's Japanese genres no longer list rape, gangbang, molester, training, hypnosis and drunk (r18dev keeps only English names). Add them back when the maker site, DMM's own genres or archive sites give them; the evidence (which sources, how strong) is kept in the restore record, so ones given by a single archive site can be withdrawn by source later"
@@ -4451,17 +4463,20 @@
             "label": "Position",
             "options": {
               "top_left": "Top left",
-              "top_left_2": "Top left, second row",
+              "top_left_2": "Top left, inner",
               "top_right": "Top right",
-              "top_right_2": "Top right, second row",
+              "top_right_2": "Top right, inner",
               "bottom_left": "Bottom left",
-              "bottom_left_2": "Bottom left, second row",
+              "bottom_left_2": "Bottom left, inner",
               "bottom_right": "Bottom right",
-              "bottom_right_2": "Bottom right, second row"
+              "bottom_right_2": "Bottom right, inner"
             }
           },
           "order": {
             "label": "Order"
+          },
+          "slot": {
+            "label": "Row"
           },
           "content": {
             "label": "Content",

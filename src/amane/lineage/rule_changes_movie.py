@@ -173,11 +173,21 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("cast-page-seat", "2026-12-28T20:30:00Z", "", "出演名单: 只在本人资料页一个独立来源出现、页面写的共演者之外那个位置影片各来源一致写的是别人时不添, 以前这样添上的拿下待审"),
     ("disc-before-streaming", "2026-12-29T01:30:00Z", "", "身份核对: 只有实体发售日的站比只有配信日的站早时, 日期记中性 (VDD-002 的 DVD 页不再被整份排除)"),
     ("dmm-catalog-dvd-cid", "2026-12-29T01:30:00Z", "", "DMM 检索查不到时按系列清单给的 DVD 商品编号直接开详情页"),
+    ("rejudge-void-stale-marks", "2026-12-29T06:00:00Z", "", "离线重判的保险不再认已被规则改动作废的主站排除标记 (与冲突各站现在都不判为不同片)"),
+    ("dmm-catalog-cover-cid", "2026-12-29T06:00:00Z", "", "系列清单封面文件夹里的 DVD 编号与商品编号不同时先开封面文件夹的"),
+    ("stills-other-edition", "2026-12-29T06:00:00Z", "", "剧照: 版次与文件不同、画面也不同的组 (如 AI 重制版) 排到最后, 不再因为是官方站整套就盖过同版次的其它来源; 同一批画面的 (MGS 特典版、分割版等) 只在换过去张数不少、图不小且更好时让位; 这样的片重做图片"),
+    ("cover-hd-first", "2026-12-29T06:00:00Z", "", "高清大图排同档最前; 现用的是标准 DVD 封套时, 正面不是同一幅画的高清图 (如只有封底) 不换; 首张是配信版而 DVD 封套正面不同时换回 DVD 封套; 与现用同一画面又不明显更大的不换网址; 高清候选都下载过的存量片重做图片"),
+    ("cover-hd-first-download", "2026-12-29T06:00:00Z", "", "高清大图排同档最前 (接上条): 还有高清候选 (或配信版首张要比的 DVD 封套) 没下载过、要联网下载才知道换不换的存量片重做图片"),
+    ("portrait-cover-rescue", "2026-12-29T18:00:00Z", "", "整部片只有竖版封面时, 补封面回合下到的大竖图留作海报 (封套仍空), 不再整份丢掉; 封套与海报都空、来源却给过封面的片重新补一次图片"),
     ("costar-given-full", "2026-12-29T18:00:00Z", "", "只写名的署名与全名名单一个名字都不共有时, 库里快照的两个独立完整演员表仍触发核对换全名"),
     ("costar-cast-notes", "2026-12-29T18:00:00Z", "", "素人百科页的共演者名单去掉「出演順」等说明, 「・」连写拆成单人, 已记下的这类待审行重判"),
     ("cast-wiki-listed-verified", "2026-12-29T19:00:00Z", "", "出演名单: 官方名单没列、演员库里认不出的人, 不再只凭素人百科只写名字的名单补入, 转待审"),
     ("cast-same-seat", "2026-12-29T19:30:00Z", "", "出演名单: 两个来源各写一个不同的名字、名单人数装不下两位时, 两人都转待审 (可能同一座位)"),
     ("cast-romaji-credit", "2026-12-29T21:00:00Z", "", "出演名单: 官方只写罗马字单名、库里认不出是谁的, 照用有页的名单, 不新建演员; 以前没结过案的单名记待审, 已结案且来源与写法没变的照旧结案"),
+    ("rescue-reissue-page", "2026-12-29T22:00:00Z", "", "兜底身份核对认同片的再贩页 (【期間限定販売】等), 与聚合时同一套判据: 链接与编号照用, 发售日不取 (URFD-005 的 javdb 页以前按日期冲突丢掉)"),
+    ("unmask-option-scores", "2026-12-29T22:00:00Z", "", "打码还原: 模型给每个候选打把握度; 恰好一个达到门槛 (默认 0.8) 填它, 两个以上或最高分并列进待审, 都没达到填最高的"),
+    ("costar-group-notes", "2026-12-30T10:00:00Z", "", "素人百科页共演者名单去掉「N組目」前缀与「ほか計N組N名」「他N名」这类人数说明 (页面主人带前缀也认得出), 已记下的这类待审行重判"),
+    ("cast-page-entry-mismatch", "2026-12-30T11:00:00Z", "", "出演名单: 只在本人资料页一个独立来源出现、页面上本片那一条点到了名单上的人却漏了影片多个来源 (或官方名单) 都写的人、又另列了影片来源和本人资料页都没有本片的人时不添, 记待审写明; 以前这样添上的拿下待审"),
 )
 # fmt: on
 
@@ -214,6 +224,8 @@ MOVIE_RULES_REFETCH: dict[str, tuple[str, ...]] = {
     "series-title-a21": ("javdb",),
     "costar-own-rows": ("sougouwiki_film", "avbase", "avwiki", "minnano_film", "avwiki_perfect"),
     "dmm-catalog-dvd-cid": ("dmm",),
+    "dmm-catalog-cover-cid": ("dmm",),
+    "portrait-cover-rescue": ("dmm",),
 }
 """影片登记 -> 重算与采用做完后联网补取一次的来源 (``handlers/facet_rule_rerun.py``): 默认只给因「没取到它的名单」进了共演待审的片各排一次,
 存档站只给取到过网页却记成「没有」的片排; 列在 ``MOVIE_RULES_REFETCH_DATED`` 里的按日期挑, 列在 ``MOVIE_RULES_REFETCH_TARGETED`` 里的只取 ``handlers/rule_targets.py`` 挑中的片."""
@@ -228,7 +240,9 @@ MOVIE_RULES_REFETCH_SERIES: frozenset[str] = frozenset({"series-title-a21"})
 MOVIE_RULES_REFETCH_WEAK: frozenset[str] = frozenset({"weak-cast"})
 """补取对象是名单支持不足、还没问过完整演员表来源的片 (``aggregate/costar_gate.weakly_supported``); 不强制重取, 两站一致就停."""
 
-MOVIE_RULES_REFETCH_TARGETED: frozenset[str] = frozenset({"dmm-catalog-dvd-cid"})
+MOVIE_RULES_REFETCH_TARGETED: frozenset[str] = frozenset(
+    {"dmm-catalog-dvd-cid", "dmm-catalog-cover-cid", "portrait-cover-rescue"}
+)
 """(fork) 补取对象就是 ``handlers/rule_targets.py`` 为这条登记挑中的片 (``RuleChange.refetch_targeted``)."""
 
 MOVIE_RULES_REFETCH_PENDING: frozenset[str] = frozenset({"costar-own-rows"})
@@ -274,11 +288,21 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "mgstage-version-a08",
         "disc-before-streaming",
         "dmm-catalog-dvd-cid",
+        "rejudge-void-stale-marks",
+        "dmm-catalog-cover-cid",
+        "stills-other-edition",
+        "cover-hd-first",
+        "cover-hd-first-download",
+        "portrait-cover-rescue",
         "costar-given-full",
         "costar-cast-notes",
         "cast-wiki-listed-verified",
         "cast-same-seat",
         "cast-romaji-credit",
+        "rescue-reissue-page",
+        "unmask-option-scores",
+        "costar-group-notes",
+        "cast-page-entry-mismatch",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.

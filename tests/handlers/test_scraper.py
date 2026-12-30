@@ -2004,22 +2004,24 @@ class TestScrapeUnmask:
 
     @pytest.mark.asyncio(loop_scope="function")
     @pytest.mark.parametrize(
-        ("confidence", "title", "pending", "method"),
-        [(0.9, "痴漢電車で女子校生と", 0, "llm"), (0.5, "痴漢電車で女子●生と", 1, None)],
+        ("scores", "title", "pending", "method"),
+        [
+            ({"校": 0.9}, "痴漢電車で女子校生と", 0, "llm"),
+            ({"中": 0.1, "校": 0.5}, "痴漢電車で女子校生と", 0, "llm"),
+            ({"校": 0.9, "高": 0.9}, "痴漢電車で女子●生と", 1, None),
+        ],
     )
     async def test_llm_adjudicates_ambiguous_masks(
-        self, repo: Repository, resource_store, confidence: float, title: str, pending: int, method: str | None
+        self, repo: Repository, resource_store, scores: dict[str, float], title: str, pending: int, method: str | None
     ):
-        """规则与证据定不下的「女子●生」(中/校/高) 问大模型: 把握度达门槛才采用, 记 method=llm、把握度与理由; 否则仍待审."""
+        """规则与证据定不下的「女子●生」(中/校/高) 问大模型: 按各候选的把握度定 (``unmask_llm.pick``), 记 method=llm、把握度与理由; 两个以上达门槛仍待审."""
 
         class _Asker:
             asked = 0
 
             async def adjudicate_unmask(self, number, title, questions):
                 _Asker.asked += 1
-                return {
-                    q.id: UnmaskRuling(id=q.id, choice="校", confidence=confidence, reason="制服") for q in questions
-                }
+                return {q.id: UnmaskRuling(id=q.id, scores=scores, reason="制服") for q in questions}
 
             async def adjudicate(self, number, conflicts):
                 return {}
@@ -2042,7 +2044,7 @@ class TestScrapeUnmask:
         last = row.spans[-1]
         assert last["method"] == method
         if method:
-            assert last["confidence"] == confidence and "制服" in last["reason"]
+            assert last["confidence"] == scores["校"] and "制服" in last["reason"]
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_filled_mask_stays_when_the_rules_stop_filling_it(
@@ -2079,7 +2081,7 @@ class TestScrapeUnmask:
 
             async def adjudicate_unmask(self, number, title, questions):
                 _Asker.asked += 1
-                return {q.id: UnmaskRuling(id=q.id, choice="校", confidence=0.9, reason="制服") for q in questions}
+                return {q.id: UnmaskRuling(id=q.id, scores={"校": 0.9}, reason="制服") for q in questions}
 
             async def adjudicate(self, number, conflicts):
                 return {}
@@ -2101,6 +2103,43 @@ class TestScrapeUnmask:
         [row] = [r for r in await repo.list_unmask_records(meta.id) if r.field is MetadataField.TITLE]
         last = row.spans[-1]
         assert last["method"] == "llm" and last["confidence"] == 0.9 and "制服" in last["reason"]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_llm_filled_mask_returns_to_review_when_rejudged_with_two_high_scores(
+        self, repo: Repository, resource_store
+    ):
+        """(fork) 模型填好的处, 强制重新裁决时两个候选都达到门槛: 退回打码进待审并记下各候选的分, 之后重刮不再填回去."""
+
+        class _Asker:
+            def __init__(self) -> None:
+                self.scores: dict[str, float] = {"校": 0.9}
+
+            async def adjudicate_unmask(self, number, title, questions):
+                return {q.id: UnmaskRuling(id=q.id, scores=self.scores) for q in questions}
+
+            async def adjudicate(self, number, conflicts):
+                return {}
+
+        asker = _Asker()
+        h = ScrapeHandler(
+            repo=repo,
+            factory=FakeFactory({"javdb": _MaskedCrawler()}),
+            resource_store=resource_store,
+            pipeline_config=HotSettings(),
+            adjudicator=asker,
+        )
+        media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
+        payload = ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED)
+        await h.handle(payload)
+        asker.scores = {"校": 0.9, "高": 0.9}
+        for step in (payload.model_copy(update={"readjudicate": True}), payload):
+            await h.handle(step)
+            meta = await repo.get_metadata_by_number("MIDV-123")
+            assert meta is not None and meta.id is not None
+            assert meta.title == "痴漢電車で女子●生と"
+            [row] = [r for r in await repo.list_unmask_records(meta.id) if r.field is MetadataField.TITLE]
+            assert row.pending == 1 and row.spans[-1]["fill"] is None
+            assert row.spans[-1]["scores"] == {"校": 0.9, "高": 0.9}
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_failed_adjudication_request_still_counts_as_needing_the_model(

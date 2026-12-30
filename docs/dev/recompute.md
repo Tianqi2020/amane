@@ -46,7 +46,7 @@
 | `GET /api/recompute/runs` | 运行列表 (状态、进度、各状态计数) |
 | `GET /api/recompute/runs/{run_id}/results?status=&field=&page=` | 该次运行的逐片结果 (**每部片只留最新一次的结果**: 之后别的运行重算过同一部片, 这里就看不到它了; 过滤与分页在 SQL 里做) |
 | `GET /api/recompute/results/{metadata_id}` | 单片结果与逐字段差异 (`stored` / `candidate`) |
-| `POST /api/recompute/adopt` | 对「当前结果为 differs」的片排普通刮削 `ScrapePayload(offline=True, no_organize=True)`; 其它片跳过. 身份重判冲突 (`rejudge_conflict`) 的照样采用: 那份结果是退回沿用站与站之间的旧标记算的 (旧 NFO 证人标记照样作废, `aggregate/engine.py::void_witness_marks`), 采用走同一分支. 请求可带 `digests` (影片 id -> 审过的结果 `digest`): 与当前结果的候选摘要不等 (审过之后又重算过) 的拒绝并列进响应的 `stale`, 提示重新审 |
+| `POST /api/recompute/adopt` | 对「当前结果为 differs」的片排普通刮削 `ScrapePayload(offline=True, no_organize=True)`; 其它片跳过. 身份重判冲突 (`rejudge_conflict`) 的照样采用: 那份结果是退回沿用站与站之间的旧标记算的 (旧 NFO 证人标记照样作废, `aggregate/engine.py::void_witness_marks`), 采用走同一分支. (fork) 主站标记里与冲突各站按现行 `compare_views` 已不再判为不同片的 (`aggregate/engine.py::void_rule_marks`; 没记理由的旧格式标记、兜底核对打的、大模型缩窄的、用户手改与旧 NFO 证人、文件片长等依据的除外) 视为被规则改动作废, 不算冲突. 请求可带 `digests` (影片 id -> 审过的结果 `digest`): 与当前结果的候选摘要不等 (审过之后又重算过) 的拒绝并列进响应的 `stale`, 提示重新审 |
 
 `ScrapePayload.offline`: 与沙盒同一份快照 (来源库当前行)、所有站只用缓存、不请求兜底站、模型闸门不放行, 但**正常写库、写第二层**; 这部片需要模型才算得出的字段会让这次刮削失败、什么也不写 (免得没译的原文盖掉库里的译文). 所以采用写出的值等于审过的候选值. 采用时标签收敛不登记未知类别、不落译名、解锁与翻译健康记录都放在「确定不需要模型」之后 (或跳过), 需要模型时什么都不写.
 
@@ -79,6 +79,24 @@
 - 缺页、解析出错、番号对不上、有值的字段变空: 保留旧快照并记原因. 例外: 现行解析明确不再产出的字段 (`_INTENDED_REMOVALS`); 那一页根本不是影片 (`_REJECTS`) 时新快照只剩番号, 不再供任何值.
 - 每份快照做完记一行 (`lineage.db` 的 `reparse_checks`, 带代码版本), 中断后续做不重复.
 - 任务参数 `RecomputePayload.reparse_sites`: 重算前对范围内影片执行; 规则登记在 `MOVIE_RULES_REPARSE` 里写了来源的, 自动重跑时带上.
+
+## 合入前预演 (fork)
+
+会改动已有内容的改动合入前, 用 `scripts/recompute_preview.py` 生成 `data-change` 清单. 只比「同一份快照关 / 开新规则」会漏掉处理器里的重判保险、基线上积压的差异 (规则重跑会把算出的字段差异一起采用) 与图片重做, 所以它在库副本上跑真实路径.
+
+```
+python scripts/recompute_preview.py --data-dir <在用数据目录> --work-dir <放副本的目录> --base origin/main
+```
+
+- 在要合入的分支的检出里运行. 基线代码由 `git archive` 导出到结果目录, 两边用同一个解释器 (`PYTHONPATH` 指到各自的 `src`), 依赖不同的分支不适用.
+- 在用数据目录只读: 库用 sqlite backup 拷到 `<work-dir>/<时间>/data` (有重新解析的登记时才拷原页库; 系列分类另需一份只含主库的副本). 各子进程开工前把自己的副本升到所跑代码的迁移版本, 所以基线的第一份副本在挑片 (本分支升库) 之前拷; 在用库比某一侧代码新时那一侧不升、照旧跑, 输出的注意里写明. 图片缓存不拷贝: 子进程在副本里找不到文件时读在用目录的那份 (离线重算要看缓存里下到过什么图, 如高清封面取舍), 同时用审计钩子拒绝对在用数据目录的任何写 (写开、改名、删、建目录、非只读开库). 设置文件只由副本进程读取, 不拷贝、不回写 (`--config` 可换一份). 不联网、不调大模型.
+- 范围: 缺省取本分支比基线新增的登记; 全带 `affected_only` 时按 `handlers/rule_targets.py` 挑片, 否则整库. `--rules` 指定登记, `--numbers <文件>` 只算清单里的番号, `--all` 整库.
+- 速度: 基线与本分支同时跑, 每侧再把挑中的片均分成 `--shards N` 片 (缺省 = 逻辑核数的五分之一, 1 到 4), 共 2N 个子进程, 各约 1 GB 内存. 每个子进程一份库副本 (`data`、`movies-base-<片>`、`movies-pr-<片>`, 都在结果目录下), 共 2N 份, 每份约 4.7 GB, 开跑前确认磁盘够. 分片且有重新解析的登记时, 先在每侧第一份副本上整批解析一次, 再拷给其余各片, 结果与不分片一致. 任一子进程失败整次报错退出.
+- 输出在结果目录: `data-change.json` (`branch` / `how` / `rows`, 批准由人补) 与 `summary.txt`, 末尾打印行数与文件 SHA-256. 改过这个文件后哈希要重算.
+- `rows` 只含本分支会自动采用的改动, 按 `category` 分: `only_pr`、`both_same` (积压)、`both_differ`; 只有基线会改的列在 `only_base`, 扣下的列在 `held`, 重判保险退回的列在 `rejudge_conflict`, 联网补取列在 `refetch`.
+- `reason` 是按重算明细拼的, 原值错在哪要人逐条核对.
+- 算不到的: 图片重做的结果 (`images`, 要联网)、补取回来的内容、演员登记、系列分类以外的分类重跑、数据库迁移改的数据; 采用那一步里比对字段之外的其它写入 (如快照同步) 不列.
+- 副本含整个片库, 用完清掉 (运行末尾打印全部副本目录).
 
 ## 存量与验收
 

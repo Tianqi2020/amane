@@ -222,6 +222,32 @@ class TestStillSets:
         assert not set(fake.requested) & set(other)
 
     @pytest.mark.asyncio
+    async def test_another_edition_loses_to_the_same_edition_from_any_site(self, resource_store: ResourceStore) -> None:
+        remaster, original = urls("remaster", 20), urls("original", 20)
+        fake = FakeWeb(dict.fromkeys([*remaster, *original], image_bytes(800, 450)))
+        groups = {"javbus": original, "dmm": remaster}
+
+        paths = await resource_store.acquire_extrafanart(groups, ["javbus", "dmm"], web(fake), other_edition={"dmm"})
+
+        assert len(paths) == 20
+        assert not set(fake.requested) & set(remaster)
+        assert needs_better(groups, set(remaster), {"dmm"})
+        assert not needs_better(groups, set(original), {"dmm"})
+
+    @pytest.mark.asyncio
+    async def test_another_edition_is_used_when_the_same_edition_has_nothing(
+        self, resource_store: ResourceStore
+    ) -> None:
+        remaster, original = urls("remaster", 6), urls("original", 6)
+        fake = FakeWeb(dict.fromkeys(remaster, image_bytes(800, 450)))
+
+        paths = await resource_store.acquire_extrafanart(
+            {"javbus": original, "dmm": remaster}, ["javbus", "dmm"], web(fake), other_edition={"dmm"}
+        )
+
+        assert len(paths) == 6
+
+    @pytest.mark.asyncio
     async def test_small_samples_do_not_count(self, resource_store: ResourceStore) -> None:
         small, large = urls("one", 8), urls("two", 6)
         fake = FakeWeb(dict.fromkeys(small, image_bytes(120, 90)) | dict.fromkeys(large, image_bytes(800, 450)))

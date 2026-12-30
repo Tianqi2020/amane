@@ -21,7 +21,15 @@ import { QueryError } from "@/components/common/query-error";
 import { ScrollTabsList } from "@/components/common/scroll-tabs-list";
 import { useCoverMarkSettings } from "@/hooks/use-cover-mark-settings";
 import { confirm } from "@/lib/confirm";
-import { applyToSurface, moveMark, resetMark, setMark, shiftMark } from "@/lib/cover-marks/edit";
+import {
+  applyToSurface,
+  moveMark,
+  resetMark,
+  setMark,
+  setRow,
+  shiftMark,
+  slotsAround,
+} from "@/lib/cover-marks/edit";
 import { COVER_SURFACES, type CoverMarkKey, type CoverSurface } from "@/lib/cover-marks/registry";
 import { type ResolvedMark, resolveMarks } from "@/lib/cover-marks/resolve";
 import { CoverMarkChip } from "../cover-mark-chip";
@@ -64,8 +72,22 @@ export function CoverMarksPage() {
   const placeName = (position: CoverMarkPosition) =>
     t(`settings:fields.ui.cover_marks.$.position.options.${position}`);
   const usual: readonly string[] = USUAL[surface];
-  const peers = marks.filter((mark) => mark.style.position === current.style.position);
-  const at = peers.indexOf(current);
+  const { slots, at } = slotsAround(overrides, current.key, scheme);
+  const rows = slots.flatMap((slot) => {
+    const others = slot.marks.filter((mark) => mark.key !== current.key);
+    if (others.length === 0) return [];
+    return [{ value: others[0].key, names: others.map((mark) => name(mark.key)).join("、") }];
+  });
+  const sharing = slots[at].marks.find((mark) => mark.key !== current.key)?.key ?? null;
+  const changeRow = (target: CoverMarkKey | null) => {
+    apply((before, now) => setRow(before, current.key, target, now));
+    const names = rows.find((item) => item.value === target)?.names;
+    setSaid(
+      names === undefined
+        ? t("said.alone", { name: name(current.key) })
+        : t("said.shared", { name: name(current.key), names }),
+    );
+  };
 
   const move = (key: CoverMarkKey, position: CoverMarkPosition) => {
     apply((before, now) => moveMark(before, key, position, now));
@@ -144,11 +166,9 @@ export function CoverMarksPage() {
           </Text>
           <MarkPreview
             surface={surface}
-            marks={marks.filter(
-              (mark) =>
-                mark.style.visible &&
-                (mode === "all" || mark === current || usual.includes(mark.def.id)),
-            )}
+            marks={marks.filter((mark) => mark.style.visible)}
+            usual={usual}
+            onlyUsual={mode === "usual"}
             current={current.key}
             image={images[0]}
             onPick={setPicked}
@@ -163,7 +183,10 @@ export function CoverMarksPage() {
           >
             <MarkEditor
               mark={current}
-              canShift={{ earlier: at > 0, later: at < peers.length - 1 }}
+              rows={rows}
+              row={sharing}
+              onRow={changeRow}
+              canShift={{ earlier: at > 0, later: at < slots.length - 1 }}
               onPatch={(patch) => apply((before, now) => setMark(before, current.key, patch, now))}
               onMove={(position) => move(current.key, position)}
               onShift={(step) => apply((before, now) => shiftMark(before, current.key, step, now))}
@@ -215,15 +238,17 @@ export function CoverMarksPage() {
           {WALL[surface].map((ids: readonly string[], index) => (
             <SampleCover key={index} surface={surface} index={index} image={images[index]}>
               <CoverMarkBands
-                marks={marks.filter((mark) => mark.style.visible && ids.includes(mark.def.id))}
-                render={(mark) => (
-                  <CoverMarkChip
-                    key={mark.key}
-                    inert
-                    mark={mark}
-                    content={{ label: t(`marks.${mark.key}.sample`) }}
-                  />
-                )}
+                marks={marks.filter((mark) => mark.style.visible)}
+                render={(mark) =>
+                  ids.includes(mark.def.id) ? (
+                    <CoverMarkChip
+                      key={mark.key}
+                      inert
+                      mark={mark}
+                      content={{ label: t(`marks.${mark.key}.sample`) }}
+                    />
+                  ) : null
+                }
               />
             </SampleCover>
           ))}

@@ -54,7 +54,7 @@ test("不显示、位置、大小: 预览和片库马上跟着变, 刷新后还�
   await pick(page, "movie.release");
   const editor = page.getByTestId("cover-mark-editor");
   done = saved(page);
-  await editor.getByRole("button", { name: "左上第二行" }).click();
+  await editor.getByRole("button", { name: "左上靠里" }).click();
   await editor.getByRole("slider", { name: "大小" }).focus();
   for (let i = 0; i < 4; i++) await page.keyboard.press("ArrowRight");
   await done;
@@ -62,7 +62,7 @@ test("不显示、位置、大小: 预览和片库马上跟着变, 刷新后还�
   expect(await css(inPreview(page, "movie.release"), "font-size")).toBe("16px");
 
   await page.reload();
-  await expect(item(page, "movie.release")).toContainText("左上第二行");
+  await expect(item(page, "movie.release")).toContainText("左上靠里");
   await expect(item(page, "movie.score")).toContainText("不显示");
 
   await page.goto("/meta?view=grid");
@@ -74,7 +74,8 @@ test("不显示、位置、大小: 预览和片库马上跟着变, 刷新后还�
     .filter({ has: page.locator('[data-cover-mark="movie.release"]') });
   const cover = await card.first().boundingBox();
   const mark = await onCards(page, "movie.release").first().boundingBox();
-  expect(cover && mark && mark.y - cover.y, "日期到了封面上方").toBeLessThan(60);
+  // 上面固定留着有码 / 无码、破解 / 流出两行.
+  expect(cover && mark && mark.y - cover.y, "日期到了封面上部").toBeLessThan(90);
 });
 
 test("颜色、字体、只显示图标: 演员封面照着变; 手打到一半的颜色不算", async ({ page }) => {
@@ -170,14 +171,13 @@ test("还原一个只动这一个; 全部还原先确认", async ({ page }) => {
   await expect(all).toBeDisabled();
 });
 
-test("往前、往后改同一处的先后; 刚改完就离开也存得下来", async ({ page }) => {
+test("往前、往后改角里的行; 刚改完就离开也存得下来", async ({ page }) => {
   await start(page);
   await open(page);
   await pick(page, "movie.vr");
   const editor = page.getByTestId("cover-mark-editor");
-  await editor.getByRole("button", { name: "往后" }).click();
-  await editor.getByRole("button", { name: "往后" }).click();
-  await expect(editor.getByRole("button", { name: "往后" })).toBeDisabled();
+  for (let i = 0; i < 3; i++) await editor.getByRole("button", { name: "往前" }).click();
+  await expect(editor.getByRole("button", { name: "往前" })).toBeDisabled();
   const done = saved(page);
   await page.getByRole("link", { name: "片库" }).first().click();
   await done;
@@ -189,8 +189,58 @@ test("往前、往后改同一处的先后; 刚改完就离开也存得下来", 
     .first();
   await expect(card).toBeVisible();
   const vr = await card.locator('[data-cover-mark="movie.vr"]').boundingBox();
-  const score = await card.locator('[data-cover-mark="movie.score"]').boundingBox();
-  expect(vr && score && vr.x > score.x, "VR 到了评分右边").toBe(true);
+  const cover = await card.boundingBox();
+  expect(vr && cover && vr.y - cover.y, "VR 到了第一行").toBeLessThan(12);
+});
+
+test("同一行: 拆开后存得下来, 再并回去就不记了", async ({ page }) => {
+  await start(page);
+  await open(page);
+  await pick(page, "movie.censored");
+  const editor = page.getByTestId("cover-mark-editor");
+  const row = editor
+    .getByRole("combobox", { name: "同一行" })
+    .or(editor.getByLabel("同一行"))
+    .first();
+  await expect(row).toHaveValue("和「无码」同一行");
+  let done = saved(page);
+  await row.click();
+  await page.getByRole("option", { name: "单独一行" }).click();
+  await done;
+  await page.reload();
+  await pick(page, "movie.censored");
+  await expect(row).toHaveValue("单独一行");
+
+  done = saved(page);
+  await row.click();
+  await page.getByRole("option", { name: "和「无码」同一行" }).click();
+  await done;
+  await page.reload();
+  await pick(page, "movie.censored");
+  await expect(row).toHaveValue("和「无码」同一行");
+  await expect(page.getByRole("button", { name: "全部还原默认" })).toBeDisabled();
+});
+
+test("同一种标记在每张卡上都在同一处", async ({ page }) => {
+  await start(page);
+  for (const viewport of [null, PHONE]) {
+    if (viewport) await page.setViewportSize(viewport);
+    await page.goto("/meta?view=grid");
+    await settle(page);
+    const places = await page.locator("main a[href^='/meta/']").evaluateAll((cards) => {
+      const found: Record<string, Set<number>> = {};
+      for (const card of cards) {
+        const top = card.getBoundingClientRect().top;
+        for (const mark of card.querySelectorAll<HTMLElement>("[data-cover-mark]")) {
+          const id = mark.dataset.coverMark ?? "";
+          (found[id] ??= new Set()).add(Math.round(mark.getBoundingClientRect().top - top));
+        }
+      }
+      return Object.entries(found).map(([id, tops]) => [id, tops.size] as const);
+    });
+    expect(places.length).toBeGreaterThan(0);
+    expect(places.filter(([, count]) => count > 1)).toEqual([]);
+  }
 });
 
 /** 两两不相交: 标记互相盖住就看不清了. */

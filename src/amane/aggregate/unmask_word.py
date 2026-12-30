@@ -123,15 +123,35 @@ def apply_word_decisions(records: Sequence[FieldUnmask], decisions: WordDecision
     return out
 
 
+def _keep_scores(records: Sequence[FieldUnmask], prior: Sequence[FieldUnmask]) -> list[FieldUnmask]:
+    scored = {
+        (record.field, record.original, span.start, span.masked, tuple(span.options)): span
+        for record in prior
+        for span in record.spans
+        if span.scores
+    }
+    out: list[FieldUnmask] = []
+    for record in records:
+        choose: dict[int, UnmaskSpan] = {}
+        for i, span in enumerate(record.spans):
+            old = scored.get((record.field, record.original, span.start, span.masked, tuple(span.options)))
+            if old is not None and not span.scores and span.status is UnmaskStatus.REVIEW:
+                choose[i] = span.model_copy(update={"scores": dict(old.scores), "model_reason": old.model_reason})
+        out.append(_decide(record, choose))
+    return out
+
+
 def keep_filled(
     records: Sequence[FieldUnmask], prior: Sequence[FieldUnmask], decisions: WordDecisions
 ) -> list[FieldUnmask]:
     """(fork) 库里已经自动填好的处, 规则改了也不退回打码或待审: 沿用 ``prior`` (这部当前有效的记录) 里的判定.
+    例外: 模型填的处重新问模型、两个以上候选达到门槛时退回待审 (``unmask_llm.apply_rulings``).
 
     只看同一字段、同一份原文、同一处. 这次判出了字的 (依据更好、换了写法) 按这次的; 这次由人定的按人的;
     原来是人工填的不沿用 (人撤回了判定就该回到自动判定); 旧处的键已有全库人工判定 (``decisions``) 的也不沿用, 不能盖过人定的.
-    打码字之间夹着空白的不沿用 (整段替换会吃掉空白). 返回新记录, 不改入参.
+    打码字之间夹着空白的不沿用 (整段替换会吃掉空白). 仍待审、候选没变的处带上存下的模型分数 (离线重审不丢). 返回新记录, 不改入参.
     """
+    records = _keep_scores(records, prior)
     filled = {
         (record.field, record.original, span.start, span.masked): span
         for record in prior

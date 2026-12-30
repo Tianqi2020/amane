@@ -23,6 +23,8 @@ export interface ResolvedMark {
   /** 颜色已换成 `#rrggbb`. */
   style: MarkStyle;
   order: number;
+  /** 行的名字: 同一位置里名字相同的共用一行. */
+  slot: string;
   /** 与默认不同. */
   changed: boolean;
   /** 整枚标记与其中图标的样式. */
@@ -80,6 +82,11 @@ const SHAPE = {
   },
 } as const;
 
+/** 默认的行名: 登记表里共用一行的同一个名字, 其余各用自己的. */
+export function defaultSlot(def: CoverMarkDef): string {
+  return def.slot ?? def.id;
+}
+
 function resolveMark(
   surface: CoverSurface,
   def: CoverMarkDef,
@@ -90,7 +97,11 @@ function resolveMark(
   const base = defaultStyle(def, scheme, override?.background);
   const style: MarkStyle = {
     visible: override?.visible ?? base.visible,
-    position: override?.position ?? base.position,
+    // 只记了先后、没记位置的旧设置, 那个先后是在以前的默认位置里排的.
+    position:
+      override?.position ??
+      (override?.order != null ? def.legacyPosition : undefined) ??
+      base.position,
     // 没有图标的标记只能显示文字.
     content: def.icon ? (override?.content ?? base.content) : "text",
     size: override?.size ?? base.size,
@@ -108,6 +119,7 @@ function resolveMark(
     def,
     style,
     order: override?.order ?? (index + 1) * 10,
+    slot: override?.slot ?? defaultSlot(def),
     changed: override !== undefined,
     icon: { ...shape.icon, color: style.icon_color },
     chip: {

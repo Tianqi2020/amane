@@ -12,7 +12,7 @@ from parsel import Selector
 
 from amane.config import ActorScrapingConfig, HotSettings
 from amane.crawlers.actor import ActorFetcher, ActorMetadata
-from amane.crawlers.actor.sites.sougouwiki import parse_page
+from amane.crawlers.actor.sites.sougouwiki import film_costars_of, parse_page
 from amane.crawlers.cast_names import (
     cast_roster_scope,
     clean_cast_names,
@@ -339,3 +339,60 @@ def test_film_page_cast_cell_keeps_both_people_around_a_label() -> None:
 def test_stored_page_cast_loses_notes_and_splits(raw: str, expected: list[str]) -> None:
     with cast_roster_scope({match_key("abc")}):
         assert stored_cast_names([raw]) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("1組目宇佐美なな", ["宇佐美なな"]),
+        ("１組目：宇佐美なな", ["宇佐美なな"]),
+        ("二組目かなでゆき", ["かなでゆき"]),
+        ("桜ちなみ 2組目", ["桜ちなみ"]),
+        ("芽衣奈・2組目", ["芽衣奈"]),
+        ("2組目", []),
+        ("吉田花・2組目妹", ["吉田花"]),
+        ("相川まみ・2組目新人", ["相川まみ"]),
+        ("ほか計2組8名", []),
+        ("3組6名", []),
+        ("ほか姉弟6組", []),
+        ("中野翔子 ほか計10組", ["中野翔子"]),
+        ("森はるら　3組6名", ["森はるら"]),
+        ("加藤ツバキ・明海こう　計3組6名", ["加藤ツバキ", "明海こう"]),
+        ("大槻ひびき　ほか計？名", ["大槻ひびき"]),
+        ("美月優芽・倉科もえ　ほか計？組？名", ["美月優芽", "倉科もえ"]),
+        ("七星くる　ほか計名", ["七星くる"]),
+        ("水嶋アリス　ほか計１０組２０名", ["水嶋アリス"]),
+        ("入江愛美　他二組", ["入江愛美"]),
+        ("四ツ葉うらら　ほか総集編12名", ["四ツ葉うらら"]),
+        ("月野ゆりあ　本編5名＋総集編45名", ["月野ゆりあ"]),
+        ("白桃はな＋36名", ["白桃はな"]),
+        ("真木今日子　ほかエキストラ数名", ["真木今日子"]),
+        # 真名里本来带「名」「目」「組」类的字不动
+        ("椎名そら", ["椎名そら"]),
+        ("瀬名ひかり", ["瀬名ひかり"]),
+        ("名取美和子", ["名取美和子"]),
+        ("馬目美由紀", ["馬目美由紀"]),
+        ("二代目乱田舞", ["二代目乱田舞"]),
+    ],
+)
+def test_group_order_and_headcount_notes_are_not_names(raw: str, expected: list[str]) -> None:
+    assert clean_cast_names(raw) == expected
+
+
+def test_headcount_note_inside_a_sentence_is_left_for_the_role_labels() -> None:
+    assert stored_cast_names(["雨宮凛　　他2名の乱交映像：宮ノ木しゅんか"]) == ["雨宮凛", "宮ノ木しゅんか"]
+    assert stored_cast_names(["ナビ女優：葵千恵　3組6人の姉妹：斉藤みゆ"]) == ["葵千恵", "斉藤みゆ"]
+
+
+def test_actor_page_recognises_its_owner_behind_a_group_prefix() -> None:
+    page = (
+        '<div class="user-area"><h3>試験花子</h3><div class="wiki-section-body">'
+        "2013/10/10 TST-760<br>タイトル<br>"
+        "出演者：1組目宇佐美なな／篠宮ゆり／阿部乃みく／[[]]／[[]]／2組目試験花子／[[]]／[[]]　ほか計2組8名<br></div></div>"
+    )
+    parsed = parse_page(page)
+    (work,) = parsed.works
+    assert work.cast == ["宇佐美なな", "篠宮ゆり", "阿部乃みく", "試験花子"]
+    assert film_costars_of(parsed.works, parsed.names) == {"TST-760": ["宇佐美なな", "篠宮ゆり", "阿部乃みく"]}
+    stored = ["1組目宇佐美なな", "篠宮ゆり", "阿部乃みく", "2組目かなでゆき", "ほか計2組8名"]
+    assert stored_cast_names(stored) == ["宇佐美なな", "篠宮ゆり", "阿部乃みく", "かなでゆき"]

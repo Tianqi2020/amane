@@ -62,7 +62,12 @@ from ..media.pipeline import TRAILER_MAX_BYTES
 from ..media.placeholders import size_policy_from_config
 from ..media.rejections import release_scope  # (fork)
 from ..media.resource_store import VIDEO_KIND, internal_url_hash
-from ..media.still_choice import with_whole_sets  # (fork)
+from ..media.still_choice import (  # (fork)
+    EditionCompare,
+    other_edition_keys,
+    redrawn_edition_keys,
+    with_whole_sets,
+)
 from ..media.trailer_retention import schedule_trailer_sweep, sweep_test_mode_state
 from ..media.video_probe import mediainfo_xml  # (fork)
 from ..net.http import WebClient
@@ -2046,6 +2051,16 @@ PREFER_LOCAL_IMAGES: ContextVar[bool] = ContextVar("amane_prefer_local_images", 
 源目录旧资源里找到的本地图, 不取线上的 (搬到新文件夹时也一样, 单靠「保留已有图片」只保护目标位置上已有的图)."""
 
 
+def _edition_compare(metadata: Metadata, config: HotSettings | None) -> EditionCompare:
+    """(fork) 版次与文件不同的剧照组让不让位的判法 (``still_choice``); 没给设置时用缺省值."""
+    scraping = (config or HotSettings()).scraping
+    return EditionCompare(
+        redrawn=redrawn_edition_keys(metadata.raw),
+        distance=scraping.stills_same_picture_distance,
+        count=scraping.stills_compare_count,
+    )
+
+
 async def _download_images_via_store(
     metadata: Metadata,
     store: ResourceStore,
@@ -2129,6 +2144,9 @@ async def _download_images_via_store(
                 client,
                 size_policy=policy,
                 archive_fallback=archive_still and source_video is None,  # (fork) 下架片剧照存档兜底
+                other_edition=other_edition_keys(metadata.raw),  # (fork)
+                edition_compare=_edition_compare(metadata, config),
+                current=next(iter(extrafanart_by_site.values()), []),  # (fork) 首组是现用的
             )
 
     # 线上没拿到的类别回退到源目录旧资源 (只补新位置缺的; 线上有就不用旧的, 剧照部分下载成功也算有).
@@ -2208,7 +2226,14 @@ async def _download_images_via_store(
         and not await _has_extrafanart_files(paths)
     ):
         extrafanart = await store.acquire_extrafanart(
-            metadata.extrafanart_urls, deferred_keys, client, size_policy=policy, archive_fallback=archive_still
+            metadata.extrafanart_urls,
+            deferred_keys,
+            client,
+            size_policy=policy,
+            archive_fallback=archive_still,
+            other_edition=other_edition_keys(metadata.raw),
+            edition_compare=_edition_compare(metadata, config),
+            current=next(iter(metadata.extrafanart_urls.values()), []),  # (fork)
         )
 
     if fanart_only and fanart_local is None and not (config is not None and config.watermark.enabled):

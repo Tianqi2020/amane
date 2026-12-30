@@ -47,6 +47,7 @@ from ..aggregate.engine import (
     FEMALE_UNKNOWN_NOTE,
     ON_DEMAND_NOT_TRIGGERED,
     RoutedCrawler,  # (fork)
+    void_rule_marks,
 )
 from ..aggregate.identity import (
     WitnessDecision,
@@ -153,6 +154,7 @@ from ..lineage.first_layer import FirstLayer, held_in_current, match_first_layer
 from ..lineage.guard import lineage_write
 from ..lineage.image_drift import (
     covers_digest,
+    hd_digest,
     image_drift,
     inputs_digest,
     last_materialized,
@@ -176,7 +178,7 @@ from ..llm.failures import (
     record_plot_residue,
 )
 from ..llm.protocol import OverviewTranslator, TranslationCacheWriter, TranslationOutputs
-from ..llm.rulings import attach_scope_metadata, ruling_scope
+from ..llm.rulings import attach_scope_metadata, current_scope, ruling_scope
 from ..llm.stand_in import assign_roles, playing
 from ..llm.term_guard import compiled_term, lost_glossary, protect, unromanized_glossary
 from ..llm.term_keep import KEPT_NOTE_PREFIX, MODEL_NOTE_PREFIX, judge_residue, kana_residue, stray_kana
@@ -185,7 +187,7 @@ from ..llm.translation_log import TranslationEvent, mark_stored, translation_log
 from ..llm.translator import LLMTranslator, PriorTranslation, asking_from, prior_translations, rejection_reason
 from ..media import MaterializedImages, RatioGate, materialize_images
 from ..media.cover_hash import CoverFacts
-from ..media.cover_orient import poster_crop_origin
+from ..media.cover_orient import has_real_poster, poster_crop_origin, settled_hd_covers
 from ..media.dmm_dvd_cover import (
     PROBED_SOURCE,
     DvdCoverMemory,
@@ -498,6 +500,20 @@ _RULE_REVIEW_FIELDS = frozenset(
 
 _FETCHED: dict[int, dict[str, dict[str, Any]]] = {}
 """(fork) 任务 id → 这次真请求到的快照; 只在因旧值归档写不进而失败时留到重来 (处理器会随设置重建, 故放模块级; 重启丢失即重新请求)."""
+
+
+def _current_cover(prior: Metadata | None) -> str | None:
+    """(fork) 库里现用的封面首张; 本地资源 (手动导入、裁切) 与没有的返回 ``None``."""
+    first = next(iter((prior.thumb_urls if prior is not None else None) or []), None)
+    return first if first is not None and first.startswith(("http://", "https://")) else None
+
+
+def _current_stills(prior: Metadata | None) -> list[str]:
+    """(fork) 库里现用的那组剧照 (首组) 的来源站地址."""
+    for urls in ((prior.extrafanart_urls if prior is not None else None) or {}).values():
+        if remote := [u for u in urls if u.startswith(("http://", "https://"))]:
+            return remote
+    return []
 
 
 class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
@@ -1156,6 +1172,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if scope.reads_text:  # (fork) 只重做图片时文本字段不动, 还原打码字词与它的记录都不碰
             unmasked = self._unmask(result, start_hot, text_decisions)
             unmasked = await self._word_unmask(result, unmasked)  # (fork) 全库同一打码的人工判定
+            fresh_unmask = unmasked  # (fork) 沿用库里填字之前的判定
             unmasked = await self._keep_filled(result, unmasked, prior.id if prior is not None else None)
             unmasked = self._swap_masked_sources(
                 result,
@@ -1167,7 +1184,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 decisions=text_decisions,
             )
             unmasked = await self._llm_unmask(
-                result, unmasked, start_hot, payload.number, prior.id if prior is not None else None
+                result,
+                unmasked,
+                start_hot,
+                payload.number,
+                prior.id if prior is not None else None,
+                fresh_unmask,
             )
             restored_tags = await self._restore_tags(result, start_hot, tag_decisions)
         # 旧 NFO 演员筛选的说明 (去掉了谁 / 没有站给名单) 进第二层 steps; 锁着的字段值不是这次取的, 不并入.
@@ -1434,6 +1456,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         local_failures: list[str] = track_local_failures()  # (fork) 单张写盘 / 写库没写成的
         cover_missing = False  # (fork) 写库后据此记「封面没下到」
         covers_checked: str | None = None  # (fork) 这次比对过的 DUGA 封面
+        hd_checked_input: str | None = None  # (fork) 这次做过取舍的高清大图
         image_inputs: str | None = None  # (fork) 这次物化的输入 (聚合给的候选), 物化成功写库后记进第二层
         # (Q235) 用缓存重刮 (use_cache 含 metadata, 含按部分重刮) 时, 本地已有同网址的完好图片直接复用, 不再对每张图发 HEAD 核对远端;
         # 只有网址变了 / 文件缺失 / 损坏 / 用户要求强制刷新 (use_cache 不含 metadata) 才请求.
@@ -1445,6 +1468,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if web_client is not None and scope.images and not payload.offline:  # (fork) 离线采用不联网: 图片保持库里现值
             covers_input = covers_digest(result.metadata)  # (fork)
             image_inputs = inputs_digest(result.metadata)  # (fork) 探测封面、兜底回合加进来的不算输入: 离线算不出它们
+            hd_input = hd_digest(result.metadata)  # (fork)
             await self._add_dvd_cover(result, payload.number, web_client, locked_now)
             try:
                 # 封面字段锁着 (用户选定过) 时库里那张才是封面: 用它来裁海报、核对, 不用这次刮到的主图 (可能就是被换掉的错图).
@@ -1511,6 +1535,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                             edition_covers=result.metadata.edition_covers,
                             edition_posters=result.metadata.edition_posters,
                             javdb_preview=javdb_preview(self._factory, result),  # (fork)
+                            stills_other_edition=result.metadata.stills_other_edition,  # (fork) 与 inputs_digest 同一份
+                            stills_redrawn=result.metadata.stills_redrawn,  # (fork)
+                            # (fork) 现用封面: 新挑的是同一画面、又不明显更大就不换
+                            current_cover=_current_cover(prior),
+                            current_stills=_current_stills(prior),  # (fork)
                         )
 
                 materialized = await materialize(materialize_thumbs)
@@ -1589,6 +1618,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         rematerialize=materialize,
                         record_sources=lambda c: self._record_sources(c, payload, variant),
                         known_missing=missing,  # (fork)
+                        has_poster=await has_real_poster(self._resource_store, materialized.poster_urls),  # (fork)
                     )
                 )
                 source_hashes = {**source_hashes, **cover_round.hashes}
@@ -1621,6 +1651,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     and any(map(is_duga, thumb_out[:1]))
                 ):
                     covers_checked = covers_input  # (fork) 首选候选本来就是 DUGA 图, 无从比: 记下, 免得一直算没比过
+                if materialized.hd_compared:
+                    hd_checked_input = hd_input  # (fork)
                 self._note_materialized_origins(result.metadata, materialized.origins)
                 images_materialized = True
                 cover_missing = materialized.cover_missing
@@ -1649,6 +1681,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 result.metadata,
                 set(prior.locked_fields or []),
                 materialized=await self._last_materialized(prior),
+                settled_hd=await self.settled_covers(prior, result.metadata),
             )
             if payload.offline and scope.images and prior is not None
             else {}
@@ -1799,7 +1832,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             untranslated=unwritten,
         )
         if images_materialized and not image_incomplete and image_inputs is not None:  # (fork)
-            await self._record_materialized(meta, image_inputs, covers_checked)
+            await self._record_materialized(meta, image_inputs, covers_checked, hd_checked_input)
         if image_inputs is not None and result.metadata.duga_covers and covers_checked is None:  # (fork)
             await defer_offer(self._resource_store.data_dir, meta.id)
         self._check_layer_hashes(source_hashes, meta, payload.number, first_layer)
@@ -2637,10 +2670,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         hot: HotSettings,
         number: str,
         metadata_id: int | None = None,
+        fresh: Sequence[FieldUnmask] = (),
     ) -> list[FieldUnmask]:
         """规则与同片证据都定不下、候选不止一个的打码处, 问已配置的大模型 (见 ``aggregate/unmask_llm.py``).
 
-        只接受落在候选里且把握度不低于 ``nfo_import.min_confidence`` 的答案; 没配大模型、请求失败时这些处仍待审.
+        按各候选的把握度与 ``unmask.min_confidence`` 定 (``unmask_llm.pick``); 没配大模型、请求失败时这些处仍待审.
         采用的答案同步改写本次的取值与判定记录 (``method=llm``, 记把握度与理由). 库里这部当前记录里同一原文、同一处、选的字仍在
         候选里的大模型答案直接沿用, 不再重问 (重刮结果不会来回变).
         """
@@ -2649,8 +2683,16 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             return unmasked
         try:
             prior = await self._prior_unmask(metadata_id)
+            scope = current_scope()
             done, stats = await resolve_with_llm(
-                asker, number, result.metadata.title or "", unmasked, hot.nfo_import.min_confidence, prior
+                asker,
+                number,
+                result.metadata.title or "",
+                unmasked,
+                hot.unmask.min_confidence,
+                prior,
+                fresh=fresh,
+                reask=scope is not None and scope.force,
             )
         except Exception as e:
             current().warning("llm unmask failed, spans stay pending", error=str(e)[:300])
@@ -3076,10 +3118,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 重判后不再被它挡回. 旧 NFO 与网上的站一起判的 (27ID-009 的 javdb) 站与站之间的冲突仍在, 照旧计入. 见 ``_voided_witness_marks``.
         # 兜底站的没记依据的旧格式标记 (``is_legacy_mark``) 同样不计入, 否则标题 / 发行日一取自该站就整部退回, 永远清不掉.
         # 主站 (javdb / dmm / mgstage 等) 的旧格式标记照旧挡: 它们的排除可能是对的 (27ID-009 的形状).
+        # (fork) 规则改动后与冲突各站都不再判为不同片的主站标记 (``void_rule_marks``, VDD-002 的 dmm) 同样作废, 不计入保险.
+        void = void_rule_marks(old_raw)
         marked = {
             key.split(":", 1)[0]: snap[IDENTITY_MARK]
             for key, snap in old_raw.items()
-            if isinstance(snap, Mapping)
+            if key not in void
+            and isinstance(snap, Mapping)
             and isinstance(snap.get(IDENTITY_MARK), Mapping)
             and snap[IDENTITY_MARK].get("state") in ("excluded", "held")
             and not is_nfo_witness_mark(snap[IDENTITY_MARK])
@@ -4136,15 +4181,29 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         return [*old, *(r.restored for r in records if r.field == MetadataField.PLOT)]
 
     @staticmethod
-    async def _record_materialized(meta: Metadata, inputs: str, covers: str | None) -> None:
+    async def _record_materialized(meta: Metadata, inputs: str, covers: str | None, hd: str | None) -> None:
         """(fork) 第二层: 联网物化的输入与写进库的图片 (``lineage/image_drift.py``). 写失败只记 warning, 不挡刮削 (之后重算按图片现值判)."""
         store = lineage_runtime.get_store()
         if store is None:
             return
         try:
-            await record_materialized(store, meta, inputs, task_id=get_task_id(), covers=covers)
+            await record_materialized(store, meta, inputs, task_id=get_task_id(), covers=covers, hd=hd)
         except Exception:
             current().warning("image materialization record failed", number=meta.number, exc_info=True)
+
+    async def settled_covers(self, prior: Metadata, candidate: AggregatedMetadata) -> set[str]:
+        """(fork) 缓存里就能断定不会换掉现用封面的候选 (``cover_orient.settled_hd_covers``); 出错当没有."""
+        try:
+            return await settled_hd_covers(
+                self._resource_store,
+                _current_cover(prior),
+                candidate.thumb_urls or [],
+                front_ratio=self._hot().scraping.poster_ratio,
+                tolerance=self._hot().scraping.cover_ratio_tolerance,
+            )
+        except Exception:
+            current().warning("cached cover check failed", number=prior.number, exc_info=True)
+            return set()
 
     @staticmethod
     async def _last_materialized(prior: Metadata) -> Materialized | None:

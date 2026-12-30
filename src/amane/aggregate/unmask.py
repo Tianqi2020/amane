@@ -15,7 +15,7 @@
 4. 「強●」两候选按右侧上下文分強姦 / 強制, 其余进审核.
 5. 仍有几个候选时, 看同一部片别的字段与各来源的原始文本 (标题、简介、系列、标签的原文) 里有没有同一处上下文的未打码写法
    (打码两侧各取几个字原样对上、中间正好是一个候选), 有就按它填 (``UnmaskMethod.EVIDENCE``, 记来源). 旧 NFO 不当证据.
-6. 再定不了的, 由调用方问大模型 (``aggregate/unmask_llm.py``, ``UnmaskMethod.LLM``): 只接受落在候选里且把握度达到门槛的答案.
+6. 再定不了的, 由调用方问大模型 (``aggregate/unmask_llm.py``, ``UnmaskMethod.LLM``): 给各候选打分, 按把握度定填哪个或进待审.
    几个整词都能填的处全库同一个判定 (``aggregate/unmask_word.py``): 全库人工判定先套, 再按候选整词问一次大模型.
    只有一个候选、但全库标题里没见过这样打码的也问.
 
@@ -212,11 +212,23 @@ class UnmaskSpan(BaseModel):
     """按词表补字时, 这个打码样式在 r18dev 全库标题里出现的部数."""
     confidence: float | None = None
     """大模型裁决时的把握度."""
+    scores: dict[str, float] = Field(default_factory=dict)
+    """(fork) 大模型给各候选打的把握度 (候选 → 分), 填上或进待审都记; 没打分的候选不在里面. 旧记录为空."""
     reason: str = ""
     words: list[str] = Field(default_factory=list)
     """(fork) 候选写法各自补成的整词 (与 ``options`` 一一对应, 只在词表定不下而待审时有): 全库同一打码的键, 见 ``unmask_word.word_key``."""
+    model_reason: str = ""
+    """(fork) 大模型打分时说的理由 (``reason`` 是规则的待审理由, 判定要用, 不能被它盖掉)."""
     by_word: bool = False
     """(fork) 这一处按全库同一打码的判定 (人工或大模型) 定的, 不是这部片单独定的."""
+
+
+def shown_scores(span: UnmaskSpan) -> dict[str, float | None]:
+    """(fork) 给人看的各候选分数 (没打分的为 None); 模型没判过这一处时为空. 旧记录只有填上的那个字有分."""
+    known = span.scores
+    if not known and span.method is UnmaskMethod.LLM and span.fill is not None and span.confidence is not None:
+        known = {span.fill: span.confidence}
+    return {option: known.get(option) for option in span.options} if known else {}
 
 
 class FieldUnmask(BaseModel):

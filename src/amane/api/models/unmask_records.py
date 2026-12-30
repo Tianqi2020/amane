@@ -120,6 +120,8 @@ class UnmaskGroupFilm(BaseModel):
     title: str | None = None
     count: int = 1
     """这部片里这样定的处数."""
+    scores: list[dict[str, float | None]] = Field(default_factory=list)
+    """(fork) 模型打过分的每一处各一项: 候选 → 分 (没打分的为空)."""
 
 
 class UnmaskWordDecisionView(BaseModel):

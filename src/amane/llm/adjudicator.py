@@ -479,7 +479,7 @@ class _BaseAdjudicator:
     async def adjudicate_unmask(
         self, number: str, title: str, questions: Sequence[UnmaskQuestion]
     ) -> dict[int, UnmaskRuling] | None:
-        """打码还原的裁决 (``aggregate/unmask_llm.py``): 每题在候选里选一个; 请求失败或答复不是约定的 JSON 返回 None."""
+        """打码还原的裁决 (``aggregate/unmask_llm.py``): 每题给各候选打分; 请求失败或答复不是约定的 JSON 返回 None."""
         if not questions:
             return {}
         text = await self._ask_kept(
@@ -488,7 +488,8 @@ class _BaseAdjudicator:
             build_unmask_prompt(number, title, questions),
             fields=["unmask"],
             kind="unmask",
-            accept=lambda t: parse_unmask_rulings(t, questions) is not None,
+            # (fork) 有题没答全的答复不留存, 下次重问
+            accept=lambda t: len(parse_unmask_rulings(t, questions) or {}) == len(questions),
         )
         return parse_unmask_rulings(text, questions)
 

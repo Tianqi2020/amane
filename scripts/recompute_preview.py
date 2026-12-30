@@ -1,0 +1,986 @@
+"""(fork) 合入前预演: 这个分支合入后, 规则自动重跑会把库里哪些已有内容改掉. 生成 ``data-change`` 清单.
+
+    python scripts/recompute_preview.py --data-dir <在用数据目录> --work-dir <放副本的目录> --base origin/main
+
+只比「同一份快照关 / 开新规则」会漏掉处理器里的重判保险、基线上积压的差异和图片重做, 所以这里在库副本上跑真实路径
+(``RECOMPUTE`` 任务带 ``adopt_differs``, 参数同规则重跑): 基线代码一遍、本分支代码一遍, 各自与库里现值比, 再套自动采用过滤.
+在用数据目录只读 (库用 sqlite backup 拷出; 设置文件只被副本进程读取, 不拷贝、不回写). 不联网、不调大模型.
+用法与输出见 ``docs/dev/recompute.md`` 的「合入前预演」.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tarfile
+import traceback
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+# 重算会打开的库与小文件; 其余 (备份、缓存目录、令牌、会话) 不拷. 原页库大, 只有要重新解析时才拷.
+DATABASES = (
+    "amane.db",
+    "lineage.db",
+    "sources.db",
+    "translations.db",
+    "llm_rulings.db",
+    "outputs.db",
+    "compilations.db",
+    "community-cast.db",
+    "performer-lists.db",
+)
+RAW_PAGES = "raw-pages.db"
+SMALL_FILES = (
+    "image_rejections.json",
+    "fingerprints.json",
+    "upstream_placeholders.json",
+    "placeholder_review.json",
+    "dmm_dvd_cover.json",
+    "r18_seen.json",
+    "retry_counts.json",
+)
+SMALL_DIRS = ("plugins", "av_league")
+
+SERIES_COLUMNS = ("kind", "kind_of", "official_release", "release", "actors", "runtime_mins")
+"""系列清单里算「内容」的列; 只改了来源 / 理由 / 规则版本号的不进清单, 只计数."""
+SERIES_BOOKKEEPING = ("kind_source", "kind_reason", "kind_version")
+
+IMAGE_FIELD_NAMES = ("thumb_urls", "poster_urls", "trailer_urls", "extrafanart_urls")
+
+ONLY_PR = "only_pr"
+BOTH_SAME = "both_same"
+BOTH_DIFFER = "both_differ"
+ONLY_BASE = "only_base"
+CATEGORY_TEXT = {
+    ONLY_PR: "仅本分支的代码会改",
+    BOTH_SAME: "基线代码重算也会改成同样的值 (积压差异, 本次重跑会一起改)",
+    BOTH_DIFFER: "基线代码重算也会改, 但值不同",
+    ONLY_BASE: "只有基线代码会改, 本分支不改",
+}
+
+
+# --- 纯函数 (比对与清单) ---
+
+
+def as_text(value: Any) -> str:
+    if value is None:
+        return ""
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def image_kind(candidate: Any, *, bare: bool, recompare: bool, listed: bool = False) -> str:
+    """``listed``: 库里现值仍在新候选里."""
+    if bare:
+        return "库里是只有图床根地址的网址"
+    if recompare and candidate is not None:
+        return "重比 DUGA / 版次官网封面"
+    if listed:
+        return "现值仍在候选里, 高清图 / DVD 封套还没和它取舍过"
+    return "现值不在新候选里, 换首张"
+
+
+def covers_uncompared(image_drift: Any, stored: str | None, candidate: Any, materialized: Any) -> bool:
+    """DUGA / 版次官网封面是否算没比过 (同 ``image_drift.image_drift``; 基线代码没有旧规则版本的判断时照它的算法)."""
+    extra = [*getattr(candidate, "edition_covers", ()), *getattr(candidate, "duga_covers", ())]
+    if not extra or not candidate.thumb_urls or stored is None:
+        return False
+    compared = materialized.covers if materialized is not None else None
+    if compared is None and stored in extra and not getattr(candidate, "edition_covers", ()):
+        return False
+    if compared == image_drift.covers_digest(candidate):
+        return False
+    older = getattr(image_drift, "_made_under_older_rules", None)
+    if older is None or compared is None or getattr(materialized, "covers_rule_sensitive", True):
+        return True
+    return not older(compared, candidate)
+
+
+def film_changes(film: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """一部片一侧的结果 -> 采用时会改的项 ``{字段: {before, after, note}}``. 不是「有差异」的没有."""
+    if film.get("status") != "differs":
+        return {}
+    detail: Mapping[str, Any] = film.get("detail") or {}
+    extra: Mapping[str, Any] = film.get("extra") or {}
+    images: Mapping[str, str] = film.get("images") or {}
+    old_sources: Mapping[str, str] = film.get("sources_before") or {}
+    new_sources: Mapping[str, str] = film.get("sources_after") or {}
+    out: dict[str, dict[str, Any]] = {}
+    for name in film.get("changed") or ():
+        diff = detail.get(name) or {}
+        item = {"before": as_text(diff.get("stored")), "after": as_text(diff.get("candidate")), "note": []}
+        if name in IMAGE_FIELD_NAMES:
+            item["image"] = images.get(name) or "图片现值不在新候选里"
+        elif name in new_sources and old_sources.get(name) != new_sources[name]:
+            item["note"].append(f"取值来源 {old_sources.get(name) or '无'} -> {new_sources[name]}")
+        elif name in new_sources:
+            item["note"].append(f"取值来源 {new_sources[name]}")
+        for key, label in (("gate_rejected", "规则闸门拒绝"), ("reparsed_out", "重新解析后来源不再给")):
+            if diff.get(key):
+                item["note"].append(f"{label}: {diff[key]}")
+        if diff.get("nfo_dropped"):
+            item["note"].append("原值取自旧 NFO, 撤下")
+        if diff.get("spelling_only"):
+            item["note"].append("只有写法不同")
+        out[name] = item
+
+    def add(field: str, before: Any, after: Any, note: str) -> None:
+        out[field] = {"before": as_text(before), "after": as_text(after), "note": [note]}
+
+    for name, diff in (extra.get("source_changes") or {}).items():
+        add(f"field_sources.{name}", diff.get("stored"), diff.get("candidate"), "值不变, 只改记来源")
+    if marks := extra.get("identity_marks"):
+        add("raw._identity", "", "按本次判定改写: " + ", ".join(marks), "快照上的身份标记改写")
+    if costars := extra.get("costar_changes"):
+        add("costars", "", costars, "待审共演整组替换")
+    if stale := extra.get("stale_costars"):
+        add("costars.stale", stale, "", "旧规则拆出的括号残段")
+    if records := extra.get("unmask_missing"):
+        add("unmask_records", "", records, "补记打码还原记录")
+    if reviews := extra.get("legacy_reviews"):
+        add("nfo_reviews", reviews, "结案", "旧 NFO 判定行结案")
+    return out
+
+
+def classify(
+    base: Mapping[str, Mapping[str, Any]], pr: Mapping[str, Mapping[str, Any]]
+) -> list[tuple[str, str, Mapping[str, Any], Mapping[str, Any] | None]]:
+    """两侧的改动 (键 -> ``{before, after, note}``) 归类: ``[(类别, 键, 采用的那份, 基线那份)]``."""
+    out: list[tuple[str, str, Mapping[str, Any], Mapping[str, Any] | None]] = []
+    for key, item in pr.items():
+        other = base.get(key)
+        if other is None:
+            out.append((ONLY_PR, key, item, None))
+        else:
+            out.append((BOTH_SAME if other["after"] == item["after"] else BOTH_DIFFER, key, item, other))
+    out += [(ONLY_BASE, key, item, item) for key, item in base.items() if key not in pr]
+    return out
+
+
+def film_rows(
+    base: Mapping[str, Mapping[str, Any]], pr: Mapping[str, Mapping[str, Any]], picked_by: Mapping[str, Sequence[str]]
+) -> tuple[list[dict[str, str]], list[dict[str, str]], list[dict[str, str]]]:
+    """``base`` / ``pr``: 影片 id (字符串) -> 子进程给的结果. 返回 (清单行, 图片行, 只有基线会改的).
+
+    只有本分支「自动采用」的片进清单 (扣下的另列); 基线那侧同样只算它会自动采用的."""
+    rows: list[dict[str, str]] = []
+    images: list[dict[str, str]] = []
+    only_base: list[dict[str, str]] = []
+    for film_id in sorted({*base, *pr}, key=int):
+        mine, theirs = pr.get(film_id) or {}, base.get(film_id) or {}
+        film = mine or theirs
+        target = f"{film.get('number', film_id)}" + (f" [{film['variant']}]" if film.get("variant") else "")
+        after_pr = film_changes(mine) if mine.get("adopted") else {}
+        after_base = film_changes(theirs) if theirs.get("adopted") else {}
+        rules = "、".join(picked_by.get(film_id, ()))
+        for category, field, item, other in classify(after_base, after_pr):
+            notes = [CATEGORY_TEXT[category], *item.get("note", ())]
+            if category == BOTH_DIFFER and other is not None:
+                notes.append(f"基线会改成 {other['after'][:200]}")
+            if rules:
+                notes.append(f"挑片规则 {rules}")
+            row = {"target": target, "field": field, "before": item["before"], "after": item["after"]}
+            if kind := item.get("image"):
+                row["after"] = f"(联网重做图片后才知道; 现算候选: {item['after']})"
+                notes.insert(0, kind)
+            row |= {"reason": "; ".join(notes), "category": category}
+            if category == ONLY_BASE:
+                only_base.append(row)
+                continue
+            rows.append(row)
+            if item.get("image"):
+                images.append({**row, "kind": item["image"]})
+    return rows, images, only_base
+
+
+def series_changes(
+    before: Mapping[str, Mapping[str, Any]], after: Mapping[str, Mapping[str, Any]]
+) -> tuple[dict[str, dict[str, Any]], int]:
+    """系列清单作品一侧的改动 (键 ``清单id|番号|列``) 与只改了记录列的部数."""
+    out: dict[str, dict[str, Any]] = {}
+    bookkeeping = 0
+    for work_id, old in before.items():
+        new = after.get(work_id)
+        if new is None:
+            continue
+        changed = [c for c in SERIES_COLUMNS if old[c] != new[c]]
+        for column in changed:
+            key = f"{old['catalog_id']}|{old['number']}|{column}"
+            out[key] = {"before": as_text(old[column]), "after": as_text(new[column]), "note": []}
+            if column in ("kind", "kind_of") and new.get("kind_reason"):
+                out[key]["note"].append(f"判定理由: {new['kind_reason']}")
+        if not changed and any(old[c] != new[c] for c in SERIES_BOOKKEEPING):
+            bookkeeping += 1
+    return out, bookkeeping
+
+
+def series_rows(
+    base: Mapping[str, Mapping[str, Any]], pr: Mapping[str, Mapping[str, Any]]
+) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    rows: list[dict[str, str]] = []
+    only_base: list[dict[str, str]] = []
+    for category, key, item, other in classify(base, pr):
+        catalog, number, column = key.split("|", 2)
+        notes = [CATEGORY_TEXT[category], *item.get("note", ())]
+        if category == BOTH_DIFFER and other is not None:
+            notes.append(f"基线会改成 {other['after'][:200]}")
+        row = {
+            "target": f"系列清单 {catalog} {number}",
+            "field": column,
+            "before": item["before"],
+            "after": item["after"],
+            "reason": "; ".join(notes),
+            "category": category,
+        }
+        (only_base if category == ONLY_BASE else rows).append(row)
+    return rows, only_base
+
+
+# --- 分片 ---
+
+
+def default_shards() -> int:
+    return min(4, max(1, (os.cpu_count() or 1) // 5))
+
+
+def split_ids(ids: Sequence[int], shards: int) -> list[list[int]]:
+    """均分成至多 ``shards`` 份 (隔位取, 新旧片摊匀); 片比份数少时不留空份."""
+    count = min(shards, len(ids))
+    return [list(ids[i::count]) for i in range(count)]
+
+
+def merge_films(parts: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """各分片的 ``movies`` 输出 (影片 id -> 结果) 并成一份, 按 id 排序 (同不分片时的结果表顺序)."""
+    merged: dict[str, Any] = {}
+    for part in parts:
+        if both := merged.keys() & part.keys():
+            raise ValueError(f"分片之间有重复的影片: {sorted(both)[:10]}")
+        merged.update(part)
+    return {key: merged[key] for key in sorted(merged, key=int)}
+
+
+# --- 副本 ---
+
+
+def backup_db(src: Path, dst: Path) -> None:
+    with (
+        closing(sqlite3.connect(f"{src.resolve().as_uri()}?mode=ro", uri=True)) as source,
+        closing(sqlite3.connect(dst)) as target,
+    ):
+        source.backup(target)
+
+
+def copy_data(source: Path, target: Path, *, raw_pages: bool = False, only_main: bool = False) -> None:
+    target.mkdir(parents=True)
+    names = ("amane.db",) if only_main else (*DATABASES, *((RAW_PAGES,) if raw_pages else ()))
+    for name in names:
+        if (source / name).is_file():
+            print(f"  copy {name} ({(source / name).stat().st_size >> 20} MB)", flush=True)  # noqa: T201
+            backup_db(source / name, target / name)
+    for name in SMALL_FILES:
+        if (source / name).is_file():
+            shutil.copy2(source / name, target / name)
+    for name in SMALL_DIRS:
+        if (source / name).is_dir():
+            shutil.copytree(source / name, target / name)
+
+
+def read_series(data_dir: Path) -> dict[str, dict[str, Any]]:
+    columns = ("id", "catalog_id", "number", *SERIES_COLUMNS, *SERIES_BOOKKEEPING)
+    with closing(sqlite3.connect(f"{(data_dir / 'amane.db').resolve().as_uri()}?mode=ro", uri=True)) as conn:
+        found = conn.execute(f"SELECT {', '.join(columns)} FROM series_catalog_works").fetchall()
+    return {str(row[0]): dict(zip(columns, row, strict=True)) for row in found}
+
+
+def db_newer_than(data_dir: Path, src: Path) -> bool:
+    """库的迁移版本是否比 ``src`` 这份代码高 (有它不认识的 revision)."""
+    from amane.db.sqlite_migrate import needs_upgrade
+
+    try:
+        needs_upgrade(data_dir / "amane.db", script_location=src / "amane" / "db" / "migrations")
+    except RuntimeError:
+        return True
+    return False
+
+
+def guard_source(source: Path) -> None:
+    """本进程从此不许写 ``source`` (在用数据目录) 里的任何东西: 写开文件、改名、删、建目录、非只读开库一律抛 ``PermissionError``.
+    审计钩子装上就撤不掉, 只在子进程里用."""
+    root = os.path.normcase(source.resolve()) + os.sep
+    write_flags = os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_TRUNC
+    changes = {"os.remove", "os.rmdir", "os.mkdir", "os.rename", "os.link", "os.symlink", "os.chmod"}
+    changes |= {"os.truncate", "os.utime", "shutil.rmtree"}
+
+    def inside(path: Any) -> bool:
+        if not isinstance(path, (str, bytes, os.PathLike)):
+            return False
+        return (os.path.normcase(Path(os.fsdecode(path)).resolve()) + os.sep).startswith(root)
+
+    def hook(event: str, args: tuple[Any, ...]) -> None:
+        if event == "open":
+            refused = bool((args[2] or 0) & write_flags) and inside(args[0])
+        elif event in changes:
+            refused = any(inside(a) for a in args[:2])
+        elif event == "sqlite3.connect":
+            name = os.fsdecode(args[0])
+            if name.startswith("file:"):
+                refused = "mode=ro" not in name and inside(url2pathname(urlsplit(name).path))
+            else:
+                refused = inside(name)
+        else:
+            return
+        if refused:
+            raise PermissionError(f"预演不许写在用数据目录: {event}")
+
+    sys.addaudithook(hook)
+
+
+def use_source_images(source: Path) -> None:
+    """副本里没有的图片缓存文件改读在用数据目录的那份 (不复制, 只读): 离线重算要看缓存里下到过什么图.
+    新写出的文件仍在副本里 (路径由副本目录算出), ``guard_source`` 兜底拦住任何对在用目录的写."""
+    from amane.app import recompute_worker  # noqa: F401  先走一遍子进程平常的导入顺序 (直接导入 media 会循环导入)
+    from amane.media import ResourceStore
+
+    guard_source(source)
+    original = ResourceStore.full_path
+
+    def full_path(self: Any, resource: Any) -> Path:
+        path = original(self, resource)
+        if path.exists() or not path.is_relative_to(self.data_dir):
+            return path
+        other = source / path.relative_to(self.data_dir)
+        return other if other.is_file() else path
+
+    ResourceStore.full_path = full_path
+
+
+def upgrade_copy(data_dir: Path, src: Path) -> None:
+    """被比的代码带新迁移时, 副本先升到这份代码的版本 (只改副本, 不备份). 已是最新的不动;
+    库比代码新的不升, 照旧在新库上跑 (输出里注明)."""
+    from amane.db.sqlite_migrate import upgrade_sqlite_database
+
+    if not db_newer_than(data_dir, src):
+        upgrade_sqlite_database(data_dir / "amane.db", backup=False)
+
+
+# --- 子进程: 用某一份代码在副本上跑 ---
+
+
+def _prepare_child(job: Mapping[str, Any]) -> None:
+    """核对跑的是指定的那份代码; 设置从 ``config`` 只读加载、从不回写."""
+    import psutil
+
+    import amane
+    from amane.config import manager
+    from amane.observability import setup_logging
+
+    if not Path(amane.__file__).resolve().is_relative_to(Path(job["src"]).resolve()):
+        raise RuntimeError(f"导入的不是指定的代码: {amane.__file__}")
+    config = Path(job["config"])
+    manager.ColdSettings.config_path = property(lambda self: config)  # ty: ignore[invalid-assignment]
+    manager.ConfigManager._write_toml = staticmethod(lambda path, data: None)  # ty: ignore[invalid-assignment]
+    manager.ConfigManager._persist = lambda self, hot: None  # type: ignore[method-assign]
+    # 回滚只改内存: 原实现按原字节写回 (或删掉) 配置文件
+    manager.ConfigManager.restore = lambda self, snapshot: self._set_hot(snapshot.hot)  # type: ignore[method-assign]
+    me = psutil.Process()
+    me.nice(psutil.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 10)
+    setup_logging("ERROR")
+    if source := job.get("source_data"):
+        use_source_images(Path(source))
+
+
+def _rules() -> list[dict[str, Any]]:
+    from amane.lineage.rule_changes import RULE_CHANGES
+
+    return [
+        {
+            "id": c.id,
+            "subject": c.subject,
+            "affected_only": c.affected_only,
+            "plans": list(getattr(c, "plans", ()) or ()),
+            "refetch": list(getattr(c, "refetch", ()) or ()),
+            "reparse": list(getattr(c, "reparse", ()) or ()),
+        }
+        for c in RULE_CHANGES
+    ]
+
+
+async def _child(job: Mapping[str, Any]) -> Any:
+    op = job["op"]
+    if op == "rules":
+        return _rules()
+
+    from sqlalchemy import event
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from amane.app import recompute_worker
+    from amane.db.engine import BUSY_TIMEOUT_MS
+    from amane.lineage import runtime as lineage_runtime
+    from amane.lineage.store import LineageStore
+
+    handlers: dict[Any, Any] = {}
+    build = recompute_worker.build_handlers
+
+    def keep_handlers(*args: Any, **kwargs: Any) -> Any:
+        handlers.update(build(*args, **kwargs))
+        return handlers
+
+    def writable_engine(db_path: Path) -> Any:  # 只会指到副本 (父进程核对过)
+        engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}", echo=False)
+
+        @event.listens_for(engine.sync_engine, "connect")
+        def _pragma(dbapi_conn: Any, record: Any) -> None:
+            cursor = dbapi_conn.cursor()
+            cursor.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+        return engine
+
+    recompute_worker.build_handlers = keep_handlers  # ty: ignore[invalid-assignment]
+    recompute_worker._read_only_engine = writable_engine  # ty: ignore[invalid-assignment]
+    recompute_worker.LineageStore = lambda path, read_only=False: LineageStore(path)  # ty: ignore[invalid-assignment]
+    upgrade_copy(Path(job["data_dir"]), Path(job["src"]))
+    async with recompute_worker.worker_runtime(Path(job["data_dir"])) as runtime:
+        lineage = lineage_runtime.get_store()
+        assert lineage is not None
+        if op == "pick":
+            return await _pick(job, runtime, lineage)
+        if op == "reparse":
+            await runtime.handler._reparse(job["reparse"], job["ids"], runtime.sources, lineage, "preview")
+            return None
+        if op == "movies":
+            return await _movies(job, runtime, lineage)
+        if op == "series":
+            return await _series(handlers)
+        raise ValueError(f"unknown op: {op}")
+
+
+async def _pick(job: Mapping[str, Any], runtime: Any, lineage: Any) -> dict[str, Any]:
+    from amane.config import ConfigManager
+    from amane.handlers.facet_rule_rerun import FacetRuleRerun
+    from amane.handlers.rule_targets import movie_targets
+    from amane.lineage.rule_changes import RULE_CHANGES
+    from amane.lineage.rule_reruns import rerun_rule_ids
+
+    repo, sources = runtime.repo, runtime.sources
+    rules = job["rules"]
+    changes = [c for c in RULE_CHANGES if c.id in rules and c.subject == "movie"]
+    picked_by: dict[int, list[str]] = {}
+    for change in changes:
+        if change.affected_only:
+            for i in await movie_targets([change.id], repo, lineage, sources):
+                picked_by.setdefault(i, []).append(change.id)
+    live = sorted(await repo.live_metadata_ids())
+    if job.get("numbers"):
+        wanted = {n.upper() for n in job["numbers"]}
+        numbers = await repo.get_metadata_numbers(live)
+        ids = [i for i in live if numbers.get(i, "").upper() in wanted]
+    elif job.get("all") or any(not c.affected_only for c in changes):
+        ids = live
+    else:
+        ids = sorted(picked_by)
+
+    # 联网补取: 走规则重跑自己挑片的那段, 只把建任务换成记下来
+    refetch: list[dict[str, Any]] = []
+
+    async def no_groups(*args: Any, **kwargs: Any) -> list[Any]:
+        return []
+
+    async def idle(*args: Any, **kwargs: Any) -> bool:
+        return False
+
+    async def capture(source: str, rule_ids: Any, tasks: Any, **kwargs: Any) -> int:
+        refetch.extend(payload for _, payload in tasks)
+        return 1
+
+    repo.rerun_groups, repo.rerun_active, repo.create_rerun_group = no_groups, idle, capture
+    hot = ConfigManager.with_cold().hot
+    rerun = FacetRuleRerun(repo, lambda: lineage, RULE_CHANGES, get_sources=lambda: sources, get_hot=lambda: hot)
+    if not await rerun._queue_refetch([c.id for c in changes]):
+        raise RuntimeError("补取挑片没跑成")
+    done = await rerun_rule_ids(lineage)
+    pending = [c.id for c in RULE_CHANGES if c.subject == "movie" and c.id not in done and c.id not in rules]
+    return {
+        "ids": ids,
+        "picked_by": {str(k): v for k, v in picked_by.items()},
+        "refetch": [{"number": p["number"], "sites": p["only_sites"]} for p in refetch],
+        "pending_elsewhere": pending,
+    }
+
+
+async def _movies(job: Mapping[str, Any], runtime: Any, lineage: Any) -> dict[str, Any]:
+    from amane.handlers.models import RecomputePayload
+    from amane.lineage import append_only as ao
+    from amane.lineage import image_drift
+    from amane.lineage import recompute as store_api
+
+    seen: dict[int, dict[str, Any]] = {}
+    compare = store_api.compare
+
+    def watch(stored: Any, outcome: Any, *args: Any, **kwargs: Any) -> Any:
+        """结果行里没有的东西 (取值来源、重判保险、图片为什么算差异) 在比对这一步记下."""
+        result = compare(stored, outcome, *args, **kwargs)
+        candidate = outcome.metadata
+        extra_covers = [*getattr(candidate, "edition_covers", ()), *getattr(candidate, "duga_covers", ())]
+        images = {}
+        for name in IMAGE_FIELD_NAMES:
+            if name in result.changed:
+                diff = result.detail.get(name) or {}
+                current = str(diff["stored"]) if diff.get("stored") else None
+                bare = current is not None and image_drift.is_bare_host(current)
+                thumbs = name == "thumb_urls"
+                recompare = thumbs and covers_uncompared(image_drift, current, candidate, kwargs.get("materialized"))
+                listed = thumbs and current in [*(candidate.thumb_urls or []), *extra_covers]
+                images[name] = image_kind(diff.get("candidate"), bare=bare, recompare=recompare, listed=listed)
+        seen[stored.id] = {
+            "sources_before": {k: str(v) for k, v in (stored.field_sources or {}).items()},
+            "sources_after": {k: str(v) for k, v in (outcome.field_sources or {}).items()},
+            "rejudge_conflict": list(outcome.rejudge_conflict),
+            "images": images,
+        }
+        return result
+
+    store_api.compare = watch  # ty: ignore[invalid-assignment]
+    ids = job["ids"]
+    payload = RecomputePayload(
+        scope="metadata_ids" if job["narrowed"] else "all",
+        metadata_ids=ids if job["narrowed"] else [],
+        adopt_differs=True,
+        rule_change_ids=job["rules"],
+        reparse_sites=job["reparse"],
+        processes=1,
+    )
+    outcome = await runtime.handler.handle(payload)
+    if not outcome.success or outcome.result is None:
+        raise RuntimeError(f"重算没跑成: {outcome.error}")
+    result = outcome.result
+    adopted = {int(f.key.split(":", 1)[1]) for f in outcome.followups if f.key and f.key.startswith("adopt:")}
+    held = set(result.auto_held)
+    conn = await lineage.connection()
+    films: dict[str, dict[str, Any]] = {}
+    for row in await ao.current_rows(conn, store_api.RESULTS, {"run_id": result.run_id}):
+        metadata_id = int(row["metadata_id"])
+        unpacked = store_api.unpack_detail(row.get("detail"))
+        films[str(metadata_id)] = {
+            "number": row["number"],
+            "variant": row["variant"],
+            "status": row["status"],
+            "error": row.get("error"),
+            "changed": json.loads(row.get("changed_fields") or "[]"),
+            "detail": unpacked.get("fields", {}),
+            "extra": {k: v for k, v in unpacked.items() if k not in ("fields", "sites")},
+            "adopted": metadata_id in adopted,
+            "held": metadata_id in held,
+            **seen.get(metadata_id, {}),
+        }
+    return films
+
+
+async def _series(handlers: Mapping[Any, Any]) -> dict[str, Any]:
+    from amane.db.models import TaskType
+    from amane.handlers.models import SeriesRefreshPayload
+
+    outcome = await handlers[TaskType.SERIES_REFRESH].handle(SeriesRefreshPayload(reclassify=True, use_llm=False))
+    if not outcome.success or outcome.result is None:
+        raise RuntimeError(f"系列清单重新分类没跑成: {outcome.error}")
+    return outcome.result.model_dump(mode="json")
+
+
+def child_main(job_path: Path) -> int:
+    job = json.loads(job_path.read_text(encoding="utf-8"))
+    try:
+        _prepare_child(job)
+        result = asyncio.run(_child(job))
+    except Exception as exc:
+        # 只打调用位置与异常类型: 设置校验的异常文字里会带设置值
+        frames = "".join(traceback.format_tb(exc.__traceback__))
+        detail = str(exc) if isinstance(exc, (RuntimeError, sqlite3.Error)) else ""
+        print(f"{frames}{type(exc).__name__}: {detail}", file=sys.stderr)  # noqa: T201
+        return 1
+    Path(job["out"]).write_text(json.dumps(result, ensure_ascii=False, default=str), encoding="utf-8")
+    return 0
+
+
+# --- 父进程 ---
+
+
+@dataclass
+class Call:
+    """一次子进程调用; ``label`` 是进度里区分分片的记号 (如 ``2/4``)."""
+
+    side: str
+    src: Path
+    data_dir: Path
+    op: str
+    args: dict[str, Any] = dataclass_field(default_factory=dict)
+    label: str = ""
+
+
+@dataclass
+class Running:
+    stem: str
+    title: str
+    out: Path
+    began: datetime
+    process: subprocess.Popen[bytes]
+
+    def wait(self) -> int:
+        code = self.process.wait()
+        seconds = (datetime.now().astimezone() - self.began).total_seconds()
+        outcome = "done" if code == 0 else f"failed (exit {code})"
+        print(f"{self.title} {outcome} in {seconds:.0f}s", flush=True)  # noqa: T201
+        return code
+
+
+class Runner:
+    def __init__(self, run_dir: Path, config: Path, source: Path | None = None) -> None:
+        self.run_dir = run_dir
+        self.config = config
+        self.source = source
+        """在用数据目录; 子进程只读地用它的图片缓存."""
+        self._count = 0
+
+    def __call__(self, side: str, src: Path, data_dir: Path, op: str, **args: Any) -> Any:
+        return self.together([Call(side, src, data_dir, op, args)])[0]
+
+    def together(self, calls: Sequence[Call]) -> list[Any]:
+        """同时起这几个子进程, 全部等完, 按 ``calls`` 的顺序返回结果; 任一失败整体报错退出."""
+        running: list[Running] = []
+        try:
+            running.extend(self._spawn(call, parallel=len(calls) > 1) for call in calls)
+            with ThreadPoolExecutor(max_workers=max(1, len(running))) as waiters:
+                codes = list(waiters.map(Running.wait, running))
+        finally:
+            for item in running:  # 中途出错或被打断: 只结束自己起的子进程
+                if item.process.poll() is None:
+                    item.process.kill()
+        if failed := [f"{item.stem} (退出码 {code})" for item, code in zip(running, codes, strict=True) if code]:
+            raise SystemExit(f"子进程失败: {', '.join(failed)}")
+        return [json.loads(item.out.read_text(encoding="utf-8")) for item in running]
+
+    def _spawn(self, call: Call, *, parallel: bool) -> Running:
+        self._count += 1
+        stem = f"{self._count:02d}-{call.side}-{call.op}"
+        if call.label:
+            stem += f"-{call.label.replace('/', 'of')}"
+        out = self.run_dir / f"{stem}.out.json"
+        job = self.run_dir / f"{stem}.job.json"
+        body = {
+            "op": call.op,
+            "src": str(call.src),
+            "data_dir": str(call.data_dir),
+            "config": str(self.config),
+            "out": str(out),
+            "source_data": str(self.source) if self.source else None,
+        }
+        job.write_text(json.dumps(body | call.args, ensure_ascii=False), encoding="utf-8")
+        env = os.environ | {
+            "PYTHONPATH": str(call.src),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONUTF8": "1",
+            "AMANE_DATA_DIR": str(call.data_dir),
+            # 同时在跑的几个进程各写各的日志目录: 日志轮转时不抢同一个文件
+            "AMANE_LOG_DIR": str(self.run_dir / "logs" / stem if parallel else self.run_dir / "logs"),
+        }
+        title = f"[{call.side}{f' {call.label}' if call.label else ''}] {call.op}"
+        print(f"{title} ...", flush=True)  # noqa: T201
+        process = subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve()), "--child", str(job)],
+            cwd=self.run_dir,
+            env=env,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return Running(stem, title, out, datetime.now().astimezone(), process)
+
+
+def run_movies(
+    child: Runner,
+    srcs: Mapping[str, Path],
+    data: Path,
+    ids: Sequence[int],
+    *,
+    rules: Sequence[str],
+    reparse: Sequence[str],
+    narrowed: bool,
+    shards: int,
+) -> dict[str, dict[str, Any]]:
+    """两侧同时重算: 每侧分 ``shards`` 片, 每片用自己的一份库副本 (本分支第一片就用 ``data``)."""
+    parts = split_ids(ids, shards)
+    if not parts:
+        return {"base": {}, "pr": {}}
+    total = len(parts)
+    dirs = {side: [child.run_dir / f"movies-{side}-{n}" for n in range(1, total + 1)] for side in ("base", "pr")}
+    dirs["pr"][0] = data
+    # 调用方没有先拷好时, 动手之前拷基线的第一份, 保证内容同挑片时
+    if not dirs["base"][0].exists():
+        copy_data(data, dirs["base"][0], raw_pages=bool(reparse))
+    if reparse and total > 1:
+        # 整批先重新解析再分片: 同步进主库的内容 (raw、女优编号) 会被别的片算到, 每份副本都要有全量的.
+        # 之后 movies 里的重新解析会跳过同一代码版本查过的快照.
+        args = {"reparse": list(reparse), "ids": list(ids)}
+        child.together([Call(side, srcs[side], dirs[side][0], "reparse", args) for side in ("base", "pr")])
+    for side in ("base", "pr"):
+        for target in dirs[side][1:]:
+            copy_data(dirs[side][0], target, raw_pages=bool(reparse))
+    calls = [
+        Call(
+            side,
+            srcs[side],
+            dirs[side][n],
+            "movies",
+            # 分了片就只能按 id 给范围: 整库 (``scope=all``) 不看给的 id
+            {"rules": list(rules), "reparse": list(reparse), "ids": part, "narrowed": narrowed or total > 1},
+            f"{n + 1}/{total}" if total > 1 else "",
+        )
+        for side in ("base", "pr")
+        for n, part in enumerate(parts)
+    ]
+    outputs = child.together(calls)
+    return {"base": merge_films(outputs[:total]), "pr": merge_films(outputs[total:])}
+
+
+def git(*args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(REPO_ROOT), *args], capture_output=True, check=True, encoding="utf-8"
+    ).stdout.strip()
+
+
+def export_source(ref: str, target: Path) -> Path:
+    """基线代码: 把 ``ref`` 的 ``src`` 导出到 ``target``, 不建 worktree."""
+    target.mkdir(parents=True)
+    archive = target / "src.tar"
+    git("archive", "--format=tar", "-o", str(archive), ref, "src")
+    with tarfile.open(archive) as tar:
+        tar.extractall(target, filter="data")
+    archive.unlink()
+    return target / "src"
+
+
+def migrations(src: Path) -> set[str]:
+    return {p.name for p in (src / "amane" / "db" / "migrations" / "versions").glob("*.py")}
+
+
+def summarize(report: Mapping[str, Any]) -> str:
+    rows = report["rows"]
+    lines = [
+        f"分支 {report['branch']} 对基线 {report['base']} 的合入前预演",
+        f"新登记: {', '.join(report['new_rules']) or '无'}",
+        f"重算影片 {report['films']} 部; 清单 {len(rows)} 行 (自动采用时会改的已有内容)",
+    ]
+    for category in (ONLY_PR, BOTH_SAME, BOTH_DIFFER):
+        part = [r for r in rows if r["category"] == category]
+        by_field = Counter(r["field"] for r in part)
+        lines.append(f"  {CATEGORY_TEXT[category]}: {len(part)} 行 {dict(by_field.most_common())}")
+    lines.append(f"  {CATEGORY_TEXT[ONLY_BASE]} (不进清单): {len(report['only_base'])} 行")
+    for side, label in (("pr", "本分支"), ("base", "基线")):
+        statuses = report["status"].get(side, {})
+        lines.append(f"{label}重算状态: {statuses}")
+    if images := report["images"]:
+        films = len({r["target"] for r in images})
+        kinds = dict(Counter(r["kind"] for r in images))
+        lines.append(f"采用后联网重做图片 {films} 部, 结果要联网才知道: {kinds}")
+    for label, key in (("扣下不自动采用 (留在离线重算里)", "held"), ("重判保险退回旧身份标记", "rejudge_conflict")):
+        if items := report[key]:
+            lines.append(f"{label}: {len(items)} 部")
+            lines += [f"  {i['target']}: {i['status']} {i['why']}" for i in items]
+    for site, numbers in sorted(report["refetch"].items()):
+        lines.append(
+            f"将向 {site} 补取 {len(numbers)} 部: {', '.join(numbers[:40])}" + (" ..." if len(numbers) > 40 else "")
+        )
+    if series := report["series"]:
+        lines.append(f"系列清单只改了判定来源 / 理由 / 规则版本的作品 (不进清单): {series}")
+    if report["failed"]:
+        lines.append(f"重算失败: {report['failed']}")
+    lines += [f"注意: {note}" for note in report["notes"]]
+    return "\n".join(lines) + "\n"
+
+
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="合入前预演规则重跑, 生成 data-change 清单")
+    parser.add_argument("--data-dir", type=Path, required=True, help="在用数据目录 (只读)")
+    parser.add_argument("--work-dir", type=Path, required=True, help="副本与结果放哪 (每次新建一个时间子目录)")
+    parser.add_argument("--base", default="origin/main", help="基线提交")
+    parser.add_argument("--config", type=Path, help="设置文件 (只读), 缺省为数据目录里的那份")
+    parser.add_argument("--rules", help="按这几条登记挑片 (逗号分隔); 缺省为本分支比基线新增的")
+    parser.add_argument("--numbers", type=Path, help="只算清单文件里的番号 (每行一个)")
+    parser.add_argument("--all", action="store_true", help="整库重算")
+    parser.add_argument(
+        "--shards",
+        type=int,
+        default=default_shards(),
+        help="两侧各分几片同时重算 (缺省 %(default)s = 逻辑核数的五分之一, 1 到 4); "
+        "共 2N 个子进程 (各约 1 GB 内存) 和 2N 份库副本 (各约 4.7 GB)",
+    )
+    return parser.parse_args(argv)
+
+
+def run(args: argparse.Namespace) -> Path:
+    if args.shards < 1:
+        raise SystemExit("--shards 至少为 1")
+    source = args.data_dir.resolve()
+    run_dir = args.work_dir.resolve() / datetime.now().astimezone().strftime("%m%d-%H%M%S")
+    if run_dir.is_relative_to(source) or source.is_relative_to(run_dir) or run_dir.is_relative_to(REPO_ROOT):
+        raise SystemExit("--work-dir 不能放在数据目录或源码仓库里")
+    config = (args.config or source / "config.toml").resolve()
+    if not config.is_file():
+        raise SystemExit("找不到设置文件 (--config)")
+    stamp = config.stat().st_mtime_ns
+    run_dir.mkdir(parents=True)
+    child = Runner(run_dir, config, source)
+    base_commit = git("rev-parse", "--short", args.base)
+    srcs = {"base": export_source(args.base, run_dir / "base-code"), "pr": REPO_ROOT / "src"}
+    registry = {side: child(side, src, run_dir, "rules") for side, src in srcs.items()}
+    known = {c["id"] for c in registry["base"]}
+    if args.rules:
+        wanted = set(args.rules.split(","))
+        if unknown := wanted - {c["id"] for c in registry["pr"]}:
+            raise SystemExit(f"没有这些登记: {', '.join(sorted(unknown))}")
+    else:
+        wanted = {c["id"] for c in registry["pr"]} - known
+    new = [c for c in registry["pr"] if c["id"] in wanted]
+    movie = [c for c in new if c["subject"] == "movie"]
+    movie_ids = [c["id"] for c in movie]
+    reparse = list(dict.fromkeys(site for c in movie for site in c["reparse"]))
+    series = any("series_reclassify" in c["plans"] for c in new)
+    notes: list[str] = []
+    if skipped := [c["id"] for c in new if c["subject"] == "actor"]:
+        notes.append(f"演员登记没有预演: {', '.join(skipped)}")
+    if skipped := [f"{c['id']}:{p}" for c in new for p in c["plans"] if p != "series_reclassify"]:
+        notes.append(f"这些分类重跑离线算不了, 没有预演: {', '.join(skipped)}")
+    if migrations(srcs["pr"]) != migrations(srcs["base"]):
+        notes.append("两边的数据库迁移不同: 各自的库副本只升到自己代码的版本, 迁移自己改的数据不单列在清单里")
+
+    numbers = None
+    if args.numbers:
+        numbers = [line.strip() for line in args.numbers.read_text(encoding="utf-8").splitlines() if line.strip()]
+    films_wanted = bool(movie or numbers or args.all)
+
+    data = run_dir / "data"
+    print(f"副本目录 {run_dir}", flush=True)  # noqa: T201
+    copy_data(source, data, raw_pages=bool(reparse))
+    for side, label in (("base", "基线"), ("pr", "本分支")):
+        if db_newer_than(data, srcs[side]):
+            notes.append(f"在用库的迁移版本比{label}代码高: {label}的副本没有升级, 照旧在新库上跑")
+    # 挑片子进程会把 data 升到本分支的版本: 基线的第一份要在那之前拷, 基线代码打不开版本更高的库
+    if films_wanted:
+        copy_data(data, run_dir / "movies-base-1", raw_pages=bool(reparse))
+    series_before: dict[str, Any] = read_series(data) if series else {}
+    if series:  # 基线那侧的系列分类要一份动手之前的主库
+        copy_data(data, run_dir / "series-base", only_main=True)
+
+    results: dict[str, dict[str, Any]] = {"base": {}, "pr": {}}
+    picked: dict[str, Any] = {"ids": [], "picked_by": {}, "refetch": [], "pending_elsewhere": []}
+    if films_wanted:
+        picked = child("pr", srcs["pr"], data, "pick", rules=movie_ids, numbers=numbers, all=args.all or not movie_ids)
+        if picked["pending_elsewhere"]:
+            notes.append(f"在用库里还有别的没重跑的影片登记 (本次没算在内): {', '.join(picked['pending_elsewhere'])}")
+        narrowed = not args.all and (bool(numbers) or all(c["affected_only"] for c in movie))
+        print(f"picked films={len(picked['ids'])} narrowed={narrowed}", flush=True)  # noqa: T201
+        results = run_movies(
+            child,
+            srcs,
+            data,
+            picked["ids"],
+            rules=movie_ids,
+            reparse=reparse,
+            narrowed=narrowed,
+            shards=args.shards,
+        )
+
+    rows, images, only_base = film_rows(results["base"], results["pr"], picked["picked_by"])
+    bookkeeping = 0
+    if series:
+        sides: dict[str, dict[str, Any]] = {}
+        for side, data_dir in (("base", run_dir / "series-base"), ("pr", data)):
+            child(side, srcs[side], data_dir, "series")
+            sides[side], count = series_changes(series_before, read_series(data_dir))
+            if side == "pr":
+                bookkeeping = count
+        more, dropped = series_rows(sides["base"], sides["pr"])
+        rows += more
+        only_base += dropped
+
+    held, conflicts, failed = [], [], []
+    for film in results["pr"].values():
+        target = film["number"] + (f" [{film['variant']}]" if film["variant"] else "")
+        if film["held"]:
+            held.append({"target": target, "status": film["status"], "why": ",".join(film["changed"])})
+        if film.get("rejudge_conflict"):
+            why = "; ".join(film["rejudge_conflict"])
+            conflicts.append({"target": target, "status": film["status"], "why": why})
+        if film["status"] == "failed":
+            failed.append(f"{target}: {film['error']}")
+    refetch: dict[str, list[str]] = {}
+    for item in picked["refetch"]:
+        for site in item["sites"]:
+            refetch.setdefault(site, []).append(item["number"])
+
+    branch = git("rev-parse", "--abbrev-ref", "HEAD")
+    head = git("rev-parse", "--short", "HEAD") + ("+dirty" if git("status", "--porcelain", "src") else "")
+    report = {
+        "branch": branch,
+        "how": (
+            f"scripts/recompute_preview.py: {datetime.now().astimezone():%Y-%m-%d %H:%M} 用 sqlite backup 拷在用库到副本, "
+            f"基线 {base_commit} 与本分支 {head} 各跑一遍离线重算 (adopt_differs, 不调模型), 只列本分支会自动采用的; "
+            "reason 是脚本按重算明细拼的, 原值错在哪要人逐条核对"
+        ),
+        "rows": rows,
+        "base": base_commit,
+        "new_rules": sorted(wanted),
+        "films": len(picked["ids"]),
+        "status": {side: dict(Counter(f["status"] for f in found.values())) for side, found in results.items()},
+        "images": images,
+        "only_base": only_base,
+        "held": held,
+        "rejudge_conflict": conflicts,
+        "refetch": refetch,
+        "series": bookkeeping,
+        "failed": failed,
+        "notes": notes,
+    }
+    if config.stat().st_mtime_ns != stamp:
+        report["notes"].append("预演期间在用的设置文件变过 (本脚本不写它)")
+    out = run_dir / "data-change.json"
+    body = json.dumps(report, ensure_ascii=False, indent=1).encode("utf-8")
+    out.write_bytes(body)
+    summary = summarize(report)
+    (run_dir / "summary.txt").write_text(summary, encoding="utf-8")
+    print(summary)  # noqa: T201
+    print(f"rows={len(rows)} sha256={hashlib.sha256(body).hexdigest()}\n{out}")  # noqa: T201
+    print("用完要清掉的库副本: " + ", ".join(str(p) for p in _copies(run_dir)))  # noqa: T201
+    return out
+
+
+def _copies(run_dir: Path) -> Iterable[Path]:
+    names = [run_dir / "data", run_dir / "series-base", *sorted(run_dir.glob("movies-*"))]
+    return [p for p in names if p.is_dir()]
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["--child"]:
+        return child_main(Path(argv[1]))
+    run(parse_args(argv))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

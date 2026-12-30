@@ -35,6 +35,7 @@ from ..models import (
     CostarStatus,
     Metadata,
     MetadataActor,
+    Resource,
     Task,
     TaskGroup,
     TaskGroupKind,
@@ -200,6 +201,22 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                 if metadata_id is not None and raw:
                     yield metadata_id, tags or [], raw
 
+    async def coverless_raws(self) -> list[tuple[int, dict]]:
+        """(fork) 封套与海报都空、没弃置的影片 (id, raw)."""
+        async with self._session() as session:
+            rows = (
+                await session.exec(
+                    select(col(Metadata.id), col(Metadata.raw))
+                    .where(
+                        col(Metadata.discarded_at).is_(None),
+                        func.json_array_length(func.coalesce(col(Metadata.thumb_urls), "[]")) == 0,
+                        func.json_array_length(func.coalesce(col(Metadata.poster_urls), "[]")) == 0,
+                    )
+                    .order_by(col(Metadata.id))
+                )
+            ).all()
+        return [(metadata_id, raw or {}) for metadata_id, raw in rows if metadata_id is not None]
+
     async def metadata_ids_sourced_from(self, site: str, field: str | None = None) -> set[int]:
         """没弃置、``field`` (不给: 任一字段) 的取值来源记为 ``site`` (含带语言后缀的键, 含逗号分隔的多来源里任一项) 的影片 id."""
         clause = text(
@@ -240,6 +257,35 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                 if metadata_id is not None:
                     groups = [thumbs or [], posters or [], trailers or [], *(stills or {}).values()]
                     yield metadata_id, [url for group in groups for url in group]
+
+    async def iter_cover_urls(self) -> AsyncIterator[tuple[int, list[str]]]:
+        """(fork) 没弃置影片的封面网址 (含备选): (id, 网址), 按 id 分批读."""
+        last = 0
+        while True:
+            async with self._session() as session:
+                rows = (
+                    await session.exec(
+                        select(col(Metadata.id), col(Metadata.thumb_urls))
+                        .where(col(Metadata.id) > last, col(Metadata.discarded_at).is_(None))
+                        .order_by(col(Metadata.id))
+                        .limit(500)
+                    )
+                ).all()
+            if not rows:
+                return
+            last = rows[-1][0] or last
+            for metadata_id, thumbs in rows:
+                if metadata_id is not None:
+                    yield metadata_id, list(thumbs or [])
+
+    async def cached_resource_urls(self, urls: Collection[str]) -> set[str]:
+        """(fork) 这些网址里资源缓存已有文件的."""
+        found: set[str] = set()
+        for batch in chunks(list(dict.fromkeys(urls))):
+            async with self._session() as session:
+                stmt = select(Resource.url).where(col(Resource.url).in_(batch), col(Resource.file_path).is_not(None))
+                found.update(str(url) for url in (await session.exec(stmt)).all())
+        return found
 
     async def iter_identity_marked_raws(self) -> AsyncIterator[tuple[int, dict]]:
         """来源快照里带 ``_identity`` 标记、没弃置的影片 (id, raw), 按 id 分批读; 只按文本粗筛, 标记的内容由调用方细看."""

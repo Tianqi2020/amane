@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 import structlog
 
 from .placeholders import extrafanart_kind
-from .still_choice import pick_still_set
+from .still_choice import EditionCompare, pick_still_set
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Sequence
@@ -178,6 +178,9 @@ async def acquire_still_set(
     *,
     report: ExtrafanartReport | None = None,
     concurrency: int,
+    other_edition: Collection[str] = (),
+    edition_compare: EditionCompare | None = None,
+    current: Sequence[str] = (),
 ) -> list[Path]:
     """取一套剧照: 挑哪一组见 ``still_choice.pick_still_set``. 同一网址在几个组里出现时只请求一次."""
     seen: dict[str, tuple[Path | None, list[str]]] = {}
@@ -201,7 +204,15 @@ async def acquire_still_set(
         row = (await store.rows_for([url])).get(url)
         return None if row is None else store.full_path(row)
 
-    winner, best = await pick_still_set(urls_by_site, priority, download, known_path)
+    winner, best = await pick_still_set(
+        urls_by_site,
+        priority,
+        download,
+        known_path,
+        other_edition=other_edition,
+        compare=edition_compare,
+        current=current,
+    )
     if report is not None:
         report.gone.extend(total.gone)
         report.transient.extend(total.transient)

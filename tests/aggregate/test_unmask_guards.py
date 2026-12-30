@@ -101,9 +101,9 @@ def test_weak_kana_verb_is_left_to_the_model() -> None:
     assert [(s.status, s.options, s.reason) for s in spans] == [(UnmaskStatus.REVIEW, ["犯"], guards.ASK_MODEL_REASON)]
     record = FieldUnmask(field=MetadataField.TITLE, original=value, restored=got, spans=spans)
     questions = build_questions([record])
-    [done] = apply_rulings([record], questions, {1: UnmaskRuling(id=1, choice="犯", confidence=0.9)}, 0.8)
+    [done] = apply_rulings([record], questions, {1: UnmaskRuling(id=1, scores={"犯": 0.9})}, 0.8)
     assert done.restored == "強請って犯す場面"
-    assert apply_rulings([record], questions, {1: UnmaskRuling(id=1, confidence=0.9)}, 0.8) == [record]
+    assert apply_rulings([record], questions, {1: UnmaskRuling(id=1)}, 0.8) == [record]
 
 
 def test_split_mask_maker_word() -> None:
@@ -169,7 +169,7 @@ def test_doubled_fill_is_refused() -> None:
     got, spans = unmask_text(value, {}, DEFAULT)
     record = FieldUnmask(field=MetadataField.TITLE, original=value, restored=got, spans=spans)
     assert "睡" in spans[0].options
-    ruling = UnmaskRuling(id=1, choice="睡", confidence=1)
+    ruling = UnmaskRuling(id=1, scores={"睡": 1})
     assert apply_rulings([record], build_questions([record]), {1: ruling}, 0.5) == [record]
 
 

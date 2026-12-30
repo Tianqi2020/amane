@@ -34,6 +34,7 @@ import {
   type UnmaskFilmBlock,
   unmaskFilmBlocks,
   UnmaskGroupFilms,
+  UnmaskScores,
 } from "@/components/reviews/unmask-group-films";
 import { extractErrorMessage } from "@/lib/api-error";
 import { notificationColor, toneColor } from "@/lib/ui-colors";
@@ -120,6 +121,13 @@ function SpanRow({
   const width = span.masked.length;
   const options = span.options ?? [];
   const sources = Object.entries(span.sources ?? {});
+  // 旧记录只有填上的那个字有分
+  const known =
+    Object.keys(span.scores ?? {}).length > 0
+      ? (span.scores ?? {})
+      : span.method === "llm" && span.fill != null && span.confidence != null
+        ? { [span.fill]: span.confidence }
+        : null;
   return (
     <Stack gap={4} py={4} style={{ borderTop: "1px solid var(--mantine-color-default-border)" }}>
       <Group gap={6} wrap="wrap">
@@ -153,6 +161,16 @@ function SpanRow({
           {span.seen != null && ` ${t("unmask.seen", { num: span.seen })}`}
           {span.reason ? ` ${span.reason}` : ""}
         </Text>
+      )}
+      {span.model_reason && span.status !== "applied" && (
+        <Text size="xs" c="dimmed">
+          {t("unmask.modelReason", { reason: span.model_reason })}
+        </Text>
+      )}
+      {known != null && (
+        <UnmaskScores
+          scores={Object.fromEntries(options.map((option) => [option, known[option] ?? null]))}
+        />
       )}
       <Group gap={4} wrap="wrap">
         {options.map((option) => (

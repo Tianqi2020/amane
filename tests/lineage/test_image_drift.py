@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -10,13 +13,16 @@ from amane.aggregate.models import AggregatedMetadata
 from amane.db.models import Metadata
 from amane.lineage.image_drift import (
     Materialized,
+    hd_digest,
     image_drift,
     inputs_digest,
     last_materialized,
     outputs_digest,
     record_materialized,
 )
+from amane.lineage.recorder import record_scrape
 from amane.lineage.store import LineageStore
+from tests.lineage.test_recorder_trace import _meta, _raw, _result
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -195,3 +201,85 @@ def test_bare_host_url_drifts_even_when_the_materialization_record_matches_nothi
     record = Materialized(inputs=inputs_digest(candidate), outputs=outputs_digest(stored))
     assert image_drift(stored, candidate, materialized=record) == {}
     assert list(image_drift(stored, candidate)) == ["extrafanart_urls"]
+
+
+HD = "https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/x00001/x00001pl.jpg"
+PICS = "https://pics.dmm.co.jp/digital/video/x00001/x00001pl.jpg"
+
+
+def test_hd_candidates_drift_until_they_were_weighed() -> None:
+    stored = Metadata(number="X-1", thumb_urls=[PICS])
+    candidate = AggregatedMetadata(number="X-1", thumb_urls=[PICS, HD])
+    record = Materialized(inputs=inputs_digest(candidate), outputs=outputs_digest(stored))
+    assert image_drift(stored, candidate, materialized=record) == {"thumb_urls": {"stored": PICS, "candidate": HD}}
+    done = replace(record, hd=hd_digest(candidate))
+    assert image_drift(stored, candidate, materialized=done) == {}
+    assert image_drift(stored, candidate, ("thumb_urls",), materialized=record) == {}
+
+
+@pytest.mark.parametrize(("sensitive", "drifts"), [(False, False), (True, True)])
+def test_old_comparison_records_count_unless_the_rules_could_change_them(sensitive: bool, drifts: bool) -> None:
+    duga = "https://pic.duga.jp/unsecure/maker/0001/noauth/jacket.jpg"
+    stored = Metadata(number="X-1", thumb_urls=[PICS])
+    candidate = AggregatedMetadata(number="X-1", thumb_urls=[PICS], duga_covers=[duga])
+    before = json.dumps([[PICS], [duga]], ensure_ascii=False).encode()
+    record = Materialized(
+        inputs="old",
+        outputs=outputs_digest(stored),
+        covers=hashlib.sha256(before).hexdigest(),
+        covers_rule_sensitive=sensitive,
+    )
+    assert ("thumb_urls" in image_drift(stored, candidate, materialized=record)) is drifts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("note", "kept", "sensitive"),
+    [
+        ("duga_cover:used:1000x672:vs:800x538:ab", True, True),  # 离线重算沿用取值行: 比对留痕还在
+        ("duga_cover:rejected:not_larger:800x536:vs:800x538:ab", True, False),
+        ("duga_cover:rejected:not_larger:800x536:vs:800x538:ab", False, True),  # 改写时没带过来: 当可能受影响
+    ],
+)
+async def test_offline_recompute_keeps_the_comparison_trace(
+    tmp_path: Path, note: str, kept: bool, sensitive: bool
+) -> None:
+    """规则版本改了之后要不要重比看现行封面行 ``steps`` 里的比对留痕; 离线采用改写这一行 (不联网、没有新留痕) 时它得还在."""
+    store = LineageStore(tmp_path / "lineage.db")
+    meta = _meta(_raw(), field_sources={})
+    meta.thumb_urls = [PICS]
+
+    async def record(result: Any, **kwargs: Any) -> None:
+        await record_scrape(
+            store,
+            meta=meta,
+            result=result,
+            snapshots=meta.raw,
+            task_id=1,
+            media_file_id=None,
+            file_duration=None,
+            **kwargs,
+        )
+
+    try:
+        await record(_result(field_notes={"thumb_urls": [note]}))
+        await record_materialized(store, meta, "inputs", task_id=1, covers="digest")
+        await record(_result(), keep_fields=["thumb_urls"] if kept else [])
+        found = await last_materialized(store, meta.number, "")
+        assert found is not None and found.covers_rule_sensitive is sensitive
+    finally:
+        await store.close()
+
+
+def test_hd_digest_covers_dvd_candidates_and_the_rule_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    """多出 DVD 封套或改了取舍规则时重比."""
+    dvd = "https://pics.dmm.co.jp/mono/movie/adult/x001/x001pl.jpg"
+    digital = AggregatedMetadata(number="X-1", thumb_urls=[PICS])
+    with_dvd = AggregatedMetadata(number="X-1", thumb_urls=[PICS, dvd])
+    before = hd_digest(with_dvd)
+    assert hd_digest(digital) != before
+    stored = Metadata(number="X-1", thumb_urls=[PICS])
+    record = Materialized(inputs="old", outputs=outputs_digest(stored), hd=hd_digest(digital))
+    assert "thumb_urls" in image_drift(stored, with_dvd, materialized=record)
+    monkeypatch.setattr("amane.lineage.image_drift.HD_COMPARE_VERSION", -1)
+    assert hd_digest(with_dvd) != before

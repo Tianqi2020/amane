@@ -10,6 +10,8 @@
   限定范围的刮削里不许请求的站 (``stored_only``) 只读库里的快照 (``stills_rescue.stored_rescue_data``), 以前补到的封面照常能再用.
 * **身份核对**: ``rescue.judge_rescue``, 参照沿用聚合结束时存下的 ``AggregateResult.stills_context``; 没有可比参照整回合跳过.
 * **只补不覆盖**: 已试过的地址不再用; 一个站的新地址排在封面候选最前交 ``retry`` 重新物化, 下到就胜出, 后面的站不再请求.
+* **(fork) 只有大竖图**: ``retry`` 返回 ``PORTRAIT_ONLY`` (没有横版封套, 但下到了可作封面的大竖图) 时接着找后面的站;
+  全都没有横版封套就采用第一个给出大竖图的站 (封套仍空, 以后的刮削照常再找).
 * **留痕**: 请求过且取回了数据的快照进 ``raw`` 带 ``_rescue``; 各站报告的触发原因记 ``COVER_GONE_TRIGGER``; 胜出的站记 ``accepted``
   (``fields = ["thumb_urls"]``) 并进 ``rescue_accepted``, 新地址在 ``item_sources`` 里记出自该站. 封面不是「补上的空字段」, 不记 ``rescue_fields``.
 """
@@ -44,8 +46,11 @@ COVER_GONE_TRIGGER = "thumb_gone"
 """``rescue_report[].triggers`` 里本回合的触发原因: 封面候选一张也没下到."""
 _THUMB = str(MetadataField.THUMB_URLS)
 
-type Retry = Callable[[str, list[str]], Awaitable[bool]]
-"""``retry(站键, 新地址)``: 新地址排在封面候选最前重新物化, 下到封面返回真."""
+PORTRAIT_ONLY = "portrait_only"
+"""(fork) ``retry`` 的返回值: 没下到横版封套, 但下到了可作封面的大竖图."""
+
+type Retry = Callable[[str, list[str]], Awaitable[bool | str]]
+"""``retry(站键, 新地址)``: 新地址排在封面候选最前重新物化, 下到封面返回真; 只下到大竖图返回 ``PORTRAIT_ONLY``."""
 
 
 def cover_sources(
@@ -78,6 +83,40 @@ class CoverRound:
     attempts: list[FetchAttempt] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class _Found:
+    """(fork) 下到了图的一个站."""
+
+    site: str
+    key: str
+    urls: list[str]
+    data: MediaMetadata
+    prior: Mapping[str, object] | None
+    """这次刮削里它之前的兜底报告."""
+
+
+def _adopt(result: AggregateResult, found: _Found, out: CoverRound, snapshots: Mapping[str, dict] | None) -> None:
+    """采用这个站的新地址: 记进封面候选与来源、兜底报告."""
+    key, urls, data = found.key, found.urls, found.data
+    meta = result.metadata
+    meta.thumb_urls = [*urls, *(u for u in meta.thumb_urls if u not in urls)]
+    meta.item_sources[_THUMB] = {**meta.item_sources.get(_THUMB, {}), **dict.fromkeys(urls, key)}
+    keep_stored_snapshot(result, key, snapshots)
+    if data.source_url:
+        meta.source_urls.setdefault(key, data.source_url)
+    if key not in result.rescue_accepted:
+        result.rescue_accepted.append(key)
+    won = next((r for r in out.reports if r.key == key), None)
+    if won is None:  # 沿用第三段的结果: 在它原来的报告上记
+        won = _report(found.site, key, RescueStatus.ACCEPTED, None, trigger=COVER_GONE_TRIGGER)
+        earlier_fields = found.prior.get("fields") if found.prior is not None else None
+        won.fields = list(dict.fromkeys([*(earlier_fields if isinstance(earlier_fields, list) else []), _THUMB]))
+        out.reports.append(won)
+    else:
+        won.status, won.fields = RescueStatus.ACCEPTED, [_THUMB]
+    out.winner = key
+
+
 async def rescue_cover(
     query: SearchQuery,
     crawlers: Mapping[str, CrawlerLike],
@@ -100,6 +139,7 @@ async def rescue_cover(
         logger.info("cover rescue skipped: no comparable reference", number=query.number, sites=list(sites))
         return out
     earlier = {str(r.get("key")): r for r in result.rescue_report if isinstance(r, Mapping)}
+    portrait: _Found | None = None  # (fork) 第一个只给出大竖图的站
     for site in sites:
         node = FetchNode(site=site, lang=None)
         key = node.cache_key
@@ -153,25 +193,18 @@ async def rescue_cover(
         if not urls:
             continue
         tried.update(urls)
-        if not await retry(key, urls):
+        found = await retry(key, urls)
+        if not found:
             continue
-        meta = result.metadata
-        meta.thumb_urls = [*urls, *(u for u in meta.thumb_urls if u not in urls)]
-        meta.item_sources[_THUMB] = {**meta.item_sources.get(_THUMB, {}), **dict.fromkeys(urls, key)}
-        keep_stored_snapshot(result, key, snapshots)
-        if data.source_url:
-            meta.source_urls.setdefault(key, data.source_url)
-        if key not in result.rescue_accepted:
-            result.rescue_accepted.append(key)
-        won = next((r for r in out.reports if r.key == key), None)
-        if won is None:  # 沿用第三段的结果: 在它原来的报告上记
-            won = _report(site, key, RescueStatus.ACCEPTED, None, trigger=COVER_GONE_TRIGGER)
-            won.fields = list(dict.fromkeys([*(prior or {}).get("fields", []), _THUMB]))
-            out.reports.append(won)
-        else:
-            won.status, won.fields = RescueStatus.ACCEPTED, [_THUMB]
-        out.winner = key
+        candidate = _Found(site, key, urls, data, prior)
+        if found == PORTRAIT_ONLY:  # (fork) 先记下, 后面的站可能有横版封套
+            portrait = portrait or candidate
+            continue
+        _adopt(result, candidate, out, snapshots)
         logger.info("cover restored from rescue source", number=query.number, site=key)
         break
+    if out.winner is None and portrait is not None:  # (fork)
+        _adopt(result, portrait, out, snapshots)
+        logger.info("portrait cover adopted from rescue source", number=query.number, site=portrait.key)
     _merge_reports(result, out.reports)
     return out

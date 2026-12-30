@@ -11,6 +11,8 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from amane.aggregate.reconcile import FieldComparison, compare_field
+from amane.aggregate.unmask import FieldUnmask, UnmaskOptions, unmask_text
+from amane.aggregate.unmask_llm import build_questions
 from amane.config import NfoImportConfig, NfoLlmProvider
 from amane.enums import MetadataField
 from amane.handlers.models import ScrapePayload
@@ -306,3 +308,29 @@ def test_scrape_payload_readjudicate_is_off_and_hidden_by_default() -> None:
     assert payload.readjudicate is False
     assert "readjudicate" not in payload.model_dump()
     assert ScrapePayload(number="ABC-123", readjudicate=True).model_dump()["readjudicate"] is True
+
+
+@pytest.mark.asyncio
+async def test_unmask_answer_missing_a_candidate_is_not_kept(store: RulingStore) -> None:
+    """(fork) 没给全部候选打分的答复不留存, 下次重问; 答全的留存复用."""
+    record = _unmask_record("女子●生")
+    questions = build_questions([record])
+    full = {"中": 0.1, "校": 0.9, "高": 0.2}
+    scripted = _Scripted(_answer_unmask({"中": 0.1}), _answer_unmask(full))
+    adjudicator = _adjudicator(scripted, store)
+
+    first = await adjudicator.adjudicate_unmask("ABC-123", "片名", questions)
+    second = await adjudicator.adjudicate_unmask("ABC-123", "片名", questions)
+    third = await adjudicator.adjudicate_unmask("ABC-123", "片名", questions)
+
+    assert first == {} and second is not None and second[1].scores == full
+    assert third == second and scripted.calls == 2
+
+
+def _unmask_record(value: str) -> FieldUnmask:
+    restored, spans = unmask_text(value, {}, UnmaskOptions())
+    return FieldUnmask(field=F.TITLE, original=value, restored=restored, spans=spans)
+
+
+def _answer_unmask(scores: dict[str, float]) -> str:
+    return json.dumps({"rulings": [{"id": 1, "scores": scores}]}, ensure_ascii=False)

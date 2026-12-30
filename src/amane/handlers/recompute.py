@@ -514,6 +514,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 facet_preview=facet_preview,
                 legacy_review_fields=legacy,
                 materialized=materialized,
+                settled_hd=await self._scrape.settled_covers(meta, candidate),  # (fork)
                 stored_unmask=stored_unmask,
                 stale_costar_names=await _stale_costar_names_of(self._repo, metadata_id),
                 costar_changes=await _costar_changes_of(self._repo, metadata_id, sb.outcome),  # (fork)

@@ -53,9 +53,16 @@ from ..aggregate.cast_counter import MIN_NAME_PART
 from ..aggregate.cast_ruling import named_in, writing_key
 from ..aggregate.costar_gate import COMPLETE_CAST_SITES, weakly_supported
 from ..aggregate.edition_decision import evidence_snapshots, snapshot_kinds
-from ..aggregate.engine import ARCHIVE_RESCUE_SITES, EDITION_COVER_SITES
+from ..aggregate.engine import ARCHIVE_RESCUE_SITES, EDITION_COVER_SITES, void_rule_marks
 from ..aggregate.given_name import given_only
-from ..aggregate.identity import NO_POSITIVE_DIMENSION, build_views, disc_date_relaxed, is_legacy_mark
+from ..aggregate.identity import (
+    NO_POSITIVE_DIMENSION,
+    build_views,
+    disc_date_relaxed,
+    is_legacy_mark,
+    judge_sites,
+    reissue_page_of_main,
+)
 from ..aggregate.latest_stage_name import (
     LATER_MARK,
     ONE_OFF_MARK,
@@ -65,7 +72,7 @@ from ..aggregate.latest_stage_name import (
 )
 from ..aggregate.media_urls import is_bare_host
 from ..aggregate.name_strength import is_generic_name, is_short_kana, is_weak_name
-from ..aggregate.rescue import MIN_COSTAR_GROUPS, CostarReason
+from ..aggregate.rescue import MIN_COSTAR_GROUPS, CostarReason, RescueReason
 from ..aggregate.series_gate import not_a_series_reason
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..aggregate.stale import IDENTITY_MARK, STALE_MARK, retry_decision
@@ -75,9 +82,11 @@ from ..aggregate.unmask import (
     UNRECOGNIZED_UNKNOWN,
     UNSEEN_REASON,
     Lexicon,
+    UnmaskSpan,
     load_lexicon,
     new_rules_touch,
 )
+from ..aggregate.unmask_llm import askable
 from ..config import HotSettings
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.actor.avbase_credits import label_alias
@@ -93,6 +102,7 @@ from ..lineage.first_layer import held_in_current
 from ..lineage.recompute import RESULTS, differs_movie_ids
 from ..lineage.store import TRANSLATIONS, VALUES
 from ..lineage.translation_link import made_from_voided_text
+from ..media.cover_orient import digital_over_dvd_possible, is_dmm_dvd, is_dmm_normal, is_hd_host
 from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, USED_NOTE
 from ..parsing.bio_template import figures_only  # (fork)
 from ..parsing.bio_text import not_intro_tagline
@@ -234,7 +244,7 @@ async def _given_cast_films(repo: Repository, lineage: LineageStore, sources: So
 
 
 async def _noted_page_costar_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
-    """(fork, Q310) 待审共演里有素人百科页带来的说明文字或连写名字的片."""
+    """(fork, Q310 / Q323) 待审共演里有素人百科页带来的说明文字 (含组次、人数说明) 或连写名字的片."""
     return await repo.films_with_noted_page_costars()
 
 
@@ -392,6 +402,68 @@ async def _edition_cover_films(repo: Repository, lineage: LineageStore, sources:
     }
 
 
+async def split_hd_cover_films(repo: Repository) -> tuple[set[int], set[int]]:
+    """封面候选里同时有高清图床与 DMM 普通图的片 (高清大图取舍 ``cover_orient.hd_first`` 会动它们), 分两组:
+    (高清候选都下载过、离线就能判的, 还有高清候选没下过、重跑时要联网下载才知道的).
+
+    缓存里已有一部分高清图的算第二组: 常见的是只下过小尺寸的那张, 大的那张没下过 (现用是片商官网封面的片).
+    现用封面 (首个网址) 已经是高清图、另外的高清候选还没下过的不挑: 高清图之间不改先后, 下了也换不掉.
+    现用是高清图而高清候选都下过的照挑 (正面与 DMM 普通图不是同一幅的会换回普通图).
+    现用是配信版、候选里有 DMM DVD 商品图的也挑 (正面不同的换回 DVD 封套), DVD 图没下过的归第二组."""
+    films = [
+        (metadata_id, [url for url in urls if url.startswith("http")])
+        async for metadata_id, urls in repo.iter_cover_urls()
+        if (any(map(is_hd_host, urls)) and any(map(is_dmm_normal, urls))) or any(map(is_dmm_dvd, urls))
+    ]
+    films = [
+        (metadata_id, urls)
+        for metadata_id, urls in films
+        if (any(map(is_hd_host, urls)) and any(map(is_dmm_normal, urls))) or digital_over_dvd_possible(urls)
+    ]
+
+    def needed(urls: list[str]) -> list[str]:
+        dvd = digital_over_dvd_possible(urls)
+        return [u for u in urls if is_hd_host(u) or (dvd and is_dmm_dvd(u))]
+
+    cached = await repo.cached_resource_urls([url for _, urls in films for url in needed(urls)])
+    offline: set[int] = set()
+    download: set[int] = set()
+    for metadata_id, urls in films:
+        if all(url in cached for url in needed(urls)):
+            offline.add(metadata_id)
+        elif not is_hd_host(urls[0]) or digital_over_dvd_possible(urls):
+            download.add(metadata_id)
+    return offline, download
+
+
+async def _hd_cover_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """高清候选都下载过的那一组 (``split_hd_cover_films``)."""
+    return (await split_hd_cover_films(repo))[0]
+
+
+async def _hd_cover_download_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """要联网下载高清候选才知道换不换的那一组: 单独一条登记, 不跑这一组就去掉那条登记."""
+    return (await split_hd_cover_films(repo))[1]
+
+
+def _has_mixed_edition_stills(raw: Mapping[str, object]) -> bool:
+    """剧照的几组快照版次不全相同 (有的会让位)."""
+    snapshots: dict[str, MediaMetadata] = {}
+    for key, snapshot in raw.items():
+        if isinstance(snapshot, Mapping):
+            try:
+                snapshots[key] = MediaMetadata.model_validate(dict(snapshot))
+            except ValueError:
+                continue
+    kinds = snapshot_kinds(evidence_snapshots(snapshots))
+    return len({kind for key, kind in kinds.items() if snapshots[key].extrafanart}) > 1
+
+
+async def _mixed_edition_stills(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """各组剧照版次不一的片: 版次与文件不同的那组现在排到最后."""
+    return {metadata_id async for metadata_id, _, raw in repo.iter_live_raws() if _has_mixed_edition_stills(raw)}
+
+
 async def _nfo_sourced_tags(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """库里的标签取自旧 NFO 的片 (旧 NFO 的标签现在一概不用, 这些值要撤下)."""
     return await repo.metadata_ids_sourced_from(str(SiteName.LOCAL_NFO), str(MetadataField.TAGS))
@@ -400,6 +472,15 @@ async def _nfo_sourced_tags(repo: Repository, lineage: LineageStore, sources: So
 async def _bare_host_images(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """图片字段里有只有图床根地址的网址的片."""
     return {metadata_id async for metadata_id, urls in repo.iter_image_urls() if any(map(is_bare_host, urls))}
+
+
+async def _coverless_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """封套与海报都空、来源快照里却有封面网址的片: 整部片只有竖图的, 补封面回合现在保留大竖图作海报."""
+    return {
+        metadata_id
+        for metadata_id, raw in await repo.coverless_raws()
+        if any(isinstance(snap, Mapping) and snap.get("thumb_urls") for snap in raw.values())
+    }
 
 
 async def _legacy_marked_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
@@ -447,6 +528,20 @@ async def _unmask_review_films(repo: Repository, lineage: LineageStore, sources:
     切开打码段、新增的词、跨段填词能对上的打码处的片."""
     rows = await repo.list_unmask_originals()
     return await asyncio.to_thread(_unmask_changed, rows, load_lexicon())
+
+
+def _askable_films(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]]) -> set[int]:
+    return {
+        metadata_id
+        for metadata_id, _original, spans in rows
+        if any(askable(UnmaskSpan.model_validate(span)) for span in spans)
+    }
+
+
+async def _unmask_scored_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """现行打码还原记录里有要问模型的待审处的片 (按各候选把握度重新定; 已填的处只有更高的把握度才换, 不用挑)."""
+    rows = await repo.list_unmask_originals()
+    return await asyncio.to_thread(_askable_films, rows)
 
 
 def _school_kept(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]]) -> set[int]:
@@ -516,7 +611,7 @@ async def _mgstage_films(repo: Repository, lineage: LineageStore, sources: Sourc
 
 
 async def _single_page_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
-    """(fork, Q296) 有人只凭本人资料页一个独立来源补进名单的片."""
+    """(fork, Q296 / Q324) 有人只凭本人资料页一个独立来源补进名单的片."""
     return await repo.single_page_added_film_ids()
 
 
@@ -543,6 +638,47 @@ async def _catalog_dvd_missed(repo: Repository, lineage: LineageStore, sources: 
     listed = await repo.catalog_mono_numbers()
     missed = {number.upper() for _, number in await sources.latest_missed("dmm")}
     return await _films_numbered(repo, missed & listed)
+
+
+async def _void_marked_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """有主站排除 / 搁置标记按现行规则已不再判为不同片的片."""
+    return {metadata_id async for metadata_id, _tags, raw in repo.iter_live_raws() if void_rule_marks(raw)}
+
+
+async def _catalog_cover_missed(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """DMM 最近一次没搜到、系列清单封面文件夹编号与商品编号不同的片."""
+    if sources is None:
+        raise RuntimeError("来源库未就绪, 规则重跑留到下次")  # 抛出 = 登记不记完成
+    listed = await repo.catalog_mono_cover_numbers()
+    missed = {number.upper() for _, number in await sources.latest_missed("dmm")}
+    return await _films_numbered(repo, missed & listed)
+
+
+async def _rescue_reissue_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q316) 有快照按兜底日期冲突 (``rescue_conflict``) 排除着、而按现行兜底口径它是其余各站主群那部片再贩页 (``reissue_page_of_main``) 的片."""
+    found: set[int] = set()
+    async for metadata_id, raw in repo.iter_identity_marked_raws():
+        marked: set[str] = set()
+        items: list[tuple[str, MediaMetadata | None]] = []
+        for key, snapshot in raw.items():
+            site = key.split(":", 1)[0]
+            if site == SiteName.LOCAL_NFO or not isinstance(snapshot, Mapping):
+                continue
+            mark = snapshot.get(IDENTITY_MARK)
+            if isinstance(mark, Mapping) and mark.get("reason") == str(RescueReason.CONFLICT):
+                marked.add(site)
+            try:
+                items.append((site, MediaMetadata(**{k: v for k, v in snapshot.items() if k != IDENTITY_MARK})))
+            except TypeError, ValueError:
+                continue
+        views = build_views(items) if marked else []
+        for view in (v for v in views if v.site in marked):
+            others = [v for v in views if v.site != view.site]
+            judged = judge_sites(others)
+            main = [v for v in others if v.site in judged.main and v.site not in judged.reissue]
+            if reissue_page_of_main(view, main):
+                found.add(metadata_id)
+    return found
 
 
 async def _noted_results(lineage: LineageStore, note: str) -> set[int]:
@@ -1606,16 +1742,26 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "page-entry-films": _page_entry_films,
     "cast-b23": _single_source_films,
     "series-title-a21": _shared_series_films,
+    "unmask-option-scores": _unmask_scored_films,
     "nfo-tags-unused": _nfo_sourced_tags,
     "mgstage-version-a08": _mgstage_films,
     "cast-page-seat": _single_page_films,
+    "cast-page-entry-mismatch": _single_page_films,
     "disc-before-streaming": _disc_before_streaming_films,
     "dmm-catalog-dvd-cid": _catalog_dvd_missed,
+    "rejudge-void-stale-marks": _void_marked_films,
+    "dmm-catalog-cover-cid": _catalog_cover_missed,
+    "stills-other-edition": _mixed_edition_stills,
+    "cover-hd-first": _hd_cover_films,
+    "cover-hd-first-download": _hd_cover_download_films,
+    "portrait-cover-rescue": _coverless_films,
     "costar-given-full": _given_cast_films,
     "costar-cast-notes": _noted_page_costar_films,
+    "costar-group-notes": _noted_page_costar_films,
     "cast-wiki-listed-verified": _wiki_listed_films,
     "cast-same-seat": _two_group_single_films,
     "cast-romaji-credit": _romaji_credit_films,
+    "rescue-reissue-page": _rescue_reissue_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,

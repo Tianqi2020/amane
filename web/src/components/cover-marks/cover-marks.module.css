@@ -1,8 +1,15 @@
-/* (fork) 封面标记: 上下各一条横带, 每条两行, 每行左右各一格. */
+/* (fork) 封面标记: 上下各一条横带, 每行左右各一格, 一格是一个固定高度的标记位. */
+/* 只用来量封面高度和定位两条带. */
+.frame {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+
 .band {
   position: absolute;
   inset-inline: 6px;
-  z-index: 1;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -12,53 +19,54 @@
 
 .top {
   top: 6px;
+  transform-origin: top left;
 }
 
-/* 贴底的一行永远在最下, 上面的行有内容才出现. */
+/* 第一行贴底, 往上叠. */
 .bottom {
   bottom: 6px;
   flex-direction: column-reverse;
+  transform-origin: bottom left;
 }
 
-/* 左格至少容得下最宽的一枚, 右格让出其余宽度并在自己里面换行: 两格绝不交叠. */
+/* 左格优先: 按自身宽度占, 右格用剩下的并省略; 左格比整行还宽时它也省略. 两格绝不交叠. */
 .row {
-  display: grid;
-  grid-template-columns: minmax(min-content, 1fr) minmax(0, max-content);
+  display: flex;
   gap: 4px;
+  align-items: start;
 }
 
+.bottom .row {
+  align-items: end;
+}
+
+/* 行高由标记的字号定 (见 lib/cover-marks/slots.ts), 没内容时也占着. */
 .cell {
   display: flex;
-  flex-wrap: wrap;
   gap: 4px;
   min-width: 0;
-  align-items: flex-start;
-  align-content: flex-start;
-}
-
-.bottom .cell {
-  align-items: flex-end;
-  align-content: flex-end;
+  align-items: center;
 }
 
 .end {
+  flex: 1 1 0;
   justify-content: flex-end;
+}
+
+.left {
+  flex: 0 1 auto;
 }
 
 .mark {
   display: inline-flex;
   align-items: center;
-  /* 放不下时整枚换行, 不压缩自身; 单独一枚仍比格子宽时省略. */
-  flex-shrink: 0;
+  /* 格子放不下时省略. */
+  min-width: 0;
   max-width: 100%;
   overflow: hidden;
   border-radius: var(--mantine-radius-xl);
   line-height: 1;
   white-space: nowrap;
-}
-
-.left .mark {
-  max-width: none;
 }
 
 /* 有悬浮说明或能点的标记自己接住指针. */

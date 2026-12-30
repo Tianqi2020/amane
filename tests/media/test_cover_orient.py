@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from amane.config import HotSettings
 from amane.media import RatioGate, ResourceStore, materialize_images
@@ -287,6 +287,34 @@ def test_arrange_cover_square_stays_and_leading_landscape_untouched() -> None:
     assert (got.thumbs, got.lift, got.posters, got.no_cover) == (["w", "p"], None, None, False)
 
 
+class _PictureClient(FakeClient):
+    """下载到的是同一幅带明暗块的画缩放成各自尺寸 (纯色图比不出是不是同一张); ``other`` 里的网址是另一幅画."""
+
+    def __init__(self, sizes: dict[str, tuple[int, int]], other: frozenset[str] = frozenset()) -> None:
+        super().__init__(sizes)
+        self.other = other
+
+    async def download(self, url: str, dest: Path, **kwargs) -> bool:
+        ok = await super().download(url, dest, **kwargs)
+        if ok and url in self._sizes:
+            picture = _picture()
+        if url in self.other:
+            picture = picture.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        picture.resize(self._sizes[url]).save(dest, quality=92)
+        return ok
+
+
+def _picture() -> Image.Image:
+    base = Image.new("RGB", (1600, 1076), (200, 190, 180))
+    draw = ImageDraw.Draw(base)
+    for i in range(12):
+        for j in range(8):
+            tone = (i * 37 + j * 91) % 200
+            draw.rectangle((i * 133, j * 134, i * 133 + 110, j * 134 + 112), fill=(tone, 255 - tone, (tone * 3) % 255))
+            draw.line((i * 133, j * 134, i * 133 + 110, j * 134 + 112), fill="white", width=14)
+    return base
+
+
 async def _materialize(
     store: ResourceStore,
     tmp_path: Path,
@@ -294,9 +322,10 @@ async def _materialize(
     thumbs: list[str],
     sizes: Mapping[str, tuple[int, int]],
     content_type: ContentType = ContentType.CENSORED,
+    other: frozenset[str] = frozenset(),
 ):
     return await materialize_images(
-        posters, thumbs, [], store, cast("WebClient", FakeClient(dict(sizes))), HotSettings(), tmp_path,
+        posters, thumbs, [], store, cast("WebClient", _PictureClient(dict(sizes), other)), HotSettings(), tmp_path,
         content_type=content_type,
     )  # fmt: skip
 
@@ -460,6 +489,33 @@ async def test_pipeline_prefers_hd_poster(resource_store: ResourceStore, tmp_pat
     assert out.poster_urls[0] == hd
 
 
+def test_hd_first_only_swaps_in_the_same_picture() -> None:
+    pics, aws = f"{_PICS}/abc00001pl.jpg", f"{_AWS}/abc00001pl.jpg"
+    sizes = {pics: JACKET, aws: (2184, 1638)}  # 只有封底的那张是 4:3
+    assert hd_first([pics, aws], sizes, same_picture=lambda *_: False) == [pics, aws]
+    assert hd_first([pics, aws], sizes, same_picture=lambda *_: True) == [aws, pics]
+    # 现用的不是标准封套 (4:3) 时不比: 高清的那张可能才是完整封套
+    loose = {pics: (800, 600), aws: HD_J}
+    assert hd_first([pics, aws], loose, same_picture=lambda *_: False) == [aws, pics]
+
+
+@pytest.mark.parametrize(
+    ("size", "other", "swapped"),
+    [(HD_J, False, True), (HD_J, True, False), ((2184, 1638), True, False)],
+)
+@pytest.mark.asyncio
+async def test_pipeline_swaps_only_for_the_same_picture(
+    resource_store: ResourceStore, tmp_path: Path, size: tuple[int, int], other: bool, swapped: bool
+) -> None:
+    pics, aws = f"{_PICS}/abc00001pl.jpg", f"{_AWS}/abc00001pl.jpg"
+    out = await _materialize(
+        resource_store, tmp_path, [], [pics, aws], {pics: JACKET, aws: size},
+        other=frozenset({aws}) if other else frozenset(),
+    )  # fmt: skip
+    assert out.thumb_urls[0] == (aws if swapped else pics)
+    assert out.hd_compared
+
+
 BANNER = "https://image.mgstage.com/images/a/pb_e_abc-1.jpg"
 
 
@@ -508,6 +564,8 @@ async def test_hd_pass_does_not_fetch_an_excluded_first_cover(resource_store: Re
         kind="cover",
         size_policy=size_policy_from_config(HotSettings().scraping),
         excluded={first} if excluded else set(),
+        front_ratio=HotSettings().scraping.poster_ratio,
+        jacket_tolerance=HotSettings().scraping.cover_ratio_tolerance,
     )
 
     assert set(client.downloaded) == set(urls[1:] if excluded else urls)
@@ -538,3 +596,36 @@ async def test_pipeline_promo_banner_is_not_a_cover(
         resource_store, tmp_path, ["https://s/p.jpg"], list(sizes), sizes, content_type=content_type
     )
     assert (out.thumb_urls, out.poster_urls[:1], out.cover_missing) == ([], ["https://s/p.jpg"], True)
+
+
+@pytest.mark.parametrize("missing", [None, "first", "dvd"])
+@pytest.mark.asyncio
+async def test_pipeline_dvd_comparison_missing_a_download_does_not_count(
+    resource_store: ResourceStore, tmp_path: Path, missing: str | None
+) -> None:
+    """配信版首张或普通尺寸 DVD 封套一时没下到: 这次没比成, 不记比对记录."""
+    digital = f"{_PICS}/abc00001pl.jpg"
+    dvd = "https://pics.dmm.co.jp/mono/movie/adult/abc001/abc001pl.jpg"
+    sizes = {digital: JACKET, dvd: JACKET}
+    fail = {None: set(), "first": {digital}, "dvd": {dvd}}[missing]
+    out = await materialize_images(
+        [], list(sizes), [], resource_store, cast("WebClient", FakeClient(dict(sizes), fail=fail)), HotSettings(),
+        tmp_path, content_type=ContentType.CENSORED,
+    )  # fmt: skip
+    assert out.hd_compared is (missing is None)
+
+
+@pytest.mark.parametrize("missing", [False, True])
+@pytest.mark.asyncio
+async def test_pipeline_hd_comparison_missing_the_normal_reference_does_not_count(
+    resource_store: ResourceStore, tmp_path: Path, missing: bool
+) -> None:
+    """只做高清比较 (首张不是配信版): 作参照的 DMM 普通图一时没下到, 这次没比成."""
+    normal = f"{_PICS}/abc00001pl.jpg"
+    sizes = {"https://s/j.jpg": JACKET, normal: JACKET, f"{_AWS}/abc00001pl.jpg": HD_J}
+    out = await materialize_images(
+        [], list(sizes), [], resource_store,
+        cast("WebClient", FakeClient(dict(sizes), fail={normal} if missing else set())), HotSettings(),
+        tmp_path, content_type=ContentType.CENSORED,
+    )  # fmt: skip
+    assert out.hd_compared is (not missing)
