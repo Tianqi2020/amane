@@ -134,7 +134,8 @@
       "neighbour_unresolved": "同目录有影片的成品路径算不出, 无法排除成品",
       "not_image": "剧照 / 头像目录里不是图片的文件, 不认领"
     },
-    "loadMore": "加载更多"
+    "loadMore": "加载更多",
+    "moreReported": "另有 {{count}} 部没有列出"
   },
   "columns": {
     "number": "番号",
@@ -390,7 +391,7 @@
     "hardlinkHint": "删除不额外释放空间",
     "nodeCount": "{{count}} 项",
     "confirmTitle": "确认删除",
-    "confirmMessage": "将删除 {{count}} 项, 约 {{size}}. 删除不可撤销, 索引随条目一并清理.",
+    "confirmMessage": "将删除 {{count}} 项, 约 {{size}}. 条目挪进库内回收目录, 可以在回收站还原 (按保留设置自动清理), 索引随条目一并清理.",
     "confirmLabel": "删除",
     "deleteSelected": "删除选中项",
     "reason": {
@@ -424,7 +425,8 @@
     "blocked": "另有 {{count}} 个目录因含未识别文件, 未纳入清单",
     "noise": "系统文件",
     "noiseHint": "操作系统或同步工具生成的产物, 会随目录一起删除",
-    "showNoise": "显示系统文件"
+    "showNoise": "显示系统文件",
+    "recordsMissing": "{{count}} 条记录本来就不在了, 没有删到"
   },
   "stereo": {
     "set": "设置 3D 格式",

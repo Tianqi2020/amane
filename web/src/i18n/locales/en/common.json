@@ -39,7 +39,8 @@
     "previous": "Previous",
     "next": "Next",
     "expand": "Expand",
-    "collapse": "Collapse"
+    "collapse": "Collapse",
+    "selectValue": "Select {{label}}"
   },
   "showAllFilms": "Show all {{num}} films",
   "imageNotFound": "Image not found",

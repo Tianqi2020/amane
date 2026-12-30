@@ -597,8 +597,8 @@ export function LibraryMediaTable({
       }
       if (data.missing > 0) {
         notifications.show({
-          message: extractErrorMessage(null, t("common:toast.operationFailed")),
-          color: "red",
+          message: t("cleanup.recordsMissing", { count: data.missing }),
+          color: notificationColor("warning"),
         });
       }
     } catch (err) {

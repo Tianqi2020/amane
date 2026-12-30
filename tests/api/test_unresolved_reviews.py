@@ -386,6 +386,8 @@ async def test_release_gate_and_reblock_on_new_item(client: AsyncClient, repo: R
     a, _ = await _blocked_film(repo, "REL-001")
     kinds = frozenset(UnresolvedKind)
     assert await unresolved_gate(repo, a, kinds) != []
+    long = await client.post("reviews/unresolved/release", json={"metadata_ids": [a], "note": "长" * 201})
+    assert long.status_code == 422  # (fork) 备注限 200 字
     r = await client.post("reviews/unresolved/release", json={"metadata_ids": [a], "note": "看过了"})
     assert r.json() == {"released": [a], "skipped": []}
     assert await unresolved_gate(repo, a, kinds) == []  # 放行

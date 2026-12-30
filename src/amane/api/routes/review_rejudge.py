@@ -65,13 +65,20 @@ async def list_rejudge_log(
     kind: str | None = None,
     task_id: int | None = None,
     row_id: int | None = None,
+    row_ids: Annotated[list[int] | None, Query(max_length=200, description="一次查多行 (列表页按页批量)")] = None,
     include_undone: bool = True,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> RejudgeLogListResponse:
     """重审日志 (新的在前): 每条是一次对审核行的改动, 带改动前后的列值."""
     rows, total = await repo.list_rejudge_log(
-        kind=kind, task_id=task_id, row_id=row_id, include_undone=include_undone, offset=offset, limit=limit
+        kind=kind,
+        task_id=task_id,
+        row_id=row_id,
+        row_ids=row_ids,
+        include_undone=include_undone,
+        offset=offset,
+        limit=limit,
     )
     return RejudgeLogListResponse(items=[_log_item(r) for r in rows], total=total)
 

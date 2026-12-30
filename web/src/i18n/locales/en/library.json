@@ -144,7 +144,8 @@
     "selected_other": "{{count}} films selected, about {{size}}",
     "filmFiles_one": "{{count}} file",
     "filmFiles_other": "{{count}} files",
-    "loadMore": "Load more"
+    "loadMore": "Load more",
+    "moreReported": "{{count}} more are not listed"
   },
   "columns": {
     "number": "Number",
@@ -402,7 +403,7 @@
     "hardlinkHint": "Deleting frees no extra space",
     "nodeCount": "{{count}} items",
     "confirmTitle": "Confirm deletion",
-    "confirmMessage": "{{count}} items, about {{size}}, will be deleted. This cannot be undone; index rows go with them.",
+    "confirmMessage": "Delete {{count}} items, about {{size}}. They are moved into the library's recycle folder and can be restored from the recycle bin (cleared automatically according to the retention setting); index records are removed with them.",
     "confirmLabel": "Delete",
     "deleteSelected": "Delete selected",
     "reason": {
@@ -446,7 +447,8 @@
     "noise": "System file",
     "noiseHint": "Created by the OS or a sync tool; deleted along with the folder",
     "blocked": "{{count}} more folders were left out: unrecognized files",
-    "showNoise": "Show system files"
+    "showNoise": "Show system files",
+    "recordsMissing": "{{count}} records were already gone; nothing to delete for them"
   },
   "stereo": {
     "set": "Set 3D format",

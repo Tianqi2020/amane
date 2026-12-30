@@ -1,5 +1,6 @@
 import { Select } from "@mantine/core";
 import type { AnyFieldApi } from "@tanstack/react-form";
+import { useTranslation } from "react-i18next"; // (fork)
 import { useEnumI18n } from "../hooks";
 import type { EnumSchema, FieldProps } from "../schema";
 import { isSimpleEnum } from "../schema";
@@ -60,7 +61,7 @@ export function EnumField({
               data={data}
               value={field.state.value == null ? null : String(field.state.value)}
               onChange={(val) => field.handleChange(val)}
-              placeholder={`Select ${label}`}
+              placeholder={t("actions.selectValue", { label })}
               comboboxProps={{ withinPortal: true }}
             />
           </FieldChrome>
