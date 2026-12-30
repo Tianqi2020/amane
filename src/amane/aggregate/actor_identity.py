@@ -1885,38 +1885,45 @@ _WIKI_LEAD_BIRTHDAY = re.compile(
 def group_birthday_conflict(
     metas: Mapping[str, ActorMetadata], ignored: Collection[str] = ()
 ) -> tuple[dict[str, tuple[str, ...]], str] | None:
-    """(fork) 维基一组 (各页面与维基正文首句) 的完整生日自相矛盾, 别的独立来源组又一个都不支持时, 返回 ``(各值 -> 出处, 说明)``.
+    """(fork) 维基条目本身 (结构化字段、正文首句、wikidata) 的完整生日自相矛盾, 别的独立来源组又一个都不支持时, 返回 ``(各值 -> 出处, 说明)``.
 
-    只看这一组: 别的组里抄录站写得不一样仍按档次与来源顺序取. ``ignored`` 是生日按占位写法降了精度的站. 错开一天的算同一个生日."""
-    mine: list[tuple[str, date, str]] = []
+    同组的 ``PASSIVE_SITES`` (tmdb) 与 avbase 不参与判矛盾; tmdb 写着其中某个值时只列进出处. ``ignored`` 是生日按占位写法
+    降了精度的站. 错开一天的算同一个生日."""
+    entry: list[tuple[str, str, date, str]] = []  # (站, 出处叫法, 日, 原值)
+    listed: list[tuple[str, str, date, str]] = []
     others: list[date] = []
     for site, meta in metas.items():
         if site in ignored:
             continue
-        found = [(site, str(meta.birthday or ""))]
+        found = [("维基结构化字段" if site == "wikipedia" else site, str(meta.birthday or ""))]
         if site == "wikipedia" and (lead := _WIKI_LEAD_BIRTHDAY.search((meta.overview or "")[:250])):
             found.append(("维基正文", f"{lead[1]}-{int(lead[2]):02d}-{int(lead[3]):02d}"))
         for label, value in found:
             if date_precision(value) != "day" or len(value) < 10:
                 continue
             with contextlib.suppress(ValueError):
-                day = date.fromisoformat(value[:10])
-                if source_group(site) == "wikipedia":
-                    mine.append((label, day, value))
-                else:
-                    others.append(day)
-    if all(abs((a[1] - b[1]).days) <= 1 for a in mine for b in mine):
+                item = (site, label, date.fromisoformat(value[:10]), value)
+                if source_group(site) != "wikipedia":
+                    others.append(item[2])
+                elif site in _WIKI_ENTRY_PAGES:
+                    entry.append(item)
+                elif site in PASSIVE_SITES:
+                    listed.append(item)
+    if all(abs((a[2] - b[2]).days) <= 1 for a in entry for b in entry):
         return None
-    if any(abs((day - other).days) <= 1 for _, day, _ in mine for other in others):
+    if any(abs((day - other).days) <= 1 for _, _, day, _ in entry for other in others):
         return None
-    values: dict[str, list[str]] = {}
-    for label, _, value in mine:
-        values.setdefault(value, []).append("wikipedia" if label == "维基正文" else label)
-    note = "同一来源组里生日自相矛盾, 没有别的独立来源支持任一值, 不自动取: " + "; ".join(
-        f"{value} ({'、'.join('维基结构化字段 (Wikidata)' if label == 'wikipedia' else label for label, _, v in mine if v == value)})"
-        for value in values
+    days = {value: day for _, _, day, value in entry}
+    all_items = entry + [item for item in listed if item[3] in days]
+    values = {value: tuple(dict.fromkeys(site for site, _, _, v in all_items if v == value)) for value in days}
+    note = "维基条目自己的生日前后不一, 没有别的独立来源支持任一值, 不自动取: " + "; ".join(
+        f"{value} ({'、'.join(label for _, label, _, v in all_items if v == value)})" for value in days
     )
-    return {value: tuple(dict.fromkeys(sites)) for value, sites in values.items()}, note
+    return values, note
+
+
+_WIKI_ENTRY_PAGES: frozenset[str] = frozenset({"wikipedia", "wikidata"})
+"""(fork) 页面就是维基条目本身的站: 生日矛盾只在它们之间比."""
 
 
 _WIKI_ENTRY_SITES: frozenset[str] = frozenset({"wikipedia", "wikidata", "tmdb"})
@@ -2978,6 +2985,10 @@ def merge_actor_checked(
             group_of=source_group,
         )
 
+    # (fork) 罩杯不计票, 上面按来源顺序取到的单独 stash-box 值在这里清掉 (库里已存的值不动)
+    if (source := out.field_sources.get("cup")) in STASH_BOX_SITES and cups[source].cup is None:
+        out.cup = None
+        out.field_sources.pop("cup")
     aliases: list[str] = []
     # (fork, 用户 12-21 第 2 轮) 采用的页面的名字照写 (名字规则采用的页面给的读音、旧名多半只有它有, 不要求第二个来源组印证);
     # 生日与强来源差 5 年以上的页面的主名是另一个人的名字, 别的页面列着也不写 (她已证实名字的写法除外)

@@ -1908,6 +1908,9 @@ def test_group_birthday_conflict_needs_no_outside_support() -> None:
     found = group_birthday_conflict(pages)
     assert found is not None
     assert found[0] == {"1994-03-13": ("wikipedia",), "1994-11-17": ("wikipedia", "tmdb")}
+    consistent = ActorMetadata(name="甲", birthday="1988-09-15", overview="甲（こう、1988年9月15日- ）は")
+    passive = ActorMetadata(name="乙", birthday="1988-03-22")
+    assert group_birthday_conflict({"wikipedia": consistent, "tmdb": passive}) is None
     assert group_birthday_conflict({**pages, "minnano": ActorMetadata(name="甲", birthday="1994-11-17")}) is None
 
 
@@ -1925,3 +1928,16 @@ def test_stash_box_cup_and_bust_do_not_fill_alone() -> None:
         order=["javdb", "stashdb"],
     )
     assert "cup" not in res.votes
+
+
+def test_lone_stash_box_cup_is_not_merged() -> None:
+    for cup, extra in ((None, {}), ("C", {"minnano": ActorMetadata(name="甲", cup="E")})):
+        results: dict[str, ActorMetadata | None] = {
+            "javdb": ActorMetadata(name="甲"),
+            "stashdb": ActorMetadata(name="甲", cup="C"),
+            **extra,
+        }
+        order = ["javdb", "stashdb", *extra]
+        res = resolve_site_results(results, FilmRefs(), display_name="甲", order=order)
+        merged = merge_actor_checked(results, res, profile_sites=order, image_sites=[])
+        assert "stashdb" in merged.raw and merged.cup == cup
