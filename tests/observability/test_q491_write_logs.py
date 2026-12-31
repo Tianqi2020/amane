@@ -59,7 +59,7 @@ class _Row:
 
 @dataclass
 class _Ledger:
-    def revert_auto(self, _rule: str) -> list[str]:
+    def revert_auto(self, _rule: str, _only: set[str] | None = None) -> list[str]:
         return ["ab" * 32]
 
 

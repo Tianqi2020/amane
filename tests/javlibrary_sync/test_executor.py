@@ -1115,8 +1115,11 @@ async def test_a_write_that_went_out_after_the_cancel_stays_in_the_history(repo:
             return await super().write(kind, ajax_id, add=add, video_code=video_code)
 
     gateway = Queued(site={"AAA-001": "11"})
-    await _executor(repo, gateway, Clock(), approve=False).run()
+    report = await _executor(repo, gateway, Clock(), approve=False).run()
 
     assert gateway.writes == [(OWN, "11", True)]
     history = await repo.javlibrary_decisions()
     assert [(d.number, d.status, d.error) for d in history] == [("AAA-001", "done", "cancel_too_late")]
+    # 「已取消但已写」(N-07⑧): 任务结果和账本也要算上这次写入
+    assert report.added == 1
+    assert "AAA-001" in await repo.javlibrary_ledger()

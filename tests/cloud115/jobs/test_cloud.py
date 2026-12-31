@@ -452,7 +452,7 @@ async def test_the_next_link_is_not_tried_when_an_old_task_blocks(bench: JobBenc
     """第一组最合用户要求: 不换下一组, 撤 (或等确认后撤) 完仍交这一组."""
     url = await _deleted_from_115(bench)
     other = bench.links.seed(magnet("b"), FILM)
-    await bench.post("ABC-123", "ABC-123 720p", (M, other))
+    await bench.post("ABC-123", "ABC-123 again", (M, other))  # 清晰度同样没标: 按入库顺序排在原来那组后面
     bench.change(replace_blocking_tasks=auto)
 
     job = await bench.download("ABC-123")
@@ -468,7 +468,7 @@ async def test_the_next_link_is_not_tried_when_an_old_task_blocks(bench: JobBenc
 async def test_another_post_leaves_the_old_task_and_takes_the_next_link(bench: JobBench) -> None:
     key = content_key(await _deleted_from_115(bench))
     other = bench.links.seed(magnet("b"), FILM)
-    await bench.post("ABC-123", "ABC-123 720p", (M, other))
+    await bench.post("ABC-123", "ABC-123 again", (M, other))  # 清晰度同样没标: 按入库顺序排在原来那组后面
     waiting = await bench.download("ABC-123")
 
     moved = await bench.service.another_post(waiting.id or 0)

@@ -619,11 +619,6 @@ async def test_never_replaces_by_itself(bench: Bench, tmp_path: Path, monkeypatc
     assert await bench.repo.list_tasks() == []
     assert film.read_bytes() == b"old" and list(keep.iterdir()) == []
 
-    with capture_logs() as logs:  # Q491: 重比留下改前的结论
-        assert await bench.service.recompare(row.id or 0)
-    [asked] = [log for log in logs if log["event"] == "transcode recompare requested"]
-    assert (asked["job"], asked["previous_verdict"]) == (row.id, TranscodeVerdict.BETTER)
-
 
 async def test_only_the_user_facing_route_asks_for_a_replacement() -> None:
     source = Path(service_module.__file__).parents[1]
@@ -1019,3 +1014,29 @@ async def test_a_finished_one_is_not_canceled_by_a_stale_read(bench: Bench, monk
     monkeypatch.setattr(bench.repo, "transcode_job", read_then_finish)
     assert not await bench.service.cancel(job.id or 0)
     assert (await bench.status(job)).status == TranscodeStatus.DONE
+
+
+@pytest.mark.asyncio
+async def test_recompare_logs_the_previous_verdict(bench: Bench, tmp_path: Path) -> None:
+    """(fork, Q491) 重比清掉结论前, 改前的结论记进日志."""
+    source = tmp_path / "AAA-001.mp4"
+    source.write_bytes(b"original")
+    values = {
+        "origin": TranscodeOrigin.PICKED,
+        "number": "AAA-001",
+        "status": TranscodeStatus.DONE,
+        "source": str(source),
+        "source_size": 8,
+        "source_mtime_ns": source.stat().st_mtime_ns,
+        "output": str(tmp_path / "AAA-001.mkv"),
+        "output_size": 5,
+        "verdict": TranscodeVerdict.WORSE,
+        "plan": TranscodePlan(cq=27, scores=[93.0], trials=[]).model_dump(mode="json"),
+    }
+    [job] = await bench.repo.add_transcode_jobs([TranscodeJob.model_validate(values)])
+
+    with capture_logs() as logs:
+        assert await bench.service.recompare(job.id or 0)
+
+    [asked] = [log for log in logs if log["event"] == "transcode recompare requested"]
+    assert (asked["job"], asked["previous_verdict"]) == (job.id, TranscodeVerdict.WORSE)
