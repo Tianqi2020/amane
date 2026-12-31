@@ -15,6 +15,7 @@ from amane.db.models import MediaFileStatus, TaskGroup, TaskStatus, TaskType
 from amane.db.models import Metadata as MetadataRow
 from amane.handlers import DiscardPayload, DiscardRestorePayload
 from amane.media.discard_internal import RestoreOutcome
+from tests.helpers import LOAD_TOLERANT_TIMEOUT, await_for
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -727,6 +728,28 @@ async def test_backfill_data_pack_is_user_triggered_and_held_until_released(
     assert again.status_code == 409
     generic = await client.post("tasks", json={"type": "discard_data_pack"})
     assert generic.status_code == 422
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_released_data_pack_task_holds_its_type_again_after_a_cold_start(
+    client: AsyncClient, repo: Repository
+) -> None:
+    """启动时建的处理器 (没发生过热重建) 开跑时也要重新挡上: 放行一次只管这一个, 之后重试的仍要用户放行."""
+    first = await client.post("metadata/discard/data-pack/backfill")
+    assert first.status_code == 202, first.text
+    released = await client.post("tasks/worker/release", json={"types": ["discard_data_pack"]})
+    assert "discard_data_pack" not in released.json()["held_types"]
+
+    async def ran_and_held() -> bool:
+        task = await repo.get_task(first.json()["task_id"])
+        assert task is not None
+        state = (await client.get("tasks/worker")).json()
+        seen = (task.status, task.error, state)
+        assert task.status in (TaskStatus.DONE, TaskStatus.FAILED), seen
+        assert "discard_data_pack" in state["held_types"], seen
+        return True
+
+    assert await await_for(ran_and_held, timeout=LOAD_TOLERANT_TIMEOUT)
 
 
 @pytest.mark.asyncio(loop_scope="function")

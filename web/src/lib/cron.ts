@@ -63,6 +63,13 @@ export function utcExpressionToLocal(expression: string): string {
   return formatCron(parseCron(expression, false));
 }
 
+/** (fork) 本机时间表达式换算为 UTC 字段, 供按 UTC 存的设置; 只换算每天 / 每周, 其余原样返回. */
+export function localExpressionToUtc(expression: string): string {
+  const value = parseCronFields(expression);
+  if (value.kind !== "daily" && value.kind !== "weekly") return expression.trim();
+  return formatCron(shiftWallClock(value, tzOffsetMin()));
+}
+
 function parseCronFields(expression: string): CronValue {
   const trimmed = expression.trim();
   if (!trimmed) return { kind: "custom", expression: "" };

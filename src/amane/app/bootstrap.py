@@ -162,6 +162,7 @@ from .runtime import (
     build_handlers,
     build_network_stack,
     build_r18_db,
+    data_pack_rehold,
     make_cookie_persister,
     unavailable_sites_of,
 )
@@ -614,6 +615,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         forum=forum_hub,
         recompute_worker=worker_main,  # (fork) 离线重算的多进程分片
         cloud115_repack=cloud115_repack,  # (fork)
+        rehold_data_pack=data_pack_rehold(config),  # (fork)
     )
 
     # 上次若被强杀 (开发版重启脚本), 会留下永远 RUNNING 的行; 须在 worker 认领前清扫.
@@ -759,10 +761,10 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         get_hot=lambda: config.hot,
         max_parked=hot.worker.effective_max_parked,  # (fork) 工作位软让位
         on_groups_settled=settled_hooks(
-            facet_rule_rerun.on_groups,
-            post_batch_dedup.on_groups,
-            outputs_stale_auto.on_groups,
-            request_on_groups,  # 空条目清理
+            ("规则重跑", facet_rule_rerun.on_groups),
+            ("自动查重", post_batch_dedup.on_groups),
+            ("NFO 过期检查", outputs_stale_auto.on_groups),
+            ("空条目清理", request_on_groups),
         ),  # (fork) 规则重跑往下走 (先于批量查重: 它刚排上的同类查重就不再排)、批量刮削后自动查重、过期检查
         on_groups_closing=post_batch_dedup.defer,  # (fork) 关闭时不再排任务, 只记下待查重的分组
         extra_held_types=translation_gate().held_task_types,  # (fork) 翻译后端在等条件时纯翻译任务留队
@@ -801,7 +803,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
                 logger.warning("unfinished tasks wait for decision", **unfinished.model_dump(exclude={"root_task_ids"}))
     try:  # (fork) 以前因连接池超时 / 数据库被锁直接记了失败的任务, 放回队列补做一次 (须在上面的恢复询问之后, 不算「上次没做完」)
         with failures.startup("revive_transient", "启动时以前因一时故障失败的任务没能放回队列"):
-            if revived := await revive_transient_failed(repo, REQUEUE_ON_SHUTDOWN):
+            if revived := await revive_transient_failed(repo, REQUEUE_ON_SHUTDOWN, config.hot):
                 logger.info("tasks failed on temporary resource shortage requeued", count=revived)
     except Exception:
         logger.warning("requeue of transient failures failed", exc_info=True)

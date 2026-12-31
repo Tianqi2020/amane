@@ -267,6 +267,37 @@ async def test_save_never_lets_a_lower_origin_overwrite(repo: Repository) -> Non
 
 
 @pytest.mark.asyncio
+async def test_manual_filled_before_stale_row_cleanup_stays(
+    repo: Repository, lineage: LineageStore, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """规则段读过现值、还没删过期字形行时用户手动填了名字: 手动值保留, 也不记删除留痕."""
+    await _seed(repo)
+    name = "BAZOOKA（バズーカ）"
+
+    def row(value: str, origin: NameOrigin) -> LocalizedName:
+        return LocalizedName(
+            kind=NameKind.PUBLISHER, source_key="", source_text=name, target=ZH, value=value, origin=origin
+        )
+
+    await repo.save_localized_names([row("BAZOOKA", NameOrigin.RULE)])
+    original = repo.delete_localized_name
+
+    async def manual_first(
+        kind: NameKind, text: str, target: str, *, record: bool = True, up_to: NameOrigin | None = None
+    ) -> LocalizedName | None:
+        await repo.save_localized_names([row("手填名", NameOrigin.MANUAL)])
+        return await original(kind, text, target, record=record, up_to=up_to)
+
+    monkeypatch.setattr(repo, "delete_localized_name", manual_first)
+    result = await _handler(repo, _hot(), None, data_dir).handle(NameLocalizePayload(kinds=[NameKind.PUBLISHER]))
+    assert result.result is not None and result.result.kinds[NameKind.PUBLISHER].changed == 0
+    values = await _values(repo, NameKind.PUBLISHER)
+    assert values[name] == ("手填名", NameOrigin.MANUAL, LocalizedNameStatus.OK)
+    conn = await lineage.connection()
+    assert await ao.history_rows(conn, LOCALIZED_NAMES, {"kind": "publisher", "source_text": name}) == []
+
+
+@pytest.mark.asyncio
 async def test_manual_wins_and_survives_target_switch(repo: Repository, lineage: LineageStore, data_dir: Path) -> None:
     await _seed(repo)
     manual = LocalizedName(

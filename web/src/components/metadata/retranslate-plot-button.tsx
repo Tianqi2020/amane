@@ -49,6 +49,7 @@ export function RetranslatePlotButton({
         title: t("retranslate.confirmTitle"),
         message: t("retranslate.confirmDesc", { count: matched, selected: ids.length }),
         confirmLabel: t("retranslate.confirm"),
+        danger: false,
       });
       if (!ok) return;
       const res = await retranslateUntranslated({

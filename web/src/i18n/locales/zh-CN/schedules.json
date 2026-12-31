@@ -106,7 +106,8 @@
     "utcCron": "{{cron}} (UTC)"
   },
   "actions": {
-    "trigger": "立即触发"
+    "trigger": "立即触发",
+    "triggerCleanupConfirm": "现在执行清理: 删除缺文件的记录和没有被引用的资源文件, 不可撤销."
   },
   "confirm": {
     "deleteTitle": "删除定时任务",

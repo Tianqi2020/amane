@@ -2976,7 +2976,7 @@
       },
       "read_password": {
         "label": "只读角色密码",
-        "description": "只读账号的密码. 下一次导入时写进这个账号 (带超级用户、建角色或建库权限的账号不改); 在那之前查询连接会失败"
+        "description": "只读账号的密码. 下一次导入时写进这个账号 (带超级用户、建角色或建库权限的账号, 以及连接串里登录用的账号不改); 在那之前查询连接会失败"
       },
       "read_timeout": {
         "label": "查询超时 (秒)",
@@ -5088,13 +5088,15 @@
     "restartNow": "现在重启",
     "manual": "请手动重启 Amane",
     "prompt": "刚保存的「{{names}}」要重启后才生效.",
-    "later": "「{{names}}」要重启后才生效, 请手动重启 Amane。"
+    "later": "「{{names}}」要重启后才生效, 请手动重启 Amane。",
+    "unknown": "已保存, 但读不到哪些设置要重启后生效。请看页面顶部的待重启提示。"
   },
   "savedHint": {
     "tasks": "当前有 {{count}} 个任务正在运行或排队. 运行中的任务接下来的步骤会使用新设置, 已经完成的步骤仍是旧设置.",
     "affected": "{{count}} 部片受影响, 可只重做: {{stages}}.",
     "separator": "、",
-    "open": "查看受影响的片"
+    "open": "查看受影响的片",
+    "failed": "已保存, 但读不到受影响的片和任务情况。"
   },
   "provenance": {
     "title": "受影响的片",
@@ -5305,7 +5307,10 @@
         "markWatched": "本地记为看过 {{total}} 部",
         "unmarkOwned": "撤掉账号上的「拥有」{{total}} 条",
         "wantOwned": "加下载请求 {{total}} 条并预先刮削 (账号的拥有不动)",
-        "skip": "跳过 {{total}} 条, 以后不再问"
+        "skip": "跳过 {{total}} 条, 以后不再问",
+        "toCloudScopeTitle": "把这个范围的差异同步到账号?",
+        "toCloudScope": "将按本地状态写 JavLibrary 账号: {{total}} 条",
+        "toLocalScope": "同步到本地 {{total}} 条"
       },
       "skippedHint": "在历史里清除后会重新列出"
     },
@@ -5480,7 +5485,9 @@
       "label": "主密钥",
       "file": "选择文件",
       "note": "主密钥请在 Vaultwarden 生成并保存, 程序不保留."
-    }
+    },
+    "readFailed": "读取文件失败: {{reason}}",
+    "readFailedUnknown": "文件读不出来"
   },
   "modelField": {
     "latest": "最新 {{line}}",

@@ -22,6 +22,7 @@ import {
   submitTaskMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { SeriesCatalogItem, SeriesCatalogSeries } from "@/client/types.gen";
+import { QueryError } from "@/components/common/query-error";
 import { ListPagination } from "@/components/common/list-pagination";
 import { SeriesFilterBar } from "@/components/series/series-filter-bar";
 import {
@@ -132,7 +133,8 @@ function OverviewTab() {
   const [page, setPage] = useUrlPage();
   const { sortBy, order, onSort } = useUrlSort(OVERVIEW_SORT_FIELDS);
   const here = useFromHere();
-  const { data, isLoading } = useSeriesCatalogList(filter, page, sortBy, order);
+  const query = useSeriesCatalogList(filter, page, sortBy, order);
+  const { data, isLoading } = query;
   const items = data?.items ?? [];
   const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / SERIES_PAGE_SIZE));
   const unresolved = data?.unresolved ?? [];
@@ -209,7 +211,9 @@ function OverviewTab() {
           <Loader size="sm" />
         </Center>
       )}
-      {!isLoading && items.length === 0 && (
+      {/* (fork) 读取失败不当成「还没有清单」 */}
+      {query.isError && <QueryError error={query.error} onRetry={() => void query.refetch()} />}
+      {!isLoading && !query.isError && items.length === 0 && (
         <EmptyState
           variant={(data?.all_total ?? 0) > 0 ? "filtered" : "empty"}
           message={(data?.all_total ?? 0) > 0 ? undefined : t("empty")}

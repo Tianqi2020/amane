@@ -1,9 +1,9 @@
+import { useEffect, useState } from "react";
 import {
   Alert,
   Badge,
   Button,
   Code,
-  CopyButton,
   Divider,
   Group,
   Paper,
@@ -29,6 +29,9 @@ import {
   semanticDiagnosticsOptions,
   submitTaskMutation,
 } from "@/client/@tanstack/react-query.gen";
+import { copyText } from "@/lib/clipboard";
+import { notificationColor } from "@/lib/ui-colors";
+import { QueryError } from "@/components/common/query-error";
 import { PageHeader } from "@/components/common/page-header";
 import { extractErrorMessage } from "@/lib/api-error";
 import { formatRelativeTime } from "@/lib/format-relative-time";
@@ -103,20 +106,7 @@ function ConnectSection() {
           <Code block style={{ flex: 1, whiteSpace: "pre-wrap", wordBreak: "break-all" }}>
             {instruction}
           </Code>
-          <CopyButton value={instruction} timeout={2000}>
-            {({ copied, copy }) => (
-              <Tooltip label={t("connect.copy")} withArrow>
-                <Button
-                  variant={copied ? "light" : "filled"}
-                  color={copied ? "teal" : undefined}
-                  leftSection={copied ? <IconCheck size={16} /> : <IconCopy size={16} />}
-                  onClick={copy}
-                >
-                  {copied ? t("connect.copied") : t("connect.copy")}
-                </Button>
-              </Tooltip>
-            )}
-          </CopyButton>
+          <CopyInstruction value={instruction} />
         </Group>
         <Text size="sm" c="dimmed">
           {t("connect.effect")}
@@ -144,11 +134,45 @@ function ConnectSection() {
   );
 }
 
+/** (fork) 复制接入指令. 浏览器不让写剪贴板时要说出来. */
+function CopyInstruction({ value }: { value: string }) {
+  const { t } = useTranslation("manual");
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 2000);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  async function copy() {
+    if (await copyText(value)) setCopied(true);
+    else
+      notifications.show({ message: t("connect.copyFailed"), color: notificationColor("error") });
+  }
+  return (
+    <Tooltip label={t("connect.copy")} withArrow>
+      <Button
+        variant={copied ? "light" : "filled"}
+        color={copied ? "teal" : undefined}
+        leftSection={copied ? <IconCheck size={16} /> : <IconCopy size={16} />}
+        onClick={() => void copy()}
+      >
+        {copied ? t("connect.copied") : t("connect.copy")}
+      </Button>
+    </Tooltip>
+  );
+}
+
 /** 语义检索的运行时状态: 模型与索引各自一张卡片, 只保留不重复的数字. */
 function SemanticSection() {
   const { t, i18n } = useTranslation("manual");
   // 视觉塔与文本塔会随任务与闲置超时加载或释放, 面板须定期刷新才能反映当前状态.
-  const { data: status } = useQuery({ ...semanticDiagnosticsOptions(), refetchInterval: 30_000 });
+  const statusQuery = useQuery({ ...semanticDiagnosticsOptions(), refetchInterval: 30_000 });
+  const { data: status } = statusQuery;
+
+  // (fork) 读取失败要说出来, 不能一直显示骨架.
+  if (statusQuery.isError && status == null) {
+    return <QueryError error={statusQuery.error} onRetry={() => void statusQuery.refetch()} />;
+  }
 
   if (status == null) {
     return (

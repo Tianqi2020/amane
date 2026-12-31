@@ -16,6 +16,7 @@ import {
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
+import { QueryError } from "@/components/common/query-error";
 import { useLocalEnumPref, useLocalPref } from "@/lib/ui-prefs";
 import { useTranslation } from "react-i18next";
 import {
@@ -139,7 +140,12 @@ function CastPreview({ items }: { items: CastPreviewItem[] }) {
 export function ResultDetail({ metadataId }: { metadataId: number }) {
   const { t } = useTranslation("lineage");
   const fieldLabel = useFieldLabel();
-  const { data } = useQuery(recomputeGetResultOptions({ path: { metadata_id: metadataId } }));
+  const query = useQuery(recomputeGetResultOptions({ path: { metadata_id: metadataId } }));
+  const { data } = query;
+  // (fork) 明细读取失败要说出来.
+  if (query.isError && !data) {
+    return <QueryError error={query.error} onRetry={() => void query.refetch()} />;
+  }
   if (!data) return null;
   const entries = Object.entries(data.detail ?? {});
   return (
@@ -496,8 +502,11 @@ export function RecomputePanel() {
           </Alert>
         )}
 
+        {runs.isError && <QueryError error={runs.error} onRetry={() => void runs.refetch()} />}
         {(runs.data?.items.length ?? 0) === 0 ? (
-          <EmptyState message={t("recompute.noRuns")} />
+          runs.isError ? null : (
+            <EmptyState message={t("recompute.noRuns")} />
+          )
         ) : (
           <Table.ScrollContainer minWidth={640} type="native">
             <Table withRowBorders fz="sm" highlightOnHover>
@@ -607,8 +616,13 @@ export function RecomputePanel() {
             <Text size="xs" c="dimmed">
               {t("recompute.latestOnlyNote")}
             </Text>
+            {results.isError && (
+              <QueryError error={results.error} onRetry={() => void results.refetch()} />
+            )}
             {items.length === 0 ? (
-              <EmptyState message={t("recompute.noResults")} />
+              results.isError ? null : (
+                <EmptyState message={t("recompute.noResults")} />
+              )
             ) : (
               <Table.ScrollContainer minWidth={640} type="native">
                 <Table withRowBorders fz="sm" verticalSpacing={4}>
