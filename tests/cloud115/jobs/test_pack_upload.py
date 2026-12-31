@@ -179,7 +179,7 @@ async def test_a_pack_this_job_renamed_but_never_moved_is_replaced(film: Film) -
     [left] = [
         node
         for node in film.bench.cloud.nodes.values()
-        if not node.is_dir and film.bench.cloud.path_of(node.id).startswith("/Amane/打包暂存/")
+        if not node.is_dir and film.bench.cloud.path_of(node.id).startswith("/原档/打包暂存/")
     ]
     left.sha1 = "0" * 40
 
