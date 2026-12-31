@@ -28,6 +28,7 @@ globalThis.ResizeObserver ??= class {
   disconnect() {}
 };
 window.scrollTo = () => {};
+Element.prototype.scrollTo ??= () => {};
 
 /** 与界面同样的取文案方式; 键是拼出来的. */
 const t = (key: string) => String(i18n.t(key as never));
@@ -39,7 +40,8 @@ function serve(broken: (request: Request) => boolean) {
     fetch: (async (input: Request | string, init?: RequestInit) => {
       const request = input instanceof Request ? input : new Request(String(input), init);
       const failed = broken(request);
-      const body = failed ? { detail: "boom" } : { items: [], total: 0, stages: [], fields: [] };
+      const empty = { items: [], total: 0, stages: [], fields: [], held_types: [], paused: false };
+      const body = failed ? { detail: "boom" } : { ...empty, counts: {}, sizes: {} };
       return new Response(JSON.stringify(body), {
         status: failed ? 500 : 200,
         headers: { "content-type": "application/json" },

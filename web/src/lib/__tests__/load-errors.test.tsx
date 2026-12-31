@@ -27,6 +27,14 @@ import { forumFailureLabel, javlibraryFailureLabel } from "@/lib/javlibrary-fail
 import { toneColor } from "@/lib/ui-colors";
 import { renderAt } from "./route-harness";
 
+// jsdom 没有 ResizeObserver 和元素滚动, 分段控件与滚动区要用.
+globalThis.ResizeObserver ??= class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+};
+Element.prototype.scrollTo ??= () => {};
+
 /** ``broken`` 命中的路径回 500, 其余回 ``body``. */
 function serve(broken: RegExp, body: (path: string) => unknown) {
   apiClient.setConfig({
@@ -155,6 +163,8 @@ describe("看图层", () => {
     render(<FanartLightbox images={["/a.jpg"]} initialIndex={0} onClose={() => {}} />, {
       wrapper: MantineProvider,
     });
+    // 图片排队取到地址后才会换上带 src 的元素.
+    await waitFor(() => expect(screen.getByRole("img").getAttribute("src")).toBe("/a.jpg"));
     fireEvent.error(screen.getByRole("img"));
     await waitFor(() => expect(screen.getByText(i18n.t("common:imageNotFound"))).toBeTruthy());
   });
