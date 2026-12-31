@@ -407,9 +407,12 @@ export function UnresolvedReviews() {
   const [tab, setTab] = useUrlEnum("view", RELEASE_TABS, "all");
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
   const [note, setNote] = useState("");
-  const [confirm, setConfirm] = useState<{ files: number; films: number; held: boolean } | null>(
-    null,
-  );
+  const [confirm, setConfirm] = useState<{
+    films: number;
+    held: boolean;
+    /** 预演数到的文件: 真排只排这些. */
+    ids: number[];
+  } | null>(null);
   const [more, setMore] = useState(false);
   const { data, isPending, error, refetch } = useQuery(
     listUnresolvedOptions({
@@ -445,7 +448,11 @@ export function UnresolvedReviews() {
         notifications.show({ message: t("unresolved.requeueNothing"), color: "gray" });
         return;
       }
-      setConfirm({ files: res.queued_files, films: res.films ?? 0, held: res.organize_held });
+      setConfirm({
+        films: res.films ?? 0,
+        held: res.organize_held,
+        ids: res.media_file_ids ?? [],
+      });
     },
     onError,
   });
@@ -612,13 +619,18 @@ export function UnresolvedReviews() {
         stickyFooter={false}
         submitting={requeue.isPending}
         submitLabel={t("unresolved.requeueDo")}
-        onSubmit={() => requeue.mutate({ query: { dry_run: false, confirm: true } })}
+        onSubmit={() =>
+          requeue.mutate({
+            query: { dry_run: false, confirm: true },
+            body: { media_file_ids: confirm?.ids ?? [] },
+          })
+        }
       >
         <Stack gap="sm">
           <Text size="sm">
             {t("unresolved.requeueConfirm", {
               films: confirm?.films ?? 0,
-              files: confirm?.files ?? 0,
+              files: confirm?.ids.length ?? 0,
             })}
           </Text>
           <Text size="sm" c={confirm?.held ? "yellow" : "red"}>

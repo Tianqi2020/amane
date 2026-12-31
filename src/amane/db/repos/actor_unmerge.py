@@ -739,6 +739,7 @@ class ActorUnmergeRepoMixin(FacetDedupReviewsRepoMixin):
         moved: dict[str, list[MetadataFacetChange]] = {}
         old = ""
         async with self._write_session() as session:
+            await acquire_write_lock(session)
             actor = await session.get(Actor, actor_id)
             if actor is None:
                 return []

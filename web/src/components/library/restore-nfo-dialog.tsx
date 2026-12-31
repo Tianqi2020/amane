@@ -1,11 +1,11 @@
 /** (fork) 还原 NFO 前选版本: 上一版或最早那份, 各写明是哪天的备份. */
 import { Center, Loader, Radio, Stack, Text } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { batchNfoBackups } from "@/client/sdk.gen";
 import type { NfoBackupDates, NfoVersion } from "@/client/types.gen";
 import { FormModal } from "@/components/common/form-modal";
+import { useResettingState } from "@/hooks/use-resetting-state";
 import { extractErrorMessage } from "@/lib/api-error";
 
 interface RestoreNfoDialogProps {
@@ -22,7 +22,7 @@ export function RestoreNfoDialog({
   onConfirm,
 }: RestoreNfoDialogProps) {
   const { t } = useTranslation(["library", "common"]);
-  const [version, setVersion] = useState<NfoVersion>("previous");
+  const [version, setVersion] = useResettingState<NfoVersion>(() => "previous", opened);
   const preview = useQuery({
     queryKey: ["nfo-backups", mediaFileIds.join(",")],
     queryFn: async () => {

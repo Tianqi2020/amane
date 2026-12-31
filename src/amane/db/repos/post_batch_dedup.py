@@ -143,18 +143,17 @@ class PostBatchDedupRepoMixin(RepositoryMixinBase):
             await acquire_write_lock(own)
             await write(own, commit=True)
 
-    async def _clear_post_dedup_pending(self, group_id: int) -> None:
+    async def _clear_post_dedup_pending(self, group_id: int, *, session: AsyncSession) -> None:
         """分组既不满足条件、也不是「只差全局刮削结束」(例如又有任务排进来了 / 做完的刮削不够了): 去掉旧的「待查重」标记,
-        免得它一直留在启动补触发的清单里. 之后分组再满足条件时, 下一次通知会重新判断并重新写标记."""
-        async with self._write_session() as session:
-            await acquire_write_lock(session)
-            group = await session.get(TaskGroup, group_id)
-            params = dict(group.params or {}) if group is not None else {}
-            if group is None or POST_DEDUP_PENDING_KEY not in params:
-                return
-            params.pop(POST_DEDUP_PENDING_KEY)
-            await session.exec(update(TaskGroup).where(col(TaskGroup.id) == group_id).values(params=params))
-            await session.commit()
+        免得它一直留在启动补触发的清单里. 之后分组再满足条件时, 下一次通知会重新判断并重新写标记.
+        在 ``session`` 的写事务里做 (调用方负责持锁)."""
+        group = await session.get(TaskGroup, group_id)
+        params = dict(group.params or {}) if group is not None else {}
+        if group is None or POST_DEDUP_PENDING_KEY not in params:
+            return
+        params.pop(POST_DEDUP_PENDING_KEY)
+        await session.exec(update(TaskGroup).where(col(TaskGroup.id) == group_id).values(params=params))
+        await session.commit()
 
     async def pending_post_dedup_groups(self, limit: int = PENDING_SCAN_LIMIT) -> list[int]:
         """带「待查重」标记、还没排过自动查重的分组 (启动时补触发用); 最多 ``limit`` 个 (新的优先), 其余等后续通知再来."""
@@ -179,26 +178,26 @@ class PostBatchDedupRepoMixin(RepositoryMixinBase):
         """分组 ``group_id`` 已没有排队 / 运行中的任务 (``ignore_types`` 里的不算)、做完的刮削类任务不少于 ``min_tasks``、
         全局没有在跑的刮削、还没排过自动查重时, 排 ``wanted``.
 
-        ``hold``: 满足条件也先推迟 (规则重跑还没走完, 它的分类步骤会查同样几类). 先只读判断 (不拿写锁), 满足了再拿写锁复核并写.
+        ``hold``: 满足条件也先推迟 (规则重跑还没走完, 它的分类步骤会查同样几类). 先只读判断, 要写时拿写锁重判.
         这批做完之后已经有同类查重的那几类不再排 (``_already_checked``).
         满足前几条才写标记: 分组还没做完时不动它; 全局还有刮削在跑时 ``deferred`` 为真, 调用方等下一次通知再来.
         """
         async with self._session() as session:
-            verdict, _group = await _verdict(session, group_id, min_tasks, ignore_types)
-        if hold and verdict.ready:
-            verdict = _Verdict(False, True)
-        if not verdict.ready:
-            if verdict.deferred:
-                await self._mark_post_dedup_pending(group_id)
-            elif _group is not None and (_group.params or {}).get(POST_DEDUP_PENDING_KEY):
-                await self._clear_post_dedup_pending(group_id)
-            return PostBatchOutcome([], verdict.deferred)
+            verdict, seen = await _verdict(session, group_id, min_tasks, ignore_types)
+        # 只读这一次只用来省写锁: 不满足、也没有标记要动时直接返回; 要写的一律在锁里重判.
+        marked = seen is not None and bool((seen.params or {}).get(POST_DEDUP_PENDING_KEY))
+        if not verdict.ready and not verdict.deferred and not marked:
+            return PostBatchOutcome([], False)
         async with self._write_session() as session:
             await acquire_write_lock(session)
             verdict, group = await _verdict(session, group_id, min_tasks, ignore_types)
+            if hold and verdict.ready:
+                verdict = _Verdict(False, True)
             if not verdict.ready or group is None:
                 if verdict.deferred:
                     await self._mark_post_dedup_pending(group_id, session=session)
+                else:
+                    await self._clear_post_dedup_pending(group_id, session=session)
                 return PostBatchOutcome([], verdict.deferred)
             # 整体替换 params (JSON 列), 不用 json_set: 与其它写 params 的路径同一种写法.
             await session.exec(

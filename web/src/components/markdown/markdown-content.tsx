@@ -99,6 +99,9 @@ const DEFAULT_COMPONENTS: Components = {
     <img
       src={src}
       alt={alt ?? ""}
+      // (fork) 模型输出的外链图片不带 Referer, 滚到才加载.
+      referrerPolicy="no-referrer"
+      loading="lazy"
       style={{
         display: "block",
         maxWidth: "100%",

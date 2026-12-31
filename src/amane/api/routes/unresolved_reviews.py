@@ -22,7 +22,13 @@ from ...db.models import (
     UnresolvedKind,
 )
 from ...db.repo_types import FacetChange, FacetRename, MetadataFacetChange, WriteMode
-from ...db.repos import ActorFieldAlreadyResolved, ImageAlreadyResolved, ImageReviewGroupRows, ImageReviewRow
+from ...db.repos import (
+    ActorFieldAlreadyResolved,
+    ImageAlreadyResolved,
+    ImageReviewChanged,
+    ImageReviewGroupRows,
+    ImageReviewRow,
+)
 from ...db.repos.actor_field_reviews import SPLIT_REVIEW_FIELD  # (fork)
 from ...db.repos.actor_split import new_split_batch  # (fork)
 from ...db.repos.alias_reassign import new_alias_batch  # (fork)
@@ -61,6 +67,7 @@ from ..models.unresolved_reviews import (
     UnresolvedReleaseRequest,
     UnresolvedReleaseResponse,
     UnresolvedReleaseState,
+    UnresolvedRequeueRequest,
     UnresolvedRequeueResponse,
     UnresolvedSummaryResponse,
     UnresolvedUnreleaseResponse,
@@ -194,19 +201,25 @@ async def requeue_organize(
     runtime: RuntimeDep,
     dry_run: Annotated[bool, Query(description="默认只数会排多少, 不排队; 真排须显式 false 并带 confirm=true")] = True,
     confirm: Annotated[bool, Query(description="真排 (dry_run=false) 的确认; 只给用户在界面上点确认框后传")] = False,
+    body: UnresolvedRequeueRequest | None = None,
 ) -> UnresolvedRequeueResponse:
     """重新整理已放行的片 (用户手动发起): 上次整理被待审项挡下、没整理过、现在门槛已放行 (改了设置或人工放行) 的文件排整理.
 
+    真排只处理请求体里点名的文件 (预演给出的 ``media_file_ids``), 没给返回 422.
     不限开了自动整理的库; 排进去的任务照常受 ``worker.held_types`` 约束, 已排队的不重复排. 默认 ``dry_run=true`` 只数不排; 真排须 ``dry_run=false&confirm=true`` (前端确认框之后才传).
     排整理只由用户本人发起: 任何线程、脚本都不得调用真排, 预演可以调; 脚本真排要带用户同意的原话 (``api/human_only.py``)."""
     held = runtime.worker.is_paused or TaskType.ORGANIZE in config.hot.worker.held_types
     if dry_run:
-        files, films = await count_organize_released(repo, config.hot)
-        return UnresolvedRequeueResponse(queued_files=files, films=films, organize_held=held, dry_run=True)
+        file_ids, films = await count_organize_released(repo, config.hot)
+        return UnresolvedRequeueResponse(
+            queued_files=len(file_ids), films=films, media_file_ids=file_ids, organize_held=held, dry_run=True
+        )
     if not confirm:
         raise HTTPException(status_code=422, detail="真排整理须带 confirm=true (只由用户在界面确认后发起)")
     require_approval(request)
-    queued = await requeue_organize_released(repo, config.hot)
+    if body is None or not body.media_file_ids:
+        raise HTTPException(status_code=422, detail="真排整理须带预演给出的 media_file_ids")
+    queued = await requeue_organize_released(repo, config.hot, set(body.media_file_ids))
     return UnresolvedRequeueResponse(queued_files=queued, organize_held=held)
 
 
@@ -438,6 +451,8 @@ async def resolve_image_review_group(
             try:
                 await _apply_chosen_cover(repo, runtime, owner, req.url)
                 done = await repo.finish_image_review(owner.id, seen=seen)
+            except ImageReviewChanged as e:  # 别处刚改的状态不退回
+                raise HTTPException(status_code=409, detail=_CHANGED_MEANWHILE) from e
             except BaseException:
                 await repo.reopen_image_review(owner.id)
                 raise
@@ -520,6 +535,9 @@ def _urls_of_site(metadata: Metadata, site: str, field: str) -> set[str]:
     return found
 
 
+_CHANGED_MEANWHILE = "这条封面待审已被别处改动, 封面已写入影片, 请刷新核对"
+
+
 async def _apply_chosen_cover(repo: Repository, runtime: AppRuntime, review: ImageReview, url: str) -> None:
     """把选定的封面写进影片 (锁定封面字段), 并让海报跟着新封面走.
 
@@ -571,6 +589,8 @@ async def _settle_cover(
     try:
         await _apply_chosen_cover(repo, runtime, review, url)
         return await repo.finish_image_review(review_id)
+    except ImageReviewChanged:  # 别处刚改的状态不退回, 交给调用方报 409
+        raise
     except BaseException:
         await repo.reopen_image_review(review_id)
         raise
@@ -602,11 +622,18 @@ async def resolve_image_review(
         ImageReviewAction.KEEP_LOCAL: ImageReviewResolution.KEEP_LOCAL,
         ImageReviewAction.KEEP: ImageReviewResolution.KEPT,
     }[req.action]
+    changed = False
+    row: ImageReview | None = None
     try:
         async with repo.cover_review_record(review_id, review.metadata_id):  # (fork) 可退回待审
-            row = await _settle_cover(repo, runtime, review, url, resolution)
+            try:
+                row = await _settle_cover(repo, runtime, review, url, resolution)
+            except ImageReviewChanged:
+                changed = True  # 封面已写进影片, 记录照存
     except ImageAlreadyResolved as e:
         raise HTTPException(status_code=409, detail="这条封面待审已处理") from e
+    if changed:
+        raise HTTPException(status_code=409, detail=_CHANGED_MEANWHILE)
     if row is None:  # 认领 / 结案时这条已不在 (影片被删、级联删除)
         raise HTTPException(status_code=404, detail="封面待审不存在")
     return ImageReviewResolveResponse(id=review_id, status=row.status, resolution=row.resolution)

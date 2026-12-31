@@ -41,8 +41,10 @@ export function LoginGate({ onAuthed }: LoginGateProps) {
       });
       if (resp.ok) {
         onAuthed();
-      } else {
+      } else if (resp.status === 401 || resp.status === 403) {
         setError(t("auth.invalidToken"));
+      } else {
+        setError(t("auth.serverError", { status: resp.status })); // (fork)
       }
     } catch {
       setError(t("auth.connectionFailed"));

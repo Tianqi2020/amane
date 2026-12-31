@@ -37,6 +37,14 @@ export function RepackCard({ status }: { status: Cloud115RepackStatus }) {
       if (ok) abort.mutate({});
     });
   };
+  // 开跑就会往 115 传、把旧文件移进回收站: 先问.
+  const askStart = (title: string, message: string, trial?: number) => {
+    void confirm({ title, message, confirmLabel: title, danger: false }).then((ok) => {
+      if (ok) start.mutate({ body: trial === undefined ? {} : { trial } });
+    });
+  };
+  const trialLabel = t("repack.trial", { count: TRIAL });
+  const startLabel = t(finished + working > 0 ? "repack.resume" : "repack.start");
   return (
     <Paper withBorder radius="md" p="md" style={{ flexShrink: 0 }}>
       <Stack gap="sm">
@@ -85,18 +93,20 @@ export function RepackCard({ status }: { status: Cloud115RepackStatus }) {
                   size="sm"
                   variant={finished === 0 ? "filled" : "default"}
                   disabled={blocked || left === 0}
-                  onClick={() => start.mutate({ body: { trial: TRIAL } })}
+                  onClick={() =>
+                    askStart(trialLabel, t("repack.trialConfirm", { count: TRIAL }), TRIAL)
+                  }
                 >
-                  {t("repack.trial", { count: TRIAL })}
+                  {trialLabel}
                 </Button>
                 <Button
                   size="sm"
                   variant={finished === 0 ? "default" : "filled"}
                   leftSection={<IconPlayerPlay size={16} />}
                   disabled={blocked}
-                  onClick={() => start.mutate({ body: {} })}
+                  onClick={() => askStart(startLabel, t("repack.startConfirm", { count: left }))}
                 >
-                  {t(finished + working > 0 ? "repack.resume" : "repack.start")}
+                  {startLabel}
                 </Button>
               </>
             )}
