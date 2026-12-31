@@ -709,7 +709,9 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
     async def cloud115_void_confirms(self, original_id: int | None, file_ids: Collection[str]) -> None:
         """撤销换包或整理后, 相关旧文件以前的确认作废 (用户改了主意就要重新问). 作废前的确认写进日志."""
         async with self._write_session() as session:
-            conditions = [col(Cloud115KeyHold.file_id).in_(chunk) for chunk in chunks(sorted(set(file_ids)))]
+            conditions: list[ColumnElement[bool]] = [
+                col(Cloud115KeyHold.file_id).in_(chunk) for chunk in chunks(sorted(set(file_ids)))
+            ]
             if original_id is not None:
                 conditions.append(col(Cloud115KeyHold.original_id) == original_id)
             for condition in conditions:
@@ -737,7 +739,8 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
                 .where(_pending_hold())
                 .order_by(col(Cloud115KeyHold.number), col(Cloud115KeyHold.path), col(Cloud115KeyHold.file_id))
             )
-            return list((await session.exec(stmt)).all())
+            rows = (await session.exec(stmt)).all()
+            return [(hold, Cloud115OriginalStep(step) if step else None) for hold, step in rows]
 
     async def cloud115_confirm_holds(self, refs: Collection[tuple[str, str]], *, by: str, statement: str) -> int:
         """用户确认这些旧文件不等钥匙导出也删. 返回记下了几个."""
