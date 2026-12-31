@@ -12,6 +12,7 @@ from ..config import AgentConfig, AgentThinkingMode
 from ..llm import build_model as build_llm_model
 from ..llm.retry import build_retry_transport
 from .capabilities import build_capabilities
+from .path_mask import PathMaskCapability  # (fork)
 from .schema_docs import build_schema_docs
 from .tool_names import ToolNameAlias
 from .tool_schema import build_tool_schema_capability
@@ -110,7 +111,9 @@ def build_model(config: AgentConfig) -> Model:
     )
 
 
-def build_agent(config: AgentConfig) -> Agent[AgentDeps, str | DeferredToolRequests] | None:
+def build_agent(
+    config: AgentConfig, *, path_mask: PathMaskCapability | None = None
+) -> Agent[AgentDeps, str | DeferredToolRequests] | None:
     """thinking / max_tokens 经每回合 model_settings 注入."""
     if not config.api_key:
         return None
@@ -124,5 +127,10 @@ def build_agent(config: AgentConfig) -> Agent[AgentDeps, str | DeferredToolReque
         instructions=_SYSTEM + build_schema_docs(),
         retries=_AGENT_RETRIES,
         toolsets=[build_explore_toolset()],
-        capabilities=[ToolNameAlias(), build_tool_schema_capability(), *build_capabilities()],
+        capabilities=[
+            ToolNameAlias(),
+            path_mask or PathMaskCapability(),  # (fork) 本机路径不发给模型
+            build_tool_schema_capability(),
+            *build_capabilities(),
+        ],
     )

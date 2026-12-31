@@ -2746,6 +2746,10 @@
         "label": "Also Save Videos",
         "description": "When on, debug and failure captures also store video / segment bodies; by default only type and size are logged"
       },
+      "capture_body_max_mb": {
+        "label": "Kept response bodies per task (MB)",
+        "description": "Response bodies stay in memory until a task ends; beyond this size the oldest bodies are dropped and the capture record says so. The limit is per task, so concurrent tasks add up"
+      },
       "retention_days": {
         "label": "Log retention (days)",
         "description": "When logs exceed the keep-all size, task logs and old logs older than this are deleted"
@@ -2826,6 +2830,10 @@
       "timeout": {
         "label": "Request timeout (seconds)",
         "description": "Per request, a generous multiple of normal time; queueing for a concurrency slot is not counted; a timed-out request is retried once"
+      },
+      "refusal_english_max_chars": {
+        "label": "Longest English refusal (characters)",
+        "description": "An English reply that opens like a refusal counts as one only when it is at most this long and at most 4 sentences; a real refusal longer than this is saved as if it were a translation; raising it also treats longer normal English as a refusal. A change immediately affects how already saved translations are judged"
       },
       "translate_fields": {
         "label": "Fields to Translate",

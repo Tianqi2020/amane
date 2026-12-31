@@ -323,6 +323,8 @@ class _Translated:
     retry_strategy: str | None = None
     system_prompt: str | None = None
     """(fork) 本次请求实际发出的 system 提示词; 没有请求模型 (缓存 / 第二层) 时为 ``None``."""
+    model: str | None = None
+    """(fork) 沿用已有译文 (缓存 / 第二层) 时实际出译文的模型; 为 ``None`` 时记当前型号."""
 
 
 def _notes_for(text: str, source: str, notes: Sequence[str]) -> list[str]:
@@ -445,7 +447,7 @@ class LLMTranslator:
                     target=target,
                     input_sha256=_sha256(text),
                     prompt_sha256=_sha256(system if done.system_prompt is None else done.system_prompt),
-                    model=self.model_name_for(text),  # (fork)
+                    model=done.model or self.model_name_for(text),  # (fork)
                     model_basis=done.model_basis,
                     output=done.text,
                     cache_hit=done.cache_hit,
@@ -712,7 +714,8 @@ class LLMTranslator:
                     and rejection_reason(cached.translation, text, system_prompt, target, field) is None
                 ):
                     at = datetime.fromisoformat(cached.translated_at) if cached.translated_at else None
-                    return _Translated(cached.translation, True, cached.model_basis or "unknown", at)
+                    basis = cached.model_basis or "unknown"
+                    return _Translated(cached.translation, True, basis, at, model=cached.model)  # (fork)
         prior = (_PRIOR.get() or {}).get((str(field), _sha256(text))) if use_cache else None
         # 缓存里没有, 但第二层记着这部片这个字段用同一份原文译过: 原文没变, 沿用 (译文要过同样的质量检查).
         if (
@@ -726,7 +729,7 @@ class LLMTranslator:
                 await self._cache.put(
                     text, target, field, system_prompt, prior.output, prior.model, model_basis=BASIS_INFERRED
                 )  # 补回缓存行, 下次直接命中
-            return _Translated(prior.output, True, BASIS_INFERRED, at)
+            return _Translated(prior.output, True, BASIS_INFERRED, at, model=prior.model)  # (fork)
         model = self._model_for(text)  # (fork) 按原文的文字选模型
         model_name = str(model.model_name)
         request = await self._ask_request(text, target, field, system_prompt, model_name, notes, overview)  # (fork)

@@ -80,8 +80,10 @@ from ..parsing.version_folders import register_version_folders  # (fork) 片源�
 from ..plugins.models import PluginConfig
 from ..secret_scrub import register_secrets
 from ..sr import SrPreset
+from ..utils.lan_hosts import register_lan_hosts  # (fork)
 from ..utils.model import kv
 from ..utils.path import path_is_under  # (fork) 总集编文件夹
+from ..utils.refusal import DEFAULT_ENGLISH_MAX_CHARS, set_english_max_chars  # (fork)
 from .access import DEFAULT_ALLOWED_NETWORKS, normalize_networks  # (fork) 允许访问的网段
 from .audit import log_settings_change  # (fork) 设置改动审计
 from .clear_guard import check_clears  # (fork) 已保存的凭据与出口不被悄悄清空
@@ -2202,6 +2204,12 @@ class LoggingConfig(SettingsModel):
     """同时保存图片正文 (image/*); 对失败任务的抓包同样生效."""
     debug_capture_videos: bool = False
     """同时保存视频正文 (video/*、mp4 / m3u8 分片等); 对失败任务的抓包同样生效."""
+    capture_body_max_mb: int = Field(  # (fork)
+        default=256,
+        ge=1,
+        le=10240,
+        description="每个任务在内存里留存的 HTTP 响应正文上限 (MB); 超过后丢掉最早的正文, 只留元信息并标明",
+    )
     retention_days: int = Field(
         default=7,
         ge=1,
@@ -2812,6 +2820,9 @@ class LLMConfig(SettingsModel):
 
     本机 14B 模型翻一段简介正常 1~5 秒, 冷加载模型约 10 秒, 故默认 60 秒不取紧.
     """
+
+    refusal_english_max_chars: int = Field(default=DEFAULT_ENGLISH_MAX_CHARS, ge=80, le=5000)
+    """(fork) 开头像拒答的英文答复, 不超过这么多字符 (且不超过 4 句) 才认作拒答; 超过的当成译文写入, 包括真的长篇英文拒答."""
 
     local_service: LocalServiceConfig = Field(default_factory=LocalServiceConfig)
 
@@ -5816,6 +5827,8 @@ class ConfigManager:
         """换入当前配置, 并把其中的密钥值登记给日志兜底脱敏 (只读收集, 见 ``secret_scrub``)."""
         self._hot = hot
         register_secrets(hot.model_dump(mode="json"))
+        register_lan_hosts(hot.model_dump(mode="json"))  # (fork) 助理遮蔽局域网主机名
+        set_english_max_chars(hot.llm.refusal_english_max_chars)  # (fork) 译文拒答判定
         register_version_folders((rule.path, rule.version) for rule in hot.nfo.version_folders)  # (fork) 查重与整理用
 
     @property

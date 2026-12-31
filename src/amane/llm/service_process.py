@@ -17,6 +17,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -330,6 +331,8 @@ def spawn_detached(
             )
     except (OSError, ValueError) as exc:
         raise SpawnError(str(exc)) from exc
+    # (fork) 服务退出后要有人回收, 否则一直是僵尸进程
+    threading.Thread(target=proc.wait, name="service-reaper", daemon=True).start()
     return SpawnedProcess(proc.pid, lambda: proc.poll() is None)
 
 

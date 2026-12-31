@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 from pydantic import ValidationError
 
+from amane import task_issues
 from amane.crawlers.factory import CrawlerFactory
 from amane.crawlers.models import SeriesWork
 from amane.crawlers.r18dev.models import R18WorkTraits
@@ -489,3 +490,12 @@ async def test_failed_trait_query_leaves_the_catalog_untouched(repo: Repository)
     [row] = await repo.list_series_catalog_works(catalog.id)
     assert row.kind_version is None or row.kind_version == 0
     assert any("片长与分类" in line for line in report.warnings)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_unanswered_batch_is_reported(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    warned: list[tuple[str, str]] = []
+    monkeypatch.setattr(task_issues, "warn", lambda step, subject, reason: warned.append((step, subject)))
+    catalog_id = await _catalog(repo, _mixed())
+    await SeriesKindClassifier(repo, _Judge(fail=True)).classify([catalog_id], _source())
+    assert warned == [("请模型判定系列类型", "3 部作品")]

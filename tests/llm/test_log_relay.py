@@ -5,13 +5,13 @@ import sys
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
+import pytest
+
 from amane.llm import service_process
 from amane.llm.log_relay import noise, relay, run_if_requested
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    import pytest
 
 
 def test_rotates_by_size_and_keeps_few(tmp_path: Path) -> None:
@@ -46,3 +46,19 @@ def test_packaged_build_rotates_through_its_own_executable(tmp_path: Path, monke
     assert run_if_requested([command[1], str(log)])
     assert log.read_bytes() == b"hello\n"
     assert not run_if_requested([]) and not run_if_requested(["--log-relay"])
+
+
+def test_failed_write_closes_the_handle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    opened: list[io.BytesIO] = []
+
+    class _Full(io.BytesIO):
+        def write(self, data: object) -> int:
+            raise OSError("disk full")
+
+    def open_full(path: Path, mode: str) -> io.BytesIO:
+        opened.append(_Full())
+        return opened[-1]
+
+    monkeypatch.setattr(type(tmp_path), "open", open_full)
+    relay(io.BytesIO(b"a\nb\n"), tmp_path / "t.log")
+    assert len(opened) == 2 and all(handle.closed for handle in opened)

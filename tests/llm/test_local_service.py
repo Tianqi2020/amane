@@ -852,3 +852,17 @@ async def test_spawn_timeout_still_finds_the_service_that_came_up(
     result = await manager.start()
 
     assert result.ok, result.message
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 才有僵尸进程")
+def test_exited_service_is_reaped(tmp_path: Path) -> None:
+    handle = spawn_detached([sys.executable, "-c", "pass"], env={}, log_path=tmp_path / "svc.log")
+
+    def reaped() -> bool:
+        try:
+            os.kill(handle.pid, 0)
+        except ProcessLookupError:
+            return True
+        return False
+
+    assert wait_until(reaped, 30)

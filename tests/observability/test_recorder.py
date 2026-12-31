@@ -189,6 +189,32 @@ def test_record_http_skip_body(tmp_path: Path, task: Task):
     rec.close()
 
 
+def test_record_http_body_cap_drops_oldest(tmp_path: Path, task: Task):
+    """留存正文超过 ``logging.capture_body_max_mb``: 丢最早的并标明, 单份超限的也不留."""
+    hot = HotSettings()
+    hot.logging.capture_body_max_mb = 1
+    rec = Recorder.begin(tmp_path, task, hot)
+    half = 500 * 1024
+    for index, size in enumerate((half, half, half, 2 * 1024 * 1024, 10)):
+        rec.record_http(
+            method="GET",
+            url=f"https://example.com/{index}",
+            status=200,
+            error=None,
+            content_type="text/html",
+            body=b"a" * size,
+            elapsed_ms=1,
+        )
+        assert sum(len(item.body or b"") for item in rec._exchanges) <= 1024 * 1024
+    rec.finalize(task, success=False, error="x", debug_capture=False)
+
+    http = task_dir_for(tmp_path, 42) / "http"
+    metas = [json.loads(line) for line in (http / "index.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [meta["body_file"] is not None for meta in metas] == [False, False, False, False, True]
+    assert all("上限" in meta["body_note"] for meta in metas[:4])
+    assert [meta["body_size"] for meta in metas] == [half, half, half, 2 * 1024 * 1024, 10]
+
+
 def test_record_site_outcome_merge_keeps_specific_reason(tmp_path: Path, task: Task):
     """拦截原因先行上报后, 引擎后续上报不覆盖具体 reason / outcome 只升级不降级."""
     rec = Recorder.begin(tmp_path, task, HotSettings())

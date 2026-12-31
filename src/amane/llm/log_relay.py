@@ -4,6 +4,7 @@ Windows 上 ``cmd`` 的 ``>>`` 重定向打开的日志, 运行中既改不了�
 作为脚本单独运行 (``python -I log_relay.py <日志>``), 只用标准库; 打包版里由主程序带 ``--log-relay <日志>`` 启动. 顺带丢掉状态查询成功的访问记录 (几分钟一次, 没有信息量).
 """
 
+import contextlib
 import re
 import sys
 from collections.abc import Sequence
@@ -54,6 +55,9 @@ def relay(source: BinaryIO, path: Path, *, max_bytes: int = MAX_BYTES, backups: 
                 out.close()
                 out = None
         except OSError:
+            if out is not None:  # (fork) 不关掉的话磁盘满时每行漏一个句柄
+                with contextlib.suppress(OSError):
+                    out.close()
             out = None
     if out is not None:
         out.close()

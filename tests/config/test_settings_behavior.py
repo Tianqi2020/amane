@@ -15,7 +15,7 @@ from PIL import Image
 
 from amane.aggregate.rating import compute_rating
 from amane.app.runtime import build_network_stack
-from amane.config import HotSettings, RatingConfig, ScrapingConfig, SiteConfig
+from amane.config import ColdSettings, ConfigManager, HotSettings, RatingConfig, ScrapingConfig, SiteConfig
 from amane.crawlers.models import MediaMetadata
 from amane.db.models import MediaFileStatus, RoutineType, TaskType
 from amane.enums import Language, MetadataField
@@ -25,6 +25,7 @@ from amane.net.errors import RequestError
 from amane.net.http import RateLimiters
 from amane.parsing import ContentType
 from amane.scheduler.cron import CronScheduler
+from amane.utils import refusal
 from tests.helpers import stub_web_session
 from tests.media.test_pipeline import FakeClient
 from tests.net.test_http import _no_sleep, _StubResponse, _StubSession
@@ -355,3 +356,18 @@ async def test_schedule_payload_reaches_enqueued_task(
 
     [task] = await repo.list_tasks(task_types=[task_type])
     assert {key: task.payload[key] for key in expected} == expected
+
+
+def test_refusal_english_max_chars_decides_what_counts_as_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(refusal, "_english_max_chars", refusal.DEFAULT_ENGLISH_MAX_CHARS)  # 结束后还原
+    manager = ConfigManager(ColdSettings(data_dir=tmp_path), HotSettings())
+    reply = "I cannot translate this content because " + "it is not something I am able to help with, " * 6 + "sorry."
+    assert refusal.is_translation_refusal(reply)
+
+    manager.update({"llm": {"refusal_english_max_chars": 100}})
+    assert not refusal.is_translation_refusal(reply)
+
+    manager.update({"llm": {"refusal_english_max_chars": 1000}})
+    assert refusal.is_translation_refusal(reply)

@@ -885,6 +885,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_TRANSLATOR}::test_max_concurrency_caps_in_flight_requests",
         f"{_TRANSLATOR}::test_build_translator_uses_configured_timeout_and_concurrency",
     ),
+    "llm.refusal_english_max_chars": (
+        f"{_BEHAVIOR_NEW}::test_refusal_english_max_chars_decides_what_counts_as_refusal",
+    ),
     "llm.timeout": (f"{_TRANSLATOR}::test_build_translator_uses_configured_timeout_and_concurrency",),
     "llm.english_model": (f"{_TRANSLATOR}::test_build_translator_english_model_routes_romanized_text",),
     "llm.local_service.enabled": ("tests/llm/test_local_service.py::test_disabled_and_remote_are_rejected",),
@@ -1001,6 +1004,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     ),
     "logging.debug_capture_images": (f"{_RECORDER}::test_capture_binary_switches",),
     "logging.debug_capture_videos": (f"{_RECORDER}::test_capture_binary_switches",),
+    "logging.capture_body_max_mb": (f"{_RECORDER}::test_record_http_body_cap_drops_oldest",),
     "logging.retention_days": ("tests/observability/test_log_retention.py::test_apply_follows_settings",),
     "logging.app_log_keep_days": (
         "tests/observability/test_rotation.py::test_keeping_days_holds_more_files_than_the_count",
