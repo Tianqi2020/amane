@@ -216,7 +216,7 @@ class MediaServerClient:
         httpx2 跨源只去掉 ``Authorization``, ``X-Emby-Token`` 与 307/308 的正文照带. 例外与 httpx2 保留
         ``Authorization`` 的范围相同: 同主机 ``http`` 80 升到 ``https`` 443.
         """
-        if request.url.is_relative_url:  # 配置的地址缺协议或主机: 交给传输层报连接失败
+        if request.url.is_relative_url:  # 配置的地址缺主机: 交给传输层报连接失败
             return
         base, target = URL(self._base).origin, request.url.origin
         https_upgrade = (base.scheme, base.port, target.scheme, target.port) == ("http", 80, "https", 443)

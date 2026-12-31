@@ -349,8 +349,13 @@ async def test_redirected_upload_is_not_sent_elsewhere(status: int) -> None:
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_url_without_scheme_still_reports_connection_failure() -> None:
-    """(fork) 重定向检查不能让缺协议的地址抛出别的异常."""
-    async with MediaServerClient(MediaServerConfig(url="media.local", api_key="secret")) as server:
+async def test_url_without_host_still_reports_connection_failure() -> None:
+    """(fork) 配置校验放得过缺主机的地址, 重定向检查不能让它抛出别的异常."""
+
+    def refuse(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectError("no host", request=request)
+
+    config = MediaServerConfig(url="http://:8096", api_key="secret")
+    async with MediaServerClient(config, client=_transport(refuse)) as server:
         with pytest.raises(MediaServerError, match="连接失败"):
             await server.ping()
