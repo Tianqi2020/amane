@@ -9,6 +9,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
+from ..aggregate import tunables
 from ..llm.plot_words import is_maker_name
 from ..llm.term_guard import HONORIFICS, compiled_term, is_katakana_name, squash, starts_a_word
 from ..llm.term_keep import is_common_katakana, is_genre_word
@@ -63,17 +64,10 @@ def _usable_alias(name: str) -> bool:
     return usable_term(name) and name not in _ORDINARY_ALIASES and not is_maker_name(name)
 
 
-_CALLED = re.compile(f"(?<=..)(?:{HONORIFICS})$")
+_TITLE = re.compile("『[^』]*』|《[^》]*》")
+_CALLED = re.compile(f"(?<=..)(?:{HONORIFICS}|ちゃ)$")  # (fork) 「ちゃ」是资料站截断的称呼
 """带称呼的别名 (「実澪さん」「ひなこちゃん」), 称呼前至少 2 个字."""
 _LATIN_NAME = re.compile(r"[A-Z\u00c0-\u00de][A-Za-z\u00c0-\u024f .'-]{2,}")
-_MIN_HIRAGANA_ALIAS = 4
-"""(fork) 全平假名的别名要这么长才必须保留: 短的多半和普通词同形 (「ひかり」「なつ」)."""
-
-
-def configure(*, min_hiragana_alias: int) -> None:
-    """(fork, E-21) 按设置 ``llm.check_min_hiragana_alias``."""
-    global _MIN_HIRAGANA_ALIAS
-    _MIN_HIRAGANA_ALIAS = min_hiragana_alias
 
 
 def _bare_forms(names: Iterable[str]) -> list[str]:
@@ -97,7 +91,7 @@ def _must_keep(name: str, *, hiragana: int | None = None) -> bool:
     if has_han(name) or _HAS_KATAKANA.search(name):
         return True
     if _ALL_HIRAGANA.fullmatch(name):
-        return len(name) >= (hiragana or _MIN_HIRAGANA_ALIAS)
+        return len(name) >= (hiragana or tunables.llm_settings().check_min_hiragana_alias)
     return _LATIN_NAME.fullmatch(name) is not None
 
 
@@ -250,7 +244,7 @@ def actor_terms(
         if usable_term(other, own=True) and squash(other) not in {squash(n) for n in required}:
             required.append(other)
         optional.append(reading)
-    for n in index.people.found(text):
+    for n in index.people.found(_TITLE.sub(" ", text)):  # (fork) 书名号里的是作品名
         (optional if len(n) <= 2 else required).append(n)
     optional += [n for n in own_aliases if _in_text(n, text)]
     optional += index.aliases.found(text)
@@ -461,7 +455,11 @@ def film_terms(
     required += [n for n in renamed if usable_term(n, own=True) and _in_text(n, text)]
     outside = _PARENTHESES.sub(" ", text)
     required += [n for n in aliases if _must_keep(n) and not _CALLED.search(n) and _in_text(n, outside)]
-    required += [n for n in signed if _must_keep(n, hiragana=3) and _in_text(n, outside)]
+    required += [
+        n
+        for n in signed
+        if _must_keep(n, hiragana=max(2, tunables.llm_settings().check_min_hiragana_alias - 1)) and _in_text(n, outside)
+    ]
     required += kanji_given_names(own_names, outside, [split_parenthetical(a)[0] for a in actors])
     optional += [a.strip() for a in aliases if _usable_alias(a)]
     required = [*dict.fromkeys(required)]

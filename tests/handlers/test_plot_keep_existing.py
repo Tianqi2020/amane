@@ -667,3 +667,21 @@ async def test_translation_missing_an_angle_word_is_not_kept(
     meta, _ = await _run(repo, resource_store, translator, existing_plot=CACHED_RESTORED, plot_records={key: record})
 
     assert meta.plot == CACHED_RESTORED + "<Das>" and model.calls == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("existing", [STORED, CACHED_RESTORED])
+async def test_old_form_record_counts_when_source_snapshot_is_unknown(
+    repo: Repository, resource_store: ResourceStore, cache: TranslationCache, existing: str
+) -> None:
+    """(fork, A-04) 来源快照对不上原文 (带宣传套话、打码还原): 旧写法的记录照样证明这份原文译过."""
+    model = CountingModel("与她『⟦T1⟧』一起出门, 在车站前碰头, 一直待到傍晚。")
+    translator = LLMTranslator(model.model(), cache, rate_limit=1000)
+    key = hashlib.sha256(PLOT.encode("utf-8")).hexdigest()
+    record = PriorTranslation(output=CACHED_RESTORED, model="m", basis=BASIS_OBSERVED, translated_at=None)
+
+    meta, _ = await _run(
+        repo, resource_store, translator, existing_plot=existing, source_plot=None, plot_records={key: record}
+    )
+
+    assert model.calls == 0 and meta.plot == existing

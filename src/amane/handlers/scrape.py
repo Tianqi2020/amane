@@ -7,7 +7,6 @@ import re
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from functools import partial
-from itertools import combinations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
@@ -195,7 +194,7 @@ from ..llm.failures import (
 from ..llm.protocol import OverviewTranslator, TranslationCacheWriter, TranslationOutputs
 from ..llm.rulings import attach_scope_metadata, current_scope, ruling_scope
 from ..llm.stand_in import assign_roles, playing
-from ..llm.term_guard import compiled_term, lost_glossary, protect, unromanized_glossary
+from ..llm.term_guard import compiled_term, fewer_term_guards, lost_glossary, protect, unromanized_glossary
 from ..llm.term_keep import KEPT_NOTE_PREFIX, MODEL_NOTE_PREFIX, judge_residue, kana_residue, stray_kana
 from ..llm.translation_check import check_translation, severity
 from ..llm.translation_log import TranslationEvent, mark_stored, translation_log
@@ -626,22 +625,6 @@ class _CastRecord:
 
 
 _ANGLE_WORD = re.compile(r"<[A-Za-z][^<>]{0,30}>")  # (fork, Q528)
-
-_MAX_TERM_SUBSETS = 10
-"""(fork) 原文里出现的术语多于这么多个时不再逐个组合去认旧写法 (组合数翻倍增长; 简介里通常 1～5 个)."""
-
-
-def _fewer_term_texts(plot: str, required: Sequence[str], aliases: Sequence[str]) -> list[str]:
-    """(fork, A-04) 这份原文按更少的术语换占位符时送翻译的各种写法 (术语表后来才加了名字时, 旧记录、旧缓存的键)."""
-    names = [n for n in dict.fromkeys([*required, *aliases]) if n in plot]
-    if len(names) > _MAX_TERM_SUBSETS:
-        names = []
-    texts: dict[str, None] = {}
-    for size in range(len(names), -1, -1):
-        for subset in map(set, combinations(names, size)):
-            guarded = protect(plot, [n for n in required if n in subset], [n for n in aliases if n in subset])
-            texts[guarded.text.strip()] = None
-    return list(texts)
 
 
 class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
@@ -4430,24 +4413,35 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if guarded.missing(existing_plot):
             return False
         input_hash = hashlib.sha256(guarded.text.strip().encode("utf-8")).hexdigest()
-        if not (source_plot is not None and plot == source_plot.strip()) and input_hash not in plot_records:
+        unchanged = source_plot is not None and plot == source_plot.strip()
+        key: str | None = input_hash if input_hash in plot_records else None
+        if key is None and plot_records:  # (fork, A-04) 记录可能是术语表加名字之前的写法; 用得着时才逐个组合
+            hashes = (
+                hashlib.sha256(g.text.strip().encode("utf-8")).hexdigest()
+                for g in fewer_term_guards(plot, required, aliases)
+            )
+            key = next((h for h in hashes if h in plot_records), None)
+        if not unchanged and key is None:
             return False  # 原文变了 (或说不清没变): 不保留库里的译文
         if _plot_made_from_voided(existing_plot, plot, voided_plots, plot_records, terms):
             return False
         # (fork, Q528) 同一原文的译文记录里有尖括号词、库里这份缺了 (以前当网页标签删掉了): 不保留, 按记录 / 缓存重新取
-        if (record := plot_records.get(input_hash)) is not None and any(
-            word not in existing_plot for word in _ANGLE_WORD.findall(normalize_long_text(record.output) or "")
+        if (
+            key is not None
+            and (record := plot_records.get(key)) is not None
+            and any(word not in existing_plot for word in _ANGLE_WORD.findall(normalize_long_text(record.output) or ""))
         ):
             return False
         known = await translator.known_translation_rank(guarded.text, target, MetadataField.PLOT, glossary=glossary)
         if known is None:
             # (fork, A-04) 术语表多了名字, 送翻译的写法就变了, 按现在的写法查不到: 第二层记着、或译文缓存里有这份原文按旧写法
             # (少换几个名字) 译过的, 库里译文又过得了译后检查, 保留, 不重译. 缓存行不分是哪部片的, 只在原文没变时认
-            older = _fewer_term_texts(plot, required, aliases)
-            unchanged = source_plot is not None and plot == source_plot.strip()
-            translated_before = any(
-                hashlib.sha256(text.encode("utf-8")).hexdigest() in plot_records for text in older
-            ) or (unchanged and await translator.has_cached_rows(older, target, MetadataField.PLOT))
+            translated_before = key is not None or (
+                unchanged
+                and await translator.has_cached_rows(
+                    [g.text.strip() for g in fewer_term_guards(plot, required, aliases)], target, MetadataField.PLOT
+                )
+            )
             return translated_before and not check_translation(existing_plot, plot, target, required)
         existing_rank = _existing_plot_rank(plot_records, existing_plot, input_hash, guarded.restore)
         # 同级时缓存里的不覆盖库里的; 第二层记着同一份原文译过 (系统自己的记录) 同级时照旧采用它.
@@ -4530,6 +4524,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         for old in prior_plots:
             guarded = protect(old, terms[0], terms[1])
             texts.extend((old, guarded.text))
+            texts.extend(g.text.strip() for g in fewer_term_guards(old, terms[0], terms[1]))  # (fork, A-04)
         return await translator.has_cached_rows(texts, target, MetadataField.PLOT)
 
     @staticmethod

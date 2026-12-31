@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 
+from amane.aggregate import tunables
+from amane.config import HotSettings
 from amane.enums import Language
-from amane.handlers import translate_terms
 from amane.handlers.translate_terms import actor_terms, film_terms, source_credits
+from amane.lineage.translation_link import made_from_voided_text
 from amane.llm import translation_check
 from amane.llm.term_guard import protect
 from amane.llm.translation_check import check_translation, japanese_sentences
@@ -157,14 +161,17 @@ def test_check_thresholds_follow_settings() -> None:
 
     assert "number_lost" in _codes(*lost) and "number_invented" in _codes(*invented)
     assert "はるか" not in required()
+    hot = HotSettings()
+    hot.llm.check_min_lost_number = 4
+    hot.llm.check_min_invented_number = 26
+    hot.llm.check_min_hiragana_alias = 3
+    before = tunables.llm_settings
+    tunables.llm_settings = lambda: hot.llm
     try:
-        translation_check.configure(min_lost=4, min_invented=26)
-        translate_terms.configure(min_hiragana_alias=3)
         assert "number_lost" not in _codes(*lost) and "number_invented" not in _codes(*invented)
         assert "はるか" in required()
     finally:
-        translation_check.configure(min_lost=3, min_invented=10)
-        translate_terms.configure(min_hiragana_alias=4)
+        tunables.llm_settings = before
 
 
 def test_short_alias_tail_is_not_a_given_name() -> None:
@@ -172,3 +179,45 @@ def test_short_alias_tail_is_not_a_given_name() -> None:
     plot = "麻縄での拘束が体の自由を奪う。"
     assert "自由" not in film_terms(["架空花子"], [], ["奏自由"], [], plot)[0]
     assert "愛菜" in film_terms(["森愛菜"], [], [], [], "ある日の愛菜。")[0]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "2003年に伊沢涼子（いざわりょうこ）として活動。",
+        "旧芸名は前田 優希（まえだ ゆうき）。",
+        "別名義 - 雷電マオ（らいでんまお）。",
+        "アニメティックプラシーボ（あにぷら）のメンバー。",
+    ],
+)
+def test_leading_words_are_not_read_as_a_name(source: str) -> None:
+    assert translation_check.named_readings(source) == []
+
+
+def test_line_start_and_quoted_names_are_still_read() -> None:
+    assert translation_check.named_readings("原 波瑠（はら はる、）は元女優。") == [("原 波瑠", "はら はる")]
+    assert translation_check.named_readings("「ハラハル（はらはる）」")[0][0] == "ハラハル"
+
+
+def test_idiom_number_kept_in_translation_is_not_lost() -> None:
+    """GDRD-016: 「６９などの」译成「从69体位等」."""
+    assert "number_lost" not in _codes("从69体位等过渡。", "６９などの行為。")
+
+
+def test_truncated_honorific_alias_is_not_required() -> None:
+    """ONEZ-182: 别名「るるちゃ」不该匹配进「るるちゃん」."""
+    assert "るるちゃ" not in film_terms(["有栖るる"], [], ["るるちゃ"], [], "彼女の有栖るるちゃん。")[0]
+
+
+def test_other_names_inside_a_work_title_are_not_required() -> None:
+    """285: 『セフレちゃん …』是作品名."""
+    known = (["セフレちゃん"], [], [])
+    assert "セフレちゃん" not in actor_terms("架空花子", [], "2024年の『セフレちゃん かすみ』。", known)[0]
+    assert "セフレちゃん" in actor_terms("架空花子", [], "セフレちゃんと共演。", known)[0]
+
+
+def test_voided_text_recorded_before_the_term_table_grew() -> None:
+    """(fork, A-04) 作废还原文本的记录是旧写法 (没换占位符) 时也认得出."""
+    voided, now = "架空花子は駅へ。旧。", "架空花子は駅へ。"
+    outputs = {hashlib.sha256(voided.encode("utf-8")).hexdigest(): "旧译文"}
+    assert made_from_voided_text("旧译文", now, [voided], outputs, ["架空花子"], [])

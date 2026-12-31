@@ -17,9 +17,10 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import combinations
 
 from .kana_words import FUNCTION_WORDS, NAME_TAIL, ordinary_word_guard
 from .plot_words import maker_names
@@ -278,3 +279,17 @@ def protect(
         if surface not in in_story:
             is_optional[surface] = True
     return GuardedText(guarded, surfaces, frozenset(i for i, n in enumerate(surfaces) if is_optional[n]))
+
+
+_MAX_TERM_SUBSETS = 10
+"""(fork) 原文里出现的术语多于这么多个时不再逐个组合 (组合数翻倍增长; 简介里通常 1～5 个)."""
+
+
+def fewer_term_guards(text: str, required: Sequence[str], aliases: Sequence[str]) -> Iterator[GuardedText]:
+    """(fork, A-04) 这份原文按更少的术语换占位符的各种写法 (术语表后来才加了名字时, 旧记录、旧缓存的键)."""
+    names = [n for n in dict.fromkeys([*required, *aliases]) if n in text]
+    if len(names) > _MAX_TERM_SUBSETS:
+        names = []
+    for size in range(len(names), -1, -1):
+        for subset in map(set, combinations(names, size)):
+            yield protect(text, [n for n in required if n in subset], [n for n in aliases if n in subset])

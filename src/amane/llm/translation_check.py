@@ -15,6 +15,7 @@ import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from ..aggregate import tunables
 from ..enums import Language
 from ..utils import zhconv
 from ..utils.language import is_chinese_target
@@ -238,9 +239,7 @@ _UNCOUNTED = re.compile(
 _HALF_AGE = re.compile(r"(\d0)\s*(?:歳|才)\s*(前半|半ば|中頃|後半)")
 _CLOCK = re.compile(r"(1[3-9]|2[0-4])\s*(?:時|时|:00)")
 _DOT_GROUPED = re.compile(r"(?<=[￥¥]\d{2})\.(?=\d{3}(?!\d))|(?<=[￥¥]\d)\.(?=\d{3}(?!\d))")
-_MIN_LOST = 3
 """比这小的数常并进词里 (「1人」独自、「2人」两人 / 俩), 不查丢失."""
-_MIN_INVENTED = 10
 """译文里原文没有的阿拉伯数字从这里起算: 一位数多是中文习惯用法 (「3P」「1对1」)."""
 
 
@@ -278,12 +277,6 @@ def _plain(text: str) -> str:
     return _normalize(_UNCOUNTED.sub(" ", _DOT_GROUPED.sub("", _folded(text))))
 
 
-def configure(*, min_lost: int, min_invented: int) -> None:
-    """(fork, E-21) 按设置 ``llm.check_min_lost_number`` / ``llm.check_min_invented_number``."""
-    global _MIN_LOST, _MIN_INVENTED
-    _MIN_LOST, _MIN_INVENTED = min_lost, min_invented
-
-
 def _other_number_issues(translated: str, source: str) -> list[Issue]:
     """原文的数字在译文里没了 (先用、再试), 或译文多出原文推不出的两位以上数字 (不采用). 年份由年份那几条查."""
     src, dst = _plain(source), _plain(translated)
@@ -297,13 +290,18 @@ def _other_number_issues(translated: str, source: str) -> list[Issue]:
     counted = {int(n) for n in _PLAIN_INT.findall(src)}
     counted -= {int(n) for n in _CLOCK.findall(src) if int(n) - 12 in shown}  # 「19時」译成「晚上7点」
     short = {n % 100 for n in shown if _is_year(n)}
-    if lost := sorted(n for n in counted - shown if n >= _MIN_LOST and not _is_year(n) and n not in short):
+    kept = _normalize(_DOT_GROUPED.sub("", _folded(translated)))  # 丢没丢: 与原文那边一样, 惯用写法里的数也算有
+    missing = counted - shown - _numbers(kept) - _chinese_numbers(kept)
+    min_lost = tunables.llm_settings().check_min_lost_number
+    if lost := sorted(n for n in missing if n >= min_lost and not _is_year(n) and n not in short):
         found.append(Issue("number_lost", False, str(lost[0])))
     written = {int(n) for n in _PLAIN_INT.findall(dst)}
     if invented := sorted(
         n
         for n in written - have
-        if n >= _MIN_INVENTED and not _is_year(n) and not any(h % 100 == n for h in have if _is_year(h))
+        if n >= tunables.llm_settings().check_min_invented_number
+        and not _is_year(n)
+        and not any(h % 100 == n for h in have if _is_year(h))
     ):
         found.append(Issue("number_invented", True, str(invented[0])))
     return found
@@ -490,10 +488,25 @@ _NAMED_READING = re.compile(
 )
 
 
+_NOT_NAME = re.compile(r"[0-9０-９：:－\-&＆]|[にはがをのでと]\s?[一-鿿ァ-ヺ]")
+"""(fork) 行首抓到的常带着前面的话 (「2003年に伊沢涼子」「旧芸名は前田 優希」): 含这些的不当名字."""
+
+
+def _is_read_name(name: str, reading: str) -> bool:
+    if not name or len(_KANA.findall(reading)) < 3 or _NOT_NAME.search(name):
+        return False
+    bare = re.sub("[ 　・]", "", name)
+    if not re.fullmatch("[ァ-ヺー]+", bare):
+        return True
+    # 片假名名字: 括号里得是它的读音, 否则是简称一类 (「…プラシーボ（あにぷら）」)
+    hiragana = "".join(chr(ord(c) - 0x60) if "ァ" <= c <= "ヶ" else c for c in bare)
+    return hiragana == re.sub("[ 　・]", "", reading)
+
+
 def named_readings(text: str) -> list[tuple[str, str]]:
     """(fork) 引号里或行首写着的 ``(名字, 平假名读音)``: 片假名注音多是团体、厂牌名, 不算."""
     found = [(m["name"].strip(), m["reading"].strip()) for m in _NAMED_READING.finditer(text)]
-    return [(name, reading) for name, reading in found if name and len(_KANA.findall(reading)) >= 3]
+    return [(name, reading) for name, reading in found if _is_read_name(name, reading)]
 
 
 def _swapped_reading(translated: str, source: str) -> str | None:
