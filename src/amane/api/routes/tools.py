@@ -29,6 +29,7 @@ from ...agent.tools import (
     nfo_sync_enabled,  # (fork)
 )
 from ...enums import TaskType  # (fork)
+from ...operator_context import refuse_unattended_organize  # (fork)
 from ...version import get_version
 from ..deps import AgentDep, ConfigDep
 from ..human_only import (  # (fork)
@@ -189,6 +190,9 @@ async def _check_approval(name: str, args: dict[str, Any], deps: AgentDeps, requ
             schedule = await deps.repo.get_schedule(schedule_id) if isinstance(schedule_id, int) else None
             if schedule is not None and str(schedule.task_type) in GUARDED_TASK_TYPES:
                 require_approval(request, organize=str(schedule.task_type) == TaskType.ORGANIZE)
+        case "create_library":  # 口径同 REST: 建开着自动整理的库不在无人模式之内
+            if args.get("auto_organize"):
+                refuse_unattended_organize()
         case "update_library":
             patch = args.get("patch")
             if isinstance(patch, dict) and touches_library_guard(patch):

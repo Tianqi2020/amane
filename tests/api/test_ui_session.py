@@ -304,3 +304,20 @@ async def test_revoking_a_browser_moves_the_generation(app: FastAPI, client: Asy
     assert await repo.access_generation() != before
     await _restart(app)
     assert await _guarded(client) != 403
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_organize_entrances_are_not_part_of_unattended(client: AsyncClient, script: AsyncClient) -> None:
+    await client.post("unattended/enable", json={})
+    organize = {"type": "organize", "library_id": 1}
+    library = {"path": "x", "auto_organize": True}
+    for path, body in (
+        ("tasks", organize),
+        ("tools/submit_task", {"args": {"submission": organize}}),
+        ("facets/tag/merge", {"target_id": 1, "source_ids": [2], "reorganize": True}),
+        ("libraries", library),
+        ("tools/create_library", {"args": library}),
+    ):
+        refused = await script.post(path, json=body, headers=_NAMED)
+        assert refused.status_code == 403, (path, refused.text)
+    assert (await client.get("libraries")).json()["items"] == []
