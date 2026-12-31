@@ -558,7 +558,7 @@ def _disputed_credit(film: _Film, lists: Mapping[str, list[str]], listed: Sequen
 
 
 def _role_name_credit(film: _Film, lists: Mapping[str, list[str]], listed: Sequence[str]) -> list[str]:
-    """(fork) 官方署名是角色名形态 (``トキトメー松本``)、查无其人、没换上人: 别的站写的真人名字进待审.
+    """(fork) 官方署名是角色名形态 (``トキトメー松本``) 或占位 / 只写名 (Q535 ``ナナ``)、查无其人、没换上人: 别的站写的真人名字进待审.
 
     两个以上站点组写法一致的在 ``_real_cast_for_credits`` 就换上了; 这里管的是只有一个来源的 (定不了, 由人认)."""
     official = [
@@ -566,7 +566,7 @@ def _role_name_credit(film: _Film, lists: Mapping[str, list[str]], listed: Seque
     ]
     if not official or not all(film.has(n, official) for n in listed):
         return []
-    if not all(is_role_name(n) and _unverifiable(film, n) for n in official):
+    if not all((is_role_name(n) or _is_stand_in(n)) and _unverifiable(film, n) for n in official):
         return []
     out: list[str] = []
     for group, names in lists.items():
@@ -882,7 +882,7 @@ def rule_cast(
                 if film.has(name, list(suppressed)) or any(film.same(str(e["name"]), name) for e in result.entries):
                     continue
                 entry = _entry(film, name, "pending", "single_source")
-                written = "官方署名像角色名、查无其人" if reason == "role_name" else "现名单只有一个来源"
+                written = "官方署名像角色名或只写名、查无其人" if reason == "role_name" else "现名单只有一个来源"
                 entry["basis"] = f"{written} ({'、'.join(listed)}); {'、'.join(sorted(film.groups(name)))} 写的是她"
                 result.entries.append(entry)
 

@@ -177,3 +177,12 @@ async def test_pure_helper() -> None:
     assert legacy_only_names(_raw(None, ["甲"]), ["甲"]) == set()
     # 全半角、空格写法差异不算不同
     assert legacy_only_names(_raw(["成瀬心美"], ["成瀬 心美"]), ["成瀬 心美"]) == set()
+
+
+def test_q535_joined_names_on_a_web_list_are_not_legacy_only() -> None:
+    """(fork, Q535) sougouwiki 快照里「・」连写的共演名要拆开比, 拆出来的人不算只在旧 NFO."""
+    raw = {
+        "local_nfo": {"actors": [{"name": "青空一花"}, {"name": "海野二葉"}]},
+        "sougouwiki_film": {"actors": [{"name": "青空一花・海野二葉"}]},
+    }
+    assert legacy_only_names(raw, ["青空一花", "海野二葉"]) == set()

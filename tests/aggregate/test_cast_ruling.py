@@ -716,3 +716,11 @@ def test_unknown_romaji_single_credits_wait_instead_of_becoming_new_actors():
     assert {n: _by_name(result)[n] for n in ("MINAMI", "MIZUKI")} == dict.fromkeys(
         ("MINAMI", "MIZUKI"), ("pending", "short_name")
     )
+
+
+def test_q535_kana_stand_in_credit_keeps_other_names_for_review():
+    """(fork, Q535) 官方署名是查无其人的只写名 / 角色名, 别的站给出真人但凑不成一致名单: 不换, 写着的人进待审."""
+    sources = {"dmm": ["ナナ", "ユカ"], "javdb": ["青空一花"], "javstash": ["海野二葉", "青空一花"]}
+    result = _rule(["ナナ", "ユカ"], sources)
+    assert not result.added and not result.removed
+    assert _by_name(result) == {"青空一花": ("pending", "single_source"), "海野二葉": ("pending", "single_source")}
