@@ -868,6 +868,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         affected_only=True,
         reparse=("minnano", "dmm",),
     ),
+    RuleChange(
+        id="actor-q538-xslist-birthday",
+        title="演员生日: xslist 的生日和别的低可信站一样参与投票",
+        effective_at=datetime(2026, 12, 31, 23, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
 )
 
 

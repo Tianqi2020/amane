@@ -38,9 +38,12 @@ from ..aggregate.actor_identity import (
 from ..aggregate.actor_identity_rules import IdentityRules
 from ..aggregate.actor_merge import (
     ACTOR_MIN_INDEPENDENT_SOURCES,
+    CAST_CLEANED_SITES,
+    LEGACY_NFO_KEY,
     NON_INDEPENDENT_SITES,
     OFFICIAL_ACTOR_SITES,
     corroborate_only,
+    is_role_name,
     site_group,
 )
 from ..aggregate.actor_overview_pick import has_facts, is_thin_overview
@@ -51,7 +54,7 @@ from ..aggregate.actor_vote import holds_level_figure  # (fork)
 from ..aggregate.birthday_precision import PlaceholderTable, lone_new_year, table_from_entries
 from ..aggregate.birthday_slip import EARLY_DAY_SITES, SLIP_DAYS, days_apart
 from ..aggregate.cast_counter import MIN_NAME_PART
-from ..aggregate.cast_ruling import named_in, writing_key
+from ..aggregate.cast_ruling import is_stand_in, named_in, writing_key
 from ..aggregate.costar_gate import COMPLETE_CAST_SITES, weakly_supported
 from ..aggregate.edition_decision import (
     DEFAULT_TOLERANCE,
@@ -2113,3 +2116,40 @@ async def _q529_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
 
 
 ACTOR_TARGETS["actor-q529-profile-fields"] = _q529_pages
+
+
+async def _q535_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q535) 官方署名全是占位 / 只写名 / 角色名形态而别的来源写着别人的片, 与网上名单里有连写共演名的片."""
+    found: set[int] = set()
+    async for metadata_id, _, raw in repo.iter_live_raws():
+        official: set[str] = set()
+        others: set[str] = set()
+        joined = False
+        for key, snapshot in (raw or {}).items():
+            site = key.split(":", 1)[0]
+            if site == LEGACY_NFO_KEY or not isinstance(snapshot, Mapping):
+                continue
+            names = [str(a.get("name") or "") for a in snapshot.get("actors") or () if isinstance(a, Mapping)]
+            (official if site in OFFICIAL_ACTOR_SITES else others).update(n for n in names if n)
+            joined = joined or (site in CAST_CLEANED_SITES and any("・" in n or "･" in n for n in names))
+        stand_ins = bool(official) and all(is_role_name(n) or is_stand_in(n) for n in official)
+        if joined or (stand_ins and others - official):
+            found.add(metadata_id)
+    return found
+
+
+MOVIE_TARGETS["cast-q535-stand-in"] = _q535_films
+
+
+async def _xslist_birthday_pages(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q538) xslist 页给了生日的演员."""
+    return {
+        actor.id
+        for actor in await repo.get_actors(actor_ids)
+        if actor.id is not None
+        and isinstance(page := (actor.raw or {}).get(SiteName.XSLIST), Mapping)
+        and page.get("birthday")
+    }
+
+
+ACTOR_TARGETS["actor-q538-xslist-birthday"] = _xslist_birthday_pages

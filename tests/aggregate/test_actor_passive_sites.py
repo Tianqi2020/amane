@@ -1,4 +1,4 @@
-"""(fork) 只接受核对的站 (``PASSIVE_SITES``: tmdb, xslist): 不替别的页面作证, 不左右生日."""
+"""(fork) 只接受核对的站 (``PASSIVE_SITES``: tmdb, xslist): 不替别的页面作证; tmdb 不左右生日, xslist 的生日照常投票 (Q538)."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ def _resolve(results: Mapping[str, ActorMetadata | None], **kwargs: object):
     ],
     ids=["不给别的站凑多数", "别的站都没写", "只有它", "库里已有"],
 )
-@pytest.mark.parametrize("site", _PASSIVE)
+@pytest.mark.parametrize("site", ["tmdb"])
 def test_birthday_only_counts_when_nobody_else_has_one(
     site: str, others: dict[str, str | None], library: str | None, expected: tuple[str | None, str | None]
 ) -> None:
@@ -63,3 +63,14 @@ def test_it_neither_vouches_for_nor_displaces_another_page(site: str, passive: b
     alone, both = _resolve({"javdb": other}), _resolve({"javdb": other, site: page})
     assert both.status["javdb"] is alone.status["javdb"]
     assert both.status[site] is SiteStatus.ACCEPTED
+
+
+def test_q538_xslist_birthday_votes_like_other_low_tier_sites() -> None:
+    """(fork, Q538) xslist 的生日参与投票: 与另一个低可信站一致时凑成多数."""
+    results = {
+        "javdb": _page(birthday="1990-05-05", height=160),
+        "xslist": _page(birthday="1991-03-04"),
+        "av_league": _page(birthday="1991-03-04"),
+    }
+    merged = merge_actor_checked(results, _resolve(results), profile_sites=_ORDER, image_sites=[])
+    assert merged.birthday == "1991-03-04"

@@ -426,7 +426,7 @@ def _unverifiable(film: _Film, name: str) -> bool:
     return not film.page_groups(name) and (entity is None or not entity.established)
 
 
-def _is_stand_in(credit: str) -> bool:
+def is_stand_in(credit: str) -> bool:
     """署名像占位 / 化名: 纯罗马字 (可带读音括号)、只写名、写着素人或「○○さん」. 完整姓名不算."""
     plain = re.sub(r"[（(].*?[）)]", "", credit).strip()
     return plain.isascii() or is_given_name(plain) or "素人" in credit or plain.endswith("さん")
@@ -446,7 +446,7 @@ def _one_known_person(film: _Film, name: str) -> bool:
         return False
     if any(p.early and film.same(name, p.name) for p in film.pages):
         return False
-    return not _is_stand_in(name)
+    return not is_stand_in(name)
 
 
 def _romaji_matches(film: _Film, credit: str, name: str) -> bool:
@@ -510,7 +510,7 @@ def _real_cast_for_credits(
         for g, names in lists.items()
         if g not in official_groups and names and not any(film.has(n, official) for n in names)
     }
-    stand_in = all(_is_stand_in(n) for n in official)
+    stand_in = all(is_stand_in(n) for n in official)
     agreed = _agreed(film, others, raw, skip=official_groups)
     real: tuple[str, ...] = ()
     backed: tuple[str, ...] = ()
@@ -548,7 +548,7 @@ def _disputed_credit(film: _Film, lists: Mapping[str, list[str]], listed: Sequen
     official = [
         item.name for key, found in film.sources if key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES for item in found
     ]
-    if not official or not all(_unverifiable(film, n) and not _is_stand_in(n) for n in official):
+    if not official or not all(_unverifiable(film, n) and not is_stand_in(n) for n in official):
         return []
     out: list[str] = []
     for names in lists.values():
@@ -566,7 +566,7 @@ def _role_name_credit(film: _Film, lists: Mapping[str, list[str]], listed: Seque
     ]
     if not official or not all(film.has(n, official) for n in listed):
         return []
-    if not all((is_role_name(n) or _is_stand_in(n)) and _unverifiable(film, n) for n in official):
+    if not all((is_role_name(n) or is_stand_in(n)) and _unverifiable(film, n) for n in official):
         return []
     out: list[str] = []
     for group, names in lists.items():

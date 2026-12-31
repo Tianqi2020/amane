@@ -177,6 +177,9 @@ PASSIVE_SITES: frozenset[str] = frozenset({"tmdb", "xslist"})
 """(fork) 资料被动的站 (tmdb 是志愿者编辑、多半抄自别处; xslist 是聚合站, 数据来源不明): 生日只在库里与别的站都没有时参与计票; 只凭名字对上的页面
 不替别的页面作证, 不算「另有来源」. 作品表例外见 ``WORKS_WITNESS_SITES``."""
 
+BIRTHDAY_PASSIVE_SITES: frozenset[str] = PASSIVE_SITES - {"xslist"}
+"""(fork, Q538, 清单 B-14) 生日只在别处都没有时才计票的站. xslist 生日和别的低可信站一样参与投票 (先按早一天的规律往后挪, ``birthday_slip``)."""
+
 WORKS_WITNESS_SITES: frozenset[str] = frozenset({"xslist"})
 """(fork, 用户 12-27) ``PASSIVE_SITES`` 里作品表在身份判断中与别的站同等算数的站: 页面经作品表核对通过时 (``_works_confirmed``),
 照常替别的页面作证、算「另有来源」. 生日、身材等资料字段仍按 ``PASSIVE_SITES``."""
@@ -1788,7 +1791,7 @@ def resolve_site_results(
     res.borrowed_names = tuple(dict.fromkeys((*res.borrowed_names, *links.names)))  # (fork)
     weak = weak_sites(res, usable)
     # (fork) 以下只管生日计票; 别名与外部编号仍按弱页面处理
-    birthdays = {site: meta.birthday for site, meta in usable.items() if site not in PASSIVE_SITES}
+    birthdays = {site: meta.birthday for site, meta in usable.items() if site not in BIRTHDAY_PASSIVE_SITES}
 
     def is_placeholder(site: str, day: str) -> bool:
         return placeholders is not None and placeholders.unwitnessed(site, day)
@@ -1804,7 +1807,7 @@ def resolve_site_results(
         }
         weak -= outnumbering_sites(weak & prefer, birthdays, direct, is_placeholder, source_group)
     if "birthday" in {**(library or {}), **(stored or {})} or any(birthdays.values()):
-        weak |= PASSIVE_SITES  # (fork)
+        weak |= BIRTHDAY_PASSIVE_SITES  # (fork)
     voting_input = {s: m.model_copy(update={"birthday": None}) if s in weak else m for s, m in usable.items()}
     voting, library = demote_birthdays(
         voting_input, library, res, placeholders, {s: m.birthday for s, m in usable.items()}
