@@ -12,6 +12,7 @@ import pytest_asyncio
 from amane import failures
 from amane.app.alerts import AlertBoard
 from amane.db.models import MediaFileStatus, TaskStatus, TaskType
+from amane.db.raw_archive import ArchiveWriteError
 from amane.db.repository import Repository
 from amane.enums import LibraryAutomation, LibraryIngest
 from amane.events import EventBus
@@ -19,6 +20,7 @@ from amane.handlers import scrape
 from amane.handlers.missing_files import judge_missing
 from amane.library.watch_suspension import get_watch_suspension
 from amane.scheduler import removals
+from amane.scheduler import service as service_module
 from amane.scheduler.clouddrive import CloudDriveChange
 from amane.scheduler.removals import MISSING_FILES_HELD_ALERT, RemovalQueue
 from amane.scheduler.service import WatcherService
@@ -418,7 +420,7 @@ class TestMoves:
         assert (row.metadata_id, row.status) == (meta_id, MediaFileStatus.SCRAPED)
         assert await repo.list_tasks() == []
 
-    async def test_rename_during_organize_only_moves_the_path(self, service, repo, root):
+    async def test_rename_during_organize_only_moves_the_path(self, service, repo, root, alerts):
         lib_id, path, row_id, meta_id = await self._scraped(repo, root)
         moved = path.with_name("ABC-008.mp4")
         await repo.begin_organize_intent(
@@ -431,12 +433,42 @@ class TestMoves:
         )
         path.rename(moved)
 
-        await service._on_file_moved(path, moved, lib_id)
+        failures.bind(alerts)
+        try:
+            await service._on_file_moved(path, moved, lib_id)
+        finally:
+            failures.bind(None)
 
         row = await repo.get_media_file(row_id)
         assert row is not None
         assert (row.path, row.number, row.metadata_id) == (str(moved), "ABC-001", meta_id)
         assert await repo.list_tasks() == []
+        [alert] = alerts.items()
+        assert "没按新番号重认" in alert.params["title"]
+
+    async def test_rename_is_not_renumbered_when_the_record_cannot_be_archived(
+        self, service, repo, root, alerts, monkeypatch
+    ):
+        lib_id, path, row_id, meta_id = await self._scraped(repo, root)
+        moved = path.with_name("ABC-008.mp4")
+        path.rename(moved)
+
+        def fail(**_):
+            raise ArchiveWriteError(OSError("disk full"))
+
+        monkeypatch.setattr(service_module, "record_field_change", fail)
+        failures.bind(alerts)
+        try:
+            await service._on_file_moved(path, moved, lib_id)
+        finally:
+            failures.bind(None)
+
+        row = await repo.get_media_file(row_id)
+        assert row is not None
+        assert (row.path, row.number, row.metadata_id) == (str(moved), "ABC-001", meta_id)
+        assert await repo.list_tasks() == []
+        [alert] = alerts.items()
+        assert "没按新番号重认" in alert.params["title"]
 
     async def test_skipped_file_stays_skipped(self, service, repo, root):
         lib_id, path, row_id, _ = await self._scraped(repo, root)

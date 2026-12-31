@@ -14,7 +14,7 @@ import structlog
 
 from .. import failures  # (fork)
 from ..db.models import Library, MediaFileStatus, TaskType, system_cancel_error
-from ..db.raw_archive import record_field_change  # (fork)
+from ..db.raw_archive import ArchiveWriteError, record_field_change  # (fork)
 from ..enums import LibraryAutomation, LibraryIngest
 from ..events import EventBus, EventType
 from ..handlers._common import (
@@ -51,6 +51,7 @@ _WATCH_ALERT = "native_watch"  # (fork) 告警键; 单个库的后面加 ":库 i
 _WATCH_HINT = "排除原因后重启程序; inotify 配额不够时调大, 或在设置里改用轮询监视"
 _REMEMBER_SECONDS = 60.0
 _UNRECOGNISED_RENAME = "rename_unrecognised"  # (fork) 告警组
+_NOT_RENUMBERED = "rename_not_renumbered"  # (fork) 告警组
 
 logger = structlog.get_logger()
 
@@ -919,11 +920,15 @@ class WatcherService:
             if unrecognised:
                 number = None
             # (fork) 整理没收尾或转码换到一半时文件名是程序在改, 只改路径, 不重认番号 (与删行的条件一致).
+            blocked = False  # 番号换了但这次没按新番号重认 (已留告警)
             if number is not None and await self._repo.has_unfinished_move(media.id):
-                number = None
+                # 意图残留到下次对账 / 整理之前, 这期间的改名事后不会补认: 留一条告警让用户知道.
+                self._report_not_renumbered(media.id, dest, current, "整理或转码还没收尾")
+                number, blocked = None, True
             write = await self._repo.update_media_file_path(media.id, dest_str)
-            if write.updated is not None and number is not None:
-                if media.metadata_id is not None:  # (fork) 解绑前挂的影片留一条记录, 找得回来
+            renumbered = number is not None
+            if write.updated is not None and number is not None and media.metadata_id is not None:
+                try:  # (fork) 解绑前挂的影片留一条记录, 找得回来
                     record_field_change(
                         kind="media_file",
                         subject_id=media.id,
@@ -933,6 +938,12 @@ class WatcherService:
                         after=None,
                         source="watch_rename",
                     )
+                except ArchiveWriteError as exc:
+                    # (fork) 记录写不进就不解绑; 路径已经改了, 事后不会补认, 留告警让用户知道.
+                    logger.warning("rename record not archived, not renumbered", media_file_id=media.id, error=str(exc))
+                    self._report_not_renumbered(media.id, dest, current, "修改记录写不进归档")
+                    number, blocked = None, True
+            if write.updated is not None and number is not None:
                 # (fork) 用户手动跳过的文件仍是跳过.
                 skipped = media.status is MediaFileStatus.SKIP
                 await self._repo.update_media_file(
@@ -942,7 +953,7 @@ class WatcherService:
                     status=MediaFileStatus.SKIP if skipped else MediaFileStatus.PENDING,
                 )
         if write.occupant is not None:
-            await self._keep_occupant(media, write.occupant, library_id, renumbered=number is not None)
+            await self._keep_occupant(media, write.occupant, library_id, renumbered=renumbered)
             return True
         updated = write.updated
         if updated is not None and dest.suffix.lower() in POINTER_EXTENSIONS:
@@ -964,7 +975,21 @@ class WatcherService:
             )
         elif updated is not None and self._names_a_number(dest):
             failures.item_ok(_UNRECOGNISED_RENAME, media.id)
+            if not blocked:
+                failures.item_ok(_NOT_RENUMBERED, media.id)
         return True
+
+    @staticmethod
+    def _report_not_renumbered(media_id: int, dest: Path, current: str | None, why: str) -> None:
+        """(fork) 文件名换了番号但这次没按新番号重认."""
+        logger.warning("renamed to another number but not renumbered", media_file_id=media_id, path=str(dest), why=why)
+        failures.item(
+            _NOT_RENUMBERED,
+            media_id,
+            "{n} 个文件改名换了番号, 没按新番号重认",
+            f"{dest.name} (仍按 {current}; {why})",
+            hint="事情处理完后把文件名改回原样再改一次, 或在文件页按新番号重新刮削",
+        )
 
     @staticmethod
     def _names_a_number(path: Path) -> bool:
