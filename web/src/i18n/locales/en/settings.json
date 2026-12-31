@@ -3593,7 +3593,7 @@
     "file_marks": {
       "auto_update": {
         "label": "Update file marks automatically",
-        "description": "On a scan, queue an update-file-marks task when an organized film's Chinese-subtitle state changed. It edits the NFO subtitle tag and poster / thumb badges in your library; replaced images go to the trash and can be restored. When off, scans behave exactly as before An update that failed or that you cancelled is queued again on the next scan; turn this off if you do not want it."
+        "description": "On a scan, queue an update-file-marks task when an organized film's Chinese-subtitle state changed. It edits the NFO subtitle tag and poster / thumb badges in your library; replaced images go to the trash and can be restored. When off, scans behave exactly as before. An update that failed or that you cancelled is queued again on the next scan; turn this off if you do not want it."
       },
       "settle_seconds": {
         "label": "Subtitle settle time (seconds)",
