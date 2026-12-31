@@ -1,5 +1,6 @@
 """(fork, Q501 / Q505) 界面专属凭据与无人模式: 伪造请求头过不了; 配对只有两条路; 无人模式只能界面打开, 到期自动关."""
 
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -12,7 +13,8 @@ from starlette.requests import HTTPConnection
 
 from amane.api.access_generation import MARKER_FILE, AccessGeneration, load_access
 from amane.api.human_only import ATTENDED_ONLY, HUMAN_ONLY, SCRIPT_ALLOWED, UI_ONLY, UI_STATE_HEADER
-from amane.api.ui_session import HEADER_TOKEN, Status, header_token, verdict
+from amane.api.ui_session import HEADER_TOKEN, PairingError, Status, header_token, verdict
+from amane.enums import TaskType
 from tests.api.conftest import as_script
 
 if TYPE_CHECKING:
@@ -304,6 +306,75 @@ async def test_revoking_a_browser_moves_the_generation(app: FastAPI, client: Asy
     assert await repo.access_generation() != before
     await _restart(app)
     assert await _guarded(client) != 403
+
+
+async def _launch(app: FastAPI) -> str:
+    opened: list[str] = []
+
+    def opener(url: str) -> bool:
+        opened.append(url)
+        return True
+
+    app.state.runtime.ui_sessions.opener = opener
+    async with _raw(app) as c:
+        response = await c.post("ui-session/launch", json={"host_hint": "localhost"}, headers={"X-Amane-Launch": "1"})
+        assert response.status_code == 202
+    return urlsplit(opened[0]).fragment.removeprefix("n=")
+
+
+def _held(app: FastAPI) -> list[TaskType]:
+    return list(app.state.runtime.config.hot.worker.held_types)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("release", ["worker", "config"])
+@pytest.mark.parametrize("released_again_by_user", [False, True])
+async def test_a_reused_link_takes_back_what_that_session_opened(
+    app: FastAPI, client: AsyncClient, release: str, released_again_by_user: bool
+) -> None:
+    organize = {"types": ["organize"]}
+    await client.post("tasks/worker/hold", json=organize)
+    nonce = await _launch(app)
+    service = app.state.runtime.ui_sessions
+    async with _raw(app) as thief, _raw(app, "192.168.1.20") as second:
+        assert (await thief.post("ui-session/pair", json={"nonce": nonce})).status_code == 200
+        thief.headers[HEADER_TOKEN] = header_token(thief.cookies[service.cookie_name])
+        # 抢到的会话再批准一台设备, 由那台打开无人模式并放行整理
+        code = (await second.post("ui-session/requests")).json()["code"]
+        assert (await thief.post("ui-session/approve", json={"code": code})).status_code == 200
+        assert (await second.post("ui-session/requests/claim")).status_code == 200
+        second.headers[HEADER_TOKEN] = header_token(second.cookies[service.cookie_name])
+        assert (await second.post("unattended/enable", json={"duration_hours": "forever"})).status_code == 200
+        if release == "worker":
+            assert (await second.post("tasks/worker/release", json=organize)).status_code == 200
+        else:
+            assert (await second.patch("config", json={"worker": {"held_types": []}})).status_code == 200
+        assert TaskType.ORGANIZE not in _held(app)
+        if released_again_by_user:
+            await client.post("tasks/worker/hold", json=organize)
+            await client.post("tasks/worker/release", json=organize)
+
+        async with _raw(app) as owner:
+            assert (await owner.post("ui-session/pair", json={"nonce": nonce})).status_code == 409
+        assert await _guarded(thief) == 403
+        assert await _guarded(second) == 403
+    assert (await client.get("unattended")).json()["active"] is False
+    assert (TaskType.ORGANIZE in _held(app)) is not released_again_by_user
+    assert await _guarded(client) != 403
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_link_reused_while_the_session_is_being_issued(app: FastAPI, client: AsyncClient) -> None:
+    nonce = await _launch(app)
+    service = app.state.runtime.ui_sessions
+    before = {row.id for row in service.list_sessions()}
+    results = await asyncio.gather(
+        service.redeem(nonce, label="a", client=None),
+        service.redeem(nonce, label="b", client=None),
+        return_exceptions=True,
+    )
+    assert [r.status for r in results if isinstance(r, PairingError)] == [409, 409]
+    assert {row.id for row in service.list_sessions()} == before
 
 
 @pytest.mark.asyncio(loop_scope="function")

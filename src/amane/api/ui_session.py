@@ -13,7 +13,7 @@ import hmac
 import secrets
 import time
 import webbrowser
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -91,6 +91,8 @@ class _Nonce:
     expires: float
     session_id: int | None = None
     used: bool = False
+    compromised: bool = False
+    """用过之后又被用了一次: 哪怕第一次的会话还在签发中, 签完也要作废."""
 
 
 @dataclass(slots=True)
@@ -120,6 +122,11 @@ class UiSessionService:
         self._repo = repo
         self._settings = settings
         self._generation = generation
+        self._compromised: set[int] = set()
+        self.retract: Callable[[frozenset[int]], Awaitable[None]] | None = None
+        """配对链接被抢用时收回那些会话做过的事; 启动时接上 (``access_generation.retract_after_reuse``)."""
+        self.organize_released_by: int | None = None
+        """最后一次把整理从挡住改成放行的会话."""
         self.now = now
         self.monotonic = monotonic
         self.opener: Callable[[str], bool] = lambda url: _open_url(url)
@@ -218,6 +225,39 @@ class UiSessionService:
             await self._revoke(row)
         return len(others)
 
+    # --- 配对链接被抢用 ---
+
+    async def _compromise(self, session_id: int) -> None:
+        """作废它和它 (递归) 批准出来的会话, 收回它们开的无人模式和放行的整理."""
+        chain = {session_id}
+        while more := {
+            row.id
+            for row in self._sessions.values()
+            if row.id is not None and row.id not in chain and row.via in {f"approve:{i}" for i in chain}
+        }:
+            chain |= more
+        self._compromised |= chain
+        self._requests = {k: v for k, v in self._requests.items() if v.approved_by not in self._compromised}
+        for row in [r for r in self._sessions.values() if r.id in chain and r.revoked_at is None]:
+            try:
+                await self._revoke(row)
+            except Exception as exc:  # 内存里已经作废
+                failures.note("access:revoke", "作废配对没能写进库, 请到设置里核对", exc, threshold=1)
+        await self._retract()
+
+    async def _retract(self) -> None:
+        if self.retract is not None:
+            await self.retract(frozenset(self._compromised))
+
+    async def settle(self, session_id: int | None) -> None:
+        """放开类的写完之后调: 写的途中这个会话被判抢用, 再收回一次."""
+        if session_id in self._compromised:
+            await self._retract()
+
+    async def note_organize_released(self, session_id: int | None) -> None:
+        self.organize_released_by = session_id
+        await self.settle(session_id)
+
     # --- 本机拉起 ---
 
     def _sweep(self) -> None:
@@ -247,20 +287,25 @@ class UiSessionService:
         entry = self._nonces.get(nonce)
         if entry is None:
             raise PairingError(410, "配对链接已过期, 请重新发起")
+        reused = "这个配对链接用过了, 那次配对已作废, 请重新发起"
         if entry.used:
+            entry.compromised = True
             if entry.session_id is not None:
-                await self.revoke(entry.session_id)
+                await self._compromise(entry.session_id)
             failures.note(
                 "ui_session:nonce_reuse",
                 "界面配对链接被重复使用, 已作废那次配对",
                 "同一个配对链接用了两次",
                 threshold=1,
-                hint="到「设置 › 常规与显示 › 访问」核对已配对的浏览器",
+                hint="到「设置 › 常规与显示 › 访问」核对已配对的浏览器; 设了访问令牌的请一并更换",
             )
-            raise PairingError(409, "这个配对链接用过了, 那次配对已作废, 请重新发起")
+            raise PairingError(409, reused)
         entry.used = True  # 先占住: 并发的第二个走上面的分支
         secret, row = await self.issue(label=label, via="launch", client=client)
         entry.session_id = row.id
+        if entry.compromised and row.id is not None:
+            await self._compromise(row.id)
+            raise PairingError(409, reused)
         return secret, row
 
     # --- 已配对界面批准 ---
@@ -319,7 +364,12 @@ class UiSessionService:
         if request.approved_by is None:
             return None
         del self._requests[request.id]
-        return await self.issue(label=request.label, via=f"approve:{request.approved_by}", client=client)
+        approver = request.approved_by
+        secret, row = await self.issue(label=request.label, via=f"approve:{approver}", client=client)
+        if approver in self._compromised:  # 签发途中批准它的那个会话被判抢用
+            await self._compromise(approver)
+            raise PairingError(410, "配对申请已作废, 请重新申请")
+        return secret, row
 
 
 # --- 请求判定 ---

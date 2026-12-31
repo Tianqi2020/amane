@@ -44,4 +44,4 @@ class UnattendedGrant(SQLModel, table=True):
     """打开它的界面会话编号."""
     ended_at: datetime | None = None
     end_reason: str | None = None
-    """``manual`` / ``reopened`` / ``expired`` / ``expired_while_stopped`` / ``restored_backup``."""
+    """``manual`` / ``reopened`` / ``expired`` / ``expired_while_stopped`` / ``restored_backup`` / ``nonce_reuse``."""

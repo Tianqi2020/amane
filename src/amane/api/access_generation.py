@@ -1,4 +1,4 @@
-"""(fork, Q501 / Q505) 配对与无人模式的「代次」.
+"""(fork, Q501 / Q505) 配对与无人模式的「代次」, 以及配对链接被抢用后的收回.
 
 停机换回旧库会让已撤销的浏览器和已关掉的无人模式复活. 撤销会话、开关无人模式时换一个随机串, 库里 (同一事务) 和
 数据目录的标记文件各记一份; 启动时对不上就把无人模式按关、已配对浏览器全部作废. 整个数据目录一起退回查不出.
@@ -17,10 +17,13 @@ from typing import TYPE_CHECKING, Final
 import structlog
 
 from .. import failures
+from ..enums import TaskType
+from .support.config_history import config_lock
 
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from ..config.manager import ConfigManager
     from ..db.repository import Repository
     from .ui_session import UiSessionService
     from .unattended import UnattendedService
@@ -94,3 +97,23 @@ async def load_access(
         return
     await ui_sessions.load()
     await unattended.load()
+
+
+async def retract_after_reuse(
+    ui_sessions: UiSessionService, unattended: UnattendedService, config: ConfigManager, ids: frozenset[int]
+) -> None:
+    """配对链接被抢用: 收回那些会话开的无人模式和放行的整理 (两步互不影响)."""
+    try:
+        await unattended.end_if_opened_by(ids, "nonce_reuse")
+    except Exception as exc:
+        failures.note("access:retract_unattended", "无人模式没能关掉, 请到设置里手动关", exc, threshold=1)
+    if ui_sessions.organize_released_by not in ids:
+        return
+    try:
+        async with config_lock(config):
+            held = list(config.hot.worker.held_types)
+            if TaskType.ORGANIZE not in held:
+                config.update({"worker": {"held_types": [str(t) for t in [*held, TaskType.ORGANIZE]]}})
+                logger.warning("organize held again after pairing link reuse")
+    except Exception as exc:
+        failures.note("access:retract_organize", "整理没能重新挡上, 请到任务页手动暂停", exc, threshold=1)

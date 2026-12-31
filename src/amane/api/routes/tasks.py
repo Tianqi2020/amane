@@ -80,7 +80,10 @@ from ..support.config_history import config_lock  # (fork)
 from ..support.site_dedupe import recent_ok_indexes
 from ..support.task_batch import execute_task_batch, task_batch_scope
 from ..support.task_resolve import resolve_submission, submission_priority
-from ..ui_session import request_operator  # (fork)
+from ..ui_session import (
+    request_operator,  # (fork)
+    ui_verdict,  # (fork)
+)
 
 logger = structlog.get_logger()
 
@@ -482,7 +485,10 @@ async def release_task_types(
     """放行这些类型. 放行整理只认界面 (Q501): 整理只由用户本人发起."""
     if TaskType.ORGANIZE in req.types:
         require_ui(request)
+    releases = TaskType.ORGANIZE in req.types and TaskType.ORGANIZE in config.hot.worker.held_types
     await _set_held_types(config, req.types, hold=False)
+    if releases:
+        await runtime.ui_sessions.note_organize_released(ui_verdict(request).session_id)
     return _worker_state(runtime, config)
 
 

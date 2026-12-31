@@ -15,7 +15,7 @@ import structlog
 
 from .. import failures  # (fork)
 from ..agent import AgentService, ResultCache
-from ..api.access_generation import AccessGeneration, load_access  # (fork)
+from ..api.access_generation import AccessGeneration, load_access, retract_after_reuse  # (fork)
 from ..api.support.inline_task import cancel_inline_tasks  # (fork)
 from ..api.ui_session import UiSessionService  # (fork)
 from ..api.unattended import UnattendedService  # (fork)
@@ -991,6 +991,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     access = AccessGeneration(repo, cold.data_dir)
     ui_sessions = UiSessionService(repo, lambda: config.hot.access, cold.data_dir, generation=access)
     unattended = UnattendedService(repo, event_bus, access)
+    ui_sessions.retract = partial(retract_after_reuse, ui_sessions, unattended, config)
     await load_access(access, ui_sessions, unattended)
 
     playback_state = PlaybackState()

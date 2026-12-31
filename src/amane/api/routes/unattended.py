@@ -42,7 +42,9 @@ async def enable_unattended(
         hours = config.hot.access.unattended_default_hours
     if isinstance(hours, int) and not 1 <= hours <= _MAX_HOURS:
         raise HTTPException(status_code=422, detail=f"时长须在 1～{_MAX_HOURS} 小时之间")
-    await runtime.unattended.enable(None if hours == "forever" else hours, enabled_by=ui_verdict(request).session_id)
+    session_id = ui_verdict(request).session_id
+    await runtime.unattended.enable(None if hours == "forever" else hours, enabled_by=session_id)
+    await runtime.ui_sessions.settle(session_id)
     return _state(runtime, config)
 
 

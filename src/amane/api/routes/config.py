@@ -44,6 +44,7 @@ from ..support.config_history import (  # (fork)
     recorded_changes,
     unapplied,
 )
+from ..ui_session import ui_verdict  # (fork)
 
 logger = structlog.get_logger()
 
@@ -309,9 +310,14 @@ async def update_config(
     req: dict[str, Any], request: Request, config: ConfigDep, runtime: RuntimeDep, repo: RepoDep
 ) -> dict[str, Any]:
     # (fork, Q501) 从「挡住的任务类型」里拿掉整理只认界面: 整理只由用户本人发起
-    if TaskType.ORGANIZE in config.hot.worker.held_types and _releases_organize(req):
+    releases = TaskType.ORGANIZE in config.hot.worker.held_types and _releases_organize(req)
+    if releases:
         require_ui(request)
-    await save_config_patch(req, config, runtime, repo, origin=request_origin(request))  # (fork) origin
+    try:
+        await save_config_patch(req, config, runtime, repo, origin=request_origin(request))  # (fork) origin
+    finally:  # (fork) 设置生效后的步骤出错也要记下是谁放行的
+        if releases and TaskType.ORGANIZE not in config.hot.worker.held_types:
+            await runtime.ui_sessions.note_organize_released(ui_verdict(request).session_id)
     return public_config(config)
 
 

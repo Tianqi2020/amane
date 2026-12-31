@@ -119,6 +119,14 @@ class UnattendedService:
         await self._changed()
         return grant
 
+    async def end_if_opened_by(self, session_ids: frozenset[int], reason: str) -> None:
+        grant = self._grant
+        if grant is None or grant.enabled_by not in session_ids:
+            return
+        self._grant = None
+        await self._end(grant, reason)
+        await self._changed()
+
     async def disable(self) -> None:
         grant = self._grant
         self._grant = None  # 先收紧, 写库失败也不再放行
