@@ -16,6 +16,7 @@ from httpx2 import ASGITransport, AsyncClient
 from amane.api.app import create_app
 from amane.api.routes import API_PREFIX
 from amane.api.routes.ws import router as ws_router
+from amane.app.alerts import AlertBoard
 from amane.config import ColdSettings, ConfigManager, HotSettings
 from amane.downloads.prescrape import queue_prescrape
 from amane.events import EventBus
@@ -81,6 +82,7 @@ def ws_app(*, token: str | None, trusted_origins: list[str] | None = None) -> Fa
     app = FastAPI()
     app.include_router(ws_router)
     app.state.runtime = SimpleNamespace(
+        alerts=AlertBoard(),
         api_token=token,
         event_bus=EventBus(),
         config=ConfigManager(cold=ColdSettings(trusted_origins=trusted_origins or []), hot=HotSettings()),

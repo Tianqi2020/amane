@@ -315,6 +315,10 @@
     "trustHint": "Stop withdrawing what this site says about this performer, and restore what was withdrawn before"
   },
   "systemAlerts": {
+    "cloud115ApplyStale": {
+      "title": "115 organize tasks queued before the upgrade were cancelled",
+      "body": "{{value}} cancelled. Open 115 drive › Organize, review the current list, then run it again."
+    },
     "trashClearStuck": {
       "title": "Emptying the trash of \"{{library}}\" is stuck on the network share",
       "body": "This library cannot be organized or deleted from for now; it is released automatically once the share responds. If it never is, restart Amane."
