@@ -317,7 +317,7 @@
   "systemAlerts": {
     "cloud115ApplyStale": {
       "title": "115 organize tasks queued before the upgrade were cancelled",
-      "body": "{{value}} cancelled. Open 115 drive › Organize, review the current list, then run it again."
+      "body": "{{value}} cancelled. Open 115 drive › To organize, review the current list, then run it again."
     },
     "trashClearStuck": {
       "title": "Emptying the trash of \"{{library}}\" is stuck on the network share",
