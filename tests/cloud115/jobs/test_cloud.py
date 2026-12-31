@@ -333,11 +333,15 @@ async def test_a_task_another_transfer_is_using_is_not_canceled(bench: JobBench)
     key = content_key(await _deleted_from_115(bench))
     waiting = await bench.download("ABC-123")
     plan = JobPlan(cloud=CloudProgress(hashes=[key])).model_dump(mode="json")
-    other = await bench.repo.cloud115_add_job(
-        Cloud115Job(kind=Cloud115JobKind.CLOUD, number="XYZ-001", match_key=match_key("XYZ-001"), plan=plan)
+    await bench.repo.cloud115_add_job(  # 直接建成停着的: 建成排队再改, 中间会被传输服务拿去做
+        Cloud115Job(
+            kind=Cloud115JobKind.CLOUD,
+            number="XYZ-001",
+            match_key=match_key("XYZ-001"),
+            plan=plan,
+            status=Cloud115JobStatus.PROBLEM,
+        )
     )
-    assert other.id is not None
-    await bench.repo.cloud115_change_job(other.id, status=Cloud115JobStatus.PROBLEM)
 
     again = await _confirm(bench, waiting)
 
