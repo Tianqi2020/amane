@@ -11,6 +11,7 @@ import pytest
 
 import amane
 from amane import failures, transient
+from amane.agent.bridge import AgentRuntimeBridge
 from amane.agent.task_ops import build_task_ops_capability
 from amane.agent.tools import AgentDeps
 from amane.app.alerts import AlertBoard
@@ -147,7 +148,7 @@ async def test_user_retry_drops_reorganize(repo: Repository, board: AlertBoard) 
 async def test_agent_retry_drops_reorganize(repo: Repository, board: AlertBoard) -> None:
     task_id = await _running(repo)
     await repo.fail_task(task_id, error="出错")
-    deps = cast("AgentDeps", SimpleNamespace(repo=repo))
+    deps = cast("AgentDeps", SimpleNamespace(repo=repo, external=False, bridge=AgentRuntimeBridge()))
     out = await tool_fn(build_task_ops_capability(), "retry_task")(ToolCallContext(deps), task_id=task_id)
     await _check_dropped(repo, board, out["task_id"])
 
