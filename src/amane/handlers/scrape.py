@@ -2113,7 +2113,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if payload.offline and payload.no_organize and sb is None and meta.id is not None:  # (fork) 采用重算结果
             # 图片没重新核对过的 (范围不含图片) 传 None: 说不清要不要重做, 照旧记着
             await self._settle_recompute(meta.id, images_queued=set(image_drifted) if scope.images else None)
-        if bound is not None and bound.id is not None and not ambiguous:
+        # 绑定前这个文件挂的影片: 改番号重刮后文件换了影片, 旧影片那边少了一段, 也要重判 (撤掉或改判旧副本的审核).
+        before = await self._repo.get_media_file(payload.media_file_id) if payload.media_file_id is not None else None
+        previous_metadata_id = before.metadata_id if before is not None else None
+        # (fork) 刮削进行中文件名换了番号 (监控改了行上的番号): 不记身份待审、不把行挂回这次按旧番号刮到的影片, 也不按它整理.
+        renumbered = file is not None and before is not None and before.number != file.number
+        if bound is not None and bound.id is not None and not ambiguous and not renumbered:
             # 区分不了是哪部片时没有核对任何站点: 不碰这个文件已有的身份待审 (否则站级存疑会被当作「没被查询」清掉).
             # 按条目重刮时记在条目已绑定的文件上 (``bound``).
             await update_identity(
@@ -2127,11 +2132,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 # 用户放行过的站后来换成了另一部片 (比对维度冲突): 放行失效, 「是网上那部」的选择不再成立, 转回待确认.
                 await self._reopen_invalid_release(bound.id, result.released_invalid)
 
-        # 绑定前这个文件挂的影片: 改番号重刮后文件换了影片, 旧影片那边少了一段, 也要重判 (撤掉或改判旧副本的审核).
-        before = await self._repo.get_media_file(payload.media_file_id) if payload.media_file_id is not None else None
-        previous_metadata_id = before.metadata_id if before is not None else None
-        # (fork) 刮削进行中文件名换了番号 (监控改了行上的番号): 不把行挂回这次按旧番号刮到的影片, 也不按它整理.
-        renumbered = file is not None and before is not None and before.number != file.number
         if renumbered:
             current().warning(
                 "file renumbered during scrape, not linked",

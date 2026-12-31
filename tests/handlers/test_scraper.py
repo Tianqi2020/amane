@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -19,6 +20,7 @@ from amane.db.models import MediaFileStatus, Task, TaskStatus, TaskType
 from amane.db.repos import UnmaskDecisionInput
 from amane.enums import GenreMappingAction, GenreMappingOrigin, MetadataField, SiteName, UnmaskDecisionAction
 from amane.handlers import CacheKind, RefreshHandler, RefreshPayload, ScanMode, ScrapeHandler, ScrapePayload
+from amane.handlers import scrape as scrape_module
 from amane.library import (
     CleanupInventory,
     InventorySource,
@@ -128,7 +130,7 @@ class TestScrapeHandler:
         assert metadata.title == "Mock Title"
 
     @pytest.mark.asyncio(loop_scope="function")
-    async def test_file_renumbered_during_scrape_is_not_linked(self, repo: Repository, resource_store):
+    async def test_file_renumbered_during_scrape_is_not_linked(self, repo: Repository, resource_store, monkeypatch):
         """(fork) 刮削进行中监控把行改成了新番号: 跑完不把行挂回旧番号的影片 (Q506 复核)."""
         media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
         media_id = media.id
@@ -145,6 +147,8 @@ class TestScrapeHandler:
             resource_store=resource_store,
             pipeline_config=HotSettings(),
         )
+        identity = AsyncMock()
+        monkeypatch.setattr(scrape_module, "update_identity", identity)
         result = await handler.handle(
             ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED)
         )
@@ -153,6 +157,7 @@ class TestScrapeHandler:
         row = await repo.get_media_file(media_id)
         assert row is not None
         assert (row.number, row.metadata_id, row.status) == ("ABC-008", None, MediaFileStatus.PENDING)
+        identity.assert_not_awaited()  # 不给改了番号的文件记指向旧影片的身份待审
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_copy_duration_is_passed_to_crawlers(self, repo: Repository, resource_store):

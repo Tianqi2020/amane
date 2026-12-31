@@ -923,9 +923,10 @@ class WatcherService:
             blocked = False  # 番号换了但这次没按新番号重认 (已留告警)
             if number is not None and await self._repo.has_unfinished_move(media.id):
                 # 意图残留到下次对账 / 整理之前, 这期间的改名事后不会补认: 留一条告警让用户知道.
-                self._report_not_renumbered(media.id, dest, current, "整理或转码还没收尾")
                 number, blocked = None, True
             write = await self._repo.update_media_file_path(media.id, dest_str)
+            if blocked:
+                self._report_not_renumbered(media.id, dest, current, "整理或转码还没收尾")
             renumbered = number is not None
             if write.updated is not None and number is not None and media.metadata_id is not None:
                 try:  # (fork) 解绑前挂的影片留一条记录, 找得回来
