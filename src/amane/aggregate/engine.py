@@ -206,6 +206,7 @@ from .identity import (
     build_views,
     compare_views,
     decision_basis,
+    dispute_by_witness,
     duration_screen,
     exclude_by_witness,
     exclusions_by_key,
@@ -2104,8 +2105,14 @@ def _check_identity_scoped(
         views = rest
     elif state.witness is not None and state.main_sites:
         # 第一段没有对立站 (证据没出过手): 第二段新站里用户本人的判断 / 文件时长足以排除的, 照排.
-        forced.update(witness_excludes_new_sites(views, state.witness, state.main_sites))
-        views = [v for v in views if v.site not in forced]
+        opposed = witness_excludes_new_sites(views, state.witness, state.main_sites)
+        if state.witness_report is not None and state.witness_report.decision is WitnessDecision.UNMATCHED:
+            # (fork, Q591) 第一段已定「手改值与所有来源都对不上」: 新站同样只记存疑
+            by_site = {v.site: v for v in views}
+            witness_disputed.update({s_: dispute_by_witness(by_site[s_], state.witness) for s_ in opposed})
+        else:
+            forced.update(opposed)
+            views = [v for v in views if v.site not in forced]
     found: dict[str, SiteExclusion] = {}
     disputed: dict[str, SiteExclusion] = {}
     reopened = False

@@ -222,9 +222,10 @@ class ExcludedSource(BaseModel):
 class WitnessOutcome(BaseModel):
     """用户文件的证据参与身份核对的结果 (``aggregate.identity.WitnessReport``)."""
 
-    decision: Literal["none", "discredited", "user", "file", "vote", "duration", "held"]
+    decision: Literal["none", "discredited", "user", "file", "vote", "duration", "held", "unmatched"]
     """``user`` 用户本人定的 / ``file`` 文件时长印证 / ``vote`` 旧 NFO 加多个独立站点组 (无文件印证, 留待审) /
-    ``held`` 定不下 (对立站不供值, 留待审) / ``discredited`` 旧 NFO 失信, 照站与站之间的规则."""
+    ``held`` 定不下 (对立站不供值, 留待审) / ``discredited`` 旧 NFO 失信, 照站与站之间的规则 /
+    ``unmatched`` (fork) 手改值与所有来源都对不上 (不排除, 记存疑待审)."""
     strength: Literal["user", "file", "nfo"]
     supporting: list[str] = Field(default_factory=list)
     """与用户文件判为同一片的站."""

@@ -2350,7 +2350,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 translation_ran=translator is not None and bool(translate_hot.llm.translate_fields),
                 translation_failures=translation_failures,
                 plot_outcome=plot_result,
-                warnings=[*result.warnings, *(cast_record.warnings() if cast_record is not None else [])],
+                warnings=[
+                    *result.warnings,
+                    *_unmatched_user_warnings(result),  # (fork, Q591)
+                    *(cast_record.warnings() if cast_record is not None else []),
+                ],
                 actor_sources={name: list(keys) for name, keys in result.actor_sources.items()},
                 duration_check_failed=not duration_checked,
                 excluded_sources=[ExcludedSource.model_validate(item) for item in result.excluded_sources],
@@ -5214,6 +5218,14 @@ def _written_unverified(result: AggregateResult, source: str, snapshot: Any) -> 
         return False
     mark = snapshot.get(IDENTITY_MARK)
     return isinstance(mark, Mapping) and RESCUE_UNVERIFIED_DIMENSION in (mark.get("dimensions") or ())
+
+
+def _unmatched_user_warnings(result: AggregateResult) -> list[str]:
+    """(fork, Q591) 手改锁定的值与所有来源都对不上: 任务上说出来."""
+    if result.witness is None or result.witness.get("decision") != str(WitnessDecision.UNMATCHED):
+        return []
+    sites = "、".join(result.witness.get("opposing") or [])
+    return [f"你手改锁定的值与所有来源都对不上 ({sites}), 已记身份待审: 是同一部就选「是网上那部」, 不是就改番号"]
 
 
 def _unsupplied_kept_fields(
