@@ -167,8 +167,7 @@ async def test_costar_same_entity_listed_by_legacy_nfo_alone_is_not_withdrawn(
     meta = await repo.upsert_metadata("HU-1B", actors=["旧芸名花子"], field_sources={"actors": field_source})
     assert meta.id is not None
     [actor] = await repo.get_actors_by_names(["旧芸名花子"])
-    actor.aliases = ["新芸名桜子"]
-    await repo.save_actor(actor)
+    assert actor.id is not None and await repo.add_actor_alias(actor.id, "新芸名桜子")
     await repo.replace_costar_records(meta.id, [_entry("新芸名桜子", groups=["javbus"])])
     p = await preview(repo, RejudgeKind.COSTAR)
     assert p.counts.get("withdraw", 0) == (1 if withdrawn else 0)
