@@ -309,7 +309,8 @@ function TitleDetailPage() {
   async function handleDelete() {
     const ok = await confirm({
       title: t("common:actions.delete"),
-      message: t("confirmDelete", { id }),
+      // (fork) 显示认得出的番号, 不是内部 id.
+      message: t("confirmDelete", { name: data?.metadata.number || `#${id}` }),
       confirmLabel: t("common:actions.delete"),
     });
     if (!ok) return;

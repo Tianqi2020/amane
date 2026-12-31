@@ -38,9 +38,17 @@ export interface CronPickerProps {
   onChange: (expression: string) => void;
   label?: string;
   disabled?: boolean;
+  /** (fork) 只提供这些模式; 缺省全部. */
+  kinds?: readonly CronKind[];
 }
 
-export function CronPicker({ value, onChange, label, disabled = false }: CronPickerProps) {
+export function CronPicker({
+  value,
+  onChange,
+  label,
+  disabled = false,
+  kinds = CRON_KINDS,
+}: CronPickerProps) {
   const { t } = useTranslation("schedules");
   const parsed = parseCron(value);
   // 模式粘在本地: 「高级」下即使表达式恰好能解析成每天/每周, 也不跳回可视化, 避免编辑到一半被打断.
@@ -60,7 +68,7 @@ export function CronPicker({ value, onChange, label, disabled = false }: CronPic
       <Stack gap="sm" mt={6}>
         <EnumToggle
           fullWidth
-          options={CRON_KINDS}
+          options={kinds}
           value={kind}
           disabled={disabled}
           onChange={handleKindChange}

@@ -27,6 +27,7 @@ import { BARRED_VERDICTS, useLineageLabels } from "@/components/metadata/lineage
 import { EmptyState } from "@/components/common/empty-state";
 import { TabToolbar } from "@/components/common/tab-toolbar";
 import { SortableTh } from "@/components/common/sortable-th";
+import { confirm } from "@/lib/confirm";
 import { extractErrorMessage } from "@/lib/api-error";
 import { useLocalSort, useSortedRows, type SortAccessors } from "@/lib/table-sort";
 import { notificationColor, toneColor } from "@/lib/ui-colors";
@@ -342,7 +343,15 @@ export function LineagePanel({
     if (!result) return;
     const suspects: Record<string, string[]> = {};
     for (const number of selected) suspects[number] = result.suspect_sites[number] ?? [];
-    rescrape.mutate({ body: { suspects } });
+    const title = t("rescrape.button", { n: selected.size });
+    void confirm({
+      title,
+      message: t("rescrape.confirm", { n: selected.size }),
+      confirmLabel: title,
+      danger: false,
+    }).then((ok) => {
+      if (ok) rescrape.mutate({ body: { suspects } });
+    });
   };
 
   return (
@@ -393,7 +402,10 @@ export function LineagePanel({
         />
         <Select
           label={t("filter.duration")}
-          data={DURATION_OPTIONS}
+          data={DURATION_OPTIONS.map((v) => ({
+            value: v,
+            label: t(`durationRelation.${v as "match"}`),
+          }))}
           value={duration}
           onChange={setDuration}
           clearable
@@ -462,7 +474,9 @@ export function LineagePanel({
                 <Table.Tr key={`${i.number}-${i.kind}-${i.field ?? ""}-${idx}`}>
                   <Table.Td>{i.number}</Table.Td>
                   <Table.Td>{i.field ?? "—"}</Table.Td>
-                  <Table.Td>{i.kind}</Table.Td>
+                  <Table.Td>
+                    {t(`issueKind.${i.kind as "unsourced"}`, { defaultValue: i.kind })}
+                  </Table.Td>
                   <Table.Td>{i.detail}</Table.Td>
                 </Table.Tr>
               ))}
@@ -554,7 +568,9 @@ export function LineagePanel({
                           {labels.verdict(r.verdict)}
                         </Badge>
                       )}
-                      {r.later_verdicts.length > 0 ? ` → ${r.later_verdicts.join("/")}` : ""}
+                      {r.later_verdicts.length > 0
+                        ? ` → ${r.later_verdicts.map(labels.verdict).join("/")}`
+                        : ""}
                     </Table.Td>
                     <Table.Td>{r.judged_at}</Table.Td>
                   </Table.Tr>

@@ -114,7 +114,7 @@ export function TestModeCard() {
       <Stack gap="sm">
         <Group gap="xs">
           <Text fw={600}>{t("testMode.cardTitle")}</Text>
-          <Badge color={data.enabled ? "orange" : "gray"} variant="light">
+          <Badge color={data.enabled ? toneColor("test") : toneColor("neutral")} variant="light">
             {data.enabled ? t("testMode.stateOn") : t("testMode.stateOff")}
           </Badge>
           {data.undo_running ? (
