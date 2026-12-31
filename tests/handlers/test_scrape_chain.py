@@ -37,7 +37,7 @@ class FakeCrawler(Crawler):
         return f"https://fake.example.com/v/{number}"
 
     async def _scrape(self, url: str, options=None) -> MediaMetadata | None:
-        return self._metadata
+        return self._metadata.model_copy(update={"number": url.rsplit("/", 1)[-1]})
 
 
 def _make_handler(repo, actors: list[str], *, auto_scrape: bool) -> ScrapeHandler:

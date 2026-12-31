@@ -9,7 +9,7 @@ import pytest
 
 from amane.crawlers.base import Crawler
 from amane.crawlers.http import HttpClient
-from amane.crawlers.models import MediaMetadata, SearchQuery
+from amane.crawlers.models import FileDuration, MediaMetadata, SearchQuery
 from amane.crawlers.parsing import is_listed_number, matching_number_indexes
 from amane.crawlers.sites.getchu import GetchuCrawler
 from amane.crawlers.sites.giga import GigaCrawler
@@ -136,10 +136,10 @@ async def test_giga_detail_must_match(page_number: str, kept: bool, monkeypatch:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("duration", [None, 3600.0])
+@pytest.mark.parametrize("duration", [None, FileDuration(3600.0, 5.0, 5.0)])
 @pytest.mark.parametrize(("page_number", "kept"), [("ABC-021", False), ("ABC-020", True)])
 async def test_javdb_single_hit_is_checked(
-    monkeypatch: pytest.MonkeyPatch, duration: float | None, page_number: str, kept: bool
+    monkeypatch: pytest.MonkeyPatch, duration: FileDuration | None, page_number: str, kept: bool
 ) -> None:
     """检索只给一条也核详情页番号 (有没有文件时长两条路都核)."""
     crawler = JavDBCrawler(client=HttpClient(web=AsyncMock()))
