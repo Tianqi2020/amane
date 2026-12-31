@@ -919,3 +919,68 @@ def test_data_usage_removal_refuses_a_volume_mount(tmp_path: Path, monkeypatch: 
 
     assert os.path.lexists(link)
     assert (target / "keep.bin").read_bytes() == b"x"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="目录交接点只有 Windows 有")
+def test_deleting_a_junction_in_the_trash_is_refused_when_its_target_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "lib"
+    target = root / "target"
+    target.mkdir(parents=True)
+    (target / "keep.bin").write_bytes(b"x")
+    link = root / ".amane_trash" / "j"
+    link.parent.mkdir()
+    make_junction(link, target)
+
+    def readlink(path: object, **kwargs: object) -> str:
+        raise OSError("denied")
+
+    monkeypatch.setattr(os, "readlink", readlink)
+
+    outcome = delete_target.sync(link, library_root=root)
+
+    assert outcome.status == "failed"
+    assert "cannot read the link target" in (outcome.error or "")
+    assert os.path.lexists(link)
+    assert (target / "keep.bin").read_bytes() == b"x"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="目录交接点只有 Windows 有")
+def test_removing_a_tree_goes_on_when_a_junction_vanishes_during_the_mount_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "target"
+    target.mkdir()
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    link = tree / "j"
+    make_junction(link, target)
+
+    def vanish(path: Path) -> bool:
+        path.rmdir()  # 别人先摘掉了
+        raise FileNotFoundError(path)
+
+    monkeypatch.setattr(fsops, "is_volume_mount", vanish)
+
+    fsops.rmtree_nofollow(tree)
+
+    assert not tree.exists()
+    assert target.is_dir()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="目录交接点只有 Windows 有")
+def test_a_junction_is_recognised_from_the_one_lstat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """再查一次是不是链接出错时 (``is_name_surrogate_dir`` 返回假), 不能顺着 junction 删进去."""
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "keep.bin").write_bytes(b"x")
+    tree = tmp_path / "tree"
+    (tree / "d").mkdir(parents=True)
+    make_junction(tree / "d" / "j", target)
+    monkeypatch.setattr(fsops, "is_name_surrogate_dir", lambda path: False)
+
+    fsops.rmtree_nofollow(tree)
+
+    assert not tree.exists()
+    assert (target / "keep.bin").read_bytes() == b"x"

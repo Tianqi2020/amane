@@ -681,8 +681,8 @@ def rmtree_nofollow(path: Path) -> None:
         refuse_volume_mount(path)
         path.rmdir()
     elif path.is_dir():
-        _refuse_nested_mounts(path)
         if sys.platform == "win32":
+            _refuse_nested_mounts(path)
             _remove_tree_nofollow(path)
         else:  # 别处没有名称代理目录; 标准库的实现另防着中途把子目录换成符号链接
             shutil.rmtree(path)
@@ -731,7 +731,8 @@ def _refuse_nested_mounts(directory: Path) -> None:
         return
     for child in children:
         if is_name_surrogate_dir(child):
-            refuse_volume_mount(child)
+            with contextlib.suppress(FileNotFoundError):  # 过一遍的途中被别人拿走了
+                refuse_volume_mount(child)
         else:
             _refuse_nested_mounts(child)
 
