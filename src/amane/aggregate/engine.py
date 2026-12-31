@@ -4816,7 +4816,10 @@ async def _fetch_one(
                 )
             )
 
+    request_failed = False  # (fork, Q594) 请求没做成 (不含「没有这部片」)
+
     async def _fetch() -> MediaMetadata | None:
+        nonlocal request_failed
         # (fork) 上次明确答复「没有」且还在有效期内: 直接沿用, 不发请求也不记尝试 (``sources.answered``)
         if (
             pin is None
@@ -4841,6 +4844,7 @@ async def _fetch_one(
                     notes.extend(collector.notes)  # (fork)
                     probe_errors.extend(collector.probe_errors)
         except SourceError as exc:
+            request_failed = exc.reason is not FailureReason.NOT_FOUND
             if failures is not None:
                 failures[node.cache_key] = exc.reason
             if exc.detail == BROWSER_PAUSED_DETAIL:
@@ -4869,6 +4873,7 @@ async def _fetch_one(
             )
             raise
         except Exception as exc:
+            request_failed = True
             _attempt("error", type(exc).__name__)
             raise
         if found is None:
@@ -4901,6 +4906,13 @@ async def _fetch_one(
             and (reused := _use_cached(hit=False)) is not None
         ):
             return reused
+        # (fork, Q594) 强制刷新 (这次没带缓存) 时站点请求失败: 退回库里它自己的旧快照 (同点名重刮), 不让它整票缺席、字段临时改取别的站.
+        if request_failed and raw_cached is None and pin is None and node.cache_key not in (clue_mismatch or ()):
+            old = _find_snapshot(_FROZEN_RAW.get(), site, lang)
+            if old and retry_decision(old) not in ("skip", "refetch"):
+                cached = dict(old)
+                if (reused := _use_cached(hit=False)) is not None:
+                    return reused
         return node, None
     normalized = _normalize_source_text(fetched, site)
     _keep_full_cast(normalized, raw_cached or _find_snapshot(_FROZEN_RAW.get(), site, lang))  # (fork)
