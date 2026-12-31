@@ -28,6 +28,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listRootsOptions } from "@/client/@tanstack/react-query.gen";
 import type { FileItem } from "@/client/types.gen";
+import { QueryError } from "@/components/common/query-error";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { useFileList } from "@/hooks/use-files";
 import { extractErrorMessage } from "@/lib/api-error";
@@ -81,7 +82,8 @@ export function FileBrowser({
     enabled: !atComputer,
   });
   // 放行范围也用它判断 (向上、面包屑), 所以总是取.
-  const { data: roots } = useQuery(listRootsOptions());
+  const rootsQuery = useQuery(listRootsOptions());
+  const { data: roots } = rootsQuery;
   // (fork) 资源管理器式的后退 / 前进: 记的是导航前所在的规范位置.
   const [backStack, setBackStack] = useState<string[]>([]);
   const [forwardStack, setForwardStack] = useState<string[]>([]);
@@ -418,6 +420,9 @@ export function FileBrowser({
           {atComputer && (
             <ScrollArea h="100%">
               <Stack gap={0}>
+                {rootsQuery.isError && (
+                  <QueryError error={rootsQuery.error} onRetry={() => void rootsQuery.refetch()} />
+                )}
                 {(roots?.drives ?? []).map((d, idx) => (
                   <UnstyledButton
                     key={d.path}

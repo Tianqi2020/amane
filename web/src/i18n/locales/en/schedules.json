@@ -105,7 +105,8 @@
     "utcCron": "{{cron}} (UTC)"
   },
   "actions": {
-    "trigger": "Trigger"
+    "trigger": "Trigger",
+    "triggerCleanupConfirm": "Run cleanup now: records with missing files and unreferenced resource files are deleted. This cannot be undone."
   },
   "confirm": {
     "deleteTitle": "Delete Schedule",

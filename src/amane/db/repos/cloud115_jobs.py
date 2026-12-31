@@ -23,7 +23,7 @@ from ..cloud115_models import (
 from ..cloud115_sort import Cloud115JobSortField, job_order
 from ..discard import DiscardRecord
 from ..models import DiscardPack, Metadata, SortOrder
-from .base import RepositoryMixinBase, chunks
+from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -334,6 +334,7 @@ class Cloud115JobsRepoMixin(RepositoryMixinBase):
         影片已不是弃置状态、或记录里没有这个包时返回假, 什么都不写.
         """
         async with self._write_session() as session:
+            await acquire_write_lock(session)
             film = await session.get(Metadata, metadata_id)
             if film is None or film.discarded_at is None:
                 return False

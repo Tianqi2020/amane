@@ -30,6 +30,7 @@ import { SelectionBar } from "@/components/common/selection-bar";
 import { SortableTh } from "@/components/common/sortable-th";
 import { TabToolbar } from "@/components/common/tab-toolbar";
 import { PathPicker } from "@/components/path-picker";
+import { confirm } from "@/lib/confirm";
 import { type SortAccessors, useSortedRows } from "@/lib/table-sort";
 import { toneColor } from "@/lib/ui-colors";
 import {
@@ -153,7 +154,14 @@ export function TranscodeOriginalsTab() {
       return;
     }
     const paths = movable.map((item) => item.path);
-    move.mutate({ body: { paths } }, { onSuccess: () => setChosen(new Set()) });
+    void confirm({
+      title: t("originals.move"),
+      message: t("originals.moveConfirm", { count: paths.length, folder: sourceFolder }),
+      confirmLabel: t("originals.move"),
+      danger: false,
+    }).then((ok) => {
+      if (ok) move.mutate({ body: { paths } }, { onSuccess: () => setChosen(new Set()) });
+    });
   }
 
   return (
