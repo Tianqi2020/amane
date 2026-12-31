@@ -170,7 +170,7 @@ async def test_auto_merge_uses_current_name_and_undo_returns_to_pending(repo: Re
 
 
 async def test_costar_old_nfo_list_is_not_evidence(repo: Repository) -> None:
-    """第六批 D 路: 名单里已有他就撤回, 不论名单来自旧 NFO (网上来源也列了他, 补他进名单什么都不变) 还是网上来源; 原因文字写明区别."""
+    """名单里已有他、两个站点组也列了他就撤回, 名单来自旧 NFO 还是网上来源都一样; 原因文字写明区别."""
     nfo = await repo.upsert_metadata("HUNT-797", actors=["永井みひな"], field_sources={"actors": "local_nfo"})
     web = await repo.upsert_metadata("STSK-078", actors=["永井みひな"], field_sources={"actors": "javbus"})
     assert nfo.id is not None and web.id is not None
@@ -178,9 +178,9 @@ async def test_costar_old_nfo_list_is_not_evidence(repo: Repository) -> None:
         "name": "永井みひな",
         "status": "pending",
         "reason": "single_source",
-        "sources": ["javbus"],
-        "groups": ["javbus"],
-        "written": {"javbus": "永井みひな"},
+        "sources": ["javbus", "avbase"],
+        "groups": ["javbus", "avbase"],
+        "written": {"javbus": "永井みひな", "avbase": "永井みひな"},
     }
     await repo.replace_costar_records(nfo.id, [entry])
     await repo.replace_costar_records(web.id, [entry])

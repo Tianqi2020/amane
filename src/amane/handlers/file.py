@@ -1533,6 +1533,7 @@ async def commit_organized_media_file(
         source_library = await repo.get_library(media.library_id)
         source_root = source_library.root_for(media.path) if source_library is not None else str(library_root)
         # (fork) 读不到不等于不在: 网络盘此刻断开时保留这一行.
+        # 只看 absent、不看 root 是否为空: 整理把最后一部片挪出收件库后, 源库根本来就是空的.
         if (await confirm_missing({media.id: media.path}, source_root)).absent:
             await repo.delete_media_file(media.id, record=False)
         return True

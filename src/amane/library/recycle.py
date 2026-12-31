@@ -260,11 +260,12 @@ def tree_size(path: Path, on_entry: Callable[[], None] | None = None) -> int:
 
 
 def _is_link(st: os.stat_result) -> bool:
-    return stat.S_ISLNK(st.st_mode)
+    # (fork) Windows 的 junction/挂载点 lstat 是目录, 也按链接算: 台账记链接, 不遍历、不计目标的大小.
+    return stat.S_ISLNK(st.st_mode) or is_name_surrogate(st)
 
 
 def _is_real_dir(st: os.stat_result) -> bool:
-    return stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode)
+    return stat.S_ISDIR(st.st_mode) and not _is_link(st)
 
 
 MAX_OVERFLOW_BATCHES = 1000
