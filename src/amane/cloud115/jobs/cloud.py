@@ -49,6 +49,7 @@ if TYPE_CHECKING:
     from collections.abc import Coroutine, Mapping, Sequence
 
     from ...config import ForumConfig
+    from ...config.manager import Cloud115Config
     from ...db.repos.cloud115 import FileRow
     from ...db.repository import Repository
     from ..api import Entry
@@ -147,13 +148,14 @@ class _CloudDownload:
             await self._queue_fetch()
             return
         if self._state.skip:
+            if self._state.blocked:  # 不等旧任务了, 换下一组
+                failures.item_ok(_OLD_TASK, self._job_id)
+                await self._save(blocked=[])
             await self._give_up("你要换一个帖子")
         if self._state.confirmed_at is not None:
             await self._replace_confirmed()
-        elif self._state.blocked and not self._state.hashes:
-            # 用户点了重试: 挡住的那几组再看一次, 旧任务可能已经手动删了
-            keys = {item.key for item in self._state.blocked}
-            await self._save(tried=[key for key in self._state.tried if key not in keys])
+        elif not self._state.hashes and replaceable_unasked(self._ctx.hot.cloud115, self._state):
+            await self._replace_confirmed(auto=True)
         while not self._plan.cloud_files:
             try:
                 if not self._state.hashes:
@@ -180,8 +182,6 @@ class _CloudDownload:
         if (chosen := next((item for item in sets if item.key == self._state.prefer), None)) is not None:
             return chosen
         fresh = next((item for item in sets if item.key not in self._state.tried), None)
-        if fresh is None and self._state.blocked:
-            raise await self._ask()
         if fresh is None:
             failures = "; ".join(self._state.failures[-5:])
             await self._save(tried=[], failures=[])  # 用户点重试时从头再试一遍
@@ -226,6 +226,10 @@ class _CloudDownload:
             raise JobTrouble(Cloud115JobProblem.NO_QUOTA, "这个月的云下载配额用完了")
         accepted = (AddOutcome.ADDED, AddOutcome.EXISTS)
         refused = next((link for link in added if link.outcome not in accepted), None)
+        if refused is None and any(
+            link.outcome is AddOutcome.EXISTS and value is None for link, value in zip(added, hashes, strict=True)
+        ):
+            await self._unidentified()
         if refused is not None or None in hashes:
             raise _NoFilm((refused.message if refused is not None else "") or "115 不收这个链接")
         logger.info("cloud115 cloud download submitted", job=self._job_id, links=len(links.urls))
@@ -341,16 +345,13 @@ class _CloudDownload:
     # --- 旧任务挡住重下 ---
 
     async def _blocked(self, old: Sequence[CloudTask], why: str) -> None:
-        """(fork) 115 上早有的任务挡住了这一组: 设置允许且认得出是我们交的就撤掉重交, 否则记下等用户确认, 先试下一组."""
+        """(fork) 115 说链接已在下载列表、而那条旧任务的结果不能用: 设置开着就撤掉重交, 否则停下等用户确认.
+
+        不换下一组: 链接按外挂字幕优先、清晰度排序, 这一组最合用户要求.
+        """
         state = self._state
-        links = next(
-            (
-                item
-                for item in await film_link_sets(self._repo, self._ctx.hot.forum, self._job.number)
-                if item.key == state.current
-            ),
-            None,
-        )
+        sets = await film_link_sets(self._repo, self._ctx.hot.forum, self._job.number)
+        links = next((item for item in sets if item.key == state.current), None)
         entry = BlockedLinks(
             key=state.current or "",
             title=state.title,
@@ -359,12 +360,9 @@ class _CloudDownload:
             tasks=[_snapshot(task) for task in old],
         )
         hashes = [task.info_hash for task in old]
-        if (
-            self._ctx.hot.cloud115.replace_blocking_tasks
-            and not set(hashes) & set(state.no_auto)
-            and await self._handed_over(old)
-            and await self._users_of(hashes) is None
-        ):
+        if set(hashes) & set(state.no_auto):
+            entry.why = f"{why}; 撤过一次旧任务后重新新建, 115 仍说已在下载列表"
+        if _allowed_unasked(self._ctx.hot.cloud115, state, hashes) and await self._users_of(hashes) is None:
             await self._replace([entry], f"设置「{_SETTING}」开着", auto=True)
             return
         ours, maybe = _owned(state)
@@ -374,40 +372,47 @@ class _CloudDownload:
             hashes=[],
             ours=[],
             maybe=[value for value in maybe if value not in hashes],
-            blocked=[*(item for item in state.blocked if item.key != entry.key), entry],
-            no_auto=list(dict.fromkeys([*state.no_auto, *hashes])),
-            tried=list(dict.fromkeys([*state.tried, entry.key])),
-            current=None,
+            blocked=[entry],
             percent=0.0,
         )
+        raise await self._ask()
+
+    async def _unidentified(self) -> None:
+        """(fork) 115 说已在下载列表, 却认不出是哪一条: 一条也不撤, 让用户自己到 115 上处理."""
+        ours, maybe = _owned(self._state)
+        await _cancel(self._cloud, ours, self._ctx.board)
+        await self._save(hashes=[], ours=[], maybe=maybe, current=None, sent=None)
+        text = (
+            f"{self._job.number}: 115 说下载列表里已有同样的任务, 但认不出是哪一条, 没撤. "
+            "请到 115 云下载里自己删掉后点重试"
+        )
+        failures.item(
+            _OLD_TASK,
+            self._job_id,
+            "{n} 件云下载, 被 115 上的旧离线任务挡住, 等你处理",
+            text,
+            hint="到 115 网页的云下载里删掉旧任务, 再到传输页点重试",
+        )
+        raise JobTrouble(Cloud115JobProblem.OLD_TASK, text)
 
     async def _ask(self) -> JobTrouble:
-        """(fork) 别的组都不行了: 停下等用户确认撤旧任务."""
+        """(fork) 停下等用户确认撤旧任务."""
         state = self._state
-        lines = [_described(task, state) for item in state.blocked for task in item.tasks]
-        why = "; ".join(dict.fromkeys(item.why for item in state.blocked))
-        count = f"{len(lines)} 条" if len(lines) > 1 else "1 条"
+        lines = [_described(task, state) for task in state.blocked[0].tasks]
+        why = state.blocked[0].why
+        count = f"{len(lines)} 条"
         first = state.blocked[0].tasks[0]
         failures.item(
             _OLD_TASK,
             self._job_id,
-            "{n} 件云下载, 被 115 上的旧离线任务挡住, 等你确认",
+            "{n} 件云下载, 被 115 上的旧离线任务挡住, 等你处理",
             f"{self._job.number}: 旧任务挡住重下 ({count}). 编号 {first.info_hash}, {_place(first.folder_id, state)}",
             hint="到「115 网盘 › 传输」里确认撤掉旧任务并重下",
         )
         return JobTrouble(
             Cloud115JobProblem.OLD_TASK,
             f"{self._job.number}: 115 上的旧离线任务挡住了重下 ({why}), 共 {count}: {'; '.join(lines)}. "
-            "确认后撤掉并重下",
-        )
-
-    async def _handed_over(self, old: Sequence[CloudTask]) -> bool:
-        """(fork) 这些任务是不是都认得出是我们亲手交过的: 做完的件记着, 且加入时间、文件夹、下好的文件都对得上."""
-        done = await self._repo.cloud115_done_jobs(self._job.match_key, Cloud115JobKind.CLOUD)
-        records = [cloud for job in done if (cloud := plan_of(job).cloud) is not None and cloud.checked]
-        return all(
-            any(task.info_hash in cloud.ours and _same_task(cloud.marks.get(task.info_hash), task) for cloud in records)
-            for task in old
+            "确认后只撤这条任务记录 (不删已下载的文件) 并重下",
         )
 
     async def _users_of(self, hashes: Sequence[str]) -> str | None:
@@ -420,32 +425,37 @@ class _CloudDownload:
                     return job.number
         return None
 
-    async def _replace_confirmed(self) -> None:
-        """(fork) 用户确认过: 真撤之前再读一次列表, 和当时给他看的比, 变了就重新问."""
+    async def _replace_confirmed(self, *, auto: bool = False) -> None:
+        """(fork) 用户确认过 (``auto``: 停下以后打开了设置): 真撤之前再读一次列表, 和当时记下的比, 变了就重新问."""
         state = self._state
-        assert state.confirmed_at is not None
-        hashes = [task.info_hash for item in state.blocked for task in item.tasks]
+        item = state.blocked[0]
+        hashes = [task.info_hash for task in item.tasks]
         self._ctx.board.forget()
         found = await self._ctx.board.find(self._cloud, hashes)
         changed = False
-        entries: list[BlockedLinks] = []
-        for item in state.blocked:
-            tasks = []
-            for shown in item.tasks:
-                now = found.get(shown.info_hash)
-                if now is not None and _shown(_snapshot(now)) != _shown(shown):
-                    changed = True
-                    shown = _snapshot(now)
-                tasks.append(shown)
-            entries.append(item.model_copy(update={"tasks": tasks}))
+        tasks: list[TaskSnapshot] = []
+        for shown in item.tasks:
+            now = found.get(shown.info_hash)
+            if now is not None and _shown(_snapshot(now)) != _shown(shown):
+                changed = True
+                shown = _snapshot(now)
+            tasks.append(shown)
         other = await self._users_of(hashes)
         if changed or other is not None:
-            await self._save(blocked=entries, confirmed_at=None)
+            await self._save(
+                blocked=[item.model_copy(update={"tasks": tasks})],
+                confirmed_at=None,
+                held=list(dict.fromkeys([*state.held, *hashes])),
+            )
             asked = await self._ask()
             reason = f"番号 {other} 的件还在用这条任务, 没撤" if other is not None else "任务有变化, 没撤, 请重新确认"
             raise JobTrouble(asked.problem, f"{reason}. {asked.detail}")
+        if auto:
+            await self._replace([item], f"设置「{_SETTING}」开着", auto=True)
+            return
+        assert state.confirmed_at is not None
         at = state.confirmed_at.astimezone().strftime("%Y-%m-%d %H:%M")
-        await self._replace(state.blocked, f"你在 {at} 点了确认")
+        await self._replace([item], f"你在 {at} 点了确认")
 
     async def _replace(self, entries: Sequence[BlockedLinks], why: str, *, auto: bool = False) -> None:
         """(fork) 撤掉挡路的旧任务 (已经不在的不用撤), 记下来, 之后马上重交第一组."""
@@ -456,6 +466,18 @@ class _CloudDownload:
         ours, maybe = _owned(state)
         ours, maybe = await _verified(self._cloud, self._ctx.board, state, ours, maybe)
         wanted = list(dict.fromkeys([*ours, *present]))
+        for item in entries:
+            for task in item.tasks:
+                if task.info_hash in present:
+                    logger.info(
+                        "cloud115 removing blocking task",
+                        job=self._job_id,
+                        task=task.info_hash,
+                        added_at=str(task.added_at),
+                        folder=task.folder_id,
+                        status=task.status,
+                        why=why,
+                    )
         refused, left = await _cancel_ours(self._cloud, wanted, self._ctx.board)
         if left:
             await self._save(confirmed_at=None)
@@ -465,7 +487,7 @@ class _CloudDownload:
             for task in item.tasks:
                 if task.info_hash not in present:
                     continue
-                removed.append(f"{_described(task, state)}, 链接 {' '.join(item.urls)}")
+                removed.append(f"{_described(task, state)}, 状态 {task.status}, 链接 {' '.join(item.urls)}")
                 await self._record_removal(task, item.urls, why)
         notes = [note for note in state.notes if not any(value in note for value in present)]
         if removed:
@@ -479,15 +501,14 @@ class _CloudDownload:
                     hint=f"每条记在传输页那一件上; 不想自动撤就关掉「{_SETTING}」",
                 )
         failures.item_ok(_OLD_TASK, self._job_id)
-        keys = {item.key for item in entries}
         await self._save(
             hashes=[],
             ours=[],
             maybe=[value for value in maybe if value not in hashes],
-            blocked=[item for item in state.blocked if item.key not in keys],
+            blocked=[],
             confirmed_at=None,
             prefer=entries[0].key,
-            tried=[key for key in state.tried if key not in keys],
+            tried=[key for key in state.tried if key != entries[0].key],
             marks={key: mark for key, mark in state.marks.items() if key not in hashes},
             no_auto=list(dict.fromkeys([*state.no_auto, *hashes])),
             notes=notes,
@@ -509,7 +530,7 @@ class _CloudDownload:
                 name_before=task.name,
                 parent_before=task.folder_id,
                 path_before=" ".join(urls),
-                error=f"{self._job.number}: {why}; 任务加入时间 {added}",
+                error=f"{self._job.number}: {why}; 任务加入时间 {added}, 状态 {task.status}",
             )
         )
         await self._repo.record_unrestorable(
@@ -566,16 +587,13 @@ class _CloudDownload:
     # --- 下好以后 ---
 
     async def _mark(self, found: Mapping[str, CloudTask]) -> None:
-        """(fork) 记下亲手交的任务第一次见到时的样子, 下好时补上文件编号."""
+        """(fork) 记下亲手交的任务第一次见到时的样子: 以后认列表里的还是不是它."""
         ours, _ = _owned(self._state)
         marks = dict(self._state.marks)
         for key in ours:
             if (task := found.get(key)) is None:
                 continue
-            if (mark := marks.get(key)) is None:
-                marks[key] = _snapshot(task)
-            elif mark.file_id is None and task.status is CloudTaskStatus.DONE and _same_place(mark, task):
-                marks[key] = mark.model_copy(update={"file_id": task.entry_id})
+            marks.setdefault(key, _snapshot(task))
         if marks != self._state.marks:
             await self._save(marks=marks)
 
@@ -712,7 +730,6 @@ def _snapshot(task: CloudTask) -> TaskSnapshot:
         name=task.name,
         added_at=task.added_at,
         folder_id=task.folder_id,
-        file_id=task.entry_id if task.status is CloudTaskStatus.DONE else None,
         status=str(task.status),
     )
 
@@ -724,14 +741,6 @@ def _shown(task: TaskSnapshot) -> tuple[str, datetime | None, str | None, str]:
 
 def _same_place(mark: TaskSnapshot, task: CloudTask) -> bool:
     return (mark.added_at, mark.folder_id) == (task.added_at, task.folder_id)
-
-
-def _same_task(mark: TaskSnapshot | None, task: CloudTask) -> bool:
-    """(fork) 编号一样不算数: 加入时间、文件夹、下好的文件都有值且全对上."""
-    if mark is None:
-        return False
-    values = (mark.added_at, mark.folder_id, mark.file_id)
-    return None not in values and values == (task.added_at, task.folder_id, task.entry_id)
 
 
 async def _verified(
@@ -761,6 +770,18 @@ def _place(folder_id: str | None, state: CloudProgress) -> str:
 def _described(task: TaskSnapshot, state: CloudProgress) -> str:
     added = task.added_at.astimezone().strftime("%Y-%m-%d %H:%M") if task.added_at else "没给"
     return f"{task.name} (编号 {task.info_hash}, 加入时间 {added}, {_place(task.folder_id, state)})"
+
+
+def _allowed_unasked(config: Cloud115Config, state: CloudProgress, hashes: Sequence[str]) -> bool:
+    """(fork) 能不能不问就撤: 设置开着, 没撤过 (不撤第二次), 也不是撤前发现变了、要用户自己点的."""
+    return config.replace_blocking_tasks and not set(hashes) & {*state.no_auto, *state.held}
+
+
+def replaceable_unasked(config: Cloud115Config, state: CloudProgress) -> bool:
+    """(fork) 停着等确认的件, 按现在的设置不用等了."""
+    if not state.blocked or state.confirmed_at is not None:
+        return False
+    return _allowed_unasked(config, state, [task.info_hash for task in state.blocked[0].tasks])
 
 
 def _owned(state: CloudProgress) -> tuple[list[str], list[str]]:

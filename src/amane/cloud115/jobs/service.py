@@ -35,7 +35,7 @@ from ..scope import Scope
 from ..session_store import clear_session
 from ..stops import TRANSFER_FOLDER, Cloud115PauseReason, NotReady, check_rar, local_limit, work_folder
 from ..transfer.slots import Lane
-from .cloud import cloud_download, drop_canceled, fetch_job
+from .cloud import cloud_download, drop_canceled, fetch_job, replaceable_unasked
 from .cloud_move import cloud_move
 from .fetch import fetch_copies
 from .pack_upload import upload_packs
@@ -437,6 +437,18 @@ class JobService:
             if turn.stage is not None and row.id is not None and job.status != Cloud115JobStatus.WORKING:
                 await self._repo.change_transcode_turn(row.id, frm=(turn.stage,), asked_at=datetime.now(UTC))
 
+    async def _queue_unblocked(self) -> None:
+        """(fork) 停着等确认旧离线任务、而设置已经打开的, 放回去做; 撤之前照样重读列表核对."""
+        config = self._hot().cloud115
+        if not config.replace_blocking_tasks:
+            return
+        jobs, _ = await self._repo.cloud115_query_jobs((Cloud115JobStatus.PROBLEM,), offset=0, limit=100_000)
+        for job in jobs:
+            if job.problem != Cloud115JobProblem.OLD_TASK or job.id is None:
+                continue
+            if (cloud := plan_of(job).cloud) is not None and replaceable_unasked(config, cloud):
+                await self.retry(job.id)
+
     async def _tell_turns(self, job: Cloud115Job, reason: str) -> None:
         """传输做不下去或被取消: 记到这部片等着传的件上, 不再自动排, 用户点「接着做」重来."""
         if job.kind != Cloud115JobKind.TRANSCODED:
@@ -463,6 +475,7 @@ class JobService:
             return
         await self._queue_discards()
         await self._queue_transcoded()
+        await self._queue_unblocked()
         latest = await self._repo.cloud115_latest_scan()
         if latest is None or latest.id is None or not latest.completed:
             return

@@ -149,7 +149,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 `rar_path` (Rar.exe, 默认到常见安装位置与 PATH 里找; 要 7.12 及以上, 低了健康检查 `GET /health` 的 `warnings` 里提示, 只给已登录的请求)、`archive_root` (本机的等待上传文件夹, 空则功能不可用; 与 115 上的 `cloud115.archive_root` 无关)、`password` (默认密码, 网盘原档也用它) 与 `video_password` / `data_password` / `internal_password` (空则用默认; 四个都空不加密)、`recovery_percent` (0 到 10)、`preset_reasons` (新原因由弃置接口自动并入). `archive_root` 必须是绝对路径, `PATCH /config` 另校验它不在任何媒体库之内也不包住任何库 (422). 用过的密码各有编号存在隐藏字段 `keys` 里 (服务端维护), 密码字段都属密钥, 进 secrets 文件并在任务记录导出里脱敏. 流程见 [task-system.md](task-system.md) 弃置, 包与钥匙见 [fork-discard.md](fork-discard.md).
 
-`cloud115.replace_blocking_tasks` (默认关): 重下时 115 上早有的离线任务挡住了 (下载失败、文件不在、里面没有影片), 关着时件停在 `old_task` 等用户确认; 打开后只对记着亲手交过、标识全对得上的旧任务直接撤掉重下, 其余仍要确认. 流程见 [cloud115.md](cloud115.md) 云下载.
+`cloud115.replace_blocking_tasks` (默认关): 重下时 115 说下载列表里已有同样的任务、而那条任务的结果不能用时, 关着时件停在 `old_task` 等用户确认, 打开后直接撤掉那条任务 (不删文件) 并重下. 流程见 [cloud115.md](cloud115.md) 云下载.
 
 ## `facet_dedup` (Hot)
 

@@ -98,8 +98,6 @@ class TaskSnapshot(BaseModel):
     name: str = ""
     added_at: datetime | None = None
     folder_id: str | None = None
-    file_id: str | None = None
-    """下好的文件或文件夹 (115 的 ``delete_file_id``)."""
     status: str = ""
 
 
@@ -169,7 +167,9 @@ class CloudProgress(BaseModel):
     prefer: str | None = None
     """(fork) 撤掉旧任务后马上重交的那一组的 ``key``."""
     no_auto: list[str] = Field(default_factory=list)
-    """(fork) 问过用户或撤过的旧任务编号: 不再自动撤."""
+    """(fork) 撤过的旧任务编号: 撤完重交仍说已有的, 不再自动撤."""
+    held: list[str] = Field(default_factory=list)
+    """(fork) 撤之前发现变了、或别的件在用的任务编号: 设置开着也等用户点."""
 
 
 class JobPlan(BaseModel):

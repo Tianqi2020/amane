@@ -84,7 +84,7 @@ def _detail(job: Cloud115Job, cloud: CloudProgress | None) -> str | None:
 
 
 def _blocked(job: Cloud115Job, cloud: CloudProgress | None) -> list[BlockedLinks]:
-    """(fork) 停着等确认撤掉旧离线任务的各组."""
+    """(fork) 停着等确认时被挡住的那一组."""
     waiting = (job.status, job.problem) == (Cloud115JobStatus.PROBLEM, Cloud115JobProblem.OLD_TASK)
     return cloud.blocked if waiting and cloud is not None else []
 

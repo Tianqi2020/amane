@@ -4458,7 +4458,7 @@
       },
       "replace_blocking_tasks": {
         "label": "Remove old offline tasks that block a re-download",
-        "description": "Only covers old tasks this app recorded handing over itself, whose added time, folder and downloaded file all still match. Anything else waits for you to confirm. A removed task cannot be restored"
+        "description": "When 115 says the same task is already in its download list and that task's result cannot be used: on, the old task is removed and created again (only the list record is removed, downloaded files are kept; tasks you added yourself are included); off, the transfer waits for you to confirm"
       },
       "upload_discards": {
         "label": "Upload packs after discarding",
