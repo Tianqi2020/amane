@@ -664,3 +664,18 @@ def test_bonus_disc_pack_is_not_a_compilation(kept: bool, judged: bool) -> None:
 
     assert (1 in by_id(judgment)) is judged
     assert sources(judgment, 1) == [("AAA-002", 2)]
+
+
+def test_members_named_in_the_plot() -> None:
+    """(Q474) 简介点名收录: 「収録作品」后引号里的片名按片库里同演员的片认, 番号照收, 不靠 avbase 名单."""
+    plot = "収録作品：「海辺の架空物語」「雨の日の架空授業」 ほかに ZZSB-001、ZZSB-010 の場面も。"
+    films = [
+        film(1, "ZZSB-095", title="海辺の架空物語", actors=("甲",), release="2019-01-01"),
+        film(2, "ZZSB-096", title="雨の日の架空授業", actors=("甲",), release="2019-02-01"),
+        film(3, "ZZSB-097", runtime=240, plots=(plot,), actors=("甲",)),
+        film(4, "ZZSB-001", release="2019-03-01"),
+    ]
+    result = judge(films, [])
+    assert sorted(sources(result, 3)) == [("ZZSB-001", 4), ("ZZSB-010", None), ("ZZSB-095", 1), ("ZZSB-096", 2)]
+    assert all(link.bases == frozenset({LinkBasis.PLOT}) for link in result.links if link.compilation_id == 3)
+    assert by_id(result)[3].kind is CompilationKind.SELECTION
