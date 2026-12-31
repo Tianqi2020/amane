@@ -22,7 +22,13 @@ from ...db.models import (
     UnresolvedKind,
 )
 from ...db.repo_types import FacetChange, FacetRename, MetadataFacetChange, WriteMode
-from ...db.repos import ActorFieldAlreadyResolved, ImageAlreadyResolved, ImageReviewGroupRows, ImageReviewRow
+from ...db.repos import (
+    ActorFieldAlreadyResolved,
+    ImageAlreadyResolved,
+    ImageReviewChanged,
+    ImageReviewGroupRows,
+    ImageReviewRow,
+)
 from ...db.repos.actor_field_reviews import SPLIT_REVIEW_FIELD  # (fork)
 from ...db.repos.actor_split import new_split_batch  # (fork)
 from ...db.repos.alias_reassign import new_alias_batch  # (fork)
@@ -445,6 +451,8 @@ async def resolve_image_review_group(
             try:
                 await _apply_chosen_cover(repo, runtime, owner, req.url)
                 done = await repo.finish_image_review(owner.id, seen=seen)
+            except ImageReviewChanged as e:  # 别处刚改的状态不退回
+                raise HTTPException(status_code=409, detail=_CHANGED_MEANWHILE) from e
             except BaseException:
                 await repo.reopen_image_review(owner.id)
                 raise
@@ -527,6 +535,9 @@ def _urls_of_site(metadata: Metadata, site: str, field: str) -> set[str]:
     return found
 
 
+_CHANGED_MEANWHILE = "这条封面待审已被别处改动, 封面已写入影片, 请刷新核对"
+
+
 async def _apply_chosen_cover(repo: Repository, runtime: AppRuntime, review: ImageReview, url: str) -> None:
     """把选定的封面写进影片 (锁定封面字段), 并让海报跟着新封面走.
 
@@ -578,6 +589,8 @@ async def _settle_cover(
     try:
         await _apply_chosen_cover(repo, runtime, review, url)
         return await repo.finish_image_review(review_id)
+    except ImageReviewChanged:  # 别处刚改的状态不退回, 交给调用方报 409
+        raise
     except BaseException:
         await repo.reopen_image_review(review_id)
         raise
@@ -609,11 +622,18 @@ async def resolve_image_review(
         ImageReviewAction.KEEP_LOCAL: ImageReviewResolution.KEEP_LOCAL,
         ImageReviewAction.KEEP: ImageReviewResolution.KEPT,
     }[req.action]
+    changed = False
+    row: ImageReview | None = None
     try:
         async with repo.cover_review_record(review_id, review.metadata_id):  # (fork) 可退回待审
-            row = await _settle_cover(repo, runtime, review, url, resolution)
+            try:
+                row = await _settle_cover(repo, runtime, review, url, resolution)
+            except ImageReviewChanged:
+                changed = True  # 封面已写进影片, 记录照存
     except ImageAlreadyResolved as e:
         raise HTTPException(status_code=409, detail="这条封面待审已处理") from e
+    if changed:
+        raise HTTPException(status_code=409, detail=_CHANGED_MEANWHILE)
     if row is None:  # 认领 / 结案时这条已不在 (影片被删、级联删除)
         raise HTTPException(status_code=404, detail="封面待审不存在")
     return ImageReviewResolveResponse(id=review_id, status=row.status, resolution=row.resolution)
