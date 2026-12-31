@@ -525,3 +525,25 @@ def test_deluxe_title_judged_special_by_runtime_keeps_tag() -> None:
 )
 def test_bonus_disc_is_not_compilation(title: str, expected: bool):
     assert is_compilation(title, 300) is expected
+
+
+@pytest.mark.asyncio
+async def test_special_edition_tag_end_to_end_and_blacklisted_origin_covers_the_archive() -> None:
+    """(fork, Q410) 经 ``aggregate()``: 标题与片长取自 mgstage 特典版时加标签; 用户在标签黑名单里剔掉
+    mgstage 时不加, 网页存档里的 mgstage 旧页 (wayback_mgstage) 一起算剔掉."""
+    special = _film("【おまけ映像付き+25分】サンプル作品", 160, "2024-04-12")
+    query = SearchQuery("SDDE-733", file_duration=_file(160))
+
+    async def tags(excluded: list[str]) -> list[str]:
+        priority = compile_priority(["mgstage"], {}, {MetadataField.TAGS: excluded})  # pyright: ignore[reportArgumentType]
+        return (await aggregate(query, _crawlers(mgstage=special), priority)).metadata.tags
+
+    assert SPECIAL_EDITION_TAG in await tags([])
+    assert SPECIAL_EDITION_TAG not in await tags(["mgstage"])
+
+    for runtime_site in ("wayback_mgstage", "mgstage"):
+        result = AggregatedMetadata(number="SDDE-733", field_sources={"runtime": runtime_site})
+        added = apply_special_edition_tag(
+            result, {}, excluded_sites=["mgstage"], kinds={runtime_site: EditionKind.SPECIAL}
+        )
+        assert added is False and result.tags == []

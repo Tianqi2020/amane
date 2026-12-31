@@ -39,6 +39,7 @@ SPECIAL_EDITION_VARIANT_TAGS: dict[str, str] = {"mgs": "特典版·MGS", "dmm": 
 COMPILATION_TAG = "合集"
 """合集 / 总集编: 标题有合集关键词、且片长 4 小时以上 (两条互相独立的证据, 与系列清单的作品种类判定同口径); 只有其一不加."""
 _MGS_SITES = frozenset({"mgstage", "wayback_mgstage"})
+_ARCHIVE_OF = {"wayback_mgstage": "mgstage", "wayback_dmm": "dmm", "wayback_official": "official"}
 _DMM_SITES = frozenset({"dmm", "r18dev", "wayback_dmm"})
 
 
@@ -88,8 +89,11 @@ def has_special_edition(
         if source is not None and source in demoted:
             # 降级站 (版次与文件不同 / 另一件商品) 只是别的站都没值时的兜底: 它是特典版不说明文件是特典版
             continue
-        if source is not None and source.split(":", 1)[0] in excluded_sites:
-            continue
+        if source is not None:
+            site = source.split(":", 1)[0]
+            # (fork) 网页存档里的旧页与原站是同一份数据: 用户剔掉原站时一起剔
+            if site in excluded_sites or _ARCHIVE_OF.get(site) in excluded_sites:
+                continue
         if source is not None and kinds is not None and kinds.get(source) is EditionKind.SPECIAL:
             if special_by_deluxe_title_only(source, {k: d for k, d in fetched.items() if d is not None}):
                 continue
