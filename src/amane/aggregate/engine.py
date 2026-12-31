@@ -4011,7 +4011,7 @@ def _rule_reviews(state: ExecutionState) -> list[dict[str, Any]]:
                 "evidence": {key.split(":", 1)[0]: f"{value} 分" for key, value in runtimes.items()},
                 "reason": (
                     f"{RULE_REASON_PREFIX} {RULE_REVIEW_EDITION}: {FILE_CONFLICT_TEXT}: 文件 {minutes:.0f} 分, "
-                    f"最接近的来源差 {gap:+d} 分 ({listed}); 没有自动下版本结论, 请确认文件是哪个版本"
+                    f"最接近的来源差 {gap:+d} 分 ({listed}); 没有自动下版本结论, 请在影片页的版本里选文件是哪个版本 (在这里处理只改片名, 记不下版本)"
                 ),
             }
         )

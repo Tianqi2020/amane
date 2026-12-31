@@ -1325,6 +1325,7 @@ async def test_edition_conflict_review_is_listed_created_by_adopting_and_converg
     assert adopted.success is True
     (reason,) = await _title_reviews(repo, metadata_id)
     assert reason.startswith("规则: 版次待定: 文件与各来源片长冲突")
+    assert "请在影片页的版本里选" in reason  # (fork, Q364 复核建议 1)
 
     again, _ = _recompute(repo, resource_store)
     await again.handle(payload)
