@@ -87,6 +87,10 @@
     "itemNoSubject": "{{step}}: {{reason}} × {{times}}",
     "redoFailed": "Retry failed items",
     "redoSubmitted": "Retry submitted",
+    "emptyRoot": {
+      "step": "Not deleted",
+      "reason": "The library folder is empty (the drive may not be mounted). If you emptied it yourself, put any file in it first, then use “Remove dead entries”"
+    },
     "imageStep": {
       "cover": "Cover not downloaded",
       "poster": "Poster not downloaded",

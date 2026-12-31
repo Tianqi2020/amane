@@ -66,6 +66,10 @@
     "itemNoSubject": "{{step}}: {{reason}} × {{times}}",
     "redoFailed": "重试失败项",
     "redoSubmitted": "已提交重试",
+    "emptyRoot": {
+      "step": "没有删除",
+      "reason": "库文件夹为空 (盘可能没挂上); 确实清空了的, 先往里放任意一个文件, 再改用「清理失效记录」"
+    },
     "imageStep": {
       "cover": "封面没下到",
       "poster": "海报没下到",

@@ -12,6 +12,7 @@ import tomli_w
 from httpx2 import ASGITransport, AsyncClient
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
+from structlog.testing import capture_logs
 
 from amane.api.app import create_app
 from amane.api.middleware import API_TOKEN_COOKIE
@@ -23,6 +24,7 @@ from tests.helpers import write_text
 from tests.schema_template import copy_schema
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from fastapi import FastAPI
@@ -181,6 +183,41 @@ class TestTokenAuth:
                 assert resp.status_code == 200
         finally:
             await ctx.__aexit__(None, None, None)
+
+    @pytest.mark.parametrize("content", ["", " \n"])
+    @pytest.mark.parametrize(("resolve", "name"), [(resolve_api_token, "token"), (resolve_image_token, "image_token")])
+    def test_empty_token_file_keeps_auth_on(
+        self, tmp_path: Path, resolve: Callable[[str | None, Path], str | None], name: str, content: str
+    ) -> None:
+        """(fork) 空 token 文件不关鉴权: 重新生成并记警告; ``off`` 仍然关闭."""
+        path = tmp_path / name
+        path.write_text(content, encoding="utf-8")
+        assert resolve("off", tmp_path) is None
+        with capture_logs() as logs:
+            token = resolve(None, tmp_path)
+        assert token
+        assert path.read_text(encoding="utf-8") == token
+        assert [(log["event"], log["log_level"]) for log in logs] == [("empty token file, regenerating", "warning")]
+        assert token not in repr(logs)
+        assert resolve(None, tmp_path) == token
+
+    def test_env_token_leaves_empty_file_alone(self, tmp_path: Path) -> None:
+        """(fork) 设了环境变量时用它, 不读也不改空文件."""
+        path = tmp_path / "token"
+        path.write_text("", encoding="utf-8")
+        assert resolve_api_token(TOKEN, tmp_path) == TOKEN
+        assert path.read_text(encoding="utf-8") == ""
+
+    def test_unwritable_token_file_says_why(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """(fork) 空文件写不回时仍然不放开鉴权, 错误里写明原因."""
+        (tmp_path / "token").write_text("", encoding="utf-8")
+
+        def deny(*_: object, **__: object) -> int:
+            raise PermissionError(13, "Permission denied")
+
+        monkeypatch.setattr("pathlib.Path.write_text", deny)
+        with pytest.raises(RuntimeError, match=r"无法写入 token 文件.*AMANE_TOKEN"):
+            resolve_api_token(None, tmp_path)
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_auto_mode_persists_token(self, tmp_path: Path):
