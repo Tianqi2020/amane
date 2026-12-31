@@ -336,7 +336,7 @@ async def test_a_flagged_row_the_user_judged_normal_is_no_placeholder(
     await resource_store._patch_meta_locked(OLD, {META_PLACEHOLDER: {"sha256": "old"}}, ())
     assert await resource_store.is_placeholder_address(OLD)
     record = await resource_store.get_by_url(OLD)
-    assert record is not None
+    assert record is not None and record.content_hash is not None
 
     resource_store.ledger.confirm(record.content_hash, "normal")
 
