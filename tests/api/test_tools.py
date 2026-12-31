@@ -16,7 +16,8 @@ from httpx2 import ASGITransport, AsyncClient
 from amane.agent import external_guard
 from amane.api.app import create_app
 from amane.api.routes import API_PREFIX
-from amane.db.models import SavedQueryEntity
+from amane.db.models import SavedQueryEntity, TaskType
+from amane.handlers.models import Cloud115ApplyPayload
 from amane.semantic import SemanticHit
 from tests.api.conftest import hot_for_tests
 from tests.helpers import write_text
@@ -254,6 +255,23 @@ async def test_ordinary_calls_need_no_confirm(client: AsyncClient) -> None:
     resp = await client.post("tools/sql_explore", json={"args": {"sql": "SELECT 1", "confirm": True}})
     assert resp.status_code == 200
     assert "error" not in resp.json()
+
+
+@pytest.mark.asyncio
+async def test_retrying_a_cloud115_apply_needs_confirm(client: AsyncClient, app: FastAPI, stop_worker: None) -> None:
+    """(fork) 重跑 115 整理或撤销会动 115 上的文件: 不带 confirm 不建任务."""
+    repo = app.state.runtime.repo
+    task = await repo.create_task(TaskType.CLOUD115_APPLY, Cloud115ApplyPayload(undo_batch=3))
+    assert task.id is not None
+    await repo.fail_queued_tasks(error="x", task_ids=[task.id])
+
+    refused = await client.post("tools/retry_task", json={"args": {"task_id": task.id}})
+    assert refused.status_code == 409 and "confirm" in refused.json()["detail"]
+    assert len(await repo.find_tasks(task_types=[TaskType.CLOUD115_APPLY])) == 1
+
+    done = await client.post("tools/retry_task", json={"args": {"task_id": task.id, "confirm": True}})
+    assert done.status_code == 200
+    assert len(await repo.find_tasks(task_types=[TaskType.CLOUD115_APPLY])) == 2
 
 
 def test_every_gated_tool_needs_confirm() -> None:

@@ -27,7 +27,7 @@ ALWAYS_CONFIRM = frozenset(
         "batch_delete_facet_rules",
     }
 )
-_DESTRUCTIVE_TASKS = frozenset({"organize", "cleanup", "upscale", "delete"})
+_DESTRUCTIVE_TASKS = frozenset({"organize", "cleanup", "upscale", "delete", "cloud115_apply"})
 _DESTRUCTIVE_ROUTINES = frozenset({"cleanup", "upscale"})
 
 
