@@ -11,7 +11,6 @@ import type {
 import { videoFacts } from "@/components/cloud115/original-details";
 import { ConfirmHost } from "@/lib/confirm";
 import { Cloud115OriginalsTab } from "@/components/cloud115/originals-tab";
-import { ConfirmHost } from "@/lib/confirm";
 import { renderAt } from "./route-harness";
 
 globalThis.ResizeObserver ??= class {
