@@ -70,16 +70,17 @@ async def requeue_organize_for_actor(repo: Repository, hot: HotSettings, actor_i
     return queued
 
 
-async def requeue_organize_released(repo: Repository, hot: HotSettings) -> int:
-    """用户点「重新整理已放行的片」: 全库里上次整理被待审项挡下、没整理过、现在门槛已放行 (改了设置或人工放行) 的文件排整理.
+async def requeue_organize_released(repo: Repository, hot: HotSettings, media_file_ids: set[int]) -> int:
+    """只排 ``media_file_ids`` (预演里给用户看过的) 里现在仍符合条件的文件. 用户点「重新整理已放行的片」: 全库里上次整理被待审项挡下、没整理过、现在门槛已放行 (改了设置或人工放行) 的文件排整理.
 
     不看库的自动整理开关 (是用户手动发起的); 排进去的整理照常受 ``held_types`` 约束, 已排队的不重复排."""
-    queued = await _enqueue_released(repo, hot, await repo.organize_candidates_held(), only_auto_organize=False)
+    candidates = [f for f in await repo.organize_candidates_held() if f.id in media_file_ids]
+    queued = await _enqueue_released(repo, hot, candidates, only_auto_organize=False)
     logger.info("organize requeued for released films", files=queued)
     return queued
 
 
-async def count_organize_released(repo: Repository, hot: HotSettings) -> tuple[int, int]:
-    """「重新整理已放行的片」会排多少个文件、涉及多少部片 (只数, 不排队; 已有排队中的整理没有扣除)."""
+async def count_organize_released(repo: Repository, hot: HotSettings) -> tuple[list[int], int]:
+    """「重新整理已放行的片」会排哪些文件、涉及多少部片 (只数, 不排队; 已有排队中的整理没有扣除)."""
     by_library, films = await _released_files(repo, hot, await repo.organize_candidates_held())
-    return sum(len(ids) for ids in by_library.values()), len(films)
+    return sorted(i for ids in by_library.values() for i in ids), len(films)

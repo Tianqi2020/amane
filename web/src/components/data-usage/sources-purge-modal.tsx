@@ -347,7 +347,7 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
 
         {restored ? (
           <Alert
-            color={toneColor("progress")}
+            color={toneColor("success")}
             variant="light"
             title={t("sourcesPurge.restoredTitle")}
           >
@@ -371,7 +371,12 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
               <Text size="xs" c={toneColor("warning")}>
                 {t("sourcesPurge.restoredSkipped", {
                   value: (restored.skipped ?? 0) - (restored.skipped_missing_snapshot ?? 0),
-                  detail: JSON.stringify(restored.skipped_ids),
+                  detail: Object.entries(restored.skipped_ids ?? {})
+                    .map(([table, ids]) => {
+                      const name = t(`backups.tables.${table}`, { defaultValue: table });
+                      return `${name} ${ids.join(", ")}`;
+                    })
+                    .join("; "),
                 })}
               </Text>
             ) : null}
