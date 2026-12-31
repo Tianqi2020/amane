@@ -328,6 +328,17 @@ def image_drift(
             and _made_under_older_rules(compared, candidate)
         )
     )
+    # (fork, Q550) 现用的就是最优先的版次官网 / DUGA 封面, 而且上次就是按这些候选物化出它并留用的: 不比也不记新的比对
+    # 记录, 再算差异只会反复重做同一件事. 比对规则升版仍照常重比; 出现更优先的官网封面时现用的不再排第一, 也照常比.
+    if (
+        untried
+        and materialized is not None
+        and current_cover == extra_covers[0]
+        and materialized.inputs == inputs_digest(candidate)
+        and materialized.outputs == outputs_digest(stored)
+        and not (compared is not None and _made_under_older_rules(compared, candidate))
+    ):
+        untried = False
     # 高清大图 (``cover_orient.hd_first``) 还没拿现在的候选取舍过: 能不能换上要下载比对才知道
     hd_covers: list[str] = []
     if current_cover is not None:
