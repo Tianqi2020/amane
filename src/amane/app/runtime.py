@@ -19,7 +19,7 @@ from ..aggregate import tunables  # (fork)
 from ..aggregate.reconcile import FieldValue
 from ..cloud115.jobs.service import JobService  # (fork)
 from ..cloud115.repack.service import RepackService  # (fork)
-from ..concurrency.detached import SharedReads  # (fork)
+from ..concurrency.detached import LingeringWrites, SharedReads  # (fork)
 from ..concurrency.single_run import SingleRun  # (fork)
 from ..config import NfoConfig, R18Config, RatingConfig, VideoInfoConfig
 from ..crawlers import actor_registry, registry
@@ -609,6 +609,8 @@ class AppRuntime:
     """(fork) 数据占用页资源那一块的上一次结果."""
     task_log_usage: TaskLogUsageCache = field(default_factory=TaskLogUsageCache, repr=False)
     """(fork) 数据管理页记住的已结束任务日志大小."""
+    lingering: LingeringWrites = field(default_factory=LingeringWrites, repr=False)
+    """(fork) 请求先返回后还在写盘的线程: 关闭时让它们停下并等一等."""
     library_reads: SharedReads = field(default_factory=SharedReads, repr=False)
     """(fork) 数据管理页读媒体库 (多半在网络盘上) 的线程: 超时放下, 同一路径不重复起."""
     deleted_archive: DeletedArchive = field(default_factory=DeletedArchive)
@@ -1211,6 +1213,7 @@ class AppRuntime:
                 return
             if closing:
                 self._closing = True
+                await self.lingering.aclose()  # (fork) 正在清回收目录的线程停在两个文件之间
             if self.dependencies is not None:  # (fork) 先停: 试运行新版时会让 115 的传输停下
                 await self.dependencies.aclose()
             if self.sound is not None:  # (fork) 先停: 正在读视频

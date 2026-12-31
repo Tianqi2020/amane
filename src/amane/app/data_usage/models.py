@@ -153,6 +153,8 @@ class TrashSeenEntry(BaseModel):
     name: str
     size_bytes: int
     file_count: int
+    stamp: str = ""
+    """文件号与修改时间拼成的指纹 (字符串: 前端的数字装不下); 为空表示无法核对, 这一项不清."""
 
 
 class UndoWatermark(BaseModel):

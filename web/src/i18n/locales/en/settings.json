@@ -3496,8 +3496,8 @@
         "description": "When emptying a library trash from the data page, how long to wait for the first directory listing; past that the share is treated as unresponsive and nothing is cleared"
       },
       "clear_entry_timeout_seconds": {
-        "label": "Empty: per-item timeout (s)",
-        "description": "When emptying a library trash from the data page, how long a single item may take before it stops and releases the library; one batch can hold tens of thousands of files, so keep it generous"
+        "label": "Empty: no-progress timeout (s)",
+        "description": "When emptying a library trash from the data page, stop after this many seconds without any progress (not a single file counted or deleted), treating the share as unresponsive"
       }
     },
     "legacy_cleanup": {

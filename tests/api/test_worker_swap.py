@@ -263,6 +263,20 @@ async def test_worker_start_interval_triggers_rebuild(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_claim_hold_carries_over_to_rebuilt_worker(
+    swap_client: tuple[AsyncClient, BlockingRefresh, AppRuntime],
+) -> None:
+    """(fork) 正在清除数据时改了设置: 换上的 worker 一样不认领, 放开后两边都放开."""
+    _client, _blocker, runtime = swap_client
+    old = runtime.worker
+    async with old.claim_gate.hold():
+        runtime.config.update({"worker": {"start_interval": 3}})
+        await runtime.apply_rebuild()
+        assert runtime.worker is not old and runtime.worker.claim_gate.held
+    assert not runtime.worker.claim_gate.held
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_worker_max_parked_defaults_to_200_and_rebuilds(
     swap_client: tuple[AsyncClient, BlockingRefresh, AppRuntime],
 ) -> None:

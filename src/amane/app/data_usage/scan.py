@@ -226,7 +226,10 @@ def _scan_library_sync(
         if not directory.is_dir():
             continue
         if kind is DataUsageType.LIBRARY_TRASH:  # (fork) 逐项记下, 清除只清用户看到过的
-            entries = [TrashSeenEntry(name=n, size_bytes=s, file_count=f) for n, s, f in child_usages(directory)]
+            entries = [
+                TrashSeenEntry(name=n, size_bytes=s, file_count=f, stamp=stamp)
+                for n, s, f, stamp in child_usages(directory)
+            ]
             size = sum(entry.size_bytes for entry in entries)
             files = sum(entry.file_count for entry in entries)
             found.append((kind, directory, size, files, DataSnapshot(trash_entries=entries)))

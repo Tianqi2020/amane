@@ -14,7 +14,7 @@ from __future__ import annotations
 import errno
 import os
 import stat
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -107,7 +107,9 @@ class PruneResult:
 
 
 @write_in_thread
-def delete_target(path: Path, *, library_root: Path, batch: RecycleBatch | None = None) -> DeleteOutcome:
+def delete_target(
+    path: Path, *, library_root: Path, batch: RecycleBatch | None = None, on_file: Callable[[], None] | None = None
+) -> DeleteOutcome:
     """删除一个目标 (文件、符号链接或目录).
 
     库根外的一切一律拒绝, 没有例外; 库根自身与保留目录 (``.amane_trash`` / ``.amane_undo``) 自身同样拒绝.
@@ -116,6 +118,7 @@ def delete_target(path: Path, *, library_root: Path, batch: RecycleBatch | None 
     恒为 0, 挪走的字节数记在 ``trashed_bytes``; 挪不动 (跨卷、权限、路径过长) 记失败, 不退回永久删除.
     测试模式开启时挪进存放处 (见 ``fsops``), 同样不释放空间.
     唯一的永久删除是清理回收目录与存放处里的内容 (回收站面板), 经 ``fsops.purge`` 记录.
+    (fork) ``on_file`` 只用于永久删除: 数大小和删除时每个文件动手之前调一次, 抛异常就停在这个文件之前.
     """
     disk_path = existing_disk_path(path, follow_symlinks=False)
     if disk_path is None:
@@ -154,13 +157,13 @@ def delete_target(path: Path, *, library_root: Path, batch: RecycleBatch | None 
             stored = fsops.remove(disk_path, library_root=library_root, batch=batch)
         elif disk_path.is_dir():
             if in_store(disk_path, library_root) and not get_journal().active:
-                _purge(disk_path, library_root=library_root, files=files)
+                _purge(disk_path, library_root=library_root, files=files, on_file=on_file)
             else:
                 _check_tree(disk_path)
                 trashed = _size_if_untracked(disk_path)
                 stored = fsops.remove_tree(disk_path, library_root=library_root, batch=batch)
         elif in_store(disk_path, library_root) and not get_journal().active:
-            _purge(disk_path, library_root=library_root, files=files)
+            _purge(disk_path, library_root=library_root, files=files, on_file=on_file)
         else:
             trashed = _size_if_untracked(disk_path)
             stored = fsops.remove(disk_path, library_root=library_root, batch=batch)
@@ -176,14 +179,16 @@ def _size_if_untracked(path: Path) -> int:
     return 0 if get_journal().active else tree_size(path)
 
 
-def _purge(path: Path, *, library_root: Path, files: list[DeletedFile]) -> None:
+def _purge(
+    path: Path, *, library_root: Path, files: list[DeletedFile], on_file: Callable[[], None] | None = None
+) -> None:
     """清理回收目录里的内容 (永久删除, 经 ``fsops.purge`` 记录); 释放空间按实际删掉的文件统计."""
 
     def remove_any(target: Path) -> None:
         if target.is_dir() and not target.is_symlink():
-            _remove_tree(target, files)
+            _remove_tree(target, files, on_file)
         else:
-            _remove_file(target, files)
+            _remove_file(target, files, on_file)
 
     def remover(target: Path) -> None:
         # 链接只删链接本身 (顺着它进去删的是别处的内容).
@@ -195,7 +200,7 @@ def _purge(path: Path, *, library_root: Path, files: list[DeletedFile]) -> None:
         else:
             remove_any(target)
 
-    fsops.purge(path, library_root=library_root, reason="清理回收目录", remover=remover, record=False)
+    fsops.purge(path, library_root=library_root, reason="清理回收目录", remover=remover, record=False, on_entry=on_file)
 
 
 def _links(item: DeletedFile) -> int:
@@ -253,19 +258,21 @@ def _depth(path: Path) -> int:
     return len(path.parts)
 
 
-def _remove_file(path: Path, files: list[DeletedFile]) -> None:
+def _remove_file(path: Path, files: list[DeletedFile], on_file: Callable[[], None] | None = None) -> None:
+    if on_file is not None:  # (fork)
+        on_file()
     st = path.lstat()
     path.unlink()
     files.append(DeletedFile(dev=st.st_dev, ino=st.st_ino, size=st.st_size, nlink=st.st_nlink))
 
 
-def _remove_tree(target: Path, files: list[DeletedFile]) -> None:
+def _remove_tree(target: Path, files: list[DeletedFile], on_file: Callable[[], None] | None = None) -> None:
     """删除目录内容后删除目录本身; 不跟随符号链接, 不跨越挂载点边界."""
     target_stat = target.lstat()
     parent_stat = target.parent.lstat()
     if _crosses_boundary(target_stat, dev=parent_stat.st_dev):
         raise _BoundaryRefusal(f"target is a mount point: {target}")
-    _remove_contents(target, dev=target_stat.st_dev, files=files)
+    _remove_contents(target, dev=target_stat.st_dev, files=files, on_file=on_file)
     target.rmdir()
 
 
@@ -292,9 +299,13 @@ def _check_contents(directory: Path, *, dev: int) -> None:
             _check_contents(path, dev=dev)
 
 
-def _remove_contents(directory: Path, *, dev: int, files: list[DeletedFile]) -> None:
+def _remove_contents(
+    directory: Path, *, dev: int, files: list[DeletedFile], on_file: Callable[[], None] | None = None
+) -> None:
     with os.scandir(directory) as entries:
         for entry in entries:
+            if on_file is not None:  # (fork)
+                on_file()
             path = Path(entry.path)
             # 真正的文件查询: 目录枚举顺带给出的统计在 Windows 上不含设备 / 文件编号 / 链接数.
             entry_stat = path.lstat()
@@ -306,7 +317,7 @@ def _remove_contents(directory: Path, *, dev: int, files: list[DeletedFile]) -> 
                     raise _BoundaryRefusal(f"refuse to delete reserved subtree: {path}")
                 if _crosses_boundary(entry_stat, dev=dev):
                     raise _BoundaryRefusal(f"mount boundary crossed: {path}")
-                _remove_contents(path, dev=dev, files=files)
+                _remove_contents(path, dev=dev, files=files, on_file=on_file)
                 path.rmdir()
                 continue
             path.unlink()

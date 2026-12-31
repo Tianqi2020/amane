@@ -2,6 +2,7 @@
 
 线程池的线程卡住会占住名额, 并让程序退出时一直等它; 单独的守护线程可以放下不管.
 放下的线程照常执行到返回, 因此它之后能做的事须是无害的: 只读, 或只碰自己独占的文件.
+(fork) 要写共享内容的线程, 锁交给它、结束才放开, 并登记在 ``LingeringWrites``.
 """
 
 from __future__ import annotations
@@ -15,10 +16,17 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import structlog
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-__all__ = ["SharedReads", "Stalled", "progressing", "start_detached", "within"]
+__all__ = ["LingeringWrites", "SharedReads", "Stalled", "progressing", "start_detached", "within"]
+
+logger = structlog.get_logger(__name__)
+
+_CLOSE_WAIT_S = 3.0
+"""关程序时最多等放下的写盘线程多久: 桌面壳只等 5 秒就强杀."""
 
 _THERE_S = 30.0
 """看一眼文件最多等多久: 硬盘从休眠里转起来、网络盘重连都在这以内."""
@@ -98,6 +106,42 @@ class SharedReads:
         if not (await asyncio.wait({work}, timeout=timeout))[0]:
             raise Stalled(Path(key))
         return work.result()
+
+
+class LingeringWrites:
+    """(fork) 请求可能先返回、还在写盘的守护线程.
+
+    线程持有的东西 (库锁) 由它结束时交还; 关程序时置 ``closing`` 让它停在两个文件之间, 等一等, 停不下的记进日志.
+    """
+
+    def __init__(self) -> None:
+        self.closing = threading.Event()
+        self._open: dict[asyncio.Future[None], str] = {}
+
+    def track(self, what: str, on_done: Callable[[], object]) -> Callable[[], None]:
+        """登记一个写盘线程; 返回值由线程在结束时调用, ``on_done`` 随后在事件循环里执行."""
+        loop = asyncio.get_running_loop()
+        returned: asyncio.Future[None] = loop.create_future()
+        self._open[returned] = what
+
+        def finish() -> None:
+            on_done()
+            self._open.pop(returned, None)
+            if not returned.done():
+                returned.set_result(None)
+
+        def done() -> None:
+            with suppress(RuntimeError):  # 事件循环已经关闭
+                loop.call_soon_threadsafe(finish)
+
+        return done
+
+    async def aclose(self, wait: float = _CLOSE_WAIT_S) -> None:
+        self.closing.set()
+        if self._open:
+            await asyncio.wait(set(self._open), timeout=wait)
+        if self._open:
+            logger.warning("writes unfinished at shutdown", paths=list(self._open.values()))
 
 
 def _retrieve(work: asyncio.Future[Any]) -> None:

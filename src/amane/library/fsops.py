@@ -613,6 +613,7 @@ def purge(
     reason: str,
     remover: Callable[[Path], None] | None = None,
     record: bool = True,
+    on_entry: Callable[[], None] | None = None,
 ) -> None:
     """永久删除回收目录里的 ``path`` (文件、目录或链接). 清理回收目录的唯一入口.
 
@@ -620,7 +621,7 @@ def purge(
     不写文件, 只记日志 (否则「清空」之后目录里又多出一个记录文件).
 
     测试模式开启时不真删, 挪进存放处 (与其余删除一致). ``remover`` 缺省为递归删除 (不跟随链接);
-    调用方需要逐文件统计时自带实现. ``path`` 不在回收目录或存放处之内一律拒绝 (``ValueError``).
+    调用方需要逐文件统计时自带实现. (fork) ``on_entry``: 删之前数大小时每个文件调一次, 抛异常即停下. ``path`` 不在回收目录或存放处之内一律拒绝 (``ValueError``).
     """
     if not in_store(path, library_root):
         raise ValueError(f"只能清理回收目录或存放处内的内容: {path}")
@@ -633,7 +634,7 @@ def purge(
         return
     if not os.path.lexists(path):
         raise FileNotFoundError(path)
-    _purge_untracked(path, reason=reason, remover=remover, record=record)
+    _purge_untracked(path, reason=reason, remover=remover, record=record, on_entry=on_entry)
 
 
 def _purge_untracked(
@@ -642,9 +643,10 @@ def _purge_untracked(
     reason: str,
     remover: Callable[[Path], None] | None,
     record: bool,
+    on_entry: Callable[[], None] | None = None,
 ) -> None:
     # 回收目录 / 存放处里的清理不是成果的变化, 不记成果清单 (原路径那行 remove 的 to_path 已指向回收位置).
-    size = tree_size(path)
+    size = tree_size(path, on_entry)
     (remover if remover is not None else rmtree_nofollow)(path)
     trash_dir = _store_root(path)
     shown = _relative_to_store(path, trash_dir)
