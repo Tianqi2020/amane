@@ -2093,7 +2093,17 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 绑定前这个文件挂的影片: 改番号重刮后文件换了影片, 旧影片那边少了一段, 也要重判 (撤掉或改判旧副本的审核).
         before = await self._repo.get_media_file(payload.media_file_id) if payload.media_file_id is not None else None
         previous_metadata_id = before.metadata_id if before is not None else None
-        await finalize_media_file(self._repo, payload.media_file_id, meta.id)
+        # (fork) 刮削进行中文件名换了番号 (监控改了行上的番号): 不把行挂回这次按旧番号刮到的影片, 也不按它整理.
+        renumbered = file is not None and before is not None and before.number != file.number
+        if renumbered:
+            current().warning(
+                "file renumbered during scrape, not linked",
+                media_file_id=payload.media_file_id,
+                metadata_id=meta.id,
+                number=before.number if before is not None else None,
+            )
+        else:
+            await finalize_media_file(self._repo, payload.media_file_id, meta.id)
         duration_checked = True
         try:
             # 标称片长可能刚变: 按库里已存的文件时长核对一次 (只读库, 不碰磁盘). 刮到的这个文件的整理由下面的后继负责.
@@ -2116,7 +2126,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     current().info("duplicate copies registered for review", number=meta.number, media_file_ids=held)
             except Exception:
                 current().error("duplicate registration failed", metadata_id=meta.id, exc_info=True)
-        if duration_checked and payload.media_file_id is not None and not payload.no_organize:
+        if duration_checked and not renumbered and payload.media_file_id is not None and not payload.no_organize:
             try:
                 # 多段副本的最后一段刮完、核对通过: 先刮完、被自动整理暂缓的其余分段补排整理.
                 await release_completed_copy(self._repo, payload.media_file_id)
@@ -2174,7 +2184,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             retried=payload.translation_retry,
         )
         # 库开启自动整理时为本次刮削的文件扇出 ORGANIZE.
-        organize_followups = await self._auto_organize_followups(payload, file) if duration_checked else []
+        organize_followups = (
+            await self._auto_organize_followups(payload, file) if duration_checked and not renumbered else []
+        )
 
         await self.report_progress(progress_total, progress_total, "done")
 

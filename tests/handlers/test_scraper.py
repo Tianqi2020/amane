@@ -128,6 +128,32 @@ class TestScrapeHandler:
         assert metadata.title == "Mock Title"
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_file_renumbered_during_scrape_is_not_linked(self, repo: Repository, resource_store):
+        """(fork) 刮削进行中监控把行改成了新番号: 跑完不把行挂回旧番号的影片 (Q506 复核)."""
+        media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
+        assert media.id is not None
+
+        class Renaming(MockCrawler):
+            async def fetch(self, query, options=None):
+                await repo.update_media_file(media.id, number="ABC-008", status=MediaFileStatus.PENDING)
+                return await super().fetch(query, options)
+
+        handler = ScrapeHandler(
+            repo=repo,
+            factory=FakeFactory({"javdb": Renaming()}),
+            resource_store=resource_store,
+            pipeline_config=HotSettings(),
+        )
+        result = await handler.handle(
+            ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED)
+        )
+
+        assert result.success is True
+        row = await repo.get_media_file(media.id)
+        assert row is not None
+        assert (row.number, row.metadata_id, row.status) == ("ABC-008", None, MediaFileStatus.PENDING)
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_copy_duration_is_passed_to_crawlers(self, repo: Repository, resource_store):
         """文件所在副本的总时长 (多段相加) 与片长核对容差随 SearchQuery 交给来源; 没读过时长为 None."""
         seen: list[SearchQuery] = []
