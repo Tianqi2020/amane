@@ -358,7 +358,7 @@ class TaskBatchScope(BaseModel):
 class TaskBatchResponse(BaseModel):
     affected: int = 0
     skipped: int = 0
-    """未处理的总数 = skipped_status + 三类「后续任务」跳过 + skipped_retained (delete 时)."""
+    """未处理的总数 = skipped_status + 三类「后续任务」跳过 + skipped_retained (delete 时); retry 时另含 skipped_permanent 与 skipped_unreviewed."""
     skipped_status: int = 0
     """状态不适用该操作 (如删除排队中的任务)."""
     skipped_pending_descendants: int = 0
@@ -375,6 +375,8 @@ class TaskBatchResponse(BaseModel):
     """有刮削类任务被保留, 或 (fork) 记录还有没做完的跟进任务时的说明."""
     skipped_permanent: int = 0  # (fork)
     """仅 retry: 对象已不存在 (``error_kind=target_missing``) 的失败任务, 重试必然再失败, 已跳过; 已含在 skipped 里."""
+    skipped_unreviewed: int = 0  # (fork, R-94)
+    """仅 retry: 没记提交时看到的清单的 115 整理任务, 不许重试, 已跳过; 已含在 skipped 里. 全是这种时回 409."""
     missing: int = 0
     submitted: int = 0
     task_ids: list[int] = Field(default_factory=list)

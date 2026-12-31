@@ -35,6 +35,7 @@ async def test_retrying_an_old_payload_is_refused(client: AsyncClient, repo: Rep
 
     response = await client.post("tasks/batch", json={"action": "retry", "task_ids": [old, new]})
     assert response.status_code == 200 and response.json()["submitted"] == 1
+    assert response.json()["skipped_unreviewed"] == 1 and response.json()["skipped"] == 1
     [clone_id] = response.json()["task_ids"]
     clone = await repo.get_task(clone_id)
     assert clone is not None and clone.payload == NEW

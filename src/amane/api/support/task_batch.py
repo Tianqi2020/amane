@@ -303,6 +303,7 @@ async def _apply_found(
         skipped=skipped + len(permanent) + len(stale),
         skipped_status=skipped,
         skipped_permanent=len(permanent),
+        skipped_unreviewed=len(stale),
         missing=missing,
         submitted=len(new_ids),
         task_ids=new_ids,
