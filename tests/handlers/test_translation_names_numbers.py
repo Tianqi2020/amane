@@ -111,7 +111,7 @@ def test_brand_annotation_is_not_a_person_reading() -> None:
 
 
 def test_angle_bracket_maker_name_is_not_a_tag() -> None:
-    text = "<Das>专属 合作作品。<br>第二行<b>粗</b><a href=\"x\">链接</a><ﾀﾞｽｯ！>"
+    text = '<Das>专属 合作作品。<br>第二行<b>粗</b><a href="x">链接</a><ﾀﾞｽｯ！>'
     assert normalize_long_text(text) == "<Das>专属 合作作品。\n第二行粗链接<ﾀﾞｽｯ！>"
 
 

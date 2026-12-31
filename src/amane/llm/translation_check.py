@@ -289,7 +289,9 @@ def _other_number_issues(translated: str, source: str) -> list[Issue]:
         found.append(Issue("number_lost", False, str(lost[0])))
     written = {int(n) for n in _PLAIN_INT.findall(dst)}
     if invented := sorted(
-        n for n in written - have if n >= _MIN_INVENTED and not _is_year(n) and not any(h % 100 == n for h in have if _is_year(h))
+        n
+        for n in written - have
+        if n >= _MIN_INVENTED and not _is_year(n) and not any(h % 100 == n for h in have if _is_year(h))
     ):
         found.append(Issue("number_invented", True, str(invented[0])))
     return found
