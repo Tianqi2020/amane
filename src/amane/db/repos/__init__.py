@@ -46,6 +46,7 @@ from .identity_reviews import (
 from .image_reviews import (
     ImageAlreadyResolved,
     ImageFinding,
+    ImageReviewChanged,
     ImageReviewGroupRows,
     ImageReviewRow,
     ImageReviewsRepoMixin,
@@ -166,6 +167,7 @@ __all__ = [
     "IdentityReviewsRepoMixin",
     "ImageAlreadyResolved",
     "ImageFinding",
+    "ImageReviewChanged",
     "ImageReviewGroupRows",
     "ImageReviewRow",
     "ImageReviewsRepoMixin",

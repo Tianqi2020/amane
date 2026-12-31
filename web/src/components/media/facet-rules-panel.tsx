@@ -3,6 +3,7 @@ import {
   Button,
   Checkbox,
   Group,
+  Loader,
   Modal,
   Stack,
   Table,
@@ -17,6 +18,7 @@ import { useLocalEnumPref } from "@/lib/ui-prefs";
 import { useTranslation } from "react-i18next";
 import { listFacetRulesOptions } from "@/client/@tanstack/react-query.gen";
 import type { FacetKind, FacetRuleResponse } from "@/client/types.gen";
+import { QueryError } from "@/components/common/query-error";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { ListPagination } from "@/components/common/list-pagination";
@@ -54,7 +56,7 @@ export function FacetRulesPanel({
   const [term, setTerm] = useState("");
   const [page, setPage] = useState(1);
   const [debouncedTerm] = useDebouncedValue(term.trim(), 250);
-  const { data: rulesData } = useQuery({
+  const rulesQuery = useQuery({
     ...listFacetRulesOptions({
       path: { kind },
       query: {
@@ -67,6 +69,7 @@ export function FacetRulesPanel({
     enabled: opened,
     placeholderData: keepPreviousData,
   });
+  const { data: rulesData } = rulesQuery;
   // 按钮上的条数只要人手建的 (导入词典不算「规则」): 弹窗没打开时只取一条拿总数.
   const { data: countData } = useQuery({
     ...listFacetRulesOptions({ path: { kind }, query: { origin: "manual", limit: 1 } }),
@@ -162,7 +165,14 @@ export function FacetRulesPanel({
               leftSection={<IconSearch size={16} />}
             />
           </Group>
-          {total === 0 ? (
+          {rulesQuery.isError && (
+            <QueryError error={rulesQuery.error} onRetry={() => void rulesQuery.refetch()} />
+          )}
+          {rulesData === undefined ? (
+            rulesQuery.isError ? null : (
+              <Loader size="sm" />
+            )
+          ) : total === 0 ? (
             <Text size="sm" c="dimmed">
               {debouncedTerm ? t("manage.rulesNoMatch") : t("manage.rulesEmpty")}
             </Text>

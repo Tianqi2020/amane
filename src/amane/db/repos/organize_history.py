@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from sqlmodel import col, select
 
 from ..models import OrganizeHistory
-from .base import RepositoryMixinBase, acquire_write_lock
+from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 
 class OrganizeHistoryRepoMixin(RepositoryMixinBase):
@@ -66,8 +66,11 @@ class OrganizeHistoryRepoMixin(RepositoryMixinBase):
         if not history_ids:
             return []
         async with self._session() as session:
-            stmt = select(OrganizeHistory).where(col(OrganizeHistory.id).in_(list(history_ids)))
-            return list((await session.exec(stmt)).all())
+            found: list[OrganizeHistory] = []
+            for part in chunks(sorted(set(history_ids))):
+                stmt = select(OrganizeHistory).where(col(OrganizeHistory.id).in_(part))
+                found.extend((await session.exec(stmt.order_by(col(OrganizeHistory.id)))).all())
+            return found
 
     async def mark_organize_history_cleaned(self, history_ids: Sequence[int], *, batch: str | None) -> int:
         """记下旧文件已清除 (再次清除时覆盖时间与批次), 返回改动行数."""
@@ -77,13 +80,12 @@ class OrganizeHistoryRepoMixin(RepositoryMixinBase):
         changed = 0
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            rows = (
-                await session.exec(select(OrganizeHistory).where(col(OrganizeHistory.id).in_(list(history_ids))))
-            ).all()
-            for row in rows:
-                row.cleaned_at = now
-                row.cleanup_batch = batch
-                session.add(row)
-                changed += 1
+            for part in chunks(sorted(set(history_ids))):
+                rows = (await session.exec(select(OrganizeHistory).where(col(OrganizeHistory.id).in_(part)))).all()
+                for row in rows:
+                    row.cleaned_at = now
+                    row.cleanup_batch = batch
+                    session.add(row)
+                    changed += 1
             await session.commit()
         return changed

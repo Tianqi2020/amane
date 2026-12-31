@@ -360,13 +360,17 @@ describe("替换片库", () => {
     );
   });
 
-  it("换好了还没传的: 传直接排队, 删要确认", async () => {
+  it("换好了还没传的: 传和删都要确认", async () => {
     status = { ...IDLE, unsent: 1 };
     jobs = [job(1, { can_upload: true, replaced_at: "2026-12-24T00:00:00Z" })];
     open(<TranscodeReplaceTab />, "/page?view=unsent");
     const row = await rowOf("ABC-001");
     expect(sent.some((call) => call.path.includes("unsent=true"))).toBe(true);
     await click(row.getByRole("button", { name: /actions\.upload/ }));
+    expect(posts()).toEqual([]); // 上传写真实 115 账号: 先问
+    await click(
+      within(await screen.findByRole("dialog")).getByRole("button", { name: /actions\.upload/ }),
+    );
     await click(row.getByRole("button", { name: /actions\.drop/ }));
     expect(posts().map((call) => call.path)).toEqual(["/upload"]);
     const dialog = within(await screen.findByRole("dialog"));
@@ -438,6 +442,10 @@ describe("挑原档", () => {
     await rowOf("ABC-001.mp4");
     await click(screen.getByRole("checkbox", { name: /table\.selectPage/ }));
     await click(screen.getByRole("button", { name: /originals\.move/ }));
+    expect(posts()).toEqual([]);
+    await click(
+      within(await screen.findByRole("dialog")).getByRole("button", { name: /originals\.move/ }),
+    );
     expect(posts()).toEqual([
       { method: "POST", path: "/originals/move", body: { paths: ["/取回/ABC-001.mp4"] } },
     ]);

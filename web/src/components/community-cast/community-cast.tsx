@@ -27,6 +27,9 @@ import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { SettingsLink } from "@/components/common/settings-link";
 import { FacetBadge } from "@/components/media/facet-badge";
 import { useConfig } from "@/hooks/use-config";
+import { notifications } from "@mantine/notifications";
+import { extractErrorMessage } from "@/lib/api-error";
+import { notificationColor } from "@/lib/ui-colors";
 
 /** 与后端 `fc2_article_id` 同一口径的粗判: 只为不给非 FC2 片发请求, 准不准以接口的 `applicable` 为准. */
 const FC2_NUMBER = /^fc2[\s_-]*(ppv[\s_-]*)?\d{5,}$/i;
@@ -60,12 +63,12 @@ function OutsideBadge({ number, label, color }: { number: string; label: string;
       color={color}
       size="sm"
       rightSection={<IconExternalLink size={10} />}
-      style={{ cursor: "pointer", textTransform: "none", textDecoration: "none" }}
+      style={{ cursor: "pointer", textDecoration: "none" }}
     >
       {label}
     </Badge>
   ) : (
-    <Badge variant="outline" color={color} size="sm" style={{ textTransform: "none" }}>
+    <Badge variant="outline" color={color} size="sm">
       {label}
     </Badge>
   );
@@ -86,7 +89,7 @@ function Block({ label, children }: { label: string; children: ReactNode }) {
           {label}
         </Text>
         <Tooltip label={t("communityCast.unverifiedHint")} multiline w={280} withArrow>
-          <Badge size="xs" variant="outline" color="gray" style={{ textTransform: "none" }}>
+          <Badge size="xs" variant="outline" color="gray">
             {t("communityCast.unverified")}
           </Badge>
         </Tooltip>
@@ -161,7 +164,7 @@ function ActressBadge({ item }: { item: CommunityActressItem }) {
         color="gray"
         size="sm"
         rightSection={<IconExternalLink size={10} />}
-        style={{ cursor: "pointer", textTransform: "none", textDecoration: "none" }}
+        style={{ cursor: "pointer", textDecoration: "none" }}
       >
         {item.name}
       </Badge>
@@ -204,7 +207,7 @@ function LoginHint({ text }: { text: string }) {
 
 /** 影片详情: FC2 番号才显示; 有登录 cookie 且没有记录 / 记录满 30 天时, 打开详情自动查一次. */
 export function FilmCommunityCast({ number }: { number: string }) {
-  const { t } = useTranslation("metadata");
+  const { t } = useTranslation(["metadata", "common"]);
   const queryClient = useQueryClient();
   const fc2 = FC2_NUMBER.test(number.trim());
   const options = { path: { number } };
@@ -214,6 +217,11 @@ export function FilmCommunityCast({ number }: { number: string }) {
     onSuccess: (data: FilmCommunityCastData) => {
       queryClient.setQueryData(getFilmCommunityCastQueryKey(options), data);
     },
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: notificationColor("error"),
+      }),
   });
   const autoTried = useRef<string | null>(null);
   const data = query.data;
@@ -282,7 +290,7 @@ function WorkBadge({ work, hint }: { work: ActorFc2Work; hint?: string }) {
         params={{ metadataId: String(work.metadata_id) }}
         style={{ textDecoration: "none" }}
       >
-        <Badge variant="light" size="sm" style={{ cursor: "pointer", textTransform: "none" }}>
+        <Badge variant="light" size="sm" style={{ cursor: "pointer" }}>
           {work.number}
         </Badge>
       </Link>
@@ -315,7 +323,7 @@ function SiteWorkBadge({ work }: { work: Fc2CmadbWork }) {
         params={{ metadataId: String(work.metadata_id) }}
         style={{ textDecoration: "none" }}
       >
-        <Badge variant="light" size="sm" style={{ cursor: "pointer", textTransform: "none" }}>
+        <Badge variant="light" size="sm" style={{ cursor: "pointer" }}>
           {label}
         </Badge>
       </Link>
@@ -339,13 +347,18 @@ function SiteActressWorks({
   actress: ActorFc2CmadbActress;
   cookieConfigured: boolean;
 }) {
-  const { t } = useTranslation("metadata");
+  const { t } = useTranslation(["metadata", "common"]);
   const queryClient = useQueryClient();
   const refresh = useMutation({
     ...refreshActressWorksPageMutation(),
     onSuccess: () =>
       queryClient.invalidateQueries({
         queryKey: getActorCommunityWorksQueryKey({ path: { actor_id: actorId } }),
+      }),
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: notificationColor("error"),
       }),
   });
   const { mutate } = refresh;
@@ -445,13 +458,18 @@ function SiteActressWorks({
 
 /** 还没对上站内演员时: 由用户点一下, 用 wiki 记载的几部作品反查 (每部 2 个请求), 对上就停. */
 function DiscoverButton({ actorId, numbers }: { actorId: number; numbers: string[] }) {
-  const { t } = useTranslation("metadata");
+  const { t } = useTranslation(["metadata", "common"]);
   const queryClient = useQueryClient();
   const discover = useMutation({
     ...discoverActorActressMutation(),
     onSuccess: () =>
       queryClient.invalidateQueries({
         queryKey: getActorCommunityWorksQueryKey({ path: { actor_id: actorId } }),
+      }),
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: notificationColor("error"),
       }),
   });
   const result = discover.data;

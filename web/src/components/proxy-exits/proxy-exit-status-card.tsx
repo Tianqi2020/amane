@@ -2,6 +2,7 @@ import { Badge, Group, Stack, Text } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { getExitStatusOptions } from "@/client/@tanstack/react-query.gen";
+import { QueryError } from "@/components/common/query-error";
 import { toneColor } from "@/lib/ui-colors";
 
 const REFRESH_MS = 15_000;
@@ -22,7 +23,8 @@ function isLabelledExit(exit: string): exit is keyof typeof EXIT_LABEL_KEYS {
 /** 网络页顶部: 代理池各出口当前的冷却 / 不可达状态, 以及各限速桶 (主机 × 出口) 的排队数与用量 (只读, 15 秒刷新一次). */
 export function ProxyExitStatusCard() {
   const { t } = useTranslation("settings");
-  const { data } = useQuery({ ...getExitStatusOptions(), refetchInterval: REFRESH_MS });
+  const query = useQuery({ ...getExitStatusOptions(), refetchInterval: REFRESH_MS });
+  const { data } = query;
   const exits = data?.exits ?? [];
   const buckets = data?.buckets ?? [];
 
@@ -31,7 +33,8 @@ export function ProxyExitStatusCard() {
       <Text size="sm" fw={500}>
         {t("proxyExits.status.title")}
       </Text>
-      {exits.length === 0 ? (
+      {query.isError && <QueryError error={query.error} onRetry={() => void query.refetch()} />}
+      {data === undefined && query.isError ? null : exits.length === 0 ? (
         <Text size="xs" c="dimmed">
           {t("proxyExits.status.empty")}
         </Text>
@@ -65,7 +68,7 @@ export function ProxyExitStatusCard() {
       <Text size="sm" fw={500} mt="xs">
         {t("proxyExits.status.bucketsTitle")}
       </Text>
-      {buckets.length === 0 ? (
+      {data === undefined && query.isError ? null : buckets.length === 0 ? (
         <Text size="xs" c="dimmed">
           {t("proxyExits.status.bucketsEmpty")}
         </Text>

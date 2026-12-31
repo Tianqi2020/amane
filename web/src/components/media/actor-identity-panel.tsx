@@ -12,6 +12,7 @@ import {
   trustSiteMutation,
   untrustSiteMutation,
 } from "@/client/@tanstack/react-query.gen";
+import { QueryError } from "@/components/common/query-error";
 import { SourcePageBadge } from "@/components/media/source-page-badge";
 import { RejudgeNote } from "@/components/reviews/rejudge-note";
 import { extractErrorMessage } from "@/lib/api-error";
@@ -29,7 +30,8 @@ const UNMERGE_FIELD = "identity:unmerge:";
 export function ActorIdentityPanel({ actorId }: { actorId: number }) {
   const { t } = useTranslation(["metadata", "common"]);
   const queryClient = useQueryClient();
-  const { data } = useQuery(getActorIdentityOptions({ path: { actor_id: actorId } }));
+  const identityQuery = useQuery(getActorIdentityOptions({ path: { actor_id: actorId } }));
+  const { data } = identityQuery;
   const trustedQuery = useQuery(listTrustedSitesOptions({ path: { actor_id: actorId } }));
   const trusted = trustedQuery.data?.sites ?? [];
 
@@ -89,6 +91,16 @@ export function ActorIdentityPanel({ actorId }: { actorId: number }) {
     },
   });
 
+  // (fork) 读取失败要说出来, 不能整块消失.
+  if (identityQuery.isError && !data) {
+    return (
+      <QueryError
+        error={identityQuery.error}
+        title={`${t("actors.identity.title")}: ${t("common:status.error")}`}
+        onRetry={() => void identityQuery.refetch()}
+      />
+    );
+  }
   if (!data) return null;
   const sourceReviews = new Map(
     data.reviews
@@ -97,7 +109,8 @@ export function ActorIdentityPanel({ actorId }: { actorId: number }) {
   );
   const flagged = data.records.filter((record) => record.status !== "accepted");
   const pending = data.reviews.filter((review) => review.status === "pending");
-  if (flagged.length === 0 && pending.length === 0 && trusted.length === 0) return null;
+  const nothing = flagged.length === 0 && pending.length === 0 && trusted.length === 0;
+  if (nothing && !trustedQuery.isError) return null;
   const pageUrls = new Map(data.records.map((record) => [record.site, record.source_url]));
 
   return (
@@ -105,6 +118,9 @@ export function ActorIdentityPanel({ actorId }: { actorId: number }) {
       <Text fw={600} size="sm">
         {t("actors.identity.title")}
       </Text>
+      {trustedQuery.isError && (
+        <QueryError error={trustedQuery.error} onRetry={() => void trustedQuery.refetch()} />
+      )}
       {pending.map((review) => (
         <Group key={review.field} gap="xs" wrap="wrap">
           <Badge color="yellow" variant="light">
@@ -161,7 +177,8 @@ export function ActorIdentityPanel({ actorId }: { actorId: number }) {
               </Tooltip>
             )}
             {review?.status === "resolved" && <RejudgeNote kind="actor_field" rowId={review.id} />}
-            {trusted.includes(record.site) ? null : (
+            {/* (fork) 采信名单没读到时不知道哪些站已采信, 不给「采信该站」. */}
+            {trustedQuery.data === undefined || trusted.includes(record.site) ? null : (
               <Tooltip label={t("common:actorIdentity.trustHint")}>
                 <Button
                   size="compact-xs"
