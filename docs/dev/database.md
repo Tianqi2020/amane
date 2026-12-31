@@ -109,7 +109,7 @@ SQLite 不能直接存储 Python `datetime`, 迁移回填中的裸 `INSERT` 须�
 ### alembic 降级 (只针对 `amane.db`)
 
 - 在两个合并点 (`0388348ba1fe`、`76959a3891ff`) 上 `downgrade -1` 会报 `Ambiguous walk`, 要写明目标版本号 (或 `base`).
-- 上游的迁移**不能安全降级**, 要退回用升级前备份恢复, 不改这些文件 (改了每次同步都冲突): `9054ebacea29` 退回后 `ix_metadata_number` 丢 `COLLATE NOCASE` (番号唯一不再忽略大小写), `02e6ea96c41f` 退回后 `libraries.watch_enabled` 多出 `DEFAULT 1`; 改数据而 `downgrade` 是空的那些 (`reproject_*`、`drop_retired_trash_tasks`、`purge_retired_trash_tasks_by_member_name`、`nfc_media_file_paths`、`inject_censored_mapping_into_mosaic`、`merge_definition_tiers`、`normalize_metadata_scores_to_ten_point`) 数据退不回.
+- 上游的迁移**不能安全降级**, 要退回用升级前备份恢复, 不改这些文件 (改了每次同步都冲突): `9054ebacea29` 退回后 `ix_metadata_number` 丢 `COLLATE NOCASE` (番号唯一不再忽略大小写), `02e6ea96c41f` 退回后 `libraries.watch_enabled` 多出 `DEFAULT 1`, `e1f4a9c7b3d2` 退回后它重建过的表里索引丢 `COLLATE NOCASE` 和 `DESC`; 改数据而 `downgrade` 是空的那些 (`reproject_*`、`drop_retired_trash_tasks`、`purge_retired_trash_tasks_by_member_name`、`nfc_media_file_paths`、`inject_censored_mapping_into_mosaic`、`merge_definition_tiers`、`normalize_metadata_scores_to_ten_point`) 数据退不回.
 - fork 的 `a2d4c7e19b30`、`bc86ae35b9d2` 只改数据, 降级不还原状态与次数, 要原值用升级前备份; `7192fb1c478c` 回填的列在再退一步时整列删掉.
 
 ## 备份保留 (fork)

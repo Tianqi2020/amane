@@ -1,6 +1,7 @@
 """(fork) Q482: 主库以外的库改结构前备份、备份不成不改、库比程序新时任务记失败、每日备份; Q484: 降级保住 AUTOINCREMENT."""
 
 import asyncio
+import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing
@@ -18,8 +19,9 @@ from amane.app import backup_janitor
 from amane.app.alerts import AlertBoard
 from amane.config import ConfigManager
 from amane.config.manager import BackupConfig, ColdSettings, HotSettings
-from amane.db import sqlite_migrate
+from amane.db import backup_daily, sqlite_migrate
 from amane.db.backup_daily import daily_backup_others
+from amane.db.backup_seal import PIN_SUFFIX, SEAL_SUFFIX
 from amane.handlers.protocol import TaskHandler, TaskResult
 from amane.library.outputs import OutputsStore
 from amane.llm.cache import TranslationCache
@@ -192,8 +194,11 @@ class _Idle:
         return []
 
 
-@pytest.mark.parametrize(("max_gb", "keep", "left"), [(0, 1, 0), (2, 1, 1), (2, 0, 3)])
-def test_daily_other_settings(tmp_path: Path, max_gb: float, keep: int, left: int) -> None:
+@pytest.mark.parametrize(
+    ("max_gb", "keep", "auto", "left"),
+    [(0, 1, False, 0), (2, 1, False, 1), (2, 0, False, 3), (2, 1, True, 3)],  # 自动清理开着时旧的归保留规则
+)
+def test_daily_other_settings(tmp_path: Path, max_gb: float, keep: int, auto: bool, left: int) -> None:
     path = tmp_path / "sources.db"
     _make(path, "CREATE TABLE snapshots (v INTEGER); INSERT INTO snapshots VALUES (1)")
     # 前两天的备份直接调函数做 (run_daily_backup 只认当前时刻), 第三份经执行器按设置做
@@ -206,7 +211,9 @@ def test_daily_other_settings(tmp_path: Path, max_gb: float, keep: int, left: in
             old = made.with_name(made.name + suffix)
             old.rename(old.with_name(f"sources.db.pre-migrate-daily-{stamp}.bak{suffix}"))
     _make(path, "INSERT INTO snapshots VALUES (3)")
-    hot = HotSettings.model_validate({"backup": {"daily_other_max_gb": max_gb, "daily_other_keep": keep}})
+    hot = HotSettings.model_validate(
+        {"backup": {"daily_other_max_gb": max_gb, "daily_other_keep": keep, "auto_cleanup": auto}}
+    )
     config = ConfigManager(cold=ColdSettings(data_dir=tmp_path), hot=hot)
 
     asyncio.run(backup_janitor.run_daily_backup(config, _Idle(), AlertBoard()))  # pyright: ignore[reportArgumentType]
@@ -227,3 +234,35 @@ def test_task_group_downgrade_keeps_autoincrement(tmp_path: Path) -> None:
     command.upgrade(config, "a7d3e91c4b58")
     command.downgrade(config, "63ffca581517")
     assert "AUTOINCREMENT" in _scalar(path, "SELECT sql FROM sqlite_master WHERE name = 'task_groups'")
+
+
+def _fake_daily(tmp_path: Path, days_ago: int, rows: int | None) -> Path:
+    """(fork) 造一份每日备份; ``rows``: 清单里记的行数, ``None`` 是没有清单."""
+    stamp = (datetime.now(UTC) - timedelta(days=days_ago)).strftime("%Y%m%dT%H%M%S%fZ")
+    path = tmp_path / "backups" / f"sources.db.pre-migrate-daily-{stamp}.bak"
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(b"x")
+    if rows is not None:
+        path.with_name(path.name + ".json").write_text(json.dumps({"rows": {"snapshots": rows}}), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("newest_rows", [None, 10], ids=["unverified", "shrunk"])
+def test_prune_keeps_everything_when_the_newest_is_suspect(tmp_path: Path, newest_rows: int | None) -> None:
+    old = [_fake_daily(tmp_path, day, 100) for day in (3, 2)]
+    newest = _fake_daily(tmp_path, 1, newest_rows)
+    backup_daily._prune(tmp_path / "backups", "sources.db", 1)
+    assert all(path.exists() for path in (*old, newest))
+
+
+def test_prune_spares_pinned_sealed_upgrade_and_future_backups(tmp_path: Path) -> None:
+    pinned, sealed, plain, newest = (_fake_daily(tmp_path, day, 100) for day in (5, 4, 3, 2))
+    future = _fake_daily(tmp_path, -30, 100)  # 时钟往回调过
+    upgrade = tmp_path / "backups" / "sources.db.pre-migrate-v1-20200101T000000000000Z.bak"
+    upgrade.write_bytes(b"x")
+    for path, suffix in ((pinned, PIN_SUFFIX), (sealed, SEAL_SUFFIX)):
+        path.with_name(path.name + suffix).write_bytes(b"")
+    backup_daily._prune(tmp_path / "backups", "sources.db", 1)
+    assert all(path.exists() for path in (pinned, sealed, newest, future, upgrade))
+    assert not plain.exists()
+    assert list((tmp_path / "backups").rglob(f"*/backups/{plain.name}"))  # 在回收文件夹里

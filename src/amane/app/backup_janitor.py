@@ -130,7 +130,7 @@ async def run_daily_backup(config: ConfigManager, repo: Repository, alerts: Aler
         running = await repo.list_tasks(statuses=[TaskStatus.RUNNING], limit=1)
         outcome = await asyncio.to_thread(daily_backup, config.cold.data_dir, busy=bool(running))
         settings = config.hot.backup  # (fork) 主库以外的库; 自动清理开着时删旧的归保留规则
-        await asyncio.to_thread(
+        others = await asyncio.to_thread(
             daily_backup_others,
             config.cold.data_dir,
             busy=bool(running),
@@ -151,7 +151,10 @@ async def run_daily_backup(config: ConfigManager, repo: Repository, alerts: Aler
         logger.error("daily database backup failed", exc_info=True)
         alerts.raise_alert("daily_backup", CODE_DAILY_BACKUP, "error", detail=failures.reason_of(exc))
         return
-    if outcome != "busy":  # 有任务在跑而顺延: 上次的失败还没有被成功的一次盖过
+    if "busy" not in (
+        outcome,
+        *others.values(),
+    ):  # (fork) 每个库都要看; 有任务在跑而顺延: 上次的失败还没有被成功的一次盖过
         alerts.clear("daily_backup")
     failures.ok("daily_backup_space")
 

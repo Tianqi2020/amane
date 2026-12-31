@@ -18,7 +18,7 @@ from pathlib import Path
 
 import structlog
 
-from . import failures
+from . import failures, task_issues
 
 logger = structlog.get_logger()
 
@@ -54,6 +54,7 @@ def _backup(path: Path, label: str) -> Path | None:
     key = path.resolve()
     until, reason = _failed.get(key, (0.0, ""))
     if time.monotonic() < until:
+        task_issues.fail(reason)  # 这期间写进这个库的内容会丢: 正在跑的任务不能算做成了
         raise StoreUpgradeError(reason)
     # 放函数里: 各独立库模块引本模块, 模块级引 ``amane.db`` 会成环
     from .db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
@@ -69,8 +70,9 @@ def _backup(path: Path, label: str) -> Path | None:
             f"{path.name} 没有升级, 暂时用不了",
             reason,
             threshold=1,
-            hint="检查数据盘的剩余空间后重启; 升级前这个库写不进",
+            hint="检查数据盘的剩余空间; 10 分钟后自动重试, 升级前这个库写不进",
         )
+        task_issues.fail(reason)
         raise StoreUpgradeError(reason) from exc
     _failed.pop(key, None)
     failures.ok(f"store_upgrade:{path.name}")
