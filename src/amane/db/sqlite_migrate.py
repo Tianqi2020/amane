@@ -85,6 +85,7 @@ def backup_sqlite_database(
     dest_dir: Path | None = None,
     keep: int = _DEFAULT_KEEP,
     label: str | None = None,
+    source: sqlite3.Connection | None = None,  # (fork, Q468)
 ) -> Path | None:
     """online backup API 生成含 WAL 的一致快照. 库文件不存在或大小为 0 时返回 None.
 
@@ -103,7 +104,7 @@ def backup_sqlite_database(
 
     # 在线 backup, 含 WAL; 禁止只复制主文件.
     part = bak_path.with_name(f"{bak_path.name}.part")  # (fork) 写完并检查过才改成正式名
-    src = sqlite3.connect(db_path)
+    src = source if source is not None else sqlite3.connect(db_path)  # (fork) 持独占锁的调用方把自己的连接传进来
     try:
         dst = sqlite3.connect(part)
         try:
@@ -115,7 +116,8 @@ def backup_sqlite_database(
         finally:
             dst.close()
     finally:
-        src.close()
+        if source is None:  # (fork)
+            src.close()
 
     return backup_new.finish_backup(part, bak_path, db_path, source_rows)  # (fork) 检查、改正式名、按保留规则清理
 

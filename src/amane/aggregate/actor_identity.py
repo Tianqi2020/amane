@@ -1806,7 +1806,7 @@ def resolve_site_results(
     if "birthday" in {**(library or {}), **(stored or {})} or any(birthdays.values()):
         weak |= PASSIVE_SITES  # (fork)
     voting_input = {s: m.model_copy(update={"birthday": None}) if s in weak else m for s, m in usable.items()}
-    voting, library = _demote_birthdays(
+    voting, library = demote_birthdays(
         voting_input, library, res, placeholders, {s: m.birthday for s, m in usable.items()}
     )
     votes = vote_fields(voting, evidence, order=order, preferred=prefer, tiebreak_fields=TIEBREAK_FIELDS)
@@ -3017,7 +3017,7 @@ def _apply_namesake_page(
             )
 
 
-def _demote_birthdays(
+def demote_birthdays(
     usable: Mapping[str, ActorMetadata],
     library: Mapping[str, LibraryValue] | None,
     res: Resolution,

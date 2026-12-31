@@ -31,13 +31,17 @@ import gzip
 import json
 import os
 import re
-import sys
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from sqlalchemy import text
+
+from amane.crawlers import number_prefix_data as data
 from amane.crawlers.number_routing import number_prefix
+from amane.crawlers.r18dev.database import R18Database
+from amane.crawlers.sites.prestige import strip_sku_prefix
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA_PATH = ROOT / "src" / "amane" / "crawlers" / "number_prefix_data.py"
@@ -254,10 +258,6 @@ def build_tables(
 
 async def load_r18dev_stats(dsn: str) -> MakerStats:
     """只读扫描 r18dev: 每部片的 dvd_id / content_id 与片商名."""
-    from sqlalchemy import text
-
-    from amane.crawlers.r18dev.database import R18Database
-
     db = R18Database(dsn, pool_size=1, max_overflow=0)
     try:
         async with db.session() as session:
@@ -291,10 +291,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--output", type=Path, default=DATA_PATH)
     parser.add_argument("--write", action="store_true", help="写文件 (默认只打印差异)")
     args = parser.parse_args(argv)
-
-    sys.path.insert(0, str(ROOT / "src"))
-    from amane.crawlers import number_prefix_data as data
-    from amane.crawlers.sites.prestige import strip_sku_prefix
 
     current = {name: getattr(data, f"{name}_PREFIXES") for name in TABLE_ORDER}
     dsn = os.environ.get(ENV_DSN)
