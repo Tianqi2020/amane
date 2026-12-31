@@ -2,10 +2,13 @@
 import { Button, Group, Stack, Text } from "@mantine/core";
 import { IconCloudDownload, IconCloudUpload } from "@tabler/icons-react";
 import { useEffect, useRef } from "react";
+import { notifications } from "@mantine/notifications";
 import { useTranslation } from "react-i18next";
 import { cloud115Jobs } from "@/client/sdk.gen";
 import type { Cloud115JobItem } from "@/client/types.gen";
+import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
+import { notificationColor } from "@/lib/ui-colors";
 import { JobState } from "./transfers-tab";
 import { useFilmTransfers, useTransferActions } from "./use-transfers";
 
@@ -23,17 +26,27 @@ export function DiscardCloudActions({
   /** 包取回来了, 撤销任务已经提交. */
   onRestoring: (taskId: number) => void;
 }) {
-  const { t } = useTranslation("cloud115");
+  const { t } = useTranslation(["cloud115", "common"]);
   const jobs = useFilmTransfers(metadataId).filter(
     (job) => job.kind === "upload" || job.kind === "undiscard",
   );
   const { upload, undiscard } = useTransferActions();
   const fetching = jobs.find((job) => job.kind === "undiscard")?.id;
   useWhenGone(fetching, () => {
-    void cloud115Jobs({ query: { metadata_id: metadataId, status: ["done"] } }).then(({ data }) => {
-      const done = data?.items.find((job: Cloud115JobItem) => job.kind === "undiscard");
-      if (done?.task_id != null) onRestoring(done.task_id);
-    });
+    void cloud115Jobs({
+      query: { metadata_id: metadataId, status: ["done"] },
+      throwOnError: true,
+    })
+      .then(({ data }) => {
+        const done = data.items.find((job: Cloud115JobItem) => job.kind === "undiscard");
+        if (done?.task_id != null) onRestoring(done.task_id);
+      })
+      .catch((err: unknown) =>
+        notifications.show({
+          message: extractErrorMessage(err, t("common:toast.operationFailed")),
+          color: notificationColor("error"),
+        }),
+      );
   });
   const film = { body: { metadata_ids: [metadataId] } };
   const askFetch = () => {
@@ -44,6 +57,16 @@ export function DiscardCloudActions({
       danger: false,
     }).then((ok) => {
       if (ok) undiscard.mutate(film);
+    });
+  };
+  const askUpload = () => {
+    void confirm({
+      title: t("discard.upload"),
+      message: t("discard.uploadConfirm"),
+      confirmLabel: t("discard.upload"),
+      danger: false,
+    }).then((ok) => {
+      if (ok) upload.mutate(film);
     });
   };
   if (!unsent && !away && jobs.length === 0) return null;
@@ -69,7 +92,7 @@ export function DiscardCloudActions({
             leftSection={<IconCloudUpload size={14} />}
             loading={upload.isPending}
             disabled={jobs.length > 0}
-            onClick={() => upload.mutate(film)}
+            onClick={askUpload}
           >
             {t("discard.upload")}
           </Button>

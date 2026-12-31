@@ -1,9 +1,11 @@
+import json
 import os
 from collections.abc import Iterable, Sequence
 from pathlib import Path, PurePath
-from typing import NamedTuple, Unpack
+from typing import Any, NamedTuple, Unpack
 
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, func, or_, text
+from sqlalchemy import column as sql_column
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy.sql.functions import count
 from sqlmodel import col, select
@@ -36,7 +38,16 @@ from ..repo_types import (
     _utcnow,
 )
 from ..search_pattern import LIKE_ESCAPE, contains_pattern  # (fork)
-from .base import RepositoryMixinBase, acquire_write_lock, chunks
+from .base import SQL_IN_CHUNK_SIZE, RepositoryMixinBase, acquire_write_lock, chunks
+
+
+def _in_ids(column: Any, ids: Sequence[int]) -> Any:
+    """(fork) 分页 / 排序的查询没法分批: id 太多时整批作一个 JSON 参数绑进去."""
+    if len(ids) <= SQL_IN_CHUNK_SIZE:
+        return column.in_(ids)
+    name = f"ids_{column.key}"
+    values = text(f"SELECT value FROM json_each(:{name})").bindparams(**{name: json.dumps(list(ids))})
+    return column.in_(values.columns(sql_column("value")))
 
 
 def _apply_path_phase(media: MediaFile, *, keep_file_marks: bool = False) -> None:
@@ -244,9 +255,9 @@ class MediaRepoMixin(RepositoryMixinBase):
                 if library_id is not None:
                     stmt = stmt.where(col(MediaFile.library_id) == library_id)
                 if chunk is not None:
-                    stmt = stmt.where(col(MediaFile.id).in_(chunk))
+                    stmt = stmt.where(_in_ids(col(MediaFile.id), chunk))
                 if metadata_ids is not None:
-                    stmt = stmt.where(col(MediaFile.metadata_id).in_(metadata_ids))
+                    stmt = stmt.where(_in_ids(col(MediaFile.metadata_id), metadata_ids))
                 if search:
                     pattern = contains_pattern(search)
                     stmt = stmt.where(
@@ -508,14 +519,16 @@ class MediaRepoMixin(RepositoryMixinBase):
         ids = [i for i in metadata_ids if i]
         if not ids:
             return {}
+        counts: dict[int, int] = {}
         async with self._session() as session:
-            stmt = (
-                select(col(MediaFile.metadata_id), func.count())
-                .where(col(MediaFile.metadata_id).in_(ids))
-                .group_by(col(MediaFile.metadata_id))
-            )
-            result = await session.exec(stmt)
-            return {mid: n for mid, n in result.all() if mid is not None}
+            for part in chunks(list(dict.fromkeys(ids))):
+                stmt = (
+                    select(col(MediaFile.metadata_id), func.count())
+                    .where(col(MediaFile.metadata_id).in_(part))
+                    .group_by(col(MediaFile.metadata_id))
+                )
+                counts.update((mid, n) for mid, n in (await session.exec(stmt)).all() if mid is not None)
+        return counts
 
     async def summarize_media_by_metadata(self, metadata: Sequence[Metadata]) -> dict[int, MetadataFilesSummary]:
         """每个入参条目都有结果: 相位由条目类型与挂载文件合成, 没有文件的条目 file_count 为 0."""

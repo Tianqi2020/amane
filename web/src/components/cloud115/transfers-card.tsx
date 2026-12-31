@@ -49,6 +49,17 @@ export function TransfersCard({ status }: { status: Cloud115JobsStatus }) {
       if (ok) upload.mutate({ body: {} });
     });
   };
+  const askMoveCloud = () => {
+    const films = cloudLeft.data?.films ?? 0;
+    void confirm({
+      title: t("cloudFolder.moveTitle"),
+      message: t("cloudFolder.moveConfirm", { count: films, folder: status.cloud_folder }),
+      confirmLabel: t("fetchFolder.move"),
+      danger: false,
+    }).then((ok) => {
+      if (ok) moveCloud.mutate({});
+    });
+  };
   return (
     <Paper withBorder radius="md" p="md" style={{ flexShrink: 0 }}>
       <Stack gap="sm">
@@ -144,7 +155,7 @@ export function TransfersCard({ status }: { status: Cloud115JobsStatus }) {
           left={cloudLeft.data}
           message="cloudFolder.staying"
           moving={moveCloud.isPending}
-          onMove={() => moveCloud.mutate({})}
+          onMove={askMoveCloud}
         />
       </Stack>
       {choosing === "fetch" && (

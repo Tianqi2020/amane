@@ -604,7 +604,8 @@
       "forgetAll": "全部不用再找 ({{value}} 份封存的)",
       "forgetFailed": "没有成功, 请看过最新内容再试",
       "selectAll": "全选",
-      "removeSelected": "移走选中的 ({{value}})"
+      "removeSelected": "移走选中的 ({{value}})",
+      "forgetConfirm": "不再找 {{name}}. 认了之后对应的数据库恢复自动清理, 可能删掉它的旧备份."
     },
     "paused": "目前只增不删, 旧备份要你自己移走 (在数据文件夹的 backups 子文件夹里).",
     "refused": {

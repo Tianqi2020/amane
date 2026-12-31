@@ -104,6 +104,22 @@ function isBlank(value: unknown): boolean {
   return value === undefined || value === null || (typeof value === "string" && !value.trim());
 }
 
+// (fork) ajv 按对象身份缓存编译结果, 每次新建对象会只增不减: 按原 schema 记住编译好的校验器 (null = 不被接受).
+const entryValidators = new WeakMap<JSONSchemaObject, ValidateFunction | null>();
+
+function entryValidator(schema: JSONSchemaObject): ValidateFunction | null {
+  let validate = entryValidators.get(schema);
+  if (validate === undefined) {
+    try {
+      validate = ajv.compile(toAjvSchema(schema));
+    } catch {
+      validate = null;
+    }
+    entryValidators.set(schema, validate);
+  }
+  return validate;
+}
+
 /**
  * (fork) 单个值按 schema 的标准约束校验, 返回错误说明. 给字典条目里的项用 (它们不是单独登记的表单字段).
  */
@@ -113,8 +129,8 @@ export function constraintError(
   t: Translate,
 ): string | undefined {
   if (value === undefined || !hasConstraints(schema)) return undefined;
-  const validate = ajv.compile(toAjvSchema(schema));
-  if (validate(value) || !validate.errors?.[0]) return undefined;
+  const validate = entryValidator(schema);
+  if (validate === null || validate(value) || !validate.errors?.[0]) return undefined;
   return formatError(validate.errors[0], t);
 }
 

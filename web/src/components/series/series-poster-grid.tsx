@@ -9,6 +9,7 @@ import { SeriesCounts } from "@/components/series/series-counts";
 import { SERIES_COVER_RATIO, SeriesWorkCover } from "@/components/series/series-work-cover";
 import { useSeriesMosaic } from "@/hooks/use-series-mosaic";
 import { useFromHere } from "@/lib/origin";
+import { toneColor } from "@/lib/ui-colors";
 
 type SeriesTab = "overview" | "subscriptions" | "new";
 
@@ -88,7 +89,7 @@ export function SeriesPosterGrid({ items, tab }: { items: SeriesCatalogItem[]; t
               </PosterLink>
               <SeriesCounts counts={item.counts} />
               {item.error && (
-                <Text size="xs" c="red" lineClamp={2}>
+                <Text size="xs" c={toneColor("danger")} lineClamp={2}>
                   {t("section.refreshError", { reason: item.error })}
                 </Text>
               )}
