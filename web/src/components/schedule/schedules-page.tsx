@@ -24,6 +24,7 @@ import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { DEFAULT_CRON, isUsableCron, utcExpressionToLocal } from "@/lib/cron";
 import { ROUTINE_TYPES } from "@/lib/exhaustive-maps";
+import { notificationColor, toneColor } from "@/lib/ui-colors";
 
 /** (fork) 弹窗页脚的保存按钮通过表单 id 提交 SchemaForm 自带的 `<form>`. */
 const CREATE_FORM_ID = "schedule-create-form";
@@ -63,52 +64,84 @@ export function SchedulesPage() {
   const createMutation = useMutation({
     ...createScheduleMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("common:toast.scheduleCreated"), color: "teal" });
+      notifications.show({
+        message: t("common:toast.scheduleCreated"),
+        color: toneColor("success"),
+      });
       setCreateOpen(false);
       invalidate();
     },
     onError: (err) =>
       notifications.show({
         message: extractErrorMessage(err, t("common:toast.operationFailed")),
-        color: "red",
+        color: toneColor("danger"),
       }),
   });
   const updateMutation = useMutation({
     ...updateScheduleMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("common:toast.scheduleUpdated"), color: "teal" });
+      notifications.show({
+        message: t("common:toast.scheduleUpdated"),
+        color: toneColor("success"),
+      });
       setEditing(null);
       invalidate();
     },
     onError: (err) =>
       notifications.show({
         message: extractErrorMessage(err, t("common:toast.operationFailed")),
-        color: "red",
+        color: toneColor("danger"),
       }),
   });
-  const toggleMutation = useMutation({ ...updateScheduleMutation(), onSuccess: invalidate });
+  const toggleMutation = useMutation({
+    ...updateScheduleMutation(),
+    onSuccess: invalidate,
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: notificationColor("error"),
+      }),
+  });
   const deleteMutation = useMutation({
     ...deleteScheduleMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("common:toast.scheduleDeleted"), color: "teal" });
+      notifications.show({
+        message: t("common:toast.scheduleDeleted"),
+        color: toneColor("success"),
+      });
       invalidate();
     },
     onError: (err) =>
       notifications.show({
         message: extractErrorMessage(err, t("common:toast.operationFailed")),
-        color: "red",
+        color: toneColor("danger"),
       }),
   });
   const triggerMutation = useMutation({
     ...triggerScheduleMutation(),
     onSuccess: () =>
-      notifications.show({ message: t("common:toast.scheduleTriggered"), color: "blue" }),
+      notifications.show({
+        message: t("common:toast.scheduleTriggered"),
+        color: toneColor("progress"),
+      }),
     onError: (err) =>
       notifications.show({
         message: extractErrorMessage(err, t("common:toast.operationFailed")),
-        color: "red",
+        color: toneColor("danger"),
       }),
   });
+  // (fork) 清理会删缺文件的记录和没人引用的资源文件: 立即执行先问.
+  async function runNow(scheduleId: number, taskType: string) {
+    if (taskType === "cleanup") {
+      const ok = await confirm({
+        title: t("actions.trigger"),
+        message: t("actions.triggerCleanupConfirm"),
+        confirmLabel: t("actions.trigger"),
+      });
+      if (!ok) return;
+    }
+    triggerMutation.mutate({ path: { schedule_id: scheduleId } });
+  }
 
   function openCreate(source?: ScheduleResponse) {
     setName(source?.name ? t("common:copyName", { name: source.name }) : "");
@@ -226,7 +259,7 @@ export function SchedulesPage() {
                   variant="light"
                   label={t("actions.trigger")}
                   loading={triggerMutation.isPending}
-                  onClick={() => triggerMutation.mutate({ path: { schedule_id: schedule.id } })}
+                  onClick={() => void runNow(schedule.id, schedule.task_type)}
                 >
                   <IconClockPlay size={16} />
                 </HintedActionIcon>

@@ -231,3 +231,29 @@ describe("打码处的打分型号", () => {
     expect(screen.queryByText(/打分型号/)).toBeNull();
   });
 });
+
+describe("归组里的打分型号", () => {
+  const scored: UnmaskGroup = {
+    ...group,
+    films: [
+      {
+        metadata_id: 1,
+        number: "ABC-001",
+        record_id: 1,
+        scores: [
+          { 犯: 0.6, 幼: 0.3 },
+          { 犯: 0.5, 幼: 0.4 },
+        ],
+        score_models: ["claude-opus-5-5", ""],
+      },
+    ],
+  };
+
+  it("记了型号的处写出来, 没记的不写", async () => {
+    await show(
+      <UnmaskGroupRow group={scored} busy={false} spinning={false} onResolve={() => {}} />,
+    );
+    expect(screen.getAllByText(/打分型号/)).toHaveLength(1);
+    expect(screen.getByText("打分型号: claude-opus-5-5")).toBeTruthy();
+  });
+});

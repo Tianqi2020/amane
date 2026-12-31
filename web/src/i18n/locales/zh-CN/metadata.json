@@ -653,7 +653,7 @@
   },
   "notFound": "未找到影片",
   "invalidId": "无效的影片 ID",
-  "confirmDelete": "确定删除影片 #{{id}}？可在「日志与数据 › 修改记录」里恢复",
+  "confirmDelete": "确定删除影片 {{name}}？可在「日志与数据 › 修改记录」里恢复",
   "empty": "暂无影片记录",
   "editor": {
     "title": {

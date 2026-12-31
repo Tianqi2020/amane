@@ -15,14 +15,13 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
 import structlog
 from aiolimiter import AsyncLimiter
 from pydantic import BaseModel, Field, ValidationError
-from pydantic_ai.direct import model_request
-from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart, UserPromptPart
 from pydantic_ai.models import Model
 
 from .. import failures  # (fork)
@@ -45,15 +44,25 @@ from ..aggregate.unmask_llm import build_user_prompt as build_unmask_prompt
 from ..aggregate.unmask_llm import parse_rulings as parse_unmask_rulings
 from ..build_info import code_version
 from ..config import NfoImportConfig, NfoLlmProvider
+from ..config.manager import LlmTask
 from ..db.models import ReviewSuggestionKind
 from ..enums import FAILURE_REASON_PREFIX, MetadataField
 from ..utils.refusal import ENGLISH_REFUSAL
 from . import offline
-from .claude_cli import ClaudeCliClient, build_cli_client
-from .failures import TranslationFailureKind, classify_exception
-from .model import build_model
-from .rulings import CallSignature, RulingRecord, RulingStore, current_scope, current_task_id, redact_url
-from .transport import llm_http_client
+from .claude_cli import ClaudeCliClient
+from .fallback import AnswerCheck, Attempt, Failure, FailureCause, classify_error
+from .router import (
+    CliSide,
+    HttpSide,
+    ModelRouter,
+    Routed,
+    Side,
+    TaskRoute,
+    call_identity,
+    task_settings,
+    usable,
+)
+from .rulings import CallSignature, KeptRuling, RulingRecord, RulingStore, current_scope, current_task_id
 
 logger = structlog.get_logger()
 
@@ -91,8 +100,6 @@ OFFLINE_FAILURE = "离线重算不调用模型"
 """失败类别: 离线重算的模型闸门没放行 (答复按失败处理, 不记成接口故障)."""
 
 _last_failure: ContextVar[str] = ContextVar("adjudicator_last_failure", default="")
-_last_model: ContextVar[str] = ContextVar("adjudicator_last_model", default="")
-"""(fork) 上一份拿到的答复由哪个型号作答 (打码还原逐处记型号用)."""
 
 
 def failure_reason() -> str:
@@ -310,30 +317,31 @@ def _code_version() -> str:
         return "unknown"
 
 
-@dataclass(frozen=True)
-class LlmAnswer:
-    text: str | None
-    model: str | None = None
-    """实际作答的模型 (Claude CLI 从结果的 modelUsage 读); 读不到为 None."""
-    failure: str = ""
-    """没拿到正文时的失败类别 (短词, 不含原始报错)."""
-
-
 def _field_names(group: Sequence[FieldComparison]) -> list[str]:
     return [str(c.field) for c in group]
 
 
-def _fields_ok(text: str, group: Sequence[FieldComparison]) -> bool:
-    """字段组答复可留存: 能严格解析且不含拒答 (拒答可能只是这一次被拦, 下次重问)."""
-    parsed = parse_rulings_strict(text, group)
-    return parsed is not None and not _refused(parsed)
+@dataclass(frozen=True)
+class _Asked:
+    """``_ask_kept`` 的结果."""
+
+    text: str | None
+    failure: Failure | None = None
+    model: str = ""
+    """``text`` 由哪个型号作答."""
+    primary: tuple[str, str] | None = None
+    """问过备用时主用那次的 (正文, 型号); 主用没有正文时为 None."""
 
 
 class _BaseAdjudicator:
-    """提示词与解析共用; 子类只实现 ``_ask``.
+    """提示词与解析共用; 子类只决定怎么发请求 (``_side``).
+
+    每项任务 (字段裁决、打码还原、待审建议) 一条 ``TaskRoute``: 主用型号拒答或出错时用同样的提示词问备用型号
+    (``router`` / ``fallback``). 直接构造的裁决器只有主用.
 
     配了留存 (``keep_rulings``) 时, 每次请求先按「模型标识 + 调用参数 + 完整提示词」查留存, 有就直接用, 不调用模型;
-    当前裁决上下文要求强制重问 (``RulingScope.force``) 时照常调用, 能用的新答复追加留存并取代同键旧答复 (见 ``rulings``).
+    主用的查不到再查备用型号留下的. 当前裁决上下文要求强制重问 (``RulingScope.force``) 时照常调用 (先问主用),
+    能用的新答复追加留存并取代同键旧答复 (见 ``rulings``).
 
     默认一部片的全部冲突字段 (含简介) 合成一次请求; 只有答复为空 / 无法解析 / 含拒答时, 才拆成「简介」与「其余」两组重问,
     一组失败不连累另一组 (失败组的裁决带 ``failed``).
@@ -341,24 +349,25 @@ class _BaseAdjudicator:
 
     _store: RulingStore | None = None
     _signature: CallSignature | None = None
+    _routes: Mapping[LlmTask, TaskRoute]
+    _cli_client: ClaudeCliClient | None = None
 
     def keep_rulings(self, store: RulingStore | None, signature: CallSignature) -> None:
         """启用答复留存; ``store`` 为 None 时不留存也不复用."""
         self._store = store
         self._signature = signature
 
-    def _note_model(self, answered: str | None) -> None:
-        """(fork) 读不到实际作答的型号时记请求时的型号名."""
-        requested = self._signature.model.partition("/")[2] if self._signature is not None else ""
-        _last_model.set(answered or requested)
+    def use_routes(self, routes: Mapping[LlmTask, TaskRoute], cli_client: ClaudeCliClient | None) -> None:
+        self._routes = routes
+        self._cli_client = cli_client
 
-    async def _ask(self, number: str, system: str, user: str) -> str | None:
-        """发一次请求取正文; 失败返回 None."""
-        raise NotImplementedError
+    @property
+    def cooldown_until(self) -> datetime | None:
+        """本机 CLI 的额度冷却结束时刻; 没有任务走 CLI 或没在冷却时为 None."""
+        return self._cli_client.cooldown_until if self._cli_client is not None else None
 
-    async def _ask_answer(self, number: str, system: str, user: str) -> LlmAnswer:
-        """发一次请求; 子类能读出实际作答的模型时覆盖它."""
-        return LlmAnswer(await self._ask(number, system, user))
+    def _single_route(self, side: Side) -> None:
+        self._routes = dict.fromkeys(_ADJUDICATION_TASKS, TaskRoute(LlmTask.FIELDS, side))
 
     @staticmethod
     def _offline_blocked(fields: Sequence[str]) -> bool:
@@ -370,14 +379,23 @@ class _BaseAdjudicator:
             return True
         return False
 
-    async def _ask_plain(self, number: str, system: str, user: str, fields: Sequence[str] = ()) -> str | None:
-        if self._offline_blocked(fields):
+    async def _kept(self, route: TaskRoute, system: str, user: str, number: str, kind: str) -> KeptRuling | None:
+        """留存里现成的答复: 主用的优先, 没有再找备用型号的."""
+        store, signature = self._store, route.primary.signature or self._signature
+        if store is None or signature is None:
             return None
-        answer = await self._ask_answer(number, system, user)
-        if answer.text is None:
-            _last_failure.set(answer.failure)
-        self._note_model(answer.model)
-        return answer.text
+        try:
+            for wanted in (signature, await route.lookup_signatures()):
+                if wanted is None:
+                    continue
+                kept = await store.get_current(wanted.key(system, user))
+                kept = kept or await store.get_same_line(wanted, system, user)
+                if kept is not None:
+                    logger.info("adjudicator reused kept ruling", number=number, kind=kind, ruling_id=kept.id)
+                    return kept
+        except Exception:
+            logger.warning("llm ruling lookup failed", number=number, exc_info=True)
+        return None
 
     async def _ask_kept(
         self,
@@ -385,38 +403,57 @@ class _BaseAdjudicator:
         system: str,
         user: str,
         *,
+        task: LlmTask,
         fields: Sequence[str],
         kind: str,
-        accept: Callable[[str], bool],
-    ) -> str | None:
-        """带留存的请求: 同键已有答复且不强制重问时直接返回它; 否则调用模型, ``accept`` 认可的答复追加留存."""
-        store, signature = self._store, self._signature
-        _last_failure.set("")
-        if store is None or signature is None:
-            return await self._ask_plain(number, system, user, fields)
+        check: AnswerCheck,
+        switch: Callable[[FailureCause], bool] | None = None,
+    ) -> _Asked:
+        """带留存的请求: 同键已有答复且不强制重问时直接返回它; 否则调用模型, ``check`` 认可的答复追加留存."""
+        route = self._routes[task]
         scope = current_scope()
-        key = signature.key(system, user)
+        _last_failure.set("")
         if scope is None or not scope.force:
-            try:
-                kept = await store.get_current(key) or await store.get_same_line(signature, system, user)
-            except Exception:
-                logger.warning("llm ruling lookup failed", number=number, exc_info=True)
-                kept = None
+            kept = await self._kept(route, system, user, number, kind)
             if kept is not None:
-                logger.info("adjudicator reused kept ruling", number=number, kind=kind, ruling_id=kept.id)
-                _last_model.set(kept.model)
-                return kept.response
+                return _Asked(kept.response, model=kept.model)
         if self._offline_blocked(fields):
-            return None  # 留存里没有: 离线重算不问模型 (已记「需要模型」)
-        answer = await self._ask_answer(number, system, user)
-        text = answer.text
-        if text is None:
-            _last_failure.set(answer.failure)
-        self._note_model(answer.model)
-        if text is None or not text.strip() or not accept(text):
-            return text
+            return _Asked(None, Failure.of(FailureCause.OFFLINE))  # 留存里没有: 离线重算不问模型 (已记「需要模型」)
+        routed = await route.ask(number, system, user, check, switch=switch)
+        answer = routed.answer
+        if answer.text is None and answer.failure is not None:
+            _last_failure.set(answer.failure.label)
+        new_id = None
+        if answer.failure is None and answer.text is not None:
+            new_id = await self._keep(route, routed, system, user, number=number, fields=fields, kind=kind)
+        await route.log(routed, number, ruling_id=new_id)
+        signature = route.primary.signature or self._signature
+        answered = _answered_by(answer, routed.signature if routed.backup is not None else signature)
+        primary = None
+        if routed.backup is not None and routed.primary.text is not None:
+            primary = (routed.primary.text, _answered_by(routed.primary, signature))
+        return _Asked(answer.text, answer.failure, answered, primary)
+
+    async def _keep(
+        self,
+        route: TaskRoute,
+        routed: Routed,
+        system: str,
+        user: str,
+        *,
+        number: str,
+        fields: Sequence[str],
+        kind: str,
+    ) -> int | None:
+        store, primary = self._store, route.primary.signature or self._signature
+        signature = routed.signature if routed.backup is not None else primary
+        answer = routed.answer
+        if store is None or signature is None or answer.text is None:
+            return None
+        switched = routed.backup is not None
+        scope = current_scope()
         record = RulingRecord(
-            key=key,
+            key=signature.key(system, user),
             signature=signature,
             model_resolved=answer.model,
             system=system,
@@ -429,36 +466,55 @@ class _BaseAdjudicator:
             media_file_id=scope.media_file_id if scope is not None else None,
             metadata_id=scope.metadata_id if scope is not None else None,
             task_id=current_task_id(),
-            response=text,
+            response=answer.text,
+            fallback_from=primary.model if switched and primary is not None else None,
+            primary_failure=routed.primary.failure.label if switched and routed.primary.failure else None,
         )
         try:
             with failures.watch("ruling_keep", "模型答复没留存"):
                 new_id = await store.append(record)
         except Exception:
             logger.warning("llm ruling keep failed", number=number, exc_info=True)
-            return text
+            return None
         if scope is not None:
             scope.store = store
             scope.recorded.append(new_id)
-        return text
+        return new_id
+
+    async def _ask_fields(
+        self,
+        number: str,
+        group: Sequence[FieldComparison],
+        switch: Callable[[FailureCause], bool] | None = None,
+    ) -> tuple[str | None, Failure | None]:
+        asked = await self._ask_kept(
+            number,
+            SYSTEM_PROMPT,
+            build_user_prompt(number, group),
+            task=LlmTask.FIELDS,
+            fields=_field_names(group),
+            kind="fields",
+            check=lambda t: _fields_check(t, group),
+            switch=switch,
+        )
+        return asked.text, asked.failure
 
     async def _split(
-        self, number: str, conflicts: Sequence[FieldComparison], first_text: str | None
+        self,
+        number: str,
+        conflicts: Sequence[FieldComparison],
+        first: tuple[str | None, Failure | None],
     ) -> dict[MetadataField, Ruling] | None:
-        """合并请求不可用时按组重问. ``first_text`` 是合并请求的正文 (只有一组时直接复用它, 不重复提问); 每组都失败返回 None."""
+        """合并请求不可用时按组重问. ``first`` 是合并请求的结果 (只有一组时直接用它, 不重复提问); 每组都失败返回 None."""
         groups = split_groups(conflicts)
         out: dict[MetadataField, Ruling] = {}
         for group in groups:
-            text = first_text if len(groups) == 1 and first_text is not None else None
-            if text is None:
-                text = await self._ask_kept(
-                    number,
-                    SYSTEM_PROMPT,
-                    build_user_prompt(number, group),
-                    fields=_field_names(group),
-                    kind="fields",
-                    accept=lambda t, g=group: _fields_ok(t, g),
-                )
+            reuse = len(groups) == 1 and (first[0] is not None or _refused_by_classifier(first[1]))
+            text, failure = first if reuse else await self._ask_fields(number, group)
+            if _refused_by_classifier(failure) and group[0].field in PLOT_GROUP:
+                logger.info("adjudicator plot group refused, keep nfo plot by rule")
+                out.update({c.field: plot_rule_ruling() for c in group})
+                continue
             out.update(_group_rulings(text, group))
         return None if out and all(r.failed for r in out.values()) else out
 
@@ -467,20 +523,17 @@ class _BaseAdjudicator:
     ) -> dict[MetadataField, Ruling] | None:
         if not conflicts:
             return {}
-        text = await self._ask_kept(
-            number,
-            SYSTEM_PROMPT,
-            build_user_prompt(number, conflicts),
-            fields=_field_names(conflicts),
-            kind="fields",
-            accept=lambda t: _fields_ok(t, conflicts),
-        )
-        if text is None:
+        # 能拆组时, 合并题只是解析不了 / 为空先拆组问主用; 拒答、拦截、超时这类直接换备用问同一道合并题.
+        splittable = len(split_groups(conflicts)) > 1
+        first = await self._ask_fields(number, conflicts, _not_about_format if splittable else None)
+        text, failure = first
+        if text is None and not _refused_by_classifier(failure):
             return None
-        parsed = parse_rulings_strict(text, conflicts)
-        if parsed is not None and not _refused(parsed):
-            return parsed
-        return await self._split(number, conflicts, text)
+        if text is not None:
+            parsed = parse_rulings_strict(text, conflicts)
+            if parsed is not None and not _refused(parsed):
+                return parsed
+        return await self._split(number, conflicts, first)
 
     async def adjudicate(self, number: str, conflicts: Sequence[FieldComparison]) -> dict[MetadataField, Ruling]:
         rulings = await self.try_adjudicate(number, conflicts)
@@ -489,22 +542,36 @@ class _BaseAdjudicator:
     async def adjudicate_unmask(
         self, number: str, title: str, questions: Sequence[UnmaskQuestion]
     ) -> dict[int, UnmaskRuling] | None:
-        """打码还原的裁决 (``aggregate/unmask_llm.py``): 每题给各候选打分; 请求失败或答复不是约定的 JSON 返回 None."""
+        """打码还原的裁决 (``aggregate/unmask_llm.py``): 每题给各候选打分; 请求失败或答复不是约定的 JSON 返回 None.
+
+        有题没打分时同一批原样问备用型号; 备用答全就用备用的, 没答全时主用答过的题用主用的, 其余用备用答出的.
+        每条 ruling 的 ``model`` 是实际答这一题的型号.
+        """
         if not questions:
             return {}
-        text = await self._ask_kept(
+
+        def check(text: str) -> FailureCause | None:
+            parsed = parse_unmask_rulings(text, questions)
+            if parsed is None:
+                return _unusable(text)
+            return None if len(parsed) == len(questions) else FailureCause.INCOMPLETE
+
+        asked = await self._ask_kept(
             number,
             UNMASK_SYSTEM_PROMPT,
             build_unmask_prompt(number, title, questions),
+            task=LlmTask.UNMASK,
             fields=["unmask"],
             kind="unmask",
-            # (fork) 有题没答全的答复不留存, 下次重问
-            accept=lambda t: len(parse_unmask_rulings(t, questions) or {}) == len(questions),
+            check=check,  # (fork) 有题没答全的答复不留存, 下次重问
         )
-        rulings = parse_unmask_rulings(text, questions)
-        if rulings is None:
-            return None
-        return {i: ruling.model_copy(update={"model": _last_model.get()}) for i, ruling in rulings.items()}
+        answered = _unmask_by(asked.text, questions, asked.model)
+        if asked.failure is None or asked.primary is None:
+            return answered
+        first = _unmask_by(asked.primary[0], questions, asked.primary[1])
+        if first is None:
+            return answered
+        return {**(answered or {}), **first}
 
     async def suggest_reviews(
         self, kind: ReviewSuggestionKind, questions: Sequence[SuggestQuestion]
@@ -512,53 +579,70 @@ class _BaseAdjudicator:
         """(fork) 共演 / 演员资料来源待审的建议 (``aggregate/review_suggest.py``): 每题在两个结论里选一个并给把握度; 请求失败或答复不是约定的 JSON 返回 None."""
         if not questions:
             return {}
-        text = await self._ask_kept(
+
+        def check(text: str) -> FailureCause | None:
+            return None if parse_review_rulings(text, kind, questions) is not None else _unusable(text)
+
+        asked = await self._ask_kept(
             f"review:{kind}",
             review_system_prompt(kind),
             build_review_prompt(kind, questions),
+            task=LlmTask.REVIEW_SUGGEST,
             fields=["review_suggest"],
             kind="review_suggest",
-            accept=lambda t: parse_review_rulings(t, kind, questions) is not None,
+            check=check,
         )
-        return parse_review_rulings(text, kind, questions)
+        return parse_review_rulings(asked.text, kind, questions)
+
+
+def _answered_by(attempt: Attempt, signature: CallSignature | None) -> str:
+    """(fork) 实际作答的型号; 读不到时记请求时的型号名."""
+    return attempt.model or (signature.model.partition("/")[2] if signature is not None else "")
+
+
+def _unmask_by(text: str | None, questions: Sequence[UnmaskQuestion], model: str) -> dict[int, UnmaskRuling] | None:
+    """解析打码答复, 各条记上作答的型号."""
+    rulings = parse_unmask_rulings(text, questions)
+    if rulings is None:
+        return None
+    return {i: ruling.model_copy(update={"model": model}) for i, ruling in rulings.items()}
+
+
+def _unusable(text: str) -> FailureCause:
+    return FailureCause.REFUSAL if is_refusal(text) else FailureCause.UNPARSABLE
+
+
+def _fields_check(text: str, group: Sequence[FieldComparison]) -> FailureCause | None:
+    """字段组答复能不能用: 能严格解析且不含拒答 (拒答可能只是这一次被拦, 下次重问)."""
+    parsed = parse_rulings_strict(text, group)
+    if parsed is None:
+        return _unusable(text)
+    return FailureCause.REFUSAL if _refused(parsed) else None
+
+
+def _not_about_format(cause: FailureCause) -> bool:
+    return cause not in (FailureCause.UNPARSABLE, FailureCause.EMPTY, FailureCause.TRUNCATED)
+
+
+def _refused_by_classifier(failure: Failure | None) -> bool:
+    """接口分类器拒答 (正文多半是空的)."""
+    return failure is not None and failure.cause is FailureCause.REFUSAL
 
 
 def _api_failure(exc: BaseException) -> str:
     """接口异常归成短类别 (不带原始报错, 可能含凭据)."""
-    kind, status = classify_exception(exc)
-    if kind is TranslationFailureKind.TIMEOUT:
-        return "超时"
-    if kind is TranslationFailureKind.UNREACHABLE:
-        return "连不上接口"
-    if status is not None:
-        return BLOCKED_CATEGORY if status == 400 and "safeguard" in str(exc).lower() else f"接口返回 {status}"
-    return "接口异常"
+    return classify_error(exc).label
 
 
 class LLMAdjudicator(_BaseAdjudicator):
     def __init__(self, model: Model, *, rate_limit: float = 2.0) -> None:
-        self._model = model
         # 与翻译相同: LLM 端点独立限速, 桶容量 1.
-        self._limiter = AsyncLimiter(1, 1 / rate_limit)
+        self._single_route(HttpSide(model, AsyncLimiter(1, 1 / rate_limit), stage="adjudicate"))
 
-    async def _ask(self, number: str, system: str, user: str) -> str | None:
-        return (await self._ask_answer(number, system, user)).text
-
-    async def _ask_answer(self, number: str, system: str, user: str) -> LlmAnswer:
-        messages: list[ModelMessage] = [
-            ModelRequest(parts=[SystemPromptPart(content=system), UserPromptPart(content=user)])
-        ]
-        offline.check("adjudicate")
-        async with (
-            offline.shared_slot("llm", "adjudicate", self._limiter.time_period),
-            self._limiter,
-        ):  # (fork) shared_slot: 重算子进程共用名额与发起间隔
-            try:
-                response = await model_request(self._model, messages)
-            except Exception as e:
-                logger.warning("adjudicator request failed", number=number, error=str(e))
-                return LlmAnswer(None, failure=_api_failure(e))
-        return LlmAnswer(response.text or None, response.model_name, failure="" if response.text else "空结果")
+    @classmethod
+    def routed(cls) -> LLMAdjudicator:
+        """空壳: 各任务的路由由 ``use_routes`` 给."""
+        return cls.__new__(cls)
 
 
 class ClaudeCliAdjudicator(_BaseAdjudicator):
@@ -566,19 +650,12 @@ class ClaudeCliAdjudicator(_BaseAdjudicator):
 
     def __init__(self, client: ClaudeCliClient) -> None:
         self._client = client
+        self._cli_client = client
+        self._single_route(CliSide(client, stage="adjudicate"))
 
     @property
     def client(self) -> ClaudeCliClient:
         return self._client
-
-    async def _ask(self, number: str, system: str, user: str) -> str | None:
-        offline.check("adjudicate")
-        return await self._client.ask(number, system, user)
-
-    async def _ask_answer(self, number: str, system: str, user: str) -> LlmAnswer:
-        offline.check("adjudicate")
-        answer = await self._client.ask_answer(number, system, user)
-        return LlmAnswer(answer.text, answer.model, answer.failure)
 
 
 def call_signature(config: NfoImportConfig) -> CallSignature:
@@ -588,13 +665,12 @@ def call_signature(config: NfoImportConfig) -> CallSignature:
     接口地址可能带凭据 (``user:pass@``、``?key=``): 落库的只留去掉这些后的地址, 原值只以摘要进键; 不含 api_key.
     设置里的模型名是别名 (``opus``、``claude-opus-latest``) 时, 别名改指新型号后仍复用旧答复 (``model_resolved`` 记了实际作答的模型),
     同一档换型号也一样 (``RulingStore.get_same_line``); 要重判, 用审核页「重试」或刮削载荷 ``readjudicate``.
+    按任务覆盖过方式或型号时, 那项任务用自己的身份 (``router.call_identity``).
     """
-    if config.provider is NfoLlmProvider.CLAUDE_CLI:
-        return CallSignature(model=f"claude_cli/{config.model or 'default'}")
-    base_url = config.base_url or ""
-    return CallSignature(
-        model=f"{config.api_type}/{config.model}", params={"base_url": redact_url(base_url)}, key_extra=base_url
-    )
+    return call_identity(config, config.provider, config.model)
+
+
+_ADJUDICATION_TASKS = (LlmTask.FIELDS, LlmTask.UNMASK, LlmTask.REVIEW_SUGGEST)
 
 
 def build_adjudicator(
@@ -603,22 +679,25 @@ def build_adjudicator(
     proxy: str | None = None,
     cli_client: ClaudeCliClient | None = None,
     store: RulingStore | None = None,
+    router: ModelRouter | None = None,
 ) -> LLMAdjudicator | ClaudeCliAdjudicator | None:
-    """未启用或 (api 方式) 缺密钥时返回 ``None``: 调用方把冲突全部转人工. 给了 ``store`` 时答复按输入留存与复用."""
-    if not config.llm_enabled:
+    """三项裁决任务都用不了 (未启用, 或走接口而缺密钥) 时返回 ``None``: 调用方把冲突全部转人工.
+    给了 ``store`` 时答复按输入留存与复用.
+    """
+    ready = [task for task in _ADJUDICATION_TASKS if usable(config, task)]
+    if not ready:
         return None
-    if config.provider is NfoLlmProvider.CLAUDE_CLI:
-        adjudicator: LLMAdjudicator | ClaudeCliAdjudicator = ClaudeCliAdjudicator(
-            cli_client or build_cli_client(config)
-        )
-        adjudicator.keep_rulings(store, call_signature(config))
-        return adjudicator
-    if not config.api_key:
-        return None
-    http_client = llm_http_client(config.base_url, proxy=proxy, timeout=_TIMEOUT)  # (fork) 本机模型不走代理
-    model = build_model(
-        config.api_type, base_url=config.base_url, api_key=config.api_key, model=config.model, http_client=http_client
-    )
-    adjudicator = LLMAdjudicator(model, rate_limit=config.rate_limit)
+    router = router or ModelRouter(store=store, cli_client=cli_client)
+    limiter = AsyncLimiter(1, 1 / config.rate_limit)
+    routes = {
+        task: router.route(config, task, stage="adjudicate", proxy=proxy, timeout=_TIMEOUT, limiter=limiter)
+        for task in _ADJUDICATION_TASKS
+    }
+    adjudicator: LLMAdjudicator | ClaudeCliAdjudicator
+    if task_settings(config, ready[0]).provider is NfoLlmProvider.CLAUDE_CLI:
+        adjudicator = ClaudeCliAdjudicator(router.client(config))
+    else:
+        adjudicator = LLMAdjudicator.routed()
+    adjudicator.use_routes(routes, router.cli_client)
     adjudicator.keep_rulings(store, call_signature(config))
     return adjudicator

@@ -2,11 +2,12 @@ import { Button, Group, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { listRejudgeLogOptions } from "@/client/@tanstack/react-query.gen";
+import { listRejudgeLogQueryKey } from "@/client/@tanstack/react-query.gen";
 import { undoRejudgeLog } from "@/client/sdk.gen";
 import type { RejudgeKind } from "@/client/types.gen";
 import { extractErrorMessage } from "@/lib/api-error";
 import { notificationColor } from "@/lib/ui-colors";
+import { loadRejudgeLog } from "./rejudge-log-batch";
 import { invalidateReviewQueries, RejudgeHttpError } from "./use-rejudge";
 
 /**
@@ -16,10 +17,11 @@ import { invalidateReviewQueries, RejudgeHttpError } from "./use-rejudge";
 export function RejudgeNote({ kind, rowId }: { kind: RejudgeKind; rowId: number }) {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
-  const { data } = useQuery(
-    listRejudgeLogOptions({ query: { kind, row_id: rowId, include_undone: false, limit: 5 } }),
-  );
-  const entry = (data?.items ?? []).find((i) => i.undone_at == null);
+  const { data } = useQuery({
+    queryKey: listRejudgeLogQueryKey({ query: { kind, row_id: rowId } }),
+    queryFn: () => loadRejudgeLog(kind, rowId),
+  });
+  const entry = (data ?? []).find((i) => i.undone_at == null);
   const undo = useMutation({
     mutationFn: async (logId: number) => {
       const res = await undoRejudgeLog({ path: { log_id: logId } });
