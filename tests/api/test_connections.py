@@ -156,6 +156,16 @@ async def test_login_check_turns_status_green_then_red(
     assert (body["level"], body["code"], body["paused"]) == ("error", "logged_out", True)
     assert [c["state"] for c in body["checks"]] == ["logged_out", "logged_in"]
 
+    # 重新导入 cookie: 旧 cookie 的「未登录」不再当现状, 历史保留
+    await client.post(
+        "config/sites/javlibrary/cookies/import",
+        json={"text": _cookies(_c("userid", expirationDate=FUTURE), _c("session", expirationDate=FUTURE))},
+    )
+    item = (await _items(client))["site:javlibrary"]
+    assert item["code"] != "logged_out" and item["paused"] is False
+    assert connection_log().latest("javlibrary") is None
+    assert [o.state for o in connection_log().history("javlibrary")] == ["logged_out", "logged_in"]
+
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_cookie_expiring_and_lost(client: HttpxClient, app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> None:
