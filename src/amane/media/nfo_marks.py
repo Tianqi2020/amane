@@ -445,6 +445,9 @@ def _discard_tmp(tmp: Path) -> None:
 
 def _write_atomic(nfo: Path, data: bytes, *, backup: bool, library_root: Path | None = None) -> bool:
     """写入 NFO (见 ``_write_nfo_bytes``), 成功后把弃置片文件夹里的 ``movie.nfo`` 副本同步到新内容 (没有副本时什么也不做)."""
+    # (fork, Q607) 只读的 NFO 一律不覆盖: 开着备份时它会先被改名成备份再顶替, 只读挡不住.
+    if nfo.is_file() and not nfo.stat().st_mode & stat.S_IWRITE:
+        raise PermissionError(f"NFO 是只读的, 不覆盖: {nfo}")
     backed_up = _write_nfo_bytes(nfo, data, backup=backup, library_root=library_root)
     sync_after_write(nfo, library_root=library_root)
     return backed_up
