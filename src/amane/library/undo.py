@@ -16,7 +16,6 @@ from __future__ import annotations
 import contextlib
 import os
 import re
-import shutil
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -24,7 +23,7 @@ from pathlib import Path
 import structlog
 
 from . import outputs
-from .fsops import prune_undo_dirs, raw_move
+from .fsops import prune_undo_dirs, raw_move, rmtree_nofollow
 from .journal import ChangeJournal, JournalEntry, JournalOp, fingerprint_of, same_print
 from .rules import UNDO_DIRNAME
 
@@ -324,7 +323,7 @@ def commit_journal(journal: ChangeJournal, through_seq: int | None = None) -> Co
             result.orphans.append(str(slot))
             continue
         try:
-            shutil.rmtree(slot)
+            rmtree_nofollow(slot)
         except OSError as exc:
             logger.warning("commit left an orphan store", path=str(slot), error=str(exc))
             result.orphans.append(str(slot))
@@ -409,7 +408,7 @@ def clear_residues(residues: list[Residue]) -> ClearResiduesResult:
             result.failed.append(str(path))
             continue
         try:
-            shutil.rmtree(path)
+            rmtree_nofollow(path)
         except OSError as exc:
             logger.warning("residue removal failed", path=str(path), error=str(exc))
             result.failed.append(str(path))

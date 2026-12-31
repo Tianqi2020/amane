@@ -57,8 +57,12 @@ _VERDICT_COLUMNS = (
     "verdict TEXT NOT NULL, duration_relation TEXT, site_runtime INTEGER, relation_to_witness TEXT, "
     "conflicts_with TEXT, dimensions TEXT, basis TEXT, strength TEXT, ruling_id INTEGER, product_key TEXT, edition TEXT"
 )
-_APPENDED_COLUMNS: dict[str, dict[str, str]] = {VERDICTS: {"edition": "TEXT"}, RESULTS: {"inputs_digest": "TEXT"}}
-"""建表之后才追加的列 (旧库没有): 打开时按列名补, 只追加、不改旧行. ``edition`` 是来源选中的商品版次 (``EditionRef`` 的 JSON; 没换商品为空); 重算结果表的 ``inputs_digest`` 是算这一行时输入的摘要 (「要模型」结果的复用依据)."""
+_APPENDED_COLUMNS: dict[str, dict[str, str]] = {
+    VERDICTS: {"edition": "TEXT"},
+    RESULTS: {"inputs_digest": "TEXT"},
+    TRANSLATIONS: {"fallback_from": "TEXT"},
+}
+"""建表之后才追加的列 (旧库没有): 打开时按列名补, 只追加、不改旧行. ``edition`` 是来源选中的商品版次 (``EditionRef`` 的 JSON; 没换商品为空); 重算结果表的 ``inputs_digest`` 是算这一行时输入的摘要 (「要模型」结果的复用依据); 译文记录的 ``fallback_from`` 是备用型号作答时的主用型号."""
 _VALUE_COLUMNS = (
     "judgment_id INTEGER NOT NULL, metadata_id INTEGER, number TEXT NOT NULL, variant TEXT NOT NULL DEFAULT '', "
     "task_id INTEGER, field TEXT NOT NULL, item_index INTEGER NOT NULL DEFAULT 0, item_group TEXT, "
@@ -822,7 +826,7 @@ class LineageStore:
         """这部片现行的译文记录 (只读): 字段、输入哈希、输出、模型、译文时间. 判断「原文有没有变」用 (``model_basis`` 是译文等级), 见 ``llm/translator.py::prior_translations``."""
         conn = await self.connection()
         async with conn.execute(
-            f"SELECT field, input_sha256, output, model, model_basis, translated_at FROM {TRANSLATIONS}"
+            f"SELECT field, input_sha256, output, model, model_basis, translated_at, fallback_from FROM {TRANSLATIONS}"
             " WHERE number = ? AND variant = ? AND superseded_by IS NULL AND input_sha256 IS NOT NULL AND output IS NOT NULL"
             " ORDER BY +id",  # ``+id``: 走番号索引, 同 ``append_only._select``
             (number, variant),

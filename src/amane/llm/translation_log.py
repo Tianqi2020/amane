@@ -30,6 +30,8 @@ class TranslationEvent:
     retry_strategy: str | None = None
     stored: str | None = None
     """落库形态与 ``output`` 不同时的落库值 (``output`` 是带人名占位符的写法, 落库的是还原后的); 没有时落库值就是 ``output``."""
+    fallback_from: str | None = None
+    """(fork) ``model`` 是备用型号时, 当时的主用型号."""
 
 
 _LOG: ContextVar[list[TranslationEvent] | None] = ContextVar("translation_log", default=None)

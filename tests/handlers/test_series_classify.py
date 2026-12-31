@@ -437,6 +437,28 @@ async def test_llm_undecided_keeps_original_with_reason_and_is_asked_again(repo:
     assert report.undecided == 1
 
 
+@pytest.mark.asyncio(loop_scope="function")
+async def test_llm_undecided_is_counted_in_the_task_result(repo: Repository) -> None:
+    """Q481: 大模型答拿不准的作品按正片显示, 任务结果的 ``kind_unsure`` 要算上它."""
+    source = _source()
+    source.r18_series.return_value = None
+    source.dmm_series.return_value = None
+    source.list_works.return_value = _mixed()
+    factory = AsyncMock(spec=CrawlerFactory)
+    factory.get_series_source.return_value = source
+    judge = _Judge({"DUP-010": KindRuling(number="DUP-010", kind=None, confidence=0.2, reason="缺演员证据")})
+    handler = SeriesRefreshHandler(repo, factory, classifier=SeriesKindClassifier(repo, judge))
+    await repo.upsert_metadata("SEED-001", series="系列甲")
+    ref = next(r for r in await repo.list_series_without_catalog() if r.name == "系列甲")
+    catalog = await repo.link_series_catalog(ref.id, "100", "系列甲")
+    assert catalog.id is not None
+
+    result = await handler.handle(SeriesRefreshPayload(catalog_id=catalog.id))
+    assert result.success and result.result is not None
+    unsure = [w for w in await repo.list_series_catalog_works(catalog.id) if w.kind_version == 0]
+    assert result.result.kind_unsure == len(unsure) > 0
+
+
 @pytest.mark.asyncio
 async def test_use_llm_false_leaves_uncertain_works_untouched(repo: Repository) -> None:
     """(12-21 审计 P2) 规则登记的自动重跑不问模型, 规则判不出的作品原样不动 (不写「待大模型判定」); 规则判得出的照写."""

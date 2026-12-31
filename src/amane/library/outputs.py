@@ -715,6 +715,23 @@ class OutputsStore:
 
     # --- 写 ---
 
+    def writable(self) -> bool:
+        """(fork) 现在记得进清单吗: 启用着、打得开、开得了写事务."""
+        if not self.enabled:
+            return False
+        try:
+            with self._lock:
+                if self._clock() < self._write_blocked_until:
+                    return False
+                conn = self._connect(create=True)
+                assert conn is not None
+                self._begin_write(conn)
+                conn.execute("ROLLBACK")
+        except Exception as exc:
+            logger.warning("outputs manifest not writable", error=str(exc))
+            return False
+        return True
+
     def append(self, rows: Sequence[Mapping[str, Any]]) -> list[int]:
         """一批行在一个事务里追加; 每行取代同路径的旧当前行. 写不进去抛异常 (调用方 ``record_*`` 负责吞掉并计数)."""
         if not rows:
@@ -1195,6 +1212,11 @@ def _written_by_amane(row: Mapping[str, Any], sha256: str) -> bool:
         if not frontier:
             return False
     return False
+
+
+def writable() -> bool:
+    """(fork) 见 ``OutputsStore.writable``."""
+    return _current.writable()
 
 
 def tracking() -> bool:

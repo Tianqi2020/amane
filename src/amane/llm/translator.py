@@ -7,10 +7,11 @@ import asyncio
 import hashlib
 import re
 import time
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
 
 import structlog
@@ -26,6 +27,7 @@ from ..utils.language import (
     KANA,
     has_han,
     is_chinese_target,
+    is_chinese_with_kana,
     is_garbled,
     is_romanized,
     needs_llm_translation,
@@ -56,6 +58,18 @@ from .failures import (
     record_failure,
     record_success,
 )
+from .fallback import (  # (fork)
+    Failure,
+    FailureCause,
+    FallbackEvent,
+    ModelSightings,
+    attempt_from_response,
+    classify_error,
+    is_local_service,
+    plan_backup,
+    record_call,
+)
+from .latest_model import ModelCatalog, PreviousClaudeModel  # (fork)
 from .model import build_model
 from .model_switch import ModelSwitch
 from .plot_words import listed_makers, maker_names, plain_words
@@ -226,6 +240,50 @@ def _squash(text: str) -> str:
     return _NORMALIZE.sub("", text)
 
 
+def echoes_source(result: str, source: str) -> bool:
+    """(fork, Q480) 去掉空白与标点后和原文一样、且原文含假名: 模型把日文原样吐回. 多短都算."""
+    return KANA.search(source) is not None and _squash(result) == _squash(source)
+
+
+_BRACKETED = re.compile(r"\[[^\[\]]*\]|【[^【】]*】|［[^［］]*］")
+_PARENTHESIZED = re.compile(r"\([^()]*\)|（[^（）]*）")
+_LATIN = re.compile(r"[A-Za-zＡ-Ｚａ-ｚ]")
+_KANA_RUN = r"[\u3041-\u309f\u30a1-\u30fa\u30fc-\u30ff\uff66-\uff9f]"
+"""(fork) 能把一串假名接长的字 (含长音与促音, 不含中点)."""
+_OWN_NAMES: ContextVar[tuple[str, ...] | None] = ContextVar("translation_own_names", default=None)
+
+
+def only_names_have_kana(source: str, names: Sequence[str]) -> bool:
+    """(fork, Q480) 原文有假名, 但假名全在 ``names`` (整处出现的) 里: 原样返回就是对的.
+
+    先去掉不含假名的方括号、【】段 (事务所名), 再去名字和只含 ASCII 的圆括号; 剩下的部分还有假名或拉丁字母
+    (英文简介夹一个日文名) 就照常要译. 一两个假名的短别名不参与 (会删掉普通词里的假名)."""
+    if KANA.search(source) is None:
+        return False
+    left = _BRACKETED.sub(lambda m: m[0] if KANA.search(m[0]) else " ", source)
+    for name in sorted(("".join(n.split()) for n in names), key=len, reverse=True):
+        if not name or (len(name) <= 2 and all(KANA.match(ch) for ch in name)):
+            continue
+        pattern = r"\s*".join(map(re.escape, name))
+        if KANA.match(name[0]):
+            pattern = f"(?<!{_KANA_RUN})" + pattern
+        if KANA.match(name[-1]):
+            pattern += f"(?!{_KANA_RUN})"
+        left = re.sub(pattern, " ", left)
+    left = _PARENTHESIZED.sub(lambda m: " " if m[0][1:-1].isascii() else m[0], left)
+    return KANA.search(left) is None and _LATIN.search(left) is None
+
+
+@contextmanager
+def keeping_names(names: Sequence[str]) -> Generator[None]:
+    """(fork, Q480) 演员简介专用: 这段时间里, 只有本人名字与事务所名带假名的原文原样返回不算没译."""
+    token = _OWN_NAMES.set(tuple(names))
+    try:
+        yield
+    finally:
+        _OWN_NAMES.reset(token)
+
+
 def invalid_translation_reason(
     result: str, source: str, system_prompt: str, target: Language | None = None
 ) -> str | None:
@@ -265,8 +323,25 @@ def _kana_kept(result: str, source: str) -> bool:
 def rejection_reason(
     result: str, source: str, system_prompt: str, target: Language | None, field: MetadataField
 ) -> str | None:
-    """(fork) 这份译文不能采用的原因: ``invalid_translation_reason``, 简介 (影片、演员) 另过译后检查里「必须重译」的那一档."""
+    """(fork) 这份译文不能采用的原因: ``invalid_translation_reason``, 简介 (影片、演员) 另过译后检查里「必须重译」的那一档.
+
+    标题与简介原样吐回带假名的原文也算没译 (``echoes_source``); 名字与标签允许保持原写法, 不按这条判."""
+    # (fork) 原文本来就是中文 (夹着假名人名): 照原样收下
+    if (
+        field in (MetadataField.TITLE, MetadataField.PLOT)
+        and echoes_source(result, source)
+        and is_chinese_with_kana(source)
+    ):
+        return None
     reason = invalid_translation_reason(result, source, system_prompt, target)
+    if (
+        reason is None
+        and field in (MetadataField.TITLE, MetadataField.PLOT)
+        and target not in (None, Language.JP)
+        and echoes_source(result, source)
+        and ((names := _OWN_NAMES.get()) is None or not only_names_have_kana(source, names))
+    ):
+        reason = "untranslated"
     if reason is None and field is MetadataField.PLOT and target is not None:
         reason = blocking_reason(check_translation(result, source, target))
     return reason
@@ -307,6 +382,86 @@ def asking_from(method: int) -> Generator[None]:
         _FIRST_METHOD.reset(token)
 
 
+_FORCED_BACKUP: ContextVar[bool] = ContextVar("translation_forced_backup", default=False)
+_ANSWERED: ContextVar[list[str] | None] = ContextVar("translation_backup_answers", default=None)
+_SUBJECT: ContextVar[str] = ContextVar("translation_subject", default="")
+
+
+@contextmanager
+def asking_backup() -> Generator[None]:
+    """(fork) 这段时间里的翻译直接问备用型号, 不问主用、不读缓存之外的合并: 调用方在翻译器外面判出主用的译文不合格
+    (人名、片商名没保住) 时用. 没配备用时照常问主用; 调用方先看 ``LLMTranslator.has_backup``."""
+    token = _FORCED_BACKUP.set(True)
+    try:
+        yield
+    finally:
+        _FORCED_BACKUP.reset(token)
+
+
+@contextmanager
+def answering_models() -> Generator[list[str]]:
+    """(fork) 收集这段时间里由备用型号作答的译文各是哪个型号 (主用答的不记): 返回值只给译文文字的
+    ``translate_overview`` / ``translate_name``, 调用方据此记下实际作答的型号."""
+    answered: list[str] = []
+    token = _ANSWERED.set(answered)
+    try:
+        yield answered
+    finally:
+        _ANSWERED.reset(token)
+
+
+@dataclass(slots=True)
+class _Round:
+    """(fork) 一轮处理 (一部片 / 一个人) 里问过备用型号的请求."""
+
+    answers: dict[tuple[str, str, str, str], str | _Miss] = dataclass_field(default_factory=dict)
+    """(型号, system, user, 参数) → 答复: 同一请求不问第二次."""
+    answered: set[str] = dataclass_field(default_factory=set)
+    """备用答出过译文的原文."""
+    asked: int = 0
+    """真正发给备用的请求数."""
+
+
+_ROUND: ContextVar[_Round | None] = ContextVar("translation_round", default=None)
+
+
+@contextmanager
+def translating_for(subject: str) -> Generator[None]:
+    """(fork) 这段时间里的翻译是为哪部片 / 哪个人做的, 写进备用型号的调用记录; 也划定「一轮」: 里面问过备用的请求
+    记住答复, 不重复问. 套在另一个里面时沿用外层那一轮."""
+    token = _SUBJECT.set(subject)
+    opened = _ROUND.set(_Round()) if _ROUND.get() is None else None
+    try:
+        yield
+    finally:
+        _SUBJECT.reset(token)
+        if opened is not None:
+            _ROUND.reset(opened)
+
+
+@dataclass(frozen=True, slots=True)
+class Backup:
+    """(fork) 某个主用模型的备用型号."""
+
+    model: Model
+    name: str
+    """备用设置的写法 (具体型号或 ``claude-<档>-previous``), 写进调用记录."""
+
+
+FallbackSink = Callable[[FallbackEvent], Awaitable[None]]
+"""(fork) 走了备用的调用记录交给它落库 (由调用方接)."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Miss:
+    """(fork) 一个型号没给出可用译文: 原因 (决定换不换备用) 与要记进失败列表的内容."""
+
+    failure: Failure
+    kind: TranslationFailureKind
+    status: int | None = None
+    retry: str | None = None
+
+
 def _render_placeholders(template: str, target: Language) -> str:
     """不使用 ``str.format``: 提示词允许出现 JSON 示例等花括号."""
     return template.replace(TARGET_LANG_PLACEHOLDER, _LANG_NAME[target])
@@ -324,7 +479,9 @@ class _Translated:
     system_prompt: str | None = None
     """(fork) 本次请求实际发出的 system 提示词; 没有请求模型 (缓存 / 第二层) 时为 ``None``."""
     model: str | None = None
-    """(fork) 沿用已有译文 (缓存 / 第二层) 时实际出译文的模型; 为 ``None`` 时记当前型号."""
+    """(fork) 实际出译文的模型: 备用型号作答, 或沿用已有译文 (缓存 / 第二层); 为 ``None`` 时记当前型号."""
+    fallback_from: str | None = None
+    """(fork) 备用型号作答时的主用型号名."""
 
 
 def _notes_for(text: str, source: str, notes: Sequence[str]) -> list[str]:
@@ -348,6 +505,8 @@ class PriorTranslation:
     translated_at: str | None
     basis: str = ""
     """记录的模型依据 (``llm/cache.py`` 的 ``BASIS_*``); 空是不详."""
+    fallback_from: str | None = None
+    """(fork) 这条是备用型号答的时, 当时的主用型号."""
 
 
 @dataclass(frozen=True)
@@ -390,8 +549,22 @@ class LLMTranslator:
         endpoint: str = "",
         gate: TranslationGate | None = None,
         english_model: Model | None = None,
+        backup: Backup | None = None,
+        english_backup: Backup | None = None,
+        local_service: bool = False,
+        on_fallback: FallbackSink | None = None,
+        primary_setting: str = "",
+        english_setting: str = "",
     ) -> None:
         self._model = model
+        # (fork) 设置里写的主用 (可能是「最新」类写法), 写进调用记录
+        self._primary_setting = primary_setting or str(model.model_name)
+        self._english_setting = english_setting or (str(english_model.model_name) if english_model else "")
+        # (fork) 备用型号: 主用拒答或出错时用同样的提示词问它, 见 ``fallback``. 没给就没有备用, 行为不变
+        self._backup = backup
+        self._english_backup = english_backup
+        self._local_service = local_service
+        self._on_fallback = on_fallback
         self._gate = gate if gate is not None else translation_gate()  # (fork) 会话级: 看守开 / 合, 见 ``availability``
         # (fork) 原文是罗马字 (英文等, 没有假名与汉字) 时用的模型: 只会日译中的模型 (sakura) 把英文当日文, 常原样吐回
         self._english_model = english_model
@@ -432,7 +605,7 @@ class LLMTranslator:
             # 同一文本的并发翻译合并为一次请求: 分集并发刮削时各任务拿到同一译文, 不因采样漂移.
             # 缓存读取也放在合并范围内: 若在登记之外读取, 命中与登记之间仍可能各自请求一次.
             # 离线重算 (闸门不放行模型) 只读缓存: 不进合并范围, 免得它的「没有译文」被同时在跑的真实刮削当成答复.
-            if offline.blocking():
+            if offline.blocking() or _FORCED_BACKUP.get():
                 done = await self._translate_llm(text, target, field, system, use_cache=use_cache, notes=notes)
             else:
                 done = await self._coalescer.run(
@@ -447,7 +620,8 @@ class LLMTranslator:
                     target=target,
                     input_sha256=_sha256(text),
                     prompt_sha256=_sha256(system if done.system_prompt is None else done.system_prompt),
-                    model=done.model or self.model_name_for(text),  # (fork)
+                    model=self._answered_name(done, text),  # (fork)
+                    fallback_from=done.fallback_from,
                     model_basis=done.model_basis,
                     output=done.text,
                     cache_hit=done.cache_hit,
@@ -511,8 +685,22 @@ class LLMTranslator:
         # (fork) 放行调模型的重算照常回写, 与 ``_translate_llm`` 写缓存同口径: 重译 (已写进缓存) 比首译差而回退首译时,
         # 不盖掉那行, 之后的离线采用会命中更差的重译, 与重算定下的不一致.
         system, _ = self._field_system(text, target, field, glossary)
+        model_name, fallback_from = self.model_name_for(text), None
+        # (fork) 回写的是备用型号答过的那份译文时, 型号仍记备用
+        for cached in await self._cache.candidates(text, target, field):
+            if cached.translation == translation:
+                if cached.fallback_from:
+                    model_name, fallback_from = cached.model, cached.fallback_from
+                break
         await self._cache.put(
-            text, target, field, system, translation, self.model_name_for(text), model_basis=BASIS_REMEMBERED
+            text,
+            target,
+            field,
+            system,
+            translation,
+            model_name,
+            model_basis=BASIS_REMEMBERED,
+            fallback_from=fallback_from,
         )
 
     async def has_known_translation(
@@ -625,6 +813,29 @@ class LLMTranslator:
         """(fork) 这段原文实际送去的模型名 (写进缓存与翻译记录)."""
         return str(self._model_for(text).model_name)
 
+    def _backup_for(self, model: Model) -> Backup | None:
+        """(fork) 英译模型有它自己的备用 (``auto`` 按它自己的档算上一版)."""
+        return self._english_backup if model is self._english_model else self._backup
+
+    def has_backup(self, text: str) -> bool:
+        """(fork) 这段原文 (去首尾空白) 送去的模型有没有备用型号."""
+        return self._backup_for(self._model_for(text.strip())) is not None
+
+    def can_ask_backup(self, text: str) -> bool:
+        """(fork) 译文在外面判为不合格时, 还值不值得直接问备用: 有备用, 且这一轮里备用还没为这段原文答出过译文."""
+        round_ = _ROUND.get()
+        return self.has_backup(text) and (round_ is None or text.strip() not in round_.answered)
+
+    def _answered_name(self, done: _Translated, text: str) -> str:
+        """(fork) 写进记录的型号: 备用答的记备用, 别的照旧记这段原文配的主用; 顺带交给 ``answering_models``."""
+        if done.fallback_from is None or done.model is None:
+            return done.model or self.model_name_for(text)  # 沿用的已有译文记当时出它的型号
+        if (round_ := _ROUND.get()) is not None:
+            round_.answered.add(text.strip())
+        if (answered := _ANSWERED.get()) is not None:
+            answered.append(done.model)
+        return done.model
+
     def overview_prompt(self, target: Language, glossary: Sequence[str] = (), *, placeholders: bool = False) -> str:
         """演员简介翻译用的系统提示词 (内置字段说明, 不受影片简介的字段提示词覆盖影响); ``glossary`` 非空时
         追加片商 / 系列名参考表 (排序去重, 同样的名字永远得到同一条提示词, 译文缓存键因此稳定).
@@ -650,7 +861,7 @@ class LLMTranslator:
         held = has_placeholders(text)
         system = self.overview_prompt(target, glossary, placeholders=held)
         notes = [PLACEHOLDER_NOTE if held else NAMES_NOTE, *([glossary_note(glossary)] if glossary else [])]
-        if offline.blocking():
+        if offline.blocking() or _FORCED_BACKUP.get():
             done = await self._translate_llm(
                 text, target, MetadataField.PLOT, system, use_cache=use_cache, notes=notes, overview=True
             )
@@ -661,9 +872,10 @@ class LLMTranslator:
                     text, target, MetadataField.PLOT, system, use_cache=use_cache, notes=notes, overview=True
                 ),
             )
-        return (
-            done.text if done is not None else None
-        )  # 演员简介的留痕在 ``actor_overview`` 记录里, 不进影片字段的翻译记录
+        if done is None:
+            return None
+        self._answered_name(done, text)  # (fork)
+        return done.text  # 演员简介的留痕在 ``actor_overview`` 记录里, 不进影片字段的翻译记录
 
     def name_prompt(self, target: Language, field: MetadataField) -> str:
         """(fork) 名称中文版的系统提示词 (``field`` 是 ``NAME_HINTS`` 的键)."""
@@ -678,14 +890,17 @@ class LLMTranslator:
         if not text:
             return None
         system = self.name_prompt(target, field)
-        if offline.blocking():
+        if offline.blocking() or _FORCED_BACKUP.get():
             done = await self._translate_llm(text, target, field, system, use_cache=use_cache)
         else:
             done = await self._coalescer.run(
                 (text, target, field, system),
                 lambda: self._translate_llm(text, target, field, system, use_cache=use_cache),
             )
-        return done.text if done is not None else None
+        if done is None:
+            return None
+        self._answered_name(done, text)  # (fork)
+        return done.text
 
     async def is_cached_output(self, text: str, field: MetadataField) -> bool:
         return self._cache is not None and await self._cache.has_output(text, field)
@@ -714,8 +929,14 @@ class LLMTranslator:
                     and rejection_reason(cached.translation, text, system_prompt, target, field) is None
                 ):
                     at = datetime.fromisoformat(cached.translated_at) if cached.translated_at else None
-                    basis = cached.model_basis or "unknown"
-                    return _Translated(cached.translation, True, basis, at, model=cached.model)  # (fork)
+                    return _Translated(
+                        cached.translation,
+                        True,
+                        cached.model_basis or "unknown",
+                        at,
+                        model=cached.model,  # (fork)
+                        fallback_from=cached.fallback_from,
+                    )
         prior = (_PRIOR.get() or {}).get((str(field), _sha256(text))) if use_cache else None
         # 缓存里没有, 但第二层记着这部片这个字段用同一份原文译过: 原文没变, 沿用 (译文要过同样的质量检查).
         if (
@@ -727,9 +948,23 @@ class LLMTranslator:
             at = datetime.fromisoformat(prior.translated_at) if prior.translated_at else None
             if self._cache is not None and offline.current_gate() is None and prior.model != BASELINE_MODEL:
                 await self._cache.put(
-                    text, target, field, system_prompt, prior.output, prior.model, model_basis=BASIS_INFERRED
+                    text,
+                    target,
+                    field,
+                    system_prompt,
+                    prior.output,
+                    prior.model,
+                    model_basis=BASIS_INFERRED,
+                    fallback_from=prior.fallback_from,
                 )  # 补回缓存行, 下次直接命中
-            return _Translated(prior.output, True, BASIS_INFERRED, at, model=prior.model)  # (fork)
+            return _Translated(
+                prior.output,
+                True,
+                BASIS_INFERRED,
+                at,
+                model=prior.model,  # (fork)
+                fallback_from=prior.fallback_from,
+            )
         model = self._model_for(text)  # (fork) 按原文的文字选模型
         model_name = str(model.model_name)
         request = await self._ask_request(text, target, field, system_prompt, model_name, notes, overview)  # (fork)
@@ -738,22 +973,131 @@ class LLMTranslator:
         dated = field is MetadataField.PLOT and bool(hold_dates(request.source)[1])
         methods = [0, 1, *([2] if segments else []), *([3] if dated else [])]
         first = _FIRST_METHOD.get()
+        backup = self._backup_for(model)
+        # (fork) 「上一版」查不到更低版本就是没有备用; 查型号列表要联网, 离线闸门不放行时不查
+        if backup is not None and not offline.blocking() and not await self._usable(backup):
+            if _FORCED_BACKUP.get():
+                return None
+            backup = None
+        strict = backup is not None  # (fork) 有备用时拒答、截断当场算失败, 拒答与型号不可用不做同型号重试
+        fallback_from: str | None = None
+        answer: tuple[str, str | None] | _Miss
+        try:
+            if backup is not None and _FORCED_BACKUP.get():
+                # (fork) 主用的译文在翻译器外面判为不合格 (``asking_backup``): 不再问主用
+                answer = _Miss(
+                    Failure.of(FailureCause.BAD_TRANSLATION, "人名没保住"), TranslationFailureKind.INVALID_OUTPUT
+                )
+            else:
+                answer = await self._pass(
+                    model,
+                    [m for m in methods if m >= first] or methods[-1:],
+                    request,
+                    segments,
+                    text,
+                    target,
+                    field,
+                    notes,
+                    strict=strict,
+                )
+            # (fork) 备用从第一种问法起, 第一问与主用第一次问逐字相同 (同一个 ``request``), 不带主用的答复
+            if isinstance(answer, _Miss) and backup is not None and answer.failure.cause.switches:
+                missed = answer
+                round_ = _ROUND.get()
+                asked = round_.asked if round_ is not None else 0
+                answer = await self._pass(
+                    backup.model, methods, request, segments, text, target, field, notes, strict=True
+                )
+                failed = answer.failure if isinstance(answer, _Miss) else None
+                if round_ is None or round_.asked > asked:  # 答复是记住的那份就不再记一次调用
+                    await self._record_fallback(field, model, missed.failure, backup, failed)
+                if failed is None:
+                    fallback_from, model_name = model_name, str(backup.model.model_name)
+        except offline.ModelCallSkipped:
+            return None  # 离线重算: 缓存里没有, 不调模型 (已记「需要模型」)
+        if isinstance(answer, _Miss):
+            record_failure(field, answer.kind, answer.status, retry=answer.retry)
+            return None
+        result, retry_tag = answer
+        record_success(field)
+        translated_at = datetime.now(UTC)
+        if self._cache is not None:
+            translated_at = await self._cache.put(
+                text,
+                target,
+                field,
+                request.system,
+                result,
+                model_name,
+                retry_strategy=retry_tag,
+                fallback_from=fallback_from,
+            )
+        return _Translated(
+            result,
+            False,
+            BASIS_OBSERVED,
+            translated_at,
+            retry_tag,
+            request.system,
+            model=model_name if fallback_from else None,
+            fallback_from=fallback_from,
+        )
+
+    async def _usable(self, backup: Backup) -> bool:
+        """(fork) 「上一版」要查过型号列表才知道有没有; 没有更低的版本就是没有备用."""
+        if not isinstance(backup.model, PreviousClaudeModel) or await backup.model.resolve() is not None:
+            return True
+        logger.warning("no previous model to fall back to", backup=backup.name)
+        return False
+
+    async def _record_fallback(
+        self, field: MetadataField, model: Model, failure: Failure, backup: Backup, backup_failure: Failure | None
+    ) -> None:
+        """(fork) 记一次换备用; 落库失败不影响翻译."""
+        event = FallbackEvent(
+            task=f"translate:{field}",
+            subject=_SUBJECT.get(),
+            primary=self._english_setting if model is self._english_model else self._primary_setting,
+            primary_model=str(model.model_name),
+            failure=failure,
+            backup=backup.name,
+            backup_model=str(backup.model.model_name),
+            backup_failure=backup_failure,
+        )
+        record_call(event)
+        if self._on_fallback is not None:
+            try:
+                await self._on_fallback(event)
+            except Exception as e:
+                logger.warning("fallback record failed", error=str(e))
+
+    async def _pass(
+        self,
+        model: Model,
+        methods: Sequence[int],
+        request: AskRequest,
+        segments: Sequence[tuple[str, str]],
+        text: str,
+        target: Language,
+        field: MetadataField,
+        notes: Sequence[str],
+        *,
+        strict: bool,
+    ) -> tuple[str, str | None] | _Miss:
+        """(fork) 用一个型号走完问法链: 返回 (译文, 走过的重问策略), 没有可用译文返回原因 (不在这里记失败)."""
         retry_tag: str | None = None  # 走过重问时的策略标识, 之后的失败记录都带上
         result = ""
         invalid: str | None = None
-        for method in [m for m in methods if m >= first] or methods[-1:]:
+        for method in methods:
             if method:
                 retry_tag = _STRATEGIES[method]
                 if invalid is not None:
                     logger.warning(
                         "translation looks invalid, retrying", field=str(field), reason=invalid, strategy=retry_tag
                     )
-            try:
-                answered = await self._attempt(method, model, request, segments, text, target, field, notes)
-            except offline.ModelCallSkipped:
-                return None  # 离线重算: 缓存里没有, 不调模型 (已记「需要模型」)
-            if answered is None:
-                return None
+            answered = await self._attempt(method, model, request, segments, text, target, field, notes, strict=strict)
+            if isinstance(answered, _Miss):
+                return answered
             result, echoes, unfit = answered
             invalid = next(
                 (r for source in echoes if (r := rejection_reason(result, text, source, target, field))), None
@@ -768,6 +1112,7 @@ class LLMTranslator:
                 if retry_tag:
                     logger.info("translation recovered by retry", field=str(field), strategy=retry_tag)
                 break
+        bad = _Miss(Failure.of(FailureCause.BAD_TRANSLATION), TranslationFailureKind.INVALID_OUTPUT, retry=retry_tag)
         if invalid is not None:
             detail = _rejected_detail(result, text, target, field) or (
                 _rejected_detail(unfit[1], unfit[2], target, field) if unfit else None
@@ -779,25 +1124,16 @@ class LLMTranslator:
                 strategy=retry_tag,
                 detail=detail,
             )
-            record_failure(field, TranslationFailureKind.INVALID_OUTPUT, retry=retry_tag)
-            return None
+            return bad
         if is_garbled(result):
             # 模型输出里混进解码失败的字符: 视为没拿到译文, 不写缓存, 调用方保留原文.
             logger.warning("translation contains replacement character, dropped", field=str(field))
-            record_failure(field, TranslationFailureKind.INVALID_OUTPUT, retry=retry_tag)
-            return None
+            return bad
         if is_translation_refusal(result, text):
             # 模型拒绝翻译 (内容审核): 拒答不是译文, 同样不写缓存, 调用方保留原文、下次刮削重试.
             logger.warning("translation refused by model, dropped", field=str(field))
-            record_failure(field, TranslationFailureKind.INVALID_OUTPUT, retry=retry_tag)
-            return None
-        record_success(field)
-        translated_at = datetime.now(UTC)
-        if self._cache is not None:
-            translated_at = await self._cache.put(
-                text, target, field, request.system, result, model_name, retry_strategy=retry_tag
-            )
-        return _Translated(result, False, BASIS_OBSERVED, translated_at, retry_tag, request.system)
+            return _Miss(Failure.of(FailureCause.REFUSAL), TranslationFailureKind.INVALID_OUTPUT, retry=retry_tag)
+        return result, retry_tag
 
     async def _attempt(
         self,
@@ -809,12 +1145,23 @@ class LLMTranslator:
         target: Language,
         field: MetadataField,
         notes: Sequence[str],
-    ) -> tuple[str, tuple[str, ...], tuple[str, str, str] | None] | None:
+        *,
+        strict: bool,
+    ) -> tuple[str, tuple[str, ...], tuple[str, str, str] | None] | _Miss:
         """(fork) 按第 ``method`` 种问法问一次: 返回 (换回占位符的译文, 查提示词回显要对照的文字, 重问后仍不合格的那一句的
-        ``(原因, 译文, 原句)``); 没拿到为 ``None``."""
+        ``(原因, 译文, 原句)``); 没拿到时返回原因."""
         if method == 0:
-            answer = await self._ask(model, system_prompt=request.system, user_prompt=request.user, field=field)
-            return (self._settled(answer, request, text), (request.echo_source,), None) if answer else None
+            answer = await self._ask(
+                model,
+                system_prompt=request.system,
+                user_prompt=request.user,
+                field=field,
+                source=text,
+                strict=strict,
+            )
+            if isinstance(answer, _Miss):
+                return answer
+            return self._settled(answer, request, text), (request.echo_source,), None
         # 重问必须换请求: 同样的提示词与参数会得到同样的输出 (本机模型对长提示词陷入回显时尤其如此),
         # 所以换极简提示词并调高温度. 回显的是哪份提示词就按哪份判, 也覆盖首次的提示词.
         sakura = is_sakura(str(model.model_name))
@@ -831,25 +1178,32 @@ class LLMTranslator:
         echoes: list[str] = []
         unfit: tuple[str, str, str] | None = None
 
-        async def ask(piece: str, extra: Sequence[str]) -> str | None:
+        async def ask(piece: str, extra: Sequence[str]) -> str | _Miss:
             system, user = build_retry_prompts(target, piece, extra, sakura=sakura)
             echoes.append(f"{system} {user}".replace(piece, " "))
             return await self._ask(
-                model, system_prompt=system, user_prompt=user, field=field, settings=settings, retry=strategy
+                model,
+                system_prompt=system,
+                user_prompt=user,
+                field=field,
+                source=text,
+                strict=strict,
+                settings=settings,
+                retry=strategy,
             )
 
         for piece, gap in pieces:
             answer = await ask(piece, piece_notes)
-            if not answer:
-                return None
+            if isinstance(answer, _Miss):
+                return answer
             if method == 3 and (reason := blocking_reason(check_translation(answer, piece, target))) is not None:
                 # 合格的句子留下, 只重问不合格的这一句: 日期换成占位符, 模型看不到数字就编不出来
                 masked, held = hold_dates(piece)
                 extra = piece_notes if PLACEHOLDER_NOTE in piece_notes else [PLACEHOLDER_NOTE, *piece_notes]
                 for _ in range(_HELD_TRIES if held else 0):
                     again = await ask(masked, extra)
-                    if not again:
-                        return None
+                    if isinstance(again, _Miss):
+                        return again
                     released = release_dates(again, masked, held)  # 占位符丢了 / 多了的不要
                     if released is not None and blocking_reason(check_translation(released, piece, target)) is None:
                         answer = released
@@ -914,24 +1268,65 @@ class LLMTranslator:
         system_prompt: str,
         user_prompt: str,
         field: MetadataField,
+        source: str,
+        strict: bool,
         settings: ModelSettings | None = None,
         retry: str | None = None,
-    ) -> str | None:
-        """单轮请求. 重试由 SDK 客户端承担; 无内容或抛异常时返回 ``None``, 不抛异常 (离线重算的闸门拦下时抛 ``ModelCallSkipped``, 由 ``_translate_llm`` 收住)."""
+    ) -> str | _Miss:
+        """(fork) 问备用时, 一轮里逐字相同的请求只发一次 (``translating_for``), 见 ``_ask_once``."""
+        round_ = _ROUND.get()
+        key = (str(model.model_name), system_prompt, user_prompt, repr(settings))
+        backup = model is not self._model and model is not self._english_model
+        if backup and round_ is not None and key in round_.answers:
+            return round_.answers[key]
+        answer = await self._ask_once(
+            model,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            field=field,
+            source=source,
+            strict=strict,
+            settings=settings,
+            retry=retry,
+        )
+        if backup and round_ is not None:
+            round_.asked += 1
+            if isinstance(answer, str) or answer.failure.cause.immediate:  # 超时等下次仍可再问
+                round_.answers[key] = answer
+        return answer
+
+    async def _ask_once(
+        self,
+        model: Model,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        field: MetadataField,
+        source: str,
+        strict: bool,
+        settings: ModelSettings | None = None,
+        retry: str | None = None,
+    ) -> str | _Miss:
+        """单轮请求. 重试由 SDK 客户端承担; 无内容或抛异常时返回原因, 不抛异常 (离线重算的闸门拦下时抛 ``ModelCallSkipped``, 由 ``_translate_llm`` 收住).
+
+        (fork) ``strict`` (有备用型号, 或问的就是备用): 拒答、被拦、型号不可用不做同型号重试, 拒答与截断当场算没拿到."""
         offline.check(f"translate:{field}")
         paused = self._gate.reason
         if paused is Pause.SERVICE_DOWN or (paused is Pause.MODEL_MISSING and model is self._model):
             # (fork) 看守在等条件 (服务没起 / 主模型不在列表里): 不发请求, 记同一类失败, 译文留给条件满足后的自动重译.
             # 看守只查主模型, 英译模型缺失不合闸, 只按下面的时间冷却
             if paused is Pause.SERVICE_DOWN:
-                record_failure(field, TranslationFailureKind.UNREACHABLE, retry=retry)
-            else:
-                record_failure(field, TranslationFailureKind.MODEL_NOT_FOUND, MODEL_NOT_FOUND_STATUS, retry=retry)
-            return None
+                return _Miss(Failure.of(FailureCause.UNREACHABLE), TranslationFailureKind.UNREACHABLE, retry=retry)
+            return _Miss(  # 看守只管本机服务: 模型没起来是等它, 不换备用 (E-15)
+                Failure.of(FailureCause.LOCAL_MODEL_MISSING),
+                TranslationFailureKind.MODEL_NOT_FOUND,
+                MODEL_NOT_FOUND_STATUS,
+                retry,
+            )
         if time.monotonic() < self._model_missing_until.get(str(model.model_name), 0.0):
             # (fork) 没有看守时的兜底 (英译模型总走这里): 刚确认过这个模型不存在 (404), 冷却期内不再发请求, 直接记同一个固定失败
-            record_failure(field, TranslationFailureKind.MODEL_NOT_FOUND, MODEL_NOT_FOUND_STATUS, retry=retry)
-            return None
+            cause = FailureCause.LOCAL_MODEL_MISSING if self._local_service else FailureCause.MODEL_UNAVAILABLE
+            return _Miss(Failure.of(cause), TranslationFailureKind.MODEL_NOT_FOUND, MODEL_NOT_FOUND_STATUS, retry)
         system_parts = [SystemPromptPart(content=system_prompt)] if system_prompt else []  # (fork) 空的不发
         messages: list[ModelMessage] = [ModelRequest(parts=[*system_parts, UserPromptPart(content=user_prompt)])]
         # 请求失败 (含超时) 自动重试一次; 重试同样先拿并发名额, 不在占着名额时等待.
@@ -948,6 +1343,7 @@ class LLMTranslator:
                     break
                 except Exception as e:
                     kind, status_code = classify_exception(e)
+                    failure = classify_error(e, local_service=self._local_service)  # (fork)
                     if kind in PERMANENT_KINDS:
                         # (fork) 固定失败 (模型 / 接口不存在): 重试也不会变好, 不重试; 翻译器冷却一段时间, 免得每部片都白问一遍
                         self._model_missing_until[str(model.model_name)] = (
@@ -963,22 +1359,33 @@ class LLMTranslator:
                             or None,  # 地址类别 (主机类别:路径形状): 区分模型名不对与地址路径配错
                             error=str(e),
                         )
-                        record_failure(field, kind, status_code, retry=retry)
-                        return None
-                    if attempt == 1:
+                        return _Miss(failure, kind, status_code, retry)
+                    if attempt == 1 and not (strict and failure.cause.immediate):
                         logger.info("LLM request failed, retrying once", error=str(e))
                         continue
                     logger.warning("LLM request failed, retries exhausted", error=str(e))
                     if kind is TranslationFailureKind.UNREACHABLE:
                         self._gate.report(Pause.SERVICE_DOWN)  # (fork) 有看守时: 合闸、由软件起服务后再试
-                    record_failure(field, kind, status_code, retry=retry)
-                    return None
+                    return _Miss(failure, kind, status_code, retry)
         assert response is not None
         text = response.text
         cleaned = _THINK.sub("", text).strip() if text else None
+        cause: FailureCause | None = None
+        if response.finish_reason == "content_filter":  # (fork) 接口分类器拒答, 答了一半的也不用
+            refused = attempt_from_response(response).failure
+            assert refused is not None
+            logger.warning("translation refused by model, dropped", field=str(field))
+            return _Miss(refused, TranslationFailureKind.INVALID_OUTPUT, retry=retry)
         if not cleaned:
-            record_failure(field, TranslationFailureKind.INVALID_OUTPUT, retry=retry)
-        return cleaned or None
+            cause = FailureCause.TRUNCATED if response.finish_reason == "length" else FailureCause.EMPTY
+        elif strict and response.finish_reason == "length":
+            cause = FailureCause.TRUNCATED
+        elif strict and is_translation_refusal(cleaned, source):
+            logger.warning("translation refused by model, dropped", field=str(field))
+            cause = FailureCause.REFUSAL
+        if cause is not None or not cleaned:
+            return _Miss(Failure.of(cause or FailureCause.EMPTY), TranslationFailureKind.INVALID_OUTPUT, retry=retry)
+        return cleaned
 
 
 def build_translator(
@@ -998,22 +1405,42 @@ def build_translator(
     coalescer: TranslationCoalescer | None = None,
     gate: TranslationGate | None = None,
     english_model: str = "",
+    fallback_model: str = "",
+    on_fallback: FallbackSink | None = None,
 ) -> LLMTranslator | None:
     """未启用或缺密钥时返回 ``None``. ``cache`` 与 ``coalescer`` 热重载时复用同一实例.
-    ``english_model``: (fork) 原文是罗马字时用的模型 (同一服务地址与密钥); 空或与 ``model`` 相同时不另建."""
+    ``english_model``: (fork) 原文是罗马字时用的模型 (同一服务地址与密钥); 空或与 ``model`` 相同时不另建.
+    ``fallback_model``: (fork) 备用型号 (设置 ``llm.fallback_model`` 的写法), 空 = 不用备用; 两个主用模型各按自己的型号算.
+    ``on_fallback``: (fork) 走了备用的调用记录交给它."""
     if not enabled or not api_key:
         return None
     # 翻译路径自建传输客户端 (proxy + 超时) 并交给 provider; 助理不传, 由 pydantic-ai 构造默认客户端.
     http_client = llm_http_client(base_url, proxy=proxy, timeout=timeout)  # (fork) 本机模型不走代理
-    return LLMTranslator(
-        build_model(
+    catalog = ModelCatalog()  # (fork) 主用与备用共用一份型号列表
+
+    def build(name: str, previous_of: str | None = None) -> Model:
+        return build_model(
             api_type,
             base_url=base_url,
             api_key=api_key,
-            model=model,
+            model=name,
             http_client=http_client,
             sdk_retries_timeouts=False,  # (fork)
-        ),
+            catalog=catalog,
+            previous_of=previous_of,
+        )
+
+    def backup_of(primary: str) -> Backup | None:  # (fork)
+        plan = plan_backup(primary, fallback_model, ModelSightings())
+        if plan is None:
+            return None
+        if api_type is ApiType.ANTHROPIC:  # 「最新 / 上一版」写法由模型自己查型号列表换算
+            return Backup(build(plan.name, plan.previous_of), plan.name)
+        return Backup(build(plan.model), plan.name) if plan.model is not None else None
+
+    english = english_model.strip() if english_model.strip() != model else ""
+    return LLMTranslator(
+        build(model),
         cache,
         coalescer=coalescer,
         rate_limit=rate_limit,
@@ -1022,14 +1449,11 @@ def build_translator(
         field_prompts=field_prompts,
         endpoint=f"{api_type}/{endpoint_category(base_url)}",
         gate=gate,
-        english_model=build_model(
-            api_type,
-            base_url=base_url,
-            api_key=api_key,
-            model=english_model.strip(),
-            http_client=http_client,
-            sdk_retries_timeouts=False,
-        )
-        if english_model.strip() and english_model.strip() != model
-        else None,
+        english_model=build(english) if english else None,
+        backup=backup_of(model),
+        english_backup=backup_of(english) if english else None,
+        local_service=is_local_service(base_url),
+        on_fallback=on_fallback,
+        primary_setting=model,
+        english_setting=english,
     )

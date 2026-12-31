@@ -34,6 +34,7 @@ _ROW_KEYS = (
     "cache_hit",
     "translated_at",
     "retry_strategy",
+    "fallback_from",
 )
 
 

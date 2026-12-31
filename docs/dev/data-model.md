@@ -208,7 +208,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 - **`rulings`**: `model` 是作答者的调用身份, 备用答出的按备用自己的身份落键; `model_resolved` 是实际作答的型号; `fallback_from` (主用的调用身份, 只在备用作答时填) 与 `primary_failure` (主用那次的失败类别) 两列建表时补列.
 - **`llm_calls`** (同一个库): 每次走了备用的调用 (所有任务, 含翻译) 各一行; 分类查重、标签类别、系列种类的每次调用也各记一行 (别处没有记它们用的型号). 记时间、任务号、任务 (`LlmTask` 或 `translate:<字段>`)、番号或标签、主用设置名与实际型号、触发原因、拒答类别 (接口给了才有)、备用设置名与实际型号、结果、对应的 `rulings.id` (有就填). 不记提示词原文.
-- **翻译**: 译文缓存与 `translation_records` 的 `model` 记实际作答的型号, 两张表各有 `fallback_from` (主模型名, 备用作答时填).
+- **翻译**: 译文缓存与 `translation_records` 的 `model` 记实际作答的型号; 主模型名 (`fallback_from`, 只在备用作答时填) 在 `translation_records` 是同名列, 在译文缓存记在旁表 `translation_fallbacks` (键同 `translations`). 缓存不加列: 旧版代码按列集合认表, 多一列会被它改名另建, 退回旧版就整库重译.
 
 ## 第一层来源库的取代链
 

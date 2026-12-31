@@ -9,6 +9,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import ValidationError
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from amane import task_outcome
 from amane.config import ActorScrapingConfig, HotSettings, MediaServerConfig
@@ -26,6 +28,7 @@ from amane.handlers.actor_overview_translate import (
 )
 from amane.handlers.models import ActorScrapePayload
 from amane.llm.failures import TranslationFailureKind, record_failure
+from amane.llm.translator import Backup, LLMTranslator
 from amane.scheduler.worker import DEFAULT_TYPE_CONCURRENCY
 
 if TYPE_CHECKING:
@@ -1112,3 +1115,88 @@ async def test_mending_japanese_sentence_failure_only_fails_that_actor(repo: Rep
     row = await _row(repo, bad)
     assert row is not None and row.status is OverviewTranslationStatus.FAILED and row.error_kind
     assert await _stored(repo, bad) == bad_text  # 原文不动
+
+
+@pytest.mark.asyncio
+async def test_names_still_altered_after_retry_are_asked_of_the_backup(repo: Repository) -> None:
+    """(fork) 主用两次都没保住名字: 备用型号再译一次, 记实际作答的型号, 任务结果写明换过."""
+    actor_id = await _names_setup(repo)
+    calls: list[str] = []
+
+    def model(name: str, output: str) -> FunctionModel:
+        def respond(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+            calls.append(name)
+            return ModelResponse(parts=[TextPart(output)])
+
+        return FunctionModel(respond, model_name=name)
+
+    translator = LLMTranslator(
+        model("main", "水谷蔚是玛当劳专属女优。曾与斋藤麻里奈合作。千叶县出身。"),
+        rate_limit=1000,
+        backup=Backup(model("spare", "⟦T1⟧是Madonna的专属女优。曾与⟦T2⟧合作。千叶县出身。"), "spare"),
+    )
+
+    handler = ActorOverviewTranslateHandler(repo, _hot(), translator)
+    res = await handler.handle(ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+
+    assert res.result is not None and (res.result.translated, res.result.failed) == (1, 0)
+    assert calls == ["main", "main", "spare"]
+    row = await _row(repo, actor_id)
+    assert row is not None and row.model == "spare"
+    assert res.result.note == "改用备用型号 1 次（备用答出 1 次）"
+
+
+class EchoTranslator(FakeTranslator):
+    """送什么回什么."""
+
+    async def translate_overview(
+        self, text: str, target: Language, *, use_cache: bool = True, glossary: list[str] | None = None
+    ) -> str | None:
+        self.calls.append((text, use_cache))
+        return text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("overview", "accepted"),
+    [
+        ("広瀬えりか(L-Promotion)→広瀬えりか(GIRFY)", True),
+        ("広瀬えりか(L-Promotion)→さくらもも(GIRFY)", False),
+    ],
+)
+async def test_unchanged_text_with_only_own_names_in_kana_is_not_a_failure(
+    repo: Repository, overview: str, accepted: bool
+) -> None:
+    """Q480 例外: 经历之类去掉本人名字后没有假名的原文, 原样返回不记失败."""
+    actor_id = await _actor(repo, "広瀬えりか", overview)
+    translator = EchoTranslator()
+
+    res = await _run(repo, translator, ActorOverviewTranslatePayload(actor_ids=[actor_id], force_lang="ja"))
+
+    assert translator.calls
+    assert res.result is not None and (res.result.translated, res.result.failed) == (int(accepted), int(not accepted))
+
+
+@pytest.mark.asyncio
+async def test_rejected_backup_answer_does_not_name_the_record(repo: Repository) -> None:
+    """(fork) 备用先答了一份被拒 (丢人名) 的, 主用第二次答对: 记录写主用; 备用只问一次."""
+    actor_id = await _names_setup(repo)
+    calls: list[str] = []
+    good = "⟦T1⟧是Madonna的专属女优。曾与⟦T2⟧合作。千叶县出身。"
+    replies = {"main": ["抱歉，我无法翻译这段内容。", good], "spare": ["水谷蔚是玛当劳专属女优。千叶县出身。"]}
+
+    def model(name: str) -> FunctionModel:
+        def respond(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+            calls.append(name)
+            return ModelResponse(parts=[TextPart(replies[name].pop(0) if len(replies[name]) > 1 else replies[name][0])])
+
+        return FunctionModel(respond, model_name=name)
+
+    translator = LLMTranslator(model("main"), rate_limit=1000, backup=Backup(model("spare"), "spare"))
+    handler = ActorOverviewTranslateHandler(repo, _hot(), translator)
+    res = await handler.handle(ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+
+    assert res.result is not None and (res.result.translated, res.result.failed) == (1, 0)
+    assert calls == ["main", "spare", "main"]
+    row = await _row(repo, actor_id)
+    assert row is not None and row.model == "main"

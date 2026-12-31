@@ -30,12 +30,15 @@ from amane.handlers import (
 )
 from amane.library import InventoryStore
 from amane.library.journal import ChangeJournal
+from amane.library.outputs import OutputsStore, set_outputs
 from amane.library.rar import password_matches_fingerprint
 from amane.library.rules import TRASH_DIRNAME
 from amane.library.undo import plan_undo, undo_fs_entry
 from tests.helpers import wait_until
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from amane.db.repository import Repository
 
 VIDEO = b"video-bytes" * 100
@@ -79,6 +82,16 @@ class _Case:
 
     def archives(self) -> list[Path]:
         return sorted(self.root.rglob("*.rar"))
+
+
+@pytest.fixture
+def outputs_store(tmp_path: Path) -> Iterator[None]:
+    """(fork) movie.nfo 副本改写前要认得出是不是自己写的, 得有成果清单."""
+    created = OutputsStore(tmp_path / "_data" / "outputs.db")
+    previous = set_outputs(created)
+    yield
+    set_outputs(previous)
+    created.close()
 
 
 async def _make(
@@ -882,7 +895,9 @@ async def test_restore_keeps_foreign_movie_nfo(repo: Repository, tmp_path: Path,
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_clear_only_keeps_movie_nfo_without_discard_tag(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
+async def test_clear_only_keeps_movie_nfo_without_discard_tag(
+    repo: Repository, tmp_path: Path, fake_rar: str, outputs_store: None
+) -> None:
     case = await _make(repo, tmp_path, fake_rar)
     assert (await case.discard().handle(case.payload())).success is True
     for archive in case.archives():

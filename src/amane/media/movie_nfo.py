@@ -5,6 +5,7 @@
 副本的第一行 (XML 声明之后) 带一条注释记下它由 Amane 写出、来自哪个 NFO. 改写只认这条注释: 注释里记的就是这次的
 来源 (或记的那个来源已不在同一文件夹) 就按这次的来源重写, 不拿副本与来源比内容 (来源刚改写完, 两边本来就不同).
 (fork) 现有副本不是成果清单里 Amane 写的那份 (被人改过, 或查不到记录) 时, 先挪进回收目录再写 (可还原; 写不成放回原处).
+清单打不开或写不进时认不出来, 这次不改写.
 删除还要求注释里记的来源仍在同一文件夹、副本内容与它现在的内容一致. 别人写的 (没有注释, 包括影片唯一的 NFO 就叫
 ``movie.nfo``) 一律不动, 也不收编. 之后 ``<番号>.nfo`` 被 Amane 改写时 (``nfo_marks._write_atomic`` /
 ``nfo.write_nfo`` 的出口) 按注释里记的来源名同步副本. 写盘一律走 ``fsops`` (测试模式可撤回), 删除挪进库里的回收目录.
@@ -16,6 +17,9 @@ import contextlib
 import hashlib
 import os
 import re
+import sqlite3
+import threading
+import time
 import uuid
 from collections.abc import Iterable
 from enum import StrEnum
@@ -28,8 +32,9 @@ from pydantic import BaseModel, Field
 from .. import task_issues  # (fork)
 from ..library import fsops, outputs
 from ..library.journal import get_journal
+from ..library.recycle import DEFAULT_BATCH_TTL_SECONDS
 from ..library.rules import is_skipped_media
-from ..library.trash import TrashBatch, move_to_trash, undo_trash
+from ..library.trash import TrashBatch, drop_empty_batch, move_to_trash, undo_trash
 from ..parsing.nfo_files import MIRROR_MARK_RE, NFO_SUFFIX, mirror_source_name
 from ..sources.safeopen import DatabaseUnavailable
 from ..utils.path import path_key
@@ -47,6 +52,15 @@ FOREIGN_REASON = (
     "确认不需要后删掉或改名它, 再点补写"
 )
 EMBY_NFO_WARNING = "检测到 Emby 自建 NFO {names}, 会挡住 movie.nfo, 请关掉 Emby 的 NFO 保存器并删除它"
+MANIFEST_UNAVAILABLE_REASON = (
+    "成果清单打不开或写不进, 认不出现有的 movie.nfo 是不是被人改过, 这次不改写, 下次同步再写"  # (fork)
+)
+
+# (fork) 写出去了但没记进清单的副本 (路径键 -> 内容哈希): 下次认得出是自己写的, 不再多留一份.
+_unrecorded: dict[str, str] = {}
+# (fork) 覆盖前留底的批次, 一小时内共用; 锁同时保证删空批次时没有别的线程正往里挪.
+_keep_lock = threading.Lock()
+_keep_batch: tuple[TrashBatch, float] | None = None
 
 
 class MirrorOutcome(StrEnum):
@@ -198,14 +212,48 @@ def _write_bytes(target: Path, data: bytes, library_root: Path | None) -> None:
         raise
     # 不经 fsops 的原地顶替: 成功之后补记成果清单.
     outputs.record_write(target, kind=outputs.OutputKind.NFO, library_root=library_root, existed=existed)
+    _note_recorded(target, hashlib.sha256(data).hexdigest())  # (fork)
 
 
-def _written_by_us(target: Path, data: bytes) -> bool:
-    """(fork) 磁盘上这份是不是 Amane 上次写的那份. 清单打不开按不是算 (宁可多留一份)."""
+def _note_recorded(target: Path, digest: str) -> None:
+    """(fork) 刚写的副本有没有记进清单; 没记进就记在内存里."""
+    if not outputs.tracking():
+        return
+    recorded = False
+    with contextlib.suppress(DatabaseUnavailable, sqlite3.Error):
+        recorded = outputs.is_recorded_file(target, digest)
+    if recorded:
+        _unrecorded.pop(outputs.output_key(target), None)
+    else:
+        _unrecorded[outputs.output_key(target)] = digest
+
+
+def _written_by_us(target: Path, data: bytes) -> bool | None:
+    """(fork) 磁盘上这份是不是 Amane 上次写的那份; 清单打不开或写不进返回 ``None``."""
+    if not outputs.writable():
+        return None
+    digest = hashlib.sha256(data).hexdigest()
     try:
-        return outputs.is_recorded_file(target, hashlib.sha256(data).hexdigest())
-    except DatabaseUnavailable:
-        return False
+        return _unrecorded.get(outputs.output_key(target)) == digest or outputs.is_recorded_file(target, digest)
+    except DatabaseUnavailable, sqlite3.Error:
+        return None
+
+
+def _move_aside(target: Path, library_root: Path | None) -> Path:
+    """(fork) 覆盖前把现有副本挪进回收目录."""
+    global _keep_batch
+    with _keep_lock:
+        now = time.monotonic()
+        if _keep_batch is None or now - _keep_batch[1] >= DEFAULT_BATCH_TTL_SECONDS:
+            _keep_batch = (TrashBatch.start(), now)
+        return move_to_trash(target, _keep_batch[0], library_root)
+
+
+def _put_back(kept: Path, target: Path, library_root: Path | None) -> None:
+    """(fork) 没写成: 原样放回, 放回后空掉的批次删掉."""
+    with _keep_lock:
+        if undo_trash(kept, target, library_root=library_root) is None:
+            drop_empty_batch(kept, target, library_root)
 
 
 def _store(
@@ -250,17 +298,23 @@ def _store(
                 emby_nfos=emby,
             )
         # (fork) 测试模式下 ``fsops.create`` 本来就把旧件存起来了.
-        keep_old = not get_journal().active and not _written_by_us(target, existing)
+        if not get_journal().active:
+            ours = _written_by_us(target, existing)
+            if ours is None:
+                return MirrorResult(
+                    outcome=MirrorOutcome.FAILED, path=target, reason=MANIFEST_UNAVAILABLE_REASON, emby_nfos=emby
+                )
+            keep_old = not ours
     elif not create:
         return MirrorResult(outcome=MirrorOutcome.NOT_FOUND, path=target, emby_nfos=emby)
     kept: Path | None = None
     try:
         if keep_old:  # (fork) 挪不走就不覆盖
-            kept = move_to_trash(target, TrashBatch.start(), library_root)
+            kept = _move_aside(target, library_root)
         _write_bytes(target, wanted, library_root)
     except OSError as exc:
         if kept is not None:
-            undo_trash(kept, target, library_root=library_root)
+            _put_back(kept, target, library_root)
         logger.warning("movie nfo write failed", path=str(target), error=str(exc))
         return MirrorResult(
             outcome=MirrorOutcome.FAILED, path=target, reason=f"写入 movie.nfo 失败: {exc}", emby_nfos=emby
@@ -376,6 +430,7 @@ def sync_after_write(nfo: Path, *, library_root: Path | None = None) -> MirrorRe
         logger.warning("movie nfo sync failed", path=str(nfo), exc_info=True)
         return None
     if result.outcome is MirrorOutcome.FAILED:
+        task_issues.warn("同步 movie.nfo 副本", nfo.name, result.reason or "")  # (fork) 进任务提示
         logger.warning("movie nfo sync failed", path=str(nfo.with_name(MOVIE_NFO_NAME)), reason=result.reason)
     return result
 

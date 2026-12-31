@@ -129,6 +129,7 @@ async def worker_runtime(data_dir: Path) -> AsyncGenerator[WorkerRuntime]:
                 translation_cache=translation_cache,
                 translation_coalescer=translation_coalescer,
                 web_client=stack.web_client,
+                ruling_store=ruling_store,
             ),
             ruling_store=ruling_store,
             sources_store=sources_store,
