@@ -35,6 +35,7 @@ if TYPE_CHECKING:
 
     from ..config.manager import AccessConfig
     from ..db.repository import Repository
+    from .access_generation import AccessGeneration
 
 logger = structlog.get_logger("amane.ui_session")
 
@@ -112,11 +113,13 @@ class UiSessionService:
         settings: Callable[[], AccessConfig],
         data_dir: Path,
         *,
+        generation: AccessGeneration,
         now: Callable[[], datetime] = _now,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._repo = repo
         self._settings = settings
+        self._generation = generation
         self.now = now
         self.monotonic = monotonic
         self.opener: Callable[[str], bool] = lambda url: _open_url(url)
@@ -198,7 +201,8 @@ class UiSessionService:
 
     async def _revoke(self, row: UiSession) -> None:
         row.revoked_at = self.now()
-        await self._repo.save_ui_session(row)
+        async with self._generation.change() as generation:
+            await self._repo.save_ui_session(row, generation=generation)
         logger.info("ui session revoked", session_id=row.id)
 
     async def revoke(self, session_id: int) -> bool:

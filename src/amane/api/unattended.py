@@ -19,6 +19,7 @@ from ..events import Event, EventType
 if TYPE_CHECKING:
     from ..db.repository import Repository
     from ..events import EventBus
+    from .access_generation import AccessGeneration
 
 logger = structlog.get_logger("amane.unattended")
 
@@ -38,8 +39,16 @@ def describe(grant: UnattendedGrant) -> str:
 
 
 class UnattendedService:
-    def __init__(self, repo: Repository, event_bus: EventBus, *, now: Callable[[], datetime] = _now) -> None:
+    def __init__(
+        self,
+        repo: Repository,
+        event_bus: EventBus,
+        generation: AccessGeneration,
+        *,
+        now: Callable[[], datetime] = _now,
+    ) -> None:
         self._repo = repo
+        self._generation = generation
         self._events = event_bus
         self.now = now
         self._grant: UnattendedGrant | None = None
@@ -82,7 +91,8 @@ class UnattendedService:
     async def _end(self, grant: UnattendedGrant, reason: str) -> None:
         grant.ended_at = self.now()
         grant.end_reason = reason
-        await self._repo.save_unattended_grant(grant)
+        async with self._generation.change() as generation:
+            await self._repo.save_unattended_grant(grant, generation=generation)
         logger.info("unattended mode ended", grant_id=grant.id, reason=reason)
 
     async def _changed(self) -> None:
@@ -95,13 +105,15 @@ class UnattendedService:
         if previous is not None:
             await self._end(previous, "reopened")
         now = self.now()
-        grant = await self._repo.save_unattended_grant(
-            UnattendedGrant(
-                enabled_at=now,
-                expires_at=None if hours is None else now + timedelta(hours=hours),
-                enabled_by=enabled_by,
+        async with self._generation.change() as generation:
+            grant = await self._repo.save_unattended_grant(
+                UnattendedGrant(
+                    enabled_at=now,
+                    expires_at=None if hours is None else now + timedelta(hours=hours),
+                    enabled_by=enabled_by,
+                ),
+                generation=generation,
             )
-        )
         self._grant = grant
         logger.warning("unattended mode on", grant_id=grant.id, hours=hours)
         await self._changed()

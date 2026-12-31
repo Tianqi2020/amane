@@ -22,6 +22,15 @@ class UiSession(SQLModel, table=True):
     revoked_at: datetime | None = None
 
 
+class AccessState(SQLModel, table=True):
+    """只有一行. ``generation`` 与数据目录的标记文件对不上 = 库和上次跑时不是同一个状态 (见 ``api/access_generation.py``)."""
+
+    __tablename__ = "access_state"  # type: ignore[assignment]
+
+    id: int | None = Field(default=None, primary_key=True)
+    generation: str
+
+
 class UnattendedGrant(SQLModel, table=True):
     """每打开一次无人模式一行; 当前状态看最新那行."""
 
@@ -35,4 +44,4 @@ class UnattendedGrant(SQLModel, table=True):
     """打开它的界面会话编号."""
     ended_at: datetime | None = None
     end_reason: str | None = None
-    """``manual`` / ``reopened`` / ``expired`` / ``expired_while_stopped``."""
+    """``manual`` / ``reopened`` / ``expired`` / ``expired_while_stopped`` / ``restored_backup``."""

@@ -10,6 +10,7 @@ import pytest_asyncio
 from httpx2 import ASGITransport, AsyncClient
 from starlette.requests import HTTPConnection
 
+from amane.api.access_generation import MARKER_FILE, AccessGeneration, load_access
 from amane.api.human_only import ATTENDED_ONLY, HUMAN_ONLY, SCRIPT_ALLOWED, UI_ONLY, UI_STATE_HEADER
 from amane.api.ui_session import HEADER_TOKEN, Status, header_token, verdict
 from tests.api.conftest import as_script
@@ -18,6 +19,8 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
     from fastapi import FastAPI
+
+    from amane.db.repository import Repository
 
 _FORGED = {"Origin": "http://test", "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors"}
 _NAMED = {"X-Amane-Operator": "sync-script"}
@@ -243,3 +246,61 @@ async def test_token_off_still_refuses_cross_site_writes(client: AsyncClient) ->
     as_script(client)
     refused = await client.post(_PERMANENT, headers={"Origin": "http://evil.example", "Sec-Fetch-Site": "cross-site"})
     assert refused.status_code == 403
+
+
+async def _restart(app: FastAPI) -> None:
+    """重新做一遍启动时的载入."""
+    runtime = app.state.runtime
+    generation = AccessGeneration(runtime.repo, runtime.config.cold.data_dir)
+    await load_access(generation, runtime.ui_sessions, runtime.unattended)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_an_old_database_put_back_closes_everything(
+    app: FastAPI, client: AsyncClient, script: AsyncClient, repo: Repository
+) -> None:
+    await client.post("unattended/enable", json={"duration_hours": "forever"})
+    then = await repo.access_generation()
+    await _restart(app)  # 没换过库: 照认
+    assert await _guarded(client) != 403
+    assert await _guarded(script, _NAMED) != 403
+    await client.post("unattended/disable")
+
+    # 换回打开时的库: 授权还开着、代次是旧的, 标记文件是关掉之后的
+    grant = await repo.latest_unattended_grant()
+    assert grant is not None and then is not None
+    grant.ended_at = grant.end_reason = None
+    await repo.save_unattended_grant(grant, generation=then)
+    await _restart(app)
+    assert await _guarded(script, _NAMED) == 403
+    assert await _guarded(client) == 403
+    ended = await repo.latest_unattended_grant()
+    assert ended is not None and ended.end_reason == "restored_backup"
+    assert app.state.runtime.ui_sessions.list_sessions() == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("content", [None, "not json"])
+async def test_a_missing_or_unreadable_marker_revokes_sessions(
+    app: FastAPI, client: AsyncClient, content: str | None
+) -> None:
+    await client.post("unattended/enable", json={})
+    marker = app.state.runtime.config.cold.data_dir / MARKER_FILE
+    if content is None:
+        marker.unlink()
+    else:
+        marker.write_text(content, encoding="utf-8")
+    await _restart(app)
+    assert await _guarded(client) == 403
+    assert app.state.runtime.unattended.current() is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_revoking_a_browser_moves_the_generation(app: FastAPI, client: AsyncClient, repo: Repository) -> None:
+    service = app.state.runtime.ui_sessions
+    _, row = await service.issue(label="other", via="test")
+    before = await repo.access_generation()
+    assert await service.revoke(row.id)
+    assert await repo.access_generation() != before
+    await _restart(app)
+    assert await _guarded(client) != 403

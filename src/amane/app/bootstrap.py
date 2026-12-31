@@ -15,6 +15,7 @@ import structlog
 
 from .. import failures  # (fork)
 from ..agent import AgentService, ResultCache
+from ..api.access_generation import AccessGeneration, load_access  # (fork)
 from ..api.support.inline_task import cancel_inline_tasks  # (fork)
 from ..api.ui_session import UiSessionService  # (fork)
 from ..api.unattended import UnattendedService  # (fork)
@@ -987,10 +988,10 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         )
 
     # (fork, Q501 / Q505) 界面会话与无人模式: 启动时从库里载入
-    ui_sessions = UiSessionService(repo, lambda: config.hot.access, cold.data_dir)
-    await ui_sessions.load()
-    unattended = UnattendedService(repo, event_bus)
-    await unattended.load()
+    access = AccessGeneration(repo, cold.data_dir)
+    ui_sessions = UiSessionService(repo, lambda: config.hot.access, cold.data_dir, generation=access)
+    unattended = UnattendedService(repo, event_bus, access)
+    await load_access(access, ui_sessions, unattended)
 
     playback_state = PlaybackState()
     runtime = AppRuntime(

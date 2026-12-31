@@ -4,7 +4,7 @@ Revision ID: c501a7d2e9f4
 Revises: b357e1c9a2f4
 Create Date: 2026-12-31 00:00:00
 
-两张新表, ``operation_log`` 加两个可空列, 不改任何旧行.
+三张新表, ``operation_log`` 加两个可空列, 不改任何旧行.
 """
 
 from collections.abc import Sequence
@@ -49,6 +49,12 @@ def upgrade() -> None:
         sa.Column("end_reason", _STR(), nullable=True),
         sa.PrimaryKeyConstraint("id"),
     )
+    op.create_table(
+        "access_state",
+        sa.Column("id", sa.Integer(), nullable=False),
+        sa.Column("generation", _STR(), nullable=False),
+        sa.PrimaryKeyConstraint("id"),
+    )
     op.add_column("operation_log", sa.Column("consent", _STR(), nullable=True))
     op.add_column("operation_log", sa.Column("ui_session_id", sa.Integer(), nullable=True))
 
@@ -56,6 +62,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_column("operation_log", "ui_session_id")
     op.drop_column("operation_log", "consent")
+    op.drop_table("access_state")
     op.drop_table("unattended_grant")
     op.drop_index(op.f("ix_ui_session_secret_hash"), table_name="ui_session")
     op.drop_table("ui_session")

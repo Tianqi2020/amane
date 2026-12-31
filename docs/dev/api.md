@@ -152,6 +152,7 @@ OpenAPI 列出参数, 不表达组合语义:
 - 写请求 403 且带 `X-Amane-UI-Session` 头时, 页面续取令牌重试一次, 仍不行则提示配对.
 - 主机名白名单 (`api/host_check.py`, 防 DNS 重绑定): `/api/*` 的 `Host` 为 IP、localhost、本机电脑名、`access.allowed_hosts`、`AMANE_ALLOWED_HOSTS`、信任来源与 CORS 来源的主机名时放行.
 - token 关闭 (`AMANE_TOKEN=off`) 时浏览器来源检查照常.
+- 换回旧库 (`api/access_generation.py`): 撤销会话、开关无人模式时换代次, 库与数据目录的 `access-state.json` 各记一份; 启动时对不上就关掉无人模式、作废全部会话并进告警栏. 整个数据目录一起退回查不出.
 
 ## 无人模式
 
