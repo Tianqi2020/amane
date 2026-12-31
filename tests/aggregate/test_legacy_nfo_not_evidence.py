@@ -63,9 +63,10 @@ def test_old_nfo_runtime_does_not_change_the_file_edition() -> None:
     assert got.target is EditionKind.STANDARD
 
 
-def test_old_nfo_alone_still_has_an_edition() -> None:
-    """对照: 只有旧 NFO 一份时照旧给出版次."""
-    assert _refreshed({"local_nfo": _snap(runtime=120)}).kinds == {"local_nfo": EditionKind.STANDARD}
+def test_old_nfo_alone_gets_no_edition() -> None:
+    """只有旧 NFO 一份时不给它版次 (版本标记不按旧 NFO), 取值版次是普通版."""
+    got = _refreshed({"local_nfo": _snap(title="タイトル 特典版", runtime=120)})
+    assert got.kinds == {} and got.target is EditionKind.STANDARD
 
 
 def test_old_nfo_date_is_not_a_date_source() -> None:
