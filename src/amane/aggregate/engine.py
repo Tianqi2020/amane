@@ -3105,10 +3105,10 @@ def _strip_foreign_edition(state: ExecutionState, field: MetadataField, key: Sou
     if field is not MetadataField.TITLE or state.edition is None:
         return
     # 版次与文件不同的快照, 或蓝光 / 租赁快照 (没有普通版可换时也不带格式标记): 去掉标题里的版次标记.
-    if key not in state.edition.demoted and state.edition.kinds.get(key) not in FORMAT_KINDS:
-        # (fork) 影片库站的标题带蓝光 / 租赁标记只是它的写法 (快照不算那个版次), 文件不是那种格式时照样去掉.
-        if state.edition.target in FORMAT_KINDS or marker_kind(state.result.title) not in FORMAT_KINDS:
-            return
+    # (fork) 影片库站的标题带蓝光 / 租赁标记只是它的写法 (快照不算那个版次), 文件不是那种格式时照样去掉.
+    stray = state.edition.target not in FORMAT_KINDS and marker_kind(state.result.title) in FORMAT_KINDS
+    if not stray and key not in state.edition.demoted and state.edition.kinds.get(key) not in FORMAT_KINDS:
+        return
     state.result.title = strip_edition_markers(state.result.title) or state.result.title
 
 
