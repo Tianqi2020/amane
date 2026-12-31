@@ -13,6 +13,7 @@ from amane.aggregate.unmask import (
     original_sha256,
 )
 from amane.aggregate.unmask_tags import TagRestore, TagRestoreItem
+from amane.api.routes import unmask_records as unmask_route
 from amane.db.models import TaskType
 from amane.enums import MetadataField, UnmaskDecisionAction
 
@@ -493,3 +494,13 @@ async def test_groups_over_one_page_keep_order_and_content(client: AsyncClient, 
         assert {f["metadata_id"] for f in group["films"]} == set(ids)
     sources = (await client.get("unmask-records/tag-sources")).json()
     assert [(s["source"], s["titles"], s["categories"]) for s in sources["items"]] == [("javbus", 5, 5)]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rescrape_picks_the_copy_with_a_duration(seed_library: Repository, stop_worker: None):
+    """(fork) 选文件同按条目重刮: 第一份读不到时长时用读得到的那份."""
+    meta = await seed_library.upsert_metadata(number="ABC-001")
+    await seed_library.create_media_file(library_id=1, path="/v/a.mp4", metadata_id=meta.id)
+    timed = await seed_library.create_media_file(library_id=1, path="/v/b.mp4", metadata_id=meta.id, duration=3600)
+    payload = await unmask_route._payload(seed_library, meta)
+    assert payload.media_file_id == timed.id

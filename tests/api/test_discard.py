@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import shutil
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlalchemy import func
@@ -19,6 +19,7 @@ from amane.media.discard_internal import RestoreOutcome
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from fastapi import FastAPI
     from httpx2 import AsyncClient
 
     from amane.db.models import Metadata
@@ -830,3 +831,35 @@ async def test_restore_internal_waits_for_discard_tasks_of_the_film(
 
     assert (await client.post(f"metadata/{meta.id}/discard/restore-internal")).status_code == 409
     assert (await client.post(f"metadata/{other.id}/discard/restore-internal")).json()["files"] == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_reasons_merge_keeps_concurrent_edit_without_rebuild(
+    client: AsyncClient,
+    app: FastAPI,
+    stop_worker: None,
+    repo: Repository,
+    tmp_path: Path,
+    fake_rar: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """校验设置期间别处加了原因: 合并时保留; 只加原因不重建 worker."""
+    meta, _ = await _movie(repo, tmp_path)
+    await _configure(client, fake_rar, tmp_path / "upload")
+    runtime = app.state.runtime
+    presets = list(runtime.config.hot.discard.preset_reasons)
+    worker = runtime.worker
+    from amane.api.routes import metadata as route
+
+    locate = route.locate_rar
+
+    def add_then_locate(path: str) -> Any:
+        runtime.config.update({"discard": {"preset_reasons": [*presets, "别处加的"]}})
+        return locate(path)
+
+    monkeypatch.setattr(route, "locate_rar", add_then_locate)
+    response = await client.post(f"metadata/{meta.id}/discard", json={"reasons": ["我自己的原因"]})
+
+    assert response.status_code == 202, response.text
+    assert runtime.config.hot.discard.preset_reasons == [*presets, "别处加的", "我自己的原因"]
+    assert runtime.worker is worker

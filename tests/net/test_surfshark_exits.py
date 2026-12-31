@@ -74,12 +74,12 @@ async def _until(check: Callable[[], object]) -> None:
 
 
 class Page(_StubResponse):
-    def __init__(self, text: str = "<html></html>") -> None:
+    def __init__(self, text: str = '<html><div id="contents"></div></html>') -> None:  # 认得出的 av_league 页
         super().__init__(content=text.encode())
         self.text = text
 
 
-ACTOR_PAGE = Page('<html><div id="contents"></div></html>')
+ACTOR_PAGE = Page()
 
 
 class ByProxy(_StubSession):

@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import sys
-import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -543,9 +542,10 @@ def test_execute_detects_same_size_rewrite_by_mtime(tmp_path: Path) -> None:
     d = root / "src" / "AARM-165"
     path = _write(d / "AARM-165-poster.jpg", b"aaaa")
     plan = plan_film(_inputs(root, d))
-    time.sleep(0.01)
+    before = path.stat().st_mtime_ns
     path.write_bytes(b"bbbb")
-    os.utime(path, (OLD + 5, OLD + 5))
+    os.utime(path, ns=(before + 1000, before + 1000))  # 只差 1 微秒, 还在同一秒里
+    assert path.stat().st_mtime_ns // 10**9 == before // 10**9
     outcome = _run(plan, tmp_path)
     assert outcome.moved == [] and path.exists()
     assert [s.reason for s in outcome.skipped] == [LegacySkipReason.CHANGED]

@@ -2,11 +2,14 @@
 
 import asyncio
 import os
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 
+from amane.api.routes import files as files_route
+from amane.concurrency import detached
 from tests.helpers import LoopProgressProbe
 
 if TYPE_CHECKING:
@@ -206,3 +209,18 @@ class TestListRoots:
         # 盘符根在左栏可点, 但浏览仍受安全目录约束 (与 /files 同口径).
         denied = await client.get("files", params={"path": own_drive["path"]})
         assert denied.status_code == 403
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_unresponsive_disk_gives_up(client: AsyncClient, safe_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """(fork) 网络盘没有响应: 到时限回 503, 不一直占着线程池."""
+    release = threading.Event()
+    monkeypatch.setattr(files_route, "_list_files_sync", lambda *_: release.wait(30))
+    monkeypatch.setattr(detached, "_THERE_S", 0.2)
+    monkeypatch.setattr(detached, "_ABANDONED", {})
+    monkeypatch.setattr(detached, "_HELD_OFF", {})
+    try:
+        resp = await client.get("files", params={"path": str(safe_path)})
+    finally:
+        release.set()
+    assert resp.status_code == 503

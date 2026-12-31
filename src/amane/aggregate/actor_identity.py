@@ -223,11 +223,11 @@ BIRTHDAY_NEAR_DAYS = 365
 """生日与库内值相差不到这么多天, 算同一个人的小修正 (改日、写错月), 库内值平票时来源可以改它; 超过则转冲突待审 (Q207)."""
 
 TIEBREAK_MAX_GAP = 5
+"""同票按来源顺序取值时双方允许的最大差 (取它与 2 倍容差里小的那个: 身高 4, 三围 5); 差得更大不是四舍五入或测量时间的差别,
+仍判冲突记待审, 不按顺序取."""
 
 DEFAULT_HEIGHT_GAP_CM = 10
 """身高相差不到这么多厘米不进待审 (按来源可信度分档、同档多数、同票按资料来源顺序取); 设置 ``actor_scraping.height_review_gap_cm`` 可改."""
-"""同票按来源顺序取值时双方允许的最大差 (取它与 2 倍容差里小的那个: 身高 4, 三围 5); 差得更大不是四舍五入或测量时间的差别,
-仍判冲突记待审, 不按顺序取."""
 
 NUMERIC_TOLERANCE: Mapping[str, int] = {"height": 2, "bust": 3, "waist": 3, "hip": 3}
 """数值字段差在容差内算同一个值 (各站四舍五入与测量时间不同), 取先到者."""
@@ -690,9 +690,9 @@ class FieldVote:
     调用方要记一条已结案的记录供改判."""
 
     whole_set: tuple[str, ...] = ()
+    """(fork) 三围逐项投票拼出了哪个来源都没有的一套, 改用了某些来源写的整套 (``_settle_measurement_set``): 写这一整套的站; 罩杯在其中取."""
     kept_filled: bool = False
     """(fork) 打平时留了库里现值 (见 ``_keep_filled_ties``)."""
-    """(fork) 三围逐项投票拼出了哪个来源都没有的一套, 改用了某些来源写的整套 (``_settle_measurement_set``): 写这一整套的站; 罩杯在其中取."""
 
     @property
     def tie_reason(self) -> str:
@@ -1293,6 +1293,7 @@ class PageClaim:
 
 
 CLAIM_HELD = "claim_held"
+"""(fork) 身份记录 ``detail`` 里的标记: 这一页因为库里另一位也采用着、本演员又没有身份证据而没采用 (之后对方核对时也算一次「采用着」)."""
 CLAIM_EVIDENCED = "claim_evidenced"
 """(fork) 身份记录 detail 的键: 同一外部页的认领者里有身份证据的那几位."""
 COSTAR_OVERLAP = "costar_overlap"
@@ -1320,7 +1321,6 @@ NAME_BACKED = "name_backed"
 PAGE_MIXED = "page_mixed"
 """(fork) 身份记录 detail 的键: 作品有重合, 但官方出演者名单冲突超过比例 (``IdentityRules.foreign_conflict_ratio``) 且不少于 ``foreign_min_conflicts`` 部:
 页面的作品表混了别人的作品. 页面主名不是展示名 / 可信别名时转 ``HELD`` (``_apply_page_mixed``), 是的话照常采用."""
-"""(fork) 身份记录 ``detail`` 里的标记: 这一页因为库里另一位也采用着、本演员又没有身份证据而没采用 (之后对方核对时也算一次「采用着」)."""
 
 
 def _apply_page_claims(
@@ -3153,12 +3153,16 @@ def prior_anchor_sites(
     return frozenset(out)
 
 
-def known_name_origins(aliases: Iterable[str], stored: Mapping[str, ActorMetadata]) -> dict[str, frozenset[str]]:
-    """库里的别名 -> 上次存下的站点结果 (``Actor.raw``) 里列过它的站点; 没有站点列过的 (手工、旧 NFO 带来的) 为空集."""
-    return {
+def known_name_origins(
+    aliases: Iterable[str], stored: Mapping[str, ActorMetadata], *, nfo_only: Collection[str] = ()
+) -> dict[str, frozenset[str]]:
+    """库里的别名 -> 上次存下的站点结果 (``Actor.raw``) 里列过它的站点; 没有站点列过的 (手工、合并) 为空集.
+    ``nfo_only`` 是只有旧 NFO 写过的别名: 没有站点列过的不进结果 (旧 NFO 不当身份佐证)."""
+    origins = {
         alias: frozenset(site for site, meta in stored.items() if identity_key(alias) in _identity_keys(meta))
         for alias in aliases
     }
+    return {alias: origin for alias, origin in origins.items() if origin or alias not in nfo_only}
 
 
 def _main_name_known(

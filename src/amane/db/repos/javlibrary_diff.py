@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import delete
+from sqlalchemy import delete, func
 from sqlmodel import col, select
 
 from ...javlibrary_sync.codes import fold_key, number_key
@@ -301,6 +301,11 @@ class JavlibraryDiffRepoMixin(RepositoryMixinBase):
                     )
                 )
             await session.commit()
+
+    async def javlibrary_decision_count(self, status: str) -> int:
+        async with self._session() as session:
+            stmt = select(func.count()).select_from(JavlibraryDecision).where(col(JavlibraryDecision.status) == status)
+            return int((await session.exec(stmt)).one())
 
     async def javlibrary_decision_finish(self, ids: Collection[int], status: str, error: str | None = None) -> None:
         """只改仍待执行的 (用户可能已经在历史里清掉)."""

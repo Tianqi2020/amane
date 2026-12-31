@@ -270,6 +270,14 @@ class ListStore:
         await db.commit()
         return removed
 
+    async def work_refs(self, source: ListSource) -> set[str]:
+        """还有效 (没标移除) 的作品出自哪些出处."""
+        db = await self._db()
+        rows = await (
+            await db.execute("SELECT DISTINCT ref FROM list_works WHERE source=? AND removed_at IS NULL", (source,))
+        ).fetchall()
+        return {row["ref"] for row in rows}
+
     async def actor_history(self, source: ListSource, key: str) -> list[dict[str, Any]]:
         db = await self._db()
         rows = await (
