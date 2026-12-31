@@ -8,7 +8,7 @@ JavLibrary 同步与系列部数「N/X」的 N 共用, 只在这里写查询.
 import re
 from collections.abc import Collection
 
-from sqlalchemy import func, or_
+from sqlalchemy import and_, func, or_
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
@@ -23,6 +23,10 @@ __all__ = ["owned_by_number", "owned_evidence"]
 
 #: 算「115 上有云端数据」的文件类别 (值同 ``cloud115.classify.Cloud115Category``).
 _CLOUD_CATEGORIES = ("video", "archive")
+
+#: (fork, Q477) 摄像机原始文件与 AVCHD 流文件: 不算视频 (不进整理清单), 但番号取自上级文件夹时算「115 上有云端数据」;
+#: 从文件名取的号不认 (``00001.MTS`` / ``175_0001`` 这类会认出不存在的番号).
+_STREAM_SUFFIXES = ("%.mts", "%.m2t", "%.mxf")
 
 #: 末尾编号的前导零.
 _PADDING = re.compile(r"(?<!\d)0+(?=\d+$)")
@@ -45,7 +49,16 @@ async def owned_evidence(
     videos = select(col(MediaFile.metadata_id)).where(col(MediaFile.metadata_id).is_not(None))
     cloud = select(col(Cloud115File.match_key)).where(
         col(Cloud115File.is_dir).is_(False),
-        col(Cloud115File.category).in_(_CLOUD_CATEGORIES),
+        or_(
+            col(Cloud115File.category).in_(_CLOUD_CATEGORIES),
+            and_(
+                col(Cloud115File.category) == "other",
+                or_(*(col(Cloud115File.name).ilike(suffix) for suffix in _STREAM_SUFFIXES)),
+                or_(
+                    col(Cloud115File.number_from) == "folder", func.coalesce(col(Cloud115File.manual_number), "") != ""
+                ),
+            ),
+        ),
         col(Cloud115File.match_key).is_not(None),
         or_(col(Cloud115File.manual_number).is_(None), col(Cloud115File.manual_number) != ""),
     )
