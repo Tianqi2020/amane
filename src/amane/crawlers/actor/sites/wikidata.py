@@ -190,6 +190,7 @@ class WikidataActorCrawler(ActorCrawler):
         entity = await self._entity(qid)
         if entity is None:
             return None
+        qid = str(entity.get("id") or qid)  # (fork) Q 号被合并时用目标号
         on_page = fanza_of(entity)
         if fanza and on_page and on_page != fanza:
             self.logger.info("wikidata entity has another fanza id, skipped", qid=qid, known=fanza, found=on_page)
@@ -207,7 +208,14 @@ class WikidataActorCrawler(ActorCrawler):
     async def _entity(self, qid: str) -> dict[str, Any] | None:
         data = await self._get_json(f"{self.base_url}/wiki/Special:EntityData/{qid}.json")
         entities = data.get("entities") if isinstance(data, dict) else None
-        entity = entities.get(qid) if isinstance(entities, dict) else None
+        if not isinstance(entities, dict):
+            return None
+        entity = entities.get(qid)
+        if entity is None and len(entities) == 1:
+            # (fork) Q 号被合并 (重定向) 后应答以目标号为键
+            ((target, entity),) = entities.items()
+            if not isinstance(entity, dict) or entity.get("id") != target:
+                return None
         return entity if isinstance(entity, dict) else None
 
     async def _search(self, name: str) -> str | None:

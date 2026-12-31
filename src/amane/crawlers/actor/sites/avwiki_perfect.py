@@ -23,7 +23,7 @@ from datetime import UTC, datetime
 from parsel import Selector
 
 from amane.enums import ActorGender, SiteName
-from amane.net.errors import FailureReason, RequestError
+from amane.net.errors import FailureReason, RequestError, SourceError
 from amane.plugins.models import SourceCapability
 from amane.utils.dates import normalize_calendar_date
 
@@ -31,7 +31,7 @@ from ....parsing.actor_name import split_actor_aliases  # (fork)
 from ....utils.film_page_date import entry_head  # (fork)
 from ...base import CrawlerProfile
 from ...parsing import is_same_name
-from ...seesaawiki import encode_page_name, get_wiki_html
+from ...seesaawiki import encode_page_name, get_wiki_html, is_wiki_page
 from ...work_number import canonical_number
 from ..base import ActorCrawler
 from ..models import ActorMetadata
@@ -273,6 +273,9 @@ class AvWikiPerfectActorCrawler(ActorCrawler):
                 return None
             raise
         meta = await asyncio.to_thread(parse_actor_page, text, url)  # (fork) 大页解析要几秒, 不占事件循环
+        if meta is None and not is_wiki_page(text):
+            # (fork) 认不出的 200 页 (维护页 / 改版页) 不当「站内没有」: 按暂时失败, 会再试.
+            raise SourceError(FailureReason.EMPTY_RESPONSE, url=url, detail="unrecognized_page")
         if meta is None or not is_same_name(meta.name or "", name):
             return None
         return meta
