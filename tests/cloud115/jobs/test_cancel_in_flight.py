@@ -26,6 +26,7 @@ from amane.enums import ForumSource
 from tests.cloud115.jobs.bench import JobBench
 from tests.cloud115.jobs.links import ed2k, magnet
 from tests.cloud115.jobs.test_cloud import _rush
+from tests.cloud115.repack.bench import VIDEO
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
 
@@ -572,6 +573,49 @@ async def test_an_old_record_of_ours_is_never_canceled_when_given_up(bench: JobB
     assert row.problem == Cloud115JobProblem.LINKS_FAILED
     assert bench.links.canceled == [] and key in bench.links.tasks
     assert key in _told(alerts, _MAYBE) and "24 小时没有进度" in _progress(row).notes[0]
+
+
+# --- 广告只清我们交的任务下到的 ---
+
+_JUNK = "background_failure:cloud115_junk"
+_WITH_AD = {"ABC-123/ABC-123.mp4": VIDEO, "ABC-123/最新地址.url": b"2"}
+
+
+@pytest.mark.parametrize("owner", ["ours", "maybe", "old"])
+async def test_junk_is_only_cleared_from_tasks_we_handed_over(bench: JobBench, alerts: AlertBoard, owner: str) -> None:
+    link = magnet("ad")
+    key = content_key(link)
+    bench.links.slow.add(key)
+    await bench.post("ABC-123", "ABC-123", (ForumSource.MAGNET, link))
+    await bench.scan()
+    job = await bench.download("ABC-123")
+    bench.links.slow.discard(key)
+    bench.links.seed(link, _WITH_AD)
+    bench.service._board.forget()
+    changes: dict[str, object] = {"maybe": {"ours": [], "maybe": [key]}, "old": {"checked": False}}.get(owner, {})
+
+    row = await _rush(bench, job, **changes)
+
+    assert row.status == Cloud115JobStatus.DONE
+    removed = [node.name for _, node, _ in bench.cloud.recycle]
+    if owner == "ours":
+        assert removed == ["最新地址.url"] and _told(alerts, _JUNK) == ""
+    else:
+        assert removed == [] and "没清广告" in _told(alerts, _JUNK)
+        assert "最新地址.url" in _progress(row).notes[-1]
+
+
+async def test_junk_stays_in_a_task_that_was_already_on_115(bench: JobBench, alerts: AlertBoard) -> None:
+    link = magnet("theirs")
+    bench.links.seed(link, _WITH_AD)
+    await bench.links.add([link], bench.cloud.add("/我的/"))
+    await bench.post("ABC-123", "ABC-123", (ForumSource.MAGNET, link))
+    await bench.scan()
+
+    row = await bench.download("ABC-123")
+
+    assert row.status == Cloud115JobStatus.DONE
+    assert bench.cloud.recycle == [] and "没清广告" in _told(alerts, _JUNK)
 
 
 # --- _see_through ---

@@ -128,7 +128,7 @@ class _CloudDownload:
             try:
                 if not self._state.hashes:
                     await self._submit()
-                await self._finish(await self._clean(await self._collect(await self._wait())))
+                await self._finish(await self._clean(*await self._collect(await self._wait())))
             except _NoFilm as exc:
                 await self._give_up(str(exc))
 
@@ -336,14 +336,19 @@ class _CloudDownload:
 
     # --- 下好以后 ---
 
-    async def _collect(self, tasks: Sequence[CloudTask]) -> list[FileRow]:
-        """各任务下到的全部文件."""
+    async def _collect(self, tasks: Sequence[CloudTask]) -> tuple[list[FileRow], set[str]]:
+        """各任务下到的全部文件, 和其中不许删的那些的 id (认不准是我们交的任务下到的)."""
         rows: list[FileRow] = []
+        ours, _ = _owned(self._state)
+        keep: set[str] = set()
         for task in tasks:
             entry = await self._result(task)
             async with self._ctx.connection.remote:
-                rows += await self._files(entry, self._folder)
-        return rows
+                found = await self._files(entry, self._folder)
+            rows += found
+            if task.info_hash not in ours:
+                keep.update(row.id for row in found)
+        return rows, keep
 
     async def _result(self, task: CloudTask) -> Entry:
         """按编号找; 115 没给编号或对不上时, 按任务名在这部片的文件夹里找."""
@@ -375,13 +380,17 @@ class _CloudDownload:
             rows += await self._files(child, path)
         return rows
 
-    async def _clean(self, rows: Sequence[FileRow]) -> list[FileRow]:
-        """广告进回收站, 番号对不上时停下. 返回要取回的文件."""
+    async def _clean(self, rows: Sequence[FileRow], keep: set[str]) -> list[FileRow]:
+        """广告进回收站 (``keep`` 里的不动), 番号对不上时停下. 返回要取回的文件."""
         films = [row for row in rows if row.category in (Cloud115Category.VIDEO, Cloud115Category.ARCHIVE)]
         others = sorted({row.number for row in films if row.number and not self._own(row)})
         if others and not self._state.accepted:
             raise JobTrouble(Cloud115JobProblem.NUMBER_MISMATCH, f"下好的影片是 {', '.join(others[:5])}")
-        await self._remove_junk([row for row in rows if row.category == Cloud115Category.JUNK])
+        junk = [row for row in rows if row.category == Cloud115Category.JUNK]
+        if spared := [row for row in junk if row.id in keep]:
+            note = _tell_junk_kept(self._job, spared, self._folder)
+            await self._save(notes=list(dict.fromkeys([*self._state.notes, note])))
+        await self._remove_junk([row for row in junk if row.id not in keep])
         kept = [row for row in rows if row.category in KEPT]
         if any(self._own(row) for row in films):  # 一个磁力里有几部时只要这一部的
             kept = [row for row in kept if not row.number or self._own(row)]
@@ -500,6 +509,21 @@ def _tell_maybe(job: Cloud115Job, info_hashes: Sequence[str], names: Sequence[st
         "{n} 件云下载, 115 上有认不准是谁交的离线任务",
         line,
         hint="请到 115 网页的云下载里自己确认要不要删",
+    )
+    return note
+
+
+def _tell_junk_kept(job: Cloud115Job, rows: Sequence[FileRow], folder: str) -> str:
+    """(fork) 任务可能是用户原有的, 它下到的广告不删: 进告警栏. 返回给这一件记的话."""
+    head = f"没清广告, 因为任务可能是你原有的: {len(rows)} 个广告文件留在 {folder}"
+    note = f"{head} ({', '.join(row.name for row in rows)})"
+    logger.warning("cloud115 junk left in a task of unknown owner", job=job.id, number=job.number, reason=note)
+    failures.item(
+        "cloud115_junk",
+        job.id,
+        "{n} 件云下载没清广告",
+        f"{job.number}: {head}",
+        hint="任务可能是你原有的; 要清到 115 上手动删",
     )
     return note
 
