@@ -1,5 +1,6 @@
 // (fork) 打码处一组里的影片: 按现在怎么定的分块列 (待审在前), 各写处数.
 import { Badge, Checkbox, Group, Stack, Text } from "@mantine/core";
+import { Fragment } from "react";
 import { useTranslation } from "react-i18next";
 import type { UnmaskGroup, UnmaskGroupFilm, UnmaskGroupFilmState } from "@/client/types.gen";
 import { OriginLink } from "@/components/common/origin-link";
@@ -73,9 +74,19 @@ function FilmNote({ film }: { film: UnmaskGroupFilm }) {
           {t("unmask.groups.count", { count: spans })}
         </Text>
       )}
-      {(film.scores ?? []).map((scores, index) => (
-        <UnmaskScores key={index} scores={scores} />
-      ))}
+      {(film.scores ?? []).map((scores, index) => {
+        const model = film.score_models?.[index];
+        return (
+          <Fragment key={index}>
+            <UnmaskScores scores={scores} />
+            {model && (
+              <Text size="xs" c="dimmed">
+                {t("unmask.scoredBy", { model })}
+              </Text>
+            )}
+          </Fragment>
+        );
+      })}
     </>
   );
 }

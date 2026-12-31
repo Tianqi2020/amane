@@ -55,6 +55,8 @@ _NOT_SECRET_KEYS = frozenset(
 )
 
 _pattern: re.Pattern[str] | None = None
+# (fork) 预签名下载地址的签名参数: 每次现发, 没法按值登记, 按参数名遮蔽.
+_URL_SIGNATURE = re.compile(r"(?i)([?&](?:x-amz-signature|x-goog-signature|signature|sig)=)[^&#\s'\"]+")
 
 
 @lru_cache(maxsize=4096)
@@ -157,6 +159,11 @@ def scrub_text(text: str) -> str:
     return pattern.sub(PLACEHOLDER, text)
 
 
+def _mask_signatures(text: str) -> str:
+    """(fork)"""
+    return _URL_SIGNATURE.sub(rf"\g<1>{PLACEHOLDER}", text)
+
+
 def scrub_value(value: Any) -> Any:
     """递归处理 str / list / dict 里的字符串叶子."""
     pattern = _pattern
@@ -180,8 +187,9 @@ def _scrub_nested(value: Any, pattern: re.Pattern[str] | None) -> Any:
         }
     if isinstance(value, list):
         return [_scrub_nested(v, pattern) for v in value]
-    if isinstance(value, str) and pattern is not None:
-        return pattern.sub(PLACEHOLDER, value)
+    if isinstance(value, str):
+        value = _mask_signatures(value)  # (fork)
+        return pattern.sub(PLACEHOLDER, value) if pattern is not None else value
     return value
 
 
@@ -192,10 +200,8 @@ def scrub_event_dict(_logger: Any, _method: str, event_dict: MutableMapping[str,
         value = event_dict[key]
         if key != "event" and is_secret_key(key) and isinstance(value, str):
             event_dict[key] = PLACEHOLDER if value else value  # 只遮蔽字符串值; list / dict 只按值替换
-        elif isinstance(value, dict | list):
+        elif isinstance(value, dict | list | str):
             event_dict[key] = _scrub_nested(value, pattern)
-        elif pattern is not None and isinstance(value, str):
-            event_dict[key] = pattern.sub(PLACEHOLDER, value)
     return event_dict
 
 

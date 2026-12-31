@@ -22,8 +22,10 @@ from amane.db.models import (
     TagTranslation,
     TaskType,
 )
+from amane.db.sqlite_migrate import BackupSpaceError
 from amane.enums import Language
 from amane.handlers import NfoFieldSyncPayload, TagTranslationRepairHandler, TagTranslationRepairPayload
+from amane.undo.capture import Recorder
 from amane.utils.glyphs import to_target_glyphs
 
 if TYPE_CHECKING:
@@ -554,6 +556,7 @@ async def test_repair_never_deletes_rules_the_user_made(repo: Repository) -> Non
     assert result.result.backup is None
     assert await _rules(repo) == [("不伦", "不倫")]
     assert await _tag_names(repo) == ["不倫"]  # 手建规则生效, 标签不改走
+    assert result.result.rule_skipped == 1  # 留下的规则挡住改名, 是有意的
 
 
 async def test_repair_backs_up_the_database_before_deleting_rules(repo: Repository, tmp_path: Path) -> None:
@@ -567,6 +570,7 @@ async def test_repair_backs_up_the_database_before_deleting_rules(repo: Reposito
 
     assert result.success and result.result is not None and result.result.backup is not None
     assert result.result.deleted_alias_rules == ["不伦 → 不倫"]
+    assert result.result.kept_manual_alias_rules == ["学园 → 学園"]
     assert await _rules(repo) == [("学园", "学園")]
     with closing(sqlite3.connect(result.result.backup)) as backup:
         saved = backup.execute("select source_name from facet_rules order by source_name").fetchall()
@@ -600,3 +604,89 @@ async def test_repair_changes_nothing_when_the_backup_cannot_be_made(repo: Repos
     assert result.success is False and result.error
     assert await _rules(repo) == [("不伦", "不倫")]
     assert await _tag_names(repo) == ["不倫"]
+
+
+async def test_repair_changes_nothing_when_the_backup_raises(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _seed_tags(repo, {"不倫": 2})
+    async with repo._write_session() as session:
+        session.add(_auto_rule("不伦", "不倫"))
+        await session.commit()
+
+    def no_space(*_args: object, **_kwargs: object) -> Path:
+        raise BackupSpaceError("硬盘剩余空间不够")
+
+    monkeypatch.setattr("amane.handlers.tag_translation_repair.backup_sqlite_database", no_space)
+    handler = TagTranslationRepairHandler(repo, _zh_hot(), data_dir=tmp_path)
+    result = await handler.handle(TagTranslationRepairPayload())
+
+    assert result.success is False and result.error
+    assert await _rules(repo) == [("不伦", "不倫")]
+    assert await _tag_names(repo) == ["不倫"]
+
+
+async def _seed_auto_rules(repo: Repository, count: int) -> None:
+    async with repo._write_session() as session:
+        for i in range(count):
+            rule = _auto_rule(f"时间停止{i}", f"時間停止{i}")
+            rule.evidence = {"row": i}
+            rule.source_key = f"key-{i}"
+            session.add(rule)
+        await session.commit()
+
+
+async def _rule_rows(repo: Repository) -> list[tuple[Any, ...]]:
+    return sorted(
+        (r.id, r.source_name, r.target_name, r.origin, str(r.evidence), r.source_key, r.created_at)
+        for r in await repo.list_facet_rules(FacetKind.TAG)
+    )
+
+
+async def test_deleted_rules_come_back_unchanged_as_one_batch(repo: Repository) -> None:
+    """(fork) 超过 200 条分几条撤销记录、同一批次号, 整批放回后来路、依据、比对键原样."""
+    await _seed_auto_rules(repo, 450)
+    before = await _rule_rows(repo)
+
+    assert len(await repo.delete_non_target_tag_alias_rules(Language.ZH_CN)) == 450
+    assert await _rule_rows(repo) == []
+
+    records = (await repo.list_undo_records())[0]
+    assert len(records) == 3 and len({r.batch for r in records}) == 1
+    batch = records[0].batch
+    assert batch is not None
+    await repo.restore_undo_batch(batch)
+    assert await _rule_rows(repo) == before
+
+
+async def test_a_failure_midway_leaves_rules_records_and_archives_alone(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _seed_auto_rules(repo, 250)
+    before = await _rule_rows(repo)
+    original = Recorder.stage
+    calls: list[int] = []
+
+    async def fail_second(self: Recorder) -> object:
+        calls.append(1)
+        if len(calls) == 2:
+            raise OSError("disk full")
+        return await original(self)
+
+    monkeypatch.setattr(Recorder, "stage", fail_second)
+    with pytest.raises(OSError, match="disk full"):
+        await repo.delete_non_target_tag_alias_rules(Language.ZH_CN)
+
+    assert await _rule_rows(repo) == before
+    assert (await repo.list_undo_records())[0] == []
+    assert list((tmp_path / "archive").rglob("*.json.zst")) == []
+
+
+async def test_rules_pointing_at_a_vr_spelling_are_never_deleted(repo: Repository) -> None:
+    async with repo._write_session() as session:
+        session.add(_auto_rule("VR专用", "VR専用"))
+        await session.commit()
+
+    assert await repo.list_non_target_tag_alias_rules(Language.ZH_CN) == []
+    assert await repo.delete_non_target_tag_alias_rules(Language.ZH_CN) == []
+    assert await _rules(repo) == [("VR专用", "VR専用")]
