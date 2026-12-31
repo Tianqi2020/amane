@@ -379,11 +379,13 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
         for i, cand in enumerate(candidates, start=1):
             if payload.limit is not None and attempted >= payload.limit:
                 break
-            # 每张海报开始前重取热配置 (sr 判定与参数、JPEG 质量、水印、保留已有图片); 超分开关与候选清单仍是开跑时的.
+            # 每张海报开始前重取热配置 (sr 开关、判定与参数、JPEG 质量、水印、保留已有图片); 候选清单仍是开跑时的.
             cfg = self._hot()
             if log_hot_change("poster", baseline, cfg, _POSTER_SCOPES, url=cand.resource.url):
                 baseline = cfg
             reason = self._stop_reason(payload, deadline)
+            if reason is None and not cfg.sr.enabled:  # (fork, Q556) 运行中关掉开关就停
+                reason = "sr_disabled"
             if reason is None and not cand.place_only:
                 # 先判断是否确实要做 (判定到现在可能已变), 要做才过显存守卫.
                 if not await self._still_needed(cand, payload.force, cfg):

@@ -21,6 +21,7 @@ from ...db.repos import SeriesFolderReviewRow
 from ...db.review_sort import SeriesFolderReviewSortField
 from ...handlers.models import OrganizePayload
 from ...handlers.series_folder import current_mismatched_folder, folder_name_for
+from ...operator_context import refuse_unattended_organize  # (fork)
 from ...organize.series_folder import folder_key
 from ..deps import RepoDep
 from ..models.series_folder_reviews import (
@@ -157,6 +158,8 @@ async def resolve_series_folder_review(
     if library is None:
         raise HTTPException(status_code=404, detail="媒体库不存在")
     library_root = Path(library.root_for(media.path))
+    if library.auto_organize:  # (fork, Q505) 处理完会接着排整理
+        refuse_unattended_organize()
 
     match req.action:
         case SeriesFolderAction.KEEP_FOLDER:

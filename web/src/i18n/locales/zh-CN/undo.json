@@ -190,6 +190,7 @@
     "cd": "分集号",
     "checked_at": "检查时间",
     "child_task_id": "子任务编号",
+    "file_marks_pending": "文件标记待补做",
     "chinese_subtitle": "中文字幕",
     "choice": "选择",
     "chosen_at": "选定时间",

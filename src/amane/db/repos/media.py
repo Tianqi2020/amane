@@ -387,6 +387,8 @@ class MediaRepoMixin(RepositoryMixinBase):
                 media.subtitle_judgement = updates["subtitle_judgement"]
             if "mosaic" in updates:
                 media.mosaic = updates["mosaic"]
+            if "file_marks_pending" in updates:  # (fork)
+                media.file_marks_pending = updates["file_marks_pending"]
             media.updated_at = _utcnow()
             session.add(media)
             await session.commit()

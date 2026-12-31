@@ -51,16 +51,18 @@ export function DownloadButton({
       <IconPlaylistAdd size={12} />
     );
   return (
-    <Button
-      size={size}
-      variant="light"
-      color={action === "cancel" ? toneColor("neutral") : undefined}
-      leftSection={icon}
-      loading={loading}
-      data-testid={`download-button-${action}`}
-      onClick={onClick}
-    >
-      {t(`download.action.${action}`)}
-    </Button>
+    <Tooltip label={t(`download.writeHint.${action}`)} multiline w={260}>
+      <Button
+        size={size}
+        variant="light"
+        color={action === "cancel" ? toneColor("neutral") : undefined}
+        leftSection={icon}
+        loading={loading}
+        data-testid={`download-button-${action}`}
+        onClick={onClick}
+      >
+        {t(`download.action.${action}`)}
+      </Button>
+    </Tooltip>
   );
 }

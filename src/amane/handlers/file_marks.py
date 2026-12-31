@@ -13,6 +13,7 @@ from pathlib import Path
 import structlog
 from pydantic import BaseModel, Field
 
+from .. import failures
 from ..config import HotSettings
 from ..db.models import Library, MediaFile, Metadata
 from ..db.repository import Repository
@@ -46,6 +47,9 @@ from ._common import (
 )
 from .file import LibraryImagePlacer, PlaceResult, acquire_first_local
 from .models import FileMarksImageOutcome
+
+ALERT_GROUP = "file_marks"
+"""(fork, Q556) 告警栏里「文件标记没更新成」这一组."""
 
 logger = structlog.get_logger()
 
@@ -451,7 +455,7 @@ async def update_file_marks(
     本次请求共用一个 ``FILE_MARKS`` 回收批次: 被替换的旧图都归入其中, 可在回收站还原.
     """
     trash_batch = TrashBatch.start(TrashBatchKind.FILE_MARKS)
-    return [
+    items = [
         await _update_guarded(
             repo,
             media,
@@ -464,3 +468,10 @@ async def update_file_marks(
         )
         for media in media_files
     ]
+    for media, item in zip(media_files, items, strict=True):
+        if media.id is None or FileMarksImageOutcome.FAILED is item.images or item.nfo is FileMarksNfoOutcome.FAILED:
+            continue
+        failures.item_ok(ALERT_GROUP, media.id)
+        if media.file_marks_pending:  # (fork, Q556) 做成了才清
+            await repo.update_media_file(media.id, file_marks_pending=False)
+    return items

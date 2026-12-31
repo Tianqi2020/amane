@@ -28,6 +28,7 @@ from amane.javlibrary_sync.evidence import DeletedArchive
 from amane.javlibrary_sync.review import (
     NO_REQUEST,
     AccountWrites,
+    actions_for,
     local_state,
     review,
     snapshot,
@@ -304,3 +305,32 @@ async def test_deleted_archive_is_reread_only_when_it_changes(tmp_path: Path, mo
     with path.open("a", encoding="utf-8") as handle:
         handle.write(line("BBB-002"))
     assert deleted_numbers(tmp_path) == {"AAA-001", "BBB-002"}
+
+
+async def test_a_watched_mark_from_the_account_can_be_cleared(repo: Repository) -> None:
+    """(Q542) 本地的看过只来自账号时可以「云端→本地」清掉; 来自 Emby 的没有这一项."""
+    await repo.javlibrary_remote_replace([])
+    await repo.watch_marks_set_javlibrary(["SEEN-001"])
+    await repo.watch_marks_set_emby({"EMBY-002": None}, {"EMBY-002"})
+    assert await _categories(repo) == {("SEEN-001", C.WATCHED_LOCAL_ONLY), ("EMBY-002", C.WATCHED_LOCAL_ONLY)}
+
+    rows = {r.number: actions_for(r) for r in (await review(repo, details=False)).rows}
+    assert DiffAction.TO_LOCAL in rows["SEEN-001"]
+    assert DiffAction.TO_LOCAL not in rows["EMBY-002"]
+
+    result = await decide(repo, _service(repo), DiffAction.TO_LOCAL)
+
+    assert (result.recorded, result.not_applicable) == (1, 1)
+    assert [m.number for m in await repo.watch_marks()] == ["EMBY-002"]
+
+
+async def test_a_change_of_watch_source_makes_the_seen_list_stale(repo: Repository) -> None:
+    """(Q542) 看过清单之后 Emby 那边没了播放记录: 清得掉的条数变了, 整类决定要重看."""
+    await repo.javlibrary_remote_replace([])
+    await repo.watch_marks_set_javlibrary(["EMBY-002"])
+    await repo.watch_marks_set_emby({"EMBY-002": None}, {"EMBY-002"})
+    before = snapshot((await review(repo, details=False)).rows)
+    await repo.watch_marks_set_emby({}, {"EMBY-002"})
+    after = (await review(repo, details=False)).rows
+    assert [r.number for r in after] == ["EMBY-002"]
+    assert snapshot(after) != before

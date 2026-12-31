@@ -515,3 +515,38 @@ async def test_browser_pool_waits_for_earlier_retired_workers_before_closing() -
     gate.set()
     await task
     assert pool.closed is True
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_poster_upscale_stops_when_super_resolution_is_switched_off(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(Q556) 关掉超分开关要停正在跑的, 不只挡新提交."""
+    root = tmp_path / "lib"
+    library = await repo.create_library(name="lib", path=str(root))
+    assert library.id is not None
+    for number in ("A-001", "A-002"):
+        url = await _poster(resource_store, number)
+        meta = await repo.upsert_metadata(number, studio="S", poster_urls=[url])
+        video = root / f"{number}.mp4"
+        video.parent.mkdir(parents=True, exist_ok=True)
+        video.write_bytes(b"v")
+        await repo.create_media_file(library.id, path=str(video), metadata_id=meta.id, number=number)
+    on = HotSettings()
+    on.sr.enabled = True
+    on.watermark.enabled = False
+    off = _with(on, sr={"enabled": False})
+    source = _Source(on)
+    ran: list[Path] = []
+
+    async def run(inp: Path, out: Path, cfg: Any, data_dir: Path, **kwargs: object) -> SrResult:
+        ran.append(inp)
+        out.write_bytes(_jpeg((1600, 1076)))
+        source.switch(off)
+        return SrResult(success=True, output=out)
+
+    monkeypatch.setattr(poster_mod, "run_SR", run)
+    result = await PosterUpscaleHandler(repo, resource_store, on, hot_source=source).handle(PosterUpscalePayload())
+    assert result.result is not None
+    assert (result.result.upscaled, result.result.stop_reason, result.result.remaining) == (1, "sr_disabled", 1)
+    assert len(ran) == 1

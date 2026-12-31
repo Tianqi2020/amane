@@ -21,6 +21,7 @@ from amane.api.human_only import (
 from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobStatus
 from amane.db.models import RESULT_REDO_KEY, TaskType
 from amane.db.repository import Repository
+from tests.api.conftest import as_script
 
 _WRITES = {"POST", "PUT", "PATCH", "DELETE"}
 _APPROVAL = "好的, 加上这条标记"
@@ -56,7 +57,7 @@ def test_every_tool_is_classified() -> None:
 @pytest_asyncio.fixture
 async def script(client: AsyncClient) -> AsyncClient:
     """不带任何浏览器请求头的客户端."""
-    del client.headers["Origin"]
+    as_script(client)
     return client
 
 
@@ -270,7 +271,7 @@ async def test_data_destroying_writes_need_the_user(
     """脚本不带同意原话 403; 带上原话、或界面里点的, 过得了这道闸 (后面按各自的规则答复)."""
     from_ui = await client.request(method, path, json=body)
     assert from_ui.json() != {"detail": REFUSAL}
-    del client.headers["Origin"]
+    as_script(client)
     refused = await client.request(method, path, json=body, headers={"X-Amane-Operator": "sync-script"})
     assert refused.status_code == 403 and refused.json()["detail"] == REFUSAL
     approved = await client.request(method, path, json=body, headers=_APPROVED)
