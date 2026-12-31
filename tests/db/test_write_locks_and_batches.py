@@ -280,9 +280,9 @@ async def test_backfill_page_spans_several_batches(repo: Repository) -> None:
     films = [Metadata(number=f"BF-{i:04}") for i in range(1200)]
     await _add(repo, *films)
     async with repo._session() as session:
-        ids = sorted((await session.exec(select(Metadata.id))).all())
-    wanted = [i for i in ids[::-1] if i is not None and i % 2 == 0]
-    after = ids[10] or 0
+        ids = sorted(i for i in (await session.exec(select(Metadata.id))).all() if i is not None)
+    wanted = [i for i in ids[::-1] if i % 2 == 0]
+    after = ids[10]
     rows = await repo.list_backfill_metadata(after, 550, wanted)
     assert [r.id for r in rows] == sorted(i for i in wanted if i > after)[:550]
 
