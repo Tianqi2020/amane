@@ -17,7 +17,7 @@ from amane.aggregate.engine import ExecutionState, SiteExclusion, _collect_editi
 from amane.aggregate.models import AggregatedMetadata
 from amane.crawlers.editions import EditionKind
 from amane.crawlers.models import MediaMetadata
-from amane.db.models import ImageReview, ImageReviewKind, Metadata
+from amane.db.models import ImageReview, ImageReviewKind, ImageReviewStatus, Metadata
 from amane.enums import MetadataField
 from amane.handlers.cover_review import check_covers
 from amane.lineage.image_drift import (
@@ -391,6 +391,7 @@ def test_duga_primary_is_identified_by_the_replaced_cover_only_when_compared(
     review = ImageReview(
         metadata_id=1,
         kind=ImageReviewKind.LOCAL_DIFFERS,
+        status=ImageReviewStatus.PENDING,
         candidates=[{"url": duga, "role": "primary", "width": 1000, "height": 673}],
     )
     got, _ = judge_image(review, thumb_urls=[duga, own], keep_existing=False, number="ABC-001", duga_compared=compared)
