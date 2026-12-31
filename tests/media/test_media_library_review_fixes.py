@@ -21,9 +21,10 @@ from amane.handlers import DeleteHandler, DeletePayload
 from amane.handlers import delete as delete_handler
 from amane.handlers.op_recovery import recover_interrupted_ops
 from amane.library import InventoryStore, delete_target, fsops, op_intents, presence
+from amane.library.outputs import OutputsStore, set_outputs
 from amane.library.recycle import BATCH_LEDGER_NAME, RecycleBatch, TrashLedgerItem, recycle
 from amane.library.trash_janitor import purge_expired
-from amane.media import ResourceStore, derived_locator, manual_crop_image, materialize_images, nfo_backup
+from amane.media import ResourceStore, derived_locator, manual_crop_image, materialize_images, movie_nfo, nfo_backup
 from amane.media import pipeline as pipeline_mod
 from amane.media import resource_store as resource_store_mod
 from amane.media.dmm_dvd_cover import DvdCoverMemory
@@ -48,6 +49,15 @@ def intents(tmp_path: Path) -> Iterator[None]:
     op_intents.configure(tmp_path / "intents")
     yield
     op_intents.configure(None)
+
+
+@pytest.fixture
+def outputs_store(tmp_path: Path) -> Iterator[None]:
+    created = OutputsStore(tmp_path / "_data" / "outputs.db")
+    previous = set_outputs(created)
+    yield
+    set_outputs(previous)
+    created.close()
 
 
 class _Client:
@@ -354,7 +364,6 @@ async def test_backup_vanishing_while_listing(tmp_path: Path, monkeypatch: pytes
 
 @pytest.mark.asyncio
 async def test_marked_copy_follows_the_rewritten_source(tmp_path: Path) -> None:
-    """只记录现有行为: 带标记的副本跟着来源原地改写, 被人改过也一样 (要不要留底未定)."""
     folder = tmp_path / "lib" / "ABC-123"
     folder.mkdir(parents=True)
     (folder / "ABC-123-trailer.mp4").write_bytes(b"t")
@@ -558,3 +567,116 @@ def test_removing_an_own_junction_only_removes_the_link(tmp_path: Path) -> None:
 
     assert not os.path.lexists(link)
     assert (target / "keep.txt").read_bytes() == b"1"
+
+
+# --- movie.nfo: 被人改过的副本覆盖前留底 ---
+
+
+def _trashed(root: Path) -> list[str]:
+    return [p.read_text(encoding="utf-8") for p in (root / ".amane_trash").rglob(MOVIE_NFO_NAME)]
+
+
+async def _mirrored(tmp_path: Path) -> tuple[Path, Path, Path]:
+    root = tmp_path / "lib"
+    folder = root / "ABC-123"
+    folder.mkdir(parents=True)
+    source = folder / "ABC-123.nfo"
+    source.write_text("<movie>\n  <title>old</title>\n</movie>\n", encoding="utf-8")
+    await ensure_movie_nfo(folder / "ABC-123.mp4", trailer_pattern="-trailer", library_root=root)
+    return root, source, folder / MOVIE_NFO_NAME
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edited", [True, False])
+async def test_only_a_hand_edited_mirror_is_kept_before_rewrite(
+    tmp_path: Path, outputs_store: None, edited: bool
+) -> None:
+    root, source, mirror = await _mirrored(tmp_path)
+    if edited:
+        mirror.write_text(mirror.read_text(encoding="utf-8").replace("old", "USER EDIT"), encoding="utf-8")
+    before = mirror.read_text(encoding="utf-8")
+    source.write_text("<movie>\n  <title>new</title>\n</movie>\n", encoding="utf-8")
+
+    result = sync_after_write(source, library_root=root)
+
+    assert result is not None and result.outcome is MirrorOutcome.WRITTEN
+    assert "<title>new</title>" in mirror.read_text(encoding="utf-8")
+    assert _trashed(root) == ([before] if edited else [])
+
+
+@pytest.mark.asyncio
+async def test_failed_rewrite_puts_the_edited_mirror_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, source, mirror = await _mirrored(tmp_path)
+    before = mirror.read_text(encoding="utf-8")
+    source.write_text("<movie>\n  <title>new</title>\n</movie>\n", encoding="utf-8")
+
+    def fail(*args: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(movie_nfo, "_write_bytes", fail)
+
+    result = sync_after_write(source, library_root=root)
+
+    assert result is not None and result.outcome is MirrorOutcome.FAILED
+    assert mirror.read_text(encoding="utf-8") == before
+
+
+# --- NFO 还原: 哪一步失败现有 NFO 与备份都还在原处 ---
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", [1, 2])
+async def test_failed_nfo_restore_keeps_both_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: int
+) -> None:
+    video = tmp_path / "ABC-123.mp4"
+    nfo = tmp_path / "ABC-123.nfo"
+    nfo.write_text("now", encoding="utf-8")
+    backup = tmp_path / "ABC-123.nfo.bak"
+    backup.write_text("first", encoding="utf-8")
+    real = fsops.rename
+    calls: list[Path] = []
+
+    def rename(source: Path, dest: Path) -> None:
+        calls.append(source)
+        if len(calls) == failing:  # 1: 备份挪不动; 2: 暂存的改不回正名
+            raise PermissionError("locked")
+        real(source, dest)
+
+    monkeypatch.setattr(fsops, "rename", rename)
+
+    outcome = await nfo_backup.restore_nfo_backup(video, library_root=tmp_path)
+
+    assert outcome is nfo_backup.RestoreOutcome.FAILED
+    assert (nfo.read_text(encoding="utf-8"), backup.read_text(encoding="utf-8")) == ("now", "first")
+    assert not list(tmp_path.glob("*.restoring"))
+
+
+# --- 清空回收目录: 混进 junction 只删链接 ---
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="目录交接点只有 Windows 有")
+@pytest.mark.parametrize("place", ["top", "batch", "nested"])
+def test_clearing_the_trash_removes_a_junction_as_a_link(tmp_path: Path, place: str) -> None:
+    root = tmp_path / "lib"
+    target = root / "target"
+    target.mkdir(parents=True)
+    (target / "keep.bin").write_bytes(b"x")
+    trash = root / ".amane_trash"
+    if place == "top":
+        trash.mkdir()
+        link = child = trash / "j"
+        make_junction(link, target)
+    else:
+        source = root / "work"
+        link = root / "j" if place == "batch" else source / "j"
+        link.parent.mkdir(parents=True, exist_ok=True)
+        make_junction(link, target)
+        recycle(link if place == "batch" else source, library_root=root, batch=RecycleBatch.start())
+        child = next(p for p in trash.iterdir() if p.is_dir())
+
+    outcome = delete_target.sync(child, library_root=root)
+
+    assert outcome.status == "deleted", outcome.error
+    assert not os.path.lexists(child)
+    assert (target / "keep.bin").read_bytes() == b"x"

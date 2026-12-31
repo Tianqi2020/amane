@@ -21,7 +21,7 @@ from typing import Literal
 
 import structlog
 
-from ..utils.path import existing_disk_path, path_is_under, resolved_path
+from ..utils.path import existing_disk_path, is_name_surrogate_dir, path_is_under, resolved_path
 from ..utils.settle import write_in_thread
 from . import fsops
 from .journal import get_journal
@@ -140,7 +140,8 @@ def delete_target(path: Path, *, library_root: Path, batch: RecycleBatch | None 
         return DeleteOutcome(status="failed", error=refusal)
 
     # 符号链接按字面路径删除链接自身, 真实路径在哪里都不影响; 其余目标按真实路径复核一次.
-    is_link = disk_path.is_symlink()
+    # (fork) 回收目录 / 存放处里的 junction 也按链接删; 库里的仍走目录那一支 (按挂载点拒绝).
+    is_link = disk_path.is_symlink() or (in_store(disk_path, library_root) and is_name_surrogate_dir(disk_path))
     if not is_link:
         resolved_refusal = _resolved_refusal(disk_path, library_root=library_root)
         if resolved_refusal is not None:
@@ -187,7 +188,9 @@ def _purge(path: Path, *, library_root: Path, files: list[DeletedFile]) -> None:
     """清理回收目录里的内容 (永久删除, 经 ``fsops.purge`` 记录); 释放空间按实际删掉的文件统计."""
 
     def remove_any(target: Path) -> None:
-        if target.is_dir() and not target.is_symlink():
+        if is_name_surrogate_dir(target):  # (fork) junction 只删链接本身, 不进目标
+            target.rmdir()
+        elif target.is_dir() and not target.is_symlink():
             _remove_tree(target, files)
         else:
             _remove_file(target, files)
@@ -307,6 +310,9 @@ def _remove_contents(directory: Path, *, dev: int, files: list[DeletedFile]) -> 
             entry_stat = path.lstat()
             if stat.S_ISLNK(entry_stat.st_mode):
                 path.unlink()
+                continue
+            if is_name_surrogate_dir(path):  # (fork) junction 只删链接本身, 不进目标
+                path.rmdir()
                 continue
             if stat.S_ISDIR(entry_stat.st_mode):
                 if entry.name in RESERVED_DIRNAMES:
