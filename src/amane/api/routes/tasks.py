@@ -1,4 +1,5 @@
 import asyncio
+import re
 from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 from typing import Annotated
@@ -847,7 +848,10 @@ async def get_task_record(
         raise HTTPException(status_code=409, detail="只有已结束的任务才能导出任务记录")
 
     try:
-        data = await asyncio.to_thread(build_record_zip, config.cold.log_dir, task_id)  # (fork) 打包不占事件循环
+        # (fork) 媒体库在网络共享上的主机名也要遮; 打包不占事件循环
+        roots = [path for lib in await repo.list_libraries() for path in (lib.path, *lib.extra_paths)]
+        hosts = [match[1] for root in roots if (match := re.match(r"(?:\\\\|//)([^\\/]+)", root))]
+        data = await asyncio.to_thread(build_record_zip, config.cold.log_dir, task_id, hosts=hosts)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="该任务没有任务记录") from None
 

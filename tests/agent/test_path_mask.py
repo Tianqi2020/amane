@@ -209,3 +209,18 @@ def test_old_history_is_masked_without_touching_the_stored_messages() -> None:
     masked = PathMaskCapability(words=["fakeuser"]).mask_messages(stored, [])
     assert b"fakeuser" not in ModelMessagesTypeAdapter.dump_json(masked)
     assert ModelMessagesTypeAdapter.dump_json(stored) == before
+
+
+@pytest.mark.parametrize(
+    ("text", "hidden"),
+    [
+        ("connect to 192.168.1.20.", "192.168.1.20"),
+        ("gateway fe80:: up", "fe80::"),
+        ("http://nasbox:8096/web", "nasbox"),
+    ],
+)
+def test_mask_hides_addresses_at_the_edge_and_unregistered_hosts(text: str, hidden: str) -> None:
+    mask = PathMaskCapability(words=[])
+    masked = mask.mask(text)
+    assert hidden not in masked
+    assert mask.unmask(masked) == text

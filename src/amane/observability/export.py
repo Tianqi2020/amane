@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import zipfile
+from collections.abc import Iterable
 from contextlib import suppress
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from .models import SECRETS_HOT_FILENAME
 from .recorder import task_dir_for
 
 
-def build_record_zip(log_dir: Path, task_id: int) -> bytes:
+def build_record_zip(log_dir: Path, task_id: int, *, hosts: Iterable[str] = ()) -> bytes:
     """打包任务目录; 导出永远是脱敏记录 (Q116: 任务目录不再存密钥原值, 没有「带密钥导出」).
 
     (fork) 文本文件里的用户名、局域网地址与主机名、UNC 主机换成占位 (``export_redact.py``, Q490); 磁盘上的记录不改.
@@ -22,7 +23,7 @@ def build_record_zip(log_dir: Path, task_id: int) -> bytes:
     if not root.is_dir() or not (root / "manifest.json").is_file():
         raise FileNotFoundError(f"record not found for task {task_id}")
 
-    redact = Redactor()  # (fork)
+    redact = Redactor(others=hosts)  # (fork) ``hosts``: 媒体库所在的网络主机
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for path in sorted(root.rglob("*")):

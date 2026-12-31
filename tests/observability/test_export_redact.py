@@ -93,3 +93,26 @@ def test_the_record_zip_is_masked_and_the_record_on_disk_is_not(tmp_path: Path) 
     assert "[盘2]/films/b.mkv" in packed  # 同一个包里按盘符编号, 相对部分留着
     assert json.loads(zipfile.ZipFile(io.BytesIO(build_record_zip(tmp_path, 5))).read("task-5/config.hot.json"))
     assert "192.168.1.20" in (root / "config.hot.json").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (r"c:\users\ZhangSan\a", r"[盘1]\users\<user>\a"),
+        ("owner=ZHANGSAN", "owner=<user>"),
+        ("?p=%5CUsers%5Czhangsan%5Ca", "?p=%5CUsers%5C<user>%5Ca"),
+        ("?p=%5C%5Cmedia-box%5Cfilms", "?p=%5C%5C<unc-host>%5Cfilms"),
+        (r"share:\\media-box\films", r"share:\\<unc-host>\films"),
+        ("nas.fritz.box nas.tail0.ts.net", "<lan-host> <lan-host>"),
+        ("fe80:: febf::1 192.168.001.010.", "<lan-ip> <lan-ip> <lan-ip>."),
+        ("cannot reach FILMBOX (timeout)", "cannot reach <lan-host> (timeout)"),
+    ],
+)
+def test_masks_the_other_spellings(text: str, expected: str) -> None:
+    assert Redactor(user="zhangsan", host="FAKEBOX", others=["filmbox"])(text) == expected
+
+
+def test_text_that_is_not_utf8_is_still_masked_and_keeps_its_bytes() -> None:
+    body = "影片 192.168.1.20".encode("gbk")
+    masked = Redactor(user="zhangsan", host="FAKEBOX").data(body)
+    assert masked == body.replace(b"192.168.1.20", b"<lan-ip>")

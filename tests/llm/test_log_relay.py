@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.llm import service_process
-from amane.llm.log_relay import noise, relay, run_if_requested
+from amane.log_relay import noise, relay, run_if_requested
 
 if TYPE_CHECKING:
     from pathlib import Path

@@ -5,10 +5,18 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 from urllib.parse import urlsplit
 
-__all__ = ["lan_hosts", "register_lan_hosts"]
+__all__ = ["URL_HOST", "lan_hosts", "register_lan_hosts"]
+
+# 网址里不带点的主机名 (``http://nas:8096``); localhost 不换. 只认联网的协议: ``r18dev://番号`` 这类内部地址不是主机名.
+# 第 1 组是账号部分 (要原样留着), 第 2 组是主机名
+URL_HOST = re.compile(
+    r"""(?:(?<=http://)|(?<=https://)|(?<=ws://)|(?<=wss://)|(?<=ftp://)|(?<=rtsp://)|(?<=socks5://)|(?<=socks5h://)|(?<=postgresql://))([^/@\s"'<>]+@)?(?!localhost(?![\w.-]))([A-Za-z][A-Za-z0-9_-]*)(?=[:/?#"'\s\\]|$)""",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 _LAN_SUFFIXES = (".local", ".lan", ".home.arpa", ".internal")
 _hosts: frozenset[str] = frozenset()

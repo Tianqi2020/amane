@@ -39,7 +39,7 @@ from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.tools import ToolDefinition
 from pydantic_core import to_jsonable_python
 
-from ..utils.lan_hosts import lan_hosts
+from ..utils.lan_hosts import URL_HOST, lan_hosts
 from .tools import AgentDeps
 
 logger = structlog.get_logger()
@@ -58,8 +58,8 @@ _URL_ENCODED = re.compile(
 # 私网、CGNAT (Tailscale 等)、链路本地; IPv6 的 ULA 与链路本地
 _LAN = re.compile(
     r"(?<![\d.])(?:(?:10\.\d{1,3}|192\.168|169\.254|172\.(?:1[6-9]|2\d|3[01])|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))"
-    r"(?:\.\d{1,3}){2})(?![\d.])"
-    r"|(?<![\w:])(?:f[cd][0-9a-f]{2}|fe[89ab][0-9a-f])(?::{1,2}[0-9a-f]{1,4}){1,7}(?![\w:])",
+    r"(?:\.\d{1,3}){2})(?![\d.]*\d)"  # 后面跟句号的也遮
+    r"|(?<![\w:])(?:f[cd][0-9a-f]{2}|fe[89ab][0-9a-f])(?:(?:(?::{1,2}[0-9a-f]{1,4}){1,7}(?:::)?)|::)(?![\w:])",
     re.IGNORECASE,
 )
 _UNC_HOST = re.compile(r"^(?:\\\\|//)([^\\/]+)")
@@ -193,7 +193,12 @@ class PathMaskCapability(AbstractCapability[AgentDeps]):
                 text,
                 flags=re.IGNORECASE,
             )
-        return text
+
+        def url_host(m: re.Match[str]) -> str:  # 设置里没登记的不带点主机名
+            name = m[2] if len(m[2]) < _MIN_WORD or m[2].casefold() not in _RESERVED_WORDS else None
+            return (m[1] or "") + (self._token("name", name) if name is not None else m[2])
+
+        return URL_HOST.sub(url_host, text)
 
     def unmask(self, text: str) -> str:
         return _PLACEHOLDER.sub(lambda m: self._real.get(m[0], m[0]), text)
