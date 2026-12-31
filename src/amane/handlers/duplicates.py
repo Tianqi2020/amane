@@ -24,6 +24,7 @@ from ..library import (
 )
 from ..library.rules import is_in_reserved_dir
 from ..library.scan import LibraryFileKind, LibraryScan
+from ..observability import current as current_recorder
 from ..organize.duplicates import are_duplicates, file_version, web_runtimes_of
 from ..organize.multi_version import exclusive_subtitles, owner_stem
 from ..organize.subtitles import discover_subtitles
@@ -127,6 +128,8 @@ async def duplicate_gate(repo: Repository, media_file: MediaFile, metadata: Meta
 
     之前拦下的文件在已有文件消失后再整理, 记录随之记为 ``SOURCE_CHANGED``;
     「两个都留」只对批准时的候选有效, 之后出现新的重复就重新拦下.
+
+    (fork) 查重期间这条审核被处理 (或文件记录已删) 时抛 ``DuplicateAlreadyResolved``: 这一轮不整理, 下次按最新状态重算.
     """
     assert media_file.id is not None and metadata.id is not None
     since = datetime.now(UTC)  # (fork) 查重要读盘, 期间用户可能在审核页处理掉这一条
@@ -149,14 +152,15 @@ async def duplicate_gate(repo: Repository, media_file: MediaFile, metadata: Meta
     try:
         await repo.hold_duplicate(media_file.id, first.id, metadata.id, media_file.path, first.path, since=since)
     except DuplicateAlreadyResolved:
-        # (fork) 用户已处理: 审核行不动; 查重结果是处理前算的, 这一轮仍不整理, 除非批准并存覆盖了全部候选
-        current = await repo.get_duplicate_review_by_media(media_file.id)
+        # (fork) 用户已处理: 审核行不动; 查重结果是处理前算的, 不能当「重复」报: 除非批准并存覆盖了全部候选, 原样抛给调用方
+        latest = await repo.get_duplicate_review_by_media(media_file.id)
         if (
-            current is not None
-            and current.resolution is DuplicateResolution.KEEP_BOTH
-            and {d.id for d in duplicates} <= set(current.approved_other_ids or [])
+            latest is not None
+            and latest.resolution is DuplicateResolution.KEEP_BOTH
+            and {d.id for d in duplicates} <= set(latest.approved_other_ids or [])
         ):
             return None
+        raise
     return first
 
 
@@ -172,7 +176,16 @@ async def register_duplicates(repo: Repository, metadata: Metadata) -> list[int]
             continue
         if await existing_disk_path(Path(media_file.path)) is None:
             continue
-        if await duplicate_gate(repo, media_file, metadata) is not None:
+        try:
+            existing = await duplicate_gate(repo, media_file, metadata)
+        except DuplicateAlreadyResolved:  # (fork)
+            current_recorder().info(
+                "duplicate review handled during the check, not registered; recomputed next time",
+                media_file_id=media_file.id,
+                number=metadata.number,
+            )
+            continue
+        if existing is not None:
             held.append(media_file.id)
     return held
 

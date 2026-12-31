@@ -107,8 +107,8 @@ class AggregatedMetadata:
     studio: str | None = None
     publisher: str | None = None
     release: str | None = None
-    release_physical: str | None = None
-    release_digital: str | None = None
+    release_physical: str | None = None  # (fork) 实体发售日
+    release_digital: str | None = None  # (fork) 配信日
     runtime: int | None = None
     series: str | None = None
     plot: str | None = None

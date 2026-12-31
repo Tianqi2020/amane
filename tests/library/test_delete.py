@@ -41,6 +41,7 @@ class TestDeleteTarget:
     def test_missing_target_is_changed(self, tmp_path: Path) -> None:
         lib = tmp_path / "lib"
         lib.mkdir()
+        (lib / "keep.mkv").write_bytes(b"x")  # 库文件夹是空的时不认「已不在」
 
         tally = _delete(lib / "gone.mkv", lib, DeleteTally())
 

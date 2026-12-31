@@ -8,6 +8,7 @@ import pytest
 from amane.config import HotSettings
 from amane.config.secrets import redact_secrets
 from tests.api.conftest import hot_for_tests
+from tests.helpers import wait_until
 
 if TYPE_CHECKING:
     from httpx2 import AsyncClient
@@ -120,11 +121,10 @@ class TestConfigRebuild:
         resp = await client.post("tasks", json={"type": "refresh", "library_id": lib["id"]})
         task_id = resp.json()["id"]
 
-        for _ in range(40):
-            check = await client.get(f"tasks/{task_id}")
-            if check.json()["status"] in ("done", "failed"):
-                break
-            await asyncio.sleep(0.05)
+        async def finished() -> bool:
+            return (await client.get(f"tasks/{task_id}")).json()["status"] in ("done", "failed")
+
+        await wait_until(finished, interval=0.05)
 
         final = await client.get(f"tasks/{task_id}")
         assert final.json()["status"] == "done"

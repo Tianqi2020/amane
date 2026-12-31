@@ -23,6 +23,8 @@ if TYPE_CHECKING:
 
 FILES_KIND = "discard_files"
 ROWS_KIND = "discard_rows"
+LINKS_KEY = "snapshot_links"
+"""记录里第一层库的这一项不是表, 是接链时改过的指针 (``sources.film_delete``)."""
 
 
 def files_dir(directory: Path, record_file: str) -> Path:
@@ -67,12 +69,26 @@ def _move_back(data_dir: Path, source: Path, files: list[dict[str, str]]) -> tup
     return back, lost
 
 
+def _relink_back(conn: sqlite3.Connection, links: list[dict[str, Any]]) -> None:
+    """(fork) 删片时为接链改过的快照指针改回去: 只改「记 0」和「改指别的行」且现值没再变的; 改回当前行的不动 (那是修正错链)."""
+    for link in links:
+        if link["to_by"] is None:
+            continue
+        conn.execute(
+            "UPDATE snapshots SET superseded_by = ?, superseded_at = ? WHERE id = ? AND superseded_by = ? "
+            "AND EXISTS (SELECT 1 FROM snapshots WHERE id = ?)",
+            [link["from_by"], link["from_at"], link["id"], link["to_by"], link["from_by"]],
+        )
+
+
 def _insert_rows(db_path: str, tables: Mapping[str, list[dict[str, Any]]]) -> int:
     added = 0
     conn = sqlite3.connect(db_path, timeout=30)
     try:
         with conn:
             for table, rows in tables.items():
+                if table == LINKS_KEY:
+                    continue
                 present = {r[1] for r in conn.execute(f'PRAGMA table_info("{table}")')}
                 for row in rows:
                     columns = [c for c in row if c in present]
@@ -82,6 +98,7 @@ def _insert_rows(db_path: str, tables: Mapping[str, list[dict[str, Any]]]) -> in
                     marks = ", ".join("?" * len(columns))
                     sql = f'INSERT OR IGNORE INTO "{table}" ({names}) VALUES ({marks})'
                     added += conn.execute(sql, [_decode(row[c]) for c in columns]).rowcount
+            _relink_back(conn, tables.get(LINKS_KEY, []))  # 行都放回之后
     finally:
         conn.close()
     return added
