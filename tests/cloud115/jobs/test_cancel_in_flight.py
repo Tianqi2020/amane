@@ -162,8 +162,8 @@ async def test_a_lost_reply_is_not_guessed_but_told(
     row = await held.dropped()
 
     assert bench.links.canceled == [] and content_key(link) in bench.links.tasks
-    assert row.detail is not None and "没收到" in row.detail
-    assert "没收到" in _told(alerts)
+    assert row.detail is not None and row.detail.count("没收到应答") == 1
+    assert "没收到应答" in _told(alerts, _LOST) and _told(alerts) == ""
 
 
 @pytest.mark.parametrize("error", [Rejected("不收"), LoginLost("掉线"), Throttled("太频繁")])

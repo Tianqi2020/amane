@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Protocol
@@ -90,6 +91,37 @@ class CloudFile(BaseModel, frozen=True):
     pick_code: str | None = None
 
 
+class TaskSnapshot(BaseModel):
+    """(fork) 一条 115 离线任务当时的样子."""
+
+    info_hash: str
+    name: str = ""
+    added_at: datetime | None = None
+    folder_id: str | None = None
+    file_id: str | None = None
+    """下好的文件或文件夹 (115 的 ``delete_file_id``)."""
+    status: str = ""
+
+
+class BlockedLinks(BaseModel):
+    """(fork) 被旧任务挡住的一组链接."""
+
+    key: str
+    title: str = ""
+    urls: list[str] = Field(default_factory=list)
+    why: str = ""
+    tasks: list[TaskSnapshot]
+    """挡路的任务, 当时给用户看的样子."""
+
+
+def blocked_token(blocked: list[BlockedLinks]) -> str:
+    """(fork) 认出给用户看的是哪几条、什么样子: 确认时带回来."""
+    lines = sorted(
+        f"{task.info_hash}|{task.added_at}|{task.folder_id}|{task.status}" for item in blocked for task in item.tasks
+    )
+    return hashlib.sha1("\n".join(lines).encode(), usedforsecurity=False).hexdigest()
+
+
 class CloudProgress(BaseModel):
     """云下载进行到哪一步."""
 
@@ -126,6 +158,18 @@ class CloudProgress(BaseModel):
     """(fork) ``ours`` 是按「只认 115 明说新收下的」记的. 为假是以前按旧规则记的, 从不自动撤."""
     notes: list[str] = Field(default_factory=list)
     """(fork) 要用户自己到 115 上确认的事, 一直显示在这一件上."""
+    folder_id: str = ""
+    """(fork) 交链接时本程序这部片的文件夹在 115 上的编号."""
+    marks: dict[str, TaskSnapshot] = Field(default_factory=dict)
+    """(fork) 亲手交的任务第一次出现在列表里时的样子, 按编号: 认以后列表里的是不是同一条."""
+    blocked: list[BlockedLinks] = Field(default_factory=list)
+    """(fork) 被 115 上旧离线任务挡住、等用户确认撤掉的各组链接."""
+    confirmed_at: datetime | None = None
+    """(fork) 用户确认撤掉 ``blocked`` 的时间; 撤成了清掉."""
+    prefer: str | None = None
+    """(fork) 撤掉旧任务后马上重交的那一组的 ``key``."""
+    no_auto: list[str] = Field(default_factory=list)
+    """(fork) 问过用户或撤过的旧任务编号: 不再自动撤."""
 
 
 class JobPlan(BaseModel):

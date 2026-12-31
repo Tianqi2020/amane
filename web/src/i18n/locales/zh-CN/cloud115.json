@@ -415,10 +415,12 @@
       "empty_dir": "变空的文件夹",
       "repack": "重新打包后换包",
       "upload": "弃置的包归档",
-      "cloud_move": "云下载换位置"
+      "cloud_move": "云下载换位置",
+      "cloud_task": "撤掉挡路的旧离线任务"
     },
     "kind": {
       "mkdir": "新建文件夹",
+      "cancel_task": "撤离线任务",
       "move": "移动",
       "rename": "改名",
       "delete": "删除",
@@ -522,7 +524,8 @@
       "cloud_running": "115 上的云下载还没停",
       "no_links": "论坛还没找到磁力或 ed2k 链接",
       "links_failed": "找到的链接 115 都没下成",
-      "no_quota": "这个月的云下载配额用完了"
+      "no_quota": "这个月的云下载配额用完了",
+      "old_task": "等确认: 115 上的旧离线任务挡住了重下"
     },
     "what": "内容",
     "place": "放在哪",
@@ -594,13 +597,15 @@
     "details": "看进度",
     "anotherPost": "换一个帖子",
     "accept": "番号没错, 照样要",
+    "replaceOld": "撤掉旧任务并重下",
     "stage": {
       "running": "115 云下载中",
       "stored": "已在 115",
       "fetching": "取回中",
       "fetched": "已取回",
       "problem": "有问题"
-    }
+    },
+    "replaceOldConfirm": "要撤掉 115 上的 {{count}} 个旧离线任务: {{names}}. 撤掉后重新交链接; 撤掉的任务不能放回"
   },
   "discard": {
     "upload": "传到 115",

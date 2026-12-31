@@ -172,6 +172,7 @@ HUMAN_ONLY: Final[frozenset[tuple[str, str]]] = frozenset(
             "/cloud115/repack/originals/retry",
             "/cloud115/repack/originals/ignore",
             "/cloud115/jobs/{job_id}/accept",
+            "/cloud115/jobs/{job_id}/replace-old-task",  # (fork) 撤 115 上的离线任务, 放不回
             "/javlibrary-sync/decisions",  # (fork) 差异决定: 人工判定
         ),
         # 应用内智能体的对话回合: 用户在界面里叫它改

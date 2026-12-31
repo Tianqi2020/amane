@@ -4456,6 +4456,10 @@
         "label": "Folder for fetched movies",
         "description": "Movies fetched from 115 go into this local folder, one folder per number. Inside a watched library they are imported automatically; nothing can be fetched while it is empty"
       },
+      "replace_blocking_tasks": {
+        "label": "Remove old offline tasks that block a re-download",
+        "description": "Only covers old tasks this app recorded handing over itself, whose added time, folder and downloaded file all still match. Anything else waits for you to confirm. A removed task cannot be restored"
+      },
       "upload_discards": {
         "label": "Upload packs after discarding",
         "description": "Queue the packs of a discarded movie for upload to 115; when off, upload from the movie page or 115 › Transfers"

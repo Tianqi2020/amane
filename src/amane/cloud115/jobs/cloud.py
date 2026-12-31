@@ -21,6 +21,8 @@ from ...db.cloud115_models import (
     Cloud115JobKind,
     Cloud115JobProblem,
     Cloud115JobStatus,
+    Cloud115Op,
+    Cloud115OpKind,
     Cloud115OpReason,
 )
 from ..api import ROOT_ID, Cloud115Error, LoginLost, Rejected, Throttled, Unreachable
@@ -31,11 +33,20 @@ from ..cloud_download.links import content_key, film_link_sets
 from ..scan import child_path, ensure_folder, list_all
 from .copies import cloud_row
 from .local import film_folder
-from .records import CloudFile, CloudProgress, JobPlan, JobTrouble, JobWaits, plan_of
+from .records import (
+    BlockedLinks,
+    CloudFile,
+    CloudProgress,
+    JobPlan,
+    JobTrouble,
+    JobWaits,
+    TaskSnapshot,
+    plan_of,
+)
 from .sending import job_applier
 
 if TYPE_CHECKING:
-    from collections.abc import Coroutine, Sequence
+    from collections.abc import Coroutine, Mapping, Sequence
 
     from ...config import ForumConfig
     from ...db.repos.cloud115 import FileRow
@@ -56,6 +67,14 @@ _APPEARS = timedelta(minutes=10)
 _SETTLE_WAITS = (0.0, 3.0, 10.0, 30.0)
 """115 说下好了, 文件夹里还没有时, 再列之前等的秒数."""
 _GB = 1024**3
+_OLD_TASK = "cloud115_old_task"
+_SETTING = "重下时自动撤掉挡路的旧离线任务"
+_UNFINISHED = (
+    Cloud115JobStatus.PENDING,
+    Cloud115JobStatus.WORKING,
+    Cloud115JobStatus.WAITING,
+    Cloud115JobStatus.PROBLEM,
+)
 KEPT = frozenset({Cloud115Category.VIDEO, Cloud115Category.ARCHIVE, Cloud115Category.SUBTITLE})
 """要取回的. 图片、文本留在 115 上."""
 
@@ -99,7 +118,11 @@ async def cloud_download(job: Cloud115Job, ctx: JobContext) -> None:
 
 
 class _NoFilm(Exception):
-    """这一组链接没下成, 换下一组."""
+    """这一组链接没下成, 换下一组. ``tasks``: 是哪些任务的结果不能用."""
+
+    def __init__(self, reason: str, tasks: Sequence[CloudTask] = ()) -> None:
+        super().__init__(reason)
+        self.tasks = tasks
 
 
 class _CloudDownload:
@@ -117,6 +140,7 @@ class _CloudDownload:
         """换过位置的话, 已经交了的仍在原处."""
         self._replied: list[AddedLink] | None = None
         """(fork) 这一次交链接 115 回的结果; 没回来为空."""
+        self._tasks: Sequence[CloudTask] = ()
 
     async def run(self) -> None:
         if self._plan.cloud_files:  # 上次做完了, 没来得及记完成
@@ -124,13 +148,23 @@ class _CloudDownload:
             return
         if self._state.skip:
             await self._give_up("你要换一个帖子")
+        if self._state.confirmed_at is not None:
+            await self._replace_confirmed()
+        elif self._state.blocked and not self._state.hashes:
+            # 用户点了重试: 挡住的那几组再看一次, 旧任务可能已经手动删了
+            keys = {item.key for item in self._state.blocked}
+            await self._save(tried=[key for key in self._state.tried if key not in keys])
         while not self._plan.cloud_files:
             try:
                 if not self._state.hashes:
                     await self._submit()
                 await self._finish(await self._clean(*await self._collect(await self._wait())))
             except _NoFilm as exc:
-                await self._give_up(str(exc))
+                ours, _ = _owned(self._state)
+                if old := [task for task in exc.tasks if task.info_hash not in ours]:
+                    await self._blocked(old, str(exc))
+                else:
+                    await self._give_up(str(exc))
 
     async def _save(self, **changes: object) -> None:
         self._state = self._state.model_copy(update=changes)
@@ -143,7 +177,11 @@ class _CloudDownload:
         sets = await film_link_sets(self._repo, self._ctx.hot.forum, self._job.number)
         if not sets:
             raise JobTrouble(Cloud115JobProblem.NO_LINKS, "论坛还没找到磁力或 ed2k 链接")
+        if (chosen := next((item for item in sets if item.key == self._state.prefer), None)) is not None:
+            return chosen
         fresh = next((item for item in sets if item.key not in self._state.tried), None)
+        if fresh is None and self._state.blocked:
+            raise await self._ask()
         if fresh is None:
             failures = "; ".join(self._state.failures[-5:])
             await self._save(tried=[], failures=[])  # 用户点重试时从头再试一遍
@@ -166,9 +204,11 @@ class _CloudDownload:
             title=links.title,
             source=links.source,
             folder=self._folder,
+            prefer=None,
         )
         async with self._ctx.connection.remote:
             folder_id = await cloud_folder(self._ctx, self._folder)
+        await self._save(folder_id=folder_id)
         # (fork) 链接交出去以后要记下是哪个任务: 途中取消也等应答回来记完, 否则 115 上的任务没人撤
         self._replied = None
         sending = asyncio.create_task(self._send(links, folder_id, repeated))
@@ -222,6 +262,7 @@ class _CloudDownload:
             hashes=[value for value in hashes if value],
             ours=[value for value in ours if value],
             checked=True,
+            marks={key: mark for key, mark in self._state.marks.items() if key not in ours},
             percent=0.0,
             changed_at=datetime.now(UTC),
             uncanceled="",  # 上一次取消后又接着做的: 旧原因作废
@@ -236,15 +277,18 @@ class _CloudDownload:
         row = await self._repo.cloud115_job(self._job_id)
         if row is None or row.status != Cloud115JobStatus.CANCELED:
             return
-        if self._replied is None:
-            error = None if sending.cancelled() else sending.exception()
-            if error is not None and not isinstance(error, (Rejected, LoginLost, Throttled)):
-                await self._uncanceled(f"交链接时没收到 115 的应答 ({error}), 115 上可能已经收下, 没撤")
+        if self._replied is None:  # ``sent`` 还记着, ``drop_canceled`` 会告诉用户
+            if not sending.cancelled() and (error := sending.exception()) is not None:
+                logger.warning("cloud115 submission got no reply", job=self._job_id, error=failures.reason_of(error))
             return
         new = [link.info_hash for link in self._replied if link.outcome is AddOutcome.ADDED and link.info_hash]
         # hashes 不动: 用户可能马上点「接着做」, 那时每一条链接都还要跟踪
         answered = all(link.info_hash for link in self._replied if link.outcome is AddOutcome.ADDED)
-        await self._save(ours=new, checked=True, sent=None if answered else self._state.sent)
+        maybe = self._state.maybe
+        if self._state.sent is not None:  # 应答回来了却没记完: 「已有」的可能是我们上次交的
+            existed = [x.info_hash for x in self._replied if x.outcome is AddOutcome.EXISTS and x.info_hash]
+            maybe = list(dict.fromkeys([*maybe, *existed]))
+        await self._save(ours=new, maybe=maybe, checked=True, sent=None if answered else self._state.sent)
 
     async def _uncanceled(self, reason: str) -> None:
         """只记下: 告警由 ``drop_canceled`` 发, 换帖子和马上接着做的不算取消."""
@@ -287,11 +331,194 @@ class _CloudDownload:
     async def _drop_tasks(self, why: str) -> None:
         state = self._state
         ours, maybe = _owned(state)
+        ours, maybe = await _verified(self._cloud, self._ctx.board, state, ours, maybe)
         await _cancel(self._cloud, ours, self._ctx.board)
         notes = await _tell_left(
             self._repo, self._ctx.hot.forum, self._cloud, self._ctx.board, self._job, state, maybe, why
         )
         await self._save(hashes=[], ours=[], maybe=[], notes=list(dict.fromkeys([*state.notes, *notes])))
+
+    # --- 旧任务挡住重下 ---
+
+    async def _blocked(self, old: Sequence[CloudTask], why: str) -> None:
+        """(fork) 115 上早有的任务挡住了这一组: 设置允许且认得出是我们交的就撤掉重交, 否则记下等用户确认, 先试下一组."""
+        state = self._state
+        links = next(
+            (
+                item
+                for item in await film_link_sets(self._repo, self._ctx.hot.forum, self._job.number)
+                if item.key == state.current
+            ),
+            None,
+        )
+        entry = BlockedLinks(
+            key=state.current or "",
+            title=state.title,
+            urls=list(links.urls) if links is not None else [],
+            why=why,
+            tasks=[_snapshot(task) for task in old],
+        )
+        hashes = [task.info_hash for task in old]
+        if (
+            self._ctx.hot.cloud115.replace_blocking_tasks
+            and not set(hashes) & set(state.no_auto)
+            and await self._handed_over(old)
+            and await self._users_of(hashes) is None
+        ):
+            await self._replace([entry], f"设置「{_SETTING}」开着", auto=True)
+            return
+        ours, maybe = _owned(state)
+        ours, maybe = await _verified(self._cloud, self._ctx.board, state, ours, maybe)
+        await _cancel(self._cloud, ours, self._ctx.board)  # 这一组里我们新交的那些, 确认后整组重交
+        await self._save(
+            hashes=[],
+            ours=[],
+            maybe=[value for value in maybe if value not in hashes],
+            blocked=[*(item for item in state.blocked if item.key != entry.key), entry],
+            no_auto=list(dict.fromkeys([*state.no_auto, *hashes])),
+            tried=list(dict.fromkeys([*state.tried, entry.key])),
+            current=None,
+            percent=0.0,
+        )
+
+    async def _ask(self) -> JobTrouble:
+        """(fork) 别的组都不行了: 停下等用户确认撤旧任务."""
+        state = self._state
+        lines = [_described(task, state) for item in state.blocked for task in item.tasks]
+        why = "; ".join(dict.fromkeys(item.why for item in state.blocked))
+        count = f"{len(lines)} 条" if len(lines) > 1 else "1 条"
+        first = state.blocked[0].tasks[0]
+        failures.item(
+            _OLD_TASK,
+            self._job_id,
+            "{n} 件云下载, 被 115 上的旧离线任务挡住, 等你确认",
+            f"{self._job.number}: 旧任务挡住重下 ({count}). 编号 {first.info_hash}, {_place(first.folder_id, state)}",
+            hint="到「115 网盘 › 传输」里确认撤掉旧任务并重下",
+        )
+        return JobTrouble(
+            Cloud115JobProblem.OLD_TASK,
+            f"{self._job.number}: 115 上的旧离线任务挡住了重下 ({why}), 共 {count}: {'; '.join(lines)}. "
+            "确认后撤掉并重下",
+        )
+
+    async def _handed_over(self, old: Sequence[CloudTask]) -> bool:
+        """(fork) 这些任务是不是都认得出是我们亲手交过的: 做完的件记着, 且加入时间、文件夹、下好的文件都对得上."""
+        done = await self._repo.cloud115_done_jobs(self._job.match_key, Cloud115JobKind.CLOUD)
+        records = [cloud for job in done if (cloud := plan_of(job).cloud) is not None and cloud.checked]
+        return all(
+            any(task.info_hash in cloud.ours and _same_task(cloud.marks.get(task.info_hash), task) for cloud in records)
+            for task in old
+        )
+
+    async def _users_of(self, hashes: Sequence[str]) -> str | None:
+        """(fork) 别的没做完的件里还在用这些任务的番号."""
+        jobs, _ = await self._repo.cloud115_query_jobs(_UNFINISHED, offset=0, limit=100_000)
+        for job in jobs:
+            if job.id != self._job_id and job.kind in (Cloud115JobKind.CLOUD, Cloud115JobKind.FETCH):
+                cloud = plan_of(job).cloud
+                if cloud is not None and set(hashes) & set(cloud.hashes):
+                    return job.number
+        return None
+
+    async def _replace_confirmed(self) -> None:
+        """(fork) 用户确认过: 真撤之前再读一次列表, 和当时给他看的比, 变了就重新问."""
+        state = self._state
+        assert state.confirmed_at is not None
+        hashes = [task.info_hash for item in state.blocked for task in item.tasks]
+        self._ctx.board.forget()
+        found = await self._ctx.board.find(self._cloud, hashes)
+        changed = False
+        entries: list[BlockedLinks] = []
+        for item in state.blocked:
+            tasks = []
+            for shown in item.tasks:
+                now = found.get(shown.info_hash)
+                if now is not None and _shown(_snapshot(now)) != _shown(shown):
+                    changed = True
+                    shown = _snapshot(now)
+                tasks.append(shown)
+            entries.append(item.model_copy(update={"tasks": tasks}))
+        other = await self._users_of(hashes)
+        if changed or other is not None:
+            await self._save(blocked=entries, confirmed_at=None)
+            asked = await self._ask()
+            reason = f"番号 {other} 的件还在用这条任务, 没撤" if other is not None else "任务有变化, 没撤, 请重新确认"
+            raise JobTrouble(asked.problem, f"{reason}. {asked.detail}")
+        at = state.confirmed_at.astimezone().strftime("%Y-%m-%d %H:%M")
+        await self._replace(state.blocked, f"你在 {at} 点了确认")
+
+    async def _replace(self, entries: Sequence[BlockedLinks], why: str, *, auto: bool = False) -> None:
+        """(fork) 撤掉挡路的旧任务 (已经不在的不用撤), 记下来, 之后马上重交第一组."""
+        state = self._state
+        hashes = [task.info_hash for item in entries for task in item.tasks]
+        self._ctx.board.forget()
+        present = await self._ctx.board.find(self._cloud, hashes)
+        ours, maybe = _owned(state)
+        ours, maybe = await _verified(self._cloud, self._ctx.board, state, ours, maybe)
+        wanted = list(dict.fromkeys([*ours, *present]))
+        refused, left = await _cancel_ours(self._cloud, wanted, self._ctx.board)
+        if left:
+            await self._save(confirmed_at=None)
+            raise JobTrouble(Cloud115JobProblem.REJECTED, f"115 拒绝撤掉旧离线任务 ({refused}): {', '.join(left)}")
+        removed: list[str] = []
+        for item in entries:
+            for task in item.tasks:
+                if task.info_hash not in present:
+                    continue
+                removed.append(f"{_described(task, state)}, 链接 {' '.join(item.urls)}")
+                await self._record_removal(task, item.urls, why)
+        notes = [note for note in state.notes if not any(value in note for value in present)]
+        if removed:
+            notes.append(f"已撤掉 115 上的旧离线任务 ({why}): {'; '.join(removed)}")
+            if auto:
+                failures.item(
+                    "cloud115_replaced",
+                    self._job_id,
+                    "{n} 件云下载, 按设置自动撤了以前交的旧任务",
+                    f"{self._job.number}: 撤了 {len(removed)} 条",
+                    hint=f"每条记在传输页那一件上; 不想自动撤就关掉「{_SETTING}」",
+                )
+        failures.item_ok(_OLD_TASK, self._job_id)
+        keys = {item.key for item in entries}
+        await self._save(
+            hashes=[],
+            ours=[],
+            maybe=[value for value in maybe if value not in hashes],
+            blocked=[item for item in state.blocked if item.key not in keys],
+            confirmed_at=None,
+            prefer=entries[0].key,
+            tried=[key for key in state.tried if key not in keys],
+            marks={key: mark for key, mark in state.marks.items() if key not in hashes},
+            no_auto=list(dict.fromkeys([*state.no_auto, *hashes])),
+            notes=notes,
+        )
+
+    async def _record_removal(self, task: TaskSnapshot, urls: Sequence[str], why: str) -> None:
+        """(fork) 撤掉的任务放不回: 持久记一份, 撤错了用户能按链接自己加回去."""
+        added = task.added_at.astimezone().strftime("%Y-%m-%d %H:%M") if task.added_at else "没给"
+        logger.warning(
+            "cloud115 blocking task removed", job=self._job_id, number=self._job.number, task=task.info_hash, why=why
+        )
+        # 批次 0: 不出现在整理批次里, 撤销与核实都碰不到
+        await self._repo.cloud115_add_op(
+            Cloud115Op(
+                batch=0,
+                kind=Cloud115OpKind.CANCEL_TASK.value,
+                reason=Cloud115OpReason.CLOUD_TASK.value,
+                file_id=task.info_hash,
+                name_before=task.name,
+                parent_before=task.folder_id,
+                path_before=" ".join(urls),
+                error=f"{self._job.number}: {why}; 任务加入时间 {added}",
+            )
+        )
+        await self._repo.record_unrestorable(
+            kind="cloud115_task_cancel",
+            title=f"{self._job.number}: 撤掉 115 旧离线任务 {task.name} ({task.info_hash}), {why}",
+            action="delete",
+            entity="cloud115_job",
+            reason="115 上撤掉的离线任务不能在本软件里放回",
+        )
 
     async def _give_up(self, reason: str) -> None:
         """这一组不要了: 取消任务, 已经下到的文件留着."""
@@ -313,6 +540,8 @@ class _CloudDownload:
         """都下完了才返回; 没下完抛 ``JobWaits``, 没指望了抛 ``_NoFilm``."""
         state, now = self._state, datetime.now(UTC)
         found = await self._ctx.board.find(self._cloud, state.hashes)
+        await self._mark(found)
+        state = self._state
         since = now - (state.changed_at or now)
         if len(found) < len(state.hashes):
             if since < _APPEARS:
@@ -320,7 +549,7 @@ class _CloudDownload:
             raise _NoFilm("任务在 115 上被删掉了")
         tasks = [found[key] for key in state.hashes]
         if any(task.status is CloudTaskStatus.FAILED for task in tasks):
-            raise _NoFilm("115 下载失败")
+            raise _NoFilm("115 下载失败", [task for task in tasks if task.status is CloudTaskStatus.FAILED])
         if all(task.status is CloudTaskStatus.DONE for task in tasks):
             return tasks
         size = sum(task.size for task in tasks)
@@ -336,13 +565,31 @@ class _CloudDownload:
 
     # --- 下好以后 ---
 
+    async def _mark(self, found: Mapping[str, CloudTask]) -> None:
+        """(fork) 记下亲手交的任务第一次见到时的样子, 下好时补上文件编号."""
+        ours, _ = _owned(self._state)
+        marks = dict(self._state.marks)
+        for key in ours:
+            if (task := found.get(key)) is None:
+                continue
+            if (mark := marks.get(key)) is None:
+                marks[key] = _snapshot(task)
+            elif mark.file_id is None and task.status is CloudTaskStatus.DONE and _same_place(mark, task):
+                marks[key] = mark.model_copy(update={"file_id": task.entry_id})
+        if marks != self._state.marks:
+            await self._save(marks=marks)
+
     async def _collect(self, tasks: Sequence[CloudTask]) -> tuple[list[FileRow], set[str]]:
         """各任务下到的全部文件, 和其中不许删的那些的 id (认不准是我们交的任务下到的)."""
         rows: list[FileRow] = []
         ours, _ = _owned(self._state)
         keep: set[str] = set()
+        self._tasks = tasks
         for task in tasks:
-            entry = await self._result(task)
+            try:
+                entry = await self._result(task)
+            except _NoFilm as exc:
+                raise _NoFilm(str(exc), [task]) from None
             async with self._ctx.connection.remote:
                 found = await self._files(entry, self._folder)
             rows += found
@@ -388,14 +635,18 @@ class _CloudDownload:
             raise JobTrouble(Cloud115JobProblem.NUMBER_MISMATCH, f"下好的影片是 {', '.join(others[:5])}")
         junk = [row for row in rows if row.category == Cloud115Category.JUNK]
         if spared := [row for row in junk if row.id in keep]:
-            note = _tell_junk_kept(self._job, spared, self._folder)
+            ours, _ = _owned(self._state)
+            places = dict.fromkeys(
+                _place(task.folder_id, self._state) for task in self._tasks if task.info_hash not in ours
+            )
+            note = _tell_junk_kept(self._job, spared, ", ".join(places))
             await self._save(notes=list(dict.fromkeys([*self._state.notes, note])))
         await self._remove_junk([row for row in junk if row.id not in keep])
         kept = [row for row in rows if row.category in KEPT]
         if any(self._own(row) for row in films):  # 一个磁力里有几部时只要这一部的
             kept = [row for row in kept if not row.number or self._own(row)]
         if not any(row.category != Cloud115Category.SUBTITLE for row in kept):
-            raise _NoFilm("下好的里面没有影片")
+            raise _NoFilm("下好的里面没有影片", self._tasks)
         return kept
 
     def _own(self, row: FileRow) -> bool:
@@ -417,7 +668,8 @@ class _CloudDownload:
 
     async def _finish(self, rows: Sequence[FileRow]) -> None:
         self._plan = self._plan.model_copy(update={"cloud_files": [_cloud_file(row, row.path) for row in rows]})
-        await self._save(percent=100.0)
+        failures.item_ok(_OLD_TASK, self._job_id)
+        await self._save(percent=100.0, blocked=[])
         await self._repo.cloud115_change_job(self._job_id, size=sum(row.size for row in rows))
         await self._queue_fetch()
 
@@ -454,6 +706,63 @@ def _tell_uncanceled(job: Cloud115Job, reason: str) -> None:
     )
 
 
+def _snapshot(task: CloudTask) -> TaskSnapshot:
+    return TaskSnapshot(
+        info_hash=task.info_hash,
+        name=task.name,
+        added_at=task.added_at,
+        folder_id=task.folder_id,
+        file_id=task.entry_id if task.status is CloudTaskStatus.DONE else None,
+        status=str(task.status),
+    )
+
+
+def _shown(task: TaskSnapshot) -> tuple[str, datetime | None, str | None, str]:
+    """(fork) 用户确认时认的那几项."""
+    return task.info_hash, task.added_at, task.folder_id, task.status
+
+
+def _same_place(mark: TaskSnapshot, task: CloudTask) -> bool:
+    return (mark.added_at, mark.folder_id) == (task.added_at, task.folder_id)
+
+
+def _same_task(mark: TaskSnapshot | None, task: CloudTask) -> bool:
+    """(fork) 编号一样不算数: 加入时间、文件夹、下好的文件都有值且全对上."""
+    if mark is None:
+        return False
+    values = (mark.added_at, mark.folder_id, mark.file_id)
+    return None not in values and values == (task.added_at, task.folder_id, task.entry_id)
+
+
+async def _verified(
+    cloud: CloudDownloadApi, board: CloudTaskBoard, state: CloudProgress, ours: list[str], maybe: list[str]
+) -> tuple[list[str], list[str]]:
+    """(fork) 记过样子的任务, 现在列表里的加入时间或文件夹变了的, 是删掉后又加的: 改算认不准."""
+    if not any(key in state.marks for key in ours):
+        return ours, maybe
+    board.forget()
+    found = await board.find(cloud, ours)
+    changed = [
+        key
+        for key in ours
+        if (mark := state.marks.get(key)) is not None and key in found and not _same_place(mark, found[key])
+    ]
+    return [key for key in ours if key not in changed], list(dict.fromkeys([*maybe, *changed]))
+
+
+def _place(folder_id: str | None, state: CloudProgress) -> str:
+    """(fork) 任务真实的保存位置是不是本程序的文件夹."""
+    ours = {state.folder_id, *(mark.folder_id for mark in state.marks.values())} - {"", None}
+    if folder_id in ours:
+        return f"在本程序的文件夹 {state.folder}"
+    return "不在本程序的文件夹里, 多半是你自己的"
+
+
+def _described(task: TaskSnapshot, state: CloudProgress) -> str:
+    added = task.added_at.astimezone().strftime("%Y-%m-%d %H:%M") if task.added_at else "没给"
+    return f"{task.name} (编号 {task.info_hash}, 加入时间 {added}, {_place(task.folder_id, state)})"
+
+
 def _owned(state: CloudProgress) -> tuple[list[str], list[str]]:
     """(fork) 可以撤的任务, 和认不准是谁交的 (含按旧规则记成我们的)."""
     if state.checked:
@@ -481,7 +790,9 @@ async def _tell_left(
             logger.debug("cloud115 task names unavailable", job=job.id, error=str(exc))
             found = {}
         names = [found[key].name for key in maybe if key in found]
-        notes.append(_tell_maybe(job, maybe, names, folder, why))
+        places = dict.fromkeys(_place(found[key].folder_id, state) for key in maybe if key in found)
+        place = ", ".join(places) or "列表里没有查到保存位置"
+        notes.append(_tell_maybe(job, maybe, names, place, why))
     if state.sent and not state.hashes:
         sets = await film_link_sets(repo, forum, job.number)
         links = next((item for item in sets if item.key == state.sent), None)
@@ -489,18 +800,18 @@ async def _tell_left(
     return notes
 
 
-def _tell_maybe(job: Cloud115Job, info_hashes: Sequence[str], names: Sequence[str], folder: str, why: str) -> str:
+def _tell_maybe(job: Cloud115Job, info_hashes: Sequence[str], names: Sequence[str], place: str, why: str) -> str:
     """(fork) 认不准是谁交的任务: 不撤, 进告警栏让用户自己定. 返回给这一件记的话, 编号和名字写全."""
     note = (
         f"没撤 ({why}): 115 上的离线任务可能是上次交的, 也可能是你原来就有的. 请到 115 自己确认要不要删. "
-        f"保存位置 {folder}; 编号 {', '.join(info_hashes)}"
+        f"任务{place}; 编号 {', '.join(info_hashes)}"
     )
     if names:
         note += f"; 任务名 {', '.join(names)}"
     logger.warning("cloud115 task of unknown owner left on 115", job=job.id, number=job.number, reason=note)
     # 告警一条最多 200 字: 要紧的在前, 编号多只写个数
     count = f"{info_hashes[0]} 等 {len(info_hashes)} 个" if len(info_hashes) > 1 else info_hashes[0]
-    line = f"{job.number}: 没撤, 请到 115 确认要不要删 ({why[:40]}). 任务 {count}, 在 {folder}"
+    line = f"{job.number}: 没撤, 请到 115 确认要不要删 ({why[:40]}). 任务 {count}, {place}"
     if names:
         line += f", {names[0][:40]}"
     failures.item(
@@ -513,9 +824,9 @@ def _tell_maybe(job: Cloud115Job, info_hashes: Sequence[str], names: Sequence[st
     return note
 
 
-def _tell_junk_kept(job: Cloud115Job, rows: Sequence[FileRow], folder: str) -> str:
+def _tell_junk_kept(job: Cloud115Job, rows: Sequence[FileRow], place: str) -> str:
     """(fork) 任务可能是用户原有的, 它下到的广告不删: 进告警栏. 返回给这一件记的话."""
-    head = f"没清广告, 因为任务可能是你原有的: {len(rows)} 个广告文件留在 {folder}"
+    head = f"没清广告, 因为任务可能是你原有的: {len(rows)} 个广告文件没删, 任务{place}"
     note = f"{head} ({', '.join(row.name for row in rows)})"
     logger.warning("cloud115 junk left in a task of unknown owner", job=job.id, number=job.number, reason=note)
     failures.item(
@@ -563,6 +874,7 @@ async def drop_canceled(repo: Repository, forum: ForumConfig, connection: Connec
             if plan.cloud.uncanceled:
                 reasons.append(plan.cloud.uncanceled)
             try:
+                ours, maybe = await _verified(connection.cloud, board, plan.cloud, ours, maybe)
                 refused, left = await _cancel_ours(connection.cloud, ours, board)
             except Cloud115Error as exc:  # 原因先记下, 留着下一轮再撤
                 reasons.append(f"115 上的离线任务还没撤掉, 之后再试: {failures.reason_of(exc)}")
@@ -580,9 +892,13 @@ async def drop_canceled(repo: Repository, forum: ForumConfig, connection: Connec
                     "ours": [],
                     "maybe": [],
                     "uncanceled": "",
+                    "blocked": [],
+                    "confirmed_at": None,
+                    "prefer": None,
                     "notes": list(dict.fromkeys([*plan.cloud.notes, *notes])),
                 }
             )
+        failures.item_ok(_OLD_TASK, job.id)
         detail = "; ".join(reasons) or None
         await repo.cloud115_change_job(job.id, plan=plan.model_dump(mode="json"), problem=None, detail=detail)
 

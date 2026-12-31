@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
   cloud115JobsAcceptMutation,
+  cloud115JobsReplaceOldTaskMutation,
   cloud115JobsAnotherPostMutation,
   cloud115JobsCancelMutation,
   cloud115JobsCloudMoveMutation,
@@ -120,6 +121,12 @@ export function useTransferActions() {
     }),
     accept: useAppMutation({
       mutationOptions: cloud115JobsAcceptMutation(),
+      successToast: queued,
+      toastKind: "submitted",
+      onSuccess,
+    }),
+    replaceOld: useAppMutation({
+      mutationOptions: cloud115JobsReplaceOldTaskMutation(),
       successToast: queued,
       toastKind: "submitted",
       onSuccess,

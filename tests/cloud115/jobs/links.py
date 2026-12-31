@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal
 
 from amane.cloud115.api import Rejected
@@ -72,7 +73,9 @@ class FakeLinks:
             return AddedLink(url, AddOutcome.EXISTS, key, "任务已存在", 10008)
         self.left -= 1
         self.tasks = {
-            key: CloudTask(key, key, CloudTaskStatus.RUNNING, 0, 100, url, folder_id=folder_id),
+            key: CloudTask(
+                key, key, CloudTaskStatus.RUNNING, 0, 100, url, folder_id=folder_id, added_at=datetime.now(UTC)
+            ),
             **self.tasks,
         }
         return AddedLink(url, AddOutcome.ADDED, key)

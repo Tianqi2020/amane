@@ -521,7 +521,7 @@ export const SETTINGS_LAYOUT = [
           {
             section: "cloud115",
             title: "cloud115Fetch",
-            fields: ["fetch_folder", "cloud_folder", "upload_discards"],
+            fields: ["fetch_folder", "cloud_folder", "replace_blocking_tasks", "upload_discards"],
           },
           {
             section: "cloud115",

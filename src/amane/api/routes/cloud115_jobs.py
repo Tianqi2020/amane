@@ -11,7 +11,7 @@ from ...cloud115.classify import match_key
 from ...cloud115.cloud_download.links import film_link_sets
 from ...cloud115.jobs.cloud_move import cloud_left_behind
 from ...cloud115.jobs.copies import copies_of, together
-from ...cloud115.jobs.records import JobPlan, plan_of
+from ...cloud115.jobs.records import JobPlan, blocked_token, plan_of
 from ...cloud115.jobs.relocate import left_behind
 from ...cloud115.jobs.service import JobService
 from ...cloud115.stops import Cloud115PauseReason
@@ -40,6 +40,7 @@ from ..models.cloud115_jobs import (
     Cloud115JobsChanged,
     Cloud115JobsStatus,
     Cloud115LeftBehind,
+    Cloud115ReplaceOldTask,
     Cloud115UndiscardRequest,
     Cloud115UploadRequest,
 )
@@ -47,7 +48,7 @@ from .cloud115 import folder_url
 
 if TYPE_CHECKING:
     from ...cloud115.jobs.copies import CloudCopy
-    from ...cloud115.jobs.records import CloudProgress
+    from ...cloud115.jobs.records import BlockedLinks, CloudProgress
     from ...cloud115.jobs.service import LiveJob
 
 router = APIRouter(prefix="/cloud115/jobs", tags=["cloud115"])
@@ -80,6 +81,12 @@ def _detail(job: Cloud115Job, cloud: CloudProgress | None) -> str | None:
     notes = cloud.notes if cloud is not None and job.kind == Cloud115JobKind.CLOUD else []
     shown = job.detail or ""
     return "; ".join(filter(None, [shown, *(note for note in notes if note not in shown)])) or None
+
+
+def _blocked(job: Cloud115Job, cloud: CloudProgress | None) -> list[BlockedLinks]:
+    """(fork) 停着等确认撤掉旧离线任务的各组."""
+    waiting = (job.status, job.problem) == (Cloud115JobStatus.PROBLEM, Cloud115JobProblem.OLD_TASK)
+    return cloud.blocked if waiting and cloud is not None else []
 
 
 def job_item(
@@ -117,6 +124,9 @@ def job_item(
         can_change_post=not over and (cloud is not None or job.kind == Cloud115JobKind.CLOUD),
         can_accept=cloud is not None
         and (job.status, job.problem) == (Cloud115JobStatus.PROBLEM, Cloud115JobProblem.NUMBER_MISMATCH),
+        can_replace_old=(old := _blocked(job, cloud)) != [],
+        old_tasks=[task.name for item in old for task in item.tasks],
+        old_tasks_token=blocked_token(old) if old else "",
         can_fetch=job.kind == Cloud115JobKind.CLOUD
         and job.status == Cloud115JobStatus.DONE
         and bool(plan.cloud_files)
@@ -355,6 +365,14 @@ async def cloud115_jobs_another_post(job_id: int, service: ServiceDep) -> Cloud1
 async def cloud115_jobs_accept(job_id: int, service: ServiceDep) -> Cloud115JobsChanged:
     """云下载的影片番号对不上, 照样要."""
     return Cloud115JobsChanged(changed=int(await service.accept(job_id)))
+
+
+@router.post("/{job_id}/replace-old-task", status_code=202)
+async def cloud115_jobs_replace_old_task(
+    job_id: int, body: Cloud115ReplaceOldTask, service: ServiceDep
+) -> Cloud115JobsChanged:
+    """(fork) 撤掉挡住重下的 115 旧离线任务并重下. 115 上撤掉的任务放不回."""
+    return Cloud115JobsChanged(changed=int(await service.replace_old_task(job_id, body.token)))
 
 
 @router.post("/{job_id}/fetch", status_code=202)

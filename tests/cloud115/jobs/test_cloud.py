@@ -3,19 +3,26 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 import pytest
 
-from amane.cloud115.api import Rejected, Unreachable
+from amane.cloud115.api import Rejected, Throttled, Unreachable
 from amane.cloud115.classify import match_key
 from amane.cloud115.cloud_download.api import AddedLink, AddOutcome
 from amane.cloud115.cloud_download.links import content_key
 from amane.cloud115.jobs.cloud_move import cloud_left_behind
-from amane.cloud115.jobs.records import plan_of
-from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobProblem, Cloud115JobStatus
+from amane.cloud115.jobs.records import CloudProgress, JobPlan, blocked_token, plan_of
+from amane.db.cloud115_models import (
+    Cloud115Job,
+    Cloud115JobKind,
+    Cloud115JobProblem,
+    Cloud115JobStatus,
+    Cloud115OpKind,
+)
 from amane.enums import ForumSource
 
 from ..repack.bench import VIDEO, archive
@@ -23,7 +30,7 @@ from .bench import until
 from .links import ed2k, magnet
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from .bench import JobBench
 
@@ -253,24 +260,168 @@ async def test_asking_again_keeps_the_progress(bench: JobBench) -> None:
     assert (again.id, again.status, len(bench.links.added)) == (job.id, Cloud115JobStatus.WAITING, 1)
 
 
-async def test_a_film_deleted_from_115_can_be_downloaded_again(bench: JobBench) -> None:
+async def _deleted_from_115(bench: JobBench) -> str:
+    """下好、取回以后在网盘上删掉这部片: 旧离线任务还在列表里, 挡住重下. 返回链接."""
     url = bench.links.seed(magnet("a"), FILM)
     await bench.post("ABC-123", "ABC-123", (M, url))
     await bench.scan()
     await bench.download("ABC-123")
     await _fetched(bench)
     await bench.cloud.delete(next(node.id for node in bench.cloud.nodes.values() if node.name == "ABC-123"))
+    return url
 
-    failed = await bench.download("ABC-123")
-    assert failed.problem == Cloud115JobProblem.LINKS_FAILED
-    # 编号相同不等于是上次那个任务 (可能是用户后来自己加的): 不撤, 记在这一件上让他自己删
-    assert bench.links.canceled == []
-    cloud = plan_of(failed).cloud
-    assert cloud is not None and content_key(url) in cloud.notes[-1]
+
+async def _change_record(bench: JobBench, **changes: object) -> None:
+    """改掉以前做完的那一件记着的."""
+    (job,) = await bench.repo.cloud115_done_jobs(match_key("ABC-123"), Cloud115JobKind.CLOUD)
+    plan = plan_of(job)
+    assert job.id is not None and plan.cloud is not None
+    plan.cloud = plan.cloud.model_copy(update=changes)
+    await bench.repo.cloud115_change_job(job.id, plan=plan.model_dump(mode="json"))
+
+
+async def _confirm(bench: JobBench, job: Cloud115Job) -> Cloud115Job:
+    cloud = plan_of(job).cloud
+    assert cloud is not None and job.id is not None
+    assert await bench.service.replace_old_task(job.id, blocked_token(cloud.blocked))
+    return await bench.settled(job)
+
+
+def _asked(job: Cloud115Job) -> None:
+    assert (job.status, job.problem) == (Cloud115JobStatus.PROBLEM, Cloud115JobProblem.OLD_TASK)
+
+
+async def test_a_film_deleted_from_115_is_downloaded_again_once_confirmed(bench: JobBench) -> None:
+    url = await _deleted_from_115(bench)
+    key = content_key(url)
+
+    waiting = await bench.download("ABC-123")
+
+    _asked(waiting)
+    assert waiting.detail is not None and key in waiting.detail and "在本程序的文件夹" in waiting.detail
+    assert bench.links.canceled == [] and key in bench.links.tasks
+    cloud = plan_of(waiting).cloud
+    assert cloud is not None and [task.info_hash for item in cloud.blocked for task in item.tasks] == [key]
+    assert waiting.id is not None
+    assert not await bench.service.replace_old_task(waiting.id, "看到的不是这几条")
+
+    done = await _confirm(bench, waiting)
+
+    assert (done.status, bench.links.canceled) == (Cloud115JobStatus.DONE, [key])
+    assert f"{FOLDER}/ABC-123/ABC-123.mp4" in bench.on_cloud()
+    (record,) = await bench.repo.cloud115_ops(0)
+    assert (record.kind, record.file_id, record.path_before) == (Cloud115OpKind.CANCEL_TASK, key, url)
+    notes = plan_of(done).cloud
+    assert notes is not None and notes.blocked == [] and "已撤掉" in notes.notes[-1]
+
+
+async def test_confirming_after_the_old_task_is_gone_just_sends_the_links_again(bench: JobBench) -> None:
+    url = await _deleted_from_115(bench)
+    waiting = await bench.download("ABC-123")
     del bench.links.tasks[content_key(url)]
 
-    assert (await bench.download("ABC-123")).status == Cloud115JobStatus.DONE
-    assert f"{FOLDER}/ABC-123/ABC-123.mp4" in bench.on_cloud()
+    done = await _confirm(bench, waiting)
+
+    assert (done.status, bench.links.canceled) == (Cloud115JobStatus.DONE, [])
+
+
+async def test_a_task_that_changed_since_it_was_shown_is_not_canceled(bench: JobBench) -> None:
+    """用户删了又自己加了同一个链接: 确认的不是这一条, 重新问."""
+    key = content_key(await _deleted_from_115(bench))
+    waiting = await bench.download("ABC-123")
+    bench.links.tasks[key] = replace(bench.links.tasks[key], added_at=datetime(2030, 1, 1, tzinfo=UTC))
+
+    again = await _confirm(bench, waiting)
+
+    _asked(again)
+    assert again.detail is not None and "有变化" in again.detail and bench.links.canceled == []
+    assert (await _confirm(bench, again)).status == Cloud115JobStatus.DONE
+
+
+async def test_a_task_another_transfer_is_using_is_not_canceled(bench: JobBench) -> None:
+    key = content_key(await _deleted_from_115(bench))
+    waiting = await bench.download("ABC-123")
+    plan = JobPlan(cloud=CloudProgress(hashes=[key])).model_dump(mode="json")
+    other = await bench.repo.cloud115_add_job(
+        Cloud115Job(kind=Cloud115JobKind.CLOUD, number="XYZ-001", match_key=match_key("XYZ-001"), plan=plan)
+    )
+    assert other.id is not None
+    await bench.repo.cloud115_change_job(other.id, status=Cloud115JobStatus.PROBLEM)
+
+    again = await _confirm(bench, waiting)
+
+    _asked(again)
+    assert again.detail is not None and "XYZ-001" in again.detail and bench.links.canceled == []
+
+
+async def test_being_throttled_while_canceling_keeps_the_confirmation(
+    bench: JobBench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = content_key(await _deleted_from_115(bench))
+    waiting = await bench.download("ABC-123")
+    real = bench.links.cancel
+    refused: list[str] = []
+
+    async def cancel(info_hashes: Sequence[str]) -> None:
+        if not refused:
+            refused.append("风控")
+            raise Throttled("太频繁")
+        await real(info_hashes)
+
+    monkeypatch.setattr(bench.links, "cancel", cancel)
+    stopped = await _confirm(bench, waiting)
+    cloud = plan_of(stopped).cloud
+    assert cloud is not None and cloud.confirmed_at is not None and bench.links.canceled == []
+
+    await bench.service.resume()
+
+    assert (await bench.settled(stopped)).status == Cloud115JobStatus.DONE and bench.links.canceled == [key]
+
+
+@pytest.mark.parametrize("auto", [False, True])
+async def test_a_blocking_old_task_is_replaced_only_when_allowed(bench: JobBench, auto: bool) -> None:
+    bench.change(replace_blocking_tasks=auto)
+    url = await _deleted_from_115(bench)
+
+    job = await bench.download("ABC-123")
+
+    if auto:
+        assert (job.status, bench.links.canceled) == (Cloud115JobStatus.DONE, [content_key(url)])
+        assert len(await bench.repo.cloud115_ops(0)) == 1
+    else:
+        _asked(job)
+        assert bench.links.canceled == []
+
+
+@pytest.mark.parametrize("doubt", ["no_marks", "old_record", "not_ours", "added_again"])
+async def test_the_setting_only_covers_tasks_we_can_recognise(bench: JobBench, doubt: str) -> None:
+    bench.change(replace_blocking_tasks=True)
+    key = content_key(await _deleted_from_115(bench))
+    if doubt == "added_again":
+        bench.links.tasks[key] = replace(bench.links.tasks[key], added_at=datetime(2030, 1, 1, tzinfo=UTC))
+    else:
+        changes: dict[str, dict[str, object]] = {
+            "no_marks": {"marks": {}},
+            "old_record": {"checked": False},
+            "not_ours": {"ours": []},
+        }
+        await _change_record(bench, **changes[doubt])
+
+    job = await bench.download("ABC-123")
+
+    _asked(job)
+    assert bench.links.canceled == [] and key in bench.links.tasks
+
+
+async def test_the_next_link_is_tried_before_asking(bench: JobBench) -> None:
+    key = content_key(await _deleted_from_115(bench))
+    other = bench.links.seed(magnet("b"), FILM)
+    await bench.post("ABC-123", "ABC-123 720p", (M, other))
+
+    job = await bench.download("ABC-123")
+
+    assert (job.status, bench.links.canceled) == (Cloud115JobStatus.DONE, [])
+    assert key in bench.links.tasks
 
 
 @pytest.mark.parametrize(("code", "problem"), [(10010, Cloud115JobProblem.NO_QUOTA), (911, None)])
