@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 from typing import Any, ClassVar
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import structlog.testing
@@ -1336,10 +1336,11 @@ _JP = {name: _THREE[name] for name in ("jp1", "jp2")}
 @pytest.mark.parametrize("site", ["javlibrary", "javten", "surugaya", "xslist"])
 def test_clearance_sites_are_paced_as_one_whole_site(site: str) -> None:
     """(fork) 要过盾的站: 不走默认出口; 自己配了多个出口、写了 exit 也整站一份."""
-    urls = {site: [f"https://{site}.test"]}
+    urls = {site: [f"https://{site}.test"], "dmm": ["https://dmm.test"]}  # dmm 是走默认出口的对照
     network = {"proxy_exits": _JP, "default_exits": ["jp1", "jp2"]}
     plain = HotSettings.model_validate({"network": network})
     router, _ = _router(plain, urls=urls)
+    assert router.plan_for("dmm.test") is not None
     assert router.plan_for(f"{site}.test") is None
     own = {site: {"proxy_exits": ["jp1", "jp2"], "rate_limit_scope": "site" if site == "javlibrary" else "exit"}}
     explicit = HotSettings.model_validate({"network": network, "scraping": {"site_config": own}})
@@ -1466,10 +1467,10 @@ async def test_connected_address_is_checked_only_for_direct_requests(
         response = Response()
         response.status_code, response.primary_ip = 200, address
         web = WebClient(proxy=proxy, limiters=RateLimiters(default_rate=1000))
-        stub_web_session(monkeypatch, web, AsyncMock(return_value=response))
+        stub_web_session(monkeypatch, web, Mock(request=AsyncMock(return_value=response)))
         request = web.request("GET", "http://public.example.com/a.jpg", egress=EgressPolicy())
         if proxy is None:
-            with pytest.raises(RequestError):
+            with pytest.raises(RequestError, match="内网"):
                 await request
         else:
             assert await request is response

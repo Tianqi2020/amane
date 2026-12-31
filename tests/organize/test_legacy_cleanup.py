@@ -6,9 +6,11 @@ import json
 import os
 import sys
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 from amane.db.models import Metadata
 from amane.library import (
@@ -802,8 +804,14 @@ def test_unreadable_source_dir_is_not_reported_vanished(
             raise exc
         return real(self, **kwargs)  # type: ignore[arg-type]
 
+    real_isdir = os.path.isdir
+
+    def isdir(path: str | os.PathLike[str]) -> bool:
+        return Path(path) != d and real_isdir(path)
+
     with monkeypatch.context() as patch:
         patch.setattr(Path, "stat", stat)
+        patch.setattr(os.path, "isdir", isdir)  # 出错时它只回假, 分不出「读不出」和「不在」
         plan = plan_film(_inputs(root, d))
     assert plan.film_skip is LegacySkipReason.SOURCE_DIR_MISSING
     assert "offline" in plan.film_skip_detail
@@ -859,7 +867,9 @@ def test_unread_snapshot_keeps_shared_files_after_the_other_title_left(
     d = root / "src" / "flat"
     first = _write(d / "AAA-001.mp4")
     second = _write(d / "BBB-002.mp4")
-    shared = _write(d / "poster.jpg")
+    buffer = BytesIO()  # 要是真图片: 认领前会看文件头
+    Image.new("RGB", (8, 8)).save(buffer, "JPEG")
+    shared = _write(d / "poster.jpg", buffer.getvalue())
 
     def broken(*_args: object) -> object:
         raise PermissionError("offline")
