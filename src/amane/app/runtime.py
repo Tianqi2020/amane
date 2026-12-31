@@ -1480,7 +1480,7 @@ def build_handlers(
         TaskType.CLEANUP: CleanupHandler(
             repo=repo, resource_store=resource_store, video_info=hot.video_info, hot_source=hot_source
         ),
-        TaskType.UPSCALE: UpscaleHandler(resource_store, hot, repo=repo),
+        TaskType.UPSCALE: UpscaleHandler(resource_store, hot, repo=repo, hot_source=hot_source),
         TaskType.POSTER_UPSCALE: PosterUpscaleHandler(
             repo,
             resource_store,

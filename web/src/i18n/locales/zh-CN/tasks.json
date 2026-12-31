@@ -381,6 +381,7 @@
       "outsideWindow": "不在运行窗口内, 未运行",
       "repairAborted": "连续下载失败, 已中止旧资源修复",
       "gpuBusy": "显存被翻译占用, 已停下",
+      "switchedOff": "超分开关已关掉, 已停下",
       "disabled": "超分未启用, 未运行",
       "upscaled": "已超分 {{value}}",
       "placed": "更新库内海报 {{value}}",
