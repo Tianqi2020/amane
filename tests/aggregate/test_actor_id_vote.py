@@ -63,15 +63,15 @@ def test_settle_after_merge() -> None:
 
 def test_name_only_pages_back_the_stored_value() -> None:
     """只凭名字采用的页不写编号, 但现值仍由它们给出时算它们的票."""
-    key, stored = "instagram", "https://www.instagram.com/shaka_yui"
-    claims = {"wikipedia": "shirasaka_yui"}
+    key, stored = "wikidata", "Q100"
+    claims = {"wikipedia": "Q200"}
     name_only = {"javstash": stored, "stashdb": stored}
-    assert pick_provider_id(key, claims, stored) == "shirasaka_yui"
+    assert pick_provider_id(key, claims, stored) == "Q200"
     # 现值只靠名字页撑着, 与另一来源组打平: 不采用 (用户 12-30)
     assert tie_unadopted(key, claims, stored, {**claims, **name_only})
     assert pick_provider_id(key, claims, stored, {**claims, **name_only}) is None
     # 名字页给的别的值不算数, 现值没有任何采用页给出时照换
-    assert pick_provider_id(key, claims, stored, {**claims, "javstash": "third"}) == "shirasaka_yui"
+    assert pick_provider_id(key, claims, stored, {**claims, "javstash": "Q300"}) == "Q200"
 
 
 def test_name_only_page_gives_no_vote_when_its_group_claimed_another_value() -> None:
@@ -135,13 +135,13 @@ def test_ids_of_a_spared_page_are_not_withdrawn(keep: tuple[str, ...], withdrawn
 def test_tie_between_source_groups_is_not_adopted(
     claims: dict[str, str], stored: str | None, backing: dict[str, str], unadopted: bool
 ) -> None:
-    assert tie_unadopted("twitter", claims, stored, {**claims, **backing}) is unadopted
+    assert tie_unadopted("tmdb", claims, stored, {**claims, **backing}) is unadopted
 
 
 def test_settle_drops_an_unadopted_tie() -> None:
     results = {
-        SiteName.WIKIPEDIA: ActorMetadata(name="甲", provider_ids={"twitter": "one"}),
-        SiteName.JAVSTASH: ActorMetadata(name="甲", provider_ids={"twitter": "two"}),
+        SiteName.WIKIPEDIA: ActorMetadata(name="甲", provider_ids={"tmdb": "one"}),
+        SiteName.JAVSTASH: ActorMetadata(name="甲", provider_ids={"tmdb": "two"}),
     }
     sites = [SiteName.WIKIPEDIA, SiteName.JAVSTASH]
     fetched = merge_actor_metadata(results, profile_sites=sites, image_sites=[])
@@ -153,4 +153,29 @@ def test_settle_drops_an_unadopted_tie() -> None:
         {s.value: m for s, m in results.items()},
         tied,
     )
-    assert "twitter" not in out.provider_ids and tied == {"twitter"}
+    assert "tmdb" not in out.provider_ids and tied == {"tmdb"}
+
+
+def test_social_accounts_keep_the_stored_value_on_a_tie() -> None:
+    """(fork, Q319 复核) 一人常有几个号: 打平时现值照留, 库里没有的新值照旧不写."""
+    claims = {"minnano": "other_one", "wikidata": "stored_one"}
+    assert not tie_unadopted("tmdb", claims, "stored_one", {})
+    assert not tie_unadopted("tmdb", {"minnano": "a", "wikidata": "b"}, "stored_one", {})
+    assert tie_unadopted("instagram", {"minnano": "a", "wikidata": "b"}, None, {})
+
+
+@pytest.mark.parametrize(("signed", "dropped"), [(["1010058"], False), (["1010058", "2"], True), ([], True)])
+def test_name_only_page_with_her_only_dmm_id_backs_the_stored_value(signed: list[str], dropped: bool) -> None:
+    """(fork, Q319 复核, 演员 2346) 名字页带着她唯一的 DMM 署名编号: 它给的现值不算「只凭名字」."""
+    claims = {"javstash": "Q2"}
+    backing = {"wikidata": "Q1", "minnano": "Q2"}
+    assert tie_unadopted("wikidata", claims, "Q1", backing, set() if dropped else {"wikidata"}) is dropped
+    adopted = {
+        "wikidata": ActorMetadata(name="x", provider_ids={"wikidata": "Q1", "fanza": "1010058"}),
+    }
+    current = AggregatedActor(provider_ids={"wikidata": "Q1"})
+    fetched = AggregatedActor(provider_ids={"wikidata": "Q2"}, id_claims={"wikidata": claims})
+    merged = settle_provider_ids(
+        AggregatedActor(provider_ids={"wikidata": "Q1"}), fetched, current, adopted, None, signed
+    )
+    assert ("wikidata" not in merged.provider_ids) is dropped
