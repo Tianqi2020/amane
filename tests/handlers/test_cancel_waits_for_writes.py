@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
+from amane.api.models.test_mode import TestModeClearResiduesRequest, TestModeSeenRequest
 from amane.api.routes import test_mode as test_mode_routes
 from amane.config import HotSettings
 from amane.handlers import (
@@ -280,10 +281,20 @@ async def test_cancel_waits_for_test_mode_undo_progress_record(
 
 
 @pytest.mark.parametrize(
-    ("name", "route"),
+    ("name", "route", "body"),
     [
-        pytest.param("commit_journal", test_mode_routes.commit_test_mode, id="清空测试模式记录"),
-        pytest.param("clear_residues", test_mode_routes.clear_test_mode_residues, id="清除测试模式残留"),
+        pytest.param(
+            "commit_journal",
+            test_mode_routes.commit_test_mode,
+            TestModeSeenRequest(through_seq=10**9),
+            id="清空测试模式记录",
+        ),
+        pytest.param(
+            "clear_residues",
+            test_mode_routes.clear_test_mode_residues,
+            TestModeClearResiduesRequest(paths=["x"]),
+            id="清除测试模式残留",
+        ),
     ],
 )
 async def test_cancel_waits_for_test_mode_purge(
@@ -292,6 +303,7 @@ async def test_cancel_waits_for_test_mode_purge(
     tmp_path: Path,
     name: str,
     route: Callable[..., Awaitable[object]],
+    body: object,
 ) -> None:
     async def no_tasks(**_k: object) -> list[object]:
         return []
@@ -305,7 +317,7 @@ async def test_cancel_waits_for_test_mode_purge(
         monkeypatch,
         test_mode_routes,
         name,
-        lambda: route(repo, SimpleNamespace(library_locks=locks)),
+        lambda: route(body, repo, SimpleNamespace(library_locks=locks)),
         lock=await locks.get(1),
     )
 

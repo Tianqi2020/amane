@@ -223,7 +223,10 @@ async def test_batch_delete_keeps_scrape_while_backfill_not_done(
     scrape = await _finished(repo, TaskType.SCRAPE)
     await _backfill(repo, status)
 
-    res = (await client.post("tasks/batch", json={"action": "delete", "status": ["done", "failed"]})).json()
+    seen = await _listed(client, "delete", "done") + await _listed(client, "delete", "failed")
+    res = (
+        await client.post("tasks/batch", json={"action": "delete", "status": ["done", "failed"], "seen_ids": seen})
+    ).json()
 
     assert res["skipped_retained"] == 1
     assert res["note"] == RETAINED_TASK_NOTE
@@ -383,7 +386,10 @@ async def test_deleting_backfill_record_keeps_pre_live_scrapes_again(
     old = await _finished_at(repo, TaskType.SCRAPE, live_sources - timedelta(days=3))
     await _backfill(repo, "done")
     body = {"action": "delete", "status": ["done"], "type": ["sources_backfill"]}
-    first = (await client.post("tasks/batch", json=body)).json()
+    scope = await client.get(
+        "tasks/batch/scope", params={"action": "delete", "status": "done", "type": "sources_backfill"}
+    )
+    first = (await client.post("tasks/batch", json=body | {"seen_ids": scope.json()["ids"]})).json()
     assert first["affected"] == 1
 
     res = (

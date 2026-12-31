@@ -71,11 +71,10 @@ async def cleanup_orphans(
             seen=digest(_orphan_keys(scans)),
         )
 
-    # (fork) 只删预演时看到的那一批
-    require_seen(req.seen, _orphan_keys(await repo.find_orphan_facets(kinds, retry_sites=sites)))
-
     if await repo.has_active_tasks():
         raise HTTPException(status_code=409, detail=BUSY_DETAIL)
+    # (fork) 只删预演时看到的那一批
+    require_seen(req.seen, _orphan_keys(await repo.find_orphan_facets(kinds, retry_sites=sites)))
     try:
         backup = await asyncio.to_thread(
             backup_sqlite_database,

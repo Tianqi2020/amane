@@ -246,7 +246,13 @@ async def test_left_behind_and_relocate(desk: Desk) -> None:
         await desk.repo.cloud115_add_job(job)
 
     left = (await desk.client.get(f"{URL}/left-behind")).json()
-    assert left == {"folder": str(desk.home / "取回"), "films": 2, "size": 10, "places": [str(old)]}
+    assert left == {
+        "folder": str(desk.home / "取回"),
+        "films": 2,
+        "size": 10,
+        "places": [str(old)],
+        "seen": left["seen"],
+    }
     stay = (await desk.client.get(f"{URL}/left-behind", params={"folder": str(old)})).json()
     assert (stay["folder"], stay["films"], stay["places"]) == (str(old), 0, [])
     assert (await desk.client.post(f"{URL}/relocate", json={"seen": "old"})).status_code == 409
@@ -350,7 +356,7 @@ async def test_cloud_films_can_follow_a_new_folder(desk: Desk) -> None:
     assert (await desk.status())["cloud_folder"] == "/云下载/Amane"
 
     left = (await desk.client.get(f"{URL}/cloud-left-behind")).json()
-    assert left == {"folder": "/云下载/Amane", "films": 1, "size": 5, "places": ["/旧"]}
+    assert left == {"folder": "/云下载/Amane", "films": 1, "size": 5, "places": ["/旧"], "seen": left["seen"]}
     stay = (await desk.client.get(f"{URL}/cloud-left-behind", params={"folder": "旧/"})).json()
     assert (stay["folder"], stay["films"]) == ("/旧", 0)
     assert (await desk.client.post(f"{URL}/cloud-move", json={"seen": "old"})).status_code == 409
