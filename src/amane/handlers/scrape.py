@@ -322,7 +322,7 @@ from .preferred_content_id import library_preferred_ids  # (fork)
 from .protocol import FollowupTask, TaskHandler, TaskResult
 from .rescue_failures import named_site_answers, record_rescue_report  # (fork)
 from .scrape_cover import run_cover_round, with_thumb_sources  # (fork) 封面兜底
-from .scrape_keep import fields_left_without_images  # (fork) 没取到图时不清掉现有的
+from .scrape_keep import fields_left_without_images, restored_images  # (fork) 没取到图时不清掉现有的
 from .scrape_parts import (  # (fork) 按部分重刮
     IMAGE_FIELDS,
     PartsScope,
@@ -1843,6 +1843,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if payload.offline and scope.images and prior is not None
             else {}
         )
+        if payload.offline and scope.images and prior is not None:  # (fork, Q573)
+            found = await self.restorable_images(prior, {**(prior.raw or {}), **result.raw}, result.metadata)
+            image_drifted = {**image_drifted, **{name: {} for name in found}}
 
         # (fork) 图片步没做完: 会被改掉的库里图片字段保持原值 (免得本地裁好的海报被外站小图地址盖掉), 过一会只重做图片
         image_incomplete = image_step_failed or bool(local_failures)
@@ -1914,6 +1917,17 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 },
                 images_hot.scraping.download_resources,
             )
+            # (fork, Q573) 现用网址已经是占位图、这次也只给占位图: 换回记过的那张
+            restored = await restored_images(
+                self._resource_store,
+                lineage_runtime.get_store(),
+                prior,
+                {**(prior.raw or {}), **incoming_raw},
+                {MetadataField.THUMB_URLS: thumb_out, MetadataField.POSTER_URLS: poster_out},
+                images_hot.scraping.download_resources,
+            )
+            thumb_out = restored.get(MetadataField.THUMB_URLS, thumb_out)
+            poster_out = restored.get(MetadataField.POSTER_URLS, poster_out)
         # (fork) 保持库里现值的字段里出自「另一部片」的部分撤下, 那些字段改为照写
         keep_back = _Withdrawal.of(
             result,
@@ -4465,6 +4479,24 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             await record_materialized(store, meta, inputs, task_id=get_task_id(), covers=covers, hd=hd)
         except Exception:
             current().warning("image materialization record failed", number=meta.number, exc_info=True)
+
+    async def restorable_images(
+        self, prior: Metadata, raw: Mapping[str, Any], candidate: AggregatedMetadata
+    ) -> dict[str, list[str]]:
+        """(fork, Q573) 现用网址是占位图、能换回记过的那张的图片字段 (``scrape_keep.restored_images``); 出错当没有."""
+        try:
+            found = await restored_images(
+                self._resource_store,
+                lineage_runtime.get_store(),
+                prior,
+                raw,
+                {MetadataField.THUMB_URLS: candidate.thumb_urls, MetadataField.POSTER_URLS: candidate.poster_urls},
+                self._hot().scraping.download_resources,
+            )
+        except Exception:
+            current().warning("placeholder cover lookup failed", number=prior.number, exc_info=True)
+            return {}
+        return {str(field): urls for field, urls in found.items() if str(field) not in (prior.locked_fields or [])}
 
     async def settled_covers(self, prior: Metadata, candidate: AggregatedMetadata) -> set[str]:
         """(fork) 缓存里就能断定不会换掉现用封面的候选 (``cover_orient.settled_hd_covers``); 出错当没有."""

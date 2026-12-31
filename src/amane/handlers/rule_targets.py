@@ -109,6 +109,7 @@ from ..lineage.translation_link import made_from_voided_text
 from ..llm.translator import echoes_source
 from ..media.cover_orient import digital_over_dvd_possible, is_dmm_dvd, is_dmm_normal, is_hd_host
 from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, UNREADABLE_NOTE, USED_NOTE
+from ..media.placeholders import is_placeholder_url
 from ..parsing.bio_template import figures_only  # (fork)
 from ..parsing.bio_text import not_intro_tagline
 from ..parsing.duration import MGS_RUNTIME_SITES
@@ -2051,3 +2052,29 @@ async def _part7a_aggregate_films(repo: Repository, lineage: LineageStore, sourc
 MOVIE_TARGETS["part7a-parsers"] = _films_reparse_changes("part7a-parsers")
 MOVIE_TARGETS["part7a-aggregate"] = _part7a_aggregate_films
 MOVIE_TARGETS["part7a-reparse-gaps"] = _films_reparse_changes("part7a-reparse-gaps")
+
+
+async def _placeholder_covered_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q573) 首张封面 / 海报网址下不出图、而第二层记过这个字段有过别的首选网址的片 (能不能换回由 ``restored_images`` 定)."""
+    conn = await lineage.connection()
+    earlier: dict[tuple[str, str, str], set[str]] = {}
+    async with conn.execute(
+        f"SELECT number, variant, field, value FROM {VALUES} "
+        "WHERE field IN ('thumb_urls', 'poster_urls') AND item_index = 0 AND value IS NOT NULL"
+    ) as cursor:
+        async for number, variant, field, value in cursor:
+            earlier.setdefault((number, variant, field), set()).add(json.loads(value))
+    doubtful: dict[int, set[str]] = {}
+    async for metadata_id, number, variant, thumb, poster in repo.iter_live_covers():
+        for field, url in (("thumb_urls", thumb), ("poster_urls", poster)):
+            if url and url.startswith("http") and earlier.get((number, variant, field), set()) - {url}:
+                doubtful.setdefault(metadata_id, set()).add(url)
+    fine = await repo.urls_with_image({url for urls in doubtful.values() for url in urls})
+    return {
+        metadata_id
+        for metadata_id, urls in doubtful.items()
+        if any(is_placeholder_url(u) or u not in fine for u in urls)
+    }
+
+
+MOVIE_TARGETS["part7a-placeholder-cover"] = _placeholder_covered_films

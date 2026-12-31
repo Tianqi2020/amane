@@ -201,6 +201,39 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                 if metadata_id is not None and raw:
                     yield metadata_id, tags or [], raw
 
+    async def iter_live_covers(self) -> AsyncIterator[tuple[int, str, str, str | None, str | None]]:
+        """(fork) 没弃置的影片 (id, 番号, 版本, 首张封面网址, 首张海报网址), 按 id 分批读."""
+        last = 0
+        while True:
+            async with self._session() as session:
+                rows = (
+                    await session.exec(
+                        select(Metadata)
+                        .where(col(Metadata.id) > last, col(Metadata.discarded_at).is_(None))
+                        .order_by(col(Metadata.id))
+                        .limit(500)
+                    )
+                ).all()
+            if not rows:
+                return
+            last = rows[-1].id or last
+            for meta in rows:
+                if meta.id is not None:
+                    thumb, poster = next(iter(meta.thumb_urls or []), None), next(iter(meta.poster_urls or []), None)
+                    yield meta.id, meta.number, meta.variant or "", thumb, poster
+
+    async def urls_with_image(self, urls: Collection[str]) -> set[str]:
+        """(fork) 这些网址里有资源记录、且没打占位图标记的."""
+        ordered = list(urls)
+        found: set[str] = set()
+        async with self._session() as session:
+            for start in range(0, len(ordered), 500):
+                stmt = select(col(Resource.url), col(Resource.meta)).where(
+                    col(Resource.url).in_(ordered[start : start + 500])
+                )
+                found |= {url for url, meta in (await session.exec(stmt)).all() if "placeholder" not in (meta or {})}
+        return found
+
     async def iter_live_texts(self) -> AsyncIterator[tuple[int, str, str, dict]]:
         """(fork) 没弃置的影片 (id, 标题, 简介, raw), 按 id 分批读."""
         last = 0

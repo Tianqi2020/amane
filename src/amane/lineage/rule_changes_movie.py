@@ -208,6 +208,12 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
         "",
         "重新解析补上以前不支持的九个来源和挂在旧快照上的网页 (Q521)",
     ),
+    (
+        "part7a-placeholder-cover",
+        "2026-12-31T18:00:00Z",
+        "",
+        "来源把图片地址换成占位图时保留原图, 已经被换掉的换回来 (Q573)",
+    ),
 )
 # fmt: on
 
@@ -351,6 +357,7 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "part7a-parsers",
         "part7a-aggregate",
         "part7a-reparse-gaps",
+        "part7a-placeholder-cover",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.
