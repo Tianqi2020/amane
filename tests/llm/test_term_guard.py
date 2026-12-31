@@ -286,3 +286,14 @@ def test_name_only_annotating_a_role_may_be_dropped(text: str, required: bool, s
 )
 def test_library_wide_three_letter_names_still_need_a_word_start(text: str, found: list[str]) -> None:
     assert known_names_in(text, ["はるか"]) == found
+
+
+def test_short_hiragana_name_after_kanji_and_particle() -> None:
+    """(fork) 「名前はゆり」「媚薬をうたに」: 汉字后的单字助词也算词界, 要换占位符."""
+    assert protect("全て知っている。名前はゆり。28歳。", ["ゆり"]).terms == ("ゆり",)
+    for particle in "をはがでもへや":
+        assert protect(f"名前{particle}ゆり。", ["ゆり"]).terms == ("ゆり",), particle
+    assert protect("運命のであいが", ["あい"]).terms == ()  # 前面的助词接在平假名后面: 是词的一部分
+    for text, name in [("強がりな性格", "りな"), ("怖がるな", "るな"), ("嫌がるか", "るか")]:
+        assert protect(text, [name]).terms == (), text
+    assert protect("町田がりんを襲い", ["りん"]).terms == ("りん",)

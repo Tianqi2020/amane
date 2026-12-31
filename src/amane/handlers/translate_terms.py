@@ -320,7 +320,7 @@ def given_name_tokens(names: Iterable[str], text: str) -> list[str]:
     另一种假名), 后面是词界或常见助词 / 称呼 (「はるかは」「さりちゃん」), 且是本片演员某个写法 (展示名、别名) 的结尾 (比整名短、至少 2 字).
     这样的词是这位演员的名, 译文必须原样保留 (模型会把它意译成汉字); 不是名字的假名词不会是演员写法的结尾.
 
-    平假名串前面也可能连着助词 (「元モデルのひかるの」): 去掉开头一个助词的写法也算候选. (fork) 平假名串紧挨在汉字后面
+    平假名串前面也可能连着助词 (「元モデルのひかるの」): 去掉开头一个助词的写法也算候选. (fork) 平假名串紧挨在汉字 (含「々」) 后面
     (「妻のゆう」「父親とれむ」) 时, 只认去掉开头助词以后的写法: 不以助词开头的多是送假名. 几个候选都是某个写法的结尾时, 取在那个写法里
     前面正好是汉字 / 另一种文字的 (「紺野ひかる」的「ひかる」), 胜过只是全假名读音的结尾 (「こんのひかる」的「のひかる」); 都一样时取靠前 (长) 的."""
     pool = [n.strip() for n in names if n and n.strip()]
@@ -337,6 +337,8 @@ def given_name_tokens(names: Iterable[str], text: str) -> list[str]:
             ends += [run[: -len(p)] for p in _PARTICLES if run.endswith(p) and len(run) > len(p)]
             headless = [t[1:] for t in ends if len(t) > 1 and t[0] in _LEADING_PARTICLES]
             ends = [t for t in headless if t not in _PLAIN_WORDS] if glued else ends + headless
+            # (fork) 「名+称呼+助词」(「りなちゃんに」) 剥掉助词后还带称呼: 再剥一层
+            ends += [t[: -len(h)] for t in ends if t != run for h in ("ちゃん", "さん", "くん") if t.endswith(h)]
         best, level = "", 0
         for token in ends:
             if not _MIN_TOKEN <= len(token) <= _MAX_TOKEN or token in found or token in _PARTICLES:

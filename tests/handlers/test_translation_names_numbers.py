@@ -274,9 +274,20 @@ async def test_old_plot_cache_row_keyed_before_the_term_table_grew(tmp_path: Pat
     """(fork, A-04) 旧原文的缓存行只有旧写法 (没换占位符) 时, 也算这部片译过."""
     cache = TranslationCache(tmp_path / "translations.db")
     try:
-        await cache.put("架空花子は駅へ。旧。", Language.ZH_CN, MetadataField.PLOT, "prompt", "旧译文", "m")
+        await cache.put("⟦T1⟧と架空月子は駅へ。旧。", Language.ZH_CN, MetadataField.PLOT, "prompt", "旧译文", "m")
         translator = LLMTranslator(AsyncMock(), cache, rate_limit=1000)
-        terms = (["架空花子"], [], [])
-        assert await ScrapeHandler._old_plot_cached(translator, ["架空花子は駅へ。旧。"], Language.ZH_CN, terms)
+        terms = (["架空花子", "架空月子"], [], [])
+        assert await ScrapeHandler._old_plot_cached(translator, ["架空花子と架空月子は駅へ。旧。"], Language.ZH_CN, terms)
     finally:
         await cache.close()
+
+
+def test_lost_short_name_after_kanji_and_particle_is_reported() -> None:
+    """ARBB-047: 「名前はゆり」的名被译成汉字要查得出."""
+    assert "name_lost" in _codes("她的名字叫百合。", "名前はゆり。", ("ゆり",))
+
+
+@pytest.mark.parametrize("suffix", ["ちゃんに", "さんの", "くんと"])
+def test_given_name_before_honorific_and_particle(suffix: str) -> None:
+    """名的假名写法只在全平假名读音里有时, 「名+称呼+助词」也认得出."""
+    assert given_name_tokens(["日向理名", "ひなたりな"], f"3年生のりな{suffix}ドビューっと。") == ["りな"]
