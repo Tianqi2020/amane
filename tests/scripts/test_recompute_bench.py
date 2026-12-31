@@ -23,7 +23,16 @@ def _data_dir(path: Path) -> Path:
     copy_schema(path / "amane.db")
     with closing(sqlite3.connect(path / "amane.db")) as con:
         con.execute("PRAGMA journal_mode=WAL")
+    (path / bench.COPY_MARKER).touch()
     return path
+
+
+def test_refuses_an_unmarked_data_dir(tmp_path: Path) -> None:
+    """启动方式任意、当时没开着的在用目录: 没有标记就不跑."""
+    data = _data_dir(tmp_path / "live")
+    (data / bench.COPY_MARKER).unlink()
+    with pytest.raises(SystemExit, match="标记文件"):
+        bench.check_data_dir(data)
 
 
 def test_accepts_an_idle_copy(tmp_path: Path) -> None:
@@ -56,5 +65,6 @@ def test_refuses_a_database_that_is_open(tmp_path: Path) -> None:
 
 
 def test_refuses_a_directory_without_a_database(tmp_path: Path) -> None:
+    (tmp_path / bench.COPY_MARKER).touch()
     with pytest.raises(SystemExit, match=r"没有 amane\.db"):
         bench.check_data_dir(tmp_path)

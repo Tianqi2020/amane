@@ -163,20 +163,23 @@ def test_modified_migrations_are_checked_when_their_code_changes(tmp_path: Path)
     def run(*args: str) -> None:
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=tmp_path, check=True)
 
-    def migration(body: str, doc: str = "旧") -> str:
-        return f'"""{doc}"""\nfrom alembic import op\n\n\ndef upgrade() -> None:\n    {body}\n'
+    def migration(body: str, doc: str = "旧", down: str = "a") -> str:
+        head = f'from alembic import op\n\nrevision = "r"\ndown_revision: str | None = "{down}"\n'
+        return f'"""{doc}"""\n{head}\n\ndef upgrade() -> None:\n    {body}\n'
 
     folder = tmp_path / check.MIGRATIONS
     folder.mkdir(parents=True)
     update = 'op.execute("UPDATE actors SET name = 1")'
     (folder / "edited.py").write_text(migration("pass"), encoding="utf-8")
     (folder / "reworded.py").write_text(migration(update), encoding="utf-8")
+    (folder / "rebased.py").write_text(migration(update), encoding="utf-8")
     run("init", "-q")
     run("add", "-A")
     run("commit", "-qm", "base")
     (folder / "edited.py").write_text(migration(update), encoding="utf-8")
     (folder / "reworded.py").write_text(migration(update + "  # 注释", doc="新"), encoding="utf-8")
+    (folder / "rebased.py").write_text(migration(update, down="b"), encoding="utf-8")
     run("commit", "-qam", "change")
-    changes = [("M", f"{check.MIGRATIONS}edited.py"), ("M", f"{check.MIGRATIONS}reworded.py")]
+    changes = [("M", f"{check.MIGRATIONS}{name}.py") for name in ("edited", "reworded", "rebased")]
     why = check.migration_changes(tmp_path, "HEAD~1", "HEAD", changes)
     assert why == ["迁移 edited.py 有改数据的语句 (改了已有的迁移)"]

@@ -2,7 +2,7 @@
 """(fork) CI 检查: 改了影片 / 分类 / 演员规则文件的 PR 要登记规则变更, 或在正文写明不影响已有数据.
 
 影片规则文件与登记表都在 ``src/amane/lineage/rule_changes_movie.py`` (``MOVIE_RULE_PATHS`` / ``MOVIE_RULE_EXCLUDES`` / ``MOVIE_RULES``).
-改了规则文件时, 登记表里要有新增的登记才算登记 (影片 / 分类: 新编号、旧编号改了生效时刻, 影片另算新增的补取 / 重新解析;
+改了规则文件时, 登记表里要有新增的登记才算登记 (影片 / 分类: 要有新编号, 改旧编号的生效时刻或给它加站不算;
 演员: ``rule_changes.py`` 里新增了 ``subject="actor"`` 的登记). 只改了登记表文件里的别的内容不算.
 另外提醒 (只警告, 不让 CI 失败): 改了某个站的解析, 而它的旧快照既不能用存着的原文重新解析 (``sources/reparse.py``), 这次又没登记
 补取 (``MOVIE_RULES_REFETCH``), 库里按旧解析取到的值会一直留着. 确实不影响已有值的写 ``rule-change(site): none <理由>``.
@@ -65,20 +65,21 @@ def registers_actor_rule(diff: str) -> bool:
     return any(line.startswith("+") and 'subject="actor"' in line for line in diff.splitlines())
 
 
-def table_entries(source: str) -> set[tuple[str, ...]]:
-    """影片 / 分类登记表里算「登记」的条目: (编号, 生效时刻) 与补取 / 重新解析的 (编号, 站). 源码为空时没有条目."""
+def table_entries(source: str) -> set[str]:
+    """影片 / 分类登记表里出现过的登记编号 (含只在补取 / 重新解析表里的). 源码为空时没有."""
     namespace: dict[str, Any] = {}
     exec(compile(source, "registry", "exec"), namespace)  # 登记表只放纯数据
-    found: set[tuple[str, ...]] = set()
+    found: set[str] = set()
     for name in ("MOVIE_RULES", "FACET_RULES"):
-        found |= {(name, row[0], row[1]) for row in namespace.get(name, ())}
+        found |= {row[0] for row in namespace.get(name, ())}
     for name in ("MOVIE_RULES_REFETCH", "MOVIE_RULES_REPARSE"):
-        found |= {(name, rule, site) for rule, sites in namespace.get(name, {}).items() for site in sites}
+        found |= set(namespace.get(name, {}))
     return found
 
 
 def registers_table_rule(before: str, after: str) -> bool:
-    """影片 / 分类登记表这次有没有新增登记 (``before`` / ``after``: 改动前后登记表的源码)."""
+    """影片 / 分类登记表这次有没有新编号 (``before`` / ``after``: 改动前后登记表的源码). 只有新编号会触发自动重跑:
+    改旧编号的生效时刻、给旧编号加站都不算."""
     return bool(table_entries(after) - table_entries(before))
 
 
@@ -167,9 +168,13 @@ def main(argv: Sequence[str]) -> int:
     registered = registers_actor_rule(registry_diff.stdout)
     actor_changed = changed if registered else [f for f in changed if f != ACTOR_REGISTRY]
 
+    forked = subprocess.run(
+        ["git", "merge-base", argv[1], "HEAD"], capture_output=True, text=True, check=True, cwd=root
+    ).stdout.strip()  # 与上面的三点比较同一个基点: 基线分支之后自己加的登记不算数
+
     def source_at_base(path: str) -> str:
         shown = subprocess.run(
-            ["git", "show", f"{argv[1]}:{path}"], capture_output=True, encoding="utf-8", check=False, cwd=root
+            ["git", "show", f"{forked}:{path}"], capture_output=True, encoding="utf-8", check=False, cwd=root
         )
         return shown.stdout if shown.returncode == 0 else ""
 

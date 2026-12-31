@@ -39,7 +39,7 @@ def resolve_source(args: list[str]) -> str:
     source = args[0] if args else os.environ.get(ENV_DSN, "")
     if not source:
         sys.exit(__doc__)
-    if not source.startswith("postgres"):
+    if not source.lower().startswith("postgres"):  # 协议名不分大小写
         return source
     parts = urlsplit(source)
     if args and (parts.password is not None or "password" in parse_qs(parts.query)):

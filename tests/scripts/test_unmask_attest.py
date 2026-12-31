@@ -31,6 +31,7 @@ def test_password_is_taken_from_the_environment_only(monkeypatch: pytest.MonkeyP
         "postgresql://u:fake-pass@h/db",
         "postgresql+asyncpg://u:fake-pass@h/db",
         "postgres://u@h/db?password=fake-pass",
+        "PostgreSQL://u:fake-pass@h/db",
     ):
         with pytest.raises(SystemExit) as refused:
             resolve([dsn])

@@ -123,6 +123,9 @@ def new_registrations(
     return why
 
 
+_CHAIN_NAMES = frozenset({"revision", "down_revision", "branch_labels", "depends_on"})
+
+
 def _upgrade_body(tree: ast.Module) -> ast.Module:
     """去掉只有 ``downgrade`` 用到的顶层函数与常量."""
     named: dict[str, ast.stmt] = {}
@@ -301,9 +304,20 @@ def changes_data(source: str) -> bool:
     return False
 
 
+def _chain_only(node: ast.stmt) -> bool:
+    if isinstance(node, ast.Assign):
+        targets = node.targets
+    elif isinstance(node, ast.AnnAssign):
+        targets = [node.target]
+    else:
+        return False
+    return all(isinstance(t, ast.Name) and t.id in _CHAIN_NAMES for t in targets)
+
+
 def upgrade_code(source: str) -> str:
-    """迁移里跟 ``upgrade`` 有关的代码, 不含排版、注释与文档字符串; 用来认「改过代码」."""
+    """迁移里跟 ``upgrade`` 有关的代码, 不含排版、注释、文档字符串与迁移链编号; 用来认「改过代码」."""
     tree = _upgrade_body(ast.parse(source))
+    tree.body = [node for node in tree.body if not _chain_only(node)]  # (fork) 合并时改接迁移链不算改代码
     for node in ast.walk(tree):
         if isinstance(node, ast.Module | ast.FunctionDef | ast.ClassDef) and node.body:
             first = node.body[0]
