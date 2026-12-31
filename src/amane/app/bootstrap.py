@@ -695,6 +695,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
 
     async def _release_want_writing() -> None:
         # (fork, Q541) 被强杀时写到一半的「我想要」按写入意图退回待办; 不等下一个同步任务 (没有别的片到期就永远不排)
+        if worker_running():  # 「再试一次」: 正在写的行不能当残留退回
+            raise RuntimeError("有任务正在跑, 请重启程序")
         released = await repo.download_jl_reset_writing(datetime.now(UTC))
         if released:
             logger.warning("javlibrary want left in writing released", count=released)
