@@ -92,7 +92,7 @@ from ..config import HotSettings
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.actor.avbase_credits import label_alias
 from ..crawlers.actor.minnano_overview import parse_minnano_overview
-from ..crawlers.editions import EditionKind
+from ..crawlers.editions import FORMAT_KINDS, EditionKind, marker_kind
 from ..crawlers.models import FilmActor, MediaMetadata
 from ..crawlers.parsing import fold_number
 from ..db.actor_person import locked_fields_of
@@ -1966,3 +1966,43 @@ async def _hmv_cast_films(repo: Repository, lineage: LineageStore, sources: Sour
 
 
 MOVIE_TARGETS["costar-hmv-corroborate"] = _hmv_cast_films
+
+
+def _films_with_sites(
+    sites: frozenset[str],
+) -> Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]:
+    async def pick(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+        return {
+            metadata_id
+            async for metadata_id, _, raw in repo.iter_live_raws()
+            if any(key.split(":", 1)[0] in sites for key in raw or {})
+        }
+
+    return pick
+
+
+async def _part7a_aggregate_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork) 有存档 MGS 评分、官网图名带编号的 nagae 快照、或标题带蓝光 / 租赁标记的快照的片."""
+    out: set[int] = set()
+    async for metadata_id, _, raw in repo.iter_live_raws():
+        for key, snapshot in (raw or {}).items():
+            if not isinstance(snapshot, Mapping):
+                continue
+            site = key.split(":", 1)[0]
+            if (
+                (site == "wayback_mgstage" and snapshot.get("score") is not None)
+                or site == "nagae"
+                or marker_kind(snapshot.get("title")) in FORMAT_KINDS
+            ):
+                out.add(metadata_id)
+                break
+    return out
+
+
+MOVIE_TARGETS["part7a-parsers"] = _films_with_sites(
+    frozenset({"deeps", "hmv", "avbase", "surugaya", "avwiki", "javtrailers"})
+)
+MOVIE_TARGETS["part7a-aggregate"] = _part7a_aggregate_films
+MOVIE_TARGETS["part7a-reparse-gaps"] = _films_with_sites(
+    frozenset({"dmm", "wayback_dmm", "javdb", "javlibrary", "javbus", "avbase", "deeps", "javdatabase", "jptt"})
+)

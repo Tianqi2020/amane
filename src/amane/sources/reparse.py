@@ -472,7 +472,8 @@ async def _snapshot_pages(sources: SourcesStore, snapshot_id: int) -> list[Store
         if pages := await _stored_pages(sources, current):
             return pages
         async with conn.execute(
-            f"SELECT id FROM {SNAPSHOTS} WHERE superseded_by = ? AND id < ? ORDER BY id DESC LIMIT 1", [current, current]
+            f"SELECT id FROM {SNAPSHOTS} WHERE superseded_by = ? AND id < ? ORDER BY id DESC LIMIT 1",
+            [current, current],
         ) as cursor:
             older = await cursor.fetchone()
         if older is None:
