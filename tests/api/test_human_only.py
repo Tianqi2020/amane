@@ -249,6 +249,7 @@ _DATA_DESTROYING = [
     ("POST", "metadata/discard/movie-nfo/backfill", {}),
     ("POST", "metadata/discard/data-pack/backfill", {}),
     ("POST", "downloads", {"numbers": ["ABC-001"]}),
+    ("POST", "cloud115/jobs/1/replace-old-task", {"old_tasks_token": "x"}),
     ("POST", "downloads/cancel", {"numbers": ["ABC-001"]}),
     ("POST", "downloads/research", {"numbers": ["ABC-001"]}),
     ("DELETE", "downloads/ABC-001", None),

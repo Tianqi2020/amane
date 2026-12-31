@@ -126,6 +126,15 @@ def blocked_token(blocked: list[BlockedLinks]) -> str:
     return hashlib.sha1("\n".join(lines).encode(), usedforsecurity=False).hexdigest()
 
 
+class Cancelling(BaseModel):
+    """(fork) 正要撤的旧任务: 撤之前先记下, 应答丢了或程序中途没了也补得出记录."""
+
+    entries: list[BlockedLinks]
+    """只含撤之前列表里还在的那几条."""
+    why: str
+    auto: bool = False
+
+
 class CloudProgress(BaseModel):
     """云下载进行到哪一步."""
 
@@ -176,6 +185,8 @@ class CloudProgress(BaseModel):
     """(fork) 撤过的旧任务编号: 撤完重交仍说已有的, 不再自动撤."""
     held: list[str] = Field(default_factory=list)
     """(fork) 撤之前发现变了、或别的件在用的任务编号: 设置开着也等用户点."""
+    cancelling: Cancelling | None = None
+    """(fork) 撤旧任务的请求要发了、还没核实结果; 记完账清掉."""
 
 
 class JobPlan(BaseModel):

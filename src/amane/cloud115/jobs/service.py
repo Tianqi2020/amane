@@ -368,7 +368,7 @@ class JobService:
                 variant=row.variant,
                 match_key=row.match_key,
                 metadata_id=row.metadata_id,
-                plan=_skipping(cloud),
+                plan=_skipping(cloud.model_copy(update={"cancelling": None})),  # 账由旧的那一件补
             )
         )
 

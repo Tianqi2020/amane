@@ -127,7 +127,7 @@ export function useTransferActions() {
     }),
     replaceOld: useAppMutation({
       mutationOptions: cloud115JobsReplaceOldTaskMutation(),
-      successToast: queued,
+      successToast: (data) => (data.changed > 0 ? queued(data) : null), // (fork) 对不上时什么都没排
       toastKind: "submitted",
       onSuccess,
     }),

@@ -14,6 +14,7 @@ from amane.cloud115.api import Rejected, Throttled, Unreachable
 from amane.cloud115.classify import match_key
 from amane.cloud115.cloud_download.api import AddedLink, AddOutcome
 from amane.cloud115.cloud_download.links import content_key
+from amane.cloud115.jobs import service as job_service
 from amane.cloud115.jobs.cloud_move import cloud_left_behind
 from amane.cloud115.jobs.records import CloudProgress, JobPlan, blocked_token, plan_of
 from amane.db.cloud115_models import (
@@ -810,3 +811,49 @@ async def test_a_move_killed_before_it_was_noted_is_settled(bench: JobBench, mon
 
     assert again.status == Cloud115JobStatus.DONE
     assert await bench.repo.cloud115_pending_ops() == []
+
+
+@pytest.mark.parametrize("auto", [True, False], ids=["auto", "confirmed"])
+async def test_a_cancel_whose_reply_is_lost_is_still_recorded(
+    bench: JobBench, monkeypatch: pytest.MonkeyPatch, auto: bool
+) -> None:
+    """(fork) 115 撤成了、应答丢了: 恢复后补 1 条记录, 照原来那一组重交."""
+    url = await _deleted_from_115(bench)
+    key = content_key(url)
+    cancel = bench.links.cancel
+    lost: list[bool] = []
+
+    async def cancel_then_time_out(info_hashes: Sequence[str]) -> None:
+        await cancel(info_hashes)
+        if not lost:
+            lost.append(True)
+            raise Unreachable("Timeout")
+
+    monkeypatch.setattr(bench.links, "cancel", cancel_then_time_out)
+    monkeypatch.setattr(job_service, "_OFFLINE_WAIT_S", 0.0)  # 断线后马上接着做
+    if auto:
+        bench.change(replace_blocking_tasks=True)
+        done = await bench.download("ABC-123")
+    else:
+        done = await _confirm(bench, await bench.download("ABC-123"))
+
+    assert lost and done.status == Cloud115JobStatus.DONE
+    (record,) = await bench.repo.cloud115_ops(0)
+    assert (record.file_id, record.path_before) == (key, url)
+    assert [link for links in bench.links.added for link in links][-1:] == [url]
+    after = plan_of(done).cloud
+    assert after is not None and after.cancelling is None and after.tried == []
+    assert "已撤掉" in after.notes[-1]
+
+
+async def test_a_task_without_a_save_folder_is_never_canceled_unasked(bench: JobBench) -> None:
+    """(fork) 115 没给保存位置, 认不出它的文件在哪: 设置开着也停下问."""
+    key = content_key(await _deleted_from_115(bench))
+    bench.links.tasks[key] = replace(bench.links.tasks[key], folder_id=None)
+    bench.change(replace_blocking_tasks=True)
+
+    waiting = await bench.download("ABC-123")
+
+    _asked(waiting)
+    assert waiting.detail is not None and "没给这条任务的保存位置" in waiting.detail
+    assert bench.links.canceled == [] and key in bench.links.tasks
