@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 from contextlib import suppress  # (fork)
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -688,6 +689,14 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     except Exception:
         logger.warning("partial backup check failed", exc_info=True)
     await steps.run("organize_intents", "启动时整理中断对账没做成", _reconcile_organize, None)
+
+    async def _release_want_writing() -> None:
+        # (fork, Q541) 被强杀时写到一半的「我想要」按写入意图退回待办; 不等下一个同步任务 (没有别的片到期就永远不排)
+        released = await repo.download_jl_reset_writing(datetime.now(UTC))
+        if released:
+            logger.warning("javlibrary want left in writing released", count=released)
+
+    await steps.run("want_writing", "启动时没能恢复写到一半的「我想要」", _release_want_writing, None)
     # (fork) 上次被强杀的查重回收 / 删除 / 弃置 / 撤销弃置: 收尾或退回, 结果挂到界面告警
     recovered = await recover_interrupted_ops(repo)
     raise_recovery_alert(alerts, recovered, offline=offline_count())
