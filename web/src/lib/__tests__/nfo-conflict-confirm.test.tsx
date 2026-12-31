@@ -21,6 +21,8 @@ globalThis.ResizeObserver ??= class {
   unobserve() {}
   disconnect() {}
 };
+Element.prototype.scrollTo ??= () => {};
+Element.prototype.scrollIntoView ??= () => {};
 
 const item = {
   id: 7,
@@ -49,7 +51,7 @@ async function open() {
           ? { organize_task_ids: [] }
           : path.endsWith("/nfo-reviews")
             ? { items: [item], total: 1 }
-            : { items: [], total: 0 };
+            : { items: [], total: 0, suspects: [] };
       return new Response(JSON.stringify(body), {
         headers: { "content-type": "application/json" },
       });

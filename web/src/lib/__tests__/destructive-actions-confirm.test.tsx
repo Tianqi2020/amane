@@ -119,7 +119,7 @@ describe("会改动东西的按钮先确认", () => {
   });
 
   it("备份「不用再找」", async () => {
-    replies["/api/data/backups"] = {
+    replies["/api/data-usage/backups"] = {
       entries: [],
       warnings: [{ code: "sealed_missing", target: "amane-1.db", params: {} }],
       recent: [],

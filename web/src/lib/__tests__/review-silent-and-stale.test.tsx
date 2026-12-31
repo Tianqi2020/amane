@@ -71,7 +71,7 @@ describe("重审确认框", () => {
           <RejudgePreviewModal
             opened={opened}
             onClose={() => setOpened(false)}
-            kind="image"
+            kind="facet_dedup"
             hint=""
             preview={{ total: 1, counts: { auto: 1 }, samples: {}, token: "t" } as never}
             submitting={false}
