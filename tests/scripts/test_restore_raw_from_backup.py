@@ -136,4 +136,7 @@ def test_apply_needs_the_gate_and_records_it(tmp_path: Path) -> None:
     assert len(list((tmp_path / "backups").glob("amane.db.pre-migrate-script-*.bak"))) == 1
     with connect(db) as con:
         rows = con.execute("SELECT operator, path, status FROM operation_log").fetchall()
-    assert rows == [("api:测试", "scripts/restore_raw_from_backup.py", 200)]
+    [(operator, path, status)] = rows
+    assert (operator, status) == ("api:测试", 200)
+    assert path.startswith(f"scripts/restore_raw_from_backup.py --apply --backup {bak.name} [完成; 备份 ")
+    assert "放回 " in path

@@ -1,8 +1,9 @@
 """(fork, Q468) 维护脚本 (``scripts/``) 直接写库前后的统一处理: 不经接口, 中间件与总记录管不到, 在这里补上.
 
-``open_gate``: 要有操作者与用户同意原话 (长度限制同接口的请求头, ``amane.operator_context``)、库没有别的程序开着、库已迁移到最新;
-只检查, 不写. ``gated_write``: 再查一次占用, 在 ``backups/`` 做在线备份, 写入期间绑定操作者与原话, 结束后 (含中途出错)
-往 ``operation_log`` 记一行. 任一项不满足抛 ``SystemExit``.
+``open_gate``: 要有操作者与用户同意原话, 库已迁移到最新, 且拿得到独占锁; 退出 ``with`` 前**一直持有**这把锁, 期间应用打不开库
+(启动时报 database is locked). 读库、备份、写入、记录全走这同一个连接 (``Gate.connection`` / ``Gate.engine()``).
+``gated_write``: 在 ``backups/`` 做备份, 先往 ``operation_log`` 插一行「进行中」(状态 102) 再放行写入, 结束改成 200 / 500;
+进程被强杀时这一行留在 102. 任一项不满足抛 ``SystemExit``.
 """
 
 from __future__ import annotations
@@ -12,11 +13,15 @@ import asyncio
 import sqlite3
 import sys
 import time
-from collections.abc import Generator
-from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from collections.abc import AsyncGenerator, Generator
+from contextlib import asynccontextmanager, contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import quote
+
+import aiosqlite
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.pool import AsyncAdaptedQueuePool
 
 from ..operator_context import (
     APPROVAL_HEADER,
@@ -30,107 +35,197 @@ from ..operator_context import (
     declared_name,
 )
 from .backup_new import BACKUP_DIRNAME
-from .engine import create_async_engine_from_path
+from .engine import BUSY_TIMEOUT_MS
 from .operation_log_models import OperationLog
 from .repository import Repository
 from .sqlite_migrate import backup_sqlite_database, needs_upgrade
 
+IN_PROGRESS = 102
+"""``operation_log.status``: 脚本开始写了, 还没记下结果."""
 _PROBE_SECONDS = 1.0
+_PATH_MAX = 500
+
+
+class _HeldConnection(sqlite3.Connection):
+    """``close()`` 不真关 (引擎归还、``closing`` 都会调): 关了独占锁就放了. 由 ``open_gate`` 退出时 ``release``."""
+
+    def close(self) -> None:
+        pass
+
+    def release(self) -> None:
+        super().close()
 
 
 @dataclass(frozen=True)
 class Gate:
     db: Path
     script: str
+    params: str
+    """这次跑的参数 (记进修改记录)."""
     operator: str
     approval: str
+    """命令行原样的原话, 不清洗."""
+    connection: sqlite3.Connection
+    """持有独占锁的连接; 脚本读写库都用它."""
+
+    @asynccontextmanager
+    async def engine(self) -> AsyncGenerator[AsyncEngine]:
+        """只用持锁连接的引擎 (一个连接, 不迁移、不另开). 每个事件循环各建一个, 出 ``with`` 即拆."""
+        held = self.connection
+
+        async def creator() -> aiosqlite.Connection:
+            return await aiosqlite.Connection(lambda: held, iter_chunk_size=64)
+
+        engine = create_async_engine(
+            f"sqlite+aiosqlite:///{self.db}",
+            async_creator=creator,
+            poolclass=AsyncAdaptedQueuePool,
+            pool_size=1,
+            max_overflow=0,
+        )
+        try:
+            yield engine
+        finally:
+            await engine.dispose()
+
+
+@dataclass
+class WriteLog:
+    """``gated_write`` 交给脚本: 备份路径, 以及要记进修改记录的批次号、条数等."""
+
+    backup: Path
+    notes: list[str] = field(default_factory=list)
 
 
 def add_gate_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--operator", help=f"写库时必填: 谁在改 (最长 {NAME_MAX} 字), 记进修改记录")
     parser.add_argument(
-        "--approval", help=f"写库时必填: 用户同意这次改动的原话 ({APPROVAL_MIN}～{APPROVAL_MAX} 字), 记进修改记录"
+        "--approval", help=f"写库时必填: 用户同意这次改动的原话 ({APPROVAL_MIN}～{APPROVAL_MAX} 字), 原样记进修改记录"
     )
 
 
-def database_busy(db: Path) -> str | None:
-    """库正被别的连接开着时返回原因, 否则 None. 不创建库, 不改数据.
-
-    判据是能不能拿到 SQLite 的独占锁: 应用的库是 WAL 模式, 任何进程里的任何连接 (含连接池里空闲的) 都持有共享锁,
-    与应用监听哪个端口、由谁启动无关. 打不开或读不了也按不可写处理.
-    """
+def _hold(db: Path) -> _HeldConnection:
+    """拿独占锁并一直持有. 应用的库是 WAL 模式, 任何进程里的任何连接 (含连接池里空闲的) 都持有共享锁,
+    与应用监听哪个端口、由谁启动无关; 拿不到 (或打不开) 就抛 ``SystemExit``. 不创建库."""
+    con: _HeldConnection | None = None
     try:
-        uri = f"{db.resolve().as_uri()}?mode=rw"
-        with closing(sqlite3.connect(uri, uri=True, timeout=_PROBE_SECONDS, isolation_level=None)) as con:
-            con.execute("PRAGMA locking_mode=EXCLUSIVE")
-            con.execute("BEGIN EXCLUSIVE")
-            con.execute("SELECT count(*) FROM sqlite_master")
-            con.execute("ROLLBACK")
+        con = sqlite3.connect(
+            f"{db.resolve().as_uri()}?mode=rw",
+            uri=True,
+            timeout=_PROBE_SECONDS,
+            check_same_thread=False,  # 引擎在自己的线程里用它
+            factory=_HeldConnection,
+        )
+        con.execute("PRAGMA locking_mode=EXCLUSIVE")  # 要在第一次读库之前
+        con.execute("BEGIN EXCLUSIVE")
+        con.execute("SELECT count(*) FROM sqlite_master")
+        con.commit()  # 独占模式下提交后锁仍在
+        con.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+        con.execute("PRAGMA synchronous=NORMAL")
+        con.execute("PRAGMA foreign_keys=ON")
     except sqlite3.Error as exc:
-        return str(exc)
+        if con is not None:
+            con.release()
+        raise SystemExit(
+            f"错误: 拿不到 {db} 的独占锁 ({exc}), 多半是应用 (开发版) 正在运行. "
+            "先停掉它再跑, 或改在界面 / 接口里做; 库没有改动."
+        ) from exc
+    return con
+
+
+def database_busy(db: Path) -> str | None:
+    """库是否正被别的连接开着 (是就返回原因); 只探测, 不持有."""
+    try:
+        con = _hold(db)
+    except SystemExit as exc:
+        return str(exc.__cause__)
+    con.release()
     return None
 
 
-def _refuse_busy(db: Path) -> None:
-    if (reason := database_busy(db)) is not None:
-        raise SystemExit(
-            f"错误: 拿不到 {db} 的独占锁 ({reason}), 多半是应用 (开发版) 正在运行. "
-            "先停掉它再跑, 或改在界面 / 接口里做; 库没有改动."
-        )
-
-
-def open_gate(db: Path, *, script: str, operator: str | None, approval: str | None) -> Gate:
-    """写库前的检查 (不写任何东西). ``operator`` / ``approval`` 是命令行原样的文字."""
+@contextmanager
+def open_gate(db: Path, *, script: str, params: str, operator: str | None, approval: str | None) -> Generator[Gate]:
+    """写库前的检查 (不写任何东西), 通过后持锁到 ``with`` 结束. ``operator`` / ``approval`` 是命令行原样的文字."""
     headers = {OPERATOR_HEADER: quote(operator or ""), APPROVAL_HEADER: quote(approval or "")}
     if declared_name(headers) is None:
         raise SystemExit("错误: 写库要带 --operator <名字>.")
-    if (text := approval_text(headers)) is None:
+    if len((operator or "").strip()) > NAME_MAX:
+        raise SystemExit(f"错误: --operator 最长 {NAME_MAX} 字.")
+    if approval is None or approval_text(headers) is None or len(approval) > APPROVAL_MAX:
         raise SystemExit(f'错误: 写库要带 --approval "<用户原话>" ({APPROVAL_MIN}～{APPROVAL_MAX} 字).')
     if not db.is_file():
         raise SystemExit(f"错误: 找不到数据库 {db}.")
-    _refuse_busy(db)
     try:
-        stale = needs_upgrade(db)
+        stale = needs_upgrade(db)  # 另开连接读版本, 所以在持锁之前
     except RuntimeError as exc:
         raise SystemExit(f"错误: {exc}") from exc
     if stale:
         raise SystemExit("错误: 数据库没有迁移到最新版本; 先启动新版应用迁移, 本脚本不替用户迁移.")
-    return Gate(db, script, classify(headers), text)
-
-
-async def _record(gate: Gate, status: int, duration_ms: float) -> None:
-    engine = await create_async_engine_from_path(gate.db)
+    con = _hold(db)
     try:
-        await Repository(engine).add_operation(
-            OperationLog(
-                operator=gate.operator,
-                method="SCRIPT",
-                path=f"scripts/{gate.script}.py",
-                status=status,
-                duration_ms=round(duration_ms, 1),
-                approval=gate.approval,
-            )
-        )
+        yield Gate(db, script, params, classify(headers), approval, con)
     finally:
-        await engine.dispose()
+        con.release()
+
+
+def _describe(gate: Gate, state: str, log: WriteLog) -> str:
+    detail = "; ".join([state, f"备份 {log.backup.name}", *log.notes])
+    return f"scripts/{gate.script}.py {gate.params} [{detail}]"[:_PATH_MAX]
+
+
+async def _begin(gate: Gate, log: WriteLog) -> int:
+    row = OperationLog(
+        operator=gate.operator,
+        method="SCRIPT",
+        path=_describe(gate, "进行中", log),
+        status=IN_PROGRESS,
+        duration_ms=0,
+        approval=gate.approval,
+    )
+    async with gate.engine() as engine:
+        await Repository(engine).add_operation(row)
+    if row.id is None:
+        raise RuntimeError("operation_log 没有分到行号")
+    return row.id
+
+
+def _finish(gate: Gate, row_id: int, status: int, path: str, duration_ms: float) -> None:
+    con = gate.connection
+    con.rollback()  # 出错时可能还留着没提交的事务
+    cursor = con.execute(
+        "UPDATE operation_log SET status = ?, path = ?, duration_ms = ? WHERE id = ?",
+        (status, path, round(duration_ms, 1), row_id),
+    )
+    con.commit()
+    if cursor.rowcount != 1:
+        raise sqlite3.OperationalError(f"operation_log 里没有第 {row_id} 行")
 
 
 @contextmanager
-def gated_write(gate: Gate) -> Generator[Path]:
-    """备份后放行写入, 交出备份路径; 正常结束记 200, 抛异常记 500 (可能已改了一部分, 用备份核对). 不能在事件循环里用."""
-    _refuse_busy(gate.db)
-    backup = backup_sqlite_database(gate.db, dest_dir=gate.db.parent / BACKUP_DIRNAME, label=f"script-{gate.script}")
+def gated_write(gate: Gate) -> Generator[WriteLog]:
+    """备份、记「进行中」后放行写入; 正常结束改记 200, 抛异常记 500 (可能已改了一部分, 用备份核对). 不能在事件循环里用."""
+    backup = backup_sqlite_database(
+        gate.db, dest_dir=gate.db.parent / BACKUP_DIRNAME, label=f"script-{gate.script}", source=gate.connection
+    )
     if backup is None:
         raise SystemExit("错误: 数据库备份失败 (库文件为空), 没有写库.")
     print(f"备份: {backup}")  # noqa: T201
+    log = WriteLog(backup)
+    try:
+        row_id = asyncio.run(_begin(gate, log))
+    except Exception as exc:
+        raise SystemExit(f"错误: 修改记录写不进 ({exc}), 没有写库.") from exc
     began = time.monotonic()
     try:
         with as_operator(gate.operator, gate.approval):
-            yield backup
+            yield log
     except BaseException:
         try:
-            asyncio.run(_record(gate, 500, (time.monotonic() - began) * 1000))
-        except Exception as exc:  # 记录写不进不能盖掉原来的错误
-            print(f"修改记录没写进: {exc}", file=sys.stderr)  # noqa: T201
+            _finish(gate, row_id, 500, _describe(gate, "中途出错", log), (time.monotonic() - began) * 1000)
+        except Exception as exc:  # 记录改不了不能盖掉原来的错误; 那一行留在「进行中」
+            print(f"出错后修改记录没改成: {exc}; 备份在 {backup}", file=sys.stderr)  # noqa: T201
         raise
-    asyncio.run(_record(gate, 200, (time.monotonic() - began) * 1000))
+    try:
+        _finish(gate, row_id, 200, _describe(gate, "完成", log), (time.monotonic() - began) * 1000)
+    except Exception as exc:
+        raise SystemExit(f"错误: 已写库, 但修改记录没记上结果 ({exc}); 记录停在「进行中」, 备份在 {backup}.") from exc

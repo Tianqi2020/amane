@@ -243,4 +243,7 @@ def test_apply_backs_up_and_records_the_operator(tmp_path: Path) -> None:
     assert len(list((tmp_path / "backups").glob("amane.db.pre-migrate-script-*.bak"))) == 1
     with connect(db) as con:
         rows = con.execute("SELECT operator, path, status, approval FROM operation_log").fetchall()
-    assert rows == [("api:测试", "scripts/audit_actor_identity.py", 200, "测试用的同意原话")]
+    [(operator, path, status, approval)] = rows
+    assert (operator, status, approval) == ("api:测试", 200, "测试用的同意原话")
+    assert path.startswith("scripts/audit_actor_identity.py --apply [完成; 备份 amane.db.pre-migrate-script-")
+    assert "批次 " in path

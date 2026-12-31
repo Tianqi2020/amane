@@ -88,4 +88,7 @@ def test_cli_apply_writes_through_the_gate(tmp_path: Path, monkeypatch: pytest.M
     assert len(list((tmp_path / "backups").glob("amane.db.pre-migrate-script-*.bak"))) == 1
     with connect(db) as con:
         rows = con.execute("SELECT operator, path, status FROM operation_log").fetchall()
-    assert rows == [("api:测试", "scripts/backfill_mosaic.py", 200)]
+    [(operator, path, status)] = rows
+    assert (operator, status) == ("api:测试", 200)
+    assert path.startswith("scripts/backfill_mosaic.py --apply [完成; 备份 amane.db.pre-migrate-script-")
+    assert path.endswith("; 改 0 行]")
