@@ -6,7 +6,9 @@ import json
 import threading
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, get_args
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from pydantic import BaseModel
@@ -14,6 +16,7 @@ from pydantic import BaseModel
 from amane.api.models.tasks import TaskResultPayload
 from amane.api.routes import tasks as tasks_route
 from amane.db.models import TaskStatus, TaskType
+from amane.db.repository import Repository
 from amane.enums import DownloadableResource
 from amane.handlers import models as handler_models
 from amane.observability.recorder import task_dir_for
@@ -22,8 +25,6 @@ from tests.helpers import finish_task, requires_symlink
 if TYPE_CHECKING:
     from fastapi import FastAPI
     from httpx2 import AsyncClient
-
-    from amane.db.repository import Repository
 
 
 async def _listed(client: AsyncClient, action: str, status: str) -> list[int]:
@@ -926,6 +927,20 @@ class TestTaskRecord:
         assert resp.status_code == 200
         assert resp.headers.get("content-type") == "application/zip"
         assert resp.content[:2] == b"PK"
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_record_export_is_told_the_network_hosts_of_libraries(
+        self, client: AsyncClient, repo: Repository, stop_worker: None, monkeypatch: pytest.MonkeyPatch
+    ):
+        task = await repo.create_task(task_type=TaskType.SCRAPE, payload={"number": "SSIS-497"})
+        monkeypatch.setattr(Repository, "get_task", AsyncMock(return_value=SimpleNamespace(status=TaskStatus.DONE)))
+        share = SimpleNamespace(path=r"\\nasbox\films", extra_paths=["//other/x"], cloud_path=None)
+        monkeypatch.setattr(Repository, "list_libraries", AsyncMock(return_value=[share]))
+        build = Mock(return_value=b"PK")
+        monkeypatch.setattr("amane.api.routes.tasks.build_record_zip", build)
+
+        assert (await client.get(f"tasks/{task.id}/record")).status_code == 200
+        assert build.call_args.kwargs["hosts"] == ["nasbox", "other"]
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_record_include_secrets_param_is_ignored(self, client: AsyncClient, safe_path: Path):

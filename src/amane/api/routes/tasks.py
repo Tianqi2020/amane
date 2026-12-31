@@ -1,5 +1,4 @@
 import asyncio
-import re
 from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 from typing import Annotated
@@ -29,7 +28,7 @@ from ...error_text import DETAIL_KEY as ERROR_DETAIL_KEY  # (fork)
 from ...handlers import DISABLED_MESSAGE, ActorScrapePayload, RefreshPayload, ScrapePayload
 from ...handlers.models import CacheKind, ScrapePart
 from ...handlers.rescue_backoff import next_auto_retry_at  # (fork)
-from ...observability import TaskLogPage, build_record_zip, read_task_log
+from ...observability import TaskLogPage, build_record_zip, network_hosts, read_task_log
 from ...operator_context import UI, classify, current_operator  # (fork)
 from ...rescue_permanent import is_permanent_row  # (fork)
 from ...scheduler import pause_state  # (fork)
@@ -850,8 +849,8 @@ async def get_task_record(
 
     try:
         # (fork) 媒体库在网络共享上的主机名也要遮; 打包不占事件循环
-        roots = [path for lib in await repo.list_libraries() for path in (lib.path, *lib.extra_paths)]
-        hosts = [match[1] for root in roots if (match := re.match(r"(?:\\\\|//)([^\\/]+)", root))]
+        libraries = await repo.list_libraries()
+        hosts = network_hosts(path for lib in libraries for path in (lib.path, *lib.extra_paths, lib.cloud_path or ""))
         data = await asyncio.to_thread(build_record_zip, config.cold.log_dir, task_id, hosts=hosts)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="该任务没有任务记录") from None

@@ -4,19 +4,24 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import TYPE_CHECKING
+from pathlib import Path
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlmodel import select
 
 from amane.cloud115.api import Rejected, Unreachable
+from amane.cloud115.jobs import pack_upload
 from amane.cloud115.repack.table import refresh_originals
-from amane.config.manager import DiscardKey
+from amane.config.manager import DiscardKey, HotSettings
 from amane.db.cloud115_models import Cloud115JobProblem, Cloud115JobStatus
 from amane.db.models import DiscardPack, Metadata
 from amane.enums import TaskType
 from amane.handlers.models import DiscardRestorePayload
 from amane.library.pack_io import MEDIA_NAME
+from amane.library.rar import RarOpenError
 
 from ...handlers.test_discard_internal import _restore
 from ..repack.bench import KEY, VIDEO, archive
@@ -261,3 +266,18 @@ async def test_a_pack_moved_but_not_indexed_is_not_sent_again(film: Film, monkey
     assert again.status == Cloud115JobStatus.DONE, again.detail
     assert film.bench.courier.uploads == sent + 2  # 只再传数据包与缓存包, 视频包不再传
     assert there <= film.bench.on_cloud() and len(film.bench.on_cloud()) == len(there) + 2
+
+
+async def test_a_pack_that_cannot_be_opened_is_not_called_broken(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork) 查重时打不开包 (被占用) 是本机的毛病, 原样抛给服务."""
+    monkeypatch.setattr(pack_upload, "provenance", AsyncMock(side_effect=RarOpenError("打不开")))
+    sender = SimpleNamespace(
+        _ctx=SimpleNamespace(hot=HotSettings()),
+        _repo=None,
+        _versions=None,
+        _job=SimpleNamespace(match_key="k"),
+    )
+    parcel = SimpleNamespace(archive=SimpleNamespace(picture=None), path=Path("x.rar"))
+
+    with pytest.raises(RarOpenError):
+        await pack_upload._Upload._provenance(cast("Any", sender), cast("Any", parcel))

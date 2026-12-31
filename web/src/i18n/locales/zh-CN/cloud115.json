@@ -549,6 +549,7 @@
     "waitUntil": "{{time}} 再试",
     "cancel": "取消",
     "canceled": "{{count}} 件已取消",
+    "listChanged": "清单变了, 请重新确认",
     "queued": "{{count}} 件已排队",
     "empty": "还没有传输过: 弃置影片的包在这里上传, 影片页的「取回本机」也排在这里"
   },

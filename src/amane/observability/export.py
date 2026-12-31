@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import re
 import zipfile
 from collections.abc import Iterable
 from contextlib import suppress
@@ -11,6 +12,13 @@ from . import shared_config  # (fork)
 from .export_redact import Redactor  # (fork)
 from .models import SECRETS_HOT_FILENAME
 from .recorder import task_dir_for
+
+_NETWORK_HOST = re.compile(r"(?:\\\\\?\\UNC\\|\\\\(?![?.]\\)|//)([^\\/?]+)", re.IGNORECASE)
+
+
+def network_hosts(paths: Iterable[str]) -> list[str]:
+    """(fork) 这些路径里网络共享的主机名 (``\\\\主机\\共享``、``//主机/共享``、``\\\\?\\UNC\\主机``)."""
+    return [match[1] for path in paths if (match := _NETWORK_HOST.match(path))]
 
 
 def build_record_zip(log_dir: Path, task_id: int, *, hosts: Iterable[str] = ()) -> bytes:

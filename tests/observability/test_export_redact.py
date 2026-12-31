@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from amane.observability.export import build_record_zip
+from amane.observability.export import build_record_zip, network_hosts
 from amane.observability.export_redact import Redactor
 from amane.observability.recorder import task_dir_for
 
@@ -113,6 +113,25 @@ def test_masks_the_other_spellings(text: str, expected: str) -> None:
 
 
 def test_text_that_is_not_utf8_is_still_masked_and_keeps_its_bytes() -> None:
-    body = "影片 192.168.1.20".encode("gbk")
+    body = b"\xff\xfe 192.168.1.20"
     masked = Redactor(user="zhangsan", host="FAKEBOX").data(body)
     assert masked == body.replace(b"192.168.1.20", b"<lan-ip>")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (r"c:\users\Li\a", r"[盘1]\users\<user>\a"),
+        ("see Path.home() here", None),
+        (r"HKLM:\\SOFTWARE\\x", None),
+        ("build 10.12.31.08 done", None),
+        ("host 10.12.31.18", "host <lan-ip>"),
+    ],
+)
+def test_leaves_what_only_looks_like_an_address(text: str, expected: str | None) -> None:
+    assert Redactor(user="zhangsan", host="FAKEBOX")(text) == (text if expected is None else expected)
+
+
+def test_network_hosts_of_library_paths() -> None:
+    paths = [r"\\?\UNC\alpha\s", r"\\beta\s", "//gamma/x", r"\\?\C:\x", "E:/x", "/films", ""]
+    assert network_hosts(paths) == ["alpha", "beta", "gamma"]

@@ -52,7 +52,7 @@ _LAN_NETWORKS = tuple(
 _BEFORE = r"""(^|["'\s=(\[{,：>])"""
 # 反斜杠的还认英文冒号之后的; 单个字母加冒号是盘符, 不算
 _UNC = re.compile(
-    r"""(^|["'\s=(\[{,：>]|(?<!(?<![A-Za-z])[A-Za-z]):)(\\{4}|\\\\)([^\\/"'\s?.<>|:*][^\\/"'\s?<>|:*]*)(?=\\)""",
+    r"""(^|["'\s=(\[{,：>]|(?<!(?<![A-Za-z])[A-Za-z])(?<!HKLM)(?<!HKCU)(?<!HKCR)(?<!HKU):)(\\{4}|\\\\)([^\\/"'\s?.<>|:*][^\\/"'\s?<>|:*]*)(?=\\)""",
     re.MULTILINE,
 )
 _UNC_LONG = re.compile(r"""(\\+\?\\+UNC\\+)([^\\/"'\s<>|:*?]+)""", re.IGNORECASE)
@@ -62,15 +62,28 @@ _UNC_URL = re.compile(r"""\b(smb|file|nfs|cifs)://([^/\\"'\s:@<>\[]+)""", re.IGN
 
 # 局域网常见后缀的主机名; 后面还跟着 ``.字母`` 的不是 (``settings.local.json``)
 _LAN_DOMAIN = re.compile(
-    r"(?<![\w.-])(?:[A-Za-z0-9-]+\.)+(?:local|lan|home\.arpa|home|internal|localdomain|fritz\.box|ts\.net)(?![\w-]|\.\w)",
+    r"(?<![\w.-])(?:[A-Za-z0-9-]+\.)+(?:local|lan|home\.arpa|home|internal|localdomain|fritz\.box|ts\.net)(?![\w(-]|\.\w)",
     re.IGNORECASE,
 )
 
 
+def _looks_dated(parts: list[str]) -> bool:
+    """``10.12.31.08`` 这类「年.月.日.序号」: 四段都是两位、有前导零、月日合法."""
+    return (
+        all(len(part) == 2 for part in parts)
+        and any(part.startswith("0") for part in parts)
+        and 1 <= int(parts[1]) <= 12
+        and 1 <= int(parts[2]) <= 31
+    )
+
+
 def _ip(match: re.Match[str]) -> str:
+    parts = match.group(0).split(".")
+    if _looks_dated(parts):
+        return match.group(0)
     try:
         # ``192.168.001.010`` 这种带前导零的也认
-        address = ipaddress.ip_address(".".join(str(int(part)) for part in match.group(0).split(".")))
+        address = ipaddress.ip_address(".".join(str(int(part)) for part in parts))
     except ValueError:
         return match.group(0)
     return LAN_IP if any(address in net for net in _LAN_NETWORKS) else match.group(0)
@@ -99,6 +112,7 @@ class Redactor:
 
         # 不在网址里单独出现的主机名
         names = {*others, *lan_hosts()}
+        # 3 个字符以内的 (``NAS``) 不按词换: 会把正文里的同名单词一起遮掉; 网址与 UNC 里的另有上面的规则认
         for name in sorted(names | {name.split(".")[0] for name in names}, key=len, reverse=True):
             if len(name) >= 4 and name.lower() != "localhost" and not name.replace(".", "").isdigit():
                 self._words.append((re.compile(rf"(?<![\w-]){re.escape(name)}(?![\w-])", re.IGNORECASE), LAN_HOST))

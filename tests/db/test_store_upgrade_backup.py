@@ -3,11 +3,13 @@
 import asyncio
 import json
 import sqlite3
+import sys
 from collections.abc import Iterator
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from alembic import command
@@ -27,7 +29,7 @@ from amane.library.outputs import OutputsStore
 from amane.llm.cache import TranslationCache
 from amane.llm.rulings import RulingStore
 from amane.sources import safeopen, store
-from tests.helpers import alembic_config
+from tests.helpers import alembic_config, make_junction
 
 
 @pytest.fixture(autouse=True)
@@ -240,7 +242,7 @@ def _fake_daily(tmp_path: Path, days_ago: int, rows: int | None) -> Path:
     """(fork) 造一份每日备份; ``rows``: 清单里记的行数, ``None`` 是没有清单."""
     stamp = (datetime.now(UTC) - timedelta(days=days_ago)).strftime("%Y%m%dT%H%M%S%fZ")
     path = tmp_path / "backups" / f"sources.db.pre-migrate-daily-{stamp}.bak"
-    path.parent.mkdir(exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"x")
     if rows is not None:
         path.with_name(path.name + ".json").write_text(json.dumps({"rows": {"snapshots": rows}}), encoding="utf-8")
@@ -265,4 +267,44 @@ def test_prune_spares_pinned_sealed_upgrade_and_future_backups(tmp_path: Path) -
     backup_daily._prune(tmp_path / "backups", "sources.db", 1)
     assert all(path.exists() for path in (pinned, sealed, newest, future, upgrade))
     assert not plain.exists()
-    assert list((tmp_path / "backups").rglob(f"*/backups/{plain.name}"))  # 在回收文件夹里
+    assert not list((tmp_path / "backups").rglob(plain.name))  # 直接删, 不进回收文件夹 (自动清理关着时没人清它)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junction 只在 Windows 上有")
+def test_prune_leaves_a_linked_backups_folder_alone(tmp_path: Path) -> None:
+    real = tmp_path / "elsewhere"
+    old = [_fake_daily(real, day, 100) for day in (3, 2, 1)]
+    make_junction(tmp_path / "backups", real / "backups")
+    backup_daily._prune(tmp_path / "backups", "sources.db", 1)
+    assert all(path.exists() for path in old)
+
+
+def test_the_daily_alert_stays_while_another_database_is_still_waiting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(backup_janitor, "daily_backup", lambda *_args, **_kwargs: "made")
+    monkeypatch.setattr(backup_janitor, "daily_backup_others", lambda *_args, **_kwargs: {"sources.db": "busy"})
+    config = ConfigManager(cold=ColdSettings(data_dir=tmp_path), hot=HotSettings())
+    alerts = Mock()
+    asyncio.run(backup_janitor.run_daily_backup(config, _Idle(), alerts))  # pyright: ignore[reportArgumentType]
+    assert not any(call.args[0] == "daily_backup" for call in alerts.clear.call_args_list)
+
+
+class _Upgrades:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    async def handle(self, payload: object) -> TaskResult:
+        with pytest.raises(store_backup.StoreUpgradeError):
+            store_backup.backup_if_outdated(self.path, 2)
+        return TaskResult(success=True)
+
+
+@pytest.mark.asyncio
+async def test_a_blocked_upgrade_fails_the_running_task(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "sources.db"
+    _make(path, "CREATE TABLE t (v INTEGER)")
+    monkeypatch.setattr("amane.db.sqlite_migrate.backup_sqlite_database", Mock(side_effect=OSError("盘满")))
+    for _ in range(2):  # 第二次在冷却期内
+        result = await task_issues.run_collecting(_Upgrades(path), _Empty())  # pyright: ignore[reportArgumentType]
+        assert not result.success and result.no_retry

@@ -594,6 +594,7 @@
     "canceled_other": "{{count}} canceled",
     "queued_one": "{{count}} queued",
     "queued_other": "{{count}} queued",
+    "listChanged": "The list changed. Check it and confirm again",
     "empty": "No transfers yet: packs of discarded movies are uploaded here, and \"Fetch back\" on a movie page is queued here"
   },
   "fetch": {

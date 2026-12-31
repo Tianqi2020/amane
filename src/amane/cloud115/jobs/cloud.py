@@ -47,7 +47,7 @@ from .records import (
 from .sending import job_applier
 
 if TYPE_CHECKING:
-    from collections.abc import Coroutine, Mapping, Sequence
+    from collections.abc import Collection, Coroutine, Mapping, Sequence
 
     from ...config import ForumConfig
     from ...config.manager import Cloud115Config
@@ -149,7 +149,7 @@ class _CloudDownload:
             await self._queue_fetch()
             return
         if self._state.cancelling is not None:  # 上次撤旧任务没记完账
-            await self._settle(issued=False)
+            await self._settle()
         if self._state.skip:
             if self._state.blocked:  # 不等旧任务了, 换下一组
                 failures.item_ok(_OLD_TASK, self._job_id)
@@ -492,10 +492,11 @@ class _CloudDownload:
             item.model_copy(update={"tasks": [task for task in item.tasks if task.info_hash in present]})
             for item in entries
         ]
-        if present:  # 撤之前先记下要撤的, 放不回
-            await self._save(cancelling=Cancelling(entries=going, why=why, auto=auto), blocked=list(entries), hashes=[])
+        # 撤之前先记下挡路的和要撤的, 放不回
+        pending = {"cancelling": Cancelling(entries=going, why=why, auto=auto)} if present else {}
+        await self._save(blocked=list(entries), hashes=[], **pending)
         refused, left = await _cancel_ours(self._cloud, wanted, self._ctx.board)
-        await self._settle(issued=not left)
+        await self._settle(refused_left=left)
         if left:
             await self._save(confirmed_at=None)
             raise JobTrouble(Cloud115JobProblem.REJECTED, f"115 拒绝撤掉旧离线任务 ({refused}): {', '.join(left)}")
@@ -512,21 +513,36 @@ class _CloudDownload:
             no_auto=list(dict.fromkeys([*state.no_auto, *hashes])),
         )
 
-    async def _settle(self, *, issued: bool) -> None:
-        """(fork) 按 ``cancelling`` 重读列表, 给确实不在了的记账.
+    async def _settle(self, *, refused_left: Sequence[str] | None = None) -> None:
+        """(fork) 给 ``cancelling`` 里撤掉的记账.
 
-        ``issued``: 这次撤的请求 115 回了成功. 为假时还在列表里的留着 ``blocked``, 照原来的流程再走一遍.
+        ``refused_left``: 撤的请求收到了回复时, 115 拒撤、还留着的那些; 其余的照回复记, 列表晚一步也不漏.
+        为 ``None`` 是没收到回复: 只按重读的列表记, 全都不在了就接着重交原来那一组, 否则留着 ``blocked`` 照原流程再走.
         """
         state = self._state
         if (pending := state.cancelling) is None:
             return
         hashes = [task.info_hash for item in pending.entries for task in item.tasks]
+        answered = set() if refused_left is None else set(hashes) - set(refused_left)
         self._ctx.board.forget()
-        found = await self._ctx.board.find(self._cloud, hashes)
-        notes = await _record_gone(self._repo, self._job, state, pending, found)
-        gone = [value for value in hashes if value not in found]
+        try:
+            found = await self._ctx.board.find(self._cloud, hashes)
+        except Cloud115Error as exc:
+            if refused_left is None:
+                raise
+            logger.warning("cloud115 task list unreadable after cancel", job=self._job_id, error=str(exc))
+            found = {}
+            pending = pending.model_copy(
+                update={
+                    "entries": [
+                        item.model_copy(update={"tasks": [t for t in item.tasks if t.info_hash in answered]})
+                        for item in pending.entries
+                    ]
+                }
+            )
+        notes = await _record_gone(self._repo, self._job, state, pending, found, answered)
         changes: dict[str, object] = {"cancelling": None, "notes": notes}
-        if not issued and len(gone) == len(hashes):  # 上次撤成了却没记完: 接着重交原来那一组
+        if refused_left is None and not any(value in found for value in hashes):  # 撤成了却没记完
             key = pending.entries[0].key
             failures.item_ok(_OLD_TASK, self._job_id)
             changes |= {
@@ -709,18 +725,24 @@ async def _record_gone(
     state: CloudProgress,
     pending: Cancelling,
     found: Mapping[str, CloudTask],
+    answered: Collection[str] = (),
 ) -> list[str]:
-    """(fork) 要撤的里已经不在列表里的 (或已换成另一次新建的) 记账. 返回这一件该记的话."""
+    """(fork) 要撤的里已经不在列表里的 (或已换成另一次新建的) 记账; ``answered`` 是 115 回了撤成的, 还在列表里也记.
+
+    返回这一件该记的话.
+    """
     removed: list[str] = []
     gone: list[str] = []
     for item in pending.entries:
         for task in item.tasks:
             now = found.get(task.info_hash)
-            if now is not None and _same_place(task, now):
+            listed = now is not None and _same_place(task, now)
+            if listed and task.info_hash not in answered:
                 continue
+            why = f"{pending.why}; 115 回了成功, 撤后列表仍在" if listed else pending.why
             gone.append(task.info_hash)
             removed.append(f"{_described(task, state)}, 状态 {task.status}, 链接 {' '.join(item.urls)}")
-            await _record_removal(repo, job, task, item.urls, pending.why)
+            await _record_removal(repo, job, task, item.urls, why)
     notes = [note for note in state.notes if not any(value in note for value in gone)]
     if not removed:
         return notes

@@ -15,7 +15,6 @@ from pathlib import Path
 import structlog
 
 from ..utils.path import is_name_surrogate_dir
-from . import backup_trash
 from .backup_files import write_json
 from .backup_retention import backup_stamp, manifest_path, shrunk_tables
 from .backup_seal import PIN_SUFFIX, SEAL_SUFFIX
@@ -90,7 +89,7 @@ def _rows(backup: Path) -> dict[str, int] | None:
 
 
 def _prune(root: Path, name: str, keep: int) -> None:
-    """只留 ``name`` 最近 ``keep`` 份每日备份, 多的移进回收文件夹 (同保留规则); 升级前等别的备份不碰, 钉住 / 封存的不删.
+    """只留 ``name`` 最近 ``keep`` 份每日备份, 更早的直接删除; 升级前等别的备份不碰, 钉住 / 封存的不删.
 
     名字里的时间晚于现在的 (时钟往回调过) 不删、也不占名额. ``backups`` 是链接时什么都不动.
 
@@ -118,15 +117,9 @@ def _prune(root: Path, name: str, keep: int) -> None:
     for old in found[keep:]:
         if any(old.with_name(old.name + suffix).exists() for suffix in (PIN_SUFFIX, SEAL_SUFFIX)):
             continue
-        try:
-            folder = backup_trash.new_folder(root, now)
-            for suffix in ("", "-wal", "-shm", ".json"):
-                if (side := old.with_name(old.name + suffix)).exists():
-                    backup_trash.move_in(root.parent, folder, f"{root.name}/{side.name}")
-        except OSError:
-            logger.warning("old daily backup not removed", database=name, backup=old.name, exc_info=True)
-            continue
-        logger.info("old daily backup moved to trash", database=name, backup=old.name)
+        for suffix in ("", "-wal", "-shm", ".json"):
+            old.with_name(old.name + suffix).unlink(missing_ok=True)
+        logger.info("old daily backup removed", database=name, backup=old.name)
 
 
 def daily_backup_others(

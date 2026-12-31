@@ -127,8 +127,9 @@ export function useTransferActions() {
     }),
     replaceOld: useAppMutation({
       mutationOptions: cloud115JobsReplaceOldTaskMutation(),
-      successToast: (data) => (data.changed > 0 ? queued(data) : null), // (fork) 对不上时什么都没排
-      toastKind: "submitted",
+      // (fork) 对不上时什么都没排
+      successToast: (data) => (data.changed > 0 ? queued(data) : t("transfers.listChanged")),
+      toastKind: ({ changed }) => (changed > 0 ? "submitted" : "warning"),
       onSuccess,
     }),
     fetchCloud: useAppMutation({

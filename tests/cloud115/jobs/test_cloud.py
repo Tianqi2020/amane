@@ -6,7 +6,9 @@ import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Literal, cast
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -15,8 +17,9 @@ from amane.cloud115.classify import match_key
 from amane.cloud115.cloud_download.api import AddedLink, AddOutcome
 from amane.cloud115.cloud_download.links import content_key
 from amane.cloud115.jobs import service as job_service
+from amane.cloud115.jobs.cloud import _CloudDownload
 from amane.cloud115.jobs.cloud_move import cloud_left_behind
-from amane.cloud115.jobs.records import CloudProgress, JobPlan, blocked_token, plan_of
+from amane.cloud115.jobs.records import CloudProgress, JobPlan, TaskSnapshot, blocked_token, plan_of
 from amane.db.cloud115_models import (
     Cloud115Job,
     Cloud115JobKind,
@@ -32,6 +35,8 @@ from .links import ed2k, magnet
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
+
+    from amane.cloud115.cloud_download.api import CloudTask
 
     from .bench import JobBench
 
@@ -857,3 +862,65 @@ async def test_a_task_without_a_save_folder_is_never_canceled_unasked(bench: Job
     _asked(waiting)
     assert waiting.detail is not None and "没给这条任务的保存位置" in waiting.detail
     assert bench.links.canceled == [] and key in bench.links.tasks
+
+
+async def test_a_cancel_115_confirmed_is_recorded_even_if_the_list_lags(
+    bench: JobBench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork) 115 回了撤成功, 马上读的列表还带着那条: 照回复记账."""
+    key = content_key(await _deleted_from_115(bench))
+    waiting = await bench.download("ABC-123")
+
+    async def cancel_listed_late(info_hashes: Sequence[str]) -> None:
+        bench.links.canceled += info_hashes
+
+    monkeypatch.setattr(bench.links, "cancel", cancel_listed_late)
+    await _confirm(bench, waiting)
+
+    (record,) = await bench.repo.cloud115_ops(0)
+    assert record.file_id == key and "撤后列表仍在" in (record.error or "")
+
+
+async def test_a_refused_cancel_is_not_recorded(bench: JobBench, monkeypatch: pytest.MonkeyPatch) -> None:
+    await _deleted_from_115(bench)
+    waiting = await bench.download("ABC-123")
+    monkeypatch.setattr(bench.links, "cancel", AsyncMock(side_effect=Rejected("不让撤")))
+
+    refused = await _confirm(bench, waiting)
+
+    assert refused.problem == Cloud115JobProblem.REJECTED
+    assert await bench.repo.cloud115_ops(0) == []
+
+
+async def test_a_lost_cancel_is_recorded_on_the_next_run_even_with_the_setting_off(
+    bench: JobBench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork) 应答丢了、之后设置又关了: 下一轮开头按记下的补账."""
+    key = content_key(await _deleted_from_115(bench))
+    cancel = bench.links.cancel
+
+    async def cancel_then_time_out(info_hashes: Sequence[str]) -> None:
+        await cancel(info_hashes)
+        bench.change(replace_blocking_tasks=False)
+        raise Unreachable("Timeout")
+
+    monkeypatch.setattr(bench.links, "cancel", cancel_then_time_out)
+    monkeypatch.setattr(job_service, "_OFFLINE_WAIT_S", 0.0)
+    bench.change(replace_blocking_tasks=True)
+
+    done = await bench.download("ABC-123")
+
+    assert done.status == Cloud115JobStatus.DONE
+    (record,) = await bench.repo.cloud115_ops(0)
+    assert record.file_id == key
+
+
+async def test_files_of_a_task_added_again_are_not_ours_to_delete() -> None:
+    """(fork) 删掉后又加的同一个链接: 加入时间对不上, 它下到的文件不删."""
+    mark = TaskSnapshot(info_hash="h", added_at=datetime(2026, 1, 1, tzinfo=UTC), folder_id="1")
+    owner = cast("_CloudDownload", SimpleNamespace(_state=CloudProgress(marks={"h": mark})))
+    now = SimpleNamespace(info_hash="h", added_at=datetime(2026, 2, 1, tzinfo=UTC), folder_id="1")
+    same = SimpleNamespace(info_hash="h", added_at=mark.added_at, folder_id="1")
+
+    assert _CloudDownload._not_ours(owner, cast("CloudTask", now), ["h"])
+    assert not _CloudDownload._not_ours(owner, cast("CloudTask", same), ["h"])

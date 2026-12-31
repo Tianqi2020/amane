@@ -301,6 +301,9 @@ def _remove_tree(target: Path, files: list[DeletedFile], on_file: Callable[[], N
     """删除目录内容后删除目录本身; 不跟随符号链接, 不跨越挂载点边界."""
     target_stat = target.lstat()
     parent_stat = target.parent.lstat()
+    # (fork) 用这一次 lstat 再判: 前面几次查询出错时链接可能落到这里, 顺着进去删的是别处的内容
+    if stat.S_ISLNK(target_stat.st_mode) or is_name_surrogate(target_stat):
+        raise _BoundaryRefusal(f"target is a link: {target}")
     if _crosses_boundary(target_stat, dev=parent_stat.st_dev):
         raise _BoundaryRefusal(f"target is a mount point: {target}")
     _remove_contents(target, dev=target_stat.st_dev, files=files, on_file=on_file)
@@ -311,6 +314,9 @@ def _check_tree(target: Path) -> None:
     """``_remove_tree`` 的只读版: 同样的边界判定, 不删任何东西 (测试模式整目录改名前先过一遍)."""
     target_stat = target.lstat()
     parent_stat = target.parent.lstat()
+    # (fork) 用这一次 lstat 再判: 前面几次查询出错时链接可能落到这里, 顺着进去删的是别处的内容
+    if stat.S_ISLNK(target_stat.st_mode) or is_name_surrogate(target_stat):
+        raise _BoundaryRefusal(f"target is a link: {target}")
     if _crosses_boundary(target_stat, dev=parent_stat.st_dev):
         raise _BoundaryRefusal(f"target is a mount point: {target}")
     _check_contents(target, dev=target_stat.st_dev)
