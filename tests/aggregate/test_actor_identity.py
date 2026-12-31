@@ -1949,3 +1949,15 @@ def test_lone_stash_box_cup_is_not_merged() -> None:
         res = resolve_site_results(results, FilmRefs(), display_name="甲", order=order)
         merged = merge_actor_checked(results, res, profile_sites=order, image_sites=[])
         assert "stashdb" in merged.raw and merged.cup == cup
+
+
+@pytest.mark.parametrize(("witness", "excused"), [("stashdb", False), ("avbase", True)])
+def test_the_same_stash_box_data_does_not_vouch_for_a_number(witness: str, excused: bool) -> None:
+    """(fork) javstash 与 stashdb 是同一套数据, 同一个编号不能互相作证."""
+    page = ActorMetadata(name="甲野花子", provider_ids={"minnano": "2"})
+    present = {"javstash": page, witness: page}
+    anchored = {"wikipedia": ActorMetadata(name="甲野花子", provider_ids={"minnano": "1"})}
+    res = actor_identity.Resolution(
+        assessments={s: actor_identity.Assessment(actor_identity.Evidence.NONE) for s in present}
+    )
+    assert actor_identity._id_gap_excused("javstash", page, res, present, anchored) is excused

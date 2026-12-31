@@ -1950,3 +1950,14 @@ async def _followed_avatars(repo: Repository, actor_ids: Sequence[int]) -> set[i
 
 
 ACTOR_TARGETS["actor-avatar-follows-link"] = _followed_avatars
+
+
+async def _q319_conflicts(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork) 编号与采用页给的值不全相同的、有认领页记录的、有没采用但网址还链着的页的、和别人手里是同一页的演员."""
+    found: set[int] = set()
+    for pick in (_split_page_ids, _claim_held_actors, _unadopted_page_links, _same_page_pairs):
+        found |= await pick(repo, actor_ids)
+    return found
+
+
+ACTOR_TARGETS["actor-q319-conflicts"] = _q319_conflicts

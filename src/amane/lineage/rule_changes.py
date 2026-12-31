@@ -839,6 +839,15 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
         affected_only=True,
     ),
+    RuleChange(
+        id="actor-q319-conflicts",
+        title="不同来源组打平不采用编号; 生日单独一项、同一套数据的站互证不算依据; 只凭名字的页与现值矛盾的编号撤下; 同站另立了页的不算同一页",
+        effective_at=datetime(2026, 12, 31, 1, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        affected_only=True,
+    ),
 )
 
 

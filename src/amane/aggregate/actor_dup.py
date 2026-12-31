@@ -154,6 +154,8 @@ class Verdict(StrEnum):
 
 
 class WeakKind(StrEnum):
+    CONTRADICTORY = "contradictory"
+    """(用户 12-30) 站点编号说是两个人, 资料又说是同一个人: 依据互相矛盾, 进待审, 不记「不是同一人」."""
     DIFFERENT = "different"
     """明确是不同的人 (``_Pair.different_people``): 记为「不是同一人」, 以后不再提."""
     IMAGE_ONLY = "image_only"
@@ -661,6 +663,15 @@ def profile_evidence(
     return same, far
 
 
+def _identical_profile(x: ActorDupInput, y: ActorDupInput) -> bool:
+    """(fork) 完整生日相同, 身高与三围至少三项两边都有且全部一致、没有一项相差很大 (生日单独一项不算)."""
+    same, far = profile_evidence(x.birthday, x.body, y.birthday, y.body)
+    day = x.birthday or ""
+    if far or len(day) != 10 or "-00" in day or day != y.birthday:
+        return False
+    return sum(not item.startswith("生日") for item in same) >= 3
+
+
 def _content_notes(x: ActorDupInput, y: ActorDupInput) -> list[str]:
     """名字之外的内容证据写进判定依据 (``profile_evidence``); 只当依据给人看 (强弱仍按站点 id 判), 不改判定. 作品重叠即同时挂着两边的影片, 见 ``shared_films``.
     生日不兼容已在 ``conflicts`` 里, 这里只补一致与身高三围差别很大的提示 (可能是同名分人)."""
@@ -975,7 +986,15 @@ def judge_actor_duplicates(
         evidence.extend(pair.notes)
         lead = _pick_primary((p, q), films)
         kind = WeakKind.OTHER
-        if pair.different_people and not (pair.one_char and DMM_GROUP not in pair.conflict_groups):
+        apart = pair.different_people and not (pair.one_char and DMM_GROUP not in pair.conflict_groups)
+        if apart and (pair.one_char or _identical_profile(by_id[p], by_id[q])):
+            kind = WeakKind.CONTRADICTORY
+            reasons.append(
+                "依据互相矛盾 (站点编号不同, "
+                + ("展示名只差一个字且有旁证" if pair.one_char else "完整生日与身高三围都一样")
+                + "): 交人工判断"
+            )
+        elif apart:
             kind = WeakKind.DIFFERENT
             reasons.append(
                 "DMM 署名里的女优编号不同、没有任何一个站点 id 一致: 不是同一个人"
