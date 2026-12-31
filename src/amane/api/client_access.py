@@ -11,9 +11,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import structlog
+from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
 
 from ..config.access import client_allowed, is_loopback_client, parse_networks
+from .host_check import host_allowed
 
 if TYPE_CHECKING:
     from starlette.types import ASGIApp, Receive, Scope, Send
@@ -27,6 +29,12 @@ def denied_detail(host: str | None) -> str:
         f"来源地址 {host} 不在允许访问的网段里, 已拒绝. 要放行: 在运行本服务的电脑上用 localhost 打开「设置 › 常规与显示 › 访问」加上它所在的网段"
         "; 没有本机浏览器可用时 (如 Docker), 改数据目录里 config.toml 的 [access] allowed_networks 后重启."
     )
+
+
+_BAD_HOST = (
+    "访问地址里的主机名不在允许名单里, 已拒绝. 用 localhost 或 IP 地址打开; 要用这个名字, 到「设置 › 常规与显示 › 访问」"
+    "把它加进允许的主机名."
+)
 
 
 def scope_client_host(scope: Scope) -> str | None:
@@ -52,9 +60,19 @@ class ClientAccessMiddleware:
             return
         host = scope_client_host(scope)
         # 每次请求现读热配置, 改设置立即生效
-        networks = tuple(scope["app"].state.runtime.config.hot.access.allowed_networks)
+        config = scope["app"].state.runtime.config
+        networks = tuple(config.hot.access.allowed_networks)
         if client_allowed(host, parse_networks(networks)):
-            await self.app(scope, receive, send)
+            # (Q501) 主机名白名单只管接口: 页面本身谁打开都行, 域名指过来的网页调不动接口
+            name = Headers(scope=scope).get("host")
+            if not scope.get("path", "").startswith("/api/") or host_allowed(name, config):
+                await self.app(scope, receive, send)
+                return
+            logger.warning("request with an unknown host name denied", host=name, path=scope.get("path"))
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 1008})
+                return
+            await JSONResponse(status_code=403, content={"detail": _BAD_HOST})(scope, receive, send)
             return
         if scope["type"] == "websocket":
             # 访问日志不含 WebSocket, 这里单独记; 握手完成前关闭 = 服务端对升级请求回 HTTP 403

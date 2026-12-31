@@ -1415,8 +1415,8 @@
     }
   },
   "wanted": {
-    "add": "想要",
-    "remove": "取消想要",
+    "add": "想要 (会加到 JavLibrary「我想要」)",
+    "remove": "取消想要 (会从 JavLibrary「我想要」撤掉)",
     "owned": "已拥有"
   }
 }

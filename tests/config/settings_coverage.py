@@ -827,6 +827,16 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/net/test_http.py::TestTlsVerify::test_network_stack_wires_setting",
         "tests/net/test_http.py::TestTlsVerify::test_request_passes_verify_per_host",
     ),
+    "access.allowed_hosts": ("tests/api/test_access_settings.py::test_allowed_hosts",),  # (fork)
+    "access.ui_session_days": ("tests/api/test_access_settings.py::test_session_lifetime",),  # (fork)
+    "access.ui_session_max": ("tests/api/test_access_settings.py::test_session_count",),  # (fork)
+    "access.ui_launch_nonce_seconds": ("tests/api/test_access_settings.py::test_launch_nonce_lifetime",),  # (fork)
+    "access.ui_launch_interval_seconds": ("tests/api/test_access_settings.py::test_launch_interval",),  # (fork)
+    "access.ui_pair_request_minutes": ("tests/api/test_access_settings.py::test_pair_request_lifetime",),  # (fork)
+    "access.ui_pending_limit": ("tests/api/test_access_settings.py::test_pending_limit",),  # (fork)
+    "access.ui_approve_max_failures": ("tests/api/test_access_settings.py::test_approve_failure_limit",),  # (fork)
+    "access.ui_approve_lock_minutes": ("tests/api/test_access_settings.py::test_approve_lock_time",),  # (fork)
+    "access.unattended_default_hours": ("tests/api/test_access_settings.py::test_unattended_default_hours",),  # (fork)
     "access.allowed_networks": (  # (fork)
         "tests/api/test_client_access.py::TestCreateApp::test_allowed_networks_setting_decides_access",
         "tests/api/test_client_access.py::TestMiddleware::test_setting_applies_without_restart",

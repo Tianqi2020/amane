@@ -25,7 +25,7 @@ import {
   IconTag,
 } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, type ReactNode, useState } from "react";
+import { useEffect, useMemo, type ReactNode, useState } from "react";
 import type { ParseKeys, TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import {
@@ -65,7 +65,7 @@ import { seriesWorkRelease } from "@/lib/format-release";
 import { useUIStore } from "@/stores/ui";
 import { SeriesCounts } from "./series-counts";
 import { invalidateSeriesQueries } from "./series-queries";
-import { SeriesWorkCover, viewableImages } from "./series-work-cover";
+import { coverSrc, SeriesWorkCover, viewableImages } from "./series-work-cover";
 import { toneColor } from "@/lib/ui-colors";
 
 const STATUS_I18N_KEY = exhaustiveRecord<SeriesWorkStatus>()({
@@ -424,7 +424,7 @@ function WorkCardView({
   footer,
   download,
   onOpenImages,
-  onImageFailed,
+  onImageRatio,
 }: {
   work: SeriesWorkItem;
   readOnly?: boolean;
@@ -434,9 +434,9 @@ function WorkCardView({
   footer?: ReactNode;
   /** 下载状态 (待下载 / 有链接 / 没找到 / 重下), 标在封面上. */
   download?: DownloadBadgeProps | null;
-  /** (fork) 见 ``SeriesWorkCover`` 的 ``onOpen`` / ``onImageFailed``. */
+  /** (fork) 见 ``SeriesWorkCover`` 的 ``onOpen`` / ``onImageRatio``. */
   onOpenImages?: () => void;
-  onImageFailed?: (src: string) => void;
+  onImageRatio?: (src: string, ratio: number) => void;
 }) {
   const { t } = useTranslation("seriesGaps");
   const downloadMark = useDownloadMark(download);
@@ -448,7 +448,7 @@ function WorkCardView({
         work={work}
         readOnly={readOnly}
         onOpen={onOpenImages}
-        onImageFailed={onImageFailed}
+        onImageRatio={onImageRatio}
         marks={{
           ...downloadMark,
           discarded: work.discarded && { label: t("discarded") },
@@ -513,7 +513,7 @@ export function WorkCard({
   onSetKind,
   kindPending,
   onOpenImages,
-  onImageFailed,
+  onImageRatio,
 }: {
   work: SeriesWorkItem;
   worksByNumber: Map<string, SeriesWorkItem>;
@@ -523,7 +523,7 @@ export function WorkCard({
   onSetKind: (work: SeriesWorkItem, kind: SeriesWorkKind | null) => void;
   kindPending: boolean;
   onOpenImages?: () => void;
-  onImageFailed?: (src: string) => void;
+  onImageRatio?: (src: string, ratio: number) => void;
 }) {
   const { t } = useTranslation("seriesGaps");
   const downloads = useDownloadActions("series");
@@ -534,7 +534,7 @@ export function WorkCard({
       worksByNumber={worksByNumber}
       actorHints={actorHints}
       onOpenImages={onOpenImages}
-      onImageFailed={onImageFailed}
+      onImageRatio={onImageRatio}
       download={
         ui.badge && {
           kind: ui.badge,
@@ -774,14 +774,37 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
   const scrapable = allWorks.filter(isScrapable);
   // (fork) 查看器里换作品的顺序与页面一致 (当前筛选与排序下的 ``works``), 没有图的跳过.
   const [viewing, setViewing] = useState<string | null>(null);
-  const [failedImages, setFailedImages] = useState<ReadonlySet<string>>(() => new Set());
+  const [imageRatios, setImageRatios] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const recordRatio = (src: string, ratio: number) =>
+    setImageRatios((prev) => (prev.get(src) === ratio ? prev : new Map(prev).set(src, ratio)));
   const viewerItems =
     viewing === null
       ? []
       : works.flatMap((work) => {
-          const images = viewableImages(work, (src) => failedImages.has(src));
+          const images = viewableImages(work, imageRatios);
           return images.length > 0 ? [{ number: work.number, images }] : [];
         });
+
+  // (fork) 查看器里相邻的作品可能还没滚到、卡片没加载过: 先量一下它封面的宽高, 换过去时首图与卡片一致.
+  const viewingAt = viewerItems.findIndex((item) => item.number === viewing);
+  const nearby = [-1, 0, 1].flatMap((step) => {
+    const item = viewerItems[(viewingAt + step + viewerItems.length) % viewerItems.length];
+    const work = works.find((w) => w.number === item?.number);
+    const cover = work ? coverSrc(work) : null;
+    return viewing !== null && cover?.startsWith("/") && !imageRatios.has(cover) ? [cover] : [];
+  });
+  const unmeasured = [...new Set(nearby)].join("\n");
+  useEffect(() => {
+    for (const src of unmeasured ? unmeasured.split("\n") : []) {
+      const probe = new window.Image();
+      probe.addEventListener("load", () => {
+        const { naturalWidth, naturalHeight } = probe;
+        const ratio = naturalHeight > 0 ? naturalWidth / naturalHeight : 0;
+        setImageRatios((prev) => (prev.has(src) ? prev : new Map(prev).set(src, ratio)));
+      });
+      probe.src = src;
+    }
+  }, [unmeasured]);
 
   return (
     <Stack gap="xs">
@@ -1013,7 +1036,7 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
               }
               kindPending={setKind.isPending && setKind.variables?.path.work_id === work.id}
               onOpenImages={() => setViewing(work.number)}
-              onImageFailed={(src) => setFailedImages((prev) => new Set(prev).add(src))}
+              onImageRatio={recordRatio}
             />
           ))}
         </SimpleGrid>

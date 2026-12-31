@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 
 from ..app.bootstrap import start_app
 from ..concurrency.thread_switch import quick_thread_switch  # (fork)
+from ..operator_context import UnattendedRefused  # (fork)
 from ..undo import UndoWriteError  # (fork)
 from ..version import get_version
 from .client_access import ClientAccessMiddleware  # (fork) 允许访问的网段
@@ -20,6 +21,7 @@ from .middleware import (
 )
 from .routes import router
 from .spa import mount_spa
+from .ui_session import UiSessionMiddleware  # (fork)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -48,6 +50,10 @@ async def _undo_write_failed(_request: Request, exc: Exception) -> JSONResponse:
     return JSONResponse(status_code=500, content={"detail": f"{exc} (什么都没改)"})
 
 
+async def _unattended_refused(_request: Request, exc: Exception) -> JSONResponse:  # (fork, Q505)
+    return JSONResponse(status_code=403, content={"detail": str(exc)})
+
+
 def create_app() -> FastAPI:
     # 文档与 schema 都放在 /api 下, 从而复用同一道 token 校验 (中间件只拦 /api/*):
     # 它们完整暴露接口结构, 不该对匿名开放. 不再提供根级 /openapi.json 与 /redoc.
@@ -70,10 +76,12 @@ def create_app() -> FastAPI:
     app.state.server = None
     app.include_router(router)
     app.add_exception_handler(UndoWriteError, _undo_write_failed)  # (fork) 撤销留档写不进: 什么都没改
+    app.add_exception_handler(UnattendedRefused, _unattended_refused)  # (fork)
     mount_spa(app)  # 必须在 API 路由之后, 以免 catch-all 覆盖 API
     app.add_middleware(UserRequestMiddleware)  # (fork) 须在鉴权之内
     # (fork) 写请求总记录: 在网段与鉴权之内, 被它们拒掉的请求不记, 没权限的来源写不大这张表
     app.add_middleware(OperationLogMiddleware)
+    app.add_middleware(UiSessionMiddleware)  # (fork, Q501) 须在总记录之外
     app.add_middleware(TokenAuthMiddleware)
     # token 关闭时不放开跨源, 见 CORSPolicyMiddleware
     app.add_middleware(CORSPolicyMiddleware)

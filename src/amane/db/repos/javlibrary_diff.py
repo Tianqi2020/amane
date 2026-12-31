@@ -198,6 +198,16 @@ class JavlibraryDiffRepoMixin(RepositoryMixinBase):
                 await session.flush()
             await session.commit()
 
+    async def watch_marks_clear_javlibrary(self, numbers: Collection[str]) -> None:
+        """(fork, Q542) 账号没标看过、用户选「云端→本地」: 清掉 JavLibrary 来源的看过; Emby 来源的不动."""
+        wanted = {fold_key(number) for number in numbers}
+        async with self._write_session() as session:
+            for row in (await session.exec(select(WatchMark))).all():
+                if fold_key(row.number) not in wanted or row.from_emby:
+                    continue
+                await session.delete(row)
+            await session.commit()
+
     async def javlibrary_owned_evidence(
         self, metadata_ids: Collection[int], cloud_keys: Collection[str]
     ) -> tuple[set[int], set[str]]:

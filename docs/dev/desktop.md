@@ -30,7 +30,7 @@ Windows 壳是 Per-Monitor V2 (`winapp/app.manifest`): 未声明时系统把 `Tr
 | 方向 | 方式 |
 |------|------|
 | 状态展示 | 每 3s 轮询 `GET /api/system/desktop`, 菜单里显示 "运行中 · v{version}" / "未连接" |
-| 打开 Web UI | 系统默认浏览器打开启动时的 base URL |
+| 打开 Web UI | 本机地址先请后端拉起浏览器并配对 (`/api/ui-session/launch`), 失败则直接打开启动时的 base URL |
 | 打开数据目录 | `/api/system/desktop` 的 `data_dir`; 未连接时置灰 |
 | 检查更新 | `GET /api/system/release`; 有新版本则打开 `html_url` |
 | 重启服务器 | `POST /api/system/restart` (仅 `supervised`), 菜单直接请求不确认 |

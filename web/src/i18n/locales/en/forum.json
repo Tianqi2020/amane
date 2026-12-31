@@ -172,8 +172,13 @@
     },
     "accountConfirm": {
       "title": "Write to your JavLibrary account",
-      "body": "This changes the Wanted list of your real JavLibrary account. Continue?",
+      "body": "This adds or removes the selected films on the Wanted list of your real JavLibrary account. Continue?",
       "confirm": "Continue"
+    },
+    "writeHint": {
+      "add": "Adds to the Wanted list of your JavLibrary account",
+      "cancel": "Removes from the Wanted list of your JavLibrary account",
+      "redownload": "Adds back to the Wanted list of your JavLibrary account"
     },
     "archivedHint": "Discarded, but archived on 115, so it counts as owned. Use Restore on the film page to get it back",
     "onCloudHint": "Already archived on 115, so it counts as owned and cannot be added to downloads",

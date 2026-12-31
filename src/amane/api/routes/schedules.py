@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import TypeAdapter
 
 from ...db.models import RoutineType
+from ...enums import TaskType  # (fork)
 from ...scheduler.cron import edit_updates, next_run_after
 from ...scheduler.schedule_defaults import default_enabled, default_payload  # (fork)
 from ...utils.model import to_resp
@@ -31,7 +32,7 @@ router = APIRouter(prefix="/schedules", tags=["schedules"])
 def _require_for(request: Request, task_type: str) -> None:
     """(fork) 定时任务排的是受限类型的, 建、改、立即触发同直接提交."""
     if task_type in GUARDED_TASK_TYPES:
-        require_approval(request)
+        require_approval(request, organize=task_type == TaskType.ORGANIZE)
 
 
 @router.get("")

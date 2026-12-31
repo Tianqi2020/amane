@@ -9,6 +9,7 @@ from starlette.testclient import TestClient
 
 from amane.api.routes.ws import router
 from amane.events import Event, EventBus, EventType
+from tests.api.conftest import ui_headers
 
 
 class TestEventBus:
@@ -151,8 +152,9 @@ class TestWorkerEventBroadcast:
         # (fork) 允许访问的网段: TestClient 默认的客户端地址 "testclient" 不是 IP, 会被拒; 用本机地址
         with TestClient(app, client=("127.0.0.1", 50000)) as tc:
             # 先创建归属 library (FK + library-scoped scan)
+            assert tc.portal is not None
             lib_resp = tc.post(
-                "/api/libraries", json={"path": str(scan_dir)}, headers={"Origin": "http://testserver"}
+                "/api/libraries", json={"path": str(scan_dir)}, headers=tc.portal.call(ui_headers, app)
             )  # (fork) 新建媒体库只认本人
             assert lib_resp.status_code == 201
             lib_id = lib_resp.json()["id"]

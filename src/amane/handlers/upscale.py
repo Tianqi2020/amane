@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from ..config import HotSettings
     from ..db.repository import Repository
     from ..media import ResourceStore
+    from .hot_source import HotSource
 
 logger = structlog.get_logger()
 
@@ -65,11 +66,13 @@ class UpscaleHandler(TaskHandler[UpscalePayload, UpscaleResult]):
         *,
         repo: Repository | None = None,
         ollama_factory: Callable[[str], OllamaApi] | None = None,
+        hot_source: HotSource | None = None,  # (fork)
     ):
         super().__init__(payload_t=UpscalePayload, result_t=UpscaleResult)
         self._store = resource_store
         self._config = config
         self._repo = repo
+        self._hot_source = hot_source
         # 与 POSTER_UPSCALE 同一个显存守卫; 没给 repo (查不到排队的翻译任务) 时不检查.
         self._gate = None
         if repo is not None:
@@ -108,6 +111,10 @@ class UpscaleHandler(TaskHandler[UpscalePayload, UpscaleResult]):
 
         for res in resources:
             if upscaled >= payload.limit:
+                break
+            # (fork, Q556) 运行中关掉开关就停: 正在做的这张做完, 后面的不做
+            if not (self._hot_source.hot() if self._hot_source is not None else self._config).sr.enabled:
+                stop_reason = "sr_disabled"
                 break
             scanned += 1
 

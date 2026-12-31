@@ -5,6 +5,10 @@
 整条接口受限的列在 ``HUMAN_ONLY`` / ``HUMAN_ONLY_TOOLS``. 按请求内容判断的 (``GUARDED_TASK_TYPES``、
 ``touches_library_guard``、``provenance/redo`` 的 ``nfo_write``、``requeue-organize`` 的实际执行) 在路由里调 ``require_approval``.
 
+「界面」只认配对过的浏览器凭据 (``api/ui_session.py``), 请求头自称浏览器不算. ``UI_ONLY`` 与放行整理类型的请求只认界面
+(``require_ui``), 原话和无人模式都不行. 无人模式 (``api/unattended.py``) 开着时, 本机脚本报了名字即可过 ``require_approval``,
+整理 (``organize=True``) 与不可恢复的永久删除 (``ATTENDED_ONLY``) 除外.
+
 每个 ``/api`` 写接口须在 ``HUMAN_ONLY`` 或 ``SCRIPT_ALLOWED`` 里, 工具派发的每个工具须在 ``HUMAN_ONLY_TOOLS`` 或
 ``SCRIPT_TOOLS`` 里 (``tests/api/test_human_only.py``). 路径是带 ``/api`` 的路由模板.
 """
@@ -18,8 +22,12 @@ from fastapi.routing import iter_route_contexts
 from pydantic import BaseModel
 from starlette.requests import HTTPConnection
 
+from ..config.access import is_loopback_client
 from ..enums import TaskType
-from ..operator_context import AUTOMATION, UI, approval_text, classify, declared_name
+from ..operator_context import AUTOMATION, UI, UNATTENDED, approval_text, declared_name, mark_consent
+from .client_access import scope_client_host
+from .ui_session import request_operator, ui_verdict
+from .unattended import describe
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -29,6 +37,9 @@ E2E_ENV: Final = "AMANE_E2E"
 REFUSAL: Final = (
     "这一步是标记 / 人工判定，只认界面里点的，或带上用户同意的原话（X-Amane-Approval）和名字（X-Amane-Operator）"
 )
+UI_ONLY_REFUSAL: Final = "这一步只认界面里点的（已配对的浏览器），原话和无人模式都不行"
+UI_STATE_HEADER: Final = "X-Amane-UI-Session"
+"""因界面凭据缺失或失效被拒时带上: 前端据此续取令牌或弹配对框."""
 TOOL_ROUTE: Final = ("POST", "/api/tools/{name}")
 """工具派发: 按工具名判定 (``HUMAN_ONLY_TOOLS``)."""
 GUARDED_TASK_TYPES: Final[frozenset[TaskType]] = frozenset(
@@ -251,8 +262,33 @@ HUMAN_ONLY: Final[frozenset[tuple[str, str]]] = frozenset(
         ),
         # 应用内智能体的对话回合: 用户在界面里叫它改
         *_routes("POST", "/agent/sessions/{session_id}/agui"),
+        # (Q501) 只认界面那一档 (``UI_ONLY``)
+        *_routes("POST", "/ui-session/approve", "/ui-session/sessions/revoke-others", "/unattended/enable"),
+        *_routes("DELETE", "/ui-session/sessions/{session_id}"),
     ]
 )
+
+UI_ONLY: Final[frozenset[tuple[str, str]]] = frozenset(
+    [
+        # 批准别的浏览器、撤销已配对的浏览器、打开无人模式: 脚本做得到就等于没拦
+        *_routes("POST", "/ui-session/approve", "/ui-session/sessions/revoke-others", "/unattended/enable"),
+        *_routes("DELETE", "/ui-session/sessions/{session_id}"),
+        # 应用内智能体的对话回合: 回合里会通过待批准的工具调用
+        *_routes("POST", "/agent/sessions/{session_id}/agui"),
+    ]
+)
+"""``HUMAN_ONLY`` 的子集: 只认界面. 放行整理类型 (``/tasks/worker/release``、``PATCH /config``) 按请求内容在路由里调 ``require_ui``."""
+
+ATTENDED_ONLY: Final[frozenset[tuple[str, str]]] = frozenset(
+    [
+        # 永久删除、不可恢复: 无人模式也要逐次带原话
+        *_routes("POST", "/test-mode/commit", "/test-mode/clear-residues", "/data-usage/clear"),
+        *_routes("POST", "/libraries/{library_id}/image-trash/purge", "/discard/keys/{key_id}/retire"),
+        *_routes("POST", "/cloud115/repack/holds/confirm"),
+        *_routes("DELETE", "/discard/keys/{key_id}"),
+    ]
+)
+"""``HUMAN_ONLY`` 的子集: 无人模式不放行."""
 
 HUMAN_ONLY_TOOLS: Final[frozenset[str]] = frozenset(
     {
@@ -329,6 +365,19 @@ SCRIPT_TOOLS: Final[frozenset[str]] = READ_ONLY_TOOLS | frozenset(
 
 SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
     ("工具派发: 本身按工具名判定, 受限任务类型与媒体库字段另查", (TOOL_ROUTE,)),
+    (
+        "界面配对的发起与领取; 本身不给脚本任何权限. 无人模式只给关 (收紧)",
+        tuple(
+            _routes(
+                "POST",
+                "/ui-session/launch",
+                "/ui-session/pair",
+                "/ui-session/requests",
+                "/ui-session/requests/claim",
+                "/unattended/disable",
+            )
+        ),
+    ),
     (
         "设置与登录: 程序运行参数, 不是对影片、演员、分类的判定",
         (
@@ -557,15 +606,55 @@ def is_human_only(method: str, template: str, path_params: Mapping[str, Any]) ->
     return (method, template) in HUMAN_ONLY
 
 
-def require_approval(connection: HTTPConnection) -> None:
-    """界面请求放行; 脚本要同时报名字并带同意原话, 否则 403. 放行脚本时把原话记在 ``state.amane_approval``, 由总记录写库."""
-    operator = classify(connection.headers)
-    if operator == UI or (operator == AUTOMATION and e2e_mode()):
+def _accept(connection: HTTPConnection, consent: str, approval: str | None = None) -> None:
+    connection.state.amane_consent = consent
+    if approval is not None:
+        connection.state.amane_approval = approval
+    mark_consent(consent, approval)
+
+
+def _refused(connection: HTTPConnection, detail: str) -> HTTPException:
+    headers = None
+    status = ui_verdict(connection).status
+    if status != "ok" and declared_name(connection.headers) is None:  # 像是浏览器发的: 告诉前端为什么
+        headers = {UI_STATE_HEADER: status}
+    return HTTPException(status_code=403, detail=detail, headers=headers)
+
+
+def _ui_consent(connection: HTTPConnection) -> str | None:
+    operator = request_operator(connection)
+    if operator == UI:
+        return "ui"
+    return "e2e" if operator == AUTOMATION and e2e_mode() else None
+
+
+def require_ui(connection: HTTPConnection) -> None:
+    """只认界面: 原话和无人模式都不行."""
+    consent = _ui_consent(connection)
+    if consent is None:
+        raise _refused(connection, UI_ONLY_REFUSAL)
+    _accept(connection, consent)
+
+
+def require_approval(connection: HTTPConnection, *, organize: bool = False, attended: bool = False) -> None:
+    """界面请求放行; 脚本要同时报名字并带同意原话; 无人模式开着时本机脚本报名字即可 (``organize``、``attended`` 为真时不行); 否则 403.
+
+    放行脚本时把原话 (或无人模式说明) 记在 ``state.amane_approval``, 由总记录写库.
+    """
+    if (consent := _ui_consent(connection)) is not None:
+        _accept(connection, consent)
         return
+    named = declared_name(connection.headers) is not None
     approval = approval_text(connection.headers)
-    if approval is None or declared_name(connection.headers) is None:
-        raise HTTPException(status_code=403, detail=REFUSAL)
-    connection.state.amane_approval = approval
+    if named and approval is not None:
+        _accept(connection, "approval", approval)
+        return
+    if named and not organize and not attended and is_loopback_client(scope_client_host(connection.scope)):
+        grant = connection.scope["app"].state.runtime.unattended.current()
+        if grant is not None:
+            _accept(connection, UNATTENDED, describe(grant))
+            return
+    raise _refused(connection, REFUSAL)
 
 
 def require_nfo_approval(
@@ -586,5 +675,9 @@ async def require_human(connection: HTTPConnection) -> None:
     if templates is None:
         templates = app.state.route_templates = route_templates(app)
     template = templates.get(id(scope.get("route")))
-    if template is not None and is_human_only(scope["method"], template, connection.path_params):
-        require_approval(connection)
+    if template is None:
+        return
+    if (scope["method"], template) in UI_ONLY:
+        require_ui(connection)
+    elif is_human_only(scope["method"], template, connection.path_params):
+        require_approval(connection, attended=(scope["method"], template) in ATTENDED_ONLY)

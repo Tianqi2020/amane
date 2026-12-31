@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 from contextlib import suppress  # (fork)
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -14,7 +15,10 @@ import structlog
 
 from .. import failures  # (fork)
 from ..agent import AgentService, ResultCache
+from ..api.access_generation import AccessGeneration, load_access, retract_after_reuse  # (fork)
 from ..api.support.inline_task import cancel_inline_tasks  # (fork)
+from ..api.ui_session import UiSessionService  # (fork)
+from ..api.unattended import UnattendedService  # (fork)
 from ..build_info import code_version
 from ..cloud115.connection import ConnectionHub  # (fork)
 from ..cloud115.jobs.service import JobService  # (fork)
@@ -118,7 +122,7 @@ from ..scheduler.outputs_stale_auto import OutputsStaleAuto  # (fork)
 from ..scheduler.post_batch_dedup import PostBatchDedup, settled_hooks  # (fork)
 from ..scheduler.retry_counts import FILE_NAME as RETRY_COUNTS_FILE
 from ..scheduler.retry_counts import RetryCounts  # (fork)
-from ..scheduler.revive import revive_transient_failed  # (fork)
+from ..scheduler.revive import revive_transient_failed, swap_start_stamp  # (fork)
 from ..scheduler.service import WatcherService
 from ..scheduler.watcher import watcher_observer_timeout  # (fork) 轮询间隔
 from ..scheduler.worker import (
@@ -426,6 +430,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     logger.info("starting amane service", data_dir=str(cold.data_dir), code_version=code_version())
     log_inventory(cold.log_dir)  # (fork) Q489: 现有日志文件记一次
 
+    # (fork) 上一次启动的时刻: 启动补做写账号的任务只认那之后失败的
+    previous_boot = await asyncio.to_thread(swap_start_stamp, cold.data_dir, datetime.now(UTC))
     if swept := await asyncio.to_thread(sweep_stale_tmp, cold.data_dir):  # (fork) 上次崩溃留下的临时文件
         logger.info("stale temp files removed", count=swept)
 
@@ -691,6 +697,16 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         "cloud115_stale_apply", "升级前排着的 115 整理任务没取消成", partial(cancel_unreviewed_applies, repo, alerts), 0
     )
     await steps.run("organize_intents", "启动时整理中断对账没做成", _reconcile_organize, None)
+
+    async def _release_want_writing() -> None:
+        # (fork, Q541) 被强杀时写到一半的「我想要」按写入意图退回待办; 不等下一个同步任务 (没有别的片到期就永远不排)
+        if worker_running():  # 「再试一次」: 正在写的行不能当残留退回
+            raise RuntimeError("有任务正在跑, 请重启程序")
+        released = await repo.download_jl_reset_writing(datetime.now(UTC))
+        if released:
+            logger.warning("javlibrary want left in writing released", count=released)
+
+    await steps.run("want_writing", "启动时没能恢复写到一半的「我想要」", _release_want_writing, None)
     # (fork) 上次被强杀的查重回收 / 删除 / 弃置 / 撤销弃置: 收尾或退回, 结果挂到界面告警
     recovered = await recover_interrupted_ops(repo)
     raise_recovery_alert(alerts, recovered, offline=offline_count())
@@ -759,6 +775,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
 
     # (fork) 系列门槛: 补算存量系列的激活状态; 须先于 worker
     await steps.run("series_activation", "启动时系列激活状态没补算成", partial(backfill_series_state, repo), None)
+    # (Q114) 12-19 前批量写进去的填字判定撤销 (清单 A-32); 只标取代, 不排重新还原
+    await steps.run("unmask_bulk_fill", "启动时批量填字判定没撤销成", repo.revoke_bulk_fill_decisions, 0)
 
     # 片长不符的审核是派生记录: 配置在关机期间改过 (手改 TOML) 时, 按当前容差对一遍.
     try:
@@ -843,7 +861,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
                 logger.warning("unfinished tasks wait for decision", **unfinished.model_dump(exclude={"root_task_ids"}))
     try:  # (fork) 以前因连接池超时 / 数据库被锁直接记了失败的任务, 放回队列补做一次 (须在上面的恢复询问之后, 不算「上次没做完」)
         with failures.startup("revive_transient", "启动时以前因一时故障失败的任务没能放回队列"):
-            if revived := await revive_transient_failed(repo, REQUEUE_ON_SHUTDOWN, config.hot):
+            if revived := await revive_transient_failed(repo, REQUEUE_ON_SHUTDOWN, config.hot, previous_boot):
                 logger.info("tasks failed on temporary resource shortage requeued", count=revived)
     except Exception:
         logger.warning("requeue of transient failures failed", exc_info=True)
@@ -978,8 +996,17 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             hint=failures.NEXT_START,
         )
 
+    # (fork, Q501 / Q505) 界面会话与无人模式: 启动时从库里载入
+    access = AccessGeneration(repo, cold.data_dir)
+    ui_sessions = UiSessionService(repo, lambda: config.hot.access, cold.data_dir, generation=access)
+    unattended = UnattendedService(repo, event_bus, access)
+    ui_sessions.retract = partial(retract_after_reuse, ui_sessions, unattended, config)
+    await load_access(access, ui_sessions, unattended)
+
     playback_state = PlaybackState()
     runtime = AppRuntime(
+        ui_sessions=ui_sessions,  # (fork)
+        unattended=unattended,  # (fork)
         data_usage_scans=data_usage_scans,  # (fork)
         task_log_usage=task_log_usage,  # (fork)
         repo=repo,

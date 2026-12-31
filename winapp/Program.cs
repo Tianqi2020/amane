@@ -813,13 +813,55 @@ internal sealed class App
 
     private void OpenWebUi()
     {
+        var connection = _connection;
+        _ = Task.Run(async () =>
+        {
+            // 让后端打开浏览器并顺带配对 (改东西要界面凭据); 不成就照旧打开首页, 页面上用配对码.
+            if (await TryLaunchPairing(connection))
+            {
+                return;
+            }
+
+            try
+            {
+                Process.Start(new ProcessStartInfo(connection.BaseUrl) { UseShellExecute = true });
+            }
+            catch (Exception)
+            {
+                // ShellExecute failed; ignore.
+            }
+        });
+    }
+
+    private async Task<bool> TryLaunchPairing(TrayConnection connection)
+    {
         try
         {
-            Process.Start(new ProcessStartInfo(_connection.BaseUrl) { UseShellExecute = true });
+            if (!connection.TryLoadToken())
+            {
+                return false;
+            }
+
+            var host = new Uri(connection.BaseUrl).Host;
+            if (host is not ("localhost" or "127.0.0.1" or "[::1]"))
+            {
+                return false;
+            }
+
+            using var req = connection.CreateRequest(HttpMethod.Post, "/api/ui-session/launch");
+            req.Headers.Add("X-Amane-Launch", "1");
+            req.Content = new StringContent(
+                "{\"host_hint\":\"" + host + "\"}",
+                System.Text.Encoding.UTF8,
+                "application/json"
+            );
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            using var resp = await _http.SendAsync(req, cts.Token);
+            return resp.IsSuccessStatusCode;
         }
         catch (Exception)
         {
-            // ShellExecute failed; ignore.
+            return false;
         }
     }
 

@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from alembic.script import ScriptDirectory
 
 from amane.aggregate.models import AggregatedMetadata
 from amane.lineage import image_drift as drift
@@ -221,7 +222,8 @@ def test_base_copy_is_taken_before_the_branch_upgrades_the_data(
 ) -> None:
     """本分支带基线没有的迁移: 挑片升过 data 之后, 基线的副本仍是在用库的版本."""
     migrations = preview.REPO_ROOT / "src" / "amane" / "db" / "migrations"
-    in_use, newer = "b7e2f4a19c83", "b357e1c9a2f4"
+    in_use, newer = "b7e2f4a19c83", ScriptDirectory(str(migrations)).get_current_head()
+    assert newer is not None
     source = tmp_path / "source"
     _db_at(source / "amane.db", in_use)
     (source / "config.toml").write_text("", encoding="utf-8")

@@ -312,6 +312,10 @@
       "title": "清空「{{library}}」的回收目录卡在网络盘上",
       "body": "这个库暂时不能整理或删除, 盘恢复后会自动放开; 一直不放开请重启程序."
     },
+    "reviveSkippedAccount": {
+      "title": "有 {{value}} 个写 JavLibrary 账号或推送到 Emby 的任务在更早的运行里因一时故障失败, 没有自动重做",
+      "body": "只自动重做上次运行里失败的. 这些要做请到「任务」页点「重试」"
+    },
     "reviveSkippedWrites": {
       "title": "有 {{value}} 个任务以前因一时故障失败, 没有自动重做",
       "body": "要做请到「任务」页对这些任务点「重试」"
@@ -493,5 +497,46 @@
     "toggleNavbar": "展开或收起导航栏",
     "language": "语言",
     "cropSource": "裁切原图"
+  },
+  "uiSession": {
+    "bannerTitle": "这个浏览器还没配对",
+    "bannerBody": "人工判定、改设置、放行整理这类操作只认配对过的浏览器, 现在会被拒绝.",
+    "pair": "配对本浏览器",
+    "modalTitle": "配对本浏览器",
+    "launch": "在本机配对",
+    "launchHint": "会在运行 Amane 的电脑上打开默认浏览器完成配对. 本页面和它不是同一个浏览器时, 请改用配对码.",
+    "launched": "已打开配对页, 等待完成…",
+    "useCode": "用配对码",
+    "codeHint": "到一台已经配对的浏览器里, 在弹出的框中输入下面的 6 位数字.",
+    "expired": "配对码已过期, 请重新申请",
+    "paired": "本浏览器已配对",
+    "approveTitle": "批准别的浏览器",
+    "approveBody": "有新的浏览器请求界面权限 (来源 {{client}}, {{label}}). 请输入那台设备上显示的 6 位码. 只批准你自己正在用的浏览器, 不要输入别人 (包括 AI 助手) 给你的码.",
+    "thisComputer": "本机",
+    "code": "6 位配对码",
+    "approve": "批准",
+    "approved": "已批准 {{label}}",
+    "listTitle": "已配对的浏览器",
+    "none": "还没有配对过的浏览器",
+    "current": "本浏览器",
+    "lastSeen": "最后使用 {{time}}",
+    "revoke": "撤销",
+    "revokeOthers": "撤销其他全部",
+    "revokeConfirm": "撤销后那个浏览器要重新配对才能做人工判定类操作."
+  },
+  "unattended": {
+    "title": "无人模式",
+    "off": "关着: 脚本做审批名单里的操作要逐次带你的原话.",
+    "onUntil": "开着, 到 {{time}} 自动关.",
+    "onForever": "开着, 直到你手动关.",
+    "enable": "打开无人模式",
+    "disable": "关掉",
+    "duration": "时长",
+    "hours": "{{count}} 小时",
+    "forever": "一直开 (直到手动关)",
+    "body": "打开后, 报了名字 (X-Amane-Operator) 的本机脚本和外部助手做审批名单里的操作时, 不用再逐次带你的原话. 整理 (落盘) 不在此列, 仍只能由你在软件里发起; 不可恢复的永久删除 (如清空回收站) 仍要逐次带你的原话. 每一件都会记进修改记录, 标「无人模式放行」.",
+    "foreverWarning": "直到你手动关掉为止, 重启也不会关.",
+    "badgeLeft": "无人模式 · 剩 {{left}}",
+    "badgeForever": "无人模式 · 一直开"
   }
 }

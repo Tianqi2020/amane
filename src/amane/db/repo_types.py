@@ -800,6 +800,7 @@ class MediaFileUpdates(TypedDict, total=False):
     has_external_subtitle: bool
     chinese_subtitle: bool | None
     subtitle_judgement: dict[str, object] | None
+    file_marks_pending: bool
     mosaic: Mosaic | None
 
 

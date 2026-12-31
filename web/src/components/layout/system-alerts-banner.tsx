@@ -160,6 +160,9 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
   if (alert.code === "revive_skipped_writes") {
     return t("systemAlerts.reviveSkippedWrites.title", { value: alert.params.value ?? "" }); // (fork)
   }
+  if (alert.code === "revive_skipped_account") {
+    return t("systemAlerts.reviveSkippedAccount.title", { value: alert.params.value ?? "" }); // (fork)
+  }
   if (alert.code === "site_login_lost") return t("systemAlerts.siteLoginLost.title", { site });
   if (alert.code === "site_account_suspended") {
     return t("systemAlerts.siteAccountSuspended.title", { site });
@@ -229,6 +232,7 @@ function alertBody(t: CommonT, alert: SystemAlertResponse, language?: string): s
     });
   }
   if (alert.code === "revive_skipped_writes") return t("systemAlerts.reviveSkippedWrites.body"); // (fork)
+  if (alert.code === "revive_skipped_account") return t("systemAlerts.reviveSkippedAccount.body"); // (fork)
   if (alert.code === "site_login_lost") return t("systemAlerts.siteLoginLost.body", { site });
   if (alert.code === "site_account_suspended") {
     return t("systemAlerts.siteAccountSuspended.body", {
@@ -355,7 +359,11 @@ function AlertActions({
   onSettings: () => void;
 }) {
   const { t } = useTranslation("common");
-  if (alert.code === "background_failure" || alert.code === "revive_skipped_writes") {
+  if (
+    alert.code === "background_failure" ||
+    alert.code === "revive_skipped_writes" ||
+    alert.code === "revive_skipped_account"
+  ) {
     return <BackgroundFailureActions alert={alert} />; // (fork)
   }
   if (alert.code === "manual_ops_recovered") {

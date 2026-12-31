@@ -2475,6 +2475,11 @@ function PosterUpscaleCounts({
           {t("result.posterUpscale.gpuBusy")}
         </Badge>
       )}
+      {result.stop_reason === "sr_disabled" && (
+        <Badge variant="light" color="gray">
+          {t("result.posterUpscale.switchedOff")}
+        </Badge>
+      )}
       <Badge variant="light" color="teal">
         {t("result.posterUpscale.upscaled", { value: result.upscaled ?? 0 })}
       </Badge>

@@ -77,5 +77,5 @@ async def test_write_requests_count_as_the_user(method: str, expected: bool) -> 
     async def app(scope: object, receive: object, send: object) -> None:
         seen.append(is_user_request())
 
-    await UserRequestMiddleware(app)({"type": "http", "method": method}, None, None)  # pyright: ignore[reportArgumentType]
+    await UserRequestMiddleware(app)({"type": "http", "method": method, "headers": []}, None, None)  # pyright: ignore[reportArgumentType]
     assert seen == [expected] and is_user_request() is False

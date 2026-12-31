@@ -159,7 +159,7 @@ async def _running(tmp_path: Path) -> AsyncIterator[tuple[AsyncClient, AppRuntim
     async with app.router.lifespan_context(app):
         transport = ASGITransport(app=app)
         async with AsyncClient(
-            transport=transport, base_url=f"http://test{API_PREFIX}/", headers=api_conftest.UI_HEADERS
+            transport=transport, base_url=f"http://test{API_PREFIX}/", headers=await api_conftest.ui_headers(app)
         ) as client:
             yield client, app.state.runtime
 

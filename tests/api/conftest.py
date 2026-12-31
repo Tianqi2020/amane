@@ -16,6 +16,7 @@ from httpx2 import ASGITransport, AsyncClient
 from amane.api.app import create_app
 from amane.api.routes import API_PREFIX
 from amane.api.routes.ws import router as ws_router
+from amane.api.ui_session import HEADER_TOKEN, header_token
 from amane.app.alerts import AlertBoard
 from amane.config import ColdSettings, ConfigManager, HotSettings
 from amane.downloads.prescrape import queue_prescrape
@@ -33,8 +34,19 @@ if TYPE_CHECKING:
 # API 测试写入的 worker.poll_interval. 生产默认 2s, 空队列认领会把任务测试钉在 2s+ 上.
 TEST_WORKER_POLL_INTERVAL = 0.1
 
-# (fork) 夹具客户端按界面请求发: 「标记 / 人工判定」类写接口只认本人 (``api/human_only.py``).
-UI_HEADERS = {"Origin": "http://test"}
+
+async def ui_headers(app: FastAPI) -> dict[str, str]:
+    """(fork) 夹具客户端按界面请求发: 「标记 / 人工判定」类写接口只认本人 (``api/human_only.py``). 应用启动后调:
+    按正式方法签发一个会话, 返回它的 cookie 与请求头令牌."""
+    service = app.state.runtime.ui_sessions
+    secret, _ = await service.issue(label="test", via="test")
+    return {"Cookie": f"{service.cookie_name}={secret}", HEADER_TOKEN: header_token(secret)}
+
+
+def as_script(client: AsyncClient) -> None:
+    """(fork) 把夹具客户端变成脚本: 去掉界面凭据."""
+    for name in ("Cookie", HEADER_TOKEN):
+        client.headers.pop(name, None)
 
 
 def hot_for_tests(hot: HotSettings | None = None) -> HotSettings:
@@ -118,6 +130,12 @@ def _inline_preview_stays_synchronous(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_real_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork) 测试绝不打开桌面浏览器."""
+    monkeypatch.setattr("amane.api.ui_session._open_url", lambda _url: False)
+
+
+@pytest.fixture(autouse=True)
 def _no_prescrape(monkeypatch: pytest.MonkeyPatch) -> None:
     """(fork) 加下载请求会排真的刮削任务让后台 worker 联网: API 测试默认不排, 要测的用例取 ``prescrape``."""
 
@@ -162,7 +180,8 @@ async def client(app: FastAPI):
         feed_service.set_web_client(_SilentFeedHttp())  # pyright: ignore[reportArgumentType]
 
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url=f"http://test{API_PREFIX}/", headers=UI_HEADERS) as c:
+    headers = await ui_headers(app)
+    async with AsyncClient(transport=transport, base_url=f"http://test{API_PREFIX}/", headers=headers) as c:
         yield c
 
     await ctx.__aexit__(None, None, None)
@@ -186,7 +205,8 @@ async def allow_all_client(allow_all_app: FastAPI):
         feed_service.set_web_client(_SilentFeedHttp())  # pyright: ignore[reportArgumentType]
 
     transport = ASGITransport(app=allow_all_app)
-    async with AsyncClient(transport=transport, base_url=f"http://test{API_PREFIX}/", headers=UI_HEADERS) as c:
+    headers = await ui_headers(allow_all_app)
+    async with AsyncClient(transport=transport, base_url=f"http://test{API_PREFIX}/", headers=headers) as c:
         yield c
 
     await ctx.__aexit__(None, None, None)
