@@ -166,6 +166,11 @@
       "redownload": "重新下载",
       "cancel": "取消下载"
     },
+    "accountConfirm": {
+      "title": "写到 JavLibrary 账号",
+      "body": "这会改你真实 JavLibrary 账号的「我想要」清单. 确定继续?",
+      "confirm": "继续写入"
+    },
     "testModeConfirm": {
       "title": "测试模式不管 JavLibrary 账号",
       "body": "测试模式开着: 写 JavLibrary 账号的「我想要」不进测试模式记账, 一键还原不会撤. 确定继续?",

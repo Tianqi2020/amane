@@ -1,17 +1,19 @@
 """重新打包一份原档: 下载 → 解压 → 检查 → 打包加密 → 上传到暂存文件夹 → 换掉旧文件.
 
 每做完一步记进 ``cloud115_originals.step``, 中断后接着往下做; 本机的中间文件不在了就从头来.
-旧文件在新包核对无误、钥匙导出过之后才删, 而且只进 115 回收站. 这一份的问题抛 ``OriginalTrouble`` 并记下, 旧文件不动;
+旧文件在新包核对无误、钥匙导出过 (或用户确认不导出也删) 之后才删, 而且只进 115 回收站. 钥匙没导出又没确认的,
+旧文件先留着、列进待确认清单, 这一份停在 ``PLACED``. 这一份的问题抛 ``OriginalTrouble`` 并记下, 旧文件不动;
 登录失效、风控、连不上 (``Cloud115Error``) 不是这一份的问题, 原样抛给调用方.
 """
 
 from __future__ import annotations
 
 import asyncio
+import errno
 import shutil
 import threading
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Protocol
@@ -392,6 +394,10 @@ class Repacker:
         try:
             [packed] = await pack_files(self._repo, self._discard(), [job])
         except (RarError, OSError) as exc:
+            if isinstance(exc, PermissionError) or (
+                isinstance(exc, OSError) and exc.errno == errno.ENOSPC
+            ):  # (fork) 磁盘满、文件被占用: 不记在这一份头上
+                raise
             raise OriginalTrouble(Cloud115OriginalProblem.PACK_FAILED, str(exc)) from exc
         if packed.key_id is None or packed.file.size is None or packed.file.sha1 is None:
             raise OriginalTrouble(Cloud115OriginalProblem.PACK_FAILED, "新包没有加密, 或算不出校验值")
@@ -502,6 +508,11 @@ class Repacker:
         """新包移到影片的文件夹, 再把旧文件删到回收站."""
         assert row.id is not None and row.number is not None and row.pack_name is not None
         original_id, name = row.id, row.pack_name
+        assert row.remote_id is not None
+        if row.step == Cloud115OriginalStep.PLACED and await self._repo.cloud115_swap_undone(
+            original_id, row.remote_id
+        ):
+            raise OriginalTrouble(Cloud115OriginalProblem.CHANGED, "换包撤销过, 旧文件不删")
         async with self._remote:
             old = await self._old_files(row)
             stays: set[str] = set()
@@ -532,20 +543,33 @@ class Repacker:
                         row = await self._repo.cloud115_change_original(
                             row.id, step=Cloud115OriginalStep.PLACED, path=step.target_path
                         )
-                    else:
+                    else:  # 等钥匙的可能放了很久, 其间整理挪过它: 以索引为准
+                        placed = await self._repo.cloud115_file(row.remote_id or "")
+                        if placed is not None and placed.path != row.path:
+                            row = await self._repo.cloud115_change_original(original_id, path=placed.path)
                         parent_id = await applier.folder(PurePosixPath(row.path).parts[1:-1])
-                    await applier.retire(old, Cloud115OpReason.REPACK)
+                    deleted = await applier.retire(old, Cloud115OpReason.REPACK, pack=self._placed_row(row, parent_id))
             except StepRefused as exc:
                 raise OriginalTrouble(Cloud115OriginalProblem.CHANGED, str(exc)) from None
         assert row.remote_id is not None
         pack = self._folder(original_id) / "new" / name
         await self._note_upload(pack, row.remote_id, row.path, row, row.uploaded_at or datetime.now(UTC))
+        if not deleted:
+            stays |= {item.id for item in old}
+            logger.info("cloud115 old files kept until the key is exported", original=original_id)
         return await self._repo.cloud115_swap_original(
             original_id,
             index_row(self._setup.classifier, self._on_cloud(row), row.path, parent_id, self._setup.scan_id),
             status=Cloud115OriginalStatus.VERIFIED if self._playable(row) else Cloud115OriginalStatus.PACKED,
             stays=stays,
+            step=Cloud115OriginalStep.SWAPPED if deleted else Cloud115OriginalStep.PLACED,
+            detail=None if deleted else "解密钥匙还没导出, 旧文件留着没删",
         )
+
+    def _placed_row(self, row: Cloud115Original, parent_id: str) -> FileRow:
+        """已经移到位的新包: 删旧文件前要现查它还在、没变."""
+        staged = staged_row(self._on_cloud(row), parent_id, "")
+        return replace(staged, name=PurePosixPath(row.path).name, path=row.path)
 
     def _playable(self, row: Cloud115Original) -> bool:
         """用户让跳过「没有视频、打不开」的, 换好了也不算核实."""

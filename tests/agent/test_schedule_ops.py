@@ -60,7 +60,7 @@ def test_schedule_ops_capability_contract() -> None:
 @pytest.mark.asyncio
 async def test_create_update_and_trigger_schedule(schedule_deps: AgentDeps) -> None:
     created = await _tool_fn("create_schedule")(
-        ToolCallContext(schedule_deps),
+        ToolCallContext(schedule_deps, tool_call_approved=True),
         name="nightly",
         cron="0 3 * * *",
         submission={"type": "cleanup", "remove_missing_files": False},
@@ -77,7 +77,7 @@ async def test_create_update_and_trigger_schedule(schedule_deps: AgentDeps) -> N
     }
 
     updated = await _tool_fn("update_schedule")(
-        ToolCallContext(schedule_deps),
+        ToolCallContext(schedule_deps, tool_call_approved=True),
         schedule_id=schedule_id,
         patch=AgentScheduleUpdate(cron="0 4 * * *", enabled=False),
     )
@@ -88,7 +88,9 @@ async def test_create_update_and_trigger_schedule(schedule_deps: AgentDeps) -> N
     assert stored.enabled is False
     assert stored.next_run is not None
 
-    triggered = await _tool_fn("trigger_schedule")(ToolCallContext(schedule_deps), schedule_id=schedule_id)
+    triggered = await _tool_fn("trigger_schedule")(
+        ToolCallContext(schedule_deps, tool_call_approved=True), schedule_id=schedule_id
+    )
     assert triggered == TOOL_OK
     stored = await schedule_deps.repo.get_schedule(schedule_id)
     assert stored is not None and stored.next_run is not None

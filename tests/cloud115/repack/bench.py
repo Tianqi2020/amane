@@ -134,11 +134,15 @@ class Bench:
         self.mirror: R18Database | None = None
         self.intake: Intake | None = None
         self.config = CONFIG
+        self.exported = True
+        """打包钥匙导出过没有; 默认导出过, 换包照常删旧文件."""
 
     async def scan(self) -> None:
         scope, classifier = Scope.from_config(CONFIG), Classifier.from_config(CONFIG)
         report = await Scanner(self.cloud, self.repo, classifier, scope=scope, page_size=100).run()
         assert report.finished
+        if self.exported:
+            await self.repo.note_keys_exported([KEY.id])
         await refresh_originals(self.repo, self.config)
 
     async def rows(self) -> list[Cloud115Original]:

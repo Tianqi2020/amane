@@ -3,13 +3,14 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it } from "vitest";
 import { client as apiClient } from "@/client/client.gen";
 import type {
+  Cloud115KeyHoldItem,
   Cloud115OriginalItem,
   Cloud115RepackStatus,
   Cloud115TransferCheck,
 } from "@/client/types.gen";
 import { videoFacts } from "@/components/cloud115/original-details";
-import { Cloud115OriginalsTab } from "@/components/cloud115/originals-tab";
 import { ConfirmHost } from "@/lib/confirm";
+import { Cloud115OriginalsTab } from "@/components/cloud115/originals-tab";
 import { renderAt } from "./route-harness";
 
 globalThis.ResizeObserver ??= class {
@@ -71,10 +72,12 @@ const ROWS = [
 describe("「原版核实」页", () => {
   const sent: { method: string; path: string; body: unknown }[] = [];
   let status: Cloud115RepackStatus = IDLE;
+  let held: Cloud115KeyHoldItem[] = [];
 
   beforeEach(() => {
     sent.length = 0;
     status = IDLE;
+    held = [];
     apiClient.setConfig({
       baseUrl: "http://localhost",
       fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -88,9 +91,11 @@ describe("「原版核实」页", () => {
         });
         const body = url.pathname.endsWith("/status")
           ? status
-          : url.pathname.endsWith("/originals")
-            ? { items: ROWS, total: ROWS.length }
-            : { changed: 1 };
+          : url.pathname.endsWith("/holds")
+            ? { items: held }
+            : url.pathname.endsWith("/originals")
+              ? { items: ROWS, total: ROWS.length }
+              : { changed: 1 };
         return new Response(JSON.stringify(body), {
           status: 200,
           headers: { "Content-Type": "application/json" },
@@ -131,6 +136,40 @@ describe("「原版核实」页", () => {
       const found = screen.getAllByRole("button", { name }).at(-1);
       expect(found).toHaveProperty("disabled", true);
     }
+  });
+
+  it("钥匙没导出而留着的旧文件列出来, 在确认框里点了才提交", async () => {
+    held = ["a", "b"].map((id) => ({
+      file_id: id,
+      number: "ABC-001",
+      name: `${id}.rar`,
+      path: `/片/甲/${id}.rar`,
+      size: 1000,
+      key_id: "key-1",
+      held_at: "2026-12-30T00:00:00Z",
+      background: true,
+    }));
+    await renderAt(
+      "/page",
+      <QueryClientProvider client={new QueryClient()}>
+        <ConfirmHost />
+        <Cloud115OriginalsTab />
+      </QueryClientProvider>,
+    );
+    const card = await screen.findByTestId("cloud115-key-holds");
+    await click(within(card).getAllByRole("button", { name: /repack\.holds\.confirmOne/ })[1]!);
+    expect(posts()).toEqual([]);
+    const dialog = await screen.findByRole("dialog");
+    await click(within(dialog).getByRole("button", { name: /repack\.holds\.confirm$/ }));
+    await waitFor(() =>
+      expect(posts()).toEqual([
+        {
+          method: "POST",
+          path: "/holds/confirm",
+          body: { holds: [{ file_id: "b", key_id: "key-1" }] },
+        },
+      ]),
+    );
   });
 
   it("在跑时只能暂停或中止", async () => {

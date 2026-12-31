@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal, cast
 
 import structlog
-from fastapi import APIRouter, File, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 
 from ...crawlers.actor import actor_registry
@@ -34,6 +34,7 @@ from ...utils.collections import unique_ids
 from ...utils.dates import normalize_partial_date
 from ...utils.model import to_resp
 from ..deps import ConfigDep, RepoDep, RuntimeDep
+from ..human_only import require_approval  # (fork)
 from ..models import (
     ActorBatchAction,
     ActorBatchRequest,
@@ -255,11 +256,15 @@ async def backfill_actor_sites(
 
 
 @router.post("/recompute", status_code=202)
-async def recompute_actors(req: ActorRecomputeRequest, repo: RepoDep) -> ActorRecomputeResponse:
+async def recompute_actors(
+    request: Request, req: ActorRecomputeRequest, repo: RepoDep, config: ConfigDep
+) -> ActorRecomputeResponse:
     """(fork) 演员按当前规则离线重算: 每位排一条离线演员刮削 (只用库里各站快照, 不联网、不下图), 规则改了之后让存量跟上.
 
     (fork) 只给程序 / 脚本用, 界面没有入口.
     """
+    if config.hot.facet_dedup.sync_nfo:  # (fork) 排的重算带 sync_nfo
+        require_approval(request)
     queued = await queue_actor_refresh(
         repo, ActorRefreshPayload(only_with_works=req.only_with_works), group_id=None, offline=True, sync_nfo=True
     )
@@ -489,12 +494,16 @@ async def import_actor_image(
 
 
 @router.post("/{actor_id}/scrape", status_code=202, deprecated=True)
-async def scrape_actor(actor_id: int, repo: RepoDep, req: ActorScrapeRequest | None = None) -> TaskResponse:
+async def scrape_actor(
+    actor_id: int, request: Request, repo: RepoDep, config: ConfigDep, req: ActorScrapeRequest | None = None
+) -> TaskResponse:
     """已弃用: 改用 `POST /tasks/batch/submit` 的单元素 `actor_scrape` 提交."""
     actor = await repo.get_actor(actor_id)
     if actor is None:
         raise HTTPException(status_code=404, detail="演员不存在")
     body = req or ActorScrapeRequest()
+    if config.hot.facet_dedup.sync_nfo:  # (fork)
+        require_approval(request)
     task = await repo.create_task(
         task_type=TaskType.ACTOR_SCRAPE,
         payload=ActorScrapePayload(

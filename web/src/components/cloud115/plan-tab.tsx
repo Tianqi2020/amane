@@ -116,6 +116,11 @@ export function Cloud115PlanTab() {
                 {t("plan.copied", { count: data.counts.copied ?? 0 })}
               </Text>
             )}
+            {(data.counts.key_held ?? 0) > 0 && (
+              <Text size="sm" c="orange">
+                {t("plan.keyHeld", { count: data.counts.key_held ?? 0 })}
+              </Text>
+            )}
             {(data.counts.unreturned ?? 0) > 0 && (
               <Text size="sm" c="dimmed">
                 {t("plan.unreturned", { count: data.counts.unreturned ?? 0 })}

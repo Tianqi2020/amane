@@ -8,7 +8,7 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Annotated
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from ...cloud115.classify import match_key
 from ...cloud115.repack.originals import Cloud115Packing
@@ -21,10 +21,14 @@ from ...db.cloud115_sort import Cloud115OriginalSortField
 from ...db.models import SortOrder, TaskType
 from ...db.repos.cloud115_originals import OriginalQuery
 from ...handlers import Cloud115ApplyPayload
+from ...operator_context import approval_text, classify
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.cloud115 import Cloud115TaskSubmitted
 from ..models.cloud115_repack import (
     Cloud115CheckStep,
+    Cloud115KeyHoldConfirm,
+    Cloud115KeyHoldItem,
+    Cloud115KeyHoldList,
     Cloud115OriginalDetail,
     Cloud115OriginalIgnore,
     Cloud115OriginalItem,
@@ -49,6 +53,7 @@ logger = structlog.get_logger()
 router = APIRouter(prefix="/cloud115/repack", tags=["cloud115"])
 
 _GB = 1024**3
+_CONFIRM_BUTTON = "界面按钮「确认删除旧文件」"
 _CSV_PAGE = 2000
 
 
@@ -284,3 +289,37 @@ async def cloud115_repack_undo(original_id: int, repo: RepoDep, config: ConfigDe
     ) or not await repo.cloud115_ops(batch):
         raise HTTPException(status_code=409, detail="这一份还没换过, 没有可撤销的")
     return await submit(repo, config, TaskType.CLOUD115_APPLY, Cloud115ApplyPayload(undo_batch=batch))
+
+
+@router.get("/holds")
+async def cloud115_repack_key_holds(repo: RepoDep) -> Cloud115KeyHoldList:
+    """待确认清单: 新包的钥匙没导出过, 留着没删的旧文件. 导出钥匙后这些自己从清单里消失."""
+    items = []
+    for hold, step in await repo.cloud115_key_holds():
+        items.append(
+            Cloud115KeyHoldItem(
+                file_id=hold.file_id,
+                number=hold.number,
+                name=hold.name,
+                path=hold.path,
+                size=hold.size,
+                key_id=hold.key_id,
+                held_at=hold.held_at,
+                background=step == Cloud115OriginalStep.PLACED,
+            )
+        )
+    return Cloud115KeyHoldList(items=items)
+
+
+@router.post("/holds/confirm")
+async def cloud115_repack_confirm_holds(
+    req: Cloud115KeyHoldConfirm, request: Request, repo: RepoDep, service: ServiceDep
+) -> Cloud115OriginalsChanged:
+    """确认不导出钥匙也删这些旧文件 (进 115 回收站). 记下谁、何时、按的按钮或同意原话."""
+    changed = await repo.cloud115_confirm_holds(
+        [(ref.file_id, ref.key_id) for ref in req.holds],
+        by=classify(request.headers),
+        statement=approval_text(request.headers) or _CONFIRM_BUTTON,
+    )
+    service.touch()
+    return Cloud115OriginalsChanged(changed=changed)

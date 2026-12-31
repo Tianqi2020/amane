@@ -33,7 +33,7 @@ from ...media.video_probe import media_report, probe_video_size
 from ..parts import base_stem, is_fix, special_of
 from ..repack.inspect import DurationRule
 from ..versions import Versions
-from .records import JobDropped, JobFile, JobTrouble, JobWaits, plan_of
+from .records import JobDropped, JobFile, JobTrouble, JobWaits, local_fault, plan_of
 from .sending import Outgoing, Sender
 from .source import Provenance, provenance
 
@@ -203,6 +203,8 @@ class _Upload:
                 await pack_files(self._repo, discard, [job])
                 written = await self._repo.cloud115_registered_pack(str(target))
         except (RarError, OSError) as exc:
+            if isinstance(exc, OSError) and local_fault(exc):
+                raise
             raise JobTrouble(Cloud115JobProblem.BAD_ARCHIVE, f"{parcel.path.name}: {exc}") from exc
         finally:
             await asyncio.to_thread(_remove_tree, files)

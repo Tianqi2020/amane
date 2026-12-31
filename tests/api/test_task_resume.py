@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 from fastapi import FastAPI
@@ -189,6 +190,19 @@ class TestStartup:
 
 
 class TestDecision:
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_restarting_an_unfinished_organize_needs_the_user(self, tmp_path: Path):
+        async with _restarted(tmp_path, "ask") as (app, client, _):
+            del client.headers["Origin"]
+            body = {"action": "restart"}
+            refused = await client.post("tasks/resume", json=body, headers={"X-Amane-Operator": "sync-script"})
+            assert refused.status_code == 403
+            assert app.state.runtime.resume_pending is True
+            said = {"X-Amane-Operator": "sync-script", "X-Amane-Approval": quote("好的, 重新提交")}
+            approved = await client.post("tasks/resume", json=body, headers=said)
+            assert approved.status_code == 200, approved.text
+            assert app.state.runtime.resume_pending is False
+
     @pytest.mark.asyncio(loop_scope="function")
     async def test_plain_worker_resume_clears_pending(self, tmp_path: Path):
         async with _restarted(tmp_path, "ask") as (app, client, _):

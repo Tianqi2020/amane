@@ -9,13 +9,27 @@ from pydantic import ValidationError
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import Capability
 
+from ..api.human_only import GUARDED_TASK_TYPES, syncs_nfo
 from ..api.support.task_resolve import resolve_submission
-from ..db.models import TaskStatus
+from ..db.models import TaskStatus, TaskType
 from ..db.repos.task_transient import ORGANIZE_DROPPED_KEY, announce_organize_dropped, without_organize  # (fork)
 from ..enum_text import enum_text  # (fork)
 from ..scheduler.worker import CANCEL_ERROR
 from .payload_schema import TASK_SUBMISSION, TaskSubmissionType
-from .tools import TOOL_OK, AgentDeps
+from .tools import TOOL_OK, AgentDeps, nfo_sync_enabled, require_approval
+
+
+def _gate(
+    ctx: RunContext[AgentDeps], task_type: TaskType, payload: Any, *, tool: str, detail: str
+) -> dict[str, Any] | None:
+    """内置助理排受限类型或会同步 NFO 的任务: 整理一律不代发, 其余逐次要用户批准. 外部通道按请求头另判."""
+    guarded = task_type in GUARDED_TASK_TYPES or (nfo_sync_enabled(ctx.deps) and syncs_nfo(task_type, payload))
+    if not guarded or ctx.deps.external:
+        return None
+    if task_type == TaskType.ORGANIZE:
+        return {"error": "整理只能由用户本人在软件里发起"}
+    require_approval(ctx, sql=detail, tool=tool, extra={"task_type": str(task_type)})
+    return None
 
 
 def build_task_ops_capability() -> Capability[AgentDeps]:
@@ -47,6 +61,8 @@ def build_task_ops_capability() -> Capability[AgentDeps]:
             return {"error": str(exc.detail)}
         except ValueError as exc:
             return {"error": str(exc)}
+        if refused := _gate(ctx, task_type, payload, tool="submit_task", detail=f"提交任务: {task_type.value}"):
+            return refused
         task = await ctx.deps.repo.create_task(task_type=task_type, payload=payload)
         assert task.id is not None
         return {"task_id": task.id}
@@ -84,6 +100,9 @@ def build_task_ops_capability() -> Capability[AgentDeps]:
             return {"error": f"task {task_id} 不存在"}
         if task.status != TaskStatus.FAILED:
             return {"error": "仅失败任务可重试"}
+        detail = f"重试任务 id={task_id}: {task.type.value}"
+        if refused := _gate(ctx, task.type, task.payload, tool="retry_task", detail=detail):
+            return refused
         # (fork) 重试不带整理, 同页面上的「重试」.
         dropped = without_organize(task.type, task.payload)
         payload = dropped or {k: v for k, v in (task.payload or {}).items() if k != ORGANIZE_DROPPED_KEY}

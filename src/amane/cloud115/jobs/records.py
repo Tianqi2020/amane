@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Protocol
@@ -35,6 +36,11 @@ _BATCH_BASE = 1_000_000_000
 def batch_of(job_id: int) -> int:
     """归位时操作记录的批次号: 负数, 且和重新打包的 (``repack.pipeline.batch_of``) 分开."""
     return -(_BATCH_BASE + job_id)
+
+
+def local_fault(exc: OSError) -> bool:
+    """本机的毛病 (文件被占用或没权限、磁盘满), 不是这个包坏了: 原样抛给服务, 过一会再试或整个停下."""
+    return isinstance(exc, PermissionError) or exc.errno == errno.ENOSPC
 
 
 class JobTrouble(Exception):

@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 
 import structlog
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
 from ...db.localized_name_models import LocalizedName, LocalizedNameStatus, NameOrigin
 from ...db.models import TaskType
@@ -14,6 +14,7 @@ from ...localized_names.records import record_changes, record_removed
 from ...scheduler.interactive import interactive_priority
 from ...utils.model import to_resp
 from ..deps import ConfigDep, RepoDep
+from ..human_only import require_approval  # (fork)
 from ..models.localized_names import (
     LocalizedNameGenerateRequest,
     LocalizedNameItem,
@@ -132,8 +133,10 @@ async def localized_name_stats(repo: RepoDep, config: ConfigDep) -> LocalizedNam
 
 
 @router.post("/refresh-wiki")
-async def refresh_wiki_labels(repo: RepoDep, config: ConfigDep) -> dict[str, int]:
+async def refresh_wiki_labels(request: Request, repo: RepoDep, config: ConfigDep) -> dict[str, int]:
     """给已有维基快照、但快照里还没有按语言记的名字标签的演员排维基两站的重刮 (公认中文名要用). 返回排了几位."""
+    if config.hot.facet_dedup.sync_nfo:  # (fork) 排的重刮带 sync_nfo
+        require_approval(request)
     names = await repo.names_to_localize(NameKind.ACTOR)
     evidence = await repo.actor_name_evidence(names)
     queued = 0

@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import base64
+import errno
 import hashlib
 import hmac
 import os
@@ -51,6 +52,21 @@ _SALT_BYTES = 16
 
 class RarError(Exception):
     """rar 调用失败; 信息已去掉密码, 可以直接写进任务日志与结果."""
+
+
+class RarWriteError(RarError, OSError):
+    """(fork) rar 退出码 5, 写不进去 (多半是磁盘满): 本机的毛病, 不是压缩包坏了. 按 ``ENOSPC`` 的 ``OSError`` 处理."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.errno = errno.ENOSPC
+
+
+class RarOpenError(RarError, PermissionError):
+    """(fork) rar 退出码 6, 打不开文件 (多半是被占用或没权限): 本机的毛病, 过一会再试."""
+
+
+_LOCAL_FAULTS = {5: RarWriteError, 6: RarOpenError}
 
 
 class RarCancelled(RarError):
@@ -225,7 +241,8 @@ class RarTool:
         output = self.scrub(raw.decode("utf-8", errors="replace"))
         run = RarRun(returncode=process.returncode, output=output)
         if run.returncode != 0:
-            raise RarError(f"rar {command} 失败 (退出码 {run.returncode}): {tail(output)}")
+            error = _LOCAL_FAULTS.get(run.returncode, RarError)
+            raise error(f"rar {command} 失败 (退出码 {run.returncode}): {tail(output)}")
         if check and not output.strip():
             raise RarError(f"rar {command} 没有输出")
         return run

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from fastapi import HTTPException
 from fastapi.routing import iter_route_contexts
+from pydantic import BaseModel
 from starlette.requests import HTTPConnection
 
 from ..enums import TaskType
@@ -31,9 +32,53 @@ REFUSAL: Final = (
 TOOL_ROUTE: Final = ("POST", "/api/tools/{name}")
 """工具派发: 按工具名判定 (``HUMAN_ONLY_TOOLS``)."""
 GUARDED_TASK_TYPES: Final[frozenset[TaskType]] = frozenset(
-    {TaskType.ORGANIZE, TaskType.DELETE, TaskType.LEGACY_CLEANUP}
+    {
+        TaskType.ORGANIZE,
+        TaskType.DELETE,
+        TaskType.LEGACY_CLEANUP,
+        TaskType.DISCARD,
+        TaskType.DISCARD_RESTORE,
+        TaskType.DISCARD_MOVIE_NFO,
+        TaskType.DISCARD_DATA_PACK,
+        TaskType.TEST_MODE_UNDO,
+        TaskType.NFO_FIELD_SYNC,
+        TaskType.FILE_MARKS,
+        TaskType.TRANSCODE_REPLACE,
+        TaskType.CLOUD115_APPLY,
+        # 改分类与演员资料、改图、写 Emby、删库记录和缓存
+        TaskType.GENRE_CANONICALIZE,
+        TaskType.FACET_NAMES_SYNC,
+        TaskType.FACET_DEDUP,
+        TaskType.ACTOR_DUP_MERGE,
+        TaskType.POSTER_UPSCALE,
+        TaskType.UPSCALE,
+        TaskType.ACTOR_PUSH,
+        TaskType.CLEANUP,
+    }
 )
-"""会挪动或删除片库文件的任务类型: 提交、重试、重做都只认本人."""
+"""会改写、挪动或删除片库与 115 上文件的任务类型: 提交、重试、重做都只认本人."""
+_NFO_BY_FIELD: Final = frozenset(
+    {TaskType.ACTOR_SCRAPE, TaskType.ACTOR_DUP_MERGE, TaskType.FACET_DEDUP, TaskType.REVIEW_REJUDGE}
+)
+_NFO_ALWAYS: Final = frozenset({TaskType.NFO_TAG_REPAIR, TaskType.TAG_TRANSLATION_REPAIR})
+NFO_SYNC_TASK_TYPES: Final = _NFO_BY_FIELD | _NFO_ALWAYS | {TaskType.TAG_TRANSLATE_LEFTOVER}
+"""做的过程中可能自己再排 NFO 同步 (改库目录里的 NFO) 的任务类型; 设置 ``facet_dedup.sync_nfo`` 开着时, 见 ``syncs_nfo``."""
+
+
+def syncs_nfo(task_type: TaskType, payload: BaseModel | Mapping[str, Any] | None) -> bool:
+    """这个任务做下去会不会自己排 NFO 同步 (不看设置开关). 内部排出的同步任务沿用发起时的审批, 所以在发起处查."""
+    if task_type not in NFO_SYNC_TASK_TYPES:
+        return False
+    if task_type in _NFO_ALWAYS:
+        return True
+    fields = payload.model_dump() if isinstance(payload, BaseModel) else dict(payload or {})
+    if task_type == TaskType.TAG_TRANSLATE_LEFTOVER:
+        return not fields.get("dry_run", False)
+    if task_type == TaskType.ACTOR_DUP_MERGE:
+        return bool(fields.get("sync_nfo")) and not fields.get("dry_run", True)
+    return bool(fields.get("sync_nfo")) and not fields.get("dry_run", False)
+
+
 _LIBRARY_GUARDED_FIELDS: Final = frozenset(
     {
         "path",
@@ -131,9 +176,37 @@ HUMAN_ONLY: Final[frozenset[tuple[str, str]]] = frozenset(
             "/cloud115/apply",
             "/cloud115/batches/{batch}/undo",
             "/cloud115/repack/originals/{original_id}/undo",
+            "/cloud115/repack/holds/confirm",
+            # 永久删库里的回收目录、把弃置的片放回片库、让弃置包永久解不开、确认或移除封存的备份 (之后会真删)
+            "/data-usage/clear",
+            "/cloud115/jobs/undiscard",
+            "/discard/keys/{key_id}/retire",
+            "/data-usage/backups/confirm",
+            "/data-usage/backups/sealed/remove",
+            # 改写或永久删片库里的文件: NFO 与海报批量改写、补写弃置片的 movie.nfo、测试模式撤回与清残留
+            "/media/batch/restore-nfo",
+            "/media/batch/update-file-marks",
+            "/media/batch/update-nfo-rating",
+            "/metadata/discard/movie-nfo/backfill",
+            "/metadata/discard/data-pack/backfill",  # 往 115 待上传目录写数据包
+            "/test-mode/undo",
+            "/test-mode/clear-residues",
             # 清空回收站: 永久删除
             "/libraries/{library_id}/image-trash/purge",
+            # 写外部账号 (JavLibrary「我想要」)、写 115 (重新打包、上传)、跑外来代码 (装插件、装卸依赖)
+            "/downloads",
+            "/downloads/cancel",
+            "/downloads/research",
+            "/cloud115/repack/start",
+            "/transcode/upload",
+            "/plugins",
+            "/dependencies/{name}/{action}",
+            "/system/restart",
+            # 记成导出过的钥匙视为已备份, 之后后台会删 115 上的原件
+            "/discard/keys/export",
+            "/discard/keys/export/saved",
         ),
+        *_routes("DELETE", "/downloads/{number}"),
         *_routes("DELETE", "/media/{media_id}", "/libraries/{library_id}"),
         # 影片与文件
         *_routes("PATCH", "/metadata/{metadata_id}", "/media/{media_id}", "/cloud115/files/{file_id}"),
@@ -151,6 +224,7 @@ HUMAN_ONLY: Final[frozenset[tuple[str, str]]] = frozenset(
         *_routes(
             "DELETE",
             "/metadata/{metadata_id}",
+            "/discard/keys/{key_id}",
             "/metadata/discarded-data",
             "/metadata/{metadata_id}/discarded-data",
             "/metadata/{metadata_id}/pinned-urls/{site}",
@@ -296,8 +370,6 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
                 "/online-backfill/nosource/rescan",
                 "/metadata/{metadata_id}/source-gaps/retry",
                 "/metadata/batch/scrape",
-                "/metadata/discard/movie-nfo/backfill",
-                "/metadata/discard/data-pack/backfill",
                 "/metadata/{metadata_id}/discard/restore-internal",
                 "/nfo-reviews/readjudicate",
                 "/nfo-reviews/retry",
@@ -340,9 +412,6 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
         (
             *_routes(
                 "POST",
-                "/downloads",
-                "/downloads/cancel",
-                "/downloads/research",
                 "/downloads/start",
                 "/forum/run",
                 "/forum/tracking",
@@ -354,7 +423,7 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
                 "/series-catalogs/by-series/{series_id}/subscription",
             ),
             *_routes("PATCH", "/feeds/{feed_id}"),
-            *_routes("DELETE", "/downloads/{number}", "/forum/tracking/{number}", "/feeds/{feed_id}"),
+            *_routes("DELETE", "/forum/tracking/{number}", "/feeds/{feed_id}"),
         ),
     ),
     (
@@ -370,14 +439,12 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
                 "/cloud115/jobs/cancel",
                 "/cloud115/jobs/retry",
                 "/cloud115/jobs/upload",
-                "/cloud115/jobs/undiscard",
                 "/cloud115/jobs/fetch",
                 "/cloud115/jobs/relocate",
                 "/cloud115/jobs/cloud",
                 "/cloud115/jobs/{job_id}/another-post",
                 "/cloud115/jobs/{job_id}/fetch",
                 "/cloud115/jobs/cloud-move",
-                "/cloud115/repack/start",
                 "/cloud115/repack/pause",
                 "/cloud115/repack/abort",
                 "/cloud115/repack/check",
@@ -390,7 +457,6 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
                 "/transcode/cancel",
                 "/transcode/recompare",
                 "/transcode/{job_id}/top",
-                "/transcode/upload",
                 "/transcode/drop-output",
             ),
         ),
@@ -404,11 +470,6 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
                 "/libraries/{library_id}/image-trash/restore",
                 "/libraries/{library_id}/legacy-cleanup/preview",
                 "/media/batch/nfo-backups",
-                "/media/batch/restore-nfo",
-                "/media/batch/update-file-marks",
-                "/media/batch/update-nfo-rating",
-                "/test-mode/undo",
-                "/test-mode/clear-residues",
                 "/webhooks/clouddrive",
             ),
             *_routes("PATCH", "/libraries/{library_id}"),
@@ -430,13 +491,10 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
                 "/maintenance/rescue-filled/revert",
                 "/placeholders/scan",
                 "/placeholders/auto-undo",
-                "/data-usage/clear",
                 "/data-usage/backups/sealed/contents",
-                "/data-usage/backups/sealed/remove",
                 "/data-usage/backups/dismiss",
                 "/data-usage/backups/dismiss-missing",
                 "/data-usage/backups/confirm-preview",
-                "/data-usage/backups/confirm",
             ),
         ),
     ),
@@ -445,27 +503,22 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
         (
             *_routes(
                 "POST",
-                "/plugins",
                 "/plugins/reload",
                 "/dependencies/check",
-                "/dependencies/{name}/{action}",
                 "/connections/{item_id}/check",
                 "/network/check",
                 "/llm/service/start",
                 "/llm/service/stop",
                 "/llm/service/restart",
                 "/semantic/release",
-                "/system/restart",
                 "/system/alerts/manual-ops/dismiss",
                 "/system/alerts/manual-ops/retry",
                 "/system/alerts/background/dismiss",
                 "/system/startup-steps/{key}/retry",
-                "/discard/keys/{key_id}/retire",
-                "/discard/keys/export",
                 "/discard/keys/import",
             ),
             *_routes("PATCH", "/plugins/{plugin_id}"),
-            *_routes("DELETE", "/plugins/{plugin_id}", "/discard/keys/{key_id}"),
+            *_routes("DELETE", "/plugins/{plugin_id}"),
         ),
     ),
     (
@@ -512,6 +565,14 @@ def require_approval(connection: HTTPConnection) -> None:
     if approval is None or declared_name(connection.headers) is None:
         raise HTTPException(status_code=403, detail=REFUSAL)
     connection.state.amane_approval = approval
+
+
+def require_nfo_approval(
+    connection: HTTPConnection, enabled: bool, task_type: TaskType, payload: BaseModel | Mapping[str, Any] | None
+) -> None:
+    """``enabled``: 设置 ``facet_dedup.sync_nfo``. 脚本发起会同步 NFO 的事要带同意原话."""
+    if enabled and syncs_nfo(task_type, payload):
+        require_approval(connection)
 
 
 async def require_human(connection: HTTPConnection) -> None:

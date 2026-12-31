@@ -32,7 +32,7 @@ function wrapper({ children }: { children: ReactNode }) {
   return <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>;
 }
 
-describe("加入 / 取消下载会写 JavLibrary 账号: 测试模式下先确认", () => {
+describe("加入 / 取消下载会写 JavLibrary 账号: 写之前先确认", () => {
   beforeEach(() => {
     state.testMode = false;
     state.confirmResult = true;
@@ -41,12 +41,12 @@ describe("加入 / 取消下载会写 JavLibrary 账号: 测试模式下先确�
     state.cancel.mockReset().mockResolvedValue({ results: [] });
   });
 
-  it("测试模式关着: 不弹确认, 直接写", async () => {
+  it("测试模式关着: 也弹确认 (写真实账号), 确认后才写", async () => {
     const { result } = renderHook(() => useDownloadActions("series"), { wrapper });
     await act(async () => {
       await result.current.add(["ABC-001"]);
     });
-    expect(state.confirm).not.toHaveBeenCalled();
+    expect(state.confirm).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(state.add).toHaveBeenCalledTimes(1));
   });
 

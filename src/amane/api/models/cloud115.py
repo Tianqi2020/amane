@@ -230,7 +230,7 @@ class Cloud115PlanItem(BaseModel):
 class Cloud115PlanPreview(BaseModel):
     ready: bool = Field(description="有做完的盘点 (清单按它算)")
     counts: dict[str, int] = Field(
-        description="各类可执行的项数 + blocked + in_place + copied (已复制过) + kept (不复制) + unreturned (要先复制回原文件夹) 及其中不列的 restore_held"
+        description="各类可执行的项数 + blocked + in_place + copied (已复制过) + kept (不复制) + key_held (装在新包里的副本中, 钥匙没导出、没确认过、执行时会留着的) + unreturned (要先复制回原文件夹) 及其中不列的 restore_held"
     )
     sizes: dict[str, int] = Field(description="各类涉及的文件总大小 (字节)")
     view: Cloud115PlanView

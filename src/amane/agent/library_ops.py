@@ -6,6 +6,7 @@ from typing import Any, cast
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import Capability
 
+from ..api.human_only import touches_library_guard
 from ..api.support.path_validation import check_directory_path
 from ..db.models import Library, TaskType
 from ..db.repo_types import LibraryUpdates
@@ -83,6 +84,9 @@ def build_library_ops_capability() -> Capability[AgentDeps]:
         except ValueError as exc:
             return {"error": str(exc)}
         display = name or Path(path).name
+        if not ctx.deps.external:  # 内置助理逐次要用户批准; 外部通道按请求头另判
+            detail = f"新建媒体库: {path} (自动整理: {'开' if auto_organize else '关'})"
+            require_approval(ctx, sql=detail, tool="create_library", extra={"path": path})
         try:
             lib = await ctx.deps.repo.create_library(
                 name=display,
@@ -139,6 +143,9 @@ def build_library_ops_capability() -> Capability[AgentDeps]:
                 await check_directory_path(str(patch["path"]), ctx.deps.bridge.safe_dirs)
             except ValueError as exc:
                 return {"error": str(exc)}
+        if touches_library_guard(patch) and not ctx.deps.external:
+            detail = f"修改媒体库 id={library_id} 的路径或整理设置: {', '.join(sorted(patch))}"
+            require_approval(ctx, sql=detail, tool="update_library", extra={"library_id": library_id})
         before = await ctx.deps.repo.get_library(library_id)
         try:
             lib = await ctx.deps.repo.update_library(library_id, **cast(LibraryUpdates, patch))
