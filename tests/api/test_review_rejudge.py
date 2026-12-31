@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlmodel import col, select
@@ -297,3 +297,32 @@ async def test_undoing_an_auto_merge_follows_into_nfo(client: AsyncClient, repo:
     tasks = await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC])
     renames = [r for t in tasks for r in NfoFieldSyncPayload.model_validate(t.payload).renames]
     assert [(r.old, r.new) for r in renames] == [("甲", "乙")]
+
+
+async def test_film_undo_skips_entries_undone_meanwhile(
+    client: AsyncClient, repo: Repository, stop_worker: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """列出日志之后别的请求先撤掉了: 跳过, 不算失败."""
+    review_id = await _low_res_review(repo)
+    preview = (await client.post("reviews/image/rejudge", json={})).json()["preview"]
+    done = await client.post(
+        "reviews/image/rejudge", json={"dry_run": False, "confirm": True, "token": preview["token"]}
+    )
+    handler = ReviewRejudgeHandler(repo, HotSettings())
+    task = await repo.get_task(done.json()["task_id"])
+    assert task is not None
+    await handler.handle(ReviewRejudgePayload.model_validate(task.payload))
+    rows, _ = await repo.page_image_reviews()
+    film = next(r.review.metadata_id for r in rows if r.review.id == review_id)
+    listing = repo.list_rejudge_log
+
+    async def list_then_undo(**kwargs: Any) -> Any:
+        found, total = await listing(**kwargs)
+        for entry in found:
+            await client.post(f"reviews/rejudge-log/{entry.id}/undo")
+        return found, total
+
+    monkeypatch.setattr(repo, "list_rejudge_log", list_then_undo)
+    out = await client.post("reviews/rejudge-log/undo-image-film", params={"metadata_id": film})
+
+    assert out.json() == {"metadata_id": film, "undone": 0, "failed": []}

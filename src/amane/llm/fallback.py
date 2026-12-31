@@ -294,17 +294,26 @@ class Outcome:
 
 
 async def ask_with_backup(
-    system: str, user: str, *, primary: Ask, backup: Ask | None = None, skip: Failure | None = None
+    system: str,
+    user: str,
+    *,
+    primary: Ask,
+    backup: Ask | None = None,
+    skip: Failure | None = None,
+    switch: Callable[[FailureCause], bool] | None = None,
 ) -> Outcome:
     """问主用; 原因属于该换的就把同一份 ``system`` / ``user`` 交给备用问一次.
 
     ``skip``: 主用刚确认过不可用 (``UnavailableModels.failure``), 有备用时不再问主用.
+    ``switch``: 在 ``FailureCause.switches`` 之外再限定哪些原因才换.
     """
     if skip is not None and backup is not None:
         first = Attempt(failure=skip)
     else:
         first = await primary(system, user)
     if backup is None or first.failure is None or not first.failure.cause.switches:
+        return Outcome(first)
+    if switch is not None and not switch(first.failure.cause):
         return Outcome(first)
     return Outcome(first, await backup(system, user))
 

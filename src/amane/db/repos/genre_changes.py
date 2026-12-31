@@ -3,12 +3,13 @@
 ``task_id`` 为空 (撤回名称同步按任务号取, 看不到这些行); ``before_evidence`` / ``after_evidence`` 存改动前后的整行与记录种类、来源.
 """
 
+from enum import Enum, auto
 from typing import Any, Final
 
 from sqlmodel import col, select
 
 from ..models import FacetKind, FacetRuleChange, GenreMapping
-from ..repo_types import _utcnow
+from ..repo_types import UndoConflictError, _utcnow
 from .base import RepositoryMixinBase, acquire_write_lock
 
 LOG_MAPPING: Final = "genre_mapping"
@@ -17,6 +18,11 @@ LOG_NAME: Final = "genre_name"
 LOG_AUDIT: Final = "genre_manual_audit"
 """一次性核对手工映射的记号行与它改过的行."""
 _LOGS: Final = frozenset({LOG_MAPPING, LOG_TRANSLATION, LOG_NAME, LOG_AUDIT})
+
+
+class _Unchecked(Enum):
+    ANY = auto()
+    """``restore_genre_mapping`` 不核对现值."""
 
 
 def mapping_row(row: GenreMapping) -> dict[str, Any]:
@@ -32,6 +38,11 @@ def mapping_row(row: GenreMapping) -> dict[str, Any]:
         "reason": row.reason,
         "raw_names": list(row.raw_names),
     }
+
+
+def _judgement(row: dict[str, Any] | None) -> tuple[object, ...] | None:
+    """映射行里算「判定」的列; 原文写法之类由程序续记的不算."""
+    return None if row is None else tuple(row.get(k) for k in ("action", "code", "keep_name", "origin"))
 
 
 class GenreChangesRepoMixin(RepositoryMixinBase):
@@ -106,11 +117,18 @@ class GenreChangesRepoMixin(RepositoryMixinBase):
             )
             await session.commit()
 
-    async def restore_genre_mapping(self, match_key: str, row: dict[str, Any] | None) -> None:
-        """把这个比对键的映射写回记录里的样子; ``row`` 为空 = 当时没有这一行, 删掉."""
+    async def restore_genre_mapping(
+        self, match_key: str, row: dict[str, Any] | None, *, expect: dict[str, Any] | _Unchecked | None = _Unchecked.ANY
+    ) -> dict[str, Any] | None:
+        """把这个比对键的映射写回记录里的样子; ``row`` 为空 = 当时没有这一行, 删掉. 返回写之前的样子.
+
+        给了 ``expect`` (那次改动之后的样子) 而现在的判定和它不一样时抛 ``UndoConflictError``, 什么都不写."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
             current = (await session.exec(select(GenreMapping).where(GenreMapping.match_key == match_key))).first()
+            previous = None if current is None else mapping_row(current)
+            if expect is not _Unchecked.ANY and _judgement(previous) != _judgement(expect):
+                raise UndoConflictError("这条映射之后又被改过, 没有撤回")
             if row is None:
                 if current is not None:
                     await session.delete(current)
@@ -124,3 +142,4 @@ class GenreChangesRepoMixin(RepositoryMixinBase):
                     current.updated_at = _utcnow()
                     session.add(current)
             await session.commit()
+        return previous

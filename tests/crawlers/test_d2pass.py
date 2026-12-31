@@ -292,3 +292,29 @@ async def test_both_gallery_flags_prefer_new_endpoint() -> None:
     assert meta is not None
     assert meta.extrafanart == ["https://www.10musume.com/dyn/dla/images/movie_gallery/sample/112226_01/a.jpg"]
     assert not any("movie_galleries" in url for url in requested)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [(404, []), (429, ["stills"]), (500, ["stills"]), (None, ["stills"])],
+    ids=["没有剧照", "限流", "服务端错误", "超时"],
+)
+async def test_gallery_failure_is_not_taken_as_no_stills(status: int | None, expected: list[str]) -> None:
+    """(fork) 剧照没取到要记在结果上, 下次再取; 明确没有 (404) 的不记."""
+    failure = (
+        RequestFailure(kind=FailureKind.TIMEOUT, message="timeout")
+        if status is None
+        else RequestFailure(kind=FailureKind.HTTP_STATUS, status=status, message=f"HTTP {status}")
+    )
+
+    def route(url: str) -> object:
+        if "gallery" in url:
+            raise RequestError(url, failure)
+        return {**_payload(), "Gallery": True}
+
+    result = await _crawler(route).fetch(SearchQuery(number="112226_01"))
+
+    assert result is not None
+    assert result.extrafanart == []
+    assert result.partial == expected

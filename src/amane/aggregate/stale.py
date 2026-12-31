@@ -30,7 +30,6 @@ from typing import Any
 from ..crawlers.models import MediaMetadata
 from ..net.errors import BROWSER_PAUSED_DETAIL
 from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
-from .identity import site_dims
 
 STALE_MARK = "_stale"
 IDENTITY_MARK = "_identity"
@@ -233,6 +232,8 @@ def release_identity_marks(
             items.append((key, MediaMetadata.model_validate(raw[key])))
         except ValueError:
             continue
+    from .identity import site_dims  # 延后导入: identity 顶层引用本模块的 NARROWED_REASON, 这里顶层导入会循环
+
     prints = site_dims(items)
     out: dict[str, Any] = {}
     for key, snap in raw.items():
