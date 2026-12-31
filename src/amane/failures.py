@@ -14,6 +14,7 @@ from contextlib import AbstractContextManager, contextmanager
 from typing import TYPE_CHECKING
 
 from .secret_scrub import redact_text, scrub_text
+from .transient import network_reason
 from .write_errors import disk_reason
 
 if TYPE_CHECKING:
@@ -56,7 +57,14 @@ def retry_action(key: str) -> Callable[[], Awaitable[None]] | None:
 
 
 def reason_of(error: BaseException | str) -> str:
-    text = error if isinstance(error, str) else disk_reason(error) or f"{type(error).__name__}: {error}"
+    if isinstance(error, str):
+        text = error
+    elif reason := disk_reason(error):
+        text = reason
+    else:
+        text = f"{type(error).__name__}: {error}"
+        if isinstance(error, OSError) and (network := network_reason(error)):  # 只给类名让人以为是磁盘
+            text = f"{network} ({text})"
     return redact_text(scrub_text(text))[:_REASON_MAX]
 
 
@@ -104,6 +112,12 @@ def ok(key: str) -> None:
     _retries.pop(key, None)
     if _counts.pop(key, None) is not None and _board is not None:
         _board.clear(f"{CODE_BACKGROUND_FAILURE}:{key}")
+
+
+def notice(code: str, **params: str) -> None:
+    """文案在界面按 ``code`` 本地化的一次性提示; 键沿用本模块前缀, 「知道了」照样撤得掉."""
+    if _board is not None:
+        _board.raise_alert(f"{CODE_BACKGROUND_FAILURE}:{code}", code, "warning", **params)
 
 
 def item(group: str, ident: object, title: str, detail: str, *, hint: str) -> None:

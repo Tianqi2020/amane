@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import errno
+import socket
+import ssl
+
+from curl_cffi import CurlError
 
 _FULL_ERRNO = {errno.ENOSPC, errno.EDQUOT}
 _FULL_WINERROR = {39, 112, 1295}
@@ -19,14 +23,17 @@ _OFFLINE_ERRNO = {
 }
 _OFFLINE_WINERROR = {2, 3, 15, 21, 51, 53, 55, 59, 64, 67, 121, 1117, 1167, 1231, 1232}
 
+_NETWORK_CLASSES = (CurlError, socket.gaierror, ssl.SSLError)
+"""``OSError`` 的子类, 但只来自网络."""
+
 DISK_FULL = "磁盘已满或超出配额"
 DENIED = "没有写入权限或文件被占用"
 OFFLINE = "目标盘掉线或目录已不存在"
 
 
 def disk_reason(error: BaseException) -> str | None:
-    """是磁盘问题时返回中文原因 (带系统原话), 否则 ``None``."""
-    if not isinstance(error, OSError):
+    """是磁盘问题时返回中文原因 (带系统原话), 否则 ``None``. 网络类 (连接被拒 / 被断、超时、域名解析、curl) 不算."""
+    if not isinstance(error, OSError) or isinstance(error, _NETWORK_CLASSES):
         return None
     winerror = getattr(error, "winerror", None)
     code = error.errno
@@ -36,6 +43,8 @@ def disk_reason(error: BaseException) -> str | None:
         reason = OFFLINE
     elif winerror in _DENIED_WINERROR or code in _DENIED_ERRNO:
         reason = DENIED
+    elif isinstance(error, (ConnectionError, TimeoutError)):
+        return None
     else:
         reason = "磁盘读写出错"
     return f"{reason} ({error.strerror or error})"
