@@ -427,6 +427,7 @@ def sync_after_write(nfo: Path, *, library_root: Path | None = None) -> MirrorRe
         logger.warning("movie nfo sync failed", path=str(nfo), exc_info=True)
         return None
     if result.outcome is MirrorOutcome.FAILED:
+        task_issues.warn("同步 movie.nfo 副本", nfo.name, result.reason or "")  # (fork) 进任务提示
         logger.warning("movie nfo sync failed", path=str(nfo.with_name(MOVIE_NFO_NAME)), reason=result.reason)
     return result
 

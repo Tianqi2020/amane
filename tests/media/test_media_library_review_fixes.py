@@ -663,6 +663,8 @@ async def test_unavailable_manifest_leaves_the_mirror_alone(
             raise DatabaseUnavailable("broken")
 
         monkeypatch.setattr(store, "current_row", fail)
+    warned: list[str] = []
+    monkeypatch.setattr(task_issues, "warn", lambda step, *args, **kwargs: warned.append(step))
     previous = set_outputs(store)
     try:
         result = sync_after_write(source, library_root=root)
@@ -673,6 +675,7 @@ async def test_unavailable_manifest_leaves_the_mirror_alone(
     assert result is not None and result.outcome is MirrorOutcome.FAILED
     assert mirror.read_text(encoding="utf-8") == before
     assert not (root / ".amane_trash").exists()
+    assert warned == ["同步 movie.nfo 副本"]
 
 
 @pytest.mark.asyncio
@@ -804,3 +807,25 @@ def test_junction_target_is_not_taken_for_a_volume_mount(tmp_path: Path) -> None
     assert not is_volume_mount(link)
     fsops.rmtree_nofollow(link)
     assert target.is_dir() and not os.path.lexists(link)
+
+
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [
+        ("\\\\?\\Volume{0f6a}\\", True),
+        ("\\\\?\\E:\\", False),
+        (OSError("denied"), True),
+        (ValueError("other tag"), False),
+    ],
+)
+def test_volume_mount_is_told_by_the_link_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str | Exception, expected: bool
+) -> None:
+    def readlink(path: object, **kwargs: object) -> str:
+        if isinstance(target, Exception):
+            raise target
+        return target
+
+    monkeypatch.setattr(os, "readlink", readlink)
+
+    assert is_volume_mount(tmp_path / "j") is expected
