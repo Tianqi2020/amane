@@ -333,12 +333,10 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                         for site, payload in current_sources(meta.raw).items()
                     }
                     online = {site: tags for site, tags in by_site.items() if site.split(":", 1)[0] != "local_nfo"}
-                    raw_tags = [tag for tags in by_site.values() for tag in tags]
                     films.append(
                         TagFilmRaw(
                             metadata_id=meta.id,
                             tags=list(meta.tags),
-                            raw_tags=raw_tags,
                             online_raw_tags=[tag for tags in online.values() for tag in tags],
                             source_raw_tags=online.get(meta.field_sources.get("tags", ""), []),
                             number=meta.number,

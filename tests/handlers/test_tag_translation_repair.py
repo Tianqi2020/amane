@@ -282,6 +282,27 @@ async def test_repair_reverts_per_film_and_leaves_genuine_tags_alone(repo: Repos
     assert result.result.translations_deleted == 1
 
 
+async def test_repair_judges_by_online_originals_only(repo: Repository) -> None:
+    """旧 NFO 里的写法不算原文: 不能凭它认成正当标签, 也不能凭它改回 (Q571)."""
+    async with repo._write_session() as session:
+        for number, raw in [
+            ("A-0", {"s": {"tags": ["爆乳"]}, "local_nfo": {"tags": ["巨乳"]}}),  # 在线原文说是误译: 改回
+            ("B-0", {"local_nfo": {"tags": ["爆乳"]}}),  # 只有旧 NFO: 核不了, 不动
+        ]:
+            session.add(Metadata(number=number, tags=["巨乳"], raw=raw))
+        await session.commit()
+    for number in ("A-0", "B-0"):
+        await repo.upsert_metadata(number, tags=["巨乳"])
+    await _add_rows(repo, [("爆乳", "巨乳")])
+
+    result = await TagTranslationRepairHandler(repo, _zh_hot()).handle(TagTranslationRepairPayload())
+
+    assert result.result is not None
+    assert (result.result.films_reverted, result.result.unverifiable_skipped) == (1, 1)
+    tags = await _film_tags(repo)
+    assert (tags["A-0"], tags["B-0"]) == (["爆乳"], ["巨乳"])
+
+
 async def test_repair_skips_a_wrong_name_that_is_another_deleted_rows_source(repo: Repository) -> None:
     """译名同时是另一被删行的原文: 无法分辨哪些片被误译, 整条跳过并计数."""
     await _seed_tags(repo, {"拘束": 2}, {"拘束": ["緊縛"]})

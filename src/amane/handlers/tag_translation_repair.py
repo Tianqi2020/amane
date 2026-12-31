@@ -202,7 +202,7 @@ class TagTranslationRepairHandler(TaskHandler[TagTranslationRepairPayload, TagTr
         values: list[MetadataFacetChange] = []
         nfo: dict[int, list[FacetRename]] = {}
         for film in await self._repo.list_tag_films_by_keys(set(wanted)):
-            raw_keys = {match_key(tag) for tag in film.raw_tags}
+            raw_keys = {match_key(tag) for tag in film.online_raw_tags}  # 旧 NFO 不能当判定依据
             new_tags = list(film.tags)
             renames: list[tuple[str, str]] = []
             for tag in film.tags:

@@ -184,6 +184,12 @@ def test_legacy_nfo_only_in_whitelisted_modules(label: str, pattern: re.Pattern[
     assert not stale, f"白名单里这些文件已不再有「{label}」, 请从名单里删掉: {stale}"
 
 
+def test_no_tag_list_that_mixes_in_legacy_nfo() -> None:
+    """经「所有来源的标签原文」间接用旧 NFO (键扫描扫不到): 不许有 ``raw_tags`` 这种含旧 NFO 的字段或读法 (Q571)."""
+    bad = sorted(_scan(re.compile(r"(?<![a-z_])raw_tags\b")))
+    assert not bad, f"这些模块用了含旧 NFO 的标签原文 (改用 online_raw_tags): {bad}\n{RULE}"
+
+
 def test_duplicate_version_marks_never_read_backups() -> None:
     """查重只认 Amane 自己写的 NFO: duplicates.py 不再定位 .nfo.bak 备份、不留读旧 NFO 摘要的入口."""
     text = (SRC / "organize" / "duplicates.py").read_text(encoding="utf-8")
