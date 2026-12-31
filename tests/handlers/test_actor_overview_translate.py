@@ -1143,7 +1143,7 @@ async def test_names_still_altered_after_retry_are_asked_of_the_backup(repo: Rep
     assert calls == ["main", "main", "spare"]
     row = await _row(repo, actor_id)
     assert row is not None and row.model == "spare"
-    assert res.result.note == "改用备用型号 1 次（成功 1 次）"
+    assert res.result.note == "改用备用型号 1 次（备用答出 1 次）"
 
 
 class EchoTranslator(FakeTranslator):
@@ -1175,3 +1175,28 @@ async def test_unchanged_text_with_only_own_names_in_kana_is_not_a_failure(
 
     assert translator.calls
     assert res.result is not None and (res.result.translated, res.result.failed) == (int(accepted), int(not accepted))
+
+
+@pytest.mark.asyncio
+async def test_rejected_backup_answer_does_not_name_the_record(repo: Repository) -> None:
+    """(fork) 备用先答了一份被拒 (丢人名) 的, 主用第二次答对: 记录写主用; 备用只问一次."""
+    actor_id = await _names_setup(repo)
+    calls: list[str] = []
+    good = "⟦T1⟧是Madonna的专属女优。曾与⟦T2⟧合作。千叶县出身。"
+    replies = {"main": ["抱歉，我无法翻译这段内容。", good], "spare": ["水谷蔚是玛当劳专属女优。千叶县出身。"]}
+
+    def model(name: str) -> FunctionModel:
+        def respond(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+            calls.append(name)
+            return ModelResponse(parts=[TextPart(replies[name].pop(0) if len(replies[name]) > 1 else replies[name][0])])
+
+        return FunctionModel(respond, model_name=name)
+
+    translator = LLMTranslator(model("main"), rate_limit=1000, backup=Backup(model("spare"), "spare"))
+    handler = ActorOverviewTranslateHandler(repo, _hot(), translator)
+    res = await handler.handle(ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+
+    assert res.result is not None and (res.result.translated, res.result.failed) == (1, 0)
+    assert calls == ["main", "spare", "main"]
+    row = await _row(repo, actor_id)
+    assert row is not None and row.model == "main"

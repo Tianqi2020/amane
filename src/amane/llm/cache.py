@@ -71,6 +71,7 @@ CREATE TABLE {name} (
 )
 """
 _META = "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+# (fork) 备用型号答出的行
 _FALLBACKS = """
 CREATE TABLE IF NOT EXISTS translation_fallbacks (
     text_hash     TEXT NOT NULL,
@@ -82,6 +83,19 @@ CREATE TABLE IF NOT EXISTS translation_fallbacks (
     PRIMARY KEY (text_hash, target, field, prompt_hash, model)
 )
 """
+# (fork) 任何改写 / 删掉缓存行的地方 (清乱码、退回旧版后旧代码改写同一行) 都顺带清掉旁表的行
+_FALLBACK_TRIGGERS = tuple(
+    f"CREATE TRIGGER IF NOT EXISTS translation_fallbacks_on_{event} AFTER {event.upper()} ON translations BEGIN "
+    f"DELETE FROM translation_fallbacks WHERE text_hash={row}.text_hash AND target={row}.target "
+    f"AND field={row}.field AND prompt_hash={row}.prompt_hash AND model={row}.model; END"
+    for event, row in (("insert", "new"), ("update", "old"), ("delete", "old"))
+)
+_PURGE_ORPHAN_FALLBACKS = (
+    "DELETE FROM translation_fallbacks WHERE NOT EXISTS (SELECT 1 FROM translations AS t"
+    " WHERE t.text_hash=translation_fallbacks.text_hash AND t.target=translation_fallbacks.target"
+    " AND t.field=translation_fallbacks.field AND t.prompt_hash=translation_fallbacks.prompt_hash"
+    " AND t.model=translation_fallbacks.model)"
+)
 _JOINED = "translations LEFT JOIN translation_fallbacks USING (text_hash, target, field, prompt_hash, model)"
 
 _PURGE_GARBLED = "DELETE FROM translations WHERE instr(translation, char(65533)) > 0"
@@ -112,7 +126,7 @@ class CacheRow:
     translated_at: str | None
     target: str
     retry_strategy: str | None
-    fallback_from: str | None = None
+    fallback_from: str | None = None  # (fork)
 
 
 class TranslationCache:
@@ -200,6 +214,8 @@ class TranslationCache:
         await cls._recover_old_v2_tables(conn)
         await conn.execute(_META)
         await conn.execute(_FALLBACKS)  # (fork)
+        for statement in (*_FALLBACK_TRIGGERS, _PURGE_ORPHAN_FALLBACKS):  # (fork)
+            await conn.execute(statement)
         if version != SCHEMA_VERSION:
             await conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 

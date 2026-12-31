@@ -112,3 +112,11 @@ def looks_chinese_not_japanese(s: str) -> bool:
     if has_kana(s):
         return False
     return any(HAN.match(ch) and not is_cp932_encodable(ch) for ch in s)
+
+
+def is_chinese_with_kana(s: str) -> bool:
+    """(fork) 中文文字里夹着少量假名 (多是人名): 有简体专有字形的汉字 (日文字符集外, 至少 2 个), 假名又不多.
+    口径同演员简介的 ``text_language``."""
+    kana = sum(1 for ch in s if has_kana(ch))
+    zh_only = sum(1 for ch in s if has_han(ch) and not is_cp932_encodable(ch))
+    return kana > 0 and zh_only >= 2 and kana < max(5, 0.3 * (kana + sum(1 for ch in s if has_han(ch))))

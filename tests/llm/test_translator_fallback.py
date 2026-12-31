@@ -19,7 +19,15 @@ from amane.llm.failures import collect_failures
 from amane.llm.fallback import FailureCause, FallbackEvent, collect_fallbacks
 from amane.llm.rulings import RulingStore
 from amane.llm.translation_log import translation_log
-from amane.llm.translator import Backup, LLMTranslator, answering_models, asking_backup, keeping_names
+from amane.llm.translator import (
+    Backup,
+    LLMTranslator,
+    answering_models,
+    asking_backup,
+    keeping_names,
+    only_names_have_kana,
+    translating_for,
+)
 
 T, F = Language.ZH_CN, MetadataField.TITLE
 TEXT = "Hello World, this is a rather long English title about nothing"
@@ -88,7 +96,7 @@ async def test_refusal_goes_straight_to_backup_with_the_very_same_request() -> N
     assert calls[0][1:] == calls[1][1:]
     assert failures.failures == [] and failures.successes == 1
     assert (log[0].model, log[0].fallback_from) == ("spare", "main")
-    assert fallbacks.summary() == "改用备用型号 1 次（成功 1 次）"
+    assert fallbacks.summary() == "改用备用型号 1 次（备用答出 1 次）"
     [event] = events
     assert event.failure is not None and event.failure.cause is FailureCause.REFUSAL
     assert (event.primary, event.backup_model, event.rescued) == ("main", "spare", True)
@@ -143,7 +151,7 @@ async def test_both_failing_records_the_backups_failure_once() -> None:
         assert await translator.translate(TEXT, T, F) is None
     assert _asked(calls) == ["main", "spare", "spare"]
     assert [(f.kind, f.status_code) for f in failures.failures] == [(K.HTTP_ERROR, 502)]
-    assert fallbacks.summary() == "改用备用型号 1 次（成功 0 次）"
+    assert fallbacks.summary() == "改用备用型号 1 次（备用答出 0 次）"
 
 
 @pytest.mark.asyncio
@@ -275,8 +283,9 @@ async def test_hot_translator_gets_the_backup_and_logs_calls(tmp_path: Path, mon
 @pytest.mark.parametrize(
     ("source", "accepted"),
     [
-        ("深月めい(Mei Mitsuki)出生于n/a。出道日期: 2021年07月。", True),  # 中文句子里夹本人假名姓名
-        ("“深月めい”[ホリプロ]→“深月めい”【ワンズ】", True),  # 经历串, 事务所名在括号里
+        ("“深月めい”[Idea Pocket]→“深月めい”【美人鱼】(2015)", True),  # 经历串, 事务所名在括号里
+        ("深月めい(Mei Mitsuki)出生于n/a。出道日期: 2021年07月。", False),  # 有拉丁字母, 不算例外
+        ("“深月めい”[ホリプロ]→“深月めい”【ワンズ】", False),  # 假名写的事务所名要译
         ("“紺野まこ”[LINX]→“深月めい”[GIRFY]", False),  # 去掉本人名字和事务所后还有假名
     ],
 )
@@ -287,3 +296,61 @@ async def test_actor_overview_keeps_own_names(source: str, accepted: bool) -> No
         assert await translator.translate_overview(source, T) == (source if accepted else None)
     translator, _ = _translator(source, source)
     assert await translator.translate_overview(source, T) is None  # 别处照常判没译
+
+
+@pytest.mark.asyncio
+async def test_one_round_asks_the_backup_only_once_per_request() -> None:
+    """(fork) 主用拒答、备用的译文被调用方拒掉后再来一次: 同一请求不再问备用, 也不再记一次换备用."""
+    translator, calls = _translator(REFUSAL, GOOD)
+    with translating_for("ZZT-1"), collect_fallbacks() as fallbacks:
+        assert translator.can_ask_backup(TEXT)
+        assert await translator.translate(TEXT, T, F) == GOOD
+        assert not translator.can_ask_backup(TEXT)
+        assert await translator.translate(TEXT, T, F, use_cache=False) == GOOD
+    assert _asked(calls) == ["main", "spare", "main"]
+    assert fallbacks.switched == 1
+    with translating_for("ZZT-2"):  # 另一轮照问
+        assert translator.can_ask_backup(TEXT)
+
+
+@pytest.mark.parametrize(
+    ("source", "names", "kept"),
+    [
+        ("三上ゆあ [Idea Pocket]", ["三上ゆあ"], True),
+        ("深月めい (Mei Mitsuki) 【事务所】", ["深月めい"], True),
+        ("Born in Tokyo, 深月めい debuted in 2015.", ["深月めい"], False),
+        ("深月めい [フリー]", ["深月めい"], False),
+        ("深月めい (フリー)", ["深月めい"], False),
+        ("めいめい出演。深月めい", ["深月めい", "めい"], False),  # 短别名不参与
+        ("深月めいさんと深月めい", ["深月めい"], False),  # 名字接着别的假名就不是整处出现
+    ],
+)
+def test_only_names_have_kana(source: str, names: list[str], kept: bool) -> None:
+    assert only_names_have_kana(source, names) is kept
+
+
+@pytest.mark.asyncio
+async def test_chinese_text_with_a_kana_name_may_come_back_unchanged() -> None:
+    source = "这位女优艺名是さくらゆら, 现在仍在发行新作。"
+    translator, _ = _translator(source, source)
+    with collect_failures() as failures:
+        assert await translator.translate(source, T, MetadataField.PLOT) == source
+    assert failures.failures == []
+
+
+@pytest.mark.asyncio
+async def test_cache_rows_rewritten_by_older_code_lose_the_fallback_mark(tmp_path: Path) -> None:
+    cache = TranslationCache(tmp_path / "t.db")
+    await cache.put("a", T, F, "s", "甲", "spare", fallback_from="main")
+    await cache.put("b", T, F, "s", "乙", "spare", fallback_from="main")
+    [row] = await cache.candidates("a", T, F)
+    assert row.fallback_from == "main"
+    await cache.close()
+    with sqlite3.connect(tmp_path / "t.db") as db:  # 旧代码: 同键改写与删除, 不认旁表
+        db.execute(
+            "INSERT OR REPLACE INTO translations (text_hash, target, field, prompt_hash, model, translation)"
+            " SELECT text_hash, target, field, prompt_hash, model, '丙' FROM translations WHERE translation='甲'"
+        )
+        db.execute("DELETE FROM translations WHERE translation='乙'")
+    with sqlite3.connect(tmp_path / "t.db") as db:
+        assert db.execute("SELECT COUNT(*) FROM translation_fallbacks").fetchone() == (0,)

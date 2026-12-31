@@ -279,39 +279,40 @@ class NameLocalizeHandler(TaskHandler[NameLocalizePayload, NameLocalizeResult]):
         error: str | None = None
         kind_seen: str | None = None  # (fork) 翻译器记下的失败类别: 没拿到译文时用它当原因, 不记成「empty」
         model = ""  # (fork) 备用型号作答时它的型号名
-        for attempt in (1, 2):
-            # 第二次跳过缓存: 第一次的坏译文已按相同键写进缓存.
-            try:
-                with collect_failures() as recorder, answering_models() as backups, translating_for(text[:40]):
-                    if kind is NameKind.TITLE:
-                        output = await translator.translate(text, target, field, use_cache=attempt == 1)
-                    else:
-                        output = await translator.translate_name(text, target, field, use_cache=attempt == 1)
-            except Exception as exc:
-                logger.warning("name translation raised", kind=kind, text=text, error=str(exc))
-                output, error = None, str(classify_exception(exc)[0])
-                break
-            model = backups[-1] if backups else ""  # (fork)
-            value, error = check_machine_output(kind, text, output, target)
-            if recorder.failures:
-                kind_seen = str(recorder.failures[-1].kind)
-            if error == "empty" and kind_seen:
-                error = kind_seen
-            if value is not None:
-                return LocalizedName(
-                    kind=kind,
-                    source_key="",
-                    source_text=text,
-                    target=target,
-                    value=value,
-                    origin=NameOrigin.MACHINE,
-                    status=LocalizedNameStatus.OK,
-                    evidence={
-                        "model": model or translator.model_name,  # (fork)
-                        "prompt": _digest(translator.name_prompt(target, field)),
-                    },
-                    attempts=attempts,
-                )
+        with translating_for(text[:40]):  # (fork) 两次尝试算一轮
+            for attempt in (1, 2):
+                # 第二次跳过缓存: 第一次的坏译文已按相同键写进缓存.
+                try:
+                    with collect_failures() as recorder, answering_models() as backups:
+                        if kind is NameKind.TITLE:
+                            output = await translator.translate(text, target, field, use_cache=attempt == 1)
+                        else:
+                            output = await translator.translate_name(text, target, field, use_cache=attempt == 1)
+                except Exception as exc:
+                    logger.warning("name translation raised", kind=kind, text=text, error=str(exc))
+                    output, error = None, str(classify_exception(exc)[0])
+                    break
+                model = backups[-1] if backups else ""  # (fork)
+                value, error = check_machine_output(kind, text, output, target)
+                if recorder.failures:
+                    kind_seen = str(recorder.failures[-1].kind)
+                if error == "empty" and kind_seen:
+                    error = kind_seen
+                if value is not None:
+                    return LocalizedName(
+                        kind=kind,
+                        source_key="",
+                        source_text=text,
+                        target=target,
+                        value=value,
+                        origin=NameOrigin.MACHINE,
+                        status=LocalizedNameStatus.OK,
+                        evidence={
+                            "model": model or translator.model_name,  # (fork)
+                            "prompt": _digest(translator.name_prompt(target, field)),
+                        },
+                        attempts=attempts,
+                    )
         return LocalizedName(
             kind=kind,
             source_key="",

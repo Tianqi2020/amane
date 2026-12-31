@@ -77,7 +77,7 @@ from ..aggregate.rescue import MIN_COSTAR_GROUPS, CostarReason, RescueReason
 from ..aggregate.series_gate import not_a_series_reason
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..aggregate.stale import IDENTITY_MARK, STALE_MARK, retry_decision
-from ..aggregate.tunables import actor_settings  # (fork)
+from ..aggregate.tunables import actor_settings, scraping_settings  # (fork)
 from ..aggregate.unmask import (
     UNRECOGNIZED_SCHOOL,
     UNRECOGNIZED_UNKNOWN,
@@ -98,7 +98,7 @@ from ..crawlers.parsing import fold_number
 from ..db.actor_person import locked_fields_of
 from ..db.models import ActorFieldReviewStatus, CostarStatus
 from ..db.repos.actor_field_reviews import NAME_OVERLAP_FIELD
-from ..enums import ActorField, ActorGender, MetadataField, SiteName
+from ..enums import ActorField, ActorGender, Language, MetadataField, SiteName
 from ..lineage.first_layer import held_in_current
 from ..lineage.recompute import RESULTS, differs_movie_ids
 from ..lineage.store import TRANSLATIONS, VALUES
@@ -111,6 +111,7 @@ from ..parsing.bio_text import not_intro_tagline
 from ..parsing.duration import MGS_RUNTIME_SITES
 from ..sources.reparse_actor import OLD_FILM_LIST_CAP
 from ..utils.dates import date_precision
+from ..utils.language import is_chinese_with_kana  # (fork)
 from ..utils.name_key import has_han_or_kana, match_key
 from ..utils.text import normalize_long_text, strip_promo_boilerplate
 from . import actor_work_index
@@ -762,13 +763,16 @@ async def _echoed_translation_films(repo: Repository, lineage: LineageStore, sou
     live: set[int] = set()
     async for metadata_id, title, plot, raw in repo.iter_live_texts():
         live.add(metadata_id)
-        values = [("plot", plot)] + ([("title", title)] if metadata_id in titled else [])
+        # 不译简介 (或简介要日文) 的库里, 简介与原文相同本来就对
+        plot_target = scraping_settings().field_language.get(MetadataField.PLOT)
+        values = [("plot", plot)] if plot_target not in (None, Language.JP) else []
+        values += [("title", title)] if metadata_id in titled else []
         for key, value in values:
             texts = (snap.get(key) for snap in raw.values() if isinstance(snap, Mapping))
             if value and any(
                 echoes_source(value, text) or echoes_source(value, strip_promo_boilerplate(text) or "")
                 for text in texts
-                if isinstance(text, str)
+                if isinstance(text, str) and not is_chinese_with_kana(text)
             ):
                 echoed.add(metadata_id)
     return echoed & live

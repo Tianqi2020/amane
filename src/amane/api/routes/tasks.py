@@ -240,6 +240,7 @@ async def _to_resp(repo: RepoDep, task: Task, config: ConfigManager | None = Non
             "rescue_failures": await _rescue_failures_of(repo, task, config),
             "warnings": warnings_from_result(task.result),
             "error_detail": (task.result or {}).get(ERROR_DETAIL_KEY),
+            "llm_fallbacks": (task.result or {}).get("llm_fallbacks", ""),  # (fork)
         }
     )
     if task.result is None:

@@ -467,7 +467,7 @@ class FallbackRecorder:
 
     def summary(self) -> str:
         """任务结果里的一句; 没走过备用时为空."""
-        return f"改用备用型号 {self.switched} 次（成功 {self.rescued} 次）" if self.switched else ""
+        return f"改用备用型号 {self.switched} 次（备用答出 {self.rescued} 次）" if self.switched else ""
 
 
 _collector: ContextVar[FallbackRecorder | None] = ContextVar("llm_fallbacks", default=None)
