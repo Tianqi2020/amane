@@ -6753,6 +6753,10 @@ async def _fill_from_rescue(
     if MetadataField.EXTRAFANART in fields and not any(result.extrafanart_urls.values()) and data.extrafanart:
         result.extrafanart_urls = {key: list(data.extrafanart)}
         filled.add(MetadataField.EXTRAFANART)
+    if MetadataField.TRAILER_URLS in fields and not result.trailer_urls and data.trailer_urls:  # (fork)
+        result.trailer_urls = list(dict.fromkeys(data.trailer_urls))
+        result.item_sources["trailer_urls"] = dict.fromkeys(result.trailer_urls, key)
+        filled.add(MetadataField.TRAILER_URLS)
     if filled:
         _record_source_ref(result, key, data)
     return filled, rules
