@@ -462,3 +462,13 @@ def test_default_prompt_text_is_unchanged_and_follows_the_setting() -> None:
     assert hashlib.sha256(SYSTEM_PROMPT.encode("utf-8")).hexdigest().startswith("e4829ff024cd")
     assert system_prompt(0.2) == SYSTEM_PROMPT
     assert "(低于 0.35)" in system_prompt(0.35)
+
+
+@pytest.mark.parametrize("low", [0.0, 0.00001])
+def test_prompt_with_a_zero_or_tiny_floor_reads_naturally(low: float) -> None:
+    """(fork, Q406) 下限是 0 或极小值时不写「低于 0」「低于 1e-05」."""
+    from amane.aggregate.unmask_llm import system_prompt
+
+    text = system_prompt(low)
+    assert "给每个候选都打接近 0 的低分." in text
+    assert "1e-05" not in text and "低于 0)" not in text
