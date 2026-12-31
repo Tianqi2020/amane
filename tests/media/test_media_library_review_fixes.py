@@ -541,7 +541,7 @@ def test_junction_is_recycled_as_a_link(tmp_path: Path) -> None:
     assert [(i.kind, i.size) for i in map(TrashLedgerItem.model_validate_json, lines)] == [("symlink", 0)]
     assert os.path.lexists(gone_to) and not os.path.lexists(link)
 
-    purge_expired(root, retention_days=1, max_bytes=0, now=datetime.now(UTC) + timedelta(days=30))
+    purge_expired.sync(root, retention_days=1, max_bytes=0, now=datetime.now(UTC) + timedelta(days=30))
 
     assert (target / "keep.bin").read_bytes() == b"x" * 10
 
