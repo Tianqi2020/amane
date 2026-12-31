@@ -442,7 +442,8 @@ def _held(records: Sequence[FieldUnmask]) -> dict[SpanRef, UnmaskSpan]:
 
 def reopen_held(records: Sequence[FieldUnmask], fresh: Sequence[FieldUnmask]) -> list[FieldUnmask]:
     """沿用库里填字 (``unmask_word.keep_filled``) 之后, 把按模型答案填的处换回这次按规则判出的样子 (``fresh``), 好按现在的候选再判;
-    这次不该问的 (来源给了写法等) 保持填着. 返回新记录, 不改入参."""
+    这次不该问的 (来源给了写法等) 保持填着. 填着字的处这次规则给不出可用候选 (``keeps_open``, Q568) 时也保持填着: 「保留原样」只问
+    没填的处, 库里已填的不因规则改了退回打码. 返回新记录, 不改入参."""
     held = _held(records)
     now = {(r.field, r.original, s.start, s.masked): s for r in fresh for s in r.spans}
     out: list[FieldUnmask] = []
@@ -452,7 +453,13 @@ def reopen_held(records: Sequence[FieldUnmask], fresh: Sequence[FieldUnmask]) ->
         for span in record.spans:
             ref = (record.field, record.original, span.start, span.masked)
             new = now.get(ref)
-            if ref not in held or new is None or not askable(new) or new.end != span.end:
+            if (
+                ref not in held
+                or new is None
+                or not askable(new)
+                or new.end != span.end
+                or (span.fill is not None and keeps_open(new))
+            ):
                 spans.append(span)
                 continue
             restored = restored[: span.start] + span.masked + restored[span.end :]

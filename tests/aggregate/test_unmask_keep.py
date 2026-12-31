@@ -24,6 +24,7 @@ from amane.aggregate.unmask_llm import (
     cached_rulings,
     count_askable,
     parse_rulings,
+    reopen_held,
     resolve_with_llm,
 )
 from amane.aggregate.unmask_word import keep_filled
@@ -192,3 +193,21 @@ def test_prompt_only_adds_the_keep_rule() -> None:
 
     without = "".join(line for line in SYSTEM_PROMPT.splitlines(keepends=True) if KEEP_OPTION not in line)
     assert hashlib.sha256(without.encode("utf-8")).hexdigest().startswith("e4829ff024cd")
+
+
+@pytest.mark.asyncio
+async def test_model_filled_span_without_candidates_now_stays_filled() -> None:
+    """库里按模型答案填好的处, 这次规则给不出候选 (词表改了): 不退回打码、不拿「保留原样」去问, 照旧填着 (库里已填的不因规则改了退回)."""
+    fresh = _record("菅野●穂似の")
+    [span] = fresh.spans
+    assert askable(span) and span.options == []
+    filled = span.model_copy(
+        update={"status": UnmaskStatus.APPLIED, "fill": "美", "method": UnmaskMethod.LLM, "confidence": 0.9}
+    )
+    prior = fresh.model_copy(update={"restored": "菅野美穂似の", "spans": [filled]})
+    [merged] = keep_filled([fresh], [prior], {})
+    assert merged.restored == "菅野美穂似の"
+    assert count_askable(reopen_held([merged], [fresh])) == 0
+    asker = _Asker(_keep(0.99))
+    [out], _ = await resolve_with_llm(asker, "N-1", "片名", [merged], 0.8, prior=[prior], fresh=[fresh])
+    assert out.restored == "菅野美穂似の" and out.spans[0].status is UnmaskStatus.APPLIED and asker.calls == []
