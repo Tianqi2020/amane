@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from ...cloud115.classify import match_key
 from ...cloud115.cloud_download.links import film_link_sets
@@ -26,6 +26,7 @@ from ...db.cloud115_models import (
 from ...db.cloud115_sort import Cloud115JobSortField
 from ...db.models import SortOrder
 from ..deps import ConfigDep, RepoDep, RuntimeDep
+from ..human_only import require_approval  # (fork)
 from ..models.cloud115_jobs import (
     Cloud115CloudQueued,
     Cloud115CloudRequest,
@@ -175,7 +176,14 @@ async def cloud115_jobs_cancel(req: Cloud115JobIds, service: ServiceDep) -> Clou
 
 
 @router.post("/retry")
-async def cloud115_jobs_retry(req: Cloud115JobIds, service: ServiceDep) -> Cloud115JobsChanged:
+async def cloud115_jobs_retry(
+    req: Cloud115JobIds, request: Request, repo: RepoDep, service: ServiceDep
+) -> Cloud115JobsChanged:
+    for job_id in req.ids:  # (fork) 重试撤销弃置会把片子放回片库, 同提交撤销弃置一样要本人
+        row = await repo.cloud115_job(job_id)
+        if row is not None and row.kind == Cloud115JobKind.UNDISCARD:
+            require_approval(request)
+            break
     return Cloud115JobsChanged(changed=sum([await service.retry(job_id) for job_id in req.ids]))
 
 

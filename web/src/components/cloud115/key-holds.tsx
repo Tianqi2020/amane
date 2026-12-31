@@ -19,6 +19,9 @@ import { useRefreshCloud115 } from "./use-cloud115";
 /** 一次确认最多这么多个 (接口的上限). */
 const AT_ONCE = 1000;
 
+/** 一行的标识: 同一个文件可能挂在两把钥匙下. */
+const rowKey = (item: Cloud115KeyHoldItem) => `${item.file_id}:${item.key_id}`;
+
 export function KeyHolds({ running }: { running: boolean }) {
   const { t } = useTranslation("cloud115");
   const refresh = useRefreshCloud115();
@@ -39,7 +42,7 @@ export function KeyHolds({ running }: { running: boolean }) {
   if (query.error) return <QueryError error={query.error} onRetry={() => void query.refetch()} />;
   const items = query.data?.items ?? [];
   if (items.length === 0) return null;
-  const picked = items.filter((item) => chosen.has(item.file_id));
+  const picked = items.filter((item) => chosen.has(rowKey(item)));
   const ask = (targets: Cloud115KeyHoldItem[]) => {
     const batch = targets.slice(0, AT_ONCE);
     void confirm({
@@ -50,7 +53,11 @@ export function KeyHolds({ running }: { running: boolean }) {
       }),
       confirmLabel: t("repack.holds.confirm"),
     }).then((ok) => {
-      if (ok) confirmHolds.mutate({ body: { file_ids: batch.map((item) => item.file_id) } });
+      if (ok) {
+        confirmHolds.mutate({
+          body: { holds: batch.map(({ file_id, key_id }) => ({ file_id, key_id })) },
+        });
+      }
     });
   };
 
@@ -98,7 +105,7 @@ export function KeyHolds({ running }: { running: boolean }) {
                     onChange={(event) =>
                       setChosen(
                         new Set(
-                          event.currentTarget.checked ? items.map((item) => item.file_id) : [],
+                          event.currentTarget.checked ? items.map(rowKey) : [],
                         ),
                       )
                     }
@@ -113,16 +120,16 @@ export function KeyHolds({ running }: { running: boolean }) {
             </Table.Thead>
             <Table.Tbody>
               {items.map((item) => (
-                <Table.Tr key={item.file_id}>
+                <Table.Tr key={rowKey(item)}>
                   <Table.Td>
                     <Checkbox
                       size="xs"
                       aria-label={t("repack.select", { name: item.path })}
-                      checked={chosen.has(item.file_id)}
+                      checked={chosen.has(rowKey(item))}
                       onChange={(event) => {
                         const next = new Set(chosen);
-                        if (event.currentTarget.checked) next.add(item.file_id);
-                        else next.delete(item.file_id);
+                        if (event.currentTarget.checked) next.add(rowKey(item));
+                        else next.delete(rowKey(item));
                         setChosen(next);
                       }}
                     />

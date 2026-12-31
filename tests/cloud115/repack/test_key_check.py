@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -52,12 +53,13 @@ async def test_old_file_stays_until_key_exported(bench: Bench) -> None:
 
 
 async def _held(bench: Bench) -> list[str]:
-    return [hold.path for hold in await bench.repo.cloud115_key_holds()]
+    return [hold.path for hold, _ in await bench.repo.cloud115_key_holds()]
 
 
 async def _confirm(bench: Bench, *paths: str) -> int:
-    ids = [hold.file_id for hold in await bench.repo.cloud115_key_holds() if not paths or hold.path in paths]
-    return await bench.repo.cloud115_confirm_holds(ids, by="ui", statement="界面按钮「确认删除旧文件」")
+    holds = [hold for hold, _ in await bench.repo.cloud115_key_holds()]
+    refs = [(hold.file_id, hold.key_id) for hold in holds if not paths or hold.path in paths]
+    return await bench.repo.cloud115_confirm_holds(refs, by="ui", statement="界面按钮「确认删除旧文件」")
 
 
 async def _waiting_row(bench: Bench) -> Cloud115Original:
@@ -149,7 +151,12 @@ async def test_undone_swap_keeps_old_file(bench: Bench) -> None:
         page_size=100,
         read_only=lambda _: False,
     )
+    assert await _confirm(bench) == 1
     await applier.undo(batch_of(row.id or 0))
+    async with bench.repo._session() as session:  # 撤销就是改了主意: 以前的确认作废, 清单里也不再挂着
+        [record] = (await session.exec(select(Cloud115KeyHold))).all()
+    assert (record.confirmed_at, record.confirmed_by, record.statement) == (None, None, None)
+    assert await _held(bench) == []
     await bench.repo.note_keys_exported([KEY.id])
     await bench.scan()
 
@@ -189,11 +196,26 @@ async def test_organize_does_not_delete_packed_copies_before_export(bench: Bench
 
     report = await tidy()
     assert bench.files() == before and report.deleted == 0 and "钥匙还没导出" in " ".join(report.problems)
-    holds = await bench.repo.cloud115_key_holds()
-    assert {hold.path for hold in holds} == before - {TARGET}
+    assert set(await _held(bench)) == before - {TARGET}
 
     await _confirm(bench)
     for row in await bench.rows():
         await bench.process(row)
     await tidy()
     assert bench.files() == {TARGET}
+
+
+@pytest.mark.asyncio
+async def test_confirmation_is_void_once_the_content_changes(bench: Bench) -> None:
+    row = await _waiting_row(bench)
+    old = await bench.repo.cloud115_file(row.source_id)
+    assert old is not None and row.remote_id is not None
+    assert await _confirm(bench) == 1
+    assert await bench.repo.cloud115_key_cleared(old, row.remote_id)
+
+    changed = replace(old, size=old.size + 1)
+    assert not await bench.repo.cloud115_key_cleared(changed, row.remote_id)
+
+    async with bench.repo._session() as session:
+        [record] = (await session.exec(select(Cloud115KeyHold))).all()
+    assert (record.confirmed_at, record.size) == (None, changed.size)

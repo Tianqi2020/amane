@@ -288,8 +288,7 @@ async def cloud115_repack_undo(original_id: int, repo: RepoDep, config: ConfigDe
 async def cloud115_repack_key_holds(repo: RepoDep) -> Cloud115KeyHoldList:
     """待确认清单: 新包的钥匙没导出过, 留着没删的旧文件. 导出钥匙后这些自己从清单里消失."""
     items = []
-    for hold in await repo.cloud115_key_holds():
-        original = await repo.cloud115_original(hold.original_id) if hold.original_id is not None else None
+    for hold, step in await repo.cloud115_key_holds():
         items.append(
             Cloud115KeyHoldItem(
                 file_id=hold.file_id,
@@ -299,7 +298,7 @@ async def cloud115_repack_key_holds(repo: RepoDep) -> Cloud115KeyHoldList:
                 size=hold.size,
                 key_id=hold.key_id,
                 held_at=hold.held_at,
-                background=original is not None and original.step == Cloud115OriginalStep.PLACED,
+                background=step == Cloud115OriginalStep.PLACED,
             )
         )
     return Cloud115KeyHoldList(items=items)
@@ -311,7 +310,7 @@ async def cloud115_repack_confirm_holds(
 ) -> Cloud115OriginalsChanged:
     """确认不导出钥匙也删这些旧文件 (进 115 回收站). 记下谁、何时、按的按钮或同意原话."""
     changed = await repo.cloud115_confirm_holds(
-        req.file_ids,
+        [(ref.file_id, ref.key_id) for ref in req.holds],
         by=classify(request.headers),
         statement=approval_text(request.headers) or _CONFIRM_BUTTON,
     )

@@ -16,7 +16,7 @@ from ..db.repos.task_transient import ORGANIZE_DROPPED_KEY, announce_organize_dr
 from ..enum_text import enum_text  # (fork)
 from ..scheduler.worker import CANCEL_ERROR
 from .payload_schema import TASK_SUBMISSION, TaskSubmissionType
-from .tools import EXTERNAL_CALL_ID, TOOL_OK, AgentDeps, nfo_sync_enabled, require_approval
+from .tools import TOOL_OK, AgentDeps, nfo_sync_enabled, require_approval
 
 
 def _gate(
@@ -24,7 +24,7 @@ def _gate(
 ) -> dict[str, Any] | None:
     """内置助理排受限类型或会同步 NFO 的任务: 整理一律不代发, 其余逐次要用户批准. 外部通道按请求头另判."""
     guarded = task_type in GUARDED_TASK_TYPES or (nfo_sync_enabled(ctx.deps) and syncs_nfo(task_type, payload))
-    if not guarded or ctx.tool_call_id == EXTERNAL_CALL_ID:
+    if not guarded or ctx.deps.external:
         return None
     if task_type == TaskType.ORGANIZE:
         return {"error": "整理只能由用户本人在软件里发起"}

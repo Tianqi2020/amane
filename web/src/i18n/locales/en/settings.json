@@ -5480,6 +5480,11 @@
     "running": "Submitted; the task is on hold until you release it on the tasks page"
   },
   "discardKeys": {
+    "saved": {
+      "title": "Did you save the exported file?",
+      "body": "Once confirmed, these keys count as exported and the old files on 115 that were waiting for them get deleted. If the file was not saved (you cancelled the save dialog), choose Cancel.",
+      "confirm": "Saved"
+    },
     "title": "Keys",
     "note": "Every password used has an id; only ids are shown. Keys in use or still used by a pack cannot be deleted.",
     "kind": {

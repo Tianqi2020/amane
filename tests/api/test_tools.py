@@ -265,6 +265,8 @@ def test_every_gated_tool_needs_confirm() -> None:
     gated -= {"batch_feed_items"}  # 只有 delete 动作要确认, 上面单独测
     # 按请求内容另判: 重试 / 提交看任务类型 (needs_confirm), 建库与改整理设置在外部通道要带用户同意原话
     gated -= {"submit_task", "retry_task", "create_library", "update_library"}
+    # (fork) 看定时任务的类型、看设置 facet_dedup.sync_nfo (needs_confirm)
+    gated -= {"create_schedule", "update_schedule", "trigger_schedule", "enqueue_actor_scrape"}
     assert gated, "匹配写法变了"
     assert gated <= external_guard.ALWAYS_CONFIRM
 

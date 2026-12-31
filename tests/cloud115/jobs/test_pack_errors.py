@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import errno
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from amane.cloud115.jobs import pack_upload
+from amane.cloud115.stops import Cloud115PauseReason
 from amane.db.cloud115_models import Cloud115JobProblem, Cloud115JobStatus
 
 from ..repack.bench import KEY
@@ -55,8 +57,14 @@ async def test_a_full_disk_while_packing_is_not_a_bad_archive(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     hit = await _repack_that_raises(film, monkeypatch, OSError(errno.ENOSPC, "磁盘满了"))
+    monkeypatch.setattr(film.bench.service._backoff, "next_wait", lambda _: None)  # 不等退避
 
     job = await film.bench.upload(film.id)
 
     assert hit
     assert job.problem != Cloud115JobProblem.BAD_ARCHIVE, (job.status, job.problem, job.detail)
+    for _ in range(100):
+        if (stopped := (await film.bench.repo.cloud115_job_state()).stopped) is not None:
+            break
+        await asyncio.sleep(0.05)
+    assert stopped == Cloud115PauseReason.DISK_FULL.value

@@ -202,6 +202,9 @@ HUMAN_ONLY: Final[frozenset[tuple[str, str]]] = frozenset(
             "/plugins",
             "/dependencies/{name}/{action}",
             "/system/restart",
+            # 记成导出过的钥匙视为已备份, 之后后台会删 115 上的原件
+            "/discard/keys/export",
+            "/discard/keys/export/saved",
         ),
         *_routes("DELETE", "/downloads/{number}"),
         *_routes("DELETE", "/media/{media_id}", "/libraries/{library_id}"),
@@ -512,7 +515,6 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
                 "/system/alerts/manual-ops/retry",
                 "/system/alerts/background/dismiss",
                 "/system/startup-steps/{key}/retry",
-                "/discard/keys/export",
                 "/discard/keys/import",
             ),
             *_routes("PATCH", "/plugins/{plugin_id}"),

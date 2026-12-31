@@ -18,6 +18,7 @@ from amane.api.human_only import (
     SCRIPT_ALLOWED,
     SCRIPT_TOOLS,
 )
+from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobStatus
 from amane.db.models import RESULT_REDO_KEY, TaskType
 from amane.db.repository import Repository
 
@@ -355,3 +356,43 @@ async def test_schedules_of_guarded_types_need_the_user(script: AsyncClient, rep
     assert (await script.post(f"{path}/trigger")).status_code == 403
     assert (await script.patch(path, json={"enabled": True})).status_code == 403
     assert (await script.post(f"{path}/trigger", headers=_APPROVED)).status_code == 200
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("discard/keys/export", {"master_key": "x" * 32}),
+        ("discard/keys/export/saved", {"key_ids": []}),
+    ],
+)
+async def test_marking_keys_as_exported_needs_the_user(script: AsyncClient, path: str, body: object) -> None:
+    refused = await script.post(path, json=body)
+    assert refused.status_code == 403 and refused.json()["detail"] == REFUSAL
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_external_retry_with_the_users_words_still_needs_confirm(
+    script: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    task = await repo.create_task(TaskType.TRANSCODE_REPLACE, {})
+    assert task.id is not None
+    await repo.fail_queued_tasks(error="boom", task_ids=[task.id])
+    response = await script.post("tools/retry_task", json={"args": {"task_id": task.id}}, headers=_APPROVED)
+    assert response.status_code == 409, response.text
+    assert len(await repo.list_tasks()) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retrying_an_undiscard_job_needs_the_user(script: AsyncClient, repo: Repository) -> None:
+    job = await repo.cloud115_add_job(
+        Cloud115Job(kind=Cloud115JobKind.UNDISCARD, number="ABC-001", match_key="abc-001")
+    )
+    assert job.id is not None
+    await repo.cloud115_change_job(job.id, status=Cloud115JobStatus.CANCELED)
+    body = {"ids": [job.id]}
+    refused = await script.post("cloud115/jobs/retry", json=body)
+    assert refused.status_code == 403 and refused.json()["detail"] == REFUSAL
+    after = await repo.cloud115_job(job.id)
+    assert after is not None and after.status == Cloud115JobStatus.CANCELED
+    assert (await script.post("cloud115/jobs/retry", json=body, headers=_APPROVED)).status_code != 403

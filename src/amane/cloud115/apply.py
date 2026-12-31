@@ -939,6 +939,8 @@ class Applier:
                 )
                 report.note(report.refused)
                 return report
+            # (fork) 撤销就是用户改了主意: 这一批涉及的旧文件以前「不导出钥匙也删」的确认作废
+            await self._repo.cloud115_void_confirms(-batch if batch < 0 else None, [op.file_id for op in ops])
             for op in reversed(ops):
                 label = op.path_before or op.path_after or op.file_id
                 if op.status == Cloud115OpStatus.PENDING:  # 核实不了的: 不猜, 原样留着

@@ -141,7 +141,14 @@ class Cloud115KeyHoldList(BaseModel):
     items: list[Cloud115KeyHoldItem]
 
 
+class Cloud115KeyHoldRef(BaseModel):
+    """待确认清单里的一行: 同一个文件可能挂在两把钥匙下, 分别确认."""
+
+    file_id: str
+    key_id: str = Field(description="清单里给的钥匙编号, 可能为空串")
+
+
 class Cloud115KeyHoldConfirm(BaseModel):
     """确认这些旧文件不等钥匙导出也删."""
 
-    file_ids: list[str] = Field(min_length=1, max_length=1000)
+    holds: list[Cloud115KeyHoldRef] = Field(min_length=1, max_length=1000)

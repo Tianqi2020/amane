@@ -17,7 +17,8 @@ import {
   listDiscardKeyPacksOptions,
   retireDiscardKeyPacksMutation,
 } from "@/client/@tanstack/react-query.gen";
-import { exportDiscardKeys } from "@/client/sdk.gen";
+import { confirmDiscardKeysSaved, exportDiscardKeys } from "@/client/sdk.gen";
+import { confirm } from "@/lib/confirm";
 import { FormModal } from "@/components/common/form-modal";
 import { extractErrorMessage } from "@/lib/api-error";
 
@@ -150,6 +151,14 @@ export function ExportKeysModal({ onClose }: { onClose: () => void }) {
       link.download = /filename="([^"]+)"/.exec(disposition)?.[1] ?? "amane-discard-keys.rar";
       link.click();
       URL.revokeObjectURL(link.href);
+      // (fork) 「另存为」可能被取消: 用户确认存好了才记为已导出 (之后会删 115 上的原件)
+      const saved = await confirm({
+        title: t("discardKeys.saved.title"),
+        message: t("discardKeys.saved.body"),
+        confirmLabel: t("discardKeys.saved.confirm"),
+      });
+      const ids = response?.headers.get("x-amane-key-ids")?.split(",").filter(Boolean) ?? [];
+      if (saved) await confirmDiscardKeysSaved({ body: { key_ids: ids }, throwOnError: true });
     },
     onSuccess: onClose,
     onError,

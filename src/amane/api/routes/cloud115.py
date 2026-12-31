@@ -695,6 +695,9 @@ async def cloud115_plan(
     kept = sum(step.kept for step in plan.deletes)
     counts.update(blocked=len(plan.blocked), in_place=plan.in_place, copied=plan.copied, kept=kept)
     counts.update(unreturned=plan.unreturned, restore_held=plan.restore_held)
+    counts["key_held"] = await repo.cloud115_count_key_held(  # (fork) 执行时会留着、要先导出钥匙或确认的
+        [(s.file, s.keeper.id) for s in plan.deletes if s.in_pack and s.keeper is not None and not s.kept]
+    )
     items, total = _plan_items(plan, view, lookup, offset, limit)
     copying = cfg.archive_mode == "copy"
     return Cloud115PlanPreview(

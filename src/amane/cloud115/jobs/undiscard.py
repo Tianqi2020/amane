@@ -41,7 +41,7 @@ async def fetch_packs(job: Cloud115Job, ctx: JobContext) -> None:
     missing = await _missing(job, ctx)
     plan = plan_of(job)
     if not missing and not plan.files:  # 什么都不用取时不代为放回片库; 中断续跑的按已取回的算
-        raise JobDropped(Cloud115JobProblem.NOTHING_TO_FETCH, "包都在本机, 没有要从 115 取回的; 请在影片页撤销弃置")
+        raise JobDropped(Cloud115JobProblem.NOTHING_TO_FETCH, "没有要从 115 取回的包; 请在影片页撤销弃置")
     root = Path(ctx.hot.discard.archive_root)
     if missing and not await asyncio.to_thread(root.is_dir):
         raise JobTrouble(Cloud115JobProblem.NO_FOLDER, f"等待上传文件夹不存在: {root}")

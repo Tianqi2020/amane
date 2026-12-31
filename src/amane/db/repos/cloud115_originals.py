@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, TypedDict, Unpack
 
+import structlog
 from sqlalchemy import and_, case, delete, func, literal, or_, true, update
 from sqlalchemy import select as sa_select
 from sqlalchemy.orm import aliased
@@ -43,6 +44,8 @@ _REPLACEABLE = (Cloud115OriginalStatus.PENDING, Cloud115OriginalStatus.PROBLEM)
 """还没动过 115 的行: 盘点后跟着索引更新, 旧文件不在了就删掉."""
 _BARE = "bare"
 """``cloud115.repack.originals.Cloud115Packing.BARE``."""
+logger = structlog.get_logger()
+
 _FINISHED = (Cloud115OriginalStatus.VERIFIED, Cloud115OriginalStatus.PACKED)
 
 
@@ -181,9 +184,38 @@ _SYNC_COLUMNS = (
 """``_would_change`` 要看的列: 要比对的 (``_values``) 加上决定走哪个分支的."""
 
 
+def _still_packed() -> ColumnElement[bool]:
+    """装着它的新包还算数: 不属于任何一份的 (弃置时上传的包), 或那一份仍是做完的、换包没撤销."""
+    move = (
+        select(Cloud115Op.id)
+        .where(
+            col(Cloud115Op.batch) == -col(Cloud115KeyHold.original_id),
+            col(Cloud115Op.kind) == Cloud115OpKind.MOVE,
+            col(Cloud115Op.file_id) == col(Cloud115KeyHold.pack_id),
+        )
+        .correlate(Cloud115KeyHold)
+    )
+    undone = and_(
+        move.where(col(Cloud115Op.status) == Cloud115OpStatus.UNDONE).exists(),
+        ~move.where(col(Cloud115Op.status) == Cloud115OpStatus.DONE).exists(),
+    )
+    finished = (
+        select(Cloud115Original.id)
+        .where(
+            col(Cloud115Original.id) == col(Cloud115KeyHold.original_id),
+            col(Cloud115Original.remote_id) == col(Cloud115KeyHold.pack_id),
+            col(Cloud115Original.status).in_(_FINISHED),
+        )
+        .correlate(Cloud115KeyHold)
+        .exists()
+    )
+    return or_(col(Cloud115KeyHold.original_id).is_(None), and_(finished, ~undone))
+
+
 def _pending_hold() -> ColumnElement[bool]:
-    """还等着用户确认的那些: 没确认, 钥匙也没导出过, 文件还在索引里."""
+    """还等着用户确认的那些: 没确认, 钥匙也没导出过, 文件还在索引里, 新包还算数."""
     return and_(
+        _still_packed(),
         col(Cloud115KeyHold.confirmed_at).is_(None),
         col(Cloud115KeyHold.key_id).not_in(select(DiscardKeyExport.key_id)),
         col(Cloud115KeyHold.file_id).in_(select(Cloud115File.id)),
@@ -624,13 +656,7 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
 
         不能时记进待确认清单."""
         async with self._write_session() as session:
-            original = (
-                await session.exec(select(Cloud115Original).where(col(Cloud115Original.remote_id) == pack_id))
-            ).first()
-            key_id = original.key_id if original is not None else None
-            if key_id is None:
-                stmt = select(DiscardPack.key_id).where(col(DiscardPack.remote_id) == pack_id)
-                key_id = (await session.exec(stmt)).first()
+            original, key_id = await self._pack_key(session, pack_id)
             if key_id and await session.get(DiscardKeyExport, key_id) is not None:
                 return True
             hold = await session.get(Cloud115KeyHold, (file.id, key_id or ""))
@@ -650,24 +676,80 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
             await session.commit()
             return False
 
-    async def cloud115_key_holds(self) -> list[Cloud115KeyHold]:
-        """待确认清单."""
+    @staticmethod
+    async def _pack_key(session: AsyncSession, pack_id: str) -> tuple[Cloud115Original | None, str | None]:
+        """(装进新包 ``pack_id`` 的那一份, 新包用的钥匙编号)."""
+        original = (
+            await session.exec(select(Cloud115Original).where(col(Cloud115Original.remote_id) == pack_id))
+        ).first()
+        key_id = original.key_id if original is not None else None
+        if key_id is None:
+            stmt = select(DiscardPack.key_id).where(col(DiscardPack.remote_id) == pack_id)
+            key_id = (await session.exec(stmt)).first()
+        return original, key_id
+
+    async def cloud115_count_key_held(self, pairs: Sequence[tuple[FileRow, str]]) -> int:
+        """(文件, 装着它的新包) 里有几个执行时会因钥匙没导出、没确认过而留着. 只数, 不写."""
+        count = 0
+        keys: dict[str, tuple[str | None, bool]] = {}
+        async with self._session() as session:
+            for file, pack_id in pairs:
+                if pack_id not in keys:
+                    key_id = (await self._pack_key(session, pack_id))[1]
+                    exported = bool(key_id) and await session.get(DiscardKeyExport, key_id) is not None
+                    keys[pack_id] = (key_id, exported)
+                key_id, exported = keys[pack_id]
+                if exported:
+                    continue
+                hold = await session.get(Cloud115KeyHold, (file.id, key_id or ""))
+                same = hold is not None and (hold.size, hold.sha1) == (file.size, file.sha1)
+                count += not (hold is not None and same and hold.confirmed_at is not None)
+        return count
+
+    async def cloud115_void_confirms(self, original_id: int | None, file_ids: Collection[str]) -> None:
+        """撤销换包或整理后, 相关旧文件以前的确认作废 (用户改了主意就要重新问). 作废前的确认写进日志."""
+        async with self._write_session() as session:
+            conditions = [col(Cloud115KeyHold.file_id).in_(chunk) for chunk in chunks(sorted(set(file_ids)))]
+            if original_id is not None:
+                conditions.append(col(Cloud115KeyHold.original_id) == original_id)
+            for condition in conditions:
+                stmt = select(Cloud115KeyHold).where(condition, col(Cloud115KeyHold.confirmed_at).is_not(None))
+                for hold in (await session.exec(stmt)).all():
+                    logger.info(
+                        "cloud115 key hold confirmation voided",
+                        file_id=hold.file_id,
+                        key_id=hold.key_id,
+                        confirmed_by=hold.confirmed_by,
+                        confirmed_at=str(hold.confirmed_at),
+                        statement=hold.statement,
+                    )
+                    hold.confirmed_at = hold.confirmed_by = hold.statement = None
+                    session.add(hold)
+                await session.flush()
+            await session.commit()
+
+    async def cloud115_key_holds(self) -> list[tuple[Cloud115KeyHold, Cloud115OriginalStep | None]]:
+        """待确认清单, 连同所属那一份现在停在哪一步."""
         async with self._session() as session:
             stmt = (
-                select(Cloud115KeyHold)
+                select(Cloud115KeyHold, Cloud115Original.step)
+                .outerjoin(Cloud115Original, col(Cloud115Original.id) == col(Cloud115KeyHold.original_id))
                 .where(_pending_hold())
                 .order_by(col(Cloud115KeyHold.number), col(Cloud115KeyHold.path), col(Cloud115KeyHold.file_id))
             )
             return list((await session.exec(stmt)).all())
 
-    async def cloud115_confirm_holds(self, file_ids: Collection[str], *, by: str, statement: str) -> int:
+    async def cloud115_confirm_holds(self, refs: Collection[tuple[str, str]], *, by: str, statement: str) -> int:
         """用户确认这些旧文件不等钥匙导出也删. 返回记下了几个."""
         changed = 0
         now = datetime.now(UTC)
         async with self._write_session() as session:
-            for chunk in chunks(sorted(set(file_ids))):
+            wanted = set(refs)
+            for chunk in chunks(sorted({file_id for file_id, _ in wanted})):
                 stmt = select(Cloud115KeyHold).where(col(Cloud115KeyHold.file_id).in_(chunk), _pending_hold())
                 for hold in (await session.exec(stmt)).all():
+                    if (hold.file_id, hold.key_id) not in wanted:
+                        continue
                     hold.confirmed_at, hold.confirmed_by, hold.statement = now, by, statement
                     session.add(hold)
                     changed += 1

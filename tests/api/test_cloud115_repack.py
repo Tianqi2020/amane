@@ -312,7 +312,7 @@ async def test_held_old_files_need_the_user(desk: Desk) -> None:
     [item] = (await desk.client.get(f"{URL}/holds")).json()["items"]
     assert (item["file_id"], item["path"], item["key_id"], item["background"]) == (old.id, old.path, KEY.id, True)
 
-    body = {"file_ids": [old.id]}
+    body = {"holds": [{"file_id": old.id, "key_id": KEY.id}]}
     origin = desk.client.headers.pop("Origin")
     refused = await desk.client.post(f"{URL}/holds/confirm", json=body, headers={"X-Amane-Operator": "script"})
     assert refused.status_code == 403

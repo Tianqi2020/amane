@@ -115,6 +115,7 @@ async def call_tool(name: str, body: ToolCallRequest, agent: AgentDep, request: 
         session_id=None,
         sql_timeout_ms=agent.config.sql_timeout_ms,
         bridge=agent.bridge,
+        external=True,
     )
     args = dict(body.args)
     confirmed = args.pop(CONFIRM_ARG, False) is True

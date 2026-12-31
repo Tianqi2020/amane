@@ -57,6 +57,12 @@ class DiscardKeyExportRequest(BaseModel):
     master_key: SecretStr = Field(description="主密钥 (Vaultwarden 里生成的长随机密码); 不保存")
 
 
+class DiscardKeysSavedRequest(BaseModel):
+    """(fork) 导出的文件存好了."""
+
+    key_ids: list[str] = Field(max_length=1000, description="导出响应头 X-Amane-Key-Ids 里的钥匙编号")
+
+
 class DiscardKeyImportRequest(BaseModel):
     master_key: SecretStr = Field(description="导出时用的主密钥")
     file_base64: str = Field(max_length=16 * 1024 * 1024, description="导出的 rar 文件内容 (base64)")

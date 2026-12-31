@@ -70,6 +70,8 @@ class AgentDeps:
     sql_timeout_ms: int
     sample_limit: int = 20
     bridge: AgentRuntimeBridge = field(default_factory=AgentRuntimeBridge)
+    external: bool = False
+    """(fork) 外部通道派发 (审批按请求头判). 不看 ``tool_call_id``: 那是模型服务给的字符串."""
 
 
 def nfo_sync_enabled(deps: AgentDeps) -> bool:

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import shutil
 import threading
 from contextlib import contextmanager
@@ -393,6 +394,10 @@ class Repacker:
         try:
             [packed] = await pack_files(self._repo, self._discard(), [job])
         except (RarError, OSError) as exc:
+            if isinstance(exc, PermissionError) or (
+                isinstance(exc, OSError) and exc.errno == errno.ENOSPC
+            ):  # (fork) 磁盘满、文件被占用: 不记在这一份头上
+                raise
             raise OriginalTrouble(Cloud115OriginalProblem.PACK_FAILED, str(exc)) from exc
         if packed.key_id is None or packed.file.size is None or packed.file.sha1 is None:
             raise OriginalTrouble(Cloud115OriginalProblem.PACK_FAILED, "新包没有加密, 或算不出校验值")

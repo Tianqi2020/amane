@@ -7,7 +7,7 @@ import base64
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from pydantic import SecretStr
@@ -18,6 +18,7 @@ from ...enums import TaskType
 from ...handlers.discard_keys import pack_key_usage, packs_by_key
 from ...library.discard_export import ExportError, build_export, clean_master_key, read_export
 from ...library.rar import RarError
+from ...operator_context import approval_text  # (fork)
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.discard_keys import (
     DiscardKeyExportRequest,
@@ -25,6 +26,7 @@ from ..models.discard_keys import (
     DiscardKeyImportResponse,
     DiscardKeyInfo,
     DiscardKeyList,
+    DiscardKeysSavedRequest,
     DiscardPackInfo,
     DiscardPackList,
     DiscardRetireRequest,
@@ -55,6 +57,9 @@ class _NoEchoRoute(APIRoute):
 
         return run
 
+
+KEY_IDS_HEADER = "X-Amane-Key-Ids"
+"""导出响应里列出包里有哪几把钥匙, 界面确认存好时原样带回."""
 
 router = APIRouter(prefix="/discard/keys", tags=["discard"], route_class=_NoEchoRoute)
 
@@ -141,7 +146,7 @@ def _master_key(value: SecretStr) -> str:
 
 @router.post("/export", response_class=Response)
 async def export_discard_keys(
-    req: DiscardKeyExportRequest, repo: RepoDep, config: ConfigDep, runtime: RuntimeDep
+    req: DiscardKeyExportRequest, request: Request, repo: RepoDep, config: ConfigDep, runtime: RuntimeDep
 ) -> Response:
     """钥匙表与包登记打成用主密钥加密的 rar 返回; 服务器上不留副本."""
     master = _master_key(req.master_key)
@@ -158,12 +163,31 @@ async def export_discard_keys(
         raise HTTPException(status_code=409, detail=str(exc)) from None
     except RarError, OSError:
         raise HTTPException(status_code=409, detail="打包失败, 请检查 rar 程序设置") from None
-    await repo.note_keys_exported([key.id for key in discard.keys])
+    # (fork) 带同意原话的脚本导出才在这里记; 界面里可能在「另存为」时取消, 用户确认存好后另调 ``/export/saved``
+    if approval_text(request.headers) is not None:
+        await _note_exported(repo, runtime, [key.id for key in discard.keys])
+    name = f"amane-discard-keys-{datetime.now(UTC):%Y%m%d-%H%M%S}.rar"
+    headers = {
+        "Content-Disposition": f'attachment; filename="{name}"',
+        "Cache-Control": "no-store",
+        KEY_IDS_HEADER: ",".join(key.id for key in discard.keys),
+    }
+    return Response(content=content, media_type="application/vnd.rar", headers=headers)
+
+
+@router.post("/export/saved", status_code=204)
+async def confirm_discard_keys_saved(
+    req: DiscardKeysSavedRequest, repo: RepoDep, config: ConfigDep, runtime: RuntimeDep
+) -> None:
+    """(fork) 用户确认导出的文件存好了: 这些钥匙记为已导出, 等着它们的旧文件可以删了."""
+    known = {key.id for key in config.hot.discard.keys}
+    await _note_exported(repo, runtime, [key_id for key_id in req.key_ids if key_id in known])
+
+
+async def _note_exported(repo: RepoDep, runtime: RuntimeDep, key_ids: list[str]) -> None:
+    await repo.note_keys_exported(key_ids)
     if runtime.cloud115_repack is not None:  # 等着钥匙导出的旧文件可以删了
         runtime.cloud115_repack.touch()
-    name = f"amane-discard-keys-{datetime.now(UTC):%Y%m%d-%H%M%S}.rar"
-    headers = {"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"}
-    return Response(content=content, media_type="application/vnd.rar", headers=headers)
 
 
 @router.post("/import")
