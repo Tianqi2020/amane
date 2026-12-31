@@ -485,6 +485,7 @@
     "scoreItem": "{{option}} {{percent}}%",
     "modelReason": "Model's reason: {{reason}}",
     "scoredBy": "Scored by: {{model}}",
+    "currentValue": "Current value: earlier fill {{value}}",
     "noScore": "{{option}} no score",
     "seen": "This mask pattern appears in {{num}} r18dev titles",
     "actions": {
