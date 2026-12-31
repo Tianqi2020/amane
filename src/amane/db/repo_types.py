@@ -751,6 +751,8 @@ class DurationFacts:
 
     runtime: int | None
     files: list[CopyFile]
+    old_nfo_runtime: bool = False
+    """(fork) 库里的标称片长只来自旧 NFO (这时 ``runtime`` 给 None)."""
 
 
 @dataclass
