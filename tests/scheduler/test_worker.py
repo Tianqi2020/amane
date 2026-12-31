@@ -943,8 +943,8 @@ async def test_worker_records_error_kind_on_failure(repo: Repository) -> None:  
     assert fetched.result == {RESULT_ERROR_KIND_KEY: "target_missing"}
 
 
-def test_requeue_whitelist_has_a_reason_per_type_and_excludes_file_mutating_types() -> None:
-    """重启后放回队列的白名单: 每个类型写明理由; 会动文件又没有逐步记账、重跑会重复写的类型一律不在内."""
+def test_requeue_whitelist_has_a_reason_per_type_and_excludes_delete_types() -> None:
+    """重启后放回队列的白名单: 每个类型写明理由; 删文件、弃置和抓论坛这类重跑补不回的一律不在内."""
     reasons = worker_module.REQUEUE_REASONS
     assert tuple(reasons) == worker_module.REQUEUE_ON_SHUTDOWN
     assert all(reason.strip() for reason in reasons.values())
