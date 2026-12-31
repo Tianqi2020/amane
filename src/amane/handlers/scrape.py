@@ -110,7 +110,7 @@ from ..aggregate.unmask import (
     swap_masked_sources,
     unmask_metadata,
 )
-from ..aggregate.unmask_llm import UnmaskAsker, count_askable, resolve_with_llm
+from ..aggregate.unmask_llm import UnmaskAsker, count_askable, reopen_held, resolve_with_llm
 from ..aggregate.unmask_tags import TagRestore, restore_censored_tags, source_tags
 from ..aggregate.unmask_word import apply_word_decisions, keep_filled
 from ..compilation.covers import defer_offer, stored_covers  # (fork)
@@ -2925,7 +2925,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             return unmasked
         if not isinstance(asker, UnmaskAsker):
             # 没配大模型: 离线里记下仍要模型 (采用时不写打码值, 自动补算等模型配好), 库里已填的旧字保留
-            if count_askable(unmasked):
+            if count_askable(reopen_held(unmasked, fresh)):  # 沿用着旧字、待模型复核的处也算
                 _note_unmask_needed()
             return unmasked
         try:

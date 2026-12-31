@@ -2221,6 +2221,28 @@ class TestScrapeUnmask:
         assert "adjudicate:unmask" in gate.needs_model
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_carried_old_fill_without_a_model_still_counts_as_needing_it(self, handler):
+        """(Q406 第二轮复核 D) 没配裁决模型时, 沿用着旧参考字的处也记「需要模型」, 以后配上了自动补算才挑得到."""
+        from amane.aggregate.unmask import FieldUnmask, UnmaskMethod, UnmaskStatus, unmask_text
+        from amane.aggregate.unmask_word import keep_filled
+        from amane.llm.offline import OfflineGate, offline_gate
+
+        value = "痴●電車"
+        restored, spans = unmask_text(value, {})
+        fresh = [FieldUnmask(field=MetadataField.TITLE, original=value, restored=restored, spans=spans)]
+        filled = spans[0].model_copy(
+            update={"status": UnmaskStatus.APPLIED, "fill": "漢", "method": UnmaskMethod.LEXICON}
+        )
+        prior = [FieldUnmask(field=MetadataField.TITLE, original=value, restored="痴漢電車", spans=[filled])]
+        carried = keep_filled(fresh, prior, {})
+        assert carried[0].restored == "痴漢電車"
+
+        with offline_gate(OfflineGate(allow_calls=True)) as gate:
+            await handler._llm_unmask(None, carried, HotSettings(), "MIDV-123", fresh=fresh)
+
+        assert "adjudicate:unmask" in gate.needs_model
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_rescrape_replaces_records_and_skips_locked(self, repo: Repository, resource_store):
         """重刮后当前记录换成这次的判定; 锁定字段库里仍是旧值, 不留它的记录; 关闭后当前记录全部取代."""
         media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
