@@ -1,6 +1,7 @@
+import contextlib
 import json
 import unicodedata
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Collection, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple, Unpack, cast
@@ -256,6 +257,7 @@ def _sorted_hits(hits: Mapping[str, Collection[str]]) -> tuple[tuple[str, tuple[
 
 # 查性别证据时按子串粗筛影片的写法个数上限; 超过 (多为整批写出) 就整库读出影片快照, 不拼过长的 OR.
 _EVIDENCE_PATTERN_LIMIT = 128
+_EVIDENCE_FETCH_SIZE = 200
 GENDER_AWARE_SITES = frozenset({"javdb", "avbase", "r18dev", "avwiki_perfect", "minnano_film", "theporndb"})
 """(fork) 影片名单里分得出性别的来源 (能分别标男 / 女); 其余来源 (wayback_dmm 等) 名单一律默认标女, 它们的「女」不当证据."""
 
@@ -688,17 +690,17 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 index.setdefault(key, set()).add(name)
         aware_male: dict[str, int] = {}
         aware_female: set[str] = set()
-        for _number, raw in await self._films_mentioning(
-            {p for n in rest for p in (n, *split_actor_aliases(n)[0:1], *split_actor_aliases(n)[1])}
-        ):
-            for site, label, gender in film_gender_labels(raw):
-                if site.split(":", 1)[0] not in GENDER_AWARE_SITES:
-                    continue
-                for name in {n for key in name_keys(label) for n in index.get(key, ())}:
-                    if gender == ActorGender.MALE:
-                        aware_male[name] = aware_male.get(name, 0) + 1
-                    elif gender == ActorGender.FEMALE:
-                        aware_female.add(name)
+        terms = {p for n in rest for p in (n, *split_actor_aliases(n)[0:1], *split_actor_aliases(n)[1])}
+        async with contextlib.aclosing(self._films_mentioning(terms)) as films:
+            async for _number, raw in films:
+                for site, label, gender in film_gender_labels(raw):
+                    if site.split(":", 1)[0] not in GENDER_AWARE_SITES:
+                        continue
+                    for name in {n for key in name_keys(label) for n in index.get(key, ())}:
+                        if gender == ActorGender.MALE:
+                            aware_male[name] = aware_male.get(name, 0) + 1
+                        elif gender == ActorGender.FEMALE:
+                            aware_female.add(name)
         return males | {n for n in rest if aware_male.get(n) and n not in aware_female}
 
     async def get_films_actor_genders(self, metas: Sequence[Metadata]) -> dict[int, dict[str, ActorGender]]:
@@ -798,15 +800,16 @@ class FacetsRepoMixin(RepositoryMixinBase):
             for key in (k for n in names for k in name_keys(n)):
                 index.setdefault(key, set()).add(name)
         terms = {t for names in names_of.values() for t in names}
-        for number, raw in await self._films_mentioning(terms):
-            for site, label, gender in film_gender_labels(raw):
-                if gender == ActorGender.MALE and not male:
-                    continue
-                for name in {n for key in name_keys(label) for n in index.get(key, ())}:
-                    target = evidence[name].male if gender == ActorGender.MALE else evidence[name].female
-                    target.add(f"{site}@{number}")
+        async with contextlib.aclosing(self._films_mentioning(terms)) as films:
+            async for number, raw in films:
+                for site, label, gender in film_gender_labels(raw):
+                    if gender == ActorGender.MALE and not male:
+                        continue
+                    for name in {n for key in name_keys(label) for n in index.get(key, ())}:
+                        target = evidence[name].male if gender == ActorGender.MALE else evidence[name].female
+                        target.add(f"{site}@{number}")
 
-    async def _films_mentioning(self, terms: Collection[str]) -> list[tuple[str, Mapping[str, object]]]:
+    async def _films_mentioning(self, terms: Collection[str]) -> AsyncGenerator[tuple[str, Mapping[str, object]]]:
         """站点快照可能提到这些名字的影片 (番号, raw).
 
         先按子串粗筛 (库里的 JSON 有 ``\\uXXXX`` 转义与原文两种写法, 都试), 写法太多时整库读出.
@@ -822,7 +825,10 @@ class FacetsRepoMixin(RepositoryMixinBase):
             text = sa_cast(col(Metadata.raw), String)
             stmt = stmt.where(or_(*(func.instr(text, p) > 0 for p in sorted(patterns))))
         async with self._session() as session:
-            return [(number, raw or {}) for number, raw in (await session.exec(stmt)).all()]
+            # 分批取: 不加条件时是整表, 一次读进内存会把每部片的快照全留着
+            result = await session.stream(stmt.execution_options(yield_per=_EVIDENCE_FETCH_SIZE))
+            async for number, raw in result:
+                yield number, raw or {}
 
     async def relink_unlinked_actor_films(self) -> int:
         """存量补挂 (Q185): 名单里有名字没挂上演员实体、而这个名字现在已经能解析到演员的影片, 重做关联行; 返回有变化的影片数. 不联网、不重刮."""
@@ -856,7 +862,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
             stmt = (
                 select(Metadata.raw)
                 .join(MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id))
-                .where(col(MetadataActor.actor_id) == actor_id, col(Metadata.number) != number)
+                .where(col(MetadataActor.actor_id) == actor_id, col(Metadata.number).collate("NOCASE") != number)
             )
             for raw in (await session.exec(stmt)).all():
                 for snapshot in (raw or {}).values():
@@ -1715,7 +1721,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 if exclude_metadata_id is not None:
                     films = films.where(col(MetadataActor.metadata_id) != exclude_metadata_id)
                 if number is not None:
-                    films = films.where(col(Metadata.number) != number)
+                    films = films.where(col(Metadata.number).collate("NOCASE") != number)
                 for actor_id, release, sources in (await session.exec(films)).all():
                     if str((sources or {}).get("actors", "")).split(",")[0].split(":", 1)[0] == NFO_SOURCE:
                         continue
@@ -2089,7 +2095,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
             target = await session.get(UserTag, target_id)
             if target is None:
                 return FacetChange()
-            sources = await _load_named_sources(session, UserTag, source_ids, "标签")
+            sources = await _load_named_sources(session, UserTag, source_ids, "用户标签")
             rec.record.title = f"合并用户标签: {'、'.join(s.name for s in sources)} → {target.name}"
             for table, column in referencing("user_tags"):
                 await rec.capture_rows(table, column, [target_id])

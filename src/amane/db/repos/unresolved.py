@@ -679,10 +679,10 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
     ) -> tuple[list[int], list[int]]:
         """人工放行: 给有未决项的片记下放行快照 (已放行过的换成新快照). 返回 (放行的, 跳过的: 没有未决项或影片不存在)."""
         ids = sorted(set(metadata_ids))
-        items = await self.unresolved_items(ids, kinds)
-        released = [i for i in ids if items.get(i)]
         async with self._write_session() as session:
             await acquire_write_lock(session)
+            items = await self.unresolved_items(ids, kinds)  # 锁里取: 快照记的是落库时的未决项
+            released = [i for i in ids if items.get(i)]
             now = _utcnow()
             for metadata_id in released:
                 row = (

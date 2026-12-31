@@ -176,7 +176,7 @@ class ForumRepoMixin(RepositoryMixinBase):
                 rows = (
                     await session.exec(
                         select(Metadata.number, Metadata.release).where(
-                            func.upper(col(Metadata.number)).in_(chunk), col(Metadata.release).is_not(None)
+                            col(Metadata.number).collate("NOCASE").in_(chunk), col(Metadata.release).is_not(None)
                         )
                     )
                 ).all()
