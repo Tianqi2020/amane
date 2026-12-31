@@ -1,4 +1,4 @@
-"""JavLibrary 类别表: 查看与改显示名、待审映射的列表与改判. 改名只改库, 不写 NFO."""
+"""JavLibrary 类别表: 查看与改显示名、待审映射的列表与改判. 改名与撤销映射改到影片标签时 NFO 按设置同步 (``facet_dedup.sync_nfo``)."""
 
 from typing import Annotated
 
@@ -6,10 +6,11 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from ...db.models import FacetKind, FacetRuleChange, GenreMapping
-from ...db.repo_types import MetadataFacetChange, UndoConflictError
+from ...db.repo_types import FacetChange, FacetRename, MetadataFacetChange, UndoConflictError
 from ...db.repos.genre_changes import LOG_MAPPING, LOG_NAME, LOG_TRANSLATION, mapping_row  # (fork)
 from ...enums import GenreMappingAction, GenreMappingOrigin, Language
 from ...handlers.genre_canon import GenreCanonService, genre_display_name, tag_target
+from ...handlers.genre_revert import MappingRevert, prepare_revert, restore_film_tags, revert_renames  # (fork)
 from ...parsing.genre_canon import Genre, GenreKind, Outcome, genre_key, learned_genre, load_genres, load_seed
 from ...utils.name_key import match_key
 from ..deps import ConfigDep, RepoDep
@@ -116,13 +117,14 @@ async def _check_new_names(
 
 async def _follow_library(
     repo: RepoDep,
+    config: ConfigDep,
     old_overrides: dict[str, tuple[str | None, str | None]],
     code: str,
     old: str,
     new: str,
     target: Language,
 ) -> tuple[int, int]:
-    """返回 (改了的影片数, 因用户锁住没改的影片数). 只把属于本类别的标签 (按旧显示名判回本类别的) 在影片上换成新名, 不整体搬标签, 不写 NFO."""
+    """返回 (改了的影片数, 因用户锁住没改的影片数). 只把属于本类别的标签 (按旧显示名判回本类别的) 在影片上换成新名, 不整体搬标签."""
     probe = GenreCanonService(repo, target, [], record_unknown=False, overrides=old_overrides)
     entities = [entity.name for entity in await repo.list_facet_dedup_entities(FacetKind.TAG)]
     decided = await probe.decisions(entities)
@@ -138,6 +140,9 @@ async def _follow_library(
     await repo.retarget_locked_skips(FacetKind.TAG, names - {new}, new)  # (fork) 上次挡下的跟着换新名 / 撤掉
     locked: set[int] = set()
     applied = await repo.set_film_tags(changes, source="manual", skipped=locked) if changes else []
+    gone = sorted({tag for c in applied for tag in c.after if tag not in c.before})  # (fork) after 是改前
+    renames = [FacetRename(kind=FacetKind.TAG, old=tag, new=new) for tag in gone]
+    await submit_change_sync(repo, config, FacetKind.TAG, FacetChange(renames=renames, changes=applied))
     return len(applied), len(locked)
 
 
@@ -185,7 +190,7 @@ async def _rename(
     renamed: str | None = None
     changed = locked = 0
     if old != new and target in (Language.ZH_CN, Language.ZH_TW):
-        changed, locked = await _follow_library(repo, old_overrides, code, old, new, target)
+        changed, locked = await _follow_library(repo, config, old_overrides, code, old, new, target)
         renamed = old if changed else None
     overrides = await repo.list_genre_name_overrides()
     logger.info("genre display name changed", code=code, old=old, new=new, changed_metadata=changed)
@@ -301,17 +306,19 @@ async def _keep_group(repo: RepoDep, source_name: str, keep_as: str | None) -> s
 
 @router.delete("/mappings")
 async def delete_genre_mapping(
-    repo: RepoDep, source_name: Annotated[str, Query(min_length=1)], request: Request
+    repo: RepoDep, config: ConfigDep, source_name: Annotated[str, Query(min_length=1)], request: Request
 ) -> GenreMappingDeleteResponse:
     """撤销一个标签写法的人工判定: 删掉它 (及 ``PUT`` 时一并写上的原文) 的手动行, 再灌一次内置种子, 让种子 / 规则重新生效.
 
-    只删手动行, 种子、规则、大模型写的行不动; 没有手动行返回 404. 对库里已有影片的生效仍由 ``genre_canonicalize`` 任务按标签重算.
+    只删手动行, 种子、规则、大模型写的行不动; 没有手动行返回 404. 库里影片因这条判定换过的标签随之还原
+    (``handlers/genre_revert.py``).
 
     (fork) 只给程序 / 脚本用, 界面没有入口.
     """
     source = source_name.strip()
     existing = (await repo.get_genre_mappings([genre_key(source)])).get(genre_key(source))
     names = [source, *(existing.raw_names if existing is not None else [])]
+    revert = await prepare_revert(repo, tag_target(config.hot), [genre_key(name) for name in names])  # (fork)
     removed = await repo.delete_manual_genre_mappings(names)
     if not removed:
         raise HTTPException(status_code=404, detail="这个写法没有人工判定")
@@ -322,6 +329,7 @@ async def delete_genre_mapping(
         await repo.record_genre_change(
             LOG_MAPPING, request_actor(request), row.source_name, mapping_row(row), mapping_row(now) if now else None
         )
+    await _restore_films(repo, config, revert)  # (fork)
     # 删前的值全记进日志: 测试模式下映射写入不进还原账本, 光看日志也能恢复.
     logger.info(
         "manual genre mapping deleted",
@@ -384,6 +392,14 @@ async def set_genre_mapping(req: GenreMappingRequest, repo: RepoDep, request: Re
         )
 
 
+async def _restore_films(repo: RepoDep, config: ConfigDep, revert: MappingRevert) -> None:
+    """(fork) 映射撤销之后把受影响影片的标签还原, NFO 按设置跟上."""
+    applied = await restore_film_tags(repo, revert)
+    for renames, ids in revert_renames(applied):
+        change = FacetChange(renames=renames, changes=[c for c in applied if c.metadata_id in ids])
+        await submit_change_sync(repo, config, FacetKind.TAG, change)
+
+
 def _change_item(row: FacetRuleChange) -> GenreChangeItem:
     before, after = row.before_evidence or {}, row.after_evidence or {}
     assert row.id is not None
@@ -407,7 +423,7 @@ async def list_genre_changes(repo: RepoDep, limit: Annotated[int, Query(ge=1, le
 
 @router.post("/changes/{change_id}/revert", status_code=204)
 async def revert_genre_change(change_id: int, repo: RepoDep, config: ConfigDep, request: Request) -> None:
-    """(fork) 按记录写回改动前的值 (撤销本身也记一条). 影片标签由重算收敛.
+    """(fork) 按记录写回改动前的值 (撤销本身也记一条). 撤销映射时影片标签由程序按撤销后的判定还原.
 
     现值已经不是那次改动之后的值时回 409, 不盖掉后来的修改."""
     row = await repo.get_genre_change(change_id)
@@ -439,8 +455,10 @@ async def revert_genre_change(change_id: int, repo: RepoDep, config: ConfigDep, 
     image = item.before or item.after
     if image is None:
         raise _conflict("这条记录不全, 撤不了")
+    revert = await prepare_revert(repo, tag_target(config.hot), [image["match_key"]])
     try:
         previous = await repo.restore_genre_mapping(image["match_key"], item.before, expect=item.after)
     except UndoConflictError as exc:
         raise _conflict(str(exc)) from exc
     await repo.record_genre_change(LOG_MAPPING, actor, item.source_name, previous, item.before)
+    await _restore_films(repo, config, revert)

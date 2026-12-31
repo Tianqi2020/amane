@@ -13,10 +13,16 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from .. import failures  # (fork)
-from ..db.models import Library, TaskType
+from ..db.models import Library, MediaFileStatus, TaskType
 from ..enums import LibraryAutomation, LibraryIngest
 from ..events import EventBus, EventType
-from ..handlers._common import inherit_scrape, refresh_external_subtitle, register_media_file, scan_library
+from ..handlers._common import (
+    inherit_scrape,
+    path_number,  # (fork)
+    refresh_external_subtitle,
+    register_media_file,
+    scan_library,
+)
 from ..handlers.duration_review import recheck_after_removal
 from ..handlers.models import RefreshPayload, ScanMode, ScrapePayload
 from ..handlers.scan_duplicates import request_scan_alert_rebuild_soon  # (fork)
@@ -783,13 +789,7 @@ class WatcherService:
         if parsed is not None and parsed.number is not None:
             await self._repo.update_media_file(media.id, number=parsed.number)
             if library is not None and library.automation == LibraryAutomation.SCRAPE:
-                task = await self._repo.create_task(
-                    task_type=TaskType.SCRAPE,
-                    payload=ScrapePayload(
-                        media_file_id=media.id, number=parsed.number, content_type=parsed.content_type
-                    ),
-                )
-                logger.info("scrape task submitted", task_id=task.id, number=parsed.number, path=path_str)
+                await self._submit_scrape(media.id, path, parsed.number)  # (fork)
             request_scan_alert_rebuild_soon(self._repo, alert_sink())  # (fork) 只扫描库的同番号提醒
 
         await self._event_bus.emit(EventType.FILE_DISCOVERED, {"path": path_str, "media_file_id": media.id})
@@ -880,6 +880,11 @@ class WatcherService:
                 return await asyncio.to_thread(probe_path, dest) is not Presence.PRESENT
             assert media.id is not None
             write = await self._repo.update_media_file_path(media.id, dest_str)
+            number = self._new_number(media, src, dest) if write.updated is not None else None  # (fork)
+            if number is not None:
+                await self._repo.update_media_file(
+                    media.id, number=number, metadata_id=None, status=MediaFileStatus.PENDING
+                )
         if write.occupant is not None:
             await self._keep_occupant(media, write.occupant, library_id)
             return True
@@ -890,7 +895,38 @@ class WatcherService:
         if updated is not None and library is not None:
             await refresh_external_subtitle(self._repo, updated, library)
         logger.info("file path updated", src=src_str, dest=dest_str, media_file_id=media.id)
+        if updated is not None and number is not None:  # (fork)
+            await self._scrape_renumbered(media, dest, number, library)
         return True
+
+    @staticmethod
+    def _new_number(media: MediaFile, src: Path, dest: Path) -> str | None:
+        """(fork) 改名让文件名上的番号变了时返回新番号, 按新番号重新认片 (与「删除 + 新建」报出的跨目录移动同一口径).
+
+        只看文件名解析结果改没改: 改名前后解析一样的 (加后缀、换目录) 不动, 行上人工确认的番号也就保住了.
+        """
+        number = path_number(dest)
+        if number is None or number == path_number(src) or number == media.number:
+            return None
+        return number
+
+    async def _scrape_renumbered(self, media: MediaFile, dest: Path, number: str, library: Library | None) -> None:
+        """(fork) 换了番号的行: 原影片剩下的分段重判片长, 按库设置排新番号的刮削. 行本身与文件属性 (字幕、手选排布) 保留."""
+        assert media.id is not None
+        logger.info("file renamed to another number", media_file_id=media.id, old=media.number, new=number)
+        config = self._video_info() if self._video_info is not None else None
+        await recheck_after_removal(self._repo, config, [media.metadata_id])
+        if library is not None and library.automation == LibraryAutomation.SCRAPE:
+            await self._submit_scrape(media.id, dest, number)
+        request_scan_alert_rebuild_soon(self._repo, alert_sink())
+
+    async def _submit_scrape(self, media_id: int, path: Path, number: str) -> None:
+        content_type = parse_file_info(str(path)).content_type
+        task = await self._repo.create_task(
+            task_type=TaskType.SCRAPE,
+            payload=ScrapePayload(media_file_id=media_id, number=number, content_type=content_type),
+        )
+        logger.info("scrape task submitted", task_id=task.id, number=number, path=str(path))
 
     async def _debounce_loop(self) -> None:
         next_revive = time.monotonic() + self._revive_seconds

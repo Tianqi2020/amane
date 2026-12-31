@@ -632,6 +632,7 @@ class NfoTagRepairSubmission(ConfirmAllSubmission, NfoTagRepairPayload):
 
 class GenreCanonicalizeSubmission(ConfirmAllSubmission, GenreCanonicalizePayload):
     type: Literal["genre_canonicalize"]
+    sync_nfo: bool = Field(default=True, description=_SYNC_NFO_FIELD)  # (fork) 用户发起的默认照旧同步
 
     def _whole_library(self) -> bool:
         return self.tags is None

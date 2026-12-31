@@ -1,7 +1,7 @@
 """标签译名表: 同一个原文固定同一个译名; 改译名时把库里用旧译名的影片一并改过去."""
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy import exists, func, or_
@@ -318,6 +318,11 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                 metadata_ids.update(
                     (await session.exec(select(MetadataTag.metadata_id).where(col(MetadataTag.tag_id).in_(part)))).all()
                 )
+        return await self.list_tag_films(metadata_ids)
+
+    async def list_tag_films(self, metadata_ids: Collection[int]) -> list[TagFilmRaw]:
+        """(fork) 这些影片的标签真值与各站原始快照里的标签原文."""
+        async with self._session() as session:
             films: list[TagFilmRaw] = []
             for part in chunks(sorted(metadata_ids)):
                 for meta in (await session.exec(select(Metadata).where(col(Metadata.id).in_(part)))).all():

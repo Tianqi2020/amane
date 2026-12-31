@@ -542,7 +542,7 @@ function CatalogTab() {
   );
 }
 
-/** 分类映射、译名、显示名的改动记录 (含启动时改判的手工映射), 可撤销; 影片标签由下一次收敛跟上. */
+/** 分类映射、译名、显示名的改动记录 (含启动时改判的手工映射), 可撤销; 撤销映射时影片标签由后端当场还原. */
 function ChangesTab() {
   const { t } = useTranslation(["metadata", "common"]);
   const queryClient = useQueryClient();

@@ -189,7 +189,7 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
             )
         case GenreCanonicalizeSubmission():
             return TaskType.GENRE_CANONICALIZE, GenreCanonicalizePayload(
-                dry_run=req.dry_run, use_llm=req.use_llm, tags=req.tags
+                dry_run=req.dry_run, use_llm=req.use_llm, tags=req.tags, sync_nfo=req.sync_nfo
             )
         case ActorDupMergeSubmission():
             return TaskType.ACTOR_DUP_MERGE, ActorDupMergePayload(dry_run=req.dry_run, sync_nfo=req.sync_nfo)
