@@ -16,13 +16,16 @@ from ...scheduler.interactive import interactive_priority  # (fork) 交互任务
 from ...utils.settle import settle_before_cancel
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models import (
+    TestModeClearResiduesRequest,
     TestModeClearResiduesResponse,
     TestModeCommitResponse,
     TestModeLibraryCount,
     TestModeResidue,
+    TestModeSeenRequest,
     TestModeStatusResponse,
     TestModeUndoResponse,
 )
+from ..support.seen import STALE
 
 logger = structlog.get_logger()
 
@@ -71,6 +74,7 @@ async def get_test_mode(repo: RepoDep, config: ConfigDep) -> TestModeStatusRespo
     return TestModeStatusResponse(
         enabled=config.hot.test_mode.enabled,
         entries=len(entries),
+        through_seq=max((e.seq for e in entries), default=0),  # (fork)
         libraries=[
             TestModeLibraryCount(library_id=key, library_name=names.get(key), entries=count)
             for key, count in sorted(counts.items(), key=lambda item: (item[0] is None, item[0] or 0))
@@ -82,7 +86,7 @@ async def get_test_mode(repo: RepoDep, config: ConfigDep) -> TestModeStatusRespo
 
 
 @router.post("/undo", status_code=202)
-async def undo_test_mode(repo: RepoDep, config: ConfigDep) -> TestModeUndoResponse:
+async def undo_test_mode(req: TestModeSeenRequest, repo: RepoDep, config: ConfigDep) -> TestModeUndoResponse:
     """提交撤回任务; 同时只允许一个排队或运行."""
     if await repo.list_tasks(statuses=_ACTIVE, task_types=(TaskType.TEST_MODE_UNDO,), limit=1):
         raise HTTPException(status_code=409, detail="已有撤回任务在排队或运行")
@@ -92,11 +96,14 @@ async def undo_test_mode(repo: RepoDep, config: ConfigDep) -> TestModeUndoRespon
             status_code=409,
             detail="有整理 / 刮削 / 删除 / 刷新 / 更新文件标记任务在排队或运行, 请先暂停或清空任务队列再撤回",
         )
-    if not await asyncio.to_thread(get_journal().effective_entries):
+    entries = await asyncio.to_thread(get_journal().effective_entries)
+    if not entries:
         raise HTTPException(status_code=409, detail="没有可撤回的记录")
+    if max(e.seq for e in entries) > req.through_seq:  # (fork)
+        raise HTTPException(status_code=409, detail=STALE)
     task = await repo.create_task(
         task_type=TaskType.TEST_MODE_UNDO,
-        payload=TestModeUndoPayload(),
+        payload=TestModeUndoPayload(through_seq=req.through_seq),
         priority=interactive_priority(config.hot, TaskType.TEST_MODE_UNDO),  # (fork) 交互任务提档
     )
     assert task.id is not None
@@ -105,7 +112,7 @@ async def undo_test_mode(repo: RepoDep, config: ConfigDep) -> TestModeUndoRespon
 
 
 @router.post("/commit")
-async def commit_test_mode(repo: RepoDep, runtime: RuntimeDep) -> TestModeCommitResponse:
+async def commit_test_mode(req: TestModeSeenRequest, repo: RepoDep, runtime: RuntimeDep) -> TestModeCommitResponse:
     """保留改动并清空记录: 永久删除各存放处里的原文件与账本, 不可恢复."""
     if await repo.list_tasks(statuses=_ACTIVE, task_types=_BLOCKS_COMMIT, limit=1):
         raise HTTPException(status_code=409, detail="撤回或整理 / 删除 / 更新文件标记任务在排队或运行, 暂不能清空记录")
@@ -114,8 +121,11 @@ async def commit_test_mode(repo: RepoDep, runtime: RuntimeDep) -> TestModeCommit
         # 持有全部库锁: 清空期间整理与删除不会开始.
         for lib_id in sorted(lib.id for lib in libraries if lib.id is not None):
             await stack.enter_async_context(await runtime.library_locks.get(lib_id))
+        entries = await asyncio.to_thread(get_journal().effective_entries)  # (fork) 锁内复核
+        if max((e.seq for e in entries), default=0) > req.through_seq:
+            raise HTTPException(status_code=409, detail=STALE)
         try:
-            result = await settle_before_cancel(asyncio.to_thread(commit_journal, get_journal()))
+            result = await settle_before_cancel(asyncio.to_thread(commit_journal, get_journal(), req.through_seq))
         except OSError as exc:
             raise HTTPException(status_code=500, detail=f"清空失败, 记录已保留: {exc}") from exc
     logger.info("test mode committed", removed_stores=result.removed_stores, orphans=len(result.orphans))
@@ -123,7 +133,9 @@ async def commit_test_mode(repo: RepoDep, runtime: RuntimeDep) -> TestModeCommit
 
 
 @router.post("/clear-residues")
-async def clear_test_mode_residues(repo: RepoDep, runtime: RuntimeDep) -> TestModeClearResiduesResponse:
+async def clear_test_mode_residues(
+    req: TestModeClearResiduesRequest, repo: RepoDep, runtime: RuntimeDep
+) -> TestModeClearResiduesResponse:
     """永久删除 ``.amane_undo`` 里账本没记的存放目录 (清空记录时没删净的残留), 不可恢复."""
     if await repo.list_tasks(statuses=_ACTIVE, task_types=_BLOCKS_COMMIT, limit=1):
         raise HTTPException(status_code=409, detail="撤回或整理 / 删除 / 更新文件标记任务在排队或运行, 暂不能清除残留")
@@ -133,6 +145,8 @@ async def clear_test_mode_residues(repo: RepoDep, runtime: RuntimeDep) -> TestMo
             await stack.enter_async_context(await runtime.library_locks.get(lib_id))
         entries = await asyncio.to_thread(get_journal().entries)
         residues = await asyncio.to_thread(find_residues, [Path(r) for lib in libraries for r in lib.roots], entries)
+        listed = set(req.paths)  # (fork) 只删界面上列出过、现在仍是残留的
+        residues = [item for item in residues if str(item.path) in listed]
         result = await settle_before_cancel(asyncio.to_thread(clear_residues, residues))
     logger.info("test mode residues cleared", removed=result.removed, failed=len(result.failed))
     return TestModeClearResiduesResponse(removed=result.removed, failed=result.failed)

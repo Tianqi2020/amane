@@ -220,14 +220,28 @@ async def _lift_shared_marks(
         logger.info("shared url placeholder marks lifted", count=lifted)
 
 
-async def revert_marks(store: ResourceStore, rule: str, hashes: Collection[str] = ()) -> int:
+async def marked_urls(store: ResourceStore, rule: str, hashes: Collection[str] = ()) -> list[str]:
+    """(fork) 带着这条规则 (或这些哈希) 的占位标记的资源网址."""
+    tag = f"auto:{rule}"
+    found: list[str] = []
+    for row in await store.list_all():
+        mark = (row.meta or {}).get(META_PLACEHOLDER)
+        if isinstance(mark, dict) and (mark.get("by") == tag or mark.get("sha256") in hashes):
+            found.append(row.url)
+    return found
+
+
+async def revert_marks(
+    store: ResourceStore, rule: str, hashes: Collection[str] = (), only: Collection[str] | None = None
+) -> int:
     """去掉资源行里 ``meta["placeholder"]`` 中 ``by == "auto:<规则>"`` 或哈希在 ``hashes`` (被撤销的自动裁决) 里的标记 (不动文件); 返回去掉的行数."""
     tag = f"auto:{rule}"
     count = 0
     for row in await store.list_all():
         mark = (row.meta or {}).get(META_PLACEHOLDER)
         if (
-            isinstance(mark, dict)
+            (only is None or row.url in only)
+            and isinstance(mark, dict)
             and (mark.get("by") == tag or mark.get("sha256") in hashes)
             and await store.patch_meta(row.url, remove=[META_PLACEHOLDER])
         ):
@@ -235,10 +249,18 @@ async def revert_marks(store: ResourceStore, rule: str, hashes: Collection[str] 
     return count
 
 
-async def undo_rule(store: ResourceStore, rule: str) -> tuple[int, int]:
+async def undo_targets(store: ResourceStore, rule: str) -> tuple[list[str], list[str]]:
+    """(fork) 撤销这条规则会动的: (裁决表里的哈希, 要去标记的资源网址)."""
+    hashes = store.ledger.auto_hashes(rule)
+    return hashes, await marked_urls(store, rule, set(hashes))
+
+
+async def undo_rule(
+    store: ResourceStore, rule: str, only: tuple[list[str], list[str]] | None = None
+) -> tuple[int, int]:
     """撤销一条自动规则: 清单里它的自动裁决移回待审 (``shared_url`` / ``calibrated`` 没有裁决条目), 资源行上它打的标记去掉.
     ``calibrated`` 还要清掉 ``calibrated_hosts``. 返回 ``(撤销的裁决数, 去掉标记的行数)``."""
-    reverted = store.ledger.revert_auto(rule)
+    reverted = store.ledger.revert_auto(rule, None if only is None else set(only[0]))
     if rule == RULE_CALIBRATED:
         store.ledger.set_calibrated_hosts({})
-    return len(reverted), await revert_marks(store, rule, set(reverted))
+    return len(reverted), await revert_marks(store, rule, set(reverted), None if only is None else set(only[1]))

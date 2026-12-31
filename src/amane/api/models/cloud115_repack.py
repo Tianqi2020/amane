@@ -91,6 +91,9 @@ class Cloud115RepackStatus(BaseModel):
     counts: dict[Cloud115OriginalStatus, int]
     sizes: dict[Cloud115OriginalStatus, int] = Field(description="旧文件的字节数")
     problems: dict[Cloud115OriginalProblem, int]
+    problems_seen: dict[Cloud115OriginalProblem, str] = Field(
+        default_factory=dict, description="(fork) 每种问题的清单版本, 按问题全部重试时带回"
+    )
     check: Cloud115TransferCheck | None = None
 
 
@@ -104,6 +107,7 @@ class Cloud115OriginalRetry(BaseModel):
     ids: list[int] | None = Field(default=None, min_length=1, max_length=1000)
     problem: Cloud115OriginalProblem | None = Field(default=None, description="有这个问题的全部")
     accept: bool = Field(default=False, description="看过了, 照样做下去; 只对能照样做的问题有效")
+    seen: str | None = Field(default=None, description="(fork) 按 problem 时必填: ``status.problems_seen``")
 
     @model_validator(mode="after")
     def _one_way(self) -> Self:

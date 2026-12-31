@@ -55,9 +55,10 @@ from ..models import (
     TaskSubmission,
 )
 from ..models.tasks import (
-    TaskBatchAction,  # (fork)
+    TaskBatchAction,
     TaskBatchRequest,
     TaskBatchResponse,
+    TaskBatchScope,
     TaskCancelBy,  # (fork)
     TaskRescueFailure,  # (fork)
     TaskResumeRequest,
@@ -70,7 +71,7 @@ from ..models.tasks import (
 )
 from ..support.config_history import config_lock  # (fork)
 from ..support.site_dedupe import recent_ok_indexes
-from ..support.task_batch import execute_task_batch
+from ..support.task_batch import execute_task_batch, task_batch_scope
 from ..support.task_resolve import resolve_submission, submission_priority
 
 logger = structlog.get_logger()
@@ -536,6 +537,17 @@ async def decide_task_resume(
     return TaskResumeResponse.model_validate(outcome.model_dump())
 
 
+@router.get("/batch/scope")
+async def batch_task_scope(
+    repo: RepoDep,
+    action: TaskBatchAction,
+    status: Annotated[list[TaskStatus] | None, Query()] = None,
+    type: Annotated[list[TaskType] | None, Query()] = None,
+) -> TaskBatchScope:
+    """(fork) 按筛选批量操作现在会涉及的任务; 提交时作 ``seen_ids`` 带回."""
+    return TaskBatchScope(ids=await task_batch_scope(repo, action, status, type))
+
+
 @router.post("/batch")
 async def batch_tasks(
     request: Request,
@@ -556,6 +568,9 @@ async def batch_tasks(
             group_id=None if by_ids else req.group_id,
         ):
             require_approval(request)
+    if req.task_ids is None and req.group_id is None and req.seen_ids is None:  # (fork) 放在放行检查之后
+        raise HTTPException(status_code=422, detail="按筛选批量要带上看到的任务 (seen_ids)")
+    by = req.by or (TaskCancelBy.USER if classify(request.headers) == UI else TaskCancelBy.SYSTEM)  # (fork)
     result = await execute_task_batch(
         action=req.action,
         repo=repo,
@@ -564,9 +579,10 @@ async def batch_tasks(
         task_ids=req.task_ids,
         statuses=req.status,
         task_types=req.type,
-        cancel_error=system_cancel_error(req.reason) if req.by == TaskCancelBy.SYSTEM else TASK_CANCEL_ERROR,  # (fork)
+        cancel_error=system_cancel_error(req.reason) if by == TaskCancelBy.SYSTEM else TASK_CANCEL_ERROR,  # (fork)
         group_id=req.group_id,  # (fork)
         include_descendants=req.include_descendants,  # (fork)
+        seen_ids=req.seen_ids,  # (fork)
     )
     logger.info(
         "tasks batch",

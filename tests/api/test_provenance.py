@@ -110,7 +110,8 @@ async def test_model_version_upgrade_is_not_a_settings_change(
         (stage.value for stage in ProvenanceStage), 0
     )
     assert (await client.get("provenance/stale", params={"stage": "translate"})).json()["total"] == 0
-    redo = await client.post("provenance/redo", json={"stage": "translate", "all_stale": True})
+    seen = (await client.get("provenance/stale", params={"stage": "translate"})).json()["seen"]
+    redo = await client.post("provenance/redo", json={"stage": "translate", "all_stale": True, "seen": seen})
     assert redo.json()["requested"] == 0
 
     assert (await client.patch("config", json={"llm": {"model": "qwen3:14b"}})).status_code == 200

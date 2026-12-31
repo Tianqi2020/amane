@@ -28,17 +28,20 @@ from amane.javlibrary_sync.evidence import DeletedArchive
 from amane.javlibrary_sync.review import (
     NO_REQUEST,
     AccountWrites,
-    decide,
     local_state,
     review,
+    snapshot,
     sync_all_writes,
     with_details,
 )
+from amane.javlibrary_sync.review import decide as _decide
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
     from amane.db.repository import Repository
+    from amane.javlibrary_sync.review import DecisionResult
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
 
@@ -47,6 +50,19 @@ C = DiffCategory
 
 def _service(repo: Repository) -> DownloadService:
     return DownloadService(repo, ForumConfig)
+
+
+async def decide(
+    repo: Repository,
+    downloads: DownloadService,
+    action: DiffAction,
+    *,
+    items: Sequence[tuple[str, DiffCategory]] | None = None,
+    category: DiffCategory | None = None,
+) -> DecisionResult:
+    """(fork) 整类 / 全部决定时带上当时看到的清单."""
+    seen = None if items is not None else snapshot((await review(repo, details=False)).rows, category)
+    return await _decide(repo, downloads, action, items=items, category=category, seen=seen)
 
 
 async def _video(repo: Repository, number: str) -> int:

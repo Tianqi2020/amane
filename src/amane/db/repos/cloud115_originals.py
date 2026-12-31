@@ -346,6 +346,19 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
             await session.commit()
         return changed
 
+    async def cloud115_problem_original_ids(self, problem: Cloud115OriginalProblem) -> list[int]:
+        """(fork) 现在停在这个问题上的原档 id."""
+        async with self._session() as session:
+            stmt = sa_select(col(Cloud115Original.id)).where(
+                col(Cloud115Original.problem) == problem,
+                col(Cloud115Original.status) == Cloud115OriginalStatus.PROBLEM,
+            )
+            return [
+                value
+                for value in (await (await session.connection()).execute(stmt)).scalars().all()
+                if value is not None
+            ]
+
     async def cloud115_retry_originals(
         self,
         ids: Collection[int] | None = None,

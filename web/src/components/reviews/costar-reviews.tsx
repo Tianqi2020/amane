@@ -14,7 +14,7 @@ import {
   revokeCostarRecordMutation,
   unrevokeCostarRecordMutation,
 } from "@/client/@tanstack/react-query.gen";
-import type { CostarItem, CostarSortField } from "@/client/types.gen";
+import type { CostarGroup, CostarItem, CostarSortField } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { ListPagination } from "@/components/common/list-pagination";
 import { QueryError } from "@/components/common/query-error";
@@ -41,18 +41,23 @@ const STATUS_VALUE = {
 } as const;
 
 /** 待审共演按演员归组: 一个名字一个操作, 同名所有待审记录一起采纳或驳回. */
-function CostarGroups() {
+export function CostarGroups() {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
   const { data, error, refetch } = useQuery(listCostarGroupsOptions());
   const [page, setPage] = useState(1);
   const decide = useMutation({
     ...decideCostarGroupMutation(),
-    onSuccess: (res) =>
+    onSuccess: (res) => {
+      const skipped = res.skipped?.length ?? 0;
       notifications.show({
-        message: t("costars.groups.done", { num: res.records }),
-        color: "teal",
-      }),
+        message:
+          skipped > 0
+            ? t("costars.groups.doneSkipped", { num: res.records, skipped })
+            : t("costars.groups.done", { num: res.records }),
+        color: skipped > 0 ? "yellow" : "teal",
+      });
+    },
     onError: (err) =>
       notifications.show({
         message: extractErrorMessage(err, t("common:toast.operationFailed")),
@@ -69,6 +74,11 @@ function CostarGroups() {
   }
   if (groups.length === 0) return null;
   const totalPages = Math.ceil(groups.length / GROUP_PAGE_SIZE);
+  // 只处理这一组此刻列出的记录: 列表刷新后新进的待审不会被带上.
+  const decideGroup = (group: CostarGroup, action: "adopt" | "revoke") =>
+    decide.mutate({
+      body: { name: group.name, action, record_ids: group.films.map((film) => film.record_id) },
+    });
   // 只让被点的那一组转圈.
   const pendingName = decide.isPending ? decide.variables?.body.name : undefined;
   return (
@@ -99,7 +109,7 @@ function CostarGroups() {
               variant="default"
               loading={pendingName === group.name}
               disabled={decide.isPending}
-              onClick={() => decide.mutate({ body: { name: group.name, action: "adopt" } })}
+              onClick={() => decideGroup(group, "adopt")}
             >
               {t("costars.groups.adoptAll")}
             </Button>
@@ -109,7 +119,7 @@ function CostarGroups() {
               color="gray"
               loading={pendingName === group.name}
               disabled={decide.isPending}
-              onClick={() => decide.mutate({ body: { name: group.name, action: "revoke" } })}
+              onClick={() => decideGroup(group, "revoke")}
             >
               {t("costars.groups.revokeAll")}
             </Button>

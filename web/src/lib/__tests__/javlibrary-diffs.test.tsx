@@ -32,6 +32,7 @@ vi.mock("@/client/@tanstack/react-query.gen", async (original) => ({
         watched_remove: 4,
         wanted_remove: 5,
       },
+      snapshots: { all: "v-all" },
       counts: { owned_cloud_only: state.readAt ? 1 : 0, ...state.extra },
       items: state.readAt
         ? [
@@ -104,7 +105,7 @@ describe("JavLibrary 差异", () => {
     expect(state.sent).toHaveLength(0);
     await confirmSubmit();
     await waitFor(() => expect(state.sent).toHaveLength(1));
-    expect(state.sent[0]).toEqual({ body: { action: "to_cloud", all: true } });
+    expect(state.sent[0]).toEqual({ body: { action: "to_cloud", all: true, seen: "v-all" } });
   });
 
   it("全部账号同步到本地: 按类别列条数, 确认后才提交", async () => {
@@ -118,7 +119,7 @@ describe("JavLibrary 差异", () => {
     expect(state.sent).toHaveLength(0);
     await confirmSubmit();
     await waitFor(() => expect(state.sent).toHaveLength(1));
-    expect(state.sent[0]).toEqual({ body: { action: "to_local", all: true } });
+    expect(state.sent[0]).toEqual({ body: { action: "to_local", all: true, seen: "v-all" } });
   });
 
   it("账号拥有而本地没有的, 选中后三选一: 没有默认项, 确认后才提交", async () => {

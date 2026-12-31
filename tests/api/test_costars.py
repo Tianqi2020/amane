@@ -123,13 +123,16 @@ async def test_pending_group_by_actor_and_decide_the_whole_group(repo: Repositor
     assert groups["total"] == 2 and groups["items"][0]["name"] == "甲" and groups["items"][0]["count"] == 2
     assert {f["number"] for f in groups["items"][0]["films"]} == {"ABC-123", "ABC-124"}
 
-    done = (await client.post("costars/groups/decide", json={"name": "甲", "action": "adopt"})).json()
-    assert done == {"action": "adopt", "records": 2}
+    ids = [f["record_id"] for f in groups["items"][0]["films"]]
+    body = {"name": "甲", "action": "adopt", "record_ids": ids}
+    done = (await client.post("costars/groups/decide", json=body)).json()
+    assert done == {"action": "adopt", "records": 2, "skipped": []}
     after = (await client.get("costars", params={"status": "adopted"})).json()
     assert {(i["number"], i["name"]) for i in after["items"]} == {("ABC-123", "甲"), ("ABC-124", "甲")}
     assert (await client.get("costars/groups")).json()["total"] == 1
-    missing = await client.post("costars/groups/decide", json={"name": "甲", "action": "revoke"})
+    missing = await client.post("costars/groups/decide", json={**body, "action": "revoke"})
     assert missing.status_code == 404
+    assert (await client.get("costars", params={"status": "adopted"})).json()["total"] == 2  # 已处理的没被盖掉
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -155,3 +158,44 @@ async def test_adopt_queues_an_offline_recompute_of_that_film(repo: Repository, 
     assert [(t.payload["number"], t.payload["offline"], t.payload["no_organize"]) for t in tasks] == [
         ("ZZZ-009", True, True)
     ]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_group_decision_only_touches_the_records_the_user_saw(repo: Repository, client: AsyncClient) -> None:
+    """(fork, Q403) 列表打开后新进的待审不被整组处理; 期间单条处理过的、别的名字的记录不动, 记进 ``skipped``."""
+    films = []
+    for number in ("ABC-201", "ABC-202", "ABC-203"):
+        meta = await repo.upsert_metadata(number=number)
+        assert meta.id is not None
+        films.append(meta.id)
+    await repo.replace_costar_records(films[0], [_entry("甲", "pending", "single_source")])
+    await repo.replace_costar_records(
+        films[1], [_entry("甲", "pending", "single_source"), _entry("乙", "pending", "single_source")]
+    )
+    groups = {g["name"]: g for g in (await client.get("costars/groups")).json()["items"]}
+    seen = [f["record_id"] for f in groups["甲"]["films"]]
+    other = groups["乙"]["films"][0]["record_id"]
+
+    # 列表打开之后: 新进一条待审, 另一条被单条驳回.
+    await repo.replace_costar_records(films[2], [_entry("甲", "pending", "single_source")])
+    assert (await client.post(f"costars/{seen[0]}/revoke")).status_code == 200
+
+    body = {"name": "甲", "action": "adopt", "record_ids": [*seen, other]}
+    done = (await client.post("costars/groups/decide", json=body)).json()
+    assert done == {"action": "adopt", "records": 1, "skipped": [seen[0], other]}
+    pending = (await client.get("costars", params={"status": "pending"})).json()["items"]
+    assert sorted((i["number"], i["name"]) for i in pending) == [("ABC-202", "乙"), ("ABC-203", "甲")]
+    assert (await client.get("costars", params={"status": "revoked"})).json()["total"] == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"name": "甲", "action": "adopt"},
+        {"name": "甲", "action": "adopt", "record_ids": []},
+        {"name": "甲", "action": "adopt", "record_ids": [1], "ids": [2]},
+    ],
+)
+async def test_group_decision_requires_record_ids(client: AsyncClient, body: dict) -> None:
+    assert (await client.post("costars/groups/decide", json=body)).status_code == 422

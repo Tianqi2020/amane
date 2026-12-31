@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from amane.api.routes import cleanup as cleanup_routes
 from amane.api.routes.cleanup import MAX_NODE_PAGE_SIZE, TRASH_REUSE_WINDOW
 from amane.db.models import TaskType
 from amane.handlers import DeleteHandler, DeletePayload, ScanInvalidPayload
@@ -362,13 +363,22 @@ async def test_trash_expansion_lists_history(
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_trash_expansion_without_trash(client: AsyncClient, safe_path: Path) -> None:
+async def test_trash_expansion_without_trash(
+    client: AsyncClient, safe_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     library_id = await _library(client, safe_path / "lib")
+    checked: list[Path] = []
 
+    async def spy(path: Path) -> bool:  # (fork, Q404) 目录检查走线程版, 不在事件循环里 stat
+        checked.append(path)
+        return False
+
+    monkeypatch.setattr(cleanup_routes, "path_is_dir", spy)
     resp = await client.get(f"libraries/{library_id}/cleanup/trash")
 
     assert resp.status_code == 200
     assert resp.json()["exists"] is False
+    assert [p.name for p in checked] == [".amane_trash"]
 
 
 @pytest.mark.asyncio(loop_scope="function")

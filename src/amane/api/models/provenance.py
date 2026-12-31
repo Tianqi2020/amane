@@ -37,12 +37,14 @@ class StaleProvenanceResponse(BaseModel):
     fingerprint: str = Field(description="当前设置下该步骤的指纹")
     items: list[StaleProvenanceItem]
     total: int
+    seen: str = Field(default="", description="(fork) 全部过期影片的清单版本, all_stale 重做时带回")
 
 
 class ProvenanceRedoRequest(BaseModel):
     stage: ProvenanceStage
     metadata_ids: list[int] = Field(default_factory=list, description="要重做该步骤的影片; 与 all_stale 二选一")
     all_stale: bool = Field(default=False, description="该步骤当前设置已过期的全部影片")
+    seen: str | None = Field(default=None, description="(fork) all_stale 时必填: 过期清单的 ``seen``")
 
     @model_validator(mode="after")
     def _one_scope(self) -> Self:

@@ -113,7 +113,7 @@ async def test_mark_seen(client: AsyncClient, repo: Repository) -> None:
         "cleared": 0
     }
     assert (await client.post("series-catalogs/seen", json={"catalog_ids": [catalog_id]})).json() == {"cleared": 1}
-    assert (await client.post("series-catalogs/seen", json={})).json() == {"cleared": 0}
+    assert (await client.post("series-catalogs/seen", json={})).status_code == 422
     assert (await client.post("series-catalogs/seen", json={"catalog_ids": []})).status_code == 422
 
     works = (await client.get(f"series-catalogs/by-series/{series_id}")).json()["catalog"]["works"]

@@ -272,6 +272,7 @@ export function Cloud115OriginalsTab() {
                   variant="light"
                   disabled={actions.retry.isPending}
                   onClick={() => {
+                    const seen = status.data.problems_seen?.[problem];
                     const title = t("repack.retryAll", {
                       count: status.data.problems[problem] ?? 0,
                     });
@@ -281,7 +282,7 @@ export function Cloud115OriginalsTab() {
                       confirmLabel: title,
                       danger: false,
                     }).then((ok) => {
-                      if (ok) actions.retry.mutate({ body: { problem } });
+                      if (ok) actions.retry.mutate({ body: { problem, seen } });
                     });
                   }}
                 >

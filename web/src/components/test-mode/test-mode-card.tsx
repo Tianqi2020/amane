@@ -75,10 +75,11 @@ export function TestModeCard() {
       confirmLabel: t("testMode.undoAll"),
       danger: false,
     });
-    if (ok) undoMutation.mutate({});
+    if (ok) undoMutation.mutate({ body: { through_seq: data?.through_seq ?? 0 } });
   }
 
   async function handleCommit() {
+    const through = data?.through_seq ?? 0;
     const ok = await confirm({
       title: t("testMode.commitConfirmTitle"),
       message: t("testMode.commitConfirmBody", { value: data?.entries ?? 0 }),
@@ -87,7 +88,7 @@ export function TestModeCard() {
     });
     if (ok) {
       commitMutation.mutate(
-        {},
+        { body: { through_seq: through } },
         {
           onSuccess: (result) => setOrphans(result.orphans ?? []),
           onError: () => void queryClient.invalidateQueries({ queryKey: statusKey }),
@@ -97,6 +98,7 @@ export function TestModeCard() {
   }
 
   async function handleClearResidues() {
+    const paths = residues.map((r) => r.path);
     const ok = await confirm({
       title: t("testMode.residuesConfirmTitle"),
       message: t("testMode.residuesConfirmBody", {
@@ -106,7 +108,7 @@ export function TestModeCard() {
       confirmLabel: t("testMode.clearResidues"),
       danger: true,
     });
-    if (ok) clearResiduesMutation.mutate({});
+    if (ok) clearResiduesMutation.mutate({ body: { paths } });
   }
 
   return (

@@ -21,7 +21,15 @@ from ...handlers import JavlibrarySyncPayload, JavlibrarySyncResult
 from ...javlibrary_sync import gateway as sync_gateway
 from ...javlibrary_sync.codes import fold_key
 from ...javlibrary_sync.diffs import ALLOWED, CLOUD_WRITES, DiffAction, DiffCategory, Marks
-from ...javlibrary_sync.review import DiffRow, decide, review, sync_all_writes, with_details
+from ...javlibrary_sync.review import (
+    DiffRow,
+    StaleDiffs,
+    decide,
+    review,
+    snapshot,
+    sync_all_writes,
+    with_details,
+)
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.javlibrary_sync import (
@@ -210,6 +218,10 @@ async def javlibrary_diffs(
             }
         ),
         sync_all=AccountWriteCounts(**asdict(sync_all_writes(found.rows))),
+        snapshots={  # (fork)
+            "all": snapshot(found.rows),
+            **{c.value: snapshot(found.rows, c) for c in DiffCategory},
+        },
     )
 
 
@@ -262,13 +274,19 @@ async def decide_diffs(req: DecisionRequest, repo: RepoDep, config: ConfigDep) -
     """记下用户的决定并做本地动作; 要写账号的排进待办, 由下一次同步任务执行."""
     if sum((req.items is not None, req.category is not None, req.all)) != 1:
         raise HTTPException(status_code=422, detail="items / category / all 三选一")
-    result = await decide(
-        repo,
-        DownloadService(repo, lambda: config.hot.forum),
-        req.action,
-        items=[(ref.number, ref.category) for ref in req.items] if req.items is not None else None,
-        category=req.category,
-    )
+    if req.items is None and req.seen is None:  # (fork)
+        raise HTTPException(status_code=422, detail="整类 / 全部决定要带上看到的清单版本 (seen)")
+    try:
+        result = await decide(
+            repo,
+            DownloadService(repo, lambda: config.hot.forum),
+            req.action,
+            items=[(ref.number, ref.category) for ref in req.items] if req.items is not None else None,
+            category=req.category,
+            seen=req.seen,
+        )
+    except StaleDiffs as exc:  # (fork)
+        raise HTTPException(status_code=409, detail="差异清单在你看过之后变了, 请看过新清单再决定") from exc
     return DecisionResponse(
         batch_id=result.batch_id,
         recorded=result.recorded,

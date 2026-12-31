@@ -40,6 +40,7 @@ const DATA_QUERIES = [
   "cloud115JobsStatus",
   "cloud115JobsCopies",
   "cloud115JobsLeftBehind",
+  "cloud115JobsCloudLeftBehind",
   "listDownloads",
 ] as const;
 

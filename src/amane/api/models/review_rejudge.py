@@ -3,12 +3,14 @@
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ...reviews.rejudge.protocol import RejudgeKind
 
 
 class RejudgeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
+
     dry_run: bool = Field(
         default=True, description="只预估 (默认); 真执行须 dry_run=false 且 confirm=true 并带上预估的 token"
     )

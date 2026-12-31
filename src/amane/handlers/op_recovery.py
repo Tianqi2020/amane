@@ -9,7 +9,7 @@ import asyncio
 import os
 import re
 import shutil
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -253,10 +253,11 @@ async def _recycle(repo: Repository, record: dict[str, Any], report: RecoveryRep
 _HANDLERS = {"discard": _discard, "restore": _restore, "delete": _delete, "recycle": _recycle}
 
 
-async def retry_offline_ops(repo: Repository) -> RecoveryReport:
+async def retry_offline_ops(repo: Repository, listed: Collection[str] | None = None) -> RecoveryReport:
     """「再试一次」: 只处理上次因为盘读不到而留下的记录 (别的记录可能属于正在跑的操作, 不碰). 调用方先持有库锁.
     返回的 ``kept`` 是现在仍保留的全部说明."""
-    report = await recover_interrupted_ops(repo, [r for r in op_intents.pending() if r.get("offline")])
+    records = [r for r in op_intents.pending() if r.get("offline") and (listed is None or r["token"] in listed)]
+    report = await recover_interrupted_ops(repo, records)
     report.kept = [r["kept"] for r in op_intents.pending() if r.get("kept")]
     return report
 

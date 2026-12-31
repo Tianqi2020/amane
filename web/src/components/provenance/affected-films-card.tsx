@@ -157,7 +157,7 @@ export function AffectedFilmsCard({ focus }: AffectedFilmsCardProps) {
   const submit = () => {
     if (!stage) return;
     const body = allStale
-      ? { stage, all_stale: true }
+      ? { stage, all_stale: true, seen: stale.data?.seen }
       : { stage, metadata_ids: [...selected].toSorted((a, b) => a - b) };
     if (stage !== "nfo_write") return redo.mutate({ body });
     // 这一步按整理任务做, 会挪文件: 先问.

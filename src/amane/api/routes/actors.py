@@ -333,8 +333,9 @@ async def batch_actors(
                 skipped=skipped,
             )
         case ActorBatchAction.CLEAR_PERSON:
-            cleared, missing = await repo.batch_clear_actor_person(ids)
+            cleared, missing = await repo.batch_clear_actor_person(ids, batch=batch)
             logger.info("actor person batch cleared", cleared=cleared, missing=missing)
+            offer_undo(response, batch, cleared)  # (fork)
             return ActorBatchResponse(cleared=cleared, missing=missing, skipped=skipped)
 
 

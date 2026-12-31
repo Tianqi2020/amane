@@ -117,6 +117,7 @@ class MetadataResponse(MetadataListItem):
     field_sources: dict = {}
     raw: dict = {}
     discard: DiscardRecord | None = None
+    """弃置的原因、评价与压缩包位置; 只在弃置状态下有值."""
 
     @field_serializer("discard")
     def _hide_password_fingerprints(self, record: DiscardRecord | None):
@@ -125,8 +126,6 @@ class MetadataResponse(MetadataListItem):
             return None
         hidden = {"password_id", "data_password_id", "internal_password_id"}
         return record.model_dump(mode="json", exclude={"archives": {"__all__": hidden}})
-
-    """弃置的原因、评价与压缩包位置; 只在弃置状态下有值."""
 
 
 if TYPE_CHECKING:
@@ -242,6 +241,8 @@ class MergeRequest(BaseModel):
 
 
 class MetadataMergeEntriesRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
+
     target_id: int = Field(description="合并目标 Metadata ID; 其字段与已有站点快照保持不变")
     source_ids: list[int] = Field(
         min_length=1, max_length=1000, description="待合并的 Metadata ID 列表; 按顺序补入 raw 快照"

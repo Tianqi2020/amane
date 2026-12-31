@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Annotated
 
@@ -9,10 +10,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ...cloud115.classify import match_key
 from ...cloud115.cloud_download.links import film_link_sets
-from ...cloud115.jobs.cloud_move import cloud_left_behind
+from ...cloud115.jobs.cloud_move import CloudLeftBehind, cloud_left_behind
 from ...cloud115.jobs.copies import copies_of, together
 from ...cloud115.jobs.records import JobPlan, plan_of
-from ...cloud115.jobs.relocate import left_behind
+from ...cloud115.jobs.relocate import LeftBehind, left_behind
 from ...cloud115.jobs.service import JobService
 from ...cloud115.stops import Cloud115PauseReason
 from ...cloud115.versions import Versions
@@ -40,9 +41,11 @@ from ..models.cloud115_jobs import (
     Cloud115JobsChanged,
     Cloud115JobsStatus,
     Cloud115LeftBehind,
+    Cloud115LeftBehindMove,
     Cloud115UndiscardRequest,
     Cloud115UploadRequest,
 )
+from ..support.seen import digest, require_seen
 from .cloud115 import folder_url
 
 if TYPE_CHECKING:
@@ -116,6 +119,14 @@ def job_item(
     )
 
 
+def _left_keys(found: Sequence[LeftBehind | CloudLeftBehind]) -> list[str]:
+    return [f"{left.job.match_key}|{left.job.variant}" for left in found]
+
+
+def _left_seen(found: Sequence[LeftBehind | CloudLeftBehind]) -> str:
+    return digest(_left_keys(found))
+
+
 @router.get("/status")
 async def cloud115_jobs_status(repo: RepoDep, config: ConfigDep, service: ServiceDep) -> Cloud115JobsStatus:
     state, live, unsent = await repo.cloud115_job_state(), service.live, await repo.unsent_discards()
@@ -128,6 +139,7 @@ async def cloud115_jobs_status(repo: RepoDep, config: ConfigDep, service: Servic
         upload_rate=sum(item.upload_rate for item in live.values()),
         unsent_films=len(unsent),
         unsent_size=sum(film.size for film in unsent),
+        unsent_seen=digest(film.metadata_id for film in unsent),  # (fork)
         upload_discards=config.hot.cloud115.upload_discards,
         fetch_folder=config.hot.cloud115.fetch_folder,
         cloud_folder=config.hot.cloud115.cloud_folder,
@@ -183,7 +195,10 @@ async def cloud115_jobs_retry(req: Cloud115JobIds, service: ServiceDep) -> Cloud
 async def cloud115_jobs_upload(req: Cloud115UploadRequest, repo: RepoDep, service: ServiceDep) -> Cloud115JobsChanged:
     """弃置影片的包排队上传; 都传过的、不是弃置状态的不算."""
     chosen = set(req.metadata_ids) if req.metadata_ids is not None else None
-    films = [film for film in await repo.unsent_discards() if chosen is None or film.metadata_id in chosen]
+    unsent = await repo.unsent_discards()
+    if chosen is None:  # (fork) 全部上传只传看到的那一批
+        require_seen(req.seen, [film.metadata_id for film in unsent])
+    films = [film for film in unsent if chosen is None or film.metadata_id in chosen]
     for film in films:
         await service.add_upload(film)
     return Cloud115JobsChanged(changed=len(films))
@@ -297,13 +312,17 @@ async def cloud115_jobs_left_behind(
         films=len({(left.job.match_key, left.job.variant) for left in found}),
         size=sum(left.size for left in found),
         places=list(dict.fromkeys(places)),
+        seen=_left_seen(found),
     )
 
 
 @router.post("/relocate", status_code=202)
-async def cloud115_jobs_relocate(repo: RepoDep, config: ConfigDep, service: ServiceDep) -> Cloud115JobsChanged:
+async def cloud115_jobs_relocate(
+    req: Cloud115LeftBehindMove, repo: RepoDep, config: ConfigDep, service: ServiceDep
+) -> Cloud115JobsChanged:
     """留在原处的取回影片全部搬到现在的文件夹, 一部片一件."""
     found = await left_behind(repo, config.hot.cloud115.fetch_folder, config.hot.transcode.source_folder)
+    require_seen(req.seen, _left_keys(found))  # (fork)
     films = {(left.job.match_key, left.job.variant): left.job for left in found}
     for fetched in films.values():
         await service.add(
@@ -372,13 +391,17 @@ async def cloud115_jobs_cloud_left_behind(
         films=len({(left.job.match_key, left.job.variant) for left in found}),
         size=sum(left.size for left in found),
         places=list(dict.fromkeys(places)),
+        seen=_left_seen(found),
     )
 
 
 @router.post("/cloud-move", status_code=202)
-async def cloud115_jobs_cloud_move(repo: RepoDep, config: ConfigDep, service: ServiceDep) -> Cloud115JobsChanged:
+async def cloud115_jobs_cloud_move(
+    req: Cloud115LeftBehindMove, repo: RepoDep, config: ConfigDep, service: ServiceDep
+) -> Cloud115JobsChanged:
     """留在原处的云下载影片在 115 上搬到现在的文件夹, 一部片一件."""
     found = await cloud_left_behind(repo, config.hot.cloud115.cloud_folder)
+    require_seen(req.seen, _left_keys(found))  # (fork)
     films = {(left.job.match_key, left.job.variant): left.job for left in found}
     for downloaded in films.values():
         await service.add(

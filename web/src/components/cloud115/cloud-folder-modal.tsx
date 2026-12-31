@@ -32,7 +32,8 @@ export function CloudFolderModal({ folder, onClose }: { folder: string; onClose:
     mutationOptions: updateConfigMutation(),
     invalidates: [getConfigQueryKey()],
     onSuccess: () => {
-      if (together && staying !== undefined && staying.films > 0) moveCloud.mutate({});
+      if (together && staying !== undefined && staying.films > 0)
+        moveCloud.mutate({ body: { seen: staying.seen ?? "" } });
       refresh();
       onClose();
     },

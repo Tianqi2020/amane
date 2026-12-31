@@ -1899,13 +1899,13 @@ class FacetsRepoMixin(RepositoryMixinBase):
         )
         return written, len(ids) - written
 
-    async def batch_clear_actor_person(self, actor_ids: Sequence[int]) -> tuple[int, int]:
+    async def batch_clear_actor_person(self, actor_ids: Sequence[int], *, batch: str | None = None) -> tuple[int, int]:
         """批量清空人物档案, 返回 ``(清空数, 不存在的 id 数)``.
 
         (fork) 每 200 人一个写事务、一条撤销记录 (同一批次号).
         """
         ids = unique_ids(actor_ids)
-        batch = new_batch() if len(ids) > 1 else None
+        batch = batch or (new_batch() if len(ids) > 1 else None)
         cleared = 0
         for start in range(0, len(ids), BATCH_SIZE):
             part = ids[start : start + BATCH_SIZE]
