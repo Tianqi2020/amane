@@ -463,7 +463,12 @@ async def test_gender_settled_in_the_same_scrape_rechecks_unchecked_sites(repo: 
             "javdatabase": _Crawler(ActorMetadata(name="甲乙")),
         }
     )
-    await _run(repo, factory, _hot(SiteName.AVBASE, SiteName.MINNANO, SiteName.JAVDATABASE), ActorScrapePayload(actor_id=actor_id))
+    await _run(
+        repo,
+        factory,
+        _hot(SiteName.AVBASE, SiteName.MINNANO, SiteName.JAVDATABASE),
+        ActorScrapePayload(actor_id=actor_id),
+    )
     [actor] = await repo.get_actors([actor_id])
     assert actor.gender is ActorGender.FEMALE
     records = {r.site: r.status for r in await repo.list_actor_identity_records(actor_id)}
