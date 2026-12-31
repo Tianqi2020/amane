@@ -64,6 +64,21 @@ def upgrade() -> None:
         "WHERE upper(type) = 'ACTOR_SCRAPE' AND upper(status) IN ('DONE', 'FAILED') "
         "AND json_extract(payload, '$.actor_id') IS NOT NULL)"
     )
+    # 时间换成真实的 (记成升级时刻会让按规则重跑把它们当成已处理过): 先取任务的完成时刻, 有快照的再取快照里最新的 fetched_at.
+    op.execute(
+        "UPDATE actors SET last_scraped_at = t.at FROM ("
+        "SELECT json_extract(payload, '$.actor_id') AS actor_id, "
+        "max(strftime('%Y-%m-%d %H:%M:%f', finished_at)) AS at FROM tasks "
+        "WHERE upper(type) = 'ACTOR_SCRAPE' AND upper(status) IN ('DONE', 'FAILED') GROUP BY 1"
+        ") AS t WHERE t.actor_id = actors.id AND t.at IS NOT NULL"
+    )
+    op.execute(
+        "UPDATE actors SET last_scraped_at = s.at FROM ("
+        "SELECT a.id AS actor_id, max(strftime('%Y-%m-%d %H:%M:%f', CASE WHEN j.type = 'object' "
+        "THEN json_extract(j.value, '$.fetched_at') END)) AS at "
+        "FROM actors AS a, json_each(a.raw) AS j WHERE j.key != 'sougouwiki' GROUP BY a.id"
+        ") AS s WHERE s.actor_id = actors.id AND s.at IS NOT NULL"
+    )
     op.create_index(op.f("ix_image_reviews_metadata_id"), "image_reviews", ["metadata_id"], unique=False)
     op.create_index(op.f("ix_image_reviews_status"), "image_reviews", ["status"], unique=False)
     op.create_table(
