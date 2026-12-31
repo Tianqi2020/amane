@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import ssl
 from collections.abc import Callable
 
 import httpx2
@@ -387,3 +388,20 @@ async def test_environment_proxy_is_not_used(monkeypatch: pytest.MonkeyPatch) ->
 
     assert len(reached["server"]) == 1
     assert reached["proxy"] == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_certificate_environment_still_applies(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork) 不走代理不等于不认证书变量: ``SSL_CERT_FILE`` 指定的证书照常用."""
+    cafiles: list[object] = []
+
+    def fake_context(*_: object, **kwargs: object) -> ssl.SSLContext:
+        cafiles.append(kwargs.get("cafile"))
+        return ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+
+    monkeypatch.setenv("SSL_CERT_FILE", "private-ca.pem")
+    monkeypatch.setattr("ssl.create_default_context", fake_context)
+    async with MediaServerClient(_CONFIG):
+        pass
+
+    assert cafiles == ["private-ca.pem"]
