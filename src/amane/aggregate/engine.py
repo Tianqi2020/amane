@@ -125,7 +125,9 @@ from .actor_merge import (
     ReplacedName,
     UnsettledName,
     _Matcher,
+    _nameless_list,
     collapse_short_duplicates,
+    corroborate_only,
     costar_is_protected,
     costar_matcher,
     find_extra_costars,
@@ -231,7 +233,7 @@ from .page_film import PageFilmFacts  # (fork)
 from .pinned import fetch_pinned, pinned_cache_plan, pinned_url, protect_pinned  # (fork)
 from .reconcile import NFO_NEVER_FIELDS, NFO_ONLINE_EMPTY_FIELDS, base_site
 from .reference_cast import unbacked_reference_names  # (fork)
-from .release_dates import REVIEW_GAP_DAYS, DateSource, ReleaseReview, pick_dates
+from .release_dates import DateSource, ReleaseReview, disagrees, pick_dates
 from .release_dates import source_of as date_source_of
 from .rescue import (
     EMPTY_CAST_ONLY_SITES,
@@ -1082,7 +1084,7 @@ class ExecutionState:
     edition: EditionDecision | None = None
     """(fork) 各快照的版次与商品级字段该取的版次 (``_refresh_editions`` 按已取到的快照重算)."""
     release_review: ReleaseReview | None = None
-    """(fork) 选定的发售日只有一个独立来源、却与别的来源相差一年以上 (``release_dates.pick_dates``): 待人工审."""
+    """(fork) 选定的发售日只有一个独立来源、别的来源与它分歧 (``release_dates.pick_dates``): 待人工审."""
     consensus_notes: dict[SourceKey, dict[str, Any]] = _f(default_factory=dict)
     """(fork) 跨站一致性核对对各站做的处置 (``stale.CONSENSUS_MARK`` 的内容), 写进快照的 ``_consensus`` 标记."""
     stale_fallback: set[SourceKey] = _f(default_factory=set)
@@ -2720,6 +2722,8 @@ def _film_facts(number: str, web: Sequence[MediaMetadata], rules: RulesByKind | 
 
 GATE_REJECTED_NOTE = "gate_rejected"
 """``field_notes`` 的前缀 ``gate_rejected:<来源键>:<理由>``: 登记过的规则闸门 (系列闸) 明确拒绝了这个来源给的值."""
+CENSUS_UNAVAILABLE_NOTE = "census_unavailable"
+"""(fork) 同上的写法, 但库内系列统计读取失败 (``SeriesCensus.unavailable``): 不是规则明确拒绝, 离线重算不能据此自动清空."""
 
 
 def _reopen_rejected_series(
@@ -2830,7 +2834,11 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
                     data.series
                 ):  # (fork) 12-21: 闸门明确拒绝的写进字段笔记, 离线重算据此区分「闸门拒绝变空」与「来源没了」
                     notes = state.field_notes.setdefault(str(field), [])
-                    note = f"{GATE_REJECTED_NOTE}:{cache_key}:{series_gate.rejected[cache_key]}"
+                    census = state.series_census
+                    prefix = (
+                        CENSUS_UNAVAILABLE_NOTE if census is not None and census.unavailable else GATE_REJECTED_NOTE
+                    )
+                    note = f"{prefix}:{cache_key}:{series_gate.rejected[cache_key]}"
                     if note not in notes:
                         notes.append(note)
                 continue
@@ -3183,14 +3191,22 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
         state.unsettled_costars = []
         state.official_held = []
         return
+    if all(corroborate_only(key) for key, _ in screen.sources):  # (fork) 清单 A-39: 只有佐证站给了名单
+        _withhold_corroborate_only_cast(state, screen.sources, notes)
+        return
     # 只有一个来源列出的「多人共用的短名」(官方来源也一样) 不取用, 别的来源有名单就以它们为准; 留一条警告交人工 (用户 12-18「短名单站进待审」)
     usable_sources, held_short = hold_single_site_short_names(
         screen.sources, state.actor_identity, keep=state.approved_costars
     )
     merged = merge_actor_lists(usable_sources, state.actor_identity)
     merged.warnings.extend(f"{SHORT_NAME_HELD_WARNING}:{held.name}" for held in held_short)
+    if not merged.actors and corroborate_only(merged.source):  # (fork) 清单 A-39: 别的来源没剩下能用的人
+        backing = [(key, actors) for key, actors in screen.sources if corroborate_only(key)]
+        _withhold_corroborate_only_cast(state, backing, notes, held_short)
+        return
     state.held_costars = [
         *(_held_costar_entry(held) for held in held_short),
+        *_backing_only_entries(state, screen.sources),  # (fork)
         *(_replaced_costar_entry(item) for item in merged.replaced),
     ]
     state.unsettled_costars = [_unsettled_costar_entry(item) for item in merged.unsettled]
@@ -3258,6 +3274,61 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
     state.actor_merge_warnings = merged.warnings
     if merged.added_by:
         current().debug("actors merged across sources", source=merged.source, added=merged.added_by)
+
+
+def _backing_only_entries(
+    state: ExecutionState, sources: Sequence[tuple[str, Sequence[FilmActor]]]
+) -> list[dict[str, Any]]:
+    """(fork) 别的来源的名单全是占位 / 人数 / 匿名写法、只有佐证站写了名字 (清单 A-39): 那些名字记 ``reference_only`` 待审 (用户采纳过的除外)."""
+    backing = [(key, actors) for key, actors in sources if corroborate_only(key)]
+    others = [actors for key, actors in sources if not corroborate_only(key)]
+    if not backing or not all(_nameless_list(actors) for actors in others):
+        return []
+    matcher = _Matcher(state.actor_identity)
+    return [
+        costar_entry(_listed_extra(a, backing, matcher.same), CostarStatus.PENDING, CostarReason.REFERENCE_ONLY)
+        for a in _dedupe_film_actors([item.model_copy() for _, actors in backing for item in actors])
+        if not _nameless_list([a]) and not any(matcher.same(a.name, name) for name in state.approved_costars)
+    ]
+
+
+def _withhold_corroborate_only_cast(
+    state: ExecutionState,
+    sources: Sequence[tuple[str, Sequence[FilmActor]]],
+    notes: list[str],
+    held_short: Sequence[HeldName] = (),
+) -> None:
+    """(fork) 只剩佐证站 (``corroborate_only``, 清单 A-39 的 HMV) 的名单可用: 除用户采纳过的人外都不进名单, 记 ``reference_only`` 待审.
+    名单空了时连同演员的字段来源一起撤掉, 让兜底站去补. ``held_short``: 别的来源里被拿掉的单站短名, 照记待审."""
+    field = MetadataField.ACTORS
+    matcher = _Matcher(state.actor_identity)
+    key = sources[0][0]
+    listed = _dedupe_film_actors([item.model_copy() for _, actors in sources for item in actors])
+    kept = [a for a in listed if any(matcher.same(a.name, name) for name in state.approved_costars)]
+    held = [a for a in listed if a not in kept]
+    state.result.actors = kept
+    state.result.item_sources["actors"] = {a.name: key for a in kept}
+    if kept:
+        state.result.field_sources[field] = key
+    else:
+        state.result.field_sources.pop(field, None)
+    state.primary_actors = [a.name for a in kept]
+    state.primary_actor_source = key if kept else None
+    state.actor_sources = {}
+    state.actor_merge_warnings = [f"{SHORT_NAME_HELD_WARNING}:{item.name}" for item in held_short]
+    state.unsettled_costars = []
+    state.official_held = []
+    state.held_costars = [
+        *(_held_costar_entry(item) for item in held_short),
+        *(
+            costar_entry(_listed_extra(a, sources, matcher.same), CostarStatus.PENDING, CostarReason.REFERENCE_ONLY)
+            for a in held
+        ),
+    ]
+    if notes:
+        state.field_notes[str(field)] = notes
+    else:
+        state.field_notes.pop(str(field), None)
 
 
 OFFICIAL_COUNT_HELD_WARNING = "official_count_held"
@@ -3756,29 +3827,27 @@ def _prefer_store_release(state: ExecutionState, sources: Sequence[DateSource]) 
         return
     state.result.release = chosen[0]
     state.result.field_sources[MetadataField.RELEASE] = chosen[1]
-    state.release_review = _merged_release_review(state.release_review, picked.review, chosen)
+    state.release_review = _merged_release_review(state.release_review, picked.review, chosen, sources)
 
 
 def _merged_release_review(
-    earlier: ReleaseReview | None, store: ReleaseReview | None, chosen: tuple[str, str]
+    earlier: ReleaseReview | None,
+    store: ReleaseReview | None,
+    chosen: tuple[str, str],
+    sources: Sequence[DateSource],
 ) -> ReleaseReview | None:
     """(fork) 发售日改用 DMM / MGSTAGE 的 ``chosen`` 后的待审: 原来按全部来源记下的 (``earlier``) 与只看这两家的 (``store``) 合起来,
-    留下和改用后的日期相差一年以上的来源 (含原来选中的那个)."""
+    留下和改用后的日期有分歧的来源 (含原来选中的那个; 口径同 ``release_dates.disagrees``)."""
     if earlier is None:
         return None if store is None else dataclasses.replace(store, store_preferred=True)
     value, key = chosen
-    day = parse_date(value)
     candidates = {earlier.chosen_key: earlier.chosen} | earlier.others | (store.others if store is not None else {})
-    others = {
-        source: other
-        for source, other in candidates.items()
-        if day is not None and (found := parse_date(other)) is not None and abs((found - day).days) >= REVIEW_GAP_DAYS
-    }
+    others = {source: other for source, other in candidates.items() if disagrees(sources, (value, key), source, other)}
     return ReleaseReview(value, key, others, store_preferred=True) if others else None
 
 
 def _release_review_disagreements(state: ExecutionState) -> list[dict[str, Any]]:
-    """选定的日期只有一个独立来源、与别的来源相差一年以上: 记一条待人工审的分歧 (值照取)."""
+    """选定的日期只有一个独立来源、别的来源与它分歧: 记一条待人工审的分歧 (值照取)."""
     review = state.release_review
     if review is None:
         return []
@@ -3798,7 +3867,7 @@ def _release_review_disagreements(state: ExecutionState) -> list[dict[str, Any]]
 
 
 def _rule_reviews(state: ExecutionState) -> list[dict[str, Any]]:
-    """(fork) 规则转人工审的字段, 供刮削落成待审行 (没有旧 NFO 也建): 发售日单一来源与别处相差一年以上; 版次待定."""
+    """(fork) 规则转人工审的字段, 供刮削落成待审行 (没有旧 NFO 也建): 发售日单一来源与别处分歧; 版次待定."""
     out: list[dict[str, Any]] = []
     review = state.release_review
     if review is not None:
@@ -3820,7 +3889,7 @@ def _rule_reviews(state: ExecutionState) -> list[dict[str, Any]]:
                 "reason": (
                     f"{RULE_REASON_PREFIX} {RULE_REVIEW_RELEASE}: 取值来自 {chosen_site} 的 {review.chosen}, "
                     f"{'MGSTAGE 版本改用这一家的日期' if review.store_preferred else '只有它一个独立来源'}, "
-                    f"与别的来源相差一年以上: {'; '.join(gaps)}; 转人工审 (值照取)"
+                    f"别的来源与它不一致: {'; '.join(gaps)}; 转人工审 (值照取)"
                 ),
             }
         )
@@ -4934,6 +5003,15 @@ def _ref_actors(view: SiteView) -> list[FilmActor]:
     return [FilmActor(name=name) for name in view.actor_names]
 
 
+def _rescue_empty_fields(state: ExecutionState) -> frozenset[MetadataField]:
+    """第三段要补的空字段 (``empty_fields``). (fork) 库内系列统计读取失败、库里本片已有系列时, 系列不算缺 (落库保持库里现值)."""
+    empty = empty_fields(state.result)
+    census = state.series_census
+    if census is not None and census.keeps_stored:
+        return empty - {MetadataField.SERIES}
+    return empty
+
+
 async def _collect_rescue(
     graph: FetchGraph,
     state: ExecutionState,
@@ -5049,7 +5127,7 @@ async def _collect_rescue(
     partial = copy.deepcopy(state.result)
     # 只因共演缺口触发时只让兜底站补演员, 不借机把别的空字段也补了.
     only_costar = reasons == [RescueTrigger.COSTAR_GAP] and not approved_missing
-    base_empty = empty_fields(state.result) | ({MetadataField.ACTORS} if stale_actors else set())
+    base_empty = _rescue_empty_fields(state) | ({MetadataField.ACTORS} if stale_actors else set())
     # (fork) 只为共演缺口请求兜底站时也顺带补系列: 系列不再取旧 NFO, 网上只有兜底站 (avbase 等) 给了系列时不能因为「只补演员」而空着.
     empty = frozenset({MetadataField.ACTORS} | (base_empty & {MetadataField.SERIES})) if only_costar else base_empty
     if costar_gap or approved_missing:
@@ -5415,7 +5493,7 @@ async def _collect_rescue(
     # (fork) 第二轮: 触发原因要补的字段, 第一轮已补上 (按需站已重组进结果) 或预判兜底站稍后会补上 (保守口径, 见 ``provisional_rescue_fill``)
     # 就不请求; 身份存疑 / 旧快照复查照常请求.
     provisional = provisional_rescue_fill(state.rescue_candidates)
-    now_empty = empty_fields(state.result)
+    now_empty = _rescue_empty_fields(state)
     run_late: list[FetchNode] = []
     for node in late:
         key = node.cache_key
