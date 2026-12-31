@@ -2170,7 +2170,7 @@ function TagTranslationRepairCounts({
         })}
       </Badge>
       {(result.kept_manual_alias_rules?.length ?? 0) > 0 && (
-        <Tooltip multiline label={result.kept_manual_alias_rules?.join("; ")}>
+        <Tooltip multiline maw={320} label={result.kept_manual_alias_rules?.join("; ")}>
           <Badge variant="light" color="yellow">
             {t("result.tagRepair.manualRulesKept", {
               value: result.kept_manual_alias_rules?.length ?? 0,
