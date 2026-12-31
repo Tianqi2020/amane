@@ -189,6 +189,7 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("costar-group-notes", "2026-12-30T10:00:00Z", "", "素人百科页共演者名单去掉「N組目」前缀与「ほか計N組N名」「他N名」这类人数说明 (页面主人带前缀也认得出), 已记下的这类待审行重判"),
     ("cast-page-entry-mismatch", "2026-12-30T11:00:00Z", "", "出演名单: 只在本人资料页一个独立来源出现、页面上本片那一条点到了名单上的人却漏了影片多个来源 (或官方名单) 都写的人、又另列了影片来源和本人资料页都没有本片的人时不添, 记待审写明; 以前这样添上的拿下待审"),
     ("costar-hmv-corroborate", "2026-12-30T21:00:00Z", "", "出演名单: HMV 的出演者只作佐证 (清单 A-39), 只有它列的人不进名单、记待审; 标签兜底来源各执一词时记分歧"),
+    ("translate-echo", "2026-12-31T04:00:00Z", "", "模型把带假名的标题、简介原样吐回不再当译文 (多短都算): 库里这样的值按没翻译重做 (缓存与记录里的原样译文不再命中)"),
 )
 # fmt: on
 
@@ -305,6 +306,7 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "costar-group-notes",
         "cast-page-entry-mismatch",
         "costar-hmv-corroborate",
+        "translate-echo",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.

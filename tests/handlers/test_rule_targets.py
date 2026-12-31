@@ -19,6 +19,7 @@ from amane.aggregate.unmask import (
     UnmaskSpan,
     UnmaskStatus,
 )
+from amane.config import HotSettings
 from amane.db.models import (
     Actor,
     ActorIdentityRecord,
@@ -32,6 +33,7 @@ from amane.db.models import (
 from amane.db.repo_types import WriteMode
 from amane.db.repos import ActorIdentityDraft
 from amane.enums import MetadataField
+from amane.handlers import rule_targets
 from amane.handlers.facet_rule_rerun import ACTOR_RERUN_SOURCE, REFETCH_SOURCE, FacetRuleRerun, _ActorStep
 from amane.handlers.rule_rerun import queue_rule_rerun
 from amane.handlers.rule_targets import ACTOR_TARGETS, MOVIE_TARGETS, OLD_FILM_LIST_CAP, actor_targets, movie_targets
@@ -1027,3 +1029,27 @@ async def test_catalog_cover_rule_waits_for_an_unreadable_source_store(
     monkeypatch.setattr("amane.handlers.actor_work_index.store_problem", broken)
     with pytest.raises(RuntimeError, match="来源库未就绪"):
         await movie_targets(["dmm-catalog-cover-cid"], repo, lineage, sources)
+
+
+@pytest.mark.asyncio
+async def test_echoed_translations_are_the_ones_redone(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Q480: 简介是原样吐回的原文、或有原样译文记录的片才重做; 不译标题的库里与原文相同的标题不算."""
+    lineage, sources = layers
+    hot = HotSettings()
+    hot.llm.enabled = True
+    monkeypatch.setattr(rule_targets, "llm_settings", lambda: hot.llm)
+    text = "隣に住む人妻。"
+    raw: dict[str, Any] = {"dmm": {"number": "ZZT-901", "title": text, "plot": text}}
+    echoed = await repo.upsert_metadata(number="ZZT-901", title=text, plot="隣に住む人妻", raw=raw)
+    await repo.upsert_metadata(number="ZZT-902", title=text, plot="住在隔壁的人妻。", raw=raw)
+    recorded = await repo.upsert_metadata(number="ZZT-903", title=text)
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    row = {"metadata_id": recorded.id, "input_sha256": digest, "output": text, "output_sha256": digest}
+    await lineage.record_translations("ZZT-903", "", "title", [row], source="test")
+
+    assert await movie_targets(["translate-echo"], repo, lineage, sources) == {echoed.id, recorded.id}
+    # (fork) 简介不翻译 (翻译关着或不在翻译字段里) 时不按简介挑; 有原样标题记录的照挑
+    hot.llm.enabled = False
+    assert await movie_targets(["translate-echo"], repo, lineage, sources) == {recorded.id}

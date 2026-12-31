@@ -305,7 +305,7 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
             kind_rule=report.rule,
             kind_asked=report.asked,
             kind_adopted=report.adopted,
-            kind_unsure=report.unavailable + report.low_confidence,
+            kind_unsure=report.unavailable + report.low_confidence + report.undecided,
             warnings=list(dict.fromkeys([*run.warnings, *report.warnings]))
             + ([f"{run.image_errors} 部作品下图出错"] if run.image_errors else []),
             links_removed=dict(run.pruned.removed),

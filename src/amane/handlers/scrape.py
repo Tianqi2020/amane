@@ -198,7 +198,16 @@ from ..llm.term_guard import compiled_term, lost_glossary, protect, unromanized_
 from ..llm.term_keep import KEPT_NOTE_PREFIX, MODEL_NOTE_PREFIX, judge_residue, kana_residue, stray_kana
 from ..llm.translation_check import check_translation, severity
 from ..llm.translation_log import TranslationEvent, mark_stored, translation_log
-from ..llm.translator import LLMTranslator, PriorTranslation, asking_from, prior_translations, rejection_reason
+from ..llm.translator import (
+    LLMTranslator,
+    PriorTranslation,
+    asking_backup,
+    asking_from,
+    echoes_source,
+    prior_translations,
+    rejection_reason,
+    translating_for,
+)
 from ..media import MaterializedImages, RatioGate, materialize_images
 from ..media.cover_hash import CoverFacts
 from ..media.cover_orient import has_real_poster, poster_crop_origin, settled_hd_covers
@@ -240,7 +249,13 @@ from ..plugins.models import SourceDescriptor, SourceTrait
 from ..sources import runtime as sources_runtime
 from ..sources.answered import known_misses_scope, misses_in  # (fork)
 from ..sources.resource_context import ResourceSites, resource_context
-from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, needs_llm_translation
+from ..utils.language import (
+    has_kana,
+    is_chinese_with_kana,
+    is_garbled,
+    looks_chinese_not_japanese,
+    needs_llm_translation,
+)
 from ..utils.refusal import is_translation_refusal
 from ..utils.text import looks_repetitive, strip_promo_boilerplate, strip_title_noise
 from . import (
@@ -1346,7 +1361,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         plot_history = plot_history or _source_had_boilerplate(prior)
         # (fork) 这次写不进去的字段 (用户锁定、按部分重刮的范围外): 原文不发给模型, 已有的译文记录原样保留
         unwritten = {*locked_now, *(str(f) for f in (*held_by_lock, *preserved_by_scope, *scope.keep_fields))}
-        with collect_failures() as recorder, translation_log() as translation_events, prior_translations(prior_records):
+        with (
+            collect_failures() as recorder,
+            translation_log() as translation_events,
+            prior_translations(prior_records),
+            translating_for(payload.number),  # (fork)
+        ):
             if translator is not None and scope.translates:  # (fork)
                 translation_failed = await self._translate_metadata(
                     result.metadata,
@@ -1417,7 +1437,18 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             notes = result.field_notes.setdefault(plot_name, [])
             notes.extend(f"{KEPT_NOTE_PREFIX}{t}" for t in plot_kept_terms)
             if isinstance(translator, OverviewTranslator):
-                notes.append(f"{MODEL_NOTE_PREFIX}{translator.model_name}")
+                # (fork) 简介是备用型号译的就记备用
+                # (fork) 只看落库的那一份译文是谁答的: 备用答了又被拒掉的不算
+                adopted = next(
+                    (
+                        e
+                        for e in reversed(translation_events)
+                        if e.field is MetadataField.PLOT and (e.stored or e.output) == result.metadata.plot
+                    ),
+                    None,
+                )
+                answered = adopted.model if adopted is not None and adopted.fallback_from else translator.model_name
+                notes.append(f"{MODEL_NOTE_PREFIX}{answered}")
 
         # (fork) 网上来源一个都没给值的字段保持库里现值 (旧 NFO 不供值, 也不因此清空库里已有的值); 放在翻译之后, 库里的译文不再进翻译.
         # 字段链是 defaultdict (没单独配置的字段用路由), 先按字段取出来.
@@ -4480,7 +4511,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             return {}
         return {
             (str(r["field"]), str(r["input_sha256"])): PriorTranslation(
-                str(r["output"]), str(r["model"] or ""), r["translated_at"], str(r["model_basis"] or "")
+                str(r["output"]),
+                str(r["model"] or ""),
+                r["translated_at"],
+                str(r["model_basis"] or ""),
+                r["fallback_from"],  # (fork)
             )
             for r in rows
         }
@@ -4713,7 +4748,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 return fallback, False
             restored = guarded.restore(raw)
             if restored is not None and not guarded.missing(restored):
-                if attempt == 1 and _worth_reasking(restored, plot, terms) and not offline.blocking():
+                if (
+                    attempt == 1
+                    and not (echoes_source(restored, plot) and is_chinese_with_kana(plot))  # (fork)
+                    and _worth_reasking(restored, plot, terms)
+                    and not offline.blocking()
+                ):
                     # 有一段没译: 跳过缓存重译一次; 重译若改坏了人名, 仍用这一次的. (fork) 离线闸门不放行时不重译, 同上.
                     current().info("plot translation left Japanese, retrying", number=metadata.number)
                     fallback, fallback_raw = restored, raw
@@ -4756,6 +4796,18 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             self._settle_residue(fallback, plot, terms, number=metadata.number, also_in=(), kept_out=kept_out)
             mark_stored(MetadataField.PLOT, fallback_raw, fallback)
             return fallback, False
+        # (fork) 主用两次都没保住人名: 备用型号再译一次
+        if isinstance(translator, LLMTranslator) and translator.can_ask_backup(guarded.text) and not offline.blocking():
+            current().info("plot translation altered names, asking backup model", number=metadata.number)
+            with asking_backup(), playing(roles, 2 * retried):
+                raw = await self._translate_field(
+                    translator, guarded.text, field_language, MetadataField.PLOT, False, glossary=glossary
+                )
+            restored = guarded.restore(raw) if raw is not None else None
+            if raw is not None and restored is not None and not guarded.missing(restored):
+                self._settle_residue(restored, plot, terms, number=metadata.number, also_in=(), kept_out=kept_out)
+                mark_stored(MetadataField.PLOT, raw, restored)
+                return restored, False
         record_failure(MetadataField.PLOT, TranslationFailureKind.NAMES_ALTERED)
         return None, True
 
