@@ -167,9 +167,12 @@ SCRAPE **没有**「缓存命中即整体跳过爬取」的快速返回 — 完�
 
 - **任务里某一步没做成, 任务照常完成**: `task_issues.warn(步骤, 对象, 原因)`, worker 用 `task_issues.run_collecting` 跑处理器, 并进 `TaskResult.warnings` (形状见 `task_warnings.py`, 任务详情页「做完了, 但有问题」). 不在任务里调用时按下一条进告警栏.
 - **后台循环 / 启动步骤**: `failures.note(键, 标题, 错误)` 连续失败 3 次进告警栏, `failures.ok(键)` 做成一次就撤掉; `failures.watch` / `failures.startup` 是上下文管理器写法 (启动步骤一次就告警). `failures.lost` 用于丢了不会自己补回来的东西, 累计件数, 不撤.
+- **分组收尾钩子** (`post_batch_dedup.py::settled_hooks`: 规则重跑、自动查重、NFO 过期检查、空条目清理): 各自记, 一个一直失败进告警栏, 不影响别的.
+- **库监视没起来** 立刻进告警栏 (这一次运行不会再试); 启动补登记的文件清单写不进同样立刻告警, 写成即撤.
+- **原因要对**: 网络类的 `OSError` (连接被拒 / 被断、超时、域名解析、curl) 不算磁盘问题 (`write_errors.py::disk_reason`).
 - **告警能灭**: 后台出错告警有「知道了」(`failures.dismiss`); 同类、每个对象一件的合成一条 (`failures.item` / `item_ok`), 明细点开看; 没有「做成了」信号的按时间窗算连续.
 - **任务列表**: `warning_count > 0` 的已完成任务显示「完成，有 N 处问题」, 可按 `has_warnings` 筛选.
-- **启动补做**: 一时故障失败的任务放回队列, 整理任务除外, 只告警 (`scheduler/revive.py`).
+- **启动补做**: 一时故障失败的任务放回队列; 整理任务和会改媒体库文件的任务除外, 只告警、由用户点「重试」 (`scheduler/revive.py::writes_library`: `TRANSCODE_REPLACE` / `NFO_FIELD_SYNC` / `NFO_TAG_REPAIR` / `DISCARD_MOVIE_NFO` / `DISCARD_DATA_PACK`; 带 `sync_nfo` 且 `facet_dedup.sync_nfo` 开着的查重 / 演员刮削 / 演员核对 / 重审; `file_marks.auto_update` 开着时的 `REFRESH`).
 - **读取类函数**: 读不出要么抛错, 要么给调用方能区分的结果 (`None`、`NfoLookup.UNREADABLE`、`LedgerUnreadable`), 会覆盖旧结果的调用方保留旧值 (演员类别重算、字幕与中字标记、回收批次清理).
 - **写 NFO 失败**记整理失败, 并把挪走的旧 NFO 放回原名; 覆盖原始快照前归档写不进 (`ArchiveWriteError`) 就不覆盖.
 - **撤掉待审后的整理**: 只给开了自动整理的库补排 (没排上的记进 `organize_release_retry.json` 再试, `handlers/release_retry.py`); 关着的只进告警栏. 启动时对存量一律不排整理, 只告警 (个数与番号), 由用户自己发起.
@@ -536,7 +539,7 @@ Agent 工具的改名与合并 (`facet_identity.py`) 不触发 NFO 同步.
 
 `PostBatchDedup` 推迟触发时在分组参数写 `post_dedup_pending` (库里持久); 启动时 `bootstrap` 在 `worker.start()` 后调用 `resume()` 补触发 (`pending_post_dedup_groups()`), 重启不丢.
 
-(fork) **翻译失败自动重译** (`scheduler/auto_retranslate.py`): 每 10 分钟查一次, 队列里没有排队 / 进行中的任务、大模型翻译已开且简介在翻译字段里时, 把简介该译而没译成的影片 (留着日文或英文原文、或是拒答; 同 `POST /tasks/retranslate` 的候选口径) 排成 `parts=[translation]` + `no_organize` 的刮削 (分组种类 `RETRANSLATE`, 参数 `auto: true`). 每部片退避 `1800 * 2^(n-1)` 秒、最多 3 次; **次数与上次时间存在库里** (`Repository.auto_retranslate_history`: 自动重译组下的刮削任务与队尾重译 `translation_retry` 合计), 重启不清零; 任务被清空 (任务页清理) 后对应片的计数随之清掉. 手动入口与界面「翻译失败 N」不变. 同一轮检查还给不合格的演员简介排一次没试过的问法 (见 `llm.md`「问法阶梯」).
+(fork) **翻译失败自动重译** (`scheduler/auto_retranslate.py`): 每 10 分钟查一次, 队列里没有排队 / 进行中的任务 (被 `worker.held_types` 扣住的不会跑, 不算在忙; 自动重译自己会建的 `SCRAPE` / `ACTOR_OVERVIEW_TRANSLATE` 除外, 扣住时照算, 免得越排越多)、大模型翻译已开且简介在翻译字段里时, 把简介该译而没译成的影片 (留着日文或英文原文、或是拒答; 同 `POST /tasks/retranslate` 的候选口径) 排成 `parts=[translation]` + `no_organize` 的刮削 (分组种类 `RETRANSLATE`, 参数 `auto: true`). 每部片退避 `1800 * 2^(n-1)` 秒、最多 3 次; **次数与上次时间存在库里** (`Repository.auto_retranslate_history`: 自动重译组下的刮削任务与队尾重译 `translation_retry` 合计), 重启不清零; 任务被清空 (任务页清理) 后对应片的计数随之清掉. 手动入口与界面「翻译失败 N」不变. 同一轮检查还给不合格的演员简介排一次没试过的问法 (见 `llm.md`「问法阶梯」).
 
 **(fork) 来源暂停时的演员单站任务**: 过盾连续失败被浏览器池暂停的来源 (`browser_paused`, 没发请求) 不算失败. 点名的站 (`only_sites`) 全因此没请求成、又没有别的事要做的任务原样放回队列 (优先级与重试次数不变, 不记失败快照与 `actor_site_retries`); 别的部分做完了的, 暂停的站另排一条后继. 完整刮削 (没点名站) 赶上暂停的没有后继: 没有快照的站记进 `actor_site_retries` (0 次), 由下面的定期重排接手 (做完的任务里点名站部分暂停的也记, 后继取到后清掉). 执行器在一小段时间内 (`scheduler/site_hold.py::BROWSER_PAUSED_HOLD_S`) 不认领只点这些站的演员刮削.
 

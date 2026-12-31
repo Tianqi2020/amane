@@ -17,6 +17,7 @@ from ..facet_rules import FacetFieldValues
 from ..locked_skip_models import FacetLockedSkip
 from ..models import FacetKind, Metadata, NfoFieldReview, NfoReviewStatus
 from ..repo_types import FacetRename, MetadataFacetChange, user_evidence_fields
+from .base import chunks  # (fork)
 
 #: 分类种类 → 影片上的真值列 (也是锁集里的字段名).
 FACET_LOCK_COLUMN: dict[FacetKind, str] = {
@@ -34,22 +35,20 @@ async def user_locked_facets(session: AsyncSession, ids: Collection[int] | None 
     query = select(Metadata.id, Metadata.locked_fields, Metadata.user_locked_fields, Metadata.field_sources).where(  # type: ignore[call-overload]
         cast(col(Metadata.locked_fields), String).not_in(["[]", "null"])
     )
-    if ids is not None:
-        query = query.where(col(Metadata.id).in_(sorted(set(ids))))
     columns = set(FACET_LOCK_COLUMN.values())
-    rows = [row for row in (await session.exec(query)).all() if columns.intersection(row[1] or ())]
+    queries = (
+        [query] if ids is None else [query.where(col(Metadata.id).in_(chunk)) for chunk in chunks(sorted(set(ids)))]
+    )
+    rows = [row for q in queries for row in (await session.exec(q)).all() if columns.intersection(row[1] or ())]
     if not rows:
         return {}
     manual: dict[int, list[str]] = {}
-    for metadata_id, name in (
-        await session.exec(
-            select(col(NfoFieldReview.metadata_id), col(NfoFieldReview.field)).where(
-                col(NfoFieldReview.status) == NfoReviewStatus.MANUAL,
-                col(NfoFieldReview.metadata_id).in_([row[0] for row in rows]),
-            )
+    for chunk in chunks([row[0] for row in rows]):
+        reviews = select(col(NfoFieldReview.metadata_id), col(NfoFieldReview.field)).where(
+            col(NfoFieldReview.status) == NfoReviewStatus.MANUAL, col(NfoFieldReview.metadata_id).in_(chunk)
         )
-    ).all():
-        manual.setdefault(metadata_id, []).append(str(name))
+        for metadata_id, name in (await session.exec(reviews)).all():
+            manual.setdefault(metadata_id, []).append(str(name))
     found: dict[int, set[str]] = {}
     for metadata_id, locked, user_locked, sources in rows:
         assert metadata_id is not None

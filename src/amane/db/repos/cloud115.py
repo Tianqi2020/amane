@@ -40,6 +40,7 @@ from ..models import (
     SeriesWorkKind,
     metadata_vr_predicate,
 )
+from ..sql_casefold import folded  # (fork)
 from .base import RepositoryMixinBase, chunks
 
 if TYPE_CHECKING:
@@ -664,7 +665,8 @@ class Cloud115RepoMixin(RepositoryMixinBase):
         if query.path_prefix is not None:
             conditions.append(_under(query.path_prefix))
         if query.text:
-            conditions.append(func.instr(func.lower(col(Cloud115File.name)), query.text.casefold()) > 0)
+            needle = query.text.casefold()
+            conditions.append(func.instr(folded(col(Cloud115File.name), needle), needle) > 0)
         if query.unrecognized:
             conditions.extend([col(Cloud115File.category) == "video", col(Cloud115File.match_key).is_(None)])
         if query.held is not None:
