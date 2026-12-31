@@ -138,7 +138,40 @@ async def test_canonicalize_maps_drops_keeps_and_is_idempotent(repo: Repository)
     assert await _tags_of(repo, "AAA-003") == ["凌辱", "辱め", "拉拉队", "NTR", "美臀"]
 
 
-async def test_canonicalize_never_creates_nfo_sync_tasks(repo: Repository) -> None:
+@pytest.mark.parametrize(("requested", "setting"), [(True, True), (True, False), (False, True)])
+async def test_canonicalize_syncs_nfo_only_for_user_tasks_with_the_setting_on(
+    repo: Repository, requested: bool, setting: bool
+) -> None:
+    await _seed(repo, {"NFS-001": ["寝取り、寝取られ", "剧情"]})
+    hot = HotSettings.model_validate({"facet_dedup": {"sync_nfo": setting}})
+    handler = GenreCanonicalizeHandler(repo, hot, translator=None, judge=None)
+
+    await handler.handle(GenreCanonicalizePayload(use_llm=False, sync_nfo=requested))
+
+    tasks = await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC])
+    if not (requested and setting):
+        assert not tasks
+        return
+    [task] = tasks
+    [rename] = task.payload["renames"]
+    assert (rename["old"], [rename["new"]]) == ("寝取り、寝取られ", [(await _tags_of(repo, "NFS-001"))[0]])
+    meta = await repo.get_metadata_by_number("NFS-001")
+    assert meta is not None and task.payload["metadata_ids"] == [meta.id]
+
+
+async def test_canonicalize_removes_maker_named_tags_from_nfo(repo: Repository) -> None:
+    """与厂牌同名的标签不是按模板生成的, NFO 里也要删."""
+    await repo.upsert_metadata("NFM-001", tags=["ながえSTYLE", "剧情"], studio="ながえSTYLE")
+    hot = HotSettings.model_validate({"facet_dedup": {"sync_nfo": True}})
+    handler = GenreCanonicalizeHandler(repo, hot, translator=None, judge=None)
+
+    await handler.handle(GenreCanonicalizePayload(use_llm=False, sync_nfo=True))
+
+    [task] = await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC])
+    assert [(r["old"], r["new"]) for r in task.payload["renames"]] == [("ながえSTYLE", "")]
+
+
+async def test_canonicalize_never_creates_nfo_sync_tasks_on_its_own(repo: Repository) -> None:
     await _seed(repo, FILMS)
     await _handler(repo).handle(GenreCanonicalizePayload(use_llm=False))
     assert not await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC])

@@ -12,7 +12,7 @@
 import asyncio
 import re
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -22,13 +22,19 @@ from .. import failures  # (fork)
 from ..config import DB_FILENAME, HotSettings, NfoConfig
 from ..db.facet_rules import resolve_name
 from ..db.models import FacetKind, GenreMapping, TaskType
-from ..db.repo_types import GenreReviewDraft, MetadataFacetChange, TagFilmRaw
+from ..db.repo_types import FacetChange, FacetRename, GenreReviewDraft, MetadataFacetChange, TagFilmRaw
 from ..db.repository import Repository
 from ..db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
 from ..enums import GenreMappingAction, GenreMappingOrigin, Language, MetadataField
 from ..llm.genre_judge import GenreJudge, GenreVerdict, JudgeItem
 from ..llm.protocol import Translator
-from ..parsing.generated_tags import NfoTagRules, clean_imported_tags, is_maker_tag, split_glued_tag
+from ..parsing.generated_tags import (
+    NfoTagRules,
+    clean_imported_tags,
+    is_generated_tag,
+    is_maker_tag,
+    split_glued_tag,
+)
 from ..parsing.genre_canon import (
     LEARNED_MAPPING_REASON,
     Decision,
@@ -45,6 +51,7 @@ from ..parsing.genre_canon import (
 from ..utils.name_key import match_key
 from .hot_source import HotSource
 from .models import GenreCanonicalizePayload, GenreCanonicalizeResult, ScrapePayload
+from .nfo_follow import follow_nfo  # (fork)
 from .protocol import TaskHandler, TaskResult
 from .tag_translation import TagTranslator
 
@@ -465,6 +472,26 @@ class GenreCanonService:
                 out.setdefault(final)
         return list(out)
 
+    def tag_renames(self, tags: Sequence[str], cleaned: Collection[str], number: str = "") -> list[FacetRename]:
+        """(fork) 已 ``resolve`` 后, 这部片的每个标签换成了什么 (NFO 同步用; ``new`` 为空是删掉).
+
+        清洗步骤丢掉的生成型标签不算: NFO 里同样字面的元素可能是按模板生成的. 因与厂牌同名丢掉的不是按模板生成的, 算删掉.
+        """
+        out: list[FacetRename] = []
+        for tag in tags:
+            if tag in cleaned:
+                targets = self.apply([tag])
+            elif (parts := split_glued_tag(tag)) is not None:
+                targets = self.apply([p for p in parts if p in self._resolved])
+            elif not is_generated_tag(tag, self._rule_sets, number):
+                targets = []
+            else:
+                continue
+            if targets != [tag]:
+                new = targets[0] if targets else ""
+                out.append(FacetRename(kind=FacetKind.TAG, old=tag, new=new, extra=targets[1:]))
+        return out
+
     def review_names(self, cleaned_names: Iterable[str]) -> set[str]:
         """仍待判定的 (译后) 名字."""
         return {
@@ -494,6 +521,31 @@ class GenreCanonService:
         await self.resolve(cleaned)
         logger.info("genre canonicalize hits", number=number, **self.hit_counts(cleaned))
         return GenreOutcome(tags=self.apply(cleaned), failed=len(self.failed) > before)
+
+
+def group_tag_renames(
+    per_film: Mapping[int, Sequence[FacetRename]],
+) -> list[tuple[list[FacetRename], set[int]]]:
+    """(fork) 按影片的标签改动并成几份 NFO 同步: 各片一致的旧名合成一份; 同一旧名在不同片上去向不同的单独成份,
+    免得一部片的改法套到另一部上."""
+    targets: dict[str, dict[tuple[str, tuple[str, ...]], tuple[FacetRename, set[int]]]] = {}
+    for metadata_id, renames in per_film.items():
+        for rename in renames:
+            by_new = targets.setdefault(rename.old, {})
+            by_new.setdefault((rename.new, tuple(rename.extra)), (rename, set()))[1].add(metadata_id)
+    shared: list[FacetRename] = []
+    shared_ids: set[int] = set()
+    out: list[tuple[list[FacetRename], set[int]]] = []
+    for by_new in targets.values():
+        if len(by_new) == 1:
+            rename, ids = next(iter(by_new.values()))
+            shared.append(rename)
+            shared_ids |= ids
+        else:
+            out.extend(([rename], ids) for rename, ids in by_new.values())
+    if shared:
+        out.insert(0, (shared, shared_ids))
+    return out
 
 
 class GenreCanonicalizeHandler(TaskHandler[GenreCanonicalizePayload, GenreCanonicalizeResult]):
@@ -584,6 +636,7 @@ class GenreCanonicalizeHandler(TaskHandler[GenreCanonicalizePayload, GenreCanoni
         after: set[str] = set()
         counts = GenreCounts()
         emptied: list[int] = []
+        renamed: dict[int, list[FacetRename]] = {}  # (fork) 影片 → 这次各标签换成了什么
         for start in range(0, len(films), _BATCH):
             batch = films[start : start + _BATCH]
             changes: list[MetadataFacetChange] = []
@@ -599,6 +652,7 @@ class GenreCanonicalizeHandler(TaskHandler[GenreCanonicalizePayload, GenreCanoni
                     else:
                         film_counts.attr_dropped += 1
                 final = service.apply(cleaned[film.metadata_id], film_counts)
+                renamed[film.metadata_id] = service.tag_renames(film.tags, kept_raw, film.number)  # (fork)
                 if not final:
                     # (fork) 一个不剩 (全是属性词或被治理规则屏蔽): 库里的标签不改成空, 交离线刮削按字段链换站
                     # (``aggregate/tag_fallback.py``); 这里只有库里的标签, 拿不到别的站的快照.
@@ -614,7 +668,9 @@ class GenreCanonicalizeHandler(TaskHandler[GenreCanonicalizePayload, GenreCanoni
                 locked.update(held)
                 result.films_changed += len(changes) - len(held)
             else:
-                result.films_changed += len(await self._repo.set_film_tags(changes, source=source, skipped=locked))
+                applied = await self._repo.set_film_tags(changes, source=source, skipped=locked)
+                result.films_changed += len(applied)
+                await self._follow_nfo(applied, renamed, payload, hot)  # (fork) 逐批跟: 中途取消时改过的不漏
         result.locked_skipped = len(locked)
         result.tags_before = len(before)
         result.tags_after = len(after)
@@ -637,6 +693,23 @@ class GenreCanonicalizeHandler(TaskHandler[GenreCanonicalizePayload, GenreCanoni
         logger.info("genre canonicalize done", **result.model_dump(exclude={"type"}))
         await self.report_progress(3, 3, "完成")
         return TaskResult(success=True, result=result)
+
+    async def _follow_nfo(
+        self,
+        applied: Sequence[MetadataFacetChange],
+        renamed: Mapping[int, Sequence[FacetRename]],
+        payload: GenreCanonicalizePayload,
+        hot: HotSettings,
+    ) -> None:
+        """(fork) 改了标签的影片的 NFO 按 ``nfo_follow`` 的口径跟上."""
+        for renames, ids in group_tag_renames({c.metadata_id: renamed.get(c.metadata_id, ()) for c in applied}):
+            changes = [c for c in applied if c.metadata_id in ids]
+            await follow_nfo(
+                self._repo,
+                FacetChange(renames=renames, changes=changes),
+                sync_nfo=payload.sync_nfo,
+                enabled=hot.facet_dedup.sync_nfo,
+            )
 
     async def _queue_rescrapes(self, metadata_ids: Sequence[int], *, dry_run: bool) -> int:
         """(fork) 收敛后一个不剩的片排离线刮削 (``offline=True``: 来源库快照、不请求、不调模型; 不整理), 由刮削按字段链换站.
