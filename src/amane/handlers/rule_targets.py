@@ -561,6 +561,37 @@ def _school_kept(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]]
     return found
 
 
+_REFERENCE_METHODS = ("lexicon", "context", "rule", "evidence")
+
+
+def _reference_filled(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]]) -> set[int]:
+    return {
+        metadata_id
+        for metadata_id, _original, spans in rows
+        if any(span.get("status") == "applied" and span.get("method") in _REFERENCE_METHODS for span in spans)
+    }
+
+
+async def _unmask_reference_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(Q406) 现行打码还原记录里有按词表唯一 / 上下文 / 规则 / 同片证据直接填的处的片 (现在只作参考交大模型判)."""
+    rows = await repo.list_unmask_originals()
+    return await asyncio.to_thread(_reference_filled, rows)
+
+
+def _single_archive_tags(rows: Sequence[Mapping[str, object]]) -> bool:
+    return any(
+        item.get("status") == "applied" and item.get("grade") == "archive_single" and not item.get("manual")
+        for item in rows
+    )
+
+
+async def _single_archive_tag_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(Q500) 现行补回类别记录里有只凭一个第三方收录站补上的类别的片 (现在不补, 记待审)."""
+    rows = await repo.list_unmask_span_rows(tags=True)
+    found = {row.metadata_id for row in rows if _single_archive_tags(row.spans)}
+    return found & set(await repo.live_metadata_ids())
+
+
 async def _unmask_school_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """现行打码还原记录里有「涉及学段、年龄或长相的字, 保留打码」的处 (现在照常还原), 或单一候选的「全库没见过」待审处
     (其中涉及这类字的以前不问模型, 现在问) 的片."""
@@ -1742,6 +1773,8 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "cast-b23": _single_source_films,
     "series-title-a21": _shared_series_films,
     "unmask-option-scores": _unmask_scored_films,
+    "unmask-ask-reference": _unmask_reference_films,
+    "tag-single-archive": _single_archive_tag_films,
     "nfo-tags-unused": _nfo_sourced_tags,
     "mgstage-version-a08": _mgstage_films,
     "cast-page-seat": _single_page_films,

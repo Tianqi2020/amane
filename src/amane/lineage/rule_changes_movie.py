@@ -188,6 +188,8 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("unmask-option-scores", "2026-12-29T22:00:00Z", "", "打码还原: 模型给每个候选打把握度; 恰好一个达到门槛 (默认 0.8) 填它, 两个以上或最高分并列进待审, 都没达到填最高的"),
     ("costar-group-notes", "2026-12-30T10:00:00Z", "", "素人百科页共演者名单去掉「N組目」前缀与「ほか計N組N名」「他N名」这类人数说明 (页面主人带前缀也认得出), 已记下的这类待审行重判"),
     ("cast-page-entry-mismatch", "2026-12-30T11:00:00Z", "", "出演名单: 只在本人资料页一个独立来源出现、页面上本片那一条点到了名单上的人却漏了影片多个来源 (或官方名单) 都写的人、又另列了影片来源和本人资料页都没有本片的人时不添, 记待审写明; 以前这样添上的拿下待审"),
+    ("unmask-ask-reference", "2026-12-30T12:00:00Z", "", "打码还原 (清单 A-32): 没有来源明文时, 词表唯一 / 上下文 / 规则 / 同片证据选出的字不再直接填, 作参考交大模型判; 以前这样直接填的重新问模型"),
+    ("tag-single-archive", "2026-12-30T12:10:00Z", "", "补回被删的类别: 只有一个第三方收录站给的不补、记待审 (官方来源与 r18dev 一家给了照补, 其它站要有第二个来源); 以前按单站补上的在重算时撤回"),
 )
 # fmt: on
 
@@ -303,6 +305,8 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "unmask-option-scores",
         "costar-group-notes",
         "cast-page-entry-mismatch",
+        "unmask-ask-reference",
+        "tag-single-archive",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.

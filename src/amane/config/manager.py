@@ -3182,7 +3182,7 @@ class UnmaskConfig(SettingsModel):
     )
     lexicon_auto: bool = Field(
         default=True,
-        description="别的来源都没有原文时, 词表里只有一个词能填 (或按上下文规则能定) 就直接填; 关闭后这些也留给人审核",
+        description="别的来源都没有原文时, 词表里只有一个词能填 (或按上下文规则、同片证据能定), 把选出的字作参考交大模型判 (不再直接填); 关闭后这些不问大模型、留给人审核",
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
     maker_masks: bool = Field(

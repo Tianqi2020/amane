@@ -47,10 +47,13 @@ class _Asker:
 
 
 def test_questions_only_for_askable_spans() -> None:
-    record = _record("痴●電車で女子●生と")  # 痴漢 (词表唯一) 已还原, 女子●生 中/校/高 待审
-    [span_ok] = [s for s in record.spans if s.status is UnmaskStatus.REVIEW]
-    assert askable(span_ok)
-    [question] = build_questions([record])
+    record = _record(
+        "痴●電車で女子●生と"
+    )  # 痴漢 (词表唯一) 只作参考、女子●生 中/校/高 待审: 两处都问 (用户 12-30, Q406)
+    ref, span_ok = [s for s in record.spans if s.status is UnmaskStatus.REVIEW]
+    assert ref.suggestion == "漢" and askable(ref) and askable(span_ok)
+    reference_q, question = build_questions([record])
+    assert reference_q.options == ("漢",) and reference_q.window == "痴●電車で女子●生と"
     assert question.options == ("中", "校", "高") and "女子●生" in question.window
     # 单一候选 (进审核只因紧挨字) / 来源写法不一的不问.
     assert not askable(span_ok.model_copy(update={"options": ["校"]}))
@@ -252,7 +255,13 @@ async def test_resolve_with_llm_paths() -> None:
     [same], stats = await resolve_with_llm(None, "N-1", "片名", [record], 0.8)
     assert same is record and stats.asked == 0
     quiet = _Asker("高", 0.95)
-    await resolve_with_llm(quiet, "N-1", "片名", [_record("痴●電車")], 0.8)
+    await resolve_with_llm(quiet, "N-1", "片名", [_record("痴●電車")], 0.8, fresh=[])
+    # 词表唯一选出的字也只作参考, 照问 (用户 12-30, Q406); 来源给了明文的才不问.
+    assert len(quiet.calls) == 1
+    quiet = _Asker("高", 0.95)
+    restored, spans = unmask_text("痴●電車", {"javbus": "痴漢電車"}, UnmaskOptions())
+    sourced = FieldUnmask(field=MetadataField.TITLE, original="痴●電車", restored=restored, spans=spans)
+    await resolve_with_llm(quiet, "N-1", "片名", [sourced], 0.8)
     assert quiet.calls == []
 
 
@@ -285,7 +294,7 @@ def test_prompt_window_restores_every_span_in_the_paragraph_to_masked() -> None:
 
 def test_cached_rulings_reuse_only_same_original_and_candidate() -> None:
     record = _record("痴●電車で女子●生と")
-    [question] = build_questions([record])
+    [_, question] = build_questions([record])  # 第一题是痴● (词表唯一选出的字, 作参考)
     llm_span = record.spans[-1].model_copy(
         update={
             "status": UnmaskStatus.APPLIED,

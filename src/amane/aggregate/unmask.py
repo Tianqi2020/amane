@@ -871,7 +871,8 @@ _MINOR_REASON = "涉及未成年的词「{}」, 按设置留给人定"
 
 def _minor_blocked(text: str, s: int, e: int, span: UnmaskSpan, options: UnmaskOptions, lexicon: Lexicon) -> bool:
     """关了「涉及未成年的词也还原」时, 证据定下的字若拼出这样的词就不自动填."""
-    return not options.minor_words and span.fill is not None and _minor_word(text, s, e, span.fill, lexicon) is not None
+    fill = span.fill or span.suggestion
+    return not options.minor_words and fill is not None and _minor_word(text, s, e, fill, lexicon) is not None
 
 
 _EVIDENCE_SIDE = 4
@@ -932,19 +933,20 @@ def _evidence_span(
     index = list(decision.options).index(fill) if fill in decision.options else -1
     word = decision.words[index] if 0 <= index < len(decision.words) else None
     sites = sorted({label.split(".", 1)[0] for label in found})
-    status = UnmaskStatus.APPLIED
     labels = sorted(found)
     shown = "、".join(labels[:3]) + (f" 等 {len(labels)} 处" if len(labels) > 3 else "")
     reason = f"同片 {shown} 里有同一处上下文的未打码写法"
+    # 清单 A-32 (用户 12-30, Q406): 同片证据选出的字也只作参考, 交大模型判, 不直接填; 证据和选出的字留在记录里.
     return where.span(
-        status,
-        fill=fill,
+        UnmaskStatus.REVIEW,
         method=UnmaskMethod.EVIDENCE,
         word=word,
         grade=_source_grade(sites),
         sources=dict(found),
         options=list(decision.options),
-        reason=reason,
+        suggestion=fill,
+        reason=f"{reason}; {guards.ASK_REFERENCE_REASON}",
+        words=list(decision.words),
     )
 
 
@@ -1017,6 +1019,12 @@ def _unrecognized(where: _Where, text: str, s: int, e: int, breaks: frozenset[in
     if right.startswith(_COUNTERS) and not text.startswith("人妻", e):
         return where.span(UnmaskStatus.KEPT, reason=UNRECOGNIZED_COUNT)
     return where.span(UnmaskStatus.REVIEW, reason=UNRECOGNIZED_PENDING)
+
+
+def _aligned_words(decision: _Decision, candidates: Sequence[str]) -> list[str]:
+    """候选整词 (与候选写法一一对应); 只有一个候选时取选出的那个词, 对不齐为空."""
+    words = list(decision.words) or ([decision.word] if decision.word and len(candidates) == 1 else [])
+    return words if len(words) == len(candidates) else []
 
 
 def _judge(
@@ -1113,26 +1121,29 @@ def _judge(
         )
     minor = None if options.minor_words else _minor_word(base.text, s, e, decision.fill, lexicon)
     reason = decision.reason
+    candidates = list(decision.options)
     if decision.cls is LexiconClass.MAKER and not options.maker_masks:
         status = UnmaskStatus.KEPT
     elif minor is not None:
         status = UnmaskStatus.REVIEW
         reason = "; ".join(r for r in (reason, _MINOR_REASON.format(minor)) if r)
-    elif options.lexicon_auto:
-        status = UnmaskStatus.APPLIED
     else:
         status = UnmaskStatus.REVIEW
-    applied = status is UnmaskStatus.APPLIED
+        if options.lexicon_auto:
+            # 清单 A-32 (用户 12-30, Q406): 词表唯一 / 上下文 / 规则选出的字只作参考, 交大模型判, 不直接填.
+            reason = "; ".join(r for r in (reason, guards.ASK_REFERENCE_REASON) if r)
+            candidates = list(decision.options) or [decision.fill]
     return where.span(
         status,
-        fill=decision.fill if applied else None,
+        fill=None,
         method=method,
         word=decision.word,
         word_class=decision.cls,
-        options=list(decision.options),
-        suggestion=None if applied else decision.fill,
+        options=candidates,
+        suggestion=decision.fill,
         seen=decision.seen,
         reason=reason,
+        words=_aligned_words(decision, candidates),
     )
 
 
@@ -1277,7 +1288,10 @@ def _unmask_legacy(
         for i in range(span.start, span.end):
             chars[i] = value[i]
         update: dict[str, object] = {"reason": f"沿用旧 NFO 补的「{nfo_fill}」"}
-        if span.status is UnmaskStatus.REVIEW and nfo_fill in span.options:
+        if span.status is UnmaskStatus.REVIEW and guards.asks_reference(span.reason):
+            # 规则选出的字作参考交大模型判 (用户 12-30, Q406); 旧 NFO 补的字不是依据, 只先沿用在值里, 建议字仍是规则选的
+            update["reason"] = f"{span.reason}; {update['reason']}"
+        elif span.status is UnmaskStatus.REVIEW and nfo_fill in span.options:
             update["suggestion"] = nfo_fill
         out.append(span.model_copy(update=update))
     for i in sorted(set(guessed) - covered):
@@ -1324,7 +1338,8 @@ def unresolved_masks(
     own = meta.field_sources.get(field)
     others = field_sources_text(raw, field, own) | _whole_witnesses(value, raw, field, own)
     _, spans = unmask_text(value, others, options, pool=field_pool(raw, field, own))
-    return sum(1 for span in spans if span.status is UnmaskStatus.REVIEW)
+    # 选出了字、作参考交大模型判的 (用户 12-30, Q406) 不算定不下: 不因此换来源
+    return sum(1 for span in spans if span.status is UnmaskStatus.REVIEW and not guards.asks_reference(span.reason))
 
 
 def unmask_value(

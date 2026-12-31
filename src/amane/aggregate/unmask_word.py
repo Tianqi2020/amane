@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 from ..enums import UnmaskDecisionAction
 from .unmask import FieldUnmask, UnmaskMethod, UnmaskSpan, UnmaskStatus
+from .unmask_guards import asks_reference
 
 __all__ = [
     "WordDecision",
@@ -27,6 +28,9 @@ __all__ = [
 ]
 
 KEY_SEPARATOR = "/"
+
+_REFERENCE_METHODS = frozenset({UnmaskMethod.LEXICON, UnmaskMethod.CONTEXT, UnmaskMethod.RULE, UnmaskMethod.EVIDENCE})
+"""以前直接填、现在只作参考交大模型判的依据 (用户 12-30, Q406); 来源明文 (``SOURCE``) 照旧直接填."""
 
 
 def word_key(span: UnmaskSpan) -> str | None:
@@ -174,6 +178,8 @@ def keep_filled(
                 continue
             old = filled.get((record.field, record.original, span.start, span.masked))
             if old is not None and old.end == span.end:
+                if old.method in _REFERENCE_METHODS and asks_reference(span.reason):
+                    continue  # 以前按规则直接填的, 现在交大模型判 (用户 12-30, Q406): 不沿用, 让它重新问
                 choose[i] = old
         out.append(_decide(record, choose))
     return out

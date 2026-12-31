@@ -2,7 +2,8 @@
 
 只做纯函数 (出题、套答案), 不联网; 请求由 ``llm.adjudicator`` 的 ``adjudicate_unmask`` 发出 (沿用 NFO 字段裁决同一套模型、限速、留存).
 
-- 只问「候选不止一个、没有来源明文、没有同片证据」的待审处 (一个候选也问的两种见 ``_single_allowed``); 来源之间写法不一、旧 NFO
+- 只问「没有来源明文」的待审处: 候选不止一个, 或词表 / 规则 / 上下文 / 同片证据选出了一个字作参考 (用户 12-30, Q406; 清单 A-32
+  不再直接填), 其余一个候选也问的见 ``_single_allowed``; 来源之间写法不一、旧 NFO
   补的字 (旧 NFO 不是真源, 题面里把它的补字换回打码) 都照样问或不问, 但**不把旧 NFO 的补字当提示**.
 - 模型给每个候选各打一个把握度, 按 ``pick`` 定 (用户 12-29): 恰好一个达到门槛 (``unmask.min_confidence``) 填它; 一个都没达到填最高的,
   不设下限; 两个以上达到门槛、或最高分并列, 进待审. 只填候选里的字; 不在候选里的字打分达到门槛 (模型认为候选里没有对的) 也进待审.
@@ -126,8 +127,9 @@ def pick(
 
 
 def _single_allowed(span: UnmaskSpan) -> bool:
-    """只有一个候选也问: 只露一个假名、词表不自动填的; 全库标题里没见过这样打码的 (清单 A-32: 模型先判)."""
-    if span.reason == guards.ASK_MODEL_REASON:
+    """只有一个候选也问: 只露一个假名、词表不自动填的; 全库标题里没见过这样打码的 (清单 A-32: 模型先判);
+    词表唯一 / 上下文 / 规则 / 同片证据选出了一个字、只作参考的 (用户 12-30, Q406)."""
+    if span.reason == guards.ASK_MODEL_REASON or guards.asks_reference(span.reason):
         return True
     return span.reason == UNSEEN_REASON and len(span.words) == 1 and len(span.options) == 1
 
@@ -137,7 +139,7 @@ def askable(span: UnmaskSpan) -> bool:
     return (
         span.status is UnmaskStatus.REVIEW
         and len(span.options) >= (1 if _single_allowed(span) else 2)
-        and not span.sources
+        and (not span.sources or guards.asks_reference(span.reason))  # 同片证据的待审带 sources, 仍要问
         and len(span.masked) == span.end - span.start
         and all(len(option) == len(span.masked) for option in span.options)
     )

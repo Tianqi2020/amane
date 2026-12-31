@@ -11,11 +11,11 @@ from amane.aggregate.unmask import (
     UnmaskStatus,
     load_lexicon,
     mask_runs,
-    unmask_text,
     unmask_value,
 )
 from amane.aggregate.unmask_llm import UnmaskRuling, apply_rulings, build_questions
 from amane.enums import MetadataField
+from tests.aggregate.unmask_picks import unmask_text
 
 DEFAULT = UnmaskOptions()
 

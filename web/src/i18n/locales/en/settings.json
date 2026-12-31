@@ -3834,8 +3834,8 @@
         "description": "Restore words that source sites masked (e.g. 痴● → 痴漢) while scraping. Uses the plain text other sources of the same film give at the same position first (maker site, javbus, ...), then the word list (only mask patterns actually seen in r18dev's full title list); unclear cases go to review. The evidence for each restored word is kept on the film"
       },
       "lexicon_auto": {
-        "label": "Fill from the word list when no source has it",
-        "description": "When no other source has the plain text, fill it if only one word from the list fits (or a context rule decides); when off these go to review too"
+        "label": "Ask the model with the word-list pick when no source has it",
+        "description": "When no other source has the plain text and the word list fits only one word (or a context rule or same-film evidence decides), the pick is passed to the model as a reference instead of being filled directly; when off these are not sent to the model and go to review"
       },
       "maker_masks": {
         "label": "Also restore makers' own masks",

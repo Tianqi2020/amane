@@ -370,7 +370,7 @@ def _tag_source_counts(rows: Sequence[UnmaskSpanRow]) -> tuple[dict[str, set[int
 
 @router.get("/tag-sources")
 async def unmask_tag_sources(repo: RepoDep, config: ConfigDep) -> UnmaskTagSourcesResponse:
-    """补回的类别里只有一个收录站给的 (``archive_single``), 按那个来源统计部数与类别数; 用来决定要不要按来源撤回."""
+    """类别里只有一个收录站给的 (``archive_single``, 没补、待审), 按那个来源统计部数与类别数; 用来决定要不要把这个来源整个排除."""
     rows = await repo.list_unmask_span_rows(tags=True)  # (fork) 一次读全, 校验放到线程里
     titles, categories = await asyncio.to_thread(_tag_source_counts, rows)
     excluded = {str(site) for site in config.hot.unmask.tag_exclude_sources}

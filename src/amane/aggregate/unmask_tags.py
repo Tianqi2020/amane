@@ -7,8 +7,9 @@ Reluctant、G*******g、Groping、Training、H*******m、D***k Girl), 旧 NFO �
 一部片的标签缺某类 (同组的代码都没有) 时, 看 ``raw`` 里别的来源有没有给:
 
 - 片商官网给了, 或 DMM 系 (DMM、r18dev、MGS) 自己的类别给了 (r18dev 的英文名就是 DMM 原来的类别): 补上;
-- 收录站 (javlibrary、javbus、javdb 等) 给了: 补上. 只有一个收录站给的分级记成 ``archive_single``, 以后可按来源撤回
-  (用户 12-10: 只有可能有多种意思时才人工审; 证据少不算多种意思).
+- 收录站 (javlibrary、javbus、javdb 等) 两个以上给了: 补上 (``archive``).
+- 只有一个收录站给了 (``archive_single``): 不补, 记成待审 (``review``), 标签不变 (用户 12-30, Q500: 官方来源和 r18dev 一家给了就补,
+  其它第三方站要有第二个来源); 第二个来源出现、重刮重算后自然补上, 不用人去撤回.
 
 补进去的是证据最强那个来源的原写法 (如官网的「レイプ」、r18dev 的「Reluctant」), 之后照常过类别收敛.
 标签自己的来源与旧 NFO 不当证据. 来源快照只读, 补了什么、凭什么都记下来, 可按快照重算.
@@ -27,7 +28,9 @@ from .rescue import is_rescue_snapshot
 from .stale import is_identity_marked
 from .unmask import DecisionAction, Lexicon, SourceGrade, SpanDecision, UnmaskStatus, site_kind
 
-__all__ = ["TagRestore", "TagRestoreItem", "restore_censored_tags", "source_tags"]
+__all__ = ["SINGLE_ARCHIVE_REASON", "TagRestore", "TagRestoreItem", "restore_censored_tags", "source_tags"]
+
+SINGLE_ARCHIVE_REASON = "只有一个第三方收录站给了这个类别, 没有第二个来源, 不补"
 
 _NOT_EVIDENCE = frozenset({SiteName.LOCAL_NFO})
 # 类别证据的强弱: 片商官网 > DMM 系自己的类别 > 两个以上收录站 > 一个收录站.
@@ -38,7 +41,7 @@ class TagRestoreItem(BaseModel):
     """一个被删的类别: 补没补、补了什么写法、哪些来源给了."""
 
     status: UnmaskStatus
-    """``applied`` 已补进标签 (证据强弱看 ``grade``). ``review`` 目前不再产生, 留给以后按来源撤回的审核."""
+    """``applied`` 已补进标签 (证据强弱看 ``grade``). ``review`` 只有一个第三方收录站给了 (``archive_single``), 没补, 等第二个来源."""
     code: str
     """JavLibrary 类别代码."""
     tag: str
@@ -141,6 +144,18 @@ def restore_censored_tags(
                 )
             )
             continue
+        if grade is SourceGrade.ARCHIVE_SINGLE:
+            items.append(
+                TagRestoreItem(
+                    status=UnmaskStatus.REVIEW,
+                    code=code,
+                    tag=sites[best],
+                    grade=grade,
+                    sources=dict(sorted(sites.items())),
+                    reason=SINGLE_ARCHIVE_REASON,
+                )
+            )
+            continue
         items.append(
             TagRestoreItem(
                 status=UnmaskStatus.APPLIED,
@@ -148,7 +163,6 @@ def restore_censored_tags(
                 tag=sites[best],
                 grade=grade,
                 sources=dict(sorted(sites.items())),
-                reason="只有一个收录站给了这个类别" if grade is SourceGrade.ARCHIVE_SINGLE else "",
             )
         )
         added.append(sites[best])
