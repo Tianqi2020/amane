@@ -13,6 +13,7 @@ from ...enums import MetadataField
 from ...handlers.legacy_nfo import chosen_value, clean_chosen_tags, metadata_update
 from ...handlers.models import CacheKind, OrganizePayload, ScrapePart, ScrapePayload
 from ...handlers.review_retry import AdjudicatorUnavailable, ReviewRetryService
+from ...operator_context import refuse_unattended_organize  # (fork)
 from ..deps import RepoDep, RuntimeDep
 from ..models.nfo_reviews import (
     NfoReadjudicateRequest,
@@ -106,6 +107,11 @@ async def resolve_nfo_review(
         updates = metadata_update(review.field, value)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
+
+    for media in await repo.get_media_by_metadata_id(review.metadata_id):  # (fork, Q505) 判定后会接着排整理
+        owner = await repo.get_library(media.library_id)
+        if owner is not None and owner.auto_organize:
+            refuse_unattended_organize()
 
     # 取值与记录状态同一个写事务: 与手动重试串行, 不会在两步之间被改写.
     done = await repo.resolve_nfo_review(review_id, req.choice, updates)

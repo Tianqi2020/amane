@@ -28,6 +28,7 @@ from ...handlers.duration_review import recheck_after_removal
 from ...handlers.models import CacheKind, OrganizePayload, ScrapePayload
 from ...handlers.multi_version import keep_both_names, looks_same_file
 from ...library import MEDIA_EXTENSIONS, TrashBatch, TrashBatchKind
+from ...operator_context import refuse_unattended_organize  # (fork)
 from ...organize.duplicates import (
     NfoSummary,
     compare_content,
@@ -380,6 +381,9 @@ async def _resolve_locked(
     metadata = await repo.get_metadata(media.metadata_id) if media is not None and media.metadata_id else None
     if media is None or media.id is None or metadata is None or metadata.id is None:
         return await _source_changed("文件已不在库中", repo, review, media, other)
+    owner = await repo.get_library(media.library_id)  # (fork, Q505) 处理完会接着排整理
+    if action is not DuplicateAction.KEEP_OLD and owner is not None and owner.auto_organize:
+        refuse_unattended_organize()
     since = datetime.now(UTC)  # (fork)
     duplicates = await find_duplicates(repo, media, metadata)
     if not duplicates:

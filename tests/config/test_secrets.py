@@ -63,6 +63,7 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
         "facet_dedup.serial_tag_exclude[]",  # 标签前缀列表, 不是凭据
         "actor_scraping.birthday_placeholder_manual[]",  # 「站点:MM-DD」占位日期写法, 不是凭据
         "network.tls_insecure_hosts[]",  # 主机名列表, 不是凭据
+        "access.allowed_hosts[]",  # (fork) 访问地址里的主机名, 不是凭据
         "access.allowed_networks[]",  # (fork) 允许访问的网段, 不是凭据
         "release_versions.categories[].name",  # (fork) 版本名称
         "nfo.version_folders[].path",  # (fork) 片源文件夹路径, 不是凭据

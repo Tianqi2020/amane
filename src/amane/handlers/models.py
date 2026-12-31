@@ -1261,7 +1261,7 @@ class UpscaleResult(BaseModel):
     enabled: bool = True
     """``sr.enabled`` 关闭时任务不运行, 为假."""
     stop_reason: str | None = None
-    """``gpu_busy``: 显存被翻译占着, 提前停下."""
+    """``gpu_busy``: 显存被翻译占着, 提前停下. ``sr_disabled``: 运行中超分开关被关掉."""
 
 
 # --- POSTER_UPSCALE ---
@@ -1330,7 +1330,7 @@ class PosterUpscaleResult(BaseModel):
     notes: list[str] = Field(default_factory=list)
     """跳过项的原因 (最多 20 条)."""
     stop_reason: str | None = None
-    """提前停下的原因: ``deadline`` 到截止时刻; ``outside_window`` 不在 [window_start, window_end) 内;
+    """提前停下的原因: ``deadline`` 到截止时刻; ``outside_window`` 不在 [window_start, window_end) 内; ``sr_disabled`` 运行中超分开关被关掉;
     ``gpu_busy`` 显存被翻译 / LLM 任务占着 (没给截止时刻, 或 worker 并发只有 1 不能空占);
     ``repair_aborted`` 旧资源修复阶段连续多次下载失败 (多半是网络 / 代理问题), 本次中止."""
     legacy_total: int = 0

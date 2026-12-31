@@ -21,7 +21,9 @@ API 鉴权是冷配置: 中间件在请求路径上, 不能在进程内 rebuild 
 - **`AMANE_TOKEN=<value>`**: 显式 token.
 - (fork) `data_dir/token` 或 `data_dir/image_token` 为空 (或只有空白) 时按没有文件处理: 重新生成并记警告. 关闭鉴权只能用 `off`. token 文件写不进去时启动失败, 错误里写明文件路径和处理办法.
 
-信任边界: 持有 token 即视为用户本人, `safe_dirs` 只作纵深防御, 同机能读 `data_dir/token` 视为已信任. `AMANE_SAFE_DIRS=ALLOW_ALL` 关闭路径边界 (桌面壳默认); Docker 与无哨兵时仍按目录名单约束. 桌面 argv 取得 token 的方式见 [desktop.md](desktop.md).
+(fork) `AMANE_UI_LAUNCH=off` 关掉本机拉起浏览器配对 (Docker 镜像默认关); `AMANE_ALLOWED_HOSTS` 补充主机名白名单. 界面凭据与无人模式的可调数值在设置 `access.*`. 见 [api.md](api.md)「界面专属凭据」.
+
+信任边界: 持有 token 即视为用户本人 (审批名单里的写接口另要界面凭据或同意原话), `safe_dirs` 只作纵深防御, 同机能读 `data_dir/token` 视为已信任. `AMANE_SAFE_DIRS=ALLOW_ALL` 关闭路径边界 (桌面壳默认); Docker 与无哨兵时仍按目录名单约束. 桌面 argv 取得 token 的方式见 [desktop.md](desktop.md).
 
 ### 图片 token (`AMANE_IMAGE_TOKEN`)
 

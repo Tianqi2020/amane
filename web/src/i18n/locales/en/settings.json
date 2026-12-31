@@ -3581,7 +3581,7 @@
     "file_marks": {
       "auto_update": {
         "label": "Update file marks automatically",
-        "description": "On a scan, queue an update-file-marks task when an organized film's Chinese-subtitle state changed. It edits the NFO subtitle tag and poster / thumb badges in your library; replaced images go to the trash and can be restored. When off, scans behave exactly as before"
+        "description": "On a scan, queue an update-file-marks task when an organized film's Chinese-subtitle state changed. It edits the NFO subtitle tag and poster / thumb badges in your library; replaced images go to the trash and can be restored. When off, scans behave exactly as before An update that failed or that you cancelled is queued again on the next scan; turn this off if you do not want it."
       },
       "settle_seconds": {
         "label": "Subtitle settle time (seconds)",
@@ -4513,6 +4513,46 @@
       "allowed_networks": {
         "label": "Allowed Networks",
         "description": "One network per line (such as 192.168.0.0/16 or 10.0.0.0/8); a single address also works. Default 192.168.0.0/16. Empty = only this computer. Takes effect immediately; if you remove the network a device is on, that device can no longer open the app, so change it back from this computer"
+      },
+      "allowed_hosts": {
+        "label": "Allowed host names",
+        "description": "Host names that may appear in the address, one per line (stops other web pages from pointing their domain at this computer). localhost, IP addresses and this computer's name need no entry; add the domain or other name you use to open Amane (e.g. behind a reverse proxy). Takes effect immediately"
+      },
+      "ui_session_days": {
+        "label": "Pairing lifetime (days)",
+        "description": "A paired browser expires after this many days without use (using it renews it)"
+      },
+      "ui_session_max": {
+        "label": "Maximum paired browsers",
+        "description": "The least recently used one is revoked beyond this number"
+      },
+      "ui_launch_nonce_seconds": {
+        "label": "Local pairing link lifetime (s)",
+        "description": "How long the pairing link opened on this computer stays valid; single use"
+      },
+      "ui_launch_interval_seconds": {
+        "label": "Minimum interval between local pairings (s)",
+        "description": "Shortest time between two launches of the pairing page"
+      },
+      "ui_pair_request_minutes": {
+        "label": "Pairing code lifetime (min)",
+        "description": "How long the 6-digit code shown on another device stays valid"
+      },
+      "ui_pending_limit": {
+        "label": "Pending pairings limit",
+        "description": "How many unused pairing links or unapproved requests may exist at once"
+      },
+      "ui_approve_max_failures": {
+        "label": "Wrong code limit",
+        "description": "Approval is locked after this many wrong codes"
+      },
+      "ui_approve_lock_minutes": {
+        "label": "Wrong code lock (min)",
+        "description": "How long approval stays locked after too many wrong codes"
+      },
+      "unattended_default_hours": {
+        "label": "Default unattended duration (hours)",
+        "description": "Preselected duration when turning on unattended mode"
       }
     },
     "ui": {
@@ -5341,6 +5381,7 @@
         "discarded": "Discarded",
         "pack_uploaded": "Discard pack on 115",
         "deleted_marked": "Deleted film",
+        "watched_from_emby": "Watched comes from Emby and follows Emby; cannot be cleared here",
         "ledger_written": "Marked by this app"
       },
       "selectPage": "Select this page",
@@ -5380,6 +5421,7 @@
         "toLocalTitle": "Sync the account to this library?",
         "cancelRequests": "Download requests to cancel: {{total}}",
         "addRequests": "Download requests to add and pre-scrape: {{total}}",
+        "unmarkWatched": "Clear the local Watched mark on {{total}} (only marks synced from the account; Emby ones are kept)",
         "markWatched": "Titles to mark as watched here: {{total}}",
         "unmarkOwned": "Owned marks to remove from the account: {{total}}",
         "wantOwned": "Download requests to add and pre-scrape (the account's owned mark is kept): {{total}}",

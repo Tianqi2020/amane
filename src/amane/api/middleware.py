@@ -11,15 +11,17 @@ import structlog
 from starlette.datastructures import Headers
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.middleware.cors import CORSMiddleware
+from starlette.requests import HTTPConnection
 from starlette.responses import JSONResponse
 
 from .. import failures  # (fork)
 from ..db.operation_log_models import OperationLog  # (fork)
 from ..db.task_group_context import as_user_request  # (fork)
-from ..operator_context import approval_text, as_operator, classify, declared_name  # (fork)
+from ..operator_context import approval_text, as_operator, declared_name  # (fork)
 from ..secret_scrub import is_secret_key
 from .client_access import remote_client_host  # (fork)
 from .human_only import READ_ONLY_TOOLS  # (fork)
+from .ui_session import Status, request_operator, ui_verdict  # (fork)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -30,7 +32,8 @@ if TYPE_CHECKING:
 logger = structlog.get_logger("amane.request")
 
 #: token 校验豁免的 API 路径: 就绪检查与接入引导. 免鉴权在此显式登记, 便于集中审查.
-_TOKEN_EXEMPT = {"/api/health", "/api/agent-guide"}
+#: (Q501) 配对页与兑换一次性码: 凭一次性码认证, 打开时浏览器还没有 token.
+_TOKEN_EXEMPT = {"/api/health", "/api/agent-guide", "/api/ui-session/landing", "/api/ui-session/pair"}
 
 #: 图片 token 只对 ``/api/resources/*`` 的 GET 请求生效, 供无法附加请求头的消费方
 #: (Jellyfin / Emby 宿主) 获取图片.
@@ -137,7 +140,7 @@ class UserRequestMiddleware:
         headers = Headers(raw=list(scope.get("headers", ())))
         # (fork, Q336) 同意原话只在同时报了名字时记 (同 ``api/human_only.py``)
         approval = approval_text(headers) if declared_name(headers) is not None else None
-        with as_user_request(), as_operator(classify(headers), approval):
+        with as_user_request(), as_operator(request_operator(HTTPConnection(scope)), approval):
             await self.app(scope, receive, send)
 
 
@@ -193,8 +196,12 @@ class OperationLogMiddleware:
 
     async def _record(self, scope: Scope, status: int, duration_ms: float) -> None:
         try:
+            connection = HTTPConnection(scope)
+            found = ui_verdict(connection)
             row = OperationLog(
-                operator=classify(Headers(raw=list(scope.get("headers", ())))),
+                operator=request_operator(connection),
+                consent=scope.get("state", {}).get("amane_consent"),
+                ui_session_id=found.session_id if found.status is Status.OK else None,
                 method=scope["method"],
                 path=scope["path"][:_LOGGED_PATH_MAX],
                 route=getattr(scope.get("route"), "path", None),
@@ -274,6 +281,13 @@ class TokenAuthMiddleware(BaseHTTPMiddleware):
 
         token = request.app.state.runtime.api_token
         if token is None:
+            # (fork, Q501) 关了 token 时写请求同样查来源: 跨站网页的表单提交不带请求体也会执行. 脚本不带这些头, 照常放行
+            if (
+                request.url.path.startswith("/api/")
+                and request.method not in _SAFE_METHODS
+                and not browser_source_allowed(request.headers, request.app.state.runtime.config.cold.trusted_origins)
+            ):
+                return JSONResponse(status_code=403, content={"detail": _UNTRUSTED_WRITE_DETAIL})
             return await call_next(request)
 
         path = request.url.path

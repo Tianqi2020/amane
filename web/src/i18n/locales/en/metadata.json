@@ -1510,8 +1510,8 @@
     }
   },
   "wanted": {
-    "add": "Want",
-    "remove": "Remove from wanted",
+    "add": "Want it (adds to JavLibrary Wanted)",
+    "remove": "No longer wanted (removes from JavLibrary Wanted)",
     "owned": "Owned"
   }
 }

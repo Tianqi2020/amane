@@ -450,6 +450,7 @@
       "outsideWindow": "Outside the run window, not run",
       "repairAborted": "Repeated download failures, legacy repair aborted",
       "gpuBusy": "GPU busy with translation, stopped",
+      "switchedOff": "Stopped: super resolution was turned off",
       "disabled": "Upscaling is off; not run",
       "upscaled": "Upscaled {{value}}",
       "placed": "Library posters updated {{value}}",
