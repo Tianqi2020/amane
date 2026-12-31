@@ -1,6 +1,7 @@
 import hashlib
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select as sa_select
@@ -22,6 +23,26 @@ from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 REVOKED = 0
 """``superseded_by`` 为 0: 这一处被撤销, 没有新判定 (与只追加底座 ``lineage.append_only`` 同一约定)."""
+
+
+BULK_FILL_CUTOFF = datetime(2026, 12, 20, tzinfo=UTC)
+"""(Q114, 清单 A-32) 12-19 一次写进去的批量「人工判定」 (把单字打码处填成同一个字) 的截止时刻: 这之前写的批量填字判定要撤销."""
+BULK_FILL_CHARS = frozenset("●○")
+"""批量填字判定针对的打码字."""
+
+
+def is_bulk_fill_decision(row: UnmaskDecision) -> bool:
+    """(Q114) 是不是 12-19 前一次批量写进去的填字判定: 本人 (``user``) 名义、没写理由、填了一个字、打码字是 ●○、写于截止时刻之前.
+    用户 12-27 看过清单批准撤销 (A-32): 撤销后这些处回到按来源明文 / 词表 / 大模型判定, 不再被这条人工判定盖住."""
+    created = row.created_at if row.created_at.tzinfo else row.created_at.replace(tzinfo=UTC)
+    return (
+        row.decided_by == "user"
+        and row.action is UnmaskDecisionAction.FILL
+        and row.note is None
+        and row.masked in BULK_FILL_CHARS
+        and row.field is not MetadataField.TAGS
+        and created < BULK_FILL_CUTOFF
+    )
 
 
 def record_code_version() -> str:
@@ -416,6 +437,29 @@ class UnmaskRepoMixin(RepositoryMixinBase):
             for _, row in replaced:
                 await session.refresh(row)
             return [row for _, row in replaced], revoked
+
+    async def revoke_bulk_fill_decisions(self) -> int:
+        """(Q114) 撤销 12-19 前批量写进去的填字判定 (``is_bulk_fill_decision``): 只标取代, ``superseded_by`` 记 ``REVOKED``,
+        不起新行、不排重新还原 (片子现值不动, 等下次重算 / 刮削时这些处按来源明文 / 词表 / 大模型判). 已撤销的不再动, 返回撤销条数."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            rows = (
+                await session.exec(
+                    current_unmask_decisions().where(
+                        col(UnmaskDecision.decided_by) == "user",
+                        col(UnmaskDecision.action) == UnmaskDecisionAction.FILL,
+                        col(UnmaskDecision.note).is_(None),
+                    )
+                )
+            ).all()
+            hits = [row for row in rows if is_bulk_fill_decision(row)]
+            now = _utcnow()
+            for row in hits:
+                row.superseded_at = now
+                row.superseded_by = REVOKED
+                session.add(row)
+            await session.commit()
+            return len(hits)
 
     async def list_unmask_word_decisions(self) -> dict[str, WordDecision]:
         """(fork) 全库人工判定 (当前有效的): 键 → 判定."""
