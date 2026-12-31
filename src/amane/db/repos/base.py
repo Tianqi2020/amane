@@ -7,7 +7,7 @@ import structlog
 from sqlalchemy.sql import operators
 from sqlalchemy.sql.elements import UnaryExpression
 
-from ..shielded import PRE_COMMIT_KEY
+from ..shielded import POST_COMMIT_KEY, PRE_COMMIT_KEY
 
 #: 写会话 ``info`` 里本事务入队任务所属分组 (``set[int]``) 的键, 提交后据此通知分组计数.
 ENQUEUED_GROUPS_KEY = "enqueued_group_ids"
@@ -86,6 +86,16 @@ class RepositoryMixinBase:
 
         return ActorScrapingConfig()
 
+    _write_generation: int = 0
+
+    @property
+    def write_generation(self) -> int:
+        """(fork) 经写会话提交过几次. 数据页清资源时, 两批之间它变了就重新核对引用."""
+        return self._write_generation
+
+    def _note_write(self) -> None:  # (fork)
+        self._write_generation += 1
+
     def _session(self) -> AsyncSession:
         raise NotImplementedError
 
@@ -94,6 +104,7 @@ class RepositoryMixinBase:
         async with self._write_lock, self._session() as session:
             # 本事务新建的演员在 commit 前、同一事务里排上 ACTOR_SCRAPE: 回滚时入队一起撤销, 取消也不丢任务.
             session.info[PRE_COMMIT_KEY] = self._enqueue_created_actors
+            session.info[POST_COMMIT_KEY] = self._note_write  # (fork)
             yield session
             groups = session.info.pop(ENQUEUED_GROUPS_KEY, None)
             relink = session.info.pop(RELINK_AFTER_COMMIT_KEY, None)

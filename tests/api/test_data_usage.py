@@ -27,6 +27,7 @@ import pytest
 import pytest_asyncio
 from PIL import Image
 
+from amane.app.alerts import CODE_TRASH_CLEAR_STUCK
 from amane.app.data_usage import clear as clear_module
 from amane.app.data_usage import clear_data_usage, scan_data_usage
 from amane.app.data_usage.fs import child_usage, remove_entry, walk_usage
@@ -765,11 +766,16 @@ async def test_library_trash_clear_gives_up_on_a_dead_share_and_frees_the_lock(
         response = await clear_data_usage(app.state.runtime, [key], confirm_lossy=True, snapshots={key: seen})
         lock = await app.state.runtime.library_locks.get(library_id)
         assert lock.locked()  # 线程还没结束, 库锁不放
+        alerts = app.state.runtime.alerts
+        assert CODE_TRASH_CLEAR_STUCK in [a.code for a in alerts.items()]
+        again = await clear_data_usage(app.state.runtime, [key], confirm_lossy=True, snapshots={key: seen})
+        assert "后台收尾" in (again.results[0].error or "")
     finally:
         release.set()
     [result] = response.results
     assert result.status == "failed" and "后台收尾" in (result.error or "")
     await _unlocked(app, library_id)
+    assert CODE_TRASH_CLEAR_STUCK not in [a.code for a in alerts.items()]
     assert touched == ["a"]  # 放下以后不再动下一项
 
 
@@ -824,22 +830,27 @@ async def test_clear_keeps_what_arrived_after_the_scan(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(("written", "passes"), [(True, 2), (False, 1)])
 async def test_clear_rechecks_references_and_holds_claims(
-    app: FastAPI, client: AsyncClient, world: World, monkeypatch: pytest.MonkeyPatch
+    app: FastAPI, client: AsyncClient, world: World, monkeypatch: pytest.MonkeyPatch, written: bool, passes: int
 ) -> None:
+    """列行之后库被写过 (这里引用上了 STALE_URL) 才重新核对引用."""
     runtime: AppRuntime = app.state.runtime
     held: list[bool] = []
-    passes = 0
+    list_all = runtime.resource_store.list_all
 
     async def refs(repo: Repository) -> tuple[set[str], set[str]]:
-        """第一遍之后 STALE_URL 被引用上了."""
-        nonlocal passes
-        passes += 1
         held.append(runtime.worker.claim_gate.held)
-        urls, hashes = await collect_live_resource_refs(repo)
-        return (urls | {STALE_URL} if passes > 1 else urls), hashes
+        return await collect_live_resource_refs(repo)
+
+    async def listing() -> object:
+        rows = await list_all()
+        if written:
+            await runtime.repo.upsert_metadata("REF-001", thumb_urls=[STALE_URL])
+        return rows
 
     monkeypatch.setattr("amane.app.data_usage.clear.collect_live_resource_refs", refs)
+    monkeypatch.setattr(runtime.resource_store, "list_all", listing)
     # world 留着一个执行中的任务, 清除要求空闲.
     assert await runtime.repo.complete_task(world.running_task_id)
 
@@ -848,8 +859,52 @@ async def test_clear_rechecks_references_and_holds_claims(
     )
 
     assert resp.status_code == 200
-    assert await runtime.resource_store.get_by_url(STALE_URL) is not None
-    assert held == [True, True] and not runtime.worker.claim_gate.held
+    assert (await runtime.resource_store.get_by_url(STALE_URL) is not None) == written
+    assert held == [True] * passes and not runtime.worker.claim_gate.held
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_clear_rechecks_after_writes_between_batches(
+    app: FastAPI, client: AsyncClient, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """两批之间有 worker 以外的写入引用了待删条目: 不删."""
+    runtime: AppRuntime = app.state.runtime
+    other = "https://img.example/extra.jpg"
+    monkeypatch.setitem(PAYLOADS, other, _jpeg(8))
+    assert await runtime.resource_store.acquire(other, _stub_client()) is not None
+    monkeypatch.setattr("amane.app.data_usage.clear._RECHECK_EVERY", 1)
+    assert await runtime.repo.complete_task(world.running_task_id)
+    purge = runtime.resource_store.purge_urls
+    gone: list[str] = []
+    kept: list[str] = []
+
+    async def spy(urls: list[str], **kwargs: Any) -> object:
+        result = await purge(urls, **kwargs)
+        if urls and not gone:  # 第一批删完, 引用上还没轮到的那个
+            gone.extend(urls)
+            kept.extend(url for url in (STALE_URL, other) if url not in urls)
+            await runtime.repo.upsert_metadata("REF-001", thumb_urls=kept)
+        return result
+
+    monkeypatch.setattr(runtime.resource_store, "purge_urls", spy)
+
+    resp = await client.post(
+        "data-usage/clear", json={"keys": ["data_dir/unreferenced_resources"], "confirm_lossy": True}
+    )
+
+    assert resp.status_code == 200
+    assert kept
+    for url in kept:
+        assert await runtime.resource_store.get_by_url(url) is not None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_write_generation_counts_commits_only(repo: Repository) -> None:
+    before = repo.write_generation
+    await repo.list_task_ids([])
+    assert repo.write_generation == before
+    await repo.upsert_metadata("GEN-001")
+    assert repo.write_generation > before
 
 
 @pytest.mark.asyncio(loop_scope="function")

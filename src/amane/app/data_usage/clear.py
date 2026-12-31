@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import threading
-import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import partial
@@ -26,6 +25,7 @@ from ...observability import shared_config  # (fork)
 from ...observability.log_retention import TASKS_DIRNAME  # (fork)
 from ...undo import UndoWriteError  # (fork)
 from ...utils.threads import in_thread
+from ..alerts import CODE_TRASH_CLEAR_STUCK
 from .fs import child_usage, files_usage, remove_entry
 from .models import (
     DATA_LOCATION,
@@ -63,10 +63,9 @@ _RESOURCE_TYPES = frozenset(
 )
 _SNAPSHOT_TYPES = frozenset({DataUsageType.LIBRARY_TRASH, DataUsageType.UNDO_RECORDS})
 """(fork) 清了找不回、且统计之后还会进新东西的条目: 清除请求要带统计时看到的内容."""
-_RECHECK_EVERY = 500
-_RECHECK_AFTER_S = 30.0
-"""(fork) 清资源时每删 ``_RECHECK_EVERY`` 行看一次, 距上次核对引用超过 ``_RECHECK_AFTER_S`` 秒就整表重核.
-每批都重核的话, 行数多时光读库就要很久, 这期间一直不认领任务. 内部节流参数, 不做设置项."""
+_RECHECK_EVERY = 50
+"""(fork) 清资源时每删这么多行看一次库有没有被写过 (``repo.write_generation``), 写过就整表重核引用.
+每批都整表重核的话, 行数多时光读库就要很久, 这期间一直不认领任务. 内部批量大小, 不做设置项."""
 _ACTIVE_LOG_NAMES = frozenset({"app.log", "request.log"})
 
 
@@ -235,6 +234,7 @@ async def _clear_agent_sessions(runtime: AppRuntime) -> _Outcome:
 
 async def _clear_resources(runtime: AppRuntime, kind: DataUsageType) -> _Outcome:
     """资源记录与文件一起经 ``ResourceStore`` 删; 范围按此刻的引用情况重新判定, 不信任之前的扫描."""
+    checked = runtime.repo.write_generation  # (fork) 读引用之前记, 读的当中有写入下面会重读
     live_urls, live_hashes = await collect_live_resource_refs(runtime.repo)
     rows = await runtime.resource_store.list_all()
     # 测试模式开着或账本里还有可撤回记录时, 带落盘记录的行不动 (撤回后库里那份会消失, 本机文件是唯一的一份)
@@ -247,12 +247,11 @@ async def _clear_resources(runtime: AppRuntime, kind: DataUsageType) -> _Outcome
         and not (protect and (row.meta or {}).get(META_PLACED))
     ]
     outcome = _Outcome()
-    checked_at: float | None = None
     for start in range(0, len(chosen), _RECHECK_EVERY):
-        # (fork) 删之前再核一次: 列行之后 (或删的时候) 才被引用上的不删.
-        if checked_at is None or time.monotonic() - checked_at >= _RECHECK_AFTER_S:
+        # (fork) 列行之后 (或删的时候) 库被写过: 重新核对, 刚被引用上的不删.
+        if checked != runtime.repo.write_generation:
+            checked = runtime.repo.write_generation
             live_urls, live_hashes = await collect_live_resource_refs(runtime.repo)
-            checked_at = time.monotonic()
         urls = [
             row.url
             for row in chosen[start : start + _RECHECK_EVERY]
@@ -304,6 +303,8 @@ async def _clear_library_trash(runtime: AppRuntime, library_id: int, snapshot: D
     root = Path(lib.path)
     lock = await runtime.library_locks.get(library_id)
     if lock.locked():
+        if runtime.lingering.busy(str(root / TRASH_DIRNAME)):
+            return _Outcome(errors=["上次清空还在后台收尾, 请等它结束后再试"])
         return _Outcome(errors=["该库有整理或删除任务在运行, 请稍后再试"])
     await lock.acquire()
     handed = False
@@ -327,7 +328,13 @@ async def _clear_library_trash(runtime: AppRuntime, library_id: int, snapshot: D
         job = _TrashJob(children=children, root=root, seen=seen)
         closing = runtime.lingering.closing
         finished = threading.Event()
-        done = runtime.lingering.track(str(trash), lock.release)
+        alert = f"{CODE_TRASH_CLEAR_STUCK}:{library_id}"
+
+        def returned() -> None:
+            lock.release()
+            runtime.alerts.clear(alert)
+
+        done = runtime.lingering.track(str(trash), returned)
         handed = True
         try:
             await progressing(
@@ -336,6 +343,8 @@ async def _clear_library_trash(runtime: AppRuntime, library_id: int, snapshot: D
                 path=trash,
             )
         except Stalled:
+            if not finished.is_set():  # 线程结束时 ``returned`` 撤掉
+                runtime.alerts.raise_alert(alert, CODE_TRASH_CLEAR_STUCK, "warning", library=lib.name)
             job.errors.insert(
                 0,
                 "媒体库没有响应, 已停下, 请稍后重新统计"

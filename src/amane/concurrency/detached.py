@@ -136,6 +136,9 @@ class LingeringWrites:
 
         return done
 
+    def busy(self, what: str) -> bool:
+        return what in self._open.values()
+
     async def aclose(self, wait: float = _CLOSE_WAIT_S) -> None:
         self.closing.set()
         if self._open:
