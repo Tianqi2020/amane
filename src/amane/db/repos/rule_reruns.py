@@ -859,6 +859,7 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
     ) -> bool:
         """(fork) 重新解析出的站点快照换进 ``Actor.raw``; 库里这份已经不是 ``old`` (刚重抓过) 时不动, 返回 ``False``."""
         async with self._write_session() as session:
+            await acquire_write_lock(session)
             actor = await session.get(Actor, actor_id)
             if actor is None or (actor.raw or {}).get(site) != old:
                 return False

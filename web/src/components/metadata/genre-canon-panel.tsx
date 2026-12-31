@@ -288,6 +288,9 @@ function ReviewTab() {
       <Text size="sm" c="dimmed">
         {t("genreCanon.review.intro")}
       </Text>
+      {reviews.isError && (
+        <QueryError error={reviews.error} onRetry={() => void reviews.refetch()} />
+      )}
       <Table>
         <Table.Thead>
           <Table.Tr>
@@ -490,6 +493,8 @@ function CatalogTab() {
       <Text size="xs" c="dimmed">
         {t("genreCanon.catalog.note")}
       </Text>
+      {genres.isError && <QueryError error={genres.error} onRetry={() => void genres.refetch()} />}
+      {genres.isPending && <Loader size="sm" />}
       <TextInput
         value={search}
         onChange={(e) => {

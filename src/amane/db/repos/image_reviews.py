@@ -23,6 +23,10 @@ class ImageAlreadyResolved(Exception):
     """封面待审已经被处理过."""
 
 
+class ImageReviewChanged(Exception):
+    """(fork) 认领之后、结案之前, 这一行被别处改了状态 (放回修改记录、撤销重审)."""
+
+
 @dataclass(frozen=True)
 class ImageFinding:
     """一次封面检查发现的问题."""
@@ -105,6 +109,7 @@ class ImageReviewsRepoMixin(RepositoryMixinBase):
                 row.resolution = None
                 row.resolved_at = None
                 row.chosen_url = None
+                row.superseded_by = None
                 row.note = ""
                 row.candidates = finding.candidates
                 row.fingerprint = fingerprint
@@ -271,12 +276,15 @@ class ImageReviewsRepoMixin(RepositoryMixinBase):
     async def finish_image_review(self, review_id: int, *, seen: Mapping[int, str] | None = None) -> ImageReview | None:
         """选定封面的最后一步: 处理中的结案 (``CHOSEN``), 同一部片其余待审一并结案 (``SUPERSEDED``, 记 ``superseded_by``).
 
-        ``seen`` (行 id → 候选指纹) 给了就只连带结案其中没变过的."""
+        ``seen`` (行 id → 候选指纹) 给了就只连带结案其中没变过的.
+        行没了返回 ``None``; 已经不是处理中抛 ``ImageReviewChanged``."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
             row = await session.get(ImageReview, review_id)
             if row is None:
                 return None
+            if row.status is not ImageReviewStatus.PROCESSING:
+                raise ImageReviewChanged(review_id)
             now = _utcnow()
             row.status = ImageReviewStatus.RESOLVED
             row.resolution = ImageReviewResolution.CHOSEN
@@ -314,9 +322,13 @@ class ImageReviewsRepoMixin(RepositoryMixinBase):
             if row is None:
                 return
             rows = [row]
-            rows += list(
-                (await session.exec(select(ImageReview).where(col(ImageReview.superseded_by) == review_id))).all()
+            # 只退仍是「随之结案」的: 重开过、后来另行结案的行上可能还留着旧的 ``superseded_by``
+            stmt = select(ImageReview).where(
+                col(ImageReview.superseded_by) == review_id,
+                col(ImageReview.resolution) == ImageReviewResolution.SUPERSEDED,
             )
+            rows += list((await session.exec(stmt)).all())
+            now = _utcnow()
             for item in rows:
                 item.status = ImageReviewStatus.PENDING
                 item.resolution = None
@@ -324,6 +336,7 @@ class ImageReviewsRepoMixin(RepositoryMixinBase):
                 item.resolved_at = None
                 item.superseded_by = None
                 item.note = ""
+                item.updated_at = now
                 session.add(item)
             await session.commit()
 

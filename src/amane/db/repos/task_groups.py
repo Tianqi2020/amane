@@ -376,9 +376,18 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
         if not (to_active or to_finished):
             return
         async with self._write_session() as session:
-            for target, group_ids in ((TaskGroupStatus.ACTIVE, to_active), (TaskGroupStatus.FINISHED, to_finished)):
-                if group_ids:
-                    await session.exec(update(TaskGroup).where(col(TaskGroup.id).in_(group_ids)).values(status=target))
+            # 上面是读会话看到的; 写的时候按组里现在有没有排队 / 运行中的任务再挡一次.
+            busy = exists(
+                select(col(Task.id)).where(col(Task.group_id) == col(TaskGroup.id), col(Task.status).in_(_ACTIVE))
+            )
+            for target, group_ids, still in (
+                (TaskGroupStatus.ACTIVE, to_active, busy),
+                (TaskGroupStatus.FINISHED, to_finished, not_(busy)),
+            ):
+                for part in chunks(group_ids):
+                    await session.exec(
+                        update(TaskGroup).where(col(TaskGroup.id).in_(part), still).values(status=target)
+                    )
             await session.commit()
 
     async def refresh_task_group_status(self, group_ids: Iterable[int]) -> None:
@@ -543,9 +552,13 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
         """有任务的组 id (升序); ``group_ids`` 给定时只在其中找."""
         async with self._session() as session:
             stmt = select(col(TaskGroup.id)).where(_has_task(col(TaskGroup.id))).order_by(col(TaskGroup.id))
+            parts = [stmt]
             if group_ids is not None:
-                stmt = stmt.where(col(TaskGroup.id).in_(list(group_ids)))
-            return [int(i) for i in (await session.exec(stmt)).all() if i is not None]
+                parts = [stmt.where(col(TaskGroup.id).in_(part)) for part in chunks(sorted(set(group_ids)))]
+            found: list[int | None] = []
+            for part in parts:
+                found.extend((await session.exec(part)).all())
+            return [int(i) for i in found if i is not None]
 
     async def clear_group_tasks(
         self, group_id: int, *, include_failed: bool = False, live_since: datetime | None = None

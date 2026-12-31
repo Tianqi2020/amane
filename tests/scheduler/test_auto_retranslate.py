@@ -25,8 +25,8 @@ class FakeRepo:
         self.actors: list[int] = []
         self.created: list[tuple[object, object, int]] = []
 
-    async def count_tasks(self, statuses=None, task_types=None, **_: object) -> int:
-        return self.active
+    async def any_active_task(self, task_types) -> bool:
+        return bool(self.active)
 
     async def list_untranslated_plot_files(self) -> list[UntranslatedPlotFile]:
         return list(self.files)
@@ -57,7 +57,7 @@ class FakeRepo:
 
 def _hot(enabled: bool = True) -> SimpleNamespace:
     llm = SimpleNamespace(enabled=enabled, api_key="k", translate_fields=[MetadataField.PLOT])
-    return SimpleNamespace(llm=llm)
+    return SimpleNamespace(llm=llm, worker=SimpleNamespace(held_types=[]))
 
 
 def _files(*numbers: str) -> list[UntranslatedPlotFile]:
@@ -82,6 +82,22 @@ async def test_not_queued_while_busy_or_disabled() -> None:
     repo.active = 0
     assert await AutoRetranslate(repo, lambda: _hot(False), clock=lambda: 0.0).tick() == 0  # type: ignore[arg-type]
     assert repo.submitted == []
+
+
+@pytest.mark.asyncio
+async def test_held_queued_tasks_are_not_busy(repo) -> None:  # type: ignore[no-untyped-def]
+    """被扣住的整理排着时照常重译; 放行后算在忙; 自己会建的类型扣住时也算在忙 (免得越排越多)."""
+    await repo.create_task(TaskType.ORGANIZE, payload={})
+    fake = FakeRepo(_files("ABW-208"))
+    fake.any_active_task = repo.any_active_task  # type: ignore[method-assign]
+    hot = _hot()
+    auto = AutoRetranslate(fake, lambda: hot, clock=lambda: T0)  # type: ignore[arg-type]
+    assert await auto.tick() == 0
+    hot.worker.held_types = [TaskType.ORGANIZE]
+    assert await auto.tick() == 1
+    await repo.create_task(TaskType.SCRAPE, payload={})
+    hot.worker.held_types = [TaskType.ORGANIZE, TaskType.SCRAPE]
+    assert await auto.tick() == 0
 
 
 @pytest.mark.asyncio

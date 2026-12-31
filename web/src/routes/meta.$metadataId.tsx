@@ -50,6 +50,7 @@ import {
 } from "@/client/@tanstack/react-query.gen";
 import { getMetadataSchema } from "@/client/sdk.gen";
 import type { MetadataField, MetadataResponse } from "@/client/types.gen";
+import { QueryError } from "@/components/common/query-error";
 import { FacetBadge } from "@/components/media/facet-badge";
 import { FavoriteStarButton } from "@/components/media/favorite-star";
 import { WantedButton } from "@/components/media/wanted-button"; // (fork)
@@ -250,10 +251,11 @@ function TitleDetailPage() {
     setPosterBroken(false);
   }
 
-  const { data, isLoading, isError } = useQuery({
+  const detailQuery = useQuery({
     ...getMetadataOptions({ path: { metadata_id: id } }),
     enabled: validId,
   });
+  const { data, isLoading, isError } = detailQuery;
 
   const invalidateDetail = () => {
     void queryClient.invalidateQueries({
@@ -494,7 +496,12 @@ function TitleDetailPage() {
     return <Loader />;
   }
 
-  if (isError || !data) {
+  // (fork) 读取失败给出原因和重试, 不一律说成「未找到影片」.
+  if (isError && !data) {
+    return <QueryError error={detailQuery.error} onRetry={() => void detailQuery.refetch()} />;
+  }
+
+  if (!data) {
     return (
       <Alert color="red" icon={<IconAlertCircle size={18} />}>
         {t("notFound")}

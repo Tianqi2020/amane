@@ -42,6 +42,12 @@ if TYPE_CHECKING:
 pytestmark = pytest.mark.asyncio(loop_scope="function")
 
 
+@pytest.fixture(autouse=True)
+def _no_backfill_file() -> None:
+    """同一进程里启动过整个应用的用例会把存盘位置留在它 (已删掉的) 临时目录上."""
+    backfill_run.configure(None)
+
+
 async def _actor(repo: Repository, name: str, raw: dict[str, dict[str, object]], *, works: bool = True) -> int:
     if works:
         await repo.upsert_metadata(number=f"BF-{name}", actors=[name])
