@@ -41,7 +41,7 @@ from .. import (
     failures,
     task_issues,  # (fork)
 )
-from ..utils.path import is_name_surrogate_dir, is_volume_mount, link_target
+from ..utils.path import is_name_surrogate, is_name_surrogate_dir, is_volume_mount, link_target
 from . import outputs
 from .journal import JournalOp, fingerprint_of, get_journal
 from .recycle import (
@@ -682,33 +682,43 @@ def rmtree_nofollow(path: Path) -> None:
         path.rmdir()
     elif path.is_dir():
         _refuse_nested_mounts(path)
-        _remove_tree_nofollow(path)
+        if sys.platform == "win32":
+            _remove_tree_nofollow(path)
+        else:  # 别处没有名称代理目录; 标准库的实现另防着中途把子目录换成符号链接
+            shutil.rmtree(path)
     else:
         path.unlink()
 
 
 def _remove_tree_nofollow(directory: Path) -> None:
     """(fork) 删一个真目录. 不用 ``shutil.rmtree``: 它只认符号链接与 junction, 别的名称代理目录 (WCI、全局重解析等)
-    会被当成普通目录钻进去, 删掉链接目标里的内容."""
+    会被当成普通目录钻进去, 删掉链接目标里的内容. 删的过程中别人先拿走的项跳过 (同 ``shutil.rmtree``).
+
+    每项只 ``lstat`` 一次: 是不是链接和是不是目录由同一次结果判定, 第二次查询出错不会让链接落进递归那一支."""
     with os.scandir(directory) as entries:
         children = [Path(entry.path) for entry in entries]
     for child in children:
-        st = child.lstat()
-        if stat.S_ISLNK(st.st_mode):
-            child.unlink()
-        elif is_name_surrogate_dir(child):
-            refuse_volume_mount(child)
-            child.rmdir()
-        elif stat.S_ISDIR(st.st_mode):
-            _remove_tree_nofollow(child)
-        else:
-            child.unlink()
+        with contextlib.suppress(FileNotFoundError):
+            st = child.lstat()
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+                child.unlink()
+            elif is_name_surrogate(st):
+                refuse_volume_mount(child)
+                child.rmdir()
+            else:
+                _remove_tree_nofollow(child)
     directory.rmdir()
 
 
 def refuse_volume_mount(path: Path) -> None:
-    """(fork) ``path`` (目录链接) 是卷挂载点时抛 ``OSError``."""
-    if is_volume_mount(path):
+    """(fork) ``path`` (目录链接) 是卷挂载点, 或读不出它指向哪里时抛 ``OSError``."""
+    try:
+        mounted = is_volume_mount(path)
+    except FileNotFoundError:
+        raise
+    except OSError as exc:
+        raise OSError(errno.EBUSY, "读不出链接目标, 不删 (分不清是不是卷挂载点)", str(path)) from exc
+    if mounted:
         raise OSError(errno.EBUSY, "是卷挂载点, 不删 (删掉会撤掉这个挂载)", str(path))
 
 

@@ -16,6 +16,7 @@ from PIL import Image
 from structlog.testing import capture_logs
 
 from amane import task_issues
+from amane.app.data_usage.fs import remove_entry
 from amane.config import HotSettings
 from amane.handlers import DeleteHandler, DeletePayload
 from amane.handlers import delete as delete_handler
@@ -814,12 +815,12 @@ def test_junction_target_is_not_taken_for_a_volume_mount(tmp_path: Path) -> None
     [
         ("\\\\?\\Volume{0f6a}\\", True),
         ("\\\\?\\E:\\", False),
-        (OSError("denied"), True),
+        (OSError("denied"), None),
         (ValueError("other tag"), False),
     ],
 )
 def test_volume_mount_is_told_by_the_link_target(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str | Exception, expected: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str | Exception, expected: bool | None
 ) -> None:
     def readlink(path: object, **kwargs: object) -> str:
         if isinstance(target, Exception):
@@ -828,12 +829,19 @@ def test_volume_mount_is_told_by_the_link_target(
 
     monkeypatch.setattr(os, "readlink", readlink)
 
-    assert is_volume_mount(tmp_path / "j") is expected
+    if expected is None:  # 读不出: 拒绝删除, 理由照实写, 不说成卷挂载点
+        with pytest.raises(OSError, match="denied"):
+            is_volume_mount(tmp_path / "j")
+        with pytest.raises(OSError, match="读不出链接目标"):
+            fsops.refuse_volume_mount(tmp_path / "j")
+    else:
+        assert is_volume_mount(tmp_path / "j") is expected
 
 
 # --- 删目录树: 名称代理目录只删入口 ---
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="名称代理目录只有 Windows 有")
 def test_removing_a_tree_does_not_enter_a_name_surrogate_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -854,7 +862,8 @@ def test_removing_a_tree_does_not_enter_a_name_surrogate_directory(
     def readlink(path: object, **kwargs: object) -> str:
         raise ValueError("not a symbolic link")
 
-    monkeypatch.setattr(fsops, "is_name_surrogate_dir", lambda path: Path(path).name == "surrogate")
+    ino = surrogate.lstat().st_ino
+    monkeypatch.setattr(fsops, "is_name_surrogate", lambda st: st.st_ino == ino)
     monkeypatch.setattr(os, "readlink", readlink)
     monkeypatch.setattr(Path, "rmdir", rmdir)
 
@@ -873,3 +882,40 @@ def test_removing_a_plain_nested_tree_leaves_nothing(tmp_path: Path) -> None:
     fsops.rmtree_nofollow(tree)
 
     assert not tree.exists()
+
+
+def test_removing_a_tree_skips_entries_that_disappear(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tree = tmp_path / "tree"
+    (tree / "a").mkdir(parents=True)
+    (tree / "a" / "gone.bin").write_bytes(b"x")
+    real_unlink = Path.unlink
+
+    def unlink(path: Path, missing_ok: bool = False) -> None:
+        real_unlink(path, missing_ok=missing_ok)
+        if path.name == "gone.bin":  # 别人先删掉了
+            raise FileNotFoundError(path)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+
+    fsops.rmtree_nofollow(tree)
+
+    assert not tree.exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="目录交接点只有 Windows 有")
+@pytest.mark.parametrize("place", ["top", "nested"])
+def test_data_usage_removal_refuses_a_volume_mount(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, place: str) -> None:
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "keep.bin").write_bytes(b"x")
+    root = tmp_path / "data"
+    link = root / ("j" if place == "top" else "d/j")
+    link.parent.mkdir(parents=True)
+    make_junction(link, target)
+    monkeypatch.setattr("amane.library.fsops.is_volume_mount", lambda path: Path(path).name == "j")
+
+    with pytest.raises(OSError, match="挂载"):
+        remove_entry(link if place == "top" else root / "d", root)
+
+    assert os.path.lexists(link)
+    assert (target / "keep.bin").read_bytes() == b"x"

@@ -141,11 +141,9 @@ def is_name_surrogate_dir(path: str | Path) -> bool:
 def is_volume_mount(path: str | Path) -> bool:
     """(fork) 目录链接指向的是卷 (挂载点) 而不是文件夹 (junction). 删掉它等于撤掉挂载.
 
-    读链接出 ``OSError`` 时看不出指向哪里, 按是卷算 (不删); ``ValueError`` 是别的种类的重解析点, 不是卷."""
+    读链接出 ``OSError`` 时看不出指向哪里, 原样抛给调用方, 由它拒绝删除; ``ValueError`` 是别的种类的重解析点, 不是卷."""
     try:
         return str(Path(path).readlink()).startswith("\\\\?\\Volume{")
-    except OSError:
-        return True
     except ValueError:
         return False
 

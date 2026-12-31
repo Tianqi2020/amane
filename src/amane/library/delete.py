@@ -21,7 +21,14 @@ from typing import Literal
 
 import structlog
 
-from ..utils.path import existing_disk_path, is_name_surrogate_dir, is_volume_mount, path_is_under, resolved_path
+from ..utils.path import (
+    existing_disk_path,
+    is_name_surrogate,
+    is_name_surrogate_dir,
+    is_volume_mount,
+    path_is_under,
+    resolved_path,
+)
 from ..utils.settle import write_in_thread
 from . import fsops
 from .journal import get_journal
@@ -148,9 +155,14 @@ def delete_target(path: Path, *, library_root: Path, batch: RecycleBatch | None 
             logger.warning("delete refused", path=str(disk_path), reason=resolved_refusal)
             return DeleteOutcome(status="failed", error=resolved_refusal)
 
-    if is_link and in_store(disk_path, library_root) and is_volume_mount(disk_path):  # (fork)
-        logger.warning("delete refused", path=str(disk_path), reason="volume mount point")
-        return DeleteOutcome(status="failed", error=f"target is a mount point: {disk_path}")
+    if is_link and in_store(disk_path, library_root):  # (fork)
+        try:
+            refused = "target is a mount point" if is_volume_mount(disk_path) else None
+        except OSError:
+            refused = "cannot read the link target"
+        if refused is not None:
+            logger.warning("delete refused", path=str(disk_path), reason=refused)
+            return DeleteOutcome(status="failed", error=f"{refused}: {disk_path}")
 
     store_problem = store_refusal(disk_path, library_root)
     if store_problem is not None:
@@ -318,7 +330,8 @@ def _remove_contents(directory: Path, *, dev: int, files: list[DeletedFile]) -> 
             if stat.S_ISLNK(entry_stat.st_mode):
                 path.unlink()
                 continue
-            if is_name_surrogate_dir(path):  # (fork) junction 只删链接本身, 不进目标
+            # (fork) junction 只删链接本身, 不进目标. 用上面那次 lstat 判: 再查一次出错会让它落进递归那一支
+            if stat.S_ISDIR(entry_stat.st_mode) and is_name_surrogate(entry_stat):
                 fsops.refuse_volume_mount(path)
                 path.rmdir()
                 continue
