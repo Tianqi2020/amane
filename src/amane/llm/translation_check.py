@@ -268,15 +268,20 @@ def _is_year(number: int) -> bool:
     return 1900 <= number <= 2099
 
 
+def _folded(text: str) -> str:
+    """NFKC; 带圈序号先去掉 (归一后会和后面的数连成一个数)."""
+    return unicodedata.normalize("NFKC", re.sub("[①-⑳]", " ", text))
+
+
 def _plain(text: str) -> str:
     """``_normalize`` 之前先去掉惯用写法与价格里的点分位."""
-    return _normalize(_UNCOUNTED.sub(" ", _DOT_GROUPED.sub("", unicodedata.normalize("NFKC", text))))
+    return _normalize(_UNCOUNTED.sub(" ", _DOT_GROUPED.sub("", _folded(text))))
 
 
 def _other_number_issues(translated: str, source: str) -> list[Issue]:
     """原文的数字在译文里没了 (先用、再试), 或译文多出原文推不出的两位以上数字 (不采用). 年份由年份那几条查."""
     src, dst = _plain(source), _plain(translated)
-    whole = _normalize(_DOT_GROUPED.sub("", unicodedata.normalize("NFKC", source)))  # 原文有没有: 惯用写法里的数也算有
+    whole = _normalize(_DOT_GROUPED.sub("", _folded(source)))  # 原文有没有: 惯用写法里的数也算有
     have = _numbers(whole) | _chinese_numbers(whole)
     have |= {int(d) + {"前半": 2, "半ば": 5, "中頃": 5, "後半": 8}[p] for d, p in _HALF_AGE.findall(source)}
     lowered = src.lower()

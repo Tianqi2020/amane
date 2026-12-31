@@ -102,6 +102,7 @@ _KANJI = "一-鿿々㐀-䶿"
 def kanji_given_names(names: Iterable[str], text: str) -> list[str]:
     """(fork) 全汉字姓名单独写出的名 (「東条実澪」的「実澪」): 姓名末尾 2～3 个字, 在原文里两边都不挨别的汉字.
     和名挨着别的汉字的 (「社内一美人」) 认不出是不是名, 不算."""
+    text = re.sub(f"(?<=[{_KANJI}])[ 　](?=[{_KANJI}])", "", text)  # 「伊藤 菜桜」里的名不算单独写出
     found: list[str] = []
     for full in (n.replace(" ", "").replace("　", "") for n in names if n):
         if not _KANJI_NAME.fullmatch(full):
@@ -237,7 +238,7 @@ def actor_terms(
     # (fork) 引号或行首写着「名字（读音）」的另一个名字 (旧艺名、别人): 名字要原样保留, 读音可省、保留就要原样
     optional: list[str] = []
     for other, reading in named_readings(text):
-        if usable_term(other, own=True):
+        if usable_term(other, own=True) and squash(other) not in {squash(n) for n in required}:
             required.append(other)
         optional.append(reading)
     for n in index.people.found(text):
