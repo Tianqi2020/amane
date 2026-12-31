@@ -29,9 +29,12 @@ _DRIVE = re.compile(r"^[A-Za-z]:")
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 PATH_FIELD_MAX_BYTES = 200
 PATH_FIELD_ELLIPSIS = "…"
-_CLIP_KEYS = frozenset(
-    {"title", "actor", "actors", "actress", "actresses", "series", "studio", "publisher"}  # (fork) 后三个
-)
+_CLIP_KEYS = frozenset({"title", "actor", "actors", "actress", "actresses"})
+PATH_SEGMENT_MAX_BYTES = 255
+"""(fork) 文件系统单段名字的上限."""
+_LONG_CLIP_KEYS = frozenset({"series", "studio", "publisher"})
+"""(fork) 不长到超过单段上限就原样写的字段: 在用的长文件夹名不因截断规则改变."""
+_SEPARATORS = re.compile(r"([/\\])")
 _ELLIPSIS_BYTES = len(PATH_FIELD_ELLIPSIS.encode("utf-8"))
 
 # cd? / sub? / mosaic? / def? 不是合法标识符, 只能用函数式 TypedDict.
@@ -254,12 +257,12 @@ def _nodes_use_placeholder(nodes: Sequence[_Node], name: str) -> bool:
     return False
 
 
-def _clip_field(value: str) -> str:
+def _clip_field(value: str, limit: int = PATH_FIELD_MAX_BYTES) -> str:
     """按 UTF-8 字节截断并追加省略号, 不得切开多字节字符. 省略号计入上限."""
     data = value.encode("utf-8")
-    if len(data) <= PATH_FIELD_MAX_BYTES:
+    if len(data) <= limit:
         return value
-    budget = PATH_FIELD_MAX_BYTES - _ELLIPSIS_BYTES
+    budget = limit - _ELLIPSIS_BYTES
     if budget <= 0:
         return PATH_FIELD_ELLIPSIS
     clipped = data[:budget]
@@ -529,7 +532,7 @@ def _clean_segment(part: str) -> str:
 
 
 def field_as_folder(value: str) -> str:
-    """(fork) 一个元数据字段单独作文件夹名时的写法, 与路径模板写出的相同 (过长的截断). 没有可用字符时为空串."""
+    """(fork) 一个元数据字段单独作文件夹名时的写法 (超过 ``PATH_FIELD_MAX_BYTES`` 的截断). 没有可用字符时为空串."""
     return _clean_segment(_clip_field(_safe(value) or "")).strip(".")
 
 
@@ -578,11 +581,47 @@ class TemplateEngine:
 
 
 class PathEngine(TemplateEngine):
-    """路径输出: 填值时截断 title / actor / actors / actress / actresses / series / studio / publisher, 按 Windows 创建结果规范化每个路径段, 再按库根目录 / safe_dirs 写成字面绝对路径."""
+    """路径输出: 填值时截断 title / actor / actors / actress / actresses (series / studio / publisher 见 ``_clip_long_segments``), 按 Windows 创建结果规范化每个路径段, 再按库根目录 / safe_dirs 写成字面绝对路径."""
 
     def fill(self, ctx: TemplateContext) -> str:
         variables = {name: _clip_field(value) if name in _CLIP_KEYS else value for name, value in ctx.variables.items()}
-        return _render_nodes(self.tree, variables)
+        filled = _render_nodes(self.tree, variables)
+        long = {
+            name: value
+            for name, value in variables.items()
+            if name in _LONG_CLIP_KEYS and len(value.encode("utf-8")) > PATH_FIELD_MAX_BYTES
+        }
+        return self._clip_long_segments(filled, variables, long) if long else filled
+
+    def _clip_long_segments(self, filled: str, variables: dict[str, str], long: dict[str, str]) -> str:
+        """(fork) 按段决定 ``long`` 里的字段截不截.
+
+        文件夹段不超过 ``PATH_SEGMENT_MAX_BYTES`` 就原样, 超过才把这些字段截到整段放得下; 最后一段是文件名,
+        照 title 的做法截到 ``PATH_FIELD_MAX_BYTES``, 给后缀和扩展名留余量.
+        """
+
+        def parts_at(limit: int) -> list[str]:
+            clipped = {name: _clip_field(value, limit) for name, value in long.items()}
+            return _SEPARATORS.split(_render_nodes(self.tree, {**variables, **clipped}))
+
+        def size(segment: str) -> int:
+            return len(_clean_segment(segment).encode("utf-8"))
+
+        parts = _SEPARATORS.split(filled)
+        parts[-1] = parts_at(PATH_FIELD_MAX_BYTES)[-1]
+        for index in range(0, len(parts) - 1, 2):
+            if size(parts[index]) <= PATH_SEGMENT_MAX_BYTES:
+                continue
+            # 找整段放得下的最大截长 (一段里可能不止一个长字段).
+            low, high = _ELLIPSIS_BYTES, PATH_SEGMENT_MAX_BYTES
+            while low < high:
+                middle = (low + high + 1) // 2
+                if size(parts_at(middle)[index]) <= PATH_SEGMENT_MAX_BYTES:
+                    low = middle
+                else:
+                    high = middle - 1
+            parts[index] = parts_at(low)[index]
+        return "".join(parts)
 
     def clean(self, filled: str, ctx: TemplateContext) -> str:
         return _normalize_path_segments(filled, keep_absolute=_template_keeps_absolute(self.source, ctx.variables))

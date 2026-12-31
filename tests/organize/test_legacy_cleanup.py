@@ -21,6 +21,7 @@ from amane.library import (
 )
 from amane.library.journal import ChangeJournal
 from amane.library.undo import UndoStatus, undo_fs_entry
+from amane.organize.legacy_assets import UNREAD_TITLES
 from amane.organize.legacy_cleanup import (
     FilmInputs,
     LegacyFile,
@@ -763,3 +764,13 @@ def test_plan_skips_the_film_when_a_parent_cannot_be_checked(tmp_path: Path, mon
     plan = plan_film(_inputs(root, d))
     assert plan.film_skip is LegacySkipReason.OTHER_VERSION_UNKNOWN
     assert plan.files == []
+
+
+def test_plan_keeps_shared_files_when_the_snapshot_could_not_read(tmp_path: Path) -> None:
+    """(fork, Q421) 整理开始时没读出目录: 共用文件不清, 记成没查成."""
+    root = tmp_path / "lib"
+    d = _legacy_folder(root)
+    _write(d / "poster.jpg", b"shared")
+    plan = plan_film(_inputs(root, d, known_titles=frozenset({UNREAD_TITLES})))
+    assert d / "poster.jpg" not in {item.path for item in plan.files}
+    assert (LegacySkipReason.OTHER_VERSION_UNKNOWN, d / "poster.jpg") in {(s.reason, s.path) for s in plan.skips}

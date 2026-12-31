@@ -35,6 +35,7 @@ from .legacy_assets import (
     IMAGE_EXTENSIONS,
     SUBTITLE_EXTENSIONS,
     TRAILER_EXTENSIONS,
+    UNREAD_TITLES,
     is_sole,
     subtitle_title_key,
     title_key,
@@ -383,6 +384,10 @@ def plan_film(inputs: FilmInputs) -> FilmPlan:
         plan.film_skip_detail = str(exc)
         return plan
     sole = is_sole(keys, inputs.source_video, inputs.known_titles)
+    # (fork) 整理开始时没读出目录: 记成没查成, 不记成「目录里还有别的片」.
+    not_sole = (
+        LegacySkipReason.OTHER_VERSION_UNKNOWN if UNREAD_TITLES in inputs.known_titles else LegacySkipReason.SHARED_DIR
+    )
     for entry in entries:
         path = Path(entry.path)
         name = entry.name
@@ -413,7 +418,7 @@ def plan_film(inputs: FilmInputs) -> FilmPlan:
             if at_root:
                 plan.skips.append(SkippedItem(LegacySkipReason.LIBRARY_ROOT, path))
             elif not sole:
-                plan.skips.append(SkippedItem(LegacySkipReason.SHARED_DIR, path))
+                plan.skips.append(SkippedItem(not_sole, path))
             else:
                 _walk_files(path, dir_kind, mtime_limit, plan.files, plan.skips)
             continue
@@ -434,7 +439,7 @@ def plan_film(inputs: FilmInputs) -> FilmPlan:
         if not prefixed and at_root:
             plan.skips.append(SkippedItem(LegacySkipReason.LIBRARY_ROOT, path))
         elif not prefixed and not sole:
-            plan.skips.append(SkippedItem(LegacySkipReason.SHARED_DIR, path))
+            plan.skips.append(SkippedItem(not_sole, path))
         elif st.st_mtime > mtime_limit:
             plan.skips.append(SkippedItem(LegacySkipReason.NEWER, path))
         else:

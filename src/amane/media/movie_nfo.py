@@ -310,7 +310,10 @@ def ensure_movie_nfo(
             outcome=MirrorOutcome.SKIPPED_MULTI, path=nfo, reason="文件夹里还有别的影片的视频", emby_nfos=emby
         )
     own = {title_key(video.stem)} | ({title_key(number)} if number else set())
-    others = sorted(title_keys(folder, video_extensions) - own)
+    try:
+        others = sorted(title_keys(folder, video_extensions) - own)
+    except OSError as exc:  # (fork) 读不出不是「没有别的片」
+        return MirrorResult(outcome=MirrorOutcome.FAILED, path=nfo, reason=f"影片文件夹读不出: {exc}", emby_nfos=emby)
     if others:
         return MirrorResult(
             outcome=MirrorOutcome.SKIPPED_MULTI,

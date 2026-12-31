@@ -367,3 +367,17 @@ def test_sync_after_write_returns_without_movie_nfo(tmp_path: Path) -> None:
     assert sync_after_write(folder / "ABC-123.nfo") is None  # 没有 movie.nfo: 不读内容直接返回
     (folder / "MOVIE.NFO").write_text(NFO, encoding="utf-8")
     assert sync_after_write(folder / "ABC-123.nfo") is None  # 有但不是副本
+
+
+@pytest.mark.asyncio
+async def test_unreadable_folder_gets_no_movie_nfo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork) 查别的片的痕迹时读不出, 不当作「只有这一部」."""
+    folder, video = _folder(tmp_path)
+
+    def broken(*_args: object) -> object:
+        raise PermissionError("offline")
+
+    monkeypatch.setattr("amane.organize.legacy_assets.title_keys", broken)
+    result = await ensure_movie_nfo(video, trailer_pattern=DEFAULT_TRAILER_PATTERN)
+    assert result.outcome is MirrorOutcome.FAILED
+    assert not (folder / "movie.nfo").exists()

@@ -194,17 +194,18 @@ def video_extension_set(configured: Iterable[str] = ()) -> frozenset[str]:
     return frozenset({_dotted(ext) for ext in configured} | set(VIDEO_EXTENSIONS))
 
 
+UNREAD_TITLES = "\x00unread"
+"""(fork) 片名快照里表示「这个目录没读出来」: 不是任何片名, 有它时目录不算只有本片."""
+
+
 def title_keys(
     directory: Path, video_extensions: Iterable[str] = (), subtitle_extensions: Iterable[str] = ()
 ) -> frozenset[str]:
     """目录里出现过的片 (按番号归并后的名字): 现有视频, 以及旧刮削留下的痕迹 -- ``X.nfo``、带前缀的
     ``X-poster`` / ``-thumb`` / ``-fanart`` / ``-trailer``、字幕 ``X.srt`` / ``X.zh.srt``. 视频被移走后
-    痕迹还在, 所以后一部片不会因为目录里只剩自己而认领共用文件. 读不了目录时返回空集合."""
-    try:
-        with os.scandir(directory) as entries:
-            return title_keys_of(entries, video_extensions, subtitle_extensions)
-    except OSError:
-        return frozenset()
+    痕迹还在, 所以后一部片不会因为目录里只剩自己而认领共用文件. (fork) 读不出抛 ``OSError``, 不当成空目录."""
+    with os.scandir(directory) as entries:
+        return title_keys_of(entries, video_extensions, subtitle_extensions)
 
 
 def title_keys_of(
@@ -396,6 +397,17 @@ def find_legacy_assets(
 def snapshot_titles(
     directories: Iterable[Path], video_extensions: Iterable[str] = (), subtitle_extensions: Iterable[str] = ()
 ) -> dict[str, frozenset[str]]:
-    """同步, 调用方放进线程: 每个目录里此刻的片 (见 ``title_keys``), 键是 ``path_key(目录)``."""
+    """同步, 调用方放进线程: 每个目录里此刻的片 (见 ``title_keys``), 键是 ``path_key(目录)``.
+
+    (fork) 读不出的目录记 ``UNREAD_TITLES``: 这次任务里不把它里面的共用文件认给任何一部片, 之后再读得出也一样
+    (那时别的版本可能已经挪走)."""
     exts, sub_exts = tuple(video_extensions), tuple(subtitle_extensions)
-    return {path_key(d): title_keys(d, exts, sub_exts) for d in directories}
+    snapshot: dict[str, frozenset[str]] = {}
+    for directory in directories:
+        try:
+            snapshot[path_key(directory)] = title_keys(directory, exts, sub_exts)
+        except OSError as exc:
+            snapshot[path_key(directory)] = frozenset({UNREAD_TITLES})
+            if not isinstance(exc, FileNotFoundError):
+                task_issues.warn("认领共用的旧文件 (目录读不出, 这次没认领)", directory.name, exc)
+    return snapshot

@@ -196,3 +196,22 @@ async def test_locked_worklog_does_not_reread_the_queue_per_row(
     text = (root / worklog.WORK_LOG_FILENAME).read_text(encoding="utf-8-sig")
     assert text.index(",N-0,") < text.index(",N-29,") < text.index(",LAST,")
     assert (data_dir / worklog.PENDING_FILENAME).read_text(encoding="utf-8") == ""
+
+
+def test_folder_unread_at_snapshot_claims_nothing_later(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """整理开始时没读出的目录: 之后读得出也不认领共用文件 (别的版本可能已经挪走)."""
+    d = tmp_path / "src"
+    d.mkdir()
+    video = d / "BBB-002.mp4"
+    video.write_bytes(b"b")
+
+    def broken(*_args: object) -> object:
+        raise PermissionError("offline")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", broken)
+        snapshot = legacy_assets.snapshot_titles({d}, [".mp4"])
+    key = path_key(d)
+    assert snapshot == {key: frozenset({legacy_assets.UNREAD_TITLES})}
+    assert not legacy_assets.sole_title(d, video, [".mp4"], snapshot[key])
+    assert legacy_assets.sole_title(d, video, [".mp4"])
