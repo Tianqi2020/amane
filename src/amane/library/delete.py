@@ -51,6 +51,11 @@ class DeletedFile:
     nlink: int
 
 
+EMPTY_ROOT_CODE = "empty_root"
+# (fork) 空库根时「清理失效记录」同样不删, 要先放一个文件 (与 missingKept 的说法一致).
+EMPTY_ROOT_HINT = "库文件夹为空（盘可能没挂上）；确实清空了的，先往里放任意一个文件，再改用『清理失效记录』"
+
+
 @dataclass
 class DeleteOutcome:
     """单个目标的删除结果. ``changed`` 表示磁盘上已经不存在."""
@@ -62,6 +67,8 @@ class DeleteOutcome:
     """挪进回收目录的字节数 (可还原, 不释放空间); 永久删除的在 ``files`` 里."""
     moved: tuple[Path, Path] | None = None
     """(fork) ``(原路径, 现路径)``: 挪进回收目录或存放处的目标."""
+    code: str = ""
+    """(fork) 失败原因的代号, 界面按语言显示; 目前只有 ``EMPTY_ROOT_CODE``."""
 
 
 @dataclass
@@ -124,7 +131,7 @@ def delete_target(path: Path, *, library_root: Path, batch: RecycleBatch | None 
         if not report.absent:
             return DeleteOutcome(status="failed", error=f"读不到, 无法确认是否存在: {path}")
         if report.root is RootState.EMPTY:  # (fork) 挂载点没挂上时也是一个空目录
-            return DeleteOutcome(status="failed", error=f"库文件夹是空的 (可能盘没挂上), 无法确认是否已删: {path}")
+            return DeleteOutcome(status="failed", error=f"{EMPTY_ROOT_HINT}: {path}", code=EMPTY_ROOT_CODE)
         return DeleteOutcome(status="changed")
 
     refusal = _refuse_reason(disk_path, library_root=library_root)
