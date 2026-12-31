@@ -321,3 +321,13 @@ async def test_pending_keep_answer_does_not_flip_to_a_fill_on_the_next_scrape() 
     records = keep_filled([fresh], [pending], {})
     [same], _ = await resolve_with_llm(again, "N-1", "片名", records, 0.8, prior=[pending], fresh=[fresh])
     assert again.calls == [] and same.spans[0].status is UnmaskStatus.REVIEW and same.restored == fresh.original
+
+
+def test_the_fill_floor_setting_decides_what_counts_as_rejected() -> None:
+    """``unmask.min_fill_confidence`` 调高后, 原来算「填得上」的分变成都否掉: 出题与重开都跟着设置走."""
+    record = _record("石◯さ◯◯激似の有名レイヤー")
+    span = record.spans[0].model_copy(update={"scores": {"幼": 0.3, "犯": 0.1}})
+    scored = record.model_copy(update={"spans": [span]})
+    assert [q.options for q in build_questions([scored], 0.2)] == [("幼", "犯")]
+    assert [q.options for q in build_questions([scored], 0.4)] == [("幼", "犯", KEEP_OPTION)]
+    assert askable(span, 0.4) and count_askable([scored], 0.4) == 1

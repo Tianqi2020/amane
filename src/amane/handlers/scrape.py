@@ -2962,9 +2962,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             return unmasked
         if not isinstance(asker, UnmaskAsker):
             # 没配大模型: 离线里记下仍要模型 (采用时不写打码值, 自动补算等模型配好), 库里已填的旧字保留
-            if count_askable(
-                reopen_held(unmasked, fresh), hot.unmask.min_fill_confidence
-            ):  # 沿用着旧字、待模型复核的处也算
+            min_fill = hot.unmask.min_fill_confidence
+            if count_askable(reopen_held(unmasked, fresh, min_fill), min_fill):  # 沿用着旧字、待模型复核的处也算
                 _note_unmask_needed()
             return unmasked
         try:

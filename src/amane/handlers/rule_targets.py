@@ -84,7 +84,7 @@ from ..aggregate.rescue import MIN_COSTAR_GROUPS, CostarReason, RescueReason
 from ..aggregate.series_gate import not_a_series_reason
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..aggregate.stale import IDENTITY_MARK, STALE_MARK, retry_decision
-from ..aggregate.tunables import actor_settings, llm_settings, scraping_settings  # (fork)
+from ..aggregate.tunables import actor_settings, llm_settings, scraping_settings, unmask_settings  # (fork)
 from ..aggregate.unmask import (
     UNEQUAL_SOURCE_REASON,
     UNRECOGNIZED_COUNT,
@@ -547,18 +547,18 @@ async def _unmask_review_films(repo: Repository, lineage: LineageStore, sources:
     return await asyncio.to_thread(_unmask_changed, rows, load_lexicon())
 
 
-def _askable_films(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]]) -> set[int]:
+def _askable_films(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]], min_fill: float) -> set[int]:
     return {
         metadata_id
         for metadata_id, _original, spans in rows
-        if any(askable(UnmaskSpan.model_validate(span)) for span in spans)
+        if any(askable(UnmaskSpan.model_validate(span), min_fill) for span in spans)
     }
 
 
 async def _unmask_scored_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
     """现行打码还原记录里有要问模型的待审处的片 (按各候选把握度重新定; 已填的处只有更高的把握度才换, 不用挑)."""
     rows = await repo.list_unmask_originals()
-    return await asyncio.to_thread(_askable_films, rows)
+    return await asyncio.to_thread(_askable_films, rows, unmask_settings().min_fill_confidence)
 
 
 def _school_kept(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]]) -> set[int]:
@@ -595,11 +595,11 @@ async def _unmask_reference_films(repo: Repository, lineage: LineageStore, sourc
     return await asyncio.to_thread(_reference_filled, rows)
 
 
-def _keep_open_films(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]]) -> set[int]:
+def _keep_open_films(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]], min_fill: float) -> set[int]:
     found: set[int] = set()
     for metadata_id, _original, spans in rows:
         parsed = (UnmaskSpan.model_validate(span) for span in spans)
-        if any(keeps_open(span) and askable(span) for span in parsed):
+        if any(keeps_open(span, min_fill) and askable(span, min_fill) for span in parsed):
             found.add(metadata_id)
     return found
 
@@ -608,7 +608,7 @@ async def _unmask_keep_films(repo: Repository, lineage: LineageStore, sources: S
     """(Q568) 现行打码还原记录里有没有可用候选的待审处的片: 没有任何候选、词表只给出盖不住紧挨汉字的一个候选、模型已把候选都否掉
     (现在交大模型问是不是审查打码)."""
     rows = await repo.list_unmask_originals()
-    return await asyncio.to_thread(_keep_open_films, rows)
+    return await asyncio.to_thread(_keep_open_films, rows, unmask_settings().min_fill_confidence)
 
 
 def _never_asked_films(rows: Sequence[tuple[int, str, Sequence[Mapping[str, object]]]]) -> set[int]:

@@ -248,7 +248,7 @@ def _refused(record: FieldUnmask, span: UnmaskSpan, choice: str) -> bool:
 def _askable_in(record: FieldUnmask, span: UnmaskSpan, min_fill: float = DEFAULT_MIN_FILL) -> bool:
     if keeps_open(span, min_fill):  # 候选都被防错规则挡下也问: 「保留原样」照样能答
         return askable(span, min_fill)
-    return askable(span) and not all(_refused(record, span, option) for option in span.options)
+    return askable(span, min_fill) and not all(_refused(record, span, option) for option in span.options)
 
 
 def _period_ends(text: str, mark_start: int, after: int) -> bool:
@@ -456,7 +456,9 @@ def _held(records: Sequence[FieldUnmask]) -> dict[SpanRef, UnmaskSpan]:
     }
 
 
-def reopen_held(records: Sequence[FieldUnmask], fresh: Sequence[FieldUnmask]) -> list[FieldUnmask]:
+def reopen_held(
+    records: Sequence[FieldUnmask], fresh: Sequence[FieldUnmask], min_fill: float = DEFAULT_MIN_FILL
+) -> list[FieldUnmask]:
     """沿用库里填字 (``unmask_word.keep_filled``) 之后, 把按模型答案填的处换回这次按规则判出的样子 (``fresh``), 好按现在的候选再判;
     这次不该问的 (来源给了写法等) 保持填着. 填着字的处这次规则给不出可用候选 (``keeps_open``, Q568) 时也保持填着: 「保留原样」只问
     没填的处, 库里已填的不因规则改了退回打码. 模型判为保留原样的处重开时带上存下的分数 (含「保留原样」), 出的题仍带这个选项,
@@ -485,9 +487,9 @@ def reopen_held(records: Sequence[FieldUnmask], fresh: Sequence[FieldUnmask]) ->
             if (
                 ref not in held
                 or new is None
-                or not askable(new)
+                or not askable(new, min_fill)
                 or new.end != span.end
-                or (span.fill is not None and keeps_open(new))
+                or (span.fill is not None and keeps_open(new, min_fill))
             ):
                 spans.append(span)
                 continue
@@ -772,7 +774,7 @@ async def resolve_with_llm(
     ``reask`` (强制重新裁决) 时不沿用, 全部重问. 已填的处怎么换、怎么退回见 ``apply_rulings``.
     (Q568) 这一轮模型把候选都否掉的处 (每个都低于下限), 同一轮接着再问一次, 候选加「保留原样」(``keeps_open``)."""
     stats = LlmUnmaskStats()
-    base = reopen_held(records, fresh)
+    base = reopen_held(records, fresh, min_fill)
     questions = build_questions(base, min_fill)
     if asker is None or not questions:
         return list(records), stats
