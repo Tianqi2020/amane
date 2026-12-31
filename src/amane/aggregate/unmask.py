@@ -1362,6 +1362,19 @@ def unmask_value(
     return unmask_text(value, others, options, lex, decisions, pool)
 
 
+def reference_picks(restored: str, spans: Sequence[UnmaskSpan]) -> tuple[str, bool]:
+    """(Q406) 把「作参考」的建议字当成选定的字填进 ``restored``, 只用来算匹配键 (分类查重按词表还原的写法对名字), 不改任何取值.
+    返回 (填后的文字, 所有处是否都已定: 已填或选出了参考字)."""
+    chars = list(restored)
+    settled = bool(spans)
+    for span in spans:
+        if span.status is UnmaskStatus.REVIEW and guards.asks_reference(span.reason) and span.suggestion:
+            chars[span.start : span.end] = list(span.suggestion)
+        elif span.status is not UnmaskStatus.APPLIED:
+            settled = False
+    return "".join(chars), settled
+
+
 def unmask_metadata(
     meta: AggregatedMetadata,
     raw: Mapping[str, Mapping[str, object]],

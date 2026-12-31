@@ -162,7 +162,7 @@ class UnmaskRejudger:
             if asking:
                 return verdict(
                     RejudgeOutcome.NEEDS_MODEL,
-                    f"需大模型 {asking} 处 (候选不止一个、没有同片证据; 大模型在刮削 / 重刮时才调)",
+                    f"需大模型 {asking} 处 (候选不止一个, 或规则 / 词表 / 证据选出的字只作参考; 大模型在刮削 / 重刮时才调)",
                     needs_model=asking,
                 )
             return verdict(RejudgeOutcome.KEEP, "仍需人工: 规则、证据与大模型都定不了的打码处")
