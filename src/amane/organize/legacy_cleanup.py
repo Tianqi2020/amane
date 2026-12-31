@@ -266,11 +266,41 @@ def _walk_files(
                 out.append(LegacyFile(path, kind, st.st_size, st.st_mtime_ns))
 
 
-def _chain_problem(path: Path, root: Path) -> LegacySkipReason | None:
+_UNREACHABLE_WINERRORS = frozenset({15, 53, 67})
+"""(fork) 盘符无效 / 网络路径找不到 / 网络名找不到: Python 报成 ``FileNotFoundError``, 其实是没连上."""
+
+
+def _is_gone(exc: OSError) -> bool:
+    """(fork) 确实不存在, 而不是一时访问不到."""
+    return (
+        isinstance(exc, FileNotFoundError | NotADirectoryError)
+        and getattr(exc, "winerror", None) not in _UNREACHABLE_WINERRORS
+    )
+
+
+def _source_dir_problem(directory: Path, root: Path) -> str | None:
+    """(fork) 源目录不能清时的说明: 空串 = 确实已经不在; 非空 = 读不出 (原始报错); None = 目录在.
+
+    只有库根读得到、目录报的是「不存在」才算已经不在: 读不出的不能标成清干净.
+    """
+    try:
+        if stat.S_ISDIR(directory.stat().st_mode):
+            return None
+    except OSError as exc:
+        if not _is_gone(exc):
+            return str(exc)
+    try:
+        root.stat()
+    except OSError as exc:
+        return f"库根读不到: {exc}"
+    return ""
+
+
+def _chain_problem(path: Path, root: Path, errors: list[str] | None = None) -> LegacySkipReason | None:
     """``path`` (库内的目录或文件) 的真实位置是否仍在库根里, 且从库根到它的每一级都不是链接.
 
     字面路径在库内、真实路径在库外只可能来自路径中的目录链接; 链接指回库内时字面路径与真实路径不同, 回收后
-    还原不到原处, 同样不碰. (fork) 某一级读不出时返回 ``OTHER_VERSION_UNKNOWN``: 没查成不是「没有链接」.
+    还原不到原处, 同样不碰. (fork) 某一级读不出时返回 ``OTHER_VERSION_UNKNOWN``: 没查成不是「没有链接」, 原始报错记进 ``errors``.
     """
     if not path_is_under(path, root):
         return LegacySkipReason.OUTSIDE_LIBRARY
@@ -283,6 +313,8 @@ def _chain_problem(path: Path, root: Path) -> LegacySkipReason | None:
             st = current.lstat()
         except OSError as exc:
             logger.warning("legacy cleanup: path level unreadable", path=str(current), error=str(exc))
+            if errors is not None:
+                errors.append(str(exc))
             return LegacySkipReason.OTHER_VERSION_UNKNOWN
         if _is_link(current, st):
             return LegacySkipReason.LINK_IN_PATH
@@ -297,7 +329,7 @@ def other_version_present(inputs: FilmInputs) -> Path | None:
     """源目录里还在的、属于同一部片的视频 (别的版本 / 分段): 视频名按番号归并后相同, 或文件名以本片视频名 / 番号开头.
 
     去向视频 (原地整理时就在这个目录) 与预告片不算.
-    (fork) 目录列不出、同名视频读不出时抛 ``OSError``: 「读不到」不是「没有」. 目录或文件已经不在才算没有.
+    (fork) 目录列不出、同名视频读不出时抛 ``OSError``: 「读不到」不是「没有」. 目录或文件确实不在才算没有 (``_is_gone``).
     """
     stem = inputs.source_video.stem
     prefixes = {stem.lower()}
@@ -309,8 +341,10 @@ def other_version_present(inputs: FilmInputs) -> Path | None:
     dest = path_key(inputs.dest_video)
     try:
         entries = _scan(inputs.source_video.parent)
-    except FileNotFoundError:
-        return None
+    except OSError as exc:
+        if _is_gone(exc):
+            return None
+        raise
     for entry in entries:
         path = Path(entry.path)
         if path.suffix.lower() not in exts or path_key(path) == dest:
@@ -323,8 +357,10 @@ def other_version_present(inputs: FilmInputs) -> Path | None:
             continue
         try:
             st = path.lstat()
-        except FileNotFoundError:
-            continue
+        except OSError as exc:
+            if _is_gone(exc):
+                continue
+            raise
         if not stat.S_ISDIR(st.st_mode):
             return path
     return None
@@ -338,13 +374,15 @@ def plan_film(inputs: FilmInputs) -> FilmPlan:
     if not path_is_under(directory, root):
         plan.film_skip = LegacySkipReason.OUTSIDE_LIBRARY
         return plan
-    if not directory.is_dir():
+    if (problem := _source_dir_problem(directory, root)) is not None:
         plan.film_skip = LegacySkipReason.SOURCE_DIR_MISSING
+        plan.film_skip_detail = problem
         return plan
-    chain = _chain_problem(directory, root)
+    errors: list[str] = []
+    chain = _chain_problem(directory, root, errors)
     if chain is not None:
         plan.film_skip = chain
-        plan.film_skip_detail = str(directory)
+        plan.film_skip_detail = f"{directory}: {errors[0]}" if errors else str(directory)
         return plan
     try:
         other = other_version_present(inputs)
@@ -526,9 +564,10 @@ def _unchanged(item: LegacyFile, library_root: Path) -> str | None:
     path = item.path
     if not path_is_under(path, library_root):
         return "不在库内"
-    chain = _chain_problem(path.parent, library_root)
+    errors: list[str] = []
+    chain = _chain_problem(path.parent, library_root, errors)
     if chain is LegacySkipReason.OTHER_VERSION_UNKNOWN:  # (fork)
-        return "上级目录读不出"
+        return f"上级目录读不出: {errors[0]}"
     if chain is not None:
         return "路径经过目录链接或已在库外"
     if any(part in RESERVED_DIRNAMES for part in path.relative_to(library_root).parts):

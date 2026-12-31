@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -370,14 +372,21 @@ def test_sync_after_write_returns_without_movie_nfo(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_unreadable_folder_gets_no_movie_nfo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """(fork) 查别的片的痕迹时读不出, 不当作「只有这一部」."""
+async def test_folder_is_read_once_so_traces_are_never_lost(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork) 查别的片的痕迹不另读一次目录: 第二次读失败时不会当成「只有这一部」."""
     folder, video = _folder(tmp_path)
+    (folder / "XYZ-999.nfo").write_text(NFO, encoding="utf-8")
+    real, reads = os.scandir, []
 
-    def broken(*_args: object) -> object:
-        raise PermissionError("offline")
+    def flaky(path: Any = ".") -> Any:
+        if Path(path) == folder:
+            reads.append(path)
+            if len(reads) > 1:
+                raise PermissionError("offline")
+        return real(path)
 
-    monkeypatch.setattr("amane.organize.legacy_assets.title_keys", broken)
-    result = await ensure_movie_nfo(video, trailer_pattern=DEFAULT_TRAILER_PATTERN)
-    assert result.outcome is MirrorOutcome.FAILED
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", flaky)
+        result = await ensure_movie_nfo(video, trailer_pattern=DEFAULT_TRAILER_PATTERN)
+    assert result.outcome is MirrorOutcome.SKIPPED_MULTI
     assert not (folder / "movie.nfo").exists()

@@ -963,8 +963,10 @@ async def return_files(
             return None
         try:
             body = await asyncio.to_thread(read_archive, undo_dir(session), record.file)
-        except ArchiveBroken, OSError:
-            return None
+        except (FileNotFoundError, ArchiveBroken) as exc:
+            raise RestoreBlocked("留档文件坏了或不在了 (可能已按保留期限清掉)") from exc
+        except OSError as exc:
+            raise RestoreBlocked("留档暂时读不了 (可能被别的程序占着), 过一会儿再试") from exc
         payload = body.get("payload") or {}
         if not (moved := payload.get("moved")) or await _guard(session, payload.get("guard", [])):
             return None

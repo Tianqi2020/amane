@@ -13,8 +13,9 @@ import pytest
 from amane import failures, task_issues
 from amane.app.alerts import AlertBoard
 from amane.config import HotSettings
-from amane.db.models import Library, MediaFile, Metadata
-from amane.handlers.file import _organized_note, execute_file_operations
+from amane.db.models import Library, MediaFile, Metadata, OrganizeIntent
+from amane.db.repository import Repository
+from amane.handlers.file import _carry_over_subtitles, _organized_note, execute_file_operations
 from amane.handlers.protocol import TaskResult
 from amane.library import TrashBatch, TrashBatchKind
 from amane.media import ResourceStore
@@ -215,3 +216,41 @@ def test_folder_unread_at_snapshot_claims_nothing_later(tmp_path: Path, monkeypa
     assert snapshot == {key: frozenset({legacy_assets.UNREAD_TITLES})}
     assert not legacy_assets.sole_title(d, video, [".mp4"], snapshot[key])
     assert legacy_assets.sole_title(d, video, [".mp4"])
+
+
+@pytest.mark.asyncio
+async def test_a_failed_subtitle_is_reported_when_carrying_over(
+    repo: Repository, tmp_path: Path, board: AlertBoard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """整理被打断后补字幕那条路, 没搬成同样要说出来."""
+    root = tmp_path / "lib"
+    library = await repo.create_library(
+        video_template="{number}/{number}.{ext}", name="lib", path=str(root), write_nfo=False, copy_resources=[]
+    )
+    assert library.id is not None
+    film = await repo.upsert_metadata("MIDV-123")
+    placed = root / "MIDV-123" / "MIDV-123.mp4"
+    placed.parent.mkdir(parents=True)
+    placed.write_bytes(b"v")
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    (inbox / "MIDV-123.srt").write_text("x")
+    media = await repo.create_media_file(library.id, path=str(placed), number="MIDV-123", metadata_id=film.id)
+    intent = OrganizeIntent(
+        media_file_id=media.id or 0,
+        source_path=str(inbox / "MIDV-123.mp4"),
+        dest_path=str(placed),
+        library_root=str(root),
+    )
+    monkeypatch.setattr(
+        subtitles,
+        "execute_organize",
+        SimpleNamespace(sync=lambda **_kw: SimpleNamespace(outcome=PlaceOutcome.FAILED, error="磁盘满", dest=None)),
+    )
+
+    async def body() -> None:
+        await _carry_over_subtitles(repo, media, intent, library, None, None)
+
+    result = await _collect(body)
+
+    assert ("MIDV-123 MIDV-123.srt", "磁盘满") in [(w.subject, w.reason) for w in result.warnings]
