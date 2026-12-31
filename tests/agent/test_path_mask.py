@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import hashlib
+import warnings
 from pathlib import Path
 
 import pytest
 from pydantic_ai import Agent, ModelRetry, RunContext, ToolFailed
+from pydantic_ai import messages as pydantic_messages
 from pydantic_ai.messages import (
     ModelMessage,
     ModelMessagesTypeAdapter,
     ModelRequest,
     ModelResponse,
+    RetryFeedbackCause,
+    RetryFeedbackPart,
+    RetryInfo,
     TextPart,
     ToolCallPart,
     ToolReturnPart,
@@ -198,6 +203,24 @@ async def test_a_new_instance_restores_library_roots_and_refuses_unknown_placeho
     result = await agent.run("看看", deps=_deps(tmp_path, repo))
     assert received == [str(tmp_path / "films") + "/a.mp4"]
     assert "can no longer be resolved" in ModelMessagesTypeAdapter.dump_json(result.all_messages()).decode()
+
+
+def test_every_kind_of_retry_is_masked() -> None:
+    """不对应工具调用的反馈、重试的工具结果、内存里残留的旧类型实例都要遮蔽."""
+    path = r"cannot open C:\Users\fakeuser\a.mp4"
+    legacy = getattr(pydantic_messages, "RetryPromptPart")  # noqa: B009  已弃用, 不直接引用
+    with pytest.warns(Warning, match="deprecated"):
+        old = legacy(path)
+    parts = [
+        RetryFeedbackPart(path, retry=RetryInfo[RetryFeedbackCause](cause="model_retry")),
+        ToolReturnPart("locate", path, "call-1", outcome="retried"),
+        old,
+    ]
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message=".*deprecated")  # replace 旧实例会再告警一次
+        masked = PathMaskCapability(words=[]).mask_messages([ModelRequest(parts=parts)], [])
+    assert [p.part_kind for p in masked[0].parts] == [p.part_kind for p in parts]
+    assert all("fakeuser" not in str(getattr(p, "content")) for p in masked[0].parts)  # noqa: B009
 
 
 def test_old_history_is_masked_without_touching_the_stored_messages() -> None:

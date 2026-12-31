@@ -31,7 +31,7 @@ from pydantic_ai.exceptions import ModelRetry
 from pydantic_ai.messages import (
     BaseToolReturnPart,
     ModelMessage,
-    RetryPromptPart,
+    RetryFeedbackPart,
     TextPart,
     ToolCallPart,
 )
@@ -210,7 +210,10 @@ class PathMaskCapability(AbstractCapability[AgentDeps]):
             return self.mask(text, roots)
 
         def masked_part(part: Any) -> Any:
-            if isinstance(part, BaseToolReturnPart | RetryPromptPart):
+            # 工具重试是 outcome='retried' 的 ToolReturnPart; 旧的 retry-prompt 实例按 part_kind 认
+            if isinstance(part, BaseToolReturnPart | RetryFeedbackPart) or (
+                getattr(part, "part_kind", None) == "retry-prompt"
+            ):
                 plain = to_jsonable_python(part.content, fallback=str)
                 new = _walk(plain, change)
                 return part if new == plain else dataclasses.replace(part, content=new)
