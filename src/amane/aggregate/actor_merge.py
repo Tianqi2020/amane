@@ -237,6 +237,11 @@ class _Matcher:
         return bool(self.keys(a) & self.keys(b))
 
 
+def name_matcher(identity: Mapping[str, ActorEntity]) -> _Matcher:
+    """(fork) 同一人判断器 (写法、括号别名与演员库实体), 供本模块之外用."""
+    return _Matcher(identity)
+
+
 def person_keys(identity: Mapping[str, ActorEntity]) -> Callable[[str], frozenset[str]]:
     """(fork) 名字 -> 同一人比较键 (写法、括号别名与演员库实体 ``#id``), 与主名单合并同一口径: 两个名字有共同的键即同一人.
 

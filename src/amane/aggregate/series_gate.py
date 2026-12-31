@@ -1,6 +1,6 @@
 """(fork) 系列取值的闸 (纯函数, 无 I/O).
 
-系列名只认官方来源 (``actor_merge.OFFICIAL_ACTOR_SITES``: DMM 及其镜像、片商官网) 给的; 官方没给系列的, 别的来源给的可以补 (前提是它不是明显不是系列名的值; 这些来源各执一词时照旧按字段链顺序取第一个). 明显不是系列名的值一律不取, 按规则判, 不写死番号:
+系列名只认官方来源 (``actor_merge.OFFICIAL_ACTOR_SITES``: DMM 及其镜像、片商官网) 给的; 官方没给系列的, 别的来源给的可以补 (前提是它不是明显不是系列名的值; 这些来源各执一词时按独立站点组多数取, 见文末). 明显不是系列名的值一律不取, 按规则判, 不写死番号:
 
 - 单个字符 (「B」): 站点把页面上的别的角标当成了系列 (官方来源也检查);
 - 省略号截断的残片 (「in…」): 站点只登记了系列名的一小截, 不是完整的系列名 (官方来源也检查); 更长的截断写法在别的来源给了以它开头的完整写法时也不取;
@@ -490,7 +490,7 @@ def build_series_gate(
     untrusted: Collection[str] = (),
     facts: FilmFacts | None = None,
 ) -> SeriesGate:
-    """``candidates``: 链上各来源 (来源键, 系列名), 按链顺序. 官方来源给的 (过形状关) 一律可取; 官方都没给时, 别的来源给的都可取 (各执一词时由字段链顺序定).
+    """``candidates``: 链上各来源 (来源键, 系列名), 按链顺序. 官方来源给的 (过形状关) 一律可取; 官方都没给时, 别的来源给的过 ``census`` 的补认关后按独立站点组多数取 (打平不取); 同一写法由几个来源给时按链顺序取.
 
     ``facts``: 本片的片商 / 厂牌 / 导演 / 发行日 (补认第一部比相似点用; 缺省只知道番号).
     ``untrusted``: 身份还没定下的来源键 (存疑的站, 或第一段没能定下主群): 即使是官方站也不享受「只认官方」的优先, 与别的来源一样按链顺序 / 多数取."""
@@ -585,10 +585,6 @@ def build_series_gate(
         }
     )
     return gate
-
-
-def _is_official(source_key: str) -> bool:
-    return source_key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES
 
 
 def series_candidates(chain_keys: Sequence[str], values: Mapping[str, str | None]) -> list[tuple[str, str]]:

@@ -34,7 +34,7 @@ from ..library.cleanup.footprint import LIKELY_VIDEO_EXTENSIONS
 from ..library.cleanup.inventory import InventoryEntryKind
 from ..library.cleanup.orphan import JunkKind, classify_junk
 from ..library.cleanup.tree_check import file_refusal, tree_refusal
-from ..library.presence import confirm_missing
+from ..library.presence import RootState, confirm_missing
 from ..library.recycle import RecycleBatch, TrashBatchKind
 from ..utils.path import is_name_surrogate, path_key
 from ..utils.settle import settle_before_cancel
@@ -278,6 +278,9 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
         moved: Sequence[tuple[Path, Path]] = (),
     ) -> None:
         found = await confirm_missing({path: str(path) for path in paths}, str(library_root))
+        # (fork) 库文件夹是空的 (盘可能没挂上): 一行不删, 意图留着, 下次启动时核对
+        if found.root is RootState.EMPTY and found.absent:
+            return
         await delete_index_rows(self._repo, self._video_info(), library_id, found.absent, moved)
         if not found.unknown:
             op_intents.done(token)

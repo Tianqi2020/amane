@@ -16,6 +16,7 @@ from amane.compilation.sound.extract import ReadStalled, take_print, video_there
 from amane.compilation.sound.match import MIN_SECONDS, compare
 from amane.compilation.sound.prints import RATE, NoSound, PrintBuilder, SoundPrint, joined
 from amane.transcode.process import ToolFailed
+from tests.helpers import LOAD_TOLERANT_TIMEOUT, wait_until
 
 from .voices import pcm, print_of, voice
 
@@ -111,12 +112,15 @@ async def test_ffmpeg_reads_the_sound_of_a_video(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_a_program_that_cannot_be_ended_is_left_behind(tmp_path: Path, cancelled: bool) -> None:
     stubborn = tmp_path / "ffmpeg"
-    stubborn.write_text("#!/bin/sh\nsleep 20 &\nsleep 20\n", encoding="utf-8")  # 后台那个一直占着输出
+    stubborn.write_text('#!/bin/sh\n: > "$0.started"\nsleep 20 &\nsleep 20\n', encoding="utf-8")  # 后台那个一直占着输出
     stubborn.chmod(0o755)
     began = time.monotonic()
-    taking = asyncio.create_task(take_print(stubborn, tmp_path / "a.mp4", patience=1, leave=0.5))
+    # 取消那一支把耐心放长: 否则机器慢时先按「卡住」结束, 取消落不到运行中的程序上
+    patience = LOAD_TOLERANT_TIMEOUT if cancelled else 1
+    taking = asyncio.create_task(take_print(stubborn, tmp_path / "a.mp4", patience=patience, leave=0.5))
     if cancelled:
-        await asyncio.sleep(0.3)
+        await wait_until((tmp_path / "ffmpeg.started").exists)
+        began = time.monotonic()
         taking.cancel()
     with pytest.raises(asyncio.CancelledError if cancelled else ReadStalled):
         await taking

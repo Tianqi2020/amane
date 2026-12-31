@@ -2976,7 +2976,7 @@
       },
       "read_password": {
         "label": "Read-only Password",
-        "description": "Password of the read-only account. The next import writes it to this account (accounts with superuser, create-role or create-database rights are not changed); until then the query connection fails"
+        "description": "Password of the read-only account. The next import writes it to this account (accounts with superuser, create-role or create-database rights, and the account the connection string logs in with, are not changed); until then the query connection fails"
       },
       "read_timeout": {
         "label": "Query Timeout (s)",
@@ -3678,6 +3678,10 @@
       "nhpedia": {
         "label": "Use NHpedia",
         "description": "Fetch actor list, aliases and works from NHpedia (one page per actor, in batches)"
+      },
+      "av_somurie_min_kept_ratio": {
+        "label": "av-somurie shrink threshold",
+        "description": "If a sync gets fewer actor categories, or a full pass sees fewer known work sources, than this share of what is stored, it is treated as a site fault and nothing is marked removed; 0 = only block empty results. Lower it if the site really removed a lot"
       },
       "auto_sync": {
         "label": "Scheduled sync",

@@ -33,6 +33,7 @@ from amane.sources.backfill import (
     write_snapshots,
 )
 from amane.sources.store import TIME_BASIS_ARCHIVE, TIME_BASIS_IMPORT_INFERRED, TIME_BASIS_TASK, decode_payload
+from tests.helpers import wait_until
 
 T1 = datetime(2026, 12, 9, 10, 0, tzinfo=UTC)
 T2 = datetime(2026, 12, 10, 10, 0, tzinfo=UTC)
@@ -987,8 +988,7 @@ async def test_cancel_while_reading_archive_is_not_masked_by_close_value_error(
     sources_runtime.set_store(store)
     try:
         task = asyncio.create_task(SourcesBackfillHandler(repo, data_dir=data).handle(SourcesBackfillPayload()))
-        while not entered.is_set():
-            await asyncio.sleep(0.01)
+        await wait_until(entered.is_set)
         task.cancel()
         try:
             with pytest.raises(asyncio.CancelledError):

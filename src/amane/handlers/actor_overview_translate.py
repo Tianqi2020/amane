@@ -394,7 +394,8 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         elif lang is None or lang == "zh" or _TARGET_LANG_CODE.get(target) == lang:
             self._finish_without_llm(record, source.text, lang, target)
             if lang == "zh" and target in _ZH_LOCALE:
-                await self._mend_japanese(record, source.text, translator, target)
+                terms = await self._terms(actor_id, actor.name, source.text, known)
+                await self._mend_japanese(record, source.text, translator, target, terms)
                 if record.status is OverviewTranslationStatus.FAILED:  # (fork)
                     self._note(result, actor.name, str(record.error_kind))
         else:
@@ -512,7 +513,12 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         return await self._repo.save_overview_translation(actor_id, expected_overview=source, record=record)
 
     async def _mend_japanese(
-        self, record: ActorOverviewTranslation, text: str, translator: OverviewTranslator, target: Language
+        self,
+        record: ActorOverviewTranslation,
+        text: str,
+        translator: OverviewTranslator,
+        target: Language,
+        terms: tuple[Sequence[str], Sequence[str], Sequence[str]],
     ) -> None:
         """(fork) 中文简介里整句没译的日文单独翻译后换回去 (原文不动, 换好的整篇存第二层).
 
@@ -520,7 +526,7 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         mended = record.translated_text or text
         for sentence in japanese_sentences(text):
             try:
-                translated = await translator.translate_overview(sentence, target)
+                translated = await self._mend_sentence(sentence, translator, target, terms)
             except Exception as exc:
                 logger.warning("actor overview mending raised", actor_id=record.actor_id, error=str(exc))
                 kind, record.error_status_code = classify_exception(exc)
@@ -528,7 +534,7 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
                 record.translated_text, record.error_kind = None, str(kind)
                 record.model, record.attempts = translator.model_name, 1
                 return
-            if translated and not still_source_language(translated, "ja"):
+            if translated:
                 mended = mended.replace(chinese_variant(sentence, target), translated.strip()).replace(
                     sentence, translated.strip()
                 )
@@ -536,6 +542,33 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
             record.status = OverviewTranslationStatus.OK
             record.translated_text = mended
             record.model = translator.model_name
+
+    async def _mend_sentence(
+        self,
+        sentence: str,
+        translator: OverviewTranslator,
+        target: Language,
+        terms: tuple[Sequence[str], Sequence[str], Sequence[str]],
+    ) -> str | None:
+        """(fork) 单独翻译一整句日文, 专名保护同 ``_translate``. 两次都没译成或没保住名字返回 ``None``: 这一句保留原文."""
+        required, aliases, glossary = terms
+        guarded = protect(sentence, required, aliases, droppable=opening_readings(sentence))
+        roles = assign_roles(guarded.terms, (*required, *aliases))
+        for attempt in (1, 2):  # 第二次跳过缓存: 第一次的坏译文已按相同键写进缓存
+            with playing(roles, attempt - 1):
+                raw = await translator.translate_overview(
+                    guarded.text, target, use_cache=attempt == 1, glossary=glossary
+                )
+            if not raw:
+                break
+            cleaned = chinese_variant(raw.strip(), target)
+            if cleaned == guarded.text or still_source_language(cleaned, "ja"):  # 还没换回名字时判
+                continue
+            restored = guarded.restore(cleaned)
+            if restored is not None and not guarded.missing(restored):
+                return restored
+            logger.info("actor overview mending altered names", attempt=attempt)
+        return None
 
     @staticmethod
     def _finish_without_llm(record: ActorOverviewTranslation, text: str, lang: str | None, target: Language) -> None:

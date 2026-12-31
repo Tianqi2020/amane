@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 import pytest_asyncio
@@ -378,3 +381,28 @@ async def test_replaced_files_are_uploaded_or_dropped(desk: Desk) -> None:
     assert [path.exists() for path in outputs] == [False, True]
     assert (await desk.status())["unsent"] == 1
     assert [item["id"] for item in await desk.items(unsent="true")] == [ids[1]]
+
+
+async def test_requeued_turn_is_reset_when_the_task_appears(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    """任务一能被认领, 转码记录就已经改好; 之后不再有迟到的写盖掉处理器记下的问题."""
+    job = await desk.job(
+        status=TranscodeStatus.DONE,
+        verdict=TranscodeVerdict.BETTER,
+        plan={"turn": {"stage": "saving", "problem": "旧问题", "tries": 3}},
+    )
+    database = desk.runtime.config.cold.data_dir / "amane.db"
+    seen: list[dict[str, Any]] = []
+    notify = desk.repo._notify_groups
+
+    def read_then_notify(groups: Any) -> None:
+        with closing(sqlite3.connect(database)) as connection:
+            [(plan,)] = connection.execute("SELECT plan FROM transcode_jobs WHERE id = ?", (job,)).fetchall()
+        seen.append(json.loads(plan)["turn"])
+        notify(groups)
+
+    monkeypatch.setattr(desk.repo, "_notify_groups", read_then_notify)
+    queued = await desk.post("/replace", {"ids": [job]}, 202)
+
+    [turn] = seen
+    assert (turn["problem"], turn["tries"], turn["task_id"]) == ("", 0, queued["task_id"])
+    assert turn["moved_at"] is not None

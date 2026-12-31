@@ -24,7 +24,8 @@ class TestMetadataBatchHttp:
     async def test_batch_delete(self, client: AsyncClient, repo: Repository):
         m1 = await repo.upsert_metadata(number="BD-001")
         m2 = await repo.upsert_metadata(number="BD-002")
-        assert m1.id is not None and m2.id is not None
+        other = await repo.upsert_metadata(number="BD-003")
+        assert m1.id is not None and m2.id is not None and other.id is not None
         resp = await client.post("metadata/batch", json={"ids": [m1.id, m2.id, 9999], "action": "delete"})
         assert resp.status_code == 200
         assert resp.json() == {
@@ -42,6 +43,7 @@ class TestMetadataBatchHttp:
             "skipped": 0,
         }
         assert (await client.post("metadata/batch", json={"ids": [], "action": "delete"})).status_code == 422
+        assert await repo.get_metadata(other.id) is not None  # 名单外的不动
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_batch_scrape(self, client: AsyncClient, repo: Repository, stop_worker: None):
