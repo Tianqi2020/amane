@@ -663,8 +663,8 @@
     "anotherPost": "Try another post",
     "accept": "The film is right, keep it",
     "replaceOld": "Remove old task and download again",
-    "replaceOldConfirm_one": "Remove {{count}} old offline task on 115: {{names}}. The links are then sent again; a removed task cannot be restored",
-    "replaceOldConfirm_other": "Remove {{count}} old offline tasks on 115: {{names}}. The links are then sent again; removed tasks cannot be restored",
+    "replaceOldConfirm_one": "Remove {{count}} old offline task on 115: {{names}}. Only the entry in 115's offline task list is removed, no files are deleted. The links are then sent again; a removed task cannot be restored",
+    "replaceOldConfirm_other": "Remove {{count}} old offline tasks on 115: {{names}}. Only the entries in 115's offline task list are removed, no files are deleted. The links are then sent again; removed tasks cannot be restored",
     "stage": {
       "running": "115 is downloading",
       "stored": "On 115",

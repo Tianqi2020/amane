@@ -621,7 +621,7 @@
       "fetched": "已取回",
       "problem": "有问题"
     },
-    "replaceOldConfirm": "要撤掉 115 上的 {{count}} 个旧离线任务: {{names}}. 撤掉后重新交链接; 撤掉的任务不能放回"
+    "replaceOldConfirm": "要撤掉 115 上的 {{count}} 个旧离线任务: {{names}}. 只从 115 的离线任务列表里撤掉, 不删任何文件. 撤掉后重新交链接; 撤掉的任务不能放回"
   },
   "discard": {
     "upload": "传到 115",
