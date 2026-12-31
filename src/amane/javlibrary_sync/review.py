@@ -281,9 +281,10 @@ class StaleDiffs(Exception):
 
 
 def snapshot(rows: Iterable[DiffRow], category: DiffCategory | None = None) -> str:
-    """(fork) 批量决定的清单版本: ``category`` (空 = 全部) 里没忽略过的差异是哪些 (类别 + 番号)."""
+    """(fork) 批量决定的清单版本: ``category`` (空 = 全部) 里没忽略过的差异是哪些 (类别 + 番号), 以及各自能选的动作
+    有没有因来源变少 (Emby 来源的看过清不掉, 来源变了清单也算变了)."""
     keys = sorted(
-        f"{row.category.value}\t{fold_key(row.number)}"
+        f"{row.category.value}\t{fold_key(row.number)}\t{int(actions_for(row) == ALLOWED[row.category])}"
         for row in rows
         if not row.skipped and (category is None or row.category is category)
     )
