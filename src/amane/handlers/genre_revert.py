@@ -123,6 +123,9 @@ async def restore_film_tags(repo: Repository, revert: MappingRevert) -> list[Met
             elif not any(r.original == name for r in records):
                 continue  # 丢掉的标签只按记录加回: 快照里有不代表标签字段当时取的是这一站
             gone = [t for t in old if t not in now and t not in justified]
+            # 只有快照原文、而旧结果别处本来就得得出: 看不出这部片的标签是从这个写法来的, 不加.
+            if not gone and not any(r.original == name for r in records):
+                continue
             at = min((tags.index(t) for t in gone), default=len(tags))
             tags = [t for t in tags if t not in gone]
             tags[at:at] = [t for t in now if t not in tags]

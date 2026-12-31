@@ -81,11 +81,14 @@ async def test_delete_mapping_restores_films_scraped_after_it_from_snapshots(
     await _map(client)
     await repo.upsert_metadata("GRW-1", tags=["NTR"], raw={"javdb": {"tags": [ALIAS]}})
     await repo.upsert_metadata("GRW-2", tags=["NTR"], raw={"javdb": {"tags": ["寝取り、寝取られ"]}})
+    both = {"javdb": {"tags": [ALIAS]}, "dmm": {"tags": ["寝取り、寝取られ"]}}
+    await repo.upsert_metadata("GRW-3", tags=["NTR"], raw=both)
 
     assert (await client.delete("genres/mappings", params={"source_name": ALIAS})).status_code == 200
 
     assert await _tags(repo, "GRW-1") == [ALIAS]
     assert await _tags(repo, "GRW-2") == ["NTR"]
+    assert await _tags(repo, "GRW-3") == ["NTR"]  # 另一站的写法本来就得出它, 不知道取的是哪一站, 不动
 
 
 async def test_revert_brings_back_a_dropped_attribute_tag(client: AsyncClient, repo: Repository) -> None:
