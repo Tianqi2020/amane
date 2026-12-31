@@ -2833,7 +2833,7 @@
       },
       "check_min_hiragana_alias": {
         "label": "平假名别名长度",
-        "description": "演员的全平假名别名至少这么长, 才要求译文原样保留; 短的多半和普通词同形"
+        "description": "演员的全平假名别名至少这么长, 才要求译文原样保留; 短的多半和普通词同形。来源署名用这个值减 1 (至少 2)"
       },
       "translate_fields": {
         "label": "翻译字段",

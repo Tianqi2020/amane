@@ -2775,7 +2775,7 @@ class LLMConfig(SettingsModel):
     """译文里不小于它、原文推不出的阿拉伯数字算凭空多出, 译文不采用."""
 
     check_min_hiragana_alias: int = Field(default=4, ge=2, le=20)
-    """演员的全平假名别名至少这么长才要求译文原样保留 (短的多半和普通词同形)."""
+    """演员的全平假名别名至少这么长才要求译文原样保留 (短的多半和普通词同形); 来源署名用这个值减 1 (至少 2)."""
 
     @field_validator("translate_fields")
     @classmethod

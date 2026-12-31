@@ -68,7 +68,7 @@ __all__ = [
     "repair_plot_entities",
 ]
 
-REJUDGE_ID = "translation-check-3"
+REJUDGE_ID = "translation-check-4"
 RELINK_ID = "translation-relink-1"
 """没开简介翻译时只补过译文记录; 整库重判 (``REJUDGE_ID``) 留到开了之后."""
 ENTITY_REPAIR_ID = "translation-entities-1"

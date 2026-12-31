@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import hashlib
+from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
 from amane.aggregate import tunables
 from amane.config import HotSettings
-from amane.enums import Language
-from amane.handlers.translate_terms import actor_terms, film_terms, source_credits
+from amane.enums import Language, MetadataField
+from amane.handlers import ScrapeHandler
+from amane.handlers.translate_terms import actor_terms, film_terms, given_name_tokens, source_credits
 from amane.lineage.translation_link import made_from_voided_text
-from amane.llm import translation_check
+from amane.llm import LLMTranslator, TranslationCache, translation_check
 from amane.llm.term_guard import protect
 from amane.llm.translation_check import check_translation, japanese_sentences
 from amane.utils.text import normalize_long_text
@@ -209,11 +212,46 @@ def test_truncated_honorific_alias_is_not_required() -> None:
     assert "るるちゃ" not in film_terms(["有栖るる"], [], ["るるちゃ"], [], "彼女の有栖るるちゃん。")[0]
 
 
-def test_other_names_inside_a_work_title_are_not_required() -> None:
-    """285: 『セフレちゃん …』是作品名."""
-    known = (["セフレちゃん"], [], [])
-    assert "セフレちゃん" not in actor_terms("架空花子", [], "2024年の『セフレちゃん かすみ』。", known)[0]
-    assert "セフレちゃん" in actor_terms("架空花子", [], "セフレちゃんと共演。", known)[0]
+def test_costar_named_inside_a_work_title_is_required() -> None:
+    """作品名里写着的合演者仍是必需名字 (『… 架空花子 架空月子』)."""
+    known = (["架空月子"], [], [])
+    assert "架空月子" in actor_terms("架空花子", [], "代表作は『W不倫 架空花子 架空月子』。", known)[0]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "臼井 さと美（うすい さとみ）として活動。",
+        "二の宮 すずか（にのみや すずか）名義。",
+        "きみの雫（きみのしずく）の別名。",
+    ],
+)
+def test_names_containing_no_or_to_are_read(source: str) -> None:
+    assert translation_check.named_readings(source)[0][0] == source.split("（")[0]
+
+
+@pytest.mark.parametrize(
+    ("actor", "plot", "name"),
+    [
+        ("響乃うた", "独自に生成した媚薬をうたに飲ませ、昏睡状態に。", "うた"),
+        ("架空ゆう", "妻のゆうは出かけた。", "ゆう"),
+        ("架空れむ", "父親とれむの関係。", "れむ"),
+        ("架空りん", "娘のりんは笑う。", "りん"),
+    ],
+)
+def test_given_name_glued_to_kanji_by_a_particle(actor: str, plot: str, name: str) -> None:
+    assert given_name_tokens([actor], plot) == [name]
+
+
+@pytest.mark.parametrize(
+    ("names", "plot"),
+    [
+        (["響乃うた"], "憎悪を抱くうただった。"),  # 送假名开头的串
+        (["ことこと"], "ご主人様のことが好き。"),  # 形式名词
+    ],
+)
+def test_okurigana_and_plain_words_are_not_given_names(names: list[str], plot: str) -> None:
+    assert given_name_tokens(names, plot) == []
 
 
 def test_voided_text_recorded_before_the_term_table_grew() -> None:
@@ -229,3 +267,16 @@ def test_nickname_inside_a_work_title_is_not_a_rewritten_name() -> None:
         "『炮友小妹 香澄』上榜, 佳澄酱。", "『セフレちゃん かすみ ー会えば』がランクイン。", bio=True
     )
     assert "name_rewritten" in _codes("赛芙蕾酱来了。", "セフレちゃんが来た。", bio=True)
+
+
+@pytest.mark.asyncio
+async def test_old_plot_cache_row_keyed_before_the_term_table_grew(tmp_path: Path) -> None:
+    """(fork, A-04) 旧原文的缓存行只有旧写法 (没换占位符) 时, 也算这部片译过."""
+    cache = TranslationCache(tmp_path / "translations.db")
+    try:
+        await cache.put("架空花子は駅へ。旧。", Language.ZH_CN, MetadataField.PLOT, "prompt", "旧译文", "m")
+        translator = LLMTranslator(AsyncMock(), cache, rate_limit=1000)
+        terms = (["架空花子"], [], [])
+        assert await ScrapeHandler._old_plot_cached(translator, ["架空花子は駅へ。旧。"], Language.ZH_CN, terms)
+    finally:
+        await cache.close()

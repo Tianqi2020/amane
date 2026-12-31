@@ -207,7 +207,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 | `llm.fallback_model` | `auto` | 翻译的备用型号, 与 `llm.model` 同一服务地址与密钥, `english_model` 出问题时也按它; 取值同 `nfo_import.fallback_model` |
 | `llm.check_min_lost_number` | 3 | (fork) 原文里不小于它的数 (年份除外) 在译文里没了: 译文照用, 排队重译 |
 | `llm.check_min_invented_number` | 10 | (fork) 译文里不小于它、原文推不出的阿拉伯数字: 译文不采用 |
-| `llm.check_min_hiragana_alias` | 4 | (fork) 演员的全平假名别名至少这么长才要求译文原样保留 |
+| `llm.check_min_hiragana_alias` | 4 | (fork) 演员的全平假名别名至少这么长才要求译文原样保留; 来源署名用这个值减 1 (至少 2) |
 
 这些字段都不进刮削来历的指纹 (`observability/provenance.py`), 改了不会让片子显示「设置已更改」. 旧配置文件没有这些键时取默认值; 默认值不写盘, 用户已存的值 (含固定型号) 不被默认值覆盖.
 

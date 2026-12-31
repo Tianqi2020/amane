@@ -2833,7 +2833,7 @@
       },
       "check_min_hiragana_alias": {
         "label": "Hiragana alias length",
-        "description": "A performer alias written only in hiragana must be kept as is when it is at least this long; shorter ones usually match ordinary words"
+        "description": "A performer alias written only in hiragana must be kept as is when it is at least this long; shorter ones usually match ordinary words. Performer credits from the source use this value minus 1 (at least 2)"
       },
       "translate_fields": {
         "label": "Fields to Translate",

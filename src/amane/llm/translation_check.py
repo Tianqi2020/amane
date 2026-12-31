@@ -239,8 +239,6 @@ _UNCOUNTED = re.compile(
 _HALF_AGE = re.compile(r"(\d0)\s*(?:歳|才)\s*(前半|半ば|中頃|後半)")
 _CLOCK = re.compile(r"(1[3-9]|2[0-4])\s*(?:時|时|:00)")
 _DOT_GROUPED = re.compile(r"(?<=[￥¥]\d{2})\.(?=\d{3}(?!\d))|(?<=[￥¥]\d)\.(?=\d{3}(?!\d))")
-"""比这小的数常并进词里 (「1人」独自、「2人」两人 / 俩), 不查丢失."""
-"""译文里原文没有的阿拉伯数字从这里起算: 一位数多是中文习惯用法 (「3P」「1对1」)."""
 
 
 def _chinese_numbers(text: str) -> set[int]:
@@ -292,14 +290,15 @@ def _other_number_issues(translated: str, source: str) -> list[Issue]:
     short = {n % 100 for n in shown if _is_year(n)}
     kept = _normalize(_DOT_GROUPED.sub("", _folded(translated)))  # 丢没丢: 与原文那边一样, 惯用写法里的数也算有
     missing = counted - shown - _numbers(kept) - _chinese_numbers(kept)
-    min_lost = tunables.llm_settings().check_min_lost_number
+    settings = tunables.llm_settings()
+    min_lost = settings.check_min_lost_number
     if lost := sorted(n for n in missing if n >= min_lost and not _is_year(n) and n not in short):
         found.append(Issue("number_lost", False, str(lost[0])))
     written = {int(n) for n in _PLAIN_INT.findall(dst)}
     if invented := sorted(
         n
         for n in written - have
-        if n >= tunables.llm_settings().check_min_invented_number
+        if n >= settings.check_min_invented_number
         and not _is_year(n)
         and not any(h % 100 == n for h in have if _is_year(h))
     ):
@@ -489,7 +488,7 @@ _NAMED_READING = re.compile(
 
 
 _LONG_TITLE = re.compile("[『《][^』》]{8,}[』》]")
-_NOT_NAME = re.compile(r"[0-9０-９：:－\-&＆]|[にはがをのでと]\s?[一-鿿ァ-ヺ]")
+_NOT_NAME = re.compile(r"[0-9０-９：:－\-&＆]|[にはがをで]\s?[一-鿿ァ-ヺ]")
 """(fork) 行首抓到的常带着前面的话 (「2003年に伊沢涼子」「旧芸名は前田 優希」): 含这些的不当名字."""
 
 

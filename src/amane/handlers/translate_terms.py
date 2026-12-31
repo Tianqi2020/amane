@@ -64,7 +64,6 @@ def _usable_alias(name: str) -> bool:
     return usable_term(name) and name not in _ORDINARY_ALIASES and not is_maker_name(name)
 
 
-_TITLE = re.compile("『[^』]*』|《[^》]*》")
 _CALLED = re.compile(f"(?<=..)(?:{HONORIFICS}|ちゃ)$")  # (fork) 「ちゃ」是资料站截断的称呼
 """带称呼的别名 (「実澪さん」「ひなこちゃん」), 称呼前至少 2 个字."""
 _LATIN_NAME = re.compile(r"[A-Z\u00c0-\u00de][A-Za-z\u00c0-\u024f .'-]{2,}")
@@ -244,7 +243,7 @@ def actor_terms(
         if usable_term(other, own=True) and squash(other) not in {squash(n) for n in required}:
             required.append(other)
         optional.append(reading)
-    for n in index.people.found(_TITLE.sub(" ", text)):  # (fork) 书名号里的是作品名
+    for n in index.people.found(text):
         (optional if len(n) <= 2 else required).append(n)
     optional += [n for n in own_aliases if _in_text(n, text)]
     optional += index.aliases.found(text)
@@ -321,20 +320,23 @@ def given_name_tokens(names: Iterable[str], text: str) -> list[str]:
     另一种假名), 后面是词界或常见助词 / 称呼 (「はるかは」「さりちゃん」), 且是本片演员某个写法 (展示名、别名) 的结尾 (比整名短、至少 2 字).
     这样的词是这位演员的名, 译文必须原样保留 (模型会把它意译成汉字); 不是名字的假名词不会是演员写法的结尾.
 
-    平假名串前面也可能连着助词 (「元モデルのひかるの」): 去掉开头一个助词的写法也算候选. 几个候选都是某个写法的结尾时, 取在那个写法里
+    平假名串前面也可能连着助词 (「元モデルのひかるの」): 去掉开头一个助词的写法也算候选. (fork) 平假名串紧挨在汉字后面
+    (「妻のゆう」「父親とれむ」) 时, 只认去掉开头助词以后的写法: 不以助词开头的多是送假名. 几个候选都是某个写法的结尾时, 取在那个写法里
     前面正好是汉字 / 另一种文字的 (「紺野ひかる」的「ひかる」), 胜过只是全假名读音的结尾 (「こんのひかる」的「のひかる」); 都一样时取靠前 (长) 的."""
     pool = [n.strip() for n in names if n and n.strip()]
     found: list[str] = []
     for start, end, kind in _kana_runs(text):
         before = text[start - 1] if start > 0 else ""
         after = text[end] if end < len(text) else ""
-        if not _boundary(before, kind):
+        glued = not _boundary(before, kind)
+        if glued and not (kind == "h" and (before == "々" or has_han(before))):
             continue
         run = text[start:end]
         ends = [run] if _boundary(after, kind) else []
         if kind == "h":  # 名与助词同是平假名时连成一串: 去掉结尾的助词 / 称呼再看
             ends += [run[: -len(p)] for p in _PARTICLES if run.endswith(p) and len(run) > len(p)]
-            ends += [t[1:] for t in list(ends) if len(t) > 1 and t[0] in _LEADING_PARTICLES]
+            headless = [t[1:] for t in ends if len(t) > 1 and t[0] in _LEADING_PARTICLES]
+            ends = [t for t in headless if t not in _PLAIN_WORDS] if glued else ends + headless
         best, level = "", 0
         for token in ends:
             if not _MIN_TOKEN <= len(token) <= _MAX_TOKEN or token in found or token in _PARTICLES:
@@ -351,6 +353,8 @@ def given_name_tokens(names: Iterable[str], text: str) -> list[str]:
 
 _LEADING_PARTICLES = frozenset("のはがをにともへでや")
 """平假名串开头可能连着的单字助词 (「…のひかる」)."""
+_PLAIN_WORDS = frozenset({"こと", "もの", "とき", "ため", "よう", "まま", "ほう", "ところ"})
+"""(fork) 「様のことが」这类形式名词: 紧挨汉字的串去掉助词后是它们时不当名 (别名「ことこと」的结尾撞上「こと」)."""
 
 
 def _tail_score(pool: Sequence[str], token: str, kind: str) -> int:
