@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from amane.aggregate import tunables
 from amane.db.embeddings import EmbeddingStore
 from amane.db.models import Resource
 from amane.db.repository import Repository
@@ -37,6 +38,13 @@ if TYPE_CHECKING:
 def _allow_test_host_names(monkeypatch: pytest.MonkeyPatch) -> None:  # (fork, Q501)
     """httpx / TestClient 用的主机名 (``test`` / ``testserver``) 不在应用的主机名白名单里."""
     monkeypatch.setenv("AMANE_ALLOWED_HOSTS", "test,testserver")
+
+
+@pytest.fixture(autouse=True)
+def _unbound_settings() -> Iterator[None]:  # (fork, Q576)
+    """建过应用的用例会把热配置挂给纯函数模块 (``aggregate/tunables``) 且不摘; 摘掉, 后面的用例改模块常数才生效."""
+    yield
+    tunables.bind(None)
 
 
 @pytest.fixture(autouse=True)
