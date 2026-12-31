@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from amane.aggregate.actor_identity import known_name_origins
-from amane.aggregate.edition_decision import EditionDecision, EditionFacts
+from amane.aggregate.edition_decision import EditionDecision, EditionFacts, conflicting_minutes, decide
 from amane.aggregate.engine import _corroborated_directors, _refresh_editions
 from amane.aggregate.maker_composite import normalize_makers, siblings_from_raw
 from amane.aggregate.media_urls import _result_ids
@@ -63,9 +63,10 @@ def test_old_nfo_runtime_does_not_change_the_file_edition() -> None:
     assert got.target is EditionKind.STANDARD
 
 
-def test_old_nfo_alone_still_has_an_edition() -> None:
-    """对照: 只有旧 NFO 一份时照旧给出版次."""
-    assert _refreshed({"local_nfo": _snap(runtime=120)}).kinds == {"local_nfo": EditionKind.STANDARD}
+def test_old_nfo_alone_gets_no_edition() -> None:
+    """只有旧 NFO 一份时不给它版次 (版本标记不按旧 NFO), 取值版次是普通版."""
+    got = _refreshed({"local_nfo": _snap(title="タイトル 特典版", runtime=120)})
+    assert got.kinds == {} and got.target is EditionKind.STANDARD
 
 
 def test_old_nfo_date_is_not_a_date_source() -> None:
@@ -134,3 +135,22 @@ def test_evidence_fill_does_not_depend_on_the_old_nfo_value(nfo_studio: str | No
     out = reconcile(nfo, online, {"dmm": _snap(studio="甲社")}, fill_sites={"studio": ["dmm"]})
     studio = next(item for item in out if item.field is MetadataField.STUDIO)
     assert (studio.online, studio.online_source) == ("甲社", "dmm")
+
+
+def test_old_nfo_runtime_does_not_decide_the_edition() -> None:
+    snaps = {
+        "dmm": _snap(title="作品 【特典版】", runtime=150),
+        "r18dev": _snap(runtime=135),
+        "local_nfo": _snap(runtime=148),
+    }
+    web = {key: data for key, data in snaps.items() if key != "local_nfo"}
+    facts = EditionFacts(seconds=148 * 60)
+    assert decide(snaps, facts) == decide(web, facts)
+
+
+@pytest.mark.parametrize(("seconds", "gap"), [(148, 13), (120, -15), (137, None)])
+def test_file_that_matches_no_web_runtime(seconds: int, gap: int | None) -> None:
+    snaps = {"dmm": _snap(runtime=135), "local_nfo": _snap(runtime=seconds)}
+    assert conflicting_minutes(snaps, EditionFacts(seconds=seconds * 60)) == gap
+    # 引擎传进来的 ``state.usable`` 里没取到的站是 None
+    assert conflicting_minutes({**snaps, "javbus": None}, EditionFacts(seconds=seconds * 60)) == gap

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 import pytest_asyncio
 
+from amane.aggregate.edition_decision import EditionTolerance
 from amane.aggregate.stale import IDENTITY_MARK, identity_mark
 from amane.config import HotSettings
 from amane.db.models import TaskType
@@ -1285,3 +1286,80 @@ def test_compare_counts_a_held_mark_that_is_gone_and_pending_costar_changes() ->
     change = {"costar_changes": costars.costar_changes}
     assert unresolved_reasons(change, stored, pending_costars=["甲野花子|page_counter"])
     assert not unresolved_reasons(change, stored, pending_costars=[])
+
+
+async def _add_file(repo: Repository, metadata_id: int, minutes: float) -> None:
+    lib = await repo.create_library(name="lib", path="/lib")
+    assert lib.id is not None
+    await repo.create_media_file(
+        lib.id, path=f"/lib/{NUMBER}.mp4", number=NUMBER, metadata_id=metadata_id, duration=minutes * 60
+    )
+
+
+async def _title_reviews(repo: Repository, metadata_id: int) -> list[str]:
+    rows, _ = await repo.list_nfo_reviews(metadata_id=metadata_id, limit=100)
+    return [r.review.reason for r in rows if str(r.review.field) == "title"]
+
+
+@pytest.mark.asyncio
+async def test_edition_conflict_review_is_listed_created_by_adopting_and_converges(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """文件比网上片长长 10 分 (超出版次容差 5%, 片长核对 10% 之内): 重算列「新增版次待审」, 采用后真的建出行, 再算就没有差异."""
+    lineage, _ = layers
+    metadata_id = await _first_scrape(repo, resource_store)
+    await _add_file(repo, metadata_id, 157)
+    payload = RecomputePayload(scope="metadata_ids", metadata_ids=[metadata_id], max_per_second=200)
+
+    handler, _ = _recompute(repo, resource_store)
+    await handler.handle(payload)
+    row = await store_api.get_result(lineage, metadata_id)
+    assert row is not None and row["status"] == "differs"
+    assert row["edition_reviews"] == ["title"] and row["legacy_reviews"] == []
+    assert await _title_reviews(repo, metadata_id) == []
+
+    adopt, _ = _handler(repo, resource_store)
+    adopted = await adopt.handle(
+        ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, offline=True, no_organize=True)
+    )
+    assert adopted.success is True
+    (reason,) = await _title_reviews(repo, metadata_id)
+    assert reason.startswith("规则: 版次待定: 文件与各来源片长冲突")
+
+    again, _ = _recompute(repo, resource_store)
+    await again.handle(payload)
+    row = await store_api.get_result(lineage, metadata_id)
+    assert row is not None and row["edition_reviews"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["none", "handled_row", "locked_title", "chosen_version", "duration_review"])
+async def test_edition_conflict_review_is_not_listed_when_already_answered(
+    repo: Repository, resource_store: ResourceStore, case: str
+) -> None:
+    from amane.db.models import NfoFieldReview, NfoReviewChoice, NfoReviewStatus
+    from amane.enums import MetadataField
+    from amane.handlers.recompute import _missing_edition_review
+
+    metadata_id = await _first_scrape(repo, resource_store)
+    await _add_file(repo, metadata_id, 190 if case == "duration_review" else 157)
+    if case == "handled_row":
+        handled = NfoFieldReview(
+            metadata_id=metadata_id,
+            field=MetadataField.TITLE,
+            status=NfoReviewStatus.MANUAL,
+            choice=NfoReviewChoice.ONLINE,
+            reason="用户选的",
+        )
+        await repo.replace_nfo_reviews(metadata_id, [handled])
+    elif case == "locked_title":
+        await repo.set_metadata_locks(metadata_id, [MetadataField.TITLE])
+    elif case == "chosen_version":
+        await repo.set_release_version_choice(metadata_id, "DOD")
+    elif case == "duration_review":
+        await repo.sync_duration_review(metadata_id, tolerance_percent=10, tolerance_minutes=5)
+    meta = await repo.get_metadata(metadata_id)
+    assert meta is not None
+
+    expected = ["title"] if case == "none" else []
+    assert await _missing_edition_review(repo, meta, EditionTolerance()) == expected

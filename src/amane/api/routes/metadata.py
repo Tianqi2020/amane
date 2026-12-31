@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, Up
 from pydantic import TypeAdapter
 
 from ...aggregate import compute_merge_updates
-from ...aggregate.edition_decision import EditionFacts, unmatched_minutes  # (fork)
+from ...aggregate.edition_decision import EditionFacts, EditionTolerance, unmatched_minutes  # (fork)
 from ...db.completeness import CompletenessState, actors_unknown, downloaded_items, resource_keys
 from ...db.completeness import evaluate as completeness_states
 from ...db.discard import DiscardedCountMismatch, DiscardRecord, PackFile
@@ -622,7 +622,12 @@ async def get_metadata(
     return MetadataDetailResponse(
         edition_gap_minutes=unmatched_minutes(
             usable_snapshots(metadata.raw or {}),
-            EditionFacts(seconds=facts.seconds, height=facts.height, name=facts.name),
+            EditionFacts(
+                seconds=facts.seconds,
+                height=facts.height,
+                name=facts.name,
+                tolerance=EditionTolerance.from_settings(config.hot.video_info),
+            ),
         ),
         internal_restore_pending=metadata.discarded_at is None and bool(await pending_internal_packs(repo, metadata)),
         completeness=[

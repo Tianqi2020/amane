@@ -460,8 +460,11 @@ def test_edition_review_reason_follows_cause() -> None:
             edition_facts=EditionFacts(seconds=236.5 * 60),
         )
 
-    # 对不上任何版本: 没有可选的东西, 不进待审 (影片页给说明)
-    assert not _rule_reviews(state(UNDECIDED_NO_MATCH, {"dmm": EditionKind.STANDARD, "mgstage": EditionKind.SPECIAL}))
+    # 对不上任何版本: 进待审, 理由写片长
+    (conflict,) = _rule_reviews(
+        state(UNDECIDED_NO_MATCH, {"dmm": EditionKind.STANDARD, "mgstage": EditionKind.SPECIAL})
+    )
+    assert "文件与各来源片长冲突" in conflict["reason"] and "重制版" not in conflict["reason"]
     (remaster,) = _rule_reviews(
         state(UNDECIDED_REMASTER, {"dmm": EditionKind.STANDARD, "mgstage": EditionKind.REMASTER})
     )

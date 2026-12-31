@@ -3400,6 +3400,15 @@ class VideoInfoConfig(SettingsModel):
     duration_tolerance_minutes: float = Field(
         default=5.0, ge=0, le=600, description="片长核对容差的绝对分钟数; 与比例算出的值取较大者"
     )
+    edition_tolerance_percent: float = Field(
+        default=5.0,
+        ge=0,
+        le=100,
+        description="(fork) 判版次时文件实测片长与来源片长的容差比例 (占来源片长的百分比); 与分钟数取较大者. 超出且判不出版次的记版次待审",
+    )
+    edition_tolerance_minutes: float = Field(
+        default=3.0, ge=0, le=600, description="(fork) 判版次容差的绝对分钟数; 与比例算出的值取较大者"
+    )
 
 
 class ReviewsConfig(SettingsModel):

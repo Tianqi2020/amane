@@ -1087,6 +1087,12 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_VIDEO_DURATION}::test_judge_reason_and_settings",
         f"{_VIDEO_DURATION}::test_settings_change_recheck_withdraws_and_adds",
     ),
+    "video_info.edition_tolerance_percent": (
+        "tests/aggregate/test_edition_decision.py::test_edition_tolerance_percent_decides",
+    ),
+    "video_info.edition_tolerance_minutes": (
+        "tests/aggregate/test_edition_decision.py::test_edition_tolerance_minutes_decides",
+    ),
     "schedule.payload.poster_upscale": (f"{_BEHAVIOR_NEW}::test_schedule_payload_reaches_enqueued_task",),
     "sr.min_short_side": ("tests/handlers/test_poster_upscale.py::test_selection_missed_failed_done_and_force",),
     "sr.outscale": ("tests/handlers/test_poster_upscale.py::test_selection_missed_failed_done_and_force",),

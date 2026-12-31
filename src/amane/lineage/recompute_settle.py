@@ -21,6 +21,7 @@ _REDO_NOTE = "等重做图片"
 _CHECKABLE_REASONS = (  # ``unresolved_reasons`` 核对得了的明细键
     "source_changes",
     "legacy_reviews",
+    "edition_reviews",
     "stale_costars",
     "stale_hashes",
     "costar_changes",
@@ -79,6 +80,7 @@ def unresolved_reasons(
     metadata: Metadata,
     *,
     legacy_reviews: Collection[str] = (),
+    missing_edition_reviews: Collection[str] = (),
     stale_costars: Collection[str] = (),
     stale_hashes: Collection[str] | None = (),
     unmask_records: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
@@ -95,6 +97,8 @@ def unresolved_reasons(
         left.append(f"来源仍记着原来的站: {'、'.join(kept)}")
     if rows := sorted(set(detail.get("legacy_reviews") or ()) & set(legacy_reviews)):
         left.append(f"旧 NFO 判定行还在: {'、'.join(rows)}")
+    if rows := sorted(set(detail.get("edition_reviews") or ()) & set(missing_edition_reviews)):  # (fork)
+        left.append(f"版次待审行仍没建: {'、'.join(rows)}")
     if names := sorted(set(detail.get("stale_costars") or ()) & set(stale_costars)):
         left.append(f"共演待审里括号残段还在: {'、'.join(names)}")
     current = {(match_key(name), reason) for name, _, reason in (item.rpartition("|") for item in pending_costars)}
@@ -154,6 +158,7 @@ async def settle_adopted(
     metadata: Metadata,
     *,
     legacy_reviews: Collection[str] = (),
+    missing_edition_reviews: Collection[str] = (),
     stale_costars: Collection[str] = (),
     stale_hashes: Collection[str] | None = (),
     unmask_records: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
@@ -185,6 +190,7 @@ async def settle_adopted(
         detail,
         metadata,
         legacy_reviews=legacy_reviews,
+        missing_edition_reviews=missing_edition_reviews,
         stale_costars=stale_costars,
         stale_hashes=stale_hashes,
         unmask_records=unmask_records,

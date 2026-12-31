@@ -156,6 +156,8 @@ def film_changes(film: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
         add("unmask_records", "", records, "补记打码还原记录")
     if reviews := extra.get("legacy_reviews"):
         add("nfo_reviews", reviews, "结案", "旧 NFO 判定行结案")
+    if reviews := extra.get("edition_reviews"):
+        add("nfo_reviews.版次待定", "", reviews, "新增版次待审行")
     return out
 
 
@@ -474,6 +476,7 @@ async def _child(job: Mapping[str, Any]) -> Any:
 
 
 async def _pick(job: Mapping[str, Any], runtime: Any, lineage: Any) -> dict[str, Any]:
+    from amane.aggregate.edition_decision import EditionTolerance
     from amane.config import ConfigManager
     from amane.handlers.facet_rule_rerun import FacetRuleRerun
     from amane.handlers.rule_targets import movie_targets
@@ -484,9 +487,11 @@ async def _pick(job: Mapping[str, Any], runtime: Any, lineage: Any) -> dict[str,
     rules = job["rules"]
     changes = [c for c in RULE_CHANGES if c.id in rules and c.subject == "movie"]
     picked_by: dict[int, list[str]] = {}
+    hot = ConfigManager.with_cold().hot
+    tolerance = EditionTolerance.from_settings(hot.video_info)
     for change in changes:
         if change.affected_only:
-            for i in await movie_targets([change.id], repo, lineage, sources):
+            for i in await movie_targets([change.id], repo, lineage, sources, edition_tolerance=tolerance):
                 picked_by.setdefault(i, []).append(change.id)
     live = sorted(await repo.live_metadata_ids())
     if job.get("numbers"):
@@ -512,7 +517,6 @@ async def _pick(job: Mapping[str, Any], runtime: Any, lineage: Any) -> dict[str,
         return 1
 
     repo.rerun_groups, repo.rerun_active, repo.create_rerun_group = no_groups, idle, capture
-    hot = ConfigManager.with_cold().hot
     rerun = FacetRuleRerun(repo, lambda: lineage, RULE_CHANGES, get_sources=lambda: sources, get_hot=lambda: hot)
     if not await rerun._queue_refetch([c.id for c in changes]):
         raise RuntimeError("补取挑片没跑成")
