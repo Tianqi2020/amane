@@ -3835,7 +3835,7 @@
       },
       "lexicon_auto": {
         "label": "Ask the model with the word-list pick when no source has it",
-        "description": "When no other source has the plain text and the word list fits only one word (or a context rule or same-film evidence decides), the pick is passed to the model as a reference instead of being filled directly; when off these are not sent to the model and go to review"
+        "description": "When no other source has the plain text, a pick by the word list (one word fits), context or a rule is passed to the model as a reference instead of being filled directly; when off those three picks are not passed on and go straight to manual review (a pick from same-film evidence is still sent to the model)"
       },
       "maker_masks": {
         "label": "Also restore makers' own masks",
@@ -3843,11 +3843,15 @@
       },
       "min_confidence": {
         "label": "Confidence threshold for model answers",
-        "description": "The model scores every candidate: exactly one at or above this value is filled, two or more go to review, and if none reaches it the highest is filled (a tie for highest goes to review)"
+        "description": "The model scores every candidate: exactly one at or above this value is filled, two or more go to review; if none reaches it, the highest is filled only when it is at least the minimum fill confidence (a tie for highest goes to review)"
+      },
+      "min_fill_confidence": {
+        "label": "Minimum confidence to fill",
+        "description": "When no candidate reaches the direct-fill confidence, the highest score must still be at least this value to be filled; below it the spot goes to review (the model thinks none is right). Spots that already have an old character keep it while in review"
       },
       "tags": {
         "label": "Restore deleted sensitive genres",
-        "description": "DMM's Japanese genres no longer list rape, gangbang, molester, training, hypnosis and drunk (r18dev keeps only English names). Add them back when the maker site, DMM's own genres or archive sites give them; the evidence (which sources, how strong) is kept in the restore record, so ones given by a single archive site can be withdrawn by source later"
+        "description": "DMM's Japanese genres no longer list rape, gangbang, molester, training, hypnosis and drunk (r18dev keeps only English names). Added back when the maker site or DMM's own genres (DMM, r18dev, MGS) give them, or at least two archive sites do; a genre given by only one archive site is not added and goes to review (it can be added per item on the review page). The evidence (which sources, how strong) is kept in the restore record"
       },
       "minor_words": {
         "label": "Also restore words about minors",
@@ -3855,7 +3859,7 @@
       },
       "tag_exclude_sources": {
         "label": "Sources not trusted for restored genres",
-        "description": "When adding back deleted genres, do not use these sources as evidence: genres only they give are no longer added (withdraw by source, e.g. when an archive site's genres prove unreliable). Already scraped titles need a rescrape; the Unmask tab on the review page shows how many titles each source added alone",
+        "description": "When adding back deleted genres, do not use these sources as evidence (e.g. when an archive site's genres prove unreliable). Already scraped titles need a rescrape; the Unmask tab on the review page shows how many titles each source gave a genre alone, which was therefore not added",
         "options": {
           "airav": "airav",
           "aurora": "aurora",

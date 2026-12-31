@@ -1103,6 +1103,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/handlers/test_actor_refresh.py::test_queue_actor_refresh_picks_actors_with_works_and_skips_queued",
     ),
     "unmask.min_confidence": ("tests/aggregate/test_unmask_llm.py::test_pick",),
+    "unmask.min_fill_confidence": ("tests/aggregate/test_unmask_llm.py::test_pick_has_a_floor",),
     "unmask.enabled": (f"{_SCRAPER}::TestScrapeUnmask::test_restores_and_records",),
     "unmask.lexicon_auto": (f"{_UNMASK}::test_options",),
     "unmask.maker_masks": (f"{_UNMASK}::test_options",),

@@ -110,6 +110,19 @@ def test_single_archive_item_records_source_and_reason() -> None:
     assert skipped is not None and skipped.items[0].status is S.KEPT and skipped.pending == 0
 
 
+def test_manual_apply_category_adds_a_single_archive_tag() -> None:
+    """只有一个收录站给、本来待审的类别: 人工定为补上 -> 按那个站的写法补进标签, 记 applied 并标人工 (用户 12-30, Q500)."""
+    tags, others = ["巨乳"], {"javlibrary": ["强奸"]}
+    codes = _codes(*tags, "强奸")
+    restore = restore_censored_tags(
+        tags, others, codes, load_lexicon(), {"bi": SpanDecision(DecisionAction.APPLY_CATEGORY)}
+    )
+    assert restore is not None and restore.tags == ["巨乳", "强奸"]
+    [item] = restore.items
+    assert (item.status, item.manual, item.reason, item.grade) == (S.APPLIED, True, "人工定为补上", G.ARCHIVE_SINGLE)
+    assert restore.pending == 0
+
+
 def test_strongest_source_wins() -> None:
     """片商官网与一个收录站写法不同时, 补官网的写法; 依据里两个来源都记下."""
     others = {"javlibrary": ["强奸"], "official": ["レイプ"]}

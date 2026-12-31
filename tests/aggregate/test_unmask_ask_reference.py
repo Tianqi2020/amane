@@ -15,7 +15,14 @@ from amane.aggregate.unmask import (
     unmask_text,
 )
 from amane.aggregate.unmask_guards import ASK_REFERENCE_REASON, asks_reference
-from amane.aggregate.unmask_llm import UnmaskQuestion, UnmaskRuling, askable, build_questions, resolve_with_llm
+from amane.aggregate.unmask_llm import (
+    UnmaskQuestion,
+    UnmaskRuling,
+    askable,
+    build_questions,
+    is_reference_held,
+    resolve_with_llm,
+)
 from amane.aggregate.unmask_word import keep_filled
 from amane.enums import MetadataField
 
@@ -113,16 +120,31 @@ async def test_failed_request_leaves_the_span_pending() -> None:
 
 
 def _filled(method: UnmaskMethod, fill: str = "漢") -> FieldUnmask:
-    span = UnmaskSpan(start=1, end=2, masked="●", context="", status=S.APPLIED, fill=fill, method=method)
+    span = UnmaskSpan(
+        start=1, end=2, masked="●", context="", status=S.APPLIED, fill=fill, method=method, options=[fill]
+    )
     return FieldUnmask(field=MetadataField.TITLE, original="痴●電車", restored="痴漢電車", spans=[span])
 
 
 @pytest.mark.parametrize("method", [M.LEXICON, M.CONTEXT, M.RULE, M.EVIDENCE])
-def test_old_rule_fill_is_asked_again_not_carried_over(method: UnmaskMethod) -> None:
-    """库里以前直接填的 (词表 / 上下文 / 规则 / 证据): 重算时不沿用, 回到参考待审、交大模型重新判."""
-    [fresh] = [_record("痴●電車")]
-    [out] = keep_filled([fresh], [_filled(method)], {})
-    assert out.restored == "痴●電車" and out.spans[0].status is S.REVIEW and askable(out.spans[0])
+def test_old_rule_fill_is_carried_over_and_marked_for_review(method: UnmaskMethod) -> None:
+    """库里以前直接填的 (词表 / 上下文 / 规则 / 证据): 重算时沿用旧字 (不退回打码), 算「待模型复核」."""
+    [out] = keep_filled([_record("痴●電車")], [_filled(method)], {})
+    assert out.restored == "痴漢電車" and out.spans[0].method is method and is_reference_held(out.spans[0])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", [M.LEXICON, M.CONTEXT, M.RULE, M.EVIDENCE])
+async def test_old_rule_fill_is_asked_and_follows_the_model(method: UnmaskMethod) -> None:
+    held = _filled(method)
+    [done], stats = await resolve_with_llm(_Asker({"漢": 0.95}), "ABC-1", "", [held], 0.8, fresh=[_record("痴●電車")])
+    assert done.restored == "痴漢電車" and done.spans[0].method is M.LLM and stats.asked == 1
+    # 模型说都不对 (分低于下限): 值里仍留旧字, 记录改待审
+    [done], _ = await resolve_with_llm(_Asker({"漢": 0.1}), "ABC-1", "", [held], 0.8, fresh=[_record("痴●電車")])
+    assert done.restored == "痴漢電車" and done.spans[0].status is S.REVIEW and done.spans[0].fill == "漢"
+    # 请求失败 / 没答: 保留旧字
+    [done], _ = await resolve_with_llm(_Asker(None), "ABC-1", "", [held], 0.8, fresh=[_record("痴●電車")])
+    assert done.restored == "痴漢電車"
 
 
 @pytest.mark.parametrize("method", [M.LLM, M.SOURCE])

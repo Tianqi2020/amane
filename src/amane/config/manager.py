@@ -3182,7 +3182,7 @@ class UnmaskConfig(SettingsModel):
     )
     lexicon_auto: bool = Field(
         default=True,
-        description="别的来源都没有原文时, 词表里只有一个词能填 (或按上下文规则、同片证据能定), 把选出的字作参考交大模型判 (不再直接填); 关闭后这些不问大模型、留给人审核",
+        description="别的来源都没有原文时, 词表唯一 / 上下文 / 规则选出的字作参考交大模型判 (不再直接填); 关闭后这三类选出的字不作参考、不问大模型, 直接进人工审核 (同片证据选出的字仍交大模型判)",
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
     maker_masks: bool = Field(
@@ -3194,12 +3194,19 @@ class UnmaskConfig(SettingsModel):
         default=0.8,
         ge=0,
         le=1,
-        description="问大模型时它给每个候选打把握度: 恰好一个达到这个值就填它, 两个以上达到则进待审, 一个都没达到填最高的 (并列进待审)",
+        description="问大模型时它给每个候选打把握度: 恰好一个达到这个值就填它, 两个以上达到则进待审; 一个都没达到时, 最高分不低于「最低填入把握度」才填最高的 (并列进待审)",
+        json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
+    )
+    min_fill_confidence: float = Field(  # (fork)
+        default=0.2,
+        ge=0,
+        le=1,
+        description="问大模型时, 没有候选达到「直接填的把握度」, 最高分也要不低于这个值才填它; 低于它进待审 (模型认为都不对; 库里已有旧字的审核期间保留旧字). 用户 12-31 定下限 0.2",
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
     tags: bool = Field(
         default=True,
-        description="补回来源站整词删掉的敏感类别 (DMM 日文分类不给 レイプ、輪姦、痴漢 等): 片商官网、DMM 系自己的类别或收录站给了就补, 依据 (来源与分级) 记在还原记录里",
+        description="补回来源站整词删掉的敏感类别 (DMM 日文分类不给 レイプ、輪姦、痴漢 等): 片商官网或 DMM 系 (DMM、r18dev、MGS) 自己的类别给了就补, 收录站要两个以上给了才补, 只有一个收录站给的不补、记待审 (审核页可逐条补上); 依据 (来源与分级) 记在还原记录里",
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
     minor_words: bool = Field(
@@ -3215,7 +3222,7 @@ class UnmaskConfig(SettingsModel):
 
     tag_exclude_sources: list[SiteName] = Field(
         default_factory=list,
-        description="补回被删的类别时不采信这些来源: 只有它们给了的类别不再补 (按来源撤回, 比如发现某个收录站的类别不可靠); 已刮的影片重刮后生效",
+        description="补回被删的类别时不采信这些来源 (比如发现某个收录站的类别不可靠); 已刮的影片重刮后生效",
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
 

@@ -266,14 +266,26 @@ function TagRow({
         })}
       </Text>
       {decided == null ? (
-        <Button
-          size="compact-xs"
-          variant="default"
-          disabled={busy}
-          onClick={() => decide(record, -1, item.code, "skip_category")}
-        >
-          {t("unmask.actions.skipCategory")}
-        </Button>
+        <>
+          {item.status === "review" && (
+            <Button
+              size="compact-xs"
+              variant="light"
+              disabled={busy}
+              onClick={() => decide(record, -1, item.code, "apply_category")}
+            >
+              {t("unmask.actions.applyCategory")}
+            </Button>
+          )}
+          <Button
+            size="compact-xs"
+            variant="default"
+            disabled={busy}
+            onClick={() => decide(record, -1, item.code, "skip_category")}
+          >
+            {t("unmask.actions.skipCategory")}
+          </Button>
+        </>
       ) : (
         <Button
           size="compact-xs"

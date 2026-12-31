@@ -14,7 +14,7 @@ Reluctant、G*******g、Groping、Training、H*******m、D***k Girl), 旧 NFO �
 补进去的是证据最强那个来源的原写法 (如官网的「レイプ」、r18dev 的「Reluctant」), 之后照常过类别收敛.
 标签自己的来源与旧 NFO 不当证据. 来源快照只读, 补了什么、凭什么都记下来, 可按快照重算.
 
-人工判定 (``DecisionAction.SKIP_CATEGORY``, 以类别代码为键, 同组任一代码对上即算) 让这一类不补, 记成 ``kept``;
+人工判定 (``DecisionAction.SKIP_CATEGORY``, 以类别代码为键, 同组任一代码对上即算) 让这一类不补, 记成 ``kept``; ``APPLY_CATEGORY`` 让只有一个收录站给的 (本来待审的) 类别按那个站的写法补上, 记成 ``applied`` 并标人工;
 设置 ``unmask.tag_exclude_sources`` 里的来源由调用方从 ``others`` 里去掉, 只靠它们的类别因此不补.
 """
 
@@ -103,7 +103,7 @@ def restore_censored_tags(
     decisions: Mapping[str, SpanDecision] | None = None,
 ) -> TagRestore | None:
     """补回 ``tags`` 缺的敏感类别. ``others`` = 来源 → 它的标签 (见 ``source_tags``); ``codes`` = 标签 → 类别代码.
-    ``decisions`` = 类别代码 → 人工判定.
+    ``decisions`` = 类别代码 → 人工判定 (不补 ``SKIP_CATEGORY``、补上 ``APPLY_CATEGORY``; 同组任一代码对上即算, 不补优先).
 
     没有可补、没有待审也没有人工判定过的类别时返回 ``None``.
     """
@@ -143,6 +143,24 @@ def restore_censored_tags(
                     manual=True,
                 )
             )
+            continue
+        applied_by_hand = any(
+            (decision := (decisions or {}).get(c)) is not None and decision.action is DecisionAction.APPLY_CATEGORY
+            for c in group
+        )
+        if applied_by_hand:
+            items.append(
+                TagRestoreItem(
+                    status=UnmaskStatus.APPLIED,
+                    code=code,
+                    tag=sites[best],
+                    grade=grade,
+                    sources=dict(sorted(sites.items())),
+                    reason="人工定为补上",
+                    manual=True,
+                )
+            )
+            added.append(sites[best])
             continue
         if grade is SourceGrade.ARCHIVE_SINGLE:
             items.append(
