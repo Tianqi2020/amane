@@ -4,13 +4,15 @@ import asyncio
 import time
 from contextlib import suppress
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlalchemy.exc import OperationalError
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from amane.config import HotSettings
 from amane.db.models import RESULT_ERROR_KIND_KEY, Task, TaskErrorKind, TaskStatus, TaskType
+from amane.handlers import ScrapePayload
 from amane.handlers.protocol import FollowupTask, TaskHandler, TaskResult
 from amane.scheduler import worker as worker_module
 from amane.scheduler.worker import CANCEL_ERROR, SHUTDOWN_ERROR, AsyncWorker
@@ -82,6 +84,48 @@ async def stop_worker(worker: AsyncWorker) -> None:
     worker.retire()
     await worker.wait_stopped()
     await worker.shutdown_active()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("stop", ["held", "paused"])
+async def test_worker_does_not_claim_a_type_held_while_the_claim_was_waiting(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch, stop: str
+) -> None:
+    """(fork) 认领用的排除清单是等写锁之前算的: 其间扣住类型 / 按下暂停后建出的任务, 不能被这一次认领领走."""
+    hot = HotSettings()
+    hot.worker.fair_share = False  # 一轮只认领一次: 开着时第一次是只取高优先级的那次, 本来就领不到
+    tracker = Tracker()
+    real_claim = repo.claim_next_task
+    created: list[int] = []
+    claimed_after = asyncio.Event()
+
+    async def claim(*args: Any, **kwargs: Any) -> Task | None:
+        first = not created
+        if first:  # worker 这一轮的排除清单已经算好, 这时才扣住并建任务
+            if stop == "held":
+                hot.worker.held_types = [TaskType.SCRAPE]
+            else:  # 暂停后放行: 放行不能让卡着的这次认领在暂停状态下开跑
+                worker.set_paused(True)
+                hot.worker.held_types = []
+            task = await repo.create_task(task_type=TaskType.SCRAPE, payload=ScrapePayload(number="HELD-1"))
+            assert task.id is not None
+            created.append(task.id)
+        result = await real_claim(*args, **kwargs)
+        if first:
+            claimed_after.set()
+        return result
+
+    monkeypatch.setattr(repo, "claim_next_task", claim)
+    worker = AsyncWorker(
+        repo=repo, handlers={TaskType.SCRAPE: SuccessHandler(tracker)}, poll_interval=0.05, get_hot=lambda: hot
+    )
+    worker.start()
+    try:
+        await asyncio.wait_for(claimed_after.wait(), timeout=LOAD_TOLERANT_TIMEOUT)
+        task = await repo.get_task(created[0])
+        assert task is not None and task.status is TaskStatus.QUEUED
+    finally:
+        await stop_worker(worker)
 
 
 @pytest.mark.asyncio(loop_scope="function")

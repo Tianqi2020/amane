@@ -145,7 +145,7 @@ def test_commit_failure_midway_leaves_only_reported_orphans(
     def broken(path: object, *args: object, **kwargs: object) -> None:
         raise OSError("locked by another process")
 
-    monkeypatch.setattr(undo_module.shutil, "rmtree", broken)
+    monkeypatch.setattr(undo_module, "rmtree_nofollow", broken)
     result = commit_journal(test_mode_journal)
 
     assert test_mode_journal.effective_entries() == []  # 账本已先清掉

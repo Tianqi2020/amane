@@ -607,6 +607,7 @@ def build_translation_rows(
                 "cache_hit": 1 if event.cache_hit else 0,
                 "translated_at": event.translated_at.isoformat() if event.translated_at else None,
                 "retry_strategy": event.retry_strategy,
+                "fallback_from": event.fallback_from,
             }
         )
     return rows

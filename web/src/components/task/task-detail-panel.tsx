@@ -150,13 +150,21 @@ export function TaskDetailPanel({ task, linkKey, actions }: TaskDetailPanelProps
       ) : null}
 
       {isTerminal && detail != null ? (
-        <TaskResultPanel
-          result={detail.result ?? null}
-          headline={task.error}
-          failed={task.status === "failed" && !task.cancelled} // (fork) 取消不当失败
-          taskId={task.id}
-          rescueFailures={detail.rescue_failures ?? []}
-        />
+        <>
+          {/* (fork) 途中换过备用型号 */}
+          {detail.llm_fallbacks && (
+            <Text size="sm" c="dimmed">
+              {detail.llm_fallbacks}
+            </Text>
+          )}
+          <TaskResultPanel
+            result={detail.result ?? null}
+            headline={task.error}
+            failed={task.status === "failed" && !task.cancelled} // (fork) 取消不当失败
+            taskId={task.id}
+            rescueFailures={detail.rescue_failures ?? []}
+          />
+        </>
       ) : null}
 
       {task.type === "review_rejudge" && task.status === "failed" ? (

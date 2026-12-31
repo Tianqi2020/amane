@@ -570,6 +570,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         translation_cache=translation_cache,
         translation_coalescer=translation_coalescer,
         web_client=web_client,
+        ruling_store=ruling_store,  # (fork)
     )
     forum_hub = ForumHub(cold.data_dir, alerts=alerts)  # (fork)
     surfshark_nodes = node_catalog(exit_health, cold.data_dir)  # (fork)
