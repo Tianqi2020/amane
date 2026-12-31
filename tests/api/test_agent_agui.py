@@ -24,6 +24,7 @@ from pydantic_ai.toolsets import AbstractToolset, FunctionToolset
 from pydantic_ai.ui.ag_ui import AGUIAdapter
 from structlog.testing import capture_logs
 
+from amane import secret_scrub
 from amane.agent.rows import (
     AguiEventRow,
     ApprovalsRow,
@@ -1089,8 +1090,11 @@ async def test_writes_made_in_a_turn_are_recorded_as_the_agent(
     assert [r.operator for r in await repo.list_genre_mappings() if r.source_name == "写法甲"] == ["api:agent"]
 
 
+@pytest.mark.parametrize("adapter_raises", [False, True])
 @pytest.mark.asyncio
-async def test_failed_turn_is_logged_with_secrets_masked(app: FastAPI, client: AsyncClient) -> None:
+async def test_failed_turn_is_logged_with_secrets_masked(
+    adapter_raises: bool, app: FastAPI, client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """模型服务把密钥回显在报错里: 日志、发给页面的事件与落盘记录都只见遮蔽后的文字, 且日志要有这一条."""
     secret = "sk-test-RC1-0123456789abcdef"
     service = await service_of(app, client)
@@ -1102,6 +1106,14 @@ async def test_failed_turn_is_logged_with_secrets_masked(app: FastAPI, client: A
         yield ""
 
     _install_agent(service, boom)
+    if adapter_raises:  # 适配器自己抛出时走另一条分支
+
+        async def failing_stream(self: object, **kwargs: object) -> AsyncIterator[object]:
+            raise RuntimeError(f"stream broke with {secret}")
+            yield None
+
+        monkeypatch.setattr(AGUIAdapter, "run_stream", failing_stream)
+    monkeypatch.setattr(secret_scrub, "_pattern", secret_scrub._pattern)  # 结束后还原全局密钥表
     register_secrets({"llm": {"api_key": secret}})
     with capture_logs() as logs:
         events = await _run(client, session.id, [_user("在吗")])

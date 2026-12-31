@@ -153,3 +153,10 @@ def test_interrupted_meta_write_keeps_the_session_readable(tmp_path: Path, monke
         store.write_meta({"title": "新的标题"})
     monkeypatch.undo()
     assert SessionStore(tmp_path / "meta").read_meta()["title"] == "原来的"
+
+
+def test_unreadable_meta_counts_as_empty(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    store._meta_path.parent.mkdir(parents=True, exist_ok=True)
+    store._meta_path.write_text('{"turn_run', encoding="utf-8")
+    assert store.read_meta() == {}

@@ -125,8 +125,22 @@ class CliAnswer:
 _BLOCK_MARKERS = ("safeguards flagged", "flagged this message", "usage policy")
 
 
-_WRAPPER_SUFFIXES = frozenset({".cmd", ".bat"}) if sys.platform == "win32" else frozenset()
 _KILL_TIMEOUT = 20.0
+
+
+def _kill_tree(pid: int) -> None:
+    """``taskkill /T /F``; 杀不成只记日志."""
+    taskkill = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32" / "taskkill.exe"
+    try:
+        subprocess.run(
+            [str(taskkill), "/T", "/F", "/PID", str(pid)],
+            capture_output=True,
+            timeout=_KILL_TIMEOUT,
+            creationflags=_CREATE_NO_WINDOW,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        logger.warning("taskkill failed", error_type=type(e).__name__)
 
 
 def _run_tree(
@@ -145,16 +159,15 @@ def _run_tree(
     ) as proc:
         try:
             stdout, stderr = proc.communicate(input, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            subprocess.run(
-                ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
-                capture_output=True,
-                timeout=_KILL_TIMEOUT,
-                creationflags=_CREATE_NO_WINDOW,
-                check=False,
-            )
-            proc.kill()
-            stdout, stderr = proc.communicate(timeout=_KILL_TIMEOUT)
+        except subprocess.TimeoutExpired as expired:
+            try:
+                _kill_tree(proc.pid)
+            finally:
+                proc.kill()  # taskkill 起不来也要杀掉直接子进程, 否则退出 ``with`` 时一直等它
+            try:
+                stdout, stderr = proc.communicate(timeout=_KILL_TIMEOUT)
+            except subprocess.TimeoutExpired:  # 别的进程还占着管道
+                stdout, stderr = expired.stdout, expired.stderr
             raise subprocess.TimeoutExpired(args, timeout, output=stdout, stderr=stderr) from None
     return subprocess.CompletedProcess(args, proc.returncode, stdout, stderr)
 
@@ -361,8 +374,8 @@ class ClaudeCliClient:
         """在工作线程里跑一次; 不抛异常."""
         try:
             self._workdir.mkdir(parents=True, exist_ok=True)
-            # (fork) .cmd / .bat 包装底下还有真正干活的进程, 超时要连它一起杀
-            run = _run_tree if Path(args[0]).suffix.lower() in _WRAPPER_SUFFIXES else subprocess.run
+            # (fork) 底下可能还有占着输出管道的子进程, 超时要连它一起杀
+            run = _run_tree if sys.platform == "win32" else subprocess.run
             proc = run(
                 args,
                 input=user.encode("utf-8"),

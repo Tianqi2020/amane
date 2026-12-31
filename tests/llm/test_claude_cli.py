@@ -82,6 +82,7 @@ def fake_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> Any:
     def install(*responses: Any, delay: float = 0.0) -> FakeRun:
         fake = FakeRun(*responses, delay=delay)
         monkeypatch.setattr(claude_cli.subprocess, "run", fake)
+        monkeypatch.setattr(claude_cli, "_run_tree", fake)  # (fork) Windows 走它
         return fake
 
     monkeypatch.setattr(claude_cli.shutil, "which", lambda name: f"/fake/{name}")
@@ -772,3 +773,22 @@ def test_timeout_returns_promptly_when_claude_is_a_cmd_wrapper(tmp_path: Path) -
 
     assert outcome.error.startswith("timeout"), outcome
     assert time.monotonic() - begun < 9
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 专有: taskkill")
+def test_timeout_still_returns_when_taskkill_cannot_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise OSError("no taskkill")
+
+    monkeypatch.setattr(claude_cli.subprocess, "run", broken)
+    begun = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        claude_cli._run_tree(
+            [sys._base_executable, "-c", "import time; time.sleep(30)"],
+            input=b"",
+            timeout=1.0,
+            cwd=tmp_path,
+            env=dict(os.environ),
+            creationflags=0x08000000,
+        )
+    assert time.monotonic() - begun < 15

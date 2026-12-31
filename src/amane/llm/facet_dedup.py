@@ -21,10 +21,9 @@ from ..db.models import FacetKind
 from ..enums import MetadataField
 from . import offline
 from .adjudicator import is_refusal
-from .claude_cli import CLI_CANNOT_RUN, CLI_TIMEOUT, ClaudeCliClient
-from .failures import TranslationFailureKind, classify_exception, record_failure
+from .claude_cli import ClaudeCliClient
 from .fallback import FailureCause
-from .router import CliSide, HttpSide, ModelRouter, TaskRoute, task_settings, usable
+from .router import CliSide, HttpSide, ModelRouter, TaskRoute, record_routed_failure, task_settings, usable
 
 logger = structlog.get_logger()
 
@@ -184,12 +183,6 @@ def _system_prompt(kind: FacetKind) -> str:
     return SYSTEM_PROMPT.format(label=label)
 
 
-_CLI_FAILURES = {
-    CLI_TIMEOUT: TranslationFailureKind.TIMEOUT,
-    CLI_CANNOT_RUN: TranslationFailureKind.UNREACHABLE,
-}  # (fork) 键是 Claude Code 的失败类别短词
-
-
 class _RoutedFacetGrouper:
     """按任务路由分组: 主用拒答或出错时用同样的提示词问备用型号; 每次调用都记型号."""
 
@@ -209,12 +202,9 @@ class _RoutedFacetGrouper:
         offline.check("facet_dedup")
         routed = await self._route.ask(f"facet:{kind}", system, user, check)
         await self._route.log(routed, f"{kind}: {', '.join(names)}", always=True)
+        record_routed_failure(MetadataField.TAGS, routed)  # (fork) 连不上时任务结束后自动再试
         if routed.error is not None:
-            record_failure(MetadataField.TAGS, *classify_exception(routed.error))  # (fork) 连不上时任务结束后自动再试
             return None
-        failure = routed.answer.failure
-        if routed.answer.text is None and failure is not None:  # (fork) Claude Code 不抛异常, 同样记下失败
-            record_failure(MetadataField.TAGS, _CLI_FAILURES.get(failure.label, TranslationFailureKind.OTHER))
         return parse_groups(routed.answer.text, names)
 
 

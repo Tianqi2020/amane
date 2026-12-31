@@ -42,7 +42,7 @@ RateLimiters → WebClient → HttpClient → CrawlerFactory
   → AgentService.rebuild (仅换 Agent 工厂 / 缓存参数)
 ```
 
-`logging.level` 在 rebuild 内直接修改 logger, 不依赖对象重建. (fork) `logging.capture_body_max_mb` (默认 256, 1–10240) 是每个任务内存里留存的 HTTP 响应正文上限, 任务开始时读取.
+`logging.level` 在 rebuild 内直接修改 logger, 不依赖对象重建. (fork) `logging.capture_body_max_mb` (默认 256, 1–10240) 是每个任务内存里留存的 HTTP 响应正文上限, 任务开始时读取; 并发任务各算各的, 总占用相加.
 
 日志保留 (用户 2026-12 定, `observability/log_retention.py`): `logging.retention_days` (默认 7)、`keep_below_value` + `keep_below_unit` (默认 1 GB)、`max_total_value` + `max_total_unit` (默认 30 GB, 单位 KB / MB / GB, 1 KB = 1024 B, 「全部保留」不得大于上限). 日志目录总量不超过「全部保留」时不删; 超过时先删早于保留天数的条目 (最旧的先删, 删到不超过「全部保留」为止), 仍超过上限再不管天数从最旧的删. 可删条目: 已结束任务的 `tasks/task-{id}`、轮转出去的 `app.log.N` / `request.log.N`、旧启动器留下的 `archive/<YYYYMMDD-HHMMSS>` (只认这个名字格式, `archive/` 下其它东西只计总量不删); 当前日志、排队中 / 执行中任务的目录、修改时间在 10 分钟内的条目只计总量不删. 数值上限 10 TB (不接受 inf / nan), 天数上限 3650. 由 `TrashJanitor` 循环执行 (启动后 2 分钟, 之后每 6 小时), 读当下设置, 改动无需重启.
 
@@ -202,7 +202,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 | `nfo_import.fallback_skip_minutes` | 30 | 0 ~ 1440. 主用型号不存在 / 下线后, 这么多分钟内直接用备用 |
 | `nfo_import.task_models` | 空 | 按任务覆盖, 键只许 `config/manager.py::LlmTask` (`fields` / `unmask` / `review_suggest` / `facet_dedup` / `genre` / `series_kind`), 未知键 PATCH 422、从磁盘读时剔除. 值为 `TaskModel`: `provider` (缺省 = 跟随统一)、`model` (空 = 跟随统一)、`fallback_model` (缺省 = 跟随统一, 空串 = 这项不用备用, 其余同上). API 地址与密钥只有统一那一份. PATCH 按任务键合并, 删掉一项给 `null` |
 | `llm.fallback_model` | `auto` | 翻译的备用型号, 与 `llm.model` 同一服务地址与密钥, `english_model` 出问题时也按它; 取值同 `nfo_import.fallback_model` |
-| `llm.refusal_english_max_chars` | 480 | 80 ~ 5000. 开头像拒答的英文答复, 不超过这么多字符且不超过 4 句才认作拒答; 超过它的真英文拒答会被当成译文写入 |
+| `llm.refusal_english_max_chars` | 480 | 80 ~ 5000. 开头像拒答的英文答复, 不超过这么多字符且不超过 4 句才认作拒答; 超过它的真英文拒答会被当成译文写入; 调高会把更长的正常英文也当成拒答; 改值立刻影响已存译文的判定 |
 
 这些字段都不进刮削来历的指纹 (`observability/provenance.py`), 改了不会让片子显示「设置已更改」. 旧配置文件没有这些键时取默认值; 默认值不写盘, 用户已存的值 (含固定型号) 不被默认值覆盖.
 

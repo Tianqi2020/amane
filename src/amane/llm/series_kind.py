@@ -23,9 +23,8 @@ from ..enums import MetadataField
 from . import offline
 from .adjudicator import is_refusal
 from .claude_cli import ClaudeCliClient
-from .failures import classify_exception, record_failure
 from .fallback import FailureCause
-from .router import CliSide, HttpSide, ModelRouter, TaskRoute, task_settings, usable
+from .router import CliSide, HttpSide, ModelRouter, TaskRoute, record_routed_failure, task_settings, usable
 
 logger = structlog.get_logger()
 
@@ -215,8 +214,8 @@ class _RoutedSeriesKindJudge:
         offline.check("series_kind")
         routed = await self._route.ask("series_kind", SYSTEM_PROMPT, user, check)
         await self._route.log(routed, ", ".join(q.number for q in questions), always=True)
+        record_routed_failure(MetadataField.SERIES, routed)  # (fork) 连不上时任务结束后自动再试
         if routed.error is not None:
-            record_failure(MetadataField.SERIES, *classify_exception(routed.error))  # (fork) 连不上时任务结束后自动再试
             return None
         return parse_rulings(routed.answer.text, questions)
 

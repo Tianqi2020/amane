@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-import structlog
+import structlog  # (fork)
 from ag_ui.core import (
     BaseEvent,
     InputContent,
@@ -79,7 +79,7 @@ from ...secret_scrub import redact_text  # (fork)
 from ..deps import AgentDep, RepoDep, RuntimeDep
 from ..models.agent import AgentCancelResponse
 
-logger = structlog.get_logger()
+logger = structlog.get_logger()  # (fork)
 router = APIRouter(tags=["agent"])
 
 SSE_CONTENT_TYPE = "text/event-stream"

@@ -111,7 +111,9 @@ def build_model(config: AgentConfig) -> Model:
     )
 
 
-def build_agent(config: AgentConfig) -> Agent[AgentDeps, str | DeferredToolRequests] | None:
+def build_agent(
+    config: AgentConfig, *, path_mask: PathMaskCapability | None = None
+) -> Agent[AgentDeps, str | DeferredToolRequests] | None:
     """thinking / max_tokens 经每回合 model_settings 注入."""
     if not config.api_key:
         return None
@@ -127,7 +129,7 @@ def build_agent(config: AgentConfig) -> Agent[AgentDeps, str | DeferredToolReque
         toolsets=[build_explore_toolset()],
         capabilities=[
             ToolNameAlias(),
-            PathMaskCapability(),  # (fork) 本机路径不发给模型
+            path_mask or PathMaskCapability(),  # (fork) 本机路径不发给模型
             build_tool_schema_capability(),
             *build_capabilities(),
         ],

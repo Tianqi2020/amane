@@ -1,6 +1,7 @@
 """系列清单作品种类的大模型判定 (``llm/series_kind.py``): 提示、解析、按字数分批、请求方式切换."""
 
 import json
+from typing import cast
 
 import pytest
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
@@ -9,8 +10,9 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from amane.config import NfoImportConfig, NfoLlmProvider
 from amane.db.models import SeriesWorkKind
 from amane.llm import offline
-from amane.llm.claude_cli import CliAnswer
+from amane.llm.claude_cli import ClaudeCliClient, CliAnswer
 from amane.llm.failures import TranslationFailureKind, collect_failures
+from amane.llm.fallback import CLI_UNREACHABLE
 from amane.llm.series_kind import (
     ClaudeCliSeriesKindJudge,
     KindQuestion,
@@ -200,4 +202,15 @@ async def test_failed_request_is_recorded() -> None:
 
     with collect_failures() as recorder:
         assert await LLMSeriesKindJudge(FunctionModel(refuse)).judge([_q("AAA-001")]) is None
+    assert [event.kind for event in recorder.failures] == [TranslationFailureKind.UNREACHABLE]
+
+
+@pytest.mark.asyncio
+async def test_failed_cli_request_is_recorded() -> None:
+    class _Down(_Client):
+        async def ask_answer(self, label: str, system: str, user: str, **kwargs: str) -> CliAnswer:
+            return CliAnswer(None, failure=CLI_UNREACHABLE)
+
+    with collect_failures() as recorder:
+        assert await ClaudeCliSeriesKindJudge(cast("ClaudeCliClient", _Down(None))).judge([_q("AAA-001")]) is None
     assert [event.kind for event in recorder.failures] == [TranslationFailureKind.UNREACHABLE]
