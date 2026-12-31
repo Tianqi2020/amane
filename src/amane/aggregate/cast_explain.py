@@ -57,7 +57,7 @@ COSTAR_ADD_REASONS: Final[Mapping[str, Reason]] = {
 - ``profile_backed`` 不是「她的资料页列了本片」, 是只有一个站点组列了、演员库里她不是占位、没有冲突, 所以归单一来源;
 - ``list_backed`` 的说明明说她自己的作品表没列本片, ``unverified_credit`` (``ADOPTED``) 是官方署名查无其人、换上别的来源写的真人,
   都不是别名对上, 按列她的组数归单一 / 多个来源;
-- ``page_unmatched_listed`` 是待审行, 但人按 ``actor_pages`` 留在名单里."""
+- ``page_unmatched_listed`` 是待审行; 改版 (Q517) 前的记录里人按 ``actor_pages`` 留在名单里."""
 
 COSTAR_REMOVE_REASONS: Final[Mapping[str, Reason]] = {
     "single_source": Reason.SINGLE_SOURCE_SCREENED,

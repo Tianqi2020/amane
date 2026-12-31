@@ -15,7 +15,7 @@ DMM / MGS 只列一部分而素人百科更全时取百科). **不收或去掉�
 用户采纳过的、带变性者标记的不动; 只有 JavLibrary 列的维持 ``reference_only`` 待审. 结案是把共演记录记成 ``withdrawn``, 不删行, 可在待审里
 采纳翻案; 来源没变重刮不再挂待审. 影片来源都没列、演员页作品表有本片的人, 没有反证就补进名单 (``actor_pages``, 一个页面也算; 只写名的先待审; 补完超过片名人数的
 全部记 ``count_mismatch`` 待审). 页面上这条认不认得是本片看日期、时期和片商 (``aggregate/page_film.py``); 认不得的不自动补 (``page_unmatched``),
-已在名单里的不自动撤下、另记待审 (``page_unmatched_listed``). 自动补还要: 那一页的身份记录核对过 (``accepted`` 且 ``confirmed``, 否则 ``page_unverified``), 且没有反证
+认不出页面那条是本片的, 库里名单上有她也撤下记待审 (``page_unmatched_listed``, Q517). 自动补还要: 那一页的身份记录核对过 (``accepted`` 且 ``confirmed``, 否则 ``page_unverified``), 且没有反证
 (``aggregate/cast_counter.py``, 否则 ``page_counter``). 条目点到了名单上的人、却漏了名单上多源一致的人又另列了影片来源和本人资料页都没有本片的人,
 也算反证 (``_entry_mismatch``, Q324; 条目写了「ほか」也一样), 以前这样补进的拿下待审. 官方只写名换成全名时, 全名只有 javbus 写着、资料页也没有的不结案.
 """
@@ -672,6 +672,13 @@ def _born_apart(film: _Film, person: PagePerson, name: str) -> bool:
     return bool(person.birthday and entity and entity.birthday and person.birthday != entity.birthday)
 
 
+def _strangers(film: Any, person: PagePerson, listed: Sequence[str]) -> list[str]:
+    """她页面上本片条目写的共演者与名单上 (她以外) 的人一个都对不上时返回这些共演者, 否则空."""
+    others = [n for n in person.costars if not film.has(n, [person.name, *person.names])]
+    rest = [n for n in listed if not film.same(n, person.name)]
+    return others if others and rest and not any(_mentions(film, others, n) for n in rest) else []
+
+
 def _counter_evidence(
     film: _Film, person: PagePerson, listed: Sequence[str], other_film: Collection[str], crowded: str
 ) -> list[str]:
@@ -683,8 +690,7 @@ def _counter_evidence(
         out.append(f"现名单只有一人, {crowded}")
     if person.years_after:
         out.append(f"年代对不上: 本片比她库里别的作品晚 {person.years_after} 年以上")
-    others = [n for n in person.costars if not film.has(n, [person.name, *person.names])]
-    if others and not any(_mentions(film, others, n) for n in listed):
+    if others := _strangers(film, person, listed):
         out.append(f"她页面上本片条目写的共演者是 {'、'.join(others)}, 与现名单没有一个相同")
     spellings = _spellings(film, person.name)
     out.extend(
@@ -974,7 +980,9 @@ def rule_cast(
     vouched = _vouched(film, on_list, candidates)
 
     def hold(person: PagePerson, reason: str, why: str) -> None:
-        if person.listed and person.confirmed:  # (fork) 页面核对过、说不出错在哪的不从名单上拿掉
+        # (fork) 页面核对过、说不出错在哪的不从名单上拿掉. (Q517) 条目写的共演者与名单上别的人一个都对不上是说得出的反证:
+        # 库里旧值不是证据, 按新补的人办
+        if person.listed and person.confirmed and not _strangers(film, person, on_list):
             doubts[person.name] = why
             add(person.name, person.sites, "actor_pages")
             return
@@ -1032,9 +1040,8 @@ def rule_cast(
             matched, evidence = (True, "") if facts is None else _film_check(film, person, facts, on_list)
             note = "" if matched else f"; 认不出页面这条是不是本片: {evidence}"
             if not matched and person.listed and person.confirmed:
-                # 不自动撤下: 留在名单里, 待审里让用户定
-                add(person.name, person.sites, "actor_pages")
-                pend(person, "page_unmatched_listed", f"已在名单里, 没自动撤下{note}")
+                # (Q517) 认不出页面这条是本片, 就没有留在名单里的依据: 撤下记待审, 由用户定
+                pend(person, "page_unmatched_listed", f"库里名单上有她, 待审里定{note}")
             elif against:
                 hold(person, "page_counter", "反证: " + "; ".join(against) + note)
             elif not person.confirmed:

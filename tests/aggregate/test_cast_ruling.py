@@ -504,9 +504,9 @@ def test_only_one_of_career_and_studio_waits_for_the_user(career: dict):
         assert part in basis
 
 
-def test_unmatched_person_already_in_the_cast_is_not_dropped():
+def test_q517_unmatched_person_already_in_the_cast_waits_for_the_user():
     result = _checked(_page("山川三奈", ("javdb",), listed=True))
-    assert [item.name for item, _ in result.added] == ["山川三奈"]
+    assert not result.added
     assert _by_name(result)["山川三奈"] == ("pending", "page_unmatched_listed")
 
 
@@ -724,3 +724,10 @@ def test_q535_kana_stand_in_credit_keeps_other_names_for_review():
     result = _rule(["ナナ", "ユカ"], sources)
     assert not result.added and not result.removed
     assert _by_name(result) == {"青空一花": ("pending", "single_source"), "海野二葉": ("pending", "single_source")}
+
+
+@pytest.mark.parametrize(("costar", "added"), [("別人花子", []), ("青空一花", ["山川三奈"])])
+def test_q517_listed_person_whose_entry_names_none_of_the_cast(costar: str, added: list[str]):
+    """(fork) 当初凭资料页补进的人, 条目共演者与现名单零交集时不再因为「库里已有」留下."""
+    result = _checked(_page("山川三奈", ("avbase",), dates=("2016-12-17",), listed=True, costars=(costar,)))
+    assert [item.name for item, _ in result.added] == added
