@@ -118,11 +118,12 @@ WORD_GROUP_PREFIX = "word:"
 
 
 def _group_key(span: UnmaskSpan) -> str | None:
-    """这一处归哪一组: 有全库同一打码的键的按整词归 (不论现在怎么定的); 其余只收待审的, 按打码字 + 候选写法归."""
+    """这一处归哪一组: 有全库同一打码的键的按整词归 (不论现在怎么定的); 其余收待审的与人工定过的 (定过的只在「显示已定的组」里列, 可撤销),
+    按打码字 + 候选写法归."""
     key = word_key(span)
     if key is not None:
         return WORD_GROUP_PREFIX + key
-    if span.status is UnmaskStatus.REVIEW and span.options:
+    if (span.status is UnmaskStatus.REVIEW or span.method is UnmaskMethod.MANUAL) and span.options:  # (fork, Q592)
         return span.masked + "|" + "/".join(sorted(span.options))
     return None
 
@@ -177,8 +178,8 @@ def _collect_groups(
                 own.get((row.metadata_id, row.field, row.original_hash, span.start, span.masked)),
                 word_decisions.get(word) if word is not None else None,
             )
-            if word is None and decided.status is not UnmaskStatus.REVIEW:
-                continue  # 没有整词的组只列待审的
+            if word is None and decided.status is not UnmaskStatus.REVIEW and decided.method is not UnmaskMethod.MANUAL:
+                continue  # 没有整词的组只列待审的和人工定过的
             groups.setdefault(key, []).append((row, decided))
     return groups
 
@@ -272,7 +273,7 @@ async def resolve_unmask_group(req: UnmaskGroupResolveRequest, repo: RepoDep) ->
     ``fill`` 必须是组的候选写法之一; ``action`` 为空是撤销 (回到自动判定)."""
     members = (await _group_spans(repo, await repo.list_unmask_word_decisions())).get(req.key)
     if not members:
-        raise HTTPException(status_code=404, detail="这一组已经没有打码处了, 请刷新")
+        raise HTTPException(status_code=404, detail="这一组已经定过了或记录变了, 请刷新")
     first = members[0][1]
     if req.action is UnmaskDecisionAction.FILL and req.fill not in first.options:
         raise HTTPException(status_code=422, detail="填的字必须是这一组的候选写法之一")

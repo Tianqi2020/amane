@@ -264,6 +264,27 @@ async def test_groups_collect_the_same_masked_word_across_films_and_resolve_in_o
         decisions = await repo.list_unmask_decisions(metadata_id)
         assert [(d.masked, d.fill, d.action) for d in decisions] == [("●", "校", UnmaskDecisionAction.FILL)]
 
+    # (Q592) 整组定完: 默认不列, 「显示已定的组」里还在, 那一块可以整块撤销.
+    listed = (await client.get("unmask-records/groups")).json()["items"]
+    assert school["key"] not in {g["key"] for g in listed}
+    everything = (await client.get("unmask-records/groups", params={"include_decided": True})).json()["items"]
+    done_group = next(g for g in everything if g["key"] == school["key"])
+    assert {f["state"] for f in done_group["films"]} == {"film_manual"}
+    undo = await client.post(
+        "unmask-records/groups/resolve",
+        json={
+            "key": school["key"],
+            "action": None,
+            "scope": "state",
+            "state": "film_manual",
+            "rescrape": False,
+            "spans": [span for film in done_group["films"] for span in film["spans"]],
+        },
+    )
+    assert undo.json()["spans"] == 2, undo.text
+    again = (await client.get("unmask-records/groups")).json()["items"]
+    assert next(g for g in again if g["key"] == school["key"])["pending"] == 2
+
 
 def _word_title(state: UnmaskStatus = UnmaskStatus.REVIEW, **detail: object) -> FieldUnmask:
     """「女子●生」: 几个整词都能填, 带全库同一打码的键 (女子校生/女子高生)."""
