@@ -1126,8 +1126,11 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
         "on_demand": True,
     },
     # (fork) javten 整站过盾取页, 连接方式与节奏照 javlibrary (用户 12-27); 不设站点代理 (过盾服务不在本机).
-    # 限速依据: 站点层没核实 (照 javlibrary 定); 账号层不适用 (不登录); IP 层 Cloudflare 门槛没核实. 说明见 ``crawlers/sites/javten.py``.
-    SiteName.JAVTEN: {"rate_limit": 0.1, "jitter_seconds": 10, "max_concurrency": 1},
+    # 节奏: 每次 5 到 7 秒, 同 javlibrary 现行值 (用户 12-30: 「JavLibrary 的读取间隔就按照现行的来。」).
+    # 归属 (用户 12-30: 「这个要看它是不是要过盾，如果不是要过盾，那就是每个接口分开来；如果要过盾或者是有账号的，那就是按照统一计算。」,
+    # 「接口」指出口): 过盾取页 (浏览器 / solver 与过盾记录直连) 整站一份桶; 不过盾的直连 HTTP (如关了浏览器时) 按出口各一份, 间隔同值.
+    # 依据分三层: 站点层照 javlibrary 定 (本站自己的限制没核实); 账号层不适用 (不登录); IP 层 Cloudflare 门槛没核实.
+    SiteName.JAVTEN: {"rate_limit": 0.2, "jitter_seconds": 2, "max_concurrency": 1},
 }
 """个别站点的默认站点配置, 其余站点用 ``SiteConfig`` 的默认值."""
 

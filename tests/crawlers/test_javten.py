@@ -115,7 +115,7 @@ def test_registration_and_defaults() -> None:
     assert scraping.rescue_routes[ContentType.CENSORED][-1] == SiteName.JAVTEN
     config = scraping.site_config[SiteName.JAVTEN]
     assert config.proxy is None
-    assert (config.rate_limit, config.max_concurrency) == (0.1, 1)
+    assert (config.rate_limit, config.jitter_seconds, config.max_concurrency) == (0.2, 2, 1)  # (fork) 节奏同 javlibrary
     assert config.browser_backend == scraping.site_config[SiteName.JAVLIBRARY].browser_backend == []
     assert "javten" in CornerWindowConfig().sites
 

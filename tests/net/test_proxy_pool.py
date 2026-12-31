@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any, ClassVar
+from unittest.mock import MagicMock
 
 import pytest
 import structlog.testing
@@ -13,9 +14,10 @@ from amane.app.runtime import build_network_stack
 from amane.config import HotSettings, NetworkConfig, SiteConfig
 from amane.crawlers import host_gate
 from amane.crawlers.http import HttpClient
+from amane.enums import BrowserBackendName
 from amane.net import proxy_pool
 from amane.net.errors import RequestError
-from amane.net.http import RateLimiters, WebClient
+from amane.net.http import RateLimiters, SpacedLimiter, WebClient
 from amane.net.proxy_pool import (
     ALL_COOLING_WAIT_MAX,
     BLOCK_LADDER,
@@ -1308,3 +1310,44 @@ class TestSeveralIpsLimited:
 def test_sites_with_an_api_key_keep_one_exit(config: dict[str, str], expected: bool) -> None:
     site = SiteConfig.model_validate({"use_proxy": True, **config})
     assert _takes_default_exits("theporndb", site) is expected
+
+
+@pytest.mark.asyncio
+async def test_javten_clearance_pages_share_one_bucket_across_exits() -> None:
+    """(fork) javten 过盾取页整站一份桶: 默认出口有两个时, 并发的两页仍至少隔 5 秒; 不过盾的直连按出口各一份."""
+    host = "javten.com"
+    urls = {"javten": [f"https://{host}"]}
+    exits = {name: _THREE[name] for name in ("jp1", "jp2")}
+    hot = HotSettings.model_validate({"network": {"proxy_exits": exits, "default_exits": ["jp1", "jp2"]}})
+    cfg = hot.scraping.site_config["javten"]
+    assert (cfg.rate_limit, cfg.jitter_seconds, cfg.max_concurrency) == (0.2, 2, 1)
+    limiters = RateLimiters.from_config({}, hot.scraping.site_config, urls)
+    router = ExitRouter.from_config(hot, urls, {}, ExitHealth(FakeClock()), limiters)
+    assert router is not None
+    plan = router.plan_for(host)
+    assert plan is not None and plan.scope == "exit" and [s.name for s in plan.exits] == ["jp1", "jp2"]
+
+    clock = FakeClock()
+
+    async def sleep(seconds: float) -> None:
+        clock.now += seconds
+
+    bucket = limiters.get(host)
+    assert isinstance(bucket, SpacedLimiter)
+    bucket._clock, bucket._sleep = clock, sleep
+    started: list[float] = []
+
+    async def get_page(url: str, **kwargs: Any) -> tuple[str, None]:
+        started.append(clock.now)
+        return "<html>ok</html>", None
+
+    browser = MagicMock()
+    browser.resolve.return_value = (BrowserBackendName.SOLVER,)
+    browser.has_usable_backend.return_value = True
+    browser.paused.return_value = False
+    browser.get_page = get_page
+    web = WebClient(limiters=limiters, exit_router=router)
+    view = HttpClient(web=web, browser=browser).for_source("javten", cfg, urls["javten"], needs_browser=True)
+    await asyncio.gather(*(view.get_html(f"https://{host}/ja/jav/search?kw={n}") for n in ("a", "b")))
+    assert len(started) == 2
+    assert started[1] - started[0] >= 5
