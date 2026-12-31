@@ -684,6 +684,7 @@
     "FILL": "fill",
     "KEEP_MASKED": "keep masked",
     "SKIP_CATEGORY": "skip category",
+    "APPLY_CATEGORY": "apply category",
     "ORIGINAL": "original",
     "SPLIT": "split",
     "COMPILATION": "compilation",
