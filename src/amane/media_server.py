@@ -205,8 +205,9 @@ class MediaServerClient:
         self._base = config.url.rstrip("/")
         self._api_key = config.api_key or ""
         self._playback_page_size = config.playback_page_size  # (fork)
+        # (fork) trust_env=False: 不读 HTTP_PROXY 一类环境变量与系统代理, 密钥不经代理
         self._client = client or AsyncClient(
-            timeout=Timeout(_TIMEOUT_S), verify=config.verify_tls, follow_redirects=True
+            timeout=Timeout(_TIMEOUT_S), verify=config.verify_tls, follow_redirects=True, trust_env=False
         )
         self._client.event_hooks["request"].append(self._refuse_off_origin)  # (fork)
 

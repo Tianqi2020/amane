@@ -121,7 +121,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 ## `media_server` (Hot)
 
-单服务器, `url` 与 `api_key` 齐备才启用; Emby 与 Jellyfin 接口同源, 不区分类型. 客户端不读 `network.proxy`, 单请求超时固定 30s; `api_key` 与其他密钥一样进 secrets 脱敏. 配置变更经 `_rebuild()` 重建 handler 后对新任务生效, 运行中的推送继续使用旧客户端.
+单服务器, `url` 与 `api_key` 齐备才启用; Emby 与 Jellyfin 接口同源, 不区分类型. 客户端不读 `network.proxy`, (fork) 也不读 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` 环境变量与系统代理 (`trust_env=False`, 密钥不经代理; 因此 `SSL_CERT_FILE` / `SSL_CERT_DIR` 对它同样不生效), 单请求超时固定 30s; `api_key` 与其他密钥一样进 secrets 脱敏. 配置变更经 `_rebuild()` 重建 handler 后对新任务生效, 运行中的推送继续使用旧客户端.
 
 (fork) 重定向到与 `url` 不同的协议、主机或端口时直接报错, 不向新地址发请求 (密钥与写入内容都不发); 例外只有同一主机 `http` 80 升到 `https` 443.
 

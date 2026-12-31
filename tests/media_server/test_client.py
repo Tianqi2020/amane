@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 from collections.abc import Callable
@@ -359,3 +360,30 @@ async def test_url_without_host_still_reports_connection_failure() -> None:
     async with MediaServerClient(config, client=_transport(refuse)) as server:
         with pytest.raises(MediaServerError, match="连接失败"):
             await server.ping()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_environment_proxy_is_not_used(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork) 设了代理环境变量时仍直连媒体服务器, 代理收不到带密钥的请求."""
+    reached: dict[str, list[bytes]] = {"server": [], "proxy": []}
+
+    async def serve(name: str) -> asyncio.Server:
+        async def answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            reached[name].append(await reader.readuntil(b"\r\n\r\n"))
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+            await writer.drain()
+            writer.close()
+
+        return await asyncio.start_server(answer, "127.0.0.1", 0)
+
+    async with await serve("server") as server, await serve("proxy") as proxy:
+        for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+            monkeypatch.setenv(name, f"http://127.0.0.1:{proxy.sockets[0].getsockname()[1]}")
+        for name in ("NO_PROXY", "no_proxy"):
+            monkeypatch.delenv(name, raising=False)
+        url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+        async with MediaServerClient(MediaServerConfig(url=url, api_key="secret")) as client:
+            await client.ping()
+
+    assert len(reached["server"]) == 1
+    assert reached["proxy"] == []
