@@ -6,6 +6,14 @@
  * localStorage, 不出现在任何 URL.
  */
 
+import {
+  getUiToken,
+  refreshUiToken,
+  UI_PAIRING_REQUIRED_EVENT,
+  UI_STATE_HEADER,
+  UI_TOKEN_HEADER,
+} from "@/lib/ui-session";
+
 /** 任何 API 请求 401 时触发; Root 监听后切换回登录门. */
 export const AUTH_EXPIRED_EVENT = "amane:auth-expired";
 
@@ -17,13 +25,46 @@ function markAutomated(
   init?: RequestInit,
 ): RequestInit | undefined {
   if (!navigator.webdriver) return init;
+  return withHeader(input, init, "X-Amane-Automated", "1");
+}
+
+function withHeader(
+  input: Parameters<typeof fetch>[0],
+  init: RequestInit | undefined,
+  name: string,
+  value: string,
+): RequestInit | undefined {
   if (input instanceof Request && init?.headers == null) {
-    input.headers.set("X-Amane-Automated", "1");
+    input.headers.set(name, value);
     return init;
   }
   const headers = new Headers(init?.headers);
-  headers.set("X-Amane-Automated", "1");
+  headers.set(name, value);
   return { ...init, headers };
+}
+
+/** (fork) 写请求带上界面令牌; 因凭据被拒时重取令牌再发一次, 还不行就请用户配对. */
+async function sendWithUiToken(
+  input: Parameters<typeof fetch>[0],
+  init?: RequestInit,
+): Promise<Response> {
+  const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+  if (method === "GET" || method === "HEAD") return fetch(input, init);
+  // 请求体只能读一次: 重发要用发之前复制的那份
+  const spare = input instanceof Request ? input.clone() : input;
+  const token = getUiToken();
+  const first = await fetch(
+    input,
+    token === null ? init : withHeader(input, init, UI_TOKEN_HEADER, token),
+  );
+  if (first.status !== 403 || !first.headers.has(UI_STATE_HEADER)) return first;
+  const fresh = await refreshUiToken();
+  const second =
+    fresh === null ? first : await fetch(spare, withHeader(spare, init, UI_TOKEN_HEADER, fresh));
+  if (second.status === 403 && second.headers.has(UI_STATE_HEADER)) {
+    window.dispatchEvent(new Event(UI_PAIRING_REQUIRED_EVENT));
+  }
+  return second;
 }
 
 /** API fetch 透传: 原样转发, 仅把 401 转成认证失效信号.
@@ -37,7 +78,7 @@ export async function apiFetch(
   init?: RequestInit,
 ): Promise<Response> {
   const sent = markAutomated(input, init); // (fork)
-  const resp = await fetch(input, sent);
+  const resp = await sendWithUiToken(input, sent); // (fork)
   if (resp.status === 401) {
     window.dispatchEvent(new Event(AUTH_EXPIRED_EVENT));
   }

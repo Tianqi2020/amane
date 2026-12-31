@@ -11,6 +11,7 @@ from ...db.repository import Repository
 from ...handlers import RefreshPayload, ScanMode
 from ...handlers.scan_duplicates import library_changed
 from ...library.outputs import refresh_library_registry
+from ...operator_context import refuse_unattended_organize  # (fork)
 from ...utils.model import to_resp
 from ..deps import RepoDep, RuntimeDep
 from ..human_only import require_approval, touches_library_guard  # (fork)
@@ -71,6 +72,8 @@ async def list_libraries(repo: RepoDep) -> LibraryListResponse:
 
 @router.post("", status_code=201)
 async def create_library(req: LibraryCreateRequest, repo: RepoDep, runtime: RuntimeDep) -> LibraryResponse:
+    if req.auto_organize:  # (fork, Q505) 建开着自动整理的库不在无人模式之内
+        refuse_unattended_organize()
     # 校验路径: 须存在、是目录、位于 safe_dirs 内
     await validate_directory_path(req.path, runtime.safe_dirs)
     for extra in req.extra_paths:
@@ -174,7 +177,7 @@ async def update_library(
     if not updates:
         raise HTTPException(status_code=422, detail="没有需要修改的字段")
     if touches_library_guard(updates):  # (fork) 决定整理行为的字段只认本人
-        require_approval(request)
+        require_approval(request, organize=True)
 
     # 仅 path 被显式更新时才校验
     if "path" in updates and updates["path"] is not None:

@@ -28,12 +28,18 @@ def test_dangerous_types_are_never_requeued() -> None:
         TaskType.DELETE,
         TaskType.DISCARD,
         TaskType.LEGACY_CLEANUP,
-        TaskType.JAVLIBRARY_SYNC,
-        TaskType.JAVLIBRARY_WANT,
-        TaskType.POSTER_UPSCALE,
     ):
         assert kind in NO_REQUEUE_REASONS
     assert {TaskType.NFO_FIELD_SYNC, TaskType.CLOUD115_APPLY} <= set(REQUEUE_REASONS)
+    # (Q556) 重启后接着做的
+    assert {
+        TaskType.UPSCALE,
+        TaskType.POSTER_UPSCALE,
+        TaskType.FILE_MARKS,
+        TaskType.JAVLIBRARY_WANT,
+        TaskType.JAVLIBRARY_SYNC,
+        TaskType.ACTOR_PUSH,
+    } <= set(REQUEUE_REASONS)
 
 
 @pytest.mark.asyncio(loop_scope="function")

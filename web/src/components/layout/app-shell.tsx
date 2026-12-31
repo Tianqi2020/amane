@@ -54,6 +54,8 @@ import { ConnectionAlertBadge, ConnectionNavDot } from "@/components/connections
 import { DependencyUpdatesBadge } from "@/components/dependencies/dependency-updates-badge"; // (fork)
 import { SeriesAlertBell } from "@/components/series/series-alert-badge";
 import { TranslationServiceBanner } from "@/components/llm-service/translation-service-banner";
+import { UiPairingHost } from "@/components/auth/ui-pairing"; // (fork)
+import { UnattendedBadge } from "@/components/auth/unattended"; // (fork)
 import { SystemAlertsBanner } from "./system-alerts-banner";
 import { ResumeBadge } from "@/components/task/resume-banner";
 import { useConfig } from "@/hooks/use-config";
@@ -498,6 +500,7 @@ export function AppShellLayout(): ReactNode {
             <ConnectionIndicator />
             <ThemeToggle />
             {/* 窄屏顶栏放不下语言切换 (会被右缘裁掉一半), 该入口收进侧栏底部. */}
+            <UnattendedBadge /> {/* (fork) */}
             <LanguageMenu visibleFrom="sm" />
             <ManualLink visibleFrom="sm" /> {/* (fork) */}
             <ClientSettingsLink available={shell != null} />
@@ -551,6 +554,7 @@ export function AppShellLayout(): ReactNode {
       </AppShell.Navbar>
 
       <AppShell.Main>
+        <UiPairingHost /> {/* (fork) */}
         <SystemAlertsBanner />
         <TranslationServiceBanner />
         <FeatureHiddenNotice /> {/* (fork) */}

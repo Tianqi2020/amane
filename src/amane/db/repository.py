@@ -100,6 +100,7 @@ class Repository(
     repos.UnmaskRepoMixin,
     repos.UndoRepoMixin,  # (fork) 撤销记录
     repos.OperationLogRepoMixin,  # (fork) 写请求总记录
+    repos.UiSessionRepoMixin,  # (fork) 界面会话与无人模式
     repos.UnresolvedRepoMixin,
 ):
     def __init__(

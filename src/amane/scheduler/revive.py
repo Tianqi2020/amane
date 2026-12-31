@@ -3,11 +3,17 @@
 115 整理与撤销 (``CLOUD115_APPLY``) 也不放回: 以前失败的那些不能在升级后第一次启动时自己动用户的网盘.
 
 会改媒体库 (片库盘) 文件的任务同样不放回 (Q386, 用户 12-30 定), 只在告警栏说有几个没重做 (``writes_library``).
+
+写 JavLibrary 账号 / Emby 的任务只放回上次运行里失败的 (用户定; ``swap_start_stamp`` 记启动时刻).
 """
 
 from __future__ import annotations
 
+import json
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
+
+import structlog
 
 from .. import failures
 from ..db.models import TaskStatus, TaskType
@@ -16,10 +22,13 @@ from ..transient import MARKERS
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
+    from pathlib import Path
 
     from ..config import HotSettings
     from ..db.models import Task
     from ..db.repository import Repository
+
+logger = structlog.get_logger("amane.scheduler")
 
 _LOOK_BACK = 1000
 
@@ -30,10 +39,42 @@ ALWAYS_WRITES = frozenset(
         TaskType.NFO_TAG_REPAIR,  # 排 NFO_FIELD_SYNC
         TaskType.DISCARD_MOVIE_NFO,  # 在弃置文件夹里写 movie.nfo
         TaskType.DISCARD_DATA_PACK,  # 在压缩包旁写 .data 包
+        TaskType.FILE_MARKS,  # 就地改片库的 NFO 与带角标的海报
+        TaskType.POSTER_UPSCALE,  # 换掉库内海报
     }
 )
 SYNCS_NFO = frozenset({TaskType.ACTOR_SCRAPE, TaskType.FACET_DEDUP, TaskType.ACTOR_DUP_MERGE, TaskType.REVIEW_REJUDGE})
 """载荷带 ``sync_nfo`` (用户发起的) 且设置 ``facet_dedup.sync_nfo`` 开着时, 改名 / 合并后会排 ``NFO_FIELD_SYNC``."""
+
+
+WRITES_ACCOUNT = frozenset({TaskType.JAVLIBRARY_SYNC, TaskType.ACTOR_PUSH})
+"""写 JavLibrary 账号 / Emby: 只放回上次运行里失败的 (用户定: 「只重试上次运行的」)."""
+START_FILE = "last-start.json"
+
+
+def swap_start_stamp(data_dir: Path, now: datetime) -> datetime | None:
+    """记下这次启动的时刻, 返回上一笔; 没有或读不出返回 ``None``."""
+    path = data_dir / START_FILE
+    try:
+        previous = datetime.fromisoformat(json.loads(path.read_text(encoding="utf-8"))["started_at"])
+    except OSError, ValueError, KeyError, TypeError:
+        previous = None
+    try:
+        partial = path.with_name(path.name + ".tmp")
+        partial.write_text(json.dumps({"started_at": now.isoformat()}), encoding="utf-8")
+        partial.replace(path)
+    except OSError:  # 记不下: 下次按更早的那笔或没有处理
+        logger.warning("start time not recorded", exc_info=True)
+    return previous
+
+
+def _failed_since(task: Task, since: datetime | None) -> bool:
+    if since is None or task.finished_at is None:
+        return False
+    finished = task.finished_at
+    if finished.tzinfo is None:
+        finished = finished.replace(tzinfo=UTC)
+    return finished >= since
 
 
 def writes_library(task: Task, hot: HotSettings) -> bool:
@@ -46,20 +87,31 @@ def writes_library(task: Task, hot: HotSettings) -> bool:
     return task.type is TaskType.REFRESH and hot.file_marks.auto_update
 
 
-async def revive_transient_failed(repo: Repository, task_types: Iterable[TaskType], hot: HotSettings) -> int:
-    """放回队列的条数; 整理任务与会改媒体库的任务不放, 只告诉用户有几个. 115 整理也不放."""
+async def revive_transient_failed(
+    repo: Repository, task_types: Iterable[TaskType], hot: HotSettings, previous_start: datetime | None = None
+) -> int:
+    """放回队列的条数; 整理任务与会改媒体库的任务不放, 只告诉用户有几个. 115 整理也不放.
+
+    写账号 / Emby 的只放回 ``previous_start`` (上一次启动) 之后失败的; 空 = 一个都不放."""
     manual = (TaskType.ORGANIZE, TaskType.CLOUD115_APPLY)
     left: list[Task] = []
 
+    older: list[Task] = []
+
     def leave(task: Task) -> bool:
-        if not writes_library(task, hot):
+        if writes_library(task, hot):
+            left.append(task)
+        elif task.type in WRITES_ACCOUNT and not _failed_since(task, previous_start):
+            older.append(task)
+        else:
             return False
-        left.append(task)
         return True
 
     revived = await repo.requeue_transient_failed((t for t in task_types if t not in manual), leave=leave)
     if left:
         failures.notice("revive_skipped_writes", value=str(len(left)))
+    if older:
+        failures.notice("revive_skipped_account", value=str(len(older)))
     failed = await repo.list_tasks(statuses=(TaskStatus.FAILED,), task_types=(TaskType.ORGANIZE,), limit=_LOOK_BACK)
     stuck = [
         t

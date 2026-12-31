@@ -18,6 +18,7 @@ from sqlmodel import delete, select
 from amane.db.cloud115_models import DiscardKeyExport
 from amane.db.discard import DiscardedArchive, DiscardedMember, DiscardRecord, PackFile
 from amane.db.models import DiscardPack
+from tests.api.conftest import as_script
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -295,7 +296,7 @@ async def test_only_a_confirmed_or_approved_export_counts_as_exported(client: As
     saved = await client.post("discard/keys/export/saved", json={"key_ids": [old, "no-such-key"]})
     assert saved.status_code == 204 and await recorded() == {old}
 
-    del client.headers["Origin"]
+    as_script(client)
     approved = {"X-Amane-Operator": "backup-script", "X-Amane-Approval": quote("同意导出钥匙备份")}
     scripted = await client.post("discard/keys/export", json={"master_key": MASTER}, headers=approved)
     assert scripted.status_code == 200 and await recorded() == set(ids)

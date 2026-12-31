@@ -23,7 +23,11 @@ from ...enum_text import enum_text  # (fork)
 from ...handlers.duration_review import enqueue_organize_for_files
 from ...handlers.models import OrganizePayload, ScrapePayload
 from ...lineage import runtime as lineage_runtime
-from ...operator_context import API, current_operator  # (fork)
+from ...operator_context import (  # (fork)
+    API,
+    current_operator,
+    refuse_unattended_organize,  # (fork)
+)
 from ..deps import RepoDep
 from ..models.identity_reviews import (
     IdentityAction,
@@ -246,6 +250,10 @@ async def resolve_identity_review(
         raise HTTPException(status_code=409, detail="该项已处理")
     if review.kind is IdentityReviewKind.DURATION and req.action is not IdentityAction.SAME:
         raise HTTPException(status_code=422, detail="片长不符只能「只放行整理」")
+    if req.action is IdentityAction.SAME or review.kind is IdentityReviewKind.DURATION:  # (fork, Q505)
+        owner = await repo.get_library(media.library_id)
+        if owner is not None and owner.auto_organize:  # 放行后会接着排整理
+            refuse_unattended_organize()
     resolution = {
         IdentityAction.SAME: IdentityResolution.CONFIRMED,
         IdentityAction.NFO: IdentityResolution.NFO,

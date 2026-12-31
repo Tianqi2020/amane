@@ -18,7 +18,7 @@
 |------|----------|
 | `owned_local_only` 本地拥有、账号没标 | 写账号 / 忽略 |
 | `owned_cloud_only` 账号拥有、本地没有 | 撤账号的拥有 (`to_cloud`) / 加进本地想要并预先刮削, 账号不动 (`want`) / 跳过 (`ignore`) |
-| `watched_local_only` | 写账号 / 忽略 |
+| `watched_local_only` | 账号标看过 / 清掉本地的看过 (只限账号同步来的; 本地的看过来自 Emby 时没有这一项, 随 Emby 变) / 忽略 |
 | `watched_cloud_only` | 记到本地 (`javlibrary` 来源, 不写 Emby) / 撤账号的看过 / 忽略 |
 | `wanted_cloud_only` | 加进本地想要 (账号不重写) / 撤账号的想要 / 忽略 |
 | `wanted_local_only` | 写账号 / 本地取消 / 忽略 |

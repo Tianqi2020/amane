@@ -55,6 +55,8 @@ NOTE_DISCARDED = "discarded"
 NOTE_PACK_UPLOADED = "pack_uploaded"
 NOTE_DELETED_MARKED = "deleted_marked"
 NOTE_LEDGER_WRITTEN = "ledger_written"
+NOTE_WATCHED_EMBY = "watched_from_emby"
+"""本地的看过来自 Emby 的观看记录: 随 Emby 变, 这里清不掉."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,6 +71,7 @@ class DiffRow:
     skipped: bool = False
     request_number: str | None = None
     """下载请求行自己的番号 (写法可能和影片番号差一个短横线); 改请求用它, 没有请求行为 ``None``."""
+    watched_from_emby: bool = False
 
 
 @dataclass(slots=True)
@@ -88,6 +91,7 @@ class LocalState:
     """看过的番号: ``fold_key`` -> 番号."""
     requests: dict[str, DownloadRow]
     """全部下载请求 (不论状态): ``fold_key`` -> 行; 同一键优先进行中的."""
+    watched_emby: frozenset[str] = frozenset()
 
     def marks(self, folded: str) -> Marks:
         film = self.films.get(folded)
@@ -102,13 +106,15 @@ class LocalState:
 async def local_state(repo: Repository) -> LocalState:
     view = await repo.javlibrary_library_view()
     films = {fold_key(key): film for key, film in view.films.items()}
-    watched = {fold_key(m.number): m.number for m in await repo.watch_marks() if m.from_emby or m.javlibrary_at}
+    marks = await repo.watch_marks()
+    watched = {fold_key(m.number): m.number for m in marks if m.from_emby or m.javlibrary_at}
+    emby = frozenset(fold_key(m.number) for m in marks if m.from_emby)
     requests: dict[str, DownloadRow] = {}
     for row in await repo.download_list():
         folded = fold_key(row.number)
         if folded not in requests or row.status == STATUS_ACTIVE:
             requests[folded] = row
-    return LocalState(films=films, watched=watched, requests=requests)
+    return LocalState(films=films, watched=watched, requests=requests, watched_emby=emby)
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,6 +209,7 @@ async def review(
                 cloud=subject.cloud,
                 video_code=(cloud_row.video_code if cloud_row else None) or (film.video_code if film else None),
                 skipped=skipped,
+                watched_from_emby=folded in local.watched_emby,
                 request_number=request.number if request is not None else None,
             )
         )
@@ -261,6 +268,8 @@ class _Notes:
             notes.append(NOTE_DELETED_MARKED)
         if folded in self.ledger_written:
             notes.append(NOTE_LEDGER_WRITTEN)
+        if folded in self.local.watched_emby:
+            notes.append(NOTE_WATCHED_EMBY)
         return tuple(notes)
 
 
@@ -272,9 +281,10 @@ class StaleDiffs(Exception):
 
 
 def snapshot(rows: Iterable[DiffRow], category: DiffCategory | None = None) -> str:
-    """(fork) 批量决定的清单版本: ``category`` (空 = 全部) 里没忽略过的差异是哪些 (类别 + 番号)."""
+    """(fork) 批量决定的清单版本: ``category`` (空 = 全部) 里没忽略过的差异是哪些 (类别 + 番号), 以及各自能选的动作
+    有没有因来源变少 (Emby 来源的看过清不掉, 来源变了清单也算变了)."""
     keys = sorted(
-        f"{row.category.value}\t{fold_key(row.number)}"
+        f"{row.category.value}\t{fold_key(row.number)}\t{int(actions_for(row) == ALLOWED[row.category])}"
         for row in rows
         if not row.skipped and (category is None or row.category is category)
     )
@@ -290,6 +300,13 @@ class AccountWrites:
     wanted_add: int = 0
     watched_remove: int = 0
     wanted_remove: int = 0
+
+
+def actions_for(row: DiffRow) -> frozenset[DiffAction]:
+    """这一行能选的动作."""
+    if row.category is DiffCategory.WATCHED_LOCAL_ONLY and row.watched_from_emby:
+        return ALLOWED[row.category] - {DiffAction.TO_LOCAL}
+    return ALLOWED[row.category]
 
 
 def _in_everything(row: DiffRow, action: DiffAction) -> bool:
@@ -365,7 +382,7 @@ async def decide(
     elif category is not None:
         current = [r for r in current if r.category is category]
     everything = items is None and category is None
-    chosen = [r for r in current if action in ALLOWED[r.category] and (not everything or _in_everything(r, action))]
+    chosen = [r for r in current if action in actions_for(r) and (not everything or _in_everything(r, action))]
     not_applicable = missing + len(current) - len(chosen)
     if not chosen:
         return DecisionResult(not_applicable=not_applicable)
@@ -412,6 +429,8 @@ async def _apply(
     failed: set[tuple[str, DiffCategory]] = set()
     for category, group in by_category.items():
         match category, action:
+            case DiffCategory.WATCHED_LOCAL_ONLY, DiffAction.TO_LOCAL:
+                await repo.watch_marks_clear_javlibrary([r.number for r in group])
             case DiffCategory.WATCHED_CLOUD_ONLY, DiffAction.TO_LOCAL:
                 await repo.watch_marks_set_javlibrary([r.number for r in group])
             case DiffCategory.WANTED_CLOUD_ONLY, DiffAction.TO_LOCAL:

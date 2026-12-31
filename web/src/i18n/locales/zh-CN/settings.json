@@ -3581,7 +3581,7 @@
     "file_marks": {
       "auto_update": {
         "label": "自动更新文件标记",
-        "description": "扫描时发现已整理影片的中字状态变了, 就排一个更新文件标记任务, 改你媒体库里的 NFO 中字标签与 poster / thumb 角标; 旧图进回收站, 可还原。关闭时扫描与原来完全一样"
+        "description": "扫描时发现已整理影片的中字状态变了, 就排一个更新文件标记任务, 改你媒体库里的 NFO 中字标签与 poster / thumb 角标; 旧图进回收站, 可还原。没做成或被你手动取消的更新, 下次扫描会再排; 不想要就关掉本开关。关闭时扫描与原来完全一样"
       },
       "settle_seconds": {
         "label": "字幕稳定等待 (秒)",
@@ -4513,6 +4513,46 @@
       "allowed_networks": {
         "label": "允许访问的网段",
         "description": "每行一个网段 (如 192.168.0.0/16、10.0.0.0/8), 也可以写单个地址. 默认 192.168.0.0/16. 留空 = 只有本机能用. 改完立即生效; 删掉自己所在的网段后, 那台设备就打不开了, 回本机改回来"
+      },
+      "allowed_hosts": {
+        "label": "允许的主机名",
+        "description": "访问地址里允许出现的主机名, 一行一个 (防别的网页借域名指到本机). localhost、IP 地址和本机电脑名不用写; 用域名或别的名字打开本服务 (如反向代理) 时加在这里. 改完立即生效"
+      },
+      "ui_session_days": {
+        "label": "配对有效天数",
+        "description": "浏览器配对后多少天不用就失效 (用着会自动续期)"
+      },
+      "ui_session_max": {
+        "label": "最多已配对浏览器数",
+        "description": "超出时撤掉最久没用的那个"
+      },
+      "ui_launch_nonce_seconds": {
+        "label": "本机配对链接有效秒数",
+        "description": "本机拉起的配对页链接多少秒内有效, 只能用一次"
+      },
+      "ui_launch_interval_seconds": {
+        "label": "本机配对最短间隔秒数",
+        "description": "两次拉起配对页至少间隔多少秒"
+      },
+      "ui_pair_request_minutes": {
+        "label": "配对码有效分钟数",
+        "description": "另一台设备申请配对的 6 位码多少分钟内有效"
+      },
+      "ui_pending_limit": {
+        "label": "同时未完成的配对数",
+        "description": "同时最多几个没用掉的配对链接或没批准的配对申请"
+      },
+      "ui_approve_max_failures": {
+        "label": "配对码错误上限",
+        "description": "输错配对码几次后暂停批准"
+      },
+      "ui_approve_lock_minutes": {
+        "label": "配对码锁定分钟数",
+        "description": "输错太多次后锁定多少分钟"
+      },
+      "unattended_default_hours": {
+        "label": "无人模式默认时长 (小时)",
+        "description": "打开无人模式时默认选中的时长"
       }
     },
     "ui": {
@@ -5315,6 +5355,7 @@
         "discarded": "已弃置",
         "pack_uploaded": "弃置包已传 115",
         "deleted_marked": "删过的片",
+        "watched_from_emby": "看过来自 Emby, 随 Emby 变, 这里清不掉",
         "ledger_written": "本软件标过"
       },
       "selectPage": "选中本页",
@@ -5352,6 +5393,7 @@
         "toLocalTitle": "把账号同步到本地?",
         "cancelRequests": "取消下载请求 {{total}} 条",
         "addRequests": "加下载请求 {{total}} 条并预先刮削",
+        "unmarkWatched": "清掉本地的「看过」{{total}} 部 (只清从账号同步来的; 来自 Emby 的不动)",
         "markWatched": "本地记为看过 {{total}} 部",
         "unmarkOwned": "撤掉账号上的「拥有」{{total}} 条",
         "wantOwned": "加下载请求 {{total}} 条并预先刮削 (账号的拥有不动)",

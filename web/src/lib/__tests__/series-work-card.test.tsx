@@ -5,7 +5,11 @@ import type { ReactElement } from "react";
 import { describe, expect, it } from "vitest";
 import type { SeriesWorkActorHints, SeriesWorkItem, WorkSource } from "@/client/types.gen";
 import { WorkCard } from "@/components/series/series-works-section";
-import { SeriesWorkCover, type SeriesWorkImages } from "@/components/series/series-work-cover";
+import {
+  SeriesWorkCover,
+  type SeriesWorkImages,
+  viewableImages,
+} from "@/components/series/series-work-cover";
 import { renderAt } from "./route-harness";
 
 // 封面标记读设置, 要 react-query.
@@ -381,5 +385,30 @@ describe("作品卡: 下载按钮与角标", () => {
     const version = work("TEST-014-B", { id: 2, kind: "edition", edition_of: "TEST-014" });
     await renderCard(version, [original, version]);
     expect(screen.queryByTestId("download-button-add")).toBeNull();
+  });
+});
+
+describe("(Q542) 查看器首图与卡片一致", () => {
+  const images: SeriesWorkImages = {
+    number: "TEST-030",
+    cover_url: null,
+    image_status: "cached",
+    cover_local: "/cover.jpg",
+    still_urls: ["/still-1.jpg", "/still-2.jpg"],
+  };
+
+  it.each<[string, [string, number][], string[]]>([
+    ["还没判过", [], ["/cover.jpg", "/still-1.jpg", "/still-2.jpg"]],
+    [
+      "竖版封面: 卡片显示的横版剧照排最前, 封面还在",
+      [
+        ["/cover.jpg", 0.7],
+        ["/still-1.jpg", 1.5],
+      ],
+      ["/still-1.jpg", "/cover.jpg", "/still-2.jpg"],
+    ],
+    ["封面加载失败", [["/cover.jpg", 0]], ["/still-1.jpg", "/still-2.jpg"]],
+  ])("%s", (_name, ratios, expected) => {
+    expect(viewableImages(images, new Map(ratios))).toEqual(expected);
   });
 });

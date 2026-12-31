@@ -59,8 +59,9 @@ def approval_text(headers: Mapping[str, str]) -> str | None:
     return text if APPROVAL_MIN <= len(text) <= APPROVAL_MAX else None
 
 
-def classify(headers: Mapping[str, str]) -> str:
-    """由请求头判定操作者; ``headers`` 的键不分大小写. 认不出浏览器的一律是 ``api``, 不默认成 ``ui``."""
+def classify(headers: Mapping[str, str], *, ui: bool = False) -> str:
+    """判定操作者; ``headers`` 的键不分大小写. ``ui`` 是服务端核过界面专属凭据的结论 (``api/ui_session.py``):
+    请求头自称浏览器 (``Origin`` / ``Sec-Fetch-Site``) 脚本也能带, 不算数, 没有凭据的一律是 ``api``."""
     lowered = _lowered(headers)
     if OPERATOR_HEADER in lowered:
         name = declared_name(lowered)
@@ -70,9 +71,14 @@ def classify(headers: Mapping[str, str]) -> str:
     agent = lowered.get("user-agent", "").lower()
     if lowered.get(AUTOMATED_HEADER, "").strip() == "1" or any(mark in agent for mark in _AUTOMATION_AGENTS):
         return AUTOMATION
-    if "origin" in lowered or "sec-fetch-site" in lowered:
-        return UI
-    return API
+    return UI if ui else API
+
+
+class UnattendedRefused(Exception):
+    """(fork, Q505) 靠无人模式放行的请求要排整理: 整理只由用户本人发起, 拒绝."""
+
+
+UNATTENDED: Final = "unattended"
 
 
 @dataclass(slots=True)
@@ -80,7 +86,9 @@ class _Request:
     operator: str
     active: bool = True
     approval: str | None = None
-    """(fork, Q336) 脚本带的用户同意原话 (``approval_text``), 记进演员表改动记录."""
+    """(fork, Q336) 脚本带的用户同意原话 (``approval_text``), 记进演员表改动记录; 无人模式放行时是放行说明."""
+    consent: str | None = None
+    """(fork, Q505) 审批是怎么过的 (``mark_consent``): ``ui`` / ``approval`` / ``unattended`` / ``e2e``."""
 
 
 @dataclass(slots=True)
@@ -113,6 +121,28 @@ def current_approval() -> str | None:
     """(fork, Q336) 正在处理的写请求带的用户同意原话; 别处返回 None."""
     request = _request.get()
     return request.approval if request is not None and request.active else None
+
+
+def mark_consent(consent: str, approval: str | None = None) -> None:
+    """(fork, Q505) 放行处记下这次请求是怎么过的; 给了 ``approval`` 时换掉记录里用的原话."""
+    request = _request.get()
+    if request is None or not request.active:
+        return
+    request.consent = consent
+    if approval is not None:
+        request.approval = approval
+
+
+def current_consent() -> str | None:
+    """(fork, Q505) 正在处理的写请求是怎么过审批的; 别处返回 None."""
+    request = _request.get()
+    return request.consent if request is not None and request.active else None
+
+
+def refuse_unattended_organize() -> None:
+    """(fork, Q505) 这次请求接下去要排整理: 靠无人模式放行的拒绝. 要在改任何数据之前调."""
+    if current_consent() == UNATTENDED:
+        raise UnattendedRefused("整理（落盘）不在无人模式之内，只能由你在软件里发起")
 
 
 @contextmanager

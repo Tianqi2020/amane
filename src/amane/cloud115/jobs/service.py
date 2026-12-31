@@ -167,6 +167,8 @@ class JobService:
         self._backoff = Backoff()  # (fork)
         self._offline_until = 0.0
         self._file_tries: dict[int, int] = {}  # (fork) 这次运行里各件被本机文件挡住过几次
+        self._queueing = asyncio.Lock()
+        """(Q556) 取消做到一半、件上还没记原因时不排自动上传."""
 
     # --- 生命周期 ---
 
@@ -266,17 +268,18 @@ class JobService:
         if row is None or row.status in (Cloud115JobStatus.DONE, Cloud115JobStatus.CANCELED):
             return False
         on_cloud = row.kind == Cloud115JobKind.CLOUD
-        if not await self._leave(job_id):
-            return False
-        await self._repo.cloud115_change_job(
-            job_id,
-            status=Cloud115JobStatus.CANCELED,
-            problem=Cloud115JobProblem.CLOUD_RUNNING if on_cloud else None,
-            detail=None,
-            finished_at=datetime.now(UTC),
-        )
-        await self._drop_files(job_id)
-        await self._tell_turns(row, "115 传输已取消, 点「接着做」重新传")
+        async with self._queueing:
+            if not await self._leave(job_id):
+                return False
+            await self._repo.cloud115_change_job(
+                job_id,
+                status=Cloud115JobStatus.CANCELED,
+                problem=Cloud115JobProblem.CLOUD_RUNNING if on_cloud else None,
+                detail=None,
+                finished_at=datetime.now(UTC),
+            )
+            await self._drop_files(job_id)
+            await self._tell_turns(row, "115 传输已取消, 点「接着做」重新传")
         if on_cloud:
             self.wake()
         return True
@@ -426,6 +429,10 @@ class JobService:
         """设置里开着时, 要传的转码成品与换下的旧文件自动排队, 每到该传的一步只排一次."""
         if not self._hot().transcode.upload_replaced:
             return
+        async with self._queueing:
+            await self._queue_transcoded_locked()
+
+    async def _queue_transcoded_locked(self) -> None:
         asked = await self._repo.cloud115_jobs_asked(Cloud115JobKind.TRANSCODED)
         for row in await self._repo.transcodes_to_send():
             turn = turn_of(row)
@@ -590,6 +597,16 @@ class JobService:
         assert job.id is not None
         try:
             await self._work(job, ctx)
+        except Unreachable as exc:
+            # (Q556) 115 回 5xx: 还是整组停下等一会儿, 但这一件不能一直显示「进行中」
+            if isinstance(exc.code, int) and exc.code >= 500:
+                await self._repo.cloud115_change_job(
+                    job.id,
+                    status=Cloud115JobStatus.WAITING,
+                    detail=str(exc),
+                    wait_until=datetime.now(UTC) + timedelta(seconds=_OFFLINE_WAIT_S),
+                )
+            raise
         except PermissionError as exc:  # (fork) 一个文件动不了只耽误这一件, 不停整个传输
             await self._file_busy(job.id, ctx, exc)
         except JobWaits as exc:

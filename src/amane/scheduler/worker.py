@@ -133,7 +133,7 @@ SHUTDOWN_ERROR = "应用关闭, 任务被中断"
 REQUEUE_REASONS: dict[TaskType, str] = {
     TaskType.SCRAPE: "只读网络, 结果写库幂等",
     TaskType.ACTOR_SCRAPE: "只读网络, 结果写库幂等",
-    TaskType.REFRESH: "只扫描并登记库内记录 (不整理、不改文件), 按磁盘现状重算增删; 后继 SCRAPE 与 FILE_MARKS 在完成事务里一次性创建且对已有排队 / 运行中的去重 (已知缺口: 中途被打断时, 已写库的中字变化不再派生 FILE_MARKS, 见 docs/dev/task-system.md)",
+    TaskType.REFRESH: "只扫描并登记库内记录 (不整理、不改文件), 按磁盘现状重算增删; 后继 SCRAPE 与 FILE_MARKS 在完成事务里一次性创建且对已有排队 / 运行中的去重",
     TaskType.SERIES_REFRESH: "只写系列清单表与数据目录里的图片缓存, 不动媒体库文件, 清单按系列 ID 合并, 重跑结果相同",
     TaskType.PERFORMER_FLAG_SYNC: "把名单来源整份同步进 performer-lists.db 再排重算, 不动文件, 重跑覆盖同一份",
     TaskType.PERFORMER_FLAG_RECOMPUTE: "只用已存名单全量重算标记表, 全进程内有锁, 重跑结果相同",
@@ -168,6 +168,13 @@ REQUEUE_REASONS: dict[TaskType, str] = {
     TaskType.TAG_TRANSLATION_REPAIR: "(fork) 不调模型; 改名与译名表跟随一个事务, 已改好的不再改, 要删的译名行最后才删",
     TaskType.TAG_TRANSLATE_LEFTOVER: "(fork) 改库与写译名表一个事务, 已译的不再是候选, 译过的走翻译缓存",
     TaskType.REVIEW_REJUDGE: "(fork) 按冻结的预估逐行做, 本任务写过的行照已做计; 设置关掉冻结范围时重跑只报预估过期, 不写任何东西",
+    # (fork, Q556) 用户 12-24: 重启之后应当能接着做
+    TaskType.UPSCALE: "(fork) 成品另存、原图不动, 已有成品的跳过, 重跑只补没做完的",
+    TaskType.POSTER_UPSCALE: "(fork) 按数据重新判定哪些还没做, 换下的库内海报进回收批次; 过了时间窗的开跑即停",
+    TaskType.FILE_MARKS: "(fork) 一律用无水印原图按现状重做, 不叠加",
+    TaskType.JAVLIBRARY_WANT: "(fork) 启动时先把写到一半的按意图退回待办, 写前读页面, 已是目标状态不写",
+    TaskType.JAVLIBRARY_SYNC: "(fork) 只做用户批准过的决定, 写前记账, 结果不明的下次按账号现状核实",
+    TaskType.ACTOR_PUSH: "(fork) 按现有人物资料覆盖写同一批条目, 重跑结果相同",
 }
 NO_REQUEUE_REASONS: dict[
     TaskType, str
@@ -179,13 +186,7 @@ NO_REQUEUE_REASONS: dict[
     TaskType.LEGACY_CLEANUP: "删除类: 把旧文件挪进回收站",
     TaskType.CLEANUP: "删除类: 删记录与资源文件",
     TaskType.TEST_MODE_UNDO: "按账本挪回文件, 半途状态要人看",
-    TaskType.JAVLIBRARY_SYNC: "写用户的站点账号",
-    TaskType.JAVLIBRARY_WANT: "写用户的站点账号",
     TaskType.FORUM_SEARCH: "用用户的论坛账号下载附件, 可能扣额度",
-    TaskType.ACTOR_PUSH: "写媒体服务器上的人物条目和图片",
-    TaskType.UPSCALE: "就地覆盖原图",
-    TaskType.POSTER_UPSCALE: "就地覆盖原图",
-    TaskType.FILE_MARKS: "就地覆盖片库里的 poster / thumb",
 }
 REQUEUE_ON_SHUTDOWN: tuple[TaskType, ...] = tuple(REQUEUE_REASONS)
 # (fork, Q229 复审) 启动清扫放回时计「被中断次数」(``retries``)、满 ``MAX_INTERRUPTS`` 次改标失败的类型 = 白名单里除逐片刮削外的类型.

@@ -27,7 +27,7 @@ export interface SeriesWorkImages {
  */
 const LANDSCAPE_MIN_RATIO = 1.2;
 
-function coverSrc(work: SeriesWorkImages): string | null {
+export function coverSrc(work: SeriesWorkImages): string | null {
   return (
     proxyImageUrl(work.library_cover_url) ??
     work.cover_local ??
@@ -42,10 +42,18 @@ function stillSrcs(work: SeriesWorkImages): string[] {
   return work.still_urls ?? [];
 }
 
-/** (fork) 查看器里这部作品的图: 封面 (加载失败或没有时不放) + 剧照. */
-export function viewableImages(work: SeriesWorkImages, failed: (src: string) => boolean): string[] {
+/**
+ * (fork) 查看器里这部作品的图: 封面 (加载失败或没有时不放) + 剧照; 首张与卡片显示的那张一致 ——
+ * 封面判出是竖图时, 卡片换成了第一张横版图, 这里也把它提到最前. ``ratios`` 是已加载过的图的宽高比 (失败记 0).
+ */
+export function viewableImages(
+  work: SeriesWorkImages,
+  ratios: ReadonlyMap<string, number>,
+): string[] {
   const cover = coverSrc(work);
-  return [...(cover && !failed(cover) ? [cover] : []), ...stillSrcs(work)];
+  const all = [...(cover && ratios.get(cover) !== 0 ? [cover] : []), ...stillSrcs(work)];
+  const first = all.find((src) => (ratios.get(src) ?? LANDSCAPE_MIN_RATIO) >= LANDSCAPE_MIN_RATIO);
+  return first === undefined ? all : [first, ...all.filter((src) => src !== first)];
 }
 
 /** 一部作品的取图候选: 封面在前, 剧照按序接在后面. */
@@ -66,7 +74,7 @@ export function SeriesWorkCover({
   readOnly = false,
   marks,
   onOpen,
-  onImageFailed,
+  onImageRatio,
 }: {
   work: SeriesWorkImages;
   /** (fork) 海报墙的其它代表作候选: 这部作品的封面与剧照都不是横版时依次换用. */
@@ -77,15 +85,17 @@ export function SeriesWorkCover({
   marks?: CoverMarkContents<"work">;
   /** (fork) 给了就由调用方开查看器 (「全部作品」要能换作品), 这里不再自带. */
   onOpen?: () => void;
-  /** (fork) 某张图加载失败 (调用方据此从查看器里去掉失败的封面). */
-  onImageFailed?: (src: string) => void;
+  /** (fork) 某张图加载完的宽高比, 失败记 0 (调用方据此排查看器里的图). */
+  onImageRatio?: (src: string, ratio: number) => void;
 }) {
   const { t } = useTranslation("seriesGaps");
   // 按地址记加载后的宽高比 (失败记 0), 而不是记一个布尔值: 刷新后地址变了 (例如缓存图替换外链) 会重新判.
   const [ratios, setRatios] = useState<ReadonlyMap<string, number>>(() => new Map());
   const [open, setOpen] = useState(false);
-  const record = (src: string, ratio: number) =>
+  const record = (src: string, ratio: number) => {
     setRatios((prev) => (prev.get(src) === ratio ? prev : new Map(prev).set(src, ratio)));
+    onImageRatio?.(src, ratio);
+  };
   const candidates = [...new Set([work, ...alternates].flatMap(workCandidates))];
   // 当前候选: 第一个还没判过或判为横版的; 都判过且没有横版时退回第一张加载成功的竖图.
   const landscape = candidates.find(
@@ -138,12 +148,11 @@ export function SeriesWorkCover({
         }}
         onError={() => {
           record(shown, 0);
-          onImageFailed?.(shown);
         }}
       />
     );
 
-  const viewable = viewableImages(work, (src) => ratios.get(src) === 0);
+  const viewable = viewableImages(work, ratios);
   const opens = !readOnly && viewable.length > 0;
   const overlay = (
     <CoverMarks

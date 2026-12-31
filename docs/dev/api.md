@@ -142,7 +142,24 @@ OpenAPI 列出参数, 不表达组合语义:
 - 应用内智能体的工具调用不经 HTTP, 不受限制.
 - `AMANE_E2E=1` 时自动化浏览器按界面放行, 只供 `web/e2e` 启动后端时设置; 缺省关闭.
 - 新增写接口必须归入 `HUMAN_ONLY` 或 `SCRIPT_ALLOWED`, 新增工具归入 `HUMAN_ONLY_TOOLS` 或 `SCRIPT_TOOLS`; `tests/api/test_human_only.py` 检查.
-- 界面与脚本的区分依据请求头, 用于防止脚本和智能体未经用户同意作出判定, 不是访问控制: 鉴权仍由 token 与网段限制负责.
+- 「界面」指带有效界面专属凭据的请求 (见下节), 请求头 `Origin` / `Sec-Fetch-Site` 不说明是谁. 它用于防止脚本和智能体未经用户同意作出判定, 不是访问控制: 鉴权仍由 token 与网段限制负责.
+- `UI_ONLY` 只认界面, 原话与无人模式都不行: 批准与撤销浏览器配对、打开无人模式、应用内智能体的对话回合; 放行整理类任务类型同样如此 (按请求内容在路由里调 `require_ui`).
+
+## 界面专属凭据
+
+- 配对过的浏览器持有会话 cookie (HttpOnly) 与请求头令牌 `X-Amane-UI-Token` (由会话密钥算出, 只在页面内存), 两样都对且同源才算界面 (`api/ui_session.py`). 库里只存密钥哈希; 撤销即时生效; 会话有效期与个数上限见设置 `access.*`.
+- 签发两条路: `POST /ui-session/launch` 让后端打开本机默认浏览器, 一次性码只在网址 `#` 之后, 响应不含 (限回环来源、`X-Amane-Launch: 1`; `AMANE_UI_LAUNCH=off` 关闭); 或新设备申请 6 位码, 由已配对的界面输入批准 (有个数、次数与时限限制).
+- 写请求 403 且带 `X-Amane-UI-Session` 头时, 页面续取令牌重试一次, 仍不行则提示配对.
+- 主机名白名单 (`api/host_check.py`, 防 DNS 重绑定): `/api/*` 的 `Host` 为 IP、localhost、本机电脑名、`access.allowed_hosts`、`AMANE_ALLOWED_HOSTS`、信任来源与 CORS 来源的主机名时放行.
+- token 关闭 (`AMANE_TOKEN=off`) 时浏览器来源检查照常.
+- 配对链接被第二次使用: 作废那个会话和它 (递归) 批准出来的会话与申请, 关掉它们开的无人模式, 它们放行的整理重新挡上 (在跑的整理不停). 改过的设置、人工判定、删除不自动收回, 按 `operation_log.ui_session_id` 查. 一次性码过期或程序重启后的第二次使用认不出.
+- 换回旧库 (`api/access_generation.py`): 撤销会话、开关无人模式时换代次, 库与数据目录的 `access-state.json` 各记一份; 启动时对不上就关掉无人模式、作废全部会话并进告警栏. 整个数据目录一起退回查不出.
+
+## 无人模式
+
+- 只能在界面打开, 打开时选时长 (默认见设置 `access.unattended_default_hours`, 可选一直开), 到点自动关; 脚本能查 (`GET /unattended`) 能关, 不能开. 状态在表 `unattended_grant`.
+- 开着时, 回环来源、报了 `X-Amane-Operator` 的脚本调审批名单里的接口不用带 `X-Amane-Approval`. 不放行: 整理类任务 (入队处另有兜底 `UnattendedRefused`)、`ATTENDED_ONLY` 的永久删除、`UI_ONLY`.
+- 放行的每个请求在修改记录写「无人模式放行」与授权编号, `operation_log.consent` 记放行方式.
 
 ## 约定
 

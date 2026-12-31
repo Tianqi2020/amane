@@ -128,6 +128,9 @@ OTHER = [
     "unmask_records",
     "transcode_jobs",  # 随转码功能并进来的两张表, 按主表
     "transcode_state",
+    "ui_session",  # (fork) 浏览器配对: 丢了重新配对即可
+    "unattended_grant",  # (fork) 无人模式开关记录
+    "access_state",  # (fork) 配对状态代次, 启动时与数据目录的标记文件核对
     "compilation_links",
     "movie_compilations",
     "undo_records",  # 原行在 ``archive/undo/`` 的留档里

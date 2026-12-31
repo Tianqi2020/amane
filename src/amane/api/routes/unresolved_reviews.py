@@ -216,7 +216,7 @@ async def requeue_organize(
         )
     if not confirm:
         raise HTTPException(status_code=422, detail="真排整理须带 confirm=true (只由用户在界面确认后发起)")
-    require_approval(request)
+    require_approval(request, organize=True)
     if body is None or not body.media_file_ids:
         raise HTTPException(status_code=422, detail="真排整理须带预演给出的 media_file_ids")
     queued = await requeue_organize_released(repo, config.hot, set(body.media_file_ids))
