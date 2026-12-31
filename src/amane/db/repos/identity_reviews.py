@@ -1,5 +1,5 @@
 import json
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Protocol
@@ -150,6 +150,17 @@ class IdentityFindingFields(Protocol):
     def difference_reasons(self) -> list[str]: ...
     @property
     def differences(self) -> list[dict[str, Any]]: ...
+
+
+def _copy_seconds(media: MediaFile, group: CopyGroup) -> float | None:
+    """(fork) ``copy_duration`` 的判法: ``group`` 是这个文件所在的副本, 认不出分组时为空."""
+    if not group:
+        unbound = CopyFile(int(media.id or 0), media.library_id, media.path, media.duration)
+        return None if copy_group_key(unbound) is not None else media.duration
+    durations = [f.duration for f in group]
+    if group.ambiguous or any(d is None for d in durations):
+        return None
+    return sum(d for d in durations if d is not None)
 
 
 @dataclass(frozen=True)
@@ -520,13 +531,25 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
             if media is None:
                 return None
             group = await self._duration_group_of(session, media_file_id)
-        if not group:
-            unbound = CopyFile(media_file_id, media.library_id, media.path, media.duration)
-            return None if copy_group_key(unbound) is not None else media.duration
-        durations = [f.duration for f in group]
-        if group.ambiguous or any(d is None for d in durations):
-            return None
-        return sum(d for d in durations if d is not None)
+        return _copy_seconds(media, group)
+
+    async def bound_media_durations(
+        self, metadata_ids: Collection[int]
+    ) -> dict[int, list[tuple[MediaFile, float | None]]]:
+        """(fork) 批量版的「影片绑定的文件 (id 升序) + 各自的 ``copy_duration``」; 没有文件的影片不出现."""
+        bound: dict[int, list[MediaFile]] = {}
+        async with self._session() as session:
+            for chunk in chunks(sorted(set(metadata_ids))):
+                stmt = select(MediaFile).where(col(MediaFile.metadata_id).in_(chunk)).order_by(col(MediaFile.id))
+                for media in (await session.exec(stmt)).all():
+                    if media.id is not None and media.metadata_id is not None:
+                        bound.setdefault(media.metadata_id, []).append(media)
+        out: dict[int, list[tuple[MediaFile, float | None]]] = {}
+        for metadata_id, rows in bound.items():
+            groups = copy_groups([CopyFile(int(m.id or 0), m.library_id, m.path, m.duration) for m in rows])
+            of_file = {f.id: group for group in groups for f in group}
+            out[metadata_id] = [(m, _copy_seconds(m, of_file.get(int(m.id or 0), CopyGroup()))) for m in rows]
+        return out
 
     async def get_pending_duration_review_for_file(self, media_file_id: int) -> IdentityReview | None:
         """这个文件所在副本待确认的「片长不符」审核; 没有返回 None.
