@@ -5,7 +5,8 @@
 1. 各来源快照是哪件商品: 柜台 (``product_service``: DMM 详情页地址里的 digital / mono / rental, 或商品编号的补零写法) 与版次
    (``edition_decision.snapshot_kinds``); 旧 NFO 与被判为别的片 / 旧数据的快照不算商品.
 2. 文件是哪个版次 (``edition_decision.decide``): 与文件不同版次的快照 (降级的) 不参与.
-3. 与文件实测片长贴合 (``tight_window``) 的商品是候选; 文件时长未知或与谁都不贴合时改用影片当前片长.
+3. 与文件实测片长贴合 (``tight_window``) 的商品是候选; 文件时长未知或与谁都不贴合时改用影片当前片长. 例外: 引擎没按文件定出版次、
+   文件与每个来源又都超出版次容差 (``conflicting_minutes``, 设置 ``video_info.edition_tolerance_*``) 的, 不代选版本, 版次待定.
 4. 按登记表 (``release_versions.categories``) 顺序, 第一个条件都满足某件候选商品的版本是结果, 其余满足的列为「也可能是」.
    条件都留空的版本 (DOD 等) 不参与自动识别: 片长与普通版相同, 只能手动选.
 """
@@ -15,7 +16,15 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..aggregate.edition_decision import FILE_CONFLICT_TEXT, EditionFacts, conflicting_minutes, decide
+from ..aggregate.edition_decision import (
+    DEFAULT_TOLERANCE,
+    FILE_CONFLICT_TEXT,
+    UNDECIDED_REMASTER,
+    EditionFacts,
+    EditionTolerance,
+    conflicting_minutes,
+    decide,
+)
 from ..config.manager import ReleaseService, ReleaseVersionCategory
 from ..crawlers.editions import EditionKind, tight_window
 from ..crawlers.models import MediaMetadata
@@ -156,12 +165,13 @@ def detect(
     file: FileFacts,
     *,
     runtime: int | None = None,
+    tolerance: EditionTolerance = DEFAULT_TOLERANCE,
 ) -> Detection:
     """``raw`` 是 ``Metadata.raw``, ``runtime`` 是影片当前片长 (文件时长未知或对不上任何来源时的参照)."""
     snapshots = usable_snapshots(raw)
     if not snapshots:
         return Detection(basis="没有可用的来源数据")
-    facts = EditionFacts(seconds=file.seconds, height=file.height, name=file.name)
+    facts = EditionFacts(seconds=file.seconds, height=file.height, name=file.name, tolerance=tolerance)
     decision = decide(snapshots, facts)
     every = [
         Product(
@@ -207,8 +217,10 @@ def detect(
         detection.basis = (how + ", " if how else "") + (
             "对得上的来源都不属于登记表里的版本" if matched else "没有片长对得上的来源"
         )
-    if decision.undecided:
+    if decision.undecided and decision.undecided_reason == UNDECIDED_REMASTER:
         detection.basis += "; 原版与重制版片长相同, 又拿不到文件分辨率, 版次待定"
+    elif decision.undecided:
+        detection.basis += "; 文件片长与各版本都对不上, 版次待定"
     return detection
 
 

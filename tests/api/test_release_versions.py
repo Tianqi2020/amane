@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from amane.db.models import NfoFieldReview, NfoReviewStatus
 from amane.enums import MetadataField
 
 if TYPE_CHECKING:
@@ -88,6 +89,22 @@ async def test_manual_choice_follows_runtime_and_can_be_undone(client: AsyncClie
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_choosing_a_version_closes_the_pending_edition_review(client: AsyncClient, repo: Repository) -> None:
+    metadata_id = await _film(repo, minutes=None)
+    review = NfoFieldReview(
+        metadata_id=metadata_id,
+        field=MetadataField.TITLE,
+        status=NfoReviewStatus.PENDING,
+        reason="规则: 版次待定: 文件与各来源片长冲突",
+    )
+    await repo.sync_rule_reviews(metadata_id, [review], managed=(MetadataField.TITLE,))
+    assert (await repo.list_nfo_reviews(metadata_id=metadata_id, limit=10))[0]
+
+    await client.put(f"release-versions/movie/{metadata_id}", json={"name": "DOD"})
+
+    assert not (await repo.list_nfo_reviews(metadata_id=metadata_id, limit=10))[0]
+
+
 async def test_invalid_requests(client: AsyncClient, repo: Repository) -> None:
     metadata_id = await _film(repo, minutes=None)
     resp = await client.put(f"release-versions/movie/{metadata_id}", json={"name": "不存在的版本"})

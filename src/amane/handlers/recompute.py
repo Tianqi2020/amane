@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from .. import failures  # (fork, Q336)
-from ..aggregate.edition_decision import EditionFacts, conflicting_minutes  # (fork)
+from ..aggregate.edition_decision import EditionFacts, EditionTolerance, conflicting_minutes  # (fork)
 from ..build_info import code_version
 from ..db.raw_archive import payload_sha256
 from ..lineage import recompute as store_api
@@ -38,7 +38,7 @@ from ..llm.offline import OfflineGate, offline_gate
 from ..llm.shared_slots import SharedModelSlots
 from ..observability.recorder import get_task_id, suppress_recorder
 from ..release_version.detect import usable_snapshots  # (fork)
-from ..release_version.service import load_file_facts  # (fork)
+from ..release_version.service import edition_conflict_answered, load_file_facts  # (fork)
 from ..sources import runtime as sources_runtime
 from ..sources.reparse import reparse_movies  # (fork)
 from ..sources.reparse_sync import sync_reparsed  # (fork)
@@ -507,8 +507,8 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 rules_by_kind=rules,
             )
             legacy = await self._legacy_review_fields(metadata_id)
-            # (fork) 该有版次冲突待审行而库里没有的, 借 legacy_reviews 走一次采用, 行由 ``_sync_rule_reviews`` 建.
-            legacy += await _missing_edition_review(self._repo, meta)
+            # (fork) 该有版次冲突待审行而库里没有的: 算有差异, 走一次采用, 行由 ``_sync_rule_reviews`` 建.
+            edition_reviews = await _missing_edition_review(self._repo, meta, self._scrape.edition_tolerance())
             # (fork) 上次联网物化的输入与结果: 候选与库里的图都没变时, 候选外的图 (探测 / 兜底补的) 不算差异
             materialized = await last_materialized(lineage_runtime.get_store(), number, variant)
             stored_unmask = {str(r.field): list(r.spans) for r in await self._repo.list_unmask_records(metadata_id)}
@@ -521,6 +521,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 raw=sb.raw,
                 facet_preview=facet_preview,
                 legacy_review_fields=legacy,
+                edition_review_fields=edition_reviews,  # (fork)
                 materialized=materialized,
                 settled_hd=await self._scrape.settled_covers(meta, candidate),  # (fork)
                 stored_unmask=stored_unmask,
@@ -687,13 +688,18 @@ async def _legacy_review_fields_of(repo: Any, metadata_id: int) -> list[str]:
     ]
 
 
-async def _missing_edition_review(repo: Any, meta: Any) -> list[str]:
-    """(fork) 文件片长与网上每个来源都对不上 (``conflicting_minutes``), 标题字段却没有任何待审 / 处理过的行: 返回 ``["title"]``."""
+async def _missing_edition_review(repo: Any, meta: Any, tolerance: EditionTolerance) -> list[str]:
+    """(fork) 该有版次冲突待审行 (``conflicting_minutes``) 而库里没有: 返回 ``["title"]``. 片名锁住、标题字段已有待审 / 处理过的行、
+    用户手动选过版本、已有待处理的「片长不符」审核时都不建."""
     from ..db.models import NfoReviewStatus
 
+    if "title" in {str(name) for name in meta.locked_fields}:
+        return []
     facts = await load_file_facts(repo, meta.id)
-    edition = EditionFacts(seconds=facts.seconds, height=facts.height, name=facts.name)
+    edition = EditionFacts(seconds=facts.seconds, height=facts.height, name=facts.name, tolerance=tolerance)
     if conflicting_minutes(usable_snapshots(meta.raw or {}), edition) is None:
+        return []
+    if await edition_conflict_answered(repo, meta.id):
         return []
     rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id, limit=1000)
     if any(str(row.review.field) == "title" and row.review.status is not NfoReviewStatus.SUPERSEDED for row in rows):

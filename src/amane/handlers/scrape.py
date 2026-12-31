@@ -43,6 +43,7 @@ from ..aggregate.barred import barred_fields, conflict_barred, withdrawn_images,
 from ..aggregate.cast_explain import annotate_from_result  # (fork, Q336)
 from ..aggregate.content_retype import retyped  # (fork)
 from ..aggregate.costar_gate import unasked_cast_sites  # (fork)
+from ..aggregate.edition_decision import FILE_CONFLICT_TEXT, EditionTolerance  # (fork)
 from ..aggregate.engine import (
     ACTORS_UNKNOWN_NOTE,
     FEMALE_UNKNOWN_NOTE,
@@ -126,6 +127,7 @@ from ..crawlers.sites.local_nfo import find_legacy_nfo, is_own_output, nfo_sourc
 from ..db.facet_rules import RulesByKind
 from ..db.models import (
     RULE_REASON_PREFIX,
+    RULE_REVIEW_EDITION,
     DuplicateResolution,
     DuplicateReviewStatus,
     FacetDedupSource,
@@ -236,6 +238,7 @@ from ..parsing import ContentType
 from ..parsing.actor_scrub import scrub_actor_name
 from ..parsing.placeholder import is_placeholder
 from ..plugins.models import SourceDescriptor, SourceTrait
+from ..release_version.service import pending_duration_review  # (fork)
 from ..sources import runtime as sources_runtime
 from ..sources.answered import known_misses_scope, misses_in  # (fork)
 from ..sources.resource_context import ResourceSites, resource_context
@@ -606,6 +609,11 @@ class _CastRecord:
         if not self.unexplained:
             return []
         return [f"演员表改动有对不上原因的 (unexplained): {'、'.join(dict.fromkeys(self.unexplained))}"]
+
+
+def _edition_review(review: NfoFieldReview) -> bool:
+    """(fork) 「版次待定」规则行."""
+    return review.reason.startswith(f"{RULE_REASON_PREFIX} {RULE_REVIEW_EDITION}")
 
 
 class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
@@ -1095,6 +1103,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     series_census=census,  # (fork)
                     mixed_credits=mixed_credits,  # (fork)
                     split_pairs=split_pairs,  # (fork)
+                    edition_tolerance=EditionTolerance.from_settings(start_hot.video_info),  # (fork)
                     rescue_sites=rescue_sites,
                     rescue_fields=aggregate_rescue_fields,
                     load_actor_identity=partial(
@@ -3251,6 +3260,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 return
             from .recompute import (  # 该模块引用本模块
                 _legacy_review_fields_of,
+                _missing_edition_review,
                 _pending_costars_of,
                 _stale_costar_names_of,
                 _stale_hashes,
@@ -3261,6 +3271,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 store,
                 stored,
                 legacy_reviews=await _legacy_review_fields_of(self._repo, metadata_id),
+                missing_edition_reviews=await _missing_edition_review(self._repo, stored, self.edition_tolerance()),
                 stale_costars=await _stale_costar_names_of(self._repo, metadata_id),
                 pending_costars=await _pending_costars_of(self._repo, metadata_id),  # (fork)
                 stale_hashes=None if sources is None else await _stale_hashes(self._repo, stored, sources),
@@ -3270,6 +3281,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             )
         except Exception:
             current().exception("recompute result not settled", metadata_id=metadata_id)
+
+    def edition_tolerance(self) -> EditionTolerance:
+        """(fork) 现行设置里的版次容差."""
+        return EditionTolerance.from_settings(self._hot().video_info)
 
     async def _sync_rule_reviews(
         self,
@@ -3307,6 +3322,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             )
             for item in result.rule_reviews
         ]
+        if any(MetadataField(item["field"]) is MetadataField.TITLE for item in result.rule_reviews):
+            # (fork) 用户手动选过版本的不再建版次待审; 版次冲突那一类, 已有待处理的「片长不符」审核时也不建.
+            if await self._repo.get_release_version_choice(meta.id) is not None:
+                reviews = [r for r in reviews if not _edition_review(r)]
+            elif await pending_duration_review(self._repo, meta.id):
+                reviews = [r for r in reviews if not (_edition_review(r) and FILE_CONFLICT_TEXT in r.reason)]
         await self._repo.sync_rule_reviews(
             meta.id,
             reviews,

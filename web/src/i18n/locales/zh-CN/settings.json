@@ -3580,6 +3580,14 @@
       "duration_tolerance_minutes": {
         "label": "片长容差: 分钟数",
         "description": "实际片长与标称片长相差不超过这么多分钟时算相符; 与上面的比例算出的值取较大者. 标称很短的片靠它放宽"
+      },
+      "edition_tolerance_percent": {
+        "label": "版次容差: 比例 (%)",
+        "description": "判版次时文件实测片长与来源片长相差不超过来源片长的这个百分比算同一版; 与下面的分钟数取较大者. 超出且判不出版次的记「版次待定」待审"
+      },
+      "edition_tolerance_minutes": {
+        "label": "版次容差: 分钟数",
+        "description": "判版次时相差不超过这么多分钟算同一版; 与上面的比例算出的值取较大者"
       }
     },
     "facet_dedup": {

@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from ..aggregate.edition_decision import DEFAULT_TOLERANCE, EditionTolerance
 from ..crawlers.cast_names import clean_cast_names
 from ..db.models import TaskGroupKind, TaskType
 from ..lineage import append_only as ao
@@ -125,6 +126,7 @@ async def queue_rule_rerun(
     changes: Sequence[RuleChange] = RULE_CHANGES,
     *,
     sources: SourcesStore | None = None,
+    edition_tolerance: EditionTolerance = DEFAULT_TOLERANCE,
 ) -> int | None:
     """有还没重跑过的影片登记时排一次全库离线重算 (带自动采用), 返回任务 id; 没排返回 ``None``.
     都标了 ``affected_only`` 时只算受影响的片 (``rule_targets.py``), 一部都没有也照排: 记完成、排补取都跟在它后面."""
@@ -141,7 +143,11 @@ async def queue_rule_rerun(
     # (fork) 全是「只算受影响的片」的登记时缩小范围 (现查; 空范围也照样排, 跑完才走得到补取与记完成)
     marked = {c.id for c in changes if c.affected_only}
     narrowed = all(rule_id in marked for rule_id in pending)
-    ids = sorted(await movie_targets(pending, repo, store, sources)) if narrowed else []
+    ids = (
+        sorted(await movie_targets(pending, repo, store, sources, edition_tolerance=edition_tolerance))
+        if narrowed
+        else []
+    )
     params: dict[str, object] = {"source": "rule_rerun", "rule_changes": len(pending)}
     if narrowed:
         params["affected_films"] = len(ids)

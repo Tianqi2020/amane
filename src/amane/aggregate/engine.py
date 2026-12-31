@@ -168,10 +168,12 @@ from .costar_gate import (  # (fork) 共演缺口触发的第三段少走一次
 )
 from .disagreement import find_field_disagreements
 from .edition_decision import (
+    DEFAULT_TOLERANCE,
     FILE_CONFLICT_TEXT,
     UNDECIDED_NO_MATCH,
     EditionDecision,
     EditionFacts,
+    EditionTolerance,
     conflicting_minutes,
     evidence_snapshots,
     snapshot_kinds,
@@ -501,6 +503,7 @@ async def aggregate(
     load_cast_pages: LoadCastPages | None = None,  # (fork) 资料页列了本片的演员 (``cast_ruling``)
     mixed_credits: Mapping[str, frozenset[str]] | None = None,  # (fork) ``_without_mixed_credits``
     split_pairs: Sequence[SplitPair] = (),  # (fork) ``_holds_split_seat`` / ``_restore_split_seats``
+    edition_tolerance: EditionTolerance = DEFAULT_TOLERANCE,  # (fork) 设置 ``video_info.edition_tolerance_*``
 ) -> AggregateResult:
     fl = field_language or {}
     snapshots = cache or {}
@@ -538,6 +541,7 @@ async def aggregate(
         series_census=series_census,
         mixed_credits=mixed_credits,
         split_pairs=split_pairs,  # (fork)
+        edition_tolerance=edition_tolerance,  # (fork)
         load_cast_pages=load_cast_pages,  # (fork)
     )
 
@@ -1336,6 +1340,7 @@ async def execute_graph(
     load_cast_pages: LoadCastPages | None = None,  # (fork)
     mixed_credits: Mapping[str, frozenset[str]] | None = None,  # (fork)
     split_pairs: Sequence[SplitPair] = (),  # (fork)
+    edition_tolerance: EditionTolerance = DEFAULT_TOLERANCE,  # (fork)
 ) -> ExecutionState:
     """两段并发请求; 段间给声明来源注入已定值单源字段与第一段已抓到的图片地址, 全部结束后按字段链拼接多源字段."""
     snapshots = db_cache or {}
@@ -1357,6 +1362,7 @@ async def execute_graph(
             seconds=query.file_duration.seconds if query.file_duration is not None else None,
             height=query.file_height,
             name=query.file_path or query.bound_file_path,
+            tolerance=edition_tolerance,
         ),
         on_demand_sites=frozenset(str(site) for site in on_demand_sites),
         on_demand_late_sites=frozenset(str(site) for site in on_demand_late_sites)
@@ -3894,7 +3900,7 @@ def _rule_reviews(state: ExecutionState) -> list[dict[str, Any]]:
             }
         )
     edition = state.edition
-    # (fork) 分不出原版与重制版的进待审; 文件片长与网上每个来源都对不上的 (``conflicting_minutes``) 也进待审, 写明片长.
+    # (fork) 分不出原版与重制版的进待审; 引擎没按文件定版次、文件片长与网上每个来源又都超出版次容差的 (``conflicting_minutes``) 也进待审.
     if edition is not None and edition.undecided and edition.undecided_reason != UNDECIDED_NO_MATCH:
         title_by_key = {
             key: (data.title or "") for key, data in state.usable.items() if data is not None and key in edition.kinds

@@ -3580,6 +3580,14 @@
       "duration_tolerance_minutes": {
         "label": "Duration tolerance: minutes",
         "description": "A file matches when its duration is within this many minutes of the listed runtime; the larger of this and the percentage above applies. Helps short films"
+      },
+      "edition_tolerance_percent": {
+        "label": "Edition tolerance: percent (%)",
+        "description": "When telling editions apart, a file matches a source runtime within this percentage; the larger of this and the minutes below applies. Outside it, with no edition decided, the film goes to review"
+      },
+      "edition_tolerance_minutes": {
+        "label": "Edition tolerance: minutes",
+        "description": "When telling editions apart, a file matches within this many minutes; the larger of this and the percentage above applies"
       }
     },
     "facet_dedup": {
