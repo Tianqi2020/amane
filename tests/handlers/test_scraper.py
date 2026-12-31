@@ -131,11 +131,12 @@ class TestScrapeHandler:
     async def test_file_renumbered_during_scrape_is_not_linked(self, repo: Repository, resource_store):
         """(fork) 刮削进行中监控把行改成了新番号: 跑完不把行挂回旧番号的影片 (Q506 复核)."""
         media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
-        assert media.id is not None
+        media_id = media.id
+        assert media_id is not None
 
         class Renaming(MockCrawler):
             async def fetch(self, query, options=None):
-                await repo.update_media_file(media.id, number="ABC-008", status=MediaFileStatus.PENDING)
+                await repo.update_media_file(media_id, number="ABC-008", status=MediaFileStatus.PENDING)
                 return await super().fetch(query, options)
 
         handler = ScrapeHandler(
@@ -149,7 +150,7 @@ class TestScrapeHandler:
         )
 
         assert result.success is True
-        row = await repo.get_media_file(media.id)
+        row = await repo.get_media_file(media_id)
         assert row is not None
         assert (row.number, row.metadata_id, row.status) == ("ABC-008", None, MediaFileStatus.PENDING)
 
@@ -2223,12 +2224,12 @@ class TestScrapeUnmask:
     @pytest.mark.asyncio(loop_scope="function")
     async def test_carried_old_fill_without_a_model_still_counts_as_needing_it(self, handler):
         """(Q406 第二轮复核 D) 没配裁决模型时, 沿用着旧参考字的处也记「需要模型」, 以后配上了自动补算才挑得到."""
-        from amane.aggregate.unmask import FieldUnmask, UnmaskMethod, UnmaskStatus, unmask_text
+        from amane.aggregate.unmask import FieldUnmask, UnmaskMethod, UnmaskOptions, UnmaskStatus, unmask_text
         from amane.aggregate.unmask_word import keep_filled
         from amane.llm.offline import OfflineGate, offline_gate
 
         value = "痴●電車"
-        restored, spans = unmask_text(value, {})
+        restored, spans = unmask_text(value, {}, UnmaskOptions())
         fresh = [FieldUnmask(field=MetadataField.TITLE, original=value, restored=restored, spans=spans)]
         filled = spans[0].model_copy(
             update={"status": UnmaskStatus.APPLIED, "fill": "漢", "method": UnmaskMethod.LEXICON}
