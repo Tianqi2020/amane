@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -15,6 +17,8 @@ from amane.handlers import LibraryTaskLocks
 from amane.library import TRASH_DIRNAME, fsops
 from amane.library import recycle as recycle_module
 from amane.library.recycle import BATCH_LEDGER_NAME, BATCH_MANIFEST_NAME
+from amane.library.trash_janitor import purge_expired
+from tests.helpers import make_junction
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -163,3 +167,22 @@ def _age(batch_dir: Path, *, days: int) -> None:
     ledger = batch_dir / BATCH_LEDGER_NAME
     items = [{**json.loads(line), "time": then} for line in ledger.read_text(encoding="utf-8").splitlines()]
     ledger.write_text("".join(json.dumps(item) + "\n" for item in items), encoding="utf-8")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="目录交接点只有 Windows 有")
+def test_purging_an_expired_batch_keeps_what_a_nested_junction_points_at(tmp_path: Path) -> None:
+    root = tmp_path / "lib"
+    target = tmp_path / "outside"
+    target.mkdir()
+    (target / "keep.bin").write_bytes(b"x")
+    _batch(root, "old", age_days=10)
+    link = root / TRASH_DIRNAME / "old" / "folder" / "j"
+    link.parent.mkdir()
+    make_junction(link, target)
+
+    summary = purge_expired.sync(root, retention_days=5, max_bytes=0)
+
+    assert summary.batches == 1
+    assert _left(root) == []
+    assert not os.path.lexists(link)
+    assert (target / "keep.bin").read_bytes() == b"x"

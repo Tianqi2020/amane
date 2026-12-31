@@ -388,7 +388,7 @@ def _read_side_registry() -> set[str]:
         return set()
 
 
-def _note_side_trash(trash_dir: Path) -> None:
+def note_side_trash(trash_dir: Path) -> None:
     with _side_lock:
         if _side_registry is None or str(trash_dir) in _side_known:
             return
@@ -422,16 +422,16 @@ def recycle(path: Path, *, library_root: Path | None, batch: RecycleBatch, name_
                 _rename_exclusive(path, dest)
         except FileExistsError:
             if overflow >= MAX_OVERFLOW_BATCHES:
-                _discard_if_unused(batch_dir)
+                discard_if_unused(batch_dir)
                 raise
             overflow += 1
             continue
         except OSError:
-            _discard_if_unused(batch_dir)
+            discard_if_unused(batch_dir)
             raise
         break
     if library_root is None or trash_dir != library_root / TRASH_DIRNAME:
-        _note_side_trash(trash_dir)  # (fork)
+        note_side_trash(trash_dir)  # (fork)
     try:
         with failures.watch("trash_ledger", "回收台账写不进"):
             original = (
@@ -529,7 +529,7 @@ def _rename_exclusive(path: Path, dest: Path) -> None:
     path.rename(dest)
 
 
-def _discard_if_unused(batch_dir: Path) -> None:
+def discard_if_unused(batch_dir: Path) -> None:
     """挪动失败后, 批次目录里只有自己刚写的清单时把它清掉 (空批次没有用处, 也不会被列出); 回收目录随之只剩 ``.ignore`` 也一并清掉."""
     try:
         names = {child.name for child in batch_dir.iterdir()}
