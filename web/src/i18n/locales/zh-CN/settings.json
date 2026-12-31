@@ -5355,6 +5355,7 @@
         "discarded": "已弃置",
         "pack_uploaded": "弃置包已传 115",
         "deleted_marked": "删过的片",
+        "watched_from_emby": "看过来自 Emby, 随 Emby 变, 这里清不掉",
         "ledger_written": "本软件标过"
       },
       "selectPage": "选中本页",
@@ -5392,6 +5393,7 @@
         "toLocalTitle": "把账号同步到本地?",
         "cancelRequests": "取消下载请求 {{total}} 条",
         "addRequests": "加下载请求 {{total}} 条并预先刮削",
+        "unmarkWatched": "清掉本地的「看过」{{total}} 部 (只清从账号同步来的; 来自 Emby 的不动)",
         "markWatched": "本地记为看过 {{total}} 部",
         "unmarkOwned": "撤掉账号上的「拥有」{{total}} 条",
         "wantOwned": "加下载请求 {{total}} 条并预先刮削 (账号的拥有不动)",

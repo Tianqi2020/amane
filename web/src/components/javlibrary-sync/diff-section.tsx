@@ -240,6 +240,7 @@ export function DiffSection() {
         ["wanted_local_only", "cancelRequests"],
         ["wanted_cloud_only", "addRequests"],
         ["watched_cloud_only", "markWatched"],
+        ["watched_local_only", "unmarkWatched"],
       ] as const
     ).flatMap(([name, key]) => {
       const count = countOf(name);
@@ -354,7 +355,15 @@ export function DiffSection() {
         <Button
           size="xs"
           variant="default"
-          disabled={busy || !some(["watched_cloud_only", "wanted_cloud_only", "wanted_local_only"])}
+          disabled={
+            busy ||
+            !some([
+              "watched_local_only",
+              "watched_cloud_only",
+              "wanted_cloud_only",
+              "wanted_local_only",
+            ])
+          }
           onClick={() => void syncToLocal()}
         >
           {t("javlibrarySync.diffs.action.to_local")}

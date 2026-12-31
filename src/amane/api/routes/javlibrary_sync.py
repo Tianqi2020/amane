@@ -20,10 +20,11 @@ from ...downloads.service import DownloadService
 from ...handlers import JavlibrarySyncPayload, JavlibrarySyncResult
 from ...javlibrary_sync import gateway as sync_gateway
 from ...javlibrary_sync.codes import fold_key
-from ...javlibrary_sync.diffs import ALLOWED, CLOUD_WRITES, DiffAction, DiffCategory, Marks
+from ...javlibrary_sync.diffs import CLOUD_WRITES, DiffAction, DiffCategory, Marks
 from ...javlibrary_sync.review import (
     DiffRow,
     StaleDiffs,
+    actions_for,
     decide,
     review,
     snapshot,
@@ -74,6 +75,7 @@ _NOTE_LABELS = {
     "pack_uploaded": "弃置包已传 115",
     "deleted_marked": "删过的片 (有删除归档)",
     "ledger_written": "以前由本软件标过",
+    "watched_from_emby": "看过来自 Emby, 随 Emby 变",
 }
 
 
@@ -173,7 +175,7 @@ def _diff_item(row: DiffRow, base: str) -> DiffItem:
         url=f"{base}/cn/?v={row.video_code}" if row.video_code else None,
         notes=list(row.notes),
         skipped=row.skipped,
-        actions=sorted(ALLOWED[row.category], key=list(DiffAction).index),
+        actions=sorted(actions_for(row), key=list(DiffAction).index),
     )
 
 

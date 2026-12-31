@@ -5381,6 +5381,7 @@
         "discarded": "Discarded",
         "pack_uploaded": "Discard pack on 115",
         "deleted_marked": "Deleted film",
+        "watched_from_emby": "Watched comes from Emby and follows Emby; cannot be cleared here",
         "ledger_written": "Marked by this app"
       },
       "selectPage": "Select this page",
@@ -5420,6 +5421,7 @@
         "toLocalTitle": "Sync the account to this library?",
         "cancelRequests": "Download requests to cancel: {{total}}",
         "addRequests": "Download requests to add and pre-scrape: {{total}}",
+        "unmarkWatched": "Clear the local Watched mark on {{total}} (only marks synced from the account; Emby ones are kept)",
         "markWatched": "Titles to mark as watched here: {{total}}",
         "unmarkOwned": "Owned marks to remove from the account: {{total}}",
         "wantOwned": "Download requests to add and pre-scrape (the account's owned mark is kept): {{total}}",
