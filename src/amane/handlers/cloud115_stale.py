@@ -42,7 +42,7 @@ async def cancel_unreviewed_applies(repo: Repository, alerts: _AlertSink) -> int
         cancelled = await repo.fail_queued_tasks(error=system_cancel_error(STALE_APPLY_MESSAGE), task_ids=ids)
     if cancelled:
         logger.warning("unreviewed cloud115 apply tasks cancelled", count=cancelled)
-    if unhandled := await _cancelled_since_last_apply(repo):
+    if unhandled := cancelled or await _cancelled_since_last_apply(repo):
         alerts.raise_alert(STALE_APPLY_ALERT, STALE_APPLY_ALERT, "warning", count=str(unhandled))
     return cancelled
 
