@@ -14,7 +14,7 @@ from amane.db.online_check_models import OnlineCheck
 from amane.handlers import backfill_run
 from amane.handlers.online_check import MAX_ATTEMPTS, retry_stopped_checks
 from amane.media.placeholder_auto import undo_rule
-from amane.media.placeholders import META_PLACEHOLDER
+from amane.media.resource_store import META_PLACEHOLDER
 
 
 def test_starting_and_stopping_backfill_is_logged(tmp_path: Path) -> None:

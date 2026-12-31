@@ -184,7 +184,7 @@ async def test_janitor_converts_then_sweeps(tmp_path: Path):
     root = _legacy(tasks, 1)
     shared_config.store(tasks, b"unused")
     _age(tasks)
-    limits = SimpleNamespace(retention_days=30, keep_below_bytes=1 << 30, max_total_bytes=1 << 30)
+    limits = SimpleNamespace(retention_days=30, app_log_keep_days=0, keep_below_bytes=1 << 30, max_total_bytes=1 << 30)
     config = SimpleNamespace(cold=SimpleNamespace(log_dir=tmp_path), hot=SimpleNamespace(logging=limits))
     forgotten: list[int] = []
     janitor = TrashJanitor(

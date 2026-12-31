@@ -476,6 +476,7 @@ async def test_backfill_counts_a_film_once_across_batches(
         return {film for _, film in found}
 
     monkeypatch.setattr("amane.sources.reparse_sync._apply", changed_every_batch)
+    await lineage.connection()  # 第二层库没建过时直接返回 0, 不读来源库
     fake = _FakeBatches([[(1, 7, "ZZZ-001")], [(2, 7, "ZZZ-001")], [(3, 8, "ZZZ-002")]])
 
     assert await sync_all_reparsed(repo, fake, lineage) == 2  # type: ignore[arg-type]
