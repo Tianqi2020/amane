@@ -246,6 +246,7 @@ _DATA_DESTROYING = [
     ("POST", "media/batch/update-file-marks", {}),
     ("POST", "media/batch/update-nfo-rating", {}),
     ("POST", "metadata/discard/movie-nfo/backfill", {}),
+    ("POST", "metadata/discard/data-pack/backfill", {}),
     ("POST", "test-mode/undo", {}),
     ("POST", "test-mode/clear-residues", {}),
 ]

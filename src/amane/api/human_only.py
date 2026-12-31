@@ -38,6 +38,7 @@ GUARDED_TASK_TYPES: Final[frozenset[TaskType]] = frozenset(
         TaskType.DISCARD,
         TaskType.DISCARD_RESTORE,
         TaskType.DISCARD_MOVIE_NFO,
+        TaskType.DISCARD_DATA_PACK,
         TaskType.TEST_MODE_UNDO,
         TaskType.NFO_FIELD_SYNC,
         TaskType.FILE_MARKS,
@@ -155,6 +156,7 @@ HUMAN_ONLY: Final[frozenset[tuple[str, str]]] = frozenset(
             "/media/batch/update-file-marks",
             "/media/batch/update-nfo-rating",
             "/metadata/discard/movie-nfo/backfill",
+            "/metadata/discard/data-pack/backfill",  # 往 115 待上传目录写数据包
             "/test-mode/undo",
             "/test-mode/clear-residues",
             # 清空回收站: 永久删除
@@ -323,7 +325,6 @@ SCRIPT_ALLOWED: Final[tuple[tuple[str, tuple[tuple[str, str], ...]], ...]] = (
                 "/online-backfill/nosource/rescan",
                 "/metadata/{metadata_id}/source-gaps/retry",
                 "/metadata/batch/scrape",
-                "/metadata/discard/data-pack/backfill",
                 "/metadata/{metadata_id}/discard/restore-internal",
                 "/nfo-reviews/readjudicate",
                 "/nfo-reviews/retry",
