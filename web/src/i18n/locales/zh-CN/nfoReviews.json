@@ -30,7 +30,9 @@
     "thumb_urls": "封面链接",
     "trailer_urls": "预告片链接",
     "extrafanart": "剧照",
-    "score": "评分"
+    "score": "评分",
+    "fallback_route": "兜底放行",
+    "rescue_unverified": "兜底结果未印证"
   },
   "choice": {
     "nfo": "NFO",
