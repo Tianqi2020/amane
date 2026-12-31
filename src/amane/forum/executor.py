@@ -31,7 +31,6 @@ from .gateway import MAX_ATTACHMENT_BYTES, Downloaded
 from .hub import DOWNLOADS_SUBDIR
 from .ingest import relative_path, store_extraction
 from .plan import (
-    ORIGIN_DOWNLOAD,
     ORIGIN_MANUAL,
     ORIGIN_WANTED,
     RESULT_BELOW_TARGET,
@@ -256,43 +255,33 @@ class ForumExecutor:
                     last_result=RESULT_EXPIRED if schedule.next_search_at is None else None,
                 )
             )
+        await self._repo.forum_tracking_add_missing(rows)
         for number in unknown:
             row = existing[number]
             release = releases.get(number)
             if release is None or row.last_searched_at is not None or row.found:
                 continue
             schedule = initial_schedule(ORIGIN_WANTED, release, now)
-            rows.append(
-                TrackingRow(
-                    number,
-                    ORIGIN_WANTED,
-                    release,
-                    row.added_at,
-                    schedule.next_search_at,
-                    stop_after=schedule.stop_after,
-                    last_result=RESULT_EXPIRED if schedule.next_search_at is None else None,
-                )
+            await self._repo.forum_tracking_update(  # 只写发售日与排期; 期间被下载接管 / 删掉的不动
+                number,
+                expect_origin=[ORIGIN_WANTED],
+                release_date=release,
+                next_search_at=schedule.next_search_at,
+                stop_after=schedule.stop_after,
+                last_result=RESULT_EXPIRED if schedule.next_search_at is None else None,
             )
-        for number in dict.fromkeys(manual):
-            schedule = initial_schedule(ORIGIN_MANUAL, None, now)
-            if (current := existing.get(number)) is not None and current.origin == ORIGIN_DOWNLOAD:
-                # 下载列表接管的番号: 来源不改成手动 (取消时要还原), 只让它立即到期
-                await self._repo.forum_tracking_update(
-                    number, found=False, next_search_at=schedule.next_search_at, stop_after=schedule.stop_after
-                )
-                continue
-            rows.append(
-                TrackingRow(
-                    number,
-                    ORIGIN_MANUAL,
-                    releases.get(number),
-                    now,
-                    schedule.next_search_at,
-                    stop_after=schedule.stop_after,
-                )
+        schedule = initial_schedule(ORIGIN_MANUAL, None, now)
+        await self._repo.forum_tracking_add_manual(  # 已有行的来源与搜索记录保留, 只让它立即到期
+            TrackingRow(
+                number,
+                ORIGIN_MANUAL,
+                releases.get(number),
+                now,
+                schedule.next_search_at,
+                stop_after=schedule.stop_after,
             )
-        if rows:
-            await self._repo.forum_tracking_save(rows)
+            for number in dict.fromkeys(manual)
+        )
         logger.info("forum tracking synced", added=len(fresh), removed=len(gone), manual=len(set(manual)))
 
     async def _due(self, manual: Sequence[str]) -> list[TrackingRow]:
@@ -450,8 +439,13 @@ class ForumExecutor:
             return False
         dest = self._data_dir / DOWNLOADS_DIR / safe_dir_name(number) / safe_dir_name(hit.resource_id)
 
+        asked: tuple[str, str] | None = None  # 点下载前问过的板块 (id, 名称)
+
         def allow(page: ResourcePage) -> bool:
+            nonlocal asked
             board = board_id or page.board_id
+            if board:
+                asked = (board, hit.board_name or page.board_name or "")
             if page.remaining is not None and page.remaining <= 0:
                 if board:
                     pool = self._pool(board)
@@ -460,7 +454,13 @@ class ForumExecutor:
             return not self._exhausted(board)
 
         await self._pace()
-        downloaded = await self._gateway.download(hit.resource_id, dest, allow=allow)
+        try:
+            downloaded = await self._gateway.download(hit.resource_id, dest, allow=allow)
+        except ItemFailed as failure:
+            # 按钮点下去了、文件没保存成: 站方可能已扣, 按扣了计次
+            if failure.clicked and asked is not None:
+                self._count_use(*asked)
+            raise
         if downloaded.body_text is not None:
             await self._ingest_body(
                 number, hit, downloaded.page, downloaded.body_text
@@ -497,12 +497,15 @@ class ForumExecutor:
             return False
         board = board_id or downloaded.page.board_id
         if board:
-            pool = self._pool(board)
-            self._used[pool] = self._used.get(pool, 0) + 1
-            self._board_names.setdefault(board, hit.board_name or downloaded.page.board_name or "")
+            self._count_use(board, hit.board_name or downloaded.page.board_name or "")
         self.report.downloaded += 1
         await self._ingest(number, hit, downloaded.page, downloaded.path)
         return True
+
+    def _count_use(self, board_id: str, name: str) -> None:
+        pool = self._pool(board_id)
+        self._used[pool] = self._used.get(pool, 0) + 1
+        self._board_names.setdefault(board_id, name)
 
     async def _reject(self, number: str, hit: SearchHit, downloaded: Downloaded) -> None:
         """附件被拒收 (如超过大小上限): 终态. 记 ``downloaded_at`` 与原因, 以后不再下载; 已点下载的计入次数."""

@@ -28,7 +28,7 @@ from .cloud115_originals import Cloud115OriginalsRepoMixin  # (fork) 115 原档�
 from .compilations import CompilationsRepoMixin, CompilationView  # (fork) 合集识别
 from .costars import CostarsRepoMixin
 from .downloads import DownloadRow, DownloadsRepoMixin, LibraryInfo  # (fork)
-from .duplicate_reviews import DuplicateReviewRow, DuplicateReviewsRepoMixin
+from .duplicate_reviews import DuplicateAlreadyResolved, DuplicateReviewRow, DuplicateReviewsRepoMixin
 from .facet_covers import FacetCover, FacetCoversRepoMixin  # (fork)
 from .facet_dedup_reviews import DEDUP_KINDS, FacetDedupReviewsRepoMixin
 from .facet_names import FacetNamesRepoMixin
@@ -146,6 +146,7 @@ __all__ = [
     "DecisionRow",
     "DownloadRow",
     "DownloadsRepoMixin",  # (fork)
+    "DuplicateAlreadyResolved",
     "DuplicateReviewRow",
     "DuplicateReviewsRepoMixin",
     "FacetCover",  # (fork)

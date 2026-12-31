@@ -26,6 +26,7 @@ from amane.lineage.guard import lineage_write
 from amane.media import ResourceStore
 from amane.semantic import ImageEncoder, SemanticService, SemanticUnavailable, TextEncoder
 from amane.semantic import service as service_module
+from tests.helpers import wait_until
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Sequence
@@ -814,11 +815,11 @@ async def test_background_reload_picks_up_written_vectors(
         model.id, [EmbeddingWrite(second.id, EmbeddingKind.COVER, "http://example.com/2.jpg", None, _vec([0.5, 0.5]))]
     )
 
-    for _ in range(200):
+    def reloaded() -> bool:
         snapshot = service._snapshot
-        if snapshot is not None and snapshot.index.generation >= _embeddings(repo).generation:
-            break
-        await asyncio.sleep(0.005)
+        return snapshot is not None and snapshot.index.generation >= _embeddings(repo).generation
+
+    await wait_until(reloaded)
 
     assert [hit.metadata_id for hit in await service.search("红色", limit=5)] == [first.id, second.id]
 
@@ -1075,22 +1076,20 @@ async def test_reload_read_failure_keeps_the_old_index(
     await _embeddings(repo).upsert(
         model.id, [EmbeddingWrite(second.id, EmbeddingKind.COVER, "http://example.com/2.jpg", None, _vec([0.5, 0.5]))]
     )
-    for _ in range(200):
-        if service._reload_retry_at > time.monotonic():
-            break
-        await asyncio.sleep(0.005)
+    await wait_until(lambda: service._reload_retry_at > time.monotonic())
 
     assert service._snapshot is before
     assert await service.count() == 1
 
     monkeypatch.setattr(service.embeddings, "_load_snapshot", original)
     service._reload_retry_at = 0.0
-    for _ in range(200):
+
+    async def reloaded() -> bool:
         await service.count()
         snapshot = service._snapshot
-        if snapshot is not None and snapshot.index.generation >= _embeddings(repo).generation:
-            break
-        await asyncio.sleep(0.005)
+        return snapshot is not None and snapshot.index.generation >= _embeddings(repo).generation
+
+    await wait_until(reloaded)
 
     assert await service.count() == 2
 

@@ -19,14 +19,15 @@ from urllib.parse import urlsplit
 import structlog
 
 from .. import failures  # (fork)
-from ..config import HotSettings
+from ..config import HotSettings, NfoLlmProvider
+from ..config.manager import LlmTask
 from ..db.models import FacetKind, TaskStatus, TaskType
 from ..db.repository import Repository
 from ..handlers.facet_dedup import MODEL_FAILED_REASON
 from ..handlers.models import FacetDedupKind, FacetDedupPayload
 from ..llm.availability import Pause, translation_gate
-from ..llm.facet_dedup import NfoLlmProvider
 from ..llm.local_service import local_endpoint  # (fork)
+from ..llm.router import task_settings, usable
 from .retry_counts import RetryCounts, RetryState
 
 logger = structlog.get_logger()
@@ -68,10 +69,7 @@ class AutoDedupRetry:
         self._counts = counts or RetryCounts()
 
     def model_configured(self) -> bool:
-        cfg = self._get_hot().nfo_import
-        if not cfg.llm_enabled:
-            return False
-        return cfg.provider is NfoLlmProvider.CLAUDE_CLI or bool(cfg.api_key)
+        return usable(self._get_hot().nfo_import, LlmTask.FACET_DEDUP)
 
     def waits_for_translation_backend(self) -> bool:  # (fork)
         """翻译后端在等条件, 且查重用的模型就是那个服务上的."""
@@ -80,9 +78,10 @@ class AutoDedupRetry:
             return False
         hot = self._get_hot()
         nfo = hot.nfo_import
-        if nfo.provider is NfoLlmProvider.CLAUDE_CLI or not _same_server(nfo.base_url, hot.llm.base_url):
+        dedup = task_settings(nfo, LlmTask.FACET_DEDUP)  # 查重可以单独选方式与型号
+        if dedup.provider is NfoLlmProvider.CLAUDE_CLI or not _same_server(nfo.base_url, hot.llm.base_url):
             return False
-        return reason is Pause.SERVICE_DOWN or nfo.model == hot.llm.model  # 缺的是翻译的那个模型
+        return reason is Pause.SERVICE_DOWN or dedup.model == hot.llm.model  # 缺的是翻译的那个模型
 
     async def _failed_kinds(self) -> list[FacetDedupKind]:
         out: list[FacetDedupKind] = []

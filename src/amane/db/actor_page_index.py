@@ -41,6 +41,9 @@ class ActorPageIndex:
     def __init__(self) -> None:
         self._owners: dict[PageKey, set[int]] = {}
         self._keys_of: dict[int, set[PageKey]] = {}
+        # (fork) 反查: ``(键, 编号) -> 给过它的站``, 以及两位以上给着的那些 ``(键, 编号)``; 都不含 ``TITLES``
+        self._sites_of: dict[tuple[str, str], set[str]] = {}
+        self._shared: set[tuple[str, str]] = set()
         self._stale: set[int] = set()
         self._built = False
         self._lock = asyncio.Lock()
@@ -62,20 +65,16 @@ class ActorPageIndex:
             await self._refresh(session)
             return {
                 i
-                for (site, k, v), owners in self._owners.items()
-                if site not in (MERGED, TITLES) and k == key and v == value
-                for i in owners
+                for site in self._sites_of.get((key, value), ())
+                if site != MERGED
+                for i in self._owners[site, key, value]
             }
 
     async def contested(self, session: AsyncSession) -> set[int]:
         """同一个编号 (不论哪一站或库里合并后的) 有两位以上给着的演员."""
         async with self._lock:
             await self._refresh(session)
-            owners: dict[tuple[str, str], set[int]] = {}
-            for (site, key, value), found in self._owners.items():
-                if site != TITLES:
-                    owners.setdefault((key, value), set()).update(found)
-            return {i for found in owners.values() if len(found) > 1 for i in found}
+            return {i for pair in self._shared for i in self._holders(pair)}
 
     async def _refresh(self, session: AsyncSession) -> None:
         if self._built and not self._stale:
@@ -87,6 +86,8 @@ class ActorPageIndex:
             if not self._built:
                 self._owners.clear()
                 self._keys_of.clear()
+                self._sites_of.clear()
+                self._shared.clear()
                 await self._load(session, None)
                 self._built = True
                 self._stale |= uncommitted
@@ -135,17 +136,41 @@ class ActorPageIndex:
                 if isinstance(ids, dict):
                     keys |= {(site, k, norm) for k, value in ids.items() if (norm := normalize_id(k, value))}
             if keys:
-                self._keys_of[int(actor_id)] = keys
-                for key in keys:
-                    self._owners.setdefault(key, set()).add(int(actor_id))
+                self._add(int(actor_id), keys)
+
+    def _add(self, actor_id: int, keys: set[PageKey]) -> None:
+        self._keys_of[actor_id] = keys
+        for site, key, value in keys:
+            self._owners.setdefault((site, key, value), set()).add(actor_id)
+            if site != TITLES:
+                self._sites_of.setdefault((key, value), set()).add(site)
+                self._recount((key, value))
+
+    def _holders(self, pair: tuple[str, str]) -> set[int]:
+        return {i for site in self._sites_of.get(pair, ()) for i in self._owners[site, *pair]}
+
+    def _recount(self, pair: tuple[str, str]) -> None:
+        if len(self._holders(pair)) > 1:
+            self._shared.add(pair)
+        else:
+            self._shared.discard(pair)
 
     def _drop(self, actor_id: int) -> None:
         for key in self._keys_of.pop(actor_id, ()):
             owners = self._owners.get(key)
-            if owners is not None:
-                owners.discard(actor_id)
-                if not owners:
-                    del self._owners[key]
+            if owners is None:
+                continue
+            owners.discard(actor_id)
+            site, pair = key[0], (key[1], key[2])
+            if not owners:
+                del self._owners[key]
+                if site != TITLES:
+                    sites = self._sites_of[pair]
+                    sites.discard(site)
+                    if not sites:
+                        del self._sites_of[pair]
+            if site != TITLES:
+                self._recount(pair)
 
 
 _INDEXES: WeakKeyDictionary[Engine, ActorPageIndex] = WeakKeyDictionary()

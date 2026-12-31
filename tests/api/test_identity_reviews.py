@@ -1,9 +1,12 @@
 """/identity-reviews: 列表与确认."""
 
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from amane import failures
+from amane.api.routes import identity_reviews
 from amane.db.models import IdentityResolution, IdentityReviewStatus, IdentityVerdict, TaskType
 from amane.handlers.identity import record_identity
 from amane.handlers.legacy_nfo import IdentityFinding
@@ -625,3 +628,18 @@ async def test_every_action_records_who_clicked(
     assert resp.status_code == 200, resp.text
     [current] = await store.rows(JUDGMENTS, {"number": meta.number})
     assert (current["decided_by"], current["witness_decision"]) == ("ui", f"user_{action}")  # 自报的不采用
+
+
+@pytest.mark.asyncio
+async def test_unrecorded_decision_alerts_on_first_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork) 没有自动重试: 第一次记不进第二层就进告警栏, 不说「会自动再试」."""
+    shown: list[str] = []
+    monkeypatch.setattr(failures, "_show", lambda key, severity, title, reason, hint, **_: shown.append(hint))
+    monkeypatch.setattr(failures, "_counts", {})
+    store = MagicMock()
+    store.record_user_decision = AsyncMock(side_effect=RuntimeError("disk"))
+    monkeypatch.setattr(identity_reviews.lineage_runtime, "get_store", lambda: store)
+    await identity_reviews._record_decision(
+        MagicMock(), MagicMock(variant=""), "same", released=[], note="", decided_by="ui"
+    )
+    assert len(shown) == 1 and failures.AUTO_RETRY not in shown[0]

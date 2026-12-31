@@ -11,6 +11,7 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query, Response
 
 from ...crawlers.registry import registry
+from ...crawlers.sites.javlibrary import JavLibraryCrawler
 from ...db import TaskStatus
 from ...db.models import TaskType
 from ...db.repos import DecisionRow
@@ -22,7 +23,7 @@ from ...javlibrary_sync.codes import fold_key
 from ...javlibrary_sync.diffs import ALLOWED, CLOUD_WRITES, DiffAction, DiffCategory, Marks
 from ...javlibrary_sync.review import DiffRow, decide, review, sync_all_writes, with_details
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
-from ..deps import ConfigDep, RepoDep
+from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.javlibrary_sync import (
     AccountWriteCounts,
     DecisionGroup,
@@ -73,7 +74,7 @@ def _base_url(config: ConfigDep) -> str:
     if site is not None and site.base_url:
         return site.base_url.rstrip("/")
     cls = registry.get(SITE)
-    return cls.profile().base_url.rstrip("/") if cls is not None else "https://www.javlibrary.com"
+    return (cls or JavLibraryCrawler).profile().base_url.rstrip("/")  # (fork) 地址只写在站点类里
 
 
 async def _last_runs(repo: RepoDep) -> tuple[JavlibrarySyncLastRun | None, JavlibrarySyncLastRun | None]:
@@ -110,12 +111,12 @@ async def javlibrary_sync_status(repo: RepoDep, config: ConfigDep) -> Javlibrary
         running=bool(active),
         write_locked=not sync_gateway.FAVORITE_TYPE_VERIFIED,
         test_mode=config.hot.test_mode.enabled,
-        ledger_total=len(await repo.javlibrary_ledger()),
+        ledger_total=await repo.javlibrary_ledger_count(),
         wanted_count=await repo.javlibrary_wanted_count(),
         cloud_read_at=await repo.javlibrary_remote_read_at() if found is None else found.read_at,
         emby_configured=config.hot.media_server.enabled,
         diff_total=None if found is None else len(found.rows),
-        pending_total=len(await repo.javlibrary_decisions([DECISION_PENDING])),
+        pending_total=await repo.javlibrary_decision_count(DECISION_PENDING),
         last_run=last_run,
         last_emby=last_emby,
     )
@@ -171,6 +172,7 @@ def _diff_item(row: DiffRow, base: str) -> DiffItem:
 @router.get("/diffs")
 async def javlibrary_diffs(
     repo: RepoDep,
+    runtime: RuntimeDep,
     config: ConfigDep,
     category: DiffCategory | None = None,
     include_skipped: bool = False,
@@ -187,7 +189,11 @@ async def javlibrary_diffs(
             actionable[row.category] += 1
     rows = [r for r in found.rows if category is None or r.category is category]
     # 只给当前页取片名与辅助信息
-    page = await with_details(repo, found.local, rows[offset : offset + limit]) if found.local else []
+    page = (
+        await with_details(repo, found.local, rows[offset : offset + limit], archive=runtime.deleted_archive)
+        if found.local
+        else []
+    )
     base = _base_url(config)
     pending = await repo.javlibrary_decisions([DECISION_PENDING])
     return DiffListResponse(
@@ -219,10 +225,10 @@ def _csv_cell(text: str) -> str:
 
 @router.get("/diffs.csv", response_class=Response, responses={200: {"content": {"text/csv": {}}}})
 async def javlibrary_diffs_csv(
-    repo: RepoDep, category: DiffCategory | None = None, include_skipped: bool = False
+    repo: RepoDep, runtime: RuntimeDep, category: DiffCategory | None = None, include_skipped: bool = False
 ) -> Response:
     """差异列表导出 (UTF-8 带 BOM, 表格软件直接打开不乱码)."""
-    found = await review(repo, include_skipped=include_skipped)
+    found = await review(repo, include_skipped=include_skipped, archive=runtime.deleted_archive)
     out = io.StringIO()
     writer = csv.writer(out)
     writer.writerow(["番号", "类别", "本地状态", "账号状态", "片名", "站内编号", "辅助信息", "决定"])
@@ -326,7 +332,7 @@ async def decision_history(
             for key, items in page
         ],
         total=len(groups),
-        pending_total=len(await repo.javlibrary_decisions([DECISION_PENDING])),
+        pending_total=await repo.javlibrary_decision_count(DECISION_PENDING),
     )
 
 

@@ -110,6 +110,27 @@ async def _undo_entry(repo: RepoDep, config: ConfigDep, entry: ReviewRejudgeLog)
         raise HTTPException(409, detail=str(exc)) from exc
 
 
+async def _undo_each(
+    repo: RepoDep, config: ConfigDep, logs: list[ReviewRejudgeLog]
+) -> tuple[int, list[RejudgeUndoFailure]]:
+    """从新到旧逐条撤销, 返回撤了几条与撤不了的. 每条撤之前重读: 已撤的 (前面的连带撤回、别的请求) 跳过, 不算失败."""
+    undone = 0
+    failed: list[RejudgeUndoFailure] = []
+    for entry in sorted(logs, key=lambda e: e.id or 0, reverse=True):
+        assert entry.id is not None
+        current = await repo.get_rejudge_log(entry.id)
+        if current is None or current.undone_at is not None:
+            continue
+        try:
+            await _undo_entry(repo, config, current)
+            undone += 1
+        except HTTPException as exc:
+            after = await repo.get_rejudge_log(entry.id)
+            if after is None or after.undone_at is None:  # 刚被别处撤掉的不算失败
+                failed.append(RejudgeUndoFailure(log_id=entry.id, reason=str(exc.detail)))
+    return undone, failed
+
+
 @router.post("/rejudge-log/undo")
 async def undo_rejudge_task(
     task_id: Annotated[int, Query(ge=1)], repo: RepoDep, config: ConfigDep
@@ -123,18 +144,7 @@ async def undo_rejudge_task(
         offset += len(rows)
         if not rows or offset >= total:
             break
-    undone = 0
-    failed: list[RejudgeUndoFailure] = []
-    for entry in sorted(logs, key=lambda e: e.id or 0, reverse=True):
-        assert entry.id is not None
-        current = await repo.get_rejudge_log(entry.id)
-        if current is None or current.undone_at is not None:
-            continue  # 前面的撤销已连带处理 (合并连带的撤回日志)
-        try:
-            await _undo_entry(repo, config, current)
-            undone += 1
-        except HTTPException as exc:
-            failed.append(RejudgeUndoFailure(log_id=entry.id, reason=str(exc.detail)))
+    undone, failed = await _undo_each(repo, config, logs)
     return RejudgeBatchUndoResponse(task_id=task_id, undone=undone, failed=failed)
 
 
@@ -150,15 +160,7 @@ async def undo_image_rejudge_film(
         if item.review.id is not None:
             found, _ = await repo.list_rejudge_log(kind="image", row_id=item.review.id, include_undone=False, limit=200)
             logs.extend(found)
-    undone = 0
-    failed: list[RejudgeUndoFailure] = []
-    for entry in sorted(logs, key=lambda e: e.id or 0, reverse=True):
-        assert entry.id is not None
-        try:
-            await _undo_entry(repo, config, entry)
-            undone += 1
-        except HTTPException as exc:
-            failed.append(RejudgeUndoFailure(log_id=entry.id, reason=str(exc.detail)))
+    undone, failed = await _undo_each(repo, config, logs)  # (fork) 逐条重读 undone_at
     return RejudgeFilmUndoResponse(metadata_id=metadata_id, undone=undone, failed=failed)
 
 

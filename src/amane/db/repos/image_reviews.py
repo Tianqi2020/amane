@@ -195,8 +195,10 @@ class ImageReviewsRepoMixin(RepositoryMixinBase):
             )
             return list((await session.exec(stmt)).all())
 
-    async def settle_image_review_group(self, metadata_id: int, *, keep_local: bool) -> list[ImageReview]:
-        """这部片所有待审行一起人工结案 (不写影片数据): 「与已有图片不同」按 ``keep_local`` 记保留本地图 (否则不该有这一行, 由调用方先拦),
+    async def settle_image_review_group(
+        self, metadata_id: int, *, keep_local: bool, seen: Mapping[int, str]
+    ) -> list[ImageReview]:
+        """这部片用户看到的待审行 (``seen``: 行 id → 候选指纹; 之后新出或换了候选的留着待审) 一起人工结案 (不写影片数据): 「与已有图片不同」按 ``keep_local`` 记保留本地图 (否则不该有这一行, 由调用方先拦),
         其余记保持现状. 同一个写事务; 没有待审行返回空表."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
@@ -210,6 +212,7 @@ class ImageReviewsRepoMixin(RepositoryMixinBase):
                     )
                 ).all()
             )
+            rows = [row for row in rows if row.id is not None and seen.get(row.id) == row.fingerprint]
             now = _utcnow()
             for row in rows:
                 row.status = ImageReviewStatus.RESOLVED
@@ -265,8 +268,10 @@ class ImageReviewsRepoMixin(RepositoryMixinBase):
             await session.refresh(row)
             return row
 
-    async def finish_image_review(self, review_id: int) -> ImageReview | None:
-        """选定封面的最后一步: 处理中的结案 (``CHOSEN``), 同一部片其余待审一并结案 (``SUPERSEDED``, 记 ``superseded_by``)."""
+    async def finish_image_review(self, review_id: int, *, seen: Mapping[int, str] | None = None) -> ImageReview | None:
+        """选定封面的最后一步: 处理中的结案 (``CHOSEN``), 同一部片其余待审一并结案 (``SUPERSEDED``, 记 ``superseded_by``).
+
+        ``seen`` (行 id → 候选指纹) 给了就只连带结案其中没变过的."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
             row = await session.get(ImageReview, review_id)
@@ -288,6 +293,8 @@ class ImageReviewsRepoMixin(RepositoryMixinBase):
                 )
             ).all()
             for other in others:
+                if seen is not None and (other.id is None or seen.get(other.id) != other.fingerprint):
+                    continue
                 other.status = ImageReviewStatus.RESOLVED
                 other.resolution = ImageReviewResolution.SUPERSEDED
                 other.superseded_by = review_id

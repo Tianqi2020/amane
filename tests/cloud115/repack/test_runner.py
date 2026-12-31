@@ -15,7 +15,7 @@ from amane.cloud115.repack import runner as module
 from amane.cloud115.repack.runner import RepackReport, RepackRunner, RunnerLimits
 from amane.db.cloud115_models import Cloud115OriginalProblem, Cloud115OriginalStatus
 from amane.db.repos.cloud115_originals import OriginalSeed
-from tests.helpers import LOAD_TOLERANT_TIMEOUT
+from tests.helpers import LOAD_TOLERANT_TIMEOUT, wait_until
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -244,8 +244,12 @@ async def test_cancel_keeps_unfinished_rows(repo: Repository) -> None:
     repacker = FakeRepacker(repo)
     repacker.block = asyncio.Event()
     task = asyncio.create_task(_runner(repo, repacker).run())
-    while (await _statuses(repo)).get(Cloud115OriginalStatus.WORKING) != 3:
-        await asyncio.sleep(0.01)
+
+    async def three_working() -> bool:
+        assert not task.done(), task.result()
+        return (await _statuses(repo)).get(Cloud115OriginalStatus.WORKING) == 3
+
+    await wait_until(three_working)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

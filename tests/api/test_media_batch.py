@@ -2,7 +2,7 @@
 
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -18,13 +18,15 @@ class TestMediaBatchDelete:
     async def test_counts_and_missing(self, client: AsyncClient, seed_library: Repository) -> None:
         first = await seed_library.create_media_file(library_id=1, path="/video/A-1.mp4")
         second = await seed_library.create_media_file(library_id=1, path="/video/B-2.mp4")
-        assert first.id is not None and second.id is not None
+        other = await seed_library.create_media_file(library_id=1, path="/video/C-3.mp4")
+        assert first.id is not None and second.id is not None and other.id is not None
 
         resp = await client.post("media/batch/delete", json={"ids": [first.id, second.id, 999_999, second.id]})
         assert resp.status_code == 200
         assert resp.json() == {"deleted": 2, "missing": 1}
         assert await seed_library.get_media_file(first.id) is None
         assert await seed_library.get_media_file(second.id) is None
+        assert await seed_library.get_media_file(other.id) is not None  # 名单外的不动
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_rejects_invalid_id_lists(self, client: AsyncClient) -> None:
@@ -240,3 +242,54 @@ class TestRestoreNfoVersion:
         assert body["previous"]["latest"].startswith("1970-01-03")
         assert body["original"]["earliest"].startswith("1970-01-02")
         assert (directory / "ABC-005.nfo").read_text(encoding="utf-8") == "现在的"
+
+
+class TestRestoreNfoReadsUnderLock:
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_uses_the_path_read_after_the_lock(
+        self, client: AsyncClient, seed_library: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """第一次读文件行之后、拿到库锁之前视频被挪走: 按新路径还原."""
+        old_dir, new_dir = tmp_path / "old" / "ABC-001", tmp_path / "new" / "ABC-001"
+        for directory in (old_dir, new_dir):
+            directory.mkdir(parents=True)
+        (new_dir / "ABC-001.nfo.bak").write_text("原件", encoding="utf-8")
+        library = await seed_library.create_library(name="restore", path=str(tmp_path))
+        assert library.id is not None
+        media = await seed_library.create_media_file(library_id=library.id, path=str(old_dir / "ABC-001.mp4"))
+        assert media.id is not None
+        read = seed_library.list_media_files
+        moved: list[bool] = []
+
+        media_id = media.id
+        assert media_id is not None
+
+        async def read_then_move(*args: Any, **kwargs: Any) -> Any:
+            rows = await read(*args, **kwargs)
+            if not moved:
+                moved.append(True)
+                await seed_library.update_media_file(media_id, path=str(new_dir / "ABC-001.mp4"))
+            return rows
+
+        monkeypatch.setattr(seed_library, "list_media_files", read_then_move)
+        resp = await client.post("media/batch/restore-nfo", json={"ids": [media.id]})
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["restored"] == [media.id]
+        assert (new_dir / "ABC-001.nfo").read_text(encoding="utf-8") == "原件"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_batch_stereo_format_is_one_write(
+    client: AsyncClient, seed_library: Repository, monkeypatch: pytest.MonkeyPatch
+):
+    """(fork) 整批一个写事务, 不逐条开."""
+    media = await seed_library.create_media_file(library_id=1, path="/v/C-3.mp4")
+    assert media.id is not None
+
+    async def forbidden(*_: object, **__: object):
+        raise AssertionError("逐条写")
+
+    monkeypatch.setattr(seed_library, "update_media_file", forbidden)
+    resp = await client.post("media/batch/stereo-format", json={"ids": [media.id], "stereo_format": "FSBS"})
+    assert resp.json() == {"updated": [media.id], "missing": []}

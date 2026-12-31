@@ -14,18 +14,18 @@ from typing import Any, Protocol
 import structlog
 from aiolimiter import AsyncLimiter
 from pydantic import BaseModel, Field, ValidationError, field_validator
-from pydantic_ai.direct import model_request
-from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart, UserPromptPart
 from pydantic_ai.models import Model
 
 from ..config import NfoImportConfig, NfoLlmProvider
+from ..config.manager import LlmTask
 from ..db.models import SeriesWorkKind
 from ..enums import MetadataField
 from . import offline
-from .claude_cli import ClaudeCliClient, build_cli_client
+from .adjudicator import is_refusal
+from .claude_cli import ClaudeCliClient
 from .failures import classify_exception, record_failure
-from .model import build_model
-from .transport import llm_http_client
+from .fallback import FailureCause
+from .router import CliSide, HttpSide, ModelRouter, TaskRoute, task_settings, usable
 
 logger = structlog.get_logger()
 
@@ -199,55 +199,61 @@ def parse_rulings(text: str | None, questions: Sequence[KindQuestion]) -> list[K
     return out
 
 
-class LLMSeriesKindJudge:
-    def __init__(self, model: Model, *, rate_limit: float = 2.0) -> None:
-        self._model = model
-        self._limiter = AsyncLimiter(1, 1 / rate_limit)
+class _RoutedSeriesKindJudge:
+    """按任务路由判定: 主用拒答或出错时用同样的提示词问备用型号; 每次调用都记型号."""
+
+    _route: TaskRoute
 
     async def judge(self, questions: Sequence[KindQuestion]) -> list[KindRuling] | None:
-        messages: list[ModelMessage] = [
-            ModelRequest(
-                parts=[SystemPromptPart(content=SYSTEM_PROMPT), UserPromptPart(content=build_user_prompt(questions))]
-            )
-        ]
-        offline.check("series_kind")
-        async with (
-            offline.shared_slot("llm", "series_kind", self._limiter.time_period),
-            self._limiter,
-        ):  # (fork) shared_slot: 重算子进程共用名额与发起间隔
-            try:
-                response = await model_request(self._model, messages)
-            except Exception as e:
-                logger.warning("series kind request failed", error=str(e))
-                record_failure(MetadataField.SERIES, *classify_exception(e))  # (fork) 连不上时任务结束后自动再试
+        user = build_user_prompt(questions)
+
+        def check(text: str) -> FailureCause | None:
+            if parse_rulings(text, questions) is not None:
                 return None
-        return parse_rulings(response.text, questions)
+            return FailureCause.REFUSAL if is_refusal(text) else FailureCause.UNPARSABLE
+
+        offline.check("series_kind")
+        routed = await self._route.ask("series_kind", SYSTEM_PROMPT, user, check)
+        await self._route.log(routed, ", ".join(q.number for q in questions), always=True)
+        if routed.error is not None:
+            record_failure(MetadataField.SERIES, *classify_exception(routed.error))  # (fork) 连不上时任务结束后自动再试
+            return None
+        return parse_rulings(routed.answer.text, questions)
 
 
-class ClaudeCliSeriesKindJudge:
+class LLMSeriesKindJudge(_RoutedSeriesKindJudge):
+    def __init__(self, model: Model, *, rate_limit: float = 2.0, route: TaskRoute | None = None) -> None:
+        self._route = route or TaskRoute(
+            LlmTask.SERIES_KIND, HttpSide(model, AsyncLimiter(1, 1 / rate_limit), stage="series_kind")
+        )
+
+    @classmethod
+    def of_route(cls, route: TaskRoute) -> LLMSeriesKindJudge:
+        judge = cls.__new__(cls)
+        judge._route = route
+        return judge
+
+
+class ClaudeCliSeriesKindJudge(_RoutedSeriesKindJudge):
     """经本机 Claude Code (订阅登录) 判定; 并发上限与冷却由 ``ClaudeCliClient`` 负责, 失败或冷却中返回 ``None``."""
 
-    def __init__(self, client: ClaudeCliClient) -> None:
+    def __init__(self, client: ClaudeCliClient, *, route: TaskRoute | None = None) -> None:
         self._client = client
-
-    async def judge(self, questions: Sequence[KindQuestion]) -> list[KindRuling] | None:
-        offline.check("series_kind")
-        text = await self._client.ask("series_kind", SYSTEM_PROMPT, build_user_prompt(questions))
-        return parse_rulings(text, questions)
+        self._route = route or TaskRoute(LlmTask.SERIES_KIND, CliSide(client, stage="series_kind"))
 
 
 def build_series_kind_judge(
-    config: NfoImportConfig, *, proxy: str | None = None, cli_client: ClaudeCliClient | None = None
+    config: NfoImportConfig,
+    *,
+    proxy: str | None = None,
+    cli_client: ClaudeCliClient | None = None,
+    router: ModelRouter | None = None,
 ) -> LLMSeriesKindJudge | ClaudeCliSeriesKindJudge | None:
-    """未启用或 (api 方式) 缺密钥时返回 ``None``: 调用方把拿不准的作品一律按正片. 请求方式沿用 ``nfo_import.provider``."""
-    if not config.llm_enabled:
+    """未启用或 (api 方式) 缺密钥时返回 ``None``: 调用方把拿不准的作品一律按正片. 方式与型号按 ``series_kind`` 这项任务取."""
+    if not usable(config, LlmTask.SERIES_KIND):
         return None
-    if config.provider is NfoLlmProvider.CLAUDE_CLI:
-        return ClaudeCliSeriesKindJudge(cli_client or build_cli_client(config))
-    if not config.api_key:
-        return None
-    http_client = llm_http_client(config.base_url, proxy=proxy, timeout=_TIMEOUT)  # (fork) 本机模型不走代理
-    model = build_model(
-        config.api_type, base_url=config.base_url, api_key=config.api_key, model=config.model, http_client=http_client
-    )
-    return LLMSeriesKindJudge(model, rate_limit=config.rate_limit)
+    router = router or ModelRouter(cli_client=cli_client)
+    route = router.route(config, LlmTask.SERIES_KIND, stage="series_kind", proxy=proxy, timeout=_TIMEOUT)
+    if task_settings(config, LlmTask.SERIES_KIND).provider is NfoLlmProvider.CLAUDE_CLI:
+        return ClaudeCliSeriesKindJudge(router.client(config), route=route)
+    return LLMSeriesKindJudge.of_route(route)

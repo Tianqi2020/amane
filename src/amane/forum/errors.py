@@ -35,6 +35,8 @@ class ForumStopped(Exception):
 class ItemFailed(Exception):
     """单个番号 / 单个帖子失败; ``category`` 是类别名."""
 
-    def __init__(self, category: str) -> None:
+    def __init__(self, category: str, *, clicked: bool = False) -> None:
         self.category = category
+        self.clicked = clicked
+        """失败前下载按钮已经点下去了 (站方可能已扣次数)."""
         super().__init__(category)

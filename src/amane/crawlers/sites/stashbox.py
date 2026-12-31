@@ -175,7 +175,7 @@ class StashBoxCrawler(Crawler):
                 "per_page": PER_PAGE,
             }
         )
-        scenes = [scene for scene in page.scenes if not scene.deleted] if page is not None else []
+        scenes = [scene for scene in page.scenes if not scene.deleted]
         if len(scenes) > 1:
             self.logger.info("fingerprint matched several scenes, falling back to code", number=query.number)
         return scenes[0] if len(scenes) == 1 else None
@@ -185,11 +185,7 @@ class StashBoxCrawler(Crawler):
             page = await api.query_scenes(
                 {"code": {"value": code, "modifier": "EQUALS"}, "page": 1, "per_page": PER_PAGE}
             )
-            scenes = (
-                [s for s in page.scenes if not s.deleted and is_same_number(s.code, query.number)]
-                if page is not None
-                else []
-            )
+            scenes = [s for s in page.scenes if not s.deleted and is_same_number(s.code, query.number)]
             if not scenes:
                 continue
             if len(scenes) == 1:
@@ -213,7 +209,7 @@ class StashBoxCrawler(Crawler):
                 "per_page": DATE_PER_PAGE,
             }
         )
-        scenes = [scene for scene in page.scenes if not scene.deleted] if page is not None else []
+        scenes = [scene for scene in page.scenes if not scene.deleted]
         picked = pick_western(scenes, western, query.file_path)
         if picked is None and scenes:
             self.logger.info("dated number has no unique studio match", number=query.number, count=len(scenes))

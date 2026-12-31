@@ -1,7 +1,7 @@
 """/reviews: 落盘前确认的汇总、封面待审的处理、演员字段待审的确认."""
 
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlmodel import col, select
@@ -731,3 +731,35 @@ async def test_group_keep_actions_follow_the_local_differs_rule(client: AsyncCli
     rows = (await repo.page_image_reviews(metadata_id=meta.id))[0]
     assert {r.review.resolution for r in rows} == {ImageReviewResolution.KEEP_LOCAL, ImageReviewResolution.KEPT}
     assert (await client.get("reviews/images/groups")).json()["total"] == 0
+
+
+@pytest.mark.parametrize("action", ["keep", "choose"])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_group_resolve_leaves_reviews_that_arrive_meanwhile(
+    client: AsyncClient, repo: Repository, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    """整组处理读完待审之后新出的问题, 用户没看到: 留着待审."""
+    meta = await _film(repo, "IMG-G6", thumb_urls=["http://a/p.jpg"])
+    await repo.replace_image_reviews(
+        meta, [_finding(ImageReviewKind.LOW_RESOLUTION, "http://a/p.jpg")], checked=[ImageReviewKind.LOW_RESOLUTION]
+    )
+    read = repo.pending_image_reviews
+    added: list[bool] = []
+
+    async def read_then_add(metadata_id: int) -> list[Any]:
+        rows = await read(metadata_id)
+        if not added:
+            added.append(True)
+            await repo.replace_image_reviews(
+                meta,
+                [_finding(ImageReviewKind.COVER_MISMATCH, "http://a/p.jpg")],
+                checked=[ImageReviewKind.COVER_MISMATCH],
+            )
+        return rows
+
+    monkeypatch.setattr(repo, "pending_image_reviews", read_then_add)
+    resp = await client.post(f"reviews/images/groups/{meta}/resolve", json={"action": action, "url": "http://a/p.jpg"})
+
+    assert resp.status_code == 200, resp.text
+    assert len(resp.json()["resolved"]) == 1
+    assert [row.kind for row in await read(meta)] == [ImageReviewKind.COVER_MISMATCH]

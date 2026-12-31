@@ -494,7 +494,7 @@ class TestActorProfile:
 
     @pytest.mark.asyncio
     async def test_shares_the_seesaawiki_host_gate_with_sougouwiki(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """演员来源与影片来源取页都经 seesaawiki.jp 主机门 (最小间隔 3 秒); sougouwiki 的两个来源走同一个门."""
+        """演员来源与影片来源取页都经 seesaawiki.jp 主机门 (同一 IP 至少隔 5 秒); sougouwiki 的两个来源走同一个门."""
         calls: list[tuple[str, float]] = []
         real = host_gate.paced
 
@@ -507,7 +507,7 @@ class TestActorProfile:
         await AvWikiPerfectActorCrawler(client=client).fetch("山田ゆり")
         await AvWikiPerfectFilmCrawler(client=client).fetch(SearchQuery("SIRO-5728"))
         assert calls == [(host_gate.SEESAAWIKI_HOST, host_gate.SEESAAWIKI_INTERVAL)] * 2
-        assert host_gate.SEESAAWIKI_INTERVAL == 3.0
+        assert host_gate.SEESAAWIKI_INTERVAL == 5.0  # (fork, Q374) 与生效值一致
         assert SougouWikiFilmCrawler.profile().base_url == AvWikiPerfectFilmCrawler.profile().base_url
 
 

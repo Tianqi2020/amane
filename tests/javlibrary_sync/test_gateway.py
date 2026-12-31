@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 
+from amane.crawlers.http import HttpClient
 from amane.javlibrary_sync.errors import ItemFailed, StopReason, SyncStopped
 from amane.javlibrary_sync.gateway import (
     FAVORITE_TYPE,
@@ -16,10 +17,11 @@ from amane.javlibrary_sync.gateway import (
 )
 from amane.javlibrary_sync.parse import ListKind
 from amane.javlibrary_sync.plan import StateKind
-from amane.net.browser import FormPostResult
+from amane.net.browser import BrowserBackendName, FormPostResult, SolverBackend
 from amane.net.errors import FailureReason, SourceError
 from amane.net.site_session import BUDGET_EXHAUSTED_DETAIL, CIRCUIT_OPEN_DETAIL
 from tests.javlibrary_sync.conftest import load_fixture
+from tests.net.test_solver_post import _GET_WITH_CLEARANCE, SECRET, _pool, _Poster, _Web
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
 
@@ -455,3 +457,52 @@ async def test_http_failure_is_not_retried_and_write_without_code_skips_reopen()
     await _gateway(client2).write(StateKind.OWNED, "9", add=True)  # 没有站内编号: 只写
     assert client2.events == ["post"]
     assert client2.posts[0][1]["targetid"] == "9"
+
+
+# --- Q377 (G07-02) / Q378 (G07-12) ---
+
+
+async def test_a_decision_deleted_while_waiting_for_the_rate_permit_is_not_sent() -> None:
+    """真的 ``HttpClient.post_form_via_solver``: 取限速许可期间决定没了, POST 不发."""
+    state = {"pending": True}
+
+    class Waiting(_Web):
+        async def acquire(self, *args: Any, **kwargs: Any) -> Any:
+            state["pending"] = False  # 排限速时用户取消
+            return await super().acquire(*args, **kwargs)
+
+    web = Waiting([_GET_WITH_CLEARANCE])
+    pool = _pool("http://solver.test:8191", web)
+    poster = _Poster()
+    backend = pool._instance(BrowserBackendName.SOLVER)
+    assert isinstance(backend, SolverBackend)
+    backend._clearance_poster = poster
+    backend._sessionless.add("javlibrary")
+    client = HttpClient(
+        web,  # type: ignore[arg-type]
+        pool,
+        source="javlibrary",
+        default_cookies={"session": SECRET},
+        cookie_domains=frozenset({"javlibrary.com"}),
+    )
+
+    async def confirm() -> bool:
+        return state["pending"]
+
+    sent = await HttpGateway(client, "https://www.javlibrary.com").write(
+        StateKind.OWNED, "11", add=True, confirm=confirm
+    )
+
+    assert web.acquired and state["pending"] is False
+    assert (sent, len(poster.calls)) == (False, 0)
+
+
+async def test_a_list_page_failing_for_a_non_network_reason_stops() -> None:
+    client = FakeClient()
+    url = f"{BASE}/cn/mv_owned.php?page=1"
+    client.pages[url] = SourceError(FailureReason.HTTP_ERROR, url=url)
+
+    with pytest.raises(SyncStopped) as stopped:
+        await _gateway(client).fetch_list(ListKind.OWNED, 1)
+
+    assert stopped.value.reason is StopReason.PAGE_UNRECOGNIZED

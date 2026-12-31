@@ -20,6 +20,8 @@ concurrency:
 
 jobs:
   build:
+    # (fork) 本 fork 没跑过; 只构建文档站.
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     outputs:
       deploy: ${{ steps.pages.outputs.deploy }}
@@ -68,6 +70,8 @@ jobs:
           echo "deploy=$deploy" >> "$GITHUB_OUTPUT"
 
   deploy:
+    # (fork) 本 fork 没跑过; 只部署构建好的页面.
+    timeout-minutes: 10
     needs: build
     if: needs.build.outputs.deploy == 'true'
     runs-on: ubuntu-latest

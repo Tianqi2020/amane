@@ -24,6 +24,7 @@ from amane.crawlers.http import HttpClient
 from amane.crawlers.stashbox.models import Performer
 from amane.enums import ActorGender, SiteName
 from amane.net.connectivity import ConnectivityStatus, SkipReason
+from amane.net.errors import SourceError
 from amane.plugins.models import SourceCapability
 from amane.version import get_version
 
@@ -237,11 +238,11 @@ async def test_page_limit(first: dict[str, Any], expected_calls: int, mock_web_c
     ],
     ids=["errors", "data 为空", "结构不符", "非 JSON 对象"],
 )
-async def test_graphql_errors_and_bad_payloads_are_misses(payload: object, mock_web_client: AsyncMock) -> None:
+async def test_graphql_errors_and_bad_payloads_are_failures(payload: object, mock_web_client: AsyncMock) -> None:
     mock_web_client.post_json.return_value = payload
 
-    with capture_logs() as logs:
-        assert await _stashdb(mock_web_client).fetch("Alice") is None
+    with capture_logs() as logs, pytest.raises(SourceError):  # (fork, Q374) 接口出错不是「站内没有」
+        await _stashdb(mock_web_client).fetch("Alice")
 
     assert [e for e in logs if e["log_level"] == "warning"]
 

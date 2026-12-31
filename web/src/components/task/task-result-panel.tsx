@@ -2169,6 +2169,15 @@ function TagTranslationRepairCounts({
           value: result.alias_rules_deleted ?? 0,
         })}
       </Badge>
+      {(result.kept_manual_alias_rules?.length ?? 0) > 0 && (
+        <Tooltip multiline maw={320} label={result.kept_manual_alias_rules?.join("; ")}>
+          <Badge variant="light" color="yellow">
+            {t("result.tagRepair.manualRulesKept", {
+              value: result.kept_manual_alias_rules?.length ?? 0,
+            })}
+          </Badge>
+        </Tooltip>
+      )}
       <Badge variant="light" color="blue">
         {t("result.tagRepair.tagsChanged", { value: result.tags_changed ?? 0 })}
       </Badge>
