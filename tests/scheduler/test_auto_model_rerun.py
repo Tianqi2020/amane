@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -128,7 +129,8 @@ async def test_backoff_and_attempt_limit(repo: Repository) -> None:
         assert await rerun.tick() is not None
         for task in await _recomputes(repo):
             assert task.id is not None
-            await repo.delete_task(task.id)
+            assert task.id is not None
+        await repo.delete_task(task.id)
         assert await rerun.tick() is None  # 退避中
         clock.now += BACKOFF_BASE_SECONDS * 2 ** (attempt - 1) + 1
     assert await rerun.tick() is None  # 次数用完
@@ -229,3 +231,30 @@ async def test_each_model_counts_its_own_attempts(repo: Repository, pending_unma
     assert task.payload["metadata_ids"] == [3]
     assert RetryCounts(path).get("model_rerun").count == MAX_ATTEMPTS
     assert RetryCounts(path).get("model_rerun_unmask").count == 1
+
+
+@pytest.mark.asyncio
+async def test_unmask_attempts_restart_when_the_adjudication_models_change(
+    repo: Repository, pending_translate: list[int], pending_unmask: list[int], tmp_path: Path
+) -> None:
+    """(fork, Q539) 次数用尽后换了裁决型号或备用设置 (含装上带备用的新版) 再补一次."""
+    pending_translate.clear()
+    pending_unmask.append(7)
+    path = tmp_path / "retry_counts.json"
+    hot = _both_models()
+
+    def restarted() -> AutoModelRerun:
+        return AutoModelRerun(repo, lambda: hot, lambda: object(), _Clock(), counts=RetryCounts(path))  # type: ignore[arg-type, return-value]
+
+    RetryCounts(path).set("model_rerun_unmask", RetryState(MAX_ATTEMPTS, 0.0, (7,)))  # 旧版存的: 没记设置
+    assert await restarted().tick() is not None
+    state = RetryCounts(path).get("model_rerun_unmask")
+    assert state.count == 1 and "claude-sonnet-5-5" in state.settings
+
+    RetryCounts(path).set("model_rerun_unmask", replace(state, count=MAX_ATTEMPTS))
+    for task in await repo.find_tasks(task_types=[TaskType.RECOMPUTE]):
+        assert task.id is not None
+        await repo.delete_task(task.id)
+    assert await restarted().tick() is None
+    hot.unmask.fallback_model = ""
+    assert await restarted().tick() is not None

@@ -3223,6 +3223,17 @@ class UnmaskConfig(SettingsModel):
     def _minor_words_always_on(cls, _value: object) -> bool:
         return True
 
+    fallback_model: str = Field(
+        default="claude-sonnet-5-5",
+        description="打码还原的备用型号: 裁决型号拒答、答复不是约定的 JSON、少答题或空答时, 同样的问题改问它一次; 额度到顶、限流、连不上时不换; 留空不用备用. 「大模型任务」表里给打码还原单独设了备用型号时以表里的为准",
+    )
+    """(fork) 用户 12-31「Opus 拒答换 Sonnet」."""
+
+    @field_validator("fallback_model")
+    @classmethod
+    def _strip_fallback_model(cls, value: str) -> str:
+        return _normalize_fallback(value)
+
     tag_exclude_sources: list[SiteName] = Field(
         default_factory=list,
         description="补回被删的类别时不采信这些来源 (比如发现某个收录站的类别不可靠); 已刮的影片重刮后生效",

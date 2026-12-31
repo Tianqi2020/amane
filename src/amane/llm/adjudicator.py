@@ -61,6 +61,7 @@ from .router import (
     call_identity,
     task_settings,
     usable,
+    with_unmask_fallback,
 )
 from .rulings import CallSignature, KeptRuling, RulingRecord, RulingStore, current_scope, current_task_id
 
@@ -331,6 +332,8 @@ class _Asked:
     """``text`` 由哪个型号作答."""
     primary: tuple[str, str] | None = None
     """问过备用时主用那次的 (正文, 型号); 主用没有正文时为 None."""
+    failed: tuple[tuple[str, str, FailureCause, str | None], ...] = ()
+    """(fork) 没通过的各次: (主用 / 备用, 型号, 原因, 正文)."""
 
 
 class _BaseAdjudicator:
@@ -432,7 +435,15 @@ class _BaseAdjudicator:
         primary = None
         if routed.backup is not None and routed.primary.text is not None:
             primary = (routed.primary.text, _answered_by(routed.primary, signature))
-        return _Asked(answer.text, answer.failure, answered, primary)
+        failed = []
+        if routed.primary.failure is not None:
+            failed.append(
+                ("主用", _answered_by(routed.primary, signature), routed.primary.failure.cause, routed.primary.text)
+            )
+        if routed.backup is not None and routed.backup.failure is not None:
+            model = _answered_by(routed.backup, routed.signature)
+            failed.append(("备用", model, routed.backup.failure.cause, routed.backup.text))
+        return _Asked(answer.text, answer.failure, answered, primary, tuple(failed))
 
     async def _keep(
         self,
@@ -565,6 +576,17 @@ class _BaseAdjudicator:
             kind="unmask",
             check=check,  # (fork) 有题没答全的答复不留存, 下次重问
         )
+        for role, model, cause, text in asked.failed:  # (fork, Q540) 只记短类别与题号, 不记提示词与答复原文
+            parsed = parse_unmask_rulings(text, questions) or {}
+            missing = [q.id for q in questions if q.id not in parsed]
+            logger.warning(
+                "打码还原裁决答复没通过检查",
+                number=number,
+                role=role,
+                model=model,
+                cause=f"少答 {len(missing)} 题" if cause is FailureCause.INCOMPLETE else str(cause),
+                questions=missing,
+            )
         answered = _unmask_by(asked.text, questions, asked.model)
         if asked.failure is None or asked.primary is None:
             return answered
@@ -680,10 +702,13 @@ def build_adjudicator(
     cli_client: ClaudeCliClient | None = None,
     store: RulingStore | None = None,
     router: ModelRouter | None = None,
+    unmask_fallback: str | None = None,
 ) -> LLMAdjudicator | ClaudeCliAdjudicator | None:
     """三项裁决任务都用不了 (未启用, 或走接口而缺密钥) 时返回 ``None``: 调用方把冲突全部转人工.
     给了 ``store`` 时答复按输入留存与复用.
     """
+    if unmask_fallback is not None:  # (fork) 打码还原有自己的备用型号设置
+        config = with_unmask_fallback(config, unmask_fallback)
     ready = [task for task in _ADJUDICATION_TASKS if usable(config, task)]
     if not ready:
         return None

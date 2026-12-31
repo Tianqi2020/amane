@@ -1111,6 +1111,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "unmask.min_confidence": ("tests/aggregate/test_unmask_llm.py::test_pick",),
     "unmask.min_fill_confidence": ("tests/aggregate/test_unmask_llm.py::test_pick_has_a_floor",),
     "unmask.enabled": (f"{_SCRAPER}::TestScrapeUnmask::test_restores_and_records",),
+    "unmask.fallback_model": (
+        "tests/llm/test_router.py::test_unmask_refusal_asks_the_unmask_backup_once_and_records_it",
+    ),
     "unmask.lexicon_auto": (f"{_UNMASK}::test_options",),
     "unmask.maker_masks": (f"{_UNMASK}::test_options",),
     "unmask.minor_words": (f"{_UNMASK}::test_minor_words",),
