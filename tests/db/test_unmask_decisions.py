@@ -155,4 +155,4 @@ async def test_revoke_bulk_fill_decisions_only_old_plain_user_fills(repo: Reposi
     async with repo._session() as session:
         everything = (await session.exec(select(UnmaskDecision))).all()
     assert len(everything) == 5
-    assert sorted(r.superseded_by for r in everything if r.superseded_at is not None) == [REVOKED, REVOKED]
+    assert [r.superseded_by for r in everything if r.superseded_at is not None] == [REVOKED, REVOKED]
