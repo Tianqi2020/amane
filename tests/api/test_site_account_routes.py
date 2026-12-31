@@ -12,6 +12,7 @@ import pytest
 from amane.connections.log import connection_log
 from amane.net.proxy_pool import login_exit
 from amane.net.site_session import bound_session
+from tests.helpers import wait_until
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -181,8 +182,11 @@ async def test_login_window_of_a_site_without_other_accounts_keeps_the_site_prox
             launcher=launcher, timeout=5, poll_interval=0.01, form_wait=1, close_delay=0, display_check=lambda: True
         )
         assert (await client.post(f"{JAVDB}/login")).status_code == 200
-        while (await client.get(f"{JAVDB}/login")).json()["state"] == "running":
-            await asyncio.sleep(0.01)
+
+        async def closed() -> bool:
+            return (await client.get(f"{JAVDB}/login")).json()["state"] != "running"
+
+        await wait_until(closed)
         assert launcher.launched[-1][1] == expected
 
 

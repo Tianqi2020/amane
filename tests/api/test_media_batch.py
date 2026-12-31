@@ -18,13 +18,15 @@ class TestMediaBatchDelete:
     async def test_counts_and_missing(self, client: AsyncClient, seed_library: Repository) -> None:
         first = await seed_library.create_media_file(library_id=1, path="/video/A-1.mp4")
         second = await seed_library.create_media_file(library_id=1, path="/video/B-2.mp4")
-        assert first.id is not None and second.id is not None
+        other = await seed_library.create_media_file(library_id=1, path="/video/C-3.mp4")
+        assert first.id is not None and second.id is not None and other.id is not None
 
         resp = await client.post("media/batch/delete", json={"ids": [first.id, second.id, 999_999, second.id]})
         assert resp.status_code == 200
         assert resp.json() == {"deleted": 2, "missing": 1}
         assert await seed_library.get_media_file(first.id) is None
         assert await seed_library.get_media_file(second.id) is None
+        assert await seed_library.get_media_file(other.id) is not None  # 名单外的不动
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_rejects_invalid_id_lists(self, client: AsyncClient) -> None:

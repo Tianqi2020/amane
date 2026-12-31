@@ -21,8 +21,10 @@ from amane.db.models import (
     UserTag,
 )
 from amane.db.repo_types import ActorBrowseParams, FacetBatchResult, MetadataMatchGroup
+from amane.db.repos import facets as facets_module
 from amane.db.repos.facet_helpers import _set_facet_rule
 from amane.enums import ActorGender
+from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
 if TYPE_CHECKING:
     from amane.db.repo_types import UserTagLinkAction
@@ -185,13 +187,28 @@ class TestUserTagsAndComments:
         assert [tag.id for tag in again] == [first[1].id, first[0].id]
         assert len(await repo.list_user_tags()) == 2
 
-    async def test_ensure_user_tags_reuses_row_committed_by_concurrent_writer(self, repo: Repository) -> None:
-        """他人先读到「不存在」、随后提交同名行时, 调用方复用该行而不是撞唯一索引."""
+    async def test_ensure_user_tags_reuses_row_committed_by_concurrent_writer(
+        self, repo: Repository, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """他人写了同名行还没提交时, 调用方在取写锁处等着, 提交后读到并复用那一行.
+
+        取写锁在 SELECT 之前, 所以 ``ensure_user_tags`` 里撞唯一索引后重查的分支这样走不到.
+        """
+        waiting = asyncio.Event()
+        real_lock = facets_module.acquire_write_lock
+
+        async def announcing(session) -> None:
+            waiting.set()
+            await real_lock(session)
+
+        monkeypatch.setattr(facets_module, "acquire_write_lock", announcing)
         async with repo._session() as other:
             other.add(UserTag(name="same"))
             await other.flush()  # 尚未提交: 并发调用方的 SELECT 看不到这一行
             task = asyncio.create_task(repo.ensure_user_tags(["same"]))
-            await asyncio.sleep(0.1)  # 让调用方走完 SELECT 并卡在 INSERT 的写锁上
+            await asyncio.wait_for(waiting.wait(), LOAD_TOLERANT_TIMEOUT)
+            await asyncio.sleep(0.1)  # 否定断言: 写锁在别人手里, 调用方做不完
+            assert not task.done()
             await other.commit()
             tags, created = await task
 

@@ -24,6 +24,7 @@ from amane.llm.cache import CachedTranslation
 from amane.llm.failures import TranslationFailureKind, collect_failures
 from amane.llm.translation_log import translation_log
 from amane.llm.translator import invalid_translation_reason
+from tests.helpers import wait_until
 
 MODEL = "function:respond:"  # 测试里 FunctionModel 的 model_name
 _SYSTEM_ZH = build_system_prompt(Language.ZH_CN, MetadataField.TITLE)
@@ -617,7 +618,8 @@ async def test_max_concurrency_caps_in_flight_requests():
 
     t = LLMTranslator(FunctionModel(respond), None, rate_limit=100.0, max_concurrency=2)
     tasks = [asyncio.create_task(t.translate(f"text {i}", Language.ZH_CN, MetadataField.PLOT)) for i in range(6)]
-    await asyncio.sleep(0.2)  # 超出限速桶的间隔 (0.01s), 让并发名额都用满
+    await wait_until(lambda: in_flight == 2)
+    await asyncio.sleep(0.05)  # 否定断言: 超出限速桶的间隔 (0.01s), 第三个仍进不来
     assert peak == 2
     gate.set()
     assert await asyncio.gather(*tasks) == ["译文"] * 6

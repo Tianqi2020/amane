@@ -175,14 +175,6 @@ def majority_value(
     return top
 
 
-def majority_site(evidence: Mapping[str, FieldValue], value: FieldValue) -> str | None:
-    """给出 ``value`` 的第一个站点 (快照键去掉语言后缀)."""
-    for source, item in evidence.items():
-        if isinstance(item, str) and isinstance(value, str) and norm_text(item) == norm_text(value):
-            return base_site(source)
-    return None
-
-
 def values_agree(name: MetadataField, a: FieldValue, b: FieldValue) -> bool:
     if isinstance(a, int) and isinstance(b, int):
         if name is MetadataField.RUNTIME:
@@ -265,7 +257,7 @@ def reconcile(
         ):
             out.append(compare_field(name, None, None, evidence))
             continue
-        if name in EVIDENCE_FILL_FIELDS and online_value is None and nfo_value is not None and evidence:
+        if name in EVIDENCE_FILL_FIELDS and online_value is None and evidence:  # (fork) 旧 NFO 有没有值不决定补不补
             allowed = (fill_sites or {}).get(str(name), ())
             site = next((key for key in allowed if key in evidence), None)
             found = evidence[site] if site is not None else None
@@ -308,19 +300,6 @@ class DifferenceReason(StrEnum):
     这类待审挡住整理, 直到人工确认."""
     WITNESS_OVERRIDE = "witness_override"
     """用户文件的证据 (旧 NFO 加至少两个独立站点组) 推翻了站级核对的锚, 但没有文件时长印证: 排除了对立站, 留待人工确认."""
-
-
-def _by_field(comparisons: Sequence[FieldComparison]) -> dict[MetadataField, FieldComparison]:
-    return {c.field: c for c in comparisons}
-
-
-def _norm_set(value: FieldValue | None) -> set[str]:
-    if isinstance(value, list):
-        return {n for item in value if (n := norm_text(item))}
-    if isinstance(value, str):
-        n = norm_text(value)
-        return {n} if n else set()
-    return set()
 
 
 type ActorIdentity = Mapping[str, ActorEntity]
@@ -366,9 +345,3 @@ def name_lists_share_person(
 
     right = keysets(b)
     return any(keys & other for keys in keysets(a) for other in right)
-
-
-def actor_name_variants(name: str) -> list[str]:
-    """演员名及括号里的旧名 / 别名: ``夏向ここの（寺田ここの）`` -> 夏向ここの, 寺田ここの (用 ``split_actor_aliases`` 拆)."""
-    canonical, aliases = split_actor_aliases(name)
-    return [n for n in [canonical, *aliases] if n]

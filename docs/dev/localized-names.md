@@ -9,7 +9,7 @@
 
 ## 取值
 
-顺序 手动 > 公认 > 字形 > 机翻 (`generate.decide`), 高的不被低的覆盖:
+顺序 手动 > 公认 > 字形 > 机翻 (`generate.decide`), 高的不被低的覆盖 (写入时 `save_localized_names` 在写锁内再按 `ORIGIN_RANK` 比一次现值, 机翻进行中手动填的值保留):
 
 - **公认** 只给演员, 且只在名字含假名时用: MDCx 演员对照表 (`sources.load_mdcx`, 只按日文列精确匹配, 每 7 天更新, 下载失败用旧文件) 与维基 (`sources.wiki_labels`, 快照里按语言记的 `name_labels`, 且快照日文标签必须等于展示名) 各算一个来源, 折叠后同一写法至少 `min_sources` 个来源才采用 (`rules.agree`). 维基快照要重抓才有按语言的标签: `POST /localized-names/refresh-wiki`.
 - **字形**: 不含假名的名字 (括号里的假名也算) 按 `utils/glyphs.to_target_glyphs` 转; 名字含汉字时公认与字形不同也用字形, 公认写法记进依据.

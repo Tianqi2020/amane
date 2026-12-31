@@ -422,15 +422,17 @@ class TestOfflineRejudge:
         assert judged.result.title is not None and judged.result.title.startswith("媚薬漬け")
 
     @pytest.mark.asyncio
-    async def test_narrowed_exclusion_from_the_model_is_not_rejudged_offline(self) -> None:
-        """reason=nfo_narrowed 的排除来自大模型的身份裁决, 站级核对重算不出来: 离线重判不能去掉这个标记."""
+    async def test_narrowed_exclusion_left_by_the_old_nfo_is_rejudged_offline(self) -> None:
+        """(fork) reason=nfo_narrowed 的排除依据里掺了旧 NFO (清单 A-16): 离线重判去掉标记, 与没有这个标记时结果相同."""
         from amane.aggregate.stale import NARROWED_REASON, identity_mark
 
         data = _midv()
         cache = self._cache(data, {})
         cache[R18]["_identity"] = identity_mark("excluded", "2026-12-11T00:00:00+00:00", {"reason": NARROWED_REASON})
         judged = await self._run(data, cache, rejudge=True)
-        assert judged.usable.get(R18) is None  # 标记还在: 不进聚合
+        unmarked = await self._run(data, self._cache(data, {}), rejudge=True)
+        assert judged.usable.get(R18) is not None
+        assert set(judged.excluded) == set(unmarked.excluded)
 
 
 class TestOfflineRejudgeRescueSites:
@@ -565,7 +567,7 @@ class TestLegacyIdentityMarks:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "extra",
-        [{"basis": "user_witness"}, {"reason": "nfo_narrowed"}, {"reason": "rescue_unsure"}],
+        [{"basis": "user_witness"}, {"reason": "rescue_unsure"}],
     )
     async def test_marks_with_a_basis_or_reason_are_left_alone(self, extra: dict) -> None:
         result = await self._run(self._cache(self._mark(**extra)))

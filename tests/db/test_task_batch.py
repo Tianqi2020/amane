@@ -54,6 +54,9 @@ async def test_batch_delete_counts_and_skips_active_chain(repo: Repository, tmp_
         assert t.id is not None
         await finish_task(repo, t.id)
         ids.append(t.id)
+    other = await repo.create_task(task_type=TaskType.SCRAPE, payload={})
+    assert other.id is not None
+    await finish_task(repo, other.id)
     queued = await repo.create_task(task_type=TaskType.SCRAPE, payload={})
     assert queued.id is not None
     body = await execute_task_batch(
@@ -73,6 +76,8 @@ async def test_batch_delete_counts_and_skips_active_chain(repo: Repository, tmp_
     assert await repo.get_task(queued.id) is not None
     leftover = await repo.get_task(queued.id)
     assert leftover is not None
+    assert await repo.get_task(other.id) is not None  # 名单外的不动
+    assert await repo.delete_tasks([other.id]) == 1
     await repo.fail_task(queued.id, error="drain")
     assert await repo.delete_tasks([queued.id]) == 1
 
