@@ -46,6 +46,8 @@ class Candidate:
     film: str = ""
     """来源自己能判定的「同一部片」分组键 (空 = 不知道): 两边都有时直接按它判是不是同一部, 不再看片商 / 年份
     (r18.dev 镜像里同一部片的配信行与通販行片商 id 可能不同, 如 BAZX-148 的 40586 与 40071)."""
+    title: str = ""
+    """(fork, Q566) 去掉版次附注、规范化后的标题 (空 = 不知道)."""
 
 
 @dataclass(frozen=True)
@@ -99,6 +101,15 @@ def _separated(best: Candidate, cands: Sequence[Candidate], fd: FileDuration) ->
     return best_gap <= CLOSEST_MAX_MINUTES or not any(fd.matches(c.runtime) is True for c in others)
 
 
+def _only_editions(cands: Sequence[Candidate]) -> bool:
+    years = [c.year for c in cands if c.year is not None]
+    return (
+        bool(cands[0].title)
+        and len({c.title for c in cands}) == 1
+        and (not years or max(years) - min(years) <= DISTINCT_YEAR_GAP)
+    )
+
+
 def select_by_evidence(cands: Sequence[Candidate], fd: FileDuration, *, decisive: bool = False) -> Selection:
     """候选 (保持调用方给的优先顺序) 里选与文件吻合的那部. 候选要尽量是这个番号在来源里的全部条目 (不只前一两个).
 
@@ -115,6 +126,9 @@ def select_by_evidence(cands: Sequence[Candidate], fd: FileDuration, *, decisive
       都挑不出: 未定 (调用方不写入这一来源的任何一部, 交身份待审).
     """
     in_tol = [c for c in cands if fd.matches(c.runtime) is True]
+    if in_tol and len(cands) > 1 and _only_editions(cands):
+        # (fork, Q566, 清单 A-15) 标题去掉版次附注后完全相同、发行年份相近: 只是版次不同的几个条目, 取片长与文件最接近的
+        return Selection(min(in_tol, key=lambda c: _gap_minutes(c, fd)).key, basis="edition")
     if decisive and _one_film(cands) is None and (agreed := _one_film([c for c in cands if c.hint_match])) is not None:
         # (fork) 聚合层核对出的多数一致的那部片 (``SearchHint.decisive``): 先于片长与路径线索. 同一部片的几个商品里取片长在容差内排最前的.
         same = [c for c in cands if not is_distinct(agreed, c)]

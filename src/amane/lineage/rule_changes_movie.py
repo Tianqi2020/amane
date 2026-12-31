@@ -194,6 +194,7 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("edition-file-conflict", "2026-12-30T23:00:00Z", "", "版次: 旧 NFO 的片长不参与; 引擎没能按文件定版次、文件片长与网上每个来源又都超出版次容差的, 记版次待审写明片长"),
     ("translate-echo", "2026-12-31T04:00:00Z", "", "模型把带假名的标题、简介原样吐回不再当译文 (多短都算): 库里这样的值按没翻译重做 (缓存与记录里的原样译文不再命中)"),
     ("cast-q535-stand-in", "2026-12-31T23:00:00Z", "", "出演名单: 官方署名是占位 / 只写名 / 角色名而别的站写着真人时记待审; 判只在旧 NFO 的人先拆开连写名"),
+    ("film-q566-editions", "2026-12-31T23:00:00Z", "", "同号条目只差版次附注的, 取片长最接近的"),
 )
 # fmt: on
 
@@ -232,6 +233,7 @@ MOVIE_RULES_REFETCH: dict[str, tuple[str, ...]] = {
     "dmm-catalog-dvd-cid": ("dmm",),
     "dmm-catalog-cover-cid": ("dmm",),
     "portrait-cover-rescue": ("dmm",),
+    "film-q566-editions": ("javdb",),
 }
 """影片登记 -> 重算与采用做完后联网补取一次的来源 (``handlers/facet_rule_rerun.py``): 默认只给因「没取到它的名单」进了共演待审的片各排一次,
 存档站只给取到过网页却记成「没有」的片排; 列在 ``MOVIE_RULES_REFETCH_DATED`` 里的按日期挑, 列在 ``MOVIE_RULES_REFETCH_TARGETED`` 里的只取 ``handlers/rule_targets.py`` 挑中的片."""
@@ -247,7 +249,7 @@ MOVIE_RULES_REFETCH_WEAK: frozenset[str] = frozenset({"weak-cast"})
 """补取对象是名单支持不足、还没问过完整演员表来源的片 (``aggregate/costar_gate.weakly_supported``); 不强制重取, 两站一致就停."""
 
 MOVIE_RULES_REFETCH_TARGETED: frozenset[str] = frozenset(
-    {"dmm-catalog-dvd-cid", "dmm-catalog-cover-cid", "portrait-cover-rescue"}
+    {"dmm-catalog-dvd-cid", "dmm-catalog-cover-cid", "portrait-cover-rescue", "film-q566-editions"}
 )
 """(fork) 补取对象就是 ``handlers/rule_targets.py`` 为这条登记挑中的片 (``RuleChange.refetch_targeted``)."""
 
@@ -315,6 +317,7 @@ MOVIE_RULES_AFFECTED_ONLY: frozenset[str] = frozenset(
         "tag-single-archive",
         "translate-echo",
         "cast-q535-stand-in",
+        "film-q566-editions",
     }
 )
 """只算受影响的片的影片登记 (用户 12-25 定), 各自的范围见 ``handlers/rule_targets.py``. 这一轮待跑的登记全带它才缩小, 有一条不带照旧整库.

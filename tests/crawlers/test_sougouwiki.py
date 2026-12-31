@@ -515,9 +515,7 @@ def test_costar_text_is_read_apart_from_the_cast_line() -> None:
 
 def test_q522_names_without_a_page_are_kept_in_work_entries() -> None:
     """(fork, Q522) 条目里还没有页面的人 (灰底 span 加「?」新建链接) 也要列出."""
-    missing = (
-        '<span style="color:gray">河合あい</span><small><a href="/sougouwiki/e/add?pagename=x">?</a></small>'
-    )
+    missing = '<span style="color:gray">河合あい</span><small><a href="/sougouwiki/e/add?pagename=x">?</a></small>'
     line = f'2019/01/01 ABC-001<br>タイトル<br>出演者：<a href="/sougouwiki/d/a">葵こはる</a>／{missing}<br>'
     (work,) = _parse_works(Selector(_synthetic_page(line)))
     assert work.cast == ["葵こはる", "河合あい"]

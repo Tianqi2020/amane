@@ -102,9 +102,10 @@ from ..config import HotSettings
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.actor.avbase_credits import label_alias
 from ..crawlers.actor.minnano_overview import parse_minnano_overview
-from ..crawlers.editions import EditionKind
+from ..crawlers.editions import EditionKind, strip_edition_markers
 from ..crawlers.models import FilmActor, MediaMetadata
 from ..crawlers.parsing import fold_number
+from ..crawlers.same_number import norm_text
 from ..db.actor_person import locked_fields_of
 from ..db.models import ActorFieldReviewStatus, CostarStatus
 from ..db.repos.actor_field_reviews import NAME_OVERLAP_FIELD
@@ -2153,3 +2154,35 @@ async def _xslist_birthday_pages(repo: Repository, actor_ids: Sequence[int]) -> 
 
 
 ACTOR_TARGETS["actor-q538-xslist-birthday"] = _xslist_birthday_pages
+
+
+async def _q527_overviews(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
+    """(fork, Q527) 简介只有名字、身材、日期、出道引退一栏的, 与取自 minnano 而不成介绍、不含经历事实的."""
+    found = await _figures_only_overviews(repo, actor_ids)
+    for actor in await repo.get_actors(actor_ids):
+        text = actor.overview
+        if actor.id is None or not text or (actor.field_sources or {}).get("overview") != SiteName.MINNANO:
+            continue
+        if is_thin_overview(text) and not has_facts(text):
+            found.add(actor.id)
+    return found
+
+
+ACTOR_TARGETS["actor-q527-bio"] = _q527_overviews
+
+
+async def _q566_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(fork, Q566) 身份待审里的同号候选标题只差版次附注的片: 按现行挑法重刮."""
+    found: set[int] = set()
+    for review in await repo.list_pending_identity_reviews():
+        titles = {
+            norm_text(strip_edition_markers(parts[4]))
+            for row in review.differences or []
+            if len(parts := str(row.get("online") or "").split(" / ", 4)) == 5
+        }
+        if review.metadata_id is not None and len(titles) == 1 and len(review.differences or []) > 1:
+            found.add(review.metadata_id)
+    return found
+
+
+MOVIE_TARGETS["film-q566-editions"] = _q566_films

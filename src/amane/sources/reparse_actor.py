@@ -60,8 +60,6 @@ async def _fetch_by_name(crawler: ActorCrawler, name: str, old: Mapping[str, Any
     return await crawler.fetch(name)
 
 
-
-
 async def _fetch_by_fanza_id(crawler: ActorCrawler, name: str, old: Mapping[str, Any]) -> ActorMetadata | None:
     """(fork, Q529) DMM 女优档案按编号查: 编号取快照里的那一个."""
     token = known_site_ids.set(dict(old.get("provider_ids") or {}))
