@@ -23,6 +23,7 @@ from amane.aggregate.series_gate import SeriesCensus, build_series_gate
 from amane.config import HotSettings
 from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
 from amane.db.models import CostarRecord
+from amane.db.models import CostarStatus as StoredStatus
 from amane.enums import ActorGender, MetadataField, SiteName
 from amane.handlers import ScrapeHandler, ScrapePayload
 from amane.handlers.rule_targets import _hmv_cast_films
@@ -215,7 +216,7 @@ async def test_a_name_only_hmv_listed_is_left_out_of_identity_evidence(repo: Rep
     record = CostarRecord(
         metadata_id=film.id,
         name=A,
-        status=CostarStatus.PENDING,
+        status=StoredStatus.PENDING,
         reason=CostarReason.REFERENCE_ONLY,
         sources=[HMV],
         groups=[HMV],
