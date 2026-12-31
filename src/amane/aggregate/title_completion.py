@@ -43,11 +43,17 @@ def _body_key(title: str) -> str:
 
 
 def complete_title(
-    title: str, candidates: Sequence[tuple[str, str]], actor_names: Collection[str], *, cut: bool = False
+    title: str,
+    candidates: Sequence[tuple[str, str]],
+    actor_names: Collection[str],
+    *,
+    cut: bool = False,
+    whole: Collection[str] = (),
 ) -> tuple[str, str] | None:
     """``candidates`` 是按优先顺序排好的 (来源键, 标题); 返回补全用的那一条, 没有时 ``None``.
 
-    ``actor_names`` 是本片各来源署过的名字 (含括号别名). ``cut``: 这个标题没带省略号, 但出自会按字数截断的站."""
+    ``actor_names`` 是本片各来源署过的名字 (含括号别名). ``cut``: 这个标题没带省略号, 但出自会按字数截断的站.
+    ``whole``: 不按字数截断片名的来源键 (片商官网), 它的片名以省略号结尾是片名本身 (HUNTA-207 的官网全题)."""
     if not (cut or is_truncated(title)):
         return None
     base = _body_key(_ELLIPSIS_END.sub("", title))
@@ -57,7 +63,7 @@ def complete_title(
     best: tuple[str, str] | None = None
     best_key = base
     for key, other in candidates:
-        if is_truncated(other):
+        if is_truncated(other) and key not in whole:
             continue
         other_key = _body_key(other)
         if _starts(other_key, base) and _adds_text(base, other_key, names):
@@ -67,6 +73,6 @@ def complete_title(
         return None
     for key, other in candidates:
         other_key = _body_key(other)
-        if not is_truncated(other) and _starts(other_key, best_key) and _adds_text(best_key, other_key, names):
+        if (key in whole or not is_truncated(other)) and _starts(other_key, best_key) and _adds_text(best_key, other_key, names):
             best, best_key = (key, other), other_key
     return best

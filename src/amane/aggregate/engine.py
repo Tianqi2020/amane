@@ -3026,7 +3026,9 @@ def _complete_truncated_title(
         if actor.name
         for piece in (actor.name, *split_actor_aliases(actor.name)[1])
     }
-    found = complete_title(title, _title_candidates(chain, state, snapshots), names, cut=cut)
+    candidates = _title_candidates(chain, state, snapshots)
+    official = {key for key, _ in candidates if key.split(":", 1)[0] in STUDIO_OFFICIAL_SITES}  # (fork)
+    found = complete_title(title, candidates, names, cut=cut, whole=official)
     if found is None:
         return
     key, full = found

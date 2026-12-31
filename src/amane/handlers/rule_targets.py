@@ -77,6 +77,7 @@ from ..aggregate.rescue import MIN_COSTAR_GROUPS, CostarReason, RescueReason
 from ..aggregate.series_gate import not_a_series_reason
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..aggregate.stale import IDENTITY_MARK, STALE_MARK, retry_decision
+from ..aggregate.title_completion import is_truncated
 from ..aggregate.tunables import actor_settings, llm_settings, scraping_settings  # (fork)
 from ..aggregate.unmask import (
     UNRECOGNIZED_SCHOOL,
@@ -95,12 +96,14 @@ from ..crawlers.actor.minnano_overview import parse_minnano_overview
 from ..crawlers.editions import FORMAT_KINDS, EditionKind, marker_kind
 from ..crawlers.models import FilmActor, MediaMetadata
 from ..crawlers.parsing import fold_number
+from ..crawlers.site_roles import STUDIO_OFFICIAL_SITES
 from ..db.actor_person import locked_fields_of
 from ..db.models import ActorFieldReviewStatus, CostarStatus
 from ..db.repos.actor_field_reviews import NAME_OVERLAP_FIELD
 from ..enums import ActorField, ActorGender, Language, MetadataField, SiteName
 from ..lineage.first_layer import held_in_current
 from ..lineage.recompute import RESULTS, differs_movie_ids
+from ..lineage.rule_changes_movie import MOVIE_RULES_REPARSE
 from ..lineage.store import TRANSLATIONS, VALUES
 from ..lineage.translation_link import made_from_voided_text
 from ..llm.translator import echoes_source
@@ -109,6 +112,7 @@ from ..media.duga_cover import DIFFERENT_PICTURE_NOTE, UNREADABLE_NOTE, USED_NOT
 from ..parsing.bio_template import figures_only  # (fork)
 from ..parsing.bio_text import not_intro_tagline
 from ..parsing.duration import MGS_RUNTIME_SITES
+from ..sources.reparse import films_reparse_would_change
 from ..sources.reparse_actor import OLD_FILM_LIST_CAP
 from ..utils.dates import date_precision
 from ..utils.language import is_chinese_with_kana  # (fork)
@@ -2011,15 +2015,16 @@ async def _hmv_cast_films(repo: Repository, lineage: LineageStore, sources: Sour
 MOVIE_TARGETS["costar-hmv-corroborate"] = _hmv_cast_films
 
 
-def _films_with_sites(
-    sites: frozenset[str],
+def _films_reparse_changes(
+    rule_id: str,
 ) -> Callable[[Repository, LineageStore, SourcesStore | None], Awaitable[set[int]]]:
+    """(fork) 这条登记要重新解析的来源里, 现行解析会读出不同取值的片."""
+
     async def pick(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
-        return {
-            metadata_id
-            async for metadata_id, _, raw in repo.iter_live_raws()
-            if any(key.split(":", 1)[0] in sites for key in raw or {})
-        }
+        if sources is None:
+            return set()
+        live = {metadata_id async for metadata_id, _, _ in repo.iter_live_raws()}
+        return await films_reparse_would_change(sources, MOVIE_RULES_REPARSE[rule_id], live)
 
     return pick
 
@@ -2036,16 +2041,13 @@ async def _part7a_aggregate_films(repo: Repository, lineage: LineageStore, sourc
                 (site == "wayback_mgstage" and snapshot.get("score") is not None)
                 or site == "nagae"
                 or marker_kind(snapshot.get("title")) in FORMAT_KINDS
+                or (site in STUDIO_OFFICIAL_SITES and is_truncated(str(snapshot.get("title") or "")))
             ):
                 out.add(metadata_id)
                 break
     return out
 
 
-MOVIE_TARGETS["part7a-parsers"] = _films_with_sites(
-    frozenset({"deeps", "hmv", "avbase", "surugaya", "avwiki", "javtrailers"})
-)
+MOVIE_TARGETS["part7a-parsers"] = _films_reparse_changes("part7a-parsers")
 MOVIE_TARGETS["part7a-aggregate"] = _part7a_aggregate_films
-MOVIE_TARGETS["part7a-reparse-gaps"] = _films_with_sites(
-    frozenset({"dmm", "wayback_dmm", "javdb", "javlibrary", "javbus", "avbase", "deeps", "javdatabase", "jptt"})
-)
+MOVIE_TARGETS["part7a-reparse-gaps"] = _films_reparse_changes("part7a-reparse-gaps")

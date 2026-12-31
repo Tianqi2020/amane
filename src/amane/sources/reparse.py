@@ -547,6 +547,37 @@ class ReparseSummary:
     """``站点:原因种类`` -> 保留旧快照几份."""
 
 
+_VALUE_CHANGES = frozenset(
+    {*_GUARDED_FIELDS, "score", "score_count", "score_max", "directors", "series", "plot", "tags", "trailer_urls"}
+    | {"thumb_urls", "poster_urls", "extrafanart", "edition"}
+)
+
+
+async def films_reparse_would_change(sources: SourcesStore, sites: Sequence[str], metadata_ids: set[int]) -> set[int]:
+    """现行解析在存页上跑一遍 (不写任何库), 取值字段会变的片: 给登记挑片用, 只动解析改动真的影响到的."""
+    out: set[int] = set()
+    conn = await sources.connection()
+    web = ReplayWebClient()
+    try:
+        for row in await _current_snapshots(
+            sources, [s for s in SUPPORTED_SITES if s in set(sites)], metadata_ids, set()
+        ):
+            if row["metadata_id"] is None or row["metadata_id"] in out:
+                continue
+            async with conn.execute(f"SELECT payload FROM {SNAPSHOTS} WHERE id = ?", [row["id"]]) as cursor:
+                found = await cursor.fetchone()
+            if found is None:
+                continue
+            row["payload"] = found[0]
+            outcome = await reparse_payload(row["site_key"], row, await _snapshot_pages(sources, row["id"]), web)
+            if outcome.status == "rejected" or _VALUE_CHANGES & set(outcome.changed):
+                out.add(int(row["metadata_id"]))
+            await asyncio.sleep(0)  # 解析是纯 CPU: 让出事件循环
+    finally:
+        await web.close()
+    return out
+
+
 async def _current_snapshots(
     sources: SourcesStore, sites: Sequence[str], metadata_ids: set[int], numbers: set[str]
 ) -> list[dict[str, Any]]:
