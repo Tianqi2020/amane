@@ -604,7 +604,7 @@
     "tagRepair": {
       "translationsDeleted": "Translations removed {{value}}",
       "rulesDeleted": "Alias rules removed {{value}}",
-      "manualRulesKept": "Your own alias rules kept {{value}}",
+      "manualRulesKept": "Alias rules kept (manual origin) {{value}}",
       "tagsChanged": "Tags renamed or merged {{value}}",
       "metadataAffected": "Films {{value}}",
       "nfoSyncTasks": "NFO sync tasks {{value}}",

@@ -28,6 +28,7 @@ import { extractErrorMessage } from "@/lib/api-error";
 import { ListPagination } from "@/components/common/list-pagination";
 import { SortableTh } from "@/components/common/sortable-th";
 import { useLocalSort } from "@/lib/table-sort";
+import { confirm } from "@/lib/confirm";
 import { toneColor } from "@/lib/ui-colors";
 
 const SHOWN_KEYS = 3;
@@ -149,10 +150,18 @@ export function AffectedFilmsCard({ focus }: AffectedFilmsCardProps) {
   };
   const submit = () => {
     if (!stage) return;
-    redo.mutate({
-      body: allStale
-        ? { stage, all_stale: true }
-        : { stage, metadata_ids: [...selected].toSorted((a, b) => a - b) },
+    const body = allStale
+      ? { stage, all_stale: true }
+      : { stage, metadata_ids: [...selected].toSorted((a, b) => a - b) };
+    if (stage !== "nfo_write") return redo.mutate({ body });
+    // 这一步按整理任务做, 会挪文件: 先问.
+    const title = t("provenance.redo", { count: selectedCount });
+    void confirm({
+      title,
+      message: t("provenance.redoHint.nfo_write"),
+      confirmLabel: title,
+    }).then((ok) => {
+      if (ok) redo.mutate({ body });
     });
   };
 

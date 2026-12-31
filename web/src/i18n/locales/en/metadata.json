@@ -697,7 +697,7 @@
   },
   "notFound": "Film not found",
   "invalidId": "Invalid film ID",
-  "confirmDelete": "Delete film #{{id}}? You can restore it under Logs & data › Change history",
+  "confirmDelete": "Delete film {{name}}? You can restore it under Logs & data › Change history",
   "empty": "No films",
   "editor": {
     "title": {

@@ -604,7 +604,8 @@
       "forgetAll": "Stop looking for all {{value}} sealed backups",
       "forgetFailed": "Not done; review the refreshed list and try again",
       "selectAll": "Select all",
-      "removeSelected": "Move selected out ({{value}})"
+      "removeSelected": "Move selected out ({{value}})",
+      "forgetConfirm": "Stop looking for {{name}}. Automatic cleanup of that database resumes and may delete its old backups."
     },
     "paused": "Backups are only added for now; move old ones away yourself (backups subfolder of the data folder).",
     "refused": {

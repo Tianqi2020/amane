@@ -2976,7 +2976,7 @@
       },
       "read_password": {
         "label": "Read-only Password",
-        "description": "Password of the read-only account. The next import writes it to this account (accounts with superuser, create-role or create-database rights are not changed); until then the query connection fails"
+        "description": "Password of the read-only account. The next import writes it to this account (accounts with superuser, create-role or create-database rights, and the account the connection string logs in with, are not changed); until then the query connection fails"
       },
       "read_timeout": {
         "label": "Query Timeout (s)",
@@ -5333,7 +5333,10 @@
         "markWatched": "Titles to mark as watched here: {{total}}",
         "unmarkOwned": "Owned marks to remove from the account: {{total}}",
         "wantOwned": "Download requests to add and pre-scrape (the account's owned mark is kept): {{total}}",
-        "skip": "Differences to skip and not ask about again: {{total}}"
+        "skip": "Differences to skip and not ask about again: {{total}}",
+        "toCloudScopeTitle": "Sync this selection to the account?",
+        "toCloudScope": "{{total}} entries will be written to the JavLibrary account from the local state",
+        "toLocalScope": "Sync {{total}} entries to local"
       },
       "skippedHint": "Listed again after clearing it in the history"
     },

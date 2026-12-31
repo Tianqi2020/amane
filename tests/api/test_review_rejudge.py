@@ -79,6 +79,10 @@ async def test_preview_is_read_only_and_execution_needs_confirmation(
 
     log = (await client.get("reviews/rejudge-log", params={"kind": "image"})).json()
     assert log["total"] == 1 and log["items"][0]["row_id"] == review_id
+    # (fork) 列表页按页批量查: row_ids 只回这些行
+    for ids, total in (([review_id, 999], 1), ([999], 0)):
+        batch = await client.get("reviews/rejudge-log", params={"kind": "image", "row_ids": ids})
+        assert batch.json()["total"] == total
     undo = await client.post(f"reviews/rejudge-log/{log['items'][0]['id']}/undo")
     assert undo.status_code == 200 and undo.json()["undone_at"] is not None
     row = await repo.get_image_review(review_id)
