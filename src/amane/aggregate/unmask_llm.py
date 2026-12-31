@@ -249,7 +249,9 @@ def _reference_of(span: UnmaskSpan) -> tuple[str, str]:
     if not (guards.asks_reference(span.reason) or span.reason == guards.ASK_MODEL_REASON) or not span.suggestion:
         return "", ""
     basis = _METHOD_BASIS.get(span.method, "词表选出") if span.method is not None else "词表选出"
-    detail = span.reason.replace(guards.ASK_REFERENCE_REASON, "").replace(guards.ASK_MODEL_REASON, "").strip("; ")
+    detail = span.reason.replace(guards.ASK_REFERENCE_REASON, "").replace(guards.ASK_MODEL_REASON, "")
+    # 旧 NFO 不当任何判定依据 (用户 12-19): 理由里拼着的旧 NFO 补字说明不进题面.
+    detail = "; ".join(part for part in detail.split("; ") if part and "旧 NFO" not in part)
     if span.word:
         basis += f" (词: {span.word})"
     if detail and span.method is not UnmaskMethod.EVIDENCE:

@@ -215,3 +215,16 @@ def test_legacy_nfo_character_differing_from_the_reference_stays_masked() -> Non
     [span] = result.spans
     assert span.status is S.REVIEW and span.suggestion == "漢" and "女" in span.reason
     assert meta.title == "痴●電車で"
+
+
+@pytest.mark.parametrize("nfo", ["痴女電車で", "痴漢電車で"])
+def test_legacy_nfo_character_never_reaches_the_question(nfo: str) -> None:
+    """Q406 第二轮复核 A: 旧 NFO 补了什么字 (与参考字同或不同) 都不进题面的推荐依据与证据."""
+    meta = AggregatedMetadata(number="ABC-123", title=nfo)
+    meta.field_sources["title"] = "local_nfo"
+    [record] = unmask_metadata(meta, {"local_nfo": {"title": nfo}, "dmm": {"title": "痴●電車で"}}, DEFAULT)
+    assert "旧 NFO" in record.spans[0].reason  # 记录里照样写明
+    [question] = build_questions([record])
+    assert question.reference == "漢"
+    assert "旧 NFO" not in question.basis and "女" not in question.basis and "「" not in question.basis
+    assert question.evidence == "" and "女" not in question.window
