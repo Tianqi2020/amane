@@ -169,8 +169,10 @@ def open_gate(db: Path, *, script: str, params: str, operator: str | None, appro
 
 
 def _describe(gate: Gate, state: str, log: WriteLog) -> str:
-    detail = "; ".join([state, f"备份 {log.backup.name}", *log.notes])
-    return f"scripts/{gate.script}.py {gate.params} [{detail}]"[:_PATH_MAX]
+    head = f"scripts/{gate.script}.py "
+    tail = " [" + "; ".join([state, f"备份 {log.backup.name}", *log.notes]) + "]"
+    room = max(0, _PATH_MAX - len(head) - len(tail))  # 太长时只截参数, 状态、备份名与条数留全
+    return f"{head}{gate.params[:room]}{tail}"[:_PATH_MAX]
 
 
 async def _begin(gate: Gate, log: WriteLog) -> int:
@@ -216,16 +218,37 @@ def gated_write(gate: Gate) -> Generator[WriteLog]:
     except Exception as exc:
         raise SystemExit(f"错误: 修改记录写不进 ({exc}), 没有写库.") from exc
     began = time.monotonic()
+
+    def record(status: int, state: str) -> None:
+        _finish(gate, row_id, status, _describe(gate, state, log), (time.monotonic() - began) * 1000)
+
+    def failed(state: str) -> None:
+        try:
+            record(500, state)
+        except Exception as exc:  # 记录改不了不能盖掉原来的错误; 那一行留在「进行中」
+            print(f"出错后修改记录没改成: {exc}; 备份在 {backup}", file=sys.stderr)  # noqa: T201
+
+    def succeeded() -> None:
+        if gate.connection.in_transaction:  # 记结果前要回滚, 这些写入会丢, 不能记成完成
+            failed("写入没提交, 已丢弃")
+            raise SystemExit(f"错误: 脚本有写入没提交, 已丢弃; 核对库与备份 {backup}.")
+        try:
+            record(200, "完成")
+        except Exception as exc:
+            raise SystemExit(
+                f"错误: 已写库, 但修改记录没记上结果 ({exc}); 记录停在「进行中」, 备份在 {backup}."
+            ) from exc
+
     try:
         with as_operator(gate.operator, gate.approval):
             yield log
-    except BaseException:
-        try:
-            _finish(gate, row_id, 500, _describe(gate, "中途出错", log), (time.monotonic() - began) * 1000)
-        except Exception as exc:  # 记录改不了不能盖掉原来的错误; 那一行留在「进行中」
-            print(f"出错后修改记录没改成: {exc}; 备份在 {backup}", file=sys.stderr)  # noqa: T201
+    except SystemExit as exc:
+        if exc.code in (None, 0):
+            succeeded()
+        else:
+            failed("中途出错")
         raise
-    try:
-        _finish(gate, row_id, 200, _describe(gate, "完成", log), (time.monotonic() - began) * 1000)
-    except Exception as exc:
-        raise SystemExit(f"错误: 已写库, 但修改记录没记上结果 ({exc}); 记录停在「进行中」, 备份在 {backup}.") from exc
+    except BaseException:
+        failed("中途出错")
+        raise
+    succeeded()

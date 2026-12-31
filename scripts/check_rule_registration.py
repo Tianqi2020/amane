@@ -66,14 +66,13 @@ def registers_actor_rule(diff: str) -> bool:
 
 
 def table_entries(source: str) -> set[str]:
-    """影片 / 分类登记表里出现过的登记编号 (含只在补取 / 重新解析表里的). 源码为空时没有."""
+    """影片 / 分类登记表里登记的编号; 只认 ``MOVIE_RULES`` / ``FACET_RULES`` 的行: 补取 / 重新解析表里没有对应行的编号,
+    运行时会被忽略. 源码为空时没有."""
     namespace: dict[str, Any] = {}
     exec(compile(source, "registry", "exec"), namespace)  # 登记表只放纯数据
     found: set[str] = set()
     for name in ("MOVIE_RULES", "FACET_RULES"):
         found |= {row[0] for row in namespace.get(name, ())}
-    for name in ("MOVIE_RULES_REFETCH", "MOVIE_RULES_REPARSE"):
-        found |= set(namespace.get(name, {}))
     return found
 
 

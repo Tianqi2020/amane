@@ -187,3 +187,32 @@ def test_killed_script_leaves_an_in_progress_record(tmp_path: Path) -> None:
     [row] = _log(db)
     assert row[3] == script_writes.IN_PROGRESS
     assert "进行中" in row[2]
+
+
+def test_uncommitted_writes_are_not_recorded_as_done(tmp_path: Path) -> None:
+    db = _db(tmp_path)
+    with pytest.raises(SystemExit, match="没提交"), _open(db) as gate, script_writes.gated_write(gate):
+        gate.connection.execute("CREATE TABLE touched (x)")
+        gate.connection.commit()
+        gate.connection.execute("INSERT INTO touched VALUES (1)")  # 不提交
+    with closing(sqlite3.connect(db)) as con:
+        assert con.execute("SELECT count(*) FROM touched").fetchone() == (0,)
+    assert [row[3] for row in _log(db)] == [500]
+
+
+@pytest.mark.parametrize(("code", "status"), [(0, 200), (None, 200), (2, 500), ("错误", 500)])
+def test_exit_inside_the_write_is_recorded_by_its_code(tmp_path: Path, code: int | str | None, status: int) -> None:
+    db = _db(tmp_path)
+    with pytest.raises(SystemExit), _open(db) as gate, script_writes.gated_write(gate):
+        sys.exit(code)
+    assert [row[3] for row in _log(db)] == [status]
+
+
+def test_long_parameters_do_not_push_the_result_out_of_the_record(tmp_path: Path) -> None:
+    db = _db(tmp_path)
+    opened = script_writes.open_gate(db, script="demo", params="p" * 600, operator="甲", approval="同意改这一次")
+    with opened as gate, script_writes.gated_write(gate) as log:
+        log.notes.append("改 3 行")
+    [row] = _log(db)
+    assert len(row[2]) == 500
+    assert row[2].endswith(f"[完成; 备份 {log.backup.name}; 改 3 行]")

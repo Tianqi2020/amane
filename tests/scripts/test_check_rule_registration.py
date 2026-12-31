@@ -170,6 +170,8 @@ def test_table_registry_counts_only_when_an_entry_is_added() -> None:
         before.replace("2026-01-01", "2026-03-01"),  # 改旧编号的生效时刻
         before.replace('("dmm",)', '("dmm", "javdb")'),  # 给旧编号加站
         before + 'MOVIE_RULES_REPARSE = {"a": ("dmm",)}\n',
+        before + 'MOVIE_RULES_REPARSE = {"b": ("dmm",)}\n',  # 没有对应登记行的编号
+        before.replace('{"a": ("dmm",)}', '{"a": ("dmm",), "b": ("dmm",)}'),
     ):
         assert not check.registers_table_rule(before, unchanged)
     added = before.replace("),)", '), ("b", "2026-02-01T00:00:00Z", "", "新规则"))', 1)
