@@ -69,6 +69,8 @@ class NfoReadjudicateResponse(BaseModel):
 
 
 class NfoRetryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
+
     field_review_ids: list[int] = Field(
         default_factory=list, max_length=1000, description="要重试的字段冲突判定记录 id"
     )

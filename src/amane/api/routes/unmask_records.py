@@ -40,6 +40,7 @@ from ..models.unmask_records import (
     UnmaskRecordListResponse,
     UnmaskResolveRequest,
     UnmaskResolveResponse,
+    UnmaskSpanRef,
     UnmaskTagSourceCount,
     UnmaskTagSourcesResponse,
     UnmaskWordDecisionView,
@@ -216,8 +217,10 @@ def _group_items(
             fill = span.fill if span.status is UnmaskStatus.APPLIED else None
             scores = shown_scores(span)
             film = films.get((row.metadata_id, state, fill))
+            ref = UnmaskSpanRef(record_id=row.record_id, start=span.start)  # (fork)
             if film is not None:
                 film.count += 1
+                film.spans.append(ref)
                 if scores:
                     film.scores.append(scores)
                     film.score_models.append(span.model)
@@ -230,6 +233,7 @@ def _group_items(
                 fill=fill,
                 title=row.title,
                 scores=[scores] if scores else [],
+                spans=[ref],
                 score_models=[span.model] if scores else [],
             )
         decision = (
@@ -276,6 +280,9 @@ async def resolve_unmask_group(req: UnmaskGroupResolveRequest, repo: RepoDep) ->
         raise HTTPException(status_code=422, detail="「这类不补」「补上这类」只用于标签")
     if req.scope == "all" and req.key.startswith(WORD_GROUP_PREFIX):
         return await _resolve_word(req, repo, members)
+    if not req.spans:  # (fork)
+        raise HTTPException(status_code=422, detail="要带上看到的那几处 (spans)")
+    seen = {(ref.record_id, ref.start) for ref in req.spans}
     if req.scope == "films":
         chosen = set(req.metadata_ids)
         members = [(row, span) for row, span in members if row.metadata_id in chosen]
@@ -289,6 +296,10 @@ async def resolve_unmask_group(req: UnmaskGroupResolveRequest, repo: RepoDep) ->
         members = [(row, span) for row, span in members if span.status is UnmaskStatus.REVIEW]
         if req.action is None or not members:
             raise HTTPException(status_code=422, detail="这一组没有待审的处可以整组定")
+    members = [(row, span) for row, span in members if (row.record_id, span.start) in seen]  # (fork)
+    skipped = len(seen - {(row.record_id, span.start) for row, span in members})
+    if not members:
+        raise HTTPException(status_code=409, detail="看到的那几处已经变了, 请刷新")
     by_record: dict[int, list[UnmaskSpan]] = {}
     for row, span in members:
         by_record.setdefault(row.record_id, []).append(span)
@@ -320,7 +331,7 @@ async def resolve_unmask_group(req: UnmaskGroupResolveRequest, repo: RepoDep) ->
         spans=spans_done,
         failed=len(failed),
     )
-    return UnmaskGroupResolveResponse(records=done_records, spans=spans_done, failed=failed)
+    return UnmaskGroupResolveResponse(records=done_records, spans=spans_done, failed=failed, skipped=skipped)
 
 
 def _fill(span: UnmaskSpan, req: UnmaskGroupResolveRequest, first: UnmaskSpan) -> str | None:

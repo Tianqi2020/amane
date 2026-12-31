@@ -4,7 +4,7 @@ from hashlib import sha256
 from typing import Annotated
 
 import structlog
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from ...db.models import TaskType
 from ...db.repo_types import UndoConflictError
@@ -18,6 +18,7 @@ from ...reviews.rejudge import service
 from ...reviews.rejudge.protocol import RejudgeKind, RejudgeScope
 from ...reviews.rejudge.registry import build_rejudger, implemented_kinds
 from ..deps import ConfigDep, RepoDep, RuntimeDep
+from ..human_only import require_approval  # (fork)
 from ..models.review_rejudge import (
     RejudgeBatchUndoResponse,
     RejudgeFilmUndoResponse,
@@ -184,7 +185,7 @@ async def undo_rejudge_log(log_id: int, repo: RepoDep, config: ConfigDep) -> Rej
 
 @router.post("/{kind}/rejudge")
 async def rejudge_reviews(
-    kind: RejudgeKind, req: RejudgeRequest, repo: RepoDep, config: ConfigDep, runtime: RuntimeDep
+    kind: RejudgeKind, req: RejudgeRequest, request: Request, repo: RepoDep, config: ConfigDep, runtime: RuntimeDep
 ) -> RejudgeResponse:
     """重审一类审核: ``dry_run`` (默认) 只返回预估 (各结果计数、每种至多 20 条样例、摘要 ``token``), 不写库.
 
@@ -194,6 +195,8 @@ async def rejudge_reviews(
     """
     if kind not in implemented_kinds():
         raise HTTPException(501, detail=f"「{enum_text(kind)}」这一类还不能重审")
+    if req.sync_nfo and not req.dry_run and config.hot.facet_dedup.sync_nfo:  # (fork) 执行会同步 NFO
+        require_approval(request)
     rejudger = build_rejudger(kind, repo, config.hot, runtime.resource_store)
     assert rejudger is not None
     scope = RejudgeScope(ids=req.ids, metadata_ids=req.metadata_ids)

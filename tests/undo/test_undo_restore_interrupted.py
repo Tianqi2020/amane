@@ -1,5 +1,6 @@
 """(fork) 撤销与恢复中途被打断、重刮之后再撤销."""
 
+import asyncio
 import contextlib
 import importlib
 import json
@@ -512,3 +513,114 @@ async def test_restore_looks_at_files_off_the_event_loop(
 
     assert not result.missing
     assert not on_loop
+
+
+@pytest.mark.parametrize("probe", ["_probe_moves", "move_back", "why_absent"])
+async def test_a_hung_drive_does_not_block_other_writes(
+    repo: Repository, tmp_path, monkeypatch: pytest.MonkeyPatch, probe: str
+) -> None:
+    """(fork, Q421) 恢复时看 / 搬文件卡住 (网络盘没响应), 别的写入照常进行."""
+    *_, video, record = await _deleted_file(repo, tmp_path, recorded=4)
+    loop = asyncio.get_running_loop()
+    hung, release = asyncio.Event(), threading.Event()
+    real = getattr(R, probe)
+
+    def slow(*args: Any) -> Any:
+        loop.call_soon_threadsafe(hung.set)
+        release.wait(30)
+        return real(*args)
+
+    monkeypatch.setattr(R, probe, slow)
+    restoring = asyncio.create_task(_restore(repo, record))
+    try:
+        await asyncio.wait_for(hung.wait(), 10)
+        await asyncio.wait_for(repo.upsert_metadata("TST-002"), 10)
+        assert not restoring.done()
+    finally:
+        release.set()
+    result = await restoring
+
+    assert not result.missing
+    assert video.is_file()
+    assert await _sql(repo, "select count(*) from media_files") == [(1,)]
+
+
+@pytest.mark.parametrize("bound_elsewhere", [False, True])
+async def test_a_scan_between_the_move_and_the_write(
+    repo: Repository, tmp_path, monkeypatch: pytest.MonkeyPatch, bound_elsewhere: bool
+) -> None:
+    """(fork, Q421) 文件已搬回、库行还没写时扫描登记了同一路径: 没绑片的绑回原片, 绑了别的片的保留现状."""
+    library, film, video, record = await _deleted_file(repo, tmp_path, recorded=4)
+    other = await repo.upsert_metadata("TST-002")
+    undo_repo = importlib.import_module("amane.db.repos.undo")
+    real = undo_repo.return_files
+
+    async def then_scan(*args: Any) -> Any:
+        files = await real(*args)
+        async with repo._session() as session:
+            session.add(
+                MediaFile(
+                    path=str(video),
+                    path_key=str(video),
+                    library_id=library.id or 0,
+                    metadata_id=other.id if bound_elsewhere else None,
+                    size=4,
+                )
+            )
+            await session.commit()
+        return files
+
+    monkeypatch.setattr(undo_repo, "return_files", then_scan)
+    result = await _restore(repo, record)
+
+    wanted = other.id if bound_elsewhere else film.id
+    assert await _sql(repo, "select metadata_id from media_files") == [(wanted,)]
+    assert bool(result.skipped) is bound_elsewhere
+    original = next(r for r in await _records(repo) if r.id == record.id)  # 放回会另记一条, 新的排在前
+    assert (original.restored_at is None) is bound_elsewhere
+
+
+async def test_two_clicks_at_once_move_the_file_once(repo: Repository, tmp_path) -> None:
+    *_, video, record = await _deleted_file(repo, tmp_path, recorded=4)
+    results = await asyncio.gather(_restore(repo, record), _restore(repo, record))
+    assert sorted(r.already for r in results) == [False, True]
+    assert video.is_file()
+    assert await _sql(repo, "select count(*) from media_files") == [(1,)]
+
+
+async def test_clicking_again_after_the_write_failed(
+    repo: Repository, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    *_, video, record = await _deleted_file(repo, tmp_path, recorded=4)
+
+    async def boom(*_args: object, **_kwargs: object) -> None:
+        raise _Boom
+
+    with monkeypatch.context() as patch:
+        patch.setattr(importlib.import_module("amane.db.repos.undo"), "restore", boom)
+        with pytest.raises(_Boom):
+            await _restore(repo, record)
+    assert video.is_file()
+    assert await _sql(repo, "select count(*) from media_files") == [(0,)]
+
+    result = await _restore(repo, record)
+
+    assert not result.missing
+    assert await _sql(repo, "select count(*) from media_files") == [(1,)]
+
+
+async def test_an_archive_briefly_unreadable_says_so(
+    repo: Repository, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    *_, video, record = await _deleted_file(repo, tmp_path, recorded=4)
+
+    def locked(*_args: object) -> object:
+        raise PermissionError("locked")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(R, "read_archive", locked)
+        with pytest.raises(RestoreBlocked, match="暂时读不了"):
+            await _restore(repo, record)
+    assert not video.exists()
+    await _restore(repo, record)
+    assert video.is_file()

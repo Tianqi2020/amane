@@ -78,7 +78,7 @@ files = await unpack(
 ## 退役、导出与导入
 
 - **退役**: 用户在 115 上删掉包之后, 在设置 › 弃置的钥匙表里选中退役 (`POST /discard/keys/{id}/retire`), 要输入数量确认. 只记 `retired_at`, 不删行; 退役的包不再占着钥匙. `restore_pending` 的包退役后缓存补不回来, 列表里有提示.
-- **导出** (`POST /discard/keys/export`): `keys.json` (含密码)、`packs.json` (全部登记)、`README.txt` 打成一个用主密钥加密的 rar, 直接下载, 服务器上不留副本. 用 WinRAR 加主密钥也能手动解开.
+- **导出** (`POST /discard/keys/export`): `keys.json` (含密码)、`packs.json` (全部登记)、`README.txt` 打成一个用主密钥加密的 rar, 直接下载, 服务器上不留副本. 界面里用户确认文件存好后 (`POST /discard/keys/export/saved`) 才记为已导出; 带同意原话的脚本导出当场记. 用 WinRAR 加主密钥也能手动解开.
 - **导入** (`POST /discard/keys/import`): 按编号合并钥匙, 缺的包登记补上, 已有的不动. 编号相同但密码不同、条目看不懂时整个拒绝, 什么都不改.
 - **主密钥**由用户在 Vaultwarden 里生成并保存 (20 到 127 个字符), 程序不生成、不保存, 不进日志与返回. 这组接口的 422 不带原始输入.
 - 导出导入时明文只在系统临时目录的 `amane-export-<进程号>-*` / `amane-import-<进程号>-*` 里短暂存在; 进程被强杀留下的, 下次启动时清掉.

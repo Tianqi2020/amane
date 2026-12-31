@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 from typing import Any
 
 import pytest
@@ -237,3 +238,38 @@ def test_configured_models_dir_reads_settings_then_environment() -> None:
     assert configured_models_dir({}, environ={"OLLAMA_MODELS": "B"}, user_env=lambda _n: "C") == "B"
     assert configured_models_dir({}, environ={}, user_env=lambda _n: "C") == "C"
     assert configured_models_dir({}, environ={}, user_env=lambda _n: None) is None
+
+
+@pytest.mark.asyncio
+async def test_repeated_start_failures_back_off() -> None:
+    """服务起不来时, 两次起进程的间隔逐次拉长到上限, 起来之后清零."""
+
+    class _Dead(_FakeBackend):
+        async def start(self) -> bool:
+            self.calls.append("start")
+            return False
+
+    now = 0.0
+    gate = TranslationGate()
+    gate.supervised = True
+    backend = _Dead(running=False, listed=None)
+    guard = TranslationServiceGuard(backend, gate, poll_seconds=30, unmanaged_retry_seconds=240, clock=lambda: now)
+    gate.report(Pause.SERVICE_DOWN)
+    tried: list[float] = []
+    for step in range(40):
+        now = step * 30.0
+        before = len(backend.calls)
+        await guard.check()
+        if len(backend.calls) > before:
+            tried.append(now)
+    assert [b - a for a, b in itertools.pairwise(tried)][:5] == [30, 60, 120, 240, 240]
+
+    backend.running, backend.listed = True, True
+    now += 30
+    await guard.check()
+    assert gate.reason is None
+    backend.running = False
+    before = len(backend.calls)
+    gate.report(Pause.SERVICE_DOWN)
+    await guard.check()
+    assert len(backend.calls) == before + 1  # 清零: 马上再起

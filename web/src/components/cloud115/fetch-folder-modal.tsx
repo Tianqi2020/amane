@@ -41,7 +41,8 @@ export function FetchFolderModal({
     mutationOptions: updateConfigMutation(),
     invalidates: [getConfigQueryKey()],
     onSuccess: () => {
-      if (together && staying !== undefined && staying.films > 0) relocate.mutate({});
+      if (together && staying !== undefined && staying.films > 0)
+        relocate.mutate({ body: { seen: staying.seen ?? "" } });
       refresh();
       onClose();
     },

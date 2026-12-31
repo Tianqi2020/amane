@@ -22,7 +22,7 @@ from pathlib import Path
 from amane.aggregate.actor_identity import (
     Evidence,
     Resolution,
-    _demote_birthdays,  # pyright: ignore[reportPrivateUsage]
+    demote_birthdays,
     library_values,
     vote_fields,
 )
@@ -88,7 +88,7 @@ def main() -> int:
     ) -> str | None:
         results = {site: ActorMetadata.model_validate({"name": name, "birthday": v}) for site, v in per_site.items()}
         lib = library_values({"birthday": birthday}, field_sources, fields=["birthday"])
-        voting, library = _demote_birthdays(results, lib or None, Resolution(), tbl)
+        voting, library = demote_birthdays(results, lib or None, Resolution(), tbl)
         sites = [s for s in order if s in voting] + [s for s in voting if s not in order]
         vote = vote_fields(
             voting,

@@ -10,10 +10,12 @@ import os
 import shutil
 import sqlite3
 import sys
+import threading
 import time
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import timedelta
+from itertools import count
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,8 +27,11 @@ import pytest
 import pytest_asyncio
 from PIL import Image
 
-from amane.app.data_usage import scan_data_usage
-from amane.app.data_usage.fs import remove_entry, walk_usage
+from amane.app.alerts import CODE_TRASH_CLEAR_STUCK
+from amane.app.data_usage import clear as clear_module
+from amane.app.data_usage import clear_data_usage, scan_data_usage
+from amane.app.data_usage.fs import child_usage, remove_entry, walk_usage
+from amane.app.data_usage.models import DataSnapshot, TrashSeenEntry
 from amane.app.runtime import AppRuntime
 from amane.app.trash_janitor import TrashJanitor
 from amane.db import backup_retention, backup_trash
@@ -35,19 +40,25 @@ from amane.db.backup_state import State
 from amane.db.embeddings import EmbeddingKind, EmbeddingWrite
 from amane.db.models import TaskType
 from amane.enums import Language, MetadataField
+from amane.handlers.file import collect_live_resource_refs
 from amane.handlers.models import CleanupPayload
+from amane.library.delete import DeleteOutcome, delete_target
 from amane.library.journal import get_journal
 from amane.library.rules import TRASH_DIRNAME, UNDO_DIRNAME
 from amane.media import ResourceStore
 from amane.net.http import WebClient
 from amane.observability import log_retention, shared_config
 from amane.sources import runtime as sources_runtime
+from amane.utils.settle import write_in_thread
 from tests.helpers import make_junction, requires_symlink
 
 if TYPE_CHECKING:
-    from fastapi import FastAPI
-    from httpx2 import AsyncClient
+    from collections.abc import Callable
 
+    from fastapi import FastAPI
+    from httpx2 import AsyncClient, Response
+
+    from amane.db.repository import Repository
     from amane.library.journal import ChangeJournal
 
 
@@ -586,6 +597,31 @@ async def test_clear_agent_sessions_removes_rows_and_directories(
     assert not store.root.exists()
 
 
+async def _clear_trash(client: AsyncClient, key: str) -> Response:
+    """像界面那样: 先统计, 清除时带回看到的内容."""
+    seen = _by_key((await client.get("data-usage", params={"include_libraries": "true"})).json())
+    return await client.post(
+        "data-usage/clear", json={"keys": [key], "confirm_lossy": True, "snapshots": {key: seen[key]["snapshot"]}}
+    )
+
+
+def _seen(*paths: Path) -> DataSnapshot:
+    """和统计时记下的一样."""
+    entries: list[TrashSeenEntry] = []
+    for path in paths:
+        size, files, stamp = child_usage(path)
+        entries.append(TrashSeenEntry(name=path.name, size_bytes=size, file_count=files, stamp=stamp))
+    return DataSnapshot(trash_entries=entries)
+
+
+async def _unlocked(app: FastAPI, library_id: int) -> None:
+    """删除线程结束、交还库锁以后返回."""
+    lock = await app.state.runtime.library_locks.get(library_id)
+    async with asyncio.timeout(20):
+        async with lock:
+            pass
+
+
 async def _library(client: AsyncClient, root: Path) -> int:
     root.mkdir(parents=True, exist_ok=True)
     created = await client.post("libraries", json={"path": str(root), "scan": False})
@@ -614,9 +650,7 @@ async def test_library_entries_need_opt_in_and_clear_trash(client: AsyncClient, 
     assert body["libraries_included"] is True
     assert any(loc["location"] == f"library:{library_id}" for loc in body["locations"])
 
-    resp = await client.post(
-        "data-usage/clear", json={"keys": [f"library:{library_id}/library_trash"], "confirm_lossy": True}
-    )
+    resp = await _clear_trash(client, f"library:{library_id}/library_trash")
 
     result = resp.json()["results"][0]
     assert (result["status"], result["freed_bytes"], result["removed"], result["moved_to_undo"]) == (
@@ -638,9 +672,7 @@ async def test_library_trash_clear_goes_through_fsops_in_test_mode(
     library_id = await _library(client, root)
     kept = _write(root / TRASH_DIRNAME / "batch" / "old.jpg", 64)
 
-    resp = await client.post(
-        "data-usage/clear", json={"keys": [f"library:{library_id}/library_trash"], "confirm_lossy": True}
-    )
+    resp = await _clear_trash(client, f"library:{library_id}/library_trash")
 
     result = resp.json()["results"][0]
     # 测试模式: 没有真删, 整个批次目录挪进 .amane_undo 并记账, 不释放空间.
@@ -673,8 +705,9 @@ async def test_unreachable_library_reports_error_per_item(client: AsyncClient, s
     bad_location = next(loc for loc in body["locations"] if loc["location"] == f"library:{bad_id}")
     assert bad_location["error"]
 
+    key = f"library:{bad_id}/library_trash"
     cleared = await client.post(
-        "data-usage/clear", json={"keys": [f"library:{bad_id}/library_trash"], "confirm_lossy": True}
+        "data-usage/clear", json={"keys": [key], "confirm_lossy": True, "snapshots": {key: {"trash_entries": []}}}
     )
     assert cleared.status_code == 200
     assert cleared.json()["results"][0]["status"] == "nothing"
@@ -687,27 +720,454 @@ async def test_library_scan_timeout_is_per_library(
     root = safe_path / "slow"
     library_id = await _library(client, root)
 
-    async def never(_root: Path) -> None:
-        await asyncio.sleep(5)
+    release = threading.Event()
+    threads: list[str] = []
 
-    monkeypatch.setattr("amane.app.data_usage.scan._scan_library_sync", never)
-    body = await scan_data_usage(app.state.runtime, include_libraries=True, library_timeout=0.05)
+    def stuck(_root: Path) -> tuple[list[object], None]:
+        threads.append(threading.current_thread().name)
+        release.wait(10)
+        return [], None
 
-    item = next(i for i in body.items if i.key == f"library:{library_id}/library_trash")
-    assert item.error is not None and "超时" in item.error
-    assert any(i.key == "data_dir/database" for i in body.items)
+    monkeypatch.setattr("amane.app.data_usage.scan._scan_library_sync", stuck)
+    try:
+        for _ in range(2):
+            body = await scan_data_usage(app.state.runtime, include_libraries=True, library_timeout=0.05)
+            item = next(i for i in body.items if i.key == f"library:{library_id}/library_trash")
+            assert item.error is not None and "超时" in item.error
+            assert any(i.key == "data_dir/database" for i in body.items)
+    finally:
+        release.set()
+    # 同一路径只起一个线程, 而且不在默认线程池里 (默认池的线程名以 asyncio_ 开头).
+    assert len(threads) == 1 and not threads[0].startswith("asyncio")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_library_trash_clear_gives_up_on_a_dead_share_and_frees_the_lock(
+    app: FastAPI, client: AsyncClient, safe_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = safe_path / "dead"
+    library_id = await _library(client, root)
+    _write(root / TRASH_DIRNAME / "a" / "x.jpg", 10)
+    _write(root / TRASH_DIRNAME / "b" / "y.jpg", 10)
+    release = threading.Event()
+    touched: list[str] = []
+
+    def stuck(path: Path, **_kwargs: object) -> DeleteOutcome:
+        touched.append(path.name)
+        release.wait(10)
+        return DeleteOutcome(status="deleted")
+
+    monkeypatch.setattr("amane.app.data_usage.clear.delete_target", write_in_thread(stuck))
+    app.state.runtime.config.update({"trash": {"clear_entry_timeout_seconds": 1}})
+    monkeypatch.setattr("amane.concurrency.detached._LEAVE_S", 0.1)
+    key = f"library:{library_id}/library_trash"
+    try:
+        seen = _seen(root / TRASH_DIRNAME / "a", root / TRASH_DIRNAME / "b")
+        response = await clear_data_usage(app.state.runtime, [key], confirm_lossy=True, snapshots={key: seen})
+        lock = await app.state.runtime.library_locks.get(library_id)
+        assert lock.locked()  # 线程还没结束, 库锁不放
+        alerts = app.state.runtime.alerts
+        assert CODE_TRASH_CLEAR_STUCK in [a.code for a in alerts.items()]
+        again = await clear_data_usage(app.state.runtime, [key], confirm_lossy=True, snapshots={key: seen})
+        assert "后台收尾" in (again.results[0].error or "")
+    finally:
+        release.set()
+    [result] = response.results
+    assert result.status == "failed" and "后台收尾" in (result.error or "")
+    await _unlocked(app, library_id)
+    assert CODE_TRASH_CLEAR_STUCK not in [a.code for a in alerts.items()]
+    assert touched == ["a"]  # 放下以后不再动下一项
 
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_unknown_library_key_reports_failure_not_crash(client: AsyncClient, world: World) -> None:
     resp = await client.post(
-        "data-usage/clear", json={"keys": ["library:999/library_trash", "log_dir/task_logs"], "confirm_lossy": True}
+        "data-usage/clear",
+        json={
+            "keys": ["library:999/library_trash", "log_dir/task_logs"],
+            "confirm_lossy": True,
+            "snapshots": {"library:999/library_trash": {"trash_entries": []}},
+        },
     )
 
     assert resp.status_code == 200
     results = {r["key"]: r for r in resp.json()["results"]}
     assert results["library:999/library_trash"]["status"] == "failed"
     assert results["log_dir/task_logs"]["status"] == "cleared"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_clear_keeps_what_arrived_after_the_scan(
+    app: FastAPI, client: AsyncClient, safe_path: Path, stop_worker: None
+) -> None:
+    root = safe_path / "late"
+    library_id = await _library(client, root)
+    trash = root / TRASH_DIRNAME
+    _write(trash / "old" / "a.jpg", 10)
+    _write(trash / "shared" / "a.jpg", 20)
+    repo = app.state.runtime.repo
+    await repo.record_unrestorable(kind="test", title="之前", action="a", entity="e", reason="r")
+    _write(app.state.runtime.config.cold.data_dir / "archive" / "undo" / "x" / "f.json.zst", 5)
+    keys = [f"library:{library_id}/library_trash", "data_dir/undo_records"]
+    seen = _by_key((await client.get("data-usage", params={"include_libraries": "true"})).json())
+    snapshots = {key: seen[key]["snapshot"] for key in keys}
+
+    # 统计之后: 新批次、共用批次里又进了东西、新的撤销记录.
+    _write(trash / "new" / "b.jpg", 30)
+    _write(trash / "shared" / "b.jpg", 40)
+    await repo.record_unrestorable(kind="test", title="之后", action="a", entity="e", reason="r")
+
+    without = await client.post("data-usage/clear", json={"keys": keys, "confirm_lossy": True})
+    assert without.status_code == 422 and "snapshots" in without.json()["detail"]
+    resp = await client.post("data-usage/clear", json={"keys": keys, "confirm_lossy": True, "snapshots": snapshots})
+
+    results = {r["key"]: r for r in resp.json()["results"]}
+    assert results[keys[0]]["status"] == "partial" and "shared" in results[keys[0]]["error"]
+    assert sorted(p.name for p in trash.iterdir() if p.name != ".ignore") == ["new", "shared"]
+    assert (trash / "shared" / "a.jpg").is_file()
+    records, total = await repo.list_undo_records(kind="test")
+    assert total == 1 and records[0].title == "之后"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(("written", "passes"), [(True, 2), (False, 1)])
+async def test_clear_rechecks_references_and_holds_claims(
+    app: FastAPI, client: AsyncClient, world: World, monkeypatch: pytest.MonkeyPatch, written: bool, passes: int
+) -> None:
+    """列行之后库被写过 (这里引用上了 STALE_URL) 才重新核对引用."""
+    runtime: AppRuntime = app.state.runtime
+    held: list[bool] = []
+    list_all = runtime.resource_store.list_all
+
+    async def refs(repo: Repository) -> tuple[set[str], set[str]]:
+        held.append(runtime.worker.claim_gate.held)
+        return await collect_live_resource_refs(repo)
+
+    async def listing() -> object:
+        rows = await list_all()
+        if written:
+            await runtime.repo.upsert_metadata("REF-001", thumb_urls=[STALE_URL])
+        return rows
+
+    monkeypatch.setattr("amane.app.data_usage.clear.collect_live_resource_refs", refs)
+    monkeypatch.setattr(runtime.resource_store, "list_all", listing)
+    # world 留着一个执行中的任务, 清除要求空闲.
+    assert await runtime.repo.complete_task(world.running_task_id)
+
+    resp = await client.post(
+        "data-usage/clear", json={"keys": ["data_dir/unreferenced_resources"], "confirm_lossy": True}
+    )
+
+    assert resp.status_code == 200
+    assert (await runtime.resource_store.get_by_url(STALE_URL) is not None) == written
+    assert held == [True] * passes and not runtime.worker.claim_gate.held
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_clear_rechecks_after_writes_between_batches(
+    app: FastAPI, client: AsyncClient, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """两批之间有 worker 以外的写入引用了待删条目: 不删."""
+    runtime: AppRuntime = app.state.runtime
+    other = "https://img.example/extra.jpg"
+    monkeypatch.setitem(PAYLOADS, other, _jpeg(8))
+    assert await runtime.resource_store.acquire(other, _stub_client()) is not None
+    monkeypatch.setattr("amane.app.data_usage.clear._RECHECK_EVERY", 1)
+    assert await runtime.repo.complete_task(world.running_task_id)
+    purge = runtime.resource_store.purge_urls
+    gone: list[str] = []
+    kept: list[str] = []
+
+    async def spy(urls: list[str], **kwargs: Any) -> object:
+        result = await purge(urls, **kwargs)
+        if urls and not gone:  # 第一批删完, 引用上还没轮到的那个
+            gone.extend(urls)
+            kept.extend(url for url in (STALE_URL, other) if url not in urls)
+            await runtime.repo.upsert_metadata("REF-001", thumb_urls=kept)
+        return result
+
+    monkeypatch.setattr(runtime.resource_store, "purge_urls", spy)
+
+    resp = await client.post(
+        "data-usage/clear", json={"keys": ["data_dir/unreferenced_resources"], "confirm_lossy": True}
+    )
+
+    assert resp.status_code == 200
+    assert kept
+    for url in kept:
+        assert await runtime.resource_store.get_by_url(url) is not None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_write_generation_counts_commits_only(repo: Repository) -> None:
+    before = repo.write_generation
+    await repo.list_task_ids([])
+    assert repo.write_generation == before
+    await repo.upsert_metadata("GEN-001")
+    assert repo.write_generation > before
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(("seconds", "status"), [(1, "failed"), (30, "cleared")])
+async def test_trash_clear_list_timeout_setting(
+    app: FastAPI, client: AsyncClient, safe_path: Path, monkeypatch: pytest.MonkeyPatch, seconds: int, status: str
+) -> None:
+    root = safe_path / "slowlist"
+    library_id = await _library(client, root)
+    _write(root / TRASH_DIRNAME / "a" / "x.jpg", 10)
+    app.state.runtime.config.update({"trash": {"clear_list_timeout_seconds": seconds}})
+
+    def slow(directory: Path) -> list[Path]:
+        time.sleep(5)  # 远超时限: 事件循环一时被占住也分得出
+        return list(directory.iterdir())
+
+    monkeypatch.setattr("amane.app.data_usage.clear._list_children", slow)
+    key = f"library:{library_id}/library_trash"
+    seen = _seen(root / TRASH_DIRNAME / "a")
+
+    response = await clear_data_usage(app.state.runtime, [key], confirm_lossy=True, snapshots={key: seen})
+
+    assert response.results[0].status == status
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(("seconds", "status"), [(1, "failed"), (600, "cleared")])
+async def test_trash_clear_entry_timeout_setting(
+    app: FastAPI, client: AsyncClient, safe_path: Path, monkeypatch: pytest.MonkeyPatch, seconds: int, status: str
+) -> None:
+    root = safe_path / "slowdelete"
+    library_id = await _library(client, root)
+    _write(root / TRASH_DIRNAME / "a" / "x.jpg", 10)
+    app.state.runtime.config.update({"trash": {"clear_entry_timeout_seconds": seconds}})
+
+    def slow(_path: Path, **_kwargs: object) -> DeleteOutcome:
+        time.sleep(8)  # 没进展按检查次数累计, 事件循环被占住时比看钟慢, 留足余量
+        return DeleteOutcome(status="deleted")
+
+    monkeypatch.setattr("amane.app.data_usage.clear.delete_target", write_in_thread(slow))
+    monkeypatch.setattr("amane.concurrency.detached._LEAVE_S", 0.1)  # 停下以后不再等它收尾
+    key = f"library:{library_id}/library_trash"
+    seen = _seen(root / TRASH_DIRNAME / "a")
+
+    response = await clear_data_usage(app.state.runtime, [key], confirm_lossy=True, snapshots={key: seen})
+
+    assert response.results[0].status == status
+    await _unlocked(app, library_id)  # 放下的线程在本用例的事件循环里收尾
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_trash_clear_stuck_while_counting_deletes_nothing_more(
+    app: FastAPI, client: AsyncClient, safe_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = safe_path / "count"
+    library_id = await _library(client, root)
+    trash = root / TRASH_DIRNAME
+    _write(trash / "a" / "x.jpg", 10)
+    _write(trash / "b" / "y.jpg", 10)
+    seen = _seen(trash / "a", trash / "b")
+    release = threading.Event()
+    touched: list[str] = []
+
+    def counting(path: Path, on_entry: object = None) -> tuple[int, int, str]:
+        if path.name == "b":
+            release.wait(10)
+        return child_usage(path)
+
+    def record(path: Path, **_kwargs: object) -> DeleteOutcome:
+        touched.append(path.name)
+        return DeleteOutcome(status="deleted")
+
+    monkeypatch.setattr("amane.app.data_usage.clear.child_usage", counting)
+    monkeypatch.setattr("amane.app.data_usage.clear.delete_target", write_in_thread(record))
+    monkeypatch.setattr("amane.concurrency.detached._LEAVE_S", 0.1)
+    app.state.runtime.config.update({"trash": {"clear_entry_timeout_seconds": 1}})
+    key = f"library:{library_id}/library_trash"
+    try:
+        response = await clear_data_usage(app.state.runtime, [key], confirm_lossy=True, snapshots={key: seen})
+    finally:
+        release.set()
+    assert "没有响应" in (response.results[0].error or "")
+    await _unlocked(app, library_id)
+    assert touched == ["a"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_trash_clear_timeout_counts_progress_per_file(
+    app: FastAPI, client: AsyncClient, safe_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """一项总时长超过时限, 但一直有进展: 不算没有响应."""
+    root = safe_path / "busy"
+    library_id = await _library(client, root)
+    _write(root / TRASH_DIRNAME / "a" / "x.jpg", 10)
+    app.state.runtime.config.update({"trash": {"clear_entry_timeout_seconds": 1}})
+
+    def busy(_path: Path, *, on_file: Callable[[], None], **_kwargs: object) -> DeleteOutcome:
+        for _ in range(6):
+            time.sleep(0.4)
+            on_file()
+        return DeleteOutcome(status="deleted")
+
+    monkeypatch.setattr("amane.app.data_usage.clear.delete_target", write_in_thread(busy))
+    key = f"library:{library_id}/library_trash"
+    seen = _seen(root / TRASH_DIRNAME / "a")
+
+    response = await clear_data_usage(app.state.runtime, [key], confirm_lossy=True, snapshots={key: seen})
+
+    assert response.results[0].status == "cleared"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_trash_clear_stops_between_files_on_shutdown(
+    app: FastAPI, client: AsyncClient, safe_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = safe_path / "closing"
+    library_id = await _library(client, root)
+    _write(root / TRASH_DIRNAME / "a" / "x.jpg", 10)
+    started = threading.Event()
+
+    def endless(_path: Path, *, on_file: Callable[[], None], **_kwargs: object) -> DeleteOutcome:
+        started.set()
+        for _ in range(400):
+            time.sleep(0.05)
+            on_file()
+        return DeleteOutcome(status="deleted")
+
+    monkeypatch.setattr("amane.app.data_usage.clear.delete_target", write_in_thread(endless))
+    key = f"library:{library_id}/library_trash"
+    seen = _seen(root / TRASH_DIRNAME / "a")
+    request = asyncio.create_task(clear_data_usage(app.state.runtime, [key], confirm_lossy=True, snapshots={key: seen}))
+    assert await asyncio.to_thread(started.wait, 10)
+
+    await app.state.runtime.lingering.aclose()
+
+    assert "正在关闭" in ((await request).results[0].error or "")
+    await _unlocked(app, library_id)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_trash_clear_lists_outside_the_default_pool(
+    app: FastAPI, client: AsyncClient, safe_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = safe_path / "pool"
+    library_id = await _library(client, root)
+    _write(root / TRASH_DIRNAME / "a" / "x.jpg", 10)
+    threads: list[str] = []
+
+    def listing(directory: Path) -> list[Path]:
+        threads.append(threading.current_thread().name)
+        return list(directory.iterdir())
+
+    monkeypatch.setattr("amane.app.data_usage.clear._list_children", listing)
+    key = f"library:{library_id}/library_trash"
+    seen = _seen(root / TRASH_DIRNAME / "a")
+
+    await clear_data_usage(app.state.runtime, [key], confirm_lossy=True, snapshots={key: seen})
+
+    assert len(threads) == 1 and not threads[0].startswith("asyncio")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_trash_clear_keeps_entry_rebuilt_with_same_name_and_size(
+    app: FastAPI, client: AsyncClient, safe_path: Path
+) -> None:
+    root = safe_path / "rebuilt"
+    library_id = await _library(client, root)
+    batch = root / TRASH_DIRNAME / "a"
+    _write(batch / "x.jpg", 10)
+    seen = _seen(batch)
+    shutil.rmtree(batch)
+    await asyncio.sleep(0.05)  # 修改时间的精度
+    _write(batch / "x.jpg", 10)
+    key = f"library:{library_id}/library_trash"
+
+    response = await clear_data_usage(app.state.runtime, [key], confirm_lossy=True, snapshots={key: seen})
+
+    assert "有变化" in (response.results[0].error or "")
+    assert (batch / "x.jpg").is_file()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_trash_clear_keeps_entry_that_could_not_be_verified(
+    app: FastAPI, client: AsyncClient, safe_path: Path
+) -> None:
+    root = safe_path / "unverified"
+    library_id = await _library(client, root)
+    _write(root / TRASH_DIRNAME / "a" / "x.jpg", 10)
+    key = f"library:{library_id}/library_trash"
+    seen = DataSnapshot(trash_entries=[TrashSeenEntry(name="a", size_bytes=10, file_count=1)])
+
+    response = await clear_data_usage(app.state.runtime, [key], confirm_lossy=True, snapshots={key: seen})
+
+    assert "无法核对" in (response.results[0].error or "")
+    assert (root / TRASH_DIRNAME / "a" / "x.jpg").is_file()
+
+
+def test_child_usage_has_no_stamp_when_something_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write(tmp_path / "item" / "locked" / "x.jpg", 10)
+    assert child_usage(tmp_path / "item")[2]
+    scandir = os.scandir
+
+    def refuse(path: str) -> object:
+        if path.endswith("locked"):
+            raise PermissionError(path)
+        return scandir(path)
+
+    monkeypatch.setattr("amane.app.data_usage.fs.os.scandir", refuse)
+
+    assert child_usage(tmp_path / "item")[2] == ""
+
+
+def test_delete_target_stops_before_the_next_file(tmp_path: Path) -> None:
+    batch = tmp_path / TRASH_DIRNAME / "batch"
+    for name in ("a", "b", "c"):
+        _write(batch / name, 1)
+    calls = count(1)
+
+    def stop_at_fifth() -> None:  # 前 3 次是删之前数大小
+        if next(calls) == 5:
+            raise RuntimeError("stop")
+
+    with pytest.raises(RuntimeError):
+        delete_target.sync(batch, library_root=tmp_path, on_file=stop_at_fifth)
+
+    assert len(list(batch.iterdir())) == 2
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_claims_are_held_only_for_entries_that_need_an_idle_worker(
+    app: FastAPI, client: AsyncClient, stop_worker: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime: AppRuntime = app.state.runtime
+    held: dict[str, bool] = {}
+    original = clear_module._clear_one
+
+    async def spy(runtime: AppRuntime, parsed: clear_module.ParsedKey, snapshot: DataSnapshot) -> object:
+        held[parsed.key] = runtime.worker.claim_gate.held
+        return await original(runtime, parsed, snapshot)
+
+    monkeypatch.setattr(clear_module, "_clear_one", spy)
+    keys = ["log_dir/app_logs", "data_dir/unreferenced_resources"]
+
+    response = await clear_data_usage(runtime, keys)
+
+    assert held == {"log_dir/app_logs": False, "data_dir/unreferenced_resources": True}
+    assert [r.key for r in response.results] == keys
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_undo_watermark_boundaries(repo: Repository) -> None:
+    await repo.record_unrestorable(kind="test", title="t", action="a", entity="e", reason="r")
+    through_id, through_at = await repo.undo_watermark()
+    assert through_at is not None
+
+    assert (await repo.clear_undo(through_id=through_id, through_at=None)).records == 0
+    # 删过最大号以后号会被重用: 晚于水位时间的同号记录不清
+    earlier = through_at - timedelta(seconds=1)
+    assert (await repo.clear_undo(through_id=through_id, through_at=earlier)).records == 0
+    assert (await repo.clear_undo(through_id=through_id - 1, through_at=through_at)).records == 0
+    assert (await repo.clear_undo(through_id=through_id, through_at=through_at)).records == 1
 
 
 def test_remove_entry_refuses_paths_outside_root(tmp_path: Path) -> None:
@@ -1068,11 +1528,11 @@ async def test_log_retention_forgets_removed_and_half_removed_task_logs(
         original(path)
 
     monkeypatch.setattr(log_retention, "shutil", SimpleNamespace(rmtree=rmtree))
-    limits = SimpleNamespace(retention_days=0, keep_below_bytes=0, max_total_bytes=0)
+    limits = SimpleNamespace(retention_days=0, app_log_keep_days=0, keep_below_bytes=0, max_total_bytes=0)
     config = SimpleNamespace(cold=SimpleNamespace(log_dir=tmp_path), hot=SimpleNamespace(logging=limits))
     forgotten: list[int] = []
     janitor = TrashJanitor(
-        cast("Any", SimpleNamespace(list_tasks=AsyncMock(return_value=[]))),
+        cast("Any", SimpleNamespace(list_task_ids=AsyncMock(return_value=set()))),
         cast("Any", config),
         cast("Any", None),
         forget_task_logs=forgotten.extend,

@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Query
 
 from ...aggregate.review_suggest import SuggestAsker
 from ...db.models import ReviewSuggestionKind
@@ -63,7 +63,8 @@ async def list_batch_suggestions(
                 reason=i.reason,
                 applies=i.applies,
             )
-            for i in items[:LIST_LIMIT]
+            # (fork) 会执行的排前面: 一键确认只带清单里列出的, 不能让只能逐条看的占掉名额
+            for i in sorted(items, key=lambda i: not i.applies)[:LIST_LIMIT]
         ],
     )
 
@@ -74,7 +75,5 @@ async def batch_confirm_suggestions(
 ) -> ReviewSuggestionBatchConfirmResponse:
     """把清单里的建议按各审核页自己的决定一次执行: 共演 ``adopt`` = 采纳、``reject`` = 撤回 (与逐条同一路径, 不改名单, 重刮才生效);
     演员来源 ``other`` = 确认保留库里现值、``same`` = 确认页面就是这个演员 (与逐条确认同一条路径, 并排一次按缓存的演员刮削). 每条的依据 (理由、把握度) 记在日志与建议行里; 某条失败不影响别的."""
-    if req.ids is not None and not req.ids:
-        raise HTTPException(status_code=422, detail="ids 不能为空列表 (不给 ids 才是整批)")
-    result = await _service(repo, config, None).confirm(kind, req.ids)
-    return ReviewSuggestionBatchConfirmResponse(done=result.done, failed=result.failed)
+    result = await _service(repo, config, None).confirm(kind, {item.ref_id: item.choice for item in req.items})
+    return ReviewSuggestionBatchConfirmResponse(done=result.done, failed=result.failed, skipped=result.skipped)

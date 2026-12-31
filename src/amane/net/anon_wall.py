@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 
 import structlog
 
+from .errors import BROWSER_PAUSED_DETAIL, UNSENT_MARKS
 from .site_session import SKIP_DETAILS
 
 logger = structlog.get_logger()
@@ -26,6 +27,9 @@ ANON_WALL_DETAIL = "anonymous_login_wall"
 
 SKIP_DETAILS_ALL = SKIP_DETAILS | {ANON_WALL_DETAIL}
 """没发请求的跳过原因全集: 登录熔断 / 账号停用 / 预算用完, 加上匿名登录墙暂停."""
+
+UNSENT_DETAILS: frozenset[str] = SKIP_DETAILS_ALL | UNSENT_MARKS | {BROWSER_PAUSED_DETAIL}
+"""(fork) 请求根本没发出去的全部 ``SourceError.detail`` (唯一一份, 各处按需减项)."""
 
 PAUSE_REASON = "anonymous_login_wall"
 
@@ -122,10 +126,12 @@ class AnonWallRegistry:
         return True
 
     def note_clear(self, site: str) -> None:
-        """搜索页取回了正常内容: 连续计数清零; 暂停中的探测成功则恢复."""
+        """搜索页取回了正常内容: 连续计数清零; 暂停中的探测成功则恢复.
+
+        冷却还没到期时不解除: 这时回来的正常页面是暂停前就发出的请求, 不是探测."""
         with self._lock:
             state = self._sites.get(site)
-            if state is None:
+            if state is None or (state.paused_until is not None and self._now() < state.paused_until):
                 return
             recovered = state.paused_until is not None
             state.streak = 0

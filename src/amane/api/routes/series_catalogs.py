@@ -491,6 +491,8 @@ async def mark_series_works_seen(req: SeriesSeenRequest, repo: RepoDep) -> Serie
     """清除「新」标记. 作品本身与状态不变."""
     if req.catalog_ids is not None and req.work_ids is not None:
         raise HTTPException(status_code=422, detail="catalog_ids 与 work_ids 不能同时指定")
+    if req.catalog_ids is None and req.work_ids is None:  # (fork) 没给不当「全部」
+        raise HTTPException(status_code=422, detail="要给出 catalog_ids 或 work_ids")
     return SeriesSeenResponse(cleared=await repo.mark_series_works_seen(req.catalog_ids, req.work_ids))
 
 

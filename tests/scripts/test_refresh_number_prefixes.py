@@ -151,7 +151,7 @@ async def test_r18dev_scan_starts_with_read_only_transaction(monkeypatch: pytest
 
         async def close(self) -> None: ...
 
-    monkeypatch.setattr("amane.crawlers.r18dev.database.R18Database", _Db)
+    monkeypatch.setattr(r, "R18Database", _Db)
     stats = await r.load_r18dev_stats("postgresql+asyncpg://x")
     assert statements[0] == "SET TRANSACTION READ ONLY"
     assert statements[1].lstrip().startswith("SELECT")

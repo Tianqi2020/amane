@@ -22,9 +22,8 @@ from ..enums import MetadataField
 from . import offline
 from .adjudicator import is_refusal
 from .claude_cli import ClaudeCliClient
-from .failures import classify_exception, record_failure
 from .fallback import FailureCause
-from .router import CliSide, HttpSide, ModelRouter, TaskRoute, task_settings, usable
+from .router import CliSide, HttpSide, ModelRouter, TaskRoute, record_routed_failure, task_settings, usable
 
 logger = structlog.get_logger()
 
@@ -203,8 +202,8 @@ class _RoutedFacetGrouper:
         offline.check("facet_dedup")
         routed = await self._route.ask(f"facet:{kind}", system, user, check)
         await self._route.log(routed, f"{kind}: {', '.join(names)}", always=True)
+        record_routed_failure(MetadataField.TAGS, routed)  # (fork) 连不上时任务结束后自动再试
         if routed.error is not None:
-            record_failure(MetadataField.TAGS, *classify_exception(routed.error))  # (fork) 连不上时任务结束后自动再试
             return None
         return parse_groups(routed.answer.text, names)
 

@@ -519,6 +519,7 @@ class TestResolveSource:
 
 class _StubResponse:
     headers: ClassVar[dict[str, str]] = {}
+    http_version = 0
 
     def __init__(self, *, url: str, content: bytes = b"", status: int = 200) -> None:
         self.url = url

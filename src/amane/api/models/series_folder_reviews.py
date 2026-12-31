@@ -1,7 +1,7 @@
 from datetime import datetime
 from enum import StrEnum
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from ...db.models import SeriesFolderResolution, SeriesFolderReviewStatus
 
@@ -50,6 +50,8 @@ class SeriesFolderAction(StrEnum):
 
 
 class SeriesFolderResolveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
+
     action: SeriesFolderAction
     expected: str | None = None
     """``accept_new`` 时确认框里显示的名字; 与当前不一致则 409."""

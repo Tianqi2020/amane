@@ -60,6 +60,12 @@ def start(daily_share: int | None) -> None:
         temp = _path.with_suffix(".tmp")
         temp.write_text(json.dumps(asdict(run)), "utf-8")
         temp.replace(_path)
+    logger.info(
+        "online backfill started",
+        daily_share=daily_share,
+        was_running=_run is not None,
+        previous_daily_share=_run.daily_share if _run else None,
+    )
     _run = run
 
 
@@ -68,6 +74,7 @@ def stop() -> None:
     global _run
     if _path is not None:
         _path.unlink(missing_ok=True)
+    logger.info("online backfill stopped", was_running=_run is not None, daily_share=_run.daily_share if _run else None)
     _run = None
 
 

@@ -166,6 +166,11 @@
       "redownload": "重新下载",
       "cancel": "取消下载"
     },
+    "accountConfirm": {
+      "title": "写到 JavLibrary 账号",
+      "body": "这会改你真实 JavLibrary 账号的「我想要」清单. 确定继续?",
+      "confirm": "继续写入"
+    },
     "archivedHint": "这部片已弃置, 115 上有存档, 算已拥有. 要取回请在影片页用「撤销弃置」",
     "onCloudHint": "115 上已有存档, 算已拥有, 不能加入下载",
     "testModeConfirm": {

@@ -109,10 +109,10 @@ def _vote(
     results: dict[str, ActorMetadata], *, library: LibraryValue | None = None, table: PlaceholderTable = TABLE
 ) -> FieldVote | None:
     """走 resolve_site_results 同一个降精度步骤 + 表决."""
-    from amane.aggregate.actor_identity import Resolution, _demote_birthdays  # pyright: ignore[reportPrivateUsage]
+    from amane.aggregate.actor_identity import Resolution, demote_birthdays
 
     res = Resolution()
-    voting, lib = _demote_birthdays(results, {"birthday": library} if library else None, res, table)
+    voting, lib = demote_birthdays(results, {"birthday": library} if library else None, res, table)
     order = list(results)
     votes = vote_fields(
         voting,

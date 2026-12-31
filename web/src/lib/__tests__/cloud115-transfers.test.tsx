@@ -50,6 +50,9 @@ const job = (id: number, changes: Partial<Cloud115JobItem>): Cloud115JobItem => 
   can_cancel: false,
   can_change_post: false,
   can_accept: false,
+  can_replace_old: false,
+  old_tasks: [],
+  old_tasks_token: "",
   can_fetch: false,
   ...changes,
 });
@@ -281,6 +284,24 @@ describe("云下载", () => {
     ).toHaveLength(1);
     await click(await button(label));
     await waitFor(() => expect(posts()).toMatchObject([{ path }]));
+  });
+
+  it("传输页: 撤掉挡路的旧任务要先确认", async () => {
+    jobs = [
+      cloud({ can_replace_old: true, old_tasks: ["旧任务甲", "旧任务乙"], old_tasks_token: "t1" }),
+    ];
+    await open(<Cloud115TransfersTab />);
+    await screen.findByText("ABC-001 4K");
+
+    await click(await button(/cloudDownload\.replaceOld/));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByText(/replaceOldConfirm/)).toBeTruthy();
+    expect(posts()).toEqual([]);
+
+    await click(dialog.getByRole("button", { name: /cloudDownload\.replaceOld/ }));
+    await waitFor(() =>
+      expect(posts()).toMatchObject([{ path: "/1/replace-old-task", body: { token: "t1" } }]),
+    );
   });
 
   it("传输页: 115 正在下的不当成出了问题", async () => {

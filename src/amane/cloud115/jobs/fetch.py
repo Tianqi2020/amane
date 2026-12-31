@@ -14,7 +14,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 from ...db.cloud115_models import Cloud115JobProblem, Cloud115OriginalProblem, Cloud115OriginalStatus
-from ...library.rar import RarError
+from ...library.rar import RarError, RarOpenError, RarWriteError
 from ...media.packs import in_thread, unpack
 from ...transcode.folders import BadFolder, outside_libraries
 from ..budget import space_needed
@@ -251,6 +251,8 @@ async def _unpack(job: Cloud115Job, ctx: JobContext, copy: CloudCopy, folder: Pa
                     password_id=copy.key.password_id,
                     require_sums=True,
                 )
+            except RarWriteError, RarOpenError:  # (fork) 本机的毛病, 不记成坏包
+                raise
             except RarError as exc:
                 raise JobTrouble(Cloud115JobProblem.BAD_ARCHIVE, f"{copy.files[0].name}: {exc}") from exc
         await asyncio.to_thread(part.replace, files)

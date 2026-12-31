@@ -55,6 +55,7 @@ import { notificationColor, toneColor, type StatusTone } from "@/lib/ui-colors";
 import { useRawSearchValue, useSearchUpdater, useUrlPage } from "@/lib/url-state";
 import { formatFileSize, partLabel } from "@/lib/utils";
 import { formatTime } from "./format";
+import { KeyHolds } from "./key-holds";
 import { notCompared, OriginalDetails, OriginalNumberModal, videoFacts } from "./original-details";
 import { QueryError } from "@/components/common/query-error";
 import { RepackCard } from "./repack-card";
@@ -139,6 +140,7 @@ export function Cloud115OriginalsTab() {
     // 开关那一块占高: 窗口矮时整页滚动, 不把表格压到看不见
     <Stack gap="md" style={{ height: "100%", minHeight: narrow ? "60rem" : "38rem" }}>
       <RepackCard status={status.data} />
+      <KeyHolds running={status.data.running} />
       <TabToolbar
         start={
           <>
@@ -272,6 +274,7 @@ export function Cloud115OriginalsTab() {
                   variant="light"
                   disabled={actions.retry.isPending}
                   onClick={() => {
+                    const seen = status.data.problems_seen?.[problem];
                     const title = t("repack.retryAll", {
                       count: status.data.problems[problem] ?? 0,
                     });
@@ -281,7 +284,7 @@ export function Cloud115OriginalsTab() {
                       confirmLabel: title,
                       danger: false,
                     }).then((ok) => {
-                      if (ok) actions.retry.mutate({ body: { problem } });
+                      if (ok) actions.retry.mutate({ body: { problem, seen } });
                     });
                   }}
                 >

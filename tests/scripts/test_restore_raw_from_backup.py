@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import json
 import shutil
-import sqlite3
 from typing import TYPE_CHECKING
 
 from scripts import restore_raw_from_backup as restore
 
 from ..schema_template import copy_schema
+from .gate import GATE, connect
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -19,7 +19,7 @@ _AFTER = "2026-12-11 00:00:00.000000"  # 晚于备份时间 (文件名里是 12-
 
 
 def _put(db: Path, mid: int, number: str, raw: dict, tasks: list[dict] | None = None) -> None:
-    with sqlite3.connect(db) as con:
+    with connect(db) as con:
         con.execute(
             "INSERT INTO metadata (id, number, created_at, updated_at, raw, poster_urls, thumb_urls, extrafanart_urls,"
             " scores, actors, tags, locked_fields) VALUES (?,?,?,?,?,'[]','[]','{}','{}','[]','[]','[]')",
@@ -78,9 +78,9 @@ def test_dry_run_lists_and_does_not_write(tmp_path: Path) -> None:
 
 def test_apply_restores_with_provenance_and_skips_excluded(tmp_path: Path) -> None:
     db, bak = _setup(tmp_path)
-    args = ["--db", str(db), "--backup", str(bak), "--out-dir", str(tmp_path / "o"), "--apply"]
+    args = ["--db", str(db), "--backup", str(bak), "--out-dir", str(tmp_path / "o"), "--apply", *GATE]
     assert restore.main(args) == 0
-    with sqlite3.connect(db) as con:
+    with connect(db) as con:
         raw1 = json.loads(con.execute("SELECT raw FROM metadata WHERE id=1").fetchone()[0])
         raw2 = json.loads(con.execute("SELECT raw FROM metadata WHERE id=2").fetchone()[0])
     assert set(raw1) == {"dmm", "javdb", "r18dev:jp"}
@@ -89,7 +89,7 @@ def test_apply_restores_with_provenance_and_skips_excluded(tmp_path: Path) -> No
     assert mark["backup"] == bak.name
     assert mark["backup_at"].startswith("2026-12-10T05:06:48")
     assert raw2 == {}  # 身份排除的不放回
-    with sqlite3.connect(db) as con:
+    with connect(db) as con:
         assert json.loads(con.execute("SELECT raw FROM metadata WHERE id=3").fetchone()[0]) == {}  # no_task 默认不放
     # 可重复执行: 第二次没有候选.
     shutil.copy2(db, tmp_path / "again.db")
@@ -100,7 +100,7 @@ def test_apply_changes_only_raw_and_refuses_when_scrape_is_active(tmp_path: Path
     import pytest
 
     db, bak = _setup(tmp_path)
-    with sqlite3.connect(db) as con:
+    with connect(db) as con:
         con.execute("UPDATE metadata SET title='T', rating=7.5 WHERE id=1")
         before = con.execute(
             "SELECT updated_at, title, rating, scores, actors, tags FROM metadata WHERE id=1"
@@ -109,15 +109,34 @@ def test_apply_changes_only_raw_and_refuses_when_scrape_is_active(tmp_path: Path
             "INSERT INTO tasks (type, status, payload, created_at, retries, priority) VALUES ('SCRAPE','RUNNING','{}',?,0,0)",
             (_AFTER,),
         )
-    args = ["--db", str(db), "--backup", str(bak), "--out-dir", str(tmp_path / "o"), "--apply"]
+    args = ["--db", str(db), "--backup", str(bak), "--out-dir", str(tmp_path / "o"), "--apply", *GATE]
     with pytest.raises(SystemExit):
         restore.main(args)
-    with sqlite3.connect(db) as con:
+    with connect(db) as con:
         con.execute("UPDATE tasks SET status='DONE'")
         con.commit()
     assert restore.main(args) == 0
-    with sqlite3.connect(db) as con:
+    with connect(db) as con:
         after = con.execute(
             "SELECT updated_at, title, rating, scores, actors, tags FROM metadata WHERE id=1"
         ).fetchone()
     assert after == before
+
+
+def test_apply_needs_the_gate_and_records_it(tmp_path: Path) -> None:
+    import pytest
+
+    db, bak = _setup(tmp_path)
+    args = ["--db", str(db), "--backup", str(bak), "--out-dir", str(tmp_path / "o"), "--apply"]
+    before = db.read_bytes()
+    with pytest.raises(SystemExit):
+        restore.main(args)
+    assert db.read_bytes() == before and not (tmp_path / "backups").exists()
+    assert restore.main([*args, *GATE]) == 0
+    assert len(list((tmp_path / "backups").glob("amane.db.pre-migrate-script-*.bak"))) == 1
+    with connect(db) as con:
+        rows = con.execute("SELECT operator, path, status FROM operation_log").fetchall()
+    [(operator, path, status)] = rows
+    assert (operator, status) == ("api:测试", 200)
+    assert path.startswith(f"scripts/restore_raw_from_backup.py --apply --backup {bak.name} [完成; 备份 ")
+    assert "放回 " in path

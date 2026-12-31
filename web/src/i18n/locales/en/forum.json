@@ -170,6 +170,11 @@
       "redownload": "Download again",
       "cancel": "Cancel download"
     },
+    "accountConfirm": {
+      "title": "Write to your JavLibrary account",
+      "body": "This changes the Wanted list of your real JavLibrary account. Continue?",
+      "confirm": "Continue"
+    },
     "archivedHint": "Discarded, but archived on 115, so it counts as owned. Use Restore on the film page to get it back",
     "onCloudHint": "Already archived on 115, so it counts as owned and cannot be added to downloads",
     "testModeConfirm": {

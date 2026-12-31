@@ -1,4 +1,4 @@
-from .export import build_record_zip
+from .export import build_record_zip, network_hosts
 from .logging import WSEventLogHandler, setup_logging
 from .models import (
     RECORD_VERSION,
@@ -49,6 +49,7 @@ __all__ = [
     "hot_slice_for_task",
     "invoke_source",
     "load_http_index",
+    "network_hosts",
     "read_task_log",
     "redact_dsn",
     "redact_hot",

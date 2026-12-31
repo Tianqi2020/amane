@@ -3,6 +3,7 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from structlog.testing import capture_logs
 
 from amane.config import ForumConfig
 from amane.db.discard import DiscardRecord
@@ -204,8 +205,11 @@ async def test_research_puts_it_back_in_the_list_and_resets_a_failed_jl(repo: Re
     await service(repo).schedule(["ABC-001"])
     await repo.download_update("ABC-001", NOW, jl_state="failed", jl_attempts=5, jl_error="http_500")
 
-    result = await service(repo).research(["ABC-001"])
+    with capture_logs() as logs:
+        result = await service(repo).research(["ABC-001"])
 
+    [line] = [r for r in logs if r["event"] == "download research requested"]
+    assert (line["previous_jl_state"], line["previous_jl_attempts"], line["jl_reset"]) == ("failed", 5, True)
     assert result[0].result == MODE_LISTED
     assert await repo.forum_tracking_get("ABC-001") is None
     row = await repo.download_get("ABC-001")

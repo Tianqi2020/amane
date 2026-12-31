@@ -1,5 +1,9 @@
 """对比离线重算在本进程与多进程分片下的结果与耗时 (重算结果不落表). 用在数据目录的副本上, 不要指向在用的数据目录.
 
+只认带标记文件 ``recompute-bench-copy`` 的目录: 拷好副本后自己在里面建一个空的同名文件 (应用从不建它, 所以在用的
+数据目录, 不管由哪种启动方式指定、当时开没开着, 都过不了). 另外直接拒绝: 库正被应用开着; 是 (或在里面) 环境变量 ``AMANE_DATA_DIR``、桌面版默认数据目录、桌面版 ``desktop.env``
+指定的目录.
+
     python scripts/recompute_bench.py --data-dir <副本目录> --limit 1500 --processes 1,4
     python scripts/recompute_bench.py --data-dir <副本目录> --limit 100000 --processes 6 --allow-model-calls --compare-run <运行编号>
 
@@ -19,6 +23,7 @@ import asyncio
 import json
 import os
 import sqlite3
+import sys
 import time
 from collections import Counter
 from contextlib import suppress
@@ -29,6 +34,7 @@ import psutil
 
 from amane.app.recompute_worker import worker_main, worker_runtime
 from amane.config import ConfigManager
+from amane.db.script_writes import database_busy
 from amane.handlers.models import RecomputePayload
 from amane.handlers.recompute_pool import RecomputePool, WorkerJob
 from amane.lineage import recompute as store_api
@@ -37,6 +43,7 @@ from amane.llm.shared_slots import SharedModelSlots
 from amane.observability import setup_logging
 
 SAMPLE_SECONDS = 0.2
+COPY_MARKER = "recompute-bench-copy"
 
 
 def _stable(row: dict[str, Any]) -> dict[str, Any]:
@@ -165,6 +172,40 @@ async def _no_wait() -> None:
     return None
 
 
+def desktop_data_dirs() -> list[Path]:
+    """(fork, Q471) 桌面版 (正式版) 的默认数据目录, 以及它的 ``desktop.env`` 指定的数据目录."""
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA")
+        default = Path(base) / "Amane" if base else None
+    else:
+        default = Path.home() / "Library" / "Application Support" / "Amane"
+    if default is None:
+        return []
+    dirs = [default]
+    with suppress(OSError):
+        for line in (default / "desktop.env").read_text(encoding="utf-8-sig").splitlines():
+            key, sep, value = line.strip().partition("=")
+            if sep and key.strip() == "AMANE_DATA_DIR" and (path := value.strip().strip("\"'")):
+                dirs.append(Path(path))
+    return dirs
+
+
+def check_data_dir(data_dir: Path) -> None:
+    """(fork, Q471) 本脚本只用在副本上: 指到在用的、配置给应用的数据目录时抛 ``SystemExit``."""
+    target = data_dir.resolve()
+    configured = os.environ.get("AMANE_DATA_DIR")
+    for live in [*desktop_data_dirs(), *([Path(configured)] if configured else [])]:
+        if target.is_relative_to(live.resolve()):
+            raise SystemExit(f"错误: {target} 是应用配置的数据目录 ({live}); 复制一份副本再跑.")
+    if not (target / COPY_MARKER).is_file():
+        raise SystemExit(f"错误: {target} 里没有标记文件 {COPY_MARKER}; 确认它是副本后在里面建一个空文件再跑.")
+    db = target / "amane.db"
+    if not db.is_file():
+        raise SystemExit(f"错误: {target} 里没有 amane.db.")
+    if (reason := database_busy(db)) is not None:
+        raise SystemExit(f"错误: {db} 正被别的程序开着 ({reason}); 复制一份副本再跑.")
+
+
 async def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--data-dir", type=Path, required=True)
@@ -177,6 +218,7 @@ async def main() -> None:
     parser.add_argument("--compare-run", default=None, help="与副本里这次运行的结果行逐部比")
     args = parser.parse_args()
     setup_logging("WARNING")
+    check_data_dir(args.data_dir)
     data_dir = args.data_dir.resolve()
     os.environ["AMANE_DATA_DIR"] = str(data_dir)  # 子进程继承, 组装时读同一个副本
     payload = RecomputePayload(concurrency=args.concurrency, allow_model_calls=args.allow_model_calls)

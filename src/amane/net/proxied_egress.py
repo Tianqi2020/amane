@@ -12,10 +12,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
-from ipaddress import ip_address
 from urllib.parse import urlsplit
 
-from .egress import EgressPolicy, ensure_http_scheme
+from .egress import EgressPolicy, ensure_http_scheme, is_canonical_ip
 
 _REMOTE_RESOLVING_SCHEMES = frozenset({"http", "https", "socks5h", "socks4a"})
 """由代理解析主机名的代理协议. ``socks5`` / ``socks4`` 由 curl 在本机解析后把地址交给代理, 本机应答就是连接目标."""
@@ -34,21 +33,13 @@ def resolves_remotely(proxy: str | None) -> bool:
     return scheme in _REMOTE_RESOLVING_SCHEMES
 
 
-def _is_ip(host: str) -> bool:
-    try:
-        ip_address(host)
-    except ValueError:
-        return False
-    return True
-
-
 def _normalize(host: str | None) -> str | None:
     """可登记的站点域: 小写、去掉首尾的点与 ``www.``; IP 字面量与单段主机名 (``localhost`` 等) 不算."""
     if not host:
         return None
     name = host.strip(".").lower()
     name = name.removeprefix(_WWW)
-    if "." not in name or _is_ip(name):
+    if "." not in name or is_canonical_ip(name):
         return None
     return name
 
@@ -76,7 +67,7 @@ def in_site_domains(host: str | None, domains: frozenset[str]) -> bool:
     if not host or not domains:
         return False
     name = host.strip(".").lower()
-    if _is_ip(name):
+    if is_canonical_ip(name):
         return False
     labels = name.split(".")
     return any(".".join(labels[i:]) in domains for i in range(len(labels) - 1))

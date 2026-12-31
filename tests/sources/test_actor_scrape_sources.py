@@ -21,6 +21,7 @@ from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.handlers.models import ActorScrapePayload, CacheKind
 from amane.lineage import append_only as ao
 from amane.net.errors import FailureReason, SourceError
+from amane.net.recording import note_exit
 from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore, decode_payload
 from amane.sources import runtime as sources_runtime
 from tests.handlers.test_actor_scrape import _FakeFactory
@@ -176,6 +177,43 @@ async def test_actor_scrape_error_is_an_error_attempt(
         504,
     )
     assert [s["site_key"] for s in await ao.history_rows(conn, "snapshots")] == ["gfriends"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("detail", "status", "note"),
+    [
+        ("exits_cooling", None, "unsent: exits_cooling"),
+        ("HTTP 429", 429, None),
+        ("challenge_page", 429, "challenge_page"),
+    ],
+)
+async def test_actor_attempt_tells_our_cooldown_from_a_site_429(
+    repo: Repository, hot: HotSettings, sources: SourcesStore, detail: str, status: int | None, note: str | None
+) -> None:
+    """(fork, Q487) 出口冷却没发出的请求和站点真回的 429 落库后能分开; 发过的请求记出口."""
+    actor_id = await _actor(repo, "Cooling")
+    error = SourceError(FailureReason.RATE_LIMITED, http_status=429, detail=detail)
+
+    class _Sent(_PageActorCrawler):
+        async def fetch(self, name: str) -> ActorMetadata | None:
+            note_exit(f"https://{self.site}.test/{name}", "jp1")
+            return await super().fetch(name)
+
+    minnano = _Sent("minnano", None, error)
+    gfriends = _PageActorCrawler("gfriends", ActorMetadata(name="Cooling", image_urls=[AVATAR]))
+    handler = ActorScrapeHandler(repo, _crawlers(minnano=minnano, gfriends=gfriends), AsyncMock(), hot, web_client=None)
+
+    assert (await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))).success
+    conn = await sources.connection()
+    (attempt,) = await ao.history_rows(conn, "fetch_attempts")
+
+    assert (attempt["reason"], attempt["http_status"], attempt["note"], attempt["exit"]) == (
+        "rate_limited",
+        status,
+        note,
+        "jp1",
+    )
 
 
 @pytest.mark.asyncio(loop_scope="function")

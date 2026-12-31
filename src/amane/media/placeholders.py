@@ -584,7 +584,19 @@ class PlaceholderLedger:
                 return
             self._save({**data, "calibrated_hosts": entries})
 
-    def revert_auto(self, rule: str) -> list[str]:
+    def auto_hashes(self, rule: str) -> list[str]:
+        """(fork) 这条规则在两个裁决表里的哈希."""
+        tag = f"auto:{rule}"
+        with self._lock:
+            data = self._load()
+        return [
+            sha
+            for key in ("confirmed_placeholder", "confirmed_normal")
+            for sha, entry in data[key].items()
+            if isinstance(entry, dict) and entry.get("by") == tag
+        ]
+
+    def revert_auto(self, rule: str, only: set[str] | None = None) -> list[str]:
         """撤销某条规则的自动裁决: 从两个裁决表里移除 ``by == "auto:<rule>"`` 的哈希, 原来的疑似项放回待审. 返回被撤销的哈希."""
         tag = f"auto:{rule}"
         with self._lock:
@@ -595,7 +607,7 @@ class PlaceholderLedger:
             for key in ("confirmed_placeholder", "confirmed_normal"):
                 kept: dict[str, Any] = {}
                 for sha, entry in data[key].items():
-                    if isinstance(entry, dict) and entry.get("by") == tag:
+                    if isinstance(entry, dict) and entry.get("by") == tag and (only is None or sha in only):
                         reverted.append(sha)
                         was = entry.get("was_suspect")
                         if isinstance(was, dict) and was.get("url"):

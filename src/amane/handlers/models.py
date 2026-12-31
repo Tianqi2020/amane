@@ -652,9 +652,12 @@ class LegacyCleanupResult(BaseModel):
 
 
 class TestModeUndoPayload(BaseModel):
-    """留空: 撤回范围是账本里的全部条目, 只经 `POST /test-mode/undo` 提交."""
+    """撤回范围是账本里的全部条目, 只经 `POST /test-mode/undo` 提交."""
 
     __test__ = False
+
+    through_seq: int | None = None
+    """(fork) 用户确认时账本到第几条; 开始撤回时账本里有更新的就不撤 (等用户看过再点). 空 = 旧任务, 不核."""
 
 
 class UndoReportItem(BaseModel):
@@ -2934,6 +2937,8 @@ class Cloud115ApplyPayload(BaseModel):
     undo_batch: int | None = None
     archive_mode: str | None = None
     """提交时的归档方式; 执行时和设置不一致 (含没记) 就不执行. 撤销不看它."""
+    seen: list[str] | None = None
+    """提交时用户看到的清单各项的指纹 (``cloud115.plan.step_key``); 执行时只做这些, 没记就不执行. 撤销不看它."""
 
     @model_validator(mode="after")
     def _check(self) -> Self:
@@ -2969,6 +2974,10 @@ class Cloud115ApplyResult(BaseModel):
     """没轮到的项 (步数用完或中途停下); 再执行一次接着做."""
     stopped: str | None = None
     problems: list[str] = Field(default_factory=list)
+    unseen: int = 0
+    """看过清单以后才多出来的项数, 一项也没做."""
+    unseen_paths: list[str] = Field(default_factory=list)
+    """这些项的文件路径 (最多 30 条)."""
 
 
 class TranscodeReplacePayload(BaseModel):

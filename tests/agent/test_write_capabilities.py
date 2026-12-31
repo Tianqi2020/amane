@@ -26,6 +26,7 @@ from amane.agent.saved_query_ops import build_saved_query_ops_capability
 from amane.agent.sql import ReadonlySqlSandbox
 from amane.agent.task_ops import build_task_ops_capability
 from amane.agent.tools import TOOL_OK, AgentDeps
+from amane.api.human_only import GUARDED_TASK_TYPES
 from amane.api.models.comments import COMMENT_BODY_MAX
 from amane.api.models.saved_queries import (
     SAVED_QUERY_DESCRIPTION_MAX,
@@ -120,7 +121,7 @@ async def test_update_actor_and_enqueue_scrape(write_deps: AgentDeps) -> None:
     # 助理写入属 MANUAL: 所改字段自动上锁.
     assert actor.locked_fields == ["overview"]
     scrape = await tool_fn(build_actor_ops_capability(), "enqueue_actor_scrape")(
-        ToolCallContext(write_deps), actor_ids=[actor_id]
+        ToolCallContext(write_deps, tool_call_approved=True), actor_ids=[actor_id]
     )
     assert scrape == {"submitted": 1, "missing": 0}
     tasks = await write_deps.repo.list_tasks()
@@ -223,12 +224,12 @@ async def test_library_create_refresh_and_delete_approval(write_deps: AgentDeps,
     lib_dir = tmp_path / "lib"
     lib_dir.mkdir()
     created = await tool_fn(build_library_ops_capability(), "create_library")(
-        ToolCallContext(write_deps), path=str(lib_dir), name="L1", scan=True
+        ToolCallContext(write_deps, tool_call_approved=True), path=str(lib_dir), name="L1", scan=True
     )
     library_id = int(created["library_id"])
     assert created.get("refresh_task_id") is not None
     outside = await tool_fn(build_library_ops_capability(), "create_library")(
-        ToolCallContext(write_deps), path="/etc", scan=False
+        ToolCallContext(write_deps, tool_call_approved=True), path="/etc", scan=False
     )
     assert "error" in outside
     with pytest.raises(ApprovalRequired) as exc:
@@ -265,6 +266,49 @@ async def test_task_submit_cancel_retry(write_deps: AgentDeps) -> None:
     assert new_task is not None
     assert new_task.type == TaskType.SCRAPE
     assert new_task.payload == task.payload
+
+
+@pytest.mark.asyncio
+async def test_the_assistant_never_queues_organize(write_deps: AgentDeps, tmp_path: Path) -> None:
+    lib = await write_deps.repo.create_library(name="L-org", path=str(tmp_path))
+    ops = build_task_ops_capability()
+    ctx = ToolCallContext(write_deps, tool_call_id="tc-org", tool_call_approved=True)
+    out = await tool_fn(ops, "submit_task")(ctx, submission={"type": "organize", "library_id": lib.id})
+    assert out == {"error": "整理只能由用户本人在软件里发起"}
+    failed = await write_deps.repo.create_task(task_type=TaskType.ORGANIZE, payload={"library_id": 1})
+    assert failed.id is not None
+    await write_deps.repo.fail_queued_tasks(error="boom", task_ids=[failed.id])
+    assert await tool_fn(ops, "retry_task")(ctx, task_id=failed.id) == out
+    assert len(await write_deps.repo.list_tasks()) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("task_type", sorted(GUARDED_TASK_TYPES - {TaskType.ORGANIZE}))
+async def test_the_assistant_asks_before_retrying_guarded_tasks(write_deps: AgentDeps, task_type: TaskType) -> None:
+    failed = await write_deps.repo.create_task(task_type=task_type, payload={"library_id": 1})
+    assert failed.id is not None
+    await write_deps.repo.fail_queued_tasks(error="boom", task_ids=[failed.id])
+    retry = tool_fn(build_task_ops_capability(), "retry_task")
+    with pytest.raises(ApprovalRequired):
+        await retry(ToolCallContext(write_deps, tool_call_id="tc-r"), task_id=failed.id)
+    assert len(await write_deps.repo.list_tasks()) == 1
+    ok = await retry(ToolCallContext(write_deps, tool_call_id="tc-r", tool_call_approved=True), task_id=failed.id)
+    assert ok["task_id"] != failed.id
+
+
+@pytest.mark.asyncio
+async def test_the_assistant_asks_before_library_guard_changes(write_deps: AgentDeps, tmp_path: Path) -> None:
+    cap = build_library_ops_capability()
+    ctx = ToolCallContext(write_deps, tool_call_id="tc-lib")
+    with pytest.raises(ApprovalRequired):
+        await tool_fn(cap, "create_library")(ctx, path=str(tmp_path), name="L2", scan=False)
+    assert not await write_deps.repo.list_libraries()
+    lib = await write_deps.repo.create_library(name="L3", path=str(tmp_path))
+    assert lib.id is not None
+    for patch in ({"auto_organize": True}, {"path": str(tmp_path)}):
+        with pytest.raises(ApprovalRequired):
+            await tool_fn(cap, "update_library")(ctx, library_id=lib.id, patch=patch)
+    assert await tool_fn(cap, "update_library")(ctx, library_id=lib.id, patch={"name": "L4"}) == TOOL_OK
 
 
 @pytest.mark.asyncio

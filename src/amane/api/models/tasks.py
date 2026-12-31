@@ -314,6 +314,8 @@ class TaskCancelBy(StrEnum):  # (fork)
 
 
 class TaskBatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422: 漏掉 task_ids 不能变成「全部任务」
+
     action: TaskBatchAction
     task_ids: list[int] | None = Field(default=None, min_length=1, max_length=1000)
     """按 ID 操作; 与 status/type 互斥."""
@@ -321,24 +323,36 @@ class TaskBatchRequest(BaseModel):
     """与列表查询同形; 未传则不限. 与 task_ids 互斥."""
     type: list[TaskType] | None = Field(default=None, min_length=1)
     """与列表查询同形; 未传则不限. 与 task_ids 互斥."""
-    by: TaskCancelBy = TaskCancelBy.USER  # (fork)
-    """仅 cancel: 谁取消的. ``user`` (默认) 记「已由用户取消」; ``system`` 记「已由系统取消（reason）」. Claude 线程 / 脚本取消必须传 ``system``."""
+    by: TaskCancelBy | None = None  # (fork)
+    """仅 cancel: 谁取消的. ``user`` 记「已由用户取消」; ``system`` 记「已由系统取消（reason）」. 不传时按请求头判: 界面请求算 ``user``, 其余算 ``system``."""
     reason: str | None = Field(default=None, max_length=100)  # (fork)
     """仅 cancel 且 ``by=system``: 取消原因 (短文本), 写进错误文案."""
     group_id: int | None = None  # (fork)
     """与 status/type 同为筛选条件, 只动这个请求分组里的任务 (任务页按请求取消); 与 task_ids 互斥."""
+    seen_ids: list[int] | None = None  # (fork)
+    """按 status/type 筛选时必填 (``GET /tasks/batch/scope`` 当时给的): 只动这些里仍符合条件的, 之后新进的不动."""
     include_descendants: bool = False  # (fork)
     """仅 cancel 且按 task_ids: 连同这些任务排队 / 运行中的后续任务 (整理、演员资料等) 一起取消 (任务页按影片勾选取消)."""
 
     @model_validator(mode="after")
     def _exclusive_scope(self) -> Self:
+        if self.task_ids is None and self.status is None and self.type is None and self.group_id is None:  # (fork)
+            raise ValueError("要指定范围: task_ids, 或 status / type / group_id; 什么都不给不按「全部任务」执行")
         if self.task_ids is not None and (self.status is not None or self.type is not None):
             raise ValueError("指定了任务就不能再按状态或类型筛选")
         if self.task_ids is not None and self.group_id is not None:  # (fork)
             raise ValueError("指定了任务就不能再指定任务组")
+        if self.task_ids is not None and self.seen_ids is not None:  # (fork)
+            raise ValueError("指定了任务就不用再给 seen_ids")
         if self.include_descendants and (self.action != TaskBatchAction.CANCEL or self.task_ids is None):  # (fork)
             raise ValueError("连子任务一起取消, 只能用于逐个指定任务时")
         return self
+
+
+class TaskBatchScope(BaseModel):
+    """(fork) 按筛选批量操作现在会涉及的任务."""
+
+    ids: list[int]
 
 
 class TaskBatchResponse(BaseModel):
@@ -488,10 +502,14 @@ class ScrapeRequest(BaseModel):
                     refetch_images=ScrapePart.images in self.parts,  # (fork)
                 )
             parsed = parse_file_info(media.path)
-            assert parsed.number is not None
+            # (fork) 库里这个文件的番号优先 (用户可经 PATCH /media 改过), 没有才用文件名解析出的.
+            number = (media.number or "").strip() or (parsed.number or "").strip()
+            if not number:
+                raise HTTPException(status_code=422, detail=f"媒体文件 {self.media_id} 认不出番号, 请填番号后再刮削")
+            renumbered = number.casefold() != (parsed.number or "").casefold()
             return ScrapePayload(
-                number=parsed.number,
-                content_type=self.content_type or parsed.content_type,
+                number=number,
+                content_type=self.content_type or (infer_content_type(number) if renumbered else parsed.content_type),
                 media_file_id=self.media_id,
                 use_cache=self.use_cache,
                 legacy_nfo=self.legacy_nfo,

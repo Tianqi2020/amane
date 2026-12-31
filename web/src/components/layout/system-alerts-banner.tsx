@@ -18,6 +18,10 @@ import { useSystemAlerts } from "@/hooks/use-system-alerts";
 import { isRecord } from "@/lib/utils";
 import { confirm } from "@/lib/confirm";
 
+/** (fork) 写盘恢复告警上列出的记录, 「知道了」「再试一次」带回. */
+const seenTokens = (alert: SystemAlertResponse, key: "seen_kept" | "seen_offline") =>
+  (alert.params[key] ?? "").split(",").filter(Boolean);
+
 /**
  * 全局告警栏: 只扫描的库里的同番号提醒、站点登录失效 (已熔断、刮削暂停) 与设置里用到的可选依赖缺失, 每页顶部显示.
  * 文案按告警的 code 本地化; 「重试」只是解除熔断, 之后的刮削重新发请求.
@@ -102,16 +106,19 @@ export function SystemAlertsBanner() {
               opening={openWindow.isPending}
               onOpenWindow={(site) => openWindow.mutate({ path: { site } })}
               onDismiss={() => {
+                const tokens = seenTokens(alert, "seen_kept");
                 void confirm({
                   title: t("systemAlerts.manualOpsRecovered.dismiss"),
                   message: t("systemAlerts.manualOpsRecovered.dismissConfirm"),
                   confirmLabel: t("systemAlerts.manualOpsRecovered.dismiss"),
                 }).then((ok) => {
-                  if (ok) dismissOps.mutate({});
+                  if (ok) dismissOps.mutate({ body: { tokens } });
                 });
               }}
               retryingOps={retryOps.isPending}
-              onRetryOps={() => retryOps.mutate({})}
+              onRetryOps={() =>
+                retryOps.mutate({ body: { tokens: seenTokens(alert, "seen_offline") } })
+              }
               onSettings={() =>
                 void navigate({
                   to: "/settings",
@@ -176,7 +183,11 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
     return t("systemAlerts.backupCleanup.title"); // (fork)
   }
   if (alert.code === "database_backup_disk") return t("systemAlerts.backupDisk.title"); // (fork)
+  if (alert.code === "database_backup_daily") return t("systemAlerts.backupDaily.title"); // (fork)
   if (alert.code === "manual_ops_recovered") return t("systemAlerts.manualOpsRecovered.title"); // (fork)
+  if (alert.code === "library_trash_clear_stuck") {
+    return t("systemAlerts.trashClearStuck.title", { library: alert.params.library ?? "" }); // (fork)
+  }
   if (alert.code === "scan_only_duplicates") {
     return t("systemAlerts.scanOnlyDuplicates.title", {
       library: alert.params.library ?? "",
@@ -240,6 +251,7 @@ function alertBody(t: CommonT, alert: SystemAlertResponse, language?: string): s
     // (fork)
     return t("systemAlerts.surfsharkUnavailable.body", { reason: alert.params.reason ?? "" });
   }
+  if (alert.code === "library_trash_clear_stuck") return t("systemAlerts.trashClearStuck.body"); // (fork)
   if (alert.code === "manual_ops_recovered") {
     // (fork)
     return t("systemAlerts.manualOpsRecovered.body", {
@@ -257,6 +269,10 @@ function alertBody(t: CommonT, alert: SystemAlertResponse, language?: string): s
       percent: alert.params.percent ?? "",
       free: alert.params.free ?? "",
     });
+  }
+  if (alert.code === "database_backup_daily") {
+    // (fork)
+    return t("systemAlerts.backupDaily.body", { detail: alert.params.detail ?? "" });
   }
   if (alert.code === "database_backup_cleanup") {
     // (fork)
@@ -402,7 +418,11 @@ function AlertActions({
       </Button>
     );
   }
-  if (alert.code === "database_backup_cleanup" || alert.code === "database_backup_disk") {
+  if (
+    alert.code === "database_backup_cleanup" ||
+    alert.code === "database_backup_disk" ||
+    alert.code === "database_backup_daily"
+  ) {
     // (fork) 「占用与清理」是数据页的默认分页
     return (
       <Button

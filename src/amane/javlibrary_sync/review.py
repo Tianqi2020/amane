@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import uuid
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -266,6 +267,20 @@ class _Notes:
 # --- 决定 ---
 
 
+class StaleDiffs(Exception):
+    """(fork) 整类 / 全部决定时, 这个范围里的差异和用户看到的那份不一样了."""
+
+
+def snapshot(rows: Iterable[DiffRow], category: DiffCategory | None = None) -> str:
+    """(fork) 批量决定的清单版本: ``category`` (空 = 全部) 里没忽略过的差异是哪些 (类别 + 番号)."""
+    keys = sorted(
+        f"{row.category.value}\t{fold_key(row.number)}"
+        for row in rows
+        if not row.skipped and (category is None or row.category is category)
+    )
+    return hashlib.sha256("\n".join(keys).encode()).hexdigest()[:16]
+
+
 @dataclass(frozen=True, slots=True)
 class AccountWrites:
     """「全部 + 同步到账号」会在账号上加、撤的部数 (界面二次确认用). 账号上的「已拥有」只会加, 不会撤."""
@@ -332,11 +347,16 @@ async def decide(
     *,
     items: Sequence[tuple[str, DiffCategory]] | None = None,
     category: DiffCategory | None = None,
+    seen: str | None = None,
 ) -> DecisionResult:
     """``items`` (逐条) / ``category`` (整类) / 都不给 (全部). 同一批记同一个 ``batch_id``.
 
+    (fork) 整类与全部要带 ``seen`` (``snapshot``): 范围里的差异和用户看到的不一样时抛 ``StaleDiffs``, 什么都不做.
+
     「全部 + 同步到账号」不带上 ``owned_cloud_only``: 撤账号的「已拥有」要逐条或整类明确选."""
     current = (await review(repo, details=False)).rows
+    if items is None and seen != snapshot(current, category):
+        raise StaleDiffs
     missing = 0
     if items is not None:
         wanted_keys = {(fold_key(number), kind) for number, kind in items}

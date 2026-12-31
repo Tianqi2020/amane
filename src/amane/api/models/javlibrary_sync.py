@@ -3,7 +3,7 @@
 from datetime import datetime
 from enum import StrEnum
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ...db import TaskStatus
 from ...handlers import JavlibrarySyncResult
@@ -82,6 +82,9 @@ class DiffListResponse(BaseModel):
     pending_total: int = Field(description="已决定、等同步任务写账号的条数")
     pending_writes: int = Field(description="其中要做的写入数: 同一部的同一种写入合成一个 (待执行区块按它列行)")
     sync_all: AccountWriteCounts = Field(description="对全部差异选「本地同步到账号」会改什么 (确认框用)")
+    snapshots: dict[str, str] = Field(
+        description="整类 (键为类别) 与全部 (键 ``all``) 批量决定要带回的清单版本 (``DecisionRequest.seen``)"
+    )
 
 
 class DecisionRef(BaseModel):
@@ -92,10 +95,16 @@ class DecisionRef(BaseModel):
 class DecisionRequest(BaseModel):
     """三选一: ``items`` (逐条), ``category`` (整类), ``all`` (全部)."""
 
+    model_config = ConfigDict(extra="forbid")  # (fork) 写错键名回 422, 不按「没给」执行
+
     action: DiffAction
     items: list[DecisionRef] | None = Field(default=None, min_length=1)
     category: DiffCategory | None = None
     all: bool = False
+    seen: str | None = Field(
+        default=None,
+        description="整类 / 全部时必填: 用户看到的清单版本 (``DiffListResponse.snapshots``); 之后清单变了返回 409",
+    )
 
 
 class DecisionResponse(BaseModel):

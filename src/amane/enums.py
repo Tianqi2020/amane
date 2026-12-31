@@ -87,6 +87,18 @@ class SiteName(StrEnum):
     XSLIST = "xslist"  # (fork) XsList (xslist.org): 演员资料来源, 经浏览器后端取页
 
 
+SITES_WITHOUT_EXIT_SCOPE: tuple[SiteName, ...] = (
+    SiteName.JAVDB,
+    SiteName.JAVLIBRARY,
+    SiteName.JAVSTASH,
+    SiteName.STASHDB,
+)
+"""(fork) 账号站 (请求预算与停用按账号算): 只能整站一个限速, 不允许按出口各限一份. stash-box 两站按 API key 限每分钟 60 次, 分到多个出口会超."""
+
+CLEARANCE_SITES: tuple[SiteName, ...] = (SiteName.JAVLIBRARY, SiteName.JAVTEN, SiteName.SURUGAYA, SiteName.XSLIST)
+"""(fork) 要过盾的站 (爬虫声明了 ``needs_browser``, 由测试核对一致): 限速整站一个, 不按出口分、不走默认出口."""
+
+
 class Language(StrEnum):
     ZH_CN = "zh_cn"
     ZH_TW = "zh_tw"
@@ -394,20 +406,6 @@ QUOTA_FAILURE_REASONS: tuple[str, str] = (
 )
 """大模型裁决因额度 (冷却中 / 刚撞上限额) 失败时写进待审记录的完整理由; 冷却结束后据此挑出来重新裁决 (``handlers/cooldown_retry.py``)."""
 
-
-def is_quota_failure_reason(reason: str) -> bool:
-    """理由是否以额度失败开头 (理由常带 `` [...]`` 后缀, 身份审核的理由还会用换行拼接别的说明)."""
-    return reason.startswith(QUOTA_FAILURE_REASONS)
-
-
-def swap_quota_failure_reason(reason: str, new_reason: str) -> str:
-    """把理由开头的额度失败换成 ``new_reason``, 后缀原样保留 (``reason`` 不以额度失败开头时原样返回)."""
-    for prefix in QUOTA_FAILURE_REASONS:
-        if reason.startswith(prefix):
-            return new_reason + reason[len(prefix) :]
-    return reason
-
-
 LIBRARY_SITE = "库内"
 """演员字段计票里库里已有值的「站名」(见 ``aggregate/actor_identity.py::vote_fields(library=)``); 待审候选里只有它给出的取值不进指纹."""
 
@@ -450,9 +448,9 @@ class ForumPostOrder(StrEnum):
     """(fork) 同一番号的几个帖子怎么排."""
 
     SUBTITLE_FIRST = "subtitle_first"
-    """有外挂字幕的帖子在前, 再按清晰度 (默认)."""
+    """有外挂字幕的帖子在前, 再按清晰度."""
     QUALITY_FIRST = "quality_first"
-    """清晰度高的在前, 同清晰度有外挂字幕的在前."""
+    """清晰度高的在前, 同清晰度有外挂字幕的在前 (默认)."""
 
 
 class CornerAnchor(StrEnum):

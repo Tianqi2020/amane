@@ -76,8 +76,10 @@ from .. import (
 )
 from ..config.manager import SourcesPurgeScope
 from ..lineage import append_only as ao
+from ..utils.hashing import file_sha256
 from . import purge_dedupe
 from .purge_dedupe import PageDedupeExpectation, PageDedupeReport
+from .safeopen import sqlite_uri
 from .store import (
     FETCH_ATTEMPTS,
     PAGE_FETCHES,
@@ -310,7 +312,7 @@ def _shas_from_json(raw: str | None) -> list[str]:
 
 def _read_lineage_shas(path: Path) -> set[str]:
     """第二层当前行引用的快照哈希. 只读连接, 不加 immutable; 任何失败抛 ``PurgeAborted``."""
-    uri = path.resolve().as_uri() + "?mode=ro"
+    uri = sqlite_uri(path, "ro")  # (fork) Q412: UNC 数据目录不能用 ``as_uri()``
     try:
         conn = sqlite3.connect(uri, uri=True, timeout=15)
     except sqlite3.Error as exc:
@@ -993,7 +995,7 @@ class SourcesPurger:
             except OSError as exc:  # 收尾写盘失败同样中止
                 raise PurgeAborted(f"回收包收尾写盘失败, 没有删任何数据: {exc}") from exc
         try:
-            return await asyncio.to_thread(_file_sha256, part)
+            return await asyncio.to_thread(file_sha256, part)
         except OSError as exc:
             raise PurgeAborted(f"回收包读回失败, 没有删任何数据: {exc}") from exc
 
@@ -1212,12 +1214,17 @@ class SourcesPurger:
                 follow.setdefault(int(row["ref_id"]), {})[row["action"]] = row
         out: list[PurgePackage] = []
         archive_dir = self._archive()
+        # (fork) Q413: 逐个回收包 stat 放线程, 一次做完
+        sizes = await asyncio.to_thread(
+            _existing_sizes,
+            [archive_dir / r["archive_path"] for r in rows if r["action"] in _PACKAGED_ACTIONS and r["archive_path"]],
+        )
         for row in rows:
             if row["action"] not in _PACKAGED_ACTIONS:
                 continue
             after = follow.get(int(row["id"]), {})
             path = archive_dir / row["archive_path"] if row["archive_path"] else None
-            exists = bool(path and path.is_file())
+            exists = path is not None and path in sizes
             status: Literal["available", "restored", "expired", "missing"]
             if ACTION_EXPIRE in after:
                 status = "expired"
@@ -1239,7 +1246,7 @@ class SourcesPurger:
                     status=status,
                     archive_path=row["archive_path"],
                     archive_exists=exists,
-                    archive_bytes=path.stat().st_size if exists and path else None,
+                    archive_bytes=sizes.get(path) if path is not None else None,
                     expires_at=expires_at,
                     restored_at=after[ACTION_RESTORE]["created_at"] if ACTION_RESTORE in after else None,
                     decided_by=row["decided_by"],
@@ -1276,11 +1283,11 @@ class SourcesPurger:
                 if path.name.removesuffix(".part") in self._inflight:
                     continue
                 try:
-                    if now - path.stat().st_mtime < older_than.total_seconds():
+                    # (fork) Q413: stat / unlink 放线程, 不占事件循环
+                    if not await asyncio.to_thread(_unlink_if_stale, path, now, older_than.total_seconds()):
                         continue
-                    path.unlink(missing_ok=True)
                 except OSError as exc:
-                    task_issues.warn("清过期的半截下载", path.name, exc)  # (fork)
+                    task_issues.warn("清过期的半截回收包", path.name, exc)  # (fork)
                     logger.warning("sources purge: stale part not removed", part=path.name, exc_info=True)
                     continue
                 removed.append(path.name)
@@ -1307,7 +1314,7 @@ class SourcesPurger:
             if not await asyncio.to_thread(package.is_file):
                 raise PurgePackageGone(f"回收包不在了: {name}")
             try:
-                digest = await asyncio.to_thread(_file_sha256, package)
+                digest = await asyncio.to_thread(file_sha256, package)
             except OSError as exc:
                 raise PurgePackageCorrupt(f"回收包读不出来, 没有还原任何东西: {exc}") from exc
             if entry["archive_sha256"] and digest != entry["archive_sha256"]:
@@ -1534,16 +1541,17 @@ class SourcesPurger:
         now = self._clock()
         if self._last_auto is not None and now - self._last_auto < _AUTO_INTERVAL:
             return None
-        conn = await self._store.connection()
-        rows = await ao.history_rows(conn, PURGE_LOG, {"action": ACTION_PURGE, "decided_by": DECIDED_AUTO})
-        rows = [r for r in rows if r["scope"] != SCOPE_MISS_PAGES]  # (fork) 旧搜索页的清理另算
-        last_created: datetime | None = datetime.fromisoformat(rows[-1]["created_at"]) if rows else None
-        if last_created is not None and now - last_created < _AUTO_INTERVAL:
-            self._last_auto = last_created
-            return None
-        self._last_auto = now
         try:
+            # (fork) Q412: 打开库和读记录也在 try 里, 库打不开时同样只记日志
             with failures.watch("sources_auto_purge", "来源库自动清理一直没做成"):
+                conn = await self._store.connection()
+                rows = await ao.history_rows(conn, PURGE_LOG, {"action": ACTION_PURGE, "decided_by": DECIDED_AUTO})
+                rows = [r for r in rows if r["scope"] != SCOPE_MISS_PAGES]  # (fork) 旧搜索页的清理另算
+                last_created: datetime | None = datetime.fromisoformat(rows[-1]["created_at"]) if rows else None
+                if last_created is not None and now - last_created < _AUTO_INTERVAL:
+                    self._last_auto = last_created
+                    return None
+                self._last_auto = now
                 return await self.purge(
                     retention_days=retention_days,
                     scope=scope,
@@ -1595,12 +1603,17 @@ async def _wait_quietly[T](task: asyncio.Future[T]) -> None:
         task.exception()
 
 
-def _file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
+def _existing_sizes(paths: Sequence[Path]) -> dict[Path, int]:
+    """(fork) 其中在盘上的文件及其大小."""
+    return {path: path.stat().st_size for path in paths if path.is_file()}
+
+
+def _unlink_if_stale(path: Path, now: float, older_than_s: float) -> bool:
+    """(fork) 修改时间比 ``now`` 早 ``older_than_s`` 秒以上就删掉, 返回是否删了."""
+    if now - path.stat().st_mtime < older_than_s:
+        return False
+    path.unlink(missing_ok=True)
+    return True
 
 
 def _package_size(path: Path) -> int:

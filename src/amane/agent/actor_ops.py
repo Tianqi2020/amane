@@ -11,7 +11,7 @@ from ..enums import ActorField
 from ..handlers.models import ActorScrapePayload, CacheKind
 from ..handlers.nfo_follow import follow_nfo
 from ..utils.dates import normalize_partial_date
-from .tools import TOOL_OK, AgentDeps, unknown_field_error
+from .tools import TOOL_OK, AgentDeps, nfo_sync_enabled, require_approval, unknown_field_error
 
 _AGENT_ACTOR_PATCH_KEYS = frozenset(
     {
@@ -198,6 +198,13 @@ def build_actor_ops_capability() -> Capability[AgentDeps]:
         cache_kinds = use_cache if use_cache is not None else {CacheKind.metadata, CacheKind.trans}
         if not actor_ids:
             return {"error": "actor_ids 为空"}
+        if nfo_sync_enabled(ctx.deps) and not ctx.deps.external:  # (fork) 重刮会同步 NFO
+            require_approval(
+                ctx,
+                sql=f"重刮演员 {actor_ids} (会同步 NFO)",
+                tool="enqueue_actor_scrape",
+                extra={"actor_ids": actor_ids},
+            )
         submitted = 0
         missing = 0
         for actor_id in actor_ids:

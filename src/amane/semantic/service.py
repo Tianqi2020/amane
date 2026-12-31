@@ -787,10 +787,8 @@ class SemanticService:
         selected = frozenset(kinds) if kinds is not None else frozenset(EmbeddingKind)
         ref = await self._ensure_model()
         scanned = indexed = skipped = missing = failed = 0
-        offset = 0
         pending: list[tuple[int, _Image]] = []
         stale: list[tuple[int, str]] = []
-        seen: set[int] = set()
 
         async def flush() -> None:
             nonlocal indexed, failed
@@ -826,18 +824,16 @@ class SemanticService:
                     self._vision = await self._load_vision(download=True)
             self._building = True
             existing = await self.embeddings.signatures(ref.id)
-            _, total = await self.repo.list_metadata(limit=1)
-            while True:
-                items, _ = await self.repo.list_metadata(offset=offset, limit=PAGE)
-                if not items:
-                    break
-                offset += len(items)
+            # (fork) 先取 id 快照再按快照分批读: 按偏移分页时, 遍历期间有刮削更新或删除影片会漏掉仍在库的条目
+            ids = sorted(await self.repo.list_metadata_ids(), reverse=True)
+            total = len(ids)
+            for start in range(0, total, PAGE):
+                items, _ = await self.repo.list_metadata(ids=ids[start : start + PAGE], limit=PAGE)
                 for metadata in items:
                     if limit is not None and scanned >= limit:
                         break
                     assert metadata.id is not None
                     scanned += 1
-                    seen.add(metadata.id)
                     images = [image for image in await self._resolve_images(metadata) if image.kind in selected]
                     if not images:
                         missing += 1
@@ -856,7 +852,9 @@ class SemanticService:
             await flush()
             if limit is None:
                 # 条目删除后 sidecar 清理失败留下的孤儿行; 仅在完整遍历后才能判定.
-                orphans = [metadata_id for metadata_id in existing if metadata_id not in seen]
+                # (fork) 删之前按库里现存的影片核对, 只删确实已不在库的
+                alive = set(await self.repo.list_metadata_ids())
+                orphans = [metadata_id for metadata_id in existing if metadata_id not in alive]
                 await self.embeddings.delete_metadata(orphans, model_id=ref.id)
         finally:
             if not self.config.auto_maintain:

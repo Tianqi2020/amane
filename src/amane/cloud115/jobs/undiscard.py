@@ -21,7 +21,7 @@ from ..repack.inspect import OriginalTrouble
 from .fetch import job_trouble
 from .local import check_room
 from .pack_upload import UPLOADED_FOLDER, aside, ensure_discarded, ensure_idle
-from .records import JobFile, JobTrouble, plan_of
+from .records import JobDropped, JobFile, JobTrouble, plan_of
 
 if TYPE_CHECKING:
     from ...db.cloud115_models import Cloud115Job
@@ -39,6 +39,9 @@ async def fetch_packs(job: Cloud115Job, ctx: JobContext) -> None:
         return
     await _ready(job, ctx)
     missing = await _missing(job, ctx)
+    plan = plan_of(job)
+    if not missing and not plan.files:  # 什么都不用取时不代为放回片库; 中断续跑的按已取回的算
+        raise JobDropped(Cloud115JobProblem.NOTHING_TO_FETCH, "没有要从 115 取回的包; 请在影片页撤销弃置")
     root = Path(ctx.hot.discard.archive_root)
     if missing and not await asyncio.to_thread(root.is_dir):
         raise JobTrouble(Cloud115JobProblem.NO_FOLDER, f"等待上传文件夹不存在: {root}")
@@ -46,7 +49,6 @@ async def fetch_packs(job: Cloud115Job, ctx: JobContext) -> None:
     await ctx.repo.cloud115_change_job(job.id, size=size)
     if missing:
         await asyncio.to_thread(check_room, root, ctx.work, size)
-    plan = plan_of(job)
     for pack, row in missing:
         target = aside(Path(pack.path), root, UPLOADED_FOLDER)
         try:

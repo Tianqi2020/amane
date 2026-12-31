@@ -25,4 +25,4 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    pass
+    """(fork) 退不回原来的次数; 要原值, 停掉程序用升级前备份换回 (docs/dev/database.md「退回旧版」)."""

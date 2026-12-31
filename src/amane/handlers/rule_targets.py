@@ -926,7 +926,7 @@ async def _figures_only_overviews(repo: Repository, actor_ids: Sequence[int]) ->
 
 
 async def _lone_new_year_birthdays(repo: Repository, actor_ids: Sequence[int]) -> set[int]:
-    """(fork) 某个站单独写着 1 月 1 日, 库内生日是它、只有年份或为空的. 与运行时 (``_demote_birthdays``) 一样只看可用的页:
+    """(fork) 某个站单独写着 1 月 1 日, 库内生日是它、只有年份或为空的. 与运行时 (``demote_birthdays``) 一样只看可用的页:
     身份核对没采用的 (``FOREIGN`` / ``HELD`` 等) 页面不算."""
     wanted = set(actor_ids)
     unused: dict[int, set[str]] = {}

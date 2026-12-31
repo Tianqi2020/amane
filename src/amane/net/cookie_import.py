@@ -253,10 +253,6 @@ def _parse_header(text: str) -> list[ParsedCookie | SkippedCookie]:
     return out
 
 
-def is_expired(expires: float | None, now: float) -> bool:
-    return expires is not None and expires <= now
-
-
 def cookie_status(expires: float | None, now: float) -> CookieStatus:
     if expires is None:
         return CookieStatus.SESSION

@@ -58,6 +58,16 @@ def test_cooldown_expiry_lets_one_probe_through_and_a_wall_repauses_at_once() ->
     assert reg.gate("javdb") is None and not reg.status()[0].paused
 
 
+def test_a_normal_page_during_the_cooldown_does_not_resume() -> None:
+    """暂停前就发出、暂停期间才回来的正常搜索页不是探测."""
+    reg, clock = _registry()
+    for _ in range(3):
+        reg.note_wall("javdb")
+    clock.now += 60
+    reg.note_clear("javdb")
+    assert reg.gate("javdb") == ANON_WALL_DETAIL
+
+
 def test_probe_without_verdict_frees_the_probe_slot() -> None:
     reg, clock = _registry()
     for _ in range(3):

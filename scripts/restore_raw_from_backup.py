@@ -12,12 +12,14 @@
 恢复的快照原样放回, 另加内部键 ``_restored_from`` (``backup`` 备份文件名、``backup_at`` 备份时间、``restored_at``);
 ``MediaMetadata`` 反序列化会忽略它. 已存在的站点从不覆盖. 写入走项目 repository 的 ``add_raw_snapshots``: 一个写事务里读后写, 只合并 ``raw`` 一列, 不重算综合评分、不刷新 ``updated_at``. 有排队 / 运行中的刮削任务时拒绝写库.
 
-默认只空跑: 只读打开两个库, 打印清单并在 ``--out-dir`` 写 CSV. ``--apply`` 才写库 (先停掉写库的任务并备份; 目标库须已迁移到最新版本).
+默认只空跑: 只读打开两个库, 打印清单并在 ``--out-dir`` 写 CSV. ``--apply`` 才写库, 走 ``amane.db.script_writes``: 应用要先停掉
+(脚本从头到尾持有独占锁), 要带 ``--operator`` 与 ``--approval`` (用户原话), 写前自动备份到库旁的 ``backups/``, 开写前与写完后
+记进修改记录; 目标库须已迁移到最新版本.
 
 用法::
 
     uv run python scripts/restore_raw_from_backup.py --db <amane.db> --backup <备份.bak> --out-dir <目录>
-    uv run python scripts/restore_raw_from_backup.py --db <amane.db> --backup <备份.bak> --out-dir <目录> --apply [--sites javdb,dmm] [--include-excluded]
+    uv run python scripts/restore_raw_from_backup.py --db <amane.db> --backup <备份.bak> --out-dir <目录> --apply --operator <名字> --approval "<用户原话>" [--sites javdb,dmm] [--include-excluded]
 """
 
 import argparse
@@ -27,15 +29,14 @@ import json
 import re
 import sqlite3
 import sys
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from amane.db import Repository
-from amane.db.engine import create_async_engine_from_path
-from amane.db.sqlite_migrate import needs_upgrade
+from amane.db.script_writes import Gate, add_gate_arguments, gated_write, open_gate
 
 RESTORED_MARK = "_restored_from"
 _STAMP = re.compile(r"(\d{8}T\d{6}Z)")
@@ -95,22 +96,27 @@ def _scrapes_since(con: sqlite3.Connection, since: str) -> dict[int, list[tuple[
     return out
 
 
-def active_scrapes(db: Path) -> int:
-    """现库里排队 / 运行中的 SCRAPE 任务数 (只读打开). 有就拒绝写库: 它们可能正在写同一份 raw."""
-    with closing(sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)) as con:
-        row = con.execute(
+def _open_current(db: Path, con: sqlite3.Connection | None) -> sqlite3.Connection:
+    """现库的连接: 写库时用持锁的那个 (它的 ``close`` 不真关), 否则只读打开."""
+    return con if con is not None else sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+
+
+def active_scrapes(db: Path, con: sqlite3.Connection | None = None) -> int:
+    """现库里排队 / 运行中的 SCRAPE 任务数. 有就拒绝写库: 应用停着, 下次启动也会接着跑它们, 可能写同一份 raw."""
+    with closing(_open_current(db, con)) as source:
+        row = source.execute(
             "SELECT COUNT(*) FROM tasks WHERE type = 'SCRAPE' AND upper(status) IN ('QUEUED', 'RUNNING')"
         ).fetchone()
     return int(row[0])
 
 
 def find_candidates(
-    db: Path, backup: Path, *, sites: set[str] | None = None
+    db: Path, backup: Path, *, sites: set[str] | None = None, con: sqlite3.Connection | None = None
 ) -> tuple[list[Candidate], dict[int, dict[str, Any]]]:
     """返回候选清单与「备份里各片的 raw」(供写入时取快照). 两个库都只读打开 (备份用 ``immutable=1``), 用完关闭."""
     since = backup_time(backup)
     with (
-        closing(sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)) as cur,
+        closing(_open_current(db, con)) as cur,
         closing(sqlite3.connect(f"file:{backup.as_posix()}?immutable=1", uri=True)) as bak,
     ):
         now_raw, bak_raw = _load_raw(cur), _load_raw(bak)
@@ -178,26 +184,17 @@ def selected(candidates: list[Candidate], *, include_excluded: bool, include_no_
 
 
 async def apply_restore(
-    db: Path, backup: Path, picks: list[Candidate], bak_raw: dict[int, dict[str, Any]]
+    gate: Gate, backup: Path, picks: list[Candidate], bak_raw: dict[int, dict[str, Any]]
 ) -> tuple[int, list[str]]:
     """经 ``Repository.add_raw_snapshots`` 逐片写回: 每片一个 ``BEGIN IMMEDIATE`` 写事务里先读后写, 只合并 ``raw`` 一列
     (不重算评分、不跑演员 / 分类同步、不刷新 ``updated_at``); 已有的站不覆盖. 返回 (放回的站数, 跳过说明)."""
-    try:
-        stale = needs_upgrade(db)
-    except RuntimeError as exc:
-        raise SystemExit(f"错误: {exc}") from exc
-    if stale:
-        raise SystemExit("错误: 数据库没有迁移到最新版本; 先启动新版应用迁移, 本脚本不替用户迁移.")
-    if (busy := active_scrapes(db)) > 0:
-        raise SystemExit(f"错误: 还有 {busy} 个排队 / 运行中的刮削任务; 等它们结束 (或先停掉应用) 再恢复.")
     mark = {"backup": backup.name, "backup_at": backup_time(backup), "restored_at": datetime.now(UTC).isoformat()}
     by_meta: dict[int, list[Candidate]] = {}
     for c in picks:
         by_meta.setdefault(c.metadata_id, []).append(c)
-    engine = await create_async_engine_from_path(db)
     done = 0
     skipped: list[str] = []
-    try:
+    async with gate.engine() as engine:
         repo = Repository(engine)
         for mid, items in by_meta.items():
             snaps: dict[str, dict[str, Any]] = {}
@@ -212,8 +209,6 @@ async def apply_restore(
                 for c in items
                 if not any(_site(k) == c.site for k in added)
             )
-    finally:
-        await engine.dispose()
     return done, skipped
 
 
@@ -228,9 +223,33 @@ def main(argv: list[str] | None = None) -> int:
         "--include-no-task", action="store_true", help="连现库没有备份之后刮削记录的 (无从判断是否被排除) 一并恢复"
     )
     parser.add_argument("--apply", action="store_true", help="真的写库 (默认只空跑)")
+    add_gate_arguments(parser)  # (fork, Q468)
     args = parser.parse_args(argv)
+    params = ["--apply", f"--backup {args.backup.name}"]
+    params += [f"--sites {args.sites}"] if args.sites else []
+    flags = (("--include-excluded", args.include_excluded), ("--include-no-task", args.include_no_task))
+    params += [flag for flag, on in flags if on]
+    with (  # (fork, Q468) 不满足写库条件时什么都不做; 出 with 前一直持锁
+        open_gate(
+            args.db,
+            script="restore_raw_from_backup",
+            params=" ".join(params),
+            operator=args.operator,
+            approval=args.approval,
+        )
+        if args.apply
+        else nullcontext()
+    ) as gate:
+        _run(args, gate)
+    return 0
+
+
+def _run(args: argparse.Namespace, gate: Gate | None) -> None:
+    con = gate.connection if gate is not None else None
+    if gate is not None and (busy := active_scrapes(args.db, con)) > 0:
+        raise SystemExit(f"错误: 还有 {busy} 个排队 / 运行中的刮削任务; 等它们结束再恢复.")
     sites = {s.strip() for s in args.sites.split(",") if s.strip()} if args.sites else None
-    candidates, bak_raw = find_candidates(args.db, args.backup, sites=sites)
+    candidates, bak_raw = find_candidates(args.db, args.backup, sites=sites, con=con)
     out_csv = args.out_dir / "restore_raw_candidates.csv"
     write_csv(out_csv, candidates)
     for kind in ("failed", "not_queried", "no_task", "excluded"):
@@ -244,14 +263,18 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {c.kind} {c.metadata_id} {c.number} {c.site} 任务{c.task_id} {c.reason}")  # noqa: T201
     print(f"CSV: {out_csv} ({len(candidates)} 行)")  # noqa: T201
     picks = selected(candidates, include_excluded=args.include_excluded, include_no_task=args.include_no_task)
-    if not args.apply:
+    if gate is None:
         print(f"空跑; 加 --apply 才写库 (将恢复 {len(picks)} 站次)")  # noqa: T201
-        return 0
-    done, skipped = asyncio.run(apply_restore(args.db, args.backup, picks, bak_raw))
+        return
+    if not picks:
+        print("没有要放回的站, 没有写库")  # noqa: T201
+        return
+    with gated_write(gate) as log:
+        done, skipped = asyncio.run(apply_restore(gate, args.backup, picks, bak_raw))
+        log.notes += [f"放回 {done} 站次", f"跳过 {len(skipped)}"]
     print(f"已放回 {done} 站次, 跳过 {len(skipped)}")  # noqa: T201
     for line in skipped:
         print(f"  跳过: {line}")  # noqa: T201
-    return 0
 
 
 if __name__ == "__main__":

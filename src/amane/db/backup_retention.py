@@ -45,6 +45,7 @@ from typing import Any
 
 import structlog
 
+from ..sources.safeopen import sqlite_uri
 from ..utils.path import is_name_surrogate_dir
 from ..utils.replace import replace_with_retry
 from . import backup_trash
@@ -111,7 +112,16 @@ LAST_RUN_FILE = "last-run.json"
 CONFIRMED_FILE = "confirmed.json"
 MANIFEST_SUFFIX = ".json"
 _TRACES = frozenset(
-    (*STATE_FILES, LOG_FILE, VERIFIED_FILE, LAST_RUN_FILE, CONFIRMED_FILE, "daily.json", backup_trash.TRASH_DIRNAME)
+    (
+        *STATE_FILES,
+        LOG_FILE,
+        VERIFIED_FILE,
+        LAST_RUN_FILE,
+        CONFIRMED_FILE,
+        "daily.json",
+        "daily-others.json",
+        backup_trash.TRASH_DIRNAME,
+    )
 )
 """``backups/`` 里有其中任何一样 (或备份的登记、清单、人工数据小文件), 就是做过备份或清理了."""
 TOP_TRACE = "backups.started"
@@ -653,7 +663,7 @@ def _removals(data_dir: Path) -> Removals:
     """有据可查的删除; 在用库读不到时弃置包当没有 (结果是多钉)."""
     packed: dict[str, str] = {}
     try:
-        uri = f"{(data_dir / _MAIN_DB).resolve().as_uri()}?mode=ro"
+        uri = sqlite_uri(data_dir / _MAIN_DB, "ro")
         with closing(sqlite3.connect(uri, uri=True)) as conn:
             columns = {row[1] for row in conn.execute("PRAGMA table_info(discard_packs)")}
             variant = "variant" if "variant" in columns else "''"

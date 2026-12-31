@@ -23,11 +23,12 @@ from pydantic_ai.models import Model
 from .. import failures
 from ..config import NfoImportConfig, NfoLlmProvider
 from ..config.manager import LlmTask, TaskModel
-from ..enums import ApiType
+from ..enums import ApiType, MetadataField
 from ..observability import get_task_id
 from ..utils.claude_models import alias_line, previous_line
 from . import offline
 from .claude_cli import ClaudeCliClient, build_cli_client
+from .failures import TranslationFailureKind, classify_exception, record_failure  # (fork)
 from .fallback import (
     AnswerCheck,
     Attempt,
@@ -264,6 +265,26 @@ class Routed:
             ruling_id=ruling_id,
             by_cli=self.by_cli,
         )
+
+
+_CAUSE_FAILURES: dict[FailureCause, tuple[TranslationFailureKind, int | None]] = {
+    FailureCause.TIMEOUT: (TranslationFailureKind.TIMEOUT, None),
+    FailureCause.UNREACHABLE: (TranslationFailureKind.UNREACHABLE, None),
+    FailureCause.CLI_UNAVAILABLE: (TranslationFailureKind.UNREACHABLE, None),
+    FailureCause.OVERLOADED: (TranslationFailureKind.HTTP_ERROR, 503),
+    FailureCause.SERVER_ERROR: (TranslationFailureKind.HTTP_ERROR, 500),
+    FailureCause.RATE_LIMITED: (TranslationFailureKind.HTTP_ERROR, 429),
+}
+
+
+def record_routed_failure(field: MetadataField, routed: Routed) -> None:
+    """(fork) 没拿到正文时记一条失败; 连不上、过载、限流的任务结束后自动再试. Claude Code 不抛异常, 按失败原因记."""
+    if routed.error is not None:
+        record_failure(field, *classify_exception(routed.error))
+        return
+    failure = routed.answer.failure
+    if routed.answer.text is None and failure is not None:
+        record_failure(field, *_CAUSE_FAILURES.get(failure.cause, (TranslationFailureKind.OTHER, None)))
 
 
 @dataclass(frozen=True)

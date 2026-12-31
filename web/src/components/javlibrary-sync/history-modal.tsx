@@ -17,6 +17,11 @@ import { confirm } from "@/lib/confirm";
 
 const PAGE_SIZE = 20;
 
+function badgeColor(item: { status: string; error?: string | null }) {
+  if (item.error === "cancel_too_late") return "orange";
+  return item.status === "failed" ? "red" : "gray";
+}
+
 /** 决定历史: 按影片 / 批次 / 天分组, 可按组清除或全部清除 (清掉后下次再问; 清掉待执行的等于取消). */
 export function HistoryModal({
   opened,
@@ -178,7 +183,12 @@ export function HistoryModal({
                   {" · "}
                   {t(`javlibrarySync.diffs.action.${item.action}`)}
                 </Text>
-                <Badge size="xs" variant="light" color={item.status === "failed" ? "red" : "gray"}>
+                {/* (fork) 取消没赶上、账号上已经改了的要显眼 */}
+                <Badge
+                  size="xs"
+                  variant={item.error === "cancel_too_late" ? "filled" : "light"}
+                  color={badgeColor(item)}
+                >
                   {t(`javlibrarySync.history.status.${item.status}` as never)}
                 </Badge>
                 {item.error && (

@@ -47,6 +47,7 @@ _INTERNAL_NETWORKS = (
 _NAT64_PREFIX = ip_network("64:ff9b::/96")
 
 
+# (fork)
 def _rejected(url: str, message: str, *, detail: str = "URL 不受支持", permanent: bool = True) -> EgressRejected:
     return EgressRejected(url, message, detail=detail, permanent=permanent)
 
@@ -104,7 +105,8 @@ def _looks_numeric(host: str) -> bool:
     return bool(host) and all(ch.isdigit() or ch == "." for ch in host)
 
 
-def _is_canonical_ip(host: str) -> bool:
+# (fork)
+def is_canonical_ip(host: str) -> bool:
     try:
         ip_address(host)
     except ValueError:
@@ -119,6 +121,18 @@ class EgressPolicy:
     allow_private: bool = False
     max_redirects: int = 5
 
+    def ensure_connected(self, url: str, address: str) -> None:
+        """(fork) 直连发出后复查实际连上的地址: curl 自己再解析一次主机名, 不一定是 ``ensure_allowed`` 判过的那个.
+        请求已经发出, 这里拦的是把内网应答交给调用方. 解析结果随时会变, 不算确定性失败."""
+        if self.allow_private:
+            return
+        try:
+            internal = is_internal_address(address)
+        except ValueError:  # 认不出的地址按不放行处理, 走同一条路 (调用方关掉应答)
+            internal = True
+        if internal:
+            raise _rejected(url, f"实际连到内网地址: {address}", detail="不支持内网地址", permanent=False)
+
     async def ensure_allowed(self, url: str) -> None:
         ensure_http_scheme(url)
         if self.allow_private:
@@ -130,7 +144,8 @@ class EgressPolicy:
             raise _rejected(url, "URL 缺少主机名")
         # curl 自己解析数值主机: 0177.0.0.1 是八进制、2130706433 是十进制, 与 getaddrinfo 的解释不同,
         # 只按解析结果判定会漏掉这些写法. 因此数值形态必须是规范写法.
-        if _looks_numeric(host) and not _is_canonical_ip(host):
+        # (fork)
+        if _looks_numeric(host) and not is_canonical_ip(host):
             raise _rejected(url, f"非规范的数值主机: {host}")
         try:
             port = parsed.port or _DEFAULT_PORTS[parsed.scheme.lower()]
@@ -147,7 +162,8 @@ class EgressPolicy:
         # 任一地址指向内网就整体拒绝: 双栈主机可能同时给出公网与内网地址, 放行等于交由 curl 选择连接目标.
         # (fork) 主机名解析到内网照样拒绝, 但不算确定性失败: DNS 过滤 / 劫持会间歇地把公网图床答成 127.x 一类地址,
         # 过一阵再解析就好; 记成永久失败会让下图的调用方把作品当成「确实没有图」长期不再试. IP 字面量仍是确定性拒绝.
-        dns_answer = not _is_canonical_ip(host)
+        dns_answer = not is_canonical_ip(host)
         for address in addresses:
             if is_internal_address(address):
+                # (fork)
                 raise _rejected(url, f"地址指向内网: {address}", detail="不支持内网地址", permanent=not dns_answer)

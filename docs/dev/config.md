@@ -43,9 +43,9 @@ RateLimiters → WebClient → HttpClient → CrawlerFactory
   → AgentService.rebuild (仅换 Agent 工厂 / 缓存参数)
 ```
 
-`logging.level` 在 rebuild 内直接修改 logger, 不依赖对象重建.
+`logging.level` 在 rebuild 内直接修改 logger, 不依赖对象重建. (fork) `logging.capture_body_max_mb` (默认 256, 1–10240) 是每个任务内存里留存的 HTTP 响应正文上限, 任务开始时读取; 并发任务各算各的, 总占用相加.
 
-日志保留 (用户 2026-12 定, `observability/log_retention.py`): `logging.retention_days` (默认 7)、`keep_below_value` + `keep_below_unit` (默认 1 GB)、`max_total_value` + `max_total_unit` (默认 30 GB, 单位 KB / MB / GB, 1 KB = 1024 B, 「全部保留」不得大于上限). 日志目录总量不超过「全部保留」时不删; 超过时先删早于保留天数的条目 (最旧的先删, 删到不超过「全部保留」为止), 仍超过上限再不管天数从最旧的删. 可删条目: 已结束任务的 `tasks/task-{id}`、轮转出去的 `app.log.N` / `request.log.N`、旧启动器留下的 `archive/<YYYYMMDD-HHMMSS>` (只认这个名字格式, `archive/` 下其它东西只计总量不删); 当前日志、排队中 / 执行中任务的目录、修改时间在 10 分钟内的条目只计总量不删. 数值上限 10 TB (不接受 inf / nan), 天数上限 3650. 由 `TrashJanitor` 循环执行 (启动后 2 分钟, 之后每 6 小时), 读当下设置, 改动无需重启.
+日志保留 (用户 2026-12 定, `observability/log_retention.py`): (fork) `logging.app_log_keep_days` (默认 7, 用户 2026-12-31 定; 0 ~ 3650, 0 = 只按个数): `app.log` / `request.log` 的历史文件至少保留几天, 大于 0 时超过 `AMANE_LOG_BACKUPS` 个也不丢、也不按 `retention_days` 清 (总量上限仍有效), 每次轮转读当下值; 占用约为「天数 x 每天的日志量」. `logging.retention_days` (默认 7)、`keep_below_value` + `keep_below_unit` (默认 1 GB)、`max_total_value` + `max_total_unit` (默认 30 GB, 单位 KB / MB / GB, 1 KB = 1024 B, 「全部保留」不得大于上限). 日志目录总量不超过「全部保留」时不删; 超过时先删早于保留天数的条目 (最旧的先删, 删到不超过「全部保留」为止), 仍超过上限再不管天数从最旧的删. 可删条目: 已结束任务的 `tasks/task-{id}`、轮转出去的 `app.log.N` / `request.log.N`、旧启动器留下的 `archive/<YYYYMMDD-HHMMSS>` (只认这个名字格式, `archive/` 下其它东西只计总量不删); 当前日志、排队中 / 执行中任务的目录、修改时间在 10 分钟内的条目只计总量不删. 数值上限 10 TB (不接受 inf / nan), 天数上限 3650. 由 `TrashJanitor` 循环执行 (启动后 2 分钟, 之后每 6 小时), 读当下设置, 改动无需重启.
 
 **不重建的对象**: `Repository`、`EventBus`、`WatcherService`、`FeedService`、`ResourceStore`、`TranslationCache`、`ProxyFailureCache`、`AgentService` 内的 `ResultCache` — 它们的状态是会话级的 (DB 连接池、WS 客户端、watchdog observer、feed 轮询循环、资源去重表、译文缓存、负缓存、交付结果缓存), 重建会切断现有连接或丢弃缓存句柄. `_rebuild()` 只把新 `WebClient` 交给 `FeedService.set_web_client`.
 
@@ -67,7 +67,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 所有配置子模型继承 `SettingsModel` (`extra="forbid"`): PATCH 里任意层级的未知键、`llm.field_prompts` 的非翻译字段键、`llm.translate_fields` 的非翻译字段取值都以 422 拒绝, 不允许静默忽略. 新增子模型必须继承它, 不得直接继承 `BaseModel`.
 
-磁盘上的配置 (`config.toml`、任务记录的 `config.hot.json`) 经 `HotSettings.load_lenient` 加载: 校验严格度与 PATCH 相同, 只把「未知键」「不在枚举内的字典键」与 `_LENIENT_LIST_PATHS` 登记的列表项这三类错误改为剔除后重试, 每项记一条 warning (`config key removed on load`); 其它校验错误照常抛出. 删除或改名字段时不必保留兼容字段, 旧文件里的键在加载时被剔除, 下次保存后从文件消失. 迁移改写键名的 `model_validator(mode="before")` 照常保留, 它先于剔除生效.
+磁盘上的配置 (`config.toml`、任务记录的 `config.hot.json`) 经 `HotSettings.load_lenient` 加载: 校验严格度与 PATCH 相同, 只把「未知键」「不在枚举内的字典键」与 `_LENIENT_LIST_PATHS` 登记的列表项这三类错误改为剔除后重试, 每项记一条 warning (`config key removed on load`); (fork) 另剔除 `ui.cover_marks` 的非法取值 (`id` 不对的整项删), 把不存在的 `transcode.profile` 换成第一个档位 (记 `unknown transcode profile replaced on load`); 其它校验错误照常抛出. 删除或改名字段时不必保留兼容字段, 旧文件里的键在加载时被剔除, 下次保存后从文件消失. 迁移改写键名的 `model_validator(mode="before")` 照常保留, 它先于剔除生效.
 
 `PATCH /api/config` 的顺序: `preview` 校验, 插件与路径校验, `ConfigManager.snapshot`, `update` 落盘, `apply_rebuild`. 重建抛错时 `restore` 按原字节写回文件并恢复内存配置, 再以回退后的配置重建一次, 响应 422. 重建失败不得留下已落盘的新配置, 否则下次启动同样失败.
 
@@ -149,6 +149,8 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 `rar_path` (Rar.exe, 默认到常见安装位置与 PATH 里找; 要 7.12 及以上, 低了健康检查 `GET /health` 的 `warnings` 里提示, 只给已登录的请求)、`archive_root` (本机的等待上传文件夹, 空则功能不可用; 与 115 上的 `cloud115.archive_root` 无关)、`password` (默认密码, 网盘原档也用它) 与 `video_password` / `data_password` / `internal_password` (空则用默认; 四个都空不加密)、`recovery_percent` (0 到 10)、`preset_reasons` (新原因由弃置接口自动并入). `archive_root` 必须是绝对路径, `PATCH /config` 另校验它不在任何媒体库之内也不包住任何库 (422). 用过的密码各有编号存在隐藏字段 `keys` 里 (服务端维护), 密码字段都属密钥, 进 secrets 文件并在任务记录导出里脱敏. 流程见 [task-system.md](task-system.md) 弃置, 包与钥匙见 [fork-discard.md](fork-discard.md).
 
+`cloud115.replace_blocking_tasks` (默认关): 重下时 115 说下载列表里已有同样的任务、而那条任务的结果不能用时, 关着时件停在 `old_task` 等用户确认, 打开后直接撤掉那条任务 (不删文件) 并重下. 流程见 [cloud115.md](cloud115.md) 云下载.
+
 ## `facet_dedup` (Hot)
 
 `min_confidence` (默认 0.8, 0 到 1)、`auto_merge` (默认开)、`sync_nfo` (默认开; 只管用户自己发起的合并 / 改名, 自动入口不写媒体库)、`actor_name_check` (默认开, 演员查重时到 sougouwiki 核对艺名)、`llm_auto_merge_kinds` (已停用, 界面不显示: 大模型分出的组一律进审核页, 比对键相同的组由 `auto_merge` 管). `auto_after_batch` (默认开, (fork) 台账 Q210: 一个请求分组里做完的 SCRAPE / REFRESH 任务不少于 5 条 (演员刮削不算)、分组全部结束 (搁置类型 `held_types` 的任务不算没做完)、且全局没有排队 / 运行中的刮削后, 自动排导演查重、演员查重 (不核对艺名, 两者带 `auto_only_key`: 只自动合并比对键相同的, 不调大模型, 打码还原与规则候选进审核页, 待审只追加) 与演员站点 id 核对 (`ACTOR_DUP_MERGE`, 强证据自动合并、弱证据进审核页), 外加系列、制作商、发行商、标签查重 (带 `deterministic_only`: 不调大模型, 比对键、DMM 系列编号、期号、复合片商、写法变体、打码还原这些不靠大模型的自动合并照做, 相近写法与差一两个字的候选不找、留给手动查重, 待审只追加; 12-21 起), 每个分组只排一次, 进「零散任务」组; 口径与实现见 `scheduler/post_batch_dedup.py`). 刮削写入导演时按比对键归到已有同键实体 (`db/repos/director_align.py`, 与片商 / 系列 / 标签同一时机), 防止新增只差全半角 / 大小写 / 中点的重复导演 (不做简繁转换、纯拉丁字母名字不并、用户驳回过的组不并、落点被分类规则改名则保留原写法, 每次归并记 info 日志). 大模型凭据与请求方式 (`provider`) 沿用 `nfo_import`, 不另设. 流程见 [task-system.md](task-system.md) 分类重名查重.
@@ -164,6 +166,10 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 ## `video_info` (Hot)
 
 `probe_concurrency` (默认 2, 1 到 8, 「补读视频信息」同时读的文件数)、`duration_tolerance_percent` (默认 10, 0 到 100, 占标称片长的百分比)、`duration_tolerance_minutes` (默认 5, 0 到 600). 片长容差取两者算出的较大值; 保存后后台按新值重判已有的「片长不符」审核. (fork) `edition_tolerance_percent` (默认 5) 与 `edition_tolerance_minutes` (默认 3) 是判版次的容差 (文件实测片长对来源片长, 取较大者): 引擎判版次与「版次待定」冲突待审共用, 保存后对之后的刮削与重算生效, 不主动重判. 口径与触发时机见 [task-system.md](task-system.md) 片长核对.
+
+## `trash` (Hot)
+
+`retention_days` 与 `max_gb` 决定库回收目录里删除内容的保留期和容量. (fork) 数据页手动清空另有两个时限, 执行时现读: `clear_list_timeout_seconds` (默认 30, 1 ~ 600; 先列一遍目录超过就不清) 与 `clear_entry_timeout_seconds` (默认 600, 1 ~ 86400; 这么久没有任何进展就停下, 请求返回; 库锁等删除线程真正结束才放开).
 
 ## `sources` (Hot)
 
@@ -193,7 +199,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 ## `backup` (Hot, fork)
 
-数据库备份的保留规则: `enabled` (每日备份与自动清理的开关, 默认开; 不管手动清理)、`keep_last` (默认 3)、`keep_days` (4)、`keep_weeks` (3)、`max_total_gb` (20, 0 = 不限; 不含回收文件夹). 各项含义与取值范围见 `config/manager.py::BackupConfig`, 规则见 [database.md](database.md). 执行时现读, 改设置不需要 rebuild.
+数据库备份: (fork) 现在只增不删 (`auto_cleanup` 默认关且不在界面上, 手动清理也不做; 打开它之后下面的保留项才起作用, 它们同样不在界面上). `enabled` (每日备份的开关, 默认开; 关着时自动清理也跳过)、`keep_last` (默认 3)、`keep_days` (4)、`keep_weeks` (3)、`max_total_gb` (20, 0 = 不限; 不含回收文件夹). 主库以外的库另有两项 (界面可改): `daily_other_max_gb` (默认 0 = 关; 大于 0 时主库以外不超过这么大的库也每天备份, 每天新增约等于这些库大小之和, 设 2 时大约 1~4 GB)、`daily_other_keep` (默认 0 = 不删; 设 N 时每个库只留最近 N 份每日备份, 更早的直接删, 不碰主库与升级前备份; 自动清理开着时不由它删). 升级结构前的备份不受这两项影响, 一直做. 各项含义与取值范围见 `config/manager.py::BackupConfig`, 规则见 [database.md](database.md). 执行时现读, 改设置不需要 rebuild.
 
 ## 大模型备用型号与按任务覆盖 (Hot, fork)
 
@@ -205,6 +211,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 | `nfo_import.fallback_skip_minutes` | 30 | 0 ~ 1440. 主用型号不存在 / 下线后, 这么多分钟内直接用备用 |
 | `nfo_import.task_models` | 空 | 按任务覆盖, 键只许 `config/manager.py::LlmTask` (`fields` / `unmask` / `review_suggest` / `facet_dedup` / `genre` / `series_kind`), 未知键 PATCH 422、从磁盘读时剔除. 值为 `TaskModel`: `provider` (缺省 = 跟随统一)、`model` (空 = 跟随统一)、`fallback_model` (缺省 = 跟随统一, 空串 = 这项不用备用, 其余同上). API 地址与密钥只有统一那一份. PATCH 按任务键合并, 删掉一项给 `null` |
 | `llm.fallback_model` | `auto` | 翻译的备用型号, 与 `llm.model` 同一服务地址与密钥, `english_model` 出问题时也按它; 取值同 `nfo_import.fallback_model` |
+| `llm.refusal_english_max_chars` | 480 | 80 ~ 5000. 开头像拒答的英文答复, 不超过这么多字符且不超过 4 句才认作拒答; 超过它的真英文拒答会被当成译文写入; 调高会把更长的正常英文也当成拒答; 改值立刻影响已存译文的判定 |
 
 这些字段都不进刮削来历的指纹 (`observability/provenance.py`), 改了不会让片子显示「设置已更改」. 旧配置文件没有这些键时取默认值; 默认值不写盘, 用户已存的值 (含固定型号) 不被默认值覆盖.
 
@@ -254,6 +261,8 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 | `scraping.rescue_fault_threshold` | 3 | 连续失败几次判站点故障 |
 | `scraping.rescue_retry_max` | 2 | 每行自动补抓上限 |
 | `scraping.rescue_retry_batch` | 200 | 每次恢复最多补抓部数 |
+
+**启动间隔** (`worker.start_interval`, (fork) 默认 2 秒, 0 关闭, 0~60): 认领并启动一个任务后等这么久再认领下一个, 离线刮削除外. 只错开任务启动, 不代替各站的请求限速. xslist 的站点默认间隔为 `rate_limit=0.34` (约 3 秒一次).
 
 **质询记忆重探** (`network.browser.challenge_reprobe_minutes`, 默认 10, 0 关闭): `use_browser=auto` 的来源被 Cloudflare 质询挡住后记 12 小时改走 solver; 一时的质询 (限速 / 出口 / 指纹) 会让整段时间每个请求都白走 solver. 开着时记忆期间每隔这么多分钟放一个请求直连试探, 通了 (或 404 这类站点正常应答) 忘掉记忆, 又被拦照常转 solver 并续记; solver 手里有可复用的 clearance 时 (`BrowserPool.has_clearance`) 不探. Cloudflare 凭证复用本身是 `network.browser.solver_reuse_clearance` (默认开, 直连复用 solver 的 cf_clearance + UA, 被拦才回退); 出口须与 solver 一致, 12-16 实测这个服务和本机直连是同一个公网 IP, 按直连复用 (`solver_reuse_proxy` 留空).
 

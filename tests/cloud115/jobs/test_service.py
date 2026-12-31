@@ -125,7 +125,10 @@ async def test_canceled_jobs_stop_and_leave_nothing(bench: JobBench, work: Work)
     work.go.set()
     assert (await bench.settled(other)).status == Cloud115JobStatus.DONE
     assert await _status(bench, job) == Cloud115JobStatus.CANCELED
-    assert await bench.service.retry(job.id)
+    with capture_logs() as logs:
+        assert await bench.service.retry(job.id)
+    [line] = [r for r in logs if r["event"] == "cloud115 job retry requested"]
+    assert (line["job"], line["previous_status"]) == (job.id, Cloud115JobStatus.CANCELED)
     assert (await bench.settled(job)).status == Cloud115JobStatus.DONE
     assert not await bench.service.retry(job.id)
 

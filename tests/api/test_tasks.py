@@ -6,14 +6,17 @@ import json
 import threading
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, get_args
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from pydantic import BaseModel
 
 from amane.api.models.tasks import TaskResultPayload
 from amane.api.routes import tasks as tasks_route
-from amane.db.models import TaskType
+from amane.db.models import TaskStatus, TaskType
+from amane.db.repository import Repository
 from amane.enums import DownloadableResource
 from amane.handlers import models as handler_models
 from amane.observability.recorder import task_dir_for
@@ -23,7 +26,11 @@ if TYPE_CHECKING:
     from fastapi import FastAPI
     from httpx2 import AsyncClient
 
-    from amane.db.repository import Repository
+
+async def _listed(client: AsyncClient, action: str, status: str) -> list[int]:
+    """(fork) 按筛选批量前先取当时的任务."""
+    got = await client.get("tasks/batch/scope", params={"action": action, "status": status})
+    return got.json()["ids"]
 
 
 class TestListTasks:
@@ -141,8 +148,12 @@ class TestSubmitTask:
         assert forced_override.json()["payload"]["content_type"] == "western"
         blank = await client.post("tasks", json={"type": "scrape", "media_id": media.id, "number": "   "})
         assert blank.status_code == 202
-        assert blank.json()["payload"]["number"] == "MD-0123"
-        assert blank.json()["payload"]["content_type"] == "hentai"
+        assert blank.json()["payload"]["number"] == "MIDV-123"  # (fork) 库里改过的番号优先于文件名
+        assert blank.json()["payload"]["content_type"] == "censored"
+        unnamed = await seed_library.create_media_file(library_id=1, path="/media/【中字】.mp4")
+        assert unnamed.id is not None
+        refused = await client.post("tasks", json={"type": "scrape", "media_id": unnamed.id})
+        assert refused.status_code == 422
         missing = await client.post("tasks", json={"type": "scrape", "media_id": 9999, "number": "MIDV-123"})
         assert missing.status_code == 404
         assert (await client.post("tasks", json={"type": "scrape", "number": "   "})).status_code == 422
@@ -507,12 +518,51 @@ class TestBatchTasks:
         assert resp.json()["affected"] == 1
         assert (await repo.get_task(b.id)).error == "已由系统取消"  # type: ignore[union-attr]
         # 按筛选批量取消同样生效; by=user 显式传也照旧.
-        resp = await client.post("tasks/batch", json={"action": "cancel", "status": ["queued"], "by": "user"})
+        resp = await client.post(
+            "tasks/batch",
+            json={
+                "action": "cancel",
+                "status": ["queued"],
+                "by": "user",
+                "seen_ids": await _listed(client, "cancel", "queued"),
+            },
+        )
         assert resp.json()["affected"] == 1
         assert (await repo.get_task(c.id)).error == "已由用户取消"  # type: ignore[union-attr]
         assert (
             await client.post("tasks/batch", json={"action": "cancel", "task_ids": [1], "by": "bot"})
         ).status_code == 422
+
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"action": "cancel"},
+            {"action": "cancel", "taskids": [1]},
+            {"action": "cancel", "task_id": [1]},
+            {"action": "cancel", "task_ids": []},
+            {"action": "cancel", "task_ids": None},
+            {"action": "cancel", "status": ["queued"], "task_Ids": [1]},
+        ],
+    )
+    async def test_batch_without_a_valid_scope_touches_nothing(  # (fork, Q404)
+        self, client: AsyncClient, repo: Repository, stop_worker: None, body: dict
+    ):
+        queued = await repo.create_task(task_type=TaskType.CLEANUP, payload={})
+        assert queued.id is not None
+        assert (await client.post("tasks/batch", json=body)).status_code == 422
+        assert (await repo.get_task(queued.id)).status == "queued"  # type: ignore[union-attr]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_batch_cancel_from_a_script_is_not_recorded_as_the_user(  # (fork, Q404)
+        self, client: AsyncClient, repo: Repository, stop_worker: None
+    ):
+        queued = await repo.create_task(task_type=TaskType.CLEANUP, payload={})
+        assert queued.id is not None
+        body = {"action": "cancel", "task_ids": [queued.id]}
+        resp = await client.post("tasks/batch", json=body, headers={"X-Amane-Operator": "sync-script"})
+        assert resp.json()["affected"] == 1
+        assert (await repo.get_task(queued.id)).error == "已由系统取消"  # type: ignore[union-attr]
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_retry_markers_exposed_and_stripped(  # (fork)
@@ -552,7 +602,10 @@ class TestBatchTasks:
         assert item["pending_descendants"] == 1
         assert item["failed_descendants"] == 0
 
-        cleared = await client.post("tasks/batch", json={"action": "delete", "status": ["done"]})
+        cleared = await client.post(
+            "tasks/batch",
+            json={"action": "delete", "status": ["done"], "seen_ids": await _listed(client, "delete", "done")},
+        )
         body = cleared.json()
         assert body["affected"] == 0
         assert body["skipped"] == 1
@@ -876,6 +929,20 @@ class TestTaskRecord:
         assert resp.content[:2] == b"PK"
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_record_export_is_told_the_network_hosts_of_libraries(
+        self, client: AsyncClient, repo: Repository, stop_worker: None, monkeypatch: pytest.MonkeyPatch
+    ):
+        task = await repo.create_task(task_type=TaskType.SCRAPE, payload={"number": "SSIS-497"})
+        monkeypatch.setattr(Repository, "get_task", AsyncMock(return_value=SimpleNamespace(status=TaskStatus.DONE)))
+        share = SimpleNamespace(path=r"\\nasbox\films", extra_paths=["//other/x"], cloud_path=None)
+        monkeypatch.setattr(Repository, "list_libraries", AsyncMock(return_value=[share]))
+        build = Mock(return_value=b"PK")
+        monkeypatch.setattr("amane.api.routes.tasks.build_record_zip", build)
+
+        assert (await client.get(f"tasks/{task.id}/record")).status_code == 200
+        assert build.call_args.kwargs["hosts"] == ["nasbox", "other"]
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_record_include_secrets_param_is_ignored(self, client: AsyncClient, safe_path: Path):
         """Q116: include_secrets 已移除; 传了照常 200, 导出包仍是脱敏记录, 不含 .secrets 文件."""
         scan_dir = safe_path / "record_videos2"
@@ -1021,6 +1088,23 @@ class TestRetranslate:
         empty = await client.post("tasks/retranslate", json={"metadata_ids": []})
         assert empty.status_code == 200
         assert empty.json()["matched"] == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_filter_batch_leaves_tasks_that_arrived_after_listing(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    """(fork) 按筛选批量只动看到的那一批; 不带 seen_ids 不执行."""
+    first = await repo.create_task(TaskType.SCRAPE, {"number": "SEE-001"})
+    assert first.id is not None
+    seen = await _listed(client, "cancel", "queued")
+    later = await repo.create_task(TaskType.SCRAPE, {"number": "SEE-002"})
+    assert later.id is not None
+    body = {"action": "cancel", "status": ["queued"]}
+    assert (await client.post("tasks/batch", json=body)).status_code == 422
+    assert (await client.post("tasks/batch", json=body | {"seen_ids": seen})).json()["affected"] == 1
+    task = await repo.get_task(later.id)
+    assert task is not None and task.status is TaskStatus.QUEUED
 
 
 @pytest.mark.asyncio(loop_scope="function")

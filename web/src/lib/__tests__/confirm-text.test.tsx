@@ -79,14 +79,14 @@ describe("清除请求的确认框: 含失败", () => {
     { includeFailed: false, key: "tasks:groups.clearMessage" },
     { includeFailed: true, key: "tasks:groups.clearMessageIncludeFailed" },
   ] as const)("含失败=$includeFailed", async ({ includeFailed, key }) => {
-    serve(() => ({ items: [], total: 0 }));
+    serve(() => ({ items: [], total: 0, group_ids: [1, 2] }));
     await show(<TaskGroupPanel />);
     if (includeFailed) {
       await click(screen.getByLabelText(i18n.t("tasks:groups.clearIncludeFailed")));
     }
     await click(screen.getByRole("button", { name: i18n.t("tasks:toolbar.clearDone") }));
     await waitFor(() => expect(confirm).toHaveBeenCalled());
-    expect(lastMessage()).toBe(i18n.t(key));
+    expect(lastMessage()).toBe(i18n.t(key, { count: 2 }));
     if (includeFailed) {
       expect(lastMessage()).toContain("失败记录连同日志一起删除");
       expect(lastMessage()).not.toContain("失败的、排队中和运行中的任务不动");

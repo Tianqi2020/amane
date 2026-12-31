@@ -5,16 +5,16 @@ import logging
 import sys
 import time
 from datetime import UTC, datetime
-from logging.handlers import RotatingFileHandler
 from typing import TYPE_CHECKING
 
 import structlog
 
 from ..events import EventType
 from ..secret_scrub import scrub_event_dict
+from .rotation import KeepingRotatingFileHandler
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Callable, Collection
     from pathlib import Path
 
     from ..events import EventBus
@@ -142,8 +142,10 @@ def setup_logging(
     *,
     max_mb: int = 10,
     backups: int = 5,
+    keep_days: Callable[[], int] | None = None,
 ) -> None:
-    """幂等. 已有 handler 时直接返回. ``max_mb`` / ``backups``: 文件日志的单文件大小与保留个数."""
+    """幂等. 已有 handler 时直接返回. ``max_mb`` / ``backups``: 文件日志的单文件大小与保留个数;
+    ``keep_days``: (fork) 现行的按天数保留设置 (每次轮转时读), 见 ``rotation.py``."""
     root = logging.getLogger("amane")
     if root.handlers:
         return
@@ -181,11 +183,8 @@ def setup_logging(
             ],
             foreign_pre_chain=SHARED_PROCESSORS,
         )
-        file_handler = RotatingFileHandler(
-            log_dir / "app.log",
-            maxBytes=max_mb * MB,
-            backupCount=backups,
-            encoding="utf-8",
+        file_handler = KeepingRotatingFileHandler(
+            log_dir / "app.log", max_bytes=max_mb * MB, backups=backups, keep_days=keep_days
         )
         file_handler.setFormatter(json_formatter)
         root.addHandler(file_handler)
@@ -208,11 +207,8 @@ def setup_logging(
             foreign_pre_chain=SHARED_PROCESSORS,
         )
 
-        req_file_handler = RotatingFileHandler(
-            log_dir / "request.log",
-            maxBytes=max_mb * MB,
-            backupCount=backups,
-            encoding="utf-8",
+        req_file_handler = KeepingRotatingFileHandler(
+            log_dir / "request.log", max_bytes=max_mb * MB, backups=backups, keep_days=keep_days
         )
         req_file_handler.setFormatter(req_json_formatter)
         request_logger.addHandler(req_file_handler)

@@ -63,6 +63,7 @@ def claude(monkeypatch: pytest.MonkeyPatch) -> Any:
     def install(**answers: subprocess.CompletedProcess[bytes]) -> _Claude:
         fake = _Claude({name.replace("_", "-"): answer for name, answer in answers.items()})
         monkeypatch.setattr(claude_cli.subprocess, "run", fake)
+        monkeypatch.setattr(claude_cli, "_run_tree", fake)
         return fake
 
     monkeypatch.setattr(claude_cli.shutil, "which", lambda name: f"/fake/{name}")

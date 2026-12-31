@@ -21,6 +21,8 @@ scrape 等 handler 只调用 `current()`; 其它代码仍可直接使用 `logger
 
 **轮转**: `app.log` 与 `request.log` 用 `RotatingFileHandler`, 大小与保留个数来自冷配置 `ColdSettings.log_max_mb` / `log_backups` (环境变量 `AMANE_LOG_MAX_MB` 默认 10、`AMANE_LOG_BACKUPS` 默认 5), 由 `bootstrap` 传给 `setup_logging(max_mb=, backups=)`; 超出保留个数的最早日志被丢弃.
 
+(fork) 处理器是 `observability/rotation.py::KeepingRotatingFileHandler`: 热设置 `logging.app_log_keep_days` (默认 7) 大于 0 时, 最后写入在这么多天以内的历史文件超过个数也不丢; 当前文件改不了名 (Windows 上别的进程开着) 时这次不轮转、不动历史 (标准库会每写一行把历史往后挪一次, 最后挤光); 丢掉历史文件记 `rotated logs removed`, 启动时记 `log files present` (个数、大小、最早写入时间). 日志保留清理的 `log retention round` 逐个列出删掉的日志文件、大小、新旧与规则, 任务目录记个数与字节.
+
 (fork) **写盘在单独线程** (`observability/log_queue.py`): 磁盘忙时写文件与 flush 会让记日志的线程停几秒. 服务启动 (`bootstrap`) 在 `setup_logging` 之后把 `app.log` / `request.log` / stderr 处理器换到一个队列后面, 由单一写线程写. 排版仍在记日志的线程, 所以 task_id、异常文本、时间和先后顺序与直接写一致; `task.log` 与界面实时日志不经过队列. 队列超过上限后丢弃 WARNING 以下的并补记一条 `log records dropped` (带 `count`), WARNING 及以上照样入队、不丢不等; ERROR 及以上等写完再返回 (最多 0.2 秒, 磁盘卡住时只等一次). 正常退出时写完队列; 进程被强杀时可能丢最后几条.
 
 **请求日志打点** (`api/middleware.py`): `LoggingMiddleware` 是最外层用户中间件 (见 [api.md](api.md)), 每个请求一条 `request completed` (info); 端点和内层中间件的**未捕获异常**在 Starlette 500 兜底前记 `request failed` (error, 含 traceback) 再重抛. 手动 `HTTPException` 在 `ExceptionMiddleware` 被转成响应, 只打 `request completed` + 状态码, 不会重复打 `request failed`. 降噪路径 (`/api/ws`, `/favicon.ico`, `/api/system/desktop` — 后者是菜单栏每 3s 轮询) 降为 debug. handler 不自行打点请求结果.
@@ -49,7 +51,7 @@ scrape 等 handler 只调用 `current()`; 其它代码仍可直接使用 `logger
 
 密钥: **任务目录不存任何密钥原值**, 旧版本写过的 `.secrets.hot.json` 见下.
 
-导出: `GET /api/tasks/{id}/record` → `task-{id}-record.zip` (永远是脱敏记录, 没有带密钥导出; 旧的 `include_secrets` 参数已移除, 传了也被忽略), 仅终态可导出. 界面读任务结果的 JSON: 站点明细在任务结束时经 `Recorder.site_outcomes()` 写进 SCRAPE / ACTOR_SCRAPE 的结果 (失败侧来自 handler 的失败返回, 或 worker 崩溃 / 取消时 `TaskHandler.failure_result` 的补交; 边界见 [task-system.md](task-system.md) 的结果侧), 与 summary.json 是**同一结构** (`SiteOutcomeRecord`) 的不同序列化, `detail` 在入结果前截断并置 `detail_truncated`, 完整文本只留在记录里; 结果不解析任何文本. 出站 HTTP (含 ORGANIZE 缺资源时的 `acquire`) 只写入 `http/`, **不是**站点 outcome.
+导出: `GET /api/tasks/{id}/record` → `task-{id}-record.zip` (永远是脱敏记录, 没有带密钥导出; 旧的 `include_secrets` 参数已移除, 传了也被忽略), 仅终态可导出. (fork) 打包时文本文件里的个人信息换成占位 (`observability/export_redact.py`): 本机盘符路径的盘符 (任意盘符含映射盘, 换成 `[盘N]`, 同一次导出同一盘符同一编号, 后面的目录与文件名保留)、用户目录里的用户名、局域网 IP 与主机名、UNC 主机名、本机名; 路径与网址的其余结构保留, 磁盘上的记录不改. 界面读任务结果的 JSON: 站点明细在任务结束时经 `Recorder.site_outcomes()` 写进 SCRAPE / ACTOR_SCRAPE 的结果 (失败侧来自 handler 的失败返回, 或 worker 崩溃 / 取消时 `TaskHandler.failure_result` 的补交; 边界见 [task-system.md](task-system.md) 的结果侧), 与 summary.json 是**同一结构** (`SiteOutcomeRecord`) 的不同序列化, `detail` 在入结果前截断并置 `detail_truncated`, 完整文本只留在记录里; 结果不解析任何文本. 出站 HTTP (含 ORGANIZE 缺资源时的 `acquire`) 只写入 `http/`, **不是**站点 outcome.
 
 `GET /api/tasks/{id}/log?limit=` 读取 `task.log` 尾部 (默认与上限 5000 行), 逐行解析为与 WS `log` 事件同形的条目 (`context` 承接额外字段); 坏行跳过, 文件缺失返回空页. 记录导出包含完整 `task.log`.
 
@@ -79,6 +81,8 @@ Feed 失败记在源的 `last_error`, 不写入站点 outcome 表.
 | HTTP body | 失败时; 或 `logging.debug_capture=true` |
 | `summary.json` / `manifest.json` | `finalize` |
 | 图片 `get_bytes` / `download` | 只记 meta |
+
+`logging.capture_body_max_mb` (默认 256) 是每个任务在内存里留存的 HTTP 正文上限: 超过时丢掉最早的正文, 元信息保留并在 `body_note` 标明 (fork).
 
 `logging.debug_capture` 位于 `logging` 段; Worker 对所有任务类型在 `finalize` 时读取该开关, 不是刮削专属.
 

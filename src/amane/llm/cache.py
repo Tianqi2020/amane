@@ -17,8 +17,10 @@
 """
 
 import asyncio
+import contextlib
 import hashlib
 import json
+import sqlite3
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -28,6 +30,8 @@ import aiosqlite
 import structlog
 
 from ..enums import Language, MetadataField
+from ..sources.safeopen import too_new
+from ..store_backup import backup_if_outdated
 
 logger = structlog.get_logger()
 
@@ -145,6 +149,7 @@ class TranslationCache:
         if self._conn is None:
             async with self._lock:
                 if self._conn is None:
+                    await asyncio.to_thread(self._backup_before_change)  # (fork) 做不成就不动这个库
                     conn = await aiosqlite.connect(self._db_path)
                     try:
                         await conn.execute("PRAGMA journal_mode=WAL")
@@ -157,6 +162,23 @@ class TranslationCache:
                         raise
                     self._conn = conn
         return self._conn
+
+    def _backup_before_change(self) -> None:
+        """(fork) 旧版本或列对不上 (打开时会改表) 先备份. 版本比本程序新的照旧打开 (译文缓存不挡翻译), 但打开会把版本号
+        改回本程序的, 所以同样先备份并告警."""
+        path = Path(self._db_path)
+        if not (path.is_file() and path.stat().st_size > 0):
+            return
+        with contextlib.closing(sqlite3.connect(path)) as conn:
+            version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(translations)")}
+        if version > SCHEMA_VERSION:
+            too_new(path.name, version, SCHEMA_VERSION, consequence="改表前先备份了一份, 译文缓存照常使用")
+            backup_if_outdated(path, version + 1)
+        elif columns and columns != _V2_COLUMNS:
+            backup_if_outdated(path, SCHEMA_VERSION + 1)
+        else:
+            backup_if_outdated(path, SCHEMA_VERSION)
 
     @staticmethod
     async def _table_names(conn: aiosqlite.Connection) -> set[str]:

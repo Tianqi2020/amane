@@ -141,4 +141,4 @@
 - 服务必须脱离 Amane 进程树 (开发版重启按父进程号杀整棵树): Windows 经 WMI `Win32_Process.Create`, POSIX 用新会话.
 - 中止前核对监听端口的进程是配置的可执行文件, 对不上拒绝; 先温和结束再强制, 连子进程.
 - 「会用 LLM 的任务」口径取 `sr/gpu_guard.py::llm_task_types`; 状态 `warn_not_running` 驱动前端全局「翻译服务未运行」提示.
-- `log_file` 须以 `.log` 结尾、不含 `..`、不在数据目录里; 日志接口在管理关着时 403. Windows 上服务拿当前用户的登录环境 (系统加用户变量, 同双击快捷方式), 不继承 Amane 进程里另设的变量, POSIX 继承. 脚本里的命令行与工作目录只以 base64 传给 PowerShell, 不拼进引号.
+- `log_file` 须以 `.log` 结尾、不含 `..`、不在数据目录里; 日志接口在管理关着时 403. Windows 上服务拿当前用户的登录环境 (系统加用户变量, 同双击快捷方式), 不继承 Amane 进程里另设的变量, POSIX 继承. 脚本里的命令行与工作目录只以 base64 传给 PowerShell, 不拼进引号. (fork) Windows 上服务日志经转写进程按大小轮转 (`amane/log_relay.py`, 50 MB x 3); 打包版没有单独的解释器, 由主程序带 `--log-relay <日志>` 再起一个进程 (`scripts/pyinstaller_entry.py`), 这个进程在服务运行期间占着程序文件, 覆盖升级前要先停翻译服务.

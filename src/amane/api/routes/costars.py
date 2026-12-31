@@ -92,21 +92,26 @@ async def _recompute_films(repo: Repository, metadata_ids: set[int]) -> None:
 
 @router.post("/groups/decide")
 async def decide_costar_group(req: CostarGroupDecisionRequest, repo: RepoDep) -> CostarGroupDecisionResponse:
-    """整组采纳 / 驳回: 这个名字的所有待审记录一起处理 (与逐条 adopt / revoke 同一路径; 采纳的片各排一次缓存重算)."""
-    rows = (await _pending_by_name(repo)).get(req.name)
-    if not rows:
-        raise HTTPException(status_code=404, detail="这个名字已经没有待审的共演记录了, 请刷新")
+    """整组采纳 / 驳回: 处理请求点名的记录 (与逐条 adopt / revoke 同一路径; 采纳的片各排一次缓存重算).
+
+    只处理写入那一刻仍是待审、且仍在这个名字下的记录; 其余记进 ``skipped``. 一条都处理不了时 404.
+    """
     status = CostarStatus.ADOPTED if req.action == "adopt" else CostarStatus.REVOKED
     done = 0
+    skipped: list[int] = []
     adopted: set[int] = set()
-    for row in rows:
-        assert row.record.id is not None
-        if await repo.set_costar_decision(row.record.id, status) is not None:
-            done += 1
-            if status is CostarStatus.ADOPTED:
-                adopted.add(row.record.metadata_id)
+    for record_id in dict.fromkeys(req.record_ids):
+        row = await repo.set_costar_decision(record_id, status, pending_name=req.name)
+        if row is None:
+            skipped.append(record_id)
+            continue
+        done += 1
+        if status is CostarStatus.ADOPTED:
+            adopted.add(row.metadata_id)
+    if not done:
+        raise HTTPException(status_code=404, detail="这些共演记录已经不是待审了, 请刷新")
     await _recompute_films(repo, adopted)  # (fork)
-    return CostarGroupDecisionResponse(action=req.action, records=done)
+    return CostarGroupDecisionResponse(action=req.action, records=done, skipped=skipped)
 
 
 @router.post("/{record_id}/adopt")

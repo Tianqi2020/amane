@@ -76,6 +76,11 @@ unfixable = []
 # Allow unused variables when underscore-prefixed.
 dummy-variable-rgx = "^(_+|(_+[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
 
+# (fork) skills/ 里的脚本要在系统自带的旧版 python3 上跑 (见各 SKILL.md): 按 3.8 格式化, 否则提交钩子里的
+# ruff format 会按项目的 3.14 去掉 except 元组的括号.
+[per-file-target-version]
+"skills/**/*.py" = "py38"
+
 [lint.per-file-ignores]
 # Ignore import violations in all `__init__.py` files.
 "__init__.py" = ["E402", "F401", "F403", "F811"]

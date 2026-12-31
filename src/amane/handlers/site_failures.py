@@ -5,8 +5,8 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 
-from ..net.anon_wall import SKIP_DETAILS_ALL
-from ..net.errors import FailureReason, SourceError
+from ..net.anon_wall import UNSENT_DETAILS as _ALL_UNSENT
+from ..net.errors import BROWSER_PAUSED_DETAIL, FailureReason, SourceError
 from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
 from ..transient import NETWORK_SITE_REASONS
 from .models import ActorScrapePayload, CacheKind, ScrapePayload
@@ -43,8 +43,8 @@ _UNSENT_TEXT = {
     "account_suspended": "账号停用中",
     "anonymous_login_wall": "匿名访问暂停中",
 }
-UNSENT_DETAILS = SKIP_DETAILS_ALL | {"queue_timeout", "cooldown", "exits_cooling"}
-"""请求根本没发出去: 不算连不上, 不排重试 (各站自己按额度 / 冷却再补)."""
+UNSENT_DETAILS = _ALL_UNSENT - {"exits_down", BROWSER_PAUSED_DETAIL}
+"""请求根本没发出去: 不算连不上, 不排重试 (各站自己按额度 / 冷却再补). ``exits_down`` 与浏览器暂停照旧按连不上处理, 要排重试."""
 
 
 def unsent_text(detail: str) -> str:

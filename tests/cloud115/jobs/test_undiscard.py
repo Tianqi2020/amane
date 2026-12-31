@@ -112,6 +112,7 @@ async def test_interrupted_after_submitting_keeps_the_one_task(
 ) -> None:
     """撤销任务交了、还没记下任务号就断了: 续跑后这一件记成功, 不再交第二个."""
     await _uploaded(film)
+    shutil.rmtree(film.case.root / "已上传")
     repo = film.bench.repo
     real = repo.cloud115_change_job
     cut: list[bool] = []
@@ -138,6 +139,17 @@ async def test_interrupted_after_submitting_keeps_the_one_task(
     assert (job.status, job.problem) == (Cloud115JobStatus.DONE, None), job.detail
     [task] = await repo.find_tasks(statuses=None, task_types=[TaskType.DISCARD_RESTORE])
     assert job.plan["task_id"] == task.id
+
+
+async def test_nothing_to_fetch_queues_no_restore(film: Film) -> None:
+    """包都在本机: 什么都没取, 不代为放回片库."""
+    await _uploaded(film)
+
+    job = await _undiscard(film)
+
+    assert (job.status, job.problem) == (Cloud115JobStatus.CANCELED, Cloud115JobProblem.NOTHING_TO_FETCH)
+    assert film.bench.courier.downloads == 0
+    assert not await film.bench.repo.find_tasks(statuses=None, task_types=[TaskType.DISCARD_RESTORE])
 
 
 async def test_missing_everywhere_and_refused(film: Film) -> None:

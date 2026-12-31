@@ -24,7 +24,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useUrlEnum, useUrlPage } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
-import { getTask, listTaskGroupTasks } from "@/client/sdk.gen";
+import { clearTaskGroupsScope, getTask, listTaskGroupTasks } from "@/client/sdk.gen";
 import {
   batchSubmitTasksMutation,
   batchTasksMutation,
@@ -559,14 +559,30 @@ export function TaskGroupPanel() {
   const clearMutation = useMutation({ ...clearTaskGroupsMutation(), ...useClearNotice() });
 
   async function handleClear() {
+    // 点按钮时就有的请求: 之后新出现的不在这一批里.
+    const listed = await clearTaskGroupsScope({ throwOnError: true }).catch(
+      (err: unknown) =>
+        void notifications.show({
+          message: extractErrorMessage(err, t("common:toast.operationFailed")),
+          color: "red",
+        }),
+    );
+    if (!listed?.data) return;
+    const ids = listed.data.group_ids;
+    if (ids.length === 0) {
+      notifications.show({ message: t("groups.clearNothing"), color: "blue" });
+      return;
+    }
     const ok = await confirm({
       title: t("groups.clearTitle"),
       // (fork) 勾了「含失败」后端连失败记录和日志一起删, 文案要跟着换.
-      message: t(includeFailed ? "groups.clearMessageIncludeFailed" : "groups.clearMessage"),
+      message: t(includeFailed ? "groups.clearMessageIncludeFailed" : "groups.clearMessage", {
+        count: ids.length,
+      }),
       confirmLabel: t("common:actions.delete"),
     });
     if (!ok) return;
-    clearMutation.mutate({ body: { include_failed: includeFailed } });
+    clearMutation.mutate({ body: { group_ids: ids, include_failed: includeFailed } });
   }
 
   const items = data?.items ?? [];
