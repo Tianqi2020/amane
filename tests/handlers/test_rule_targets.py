@@ -19,8 +19,10 @@ from amane.aggregate.unmask import (
     UNRECOGNIZED_UNKNOWN,
     UNSEEN_REASON,
     FieldUnmask,
+    UnmaskOptions,
     UnmaskSpan,
     UnmaskStatus,
+    unmask_text,
 )
 from amane.config import HotSettings
 from amane.db.models import (
@@ -796,6 +798,32 @@ async def test_films_with_masks_that_have_no_usable_candidate(
         ids.append(meta.id)
 
     assert await movie_targets(["unmask-keep-exit"], repo, lineage, sources) == set(ids[:3])
+
+
+@pytest.mark.asyncio
+async def test_films_whose_masked_series_has_unequal_plain_text(
+    repo: Repository, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """(Q524) 当泛指占位保留的 ●●, 同片别的来源在这处写了字数不同的明文: 挑; 没有别的来源、来源写法对不上的不挑."""
+    lineage, sources = layers
+    masked = "●●は、僕達の性処理ペット。"
+    plain = "女子マネージャーは、僕達の性処理ペット。"
+    raws: list[dict[str, dict[str, object]]] = [
+        {"dmm": {"series": masked}, "prestige": {"series": plain}},
+        {"dmm": {"series": masked}},
+        {"dmm": {"series": masked}, "prestige": {"series": "別のシリーズ"}},
+    ]
+    ids: list[int] = []
+    for i, raw in enumerate(raws):
+        meta = await repo.upsert_metadata(number=f"ZZK-52{i}", series=masked, raw=raw, field_sources={"series": "dmm"})
+        assert meta.id is not None
+        restored, spans = unmask_text(masked, {}, UnmaskOptions())
+        assert spans[0].reason == UNRECOGNIZED_GENERIC
+        record = FieldUnmask(field=MetadataField.SERIES, original=masked, restored=restored, spans=spans)
+        await repo.record_unmask(meta.id, [record])
+        ids.append(meta.id)
+
+    assert await movie_targets(["unmask-unequal-source"], repo, lineage, sources) == {ids[0]}
 
 
 async def _discard(repo: Repository, metadata_id: int) -> None:

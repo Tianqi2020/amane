@@ -744,6 +744,36 @@ def _aligned_fills(
     return found
 
 
+def _unequal_fills(
+    base: str, runs: Sequence[tuple[int, int]], others: Mapping[str, str]
+) -> dict[tuple[int, int], dict[str, str]]:
+    """(Q524) 打码段在其他来源里字数不同的明文: 打码段两侧紧挨着就是与对方相同的片段 (或文本首尾), 对方夹在两段之间的是字
+    (没有打码、不全是符号, 不超过 ``_MAX_ANCHOR_GAP`` 字), 字数与打码不同. 等长的走 ``_source_fills``."""
+    found: dict[tuple[int, int], dict[str, str]] = {}
+    if not runs:
+        return found
+    for source, other in others.items():
+        matcher = difflib.SequenceMatcher(None, base, other, autojunk=False)
+        if not _aligned(matcher, base, other):
+            continue
+        equal = [
+            (0, 0, 0, 0),
+            *((a1, a2, b1, b2) for tag, a1, a2, b1, b2 in matcher.get_opcodes() if tag == "equal"),
+            (len(base), len(base), len(other), len(other)),
+        ]
+        for s, e in runs:
+            la, lb = next((a2, b2) for a1, a2, b1, b2 in reversed(equal) if a2 <= s)
+            ra, rb = next((a1, b1) for a1, a2, b1, b2 in equal if a1 >= e)
+            if la != s or ra != e or rb <= lb:
+                continue
+            seg = other[lb:rb]
+            if len(seg) == e - s or len(seg) > _MAX_ANCHOR_GAP or any(ch in MASK_CHARS for ch in seg):
+                continue
+            if _WORD_CHAR.search(seg):
+                found.setdefault((s, e), {})[source] = seg
+    return found
+
+
 def _aligned(matcher: difflib.SequenceMatcher[str], base: str, other: str) -> bool:
     if matcher.ratio() >= _MIN_ALIGN_RATIO:
         return True
@@ -821,12 +851,13 @@ def unmask_text(
         return value, []
     compact_others = {src: _compact(text).text for src, text in _comparable(value, others).items()}
     fills = _source_fills(base.text, runs, compact_others)
+    unequal = _unequal_fills(base.text, [run for run in runs if run not in fills], compact_others)
     compact_pool = {label: _compact(text).text for label, text in (pool or {}).items() if text}
     judged: list[tuple[int, int, UnmaskSpan]] = []
     for s, e in runs:
         start, end = base.index[s], base.index[e - 1] + 1
         where = _Where(start, end, base.text[s:e], value[max(0, start - _CONTEXT_CHARS) : end + _CONTEXT_CHARS])
-        span = _judge(base, s, e, where, fills.get((s, e), {}), options, lex, compact_pool)
+        span = _judge(base, s, e, where, fills.get((s, e), {}), options, lex, compact_pool, unequal.get((s, e), {}))
         if span is not None:
             judged.append((s, e, span))
     chars = list(value)
@@ -1004,6 +1035,10 @@ UNRECOGNIZED_COUNT = "后面是量词, 是数字占位, 保留打码"
 UNRECOGNIZED_MARKS = "同一份文字里有几处都判不出, 多半是分隔符号, 保留打码"
 UNRECOGNIZED_PENDING = "站点打码 (●), 词表里没有能填的词、也没有来源给明文, 判不出"
 """进审核 (没有候选, 人手填或定为保留)."""
+UNEQUAL_SOURCE_REASON = (
+    "同片别的来源在这一处写的是字数不同的明文 (见来源写法), 是站点打码、不是片商的泛指占位; 字数不同不能按位填, 进审核"
+)
+"""(Q524) 进审核, 没有候选: 来源写法记在 ``sources``."""
 
 _COUNTERS = tuple("万円人回発分")
 _MARKS_AT_LEAST = 3
@@ -1075,6 +1110,7 @@ def _judge(
     options: UnmaskOptions,
     lexicon: Lexicon,
     pool: Mapping[str, str] | None = None,
+    unequal: Mapping[str, str] | None = None,
 ) -> UnmaskSpan | None:
     # (fork) 项目符号: 先看来源明文 (段首打码两处以上也像项目符号). 来源在这处写的是别的符号而不是字的, 仍按项目符号.
     bullet = guards.is_bullet(base.text, base.breaks, s, e)
@@ -1110,6 +1146,14 @@ def _judge(
         return where.span(UnmaskStatus.KEPT, reason=guards.NAME_REASON)
     decision = _decide(base.text, s, e, lexicon, base.breaks)
     if decision.verdict is _Verdict.NONE:
+        if unequal and set(where.masked) == {"●"}:
+            # (Q524, 清单 A-32) 同片别的来源在这处写了字数不同的明文: 是站点打码, 不是片商的泛指占位; 不能按位填, 进审核并列出来源写法
+            return where.span(
+                UnmaskStatus.REVIEW,
+                grade=_source_grade(sorted(unequal)),
+                sources=dict(unequal),
+                reason=UNEQUAL_SOURCE_REASON,
+            )
         return _unrecognized(where, base.text, s, e, base.breaks)
     if decision.verdict is _Verdict.AMBIGUOUS:
         if pool and decision.options and not any(ch in _SEPARATOR_MASKS for ch in base.text[s:e]):

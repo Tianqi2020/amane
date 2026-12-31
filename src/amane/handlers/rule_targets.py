@@ -86,13 +86,23 @@ from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..aggregate.stale import IDENTITY_MARK, STALE_MARK, retry_decision
 from ..aggregate.tunables import actor_settings, llm_settings, scraping_settings  # (fork)
 from ..aggregate.unmask import (
+    UNEQUAL_SOURCE_REASON,
+    UNRECOGNIZED_COUNT,
+    UNRECOGNIZED_GENERIC,
+    UNRECOGNIZED_LATIN,
+    UNRECOGNIZED_MARKS,
+    UNRECOGNIZED_NAME,
+    UNRECOGNIZED_PENDING,
+    UNRECOGNIZED_PLACE,
     UNRECOGNIZED_SCHOOL,
     UNRECOGNIZED_UNKNOWN,
     UNSEEN_REASON,
     Lexicon,
+    UnmaskOptions,
     UnmaskSpan,
     load_lexicon,
     new_rules_touch,
+    unmask_value,
 )
 from ..aggregate.unmask_llm import askable, keeps_open
 from ..config import HotSettings
@@ -598,6 +608,49 @@ async def _unmask_keep_films(repo: Repository, lineage: LineageStore, sources: S
     (现在交大模型问是不是审查打码)."""
     rows = await repo.list_unmask_originals()
     return await asyncio.to_thread(_keep_open_films, rows)
+
+
+_NO_WORD_REASONS = frozenset(
+    {
+        UNRECOGNIZED_GENERIC,
+        UNRECOGNIZED_LATIN,
+        UNRECOGNIZED_MARKS,
+        UNRECOGNIZED_NAME,
+        UNRECOGNIZED_PENDING,
+        UNRECOGNIZED_PLACE,
+        UNRECOGNIZED_UNKNOWN,
+        UNRECOGNIZED_COUNT,
+    }
+)
+"""词表里没有能填的词、也没有等长来源明文的 ● (``unmask._unrecognized`` 记的理由)."""
+
+
+async def _unmask_unequal_films(repo: Repository, lineage: LineageStore, sources: SourcesStore | None) -> set[int]:
+    """(Q524) 现行打码还原记录里有词表没词可填、也没有等长来源明文的 ● (当泛指占位保留或判不出待审), 按库里快照重判后
+    同片别的来源在这处写了字数不同的明文的片 (现在进审核)."""
+    rows = await repo.list_unmask_originals()
+    candidates = {
+        metadata_id
+        for metadata_id, _original, spans in rows
+        if any(span.get("reason") in _NO_WORD_REASONS and set(str(span.get("masked") or "")) == {"●"} for span in spans)
+    }
+    lexicon = load_lexicon()
+    options = UnmaskOptions()
+    found: set[int] = set()
+    records = await repo.list_unmask_records_map(sorted(candidates))
+    for metadata_id in sorted(candidates):
+        meta = await repo.get_metadata(metadata_id)
+        if meta is None:
+            continue
+        for record in records.get(metadata_id, []):
+            if record.field is MetadataField.TAGS:
+                continue
+            own = (meta.field_sources or {}).get(str(record.field))
+            _, spans = unmask_value(record.original, meta.raw or {}, record.field, own, options, lexicon=lexicon)
+            if any(span.reason == UNEQUAL_SOURCE_REASON for span in spans):
+                found.add(metadata_id)
+                break
+    return found
 
 
 def _single_archive_tags(rows: Sequence[Mapping[str, object]]) -> bool:
@@ -1875,6 +1928,7 @@ MOVIE_TARGETS: dict[str, Callable[[Repository, LineageStore, SourcesStore | None
     "rescue-reissue-page": _rescue_reissue_films,
     "translate-echo": _echoed_translation_films,
     "unmask-keep-exit": _unmask_keep_films,
+    "unmask-unequal-source": _unmask_unequal_films,
 }
 ACTOR_TARGETS: dict[str, Callable[[Repository, Sequence[int]], Awaitable[set[int]]]] = {
     "actor-films-cap-rest": _truncated_sougouwiki,
