@@ -79,16 +79,60 @@ async def test_delete_mapping_restores_films_scraped_after_it_from_snapshots(
 ) -> None:
     """映射之后才刮的片没有改动记录, 按快照里的原文还原; 快照里另有写法得出同一类别的不删."""
     await _map(client)
-    await repo.upsert_metadata("GRW-1", tags=["NTR"], raw={"javdb": {"tags": [ALIAS]}})
-    await repo.upsert_metadata("GRW-2", tags=["NTR"], raw={"javdb": {"tags": ["寝取り、寝取られ"]}})
+    source = {"tags": "javdb"}
+    await repo.upsert_metadata("GRW-1", tags=["NTR"], raw={"javdb": {"tags": [ALIAS]}}, field_sources=source)
+    await repo.upsert_metadata(
+        "GRW-2", tags=["NTR"], raw={"javdb": {"tags": ["寝取り、寝取られ"]}}, field_sources=source
+    )
     both: dict[str, dict[str, object]] = {"javdb": {"tags": [ALIAS]}, "dmm": {"tags": ["寝取り、寝取られ"]}}
-    await repo.upsert_metadata("GRW-3", tags=["NTR"], raw=both)
+    await repo.upsert_metadata("GRW-3", tags=["NTR"], raw=both, field_sources=source)
 
     assert (await client.delete("genres/mappings", params={"source_name": ALIAS})).status_code == 200
 
     assert await _tags(repo, "GRW-1") == [ALIAS]
     assert await _tags(repo, "GRW-2") == ["NTR"]
     assert await _tags(repo, "GRW-3") == ["NTR"]  # 另一站的写法本来就得出它, 不知道取的是哪一站, 不动
+
+
+async def test_old_nfo_and_other_sites_snapshots_are_no_evidence(client: AsyncClient, repo: Repository) -> None:
+    """旧 NFO 快照不算依据; 只有标签字段当前来源站的快照能说明标签从哪个写法来."""
+    await _map(client)
+    nfo: dict[str, dict[str, object]] = {"local_nfo": {"tags": [ALIAS]}, "dmm": {"tags": ["剧情"]}}
+    await repo.upsert_metadata("GRN-1", tags=["NTR"], raw=nfo, field_sources={"tags": "dmm"})
+    await repo.upsert_metadata("GRN-2", tags=["NTR"], raw=nfo, field_sources={"tags": "local_nfo"})
+    other: dict[str, dict[str, object]] = {"javdb": {"tags": [ALIAS]}, "dmm": {"tags": ["剧情"]}}
+    await repo.upsert_metadata("GRN-3", tags=["NTR"], raw=other, field_sources={"tags": "dmm"})
+
+    assert (await client.delete("genres/mappings", params={"source_name": ALIAS})).status_code == 200
+
+    for number in ("GRN-1", "GRN-2", "GRN-3"):
+        assert await _tags(repo, number) == ["NTR"]
+
+
+async def test_a_record_is_ignored_once_the_tags_were_rewritten(client: AsyncClient, repo: Repository) -> None:
+    await repo.upsert_metadata("GRS-1", tags=[ALIAS, "剧情"])
+    await _map(client, action="attr")
+    await _converge(repo)
+    await repo.upsert_metadata("GRS-1", tags=["剧情", "巨乳"])  # 重刮重写, 不留改动记录
+
+    await _revert_latest(client)
+
+    assert await _tags(repo, "GRS-1") == ["剧情", "巨乳"]
+
+
+async def test_changing_a_mapping_moves_converged_films_to_the_new_category(
+    client: AsyncClient, repo: Repository
+) -> None:
+    await repo.upsert_metadata("GRC-1", tags=[ALIAS, "剧情"])
+    await repo.upsert_metadata("GRC-2", tags=["NTR"])
+    await _map(client)
+    await _converge(repo)
+    assert await _tags(repo, "GRC-1") == ["NTR", "剧情"]
+
+    await _map(client, action="attr")
+
+    assert await _tags(repo, "GRC-1") == ["剧情"]
+    assert await _tags(repo, "GRC-2") == ["NTR"]
 
 
 async def test_revert_brings_back_a_dropped_attribute_tag(client: AsyncClient, repo: Repository) -> None:

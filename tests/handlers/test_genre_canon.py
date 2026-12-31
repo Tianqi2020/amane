@@ -159,6 +159,18 @@ async def test_canonicalize_syncs_nfo_only_for_user_tasks_with_the_setting_on(
     assert meta is not None and task.payload["metadata_ids"] == [meta.id]
 
 
+async def test_canonicalize_removes_maker_named_tags_from_nfo(repo: Repository) -> None:
+    """与厂牌同名的标签不是按模板生成的, NFO 里也要删."""
+    await repo.upsert_metadata("NFM-001", tags=["ながえSTYLE", "剧情"], studio="ながえSTYLE")
+    hot = HotSettings.model_validate({"facet_dedup": {"sync_nfo": True}})
+    handler = GenreCanonicalizeHandler(repo, hot, translator=None, judge=None)
+
+    await handler.handle(GenreCanonicalizePayload(use_llm=False, sync_nfo=True))
+
+    [task] = await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC])
+    assert [(r["old"], r["new"]) for r in task.payload["renames"]] == [("ながえSTYLE", "")]
+
+
 async def test_canonicalize_never_creates_nfo_sync_tasks_on_its_own(repo: Repository) -> None:
     await _seed(repo, FILMS)
     await _handler(repo).handle(GenreCanonicalizePayload(use_llm=False))

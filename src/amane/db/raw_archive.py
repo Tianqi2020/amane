@@ -467,8 +467,8 @@ def read_field_changes(kind: str, subject_id: int, limit: int) -> list[dict[str,
     return found[:limit]
 
 
-def read_field_changes_of(kind: str, field: str, source: str) -> Iterator[dict[str, Any]]:
-    """(fork) 某类对象某个字段、某个来源的全部改前改后记录, 旧的在前; 读不了的行跳过."""
+def read_field_changes_of(kind: str, field: str) -> Iterator[dict[str, Any]]:
+    """(fork) 某类对象某个字段的全部改前改后记录 (各来源), 旧的在前; 读不了的行跳过."""
     directory = _archive_dir
     if directory is None:
         return
@@ -482,5 +482,5 @@ def read_field_changes_of(kind: str, field: str, source: str) -> Iterator[dict[s
                     row = json.loads(line)
                 except ValueError:
                     continue
-                if row.get("kind") == kind and row.get("field") == field and row.get("source") == source:
+                if row.get("kind") == kind and row.get("field") == field:
                     yield row

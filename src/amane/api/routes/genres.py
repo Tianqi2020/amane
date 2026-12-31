@@ -318,7 +318,7 @@ async def delete_genre_mapping(
     source = source_name.strip()
     existing = (await repo.get_genre_mappings([genre_key(source)])).get(genre_key(source))
     names = [source, *(existing.raw_names if existing is not None else [])]
-    revert = await prepare_revert(repo, tag_target(config.hot), [genre_key(name) for name in names])  # (fork)
+    revert = await prepare_revert(repo, config.hot, [genre_key(name) for name in names])  # (fork)
     removed = await repo.delete_manual_genre_mappings(names)
     if not removed:
         raise HTTPException(status_code=404, detail="这个写法没有人工判定")
@@ -352,8 +352,9 @@ async def delete_genre_mapping(
 
 
 @router.put("/mappings", status_code=204)
-async def set_genre_mapping(req: GenreMappingRequest, repo: RepoDep, request: Request) -> None:
-    """人工判定一个标签写法 (写成手动行, 之后自动写入不再覆盖). 对库里已有影片的生效由 ``genre_canonicalize`` 任务按标签重算.
+async def set_genre_mapping(req: GenreMappingRequest, repo: RepoDep, config: ConfigDep, request: Request) -> None:
+    """人工判定一个标签写法 (写成手动行, 之后自动写入不再覆盖). 对库里已有影片的生效由 ``genre_canonicalize`` 任务按标签重算;
+    (fork) 改判已有的映射时, 按旧映射换过标签的影片在这里直接改成新判定 (任务只看现有标签, 算不回来).
 
     待审行记的是翻译后的名字: 同一判定也写到它的原文上 (影片上可能还是原文, 没有译名时下次刮削也照办).
     """
@@ -375,6 +376,8 @@ async def set_genre_mapping(req: GenreMappingRequest, repo: RepoDep, request: Re
         names.extend(existing.raw_names)
     keys = [genre_key(name) for name in names]
     before = await repo.get_genre_mappings(keys)  # (fork)
+    decided = [key for key, row in before.items() if row.action is not GenreMappingAction.REVIEW]  # (fork)
+    revert = await prepare_revert(repo, config.hot, keys) if decided else None
     for name in dict.fromkeys(names):
         await repo.set_genre_mapping(
             name,
@@ -390,6 +393,8 @@ async def set_genre_mapping(req: GenreMappingRequest, repo: RepoDep, request: Re
         await repo.record_genre_change(
             LOG_MAPPING, request_actor(request), row.source_name, mapping_row(old) if old else None, mapping_row(row)
         )
+    if revert is not None:  # (fork)
+        await _restore_films(repo, config, revert)
 
 
 async def _restore_films(repo: RepoDep, config: ConfigDep, revert: MappingRevert) -> None:
@@ -455,7 +460,9 @@ async def revert_genre_change(change_id: int, repo: RepoDep, config: ConfigDep, 
     image = item.before or item.after
     if image is None:
         raise _conflict("这条记录不全, 撤不了")
-    revert = await prepare_revert(repo, tag_target(config.hot), [image["match_key"]])
+    current = (await repo.get_genre_mappings([image["match_key"]])).get(image["match_key"])
+    raw_names = [*(current.raw_names if current is not None else ()), *(image.get("raw_names") or ())]
+    revert = await prepare_revert(repo, config.hot, [image["match_key"], *(genre_key(n) for n in raw_names)])
     try:
         previous = await repo.restore_genre_mapping(image["match_key"], item.before, expect=item.after)
     except UndoConflictError as exc:

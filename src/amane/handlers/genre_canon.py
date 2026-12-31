@@ -28,7 +28,13 @@ from ..db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
 from ..enums import GenreMappingAction, GenreMappingOrigin, Language, MetadataField
 from ..llm.genre_judge import GenreJudge, GenreVerdict, JudgeItem
 from ..llm.protocol import Translator
-from ..parsing.generated_tags import NfoTagRules, clean_imported_tags, is_maker_tag, split_glued_tag
+from ..parsing.generated_tags import (
+    NfoTagRules,
+    clean_imported_tags,
+    is_generated_tag,
+    is_maker_tag,
+    split_glued_tag,
+)
 from ..parsing.genre_canon import (
     LEARNED_MAPPING_REASON,
     Decision,
@@ -466,10 +472,10 @@ class GenreCanonService:
                 out.setdefault(final)
         return list(out)
 
-    def tag_renames(self, tags: Sequence[str], cleaned: Collection[str]) -> list[FacetRename]:
+    def tag_renames(self, tags: Sequence[str], cleaned: Collection[str], number: str = "") -> list[FacetRename]:
         """(fork) 已 ``resolve`` 后, 这部片的每个标签换成了什么 (NFO 同步用; ``new`` 为空是删掉).
 
-        清洗步骤丢掉的生成型标签不算: NFO 里同样字面的元素可能是按模板生成的.
+        清洗步骤丢掉的生成型标签不算: NFO 里同样字面的元素可能是按模板生成的. 因与厂牌同名丢掉的不是按模板生成的, 算删掉.
         """
         out: list[FacetRename] = []
         for tag in tags:
@@ -477,6 +483,8 @@ class GenreCanonService:
                 targets = self.apply([tag])
             elif (parts := split_glued_tag(tag)) is not None:
                 targets = self.apply([p for p in parts if p in self._resolved])
+            elif not is_generated_tag(tag, self._rule_sets, number):
+                targets = []
             else:
                 continue
             if targets != [tag]:
@@ -644,7 +652,7 @@ class GenreCanonicalizeHandler(TaskHandler[GenreCanonicalizePayload, GenreCanoni
                     else:
                         film_counts.attr_dropped += 1
                 final = service.apply(cleaned[film.metadata_id], film_counts)
-                renamed[film.metadata_id] = service.tag_renames(film.tags, kept_raw)  # (fork)
+                renamed[film.metadata_id] = service.tag_renames(film.tags, kept_raw, film.number)  # (fork)
                 if not final:
                     # (fork) 一个不剩 (全是属性词或被治理规则屏蔽): 库里的标签不改成空, 交离线刮削按字段链换站
                     # (``aggregate/tag_fallback.py``); 这里只有库里的标签, 拿不到别的站的快照.

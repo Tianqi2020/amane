@@ -328,17 +328,19 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                 for meta in (await session.exec(select(Metadata).where(col(Metadata.id).in_(part)))).all():
                     if meta.id is None:
                         continue
-                    raw_tags = [
-                        tag
-                        for payload in current_sources(meta.raw).values()
-                        for tag in (payload.get("tags") or [])
-                        if isinstance(tag, str)
-                    ]
+                    by_site = {
+                        site: [tag for tag in (payload.get("tags") or []) if isinstance(tag, str)]
+                        for site, payload in current_sources(meta.raw).items()
+                    }
+                    online = {site: tags for site, tags in by_site.items() if site.split(":", 1)[0] != "local_nfo"}
+                    raw_tags = [tag for tags in by_site.values() for tag in tags]
                     films.append(
                         TagFilmRaw(
                             metadata_id=meta.id,
                             tags=list(meta.tags),
                             raw_tags=raw_tags,
+                            online_raw_tags=[tag for tags in online.values() for tag in tags],
+                            source_raw_tags=online.get(meta.field_sources.get("tags", ""), []),
                             number=meta.number,
                             genre_codes=parse_genre_codes((meta.raw.get("javlibrary") or {}).get("genre_codes")),
                             makers=[m for m in (meta.studio, meta.publisher) if m],

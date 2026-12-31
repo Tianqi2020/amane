@@ -180,7 +180,7 @@ function ReviewRow({
   const decide = useMutation({
     ...setGenreMappingMutation(),
     onSuccess: () => {
-      // 判定写成手动行后, 对挂这个标签的影片重算并写库 (不碰 NFO).
+      // 判定写成手动行后, 对挂这个标签的影片重算并写库 (NFO 按设置跟上).
       submit.mutate({
         body: {
           type: "genre_canonicalize",

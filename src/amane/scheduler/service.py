@@ -13,7 +13,8 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from .. import failures  # (fork)
-from ..db.models import Library, MediaFileStatus, TaskType
+from ..db.models import Library, MediaFileStatus, TaskType, system_cancel_error
+from ..db.raw_archive import record_field_change  # (fork)
 from ..enums import LibraryAutomation, LibraryIngest
 from ..events import EventBus, EventType
 from ..handlers._common import (
@@ -861,7 +862,9 @@ class WatcherService:
             return False
         return await media_file_size(dest) != media.size
 
-    async def _keep_occupant(self, media: MediaFile, occupant: MediaFile, library_id: int) -> None:
+    async def _keep_occupant(
+        self, media: MediaFile, occupant: MediaFile, library_id: int, *, renumbered: bool = False
+    ) -> None:
         """(fork) 移动的目标路径已登记着另一行: 不凭移动事件删任何一行.
 
         那一行可能就是这份文件 (整理或扫描先登记了), 也可能是用新文件原位替换, 它的刮削关联要留着.
@@ -876,8 +879,16 @@ class WatcherService:
             and await asyncio.to_thread(probe_path, occupant.path) is Presence.PRESENT
             and (await confirm_missing({0: media.path}, root)).absent
         ):
-            await inherit_scrape(self._repo, occupant, media)
-            await self._delete_row(media)
+            # (fork) 目标名上是另一个番号时, 原行挂的影片不跟过去, 只带指纹与版本标记.
+            await inherit_scrape(self._repo, occupant, media, identity=not renumbered)
+            if await self._delete_row(media) and renumbered:
+                logger.info(
+                    "renumbered row merged into the row already at the new path",
+                    media_file_id=media.id,
+                    metadata_id=media.metadata_id,
+                    src=media.path,
+                    dest=occupant.path,
+                )
         else:
             self._removals.submit(library_id, media.path)
         # 目标路径一并核对: 文件在, 大小变了就排扫描更新 (见 ``_sync_replaced``).
@@ -897,18 +908,41 @@ class WatcherService:
                 logger.info("late move ignored, row matches current file", path=src_str, media_file_id=media.id)
                 return await asyncio.to_thread(probe_path, dest) is not Presence.PRESENT
             assert media.id is not None
-            write = await self._repo.update_media_file_path(media.id, dest_str)
-            number = self._new_number(media, src, dest) if write.updated is not None else None  # (fork)
+            # (fork) 改名换没换番号: 比的是行现在挂着的影片, 行上没记番号时也一样.
+            film = await self._repo.get_metadata(media.metadata_id) if media.metadata_id is not None else None
+            current = film.number if film is not None else media.number
+            number = self._new_number(media, src, dest)
+            if number is not None and current is not None and number.casefold() == current.casefold():
+                number = None
             # (fork) 文件名没命中任何番号规则时解析器拿清理后的文件名顶数: 不能据此解绑.
             unrecognised = number is not None and not self._names_a_number(dest)
             if unrecognised:
                 number = None
-            if number is not None:
+            # (fork) 整理没收尾或转码换到一半时文件名是程序在改, 只改路径, 不重认番号 (与删行的条件一致).
+            if number is not None and await self._repo.has_unfinished_move(media.id):
+                number = None
+            write = await self._repo.update_media_file_path(media.id, dest_str)
+            if write.updated is not None and number is not None:
+                if media.metadata_id is not None:  # (fork) 解绑前挂的影片留一条记录, 找得回来
+                    record_field_change(
+                        kind="media_file",
+                        subject_id=media.id,
+                        subject=current,
+                        field="metadata_id",
+                        before=media.metadata_id,
+                        after=None,
+                        source="watch_rename",
+                    )
+                # (fork) 用户手动跳过的文件仍是跳过.
+                skipped = media.status is MediaFileStatus.SKIP
                 await self._repo.update_media_file(
-                    media.id, number=number, metadata_id=None, status=MediaFileStatus.PENDING
+                    media.id,
+                    number=number,
+                    metadata_id=None,
+                    status=MediaFileStatus.SKIP if skipped else MediaFileStatus.PENDING,
                 )
         if write.occupant is not None:
-            await self._keep_occupant(media, write.occupant, library_id)
+            await self._keep_occupant(media, write.occupant, library_id, renumbered=number is not None)
             return True
         updated = write.updated
         if updated is not None and dest.suffix.lower() in POINTER_EXTENSIONS:
@@ -920,12 +954,12 @@ class WatcherService:
         if updated is not None and number is not None:  # (fork)
             await self._scrape_renumbered(media, dest, number, library)
         if unrecognised:  # (fork)
-            logger.warning("renamed file has no recognisable number, kept", path=dest_str, number=media.number)
+            logger.warning("renamed file has no recognisable number, kept", path=dest_str, number=current)
             failures.item(
                 _UNRECOGNISED_RENAME,
                 media.id,
                 "{n} 个文件改名后认不出番号, 没动",
-                f"{dest.name} (仍按 {media.number})",
+                f"{dest.name} (仍按 {current})" if current is not None else dest.name,
                 hint="要换番号, 请把文件名改成带番号的写法",
             )
         elif updated is not None and self._names_a_number(dest):
@@ -949,12 +983,29 @@ class WatcherService:
         return number
 
     async def _scrape_renumbered(self, media: MediaFile, dest: Path, number: str, library: Library | None) -> None:
-        """(fork) 换了番号的行: 原影片剩下的分段重判片长, 按库设置排新番号的刮削. 行本身与文件属性 (字幕、手选排布) 保留."""
+        """(fork) 换了番号的行: 撤掉旧番号还没开始的刮削和指着旧影片的待审, 原影片剩下的分段重判片长, 按库设置排新番号的刮削.
+
+        行本身与文件属性 (字幕、手选排布) 保留. ``media`` 是改之前的行.
+        """
         assert media.id is not None
-        logger.info("file renamed to another number", media_file_id=media.id, old=media.number, new=number)
+        logger.info(
+            "file renamed to another number",
+            media_file_id=media.id,
+            metadata_id=media.metadata_id,
+            old=media.number,
+            new=number,
+            src=media.path,
+            dest=str(dest),
+        )
+        queued = await self._repo.queued_scrape_tasks_for_files([media.id])
+        await self._repo.fail_queued_tasks(
+            error=system_cancel_error("文件改了番号"), task_ids=[task.id for task in queued if task.id is not None]
+        )
+        await self._repo.drop_pending_reviews_of_file(media.id)
         config = self._video_info() if self._video_info is not None else None
         await recheck_after_removal(self._repo, config, [media.metadata_id])
-        if library is not None and library.automation == LibraryAutomation.SCRAPE:
+        scrape = library is not None and library.automation == LibraryAutomation.SCRAPE
+        if scrape and media.status is not MediaFileStatus.SKIP:
             await self._submit_scrape(media.id, dest, number)
         request_scan_alert_rebuild_soon(self._repo, alert_sink())
 
