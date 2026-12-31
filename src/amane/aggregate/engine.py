@@ -3922,8 +3922,8 @@ def _rule_reviews(state: ExecutionState) -> list[dict[str, Any]]:
     elif (gap := conflicting_minutes(state.usable, state.edition_facts)) is not None:  # (fork)
         runtimes = {
             key: data.runtime
-            for key, data in evidence_snapshots(state.usable).items()
-            if data is not None and data.runtime
+            for key, data in evidence_snapshots({k: v for k, v in state.usable.items() if v is not None}).items()
+            if data.runtime
         }
         minutes = (state.edition_facts.seconds or 0) / 60
         listed = ", ".join(f"{key} {value} 分" for key, value in runtimes.items())

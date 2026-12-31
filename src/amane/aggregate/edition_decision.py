@@ -357,10 +357,13 @@ FILE_CONFLICT_TEXT = "文件与各来源片长冲突"
 """版次待审理由里认这一类的文字."""
 
 
-def conflicting_minutes(snapshots: Mapping[str, MediaMetadata], facts: EditionFacts | None) -> int | None:
+def conflicting_minutes(snapshots: Mapping[str, MediaMetadata | None], facts: EditionFacts | None) -> int | None:
     """(fork) 文件片长与网上每一个来源的片长都不贴合 (``tight_window``) 时, 比最接近的那个长 (正) / 短 (负) 多少分钟; 有一个贴合、
     或两边缺片长时返回 ``None``. 这种片不自动下版本结论, 转待审."""
-    runtimes = [d.runtime for d in evidence_snapshots(snapshots).values() if d is not None and d.runtime]
+    present = {
+        key: data for key, data in snapshots.items() if data is not None
+    }  # 引擎的 ``state.usable`` 里没取到的站是 None
+    runtimes = [d.runtime for d in evidence_snapshots(present).values() if d.runtime]
     if facts is None or not facts.seconds or not runtimes:
         return None
     minutes = facts.seconds / 60
