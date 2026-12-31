@@ -105,7 +105,7 @@ class ConnectionLog:
         """(fork) 换了新 cookie: 之前没登录上的观察说的是旧 cookie, 不再当现状 (历史保留)."""
         with self._lock:
             latest = self._latest.get(site)
-            if latest is None or latest.state in (LOGGED_IN, KEY_OK):
+            if latest is None or latest.state != LOGGED_OUT:  # 接口密钥的结论与 cookie 无关, 「未知」本来就不当未登录
                 return
             del self._latest[site]
         self._save()
