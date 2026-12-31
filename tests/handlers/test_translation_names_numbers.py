@@ -226,6 +226,6 @@ def test_voided_text_recorded_before_the_term_table_grew() -> None:
 def test_nickname_inside_a_work_title_is_not_a_rewritten_name() -> None:
     """285: 作品名『セフレちゃん かすみ …』译成「炮友小妹」是对的."""
     assert "name_rewritten" not in _codes(
-        "『炮友小妹 香澄』上榜。", "『セフレちゃん かすみ ー会えば』がランクイン。", bio=True
+        "『炮友小妹 香澄』上榜, 佳澄酱。", "『セフレちゃん かすみ ー会えば』がランクイン。", bio=True
     )
     assert "name_rewritten" in _codes("赛芙蕾酱来了。", "セフレちゃんが来た。", bio=True)
