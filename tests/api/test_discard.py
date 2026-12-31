@@ -742,8 +742,11 @@ async def test_released_data_pack_task_holds_its_type_again_after_a_cold_start(
     async def ran_and_held() -> bool:
         task = await repo.get_task(first.json()["task_id"])
         assert task is not None
-        held = (await client.get("tasks/worker")).json()["held_types"]
-        return task.status in (TaskStatus.DONE, TaskStatus.FAILED) and "discard_data_pack" in held
+        state = (await client.get("tasks/worker")).json()
+        seen = (task.status, task.error, state)
+        assert task.status in (TaskStatus.DONE, TaskStatus.FAILED), seen
+        assert "discard_data_pack" in state["held_types"], seen
+        return True
 
     assert await await_for(ran_and_held, timeout=LOAD_TOLERANT_TIMEOUT)
 
