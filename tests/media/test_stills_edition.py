@@ -442,7 +442,7 @@ async def test_official_set_shorter_than_listed_takes_dmm_large_stills_from_a_fa
 
     async def pick(listed: dict[str, list[str]]) -> str | None:
         got = await pick_still_set(listed, list(listed), pool.download, pool.known_path)
-        return None if got is None else got.key
+        return got[0]
 
     with patch("amane.media.still_choice.is_official", lambda key: key != "javbus"):
         assert await pick(urls) == "javbus"

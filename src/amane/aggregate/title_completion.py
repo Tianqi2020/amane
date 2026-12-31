@@ -73,6 +73,10 @@ def complete_title(
         return None
     for key, other in candidates:
         other_key = _body_key(other)
-        if (key in whole or not is_truncated(other)) and _starts(other_key, best_key) and _adds_text(best_key, other_key, names):
+        if (
+            (key in whole or not is_truncated(other))
+            and _starts(other_key, best_key)
+            and _adds_text(best_key, other_key, names)
+        ):
             best, best_key = (key, other), other_key
     return best

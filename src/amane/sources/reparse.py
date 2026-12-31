@@ -99,6 +99,12 @@ _ENGINE_FIELDS = ("edition", "edition_candidates", "cdn_probe", "same_number_che
 """解析代码本身不产出 (由引擎或探测补进快照) 的字段: 新结果里没有时沿用旧值."""
 
 
+#: (fork) Q521 新加进重新解析的来源: 只许重读原来那一页. 同号两个商品的页面都存着时, 回放会挑到另一个 (ABP-696 换成 DOD 版).
+_SAME_PAGE_SITES = frozenset(
+    {"dmm", "wayback_dmm", "javdb", "javlibrary", "javbus", "avbase", "deeps", "javdatabase", "jptt"}
+)
+
+
 class PageNotStored(RequestError):
     """爬虫要的网址在这份快照的存档网页里没有."""
 
@@ -402,6 +408,11 @@ async def reparse_payload(
     result.number = old.number
     if result.source_url:
         result.source_url = normalize_detail_url(result.source_url)
+    before_url = old.source_url if name in _SAME_PAGE_SITES else None
+    if before_url and result.source_url and url_key(normalize_detail_url(before_url)) != url_key(result.source_url):
+        return Outcome("kept", "详情页变了: 读到的不是原来那一页")
+    if old.series_works and not result.series_works:  # (fork) 系列页的作品清单不在存档页里, 丢了系列就过不了闸
+        result.series_works = old.series_works
     for key in _ENGINE_FIELDS:
         if key in old.model_fields_set and key not in result.model_fields_set:
             setattr(result, key, getattr(old, key))
