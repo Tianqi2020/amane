@@ -123,7 +123,7 @@ async def test_refusal_asks_backup_with_the_same_prompts_and_keeps_its_answer(
         ("claude-opus-5-5", None),
     ]
     assert fake.calls[0][2:] == fake.calls[1][2:]  # system 与 user 逐字相同
-    assert recorder.summary() == "改用备用型号 1 次（成功 1 次）"
+    assert recorder.summary() == "改用备用型号 1 次（备用答出 1 次）"
     [kept] = _rows(tmp_path, "rulings")
     assert kept["model"] == "claude_cli/claude-opus-5-5"
     assert kept["fallback_from"] == call_signature(config).model
@@ -288,7 +288,7 @@ async def test_task_result_counts_backup_uses(monkeypatch: pytest.MonkeyPatch) -
             return TaskResult(success=True, result={})
 
     result = await task_issues.run_collecting(_Handler(), {})  # type: ignore[arg-type]
-    assert result.as_dict() == {"llm_fallbacks": "改用备用型号 1 次（成功 1 次）"}
+    assert result.as_dict() == {"llm_fallbacks": "改用备用型号 1 次（备用答出 1 次）"}
 
 
 @pytest.mark.asyncio(loop_scope="function")
