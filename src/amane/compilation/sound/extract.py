@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from ...concurrency.detached import start_detached
 from ...transcode.process import ToolFailed, Watched
-from .prints import RATE, PrintBuilder
+from .prints import RATE, NoSound, PrintBuilder
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -76,6 +76,8 @@ def _take(command: list[str], watched: Watched) -> SoundPrint:
         complaint = errors.read().decode("utf-8", errors="replace").strip()
     if watched.stuck.is_set():
         raise ReadStalled
+    if code != 0 and "matches no streams" in complaint:  # (fork, Q422) 没有音轨: 不是工具出错
+        raise NoSound("视频里没有音轨")
     if code != 0 and not watched.stop.is_set():
         raise ToolFailed(complaint[-_TAIL:] or f"返回错误 {code}")
     return builder.finish()

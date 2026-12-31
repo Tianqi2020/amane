@@ -13,6 +13,7 @@ from ...scheduler.interactive import interactive_priority
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.compilation_detail import (
     CompilationLinkEdit,
+    CompilationSoundFailure,
     CompilationSoundStatus,
     CompilationStatus,
     CompilationSyncResponse,
@@ -78,7 +79,9 @@ async def recheck_movie_sound(metadata_id: int, config: ConfigDep, runtime: Runt
 
 @router.get("/sound")
 async def compilation_sound_status(runtime: RuntimeDep) -> CompilationSoundStatus:
-    status = await _sound(runtime).status()
+    service = _sound(runtime)
+    status = await service.status()
+    failures = sorted((await service.store.failures()).items())  # (fork, Q422)
     return CompilationSoundStatus(
         phase=status.phase,
         number=status.number,
@@ -86,6 +89,10 @@ async def compilation_sound_status(runtime: RuntimeDep) -> CompilationSoundStatu
         size=status.usage.size,
         waiting=status.waiting,
         asked=status.asked,
+        failed=[
+            CompilationSoundFailure(number=film, part=part, reason=f.reason, tried_at=f.tried_at)
+            for (film, part), f in failures
+        ],
     )
 
 
