@@ -131,7 +131,7 @@ class EditionLookup:
         stmt = text(
             f"SELECT {VIDEO_COLS} FROM derived_video WHERE maker_id = :maker "
             "AND release_date >= :since AND release_date <= :until AND title_ja IS NOT NULL "
-            "ORDER BY release_date ASC NULLS LAST, content_id, service_code LIMIT 400"
+            "ORDER BY release_date ASC NULLS LAST, content_id, service_code"  # (fork) 时间窗已限定范围, 不按行数截
         )
         result = await self.session.execute(
             stmt,

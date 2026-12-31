@@ -1,4 +1,14 @@
-import { AspectRatio, Box, Card, Center, Checkbox, Group, Stack, Text } from "@mantine/core";
+import {
+  AspectRatio,
+  Box,
+  Card,
+  Center,
+  Checkbox,
+  Group,
+  Stack,
+  Text,
+  Tooltip,
+} from "@mantine/core";
 import { DeleteDiscardedDataButton } from "@/components/metadata/discarded-data-delete"; // (fork)
 import { IconUser } from "@tabler/icons-react";
 import { Link } from "@tanstack/react-router";
@@ -139,15 +149,11 @@ export const PosterCard = memo(function PosterCard({
             {item.number}
           </Text>
           {/* (fork) 标题固定占两行、演员行没有也占位: 同一行卡片等高. */}
-          <Text
-            size="xs"
-            c="dimmed"
-            lineClamp={2}
-            title={title || undefined}
-            style={{ minHeight: "2lh" }}
-          >
-            {title}
-          </Text>
+          <Tooltip label={title} disabled={!title}>
+            <Text size="xs" c="dimmed" lineClamp={2} style={{ minHeight: "2lh" }}>
+              {title}
+            </Text>
+          </Tooltip>
           {actorsLabel ? (
             <Group gap={5} wrap="nowrap" align="center" title={actorsLabel}>
               <Box

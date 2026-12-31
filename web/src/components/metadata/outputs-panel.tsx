@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import { listOutputsOptions } from "@/client/@tanstack/react-query.gen";
 import type { OutputItem } from "@/client/types.gen";
 import { toneColor } from "@/lib/ui-colors";
+import { QueryError } from "@/components/common/query-error";
 import { SortableTh } from "@/components/common/sortable-th";
 import { useLocalSort, useSortedRows, type SortAccessors } from "@/lib/table-sort";
 import { formatFileSize } from "@/lib/utils";
@@ -45,17 +46,27 @@ function staleLabel(t: TFunction<"dataUsage">, item: OutputItem): string {
 
 /** 影片详情「已写到 NAS」: 这部片现在应在 NAS 上的文件 (清单里应有东西的当前行, 不含删除 / 挪走 / 撤回), 写它的任务号与最近一次核对的状态. 折叠, 展开才列表. */
 export function OutputsPanel({ metadataId }: { metadataId: number }) {
-  const { t } = useTranslation("dataUsage");
+  const { t } = useTranslation(["dataUsage", "common"]);
   const [open, setOpen] = useState(false);
-  const { data } = useQuery({
+  const query = useQuery({
     ...listOutputsOptions({
       query: { metadata_id: metadataId, present_only: true, limit: 200 },
     }),
     retry: false,
   });
+  const { data } = query;
   const { sortBy, order, onSort } = useLocalSort("outputs", SORT_FIELDS);
   const rawItems = data?.items ?? [];
   const items = useSortedRows(rawItems, SORT_ACCESSORS, sortBy, order);
+  if (query.isError && data === undefined) {
+    return (
+      <QueryError
+        error={query.error}
+        title={`${t("outputs.detailTitle")}: ${t("common:status.error")}`}
+        onRetry={() => void query.refetch()}
+      />
+    );
+  }
   if (items.length === 0) return null;
   const problems = items.filter((i) => i.check_status != null && i.check_status !== "ok").length;
 

@@ -9,7 +9,7 @@ from sqlalchemy import func
 from sqlmodel import col, select
 
 from ..models import Actor, Metadata, Resource, ScrapeProvenance, Task, TaskStatus, TaskType
-from .base import RepositoryMixinBase
+from .base import RepositoryMixinBase, chunks
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,10 +92,16 @@ class SourcesBackfillRepoMixin(RepositoryMixinBase):
             stmt = select(Metadata.id, Metadata.number, Metadata.updated_at, Metadata.raw).where(
                 col(Metadata.id) > after_id
             )
+            stmt = stmt.order_by(col(Metadata.id))
             if ids:
-                stmt = stmt.where(col(Metadata.id).in_(list(ids)))
-            stmt = stmt.order_by(col(Metadata.id)).limit(limit)
-            rows = (await session.exec(stmt)).all()
+                rows: list[Any] = []
+                for part in chunks(sorted(i for i in set(ids) if i > after_id)):  # 批按 id 升序, 凑够一页就停
+                    rows.extend((await session.exec(stmt.where(col(Metadata.id).in_(part)).limit(limit))).all())
+                    if len(rows) >= limit:
+                        break
+                rows = rows[:limit]
+            else:
+                rows = list((await session.exec(stmt.limit(limit))).all())
         return [BackfillMetadataRow(int(r[0]), r[1], r[2], dict(r[3] or {})) for r in rows if r[0] is not None]
 
     async def recheck_context(self, ids: Collection[int]) -> dict[int, RecheckContext]:

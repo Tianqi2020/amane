@@ -62,6 +62,16 @@ export function DownloadCloud({ item }: { item: DownloadItem }) {
   const { t } = useTranslation("cloud115");
   const { download, fetchCloud } = useTransferActions();
   const job = item.transfer;
+  const askHandOver = () => {
+    void confirm({
+      title: t("cloudDownload.action"),
+      message: t("cloudDownload.confirm", { count: 1 }),
+      confirmLabel: t("cloudDownload.action"),
+      danger: false,
+    }).then((ok) => {
+      if (ok) download.mutate({ body: { numbers: [item.number] } });
+    });
+  };
   if (job != null) {
     const stage = stageOf(job);
     const percent =
@@ -113,7 +123,7 @@ export function DownloadCloud({ item }: { item: DownloadItem }) {
       variant="light"
       leftSection={<IconCloudUp size={12} />}
       loading={download.isPending}
-      onClick={() => download.mutate({ body: { numbers: [item.number] } })}
+      onClick={askHandOver}
     >
       {t("cloudDownload.action")}
     </Button>

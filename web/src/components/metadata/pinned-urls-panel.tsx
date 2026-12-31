@@ -27,6 +27,7 @@ import {
   listPinnedUrlsQueryKey,
   setPinnedUrlMutation,
 } from "@/client/@tanstack/react-query.gen";
+import { QueryError } from "@/components/common/query-error";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { extractErrorMessage } from "@/lib/api-error";
 
@@ -37,7 +38,8 @@ export function PinnedUrlsPanel({ metadataId }: { metadataId: number }) {
   const [site, setSite] = useState<string | null>(null);
   const [url, setUrl] = useState("");
   const path = { metadata_id: metadataId };
-  const { data } = useQuery({ ...listPinnedUrlsOptions({ path }), retry: false });
+  const query = useQuery({ ...listPinnedUrlsOptions({ path }), retry: false });
+  const { data } = query;
   const refresh = () =>
     queryClient.invalidateQueries({ queryKey: listPinnedUrlsQueryKey({ path }) });
   const onError = (err: unknown) =>
@@ -60,6 +62,15 @@ export function PinnedUrlsPanel({ metadataId }: { metadataId: number }) {
     onSuccess: () => void refresh(),
     onError,
   });
+  if (query.isError && data === undefined) {
+    return (
+      <QueryError
+        error={query.error}
+        title={`${t("pinnedUrls.title")}: ${t("common:status.error")}`}
+        onRetry={() => void query.refetch()}
+      />
+    );
+  }
   if (data === undefined || (data.items.length === 0 && data.pinnable_sites.length === 0))
     return null;
 

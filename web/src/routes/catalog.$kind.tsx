@@ -7,6 +7,7 @@ import { useTranslation } from "react-i18next";
 import { z } from "zod";
 import { listFacetsOptions } from "@/client/@tanstack/react-query.gen";
 import type { FacetKind, FacetResponse, FacetSortField } from "@/client/types.gen";
+import { QueryError } from "@/components/common/query-error";
 import { BrowsePageShell } from "@/components/common/browse-page-shell";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { ListPagination } from "@/components/common/list-pagination";
@@ -131,7 +132,7 @@ function CatalogKindPage() {
   const favoriteFilter =
     search.favorite === "true" ? true : search.favorite === "false" ? false : null;
 
-  const { data, isLoading } = useQuery({
+  const query = useQuery({
     ...listFacetsOptions({
       path: { kind },
       query: {
@@ -146,6 +147,7 @@ function CatalogKindPage() {
     }),
     enabled: validKind,
   });
+  const { data, isLoading } = query;
 
   const maxCount = useMemo(
     () => Math.max(0, ...(data?.items.map((i) => i.count) ?? [0])),
@@ -277,7 +279,10 @@ function CatalogKindPage() {
         />
       }
     >
-      {isList ? (
+      {/* (fork) 读取失败且没有数据: 给错误和重试, 三种视图都不显示成空 */}
+      {query.isError && data === undefined ? (
+        <QueryError error={query.error} onRetry={() => void query.refetch()} />
+      ) : isList ? (
         <CatalogFacetTable
           // 可见集合变了就清空多选, 但组件不重挂载: 局部状态 (新建标签名) 不该被筛选动作抹掉.
           selectionScope={`${kind}:${search.q ?? ""}:${supportsFavorite ? (search.favorite ?? "") : ""}:${search.sort_by ?? "name"}:${search.order ?? "asc"}`}

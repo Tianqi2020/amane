@@ -1291,6 +1291,8 @@ class TestMetadataRepo:
         media = await repo.create_media_file(library_id=1, path="/video/BD-001.mp4", number="BD-001")
         assert media.id is not None
         await repo.update_media_file(media.id, status=MediaFileStatus.SCRAPED, metadata_id=m1.id)
+        other = await repo.upsert_metadata(number="BD-003")
+        assert other.id is not None
 
         deleted, missing = await repo.batch_delete_metadata([m1.id, m2.id, 9999])
         assert (deleted, missing) == (2, 1)
@@ -1303,6 +1305,7 @@ class TestMetadataRepo:
 
         zero, all_miss = await repo.batch_delete_metadata([8888, 7777])
         assert (zero, all_miss) == (0, 2)
+        assert await repo.get_metadata(other.id) is not None  # 名单外的不动
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_merge_metadata_entries_moves_links_and_merges_raw(self, repo: Repository):

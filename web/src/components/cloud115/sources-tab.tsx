@@ -196,7 +196,8 @@ export function Cloud115SourcesTab() {
                     row={row}
                     own={row.path === folder}
                     choices={data.choices}
-                    saving={save.isPending}
+                    // (fork) 整张规则表一起存: 重取回来之前再改会盖掉上一笔.
+                    saving={save.isPending || query.isFetching}
                     canScan={canScan && !scan.isPending}
                     onEnter={() => enter(row.path)}
                     onRule={setRule}

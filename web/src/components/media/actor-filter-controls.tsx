@@ -1,4 +1,4 @@
-import { Group, Input, NativeSelect, Text, TextInput } from "@mantine/core";
+import { Group, Input, Text, TextInput } from "@mantine/core";
 import { IconId, IconUser } from "@tabler/icons-react";
 import { Fragment, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -240,23 +240,22 @@ export function ActorFilterControls({ opened, filters, onChange }: ActorFilterCo
               getLabel={(value) => t(`actors.filmless.${value}`)}
             />
           </Input.Wrapper>
-          <NativeSelect
-            label={t("browse.overviewTranslation.filterLabel")}
-            value={filters.overview_translation ?? ""}
-            data={[
-              { value: "", label: t("search.hasFilesAny") },
-              ...ACTOR_OVERVIEW_FILTERS.map((value) => ({
-                value,
-                label: t(`browse.overviewTranslation.filter.${value}`),
-              })),
-            ]}
-            onChange={(event) =>
-              onChange({
-                overview_translation:
-                  (event.currentTarget.value as ActorOverviewFilter | "") || undefined,
-              })
-            }
-          />
+          {/* (fork) 枚举筛选统一用分段控件 */}
+          <Input.Wrapper label={t("browse.overviewTranslation.filterLabel")} size="sm" maw="100%">
+            <EnumToggle<"any" | ActorOverviewFilter>
+              ariaLabel={t("browse.overviewTranslation.filterLabel")}
+              options={["any", ...ACTOR_OVERVIEW_FILTERS]}
+              value={filters.overview_translation ?? "any"}
+              onChange={(value) =>
+                onChange({ overview_translation: value === "any" ? undefined : value })
+              }
+              getLabel={(value) =>
+                value === "any"
+                  ? t("search.hasFilesAny")
+                  : t(`browse.overviewTranslation.filter.${value}`)
+              }
+            />
+          </Input.Wrapper>
           <div className={classes.userTags}>
             <BrowseFacetPicker
               kind="user_tag"

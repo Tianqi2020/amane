@@ -1,7 +1,7 @@
 import { Accordion, Box, Button, Checkbox, Group, Stack, Text } from "@mantine/core";
 import type { ParseKeys } from "i18next";
-import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useResettingState } from "@/hooks/use-resetting-state";
 import type { RejudgeKind, RejudgePreviewItem } from "@/client/types.gen";
 import { FormModal } from "@/components/common/form-modal";
 import type { RejudgeOptions } from "./use-rejudge";
@@ -47,8 +47,9 @@ export function RejudgePreviewModal({
   onConfirm,
 }: RejudgePreviewModalProps) {
   const { t } = useTranslation("nfoReviews");
-  const [rescrape, setRescrape] = useState(false);
-  const [syncNfo, setSyncNfo] = useState(false);
+  // 关掉再开回到默认, 不带上次的勾选.
+  const [rescrape, setRescrape] = useResettingState(() => false, opened);
+  const [syncNfo, setSyncNfo] = useResettingState(() => false, opened);
   const counts = preview?.counts ?? {};
   const total = preview?.total ?? 0;
   const needsRescrape = counts.needs_rescrape ?? 0;
