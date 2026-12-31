@@ -1,10 +1,13 @@
 """duplicate_reviews: 候选 / 拦下 / 处理 / 列表."""
 
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import pytest
 
 from amane.db.models import DuplicateResolution, DuplicateReviewStatus
+from amane.db.repos import DuplicateAlreadyResolved
+from amane.handlers import duplicates
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -113,3 +116,68 @@ async def test_resolve_only_pending_keeps_user_resolution(repo: Repository) -> N
     assert again.id is not None
     closed = await repo.resolve_duplicate(again.id, DuplicateResolution.SOURCE_CHANGED, only_pending=True)
     assert closed is not None and closed.resolution is DuplicateResolution.SOURCE_CHANGED
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_hold_since_keeps_resolution_made_during_the_check(repo: Repository) -> None:
+    """(fork, Q415) 查重开始之后用户处理过: 不改回待确认; 之前处理的、程序记「来源已变」的照常改回."""
+    meta_id, (new, old) = await _seed(repo)
+    held = await repo.hold_duplicate(new, old, meta_id, "/a", "/b")
+    assert held.id is not None
+
+    since = datetime.now(UTC)
+    await repo.resolve_duplicate(held.id, DuplicateResolution.KEEP_BOTH, [old])
+    with pytest.raises(DuplicateAlreadyResolved):
+        await repo.hold_duplicate(new, old, meta_id, "/a2", "/b2", since=since)
+    kept = await repo.get_duplicate_review(held.id)
+    assert kept is not None
+    assert (kept.status, kept.resolution, kept.path) == (
+        DuplicateReviewStatus.RESOLVED,
+        DuplicateResolution.KEEP_BOTH,
+        "/a",
+    )
+
+    later = await repo.hold_duplicate(new, old, meta_id, "/a3", "/b3", since=datetime.now(UTC) + timedelta(seconds=1))
+    assert later.status is DuplicateReviewStatus.PENDING
+
+    since = datetime.now(UTC)
+    await repo.resolve_duplicate(held.id, DuplicateResolution.SOURCE_CHANGED)
+    again = await repo.hold_duplicate(new, old, meta_id, "/a4", "/b4", since=since)
+    assert again.status is DuplicateReviewStatus.PENDING
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_hold_since_skips_file_removed_during_the_check(repo: Repository) -> None:
+    """(fork, Q415) 查重期间用户选了保留旧的: 被拦下的文件行已删, 不写."""
+    meta_id, (new, old) = await _seed(repo)
+    since = datetime.now(UTC)
+    await repo.delete_media_file(new)
+    with pytest.raises(DuplicateAlreadyResolved):
+        await repo.hold_duplicate(new, old, meta_id, "/a", "/b", since=since)
+    assert (await repo.list_duplicate_reviews())[1] == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_gate_does_not_reopen_review_resolved_while_checking(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork, Q415) 交错: 整理前查重算完 → 用户在审核页处理 → 再写拦下."""
+    meta_id, (new, old) = await _seed(repo)
+    held = await repo.hold_duplicate(new, old, meta_id, "/a", "/b")
+    assert held.id is not None
+    meta = await repo.get_metadata(meta_id)
+    media = await repo.get_media_file(new)
+    other = await repo.get_media_file(old)
+    assert meta is not None and media is not None and other is not None
+
+    async def found_then_user_resolves(*_args: object, **_kwargs: object) -> list[object]:
+        assert held.id is not None
+        await repo.resolve_duplicate(held.id, DuplicateResolution.REPLACE)
+        return [other]
+
+    monkeypatch.setattr(duplicates, "find_duplicates", found_then_user_resolves)
+    with pytest.raises(DuplicateAlreadyResolved):
+        await duplicates.duplicate_gate(repo, media, meta)
+    after = await repo.get_duplicate_review(held.id)
+    assert after is not None
+    assert (after.status, after.resolution) == (DuplicateReviewStatus.RESOLVED, DuplicateResolution.REPLACE)

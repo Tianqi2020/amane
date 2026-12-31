@@ -19,7 +19,7 @@ from urllib.parse import quote, urlparse
 import structlog
 
 from ..crawlers.base import guard_site_access
-from ..net.errors import FailureReason, SourceError
+from ..net.errors import FailureReason, SendWithdrawn, SourceError
 from ..net.host_exclusive import HostExclusive
 from ..net.site_session import BUDGET_EXHAUSTED_DETAIL
 from ..transient import NETWORK_SITE_REASONS
@@ -209,7 +209,8 @@ class HttpGateway:
         except ItemFailed as exc:  # (fork) 清单页都取不到是整体连不上, 不是某一部片的事
             if exc.category in NETWORK_SITE_REASONS:
                 raise SyncStopped(StopReason.UNREACHABLE) from exc
-            raise
+            logger.warning("javlibrary list page failed", list=kind.value, page=page, result=exc.category)
+            raise SyncStopped(StopReason.PAGE_UNRECOGNIZED) from exc
         try:
             return parse_list_page(html)
         except NotAListPage as exc:
@@ -240,7 +241,10 @@ class HttpGateway:
 
     def _exclusive(self) -> HostExclusive:
         """该账号 (站点主机) 的独占段登记处: 与刮削共用同一个出站通道的那份; 通道对象没有 (测试替身) 时用本网关自己的."""
-        shared = getattr(getattr(self._client, "web_client", None), "host_exclusive", None)
+        try:
+            shared = self._client.web_client.host_exclusive
+        except AttributeError:  # 通道对象没有 (测试替身)
+            return self._own_exclusive
         return shared if isinstance(shared, HostExclusive) else self._own_exclusive
 
     @asynccontextmanager
@@ -274,7 +278,7 @@ class HttpGateway:
         站点按业务拒绝 (``ERROR`` 不是成功值) 时重新打开详情页再写一次, 只重试一次; 仍失败按 ``ItemFailed`` 记, 不当成功.
         没给 ``video_code`` (账本里没有站内编号) 时只写、不重开页面.
 
-        ``confirm`` 在每个写请求发出前调用 (重开页面要排站点限速, 含重试那次): 返回假就不发, 本方法返回假; 写成返回真."""
+        ``confirm`` 在每个写请求发出前调用 (含重试那次; 排进通道前一次, 名额、限速、过盾等完真正发出前再一次): 返回假就不发, 本方法返回假; 写成返回真."""
         if not FAVORITE_TYPE_VERIFIED:
             raise SyncStopped(StopReason.PARAMS_UNVERIFIED)
         async with self.film_segment():
@@ -289,8 +293,10 @@ class HttpGateway:
                 if confirm is not None and not await confirm():
                     return False
                 try:
-                    await self._post_write(kind, current, add=add)
+                    await self._post_write(kind, current, add=add, confirm=confirm)
                     return True
+                except SendWithdrawn:  # 排名额 / 限速 / 过盾期间取消了: 没发
+                    return False
                 except ItemFailed as failure:
                     if attempt == 2 or video_code is None or not failure.category.startswith("site_error_"):
                         raise
@@ -306,10 +312,12 @@ class HttpGateway:
             logger.info("javlibrary write ajax id refreshed")
         return detail.ajax_id
 
-    async def _post_write(self, kind: StateKind, ajax_id: str, *, add: bool) -> None:
+    async def _post_write(
+        self, kind: StateKind, ajax_id: str, *, add: bool, confirm: Callable[[], Awaitable[bool]] | None
+    ) -> None:
         url = f"{self._base}{_ADD_PATH if add else _REMOVE_PATH}"
         data = {"type": str(FAVORITE_TYPE[kind.value]), "targetid": ajax_id}
-        result = await self._guarded(url, lambda: self._client.post_form_via_solver(url, data=data))
+        result = await self._guarded(url, lambda: self._client.post_form_via_solver(url, data=data, confirm=confirm))
         if result.status in _REJECTED_STATUSES:
             raise SyncStopped(StopReason.WRITE_REJECTED)
         if 'type="password"' in result.body:

@@ -27,6 +27,8 @@ _LABEL_VARIANT = re.compile(r"^(?:tk|dk|d\d)(?P<label>[a-z]{3,})0*(?P<digits>\d+
 """版本商品在字母前缀前多出的标记; 字母前缀本身可能被截短 (``tkdvdm938`` 是 ``dvdms938`` 的特典版)."""
 _SPLIT_DIGITS = re.compile(r"^(?P<store>\d+|[a-z]_\d+)?(?P<label>[a-z]+)(?P<digits>\d{3})(?P<part>0[1-9]|[1-9]\d)$")
 """分割版的配信编号: 原片号码 3 位加分片序号 2 位."""
+_PADDED = "00"
+"""(fork) 配信编号把号码补零到 5 位, ``00`` 开头的是普通编号 (``abc00123`` 是 123 号), 不当分割版."""
 _MIN_BLOCK = 16
 _BLOCK_RATIO = 0.6
 
@@ -79,7 +81,7 @@ class _Listing:
         if (variant := _LABEL_VARIANT.match(cid)) is not None:
             listed = self.by_digits.get(variant["digits"], [])
             found = [(parts, item) for parts, item in listed if parts.prefix.startswith(variant["label"])]
-        elif (split := _SPLIT_DIGITS.match(cid)) is not None:
+        elif (split := _SPLIT_DIGITS.match(cid)) is not None and not split["digits"].startswith(_PADDED):
             key = (split["store"] or "", split["label"], split["digits"].lstrip("0") or "0")
             found = [(parts, item) for parts, item in self.by_digits.get(key[2], []) if key == parts.product]
         else:

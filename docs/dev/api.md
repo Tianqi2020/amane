@@ -23,7 +23,7 @@ HTTP 宿主与 DI 在 `app.py` / `deps.py` / `middleware.py` / `spa.py`; `routes
 | `series-folder-reviews` | `/series-folder-reviews` | 整理时因系列文件夹与系列不一致被拦下的文件; resolve 三种决定 (`keep_folder` / `accept_new` / `recheck`), 放行即入队 ORGANIZE, 处理前核对现状, 不符或仍不一致返回 409 |
 | `duplicate-reviews` | `/duplicate-reviews` | 整理时因库里已有同番号同版本 (或内容明显不同) 文件被拦下的文件, 带 Amane 写的 NFO 摘要 (旧 NFO 不读) 与按实测时长的内容比对结果; resolve 四种决定 (`replace` / `keep_old` / `keep_both` / `different_films`), 前两者移入回收目录, 放行即入队 ORGANIZE, `different_films` 把被拦下的文件重新绑定同号的另一个条目并为两个文件入队 SCRAPE (`scrape_task_ids`); 与涉及库的整理 / 删除任务互斥, 处理前核对现状, 不符返回 409 |
 | `identity-reviews` | `/identity-reviews` | 没能确认视频是不是刮到的这部片 (站与站认成不同片、片长不符) 而被整理处理器搁置的文件; resolve 的 `same` (确认同一部: 清待审, 库开自动整理时入队 ORGANIZE) 已处理返回 409; `rejudge` 把 `kind=nfo` 且 `resolution=confirmed` 的项转回待确认并排一次缓存重刮 (`rescrape_task_ids`, 不整理; 其余状态 409); 第二层 `decided_by` 由服务端按请求头判定 (请求体里的 `decided_by` 不采用), 因为 `same` 的人工确认会盖住差别在快照内的新判定; 「不是」无操作, 保持搁置, 手动改番号重刮; `differences` 里带 `context` 标记的项只供重试重建身份问题, 列表不返回; 带 `site` 的项来自站级身份核对 (`nfo` 为主群取值, `online` 为存疑站取值), 重试 = 提交一次只用缓存的重刮; `kind` 区分来源: `nfo` 是身份核对 (名字沿用旧值), `duration` 是一份副本的「片长不符」(`verdict = duration`, `reason` 为中文文案, `differences` 恰有一项 `runtime`: `nfo` 为标称分钟、`online` 为实际分钟, `file_duration` 为该副本总秒数), 同一个文件可以同时有两条, 片长不符不进重试; 确认片长不符时为整份副本里还没整理的文件补排自动整理 (`skip_organized`, 已整理过的执行时跳过; 已排队的不重复排; 回到拦下它的任务分组; 排出的整理任务仍过整理处理器里的门卡). 确认只管本条: 影片换了、或标称 / 实际与确认时不同, 片长不符重新转回待审 |
-| `maintenance` | `/maintenance` | `POST /orphans {dry_run=true, kinds?}`: 找出没有影片引用、且用户没动过的标签 / 演员 / 导演 / 制作商 / 发行商 / 系列 (判定见 data-model); dry_run 返回每类总数、前 200 条清单与因用户动过而保留的原因计数. `dry_run=false` 才删除, **不可撤回**: 删除前先用 SQLite 在线备份写到数据目录 `backups/amane.db.pre-migrate-orphans-<时间戳>.bak` (保留规则见 database.md, 备份失败不删 (残缺的备份文件一并删掉), 500; 数据用量页把该目录算作数据库备份), 队列里有任何排队 / 运行中的任务时 409; 响应带备份路径 |
+| `maintenance` | `/maintenance` | `POST /orphans {dry_run=true, kinds?}`: 找出没有影片引用、且用户没动过的标签 / 演员 / 导演 / 制作商 / 发行商 / 系列 (判定见 data-model); dry_run 返回每类总数、前 200 条清单与因用户动过而保留的原因计数. `dry_run=false` 才删除, (fork) 删掉的条目可在修改记录里放回; 删除前还先用 SQLite 在线备份写到数据目录 `backups/amane.db.pre-migrate-orphans-<时间戳>.bak` (保留规则见 database.md, 备份失败不删 (残缺的备份文件一并删掉), 500; 数据用量页把该目录算作数据库备份), 队列里有任何排队 / 运行中的任务时 409; 响应带备份路径 |
 | `facet-dedup-reviews` | `/facet-dedup-reviews` | 分类重名审核: 列表 (`status` 可重复、`kind`、分页)、`POST /{id}/merge` (`canonical` 为组内写法或自填新名, `names` 可选子集至少两个, `reorganize`)、`POST /{id}/reject`、`POST /{id}/undo`、(fork) `POST /manual-merge` (没有待审项时人工确认的合并, `reason` 必填, 留 `source=manual` 的已合并记录, 可撤销); 返回 `sync_task_ids` (提交的 NFO 同步任务). 缺失 404, 已处理 / 组内实体已变 / 非已合并不可撤销 / 合并后规则又被改过无法自动撤销 409 (带原因), 参数不合法 422 (含标签组里有 VR 固定写法而标准名不是它); 查重经 `POST /tasks` 的 `facet_dedup` |
 | `provenance` | `/provenance` | 刮削来历 (口径见 [data-model.md](data-model.md) 刮削来历): `GET /summary` 返回当前代码版本、各步骤当前指纹, 以及每个步骤记录的指纹与当前不同、代码版本与当前不同、没有记录的影片数; `GET /stale?stage=&limit=&offset=` 列出该步骤指纹与当前不同的影片及改动的设置路径; `POST /redo` (body `stage` 与 `metadata_ids` / `all_stale` 二选一, 202) 只重做一个步骤, 返回派发数、已有任务数、没有可用文件数、影片缺失数与任务 id |
 | `series-catalogs` | `/series-catalogs` | 系列补全: 按 DMM 系列的作品清单对照本地片库 (总览按缺片降序并列出未找到系列 ID 的系列、按本地系列取清单、标为已看; `/images/{番号}/{文件名}` 直出刷新时缓存到本地的封面与剧照, 作品条目带 `image_status` (`cached` / `not_found` / `failed` / `pending`) / `cover_local` / `still_urls`; 片库已有的作品另带 `metadata_id` / `library_cover_url`, 不给缓存图); 作品条目带种类字段 (`kind` / `kind_source` / `kind_of` / `kind_reason`), `by-series` 的 `include_hidden=false` 只返回正片 (计数不变), `GET /by-catalog/{id}` 按清单取详情 (无本地系列关联的清单也能进), `PUT /works/{id}/kind` 人工改种类 (记 `manual`, 空值撤销), `PUT /{id}/formats` / `PUT /{id}/sources` 记显示哪些画面形态 / 来源网站 (空值撤销, 计数按显示的); 刷新经 `POST /tasks` 的 `series_refresh`, 缺片刮削经 `POST /tasks/batch/submit` 的 `scrape` (只给 number) |
@@ -52,6 +52,35 @@ HTTP 宿主与 DI 在 `app.py` / `deps.py` / `middleware.py` / `spa.py`; `routes
 | `tools` | `/tools` | 外部智能体的工具索引、单工具入参与派发; 见 [agent.md](agent.md)「外部接入」 |
 | `bootstrap` | `/agent-guide` | 免鉴权的接入引导, 固定文本; 豁免见 `middleware.py::_TOKEN_EXEMPT` |
 | `ws` | `/ws` | EventBus 广播 |
+| `forum` (fork) | `/forum` | 论坛下载: 登录窗口、状态、手动触发、追踪、链接清单与二维码图片 |
+| `genres` (fork) | `/genres` | JavLibrary 类别表: 显示名、待审映射、修改记录与撤回; 改名只改库 |
+| `javlibrary_sync` (fork) | `/javlibrary-sync` | JavLibrary 状态同步: 差异与决定、决定历史、读 Emby 播放记录、想要清单 |
+| `legacy_cleanup` (fork) | `/libraries` | 清除旧文件的预览; 执行经任务 |
+| `lineage` (fork) | `/lineage` | 来源追溯 (第二层): 查库值来自哪个站、重刮可疑站、规则变更与缺数据清单 |
+| `llm_service` (fork) | `/llm/service` | 本机翻译服务的状态、启停与日志 |
+| `localized_names` (fork) | `/localized-names` | 名称中文版: 查看、手动改、排生成任务、覆盖率 |
+| `online_backfill` (fork) | `/online-backfill` | 缺项补问的进度与手动重试 |
+| `operation_log` (fork) | `/operation-log` | 写请求总记录 (只读) |
+| `performer_flag` (fork) | `/performer-flag` | 演员标记名单的手动同步与状态 |
+| `pinned_urls` (fork) | `/metadata` | 按指定网址刮削: 查看、指定、取消某站的详情页网址 |
+| `placeholders` (fork) | `/placeholders` | 占位图待审清单、用户裁决、已存资源扫描 |
+| `poster_audit` (fork) | `/images` | 海报体检清单 |
+| `proxy_exits` (fork) | `/network/exits` | 代理池出口与限速桶的实时状态 |
+| `recompute` (fork) | `/recompute` | 离线重算: 发起、运行列表、逐片结果与采用 |
+| `release_versions` (fork) | `/release-versions` | 影片版本: 自动识别结果与手动选择 |
+| `review_rejudge` (fork) | `/reviews` | 冲突审核重审: 预估、执行、日志与撤销 |
+| `review_suggestions` (fork) | `/review-suggestions` | 演员待审的大模型建议与批量确认 |
+| `series_shelf` (fork) | `/series-shelf` | 片库「系列」页签 |
+| `site_cookies` (fork) | `/config/sites` | 站点 Cookie: 导入、列出、测试登录 |
+| `site_pauses` (fork) | `/sites/pauses` | 站点暂停状态 (只读) |
+| `source_gaps` (fork) | `/metadata`, `/online-backfill` | 「暂时找不到」的逐站记录与再试 |
+| `sr` (fork) | `/sr` | 待超分海报的计数 |
+| `startup` (fork) | `/system/startup-steps` | 告警栏的「再试一次」 |
+| `surfshark` (fork) | `/network/surfshark` | Surfshark 节点列表 |
+| `transcode` (fork) | `/transcode` | 视频转码: 排队、挑原档、替换与换回、上传; 见 [transcode.md](transcode.md) |
+| `undo` (fork) | `/undo` | 修改记录: 查、看内容、放回 |
+| `unmask_records` (fork) | `/unmask-records` | 打码还原的记录与人工审定 |
+| `unresolved_reviews` (fork) | `/reviews` | 落盘前确认的汇总与封面 / 演员字段待审的处理 |
 
 (fork) 写接口要么界面上有入口, 要么在接口说明里写「只给程序 / 脚本用」(`tests/api/test_write_api_has_entry.py` 检查).
 

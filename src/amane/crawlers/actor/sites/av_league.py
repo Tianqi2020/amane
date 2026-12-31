@@ -32,7 +32,7 @@ from amane.concurrency.priority import task_priority
 from amane.enums import ActorGender, SiteName
 from amane.net.connectivity import ConnectivityOutcome
 from amane.net.errors import FailureReason, RequestError, SourceError
-from amane.net.original_route import challenged_on_node, original_route
+from amane.net.original_route import challenged_on_node, original_route, rest_challenged_exit
 from amane.parsing.actor_name import split_outside_brackets
 from amane.plugins.models import SourceCapability
 from amane.utils.dates import normalize_calendar_date
@@ -242,10 +242,16 @@ class AvLeagueActorCrawler(ActorCrawler):
             with original_route():
                 text = await self._get_once(url)
         if text is not None and is_challenge_page(text):
-            # 质询页同样按限速处理: 门冷却 (冷却期内排队的和新来的请求直接失败, 不白打这个出口), 失败带 rate_limited 原因, 由演员站点重排调度
+            # 质询页同样按限速处理: 被质询的出口休息 (只有这一个 IP 时门冷却, 排队的和新来的请求直接失败), 失败带 rate_limited 原因, 由演员站点重排调度
             # 过一阵再试 (到时按出口选择可能换到没被质询的出口); 不当「站内没有」.
-            gate_for(self.client, HOST).cool_down(min(COOLDOWN_DEFAULT, COOLDOWN_MAX))
+            # (fork, Q374) 限速在 IP 层: 还有别的 IP 时只让被质询的那个休息, 没有才冷却整门
+            seconds = min(COOLDOWN_DEFAULT, COOLDOWN_MAX)
+            if not rest_challenged_exit(HOST, seconds):
+                gate_for(self.client, HOST).cool_down(seconds)
             raise SourceError(FailureReason.RATE_LIMITED, url=url, detail="challenge_page")
+        if text is not None and not _is_real_page(text):
+            # (fork) 认不出的 200 页 (维护页 / 改版页) 不当「站内没有」: 按暂时失败, 会再试 (口径同 minnano).
+            raise SourceError(FailureReason.EMPTY_RESPONSE, url=url, detail="unrecognized_page")
         return text
 
     async def _get_once(self, url: str) -> str | None:

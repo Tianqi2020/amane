@@ -1,6 +1,6 @@
 """把 r18 PostgreSQL dump 导入用户自备的 PG 实例.
 
-全程在临时库进行; schema 校验通过后才原子换名为正式库.
+全程在临时库进行; schema 校验通过后才换名为正式库 (先把旧库改名让位, 换名失败时改回; 两步之间正式库名短暂不存在).
 导入失败不允许污染线上镜像; 坏 dump 最多导致一次被跳过的导入.
 依赖外部 ``psql`` (容器需 postgresql-client).
 """
@@ -12,6 +12,7 @@ import shutil
 import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
+from urllib.parse import urlsplit
 
 import structlog
 from sqlalchemy import text
@@ -73,7 +74,7 @@ class R18Importer:
 
         headers = s3_resp.headers
         return RemoteMeta(
-            filename=actual_url.split("/")[-1] or "r18.sql.gz",
+            filename=urlsplit(actual_url).path.split("/")[-1] or "r18.sql.gz",  # (fork) 不带查询串
             size=int(headers.get("content-length", 0) or 0),
             etag=(headers.get("etag", "") or "").strip('"') or None,
             file_url=actual_url,
@@ -87,6 +88,8 @@ class R18Importer:
         admin_template = create_async_engine(
             self.config.admin_url("template1"), isolation_level="AUTOCOMMIT", hide_parameters=True
         )
+        meta: RemoteMeta | None = None  # (fork, Q373) except 里要引用
+        pending_db: str | None = None  # (fork, Q373) 还没换成正式库的临时库, 失败或取消时删掉
         try:
             # 探测远程 dump, 与已导入版本一致则跳过.
             meta = await self.fetch_remote_meta()
@@ -115,6 +118,7 @@ class R18Importer:
 
                 temp_db = await self._temp_db_name(admin_template)
                 logger.debug("r18 import creating temp db", db=temp_db)
+                pending_db = temp_db  # (fork, Q373)
                 async with admin_template.connect() as conn:
                     await _create_db(conn, temp_db)
                 logger.debug("r18 import temp db created", db=temp_db)
@@ -125,19 +129,19 @@ class R18Importer:
                 ok, verr = await self._validate(temp_db)
                 if not ok:
                     logger.warning("r18 import schema validation failed", db=temp_db, error=verr)
-                    async with admin_template.connect() as conn:
-                        await _drop_db(conn, temp_db)
                     return False, f"schema 校验失败, 已回滚: {verr}", None
                 logger.debug("r18 import schema validated", db=temp_db)
 
                 await self._ensure_indexes(temp_db)
 
-                # 校验通过后原子换名.
+                # 校验通过后换名.
                 logger.debug("r18 import swapping db", old=temp_db, new=self.config.db_name)
-                async with admin_template.connect() as conn:
-                    if await _db_exists(conn, self.config.db_name):
-                        await _drop_db(conn, self.config.db_name)
-                    await _rename_db(conn, temp_db, self.config.db_name)
+                try:
+                    await self._swap_db(admin_template, temp_db)  # (fork, Q374)
+                except _LiveDbLost:  # (fork, Q374) 旧库改不回原名: 新旧两份都留着
+                    pending_db = None
+                    raise
+                pending_db = None
                 logger.debug("r18 import db swapped", old=temp_db, new=self.config.db_name)
 
                 logger.debug("r18 import ensuring readonly role")
@@ -146,10 +150,44 @@ class R18Importer:
             logger.info("r18 import complete", db=self.config.db_name)
             return True, "", meta
         except Exception as e:
-            logger.exception("r18 import failed", db=self.config.db_name, meta=meta)
+            logger.exception(
+                "r18 import failed", db=self.config.db_name, meta=meta and meta._asdict()
+            )  # (fork) 字典才过遮蔽
             return False, f"导入异常: {self._scrub(str(e))}", None
         finally:
+            if pending_db is not None:  # (fork, Q373)
+                await self._drop_leftover(admin_template, pending_db)
             await admin_template.dispose()
+
+    async def _drop_leftover(self, admin_template, db_name: str) -> None:
+        """(fork, Q373) 删掉用不上的临时库 / 旧库; 删不掉只告警, 不改变导入结果."""
+        try:
+            async with admin_template.connect() as conn:
+                await _drop_db(conn, db_name)
+        except Exception as exc:
+            task_issues.warn("r18 删除临时库", db_name, exc)
+            logger.warning("r18 import leftover db not dropped", db=db_name, error=self._scrub(str(exc)))
+
+    async def _swap_db(self, admin_template, temp_db: str) -> None:
+        """(fork, Q374) 旧库改名让位 -> 临时库改为正式名 -> 删旧库; 第二步失败时把旧库改回原名."""
+        live = self.config.db_name
+        old: str | None = None
+        async with admin_template.connect() as conn:
+            if await _db_exists(conn, live):
+                old = temp_db.replace("_import_", "_old_")
+                await _rename_db(conn, live, old)
+            try:
+                await _rename_db(conn, temp_db, live)
+            except BaseException as exc:
+                if old is not None:
+                    try:
+                        await _rename_db(conn, old, live)
+                    except Exception as restore:
+                        logger.error("r18 import live db not restored", old=old, temp=temp_db)
+                        raise _LiveDbLost(f"换名失败且旧库改不回原名, 旧库在 {old}, 新库在 {temp_db}") from restore
+                raise exc
+        if old is not None:
+            await self._drop_leftover(admin_template, old)
 
     def _scrub(self, message: str) -> str:
         """异常文本里的 read_password / dsn 密码换成 ``***`` (驱动与 psql 的报错可能原样带出连接串)."""
@@ -262,10 +300,14 @@ class R18Importer:
             db = await _quote_ident(conn, self.config.db_name)
             pw = await _quote_literal(conn, self.config.read_password)
 
-            exists = (
-                await conn.execute(text("SELECT 1 FROM pg_roles WHERE rolname = :r"), {"r": self.config.read_user})
+            # (fork, Q374) None = 角色不存在; 真 = 带超级用户 / 建角色 / 建库权限, 不是只读角色
+            privileged = (
+                await conn.execute(
+                    text("SELECT rolsuper OR rolcreaterole OR rolcreatedb FROM pg_roles WHERE rolname = :r"),
+                    {"r": self.config.read_user},
+                )
             ).scalar()
-            if not exists:
+            if privileged is None:
                 try:
                     # exec_driver_sql: text() 会把密码里的 ":word" 当成绑定参数
                     await conn.exec_driver_sql(f"CREATE ROLE {role} LOGIN PASSWORD {pw}")
@@ -273,6 +315,15 @@ class R18Importer:
                     # PG 不支持参数化 PASSWORD; 驱动异常文本会带整条语句 (含明文密码), 只留类型, 切断异常链.
                     raise RuntimeError(f"创建只读角色失败 ({type(exc).__name__}, 已隐藏语句内容)") from None
                 logger.debug("r18 import readonly role created", role=self.config.read_user)
+            elif privileged or self.config.read_user == make_url(self.config.dsn or "").username:  # (fork, Q374)
+                logger.warning("r18 import role password not changed (privileged role)", role=self.config.read_user)
+            else:  # (fork, Q374) 设置里的密码写进已有的只读角色
+                try:
+                    await conn.exec_driver_sql(f"ALTER ROLE {role} PASSWORD {pw}")
+                except Exception as exc:  # 异常文本带整条语句, 只留类型; 不因此判导入失败
+                    hidden = RuntimeError(f"更新只读角色密码失败 ({type(exc).__name__}, 已隐藏语句内容)")
+                    task_issues.warn("r18 只读角色密码", self.config.read_user, hidden)
+                    logger.warning("r18 import role password not updated", error=str(hidden))
             await conn.execute(text(f"ALTER ROLE {role} SET statement_timeout = {self.config.read_timeout * 1000}"))
 
         db_engine = create_async_engine(
@@ -286,6 +337,10 @@ class R18Importer:
                 await conn.execute(text(f"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO {role}"))
         finally:
             await db_engine.dispose()
+
+
+class _LiveDbLost(RuntimeError):
+    """(fork, Q374) 换名失败且旧库没能改回原名."""
 
 
 def _gunzip(src: Path, dst: Path) -> None:

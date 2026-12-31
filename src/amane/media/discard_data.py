@@ -491,10 +491,12 @@ async def _cleanup(
     else:
         try:
             lineage_shas = await asyncio.to_thread(_read_lineage_shas, Path(stores.lineage.path))
+            siblings = await repo.numbers_present([f[1] for f in films])
             report.sources_rows = await delete_film_sources(
                 stores.sources,
                 [(f[0], f[1]) for f in films],
-                numbers_with_siblings=await repo.numbers_present([f[1] for f in films]),
+                numbers_with_siblings=siblings,
+                films_alive=[m.id for n in siblings for m in await repo.list_metadata_by_number(n) if m.id is not None],
                 urls_still_used=remaining,
                 lineage_shas=lineage_shas,
                 before=before,

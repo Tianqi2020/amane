@@ -15,6 +15,7 @@ from ...parsing import (
     FilePhase,
     FilePhaseSummary,
     Mosaic,
+    StereoFormat,
     VideoSize,
     effective_definition,
     file_phase_from_path,
@@ -380,6 +381,22 @@ class MediaRepoMixin(RepositoryMixinBase):
             await session.commit()
             await session.refresh(media)
             return media
+
+    async def set_media_stereo_format(self, ids: Sequence[int], stereo_format: StereoFormat | None) -> set[int]:
+        """(fork) 批量写手动立体排布并重算有效分辨率, 同一个写事务; 返回写到的 id."""
+        found: set[int] = set()
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            for chunk in chunks(list(unique_ids(ids))):
+                for media in (await session.exec(select(MediaFile).where(col(MediaFile.id).in_(chunk)))).all():
+                    assert media.id is not None
+                    media.stereo_format = stereo_format
+                    await sync_definition(session, media)
+                    media.updated_at = _utcnow()
+                    session.add(media)
+                    found.add(media.id)
+            await session.commit()
+        return found
 
     async def update_media_file_path(
         self, media_id: int, path: str, library_id: int | None = None

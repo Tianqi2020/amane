@@ -341,3 +341,45 @@ async def test_brief_counts_a_link_repeated_across_posts_once(repo: Repository) 
     briefs, _ = await build_briefs(repo, ["ABC-001"], ForumConfig(enabled=True), now=NOW)
 
     assert briefs["ABC-001"].link_count == 3
+
+
+# --- Q355 (G07-09): 读到行之后、保存之前 WANT 改了状态, 不能按旧值整行写回 ---
+
+
+def _settle_after_read(repo: Repository, monkeypatch: pytest.MonkeyPatch, method: str, state: str) -> None:
+    original = getattr(repo, method)
+    armed = True
+
+    async def read(*args: object) -> object:
+        nonlocal armed
+        found = await original(*args)
+        if armed:
+            armed = False
+            await repo.download_update("ABC-001", datetime.now(UTC), jl_state=state, jl_intent=None)
+        return found
+
+    monkeypatch.setattr(repo, method, read)
+
+
+async def test_readd_does_not_write_back_a_stale_jl_state(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    await repo.download_save(
+        DownloadRow(number="ABC-001", status="canceled", jl_state="writing", jl_intent="add_sent"), datetime.now(UTC)
+    )
+    _settle_after_read(repo, monkeypatch, "download_get_many", "added")
+
+    await service(repo).add(["ABC-001"])
+
+    row = await repo.download_get("ABC-001")
+    assert row is not None and (row.status, row.jl_state, row.jl_intent) == ("active", "added", None)
+
+
+async def test_cancel_does_not_write_back_a_stale_jl_state(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    await repo.download_save(
+        DownloadRow(number="ABC-001", status="active", jl_state="writing", jl_intent="add"), datetime.now(UTC)
+    )
+    _settle_after_read(repo, monkeypatch, "download_get", "added")
+
+    await service(repo).cancel(["ABC-001"])
+
+    row = await repo.download_get("ABC-001")
+    assert row is not None and (row.status, row.jl_state) == ("canceled", "pending_remove")

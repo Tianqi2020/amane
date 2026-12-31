@@ -22,13 +22,13 @@ if TYPE_CHECKING:
     from .http import HttpClient
 
 SEESAAWIKI_HOST = "seesaawiki.jp"
-SEESAAWIKI_INTERVAL = 3.0
-"""seesaawiki.jp (素人系総合 wiki 的演员资料与作品两个来源合计) 相邻请求的最小间隔 (秒)."""
+SEESAAWIKI_INTERVAL = EXIT_PACED_HOSTS[SEESAAWIKI_HOST]
+"""(fork, Q374) seesaawiki.jp (三个 wiki 来源合计) 同一个 IP 相邻两次发出请求的最小间隔 (秒); 值在 ``proxy_pool.HOST_LIMITS``."""
 MINNANO_HOST = "www.minnano-av.com"
 MINNANO_INTERVAL = EXIT_PACED_HOSTS[MINNANO_HOST]
 """みんなのAV (演员页与作品页两个来源合计) 同一个 IP 相邻两次发出请求的最小间隔 (秒)."""
 
-SLOT_PACED_HOSTS: Mapping[str, float] = {SEESAAWIKI_HOST: EXIT_PACED_HOSTS[SEESAAWIKI_HOST]}
+SLOT_PACED_HOSTS: Mapping[str, float] = {SEESAAWIKI_HOST: SEESAAWIKI_INTERVAL}
 """(fork) 按「发出时刻间隔」限速的主机 -> 相邻两次请求发出的最小间隔 (秒): 不等上一个响应回来就可以发下一个, 但同时在途最多
 ``SLOT_MAX_IN_FLIGHT`` 个. seesaawiki.jp 单次响应约 3~4 秒, 旧做法 (串行、响应结束后再隔 3 秒) 每次合计约 6~7 秒, 几个演员任务并发时在
 门前排成长队. 新做法发出间隔 5 秒、在途最多 1 个 (即发出间隔取「5 秒」与「上一个响应结束」中晚的那个: 请求不会叠在一起, 频率上限每 5 秒一次,
