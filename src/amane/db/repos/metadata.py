@@ -2046,6 +2046,12 @@ class MetadataRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return list((await session.exec(select(DiscardPack))).all())
 
+    async def list_film_numbers(self) -> list[tuple[int, str]]:
+        """(fork) 全部影片条目的 ``(id, 番号)``."""
+        async with self._session() as session:
+            rows = (await session.exec(select(col(Metadata.id), col(Metadata.number)))).all()
+        return [(film_id, number) for film_id, number in rows if film_id is not None]
+
     async def numbers_present(self, numbers: Collection[str]) -> set[str]:
         """(fork) 这些番号 (忽略大小写) 里库里还有条目的那些 (返回大写)."""
         wanted = sorted({n.upper() for n in numbers})
