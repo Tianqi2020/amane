@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 from typing import Any, ClassVar
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 import structlog.testing
@@ -17,7 +17,7 @@ from amane.crawlers import host_gate
 from amane.crawlers.actor import actor_registry
 from amane.crawlers.http import HttpClient
 from amane.crawlers.registry import registry as crawler_registry
-from amane.enums import CLEARANCE_SITES, SiteName
+from amane.enums import CLEARANCE_SITES, BrowserBackendName, SiteName
 from amane.net import proxy_pool
 from amane.net.egress import EgressPolicy
 from amane.net.errors import RequestError
@@ -1474,3 +1474,32 @@ async def test_connected_address_is_checked_only_for_direct_requests(
                 await request
         else:
             assert await request is response
+
+
+@pytest.mark.asyncio
+async def test_javten_clearance_pages_keep_five_seconds_apart(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(fork) javten 过盾取页整站一份桶: 配了两个默认出口也不按出口分, 并发的两页至少隔 5 秒."""
+    clock = _clock_limiters(monkeypatch)
+    host = "javten.com"
+    urls = {"javten": [f"https://{host}"], "dmm": ["https://dmm.test"]}
+    hot = HotSettings.model_validate({"network": {"proxy_exits": _JP, "default_exits": ["jp1", "jp2"]}})
+    cfg = hot.scraping.site_config["javten"]
+    limiters = RateLimiters.from_config({}, hot.scraping.site_config, urls)
+    router = ExitRouter.from_config(hot, urls, {}, ExitHealth(FakeClock()), limiters)
+    assert router is not None and router.plan_for(host) is None
+    started: list[float] = []
+
+    async def get_page(url: str, **kwargs: Any) -> tuple[str, None]:
+        started.append(clock.now)
+        return "<html>ok</html>", None
+
+    browser = MagicMock()
+    browser.resolve.return_value = (BrowserBackendName.SOLVER,)
+    browser.has_usable_backend.return_value = True
+    browser.paused.return_value = False
+    browser.get_page = get_page
+    web = WebClient(limiters=limiters, exit_router=router)
+    view = HttpClient(web=web, browser=browser).for_source("javten", cfg, urls["javten"], needs_browser=True)
+    await asyncio.gather(*(view.get_html(f"https://{host}/ja/jav/search?kw={n}") for n in ("a", "b")))
+    assert len(started) == 2
+    assert started[1] - started[0] >= 5

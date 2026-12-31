@@ -27,7 +27,7 @@ from ...db.models import TaskStatus
 from ...enums import TaskType
 from ...library.pack_io import MEDIA_NAME, SUMS_NAME
 from ...library.pack_locate import PackNotFound, locate_pack, recorded_name
-from ...library.rar import RarError
+from ...library.rar import RarError, RarOpenError
 from ...media.packs import PackJob, pack_files, pack_sums, unpack
 from ...media.video_probe import media_report, probe_video_size
 from ..parts import base_stem, is_fix, special_of
@@ -238,6 +238,8 @@ class _Upload:
                 seconds=picture.duration if picture is not None else None,
                 rule=DurationRule(video.duration_tolerance_percent, video.duration_tolerance_minutes),
             )
+        except RarOpenError:  # (fork) 打不开文件是本机的毛病, 不记成坏包
+            raise
         except RarError as exc:
             raise JobTrouble(Cloud115JobProblem.BAD_ARCHIVE, f"{parcel.path.name}: {exc}") from exc
 

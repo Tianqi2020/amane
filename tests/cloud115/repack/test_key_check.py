@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import pytest_asyncio
@@ -12,16 +14,21 @@ from sqlmodel import select
 
 from amane.cloud115.apply import Applier
 from amane.cloud115.classify import Classifier
-from amane.cloud115.plan import Cloud115PlanKind
+from amane.cloud115.jobs import turn_upload
+from amane.cloud115.jobs.records import JobTrouble
+from amane.cloud115.plan import Cloud115PlanKind, DeleteStep
 from amane.cloud115.repack.pipeline import batch_of
 from amane.cloud115.scope import Scope
+from amane.config.manager import DiscardPackKind
 from amane.db.cloud115_models import (
     Cloud115KeyHold,
+    Cloud115OpReason,
     Cloud115OriginalProblem,
     Cloud115OriginalStatus,
     Cloud115OriginalStep,
 )
 from amane.handlers.cloud115 import current_plan
+from amane.library.rar import RarError, RarOpenError
 
 from .bench import CONFIG, KEY, TARGET, VIDEO, Bench, archive
 
@@ -29,7 +36,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from amane.cloud115.apply import ApplyReport
-    from amane.db.cloud115_models import Cloud115Original
+    from amane.cloud115.jobs.records import JobContext
+    from amane.db.cloud115_models import Cloud115Job, Cloud115Original
     from amane.db.repos.cloud115 import FileRow
     from amane.db.repository import Repository
 
@@ -240,3 +248,42 @@ async def test_unknown_key_is_never_released_by_export(bench: Bench) -> None:
 
     assert await bench.repo.cloud115_confirm_holds([(hold.file_id, "")], by="ui", statement="确认") == 1
     assert await bench.repo.cloud115_key_cleared(file, "no-such-pack")
+
+
+@pytest.mark.asyncio
+async def test_clearing_ads_never_waits_for_a_key() -> None:
+    """(fork) 云下载清广告走 ``retire(JUNK)``: 不是删换进新包的原件, 钥匙导没导出都照删."""
+    applier = SimpleNamespace(_repo=Mock(cloud115_key_cleared=AsyncMock(return_value=False)))
+    step = DeleteStep(Cloud115OpReason.JUNK, cast("FileRow", Mock()))
+
+    assert await Applier._key_cleared(cast("Applier", applier), step)
+    applier._repo.cloud115_key_cleared.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [(RarOpenError("打不开"), RarOpenError), (RarError("坏了"), JobTrouble)],
+    ids=["local-fault", "bad-archive"],
+)
+async def test_pack_once_keeps_a_local_fault_apart_from_a_bad_pack(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception, expected: type[Exception]
+) -> None:
+    """(fork) 转好的和重做的包上传都经 ``pack_once``: 打不开文件是本机的毛病, 原样抛给服务."""
+    monkeypatch.setattr(turn_upload, "pack_files", AsyncMock(side_effect=error))
+    ctx = SimpleNamespace(
+        repo=Mock(cloud115_registered_pack=AsyncMock(return_value=None)),
+        hot=Mock(),
+        work=tmp_path / "work",
+        disk=asyncio.Lock(),
+    )
+
+    with pytest.raises(expected):
+        await turn_upload.pack_once(
+            tmp_path / "out" / "ABC-001.rar",
+            DiscardPackKind.ARCHIVE,
+            (),
+            None,
+            cast("Cloud115Job", SimpleNamespace(number="ABC-001", variant="")),
+            cast("JobContext", ctx),
+        )
