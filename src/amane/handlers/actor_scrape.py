@@ -474,7 +474,11 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
     async def _gender_settled(self, before: Actor, after: Actor) -> bool:
         """(fork, Q595) 性别是这次刮削里才定下的, 而有站因为「性别未知、没有作品佐证」没用上: 那次判定记下的输入指纹已是新性别,
         按指纹排复核的路径永远不会排, 当场重核."""
-        if before.gender is not ActorGender.UNKNOWN or after.gender is ActorGender.UNKNOWN or after.id is None:
+        if (
+            getattr(before, "gender", None) is not ActorGender.UNKNOWN
+            or after.gender is ActorGender.UNKNOWN
+            or after.id is None
+        ):
             return False
         rows = await self._repo.list_actor_identity_records(after.id)
         return any(row.status == SiteStatus.UNCHECKED for row in rows)
@@ -2788,6 +2792,7 @@ def _stated_dissent(
                 candidates=candidates,
                 kept_value=actor.birthday,
                 reason=f"资料页简介写明生日改正为 {'、'.join(said)}, 与库内值不同, 请核对",
+                evidence_digest="stated",  # 按多数结掉的同一组候选要重开
             )
         )
     if "height" not in listed and (

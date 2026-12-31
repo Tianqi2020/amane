@@ -104,7 +104,7 @@ async def test_overview_of_a_cached_actor(
         ("minnano", [], _PAGE.replace(_STORY, _COMMENT), True),
         ("minnano", [ActorField.OVERVIEW], _PAGE.replace(_STORY, _COMMENT), False),
         ("wikipedia", [], _PAGE.replace(_STORY, _COMMENT), False),
-        ("minnano", [], None, False),
+        ("minnano", [], None, True),  # (fork, Q527) 快照里的也不成介绍、不含经历事实, 一样撤下
     ],
     ids=["页面只剩评论", "锁定的不动", "取自别的站的不动", "没有留存页时按快照"],
 )

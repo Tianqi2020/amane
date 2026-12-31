@@ -26,7 +26,7 @@ def _known(*names: str) -> ActorEntity:
 def _held(result: CastRuling, name: str) -> tuple[str, str]:
     assert not result.added
     entry = next(e for e in result.entries if e["name"] == name)
-    assert entry["status"] == "pending"
+    assert entry["status"] == ("withdrawn" if entry["reason"] == "page_counter" else "pending")  # (Q567)
     return entry["reason"], entry["basis"]
 
 
