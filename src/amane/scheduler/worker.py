@@ -514,7 +514,9 @@ class AsyncWorker:
         return await self._claim_filtered(exclude, fair_slots=fair_slots, extra=extra)
 
     def _held_now(self) -> set[TaskType]:
-        """(fork) 现在扣住不认领的类型: 设置里的 ``worker.held_types`` 加运行中条件扣住的."""
+        """(fork) 现在扣住不认领的类型: 设置里的 ``worker.held_types`` 加运行中条件扣住的; 已暂停时是全部类型."""
+        if self._paused:  # 认领排队等写锁期间按下的暂停
+            return set(TaskType)
         held = set(self._get_hot().worker.held_types) if self._get_hot is not None else set()
         if self._extra_held_types is not None:
             held.update(self._extra_held_types())
