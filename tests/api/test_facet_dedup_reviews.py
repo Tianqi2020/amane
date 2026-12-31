@@ -162,7 +162,7 @@ async def test_merge_rejects_bad_requests(client: AsyncClient, repo: Repository,
 async def test_missing_and_stale(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
     for action in ("merge", "reject", "undo"):
         resp = await client.post(
-            f"facet-dedup-reviews/999/{action}", json={"canonical": "A"} if action == "merge" else None
+            f"facet-dedup-reviews/999/{action}", json={"merge": {"canonical": "A"}, "reject": {"names": ["A"]}}.get(action)
         )
         assert resp.status_code == 404, action
     review_id = await _pending(repo, {"Foo Bar": 2, "FooBar": 1})
