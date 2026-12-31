@@ -21,6 +21,8 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from ..aggregate.edition_decision import DEFAULT_TOLERANCE, EditionTolerance
+from ..aggregate.rescue import RescueReason
+from ..aggregate.stale import IDENTITY_MARK
 from ..crawlers.cast_names import clean_cast_names
 from ..db.models import TaskGroupKind, TaskType
 from ..lineage import append_only as ao
@@ -75,15 +77,32 @@ def _withdrawn(key: str, sites: Mapping[str, Any]) -> bool:
     return not own.get("not_aggregated") and bool(whole.get("identity") or whole.get("demoted"))
 
 
-def lost_refs(detail: Mapping[str, Any], changed: Collection[str], sites: Mapping[str, Any]) -> list[str]:
-    """(fork) 链接 / 站内编号少了键、而那个键没有被身份排除或降级的字段: 同样不自动采用."""
+def _only_unverified(key: str, sites: Mapping[str, Any], raw: Mapping[str, Any]) -> bool:
+    """(fork, Q558) 这个键被排除只是因为兜底结果没核实 (``rescue_unsure``: 一致的维度不够, 没有冲突). 本次判定给了理由的以本次为准,
+    没重判的 (离线重算不放行这类标记) 看快照上的标记."""
+    own = sites.get(key) or sites.get(key.split(":", 1)[0]) or {}
+    mark = own.get("identity")
+    if not mark:
+        snapshot = raw.get(key)
+        mark = snapshot.get(IDENTITY_MARK) if isinstance(snapshot, Mapping) else None
+    return isinstance(mark, Mapping) and mark.get("reason") == str(RescueReason.UNSURE)
+
+
+def lost_refs(
+    detail: Mapping[str, Any],
+    changed: Collection[str],
+    sites: Mapping[str, Any],
+    raw: Mapping[str, Any] | None = None,
+) -> list[str]:
+    """(fork) 链接 / 站内编号少了键、而那个键没有被身份排除或降级的字段: 同样不自动采用. ``raw`` 是影片的原始快照:
+    只因没核实被排除的站 (``_only_unverified``) 不算被排除, 删它的链接也留给人看 (Q558)."""
     out = []
     for name in ("external_ids", "source_urls"):
         diff = detail.get(name)
         if name not in changed or not isinstance(diff, Mapping):
             continue
         missing = set(diff.get("stored") or {}) - set(diff.get("candidate") or {})
-        if not all(_withdrawn(key, sites) for key in missing):
+        if not all(_withdrawn(key, sites) and not _only_unverified(key, sites, raw or {}) for key in missing):
             out.append(name)
     return out
 
@@ -225,14 +244,14 @@ async def adopt_followups(
             if agreed := unpacked.get("agreed_cast"):
                 single = await repo.single_source_costar_names(metadata_id)
                 expected += superseded_costars(detail, agreed, single)
+        meta = await repo.get_metadata(metadata_id)
         if (
-            lost_refs(detail, changed, unpacked.get("sites") or {})
+            lost_refs(detail, changed, unpacked.get("sites") or {}, meta.raw if meta is not None else None)
             or lost_fields(detail, changed)
             or (hold_fewer_actors and fewer_actors(detail, changed, expected))
         ):
             held.append(metadata_id)
             continue
-        meta = await repo.get_metadata(metadata_id)
         if meta is None:
             continue
         followups.append(
