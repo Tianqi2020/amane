@@ -33,6 +33,12 @@ from typing import Any
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
+import psutil
+from sqlalchemy import event
+from sqlalchemy.ext.asyncio import create_async_engine
+
+# 本文件里对 ``amane`` 的函数内导入是有意的 (AGENTS.md「禁止内部导入」的例外): 子进程按 job 里的 ``src`` 加载被比的那份
+# 代码 (基线可能还没有这些模块, 要在用到时才导入并先核对版本), 父进程不带起应用; 直接导入 media 会循环导入.
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 # 重算会打开的库与小文件; 其余 (备份、缓存目录、令牌、会话) 不拷. 原页库大, 只有要重新解析时才拷.
@@ -385,8 +391,6 @@ def upgrade_copy(data_dir: Path, src: Path) -> None:
 
 def _prepare_child(job: Mapping[str, Any]) -> None:
     """核对跑的是指定的那份代码; 设置从 ``config`` 只读加载、从不回写."""
-    import psutil
-
     import amane
     from amane.config import manager
     from amane.observability import setup_logging
@@ -426,9 +430,6 @@ async def _child(job: Mapping[str, Any]) -> Any:
     op = job["op"]
     if op == "rules":
         return _rules()
-
-    from sqlalchemy import event
-    from sqlalchemy.ext.asyncio import create_async_engine
 
     from amane.app import recompute_worker
     from amane.db.engine import BUSY_TIMEOUT_MS
@@ -832,7 +833,23 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def run(args: argparse.Namespace) -> Path:
+@dataclass
+class _Plan:
+    """这次预演要比什么: 两边的代码与新登记."""
+
+    srcs: dict[str, Path]
+    base_commit: str
+    wanted: set[str]
+    movie: list[dict[str, Any]]
+    reparse: list[str]
+    series: bool
+    numbers: list[str] | None
+    films_wanted: bool
+    notes: list[str]
+
+
+def _run_paths(args: argparse.Namespace) -> tuple[Path, Path, Path]:
+    """(在用数据目录, 这次的副本目录, 设置文件)."""
     if args.shards < 1:
         raise SystemExit("--shards 至少为 1")
     source = args.data_dir.resolve()
@@ -842,9 +859,10 @@ def run(args: argparse.Namespace) -> Path:
     config = (args.config or source / "config.toml").resolve()
     if not config.is_file():
         raise SystemExit("找不到设置文件 (--config)")
-    stamp = config.stat().st_mtime_ns
-    run_dir.mkdir(parents=True)
-    child = Runner(run_dir, config, source)
+    return source, run_dir, config
+
+
+def _plan_run(args: argparse.Namespace, child: Runner, run_dir: Path) -> _Plan:
     base_commit = git("rev-parse", "--short", args.base)
     srcs = {"base": export_source(args.base, run_dir / "base-code"), "pr": REPO_ROOT / "src"}
     registry = {side: child(side, src, run_dir, "rules") for side, src in srcs.items()}
@@ -857,7 +875,6 @@ def run(args: argparse.Namespace) -> Path:
         wanted = {c["id"] for c in registry["pr"]} - known
     new = [c for c in registry["pr"] if c["id"] in wanted]
     movie = [c for c in new if c["subject"] == "movie"]
-    movie_ids = [c["id"] for c in movie]
     reparse = list(dict.fromkeys(site for c in movie for site in c["reparse"]))
     series = any("series_reclassify" in c["plans"] for c in new)
     notes: list[str] = []
@@ -872,7 +889,12 @@ def run(args: argparse.Namespace) -> Path:
     if args.numbers:
         numbers = [line.strip() for line in args.numbers.read_text(encoding="utf-8").splitlines() if line.strip()]
     films_wanted = bool(movie or numbers or args.all)
+    return _Plan(srcs, base_commit, wanted, movie, reparse, series, numbers, films_wanted, notes)
 
+
+def _copy_library(source: Path, run_dir: Path, plan: _Plan) -> dict[str, Any]:
+    """拷副本; 返回动手之前的系列分类."""
+    srcs, series, reparse, films_wanted, notes = plan.srcs, plan.series, plan.reparse, plan.films_wanted, plan.notes
     data = run_dir / "data"
     print(f"副本目录 {run_dir}", flush=True)  # noqa: T201
     copy_data(source, data, raw_pages=bool(reparse))
@@ -885,10 +907,18 @@ def run(args: argparse.Namespace) -> Path:
     series_before: dict[str, Any] = read_series(data) if series else {}
     if series:  # 基线那侧的系列分类要一份动手之前的主库
         copy_data(data, run_dir / "series-base", only_main=True)
+    return series_before
 
+
+def _rerun_films(
+    args: argparse.Namespace, child: Runner, data: Path, plan: _Plan
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    """挑片并两边重算; 返回 (挑片结果, 各边各片的结果)."""
+    srcs, movie, reparse, numbers, notes = plan.srcs, plan.movie, plan.reparse, plan.numbers, plan.notes
+    movie_ids = [c["id"] for c in movie]
     results: dict[str, dict[str, Any]] = {"base": {}, "pr": {}}
     picked: dict[str, Any] = {"ids": [], "picked_by": {}, "refetch": [], "pending_elsewhere": []}
-    if films_wanted:
+    if plan.films_wanted:
         picked = child("pr", srcs["pr"], data, "pick", rules=movie_ids, numbers=numbers, all=args.all or not movie_ids)
         if picked["pending_elsewhere"]:
             notes.append(f"在用库里还有别的没重跑的影片登记 (本次没算在内): {', '.join(picked['pending_elsewhere'])}")
@@ -904,22 +934,30 @@ def run(args: argparse.Namespace) -> Path:
             narrowed=narrowed,
             shards=args.shards,
         )
+    return picked, results
 
-    rows, images, only_base = film_rows(results["base"], results["pr"], picked["picked_by"])
+
+def _rerun_series(
+    child: Runner, plan: _Plan, run_dir: Path, before: dict[str, Any]
+) -> tuple[list[Any], list[Any], int]:
+    """两边重分系列; 返回 (进清单的行, 只有基线会改的行, 只改了记账列的条数)."""
     bookkeeping = 0
-    if series:
-        sides: dict[str, dict[str, Any]] = {}
-        for side, data_dir in (("base", run_dir / "series-base"), ("pr", data)):
-            child(side, srcs[side], data_dir, "series")
-            sides[side], count = series_changes(series_before, read_series(data_dir))
-            if side == "pr":
-                bookkeeping = count
-        more, dropped = series_rows(sides["base"], sides["pr"])
-        rows += more
-        only_base += dropped
+    sides: dict[str, dict[str, Any]] = {}
+    for side, data_dir in (("base", run_dir / "series-base"), ("pr", run_dir / "data")):
+        child(side, plan.srcs[side], data_dir, "series")
+        sides[side], count = series_changes(before, read_series(data_dir))
+        if side == "pr":
+            bookkeeping = count
+    rows, dropped = series_rows(sides["base"], sides["pr"])
+    return rows, dropped, bookkeeping
 
+
+def _outcomes(
+    films: Mapping[str, Any], refetch_items: Sequence[Mapping[str, Any]]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str], dict[str, list[str]]]:
+    """(扣下的, 重判保险退回的, 失败的, 要联网补取的)."""
     held, conflicts, failed = [], [], []
-    for film in results["pr"].values():
+    for film in films.values():
         target = film["number"] + (f" [{film['variant']}]" if film["variant"] else "")
         if film["held"]:
             held.append({"target": target, "status": film["status"], "why": ",".join(film["changed"])})
@@ -929,10 +967,28 @@ def run(args: argparse.Namespace) -> Path:
         if film["status"] == "failed":
             failed.append(f"{target}: {film['error']}")
     refetch: dict[str, list[str]] = {}
-    for item in picked["refetch"]:
+    for item in refetch_items:
         for site in item["sites"]:
             refetch.setdefault(site, []).append(item["number"])
+    return held, conflicts, failed, refetch
 
+
+def run(args: argparse.Namespace) -> Path:
+    source, run_dir, config = _run_paths(args)
+    stamp = config.stat().st_mtime_ns
+    run_dir.mkdir(parents=True)
+    child = Runner(run_dir, config, source)
+    plan = _plan_run(args, child, run_dir)
+    series_before = _copy_library(source, run_dir, plan)
+    picked, results = _rerun_films(args, child, run_dir / "data", plan)
+    rows, images, only_base = film_rows(results["base"], results["pr"], picked["picked_by"])
+    bookkeeping = 0
+    if plan.series:
+        more, dropped, bookkeeping = _rerun_series(child, plan, run_dir, series_before)
+        rows += more
+        only_base += dropped
+    held, conflicts, failed, refetch = _outcomes(results["pr"], picked["refetch"])
+    base_commit, wanted, notes = plan.base_commit, plan.wanted, plan.notes
     branch = git("rev-parse", "--abbrev-ref", "HEAD")
     head = git("rev-parse", "--short", "HEAD") + ("+dirty" if git("status", "--porcelain", "src") else "")
     report = {
