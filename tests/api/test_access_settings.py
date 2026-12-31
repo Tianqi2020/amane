@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from amane.api.access_generation import AccessGeneration
 from amane.api.host_check import host_allowed
 from amane.api.routes.unattended import enable_unattended
 from amane.api.ui_session import PairingError, UiSessionService
@@ -34,7 +35,11 @@ class _Clock:
 def _service(repo: Repository, tmp_path: Path, **values: int) -> tuple[UiSessionService, _Clock]:
     clock = _Clock()
     settings = AccessConfig.model_validate(values)
-    return UiSessionService(repo, lambda: settings, tmp_path, now=clock.now, monotonic=clock.monotonic), clock
+    generation = AccessGeneration(repo, tmp_path)
+    service = UiSessionService(
+        repo, lambda: settings, tmp_path, generation=generation, now=clock.now, monotonic=clock.monotonic
+    )
+    return service, clock
 
 
 def test_allowed_hosts() -> None:
@@ -138,7 +143,13 @@ async def test_unattended_default_hours(monkeypatch: pytest.MonkeyPatch, hours: 
         asked.append(value)
 
     monkeypatch.setattr("amane.api.routes.unattended.ui_verdict", lambda _: SimpleNamespace(session_id=None))
-    runtime = SimpleNamespace(unattended=SimpleNamespace(enable=enable, current=lambda: None))
+
+    async def settle(_: int | None) -> None:
+        return
+
+    runtime = SimpleNamespace(
+        unattended=SimpleNamespace(enable=enable, current=lambda: None), ui_sessions=SimpleNamespace(settle=settle)
+    )
     config = SimpleNamespace(hot=SimpleNamespace(access=AccessConfig(unattended_default_hours=hours)))
     request = SimpleNamespace(duration_hours=None)
     state = await enable_unattended(None, runtime, config, request)  # type: ignore[arg-type]
